@@ -23,7 +23,7 @@ class HelpFormatTests(unittest.TestCase):
             exports={name:e['forwarder'] for e in pe['exports'] for name in e['names']}
             self.assertEqual(exports,{'HtmlHelpA':'user32.CiukiHtmlHelpA','HtmlHelpW':'user32.CiukiHtmlHelpW'})
             self.assertEqual({n:e['ordinal'] for e in pe['exports'] for n in e['names']},{'HtmlHelpA':14,'HtmlHelpW':15})
-            self.assertEqual(record['version'],[0,0,0,0])
+            self.assertEqual(record['version'],[4,74,8702,0])  # fx-inst-sysfacts: HTML Help 1.3 (98 SE)
             manifest=Path(tmp)/'builtin-store.json'; manifest.write_text(json.dumps({'schema':1,'dlls':[record]}))
             self.assertEqual(stubs.verify_store(manifest),1)
             self.assertEqual(set(upper_dlls.read_images(tmp)),{'hhctrl.ocx'})

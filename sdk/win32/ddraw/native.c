@@ -113,16 +113,11 @@ static DDRESULT frame(const struct dd_lease *lease, const struct w32_dib *dib) {
   if (!copy)
     return DDERR_OUTOFMEMORY;
   if (convert555) {
-    struct w32_dib target = {.bits = copy,
-                             .width = dib->width,
-                             .height = dib->height,
-                             .pitch = lease->pitch,
-                             .size = lease->pitch * dib->height};
-    dd_set_format(&target, 16);
+    /* fx-hlfix: one row at a time with whole 16-bit loads and stores; the
+     * former per-pixel w32_dib_rgb/w32_dib_encode/w32_dib_put calls gave
+     * the same values (dd_555_to_565, checked over all 65536 inputs). */
     for (DWORD y = 0; y < dib->height; y++)
-      for (DWORD x = 0; x < dib->width; x++)
-        w32_dib_put(&target, x, y,
-                    w32_dib_encode(&target, w32_dib_rgb(dib, x, y)));
+      dd_555_to_565_row(copy + y * lease->pitch, dib->bits + y * dib->pitch, dib->width);
   } else {
     for (DWORD y = 0; y < dib->height; y++)
       w32_copy(copy + y * lease->pitch, dib->bits + y * dib->pitch,

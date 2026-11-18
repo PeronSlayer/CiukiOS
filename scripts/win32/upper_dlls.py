@@ -16,7 +16,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from scripts.win32 import census, stubs, wine_audit
+from scripts.win32 import census, dx_level, stubs, wine_audit, win98_versions
 
 WINE_MODULES = ('comctl32', 'comdlg32', 'shell32', 'shlwapi', 'ole32',
                 'combase', 'oleaut32', 'rpcrt4', 'riched20', 'riched32',
@@ -235,8 +235,8 @@ def build(out, base=0x73000000, flags=None):
     obj = out / 'dsetup.obj'
     run(['clang', *flags, '-c', ROOT / 'sdk/win32/upper/dsetup.c', '-o', obj])
     rc = out / 'dsetup-version.rc'
-    rc.write_text('LANGUAGE 9,1\n1 VERSIONINFO\nFILEVERSION 4,7,0,716\n'
-                  'PRODUCTVERSION 4,7,0,716\nFILEFLAGSMASK 0x3f\nFILEFLAGS 0\n'
+    rc.write_text('LANGUAGE 9,1\n1 VERSIONINFO\nFILEVERSION ' + dx_level.file_version() + '\n'
+                  'PRODUCTVERSION ' + dx_level.file_version() + '\nFILEFLAGSMASK 0x3f\nFILEFLAGS 0\n'
                   'FILEOS 0x40004\nFILETYPE 2\nBEGIN\nEND\n')
     resource = out / 'dsetup-version.res'
     run(['llvm-rc', '/fo', resource, rc])
@@ -547,7 +547,7 @@ def stage_reused(folder, store, pe_dir=None):
         shutil.copyfile(source, out / name)
         raw = (out / name).read_bytes()
         row = {'name': name, 'path': name, 'base': entry['base'], 'size': entry['size_of_image'],
-               'sha256': entry['sha256'], 'version': pe_version(raw),
+               'sha256': entry['sha256'], 'version': win98_versions.staged(name, pe_version(raw)),
                'license': entry['license'], 'wine_reused': True, 'origin': STAGED_ORIGIN}
         if name in replaced:
             row['replaces_census_placeholder_sha256'] = replaced[name]

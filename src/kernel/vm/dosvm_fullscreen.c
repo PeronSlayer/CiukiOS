@@ -1599,7 +1599,7 @@ bool dosvm_fullscreen_input(uint16_t type, uint16_t code, int32_t value)
     if (type==INPUT_KEY) dosvm_kbd_event(v,code,value);
     else if (type==INPUT_REL && code==INPUT_WHEEL)
         dosvm_mouse_wheel(v,value<-32767 ? 32767 : value>32767 ? -32767 : -value);
-    else if (type==INPUT_REL && code!=INPUT_WHEEL)
+    else if (type==INPUT_REL && code<=INPUT_Y)   /* fx-usbhid: HWHEEL has no DOS mouse form */
         dosvm_mouse_event(v,code==INPUT_X ? value : 0,code==INPUT_Y ? value : 0,v->mouse.buttons);
     else if (type==INPUT_BTN && code<=INPUT_MIDDLE)
         dosvm_mouse_event(v,0,0,value ? v->mouse.buttons|(1u<<code) : v->mouse.buttons&~(1u<<code));

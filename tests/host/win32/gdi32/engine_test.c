@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <time.h>
 static unsigned damage_count;
 static RECT last_damage;
@@ -470,7 +471,112 @@ static void palettes(void) {
   test_reset();
   puts("PASS palettes");
 }
+/* fx-inst-sysfacts: LineDDA (Windows 95/98 GDI32; Inno Setup imports it). */
+static int dda_points[64][2], dda_count;
+static void W32API dda_point(int x, int y, intptr_t data) {
+  assert(data == 77 && dda_count < 64);
+  dda_points[dda_count][0] = x; dda_points[dda_count][1] = y; dda_count++;
+}
+extern BOOL W32API LineDDA(int, int, int, int, void (W32API *)(int, int, intptr_t), intptr_t);
+static void line_dda(void) {
+  dda_count = 0;
+  assert(LineDDA(0, 0, 4, 2, dda_point, 77) && dda_count == 4);   /* end point excluded */
+  static const int horizontal[4][2] = {{0, 0}, {1, 0}, {2, 1}, {3, 1}}; /* Wine objects.c DDA */
+  for (int i = 0; i < 4; i++) assert(dda_points[i][0] == horizontal[i][0] && dda_points[i][1] == horizontal[i][1]);
+  dda_count = 0;
+  assert(LineDDA(5, 5, 5, 1, dda_point, 77) && dda_count == 4 && dda_points[3][0] == 5 && dda_points[3][1] == 2);
+  dda_count = 0;
+  assert(LineDDA(3, 3, 3, 3, dda_point, 77) && dda_count == 0);
+  assert(!LineDDA(0, 0, 1, 1, 0, 77));
+}
+/* fx-inst-sysfacts round 2: graphics mode and world transforms (Windows 98
+ * and Wine 10.0 semantics), GetICMProfile, GetEnhMetaFile. XFORM is six
+ * IEEE singles; the bits are written by hand (the GDI builtin has no FPU,
+ * the test does). */
+extern int W32API GetGraphicsMode(HDC);
+extern int W32API SetGraphicsMode(HDC, int);
+extern BOOL W32API GetWorldTransform(HDC, uint32_t *);
+extern BOOL W32API SetWorldTransform(HDC, const uint32_t *);
+extern BOOL W32API ModifyWorldTransform(HDC, const uint32_t *, DWORD);
+extern BOOL W32API GetICMProfileA(HDC, DWORD *, char *);
+extern BOOL W32API GetICMProfileW(HDC, DWORD *, WCHAR *);
+extern HGDIOBJ W32API GetEnhMetaFileA(const char *);
+extern DWORD W32API GetEnhMetaFileBits(HGDIOBJ, DWORD, void *);
+static uint32_t fbits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+static float bitsf(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
+static void world_and_profiles(void) {
+  uint32_t pixels[64 * 48] = {0};
+  struct w32_dib s = test_dib(pixels, 64, 48, 32, 0, 1);
+  HDC dc = dc_for(&s);
+  uint32_t x[6];
+  assert(GetGraphicsMode(dc) == 1);
+  assert(GetWorldTransform(dc, x) && bitsf(x[0]) == 1.0f && bitsf(x[3]) == 1.0f && !x[1] && !x[2] && !x[4] && !x[5]);
+  const uint32_t scale[6] = {fbits(2.0f), 0, 0, fbits(3.0f), fbits(5.0f), fbits(-1.0f)};
+  assert(!SetWorldTransform(dc, scale));                       /* GM_COMPATIBLE: fails */
+  assert(!SetGraphicsMode(dc, 3) && !SetGraphicsMode(dc, 0));   /* > GM_LAST, <= 0 */
+  assert(SetGraphicsMode(dc, 2) == 1 && GetGraphicsMode(dc) == 2);
+  const uint32_t singular[6] = {fbits(1.0f), fbits(2.0f), fbits(2.0f), fbits(4.0f), 0, 0};
+  assert(!SetWorldTransform(dc, singular));                     /* zero determinant */
+  assert(SetWorldTransform(dc, scale));
+  assert(GetWorldTransform(dc, x) && !memcmp(x, scale, sizeof(scale)));
+  POINT q = {10, 10};
+  assert(LPtoDP(dc, &q, 1) && q.x == 25 && q.y == 29);          /* 2*10+5, 3*10-1 */
+  assert(DPtoLP(dc, &q, 1) && q.x == 10 && q.y == 10);
+  /* Wine combine_transform: LEFTMULTIPLY = xform * world. */
+  const uint32_t shift[6] = {fbits(1.0f), 0, 0, fbits(1.0f), fbits(1.0f), fbits(2.0f)};
+  assert(ModifyWorldTransform(dc, shift, 2));
+  assert(GetWorldTransform(dc, x) && bitsf(x[4]) == 7.0f && bitsf(x[5]) == 5.0f);   /* (1,2)*M + (5,-1) */
+  assert(ModifyWorldTransform(dc, shift, 3));                   /* RIGHTMULTIPLY: world * xform */
+  assert(GetWorldTransform(dc, x) && bitsf(x[4]) == 8.0f && bitsf(x[5]) == 7.0f);
+  const uint32_t rotate[6] = {0, fbits(1.0f), fbits(-1.0f), 0, 0, 0};   /* 90 degrees */
+  assert(SetWorldTransform(dc, rotate));
+  q = (POINT){3, 4};
+  assert(LPtoDP(dc, &q, 1) && q.x == -4 && q.y == 3);
+  assert(DPtoLP(dc, &q, 1) && q.x == 3 && q.y == 4);
+  assert(!ModifyWorldTransform(dc, rotate, 4) && !ModifyWorldTransform(dc, 0, 2));
+  assert(ModifyWorldTransform(dc, 0, 1));                       /* MWT_IDENTITY */
+  assert(GetWorldTransform(dc, x) && bitsf(x[0]) == 1.0f && !x[4]);
+  assert(SetGraphicsMode(dc, 1) == 2);
+  /* ICM: the Windows 98 sRGB profile path, Wine's buffer rules. */
+  DWORD size = 0;
+  char name[128];
+  assert(!GetICMProfileA(dc, &size, 0) && size == 53);
+  size = 10;
+  assert(!GetICMProfileA(dc, &size, name) && size == 53);
+  size = sizeof(name);
+  assert(GetICMProfileA(dc, &size, name) && !strcmp(name, "C:\\WINDOWS\\SYSTEM\\COLOR\\sRGB Color Space Profile.icm"));
+  WCHAR wide[128];
+  size = 128;
+  assert(GetICMProfileW(dc, &size, wide) && wide[0] == 'C' && !wide[52] && size == 53);
+  assert(!GetICMProfileA(0, &size, name));
+  /* GetEnhMetaFileA: a metafile written to disk loads back byte for byte;
+   * a file that is not an EMF fails. */
+  HDC meta = CreateEnhMetaFileA(dc, 0, 0, 0);
+  assert(meta && Rectangle(meta, 1, 1, 9, 9));
+  HGDIOBJ emf = CloseEnhMetaFile(meta);
+  DWORD n = GetEnhMetaFileBits(emf, 0, 0);
+  uint8_t *bits = malloc(n), *back = malloc(n);
+  assert(bits && back && GetEnhMetaFileBits(emf, n, bits) == n);
+  char path[512];
+  assert(getcwd(path, 400));
+  strcat(path, "/build/host/win32/gdi32-getenh.emf");
+  FILE *f = fopen(path, "wb");
+  assert(f && fwrite(bits, 1, n, f) == n && !fclose(f));
+  HGDIOBJ loaded = GetEnhMetaFileA(path);
+  assert(loaded && GetEnhMetaFileBits(loaded, n, back) == n && !memcmp(bits, back, n));
+  f = fopen(path, "wb");
+  assert(f && fwrite("not a metafile", 1, 14, f) == 14 && !fclose(f));
+  assert(!GetEnhMetaFileA(path));
+  assert(!GetEnhMetaFileA("/nonexistent/x.emf"));
+  unlink(path);
+  free(bits);
+  free(back);
+  test_reset();
+  puts("PASS fx-inst-sysfacts GDI: graphics mode, world transforms, ICM profile, GetEnhMetaFileA");
+}
 static void drawing(void) {
+  line_dda();
+  world_and_profiles();
   uint32_t pixels[64 * 48] = {0};
   struct w32_dib s = test_dib(pixels, 64, 48, 32, 0, 1);
   HDC dc = dc_for(&s);

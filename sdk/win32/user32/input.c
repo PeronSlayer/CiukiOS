@@ -2,6 +2,24 @@
 #include "../../../apps/desktop/input_text.h"
 #include "internal.h"
 #include <w32/controls.h>
+#include <w32/services.h>
+extern HANDLE W32API GetModuleHandleA(const char *);
+/* fx-usbhid: the process image's MajorSubsystemVersion (kernel32
+ * GetProcessVersion reads the same optional-header field). */
+static unsigned image_subsystem_major(void) {
+  static int cached = -1;
+  if (cached < 0) {
+    const uint8_t *base = (const uint8_t *)GetModuleHandleA(0);
+    uint32_t nt = 0;
+    uint16_t major = 0;
+    if (base) {
+      w32_copy(&nt, base + 60, 4);
+      w32_copy(&major, base + nt + 24 + 48, 2);
+    }
+    cached = major;
+  }
+  return (unsigned)cached;
+}
 static uint8_t async_keys[256], lock_keys[256], key_vks[0x201];
 UINT u32_pointer_changing;
 
@@ -227,6 +245,22 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
         delta = -32760;
       wp |= (uint32_t)(uint16_t)delta << 16;
       lp = (uint16_t)p.x | ((uint32_t)(uint16_t)p.y << 16);
+    } else if (e->type == CIUKI_INPUT_HWHEEL) {
+      /* fx-usbhid: WM_MOUSEHWHEEL (0x020E) exists from Windows Vista on
+       * (Microsoft "WM_MOUSEHWHEEL message"): a program linked for Windows
+       * 98/2000/XP never receives it, as on those systems; an image whose
+       * MajorSubsystemVersion is 6 or later receives it as Vista sends it,
+       * WHEEL_DELTA units, positive to the right. */
+      if (image_subsystem_major() < 6)
+        return;
+      m = 0x020Eu;
+      int64_t delta = (int64_t)e->value * 120;
+      if (delta > 32760)
+        delta = 32760;
+      if (delta < -32760)
+        delta = -32760;
+      wp |= (uint32_t)(uint16_t)delta << 16;
+      lp = (uint16_t)p.x | ((uint32_t)(uint16_t)p.y << 16);
     } else if (e->type == CIUKI_INPUT_BUTTON) {
       UINT button = e->code == 1   ? 1
                     : e->code == 2 ? 2
@@ -383,8 +417,76 @@ HWND W32API SetActiveWindow(HWND h) {
   }
   return old;
 }
+/* fx-wormsauto: SetForegroundWindow of another process's window. Windows
+ * activates any top-level window for the process the user is working in
+ * (Microsoft Learn, SetForegroundWindow; Windows 98 grants it to the
+ * foreground process), and Wine 10.0 win32u/input.c set_foreground_window
+ * hands the activation of a window of another thread to that thread with
+ * a notify message (WM_WINE_SETACTIVEWINDOW). Here the desktop connection
+ * that can activate the window belongs to its process, so the request goes
+ * to the window's thread (U32_FOREGROUND), which activates it as its own
+ * SetForegroundWindow does. Before, the call failed with 1400 for every
+ * window of another process: the Visual Basic runtime's AppActivate (the
+ * Worms Armageddon CD autorun's "Switching to existing Setup") left the
+ * first instance where it was. */
+/* fx-wormsauto: the reason a foreground request was refused. */
+static void foreground_record(HWND h, const char *reason, DWORD detail) {
+  extern int wsprintfA(char *, const char *, ...);
+  DWORD saved = GetLastError();
+  char line[160];
+  wsprintfA(line, "[user32] foreground refused hwnd=%08x reason=%s detail=%u pid=%u", U32_PTR(h),
+            reason, detail, (unsigned)u32_pid());
+#ifdef W32_HOST_MODEL
+  const struct w32_services *s = w32_get_services ? w32_get_services() : 0;
+  if (s && s->diagnostic)
+    s->diagnostic(s->opaque, "info", "user32.dll", line);
+#else
+  u32_backend.gate(CIUKI_SYS_DEBUG_WRITE, U32_PTR(line), w32_strlen(line), 0);
+#endif
+  SetLastError(saved);
+}
+static BOOL foreign_foreground(HWND h) {
+  struct w32r_window v;
+  for (UINT i = 0; h && i < 64 && u32_directory_window(h, &v, 0) && v.parent; i++)
+    h = (HWND)(uintptr_t)v.parent; /* its top-level window */
+  if (!h || !IsWindow(h) || !IsWindowVisible(h)) {
+    foreground_record(h, h && IsWindow(h) ? "hidden" : "no-window", 0);
+    return u32_fail(1400);
+  }
+  if (!SendNotifyMessageA(h, U32_FOREGROUND, 0, 0)) {
+    foreground_record(h, "notify", GetLastError());
+    return 0;
+  }
+  return 1;
+}
+/* The window's own thread: activate it, or, when the program left it
+ * hidden or disabled (a Visual Basic ThunderRT5Main), the visible enabled
+ * window it owns that is highest in the stacking order, as activating a
+ * hidden owner from the taskbar does (GetLastActivePopup). */
+LRESULT u32_foreground_request(HWND h) {
+  struct u32_window *w = u32_root(u32_window(h));
+  if (!w)
+    return 0;
+  struct u32_window *target = w;
+  if (!IsWindowVisible(w->handle) || (w->style & WS_DISABLED)) {
+    target = 0;
+    for (UINT i = 0; i < U32_WINDOWS; i++) {
+      struct u32_window *q = &u32_windows[i];
+      if (q->handle && !q->parent && q->owner == w->handle && IsWindowVisible(q->handle) &&
+          !(q->style & WS_DISABLED) && (!target || q->z > target->z))
+        target = q;
+    }
+  }
+  if (!target) {
+    foreground_record(h, "hidden-owner", 0);
+    return 0;
+  }
+  return SetForegroundWindow(target->handle);
+}
 BOOL W32API SetForegroundWindow(HWND h) {
   U32_GUARD;
+  if (h && !u32_window(h))
+    return foreign_foreground(h);
   struct u32_window *w = u32_root(u32_window(h));
   if (!w || !IsWindowVisible(w->handle))
     return u32_fail(1400);

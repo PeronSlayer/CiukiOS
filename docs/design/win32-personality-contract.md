@@ -1193,6 +1193,7 @@ in the process's `[win32] start` record.
 | `dll-native` | Prefer the application's copy of a named non-core DLL. |
 | `fpu-cw` | Set the initial x87 control word. |
 | `w-stubs` | Make named Unicode functions fail with `ERROR_CALL_NOT_IMPLEMENTED`, as Windows 9x did. |
+| `ddraw-wined3d` | Load Wine 9's DirectDraw with Direct3D 1-7 over WineD3D (builtin `wineddraw.dll`, module name `ddraw.dll`) instead of the authored DirectDraw (fx-d3dinteg). |
 
 ## Error reporting and diagnostics
 

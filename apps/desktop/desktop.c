@@ -1615,6 +1615,8 @@ static void performance_sample(struct desktop *d, uint64_t now)
     if (publish) { next_publication=now+60000000000ull; accel_record(d,now); }
     /* Reset the loop counters every sample even when its record is quiet. */
     { char line[160]; int n=loop_record_line(line,sizeof(line),now,d->sample_ns); if (n && publish) (void)write(STDERR_FILENO,line,(size_t)n); }
+    /* fx-q3perf4: every sample with a lease held, not once a minute. */
+    { char line[200]; int n=desk_lease_record_line ? desk_lease_record_line(line,sizeof(line),d->sample_ns) : 0; if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
     if (verbose_boot) {
         const struct desk_frame_stats *s=&d->sample;
         char line[CFG_LOG_MAX];
@@ -4316,6 +4318,7 @@ int main(int argc, char **argv)
     d->display_info=ciuki_display_info;
     d->pointer_position=logon_session ? desk_native_pointer_position : NULL;
     d->pointer_track=logon_session ? DESK_NATIVE_POINTER_TRACK : NULL;   /* fx-t31-ui */
+    d->lease_route=logon_session ? DESK_NATIVE_LEASE_ROUTE : NULL;   /* fx-dinputdirect */
     d->pointer_resync=logon_session;
     d->gfx_benchmark=gfx_benchmark;
     if (desk_load_portrait(portrait)) { fprintf(stderr,"desktop: approved Ciuki asset unavailable\n"); free(portrait); free(d); return gate_setup_error(gate,GATE_SETUP_PORTRAIT,EIO); }
@@ -4746,6 +4749,7 @@ int main(int argc, char **argv)
             }
         }
         desk_pointer_tick(d);
+        desk_lease_route_tick(d);   /* fx-dinputdirect: arm/disarm the kernel's mouse route */
         uint64_t sleep_now=monotonic();
         desktop_watchdog_loop(sleep_now,d->power.state!=0);
         uint64_t timer=d->shell && !gate && !d->power.state ? mixer_poll_next : UINT64_MAX;

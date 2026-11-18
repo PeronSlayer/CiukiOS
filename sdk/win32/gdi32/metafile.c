@@ -22,11 +22,15 @@ __declspec(dllimport) void *W32API CreateFileA(const char *, DWORD, DWORD,
 __declspec(dllimport) BOOL W32API WriteFile(void *, const void *, DWORD,
                                             DWORD *, void *);
 __declspec(dllimport) BOOL W32API CloseHandle(void *);
+__declspec(dllimport) BOOL W32API ReadFile(void *, void *, DWORD, DWORD *, void *);
+__declspec(dllimport) DWORD W32API GetFileSize(void *, DWORD *);
 #else
 extern void *W32API CreateFileA(const char *, DWORD, DWORD, void *, DWORD,
                                 DWORD, void *);
 extern BOOL W32API WriteFile(void *, const void *, DWORD, DWORD *, void *);
 extern BOOL W32API CloseHandle(void *);
+extern BOOL W32API ReadFile(void *, void *, DWORD, DWORD *, void *);
+extern DWORD W32API GetFileSize(void *, DWORD *);
 #endif
 #define WMF_LIMIT (16u << 20)
 #include "metafile_records.h"
@@ -911,6 +915,47 @@ HGDIOBJ W32API CopyEnhMetaFileA(HGDIOBJ h, const char *file) {
   if (!o || (file && !write_file(file, o->u.meta.bits, o->u.meta.size)))
     return 0;
   return meta_new(GDI_ENHMETAFILE, o->u.meta.bits, o->u.meta.size);
+}
+/* fx-inst-sysfacts round 2: GetEnhMetaFileA/W (Windows 95/98 GDI32; Acrobat
+ * Reader imports it). As Wine 10.0 dlls/gdi32/enhmetafile.c GetEnhMetaFileW:
+ * the file is opened for reading, shared for reading, and must hold an
+ * enhanced metafile (EMR_HEADER with the " EMF" signature); anything else
+ * fails. The bytes are copied into a metafile object (SetEnhMetaFileBits). */
+HGDIOBJ W32API GetEnhMetaFileA(const char *file) {
+  GDI_GUARD;
+  if (!file) {
+    SetLastError(87);
+    return 0;
+  }
+  void *f = CreateFileA(file, 0x80000000u /* GENERIC_READ */, 1 /* FILE_SHARE_READ */, 0,
+                        3 /* OPEN_EXISTING */, 0, 0);
+  if (!f || f == (void *)(intptr_t)-1)
+    return 0;
+  DWORD high = 0, size = GetFileSize(f, &high), got = 0;
+  uint8_t *bits = 0;
+  HGDIOBJ result = 0;
+  if (size == 0xffffffffu || high || size < 88 || size > WMF_LIMIT)
+    SetLastError(13);                       /* ERROR_INVALID_DATA */
+  else if (!(bits = gdi_alloc(size)))
+    SetLastError(8);
+  else if (!ReadFile(f, bits, size, &got, 0) || got != size)
+    SetLastError(30);                       /* ERROR_READ_FAULT */
+  else if (!valid_emf(bits, size))
+    SetLastError(13);
+  else
+    result = meta_new(GDI_ENHMETAFILE, bits, size);
+  if (bits)
+    gdi_free(bits, size);
+  CloseHandle(f);
+  return result;
+}
+HGDIOBJ W32API GetEnhMetaFileW(const WCHAR *file) {
+  char name[260];
+  if (!file) {
+    SetLastError(87);
+    return 0;
+  }
+  return narrow_name(file, name) ? GetEnhMetaFileA(name) : 0;
 }
 
 /* ---- EMF mapping ------------------------------------------------------- */

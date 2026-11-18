@@ -324,15 +324,24 @@ BOOL gl_present(struct gl_context *c, int front) {
       if (!copy) return 0;
       pixels = copy;
     }
-    for (unsigned y = 0; copy && y < lease.height; y++)
-      for (unsigned x = 0; x < lease.width; x++) {
-        unsigned p = source[y * c->sw.width + x];
-        if (lease.bpp == 32)
-          w32_put32(copy + y * lease.pitch + x * 4, p);
-        else
-          w32_put16(copy + y * lease.pitch + x * 2,
-                    ((p >> 8) & 0xf800) | ((p >> 5) & 0x7e0) | ((p >> 3) & 31));
-      }
+    /* fx-hlfix: whole-word stores and inline RGB565 packing; a call to the
+     * out-of-line byte helpers per pixel cost several ms per 640x480 frame
+     * (Half-Life's OpenGL renderer at 16 bpp on the copy path). */
+    for (unsigned y = 0; copy && y < lease.height; y++) {
+      const uint32_t *row = source + y * c->sw.width;
+      uint8_t *out = copy + y * lease.pitch;
+      if (lease.bpp == 32)
+        for (unsigned x = 0; x < lease.width; x++) {
+          uint32_t p = row[x];
+          __builtin_memcpy(out + x * 4, &p, 4);
+        }
+      else
+        for (unsigned x = 0; x < lease.width; x++) {
+          uint32_t p = row[x];
+          uint16_t v = (uint16_t)(((p >> 8) & 0xf800u) | ((p >> 5) & 0x7e0u) | ((p >> 3) & 31u));
+          __builtin_memcpy(out + x * 2, &v, 2);
+        }
+    }
     struct ciuki_w32_display_args a = {.header = {1, sizeof(a), W32_DISPLAY, 0},
                                        .action = W32_DISPLAY_FRAME,
                                        .token = lease.token,

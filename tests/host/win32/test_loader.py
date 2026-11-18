@@ -92,6 +92,25 @@ class LoaderTests(unittest.TestCase):
                 self.assertEqual(records,['[win32] load '+name+' newer-subsystem-version'] if major>5 else [])
                 self.assertNotIn('[win32] load image newer-subsystem-version',out)
 
+    def test_fx_inst_sysfacts_reserved_preferred_base_is_relocated(self):
+        """A relocatable application image whose preferred base lies in the
+        builtin region (0x70000000 and above) is relocated, as Windows does
+        for an unavailable base: setups ship Microsoft system DLLs preferring
+        such bases (COMCAT.DLL, SHFOLDER.DLL as Inno Setup's _shfoldr.dll),
+        refused before with image-address-range. Without relocations the
+        image keeps the refusal."""
+        specs={s['id']:s for s in fixtures.manifests()}
+        folder=self.out/'reserved-base';folder.mkdir(exist_ok=True)
+        for name,base,expected in (('reloc-highlow',0x7d000000,'PASS load'),('reloc-highlow',0x7ffe0000,'PASS load'),
+                                   ('no-reloc-dll',0x7d000000,'REFUSE image-address-range 193')):
+            with self.subTest(fixture=name,base=hex(base)):
+                raw=bytearray(fixtures.synthetic(specs[name]));struct.pack_into('<I',raw,fixtures.O+28,base)
+                path=folder/f'{name}-{base:x}.dll';path.write_bytes(raw)
+                out=self.command(self.h0,'load',path,folder,'observe',expected=0 if expected.startswith('PASS') else 1)
+                self.assertIn(expected,out)
+                if expected.startswith('PASS'):
+                    self.assertIn('relocated-from-reserved-base',out)
+
     def test_runtime_models(self):
         for mode in ('heap','critical','strings','seh','loader','relocations','resources','stubs','heap-exceptions','process-exit'):
             with self.subTest(mode=mode): self.assertIn('PASS ',self.command(self.units,mode,self.images))
@@ -107,9 +126,12 @@ class LoaderTests(unittest.TestCase):
                 for i,name in enumerate(('exe','current','system','windows','path')):
                     directory=store/name;directory.mkdir()
                     if i>=chosen: (directory/'ordinary.dll').write_bytes(raw)
-                (store/'known.dll').write_bytes(known)
+                (store/'known.dll').write_bytes(known);wine=bytearray(raw);struct.pack_into('<I',wine,fixtures.O+28,0x70030000);(store/'wine-known.dll').write_bytes(wine)
                 expected=('exe','current','system','windows','path')[chosen]+'\\ordinary.dll'
-                self.assertIn('PASS search-order-builtin',self.command(self.units,'search',store,expected))
+                result=self.command(self.units,'search',store,expected)
+                self.assertIn('PASS search-order-builtin',result)
+                self.assertIn('PASS fx-d3dinteg ddraw-wined3d alias',result)
+                self.assertIn('PASS fx-d3dinteg ddraw-wined3d(hw.dll)',result)
 
     def test_altered_search_uses_top_dll_folder_and_restores_normal_order(self):
         import shutil

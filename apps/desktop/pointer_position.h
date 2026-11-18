@@ -24,4 +24,15 @@ static inline int desk_native_pointer_track(struct desktop *d, const struct ciuk
 #else
 #define DESK_NATIVE_POINTER_TRACK NULL
 #endif
+/* fx-dinputdirect: the kernel's mouse route to the full-screen lease holder. */
+#ifdef INPUT_LEASE_ROUTE
+static inline int desk_native_lease_route(struct desktop *d, struct ciuki_input_lease *s)
+{
+    if (ciuki_devctl(d->input,INPUT_LEASE_ROUTE,s,sizeof(*s))) return -errno;
+    return 0;
+}
+#define DESK_NATIVE_LEASE_ROUTE desk_native_lease_route
+#else
+#define DESK_NATIVE_LEASE_ROUTE NULL
+#endif
 #endif

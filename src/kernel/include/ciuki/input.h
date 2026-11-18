@@ -12,7 +12,7 @@
 enum input_type { INPUT_KEY = 1, INPUT_REL, INPUT_BTN, INPUT_TEXT, INPUT_RESYNC, INPUT_ABS };
 enum input_hid_type { INPUT_USAGE = 7, INPUT_CONSUMER, INPUT_JOY_AXIS,
     INPUT_JOY_HAT, INPUT_JOY_BUTTON, INPUT_DEVICE };
-enum input_axis { INPUT_X, INPUT_Y, INPUT_WHEEL };
+enum input_axis { INPUT_X, INPUT_Y, INPUT_WHEEL, INPUT_HWHEEL };   /* fx-usbhid: HWHEEL, USB only */
 enum input_button { INPUT_LEFT, INPUT_RIGHT, INPUT_MIDDLE, INPUT_SIDE, INPUT_EXTRA };
 enum input_source { INPUT_NATIVE = 1, INPUT_FIRMWARE, INPUT_USB };
 /* Live producers, independent of the boot-time i8042 activation result.
@@ -48,6 +48,10 @@ void input_hid_event(uint16_t type, uint16_t code, int32_t value, uint32_t devic
  * filter and only while the queue feeds the trusted domain; code is the
  * CIUKI_SECURITY_SECURE_* reason. Grants deliver it to LOGON_UI alone. */
 enum { INPUT_ATTENTION = 13 };
+/* fx-usbhid: an absolute pointer position (USB tablet, digitizer): value =
+ * x | y << 16, each 0..65535 over the screen (Windows MOUSEEVENTF_ABSOLUTE
+ * normalized coordinates). USB/serial producers only. */
+enum { INPUT_POINTER_ABS = 14 };
 bool input_secure_trusted(void);
 void input_secure_domain(bool trusted, uint32_t attention);
 void input_secure_stats(uint64_t *discarded, uint64_t *attentions);

@@ -72,6 +72,9 @@
 /* fx-t31-ui: weak, so the host replays linking this decoder alone keep
  * building without the tracker. */
 extern void pointer_track_motion(unsigned, int32_t, uint32_t) __attribute__((weak));
+#ifndef PTRACK_ABSOLUTE
+#define PTRACK_ABSOLUTE 2u   /* ciuki/pointer_track.h: the absolute-position axis */
+#endif
 extern void pointer_track_disarm(void) __attribute__((weak));
 #include <ciuki/init.h>
 #include <ciuki/timing.h>
@@ -136,6 +139,8 @@ static struct controller native;
 static unsigned input_sleep_mode;
 #pragma weak biosvm_input_power_pause
 extern bool dosvm_fullscreen_input(uint16_t,uint16_t,int32_t) __attribute__((weak));
+extern bool lease_input_divert(uint16_t,uint16_t,int32_t,uint64_t) __attribute__((weak));
+extern void lease_input_disarm(const char *) __attribute__((weak));
 static unsigned usb_devices;
 static unsigned repeat_delay = 1, repeat_speed = 31, lock_leds;
 static unsigned programmed_repeat = ~0u, programmed_leds = ~0u;
@@ -292,6 +297,8 @@ void input_secure_domain(bool trusted, uint32_t attention)
     struct input_queue *q = &native.queue;
     if (secure_trusted != trusted) {
         secure_trusted = trusted;
+        /* fx-dinputdirect: the trusted console takes the mouse back first. */
+        if (trusted && lease_input_disarm) lease_input_disarm("secure");
         /* fx-t31-ui: the other domain's desktop publishes its own pointer. */
         if (pointer_track_disarm) pointer_track_disarm();
         if (dosvm_fullscreen_input) dosvm_fullscreen_input(INPUT_RESYNC,0,0);
@@ -345,13 +352,20 @@ static void enqueue(struct controller *c, uint16_t type, uint16_t code, int32_t 
 {
     /* sec-k07: a trusted console never feeds a DOS full-screen guest. */
     if (c==&native && dosvm_fullscreen_input && !secure_trusted && dosvm_fullscreen_input(type,code,value)) return;
+    /* fx-dinputdirect: mouse input of a full-screen lease holder that has the
+     * pointer captured goes to it here (proc/lease_input.c); never with the
+     * trusted console, never from another controller. */
+    if (c==&native && lease_input_divert && !secure_trusted && lease_input_divert(type,code,value,tick)) return;
     if (c->queue.stats.pending == INPUT_CAPACITY) queue_resync(c, tick);
     queue_event(c, type, code, value, tick, 0);
     /* fx-t31-ui: the hardware pointer follows the motion now, not at the
      * desktop's next frame (Windows 3.1 DDK MoveCursor: mouse-interrupt
      * time); drivers/pointer_track.c. */
-    if (c==&native && type==INPUT_REL && code!=INPUT_WHEEL && pointer_track_motion)
+    if (c==&native && type==INPUT_REL && code<=INPUT_Y && pointer_track_motion)
         pointer_track_motion(code==INPUT_Y, value, c->queue.sequence);
+    /* fx-usbhid: an absolute pointer moves the hardware pointer the same way. */
+    if (c==&native && type==INPUT_POINTER_ABS && pointer_track_motion)
+        pointer_track_motion(PTRACK_ABSOLUTE, value, c->queue.sequence);
 }
 
 static void key_emit(struct controller *c, uint16_t code, bool down, uint64_t tick)
@@ -505,8 +519,10 @@ static void input_external_event(uint16_t type, uint16_t code, int32_t value, ge
             (void)pointer_transition(&native, code, false, tick);
         } else drop = value ? "button_refcount" : "unbalanced_release";
         masked_refs = *refs;
-    } else if (type == INPUT_REL && code <= INPUT_WHEEL && value)
+    } else if (type == INPUT_REL && code <= INPUT_HWHEEL && value)   /* fx-usbhid: HWHEEL */
         enqueue(&native, INPUT_REL, code, value, tick);
+    else if (type == INPUT_POINTER_ABS && !code)   /* fx-usbhid: USB tablets */
+        enqueue(&native, INPUT_POINTER_ABS, 0, value, tick);
     native.event_source = 0; native.event_generation = 0;
     irq_restore(f);
     /* Diagnostics must not hold the queue's IRQ exclusion across serial I/O. */

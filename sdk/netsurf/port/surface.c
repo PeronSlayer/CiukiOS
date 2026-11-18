@@ -369,6 +369,14 @@ void ciuki_browser_input(struct ciuki_browser_surface *s,const struct ciuki_inpu
         if(detents<0)detents=-detents;
         if(detents>(CIUKI_BROWSER_EVENTS-s->count)/2)detents=(CIUKI_BROWSER_EVENTS-s->count)/2;
         while(detents--) { e.type=NSFB_EVENT_KEY_DOWN;push(s,e);e.type=NSFB_EVENT_KEY_UP;push(s,e); } return;
+    case CIUKI_INPUT_HWHEEL: {
+        /* fx-usbhid: a USB mouse's horizontal wheel; buttons 6/7 (patch 0034). */
+        if(s->mouse_y<CIUKI_BROWSER_TOP || s->mouse_y>=(int)s->current.info.height-CIUKI_BROWSER_STATUS)return;
+        e.value.keycode=in->value>0?NSFB_KEY_MOUSE_7:NSFB_KEY_MOUSE_6;
+        int64_t steps=in->value<0 ? -(int64_t)in->value : in->value;
+        if(steps>(CIUKI_BROWSER_EVENTS-s->count)/2)steps=(CIUKI_BROWSER_EVENTS-s->count)/2;
+        while(steps--) { e.type=NSFB_EVENT_KEY_DOWN;push(s,e);e.type=NSFB_EVENT_KEY_UP;push(s,e); } return;
+    }
     default:return;
     }
 }

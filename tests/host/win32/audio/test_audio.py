@@ -89,7 +89,7 @@ class Audio(unittest.TestCase):
                 self.assertTrue({'DllGetClassObject','DllCanUnloadNow'} <= export_sets[dll])
                 self.assertEqual(next(e['ordinal'] for e in exports if 'DirectSoundCreate' in e['names']),1)
                 self.assertEqual(next(e['ordinal'] for e in exports if 'DirectSoundCreate8' in e['names']),11)
-                for name,ordinal in {'DirectSoundCaptureCreate':6,'DirectSoundCaptureEnumerateA':7,
+                for name,ordinal in {'GetDeviceID':9,'DirectSoundFullDuplexCreate':10,'DirectSoundCaptureCreate':6,'DirectSoundCaptureEnumerateA':7,
                                      'DirectSoundCaptureEnumerateW':8,'DirectSoundCaptureCreate8':12}.items():
                     self.assertEqual(next(e['ordinal'] for e in exports if name in e['names']),ordinal)
             coverage=json.loads((out/(dll+'-coverage.json')).read_text())
@@ -160,7 +160,9 @@ class Audio(unittest.TestCase):
         imports={i['dll'].lower():set(i['symbols']) for i in census.inspect(image.read_bytes())['imports']}
         self.assertEqual(imports['ole32.dll'],{'CoInitialize','CoUninitialize','CoCreateInstance'})
         print('PASS real PE COM fixture compilation and OLE32 imports')
-        old_core=upper.CORE
+        old_core,old_build=upper.CORE,upper.BUILD
+        # Optional read-only cache of the qualified reused PEs (same variable as test_is5boot); never written.
+        upper.BUILD=Path(os.environ.get('CIUKI_IS5_UPPER',upper.BUILD))
         try:
             upper.CORE=getattr(self.__class__,'pe_store',None)
             if upper.CORE is None:
@@ -205,4 +207,4 @@ class Audio(unittest.TestCase):
                     self.assertIn('GAME thread start',output)
                     service.assert_quiescent()
                 finally:service.close()
-        finally:upper.CORE=old_core
+        finally:upper.CORE,upper.BUILD=old_core,old_build

@@ -1,0 +1,42 @@
+{
+  "archive_sha256": "7cfd090a5395f5b76d95bb5defac8a312c8de4c070c1163b8b58da38330ca6ee",
+  "cflags": "--target=i686-windows -O2 -g0 -march=pentiumpro -mno-sse -mno-sse2 -mno-mmx -fno-ident",
+  "dlls": {
+    "d3d8.dll": {
+      "base": 1965228032,
+      "license": "LGPL-2.1-or-later",
+      "sha256": "9e33f9c01bf2da56d4bd5c719936417aac2a69273a033df2cad809dff973f3a6",
+      "size_of_image": 131072,
+      "staged_name": "d3d8.dll"
+    },
+    "d3d9.dll": {
+      "base": 1965359104,
+      "license": "LGPL-2.1-or-later",
+      "sha256": "b98b0baaa9c79a12b80bdd3f622bfb0ecc121cfd0e23241f38067b42ff054a12",
+      "size_of_image": 167936,
+      "staged_name": "d3d9.dll"
+    },
+    "ddraw.dll": {
+      "base": 1965555712,
+      "license": "LGPL-2.1-or-later",
+      "sha256": "56cf4645a359ff6c948c1fa70be5dd61b4db54625e2ab3a110d37ac66e1ccc35",
+      "size_of_image": 352256,
+      "staged_name": "wineddraw.dll"
+    },
+    "wined3d.dll": {
+      "base": 1962934272,
+      "license": "LGPL-2.1-or-later",
+      "sha256": "65ed61efbc40d186a2a1484e718acbe7d49fa0a4d8616364e49efb8da706d824",
+      "size_of_image": 2289664,
+      "staged_name": "wined3d.dll"
+    }
+  },
+  "image_staged": true,
+  "ldflags": "--no-default-config -Wl,-timestamp:0",
+  "platform_patch_sha256": "ebd642d6266f7cbd7c675875664230b65e4044272531418f64e0ba853ee21a7a",
+  "recipe_sha256": "3cd690a66613b5e8060c441861f65b28afba7968feda92a2d0576366df34f404",
+  "runtime_qualified": false,
+  "schema": 1,
+  "selection": "ddraw-wined3d@1 shim (SHIMS.INI or the AppCompat override); default: the authored ddraw.dll",
+  "version": "wine-9.0"
+}

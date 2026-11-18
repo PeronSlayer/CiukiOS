@@ -69,10 +69,13 @@ class SMBTests(unittest.TestCase):
                     required.update(entry['symbols'])
         self.assertTrue({'WNetGetLastErrorW', 'WNetRestoreConnectionW'} <= required)
         self.assertFalse(required - exports, 'shipped DLL imports missing: ' + str(sorted(required-exports)))
+        # fx-inst-sysfacts: the whole Windows 98 SE export list (Inno Setup
+        # imports WNetGetUniversalNameA statically).
+        self.assertFalse(mpr.WIN98_SE_EXPORTS - exports, sorted(mpr.WIN98_SE_EXPORTS - exports))
 
     def test_mpr(self):
         OUT.mkdir(parents=True, exist_ok=True)
-        sources = ['tests/host/net/mpr_test.c', 'sdk/win32/mpr/router.c', 'sdk/win32/services/bytes.c',
+        sources = ['tests/host/net/mpr_test.c', 'sdk/win32/mpr/router.c', 'sdk/win32/mpr/surface.c', 'sdk/win32/services/bytes.c',
                    'sdk/win32/shell/strings.c', 'sdk/win32/kernel32/text.c',
                    'src/kernel/fs/network_provider.c', 'src/kernel/fs/vfs_network.c']
         command = ['clang', '-std=c17', '-DFS_HOST', '-DW32_HOST_MODEL', '-D_POSIX_C_SOURCE=200809L',

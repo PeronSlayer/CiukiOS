@@ -699,6 +699,49 @@ static void restore_shell(void) {
   u32_winevent_reconnect();
   recovering=0;
 }
+/* fx-dinputdirect: while this program holds the full-screen display lease
+ * with the pointer captured, the kernel routes the mouse to it directly
+ * (proc/lease_input.c), as Windows 98's mouse VxD feeds DirectInput and
+ * USER's raw input queue without the shell. The records already have the
+ * desktop's form (raw delta for DirectInput, client position, button,
+ * wheel), so they enter the same dispatch as the desktop's
+ * RELATIVE_EVENT/MOTION/BUTTON packets, for the window that holds the
+ * pointer (exclusive DirectInput window, capture, foreground). */
+static void lease_input_drain(void) {
+#ifdef CIUKI_INPUT_LEASE_FD
+  if (!u32_input_exclusive && !u32_capture)
+    return;
+  BOOL leased = 0;
+  for (UINT i = 0; i < U32_WINDOWS && !leased; i++)
+    if (u32_windows[i].handle && u32_windows[i].lease.active)
+      leased = 1;
+  if (!leased)
+    return;
+  struct ciuki_input_event e[16];
+  for (UINT round = 0; round < 64; round++) {
+    int n = (int)u32_backend.gate(CIUKI_SYS_INPUT_READ, (DWORD)CIUKI_INPUT_LEASE_FD, U32_PTR(e), 16);
+    if (n <= 0 || n > 16)
+      return;
+    HWND target = u32_input_exclusive ? u32_input_exclusive : u32_capture ? u32_capture : u32_foreground;
+    struct u32_window *w = u32_root(u32_window(target));
+    for (int k = 0; w && w->wire && w->generation && k < n; k++) {
+      struct desk_packet p;
+      w32_fill(&p, 0, sizeof(p));
+      p.window_id = w->wire;
+      p.generation = w->generation;
+      p.event = e[k];
+      if (e[k].type == CIUKI_INPUT_MOTION) {
+        p.opcode = e[k].code == 1 ? DESK_V3_RELATIVE_EVENT : DESK_MOTION;
+        p.event.code = 0;
+      } else
+        p.opcode = e[k].type == CIUKI_INPUT_BUTTON ? DESK_BUTTON : DESK_MOTION;
+      u32_event(&p);
+    }
+    if (n < 16)
+      return;
+  }
+#endif
+}
 void u32_pump(void) {
   u32_session_pump();
   restore_shell();
@@ -725,6 +768,7 @@ void u32_pump(void) {
      * older than the next packet: take it first (Codex review P2). */
     deferred_drain(t);
   }
+  lease_input_drain();
   /* q3exec2: every window of the program is gone with the connection and
    * no new one can be shown; record it once on the serial log. */
   static BOOL lost;

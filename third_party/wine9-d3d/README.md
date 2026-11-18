@@ -86,6 +86,34 @@ does not authorize release or qualify a system image.
   enumerated outputs. D3D8/9 state updates preserve an existing focus-loss
   state; 9Ex presentation maps transport loss to device removal.
 
+fx-d3dinteg/fx-d3dhl (2026-11-18) add two changes to the same zero-fuzz patch:
+
+- WineD3D `wined3d_private.h`, `state.c`: the fx-d3dcaps legacy texture
+  environment helper takes `const uint32_t *` texture-stage states, the type
+  of `wined3d_state.texture_states`. The PE (i686-windows) build failed with
+  incompatible `DWORD *` (unsigned long) pointers; the native fixture build
+  had hidden it.
+- DirectDraw `surface.c` `ddraw_surface_create`: video memory surfaces with
+  `DDSCAPS_3DDEVICE` or `DDSCAPS_ZBUFFER` no longer take the reserved,
+  sysmem-pinned allocation of 16-bit display modes. A reserved render target
+  starts in SYSMEM, so the first clear runs on the CPU and the first draw
+  uploads a screen-sized texture (1024x512 for 640x480), beyond the Mesa
+  Savage texture limit (GL_INVALID_VALUE: a Half-Life-class Direct3D 6 scene
+  drew nothing at 640x480x16). Other video memory surfaces keep the upstream
+  reservation.
+- WineD3D `resource.c` `wined3d_resource_init`: a resource without bind
+  flags (a DirectDraw offscreen or primary copy used as a blit source) passed
+  every capability check, so after the non-power-of-two 2D texture type was
+  skipped it took the texture rectangle even where the driver has no
+  ARB_texture_rectangle (Savage, i810, SiS, Rage 128: GL_INVALID_ENUM, a
+  DirectDraw software renderer presented nothing). A type that cannot be
+  textured is now skipped there, so the padded 2D texture is used.
+
+The image stages these PEs (`config/wine9-d3d.json`, `scripts/win32/wine9_d3d.py`
+stage): `wined3d.dll`, `d3d8.dll`, `d3d9.dll`, and Wine's `ddraw.dll` as
+`wineddraw.dll`, which the loader gives the module name `ddraw.dll` only in
+processes with the `ddraw-wined3d@1` compatibility shim.
+
 The private CiukiOS `opengl32/mesa_extensions.c` thunks are generated from
 the retained upstream `include/wine/wgl_driver.h` declarations. They forward
 the additional WineD3D GL procedures to Mesa under the existing GL lock and

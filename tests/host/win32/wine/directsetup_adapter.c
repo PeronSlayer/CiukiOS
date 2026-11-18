@@ -2,6 +2,7 @@
  * Production loader on H0/H1; PE execution is conditional on H1. */
 #include "linux.h"
 #include "directsetup_store.h"
+#include <w32/dxlevel.h>
 
 static struct w32_loader loader;
 
@@ -32,7 +33,7 @@ int host_main(int argc, char **argv) {
             ULONG v = 0, r = 0;
             LONG(W32API *query)(ULONG *, ULONG *) = version;
             LONG(W32API *setup)(void *, const void *, ULONG) = ansi;
-            if (query(&v, &r) != 1 || v != 0x00040007u || r != 716 || query(0, 0) != 1)
+            if (query(&v, &r) != 1 || v != W32_DX_VERSION_HIGH || r != W32_DX_VERSION_REVISION || query(0, 0) != 1)
                 return 6;
             if (setup(0, 0, 0x10018u) != 0)
                 return 7;

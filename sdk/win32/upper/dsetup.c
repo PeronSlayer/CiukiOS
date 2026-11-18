@@ -4,6 +4,7 @@
  * DirectSetup has no requested-version argument; later-package admission is
  * the installer's separate preflight responsibility. */
 #include "w32/base.h"
+#include "w32/dxlevel.h"
 
 /* Period DirectSetup component/driver/UI/test flags. Unknown components,
  * including Managed DirectX (0x4000), are not covered by the F5 identity. */
@@ -25,9 +26,9 @@ LONG W32API DirectXSetupW(void *window, const WCHAR *root, ULONG flags) {
 
 LONG W32API DirectXSetupGetVersion(ULONG *version, ULONG *revision) {
     if (version)
-        *version = 0x00040007u;
+        *version = W32_DX_VERSION_HIGH;
     if (revision)
-        *revision = 716;
+        *revision = W32_DX_VERSION_REVISION;
     return 1;
 }
 

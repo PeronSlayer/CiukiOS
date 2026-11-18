@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "registry.h"
+#include <w32/dxlevel.h>
 #include <stdio.h>
 #include <string.h>
 #include "wsh_defaults.inc"
@@ -95,6 +96,25 @@ COMPONENT_INSTALL_AT(shell_install,"Software\\CiukiOS\\Components\\Shell",shell_
 static const struct { const char *key, *name, *value; } wab_defaults[] = {
     {"Software\\Microsoft\\WAB\\DLLPath", "", "C:\\Program Files\\Common Files\\System\\wab32.dll"}};
 COMPONENT_INSTALL_AT(wab_install,"Software\\CiukiOS\\Components\\WAB",wab_defaults,"",1)
+/* fx-wormsauto: the Internet Explorer identity of Windows 98 Second Edition,
+ * which ships Internet Explorer 5 integrated (Microsoft KB 164539, "How to
+ * determine which version of Internet Explorer is installed": the "Version"
+ * string under HKLM\Software\Microsoft\Internet Explorer exists from
+ * Internet Explorer 4.0 on, 5.00.2614.3500 is "Internet Explorer 5 (Windows
+ * 98 Second Edition)"; "Build" is the five-digit major+build form, e.g.
+ * "52014.0216" for 5.00.2014.0216; "IVer" stays "103" for the programs that
+ * still test the Internet Explorer 3 value). Wine 10.0
+ * programs/iexplore/iexplore.inf writes the same three-value key for its own
+ * version. Period autoruns read it before anything else: the Sold Out
+ * "Setup.Now" PreLoad of the Worms Armageddon CD compares Val(Version) with
+ * 4.71 and stops with "Setup could not detect Microsoft Internet Explorer"
+ * without it. Values a hive already has are kept (a later Internet Explorer
+ * setup writes its own). */
+static const struct { const char *key, *name, *value; } ie_defaults[] = {
+    {"Software\\Microsoft\\Internet Explorer", "Version", "5.00.2614.3500"},
+    {"Software\\Microsoft\\Internet Explorer", "Build", "52614.3500"},
+    {"Software\\Microsoft\\Internet Explorer", "IVer", "103"}};
+COMPONENT_INSTALL_AT(ie_install,"Software\\CiukiOS\\Components\\IE",ie_defaults,"",1)
 /* fx-winhelp: install the original ITSS/HHCTRL COM classes and file verbs
  * once on fresh and existing hives; never overwrite a user's association. */
 COMPONENT_INSTALL(help_install,"Software\\CiukiOS\\Components\\Help",help_defaults,1)
@@ -104,6 +124,31 @@ COMPONENT_INSTALL(help_install,"Software\\CiukiOS\\Components\\Help",help_defaul
  * scripts/win32/msi.py; keys are HKLM paths. Values a hive already has (a
  * user's own association) are kept. */
 COMPONENT_INSTALL_AT(msi_install,"Software\\CiukiOS\\Components\\MSI",msi_defaults,"",1)
+/* fx-inst-sysfacts: the Windows 98 SE facts installers read, delivered as a
+ * component so that an installed hive gets them too (ensure() seeds only a
+ * new hive: a fact added later never reached an existing system). Values a
+ * hive already has are kept. The Internet Explorer and Shockwave facts are
+ * fx-wormsauto's and are not in this table. Sources: the values of
+ * wr_defaults below (GetVersionEx 4.10.2222 " A ", fx-installers), DirectX
+ * 7.0a (KB 179113; the level CiukiOS implements, w32/dxlevel.h),
+ * DevicePath %windir%\INF (Windows 9x SETUPX INF search path), the Windows
+ * 9x RunServices/RunServicesOnce keys (KB 179365). */
+static const struct { const char *key, *name, *value; } facts_defaults[] = {
+    {"Software\\Microsoft\\Windows\\CurrentVersion", "Version", "Windows 98"},
+    {"Software\\Microsoft\\Windows\\CurrentVersion", "VersionNumber", "4.10.2222"},
+    {"Software\\Microsoft\\Windows\\CurrentVersion", "SubVersionNumber", " A "},
+    {"Software\\Microsoft\\Windows\\CurrentVersion", "ProductName", "Microsoft Windows 98"},
+    {"Software\\Microsoft\\Windows\\CurrentVersion", "ProgramFilesDir", "C:\\Program Files"},
+    {"Software\\Microsoft\\Windows\\CurrentVersion", "CommonFilesDir", "C:\\Program Files\\Common Files"},
+    {"Software\\Microsoft\\Windows\\CurrentVersion", "MediaPath", "C:\\WINDOWS\\MEDIA"},
+    {"Software\\Microsoft\\Windows\\CurrentVersion", "DevicePath", "C:\\WINDOWS\\INF"},
+    {"Software\\Microsoft\\Windows\\CurrentVersion\\RunServices", NULL, NULL},
+    {"Software\\Microsoft\\Windows\\CurrentVersion\\RunServicesOnce", NULL, NULL},
+    {"Software\\Microsoft\\Windows\\CurrentVersion\\SharedDLLs", NULL, NULL},
+    {"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths", NULL, NULL},
+    {"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall", NULL, NULL},
+    {"Software\\Microsoft\\DirectX", "Version", W32_DX_VERSION_STRING}};
+COMPONENT_INSTALL_AT(facts_install,"Software\\CiukiOS\\Components\\Win98Facts",facts_defaults,"",1)
 static int directplay(struct wr_server *s)
 {
     static const struct {
@@ -173,8 +218,8 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
     }
     /* --- end sec-user-04 --- */
     struct wr_key *dx=ensure(s,0,"Software\\Microsoft\\DirectX");
-    if(!string(s,dx,"Version","4.07.00.0716",0))return 0;
-    const uint8_t installed[]={0,0,0,0,7,0,0,0};
+    if(!string(s,dx,"Version",W32_DX_VERSION_STRING,0))return 0;
+    const uint8_t installed[]={0,0,0,0,W32_DX_INSTALLED_LEVEL,0,0,0};
     int exists=0;for(struct wr_value *v=dx->values;v;v=v->next)if(wr_equal(v->name,"InstalledVersion"))exists=1;
     if(!s->hive[0].sequence&&!exists&&wr_put(s,dx,"InstalledVersion",3,installed,sizeof(installed)))return 0;
     static const char *const classes[][2]={
@@ -213,7 +258,7 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
     for(unsigned i=0;i<sizeof(classes)/sizeof(*classes);i++){
         char path[512];snprintf(path,sizeof(path),"Software\\Classes\\%s",classes[i][0]);if(!string(s,ensure(s,0,path),"",classes[i][1],0))return 0;
     }
-    if(!wsh_install(s)||!ole_install(s)||!shell_install(s)||!wab_install(s)||!help_install(s)||!msi_install(s))return 0;
+    if(!wsh_install(s)||!ole_install(s)||!shell_install(s)||!wab_install(s)||!help_install(s)||!ie_install(s)||!facts_install(s)||!msi_install(s))return 0;
     static const char *const input_classes[]={
         "Software\\Classes\\CLSID\\{25E609E0-B259-11CF-BFC7-444553540000}\\InprocServer32",
         "Software\\Classes\\CLSID\\{25E609E4-B259-11CF-BFC7-444553540000}\\InprocServer32"};

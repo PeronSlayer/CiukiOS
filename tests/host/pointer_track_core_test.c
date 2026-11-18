@@ -54,6 +54,18 @@ int main(void)
     struct ptrack c={0}; p=at(150,150,200,8); p.clip=true; p.clip_x=100; p.clip_y=100; p.clip_w=100; p.clip_h=50;
     ptrack_set(&c,&p); ptrack_motion(&c,0,500,201); ptrack_motion(&c,1,-500,202);
     assert(c.x==199 && c.y==100);
+    /* fx-usbhid: an absolute position (USB tablet) lands where the desktop
+     * puts it (x*(w-1)/65535), ignores the speed, keeps the remainders, is
+     * clipped, and replays after a publication like relative motion. */
+    struct ptrack a={0}; p=at(10,10,300,12); ptrack_set(&a,&p);
+    a.rx=3;
+    assert(ptrack_motion(&a,PTRACK_ABSOLUTE,(int32_t)(32768u | 65535u<<16),301));
+    assert(a.x==(int32_t)(32768LL*1023/65535) && a.y==767 && a.rx==3);
+    assert(ptrack_motion(&a,PTRACK_ABSOLUTE,0,302) && a.x==0 && a.y==0);   /* the top-left corner is a position too */
+    p=at(10,10,300,12); ptrack_set(&a,&p); assert(a.x==0 && a.y==0);           /* replayed: absolute entries included */
+    p=at(10,10,302,8); p.clip=true; p.clip_x=100; p.clip_y=100; p.clip_w=10; p.clip_h=10; ptrack_set(&a,&p);
+    ptrack_motion(&a,PTRACK_ABSOLUTE,(int32_t)(65535u | 65535u<<16),303); assert(a.x==109 && a.y==109);
+    puts("PASS fx-usbhid pointer track core: absolute positions scaled, clipped, replayed, speed-free");
     puts("PASS fx-t31-ui pointer track core: unread motion replayed, input read/stall/publish keeps the pointer, lost log after disarm or mode change takes the desktop, sequence wrap, speed remainders, clip");
     return 0;
 }

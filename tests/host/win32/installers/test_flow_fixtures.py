@@ -215,8 +215,13 @@ def h1_program(fixtures, test=None):
     directory = OUT / 'h1'; directory.mkdir(parents=True, exist_ok=True)
     if _H1_PROGRAM is None:
         reused = [n for n, r in upper.RECORD['dlls'].items() if r['qualified']]
-        extras = {'extra_sources': [HERE / 'h1_services.c', HERE / 'h1_game.c'],
-                  'extra_flags': ['-DH1_INSTALLERS', '-I' + str(HERE)]}
+        core = HERE.parents[3] / 'sdk/win32'
+        # fx-inst-dxredist: LZX cabinet folders (services/cab_lzx.c over the pinned libmspack lzxd.c).
+        extras = {'extra_sources': [HERE / 'h1_services.c', HERE / 'h1_game.c', core / 'services/cab_lzx.c',
+                                    core / 'lz32/mspack/lzxd.c'],
+                  'extra_flags': ['-DH1_INSTALLERS', '-DH1_CABLZX', '-I' + str(HERE), '-DMSPACK_NO_DEFAULT_SYSTEM',
+                                  '-DSIZEOF_OFF_T=8', '-I' + str(core / 'lz32/compat'), '-I' + str(core / 'lz32/mspack'),
+                                  '-Wno-unused-parameter', '-Wno-sign-compare']}
         program, _ = upper.build_h1(directory, reused, extra_rows=wsh_rows(), **extras)
         (directory / 'upper_table.h').write_text(upper.upper_fixture.table_header(
             [('cabinet.dll', upper.RECORD['dlls']['cabinet.dll']['base'])]))

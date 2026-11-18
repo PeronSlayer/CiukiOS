@@ -4,17 +4,21 @@
 #include <ciuki/abi.h>
 #define W32_COMPAT 0x10du
 #define W32_REPORT 0x10eu
-#define W32_SHIM_COUNT 12u
+#define W32_SHIM_COUNT 13u
 enum w32_shim_id {
     W32_SH_VERSION, W32_SH_DDRAW_555, W32_SH_DDRAW_SCALE,
     W32_SH_DDRAW_WINDOWED, W32_SH_HEAP_ZERO, W32_SH_HEAP_PAD,
     W32_SH_MEMSTATUS_CAP, W32_SH_IO_PIT, W32_SH_IO_GAMEPORT,
-    W32_SH_DLL_NATIVE, W32_SH_FPU_CW, W32_SH_W_STUBS
+    W32_SH_DLL_NATIVE, W32_SH_FPU_CW, W32_SH_W_STUBS,
+    W32_SH_DDRAW_WINED3D /* fx-d3dinteg: ddraw.dll is the Wine 9 DirectDraw/Direct3D 1-7 */
 };
 #define W32_SHIM_BIT(id) (1u << (id))
 struct ciuki_w32_compat {
     uint32_t mask, version, heap_pad, memory_mib, fpu_cw, scale, width, height;
     char native_dlls[256], w_exports[512];
+    /* fx-d3dinteg: ddraw-wined3d importers ("hw.dll|..."); empty: the whole
+     * process uses Wine's DirectDraw. */
+    char ddraw_importers[128];
 };
 struct ciuki_w32_compat_args {
     struct ciuki_w32_header header;
@@ -62,5 +66,5 @@ struct ciuki_w32_fault {
 };
 _Static_assert(sizeof(struct ciuki_w32_fault)==224,"fault wire");
 _Static_assert(sizeof(struct ciuki_w32_report_args)==48,"report wire");
-_Static_assert(sizeof(struct ciuki_w32_compat)==800,"compat wire");
+_Static_assert(sizeof(struct ciuki_w32_compat)==928,"compat wire");
 #endif

@@ -275,9 +275,13 @@ class FixtureDriver:
         # Windows 98): the original creates $WINDIR\wininit.ini (its own
         # spelling, kept by the case-preserving disk) with "[Rename]" and
         # "NUL=<copy>", starts the copy, then appends "NUL=<directory>"; the
-        # copy's WriteINIStr rewrites the first NUL key and, by the contract's
-        # first-match rule, keeps no later duplicate. Exact bytes checked.
-        ini = ('[Rename]\r\nNUL=' + image + '\r\n').encode()
+        # copy's WriteINIStr rewrites the first NUL key only. Since
+        # fx-installers (2026-11-16, Wine profile.c PROFILE_Find) a later
+        # duplicate key stays: a WritePrivateProfileString must not erase the
+        # other pending WININIT.INI renames, so the directory entry remains
+        # (fx-instcensus round 2: this expectation still described the older
+        # duplicates-dropped rule). Exact bytes checked.
+        ini = ('[Rename]\r\nNUL=' + image + '\r\nNUL=' + directory + '\r\n').encode()
         path = lambda text: text[0] + '/' + text[3:].replace('\\', '/')
         state = {'files': {path(directory): 'directory', path(image): self.expected['identities']['uninstall.exe']['sha256'],
                           'C/WINDOWS/wininit.ini': hashlib.sha256(ini).hexdigest()}, 'registry': {}}

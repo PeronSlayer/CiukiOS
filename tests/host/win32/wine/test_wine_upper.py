@@ -452,13 +452,13 @@ def store_rows(store, reused, ntdll=None):
                          int.from_bytes(raw[pe + 80:pe + 84], 'little'), [0, 0, 0, 0]))
             continue
         rows.append((d['name'], str(CORE / d['path']), d['sha256'], d['base'], d['size'], d['version']))
-    # fx-inst-msi: a reused PE's store version is its own FILEVERSION, as
-    # upper_dlls.stage_reused records it for the image (VERSION answers
-    # GetFileVersionInfo of a builtin from the store; InstMsiA compares
-    # SYSTEM\\MSI.DLL's version with its own).
+    # fx-inst-msi / fx-inst-sysfacts: the reused PEs answer GetFileVersionInfo with
+    # the versions the image's staged store gives them (upper_dlls.stage_reused;
+    # a reused PE's base is its own FILEVERSION, InstMsiA compares MSI.DLL's).
+    from scripts.win32 import win98_versions
     rows += [(n, str(BUILD / 'pe' / n), RECORD['dlls'][n]['sha256'], RECORD['dlls'][n]['base'],
               RECORD['dlls'][n]['size_of_image'],
-              upper_dlls.pe_version((BUILD / 'pe' / n).read_bytes()) if (BUILD / 'pe' / n).is_file() else [0, 0, 0, 0])
+              win98_versions.staged(n, upper_dlls.pe_version((BUILD / 'pe' / n).read_bytes()) if (BUILD / 'pe' / n).is_file() else [0, 0, 0, 0]))
              for n in reused]
     return rows
 

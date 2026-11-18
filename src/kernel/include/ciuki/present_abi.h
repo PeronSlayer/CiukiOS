@@ -33,6 +33,29 @@ struct ciuki_w32_display_args {
     uint32_t first, count, result, error;
 };
 _Static_assert(sizeof(struct ciuki_w32_display_args)==80,"display wire");
+/* fx-hlfix: the copied-record rule for W32_DISPLAY, shared by the kernel's
+ * w32_record_validate (proc/win32/records.c) and the user-mode presenters'
+ * host fixtures, so a presenter can never emit a record the kernel refuses
+ * before dispatch. A damaged FRAME (count!=0, first=y<<16|x,
+ * count=height<<16|width) is a valid record; its bounds against the leased
+ * surface are checked by the FRAME handler (display_present.c frame_damage,
+ * EINVAL outside the surface). Before fx-hlfix the validator refused every
+ * damaged FRAME although fx-swpresent had implemented it, so USER's GDI
+ * presenter (fx-hlvideo) never reached the screen after its first frame.
+ * Returns 1 for a well-formed record, 0 otherwise. */
+static inline int ciuki_w32_display_record_valid(const struct ciuki_w32_display_args *a)
+{
+    if (a->result || a->error || a->action<W32_DISPLAY_GRANT || a->action>W32_DISPLAY_CAPTURE) return 0;
+    if (a->action==W32_DISPLAY_GRANT) return !(a->token || a->generation || a->address || a->first || a->count);
+    if (a->mode || a->scale) return 0;
+    const unsigned char *surface=(const unsigned char *)&a->surface;
+    for (unsigned i=0;i<sizeof(a->surface);i++) if (surface[i]) return 0;
+    if (a->action==W32_DISPLAY_CAPTURE) return !(a->first || (!a->address && a->count));
+    if (a->action==W32_DISPLAY_FRAME)
+        return !a->count ? !a->first : (a->count&0xffffu) && (a->count>>16);
+    if (a->action!=W32_DISPLAY_PALETTE && (a->first || a->count)) return 0;
+    return !(a->action==W32_DISPLAY_REVOKE && a->address);
+}
 /* Desktop mode-selection helper: exact dimensions/depth, then exact integer
  * multiples, then the smallest enclosing 16/32-bit mode; an enclosing 8-bit
  * mode only when no direct-colour mode fits (fx-ddrawfix: a scaled 320x200x8

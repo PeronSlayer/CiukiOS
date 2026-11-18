@@ -634,8 +634,8 @@ void desktop_input_event(const struct input_event *in, uint32_t lost, uint32_t b
     case INPUT_KEY: out->type = CIUKI_INPUT_KEY; out->code = in->code; out->value = in->value; break;
     case INPUT_TEXT: out->type = CIUKI_INPUT_TEXT; out->code = in->code; break;
     case INPUT_REL:
-        out->type = in->code == INPUT_WHEEL ? CIUKI_INPUT_WHEEL : CIUKI_INPUT_MOTION;
-        if (in->code == INPUT_WHEEL) out->value = in->value;
+        out->type = in->code == INPUT_WHEEL ? CIUKI_INPUT_WHEEL : in->code == INPUT_HWHEEL ? CIUKI_INPUT_HWHEEL : CIUKI_INPUT_MOTION;
+        if (in->code == INPUT_WHEEL || in->code == INPUT_HWHEEL) out->value = in->value;
         else if (in->code == INPUT_X) out->value = in->value;
         else out->value2 = in->value;
         break;
@@ -643,6 +643,9 @@ void desktop_input_event(const struct input_event *in, uint32_t lost, uint32_t b
     case INPUT_RESYNC:
         out->type = CIUKI_INPUT_RESYNC; out->lost_count = lost; out->value = (int32_t)(buttons & 31); break;
     case INPUT_ATTENTION: out->type = CIUKI_INPUT_ATTENTION; out->code = in->code; break; /* sec-k07 */
+    case INPUT_POINTER_ABS:   /* fx-usbhid: USB tablet, x and y on 0..65535 */
+        out->type = CIUKI_INPUT_ABSOLUTE; out->value = (int32_t)((uint32_t)in->value & 0xffffu);
+        out->value2 = (int32_t)((uint32_t)in->value >> 16); break;
     }
 }
 
@@ -651,6 +654,7 @@ struct input_operation {
     struct desktop_description *grant;
     struct ua_pin *pin;
 };
+extern int lease_input_route(struct process *, struct ciuki_input_lease *) __attribute__((weak));
 extern int input_touchpad_settings(struct ciuki_touchpad_settings *, bool) __attribute__((weak));
 extern int input_keyboard_settings(const struct ciuki_keyboard_settings *) __attribute__((weak));
 extern int usb_hid_query(uint32_t, void *) __attribute__((weak));
@@ -677,6 +681,23 @@ int grant_input_devctl(struct process *p, int32_t fd, uint32_t command, uint32_t
         if (!err) err=usb_force_control ? usb_force_control(p,&force) : -ENODEV;
         if (!err) err=copy_to_user(address,&force,bytes);
         ua_unpin(p->memory,&force_pin); return err;
+    }
+    if (command==INPUT_LEASE_ROUTE) {
+        /* fx-dinputdirect: the session desktop routes mouse input to the
+         * full-screen lease holder (proc/lease_input.c checks the holder). */
+        struct ciuki_input_lease lease;
+        if (bytes!=sizeof(lease)) return -EINVAL;
+        if (!lease_input_route) return -ENOTTY;
+        struct ua_pin pin;
+        err=ua_pin(p->memory,&pin,address,bytes,true);
+        if (err) return err;
+        err=copy_from_user(&lease,address,bytes);
+        if (!err) err=grant_check(p,fd,DESKTOP_INPUT,PROT_READ);
+        if (!err && (!security_process_live(p) || desktop_fd(p,fd)->grant_trusted || grants_display_pid()!=p->pid)) err=-EACCES;
+        if (!err) err=lease_input_route(p,&lease);
+        if (!err) err=copy_to_user(address,&lease,bytes);
+        ua_unpin(p->memory,&pin);
+        return err;
     }
     if (command==INPUT_POINTER_TRACK) {
         /* fx-t31-ui: the desktop's pointer state for the motion-time

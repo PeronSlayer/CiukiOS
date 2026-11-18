@@ -1098,7 +1098,7 @@ bool ciuki_chrome_input(const struct ciuki_input_event *input)
     }
     if(e.type==CIUKI_INPUT_KEY && e.value && edit &&
        (!(ui.modifiers&(DU_CTRL|DU_ALT)) || altgr) && du_keymap(DU_LAYOUT_US,e.code,0))return true;
-    if(e.type==CIUKI_INPUT_WHEEL && !ui.dialog.kind && ui.capture<0 &&
+    if((e.type==CIUKI_INPUT_WHEEL || e.type==CIUKI_INPUT_HWHEEL) && !ui.dialog.kind && ui.capture<0 &&
        ui.mouse_y>=CIUKI_BROWSER_TOP && ui.mouse_y<(int)surface->current.info.height-CIUKI_BROWSER_STATUS)return false;
     if(e.type==CIUKI_INPUT_KEY && e.value && e.code==DU_KEY_TAB && du_focused(&ui)==URL && !(ui.modifiers&DU_SHIFT)) {
         toolbar_keys=false;ui.focus=-1;ui.dirty=1;return false;

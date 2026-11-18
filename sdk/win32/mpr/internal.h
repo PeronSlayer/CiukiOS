@@ -15,4 +15,5 @@ DWORD mpr_restore_dialog(HWND,const NETRESOURCEA *,DWORD,const char *);
 int mpr_to_utf8(const char *,char *,DWORD);
 int mpr_from_utf8(const char *,void *,DWORD,BOOL);
 int mpr_wide(const WCHAR *,char *,DWORD);
+DWORD mpr_drive_remote(char drive,char *remote,DWORD *count); /* WNetGetConnectionA of "X:" */
 #endif

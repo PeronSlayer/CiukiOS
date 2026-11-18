@@ -32,7 +32,8 @@ def build(out, base, flags):
     definition.write_text('LIBRARY netapi32.dll\nEXPORTS\n'+''.join(f' {n}={v}\n' for n, v in sorted(exports.items())))
     # The builtin store verifies every DLL's fixed VERSIONINFO (stubs.verify_store).
     rc = objects/'netapi32-version.rc'
-    rc.write_text('LANGUAGE 9,1\n1 VERSIONINFO\nFILEVERSION 0,0,0,0\nPRODUCTVERSION 0,0,0,0\nFILEFLAGSMASK 0x3f\nFILEFLAGS 0\nFILEOS 0x40004\nFILETYPE 2\nBEGIN\nEND\n')
+    from scripts.win32 import win98_versions, stubs  # fx-inst-sysfacts
+    rc.write_text(win98_versions.apply('netapi32.dll', 'LANGUAGE 9,1\n1 VERSIONINFO\nFILEVERSION 0,0,0,0\nPRODUCTVERSION 0,0,0,0\nFILEFLAGSMASK 0x3f\nFILEFLAGS 0\nFILEOS 0x40004\nFILETYPE 2\nBEGIN\nEND\n'))
     resource = rc.with_suffix('.res')
     subprocess.run(['llvm-rc', '/fo', str(resource), str(rc)], check=True)
     image = out/'netapi32.dll'
@@ -41,4 +42,4 @@ def build(out, base, flags):
         '/def:'+str(definition), '/out:'+str(image), *units, resource, *libraries])), check=True)
     raw = image.read_bytes()
     return {'name': image.name, 'path': image.name, 'base': base, 'size': census.PE(raw).size,
-            'sha256': hashlib.sha256(raw).hexdigest(), 'version': [0, 0, 0, 0]}
+            'sha256': hashlib.sha256(raw).hexdigest(), 'version': stubs.image_version(raw)}

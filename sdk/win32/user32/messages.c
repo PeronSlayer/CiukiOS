@@ -89,6 +89,8 @@ LRESULT u32_invoke(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     return 0;
   LRESULT dde_result;
   if(m==WM_COPYDATA && u32_dde_raw_message(h,wp,lp,&dde_result))return dde_result;
+  if (m == U32_FOREGROUND)
+    return u32_foreground_request(h);
   if (m == U32_DESTROY) {
     /* Private, system-range message: an application cannot forge it. */
     if (!w->destroy_request)
@@ -656,6 +658,15 @@ DWORD W32API MsgWaitForMultipleObjectsEx(DWORD n, const HANDLE *handles,
     /* fx-claude-w32ui: never block with a paced frame still unpublished. */
     if (slice && !check_only)
       u32_flush_now();
+    /* fx-hlfix: the full-screen GDI presenter's grace composition or frame
+     * retry falls due without any message: bound the wait by it, read after
+     * the flush (which may have just started a lease's presenter). At least
+     * 1 ms, so the next pass flushes and the retry delay paces the loop. */
+    if (slice && !check_only) {
+      DWORD due = u32_display_gdi_due();
+      if (due != 0xffffffffu && (due ? due : 1) < slice)
+        slice = due ? due : 1;
+    }
     struct ciuki_w32_wait_args a = {
         .header = K32_HEADER(W32_WAIT, a),
         .handles = U32_PTR(values),

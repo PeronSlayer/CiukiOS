@@ -200,9 +200,12 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
             if writing:
                 raise OSError(errno.EROFS, 'original CD is read-only')
             p = CD
-            for part in full[3:].split('\\'):
+            parts = full[3:].split('\\')
+            for index, part in enumerate(parts):
                 if not part:
                     continue
+                if index == len(parts) - 1 and ('*' in part or '?' in part):
+                    return p / part  # FindFirstFile pattern: the enumeration reads p.parent
                 matches = [x for x in p.iterdir() if x.name.casefold() == part.casefold()]
                 if not matches:
                     raise FileNotFoundError(errno.ENOENT, 'CD file absent')

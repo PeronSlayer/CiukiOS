@@ -111,6 +111,8 @@ class _Case(unittest.TestCase):
 
 
 def run_one(name, seconds=None, options='defaults=4000,60'):
+    # Local diagnosis only (CIUKI_CENSUS_OPTIONS): extra H1 game-exec settings.
+    options = (options + ' ' + os.environ.get('CIUKI_CENSUS_OPTIONS', '')).strip()
     family, medium, entry, limit = FAMILIES[name]
     result = {'id': name, 'family': family}
     path = medium / entry
@@ -129,6 +131,23 @@ def run_one(name, seconds=None, options='defaults=4000,60'):
     try:
         with patch.object(test_is5boot, 'CD', medium), patch.object(test_is5boot, 'OUT', OUT):
             service = test_is5boot.cd_services(case, Path(scratch.name) / 'root', options, (4 << 30, 8 << 30))
+            keep = os.environ.get('CIUKI_CENSUS_KEEP')
+            if keep:
+                # Local diagnosis only: every image a process is started from
+                # (an unpacked setup engine is often deleted on exit), for an
+                # offline import closure; never copied into tracked files.
+                import shutil
+                original_start = service.start
+                def start(image, command, *args, **kwargs):
+                    try:
+                        source = test_is5boot.host_services.Session(service, 0, 'C:\\').path(image)
+                        folder = Path(keep) / name
+                        folder.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile(source, folder / source.name)
+                    except OSError:
+                        pass
+                    return original_start(image, command, *args, **kwargs)
+                service.start = start
             if result['kind'] == 'MSI':
                 # The Msi.Package Open verb (apps/w32srv/msi_defaults.inc): the
                 # image stages MSIEXEC.EXE in C:\\WINDOWS\\SYSTEM; so does H1.
@@ -139,9 +158,9 @@ def run_one(name, seconds=None, options='defaults=4000,60'):
                 # ActiveScript engines the image stages in C:\\WINDOWS\\SYSTEM
                 # (scripts/win32/wsh.py; registered by apps/w32srv/wsh_defaults.inc).
                 engines = ROOT / 'build/win32/wsh/pe'
-                for name in ('vbscript.dll', 'jscript.dll', 'scrrun.dll'):
-                    if (engines / name).is_file():
-                        shutil.copyfile(engines / name, service.root / 'C/WINDOWS/SYSTEM' / name)
+                for engine in ('vbscript.dll', 'jscript.dll', 'scrrun.dll'):
+                    if (engines / engine).is_file():
+                        shutil.copyfile(engines / engine, service.root / 'C/WINDOWS/SYSTEM' / engine)
                 child = service.start('C:\\WINDOWS\\SYSTEM\\msiexec.exe',
                                       'C:\\WINDOWS\\SYSTEM\\msiexec.exe /i "D:\\' + entry + '"', 'D:\\')
             else:
@@ -176,9 +195,9 @@ def run_one(name, seconds=None, options='defaults=4000,60'):
             written = [p for p in (service.root / 'C').rglob('*') if p.is_file()
                        and 'System' not in p.relative_to(service.root / 'C').parts[:1]]
             temp = [p for p in written if 'TEMP' in p.parts]
-            program = [p for p in written if 'Program Files' in p.parts]
-            # fx-inst-msi: files an installer put outside the system and
-            # temporary folders (Python 2.4 installs to C:\\Python24).
+            # Installed files: anything outside TEMP and the WINDOWS tree (a
+            # game may install to C:\\Program Files or its own C:\\GAMES folder).
+            program = [p for p in written if 'TEMP' not in p.parts and 'WINDOWS' not in p.parts]
             installed = [p for p in written if 'TEMP' not in p.parts and p.relative_to(service.root / 'C').parts[0]
                          not in ('WINDOWS', 'System', 'Program Files')]
             result['written'] = {'files': len(written), 'bytes': sum(p.stat().st_size for p in written),
@@ -187,15 +206,25 @@ def run_one(name, seconds=None, options='defaults=4000,60'):
                                  'system_files': len([p for p in written if 'SYSTEM' in p.parts or 'SYSTEM32' in p.parts]),
                                  'links': len([p for p in written if p.suffix.lower() in ('.lnk', '.pif')]),
                                  'other_installed_files': len(installed)}
+            keep = os.environ.get('CIUKI_CENSUS_KEEP')
+            if keep:
+                # Local diagnosis only: the PE images the installer unpacked
+                # (for an offline import closure); never copied into tracked files.
+                import shutil
+                folder = Path(keep) / name
+                folder.mkdir(parents=True, exist_ok=True)
+                for path in written:
+                    if path.suffix.lower() in ('.exe', '.dll', '.tmp', '.ocx', '.e32') and path.stat().st_size > 64:
+                        shutil.copyfile(path, folder / path.name)
             hives = sorted((service.root / 'hives').rglob('*'))
             result['hives_bytes'] = sum(p.stat().st_size for p in hives if p.is_file())
             result['dialogs'] = sum(1 for p in procs if p['dialogs'])
             stage = 'started'
             if any(p['dialogs'] or p['frames'] for p in procs):
                 stage = 'ui'
-            if result['written']['program_files'] or installed:
+            if result['written']['program_files']:
                 stage = 'copied'
-            if not result['timeout'] and procs and procs[0]['exit'] == 0 and (result['written']['program_files'] or installed):
+            if not result['timeout'] and procs and procs[0]['exit'] == 0 and result['written']['program_files']:
                 stage = 'completed'
             result['stage'] = stage
     except unittest.SkipTest as skip:

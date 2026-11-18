@@ -60,6 +60,13 @@ struct dc_state {
   uint32_t miter_bits;
   uint8_t color_adjustment[24];
   int justify_extra, justify_breaks;
+  /* fx-inst-sysfacts round 2: graphics mode (0 = GM_COMPATIBLE) and the
+   * world transform (Windows 98 and NT: SetWorldTransform). GDI32 is built
+   * without the FPU, so the XFORM's IEEE single values are kept as given
+   * (xform_bits, for GetWorldTransform) and as 16.16 fixed point (xform). */
+  int graphics_mode, world;
+  uint32_t xform_bits[6];
+  int64_t xform[6];
 };
 struct saved {
   struct saved *next;

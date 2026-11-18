@@ -87,12 +87,15 @@ int main(void) {
     s->ev_head=0;s->ev_count=1;
     s->ev[0]=(struct dosvm_audio_event){.clock=102,.generation=7,.kind=DOSVM_EVENT_MIDI_BYTE,.reg=1};
     CHECK(events_due(s,1)==UINT64_MAX && count==3 && closes==1 && opens==2);
-    slot_reset(s,8);CHECK(!owner && closes==2);
+    /* fx-duke3dsvga (5db7eaab6): events_due/render stop at an epoch the
+     * slot has not been reset to; production resets at the live epoch
+     * (vm_source.c slot_reset(s, s->epoch)), so the fixture does too. */
+    s->epoch=8;slot_reset(s,8);CHECK(!owner && closes==2);
     /* The automatic FM route never takes the physical port. */
     s->ev_head=0;s->ev_count=1;s->probe_allow=true;s->next_t=0;
     s->ev[0]=(struct dosvm_audio_event){.generation=7,.kind=DOSVM_EVENT_MIDI_BYTE,.value=0x90};
     CHECK(events_due(s,1)==UINT64_MAX && count==3 && opens==2);
-    slot_reset(s,9);CHECK(closes==2);
+    s->epoch=9;slot_reset(s,9);CHECK(closes==2);
 #ifdef CIUKI_MIDISF_ROUTE_TEST
     /* fx-midisf: with the system synth claimed, the VM's MPU-401/SB MIDI
      * bytes reach the same service after the VM's volume (VM volume/mute
@@ -119,7 +122,7 @@ int main(void) {
     s->ev[0]=(struct dosvm_audio_event){.clock=200,.generation=7,.kind=DOSVM_EVENT_MIDI_BYTE,.reg=1}; /* MPU reset */
     CHECK(events_due(s,1)==UINT64_MAX);
     batch=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_POLL};CHECK(!midi_service_control(renderer,&batch) && batch.count==1 && batch.events[0].byte==CIUKI_SYNTH_RESET);
-    slot_reset(s,10);batch=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_POLL};
+    s->epoch=10;slot_reset(s,10);batch=(struct ciuki_synth_batch){.action=CIUKI_SYNTH_POLL};
     CHECK(!midi_service_control(renderer,&batch) && batch.count==1 && batch.events[0].byte==CIUKI_SYNTH_CLOSE);
     /* Without a renderer the VM's own FM converter plays again. */
     midi_service_detach(renderer);CHECK(!midi_service_ready());
@@ -135,7 +138,7 @@ int main(void) {
     static int32_t pcm[512*2];fm_render(s,pcm,512);uint64_t energy=0;
     for(unsigned i=0;i<1024;i++)energy+=(uint64_t)abs(pcm[i]);CHECK(energy);
     render_capacity(s);
-    slot_reset(s,11);map.enabled=0;CHECK(!midi_mapper_control(&map,true));midi_service_detach(renderer);
+    s->epoch=11;slot_reset(s,11);map.enabled=0;CHECK(!midi_mapper_control(&map,true));midi_service_detach(renderer);
     puts("PASS DOS custom scheme: timestamped UART routes channel 1 to synth and channel 2 to audible FM while synth is ready");
     puts("PASS DOS MPU-401/SB MIDI UART bytes reach the shared service after the VM volume; reset, close, FM fallback");
 #endif

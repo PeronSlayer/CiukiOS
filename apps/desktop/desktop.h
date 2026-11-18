@@ -556,6 +556,7 @@ struct desk_dosmode {
 };
 struct desk_render_cache;
 struct desk_clipboard;
+struct ciuki_input_lease;
 struct desktop {
     int console_dirty;
     /* fx-notify: the background print spooler's notification channel
@@ -618,6 +619,13 @@ struct desktop {
     uint32_t input_sequence;
     uint32_t pointer_published[15];   /* a struct ciuki_pointer_track (60 bytes) */
     unsigned pointer_track_errors;
+    /* fx-dinputdirect: while a full-screen lease holder has the pointer
+     * captured, the kernel routes the mouse to it (INPUT_LEASE_ROUTE);
+     * lease_route_published is the last state sent (a struct
+     * ciuki_input_lease, 80 bytes), its ARM flag set while routed. */
+    int (*lease_route)(struct desktop *, struct ciuki_input_lease *);
+    uint32_t lease_route_published[20];
+    unsigned lease_route_errors, lease_route_arms;
     const uint32_t *portrait;
     uint64_t saver_idle, saver_frame, saver_poll;
     unsigned saver_active, saver_kind, saver_sequence, saver_reported;
@@ -1190,6 +1198,12 @@ int desk_ignore_sigpipe(void);
 int desk_add_client(struct desktop *, int channel);
 void desk_drop_client(struct desktop *, int index);
 void desk_receive(struct desktop *, int index, const struct ciuki_message *);
+/* fx-q3perf4: what the desktop serves while a full-screen present lease is
+ * held (Windows 98: an exclusive DirectX/GL application owns the display and
+ * the shell is idle). Messages from the lease holder by opcode, from other
+ * clients, and input events, per 2 s sample; zero when no lease was held. */
+void desk_lease_input(const struct desktop *) __attribute__((weak));
+int desk_lease_record_line(char *, size_t, uint64_t window_ns) __attribute__((weak));
 void desk_receive_turn(struct desktop *, int index,
     int (*receive)(int, struct ciuki_message *, uint32_t));
 void desk_queue(struct desktop *, int index, const struct ciuki_message *);
@@ -1271,6 +1285,7 @@ void desk_pointer_release(struct desktop *);
 void desk_pointer_reload(struct desktop *);
 int desk_pointer_pending(struct desktop *); /* 1 queued/completed, 2 decoding */
 void desk_pointer_tick(struct desktop *);
+void desk_lease_route_tick(struct desktop *); /* fx-dinputdirect, input.c */
 int desk_pointer_install(struct desktop *, int slot, unsigned id, const void *, unsigned bytes, unsigned size);
 void desk_cursor_motion(struct desktop *);
 int desk_pointer_sync(struct desktop *);
