@@ -15,6 +15,9 @@
 #include "../libdeskui/keymap.h"
 #include "keyboard.h"
 #include <ciuki/surface.h>
+#ifdef __i386__
+#include <ciuki/timezone.h>
+#endif
 #include <ciuki/channel.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -73,6 +76,27 @@ static uint64_t now_us(void *ctx)
     us=clock_us.per_ms ? clock_us.ms0*1000+(tsc-clock_us.tsc0)*1000/clock_us.per_ms : ms*1000;
     if (us<clock_us.last) us=clock_us.last;
     return clock_us.last=us;
+}
+/* fx-logonui: the top bar clock. Local wall time is UTC (time) plus the
+ * system zone's current offset, the desktop tray's rule (desktop.c
+ * desktop_time_refresh); the offset is re-read once a minute. */
+static int64_t wall_s(void *ctx)
+{
+    (void)ctx;
+    time_t utc=time(NULL);
+    if (utc<0) return -1;
+#ifdef __i386__
+    static int64_t offset; static uint64_t next;
+    uint64_t ms=now_ms(NULL);
+    if (!next || ms>=next) {
+        struct ciuki_time_zone z; memset(&z,0,sizeof(z));
+        if (!ciuki_time_zone(&z,CIUKI_TIME_GET)) offset=(int64_t)z.offset_minutes*60;
+        next=ms+60000;
+    }
+    return (int64_t)utc+offset;
+#else
+    return (int64_t)utc;
+#endif
 }
 static const struct lui_host host={NULL,now_ms,call,log_line,now_us};
 
@@ -317,7 +341,7 @@ int main(void)
     load_portrait(&portrait);
     lgn_client_init(&logon_link,&lgn_client_ciuki,LGN_SERVICE_LOGON,LGN_ROLE_LOGON);
     lgn_client_init(&auth_link,&lgn_client_ciuki,LGN_SERVICE_AUTH,LGN_ROLE_ACCOUNT);
-    lui_init(&ui,&host,portrait,machine_layout());ui.caret_blink_ms=machine_blink();
+    lui_init(&ui,&host,portrait,machine_layout());ui.caret_blink_ms=machine_blink();lui_set_clock(&ui,wall_s);
     (void)desk_theme_poll(DESK_SETTINGS_PATH,monotonic_ns());
     du_screen_init(&screen,LUI_W,LUI_H);
     screen.display=N.display; screen.input=N.input;

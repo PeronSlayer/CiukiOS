@@ -19,13 +19,25 @@
 
 #define LUI_W 640
 #define LUI_H 480
-#define LUI_BACKGROUND 0x0a3d62u   /* Setup's identity colour */
-#define LUI_BAND 0x1b2a5au
 /* fx-logonfs: design rows [0,LUI_TOP) and [LUI_BOTTOM,LUI_H) are the bands
  * (separator lines included); the native screen pins them to the screen's
- * top and bottom edges at full width (ui_main.c). */
-#define LUI_TOP 57
-#define LUI_BOTTOM 423
+ * top and bottom edges at full width (frame.c).
+ * fx-logonui: the top band is the session top bar, the bottom band the
+ * footer (tagline, Safe Mode). Band columns form three zones: [0,LUI_ZONE_L)
+ * stays at the left edge, [LUI_ZONE_R,LUI_W) at the right edge and
+ * [LUI_ZONE_L,LUI_ZONE_R) is centred on the screen (the clock); the gaps
+ * repeat design column LUI_ZONE_L, which the view keeps plain. Rows between
+ * the bands are centred; around them the screen repeats design row LUI_TOP
+ * (plain background), and beside them design column 0 (plain background). */
+#define LUI_TOP 32
+#define LUI_BOTTOM 456
+#define LUI_ZONE_L 160
+#define LUI_ZONE_R 480
+/* fx-logonui: the view paints the session palette (look.h); the host clock
+ * hook drives the top bar's date and time. */
+#define LUI_PALETTES 3
+#define LUI_CLOCK 1
+#define LUI_LINES 40
 #define LUI_ACCOUNTS 18u
 #define LUI_ITEMS 28u   /* sec-user-04: enrollment rows (16 -> 28) */
 #define LUI_QUERY_MS 250u
@@ -69,7 +81,14 @@ enum lui_action {
     /* fx-diskresize: read-only C: offers on the welcome screen */
     LUI_SCANDISK, LUI_REPAIR
 };
-struct lui_item { int action, index; struct du_rect box; const char *label; };
+/* fx-logonui: how an item is drawn; behaviour depends only on action. */
+enum lui_style { LUI_STYLE_BUTTON, LUI_STYLE_PRIMARY, LUI_STYLE_LINK, LUI_STYLE_TILE, LUI_STYLE_ROW, LUI_STYLE_FIELD,
+                 LUI_STYLE_ICON, LUI_STYLE_CHOICE };
+struct lui_item { int action, index; struct du_rect box; const char *label; int style; };
+/* fx-logonui: one laid-out line of text (layout checker and painter). */
+enum lui_role { LUI_TEXT_TITLE, LUI_TEXT_BODY, LUI_TEXT_SOFT, LUI_TEXT_LABEL, LUI_TEXT_STATUS, LUI_TEXT_AVATAR, LUI_TEXT_PILL,
+                LUI_TEXT_SAFE, LUI_TEXT_HEAD /* a title too wide for the large face */ };
+struct lui_text { struct du_rect box; int font, role; char text[128]; uint32_t uid; /* LUI_TEXT_AVATAR: the account, 0 = Ciuki */ };
 struct lui {
     const struct lui_host *host;
     struct lgn_state state;
@@ -106,9 +125,52 @@ struct lui {
     uint64_t power_presented_generation;
     uint32_t hot;
     struct lui_cost cost;
+    /* fx-logonui: the laid-out view (texts, the top bar's chrome buttons,
+     * the clock), valid until the next full repaint; the pending partial
+     * repaint rectangle (dirty==2); the last minute the clock showed. */
+    struct lui_text texts[LUI_LINES];
+    unsigned text_count;
+    struct lui_item chrome[2];
+    unsigned chrome_count;
+    int laid, avatar;
+    struct du_rect damage[4], card;
+    unsigned damage_count;
+    int64_t clock_minute;
+    int64_t (*wall_s)(void *);
 };
 
 void lui_init(struct lui *, const struct lui_host *, const uint32_t *portrait, int layout);
+/* fx-logonui: the top bar clock's source: local wall time in seconds since
+ * 1970 (the system time zone applied), negative when unknown; the host
+ * context is passed. Without it the bar shows no clock. Polled by lui_tick;
+ * a new minute repaints only the clock. */
+void lui_set_clock(struct lui *, int64_t (*wall_s)(void *));
+/* fx-logonui: the design rectangle lui_paint must repaint for the pending
+ * change: the whole canvas, or (dirty==2) only the changed controls, the
+ * caret or the clock. Empty when nothing is pending. */
+struct du_rect lui_repaint_area(const struct lui *);
+/* The same as up to four separate rectangles (a focus move between two
+ * distant controls repaints the two, not the space between them).
+ * Returns the count; one full-canvas rectangle unless dirty==2. */
+unsigned lui_repaint_areas(const struct lui *, struct du_rect out[4]);
+/* The top bar clock's rectangle (design pixels) and its text for a local
+ * minute since 1970 ("Tuesday 17 November   23:47"). */
+struct du_rect lui_clock_rect(void);
+void lui_clock_text(int64_t minute, char *out, size_t bytes);
+/* An account tile's name within width: the largest face that fits on one
+ * line, else two lines of the UI face (*split bytes on the first). 0 when
+ * even that does not fit. */
+int lui_tile_name(const char *name, int width, int *font, size_t *split);
+/* sec-user-04 G32 row text as drawn: the name (or its new label), " *"
+ * when it must be renamed and, on the first administrator's row, "  -
+ * administrator" or (when that does not fit width) *tick set: the row then
+ * shows the accent tick. */
+void lui_row_text(const struct lui *, int index, const char *label, char *out, size_t bytes, int width, int *tick);
+/* fx-logonui: session palette (0 is the default; LUI_PALETTES in all). */
+int lui_palette_use(int index);
+const char *lui_palette_name(int index);
+struct lui_palette;   /* look.h */
+const struct lui_palette *lui_palette_get(int index);
 /* Periodic work: state queries and account list. now in ms. */
 void lui_tick(struct lui *);
 struct du_rect lui_caret_rect(struct lui *);
