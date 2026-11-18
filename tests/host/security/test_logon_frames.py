@@ -59,7 +59,10 @@ class LogonFrameTests(unittest.TestCase):
                             str(out / (Path(source).stem + '.o'))], check=True)
         sources = ['apps/logon/ui_main.c', 'apps/logon/client_ciuki.c',
                    *(s for s in SOURCES if not s.startswith('tests/') and s != 'apps/desktop/firstboot.c')]
-        subprocess.run([str(cc), *flags, *(str(ROOT / s) for s in sources), '-Wl,--gc-sections',
+        # fx-acctpics: the shipped LOGON_UI links libdeskui.a (build_logon.py) for the account pictures.
+        libdeskui = ROOT / 'build/apps/desktop/libdeskui.a'
+        self.assertTrue(libdeskui.is_file(), 'build the desktop first (make desktop)')
+        subprocess.run([str(cc), *flags, *(str(ROOT / s) for s in sources), str(libdeskui), '-Wl,--gc-sections',
                         '-o', str(out / 'logon-ui')], check=True)
         # A static link can succeed with unresolved weak shell hooks. Shipped
         # LOGON_UI must satisfy the same strict ELF check as the app builder.

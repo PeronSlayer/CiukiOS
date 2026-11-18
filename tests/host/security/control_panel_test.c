@@ -107,6 +107,8 @@ int ciuki_channel_recv(int fd, struct ciuki_message *msg, uint32_t flags)
     return n == (ssize_t)sizeof(*msg) ? 1 : -1;
 }
 int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c) { (void)op; (void)c; return -1; }
+int ciuki_backlight_get(struct ciuki_backlight *out) { (void)out; errno=ENOSYS; return -1; }   /* fx-powerdisp: no backlight here */
+int ciuki_backlight_set(struct ciuki_backlight *out, uint32_t level) { (void)out; (void)level; errno=ENOSYS; return -1; }
 static void remember_cpt(int fd,uint32_t w,uint32_t h);
 int ciuki_surface_create(uint32_t w,uint32_t h,uint32_t format)
 {
