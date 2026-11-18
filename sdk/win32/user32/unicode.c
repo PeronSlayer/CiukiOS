@@ -340,7 +340,7 @@ LRESULT u32_invoke_w(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   struct u32_window *w = u32_window(h);
   if (!w)
     return 0;
-  if (m == U32_DESTROY)
+  if (m == U32_DESTROY || m == U32_FOREGROUND)
     return u32_invoke(h, m, wp, lp);
   struct {
     LPARAM lParam;
@@ -575,7 +575,7 @@ int W32API GetWindowTextW(HWND h, WCHAR *out, int n) {
   if (!out || n <= 0)
     return 0;
   out[0] = 0;
-  if (u32_window(h))
+  if (u32_window(h) && u32_window(h)->pid == u32_pid()) /* fx-wormsauto: see GetWindowTextA */
     return (int)SendMessageW(h, WM_GETTEXT, (WPARAM)n, (LPARAM)out);
   char text[256];
   int k = GetWindowTextA(h, text, sizeof(text));
@@ -583,7 +583,7 @@ int W32API GetWindowTextW(HWND h, WCHAR *out, int n) {
 }
 int W32API GetWindowTextLengthW(HWND h) {
   U32_GUARD;
-  if (u32_window(h))
+  if (u32_window(h) && u32_window(h)->pid == u32_pid()) /* fx-wormsauto: see GetWindowTextA */
     return (int)SendMessageW(h, WM_GETTEXTLENGTH, 0, 0);
   return GetWindowTextLengthA(h);
 }

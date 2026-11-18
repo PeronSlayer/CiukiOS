@@ -34,6 +34,11 @@ void u32_clip_render_all(HWND, BOOL);
 #define U32_TIMERS 128
 #define U32_RECTS 64
 #define U32_DESTROY 0x7fffffffu /* private, same-process sent request */
+/* fx-wormsauto: private, cross-process notify: activate this top-level
+ * window for SetForegroundWindow called in another process (Wine 10.0
+ * WM_WINE_SETACTIVEWINDOW). */
+#define U32_FOREGROUND 0x7ffffffeu
+LRESULT u32_foreground_request(HWND h);
 #define U32_PTR(x) ((DWORD)(uintptr_t)(x))
 struct u32_region {
   RECT r[U32_RECTS];
