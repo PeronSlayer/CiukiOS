@@ -216,6 +216,10 @@ static int present_account(const char *path, const struct band_plan *b, uint32_t
 }
 
 bool display_present_active(void) { return active || transfer || restore_pending; }
+/* fx-dinputdirect: the routed mouse input (proc/lease_input.c) belongs to the
+ * holder of the active lease only; a single-word read of the current tuple. */
+bool display_present_holder(uint32_t pid) { return pid && active && !transfer && holder==pid; }
+extern void lease_input_disarm(const char *) __attribute__((weak));
 static bool owner_live(uint32_t pid)
 {
     struct process *p=proc_find(pid);
@@ -244,6 +248,8 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
     bool retiring=active;
     if (active) { restore_attempts=0; restore_pending=true; }
     active=false; transfer=true; /* invalid before a parked pin/copy can resume */
+    /* fx-dinputdirect: input returns to the desktop with the lease, at once. */
+    if (lease_input_disarm) lease_input_disarm("revoke");
     if (lease_perf_end) lease_perf_end(token);
     bool fallback=restore_attempts>=3;
     if (restore_attempts<3) restore_attempts++;
