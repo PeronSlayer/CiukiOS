@@ -13079,6 +13079,81 @@ const char *du_icon_notice(void);
 
 the store's Tango licence notice
 
+fx-acctpics: account pictures (account_picture.inc, catalogue and licences
+in assets/account-pictures/README.md). An account's picture is the
+catalogue-relative name in its record ("dog.qoi"); an empty or unusable
+name shows du_account_picture_default(uid), computed at display time.
+du_account_picture() returns the picture at size px (8..128), masked to
+its inscribed circle with DU_ACCOUNT_PICTURE_ROUND, cached for the life of
+the process; NULL when no catalogue picture can be read. The draw helper
+blends it at (x, y) and falls back to the account's initial on a coloured
+tile only when the catalogue is missing: 1 picture, 0 letter, -1 error.
+du_icon("account-picture:<name>", 16/22/32/48) is the same picture as an
+icon, through the asynchronous icon worker of the desktop.
+
+```c
+#define DU_ACCOUNT_PICTURE_ROOT "/System/Assets/AccountPictures"
+#define DU_ACCOUNT_PICTURES 15u
+#define DU_ACCOUNT_PICTURE_ROUND 1u
+#define DU_ACCOUNT_PICTURE_EXACT 2u
+```
+
+no default when the named picture is missing
+
+```c
+#define DU_ACCOUNT_UID_ADMINISTRATOR 500u
+```
+
+CiukiAdministrator
+
+```c
+#define DU_ACCOUNT_UID_GUEST 501u
+#define DU_ICON_ACCOUNT_PREFIX "account-picture:"
+#define DU_ICON_ACCOUNT_NAME 128
+```
+
+prefix + a picture name, NUL included
+
+```c
+const char *du_account_picture_name(unsigned index);
+```
+
+"dog.qoi"; NULL past the catalogue
+
+```c
+const char *du_account_picture_label(unsigned index);
+```
+
+display name in the UI language
+
+```c
+int du_account_picture_index(const char *picture);
+```
+
+catalogue index or -1
+
+```c
+int du_account_picture_syntax(const char *picture);
+```
+
+the account service's path rule, non-empty
+
+```c
+const char *du_account_picture_default(uint32_t uid);
+const char *du_account_picture_resolve(const char *picture, uint32_t uid);
+```
+
+picture or the default
+
+```c
+const struct du_icon *du_account_picture(const char *picture, uint32_t uid, unsigned size, unsigned flags);
+int du_account_picture_draw(struct du_canvas *, int x, int y, unsigned size, const char *picture, uint32_t uid,
+                            const char *name, unsigned flags);
+int du_account_picture_root(const char *root);
+```
+
+host harnesses, before the first lookup
+
 Read-only launch diagnostics; does not open a store or decode an icon.
 
 ```c
