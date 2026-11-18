@@ -568,3 +568,36 @@ int W32API EnumFontFamiliesW(HDC h, const WCHAR *family, FONTENUMPROCW proc,
     lf.lfFaceName[i] = family[i];
   return EnumFontFamiliesExW(h, &lf, proc, lparam, 0);
 }
+/* fx-inst-sysfacts round 2: GetICMProfileA/W (Windows 95/98 GDI32; Adobe's
+ * AceLite imports it). The profile of every CiukiOS device is the sRGB
+ * profile in the Windows 98 ICM 2.0 colour directory (C:\WINDOWS\SYSTEM\
+ * COLOR); like Windows, the name is returned whether or not ICM is enabled
+ * for the DC. Buffer rules after Wine 10.0 dlls/gdi32/icm.c GetICMProfileA:
+ * no buffer -> the size in characters (with the NUL) and FALSE; a short
+ * buffer -> that size, ERROR_INSUFFICIENT_BUFFER and FALSE. */
+static const char icm_profile[] = "C:\\WINDOWS\\SYSTEM\\COLOR\\sRGB Color Space Profile.icm";
+static BOOL icm_profile_name(HDC h, DWORD *size, void *out, int wide) {
+  GDI_GUARD;
+  if (!h || !size || !gdi_dc(h))
+    return 0;
+  DWORD n = sizeof(icm_profile);
+  if (!out) {
+    *size = n;
+    return 0;
+  }
+  if (*size < n) {
+    *size = n;
+    SetLastError(122);
+    return 0;
+  }
+  for (DWORD i = 0; i < n; i++) {
+    if (wide)
+      ((WCHAR *)out)[i] = (uint8_t)icm_profile[i];
+    else
+      ((char *)out)[i] = icm_profile[i];
+  }
+  *size = n;
+  return 1;
+}
+BOOL W32API GetICMProfileA(HDC h, DWORD *size, char *out) { return icm_profile_name(h, size, out, 0); }
+BOOL W32API GetICMProfileW(HDC h, DWORD *size, WCHAR *out) { return icm_profile_name(h, size, out, 1); }

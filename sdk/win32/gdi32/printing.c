@@ -2068,3 +2068,158 @@ int gdi_printer_text(struct dc *d, int x, int y, unsigned flags,
   }
   return 1;
 }
+
+/* ---- fx-inst-sysfacts round 2: the Windows 98 SE WINSPOOL deletions and
+ * the driver directory (Adobe Acrobat's uninstaller and the DirectX 8.1
+ * SETUPAPI.DLL import them). Semantics after Wine 10.0
+ * dlls/winspool.drv/info.c (DeletePrinter, DeletePrinterDriverExW,
+ * DeletePortW, DeleteMonitorW, GetPrinterDriverDirectoryW) over the CiukiOS
+ * printer list; error codes as Microsoft documents them. */
+/* DeletePrinter: the printer the handle names leaves the list; the handle
+ * stays valid until ClosePrinter. A deleted default printer passes the
+ * default to the first remaining one. */
+BOOL W32API DeletePrinter(void *handle) {
+  GDI_GUARD;
+  struct printer_handle *h = lookup(handle);
+  if (!h)
+    return 0;
+  if (!config_lock())
+    return 0;
+  struct cp_config *c = config_load();
+  if (!c) {
+    config_unlock();
+    return 0;
+  }
+  int ok = h->index < CP_PRINTERS && c->printers[h->index].present &&
+           !w32_stricmp(c->printers[h->index].name, h->printer.name);
+  if (!ok)
+    fail(1801);                                     /* ERROR_INVALID_PRINTER_NAME */
+  else {
+    c->printers[h->index].present = 0;
+    if (c->default_printer == h->index)
+      for (unsigned i = 0; i < CP_PRINTERS; i++)
+        if (c->printers[i].present) {
+          c->default_printer = i;
+          break;
+        }
+    ok = save_config(c);
+  }
+  gdi_free(c, sizeof(*c));
+  config_unlock();
+  return ok;
+}
+static int driver_environment(const char *environment) {
+  return !environment || !*environment || !w32_stricmp(environment, "Windows 4.0") ||
+         !w32_stricmp(environment, "Windows x86");
+}
+/* DeletePrinterDriver: only the CiukiOS native driver is installed; another
+ * name is ERROR_UNKNOWN_PRINTER_DRIVER (1797), the native driver is a system
+ * component: in use by a printer it is ERROR_PRINTER_DRIVER_IN_USE (3001),
+ * otherwise its files stay and the call succeeds. */
+static BOOL delete_driver(int remote, const char *environment, const char *driver) {
+  if (remote)
+    return fail(1801);
+  if (!driver_environment(environment))
+    return fail(1805);                              /* ERROR_INVALID_ENVIRONMENT */
+  if (!driver || w32_stricmp(driver, NATIVE_DRIVER))
+    return fail(1797);
+  struct cp_config *c = config_load();
+  if (!c)
+    return 0;
+  int used = 0;
+  for (unsigned i = 0; i < CP_PRINTERS; i++)
+    used |= c->printers[i].present;
+  gdi_free(c, sizeof(*c));
+  return used ? fail(3001) : 1;
+}
+BOOL W32API DeletePrinterDriverA(char *server, char *environment, char *driver) {
+  GDI_GUARD;
+  return delete_driver(server && *server, environment, driver);
+}
+BOOL W32API DeletePrinterDriverW(WCHAR *server, WCHAR *environment, WCHAR *driver) {
+  GDI_GUARD;
+  char e[64], d[64];
+  if (!narrow(e, sizeof(e), environment) || !narrow(d, sizeof(d), driver))
+    return 0;
+  return delete_driver(server && *server, environment ? e : 0, driver ? d : 0);
+}
+/* DeletePort/DeleteMonitor: the native parallel ports and their monitor
+ * belong to the system and are not removed (ERROR_ACCESS_DENIED); another
+ * name is ERROR_UNKNOWN_PORT (1796) / ERROR_UNKNOWN_PRINT_MONITOR (3000). */
+static BOOL delete_port(int remote, const char *port) {
+  if (remote)
+    return fail(1801);
+  if (!port || !*port)
+    return fail(87);
+  for (unsigned i = 0; i < NATIVE_PORTS; i++)
+    if (!w32_stricmp(port, native_ports[i]))
+      return fail(5);
+  return fail(1796);
+}
+BOOL W32API DeletePortA(char *server, void *window, char *port) {
+  GDI_GUARD;
+  (void)window;
+  return delete_port(server && *server, port);
+}
+BOOL W32API DeletePortW(WCHAR *server, void *window, WCHAR *port) {
+  GDI_GUARD;
+  (void)window;
+  char p[CP_PATH];
+  if (!port)
+    return fail(87);
+  return narrow(p, sizeof(p), port) && delete_port(server && *server, p);
+}
+static BOOL delete_monitor(int remote, const char *environment, const char *monitor) {
+  if (remote)
+    return fail(1801);
+  if (!driver_environment(environment))
+    return fail(1805);
+  if (!monitor || !*monitor)
+    return fail(87);
+  return fail(w32_stricmp(monitor, "CiukiOS native") ? 3000 : 5);
+}
+BOOL W32API DeleteMonitorA(char *server, char *environment, char *monitor) {
+  GDI_GUARD;
+  return delete_monitor(server && *server, environment, monitor);
+}
+BOOL W32API DeleteMonitorW(WCHAR *server, WCHAR *environment, WCHAR *monitor) {
+  GDI_GUARD;
+  char e[64], m[64];
+  if (!narrow(e, sizeof(e), environment) || !narrow(m, sizeof(m), monitor))
+    return 0;
+  return delete_monitor(server && *server, environment ? e : 0, monitor ? m : 0);
+}
+/* GetPrinterDriverDirectory: Windows 9x keeps printer drivers in the system
+ * directory (C:\WINDOWS\SYSTEM); level 1 only (ERROR_INVALID_LEVEL), the
+ * needed size in bytes, ERROR_INSUFFICIENT_BUFFER for a short buffer. */
+static BOOL driver_directory(int remote, const char *environment, DWORD level, void *out,
+                             DWORD bytes, DWORD *needed, int wide) {
+  static const char directory[] = "C:\\WINDOWS\\SYSTEM";
+  if (remote)
+    return fail(1801);
+  if (!driver_environment(environment))
+    return fail(1805);
+  if (level != 1)
+    return fail(124);
+  DWORD size = str_bytes(directory, wide);
+  if (needed)
+    *needed = size;
+  if (!out || bytes < size)
+    return fail(122);
+  uint8_t *next = out;
+  (void)pack_string(&next, directory, wide);
+  return 1;
+}
+BOOL W32API GetPrinterDriverDirectoryA(char *server, char *environment, DWORD level, void *out,
+                                       DWORD bytes, DWORD *needed) {
+  GDI_GUARD;
+  return driver_directory(server && *server, environment, level, out, bytes, needed, 0);
+}
+BOOL W32API GetPrinterDriverDirectoryW(WCHAR *server, WCHAR *environment, DWORD level, void *out,
+                                       DWORD bytes, DWORD *needed) {
+  GDI_GUARD;
+  char e[64];
+  if (!narrow(e, sizeof(e), environment))
+    return 0;
+  return driver_directory(server && *server, environment ? e : 0, level, out, bytes, needed, 1);
+}

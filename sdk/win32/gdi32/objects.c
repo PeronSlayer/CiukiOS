@@ -1072,8 +1072,165 @@ POINT_ACCESS(BrushOrg, brush_org, 0)
   }
 SIZE_ACCESS(ViewportExt, viewport_ext, 0x020eu)
 SIZE_ACCESS(WindowExt, window_ext, 0x020cu)
+/* fx-inst-sysfacts round 2: world transforms (Windows 98/NT GDI;
+ * Microsoft "SetGraphicsMode", "SetWorldTransform", "ModifyWorldTransform";
+ * semantics after Wine 10.0 dlls/win32u/dc.c set_graphics_mode,
+ * NtGdiGetTransform 0x203 and dlls/win32u/mapping.c
+ * NtGdiModifyWorldTransform/combine_transform). Floats are converted by
+ * their IEEE 754 bits: GDI32 is built without the x87 FPU. */
+#define XF_ONE 65536LL
+static int float_fixed(uint32_t bits, int64_t *out) {
+  int exponent = (int)((bits >> 23) & 255);
+  int64_t mantissa = (int64_t)(bits & 0x7fffffu) | 0x800000;
+  if (exponent == 255)
+    return 0;                                   /* infinity or NaN */
+  if (!exponent) {
+    *out = 0;                                   /* zero and denormals */
+    return 1;
+  }
+  int shift = exponent - 134;                   /* 2^(e-127-23) in 16.16 */
+  int64_t v;
+  if (shift >= 0) {
+    if (shift > 38)
+      return 0;
+    v = mantissa << shift;
+  } else
+    v = -shift >= 63 ? 0 : mantissa >> -shift;
+  *out = (bits >> 31) ? -v : v;
+  return 1;
+}
+static uint32_t fixed_float(int64_t v) {
+  if (!v)
+    return 0;
+  uint32_t sign = v < 0 ? 0x80000000u : 0;
+  uint64_t a = v < 0 ? (uint64_t)-v : (uint64_t)v;
+  int top = 63;
+  while (!(a >> top))
+    top--;
+  uint64_t mantissa = top > 23 ? a >> (top - 23) : a << (23 - top);
+  return sign | (uint32_t)(top - 16 + 127) << 23 | (uint32_t)(mantissa & 0x7fffffu);
+}
+static const uint32_t xform_identity_bits[6] = {0x3f800000u, 0, 0, 0x3f800000u, 0, 0};
+static void world_identity(struct dc *d) {
+  d->s.world = 0;
+  for (int i = 0; i < 6; i++)
+    d->s.xform_bits[i] = xform_identity_bits[i];
+  d->s.xform[0] = d->s.xform[3] = XF_ONE;
+  d->s.xform[1] = d->s.xform[2] = d->s.xform[4] = d->s.xform[5] = 0;
+}
+static int world_store(struct dc *d, const int64_t m[6]) {
+  for (int i = 0; i < 6; i++) {
+    d->s.xform[i] = m[i];
+    d->s.xform_bits[i] = fixed_float(m[i]);
+  }
+  d->s.world = !(m[0] == XF_ONE && m[3] == XF_ONE && !m[1] && !m[2] && !m[4] && !m[5]);
+  return 1;
+}
+/* result = a * b (Wine combine_transform); 16.16 operands. */
+static int combine(int64_t r[6], const int64_t a[6], const int64_t b[6]) {
+  int64_t t[6];
+  t[0] = (a[0] * b[0] + a[1] * b[2]) / XF_ONE;
+  t[1] = (a[0] * b[1] + a[1] * b[3]) / XF_ONE;
+  t[2] = (a[2] * b[0] + a[3] * b[2]) / XF_ONE;
+  t[3] = (a[2] * b[1] + a[3] * b[3]) / XF_ONE;
+  t[4] = (a[4] * b[0] + a[5] * b[2]) / XF_ONE + b[4];
+  t[5] = (a[4] * b[1] + a[5] * b[3]) / XF_ONE + b[5];
+  for (int i = 0; i < 6; i++)
+    r[i] = t[i];
+  return 1;
+}
+static int world_point(const struct dc *d, POINT p, int reverse, POINT *out) {
+  const int64_t *m = d->s.xform;
+  int64_t x, y;
+  if (!reverse) {
+    x = ((int64_t)p.x * m[0] + (int64_t)p.y * m[2] + m[4]) / XF_ONE;
+    y = ((int64_t)p.x * m[1] + (int64_t)p.y * m[3] + m[5]) / XF_ONE;
+  } else {
+    int64_t det = (m[0] * m[3] - m[1] * m[2]) / XF_ONE;  /* 16.16 */
+    if (!det)
+      return 0;
+    int64_t X = (int64_t)p.x * XF_ONE - m[4], Y = (int64_t)p.y * XF_ONE - m[5];
+    x = (X * m[3] - Y * m[2]) / XF_ONE / det;
+    y = (Y * m[0] - X * m[1]) / XF_ONE / det;
+  }
+  if (x < -GDI_LIMIT || x > GDI_LIMIT || y < -GDI_LIMIT || y > GDI_LIMIT)
+    return 0;
+  *out = (POINT){(LONG)x, (LONG)y};
+  return 1;
+}
+int W32API GetGraphicsMode(HDC h) {
+  GDI_GUARD;
+  struct dc *d = gdi_dc(h);
+  return d ? (d->s.graphics_mode ? d->s.graphics_mode : 1) : 0;
+}
+int W32API SetGraphicsMode(HDC h, int mode) {
+  GDI_GUARD;
+  struct dc *d = gdi_dc(h);
+  if (!d)
+    return 0;
+  int previous = d->s.graphics_mode ? d->s.graphics_mode : 1;
+  if (mode == previous)
+    return previous;
+  if (mode <= 0 || mode > 2)              /* GM_COMPATIBLE 1, GM_ADVANCED 2 (GM_LAST) */
+    return 0;
+  /* As Windows (Wine set_graphics_mode): returning to GM_COMPATIBLE does
+   * not reset the world transform. */
+  d->s.graphics_mode = mode;
+  return previous;
+}
+BOOL W32API GetWorldTransform(HDC h, uint32_t *xform) {
+  GDI_GUARD;
+  struct dc *d = gdi_dc(h);
+  if (!d || !xform)
+    return 0;
+  for (int i = 0; i < 6; i++)
+    xform[i] = d->s.world || d->s.xform_bits[0] ? d->s.xform_bits[i] : xform_identity_bits[i];
+  return 1;
+}
+static BOOL modify_world(HDC h, const uint32_t *xform, DWORD mode) {
+  if (!xform && mode != 1)
+    return 0;
+  struct dc *d = gdi_dc(h);
+  if (!d)
+    return 0;
+  int64_t m[6], current[6];
+  if (mode == 1) {                         /* MWT_IDENTITY */
+    world_identity(d);
+    return 1;
+  }
+  for (int i = 0; i < 6; i++)
+    if (!float_fixed(xform[i], &m[i]))
+      return 0;
+  for (int i = 0; i < 6; i++)
+    current[i] = d->s.world || d->s.xform_bits[0] ? d->s.xform[i] : (i == 0 || i == 3 ? XF_ONE : 0);
+  switch (mode) {
+  case 2:                                  /* MWT_LEFTMULTIPLY: xform * world */
+    return combine(m, m, current) && world_store(d, m);
+  case 3:                                  /* MWT_RIGHTMULTIPLY: world * xform */
+    return combine(m, current, m) && world_store(d, m);
+  case 4:                                  /* MWT_SET (SetWorldTransform) */
+    if (d->s.graphics_mode != 2 || m[0] * m[3] == m[1] * m[2])
+      return 0;
+    world_store(d, m);
+    for (int i = 0; i < 6; i++)
+      d->s.xform_bits[i] = xform[i];      /* the caller's exact values */
+    return 1;
+  }
+  return 0;
+}
+/* MWT_SET (4) is Wine's internal mode for SetWorldTransform only. */
+BOOL W32API ModifyWorldTransform(HDC h, const uint32_t *xform, DWORD mode) {
+  GDI_GUARD;
+  return mode >= 1 && mode <= 3 ? modify_world(h, xform, mode) : 0;
+}
+BOOL W32API SetWorldTransform(HDC h, const uint32_t *xform) {
+  GDI_GUARD;
+  return xform ? modify_world(h, xform, 4) : 0;
+}
 static int transform_one(struct dc *d, POINT p, int reverse, POINT *out,
                          int buffer) {
+  if (d->s.world && !reverse && !world_point(d, p, 0, &p))
+    return 0;
   POINT a = reverse ? d->s.viewport_org : d->s.window_org,
         b = reverse ? d->s.window_org : d->s.viewport_org;
   SIZE from = reverse ? d->s.viewport_ext : d->s.window_ext,
@@ -1086,6 +1243,8 @@ static int transform_one(struct dc *d, POINT p, int reverse, POINT *out,
   if (x < -GDI_LIMIT || x > GDI_LIMIT || y < -GDI_LIMIT || y > GDI_LIMIT)
     return 0;
   *out = (POINT){(LONG)x, (LONG)y};
+  if (d->s.world && reverse)
+    return world_point(d, *out, 1, out);
   return 1;
 }
 static int map_points(struct dc *d, POINT *p, int count, int reverse,

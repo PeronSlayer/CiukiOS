@@ -123,7 +123,7 @@ COMPONENT_INSTALL(help_install,"Software\\CiukiOS\\Components\\Help",help_defaul
  * hive already has are kept. The Internet Explorer and Shockwave facts are
  * fx-wormsauto's and are not in this table. Sources: the values of
  * wr_defaults below (GetVersionEx 4.10.2222 " A ", fx-installers), DirectX
- * 7.0a 4.07.00.0716 (KB 179113; the level CiukiOS implements, dsetup.c),
+ * 7.0a (KB 179113; the level CiukiOS implements, w32/dxlevel.h),
  * DevicePath %windir%\INF (Windows 9x SETUPX INF search path), the Windows
  * 9x RunServices/RunServicesOnce keys (KB 179365). */
 static const struct { const char *key, *name, *value; } facts_defaults[] = {
@@ -140,7 +140,7 @@ static const struct { const char *key, *name, *value; } facts_defaults[] = {
     {"Software\\Microsoft\\Windows\\CurrentVersion\\SharedDLLs", NULL, NULL},
     {"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths", NULL, NULL},
     {"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall", NULL, NULL},
-    {"Software\\Microsoft\\DirectX", "Version", "4.07.00.0716"}};
+    {"Software\\Microsoft\\DirectX", "Version", W32_DX_VERSION_STRING}};
 COMPONENT_INSTALL_AT(facts_install,"Software\\CiukiOS\\Components\\Win98Facts",facts_defaults,"",1)
 static int directplay(struct wr_server *s)
 {
