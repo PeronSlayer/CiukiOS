@@ -32,7 +32,7 @@ static uint32_t save(struct wr_server *s)
     uint64_t seq=++d->sequence;put(b+12,(uint32_t)seq);put(b+16,(uint32_t)(seq>>32));put(b+20,(uint32_t)n-40);
     put(b+40,s->reserved_id);put(b+44,d->next_atom);put(b+48,ac);put(b+52,wc);uint8_t *p=b+56;
     for(struct atom *a=d->atoms;a;a=a->next){uint32_t len=(uint32_t)strlen(a->name)+1;put(p,a->id);put(p+4,a->pid);put(p+8,a->refs);put(p+12,len);memcpy(p+16,a->name,len);p+=16+len;}
-    for(struct window *w=d->windows;w;w=w->next){uint32_t len=(uint32_t)strlen(w->title)+1;memcpy(p,&w->value,24);put(p+24,len);memcpy(p+28,w->title,len);p+=28+len;}
+    for(struct window *w=d->windows;w;w=w->next){uint32_t len=(uint32_t)strlen(w->title)+1;memcpy(p,&w->value,24);/* checkpoint: no owner */put(p+24,len);memcpy(p+28,w->title,len);p+=28+len;}
     put(b+24,wr_crc(b+40,n-40));put(b+28,wr_crc(b,28));
     unsigned slot=d->checkpoint?1-d->slot:0;char name[24];snprintf(name,sizeof(name),"SERVICE.CRS.%u",slot);
     uint8_t marker[4];put(marker,0x43524731);
@@ -250,7 +250,7 @@ uint32_t wr_directory_call(struct wr_server *s,uint32_t pid,const struct w32r_re
         size_t cost=28+strlen(name)+1;if(cost>W32R_TEXT-d->bytes)return 8;
         unsigned count=0;for(struct window *w=d->windows;w;w=w->next)count++;if(count>=4096)return 8;
         struct window *w=calloc(1,sizeof(*w));if(!w)return 8;w->title=strdup(name);if(!w->title){free(w);return 8;}
-        w->value=(struct w32r_window){wr_new_id(s),pid,r->index,r->key,r->type,r->flags};if(!w->value.hwnd){free(w->title);free(w);return 1016;}
+        w->value=(struct w32r_window){wr_new_id(s),pid,r->index,r->key,r->type,r->flags,0};if(!w->value.hwnd){free(w->title);free(w);return 1016;}
         w->next=d->windows;d->windows=w;d->bytes+=cost;touch(s);out->key=w->value.hwnd;return 0; /* fx-acc4: lazy checkpoint */
     }
     struct window **at=&d->windows;
@@ -258,7 +258,8 @@ uint32_t wr_directory_call(struct wr_server *s,uint32_t pid,const struct w32r_re
     else while(*at&&(*at)->value.hwnd!=r->key)at=&(*at)->next;
     struct window *w=*at;if(!w)return r->op==W32R_WINDOW_ENUM?259:1400;
     if(r->op==W32R_WINDOW_GET||r->op==W32R_WINDOW_ENUM){
-        out->key=w->value.hwnd;out->data_bytes=24+(uint32_t)strlen(w->title)+1;memcpy(bytes,&w->value,24);memcpy(bytes+24,w->title,strlen(w->title)+1);return 0;
+        const size_t record=sizeof(w->value);
+        out->key=w->value.hwnd;out->data_bytes=(uint32_t)(record+strlen(w->title)+1);memcpy(bytes,&w->value,record);memcpy(bytes+record,w->title,strlen(w->title)+1);return 0;
     }
     if(r->op==W32R_WINDOW_CLASS){
         for(struct atom *a=d->atoms;a;a=a->next)if(a->id==w->value.class_atom&&(!a->pid||a->pid==w->value.pid)){out->data_bytes=(uint32_t)strlen(a->name)+1;memcpy(bytes,a->name,out->data_bytes);return 0;}return 1411;
@@ -271,9 +272,12 @@ uint32_t wr_directory_call(struct wr_server *s,uint32_t pid,const struct w32r_re
         *at=w->next;d->bytes-=28+strlen(w->title)+1;free(w->title);free(w);touch(s);return 0;
     }
     if(r->op==W32R_WINDOW_SET){
-        if(r->data_bytes<25||r->data_bytes>24+W32R_NAME)return 87;
-        struct w32r_window v;memcpy(&v,data,24);const char *title=(const char *)data+24;
-        if(v.hwnd!=w->value.hwnd||v.pid!=pid||!v.tid||title[r->data_bytes-25]||memchr(title,0,r->data_bytes-25)||!wr_name(title)||v.parent==v.hwnd)return 87;
+        struct w32r_window v;const size_t record=sizeof(v);
+        if(r->data_bytes<record+1||r->data_bytes>record+W32R_NAME)return 87;
+        memcpy(&v,data,record);const char *title=(const char *)data+record;
+        if(v.hwnd!=w->value.hwnd||v.pid!=pid||!v.tid||title[r->data_bytes-record-1]||memchr(title,0,r->data_bytes-record-1)||!wr_name(title)||v.parent==v.hwnd||v.owner==v.hwnd)return 87;
+        /* fx-wormsauto: the owner is informational (GW_OWNER); an owner already
+         * freed while its owned windows are torn down is not an error. */
         /* HWND_MESSAGE is a synthetic parent, never another process's handle. */
         if(v.parent && v.parent!=(uint32_t)(uintptr_t)HWND_MESSAGE){struct window *p=d->windows;while(p&&p->value.hwnd!=v.parent)p=p->next;if(!p)return 1400;
             for(unsigned i=0;p&&p->value.parent&&i<=4096;i++){if(p->value.parent==v.hwnd)return 87;uint32_t id=p->value.parent;p=d->windows;while(p&&p->value.hwnd!=id)p=p->next;}}

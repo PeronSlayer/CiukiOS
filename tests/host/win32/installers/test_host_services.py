@@ -75,10 +75,24 @@ class HostServiceTests(unittest.TestCase):
         duplicate, _ = call(s, h.FILE, {4: 1, 10: 0x40000000, 11: 7, 12: 1},
                             [(6, 'c:\\windows\\temp\\LONG NAME.TXT')])
         self.assertEqual(duplicate[17], 80)
+        # fx-wormsauto: a subdirectory lists "." and ".." first, as FAT does.
         first, raw = call(s, h.FILE, {4: 17, 9: 832}, [(6, 'C:\\WINDOWS\\TEMP\\*.*')], bytes(832))
         self.assertEqual(first[17], 0)
-        self.assertIn(b'Long name.txt\0', raw[first[8]:])
-        self.assertEqual(call(s, h.FILE, {4: 18, 5: first[16], 9: 832}, buffer=bytes(832))[0][17], 18)
+        self.assertEqual(raw[first[8] + 24:first[8] + 26], b'.\0')
+        names = []
+        while True:
+            entry, raw = call(s, h.FILE, {4: 18, 5: first[16], 9: 832}, buffer=bytes(832))
+            if entry[17]:
+                self.assertEqual(entry[17], 18)
+                break
+            names.append(raw[entry[8] + 24:].split(b'\0')[0])
+        self.assertEqual(names, [b'..', b'Long name.txt'])
+        empty_dir = s.path('C:\\WINDOWS\\SYSTEM32', True)
+        empty_dir.mkdir(parents=True, exist_ok=True)
+        dots, raw = call(s, h.FILE, {4: 17, 9: 832}, [(6, 'C:\\WINDOWS\\SYSTEM32\\*.*')], bytes(832))
+        self.assertEqual(dots[17], 0)  # an empty subdirectory still has "."
+        root, raw = call(s, h.FILE, {4: 17, 9: 832}, [(6, 'C:\\*.*')], bytes(832))
+        self.assertNotEqual(raw[root[8] + 24:root[8] + 26], b'.\0')  # a drive root has none
         self.service.disk_full = True
         self.assertEqual(call(s, h.FILE, {4: 3, 5: handle, 9: 1}, buffer=b'x')[0][17], 112)
         ro, _ = call(s, h.FILE, {4: 1, 10: 0x40000000, 12: 2}, [(6, 'D:\\ro.txt')])
@@ -184,6 +198,21 @@ class HostServiceTests(unittest.TestCase):
         self.assertEqual(call(self.session, h.OBJECT, {4: 3, 6: reply[16]})[0][15], 0)
         self.assertFalse(path.exists())
         self.assertFalse(self.session.handles)
+
+    def test_named_semaphore_counts_like_the_kernel(self):
+        # fx-wormsauto: the Visual Basic 5 runtime creates its App.PrevInstance
+        # semaphore at start-up and quits ("Unexpected error; quitting") without it.
+        s = self.session
+        created, _ = call(s, h.OBJECT, {4: 1, 5: 5, 12: 0, 13: 0x7fffffff}, [(11, 'D:?SETUP.NOW.EXE')])
+        self.assertEqual(created[15], 0)
+        again, _ = call(s, h.OBJECT, {4: 1, 5: 5, 12: 0, 13: 0x7fffffff}, [(11, 'd:?setup.now.exe')])
+        self.assertEqual(again[15], 183)  # ERROR_ALREADY_EXISTS: the previous instance
+        self.assertEqual(call(s, h.OBJECT, {4: 1, 5: 5, 12: 3, 13: 2})[0][15], 87)
+        released, _ = call(s, h.OBJECT, {4: 8, 6: created[14], 12: 2})
+        self.assertEqual((released[15], released[14]), (0, 0))
+        self.assertEqual(call(s, h.OBJECT, {4: 8, 6: created[14], 12: 0x7fffffff})[0][15], 298)
+        for handle in (created[14], again[14]):
+            self.assertEqual(call(s, h.OBJECT, {4: 3, 6: handle})[0][15], 0)
 
     def test_teardown_continues_after_child_and_tree_cleanup_errors(self):
         child_path = self.session.path('C:/WINDOWS/TEMP/child.exe')

@@ -119,8 +119,8 @@ Fix:
   `[user32] foreground refused hwnd=... reason=... detail=... pid=...`;
 - `GetWindowText*` read another process's title without a message.
 
-Open: `GW_OWNER` and `GW_CHILD` of a foreign window still answer 0 (the window directory record
-has no owner field; adding one changes the `w32r_window` wire layout). VB's `ThunderRT5Main` is a
+`GW_OWNER` and `GW_CHILD` of a foreign window were open in the first round and are answered
+from the window directory since round 2 (D8). VB's `ThunderRT5Main` is a
 shown window on CiukiOS (trial log: `window=2 ... state=shown title=PreLoad.Now`), so
 `AppActivate` takes it directly and does not need the owner walk.
 
@@ -130,9 +130,149 @@ From the compiled form data (`0x8f0e`..): `ClientWidth` 6420 twips, `ClientHeigh
 (428 x 178 pixels at 96 dpi), start-up position centre screen; the three buttons at top 2100
 twips, height 345 (pixels 140 to 163). The 15-pixel strip under the buttons is form background
 (`BackColor` default `vbButtonFace`). The black band of the screenshot is that strip left
-unpainted. Without a frame of the trial machine and with no host harness that runs a Win32 PE
-(fx-wormsw16: the engine cannot run in the harness), this lane could not reproduce it. The USER
+unpainted. In the first round no host harness ran a Win32 PE and the band was not reproduced;
+round 2 reproduces and fixes it on H1 (D7). The USER
 surface equals the client rectangle (`classic.c u32_surface_size`), the frame metrics are CiukiOS's
 (`u32_frame`: 3/24), so the candidates for the lead's trial capture are: a resize deferred while a
 DC was held (`desktop.c u32_resize` returns early with `w->dcs`), and VB's own erase of the form
 (WM_ERASEBKGND with the class brush). No speculative change was made.
+
+## Round 2 (2026-11-18): the autorun, Shockwave and the menu run on H1
+
+The H1 host (the installer census's confined i386 adapter, `tests/host/win32/installers`, with the
+production DLLs of this tree) now runs the CD's programs unmodified; the CD is the read-only D:. Four
+H1 harness defects were fixed on the way (the first three as fx-instcensus fixed them, applied here
+from that worktree's diff):
+
+- the stand-in desktop answered USER's `DESK_ACCESS_PUBLISH` (WinEvents) with a window-0 RESULT, which
+  USER's parser refuses: every GUI program lost its desktop connection (fx-instcensus);
+- `OPEN_ALWAYS` for reading on the read-only D:, `PAGE_WRITECOPY` sections and
+  `FILE_FLAG_DELETE_ON_CLOSE` (fx-instcensus);
+- named semaphores were refused (120): the Visual Basic 5 runtime creates its `App.PrevInstance`
+  semaphore (`CreateSemaphoreA(&sa, 0, 0x7fffffff, "D:?SETUP.NOW.EXE")`, MSVBVM50 `0x0f00b0ef`) and
+  quits with "Unexpected error; quitting" (VB error 50001 from `0x0f00a6e0`) without it. The fixture
+  service now keeps semaphore counts as the kernel does (`objects.c`: maximum, initial, release
+  limit 298);
+- FindFirstFile of a subdirectory listed no "." and ".." (FAT lists them first; the kernel's
+  `vfs_find_first` returns the directory's entries): IMAGEHLP's `SearchTreeForFile` stops at the first
+  failing FindFirstFile, so an empty `C:\WINDOWS\Desktop` ended every search of `C:\WINDOWS`;
+- USER's session-notification poll at every message pump printed one `KERNEL ENOSYS` per pump and used
+  up the log budget within seconds; H1 now answers it (no notification).
+
+### D6. Program DLLs based in the system range are relocated
+
+`sdk/win32/ldr/loader.c` refused every non-builtin image with a preferred base at or above
+0x70000000 (`image-address-range`), even with relocations. The CD ships the Windows NT
+`IMAGEHLP.DLL` (base 0x76ac0000, relocations present); PreLoad's `Declare ... Lib "imagehlp.dll"`
+failed, and the autorun showed "Function sysFilefind has returned error code" before its problem
+dialog (H1 frame, also the trial machine's path). Windows relocates a DLL whose preferred base is
+unavailable (Microsoft Learn, "Rebasing"; Wine 10.0 `ntdll/loader.c` `map_image_into_view`). Decision:
+a relocatable program DLL whose base lies in the builtin region is mapped below it (record
+`[win32] load NAME relocated-from-system-range`); without relocations it is still refused.
+
+### D7. A resize no longer waits for the DCs a program holds
+
+The black band is reproduced on H1 (`build/host/wormsauto/frames/frmDetect-before.png`): `frmDetect`
+is created at 428x178 and shrunk in `Form_Load` to 428x132 when it lists one problem. USER deferred the
+surface resize while any DC of the window was out (`desktop.c u32_resize`: `w->dcs`), and the VB5
+runtime keeps one DC per form for its lifetime, so the surface kept 178 rows and the lower 46 were
+never painted (H1 diagnosis: `dcs=1 want=428x132 have=428x178`, 13 deferred attempts). Windows resizes
+a window whatever DCs are out and those DCs then draw into the resized window (Wine 10.0
+`win32u/dce.c` `invalidate_dce`). Decision: the resize proceeds when every DC on the window is one USER
+tracks (GetDC/GetDCEx/GetWindowDC/BeginPaint); USER moves each to the new surface (GDI table v4
+`retarget` = f5-10B `w32_gdi_bind_surface`) and gives it the new client area as visible region. USER's
+own transient band DCs still defer, and `ReleaseDC` still applies a deferred resize. After the fix the
+form is 428x132 with no band (`frames/frmDetect-after.png`).
+
+### D8. Window owner in the window directory
+
+`struct w32r_window` (sdk `server.h`, w32srv protocol) gains `owner` after `flags` (one field per line).
+USER publishes it with the other fields; another process's `GetWindow(GW_OWNER)` answers it, and
+`GW_CHILD` of another process's window answers its first child in the directory. The w32srv
+checkpoint (`SERVICE.CRS`, `CRS1`) keeps its 24-byte window records: owners of an earlier session are
+stale, so the on-disk format and its version do not change. Record users moved to `sizeof`
+(`directory.c`, `session_impl.h`, USER `runtime.c`/`windows.c`; `installer_title.c` already used
+`sizeof`). It is not a kernel `abi.h` record, but it is a public SDK header (`w32/server.h`): `tests/host/proc/test_w32srv.py`
+pins its size (28) and `tests/host/abi_layout_test.c` has one row per field of `struct w32r_window`.
+
+### D9. Shockwave: the CD's Wise installer installs and registers Flash on H1
+
+`SONOW\sw\SWsetup.exe` (Wise Installation System) shows its language dialog; with "U.S. English"
+selected it installs 36 files under `C:\WINDOWS\SYSTEM\Macromed` (Flash, Shockwave 8, Director) and
+exits 0. Its registration helper runs `SWFlash.ocx!DllRegisterServer` (exit 0): the machine hive
+holds `CLSID\{D27CDB6E-AE6D-11CF-96B8-444553540000}` (ShockwaveFlash) and its type library. Before,
+the control could not load: it imports `URLMON!RegisterBindStatusCallback` and
+`HlinkSimpleNavigateToMoniker`, which the URLMON W21 stub lacked; both are now stub entries with
+E_NOTIMPL (Wine spec widths 16 and 32 bytes; `upper_dlls.MEDIA_STUBS`). The Director part's helper
+exits 1 (`SwOnce.dll`/`Control.dll` not found by name from `Macromed\Director`); Flash does not need it.
+
+With Flash installed, PreLoad passes both checks and runs `D:\setupmm.ex_` (exit 0). The menu then
+stops with "Component not correctly registered" (`frames/setupmm-component-not-registered.png`):
+`SetupMM.ex_` contains the WebBrowser control (`CLSID {8856F961-340A-11D0-A96B-00C04FD705A2}`, Internet
+Explorer's SHDOCVW), which CiukiOS does not provide (personality contract N6: no Internet Explorer HTML
+engine). This is where the Sold Out menu stops; reaching it needs an HTML engine behind the WebBrowser
+control, an owner decision. The Team17 launcher `D:\Setup.exe` needs neither Flash nor the WebBrowser
+(D10).
+
+### D10. The Team17 launcher reaches the InstallShield wizard on H1
+
+`D:\Setup.exe` (Team17's launcher) starts `install\install.exe`. H1 does not run Win16 code, so the
+kernel's IS5 admission starts the CiukiOS bootstrap (`is5boot.exe`) for the NE stub. The bootstrap
+wrote the support DLLs under the IS 5.1 names (`ZDataI51.dll`, `_WUTL951.DLL`, hard-coded in
+`sdk/win32/is5boot/main.c`); this CD's 5.76 engine loads `ZDATAI5.DLL` beside itself and exited 0
+silently without it (`library-miss C:\WINDOWS\TEMP\ZDATAI5.DLL`). The archive directory carries each
+member's runtime name (Deark `installshld.c`: the second name); the bootstrap now uses it, validated as
+a plain 8.3 `zdata*.dll` / `_wutl*.dll` leaf, and its cleanup accepts either family's names in TEMP.
+On H1 the engine then shows the Worms Armageddon wizard (welcome page,
+`frames/is5-welcome-from-setup-exe.png`, the edition's Italian text) over its full-screen background.
+On the trial machine the stub runs on the Win16 host, which writes the same names itself (fx-wormsw16).
+
+### D11. The ANSI lstr functions survive NULL
+
+On the wizard's third page the 5.76 engine calls `lstrcpyA(buffer, NULL)` (H1 fault: `eip` in ntdll
+`w32_copy`, caller kernel32 `lstrcpyA`, string `SdSelectFolder` on the stack). Windows' `lstrcpy`
+"uses structured exception handling to avoid access violations" (Microsoft Learn, lstrcpyA); Wine
+10.0 `kernelbase/string.c` returns NULL with ERROR_INVALID_PARAMETER for `lstrcpyA`, `lstrcatA` and
+`lstrcpynA` on a page fault, and `lstrcmpA` orders NULL first. The W family already handled NULL;
+the A family now does too: a NULL or null-page pointer gives NULL and error 87 (copy, cat, cpyn), 0
+(length), and NULL-first ordering (cmp, cmpi). Non-null invalid pointers still fault (no per-call page
+probe on this hot path).
+
+### D12. Focus does not check an auto radio (the restart page with two checked radios)
+
+On H1 the InstallShield 5 restart page (dialog template 10206/12031 of the 5.76 engine's language
+resources: three `BS_AUTORADIOBUTTON`, 601 hidden by the program, 602 "restart now", 603 "restart
+later") showed both visible radios checked (`frames/is5-reboot-both-radios-checked.png`). Trace of the
+button messages (temporary instrumentation of `controls.c`, removed): the program clears the three
+radios (`BM_SETCHECK` 0, which removes their tab stops), hides 601, the dialog manager gives the initial
+focus to 603, USER's `WM_SETFOCUS` then *checked* 603 (`button_click`: clear group, check), and the
+program's own `BM_SETCHECK` 602 = 1 followed; `BM_SETCHECK` does not clear the group, so both stayed
+checked.
+
+Windows does not check an auto radio for focus. Wine 10.0 `dlls/user32/button.c` `WM_SETFOCUS` only
+sends `BN_CLICKED` to the parent for an unchecked radio that is not pressed; checking happens on a click
+(`BUTTON_CheckAutoRadioButton`) and, for the arrow keys, in `dlls/user32/dialog.c` `IsDialogMessageW`
+(`SetFocus` then `BM_CLICK` for an unchecked auto radio). Fix: `sdk/win32/user32/controls.c`
+`WM_SETFOCUS` sends `BN_CLICKED` and does not check; `sdk/win32/user32/dialog.c` arrow keys check the
+auto radio they reach with `BM_CLICK`. Test `user32_test.c test_radio_focus_does_not_check` (fails on
+HEAD at the focus step, passes now; `TRACE fx-wormsauto radio focus`). After the fix the page shows one
+radio checked with the focus on it (`frames/is5-reboot-one-radio-checked.png`).
+
+Consequence on H1: the engine now takes the default answer, "restart now", and asks the system to
+restart (`ExitWindowsEx`, `W32R_SHUTDOWN`); the H1 stand-in service has no session end, so the engine
+keeps running after the last default press (before, the two checked radios made it exit). On the trial
+machine that is the Windows 98 behaviour: the setup ends with the restart.
+
+### D13. Where the Sold Out menu stops (task 2 evidence)
+
+`SetupMM.ex_` contains three ActiveX controls; their CLSIDs, in the order of the form data, are the
+WebBrowser {8856F961-340A-11D0-A96B-00C04FD705A2} (file offset 0xe1dc), R2ctlNS {4B4B40F0-...} (0xe354)
+and ShockwaveFlash {D27CDB6E-...} (0xe484). After PreLoad registers `R2ctlNS.OCX` itself
+(`DllRegisterServer`; the machine hive holds `R2ctNS.R2ctlNS`) and the Wise installer registers
+`SWFlash.ocx`, the hive holds the R2ctlNS and Flash CLSIDs but not the WebBrowser's, and the menu
+process loads no OCX at all before the "Component not correctly registered" box
+(`frames/setupmm-component-not-registered.png`): the first control VB creates is the WebBrowser, so
+the menu stops there, before the Flash control is created. OLE in-place activation of the Flash
+control (Wine 10.0 `dlls/ole32`, `OleCreate`/`IOleObject::DoVerb(OLEIVERB_INPLACEACTIVATE)` with the
+site VB's control container provides) is therefore not reached and is not implemented in this round;
+the blocker is the missing Internet Explorer HTML engine (personality contract N6), an owner decision.

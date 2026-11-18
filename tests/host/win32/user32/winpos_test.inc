@@ -486,7 +486,30 @@ static void winpos_foreign(HWND parent) {
         (enum_seen > 64 || GetWindow(parent, 1 /* GW_HWNDLAST */) == enum_list[enum_seen - 1]));
   for (UINT i = 0; i + 1 < listed; i++)
     CHECK(GetWindow(enum_list[i], 2) == enum_list[i + 1] && GetWindow(enum_list[i + 1], 3) == enum_list[i]);
-  CHECK(!GetWindow(other, 5) && !GetWindow(other, 4)); /* its children and owner are its process's */
+  CHECK(!GetWindow(other, 5) && !GetWindow(other, 4)); /* no child, no owner yet */
+  /* The owner its USER published (w32r_window.owner) and its first child. */
+  HWND owned = winpos_foreign_window("Owned", WS_POPUP | WS_VISIBLE);
+  {
+    struct w32r_window v = {U32_PTR(owned), u32_pid(), u32_tid(), 0, 1, WS_POPUP | WS_VISIBLE, U32_PTR(other)};
+    uint8_t set[sizeof(v) + 6];
+    w32_copy(set, &v, sizeof(v));
+    w32_copy(set + sizeof(v), "Owned", 6);
+    struct w32r_reply r;
+    CHECK(u32_directory(W32R_WINDOW_SET, owned, 0, 0, 0, "", set, sizeof(set), &r, 0, 0));
+  }
+  CHECK(GetWindow(owned, 4 /* GW_OWNER */) == other);
+  HWND inner = winpos_foreign_window("Child", WS_CHILD | WS_VISIBLE);
+  {
+    struct w32r_window v = {U32_PTR(inner), u32_pid(), u32_tid(), U32_PTR(other), 1, WS_CHILD | WS_VISIBLE, 0};
+    uint8_t set[sizeof(v) + 6];
+    w32_copy(set, &v, sizeof(v));
+    w32_copy(set + sizeof(v), "Child", 6);
+    struct w32r_reply r;
+    CHECK(u32_directory(W32R_WINDOW_SET, inner, 0, 0, 0, "", set, sizeof(set), &r, 0, 0));
+  }
+  CHECK(GetWindow(other, 5 /* GW_CHILD */) == inner && IsChild(other, inner) && IsWindowVisible(inner));
+  winpos_foreign_free(inner);
+  winpos_foreign_free(owned);
   /* Its published style answers the state queries. */
   CHECK(IsWindowVisible(other) && IsWindowEnabled(other) && !IsIconic(other) && !IsZoomed(other));
   CHECK(!IsWindowVisible(hidden) && !IsWindowEnabled(hidden) && IsIconic(hidden));
@@ -521,7 +544,7 @@ static void winpos_foreign(HWND parent) {
   CHECK(DestroyWindow(form) && DestroyWindow(owner));
   discard();
   puts("TRACE fx-wormsauto foreign windows: GetWindow desktop walk across processes in EnumWindows order, "
-       "directory style for IsWindowVisible/Enabled/Iconic, SetForegroundWindow to the owner thread, "
+       "directory style for IsWindowVisible/Enabled/Iconic, owner and first child across processes, SetForegroundWindow to the owner thread, "
        "hidden owner activates its visible window");
 }
 static void winpos_enumeration(HWND parent) {
@@ -680,6 +703,43 @@ static void wp_desktop(const struct ciuki_message *sent, BOOL after_result) {
   UINT values[] = {cx, cy, 1, ++wp_serial, x, y, state, 0};
   event(wp_desktop_window, DESK_CONFIGURE, values, 8);
 }
+/* fx-wormsauto: a top-level window resized while the program holds a DC on
+ * it (the Visual Basic 5 runtime keeps one per form) gets its new surface at
+ * once; the held DC draws into it, clipped to the new client area. Before,
+ * the resize waited for a ReleaseDC that never came. */
+static void winpos_held_dc_resize(void) {
+  HWND h = CreateWindowExA(0, "winpos", "Form", WS_POPUP | WS_CAPTION | WS_VISIBLE, 10, 10, 434, 205, 0, 0, 0, 0);
+  CHECK(h);
+  struct u32_window *w = u32_window(h);
+  CHECK(w && w->wire);
+  wp_desktop_window = w;
+  desk_reply_hook = wp_desktop; /* the desktop answers the placement */
+  discard();
+  HDC dc = GetDC(h);
+  CHECK(dc && w->dcs == 1);
+  RECT before;
+  GetClientRect(h, &before);
+  CHECK(w->surface.height == (UINT)before.bottom);
+  UINT sent = outgoing_count, moved = retargets;
+  CHECK(SetWindowPos(h, 0, 0, 0, 434, 159, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE));
+  RECT after;
+  GetClientRect(h, &after);
+  CHECK(after.bottom == before.bottom - 46);
+  CHECK(w->surface.height == (UINT)after.bottom && w->surface.width == (UINT)after.right);
+  UINT resizes = 0;
+  for (UINT k = sent; k < outgoing_count; k++)
+    if (outgoing[k].data[1] == DESK_V3_RESIZE) resizes++;
+  CHECK(resizes == 1 && retargets == moved + 1);
+  struct test_dc *held = (struct test_dc *)dc;
+  CHECK(held->surface.pixels == w->surface.pixels && held->surface.height == w->surface.height);
+  CHECK(held->clips == 1 && held->clip[0].bottom == after.bottom && held->clip[0].right == after.right);
+  CHECK(ReleaseDC(h, dc) && !w->dcs);
+  desk_reply_hook = 0;
+  wp_desktop_window = 0;
+  CHECK(DestroyWindow(h));
+  discard();
+  puts("TRACE fx-wormsauto held DC resize: surface resized at once, held DC retargeted and clipped to the new client area");
+}
 static void winpos_toplevel(void) {
   wp_logged = 0;
   RECT area;
@@ -815,6 +875,7 @@ static void test_winpos(void) {
   winpos_dispatch_w(parent);
   CHECK(DestroyWindow(parent));
   winpos_toplevel();
+  winpos_held_dc_resize();
   winpos_menu_bar();
   discard();
   CHECK(UnregisterClassA("winpos", 0));

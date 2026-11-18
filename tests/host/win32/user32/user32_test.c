@@ -867,9 +867,17 @@ static BOOL visible(HDC h, const RECT *r, UINT n) {
     memcpy(dc->clip, r, n * sizeof(*r));
   return 1;
 }
+/* fx-wormsauto: the v4 tail moves a held DC to its window's new surface. */
+static UINT retargets;
+static BOOL retarget(HDC h, const struct u32_surface *s) {
+  struct test_dc *dc = h;
+  dc->surface = *s;
+  retargets++;
+  return 1;
+}
 static struct u32_gdi test_gdi = {
-    .version = 3, .acquire = acquire, .release = release, .fill = fill,
-    .visible = visible};
+    .version = 4, .acquire = acquire, .release = release, .fill = fill,
+    .visible = visible, .retarget = retarget};
 static HWND windows[3], child;
 static struct {
   HWND h;
@@ -2493,6 +2501,70 @@ static void test_erase_now(void) {
   CHECK(DestroyWindow(h));
   puts("TRACE erase now: show/SetWindowPos/RDW_ERASENOW/GetUpdateRect erase outside WM_PAINT, region pending, "
        "nested BeginPaint validates, unhandled erase as fErase, CONFIGURE repaints only a new size");
+}
+
+/* fx-wormsauto: the InstallShield 5 restart page. Its dialog template has
+ * three auto radios (601 hidden by the program, 602, 603); the program
+ * clears them all, hides 601 and checks 602 itself. USER used to check the
+ * radio that took the initial focus (603), so 602 and 603 ended up both
+ * checked. Windows and Wine 10.0 (dlls/user32/button.c WM_SETFOCUS,
+ * dialog.c IsDialogMessageW) check an auto radio only for a click or the
+ * arrow key that reaches it; focus alone sends BN_CLICKED to the parent. */
+static UINT radio_clicked[8];
+static intptr_t W32API radio_dialog_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  (void)h; (void)lp;
+  if (m == WM_COMMAND && (wp >> 16) == BN_CLICKED && (wp & 0xffff) >= 601 && (wp & 0xffff) <= 603)
+    radio_clicked[(wp & 0xffff) - 600]++;
+  return 0;
+}
+static UINT radio_checked(HWND dlg) {
+  UINT n = 0;
+  for (int id = 601; id <= 603; id++)
+    n += (UINT)SendMessageA(GetDlgItem(dlg, id), BM_GETCHECK, 0, 0) == BST_CHECKED;
+  return n;
+}
+static void test_radio_focus_does_not_check(void) {
+  static const struct { DLGTEMPLATE t; uint16_t menu, klass, title; } radio_template = {
+      .t = {.style = WS_POPUP | WS_CAPTION | DS_MODALFRAME, .cdit = 0, .x = 0, .y = 0, .cx = 200, .cy = 140}};
+  memset(radio_clicked, 0, sizeof radio_clicked);
+  HWND dlg = CreateDialogIndirectParamA(0, &radio_template.t, 0, radio_dialog_proc, 0);
+  CHECK(dlg);
+  HWND r[3];
+  for (int i = 0; i < 3; i++)
+    r[i] = CreateWindowExA(0, "Button", "Radio", WS_CHILD | WS_VISIBLE | BS_AUTORADIOBUTTON |
+                           (i == 0 ? WS_GROUP | WS_TABSTOP : 0), 10, 10 + 20 * i, 120, 16, dlg,
+                           (HANDLE)(uintptr_t)(601 + i), 0, 0);
+  HWND ok = CreateWindowExA(0, "Button", "OK", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 10, 90,
+                            50, 14, dlg, (HANDLE)1, 0, 0);
+  CHECK(r[0] && r[1] && r[2] && ok);
+  ShowWindow(dlg, 5);
+  /* The program's own initial state, as the engine does it. */
+  for (int i = 2; i >= 0; i--)
+    SendMessageA(r[i], BM_SETCHECK, BST_UNCHECKED, 0);
+  ShowWindow(r[0], 0);
+  /* The dialog manager's own focus (WM_NEXTDLGCTL, as the initial focus
+   * after WM_INITDIALOG) must not check anything. */
+  SendMessageA(dlg, WM_NEXTDLGCTL, 0, 0);
+  CHECK(radio_checked(dlg) == 0);
+  SendMessageA(r[1], BM_SETCHECK, BST_CHECKED, 0);
+  CHECK(radio_checked(dlg) == 1);
+  CHECK(SendMessageA(r[1], BM_GETCHECK, 0, 0) == BST_CHECKED && SendMessageA(r[2], BM_GETCHECK, 0, 0) == 0);
+  /* A focus change to an unchecked radio notifies the parent, nothing more. */
+  SetFocus(r[2]);
+  CHECK(radio_clicked[3] >= 1 && radio_checked(dlg) == 1 &&
+        SendMessageA(r[2], BM_GETCHECK, 0, 0) == BST_UNCHECKED);
+  /* The arrow key that reaches an auto radio checks it and clears the group. */
+  SetFocus(r[1]);
+  MSG key = {.hwnd = r[1], .message = WM_KEYDOWN, .wParam = VK_DOWN};
+  CHECK(IsDialogMessageA(dlg, &key));
+  CHECK(GetFocus() == r[2] && SendMessageA(r[2], BM_GETCHECK, 0, 0) == BST_CHECKED &&
+        SendMessageA(r[1], BM_GETCHECK, 0, 0) == BST_UNCHECKED && radio_checked(dlg) == 1);
+  /* A click checks it as before. */
+  SendMessageA(r[1], BM_CLICK, 0, 0);
+  CHECK(radio_checked(dlg) == 1 && SendMessageA(r[1], BM_GETCHECK, 0, 0) == BST_CHECKED);
+  CHECK(DestroyWindow(dlg));
+  puts("TRACE fx-wormsauto radio focus: initial and programmatic focus check no auto radio (one checked "
+       "radio after the program's own check), the arrow key checks, a click checks");
 }
 
 /* fx-t31-ddraw: no synchronous painting of a window that is not visible.
@@ -5015,9 +5087,13 @@ static void test_production_gdi(void) {
   }
   /* q3exec4 review: the production v3 tail empties a busy DC's visible
    * region (what USER does to the DCs of a window it hides). */
-  CHECK(u32_gdi->version == 3 && u32_gdi->visible);
+  CHECK(u32_gdi->version == 4 && u32_gdi->visible && u32_gdi->retarget);
   HDC busy = GetDC(windows[0]);
   CHECK(busy && u32_gdi->visible(busy, 0, 0));
+  /* fx-wormsauto: the production v4 tail binds a busy DC to a surface
+   * (w32_gdi_bind_surface), as a resize of its window does. */
+  CHECK(u32_gdi->retarget(busy, &u32_window(windows[0])->surface));
+  CHECK(!u32_gdi->retarget((HDC)(uintptr_t)0x7ff0, &u32_window(windows[0])->surface));
   RECT corner = {0, 0, 40, 40};
   FillRect(busy, &corner, (HBRUSH)9 /* COLOR_WINDOWTEXT + 1 */);
   CHECK(ReleaseDC(windows[0], busy));
@@ -5701,6 +5777,7 @@ static void run(void) {
   test_child_paint_validates_parent();
   test_erase_now();
   test_hidden_no_sync_paint();
+  test_radio_focus_does_not_check();
   test_show_children_and_create_hidden();
   #ifndef U32_TEST_EXTERNAL_MODULES
   test_help_requests();

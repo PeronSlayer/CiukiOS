@@ -123,6 +123,9 @@ class BuiltStore(unittest.TestCase):
         self.assertTrue(win98_exports.implemented('ddraw.dll') <= ddraw)
         gdi, _ = exports(self.store / 'gdi32.dll')
         self.assertIn('SetObjectOwner', gdi)
+        # fx-wormsauto: the Flash Player ActiveX control's static URLMON imports
+        urlmon, _ = exports(self.store / 'urlmon.dll')
+        self.assertTrue({'RegisterBindStatusCallback', 'HlinkSimpleNavigateToMoniker', 'CreateURLMoniker'} <= urlmon)
 
     def test_dsetup_directx5_ordinals(self):
         for dll in ('dsetup.dll', 'dsetup32.dll'):

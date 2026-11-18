@@ -142,6 +142,18 @@ class LoaderTests(unittest.TestCase):
         shutil.copyfile(self.images/'consumer.exe',store/'other/consumer.exe')
         self.assertIn('PASS alternate import folder',self.command(self.units,'altered-search',store))
 
+    def test_fx_wormsauto_program_dll_based_in_system_region(self):
+        """A relocatable program DLL whose preferred base is in the builtin
+        system region is relocated; one without relocations is refused."""
+        import shutil
+        store=self.out/'reserved-base';store.mkdir(exist_ok=True)
+        shutil.copyfile(self.images/'provider.dll',store/'provider.dll')
+        for source,target in (('consumer-dll.dll','highbase.dll'),('no-reloc-dll.dll','highfixed.dll')):
+            raw=bytearray((self.images/source).read_bytes())
+            pe=struct.unpack_from('<I',raw,60)[0];struct.pack_into('<I',raw,pe+52,0x76ac0000)
+            (store/target).write_bytes(raw)
+        self.assertIn('PASS reserved-base',self.command(self.units,'reserved-base',store))
+
     def test_real_i386_runtime_models(self):
         if not self.i386_available: self.skipTest(self.i386_reason)
         for mode in ('heap','critical','strings','seh','loader','relocations','resources','ciuki-stub','process-exit'):

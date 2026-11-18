@@ -963,15 +963,24 @@ class Session:
         elif action in (17, 18):
             if action == 17:
                 pattern = p.name.casefold()
+                wanted = '*' if pattern == '*.*' else pattern
                 # Win32 *.* also matches names with no dot.
-                matches = sorted((q for q in p.parent.iterdir() if fnmatch.fnmatchcase(q.name.casefold(),
-                    '*' if pattern == '*.*' else pattern)), key=lambda q: q.name.casefold())
+                matches = sorted(((q.name, q) for q in p.parent.iterdir() if fnmatch.fnmatchcase(q.name.casefold(),
+                    wanted)), key=lambda q: q[0].casefold())
+                # fx-wormsauto: a FAT subdirectory lists "." and ".." first
+                # (the kernel's vfs_find_first returns its directory entries);
+                # a search of an empty subdirectory therefore never fails.
+                # IMAGEHLP's SearchTreeForFile stops at the first failing
+                # FindFirstFile, so without them the Worms CD autorun never
+                # found the installed Flash Player under C:\WINDOWS.
+                if p.parent.parent != self.service.root:
+                    matches = [(dot, p.parent) for dot in ('.', '..') if fnmatch.fnmatchcase(dot, wanted)] + matches
                 if not matches: a[17] = 2; return
                 handle = self.add(Handle(13, iter(matches)))
                 a[16] = handle
-            try: entry = next(self.handles[handle].value)
+            try: name, entry = next(self.handles[handle].value)
             except StopIteration: a[17] = 18; return
-            output(self.info(entry.stat(), entry.name))
+            output(self.info(entry.stat(), name))
         elif action == 19:
             free = 128 * 1024 * 1024
             output(struct.pack('<10I64s16s', 12, 3, 0x4349554b, 4096, 512, 255,
@@ -998,9 +1007,19 @@ class Session:
     def object(self, a, raw):
         action, kind, handle = a[4:7]
         a[15] = 0
-        if action in (1, 2) and kind in (3, 4):
+        if action in (1, 2) and kind in (3, 4, 5):
             name = self.string(raw, a[11])
             value = {'set': bool(a[12]) or kind == 4, 'manual': bool(a[13]) or kind == 4}
+            if kind == 5:
+                # fx-wormsauto: semaphores as the kernel keeps them
+                # (src/kernel/proc/win32/objects.c: 0 < maximum <= INT32_MAX,
+                # initial <= maximum; signaled while the count is positive).
+                # The Visual Basic 5 runtime creates its App.PrevInstance
+                # semaphore at start-up and quits without it.
+                if action == 1 and (not a[13] or a[13] > 0x7fffffff or a[12] > a[13]):
+                    a[15] = 87
+                    return
+                value = {'set': a[12] > 0, 'manual': True, 'count': a[12], 'maximum': a[13]}
             if name:
                 key = (kind, name.casefold())
                 if action == 2 and key not in self.service.named:
@@ -1020,6 +1039,14 @@ class Session:
                 code = h.value.process.poll()
                 a[14], a[16] = 259 if code is None else code & 0xffffffff, h.value.process.pid
             else: a[14] = 0
+        elif action == 8 and self.handles[handle].kind == 5:
+            h = self.handles[handle].value
+            if not a[12] or a[12] > h['maximum'] - h['count']:
+                a[15] = 298  # ERROR_TOO_MANY_POSTS
+                return
+            a[14] = h['count']
+            h['count'] += a[12]
+            h['set'] = True
         elif action in (5, 6, 8):
             h = self.handles[handle]
             h.value['set'] = action != 6
@@ -1047,6 +1074,9 @@ class Session:
                     h = handles[index]
                     if h.kind in (1, 2): h.value.finish(10)
                     if h.kind == 3 and not h.value['manual']: h.value['set'] = False
+                    if h.kind == 5:
+                        h.value['count'] -= 1
+                        h.value['set'] = h.value['count'] > 0
                 a[11], a[12] = selected[0], 0
                 self.service.trace.append(('wait', self.pid, selected[0]))
                 return

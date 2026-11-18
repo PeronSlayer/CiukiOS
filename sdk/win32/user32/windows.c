@@ -2160,7 +2160,7 @@ static UINT directory_list(HWND *hs, BOOL all) {
   UINT n = 0;
   for (; n < 4096; n++) {
     struct w32r_reply r;
-    uint8_t data[1045];
+    uint8_t data[sizeof(struct w32r_window) + W32R_NAME];
     if (!u32_directory(W32R_WINDOW_ENUM, 0, n, 0, all ? 1 : 0, "", 0, 0, &r,
                        data, sizeof(data))) {
       if (GetLastError() != 259)
@@ -2396,7 +2396,22 @@ HWND W32API GetWindow(HWND h, UINT cmd) {
       return u32_fail(1400), (HWND)0;
     if (!v.parent && cmd <= 3)
       return top_level_step(h, cmd);
-    return 0; /* its owner, children and child siblings are its process's */
+    if (cmd == 4) /* GW_OWNER: the owner its USER published */
+      return (HWND)(uintptr_t)v.owner;
+    if (cmd == 5) { /* GW_CHILD: its first child in the directory */
+      HWND *hs = u32_alloc(4096 * sizeof(*hs));
+      HWND first = 0;
+      if (hs) {
+        UINT n = directory_list(hs, 1);
+        struct w32r_window c;
+        for (UINT i = 0; n != UINT32_MAX && i < n && !first; i++)
+          if (u32_directory_window(hs[i], &c, 0) && c.parent == U32_PTR(h))
+            first = hs[i];
+        u32_free(hs);
+      }
+      return first;
+    }
+    return 0; /* the siblings of another process's child windows are its process's */
   }
   if (cmd == 4)
     return w->owner;

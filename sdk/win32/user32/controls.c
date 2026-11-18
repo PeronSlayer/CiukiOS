@@ -405,10 +405,17 @@ static LRESULT button_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
   case WM_SETFOCUS:
     if (w->style & BS_NOTIFY)
       notify(h, 6);
-    /* Keyboard focus checks an auto radio button (not a mouse press). */
-    if (type == BS_AUTORADIOBUTTON && !c->check && GetKeyState(1) >= 0 &&
-        u32_dialog_of(h) && !c->tracking && GetCapture() != h)
-      button_click(h);
+    /* fx-wormsauto: focus does not check a radio button. Windows and Wine
+     * 10.0 (dlls/user32/button.c WM_SETFOCUS) only send BN_CLICKED to the
+     * parent for an unchecked radio that is not being pressed; the dialog
+     * manager's arrow keys check an auto radio with BM_CLICK
+     * (dialog.c IsDialogMessageW). Checking here made the Tab or default
+     * focus of a dialog check the first radio of a group that the program
+     * had just cleared, as the InstallShield 5 restart page shows: two
+     * radios checked once the program checked its own. */
+    if ((type == BS_AUTORADIOBUTTON || type == BS_RADIOBUTTON) && !c->check &&
+        !c->tracking && !c->pressed)
+      notify(h, BN_CLICKED);
     changed(h);
     return 0;
   case WM_KILLFOCUS:

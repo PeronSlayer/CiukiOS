@@ -887,6 +887,50 @@ static void expose_children(struct u32_window *window, RECT r, struct u32_window
     expose_children(c, hit, skip);
   }
 }
+/* fx-wormsauto: Windows resizes a window whatever DCs a program holds on
+ * it; the DCs then draw into the resized window (Microsoft Learn,
+ * SetWindowPos; Wine 10.0 win32u/dce.c invalidate_dce recomputes busy DCs'
+ * visible regions). USER used to defer the surface resize while any DC of the
+ * window was out (u32_resize), and a program that keeps a DC (the Visual
+ * Basic 5 runtime keeps one on each form) never got it: a form shrunk in
+ * Form_Load kept its larger surface, whose lower part nobody painted (the
+ * black band under the Worms Armageddon autorun's buttons). A resize may
+ * proceed when every DC on the window is one USER can move to the new
+ * surface: GetDC/GetDCEx/GetWindowDC/BeginPaint DCs tracked here; the
+ * transient band DCs of USER's own drawing still defer it. */
+BOOL u32_dcs_movable(struct u32_window *root) {
+  if (!u32_gdi || u32_gdi->version < 4 || !u32_gdi->retarget || !u32_gdi->visible)
+    return 0;
+  UINT tracked = 0;
+  for (UINT i = 0; i < 64; i++)
+    if (dcs[i].dc && dcs[i].root == root->handle)
+      tracked++;
+  return tracked == root->dcs;
+}
+void u32_dcs_retarget(struct u32_window *root) {
+  RECT bounds = {0, 0, (LONG)root->surface.width, (LONG)root->surface.height};
+  POINT ro = u32_surface_origin(root);
+  for (UINT i = 0; i < 64; i++) {
+    if (!dcs[i].dc || dcs[i].root != root->handle)
+      continue;
+    struct u32_window *w = u32_window(dcs[i].hwnd);
+    u32_gdi->retarget(dcs[i].dc, &root->surface);
+    if (!w || (w->parent && !u32_paintable(w))) {
+      u32_gdi->visible(dcs[i].dc, 0, 0);
+      continue;
+    }
+    /* The window's client area in the new surface, as GetDC gives it. */
+    RECT client;
+    GetClientRect(w->handle, &client);
+    POINT o = u32_origin(w);
+    OffsetRect(&client, o.x - ro.x, o.y - ro.y);
+    RECT visible;
+    if (!IntersectRect(&visible, &client, &bounds))
+      u32_gdi->visible(dcs[i].dc, 0, 0);
+    else
+      u32_gdi->visible(dcs[i].dc, &visible, 1);
+  }
+}
 /* q3exec4 review: a DC acquired before its window (or an ancestor) was
  * hidden draws nothing more, as Windows updates busy DCs' visible regions;
  * a WM_PAINT handler that hides its window keeps its DC. */

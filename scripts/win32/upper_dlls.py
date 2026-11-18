@@ -369,6 +369,13 @@ MEDIA_STUBS = {
                     **{n: 'FALSE' for n in ('CertCloseStore', 'CertControlStore',
                                             'CertGetCertificateContextProperty',
                                             'CertSetCertificateContextProperty', 'CryptDecodeObject')}},
+    # fx-wormsauto: the Macromedia Flash Player ActiveX control (SWFlash.ocx,
+    # installed by the Worms Armageddon CD's Shockwave setup) imports these
+    # URLMON entries statically; without them the control never loads, so
+    # neither its DllRegisterServer nor its hosting can run. There is no URL
+    # moniker engine (contract N6): both fail as Wine 10.0's urlmon does for an
+    # unsupported request (E_NOTIMPL), and a local movie needs neither.
+    'urlmon.dll': {n: 'E_NOTIMPL' for n in ('HlinkSimpleNavigateToMoniker', 'RegisterBindStatusCallback')},
 }
 
 

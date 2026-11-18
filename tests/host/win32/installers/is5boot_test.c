@@ -57,6 +57,12 @@ static void units(void){
     assert(is5_environment(text,sizeof(text),"\0",1) && !text[0]);
     assert(is5_cleanup_text(text,sizeof(text),"T:\\_INS1234._MP","T:\\ZDataI51.dll","T:\\_WUTL951.DLL"));
     assert(!strcmp(text,"[file0]\r\nmain=T:\\_INS1234._MP\r\nexeostype=1\r\nalt0=T:\\ZDataI51.dll\r\nalt1=T:\\_WUTL951.DLL\r\n"));
+    /* fx-wormsauto: support DLL runtime names of both engine families. */
+    assert(is5_support_name("ZDataI51.dll",0) && is5_support_name("ZDATAI5.DLL",0));
+    assert(is5_support_name("_WUTL951.DLL",1) && is5_support_name("_WUTL50.DLL",1));
+    assert(!is5_support_name("_WUTL50.DLL",0) && !is5_support_name("ZDATAI5.DLL",1));
+    assert(!is5_support_name("..\\ZDATA.DLL",0) && !is5_support_name("ZDATA.EXE",0) &&
+           !is5_support_name("ZDATAI5LONG.DLL",0) && !is5_support_name("zdata",0));
     assert(!strcmp(is5_tail("  \"D:\\a b\\SETUP.EXE\" -s -zfoo"),"-s -zfoo"));
     assert(!strcmp(is5_tail("setup.exe -SMS"),"-SMS"));assert(!*is5_tail(""));
     puts("PASS synthetic IS5 archive, bounded DCL, NE admission and exact handoff bytes");

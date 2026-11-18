@@ -1234,9 +1234,16 @@ BOOL W32API IsDialogMessageA(HWND dlg, MSG *msg) {
         if (!(code & DLGC_WANTARROWS)) {
           HWND next = GetNextDlgGroupItem(
               dlg, GetFocus(), msg->wParam == VK_LEFT || msg->wParam == VK_UP);
-          /* An auto radio button checks itself when it gains the focus. */
-          if (next && next != GetFocus())
+          /* An auto radio button is checked by the arrow key that reaches it
+           * (BM_CLICK, as Wine 10.0 IsDialogMessageW does); the focus alone
+           * does not check it. */
+          if (next && next != GetFocus()) {
             u32_dialog_focus(dlg, next);
+            if ((dlg_code(next, 0) & DLGC_RADIOBUTTON) &&
+                (u32_window(next)->style & 0xfu) == BS_AUTORADIOBUTTON &&
+                SendMessageA(next, BM_GETCHECK, 0, 0) != BST_CHECKED)
+              SendMessageA(next, BM_CLICK, 1, 0);
+          }
           return 1;
         }
         break;

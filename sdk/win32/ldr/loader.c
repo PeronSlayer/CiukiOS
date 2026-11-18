@@ -568,12 +568,18 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
             preferred = 0;
         }
         /* Preferred bases outside the contract's user region are not mapped. */
+        /* fx-wormsauto (merged with fx-inst-sysfacts): an image still preferring the builtin region here needs its
+         * exact base (no relocations or exact load) and is refused below; others were relocated above. */
+        int reserved = !builtin && (preferred >= 0x70000000 || m->pe.size > 0x70000000 - preferred);
         if (!(flags & W32_LOAD_DATAFILE) && preferred &&
             (preferred < 0x10000 || preferred >= 0x7ffe0000 ||
-             m->pe.size > 0x7ffe0000 - preferred ||
-             (!builtin && (preferred >= 0x70000000 || m->pe.size > 0x70000000 - preferred))))
+             m->pe.size > 0x7ffe0000 - preferred || (reserved && exact)))
             ok = error(l, 193, "image-address-range", name, 0);
         else {
+            if (!(flags & W32_LOAD_DATAFILE) && reserved) {
+                w32_diag("load", name, "relocated-from-system-range");
+                preferred = 0;
+            }
             void *image = l->services->image
                 ? l->services->image(l->services->opaque, &f, preferred, exact, (builtin?1:0)|((flags&W32_LOAD_DATAFILE)?2:0))
                 : l->services->map(l->services->opaque, preferred, m->pe.size, exact);

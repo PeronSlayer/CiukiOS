@@ -39,6 +39,9 @@ void u32_clip_render_all(HWND, BOOL);
  * WM_WINE_SETACTIVEWINDOW). */
 #define U32_FOREGROUND 0x7ffffffeu
 LRESULT u32_foreground_request(HWND h);
+struct u32_window;
+BOOL u32_dcs_movable(struct u32_window *root);
+void u32_dcs_retarget(struct u32_window *root);
 #define U32_PTR(x) ((DWORD)(uintptr_t)(x))
 struct u32_region {
   RECT r[U32_RECTS];

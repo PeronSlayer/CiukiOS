@@ -1942,6 +1942,15 @@ int h1_game_kernel(void *record, uint32_t size, int32_t *status) {
         last_activity = now_ms();
     if (h->operation == W32_SERVICE && size == sizeof(struct ciuki_w32_service_args)) {
         struct ciuki_w32_service_args *a = record;
+        /* fx-wormsauto: USER polls its session notifications (shell, fonts)
+         * at every message pump (session.c); H1 has none to give. Answered
+         * here, the poll no longer prints a KERNEL ENOSYS record per pump,
+         * which filled the run's log budget within seconds and cut the
+         * dialogs and default presses of a GUI installer from the record. */
+        if (a->action == W32_SVC_SESSION && a->service == W32_SERVICE_W32SRV) {
+            a->result = 0; a->pid = 0; a->error = 0; *status = 0;
+            return 1;
+        }
         if (a->action != W32_SVC_CONNECT || a->service != W32_SERVICE_DESKTOP)
             return 0;
         a->endpoint = DESKTOP_FD; a->result = 1; a->error = 0; *status = 0;

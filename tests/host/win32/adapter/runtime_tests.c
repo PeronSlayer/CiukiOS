@@ -790,6 +790,32 @@ static int altered_search(const char *directory) {
     REQUIRE(!host.allocations && !host.mappings);
     host_print("PASS alternate import folder, normal/basename order, failure restoration and cleanup\n");return 0;
 }
+/* fx-wormsauto: a program DLL based in the builtin system-DLL region
+ * (0x70000000 and up). With relocations it is relocated below that region
+ * (the Worms Armageddon CD's Windows NT IMAGEHLP.DLL, base 0x76ac0000);
+ * without relocations it stays refused. */
+static int reserved_base(const char *directory) {
+    host.services.invoke = quiet_invoke;
+    w32_ldr_init(&loader, &host.services, &host.peb);
+    w32_ldr_bind(&loader);
+    char path[W32_PATH_MAX];
+    ULONG n = w32_strlen(directory);
+    REQUIRE(n + 32 < W32_PATH_MAX);
+    w32_copy(loader.exe_directory, directory, n + 1);
+    struct w32_module *m;
+    w32_copy(path, directory, n);
+    w32_copy_string(path + n, sizeof(path) - n, "/highbase.dll");
+    REQUIRE(w32_ldr_load(&loader, path, 0, &m));
+    REQUIRE(m->pe.preferred == 0x76ac0000 && (uintptr_t)m->pe.image < 0x70000000u);
+    REQUIRE(w32_ldr_free(&loader, m));
+    w32_copy_string(path + n, sizeof(path) - n, "/highfixed.dll");
+    REQUIRE(!w32_ldr_load(&loader, path, 0, &m));
+    REQUIRE(loader.error.code == 193 && !w32_strcmp(loader.error.reason, "image-address-range"));
+    w32_ldr_shutdown(&loader);
+    REQUIRE(!host.allocations && !host.mappings);
+    host_print("PASS reserved-base: relocatable program DLL relocated below the system region, fixed one refused\n");
+    return 0;
+}
 static int invalid_relocation(const char *image) {
     w32_ldr_init(&loader, &host.services, &host.peb);
     void *occupied = host.services.map(&host, 0x01000000, 65536, 1);
@@ -947,6 +973,8 @@ int host_main(int argc, char **argv) {
         return search_order(argv[2], argv[3]);
     if (!w32_strcmp(argv[1], "altered-search") && argc >= 3)
         return altered_search(argv[2]);
+    if (!w32_strcmp(argv[1], "reserved-base") && argc >= 3)
+        return reserved_base(argv[2]);
 #ifndef W32_HOST_MODEL
     if (!w32_strcmp(argv[1], "ciuki-stub") && argc >= 3)
         return ciuki_stub(argv[2]);
