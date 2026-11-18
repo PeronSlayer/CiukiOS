@@ -149,7 +149,7 @@ static void power_indicator(void)
     d.sh.power_status=(struct ciuki_power_status){.version=CIUKI_POWER_VERSION,.size=sizeof(d.sh.power_status),.ac_online=CIUKI_POWER_UNKNOWN};
     assert(!desk_shell_power_shown(&d) && !desk_shell_tray_icon_box(&d,SH_TRAY_POWER).w);   /* AC-only, no battery: no icon */
     d.sh.power_status.battery_count=1; d.sh.power_status.batteries[0].present=0;
-    assert(!desk_shell_power_shown(&d));                                                    /* empty bay */
+    assert(desk_shell_power_shown(&d) && desk_shell_tray_icon_box(&d,SH_TRAY_POWER).w==16); /* fx-powerdisp: empty bay keeps the plug gauge */
     d.sh.power_status.batteries[0].present=1;
     assert(desk_shell_power_shown(&d) && desk_shell_tray_icon_box(&d,SH_TRAY_POWER).w==16);
     d.sh.power_meter_hidden=1; assert(!desk_shell_power_shown(&d));                         /* the option still hides it */
