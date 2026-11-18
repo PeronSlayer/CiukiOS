@@ -12,8 +12,18 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 SOURCES = ("base/ftbase.c", "base/ftinit.c", "base/ftsystem.c", "base/ftdebug.c",
            "base/ftbitmap.c", "base/ftmm.c", "truetype/truetype.c", "sfnt/sfnt.c",
-           "smooth/smooth.c", "autofit/autofit.c")
+           "smooth/smooth.c", "autofit/autofit.c", "gzip/ftgzip.c")
 MODULES = ("truetype", "sfnt", "smooth", "autofit")
+# fx-browser2-webfonts: the Brotli 1.2.1 decoder for WOFF2 (sfnt/sfwoff2.c),
+# vendored unchanged in third_party/brotli (MIT, README.ciuki).
+BROTLI = ROOT / "third_party/brotli/c"
+BROTLI_SOURCES = ("common/constants.c", "common/context.c", "common/dictionary.c",
+                  "common/platform.c", "common/shared_dictionary.c", "common/transform.c",
+                  "dec/bit_reader.c", "dec/decode.c", "dec/huffman.c", "dec/prefix.c",
+                  "dec/state.c", "dec/static_init.c")
+# Object names in the archive (also linked into libfont.a by build_sdk.py).
+OBJECTS = tuple(Path(name).stem + ".o" for name in SOURCES) + \
+    tuple("brotli-" + Path(name).stem + ".o" for name in BROTLI_SOURCES) + ("ciuki_brotli.o",)
 
 
 def digest(path):
@@ -72,12 +82,14 @@ def install_headers(destination, src):
 
 
 def includes(src=None):
-    return ["-I", str(HERE), "-I", str((src or source()) / "include"),
+    return ["-I", str(HERE), "-I", str((src or source()) / "include"), "-I", str(BROTLI / "include"),
             '-DFT_CONFIG_OPTIONS_H="ciuki_ftoption.h"', '-DFT_CONFIG_MODULES_H="ciuki_ftmodule.h"']
 
 
 def recipe():
     return {"pin": pin(), "modules": MODULES, "sources": SOURCES,
+            "brotli": {name: digest(BROTLI / name) for name in BROTLI_SOURCES},
+            "brotli_heap_state": digest(HERE / "ciuki_brotli.c"),
             "configuration": {p.name: digest(p) for p in (HERE / "ciuki_ftoption.h", HERE / "ciuki_ftmodule.h")},
             "hinting": "FT_LOAD_TARGET_NORMAL; interpreter-version=35",
             "license_choice": "FTL"}
@@ -101,6 +113,24 @@ def build(folder, cc="clang", ar="llvm-ar", flags=(), env=None):
                         "-fdebug-compilation-dir=.", "-c", str(src / "src" / name), "-o", str(obj)],
                        check=True, env=environment)
         objects.append(obj)
+    for name in BROTLI_SOURCES:
+        obj = folder / ("brotli-" + Path(name).stem + ".o")
+        # decode.c keeps its one-shot decoder's 5 KiB stack state under another
+        # name; ciuki_brotli.c provides BrotliDecoderDecompress on the heap.
+        rename = ["-DBrotliDecoderDecompress=BrotliDecoderDecompressStackState",
+                  "-Wno-frame-larger-than"] if name == "dec/decode.c" else []
+        subprocess.run([str(cc), *flags, "-I", str(BROTLI / "include"), *rename, "-Wno-error",
+                        f"-ffile-prefix-map={ROOT}=.", f"-fdebug-prefix-map={ROOT}=.",
+                        f"-ffile-prefix-map={folder}=./freetype-build", f"-fdebug-prefix-map={folder}=./freetype-build",
+                        "-fdebug-compilation-dir=.", "-c", str(BROTLI / name), "-o", str(obj)],
+                       check=True, env=environment)
+        objects.append(obj)
+    obj = folder / "ciuki_brotli.o"
+    subprocess.run([str(cc), *flags, "-I", str(BROTLI / "include"), "-Werror",
+                    f"-ffile-prefix-map={ROOT}=.", f"-fdebug-prefix-map={ROOT}=.",
+                    "-fdebug-compilation-dir=.", "-c", str(HERE / "ciuki_brotli.c"), "-o", str(obj)],
+                   check=True, env=environment)
+    objects.append(obj)
     library = folder / "libfreetype.a"
     library.unlink(missing_ok=True)
     subprocess.run([str(ar), "rcsD", str(library), *map(str, objects)], check=True, env=environment)
@@ -134,3 +164,5 @@ def notices(destination):
         "Parts of CiukiOS are based on the work of the FreeType team.\n"
         "FreeType 2.13.3 is distributed under the FreeType License (FTL).\n"
         "See FreeType-FTL.txt and FreeType-LICENSE.txt; upstream source notices are retained.\n")
+    # fx-browser2-webfonts: the Brotli decoder linked for WOFF2.
+    shutil.copy2(ROOT / "third_party/brotli/LICENSE", destination / "Brotli-LICENSE.txt")

@@ -76,6 +76,9 @@ static fbtk_widget_t *fbtk;
 static struct gui_window *window_list;
 static const char *ciuki_capture_path;
 static bool ciuki_frame_bench,fb_complete,modal=true,redraw_pending=true;
+/* fx-browser2: the host capture hooks of framebuffer_run (scroll before the capture, wait for timers) */
+static int ciuki_capture_scroll,ciuki_capture_wait_ms;
+static void ciuki_frame_bench_scroll(struct gui_window *gw,int dy) { (void)gw;(void)dy; }
 static unsigned turns,zero_turns,modal_redraws,polls;
 static struct ciuki_download_task *task;
 static struct ciuki_download_store store;

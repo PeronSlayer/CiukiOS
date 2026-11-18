@@ -105,9 +105,10 @@ static void chrome_checks(void)
     du_set_text(url,"http://old.example/");
     /* Page -> bar -> key: real production dispatcher, no stale page press. */
     input(CIUKI_INPUT_MOTION,0,100,200);drain();
-    click_at(url->box.x+20,16);
+    /* fx-browser2-ui: the toolbar is below the 22 px tab strip (y 22..58) */
+    click_at(url->box.x+20,40);
     assert(toolbar_keys && du_focused(&ui)==URL && !s->buttons && !s->count);
-    assert(s->mouse_y==16 && ui.mouse_y==16);
+    assert(s->mouse_y==40 && ui.mouse_y==40);
     assert(!url->anchor && url->cursor==strlen(url->text));
     press_key(0x1e);text("abc"); /* KEY must not also insert US 'a'. */
     assert(!strcmp(url->text,"abc"));
@@ -144,16 +145,16 @@ static void chrome_checks(void)
     /* Click the page, then each tool, without retaining a page button. */
     click_at(100,200);drain();assert(!toolbar_keys && !s->buttons);
     ciuki_chrome_loading(false);ciuki_chrome_render();
-    click_at(108,16);assert(!stops); /* Stop is disabled on a finished page. */
-    click_at(18,16);click_at(48,16);click_at(78,16);
+    click_at(108,40);assert(!stops); /* Stop is disabled on a finished page. */
+    click_at(18,40);click_at(48,40);click_at(78,40);
     assert(backs==1 && forwards==1 && reloads==1);
-    ciuki_chrome_loading(true);ciuki_chrome_render();click_at(78,16);assert(reloads==1);
-    click_at(108,16);
+    ciuki_chrome_loading(true);ciuki_chrome_render();click_at(78,40);assert(reloads==1);
+    click_at(108,40);
     assert(stops==1 && !ciuki_chrome_busy());
-    ciuki_chrome_render();click_at(138,16);
+    ciuki_chrome_render();click_at(138,40);
     assert(navigations==2 && !strcmp(navigated,nsoption_charp(homepage_url)?nsoption_charp(homepage_url):"about:welcome"));
     assert(!toolbar_keys && du_focused(&ui)!=URL);
-    unsigned old_bookmarks=bookmarks;click_at(168,16);
+    unsigned old_bookmarks=bookmarks;click_at(168,40);
     assert(bookmarks==old_bookmarks+1 || hotlist_has_url(browser_window_access_url(window_list->bw)));
     assert(strstr(du_get(&ui,STATUS)->text,"Bookmark saved"));
     /* Status clicks never become page clicks. Page input is restored by click. */
@@ -163,8 +164,8 @@ static void chrome_checks(void)
     assert(!toolbar_keys && !strcmp(url->text,"editing"));
     /* A page drag crossing chrome retains its release, then bar input works. */
     input(CIUKI_INPUT_BUTTON,1,1,0);drain();
-    input(CIUKI_INPUT_MOTION,0,url->box.x+40,16);input(CIUKI_INPUT_BUTTON,1,0,0);drain();
-    assert(!s->buttons);click_at(url->box.x+40,16);assert(toolbar_keys);
+    input(CIUKI_INPUT_MOTION,0,url->box.x+40,40);input(CIUKI_INPUT_BUTTON,1,0,0);drain();
+    assert(!s->buttons);click_at(url->box.x+40,40);assert(toolbar_keys);
     /* Conversely, a URL selection drag never presses the page. */
     input(CIUKI_INPUT_BUTTON,1,1,0);input(CIUKI_INPUT_MOTION,0,400,200);
     input(CIUKI_INPUT_BUTTON,1,0,0);assert(!s->buttons && !s->count && ui.capture<0);
@@ -244,10 +245,19 @@ static void exercise(void)
     input(CIUKI_INPUT_MOTION,0,100,200);drain();
     struct browser_widget_s *bw=fbtk_get_userpw(window_list->browser);
     bw->panx=bw->pany=bw->scrollx=bw->scrolly=0;
-    input(CIUKI_INPUT_WHEEL,0,-3,0);drain();assert(bw->pany==300);
+    /* fx-browser2-ui: the wheel scrolls by easing, 3/8 of the distance left every 16 ms; a detent is
+     * three 100 px steps, the first one moves at once and the others add to the target */
+    input(CIUKI_INPUT_WHEEL,0,-3,0);drain();
+    assert(bw->pany==ciuki_smooth_step(100) && bw->smooth_active && bw->smooth_target==300);
+    for(unsigned i=0;i<60 && bw->smooth_active;i++) { nanosleep(&(struct timespec){0,17000000},NULL);schedule_run(); }
+    assert(!bw->smooth_active && bw->scrolly+bw->pany==300);
+    /* a second detent in the opposite direction while at rest returns by easing too */
     bw->pany=0;bw->scrolly=400;
-    input(CIUKI_INPUT_WHEEL,0,2,0);drain();assert(bw->pany==-200);
-    bw->pany=0;bw->scrolly=0;
+    input(CIUKI_INPUT_WHEEL,0,2,0);drain();
+    assert(bw->pany==ciuki_smooth_step(-100) && bw->smooth_target==200);
+    for(unsigned i=0;i<60 && bw->smooth_active;i++) { nanosleep(&(struct timespec){0,17000000},NULL);schedule_run(); }
+    assert(!bw->smooth_active && bw->scrolly+bw->pany==200);
+    bw->pany=0;bw->scrolly=0;bw->smooth_active=false;
     input(CIUKI_INPUT_MOTION,0,100,10);drain();
     input(CIUKI_INPUT_WHEEL,0,-2,0);assert(!s->count && !bw->pany);
     /* Lose focus after press, and capture during a drag: neither clicks. */

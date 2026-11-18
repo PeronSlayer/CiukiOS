@@ -20,8 +20,11 @@
 #include FT_FREETYPE_H
 #include FT_MODULE_H
 #include FT_DRIVER_H
+#include FT_TRUETYPE_TABLES_H
 
 #define FONT_FILE_MAX (8u * 1024u * 1024u)
+#define CIUKI_FONT_CHAIN_MAX 16 /* fx-browser2: faces in one explicit chain */
+#define CIUKI_FONT_RANGES_MAX 64 /* fx-browser2: unicode-range pairs of a face */
 #define GLYPH_BYTES_MAX (64u * 1024u)
 struct cache_entry {
     unsigned glyph, size;
@@ -66,6 +69,9 @@ struct ciuki_font_face {
     unsigned fallback_count, fallback_slot, fallback_absent;
     char fallback_files[16][128];
     int kerning;                                  /* FT_HAS_KERNING */
+    struct ciuki_font_face *next;                 /* fx-browser2: explicit chain, not owned */
+    uint32_t ranges[CIUKI_FONT_RANGES_MAX * 2];   /* fx-browser2: unicode-range pairs, none = all */
+    unsigned n_ranges;
 };
 static unsigned bucket_of(unsigned glyph, unsigned size) { return (glyph * 31u + size) % BITMAP_BUCKETS; }
 static void index_reset(struct ciuki_font_face *f)
@@ -508,6 +514,137 @@ __attribute__((noinline)) static struct ciuki_font_face *fallback(struct ciuki_f
     }
     errno = saved; return NULL;
 }
+/* fx-browser2-webfonts: faces from memory (downloaded web fonts) and an
+ * explicit face chain.
+ *
+ * WOFF (https://www.w3.org/TR/WOFF/) and WOFF2 (https://www.w3.org/TR/WOFF2/)
+ * are decoded by FreeType itself (sfnt/sfwoff.c with its gzip module and
+ * sfnt/sfwoff2.c with Google's Brotli decoder, FT_CONFIG_OPTION_USE_ZLIB and
+ * FT_CONFIG_OPTION_USE_BROTLI in sdk/freetype).  libfont reads the OS/2 and
+ * name tables from the sfnt bytes, so a compressed face is first expanded to
+ * its sfnt with FT_Load_Sfnt_Table(tag 0), which returns the whole
+ * (reconstructed) font, then opened like a file. */
+__attribute__((noinline)) static int expand_compressed(const uint8_t *data, size_t length,
+                             uint8_t **sfnt, size_t *sfnt_length)
+{
+    /* The scratch face only carries the allocator state; it is large, so it
+     * lives on the heap (the target limits stack frames to 4 KiB). */
+    struct ciuki_font_face *scratch = calloc(1, sizeof(*scratch));
+    FT_Library library = NULL;
+    FT_Face face = NULL;
+    FT_ULong n = 0;
+    FT_Error error;
+    uint8_t *out = NULL;
+    int oom;
+    if (!scratch) return fail(ENOMEM);
+    scratch->memory.user = scratch;
+    scratch->memory.alloc = ft_alloc;
+    scratch->memory.free = ft_free;
+    scratch->memory.realloc = ft_realloc;
+    error = FT_New_Library(&scratch->memory, &library);
+    if (!error) { FT_Add_Default_Modules(library); }
+    if (!error) error = FT_New_Memory_Face(library, data, (FT_Long)length, 0, &face);
+    if (!error) error = FT_Load_Sfnt_Table(face, 0, 0, NULL, &n);
+    if (!error && (n < 12 || n > FONT_FILE_MAX)) error = FT_Err_Invalid_File_Format;
+    if (!error) { out = malloc(n); if (!out) { scratch->allocation_failed = 1; error = FT_Err_Out_Of_Memory; } }
+    if (!error) error = FT_Load_Sfnt_Table(face, 0, 0, out, &n);
+    if (face) FT_Done_Face(face);
+    if (library) FT_Done_Library(library);
+    oom = scratch->allocation_failed;
+    free(scratch);
+    if (error) { free(out); return oom ? fail(ENOMEM) : ft_fail(error); }
+    *sfnt = out; *sfnt_length = n;
+    return 0;
+}
+
+int ciuki_font_open_memory(const void *data, size_t length, struct ciuki_font_face **out)
+{
+    if (!out) return fail(EINVAL);
+    *out = NULL;
+    if (!data || length < 12 || length > FONT_FILE_MAX) return fail(EINVAL);
+    const uint8_t *bytes = data;
+    uint8_t *copy = NULL;
+    size_t n = length;
+    if (!memcmp(bytes, "wOFF", 4) || !memcmp(bytes, "wOF2", 4)) {
+        if (expand_compressed(bytes, length, &copy, &n)) return -1;
+    } else {
+        copy = malloc(n);
+        if (!copy) return fail(ENOMEM);
+        memcpy(copy, bytes, n);
+    }
+    struct ciuki_font_face *f = calloc(1, sizeof(*f));
+    if (!f) { free(copy); return fail(ENOMEM); }
+    f->data = copy; f->length = n;
+    if (initialise(f)) { int e = errno; if (f->ft) FT_Done_Face(f->ft); if (f->library) FT_Done_Library(f->library); free(f->data); free(f); return fail(e); }
+    int e = pthread_mutex_init(&f->mutex, NULL);
+    if (e) { FT_Done_Face(f->ft); FT_Done_Library(f->library); free(f->data); free(f); return fail(e); }
+    /* System glyph fallback from the system font folder, after the chain. */
+    snprintf(f->fallback_path, sizeof(f->fallback_path), "/System/fonts/DejaVuSans.ttf");
+    f->kerning = FT_HAS_KERNING(f->ft) ? 1 : 0;
+    index_reset(f);
+    *out = f; return 0;
+}
+
+int ciuki_font_set_next(struct ciuki_font_face *f, struct ciuki_font_face *next)
+{
+    if (!f || next == f) return fail(EINVAL);
+    /* Refuse a cycle: next's chain must not reach f. */
+    for (struct ciuki_font_face *g = next; g; g = g->next)
+        if (g == f) return fail(EINVAL);
+    pthread_mutex_lock(&f->mutex);
+    f->next = next;
+    pthread_mutex_unlock(&f->mutex);
+    return 0;
+}
+
+int ciuki_font_set_fallback_path(struct ciuki_font_face *f, const char *path)
+{
+    if (!f || !path || strlen(path) >= sizeof(f->fallback_path)) return fail(EINVAL);
+    pthread_mutex_lock(&f->mutex);
+    strcpy(f->fallback_path, path);
+    pthread_mutex_unlock(&f->mutex);
+    return 0;
+}
+
+int ciuki_font_set_ranges(struct ciuki_font_face *f, const uint32_t *pairs, unsigned count)
+{
+    if (!f || count > CIUKI_FONT_RANGES_MAX || (count && !pairs)) return fail(EINVAL);
+    for (unsigned i = 0; i < count; i++)
+        if (pairs[i * 2] > pairs[i * 2 + 1]) return fail(EINVAL);
+    pthread_mutex_lock(&f->mutex);
+    memcpy(f->ranges, pairs, count * 2 * sizeof(uint32_t));
+    f->n_ranges = count;
+    pthread_mutex_unlock(&f->mutex);
+    return 0;
+}
+
+/* CSS Fonts 4 section 4.5: a face with a unicode-range serves only the code
+ * points inside it; the rest go to the next face of the family. */
+static unsigned ranged_char_index(struct ciuki_font_face *f, uint32_t cp)
+{
+    if (f->n_ranges) {
+        unsigned i = 0;
+        while (i < f->n_ranges && !(cp >= f->ranges[i * 2] && cp <= f->ranges[i * 2 + 1])) i++;
+        if (i == f->n_ranges) return 0;
+    }
+    return char_index(f, cp);
+}
+
+/* The first face of the explicit chain that has the code point; returned
+ * locked, like fallback(). */
+static struct ciuki_font_face *chained(struct ciuki_font_face *f, uint32_t cp,
+                                       unsigned *glyph, int *index)
+{
+    int i = 0;
+    for (struct ciuki_font_face *g = f->next; g && i < CIUKI_FONT_CHAIN_MAX; g = g->next, i++) {
+        pthread_mutex_lock(&g->mutex);
+        *glyph = ranged_char_index(g, cp);
+        if (*glyph) { *index = i; return g; }
+        pthread_mutex_unlock(&g->mutex);
+    }
+    return NULL;
+}
+
 static int run(struct ciuki_font_face *f, unsigned size, const char *text, size_t length,
                int x, int baseline, ciuki_font_painter painter, void *ctx, int32_t *out)
 {
@@ -520,15 +657,21 @@ static int run(struct ciuki_font_face *f, unsigned size, const char *text, size_
     while (length) {
         uint32_t cp = decode(&s, &length);
         struct ciuki_font_face *face = f;
-        unsigned glyph = char_index(f, cp);
+        unsigned glyph = ranged_char_index(f, cp);
+        int chain_index = -1;
         if (!glyph && cp >= 32 && !(f->ft->charmap && f->ft->charmap->encoding == FT_ENCODING_MS_SYMBOL)) {
-            errno = 0;
-            struct ciuki_font_face *linked = fallback(f, cp, &glyph);
-            if (!linked && errno == ENOMEM) { result = -1; break; }
+            /* fx-browser2-webfonts: the explicit chain (unicode-range
+             * subsets of one family) before the system fallback list. */
+            struct ciuki_font_face *linked = f->next ? chained(f, cp, &glyph, &chain_index) : NULL;
+            if (!linked) {
+                errno = 0;
+                linked = fallback(f, cp, &glyph);
+                if (!linked && errno == ENOMEM) { result = -1; break; }
+            }
             if (linked) face = linked;
         }
         if (face != f && set_size(face, size)) { pthread_mutex_unlock(&face->mutex); result = -1; break; }
-        int source = face == f ? 0 : (int)f->fallback_slot + 1;
+        int source = face == f ? 0 : chain_index >= 0 ? 1000 + chain_index : (int)f->fallback_slot + 1;
         if (source != previous_source) { previous = -1; previous_rsb = 0; }
         /* A face without a kern table returns a zero vector; skip the call. */
         if (previous >= 0 && face->kerning) {

@@ -1,0 +1,36 @@
+<!doctype html>
+<title>fx-browser2 replaced</title>
+<!-- fx-browser2-replaced fixture: aspect-ratio, object-fit/-position,
+     <picture>/<source>, srcset/sizes, inline SVG, flex cross auto margins.
+     The test writes the solid-colour PNG files beside this page. -->
+<style>
+html, body { margin: 0; padding: 0; background: #ffffff; }
+div, picture { display: block; margin-bottom: 4px; }
+img { display: block; }
+#ar { width: 200px; aspect-ratio: 2 / 1; background: #123456; }
+#arb { width: 100px; box-sizing: border-box; padding: 10px; aspect-ratio: 2; background: #654321; }
+#fit { width: 100px; height: 100px; background: #e0e0e0; }
+#fit img { width: 100px; height: 100px; object-fit: contain; }
+#cover { width: 80px; height: 80px; overflow: hidden; }
+#cover img { width: 80px; height: 80px; object-fit: cover; object-position: center bottom; }
+#slot img { width: 50px; height: 10px; }
+#pct { width: 80px; aspect-ratio: 1 / 1; overflow: hidden; }
+#pct img { width: 100%; height: 100%; object-fit: cover; }
+svg.vb { display: block; width: 60px; height: auto; }
+#col { display: flex; flex-direction: column; background: #0a0a0a; height: 30px; }
+#col div { width: 100px; height: 10px; margin: 0 auto; background: #4040c0; }
+</style>
+<div id="ar"></div>
+<div id="arb"></div>
+<div id="fit"><img src="wide.png" alt=""></div>
+<div id="cover"><img src="tall.png" alt=""></div>
+<picture>
+  <source type="image/avif" srcset="avif.png 10w">
+  <source type="image/png" srcset="webp-slot.png 10w">
+  <img src="fallback.png" width="10" height="10" alt="">
+</picture>
+<div id="slot"><img src="fallback.png" srcset="small.png 100w, big.png 400w" sizes="50px" alt=""></div>
+<svg width="30" height="20"><rect width="30" height="20" fill="#ff00ff"/></svg>
+<svg class="vb" viewBox="0 0 60 30"><rect width="60" height="30" fill="#00c0c0"/></svg>
+<div id="pct"><img src="pct.png" alt=""></div>
+<div id="col"><div></div></div>

@@ -1,0 +1,2829 @@
+fx-browser2-visual (CiukiOS, 2026-11-18): border-radius, box-shadow, transform,
+translate/rotate/scale, transform-origin, filter, opacity groups, position:
+sticky, display: contents and text-wrap: balance.
+
+libcss (parse/visual.c, select/custom.c, include/libcss/visual.h): the new
+properties are parsed like the grid ones (deferred path, var() substitution)
+into interned immutable records held in private computed-style fields
+(css_computed_border_radius, css_computed_box_shadow, css_computed_transform,
+css_computed_translate/rotate/scale, css_computed_transform_origin,
+css_computed_filter, css_computed_text_wrap); display: contents is a new
+display value (CSS_DISPLAY_CONTENTS).
+
+NetSurf: redraw_fx.c paints a box with opacity, transform, filter or a
+rounded clip through an offscreen layer (two passes, black and white, then
+composed by the framebuffer plotter's new layer function), outer shadows
+through the new shadow function, and sticky boxes (position: sticky; top) at
+the end of the redraw, shifted to stay in view; box_inspect.c hit-tests
+displaced boxes where they are painted; box_construct.c builds no box for
+display: contents; layout.c balances the lines of text-wrap: balance blocks;
+the plotter table gains layer and shadow, passed through the knockout code.
+Pixel work is in the CiukiOS port (frontends/framebuffer/ciuki/effects.c).
+
+--- a/libcss/Makefile
++++ b/libcss/Makefile
+@@ -60,6 +60,7 @@
+ INSTALL_ITEMS := $(INSTALL_ITEMS) $(I):include/libcss/fpmath.h
+ INSTALL_ITEMS := $(INSTALL_ITEMS) $(I):include/libcss/functypes.h
+ INSTALL_ITEMS := $(INSTALL_ITEMS) $(I):include/libcss/grid.h
++INSTALL_ITEMS := $(INSTALL_ITEMS) $(I):include/libcss/visual.h
+ INSTALL_ITEMS := $(INSTALL_ITEMS) $(I):include/libcss/hint.h
+ INSTALL_ITEMS := $(INSTALL_ITEMS) $(I):include/libcss/libcss.h
+ INSTALL_ITEMS := $(INSTALL_ITEMS) $(I):include/libcss/properties.h
+--- a/libcss/include/libcss/libcss.h
++++ b/libcss/include/libcss/libcss.h
+@@ -24,6 +24,7 @@
+ #include <libcss/stylesheet.h>
+ #include <libcss/font_face.h>
+ #include <libcss/grid.h>
++#include <libcss/visual.h>
+ 
+ #ifdef __cplusplus
+ }
+--- a/libcss/include/libcss/properties.h
++++ b/libcss/include/libcss/properties.h
+@@ -444,7 +444,8 @@
+ 	CSS_DISPLAY_FLEX			= 0x11,
+ 	CSS_DISPLAY_INLINE_FLEX			= 0x12,
+ 	CSS_DISPLAY_GRID			= 0x13,
+-	CSS_DISPLAY_INLINE_GRID			= 0x14
++	CSS_DISPLAY_INLINE_GRID			= 0x14,
++	CSS_DISPLAY_CONTENTS			= 0x15
+ };
+ 
+ enum css_empty_cells_e {
+--- /dev/null
++++ b/libcss/include/libcss/visual.h
+@@ -0,0 +1,146 @@
++/*
++ * This file is part of LibCSS.
++ * Licensed under the MIT License,
++ *		  http://www.opensource.org/licenses/mit-license.php
++ *
++ * CiukiOS fx-browser2-visual: border-radius (CSS Backgrounds 3 section 5),
++ * box-shadow (section 7.1), transform, translate, rotate, scale and
++ * transform-origin (CSS Transforms 1 and 2), filter (Filter Effects 1) and
++ * text-wrap (CSS Text 4).
++ *
++ * The values are immutable records shared between computed styles; their
++ * lengths keep the unit given in the style sheet (resolve them with
++ * css_unit_len2device_px() and, for CSS_UNIT_PCT or a CSS_UNIT_CALC with a
++ * percentage, a basis).
++ */
++
++#ifndef libcss_visual_h_
++#define libcss_visual_h_
++
++#ifdef __cplusplus
++extern "C"
++{
++#endif
++
++#include <stdint.h>
++#include <stdbool.h>
++
++#include <libcss/types.h>
++#include <libcss/computed.h>
++
++#define CSS_VISUAL_SHADOWS_MAX 4
++#define CSS_VISUAL_TRANSFORMS_MAX 8
++#define CSS_VISUAL_FILTERS_MAX 4
++
++/** One corner: horizontal and vertical radius (a zero radius is "none"). */
++typedef struct css_visual_radius {
++	css_fixed h, v;
++	uint8_t hu, vu;			/* css_unit */
++	uint8_t pad[2];
++} css_visual_radius;
++
++enum { CSS_VISUAL_CORNER_TL = 0, CSS_VISUAL_CORNER_TR,
++	CSS_VISUAL_CORNER_BR, CSS_VISUAL_CORNER_BL };
++
++/** One box-shadow layer. */
++typedef struct css_visual_shadow {
++	css_fixed x, y, blur, spread;
++	uint8_t xu, yu, bu, su;		/* css_unit */
++	css_color colour;
++	uint8_t inset;
++	uint8_t current;		/* the colour is currentcolor */
++	uint8_t pad[2];
++} css_visual_shadow;
++
++typedef struct css_visual_shadow_list {
++	uint32_t count;
++	css_visual_shadow item[CSS_VISUAL_SHADOWS_MAX];
++} css_visual_shadow_list;
++
++enum css_visual_transform_type {
++	CSS_VISUAL_TF_TRANSLATE = 1,	/* v[0], v[1] lengths with unit[] */
++	CSS_VISUAL_TF_SCALE,		/* v[0], v[1] numbers */
++	CSS_VISUAL_TF_ROTATE,		/* v[0] degrees */
++	CSS_VISUAL_TF_SKEW,		/* v[0], v[1] degrees (x, y) */
++	CSS_VISUAL_TF_MATRIX		/* a b c d e f, numbers */
++};
++
++typedef struct css_visual_transform_op {
++	uint8_t type;
++	uint8_t unit[2];		/* css_unit of translate's v[0], v[1] */
++	uint8_t pad;
++	css_fixed v[6];
++} css_visual_transform_op;
++
++typedef struct css_visual_transform {
++	uint32_t count;
++	css_visual_transform_op op[CSS_VISUAL_TRANSFORMS_MAX];
++} css_visual_transform;
++
++typedef struct css_visual_origin {
++	css_fixed x, y;
++	uint8_t xu, yu;			/* css_unit */
++	uint8_t pad[2];
++} css_visual_origin;
++
++enum css_visual_filter_type {
++	CSS_VISUAL_FILTER_GRAYSCALE = 1,
++	CSS_VISUAL_FILTER_SEPIA,
++	CSS_VISUAL_FILTER_SATURATE,
++	CSS_VISUAL_FILTER_CONTRAST,
++	CSS_VISUAL_FILTER_BRIGHTNESS,
++	CSS_VISUAL_FILTER_INVERT,
++	CSS_VISUAL_FILTER_OPACITY,
++	CSS_VISUAL_FILTER_HUE_ROTATE,	/* amount: degrees */
++	CSS_VISUAL_FILTER_BLUR		/* amount: pixels */
++};
++
++typedef struct css_visual_filter {
++	uint8_t type;
++	uint8_t pad[3];
++	css_fixed amount;		/* 1.0 = 100 % unless noted */
++} css_visual_filter;
++
++typedef struct css_visual_filter_list {
++	uint32_t count;
++	css_visual_filter item[CSS_VISUAL_FILTERS_MAX];
++} css_visual_filter_list;
++
++enum css_text_wrap_e {
++	CSS_TEXT_WRAP_WRAP = 0,
++	CSS_TEXT_WRAP_NOWRAP,
++	CSS_TEXT_WRAP_BALANCE,
++	CSS_TEXT_WRAP_PRETTY,
++	CSS_TEXT_WRAP_STABLE
++};
++
++/** The radius of one corner (CSS_VISUAL_CORNER_*), or NULL for none. */
++const css_visual_radius *css_computed_border_radius(
++		const css_computed_style *style, unsigned corner);
++/** box-shadow layers, or NULL for none. */
++const css_visual_shadow_list *css_computed_box_shadow(
++		const css_computed_style *style);
++/** transform, or NULL for none. */
++const css_visual_transform *css_computed_transform(
++		const css_computed_style *style);
++/** The individual translate, rotate and scale properties (NULL = none). */
++const css_visual_transform *css_computed_translate(
++		const css_computed_style *style);
++const css_visual_transform *css_computed_rotate(
++		const css_computed_style *style);
++const css_visual_transform *css_computed_scale(
++		const css_computed_style *style);
++/** transform-origin; NULL is the initial value 50% 50%. */
++const css_visual_origin *css_computed_transform_origin(
++		const css_computed_style *style);
++/** filter functions, or NULL for none. */
++const css_visual_filter_list *css_computed_filter(
++		const css_computed_style *style);
++/** enum css_text_wrap_e */
++uint8_t css_computed_text_wrap(const css_computed_style *style);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+--- a/libcss/src/bytecode/opcodes.h
++++ b/libcss/src/bytecode/opcodes.h
+@@ -334,7 +334,8 @@
+ 	DISPLAY_FLEX			= 0x0010,
+ 	DISPLAY_INLINE_FLEX		= 0x0011,
+ 	DISPLAY_GRID			= 0x0012,
+-	DISPLAY_INLINE_GRID		= 0x0013
++	DISPLAY_INLINE_GRID		= 0x0013,
++	DISPLAY_CONTENTS		= 0x0014
+ };
+ 
+ enum op_elevation {
+--- a/libcss/src/parse/Makefile
++++ b/libcss/src/parse/Makefile
+@@ -1,4 +1,4 @@
+ # Sources
+-DIR_SOURCES := parse.c custom.c grid.c language.c important.c propstrings.c font_face.c mq.c
++DIR_SOURCES := parse.c custom.c grid.c visual.c language.c important.c propstrings.c font_face.c mq.c
+ 
+ include $(NSBUILD)/Makefile.subdir
+--- a/libcss/src/parse/grid.c
++++ b/libcss/src/parse/grid.c
+@@ -118,8 +118,24 @@
+ #define IMAGE_TRACKS(h) ((css_grid_track *) ((tracklist_image *) (h) + 1))
+ #define IMAGE_CELLS(h) ((uint32_t *) ((areas_image *) (h) + 1))
+ 
++/* fx-browser2-visual: kinds above 2 are plain byte images, no view. */
++css_error css__grid_blob_intern(uint32_t kind, const void *image, size_t size,
++		uint32_t *id)
++{
++	return grid_intern(kind, image, size, id);
++}
++
++const void *css__grid_blob(uint32_t id, uint32_t kind)
++{
++	if (id == 0 || id > record_count || records[id - 1].kind != kind)
++		return NULL;
++	return RECORD_IMAGE(&records[id - 1]);
++}
++
+ static void view_fixup(grid_record *r)
+ {
++	if (r->kind > 2)
++		return;
+ 	if (r->kind == 1) {
+ 		const tracklist_image *t = RECORD_IMAGE(r);
+ 		r->view->tracks.count = t->count;
+@@ -672,6 +688,9 @@
+ 
+ int css__grid_handler(lwc_string *property)
+ {
++	int visual = css__visual_handler(property);
++	if (visual != 0)
++		return visual;
+ 	for (size_t i = 0; i < sizeof(grid_properties) /
+ 			sizeof(grid_properties[0]); i++) {
+ 		size_t n = strlen(grid_properties[i].name);
+@@ -889,6 +908,13 @@
+ 						flag, CSS_PROP_JUSTIFY_CONTENT);
+ 		}
+ 		return error;
++	}
++
++	if (handler <= CSS_VISUAL_HANDLER_RADIUS) {
++		/* fx-browser2-visual */
++		if (handler < CSS_GRID_HANDLER_LAST)
++			return CSS_INVALID;
++		return css__visual_parse(c, v, handler, out);
+ 	}
+ 
+ 	switch (handler) {
+@@ -1264,6 +1290,6 @@
+ 				(1u << CSS_GRID_FIELD_OBJECT_Y) |
+ 				(1u << CSS_GRID_FIELD_OBJECT_Y_UNIT);
+ 	default:
+-		return 0;
+-	}
+-}
++		return css__visual_handler_fields(handler);
++	}
++}
+--- a/libcss/src/parse/grid.h
++++ b/libcss/src/parse/grid.h
+@@ -13,6 +13,7 @@
+ #include <stdint.h>
+ 
+ #include <libcss/grid.h>
++#include <libcss/visual.h>
+ 
+ #include "stylesheet.h"
+ #include "parse/language.h"
+@@ -42,7 +43,28 @@
+ #define CSS_GRID_HANDLER_OBJECT_FIT -36
+ #define CSS_GRID_HANDLER_OBJECT_POSITION -37
+ #define CSS_GRID_HANDLER_FIRST CSS_GRID_HANDLER_TEMPLATE_COLUMNS
+-#define CSS_GRID_HANDLER_LAST CSS_GRID_HANDLER_OBJECT_POSITION
++/* fx-browser2-visual (parse/visual.c); numbered downwards like the rest */
++#define CSS_VISUAL_HANDLER_RADIUS -38
++#define CSS_VISUAL_HANDLER_RADIUS_TL -39
++#define CSS_VISUAL_HANDLER_RADIUS_TR -40
++#define CSS_VISUAL_HANDLER_RADIUS_BR -41
++#define CSS_VISUAL_HANDLER_RADIUS_BL -42
++#define CSS_VISUAL_HANDLER_BOX_SHADOW -43
++#define CSS_VISUAL_HANDLER_TRANSFORM -44
++#define CSS_VISUAL_HANDLER_TRANSLATE -45
++#define CSS_VISUAL_HANDLER_ROTATE -46
++#define CSS_VISUAL_HANDLER_SCALE -47
++#define CSS_VISUAL_HANDLER_TRANSFORM_ORIGIN -48
++#define CSS_VISUAL_HANDLER_FILTER -49
++#define CSS_VISUAL_HANDLER_TEXT_WRAP -50
++#define CSS_GRID_HANDLER_LAST CSS_VISUAL_HANDLER_TEXT_WRAP
++
++/* Interned record kinds (1 and 2 are the grid tracks and areas) */
++#define CSS_VISUAL_KIND_RADIUS 3
++#define CSS_VISUAL_KIND_SHADOWS 4
++#define CSS_VISUAL_KIND_TRANSFORM 5
++#define CSS_VISUAL_KIND_ORIGIN 6
++#define CSS_VISUAL_KIND_FILTERS 7
+ 
+ /* Fields of css_computed_style_i.ciuki_grid[] (all initial values are 0).
+  * The four placement fields follow enum css_grid_placement. */
+@@ -67,6 +89,19 @@
+ 	CSS_GRID_FIELD_OBJECT_X_UNIT,	/* css_unit + 1; 0 is 50% */
+ 	CSS_GRID_FIELD_OBJECT_Y,
+ 	CSS_GRID_FIELD_OBJECT_Y_UNIT,
++	/* fx-browser2-visual: interned record ids, 0 is the initial value */
++	CSS_GRID_FIELD_RADIUS_TL,
++	CSS_GRID_FIELD_RADIUS_TR,
++	CSS_GRID_FIELD_RADIUS_BR,
++	CSS_GRID_FIELD_RADIUS_BL,
++	CSS_GRID_FIELD_BOX_SHADOW,
++	CSS_GRID_FIELD_TRANSFORM,
++	CSS_GRID_FIELD_TRANSLATE,
++	CSS_GRID_FIELD_ROTATE,
++	CSS_GRID_FIELD_SCALE,
++	CSS_GRID_FIELD_TRANSFORM_ORIGIN,
++	CSS_GRID_FIELD_FILTER,
++	CSS_GRID_FIELD_TEXT_WRAP,
+ 	CSS_GRID_FIELDS
+ };
+ 
+@@ -100,6 +135,17 @@
+ css_error css__grid_parse(css_language *c, const parserutils_vector *v,
+ 		int handler, css_style *parsed, css_grid_value *out);
+ 
++/** fx-browser2-visual (parse/visual.c) */
++int css__visual_handler(lwc_string *property);
++uint32_t css__visual_handler_fields(int handler);
++css_error css__visual_parse(css_language *c, const parserutils_vector *v,
++		int handler, css_grid_value *out);
++
++/** Interned immutable byte images of a kind (>= 3); the id is never 0. */
++css_error css__grid_blob_intern(uint32_t kind, const void *image, size_t size,
++		uint32_t *id);
++const void *css__grid_blob(uint32_t id, uint32_t kind);
++
+ /** Interned records; NULL for id 0 (none/auto).  Never freed. */
+ const css_grid_tracklist *css__grid_tracklist(uint32_t id);
+ const css_grid_areas *css__grid_areas(uint32_t id);
+--- a/libcss/src/parse/propstrings.c
++++ b/libcss/src/parse/propstrings.c
+@@ -506,6 +506,7 @@
+ 	SMAP("grid"),
+ 	SMAP("inline-grid"),
+ 	SMAP("sticky"),
++	SMAP("contents"),
+ 	SMAP("start"),
+ 	SMAP("end"),
+ 	SMAP("self-start"),
+--- a/libcss/src/parse/propstrings.h
++++ b/libcss/src/parse/propstrings.h
+@@ -112,7 +112,7 @@
+ 	VERTICAL_LR, CONTENT_BOX, BORDER_BOX, STRETCH, INLINE_FLEX, FLEX_START,
+ 	FLEX_END, SPACE_BETWEEN, SPACE_AROUND, SPACE_EVENLY, ROW, ROW_REVERSE,
+ 	COLUMN_REVERSE, WRAP_STRING, WRAP_REVERSE, AND, OR, ONLY, INFINITE,
+-	GRID, INLINE_GRID, STICKY,
++	GRID, INLINE_GRID, STICKY, CONTENTS,
+ 	/* fx-browser2-grid: css-align-3 positional keywords */
+ 	ALIGN_START, ALIGN_END, SELF_START, SELF_END,
+ 
+--- /dev/null
++++ b/libcss/src/parse/visual.c
+@@ -0,0 +1,786 @@
++/*
++ * This file is part of LibCSS.
++ * Licensed under the MIT License,
++ *		  http://www.opensource.org/licenses/mit-license.php
++ *
++ * CiukiOS fx-browser2-visual: border-radius, box-shadow, transform and the
++ * individual transform properties, transform-origin, filter and text-wrap.
++ * They are stored like the grid properties, as private computed fields
++ * holding interned immutable records (parse/grid.c).
++ *
++ * Specifications:
++ *  - CSS Backgrounds 3, sections 5.1-5.3 (border-radius) and 7.1
++ *    (box-shadow): https://www.w3.org/TR/css-backgrounds-3/
++ *  - CSS Transforms 1 and 2, the transform functions, transform-origin, and
++ *    the individual translate/rotate/scale properties:
++ *    https://www.w3.org/TR/css-transforms-1/ and -2/
++ *  - Filter Effects 1, section 5 (filter functions):
++ *    https://www.w3.org/TR/filter-effects-1/
++ *  - CSS Text 4, text-wrap: https://www.w3.org/TR/css-text-4/#text-wrap
++ */
++
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++
++#include "bytecode/bytecode.h"
++#include "bytecode/opcodes.h"
++#include "parse/grid.h"
++#include "parse/properties/properties.h"
++#include "parse/properties/utils.h"
++#include "select/helpers.h"
++
++static bool ident_is(const css_token *t, const char *s)
++{
++	size_t n = strlen(s);
++	return t != NULL && t->type == CSS_TOKEN_IDENT &&
++			lwc_string_length(t->idata) == n &&
++			strncasecmp(lwc_string_data(t->idata), s, n) == 0;
++}
++
++static bool function_is(const css_token *t, const char *s)
++{
++	size_t n = strlen(s);
++	return t != NULL && t->type == CSS_TOKEN_FUNCTION &&
++			lwc_string_length(t->idata) == n &&
++			strncasecmp(lwc_string_data(t->idata), s, n) == 0;
++}
++
++static const css_token *peek(const parserutils_vector *v, int32_t *ctx)
++{
++	consumeWhitespace(v, ctx);
++	return parserutils_vector_peek(v, *ctx);
++}
++
++static bool at_end(const parserutils_vector *v, int32_t *ctx)
++{
++	return peek(v, ctx) == NULL;
++}
++
++/* '(' ... ')' arguments: next is a comma or the closing parenthesis. */
++static bool take_char(const parserutils_vector *v, int32_t *ctx, char c)
++{
++	const css_token *t = peek(v, ctx);
++	if (t != NULL && tokenIsChar(t, c)) {
++		parserutils_vector_iterate(v, ctx);
++		return true;
++	}
++	return false;
++}
++
++/* ---- values ------------------------------------------------------------- */
++
++/* A length or percentage (math functions included); the unit is a css_unit
++ * (CSS_UNIT_CALC keeps a math function id in the value). */
++static css_error lp(css_language *c, const parserutils_vector *v, int32_t *ctx,
++		bool non_negative, css_fixed *value, uint8_t *unit)
++{
++	css_fixed length;
++	uint32_t u;
++	int32_t save = *ctx;
++	css_error error;
++
++	consumeWhitespace(v, ctx);
++	error = css__parse_unit_specifier(c, v, ctx, UNIT_PX, &length, &u);
++	if (error != CSS_OK) {
++		*ctx = save;
++		return error;
++	}
++	if ((u & (UNIT_LENGTH | UNIT_PCT)) == 0 ||
++			(non_negative && u != UNIT_CALC && length < 0)) {
++		*ctx = save;
++		return CSS_INVALID;
++	}
++	*value = length;
++	*unit = (uint8_t) css__to_css_unit(u);
++	return CSS_OK;
++}
++
++/* <number> or <percentage> as a fraction (1.0 = 100 %). */
++static css_error number_or_pct(css_language *c, const parserutils_vector *v,
++		int32_t *ctx, css_fixed *value)
++{
++	const css_token *t = peek(v, ctx);
++	size_t consumed = 0;
++	css_fixed n;
++
++	(void) c;
++	if (t == NULL || (t->type != CSS_TOKEN_NUMBER &&
++			t->type != CSS_TOKEN_PERCENTAGE))
++		return CSS_INVALID;
++	n = css__number_from_lwc_string(t->idata, false, &consumed);
++	if (consumed != lwc_string_length(t->idata))
++		return CSS_INVALID;
++	*value = t->type == CSS_TOKEN_PERCENTAGE ? FDIV(n, INTTOFIX(100)) : n;
++	parserutils_vector_iterate(v, ctx);
++	return CSS_OK;
++}
++
++/* An angle in degrees. */
++static css_error angle(css_language *c, const parserutils_vector *v,
++		int32_t *ctx, css_fixed *degrees)
++{
++	css_fixed n;
++	uint32_t u;
++	int32_t save = *ctx;
++	css_error error;
++
++	consumeWhitespace(v, ctx);
++	error = css__parse_unit_specifier(c, v, ctx, UNIT_DEG, &n, &u);
++	if (error != CSS_OK || (u & UNIT_ANGLE) == 0) {
++		*ctx = save;
++		return CSS_INVALID;
++	}
++	switch (u) {
++	case UNIT_RAD:
++		/* 180 / pi = 57.29578 */
++		*degrees = FMUL(n, FLTTOFIX(57.29578f));
++		break;
++	case UNIT_GRAD:
++		*degrees = FMUL(n, FLTTOFIX(0.9f));
++		break;
++	case UNIT_TURN:
++		*degrees = FMUL(n, INTTOFIX(360));
++		break;
++	default:
++		*degrees = n;
++	}
++	return CSS_OK;
++}
++
++/* ---- border-radius ------------------------------------------------------ */
++
++static css_error corner_intern(css_fixed h, uint8_t hu, css_fixed v, uint8_t vu,
++		uint32_t *id)
++{
++	css_visual_radius r;
++	memset(&r, 0, sizeof(r));
++	r.h = h; r.hu = hu; r.v = v; r.vu = vu;
++	/* a zero radius (either axis) is no radius (css-backgrounds-3 5.5) */
++	if ((hu != CSS_UNIT_CALC && h == 0) || (vu != CSS_UNIT_CALC && v == 0)) {
++		*id = 0;
++		return CSS_OK;
++	}
++	return css__grid_blob_intern(CSS_VISUAL_KIND_RADIUS, &r, sizeof(r), id);
++}
++
++static css_error radius_longhand(css_language *c, const parserutils_vector *v,
++		int32_t *ctx, css_grid_value *out, int field)
++{
++	css_fixed h, vv;
++	uint8_t hu, vu;
++	css_error e = lp(c, v, ctx, true, &h, &hu);
++	if (e != CSS_OK)
++		return e;
++	if (peek(v, ctx) == NULL) {
++		vv = h; vu = hu;
++	} else {
++		e = lp(c, v, ctx, true, &vv, &vu);
++		if (e != CSS_OK)
++			return e;
++	}
++	if (!at_end(v, ctx))
++		return CSS_INVALID;
++	out->set = 1u << field;
++	return corner_intern(h, hu, vv, vu, &out->field[field]);
++}
++
++static css_error radius_shorthand(css_language *c, const parserutils_vector *v,
++		int32_t *ctx, css_grid_value *out)
++{
++	css_fixed hv[2][4];
++	uint8_t hu[2][4];
++	unsigned n[2] = { 0, 0 }, part = 0;
++
++	for (;;) {
++		const css_token *t = peek(v, ctx);
++		if (t == NULL)
++			break;
++		if (tokenIsChar(t, '/')) {
++			if (part == 1 || n[0] == 0)
++				return CSS_INVALID;
++			parserutils_vector_iterate(v, ctx);
++			part = 1;
++			continue;
++		}
++		if (n[part] == 4)
++			return CSS_INVALID;
++		css_error e = lp(c, v, ctx, true, &hv[part][n[part]],
++				&hu[part][n[part]]);
++		if (e != CSS_OK)
++			return e;
++		n[part]++;
++	}
++	if (n[0] == 0 || (part == 1 && n[1] == 0))
++		return CSS_INVALID;
++	/* Expand 1-4 values to TL, TR, BR, BL (css-backgrounds-3 5.3). */
++	static const unsigned from[5][4] = {
++		{0,0,0,0}, {0,0,0,0}, {0,1,0,1}, {0,1,2,1}, {0,1,2,3}
++	};
++	for (unsigned corner = 0; corner < 4; corner++) {
++		unsigned a = from[n[0]][corner];
++		unsigned b = part ? from[n[1]][corner] : a;
++		css_fixed h = hv[0][a];
++		uint8_t hunit = hu[0][a];
++		css_fixed vv = part ? hv[1][b] : h;
++		uint8_t vunit = part ? hu[1][b] : hunit;
++		css_error e = corner_intern(h, hunit, vv, vunit,
++				&out->field[CSS_GRID_FIELD_RADIUS_TL + corner]);
++		if (e != CSS_OK)
++			return e;
++	}
++	out->set = 15u << CSS_GRID_FIELD_RADIUS_TL;
++	return CSS_OK;
++}
++
++/* ---- box-shadow ---------------------------------------------------------- */
++
++static css_error shadow_colour(css_language *c, const parserutils_vector *v,
++		int32_t *ctx, css_visual_shadow *s)
++{
++	uint16_t value = 0;
++	uint32_t colour = 0;
++	int32_t save = *ctx;
++	css_error e;
++
++	consumeWhitespace(v, ctx);
++	e = css__parse_colour_specifier(c, v, ctx, &value, &colour);
++	if (e != CSS_OK) {
++		*ctx = save;
++		return e;
++	}
++	switch (value) {
++	case COLOR_TRANSPARENT:
++		s->colour = 0;
++		s->current = 0;
++		break;
++	case COLOR_CURRENT_COLOR:
++		s->current = 1;
++		break;
++	default:
++		s->colour = colour;
++		s->current = 0;
++	}
++	return CSS_OK;
++}
++
++static css_error shadows(css_language *c, const parserutils_vector *v,
++		int32_t *ctx, css_grid_value *out)
++{
++	css_visual_shadow_list list;
++	memset(&list, 0, sizeof(list));
++
++	for (;;) {
++		css_visual_shadow s;
++		unsigned lengths = 0;
++		bool have_colour = false, have_inset = false;
++		memset(&s, 0, sizeof(s));
++		s.current = 1;
++		for (;;) {
++			const css_token *t = peek(v, ctx);
++			css_fixed value;
++			uint8_t unit;
++			if (t == NULL || tokenIsChar(t, ','))
++				break;
++			if (ident_is(t, "inset")) {
++				if (have_inset)
++					return CSS_INVALID;
++				have_inset = true;
++				s.inset = 1;
++				parserutils_vector_iterate(v, ctx);
++				continue;
++			}
++			if (lengths < 4 && lp(c, v, ctx, false, &value, &unit) == CSS_OK) {
++				/* only the blur radius (third) cannot be negative */
++				if (lengths == 2 && unit != CSS_UNIT_CALC &&
++						value < 0)
++					return CSS_INVALID;
++				switch (lengths) {
++				case 0: s.x = value; s.xu = unit; break;
++				case 1: s.y = value; s.yu = unit; break;
++				case 2: s.blur = value; s.bu = unit; break;
++				default: s.spread = value; s.su = unit;
++				}
++				lengths++;
++				continue;
++			}
++			if (!have_colour && shadow_colour(c, v, ctx, &s) == CSS_OK) {
++				have_colour = true;
++				continue;
++			}
++			return CSS_INVALID;
++		}
++		if (lengths < 2)
++			return CSS_INVALID;
++		if (list.count == CSS_VISUAL_SHADOWS_MAX)
++			return CSS_INVALID;
++		list.item[list.count++] = s;
++		if (!take_char(v, ctx, ','))
++			break;
++	}
++	if (!at_end(v, ctx))
++		return CSS_INVALID;
++	return css__grid_blob_intern(CSS_VISUAL_KIND_SHADOWS, &list,
++			sizeof(list), &out->field[CSS_GRID_FIELD_BOX_SHADOW]);
++}
++
++/* ---- transforms ---------------------------------------------------------- */
++
++static css_error tf_args(css_language *c, const parserutils_vector *v,
++		int32_t *ctx, css_visual_transform_op *op, const css_token *fn)
++{
++	css_error e;
++	css_fixed val;
++	uint8_t unit;
++
++	memset(op, 0, sizeof(*op));
++	if (function_is(fn, "translate") || function_is(fn, "translatex") ||
++			function_is(fn, "translatey")) {
++		bool x = !function_is(fn, "translatey");
++		bool y = !function_is(fn, "translatex");
++		op->type = CSS_VISUAL_TF_TRANSLATE;
++		if (x && y) {
++			e = lp(c, v, ctx, false, &op->v[0], &op->unit[0]);
++			if (e != CSS_OK)
++				return e;
++			if (take_char(v, ctx, ',')) {
++				e = lp(c, v, ctx, false, &op->v[1], &op->unit[1]);
++				if (e != CSS_OK)
++					return e;
++			} else {
++				op->unit[1] = CSS_UNIT_PX;
++			}
++		} else {
++			e = lp(c, v, ctx, false, &val, &unit);
++			if (e != CSS_OK)
++				return e;
++			op->v[x ? 0 : 1] = val;
++			op->unit[x ? 0 : 1] = unit;
++			op->unit[x ? 1 : 0] = CSS_UNIT_PX;
++		}
++	} else if (function_is(fn, "scale") || function_is(fn, "scalex") ||
++			function_is(fn, "scaley")) {
++		bool x = !function_is(fn, "scaley");
++		bool y = !function_is(fn, "scalex");
++		op->type = CSS_VISUAL_TF_SCALE;
++		op->v[0] = op->v[1] = INTTOFIX(1);
++		if (x) {
++			e = number_or_pct(c, v, ctx, &op->v[0]);
++			if (e != CSS_OK)
++				return e;
++			if (y) {
++				op->v[1] = op->v[0];
++				if (take_char(v, ctx, ',')) {
++					e = number_or_pct(c, v, ctx, &op->v[1]);
++					if (e != CSS_OK)
++						return e;
++				}
++			}
++		} else {
++			e = number_or_pct(c, v, ctx, &op->v[1]);
++			if (e != CSS_OK)
++				return e;
++		}
++	} else if (function_is(fn, "rotate") || function_is(fn, "rotatez")) {
++		op->type = CSS_VISUAL_TF_ROTATE;
++		e = angle(c, v, ctx, &op->v[0]);
++		if (e != CSS_OK)
++			return e;
++	} else if (function_is(fn, "skew") || function_is(fn, "skewx") ||
++			function_is(fn, "skewy")) {
++		bool x = !function_is(fn, "skewy");
++		bool y = !function_is(fn, "skewx");
++		op->type = CSS_VISUAL_TF_SKEW;
++		e = angle(c, v, ctx, &op->v[x ? 0 : 1]);
++		if (e != CSS_OK)
++			return e;
++		if (x && y && take_char(v, ctx, ',')) {
++			e = angle(c, v, ctx, &op->v[1]);
++			if (e != CSS_OK)
++				return e;
++		}
++	} else if (function_is(fn, "matrix")) {
++		op->type = CSS_VISUAL_TF_MATRIX;
++		for (unsigned i = 0; i < 6; i++) {
++			css_fixed n;
++			const css_token *nt = peek(v, ctx);
++			size_t consumed = 0;
++			if (nt == NULL || nt->type != CSS_TOKEN_NUMBER)
++				return CSS_INVALID;
++			n = css__number_from_lwc_string(nt->idata, false,
++					&consumed);
++			if (consumed != lwc_string_length(nt->idata))
++				return CSS_INVALID;
++			parserutils_vector_iterate(v, ctx);
++			op->v[i] = n;
++			if (i < 5 && !take_char(v, ctx, ','))
++				return CSS_INVALID;
++		}
++	} else {
++		return CSS_INVALID;
++	}
++	return take_char(v, ctx, ')') ? CSS_OK : CSS_INVALID;
++}
++
++static css_error transform_list(css_language *c, const parserutils_vector *v,
++		int32_t *ctx, css_grid_value *out, int field, int kind)
++{
++	css_visual_transform list;
++	const css_token *t = peek(v, ctx);
++
++	memset(&list, 0, sizeof(list));
++	if (ident_is(t, "none")) {
++		parserutils_vector_iterate(v, ctx);
++		if (!at_end(v, ctx))
++			return CSS_INVALID;
++		out->set = 1u << field;
++		return CSS_OK;
++	}
++	while ((t = peek(v, ctx)) != NULL) {
++		css_visual_transform_op *op;
++		css_error e;
++		if (t->type != CSS_TOKEN_FUNCTION ||
++				list.count == CSS_VISUAL_TRANSFORMS_MAX)
++			return CSS_INVALID;
++		parserutils_vector_iterate(v, ctx);
++		op = &list.op[list.count];
++		e = tf_args(c, v, ctx, op, t);
++		if (e != CSS_OK)
++			return e;
++		list.count++;
++	}
++	if (list.count == 0)
++		return CSS_INVALID;
++	out->set = 1u << field;
++	return css__grid_blob_intern(kind, &list, sizeof(list),
++			&out->field[field]);
++}
++
++/* translate: none | <lp> [ <lp> ]?  rotate: none | <angle>
++ * scale: none | [ <number> | <percentage> ]{1,2} */
++static css_error single_transform(css_language *c, const parserutils_vector *v,
++		int32_t *ctx, css_grid_value *out, int handler)
++{
++	css_visual_transform list;
++	css_visual_transform_op *op = &list.op[0];
++	int field = handler == CSS_VISUAL_HANDLER_TRANSLATE ?
++			CSS_GRID_FIELD_TRANSLATE : handler ==
++			CSS_VISUAL_HANDLER_ROTATE ? CSS_GRID_FIELD_ROTATE :
++			CSS_GRID_FIELD_SCALE;
++	css_error e;
++
++	if (ident_is(peek(v, ctx), "none")) {
++		parserutils_vector_iterate(v, ctx);
++		if (!at_end(v, ctx))
++			return CSS_INVALID;
++		out->set = 1u << field;
++		return CSS_OK;
++	}
++	memset(&list, 0, sizeof(list));
++	list.count = 1;
++	if (handler == CSS_VISUAL_HANDLER_TRANSLATE) {
++		op->type = CSS_VISUAL_TF_TRANSLATE;
++		e = lp(c, v, ctx, false, &op->v[0], &op->unit[0]);
++		if (e != CSS_OK)
++			return e;
++		op->unit[1] = CSS_UNIT_PX;
++		if (!at_end(v, ctx)) {
++			e = lp(c, v, ctx, false, &op->v[1], &op->unit[1]);
++			if (e != CSS_OK)
++				return e;
++		}
++	} else if (handler == CSS_VISUAL_HANDLER_ROTATE) {
++		op->type = CSS_VISUAL_TF_ROTATE;
++		e = angle(c, v, ctx, &op->v[0]);
++		if (e != CSS_OK)
++			return e;
++	} else {
++		op->type = CSS_VISUAL_TF_SCALE;
++		e = number_or_pct(c, v, ctx, &op->v[0]);
++		if (e != CSS_OK)
++			return e;
++		op->v[1] = op->v[0];
++		if (!at_end(v, ctx)) {
++			e = number_or_pct(c, v, ctx, &op->v[1]);
++			if (e != CSS_OK)
++				return e;
++		}
++	}
++	if (!at_end(v, ctx))
++		return CSS_INVALID;
++	out->set = 1u << field;
++	return css__grid_blob_intern(CSS_VISUAL_KIND_TRANSFORM, &list,
++			sizeof(list), &out->field[field]);
++}
++
++/* transform-origin: [ left | center | right | <lp> ] [ top | center | bottom
++ * | <lp> ]? (css-transforms-1 section 7); a third length (z) is ignored. */
++static css_error origin(css_language *c, const parserutils_vector *v,
++		int32_t *ctx, css_grid_value *out)
++{
++	css_visual_origin o;
++	css_fixed val[2] = { INTTOFIX(50), INTTOFIX(50) };
++	uint8_t unit[2] = { CSS_UNIT_PCT, CSS_UNIT_PCT };
++	int item[2] = { -1, -1 };	/* keyword axis: 0 x, 1 y, 2 either */
++	unsigned n = 0;
++	const css_token *t;
++
++	memset(&o, 0, sizeof(o));
++	while ((t = peek(v, ctx)) != NULL && n < 2) {
++		if (t->type == CSS_TOKEN_IDENT) {
++			static const struct { const char *k; int axis; int pct; }
++			kw[] = { {"left",0,0}, {"right",0,100}, {"top",1,0},
++				{"bottom",1,100}, {"center",2,50} };
++			unsigned i;
++			for (i = 0; i < 5 && !ident_is(t, kw[i].k); i++) ;
++			if (i == 5)
++				return CSS_INVALID;
++			item[n] = kw[i].axis;
++			val[n] = INTTOFIX(kw[i].pct);
++			unit[n] = CSS_UNIT_PCT;
++			parserutils_vector_iterate(v, ctx);
++		} else {
++			css_error e = lp(c, v, ctx, false, &val[n], &unit[n]);
++			if (e != CSS_OK)
++				return e;
++			item[n] = 2;
++		}
++		n++;
++	}
++	if (n == 0)
++		return CSS_INVALID;
++	/* "top left" and friends: an explicit y keyword first swaps the axes */
++	if (n == 2 && (item[0] == 1 || item[1] == 0)) {
++		if (item[0] == 2 || item[1] == 2)
++			return CSS_INVALID;
++		css_fixed tv = val[0]; uint8_t tu = unit[0];
++		val[0] = val[1]; unit[0] = unit[1];
++		val[1] = tv; unit[1] = tu;
++	} else if (n == 1 && item[0] == 1) {
++		val[1] = val[0]; unit[1] = unit[0];
++		val[0] = INTTOFIX(50); unit[0] = CSS_UNIT_PCT;
++	} else if (n == 2 && ((item[0] == 0 && item[1] == 0) ||
++			(item[0] == 1 && item[1] == 1))) {
++		return CSS_INVALID;
++	}
++	if (!at_end(v, ctx)) {
++		css_fixed z; uint8_t zu;
++		if (lp(c, v, ctx, false, &z, &zu) != CSS_OK || !at_end(v, ctx))
++			return CSS_INVALID;
++	}
++	o.x = val[0]; o.xu = unit[0]; o.y = val[1]; o.yu = unit[1];
++	out->set = 1u << CSS_GRID_FIELD_TRANSFORM_ORIGIN;
++	return css__grid_blob_intern(CSS_VISUAL_KIND_ORIGIN, &o, sizeof(o),
++			&out->field[CSS_GRID_FIELD_TRANSFORM_ORIGIN]);
++}
++
++/* ---- filter -------------------------------------------------------------- */
++
++static css_error filters(css_language *c, const parserutils_vector *v,
++		int32_t *ctx, css_grid_value *out)
++{
++	css_visual_filter_list list;
++	const css_token *t = peek(v, ctx);
++	static const struct { const char *name; int type; } names[] = {
++		{ "grayscale", CSS_VISUAL_FILTER_GRAYSCALE },
++		{ "sepia", CSS_VISUAL_FILTER_SEPIA },
++		{ "saturate", CSS_VISUAL_FILTER_SATURATE },
++		{ "contrast", CSS_VISUAL_FILTER_CONTRAST },
++		{ "brightness", CSS_VISUAL_FILTER_BRIGHTNESS },
++		{ "invert", CSS_VISUAL_FILTER_INVERT },
++		{ "opacity", CSS_VISUAL_FILTER_OPACITY },
++		{ "hue-rotate", CSS_VISUAL_FILTER_HUE_ROTATE },
++		{ "blur", CSS_VISUAL_FILTER_BLUR },
++	};
++
++	memset(&list, 0, sizeof(list));
++	out->set = 1u << CSS_GRID_FIELD_FILTER;
++	if (ident_is(t, "none")) {
++		parserutils_vector_iterate(v, ctx);
++		return at_end(v, ctx) ? CSS_OK : CSS_INVALID;
++	}
++	while ((t = peek(v, ctx)) != NULL) {
++		css_visual_filter *f;
++		unsigned i;
++		css_error e;
++		if (t->type != CSS_TOKEN_FUNCTION ||
++				list.count == CSS_VISUAL_FILTERS_MAX)
++			return CSS_INVALID;
++		for (i = 0; i < sizeof(names) / sizeof(names[0]) &&
++				!function_is(t, names[i].name); i++) ;
++		if (i == sizeof(names) / sizeof(names[0]))
++			return CSS_INVALID;
++		parserutils_vector_iterate(v, ctx);
++		f = &list.item[list.count];
++		f->type = (uint8_t) names[i].type;
++		f->amount = names[i].type == CSS_VISUAL_FILTER_HUE_ROTATE ||
++				names[i].type == CSS_VISUAL_FILTER_BLUR ? 0 :
++				INTTOFIX(1);
++		if (!at_end(v, ctx) &&
++				!tokenIsChar(peek(v, ctx), ')')) {
++			if (f->type == CSS_VISUAL_FILTER_HUE_ROTATE) {
++				e = angle(c, v, ctx, &f->amount);
++			} else if (f->type == CSS_VISUAL_FILTER_BLUR) {
++				css_fixed len;
++				uint8_t unit;
++				e = lp(c, v, ctx, true, &len, &unit);
++				/* device pixels are needed, so only px is kept */
++				if (e == CSS_OK && unit != CSS_UNIT_PX)
++					e = CSS_INVALID;
++				f->amount = len;
++			} else {
++				e = number_or_pct(c, v, ctx, &f->amount);
++				if (e == CSS_OK && f->amount < 0)
++					e = CSS_INVALID;
++				if (e == CSS_OK && f->amount > INTTOFIX(1) &&
++						(f->type == CSS_VISUAL_FILTER_GRAYSCALE ||
++						f->type == CSS_VISUAL_FILTER_SEPIA ||
++						f->type == CSS_VISUAL_FILTER_INVERT ||
++						f->type == CSS_VISUAL_FILTER_OPACITY))
++					f->amount = INTTOFIX(1);
++			}
++			if (e != CSS_OK)
++				return e;
++		}
++		if (!take_char(v, ctx, ')'))
++			return CSS_INVALID;
++		list.count++;
++	}
++	if (list.count == 0)
++		return CSS_INVALID;
++	return css__grid_blob_intern(CSS_VISUAL_KIND_FILTERS, &list,
++			sizeof(list), &out->field[CSS_GRID_FIELD_FILTER]);
++}
++
++/* ---- text-wrap ------------------------------------------------------------ */
++
++static css_error text_wrap(const parserutils_vector *v, int32_t *ctx,
++		css_grid_value *out)
++{
++	static const char *const kw[] = { "wrap", "nowrap", "balance", "pretty",
++			"stable" };
++	const css_token *t = peek(v, ctx);
++	for (unsigned i = 0; i < 5; i++) {
++		if (ident_is(t, kw[i])) {
++			parserutils_vector_iterate(v, ctx);
++			if (!at_end(v, ctx))
++				return CSS_INVALID;
++			out->field[CSS_GRID_FIELD_TEXT_WRAP] = i;
++			out->set = 1u << CSS_GRID_FIELD_TEXT_WRAP;
++			return CSS_OK;
++		}
++	}
++	return CSS_INVALID;
++}
++
++/* ---- entry points --------------------------------------------------------- */
++
++static const struct {
++	const char *name;
++	int handler;
++} visual_properties[] = {
++	{ "border-radius", CSS_VISUAL_HANDLER_RADIUS },
++	{ "border-top-left-radius", CSS_VISUAL_HANDLER_RADIUS_TL },
++	{ "border-top-right-radius", CSS_VISUAL_HANDLER_RADIUS_TR },
++	{ "border-bottom-right-radius", CSS_VISUAL_HANDLER_RADIUS_BR },
++	{ "border-bottom-left-radius", CSS_VISUAL_HANDLER_RADIUS_BL },
++	{ "box-shadow", CSS_VISUAL_HANDLER_BOX_SHADOW },
++	{ "transform", CSS_VISUAL_HANDLER_TRANSFORM },
++	{ "translate", CSS_VISUAL_HANDLER_TRANSLATE },
++	{ "rotate", CSS_VISUAL_HANDLER_ROTATE },
++	{ "scale", CSS_VISUAL_HANDLER_SCALE },
++	{ "transform-origin", CSS_VISUAL_HANDLER_TRANSFORM_ORIGIN },
++	{ "filter", CSS_VISUAL_HANDLER_FILTER },
++	{ "text-wrap", CSS_VISUAL_HANDLER_TEXT_WRAP },
++};
++
++int css__visual_handler(lwc_string *property)
++{
++	for (size_t i = 0; i < sizeof(visual_properties) /
++			sizeof(visual_properties[0]); i++) {
++		size_t n = strlen(visual_properties[i].name);
++		if (lwc_string_length(property) == n &&
++				strncasecmp(lwc_string_data(property),
++				visual_properties[i].name, n) == 0)
++			return visual_properties[i].handler;
++	}
++	return 0;
++}
++
++uint32_t css__visual_handler_fields(int handler)
++{
++	switch (handler) {
++	case CSS_VISUAL_HANDLER_RADIUS:
++		return 15u << CSS_GRID_FIELD_RADIUS_TL;
++	case CSS_VISUAL_HANDLER_RADIUS_TL:
++	case CSS_VISUAL_HANDLER_RADIUS_TR:
++	case CSS_VISUAL_HANDLER_RADIUS_BR:
++	case CSS_VISUAL_HANDLER_RADIUS_BL:
++		return 1u << (CSS_GRID_FIELD_RADIUS_TL +
++				(CSS_VISUAL_HANDLER_RADIUS_TL - handler));
++	case CSS_VISUAL_HANDLER_BOX_SHADOW:
++		return 1u << CSS_GRID_FIELD_BOX_SHADOW;
++	case CSS_VISUAL_HANDLER_TRANSFORM:
++		return 1u << CSS_GRID_FIELD_TRANSFORM;
++	case CSS_VISUAL_HANDLER_TRANSLATE:
++		return 1u << CSS_GRID_FIELD_TRANSLATE;
++	case CSS_VISUAL_HANDLER_ROTATE:
++		return 1u << CSS_GRID_FIELD_ROTATE;
++	case CSS_VISUAL_HANDLER_SCALE:
++		return 1u << CSS_GRID_FIELD_SCALE;
++	case CSS_VISUAL_HANDLER_TRANSFORM_ORIGIN:
++		return 1u << CSS_GRID_FIELD_TRANSFORM_ORIGIN;
++	case CSS_VISUAL_HANDLER_FILTER:
++		return 1u << CSS_GRID_FIELD_FILTER;
++	case CSS_VISUAL_HANDLER_TEXT_WRAP:
++		return 1u << CSS_GRID_FIELD_TEXT_WRAP;
++	default:
++		return 0;
++	}
++}
++
++css_error css__visual_parse(css_language *c, const parserutils_vector *v,
++		int handler, css_grid_value *out)
++{
++	int32_t ctx = 0;
++	const css_token *t = peek(v, &ctx);
++	css_error error;
++
++	switch (handler) {
++	case CSS_VISUAL_HANDLER_RADIUS:
++		return radius_shorthand(c, v, &ctx, out);
++	case CSS_VISUAL_HANDLER_RADIUS_TL:
++	case CSS_VISUAL_HANDLER_RADIUS_TR:
++	case CSS_VISUAL_HANDLER_RADIUS_BR:
++	case CSS_VISUAL_HANDLER_RADIUS_BL:
++		return radius_longhand(c, v, &ctx, out, CSS_GRID_FIELD_RADIUS_TL +
++				(CSS_VISUAL_HANDLER_RADIUS_TL - handler));
++	case CSS_VISUAL_HANDLER_BOX_SHADOW:
++		if (ident_is(t, "none")) {
++			parserutils_vector_iterate(v, &ctx);
++			if (!at_end(v, &ctx))
++				return CSS_INVALID;
++			out->set = 1u << CSS_GRID_FIELD_BOX_SHADOW;
++			return CSS_OK;
++		}
++		error = shadows(c, v, &ctx, out);
++		if (error == CSS_OK)
++			out->set = 1u << CSS_GRID_FIELD_BOX_SHADOW;
++		return error;
++	case CSS_VISUAL_HANDLER_TRANSFORM:
++		return transform_list(c, v, &ctx, out, CSS_GRID_FIELD_TRANSFORM,
++				CSS_VISUAL_KIND_TRANSFORM);
++	case CSS_VISUAL_HANDLER_TRANSLATE:
++	case CSS_VISUAL_HANDLER_ROTATE:
++	case CSS_VISUAL_HANDLER_SCALE:
++		return single_transform(c, v, &ctx, out, handler);
++	case CSS_VISUAL_HANDLER_TRANSFORM_ORIGIN:
++		return origin(c, v, &ctx, out);
++	case CSS_VISUAL_HANDLER_FILTER:
++		return filters(c, v, &ctx, out);
++	case CSS_VISUAL_HANDLER_TEXT_WRAP:
++		return text_wrap(v, &ctx, out);
++	default:
++		return CSS_INVALID;
++	}
++}
+--- a/libcss/src/parse/properties/properties.gen
++++ b/libcss/src/parse/properties/properties.gen
+@@ -16,7 +16,7 @@
+ 
+ direction:CSS_PROP_DIRECTION IDENT:( INHERIT: INITIAL: REVERT: UNSET: LTR:0,DIRECTION_LTR RTL:0,DIRECTION_RTL IDENT:)
+ 
+-display:CSS_PROP_DISPLAY IDENT:( INHERIT: INITIAL: REVERT: UNSET: INLINE:0,DISPLAY_INLINE BLOCK:0,DISPLAY_BLOCK LIST_ITEM:0,DISPLAY_LIST_ITEM RUN_IN:0,DISPLAY_RUN_IN INLINE_BLOCK:0,DISPLAY_INLINE_BLOCK TABLE:0,DISPLAY_TABLE INLINE_TABLE:0,DISPLAY_INLINE_TABLE TABLE_ROW_GROUP:0,DISPLAY_TABLE_ROW_GROUP TABLE_HEADER_GROUP:0,DISPLAY_TABLE_HEADER_GROUP TABLE_FOOTER_GROUP:0,DISPLAY_TABLE_FOOTER_GROUP TABLE_ROW:0,DISPLAY_TABLE_ROW TABLE_COLUMN_GROUP:0,DISPLAY_TABLE_COLUMN_GROUP TABLE_COLUMN:0,DISPLAY_TABLE_COLUMN TABLE_CELL:0,DISPLAY_TABLE_CELL TABLE_CAPTION:0,DISPLAY_TABLE_CAPTION NONE:0,DISPLAY_NONE FLEX:0,DISPLAY_FLEX INLINE_FLEX:0,DISPLAY_INLINE_FLEX GRID:0,DISPLAY_GRID INLINE_GRID:0,DISPLAY_INLINE_GRID IDENT:)
++display:CSS_PROP_DISPLAY IDENT:( INHERIT: INITIAL: REVERT: UNSET: INLINE:0,DISPLAY_INLINE BLOCK:0,DISPLAY_BLOCK LIST_ITEM:0,DISPLAY_LIST_ITEM RUN_IN:0,DISPLAY_RUN_IN INLINE_BLOCK:0,DISPLAY_INLINE_BLOCK TABLE:0,DISPLAY_TABLE INLINE_TABLE:0,DISPLAY_INLINE_TABLE TABLE_ROW_GROUP:0,DISPLAY_TABLE_ROW_GROUP TABLE_HEADER_GROUP:0,DISPLAY_TABLE_HEADER_GROUP TABLE_FOOTER_GROUP:0,DISPLAY_TABLE_FOOTER_GROUP TABLE_ROW:0,DISPLAY_TABLE_ROW TABLE_COLUMN_GROUP:0,DISPLAY_TABLE_COLUMN_GROUP TABLE_COLUMN:0,DISPLAY_TABLE_COLUMN TABLE_CELL:0,DISPLAY_TABLE_CELL TABLE_CAPTION:0,DISPLAY_TABLE_CAPTION NONE:0,DISPLAY_NONE FLEX:0,DISPLAY_FLEX INLINE_FLEX:0,DISPLAY_INLINE_FLEX GRID:0,DISPLAY_GRID INLINE_GRID:0,DISPLAY_INLINE_GRID CONTENTS:0,DISPLAY_CONTENTS IDENT:)
+ 
+ empty_cells:CSS_PROP_EMPTY_CELLS IDENT:( INHERIT: INITIAL: REVERT: UNSET: SHOW:0,EMPTY_CELLS_SHOW HIDE:0,EMPTY_CELLS_HIDE IDENT:)
+ 
+--- a/libcss/src/select/computed.c
++++ b/libcss/src/select/computed.c
+@@ -315,7 +315,7 @@
+ 	composed->i.ciuki_row_gap_inherit = 0;
+ 	/* fx-browser2-grid: grid properties are not inherited unless a
+ 	 * declaration says inherit (css-grid-1, property tables). */
+-	for (unsigned g = 0; g < 19; g++) {
++	for (unsigned g = 0; g < 32; g++) {
+ 		bool inherit = (child->i.ciuki_grid_inherit >> g) & 1;
+ 		composed->i.ciuki_grid[g] = inherit && parent != NULL ?
+ 				parent->i.ciuki_grid[g] : child->i.ciuki_grid[g];
+--- a/libcss/src/select/custom.c
++++ b/libcss/src/select/custom.c
+@@ -610,6 +610,57 @@
+ 	*yu = uy ? (css_unit) (uy - 1) : CSS_UNIT_PCT;
+ }
+ 
++/* fx-browser2-visual: accessors of the interned records (parse/visual.c). */
++_Static_assert(CSS_GRID_FIELDS <= 32, "ciuki_grid has 32 fields");
++
++const css_visual_radius *css_computed_border_radius(
++		const css_computed_style *style, unsigned corner)
++{
++	if (corner > CSS_VISUAL_CORNER_BL) return NULL;
++	return css__grid_blob(style->i.ciuki_grid[CSS_GRID_FIELD_RADIUS_TL + corner],
++			CSS_VISUAL_KIND_RADIUS);
++}
++
++const css_visual_shadow_list *css_computed_box_shadow(const css_computed_style *style)
++{
++	return css__grid_blob(style->i.ciuki_grid[CSS_GRID_FIELD_BOX_SHADOW], CSS_VISUAL_KIND_SHADOWS);
++}
++
++const css_visual_transform *css_computed_transform(const css_computed_style *style)
++{
++	return css__grid_blob(style->i.ciuki_grid[CSS_GRID_FIELD_TRANSFORM], CSS_VISUAL_KIND_TRANSFORM);
++}
++
++const css_visual_transform *css_computed_translate(const css_computed_style *style)
++{
++	return css__grid_blob(style->i.ciuki_grid[CSS_GRID_FIELD_TRANSLATE], CSS_VISUAL_KIND_TRANSFORM);
++}
++
++const css_visual_transform *css_computed_rotate(const css_computed_style *style)
++{
++	return css__grid_blob(style->i.ciuki_grid[CSS_GRID_FIELD_ROTATE], CSS_VISUAL_KIND_TRANSFORM);
++}
++
++const css_visual_transform *css_computed_scale(const css_computed_style *style)
++{
++	return css__grid_blob(style->i.ciuki_grid[CSS_GRID_FIELD_SCALE], CSS_VISUAL_KIND_TRANSFORM);
++}
++
++const css_visual_origin *css_computed_transform_origin(const css_computed_style *style)
++{
++	return css__grid_blob(style->i.ciuki_grid[CSS_GRID_FIELD_TRANSFORM_ORIGIN], CSS_VISUAL_KIND_ORIGIN);
++}
++
++const css_visual_filter_list *css_computed_filter(const css_computed_style *style)
++{
++	return css__grid_blob(style->i.ciuki_grid[CSS_GRID_FIELD_FILTER], CSS_VISUAL_KIND_FILTERS);
++}
++
++uint8_t css_computed_text_wrap(const css_computed_style *style)
++{
++	return (uint8_t) style->i.ciuki_grid[CSS_GRID_FIELD_TEXT_WRAP];
++}
++
+ css_error css__custom_apply(const css_custom_decl *decl, css_select_state *state,
+ 		css_stylesheet *sheet)
+ {
+--- a/libcss/src/select/select.h
++++ b/libcss/src/select/select.h
+@@ -99,7 +99,7 @@
+ 
+ 	prop_state props[CSS_N_PROPERTIES][CSS_PSEUDO_ELEMENT_COUNT];
+ 	prop_state custom_row_gap[CSS_PSEUDO_ELEMENT_COUNT];
+-	prop_state custom_grid[19][CSS_PSEUDO_ELEMENT_COUNT]; /* fx-browser2-grid, -replaced */
++	prop_state custom_grid[32][CSS_PSEUDO_ELEMENT_COUNT]; /* fx-browser2-grid, -replaced, -visual: CSS_GRID_FIELDS <= 32 */
+ 	bool custom_mode, custom_collect;
+ 	unsigned custom_matches, custom_allocated, custom_work;
+ 	struct css_custom_env *custom_parent;
+--- a/libcss/src/select/select_generator.py
++++ b/libcss/src/select/select_generator.py
+@@ -438,7 +438,7 @@
+         t.append('css_unit ciuki_row_gap_unit;')
+         t.append('uint32_t ciuki_row_gap_inherit;')
+         # fx-browser2-grid: interned grid values (parse/grid.h fields).
+-        t.append('uint32_t ciuki_grid[19];')
++        t.append('uint32_t ciuki_grid[32];')
+         t.append('uint32_t ciuki_grid_inherit;')
+ 
+         t.comment()
+--- a/libcss/src/select/properties/display.c
++++ b/libcss/src/select/properties/display.c
+@@ -83,6 +83,9 @@
+ 		case DISPLAY_INLINE_GRID:
+ 			value = CSS_DISPLAY_INLINE_GRID;
+ 			break;
++		case DISPLAY_CONTENTS:
++			value = CSS_DISPLAY_CONTENTS;
++			break;
+ 		}
+ 	}
+ 
+--- a/netsurf/content/handlers/html/Makefile
++++ b/netsurf/content/handlers/html/Makefile
+@@ -22,6 +22,7 @@
+ 	object.c		\
+ 	redraw.c		\
+ 	redraw_border.c		\
++	redraw_fx.c		\
+ 	script.c		\
+ 	table.c			\
+ 	textselection.c
+--- a/netsurf/content/handlers/html/box.h
++++ b/netsurf/content/handlers/html/box.h
+@@ -306,6 +306,8 @@
+ 	 *		scrollable area.
+ 	 * auto		As "scroll".
+ 	 */
++	int fx_dx;	/**< fx-browser2-visual: painted displacement of the box and */
++	int fx_dy;	/**< its descendants (translate, stuck sticky), for hit tests */
+ 	int descendant_x0;  /**< left edge of descendants */
+ 	int descendant_y0;  /**< top edge of descendants */
+ 	int descendant_x1;  /**< right edge of descendants */
+--- a/netsurf/content/handlers/html/box_construct.c
++++ b/netsurf/content/handlers/html/box_construct.c
+@@ -112,6 +112,7 @@
+ 	BOX_INLINE_FLEX,     /* CSS_DISPLAY_INLINE_FLEX */
+ 	BOX_BLOCK,           /* CSS_DISPLAY_GRID */
+ 	BOX_INLINE_BLOCK,    /* CSS_DISPLAY_INLINE_GRID */
++	BOX_NONE,            /* CSS_DISPLAY_CONTENTS: no box, children kept */
+ };
+ 
+ 
+@@ -587,6 +588,10 @@
+ 	}
+ 
+ 	css_display = ns_computed_display_static(box->style);
++
++	/* fx-browser2-visual: scrolling must repaint, not pan, such pages */
++	if (css_computed_position(box->style) == CSS_POSITION_STICKY)
++		ctx->content->ciuki_has_sticky = true;
+ 
+ 	/* Set box type from computed display */
+ 	if ((css_computed_position(box->style) == CSS_POSITION_ABSOLUTE ||
+@@ -641,6 +646,14 @@
+ 	if (box->type == BOX_NONE || (ns_computed_display(box->style,
+ 			props.node_is_root) == CSS_DISPLAY_NONE &&
+ 			props.node_is_root == false)) {
++		/* fx-browser2-visual: display: contents (CSS Display 3 section
++		 * 2.5) makes no box for the element; its children are built as
++		 * children of the nearest ancestor with a box. */
++		bool contents = props.node_is_root == false &&
++				box->style != NULL &&
++				ns_computed_display(box->style, false) ==
++				CSS_DISPLAY_CONTENTS;
++
+ 		css_select_results_destroy(styles);
+ 		box->styles = NULL;
+ 		box->style = NULL;
+@@ -656,7 +669,8 @@
+ 		 * (for now) */
+ 		/* box_free_box(box); */
+ 
+-		*convert_children = false;
++		if (!contents)
++			*convert_children = false;
+ 
+ 		return true;
+ 	}
+--- a/netsurf/content/handlers/html/box_inspect.c
++++ b/netsurf/content/handlers/html/box_inspect.c
+@@ -70,6 +70,10 @@
+  *
+  * This is a helper function for box_at_point().
+  */
++/** Number of boxes painted displaced since the content was loaded
++ *  (redraw_fx.c); zero keeps the hit test cheap. */
++unsigned html_fx_displaced_boxes;
++
+ static bool
+ box_contains_point(const css_unit_ctx *unit_len_ctx,
+ 		   const struct box *box,
+@@ -591,13 +595,27 @@
+ 
+ 	skip_children = false;
+ 	while ((box = box_next_xy(box, box_x, box_y, skip_children))) {
+-		if (box_contains_point(unit_len_ctx, box, x - *box_x, y - *box_y,
++		/* fx-browser2-visual: a box painted displaced (translate, a
++		 * stuck sticky box) is hit where it is painted */
++		int dx = 0, dy = 0;
++		if (html_fx_displaced_boxes != 0) {
++			const struct box *b;
++			for (b = box; b != NULL; b = b->parent) {
++				dx += b->fx_dx;
++				dy += b->fx_dy;
++			}
++		}
++		if (box_contains_point(unit_len_ctx, box, x - dx - *box_x,
++				       y - dy - *box_y,
+ 				       &physically)) {
+ 			*box_x -= scrollbar_get_offset(box->scroll_x);
+ 			*box_y -= scrollbar_get_offset(box->scroll_y);
+ 
+-			if (physically)
++			if (physically) {
++				*box_x += dx;
++				*box_y += dy;
+ 				return box;
++			}
+ 
+ 			skip_children = false;
+ 		} else {
+--- a/netsurf/content/handlers/html/layout.c
++++ b/netsurf/content/handlers/html/layout.c
+@@ -69,6 +69,7 @@
+ #include "html/layout.h"
+ #include "html/layout_internal.h"
+ #include "html/layout_grid.h"
++#include "html/redraw_fx.h"
+ #include "html/table.h"
+ 
+ /** Array of per-side access functions for computed style margins. */
+@@ -3572,8 +3573,9 @@
+  * \param content  memory pool for any new boxes
+  * \return true on success, false on memory exhaustion
+  */
+-static bool layout_inline_container(struct box *inline_container, int width,
+-		struct box *cont, int cx, int cy, html_content *content)
++static bool layout_inline_container_lines(struct box *inline_container,
++		int width, int avail, struct box *cont, int cx, int cy,
++		html_content *content, unsigned *lines)
+ {
+ 	bool first_line = true;
+ 	bool has_text_children;
+@@ -3620,19 +3622,87 @@
+ 
+ 		NSLOG(layout, DEBUG, "c %p", c);
+ 
+-		curwidth = inline_container->width;
++		curwidth = avail;
+ 		if (!layout_line(c, &curwidth, &y, cx, cy + y, cont, first_line,
+ 				has_text_children, content, &next))
+ 			return false;
+ 		maxwidth = max(maxwidth,curwidth);
+ 		c = next;
+ 		first_line = false;
++		(*lines)++;
+ 	}
+ 
+ 	inline_container->width = maxwidth;
+ 	inline_container->height = y;
+ 
+ 	return true;
++}
++
++/**
++ * fx-browser2-visual: text-wrap: balance (CSS Text 4 section 5.4,
++ * https://www.w3.org/TR/css-text-4/#text-wrap): the lines of a block are
++ * made as even as possible. The block is first laid out as usual; when it
++ * has between 2 and 10 lines (as in Firefox, whose limit is 10) of plain
++ * text, the narrowest width that keeps the same number of lines is found by
++ * bisection, and the lines are laid out again at that width.
++ */
++static bool layout_balance_wanted(const struct box *ic)
++{
++	const struct box *c;
++
++	if (ic->parent == NULL || ic->parent->style == NULL ||
++			css_computed_text_wrap(ic->parent->style) !=
++			CSS_TEXT_WRAP_BALANCE)
++		return false;
++	for (c = ic->children; c != NULL; c = c->next) {
++		/* floats, replaced elements and inline blocks are laid out in
++		 * a way that changes the container; leave those alone */
++		if (c->type == BOX_FLOAT_LEFT || c->type == BOX_FLOAT_RIGHT ||
++				c->type == BOX_INLINE_BLOCK ||
++				c->type == BOX_INLINE_FLEX ||
++				c->object != NULL || c->gadget != NULL ||
++				(c->flags & IFRAME))
++			return false;
++	}
++	return true;
++}
++
++static bool layout_inline_container(struct box *inline_container, int width,
++		struct box *cont, int cx, int cy, html_content *content)
++{
++	unsigned lines = 0, trial;
++	int avail = inline_container->width;
++	int lo, hi;
++
++	if (!layout_inline_container_lines(inline_container, width, avail,
++			cont, cx, cy, content, &lines))
++		return false;
++	if (lines < 2 || lines > 10 || avail < 2 ||
++			!layout_balance_wanted(inline_container))
++		return true;
++
++	lo = 1;
++	hi = avail;
++	while (lo < hi) {
++		int mid = lo + (hi - lo) / 2;
++		trial = 0;
++		if (!layout_inline_container_lines(inline_container, width,
++				mid, cont, cx, cy, content, &trial))
++			return false;
++		if (trial <= lines)
++			hi = mid;
++		else
++			lo = mid + 1;
++	}
++	if (hi == avail) {
++		/* already the narrowest; the last trial was another width */
++		trial = 0;
++		return layout_inline_container_lines(inline_container, width,
++				avail, cont, cx, cy, content, &trial);
++	}
++	trial = 0;
++	return layout_inline_container_lines(inline_container, width, hi, cont,
++			cx, cy, content, &trial);
+ }
+ 
+ 
+@@ -5448,6 +5518,9 @@
+ 			&box->descendant_x0, &box->descendant_y0,
+ 			&box->descendant_x1, &box->descendant_y1);
+ 
++	/* fx-browser2-visual: transforms and shadows reach beyond the box */
++	html_fx_extend_bbox(unit_len_ctx, box);
++
+ 	/* Extend it to contain HTML contents if box is replaced */
+ 	if (box->object && content_get_type(box->object) == CONTENT_HTML) {
+ 		if (box->descendant_x1 < content_get_width(box->object))
+--- a/netsurf/content/handlers/html/private.h
++++ b/netsurf/content/handlers/html/private.h
+@@ -121,6 +121,7 @@
+ 	/** Whether a layout (reflow) is in progress */
+ 	bool reflowing;
+     bool ciuki_layout_failed;
++    bool ciuki_has_sticky;  /**< fx-browser2-visual: a position: sticky box exists */
+     bool ciuki_layout_timeout; /* f6-20: rejected by the remote time limit */
+     int ciuki_admission; /* fx-14: enum ciuki_doc_reason of a box rejection */
+ 
+--- a/netsurf/content/handlers/html/redraw.c
++++ b/netsurf/content/handlers/html/redraw.c
+@@ -57,6 +57,7 @@
+ #include "desktop/gui_internal.h"
+ 
+ #include "html/box.h"
++#include "html/redraw_fx.h"
+ #include "html/box_inspect.h"
+ #include "html/box_manipulate.h"
+ #include "html/font.h"
+@@ -1290,11 +1291,22 @@
+  * x, y, clip_[xy][01] are in target coordinates.
+  */
+ 
++/* fx-browser2-visual: effects wrap the ordinary redraw (redraw_fx.c) */
+ bool html_redraw_box(const html_content *html, struct box *box,
+ 		int x_parent, int y_parent,
+ 		const struct rect *clip, const float scale,
+ 		colour current_background_color,
+ 		const struct redraw_context *ctx)
++{
++	return html_redraw_box_fx(html, box, x_parent, y_parent, clip, scale,
++			current_background_color, ctx);
++}
++
++bool html_redraw_box_plain(const html_content *html, struct box *box,
++		int x_parent, int y_parent,
++		const struct rect *clip, const float scale,
++		colour current_background_color,
++		const struct redraw_context *ctx, enum html_redraw_mode mode)
+ {
+ 	const struct plotter_table *plot = ctx->plot;
+ 	int x, y;
+@@ -1535,7 +1547,8 @@
+ 	* its background rendered. Otherwise filter out linebreaks,
+ 	* optimize away non-differing inlines, only plot background
+ 	* for BOX_TEXT it's in an inline */
+-	if (bg_box && bg_box->type != BOX_BR &&
++	if (mode != HTML_REDRAW_CHILDREN && bg_box &&
++			bg_box->type != BOX_BR &&
+ 			bg_box->type != BOX_TEXT &&
+ 			bg_box->type != BOX_INLINE_END &&
+ 			(bg_box->type != BOX_INLINE || bg_box->object ||
+@@ -1586,7 +1599,7 @@
+ 	}
+ 
+ 	/* borders for block level content and replaced inlines */
+-	if (box->style &&
++	if (mode != HTML_REDRAW_CHILDREN && box->style &&
+ 	    box->type != BOX_TEXT &&
+ 	    box->type != BOX_INLINE_END &&
+ 	    (box->type != BOX_INLINE || box->object ||
+@@ -1603,7 +1616,8 @@
+ 	}
+ 
+ 	/* backgrounds and borders for non-replaced inlines */
+-	if (box->style && box->type == BOX_INLINE && box->inline_end &&
++	if (mode != HTML_REDRAW_CHILDREN &&
++			box->style && box->type == BOX_INLINE && box->inline_end &&
+ 			(html_redraw_box_has_background(box) ||
+ 			border_top || border_right ||
+ 			border_bottom || border_left)) {
+@@ -1742,6 +1756,11 @@
+ 			return false;
+ 	}
+ 
++	/* fx-browser2-visual: the layer of a rounded box holds its own
++	 * background and borders only */
++	if (mode == HTML_REDRAW_SELF)
++		goto self_done;
++
+ 	/* clip to the padding edge for objects, or boxes with overflow hidden
+ 	 * or scroll, unless it's the root element */
+ 	if (box->parent != NULL) {
+@@ -2007,6 +2026,7 @@
+ 					y_parent + box->y, clip, scale, ctx);
+ 	}
+ 
++self_done:
+ 	if (box->type == BOX_BLOCK || box->type == BOX_INLINE_BLOCK ||
+ 	    box->type == BOX_TABLE_CELL || box->type == BOX_INLINE) {
+ 		if (ctx->plot->clip(ctx, clip) != NSERROR_OK)
+@@ -2067,8 +2087,13 @@
+ 
+ 		result &= (ctx->plot->rectangle(ctx, &pstyle_fill_bg, clip) == NSERROR_OK);
+ 
++		/* fx-browser2-visual: stuck sticky boxes are painted last */
++		int fx_saved;
++		unsigned fx_mark;
++		html_redraw_fx_begin(data->y, &fx_saved, &fx_mark);
+ 		result &= html_redraw_box(html, box, data->x, data->y, clip,
+ 				data->scale, pstyle_fill_bg.fill_colour, ctx);
++		result &= html_redraw_fx_end(fx_saved, fx_mark);
+ 	}
+ 
+ 	if (select) {
+--- /dev/null
++++ b/netsurf/content/handlers/html/redraw_fx.c
+@@ -0,0 +1,749 @@
++/*
++ * Copyright 2026 CiukiOS contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ */
++
++/**
++ * \file
++ * fx-browser2-visual: group opacity, 2D transforms, filters, rounded
++ * corners, box shadows and sticky positioning of the HTML redraw.
++ *
++ * Specifications:
++ *  - CSS Backgrounds 3, border-radius (5) and box-shadow (7.1):
++ *    https://www.w3.org/TR/css-backgrounds-3/
++ *  - CSS Transforms 1 and 2: the transformation matrix is
++ *    T(origin) * translate * rotate * scale * transform * T(-origin) on the
++ *    border box (https://www.w3.org/TR/css-transforms-2/#ctm).
++ *  - Filter Effects 1 (5) and CSS Color 4 (3.2, group opacity).
++ *  - CSS Positioned Layout 3, 3.4 (sticky positioning):
++ *    https://www.w3.org/TR/css-position-3/#sticky-pos
++ *
++ * A box with an effect is painted by the ordinary redraw into an offscreen
++ * layer (twice, on black and on white, so that the layer's alpha is
++ * recovered exactly; frontends/framebuffer/ciuki/effects.h) and the layer
++ * is composed with the box's matrix, mask, filters and opacity. Layers need
++ * a frontend that provides the plot table's layer function and are not used
++ * when the page is zoomed (scale != 1) or the layer would exceed the
++ * frontend's bound; the box is then painted without the effect.
++ */
++
++#include <math.h>
++#include <string.h>
++
++#include <libcss/libcss.h>
++
++#include "utils/log.h"
++#include "netsurf/types.h"
++#include "netsurf/plot_style.h"
++#include "netsurf/browser_window.h"
++#include "desktop/browser_private.h"
++#include "desktop/scrollbar.h"
++#include "netsurf/plotters.h"
++#include "netsurf/css.h"
++#include "netsurf/content.h"
++#include "content/hlcache.h"
++#include "content/content_protected.h"
++
++#include "html/box.h"
++#include "html/private.h"
++#include "html/redraw_fx.h"
++#include "html/html.h"
++
++#define FX_STICKY_MAX 8
++
++extern unsigned html_fx_displaced_boxes;	/* box_inspect.c */
++
++struct fx_info {
++	bool group;			/* opacity, transform or filter */
++	int opacity;			/* 0..255 */
++	const css_visual_filter_list *filters;
++	const css_visual_transform *tf[4];	/* translate, rotate, scale, transform */
++	bool has_tf;
++	bool radius;
++	const css_visual_shadow_list *shadows;
++};
++
++/* ---- lengths and matrices --------------------------------------------- */
++
++static float fx_len(const css_computed_style *style, const css_unit_ctx *u,
++		css_fixed value, css_unit unit, float basis)
++{
++	if (unit == CSS_UNIT_PCT)
++		return FIXTOFLT(value) * basis / 100.0f;
++	if (unit == CSS_UNIT_CALC)
++		return FIXTOFLT(css_unit_calc_device_px(style, u, value,
++				FLTTOFIX(basis)));
++	return FIXTOFLT(css_unit_len2device_px(style, u, value, unit));
++}
++
++struct fx_matrix {
++	float a, b, c, d, e, f;
++};
++
++static struct fx_matrix fx_mul(struct fx_matrix p, struct fx_matrix q)
++{
++	struct fx_matrix r;
++	r.a = p.a * q.a + p.c * q.b;
++	r.b = p.b * q.a + p.d * q.b;
++	r.c = p.a * q.c + p.c * q.d;
++	r.d = p.b * q.c + p.d * q.d;
++	r.e = p.a * q.e + p.c * q.f + p.e;
++	r.f = p.b * q.e + p.d * q.f + p.f;
++	return r;
++}
++
++static struct fx_matrix fx_op_matrix(const css_computed_style *style,
++		const css_unit_ctx *u, const css_visual_transform_op *op,
++		float bw, float bh)
++{
++	struct fx_matrix m = { 1, 0, 0, 1, 0, 0 };
++	switch (op->type) {
++	case CSS_VISUAL_TF_TRANSLATE:
++		m.e = fx_len(style, u, op->v[0], op->unit[0], bw);
++		m.f = fx_len(style, u, op->v[1], op->unit[1], bh);
++		break;
++	case CSS_VISUAL_TF_SCALE:
++		m.a = FIXTOFLT(op->v[0]);
++		m.d = FIXTOFLT(op->v[1]);
++		break;
++	case CSS_VISUAL_TF_ROTATE: {
++		float r = FIXTOFLT(op->v[0]) * 0.017453292f;
++		m.a = cosf(r); m.b = sinf(r); m.c = -m.b; m.d = m.a;
++		break;
++	}
++	case CSS_VISUAL_TF_SKEW:
++		m.c = tanf(FIXTOFLT(op->v[0]) * 0.017453292f);
++		m.b = tanf(FIXTOFLT(op->v[1]) * 0.017453292f);
++		break;
++	default:
++		m.a = FIXTOFLT(op->v[0]); m.b = FIXTOFLT(op->v[1]);
++		m.c = FIXTOFLT(op->v[2]); m.d = FIXTOFLT(op->v[3]);
++		m.e = FIXTOFLT(op->v[4]); m.f = FIXTOFLT(op->v[5]);
++	}
++	return m;
++}
++
++/**
++ * The matrix of a box's transform properties about its transform origin;
++ * the border box is (x0, y0) .. (x1, y1) in the target frame.
++ * \return false for the identity
++ */
++bool html_fx_matrix(const css_unit_ctx *u, const struct box *box,
++		float x0, float y0, float x1, float y1, float m[6])
++{
++	const css_computed_style *style = box->style;
++	const css_visual_transform *tf[4] = {
++		css_computed_translate(style), css_computed_rotate(style),
++		css_computed_scale(style), css_computed_transform(style)
++	};
++	const css_visual_origin *origin = css_computed_transform_origin(style);
++	float bw = x1 - x0, bh = y1 - y0, ox, oy;
++	struct fx_matrix t;
++
++	if (tf[0] == NULL && tf[1] == NULL && tf[2] == NULL && tf[3] == NULL)
++		return false;
++	if (origin == NULL) {
++		ox = x0 + bw * 0.5f;
++		oy = y0 + bh * 0.5f;
++	} else {
++		ox = x0 + fx_len(style, u, origin->x, origin->xu, bw);
++		oy = y0 + fx_len(style, u, origin->y, origin->yu, bh);
++	}
++	t = (struct fx_matrix){ 1, 0, 0, 1, ox, oy };
++	for (unsigned i = 0; i < 4; i++) {
++		if (tf[i] == NULL)
++			continue;
++		for (unsigned k = 0; k < tf[i]->count; k++)
++			t = fx_mul(t, fx_op_matrix(style, u, &tf[i]->op[k], bw, bh));
++	}
++	t = fx_mul(t, (struct fx_matrix){ 1, 0, 0, 1, -ox, -oy });
++	if (fabsf(t.a - 1) < 1e-4f && fabsf(t.d - 1) < 1e-4f &&
++			fabsf(t.b) < 1e-4f && fabsf(t.c) < 1e-4f &&
++			fabsf(t.e) < 1e-3f && fabsf(t.f) < 1e-3f)
++		return false;
++	m[0] = t.a; m[1] = t.b; m[2] = t.c; m[3] = t.d; m[4] = t.e; m[5] = t.f;
++	return true;
++}
++
++/* ---- gathering ---------------------------------------------------------- */
++
++/* Boxes that form a painted rectangle of their own. */
++static bool fx_eligible(const struct box *box)
++{
++	switch (box->type) {
++	case BOX_BLOCK: case BOX_INLINE_BLOCK: case BOX_TABLE:
++	case BOX_TABLE_CELL: case BOX_FLOAT_LEFT: case BOX_FLOAT_RIGHT:
++	case BOX_FLEX: case BOX_INLINE_FLEX:
++		return true;
++	case BOX_INLINE:
++		return box->object != NULL || (box->flags & IFRAME);
++	default:
++		return false;
++	}
++}
++
++static void fx_gather(const struct box *box, struct fx_info *fx)
++{
++	const css_computed_style *style = box->style;
++	css_fixed opacity = INTTOFIX(1);
++
++	memset(fx, 0, sizeof(*fx));
++	fx->opacity = 255;
++	if (css_computed_opacity(style, &opacity) == CSS_OPACITY_SET &&
++			opacity < INTTOFIX(1)) {
++		fx->opacity = opacity <= 0 ? 0 :
++				FIXTOINT(FMUL(opacity, INTTOFIX(255)) + FLTTOFIX(0.5f));
++		fx->group = true;
++	}
++	fx->filters = css_computed_filter(style);
++	if (fx->filters != NULL)
++		fx->group = true;
++	fx->tf[0] = css_computed_translate(style);
++	fx->tf[1] = css_computed_rotate(style);
++	fx->tf[2] = css_computed_scale(style);
++	fx->tf[3] = css_computed_transform(style);
++	if (fx->tf[0] || fx->tf[1] || fx->tf[2] || fx->tf[3]) {
++		fx->has_tf = true;
++		fx->group = true;
++	}
++	for (unsigned i = 0; i < 4; i++)
++		if (css_computed_border_radius(style, i) != NULL)
++			fx->radius = true;
++	fx->shadows = css_computed_box_shadow(style);
++}
++
++/* The rounded border box in the current frame. */
++static void fx_rrect(const html_content *html, const struct box *box,
++		float x0, float y0, float x1, float y1, struct plot_rrect *rr)
++{
++	const css_unit_ctx *u = &html->unit_len_ctx;
++	float bw = x1 - x0, bh = y1 - y0;
++
++	rr->x0 = x0; rr->y0 = y0; rr->x1 = x1; rr->y1 = y1;
++	for (unsigned i = 0; i < 4; i++) {
++		const css_visual_radius *r =
++				css_computed_border_radius(box->style, i);
++		if (r == NULL) {
++			rr->r[i][0] = rr->r[i][1] = 0;
++			continue;
++		}
++		rr->r[i][0] = fx_len(box->style, u, r->h, r->hu, bw);
++		rr->r[i][1] = fx_len(box->style, u, r->v, r->vu, bh);
++		if (rr->r[i][0] < 0) rr->r[i][0] = 0;
++		if (rr->r[i][1] < 0) rr->r[i][1] = 0;
++	}
++	/* section 5.5: scale down so that adjacent radii fit */
++	float f = 1.0f, s;
++	s = rr->r[0][0] + rr->r[1][0]; if (s > bw && s > 0 && bw / s < f) f = bw / s;
++	s = rr->r[3][0] + rr->r[2][0]; if (s > bw && s > 0 && bw / s < f) f = bw / s;
++	s = rr->r[0][1] + rr->r[3][1]; if (s > bh && s > 0 && bh / s < f) f = bh / s;
++	s = rr->r[1][1] + rr->r[2][1]; if (s > bh && s > 0 && bh / s < f) f = bh / s;
++	if (f < 1.0f)
++		for (unsigned i = 0; i < 4; i++) {
++			rr->r[i][0] *= f;
++			rr->r[i][1] *= f;
++		}
++}
++
++/* ---- shadows ------------------------------------------------------------ */
++
++struct fx_geometry {
++	float x0, y0, x1, y1;		/* border box, current frame */
++	float sx0, sy0, sx1, sy1;	/* extent of the outer shadows */
++};
++
++static bool fx_shadow_colour(const css_visual_shadow *s,
++		const css_computed_style *style, colour *rgb, int *alpha)
++{
++	css_color c;
++	if (s->current) {
++		css_computed_color(style, &c);
++	} else {
++		c = s->colour;
++	}
++	/* libcss colours are 0xAARRGGBB */
++	*alpha = (c >> 24) & 0xff;
++	*rgb = ((c & 0xff) << 16) | (c & 0xff00) | ((c >> 16) & 0xff);
++	return *alpha != 0;
++}
++
++static void fx_shadow_extent(const html_content *html, const struct box *box,
++		const struct fx_info *fx, struct fx_geometry *g)
++{
++	g->sx0 = g->x0; g->sy0 = g->y0; g->sx1 = g->x1; g->sy1 = g->y1;
++	if (fx->shadows == NULL)
++		return;
++	for (unsigned i = 0; i < fx->shadows->count; i++) {
++		const css_visual_shadow *s = &fx->shadows->item[i];
++		float dx, dy, blur, spread;
++		if (s->inset)
++			continue;
++		dx = fx_len(box->style, &html->unit_len_ctx, s->x, s->xu, 0);
++		dy = fx_len(box->style, &html->unit_len_ctx, s->y, s->yu, 0);
++		blur = fx_len(box->style, &html->unit_len_ctx, s->blur, s->bu, 0);
++		spread = fx_len(box->style, &html->unit_len_ctx, s->spread, s->su, 0);
++		float reach = (blur > 0 ? blur * 1.5f + 2.0f : 0) + (spread > 0 ? spread : 0);
++		if (g->x0 + dx - reach < g->sx0) g->sx0 = g->x0 + dx - reach;
++		if (g->y0 + dy - reach < g->sy0) g->sy0 = g->y0 + dy - reach;
++		if (g->x1 + dx + reach > g->sx1) g->sx1 = g->x1 + dx + reach;
++		if (g->y1 + dy + reach > g->sy1) g->sy1 = g->y1 + dy + reach;
++	}
++}
++
++/* Paint the outer shadows, last layer first (section 7.1.3: the first
++ * shadow is on top). */
++static bool fx_paint_shadows(const html_content *html, const struct box *box,
++		const struct fx_info *fx, const struct fx_geometry *g,
++		const struct rect *clip, const struct redraw_context *ctx)
++{
++	struct plot_rrect hole, shape;
++
++	if (fx->shadows == NULL || ctx->plot->shadow == NULL)
++		return true;
++	fx_rrect(html, box, g->x0, g->y0, g->x1, g->y1, &hole);
++	if (ctx->plot->clip(ctx, clip) != NSERROR_OK)
++		return false;
++	for (unsigned n = fx->shadows->count; n > 0; n--) {
++		const css_visual_shadow *s = &fx->shadows->item[n - 1];
++		float dx, dy, blur, spread;
++		colour rgb;
++		int alpha;
++		if (s->inset || !fx_shadow_colour(s, box->style, &rgb, &alpha))
++			continue;
++		dx = fx_len(box->style, &html->unit_len_ctx, s->x, s->xu, 0);
++		dy = fx_len(box->style, &html->unit_len_ctx, s->y, s->yu, 0);
++		blur = fx_len(box->style, &html->unit_len_ctx, s->blur, s->bu, 0);
++		spread = fx_len(box->style, &html->unit_len_ctx, s->spread, s->su, 0);
++		shape = hole;
++		shape.x0 += dx - spread; shape.x1 += dx + spread;
++		shape.y0 += dy - spread; shape.y1 += dy + spread;
++		for (unsigned i = 0; i < 4; i++) {
++			/* spread grows the radii (a square corner stays square) */
++			for (unsigned k = 0; k < 2; k++) {
++				float r = shape.r[i][k];
++				shape.r[i][k] = r > 0 ? (r + spread > 0 ? r + spread : 0) : 0;
++			}
++		}
++		if (shape.x1 <= shape.x0 || shape.y1 <= shape.y0)
++			continue;
++		/* a failure (bound, memory) only omits the shadow */
++		(void) ctx->plot->shadow(ctx, &shape, blur > 0 ? (int) (blur + 0.5f) : 0,
++				rgb, alpha, &hole);
++	}
++	return true;
++}
++
++/* ---- layers --------------------------------------------------------------- */
++
++/* The box's own extent in device pixels: border box, and descendants when
++ * they may overflow. */
++static void fx_extent(const struct box *box, int x_parent, int y_parent,
++		struct fx_geometry *g, struct rect *all)
++{
++	int x = x_parent + box->x, y = y_parent + box->y;
++	int pw = box->padding[LEFT] + box->width + box->padding[RIGHT];
++	int ph = box->padding[TOP] + box->height + box->padding[BOTTOM];
++	enum css_overflow_e ox = css_computed_overflow_x(box->style);
++	enum css_overflow_e oy = css_computed_overflow_y(box->style);
++
++	g->x0 = (float) (x - box->border[LEFT].width);
++	g->y0 = (float) (y - box->border[TOP].width);
++	g->x1 = (float) (x + pw + box->border[RIGHT].width);
++	g->y1 = (float) (y + ph + box->border[BOTTOM].width);
++	all->x0 = (int) g->x0; all->y0 = (int) g->y0;
++	all->x1 = (int) g->x1; all->y1 = (int) g->y1;
++	if (box->parent != NULL && ox != CSS_OVERFLOW_VISIBLE &&
++			oy != CSS_OVERFLOW_VISIBLE)
++		return;
++	if (ox == CSS_OVERFLOW_VISIBLE || box->parent == NULL) {
++		if (x + box->descendant_x0 < all->x0) all->x0 = x + box->descendant_x0;
++		if (x + box->descendant_x1 + 1 > all->x1) all->x1 = x + box->descendant_x1 + 1;
++	}
++	if (oy == CSS_OVERFLOW_VISIBLE || box->parent == NULL) {
++		if (y + box->descendant_y0 < all->y0) all->y0 = y + box->descendant_y0;
++		if (y + box->descendant_y1 + 1 > all->y1) all->y1 = y + box->descendant_y1 + 1;
++	}
++}
++
++static bool fx_layer_paint(const html_content *html, struct box *box,
++		const struct fx_info *fx, const struct fx_geometry *g,
++		int ox, int oy, int w, int h, int x_parent, int y_parent,
++		colour bg, const struct redraw_context *ctx,
++		enum html_redraw_mode mode, bool shadows)
++{
++	struct rect lclip = { 0, 0, w, h };
++	struct fx_geometry lg = *g;
++
++	lg.x0 -= ox; lg.x1 -= ox; lg.y0 -= oy; lg.y1 -= oy;
++	if (ctx->plot->clip(ctx, &lclip) != NSERROR_OK)
++		return false;
++	if (shadows && !fx_paint_shadows(html, box, fx, &lg, &lclip, ctx))
++		return false;
++	if (ctx->plot->clip(ctx, &lclip) != NSERROR_OK)
++		return false;
++	return html_redraw_box_plain(html, box, x_parent - ox, y_parent - oy,
++			&lclip, 1.0f, bg, ctx, mode);
++}
++
++/* Paint \a box through one layer. \return 1 painted, 0 not possible (the
++ * caller paints directly), -1 failure */
++static int fx_layer(const html_content *html, struct box *box,
++		const struct fx_info *fx, const struct fx_geometry *g,
++		const struct rect *all, int x_parent, int y_parent,
++		const struct rect *clip, colour bg,
++		const struct redraw_context *ctx, enum html_redraw_mode mode,
++		bool mask, bool shadows, const float *m)
++{
++	struct rect area = *all;
++	struct plot_layer comp;
++	int w, h;
++
++	if (shadows) {
++		if ((int) floorf(g->sx0) < area.x0) area.x0 = (int) floorf(g->sx0);
++		if ((int) floorf(g->sy0) < area.y0) area.y0 = (int) floorf(g->sy0);
++		if ((int) ceilf(g->sx1) > area.x1) area.x1 = (int) ceilf(g->sx1);
++		if ((int) ceilf(g->sy1) > area.y1) area.y1 = (int) ceilf(g->sy1);
++	}
++	if (m == NULL) {
++		/* untransformed: only the visible part is needed */
++		if (area.x0 < clip->x0) area.x0 = clip->x0;
++		if (area.y0 < clip->y0) area.y0 = clip->y0;
++		if (area.x1 > clip->x1) area.x1 = clip->x1;
++		if (area.y1 > clip->y1) area.y1 = clip->y1;
++	}
++	if (area.x1 <= area.x0 || area.y1 <= area.y0)
++		return 1;
++	w = area.x1 - area.x0;
++	h = area.y1 - area.y0;
++	if (ctx->plot->layer == NULL ||
++			ctx->plot->layer(ctx, PLOT_LAYER_BEGIN, w, h, NULL) != NSERROR_OK)
++		return 0;
++	for (unsigned pass = 0; pass < 2; pass++) {
++		if (pass == 1 && ctx->plot->layer(ctx, PLOT_LAYER_NEXT, w, h,
++				NULL) != NSERROR_OK) {
++			ctx->plot->layer(ctx, PLOT_LAYER_ABORT, w, h, NULL);
++			return -1;
++		}
++		if (!fx_layer_paint(html, box, fx, g, area.x0, area.y0, w, h,
++				x_parent, y_parent, bg, ctx, mode, shadows)) {
++			ctx->plot->layer(ctx, PLOT_LAYER_ABORT, w, h, NULL);
++			return -1;
++		}
++	}
++	memset(&comp, 0, sizeof(comp));
++	if (m != NULL) {
++		/* x = a*(ox + u) + c*(oy + v) + e: target position of layer pixel (u, v) */
++		comp.m[0] = m[0]; comp.m[1] = m[1]; comp.m[2] = m[2]; comp.m[3] = m[3];
++		comp.m[4] = m[0] * area.x0 + m[2] * area.y0 + m[4];
++		comp.m[5] = m[1] * area.x0 + m[3] * area.y0 + m[5];
++	} else {
++		comp.m[0] = 1; comp.m[3] = 1;
++		comp.m[4] = (float) area.x0; comp.m[5] = (float) area.y0;
++	}
++	comp.opacity = fx->opacity;
++	if (fx->filters != NULL) {
++		for (unsigned i = 0; i < fx->filters->count && i < PLOT_LAYER_FILTERS; i++) {
++			comp.filter[i].type = fx->filters->item[i].type;
++			comp.filter[i].amount = FIXTOFLT(fx->filters->item[i].amount);
++			comp.nfilters++;
++		}
++	}
++	if (mask) {
++		struct fx_geometry lg = *g;
++		lg.x0 -= area.x0; lg.x1 -= area.x0; lg.y0 -= area.y0; lg.y1 -= area.y0;
++		comp.has_mask = true;
++		fx_rrect(html, box, lg.x0, lg.y0, lg.x1, lg.y1, &comp.mask);
++	}
++	comp.clip = *clip;
++	if (ctx->plot->layer(ctx, PLOT_LAYER_END, w, h, &comp) != NSERROR_OK)
++		return -1;
++	return ctx->plot->clip(ctx, clip) == NSERROR_OK ? 1 : -1;
++}
++
++/**
++ * Extend the descendant bounding box of a box (relative to its padding box
++ * origin, set from its border box) by what its transform moves and its
++ * outer shadows spread to, so that the clip rectangles of its ancestors in
++ * the redraw do not cut them off.
++ */
++void html_fx_extend_bbox(const css_unit_ctx *u, struct box *box)
++{
++	const css_visual_shadow_list *shadows;
++	float m[6];
++	int x0, y0, x1, y1;
++
++	if (box->style == NULL || !fx_eligible(box))
++		return;
++	x0 = box->descendant_x0; y0 = box->descendant_y0;
++	x1 = box->descendant_x1; y1 = box->descendant_y1;
++	if (html_fx_matrix(u, box, (float) x0, (float) y0, (float) x1,
++			(float) y1, m)) {
++		float cx[4] = { (float) x0, (float) x1, (float) x0, (float) x1 };
++		float cy[4] = { (float) y0, (float) y0, (float) y1, (float) y1 };
++		for (unsigned k = 0; k < 4; k++) {
++			int tx = (int) floorf(m[0] * cx[k] + m[2] * cy[k] + m[4]);
++			int ty = (int) floorf(m[1] * cx[k] + m[3] * cy[k] + m[5]);
++			int tx1 = tx + 1, ty1 = ty + 1;
++			if (tx < box->descendant_x0) box->descendant_x0 = tx;
++			if (ty < box->descendant_y0) box->descendant_y0 = ty;
++			if (tx1 > box->descendant_x1) box->descendant_x1 = tx1;
++			if (ty1 > box->descendant_y1) box->descendant_y1 = ty1;
++		}
++	}
++	shadows = css_computed_box_shadow(box->style);
++	for (unsigned i = 0; shadows != NULL && i < shadows->count; i++) {
++		const css_visual_shadow *s = &shadows->item[i];
++		float dx, dy, blur, spread, reach;
++		if (s->inset)
++			continue;
++		dx = fx_len(box->style, u, s->x, s->xu, 0);
++		dy = fx_len(box->style, u, s->y, s->yu, 0);
++		blur = fx_len(box->style, u, s->blur, s->bu, 0);
++		spread = fx_len(box->style, u, s->spread, s->su, 0);
++		reach = (blur > 0 ? blur * 1.5f + 2.0f : 0) + (spread > 0 ? spread : 0);
++		if ((int) floorf((float) x0 + dx - reach) < box->descendant_x0)
++			box->descendant_x0 = (int) floorf((float) x0 + dx - reach);
++		if ((int) floorf((float) y0 + dy - reach) < box->descendant_y0)
++			box->descendant_y0 = (int) floorf((float) y0 + dy - reach);
++		if ((int) ceilf((float) x1 + dx + reach) > box->descendant_x1)
++			box->descendant_x1 = (int) ceilf((float) x1 + dx + reach);
++		if ((int) ceilf((float) y1 + dy + reach) > box->descendant_y1)
++			box->descendant_y1 = (int) ceilf((float) y1 + dy + reach);
++	}
++}
++
++/* ---- sticky positioning ------------------------------------------------- */
++
++static struct {
++	struct box *box;
++	const html_content *html;
++	int x_parent, y_parent;
++	struct rect clip;
++	colour bg;
++	const struct redraw_context *ctx;
++} fx_sticky[FX_STICKY_MAX];
++static unsigned fx_sticky_count;
++static int fx_origin_y;		/* y_parent of the page's root box */
++static bool fx_sticky_pass;
++
++/** Does the document have a position: sticky box? (frontends repaint
++ *  instead of panning, as the sticky box moves against the page) */
++bool html_fx_has_sticky(struct hlcache_handle *h)
++{
++	struct content *c;
++
++	if (h == NULL || content_get_type(h) != CONTENT_HTML)
++		return false;
++	c = hlcache_handle_get_content(h);
++	return c != NULL && ((const html_content *) c)->ciuki_has_sticky;
++}
++
++/** Called by html_redraw() with the y origin of the content. */
++void html_redraw_fx_begin(int origin_y, int *saved_origin, unsigned *mark)
++{
++	*saved_origin = fx_origin_y;
++	*mark = fx_sticky_count;
++	fx_origin_y = origin_y;
++}
++
++/** Paint the sticky boxes deferred since \a mark: they are on top. */
++bool html_redraw_fx_end(int saved_origin, unsigned mark)
++{
++	bool ok = true;
++	unsigned n = fx_sticky_count;
++
++	fx_sticky_count = mark;
++	fx_origin_y = saved_origin;
++	for (unsigned i = mark; i < n && i < FX_STICKY_MAX; i++) {
++		bool previous = fx_sticky_pass;
++		fx_sticky_pass = true;
++		ok &= html_redraw_box_fx(fx_sticky[i].html, fx_sticky[i].box,
++				fx_sticky[i].x_parent, fx_sticky[i].y_parent,
++				&fx_sticky[i].clip, 1.0f, fx_sticky[i].bg,
++				fx_sticky[i].ctx);
++		fx_sticky_pass = previous;
++	}
++	return ok;
++}
++
++/**
++ * The downward shift of a sticky box now (section 3.4: the box stays at
++ * least `top` below the top of the scrolling viewport while its containing
++ * block lasts).
++ *
++ * \param y_parent  padding-box origin of the parent, device pixels
++ */
++int html_fx_sticky_shift(const html_content *html, const struct box *box,
++		int y_parent, bool use_origin)
++{
++	css_fixed length;
++	css_unit unit;
++	int sy;
++	float top, box_top, limit;
++
++	if (box->style == NULL || box->parent == NULL || html->bw == NULL ||
++			css_computed_position(box->style) != CSS_POSITION_STICKY ||
++			css_computed_top(box->style, &length, &unit) != CSS_TOP_SET)
++		return 0;
++	/* the viewport's top in content coordinates: the root window is
++	 * redrawn with its content origin at minus the scroll offset
++	 * (browser_window_redraw), a frame has a core scrollbar */
++	sy = html->bw->window != NULL ? -fx_origin_y :
++			scrollbar_get_offset(html->bw->scroll_y);	top = fx_len(box->style, &html->unit_len_ctx, length, unit,
++			(float) html->unit_len_ctx.viewport_height);
++	/* content coordinates of the box's border-box top and its parent's
++	 * padding-box bottom */
++	box_top = (float) (y_parent - (use_origin ? fx_origin_y : 0) + box->y -
++			box->border[TOP].width);
++	limit = (float) (y_parent - (use_origin ? fx_origin_y : 0) +
++			box->parent->padding[TOP] + box->parent->height +
++			box->parent->padding[BOTTOM]) -
++			(box_top + (float) (box->border[TOP].width + box->padding[TOP] +
++			box->height + box->padding[BOTTOM] + box->border[BOTTOM].width));
++	float shift = (float) sy + top - box_top;
++	if (shift > limit) shift = limit;
++	return shift > 0 ? (int) shift : 0;
++}
++
++/* ---- the entry point ------------------------------------------------------- */
++
++bool html_redraw_box_fx(const html_content *html, struct box *box,
++		int x_parent, int y_parent, const struct rect *clip, float scale,
++		colour bg, const struct redraw_context *ctx)
++{
++	struct fx_info fx;
++	struct fx_geometry g;
++	struct rect all;
++	float m[6];
++	bool transformed;
++	int done, stuck = 0;
++
++	if (box->style == NULL || !fx_eligible(box) ||
++			(box->type == BOX_INLINE && box->parent == NULL))
++		return html_redraw_box_plain(html, box, x_parent, y_parent, clip,
++				scale, bg, ctx, HTML_REDRAW_ALL);
++
++	/* sticky: a stuck box is painted last (it is above its siblings) */
++	if (box->parent != NULL && scale == 1.0f &&
++			css_computed_position(box->style) == CSS_POSITION_STICKY) {
++		int shift = html_fx_sticky_shift(html, box, y_parent, true);
++		if (shift > 0) {
++			if (!fx_sticky_pass && fx_sticky_count < FX_STICKY_MAX) {
++				unsigned i = fx_sticky_count++;
++				fx_sticky[i].box = box;
++				fx_sticky[i].html = html;
++				fx_sticky[i].x_parent = x_parent;
++				fx_sticky[i].y_parent = y_parent;
++				fx_sticky[i].clip = *clip;
++				fx_sticky[i].bg = bg;
++				fx_sticky[i].ctx = ctx;
++				return true;
++			}
++			y_parent += shift;
++			stuck = shift;
++		}
++	}
++
++	if (box->fx_dx != 0 || box->fx_dy != 0) {
++		box->fx_dx = box->fx_dy = 0;
++		if (html_fx_displaced_boxes > 0)
++			html_fx_displaced_boxes--;
++	}
++	if (stuck > 0) {
++		box->fx_dy = stuck;
++		html_fx_displaced_boxes++;
++	}
++	fx_gather(box, &fx);
++	if (scale != 1.0f || (!fx.group && !fx.radius && fx.shadows == NULL))
++		return html_redraw_box_plain(html, box, x_parent, y_parent, clip,
++				scale, bg, ctx, HTML_REDRAW_ALL);
++
++	fx_extent(box, x_parent, y_parent, &g, &all);
++	fx_shadow_extent(html, box, &fx, &g);
++	transformed = fx.has_tf &&
++			html_fx_matrix(&html->unit_len_ctx, box, g.x0, g.y0, g.x1, g.y1, m);
++	/* an identity transform is no group */
++	fx.group = fx.opacity < 255 || fx.filters != NULL || transformed;
++	if (transformed && fabsf(m[0] - 1) < 1e-4f && fabsf(m[3] - 1) < 1e-4f &&
++			fabsf(m[1]) < 1e-4f && fabsf(m[2]) < 1e-4f &&
++			box->fx_dx == 0 && box->fx_dy == stuck) {
++		/* a pure translation moves the hit area with the paint */
++		box->fx_dx = (int) m[4];
++		box->fx_dy = stuck + (int) m[5];
++		html_fx_displaced_boxes++;
++	}
++	{
++		/* the whole extent, as transformed, against the clip */
++		float xs[4] = { g.sx0 < (float) all.x0 ? g.sx0 : (float) all.x0,
++				g.sx1 > (float) all.x1 ? g.sx1 : (float) all.x1, 0, 0 };
++		float ys[4] = { g.sy0 < (float) all.y0 ? g.sy0 : (float) all.y0,
++				g.sy1 > (float) all.y1 ? g.sy1 : (float) all.y1, 0, 0 };
++		float lo_x = xs[0], hi_x = xs[1], lo_y = ys[0], hi_y = ys[1];
++		if (transformed) {
++			float cx[4] = { xs[0], xs[1], xs[0], xs[1] };
++			float cy[4] = { ys[0], ys[0], ys[1], ys[1] };
++			for (unsigned k = 0; k < 4; k++) {
++				float tx = m[0] * cx[k] + m[2] * cy[k] + m[4];
++				float ty = m[1] * cx[k] + m[3] * cy[k] + m[5];
++				if (k == 0 || tx < lo_x) lo_x = tx;
++				if (k == 0 || tx > hi_x) hi_x = tx;
++				if (k == 0 || ty < lo_y) lo_y = ty;
++				if (k == 0 || ty > hi_y) hi_y = ty;
++			}
++		}
++		if (hi_x < (float) clip->x0 || lo_x > (float) clip->x1 ||
++				hi_y < (float) clip->y0 || lo_y > (float) clip->y1)
++			return true;
++	}
++
++	if (!fx.group) {
++		/* rounded corners and/or shadows only */
++		bool self_only = fx.radius && box->object == NULL &&
++				!(box->flags & IFRAME) &&
++				(css_computed_overflow_x(box->style) == CSS_OVERFLOW_VISIBLE ||
++				css_computed_overflow_y(box->style) == CSS_OVERFLOW_VISIBLE) &&
++				box->type != BOX_TABLE;
++		if (!fx_paint_shadows(html, box, &fx, &g, clip, ctx))
++			return false;
++		if (!fx.radius)
++			return html_redraw_box_plain(html, box, x_parent, y_parent,
++					clip, scale, bg, ctx, HTML_REDRAW_ALL);
++		if (self_only) {
++			struct rect own = { (int) g.x0, (int) g.y0, (int) g.x1, (int) g.y1 };
++			done = fx_layer(html, box, &fx, &g, &own, x_parent, y_parent,
++					clip, bg, ctx, HTML_REDRAW_SELF, true, false, NULL);
++			if (done < 0)
++				return false;
++			if (done == 0)
++				return html_redraw_box_plain(html, box, x_parent, y_parent,
++						clip, scale, bg, ctx, HTML_REDRAW_ALL);
++			return html_redraw_box_plain(html, box, x_parent, y_parent,
++					clip, scale, bg, ctx, HTML_REDRAW_CHILDREN);
++		}
++		done = fx_layer(html, box, &fx, &g, &all, x_parent, y_parent, clip,
++				bg, ctx, HTML_REDRAW_ALL, true, false, NULL);
++		if (done < 0)
++			return false;
++		return done == 1 ? true : html_redraw_box_plain(html, box, x_parent,
++				y_parent, clip, scale, bg, ctx, HTML_REDRAW_ALL);
++	}
++
++	/* a group: everything, shadows included, is composed together */
++	done = fx_layer(html, box, &fx, &g, &all, x_parent, y_parent, clip, bg,
++			ctx, HTML_REDRAW_ALL, fx.radius && fx.shadows == NULL,
++			fx.shadows != NULL, transformed ? m : NULL);
++	if (done < 0)
++		return false;
++	if (done == 1)
++		return true;
++	/* no layer available: paint the box as if it had no effect */
++	if (!fx_paint_shadows(html, box, &fx, &g, clip, ctx))
++		return false;
++	return html_redraw_box_plain(html, box, x_parent, y_parent, clip, scale,
++			bg, ctx, HTML_REDRAW_ALL);
++}
+--- /dev/null
++++ b/netsurf/content/handlers/html/redraw_fx.h
+@@ -0,0 +1,70 @@
++/*
++ * Copyright 2026 CiukiOS contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ */
++
++/**
++ * \file
++ * fx-browser2-visual: effects of the HTML redraw (redraw_fx.c).
++ */
++
++#ifndef NETSURF_HTML_REDRAW_FX_H
++#define NETSURF_HTML_REDRAW_FX_H
++
++#include <stdbool.h>
++
++#include <libcss/libcss.h>
++
++#include "netsurf/types.h"
++
++struct box;
++struct rect;
++struct redraw_context;
++struct html_content;
++typedef struct html_content html_content;
++
++/** What of a box an ordinary redraw paints. */
++enum html_redraw_mode {
++	HTML_REDRAW_ALL,	/**< the box and everything inside it */
++	HTML_REDRAW_SELF,	/**< background and borders only */
++	HTML_REDRAW_CHILDREN	/**< everything but background and borders */
++};
++
++/** The ordinary redraw of one box (redraw.c). */
++bool html_redraw_box_plain(const html_content *html, struct box *box,
++		int x_parent, int y_parent, const struct rect *clip,
++		float scale, colour current_background_color,
++		const struct redraw_context *ctx, enum html_redraw_mode mode);
++
++/** The redraw of one box with its visual effects (redraw_fx.c). */
++bool html_redraw_box_fx(const html_content *html, struct box *box,
++		int x_parent, int y_parent, const struct rect *clip,
++		float scale, colour current_background_color,
++		const struct redraw_context *ctx);
++
++/** Bracket one html_redraw(): sticky boxes are painted at the end. */
++void html_redraw_fx_begin(int origin_y, int *saved_origin, unsigned *mark);
++bool html_redraw_fx_end(int saved_origin, unsigned mark);
++
++/** The matrix (CSS a b c d e f) of the box's transform properties about its
++ *  transform origin; false for the identity. */
++bool html_fx_matrix(const css_unit_ctx *u, const struct box *box,
++		float x0, float y0, float x1, float y1, float m[6]);
++
++/** Extend the descendant bounding box by transforms and outer shadows. */
++void html_fx_extend_bbox(const css_unit_ctx *u, struct box *box);
++
++struct hlcache_handle;
++/** Does the HTML content have a position: sticky box? */
++bool html_fx_has_sticky(struct hlcache_handle *h);
++
++/** Downward shift of a sticky box; y_parent is the parent's padding box. */
++int html_fx_sticky_shift(const html_content *html, const struct box *box,
++		int y_parent, bool use_origin);
++
++#endif
+--- a/netsurf/desktop/knockout.c
++++ b/netsurf/desktop/knockout.c
+@@ -1009,6 +1009,34 @@
+ /**
+  * knockout plotter operation table
+  */
++/* fx-browser2-visual: layers and shadows change what the queued entries
++ * draw on, so the queue is flushed first. */
++static nserror knockout_plot_layer(const struct redraw_context *ctx,
++		enum plot_layer_op op, int w, int h,
++		const struct plot_layer *comp)
++{
++	nserror res;
++	if (real_plot.layer == NULL)
++		return NSERROR_NOT_IMPLEMENTED;
++	res = knockout_plot_flush(ctx);
++	if (res != NSERROR_OK)
++		return res;
++	return real_plot.layer(ctx, op, w, h, comp);
++}
++
++static nserror knockout_plot_shadow(const struct redraw_context *ctx,
++		const struct plot_rrect *shape, int blur, colour rgb,
++		int alpha, const struct plot_rrect *hole)
++{
++	nserror res;
++	if (real_plot.shadow == NULL)
++		return NSERROR_NOT_IMPLEMENTED;
++	res = knockout_plot_flush(ctx);
++	if (res != NSERROR_OK)
++		return res;
++	return real_plot.shadow(ctx, shape, blur, rgb, alpha, hole);
++}
++
+ const struct plotter_table knockout_plotters = {
+ 	.rectangle = knockout_plot_rectangle,
+ 	.line = knockout_plot_line,
+@@ -1022,5 +1050,7 @@
+ 	.group_end = knockout_plot_group_end,
+ 	.flush = knockout_plot_flush,
+ 	.path = knockout_plot_path,
++	.layer = knockout_plot_layer,
++	.shadow = knockout_plot_shadow,
+ 	.option_knockout = true,
+ };
+--- a/netsurf/frontends/framebuffer/framebuffer.c
++++ b/netsurf/frontends/framebuffer/framebuffer.c
+@@ -40,6 +40,8 @@
+ #include "framebuffer/framebuffer.h"
+ #ifdef CIUKI_NETSURF
+ #include "framebuffer/ciuki/path.h"
++#include "framebuffer/ciuki/effects.h"
++#include "sdk/netsurf/port/image_memory.h"
+ #endif
+ #include "framebuffer/font.h"
+ #include "framebuffer/bitmap.h"
+@@ -558,6 +560,179 @@
+ #endif
+ 
+ 
++#ifdef CIUKI_NETSURF
++/* fx-browser2-visual: layers and shadows (frontends/framebuffer/ciuki/
++ * effects.c has the pixel work; see effects.h for the method). A layer is
++ * two RAM surfaces, painted on black and on white, in the target's 32-bit
++ * format; they are charged to the decoded-image ledger. At most two layers
++ * nest. */
++#define FB_LAYER_DEPTH 2
++static struct fb_layer {
++	nsfb_t *surf[2];
++	int w, h;
++	size_t charge;
++	nsfb_t *parent;
++	bool parent_empty;
++	enum nsfb_format_e fmt;
++} fb_layers[FB_LAYER_DEPTH];
++static unsigned fb_layer_depth;
++
++static bool fb_surface_view(nsfb_t *s, struct fx_surface *out)
++{
++	int w, h, stride;
++	uint8_t *px;
++	enum nsfb_format_e fmt;
++
++	nsfb_get_geometry(s, &w, &h, &fmt);
++	nsfb_get_buffer(s, &px, &stride);
++	if (fmt != NSFB_FMT_XRGB8888 && fmt != NSFB_FMT_XBGR8888)
++		return false;
++	out->px = (uint32_t *) px;
++	out->w = w;
++	out->h = h;
++	out->stride = stride / 4;
++	out->rshift = fmt == NSFB_FMT_XRGB8888 ? 16 : 0;
++	out->bshift = fmt == NSFB_FMT_XRGB8888 ? 0 : 16;
++	return true;
++}
++
++static void fb_layer_free(struct fb_layer *l)
++{
++	for (int i = 0; i < 2; i++) {
++		if (l->surf[i] != NULL)
++			nsfb_free(l->surf[i]);
++		l->surf[i] = NULL;
++	}
++	ciuki_image_release(l->charge);
++	l->charge = 0;
++}
++
++static void fb_layer_fill(nsfb_t *s, uint32_t value)
++{
++	struct fx_surface v;
++	if (!fb_surface_view(s, &v))
++		return;
++	for (int y = 0; y < v.h; y++)
++		for (int x = 0; x < v.w; x++)
++			v.px[(size_t) y * v.stride + x] = value;
++}
++
++static void fb_layer_target(nsfb_t *s)
++{
++	nsfb = s;
++	ciuki_clip_empty = false;
++}
++
++static nserror framebuffer_plot_layer(const struct redraw_context *ctx,
++		enum plot_layer_op op, int w, int h, const struct plot_layer *comp)
++{
++	(void) ctx;
++	switch (op) {
++	case PLOT_LAYER_BEGIN: {
++		struct fb_layer *l;
++		struct fx_surface probe;
++		size_t charge;
++		if (fb_layer_depth >= FB_LAYER_DEPTH || w <= 0 || h <= 0 ||
++				w > 4096 || h > 4096 ||
++				(size_t) w * (size_t) h > 2048u * 1024u)
++			return NSERROR_NOMEM;
++		if (!fb_surface_view(nsfb, &probe))
++			return NSERROR_NOT_IMPLEMENTED;
++		charge = 2 * (size_t) w * (size_t) h * 4 + 8192;
++		if (ciuki_image_reserve(charge))
++			return NSERROR_NOMEM;
++		l = &fb_layers[fb_layer_depth];
++		memset(l, 0, sizeof(*l));
++		l->charge = charge;
++		nsfb_get_geometry(nsfb, NULL, NULL, &l->fmt);
++		for (int i = 0; i < 2; i++) {
++			l->surf[i] = nsfb_new(NSFB_SURFACE_RAM);
++			if (l->surf[i] == NULL ||
++					nsfb_set_geometry(l->surf[i], w, h, l->fmt) == -1 ||
++					nsfb_init(l->surf[i]) == -1) {
++				if (l->surf[i] != NULL)
++					nsfb_free(l->surf[i]);
++				l->surf[i] = NULL;
++				fb_layer_free(l);
++				return NSERROR_NOMEM;
++			}
++		}
++		l->w = w;
++		l->h = h;
++		l->parent = nsfb;
++		l->parent_empty = ciuki_clip_empty;
++		fb_layer_fill(l->surf[0], 0x000000);
++		fb_layer_fill(l->surf[1], 0xffffff);
++		fb_layer_depth++;
++		fb_layer_target(l->surf[0]);
++		return NSERROR_OK;
++	}
++	case PLOT_LAYER_NEXT:
++		if (fb_layer_depth == 0)
++			return NSERROR_INVALID;
++		fb_layer_target(fb_layers[fb_layer_depth - 1].surf[1]);
++		return NSERROR_OK;
++	case PLOT_LAYER_ABORT:
++	case PLOT_LAYER_END: {
++		struct fb_layer *l;
++		struct fx_surface target, black, white;
++		if (fb_layer_depth == 0)
++			return NSERROR_INVALID;
++		l = &fb_layers[--fb_layer_depth];
++		nsfb = l->parent;
++		ciuki_clip_empty = l->parent_empty;
++		if (op == PLOT_LAYER_END && comp != NULL &&
++				fb_surface_view(nsfb, &target) &&
++				fb_surface_view(l->surf[0], &black) &&
++				fb_surface_view(l->surf[1], &white)) {
++			struct fx_composite c;
++			memset(&c, 0, sizeof(c));
++			memcpy(c.m, comp->m, sizeof(c.m));
++			c.opacity = comp->opacity;
++			c.nfilters = comp->nfilters > FX_FILTERS_MAX ?
++					FX_FILTERS_MAX : comp->nfilters;
++			for (unsigned i = 0; i < c.nfilters; i++) {
++				c.filter[i].type = comp->filter[i].type;
++				c.filter[i].amount = comp->filter[i].amount;
++			}
++			c.has_mask = comp->has_mask;
++			memcpy(&c.mask, &comp->mask, sizeof(c.mask));
++			c.clip[0] = comp->clip.x0;
++			c.clip[1] = comp->clip.y0;
++			c.clip[2] = comp->clip.x1;
++			c.clip[3] = comp->clip.y1;
++			fx_composite_layer(&target, &black, &white, &c);
++		}
++		fb_layer_free(l);
++		return NSERROR_OK;
++	}
++	}
++	return NSERROR_INVALID;
++}
++
++static nserror framebuffer_plot_shadow(const struct redraw_context *ctx,
++		const struct plot_rrect *shape, int blur, colour rgb, int alpha,
++		const struct plot_rrect *hole)
++{
++	struct fx_surface target;
++	nsfb_bbox_t clip;
++	int box[4];
++	(void) ctx;
++	CIUKI_CLIPPED_OUT();
++	if (!fb_surface_view(nsfb, &target))
++		return NSERROR_NOT_IMPLEMENTED;
++	nsfb_plot_get_clip(nsfb, &clip);
++	box[0] = clip.x0; box[1] = clip.y0; box[2] = clip.x1; box[3] = clip.y1;
++	/* NetSurf colours are 0x00BBGGRR; effects take 0xRRGGBB */
++	uint32_t rgb24 = ((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 0xff);
++	/* struct plot_rrect and struct fx_rrect have the same layout */
++	if (fx_shadow(&target, box, (const struct fx_rrect *) shape, blur, rgb24, alpha,
++			(const struct fx_rrect *) hole) != 0)
++		return NSERROR_NOMEM;
++	return NSERROR_OK;
++}
++#endif
++
+ /** framebuffer plot operation table */
+ const struct plotter_table fb_plotters = {
+ 	.clip = framebuffer_plot_clip,
+@@ -569,6 +744,10 @@
+ 	.path = framebuffer_plot_path,
+ 	.bitmap = framebuffer_plot_bitmap,
+ 	.text = framebuffer_plot_text,
++#ifdef CIUKI_NETSURF
++	.layer = framebuffer_plot_layer,
++	.shadow = framebuffer_plot_shadow,
++#endif
+ 	.option_knockout = true,
+ };
+ 
+--- a/netsurf/frontends/framebuffer/gui.c
++++ b/netsurf/frontends/framebuffer/gui.c
+@@ -48,6 +48,8 @@
+ #include "framebuffer/ciuki/chrome.h"
+ #include "framebuffer/ciuki/fetch_ciuki.h"
+ #include "content/content.h"
++#include "content/hlcache.h"
++#include "content/handlers/html/redraw_fx.h"
+ #include "framebuffer/ciuki/surface.h"
+ #include "framebuffer/fbtk.h"
+ #include "framebuffer/framebuffer.h"
+@@ -158,6 +160,8 @@
+ 	}
+ }
+ 
++extern int ciuki_capture_scroll;
++
+ /* queue a window scroll */
+ static void
+ widget_scroll_y(struct gui_window *gw, int y, bool abs)
+@@ -268,8 +272,11 @@
+ 	x = fbtk_get_absx(widget);
+ 	y = fbtk_get_absy(widget);
+ 
+-	/* if the pan exceeds the viewport size just redraw the whole area */
+-	if (bwidget->pany >= height || bwidget->pany <= -height ||
++	/* if the pan exceeds the viewport size just redraw the whole area;
++	 * fx-browser2-visual: also when the page has position: sticky boxes,
++	 * which move against the page while it scrolls */
++	if (html_fx_has_sticky(browser_window_get_content(bw)) ||
++	    bwidget->pany >= height || bwidget->pany <= -height ||
+ 	    bwidget->panx >= width || bwidget->panx <= -width) {
+ 
+ 		bwidget->scrolly += bwidget->pany;
+@@ -685,7 +692,11 @@
+         ciuki_chrome_present();
+         if (ciuki_capture_path && window_list && !ciuki_chrome_busy()) {
+             /* Let deferred core callbacks unwind before taking host evidence. */
+-            if (++ciuki_capture_turns>=3) { ciuki_chrome_capture(fbtk_get_nsfb(fbtk)); ciuki_chrome_exit_reason("capture"); fb_complete=true; }
++            if (++ciuki_capture_turns==1 && ciuki_capture_scroll != 0) {
++                /* fx-browser2-visual: host tests capture a scrolled page */
++                ciuki_frame_bench_scroll(window_list, ciuki_capture_scroll);
++            }
++            if (ciuki_capture_turns>=3) { ciuki_chrome_capture(fbtk_get_nsfb(fbtk)); ciuki_chrome_exit_reason("capture"); fb_complete=true; }
+         }
+         if (ciuki_frame_bench && window_list && !ciuki_chrome_busy()) {
+             /* fx-nsperf: the host frame bench, on the loaded page. */
+--- a/netsurf/include/netsurf/plotters.h
++++ b/netsurf/include/netsurf/plotters.h
+@@ -99,6 +99,43 @@
+  *  3 | | | | | |
+  *
+  */
++/**
++ * fx-browser2-visual: a rounded rectangle in device pixels, edges at
++ * x0 <= x < x1, y0 <= y < y1; radii r[corner][0] horizontal and
++ * r[corner][1] vertical for the corners top-left, top-right, bottom-right
++ * and bottom-left (CSS Backgrounds 3 section 5).
++ */
++struct plot_rrect {
++	float x0, y0, x1, y1;
++	float r[4][2];
++};
++
++/** Operations of the layer plotter function. */
++enum plot_layer_op {
++	PLOT_LAYER_BEGIN,	/**< redirect plotting to a new layer, pass 1 */
++	PLOT_LAYER_NEXT,	/**< pass 2 of the same layer */
++	PLOT_LAYER_END,		/**< compose the layer and resume the target */
++	PLOT_LAYER_ABORT	/**< drop the layer and resume the target */
++};
++
++#define PLOT_LAYER_FILTERS 4
++
++/** How an offscreen layer is composed on its target. */
++struct plot_layer {
++	/** layer pixel (u, v) to target: x = a*u + c*v + e, y = b*u + d*v + f
++	 *  with m = { a, b, c, d, e, f } (the CSS matrix() order) */
++	float m[6];
++	int opacity;			/**< group opacity, 0..255 */
++	unsigned nfilters;
++	struct {
++		int type;		/**< CSS_VISUAL_FILTER_* */
++		float amount;
++	} filter[PLOT_LAYER_FILTERS];
++	bool has_mask;
++	struct plot_rrect mask;		/**< rounded clip, layer coordinates */
++	struct rect clip;		/**< target clip, device pixels */
++};
++
+ struct plotter_table {
+ 	/**
+ 	 * \brief Sets a clip rectangle for subsequent plot operations.
+@@ -326,6 +363,38 @@
+ 	 *  than once. See desktop/knockout.c
+ 	 */
+ 	bool option_knockout;
++
++	/**
++	 * fx-browser2-visual: offscreen layers for opacity, transforms,
++	 * filters and rounded clips. Optional, may be NULL.
++	 *
++	 * The caller paints the content twice into a w x h layer: after
++	 * PLOT_LAYER_BEGIN on black, after PLOT_LAYER_NEXT on white, in layer
++	 * coordinates (the clip is the layer rectangle), then PLOT_LAYER_END
++	 * composes it as described by \a comp. Any failure leaves plotting on
++	 * the target (the caller then paints the content directly).
++	 */
++	nserror (*layer)(
++			const struct redraw_context *ctx,
++			enum plot_layer_op op,
++			int w, int h,
++			const struct plot_layer *comp);
++
++	/**
++	 * fx-browser2-visual: an outer box shadow. Optional, may be NULL.
++	 *
++	 * \param shape  the shadow shape (offset and spread applied)
++	 * \param blur   the CSS blur radius in pixels
++	 * \param rgb    colour 0xBBGGRR (NetSurf byte order)
++	 * \param alpha  0..255
++	 * \param hole   the border box: nothing is drawn inside it
++	 */
++	nserror (*shadow)(
++			const struct redraw_context *ctx,
++			const struct plot_rrect *shape,
++			int blur,
++			colour rgb, int alpha,
++			const struct plot_rrect *hole);
+ };
+ 
+ #endif

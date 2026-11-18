@@ -1,0 +1,1399 @@
+fx-browser2-replaced (CiukiOS, 2026-11-18): replaced elements and images.
+
+* CSS Box Sizing 4 aspect-ratio (https://www.w3.org/TR/css-sizing-4/#aspect-ratio):
+  auto heights of boxes follow the ratio (after an auto width is solved),
+  replaced elements use a given <ratio> instead of the natural one, and a
+  height from aspect-ratio is definite for percentage heights.
+* CSS Images 3 object-fit/object-position (https://www.w3.org/TR/css-images-3/):
+  redraw.c places the image inside the content box and clips to it.
+* HTML image source selection (HTML LS 4.8.4.3): <picture>/<source type media
+  srcset sizes>, img srcset/sizes with width descriptors; the speculative
+  fetch at DOM insertion (dom_event.c) uses the same choice, so a 1920 px
+  fallback is not downloaded when a 640 w candidate fits.
+* Inline <svg> (HTML LS 4.8.16): serialised and fetched as a data:
+  image/svg+xml object rendered by libsvgtiny; a viewBox gives the natural
+  size when width/height are missing (SVG 2 section 8.2).
+* libhubbub: source and track are void elements (HTML LS 13.2.6.4.7); the
+  2008 tree builder nested an <img> inside a preceding <source>.
+* css-sizing-3 5.2.2: percentage-sized replaced elements are compressible
+  (min-content contribution zero).
+* css-flexbox-1 8.1: auto margins in the cross axis.
+libcss stores the values in the ciuki_grid private fields (now 19).
+CiukiOS port change outside this patch: sdk/netsurf/port/chrome.c sets
+96 dpi (1 CSS px = 1 screen pixel) and a 12 pt (16 px) medium font.
+
+--- a/libcss/include/libcss/grid.h
++++ b/libcss/include/libcss/grid.h
+@@ -141,6 +141,35 @@
+ bool css_grid_area_find(const css_grid_areas *areas, uint32_t name,
+ 		int *row0, int *col0, int *row1, int *col1);
+ 
++/* fx-browser2-replaced: CSS Box Sizing 4 aspect-ratio
++ * (https://www.w3.org/TR/css-sizing-4/#aspect-ratio) and CSS Images 3
++ * object-fit/object-position (https://www.w3.org/TR/css-images-3/). */
++enum css_object_fit_e {
++	CSS_OBJECT_FIT_FILL = 0,
++	CSS_OBJECT_FIT_CONTAIN,
++	CSS_OBJECT_FIT_COVER,
++	CSS_OBJECT_FIT_NONE,
++	CSS_OBJECT_FIT_SCALE_DOWN
++};
++
++/**
++ * aspect-ratio.
++ *
++ * \param style   Computed style
++ * \param ratio   Receives width / height (fixed point) when one is given
++ * \param automatic  Receives true when "auto" is part of the value
++ * \return true when a ratio is given (else the value is plain auto)
++ */
++bool css_computed_aspect_ratio(const css_computed_style *style,
++		css_fixed *ratio, bool *automatic);
++
++/** enum css_object_fit_e */
++uint8_t css_computed_object_fit(const css_computed_style *style);
++
++/** object-position; the initial value is 50% 50%. */
++void css_computed_object_position(const css_computed_style *style,
++		css_fixed *x, css_unit *xu, css_fixed *y, css_unit *yu);
++
+ #ifdef __cplusplus
+ }
+ #endif
+--- a/libcss/src/parse/grid.c
++++ b/libcss/src/parse/grid.c
+@@ -465,9 +465,15 @@
+ }
+ 
+ /* grid-template-areas: <string>+ (section 7.3) */
+-static css_error areas(const parserutils_vector *v, int32_t *ctx, uint32_t *id)
++struct areas_build {
++	areas_image head;
++	uint32_t cells[GRID_MAX_AREA_CELLS];
++};
++
++static css_error areas_fill(const parserutils_vector *v, int32_t *ctx,
++		uint32_t *id, struct areas_build *ab)
+ {
+-	struct { areas_image head; uint32_t cells[GRID_MAX_AREA_CELLS]; } a;
++#define a (*ab)
+ 	const css_token *t;
+ 	css_error error;
+ 
+@@ -536,6 +542,20 @@
+ 	return grid_intern(2, &a, sizeof(areas_image) +
+ 			(size_t) a.head.rows * a.head.columns * sizeof(uint32_t),
+ 			id);
++#undef a
++}
++
++/* The 4 KiB cell buffer lives on the heap: SDK stack frames stay below
++ * 4 KiB (-Wframe-larger-than). */
++static css_error areas(const parserutils_vector *v, int32_t *ctx, uint32_t *id)
++{
++	struct areas_build *ab = malloc(sizeof(*ab));
++	css_error error;
++	if (ab == NULL)
++		return CSS_NOMEM;
++	error = areas_fill(v, ctx, id, ab);
++	free(ab);
++	return error;
+ }
+ 
+ /* <grid-line> = auto | <custom-ident> | <integer> | span <integer> */
+@@ -645,6 +665,9 @@
+ 	{ "place-items", CSS_GRID_HANDLER_PLACE_ITEMS },
+ 	{ "place-self", CSS_GRID_HANDLER_PLACE_SELF },
+ 	{ "place-content", CSS_GRID_HANDLER_PLACE_CONTENT },
++	{ "aspect-ratio", CSS_GRID_HANDLER_ASPECT_RATIO },
++	{ "object-fit", CSS_GRID_HANDLER_OBJECT_FIT },
++	{ "object-position", CSS_GRID_HANDLER_OBJECT_POSITION },
+ };
+ 
+ int css__grid_handler(lwc_string *property)
+@@ -707,6 +730,129 @@
+ 	return error;
+ }
+ 
++/* <ratio> = <number [0,inf]> [ / <number [0,inf]> ]? (css-values-4 5.7)
++ * aspect-ratio: auto || <ratio> (css-sizing-4 section 5.1) */
++static css_error ratio_number(const parserutils_vector *v, int32_t *ctx,
++		css_fixed *n)
++{
++	const css_token *t = peek(v, ctx);
++	size_t consumed = 0;
++	if (t == NULL || t->type != CSS_TOKEN_NUMBER)
++		return CSS_INVALID;
++	*n = css__number_from_lwc_string(t->idata, false, &consumed);
++	if (consumed != lwc_string_length(t->idata) || *n < 0)
++		return CSS_INVALID;
++	parserutils_vector_iterate(v, ctx);
++	return CSS_OK;
++}
++
++static css_error aspect_ratio(const parserutils_vector *v, int32_t *ctx,
++		css_grid_value *out)
++{
++	const css_token *t;
++	bool automatic = false, ratio = false;
++	css_fixed w = 0, h = INTTOFIX(1);
++	for (int i = 0; i < 2; i++) {
++		t = peek(v, ctx);
++		if (t == NULL)
++			break;
++		if (!automatic && ident_is(t, "auto")) {
++			automatic = true;
++			parserutils_vector_iterate(v, ctx);
++			continue;
++		}
++		if (!ratio && t->type == CSS_TOKEN_NUMBER) {
++			if (ratio_number(v, ctx, &w) != CSS_OK)
++				return CSS_INVALID;
++			t = peek(v, ctx);
++			if (tokenIsChar(t, '/')) {
++				parserutils_vector_iterate(v, ctx);
++				if (ratio_number(v, ctx, &h) != CSS_OK)
++					return CSS_INVALID;
++			}
++			ratio = true;
++			continue;
++		}
++		return CSS_INVALID;
++	}
++	if (!automatic && !ratio)
++		return CSS_INVALID;
++	/* A degenerate ratio (a zero term) behaves as auto (5.1). */
++	if (ratio && w > 0 && h > 0) {
++		css_fixed r = FDIV(w, h);
++		out->field[CSS_GRID_FIELD_ASPECT_RATIO] = r > 0 ? (uint32_t) r : 1;
++	}
++	out->field[CSS_GRID_FIELD_ASPECT_AUTO] = automatic || !ratio ||
++			w <= 0 || h <= 0;
++	out->set = (1u << CSS_GRID_FIELD_ASPECT_RATIO) |
++			(1u << CSS_GRID_FIELD_ASPECT_AUTO);
++	return CSS_OK;
++}
++
++/* object-position: <position> (css-values-4 section 9.1), the one- and
++ * two-value forms plus keyword + offset pairs reduced to their keywords. */
++static css_error position_component(css_language *c,
++		const parserutils_vector *v, int32_t *ctx, css_fixed *value,
++		uint32_t *unit, int *axis)
++{
++	const css_token *t = peek(v, ctx);
++	*axis = 0;	/* 0 either, 1 horizontal, 2 vertical */
++	if (t == NULL)
++		return CSS_INVALID;
++	if (t->type == CSS_TOKEN_IDENT) {
++		static const struct { const char *k; int pct; int axis; } kw[] = {
++			{ "left", 0, 1 }, { "right", 100, 1 }, { "top", 0, 2 },
++			{ "bottom", 100, 2 }, { "center", 50, 0 } };
++		for (unsigned i = 0; i < 5; i++) {
++			if (ident_is(t, kw[i].k)) {
++				*value = INTTOFIX(kw[i].pct);
++				*unit = CSS_UNIT_PCT;
++				*axis = kw[i].axis;
++				parserutils_vector_iterate(v, ctx);
++				return CSS_OK;
++			}
++		}
++		return CSS_INVALID;
++	}
++	css_grid_breadth b;
++	css_error error = length_percentage(c, v, ctx, &b, false);
++	if (error != CSS_OK)
++		return error;
++	*value = b.value;
++	*unit = b.unit;
++	return CSS_OK;
++}
++
++static css_error object_position(css_language *c, const parserutils_vector *v,
++		int32_t *ctx, css_grid_value *out)
++{
++	css_fixed a, b = INTTOFIX(50);
++	uint32_t au, bu = CSS_UNIT_PCT;
++	int aa, ba = 0;
++	css_error error = position_component(c, v, ctx, &a, &au, &aa);
++	if (error != CSS_OK)
++		return error;
++	if (!at_end(v, ctx)) {
++		error = position_component(c, v, ctx, &b, &bu, &ba);
++		if (error != CSS_OK)
++			return error;
++	} else if (aa == 2) {
++		/* one vertical keyword: horizontal is center */
++		b = a; bu = au; ba = 2;
++		a = INTTOFIX(50); au = CSS_UNIT_PCT; aa = 1;
++	}
++	if (aa == 2 || ba == 1) {	/* "top left": swap to x y */
++		css_fixed tv = a; uint32_t tu = au;
++		a = b; au = bu; b = tv; bu = tu;
++	}
++	out->field[CSS_GRID_FIELD_OBJECT_X] = (uint32_t) a;
++	out->field[CSS_GRID_FIELD_OBJECT_X_UNIT] = au + 1;
++	out->field[CSS_GRID_FIELD_OBJECT_Y] = (uint32_t) b;
++	out->field[CSS_GRID_FIELD_OBJECT_Y_UNIT] = bu + 1;
++	out->set = css__grid_handler_fields(CSS_GRID_HANDLER_OBJECT_POSITION);
++	return CSS_OK;
++}
++
+ css_error css__grid_parse(css_language *c, const parserutils_vector *v,
+ 		int handler, css_style *parsed, css_grid_value *out)
+ {
+@@ -1035,6 +1181,30 @@
+ 		out->set = 0;
+ 		break;
+ 	}
++	case CSS_GRID_HANDLER_ASPECT_RATIO:
++		error = aspect_ratio(v, &ctx, out);
++		if (error != CSS_OK)
++			return error;
++		break;
++	case CSS_GRID_HANDLER_OBJECT_FIT:
++	{
++		static const char *fits[] = { "fill", "contain", "cover",
++				"none", "scale-down" };
++		uint32_t k;
++		for (k = 0; k < 5 && !ident_is(t, fits[k]); k++)
++			;
++		if (k == 5)
++			return CSS_INVALID;
++		parserutils_vector_iterate(v, &ctx);
++		out->field[CSS_GRID_FIELD_OBJECT_FIT] = k;
++		out->set = 1u << CSS_GRID_FIELD_OBJECT_FIT;
++		break;
++	}
++	case CSS_GRID_HANDLER_OBJECT_POSITION:
++		error = object_position(c, v, &ctx, out);
++		if (error != CSS_OK)
++			return error;
++		break;
+ 	default:
+ 		return CSS_INVALID;
+ 	}
+@@ -1083,6 +1253,16 @@
+ 	case CSS_GRID_HANDLER_JUSTIFY_SELF:
+ 	case CSS_GRID_HANDLER_PLACE_SELF:
+ 		return 1u << CSS_GRID_FIELD_JUSTIFY_SELF;
++	case CSS_GRID_HANDLER_ASPECT_RATIO:
++		return (1u << CSS_GRID_FIELD_ASPECT_RATIO) |
++				(1u << CSS_GRID_FIELD_ASPECT_AUTO);
++	case CSS_GRID_HANDLER_OBJECT_FIT:
++		return 1u << CSS_GRID_FIELD_OBJECT_FIT;
++	case CSS_GRID_HANDLER_OBJECT_POSITION:
++		return (1u << CSS_GRID_FIELD_OBJECT_X) |
++				(1u << CSS_GRID_FIELD_OBJECT_X_UNIT) |
++				(1u << CSS_GRID_FIELD_OBJECT_Y) |
++				(1u << CSS_GRID_FIELD_OBJECT_Y_UNIT);
+ 	default:
+ 		return 0;
+ 	}
+--- a/libcss/src/parse/grid.h
++++ b/libcss/src/parse/grid.h
+@@ -37,8 +37,12 @@
+ #define CSS_GRID_HANDLER_PLACE_ITEMS -32
+ #define CSS_GRID_HANDLER_PLACE_SELF -33
+ #define CSS_GRID_HANDLER_PLACE_CONTENT -34
++/* fx-browser2-replaced */
++#define CSS_GRID_HANDLER_ASPECT_RATIO -35
++#define CSS_GRID_HANDLER_OBJECT_FIT -36
++#define CSS_GRID_HANDLER_OBJECT_POSITION -37
+ #define CSS_GRID_HANDLER_FIRST CSS_GRID_HANDLER_TEMPLATE_COLUMNS
+-#define CSS_GRID_HANDLER_LAST CSS_GRID_HANDLER_PLACE_CONTENT
++#define CSS_GRID_HANDLER_LAST CSS_GRID_HANDLER_OBJECT_POSITION
+ 
+ /* Fields of css_computed_style_i.ciuki_grid[] (all initial values are 0).
+  * The four placement fields follow enum css_grid_placement. */
+@@ -55,6 +59,14 @@
+ 	CSS_GRID_FIELD_ROW_END,
+ 	CSS_GRID_FIELD_JUSTIFY_ITEMS,
+ 	CSS_GRID_FIELD_JUSTIFY_SELF,
++	/* fx-browser2-replaced */
++	CSS_GRID_FIELD_ASPECT_RATIO,	/* css_fixed w/h, 0 none */
++	CSS_GRID_FIELD_ASPECT_AUTO,	/* 1 when auto is given */
++	CSS_GRID_FIELD_OBJECT_FIT,
++	CSS_GRID_FIELD_OBJECT_X,
++	CSS_GRID_FIELD_OBJECT_X_UNIT,	/* css_unit + 1; 0 is 50% */
++	CSS_GRID_FIELD_OBJECT_Y,
++	CSS_GRID_FIELD_OBJECT_Y_UNIT,
+ 	CSS_GRID_FIELDS
+ };
+ 
+--- a/libcss/src/select/computed.c
++++ b/libcss/src/select/computed.c
+@@ -315,7 +315,7 @@
+ 	composed->i.ciuki_row_gap_inherit = 0;
+ 	/* fx-browser2-grid: grid properties are not inherited unless a
+ 	 * declaration says inherit (css-grid-1, property tables). */
+-	for (unsigned g = 0; g < 12; g++) {
++	for (unsigned g = 0; g < 19; g++) {
+ 		bool inherit = (child->i.ciuki_grid_inherit >> g) & 1;
+ 		composed->i.ciuki_grid[g] = inherit && parent != NULL ?
+ 				parent->i.ciuki_grid[g] : child->i.ciuki_grid[g];
+--- a/libcss/src/select/custom.c
++++ b/libcss/src/select/custom.c
+@@ -584,6 +584,32 @@
+ 	return (uint8_t) style->i.ciuki_grid[CSS_GRID_FIELD_JUSTIFY_SELF];
+ }
+ 
++bool css_computed_aspect_ratio(const css_computed_style *style,
++		css_fixed *ratio, bool *automatic)
++{
++	uint32_t r = style->i.ciuki_grid[CSS_GRID_FIELD_ASPECT_RATIO];
++	*automatic = style->i.ciuki_grid[CSS_GRID_FIELD_ASPECT_AUTO] != 0 ||
++			r == 0;
++	*ratio = (css_fixed) r;
++	return r != 0;
++}
++
++uint8_t css_computed_object_fit(const css_computed_style *style)
++{
++	return (uint8_t) style->i.ciuki_grid[CSS_GRID_FIELD_OBJECT_FIT];
++}
++
++void css_computed_object_position(const css_computed_style *style,
++		css_fixed *x, css_unit *xu, css_fixed *y, css_unit *yu)
++{
++	uint32_t ux = style->i.ciuki_grid[CSS_GRID_FIELD_OBJECT_X_UNIT];
++	uint32_t uy = style->i.ciuki_grid[CSS_GRID_FIELD_OBJECT_Y_UNIT];
++	*x = ux ? (css_fixed) style->i.ciuki_grid[CSS_GRID_FIELD_OBJECT_X] : INTTOFIX(50);
++	*xu = ux ? (css_unit) (ux - 1) : CSS_UNIT_PCT;
++	*y = uy ? (css_fixed) style->i.ciuki_grid[CSS_GRID_FIELD_OBJECT_Y] : INTTOFIX(50);
++	*yu = uy ? (css_unit) (uy - 1) : CSS_UNIT_PCT;
++}
++
+ css_error css__custom_apply(const css_custom_decl *decl, css_select_state *state,
+ 		css_stylesheet *sheet)
+ {
+--- a/libcss/src/select/select.h
++++ b/libcss/src/select/select.h
+@@ -99,7 +99,7 @@
+ 
+ 	prop_state props[CSS_N_PROPERTIES][CSS_PSEUDO_ELEMENT_COUNT];
+ 	prop_state custom_row_gap[CSS_PSEUDO_ELEMENT_COUNT];
+-	prop_state custom_grid[12][CSS_PSEUDO_ELEMENT_COUNT]; /* fx-browser2-grid */
++	prop_state custom_grid[19][CSS_PSEUDO_ELEMENT_COUNT]; /* fx-browser2-grid, -replaced */
+ 	bool custom_mode, custom_collect;
+ 	unsigned custom_matches, custom_allocated, custom_work;
+ 	struct css_custom_env *custom_parent;
+--- a/libcss/src/select/select_generator.py
++++ b/libcss/src/select/select_generator.py
+@@ -438,7 +438,7 @@
+         t.append('css_unit ciuki_row_gap_unit;')
+         t.append('uint32_t ciuki_row_gap_inherit;')
+         # fx-browser2-grid: interned grid values (parse/grid.h fields).
+-        t.append('uint32_t ciuki_grid[12];')
++        t.append('uint32_t ciuki_grid[19];')
+         t.append('uint32_t ciuki_grid_inherit;')
+ 
+         t.comment()
+--- a/netsurf/content/handlers/html/box_special.c
++++ b/netsurf/content/handlers/html/box_special.c
+@@ -27,6 +27,10 @@
+  */
+ 
+ #include <string.h>
++#include <stdlib.h>
++#include <stdio.h>
++#include <strings.h>
++#include <ctype.h>
+ #include <stdbool.h>
+ #include <dom/dom.h>
+ 
+@@ -1145,6 +1149,539 @@
+ }
+ 
+ 
++/* fx-browser2-replaced (CiukiOS): image source selection and inline SVG.
++ *
++ * Source selection follows the HTML Living Standard "selecting an image
++ * source" (https://html.spec.whatwg.org/multipage/images.html, 4.8.4.3):
++ * the first <source> child of <picture> whose type is supported and whose
++ * media matches, else the <img>; from its srcset the smallest candidate
++ * whose width descriptor covers the size given by sizes (density 1).
++ * Media conditions and sizes lengths of the common forms are evaluated
++ * here: (min-width|max-width: <length>), and <length>, Nvw, calc() sums of
++ * px/vw/em.  Anything else does not match / falls back to 100vw.
++ *
++ * Inline <svg> (HTML 4.8.16 "SVG"): the subtree is serialised and fetched
++ * as a data: image/svg+xml object, so libsvgtiny renders it like an
++ * external SVG image and layout sizes it as a replaced element. */
++
++#define CIUKI_SVG_MAX_BYTES (256u * 1024u)
++#define CIUKI_SRCSET_MAX 32
++
++static double ciuki_viewport_css_px(const html_content *content)
++{
++	double w = FIXTOFLT(content->unit_len_ctx.viewport_width);
++	return w > 0 ? w : 1024.0;
++}
++
++/* <length> of sizes: px, em (16px), vw and calc() sums of them. */
++static bool ciuki_sizes_length(const char *s, size_t n, double vw, double *px)
++{
++	double total = 0;
++	int sign = 1;
++	size_t i = 0;
++	bool any = false;
++	if (n >= 5 && strncasecmp(s, "calc(", 5) == 0 && s[n - 1] == ')') {
++		s += 5;
++		n -= 6;
++	}
++	while (i < n) {
++		while (i < n && (s[i] == ' ' || s[i] == '\t'))
++			i++;
++		if (i < n && (s[i] == '+' || s[i] == '-') &&
++				(i + 1 >= n || s[i + 1] == ' ')) {
++			sign = s[i] == '-' ? -1 : 1;
++			i++;
++			continue;
++		}
++		char *end;
++		char buf[32];
++		size_t k = 0;
++		while (i + k < n && k < sizeof(buf) - 1 &&
++				(isdigit((unsigned char) s[i + k]) ||
++				 s[i + k] == '.' || s[i + k] == '-'))
++			k++;
++		if (k == 0)
++			return false;
++		memcpy(buf, s + i, k);
++		buf[k] = 0;
++		double v = strtod(buf, &end);
++		i += k;
++		if (i + 2 <= n && strncasecmp(s + i, "px", 2) == 0) {
++			i += 2;
++		} else if (i + 2 <= n && strncasecmp(s + i, "vw", 2) == 0) {
++			v = v * vw / 100.0;
++			i += 2;
++		} else if (i + 3 <= n && strncasecmp(s + i, "rem", 3) == 0) {
++			v *= 16;
++			i += 3;
++		} else if (i + 2 <= n && strncasecmp(s + i, "em", 2) == 0) {
++			v *= 16;
++			i += 2;
++		} else if (v != 0) {
++			return false;
++		}
++		total += sign * v;
++		sign = 1;
++		any = true;
++	}
++	*px = total;
++	return any;
++}
++
++/* Media condition: (min-width: L) / (max-width: L) joined by "and". */
++static bool ciuki_media_matches(const char *s, size_t n, double vw)
++{
++	size_t i = 0;
++	while (i < n) {
++		while (i < n && (s[i] == ' ' || s[i] == '\t'))
++			i++;
++		if (i + 3 <= n && strncasecmp(s + i, "and", 3) == 0) {
++			i += 3;
++			continue;
++		}
++		if (i >= n)
++			break;
++		if (s[i] != '(')
++			return false;
++		size_t close = i;
++		while (close < n && s[close] != ')')
++			close++;
++		if (close >= n)
++			return false;
++		const char *f = s + i + 1;
++		size_t fl = close - i - 1;
++		bool min = fl > 10 && strncasecmp(f, "min-width:", 10) == 0;
++		bool max = fl > 10 && strncasecmp(f, "max-width:", 10) == 0;
++		double px;
++		if (!(min || max) || !ciuki_sizes_length(f + 10, fl - 10,
++				vw, &px))
++			return false;
++		if ((min && vw < px) || (max && vw > px))
++			return false;
++		i = close + 1;
++	}
++	return true;
++}
++
++static double ciuki_sizes(const char *sizes, double vw)
++{
++	size_t n = sizes ? strlen(sizes) : 0, i = 0;
++	while (i < n) {
++		size_t j = i;
++		int depth = 0;
++		while (j < n && !(sizes[j] == ',' && depth == 0)) {
++			if (sizes[j] == '(') depth++;
++			if (sizes[j] == ')') depth--;
++			j++;
++		}
++		/* entry [i, j): optional "(...)" media condition, then length */
++		size_t k = i;
++		while (k < j && sizes[k] == ' ')
++			k++;
++		size_t len_start = k;
++		if (k < j && sizes[k] == '(') {
++			/* the condition runs to the last ')' before the length */
++			size_t last = k;
++			int d = 0;
++			for (size_t m = k; m < j; m++) {
++				if (sizes[m] == '(') d++;
++				if (sizes[m] == ')' && --d == 0) {
++					last = m;
++					size_t q = m + 1;
++					while (q < j && sizes[q] == ' ')
++						q++;
++					if (q + 3 <= j && strncasecmp(sizes + q,
++							"and", 3) == 0)
++						continue;
++					break;
++				}
++			}
++			len_start = last + 1;
++			if (!ciuki_media_matches(sizes + k, last + 1 - k, vw)) {
++				i = j + 1;
++				continue;
++			}
++		}
++		double px;
++		if (ciuki_sizes_length(sizes + len_start, j - len_start, vw, &px)
++				&& px > 0)
++			return px;
++		i = j + 1;
++	}
++	return vw;
++}
++
++static bool ciuki_type_supported(const char *type)
++{
++	static const char *types[] = { "image/png", "image/jpeg", "image/jpg",
++			"image/gif", "image/bmp", "image/webp", "image/svg+xml",
++			"image/x-ms-bmp", "image/x-icon", "image/vnd.microsoft.icon" };
++	if (type == NULL || *type == 0)
++		return true;
++	for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++)
++		if (strcasecmp(type, types[i]) == 0)
++			return true;
++	return false;
++}
++
++/* Pick a URL from srcset; returns a malloc'd string or NULL. */
++static char *ciuki_srcset_pick(const char *srcset, double need)
++{
++	struct { const char *u; size_t ul; double w; double x; } c[CIUKI_SRCSET_MAX];
++	size_t count = 0, n = strlen(srcset), i = 0;
++	while (i < n && count < CIUKI_SRCSET_MAX) {
++		while (i < n && (srcset[i] == ' ' || srcset[i] == ',' ||
++				srcset[i] == '\n' || srcset[i] == '\t'))
++			i++;
++		if (i >= n)
++			break;
++		size_t s = i;
++		while (i < n && srcset[i] != ' ' && srcset[i] != '\t' &&
++				srcset[i] != '\n')
++			i++;
++		size_t ul = i - s;
++		/* a URL that ends in ',' has no descriptor */
++		bool bare = ul > 0 && srcset[s + ul - 1] == ',';
++		if (bare)
++			ul--;
++		c[count].u = srcset + s;
++		c[count].ul = ul;
++		c[count].w = 0;
++		c[count].x = 1;
++		if (!bare) {
++			while (i < n && srcset[i] != ',') {
++				while (i < n && srcset[i] == ' ')
++					i++;
++				char *end;
++				double v = strtod(srcset + i, &end);
++				if (end > srcset + i && (*end == 'w' || *end == 'W'))
++					c[count].w = v;
++				else if (end > srcset + i && (*end == 'x' || *end == 'X'))
++					c[count].x = v;
++				while (i < n && srcset[i] != ',' && srcset[i] != ' ')
++					i++;
++			}
++		}
++		if (ul > 0)
++			count++;
++	}
++	if (count == 0)
++		return NULL;
++	size_t best = 0;
++	bool found = false;
++	for (size_t k = 0; k < count; k++) {
++		if (c[k].w > 0) {
++			/* smallest width >= need, else the largest */
++			if (c[k].w >= need && (!found || c[k].w < c[best].w ||
++					c[best].w < need)) {
++				best = k;
++				found = true;
++			} else if (!found && c[k].w > c[best].w) {
++				best = k;
++			}
++		} else if (c[k].x == 1 && !found) {
++			best = k;
++			found = true;
++		}
++	}
++	char *url = malloc(c[best].ul + 1);
++	if (url != NULL) {
++		memcpy(url, c[best].u, c[best].ul);
++		url[c[best].ul] = 0;
++	}
++	return url;
++}
++
++static char *ciuki_attr(dom_node *n, const char *name)
++{
++	dom_string *k = NULL, *v = NULL;
++	char *out = NULL;
++	if (dom_string_create((const uint8_t *) name, strlen(name), &k) !=
++			DOM_NO_ERR)
++		return NULL;
++	if (dom_element_get_attribute(n, k, &v) == DOM_NO_ERR && v != NULL) {
++		out = strndup(dom_string_data(v), dom_string_byte_length(v));
++		dom_string_unref(v);
++	}
++	dom_string_unref(k);
++	return out;
++}
++
++static bool ciuki_node_is(dom_node *n, const char *name)
++{
++	dom_string *s = NULL;
++	bool is = false;
++	if (dom_node_get_node_name(n, &s) == DOM_NO_ERR && s != NULL) {
++		is = dom_string_byte_length(s) == strlen(name) &&
++				strncasecmp(dom_string_data(s), name,
++				strlen(name)) == 0;
++		dom_string_unref(s);
++	}
++	return is;
++}
++
++/* The selected source URL of an <img>, or NULL to use its src. */
++char *html_image_source_select(dom_node *img, const html_content *content)
++{
++	double vw = ciuki_viewport_css_px(content);
++	dom_node *parent = NULL, *child = NULL, *next;
++	char *url = NULL;
++
++	if (dom_node_get_parent_node(img, &parent) == DOM_NO_ERR &&
++			parent != NULL && ciuki_node_is(parent, "picture")) {
++		dom_node_get_first_child(parent, &child);
++		while (child != NULL && child != img && url == NULL) {
++			dom_node_type type;
++			if (dom_node_get_node_type(child, &type) == DOM_NO_ERR &&
++					type == DOM_ELEMENT_NODE &&
++					ciuki_node_is(child, "source")) {
++				char *t = ciuki_attr(child, "type");
++				char *m = ciuki_attr(child, "media");
++				char *ss = ciuki_attr(child, "srcset");
++				char *sz = ciuki_attr(child, "sizes");
++				if (ss != NULL && ciuki_type_supported(t) &&
++						(m == NULL || ciuki_media_matches(
++						m, strlen(m), vw)))
++					url = ciuki_srcset_pick(ss,
++							ciuki_sizes(sz, vw));
++				free(t); free(m); free(ss); free(sz);
++			}
++			next = NULL;
++			dom_node_get_next_sibling(child, &next);
++			dom_node_unref(child);
++			child = next;
++		}
++		if (child != NULL)
++			dom_node_unref(child);
++	}
++	if (parent != NULL)
++		dom_node_unref(parent);
++	if (url == NULL) {
++		char *ss = ciuki_attr(img, "srcset");
++		char *sz = ciuki_attr(img, "sizes");
++		if (ss != NULL) {
++			/* sizes on <img> describes the slot; without it the
++			 * slot is the viewport (100vw). */
++			url = ciuki_srcset_pick(ss, ciuki_sizes(sz, vw));
++		}
++		free(ss);
++		free(sz);
++	}
++	return url;
++}
++
++/* ---- inline SVG ---------------------------------------------------- */
++
++struct ciuki_buf {
++	char *data;
++	size_t len, alloc;
++	bool overflow;
++};
++
++static void ciuki_put(struct ciuki_buf *b, const char *s, size_t n)
++{
++	if (b->overflow)
++		return;
++	if (b->len + n + 1 > CIUKI_SVG_MAX_BYTES) {
++		b->overflow = true;
++		return;
++	}
++	if (b->len + n + 1 > b->alloc) {
++		size_t a = b->alloc ? b->alloc * 2 : 1024;
++		while (a < b->len + n + 1)
++			a *= 2;
++		char *d = realloc(b->data, a);
++		if (d == NULL) {
++			b->overflow = true;
++			return;
++		}
++		b->data = d;
++		b->alloc = a;
++	}
++	memcpy(b->data + b->len, s, n);
++	b->len += n;
++	b->data[b->len] = 0;
++}
++
++static void ciuki_put_escaped(struct ciuki_buf *b, const char *s, size_t n,
++		bool attr)
++{
++	for (size_t i = 0; i < n; i++) {
++		switch (s[i]) {
++		case '&': ciuki_put(b, "&amp;", 5); break;
++		case '<': ciuki_put(b, "&lt;", 4); break;
++		case '>': ciuki_put(b, "&gt;", 4); break;
++		case '"':
++			if (attr) { ciuki_put(b, "&quot;", 6); break; }
++			/* fall through */
++		default: ciuki_put(b, s + i, 1); break;
++		}
++	}
++}
++
++static void ciuki_serialise(struct ciuki_buf *b, dom_node *n, bool root,
++		unsigned depth)
++{
++	dom_node_type type;
++	if (depth > 64 || b->overflow ||
++			dom_node_get_node_type(n, &type) != DOM_NO_ERR)
++		return;
++	if (type == DOM_TEXT_NODE || type == DOM_CDATA_SECTION_NODE) {
++		dom_string *t = NULL;
++		if (dom_characterdata_get_data(n, &t) == DOM_NO_ERR && t) {
++			ciuki_put_escaped(b, dom_string_data(t),
++					dom_string_byte_length(t), false);
++			dom_string_unref(t);
++		}
++		return;
++	}
++	if (type != DOM_ELEMENT_NODE)
++		return;
++	dom_string *name = NULL;
++	if (dom_node_get_node_name(n, &name) != DOM_NO_ERR || name == NULL)
++		return;
++	ciuki_put(b, "<", 1);
++	ciuki_put(b, dom_string_data(name), dom_string_byte_length(name));
++	bool have_xmlns = false;
++	dom_namednodemap *attrs = NULL;
++	if (dom_node_get_attributes(n, &attrs) == DOM_NO_ERR && attrs) {
++		dom_ulong count = 0;
++		dom_namednodemap_get_length(attrs, &count);
++		for (dom_ulong i = 0; i < count; i++) {
++			dom_attr *a = NULL;
++			dom_string *an = NULL, *av = NULL;
++			if (dom_namednodemap_item(attrs, i, (void *) &a) !=
++					DOM_NO_ERR || a == NULL)
++				continue;
++			if (dom_attr_get_name(a, &an) == DOM_NO_ERR && an &&
++					dom_attr_get_value(a, &av) == DOM_NO_ERR &&
++					av) {
++				if (dom_string_byte_length(an) == 5 &&
++						memcmp(dom_string_data(an),
++						"xmlns", 5) == 0)
++					have_xmlns = true;
++				ciuki_put(b, " ", 1);
++				ciuki_put(b, dom_string_data(an),
++						dom_string_byte_length(an));
++				ciuki_put(b, "=\"", 2);
++				ciuki_put_escaped(b, dom_string_data(av),
++						dom_string_byte_length(av), true);
++				ciuki_put(b, "\"", 1);
++			}
++			if (an) dom_string_unref(an);
++			if (av) dom_string_unref(av);
++			dom_node_unref(a);
++		}
++		dom_namednodemap_unref(attrs);
++	}
++	if (root && !have_xmlns)
++		ciuki_put(b, " xmlns=\"http://www.w3.org/2000/svg\"", 35);
++	if (root) {
++		/* An outermost svg without width/height has the viewBox ratio
++		 * (SVG 2 section 8.2, intrinsic sizing); give the image its
++		 * viewBox size, or complete the missing dimension, so that the
++		 * replaced element has a definite natural size and ratio. */
++		char *w = ciuki_attr(n, "width"), *h = ciuki_attr(n, "height");
++		char *vb = ciuki_attr(n, "viewBox");
++		float x0, y0, vw = 0, vh = 0;
++		if (vb != NULL && (w == NULL || h == NULL) &&
++				(sscanf(vb, "%f %f %f %f", &x0, &y0, &vw, &vh) == 4 ||
++				 sscanf(vb, "%f,%f,%f,%f", &x0, &y0, &vw, &vh) == 4) &&
++				vw > 0 && vh > 0) {
++			char extra[64];
++			int k = 0;
++			if (w == NULL && h == NULL)
++				k = snprintf(extra, sizeof(extra),
++						" width=\"%g\" height=\"%g\"", vw, vh);
++			else if (h == NULL)
++				k = snprintf(extra, sizeof(extra), " height=\"%g\"",
++						strtof(w, NULL) * vh / vw);
++			else
++				k = snprintf(extra, sizeof(extra), " width=\"%g\"",
++						strtof(h, NULL) * vw / vh);
++			if (k > 0 && k < (int) sizeof(extra))
++				ciuki_put(b, extra, (size_t) k);
++		}
++		free(w);
++		free(h);
++		free(vb);
++	}
++	ciuki_put(b, ">", 1);
++	dom_node *child = NULL, *next;
++	dom_node_get_first_child(n, &child);
++	while (child != NULL) {
++		ciuki_serialise(b, child, false, depth + 1);
++		next = NULL;
++		dom_node_get_next_sibling(child, &next);
++		dom_node_unref(child);
++		child = next;
++	}
++	ciuki_put(b, "</", 2);
++	ciuki_put(b, dom_string_data(name), dom_string_byte_length(name));
++	ciuki_put(b, ">", 1);
++	dom_string_unref(name);
++}
++
++static char *ciuki_base64(const char *in, size_t n)
++{
++	static const char t[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
++	char *out = malloc((n + 2) / 3 * 4 + 1), *o = out;
++	if (out == NULL)
++		return NULL;
++	for (size_t i = 0; i < n; i += 3) {
++		uint32_t v = (uint8_t) in[i] << 16;
++		if (i + 1 < n) v |= (uint8_t) in[i + 1] << 8;
++		if (i + 2 < n) v |= (uint8_t) in[i + 2];
++		*o++ = t[(v >> 18) & 63];
++		*o++ = t[(v >> 12) & 63];
++		*o++ = i + 1 < n ? t[(v >> 6) & 63] : '=';
++		*o++ = i + 2 < n ? t[v & 63] : '=';
++	}
++	*o = 0;
++	return out;
++}
++
++static bool
++box_inline_svg(dom_node *n, html_content *content, struct box *box,
++		bool *convert_children)
++{
++	struct ciuki_buf b = { NULL, 0, 0, false };
++	static const char prefix[] = "data:image/svg+xml;base64,";
++	nsurl *url = NULL;
++	bool ok = true;
++
++	*convert_children = false;
++	if (box->style && ns_computed_display(box->style, false) ==
++			CSS_DISPLAY_NONE)
++		return true;
++	if (nsoption_bool(foreground_images) == false)
++		return true;
++	ciuki_serialise(&b, n, true, 0);
++	if (b.overflow || b.data == NULL) {
++		free(b.data);
++		return true;	/* too large: nothing drawn, page continues */
++	}
++	char *enc = ciuki_base64(b.data, b.len);
++	free(b.data);
++	if (enc == NULL)
++		return false;
++	char *data = malloc(sizeof(prefix) + strlen(enc));
++	if (data == NULL) {
++		free(enc);
++		return false;
++	}
++	memcpy(data, prefix, sizeof(prefix) - 1);
++	strcpy(data + sizeof(prefix) - 1, enc);
++	free(enc);
++	if (nsurl_create(data, &url) == NSERROR_OK) {
++		box->flags |= IS_REPLACED;
++		ok = html_fetch_object(content, url, box, image_types, false);
++		nsurl_unref(url);
++	}
++	free(data);
++	return ok;
++}
++
+ /**
+  * Embedded image [13.2].
+  */
+@@ -1192,10 +1729,22 @@
+ 	if (box->usemap && box->usemap[0] == '#')
+ 		box->usemap++;
+ 
+-	/* get image URL */
+-	err = dom_element_get_attribute(n, corestring_dom_src, &s);
+-	if (err != DOM_NO_ERR || s == NULL)
+-		return true;
++	/* get image URL; fx-browser2-replaced: <picture>/srcset first */
++	s = NULL;
++	{
++		char *selected = html_image_source_select(n, content);
++		if (selected != NULL) {
++			if (dom_string_create((const uint8_t *) selected,
++					strlen(selected), &s) != DOM_NO_ERR)
++				s = NULL;
++			free(selected);
++		}
++	}
++	if (s == NULL) {
++		err = dom_element_get_attribute(n, corestring_dom_src, &s);
++		if (err != DOM_NO_ERR || s == NULL)
++			return true;
++	}
+ 
+ 	if (box_extract_link(content, s, content->base_url, &url) == false) {
+ 		dom_string_unref(s);
+@@ -1928,7 +2477,14 @@
+ 		break;
+ 
+ 	default:
+-		res = true;
++		/* fx-browser2-replaced: inline SVG.  svg is not an HTML
++		 * element type; known HTML types skip the name compare. */
++		if (tag_type == DOM_HTML_ELEMENT_TYPE__UNKNOWN &&
++				ciuki_node_is(node, "svg"))
++			res = box_inline_svg(node, content, box,
++					convert_children);
++		else
++			res = true;
+ 	}
+ 
+ 	return res;
+--- a/netsurf/content/handlers/html/box_special.h
++++ b/netsurf/content/handlers/html/box_special.h
+@@ -32,4 +32,12 @@
+  */
+ bool convert_special_elements(dom_node *node, html_content *content, struct box *box, bool *convert_children);
+ 
++/**
++ * fx-browser2-replaced: the URL an <img> should load, chosen from its
++ * <picture> sources and srcset/sizes (HTML LS 4.8.4.3), or NULL to use src.
++ * The caller frees the string.
++ */
++char *html_image_source_select(struct dom_node *img,
++		const struct html_content *content);
++
+ #endif
+--- a/netsurf/content/handlers/html/dom_event.c
++++ b/netsurf/content/handlers/html/dom_event.c
+@@ -22,6 +22,7 @@
+  * Implementation of HTML content DOM event handling.
+  */
+ 
++#include <stdlib.h>
+ #include <string.h>
+ 
+ #include "utils/config.h"
+@@ -43,6 +44,7 @@
+ #include "html/box_construct.h"
+ #include "html/form_internal.h"
+ #include "html/dom_event.h"
++#include "html/box_special.h" /* fx-browser2-replaced */
+ 
+ 
+ /**
+@@ -128,17 +130,26 @@
+ 		return true;
+ 	}
+ 
+-	exc = dom_element_get_attribute(node, corestring_dom_src, &src);
+-	if (exc != DOM_NO_ERR || src == NULL) {
+-		return true;
+-	}
++	/* fx-browser2-replaced: prefetch the source box_image() will use */
++	char *selected = html_image_source_select(node, htmlc);
++	if (selected != NULL) {
++		err = nsurl_join(htmlc->base_url, selected, &url);
++		free(selected);
++		if (err != NSERROR_OK)
++			return false;
++	} else {
++		exc = dom_element_get_attribute(node, corestring_dom_src, &src);
++		if (exc != DOM_NO_ERR || src == NULL) {
++			return true;
++		}
+ 
+-	err = nsurl_join(htmlc->base_url, dom_string_data(src), &url);
+-	if (err != NSERROR_OK) {
++		err = nsurl_join(htmlc->base_url, dom_string_data(src), &url);
++		if (err != NSERROR_OK) {
++			dom_string_unref(src);
++			return false;
++		}
+ 		dom_string_unref(src);
+-		return false;
+ 	}
+-	dom_string_unref(src);
+ 
+ 	/* Speculatively fetch the image */
+ 	success = html_fetch_object(htmlc, url, NULL, CONTENT_IMAGE, false);
+--- a/netsurf/content/handlers/html/layout.c
++++ b/netsurf/content/handlers/html/layout.c
+@@ -145,6 +145,22 @@
+ 	assert(box->object != NULL);
+ 	assert(width != NULL && height != NULL);
+ 
++	/* fx-browser2-replaced: aspect-ratio <ratio> (without auto) replaces
++	 * the natural ratio (css-sizing-4 section 5.1). */
++	if (box->style != NULL) {
++		css_fixed ratio;
++		bool automatic;
++		if (css_computed_aspect_ratio(box->style, &ratio, &automatic) &&
++				!automatic && ratio > 0) {
++			if (*width == AUTO && *height != AUTO)
++				*width = (int) (*height * FIXTOFLT(ratio) + 0.5f);
++			else if (*width == AUTO)
++				*width = content_get_width(box->object);
++			if (*height == AUTO)
++				*height = (int) (*width / FIXTOFLT(ratio) + 0.5f);
++		}
++	}
++
+ 	if (*width == AUTO && *height == AUTO) {
+ 		/* No given dimensions */
+ 
+@@ -796,7 +812,13 @@
+ 						INTTOFIX(1), CSS_UNIT_EM));
+ 		}
+ 
+-		if (min < width && !box_has_percentage_max_width(b))
++		/* fx-browser2-replaced: percentage-sized replaced elements
++		 * are compressible (css-sizing-3 5.2.2) */
++		css_fixed pv;
++		css_unit pu;
++		bool pct_width = b->object && css_computed_width(b->style,
++				&pv, &pu) == CSS_WIDTH_SET && nscss_is_pct(pu, pv);
++		if (min < width && !box_has_percentage_max_width(b) && !pct_width)
+ 			min = width;
+ 		if (width > 0)
+ 			max += width;
+@@ -979,6 +1001,20 @@
+ 			max = html_get_box_tree(block->object)->max_width;
+ 		} else {
+ 			min = max = content_get_width(block->object);
++			/* fx-browser2-replaced: a replaced element with a
++			 * percentage width or max-width is compressible: its
++			 * min-content contribution is zero (css-sizing-3
++			 * section 5.2.2). */
++			if (block->style != NULL) {
++				css_fixed v;
++				css_unit u;
++				if ((css_computed_width(block->style, &v, &u) ==
++						CSS_WIDTH_SET && nscss_is_pct(u, v)) ||
++						(css_computed_max_width(block->style,
++						&v, &u) == CSS_MAX_WIDTH_SET &&
++						nscss_is_pct(u, v)))
++					min = 0;
++			}
+ 		}
+ 
+ 		block->flags |= HAS_HEIGHT;
+@@ -1553,6 +1589,36 @@
+ 			max_width, min_width);
+ 	box->height = height;
+ 
++	/* fx-browser2-replaced: an auto width is only known now; apply the
++	 * preferred aspect ratio to the auto height (css-sizing-4 5.1). */
++	if (box->height == AUTO && box->object == NULL && style != NULL &&
++			box->width != AUTO && box->width != UNKNOWN_WIDTH) {
++		css_fixed ratio;
++		bool automatic;
++		if (css_computed_aspect_ratio(style, &ratio, &automatic) &&
++				ratio > 0) {
++			int extra_w = 0, extra_h = 0;
++			if (css_computed_box_sizing(style) ==
++					CSS_BOX_SIZING_BORDER_BOX) {
++				extra_w = padding[LEFT] + padding[RIGHT] +
++						border[LEFT].width +
++						border[RIGHT].width;
++				extra_h = padding[TOP] + padding[BOTTOM] +
++						border[TOP].width +
++						border[BOTTOM].width;
++			}
++			int h = (int) ((box->width + extra_w) /
++					FIXTOFLT(ratio) + 0.5f) - extra_h;
++			if (h < 0)
++				h = 0;
++			if (min_height > 0 && h < min_height)
++				h = min_height;
++			if (max_height >= 0 && h > max_height)
++				h = max_height;
++			box->height = h;
++		}
++	}
++
+ 	if (margin[TOP] == AUTO)
+ 		margin[TOP] = 0;
+ 	if (margin[BOTTOM] == AUTO)
+--- a/netsurf/content/handlers/html/layout_flex.c
++++ b/netsurf/content/handlers/html/layout_flex.c
+@@ -1022,6 +1022,23 @@
+ 		cross_free_space = line->cross_size + extra - *box_size_cross -
+ 				lh__delta_outer_cross(ctx->flex, b);
+ 
++		/* fx-browser2-replaced: auto margins in the cross axis absorb
++		 * the free space before alignment (css-flexbox-1 8.1). */
++		{
++			enum box_side cross_end = ctx->horizontal ? BOTTOM : RIGHT;
++			bool auto_start = b->margin[cross_start] == AUTO;
++			bool auto_end = b->margin[cross_end] == AUTO;
++			if ((auto_start || auto_end) && cross_free_space > 0) {
++				int lead = auto_start && auto_end ?
++						cross_free_space / 2 :
++						auto_start ? cross_free_space : 0;
++				*box_pos_cross = ctx->flex->padding[cross_start] +
++						line->pos + lead +
++						b->border[cross_start].width;
++				continue;
++			}
++		}
++
+ 		switch (lh__box_align_self(ctx->flex, b)) {
+ 		default:
+ 			/* Fall through. */
+--- a/netsurf/content/handlers/html/layout_internal.h
++++ b/netsurf/content/handlers/html/layout_internal.h
+@@ -531,11 +531,19 @@
+ 							&f, &u);
+ 				}
+ 
++				css_fixed cb_ratio;
++				bool cb_auto;
+ 				if (containing_block &&
+ 					containing_block->height != AUTO &&
+ 					(css_computed_position(box->style) ==
+ 							CSS_POSITION_ABSOLUTE ||
+-						cbhtype == CSS_HEIGHT_SET)) {
++						cbhtype == CSS_HEIGHT_SET ||
++						/* fx-browser2-replaced: a height
++						 * from aspect-ratio is definite
++						 * (css-sizing-4 section 5.2) */
++						css_computed_aspect_ratio(
++							containing_block->style,
++							&cb_ratio, &cb_auto))) {
+ 					/* Box is absolutely positioned or its
+ 					 * containing block has a valid
+ 					 * specified height.
+@@ -738,6 +746,38 @@
+ 				border[i].width = 0;
+ 		}
+ 	}
++
++	/* fx-browser2-replaced: css-sizing-4 section 5.1.  A box with a
++	 * preferred aspect ratio, a definite width and an automatic height
++	 * takes its height from the ratio, applied to the box-sizing box.
++	 * Replaced elements use the ratio in layout_get_object_dimensions(). */
++	if (width != NULL && height != NULL && *width != AUTO &&
++			*height == AUTO && box->object == NULL) {
++		css_fixed ratio;
++		bool automatic;
++		if (css_computed_aspect_ratio(style, &ratio, &automatic) &&
++				ratio > 0) {
++			int w = *width, extra_w = 0, extra_h = 0;
++			if (css_computed_box_sizing(style) ==
++					CSS_BOX_SIZING_BORDER_BOX &&
++					padding != NULL && border != NULL) {
++				extra_w = padding[LEFT] + padding[RIGHT] +
++						border[LEFT].width +
++						border[RIGHT].width;
++				extra_h = padding[TOP] + padding[BOTTOM] +
++						border[TOP].width +
++						border[BOTTOM].width;
++			}
++			int h = (int) ((w + extra_w) / FIXTOFLT(ratio) + 0.5f) -
++					extra_h;
++			*height = h < 0 ? 0 : h;
++			if (min_height != NULL && *height < *min_height)
++				*height = *min_height;
++			if (max_height != NULL && *max_height >= 0 &&
++					*height > *max_height)
++				*height = *max_height;
++		}
++	}
+ }
+ 
+ #endif
+--- a/netsurf/content/handlers/html/redraw.c
++++ b/netsurf/content/handlers/html/redraw.c
+@@ -1213,6 +1213,68 @@
+ }
+ 
+ /**
++ * fx-browser2-replaced: place a replaced object by object-fit and
++ * object-position inside its content box (css-images-3 5.5, 5.6).
++ *
++ * \return true when the object is not simply stretched to the box
++ */
++static bool html_redraw_object_fit(const html_content *html,
++		const struct box *box, int width,
++		int height, float scale, struct content_redraw_data *d)
++{
++	int iw = content_get_width(box->object);
++	int ih = content_get_height(box->object);
++	uint8_t fit = css_computed_object_fit(box->style);
++	css_fixed px, py;
++	css_unit pxu, pyu;
++	int dw, dh;
++
++	if (iw <= 0 || ih <= 0 || width <= 0 || height <= 0)
++		return false;
++	iw = (int) (iw * scale);
++	ih = (int) (ih * scale);
++	switch (fit) {
++	case CSS_OBJECT_FIT_CONTAIN:
++	case CSS_OBJECT_FIT_COVER:
++	case CSS_OBJECT_FIT_SCALE_DOWN: {
++		float sx = (float) width / iw, sy = (float) height / ih;
++		float s = fit == CSS_OBJECT_FIT_COVER ? (sx > sy ? sx : sy) :
++				(sx < sy ? sx : sy);
++		if (fit == CSS_OBJECT_FIT_SCALE_DOWN && s > 1)
++			s = 1;
++		dw = (int) (iw * s + 0.5f);
++		dh = (int) (ih * s + 0.5f);
++		break;
++	}
++	case CSS_OBJECT_FIT_NONE:
++		dw = iw;
++		dh = ih;
++		break;
++	default:
++		return false;	/* fill: the box itself */
++	}
++	css_computed_object_position(box->style, &px, &pxu, &py, &pyu);
++	int ox, oy;
++	if (pxu == CSS_UNIT_PCT)
++		ox = (int) ((width - dw) * FIXTOFLT(px) / 100.0f);
++	else
++		ox = (int) (FIXTOFLT(css_unit_len2device_px(box->style,
++				&html->unit_len_ctx,
++				px, pxu)) * scale);
++	if (pyu == CSS_UNIT_PCT)
++		oy = (int) ((height - dh) * FIXTOFLT(py) / 100.0f);
++	else
++		oy = (int) (FIXTOFLT(css_unit_len2device_px(box->style,
++				&html->unit_len_ctx,
++				py, pyu)) * scale);
++	d->x += ox;
++	d->y += oy;
++	d->width = dw;
++	d->height = dh;
++	return true;
++}
++
++/**
+  * Recursively draw a box.
+  *
+  * \param  html	     html content
+@@ -1775,7 +1837,32 @@
+ 			obj_data.y /= scale;
+ 		}
+ 
+-		if (!content_redraw(box->object, &obj_data, &r, ctx)) {
++		/* fx-browser2-replaced: css-images-3 sections 5.5 and 5.6. */
++		struct rect fit_clip = r;
++		bool fitted = false;
++		if (box->style != NULL &&
++				content_get_type(box->object) != CONTENT_HTML) {
++			fitted = html_redraw_object_fit(html, box, width, height,
++					scale, &obj_data);
++			if (fitted) {
++				fit_clip.x0 = max(r.x0, x + padding_left);
++				fit_clip.y0 = max(r.y0, y + padding_top);
++				fit_clip.x1 = min(r.x1, x + padding_left + width);
++				fit_clip.y1 = min(r.y1, y + padding_top + height);
++				if (fit_clip.x1 <= fit_clip.x0 ||
++						fit_clip.y1 <= fit_clip.y0)
++					fitted = false;
++				else if (ctx->plot->clip(ctx, &fit_clip) !=
++						NSERROR_OK)
++					return false;
++			}
++		}
++
++		bool drawn = content_redraw(box->object, &obj_data,
++				fitted ? &fit_clip : &r, ctx);
++		if (fitted && ctx->plot->clip(ctx, &r) != NSERROR_OK)
++			return false;
++		if (!drawn) {
+ 			/* Show image fail */
+ 			/* Unicode (U+FFFC) 'OBJECT REPLACEMENT CHARACTER' */
+ 			const char *obj = "\xef\xbf\xbc";
+--- a/libhubbub/src/treebuilder/element-type.gperf
++++ b/libhubbub/src/treebuilder/element-type.gperf
+@@ -110,6 +110,7 @@
+ script,              SCRIPT
+ select,              SELECT
+ small,               SMALL
++source,              SOURCE
+ spacer,              SPACER
+ strike,              STRIKE
+ strong,              STRONG
+@@ -125,6 +126,7 @@
+ thead,               THEAD
+ title,               TITLE
+ tr,                  TR
++track,               TRACK
+ tt,                  TT
+ u,                   U
+ ul,                  UL
+--- a/libhubbub/src/treebuilder/element-type.h
++++ b/libhubbub/src/treebuilder/element-type.h
+@@ -20,8 +20,9 @@
+ 	FORM, FRAME, FRAMESET, H1, H2, H3, H4, H5, H6, HEAD, HEADER, HR, IFRAME,
+ 	IMAGE, IMG, INPUT, ISINDEX, LI, LINK, LISTING, MAIN, MENU, META, NAV,
+ 	NOEMBED, NOFRAMES, NOSCRIPT, OL, OPTGROUP, OPTION, P, PARAM, PLAINTEXT,
+-	PRE, SCRIPT, SECTION, SELECT, SPACER, STYLE, SUMMARY, TBODY, TEXTAREA,
+-	TFOOT, THEAD, TITLE, TR, UL, WBR,
++	PRE, SCRIPT, SECTION, SELECT, SOURCE, SPACER, STYLE, SUMMARY, TBODY,
++	TEXTAREA, TFOOT, THEAD, TITLE, TR, TRACK, UL, WBR,
++	/* fx-browser2-replaced: source and track (HTML LS 13.1.2 void elements) */
+ /* Scoping */
+ 	APPLET, BUTTON, CAPTION, HTML, MARQUEE, OBJECT, TABLE, TD, TH,
+ /* Formatting */
+--- a/libhubbub/src/treebuilder/in_body.c
++++ b/libhubbub/src/treebuilder/in_body.c
+@@ -325,7 +325,10 @@
+ 	} else if (type == AREA || type == BASEFONT || 
+ 			type == BGSOUND || type == BR || 
+ 			type == EMBED || type == IMG || type == INPUT ||
+-			type == PARAM || type == SPACER || type == WBR) {
++			type == PARAM || type == SPACER || type == WBR ||
++			/* fx-browser2-replaced: HTML LS 13.2.6.4.7, "param,
++			 * source, track": insert and pop at once (void). */
++			type == SOURCE || type == TRACK) {
+ 		err = reconstruct_active_formatting_list(treebuilder);
+ 		if (err != HUBBUB_OK)
+ 			return err;
+@@ -470,6 +473,7 @@
+ 			type == PARAM || type == SELECT ||
+ 			type == SPACER || type == TABLE ||
+ 			type == TEXTAREA || type == WBR ||
++			type == SOURCE || type == TRACK ||
+ 			(treebuilder->context.enable_scripting && 
+ 					type == NOSCRIPT)) {
+ 		/** \todo parse error */

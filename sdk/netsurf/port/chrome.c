@@ -28,6 +28,7 @@
 #include "utils/file.h"
 #include "netsurf/browser_window.h"
 #include "netsurf/plot_style.h"
+#include "netsurf/browser.h"
 #include "netsurf/download.h"
 #include "desktop/download.h"
 #include "download_store.h"
@@ -73,9 +74,11 @@ void ciuki_font_prefetch(void); /* font.c (fx-15) */
 #include "window_names.h"
 #include "l10n.h"
 
-enum { BACK=1,FORWARD,RELOAD,STOP,BOOKMARK,URL,STATUS,HOME,WALLPAPER,NEW_WINDOW=10,OPEN=20,FILE_PICKER,NOTICE,SAVE_DOWNLOAD,DOWNLOAD_PROGRESS,SAVED_DOWNLOAD,PICTURE_WALLPAPER };
-static const int buttons[]={BACK,FORWARD,RELOAD,STOP,HOME,BOOKMARK,NEW_WINDOW,WALLPAPER};
+#include "chrome_ui.h"
+#include <time.h>
+#include "netsurf/url_db.h"
 static struct du_ui ui;
+static struct ciuki_tabs tabs;   /* fx-browser2-ui */
 static struct cp_ui printing;
 static struct ciuki_browser_surface *surface;
 static bool active, loading, hotlist_ready, profile_ready, toolbar_keys;
@@ -143,7 +146,6 @@ static unsigned proxy_prompt;
 static const char *print_sink;
 #endif
 static const char *profile_path="/Documents/NetSurf";
-enum { POPUP_ALLOW=40,PROXY_USER,PROXY_PASSWORD };
 struct gui_download_window {
     struct download_context *context;
     struct ciuki_download_store store;
@@ -161,6 +163,7 @@ static void downloads_finish(void);
 static void download_tick(void *);
 static void download_release(struct gui_download_window *);
 static void layout(void);
+static void focus_address(void);
 static nsurl *shown_url;
 void ciuki_chrome_proxy_prompt(const char *host,unsigned port)
 {
@@ -210,6 +213,8 @@ static void wallpaper_release(void)
 }
 const char *ciuki_resource_path="/system/netsurf";
 const char *ciuki_capture_path;
+int ciuki_capture_scroll;
+int ciuki_capture_wait_ms;   /* --ciuki-capture-wait=MS: let timers run this long before the capture */   /* fx-browser2-visual: --ciuki-capture-scroll=N, host tests */
 /* f6-22: NETSURF.LOG keeps one line per browser exit. Host runs write it only
  * when --ciuki-log= names a file. sec-sysvc: on CiukiOS it is the user's own
  * log (<profile>\Local Settings\Application Data\CiukiOS\Logs), appended
@@ -691,9 +696,100 @@ static int file_dialog_path(const char *text,char *out,size_t capacity)
     for(char *p=out;*p;p++)if(*p=='\\')*p='/';
     return 0;
 }
+/* ---- fx-browser2-ui: tabs and address suggestions ------------------------------
+ * A tab is an address, a title and a scroll offset (tabs.h). The window shows
+ * one page: leaving a tab saves its scroll offset, entering one navigates to
+ * its address and, once the page is shown, restores the offset. */
+int ciuki_window_scroll_get(void);          /* gui.c (patch 0041) */
+void ciuki_window_scroll_set(int);
+static int tab_scroll_pending=-1;
+static void tab_show(void)
+{
+    ciuki_chrome_ui_set_tabs(&ui,&tabs);ui.dirty=1;
+}
+static void tab_save_current(void)
+{
+    int y=ciuki_window_scroll_get();
+    ciuki_tabs_update(&tabs,tabs.active,shown_url?nsurl_access(shown_url):NULL,NULL,&y);
+}
+static void tab_enter(void)
+{
+    const struct ciuki_tab *t=&tabs.tab[tabs.active];
+    tab_scroll_pending=t->scroll_y;
+    du_set_text(du_get(&ui,URL),t->url);
+    if(t->url[0])navigate(t->url);
+    else if(browser()) { nsurl *blank=NULL;if(nsurl_create("about:blank",&blank)==NSERROR_OK) { browser_window_navigate(browser(),blank,NULL,BW_NAVIGATE_HISTORY,NULL,NULL,NULL);nsurl_unref(blank); } }
+    tab_show();
+}
+static void tab_switch(unsigned index)
+{
+    if(index>=tabs.count || index==tabs.active) { tab_show();return; }
+    tab_save_current();ciuki_tabs_select(&tabs,index);tab_enter();
+}
+static void tab_new(const char *url)
+{
+    tab_save_current();
+    if(ciuki_tabs_open(&tabs,url)<0) { ciuki_chrome_status(_("Too many tabs. Close one first."));return; }
+    tab_enter();
+    if(!url || !url[0])focus_address();
+}
+static void tab_close(unsigned index)
+{
+    bool was_active=index==tabs.active;
+    if(!was_active)tab_save_current();
+    ciuki_tabs_close(&tabs,index);
+    if(was_active)tab_enter();else tab_show();
+}
+/* The page of the tab entered is shown again: put it where it was. */
+static void tab_restore_scroll(void)
+{
+    if(tab_scroll_pending>=0) { ciuki_window_scroll_set(tab_scroll_pending);tab_scroll_pending=-1; }
+}
+static struct ciuki_suggest_entry suggest_pool[256];
+static unsigned suggest_count;
+static bool suggest_visit(struct nsurl *url,const struct url_data *data)
+{
+    if(suggest_count>=sizeof(suggest_pool)/sizeof(*suggest_pool))return false;
+    struct ciuki_suggest_entry *e=&suggest_pool[suggest_count];
+    const char *address=nsurl_access(url);
+    if(!strncmp(address,"about:",6) || !strncmp(address,"data:",5))return true;
+    memset(e,0,sizeof(*e));
+    snprintf(e->url,sizeof(e->url),"%s",address);
+    snprintf(e->title,sizeof(e->title),"%s",data->title?data->title:"");
+    e->visits=data->visits;e->last_visit=(uint64_t)(data->last_visit>0?data->last_visit:0);
+    suggest_count++;return true;
+}
+static nserror suggest_bookmark(void *context,nsurl *url,const char *title)
+{
+    (void)context;
+    if(suggest_count>=sizeof(suggest_pool)/sizeof(*suggest_pool))return NSERROR_OK;
+    struct ciuki_suggest_entry *e=&suggest_pool[suggest_count++];
+    memset(e,0,sizeof(*e));
+    snprintf(e->url,sizeof(e->url),"%s",nsurl_access(url));
+    snprintf(e->title,sizeof(e->title),"%s",title?title:"");
+    e->bookmark=1;e->visits=1;return NSERROR_OK;
+}
+static void address_changed(void)
+{
+    struct ciuki_suggestion found[CIUKI_SUGGEST_MAX];
+    const char *typed=du_get(&ui,URL)->text;
+    suggest_count=0;
+    if(hotlist_ready)(void)hotlist_iterate(NULL,NULL,suggest_bookmark,NULL);
+    urldb_iterate_entries(suggest_visit);
+    unsigned n=ciuki_suggest(suggest_pool,suggest_count,typed,found,CIUKI_SUGGEST_MAX);
+    ciuki_chrome_ui_set_suggestions(&ui,found,n);
+}
 static void event(struct du_ui *u,const struct du_event *e,void *unused)
 {
     (void)unused;
+    /* fx-browser2-ui: tab strip, address suggestions */
+    if(e->id==TABS && e->type==DU_EV_SELECT) { tab_switch((unsigned)e->index);return; }
+    if(e->id==NEW_TAB && e->type==DU_EV_ACTIVATE) { tab_new(NULL);return; }
+    if(e->id==URL && e->type==DU_EV_CHANGE && e->index!=1) { address_changed();return; }
+    if(e->id==URL && e->type==DU_EV_SELECT) {
+        const char *address=ciuki_chrome_ui_suggestion_url((unsigned)e->index);
+        u->focus=-1;toolbar_keys=false;if(address[0])navigate(address);return;
+    }
     if(cp_ui_event(&printing,u,e)) { fbtk_request_redraw(fbtk);return; }
     if(e->type==DU_EV_ACTIVATE || e->type==DU_EV_COMMIT) {
         if(e->id==URL) { u->focus=-1;toolbar_keys=false;navigate(du_get(u,URL)->text); }
@@ -768,18 +864,11 @@ static void event(struct du_ui *u,const struct du_event *e,void *unused)
         du_dialog_close(u);file_window=NULL;file_gadget=NULL;fbtk_request_redraw(fbtk);
     } else if(e->type==DU_EV_DIALOG) { du_dialog_close(u);fbtk_request_redraw(fbtk); }
 }
+/* fx-browser2-ui: the tab strip is always shown; ciuki_chrome_ui_* place the controls */
 static void layout(void)
 {
-    int w=surface->current.info.width,h=surface->current.info.height;
-    for(unsigned i=0;i<sizeof(buttons)/sizeof(*buttons);i++)du_get(&ui,buttons[i])->box=(struct du_rect){4+(int)i*30,4,28,28};
-    int url_x=8+(int)(sizeof(buttons)/sizeof(*buttons))*30;   /* the address box follows the toolbar buttons */
-    du_get(&ui,URL)->box=(struct du_rect){url_x,6,w-url_x-6,24};
-    du_get(&ui,STATUS)->box=(struct du_rect){0,h-CIUKI_BROWSER_STATUS,w,CIUKI_BROWSER_STATUS};
-    struct du_widget *allow=du_get(&ui,POPUP_ALLOW);
-    if(allow) {
-        allow->box=(struct du_rect){w-142,h-CIUKI_BROWSER_STATUS,140,CIUKI_BROWSER_STATUS};
-        if(!allow->hidden)du_get(&ui,STATUS)->box.w-=144;
-    }
+    ciuki_chrome_ui_layout(&ui,surface->current.info.width,surface->current.info.height,1,
+        du_get(&ui,POPUP_ALLOW)&&blocked_window.url!=NULL);
 }
 void ciuki_chrome_init(struct ciuki_browser_surface *s)
 {
@@ -787,16 +876,10 @@ void ciuki_chrome_init(struct ciuki_browser_surface *s)
     surface=s;active=status_dirty=true;toolbar_keys=false;input_records=0;
     du_init(&ui,s->current.back,s->current.info.width,s->current.info.height);
     ui.event=event;
-    const char *labels[]={N_("Back"),N_("Forward"),N_("Reload"),N_("Stop"),N_("Home"),N_("Bookmark"),N_("New window"),N_("Wallpaper")};
-    const char *icons[]={"actions/go-previous","actions/go-next","actions/view-refresh","actions/process-stop","actions/go-home","actions/bookmark-new","actions/document-new","preferences-desktop-wallpaper"};
-    for(unsigned i=0;i<sizeof(buttons)/sizeof(*buttons);i++) {
-        struct du_widget *widget=du_add(&ui,DU_TOOLBUTTON,buttons[i],(struct du_rect){0},"");
-        snprintf(widget->tip,sizeof(widget->tip),"%s",_(labels[i]));   /* icon-only buttons like IE5's compact bar; the name is the tooltip */
-        widget->icon=du_icon_argb(icons[i],22);widget->icon_size=22;
-    }
-    du_add(&ui,DU_EDIT,URL,(struct du_rect){0},"");
-    du_add(&ui,DU_STATUS,STATUS,(struct du_rect){0},_("Ready"));
-    du_add(&ui,DU_BUTTON,POPUP_ALLOW,(struct du_rect){0},_("Allow pop-up"))->hidden=blocked_window.url==NULL;
+    ciuki_chrome_ui_build(&ui);
+    du_get(&ui,POPUP_ALLOW)->hidden=blocked_window.url==NULL;
+    if(!tabs.count)ciuki_tabs_init(&tabs,NULL);
+    ciuki_chrome_ui_set_tabs(&ui,&tabs);
     layout();
 }
 void ciuki_chrome_resize(void)
@@ -949,6 +1032,7 @@ void ciuki_chrome_url(nsurl *url)
 {
     ciuki_help_location(url);
     if(url) { if(shown_url)nsurl_unref(shown_url);shown_url=nsurl_ref(url); }
+    if(url && tabs.count) { ciuki_tabs_update(&tabs,tabs.active,nsurl_access(url),NULL,NULL);if(active)tab_show(); }
     /* A late loading notification must not overwrite an address being edited. */
     if(active && url && !(toolbar_keys && du_focused(&ui)==URL)) {
         du_set_text(du_get(&ui,URL),nsurl_access(url));ui.dirty=1;
@@ -988,6 +1072,7 @@ void ciuki_chrome_complete(struct gui_window *window)
 void ciuki_chrome_loading(bool value)
 {
     loading=value;if(active)ui.dirty=1;
+    if(!value && active)tab_restore_scroll();
     chrome_cursor();
     if(!value)ciuki_test_page_done();
 }
@@ -995,6 +1080,7 @@ bool ciuki_chrome_busy(void) { return loading; }
 void ciuki_chrome_title(struct gui_window *window,const char *title)
 {
     (void)window;
+    if(active && title && tabs.count) { ciuki_tabs_update(&tabs,tabs.active,NULL,title,NULL);tab_show(); }
     if(!active || !surface->ready)return;
     unsigned n=title?strlen(title):0;if(n>DESK_TITLE_MAX)n=DESK_TITLE_MAX;
     while(n && !desk_utf8_valid((const uint8_t *)title,n))n--;
@@ -1059,6 +1145,14 @@ bool ciuki_chrome_input(const struct ciuki_input_event *input)
             if(print_key(e.code))return true;
             if(ctrl && e.code==0x26) { focus_address();return true; }
             if(ctrl && e.code==0x31) { action(NEW_WINDOW);return true; }
+            /* fx-browser2-ui: tabs (Ctrl+T new, Ctrl+W close, Ctrl+Tab next, Ctrl+Shift+Tab previous) */
+            if(ctrl && e.code==0x14) { tab_new(NULL);return true; }
+            if(ctrl && e.code==0x11) { tab_close(tabs.active);return true; }
+            if(ctrl && e.code==DU_KEY_TAB) {
+                tab_save_current();
+                if(ui.modifiers&DU_SHIFT)ciuki_tabs_previous(&tabs);else ciuki_tabs_next(&tabs);
+                tab_enter();return true;
+            }
             if(ctrl && e.code==0x13) { action(RELOAD);return true; }
             if(e.code==DU_KEY_ESC) { action(STOP);return true; }
             if(alt && e.code==DU_KEY_LEFT) { action(BACK);return true; }
@@ -1102,6 +1196,11 @@ bool ciuki_chrome_input(const struct ciuki_input_event *input)
        ui.mouse_y>=CIUKI_BROWSER_TOP && ui.mouse_y<(int)surface->current.info.height-CIUKI_BROWSER_STATUS)return false;
     if(e.type==CIUKI_INPUT_KEY && e.value && e.code==DU_KEY_TAB && du_focused(&ui)==URL && !(ui.modifiers&DU_SHIFT)) {
         toolbar_keys=false;ui.focus=-1;ui.dirty=1;return false;
+    }
+    /* fx-browser2-ui: a middle click on a tab closes it, as in every tabbed browser */
+    if(e.type==CIUKI_INPUT_BUTTON && e.code==CIUKI_BUTTON_MIDDLE && e.value && !ui.dialog.kind) {
+        int at=du_tabs_hit(du_get(&ui,TABS),ui.mouse_x,ui.mouse_y);
+        if(at>=0) { tab_close((unsigned)at);return true; }
     }
     bool entering_address=e.type==CIUKI_INPUT_BUTTON && e.code==1 && e.value && !ui.dialog.kind &&
         (!toolbar_keys || du_focused(&ui)!=URL) && du_contains(du_get(&ui,URL)->box,ui.mouse_x,ui.mouse_y);
@@ -1375,6 +1474,11 @@ nsurl *ciuki_chrome_user_css(void)
 bool ciuki_print_backgrounds(void) { return browser_internet.policy_error || browser_internet.print_backgrounds; }
 void ciuki_chrome_defaults(void)
 {
+    /* fx-browser2-replaced: 1 CSS px = 1 screen pixel (96 dpi), as in
+     * current browsers (CSS Values 4 section 6.2: the reference pixel). At
+     * NetSurf's 90 dpi default a 1024-pixel window was 1092 CSS px wide,
+     * so max-width media queries of modern sites took their wide layout. */
+    browser_set_dpi(96);
     struct cp_internet_options *internet=malloc(sizeof(*internet));
     internet_defaults(&browser_internet);
     if(internet && !internet_load(INTERNET_OPTIONS_PATH,internet)) {
@@ -1390,10 +1494,13 @@ void ciuki_chrome_defaults(void)
         nsoption_set_bool(background_images,internet->show_pictures!=0);
         nsoption_set_bool(animate_images,internet->play_animations!=0);
         nsoption_set_bool(remove_backgrounds,!internet->print_backgrounds);
-        static const int sizes[]={96,112,128,160,192}; /* decipoints: Smallest .. Largest */
+        /* decipoints, Smallest .. Largest. fx-browser2: at 96 dpi Medium is
+         * 12 pt = 16 CSS px, the default of current browsers (it was 12.8 pt
+         * at 90 dpi, also 16 screen pixels). */
+        static const int sizes[]={90,105,120,150,180};
         nsoption_set_int(font_size,sizes[internet->font_size<5?internet->font_size:2]);
         nsoption_set_int(font_default,internet->font_family?PLOT_FONT_FAMILY_SERIF:PLOT_FONT_FAMILY_SANS_SERIF);
-    } else {browser_internet.policy_error=1;nsoption_set_int(memory_cache_size,2*1024*1024);}
+    } else {browser_internet.policy_error=1;nsoption_set_int(memory_cache_size,2*1024*1024);nsoption_set_int(font_size,120);}
     free(internet);
     /* JavaScript's default is installed in gui.c set_defaults, before
      * Choices and command-line options. Do not overwrite that preference
@@ -1445,6 +1552,8 @@ int ciuki_chrome_arguments(int *argc,char **argv)
         else if(!strncmp(a,"--ciuki-resources=",18)) { ciuki_resource_path=a+18;consumed=true; }
         else if(!strncmp(a,"--ciuki-profile=",16)) { profile_path=a+16;profile_requested=true;consumed=true; }
         else if(!strncmp(a,"--ciuki-capture=",16)) { ciuki_capture_path=a+16;consumed=true; }
+        else if(!strncmp(a,"--ciuki-capture-wait=",21)) { ciuki_capture_wait_ms=atoi(a+21);consumed=true; }
+        else if(!strncmp(a,"--ciuki-capture-scroll=",23)) { ciuki_capture_scroll=atoi(a+23);consumed=true; }
         else if(!strncmp(a,"--ciuki-print-sink=",19)) { print_sink=a+19;consumed=true; }
         else if(!strcmp(a,"--ciuki-frame-bench")) { ciuki_frame_bench=true;consumed=true; }
         else if(!strncmp(a,"--ciuki-log=",12)) {
@@ -1619,9 +1728,13 @@ void ciuki_chrome_capture(void *context)
         fprintf(stderr,"NetSurf print sink: result=%d\n",result);
     }
     extern unsigned ciuki_file_slices;
-    fprintf(stderr,"NetSurf local capture: layout_max_ns=%llu local_max_ns=%llu remote_max_ns=%llu clock_scale=%u file_slices=%u\n",
+    {
+        extern size_t ciuki_js_peak(void),ciuki_js_charged(void);
+        fprintf(stderr,"NetSurf local capture: layout_max_ns=%llu local_max_ns=%llu remote_max_ns=%llu clock_scale=%u file_slices=%u js_peak=%zu js_charged=%zu\n",
             (unsigned long long)ciuki_layout_max_ns,(unsigned long long)ciuki_layout_local_max_ns,
-            (unsigned long long)ciuki_layout_remote_max_ns,(unsigned)ciuki_layout_clock_scale,ciuki_file_slices);
+            (unsigned long long)ciuki_layout_remote_max_ns,(unsigned)ciuki_layout_clock_scale,ciuki_file_slices,
+            ciuki_js_peak(),ciuki_js_charged());
+    }
     if(browser())fprintf(stderr,"NetSurf local title: %s\n",browser_window_get_title(browser()));
     nsfb_t *fb=context;uint8_t *pixels;int stride;
     nsfb_get_buffer(fb,&pixels,&stride);

@@ -137,7 +137,7 @@ def main():
             obj=work/(family+'_'+path.stem+'.o'); compile(path,obj,extra); objects[family].append(obj)
     # Preserve applications' -lfont link interface: its archive owns the minimal
     # engine as well. libfreetype.a is available for future validated GDI users.
-    objects['libfont'].extend(work/'freetype'/(Path(name).stem+'.o') for name in ft.SOURCES)
+    objects['libfont'].extend(work/'freetype'/name for name in ft.OBJECTS)
     obj=work/'syscalls.o'; compile(work/'syscalls.S',obj); objects['libciuki'].append(obj)
     # f9-02 libdisk: the stub and canonical MBR code are assembled from
     # src/boot by the pinned nasm into a generated source; digests go to

@@ -120,7 +120,13 @@ def inputs(host=False):
             "python":{"version":list(sys.version_info[:3]),"sha256":digest(Path(sys.executable).resolve()),
                       "zlib":host_zlib.ZLIB_RUNTIME_VERSION},
             "bearssl": hashes(ROOT / "third_party/bearssl"),
+            # fx-browser2-webfonts: the host build compiles libfont and
+            # FreeType (with Brotli for WOFF2) from the tree.
+            "libfont": hashes(ROOT / "sdk/libfont"),
+            "freetype": hashes(ROOT / "sdk/freetype"),
+            "brotli": hashes(ROOT / "third_party/brotli"),
             "pixman": hashes(ROOT / "third_party/pixman"),
+            "quickjs": hashes(ROOT / "third_party/quickjs-ng"),
             "cacert": hashes(ROOT / "third_party/cacert"),
             "test_ca": digest(ROOT / "tests/suites/fixtures/f6-browser/ca.pem"),  # f6-18 test-profile anchor
             "host_header":digest(ROOT / "tests/host/desktop/replay_base.h") if host else None,
@@ -347,6 +353,22 @@ def codecs(src, folder, prefix, cc, env, cflags, host):
     libjpeg(src["libjpeg"], folder / "jpeg", prefix, cc, env, cflags, host)
     expat(src["expat"], folder / "expat", prefix, cc, env, cflags)
     libwebp(src["libwebp"], folder / "webp", prefix, cc, env, cflags)
+    quickjs(folder / "quickjs", prefix, cc, env, cflags)
+
+
+QUICKJS = ROOT / "third_party/quickjs-ng"
+
+
+def quickjs(folder, prefix, cc, env, cflags):
+    """fx-browser2-js: QuickJS-ng 0.18.0, the four C files of the engine
+    (third_party/quickjs-ng/README.ciuki). alloca is the compiler builtin; no
+    quickjs-libc (no os/std modules), no CLI. The sysroot's struct tm has no
+    tm_gmtoff: NO_TM_GMTOFF selects QuickJS's own gmtime/mktime computation."""
+    files = [QUICKJS / n for n in ("quickjs.c", "libregexp.c", "libunicode.c", "dtoa.c")]
+    static_archive("quickjs", files, folder, prefix, cc, env, cflags,
+                   ["-D_GNU_SOURCE", '-DCONFIG_VERSION="0.18.0"', "-Dalloca=__builtin_alloca", "-DNO_TM_GMTOFF", "-Wno-error"],
+                   [QUICKJS])
+    shutil.copy2(QUICKJS / "quickjs.h", prefix / "include/quickjs.h")
 
 
 TEST_CA=ROOT / "tests/suites/fixtures/f6-browser/ca.pem"   # f6-18 test-profile anchor, gated by the f6:browser selector
@@ -551,7 +573,7 @@ def build(host=False, clean=False, directory=None):
     env["PATH"]=str(hp / "bin")+os.pathsep+env.get("PATH",os.defpath)
     browser = tree / "netsurf"
     with (browser / "frontends/framebuffer/Makefile").open("a") as stream:
-        stream.write("\nS_FRONTEND += ciuki/js_memory.c ciuki/printing.c ciuki/print_layout.c ciuki/navigation.c ciuki/multipart.c ciuki/framebench.c ciuki/window_names.c ciuki/window_proxy.c\n")
+        stream.write("\nS_FRONTEND += ciuki/effects.c ciuki/duk_qjs.c ciuki/tabs.c ciuki/suggest.c ciuki/chrome_ui.c ciuki/js_memory.c ciuki/printing.c ciuki/print_layout.c ciuki/navigation.c ciuki/multipart.c ciuki/framebench.c ciuki/window_names.c ciuki/window_proxy.c\n")
     # Build only the desktop toolkit, without its v1/v2 client transport.
     desk_objects=[]
     for source in [p for p in sorted((ROOT / "apps/libdeskui").glob("*.c")) if p.name!="client.c"] + [ROOT / "src/kernel/lib/sha256.c"] + sorted((ROOT / "apps/libprint").glob("*.c")) + [ROOT / "apps/desktop" / n for n in ("protocol.c", "compositor.c", "theme.c")] + ([] if host else [ROOT / "apps/files/registry_transport.c"]):
@@ -580,8 +602,8 @@ def build(host=False, clean=False, directory=None):
     config += ["override NETSURF_FB_FRONTEND := " + ("ram" if host else "ciuki"),
                "override NETSURF_FB_FONTLIB := ciuki", "override NETSURF_FB_RESPATH := /system/netsurf",
                "override NETSURF_FB_FONTPATH := /system/fonts", "override MESSAGES_LANGUAGES := " + " ".join(("en",) + LANGUAGES),
-               "CFLAGS += " + " ".join([*cflags,*(["-include",str(HERE / "port/host_network.h")] if host else [])]) + " -DCIUKI_NETSURF -D__ciuki__ -I" + str(ROOT) + " -I" + str(adapter_headers) + (" -DCIUKI_HOST" if host else "") + " -DCIUKI_ROOT=\\\"" + str(ROOT) + "\\\"",
-               "LDFLAGS += -L" + str(prefix / "lib") + " -Wl,-u,du_system_clipboard_text_set -Wl,-u,du_system_clipboard_text_get -ldeskui -lbearssl -lpng -lz " + font_flags]
+               "CFLAGS += " + " ".join([*cflags,*(["-include",str(HERE / "port/host_network.h")] if host else [])]) + " -DCIUKI_NETSURF -D__ciuki__ -I" + str(ROOT) + " -I" + str(adapter_headers) + " -I" + str(QUICKJS) + (" -DCIUKI_HOST" if host else "") + " -DCIUKI_ROOT=\\\"" + str(ROOT) + "\\\"",
+               "LDFLAGS += -L" + str(prefix / "lib") + " -Wl,-u,du_system_clipboard_text_set -Wl,-u,du_system_clipboard_text_get -ldeskui -lbearssl -lpng -lz -lquickjs " + font_flags]
     (browser / "Makefile.config").write_text("\n".join(config) + "\n")
     run(["make", "-j1", "TARGET=framebuffer", "HOST=" + ("Linux" if host else "CiukiOS"), "CC=" + str(cc),
          "CCACHE=", "CC_VERSION=17.0.0", "PKG_CONFIG=pkg-config", "BUILD_CC=clang",
@@ -643,6 +665,9 @@ def build(host=False, clean=False, directory=None):
     shutil.copy2(src["expat"] / "COPYING", notices / "expat.txt")
     shutil.copy2(src["libwebp"] / "COPYING", notices / "libwebp.txt")
     shutil.copy2(src["libwebp"] / "PATENTS", notices / "libwebp-PATENTS.txt")
+    # fx-browser2-webfonts: FreeType links the Brotli decoder for WOFF2.
+    shutil.copy2(ROOT / "third_party/brotli/LICENSE",notices / "Brotli.txt")
+    shutil.copy2(QUICKJS / "LICENSE",notices / "QuickJS-ng.txt")
     for name in ("COPYING.NEWLIB","SDK-MIT.txt","FreeType-FTL.txt","FreeType-LICENSE.txt","FreeType-NOTICE.txt"):
         shutil.copy2(SDK / "licenses" / name,notices / name)
     shutil.copy2(ROOT / "assets/fonts/liberation/LICENSE",notices / "Liberation.txt")

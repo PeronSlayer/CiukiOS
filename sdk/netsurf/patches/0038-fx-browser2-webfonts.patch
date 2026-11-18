@@ -1,0 +1,673 @@
+fx-browser2-webfonts (CiukiOS, 2026-11-18): downloadable fonts (CSS Fonts 4 section 4).
+
+libcss: css_stylesheet_font_faces() walks the @font-face rules of a sheet, its
+@media blocks and imports; the woff2 format() hint (CSS_FONT_FACE_FORMAT_WOFF2).
+
+NetSurf: content/handlers/html/webfont.c fetches every face's usable sources in
+order through the low-level cache once the stylesheets are complete; pending
+faces count as active fetches of the document; each face is registered with
+the frontend (frontends/framebuffer/ciuki/webfont.h, ciuki_webfont_add), and on
+arrival the measured text widths and min/max widths of the box tree are reset
+and the document reformatted. Faces are decoded by FreeType (WOFF via its gzip
+code, WOFF2 via Google Brotli 1.2.1) in the CiukiOS SDK (sdk/freetype,
+sdk/libfont ciuki_font_open_memory/ciuki_font_set_next, third_party/brotli).
+Bounds: 64 faces and 4 sources per face per document; 64 faces and 6 MiB per
+process (port/font.c).
+
+--- a/libcss/include/libcss/font_face.h
++++ b/libcss/include/libcss/font_face.h
+@@ -36,6 +36,9 @@
+ 	CSS_FONT_FACE_FORMAT_UNKNOWN 		= 0x10,
+ 		/* Format specified, but not recognised */
+ 
++	CSS_FONT_FACE_FORMAT_WOFF2		= 0x20,
++		/* fx-browser2-webfonts: WOFF 2.0; .woff2 */
++
+ 	/* We don't define CSS_FONT_FACE_SRC_FORMAT_TRUETYPE as might be
+ 	 * expected, because the CSS3 specification
+ 	 *  (http://www.w3.org/TR/css3-fonts/, §4.3) says:
+@@ -69,6 +72,10 @@
+ 		const css_font_face_src *src);
+ css_font_face_format css_font_face_src_format(const css_font_face_src *src);
+ 
++/* fx-browser2-webfonts: unicode-range as inclusive code point pairs */
++css_error css_font_face_unicode_ranges(const css_font_face *font_face,
++		uint32_t *count, const uint32_t **pairs);
++
+ uint8_t css_font_face_font_style(const css_font_face *font_face);
+ uint8_t css_font_face_font_weight(const css_font_face *font_face);
+ 
+--- a/libcss/include/libcss/stylesheet.h
++++ b/libcss/include/libcss/stylesheet.h
+@@ -160,6 +160,14 @@
+ 
+ css_error css_stylesheet_size(css_stylesheet *sheet, size_t *size);
+ 
++/**
++ * fx-browser2-webfonts: call \a cb for every @font-face rule of \a sheet,
++ * its @media blocks and its imported sheets, in document order.  Imports
++ * nest at most 8 deep.
++ */
++css_error css_stylesheet_font_faces(css_stylesheet *sheet,
++		void (*cb)(const css_font_face *face, void *pw), void *pw);
++
+ #ifdef __cplusplus
+ }
+ #endif
+--- a/libcss/src/stylesheet.c
++++ b/libcss/src/stylesheet.c
+@@ -617,6 +617,37 @@
+ 
+ 	*size = bytes;
+ 
++	return CSS_OK;
++}
++
++/* fx-browser2-webfonts */
++static void font_faces_rules(css_rule *rule,
++		void (*cb)(const css_font_face *face, void *pw), void *pw,
++		unsigned depth)
++{
++	for (; rule != NULL; rule = rule->next) {
++		if (rule->type == CSS_RULE_FONT_FACE) {
++			css_rule_font_face *ff = (css_rule_font_face *) rule;
++			if (ff->font_face != NULL)
++				cb(ff->font_face, pw);
++		} else if (rule->type == CSS_RULE_MEDIA && depth < 8) {
++			font_faces_rules(((css_rule_media *) rule)->first_child,
++					cb, pw, depth + 1);
++		} else if (rule->type == CSS_RULE_IMPORT && depth < 8) {
++			css_stylesheet *import = ((css_rule_import *) rule)->sheet;
++			if (import != NULL)
++				font_faces_rules(import->rule_list, cb, pw,
++						depth + 1);
++		}
++	}
++}
++
++css_error css_stylesheet_font_faces(css_stylesheet *sheet,
++		void (*cb)(const css_font_face *face, void *pw), void *pw)
++{
++	if (sheet == NULL || cb == NULL)
++		return CSS_BADPARM;
++	font_faces_rules(sheet->rule_list, cb, pw, 0);
+ 	return CSS_OK;
+ }
+ 
+--- a/libcss/src/parse/font_face.c
++++ b/libcss/src/parse/font_face.c
+@@ -10,6 +10,7 @@
+ 
+ #include <assert.h>
+ #include <string.h>
++#include <strings.h>
+ 
+ #include "parse/propstrings.h"
+ #include "parse/properties/utils.h"
+@@ -80,7 +81,12 @@
+ 		if (token == NULL || token->type != CSS_TOKEN_STRING)
+ 			return CSS_INVALID;
+ 
+-		if (lwc_string_isequal(token->idata,
++		if (lwc_string_length(token->idata) == 5 &&
++				strncasecmp(lwc_string_data(token->idata),
++				"woff2", 5) == 0) {
++			/* fx-browser2-webfonts: CSS Fonts 4 4.3.1 */
++			*format |= CSS_FONT_FACE_FORMAT_WOFF2;
++		} else if (lwc_string_isequal(token->idata,
+ 				c->strings[WOFF], &match) == lwc_error_ok &&
+ 				match) {
+ 		    	*format |= CSS_FONT_FACE_FORMAT_WOFF;
+@@ -359,6 +365,102 @@
+ 	return error;
+ }
+ 
++/* fx-browser2-webfonts: unicode-range (CSS Fonts 4 section 4.5)
++ *
++ *   <urange># where <urange> is U+X, U+X-Y or U+XX?? (wildcards)
++ *
++ * The lexer yields one CSS_TOKEN_UNICODE_RANGE per <urange>; its text is
++ * "XXXX", "XXXX-YYYY" or "XX??" (the "U+" may remain). A range with
++ * start > end, a code point above 10FFFF or a bad digit invalidates the
++ * descriptor, as does an empty list. */
++static bool urange_parse(const char *s, size_t len, uint32_t *lo, uint32_t *hi)
++{
++	size_t i = 0;
++	uint32_t a = 0, b = 0, wild = 0;
++	size_t digits = 0;
++
++	if (len >= 2 && (s[0] == 'U' || s[0] == 'u') && s[1] == '+')
++		i = 2;
++	for (; i < len && s[i] != '-'; i++) {
++		char ch = s[i];
++		uint32_t v;
++		if (ch >= '0' && ch <= '9') v = ch - '0';
++		else if (ch >= 'a' && ch <= 'f') v = ch - 'a' + 10;
++		else if (ch >= 'A' && ch <= 'F') v = ch - 'A' + 10;
++		else if (ch == '?') v = 0;
++		else return false;
++		if (++digits > 6) return false;
++		if (ch == '?') { wild++; a = a * 16; b = b * 16 + 15; }
++		else if (wild) return false;
++		else { a = a * 16 + v; b = b * 16 + v; }
++	}
++	if (digits == 0) return false;
++	if (i < len) {
++		/* "-" END: not combinable with wildcards */
++		if (wild) return false;
++		i++;
++		b = 0;
++		digits = 0;
++		for (; i < len; i++) {
++			char ch = s[i];
++			uint32_t v;
++			if (ch >= '0' && ch <= '9') v = ch - '0';
++			else if (ch >= 'a' && ch <= 'f') v = ch - 'a' + 10;
++			else if (ch >= 'A' && ch <= 'F') v = ch - 'A' + 10;
++			else return false;
++			if (++digits > 6) return false;
++			b = b * 16 + v;
++		}
++		if (digits == 0) return false;
++	}
++	if (a > b || b > 0x10ffff) return false;
++	*lo = a;
++	*hi = b;
++	return true;
++}
++
++static css_error font_face_parse_unicode_range(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_font_face *font_face)
++{
++	int32_t orig_ctx = *ctx;
++	const css_token *token;
++	uint32_t ranges[CSS_FONT_FACE_RANGES_MAX * 2];
++	uint32_t n = 0;
++
++	(void) c;
++
++	for (;;) {
++		uint32_t lo, hi;
++
++		consumeWhitespace(vector, ctx);
++		token = parserutils_vector_iterate(vector, ctx);
++		if (token == NULL || token->type != CSS_TOKEN_UNICODE_RANGE ||
++				!urange_parse(lwc_string_data(token->idata),
++				lwc_string_length(token->idata), &lo, &hi) ||
++				n >= CSS_FONT_FACE_RANGES_MAX)
++			goto invalid;
++		ranges[n * 2] = lo;
++		ranges[n * 2 + 1] = hi;
++		n++;
++		consumeWhitespace(vector, ctx);
++		token = parserutils_vector_peek(vector, *ctx);
++		if (token == NULL || !tokenIsChar(token, ','))
++			break;
++		parserutils_vector_iterate(vector, ctx);
++	}
++	if (parserutils_vector_peek(vector, *ctx) != NULL)
++		goto invalid;
++
++	memcpy(font_face->ranges, ranges, n * 2 * sizeof(uint32_t));
++	font_face->n_ranges = n;
++	return CSS_OK;
++
++invalid:
++	*ctx = orig_ctx;
++	return CSS_INVALID;
++}
++
+ /**
+  * Parse a descriptor in an @font-face rule
+  *
+@@ -404,6 +506,10 @@
+ 			c->strings[FONT_WEIGHT], &match) == lwc_error_ok &&
+ 			match) {
+ 		return font_face_parse_font_weight(c, vector, ctx, font_face);
++	} else if (lwc_string_length(descriptor->idata) == 13 &&
++			strncasecmp(lwc_string_data(descriptor->idata),
++			"unicode-range", 13) == 0) {
++		return font_face_parse_unicode_range(c, vector, ctx, font_face);
+ 	}
+ 
+ 	return CSS_INVALID;
+--- a/libcss/src/select/font_face.c
++++ b/libcss/src/select/font_face.c
+@@ -29,7 +29,9 @@
+ 	NULL,
+ 	NULL,
+ 	0,
+-	{ (CSS_FONT_WEIGHT_NORMAL << 2) | CSS_FONT_STYLE_NORMAL }
++	{ (CSS_FONT_WEIGHT_NORMAL << 2) | CSS_FONT_STYLE_NORMAL },
++	0,
++	{ 0 }
+ };
+ 
+ /**
+@@ -250,3 +252,20 @@
+ }
+ 
+ 
++
++/**
++ * fx-browser2-webfonts: the unicode-range of a font-face (CSS Fonts 4
++ * section 4.5), as \a count inclusive pairs of code points; zero pairs
++ * means the whole code space.
++ */
++css_error css_font_face_unicode_ranges(const css_font_face *font_face,
++		uint32_t *count, const uint32_t **pairs)
++{
++	if (font_face == NULL || count == NULL || pairs == NULL)
++		return CSS_BADPARM;
++
++	*count = font_face->n_ranges;
++	*pairs = font_face->ranges;
++
++	return CSS_OK;
++}
+--- a/libcss/src/select/font_face.h
++++ b/libcss/src/select/font_face.h
+@@ -11,6 +11,8 @@
+ 
+ #include <libcss/font_face.h>
+ 
++
++#define CSS_FONT_FACE_RANGES_MAX 64
+ 
+ struct css_font_face_src {
+ 	lwc_string *location;
+@@ -35,6 +37,11 @@
+ 	 *  1 __wwwwss	font-weight | font-style
+ 	 */
+ 	uint8_t bits[1];
++
++	/* fx-browser2-webfonts: unicode-range as inclusive code point
++	 * pairs; none means U+0-10FFFF */
++	uint32_t n_ranges;
++	uint32_t ranges[CSS_FONT_FACE_RANGES_MAX * 2];
+ };
+ 
+ css_error css__font_face_create(css_font_face **result);
+--- a/netsurf/content/handlers/html/Makefile
++++ b/netsurf/content/handlers/html/Makefile
+@@ -18,6 +18,7 @@
+ 	layout.c		\
+ 	layout_flex.c		\
+ 	layout_grid.c		\
++	webfont.c		\
+ 	object.c		\
+ 	redraw.c		\
+ 	redraw_border.c		\
+--- a/netsurf/content/handlers/html/html.c
++++ b/netsurf/content/handlers/html/html.c
+@@ -59,6 +59,7 @@
+ 
+ #include "html/html.h"
+ #include "html/private.h"
++#include "html/webfont.h"
+ #include "html/dom_event.h"
+ #include "html/css.h"
+ #include "html/object.h"
+@@ -429,6 +430,10 @@
+ 	}
+ 
+ 	html_get_dimensions(htmlc);
++
++	/* fx-browser2-webfonts: the stylesheets are complete; fetch their
++	 * downloadable faces while the box tree is built. */
++	html_webfonts_start(htmlc);
+ 
+ 	error = dom_to_box(html, htmlc, html_box_convert_done, &htmlc->box_conversion_context);
+ 	if (error != NSERROR_OK) {
+@@ -1285,6 +1290,9 @@
+ 
+ 	NSLOG(netsurf, INFO, "content %p", c);
+ 
++	/* fx-browser2-webfonts: stop face fetches that still point here */
++	html_webfonts_abort(html);
++
+ 	/* If we're still converting a layout, cancel it */
+ 	if (html->box_conversion_context != NULL) {
+ 		if (cancel_dom_to_box(html->box_conversion_context) != NSERROR_OK) {
+--- /dev/null
++++ b/netsurf/content/handlers/html/webfont.c
+@@ -0,0 +1,311 @@
++/*
++ * Copyright 2026 CiukiOS contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ */
++
++/**
++ * \file
++ * Downloadable fonts (fx-browser2-webfonts).
++ *
++ * CSS Fonts 4 section 4 (https://www.w3.org/TR/css-fonts-4/#font-face-rule):
++ * when the document's stylesheets are ready, every @font-face rule of every
++ * stylesheet and import is read; for each face the first src that names a
++ * format NetSurf can decode (woff2, woff, truetype/opentype, or no format)
++ * is fetched through the low-level cache, counted as an active fetch of the
++ * HTML content like an object.  A fetched face is registered with the
++ * frontend font code (ciuki_webfont_add) with its unicode-range; faces of one
++ * family, weight and style form a glyph chain in rule order, and each face
++ * serves only the code points of its unicode-range (section 4.5).  When the last face arrives the document is reformatted, as
++ * html_object_callback() does for its last object (font-display: block
++ * behaviour, bounded by the fetch timeout of the fetchers).
++ *
++ * Bounds: 64 faces per document, 4 MiB of font data per document.
++ */
++
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++
++#include <libcss/libcss.h>
++
++#include "utils/log.h"
++#include "utils/nsurl.h"
++#include "content/content_protected.h"
++#include "content/llcache.h"
++#include "content/handlers/css/css.h"
++
++#include "html/private.h"
++#include "html/html.h"
++#include "html/box.h"
++#include "html/webfont.h"
++#include "frontends/framebuffer/ciuki/webfont.h"
++
++#define WEBFONT_MAX_FACES 64
++#define WEBFONT_MAX_BYTES (4u * 1024u * 1024u)
++
++struct webfont_fetch {
++	html_content *htmlc;
++	llcache_handle *handle;
++	char family[128];
++	int weight;
++	bool italic;
++	uint32_t ranges[128];	/* unicode-range pairs (section 4.5) */
++	unsigned n_ranges;
++	nsurl *src[4];		/* usable sources in order (section 4.3) */
++	unsigned src_count, src_next;
++	struct webfont_fetch *next;
++};
++
++static nserror webfont_callback(llcache_handle *handle,
++		const llcache_event *event, void *pw);
++
++/* Fetch the next usable source; false when none is left. */
++static bool webfont_next_source(struct webfont_fetch *f)
++{
++	if (f->handle != NULL) {
++		llcache_handle_release(f->handle);
++		f->handle = NULL;
++	}
++	while (f->src_next < f->src_count) {
++		nsurl *url = f->src[f->src_next++];
++		if (llcache_handle_retrieve(url, 0,
++				content_get_url(&f->htmlc->base), NULL,
++				webfont_callback, f, &f->handle) == NSERROR_OK)
++			return true;
++		f->handle = NULL;
++	}
++	return false;
++}
++
++static struct webfont_fetch *fetches;
++
++struct webfont_scan {
++	html_content *htmlc;
++	unsigned faces;
++};
++
++static int webfont_weight(uint8_t w)
++{
++	switch (w) {
++	case CSS_FONT_WEIGHT_100: return 100;
++	case CSS_FONT_WEIGHT_200: return 200;
++	case CSS_FONT_WEIGHT_300: return 300;
++	case CSS_FONT_WEIGHT_500: return 500;
++	case CSS_FONT_WEIGHT_600: return 600;
++	case CSS_FONT_WEIGHT_BOLD:
++	case CSS_FONT_WEIGHT_700: return 700;
++	case CSS_FONT_WEIGHT_800: return 800;
++	case CSS_FONT_WEIGHT_900: return 900;
++	default: return 400;
++	}
++}
++
++/* A new face changes text widths: forget the measured widths and the
++ * min/max-content widths of the whole box tree before the reformat. */
++static void webfont_invalidate(struct box *root)
++{
++	struct box *b = root;
++	while (b != NULL) {
++		b->max_width = UNKNOWN_MAX_WIDTH;
++		b->min_width = 0;
++		if (b->text != NULL) {
++			b->width = UNKNOWN_WIDTH;
++			b->space = UNKNOWN_WIDTH;
++		}
++		if (b->children != NULL) {
++			b = b->children;
++			continue;
++		}
++		while (b != NULL && b != root && b->next == NULL)
++			b = b->parent;
++		if (b == NULL || b == root)
++			break;
++		b = b->next;
++	}
++}
++
++static void webfont_finish(struct webfont_fetch *f)
++{
++	html_content *htmlc = f->htmlc;
++	struct webfont_fetch **p;
++
++	for (p = &fetches; *p != NULL; p = &(*p)->next) {
++		if (*p == f) {
++			*p = f->next;
++			break;
++		}
++	}
++	if (f->handle != NULL)
++		llcache_handle_release(f->handle);
++	for (unsigned i = 0; i < f->src_count; i++)
++		nsurl_unref(f->src[i]);
++	free(f);
++
++	htmlc->base.active--;
++	NSLOG(netsurf, INFO, "%d fetches active", htmlc->base.active);
++	if (htmlc->layout != NULL)
++		webfont_invalidate(htmlc->layout);
++	if (htmlc->base.status == CONTENT_STATUS_READY &&
++			htmlc->base.active == 0) {
++		/* all objects and faces have arrived */
++		content__reformat(&htmlc->base, false,
++				htmlc->base.available_width,
++				htmlc->base.available_height);
++		content_set_done(&htmlc->base);
++	} else if (htmlc->base.status == CONTENT_STATUS_DONE) {
++		content__reformat(&htmlc->base, false,
++				htmlc->base.available_width,
++				htmlc->base.available_height);
++	}
++}
++
++static nserror webfont_callback(llcache_handle *handle,
++		const llcache_event *event, void *pw)
++{
++	struct webfont_fetch *f = pw;
++	(void) handle;
++
++	switch (event->type) {
++	case LLCACHE_EVENT_DONE: {
++		size_t size = 0;
++		const uint8_t *data = llcache_handle_get_source_data(f->handle,
++				&size);
++		if (data == NULL || size == 0 ||
++				ciuki_webfont_add(f->family, f->weight,
++				f->italic, f->ranges, f->n_ranges, data,
++				size) != 0) {
++			NSLOG(netsurf, INFO, "web font %s rejected", f->family);
++			/* an unusable resource: the next source (4.3) */
++			if (webfont_next_source(f))
++				break;
++		}
++		webfont_finish(f);
++		break;
++	}
++	case LLCACHE_EVENT_ERROR:
++		if (!webfont_next_source(f))
++			webfont_finish(f);
++		break;
++	default:
++		break;
++	}
++	return NSERROR_OK;
++}
++
++static bool webfont_format_ok(css_font_face_format format, lwc_string *url)
++{
++	/* format() lists hints; any decodable one qualifies */
++	if (format & (CSS_FONT_FACE_FORMAT_WOFF2 | CSS_FONT_FACE_FORMAT_WOFF |
++			CSS_FONT_FACE_FORMAT_OPENTYPE))
++		return true;
++	if (format != CSS_FONT_FACE_FORMAT_UNSPECIFIED)
++		return false;
++	/* No format hint: trust the extension, refuse known others. */
++	size_t n = lwc_string_length(url);
++	const char *s = lwc_string_data(url);
++	return !(n > 4 && (strncasecmp(s + n - 4, ".eot", 4) == 0 ||
++			strncasecmp(s + n - 4, ".svg", 4) == 0));
++}
++
++static void webfont_face(const css_font_face *face, void *pw)
++{
++	struct webfont_scan *scan = pw;
++	html_content *htmlc = scan->htmlc;
++	lwc_string *family = NULL;
++	uint32_t count = 0;
++
++	if (scan->faces >= WEBFONT_MAX_FACES)
++		return;
++	if (css_font_face_get_font_family(face, &family) != CSS_OK ||
++			family == NULL ||
++			css_font_face_count_srcs(face, &count) != CSS_OK)
++		return;
++
++	struct webfont_fetch *f = calloc(1, sizeof(*f));
++	if (f == NULL)
++		return;
++	for (uint32_t i = 0; i < count && f->src_count < 4; i++) {
++		const css_font_face_src *src;
++		lwc_string *location = NULL;
++		nsurl *url;
++		if (css_font_face_get_src(face, i, &src) != CSS_OK ||
++				css_font_face_src_location_type(src) !=
++				CSS_FONT_FACE_LOCATION_TYPE_URI ||
++				css_font_face_src_get_location(src, &location) !=
++				CSS_OK || location == NULL)
++			continue;
++		if (!webfont_format_ok(css_font_face_src_format(src), location))
++			continue;
++		if (nsurl_create(lwc_string_data(location), &url) != NSERROR_OK)
++			continue;
++		f->src[f->src_count++] = url;
++	}
++	if (f->src_count == 0) {
++		free(f);
++		return;
++	}
++	f->htmlc = htmlc;
++	snprintf(f->family, sizeof(f->family), "%.*s",
++			(int) lwc_string_length(family),
++			lwc_string_data(family));
++	f->weight = webfont_weight(css_font_face_font_weight(face));
++	f->italic = css_font_face_font_style(face) != CSS_FONT_STYLE_NORMAL;
++	{
++		uint32_t n = 0;
++		const uint32_t *pairs = NULL;
++		if (css_font_face_unicode_ranges(face, &n, &pairs) == CSS_OK &&
++				n <= 64) {
++			memcpy(f->ranges, pairs, n * 2 * sizeof(uint32_t));
++			f->n_ranges = n;
++		}
++	}
++	f->next = fetches;
++	fetches = f;
++	htmlc->base.active++;
++	scan->faces++;
++	if (!webfont_next_source(f))
++		webfont_finish(f);
++}
++
++nserror html_webfonts_start(html_content *htmlc)
++{
++	struct webfont_scan scan = { htmlc, 0 };
++
++	for (unsigned i = 0; i < htmlc->stylesheet_count; i++) {
++		struct html_stylesheet *s = &htmlc->stylesheets[i];
++		css_stylesheet *sheet;
++		if (s->sheet == NULL || s->unused)
++			continue;
++		sheet = nscss_get_stylesheet(s->sheet);
++		if (sheet != NULL)
++			css_stylesheet_font_faces(sheet, webfont_face, &scan);
++	}
++	return NSERROR_OK;
++}
++
++void html_webfonts_abort(html_content *htmlc)
++{
++	struct webfont_fetch **p = &fetches;
++	while (*p != NULL) {
++		struct webfont_fetch *f = *p;
++		if (f->htmlc != htmlc) {
++			p = &f->next;
++			continue;
++		}
++		*p = f->next;
++		if (f->handle != NULL) {
++			llcache_handle_abort(f->handle);
++			llcache_handle_release(f->handle);
++		}
++		for (unsigned i = 0; i < f->src_count; i++)
++			nsurl_unref(f->src[i]);
++		htmlc->base.active--;
++		free(f);
++	}
++}
+--- /dev/null
++++ b/netsurf/content/handlers/html/webfont.h
+@@ -0,0 +1,24 @@
++/*
++ * Copyright 2026 CiukiOS contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ */
++
++/** \file Downloadable fonts (fx-browser2-webfonts), see webfont.c. */
++
++#ifndef NETSURF_HTML_WEBFONT_H
++#define NETSURF_HTML_WEBFONT_H
++
++struct html_content;
++
++/** Fetch the @font-face faces of the document's stylesheets. */
++nserror html_webfonts_start(struct html_content *htmlc);
++
++/** Abort the document's face fetches (content destruction). */
++void html_webfonts_abort(struct html_content *htmlc);
++
++#endif

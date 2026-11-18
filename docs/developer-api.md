@@ -964,6 +964,13 @@ trusted logon UI's input grant; code = CIUKI_SECURITY_SECURE_ATTENTION.
 
 ```c
 #define CIUKI_INPUT_ATTENTION 13
+```
+
+fx-usbhid: horizontal wheel (USB HID AC Pan, Linux REL_HWHEEL): value =
+signed detents, positive to the right (Windows WM_MOUSEHWHEEL sign).
+
+```c
+#define CIUKI_INPUT_HWHEEL 14
 #define CIUKI_KEY_VALUE_UP 0
 #define CIUKI_KEY_VALUE_DOWN 1
 #define CIUKI_KEY_VALUE_REPEAT 2
@@ -11175,6 +11182,30 @@ int ciuki_font_open(const char *path, struct ciuki_font_face **out);
 void ciuki_font_close(struct ciuki_font_face *);
 ```
 
+fx-browser2-webfonts: a face from memory (TrueType/OpenType, WOFF or
+WOFF2; the bytes are copied). set_next chains a face, not owned, whose
+glyphs serve code points the face lacks, before the system fallback list;
+cycles are refused.
+
+```c
+int ciuki_font_open_memory(const void *data, size_t length, struct ciuki_font_face **out);
+int ciuki_font_set_next(struct ciuki_font_face *, struct ciuki_font_face *next);
+```
+
+Path of the glyph fallback face (the DejaVu Sans list head) of a face from
+memory; the default is /System/fonts/DejaVuSans.ttf.
+
+```c
+int ciuki_font_set_fallback_path(struct ciuki_font_face *, const char *path);
+```
+
+unicode-range (CSS Fonts 4 section 4.5): at most 64 inclusive code point
+pairs; the face serves only those, 0 pairs means all.
+
+```c
+int ciuki_font_set_ranges(struct ciuki_font_face *, const uint32_t *pairs, unsigned count);
+```
+
 Declared OS/2 code-page ranges; missing/version-0 table returns ENOENT.
 
 ```c
@@ -11782,6 +11813,33 @@ struct ciuki_w32_display_args {
     struct ciuki_present_surface surface;
     uint32_t first, count, result, error;
 };
+```
+
+fx-hlfix: the copied-record rule for W32_DISPLAY, shared by the kernel's
+w32_record_validate (proc/win32/records.c) and the user-mode presenters'
+host fixtures, so a presenter can never emit a record the kernel refuses
+before dispatch. A damaged FRAME (count!=0, first=y<<16|x,
+count=height<<16|width) is a valid record; its bounds against the leased
+surface are checked by the FRAME handler (display_present.c frame_damage,
+EINVAL outside the surface). Before fx-hlfix the validator refused every
+damaged FRAME although fx-swpresent had implemented it, so USER's GDI
+presenter (fx-hlvideo) never reached the screen after its first frame.
+Returns 1 for a well-formed record, 0 otherwise.
+
+```c
+static inline int ciuki_w32_display_record_valid(const struct ciuki_w32_display_args *a)
+{
+    if (a->result || a->error || a->action<W32_DISPLAY_GRANT || a->action>W32_DISPLAY_CAPTURE) return 0;
+    if (a->action==W32_DISPLAY_GRANT) return !(a->token || a->generation || a->address || a->first || a->count);
+    if (a->mode || a->scale) return 0;
+    const unsigned char *surface=(const unsigned char *)&a->surface;
+    for (unsigned i=0;i<sizeof(a->surface);i++) if (surface[i]) return 0;
+    if (a->action==W32_DISPLAY_CAPTURE) return !(a->first || (!a->address && a->count));
+    if (a->action==W32_DISPLAY_FRAME)
+        return !a->count ? !a->first : (a->count&0xffffu) && (a->count>>16);
+    if (a->action!=W32_DISPLAY_PALETTE && (a->first || a->count)) return 0;
+    return !(a->action==W32_DISPLAY_REVOKE && a->address);
+}
 ```
 
 Desktop mode-selection helper: exact dimensions/depth, then exact integer
@@ -13674,10 +13732,12 @@ zero on hover), x/y are client coordinates. CANCEL follows focus loss,
 input resynchronization or resize. The application paints DU_CANVAS.
 G28: DU_POINTER_WHEEL (only for canvases with wheel_events set) reports the
 wheel: x is the signed number of detents (positive scrolls up), y the pointer's
-client y.
+client y. fx-usbhid: DU_POINTER_HWHEEL (same canvases) reports a USB mouse's
+horizontal wheel: x is the signed number of detents (positive scrolls right).
 
 ```c
-enum du_pointer_phase { DU_POINTER_DOWN, DU_POINTER_MOVE, DU_POINTER_UP, DU_POINTER_CANCEL, DU_POINTER_WHEEL };
+enum du_pointer_phase { DU_POINTER_DOWN, DU_POINTER_MOVE, DU_POINTER_UP, DU_POINTER_CANCEL, DU_POINTER_WHEEL,
+                        DU_POINTER_HWHEEL };
 enum { DU_HELP_F1 = 1, DU_HELP_CONTEXT = 2 };
 struct du_event {
     enum du_event_type type;

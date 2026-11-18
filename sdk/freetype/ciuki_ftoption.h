@@ -4,10 +4,13 @@
 #include <freetype/config/ftoption.h>
 #undef FT_CONFIG_OPTION_ENVIRONMENT_PROPERTIES
 #undef FT_CONFIG_OPTION_USE_LZW
-#undef FT_CONFIG_OPTION_USE_ZLIB
+/* fx-browser2-webfonts: WOFF uses FreeType's own zlib (src/gzip, not the
+ * system zlib); WOFF2 uses Google Brotli's decoder (third_party/brotli). */
 #undef FT_CONFIG_OPTION_SYSTEM_ZLIB
 #undef FT_CONFIG_OPTION_USE_BZIP2
-#undef FT_CONFIG_OPTION_USE_BROTLI
+#ifndef FT_CONFIG_OPTION_USE_BROTLI
+#define FT_CONFIG_OPTION_USE_BROTLI
+#endif
 #undef FT_CONFIG_OPTION_USE_PNG
 #undef FT_CONFIG_OPTION_USE_HARFBUZZ
 #undef FT_CONFIG_OPTION_MAC_FONTS
