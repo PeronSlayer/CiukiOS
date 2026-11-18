@@ -12,7 +12,7 @@
 enum input_type { INPUT_KEY = 1, INPUT_REL, INPUT_BTN, INPUT_TEXT, INPUT_RESYNC, INPUT_ABS };
 enum input_hid_type { INPUT_USAGE = 7, INPUT_CONSUMER, INPUT_JOY_AXIS,
     INPUT_JOY_HAT, INPUT_JOY_BUTTON, INPUT_DEVICE };
-enum input_axis { INPUT_X, INPUT_Y, INPUT_WHEEL };
+enum input_axis { INPUT_X, INPUT_Y, INPUT_WHEEL, INPUT_HWHEEL };   /* fx-usbhid: HWHEEL, USB only */
 enum input_button { INPUT_LEFT, INPUT_RIGHT, INPUT_MIDDLE, INPUT_SIDE, INPUT_EXTRA };
 enum input_source { INPUT_NATIVE = 1, INPUT_FIRMWARE, INPUT_USB };
 /* Live producers, independent of the boot-time i8042 activation result.

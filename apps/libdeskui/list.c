@@ -227,6 +227,21 @@ int du_list_wheel(struct du_widget *w, int detents)
     return changed;
 }
 
+/* fx-usbhid: the horizontal wheel (WM_MOUSEHWHEEL in Windows Vista's list
+ * view: positive scrolls right). List view moves by columns; details and
+ * trees with scrolling columns by SPI_GETWHEELSCROLLCHARS (3) characters
+ * of 8 pixels per detent. Nothing happens without a horizontal scroll bar. */
+int du_list_hwheel(struct du_widget *w, int detents)
+{
+    struct layout l=compute(w);
+    if (!l.has_h || !detents) return 0;
+    int columns=w->kind==DU_LISTVIEW && w->view!=DU_DETAILS;
+    int step=columns ? detents : detents*3*8;
+    int next=du_sb_clamp(w->hscroll+step,l.h.total,l.h.page);
+    int changed=next!=w->hscroll;
+    w->hscroll=next;
+    return changed;
+}
 int du_list_page(const struct du_widget *w)
 {
     struct layout l = compute(w);

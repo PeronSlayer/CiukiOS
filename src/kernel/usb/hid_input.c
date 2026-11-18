@@ -94,6 +94,7 @@ static unsigned locator(struct usb_device *d, struct usb_hid *h, unsigned *host)
     for (unsigned i=0;i<USB_HID_MAX;i++) if (&d->hid[i]==h) ii=i;
     *host=hi; return 1+(hi*USB_DEVICE_MAX+di)*USB_HID_MAX+ii;
 }
+unsigned usb_hid_locator(struct usb_device *d, struct usb_hid *h) { unsigned host; return locator(d,h,&host); }
 static void event(struct usb_device *d, struct usb_hid *h, unsigned type, unsigned code, int32_t value)
 {
     input_hid_event(type,code,value,h->reports->caps.device,d->generation,

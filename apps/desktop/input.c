@@ -551,7 +551,7 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
     }
     switch (e.type) {
     case CIUKI_INPUT_CONSUMER: {
-        if (e.lost_count!=CIUKI_HID_VERSION || e.code<1 || e.code>6 || e.value<0 || e.value>1) break;
+        if (e.lost_count!=CIUKI_HID_VERSION || e.code<1 || e.code>8 || e.value<0 || e.value>1) break;   /* fx-usbhid: 7/8 brightness */
         if (d->shell && desk_shell_consumer(d,(unsigned)e.code,e.value)) break;
         /* The native Music Player already owns media commands/playlist state.
          * Prefer its focused window, otherwise its most recent live window. */
@@ -685,6 +685,12 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
              * stdio buffering/flush can hold back the consumption record. */
             if (n>0 && n<(int)sizeof(record)) (void)write(STDERR_FILENO,record,(size_t)n);
         }
+        break;
+    case CIUKI_INPUT_HWHEEL:
+        /* fx-usbhid: a USB mouse's horizontal wheel (AC Pan) goes where the
+         * vertical wheel goes (Windows: WM_MOUSEHWHEEL to the focus window);
+         * DOS windows have no horizontal wheel. */
+        if (d->focus>=0 && !d->clients[d->focus].dosbox) route(d, d->focus, DESK_MOTION, &e);
         break;
     case CIUKI_INPUT_MOTION:
         if(d->shell && d->sh.cfg.mouse_trails>1 && !d->v3_cursor_id && !d->v3_cursor_hidden) {

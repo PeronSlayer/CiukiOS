@@ -18,6 +18,10 @@
 #define CIUKI_CONSUMER_PLAY_PAUSE 4u
 #define CIUKI_CONSUMER_NEXT 5u
 #define CIUKI_CONSUMER_PREVIOUS 6u
+/* fx-usbhid: USB consumer/keyboard brightness keys (HID Consumer 0x6F/0x70,
+ * Linux KEY_BRIGHTNESSUP/DOWN): one backlight step, as the Fn keys. */
+#define CIUKI_CONSUMER_BRIGHTNESS_UP 7u
+#define CIUKI_CONSUMER_BRIGHTNESS_DOWN 8u
 #define CIUKI_HID_KEYBOARD 1u
 #define CIUKI_HID_MOUSE 2u
 #define CIUKI_HID_CONSUMER 4u

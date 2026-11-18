@@ -1,0 +1,155 @@
+Linux v6.12 HID core (drivers/hid/hid-core.c, hid-input.c, hid-generic.c, hid-quirks.c),
+the headers they include and the HID selftest descriptors used by the CiukiOS host tests.
+Licensed under the GNU General Public License version 2 (COPYING.GPL-2). keycodemapdb
+(keycodemapdb/, commit 54788039c0b3486a8883090d6736c2500177af29) is dual licensed under
+GPL-2.0-or-later and BSD-3-Clause (keycodemapdb/LICENSE.BSD). Original per-file notices
+follow (first comment block of each file).
+
+Files: drivers/hid/hid-core.c
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ *  HID support for Linux
+ *
+ *  Copyright (c) 1999 Andreas Gal
+ *  Copyright (c) 2000-2005 Vojtech Pavlik <vojtech@suse.cz>
+ *  Copyright (c) 2005 Michael Haboustak <mike-@cinci.rr.com> for Concept2, Inc
+ *  Copyright (c) 2006-2012 Jiri Kosina
+ */
+
+Files: drivers/hid/hid-generic.c
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ *  HID support for Linux
+ *
+ *  Copyright (c) 1999 Andreas Gal
+ *  Copyright (c) 2000-2005 Vojtech Pavlik <vojtech@suse.cz>
+ *  Copyright (c) 2005 Michael Haboustak <mike-@cinci.rr.com> for Concept2, Inc
+ *  Copyright (c) 2007-2008 Oliver Neukum
+ *  Copyright (c) 2006-2012 Jiri Kosina
+ *  Copyright (c) 2012 Henrik Rydberg
+ */
+
+Files: drivers/hid/hid-ids.h
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+
+Files: drivers/hid/hid-input.c
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ *  Copyright (c) 2000-2001 Vojtech Pavlik
+ *  Copyright (c) 2006-2010 Jiri Kosina
+ *
+ *  HID to Linux Input mapping
+ */
+
+Files: drivers/hid/hid-quirks.c
+// SPDX-License-Identifier: GPL-2.0-or-later
+/*
+ *  HID quirks support for Linux
+ *
+ *  Copyright (c) 1999 Andreas Gal
+ *  Copyright (c) 2000-2005 Vojtech Pavlik <vojtech@suse.cz>
+ *  Copyright (c) 2005 Michael Haboustak <mike-@cinci.rr.com> for Concept2, Inc
+ *  Copyright (c) 2006-2007 Jiri Kosina
+ *  Copyright (c) 2007 Paul Walmsley
+ */
+
+Files: include/linux/hid-debug.h
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+
+Files: include/linux/hid.h
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+
+Files: include/linux/hid_bpf.h
+/* SPDX-License-Identifier: GPL-2.0+ */
+
+Files: include/linux/hiddev.h
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+
+Files: include/linux/hidraw.h
+/* SPDX-License-Identifier: GPL-2.0-only */
+
+Files: include/linux/input/elan-i2c-ids.h
+/* SPDX-License-Identifier: GPL-2.0-only */
+
+Files: include/linux/input.h
+/* SPDX-License-Identifier: GPL-2.0-only */
+
+Files: include/uapi/linux/hid.h
+/* SPDX-License-Identifier: GPL-2.0+ WITH Linux-syscall-note */
+
+Files: include/uapi/linux/hiddev.h
+/* SPDX-License-Identifier: GPL-2.0+ WITH Linux-syscall-note */
+
+Files: include/uapi/linux/hidraw.h
+/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
+
+Files: include/uapi/linux/input-event-codes.h
+/* SPDX-License-Identifier: GPL-2.0-only WITH Linux-syscall-note */
+
+Files: include/uapi/linux/input.h
+/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
+
+Files: tools/testing/selftests/hid/tests/test_apple_keyboard.py
+#!/bin/env python3
+# SPDX-License-Identifier: GPL-2.0
+# -*- coding: utf-8 -*-
+#
+# Copyright (c) 2019 Benjamin Tissoires <benjamin.tissoires@gmail.com>
+# Copyright (c) 2019 Red Hat, Inc.
+#
+
+Files: tools/testing/selftests/hid/tests/test_gamepad.py
+#!/bin/env python3
+# SPDX-License-Identifier: GPL-2.0
+# -*- coding: utf-8 -*-
+#
+# Copyright (c) 2019 Benjamin Tissoires <benjamin.tissoires@gmail.com>
+# Copyright (c) 2019 Red Hat, Inc.
+#
+
+Files: tools/testing/selftests/hid/tests/test_keyboard.py
+#!/bin/env python3
+# SPDX-License-Identifier: GPL-2.0
+# -*- coding: utf-8 -*-
+#
+# Copyright (c) 2018 Benjamin Tissoires <benjamin.tissoires@gmail.com>
+# Copyright (c) 2018 Red Hat, Inc.
+#
+
+Files: tools/testing/selftests/hid/tests/test_mouse.py
+#!/bin/env python3
+# SPDX-License-Identifier: GPL-2.0
+# -*- coding: utf-8 -*-
+#
+# Copyright (c) 2017 Benjamin Tissoires <benjamin.tissoires@gmail.com>
+# Copyright (c) 2017 Red Hat, Inc.
+#
+
+Files: keycodemapdb/LICENSE.BSD
+Copyright (c) Individual contributors.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+    1. Redistributions of source code must retain the above copyright notice,
+       this list of conditions and the following disclaimer.
+
+    2. Redistributions in binary form must reproduce the above copyright
+       notice, this list of conditions and the following disclaimer in the
+       documentation and/or other materials provided with the distribution.
+
+    3. Neither the name of the copyright holder nor the names of its contributors
+       may be used to endorse or promote products derived from this software
+       without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
