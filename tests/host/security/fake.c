@@ -170,7 +170,7 @@ static void deallocate(void *ctx, void *p, size_t n)
     free(p);
 }
 static int picture(void *ctx, uint32_t uid, const char *s)
-{ (void)ctx; (void)uid; return !*s || !strcmp(s, "catalogue/ciuki.png"); }
+{ (void)uid; return !*s || (!((struct fake *)ctx)->pictures_removed && !strcmp(s, "catalogue/ciuki.png")); }
 static int owner_auth(void *ctx) { return ((struct fake *)ctx)->deny_owner ? -EACCES : 0; }
 static int generation(void *ctx, uint64_t *g)
 { *g = ((struct fake *)ctx)->owner_generation; return 0; }

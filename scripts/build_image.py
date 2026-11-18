@@ -387,6 +387,32 @@ def desktop_license_payloads():
     return sources
 
 
+ACCOUNT_PICTURES = "/System/Assets/AccountPictures"   # libdeskui DU_ACCOUNT_PICTURE_ROOT, accounts ACCT_KERNEL_PICTURES
+
+
+def account_picture_payloads(folder=None):
+    """fx-acctpics: the account picture catalogue (assets/account-pictures).
+
+    Every committed conversion listed in sources.json, checked against its
+    recorded SHA-256 (hashlib directly: harnesses replace sha256() with a
+    fixture), plus the provenance README and the CC0 text. Returns
+    (sources, directories)."""
+    folder = folder or ROOT / "assets/account-pictures"
+    manifest = json.loads((folder / "sources.json").read_text())
+    sources = {}
+    for entry in manifest["pictures"]:
+        require(entry["license"] in ("CC0", "Public domain"), "account picture licence: " + entry["id"])
+        require(set(entry["outputs"]) == {f"{entry['id']}.qoi", *(f"{entry['id']}.{n}.qoi" for n in (64, 48, 32))},
+                "account picture sizes: " + entry["id"])
+        for name, expected in entry["outputs"].items():
+            path = folder / "catalogue" / name
+            require(hashlib.sha256(path.read_bytes()).hexdigest() == expected, "account picture hash: " + name)
+            sources[f"{ACCOUNT_PICTURES}/{name}"] = path
+    sources["/system/licenses/account-pictures-NOTICE.md"] = folder / "README.md"
+    sources["/system/licenses/account-pictures-CC0-1.0.txt"] = folder / "CC0-1.0.txt"
+    return sources, {ACCOUNT_PICTURES}
+
+
 def desktop_payloads():
     """Validate desktop/demo ELFs and the exact converted portrait independently."""
     spec = importlib.util.spec_from_file_location("build_desktop", ROOT / "apps/desktop/build_desktop.py")
@@ -418,6 +444,8 @@ def desktop_payloads():
                "/Programs/paint": DESKTOP / "paint", "/Programs/music": DESKTOP / "music", "/Programs/mplayer": DESKTOP / "mplayer",
                "/system/assets/ciuki-portrait.xrgb": DESKTOP / "ciuki-portrait.xrgb"}
     sources.update(desktop_license_payloads())
+    pictures, picture_directories = account_picture_payloads()   # fx-acctpics
+    sources.update(pictures)
     sources.update(radeon_firmware_payloads())
     # INCONLAT is the kernel's private A0h-FFh range, not a desktop CFN1 face.
     sources.update({f"/system/fonts/{p.name}": p for p in (ROOT / "assets/fonts/native").glob("*.CFN")
@@ -453,7 +481,7 @@ def desktop_payloads():
     sound_sources, sounds = sound_payloads()
     sources.update(sound_sources)
     metadata["sounds"] = sounds
-    return sources, {"/WINDOWS", "/WINDOWS/SPOOL", "/WINDOWS/COMMAND", "/Documents", "/Documents/Updates", "/Documents/Music", "/Documents/Pictures", "/system/sounds", "/system/cursors", "/Programs", "/System", "/System/Win32", "/System/hwids", "/System/firmware", "/System/cache", "/System/cache/wallpaper", "/System/cache/wallpaper/thumbnails", "/system/assets", "/system/icons", "/system/licenses", "/system/fonts", "/system/settings", "/system/wallpapers"}, metadata
+    return sources, {"/WINDOWS", "/WINDOWS/SPOOL", "/WINDOWS/COMMAND", "/Documents", "/Documents/Updates", "/Documents/Music", "/Documents/Pictures", "/system/sounds", "/system/cursors", "/Programs", "/System", "/System/Win32", "/System/hwids", "/System/firmware", "/System/cache", "/System/cache/wallpaper", "/System/cache/wallpaper/thumbnails", "/system/assets", "/system/icons", "/system/licenses", "/system/fonts", "/system/settings", "/system/wallpapers"} | picture_directories, metadata
 
 
 def radeon_firmware_payloads():

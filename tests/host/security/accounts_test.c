@@ -310,6 +310,24 @@ static void service(void)
     assert(fake_run(&s,2,&q,&r)==-EPERM && s.db.records[3].uid==1001 && !strcmp(s.db.records[3].name,"Bob"));
     fake_request(&q,ACCT_PICTURE,s.db.generation,1001,NULL,NULL); strcpy(q.picture,"catalogue/ciuki.png");
     assert(!fake_run(&s,2,&q,&r) && !strcmp(s.db.records[3].picture,"catalogue/ciuki.png"));
+    /* fx-acctpics: a chosen picture whose catalogue file later disappears
+     * (an update renamed it, an administrator deleted it) no longer stops the
+     * account database at the next start (the old -EIO locked every account
+     * out); the record keeps its name and the UI shows the default picture.
+     * Choosing a missing or malformed picture is still refused. */
+    restart(&f,&s); assert(!strcmp(s.db.records[3].picture,"catalogue/ciuki.png"));
+    f.pictures_removed=1; restart(&f,&s);
+    assert(s.available && !strcmp(s.db.records[3].picture,"catalogue/ciuki.png"));
+    fake_request(&q,ACCT_PICTURE,s.db.generation,1001,NULL,NULL); strcpy(q.picture,"catalogue/ciuki.png");
+    assert(fake_run(&s,2,&q,&r)==-EINVAL);
+    fake_request(&q,ACCT_PICTURE,s.db.generation,1001,NULL,NULL); strcpy(q.picture,"../secret");
+    assert(fake_run(&s,2,&q,&r)==-EINVAL);
+    fake_request(&q,ACCT_PICTURE,s.db.generation,1001,NULL,NULL);   /* empty: the default picture */
+    assert(!fake_run(&s,2,&q,&r) && !s.db.records[3].picture[0]);
+    f.pictures_removed=0;
+    fake_request(&q,ACCT_PICTURE,s.db.generation,1001,NULL,NULL); strcpy(q.picture,"catalogue/ciuki.png");
+    assert(!fake_run(&s,2,&q,&r) && !strcmp(s.db.records[3].picture,"catalogue/ciuki.png"));
+    puts("PASS fx-acctpics: a missing chosen picture keeps the database available; missing and malformed choices refused");
     fake_request(&q,ACCT_RENAME,s.db.generation,1001,"Robert",NULL); assert(!fake_run(&s,1,&q,&r));
     assert(!strcmp(s.db.records[3].name,"Robert"));
     fake_request(&q,ACCT_RENAME,s.db.generation,1001,"Bob",NULL); assert(!fake_run(&s,1,&q,&r));

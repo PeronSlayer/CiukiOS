@@ -23,6 +23,7 @@
 #include "builtin_link.h"
 #include "quickview.h"
 #include "l10n.h"
+#include "account_picture_query.h"   /* fx-acctpics */
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -323,6 +324,11 @@ static const uint32_t *large_icon(const char *name,int size)
 }
 const uint32_t *desk_shell_icon(const char *name, int size)
 {
+    /* fx-acctpics: an account picture comes from libdeskui's account picture
+     * cache through the icon worker; NULL while it loads (the worker's
+     * generation repaints), never a cached stand-in under its name. */
+    if (name && !strncmp(name,DU_ICON_ACCOUNT_PREFIX,sizeof(DU_ICON_ACCOUNT_PREFIX)-1))
+        return size==16 || size==22 || size==32 || size==48 ? du_icon_argb(name,(unsigned)size) : NULL;
     /* fx-exeicons: an absolute path names a file's own icon (libdeskui
      * fileicon.c); its type's icon stands in while the worker extracts it. */
     if (name && name[0]=='/') {
@@ -822,7 +828,13 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         char logoff_label[44];
         if (d->sh.profile.name[0]) snprintf(logoff_label,sizeof(logoff_label),C_("menu:start","&Log Off %.31s..."),d->sh.profile.name);
         else snprintf(logoff_label,sizeof(logoff_label),"%s",C_("menu:start without user","&Log Off..."));
-        item_text(m,logoff_label,"system-log-out",SH_ACT_LOGOFF,0,0);
+        /* fx-acctpics: Log Off names the account; it shows the account's
+         * picture too (account_picture_query.c), once the service answered. */
+        if (d->logon_session && desk_account_picture_refresh && desk_account_picture_icon) {
+            (void)desk_account_picture_refresh(d->wake,d->wake_ctx);
+            (void)desk_account_picture_icon(d->sh.account_icon,sizeof(d->sh.account_icon));
+        }
+        item_text(m,logoff_label,d->sh.account_icon[0] ? d->sh.account_icon : "system-log-out",SH_ACT_LOGOFF,0,0);
         if (d->sh.profile.name[0] && ((d->sh.users.flags&USERS_LOCK) || d->logon_session)) /* sec-user-03 */
             item_text(m, C_("menu:start","Loc&k"), "system-lock-screen", SH_ACT_LOCK, 0, 0);
         item_text(m, C_("menu:start","Sh&ut Down..."), "system-shutdown", SH_ACT_SHUTDOWN, 0, 0);
@@ -5976,7 +5988,10 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
         if (d->power.state==DESK_POWER_BUSY) push_button(&c, button_box(content, 1, 2), _("&Force"), 0);
         break;
     default:
-        du_icon_blit(&c, content.x + 14, content.y + 14, desk_shell_icon(du_message_icon_name(d->sh.message_kind), 32), 32, DU_ICON_NORMAL);
+        {   /* fx-acctpics: "Log Off CiukiOS" shows the account's picture (Windows XP's Log Off dialog shows the user's). */
+            const uint32_t *art=d->sh.confirm==SH_CONFIRM_LOGOFF && d->sh.account_icon[0] ? desk_shell_icon(d->sh.account_icon,32) : NULL;
+            du_icon_blit(&c, content.x + 14, content.y + 14, art ? art : desk_shell_icon(du_message_icon_name(d->sh.message_kind), 32), 32, DU_ICON_NORMAL);
+        }
         du_text_wrap(&c,(struct du_rect){content.x+60,content.y+16,content.w-76,content.h-67},d->v3_dialog_kind==1&&d->v3_details_open?d->v3_details:d->sh.message_text,SH_INK);
         if (d->sh.confirm) {   /* G2: Yes is the default button */
             if (d->sh.confirm==SH_CONFIRM_CLEANUP) {

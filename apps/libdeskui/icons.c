@@ -16,6 +16,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "deskui.h"
+#include "l10n.h"   /* fx-acctpics: the account pictures' display names */
 #include "../desktop/worker_role.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -402,6 +403,10 @@ static const struct du_icon *icon_load(const char *tango_name, unsigned size)
 {
     int slot = slot_of(size);
     if (!tango_name || slot < 0) return NULL;
+    /* fx-acctpics: "account-picture:<catalogue name>" is an account picture
+     * at an icon size (menus, dialogs, lists): account_picture.inc. */
+    if (!strncmp(tango_name, DU_ICON_ACCOUNT_PREFIX, sizeof(DU_ICON_ACCOUNT_PREFIX) - 1))
+        return du_account_picture(tango_name + sizeof(DU_ICON_ACCOUNT_PREFIX) - 1, 0, size, 0);
     const struct du_icon *ready=startup_icon(tango_name,size);
     if (ready) return ready;
     if (!strcmp(tango_name, DU_ICON_CIUKI)) return ciuki(slot);
@@ -568,3 +573,5 @@ const char *du_icon_store_name(unsigned index)
 { return icon_directory_ready() || index >= S.names ? NULL : string_at(le32(name_entry(index))); }
 
 const char *du_icon_notice(void) { return icon_directory_ready() ? NULL : string_at(S.notice); }
+
+#include "account_picture.inc"   /* fx-acctpics: after qoi() and area() */

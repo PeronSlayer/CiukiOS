@@ -303,6 +303,7 @@ struct desk_shell {
     int switch_origin;              /* fx-w98audit: 1 + the full-screen window Alt+Tab deactivated; Esc gives it back */
     int about_tab, about_scroll, shutdown_choice, shutdown_sel, message_kind;   /* shutdown_sel: SD_STANDBY/SD_SHUTDOWN/SD_RESTART radio */
     int confirm;                    /* G2: SH_CONFIRM_*, the message window asks Yes or No */
+    char account_icon[DU_ICON_ACCOUNT_NAME];   /* fx-acctpics: the session account's picture as an icon name, or empty */
     char run_text[DESK_RUN_MAX]; unsigned run_length;
     struct desk_run_ui *run;
     struct du_ui *text_editor, *text_editors[3], *shutdown_ui;

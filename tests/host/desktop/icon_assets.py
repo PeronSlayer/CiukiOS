@@ -52,7 +52,13 @@ def portrait():
 def defines():
     """Compiler flags that make icons.c use the pinned host copies."""
     return [f'-DDU_ICON_STORE_PATH="{store()}"', f'-DDU_ICON_PORTRAIT_PATH="{portrait()}"',
-            f'-DDU_ICON_STARTUP_PATH="{startup()}"']
+            f'-DDU_ICON_STARTUP_PATH="{startup()}"', f'-DDU_ACCOUNT_PICTURE_PATH="{account_pictures()}"']
+
+
+def account_pictures():
+    """fx-acctpics: the committed account picture catalogue (libdeskui
+    account_picture.inc reads it at /System/Assets/AccountPictures)."""
+    return ROOT / "assets/account-pictures/catalogue"
 
 
 def startup():

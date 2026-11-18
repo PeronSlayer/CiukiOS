@@ -5,7 +5,14 @@
  */
 enum { UA_LIST=1620, UA_HEAD, UA_LINE0, UA_LINE1, UA_LINE2, UA_TASK_HEAD, UA_TASK0=1630,
        UA_FORM_HEAD=1640, UA_NAME_LABEL, UA_NAME, UA_ADMIN, UA_OLD_LABEL, UA_OLD, UA_NEW_LABEL, UA_NEW, UA_CONFIRM_LABEL, UA_CONFIRM,
-       UA_GO, UA_CANCEL, UA_NOTE, UA_TEXT, UA_NOTE2, UA_PROPERTIES, UA_PASSWORD_GROUP, UA_PASSWORD_STATE };
+       UA_GO, UA_CANCEL, UA_NOTE, UA_TEXT, UA_NOTE2, UA_PROPERTIES, UA_PASSWORD_GROUP, UA_PASSWORD_STATE,
+       UA_PICTURES /* fx-acctpics: the Change Picture grid */ };
+/* fx-acctpics: account pictures (libdeskui account_picture.inc). The page
+ * shows the selected account's picture beside the list and a 16 px picture
+ * on every row; Properties shows it at 48 px; Change Picture is a grid of
+ * the catalogue (Windows XP "Pick a new picture for your account"). */
+#define UA_WELL 64                     /* the page's picture, inside a 2 px sunken frame */
+#define UA_PROPERTIES_PICTURE 48
 /* fx-accounts2: task 7 is Remove Password (a CPA_PASSWORD with both boxes
  * empty), as Windows XP's "Remove the password" task. */
 enum { UA_TASKS=8, UA_TASK_REMOVE=7 };
@@ -73,7 +80,9 @@ static void accounts_submit(struct cp_app *a, unsigned action)
     if ((w=accounts_widget(a,UA_ADMIN))) q->admin=!!w->value;
     if (action==CPA_CREATE) q->enable=1;
     if (action==CPA_ENABLE) { const struct cpa_record *r=accounts_target(a); q->enable=r && !(r->flags&CPA_ENABLED); }
-    if (action==CPA_PICTURE) q->picture[0]=0;   /* the default picture: no installed picture set yet */
+    /* fx-acctpics: the grid's choice, a catalogue name the service checks
+     * again; empty (no catalogue installed) keeps the default picture. */
+    if (action==CPA_PICTURE) snprintf(q->picture,sizeof(q->picture),"%s",a->account_picture);
     if (a->account_remove) { cpa_wipe(q->password,sizeof(q->password)); cpa_wipe(q->confirm,sizeof(q->confirm)); }
     int e=long_name ? -ENAMETOOLONG : a->host.accounts_begin(a->host.ctx,q);
     accounts_wipe(a);
@@ -130,15 +139,19 @@ static void accounts_build(struct cp_app *a)
         unsigned k=a->account_count++;
         snprintf(a->account_labels[k],sizeof(a->account_labels[k]),"%s",r->name);
         a->account_shown[k]=r->uid;
+        const struct du_icon *picture=du_account_picture(r->picture,r->uid,16,0);
         a->account_items[k]=(struct du_item){.text={a->account_labels[k],account_list_type(r),
-            r->flags&CPA_ENABLED ? C_("account status","Active") : C_("account status","Inactive")},.selected=r->uid==a->account_uid};
+            r->flags&CPA_ENABLED ? C_("account status","Active") : C_("account status","Inactive")},
+            .icon16=picture ? picture->argb : NULL,.selected=r->uid==a->account_uid};
     }
     /* This page has no tabs; layout starts at the client margin. */
     du_get(a->ui,C_TABS)->hidden=1;
     int line=accounts_line(), y=8, width=CP_WIDTH-16;
     add(a,DU_LABEL,UA_HEAD,8,y,width,line,v->self_admin ? _("Pick an account to change:") : _("Your account:"));
     y+=line+4;
-    struct du_widget *w=add(a,DU_LISTVIEW,UA_LIST,8,y,width,6*DU_ROW+4,"");
+    /* fx-acctpics: the list leaves room on its right for the picture well. */
+    int list_width=width-UA_WELL-12;
+    struct du_widget *w=add(a,DU_LISTVIEW,UA_LIST,8,y,list_width,6*DU_ROW+4,"");
     w->view=DU_DETAILS; w->items=a->account_items; w->count=a->account_count; w->column_count=3;
     w->inactive_selection=1;
     for(unsigned i=0;i<a->account_count;i++)if(a->account_items[i].selected)w->active=i;
@@ -153,7 +166,7 @@ static void accounts_build(struct cp_app *a)
     if (status<du_text_width(_("Status"))+14) status=du_text_width(_("Status"))+14;
     if (type<du_text_width(_("Type"))+14) type=du_text_width(_("Type"))+14;
     /* Keep the vertical scrollbar's room even when all 18 slots are used. */
-    name=width-type-status-20;
+    name=list_width-type-status-20;
     w->columns[0]=(struct du_column){_("Name"),name,0};
     w->columns[1]=(struct du_column){_("Type"),type,0};
     w->columns[2]=(struct du_column){_("Status"),status,0};
@@ -215,7 +228,18 @@ static void accounts_secret_paint(struct du_ui *u, void *ctx)
         cpa_wipe(mask,sizeof(mask));
     }
 }
-static void accounts_paint(struct cp_app *a) { (void)a; }
+/* fx-acctpics: the selected account's picture beside the list, in a sunken
+ * frame like the System page's portrait. */
+static void accounts_paint(struct cp_app *a)
+{
+    const struct du_widget *list=du_get(a->ui,UA_LIST);
+    const struct cpa_record *t=accounts_target(a);
+    if (!list || list->hidden || !t) return;
+    struct du_canvas *c=&a->ui->canvas;
+    int x=list->box.x+list->box.w+8, y=list->box.y;
+    du_edge(c,(struct du_rect){x,y,UA_WELL+4,UA_WELL+4},DU_SUNKEN);
+    du_account_picture_draw(c,x+2,y+2,UA_WELL,t->picture,t->uid,t->name,0);
+}
 static int accounts_secret_key(struct du_ui *u, unsigned code)
 {
     struct du_dialog *d=&u->dialog; struct cp_app *a=d->sheet_ctx;
@@ -243,6 +267,11 @@ static int accounts_accept(struct du_ui *u, int button, void *ctx)
     struct cp_app *a=ctx;
     if(!button && a->account_task) {
         unsigned action=account_actions[a->account_task-1];
+        if(action==CPA_PICTURE) {
+            const struct du_widget *grid=accounts_widget(a,UA_PICTURES);
+            const char *name=grid && grid->count ? du_account_picture_name(grid->active) : NULL;
+            snprintf(a->account_picture,sizeof(a->account_picture),"%s",name ? name : "");
+        }
         const struct cpa_record *t=accounts_target(a);
         if(!a->account_busy && cpa_allowed(&a->accounts,action,action==CPA_CREATE ? NULL : t)) {
             accounts_trace(a,"submit",action,1);accounts_submit(a,action);
@@ -252,6 +281,27 @@ static int accounts_accept(struct du_ui *u, int button, void *ctx)
 }
 static struct du_widget *accounts_control(struct cp_app *a, unsigned *slot, enum du_kind kind, int id, int y, int h, const char *label)
 { return du_property_control(a->ui,(*slot)++,kind,id,(struct du_rect){DESK_FRAME_BORDER+8,y,a->ui->dialog.box.w-2*DESK_FRAME_BORDER-16,h},label); }
+/* fx-acctpics: the catalogue as a 5 x 3 grid of 64 px pictures (96 px
+ * cells), centred in the form; arrows, Home/End and type-ahead move the
+ * choice, Enter presses OK. 0 when no catalogue picture can be read. */
+static int accounts_picture_grid(struct cp_app *a, unsigned *slot, int y, const struct cpa_record *t)
+{
+    const char *current=t ? du_account_picture_resolve(t->picture,t->uid) : NULL;
+    unsigned shown=0; int chosen=0;
+    for (unsigned i=0;i<DU_ACCOUNT_PICTURES;i++) {
+        const struct du_icon *p=du_account_picture(du_account_picture_name(i),0,64,DU_ACCOUNT_PICTURE_EXACT);
+        a->account_previews[i]=p ? p->argb : NULL; shown+=p!=NULL;
+        a->account_pictures[i]=(struct du_item){.text={du_account_picture_label(i)}};
+        if (current && !strcmp(current,du_account_picture_name(i))) chosen=(int)i;
+    }
+    if (!shown) return 0;
+    int inner=a->ui->dialog.box.w-2*DESK_FRAME_BORDER-16, w=5*96+4;
+    struct du_widget *g=du_property_control(a->ui,(*slot)++,DU_LISTVIEW,UA_PICTURES,
+        (struct du_rect){DESK_FRAME_BORDER+8+(inner-w)/2,y,w,3*96+4},"");
+    g->view=DU_THUMBS; g->items=a->account_pictures; g->count=DU_ACCOUNT_PICTURES; g->previews=a->account_previews;
+    g->active=(unsigned)chosen; g->selection_active=1;
+    return 1;
+}
 static void accounts_open_task(struct cp_app *a, unsigned k)
 {
     accounts_wipe(a);a->account_task=(int)k+1;a->account_note[0]=0;a->account_remove=k==UA_TASK_REMOVE;
@@ -284,12 +334,15 @@ static void accounts_open_task(struct cp_app *a, unsigned k)
         accounts_control(a,&slot,DU_LABEL,UA_CONFIRM_LABEL,y,line,_("Type the password again to confirm:"));y+=line+4;
         accounts_control(a,&slot,DU_CANVAS,UA_CONFIRM,y,24,"");y+=24+8;
     }
+    int pictures=action==CPA_PICTURE && accounts_picture_grid(a,&slot,y,t);
+    if(pictures) y+=3*96+4+8;
     const char *help=action==CPA_CREATE ? _("The name can have up to 20 characters, also spaces and accented letters, but not \" / \\ [ ] : ; | = , + * ? < >. The password is optional: any password up to 127 characters, the same in both boxes. Without a password the account logs on at this computer only, not over the network.") :
         action==CPA_RENAME ? _("The name can have up to 20 characters, also spaces and accented letters, but not \" / \\ [ ] : ; | = , + * ? < >. Another account cannot already have it.") :
         action==CPA_TYPE ? _("Administrators can change every setting; standard users only their own.") :
         remove ? _("Without a password the account logs on at this computer by pressing Enter, but it cannot log on over the network (SSH). You can set a password again at any time.") :
         action==CPA_PASSWORD ? _("Type any password, up to 127 characters, the same in both boxes. Leave both boxes empty for no password: the account then logs on at this computer only, not over the network.") :
-        action==CPA_PICTURE ? _("No account pictures are installed yet. The account shows the approved Ciuki portrait.") :
+        action==CPA_PICTURE ? (pictures ? _("Pick a picture with the mouse or the arrow keys. It appears on the Welcome screen, in the Start menu and in User Accounts.") :
+            _("No account pictures are installed. The account shows its initial.")) :
         action==CPA_ENABLE ? (t && t->flags&CPA_ENABLED ? _("The account will not appear on the Welcome screen and cannot log on.") :
             _("The account will appear on the Welcome screen.")) :
         _("The account is removed from this computer. Its documents and settings stay on the disk.");
@@ -302,7 +355,8 @@ static void accounts_open_task(struct cp_app *a, unsigned k)
     int bw=accounts_button_width(_("Cancel"));
     for(unsigned i=0;i<2;i++)d->items[i].box=(struct du_rect){d->box.x+d->box.w-DESK_FRAME_BORDER-8-(2-(int)i)*bw-(1-(int)i)*4,d->box.y+d->box.h-DESK_FRAME_BORDER-8-24,bw,24};
     d->focus=0;
-    for(unsigned i=4;i<d->count;i++)if(d->items[i].kind==DU_EDIT || d->items[i].kind==DU_CANVAS || d->items[i].kind==DU_CHECKBOX){d->focus=(int)i;break;}
+    for(unsigned i=4;i<d->count;i++)if(d->items[i].kind==DU_EDIT || d->items[i].kind==DU_CANVAS || d->items[i].kind==DU_CHECKBOX ||
+                                       d->items[i].kind==DU_LISTVIEW){d->focus=(int)i;break;}
 }
 static void accounts_properties_change(struct du_ui *u, const struct du_event *e, void *ctx)
 {
@@ -313,15 +367,28 @@ static void accounts_properties_change(struct du_ui *u, const struct du_event *e
     accounts_trace(a,"open",account_actions[k],1);
     du_dialog_close(u);accounts_open_task(a,k);
 }
+/* fx-acctpics: the account's picture left of its name, type and state. */
+static void accounts_properties_paint(struct du_ui *u, void *ctx)
+{
+    struct cp_app *a=ctx; const struct cpa_record *t=accounts_target(a);
+    for (unsigned i=4;t && i<u->dialog.count;i++) if (u->dialog.items[i].id==UA_LINE0) {
+        struct du_rect r=u->dialog.items[i].box;
+        du_account_picture_draw(&u->canvas,r.x-UA_PROPERTIES_PICTURE-8,r.y,UA_PROPERTIES_PICTURE,t->picture,t->uid,t->name,0);
+        break;
+    }
+}
 static void accounts_properties(struct cp_app *a)
 {
     const struct cpa_record *t=accounts_target(a);if(!t)return;
     const char *buttons[]={_("Close")};int line=accounts_line(),y=8;unsigned slot=4;
-    du_form_dialog(a->ui,UA_PROPERTIES,_("Properties"),"",CP_WIDTH-16,DESK_FRAME_TITLE+6*(24+8)+3*line+48,buttons,1,0);
-    struct du_dialog *d=&a->ui->dialog;d->changed=accounts_properties_change;d->sheet_ctx=a;
-    accounts_control(a,&slot,DU_LABEL,UA_LINE0,y,line,t->name);y+=line+4;
-    accounts_control(a,&slot,DU_LABEL,UA_LINE1,y,line,account_type(t));y+=line+4;
-    accounts_control(a,&slot,DU_LABEL,UA_LINE2,y,line,t->flags&CPA_ENABLED ? _("The account is on.") : _("The account is off."));y+=line+8;
+    int rows=3*(line+4)+4;
+    if(rows<UA_PROPERTIES_PICTURE+8) rows=UA_PROPERTIES_PICTURE+8;
+    du_form_dialog(a->ui,UA_PROPERTIES,_("Properties"),"",CP_WIDTH-16,DESK_FRAME_TITLE+6*(24+8)+rows+40,buttons,1,0);
+    struct du_dialog *d=&a->ui->dialog;d->changed=accounts_properties_change;d->sheet_ctx=a;d->paint=accounts_properties_paint;
+    int text_x=DESK_FRAME_BORDER+8+UA_PROPERTIES_PICTURE+8, text_w=d->box.w-DESK_FRAME_BORDER-8-text_x;
+    const char *lines[3]={t->name,account_type(t),t->flags&CPA_ENABLED ? _("The account is on.") : _("The account is off.")};
+    for(unsigned i=0;i<3;i++) du_property_control(a->ui,slot++,DU_LABEL,UA_LINE0+(int)i,(struct du_rect){text_x,y+(int)i*(line+4),text_w,line},lines[i]);
+    y+=rows;
     const unsigned tasks[]={1,4,3,5,6};
     const char *labels[]={C_("dialog:accounts properties","Change the &name"),C_("dialog:accounts properties","Change the account &type"),
         C_("dialog:accounts properties","Change the p&icture"),t->flags&CPA_ENABLED ? C_("dialog:accounts properties","Turn o&ff the account") :

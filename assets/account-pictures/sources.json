@@ -1,0 +1,562 @@
+{
+ "schema": 1,
+ "converter": "assets/account-pictures/convert.py",
+ "pillow": "13.0.0",
+ "pictures": [
+  {
+   "id": "dog",
+   "name_en": "Dog",
+   "name_it": "Cane",
+   "title": "Staffordshire-bull-terrier-puppy-fawn-2166763.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Staffordshire-bull-terrier-puppy-fawn-2166763.jpg",
+   "original_url": "https://upload.wikimedia.org/wikipedia/commons/3/3a/Staffordshire-bull-terrier-puppy-fawn-2166763.jpg",
+   "original_size": [
+    2468,
+    2454
+   ],
+   "original_sha1": "43f2e8190c52a37730ff1b7dc6fde7421b5dc1a3",
+   "author": "Olga Fučíková",
+   "credit": "https://pixabay.com/photos/puppy-staffordshire-bull-terrier-dog-2166763/",
+   "license": "CC0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+   "uploaded": "2019-04-08",
+   "downloaded": "2026-11-18",
+   "source_kind": "rendition",
+   "source_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/3/3a/Staffordshire-bull-terrier-puppy-fawn-2166763.jpg/1280px-Staffordshire-bull-terrier-puppy-fawn-2166763.jpg",
+   "source_size": [
+    1280,
+    1273
+   ],
+   "source_sha256": "1372eacc22fcd8ed6486b379096647ff95ce4d9176e50e8b33398d9d7422205a",
+   "crop": [
+    190,
+    270,
+    830
+   ],
+   "outputs": {
+    "dog.qoi": "bbc8d037f214679c7210c1b2f50b63faaae82bec2178afed356b47d3df08e2f0",
+    "dog.64.qoi": "62d692268ac8b8e7fb6251bd4042a6361e81d758c3ebdd211da491fefc02c5c0",
+    "dog.48.qoi": "9216a139ca31794e9bb62b73ffdb4f4c6b2cb109eac14ca794b1c5b1a92a0af3",
+    "dog.32.qoi": "805e5d56bc616cf2d0206d9999c72b980c6cfe0a73bfbbc896427a3b54f83c60"
+   }
+  },
+  {
+   "id": "cat",
+   "name_en": "Cat",
+   "name_it": "Gatto",
+   "title": "Red tabby staring at the camera.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Red_tabby_staring_at_the_camera.jpg",
+   "original_url": "https://upload.wikimedia.org/wikipedia/commons/0/09/Red_tabby_staring_at_the_camera.jpg",
+   "original_size": [
+    2396,
+    2710
+   ],
+   "original_sha1": "a38ce3e9227df030626254751a379789ef6999a5",
+   "author": "Roc0ast3r",
+   "credit": "Own work",
+   "license": "CC0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+   "uploaded": "2024-01-29",
+   "downloaded": "2026-11-18",
+   "source_kind": "original",
+   "source_url": "https://upload.wikimedia.org/wikipedia/commons/0/09/Red_tabby_staring_at_the_camera.jpg",
+   "source_size": [
+    2396,
+    2710
+   ],
+   "source_sha256": "d61cc3e08feb1f178fb39a83b90b473d196955df364091e9dbfb7c6cbc418e14",
+   "crop": [
+    198,
+    84,
+    2000
+   ],
+   "outputs": {
+    "cat.qoi": "a3c976e6d9248a8ee390a59b2bcd927620b596394b385747495ae044f533d51a",
+    "cat.64.qoi": "ba9ab9c537a4d0f45016a3b5a8084eb6598793b817cf41e95e1d5493da62d54c",
+    "cat.48.qoi": "f64ad95b6b54edf42705c97fe410b8b6bd843c90263fa20d1293b8351214591f",
+    "cat.32.qoi": "7c29da7486ce69e03a211e38ae2bee12665fb55bab5a3d3a903dab3331140ae3"
+   }
+  },
+  {
+   "id": "horse",
+   "name_en": "Horse",
+   "name_it": "Cavallo",
+   "title": "Beautiful Brown Horse (198516275).jpeg",
+   "page": "https://commons.wikimedia.org/wiki/File:Beautiful_Brown_Horse_(198516275).jpeg",
+   "original_url": "https://upload.wikimedia.org/wikipedia/commons/8/89/Beautiful_Brown_Horse_%28198516275%29.jpeg",
+   "original_size": [
+    1357,
+    2048
+   ],
+   "original_sha1": "33b883184af792453c810316060e7a62bf2e917a",
+   "author": "Halyna Feshchak",
+   "credit": "Imported from 500px (archived version) by the Archive Team. (detail page)",
+   "license": "CC0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+   "uploaded": "2018-08-09",
+   "downloaded": "2026-11-18",
+   "source_kind": "rendition",
+   "source_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/8/89/Beautiful_Brown_Horse_%28198516275%29.jpeg/1280px-Beautiful_Brown_Horse_%28198516275%29.jpeg",
+   "source_size": [
+    1280,
+    1932
+   ],
+   "source_sha256": "1f82ea828e15dc522bf46e812d48238b315e78bc51d2305fed58b0a3dd32d5c5",
+   "crop": [
+    60,
+    130,
+    900
+   ],
+   "outputs": {
+    "horse.qoi": "362134d9a61fe710125ba173741c752cc83fabeee994c9084ecc8d338dd296e7",
+    "horse.64.qoi": "1641451a67134c0b314b1468349b8a7ad8d507ebfe5da67241861c1854a5fe4c",
+    "horse.48.qoi": "15cf31cc3cf0475e95befcfa1322f5d2055c9a85f1c15509cefbaee00271ae28",
+    "horse.32.qoi": "7d3896518e167657ae4f46e364ab877d1c969c40c985f0caf121b3948b659321"
+   }
+  },
+  {
+   "id": "fish",
+   "name_en": "Fish",
+   "name_it": "Pesce",
+   "title": "Aquarium tropical de Pierrefitte-Nestalas 03082018 Carassius auratus Lionhead goldfish 3.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Aquarium_tropical_de_Pierrefitte-Nestalas_03082018_Carassius_auratus_Lionhead_goldfish_3.jpg",
+   "original_url": "https://upload.wikimedia.org/wikipedia/commons/a/a8/Aquarium_tropical_de_Pierrefitte-Nestalas_03082018_Carassius_auratus_Lionhead_goldfish_3.jpg",
+   "original_size": [
+    3088,
+    3088
+   ],
+   "original_sha1": "ba9cdcafea04ab6a697596c6d0ffc8dc7b071361",
+   "author": "Vassil",
+   "credit": "Own work",
+   "license": "CC0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+   "uploaded": "2018-08-27",
+   "downloaded": "2026-11-18",
+   "source_kind": "rendition",
+   "source_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/a8/Aquarium_tropical_de_Pierrefitte-Nestalas_03082018_Carassius_auratus_Lionhead_goldfish_3.jpg/1280px-Aquarium_tropical_de_Pierrefitte-Nestalas_03082018_Carassius_auratus_Lionhead_goldfish_3.jpg",
+   "source_size": [
+    1280,
+    1280
+   ],
+   "source_sha256": "d5595bb111d1ea2148a4948503343163f7aba05c15ee79ac1f468806b77ffe94",
+   "crop": [
+    140,
+    140,
+    1000
+   ],
+   "outputs": {
+    "fish.qoi": "12d5a702618fadee76f764b5af3a72d212a21eb5a7b14c59a5034af245a6703e",
+    "fish.64.qoi": "09319ef810384108c10c8bd8bc072f82be4cdeb42f001928675e46e39cdf7e96",
+    "fish.48.qoi": "86b4bda76c1a2462f0d053a43cb188f81126301385c2927933f8f804c36276e7",
+    "fish.32.qoi": "29a7822485b7d88271f87f45b29d6cd69a46845bcdcaa3758985ac4625ce2b30"
+   }
+  },
+  {
+   "id": "butterfly",
+   "name_en": "Butterfly",
+   "name_it": "Farfalla",
+   "title": "Common Jezebel Delias eucharis by kadavoor 3.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Common_Jezebel_Delias_eucharis_by_kadavoor_3.jpg",
+   "original_url": "https://upload.wikimedia.org/wikipedia/commons/9/96/Common_Jezebel_Delias_eucharis_by_kadavoor_3.jpg",
+   "original_size": [
+    2701,
+    1920
+   ],
+   "original_sha1": "9a5fed1aef4c0ed6b57bdeaec76d6815f2949f01",
+   "author": "Jeevan Jose, Kerala, India",
+   "credit": "Own work",
+   "license": "CC0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+   "uploaded": "2014-04-13",
+   "downloaded": "2026-11-18",
+   "source_kind": "original",
+   "source_url": "https://upload.wikimedia.org/wikipedia/commons/9/96/Common_Jezebel_Delias_eucharis_by_kadavoor_3.jpg",
+   "source_size": [
+    2701,
+    1920
+   ],
+   "source_sha256": "70aae71b4c6ff590bc832697e8f6ae35232208ac0e3ad69eaf71963103fa16fd",
+   "crop": [
+    100,
+    120,
+    1800
+   ],
+   "outputs": {
+    "butterfly.qoi": "c93516ffffd016c586794090b76db74c398e21b4b8ba504170cd37a1ed2f7181",
+    "butterfly.64.qoi": "0c8d6c90486075f015b911aa705820801349b1cc1e133449a83574100592e7fd",
+    "butterfly.48.qoi": "f510e0a354a02e6883f90ee277bf216966aaee61e2346c0480bc6457f2201d36",
+    "butterfly.32.qoi": "aa90d56949d87c5a4f9b2f0b7698dfed9bcbba2dbdfb299cb567b748d8a250a1"
+   }
+  },
+  {
+   "id": "duck",
+   "name_en": "Duck",
+   "name_it": "Anatra",
+   "title": "Anas platyrhynchos in Montreal, Canada.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Anas_platyrhynchos_in_Montreal,_Canada.jpg",
+   "original_url": "https://upload.wikimedia.org/wikipedia/commons/0/07/Anas_platyrhynchos_in_Montreal%2C_Canada.jpg",
+   "original_size": [
+    8256,
+    5504
+   ],
+   "original_sha1": "9170b057aa1815ad27b91bb10af201cbb87eb74b",
+   "author": "Wilfredor",
+   "credit": "Own work",
+   "license": "CC0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+   "uploaded": "2026-11-17",
+   "downloaded": "2026-11-18",
+   "source_kind": "rendition",
+   "source_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/0/07/Anas_platyrhynchos_in_Montreal%2C_Canada.jpg/1280px-Anas_platyrhynchos_in_Montreal%2C_Canada.jpg",
+   "source_size": [
+    1280,
+    853
+   ],
+   "source_sha256": "892fbb698c8403d0b322ddf0c6df103e4fafca541d51d6b84be36a34c2adbfe2",
+   "crop": [
+    200,
+    0,
+    853
+   ],
+   "outputs": {
+    "duck.qoi": "dce34c203798ac47adb2e6039ea3fecba2ca1299ec55c487b055bdb850a56d48",
+    "duck.64.qoi": "fb8396d26c559cdd4c4c29974933e19915ca6ef52f81def6207a763a4f466dd1",
+    "duck.48.qoi": "2ef784e21c638e2f8e7a1e2dfabc7be614df83ba0276d895d86d613ebdc4649e",
+    "duck.32.qoi": "4554d350525fdf9f9cee343d10b9adc0e63c04e6c15d35715d689840ba2a0d5a"
+   }
+  },
+  {
+   "id": "sunflower",
+   "name_en": "Sunflower",
+   "name_it": "Girasole",
+   "title": "Helianthus annuus - Jardin universitaire Roger-Van den Hende, Quebec 22.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Helianthus_annuus_-_Jardin_universitaire_Roger-Van_den_Hende,_Quebec_22.jpg",
+   "original_url": "https://upload.wikimedia.org/wikipedia/commons/7/75/Helianthus_annuus_-_Jardin_universitaire_Roger-Van_den_Hende%2C_Quebec_22.jpg",
+   "original_size": [
+    7119,
+    5295
+   ],
+   "original_sha1": "e29e47d1a1b67d92ac0ab0d986087b5cec57db1e",
+   "author": "Wilfredor",
+   "credit": "Own work",
+   "license": "CC0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+   "uploaded": "2022-08-14",
+   "downloaded": "2026-11-18",
+   "source_kind": "rendition",
+   "source_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/75/Helianthus_annuus_-_Jardin_universitaire_Roger-Van_den_Hende%2C_Quebec_22.jpg/1280px-Helianthus_annuus_-_Jardin_universitaire_Roger-Van_den_Hende%2C_Quebec_22.jpg",
+   "source_size": [
+    1280,
+    952
+   ],
+   "source_sha256": "9be8fe67ed746cc00f19a4a2e52af7ef7a018c2f77f24051fbd70f927fa9ef44",
+   "crop": [
+    210,
+    40,
+    860
+   ],
+   "outputs": {
+    "sunflower.qoi": "666e1d286cd3d726c02899b9e21ad110a0267313008789ce61d4534c8162a3e2",
+    "sunflower.64.qoi": "d1faf90023300045ef2ad2409ada1e0ecb9dc34a850b2848b91ad3ae4cabb17e",
+    "sunflower.48.qoi": "1389f10b9a500e1750f42f02f64adb36daaf335f14712bc2c38c170a2a4f6b98",
+    "sunflower.32.qoi": "596db834a2745451c7dcd80d88a1bc47b5e71885b2436d04a95caf60f50c88f5"
+   }
+  },
+  {
+   "id": "leaf",
+   "name_en": "Leaf",
+   "name_it": "Foglia",
+   "title": "Red maple leaf on a white background.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Red_maple_leaf_on_a_white_background.jpg",
+   "original_url": "https://upload.wikimedia.org/wikipedia/commons/4/45/Red_maple_leaf_on_a_white_background.jpg",
+   "original_size": [
+    8256,
+    5504
+   ],
+   "original_sha1": "7232683cb86eb7adf86b48a9c070612a576b344b",
+   "author": "Wilfredor",
+   "credit": "Own work",
+   "license": "CC0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+   "uploaded": "2024-12-23",
+   "downloaded": "2026-11-18",
+   "source_kind": "rendition",
+   "source_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/45/Red_maple_leaf_on_a_white_background.jpg/1280px-Red_maple_leaf_on_a_white_background.jpg",
+   "source_size": [
+    1280,
+    853
+   ],
+   "source_sha256": "1acf5d8af1556dfbd3011f316d29d1cbe9cc9e3de839436b4c744a7fc7d8da40",
+   "crop": [
+    360,
+    189,
+    560
+   ],
+   "outputs": {
+    "leaf.qoi": "00ea97a2030aa8a1e7509bd4120c626a891b9ee49169288452cf6f3909194b1f",
+    "leaf.64.qoi": "90fe7894ae1e05af92089fffa862e95942a2237e7dfc260b69c756d35bed58ed",
+    "leaf.48.qoi": "ea64a23e231418b22a31f9a05fa6b1c3e9604d2297f0ce0d58fedd0529b6a99f",
+    "leaf.32.qoi": "ef628553c1ab557e79a9fe9389c66f1eaca8865e69510c9869119946855cc689"
+   }
+  },
+  {
+   "id": "mountain",
+   "name_en": "Mountain",
+   "name_it": "Montagna",
+   "title": "Rainier20200906.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Rainier20200906.jpg",
+   "original_url": "https://upload.wikimedia.org/wikipedia/commons/f/f9/Rainier20200906.jpg",
+   "original_size": [
+    5611,
+    3741
+   ],
+   "original_sha1": "5874a98532703f71532ca258763865b3b8aaefe9",
+   "author": "Caleb Riston",
+   "credit": "Own work",
+   "license": "CC0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+   "uploaded": "2024-05-09",
+   "downloaded": "2026-11-18",
+   "source_kind": "rendition",
+   "source_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f9/Rainier20200906.jpg/1280px-Rainier20200906.jpg",
+   "source_size": [
+    1280,
+    853
+   ],
+   "source_sha256": "6b6b8f2a63cd1eee9f3b360f2f4c9eeecff49cd9ac1b13271716d86cea434fd0",
+   "crop": [
+    330,
+    180,
+    620
+   ],
+   "outputs": {
+    "mountain.qoi": "947e75c3ab5ad030f02a9b33a5ae2be61eb43b7bec27a5ccd662e3c7c94666d4",
+    "mountain.64.qoi": "a33e3c4fb9c1b7084854349dff30b23da911e4c39608c0a07fcda5be4e65b3fd",
+    "mountain.48.qoi": "577da14d4961fb124b0282001508827929b8566da9649243f8d941b0c330070d",
+    "mountain.32.qoi": "240fc4a8e21bbe323e2078c20819e731fee16f3fd41c459b09633d24584a581d"
+   }
+  },
+  {
+   "id": "guitar",
+   "name_en": "Guitar",
+   "name_it": "Chitarra",
+   "title": "Early-style steel-string acoustic guitar engraving signs (2013-05-19 by Hans Braxmeier) pixabay - 122816.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Early-style_steel-string_acoustic_guitar_engraving_signs_(2013-05-19_by_Hans_Braxmeier)_pixabay_-_122816.jpg",
+   "original_url": "https://upload.wikimedia.org/wikipedia/commons/0/07/Early-style_steel-string_acoustic_guitar_engraving_signs_%282013-05-19_by_Hans_Braxmeier%29_pixabay_-_122816.jpg",
+   "original_size": [
+    4000,
+    3000
+   ],
+   "original_sha1": "86531b72559b4e1d27f96cf56c3e764490ce1633",
+   "author": "Hans Braxmeier (Hans) from Neu-Ulm, Deutschland",
+   "credit": "Guitar, Engraving(122816)",
+   "license": "CC0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+   "uploaded": "2015-05-06",
+   "downloaded": "2026-11-18",
+   "source_kind": "rendition",
+   "source_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/0/07/Early-style_steel-string_acoustic_guitar_engraving_signs_%282013-05-19_by_Hans_Braxmeier%29_pixabay_-_122816.jpg/1280px-Early-style_steel-string_acoustic_guitar_engraving_signs_%282013-05-19_by_Hans_Braxmeier%29_pixabay_-_122816.jpg",
+   "source_size": [
+    1280,
+    960
+   ],
+   "source_sha256": "36a8c0e63c32ea9e783b2a7172cac878f572e1b7e7dc6061a1a25dc5f1bae2da",
+   "crop": [
+    260,
+    0,
+    960
+   ],
+   "outputs": {
+    "guitar.qoi": "fc0b6d88578b60913cdb56520732177f6d6e44f9e10ee0fad44f128ff1d3eb9d",
+    "guitar.64.qoi": "5898c74cf18f675f6483099ce658918ab9d4e1c179a05ca1d4cb95926c6ec081",
+    "guitar.48.qoi": "ffffacbe5dea4b81145eddc083db92c32ee1364530f0e9e217f52b58e92b8189",
+    "guitar.32.qoi": "20d9fda4b4e3b4ec6961fe1816cb4e3d251eb31585313ea47a89d5b12a5f7830"
+   }
+  },
+  {
+   "id": "chess",
+   "name_en": "Chess",
+   "name_it": "Scacchi",
+   "title": "Vintage chess pieces (Unsplash).jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Vintage_chess_pieces_(Unsplash).jpg",
+   "original_url": "https://upload.wikimedia.org/wikipedia/commons/d/d3/Vintage_chess_pieces_%28Unsplash%29.jpg",
+   "original_size": [
+    4784,
+    3189
+   ],
+   "original_sha1": "a4be54a89df98318a0b6c439f6d67bc69a421db6",
+   "author": "Lou Levit loulevit",
+   "credit": "http://unsplash.com/photos/B4op5oZ4x5Q\narchive copy at the Wayback Machine\n\nImage at the Wayback Machine",
+   "license": "CC0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+   "uploaded": "2017-05-15",
+   "downloaded": "2026-11-18",
+   "source_kind": "rendition",
+   "source_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d3/Vintage_chess_pieces_%28Unsplash%29.jpg/1280px-Vintage_chess_pieces_%28Unsplash%29.jpg",
+   "source_size": [
+    1280,
+    853
+   ],
+   "source_sha256": "85d9bee4cb634e723a48d09b7a9a009e54995be6c446efe1d983f5374e8daceb",
+   "crop": [
+    150,
+    130,
+    600
+   ],
+   "outputs": {
+    "chess.qoi": "ab65678eced94b0d75046b8f43dd97488b04b7fffa22dce7c0859a1e1a45399f",
+    "chess.64.qoi": "dd6decd5845778b43a5fa3c4f2e9422903c249c03c012b7b5c9c137bd1029bde",
+    "chess.48.qoi": "b6c0cd53d848b9292603cd0f7a1f85482e8c5cf75d51c9a06a5a255097fde2e9",
+    "chess.32.qoi": "9bc417130804ffe68d8b0dbda3fff771b5377882f6466e9629c9191195a538de"
+   }
+  },
+  {
+   "id": "football",
+   "name_en": "Football",
+   "name_it": "Pallone",
+   "title": "Soccer ball on ground.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Soccer_ball_on_ground.jpg",
+   "original_url": "https://upload.wikimedia.org/wikipedia/commons/1/1e/Soccer_ball_on_ground.jpg",
+   "original_size": [
+    1600,
+    1200
+   ],
+   "original_sha1": "9f82bb5a8f1f917fb3b6dabea541db7ba8d3ae8e",
+   "author": "Petey21",
+   "credit": "Own work",
+   "license": "CC0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+   "uploaded": "2014-06-19",
+   "downloaded": "2026-11-18",
+   "source_kind": "rendition",
+   "source_url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/1/1e/Soccer_ball_on_ground.jpg/1280px-Soccer_ball_on_ground.jpg",
+   "source_size": [
+    1280,
+    960
+   ],
+   "source_sha256": "96c87897cfe8c696448829e44125d865a937de2b77df92bdce0bc191400015a2",
+   "crop": [
+    204,
+    140,
+    820
+   ],
+   "outputs": {
+    "football.qoi": "048f6d55821579e80cada0f6599bd2289f70577617c9c1742f044a16ceff9c68",
+    "football.64.qoi": "7a0b48b6d72eee29723cced33e14b65aa06ede09ec40045eec6d1bfee56c0562",
+    "football.48.qoi": "a529d5d07fec4ff95d32af4726f0943c45c8c7eb9178f5c7073ec39ae89dc4b8",
+    "football.32.qoi": "e8ce0dbbc11391b7716f7f479762ffebe6d25c96c36a5342005b1f16db36e20b"
+   }
+  },
+  {
+   "id": "car",
+   "name_en": "Car",
+   "name_it": "Auto",
+   "title": "Red car toy.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Red_car_toy.jpg",
+   "original_url": "https://upload.wikimedia.org/wikipedia/commons/6/66/Red_car_toy.jpg",
+   "original_size": [
+    4592,
+    3056
+   ],
+   "original_sha1": "ecf7992b0ea2f4d0dba268914c429ec0ef254b3c",
+   "author": "Jebulon",
+   "credit": "Own work",
+   "license": "CC0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+   "uploaded": "2011-08-16",
+   "downloaded": "2026-11-18",
+   "source_kind": "original",
+   "source_url": "https://upload.wikimedia.org/wikipedia/commons/6/66/Red_car_toy.jpg",
+   "source_size": [
+    4592,
+    3056
+   ],
+   "source_sha256": "984cc79692508c5e4d1478d6c956b6bbb6ef6343ff34376f0ab4fc079f1e73f0",
+   "crop": [
+    850,
+    0,
+    3056
+   ],
+   "outputs": {
+    "car.qoi": "b62f0352adb74e3b6138d405892af4ee68bbca350d8b3789cba5449490290260",
+    "car.64.qoi": "68b7257b1a7b6dc6f23d628f2f987faa6448bb4611cd339e9c3668e016dc343a",
+    "car.48.qoi": "ef1724c53b8088519d4fe9b5ef3482b19a2c8e9dc8903429ba4b188c558b225d",
+    "car.32.qoi": "04fcfc1960a2583d7d4eb65b2deecd9df4b33bd9492157f09926610d6c53f6a2"
+   }
+  },
+  {
+   "id": "airplane",
+   "name_en": "Airplane",
+   "name_it": "Aeroplano",
+   "title": "Passenger airplane (Unsplash).jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Passenger_airplane_(Unsplash).jpg",
+   "original_url": "https://upload.wikimedia.org/wikipedia/commons/f/f9/Passenger_airplane_%28Unsplash%29.jpg",
+   "original_size": [
+    5464,
+    3648
+   ],
+   "original_sha1": "b4da25aa48afff93dab045473e8e1b05ea0106b0",
+   "author": "Jordan Sanchez jordaneil",
+   "credit": "https://unsplash.com/photos/71hQxE-Sfvg\nImage at the Wayback Machine\n\nGallery at the Wayback Machine",
+   "license": "CC0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+   "uploaded": "2017-09-10",
+   "downloaded": "2026-11-18",
+   "source_kind": "original",
+   "source_url": "https://upload.wikimedia.org/wikipedia/commons/f/f9/Passenger_airplane_%28Unsplash%29.jpg",
+   "source_size": [
+    5464,
+    3648
+   ],
+   "source_sha256": "901f00bd28a2acef65b57124601ee8f35c432f4dc086c88729393d5342b08b78",
+   "crop": [
+    1600,
+    547,
+    2700
+   ],
+   "outputs": {
+    "airplane.qoi": "7759dc1d70c51f42ef768ac1ae022ae5f9ffa16d46e127732e173d3e3d308e30",
+    "airplane.64.qoi": "35d3a8dbb06dcea6408e27b7591ada84c9e7ef23c44ad363ca13cf5f262c345a",
+    "airplane.48.qoi": "89c4115a11a89ad95bdba84f5a033a2c12e4ed485d3dc2f3dba5a4bfccd92781",
+    "airplane.32.qoi": "91a603dd527b8ee29a6f161a992e35025c504ac763d60e2505126bc9b12124df"
+   }
+  },
+  {
+   "id": "balloon",
+   "name_en": "Hot-air balloon",
+   "name_it": "Mongolfiera",
+   "title": "Hot Air Balloon over Lake.jpg",
+   "page": "https://commons.wikimedia.org/wiki/File:Hot_Air_Balloon_over_Lake.jpg",
+   "original_url": "https://upload.wikimedia.org/wikipedia/commons/0/0b/Hot_Air_Balloon_over_Lake.jpg",
+   "original_size": [
+    4968,
+    3312
+   ],
+   "original_sha1": "78239643a4229f9bcf12e4835f7b3ea3557f1b89",
+   "author": "Bonnie Moreland",
+   "credit": "https://isorepublic.com/photo/hot-air-balloon-over-lake/",
+   "license": "CC0",
+   "license_url": "http://creativecommons.org/publicdomain/zero/1.0/deed.en",
+   "uploaded": "2022-05-06",
+   "downloaded": "2026-11-18",
+   "source_kind": "original",
+   "source_url": "https://upload.wikimedia.org/wikipedia/commons/0/0b/Hot_Air_Balloon_over_Lake.jpg",
+   "source_size": [
+    4968,
+    3312
+   ],
+   "source_sha256": "fbcb0fc3507b7218bc08f45cb9571858b219b3aefedc16013eb69b13adbcf981",
+   "crop": [
+    1037,
+    500,
+    1900
+   ],
+   "outputs": {
+    "balloon.qoi": "07592fb6478051820afedd8edf20aff608f8971a1379aab0a101c821182d671c",
+    "balloon.64.qoi": "9bd79cc40ac827ceae19f33ae15af5601a066cd4a8c785602da0db8c82304655",
+    "balloon.48.qoi": "690208c6c538a3bdf4f332cd3e9e6f615302ec214daef489de86ddf4d2fc84d5",
+    "balloon.32.qoi": "9909e6d25eb172d123cd5afa75e89a4c5fb3820a7b36718e29cedf378435283d"
+   }
+  }
+ ]
+}

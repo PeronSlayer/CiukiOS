@@ -122,7 +122,7 @@ int acct_sys_entropy(void *buffer, size_t bytes)
 int acct_sys_boot_flags(uint32_t *flags) { if (boot_flags_error) return boot_flags_error; *flags=boot_flags_value; return 0; }
 int acct_sys_bootstrap_material(uint64_t volume, void *buffer, size_t bytes)
 { if (!volume) return -EINVAL; return acct_sys_entropy(buffer,bytes); }
-int acct_sys_file_present(const char *path) { return strstr(path,"/System/Security/Pictures/")!=NULL && picture_present; }
+int acct_sys_file_present(const char *path) { return strstr(path,"/System/Assets/AccountPictures/")!=NULL && picture_present; }
 void acct_sys_log(const char *line) { printf("  [service] %s\n",line); }
 
 /* Fixture helpers (same shapes as H01). */

@@ -606,3 +606,57 @@ void du_select_drag(const struct du_selection *s, const char *text, size_t at, s
     else if (at < start) { *anchor = end; *cursor = lo; }
     else { *anchor = start; *cursor = hi > end ? hi : end; }
 }
+
+/* fx-acctpics: an account picture (icons.c account_picture.inc) drawn at any
+ * size up to 128 px, with the last-resort initial when no catalogue picture
+ * can be read. Here, beside the text primitives, so the icon reader stays
+ * free of drawing dependencies. */
+/* Straight-alpha blend of a picture of any size up to AP_MAX, clipped. */
+static void ap_blit(struct du_canvas *c, int x, int y, const struct du_icon *icon)
+{
+    int s = (int)icon->size;
+    struct du_rect r = du_intersection(c->clip, (struct du_rect){x, y, s, s});
+    r = du_intersection(r, (struct du_rect){0, 0, c->width, c->height});
+    for (int j = r.y; j < r.y + r.h; j++) for (int i = r.x; i < r.x + r.w; i++) {
+        uint32_t p = icon->argb[(j - y) * s + (i - x)], a = p >> 24, *d = &c->pixels[(size_t)j * (size_t)c->width + (size_t)i];
+        if (a == 255) *d = p & 0xffffffu;
+        else if (a) {
+            uint32_t q = *d, out = 0;
+            for (int k = 0; k < 24; k += 8) {
+                uint32_t v = ((p >> k & 255) * a + (q >> k & 255) * (255 - a) + 127) / 255;
+                out |= v << k;
+            }
+            *d = out;
+        }
+    }
+}
+/* The last-resort tile when no catalogue picture can be read: the account's
+ * initial on a colour of its uid (the pre-fx-acctpics Welcome glyph). */
+static void ap_letter(struct du_canvas *c, int x, int y, unsigned size, uint32_t uid, const char *name)
+{
+    static const uint32_t colours[6] = {0xc0504d, 0x4f81bd, 0x9bbb59, 0x8064a2, 0xf79646, 0x4bacc6};
+    struct du_rect box = {x, y, (int)size, (int)size};
+    du_fill(c, box, colours[uid % 6]);
+    du_outline(c, box, 0xffffff);
+    char initial[5] = "?";
+    if (name && name[0]) {
+        unsigned n = 1, b = (unsigned char)name[0];
+        if (b >= 0xc0) n = b >= 0xf0 ? 4 : b >= 0xe0 ? 3 : 2;
+        for (unsigned i = 0; i < n && name[i]; i++) initial[i] = name[i];
+        initial[n] = 0;
+        if (initial[0] >= 'a' && initial[0] <= 'z') initial[0] = (char)(initial[0] - 32);
+    }
+    int font = size >= 24 ? desk_theme->font_title : desk_theme->font_ui;
+    int w = du_text_width_font(font, initial), cap = desk_font_line(font) * 2 / 3;   /* y names the capital top */
+    du_text_font(c, font, x + ((int)size - w) / 2, y + ((int)size - cap) / 2, initial, 0xffffff);
+}
+int du_account_picture_draw(struct du_canvas *c, int x, int y, unsigned size, const char *picture, uint32_t uid,
+                            const char *name, unsigned flags)
+{
+    if (!c) return -1;
+    const struct du_icon *icon = du_account_picture(picture, uid, size, flags);
+    if (icon) { ap_blit(c, x, y, icon); return 1; }
+    if (size < 8 || size > 128) return -1;
+    ap_letter(c, x, y, size, uid, name);
+    return 0;
+}
