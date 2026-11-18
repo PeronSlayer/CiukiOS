@@ -1,0 +1,21 @@
+/* fx-dinputdirect: mouse input of the merged queue routed to the full-screen
+ * present-lease holder (proc/lease_input.c, abi.h INPUT_LEASE_ROUTE).
+ * SPDX-License-Identifier: GPL-2.0-only */
+#ifndef CIUKI_LEASE_INPUT_H
+#define CIUKI_LEASE_INPUT_H
+#include <stdbool.h>
+#include <stdint.h>
+struct ciuki_input_lease;
+struct process;
+/* IRQ context, IRQs disabled, merged native queue only, never with the
+ * trusted console: true when the event went to the armed holder. */
+bool lease_input_divert(uint16_t type, uint16_t code, int32_t value, uint64_t tick);
+/* The session desktop's ROUTE (grants.c, input grant checked). */
+int lease_input_route(struct process *desktop, struct ciuki_input_lease *state);
+/* The holder's read (CIUKI_SYS_INPUT_READ on CIUKI_INPUT_LEASE_FD). */
+int lease_input_read(struct process *p, uint32_t events, uint32_t capacity);
+/* Disarm without the desktop: secure attention, revoke, holder exit. */
+void lease_input_disarm(const char *reason);
+/* Records are pending for this process (Win32 waits, poll). */
+bool lease_input_pending(const struct process *p);
+#endif

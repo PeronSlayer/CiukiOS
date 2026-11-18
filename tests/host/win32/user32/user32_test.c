@@ -6,6 +6,7 @@
 int w32_record_validate(const void *record, uint32_t bytes, _Bool win32); /* records.c */
 #include "../../../../apps/desktop/keymap.h"
 #include <w32/controls.h>
+#include <w32/input_bridge.h>
 #include "../../../../sdk/win32/user32/unicode.h"
 #include "../../../../apps/desktop/high_contrast.h"
 #include "../../../../apps/desktop/help_request.h"
@@ -511,7 +512,24 @@ static UINT shared_input[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1,0
 static UINT saved_input[DESK_INPUT_VALUES]={0,1,31,530,0,0,3,0,10,500,1,3,0,1,0,2,0,2,2,1,300,0x1fe,0x7e,1000,1000,500,0,0x3e,0x7e,80,3000,8,0,300000};
 static struct ciuki_screen_control saver_policy={.version=1,.size=sizeof(saver_policy),.timeout=600,.saver=1};
 #include "g5_clipboard_fixture.h"
+/* fx-dinputdirect: the kernel's routed mouse records (CIUKI_INPUT_LEASE_FD). */
+static struct ciuki_input_event lease_queue[16];
+static UINT lease_queued, lease_reads;
+static UINT lease_relative;
+static void W32API lease_sink(void *context, HWND h, const struct ciuki_input_event *e, UINT kind) {
+  (void)context; (void)h;
+  if (kind == 1 && e && e->type == CIUKI_INPUT_MOTION && e->value == 3) lease_relative++;
+}
 DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
+  if (call == CIUKI_SYS_INPUT_READ && (int32_t)a == CIUKI_INPUT_LEASE_FD) {
+    lease_reads++;
+    if (!lease_queued) return (DWORD)-11;
+    UINT n = lease_queued < c ? lease_queued : c;
+    memcpy((void *)(uintptr_t)b, lease_queue, n * sizeof(*lease_queue));
+    memmove(lease_queue, lease_queue + n, (lease_queued - n) * sizeof(*lease_queue));
+    lease_queued -= n;
+    return n;
+  }
   if (call==CIUKI_SYS_SURFACE_REOPEN) {
     CHECK(!b && !c);
     for (UINT i=0;i<HARNESS_SURFACES;i++)
@@ -1752,6 +1770,47 @@ static void test_input(void) {
     CHECK(ShowCursor(0) == -1 && sent_count(DESK_SET_CURSOR) == before + 3);
     CHECK(ShowCursor(1) == 0 && sent_count(DESK_SET_CURSOR) == before + 4);
     puts("PASS fx-q3perf4 SetCursor: an unchanged cursor sends nothing, a new shape or visibility one message");
+  }
+  /* fx-dinputdirect: while the program holds the full-screen lease with the
+   * pointer taken (exclusive DirectInput), the kernel's routed records reach
+   * DirectInput and the USER queue with no desktop message at all. */
+  {
+    struct u32_window *lw = u32_window(windows[0]);
+    HWND saved_exclusive = u32_input_exclusive, saved_capture = u32_capture;
+    discard();
+    lease_relative = 0;
+    u32_capture = windows[0];   /* the game holds the mouse (SetCapture/exclusive DirectInput) */
+    CHECK(CiukiUserInputSubscribe(lease_sink, 0, 1));
+    lw->lease.active = 1; u32_input_exclusive = windows[0];
+    lease_queue[0] = (struct ciuki_input_event){.type = CIUKI_INPUT_MOTION, .code = 1, .value = 3, .source = CIUKI_INPUT_SOURCE_LEASE};
+    lease_queue[1] = (struct ciuki_input_event){.type = CIUKI_INPUT_MOTION, .code = 0, .value = 40, .value2 = 50, .source = CIUKI_INPUT_SOURCE_LEASE};
+    lease_queue[2] = (struct ciuki_input_event){.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 1, .source = CIUKI_INPUT_SOURCE_LEASE};
+    lease_queue[3] = (struct ciuki_input_event){.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 0, .source = CIUKI_INPUT_SOURCE_LEASE};
+    lease_queued = 4;
+    UINT sent_before = outgoing_count, reads_before = lease_reads;
+    u32_pump();
+    CHECK(lease_reads > reads_before && !lease_queued && lease_relative == 1);
+    /* The client position becomes USER's cursor position (surface origin
+     * plus the record), and the move, press and release reach the queue as
+     * the desktop's MOTION/BUTTON packets did (client or non-client form,
+     * by hit test). */
+    POINT so = u32_surface_origin(lw);
+    CHECK(u32_pointer.x == so.x + 40 && u32_pointer.y == so.y + 50);
+    MSG m; UINT moves = 0, downs = 0, ups = 0;
+    while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) {
+      if (m.message == WM_MOUSEMOVE || m.message == WM_NCMOUSEMOVE) moves++;
+      if (m.message == WM_LBUTTONDOWN || m.message == WM_NCLBUTTONDOWN) downs++;
+      if (m.message == WM_LBUTTONUP || m.message == WM_NCLBUTTONUP) ups++;
+      if (m.message == WM_MOUSEMOVE) CHECK(m.hwnd == windows[0] && (DWORD)m.lParam == (40u | 50u << 16));
+    }
+    CHECK(moves >= 1 && downs == 1 && ups == 1);
+    CHECK(outgoing_count == sent_before);   /* zero desktop messages for four events */
+    /* Without the lease no read is made. */
+    lw->lease.active = 0; reads_before = lease_reads; u32_pump(); CHECK(lease_reads == reads_before);
+    u32_input_exclusive = saved_exclusive; u32_capture = saved_capture;
+    CHECK(CiukiUserInputSubscribe(lease_sink, 0, 0));
+    discard();
+    puts("PASS fx-dinputdirect USER: routed raw delta to DirectInput, WM_MOUSEMOVE and buttons from the kernel, no desktop message");
   }
   printf("TRACE capture focus loss/resync cursor clip warp\n");
 }

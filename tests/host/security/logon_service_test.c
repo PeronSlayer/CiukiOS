@@ -569,6 +569,25 @@ static int track_call(struct process *p, struct ciuki_pointer_track *t, unsigned
     park();
     return e;
 }
+/* fx-dinputdirect: INPUT_LEASE_ROUTE through grant_input_devctl reaches
+ * proc/lease_input.c only for the active session desktop's input grant. */
+static unsigned lease_routes;
+int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
+{ (void)desktop; lease_routes++; s->flags|=CIUKI_INPUT_LEASE_ARM; return 0; }
+static int lease_route_call(struct process *p, struct ciuki_input_lease *s, unsigned bytes)
+{
+    int32_t input=-1;
+    for (int32_t fd=0;fd<CIUKI_OPEN_MAX;fd++) {
+        struct desktop_description *d=desktop_fd(p,fd);
+        if (d && d->kind==DESKTOP_INPUT) input=fd;
+    }
+    CHECK(input>=0);
+    desktop_select(thread_of(p));
+    CHECK(!ua_write(p->memory,U_OUT,s,sizeof(*s)));
+    int e=grant_input_devctl(p,input,INPUT_LEASE_ROUTE,U_OUT,bytes);
+    park();
+    return e;
+}
 static int pointer_call(struct process *p, uint32_t op, struct ciuki_pointer_position *pos, unsigned bytes)
 {
     int32_t input=-1;
@@ -625,6 +644,12 @@ static void scenario_ready(void)
         CHECK(!track_call(dp,&t,sizeof(t)) && track_publications==1 && track_seen.x==31 && track_seen.sequence==7);
         CHECK(track_call(dp,&t,sizeof(t)-4)==-EINVAL && track_publications==1);
         CHECK(track_call(ui_p,&t,sizeof(t))==-EBUSY && track_publications==1);
+    }
+    {   /* fx-dinputdirect: the mouse route to the full-screen lease holder */
+        struct ciuki_input_lease r={.size=sizeof(r),.flags=CIUKI_INPUT_LEASE_ARM,.holder=99,.width=640,.height=480,.speed=8,.scale=1};
+        CHECK(!lease_route_call(dp,&r,sizeof(r)) && lease_routes==1);
+        CHECK(lease_route_call(dp,&r,sizeof(r)-4)==-EINVAL && lease_routes==1);
+        CHECK(lease_route_call(ui_p,&r,sizeof(r)) && lease_routes==1);   /* the trusted UI's grant never routes */
     }
     for (unsigned i = 0; i < CIUKI_OPEN_MAX; i++) authority += dp->fds[i].object && proc_authority_object(dp->fds[i].object);
     CHECK(authority == 1);

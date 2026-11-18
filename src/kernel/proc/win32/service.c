@@ -267,11 +267,15 @@ void w32_services_cleanup(struct process *p)
 }
 /* A service wait observes only retained link identities, never an arbitrary fd
  * supplied by the caller. Enrollment and predicate recheck are atomic in kwait. */
+extern bool lease_input_pending(const struct process *) __attribute__((weak));
 bool w32_service_ready(struct proc_thread *t, bool desktop)
 {
     if (t->w32->session_pending || t->w32->font_pending || t->w32->shell_pending) return true;
     if (!desktop) return false;
     struct process *p=t->process;
+    /* fx-dinputdirect: routed mouse input of the full-screen lease holder
+     * ends a desktop-services wait like a desktop message (USER pumps it). */
+    if (lease_input_pending && lease_input_pending(p)) return true;
     for (struct service_link *l=links;l;l=l->next) {
         if (l->client!=p || l->service!=W32_SERVICE_DESKTOP || !p->fds ||
             p->w32->endpoint[0]!=(uint32_t)l->client_fd+1 ||

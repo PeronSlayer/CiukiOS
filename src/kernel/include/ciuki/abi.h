@@ -4305,6 +4305,51 @@ struct ciuki_pointer_track {
     int32_t clip_h;
 };
 _Static_assert(sizeof(struct ciuki_pointer_track)==60,"pointer track size");
+/* fx-dinputdirect: mouse input straight to the full-screen game. While a
+ * Win32 process holds the display present lease with the pointer captured,
+ * the session desktop may route the merged queue's mouse events (relative
+ * motion, wheel, the three buttons) to it in the kernel, as Windows 98's
+ * mouse VxD feeds DirectInput and USER's raw input queue without the shell.
+ * Keys stay on the desktop path (switch keys, layouts, accessibility); the
+ * secure attention, a revoke and the holder's exit disarm in the kernel.
+ * The desktop calls ROUTE on its input grant: flags ARM with its pointer
+ * state arms (refused unless the holder owns the active lease and the
+ * console is the session's), flags 0 disarms; both return the kernel's
+ * current position, remainders, buttons and counters, ARM set while armed.
+ * The holder reads its records with CIUKI_SYS_INPUT_READ on
+ * CIUKI_INPUT_LEASE_FD: MOTION code 1 the raw delta (DirectInput), MOTION
+ * code 0 the client position, BUTTON 1..3, WHEEL/HWHEEL, source
+ * CIUKI_INPUT_SOURCE_LEASE; an empty queue answers -EAGAIN. */
+#define INPUT_LEASE_ROUTE 0x490Cu
+#define CIUKI_INPUT_LEASE_FD (-2)
+#define CIUKI_INPUT_SOURCE_LEASE 7u
+#define CIUKI_INPUT_LEASE_ARM 1u
+#define CIUKI_INPUT_LEASE_RELATIVE 2u
+#define CIUKI_INPUT_LEASE_CLIP 4u
+#define CIUKI_INPUT_LEASE_SWAP 8u
+struct ciuki_input_lease {
+    uint32_t size;
+    uint32_t flags;
+    uint32_t holder;
+    uint32_t buttons;
+    int32_t x;
+    int32_t y;
+    int32_t rx;
+    int32_t ry;
+    int32_t width;
+    int32_t height;
+    uint32_t speed;
+    int32_t clip_x;
+    int32_t clip_y;
+    int32_t clip_w;
+    int32_t clip_h;
+    int32_t origin_x;
+    int32_t origin_y;
+    uint32_t scale;
+    uint32_t delivered;
+    uint32_t lost;
+};
+_Static_assert(sizeof(struct ciuki_input_lease)==80,"input lease size");
 struct ciuki_touchpad_settings {
     uint32_t version;
     uint32_t size;

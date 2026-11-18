@@ -654,6 +654,7 @@ struct input_operation {
     struct desktop_description *grant;
     struct ua_pin *pin;
 };
+extern int lease_input_route(struct process *, struct ciuki_input_lease *) __attribute__((weak));
 extern int input_touchpad_settings(struct ciuki_touchpad_settings *, bool) __attribute__((weak));
 extern int input_keyboard_settings(const struct ciuki_keyboard_settings *) __attribute__((weak));
 extern int usb_hid_query(uint32_t, void *) __attribute__((weak));
@@ -680,6 +681,23 @@ int grant_input_devctl(struct process *p, int32_t fd, uint32_t command, uint32_t
         if (!err) err=usb_force_control ? usb_force_control(p,&force) : -ENODEV;
         if (!err) err=copy_to_user(address,&force,bytes);
         ua_unpin(p->memory,&force_pin); return err;
+    }
+    if (command==INPUT_LEASE_ROUTE) {
+        /* fx-dinputdirect: the session desktop routes mouse input to the
+         * full-screen lease holder (proc/lease_input.c checks the holder). */
+        struct ciuki_input_lease lease;
+        if (bytes!=sizeof(lease)) return -EINVAL;
+        if (!lease_input_route) return -ENOTTY;
+        struct ua_pin pin;
+        err=ua_pin(p->memory,&pin,address,bytes,true);
+        if (err) return err;
+        err=copy_from_user(&lease,address,bytes);
+        if (!err) err=grant_check(p,fd,DESKTOP_INPUT,PROT_READ);
+        if (!err && (!security_process_live(p) || desktop_fd(p,fd)->grant_trusted || grants_display_pid()!=p->pid)) err=-EACCES;
+        if (!err) err=lease_input_route(p,&lease);
+        if (!err) err=copy_to_user(address,&lease,bytes);
+        ua_unpin(p->memory,&pin);
+        return err;
     }
     if (command==INPUT_POINTER_TRACK) {
         /* fx-t31-ui: the desktop's pointer state for the motion-time

@@ -1,6 +1,8 @@
 /* The only wire definitions are ciuki/abi.h. Validate outputs before commit.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+struct process;
+extern int lease_input_read(struct process *, uint32_t, uint32_t) __attribute__((weak));
 #include <ciuki/desktop.h>
 #include <ciuki/display_batch.h>
 extern uint32_t display_change_counter(void) __attribute__((weak));
@@ -92,7 +94,11 @@ int32_t desktop_syscall(struct trap_frame *tf)
         int err = copy_from_user(&rect, tf->edx, sizeof(rect));
         return err ? err : grant_present(p, (int32_t)tf->ebx, (int32_t)tf->ecx, &rect);
     }
-    case CIUKI_SYS_INPUT_READ: return grant_input_read(p, (int32_t)tf->ebx, tf->ecx, tf->edx);
+    case CIUKI_SYS_INPUT_READ:
+        /* fx-dinputdirect: the full-screen lease holder's routed mouse input. */
+        if ((int32_t)tf->ebx == CIUKI_INPUT_LEASE_FD)
+            return lease_input_read ? lease_input_read(p, tf->ecx, tf->edx) : -ENODEV;
+        return grant_input_read(p, (int32_t)tf->ebx, tf->ecx, tf->edx);
     case CIUKI_SYS_CHANNEL_PAIR: {
         if(tf->ecx && tf->ecx!=CIUKI_CHANNEL_PIPE)return -EINVAL;
         struct ua_pin pin;

@@ -943,3 +943,94 @@ void desk_input(struct desktop *d, const struct ciuki_input_event *in)
     if (d->shell && desk_access_filter && desk_access_filter(d,in)) { desk_cursor_update(d); return; }
     desk_input_unfiltered(d,in);
 }
+/* fx-dinputdirect: Windows 98 feeds an exclusive full-screen program's
+ * mouse from the mouse VxD to DirectInput and USER's raw input queue; the
+ * shell does nothing for it. While the lease holder has the pointer
+ * captured (DirectInput exclusive acquisition, SetCapture), the desktop
+ * hands its pointer state to the kernel, which routes every motion, wheel
+ * and main button to the program (proc/lease_input.c) in the same form this
+ * file produced (RELATIVE_EVENT raw delta, MOTION client position, BUTTON);
+ * keys keep this path. Anything that makes the desktop need the pointer
+ * again (focus, revoke, a shell overlay, power, the logon gate, a drag, a
+ * modal window, pointer trails) ends the route, and the kernel's final
+ * position, speed remainders and buttons become the desktop's. */
+#ifdef INPUT_LEASE_ROUTE
+int cfg_mouse_numerator(int speed);
+/* A refused arm is remembered with this bit, so it is not retried every turn. */
+#define LEASE_ROUTE_REFUSED 0x100u
+static int lease_route_target(const struct desktop *d)
+{
+    if (d->v3_lease_state!=1 || !d->v3_lease_pid || d->focus<0 || d->focus>=DESK_CLIENTS) return -1;
+    if (d->v3_pointer_window<1 || d->v3_pointer_window>DESK_CLIENTS) return -1;
+    int i=d->v3_pointer_window-1;
+    const struct desk_client *c=&d->clients[i], *f=&d->clients[d->focus];
+    if (c->pid!=d->v3_lease_pid || f->pid!=d->v3_lease_pid || c->version!=DESK_V3_VERSION ||
+        !(c->v3_pointer&DESK_V3_CAPTURE) || c->minimized || f->minimized || desk_modal_target(d,i)!=i) return -1;
+    if (d->power.state || d->drag>=0 || d->keyboard_geometry || d->routed_buttons || d->saver_active) return -1;
+    if (desk_console_pointer && desk_console_pointer((struct desktop *)d)) return -1;
+    if (d->shell && (d->sh.user_gate || d->sh.levels || d->sh.switcher || d->sh.want_power ||
+                     d->sh.dnd.active || d->sh.cfg.mouse_trails>1)) return -1;
+    return i;
+}
+static void lease_route_apply(struct desktop *d, const struct ciuki_input_lease *s)
+{
+    if (s->width==(int32_t)d->width && s->height==(int32_t)d->height) {
+        d->mouse_x=s->x; d->mouse_y=s->y;
+        if (d->shell) { d->sh.motion_rx=s->rx; d->sh.motion_ry=s->ry; }
+    }
+    d->buttons=(d->buttons&~7u)|(s->buttons&7u);
+    d->cursor_dirty=1;
+}
+void desk_lease_route_tick(struct desktop *d)
+{
+    if (!d->lease_route) return;
+    _Static_assert(sizeof(struct ciuki_input_lease)==sizeof(d->lease_route_published),"lease route record");
+    struct ciuki_input_lease was; memcpy(&was,d->lease_route_published,sizeof(was));
+    int routed=was.size && (was.flags&CIUKI_INPUT_LEASE_ARM) && !(was.flags&LEASE_ROUTE_REFUSED);
+    int i=lease_route_target(d);
+    if (i<0) {
+        if (!routed) { if (was.size) memset(d->lease_route_published,0,sizeof(d->lease_route_published)); return; }
+        struct ciuki_input_lease off={.size=sizeof(off),.width=(int32_t)d->width,.height=(int32_t)d->height};
+        int e=d->lease_route(d,&off);
+        if (!e) { off.width=(int32_t)d->width; off.height=(int32_t)d->height; lease_route_apply(d,&off); }
+        else d->lease_route_errors++;
+        memset(d->lease_route_published,0,sizeof(d->lease_route_published));
+        return;
+    }
+    const struct desk_client *c=&d->clients[i];
+    struct desk_box b=desk_content(c), screen={0,0,(int)d->width,(int)d->height}, clip=screen;
+    struct ciuki_input_lease s={.size=sizeof(s),.flags=CIUKI_INPUT_LEASE_ARM,.holder=d->v3_lease_pid,
+        .buttons=d->buttons&7u,.x=d->mouse_x,.y=d->mouse_y,.width=(int32_t)d->width,.height=(int32_t)d->height,
+        .speed=d->shell ? (uint32_t)cfg_mouse_numerator((d->sh.cfg.mouse_spi_speed+1)/2) : 8u,
+        .origin_x=b.x,.origin_y=b.y,.scale=c->v3_scale ? c->v3_scale : 1u};
+    if (d->shell) { s.rx=d->sh.motion_rx; s.ry=d->sh.motion_ry; }
+    if (c->v3_pointer&DESK_V3_RELATIVE) s.flags|=CIUKI_INPUT_LEASE_RELATIVE;
+    if ((c->v3_pointer&DESK_V3_CLIP) && desk_intersect(c->v3_clip,screen,&clip)) {
+        s.flags|=CIUKI_INPUT_LEASE_CLIP; s.clip_x=clip.x; s.clip_y=clip.y; s.clip_w=clip.w; s.clip_h=clip.h;
+    }
+    if (d->shell && d->sh.cfg.mouse_swap) s.flags|=CIUKI_INPUT_LEASE_SWAP;
+    /* Renew only when what the kernel applies changes; the position, the
+     * remainders and the buttons are the kernel's while routed. */
+    int refused=was.size && (was.flags&LEASE_ROUTE_REFUSED);
+    if ((routed || refused) && was.holder==s.holder && (was.flags&~LEASE_ROUTE_REFUSED)==s.flags &&
+        was.width==s.width && was.height==s.height &&
+        was.speed==s.speed && was.origin_x==s.origin_x && was.origin_y==s.origin_y && was.scale==s.scale &&
+        was.clip_x==s.clip_x && was.clip_y==s.clip_y && was.clip_w==s.clip_w && was.clip_h==s.clip_h) return;
+    struct ciuki_input_lease sent=s;
+    int e=d->lease_route(d,&s);
+    if (e || !(s.flags&CIUKI_INPUT_LEASE_ARM)) {
+        d->lease_route_errors++;
+        if (e==-ENOTTY || e==-ENOSYS || e==-EOPNOTSUPP) d->lease_route=NULL;
+        if (routed && !e) lease_route_apply(d,&s);
+        sent.flags|=LEASE_ROUTE_REFUSED;
+        memcpy(d->lease_route_published,&sent,sizeof(sent));
+        return;
+    }
+    if (!routed) d->lease_route_arms++;
+    else lease_route_apply(d,&s);
+    sent.flags=s.flags;
+    memcpy(d->lease_route_published,&sent,sizeof(sent));
+}
+#else
+void desk_lease_route_tick(struct desktop *d) { (void)d; }
+#endif
