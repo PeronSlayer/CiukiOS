@@ -297,7 +297,9 @@ static void failed(struct lui *u, int status_code, uint32_t retry)
 {
     wipe_secret(u);
     if (status_code==-EACCES) status(u,_("The user name or password is incorrect. Check the name and type the password again."));
-    else if (status_code==-EAGAIN || status_code==-EBUSY) status(u,_("Please wait a moment, then try again."));
+    /* fx-lockspin: a timed-out call is a slow or busy service (ACCOUNT's key
+     * derivation), not a missing one: the user waits and tries again. */
+    else if (status_code==-EAGAIN || status_code==-EBUSY || status_code==-ETIMEDOUT) status(u,_("Please wait a moment, then try again."));
     else if (status_code==LGN_STATUS_NO_PASSWORD && u->state.mode==LGN_MODE_LOCKED) status(u,"");
     else if (status_code==-EROFS) {
         /* fx-diskresize: a refused logon names the read-only C: and its
@@ -334,6 +336,7 @@ static void submit(struct lui *u)
     status(u,unlock ? _("Checking password...") : _("Checking user name and password..."));
     u->busy=1; u->dirty=1;
     uint8_t challenge[64]; size_t used=0;
+    uint32_t op=LGN_OP_BEGIN_AUTH; uint64_t started=now_of(u);
     int e=logon_call(u,LGN_OP_BEGIN_AUTH,begin,64,challenge,64,&used);
     if (!e && used!=64) e=-EIO;
     uint8_t body[LGN_SUBMIT_BYTES], reply[LGN_PROGRESS_BYTES];
@@ -341,13 +344,22 @@ static void submit(struct lui *u)
     wipe_secret(u);
     struct lgn_progress p={0,0,0};
     if (!e) {
+        op=LGN_OP_SUBMIT_AUTH; started=now_of(u);
         e=logon_call(u,LGN_OP_SUBMIT_AUTH,body,LGN_SUBMIT_BYTES,reply,sizeof(reply),&used);
         lgn_wipe(body,sizeof(body));
         if (!e && (used!=16 || lgn_progress_decode(&p,reply,16))) e=-EIO;
     }
     lgn_wipe(challenge,sizeof(challenge));
     u->busy=0;
-    if (e) { failed(u,e,0); note(u,"[logon-ui] logon request refused"); return; }
+    if (e) {
+        /* fx-lockspin: which call failed, its error and how long it took;
+         * no name, password or challenge byte. */
+        uint64_t now=now_of(u); char line[96];
+        failed(u,e,0);
+        snprintf(line,sizeof(line),"[logon-ui] logon request refused op=%u e=%d ms=%llu",(unsigned)op,e,
+                 (unsigned long long)(now>=started ? now-started : 0));
+        note(u,line); return;
+    }
     if (p.disposition==LGN_AUTHENTICATED && !p.status) {
         status(u,unlock ? "" : _("Loading your personal settings..."));
         u->next_query=0; lui_tick(u);

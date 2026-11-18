@@ -58,6 +58,11 @@ class NativeEventWaitTests(unittest.TestCase):
             # predicate; keep its actual record in the extracted loop fixture.
             prefix = '#include "' + str(ROOT / "apps/desktop/protocol.h") + '"\n'
             prefix += saved.group(0) + "\nstatic struct clip_saved *clip_saved_head;\n"
+            # fx-tgtray3: du_run's transient-error predicate is a static
+            # helper of the same file; extract the production definition.
+            temporary = re.search(r"^static int temporary_io\(int error\)\n\{[^}]*\}", source, re.M)
+            self.assertIsNotNone(temporary)
+            prefix += temporary.group(0) + "\n"
             (work / "native_run.inc").write_text(prefix + "\n".join(functions))
             binary = work / "wait"
             subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror",

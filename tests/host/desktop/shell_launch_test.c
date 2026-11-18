@@ -1857,6 +1857,7 @@ __attribute__((noinline)) static void test_network_service(void)
 #endif
 #endif
 #include "dos_pif_desktop_test.h"   /* fx-pif: DOS windows' PIF settings */
+#include "lockspin_test.h"   /* fx-lockspin */
 static void test_g9_run(void)
 {
     static struct desktop d; desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
@@ -2602,6 +2603,7 @@ int main(int argc,char **argv)
 
     if (argc==2 && !strcmp(argv[1],"--files-computer")) { test_files_computer_launchers(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--music-midi")) { test_music_midi_launcher(); return 0; }
+    if (argc==2 && !strcmp(argv[1],"--lockspin")) { test_lockspin(); return 0; }   /* fx-lockspin */
     test_firstboot_activation();
     #ifndef DESK_FOOTPRINT_TEST
     test_captured_shortcut_properties();
@@ -2638,6 +2640,7 @@ int main(int argc,char **argv)
     test_media_removal_service();
     test_music_mixer();
     test_feedback_wait();
+    test_lockspin();
     static struct desktop d;
     fake_reset(); desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
     struct desk_program program={"demo","/Programs/demo"};

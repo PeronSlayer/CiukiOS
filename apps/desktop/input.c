@@ -561,6 +561,10 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
     case CIUKI_INPUT_RESYNC:
         d->sh.alt_digits=0;
         d->pointer_resync=1;
+        /* fx-lockspin: the console changed hands (LOGON's secure screen
+         * returned it, a full-screen session ended): a refused-frame wait
+         * ends now, so the retained damage is presented at once. */
+        if (d->refused_frames) { d->refused_frames=0; d->next_frame_ns=0; }
         (void)desk_pointer_sync(d); /* before any following motion in this batch */
         d->logon_query = 1;   /* sec-user-03: activation after the secure console; ask LOGON */
         if (desk_access_resync) desk_access_resync(d);

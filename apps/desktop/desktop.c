@@ -236,7 +236,10 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     if (!d->v3_lease_state && (d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty))
         loop_deadline(now,desk_frame_time(d,now),&wait);
     reason=PAUSE_ANIMATION;
-    if (!d->v3_lease_state && d->pointer_next) loop_deadline(now,d->pointer_next,&wait);
+    /* fx-lockspin: an animated pointer is not drawn while the display
+     * refuses frames (hidden console, full-screen session); its frames
+     * would only wake the loop for another refused retry. */
+    if (!d->v3_lease_state && !desk_display_refused(d) && d->pointer_next) loop_deadline(now,d->pointer_next,&wait);
     if (!d->v3_lease_state && d->animation.active)
         loop_deadline(now,d->animation.started+(d->animation.step+1)*25000000ull,&wait);
     if (!d->v3_lease_state) for(unsigned k=0;k<d->pointer_trail_count;k++)loop_deadline(now,d->pointer_trail[k].until,&wait);
@@ -298,7 +301,8 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
             loop_deadline(now,d->sh.hover_since+600000000ull,&wait);
         /* fx-powerdisp: the brightness OSD's end and the 200 ms backlight poll. */
         if (d->sh.osd_until_ns) loop_deadline(now,d->sh.osd_until_ns,&wait);
-        if (!d->v3_lease_state && pp_backlight_usable(&d->sh.backlight)) loop_deadline(now,d->sh.backlight_poll_ns,&wait);
+        /* fx-lockspin: no OSD can show while the display refuses frames; the poll keeps the 1 s power cadence. */
+        if (!d->v3_lease_state && !desk_display_refused(d) && pp_backlight_usable(&d->sh.backlight)) loop_deadline(now,d->sh.backlight_poll_ns,&wait);
     } else if (d->shell && !d->sh.gate) {
         /* Shutdown suspends ordinary shell ticks and child close timeouts.
          * Stale shell deadlines must not turn its static Busy panel into a
@@ -3054,7 +3058,7 @@ static void shell_service(struct desktop *d)
      * a backlight method exists (Fn-key OSD), else with the 1 s power poll;
      * a level the policy or the slider asked for is set at once. */
     if (d->now_ns >= sh->backlight_poll_ns) {
-        sh->backlight_poll_ns = d->now_ns + (pp_backlight_usable(&sh->backlight) && !d->v3_lease_state ? 200000000ull : 1000000000ull);
+        sh->backlight_poll_ns = d->now_ns + (pp_backlight_usable(&sh->backlight) && !d->v3_lease_state && !desk_display_refused(d) ? 200000000ull : 1000000000ull);
         struct ciuki_backlight backlight;
         desktop_wait("backlight");
         if (!ciuki_backlight_get(&backlight)) desk_shell_backlight_update(d,&backlight);

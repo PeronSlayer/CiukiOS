@@ -27,6 +27,8 @@ static uint32_t last_command, last_event_op, last_event_action, last_session, la
 static uint8_t last_begin[64], last_submit[LGN_SUBMIT_BYTES];
 static int begin_status, submit_disposition = LGN_AUTHENTICATED, submit_status, event_status, event_progress;
 static uint32_t submit_retry;
+/* fx-lockspin: a SUBMIT_AUTH call that times out after the client's 30 s. */
+static int submit_error; static uint64_t submit_delay_ms;
 static int accounts = 2;
 static uint32_t challenge_uid = 1000;
 /* sec-user-04: the scripted enrollment source, plan and provisional catalogue. */
@@ -93,6 +95,7 @@ static int host_call(void *ctx, unsigned service, uint32_t op, const void *body,
     }
     if (op == LGN_OP_SUBMIT_AUTH) {
         CHECK(n == LGN_SUBMIT_BYTES); memcpy(last_submit, b, LGN_SUBMIT_BYTES);
+        if (submit_error) { now += submit_delay_ms; return submit_error; }
         struct lgn_progress p = { (uint32_t)submit_disposition, submit_status, submit_retry };
         CHECK(!lgn_progress_encode(&p, reply, cap)); *used = 16;
         if (submit_disposition == LGN_AUTHENTICATED)
@@ -112,8 +115,12 @@ static int host_call(void *ctx, unsigned service, uint32_t op, const void *body,
     CHECK(0); return -EIO;
 }
 static unsigned view_records;
+static char refused_note[160];
 static void host_log(void *ctx, const char *line)
-{ (void)ctx; if (strstr(line,"[logon-ui] view")) view_records++; }
+{
+    (void)ctx; if (strstr(line,"[logon-ui] view")) view_records++;
+    if (strstr(line,"[logon-ui] logon request refused")) snprintf(refused_note,sizeof(refused_note),"%s",line);
+}
 static const struct lui_host host = { NULL, host_now, host_call, host_log, NULL };
 
 /* ---- helpers ------------------------------------------------------------ */
@@ -525,6 +532,27 @@ int main(int argc, char **argv)
     submit_disposition = LGN_AUTHENTICATED; challenge_uid = 1000; enrolling = 0; planned = 0;
     puts("H10 UI G32 enrollment (sec-user-04): ENROLL_SOURCE rows, first administrator and replacement label required, exact "
          "ENROLL_PLAN rows, recovery/imported/fresh password forms, local confirmation, ENROLL BEGIN/SUBMIT bodies, staged then committed PASS");
+
+    /* fx-lockspin: acc-accounts saver-refused. The unlock call outlived the
+     * client's 30 s timeout while ACCOUNT derived the key: the locked screen
+     * asks to wait, never "not available", and the record names the call,
+     * its error and its time, with no secret. */
+    script.flags = 0; script.session = 3; script.console = 11; script.owner_uid = 1001; strcpy(script.owner_name, "Alice");
+    set_mode(LGN_MODE_LOCKED);
+    CHECK(ui.view == LUI_VIEW_PASSWORD);
+    refused_note[0] = 0; submit_error = -ETIMEDOUT; submit_delay_ms = 30000;
+    type("wrongpass9"); key(DU_KEY_ENTER);
+    submit_error = 0; submit_delay_ms = 0;
+    char expected[96]; snprintf(expected, sizeof(expected), "[logon-ui] logon request refused op=%u e=%d ms=30000",
+                                (unsigned)LGN_OP_SUBMIT_AUTH, -ETIMEDOUT);
+    CHECK(!strcmp(refused_note, expected) && !strstr(refused_note, "wrongpass9") && !strstr(refused_note, "Alice"));
+    CHECK(!strcmp(ui.status, "Please wait a moment, then try again.") && zero(ui.password, sizeof(ui.password)));
+    CHECK(ui.state.mode == LGN_MODE_LOCKED && !ui.busy);
+    refused_note[0] = 0; begin_status = -ETIMEDOUT; now += 1000;
+    type("wrongpass9"); key(DU_KEY_ENTER); begin_status = 0;
+    snprintf(expected, sizeof(expected), "[logon-ui] logon request refused op=%u e=%d ms=0", (unsigned)LGN_OP_BEGIN_AUTH, -ETIMEDOUT);
+    CHECK(!strcmp(refused_note, expected) && !strcmp(ui.status, "Please wait a moment, then try again."));
+    puts("H10 UI fx-lockspin: a timed-out unlock asks to wait, record op/e/ms without secrets PASS");
 
     lui_wipe(&ui);
     CHECK(zero(ui.password, sizeof(ui.password)) && zero(ui.name, 32));

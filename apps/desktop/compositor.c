@@ -3334,13 +3334,26 @@ static int redraw_frame(struct desktop *d)
     /* Retain damage for lease return without cursor synchronization, fence
      * polls or composition against a display owned by another process. */
     if (d->v3_lease_state) return 0;
+    /* fx-lockspin: every refused or unfinished frame moves the deadline
+     * forward. A session whose console is hidden (secure screen, lock,
+     * another session) has its input grant suspended: the pointer GET
+     * answers -EBUSY until LOGON gives the console back. Returning with the
+     * old deadline left the retained damage due at once, and the loop
+     * turned every 1 ms (699 turns in 2 s, 822 permille of the CPU beside
+     * ACCOUNT's key derivation, acc-accounts saver-refused). The damage is
+     * kept; the retry follows the fx-fsload backoff and the RESYNC that
+     * returns the console ends it (input.c). */
     int sync_error=desk_pointer_sync(d);
-    if (sync_error) { errno=-sync_error; return -1; }
+    if (sync_error) { d->next_frame_ns=refused_frame_time(d,time_now(d)); errno=-sync_error; return -1; }
     desk_pointer_tick(d);
     if (d->recovering_fence) {
         struct ciuki_batch_reply result;
         int e=d->fence(d->display,d->recovering_fence,CIUKI_FENCE_WAIT,1,&result);
-        if (e || !(result.flags&CIUKI_FENCE_CPU_SAFE)) return 0;
+        if (e || !(result.flags&CIUKI_FENCE_CPU_SAFE)) {
+            /* fx-lockspin: a refused poll backs off; a busy engine is polled at the frame cadence. */
+            d->next_frame_ns=e ? refused_frame_time(d,time_now(d)) : time_now(d)+DESK_FRAME_NS;
+            return 0;
+        }
         (void)d->fence(d->display,d->recovering_fence,CIUKI_FENCE_RELEASE,0,&result);
         d->recovering_fence=0; d->hw_cursor=d->hw_cursor_shown=0; d->cursor_dirty=1;
         d->scanout_valid=0;
