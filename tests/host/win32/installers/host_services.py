@@ -290,6 +290,7 @@ class Services:
         self.registry = Registry(library, self.root)
         self.sessions, self.children, self.failures, self.trace = [], [], [], []
         self.named = {}
+        self.locks = {}                     # fx-inst-msi: path -> [(description, start, length, exclusive)]
         self.metadata = {}
         self.lock = threading.RLock()
         self.next_pid = 100
@@ -618,6 +619,15 @@ class Session:
         h = self.handles.pop(handle)
         if h.kind == 7:
             os.close(h.value)
+            # The description's byte-range locks end with it (Windows
+            # releases a handle's locks when it is closed).
+            locks = self.service.locks.get(h.name, [])
+            locks[:] = [lock for lock in locks if lock[0] != id(h)]
+            if h.flags & 0x04000000 and not any(other.kind == 7 and other.name == h.name
+                                                 for session in self.service.sessions
+                                                 for other in session.handles.values()):
+                try: os.unlink(h.name)
+                except FileNotFoundError: pass
         if h.kind in (3, 4) and h.name:
             if not any(other.value is h.value for session in self.service.sessions
                        for other in session.handles.values()):
@@ -824,9 +834,10 @@ class Session:
             raw[offset:offset + len(data)] = data
         a[16], a[17] = 0, 0
         if action == 1:
-            if a[13] & 0x04000000:
-                a[17] = 120  # H1 explicitly refuses FILE_FLAG_DELETE_ON_CLOSE.
-                return
+            # fx-inst-msi: FILE_FLAG_DELETE_ON_CLOSE (0x04000000) is kept on
+            # the handle; the file goes when its last handle closes, as the
+            # kernel's delete_on_close description does. OLE32 transacted
+            # storage (MSI's TRANSACT package copy) creates its scratch file so.
             access, share, disposition = a[10:13]
             exists = p.exists()
             if disposition not in range(1, 6):
@@ -951,6 +962,37 @@ class Session:
             try: entry = next(self.handles[handle].value)
             except StopIteration: a[17] = 18; return
             output(self.info(entry.stat(), entry.name))
+        elif action in (20, 21):
+            # fx-inst-msi: W32_F_LOCK/W32_F_UNLOCK (LockFile[Ex]/UnlockFile[Ex]),
+            # byte-range locks of one open file description as the kernel
+            # keeps them (src/kernel/proc/win32/files.c): flags bit 1
+            # exclusive; a lock overlapping another description's
+            # exclusive lock, or an exclusive lock overlapping any other,
+            # fails with ERROR_LOCK_VIOLATION (H1 never blocks, as with
+            # LOCKFILE_FAIL_IMMEDIATELY); unlock names an exact range or fails
+            # with ERROR_NOT_LOCKED. Structured storage (OLE32 StgCreateDocfile,
+            # StgOpenStorage) takes these locks on every compound file.
+            h = self.handles[handle]
+            if h.kind != 7:
+                raise KeyError(handle)
+            if not h.access & 0xc0000000 or a[13] & ~3:
+                a[17] = 87
+                return
+            start, length = a[14] | a[15] << 32, count | a[11] << 32
+            locks = self.service.locks.setdefault(h.name, [])
+            if action == 21:
+                for lock in locks:
+                    if lock[:3] == (id(h), start, length):
+                        locks.remove(lock)
+                        return
+                a[17] = 158
+                return
+            exclusive = bool(a[13] & 2)
+            if length and any(start < s + n and s < start + length and (exclusive or other)
+                              for _, s, n, other in locks if n):
+                a[17] = 33
+                return
+            locks.append((id(h), start, length, exclusive))
         elif action == 19:
             free = 128 * 1024 * 1024
             output(struct.pack('<10I64s16s', 12, 3, 0x4349554b, 4096, 512, 255,

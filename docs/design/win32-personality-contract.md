@@ -91,7 +91,7 @@ directives **f5-02 to f5-18**. The lead MAY renumber them (question Q1).
   shipped as VxD or `.drv`).
 - **N5.** NTFS-specific semantics, alternate streams, ACLs, junctions; 64-bit
   images; the NT native API as a public application interface.
-- **N6.** Windows Installer (MSI), Windows Update, Internet Explorer and HTML
+- **N6.** Windows Update, Internet Explorer and HTML
   rendering, DirectShow filter graphs beyond MCI AVI playback, DirectMusic
   and DirectPlay voice (DirectMusic MAY follow the gate if a chosen title
   needs it).
@@ -254,7 +254,9 @@ decisions D1–D11.
   Pentium III-M. `GetTickCount` and `timeGetTime` MUST have 1 ms resolution.
 - **W19 — Installers.** **[F5]** InstallShield, Wise, NSIS 2.x, IExpress
   with advpack, WinZip self-extractors and vendor installers MUST be
-  supported for the acceptance set; MSI MUST be refused with a clear message;
+  supported for the acceptance set; Windows Installer packages (MSI) MUST
+  install and uninstall through Windows Installer 2.0 as on Windows 98 SE
+  with InstMsiA 2.0 (fx-inst-msi, superseding the earlier refusal);
   "restart Windows" MUST be a virtual restart of the personality.
 - **W20 — Shims.** **[F5]** Per-title compatibility shims MUST be named,
   versioned and selected by executable identity from a read-only database,
@@ -1156,9 +1158,15 @@ MUST NOT be required by any acceptance title. `EWX_SHUTDOWN` and
 `EWX_POWEROFF` MUST end only the Win32 programs and leave power decisions to
 the desktop.
 
-**[F5]** An `.msi` file, `msiexec.exe` or `msi.dll` use MUST show "This
-program uses Windows Installer, which CiukiOS does not support" and record
-`[win32] refuse msi`. A 16-bit setup stub MUST follow W24.
+**[F5]** Windows Installer is the reused Wine 10.0 `MSI.DLL`, `MSIEXEC.EXE`,
+`MSPATCHA.DLL` and `ODBCCP32.DLL` (fx-inst-msi, superseding the f5-16 refusal):
+`MSI.DLL` and `MSIEXEC.EXE` report Windows Installer 2.0 (2.0.2600.2) from
+`C:\WINDOWS\SYSTEM`, `HKLM\Software\Microsoft\Windows\CurrentVersion\Installer`
+names that folder, an `.msi` file opens through its `Msi.Package` verbs
+(`msiexec /i`, `/f`, `/x`) and no layer refuses a Windows Installer image or
+package by its name. Add/Remove Programs removes a product registered with
+`WindowsInstaller=1` with `MSIEXEC.EXE /X{ProductCode}`. A 16-bit setup stub
+MUST follow W24.
 
 ## Compatibility shims
 

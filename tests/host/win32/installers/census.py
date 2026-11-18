@@ -1,0 +1,231 @@
+"""fx-instcensus: run one installer per family on the H1 host and record how far it gets.
+
+Local only. The installers are untrusted data: lawful redistributables and
+demos under legacy/local/installers/<id>/ (fx-instcensus), the f5-17A
+workloads under build/downloads/win32/<id>/ and the owner's private media
+under legacy/local/. None of them is ever committed or executed on the host
+itself: each runs unmodified as i386 PE code inside the confined H1 adapter
+(tests/host/win32/installers/h1_game.c), with the production DLLs of this
+tree, a read-only D: holding the installer's own directory (as a CD or a
+download folder) and a scratch C: that is deleted after the run.
+
+Only CiukiOS's own records are kept (adapter REFUSE/FAULT lines, spawned
+image base names, dialog counts, the number and size of written files,
+exit codes); window titles and file names written by the installer are not
+recorded. The tool prints one JSON line per installer:
+
+  nice -n 19 python3 -B -m tests.host.win32.installers.census [ID ...]
+  nice -n 19 python3 -B -m tests.host.win32.installers.census --list
+
+NE (16-bit) entry points are not started here: the Win16 host is measured
+with scripts/win16/closure.py (static import closure) instead.
+"""
+# SPDX-License-Identifier: LGPL-2.1-or-later
+import json
+import os
+from pathlib import Path
+import re
+import struct
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[4]
+OUT = Path(os.environ.get('CIUKI_CENSUS_OUT', ROOT / 'build/host/win32/census'))  # one per concurrent run
+
+
+def main_tree():
+    """The main working tree (worktrees share its private legacy/local and downloads)."""
+    common = ROOT / '.git'
+    if common.is_file():  # a worktree: "gitdir: <main>/.git/worktrees/<name>"
+        text = common.read_text().split(':', 1)[1].strip()
+        return Path(text).parents[2]
+    return ROOT
+
+
+PRIVATE = Path(os.environ.get('CIUKI_INSTALLERS', main_tree() / 'legacy/local/installers'))
+WORKLOADS = main_tree() / 'build/downloads/win32'
+
+# id: (family, medium directory, entry point relative to it, seconds)
+FAMILIES = {
+    'inno-4': ('Inno Setup 4.2', PRIVATE / 'inno-4', 'isetup-4.2.7.exe', 240),
+    'inno-5': ('Inno Setup 5.2', PRIVATE / 'inno-5', 'isetup-5.2.3.exe', 240),
+    'nsis-2': ('NSIS 2.46', PRIVATE / 'nsis-2', 'nsis-2.46-setup.exe', 240),
+    'wise-32': ('Wise Installation System 32-bit', PRIVATE / 'wise-python22', 'Python-2.2.exe', 300),
+    'wise-uplink': ('Wise Installation System 32-bit (game)', WORKLOADS / 'half-life-uplink', 'hluplink.exe', 300),
+    'msi-20': ('Windows Installer 2.0 redistributable (IExpress + MSI)', PRIVATE / 'msi-redist', 'instmsia.exe', 240),
+    # fx-inst-msi: a Windows Installer package opened as Explorer opens it
+    # (Msi.Package "Open": msiexec /i), the reused Wine 10.0 MSI engine.
+    'msi-python24': ('Windows Installer package (Python 2.4, 2004)', PRIVATE / 'msi-python24', 'python-2.4.msi', 300),
+    'vb6-runtime': ('IExpress (VB6 SP6 runtime, advpack INF)', PRIVATE / 'vb6-runtime', 'vbrun60sp6.exe', 240),
+    'dx81': ('DirectX 8.1 redistributable (WinZip SE + DXSETUP)', PRIVATE / 'dx81', 'DX81Redist.exe', 300),
+    'dx9c': ('DirectX 9.0c redistributable (IExpress + DXSETUP)', PRIVATE / 'dx9c', 'directx_dec2006_redist.exe', 300),
+    'is5-pe': ('InstallShield 5.x PE stub (game demo)', WORKLOADS / 'heroes3-demo', 'h3demo.exe', 300),
+    'is-ar40': ('InstallShield 5.x self-extracting (Acrobat Reader 4)', PRIVATE / 'ar40', 'ar40por.exe', 300),
+    'is-ar505': ('InstallShield 5.5/6 self-extracting (Acrobat Reader 5)', PRIVATE / 'ar505', 'RP505ENU.EXE', 300),
+    'is-ar30-32': ('InstallShield 3 32-bit self-extracting (Acrobat Reader 3)', PRIVATE / 'ar30-32', 'AR32E30.EXE', 240),
+    'isx2': ('InstallShield Express 2 product setup', PRIVATE / 'isexpress2', 'isx2.exe', 240),
+    'iexpress-aoe': ('IExpress + Microsoft game setup (setupenu.dll)', WORKLOADS / 'aoe-trial', 'MSAoE.exe', 300),
+    'winzipse-ut': ('WinZip SE + vendor Setup.exe', WORKLOADS / 'ut-demo-348', 'UTDEMO348.EXE', 300),
+    'winzipse-rct': ('WinZip SE + vendor Setup.exe', WORKLOADS / 'rct-demo', 'RCTYCOON.EXE', 300),
+    'vendor-jazz2': ('Vendor installer (Jazz Jackrabbit 2)', WORKLOADS / 'jazz2-shareware', 'jazz2swf.exe', 240),
+    'vendor-ta': ('Vendor installer (Total Annihilation)', WORKLOADS / 'ta-demo', 'Total Annihilation.exe', 240),
+    'vise-q3': ('MindVision VISE', WORKLOADS / 'quake3-demo', 'Q3ADemo.exe', 300),
+    'blizzard-diablo': ('Blizzard CD setup', WORKLOADS / 'diablo-shareware/extracted', 'SETUP.EXE', 240),
+    'blizzard-sc': ('Blizzard CD setup', WORKLOADS / 'starcraft-shareware/extracted', 'SETUP.EXE', 240),
+    'is5-ne-worms': ('InstallShield 5 NE stub (Worms CD, fx-wormsauto)', main_tree() / 'legacy/local/worms-cd', 'Install.exe', 0),
+    'is3-16': ('InstallShield 3 16-bit self-extracting', PRIVATE / 'ar30-16', 'AR16E30.EXE', 0),
+}
+
+
+def image_kind(path):
+    """'PE', 'NE', 'MZ' or '?' from the headers only."""
+    with open(path, 'rb') as f:
+        dos = f.read(64)
+        if dos[:8] == bytes.fromhex('d0cf11e0a1b11ae1') and path.suffix.lower() in ('.msi', '.msp'):
+            return 'MSI'  # MS-CFB compound file: a Windows Installer package
+        if len(dos) < 64 or dos[:2] != b'MZ':
+            return '?'
+        f.seek(struct.unpack_from('<I', dos, 60)[0])
+        sig = f.read(4)
+    return 'PE' if sig == b'PE\0\0' else 'NE' if sig[:2] == b'NE' else 'MZ'
+
+
+OWN = ('[', 'GAME exit', 'H1', 'adapter', 'FAULT', 'fault', 'REPORT', 'REFUSE')
+
+
+def own_records(text):
+    """CiukiOS's own records, cut before any field that may carry installer text."""
+    lines = []
+    for line in text.splitlines():
+        if line.startswith(OWN):
+            lines.append(line.split(' title=')[0].split(' path=')[0].split(' text=')[0][:200])
+    return list(dict.fromkeys(lines))
+
+
+class _Case(unittest.TestCase):
+    def runTest(self):  # pragma: no cover - a container for cd_services' addCleanup/skipTest
+        pass
+
+
+def run_one(name, seconds=None, options='defaults=4000,60'):
+    family, medium, entry, limit = FAMILIES[name]
+    result = {'id': name, 'family': family}
+    path = medium / entry
+    if not path.is_file():
+        result['stage'] = 'absent'
+        return result
+    result['kind'] = image_kind(path)
+    if result['kind'] not in ('PE', 'MSI'):
+        result['stage'] = 'not-run (%s: Win16/DOS host, see closure)' % result['kind']
+        return result
+    from . import test_is5boot
+    OUT.mkdir(parents=True, exist_ok=True)
+    case = _Case()
+    scratch = tempfile.TemporaryDirectory(dir=OUT)
+    began = time.monotonic()
+    try:
+        with patch.object(test_is5boot, 'CD', medium), patch.object(test_is5boot, 'OUT', OUT):
+            service = test_is5boot.cd_services(case, Path(scratch.name) / 'root', options, (4 << 30, 8 << 30))
+            if result['kind'] == 'MSI':
+                # The Msi.Package Open verb (apps/w32srv/msi_defaults.inc): the
+                # image stages MSIEXEC.EXE in C:\\WINDOWS\\SYSTEM; so does H1.
+                from scripts.win32 import wine_upper
+                import shutil
+                shutil.copyfile(wine_upper.CACHE / 'pe/msiexec.exe', service.root / 'C/WINDOWS/SYSTEM/msiexec.exe')
+                # Script custom actions (types 5/6, 37/38) instantiate the
+                # ActiveScript engines the image stages in C:\\WINDOWS\\SYSTEM
+                # (scripts/win32/wsh.py; registered by apps/w32srv/wsh_defaults.inc).
+                engines = ROOT / 'build/win32/wsh/pe'
+                for name in ('vbscript.dll', 'jscript.dll', 'scrrun.dll'):
+                    if (engines / name).is_file():
+                        shutil.copyfile(engines / name, service.root / 'C/WINDOWS/SYSTEM' / name)
+                child = service.start('C:\\WINDOWS\\SYSTEM\\msiexec.exe',
+                                      'C:\\WINDOWS\\SYSTEM\\msiexec.exe /i "D:\\' + entry + '"', 'D:\\')
+            else:
+                child = service.start('D:\\' + entry, '"D:\\' + entry + '"', 'D:\\')
+            deadline = began + (seconds or limit)
+            while time.monotonic() < deadline:
+                if all(c.process.poll() is not None for c in list(service.children)):
+                    break
+                time.sleep(0.25)
+            result['seconds'] = round(time.monotonic() - began, 1)
+            result['timeout'] = any(c.process.poll() is None for c in list(service.children))
+            procs = []
+            records = []
+            for c in list(service.children):
+                log = test_is5boot.records(c)
+                base = c.session.image.rsplit('\\', 1)[-1]
+                # Only extensions and generic shapes: names may be the vendor's.
+                procs.append({'image': re.sub(r'[^.]+(?=\.)', lambda m: m.group(0) if m.group(0).lower() in (
+                    'setup', 'install', 'is5boot', '_isdel', 'dxsetup', 'msiexec', 'wextract', 'rundll32', 'regsvr32',
+                    '_ins5176', 'ikernel', 'unwise', 'unwise32') else '*', base, count=1),
+                    'exit': c.process.returncode, 'dialogs': test_is5boot.dialog_shown(service, c),
+                    'frames': len(re.findall(r'^GAME frame n=\d+ kind=gdi ', log, re.M)),
+                    'windows': len(set(re.findall(r'^GAME desktop op=78 window=(\d+) ', log, re.M))),
+                    'log_lines': len(log.splitlines())})
+                records += own_records(log) if not os.environ.get('CIUKI_CENSUS_RAW') else log.splitlines()
+            result['processes'] = procs
+            quiet = ('[win32] lookup ', '[win32] play ', '[win32] startup ', '[win32] demand-')
+            result['records'] = [r for r in dict.fromkeys(records) if r.startswith(
+                ('REFUSE', 'FAULT', 'fault', 'REPORT', '[win32]', 'GAME exit')) and not r.startswith(quiet)][:60]
+            if os.environ.get('CIUKI_CENSUS_VERBOSE'):
+                result['all_records'] = records
+            written = [p for p in (service.root / 'C').rglob('*') if p.is_file()
+                       and 'System' not in p.relative_to(service.root / 'C').parts[:1]]
+            temp = [p for p in written if 'TEMP' in p.parts]
+            program = [p for p in written if 'Program Files' in p.parts]
+            # fx-inst-msi: files an installer put outside the system and
+            # temporary folders (Python 2.4 installs to C:\\Python24).
+            installed = [p for p in written if 'TEMP' not in p.parts and p.relative_to(service.root / 'C').parts[0]
+                         not in ('WINDOWS', 'System', 'Program Files')]
+            result['written'] = {'files': len(written), 'bytes': sum(p.stat().st_size for p in written),
+                                 'temp_files': len(temp), 'program_files': len(program),
+                                 'program_bytes': sum(p.stat().st_size for p in program),
+                                 'system_files': len([p for p in written if 'SYSTEM' in p.parts or 'SYSTEM32' in p.parts]),
+                                 'links': len([p for p in written if p.suffix.lower() in ('.lnk', '.pif')]),
+                                 'other_installed_files': len(installed)}
+            hives = sorted((service.root / 'hives').rglob('*'))
+            result['hives_bytes'] = sum(p.stat().st_size for p in hives if p.is_file())
+            result['dialogs'] = sum(1 for p in procs if p['dialogs'])
+            stage = 'started'
+            if any(p['dialogs'] or p['frames'] for p in procs):
+                stage = 'ui'
+            if result['written']['program_files'] or installed:
+                stage = 'copied'
+            if not result['timeout'] and procs and procs[0]['exit'] == 0 and (result['written']['program_files'] or installed):
+                stage = 'completed'
+            result['stage'] = stage
+    except unittest.SkipTest as skip:
+        result['stage'] = 'skipped: %s' % skip
+    except Exception as error:  # the census records harness failures, it does not stop
+        result['stage'] = 'harness-error'
+        result['error'] = repr(error)[:300]
+    finally:
+        for cleanup in reversed(case._cleanups):
+            try:
+                cleanup[0](*cleanup[1], **cleanup[2])
+            except Exception as error:
+                result.setdefault('cleanup', repr(error)[:200])
+        case._cleanups.clear()
+        scratch.cleanup()
+    return result
+
+
+def main(argv):
+    if '--list' in argv:
+        for name, (family, medium, entry, _) in FAMILIES.items():
+            path = medium / entry
+            print('%-16s %-6s %s' % (name, image_kind(path) if path.is_file() else 'absent', family))
+        return 0
+    names = [a for a in argv if not a.startswith('-')] or list(FAMILIES)
+    seconds = next((int(a.split('=', 1)[1]) for a in argv if a.startswith('--seconds=')), None)
+    for name in names:
+        print(json.dumps(run_one(name, seconds)), flush=True)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

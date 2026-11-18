@@ -171,6 +171,55 @@ static int exercise(const char *name, void *m, const struct w32_upper_env *e, ui
         RELEASE(factory);
         return 1;
     }
+    if (same(name, "msi.dll")) {
+        /* fx-inst-msi: Windows Installer 2.0 as InstMsiA 2.0 reports it
+         * (DllGetVersion 2.0.2600, Microsoft "Determining the Windows
+         * Installer Version"), and a record handle's lifetime. */
+        typedef struct { DWORD size, major, minor, build, platform; } DLLVERSIONINFO;
+        PROC(DllGetVersion, HRESULT, W32API, (DLLVERSIONINFO *));
+        PROC(MsiCreateRecord, DWORD, W32API, (DWORD));
+        PROC(MsiRecordGetFieldCount, DWORD, W32API, (DWORD));
+        PROC(MsiCloseHandle, DWORD, W32API, (DWORD));
+        STEP(DllGetVersion && MsiCreateRecord && MsiRecordGetFieldCount && MsiCloseHandle);
+        DLLVERSIONINFO version = {sizeof(version), 0, 0, 0, 0};
+        STEP(DllGetVersion(&version) == 0 && version.major == 2 && version.minor == 0 && version.build == 2600);
+        DWORD record = MsiCreateRecord(3);
+        STEP(record && MsiRecordGetFieldCount(record) == 3);
+        STEP(MsiCloseHandle(record) == 0);
+        return 1;
+    }
+    if (same(name, "msimsg.dll")) {
+        /* Windows Installer's message resources: no export, no code run. */
+        STEP(m != 0);
+        return 1;
+    }
+    if (same(name, "msisip.dll")) {
+        /* The MSI signature SIP: an absent subject is no MSI package (one
+         * failed StgOpenStorage; nothing is created). */
+        PROC(MsiSIPIsMyTypeOfFile, BOOL, W32API, (const WCHAR *, void *));
+        STEP(MsiSIPIsMyTypeOfFile);
+        static const WCHAR absent[] = {'C', ':', '\\', 'n', 'o', '.', 'm', 's', 'i', 0};
+        UUID subject = {0, 0, 0, {0}};
+        STEP(!MsiSIPIsMyTypeOfFile(absent, &subject));
+        return 1;
+    }
+    if (same(name, "mspatcha.dll")) {
+        /* A patch that is not PA19 data is refused before any file exists. */
+        PROC(TestApplyPatchToFileByBuffers, BOOL, W32API, (uint8_t *, ULONG, uint8_t *, ULONG, ULONG *, ULONG));
+        STEP(TestApplyPatchToFileByBuffers);
+        static uint8_t bogus[16] = {'C', 'i', 'u', 'k', 'i'};
+        ULONG size = 0;
+        STEP(!TestApplyPatchToFileByBuffers(bogus, sizeof(bogus), 0, 0, &size, 0) && e->last_error());
+        return 1;
+    }
+    if (same(name, "odbccp32.dll")) {
+        /* No installer error is queued: SQL_NO_DATA (100). */
+        PROC(SQLInstallerError, short, W32API, (unsigned short, DWORD *, char *, unsigned short, unsigned short *));
+        STEP(SQLInstallerError);
+        DWORD code = 0;
+        STEP(SQLInstallerError(1, &code, 0, 0, 0) == 100);
+        return 1;
+    }
     if (same(name, "msvcrt.dll")) {
         PROC(malloc, void *, CDECL, (uint32_t));
         PROC(free, void, CDECL, (void *));

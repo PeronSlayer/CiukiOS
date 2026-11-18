@@ -154,10 +154,6 @@ static int locate(struct w32_loader *l, const char *name, char *path, struct w32
     if(!w32_stricmp(base,"mscoree.dll")){
         w32_report_refusal(W32_REFUSE_RUNTIME,base,193);return error(l,193,"unsupported-runtime",base,0);
     }
-    if(!w32_stricmp(base,"msi.dll")||!w32_stricmp(base,"msiexec.exe")){
-        w32_report_refusal(W32_REFUSE_MSI,base,120);
-        return error(l,120,"msi",base,0);
-    }
     if(!fullpath(name)&&w32_shim_native(base)&&open_join(l,l->exe_directory,base,path,file))return 1;
     for (ULONG i = 0; i < l->builtin_count; i++)
         if (!w32_stricmp(l->builtins[i].name, base)) {
@@ -989,8 +985,7 @@ NTSTATUS w32_ldr_start_process(struct w32_loader *l, const char *exe, struct w32
         return STATUS_SUCCESS;
     char message[W32_PATH_MAX * 2];
     (void)message;
-    uint32_t refusal=l->error.code==126?W32_REFUSE_MISSING_DLL:l->error.code==127?W32_REFUSE_EXPORT:
-        l->error.code==120?W32_REFUSE_MSI:W32_REFUSE_IMAGE;
+    uint32_t refusal=l->error.code==126?W32_REFUSE_MISSING_DLL:l->error.code==127?W32_REFUSE_EXPORT:W32_REFUSE_IMAGE;
     if(l->error.reason&&(!w32_strcmp(l->error.reason,"unsupported-runtime")||!w32_strcmp(l->error.reason,"machine-not-i386")||!w32_strcmp(l->error.reason,"optional-magic-not-pe32")||!w32_strcmp(l->error.reason,"unsupported-subsystem")))refusal=W32_REFUSE_RUNTIME;
     char failure_module[64]={0};const char *failed=basename(l->error.module);unsigned count=0;
     while(failed[count]&&count+1<sizeof(failure_module)){failure_module[count]=failed[count];count++;}

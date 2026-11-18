@@ -1197,6 +1197,17 @@ def win32_payloads(folder=None):
         # class table combase starts for CLSCTX_LOCAL_SERVER activation.
         programs, _ = upper_dlls.stage_programs(staged_dir)
         sources.update(programs)
+        # fx-inst-msi: Windows Installer 2.0 lives in the Windows 98 system
+        # directory (MSIEXEC.EXE above, from stage_programs): InstMsiA and
+        # setup bootstrappers read GetFileVersionInfo of SYSTEM\MSI.DLL and
+        # its helpers, as the Installer key's InstallerLocation names it.
+        for name in upper_dlls.SYSTEM_DIRECTORY_DLLS:
+            if any(d["name"] == name and d.get("wine_reused") is True for d in staged["dlls"]):
+                sources["/WINDOWS/SYSTEM/" + name.upper()] = staged_dir / name
+        # The authored MSIHND.DLL identity (scripts/win32/msi.py) completes
+        # InstMsiA 2.0's file set when the engine itself is staged.
+        if "/WINDOWS/SYSTEM/MSI.DLL" in sources and any(d["name"] == "msihnd.dll" for d in staged["dlls"]):
+            sources["/WINDOWS/SYSTEM/MSIHND.DLL"] = folder / "msihnd.dll"
         if programs:   # the guest check of out-of-process OLE (docs/validation/fx-bc-oleoop.md)
             from scripts.win32 import oleoop_fixture
             sources["/System/Win32/oleoop.exe"] = oleoop_fixture.build(

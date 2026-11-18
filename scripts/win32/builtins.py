@@ -143,6 +143,11 @@ def build(out=None):
     from scripts.win32 import wab32
     wab_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
     store['dlls']=[d for d in store['dlls'] if d['name']!='wab32.dll']+[wab32.build(out,wab_base,flags)]
+    # fx-inst-msi: MSIHND.DLL, the Windows Installer 2.0 UI-handler identity
+    # (scripts/win32/msi.py); appended last so that no earlier builtin base moves.
+    from scripts.win32 import msi
+    msihnd_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
+    store['dlls']=[d for d in store['dlls'] if d['name']!='msihnd.dll']+[msi.build_identity(out,msihnd_base,flags)]
     if outgrown:
         offline_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
         store['dlls']=[d for d in store['dlls'] if d['name']!='wsock32.dll']+[kernel32.build_offline(out,offline_base,flags)]

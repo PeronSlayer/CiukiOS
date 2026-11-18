@@ -10,6 +10,8 @@
     "spawn exe=C:\\Program Files\\Ciuki Fixture\\fixture.exe command=\"C:\\Program Files\\Ciuki Fixture\\fixture.exe\" \"C:\\Document.ciuki\" /extra cwd=",
     "spawn exe=C:\\Program Files\\Ciuki Fixture\\fixture.exe command=\"C:\\Program Files\\Ciuki Fixture\\fixture.exe\" /print \"C:\\Document.ciuki\" cwd=",
     "spawn exe=C:\\Program Files\\Ciuki Fixture\\fixture.exe command=\"C:\\Program Files\\Ciuki Fixture\\fixture.exe\" /pt \"C:\\Document.ciuki\" \"Office Laser\" \"PostScript\" \"LPT1:\" cwd=",
+    "spawn exe=C:\\WINDOWS\\SYSTEM\\msiexec.exe command=C:\\WINDOWS\\SYSTEM\\msiexec.exe /i \"C:\\setup.msi\" cwd=",
+    "spawn exe=C:\\WINDOWS\\SYSTEM\\msiexec.exe command=\"C:\\WINDOWS\\SYSTEM\\msiexec.exe\" /i \"C:\\setup.msi\" /qn cwd=",
     "spawn exe=C:\\Media\\Install\\setup.exe command=\"C:\\Media\\Install\\setup.exe\" -s cwd=C:\\Media\\Install",
     "spawn exe=C:\\Media\\Install\\setup.exe command=\"C:\\Media\\Install\\setup.exe\" cwd=C:\\Media\\Install\\",
     "spawn exe=C:\\Media\\Install\\setup.exe command=\"C:\\Media\\Install\\setup.exe\" cwd=C:\\Media",

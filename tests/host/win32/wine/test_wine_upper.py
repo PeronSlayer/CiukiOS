@@ -452,8 +452,14 @@ def store_rows(store, reused, ntdll=None):
                          int.from_bytes(raw[pe + 80:pe + 84], 'little'), [0, 0, 0, 0]))
             continue
         rows.append((d['name'], str(CORE / d['path']), d['sha256'], d['base'], d['size'], d['version']))
+    # fx-inst-msi: a reused PE's store version is its own FILEVERSION, as
+    # upper_dlls.stage_reused records it for the image (VERSION answers
+    # GetFileVersionInfo of a builtin from the store; InstMsiA compares
+    # SYSTEM\\MSI.DLL's version with its own).
     rows += [(n, str(BUILD / 'pe' / n), RECORD['dlls'][n]['sha256'], RECORD['dlls'][n]['base'],
-              RECORD['dlls'][n]['size_of_image'], [0, 0, 0, 0]) for n in reused]
+              RECORD['dlls'][n]['size_of_image'],
+              upper_dlls.pe_version((BUILD / 'pe' / n).read_bytes()) if (BUILD / 'pe' / n).is_file() else [0, 0, 0, 0])
+             for n in reused]
     return rows
 
 
@@ -491,14 +497,16 @@ def build_h1_ntdll(out):
     return image
 
 
-def build_h1(directory, reused, extra_sources=(), extra_flags=()):
-    """The H1 adapter ELF and its store header (PE ntdll with the H1 transport)."""
+def build_h1(directory, reused, extra_sources=(), extra_flags=(), extra_rows=()):
+    """The H1 adapter ELF and its store header (PE ntdll with the H1 transport).
+    EXTRA_ROWS are further fixed-base builtins (name, path, sha256, base,
+    size, version), as the image stages them after the reused set."""
     directory = Path(directory)
     main = directory / 'upper_h1.c'
     main.write_text(Path(__file__).with_name('upper_h1.c').read_text())
     (directory / 'h1_shared.h').write_bytes(Path(__file__).with_name('h1_shared.h').read_bytes())
     ntdll = build_h1_ntdll(directory / 'ntdll')
-    rows = store_rows(json.loads((CORE / 'builtin-store.json').read_text()), reused, ntdll)
+    rows = store_rows(json.loads((CORE / 'builtin-store.json').read_text()), reused, ntdll) + list(extra_rows)
     (directory / 'upper_h1_store.h').write_text(store_header('h1_store', rows))
     # f5-20D: the guest fixture's source and its generated table (qualified set).
     (directory / 'upper_fixture_src.h').write_text(
@@ -704,6 +712,9 @@ def upper_case():
     return next(c for c in json.loads(SUITE.read_text())['cases'] if c['id'] == 'w32-upper-dlls-qemu-t23')
 
 
+RESOURCE_ONLY = {'msimsg.dll'}
+
+
 def exercise_exports():
     """{dll: [exports the exercise looks up]} from the PROC(...) lines of each
     `same(name, "x.dll")` branch of src/probes/win32_upper/exercise.c."""
@@ -722,14 +733,15 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(sorted(names), sorted(wu.QUALIFIED))
         self.assertEqual([b for _, b in staged], sorted(b for _, b in staged))
         self.assertEqual(len(names), len(set(names)))
-        self.assertLessEqual(len(names), 24)  # W32_UPPER_MAX
+        self.assertLessEqual(len(names), 32)  # W32_UPPER_MAX
         # Keep census exercises for temporarily pending candidates ready for
         # requalification; every staged DLL still needs its own exercise.
         exercises = set(exercise_exports())
         self.assertTrue(set(names) <= exercises)
         self.assertTrue(exercises - set(names) <= set(wu.PENDING_QUALIFICATION))
         for dll, entries in exercise_exports().items():
-            self.assertTrue(entries, dll)
+            # fx-inst-msi: MSIMSG exports nothing (message resources only).
+            self.assertTrue(entries or dll in RESOURCE_ONLY, dll)
         # The suite case counts what the table holds.
         case = upper_case()
         predicates = {p['where']['case']: p for p in case['expected']['predicates']}

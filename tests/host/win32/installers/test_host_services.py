@@ -173,12 +173,35 @@ class HostServiceTests(unittest.TestCase):
         self.assertEqual(call(s, h.FILE, {4: 8, 5: opened[16], 13: 1})[0][17], 0)
         self.assertFalse(s.path('C:\\WINDOWS\\TEMP\\literal (deleted)').stat().st_mode & 0o222)
 
-    def test_delete_on_close_is_explicitly_refused(self):
+    def test_delete_on_close_removes_the_file_at_last_close(self):
+        # fx-inst-msi: FILE_FLAG_DELETE_ON_CLOSE as the kernel keeps it on the
+        # description (OLE32 transacted storage creates its scratch file so).
         reply, _ = call(self.session, h.FILE, {4: 1, 10: 0x40000000, 12: 2, 13: 0x04000000},
                         [(6, 'C:\\WINDOWS\\TEMP\\delete-on-close')])
-        self.assertEqual(reply[17], 120)
-        self.assertFalse(self.session.path('C:\\WINDOWS\\TEMP\\delete-on-close').exists())
+        self.assertEqual(reply[17], 0)
+        path = self.session.path('C:\\WINDOWS\\TEMP\\delete-on-close')
+        self.assertTrue(path.exists())
+        self.session.close_handle(reply[16])
+        self.assertFalse(path.exists())
         self.assertFalse(self.session.handles)
+
+    def test_byte_range_locks_of_a_description(self):
+        # fx-inst-msi: W32_F_LOCK/W32_F_UNLOCK (20/21) as the kernel keeps them.
+        name = [(6, 'C:\\WINDOWS\\TEMP\\locked')]
+        first, _ = call(self.session, h.FILE, {4: 1, 10: 0xc0000000, 11: 7, 12: 2}, name)
+        second, _ = call(self.session, h.FILE, {4: 1, 10: 0xc0000000, 11: 7, 12: 3}, name)
+        self.assertEqual((first[17], second[17]), (0, 0))
+        lock = lambda handle, action, flags, start, length: call(
+            self.session, h.FILE, {4: action, 5: handle, 9: length, 13: flags, 14: start})[0][17]
+        self.assertEqual(lock(first[16], 20, 3, 100, 10), 0)      # exclusive
+        self.assertEqual(lock(second[16], 20, 1, 105, 1), 33)     # shared over it: ERROR_LOCK_VIOLATION
+        self.assertEqual(lock(second[16], 20, 1, 110, 5), 0)      # adjacent: allowed
+        self.assertEqual(lock(second[16], 21, 0, 110, 4), 158)    # not the locked range: ERROR_NOT_LOCKED
+        self.assertEqual(lock(first[16], 21, 0, 100, 10), 0)
+        self.assertEqual(lock(second[16], 20, 1, 105, 1), 0)
+        self.session.close_handle(second[16])                     # closing releases its locks
+        self.assertEqual(lock(first[16], 20, 3, 100, 20), 0)
+        self.session.close_handle(first[16])
 
     def test_teardown_continues_after_child_and_tree_cleanup_errors(self):
         child_path = self.session.path('C:/WINDOWS/TEMP/child.exe')

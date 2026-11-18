@@ -1172,6 +1172,13 @@ static void test_win16_wait_hooks(void) {
   CiukiUserSetWaitHooks(&hooks);
   CHECK(MsgWaitForMultipleObjectsEx(0, 0, 0, QS_POSTMESSAGE, 0) == W32_WAIT_TIMEOUT);
   CHECK(hook_before == 0);                   /* a poll does not block: no yield */
+  /* fx-inst-msi: QS_ALLINPUT of an XP-era header (0x4FF, QS_RAWINPUT) and of
+   * Wine 10.0's (0x1CFF, QS_TOUCH/QS_POINTER) and QS_ALLPOSTMESSAGE are valid
+   * masks, as Wine-built DLLs (MSI, COMBASE) pass them. */
+  CHECK(MsgWaitForMultipleObjectsEx(0, 0, 0, 0x4ffu, 0) == W32_WAIT_TIMEOUT);
+  CHECK(MsgWaitForMultipleObjects(0, 0, 0, 0, 0x1cffu) == W32_WAIT_TIMEOUT);
+  CHECK(MsgWaitForMultipleObjectsEx(0, 0, 0, 0x100u | 0x40u | 0x20u, 0) == W32_WAIT_TIMEOUT);
+  CHECK(hook_before == 0);
   CHECK(MsgWaitForMultipleObjectsEx(0, 0, 5, QS_POSTMESSAGE, 0) == W32_WAIT_TIMEOUT);
   CHECK(hook_before >= 1 && hook_after == hook_before && !hook_depth);
   unsigned waits = hook_before;

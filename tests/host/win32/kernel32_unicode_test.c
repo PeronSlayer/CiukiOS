@@ -290,9 +290,12 @@ static void files_modules_objects(void) {
   calls = 0;
   CHECK(!CreateProcessW(0, cmd, 0, 0, 0, 0x400, (void *)bad_env, 0, &s, 0) &&
         last_error == 1113 && !calls);
-  s.size = 4;
-  CHECK(!CreateProcessW(0, cmd, 0, 0, 0, 0, 0, 0, &s, 0) && last_error == 87 &&
-        !calls);
+  /* fx-inst-msi: cb is not validated (Windows; Wine's MSI passes 0). */
+  s.size = 0;
+  calls = 0;
+  CHECK(CreateProcessW(0, cmd, 0, 0, 0, 0, 0, 0, &s, 0) && calls == 1 &&
+        last_startup.size == sizeof(struct startup_a));
+  CHECK(!CreateProcessW(0, cmd, 0, 0, 0, 0, 0, 0, 0, 0) && last_error == 87);
   puts("PASS kernel32 unicode files modules objects version environment command line process");
 }
 

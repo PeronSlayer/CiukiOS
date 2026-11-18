@@ -388,3 +388,16 @@ BOOLEAN W32API RtlIsTextUnicode(const void *buffer, int length, int *flags) {
         return 0;
     return (out & 0xf00f) != 0;
 }
+/* fx-inst-msi: RtlComputeCrc32, the reflected CRC-32 (polynomial
+ * 0xEDB88320, ISO 3309/ITU-T V.42) continued from INITIAL as Wine 10.0
+ * dlls/ntdll/rtl.c computes it: crc = ~initial over each byte, then ~crc.
+ * The reused MSPATCHA checks patch and file CRCs with it (pa19.c). */
+ULONG W32API RtlComputeCrc32(ULONG initial, const uint8_t *data, int length) {
+    ULONG crc = ~initial;
+    for (int i = 0; i < length; i++) {
+        crc ^= data[i];
+        for (unsigned bit = 0; bit < 8; bit++)
+            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    return ~crc;
+}
