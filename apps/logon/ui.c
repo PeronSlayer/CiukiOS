@@ -131,7 +131,11 @@ static void list(struct lui *u)
         if (!memchr(r+16,0,32) || !lgn_name_syntax((const char *)r+16)) continue;
         uint32_t flags=0; rd(r+8,&flags);
         u->accounts[u->count].blank_logon=!!(flags & 4u); /* AUTH LIST hint, never unlock authority */
-        u->accounts[u->count].uid=uid; memcpy(u->accounts[u->count].name,r+16,32); u->count++;
+        u->accounts[u->count].uid=uid; memcpy(u->accounts[u->count].name,r+16,32);
+        /* fx-acctpics: the chosen catalogue picture (offset 48, 96 bytes); anything malformed shows the default. */
+        memset(u->accounts[u->count].picture,0,96);
+        if (memchr(r+48,0,96) && r[48]) memcpy(u->accounts[u->count].picture,r+48,96);
+        u->count++;
     }
     u->list_valid=1; u->dirty=1;
     if (u->selected>=(int)u->count) u->selected=-1;
@@ -1179,8 +1183,16 @@ static void portraits(const struct lui *u)
 /* fx-logonui: an account's picture. The account picture lane (fx-acctpics)
  * binds this to the account service's per-account picture: a square XRGB
  * bitmap of *side pixels, or NULL when the account has none. */
+const struct du_icon *(*lui_account_picture)(const char *, uint32_t, unsigned, unsigned);
 static const uint32_t *account_picture(const struct lui *u, uint32_t uid, int *side)
-{ (void)u; (void)uid; *side=0; return NULL; }
+{
+    /* fx-acctpics: the chosen picture from AUTH LIST, else the uid's catalogue default (libdeskui caches it). */
+    const char *chosen=NULL;
+    for (unsigned i=0;i<u->count;i++) if (u->accounts[i].uid==uid && u->accounts[i].picture[0]) { chosen=u->accounts[i].picture; break; }
+    const struct du_icon *icon=lui_account_picture ? lui_account_picture(chosen,uid,96,0) : NULL;
+    if (!icon || !icon->argb || !icon->size) { *side=0; return NULL; }
+    *side=(int)icon->size; return icon->argb;
+}
 /* The one painter of an account's round picture (Welcome tiles, password
  * header, locked screen, security menu): the account's picture cropped to a
  * circle, or, without one, a Ciuki-tan disc with the name's first

@@ -2,6 +2,7 @@
 #define _DEFAULT_SOURCE 1
 #include "../desktop/replay_base.h"
 #define main unused_logon_native_main
+#define LUI_ACCOUNT_PICTURE_SOURCE NULL   /* the harness does not link the picture catalogue */
 #include "../../../apps/logon/ui_main.c"
 #undef main
 #include <assert.h>

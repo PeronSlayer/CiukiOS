@@ -15,6 +15,9 @@
 #define CIUKI_LOGON_UI_H
 #include "logon_proto.h"
 #include "../libdeskui/deskui.h"
+/* fx-acctpics: account picture source (du_account_picture in libdeskui), set by the native entry point;
+ * NULL in host harnesses, which then show the coloured letter. */
+extern const struct du_icon *(*lui_account_picture)(const char *, uint32_t, unsigned, unsigned);
 #include <ciuki/abi.h>
 
 #define LUI_W 640
@@ -97,7 +100,7 @@ struct lui {
     unsigned caret_blink_ms;
     int caret_on;
     uint64_t caret_next;
-    struct { uint32_t uid; int blank_logon; char name[32]; } accounts[LUI_ACCOUNTS];
+    struct { uint32_t uid; int blank_logon; char name[32]; char picture[96]; /* fx-acctpics: AUTH LIST offset 48, "" = default */ } accounts[LUI_ACCOUNTS];
     unsigned count;
     int list_valid;
     char name[32], password[LGN_SECRET_BYTES], status[256];   /* fx-l10n: room for the longer Italian texts; fx-accounts2: 127-character passwords */

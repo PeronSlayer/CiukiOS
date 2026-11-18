@@ -325,6 +325,9 @@ static int step(const struct ciuki_input_event *events,int n,int owed)
     return owed;
 }
 
+#ifndef LUI_ACCOUNT_PICTURE_SOURCE
+#define LUI_ACCOUNT_PICTURE_SOURCE du_account_picture
+#endif
 int main(void)
 {
     memset(&N,0,sizeof(N)); N.surface=-1;
@@ -341,6 +344,7 @@ int main(void)
     load_portrait(&portrait);
     lgn_client_init(&logon_link,&lgn_client_ciuki,LGN_SERVICE_LOGON,LGN_ROLE_LOGON);
     lgn_client_init(&auth_link,&lgn_client_ciuki,LGN_SERVICE_AUTH,LGN_ROLE_ACCOUNT);
+    lui_account_picture=LUI_ACCOUNT_PICTURE_SOURCE;   /* fx-acctpics */
     lui_init(&ui,&host,portrait,machine_layout());ui.caret_blink_ms=machine_blink();lui_set_clock(&ui,wall_s);
     (void)desk_theme_poll(DESK_SETTINGS_PATH,monotonic_ns());
     du_screen_init(&screen,LUI_W,LUI_H);
