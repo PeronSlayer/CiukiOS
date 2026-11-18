@@ -36,3 +36,10 @@ records to check (`[3d]`, `present_lease`, Mesa/Savage lines).
 3. The self-close at 22:52 (cause from the log).
 
 Rules: AGENTS.md, host tests only, no QEMU/image builds; report build/codex/<lane>-report.md with the T23 checks.
+
+## Amendment (owner 23:00)
+
+Half-Life must start **automatically** with the hardware OpenGL renderer, without the user touching Video options
+(the software renderer is unplayable on this machine). The session log shows the game left with exit code 0 right
+after the "Video modes" menu (HL quits to apply a renderer change); choosing a renderer in that menu must also work
+and restart the game into it. Lane A owns both.
