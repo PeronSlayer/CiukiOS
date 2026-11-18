@@ -51,6 +51,30 @@ int main(void) {
     CHECK(!strcmp(w32_wait_name(0,1,W32_MESSAGE),"message"));
     CHECK(!strcmp(w32_wait_name(0,0,W32_WAIT),"none"));
     CHECK(!strcmp(w32_call_name(W32_OBJECT,W32_OBJ_CLOSE),"CloseHandle"));
+    /* fx-hlfix: the ops key names the display action, and a record refused
+     * before dispatch is 65534.<operation>, never 0.0. */
+    {
+        struct ciuki_w32_display_args d={.header={1,sizeof(d),W32_DISPLAY,0},.action=W32_DISPLAY_FRAME};
+        uint32_t op=9,act=9;
+        w32_record_key(&d,sizeof(d),true,true,&op,&act);
+        CHECK(op==W32_DISPLAY && act==W32_DISPLAY_FRAME);
+        d.action=W32_DISPLAY_PALETTE;w32_record_key(&d,sizeof(d),true,true,&op,&act);
+        CHECK(op==W32_DISPLAY && act==W32_DISPLAY_PALETTE);
+        w32_record_key(&d,sizeof(d),true,false,&op,&act);
+        CHECK(op==W32_REFUSED_RECORD && act==W32_DISPLAY && !strcmp(w32_call_name(op,act),"Refused"));
+        w32_record_key(&d,sizeof(d),false,false,&op,&act);
+        CHECK(op==W32_REFUSED_RECORD && act==0);
+        struct ciuki_w32_render3d_args r={.header={1,sizeof(r),W32_RENDER3D,0},.action=7};
+        w32_record_key(&r,sizeof(r),true,true,&op,&act);
+        CHECK(op==W32_RENDER3D && act==7);
+        struct ciuki_w32_file_args f={.header={1,sizeof(f),W32_FILE,0},.action=W32_F_READ};
+        w32_record_key(&f,sizeof(f),true,true,&op,&act);
+        CHECK(op==W32_FILE && act==W32_F_READ && !strcmp(w32_call_name(op,act),"ReadFile"));
+        task.w32_slow_count=0;
+        w32_latency_record(&task,&thread,3000,3400,251,W32_REFUSED_RECORD,W32_DISPLAY);
+        CHECK(strstr(last,"name=Refused op=65534 action=513"));
+        w32_latency_begin(&task,3400);
+    }
     /* Trial waits: exact finite deadlines, events, unbounded server/IPC
      * waits, and actual overruns retain the same diagnostic grammar. */
     struct ciuki_w32_wait_args wait={.header.operation=W32_WAIT,.timeout=1000};

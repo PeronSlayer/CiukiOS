@@ -106,7 +106,9 @@ void lease_perf_syscall(uint32_t pid,uint64_t elapsed,uint32_t operation,uint32_
     uint32_t f=irq_save();
     if (lease_cpu.active && lease_cpu.pid==pid) {
         lease_cpu.calls++; lease_cpu.wall_ms+=elapsed;
-        /* Native calls (W32_NATIVE_DIAGNOSTIC, action = call number) print as 65535.nr. */
+        /* Native calls (W32_NATIVE_DIAGNOSTIC, action = call number) print as 65535.nr;
+         * records refused before dispatch (W32_REFUSED_RECORD) as 65534.<operation>;
+         * W32_DISPLAY with its action, e.g. 513.3 for FRAME (fx-hlfix). */
         uint32_t key=(operation>0xFFFFu ? 0xFFFFu : operation)<<16|(action&0xFFFFu),ms=elapsed>UINT32_MAX ? UINT32_MAX : (uint32_t)elapsed;
         /* Space-saving like the pages: a newcomer takes the least-counted
          * slot and inherits its count; `other` counts the replacements. */

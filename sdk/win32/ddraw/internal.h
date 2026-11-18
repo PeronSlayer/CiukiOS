@@ -101,4 +101,20 @@ BOOL dd_rect_valid(RECT, const struct w32_dib *);
 DDRESULT dd_clip_rects(struct dd_clipper *, RECT *, DWORD *);
 void dd_set_format(struct w32_dib *, DWORD);
 void dd_pixel_format(const struct w32_dib *, DDPF *);
+
+/* fx-hlfix: XRGB1555 to RGB565 exactly as the DIB engine converts through
+ * 24-bit RGB (gdi32/dib.c expand, then w32_dib_encode): red and blue keep
+ * their five bits, green 5->8->6 bits is (g << 1) | (g >> 4). */
+static inline uint16_t dd_555_to_565(uint16_t v) {
+  unsigned g = (v >> 5) & 31u;
+  return (uint16_t)(((v >> 10) & 31u) << 11 | ((g << 1) | (g >> 4)) << 5 | (v & 31u));
+}
+static inline void dd_555_to_565_row(uint8_t *dst, const uint8_t *src, DWORD width) {
+  for (DWORD x = 0; x < width; x++) {
+    uint16_t v;
+    __builtin_memcpy(&v, src + x * 2, 2);
+    v = dd_555_to_565(v);
+    __builtin_memcpy(dst + x * 2, &v, 2);
+  }
+}
 #endif

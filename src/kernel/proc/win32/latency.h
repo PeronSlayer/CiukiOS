@@ -1,6 +1,11 @@
 /* Private diagnostic names; no wire or SDK extension.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define W32_NATIVE_DIAGNOSTIC 0x80000000u
+/* fx-hlfix: a record the copy or w32_record_validate refused before
+ * dispatch. Its action is the requested operation (0 when the header was
+ * not read): `[3d] ops` prints a refused W32_DISPLAY as 65534.513, where it
+ * used to be an anonymous 0.0 (the trial logs' 113 refusals a second). */
+#define W32_REFUSED_RECORD 0xFFFEu
 /* Only semantically deliberate waits receive a blocked-time allowance.
  * File/provider/namespace and service transactions must still be diagnosed. */
 static inline void w32_latency_expect(struct task *task, const void *record)
@@ -16,6 +21,33 @@ static inline void w32_latency_expect(struct task *task, const void *record)
         ((const struct ciuki_w32_service_args *)record)->action==W32_SVC_WAIT) {
         task->w32_deliberate_wait=true;
         task->w32_wait_timeout=((const struct ciuki_w32_service_args *)record)->pid;
+    }
+}
+/* The operation/action pair that latency, activity and lease profiling
+ * records show for one W32 call. COPIED: the record bytes were read;
+ * VALID: w32_record_validate accepted them. Actions are recorded for every
+ * record kind that has one (fx-hlfix: W32_DISPLAY frames read 513.3, grants
+ * 513.1, palettes 513.4, instead of 513.0 for all). */
+static inline void w32_record_key(const void *record, uint32_t bytes, bool copied, bool valid,
+                                  uint32_t *operation, uint32_t *action)
+{
+    const struct ciuki_w32_header *h=record;
+    *operation=0; *action=0;
+    if (!copied || bytes<sizeof(*h)) { *operation=W32_REFUSED_RECORD; return; }
+    if (!valid) { *operation=W32_REFUSED_RECORD; *action=h->operation&0xFFFFu; return; }
+    *operation=h->operation;
+    switch (h->operation) {
+    case W32_FILE: *action=((const struct ciuki_w32_file_args *)record)->action; break;
+    case W32_OBJECT: *action=((const struct ciuki_w32_object_args *)record)->action; break;
+    case W32_SYSTEM: *action=((const struct ciuki_w32_system_args *)record)->action; break;
+    case W32_MESSAGE: *action=((const struct ciuki_w32_message_args *)record)->action; break;
+    case W32_SERVICE: *action=((const struct ciuki_w32_service_args *)record)->action; break;
+    case W32_LDT: *action=((const struct ciuki_w32_ldt_args *)record)->action; break;
+    case W32_DISPLAY: *action=((const struct ciuki_w32_display_args *)record)->action; break;
+    case W32_RENDER3D: *action=((const struct ciuki_w32_render3d_args *)record)->action; break;
+    case W32_APC: *action=((const struct ciuki_w32_apc_args *)record)->action; break;
+    case W32_CONTEXT: *action=((const struct ciuki_w32_context_args *)record)->action; break;
+    case W32_VIEW: *action=((const struct ciuki_w32_view_args *)record)->action; break;
     }
 }
 static inline bool w32_latency_slow(const struct task *task, uint64_t elapsed, uint64_t blocked)
@@ -82,6 +114,7 @@ static inline const char *w32_call_name(uint32_t operation, uint32_t action)
     NAME(W32_THREAD,"CreateThread"); NAME(W32_DIAGNOSTIC,"Diagnostic");
     NAME(W32_LDT,"Win16Ldt"); NAME(W32_WIN16,"Win16Run");
 #undef NAME
+    case W32_REFUSED_RECORD: return "Refused";
     default: return "Invalid";
     }
 }
