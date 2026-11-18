@@ -300,6 +300,11 @@ def desktop_license_payloads():
     sources["/system/licenses/AGPGART-GPL-2.txt"] = ROOT / "third_party/linux-agpgart/COPYING.GPL-2"
     sources["/system/licenses/AGPGART-UPSTREAM.json"] = ROOT / "third_party/linux-agpgart/UPSTREAM.json"
     sources["/system/licenses/AGPGART-SHA256SUMS.txt"] = ROOT / "third_party/linux-agpgart/SHA256SUMS"
+    # fx-usbhid: Linux v6.12 HID core, HID input mapping, hid-generic and quirks in the kernel.
+    sources["/system/licenses/LinuxHID-NOTICE.txt"] = ROOT / "third_party/linux-hid/NOTICE.txt"
+    sources["/system/licenses/LinuxHID-GPL-2.txt"] = ROOT / "third_party/linux-hid/COPYING.GPL-2"
+    sources["/system/licenses/LinuxHID-UPSTREAM.json"] = ROOT / "third_party/linux-hid/UPSTREAM.json"
+    sources["/system/licenses/LinuxHID-SHA256SUMS.txt"] = ROOT / "third_party/linux-hid/SHA256SUMS"
     sources["/system/licenses/Mesa-MGA-NOTICE.txt"] = ROOT / "third_party/mesa-7.11.2/MGA-NOTICE.txt"
     sources["/system/licenses/Mesa-MGA-UPSTREAM.json"] = ROOT / "third_party/mesa-7.11.2/MGA-UPSTREAM.json"
     sources["/system/licenses/MGA-DRM-NOTICE.txt"] = ROOT / "third_party/linux-dri1-drm/mga/NOTICE.txt"

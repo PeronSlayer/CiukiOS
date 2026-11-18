@@ -350,7 +350,7 @@ static void enqueue(struct controller *c, uint16_t type, uint16_t code, int32_t 
     /* fx-t31-ui: the hardware pointer follows the motion now, not at the
      * desktop's next frame (Windows 3.1 DDK MoveCursor: mouse-interrupt
      * time); drivers/pointer_track.c. */
-    if (c==&native && type==INPUT_REL && code!=INPUT_WHEEL && pointer_track_motion)
+    if (c==&native && type==INPUT_REL && code<=INPUT_Y && pointer_track_motion)
         pointer_track_motion(code==INPUT_Y, value, c->queue.sequence);
 }
 
@@ -505,7 +505,7 @@ static void input_external_event(uint16_t type, uint16_t code, int32_t value, ge
             (void)pointer_transition(&native, code, false, tick);
         } else drop = value ? "button_refcount" : "unbalanced_release";
         masked_refs = *refs;
-    } else if (type == INPUT_REL && code <= INPUT_WHEEL && value)
+    } else if (type == INPUT_REL && code <= INPUT_HWHEEL && value)   /* fx-usbhid: HWHEEL */
         enqueue(&native, INPUT_REL, code, value, tick);
     native.event_source = 0; native.event_generation = 0;
     irq_restore(f);

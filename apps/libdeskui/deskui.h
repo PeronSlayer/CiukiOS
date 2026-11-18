@@ -445,8 +445,10 @@ enum du_event_type {
  * input resynchronization or resize. The application paints DU_CANVAS.
  * G28: DU_POINTER_WHEEL (only for canvases with wheel_events set) reports the
  * wheel: x is the signed number of detents (positive scrolls up), y the pointer's
- * client y. */
-enum du_pointer_phase { DU_POINTER_DOWN, DU_POINTER_MOVE, DU_POINTER_UP, DU_POINTER_CANCEL, DU_POINTER_WHEEL };
+ * client y. fx-usbhid: DU_POINTER_HWHEEL (same canvases) reports a USB mouse's
+ * horizontal wheel: x is the signed number of detents (positive scrolls right). */
+enum du_pointer_phase { DU_POINTER_DOWN, DU_POINTER_MOVE, DU_POINTER_UP, DU_POINTER_CANCEL, DU_POINTER_WHEEL,
+                        DU_POINTER_HWHEEL };
 enum { DU_HELP_F1 = 1, DU_HELP_CONTEXT = 2 };
 struct du_event {
     enum du_event_type type;

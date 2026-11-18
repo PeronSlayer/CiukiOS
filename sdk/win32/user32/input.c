@@ -3,6 +3,23 @@
 #include "internal.h"
 #include <w32/controls.h>
 #include <w32/services.h>
+extern HANDLE W32API GetModuleHandleA(const char *);
+/* fx-usbhid: the process image's MajorSubsystemVersion (kernel32
+ * GetProcessVersion reads the same optional-header field). */
+static unsigned image_subsystem_major(void) {
+  static int cached = -1;
+  if (cached < 0) {
+    const uint8_t *base = (const uint8_t *)GetModuleHandleA(0);
+    uint32_t nt = 0;
+    uint16_t major = 0;
+    if (base) {
+      w32_copy(&nt, base + 60, 4);
+      w32_copy(&major, base + nt + 24 + 48, 2);
+    }
+    cached = major;
+  }
+  return (unsigned)cached;
+}
 static uint8_t async_keys[256], lock_keys[256], key_vks[0x201];
 UINT u32_pointer_changing;
 
@@ -221,6 +238,22 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
       m = WM_MOUSEMOVE;
     else if (e->type == CIUKI_INPUT_WHEEL) {
       m = WM_MOUSEWHEEL;
+      int64_t delta = (int64_t)e->value * 120;
+      if (delta > 32760)
+        delta = 32760;
+      if (delta < -32760)
+        delta = -32760;
+      wp |= (uint32_t)(uint16_t)delta << 16;
+      lp = (uint16_t)p.x | ((uint32_t)(uint16_t)p.y << 16);
+    } else if (e->type == CIUKI_INPUT_HWHEEL) {
+      /* fx-usbhid: WM_MOUSEHWHEEL (0x020E) exists from Windows Vista on
+       * (Microsoft "WM_MOUSEHWHEEL message"): a program linked for Windows
+       * 98/2000/XP never receives it, as on those systems; an image whose
+       * MajorSubsystemVersion is 6 or later receives it as Vista sends it,
+       * WHEEL_DELTA units, positive to the right. */
+      if (image_subsystem_major() < 6)
+        return;
+      m = 0x020Eu;
       int64_t delta = (int64_t)e->value * 120;
       if (delta > 32760)
         delta = 32760;

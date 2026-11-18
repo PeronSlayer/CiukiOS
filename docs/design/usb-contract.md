@@ -1223,3 +1223,24 @@ data stage (the f441c5bd stick):
 - None for an unchanged count.
 - The re-plugged stick gets the ordinary media notice.
 - The text fits the notification body at 640×480 and 1024×768.
+
+## Amendment fx-usbhid (2026-11-18): Linux HID core
+
+HID interfaces are parsed and mapped by Linux v6.12's HID core, ported whole
+(`third_party/linux-hid`, `src/kernel/usb/hid_linux`, seam
+`include/ciuki/hid_linux.h`). It follows Linux's usbhid with hid-generic:
+- every HID interface, boot-capable or not, is parsed;
+- the report protocol is selected when the interface is boot capable;
+- every usage that `hidinput_configure_usage` maps is delivered: buttons 1-5,
+  the vertical wheel, the horizontal wheel (`INPUT_HWHEEL`,
+  `CIUKI_INPUT_HWHEEL`), every keyboard usage with an AT set-1 position, and
+  consumer and system keys.
+
+The bounded parser of this contract (`hid_report.c`) remains for:
+- game controllers (the joystick layer's DirectInput capabilities,
+  calibration, force feedback and DOS game port);
+- interfaces whose reports exceed one interrupt packet;
+- devices that refuse SET_PROTOCOL(report).
+
+Pointer buttons merge per device (fx-rclick): each device's transitions are
+delivered. docs/validation/fx-usbhid.md lists every difference from Linux.

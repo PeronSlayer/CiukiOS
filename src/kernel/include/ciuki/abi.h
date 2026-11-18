@@ -736,6 +736,9 @@ struct ciuki_npipe_args {
 /* Kernel secure attention (physical Ctrl+Alt+Delete), delivered only on the
  * trusted logon UI's input grant; code = CIUKI_SECURITY_SECURE_ATTENTION. */
 #define CIUKI_INPUT_ATTENTION 13
+/* fx-usbhid: horizontal wheel (USB HID AC Pan, Linux REL_HWHEEL): value =
+ * signed detents, positive to the right (Windows WM_MOUSEHWHEEL sign). */
+#define CIUKI_INPUT_HWHEEL 14
 #define CIUKI_KEY_VALUE_UP 0
 #define CIUKI_KEY_VALUE_DOWN 1
 #define CIUKI_KEY_VALUE_REPEAT 2

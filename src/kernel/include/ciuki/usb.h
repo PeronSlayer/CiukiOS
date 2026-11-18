@@ -172,6 +172,9 @@ struct usb_hid {
     bool report_protocol, report_ids;
     struct usb_force *force; /* exact descriptor-derived PID reports; retained */
     struct usb_hid_reports *reports; /* bounded, retained with monotonic device record */
+    /* fx-usbhid: the Linux HID core's device for this interface, or NULL. */
+    struct ciuki_hid *linux_hid;
+    struct usb_device *linux_owner;
 };
 struct usb_storage_trace {
     struct usb_packet_trace packet;
@@ -322,6 +325,7 @@ int usb_uhci_resume(struct usb_host *);
  * (uhci.c). The core checks every owned UHCI at each topology scan and after
  * each APM BIOS call (usb_legacy_recheck, weak for the APM platform). */
 int usb_uhci_legacy_check(struct usb_host *, unsigned *legsup);
+unsigned usb_hid_locator(struct usb_device *, struct usb_hid *);   /* the HID extension's device id */
 void usb_legacy_recheck(const char *when);
 void usb_host_legacy_check(struct usb_host *, const char *when);
 unsigned usb_legacy_rearms(void);

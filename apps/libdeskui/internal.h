@@ -27,6 +27,7 @@ void du_nav_select(struct du_widget *);
 void du_draw_widget(struct du_ui *, struct du_widget *, int focused);
 int du_widget_key(struct du_ui *, struct du_widget *, unsigned code);
 int du_widget_wheel(struct du_ui *, struct du_widget *, int detents);
+int du_widget_hwheel(struct du_ui *, struct du_widget *, int detents);   /* fx-usbhid */
 int du_widget_press(struct du_ui *, struct du_widget *, int button, int x, int y);
 void du_widget_motion(struct du_ui *, struct du_widget *, int x, int y);
 void du_widget_release(struct du_ui *, struct du_widget *, int button, int x, int y);
@@ -48,6 +49,7 @@ void du_list_release(struct du_ui *, struct du_widget *);
 void du_list_band_tick(struct du_ui *, struct du_widget *);
 void du_list_scrolled(struct du_ui *, struct du_widget *, int old_v, int old_h);
 int du_list_wheel(struct du_widget *, int detents);
+int du_list_hwheel(struct du_widget *, int detents);   /* fx-usbhid */
 
 /* Scrollbar geometry shared by standalone and embedded scrollbars. */
 struct du_sb { struct du_rect box; int vertical, value, total, page; };

@@ -634,8 +634,8 @@ void desktop_input_event(const struct input_event *in, uint32_t lost, uint32_t b
     case INPUT_KEY: out->type = CIUKI_INPUT_KEY; out->code = in->code; out->value = in->value; break;
     case INPUT_TEXT: out->type = CIUKI_INPUT_TEXT; out->code = in->code; break;
     case INPUT_REL:
-        out->type = in->code == INPUT_WHEEL ? CIUKI_INPUT_WHEEL : CIUKI_INPUT_MOTION;
-        if (in->code == INPUT_WHEEL) out->value = in->value;
+        out->type = in->code == INPUT_WHEEL ? CIUKI_INPUT_WHEEL : in->code == INPUT_HWHEEL ? CIUKI_INPUT_HWHEEL : CIUKI_INPUT_MOTION;
+        if (in->code == INPUT_WHEEL || in->code == INPUT_HWHEEL) out->value = in->value;
         else if (in->code == INPUT_X) out->value = in->value;
         else out->value2 = in->value;
         break;

@@ -8,6 +8,15 @@ extern int usb_force_input(struct usb_hid *,const uint8_t *,unsigned) __attribut
 extern void usb_force_detach(struct usb_hid *) __attribute__((weak));
 #include <ciuki/input.h>
 #include <ciuki/mm.h>
+#include <ciuki/hid_linux.h>
+/* fx-usbhid: the Linux v6.12 HID core port (usb/hid_linux). Weak, so
+ * controller fixtures without it keep the bounded CiukiOS parser. */
+extern int ciuki_hid_create(struct ciuki_hid **, const struct ciuki_hid_params *) __attribute__((weak));
+extern int ciuki_hid_report(struct ciuki_hid *, const uint8_t *, unsigned) __attribute__((weak));
+extern void ciuki_hid_set_leds(struct ciuki_hid *, unsigned) __attribute__((weak));
+extern unsigned ciuki_hid_classes(const struct ciuki_hid *) __attribute__((weak));
+extern unsigned ciuki_hid_report_bytes(const struct ciuki_hid *) __attribute__((weak));
+extern void ciuki_hid_destroy(struct ciuki_hid *) __attribute__((weak));
 /* Weak defaults keep isolated USB controller fixtures independent of i8042. */
 extern unsigned input_repeat_delay(void) __attribute__((weak));
 extern unsigned input_repeat_interval(void) __attribute__((weak));
@@ -235,9 +244,92 @@ static void discard_reports(struct usb_hid *h)
     if (p) { kfree(p->layout); kfree(p); }
     if (h->force) { kfree(h->force); h->force=0; }
 }
+/* ---- fx-usbhid: the Linux HID core path -------------------------------- */
+static bool modifier_code(uint16_t c)
+{ for (unsigned i=0;i<8;i++) if (modifiers[i]==c) return true; return false; }
+/* usbhid_set_raw_report / usbhid_get_raw_report (Linux v6.12
+ * drivers/hid/usbhid/hid-core.c): report ID 0 is not sent on the wire. */
+static int linux_request(void *ctx, uint8_t reportnum, uint8_t *buf, size_t len, uint8_t rtype, int reqtype)
+{
+    struct usb_hid *h=ctx; struct usb_device *d=h->linux_owner;
+    if (!d || !len || len>USB_HID_DESCRIPTOR_MAX) return -EINVAL;
+    unsigned skipped=0;
+    if (reportnum==0 && buf[0]==0) { buf++; len--; skipped=1; }
+    uint16_t value=(uint16_t)((unsigned)rtype<<8|reportnum);
+    int r;
+    if (reqtype==0x09) r=usb_control(d,0x21,9,value,h->interface,buf,(uint16_t)len);
+    else if (reqtype==0x01) r=usb_control(d,0xa1,1,value,h->interface,buf,(uint16_t)len);
+    else return -EINVAL;
+    if (r>=0 && skipped) { if (reqtype==0x01) buf[-1]=0; r+=1; }
+    return r;
+}
+static void linux_event(void *ctx, enum ciuki_hid_event type, unsigned code, int32_t value)
+{
+    struct usb_hid *h=ctx; struct usb_device *d=h->linux_owner;
+    if (!d) return;
+    uint64_t tick=d->host->io.now(d->host->io.cookie);
+    switch (type) {
+    case CIUKI_HID_EV_KEY: {
+        uint16_t c=(uint16_t)code;
+        key(d,h,0,c,(unsigned)value);
+        if (value) {
+            if (c==0x3a) leds^=2; else if (c==0x45) leds^=1; else if (c==0x46) leds^=4;
+            if (c!=INPUT_KEY_PAUSE && !modifier_code(c)) { h->repeat_key=c; h->repeat_at=tick+repeat_delay_ms(); }
+        } else if (h->repeat_key==c) h->repeat_key=0;
+        break;
+    }
+    case CIUKI_HID_EV_BUTTON: input_usb_event(INPUT_BTN,(uint16_t)code,!!value,d->generation,tick); break;
+    case CIUKI_HID_EV_REL:
+        if (code==CIUKI_HID_REL_X) input_usb_event(INPUT_REL,INPUT_X,value,d->generation,tick);
+        else if (code==CIUKI_HID_REL_Y) input_usb_event(INPUT_REL,INPUT_Y,value,d->generation,tick);
+        else if (code==CIUKI_HID_REL_WHEEL) input_usb_event(INPUT_REL,INPUT_WHEEL,value,d->generation,tick);
+        else if (code==CIUKI_HID_REL_HWHEEL) input_usb_event(INPUT_REL,INPUT_HWHEEL,value,d->generation,tick);
+        break;
+    case CIUKI_HID_EV_CONSUMER:
+        input_hid_event(INPUT_CONSUMER,(uint16_t)code,!!value,usb_hid_locator(d,h),d->generation,tick);
+        break;
+    default: break;
+    }
+}
+/* Linux handles every HID interface the way usbhid + hid-generic do, except
+ * game controllers: their DirectInput capabilities, calibration, force
+ * feedback and DOS game-port projection are the CiukiOS joystick layer's
+ * (hid_input.c), which keeps its own report layout. */
+static bool linux_attach(struct usb_device *d, struct usb_hid *hid, const uint8_t *b, unsigned len, bool boot)
+{
+    if (!ciuki_hid_create || !ciuki_hid_report || !ciuki_hid_destroy || !ciuki_hid_classes || !ciuki_hid_report_bytes) return false;
+    hid->linux_owner=d;
+    char name[48];
+    ksnprintf(name,sizeof(name),"USB HID %04x:%04x",d->vendor,d->product);
+    struct ciuki_hid_params p={.descriptor=b,.length=len,.vendor=d->vendor,.product=d->product,
+        .interface=hid->interface,.boot_protocol=hid->protocol,.name=name,.ctx=hid,
+        .raw_request=linux_request,.event=linux_event};
+    struct ciuki_hid *h=NULL;
+    int e=ciuki_hid_create(&h,&p);
+    const char *reason=e ? "no_listener" : 0;
+    unsigned classes=h ? ciuki_hid_classes(h) : 0;
+    if (!reason && (classes&CIUKI_HID_HAS_JOYSTICK)) reason="joystick_layer";
+    /* One interrupt packet carries one report (usb_hid_poll). */
+    if (!reason && ciuki_hid_report_bytes(h)>hid->packet) reason="report_exceeds_packet";
+    if (!reason && boot && usb_control(d,0x21,11,1,hid->interface,0,0)) reason="set_protocol";
+    if (reason) {
+        if (h) ciuki_hid_destroy(h);
+        hid->linux_owner=NULL;
+        klog("[usb] hid linux addr=%u interface=%u result=%d classes=%02x path=ciukios reason=%s",
+             d->address,hid->interface,e,classes,reason);
+        return false;
+    }
+    hid->linux_hid=h; hid->report_protocol=true;
+    hid->wheel=(classes&CIUKI_HID_HAS_WHEEL)!=0;
+    klog("[usb] hid linux addr=%u interface=%u classes=%02x keys=%u pointer=%u wheel=%u hwheel=%u consumer=%u leds=%u",
+         d->address,hid->interface,classes,!!(classes&CIUKI_HID_HAS_KEYS),!!(classes&CIUKI_HID_HAS_POINTER),
+         !!(classes&CIUKI_HID_HAS_WHEEL),!!(classes&CIUKI_HID_HAS_HWHEEL),!!(classes&CIUKI_HID_HAS_CONSUMER),
+         !!(classes&CIUKI_HID_HAS_LEDS));
+    return true;
+}
 int usb_hid_attach(struct usb_device *d, struct usb_hid *hid, unsigned report_len)
 {
-    if (hid->active || hid->reports || hid->force) return -EINVAL;
+    if (hid->active || hid->reports || hid->force || hid->linux_hid) return -EINVAL;
     bool boot=hid->boot_capable || hid->protocol==1 || hid->protocol==2;
     int err=0;
     if (boot) { err=usb_control(d,0x21,11,0,hid->interface,0,0); if (err) return err; }
@@ -251,6 +343,7 @@ int usb_hid_attach(struct usb_device *d, struct usb_hid *hid, unsigned report_le
         }
         err=usb_control(d,0x81,6,0x2200,hid->interface,b,report_len);
         if (err>0) descriptor_record(d,hid,b,(unsigned)err);
+        if (err==(int)report_len && linux_attach(d,hid,b,report_len,boot)) { kfree(b); goto linux_attached; }
         bool parsed=false;
         if (err==(int)report_len) {
             if (hid->protocol==2) parsed=usb_mouse_parse(hid,b,report_len);
@@ -297,6 +390,12 @@ descriptor_unavailable:
         if (err!=1) return err<0 ? err : -USB_EPROTO;
         hid->leds=value;
     }
+    if (0) {
+linux_attached:
+        refresh_leds();
+        if (ciuki_hid_set_leds && (ciuki_hid_classes(hid->linux_hid)&CIUKI_HID_HAS_LEDS)) ciuki_hid_set_leds(hid->linux_hid,leds);
+        hid->leds=leds;
+    }
     hid->active=true; hid->input_registered=true;
     usb_hid_lifecycle(d,hid,true);
     if (hid->protocol==2)
@@ -338,6 +437,12 @@ int usb_hid_report(struct usb_device *d, struct usb_hid *h, const uint8_t *b, un
         return -EINVAL;
     }
     if (usb_force_input) { int force=usb_force_input(h,b,len); if (force) return force>0?0:force; }
+    if (h->linux_hid) {
+        /* hid_input_report: an unknown report ID or an empty report is
+         * ignored (-1); only an invalid call is an error. */
+        int r=ciuki_hid_report(h->linux_hid,b,len);
+        return r==-EINVAL ? r : 0;
+    }
     if (h->reports) {
         struct hid_values values;
         int result=hid_decode(h->reports->layout,b,len,&values);
@@ -407,7 +512,10 @@ void usb_hid_release(struct usb_device *d, struct usb_hid *h)
     if (usb_force_detach) usb_force_detach(h);
     if (!h->active) return;
     if (d->host->ops->interrupt_stop) d->host->ops->interrupt_stop(d,h);
-    if (h->reports) {
+    if (h->linux_hid) {
+        /* hidinput_disconnect releases every key and button it reported. */
+        ciuki_hid_destroy(h->linux_hid); h->linux_hid=NULL; h->linux_owner=NULL;
+    } else if (h->reports) {
         uint8_t before[32], after[32]={0}; memcpy(before,h->reports->state.keyboard,32);
         report_keys(d,h,before,after);
         for (unsigned i=0;i<USB_MOUSE_BUTTONS;i++) if (h->previous[0]&(1u<<i))
@@ -425,6 +533,11 @@ void usb_hid_outputs(struct usb_device *d)
     for (unsigned i=0;i<USB_HID_MAX;i++) {
         struct usb_hid *h=&d->hid[i];
         refresh_leds();
+        if (h->active && h->linux_hid && h->leds!=leds) {
+            if (ciuki_hid_set_leds && (ciuki_hid_classes(h->linux_hid)&CIUKI_HID_HAS_LEDS)) ciuki_hid_set_leds(h->linux_hid,leds);
+            h->leds=leds;
+            continue;
+        }
         if (h->active && (h->protocol==1 || h->reports) && h->leds!=leds) {
             uint8_t value=leds;
             int err=h->reports ? report_leds(d,h,value) : usb_control(d,0x21,9,0x200,h->interface,&value,1);

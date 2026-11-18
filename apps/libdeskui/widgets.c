@@ -1819,6 +1819,22 @@ int du_widget_wheel(struct du_ui *u, struct du_widget *w, int detents)
     return changed;
 }
 
+int du_widget_hwheel(struct du_ui *u, struct du_widget *w, int detents)
+{
+    if (w->disabled || w->hidden || !detents) return 0;
+    switch (w->kind) {
+    case DU_LISTVIEW: case DU_TREE: {
+        int v=w->scroll,h=w->hscroll,changed=du_list_hwheel(w,detents);
+        if (changed) du_list_scrolled(u,w,v,h);
+        return changed;
+    }
+    case DU_CANVAS:
+        if (!w->wheel_events) return 0;
+        du_emit(u, (struct du_event){.type = DU_EV_POINTER, .id = w->id, .index = DU_POINTER_HWHEEL, .x = detents, .y = u->mouse_y ? u->mouse_y : 1});
+        return 1;
+    default: return 0;
+    }
+}
 int du_widget_key(struct du_ui *u, struct du_widget *w, unsigned code)
 {
     if (w->disabled) return 0;
@@ -2204,6 +2220,13 @@ void du_input(struct du_ui *u, const struct ciuki_input_event *e)
         if (u->menu>=0 || u->popup || u->capture>=0) return;
         int hit=du_hit(u,u->mouse_x,u->mouse_y);
         if (hit>=0) du_widget_wheel(u,&u->widgets[hit],e->value);
+        return;
+    }
+    if (e->type == CIUKI_INPUT_HWHEEL) {   /* fx-usbhid */
+        du_tip_hide(u);
+        if (u->combo_open || du_dialog_active(u) || u->menu>=0 || u->popup || u->capture>=0) return;
+        int hit=du_hit(u,u->mouse_x,u->mouse_y);
+        if (hit>=0) du_widget_hwheel(u,&u->widgets[hit],e->value);
         return;
     }
     if (e->type == CIUKI_INPUT_MOTION) {

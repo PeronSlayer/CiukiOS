@@ -7439,6 +7439,16 @@ static int volume_action(struct desktop *d, unsigned action, int value, int noti
 }
 int desk_shell_consumer(struct desktop *d, unsigned action, int value)
 {
+    if (action==CIUKI_CONSUMER_BRIGHTNESS_UP || action==CIUKI_CONSUMER_BRIGHTNESS_DOWN) {
+        /* fx-usbhid: a USB keyboard's brightness keys step the backlight
+         * exactly as the power flyout's arrow keys do, with the OSD. */
+        int index=power_shown_index(d);
+        if (value && index>=0) {
+            int next=index+(action==CIUKI_CONSUMER_BRIGHTNESS_UP ? 1 : -1);
+            if (next>=0) { brightness_pick(d,(uint32_t)next); brightness_commit(d); osd_show(d); }
+        }
+        return 1;
+    }
     if (action<CIUKI_CONSUMER_VOLUME_UP || action>CIUKI_CONSUMER_MUTE) return 0;
     (void)volume_action(d,action,value,1); return 1;
 }
