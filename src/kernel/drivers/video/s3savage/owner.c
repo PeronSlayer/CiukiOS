@@ -1366,7 +1366,11 @@ static int hw_delay(void *ctx, uint32_t us)
         int err = udelay(part);
         if (err) return err;
         us -= part;
+        /* fx-q3audio: a kernel safe point between 500 us steps (f0-42 R1):
+         * the engine waits of a 3D job or a GE reset no longer hold the CPU
+         * from the audio refill. Probes keep their uninterrupted timing. */
         if (initializing && !probing) task_yield();
+        else if (!probing) kpreempt_point();
     }
     return 0;
 }

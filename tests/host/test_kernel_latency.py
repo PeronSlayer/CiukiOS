@@ -461,6 +461,10 @@ static void test_irq_restore(uint32_t f) {
                 # fx-22: the full-screen return beside the desktop on the T23
                 # e831e685 replay (pre-fx-22 policy as the negative control).
                 ('t23_fullscreen_return_test.c', ['src/kernel/vm/vga_hardware.c']),
+                # fx-q3audio: the Quake III lease return (SavageLeaveVT GE
+                # reset waits) beside the audio refill on the T23 2026-11-18
+                # replay (the fx-q3front delay loop as the negative control).
+                ('t23_q3audio_return_test.c', []),
             ):
                 binary = temp / Path(unit).stem
                 compile_unit = ['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
