@@ -15,7 +15,7 @@ ROOT=Path(__file__).resolve().parents[2]
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--ubsan',action='store_true')
-    parser.add_argument('--group',choices=('storage','proc','abi','ui','target','notice','services','manifest','splash'),required=True)
+    parser.add_argument('--group',choices=('storage','proc','abi','ui','target','notice','services','manifest','splash','open'),required=True)
     args=parser.parse_args()
     out=ROOT/'build/codex/updateux';out.mkdir(parents=True,exist_ok=True)
     env=dict(os.environ,TMPDIR=str(out))
@@ -48,6 +48,12 @@ def main():
         for raw in frames.glob('*.raw'):
             Image.frombytes('RGB',(1024,768),raw.read_bytes(),'raw','BGRX').save(raw.with_suffix('.png'))
             raw.unlink()
+    elif args.group=='open':
+        run(['clang','-std=c17','-D_POSIX_C_SOURCE=200809L','-O1','-g','-Wall','-Wextra','-Werror','-Wno-macro-redefined',
+             f'-fsanitize={sanitize}','-fno-sanitize-recover=all','-DFS_HOST','-I','src/kernel/include','-I','apps/libdeskui',
+             '-I','apps/desktop','-I','apps/accessories','-idirafter','sdk/sysroot-overlay/include',
+             'tests/host/desktop/update_open_test.c','apps/sysrecovery/scanreport.c','-o',out/'open'])
+        run([out/'open'])
     elif args.group=='manifest':
         recipe=runpy.run_path(str(ROOT/'src/kernel/lib/bearssl/build.py'))
         sources=['tests/host/update/update_test.c','src/kernel/fs/update_manifest.c','src/kernel/fs/update_delta.c',

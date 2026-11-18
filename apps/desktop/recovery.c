@@ -25,6 +25,7 @@ static struct desk_update_notice update_notice;   /* fx-notify: posted once the 
 static int update_pending;
 static uint64_t update_poll_ns;
 static uint32_t update_sequence, update_phase, update_generation;
+static int update_primed;   /* the first status poll of a session only records the state */
 static char update_target[68];
 static int terminal_zoomed_pid;
 
@@ -148,14 +149,26 @@ void desk_recovery_tick(struct desktop *d)
        (!update_poll_ns || d->now_ns-update_poll_ns>=1000000000ull)) {
         update_poll_ns=d->now_ns ? d->now_ns : 1;
         struct ciuki_update_job j={.action=CIUKI_UPDATE_STATUS};
-        if(!ciuki_update(&j) && (j.sequence!=update_sequence || j.phase!=update_phase ||
-           j.generation!=update_generation || strcmp(j.target,update_target))) {
-            int attention=j.sequence!=update_sequence || strcmp(j.target,update_target) ||
-                          (j.phase==CIUKI_UPDATE_PHASE_PENDING && update_phase!=j.phase);
+        int polled=!ciuki_update(&j);
+        if(polled && !update_primed) {
+            /* Windows Update never opens by itself: the first poll of a session
+             * (a staged package, or the DONE phase the kernel keeps reporting
+             * after an install) only records the state and raises the notice.
+             * The centre opens on a transition seen during the session. */
+            update_primed=1;
             update_sequence=j.sequence; update_phase=j.phase; update_generation=j.generation;
             snprintf(update_target,sizeof(update_target),"%s",j.target);
             update_pending=desk_update_notice(&j,&update_notice);
-            if(j.phase!=CIUKI_UPDATE_PHASE_IDLE || (j.flags & CIUKI_UPDATE_FLAG_PENDING)) {
+        } else if(polled && (j.sequence!=update_sequence || j.phase!=update_phase ||
+           j.generation!=update_generation || strcmp(j.target,update_target))) {
+            int fresh=j.sequence!=update_sequence || strcmp(j.target,update_target);
+            int moved=j.phase!=update_phase && j.phase!=CIUKI_UPDATE_PHASE_IDLE && j.phase!=CIUKI_UPDATE_PHASE_DONE;
+            int transition=fresh || moved;
+            int attention=(fresh || (moved && (j.phase==CIUKI_UPDATE_PHASE_PENDING || j.phase==CIUKI_UPDATE_PHASE_FAILED)));
+            update_sequence=j.sequence; update_phase=j.phase; update_generation=j.generation;
+            snprintf(update_target,sizeof(update_target),"%s",j.target);
+            update_pending=desk_update_notice(&j,&update_notice);
+            if(transition) {
                 int open=0;
                 for(int i=0;i<DESK_CLIENTS;i++) if(d->clients[i].window &&
                    !strcmp(d->clients[i].application,"update")) {
