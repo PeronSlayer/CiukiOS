@@ -522,6 +522,7 @@ static const struct display_match gen3_matches[]={{0x8086,0x2582,3,255}};
 #define ADAPTER(table,bar,family) \
     .render3d=&family,.id="intel2d",.name="Intel integrated graphics",.matches=table, \
     .attempt_files={"C:/system/settings/intel2d-%04x.cfg","C:/system/settings/accel-intel3d-8086-%04x.cfg"}, \
+    .attempt_3d_mask=1u<<1, /* fx-q3lease3: intel3d owner marker guards 3D only */ \
     .match_count=ARRAY_SIZE(table),.framebuffer_bar=bar,.probe=probe,.eligible=eligible, \
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end, \
     .attempt_failed=attempt_failed,.desktop_presented=intel3d_desktop_presented,.record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot

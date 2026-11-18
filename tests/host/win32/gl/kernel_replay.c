@@ -175,6 +175,15 @@ static void default_formats(int qualified) {
   request.dwFlags&=~(PFD_GENERIC_FORMAT|0x1000u);
   request.cColorBits=16;
   assert(ChoosePixelFormat(dc,&request)==(qualified==2 ? 2 : qualified ? 1 : 10));
+  /* fx-q3lease3: 16-bit colour with a 24-bit depth and no stencil. The
+   * Savage (Mesa savage_xmesa.c savageInitScreen) offers depth 16 at cpp=2
+   * and depth 24 only at cpp=4; the kernel QUERY refuses RGB565+D24S8, so
+   * that format is described PFD_GENERIC_FORMAT and the closest accelerated
+   * one, RGB565/D16 (index 2), is chosen, as Windows' ChoosePixelFormat
+   * returns the closest match instead of failing an exact request. */
+  request.cStencilBits=0;
+  assert(ChoosePixelFormat(dc,&request)==(qualified==2 ? 2 : qualified ? 1 : 6));
+  request.cStencilBits=8;
   request.cColorBits=32; request.dwFlags&=~PFD_DOUBLEBUFFER;
   assert(ChoosePixelFormat(dc,&request)==3);
   request.dwFlags|=PFD_SUPPORT_GDI; assert(!ChoosePixelFormat(dc,&request)); request.dwFlags&=~PFD_SUPPORT_GDI;

@@ -286,6 +286,58 @@ static void shutdown_latch(void)
     assert(!display_attempt_marker(&storage,"3d-s3savage",0x5333,0x8c2e,NULL,true,NULL,NULL) && display_attempts_open()==0);
     puts("shutdown latch: BEGIN refused (-ECANCELED, nothing written), CLEAR allowed, retained still reported, reopened on refusal, open count PASS");
 }
+#ifdef PRODUCTION_DESCRIPTORS
+/* fx-q3lease3 (trial log, Quake III after upd9): the Savage 3D owner's BEGIN
+ * committed and then timed out (-205), so its marker stayed non-empty. The
+ * production Savage descriptor declared that file without attempt_3d_mask:
+ * the next mode set's 2D activation reported "attempt retained", 2D stayed
+ * off and the 3D owner's mode_ready wait timed out on every Mesa open.
+ * Rows come from the preprocessed production descriptors of every display
+ * driver (test_display_driver_model.py). For each declared 3D owner marker
+ * (key != driver id) the owner's own BEGIN is left behind exactly as on the
+ * trial machine: 2D activation must not be retained. The keyed 2D marker
+ * still is (DM8). */
+struct production_row {
+    const char *symbol, *id, *three;
+    uint16_t vendor, device;
+    const char *files[DISPLAY_ATTEMPT_FILES];
+    uint32_t mask;
+};
+static const struct production_row production[]={
+#include "display_attempt_production.inc"
+};
+static void production_declarations(void)
+{
+    unsigned checked=0, open_before=display_attempts_open();
+    for (unsigned r=0;r<ARRAY_SIZE(production);r++) {
+        const struct production_row *row=&production[r];
+        struct display_driver d={.id=row->id,.attempt_3d_mask=row->mask};
+        memcpy(d.attempt_files,row->files,sizeof(d.attempt_files));
+        const struct pci_func pci={.vendor=row->vendor,.device=row->device};
+        bool retained=true, previous=true;
+        reset();
+        assert(!prepare(&d,&pci,&retained) && !retained);
+        if (row->three) {
+            assert(!display_attempt_marker(&storage,row->three,row->vendor,row->device,NULL,false,&previous,NULL) && !previous);
+            retained=true;
+            int e=prepare(&d,&pci,&retained);
+            if (e || retained) fprintf(stderr,"%s: 3D owner marker %s vetoes 2D (error=%d)\n",row->symbol,row->three,e);
+            assert(!e && !retained);
+            assert(!display_attempt_marker(&storage,row->three,row->vendor,row->device,NULL,true,NULL,NULL));
+            checked++;
+        }
+        /* The keyed 2D marker always retains, whatever the mask. */
+        reset();
+        assert(!display_attempt_marker(&storage,row->id,row->vendor,row->device,NULL,false,&previous,NULL) && !previous);
+        retained=false;
+        assert(!prepare(&d,&pci,&retained) && retained);
+        assert(!display_attempt_marker(&storage,row->id,row->vendor,row->device,NULL,true,NULL,NULL));
+    }
+    assert(checked && display_attempts_open()==open_before);
+    printf("production descriptors: %u 3D owner markers never veto 2D activation, keyed 2D markers retain, %u drivers PASS\n",
+        checked,(unsigned)ARRAY_SIZE(production));
+}
+#endif
 int main(void)
 {
     shutdown_latch();
@@ -358,5 +410,8 @@ int main(void)
         assert(display_attempt_marker(&storage,invalid[i],1,2,NULL,false,&previous,NULL)==-EINVAL);
     assert(!count && !step);
     puts("keyed display markers: driver/vendor/device isolation, interrupted boot, annotation, legacy migration, all migration storage cuts, read-only/oversized/short I/O, re-entry and invalid IDs PASS");
+#ifdef PRODUCTION_DESCRIPTORS
+    production_declarations();
+#endif
     return 0;
 }

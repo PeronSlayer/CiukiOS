@@ -293,7 +293,7 @@ static int cursor_test(const struct accel_ops *ops,uint64_t deadline,bool (*canc
 }
 const struct display_driver mach64_driver={
     .render3d=&render_family,
-    .id="mach64",.attempt_files={ATTEMPT_PATH,"C:/system/settings/accel-3d-mach64-1002-%04x.cfg"},.name="ATI Mach64 / Rage Mobility",.matches=matches,
+    .id="mach64",.attempt_files={ATTEMPT_PATH,"C:/system/settings/accel-3d-mach64-1002-%04x.cfg"},.attempt_3d_mask=1u<<1 /* fx-q3lease3 */,.name="ATI Mach64 / Rage Mobility",.matches=matches,
     .match_count=ARRAY_SIZE(matches),.framebuffer_bar=0,.probe=probe,.eligible=eligible,
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end,
     .attempt_failed=attempt_failed,.desktop_presented=mach64_3d_desktop_presented,.record=record,.quarantine=quarantine,.summary=summary,

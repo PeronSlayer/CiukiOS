@@ -178,7 +178,10 @@ class DisplayDriverTests(unittest.TestCase):
                     self.assertLess(value, 1 << len(declared[name]), name + ': mask outside declared paths')
                     for i, path in enumerate(declared[name]):
                         if value & (1 << i):
-                            self.assertTrue(path.startswith('C:/system/settings/accel-3d-'),
+                            # fx-q3lease3: a 3D owner's keyed marker (accel-3d-*,
+                            # or the Intel owner's accel-intel3d-*).
+                            self.assertTrue(path.startswith(('C:/system/settings/accel-3d-',
+                                                             'C:/system/settings/accel-intel3d-')),
                                             name + ': recovery exemption must guard only 3D')
                 folder = source.parent.name
                 key = tuple(sorted([folder, *shared.get(folder, [])]))
@@ -335,6 +338,65 @@ class DisplayDriverTests(unittest.TestCase):
     def test_keyed_attempt_markers(self):
         self.run_host(['tests/host/display_attempt_test.c','src/kernel/drivers/video/attempt.c',
             'src/kernel/lib/fmt.c'])
+
+    @staticmethod
+    def production_attempt_rows():
+        """fx-q3lease3: every production display_driver descriptor, as
+        compiled (macros expanded), with the 3D owner marker each declares.
+        A 3D owner key is a literal passed to display_attempt_marker/bg_marker
+        (or MARKER_KEY) that is not the driver's own id."""
+        video=ROOT/'src/kernel/drivers/video'
+        keys=set()
+        for f in video.rglob('*.[ch]'):
+            text=f.read_text(errors='replace')
+            keys.update(re.findall(r'(?:display_attempt_marker|bg_marker)\(\s*[^,]+,\s*"([a-z0-9_-]+)"',text))
+            keys.update(re.findall(r'#define\s+MARKER_KEY\s+"([a-z0-9_-]+)"',text))
+        rows=[]
+        for f in sorted(video.rglob('*.c')):
+            if 'struct display_driver' not in f.read_text(errors='replace'): continue
+            text=subprocess.check_output(['clang','-ffreestanding','-E','-P',
+                '-I',str(ROOT/'src/kernel/include'),str(f)],text=True)
+            for m in re.finditer(r'const struct display_driver\s+(\w+)\s*=\s*\{(.*?)\};',text,re.S):
+                body=m[2]
+                ident=re.search(r'\.id\s*=\s*"([^"]+)"',body)
+                files=re.search(r'\.attempt_files\s*=\s*\{([^}]*)\}',body)
+                if not ident or not files: continue
+                paths=[p.strip() for p in files[1].split(',') if p.strip()]
+                mask=re.search(r'\.attempt_3d_mask\s*=\s*([^,]+?)\s*,',body)
+                mask=eval(mask[1].replace('u','')) if mask else 0
+                three=None; vendor=0x8086
+                for index,path in enumerate(paths):
+                    leaf=re.match(r'"C:/system/settings/accel-([a-z0-9_-]+?)-([0-9a-f]{4})-%04x\.cfg"$',path)
+                    if leaf and leaf[1] in keys and leaf[1]!=ident[1]:
+                        three=(leaf[1],index); vendor=int(leaf[2],16)
+                rows.append((m[1],ident[1],three,vendor,paths,mask))
+        return rows
+
+    def test_production_3d_markers_never_veto_2d(self):
+        rows=self.production_attempt_rows()
+        names={row[0] for row in rows}
+        for expected in ('s3savage_driver','mach64_driver','intel2d_gen2_driver','radeon2d_driver',
+                         'matrox_driver','sis300_driver','tdfx_driver','unichrome_driver','vmwaresvga_driver'):
+            self.assertIn(expected,names)
+        for symbol,_,three,_,_,mask in rows:
+            if three:
+                self.assertTrue(mask & (1<<three[1]),f'{symbol}: 3D owner marker {three[0]} lacks attempt_3d_mask')
+        folder=ROOT/'build/host'; folder.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='display-production-',dir=folder) as tmp:
+            lines=[]
+            for symbol,ident,three,vendor,paths,mask in rows:
+                padded=(paths+['0']*3)[:3]
+                lines.append(f'{{"{symbol}","{ident}",{chr(34)+three[0]+chr(34) if three else "0"},'
+                             f'{vendor},0x1234,{{{",".join(padded)}}},{mask}u}},')
+            (Path(tmp)/'display_attempt_production.inc').write_text('\n'.join(lines)+'\n')
+            binary=Path(tmp)/'test'
+            subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+                '-fsanitize=undefined','-fno-sanitize-recover=undefined','-DPRODUCTION_DESCRIPTORS',
+                '-I',str(ROOT/'src/kernel/include'),'-I',tmp,
+                str(ROOT/'tests/host/display_attempt_test.c'),
+                str(ROOT/'src/kernel/drivers/video/attempt.c'),str(ROOT/'src/kernel/lib/fmt.c'),
+                '-o',str(binary)],check=True)
+            subprocess.run([str(binary)],check=True)
 
     def test_kernel_syscall(self):
         self.run_host(['tests/host/proc/desktop_test.c','tests/host/proc/signal_legacy.c',

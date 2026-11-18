@@ -1267,6 +1267,30 @@ static void input_and_lease(void)
         desk_get32(fake_messages[k].data+16)==3) lost++;
     assert(lost==1); lease_error=0; cleanup();
     puts("PASS fx-hlhang: EIO then EACCES across 12000 ready turns makes three timed attempts, one lost-surface event, terminal failure keeps composition fenced");
+    /* fx-q3lease3 (trial log, Half-Life upd9): Ctrl+Alt+Del revoked the lease
+     * in the kernel and the secure desktop owned the console for 30 s; every
+     * desktop revoke got EPERM, the old code went terminal after three
+     * ("restore=failed", the program's mode forgotten) and kept failing once
+     * a second. EPERM is the console's owner, not the driver: one retry per
+     * second, no failure spent, the restore completes when the console
+     * returns and the program can take its mode again. */
+    setup(); root=peer(10,42); a=create(root,20,1,1,0,0); d.v3_lease=lease; desk_focus(&d,a);
+    request_lease(root,1); assert(d.v3_lease_state==1); flush();
+    attempts=revoke_calls; lease_error=-EPERM; desk_v3_revoke(&d);
+    for (unsigned turn=0;turn<30000;turn++) { d.now_ns+=1000000ull; desk_v3_revoke(&d); }
+    assert(d.v3_lease_state==2 && !d.v3_revoke_failures && d.clients[a].v3_lease_wanted && !desk_redraw(&d));
+    assert(revoke_calls>=attempts+29 && revoke_calls<=attempts+32);
+    flush(); lost=0;
+    for (unsigned k=0;k<fake_sent;k++) if (fake_messages[k].data[1]==DESK_V3_LEASE_EVENT &&
+        desk_get32(fake_messages[k].data+16)==3) lost++;
+    assert(lost==1);
+    lease_error=0; d.now_ns+=1000000000ull; desk_v3_revoke(&d);
+    assert(!d.v3_lease_state && !d.v3_lease_pid && !d.v3_lease_tuple.token);
+    /* Back on the desktop the program is still the active application: a
+     * new request is granted. */
+    d.clients[a].v3_lease_wanted=0; request_lease(root,1); assert(d.v3_lease_state==1);
+    d.clients[a].v3_lease_wanted=0; desk_v3_revoke(&d); assert(!d.v3_lease_state); flush(); cleanup();
+    puts("PASS fx-q3lease3: EPERM while the secure desktop owns the console waits at 1 s without failures, restores on return, mode can be retaken");
     /* Normal exit, End Task, fault, channel loss, and window destruction
      * share authoritative cleanup; another process must acquire next. */
     for (unsigned path=0;path<5;path++) {

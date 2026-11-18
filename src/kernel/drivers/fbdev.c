@@ -1663,6 +1663,21 @@ int fbdev_render3d_prepare(uint32_t generation)
 {
     return fbdev_render3d_prepare_cancel(generation,0);
 }
+/* fx-q3lease3: the 2D activation of this mode generation ended without an
+ * accelerator (a retained attempt, a failed start, a quarantine latch) and
+ * none is queued or initializing. fbdev_render3d_prepare answers -EBUSY for
+ * such a mode until a later mode change or recovery re-arms 2D, so a 3D
+ * owner's bounded mode wait can stop at once instead of spending its whole
+ * bound on every query and open (trial log: mode_ready -110 every 2 s). */
+bool fbdev_render3d_mode_refused(uint32_t generation)
+{
+    if (!initialized) return false;
+    kmutex_lock(&presenter);
+    bool refused=live() && device.generation==generation && !acceleration && accel_blocked &&
+        !accel_initializing && !__atomic_load_n(&accel_queued,__ATOMIC_RELAXED);
+    presenter_unlock();
+    return refused;
+}
 bool fbdev_render3d_interrupted(void)
 {
     return render3d_mode_waiting || render3d_shutdown;
