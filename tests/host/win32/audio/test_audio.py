@@ -89,7 +89,7 @@ class Audio(unittest.TestCase):
                 self.assertTrue({'DllGetClassObject','DllCanUnloadNow'} <= export_sets[dll])
                 self.assertEqual(next(e['ordinal'] for e in exports if 'DirectSoundCreate' in e['names']),1)
                 self.assertEqual(next(e['ordinal'] for e in exports if 'DirectSoundCreate8' in e['names']),11)
-                for name,ordinal in {'DirectSoundCaptureCreate':6,'DirectSoundCaptureEnumerateA':7,
+                for name,ordinal in {'GetDeviceID':9,'DirectSoundCaptureCreate':6,'DirectSoundCaptureEnumerateA':7,
                                      'DirectSoundCaptureEnumerateW':8,'DirectSoundCaptureCreate8':12}.items():
                     self.assertEqual(next(e['ordinal'] for e in exports if name in e['names']),ordinal)
             coverage=json.loads((out/(dll+'-coverage.json')).read_text())

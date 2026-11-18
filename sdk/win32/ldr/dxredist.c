@@ -89,9 +89,11 @@ uint64_t w32_dxredist_file_version(const uint8_t *f, uint32_t n) {
     if (pe + 24 > n || f[pe] != 'P' || f[pe + 1] != 'E' || f[pe + 2] || f[pe + 3])
         return 0;
     uint32_t sections = w32_u16(f + pe + 6), optional = pe + 24, first = optional + w32_u16(f + pe + 20);
-    if (optional + 100 > n || w32_u16(f + optional) != 0x10b)
+    uint32_t magic = optional + 2 <= n ? w32_u16(f + optional) : 0;
+    uint32_t directories = magic == 0x10b ? 96 : 112; /* PE32 / PE32+ */
+    if ((magic != 0x10b && magic != 0x20b) || optional + directories + 24 > n)
         return 0;
-    uint32_t root = w32_u32(f + optional + 96 + 16);
+    uint32_t root = w32_u32(f + optional + directories + 16);
     if (!root)
         return 0;
     uint32_t entry, sub, leaf;
@@ -346,6 +348,7 @@ static uint32_t cab_checksum(const uint8_t *data, uint32_t bytes, uint32_t seed)
         sum ^= data[0];
     return sum;
 }
+w32_cab_lzx_fn w32_dxredist_lzx;
 #define MAX_WANTED 32
 #define MAX_OUT (64u << 20)
 #define MAX_PATH_BYTES 1100
@@ -518,18 +521,27 @@ static void do_cabinet(const struct w32_dxr_io *io, const char *path, const char
         if (!use)
             continue;
         const uint8_t *rec = table + f * (8 + folder_reserve);
-        uint32_t cab_start = w32_u32(rec), blocks = w32_u16(rec + 4), type = w32_u16(rec + 6) & 0xf;
-        if (type > 1 || end > MAX_OUT) {
+        uint32_t cab_start = w32_u32(rec), blocks = w32_u16(rec + 4), type = w32_u16(rec + 6) & 0xf,
+                 window_bits = (w32_u16(rec + 6) >> 8) & 0x1f;
+        int lzx = type == 3 && w32_dxredist_lzx && window_bits >= 15 && window_bits <= 21;
+        if ((type > 1 && !lzx) || end > MAX_OUT) {
             for (uint32_t i = 0; i < found; i++)
                 if (wanted[i].folder == f) {
                     result->failed++;
-                    io->note(io->ctx, wanted[i].name, type > 1 ? "unsupported-compression" : "bad-cabinet", 0);
+                    io->note(io->ctx, wanted[i].name, type > 1 && !lzx ? "unsupported-compression" : "bad-cabinet", 0);
                 }
             continue;
         }
         uint32_t cap = end + 32768u;
         uint8_t *out = io->alloc(io->ctx, cap), *block = io->alloc(io->ctx, 8 + 255 + 65536);
-        uint32_t done = 0, ok = out && block;
+        uint32_t done = 0, ok = out && block, lzx_len = 0, lzx_cap = 0;
+        uint8_t *lzx_in = 0;
+        if (lzx && ok) { /* the folder's payloads, concatenated: LZX frames are byte aligned at each block end */
+            lzx_cap = total > cab_start ? total - cab_start : 0;
+            if (lzx_cap > MAX_OUT) lzx_cap = MAX_OUT;
+            lzx_in = io->alloc(io->ctx, lzx_cap ? lzx_cap : 1);
+            ok = lzx_in != 0;
+        }
         for (uint32_t b = 0; ok && b < blocks && done < end; b++) {
             uint32_t header = 8 + data_reserve;
             if (io->read(io->ctx, path, cab_start, block, header)) { ok = 0; break; }
@@ -546,6 +558,11 @@ static void do_cabinet(const struct w32_dxr_io *io, const char *path, const char
                 if (csize != usize) { ok = 0; break; }
                 w32_copy(out + done, block + header, usize);
                 done += usize;
+            } else if (lzx) {
+                if (csize > lzx_cap - lzx_len) { ok = 0; break; }
+                w32_copy(lzx_in + lzx_len, block + header, csize);
+                lzx_len += csize;
+                done += usize;
             } else {
                 uint32_t produced = done;
                 if (csize < 2 || block[header] != 'C' || block[header + 1] != 'K' ||
@@ -554,6 +571,9 @@ static void do_cabinet(const struct w32_dxr_io *io, const char *path, const char
                 done = produced;
             }
         }
+        if (lzx && ok && w32_dxredist_lzx(io, (int)window_bits, lzx_in, lzx_len, out, done))
+            ok = 0;
+        if (lzx_in) io->release(io->ctx, lzx_in, lzx_cap ? lzx_cap : 1);
         for (uint32_t i = 0; i < found; i++) {
             if (wanted[i].folder != f)
                 continue;

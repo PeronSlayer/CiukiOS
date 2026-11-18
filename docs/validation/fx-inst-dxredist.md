@@ -43,7 +43,7 @@ Decisions:
 4. 64-bit and Itanium cabinets (`_x64`, `_amd64`, `_ia64`) are not opened; spanned cabinets (PREV/NEXT) and
    non-MSZIP folders (LZX, Quantum) are reported (`unsupported-compression`, `bad-cabinet`) and never written partially.
    The December 2006 x86 package needs only stored and MSZIP. Later packages (2010) were not available to measure; if a
-   x86 cabinet there is LZX, `sdk/win32/lz32/mspack/lzxd.c` is the decoder to wire (remaining gap).
+   x86 cabinet there is LZX: closed in round 2 (see below).
 5. XACT `DllRegisterServer` of the INF: the installed `xactengine*.dll` is loaded and its own `DllRegisterServer` called,
    best effort, recorded, never fatal.
 6. One DirectX level: `sdk/win32/include/w32/dxlevel.h` (DirectX 7.0a, 4.07.00.0716, `InstalledVersion` 7). Read by
@@ -81,3 +81,25 @@ level definition, the order of the admission in `start.c`. Harness fix: the read
 `acc-installer-dx9c`: `[win32] installer dxsetup-file ... installed` records and files in `C:\WINDOWS\SYSTEM` after running
 the 9.0c redistributable; a 2003-2006 game that needs `d3dx9_NN` finds it; the intercepted process still exits 0 on the
 real kernel (the order change in `w32_ciuki_start` is only host-verified).
+
+## Round 2
+
+1. LZX folders (typeCompress 0x1503 etc., window 15-21 bits): `sdk/win32/services/cab_lzx.c` wires the pinned,
+   unmodified libmspack `lz32/mspack/lzxd.c` (memory-only `mspack_system`, allocation through the installer's allocator)
+   behind the hook `w32_dxredist_lzx`. The cabinet reader concatenates the folder's CFDATA payloads (checksums verified
+   first), the decoder produces the folder. The hook is installed by `CiukiProcessStart` in the image
+   (`scripts/win32/builtins.py` links the two files into ntdll with the lz32 compile flags) and by the H1 host
+   (`H1_CABLZX` in `upper_h1.c`, `test_flow_fixtures.py`); builds that do not link it report `unsupported-compression`.
+   Evidence: authored LZX cabinets (UNCOMPRESSED-block streams over three frames and an odd length, corrupted frame caught
+   by the checksum), and the real x64 LZX cabinets of the December 2006 package (private sample): decoded under ASan, the
+   64-bit DLLs carry versions and the version reader now also reads PE32+. A real compressed 2007-2010 x86 cabinet was
+   not available; the LZX path is the same code the x64 cabinets exercise, with the x86 window sizes inside the 15-21 range.
+2. DSOUND ordinal 9: `GetDeviceID(src, dest)` (dsound.spec of Wine 10.0, `9 stdcall GetDeviceID(ptr ptr)`; DirectX 8 SDK):
+   default playback and voice-playback GUIDs map to the playback device, default capture and voice-capture to the capture
+   device, every other GUID passes through, NULL arguments give DSERR_INVALIDPARAM. Exported by `scripts/win32/audio.py`
+   under its ordinal (replacing the opaque `#9` stub). `DirectSoundFullDuplexCreate` (ordinal 10) is still an unimplemented
+   W21 stub. With it `xactengine2_0.dll` loads and registers; all six XACT 2.x engines register in the H1 run. A latent
+   limit fixed on the way: only the first 16 installed files were kept for the registration pass (now 64).
+3. Regression found and fixed on the way: `w32_ciuki_start` called `w32_installer_intercept` unconditionally, which broke the
+   host-model units that link `start.c` without the loader (`test_native_session`, `test_identity_facades`); the call is now
+   outside the host model, where there is no loader to admit.

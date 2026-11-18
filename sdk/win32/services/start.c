@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later
  * Copyright 2026 CiukiOS contributors. Production personality startup. */
 #include <w32/store.h>
+#include <w32/dxredist.h>
 #include <w32/shims.h>
 #include <ciuki/abi.h>
 #include <ciuki/w32_core.h>
@@ -353,10 +354,12 @@ NTSTATUS w32_ciuki_start(struct w32_loader *l, struct w32_peb *peb, const char *
      * fx-inst-dxredist: the admission runs here, with the thread attached
      * and ntdll loaded, because the redistributable's helper DLLs are
      * installed through kernel32 before the process exits. */
+#ifndef W32_HOST_MODEL /* the host-model units link start.c without the loader */
     if (w32_installer_intercept(l, exe)) {
         *main = 0;
         return W32_START_INTERCEPTED;
     }
+#endif
     return w32_ldr_start_process(l, exe, main);
 }
 #ifndef W32_HOST_MODEL
@@ -370,6 +373,7 @@ int W32API CiukiDllMain(void *module, ULONG reason, void *reserved) {
     return 1;
 }
 W32_NORETURN void W32API CiukiProcessStart(struct w32_peb *peb) {
+    w32_dxredist_lzx = w32_cab_lzx; /* fx-inst-dxredist: LZX cabinet folders (services/cab_lzx.c) */
     struct ciuki_w32_parameters bootstrap =
         *(const struct ciuki_w32_parameters *)peb->ProcessParameters;
     if ((bootstrap.version != 2 && bootstrap.version != 3) || bootstrap.size < 32) {

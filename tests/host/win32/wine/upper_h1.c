@@ -25,6 +25,7 @@
 #include <ciuki/abi.h>
 #include <ciuki/w32_core.h>
 #include <w32/server.h>
+#include <w32/dxredist.h>
 #include "upper_h1_store.h"
 #include <stdarg.h>
 #include "h1_shared.h"
@@ -775,6 +776,9 @@ int host_main(int argc, char **argv) {
     host.observer = 0;
     w32_ldr_init(&loader, &host.services, &host.peb);
     w32_ldr_bind(&loader);
+#ifdef H1_CABLZX
+    w32_dxredist_lzx = w32_cab_lzx; /* fx-inst-dxredist: LZX cabinet folders, as start.c does in the image */
+#endif
     loader.builtins = h1_store;
     loader.builtin_count = sizeof(h1_store) / sizeof(h1_store[0]);
     if (!w32_ldr_thread_attach(&loader, &host.teb))

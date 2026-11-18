@@ -28,6 +28,18 @@ struct w32_dxr_result {
     uint32_t cabinets, installed, kept, protected_files, failed;
 };
 
+/* LZX folders (the 2007-2010 redistributables): provided by
+ * sdk/win32/services/cab_lzx.c (libmspack lzxd.c) in the builds that link it
+ * and installed here by that build's start-up (start.c, the H1 host); NULL
+ * elsewhere, where an LZX folder is reported as unsupported-compression.
+ * `in` is the concatenation of the folder's CFDATA payloads; the decoder
+ * must produce exactly out_len bytes. Returns 0 on success. */
+typedef int (*w32_cab_lzx_fn)(const struct w32_dxr_io *io, int window_bits, const uint8_t *in,
+                              uint32_t in_len, uint8_t *out, uint32_t out_len);
+extern w32_cab_lzx_fn w32_dxredist_lzx;
+int w32_cab_lzx(const struct w32_dxr_io *io, int window_bits, const uint8_t *in, uint32_t in_len,
+                uint8_t *out, uint32_t out_len);
+
 /* The helper DLL families a DirectX package carries beyond the core runtime
  * (d3dx9_NN, d3dx10_NN, d3dcompiler_NN, xinput1_N, x3daudio1_N, xactengine*,
  * xapofx1_N, xaudio2_N). The core runtime is never matched. */
