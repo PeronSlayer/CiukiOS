@@ -328,6 +328,7 @@ void u32_display_event(struct u32_window *, const struct desk_packet *);
 void u32_display_cache(void);
 void u32_display_gdi_damage(struct u32_window *, RECT); /* fx-hlvideo */
 void u32_display_gdi_present(void);
+DWORD u32_display_gdi_due(void); /* fx-hlfix: ms until due presenter work, or 0xffffffff */
 BOOL u32_resize(struct u32_window *);
 void u32_clipboard_owned_clear(void);
 void u32_clipboard_changed(DWORD);

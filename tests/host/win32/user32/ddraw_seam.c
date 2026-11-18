@@ -183,3 +183,40 @@ void host_ddraw_seam(uintptr_t hwnd, const struct seam_hooks *h) {
          "token, lock-free pacing worker, deactivation loss, same-mode regrant "
          "and Restore, windowed clip list and GDI publication\n");
 }
+/* fx-hlfix: Half-Life's software renderer (sw.dll) in full screen, as on
+ * Windows 98: exclusive cooperative level, the chosen mode, a primary with
+ * one back buffer, then Lock/write/Unlock of the back buffer and
+ * Flip(DDFLIP_WAIT) per frame. Every frame reaches the lease with the
+ * current token through the kernel's own record validator (the USER
+ * fixture's display gate), at 640x480x16, 800x600x16 and 800x600x32. */
+void host_ddraw_hl(uintptr_t hwnd, const struct seam_hooks *h, DWORD width, DWORD height,
+                   DWORD bpp) {
+  DWORD token = 0, generation = 0, refused = 0, refused_before = 0;
+  DD *d = 0;
+  CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
+  CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+  CHECK(SETMODE(d, width, height, bpp) == 0);
+  DD *p = primary(d, 1), *back = 0;
+  DWORD caps = DDSCAPS_BACKBUFFER;
+  CHECK(ATTACHED(p, &caps, &back) == 0);
+  DDDESC2 desc = {0};
+  desc.old.size = sizeof(desc);
+  CHECK(LOCK(back, 0, &desc.old, DDLOCK_WAIT) == 0);
+  CHECK(desc.old.width == width && desc.old.height == height);
+  CHECK(UNLOCK(back, 0) == 0);
+  DWORD frames = h->frames(&token, &generation, &refused_before);
+  for (unsigned i = 0; i < 10; i++) {
+    paint(back, 0x00102030u + i, bpp / 8);
+    CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0);
+  }
+  CHECK(h->frames(&token, &generation, &refused) == frames + 10 &&
+        token == h->lease_token() && refused == refused_before);
+  RELEASE(back);
+  RELEASE(p);
+  CHECK(COOP(d, hwnd, DDSCL_NORMAL) == 0);
+  CHECK(!RELEASE(d));
+  w32_ddraw_process_exit();
+  printf("TRACE fx-hlfix DirectDraw software renderer %ux%ux%u: exclusive mode, flip chain, "
+         "10 frames with the lease token, no refusal\n",
+         (unsigned)width, (unsigned)height, (unsigned)bpp);
+}

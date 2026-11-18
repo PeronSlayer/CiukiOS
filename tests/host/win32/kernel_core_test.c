@@ -320,7 +320,18 @@ static void test_records(void)
     display.token=0;display.action=W32_DISPLAY_FRAME;
     CHECK(!w32_record_validate(&display,sizeof(display),true));
     display.surface.width=1;CHECK(w32_record_validate(&display,sizeof(display),true)==-EINVAL);
-    display.surface.width=0;display.count=1;CHECK(w32_record_validate(&display,sizeof(display),true)==-EINVAL);
+    display.surface.width=0;
+    /* fx-hlfix: a damaged FRAME (first=y<<16|x, count=height<<16|width) is
+     * a valid record; USER's GDI presenter sends one per GDI paint on a
+     * leased screen. Before, the validator refused it before dispatch. */
+    display.first=100u|100u<<16;display.count=10u|4u<<16;
+    CHECK(!w32_record_validate(&display,sizeof(display),true));
+    CHECK(!w32_record_validate(&display,sizeof(display),false)); /* native presenters too */
+    display.count=10u;CHECK(w32_record_validate(&display,sizeof(display),true)==-EINVAL); /* zero height */
+    display.count=4u<<16;CHECK(w32_record_validate(&display,sizeof(display),true)==-EINVAL); /* zero width */
+    display.count=0;CHECK(w32_record_validate(&display,sizeof(display),true)==-EINVAL); /* origin without size */
+    display.first=0;display.count=1u|1u<<16;
+    display.action=W32_DISPLAY_GAMMA;CHECK(w32_record_validate(&display,sizeof(display),true)==-EINVAL);
     display.action=W32_DISPLAY_PALETTE;CHECK(!w32_record_validate(&display,sizeof(display),true));
     display.error=1;CHECK(w32_record_validate(&display,sizeof(display),true)==-EINVAL);
     display=(struct ciuki_w32_display_args){.header={1,sizeof(display),W32_DISPLAY,0},.action=W32_DISPLAY_CAPTURE};

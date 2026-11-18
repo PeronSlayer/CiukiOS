@@ -2,6 +2,8 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #define _GNU_SOURCE
 #include "../../../../sdk/win32/user32/internal.h"
+#include <ciuki/present_abi.h>
+int w32_record_validate(const void *record, uint32_t bytes, _Bool win32); /* records.c */
 #include "../../../../apps/desktop/keymap.h"
 #include <w32/controls.h>
 #include "../../../../sdk/win32/user32/unicode.h"
@@ -475,6 +477,11 @@ static UINT lease_retry_count,lease_release_retries;
 static DWORD lease_hold_ms,lease_hold_until;
 static DWORD frames_seen, frames_refused, frame_token, frame_generation;
 static DWORD frame_first, frame_count, frame_address; /* fx-hlvideo */
+/* fx-hlfix: the kernel's copied-record rule and FRAME damage bounds, and
+ * injected FRAME refusals (errno, how many). frames_invalid counts records
+ * the kernel refuses before dispatch; frame_calls every FRAME record. */
+static DWORD frames_invalid, frame_calls, frame_inject_error, frame_inject_count;
+static DWORD lease_surface_w = 320, lease_surface_h = 200;
 static uint64_t fake_ns;
 /* q3exec3: a test may add the desktop's own events around a request's
  * RESULT (a PING queued before the desktop read a DESK_CLOSE, the
@@ -490,6 +497,8 @@ static void lease_event(DWORD id, DWORD generation, DWORD state, DWORD w,
   DWORD pitch = (w * (bpp / 8) + 3) & ~3u;
   DWORD words[18] = {state, ++lease_serial, w, h, bpp};
   if (state == 1) {
+    lease_surface_w = w;
+    lease_surface_h = h;
     DWORD tuple[13] = {++lease_token, ++lease_generation, 7, 1, w, h, pitch,
                        pitch * h, bpp == 8 ? 4 : bpp == 16 ? 2 : 1, 800, 600,
                        32, 0};
@@ -678,6 +687,28 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     struct ciuki_w32_display_args *r = (void *)(uintptr_t)a;
     if (r->header.operation != W32_DISPLAY)
       return (DWORD)-38;
+    /* fx-hlfix: the kernel's own w32_record_validate (records.c, linked
+     * through kernel_bridge.c) runs before dispatch, as in w32_syscall. */
+    if (w32_record_validate(r, sizeof(*r), 1)) {
+      __atomic_add_fetch(&frames_invalid, 1, __ATOMIC_SEQ_CST);
+      return (DWORD)-22;
+    }
+    if (r->action == W32_DISPLAY_FRAME)
+      __atomic_add_fetch(&frame_calls, 1, __ATOMIC_SEQ_CST);
+    if (r->action == W32_DISPLAY_FRAME && frame_inject_count) {
+      frame_inject_count--;
+      r->error = frame_inject_error;
+      __atomic_add_fetch(&frames_refused, 1, __ATOMIC_SEQ_CST);
+      return 0;
+    }
+    /* display_present.c frame_damage: EINVAL outside the leased surface. */
+    if (r->action == W32_DISPLAY_FRAME && r->count &&
+        ((r->first & 0xffffu) + (r->count & 0xffffu) > lease_surface_w ||
+         (r->first >> 16) + (r->count >> 16) > lease_surface_h)) {
+      r->error = 22;
+      __atomic_add_fetch(&frames_refused, 1, __ATOMIC_SEQ_CST);
+      return 0;
+    }
     /* The kernel admits only the current holder's token and generation. */
     if (r->token != lease_token || r->generation != lease_generation) {
       r->error = 1;
@@ -3387,6 +3418,36 @@ static void test_gl_failure(void) {
   ui_gl_close();
   CHECK(ChangeDisplaySettingsA(0,0)==0 && ReleaseDC(q3,q3dc) && DestroyWindow(q3));
   puts("TRACE fx-q3lease GL: current RGB565/D24S8 context, 640x480x16 CDS, borrowed lease and first swap, restore");
+  /* fx-hlfix: Half-Life's OpenGL renderer: CDS_FULLSCREEN to the chosen
+   * mode, its window, a context of the mode's depth, then SwapBuffers per
+   * frame. Every frame is a whole FRAME the kernel's validator admits. */
+  {
+    extern void ui_gl_open_hl(DWORD, DWORD);
+    static const DWORD hl_modes[3][3] = {{640, 480, 16}, {800, 600, 16}, {800, 600, 32}};
+    for (UINT i = 0; i < 3; i++) {
+      q3_devmode(dm, 148, 0x1c0000, hl_modes[i][0], hl_modes[i][1], hl_modes[i][2]);
+      CHECK(ChangeDisplaySettingsA(dm, 4) == 0);
+      HWND hl = CreateWindowExA(0, "USER fixture", "Half-Life", WS_POPUP | WS_VISIBLE, 0, 0,
+                                hl_modes[i][0], hl_modes[i][1], 0, 0, 0, 0);
+      CHECK(hl);
+      HDC hldc = GetDC(hl);
+      CHECK(hldc);
+      ui_gl_open_hl(U32_PTR(hldc), hl_modes[i][2]);
+      DWORD seen = frames_seen, invalid = frames_invalid, refused = frames_refused;
+      for (UINT f = 0; f < 5; f++)
+        CHECK(SetForegroundWindow(hl) && ui_gl_frame(U32_PTR(hldc)));
+      CHECK(frames_seen == seen + 5 && !frame_count && frames_invalid == invalid &&
+            frames_refused == refused);
+      struct dd_lease hlease = {0};
+      w32_user_display_poll((uintptr_t)hl, &hlease);
+      CHECK(hlease.active && hlease.width == hl_modes[i][0] && hlease.bpp == hl_modes[i][2] &&
+            frame_token == hlease.token);
+      ui_gl_close();
+      CHECK(ChangeDisplaySettingsA(0, 0) == 0 && ReleaseDC(hl, hldc) && DestroyWindow(hl));
+      printf("TRACE fx-hlfix OpenGL renderer %ux%ux%u: CDS, context, 5 whole frames with the lease token\n",
+             (unsigned)hl_modes[i][0], (unsigned)hl_modes[i][1], (unsigned)hl_modes[i][2]);
+    }
+  }
   q3_devmode(dm,148,0x80000|0x100000,640,480,0);
   UINT before=sent_count(DESK_V3_LEASE);
   CHECK(ChangeDisplaySettingsA(dm,4)==0);
@@ -3509,6 +3570,157 @@ static void test_gdi_lease_presenter(void) {
   discard();
   host_modules = saved_modules;
   puts("TRACE fx-hlvideo: GDI output of a full-screen program reaches its leased screen (complete, then partial)");
+}
+/* fx-hlfix: Half-Life's launcher on the trial machine (upd9, upd11). The
+ * first complete GDI composition reached the screen; every later GDI paint
+ * (the animated logo, the buttons, the dialogs) went as a damaged FRAME the
+ * kernel's record validator refused, and USER recomposed and resubmitted
+ * it on every flush: ~110 refusals a second, 92 % CPU in gdi_compose, a
+ * frozen picture with invisible dialogs. These sequences run each mode the
+ * launcher and the engine use through the kernel's own validator and FRAME
+ * bounds, and pin the refusal policy: no refusal may become a loop. */
+static uint32_t hl_pack(DWORD bpp, uint32_t rgb) {
+  return bpp == 16 ? ((rgb >> 8) & 0xf800u) | ((rgb >> 5) & 0x7e0u) | ((rgb >> 3) & 0x1fu)
+                   : rgb & 0xffffffu;
+}
+static uint32_t hl_shadow(DWORD bpp, DWORD pitch, LONG x, LONG y) {
+  const uint8_t *p = (const uint8_t *)(uintptr_t)frame_address + y * pitch + x * (bpp / 8);
+  return bpp == 16 ? w32_u16(p) : w32_u32(p) & 0xffffffu;
+}
+static void hl_fill(struct u32_window *w, RECT r, uint32_t rgb) {
+  for (LONG y = r.top; y < r.bottom; y++)
+    for (LONG x = r.left; x < r.right; x++)
+      w32_put32((uint8_t *)w->surface.pixels + y * w->surface.pitch + x * 4, rgb);
+  u32_damage(w, r);
+}
+static void hl_flushes(UINT n, UINT pause) {
+  for (UINT i = 0; i < n; i++) {
+    u32_flush_now();
+    if (pause)
+      ui_kernel_pause(pause);
+  }
+}
+static void test_hl_presenter(DWORD width, DWORD height, DWORD bpp) {
+  BOOL saved_modules = host_modules;
+  host_modules = 1;
+  HWND g = CreateWindowExA(0, "USER fixture", "HalfLifeLauncher", WS_VISIBLE | WS_POPUP, 0, 0,
+                           width, height, 0, 0, 0, 0);
+  CHECK(g);
+  ValidateRect(g, 0);
+  u32_pump();
+  struct u32_window *w = u32_window(g);
+  CHECK(w && w->surface.pixels && w->surface.width >= width && w->surface.height >= height);
+  w->redraw = 1;
+  DWORD invalid = frames_invalid, refused_at_start = frames_refused;
+  struct dd_lease l;
+  CHECK(w32_user_display_lease((uintptr_t)g, width, height, bpp, &l) == 0 && l.active &&
+        l.bpp == bpp && l.width == width && l.height == height);
+  DWORD pitch = l.pitch, before = frames_seen;
+  hl_fill(w, (RECT){0, 0, (LONG)width, (LONG)height}, 0x203040);
+  u32_flush_now(); /* inside the grace period */
+  CHECK(frames_seen == before);
+  /* 1. The launcher then blocks in GetMessage: the grace composition must
+   * still come, bounded by the presenter's due time, not by the next event. */
+  CHECK(MsgWaitForMultipleObjects(0, 0, 0, 1000, QS_ALLINPUT) == W32_WAIT_TIMEOUT);
+  CHECK(frames_seen == before + 1 && !frame_count && frame_token == l.token);
+  CHECK(hl_shadow(bpp, pitch, 5, 5) == hl_pack(bpp, 0x203040));
+  /* 2. The animated logo: 30 partial frames, each exactly its rectangle,
+   * all admitted by the kernel's validator. */
+  RECT logo = {(LONG)width - 96, 16, (LONG)width - 32, 80};
+  for (UINT i = 0; i < 30; i++) {
+    DWORD seen = frames_seen;
+    uint32_t colour = 0x101010u * (i % 15) + 0x0f0000u;
+    hl_fill(w, logo, colour);
+    u32_flush_now();
+    CHECK(frames_seen == seen + 1);
+    CHECK(frame_first == ((DWORD)logo.left | (DWORD)logo.top << 16) && frame_count == (64u | 64u << 16));
+    CHECK(hl_shadow(bpp, pitch, logo.left + 10, logo.top + 10) == hl_pack(bpp, colour));
+  }
+  /* 3. A launcher dialog: its own top-level window over the menu. Two
+   * separate paints without program frames go as one bounding frame. */
+  HWND dlg = CreateWindowExA(0, "USER fixture", "#32770", WS_VISIBLE | WS_POPUP,
+                             (int)width / 2 - 150, (int)height / 2 - 100, 300, 200, 0, 0, 0, 0);
+  CHECK(dlg);
+  ValidateRect(dlg, 0);
+  u32_pump();
+  struct u32_window *dw = u32_window(dlg);
+  CHECK(dw && dw->surface.pixels);
+  dw->redraw = 1;
+  hl_flushes(1, 0);
+  DWORD seen = frames_seen;
+  hl_fill(dw, (RECT){0, 0, 300, 200}, 0xc0c0c0);
+  hl_fill(w, logo, 0x00ff00);
+  u32_flush_now();
+  CHECK(frames_seen == seen + 1 && frame_count);
+  CHECK(hl_shadow(bpp, pitch, (LONG)width / 2, (LONG)height / 2) == hl_pack(bpp, 0xc0c0c0));
+  CHECK(hl_shadow(bpp, pitch, logo.left + 1, logo.top + 1) == hl_pack(bpp, 0x00ff00));
+  CHECK(frames_invalid == invalid);
+  /* 4a. A frame in flight (EBUSY): retried one frame interval later, never
+   * on the very next flush, and the presenter keeps going. */
+  DWORD calls = frame_calls;
+  seen = frames_seen;
+  frame_inject_error = 16;
+  frame_inject_count = 3;
+  hl_fill(w, logo, 0x0000ff);
+  hl_flushes(5, 0); /* same tick: one attempt */
+  CHECK(frame_calls == calls + 1);
+  hl_flushes(10, 20);
+  CHECK(frame_calls == calls + 4 && frames_seen == seen + 1 && !frame_inject_count);
+  CHECK(hl_shadow(bpp, pitch, logo.left + 1, logo.top + 1) == hl_pack(bpp, 0x0000ff));
+  /* 4b. A permanent refusal: at most GDI_FAIL_LIMIT attempts, then nothing
+   * until the next grant. The old presenter retried on every flush. */
+  calls = frame_calls;
+  frame_inject_error = 22;
+  frame_inject_count = 1000;
+  hl_fill(w, logo, 0xffffff);
+  hl_flushes(200, 20);
+  CHECK(frame_calls - calls <= 8 && frame_calls > calls);
+  frame_inject_count = 0;
+  calls = frame_calls;
+  hl_fill(w, logo, 0xffffff);
+  hl_flushes(20, 20);
+  CHECK(frame_calls == calls); /* halted for this generation */
+  /* 4c. The next grant starts over with a complete composition. */
+  w32_user_display_release((uintptr_t)g);
+  u32_flush_now();
+  CHECK(w32_user_display_lease((uintptr_t)g, width, height, bpp, &l) == 0 && l.active);
+  seen = frames_seen;
+  CHECK(MsgWaitForMultipleObjects(0, 0, 0, 1000, QS_ALLINPUT) == W32_WAIT_TIMEOUT);
+  CHECK(frames_seen == seen + 1 && !frame_count && frame_token == l.token);
+  CHECK(hl_shadow(bpp, pitch, (LONG)width / 2, (LONG)height / 2) == hl_pack(bpp, 0xc0c0c0));
+  /* 4d. A revoked token (EACCES): dropped at once, nothing retried. */
+  calls = frame_calls;
+  frame_inject_error = 13;
+  frame_inject_count = 1;
+  hl_fill(w, logo, 0x123456);
+  hl_flushes(10, 20);
+  CHECK(frame_calls == calls + 1);
+  /* 5. The engine presents its own frames (DirectDraw/OpenGL): GDI paints
+   * over it go as separate partial frames, never as a black whole screen,
+   * and a refused partial frame is dropped, not replaced by one. */
+  w32_user_display_presented(l.token, l.generation);
+  u32_flush_now();
+  seen = frames_seen;
+  hl_fill(w, logo, 0x445566);
+  hl_fill(dw, (RECT){10, 10, 30, 30}, 0x778899);
+  u32_flush_now();
+  CHECK(frames_seen == seen + 2 && frame_count);
+  calls = frame_calls;
+  frame_inject_error = 22;
+  frame_inject_count = 1;
+  hl_fill(w, logo, 0x445566);
+  hl_flushes(10, 20);
+  CHECK(frame_calls == calls + 1);
+  CHECK(frames_invalid == invalid);
+  w32_user_display_release((uintptr_t)g);
+  CHECK(DestroyWindow(dlg) && DestroyWindow(g));
+  discard();
+  host_modules = saved_modules;
+  /* The refusals above were injected; later scenarios count their own. */
+  __atomic_store_n(&frames_refused, refused_at_start, __ATOMIC_SEQ_CST);
+  printf("TRACE fx-hlfix GDI presenter %ux%ux%u: grace frame in a message wait, 30 logo frames, "
+         "dialog, EBUSY retry, EINVAL bounded, regrant, EACCES drop, over program frames\n",
+         (unsigned)width, (unsigned)height, (unsigned)bpp);
 }
 static void test_display(void) {
   HWND g = CreateWindowExA(0, "USER fixture", "game", WS_VISIBLE | WS_POPUP, 0,
@@ -4352,6 +4564,7 @@ struct seam_hooks {
 };
 static void seam_mode_prepare(void) {lease_retry_count=2;lease_retry_error=-110;lease_hold_ms=6200;}
 HOST_WEAK void host_ddraw_seam(uintptr_t, const struct seam_hooks *);
+HOST_WEAK void host_ddraw_hl(uintptr_t, const struct seam_hooks *, DWORD, DWORD, DWORD);
 HOST_WEAK void *host_ddraw_keep_exclusive(uintptr_t);
 HOST_WEAK void host_ddraw_replace_destroyed(void *,uintptr_t);
 static HWND dd_window, dd_cover;
@@ -4758,6 +4971,20 @@ static void test_production_gdi(void) {
                                    seam_pixel, seam_mode_prepare};
   host_ddraw_seam((uintptr_t)dd_window, &hooks);
   CHECK(!lease_retry_count && !lease_hold_ms);
+  {
+    static const DWORD hl_modes[3][3] = {{640, 480, 16}, {800, 600, 16}, {800, 600, 32}};
+    for (UINT i = 0; i < 3; i++) {
+      HWND hl = CreateWindowExA(0, "USER fixture", "Half-Life", WS_POPUP, 0, 0,
+                                hl_modes[i][0], hl_modes[i][1], 0, 0, 0, 0);
+      CHECK(hl);
+      ValidateRect(hl, 0);
+      DWORD invalid = frames_invalid;
+      host_ddraw_hl((uintptr_t)hl, &hooks, hl_modes[i][0], hl_modes[i][1], hl_modes[i][2]);
+      CHECK(frames_invalid == invalid);
+      CHECK(DestroyWindow(hl));
+      discard();
+    }
+  }
   CHECK(IsWindowVisible(dd_window));
   CHECK(SetForegroundWindow(dd_window));
   extern BOOL W32API CiukiUserInputPointer(HWND,UINT);
@@ -5402,6 +5629,9 @@ static void run(void) {
   test_zoom_limits();
   test_display();
   test_gdi_lease_presenter();
+  test_hl_presenter(640, 480, 16);
+  test_hl_presenter(800, 600, 16);
+  test_hl_presenter(800, 600, 32);
   test_quake3();
   test_production_gdi();
   /* Optional adapter replay shares the production USER/GDI transports. */
