@@ -25,16 +25,16 @@ static void geometry(const char *text, int media)
     int cw = desk_shell_clock_width_at(&d,d.realtime_second), count = media ? 4 : 3;
     int language = desk_shell_tray_icon_box(&d, SH_TRAY_LANGUAGE).w;
     struct desk_box t = desk_shell_tray_box(&d);
-    assert(t.w == 12 + cw + count * 20 + (language ? 20 : 0) && t.x + t.w == (int)d.width - 4);
+    assert(t.w == 12 + cw + count * 20 + (language ? SH_LANG_W + 4 : 0) && t.x + t.w == (int)d.width - 4);
     assert(t.y == 2 && t.h == DESK_TOPBAR-4);   /* fx-startbar: centred in the 24 px bar */
-    int right = t.x + t.w - 6 - cw - (language ? 20 : 0);
+    int right = t.x + t.w - 6 - cw;
     const enum sh_tray_icon order[]={SH_TRAY_NOTIFICATION,SH_TRAY_VOLUME,SH_TRAY_NETWORK,SH_TRAY_MEDIA};
     for (int i = 0; i < count; i++) {
         struct desk_box b = desk_shell_tray_icon_box(&d, order[i]);
         assert(b.x + b.w + 4 == right && b.w == 16 && b.h == 16 && b.y == t.y + 2 && b.y == (DESK_TOPBAR - 16) / 2);   /* fx-startbar: 16 px icons centred in the bar */
         right = b.x;
     }
-    assert(right == t.x + 6);
+    assert(right == t.x + 6 + (language ? SH_LANG_W + 4 : 0));
     if (!media) assert(!desk_shell_tray_icon_box(&d, SH_TRAY_MEDIA).w);
     clock_x = clock_y = date_x = date_y = -1;
     desk_shell_date_text_at(&d, d.realtime_second + (uint64_t)(int64_t)d.local_offset, date_label, sizeof(date_label));
@@ -44,9 +44,14 @@ static void geometry(const char *text, int media)
      * between them, both inside the bar's face rows and clear of the tab. */
     struct desk_box clock = desk_shell_clock_box(&d), start = desk_start_bounds(&d);
     int tw = desk_shell_clock_time_width(&d);
-    assert(clock.w == cw && clock.x + clock.w == t.x + t.w - 6);
-    assert(clock_x == clock.x + tw - du_text_width(text) && clock_y == t.y + (t.h - DU_GLYPH_H) / 2);
-    assert(date_x == clock.x + clock.w - du_text_width(date_label) && date_y == clock_y);
+    /* round 2: a capsule one pixel inside the band; the date follows the time at SH_CLOCK_GAP and
+     * ends inside the right padding (its column is the shown date at its widest digits). */
+    assert(clock.w == cw && clock.x + clock.w == t.x + t.w - 6 && clock.y == t.y + 1 && clock.h == t.h - 2);
+    assert(clock_x == clock.x + SH_CLOCK_PAD + tw - du_text_width(text) && clock_y == clock.y + (clock.h - DU_GLYPH_H) / 2);
+    assert(date_x == clock.x + SH_CLOCK_PAD + tw + SH_CLOCK_GAP && date_y == clock_y);
+    assert(date_x + du_text_width(date_label) <= clock.x + clock.w - SH_CLOCK_PAD &&
+           date_x + du_text_width(date_label) >= clock.x + clock.w - SH_CLOCK_PAD - 12);   /* digit slack only */
+    assert(date_x - (clock_x + du_text_width(text)) <= SH_CLOCK_GAP + 4);   /* time and date close together */
     assert(clock_x + du_text_width(text) + SH_CLOCK_GAP <= date_x && clock_x >= clock.x);
     assert(clock_y >= 1 && clock_y + DU_GLYPH_H <= DESK_TOPBAR - 2);
     assert(t.x >= start.x + start.w + 8 || d.width < 400);
@@ -113,31 +118,26 @@ static void language_indicator(void)
         d.sh.cfg.keyboard = it ? CFG_KEYS_IT : CFG_KEYS_US;
         struct desk_box b=desk_shell_tray_icon_box(&d,SH_TRAY_LANGUAGE), t=desk_shell_tray_box(&d);
         struct desk_box v=desk_shell_tray_icon_box(&d,SH_TRAY_VOLUME);
-        assert(b.w==16 && b.h==16 && b.y==v.y);                 /* same size and centre as the other icons */
+        /* fx-startbar round 2: a chip of the clock capsule's rows, wider than an icon, on the icons' centre line */
+        struct desk_box clock=desk_shell_clock_box(&d);
+        assert(b.w==SH_LANG_W && b.h==clock.h && b.y==clock.y && b.y+b.h/2==v.y+v.h/2);
         assert(b.x>=t.x && b.x+b.w<=t.x+t.w && b.y>=t.y && b.y+b.h<=t.y+t.h);
-        assert(b.y+b.h/2 == t.y+t.h/2 || b.y+b.h/2 == t.y+t.h/2-1 || b.y+b.h/2 == t.y+t.h/2+1);
         int x,y; const char *code=desk_shell_language_label(&d,&x,&y);
         assert(!strcmp(code,it?"IT":"EN"));
-        int w=du_text_width_font(desk_theme->font_bold,code); if(w>14) w=du_text_width(code);
-        /* EN can have a 16-pixel advance inside the 16-pixel slot;
-         * the glyph ink still has its one-pixel side bearings. */
-        assert(x>=b.x && x+w<=b.x+b.w && y>=b.y+1 && y+DU_GLYPH_H<=b.y+b.h-1);
-        assert(x-b.x == b.x+b.w-(x+w) || x-b.x == b.x+b.w-(x+w)-1 || x-b.x == b.x+b.w-(x+w)+1);
+        int w=du_text_width_font(desk_theme->font_bold,code);
+        assert(x>b.x+2 && x+w<b.x+b.w-2 && y>=b.y+2 && y+DU_GLYPH_H<=b.y+b.h-2);   /* the bold code inside the round ends */
+        int left=x-b.x, right=b.x+b.w-(x+w); assert(left-right<=1 && right-left<=1);
         /* neighbours keep the tray gap */
         struct desk_box n=desk_shell_tray_icon_box(&d,SH_TRAY_NETWORK);
         assert(b.x+b.w+4==n.x || b.x+b.w+4<=n.x);
         desk_composite(&d,(struct desk_box){0,0,d.width,d.height});
-        unsigned white_coverage=0;
-        for (int yy=b.y+1; yy<b.y+b.h-1; yy++) for (int xx=b.x+1; xx<b.x+b.w-1; xx++) {
-            uint32_t px=d.pixels[yy*d.width+xx]&0xFFFFFFu;
-            /* White over navy has red = coverage (navy's red is zero).
-             * EN falls back to the regular face to fit; its antialiased
-             * strokes need not contain any fully opaque white pixels. */
-            white_coverage+=(px>>16)&255u;
-            if (px!=0x000080u) assert(px!=0);
-        }
-        assert(d.pixels[(b.y+1)*d.width+b.x+1]==0x000080u || d.pixels[(b.y+1)*d.width+b.x+1]==0xFF000080u);
-        assert(white_coverage>=8u*255u); /* retain eight opaque pixels of equivalent ink */
+        /* The chip stands out from the bar and its code from the chip (Ciuki Blue: white on blue). */
+        uint32_t face=d.pixels[(b.y+b.h/2)*d.width+b.x+3]&0xFFFFFFu, bar=d.pixels[(b.y+b.h/2)*d.width+b.x-2]&0xFFFFFFu;
+        if (desk_theme->control_style==DESK_CONTROLS_PLATINUM) assert(face!=bar);
+        unsigned ink=0;
+        for (int yy=b.y+2; yy<b.y+b.h-2; yy++) for (int xx=x; xx<x+w; xx++)
+            ink+=(d.pixels[yy*d.width+xx]&0xFFFFFFu)==(desk_theme->start_text&0xFFFFFFu);
+        assert(ink>=8);   /* opaque strokes of the code */
     }
     d.sh.cfg.layout_switch=0;
     d.sh.cfg.language_indicator=0;

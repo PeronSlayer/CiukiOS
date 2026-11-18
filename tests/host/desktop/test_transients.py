@@ -21,17 +21,17 @@ ROOT = Path(__file__).resolve().parents[3]
 # fx-semver: tooltip-task includes About's human version and build metadata.
 # fx-notify: balloon and notification show the N1 panels (stacked, sliding from the right).
 GOLDENS = {
-    "balloon": "f0119923b75ff5d74f321685998b45dd1146b8644428aac00a298024b919b171",
+    "balloon": "83c03da380f8acee77a8b01126c85bfab940d916dacc9fe3f5ad966037040ffe",
     "error": "310f334a2b31f450caf39691beba785a2fc3b989d24731bcca509449bcdc6d5a",
     "info": "50e827a231ec558500bc59905d529a42ecaca3851d9a7a2c7ec06c0b9a203c53",
     "loading": "b96ea6bcef932c42a679e56328565af242c93ece5322b4e44c3c3a02fdcf3274",
-    "notification": "0d05a0ed52e26dd889a576aad45658acf21d70d3e24c84a36e00e20aa0e6044c",
+    "notification": "1b566d88304a2f7256a1f70bc5c007460268ff455d365c4178a92589d172f586",
     "question": "a1ed1a8b878ff15b9f6a251573a41d6f268d33e137d42ceeaea7e4df665c3c06",
-    "tooltip": "e1bf08d948afac6c49fe47f138e3c4d508a619c324de7740e599f23791a0a884",
-    "tooltip-media": "3a01b533c39ccdc49259c18a8926b99a3b012784bd5a038b96862af896d88c16",
-    "tooltip-network": "a587bdafde26ba6f81b09b5b0da1f8ba905151819beb251efdfd892a5f42145b",
-    "tooltip-task": "2573f96e0dd238a0ca1f578c449bf3e643de9e274ec4bb44724e6073e7ac5310",
-    "tooltip-volume": "b100d3ea2f89f0fd2990f5c3b06d3c180941a7e69b29b2fdaa7cfaaa24970b05",
+    "tooltip": "4b1fcf6dc768ae54e215db9645a99caecd3d25bc1165058552477576f8c638bf",
+    "tooltip-media": "aa58199ceb5b38389c5c84c61adfbbfd6ef9e1013ca51ea8c4b23389c1432aa8",
+    "tooltip-network": "44ed6434951a28dc431f9c43abd329022180c0a4e05abc903caca2ceb81d053e",
+    "tooltip-task": "8b4f1040f201bd75fd635a3da7f5357dcea0f0d37e87e9ddd257a1b397f37757",
+    "tooltip-volume": "c241ad74aeb2a4acc78e0491e686de6bcf62dc0764e39e565840ceff539efe78",
     "warning": "43a94b327cd5807be7f35b7c2aad42f07341c63d8208f757cf6b3000c4951177"
 }
 

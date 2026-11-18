@@ -355,34 +355,30 @@ int desk_shell_clock_time_width(const struct desktop *d)
     cached=widest; cached_font=font; cached_24h=!!d->sh.cfg.clock_24h; cached_seconds=!!d->sh.cfg.clock_seconds;
     return widest;
 }
-/* The date column is measured on the current month with a two-digit day
- * (the 28th), digits at their widest: it changes at most when the month
- * changes, never with the day. */
+/* fx-startbar round 2: the date column is the shown date, digits at their
+ * widest, so the date sits right after the time; it changes width at most
+ * once a day (desk_shell_clock_damage moves the tray then). */
 int desk_shell_clock_date_width_at(const struct desktop *d, uint64_t second)
 {
-    static int cached=-1, cached_font=-1, cached_year=-1, cached_month=-1;
+    static int cached=-1, cached_font=-1; static uint64_t cached_day=~0ull;
     static char cached_picture[REG_VALUE]; static const char *cached_language;
-    int font=desk_bar_font(0), y, mo, day, wd;
+    int font=desk_bar_font(0);
     const char *picture=short_date_picture(d), *language=_(desk_month_names[0]);
-    desk_civil(second,&y,&mo,&day,&wd);
-    if (cached>=0 && cached_font==font && cached_language==language && cached_year==y && cached_month==mo &&
+    if (cached>=0 && cached_font==font && cached_language==language && cached_day==second/86400 &&
         !strcmp(cached_picture,picture)) return cached;
-    int widest=0;
-    for (int k=0; k<7; k++) {
-        char text[64];
-        if (!desk_date_picture(picture,y,mo,28,k,text,sizeof(text))) snprintf(text,sizeof(text),"%04d-%02d-28",y,mo);
-        int w=stable_width(font,text); if (w>widest) widest=w;
-    }
-    cached=widest; cached_font=font; cached_language=language; cached_year=y; cached_month=mo;
+    char text[64]; desk_shell_date_text_at(d,second,text,sizeof(text));
+    cached=stable_width(font,text); cached_font=font; cached_language=language; cached_day=second/86400;
     snprintf(cached_picture,sizeof(cached_picture),"%s",picture);
-    return widest;
+    return cached;
 }
-/* One line: time, SH_CLOCK_GAP, date. */
+/* The clock capsule: its padding, then the time, SH_CLOCK_GAP and the date. */
 int desk_shell_clock_width_at(const struct desktop *d, uint64_t second)
 {
     if (!d->sh.cfg.taskbar_clock) return 0;
-    return desk_shell_clock_time_width(d) + SH_CLOCK_GAP + desk_shell_clock_date_width_at(d, second);
+    return 2 * SH_CLOCK_PAD + desk_shell_clock_time_width(d) + SH_CLOCK_GAP + desk_shell_clock_date_width_at(d, second);
 }
+static int language_shown(const struct desktop *d)
+{ return d->sh.cfg.language_indicator && (d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1)); }
 static int tray_width_at(const struct desktop *d, uint64_t second)
 {
     unsigned icons = 3 + (d->sh.cfg.language_indicator && (d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1))) +
@@ -391,7 +387,7 @@ static int tray_width_at(const struct desktop *d, uint64_t second)
         (d->sh.resources.visible != 0) + d->acc.shown_visible;
     for (unsigned i=0;i<SH_PROGRAM_TRAY;i++) icons+=!!d->sh.program_tray[i].window;
     return 2 * SH_TRAY_MARGIN + (d->sh.cfg.taskbar_clock ? desk_shell_clock_width_at(d, second) : 0) +
-           (int)icons * (SH_TRAY_ICON_SIZE + SH_TRAY_GAP);
+           (int)icons * (SH_TRAY_ICON_SIZE + SH_TRAY_GAP) + (language_shown(d) ? SH_LANG_W - SH_TRAY_ICON_SIZE : 0);
 }
 struct desk_box desk_shell_tray_box(const struct desktop *d)
 {
@@ -405,7 +401,9 @@ struct desk_box desk_shell_clock_box(const struct desktop *d)
 {
     int w = desk_shell_clock_width_at(d, d->app_test ? 12 * 3600 : d->realtime_second + (uint64_t)(int64_t)d->local_offset);
     struct desk_box t = desk_shell_tray_box(d);
-    return (struct desk_box){t.x + t.w - SH_TRAY_MARGIN - w, t.y, w, t.h};
+    /* fx-startbar round 2: the capsule is one pixel inside the tray band
+     * (18 px at 96 dpi), the same rows as the language chip. */
+    return (struct desk_box){t.x + t.w - SH_TRAY_MARGIN - w, t.y + 1, w, t.h - 2};
 }
 struct desk_box desk_shell_tray_icon_box(const struct desktop *d, enum sh_tray_icon icon)
 {
@@ -425,8 +423,12 @@ struct desk_box desk_shell_tray_icon_box(const struct desktop *d, enum sh_tray_i
         icon == SH_TRAY_LANGUAGE ? 3 + has_media + has_power + has_resources :
         icon == SH_TRAY_ACCESS ? 3 + has_media + has_power + has_resources + (d->sh.cfg.language_indicator && (d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1))) :
         (int)icon + 1;
-    return (struct desk_box){c.x - (slot + 1) * (SH_TRAY_ICON_SIZE + SH_TRAY_GAP),
-                            c.y + (c.h - SH_TRAY_ICON_SIZE) / 2, SH_TRAY_ICON_SIZE, SH_TRAY_ICON_SIZE};
+    int language_slot = 3 + has_media + has_power + has_resources, extra = SH_LANG_W - SH_TRAY_ICON_SIZE;
+    int x = c.x - (slot + 1) * (SH_TRAY_ICON_SIZE + SH_TRAY_GAP) - (language_shown(d) && slot >= language_slot ? extra : 0);
+    /* fx-startbar round 2: the language chip is wider than an icon and has
+     * the clock capsule's rows. */
+    if (icon == SH_TRAY_LANGUAGE) return (struct desk_box){x, c.y, SH_LANG_W, c.h};
+    return (struct desk_box){x, c.y + (c.h - SH_TRAY_ICON_SIZE) / 2, SH_TRAY_ICON_SIZE, SH_TRAY_ICON_SIZE};
 }
 static int toolbar_push(const struct desktop *d,struct desk_toolbar_slot *out,int *n,int *offset,int width,int kind,int arg)
 {

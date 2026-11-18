@@ -174,7 +174,7 @@ static void tab_layout(const char *state)
     struct desk_box bounds=desk_start_bounds(&d);
     assert(t.x>bounds.x+bounds.w+8 && t.y>=1 && t.y+t.h<=h-1);
     struct desk_box clock=desk_shell_clock_box(&d);
-    assert(clock.x>=t.x && clock.x+clock.w<=t.x+t.w && clock.y==t.y && clock.h==t.h);
+    assert(clock.x>=t.x && clock.x+clock.w<=t.x+t.w && clock.y==t.y+1 && clock.h==t.h-2);   /* round 2: the capsule */
     printf("TAB_LAYOUT %s %s %s %ux%u caption=%d..%d curve=%d tray=%d+%d clock=%d\n",desk_theme->name,language,state,
            d.width,d.height,left,right,w-r,t.x,t.w,clock.w);
 }
@@ -352,6 +352,11 @@ static void states_only(const char *directory)
     frame(directory,"focus"); state_capture(3,b); tab_layout("focus");
     states_aligned();
     assert(desk_shell_key(&d,DU_KEY_ESC,1)); parity();
+    /* fx-startbar round 2: the clock capsule and the language chip under the pointer. */
+    struct desk_box clock=desk_shell_clock_box(&d), chip=desk_shell_tray_icon_box(&d,SH_TRAY_LANGUAGE);
+    point(clock.x+clock.w/2,clock.y+clock.h/2); assert(d.sh.hover_target==1); parity(); frame(directory,"clock-hover");
+    if (chip.w) { point(chip.x+chip.w/2,chip.y+chip.h/2); assert(d.sh.hover_target==9); parity(); frame(directory,"language-hover"); }
+    point(b.w+200,200); parity();
 }
 static void run(const char *theme, unsigned width, unsigned height, int full_case, char **argv)
 {
@@ -360,6 +365,7 @@ static void run(const char *theme, unsigned width, unsigned height, int full_cas
     strcpy(d.sh.cfg.theme,theme); desk_shell_apply(&d);
     /* An Italian installation: Italian Regional Settings too (short date dd/MM/yyyy). */
     reg_defaults(&d.sh.cfg.regional,!strcmp(language,"it"));
+    if (!strcmp(language,"it")) { d.sh.cfg.keyboard=CFG_KEYS_IT; d.sh.cfg.keyboard_mask|=1u<<CFG_KEYS_IT; }   /* the chip reads IT */
     FILE *f=fopen(argv[3],"rb"); assert(f && !fseek(f,0,SEEK_END));
     long length=ftell(f); assert(length>0 && !fseek(f,0,SEEK_SET));
     uint8_t *data=malloc((size_t)length); assert(data && fread(data,1,(size_t)length,f)==(size_t)length && !fclose(f));

@@ -87,3 +87,23 @@ Other placement defects found and fixed in the same audit:
 See `build/codex/fx-startbar-report.md` for the suites and their numbers.
 Review frames: `build/codex/fx-startbar-frames/` (after) and
 `build/codex/fx-startbar-before/` (before, the 32 px bar with the C2 pill).
+
+## Round 2 (owner refinements, 2026-11-18)
+
+- **Clock capsule.** The time and the date sit in one recessed pill that
+  follows the Start tab's shape (semicircular ends, 1 px outline). The gap is
+  5 px. The wide gap of round 1 came from the date column, reserved for a
+  two-digit day: the column is now the shown date with its digits at their
+  widest, so the date follows the time and the tray moves at most once a day
+  (at midnight, through `desk_shell_clock_damage`, as before). Clicks,
+  tooltip and Date/Time behaviour are unchanged; the hit box is the capsule.
+- **Language chip.** The Windows 98 internat-style navy square is replaced by
+  a 24 x 18 pill in the Start tab's colours with the bold two-letter code.
+  Its slot is 8 px wider than an icon; the tray reserves the difference.
+  Contrast at 16 bpp: white on the tab blue (`#3b6a9c`) is 5.6:1, and the
+  code has a 1 px shadow.
+- **Hover.** Both lighten under the pointer (hover targets 1 and 9 damage
+  their boxes when entered or left).
+- **Cost.** The pills' straight parts are plain fills; only the round ends
+  are supersampled (4x4), so a clock repaint costs about one fill of 140 x 18
+  pixels.

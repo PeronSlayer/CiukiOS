@@ -46,7 +46,9 @@ void desk_shell_program_remove(struct desktop *, uint32_t);
 #define SH_TRAY_ICON_SIZE desk_scale(16)
 #define SH_TRAY_GAP desk_scale(4)
 #define SH_TRAY_MARGIN desk_scale(6)
-#define SH_CLOCK_GAP desk_scale(8)        /* fx-startbar: between the time and the date */
+#define SH_CLOCK_GAP desk_scale(5)        /* fx-startbar: between the time and the date */
+#define SH_CLOCK_PAD desk_scale(8)        /* fx-startbar round 2: inside the clock capsule, each side */
+#define SH_LANG_W desk_scale(24)          /* fx-startbar round 2: the language chip */
 /* Tray identifiers; geometry places Notifications next to the clock. */
 
 /* G30 Resource Meter: shown while a resmeter client has a window; levels as apps/systools rm_state (0 ok, 1 low, 2 critical). */
