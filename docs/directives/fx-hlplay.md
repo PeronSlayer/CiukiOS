@@ -43,3 +43,7 @@ Half-Life must start **automatically** with the hardware OpenGL renderer, withou
 (the software renderer is unplayable on this machine). The session log shows the game left with exit code 0 right
 after the "Video modes" menu (HL quits to apply a renderer change); choosing a renderer in that menu must also work
 and restart the game into it. Lane A owns both.
+
+## Amendment (owner 23:14)
+
+Every fix of fx-hlplay is generic: it must hold for every OpenGL and Direct3D game, not only Half-Life and Quake III (no per-title shims).
