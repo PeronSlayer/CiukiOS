@@ -82,6 +82,7 @@ static void notify(ACPI_HANDLE h, UINT32 value, void *ctx)
     }
     /* fx-3 follow-up 2: a thermal zone's notification re-reads that zone
      * (ACPI 6.5 11.1.3.1); other device notifications refresh sources. */
+    if (fw_video_notify(h, value)) return; /* fx-powerdisp: video adapter/output events */
     if ((value == 0x80 || value == 0x81 || value == 0x82) && !fw_thermal_notify(h)) refresh_needed = true;
 }
 static ACPI_STATUS gas_claim(const ACPI_GENERIC_ADDRESS *gas, unsigned bytes, bool required)
@@ -175,6 +176,7 @@ ACPI_STATUS fw_power_collect(ACPI_HANDLE h, uint32_t caps, uint32_t id, bool pow
         sleep_buttons[sleep_button_count++] = h;
     }
     if (caps & CIUKI_FW_CAP_EC) s = fw_ec_add(h);
+    fw_video_add(h); /* fx-powerdisp: an output with _BCL and _BCM */
     if (!s && (caps & CIUKI_FW_CAP_THERMAL)) s = fw_thermal_add(h, id);
     if (!s) s = fw_sources_add(h, caps, id);
     return s;
@@ -235,6 +237,7 @@ ACPI_STATUS fw_power_takeover(void)
     if (!s) s = fw_thermal_refresh(true);
     if (!s) fw_sources_refresh();
     if (!s) s = AcpiUpdateAllGpes();
+    if (!s) fw_video_start(); /* fx-powerdisp: after the EC and GPEs, as Linux's video bus binds after them */
     if (s) { fw_owned = false; return s; }
     UINT8 a, b;
     fw_budget_begin(100000, 250);
@@ -271,6 +274,7 @@ void fw_power_stop(void)
     /* An incoming SCI_EN=1 is not proof of firmware thermal ownership. A
      * failed OS backend cannot advertise a safe legacy hand-back in that case. */
     bool safe = fw_ec_idle() && !(mode_checked && original_acpi);
+    fw_video_stop(); /* fx-powerdisp: withdraw the ACPI backlight, no AML */
     fw_owned = false;
     fw_budget_begin(100000, 250);
     if (events_started && AcpiDisableAllGpes()) safe = false;
@@ -511,6 +515,7 @@ void fw_power_poll(void)
     }
     if (__atomic_load_n(&s1_request,__ATOMIC_ACQUIRE)==1) {
         s1_result=enter_sleep(requested_sleep_state);
+        if (!s1_result) fw_video_resume(); /* fx-powerdisp: Linux acpi_video_resume restores the level */
         __atomic_store_n(&s1_request,2,__ATOMIC_RELEASE);
         return;
     }
@@ -524,6 +529,7 @@ void fw_power_poll(void)
     if (event_error) { fw_power.error = event_error; fw_power_request(); fw_power_stop(); return; }
     fw_ec_poll();
     if (fw_ec_faulted()) { fw_power.error = AE_TIME; fw_power_request(); fw_power_stop(); return; }
+    fw_video_poll(); /* fx-powerdisp: hotkeys and SET requests (each fw_eval is budgeted) */
     /* fx-3 follow-up 2: no fixed 100 ms thermal read; zones are read when
      * their _TZP period is due or they were notified (thermal.c). */
     uint64_t now = fw_os->clock();

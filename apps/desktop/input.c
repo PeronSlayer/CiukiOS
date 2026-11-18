@@ -370,7 +370,7 @@ void desk_cursor_update(struct desktop *d)
     } else if (d->routed_buttons && desk_routed_target(d)>=0) {
         shape=d->clients[desk_routed_target(d)].cursor;
     } else if (!d->sh.levels && !d->sh.switcher && !d->sh.volume_open && !d->sh.network_open &&
-               !d->sh.media_open && !(desk_shell_notification_hit && desk_shell_notification_hit(d,d->mouse_x,d->mouse_y))) {
+               !d->sh.media_open && !d->sh.power_open && !(desk_shell_notification_hit && desk_shell_notification_hit(d,d->mouse_x,d->mouse_y))) {
         int i=desk_hit(d,d->mouse_x,d->mouse_y);
         if (i>=0) {
             struct desk_client *c=&d->clients[i];

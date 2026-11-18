@@ -118,7 +118,11 @@
 6. **Turn off monitor:** the desktop publishes the active source's value as
    its monitor timeout. G10's idle engine and DPMS call consume it at merge
    (G10 has one `monitor_seconds` setting; G11 replaces its source, not its
-   mechanism). Until then the value is computed, shown and host-tested only.
+   mechanism). fx-powerdisp (2026-11-17): merged. Once a power record
+   exists, DPMS uses the active scheme's Turn off monitor value for the
+   current source (Windows 98 Home/Office Desk default: 15 minutes on AC);
+   before that it keeps G10's `monitor_seconds`. The old setting is no
+   longer written by any page.
 7. **Turn off hard disks:** whenever the active value changes (scheme, AC
    change, start of the desktop) the desktop sends it to the kernel with call
    73 POLICY. The kernel programs every identified ATA fixed disk whose

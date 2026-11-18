@@ -1779,10 +1779,14 @@ static void test_power_policy(void)
     snprintf(d.sh.cfg.extra,sizeof(d.sh.cfg.extra),"power_meter=0\n"); desk_shell_power_config(&d);
     assert(!desk_shell_tray_icon_box(&d,SH_TRAY_POWER).w && desk_shell_tray_box(&d).w==width-SH_TRAY_ICON_SIZE-SH_TRAY_GAP && !d.sh.tooltip);
     d.sh.cfg.extra[0]=0; desk_shell_power_config(&d); assert(desk_shell_tray_icon_box(&d,SH_TRAY_POWER).w==16);
-    /* Left click: the scheme menu; right click: the meter menu. */
+    /* Left click: the battery flyout (fx-powerdisp), whose scheme row opens
+     * the G11 scheme menu; right click: the meter menu. */
     bi=desk_shell_tray_icon_box(&d,SH_TRAY_POWER);
     d.mouse_x=bi.x+4; d.mouse_y=bi.y+4; desk_shell_button(&d,CIUKI_BUTTON_LEFT,1);
-    assert(d.sh.levels==1 && d.sh.menus[0].kind==SH_MENU_POWER && d.sh.menus[0].count==3);
+    desk_shell_button(&d,CIUKI_BUTTON_LEFT,0);
+    struct desk_box parts[5]; desk_shell_power_flyout_parts(&d,parts); assert(d.sh.power_open && parts[1].w);
+    d.mouse_x=parts[1].x+8; d.mouse_y=parts[1].y+4; desk_shell_button(&d,CIUKI_BUTTON_LEFT,1);
+    assert(!d.sh.power_open && d.sh.levels==1 && d.sh.menus[0].kind==SH_MENU_POWER && d.sh.menus[0].count==3);
     assert(d.sh.menus[0].items[PP_PORTABLE].flags&SH_ITEM_DEFAULT && d.sh.menus[0].items[PP_PORTABLE].action==SH_ACT_POWER_SCHEME);
     desk_menu_close(&d);
     desk_shell_power_scheme(&d,PP_ALWAYS_ON);
@@ -2060,8 +2064,179 @@ static void test_web_desktop_layer(void)
 }
 
 #include "control_audio_completion_test.h"
+
+/* ---- fx-powerdisp (docs/design/power-display.md): the tray gauge, the
+ * battery flyout with its brightness slider, the brightness OSD and the
+ * per-source policy on the production shell, both themes, EN and IT,
+ * 800x600 and 1024x768. POWERDISP_FRAMES=<dir> writes the frames as PPM. */
+static struct ciuki_backlight pd_backlight(uint32_t method, uint32_t flags, uint32_t levels, uint32_t current, uint32_t changes)
+{
+    struct ciuki_backlight b={.version=CIUKI_BACKLIGHT_VERSION,.size=sizeof(b),.method=method,.flags=flags,.levels=levels,
+        .current=current,.requested=CIUKI_POWER_UNKNOWN,.ac_level=CIUKI_POWER_UNKNOWN,.battery_level=CIUKI_POWER_UNKNOWN,
+        .percent=CIUKI_POWER_UNKNOWN,.changes=changes};
+    return b;
+}
+static unsigned pd_count(uint32_t *pixels, unsigned width, struct desk_box b, uint32_t colour)
+{
+    unsigned n=0;
+    for (int y=b.y;y<b.y+b.h;y++) for (int x=b.x;x<b.x+b.w;x++) n+=(pixels[(unsigned)y*width+(unsigned)x]&0xffffffu)==(colour&0xffffffu);
+    return n;
+}
+static void pd_dump(const char *tag, uint32_t *pixels, unsigned width, struct desk_box b)
+{
+    const char *dir=getenv("POWERDISP_FRAMES"); if (!dir || !b.w || !b.h) return;
+    char path[512]; snprintf(path,sizeof(path),"%s/%s.ppm",dir,tag);
+    FILE *f=fopen(path,"wb"); assert(f);
+    fprintf(f,"P6\n%d %d\n255\n",b.w,b.h);
+    for (int y=b.y;y<b.y+b.h;y++) for (int x=b.x;x<b.x+b.w;x++) {
+        uint32_t v=pixels[(unsigned)y*width+(unsigned)x]; unsigned char rgb[3]={(unsigned char)(v>>16),(unsigned char)(v>>8),(unsigned char)v};
+        assert(fwrite(rgb,1,3,f)==3);
+    }
+    assert(!fclose(f));
+}
+static void pd_click(int x, int y) { d.mouse_x=x; d.mouse_y=y; desk_shell_motion(&d); desk_shell_button(&d,CIUKI_BUTTON_LEFT,1); desk_shell_button(&d,CIUKI_BUTTON_LEFT,0); }
+static void test_powerdisp_case(unsigned w, unsigned h, const char *theme, const char *lang)
+{
+    char tag[96]; snprintf(tag,sizeof(tag),"%ux%u-%s-%s",w,h,!strcmp(theme,"Ciuki Blue") ? "ciukiblue" : "platinum",lang);
+    setup(w,h); desk_shell_enable(&d); assert(!desk_theme_use(theme));
+    uint32_t *pixels=calloc((size_t)w*h,4); assert(pixels); d.pixels=pixels;
+    /* Two bays: main battery discharging, UltraBay empty (fx-18's T23). The
+     * alarms are off here (their windows are G11's test); the gauge then uses
+     * Windows 98's default levels, 10 % and 3 %. */
+    d.sh.power_cfg.low.enabled=d.sh.power_cfg.critical.enabled=0;
+    power_poll(t23(62,0),3);
+    struct ciuki_backlight b=pd_backlight(CIUKI_BACKLIGHT_ACPI,CIUKI_BACKLIGHT_CAN_SET|CIUKI_BACKLIGHT_HOTKEYS,8,4,0);
+    desk_shell_backlight_update(&d,&b); assert(!d.sh.want_backlight);   /* nothing stored: nothing applied */
+    struct desk_box bi=desk_shell_tray_icon_box(&d,SH_TRAY_POWER);
+    assert(!desk_redraw(&d));
+    struct desk_theme role; const struct desk_theme *saved=desk_theme_bar(&role); uint32_t accent=desk_theme->accent, ink=desk_theme->topbar_text; desk_theme=saved;
+    assert(pd_count(pixels,w,bi,accent)>=10 && pd_count(pixels,w,bi,ink)>=20);    /* charge and body */
+    assert(!pd_count(pixels,w,bi,0xffd84au));                                       /* no bolt on battery */
+    char name[128]; snprintf(name,sizeof(name),"tray-%s-discharging",tag); pd_dump(name,pixels,w,(struct desk_box){bi.x-24,0,48,32});
+    power_poll(t23(9,0),3); assert(!desk_redraw(&d)); assert(pd_count(pixels,w,bi,0xe8a317u)>=2);   /* low alarm level: amber */
+    power_poll(t23(2,0),3); assert(!desk_redraw(&d)); assert(pd_count(pixels,w,bi,0xd02a2au)>=1);  /* critical: red */
+    d.sh.want_power=0;
+    power_poll(t23(55,1),3); assert(!desk_redraw(&d));
+    assert(pd_count(pixels,w,bi,0xffd84au)>=5);                                      /* charging bolt */
+    snprintf(name,sizeof(name),"tray-%s-charging",tag); pd_dump(name,pixels,w,(struct desk_box){bi.x-24,0,48,32});
+    /* The flyout: every battery, source, scheme, brightness, links; nothing clipped. */
+    power_poll(t23(62,0),3);
+    pd_click(bi.x+4,bi.y+4);
+    struct desk_box parts[5]; desk_shell_power_flyout_parts(&d,parts);
+    assert(d.sh.power_open && parts[0].w>=240 && parts[0].w<440 && parts[2].w && parts[3].w && parts[4].w);
+    assert(parts[0].x>=0 && parts[0].x+parts[0].w<=(int)w && parts[0].y>=0 && parts[0].y+parts[0].h<=(int)h);
+    for (int k=1;k<5;k++) assert(parts[k].x>=parts[0].x && parts[k].x+parts[k].w<=parts[0].x+parts[0].w &&
+                                 parts[k].y>=parts[0].y && parts[k].y+parts[k].h<=parts[0].y+parts[0].h);
+    assert(parts[3].x+parts[3].w+8<parts[4].x);                                      /* the links do not touch */
+    assert(!desk_redraw(&d));
+    snprintf(name,sizeof(name),"flyout-%s",tag); pd_dump(name,pixels,w,(struct desk_box){parts[0].x-6,parts[0].y-6,parts[0].w+12,parts[0].h+12});
+    if (!strcmp(lang,"en") && w==800) {
+        /* Slider: the right end asks for the top level; the release stores it for the battery. */
+        d.sh.want_save=0;
+        d.mouse_x=parts[2].x+parts[2].w-1; d.mouse_y=parts[2].y+parts[2].h/2; desk_shell_button(&d,CIUKI_BUTTON_LEFT,1);
+        assert(d.sh.brightness_drag && d.sh.want_backlight==8 && d.sh.brightness_pick==8);
+        d.mouse_x=parts[2].x+4; desk_shell_motion(&d); assert(d.sh.want_backlight==1);
+        desk_shell_button(&d,CIUKI_BUTTON_LEFT,0);
+        assert(!d.sh.brightness_drag && d.sh.want_save && strstr(d.sh.cfg.extra,"power_brightness_dc=0\n") && !strstr(d.sh.cfg.extra,"power_brightness_ac"));
+        /* The method answered: the pick yields to the record. */
+        d.sh.want_backlight=0; b.current=0; desk_shell_backlight_update(&d,&b); assert(!d.sh.brightness_pick);
+        /* Keys while the flyout is open. */
+        assert(desk_shell_key(&d,DU_KEY_RIGHT,1) && d.sh.want_backlight==2);
+        d.sh.want_backlight=0; b.current=1; desk_shell_backlight_update(&d,&b);
+        /* Unplugged -> AC: the AC level is none, so nothing; back on battery: the stored battery level. */
+        d.sh.power_cfg.brightness[PP_AC]=100; power_poll(t23(62,1),3); desk_shell_backlight_update(&d,&b); assert(d.sh.want_backlight==8);
+        d.sh.want_backlight=0; b.current=7; power_poll(t23(62,0),3); desk_shell_backlight_update(&d,&b); assert(d.sh.want_backlight==2);
+        d.sh.want_backlight=0; b.current=1;
+        /* After a resume the current source's level is set again. */
+        power_ev.resumes++; power_poll(t23(62,0),3); b.current=5; desk_shell_backlight_update(&d,&b); assert(d.sh.want_backlight==2);
+        d.sh.want_backlight=0; b.current=1; desk_shell_backlight_update(&d,&b);
+        /* Escape closes; a click outside closes. */
+        assert(desk_shell_key(&d,DU_KEY_ESC,1) && !d.sh.power_open);
+        pd_click(bi.x+4,bi.y+4); assert(d.sh.power_open); pd_click(10,(int)h/2); assert(!d.sh.power_open);
+        pd_click(bi.x+4,bi.y+4); pd_click(bi.x+4,bi.y+4); assert(!d.sh.power_open);    /* the icon toggles */
+        /* Read-only (ThinkPad NVRAM): no slider; NONE: no brightness section. */
+        struct ciuki_backlight ro=pd_backlight(CIUKI_BACKLIGHT_THINKPAD,CIUKI_BACKLIGHT_HOTKEYS,8,5,0);
+        desk_shell_backlight_update(&d,&ro); pd_click(bi.x+4,bi.y+4); desk_shell_power_flyout_parts(&d,parts);
+        int read_only_h=parts[0].h; assert(d.sh.power_open && !parts[2].w);
+        assert(!desk_redraw(&d)); pd_dump("flyout-readonly",pixels,w,(struct desk_box){parts[0].x-6,parts[0].y-6,parts[0].w+12,parts[0].h+12});
+        struct ciuki_backlight none=pd_backlight(CIUKI_BACKLIGHT_NONE,0,0,CIUKI_POWER_UNKNOWN,0);
+        desk_shell_backlight_update(&d,&none); desk_shell_power_flyout_parts(&d,parts);
+        assert(!parts[2].w && parts[0].h<read_only_h);
+        assert(desk_shell_key(&d,DU_KEY_LEFT,1) && !d.sh.want_backlight);
+        desk_shell_key(&d,DU_KEY_ESC,1);
+        /* Fn keys: the read-only level changes -> OSD, two seconds, never under a lease. */
+        desk_shell_backlight_update(&d,&ro);                                        /* the method again: primed, no OSD */
+        assert(!desk_shell_osd_box(&d).w);
+        ro.changes=1; ro.current=6; desk_shell_backlight_update(&d,&ro);
+        struct desk_box osd=desk_shell_osd_box(&d); assert(osd.w && desk_shell_osd_deadline(&d));
+        assert(!desk_redraw(&d)); assert(pd_count(pixels,w,osd,accent)>=7*10);
+        pd_dump("osd-readonly",pixels,w,(struct desk_box){osd.x-6,osd.y-6,osd.w+12,osd.h+12});
+        d.now_ns+=2100000000ull; desk_shell_tick(&d); assert(!desk_shell_osd_box(&d).w && !desk_shell_osd_deadline(&d));
+        d.v3_lease_state=1; ro.changes=2; desk_shell_backlight_update(&d,&ro); assert(!desk_shell_osd_box(&d).w); d.v3_lease_state=0;
+        d.monitor_off=1; ro.changes=3; desk_shell_backlight_update(&d,&ro); assert(!desk_shell_osd_box(&d).w); d.monitor_off=0;
+        /* An ACPI method's key change stores the level for the source. */
+        b.changes=1; b.current=3; desk_shell_backlight_update(&d,&b); desk_shell_backlight_update(&d,&b);
+        b.changes=2; b.current=6; desk_shell_backlight_update(&d,&b);
+        assert(desk_shell_osd_box(&d).w && d.sh.power_cfg.brightness[PP_BATTERY]==86 && strstr(d.sh.cfg.extra,"power_brightness_dc=86\n"));
+        /* Battery removed on AC: the meter stays (plug, empty body); meter off closes the flyout. */
+        struct ciuki_power_status empty=t23(0,1); empty.batteries[0].present=0;
+        power_poll(empty,3); assert(desk_shell_tray_icon_box(&d,SH_TRAY_POWER).w==16);
+        char tip[256]; d.sh.tooltip=6; desk_shell_tooltip_text(&d,tip,sizeof(tip)); d.sh.tooltip=0;
+        assert(!strncmp(tip,"AC power, no battery installed",30));
+        pd_click(bi.x+4,bi.y+4); assert(d.sh.power_open);
+        snprintf(d.sh.cfg.extra,sizeof(d.sh.cfg.extra),"power_meter=0\n"); desk_shell_power_config(&d);
+        assert(!d.sh.power_open && !desk_shell_tray_icon_box(&d,SH_TRAY_POWER).w);
+        d.sh.cfg.extra[0]=0; desk_shell_power_config(&d);
+    } else {
+        /* The OSD in every theme, size and language. */
+        b.changes=1; b.current=5; desk_shell_backlight_update(&d,&b);
+        struct desk_box osd=desk_shell_osd_box(&d); assert(osd.w && osd.x>0 && osd.x+osd.w<(int)w);
+        assert(!desk_redraw(&d)); assert(pd_count(pixels,w,osd,accent)>=6*10);
+        snprintf(name,sizeof(name),"osd-%s",tag); pd_dump(name,pixels,w,(struct desk_box){osd.x-6,osd.y-6,osd.w+12,osd.h+12});
+    }
+    d.pixels=NULL; free(pixels); cleanup();
+}
+/* fx-powerdisp: the active scheme's Turn off monitor reaches DPMS (power-policy.md item 6). */
+static unsigned pd_monitor_calls;
+static int pd_monitor(int state) { assert(state==2); pd_monitor_calls++; return 0; }
+static void test_scheme_monitor(void)
+{
+    setup(800,600); desk_shell_enable(&d);
+    fake_surface(1,800,600,0); d.output=1; d.pixels=fake_ops.map(1,PROT_READ); assert(d.pixels);
+    d.monitor_power=pd_monitor; pd_monitor_calls=0; assert(!d.sh.cfg.monitor_seconds);
+    power_poll(t23(62,1),3); assert(d.sh.power_monitor_seconds==15*60);   /* Portable/Laptop, plugged in */
+    d.now_ns=5000000000000ull; d.saver_idle=d.now_ns-899000000000ull; desk_saver_tick(&d); assert(!d.monitor_off && !pd_monitor_calls);
+    d.saver_idle=d.now_ns-901000000000ull; desk_saver_tick(&d); assert(d.monitor_off && pd_monitor_calls==1);
+    d.monitor_off=0; power_poll(t23(62,0),3); assert(d.sh.power_monitor_seconds==120);    /* on batteries: 2 min */
+    d.saver_idle=d.now_ns-121000000000ull; desk_saver_tick(&d); assert(d.monitor_off && pd_monitor_calls==2);
+    d.monitor_off=0; d.sh.power_cfg.active=PP_ALWAYS_ON; d.sh.power_cfg.schemes[PP_ALWAYS_ON].timer[PP_BATTERY][PP_MONITOR]=0;
+    power_poll(t23(62,0),3); assert(!d.sh.power_monitor_seconds);
+    d.saver_idle=d.now_ns-86400000000000ull; desk_saver_tick(&d); assert(!d.monitor_off && pd_monitor_calls==2);   /* Never */
+    desk_render_release(&d); fake_ops.unmap(d.pixels,(800*600*4+4095)&~4095u); fake_ops.close(1); d.pixels=NULL; cleanup();
+    puts("PASS fx-powerdisp DPMS: the active scheme's Turn off monitor for the current source (AC 15 min, battery 2 min, Never)");
+}
+int ciuki_intl_set_language(const char *code);   /* sdk/libciuki/intl_runtime.h, weak in every desktop unit */
+static void test_powerdisp(void)
+{
+    const char *langs[2]={"en",getenv("CIUKI_LOCALE_DIR") ? "it" : NULL};
+    static const unsigned sizes[2][2]={{800,600},{1024,768}};
+    static const char *const themes[2]={"Ciuki Blue","Platinum"};
+    unsigned cases=0;
+    for (unsigned l=0;l<2;l++) if (langs[l]) {
+        assert(!ciuki_intl_set_language(langs[l]));
+        for (unsigned s=0;s<2;s++) for (unsigned t=0;t<2;t++) { test_powerdisp_case(sizes[s][0],sizes[s][1],themes[t],langs[l]); cases++; }
+    }
+    assert(!ciuki_intl_set_language("en")); assert(!desk_theme_use("Ciuki Blue"));
+    printf("PASS fx-powerdisp shell: gauge colours/plug/bolt, flyout fit and parts, slider, keys, per-source restore, resume, read-only and none, OSD and its guards (%u cases)\n",cases);
+}
 int main(void)
 {
+    /* fx-powerdisp: DESKTOP_TEST_ONLY=power runs the power tests alone. */
+    const char *only=getenv("DESKTOP_TEST_ONLY");
+    if (only && !strcmp(only,"power")) {
+        test_power_status(); test_power_policy(); test_native_power(); test_powerdisp(); test_scheme_monitor();
+        fake_reset(); puts("PASS desktop power tests"); return 0;
+    }
     test_control_audio_completion();
     test_taskmgr_utf8(); test_taskmgr_single_instance(); test_taskmgr_large_list();
     test_web_desktop_layer();
@@ -2074,6 +2249,6 @@ int main(void)
     test_volume_steps(); test_hid_consumer(); test_dos_fullscreen_menu(); test_dos_fullscreen_restore_frame();
     test_game_data_properties();
     test_power_status();
-    test_power_policy(); test_native_power();
+    test_power_policy(); test_native_power(); test_powerdisp(); test_scheme_monitor();
     fake_reset(); puts("PASS desktop host model (guest qualification not_run)"); return 0;
 }

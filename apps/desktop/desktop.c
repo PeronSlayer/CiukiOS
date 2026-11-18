@@ -294,8 +294,11 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
         reason=PAUSE_HOVER;
         if (!d->v3_lease_state && d->sh.rename_click_ns) loop_deadline(now,d->sh.rename_click_ns,&wait);   /* fx-deskbasics: slow-click rename */
         if (!d->v3_lease_state && !d->sh.tooltip && d->sh.hover_since && d->sh.hover_target && !d->sh.notify_history_open &&
-            !d->sh.levels && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open)
+            !d->sh.levels && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open && !d->sh.power_open)
             loop_deadline(now,d->sh.hover_since+600000000ull,&wait);
+        /* fx-powerdisp: the brightness OSD's end and the 200 ms backlight poll. */
+        if (d->sh.osd_until_ns) loop_deadline(now,d->sh.osd_until_ns,&wait);
+        if (!d->v3_lease_state && pp_backlight_usable(&d->sh.backlight)) loop_deadline(now,d->sh.backlight_poll_ns,&wait);
     } else if (d->shell && !d->sh.gate) {
         /* Shutdown suspends ordinary shell ticks and child close timeouts.
          * Stale shell deadlines must not turn its static Busy panel into a
@@ -3047,6 +3050,24 @@ static void shell_service(struct desktop *d)
     media_remove_poll(d);
     shell_reads_service(d);
     if (d->power.state) desk_folder_service(d);
+    /* fx-powerdisp: the cached call-73 BRIGHTNESS record, every 200 ms while
+     * a backlight method exists (Fn-key OSD), else with the 1 s power poll;
+     * a level the policy or the slider asked for is set at once. */
+    if (d->now_ns >= sh->backlight_poll_ns) {
+        sh->backlight_poll_ns = d->now_ns + (pp_backlight_usable(&sh->backlight) && !d->v3_lease_state ? 200000000ull : 1000000000ull);
+        struct ciuki_backlight backlight;
+        desktop_wait("backlight");
+        if (!ciuki_backlight_get(&backlight)) desk_shell_backlight_update(d,&backlight);
+    }
+    if (sh->want_backlight && !sh->gate) {
+        uint32_t level = sh->want_backlight - 1; sh->want_backlight = 0;
+        struct ciuki_backlight backlight;
+        desktop_wait("backlight-set");
+        int r = ciuki_backlight_set(&backlight,level) ? -errno : 0;
+        if (r || !sh->brightness_drag) fprintf(stderr,"[desktop] brightness level=%u result=%d\n",level,r);
+        if (!r) desk_shell_backlight_update(d,&backlight);
+        else sh->brightness_pick = 0;
+    }
     if (d->now_ns >= sh->power_poll_ns) {
         sh->power_poll_ns = d->now_ns + 1000000000ull;
         struct ciuki_power_status status;

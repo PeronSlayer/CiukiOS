@@ -204,6 +204,7 @@ static int preferences_merge(struct cp_app *a,struct ciuki_settings *now)
         ALARM(low); ALARM(critical);
 #undef ALARM
         if(!a->host.power_machine_save) { POWER(power_button); POWER(lid); }
+        POWER(brightness[PP_AC]); POWER(brightness[PP_BATTERY]);   /* fx-powerdisp */
 #undef POWER
         if(memcmp(&personal,&existing,sizeof(personal)) && pp_store(&personal,now->extra,sizeof(now->extra))) return -1;
         if(a->secure_resume!=a->preferences->secure_resume &&

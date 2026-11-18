@@ -4212,6 +4212,115 @@ uint32_t reserved;
 };
 ```
 
+fx-powerdisp: panel backlight (call 73, docs/design/power-display.md).
+BRIGHTNESS (any native client): C=record, D=sizeof; the cached state of
+the one backlight method, no firmware call. BRIGHTNESS_SET (any native
+client: every user may change the brightness, as with the Fn keys):
+C=record with `requested` = level index 0..levels-1; queued for the
+method's worker, returns at once with the record refreshed (PENDING set
+until the method answered); ENOTSUP without CAN_SET, ERANGE outside the
+levels. Methods: ACPI video _BCL/_BCM/_BQC on an ACPI-owned machine
+(ACPI Appendix B; Linux acpi_video.c), else the IBM ThinkPad CMOS NVRAM
+level (byte 5Eh, read only; Linux thinkpad_acpi.c), else NONE.
+
+```c
+#define CIUKI_POWER_BRIGHTNESS 14u
+#define CIUKI_POWER_BRIGHTNESS_SET 15u
+#define CIUKI_BACKLIGHT_VERSION 1u
+#define CIUKI_BACKLIGHT_NONE 0u
+#define CIUKI_BACKLIGHT_ACPI 1u
+#define CIUKI_BACKLIGHT_THINKPAD 2u
+#define CIUKI_BACKLIGHT_CAN_SET 1u
+```
+
+BRIGHTNESS_SET is honoured
+
+```c
+#define CIUKI_BACKLIGHT_HOTKEYS 2u
+```
+
+firmware brightness keys are reported in `changes`
+
+```c
+#define CIUKI_BACKLIGHT_PENDING 4u
+```
+
+a SET request is queued
+
+```c
+struct ciuki_backlight {
+    uint32_t version;
+    uint32_t size;
+    uint32_t method;
+```
+
+CIUKI_BACKLIGHT_*
+
+```c
+uint32_t flags;
+```
+
+CIUKI_BACKLIGHT_CAN_SET/HOTKEYS/PENDING
+
+```c
+uint32_t levels;
+```
+
+number of steps (2..32), 0 when absent
+
+```c
+uint32_t current;
+```
+
+0..levels-1, CIUKI_POWER_UNKNOWN when unknown
+
+```c
+uint32_t requested;
+```
+
+SET in: level index; out: last requested index or UNKNOWN
+
+```c
+uint32_t ac_level;
+```
+
+firmware's suggested index on AC (_BCL[0]), UNKNOWN
+
+```c
+uint32_t battery_level;
+```
+
+... on battery (_BCL[1]), UNKNOWN
+
+```c
+uint32_t percent;
+```
+
+current level on the firmware's own scale, 0..100, UNKNOWN
+
+```c
+uint32_t changes;
+```
+
+monotonic: changes the firmware or its keys made (not SET)
+
+```c
+uint32_t sequence;
+```
+
+monotonic: any published change
+
+```c
+int32_t error;
+```
+
+negative errno of the last SET, 0
+
+```c
+uint32_t reserved;
+};
+```
+
 f2-33: process enumeration (call 70) and termination request (call 71).
 One system record, then process records in ascending PID order.
 
@@ -11525,7 +11634,7 @@ SPDX-License-Identifier: MIT
 #ifndef CIUKI_USER_POWER_H
 #define CIUKI_USER_POWER_H
 #include <ciuki/abi.h>
-#define __CIUKI_POWER_VERSION__ 2
+#define __CIUKI_POWER_VERSION__ 3
 ```
 
 action: CIUKI_POWER_REBOOT, CIUKI_POWER_OFF, CIUKI_POWER_QUERY,
@@ -11589,6 +11698,19 @@ CIUKI_POWER_CAN_STANDBY.
 
 ```c
 int ciuki_power_policy(struct ciuki_power_policy *policy);
+```
+
+fx-powerdisp (version 3): the panel backlight. ciuki_backlight_get reads
+the cached record (any native client, no firmware call);
+ciuki_backlight_set queues `level` (0..levels-1) for the method's worker
+and returns at once with the record refreshed; -1 with errno ENOTSUP when
+the method cannot set (CIUKI_BACKLIGHT_CAN_SET clear: none, or the read-only
+ThinkPad NVRAM level), ERANGE outside the levels. Both initialize
+version/size.
+
+```c
+int ciuki_backlight_get(struct ciuki_backlight *backlight);
+int ciuki_backlight_set(struct ciuki_backlight *backlight, uint32_t level);
 #endif
 ```
 

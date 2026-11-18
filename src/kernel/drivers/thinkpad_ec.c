@@ -13,6 +13,7 @@
 #include <ciuki/mm.h>
 #include <ciuki/task.h>
 #include <ciuki/smi.h>
+#include <ciuki/backlight.h>
 
 #define EC_DATA 0x62
 #define EC_SC 0x66
@@ -681,6 +682,40 @@ int thinkpad_ec_master_refresh(struct ciuki_mixer_master *m)
     audio.master_in_hardware = native_ec.available;
     kmutex_unlock(&ec_lock); return err;
 }
+/* fx-powerdisp: the IBM firmware's brightness level in CMOS NVRAM 5Eh
+ * (Linux v6.12 thinkpad_acpi.c TP_NVRAM_ADDR_BRIGHTNESS, level bits 0-3,
+ * eight levels without a _BCL: tpacpi_detect_brightness_capabilities). On a
+ * firmware-owned machine the BIOS changes the backlight on Fn+Home/Fn+End
+ * itself and records the level here; Linux's hotkey poll reads the same
+ * byte at the same 10 Hz (hotkey_kthread) to report the keys. Read only:
+ * Linux v6.12 sets the IBM brightness only through \UCMS AML or the EC
+ * with an ACPI _BCL present (brightness_init), and CiukiOS runs no AML on a
+ * firmware-owned machine. Two CMOS port accesses, no EC transaction. */
+/* Weak: harnesses that link this driver without core/backlight.c. */
+int backlight_register(const struct backlight_method *) __attribute__((weak));
+void backlight_unregister(uint32_t) __attribute__((weak));
+void backlight_report(uint32_t, uint32_t, bool, int) __attribute__((weak));
+static bool tp_backlight;
+static int tp_backlight_level = -1;
+static void tp_backlight_start(void)
+{
+    if (tp_backlight || !fs_cmos_read || !backlight_register || !backlight_report) return;
+    struct backlight_method m = {.method = CIUKI_BACKLIGHT_THINKPAD, .flags = CIUKI_BACKLIGHT_HOTKEYS};
+    m.levels.count = BACKLIGHT_TP_MAXLVL + 1; m.levels.max = BACKLIGHT_TP_MAXLVL;
+    m.levels.ac = m.levels.battery = CIUKI_POWER_UNKNOWN; m.levels.no_ac_battery = true;
+    for (unsigned i = 0; i <= BACKLIGHT_TP_MAXLVL; i++) m.levels.level[i] = i;
+    if (backlight_register(&m)) return; /* ACPI video owns the backlight */
+    tp_backlight = true;
+}
+static void tp_backlight_watch(void)
+{
+    if (!tp_backlight) return;
+    uint8_t byte = fs_cmos_read(BACKLIGHT_TP_NVRAM);
+    int level = (int)backlight_thinkpad_level(byte);
+    if (level == tp_backlight_level) return;
+    tp_backlight_level = level;
+    backlight_report(CIUKI_BACKLIGHT_THINKPAD, (uint32_t)level, false, 0);
+}
 static bool ec_wanted(void *arg)
 { (void)arg; return __atomic_load_n(&ec_refresh_wanted, __ATOMIC_RELAXED) || __atomic_load_n(&ec_rearm, __ATOMIC_RELAXED); }
 /* fx-3 follow-up: wait for the next poll or the pending level sync. */
@@ -709,6 +744,7 @@ static void ec_worker(void *arg)
         if (__atomic_exchange_n(&ec_refresh_wanted, false, __ATOMIC_RELAXED)) audio_master_refresh_requested();
         else if (__atomic_exchange_n(&ec_rearm, false, __ATOMIC_RELAXED)) continue; /* new sync deadline */
         else if (native_ec.poll_ms) audio_master_refresh();
+        tp_backlight_watch(); /* fx-powerdisp: at the NVRAM watch cadence */
     }
     __atomic_store_n(&ec_worker_running, false, __ATOMIC_RELEASE);
     __atomic_fetch_sub(&audio.commitment_pages, KSTACK_SIZE / PAGE_SIZE, __ATOMIC_RELAXED);
@@ -721,6 +757,7 @@ int thinkpad_ec_stop(void)
     native_ec.io.now = NULL;
     audio.master_in_hardware = false;
     kmutex_unlock(&ec_lock);
+    if (tp_backlight) { tp_backlight = false; if (backlight_unregister) backlight_unregister(CIUKI_BACKLIGHT_THINKPAD); }
     if (__atomic_load_n(&ec_worker_running,__ATOMIC_ACQUIRE)) kwait_wake_all(&ec_wake);
     return 0;
 }
@@ -768,6 +805,7 @@ void thinkpad_ec_start(void)
         if (native_ec.poll_ms)
             klog("[ec] thinkpad keys watch_ms=%u source=%s active_ms=%u hold_ms=%u trigger_ms=%u",
                  EC_WATCH_MS, native_ec.io.nvram ? "nvram" : "none", EC_ACTIVE_MS, EC_ACTIVE_HOLD_MS, EC_TRIGGER_MS);
+        if (native_ec.poll_ms && native_ec.io.nvram) tp_backlight_start();
     }
     else klog("[ec] thinkpad worker unavailable error=%d", -ENOMEM);
 }

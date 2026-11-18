@@ -233,6 +233,92 @@ static void test_machine_buttons(void)
     puts("PASS sec-k08 machine power buttons: power.cfg parse/format, rejected lines, applied over the user's own lines");
 }
 /* ---- end sec-k08 ---- */
+/* ---- fx-powerdisp: per-source brightness, restore, nearest index,
+ * persistence round trip, unknown values; the flyout's battery lines. */
+static struct ciuki_backlight backlight(uint32_t method, uint32_t flags, uint32_t levels, uint32_t current, uint32_t changes)
+{
+    struct ciuki_backlight b = {.version = CIUKI_BACKLIGHT_VERSION, .size = sizeof(b), .method = method, .flags = flags,
+                                .levels = levels, .current = current, .requested = CIUKI_POWER_UNKNOWN,
+                                .ac_level = CIUKI_POWER_UNKNOWN, .battery_level = CIUKI_POWER_UNKNOWN,
+                                .percent = CIUKI_POWER_UNKNOWN, .changes = changes};
+    return b;
+}
+static void test_brightness(void)
+{
+    /* Nearest step: 8 levels (ThinkPad NVRAM 0-7), 101 levels, 2 levels; round trips stay put. */
+    assert(pp_brightness_index(0, 8) == 0 && pp_brightness_index(100, 8) == 7 && pp_brightness_index(50, 8) == 4);
+    assert(pp_brightness_index(-5, 8) == 0 && pp_brightness_index(250, 8) == 7 && pp_brightness_index(40, 1) == 0);
+    assert(pp_brightness_percent(7, 8) == 100 && pp_brightness_percent(0, 8) == 0 && pp_brightness_percent(99, 8) == 100);
+    for (uint32_t levels = 2; levels <= 32; levels++)
+        for (uint32_t i = 0; i < levels; i++) assert(pp_brightness_index(pp_brightness_percent(i, levels), levels) == i);
+    /* Persistence: absent by default and not written; "none" and 0..100 accepted; bad values rejected. */
+    struct pp_config c; pp_defaults(&c);
+    assert(c.brightness[PP_AC] == PP_BRIGHTNESS_NONE && c.brightness[PP_BATTERY] == PP_BRIGHTNESS_NONE);
+    char extra[4096] = "theme=1\n"; assert(!pp_store(&c, extra, sizeof(extra)) && !strstr(extra, "power_brightness"));
+    assert(!pp_load(&c, "power_brightness_ac=80\npower_brightness_dc=none\n") && c.brightness[PP_AC] == 80 && c.brightness[PP_BATTERY] == -1);
+    assert(pp_load(&c, "power_brightness_ac=101\npower_brightness_dc=-1\npower_brightness_xx=4\n") == 3 &&
+           c.brightness[PP_AC] == -1 && c.brightness[PP_BATTERY] == -1);
+    c.brightness[PP_AC] = 100; c.brightness[PP_BATTERY] = 43;
+    assert(!pp_store(&c, extra, sizeof(extra)) && strstr(extra, "theme=1\n") &&
+           strstr(extra, "power_brightness_ac=100\n") && strstr(extra, "power_brightness_dc=43\n"));
+    struct pp_config back; assert(!pp_load(&back, extra) && back.brightness[PP_AC] == 100 && back.brightness[PP_BATTERY] == 43);
+    /* Usability. */
+    struct ciuki_backlight b = backlight(CIUKI_BACKLIGHT_ACPI, CIUKI_BACKLIGHT_CAN_SET | CIUKI_BACKLIGHT_HOTKEYS, 8, 3, 0);
+    assert(pp_backlight_usable(&b));
+    struct ciuki_backlight none = backlight(CIUKI_BACKLIGHT_NONE, 0, 0, CIUKI_POWER_UNKNOWN, 0); assert(!pp_backlight_usable(&none));
+    struct ciuki_backlight odd = b; odd.levels = 1; assert(!pp_backlight_usable(&odd));
+    odd = b; odd.size = 8; assert(!pp_backlight_usable(&odd));
+    /* Restore at start, per source, after a resume; the keys update the source's value. */
+    struct ciuki_power_status p = record(CIUKI_POWER_PROVIDER_APM, 1); apm_battery(&p, 0, 1, 80, CIUKI_POWER_UNKNOWN, 2);
+    struct pp_summary s; pp_summarize(&p, &s);
+    struct pp_backlight_state st = {0}; uint32_t index = 99;
+    pp_defaults(&c); c.brightness[PP_AC] = 100; c.brightness[PP_BATTERY] = 43;
+    assert(pp_backlight_step(&st, &c, &s, &b, 0, &index) == PP_BL_APPLY && index == 7);        /* start, AC */
+    assert(pp_backlight_step(&st, &c, &s, &b, 0, &index) == 0);                                /* steady */
+    p = record(CIUKI_POWER_PROVIDER_APM, 0); apm_battery(&p, 0, 1, 80, 3600, 1); pp_summarize(&p, &s);
+    assert(pp_backlight_step(&st, &c, &s, &b, 0, &index) == PP_BL_APPLY && index == 3);        /* unplugged: 43 % of 0..7 */
+    assert(pp_backlight_step(&st, &c, &s, &b, 1, &index) == PP_BL_APPLY && index == 3);        /* resume */
+    b.changes = 1; b.current = 1;                                                             /* Fn+End */
+    assert(pp_backlight_step(&st, &c, &s, &b, 1, &index) == (PP_BL_OSD | PP_BL_STORED) && c.brightness[PP_BATTERY] == 14);
+    assert(c.brightness[PP_AC] == 100);
+    b.changes = 2; b.current = CIUKI_POWER_UNKNOWN;                                           /* unknown level: OSD only */
+    assert(pp_backlight_step(&st, &c, &s, &b, 1, &index) == PP_BL_OSD && c.brightness[PP_BATTERY] == 14);
+    /* The slider stores for the current source; nothing stored without a change. */
+    b.current = 1; assert(!pp_backlight_user(&c, &s, &b, 1) && pp_backlight_user(&c, &s, &b, 6) && c.brightness[PP_BATTERY] == 86);
+    assert(!pp_backlight_user(&c, &s, &b, 8));
+    /* Read-only (ThinkPad NVRAM): OSD, never APPLY or STORED. */
+    struct ciuki_backlight ro = backlight(CIUKI_BACKLIGHT_THINKPAD, CIUKI_BACKLIGHT_HOTKEYS, 8, 5, 4);
+    struct pp_backlight_state rs = {0};
+    assert(pp_backlight_step(&rs, &c, &s, &ro, 1, &index) == 0);
+    ro.changes = 5; ro.current = 6; assert(pp_backlight_step(&rs, &c, &s, &ro, 2, &index) == PP_BL_OSD && c.brightness[PP_BATTERY] == 86);
+    /* No stored value: never applied; a vanished method re-primes. */
+    struct pp_config fresh; pp_defaults(&fresh); struct pp_backlight_state fs = {0};
+    assert(pp_backlight_step(&fs, &fresh, &s, &b, 1, &index) == 0 && fs.primed);
+    assert(pp_backlight_step(&fs, &fresh, &s, &none, 1, &index) == 0 && !fs.primed);
+    char text[96];
+    pp_backlight_label(&b, text, sizeof(text)); assert(!strcmp(text, "Brightness: 14%"));
+    b.current = CIUKI_POWER_UNKNOWN; pp_backlight_label(&b, text, sizeof(text)); assert(!strcmp(text, "Brightness: unknown"));
+    pp_backlight_label(&none, text, sizeof(text)); assert(!strcmp(text, "Brightness control is not available on this computer."));
+    /* Battery lines (flyout and Power Meter). */
+    p = record(CIUKI_POWER_PROVIDER_APM, 0); apm_battery(&p, 0, 1, 75, 5400, 1); apm_battery(&p, 1, 0, 0, 0, 0);
+    pp_battery_line(&p.batteries[0], 1, text, sizeof(text)); assert(!strcmp(text, "Battery 1: 75% remaining (1 hr 30 min), discharging"));
+    pp_battery_line(&p.batteries[1], 2, text, sizeof(text)); assert(!strcmp(text, "Battery 2: not installed"));
+    p.batteries[0].state = 2; pp_battery_line(&p.batteries[0], 1, text, sizeof(text)); assert(!strcmp(text, "Battery 1: 75% remaining, charging"));
+    p.batteries[0].state = 0; p.batteries[0].remaining = 100;
+    pp_battery_line(&p.batteries[0], 1, text, sizeof(text)); assert(!strcmp(text, "Battery 1: 100% remaining, fully charged"));
+    p.batteries[0].state = CIUKI_POWER_UNKNOWN; p.batteries[0].remaining = CIUKI_POWER_UNKNOWN;
+    pp_battery_line(&p.batteries[0], 1, text, sizeof(text)); assert(!strcmp(text, "Battery 1: unknown charge, state unknown"));
+    p.batteries[0].present = CIUKI_POWER_UNKNOWN;
+    pp_battery_line(&p.batteries[0], 1, text, sizeof(text)); assert(!strcmp(text, "Battery 1: status unknown"));
+    /* ACPI mWh battery: time from charge over rate. */
+    struct ciuki_power_battery acpi = {.id = 1, .present = 1, .unit = 0, .state = 5, .design = 50000, .full = 40000,
+                                       .remaining = 4000, .rate = 8000, .voltage = 11000, .seconds = CIUKI_POWER_UNKNOWN};
+    pp_battery_line(&acpi, 1, text, sizeof(text)); assert(!strcmp(text, "Battery 1: 10% remaining (0 hr 30 min), critical"));
+    /* Tooltip: an emptied bay on AC. */
+    p = record(CIUKI_POWER_PROVIDER_APM, 1); apm_battery(&p, 0, 0, 0, 0, 0); pp_summarize(&p, &s);
+    pp_tooltip(&s, NULL, text, sizeof(text)); assert(!strcmp(text, "AC power, no battery installed"));
+    puts("PASS fx-powerdisp brightness policy: nearest step, round trips, persistence, per-source restore, resume, Fn keys, read-only, battery lines");
+}
 int main(void)
 {
     test_machine_buttons();   /* sec-k08 */
@@ -241,5 +327,6 @@ int main(void)
     test_summary_and_tooltip();
     test_alarms();
     test_broadcast_rule();
+    test_brightness();   /* fx-powerdisp */
     return 0;
 }

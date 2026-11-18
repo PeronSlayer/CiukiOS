@@ -3021,6 +3021,41 @@ struct ciuki_power_events {
     uint32_t disk_seconds; /* last programmed drive timer, UNKNOWN before */
     uint32_t reserved;
 };
+/* fx-powerdisp: panel backlight (call 73, docs/design/power-display.md).
+ * BRIGHTNESS (any native client): C=record, D=sizeof; the cached state of
+ * the one backlight method, no firmware call. BRIGHTNESS_SET (any native
+ * client: every user may change the brightness, as with the Fn keys):
+ * C=record with `requested` = level index 0..levels-1; queued for the
+ * method's worker, returns at once with the record refreshed (PENDING set
+ * until the method answered); ENOTSUP without CAN_SET, ERANGE outside the
+ * levels. Methods: ACPI video _BCL/_BCM/_BQC on an ACPI-owned machine
+ * (ACPI Appendix B; Linux acpi_video.c), else the IBM ThinkPad CMOS NVRAM
+ * level (byte 5Eh, read only; Linux thinkpad_acpi.c), else NONE. */
+#define CIUKI_POWER_BRIGHTNESS 14u
+#define CIUKI_POWER_BRIGHTNESS_SET 15u
+#define CIUKI_BACKLIGHT_VERSION 1u
+#define CIUKI_BACKLIGHT_NONE 0u
+#define CIUKI_BACKLIGHT_ACPI 1u
+#define CIUKI_BACKLIGHT_THINKPAD 2u
+#define CIUKI_BACKLIGHT_CAN_SET 1u   /* BRIGHTNESS_SET is honoured */
+#define CIUKI_BACKLIGHT_HOTKEYS 2u   /* firmware brightness keys are reported in `changes` */
+#define CIUKI_BACKLIGHT_PENDING 4u   /* a SET request is queued */
+struct ciuki_backlight {
+    uint32_t version;
+    uint32_t size;
+    uint32_t method; /* CIUKI_BACKLIGHT_* */
+    uint32_t flags; /* CIUKI_BACKLIGHT_CAN_SET/HOTKEYS/PENDING */
+    uint32_t levels; /* number of steps (2..32), 0 when absent */
+    uint32_t current; /* 0..levels-1, CIUKI_POWER_UNKNOWN when unknown */
+    uint32_t requested; /* SET in: level index; out: last requested index or UNKNOWN */
+    uint32_t ac_level; /* firmware's suggested index on AC (_BCL[0]), UNKNOWN */
+    uint32_t battery_level; /* ... on battery (_BCL[1]), UNKNOWN */
+    uint32_t percent; /* current level on the firmware's own scale, 0..100, UNKNOWN */
+    uint32_t changes; /* monotonic: changes the firmware or its keys made (not SET) */
+    uint32_t sequence; /* monotonic: any published change */
+    int32_t error; /* negative errno of the last SET, 0 */
+    uint32_t reserved;
+};
 
 /* f2-33: process enumeration (call 70) and termination request (call 71).
  * One system record, then process records in ascending PID order. */

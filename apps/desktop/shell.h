@@ -24,7 +24,7 @@
 #include <stddef.h>
 #include <ciuki/abi.h>
 #define SH_LEVELS 10
-#define SH_OVERLAYS (SH_LEVELS+11)   /* menus, tray popups, switcher, four notifications, history */
+#define SH_OVERLAYS (SH_LEVELS+13)   /* menus, tray popups, switcher, four notifications, history, power flyout, brightness OSD */
 #define SH_ITEMS 80
 #define SH_HELD_MAX 128   /* fx-menuhold: queued keyboard events (presses, releases, modifiers, text) */
 #define SH_PROGRAM_TRAY 8
@@ -263,6 +263,15 @@ struct desk_shell {
     int power_meter_hidden;   /* !show_meter; zero (shown) in a zeroed desktop */
     uint32_t power_monitor_seconds, power_disk_sent;
     uint64_t power_sleep_notice_ns;
+    /* fx-powerdisp (docs/design/power-display.md): the battery flyout, the
+     * call-73 backlight record and its policy state, the slider (pick: the
+     * index shown while a SET is pending, -1 none), the requested level
+     * for desktop.c (want_backlight: index + 1), the brightness OSD. */
+    int power_open, power_flyout_hot, brightness_drag, brightness_dirty, brightness_pick;   /* pick: index + 1, 0 none */
+    struct ciuki_backlight backlight;
+    struct pp_backlight_state backlight_state;
+    uint32_t want_backlight;
+    uint64_t backlight_poll_ns, osd_until_ns;
     int network_open;
     struct ciuki_media_state media;
     /* Letters whose CD-ROM drive reported MEDIA_CD_STATE fault before its
@@ -440,6 +449,17 @@ int desk_shell_power_update(struct desktop *, const struct ciuki_power_status *)
  * bits (negative when unavailable): alarms, BIOS sleep requests,
  * PBT_APMPOWERSTATUSCHANGE, the monitor timeout. */
 void desk_shell_power_events(struct desktop *, const struct ciuki_power_events *, int query);
+/* fx-powerdisp: one reading of the call-73 BRIGHTNESS record (desktop.c polls
+ * it every 200 ms while a method exists, else every second). Runs the
+ * per-source policy (power_policy.h), shows the OSD for firmware/Fn-key
+ * changes and leaves a level to set in sh.want_backlight (index + 1). */
+void desk_shell_backlight_update(struct desktop *, const struct ciuki_backlight *);
+/* The brightness OSD's end (0: none), for the desktop's wait. */
+uint64_t desk_shell_osd_deadline(const struct desktop *);
+/* Host checks: flyout box, scheme row, slider, Power Options, Power Meter
+ * (zero boxes when closed); the visible OSD (zero when hidden). */
+void desk_shell_power_flyout_parts(const struct desktop *, struct desk_box parts[5]);
+struct desk_box desk_shell_osd_box(const struct desktop *);
 /* G11: desktop.cfg was (re)loaded into sh.cfg: parse its power_* lines. */
 void desk_shell_power_config(struct desktop *);
 void desk_shell_power_scheme(struct desktop *, int scheme);   /* tray menu: make active and save */

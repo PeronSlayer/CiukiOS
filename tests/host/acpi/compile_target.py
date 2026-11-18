@@ -27,7 +27,7 @@ def main():
     subprocess.run(['ld.lld', '-m', 'elf_i386', '-r', *(str(p) for p in objects), '-o', str(combined)], check=True, env=env)
     for rel in ('tests/host/acpi/abi.c', 'src/kernel/core/devices.c', 'src/kernel/core/init.c',
                 'src/kernel/core/power.c', 'src/kernel/core/display.c', 'src/kernel/vm/biosvm.c', 'src/kernel/drivers/ata.c', 'src/kernel/drivers/ata_addin.c', 'src/kernel/core/fpu.c', 'src/kernel/arch/sleep.c', 'src/kernel/core/power_quiesce.c', 'src/kernel/core/syscall.c',
-                'src/kernel/drivers/i8042.c', 'src/kernel/drivers/thinkpad_ec.c', 'src/kernel/audio/audio_dev.c', 'src/kernel/usb/usb_core.c', 'src/kernel/drivers/net.c'):
+                'src/kernel/drivers/i8042.c', 'src/kernel/drivers/thinkpad_ec.c', 'src/kernel/core/backlight.c', 'src/kernel/core/backlight_model.c', 'src/kernel/core/apm_ports.c', 'src/kernel/core/apm_platform.c', 'src/kernel/audio/audio_dev.c', 'src/kernel/usb/usb_core.c', 'src/kernel/drivers/net.c'):
         subprocess.run(['clang', *build['CFLAGS'], '-I', str(ROOT / 'src/kernel/include'), '-c', str(ROOT / rel),
                         '-o', str(OUT / (Path(rel).stem + '-integration.o'))], env=env, check=True)
     subprocess.run(['clang', *build['CFLAGS'], '-I', str(ROOT / 'sdk/sysroot-overlay/include'),

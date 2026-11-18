@@ -7,6 +7,7 @@
 #include "runtime.h"
 #include <ciuki/registry.h>
 #include <ciuki/apm_ports.h>
+#include <ciuki/backlight.h>
 static uint8_t rom[0x100000], io[65536];
 static struct resource leases[16];
 static unsigned lease_count, enables, disables, writes, maps, allocation_count, callbacks;
@@ -212,6 +213,58 @@ static void legacy_quirk(void)
            pm.gpe0==0x620 && pm.gpe0_len==4 && pm.smi_cmd==0xb2 && !pm.pm1b_cnt && !pm.gpe1);
     printf("PASS power %s: firmware-owned EC, legacy quirk binding on 62h/66h, RD/WR 30h, no QR_EC, late reply recovered, APM hold, FADT blocks\n",scenario);
 }
+/* fx-powerdisp: the backlight service seam (core/backlight.c in the kernel). */
+static struct backlight_method video_method;
+static unsigned video_registers, video_unregisters, video_reports, video_set_reports;
+static uint32_t video_value = CIUKI_POWER_UNKNOWN;
+int backlight_register(const struct backlight_method *m)
+{ assert(m && fw_owned && !video_registers); video_method=*m; video_registers++; return 0; }
+void backlight_unregister(uint32_t method) { assert(method==CIUKI_BACKLIGHT_ACPI); video_unregisters++; }
+void backlight_report(uint32_t method, uint32_t value, bool requested, int error)
+{
+    assert(method==CIUKI_BACKLIGHT_ACPI && !error);
+    video_value=value; video_reports++; if (requested) video_set_reports++;
+}
+static uint32_t aml_value(const char *path)
+{ uint32_t v=0; assert(!fw_integer(ACPI_ROOT_OBJECT,(char *)path,&v)); return v; }
+/* ACPI Appendix B and Linux v6.12 acpi_video.c on an ACPI-owned machine:
+ * _DOS(0) at start, _BCL parsed, _BQC read and its index quirk detected,
+ * the current level restored with _BCM, SET through the worker, hotkey
+ * notifications 0x86/0x87 stepped with acpi_video_get_next_level. */
+static void video_checks(void)
+{
+    if (!strcmp(scenario,"video-none")) {
+        assert(!video_registers && !video_reports && aml_value("\\DOSV")==7);
+        puts("PASS power video-none: _BCL without _BCM is no backlight method; _DOS untouched"); return;
+    }
+    bool index=!strcmp(scenario,"video-index");
+    assert(video_registers==1 && video_method.method==CIUKI_BACKLIGHT_ACPI);
+    assert(video_method.flags==(CIUKI_BACKLIGHT_CAN_SET|CIUKI_BACKLIGHT_HOTKEYS) && video_method.request);
+    assert(video_method.levels.count==(index ? 10u : 6u) && video_method.levels.ac==100 && video_method.levels.battery==50);
+    assert(!video_method.levels.reversed && !video_method.levels.no_ac_battery && video_method.levels.max==100);
+    assert(aml_value("\\DOSV")==0);                      /* _DOS(0) */
+    assert(aml_value("\\BRTV")==30 && video_value==30);   /* _BQC level kept after the quirk test */
+    if (index) assert(aml_value("\\BIDX")==2);
+    /* SET: the request only queues; the worker evaluates _BCM. */
+    unsigned reports=video_reports;
+    assert(!video_method.request(video_method.ctx,4));
+    assert(aml_value("\\BRTV")==30 && video_reports==reports);
+    fw_power_poll();
+    uint32_t want=index ? 50u : 70u;
+    assert(aml_value("\\BRTV")==want && video_value==want && video_set_reports==1);
+    assert(video_method.request(video_method.ctx,video_method.levels.count)==-34);
+    /* Fn keys: Notify(LCD0, 0x86) then 0x87, served by the worker. */
+    assert(!fw_eval(ACPI_ROOT_OBJECT,"\\_SB.VID_.LCD0.HKUP",NULL,NULL)); fw_power_poll(); fw_power_poll();
+    want=index ? 60u : 100u;
+    assert(aml_value("\\BRTV")==want && video_value==want && video_set_reports==1);
+    assert(!fw_eval(ACPI_ROOT_OBJECT,"\\_SB.VID_.LCD0.HKUP",NULL,NULL)); fw_power_poll(); fw_power_poll();
+    if (!index) assert(aml_value("\\BRTV")==100); /* at the top: stays */
+    assert(!fw_eval(ACPI_ROOT_OBJECT,"\\_SB.VID_.LCD0.HKDN",NULL,NULL)); fw_power_poll(); fw_power_poll();
+    want=index ? 60u : 70u;
+    assert(aml_value("\\BRTV")==want && video_value==want);
+    printf("PASS power %s: _DOS(0), _BCL %u levels, _BQC%s, SET via worker, hotkeys 0x86/0x87\n",
+           scenario,video_method.levels.count,index ? " index quirk" : "");
+}
 int main(int argc, char **argv)
 {
     assert(argc==3); scenario=argv[2];
@@ -292,6 +345,7 @@ int main(int argc, char **argv)
             assert(sleep_requests==1 && !fw_power.shutdown_requests);
         }
         assert(p.ownership==CIUKI_POWER_OWNED && p.ac_online==1 && p.lid_open==1 && p.battery_count==1 && p.zone_count==1);
+        if (!strncmp(scenario,"video",5)) video_checks();
         if (!strcmp(scenario,"unit")) assert(p.batteries[0].unit==CIUKI_POWER_UNKNOWN && p.batteries[0].remaining==CIUKI_POWER_UNKNOWN);
         else assert(p.batteries[0].unit==0 && p.batteries[0].full==5000 && p.batteries[0].remaining==(!strcmp(scenario,"unknown") ? CIUKI_POWER_UNKNOWN : 2500));
         uint32_t on=0; assert(!fw_integer(ACPI_ROOT_OBJECT,"\\_SB.FANR._STA",&on) && on==1);
@@ -381,6 +435,7 @@ int main(int argc, char **argv)
         }
         fw_power_stop(); (void)AcpiTerminate(); fw_os_cleanup();
         assert(reserves==1 && activations==1 && retires==1 && retired_uncertain==!finish_safe);
+        assert(video_unregisters==video_registers); /* fx-powerdisp: withdrawn with ownership */
         if (!strcmp(scenario,"already-enabled")) assert(!finish_safe && !enables && !disables &&
             !io[0x622] && !io[0x623] && fw_power.ownership==CIUKI_POWER_QUARANTINED);
         assert(!live && !maps);

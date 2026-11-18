@@ -49,7 +49,12 @@ struct pp_config {
     int active;                               /* scheme index; -1 until the user chose */
     struct pp_alarm low, critical;
     int show_meter, password, power_button, lid, hibernate;
+    /* fx-powerdisp: panel brightness per power source (PP_AC, PP_BATTERY),
+     * percent 0..100 of the backlight's own scale, PP_BRIGHTNESS_NONE until
+     * the user chose one (power_brightness_ac=, power_brightness_dc=). */
+    int brightness[PP_SOURCES];
 };
+#define PP_BRIGHTNESS_NONE (-1)
 /* One reading of the call-73 record, as Windows 98's power meter shows it. */
 struct pp_summary {
     int valid;
@@ -121,4 +126,31 @@ int pp_alarm_step(struct pp_alarm_state *, const struct pp_config *, const struc
  * fell below 5 min, the charge fell below 10 % or moved by 3 % or more. */
 struct pp_broadcast_state { int primed, ac, flag, percent, seconds; };
 int pp_status_changed(struct pp_broadcast_state *, const struct pp_summary *);
+
+/* ---- fx-powerdisp (docs/design/power-display.md): the panel backlight.
+ * A record is usable when its version/size match, its method is not NONE
+ * and it has 2..32 levels. Percent <-> index maps the stored per-source
+ * value to the nearest firmware step (ties up). */
+int pp_backlight_usable(const struct ciuki_backlight *);
+uint32_t pp_brightness_index(int percent, uint32_t levels);
+int pp_brightness_percent(uint32_t index, uint32_t levels);
+/* One poll of the record. Returns PP_BL_* bits:
+ *  APPLY  *index is the stored level of the current source: at the first
+ *         usable record, after a change of power source and after a resume
+ *         (EVENTS.resumes moved), only with CAN_SET and a stored value;
+ *  STORED the firmware or its keys changed the level (`changes` moved) with
+ *         CAN_SET: the current source's stored percent was updated (save);
+ *  OSD    `changes` moved: show the on-screen level. */
+enum { PP_BL_APPLY = 1, PP_BL_STORED = 2, PP_BL_OSD = 4 };
+struct pp_backlight_state { int primed, source; uint32_t changes, resumes; };
+int pp_backlight_step(struct pp_backlight_state *, struct pp_config *, const struct pp_summary *,
+                      const struct ciuki_backlight *, uint32_t resumes, uint32_t *index);
+/* The user picked `index` (slider): stored for the current source; 1 when
+ * the stored value changed. */
+int pp_backlight_user(struct pp_config *, const struct pp_summary *, const struct ciuki_backlight *, uint32_t index);
+/* "Brightness: 60%" style label for the current level; the read-only and
+ * unknown cases have their own wording. */
+void pp_backlight_label(const struct ciuki_backlight *, char *out, size_t size);
+/* Per-battery line for the flyout: "Battery 1: 75% remaining (1 hr 30 min), discharging". */
+void pp_battery_line(const struct ciuki_power_battery *, unsigned number, char *out, size_t size);
 #endif

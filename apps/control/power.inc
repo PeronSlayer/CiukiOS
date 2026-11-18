@@ -12,7 +12,9 @@ enum { PW_TABS = 1850, PW_SCHEME_L, PW_SCHEME, PW_SAVE_AS, PW_DELETE, PW_GROUP, 
        PW_CRIT_GROUP = 1890, PW_CRIT, PW_CRIT_LEVEL, PW_CRIT_VALUE, PW_CRIT_SOUND, PW_CRIT_MESSAGE, PW_CRIT_ACTION_L, PW_CRIT_ACTION, PW_CRIT_FORCE,
        PW_METER_SOURCE = 1900, PW_METER_TOTAL, PW_DETAILS,
        PW_SHOW_METER = 1905, PW_PASSWORD, PW_PASSWORD_NOTE, PW_BUTTONS_GROUP, PW_BUTTON_L, PW_BUTTON, PW_LID_L, PW_LID, PW_ADV_NOTE,
-       PW_HIBERNATE = 1914, PW_SAVE_NAME = 1915, PW_DELETE_CONFIRM, PW_ITEM = 1920 /* popup item k: PW_ITEM + k */ };
+       PW_HIBERNATE = 1914, PW_SAVE_NAME = 1915, PW_DELETE_CONFIRM, PW_ITEM = 1920 /* popup item k: PW_ITEM + k */,
+       /* fx-powerdisp: screen brightness per power source (Power Schemes tab) */
+       PW_BRIGHT_L = 1940, PW_BRIGHT_AC, PW_BRIGHT_DC, PW_BRIGHT_AC_V, PW_BRIGHT_DC_V, PW_BRIGHT_HINT };
 #define PW_LINES 16
 static int pw_standby(const struct cp_app *a)
 { return a->pw_events_ok && a->pw_events.standby_reason == CIUKI_POWER_STANDBY_AVAILABLE; }
@@ -38,7 +40,14 @@ static int pw_refresh(struct cp_app *a)
     a->pw_lid_known = a->pw_summary.valid && p.lid_open <= 1;
     a->pw_events_ok = a->host.power_events && !a->host.power_events(a->host.ctx, &a->pw_events) &&
                       a->pw_events.version == CIUKI_POWER_EVENTS_VERSION;
-    return (before.bays != 0) != (a->pw_summary.bays != 0) || standby != pw_standby(a) || old_hibernate!=a->pw_hibernate;
+    /* fx-powerdisp: the backlight (cached call-73 BRIGHTNESS). */
+    int had = a->pw_backlight_ok, could = had && (a->pw_backlight.flags & CIUKI_BACKLIGHT_CAN_SET);
+    uint32_t levels = a->pw_backlight.levels;
+    if (!a->host.backlight_get || a->host.backlight_get(a->host.ctx, &a->pw_backlight)) memset(&a->pw_backlight, 0, sizeof(a->pw_backlight));
+    a->pw_backlight_ok = pp_backlight_usable(&a->pw_backlight);
+    int can = a->pw_backlight_ok && (a->pw_backlight.flags & CIUKI_BACKLIGHT_CAN_SET);
+    return (before.bays != 0) != (a->pw_summary.bays != 0) || standby != pw_standby(a) || old_hibernate!=a->pw_hibernate ||
+           had != a->pw_backlight_ok || could != can || (a->pw_backlight_ok && levels != a->pw_backlight.levels);
 }
 /* --- sec-k08 (lead decision U4-6): in a LOGON session the power-button
  * and lid actions are the machine's, read from power.cfg and saved through
@@ -108,6 +117,51 @@ static void pw_alarm_widgets(struct cp_app *a, const struct pp_alarm *m, int bas
     w = add(a, DU_CHECKBOX, base + 8, 28, y + 122, 500, 22, _("&Force stand by or shutdown even if a program stops responding"));
     w->value = m->force; w->disabled = !m->enabled || m->action == PP_ACTION_NONE;
 }
+/* fx-powerdisp (docs/design/power-display.md): Screen brightness for each
+ * power source, in the Plugged in / Running on batteries columns (the level
+ * the desktop restores at start, on a change of source and after resume);
+ * the current source's level applies at once. A read-only backlight (the
+ * IBM ThinkPad NVRAM level) shows its level and the Fn keys; none: no row. */
+static int pw_brightness_index(const struct cp_app *a, int src)
+{
+    const struct ciuki_backlight *b = &a->pw_backlight;
+    if (a->pw_cfg.brightness[src] >= 0) return (int)pp_brightness_index(a->pw_cfg.brightness[src], b->levels);
+    return b->current < b->levels ? (int)b->current : (int)b->levels - 1;
+}
+static void pw_brightness_value(const struct cp_app *a, int src, char *out, size_t size)
+{ snprintf(out, size, "%d%%", pp_brightness_percent((uint32_t)pw_brightness_index(a, src), a->pw_backlight.levels)); }
+static void pw_brightness_build(struct cp_app *a, int battery)
+{
+    if (!a->pw_backlight_ok) return;
+    struct du_widget *w;
+    if (!(a->pw_backlight.flags & CIUKI_BACKLIGHT_CAN_SET)) {
+        char label[80]; pp_backlight_label(&a->pw_backlight, label, sizeof(label));
+        add(a, DU_LABEL, PW_BRIGHT_L, 24, 308, CP_WIDTH - 48, 16, label);
+        add(a, DU_LABEL, PW_BRIGHT_HINT, 24, 328, CP_WIDTH - 48, 16, a->pw_backlight.method == CIUKI_BACKLIGHT_THINKPAD ?
+            _("Use Fn+Home and Fn+End to change the brightness.") : _("Use the computer's brightness keys to change the brightness."));
+        return;
+    }
+    add(a, DU_LABEL, PW_BRIGHT_L, 32, 314, 180, 16, C_("dialog:power schemes", "Screen b&rightness:"));
+    for (int src = 0; src < 1 + battery; src++) {
+        w = slider(a, src ? PW_BRIGHT_DC : PW_BRIGHT_AC, 224 + src * 160, 308, 108, (int)a->pw_backlight.levels - 1, 0);
+        w->value = pw_brightness_index(a, src);
+        char v[16]; pw_brightness_value(a, src, v, sizeof(v));
+        add(a, DU_LABEL, src ? PW_BRIGHT_DC_V : PW_BRIGHT_AC_V, 336 + src * 160, 314, 44, 16, v);
+    }
+}
+static void pw_brightness_changed(struct cp_app *a, int src)
+{
+    struct du_widget *w = du_get(a->ui, src ? PW_BRIGHT_DC : PW_BRIGHT_AC);
+    const struct ciuki_backlight *b = &a->pw_backlight;
+    if (!w || !a->pw_backlight_ok || w->value < 0 || (uint32_t)w->value >= b->levels) return;
+    int percent = pp_brightness_percent((uint32_t)w->value, b->levels);
+    if (a->pw_cfg.brightness[src] != percent) { a->pw_cfg.brightness[src] = percent; pw_save(a); }
+    char v[16]; pw_brightness_value(a, src, v, sizeof(v)); text(a, src ? PW_BRIGHT_DC_V : PW_BRIGHT_AC_V, v);
+    if (src == pp_source(&a->pw_summary) && a->host.backlight_set && (uint32_t)w->value != b->current) {
+        int e = a->host.backlight_set(a->host.ctx, &a->pw_backlight, (uint32_t)w->value);
+        if (e) text(a, C_STATUS, _("The brightness could not be changed."));
+    }
+}
 static void pw_build(struct cp_app *a)
 {
     struct du_ui *u = a->ui; struct du_widget *w;
@@ -156,6 +210,7 @@ static void pw_build(struct cp_app *a)
         }
         add(a, DU_LABEL, PW_NOTE, 32, 244, CP_WIDTH - 64, 16, standby ? "" : pw_standby_text(a));
         add(a, DU_LABEL, PW_SOURCE, 24, 284, CP_WIDTH - 48, 16, a->pw_text[2]);
+        pw_brightness_build(a, battery);   /* fx-powerdisp */
     } else if (a->pw_tab == 1) {
         pw_alarm_widgets(a, &c->low, PW_LOW_GROUP, 40, _("Low battery alarm"), _("Set off &low battery alarm when power level reaches:"));
         pw_alarm_widgets(a, &c->critical, PW_CRIT_GROUP, 196, _("Critical battery alarm"), _("Set off &critical battery alarm when power level reaches:"));
@@ -307,6 +362,9 @@ static int pw_event(struct cp_app *a, const struct du_event *e)
     case PW_SHOW_METER:
         if (e->type == DU_EV_CHANGE) { c->show_meter = e->index != 0; pw_save(a); }
         return 1;
+    case PW_BRIGHT_AC: case PW_BRIGHT_DC:   /* fx-powerdisp */
+        if (e->type == DU_EV_CHANGE) pw_brightness_changed(a, e->id == PW_BRIGHT_DC);
+        return 1;
     default: break;
     }
     if (e->id >= PW_CELL && e->id < PW_CELL + PP_SOURCES * PP_TIMERS) {
@@ -348,5 +406,10 @@ static void pw_tick(struct cp_app *a)
         text(a, PW_METER_SOURCE, a->pw_text[0]); text(a, PW_METER_TOTAL, a->pw_text[1]);
         unsigned lines = power_read(a);
         for (unsigned i = 0; i < PW_LINES; i++) text(a, 1800 + (int)i, a->pw_details && i < lines ? a->power_lines[i] : "");
-    } else if (a->pw_tab == 0) text(a, PW_SOURCE, a->pw_text[2]);
+    } else if (a->pw_tab == 0) {
+        text(a, PW_SOURCE, a->pw_text[2]);
+        if (a->pw_backlight_ok && !(a->pw_backlight.flags & CIUKI_BACKLIGHT_CAN_SET)) {   /* fx-powerdisp: Fn keys */
+            char label[80]; pp_backlight_label(&a->pw_backlight, label, sizeof(label)); text(a, PW_BRIGHT_L, label);
+        }
+    }
 }

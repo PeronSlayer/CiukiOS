@@ -431,6 +431,10 @@ class RenderTests(unittest.TestCase):
         objects=[]
         for rel in sorted(set(changed+new)):
             if not rel.startswith('src/kernel/') or not rel.endswith('.c') or not (ROOT/rel).is_file(): continue
+            # fx-powerdisp: src/kernel/acpi/*.c build only with the ACPICA
+            # recipe flags (scripts/build_kernel.py); tests/host/acpi/
+            # compile_target.py compiles every one of them with those flags.
+            if rel.startswith('src/kernel/acpi/'): continue
             obj=OUT/(rel.removeprefix('src/kernel/').replace('/','_')+'.o')
             subprocess.run(['clang',*env['CFLAGS'],'-I',str(ROOT/'src/kernel/include'),
                             '-c',str(ROOT/rel),'-o',str(obj)],check=True)

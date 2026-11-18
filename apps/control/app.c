@@ -1980,6 +1980,10 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
     case 4133:
         if(e->type==DU_EV_ACTIVATE) advanced_open(a);
         break;
+    case 4138:   /* fx-powerdisp: Brightness... */
+        if (e->type==DU_EV_ACTIVATE && a->host.open_applet && a->host.open_applet(a->host.ctx,CP_POWER))
+            text(a,C_STATUS,_("Power Management could not be opened."));
+        break;
     case 4132:
         if(e->type==DU_EV_ACTIVATE) cp_open(a,CP_FONTS);
         break;
@@ -2722,6 +2726,10 @@ static unsigned power_read(struct cp_app *a)
         snprintf(a->power_lines[0],128,_("Power status: Unknown")); return 20;
     }
     unsigned n=0;
+    /* fx-powerdisp: each battery as the tray's flyout shows it (Windows 98's
+     * Power Meter details: charge, time and state per battery), then the
+     * firmware facts. */
+    for (unsigned i=0;i<p.battery_count && n<CIUKI_POWER_BATTERIES;i++) pp_battery_line(&p.batteries[i],i+1,a->power_lines[n++],128);
     snprintf(a->power_lines[n++],128,_("AC: %s     Lid: %s"),p.ac_online==1 ? _("Connected") : p.ac_online==0 ? _("Disconnected") :
              p.ac_online==CIUKI_POWER_AC_BACKUP ? _("Backup power") : _("Unknown"),
              p.lid_open==1 ? _("Open") : p.lid_open==0 ? _("Closed") : _("Unknown"));
@@ -2998,6 +3006,14 @@ static void build(struct cp_app *a)
             add(a,DU_BUTTON,4133,CP_WIDTH-gap-advanced,344,advanced,24,_("Advanced..."));
             int refresh=du_label_width(_("Refresh"))+28;
             add(a,DU_BUTTON,CP_REFRESH,gap,344,refresh,24,_("Refresh"));
+            /* fx-powerdisp: as Windows' "Adjust brightness" link, Brightness...
+             * opens Power Management, whose Power Schemes tab sets the screen
+             * brightness for each power source; only with a backlight method. */
+            struct ciuki_backlight backlight;
+            if (a->host.backlight_get && a->host.open_applet && !a->host.backlight_get(a->host.ctx,&backlight) && pp_backlight_usable(&backlight)) {
+                int width=du_label_width(_("Brightness..."))+28;
+                add(a,DU_BUTTON,4138,gap+refresh+8,344,width,24,_("Brightness..."));
+            }
 
         }
     } else if (a->page == CP_PRINTERS_PAGE) {

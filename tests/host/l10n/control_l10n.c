@@ -172,6 +172,22 @@ static void page_actions(const char *folder, int page, unsigned tab, const char 
     const struct du_widget *t=tabs_widget();
     if(tab && t)du_post(&u,DU_EV_SELECT,t->id,(int)tab);
 }
+#if defined(CIUKI_CPUI) && !defined(CIUKI_CPUI_BASELINE_BUILD)
+/* fx-powerdisp: a laptop on batteries with a settable or a read-only
+ * backlight, so the audit covers the Power Schemes brightness rows and
+ * Display Settings' Brightness... button. */
+static struct ciuki_backlight audit_backlight;
+static int audit_power(void *ctx, struct ciuki_power_status *p)
+{
+    (void)ctx; memset(p,0xff,sizeof(*p)); p->version=CIUKI_POWER_VERSION; p->size=sizeof(*p);
+    p->provider=CIUKI_POWER_PROVIDER_APM; p->ownership=CIUKI_POWER_OWNED; p->error=0; p->reserved=0;
+    p->ac_online=0; p->battery_count=1; p->zone_count=0;
+    p->batteries[0].id=1; p->batteries[0].present=1; p->batteries[0].unit=CIUKI_POWER_UNIT_PERCENT;
+    p->batteries[0].full=100; p->batteries[0].remaining=75; p->batteries[0].seconds=5400; p->batteries[0].state=1; return 0;
+}
+static int audit_backlight_get(void *ctx, struct ciuki_backlight *b) { (void)ctx; *b=audit_backlight; return 0; }
+static int audit_applet(void *ctx, int page) { (void)ctx; (void)page; return 0; }
+#endif
 int main(int argc, char **argv)
 {
     assert(argc >= 2);
@@ -288,6 +304,23 @@ int main(int argc, char **argv)
             issues += frame(folder, name); frames++;
             page_actions(folder,cp_page_index(pages[p]),k,name);
         }
+#if defined(CIUKI_CPUI) && !defined(CIUKI_CPUI_BASELINE_BUILD)
+        if(!strcmp(pages[p],"power") || !strcmp(pages[p],"display")) {   /* fx-powerdisp */
+            for (unsigned k=0;k<2;k++) {
+                audit_backlight=(struct ciuki_backlight){.version=CIUKI_BACKLIGHT_VERSION,.size=sizeof(audit_backlight),
+                    .method=k ? CIUKI_BACKLIGHT_THINKPAD : CIUKI_BACKLIGHT_ACPI,.flags=k ? CIUKI_BACKLIGHT_HOTKEYS : CIUKI_BACKLIGHT_CAN_SET,
+                    .levels=8,.current=5,.requested=CIUKI_POWER_UNKNOWN,.ac_level=CIUKI_POWER_UNKNOWN,.battery_level=CIUKI_POWER_UNKNOWN,
+                    .percent=CIUKI_POWER_UNKNOWN};
+                cp_detach(&a); memset(&u,0,sizeof(u)); du_init(&u,pixels,CP_WIDTH,CP_HEIGHT); u.focused_window=1;
+                a.host.power_status=audit_power; a.host.backlight_get=audit_backlight_get; a.host.open_applet=audit_applet;
+                assert(!cp_attach(&a,&u,cp_page_index(pages[p])));
+                if (!strcmp(pages[p],"display")) { const struct du_widget *t=tabs_widget(); if (t) du_post(&u,DU_EV_SELECT,t->id,CP_SCREEN_SETTINGS); }
+                snprintf(name,sizeof(name),"control-%s-brightness-%s",!strcmp(pages[p],"power") ? "power" : "settings",k ? "readonly" : "slider");
+                issues+=frame(folder,name);frames++;
+                if (!strcmp(pages[p],"display")) break;   /* the button does not depend on the method */
+            }
+        }
+#endif
         cp_detach(&a);
     }
     memset(&a,0,sizeof(a));memset(&u,0,sizeof(u));saved_n=0;
