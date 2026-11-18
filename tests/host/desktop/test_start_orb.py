@@ -87,7 +87,7 @@ class StartOrbTests(unittest.TestCase):
                     dest / (raw.stem + "-tab-4x.png"))
                 image.crop((width - 240, 0, width, 48)).resize((960, 192), Image.Resampling.NEAREST).save(
                     dest / (raw.stem + "-tray-4x.png"))
-            self.assertEqual(len(digests), 2 * (4 * 19 + 3 * 4))
+            self.assertEqual(len(digests), 2 * (4 * 19 + 3 * 6))   # round 2: clock and language hover
             if os.environ.get("CIUKI_RECORD_ORB_GOLDENS") == "1":
                 GOLDENS.write_text(json.dumps(digests, indent=2, sort_keys=True)+"\n")
             self.assertEqual(digests, json.loads(GOLDENS.read_text()))

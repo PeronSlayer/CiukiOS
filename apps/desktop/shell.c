@@ -103,9 +103,6 @@ static void shell_notice_record(const char *kind, int icon, const char *title, c
 /* Every shell colour is a theme colour (desk_theme; DU_* are the same
  * fields under the toolkit's names). The tooltip keeps the classic paper. */
 #define SH_FACE      DU_FACE
-#define SH_LANG_BOX  0x000080u
-#define SH_LANG_TEXT 0xFFFFFFu
-#define SH_LANG_EDGE 0xC0C0C0u
 #define SH_INK       (desk_appearance_active ? desk_appearance.item[AP_MENU].text : DU_INK)
 #define SH_HOT       DU_SELECT
 #define SH_HOT_INK   DU_SELECT_INK
@@ -2737,15 +2734,61 @@ void desk_power_policy_tick(struct desktop *d)
     if (step != d->pbt.standby && !d->pbt.running) broadcast_service(d);   /* the next step starts at once */
 }
 
-/* Win98 internat-style indicator: navy box, white bold code, centred in the
- * 16 px tray slot; the light edge keeps it visible on dark bars. */
-static int language_bold(const char *code)
-{ return bold_width(code) <= SH_TRAY_ICON_SIZE - 2; }
+/* fx-startbar round 2: the tray's two capsules share the Start tab's
+ * language: a pill whose ends are semicircles of radius h/2, a 1 px outline
+ * and 4x4 supersampled ends (the straight part needs no sampling, so a
+ * repaint costs no more than a fill). The clock sits in a recessed well (a
+ * shade darker than a dark bar, lighter than a light one; dark top edge,
+ * light bottom edge); the language code is a raised chip in the Start tab's
+ * colours. Both lighten under the pointer. High Contrast and the classic
+ * schemes draw them flat with the bar's outline. */
+static unsigned pill_cov(int x, int y, int w, int h, int inset)
+{
+    int r=h*4-inset*8, cy=h*4, left=h*4, right=w*8-h*4;   /* eighth-pixel units */
+    if (r<=0) return 0;
+    unsigned n=0;
+    for (int sy=0; sy<4; sy++) for (int sx=0; sx<4; sx++) {
+        int px=x*8+2*sx+1, py=y*8+2*sy+1;
+        int cx=px<left ? left : px>right ? right : px, dx=px-cx, dy=py-cy;
+        n+=dx*dx+dy*dy<=r*r;
+    }
+    return n;
+}
+static void draw_pill(struct du_canvas *c, struct desk_box b, int chip, int hot)
+{
+    const struct desk_theme *t=desk_theme;
+    struct desk_paint p=painter(c);
+    int platinum=t->control_style==DESK_CONTROLS_PLATINUM, w=b.w, h=b.h, r=h/2;
+    uint32_t outline=desk_topbar_outline(t), bar=t->topbar;
+    unsigned dark_bar=((bar>>16&255)*77+(bar>>8&255)*150+(bar&255)*29)>>8 < 128;
+    for (int y=0; y<h; y++) {
+        uint32_t face, edge=outline;
+        if (!platinum) face=chip ? (hot ? t->hover : t->start) : bar;
+        else if (chip) {
+            uint32_t top=desk_mix(0xffffffu,t->start,hot ? 76 : 52), bottom=desk_mix(0,t->start,hot ? 10 : 48);
+            face=desk_mix(bottom,top,h>1 ? (unsigned)(y*255/(h-1)) : 0);
+            if (y<h/2) face=desk_mix(0xffffffu,face,30u*(unsigned)(h/2-y)/(unsigned)(h/2));
+        } else {
+            face=dark_bar ? desk_mix(0,bar,hot ? 40 : 70) : desk_mix(0xffffffu,bar,hot ? 200 : 150);
+            if (y==1) face=desk_mix(0,face,dark_bar ? 60 : 30);              /* the well's inner shadow */
+            edge=desk_mix(dark_bar ? desk_mix(0xffffffu,bar,70) : 0xffffffu,outline,h>1 ? (unsigned)(y*255/(h-1)) : 0);
+        }
+        for (int x=0; x<w; x++) {
+            int edge_col=x<r || x>=w-r;
+            unsigned shape=edge_col ? pill_cov(x,y,w,h,0) : 16u, inner=edge_col ? pill_cov(x,y,w,h,1) : (y>0 && y<h-1 ? 16u : 0u);
+            if (!shape) continue;
+            uint32_t px=face;
+            if (platinum && chip && inner>pill_cov(x,y,w,h,2) && y<h/2) px=desk_mix(0xffffffu,px,70u);
+            if (shape>inner) px=desk_mix(edge,px,(shape-inner)*255u/shape);
+            desk_paint_blend(&p,b.x+x,b.y+y,1,1,px,shape*255u/16u);
+        }
+    }
+}
 const char *desk_shell_language_label(const struct desktop *d, int *x, int *y)
 {
     const char *code = ciuki_keymap_info((unsigned)d->sh.cfg.keyboard)->language;
     struct desk_box b = desk_shell_tray_icon_box(d,SH_TRAY_LANGUAGE);
-    *x = b.x + (b.w - (language_bold(code) ? bold_width(code) : du_text_width(code))) / 2;
+    *x = b.x + (b.w - bold_width(code) + 1) / 2;
     *y = b.y + (b.h - text_h()) / 2;
     return code;
 }
@@ -2755,9 +2798,12 @@ static void draw_tray(struct desktop *d, struct du_canvas *canvas)
     if(d->sh.cfg.language_indicator && (d->sh.cfg.keyboard_mask&(d->sh.cfg.keyboard_mask-1))) {
         struct desk_box li=desk_shell_tray_icon_box(d,SH_TRAY_LANGUAGE);
         int lx,ly; const char *code=desk_shell_language_label(d,&lx,&ly);
-        du_fill(&c,R(li),SH_LANG_BOX);
-        du_outline(&c,R(li),SH_LANG_EDGE);
-        if(language_bold(code)) bold(&c,lx,ly,code,SH_LANG_TEXT); else du_text(&c,lx,ly,code,SH_LANG_TEXT);
+        int hot=d->sh.hover_target==9;
+        draw_pill(&c,li,1,hot);
+        uint32_t ink=desk_theme->control_style!=DESK_CONTROLS_PLATINUM && hot ? desk_theme->select_ink : desk_theme->start_text;
+        unsigned luma=((ink>>16&255)*77+(ink>>8&255)*150+(ink&255)*29)>>8;
+        if (desk_theme->control_style==DESK_CONTROLS_PLATINUM) bold(&c,lx,ly+1,code,luma>=128 ? desk_mix(0,desk_theme->start,110) : desk_mix(0xffffffu,desk_theme->start,150));
+        bold(&c,lx,ly,code,ink);
     }
     for (unsigned k=0;k<SH_PROGRAM_TRAY;k++) if (d->sh.program_tray[k].window) {
         struct desk_box b=program_tray_box(d,k);
@@ -2822,12 +2868,15 @@ static void draw_tray(struct desktop *d, struct du_canvas *canvas)
     clock_text(d, clock, sizeof(clock));
     desk_shell_date_text_at(d, wall_seconds(d), date, sizeof(date));
     struct desk_box cb = clock_box(d);
-    int y = cb.y + (cb.h - text_h()) / 2, tw = desk_shell_clock_time_width(d);   /* time column, then the gap and the date column */
-    bar_text(&c, cb.x + tw - du_text_width(clock), y, clock);
+    draw_pill(&c, cb, 0, d->sh.hover_target==1);   /* fx-startbar round 2: the clock capsule */
+    /* time column (right-aligned), the gap, the shown date: nothing moves within a day */
+    int y = cb.y + (cb.h - text_h()) / 2, tx = cb.x + SH_CLOCK_PAD + desk_shell_clock_time_width(d);
+    bar_text(&c, tx - du_text_width(clock), y, clock);
     const struct desk_theme *t = desk_theme;
     uint32_t quiet = desk_mix(t->topbar_text, t->topbar, 205);
-    if (t->topbar_text > 0x808080u) du_text(&c, cb.x + cb.w - du_text_width(date), y + 1, date, desk_mix(0, t->topbar, 100));
-    du_text(&c, cb.x + cb.w - du_text_width(date), y, date, t->control_style == DESK_CONTROLS_PLATINUM ? quiet : t->topbar_text);
+    int dx = tx + SH_CLOCK_GAP;
+    if (t->topbar_text > 0x808080u) du_text(&c, dx, y + 1, date, desk_mix(0, t->topbar, 100));
+    du_text(&c, dx, y, date, t->control_style == DESK_CONTROLS_PLATINUM ? quiet : t->topbar_text);
 }
 static void check_mark(struct du_canvas *c, int x, int y, uint32_t ink)
 {
@@ -6512,6 +6561,13 @@ int desk_shell_button(struct desktop *d, int button, int down)
     }
     return 0;
 }
+/* fx-startbar round 2: the clock capsule and the language chip lighten
+ * under the pointer (hover targets 1 and 9). */
+static void tray_hover_damage(struct desktop *d, int from, int to)
+{
+    if (from==1 || to==1) damage(d,clock_box(d));
+    if (from==9 || to==9) damage(d,desk_shell_tray_icon_box(d,SH_TRAY_LANGUAGE));
+}
 static int hover_target(const struct desktop *d)
 {
     int x=d->mouse_x,y=d->mouse_y;
@@ -6579,6 +6635,7 @@ void desk_shell_motion(struct desktop *d)
     if (target!=d->sh.hover_target) {
         if (d->sh.hover_target>=16 && d->sh.hover_target<16+DESK_CLIENTS) damage(d,desk_task_button(d,d->sh.hover_target-16));
         if (target>=16 && target<16+DESK_CLIENTS) damage(d,desk_task_button(d,target-16));
+        tray_hover_damage(d,d->sh.hover_target,target);
         tooltip_hide(d); d->sh.hover_target=target;
         d->sh.hover_since=target ? (d->now_ns ? d->now_ns : 1) : 0;
     } else if (target && !d->sh.hover_since) d->sh.hover_since=d->now_ns ? d->now_ns : 1;
@@ -6719,6 +6776,7 @@ void desk_shell_tick(struct desktop *d)
     if (target!=d->sh.hover_target) {
         if (d->sh.hover_target>=16 && d->sh.hover_target<16+DESK_CLIENTS) damage(d,desk_task_button(d,d->sh.hover_target-16));
         if (target>=16 && target<16+DESK_CLIENTS) damage(d,desk_task_button(d,target-16));
+        tray_hover_damage(d,d->sh.hover_target,target);
         tooltip_hide(d); d->sh.hover_target=target;
         d->sh.hover_since=target ? (d->now_ns ? d->now_ns : 1) : 0;
     }

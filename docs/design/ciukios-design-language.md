@@ -132,7 +132,9 @@ control in a group box.
 | Keyboard focus | 2 px ring in `topbar_accent` along the whole tab outline (Ctrl+Esc, Esc; or the menu opened by key); dotted in the classic and High Contrast schemes |
 | Hit area | the whole 84 x 24 box, including the corner pixel (0, 0) and the corners beside the curve |
 | Tooltip | "Click here to begin." under the tab, aligned with the caption |
-| Tray | band at y 2, 20 px high: 16 px icons at y 4 (centred), one-line clock "time  date" right-aligned in a time column (widest time of the format) and a date column (Regional Settings short date, measured on the current month with a two-digit day), 8 px apart |
+| Tray | band at y 2, 20 px high: 16 px icons at y 4 (centred) |
+| Clock capsule (round 2) | a pill at y 3, 18 px high (ends of radius 9), 1 px outline: a recessed well (dark bar: 70/255 black over `topbar`; light bar: 150/255 white; dark top edge, light bottom edge, inner shadow row), 8 px padding; the time right-aligned in its column (widest time of the format), 5 px, then the Regional Settings short date (its column is the shown date at its widest digits: it changes at most once a day); lighter under the pointer |
+| Language chip (round 2) | a pill 24 x 18 on the clock's rows, the Start tab's gradient, gloss and outline, the bold two-letter code ("EN", "IT") centred in `start_text` with a 1 px shadow; lighter under the pointer; flat `start` (hover: `hover`) in classic and High Contrast |
 | Classic and High Contrast | the same shape drawn flat: `start` (hover: `hover`) face, outline in `topbar_edge` or, where it does not stand out, `topbar_text` |
 
 ## 6. Shape, borders and depth

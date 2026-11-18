@@ -23,10 +23,10 @@ W, H = 800, 600
 # fx-startbar: the 24 px top bar with the Start tab and the one-line clock; four frames reviewed
 # (build/codex/fx-startbar-review/about).
 GOLDENS = {
-    "about-credits": "ae30dcdcacaf3992c821e6ab40ac7d67fc58c5b0d74e33fdc6c1ebcaee10e6a9",
-    "about-credits-end": "1dd670d76feac58546c7b63701b4ba51afe05a3b39a4cec8bc7828bfdd84b978",
-    "about-credits-pgdn": "a9b3f61ce86993d6a1856b03dc7f3b288d5074ca1524f19deab03dab8410d4d7",
-    "about-credits-wheel": "036817e5e003d62bf811177f9b70aa57457e7044bea49372699a06c18abfa723"
+    "about-credits": "8472f97a91b71671da95e170801b317f038b501bd521ca651bc291e0458202c6",
+    "about-credits-end": "dbe79bbab2f63ee3957dad87215b0be486f5f26a8137234ad7d14db246705b83",
+    "about-credits-pgdn": "d1511f30df448fbc976c9a6bf18a10136975102ee01d667018baf242e68d9eaf",
+    "about-credits-wheel": "66e75f89b0565d478bd7cbb0bb23b50df7be46a09edb176b6f9fcb2230d62019"
 }
 
 
