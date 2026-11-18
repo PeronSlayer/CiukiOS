@@ -72,7 +72,14 @@ static void timing_frame(bool trusted)
 static bool input_trusted_now(void) { return input_secure_trusted && input_secure_trusted(); }
 static bool user_active(void)
 { return grant_owner && !console_trusted && user_session == active_session; }
-static void console_changed(void) { if (display_console_changed) display_console_changed(); }
+extern void net_input_changed(void) __attribute__((weak));
+/* fx-lockspin: an input poller re-evaluates grant_input_readable when the
+ * console changes hands, even if no new event is queued. */
+static void console_changed(void)
+{
+    if (display_console_changed) display_console_changed();
+    if (net_input_changed) net_input_changed();
+}
 /* User-domain pixels that may still reach scanout after concealment. */
 static bool user_draining(void)
 {
@@ -794,6 +801,25 @@ static void input_cleanup(void *arg)
     op->grant->object.release(&op->grant->object);
 }
 
+/* fx-lockspin: acc-accounts saver-refused. The merged native queue feeds one
+ * domain at a time (drivers/i8042.c input_read_domain), but poll reported
+ * POLLIN for any queued event. While LOGON_UI held the trusted console and
+ * sat in its blocking SUBMIT_AUTH call, the keys and motion queued for it
+ * stayed pending; the session desktop's poll returned at once, its read
+ * dequeued nothing (grant_input_read: a suspended domain reads no events),
+ * and the desktop turned ~400 times a second (desktop#74 862 permille,
+ * accounts#33 9) until LOGON_UI's 30 s call timed out. Readiness now
+ * follows the same domain test as the read. A grant that is no longer this
+ * owner's (-EACCES) stays readable so its reader receives the error. */
+bool grant_input_readable(const struct desktop_description *d)
+{
+    if (!d || d->kind != DESKTOP_INPUT) return false;
+    uint32_t f = irq_save();
+    struct input_stats state; input_snapshot(&state);
+    int live = grant_domain(d, DESKTOP_INPUT);
+    irq_restore(f);
+    return state.pending && live != -EBUSY;
+}
 int grant_input_read(struct process *p, int32_t fd, uint32_t events, uint32_t capacity)
 {
     int err = grant_check(p, fd, DESKTOP_INPUT, PROT_READ);

@@ -1254,6 +1254,7 @@ static unsigned mailbox_count(sys_mbox_t box)
 {
     extern unsigned cu_mbox_count(sys_mbox_t); return box ? cu_mbox_count(box) : 0;
 }
+extern bool grant_input_readable(const struct desktop_description *) __attribute__((weak));
 static int readiness(struct process *p, int fd, struct proc_object *o)
 {
     if (net_socket_object(o)) {
@@ -1285,7 +1286,10 @@ static int readiness(struct process *p, int fd, struct proc_object *o)
     if (d && d->kind == DESKTOP_CHANNEL) return channel_poll_events ? channel_poll_events(d) : POLLNVAL;
     /* fx-acceptwake: a listening descriptor is readable while a connection waits. */
     if (d && d->kind == DESKTOP_LISTEN) return channel_listen_poll_events ? channel_listen_poll_events(p, d) : POLLNVAL;
+    /* fx-lockspin: readable only for the domain the queue feeds now
+     * (proc/grants.c); fixtures without the grant layer keep the queue test. */
     if (d && d->kind == DESKTOP_INPUT) {
+        if (grant_input_readable) return grant_input_readable(d) ? POLLIN : 0;
         struct input_stats state; input_snapshot(&state); return state.pending ? POLLIN : 0;
     }
     return POLLNVAL;

@@ -133,3 +133,83 @@ armed while the console is hidden.
   CiukiOS in the fx-fsload comment on `refused_frame_time`.
 - CiukiOS kernel grants: `src/kernel/proc/grants.c` `grant_domain` and
   `grant_check`, `-EBUSY` for a suspended domain.
+
+## Round 2: input readiness of a suspended domain
+
+### Evidence
+
+After the first fix (merge `0309e1fab`), the QEMU `acc-accounts` step
+`saver-refused` still failed. Serial `0dce57c4`, after the lock at line 1715:
+
+- `loop turns=801 short=87 top=frame:79` per 2 s. The frame deadlines were
+  fixed, but about 714 turns had long waits, so they were woken by events.
+- `idle_pm=0`, with `desktop#74:862k`, `desktop#86:89k` and `accounts#33:9k`.
+  Thread #86 is the desktop's `watchdog` (serial line 1405), whose condition
+  is signalled by every turn that leaves the idle stage. Thread #78 is `midi`
+  (line 1397).
+- `[logon-ui] logon request refused op=6 e=-110 ms=30181`: the SUBMIT_AUTH
+  call timed out.
+
+### Root cause
+
+The poll readiness of an input grant ignored the grant's domain.
+
+- `src/kernel/net/lwip/sockets.c` `readiness()` reported `POLLIN` for a
+  `DESKTOP_INPUT` descriptor whenever the merged native queue held any event:
+  `input_snapshot(&state); return state.pending ? POLLIN : 0;`.
+- The queue feeds one domain at a time. `src/kernel/drivers/i8042.c`
+  `input_read_domain` dequeues only when `secure_trusted == trusted`.
+- `grant_input_read` (`src/kernel/proc/grants.c`) reads nothing for a
+  suspended domain (`grant_domain` returns `-EBUSY`).
+
+The sequence:
+
+1. LOGON_UI reads the Enter press.
+2. `submit()` blocks in its synchronous BEGIN_AUTH/SUBMIT_AUTH call while
+   ACCOUNT derives the key. The Enter release and any later motion stay queued
+   for the trusted domain.
+3. The session desktop's `poll` returns at once, its read dequeues nothing,
+   and the loop turns again.
+4. Each turn costs about 2 ms of service work. The desktop runs at
+   interactive priority, so ACCOUNT starves until LOGON_UI's 30 s
+   `CALL_TIMEOUT_MS` expires.
+
+The kernel code is unchanged since the passing `96cab26e7`, so the same wake
+pattern existed there. The most likely difference is a dearer desktop service
+turn after fx-powerdisp, fx-startbar and fx-acctpics, which makes the same spin
+starve ACCOUNT. This is not measured: there is no upd8 per-turn figure.
+
+The same fault also existed in the other direction. LOGON_UI's trusted input
+descriptor was readable for user-domain events while it was hidden.
+
+### Fix
+
+- **`grant_input_readable(d)`** is new in `src/kernel/proc/grants.c` and is
+  declared in `ciuki/desktop.h`. A grant is readable only when the queue holds
+  events and the grant's domain is live: `grant_domain(d, DESKTOP_INPUT)` is
+  not `-EBUSY`. This is the same test `grant_input_read` applies before it
+  dequeues. A grant that is no longer its owner's (`-EACCES`) stays readable,
+  so its reader receives the error.
+- **`readiness()` in `sockets.c`** uses it. A weak fallback keeps the old
+  queue test for host fixtures that have no grant layer.
+- **`console_changed()` in `grants.c`** also calls `net_input_changed()`.
+  Pollers then re-evaluate readiness when the console changes hands. A domain
+  switch also queues a RESYNC (`input_secure_domain`), which wakes them by
+  itself.
+
+### Test
+
+`tests/host/security/secure_gate_test.c` uses the real merged queue, the real
+grants and the real secure console. The case is LOCK, then physical
+Ctrl+Alt+Delete, with the keys not yet read by the trusted UI:
+
+- the queue holds events;
+- the UI grant is readable;
+- the session grant is not readable.
+
+After LEAVE, the session's RESYNC makes it readable and the UI's grant is not.
+
+| Run | Result |
+| --- | --- |
+| Old semantics (`return state.pending;`) | `FAIL secure_gate_test.c:544` |
+| Fixed code | `H09 fx-lockspin ... PASS`, `test_secure_gate` OK (3 tests) |

@@ -130,6 +130,12 @@ int grant_present(struct process *p, int32_t display, int32_t surface, const str
 int grant_accel(struct process *p, int32_t display, const struct ciuki_accel_request *request);
 int grant_accel_info(struct process *, int32_t, const struct ciuki_accel_request *, struct ciuki_accel_info *);
 int grant_input_read(struct process *p, int32_t fd, uint32_t events, uint32_t capacity);
+/* fx-lockspin: poll readiness of an input grant. True only when the merged
+ * queue holds events the grant's domain may dequeue now; a suspended domain
+ * (the trusted console owns input, or the session is not active) is never
+ * readable, so its poller sleeps instead of waking on the other domain's
+ * events. Called with interrupts masked or not. */
+bool grant_input_readable(const struct desktop_description *d);
 int grant_input_devctl(struct process *, int32_t, uint32_t command, uint32_t address, uint32_t bytes);
 int desktop_clip(const struct ciuki_surface_info *s, const struct fb_device *d,
                   const struct ciuki_rect *r, struct ciuki_rect *out);

@@ -535,6 +535,13 @@ static void test_lock_attention_cancel(struct gate *g, struct session *s)
     CHECK(leave_call(g->logon, &lock) == -EAGAIN);
     struct ciuki_input_event e[16];
     CHECK(present(s->dp, 4, s->surface) == -EBUSY && read_input(s->dp, 5, e, 16) == -EAGAIN);
+    /* fx-lockspin: the trusted UI has not read its keys yet (LOGON_UI sat in
+     * a blocking SUBMIT_AUTH). Those events are queued, but only for the
+     * trusted domain: the session desktop's input is not readable, so its
+     * poll sleeps. The old poll answered POLLIN for any queued event, the
+     * read above dequeued nothing, and the desktop woke ~400 times a second. */
+    CHECK(secure_test_pending() && grant_input_readable(desktop_fd(g->ui_p, g->ui_input)) &&
+          !grant_input_readable(desktop_fd(s->dp, 5)));
     struct ciuki_security_console menu;
     CHECK(!enter_call(g->logon, s->id, CIUKI_SECURITY_SECURE_ATTENTION, &menu) && menu.authentication_required);
     release_usb(); drain_reader(g->ui_p, g->ui_input);
@@ -542,7 +549,11 @@ static void test_lock_attention_cancel(struct gate *g, struct session *s)
     CHECK(!poll_call(g->logon, &s->desk) && present(s->dp, 4, s->surface) == -EBUSY && input_secure_trusted());
     /* Correlated owner success: LOGON's current LEAVE restores the same session. */
     CHECK(!leave_call(g->logon, &menu) && !present(s->dp, 4, s->surface));
+    /* fx-lockspin: the session's RESYNC wakes its poller; the trusted UI's does not. */
+    CHECK(grant_input_readable(desktop_fd(s->dp, 5)) && !grant_input_readable(desktop_fd(g->ui_p, g->ui_input)));
     drain_reader(s->dp, 5);
+    CHECK(!grant_input_readable(desktop_fd(s->dp, 5)));
+    puts("H09 fx-lockspin: input readiness follows the domain the queue feeds (trusted keys pending: session not readable) PASS");
     puts("H09 sequence 2: LOCK, physical Ctrl+Alt+Delete keeps authentication_required, stale LOCK cookie EAGAIN, no frame/input, POLL cannot release, current LEAVE restores PASS");
 }
 static void test_pending_launch_lock(struct gate *g)
