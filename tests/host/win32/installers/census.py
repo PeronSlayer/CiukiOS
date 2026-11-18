@@ -100,6 +100,73 @@ def own_records(text):
     return list(dict.fromkeys(lines))
 
 
+# fx-inst-shellreboot: which shell, restart and system-fact calls an installer
+# makes, read from the H1 service trace (every kernel request a confined
+# installer sent: FILE paths and actions, registry path/name, PROGMAN and
+# SHUTDOWN requests). Only CiukiOS-defined names are kept (registry key
+# components of keys opened or created and the Microsoft-defined Uninstall value names, categories,
+# counts); no installer text, title or file name.
+FILE_REQUEST, REGISTRY_OPEN, REGISTRY_CREATE, REGISTRY_SET = 0x109, 1, 2, 4
+SHUTDOWN_REQUEST, PROGMAN_EXECUTE, PROGMAN_REQUEST, PROGMAN_OPEN = 22, 0x140, 0x141, 0x143
+FILE_OPEN, FILE_MOVE, FILE_MKDIR, FILE_DISK = 1, 11, 12, 19   # w32_file_action (src/kernel/include/ciuki/w32_core.h)
+REGISTRY_AREAS = (('uninstall', 'uninstall'), ('shared_dlls', 'shareddlls'), ('run_once_ex', 'runonceex'),
+                  ('run_once', 'runonce'), ('run_services_once', 'runservicesonce'),
+                  ('run_services', 'runservices'), ('run', 'run'), ('fonts', 'fonts'),
+                  ('app_paths', 'app paths'), ('shell_folders', 'shell folders'))
+UNINSTALL_VALUES = ('displayname', 'uninstallstring', 'displayicon')
+
+
+def shell_facts(trace):
+    """Counts of the audited calls in an H1 service trace (list of tuples)."""
+    facts = {'disk_queries': 0, 'progman': {'open': 0, 'execute': 0, 'request': 0}, 'shutdown_requests': 0,
+             'registry_keys': {}, 'uninstall_values': set(), 'wininit_ini': 0, 'autorun_inf': 0,
+             'links': set(), 'start_menu_dirs': set()}
+    for event in trace:
+        if not event or event[0] != 'reply' or len(event) < 6 or event[3] != 0:
+            continue
+        operation, detail = event[2], event[5]
+        match = re.search(r' op=0x([0-9a-f]+) action=(\d+)', operation)
+        path = re.search(r" path='((?:[^'\\]|\\.)*)'", detail)
+        if match and int(match.group(1), 16) == FILE_REQUEST:
+            action = int(match.group(2))
+            named = path.group(1).replace('\\\\', '\\').lower() if path else ''
+            if action == FILE_DISK:
+                facts['disk_queries'] += 1
+            if named.endswith('wininit.ini'):
+                facts['wininit_ini'] += 1
+            if named.endswith('autorun.inf'):
+                facts['autorun_inf'] += 1
+            if named.endswith('.lnk') and action in (FILE_OPEN, FILE_MOVE):
+                facts['links'].add(named)
+            if action == FILE_MKDIR and 'start menu' in named:
+                facts['start_menu_dirs'].add(named)
+            continue
+        match = re.search(r' registry_op=(\d+)', operation)
+        if not match:
+            continue
+        op = int(match.group(1))
+        if op == SHUTDOWN_REQUEST:
+            facts['shutdown_requests'] += 1
+        elif op in (PROGMAN_OPEN, PROGMAN_EXECUTE, PROGMAN_REQUEST):
+            facts['progman'][{PROGMAN_OPEN: 'open', PROGMAN_EXECUTE: 'execute', PROGMAN_REQUEST: 'request'}[op]] += 1
+        elif op in (REGISTRY_OPEN, REGISTRY_CREATE):
+            reg = re.search(r" path='((?:[^'\\]|\\.)*)'", detail)
+            parts = reg.group(1).replace('\\\\', '\\').lower().split('\\') if reg else []
+            for area, component in REGISTRY_AREAS:
+                if component in parts:
+                    facts['registry_keys'][area] = facts['registry_keys'].get(area, 0) + 1
+                    break
+        elif op == REGISTRY_SET:   # a SET carries the key handle, so only the value name is known
+            name = re.search(r" name='((?:[^'\\]|\\.)*)'", detail)
+            if name and name.group(1).lower() in UNINSTALL_VALUES:
+                facts['uninstall_values'].add(name.group(1).lower())
+    return {'disk_queries': facts['disk_queries'], 'progman': facts['progman'],
+            'shutdown_requests': facts['shutdown_requests'], 'registry_keys': facts['registry_keys'],
+            'uninstall_values': sorted(facts['uninstall_values']), 'wininit_ini_requests': facts['wininit_ini'],
+            'autorun_inf_requests': facts['autorun_inf'], 'links': len(facts['links']),
+            'start_menu_dirs': len(facts['start_menu_dirs'])}
+
+
 class _Case(unittest.TestCase):
     def runTest(self):  # pragma: no cover - a container for cd_services' addCleanup/skipTest
         pass
@@ -166,6 +233,7 @@ def run_one(name, seconds=None, options='defaults=4000,60'):
                     'log_lines': len(log.splitlines())})
                 records += own_records(log) if not os.environ.get('CIUKI_CENSUS_RAW') else log.splitlines()
             result['processes'] = procs
+            result['shell'] = shell_facts(list(service.trace))
             quiet = ('[win32] lookup ', '[win32] play ', '[win32] startup ', '[win32] demand-')
             result['records'] = [r for r in dict.fromkeys(records) if r.startswith(
                 ('REFUSE', 'FAULT', 'fault', 'REPORT', '[win32]', 'GAME exit')) and not r.startswith(quiet)][:60]

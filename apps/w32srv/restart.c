@@ -19,6 +19,16 @@
  *    chapter 27: the RunOnce WUCheckShortcut entry runs on the next startup
  *    and is gone; chapter 10: RunServicesOnce). Run and RunServices are never
  *    run. Command bytes are preserved; value-name prefixes never alter the command.
+ *  - RunOnceEx (fx-inst-shellreboot; Microsoft KB 232509, Windows 98 and Me,
+ *    implemented by the Windows Desktop Update): the numbered or named
+ *    sections below HKLM\...\RunOnceEx run in alphabetical order, after the
+ *    HKLM RunOnce entries and before the HKCU RunOnce ones; the "Depend" key,
+ *    the Title and Flags values and the status dialog are not modelled. A
+ *    value "||command parameters" is that command line; the
+ *    "DllFileName|FunctionName|Arguments" form needs an in-process DLL call
+ *    CiukiOS's restart helper does not make, so it is logged and skipped.
+ *    Each value is deleted before it is handed out, like RunOnce. Order of the
+ *    Windows 95/98 startup keys: Microsoft KB 179365.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #define _POSIX_C_SOURCE 200809L
 #include "shell_internal.h"
@@ -26,12 +36,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 static const char journal_name[] = "CIUKIRST.LOG", journal_tmp[] = "CIUKIRST.TMP";
 static const char wininit_name[] = "WININIT.INI", wininit_backup[] = "WININIT.BAK";
 static const char run_path[] = "Software\\Microsoft\\Windows\\CurrentVersion\\";
 static const struct { unsigned hive; const char *prefix, *name; } queues[3] = {
     {0, "", "RunServicesOnce"}, {0, "", "RunOnce"}, {1, ".DEFAULT\\", "RunOnce"}};
+/* Queue numbers (reported as the NEXT reply's type): 0 RunServicesOnce, 1 HKLM
+ * RunOnce, 2 HKCU RunOnce, 3 RunOnceEx. The order of processing is KB 179365's
+ * with RunOnceEx after HKLM RunOnce. */
+#define QUEUE_RUNONCEEX 3u
+static const unsigned queue_order[4] = {0, 1, QUEUE_RUNONCEEX, 2};
 
 static int ci_equal(const char *a, const char *b)
 {
@@ -256,6 +272,33 @@ static struct wr_key *queue_key(struct ws_shell *s, unsigned q)
     snprintf(path, sizeof(path), "%s%s%s", queues[q].prefix, run_path, queues[q].name);
     return s->registry ? wr_walk(s->registry, queues[q].hive, path) : NULL;
 }
+/* The first RunOnceEx section (alphabetical, case-insensitive; "Depend" is not
+ * a section) that holds a value, or NULL. */
+static struct wr_key *runonceex_section(struct ws_shell *s)
+{
+    char path[160];
+    snprintf(path, sizeof(path), "%sRunOnceEx", run_path);
+    struct wr_key *root = s->registry ? wr_walk(s->registry, 0, path) : NULL, *best = NULL;
+    if (!root) return NULL;
+    for (struct wr_key *k = s->registry->keys; k; k = k->next) {
+        if (k->deleted || k->parent != root || !k->values || ci_equal(k->name, "Depend")) continue;
+        if (!best || strcasecmp(k->name, best->name) < 0) best = k;
+    }
+    return best;
+}
+static struct wr_key *queue_or_section(struct ws_shell *s, unsigned q)
+{
+    return q == QUEUE_RUNONCEEX ? runonceex_section(s) : queue_key(s, q);
+}
+/* RunOnceEx value data to a command line: "||command" is the command; the DLL
+ * entry form ("dll|Function|args", a single bar) and an empty command are not
+ * runnable here. 1 = runnable (text rewritten in place). */
+static int runonceex_command(char *text)
+{
+    if (text[0] != '|' || text[1] != '|' || !text[2]) return 0;
+    memmove(text, text + 2, strlen(text + 2) + 1);
+    return 1;
+}
 /* Canonical UTF-16LE to UTF-8; 0 on malformed input or overflow. */
 static int utf8_from_wide(const uint8_t *bytes, uint32_t count, char *out, size_t cap)
 {
@@ -320,8 +363,8 @@ uint32_t ws_restart_next(struct ws_shell *s, char *command, size_t cap, uint32_t
         }
         s->pending_run=0;
     }
-    for (unsigned q = 0; q < 3; q++) for (;;) {
-        struct wr_key *key = queue_key(s, q);
+    for (unsigned oi = 0; oi < 4; oi++) for (unsigned q = queue_order[oi];;) {
+        struct wr_key *key = queue_or_section(s, q);
         struct wr_value *v = key ? key->values : NULL;
         if (!v) break;
         if (s->handed >= WS_RUNS_MAX) { ws_log(s, "[win32] restart runonce result=limit handed=%u", s->handed); return 8; }
@@ -331,6 +374,10 @@ uint32_t ws_restart_next(struct ws_shell *s, char *command, size_t cap, uint32_t
         if ((vtype == 1 || vtype == 2) && utf8_from_wide(v->data,v->bytes,text,sizeof(s->pending_command))) {
             ok = 1;
             if (vtype == 2) ok = expand(text, expanded, sizeof(expanded)) ? (memcpy(text, expanded, strlen(expanded) + 1), 1) : 0;
+            if (ok && q == QUEUE_RUNONCEEX && !runonceex_command(text)) {
+                ws_log(s, "[win32] restart runonceex result=dll-entry-unsupported");
+                ok = 0;
+            }
         }
         /* Deleted before it runs, and durably: a crash must not run it twice. */
         uint32_t d = wr_remove_value(s->registry, key, name);
@@ -360,7 +407,7 @@ int ws_restart_pending(struct ws_shell *s)
     if (s->phase != W32R_RESTART_IDLE || s->resumed) return 1;
     int dir = 0; uint64_t size = 0;
     if (in_windows(s, wininit_name, path, sizeof(path)) && !s->fs.stat(s->fs.opaque, path, &dir, &size) && !dir) return 1;
-    for (unsigned q = 0; q < 3; q++) { struct wr_key *k = queue_key(s, q); if (k && k->values) return 1; }
+    for (unsigned q = 0; q < 4; q++) { struct wr_key *k = queue_or_section(s, q); if (k && k->values) return 1; }
     return 0;
 }
 
