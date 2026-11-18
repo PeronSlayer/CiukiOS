@@ -197,3 +197,32 @@ installer and shortcut decisions above.
   shim conversion (`ddraw/native.c`, `w32_dib_put` per pixel) only serves
   the 555 compatibility shim and is unchanged.
 - Direct3D renderer: owned by the d3d (wined3d) lane.
+
+## Round 2 (2026-11-18): readable records, 555 conversion, Direct3D status
+
+- **`[3d] ops` and latency records.** `w32_record_key`
+  (`src/kernel/proc/win32/latency.h`) is now the only place that names a
+  call.
+  - It records the action of W32_DISPLAY, W32_RENDER3D, W32_APC,
+    W32_CONTEXT and W32_VIEW, in addition to the kinds recorded before.
+    A display frame now reads `513.3` instead of `513.0`.
+  - A record refused by the copy or by `w32_record_validate` is
+    `W32_REFUSED_RECORD` (`65534`), with the requested operation as its
+    action, for example `65534.513`. Before, it was an anonymous `0.0`, the
+    signature of the trial logs. Its call name is `Refused`.
+- **DirectDraw XRGB1555 shim.**
+  - `dd_555_to_565` / `dd_555_to_565_row` (`sdk/win32/ddraw/internal.h`)
+    replace the per-pixel calls to `w32_dib_rgb`, `w32_dib_encode` and
+    `w32_dib_put` in `native.c`.
+  - Derivation: `gdi32/dib.c` expands 5 bits to 8 as `(v<<3)|(v>>2)`, and
+    the RGB565 encoder keeps the top 5 or 6 bits. So red and blue stay as
+    they are, and green becomes `(g<<1)|(g>>4)`.
+  - The host test compares all 65536 inputs with the DIB engine.
+- **Direct3D.**
+  - The Wine 9.0 graphics lane (`third_party/wine9-d3d`) is ported, with
+    candidate DLLs and host scene evidence, but it is not in the image.
+  - Savage has no `PRESENT_PLANE`.
+  - Half-Life D3D therefore needs image integration, a per-process DirectDraw
+    choice, the Savage plane present, and the first PE32 execution.
+  - The status and staged directives are in
+    `build/codex/fx-hlfix-d3d-plan.md`.

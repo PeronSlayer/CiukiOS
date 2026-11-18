@@ -42,6 +42,7 @@ static int32_t w32_dispatch_record(struct trap_frame *tf, struct proc_thread *se
         tf->eax = (uint32_t)-EPERM; return -EPERM;
     }
     if (tf->edx || tf->esi || tf->edi || tf->ebp || tf->ecx < 16 || tf->ecx > 240) {
+        *operation = W32_REFUSED_RECORD;
         tf->eax = (uint32_t)-EINVAL; return -EINVAL;
     }
     struct uaddr *u = self->process->memory;
@@ -49,23 +50,16 @@ static int32_t w32_dispatch_record(struct trap_frame *tf, struct proc_thread *se
     uint32_t va = tf->ebx, bytes = tf->ecx;
     struct ua_pin pin;
     int err = ua_pin(u, &pin, va, bytes, true);
-    if (err) { tf->eax = (uint32_t)err; return err; }
+    if (err) { *operation = W32_REFUSED_RECORD; tf->eax = (uint32_t)err; return err; }
     err = copy_from_user(record, va, bytes);
+    bool copied = !err;
     if (!err) err = w32_record_validate(record, bytes, self->process->personality==PROC_WIN32);
+    w32_record_key(record, bytes, copied, !err, operation, action);  /* fx-hlfix */
     uint32_t status = 0;
     bool replaced = false;
     if (!err) {
         struct ciuki_w32_header *h = (void *)record;
-        *operation=h->operation;
         w32_latency_expect(g_current,record);
-        switch (h->operation) {
-        case W32_FILE: *action=((struct ciuki_w32_file_args *)record)->action; break;
-        case W32_OBJECT: *action=((struct ciuki_w32_object_args *)record)->action; break;
-        case W32_SYSTEM: *action=((struct ciuki_w32_system_args *)record)->action; break;
-        case W32_MESSAGE: *action=((struct ciuki_w32_message_args *)record)->action; break;
-        case W32_SERVICE: *action=((struct ciuki_w32_service_args *)record)->action; break;
-        case W32_LDT: *action=((struct ciuki_w32_ldt_args *)record)->action; break;
-        }
         switch (h->operation) {
         case W32_COMPAT: status=w32_compat_call(self,(void *)record);break;
         case W32_REPORT: status=w32_report_call(self,(void *)record);break;

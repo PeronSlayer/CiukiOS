@@ -126,6 +126,8 @@ class DirectDrawTests(unittest.TestCase):
     def test_process_exit_detach_never_calls_application_iunknown(self):self.execute('exit-private')
     def test_process_termination_detach_touches_no_state(self):self.execute('exit-terminate')
     def test_windowed_and_555_shims(self):self.execute('shims')
+    def test_555_conversion_exhaustive(self):
+        self.assertIn('PASS fx-hlfix 555 shim',self.execute('convert555'))
     def test_memory_exhaustion_recovery_and_allocation_failures(self):self.execute('memory')
     def test_independent_pixels_and_pinned_digests(self):
         folder=self.out/'frames';folder.mkdir(exist_ok=True)
