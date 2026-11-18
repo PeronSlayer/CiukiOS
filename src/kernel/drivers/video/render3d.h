@@ -289,6 +289,9 @@ int fbdev_render3d_resume(uint32_t);
 /* Inside enter/leave only: yields the presenter mutex, keeps the job's claim. */
 void fbdev_render3d_yield(void);
 int fbdev_render3d_prepare(uint32_t);
+/* fx-q3lease3: 2D for this generation ended without an accelerator and
+ * nothing re-arms it before the next mode change: prepare cannot succeed. */
+bool fbdev_render3d_mode_refused(uint32_t);
 void fbdev_render3d_prepared(void);
 /* A mode waiter requests cancellation; the pin remains valid for cleanup. */
 bool fbdev_render3d_interrupted(void);

@@ -580,6 +580,7 @@ int uc3d_owner_stop(struct uc_engine *engine)
     if (err) layout_key.valid=false;
     return err;
 }
+extern bool fbdev_render3d_mode_refused(uint32_t) __attribute__((weak));
 int uc3d_owner_prepare(uint32_t generation)
 {
     if (layout_key.valid && device.engine && (generation!=device.generation || !device.qualified) && !revalidation_pending && !probe_active) {
@@ -592,6 +593,8 @@ int uc3d_owner_prepare(uint32_t generation)
             ready=fbdev_render3d_prepare(generation);
             if (!ready) fbdev_render3d_prepared();
             else if (ready==-EBUSY) {
+                /* fx-q3lease3: a refused 2D activation never becomes ready. */
+                if (fbdev_render3d_mode_refused && fbdev_render3d_mode_refused(generation)) { ready=-ENODEV; break; }
                 if (device.engine->io.now(device.engine->io.ctx)>=until) { ready=-ETIMEDOUT; break; }
                 task_sleep_ms(1);
             }

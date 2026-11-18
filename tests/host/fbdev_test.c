@@ -556,6 +556,16 @@ static void power_stop_tests(void)
     CHECK(!fbdev_render3d_prepare(7) && fbdev_attempts_busy()); fbdev_render3d_prepared();
     accel_queued = true; CHECK(fbdev_attempts_busy()); accel_queued = false;
     CHECK(!fbdev_attempts_busy() && !locks);
+    /* fx-q3lease3: a mode whose 2D activation was refused (retained attempt)
+     * is reported as such, so a 3D owner stops its mode wait at once; a
+     * queued/initializing activation, an accelerator or another generation
+     * is not refused. */
+    acceleration = 0; accel_blocked = true; accel_initializing = false;
+    CHECK(fbdev_render3d_prepare(7) == -EBUSY && fbdev_render3d_mode_refused(7) && !fbdev_render3d_mode_refused(8));
+    accel_queued = true; CHECK(!fbdev_render3d_mode_refused(7)); accel_queued = false;
+    accel_initializing = true; CHECK(!fbdev_render3d_mode_refused(7)); accel_initializing = false;
+    acceleration = &ops; CHECK(!fbdev_render3d_mode_refused(7)); acceleration = 0;
+    accel_blocked = false; CHECK(!fbdev_render3d_mode_refused(7) && !locks);
     acceleration = 0; initialized = changing = render3d_shutdown = false;
     memset(&device, 0, sizeof(device)); memset(&reservation, 0, sizeof(reservation));
 }

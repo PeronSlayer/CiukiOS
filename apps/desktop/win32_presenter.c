@@ -46,8 +46,15 @@ int ciuki_win32_presenter_lease(struct desktop *d,uint32_t pid,int acquire,int m
         d->scanout_valid=d->frame_valid=0;d->cursor_valid=0;
         desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);
     }
-    fprintf(stderr,"[win32] display lease=%s pid=%u serial=%u token=%u generation=%u mode=%u result=%d\n",
-        acquire ? "grant" : "revoke",pid,generation,a.token,a.generation,a.mode,error);
+    /* fx-q3lease3: a revoke refused because the console belongs to the
+     * secure desktop is retried each second until it returns; record the
+     * first refusal of a tuple only. */
+    static uint32_t quiet_token;
+    bool quiet=!acquire && error==-EPERM && a.token && a.token==quiet_token;
+    quiet_token=!acquire && error==-EPERM ? a.token : 0;
+    if (!quiet)
+        fprintf(stderr,"[win32] display lease=%s pid=%u serial=%u token=%u generation=%u mode=%u result=%d\n",
+            acquire ? "grant" : "revoke",pid,generation,a.token,a.generation,a.mode,error);
     return error;
 }
 void desk_w32_presenter_poll(struct desktop *d)

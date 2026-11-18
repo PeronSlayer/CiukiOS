@@ -4315,6 +4315,22 @@ void desk_v3_revoke(struct desktop *d)
             desk_v3_pointer_release(d);
         }
         int transient=error==-ETIMEDOUT || error==-EAGAIN || error==-EINTR || error==-EBUSY;
+        /* fx-q3lease3 (trial log, Half-Life on upd9): Ctrl+Alt+Del revoked
+         * the lease in the kernel (present_lease=attention) and gave the
+         * console to the secure desktop. Until it returns, the kernel answers
+         * EPERM: this desktop is not the display owner, which says nothing
+         * about the driver. Counting it as a restore failure made the
+         * terminal state and a failing retry every second for the whole
+         * security screen (30 "restore=failed" records). Wait for the
+         * console at a 1 s pace without spending failures; the first retry
+         * after it returns completes the restore (Windows 98: the program
+         * gets WM_ACTIVATEAPP FALSE, the desktop repaints on return). */
+        if (error==-EPERM) {
+            if (d->v3_revoke_attempts<3) d->v3_revoke_attempts++;
+            now=d->time_ns ? d->time_ns() : d->now_ns;
+            d->v3_revoke_after=now+1000000000ull;
+            return;
+        }
         if (d->v3_revoke_attempts<3) d->v3_revoke_attempts++;
         if (!transient) d->v3_revoke_failures++;
         if (d->v3_revoke_failures>=3) {

@@ -45,6 +45,7 @@ static bool frame3, worker_running3;
 static uint64_t now3;
 /* fx-q3native: the img55 lease's 2D activation holds the display pin. */
 static unsigned busy72;
+static bool refused72; /* fx-q3lease3: 2D of the mode was refused (retained attempt) */
 static unsigned prepares3, paced_yields3, client_sleeps3, cost_queries3;
 static unsigned enumeration_queries;
 static ucontext_t mode_caller, mode_worker;
@@ -546,6 +547,8 @@ int fbdev_render3d_prepare_cancel(uint32_t generation,void (*cancel)(void))
 }
 int fbdev_render3d_prepare(uint32_t generation)
 { return fbdev_render3d_prepare_cancel(generation,0); }
+bool fbdev_render3d_mode_refused(uint32_t generation)
+{ return refused72 && generation==fb3.generation; }
 void fbdev_render3d_prepared(void) {
     assert(!locked3 && prepared3); prepared3=false;
     if (mode_bridge_active3) owner_mode_prepared();
@@ -1204,6 +1207,16 @@ int main(int argc,char **argv)
                     assert(now3-before>=SAVAGE3D_MODE_READY_US && now3-before<=SAVAGE3D_MODE_READY_US+2000 &&
                         !prepared3 && !engine3.render3d_qualified);
                     busy72=0; started=now3;
+                    /* fx-q3lease3, the upd9 trial sequence: the boot probe's
+                     * 3D BEGIN outlived its storage deadline, the retained
+                     * marker refused the lease mode's 2D activation, and the
+                     * game's QUERY/OPEN each waited the whole 2 s bound
+                     * (mode_ready -110, Mesa open refused after 6 s, grey
+                     * screen). A refused mode answers at once. */
+                    busy72=UINT32_MAX; refused72=true; before=now3;
+                    assert(savage3d_owner_prepare(fb3.generation)==-ENODEV);
+                    assert(now3-before<=2000 && !prepared3 && !engine3.render3d_qualified);
+                    refused72=false; busy72=0; started=now3;
                 }
                 busy72=3; prepares3=0; uint64_t before=now3;
                 assert(!savage3d_owner_prepare(fb3.generation));

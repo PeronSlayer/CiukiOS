@@ -766,6 +766,7 @@ static void log_registers(const struct pci_func *pci)
  * driver is completing a mode set. Only the client waits; the display
  * worker's attach keeps the immediate answer. A waiting client excludes
  * other callers from the admission branches for its duration. */
+extern bool fbdev_render3d_mode_refused(uint32_t) __attribute__((weak));
 static bool revalidation_waiting;
 static int revalidation_pin(uint32_t generation)
 {
@@ -777,6 +778,7 @@ static int revalidation_pin(uint32_t generation)
         if (probe_active || device.lost || !fb || fb->generation!=generation ||
             pending_fb.generation!=generation) { e=-ENODEV; break; }
         if (probe_now()-started>=SAVAGE3D_MODE_READY_US) { e=-ETIMEDOUT; break; }
+        if (fbdev_render3d_mode_refused && fbdev_render3d_mode_refused(generation)) { e=-ENODEV; break; }
         task_sleep_ms(1);
         e=fbdev_render3d_prepare(generation);
     }
@@ -864,6 +866,9 @@ static int owner_prepare(uint32_t generation,bool client)
             ready=fbdev_render3d_prepare(generation);
             if (!ready) fbdev_render3d_prepared();
             else if (ready==-EBUSY) {
+                /* fx-q3lease3: 2D of this mode was refused; it cannot become
+                 * ready in this bound. Answer at once (-ENODEV: software). */
+                if (fbdev_render3d_mode_refused && fbdev_render3d_mode_refused(generation)) { ready=-ENODEV; break; }
                 if (probe_now()>=until) { ready=-ETIMEDOUT; break; }
                 task_sleep_ms(1);
             }
