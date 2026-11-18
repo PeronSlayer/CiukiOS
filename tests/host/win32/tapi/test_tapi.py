@@ -94,7 +94,7 @@ class TelephonyTests(unittest.TestCase):
             self.assertGreater(len(names), 150)
             self.assertEqual([n for n in names if n not in exports], [])
             self.assertIn('internalConfig', exports)
-            self.assertEqual(record['version'], [0, 0, 0, 0])
+            self.assertEqual(record['version'], [4, 10, 0, 2222])  # fx-inst-sysfacts: Windows 98 SE
             imported = {row['dll'].lower() for row in census.inspect(image)['imports']}
             self.assertLessEqual(imported, {'kernel32.dll', 'user32.dll', 'advapi32.dll', 'comctl32.dll'})
             for program in tapi32.build_programs(temp):

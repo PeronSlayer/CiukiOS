@@ -618,6 +618,13 @@ class Session:
         h = self.handles.pop(handle)
         if h.kind == 7:
             os.close(h.value)
+            if h.flags & 0x04000000 and not any(other.kind == 7 and other.name == h.name
+                                                 for session in self.service.sessions
+                                                 for other in session.handles.values()):
+                try:
+                    os.unlink(h.name)
+                except FileNotFoundError:
+                    pass
         if h.kind in (3, 4) and h.name:
             if not any(other.value is h.value for session in self.service.sessions
                        for other in session.handles.values()):
@@ -817,6 +824,19 @@ class Session:
         writing = action in (8, 9, 10, 11, 12, 13) or (action == 1 and
             (bool(a[10] & 0x40000000) or a[12] in (1, 2, 4, 5)))
         name = self.string(raw, path)
+        # As the kernel (src/kernel/proc/win32/files.c open_always_read,
+        # fx-installers): OPEN_ALWAYS (4) for reading an existing file opens
+        # it without writing, also on a read-only CD; only creating a missing
+        # file writes. Setup self-extractors open their own image this way
+        # (fx-instcensus: InstallShield SFX on D: failed with 19).
+        open_always_read = (action == 1 and a[12] == 4 and not a[10] & 0x40010000 and
+                            not a[13] & 0x04000000 and name is not None)
+        if open_always_read:
+            try:
+                open_always_read = self.path(name, False).exists()
+            except OSError:
+                open_always_read = False
+            writing = writing and not open_always_read
         p = self.path(name, writing) if name is not None else None
         def output(data):
             if not offset or offset > len(raw) or len(data) > count or count > len(raw) - offset:
@@ -824,9 +844,10 @@ class Session:
             raw[offset:offset + len(data)] = data
         a[16], a[17] = 0, 0
         if action == 1:
-            if a[13] & 0x04000000:
-                a[17] = 120  # H1 explicitly refuses FILE_FLAG_DELETE_ON_CLOSE.
-                return
+            # fx-instcensus: FILE_FLAG_DELETE_ON_CLOSE as the kernel does
+            # (files.c delete_on_close): the file goes when its last handle
+            # closes. NSIS 2.x opens its unpacked data block that way; the
+            # earlier refusal (120) ended every NSIS setup with exit 2.
             access, share, disposition = a[10:13]
             exists = p.exists()
             if disposition not in range(1, 6):
@@ -840,7 +861,7 @@ class Session:
                         return
             flags = os.O_RDWR if access & 0x40000000 and access & 0x80000000 else os.O_WRONLY if access & 0x40000000 else os.O_RDONLY
             flags |= {1: os.O_CREAT | os.O_EXCL, 2: os.O_CREAT | os.O_TRUNC,
-                      3: 0, 4: os.O_CREAT, 5: os.O_TRUNC}[disposition]
+                      3: 0, 4: 0 if open_always_read else os.O_CREAT, 5: os.O_TRUNC}[disposition]
             try:
                 fd = os.open(p, flags, 0o600)
             except FileExistsError:

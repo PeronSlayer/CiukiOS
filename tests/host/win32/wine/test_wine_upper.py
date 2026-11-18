@@ -452,8 +452,13 @@ def store_rows(store, reused, ntdll=None):
                          int.from_bytes(raw[pe + 80:pe + 84], 'little'), [0, 0, 0, 0]))
             continue
         rows.append((d['name'], str(CORE / d['path']), d['sha256'], d['base'], d['size'], d['version']))
+    # fx-inst-sysfacts: the reused PEs answer GetFileVersionInfo with the
+    # versions the image's staged store gives them (upper_dlls.stage_reused).
+    from scripts.win32 import win98_versions
     rows += [(n, str(BUILD / 'pe' / n), RECORD['dlls'][n]['sha256'], RECORD['dlls'][n]['base'],
-              RECORD['dlls'][n]['size_of_image'], [0, 0, 0, 0]) for n in reused]
+              RECORD['dlls'][n]['size_of_image'],
+              win98_versions.staged(n, upper_dlls.pe_version((BUILD / 'pe' / n).read_bytes())))
+             for n in reused]
     return rows
 
 

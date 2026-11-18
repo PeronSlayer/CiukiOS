@@ -79,8 +79,9 @@ static void files(void){
         a.header=HEADER(W32_FILE,a);call(&a,sizeof(a));assert(a.error==5);
     }
     close_handle(handle);
+    /* fx-instcensus: FILE_FLAG_DELETE_ON_CLOSE opens (the kernel supports it). */
     a=(struct ciuki_w32_file_args){.action=W32_F_OPEN,.path=PTR(path),.access=0x40000000,.disposition=2,.flags=0x04000000};
-    a.header=HEADER(W32_FILE,a);call(&a,sizeof(a));assert(a.error==120);
+    a.header=HEADER(W32_FILE,a);call(&a,sizeof(a));assert(!a.error);close_handle(a.result);
 }
 static void objects(void){
     WCHAR name[]={'C','i','u','k','i',0};

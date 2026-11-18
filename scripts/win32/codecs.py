@@ -170,7 +170,8 @@ def build(out, base=0x72000000, flags=None):
         remainder = out/(module+'-unsupported.c'); remainder.write_text('\n'.join(fallback)+'\n')
         obj = out/(module+'-unsupported.obj'); run(['clang', *flags, '-c', remainder, '-o', obj]); objects.append(obj)
         definition = out/(name+'.def'); definition.write_text('LIBRARY '+name+'\nEXPORTS\n'+''.join(exports))
-        rc = out/(module+'-version.rc');rc.write_text('LANGUAGE 9,1\n1 VERSIONINFO\nFILEVERSION 1,0,0,0\nPRODUCTVERSION 1,0,0,0\nFILEFLAGSMASK 0x3f\nFILEFLAGS 0\nFILEOS 0x40004\nFILETYPE 2\nBEGIN\nEND\n')
+        from scripts.win32 import win98_versions  # fx-inst-sysfacts
+        rc = out/(module+'-version.rc');rc.write_text(win98_versions.apply(name, 'LANGUAGE 9,1\n1 VERSIONINFO\nFILEVERSION 1,0,0,0\nPRODUCTVERSION 1,0,0,0\nFILEFLAGSMASK 0x3f\nFILEFLAGS 0\nFILEOS 0x40004\nFILETYPE 2\nBEGIN\nEND\n'))
         res = out/(module+'-version.res');run(['llvm-rc','/fo',res,rc])
         image = out/name
         run(['lld-link','/machine:x86','/dll','/noentry','/nodefaultlib','/safeseh:no',

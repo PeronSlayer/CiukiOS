@@ -262,7 +262,10 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
                 self.sessions.append(result)
                 return result
 
-        def start(self, image, command, cwd='C:\\WINDOWS\\TEMP', flags=0):
+        def start(self, image, command, cwd='C:\\WINDOWS\\TEMP', flags=0, desktop=True):
+            # Every child gets the game-exec desktop here (a program on the
+            # image's desktop starts its children there too); `desktop` is
+            # the base Services.start keyword a spawn passes (fx-instcensus).
             source = Session(self, 0, cwd).path(image)
             with source.open('rb') as f:
                 dos = f.read(64)

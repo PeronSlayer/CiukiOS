@@ -29,7 +29,9 @@ def build(out=None):
             mspack=['-DMSPACK_NO_DEFAULT_SYSTEM','-DSIZEOF_OFF_T=8','-I'+str(core/'lz32/compat'),'-I'+str(core/'lz32/mspack')]
             if source.name=='lzxd.c':mspack+=['-Wno-unused-parameter','-Wno-sign-compare']
         subprocess.run(['clang',*flags,*mspack,'-c',str(source),'-o',str(obj)],check=True);objects.append(str(obj))
-    subprocess.run(['llvm-rc','/fo',str(out/'version.res'),str(core/'ntdll/version.rc')],check=True)
+    from scripts.win32 import win98_versions  # fx-inst-sysfacts: Windows 98 SE file versions
+    (out/'ntdll-version.rc').write_text(win98_versions.apply('ntdll.dll',(core/'ntdll/version.rc').read_text()))
+    subprocess.run(['llvm-rc','/fo',str(out/'version.res'),str(out/'ntdll-version.rc')],check=True)
     subprocess.run(['lld-link','/machine:x86','/dll','/entry:CiukiDllMain@12','/nodefaultlib','/safeseh:no',
         '/base:0x70000000','/subsystem:windows,4.0','/osversion:4.0','/timestamp:0','/incremental:no',
         '/def:'+str(core/'ntdll/ntdll.def'),'/export:CiukiProcessStart=_CiukiProcessStart@4',
@@ -149,6 +151,11 @@ def build(out=None):
     from scripts.win32 import wab32
     wab_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
     store['dlls']=[d for d in store['dlls'] if d['name']!='wab32.dll']+[wab32.build(out,wab_base,flags)]
+    # fx-inst-sysfacts: SHFOLDER.DLL (Windows 98 SE with IE 5), forwarders to
+    # SHELL32; appended last so that no earlier builtin base moves.
+    from scripts.win32 import shfolder
+    shfolder_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
+    store['dlls']=[d for d in store['dlls'] if d['name']!='shfolder.dll']+[shfolder.build(out,shfolder_base,flags)]
     if outgrown:
         offline_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
         store['dlls']=[d for d in store['dlls'] if d['name']!='wsock32.dll']+[kernel32.build_offline(out,offline_base,flags)]

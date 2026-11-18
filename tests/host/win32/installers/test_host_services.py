@@ -173,11 +173,16 @@ class HostServiceTests(unittest.TestCase):
         self.assertEqual(call(s, h.FILE, {4: 8, 5: opened[16], 13: 1})[0][17], 0)
         self.assertFalse(s.path('C:\\WINDOWS\\TEMP\\literal (deleted)').stat().st_mode & 0o222)
 
-    def test_delete_on_close_is_explicitly_refused(self):
-        reply, _ = call(self.session, h.FILE, {4: 1, 10: 0x40000000, 12: 2, 13: 0x04000000},
+    def test_delete_on_close_removes_the_file_with_its_last_handle(self):
+        # fx-instcensus: as the kernel (files.c delete_on_close); NSIS 2.x
+        # opens its unpacked data block this way.
+        reply, _ = call(self.session, h.FILE, {4: 1, 10: 0xc0000000, 12: 2, 13: 0x04000000},
                         [(6, 'C:\\WINDOWS\\TEMP\\delete-on-close')])
-        self.assertEqual(reply[17], 120)
-        self.assertFalse(self.session.path('C:\\WINDOWS\\TEMP\\delete-on-close').exists())
+        self.assertEqual(reply[17], 0)
+        path = self.session.path('C:\\WINDOWS\\TEMP\\delete-on-close')
+        self.assertTrue(path.exists())
+        self.assertEqual(call(self.session, h.OBJECT, {4: 3, 6: reply[16]})[0][15], 0)
+        self.assertFalse(path.exists())
         self.assertFalse(self.session.handles)
 
     def test_teardown_continues_after_child_and_tree_cleanup_errors(self):

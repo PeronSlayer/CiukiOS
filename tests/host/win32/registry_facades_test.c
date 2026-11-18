@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 extern uint32_t GetFileVersionInfoSizeA(const char *,uint32_t *);
 extern int GetFileVersionInfoA(const char *,uint32_t,uint32_t,void *);
@@ -23,8 +24,31 @@ extern int32_t LZCopy(int32_t,int32_t);
 extern int32_t LZInit(int32_t);
 extern void LZClose(int32_t);
 extern int GetExpandedNameA(char *,char *);
+/* fx-inst-sysfacts: the loader's builtin table in the host model: VERSION.DLL
+ * is a builtin at 4.10.2222 (Windows 98 SE). */
+int w32_builtin_version(const char *path,uint16_t out[4])
+{
+    const char *base=path;for(const char *p=path;*p;p++)if(*p=='\\'||*p=='/')base=p+1;
+    if(strcasecmp(base,"version.dll"))return 0;
+    out[0]=4;out[1]=10;out[2]=0;out[3]=2222;return 1;
+}
+static void builtin_paths(void)
+{
+    uint8_t b[256];void *out;uint32_t n,h;
+    static const char *const system[]={"version.dll","C:\\WINDOWS\\SYSTEM\\VERSION.DLL","c:/windows/system32/version.dll",
+                                       "C:\\System\\Win32\\version.dll","C:\\CiukiOS\\System\\Win32\\version.dll"};
+    for(unsigned i=0;i<sizeof(system)/sizeof(*system);i++){
+        assert(GetFileVersionInfoSizeA(system[i],&h)==192);
+        assert(GetFileVersionInfoA(system[i],0,sizeof(b),b)&&VerQueryValueA(b,"\\",&out,&n)&&n==52);
+        assert(w32_u32((uint8_t *)out+8)==(4u<<16|10u)&&w32_u32((uint8_t *)out+12)==2222u);
+    }
+    /* A bundled copy elsewhere is the file itself (absent here: not found). */
+    assert(!GetFileVersionInfoSizeA("Z:\\REDIST\\VERSION.DLL",&h));
+    assert(!GetFileVersionInfoSizeA("C:\\WINDOWS\\SYSTEMX\\VERSION.DLL",&h));
+}
 void version_tests(const char *image)
 {
+    builtin_paths();
     uint32_t ignored=99,size=GetFileVersionInfoSizeA(image,&ignored);assert(size>100&&ignored==0);
     uint8_t *bytes=malloc(size);assert(bytes);
     /* fx-installers: Microsoft Learn GetFileVersionInfo truncates to a short buffer. */

@@ -16,7 +16,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-from scripts.win32 import census, dx_level, stubs, wine_audit
+from scripts.win32 import census, dx_level, stubs, wine_audit, win98_versions
 
 WINE_MODULES = ('comctl32', 'comdlg32', 'shell32', 'shlwapi', 'ole32',
                 'combase', 'oleaut32', 'rpcrt4', 'riched20', 'riched32',
@@ -525,7 +525,7 @@ def stage_reused(folder, store, pe_dir=None):
         shutil.copyfile(source, out / name)
         raw = (out / name).read_bytes()
         row = {'name': name, 'path': name, 'base': entry['base'], 'size': entry['size_of_image'],
-               'sha256': entry['sha256'], 'version': pe_version(raw),
+               'sha256': entry['sha256'], 'version': win98_versions.staged(name, pe_version(raw)),
                'license': entry['license'], 'wine_reused': True, 'origin': STAGED_ORIGIN}
         if name in replaced:
             row['replaces_census_placeholder_sha256'] = replaced[name]

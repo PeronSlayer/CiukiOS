@@ -122,17 +122,21 @@ uint32_t h1_installer_server(const void *in,uint32_t n,void *out,uint32_t cap,ui
 static struct allocation {uint32_t at,bytes,protect;} regions[512];
 /* setupapi's INF parser uses an unnamed, read-only section and keeps the
  * view after NtClose(section). Own the snapshot and the view separately. */
-static struct {uint8_t *data;uint32_t bytes,handle;} sections[128];
+static struct {uint8_t *data;uint32_t bytes,handle,copy;} sections[128];
 static struct {void *data;uint32_t bytes;} views[128];
 static uint32_t section_generation;
 static int32_t readonly_section(struct ciuki_w32_section_args *a){
     a->error=0;a->result=0;
-    if(a->kind!=W32_SEC_FILE || a->protect!=W32_PAGE_READONLY || a->name){a->error=120;return 0;}
+    /* fx-instcensus: PAGE_WRITECOPY too (the kernel's sections.c accepts
+     * it): setup self-extractors map their package copy-on-write. */
+    if(a->kind!=W32_SEC_FILE || (a->protect!=W32_PAGE_READONLY && a->protect!=W32_PAGE_WRITECOPY) || a->name){a->error=120;return 0;}
     struct ciuki_w32_file_info info;
     struct ciuki_w32_file_args f={.header={1,sizeof(f),W32_FILE,0},.action=W32_F_STAT,.handle=a->file,.buffer=PTR(&info),.bytes=sizeof(info)};
     int32_t e=record(&f,sizeof(f));if(e)return e;if(f.error){a->error=f.error;return 0;}
     uint32_t n=a->bytes?a->bytes:info.size_low;
-    if(info.size_high || !n || n>info.size_low || n>16u*1024u*1024u){a->error=87;return 0;}
+    /* fx-instcensus: PackageForTheWeb maps its whole package (98 MB for a
+     * game demo); the copy stays bounded by the run's memory cap. */
+    if(info.size_high || !n || n>info.size_low || n>256u*1024u*1024u){a->error=87;return 0;}
     for(unsigned i=0;i<128;i++)if(!sections[i].data){
         uint8_t *data=host.services.alloc(&host,n);if(!data){a->error=8;return 0;}
         for(uint32_t at=0;at<n;){
@@ -143,7 +147,7 @@ static int32_t readonly_section(struct ciuki_w32_section_args *a){
             if(e || f.error || f.result!=count){host.services.free(&host,data,n);a->error=f.error?f.error:30;return e;}
             at+=count;
         }
-        sections[i].data=data;sections[i].bytes=n;
+        sections[i].data=data;sections[i].bytes=n;sections[i].copy=a->protect==W32_PAGE_WRITECOPY;
         sections[i].handle=0x50000000u+(++section_generation)*4u;a->result=sections[i].handle;return 0;
     }
     a->error=8;return 0;
@@ -155,11 +159,12 @@ static int32_t readonly_view(struct ciuki_w32_view_args *a){
             uint32_t offset=a->offset_lo,n=a->bytes;
             if(a->offset_hi || (offset&65535u) || offset>=sections[i].bytes){a->error=87;return 0;}
             if(!n)n=sections[i].bytes-offset;
-            if(n>sections[i].bytes-offset || a->access!=W32_FILE_MAP_READ){a->error=5;return 0;}
+            int copy=a->access==W32_FILE_MAP_COPY && sections[i].copy;
+            if(n>sections[i].bytes-offset || (a->access!=W32_FILE_MAP_READ && !copy)){a->error=5;return 0;}
             for(unsigned v=0;v<128;v++)if(!views[v].data){
                 void *p=host.services.map(&host,a->address,n,a->address!=0);if(!p){a->error=8;return 0;}
                 w32_copy(p,sections[i].data+offset,n);
-                if(!host.services.protect(&host,p,(n+4095u)&~4095u,1)){
+                if(!host.services.protect(&host,p,(n+4095u)&~4095u,copy?3:1)){
                     host.services.unmap(&host,p,n);a->error=5;return 0;}
                 views[v].data=p;views[v].bytes=n;a->result=PTR(p);return 0;
             }

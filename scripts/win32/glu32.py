@@ -62,7 +62,8 @@ def build(out, base=0x76100000, flags=None):
     definition = out/'glu32.def'
     definition.write_text('LIBRARY glu32.dll\nEXPORTS\n'+''.join(f' {n}={v}\n' for n, v in sorted(exports.items())))
     rc = objdir/'version.rc'
-    rc.write_text('1 VERSIONINFO\nFILEVERSION 0,0,0,0\nPRODUCTVERSION 0,0,0,0\nFILEFLAGSMASK 0x3f\nFILEFLAGS 0\nFILEOS 0x40004\nFILETYPE 2\nBEGIN\nEND\n')
+    from scripts.win32 import win98_versions  # fx-inst-sysfacts
+    rc.write_text(win98_versions.apply('glu32.dll', '1 VERSIONINFO\nFILEVERSION 0,0,0,0\nPRODUCTVERSION 0,0,0,0\nFILEFLAGSMASK 0x3f\nFILEFLAGS 0\nFILEOS 0x40004\nFILETYPE 2\nBEGIN\nEND\n'))
     res = rc.with_suffix('.res')
     subprocess.run(['llvm-rc', '/fo', str(res), str(rc)], check=True)
     image = out/'glu32.dll'

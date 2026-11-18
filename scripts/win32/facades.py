@@ -135,7 +135,7 @@ def build(out):
         if not set(coverage[dll]) <= actual:
             raise ValueError('missing census exports')
         store['dlls'].append({'name':dll,'path':dll,'base':base,'size':pe.size,
-                              'sha256':hashlib.sha256(raw).hexdigest(),'version':[0,0,0,0]})
+                              'sha256':hashlib.sha256(raw).hexdigest(),'version':stubs.image_version(raw)})
         base += (pe.size+65535)&~65535
     (out/'builtin-store.json').write_text(json.dumps(store,indent=2,sort_keys=True)+'\n')
     # f5-20A: every decision of config/wine-upper.json owned by these DLLs.
