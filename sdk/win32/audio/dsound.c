@@ -1174,6 +1174,7 @@ static uint32_t API duplex_add(struct duplex *d) {
   return r;
 }
 typedef uint32_t(API *release_fn)(void *);
+#define VSLOT(o, n) ((*(const void *const *const *)(o))[n])
 static uint32_t API duplex_release(struct duplex *d) {
   CiukiAudioLock();
   uint32_t r = --d->refs;
@@ -1188,7 +1189,7 @@ static uint32_t API duplex_release(struct duplex *d) {
   CiukiAudioUnlock();
   if (!r) { /* devices are released outside the audio lock, as they take it */
     if (capture)
-      (*(release_fn const *)(*(const void *const *)capture + 2))(capture);
+      ((release_fn)VSLOT(capture, 2))(capture);
     if (render)
       release(render);
   }
@@ -1221,18 +1222,18 @@ static int32_t API duplex_initialize(struct duplex *d, const struct guid *captur
   if (!r)
     r = CiukiCaptureCreate(capture_id, &capture, 0, 1);
   if (!r)
-    r = (*(create_capture_fn const *)(*(const void *const *)capture + 3))(capture, capture_desc, &cbuf, 0);
+    r = ((create_capture_fn)VSLOT(capture, 3))(capture, capture_desc, &cbuf, 0);
   if (!r) {
     typedef int32_t(API * query_fn)(void *, const struct guid *, void **);
-    r = (*(query_fn const *)(*(const void *const *)cbuf))(cbuf, &iid_capture_buffer8, &cbuf8);
+    r = ((query_fn)VSLOT(cbuf, 0))(cbuf, &iid_capture_buffer8, &cbuf8);
   }
   if (cbuf) /* the 8 interface (when obtained) keeps the buffer alive */
-    (*(release_fn const *)(*(const void *const *)cbuf + 2))(cbuf);
+    ((release_fn)VSLOT(cbuf, 2))(cbuf);
   if (r) {
     if (cbuf8)
-      (*(release_fn const *)(*(const void *const *)cbuf8 + 2))(cbuf8);
+      ((release_fn)VSLOT(cbuf8, 2))(cbuf8);
     if (capture)
-      (*(release_fn const *)(*(const void *const *)capture + 2))(capture);
+      ((release_fn)VSLOT(capture, 2))(capture);
     if (rbuf)
       release(rbuf);
     if (render)

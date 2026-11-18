@@ -6,9 +6,39 @@
 
 #define FIRST_FD 1800u
 static struct { int open, capture, running; uint64_t accepted; } streams[8];
+/* /dev/mixer: the runtime opens it to enumerate endpoints (wa_output_endpoint,
+ * wa_capture_endpoint) and to read the master volume. This device model has
+ * no endpoint identities: ENUM_ENDPOINT answers like a legacy native service
+ * (one default device), the master volume is full. */
+#define MIXER_FIRST_FD 1900u
+static int mixers[8];
 
 int h1_audio_syscall(uint32_t call, uint32_t a, uint32_t b, uint32_t c,
                      uint32_t d, int32_t *out) {
+    if (call == CIUKI_SYS_OPEN && a && !w32_strcmp((const char *)(uintptr_t)a, "/dev/mixer")) {
+        for (unsigned i = 0; i < 8; i++) {
+            if (mixers[i]) continue;
+            mixers[i] = 1;
+            *out = MIXER_FIRST_FD + i;
+            return 1;
+        }
+        *out = -24;
+        return 1;
+    }
+    if (a >= MIXER_FIRST_FD && a < MIXER_FIRST_FD + 8 && mixers[a - MIXER_FIRST_FD] &&
+        (call == CIUKI_SYS_CLOSE || call == CIUKI_SYS_DEVCTL)) {
+        if (call == CIUKI_SYS_CLOSE) {
+            mixers[a - MIXER_FIRST_FD] = 0;
+            *out = 0;
+        } else if (b == MIXER_GET_MASTER && d == sizeof(struct ciuki_mixer_master)) {
+            struct ciuki_mixer_master *m = (void *)(uintptr_t)c;
+            m->left = m->right = 100;
+            *out = 0;
+        } else {
+            *out = -22; /* MIXER_ENUM_ENDPOINT and the rest: legacy service, one default */
+        }
+        return 1;
+    }
     if (call == CIUKI_SYS_OPEN) {
         if (!a || w32_strcmp((const char *)(uintptr_t)a, "/dev/audio"))
             return 0;

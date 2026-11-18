@@ -120,3 +120,19 @@ dsound_com.h`, used by the H1 route and the guest) calls it by name in both mode
 (NULL out, aggregation, device error with no leaked object, `DllCanUnloadNow` clean). The device-backed route could not be
 verified on this host: it already fails at the pre-existing first `Initialize` step (line 69 of the probe) without any of
 these changes, so the success path (create, second Initialize, release order, unload accounting) needs the lead's run.
+
+## Round 4
+
+`test_audio.test_real_pe_com_activation` exited 69 (probe line 69, the working-device DirectSound `Initialize`).
+Cause: the H1 audio device model (`tests/host/win32/audio/h1_audio.c`) only knew `/dev/audio`. The runtime's endpoint
+resolution (`wa_output_endpoint` in `sdk/win32/audio/runtime.c`) opens `/dev/mixer` and sends `MIXER_ENUM_ENDPOINT` before
+any output is acquired; with `/dev/mixer` unopenable the acquire returned error 2 and `Initialize` gave DSERR_NODRIVER
+(the DirectSound code is correct). Not a stale upper-DLL pin: the run reached PE execution. Fix: the model now serves
+`/dev/mixer` as a legacy native service (the runtime's documented path: `MIXER_ENUM_ENDPOINT` answers -22, one default
+device; `MIXER_GET_MASTER` full volume). The test also honours `CIUKI_IS5_UPPER` (read-only cache of the qualified PEs), as
+`test_is5boot` does.
+Running the success path then exposed a real bug in round 3: `duplex_initialize`/`duplex_release` indexed COM vtables with
+pointer arithmetic on `const void *` (byte offsets), so the capture object's method pointer was garbage (access violation).
+Now `VSLOT(object, slot)`. The probe's full-duplex block passes end to end under PE execution: create, aggregation and NULL
+checks, second Initialize DSERR_ALREADYINITIALIZED with NULL outputs, QueryInterface refusal, buffer release, unload
+accounting (1 while the object lives, 0 after), capture/playback opens balanced with closes.
