@@ -1190,6 +1190,12 @@ int desk_ignore_sigpipe(void);
 int desk_add_client(struct desktop *, int channel);
 void desk_drop_client(struct desktop *, int index);
 void desk_receive(struct desktop *, int index, const struct ciuki_message *);
+/* fx-q3perf4: what the desktop serves while a full-screen present lease is
+ * held (Windows 98: an exclusive DirectX/GL application owns the display and
+ * the shell is idle). Messages from the lease holder by opcode, from other
+ * clients, and input events, per 2 s sample; zero when no lease was held. */
+void desk_lease_input(const struct desktop *) __attribute__((weak));
+int desk_lease_record_line(char *, size_t, uint64_t window_ns) __attribute__((weak));
 void desk_receive_turn(struct desktop *, int index,
     int (*receive)(int, struct ciuki_message *, uint32_t));
 void desk_queue(struct desktop *, int index, const struct ciuki_message *);

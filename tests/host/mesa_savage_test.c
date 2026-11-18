@@ -50,6 +50,73 @@ static void initial_scissor(void) {
     mesa_drm_destroy(m.drm);
     puts("New DRM client: first zero-control 1x1 clip replaces previous hardware scissor PASS");
 }
+/* fx-q3perf4: the preflight validates targets once per STATE command and
+ * each vertex once per command buffer and layout, with the same rejections
+ * (stats counters; on the old preflight a 50-draw indexed buffer cost 50
+ * target checks and 3000 vertex checks). */
+static unsigned memo_buffer(drm_savage_cmd_header_t *commands,const struct mesa_drm_config *c,
+                            unsigned draws,unsigned per_draw,unsigned vertices,uint32_t dest)
+{
+    unsigned at=0;
+    commands[at].state.cmd=SAVAGE_CMD_STATE;commands[at].state.start=0x33;commands[at].state.count=4;
+    uint32_t *regs=(uint32_t *)(commands+at+1);
+    regs[0]=(c->depth>>11)|(20u<<25)|0x80000000u; regs[1]=dest; regs[2]=regs[3]=0;
+    at+=3;
+    for(unsigned d=0;d<draws;d++) {
+        commands[at].idx.cmd=SAVAGE_CMD_VB_IDX;commands[at].idx.prim=SAVAGE_PRIM_TRILIST;commands[at].idx.count=(uint16_t)per_draw;
+        uint16_t *indices=(uint16_t *)(commands+at+1);
+        for(unsigned i=0;i<per_draw;i++) indices[i]=(uint16_t)((d*7u+i)%vertices);
+        at+=1+(per_draw+3)/4;
+    }
+    return at;
+}
+static void preflight_memo(void) {
+    struct mock m={0}; struct mesa_drm_config c=layout();
+    struct mesa_drm_host host={&m,allocate,deallocate,submit,NULL,NULL};
+    m.drm=mesa_drm_create(&host,&c); assert(m.drm && !mesa_drm_start(m.drm));
+    drm_savage_init_t init_args=init(&c); assert(!control(&m,DRM_SAVAGE_BCI_INIT,&init_args,sizeof(init_args)));
+    static drm_savage_cmd_header_t commands[1024];
+    static uint32_t vertices[40*10];
+    memset(commands,0,sizeof(commands)); memset(vertices,0,sizeof(vertices));
+    const uint32_t front=((c.front>>11)<<8)|20u|0x80000000u;
+    struct drm_clip_rect clip={0,0,640,480};
+    unsigned size=memo_buffer(commands,&c,50,60,40,front);
+    drm_savage_cmdbuf_t b={.cmd_addr=commands,.size=size,.vb_addr=vertices,.vb_size=sizeof(vertices),.vb_stride=10,.box_addr=&clip,.nbox=1};
+    struct mesa_drm_stats before,after; mesa_drm_get_stats(m.drm,&before);
+    assert(!control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b)));
+    mesa_drm_get_stats(m.drm,&after);
+    if(after.target_checks-before.target_checks!=1 || after.vertex_checks-before.vertex_checks!=40 || after.draws-before.draws!=50) {
+        printf("preflight memo: targets=%llu vertices=%llu draws=%llu\n",(unsigned long long)(after.target_checks-before.target_checks),
+            (unsigned long long)(after.vertex_checks-before.vertex_checks),(unsigned long long)(after.draws-before.draws));abort();}
+    /* A new command buffer validates every vertex again. */
+    before=after; assert(!control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b)));
+    mesa_drm_get_stats(m.drm,&after); assert(after.vertex_checks-before.vertex_checks==40);
+    /* A vertex first named by the last draw is still checked: NaN rejects. */
+    vertices[39*10]=0x7fc00000u; unsigned submits=m.submits;
+    assert(control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22 && m.submits==submits);
+    vertices[39*10]=0;
+    /* Another layout (skip mask) of an already proven vertex checks again:
+     * dword 5 is the unchecked specular colour without skip, but s0 once
+     * field 1 (rhw) is skipped (skip 0x02), where it must be finite. */
+    memset(commands,0,sizeof(commands));
+    size=memo_buffer(commands,&c,2,3,3,front);
+    commands[3+2].idx.skip=0x02;
+    vertices[2*10+5]=0x7f800000u; /* Inf in a slot only the second layout validates */
+    b.size=size; b.vb_size=3*10*4;
+    submits=m.submits;
+    assert(control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22 && m.submits==submits);
+    commands[3+2].idx.skip=0; assert(!control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))); /* first layout alone passes */
+    vertices[2*10+5]=0;
+    /* A STATE command between draws revalidates the target: an invalid
+     * destination after valid draws rejects the whole buffer. */
+    memset(commands,0,sizeof(commands));
+    unsigned first=memo_buffer(commands,&c,3,3,3,front);
+    unsigned second=memo_buffer(commands+first,&c,1,3,3,0u);
+    b.size=first+second; submits=m.submits;
+    assert(control(&m,DRM_SAVAGE_BCI_CMDBUF,&b,sizeof(b))==-22 && m.submits==submits);
+    mesa_drm_destroy(m.drm);
+    puts("Preflight memo: 50 indexed draws cost 1 target and 40 vertex checks (was 50 and 3000); new buffers, layouts and STATE commands validate again PASS");
+}
 extern int cm_option_set(void *,const char *,int);
 static void option_defaults(void) {
     const char *xml="<driinfo><option name=\"other_family_bool\" type=\"bool\" default=\"true\"/>"
@@ -277,6 +344,7 @@ int main(int argc,char **argv) {
     setbuf(stdout,NULL);
     if(argc==2 && !strcmp(argv[1],"scissor")) { initial_scissor(); return 0; }
     if(argc==1) initial_scissor();
+    if(argc==1) preflight_memo();
     if(argc==1) clear_frames();
     if(argc==1) rgb565_frame();
     if(argc==1) agp_heap_frame();

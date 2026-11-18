@@ -933,6 +933,7 @@ void desk_input_unfiltered(struct desktop *d, const struct ciuki_input_event *in
 }
 void desk_input(struct desktop *d, const struct ciuki_input_event *in)
 {
+    if (desk_lease_input) desk_lease_input(d);
     /* Observe physical edges before accessibility consumes a key (for
      * example Alt+Shift+PrintScreen). Replayed/sticky modifier events must
      * neither hide the intervening key nor create a second layout gesture. */

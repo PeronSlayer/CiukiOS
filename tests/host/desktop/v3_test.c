@@ -1167,6 +1167,29 @@ static void hl_application_lease(void)
     d.clients[launcher].v3_lease_wanted=0; desk_v3_revoke(&d); flush(); cleanup();
     puts("PASS fx-hlvideo: lease belongs to the active application (engine window, own dialog, CDS(NULL) carrier, regrant from another window)");
 }
+/* fx-q3perf4: the lease record names what the desktop serves while a
+ * full-screen program holds the display (messages of the holder by opcode,
+ * of other clients, input events), once per sample, nothing without a lease. */
+static void lease_cost_trace(void)
+{
+    setup(); int root=peer(10,42), a=create(root,20,1,1,0,0); d.v3_lease=lease; desk_focus(&d,a);
+    char line[200];
+    (void)desk_lease_record_line(line,sizeof(line),2000000000ull);           /* forget the setup */
+    key(0x1e,1); key(0x1e,0);
+    assert(!desk_lease_record_line(line,sizeof(line),2000000000ull));         /* no lease: nothing */
+    request_lease(root,1); assert(d.v3_lease_state==1);
+    (void)desk_lease_record_line(line,sizeof(line),2000000000ull);
+    key(0x1e,1); key(0x1e,0); key(0x1e,1); key(0x1e,0);
+    struct ciuki_message m; msg(&m,DESK_V3_LEASE,16,1,1); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+16,1); desk_put32(m.data+20,320); desk_put32(m.data+24,200); desk_put32(m.data+28,8);
+    (void)desk_v3_receive(&d,root,&m);   /* a repeated request from the holder (it may revoke) */
+    int n=desk_lease_record_line(line,sizeof(line),2000000000ull);
+    char want[64]; snprintf(want,sizeof(want),"top=%u:1,",(unsigned)DESK_V3_LEASE);
+    if(!n || !strstr(line,"[desktop] lease window_ms=2000 holder_msgs=1 others=0 inputs=4 ") || !strstr(line,want)){printf("%s",line);abort();}
+    assert(!desk_lease_record_line(line,sizeof(line),2000000000ull));         /* counters reset */
+    cleanup();
+    puts("PASS fx-q3perf4 desktop: the lease record counts the holder's messages by opcode, other clients and input per sample");
+}
 static void input_and_lease(void)
 {
     setup(); int root=peer(10,42), a=create(root,20,1,1,0,0), b=create(root,21,2,1,0,0); desk_focus(&d,a); flush();
@@ -1967,6 +1990,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); stale_updates(); window_order(); help_broker(); context_help(); input_and_lease(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
+    native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); stale_updates(); window_order(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

@@ -1107,9 +1107,34 @@ void desk_gfx_complete(struct desktop *d, int i, int result, uint64_t completed,
 static void input_state(struct desktop *, int, uint32_t);
 static int input_setting(struct desktop *, int, const struct desk_packet *);
 static void owned_receive(struct desktop *, int, const struct ciuki_message *);
+static struct { unsigned holder, others, inputs, ops[256]; } lease_cost;
+static void lease_message(const struct desktop *d, int i, const struct ciuki_message *m)
+{
+    if (!d->v3_lease_state || !m->length) return;
+    if (d->clients[i].pid==d->v3_lease_pid) {
+        lease_cost.holder++;
+        if (m->length>=2) lease_cost.ops[m->data[1]]++;
+    } else lease_cost.others++;
+}
+void desk_lease_input(const struct desktop *d) { if (d->v3_lease_state) lease_cost.inputs++; }
+int desk_lease_record_line(char *line, size_t size, uint64_t window_ns)
+{
+    int n=0;
+    if (lease_cost.holder || lease_cost.others || lease_cost.inputs) {
+        unsigned top[3]={0,0,0};
+        for (unsigned op=1;op<256;op++) for (unsigned k=0;k<3;k++)
+            if (lease_cost.ops[op]>lease_cost.ops[top[k]]) { for (unsigned j=2;j>k;j--) top[j]=top[j-1]; top[k]=op; break; }
+        n=snprintf(line,size,"[desktop] lease window_ms=%llu holder_msgs=%u others=%u inputs=%u top=%u:%u,%u:%u,%u:%u\n",
+            (unsigned long long)(window_ns/1000000ull),lease_cost.holder,lease_cost.others,lease_cost.inputs,
+            top[0],lease_cost.ops[top[0]],top[1],lease_cost.ops[top[1]],top[2],lease_cost.ops[top[2]]);
+    }
+    memset(&lease_cost,0,sizeof(lease_cost));
+    return n>0 && (size_t)n<size ? n : 0;
+}
 void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
 {
     if (m->length && m->data[0]==DESK_V3_VERSION) { (void)desk_v3_receive(d,i,m); return; }
+    lease_message(d,i,m);
     struct desk_client *c = &d->clients[i];
     if (c->version==DESK_V3_VERSION) { close_attachments(d,m,-1); desk_drop_client(d,i); return; }
     /* fx-owned-dialogs: header byte 3 names an owned window of this connection. */
@@ -4848,6 +4873,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
     struct desk_client *anchor=&d->clients[peer];
     if (anchor->v3_peer) peer=(int)anchor->v3_peer-1;
     anchor=&d->clients[peer];
+    lease_message(d,peer,m);
     unsigned id=desk_get32(m->data+8), generation=desk_get32(m->data+12);
     int i=v3_find(d,peer,id,generation);
     struct ciuki_surface_info info={0};

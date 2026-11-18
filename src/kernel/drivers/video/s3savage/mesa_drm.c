@@ -11,6 +11,7 @@
 #define CM_VERTEX_BYTES 262144u
 #define CM_BOXES 64u
 #define CM_OUTPUT_WORDS 131072u
+#define CM_VERTICES (CM_VERTEX_BYTES/8u) /* vb_stride >= 2 dwords */
 #define CM_TEMP_BYTES (CM_COMMAND_BYTES+CM_VERTEX_BYTES+CM_BOXES*8u+32u)
 struct mesa_drm {
     struct mesa_drm_host host;
@@ -26,6 +27,10 @@ struct mesa_drm {
     uint32_t registers[0x40];
     unsigned error,initialized;
     uint32_t completed_event;
+    /* fx-q3perf4: per-command-buffer validation memo. vertex_stamp[i] is
+     * (generation << 8 | skip) of the last check that proved vertex i valid
+     * under that layout; a new generation per command buffer forgets them. */
+    uint32_t *vertex_stamp,vertex_generation;
     struct { uint32_t count; uint64_t ticket; } events[64];
     unsigned event_head,event_count;
 };
@@ -153,7 +158,33 @@ static int vertex_valid(const uint32_t *v,unsigned skip) {
     }
     return 1;
 }
+/* fx-q3perf4: the preflight's guarantees are unchanged, its cost is the one
+ * of the checks themselves. Upstream (Linux v6.1 savage_state.c) verifies
+ * texture addresses when a STATE command sets them (savage_verify_state_s4)
+ * and only the index range per draw (savage_dispatch_vb_idx); it has no
+ * per-vertex scan. Here the target/texture footprint check depends only on
+ * the mirrored registers, so it runs once after each STATE command instead
+ * of once per draw, and a vertex is validated once per command buffer and
+ * layout (skip mask) instead of once per index that names it: Quake III's
+ * indexed lists name each vertex several times. A STATE command, a new
+ * command buffer or another layout always validates again. */
+static int targets_cached(struct mesa_drm *m,int *known) {
+    if(*known<0) { m->stats.target_checks++; *known=targets_valid(m); }
+    return *known;
+}
+static int vertex_cached(struct mesa_drm *m,const drm_savage_cmdbuf_t *b,unsigned index,unsigned skip) {
+    uint32_t stamp=(m->vertex_generation<<8)|skip;
+    if(m->vertex_stamp[index]==stamp) return 1;
+    m->stats.vertex_checks++;
+    if(!vertex_valid(b->vb_addr+index*b->vb_stride,skip)) return 0;
+    m->vertex_stamp[index]=stamp; return 1;
+}
 static int preflight(struct mesa_drm *m,const drm_savage_cmdbuf_t *b,unsigned *draws) {
+    int targets=-1;
+    if(++m->vertex_generation>=(1u<<24)) {
+        /* Stamps carry 24 generation bits: forget every old one at the wrap. */
+        memset(m->vertex_stamp,0,CM_VERTICES*sizeof(*m->vertex_stamp)); m->vertex_generation=1;
+    }
     if(b->size>CM_COMMAND_BYTES/8 || b->vb_size>CM_VERTEX_BYTES || b->nbox>CM_BOXES ||
         (b->size && !b->cmd_addr) || (b->vb_size && !b->vb_addr) || (b->nbox && !b->box_addr) ||
         b->vb_stride>10 || (b->vb_size&3u) || b->dma_idx || b->discard) return -EINVAL;
@@ -172,6 +203,7 @@ static int preflight(struct mesa_drm *m,const drm_savage_cmdbuf_t *b,unsigned *d
             if(n>b->size-at || start<0x1e || start+count>0x3a) return -EINVAL;
             const uint32_t *r=(const uint32_t *)(b->cmd_addr+at);
             for(unsigned i=0;i<count;i++) m->registers[start+i]=r[i];
+            targets=-1; /* any register write revalidates targets and textures */
             /* Palette fetches never escape the private pool, even if a
              * malformed stream changes only the palette register. */
             if(m->registers[SAVAGE_TEXPALADDR_S4] &&
@@ -183,14 +215,14 @@ static int preflight(struct mesa_drm *m,const drm_savage_cmdbuf_t *b,unsigned *d
         case SAVAGE_CMD_VB_IDX: {
             unsigned count=h->prim.count,skip=h->prim.skip;
             unsigned size=10; for(unsigned i=0;i<8;i++) size-=(skip>>i)&1u;
-            if(b->vb_stride<2 || skip>255 || size>b->vb_stride || !targets_valid(m)) return -EINVAL;
+            if(b->vb_stride<2 || skip>255 || size>b->vb_stride || !targets_cached(m,&targets)) return -EINVAL;
             if(h->cmd.cmd==SAVAGE_CMD_VB_PRIM) {
                 if((unsigned)h->prim.start+count>nv) return -EINVAL;
-                for(unsigned i=0;i<count;i++) if(!vertex_valid(b->vb_addr+(h->prim.start+i)*b->vb_stride,skip)) return -EINVAL;
+                for(unsigned i=0;i<count;i++) if(!vertex_cached(m,b,h->prim.start+i,skip)) return -EINVAL;
             } else {
                 n=(count+3)/4; if(n>b->size-at) return -EINVAL;
                 const uint16_t *indices=(const uint16_t *)(b->cmd_addr+at);
-                for(unsigned i=0;i<count;i++) if(indices[i]>=nv || !vertex_valid(b->vb_addr+indices[i]*b->vb_stride,skip)) return -EINVAL;
+                for(unsigned i=0;i<count;i++) if(indices[i]>=nv || !vertex_cached(m,b,indices[i],skip)) return -EINVAL;
             }
             (*draws)++; break;
         }
@@ -209,7 +241,9 @@ struct mesa_drm *mesa_drm_create(const struct mesa_drm_host *h,const struct mesa
     struct mesa_drm *m=h->alloc(h->ctx,sizeof(*m)); if(!m) return NULL;
     memset(m,0,sizeof(*m)); m->host=*h; m->config=*c;
     m->output=h->alloc(h->ctx,CM_OUTPUT_WORDS*4); m->temp=h->alloc(h->ctx,CM_TEMP_BYTES);
-    if(!m->output || !m->temp) { mesa_drm_destroy(m); return NULL; }
+    m->vertex_stamp=h->alloc(h->ctx,CM_VERTICES*sizeof(*m->vertex_stamp));
+    if(!m->output || !m->temp || !m->vertex_stamp) { mesa_drm_destroy(m); return NULL; }
+    memset(m->vertex_stamp,0,CM_VERTICES*sizeof(*m->vertex_stamp));
     drm_savage_private_t *p=&m->upstream;
     p->port=m; p->chipset=c->chipset; p->fb_bpp=c->color_bits; p->depth_bpp=c->depth_bits==16?16:32;
     /* No cached scissor describes hardware owned by a previous client.
@@ -239,6 +273,7 @@ void mesa_drm_destroy(struct mesa_drm *m) {
     if(!m) return;
     struct mesa_drm_host h=m->host;
     if(m->temp) h.free(h.ctx,m->temp);
+    if(m->vertex_stamp) h.free(h.ctx,m->vertex_stamp);
     if(m->output) h.free(h.ctx,m->output);
     h.free(h.ctx,m);
 }
