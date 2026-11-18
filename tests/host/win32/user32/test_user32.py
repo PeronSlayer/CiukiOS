@@ -170,6 +170,7 @@ class User32Tests(unittest.TestCase):
             self.assertIn('TRACE fx-winpos '+part+':',output)
         self.assertIn('PASS fx-winpos WM_WINDOWPOSCHANGING/CHANGED, WM_GETMINMAXINFO, EnumThreadWindows',output)
         self.assertIn('TRACE fx-wormsw16 AnyPopup: visible owned top-level window only',output)
+        self.assertIn('TRACE fx-wormsauto foreign windows: GetWindow desktop walk across processes in EnumWindows order',output)
         self.assertIn('TRACE Fonts machine notification: two processes, three owning UI threads, top-level only, zero parameters, coalesced',output)
         for line in ('idle requests=0 elapsed_ms=1000 wait_enrollments=1',
                      'timer=10 latency_ms=0', 'timer=55 latency_ms=0',

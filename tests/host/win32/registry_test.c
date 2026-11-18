@@ -354,6 +354,35 @@ static void shell_component(void)
     CHECK(wr_walk(&s,0,"Software\\CiukiOS\\Components\\WAB"));
     wr_destroy(&s);clear(&d);puts("PASS Shell component: shell classes, type library and Explorer namespace");
 }
+/* fx-wormsauto: the Windows 98 SE Internet Explorer identity (KB 164539)
+ * is in every new machine hive, reaches an existing hive once, and never
+ * replaces a value a later Internet Explorer setup wrote. */
+static void ie_value(struct wr_server *s,const char *name,const char *text)
+{
+    CHECK(!rpc(s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\Internet Explorer","",0,NULL,0,0));uint32_t key=r.key;
+    CHECK(!get(s,key,name)&&r.type==1&&r.data_bytes==2*(strlen(text)+1));
+    for(size_t b=0;b<strlen(text);b++)CHECK(result[40+b*2]==(uint8_t)text[b]&&!result[41+b*2]);
+    CHECK(!rpc(s,10,W32R_CLOSE,key,"","",0,NULL,0,0));
+}
+static void ie_component(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);
+    ie_value(&s,"Version","5.00.2614.3500");ie_value(&s,"Build","52614.3500");ie_value(&s,"IVer","103");
+    CHECK(wr_walk(&s,0,"Software\\CiukiOS\\Components\\IE"));
+    /* A hive persisted before the component (no marker, no key) gains it. */
+    struct wr_key *marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\IE");CHECK(marker&&!wr_remove_value(&s,marker,"Installed"));
+    struct wr_key *ie=wr_walk(&s,0,"Software\\Microsoft\\Internet Explorer");CHECK(ie);
+    CHECK(!wr_remove_value(&s,ie,"Version")&&!wr_remove_value(&s,ie,"Build")&&!wr_remove_value(&s,ie,"IVer"));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    ie_value(&s,"Version","5.00.2614.3500");ie_value(&s,"Build","52614.3500");
+    /* A newer Internet Explorer's own values survive the component. */
+    marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\IE");CHECK(marker&&!wr_remove_value(&s,marker,"Installed"));
+    ie=wr_walk(&s,0,"Software\\Microsoft\\Internet Explorer");CHECK(ie);
+    static const uint8_t newer[]={'6',0,'.',0,'0',0,0,0};CHECK(!wr_put(&s,ie,"Version",1,newer,sizeof(newer)));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    ie_value(&s,"Version","6.0");
+    wr_destroy(&s);clear(&d);puts("PASS fx-wormsauto IE component: Windows 98 SE Version/Build/IVer, existing hive upgraded once, newer values kept");
+}
 static void default_deletions(void)
 {
     struct disk d={0};struct wr_server s;start(&s,&d);
@@ -1398,7 +1427,7 @@ int main(int argc,char **argv)
 {
     CHECK(argc>=2);
     if(!strcmp(argv[1],"users")){user_profiles();layout_projection();}else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
-    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
+    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();ie_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
     else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);version16_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
     printf("w32srv %s checks=%u PASS\n",argv[1],checks);return 0;
 }

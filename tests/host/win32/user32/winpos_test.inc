@@ -442,6 +442,88 @@ static BOOL W32API winpos_enum(HWND h, LPARAM l) {
   enum_seen++;
   return !enum_stop || enum_seen < enum_stop;
 }
+/* fx-wormsauto: another process's top-level window, known to this USER only
+ * through the window directory (as on CiukiOS, where each process has its
+ * own window table). The Visual Basic runtime's AppActivate (MSVBVM50
+ * rtcAppActivate) walks GetWindow(GetDesktopWindow(), GW_CHILD) and
+ * GW_HWNDNEXT comparing GetWindowText, tests IsWindowEnabled and
+ * IsWindowVisible, then calls SetForegroundWindow. */
+static HWND winpos_foreign_window(const char *title, DWORD style) {
+  struct w32r_reply r;
+  CHECK(u32_directory(W32R_WINDOW_ALLOC, 0, u32_tid(), 1, style, title, 0, 0, &r, 0, 0));
+  HWND h = (HWND)(uintptr_t)r.key;
+  CHECK(h && !u32_window(h) && IsWindow(h));
+  return h;
+}
+static void winpos_foreign_free(HWND h) {
+  struct w32r_reply r;
+  CHECK(u32_directory(W32R_WINDOW_FREE, h, 0, 0, 0, "", 0, 0, &r, 0, 0));
+}
+extern HWND W32API GetDesktopWindow(void);
+extern int W32API GetWindowTextLengthA(HWND);
+static void winpos_foreign(HWND parent) {
+  HWND other = winpos_foreign_window("PreLoad.Now", WS_POPUP | WS_VISIBLE);
+  HWND hidden = winpos_foreign_window("PreLoad.Hidden", WS_POPUP | WS_DISABLED | WS_MINIMIZE);
+  /* The desktop's children: GW_CHILD, then GW_HWNDNEXT, reach it by title. */
+  HWND found = 0;
+  char text[64];
+  UINT walked = 0;
+  /* (Only the foreign record's text is read: this fixture's other UI
+   * threads share the window table and do not pump, so a same-process
+   * WM_GETTEXT to them would wait, as it would on Windows.) */
+  for (HWND h = GetWindow(GetDesktopWindow(), 5 /* GW_CHILD */); h && walked < 4096;
+       h = GetWindow(h, 2 /* GW_HWNDNEXT */), walked++)
+    if (h == other)
+      found = h;
+  CHECK(found == other && GetWindowTextA(found, text, sizeof(text)) == 11 &&
+        !strcmp(text, "PreLoad.Now") && GetWindowTextLengthA(found) == 11);
+  /* The walk is EnumWindows's order, whoever owns the windows. */
+  enum_seen = enum_stop = 0;
+  CHECK(EnumWindows(winpos_enum, 0) && enum_seen == walked && enum_seen >= 2);
+  UINT listed = enum_seen < 64 ? enum_seen : 64;
+  CHECK(GetWindow(GetDesktopWindow(), 5) == enum_list[0] && GetTopWindow(0) == enum_list[0] &&
+        GetWindow(other, 0 /* GW_HWNDFIRST */) == enum_list[0] &&
+        (enum_seen > 64 || GetWindow(parent, 1 /* GW_HWNDLAST */) == enum_list[enum_seen - 1]));
+  for (UINT i = 0; i + 1 < listed; i++)
+    CHECK(GetWindow(enum_list[i], 2) == enum_list[i + 1] && GetWindow(enum_list[i + 1], 3) == enum_list[i]);
+  CHECK(!GetWindow(other, 5) && !GetWindow(other, 4)); /* its children and owner are its process's */
+  /* Its published style answers the state queries. */
+  CHECK(IsWindowVisible(other) && IsWindowEnabled(other) && !IsIconic(other) && !IsZoomed(other));
+  CHECK(!IsWindowVisible(hidden) && !IsWindowEnabled(hidden) && IsIconic(hidden));
+  DWORD pid = 0;
+  CHECK(GetWindowThreadProcessId(other, &pid) == u32_tid() && pid == u32_pid());
+  /* SetForegroundWindow hands the request to the window's thread. */
+  SetLastError(0);
+  CHECK(SetForegroundWindow(other));
+  SetLastError(0);
+  CHECK(!SetForegroundWindow(hidden) && GetLastError() == 1400);
+  winpos_foreign_free(other);
+  winpos_foreign_free(hidden);
+  CHECK(!SetForegroundWindow(other) && GetLastError() == 1400);
+  /* The window's thread: a hidden owner (Visual Basic's ThunderRT5Main)
+   * gives the activation to the visible window it owns. */
+  HWND owner = CreateWindowExA(0, "winpos", "Main", WS_POPUP, 0, 0, 10, 10, 0, 0, 0, 0);
+  HWND form = CreateWindowExA(0, "winpos", "Form", WS_POPUP | WS_CAPTION, 0, 0, 40, 40, owner, 0, 0, 0);
+  CHECK(owner && form);
+  ShowWindow(form, 8 /* SW_SHOWNA */);
+  struct u32_window *fw = u32_window(form);
+  CHECK(fw && fw->wire);
+  UINT before = outgoing_count, activations = 0;
+  CHECK(SendMessageA(owner, U32_FOREGROUND, 0, 0));
+  for (UINT k = before; k < outgoing_count; k++)
+    if (outgoing[k].data[1] == DESK_V3_ACTIVATE) {
+      CHECK(desk_get32(outgoing[k].data + 8) == fw->wire);
+      activations++;
+    }
+  CHECK(activations == 1);
+  ShowWindow(form, 0);
+  CHECK(!SendMessageA(owner, U32_FOREGROUND, 0, 0)); /* nothing visible to activate */
+  CHECK(DestroyWindow(form) && DestroyWindow(owner));
+  discard();
+  puts("TRACE fx-wormsauto foreign windows: GetWindow desktop walk across processes in EnumWindows order, "
+       "directory style for IsWindowVisible/Enabled/Iconic, SetForegroundWindow to the owner thread, "
+       "hidden owner activates its visible window");
+}
 static void winpos_enumeration(HWND parent) {
   DWORD tid = GetWindowThreadProcessId(parent, 0);
   HWND expected[64];
@@ -482,6 +564,7 @@ static void winpos_enumeration(HWND parent) {
   CHECK(AnyPopup());
   CHECK(DestroyWindow(popup) && AnyPopup() == before);
   puts("TRACE fx-wormsw16 AnyPopup: visible owned top-level window only");
+  winpos_foreign(parent);
 }
 
 /* fx-sfix-r7 (review P2): DispatchMessageW runs DispatchMessageA's
