@@ -97,6 +97,31 @@ COMPONENT_INSTALL_AT(wab_install,"Software\\CiukiOS\\Components\\WAB",wab_defaul
 /* fx-winhelp: install the original ITSS/HHCTRL COM classes and file verbs
  * once on fresh and existing hives; never overwrite a user's association. */
 COMPONENT_INSTALL(help_install,"Software\\CiukiOS\\Components\\Help",help_defaults,1)
+/* fx-inst-sysfacts: the Windows 98 SE facts installers read, delivered as a
+ * component so that an installed hive gets them too (ensure() seeds only a
+ * new hive: a fact added later never reached an existing system). Values a
+ * hive already has are kept. The Internet Explorer and Shockwave facts are
+ * fx-wormsauto's and are not in this table. Sources: the values of
+ * wr_defaults below (GetVersionEx 4.10.2222 " A ", fx-installers), DirectX
+ * 7.0a 4.07.00.0716 (KB 179113; the level CiukiOS implements, dsetup.c),
+ * DevicePath %windir%\INF (Windows 9x SETUPX INF search path), the Windows
+ * 9x RunServices/RunServicesOnce keys (KB 179365). */
+static const struct { const char *key, *name, *value; } facts_defaults[] = {
+    {"Software\\Microsoft\\Windows\\CurrentVersion", "Version", "Windows 98"},
+    {"Software\\Microsoft\\Windows\\CurrentVersion", "VersionNumber", "4.10.2222"},
+    {"Software\\Microsoft\\Windows\\CurrentVersion", "SubVersionNumber", " A "},
+    {"Software\\Microsoft\\Windows\\CurrentVersion", "ProductName", "Microsoft Windows 98"},
+    {"Software\\Microsoft\\Windows\\CurrentVersion", "ProgramFilesDir", "C:\\Program Files"},
+    {"Software\\Microsoft\\Windows\\CurrentVersion", "CommonFilesDir", "C:\\Program Files\\Common Files"},
+    {"Software\\Microsoft\\Windows\\CurrentVersion", "MediaPath", "C:\\WINDOWS\\MEDIA"},
+    {"Software\\Microsoft\\Windows\\CurrentVersion", "DevicePath", "C:\\WINDOWS\\INF"},
+    {"Software\\Microsoft\\Windows\\CurrentVersion\\RunServices", NULL, NULL},
+    {"Software\\Microsoft\\Windows\\CurrentVersion\\RunServicesOnce", NULL, NULL},
+    {"Software\\Microsoft\\Windows\\CurrentVersion\\SharedDLLs", NULL, NULL},
+    {"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths", NULL, NULL},
+    {"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall", NULL, NULL},
+    {"Software\\Microsoft\\DirectX", "Version", "4.07.00.0716"}};
+COMPONENT_INSTALL_AT(facts_install,"Software\\CiukiOS\\Components\\Win98Facts",facts_defaults,"",1)
 static int directplay(struct wr_server *s)
 {
     static const struct {
@@ -206,7 +231,7 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
     for(unsigned i=0;i<sizeof(classes)/sizeof(*classes);i++){
         char path[512];snprintf(path,sizeof(path),"Software\\Classes\\%s",classes[i][0]);if(!string(s,ensure(s,0,path),"",classes[i][1],0))return 0;
     }
-    if(!wsh_install(s)||!ole_install(s)||!shell_install(s)||!wab_install(s)||!help_install(s))return 0;
+    if(!wsh_install(s)||!ole_install(s)||!shell_install(s)||!wab_install(s)||!help_install(s)||!facts_install(s))return 0;
     static const char *const input_classes[]={
         "Software\\Classes\\CLSID\\{25E609E0-B259-11CF-BFC7-444553540000}\\InprocServer32",
         "Software\\Classes\\CLSID\\{25E609E4-B259-11CF-BFC7-444553540000}\\InprocServer32"};

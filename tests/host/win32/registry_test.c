@@ -354,6 +354,31 @@ static void shell_component(void)
     CHECK(wr_walk(&s,0,"Software\\CiukiOS\\Components\\WAB"));
     wr_destroy(&s);clear(&d);puts("PASS Shell component: shell classes, type library and Explorer namespace");
 }
+/* fx-inst-sysfacts: the Windows 98 SE facts reach a hive installed before
+ * them (component marker), keep a value the system changed, and the
+ * Windows 9x RunServicesOnce key exists for RegOpenKey. */
+static void facts_component(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);CHECK(!wr_flush(&s));
+    CHECK(wr_walk(&s,0,"Software\\CiukiOS\\Components\\Win98Facts"));
+    CHECK(wr_walk(&s,0,"Software\\Microsoft\\Windows\\CurrentVersion\\RunServicesOnce"));
+    /* An older installed hive: no marker, no DevicePath, no RunServices, its own owner kept. */
+    struct wr_key *marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\Win98Facts");
+    CHECK(!wr_remove_value(&s,marker,"Installed"));
+    struct wr_key *cv=wr_walk(&s,0,"Software\\Microsoft\\Windows\\CurrentVersion");CHECK(cv&&!wr_remove_value(&s,cv,"DevicePath"));
+    static const uint8_t custom[]={'D',0,':',0,'\\',0,0,0};
+    CHECK(!wr_put(&s,cv,"MediaPath",1,custom,sizeof(custom)));
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\Windows\\CurrentVersion","",0,NULL,0,0));
+    CHECK(!rpc(&s,10,W32R_DELETE_KEY,r.key,"RunServices","",0,NULL,0,0));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\Windows\\CurrentVersion","",0,NULL,0,0));uint32_t key=r.key;
+    CHECK(!get(&s,key,"DevicePath")&&r.type==1&&!memcmp(result+40,"C\0:\0\\\0W\0",8));
+    CHECK(!get(&s,key,"MediaPath")&&r.data_bytes==sizeof(custom)&&!memcmp(result+40,custom,sizeof(custom)));
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\Windows\\CurrentVersion\\RunServices","",0,NULL,0,0));
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectX","",0,NULL,0,0));
+    CHECK(!get(&s,r.key,"Version")&&r.data_bytes==26&&result[40]=='4'&&result[42]=='.'&&result[44]=='0'&&result[46]=='7');
+    wr_destroy(&s);clear(&d);puts("PASS Windows 98 SE facts component: new and older hives, kept values, Windows 9x keys");
+}
 static void default_deletions(void)
 {
     struct disk d={0};struct wr_server s;start(&s,&d);
@@ -1398,7 +1423,7 @@ int main(int argc,char **argv)
 {
     CHECK(argc>=2);
     if(!strcmp(argv[1],"users")){user_profiles();layout_projection();}else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
-    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
+    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();facts_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
     else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);version16_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
     printf("w32srv %s checks=%u PASS\n",argv[1],checks);return 0;
 }

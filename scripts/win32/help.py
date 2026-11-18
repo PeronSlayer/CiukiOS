@@ -11,7 +11,8 @@ def build(out,base):
     definition=folder/'hhctrl.def'
     definition.write_text('LIBRARY hhctrl.ocx\nEXPORTS\n HtmlHelpA=user32.CiukiHtmlHelpA @14\n HtmlHelpW=user32.CiukiHtmlHelpW @15\n')
     rc=folder/'version.rc'
-    rc.write_text((ROOT/'sdk/win32/ntdll/version.rc').read_text().replace('ntdll core','HTML Help bridge'))
+    from scripts.win32 import win98_versions  # fx-inst-sysfacts
+    rc.write_text(win98_versions.apply('hhctrl.ocx',(ROOT/'sdk/win32/ntdll/version.rc').read_text().replace('ntdll core','HTML Help bridge')))
     resource=folder/'version.res'; subprocess.run(['llvm-rc','/fo',str(resource),str(rc)],check=True)
     image=out/'hhctrl.ocx'
     subprocess.run(['lld-link','/machine:x86','/dll','/noentry','/nodefaultlib','/safeseh:no','/timestamp:0',

@@ -1476,7 +1476,13 @@ static int32_t desktop_send(const struct ciuki_message *m) {
             put32(s->data + 16 + k * 4, input[k]);
         if (s) { put32(s->data + 16 + DESK_INPUT_VALUES * 4, get32(m->data + 16)); put32(s->data + 20 + DESK_INPUT_VALUES * 4, get32(m->data + 24)); }
     }
-    if (token) {
+    /* fx-instcensus: the desktop never answers an accessibility
+     * publication (apps/desktop/client.c: DESK_ACCESS_PUBLISH fans out
+     * ACCESS_EVENTs and returns without v3_reply), and USER refuses a
+     * window-0 RESULT for it (apps/desktop/protocol.c), closing the whole
+     * desktop connection: since fx-gaps-a (USER publishes WinEvents) every
+     * GUI program on H1 lost its windows ("desktop-connection-lost"). */
+    if (token && !(op == DESK_ACCESS_PUBLISH && !id && !generation)) {
         struct ciuki_message *r = event(DESK_V3_RESULT, 8, token, id, generation);
         if (r) { put32(r->data + 16, op); put32(r->data + 20, (uint32_t)result); }
     }

@@ -516,8 +516,22 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
         ULONG preferred = (flags & W32_LOAD_DATAFILE) ? 0 : m->pe.preferred;
         int exact =
             !(flags & W32_LOAD_DATAFILE) && (builtin || !m->pe.dirs[5].size || (m->pe.flags & 1));
+        /* fx-inst-sysfacts: a relocatable application DLL whose preferred
+         * base lies outside the region CiukiOS gives applications (at or
+         * above the builtin region, 0x70000000) is placed elsewhere and
+         * relocated, as Windows relocates a DLL whose preferred base is
+         * unavailable (PE/COFF base relocations). Microsoft's system DLLs
+         * shipped by setups (COMCAT.DLL with the VB6 runtime, SHFOLDER.DLL
+         * as Inno Setup's _shfoldr.dll) prefer such bases and were refused
+         * with image-address-range. Images without relocations still need
+         * their exact base and are refused there. */
+        if (!(flags & W32_LOAD_DATAFILE) && !builtin && !exact &&
+            (preferred < 0x10000 || preferred >= 0x70000000 || m->pe.size > 0x70000000 - preferred)) {
+            w32_diag("load", m->name, "relocated-from-reserved-base");
+            preferred = 0;
+        }
         /* Preferred bases outside the contract's user region are not mapped. */
-        if (!(flags & W32_LOAD_DATAFILE) &&
+        if (!(flags & W32_LOAD_DATAFILE) && preferred &&
             (preferred < 0x10000 || preferred >= 0x7ffe0000 ||
              m->pe.size > 0x7ffe0000 - preferred ||
              (!builtin && (preferred >= 0x70000000 || m->pe.size > 0x70000000 - preferred))))

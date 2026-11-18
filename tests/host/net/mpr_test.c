@@ -79,6 +79,47 @@ static bool share_listed(const char *root)
     return false;
 }
 static void wide(const char *s,WCHAR *out) { while(*s)*out++=(uint8_t)*s++;*out=0; }
+/* fx-inst-sysfacts: advapi32's logged-on user for WNetGetUser. */
+BOOL W32API GetUserNameA(char *out,DWORD *n) { if(*n<6) { *n=6;last=122;return 0; }strcpy(out,"Ciuki");*n=6;return 1; }
+BOOL W32API GetUserNameW(WCHAR *out,DWORD *n) { if(*n<6) { *n=6;last=122;return 0; }wide("Ciuki",out);*n=6;return 1; }
+static size_t wlen(const WCHAR *s) { size_t n=0;while(s[n])n++;return n; }
+/* fx-inst-sysfacts: the Windows 98 SE entry points Inno Setup and the
+ * other installers import (WNetGetUniversalNameA/W, provider queries,
+ * WNetUseConnection, WNetClearConnections), against a mapped drive Z:. */
+static void surface(void)
+{
+    NETRESOURCEA r={.dwType=1,.lpLocalName="Z:",.lpRemoteName="\\\\server\\share"};
+    char access[64];DWORD size=2,result=7;
+    assert(WNetUseConnectionA(0,&r,"secret","WORKGROUP\\owner",0,access,&size,&result)==234&&size==3);
+    assert(WNetCancelConnection2A("Z:",0,1)==2250);size=sizeof(access); /* nothing connected */
+    assert(!WNetUseConnectionA(0,&r,"secret","WORKGROUP\\owner",0,access,&size,&result)&&!strcmp(access,"Z:")&&result==CONNECT_LOCALDRIVE);
+    union { uint8_t raw[512];UNIVERSAL_NAME_INFOA u;REMOTE_NAME_INFOA rn;UNIVERSAL_NAME_INFOW uw;REMOTE_NAME_INFOW rw; } b;
+    size=sizeof(b);
+    assert(!WNetGetUniversalNameA("Z:\\games\\setup.exe",UNIVERSAL_NAME_INFO_LEVEL,&b,&size));
+    assert(!strcmp(b.u.lpUniversalName,"\\\\server\\share\\games\\setup.exe"));
+    assert((uint8_t *)b.u.lpUniversalName==b.raw+sizeof(b.u));
+    size=sizeof(b);assert(!WNetGetUniversalNameA("z:games",REMOTE_NAME_INFO_LEVEL,&b,&size));
+    assert(!strcmp(b.rn.lpUniversalName,"\\\\server\\share\\games")&&!strcmp(b.rn.lpConnectionName,"\\\\server\\share")&&
+           !strcmp(b.rn.lpRemainingPath,"\\games"));
+    size=sizeof(b);assert(!WNetGetUniversalNameA("Z:",UNIVERSAL_NAME_INFO_LEVEL,&b,&size)&&!strcmp(b.u.lpUniversalName,"\\\\server\\share"));
+    size=8;assert(WNetGetUniversalNameA("Z:\\a",UNIVERSAL_NAME_INFO_LEVEL,&b,&size)==234&&size==sizeof(b.u)+strlen("\\\\server\\share\\a")+1);
+    assert(GetLastError()==234);
+    size=sizeof(b);assert(WNetGetUniversalNameA("C:\\WINDOWS",UNIVERSAL_NAME_INFO_LEVEL,&b,&size)==2250);
+    size=sizeof(b);assert(WNetGetUniversalNameA("\\\\server\\share",UNIVERSAL_NAME_INFO_LEVEL,&b,&size)==1200);
+    size=sizeof(b);assert(WNetGetUniversalNameA("Z:\\a",3,&b,&size)==87);
+    WCHAR path[32];wide("Z:\\dir",path);size=sizeof(b);
+    assert(!WNetGetUniversalNameW(path,REMOTE_NAME_INFO_LEVEL,&b,&size));
+    assert(wlen(b.rw.lpUniversalName)==strlen("\\\\server\\share\\dir")&&b.rw.lpRemainingPath[0]=='\\'&&b.rw.lpRemainingPath[1]=='d');
+    char name[64];size=4;assert(WNetGetProviderNameA(WNNC_NET_LANMAN,name,&size)==234&&size==26);
+    assert(!WNetGetProviderNameA(WNNC_NET_LANMAN,name,&size)&&!strcmp(name,"Microsoft Windows Network"));
+    assert(WNetGetProviderNameA(0x00010000,name,&size)==1222);
+    NETINFOSTRUCT info={.cbStructure=sizeof(info)};
+    assert(!WNetGetNetworkInformationA("Microsoft Windows Network",&info)&&info.wNetType==2&&info.cbStructure==sizeof(info));
+    assert(WNetGetNetworkInformationA("Novell NetWare",&info)==1204);
+    size=sizeof(name);assert(!WNetGetUserA(0,name,&size)&&!strcmp(name,"Ciuki"));
+    assert(!WNetClearConnections(0));char remote[64];size=sizeof(remote);assert(WNetGetConnectionA("Z:",remote,&size)==2250);
+    assert(WNetGetResourceParentA(0,0,0)==50);
+}
 int main(void)
 {
     struct backend b={.occupied=7};struct np_router core;np_init(&core,(struct np_host){&b,occupied,save_provider,0});router=&core;
@@ -196,6 +237,7 @@ int main(void)
     count=sizeof(remote);assert(WNetGetConnectionA("LPT1",remote,&count)==2250);
     assert(!WNetCancelConnection2A("\\\\server\\share-laser",0,1));
     printer.lpLocalName=0;assert(WNetAddConnection2A(&printer,"secret",0,CONNECT_REDIRECT)==1200);
+    surface();
     np_destroy(router);assert(!allocations&&!heaps&&b.connects==b.disconnects);
-    puts("PASS MPR A/W: shared maps, credentials, short buffers, snapshots, stale tokens, remembered/offline, forced busy disconnect, device-less cancellation preserves mapped drives, LPT capture to a network printer, and dialog dispatch");
+    puts("PASS MPR A/W: shared maps, credentials, short buffers, snapshots, stale tokens, remembered/offline, forced busy disconnect, device-less cancellation preserves mapped drives, LPT capture to a network printer, and dialog dispatch; Windows 98 SE surface (universal names, provider, use/clear connections)");
 }

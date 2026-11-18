@@ -470,7 +470,26 @@ static void palettes(void) {
   test_reset();
   puts("PASS palettes");
 }
+/* fx-inst-sysfacts: LineDDA (Windows 95/98 GDI32; Inno Setup imports it). */
+static int dda_points[64][2], dda_count;
+static void W32API dda_point(int x, int y, intptr_t data) {
+  assert(data == 77 && dda_count < 64);
+  dda_points[dda_count][0] = x; dda_points[dda_count][1] = y; dda_count++;
+}
+extern BOOL W32API LineDDA(int, int, int, int, void (W32API *)(int, int, intptr_t), intptr_t);
+static void line_dda(void) {
+  dda_count = 0;
+  assert(LineDDA(0, 0, 4, 2, dda_point, 77) && dda_count == 4);   /* end point excluded */
+  static const int horizontal[4][2] = {{0, 0}, {1, 0}, {2, 1}, {3, 1}}; /* Wine objects.c DDA */
+  for (int i = 0; i < 4; i++) assert(dda_points[i][0] == horizontal[i][0] && dda_points[i][1] == horizontal[i][1]);
+  dda_count = 0;
+  assert(LineDDA(5, 5, 5, 1, dda_point, 77) && dda_count == 4 && dda_points[3][0] == 5 && dda_points[3][1] == 2);
+  dda_count = 0;
+  assert(LineDDA(3, 3, 3, 3, dda_point, 77) && dda_count == 0);
+  assert(!LineDDA(0, 0, 1, 1, 0, 77));
+}
 static void drawing(void) {
+  line_dda();
   uint32_t pixels[64 * 48] = {0};
   struct w32_dib s = test_dib(pixels, 64, 48, 32, 0, 1);
   HDC dc = dc_for(&s);

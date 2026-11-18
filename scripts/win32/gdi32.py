@@ -74,10 +74,11 @@ def build(out, base=0x72000000, flags=None):
     definition.write_text('LIBRARY gdi32.dll\nEXPORTS\n'+''.join(f' {n}={target}\n' for n,target in sorted(exports.items()))+
                           ''.join(f' {name}=missing{i}\n' for i,name in enumerate(missing)))
     resource_source = out/'gdi32-version.rc'
-    resource_source.write_text('// SPDX-License-Identifier: LGPL-2.1-or-later\n1 VERSIONINFO\nFILEVERSION 0,0,0,0\nPRODUCTVERSION 0,0,0,0\n'
+    from scripts.win32 import win98_versions  # fx-inst-sysfacts
+    resource_source.write_text(win98_versions.apply('gdi32.dll', '// SPDX-License-Identifier: LGPL-2.1-or-later\n1 VERSIONINFO\nFILEVERSION 0,0,0,0\nPRODUCTVERSION 0,0,0,0\n'
         'FILEFLAGSMASK 0x3f\nFILEFLAGS 0\nFILEOS 0x40004\nFILETYPE 2\nBEGIN\nBLOCK "StringFileInfo"\nBEGIN\n'
         'BLOCK "040904E4"\nBEGIN\nVALUE "FileDescription", "CiukiOS scalar GDI engine\\0"\nEND\nEND\n'
-        'BLOCK "VarFileInfo"\nBEGIN\nVALUE "Translation", 0x409,1252\nEND\nEND\n')
+        'BLOCK "VarFileInfo"\nBEGIN\nVALUE "Translation", 0x409,1252\nEND\nEND\n'))
     resource = out/'gdi32-version.res'
     subprocess.run(['llvm-rc', '/fo', str(resource), str(resource_source)], check=True)
     image = out/'gdi32.dll'

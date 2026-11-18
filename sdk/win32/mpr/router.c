@@ -263,6 +263,10 @@ static DWORD connection(const char *local,void *remote,DWORD *count,BOOL wide)
     }mpr_free(q);return e;
 }
 DWORD W32API WNetGetConnectionA(const char *local,char *remote,DWORD *n) { return connection(local,remote,n,0); }
+/* fx-inst-sysfacts: the remote name of a redirected drive letter for the
+ * universal-name and use-connection entry points (surface.c). */
+DWORD mpr_drive_remote(char drive,char *remote,DWORD *count)
+{ char local[3]={drive,':',0};return connection(local,remote,count,0); }
 DWORD W32API WNetGetConnectionW(const WCHAR *local,WCHAR *remote,DWORD *n)
 { char a[6];BOOL used=0;return local&&WideCharToMultiByte(1252,0,local,-1,a,6,0,&used)&&!used?connection(a,remote,n,1):1200; }
 struct item { char local[6],remote[1040];DWORD display,usage,type; };

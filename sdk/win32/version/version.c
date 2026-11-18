@@ -8,10 +8,35 @@ extern int w32_builtin_version(const char *,uint16_t *) __attribute__((weak));
 #else
 extern int w32_builtin_version(const char *,uint16_t *);
 #endif
+/* fx-inst-sysfacts: the builtin's version answers for the file the loader
+ * really binds, i.e. a bare name or a name in a system directory (where no
+ * physical copy need exist). Any other path is the file itself: a setup's
+ * bundled D:\\REDIST\\COMCTL32.DLL or a game folder's own MSVCRT.DLL
+ * reports its own resource, as on Windows, so the installer's comparison of
+ * its copy with the system's sees two versions. */
+static int system_directory(const char *path)
+{
+    static const char *const directories[]={"C:\\WINDOWS\\SYSTEM","C:\\WINDOWS\\SYSTEM32",
+        "C:\\System\\Win32","C:\\CiukiOS\\System\\Win32"};
+    unsigned end=0;for(unsigned i=0;path[i];i++)if(path[i]=='\\'||path[i]=='/')end=i+1;
+    if(!end)return 1;                                   /* bare name */
+    unsigned length=end-1;                              /* directory without its separator */
+    for(unsigned d=0;d<sizeof(directories)/sizeof(*directories);d++){
+        const char *x=directories[d];unsigned k=0;
+        for(;k<length&&x[k];k++){
+            unsigned a=(uint8_t)path[k],b=(uint8_t)x[k];
+            if(a=='/')a='\\';if(a>='a'&&a<='z')a-=32;if(b>='a'&&b<='z')b-=32;
+            if(a!=b)break;
+        }
+        if(k==length&&!x[k])return 1;
+    }
+    return 0;
+}
 static int builtin(const void *name,int wide,uint8_t out[92]) {
     char path[1040];
     if(!name)return 0;
     if(wide){unsigned i=0;const WCHAR *w=name;for(;w[i] && i+1<sizeof(path);i++){if(w[i]>127)return 0;path[i]=(char)w[i];}if(w[i])return 0;path[i]=0;name=path;}
+    if(!system_directory(name))return 0;
     uint16_t v[4];
 #ifdef W32_HOST_MODEL
     if(!w32_builtin_version)return 0;
