@@ -370,14 +370,16 @@ uint32_t w32_compat_call(struct proc_thread *t,struct ciuki_w32_compat_args *a){
     struct w32_diagnostic_state *s=diag_state(p);if(!s)return W32_STATUS_NO_MEMORY;
     if(s->configured)return W32_STATUS_ACCESS_DENIED;
     struct ciuki_w32_compat c;if(copy_from_user(&c,a->settings,sizeof(c)))return W32_STATUS_ACCESS_VIOLATION;
-    if(c.mask&~4095u||c.heap_pad>65536||c.memory_mib>4096||c.version>5||c.scale>8||c.width>2048||c.height>2048||
-        c.fpu_cw>65535||(c.fpu_cw&~0x1f7fu)||(c.fpu_cw&0x300)==0x100||c.native_dlls[255]||c.w_exports[511])return W32_STATUS_INVALID_PARAMETER;
+    if(c.mask&~(W32_SHIM_BIT(W32_SHIM_COUNT)-1u)||c.heap_pad>65536||c.memory_mib>4096||c.version>5||c.scale>8||c.width>2048||c.height>2048||
+        c.fpu_cw>65535||(c.fpu_cw&~0x1f7fu)||(c.fpu_cw&0x300)==0x100||c.native_dlls[255]||c.w_exports[511]||c.ddraw_importers[127])return W32_STATUS_INVALID_PARAMETER;
     char list[1024];unsigned at=0;list[0]=0;
-    const char *names[]={"version","ddraw-555","ddraw-scale","ddraw-windowed","heap-zero","heap-pad","memstatus-cap","io-pit","io-gameport","dll-native","fpu-cw","w-stubs"};
-    for(unsigned i=0;i<12;i++)if(c.mask&W32_SHIM_BIT(i)){
+    const char *names[]={"version","ddraw-555","ddraw-scale","ddraw-windowed","heap-zero","heap-pad","memstatus-cap","io-pit","io-gameport","dll-native","fpu-cw","w-stubs","ddraw-wined3d"};
+    _Static_assert(sizeof(names)/sizeof(names[0])==W32_SHIM_COUNT,"shim names");
+    for(unsigned i=0;i<W32_SHIM_COUNT;i++)if(c.mask&W32_SHIM_BIT(i)){
         int n=ksnprintf(list+at,sizeof(list)-at,"%s%s@1",at?",":"",names[i]);if(n<0||(unsigned)n>=sizeof(list)-at)return W32_STATUS_INVALID_PARAMETER;at+=(unsigned)n;
         uint32_t value=i==W32_SH_HEAP_PAD?c.heap_pad:i==W32_SH_MEMSTATUS_CAP?c.memory_mib:i==W32_SH_FPU_CW?c.fpu_cw:i==W32_SH_DDRAW_SCALE?c.scale:0;
-        const char *arg=i==W32_SH_DLL_NATIVE?c.native_dlls:i==W32_SH_W_STUBS?c.w_exports:0;
+        const char *arg=i==W32_SH_DLL_NATIVE?c.native_dlls:i==W32_SH_W_STUBS?c.w_exports:
+            i==W32_SH_DDRAW_WINED3D&&c.ddraw_importers[0]?c.ddraw_importers:0;
         if(i==W32_SH_VERSION){const char *v[]={"","95","me","nt4","2000","xp"};arg=v[c.version];}
         if(arg){
             for(const char *p=arg;*p;p++){unsigned ch=(uint8_t)*p;if(!((ch>='a'&&ch<='z')||(ch>='A'&&ch<='Z')||(ch>='0'&&ch<='9')||ch=='.'||ch=='_'||ch=='-'||ch=='|'||ch=='@'||ch=='?'||ch=='$'))return W32_STATUS_INVALID_PARAMETER;}

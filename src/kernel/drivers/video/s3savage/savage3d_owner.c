@@ -2017,7 +2017,10 @@ static int mesa_transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_
     if (!e) { if (write) m->upload_bytes+=bytes; else m->read_bytes+=bytes; }
     m->transfer_us+=mesa_clock(m)-start;return e;
 }
-static int mesa_present(void *ctx,const struct fb_device *fb)
+/* `plane` is CIUKI_DRM_FRONT for the ordinary presentation (the private
+ * front after Mesa's SWAP) or the plane named by CIUKI_DRM_PRESENT_PLANE;
+ * accounting and the frame record are the same for both. */
+static int mesa_present_source(void *ctx,const struct fb_device *fb,uint32_t plane,bool named)
 {
     struct savage_mesa_client *m=ctx;
     uint64_t start=mesa_clock(m);
@@ -2027,7 +2030,8 @@ static int mesa_present(void *ctx,const struct fb_device *fb)
      * lastSwap), samples every plane's guards at that proven moment and
      * queues this frame's copy behind its SWAP; present_us is that wait
      * plus the queueing, no longer the whole frame's GPU time. */
-    int e=savage3d_mesa_present(m->device,&m->config,fb);
+    int e=named ? savage3d_mesa_present_plane(m->device,&m->config,fb,plane)
+                : savage3d_mesa_present(m->device,&m->config,fb);
     m->present_us+=mesa_clock(m)-start;
     if (!e) drm_frame_perf_present(&m->perf,mesa_clock(m));
     uint64_t frame=++m->frames;
@@ -2041,10 +2045,19 @@ static int mesa_present(void *ctx,const struct fb_device *fb)
                 memcpy(&screen,fb->mapped+(oy+m->config.height/2)*fb->pitch+(ox+m->config.width/2)*bytes,bytes);
         }
         struct mesa_drm_stats t; mesa_drm_get_stats(m->drm,&t);
-        klog("[3d] mesa frame=%llu front=%08x back=%08x screen=%08x read=%d submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu error=%d",
+        /* The record keeps its fields; a plane presentation appends the
+         * shown plane. */
+        if(named) klog("[3d] mesa frame=%llu front=%08x back=%08x screen=%08x read=%d submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu error=%d plane=%s",
+            frame,front,back,screen,read,t.submissions,t.words,t.draws,t.rejected,m->control_errors,e,plane==CIUKI_DRM_BACK ? "back" : "front");
+        else klog("[3d] mesa frame=%llu front=%08x back=%08x screen=%08x read=%d submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu error=%d",
             frame,front,back,screen,read,t.submissions,t.words,t.draws,t.rejected,m->control_errors,e);
     }
     return e;
 }
+static int mesa_present(void *ctx,const struct fb_device *fb)
+{ return mesa_present_source(ctx,fb,CIUKI_DRM_FRONT,false); }
+static int mesa_present_plane(void *ctx,const struct fb_device *fb,uint32_t plane)
+{ return mesa_present_source(ctx,fb,plane,true); }
 const struct drm_driver savage_mesa_drm_driver={.id=1,.open=mesa_open,.close=mesa_close,
-    .control=mesa_control,.transfer=mesa_transfer,.present=mesa_present,.poll=mesa_poll};
+    .control=mesa_control,.transfer=mesa_transfer,.present=mesa_present,
+    .present_plane=mesa_present_plane,.poll=mesa_poll};
