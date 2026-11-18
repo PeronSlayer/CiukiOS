@@ -131,6 +131,96 @@ static void present_switch_off3d(void)
     CHECK(!savage3d_mesa_sync(&gpu3d));
     puts("fx-agpport present_overlap=0 (default): drained synchronous presentation, front guards after the copy, no retained ticket, chained ring deadlines as before PASS");
 }
+/* fx-savageplane (D3D-2): CIUKI_DRM_PRESENT_PLANE shows the named drawable
+ * plane with the presentation's own copy, on the synchronous and the
+ * queued path. A flip chain keeps two intact planes: no SAVAGE_CMD_SWAP
+ * precedes it and the copy only reads its source. */
+static void plane_fill3d(const struct mesa_drm_config *c,uint32_t front,uint32_t back)
+{
+    const uint32_t tiled=0x11200040u;
+    const uint32_t fills[]={0x4bcc8c00u,c->front,tiled,front,0,(c->height<<16)|c->width,
+        0x4bcc8c00u,c->back,tiled,back,0,(c->height<<16)|c->width};
+    CHECK(!savage3d_mesa_queue(&gpu3d,c,fills,ARRAY_SIZE(fills)));
+}
+static bool plane_intact3d(const struct mesa_drm_config *c,uint32_t front,uint32_t back)
+{
+    for (unsigned y=0;y<c->height;y+=c->height-1) for (unsigned x=0;x<c->width;x+=c->width-1)
+        if (load3d(destination3d(c->front,256,4,x,y),4)!=front || load3d(destination3d(c->back,256,4,x,y),4)!=back) return false;
+    return true;
+}
+static void present_plane3d(void)
+{
+    struct mesa_drm_config c=async_config3d();
+    const uint32_t red=0xff0000aau,blue=0xff00bb00u;
+    const uint64_t gpu=5000;
+    for (unsigned overlap=0;overlap<2;overlap++) {
+        async_prepare3d();async_hold3d=false;async_gpu_us3d=gpu;
+        gpu3d.present_overlap=overlap;test_engine.drm_overlap=overlap;
+        CHECK(!savage3d_mesa_guards(&gpu3d,&c,true));
+        plane_fill3d(&c,red,blue);
+        static const uint32_t order[4]={CIUKI_DRM_BACK,CIUKI_DRM_FRONT,CIUKI_DRM_FRONT,CIUKI_DRM_BACK};
+        uint64_t previous=0;
+        for (unsigned i=0;i<4;i++) {
+            bool back=order[i]==CIUKI_DRM_BACK;
+            unsigned accesses=memory3d,shown=scanout_copies3d,logged=async_logged3d;
+            uint64_t tail=test_engine.drm_tail;
+            CHECK(!savage3d_mesa_present_plane(&gpu3d,&c,&device,order[i]));
+            CHECK(scanout_copies3d==shown+1 && overlap_screen3d()==(back ? blue : red));
+            /* The one copy this presentation sent: destination the scanout,
+             * source base the named plane, tiled descriptor; nothing aimed
+             * at either drawable plane (no flip copy, no SWAP). */
+            unsigned at[2],n=0,first=0;
+            for (unsigned k=logged;k+5<async_logged3d;k++)
+                if (async_log3d[k]==0x960400e2u && async_log3d[k+5]==0x4bcc0900u) { if (!n++) first=k; }
+            CHECK(n==1 && !async_log3d[first+1] && async_log3d[first+3]==(back ? c.back : c.front) &&
+                async_log3d[first+4]==0x11200040u);
+            CHECK(overlap_copies3d(c.front,at,2)==0 && overlap_copies3d(c.back,at,2)==0);
+            if (overlap) {
+                /* Queued behind the client's work, one frame in flight; the
+                 * next presentation waited for this ticket alone. */
+                CHECK(gpu3d.present_ticket==tail+1 && test_engine.drm_visible==tail+1 && gpu3d.mesa_active && !locks);
+                CHECK(test_engine.drm_done<gpu3d.present_ticket && test_engine.drm_done>=previous);
+                CHECK(first>=logged+2 && async_log3d[logged]==0x960100d7u && async_log3d[logged+1]==UINT32_MAX);
+                previous=gpu3d.present_ticket;
+            } else {
+                /* Drained, synchronous, the shown plane's own guard pages
+                 * sampled after the copy: exactly the presentation's cost. */
+                CHECK(memory3d-accesses==8*16+2*16 && !gpu3d.mesa_active && !gpu3d.present_ticket && !locks);
+                CHECK(test_engine.drm_done==test_engine.drm_tail && m.reg[0x8128/4]==0x12345678);
+            }
+        }
+        /* Invalid plane: refused before anything. A lost lease is answered
+         * exactly as the presentation answers it (queued path: before any
+         * wait or word), and never copies. */
+        unsigned emitted=writes3d,shown=scanout_copies3d;uint64_t now=m.us,ticket=gpu3d.present_ticket;
+        CHECK(savage3d_mesa_present_plane(&gpu3d,&c,&device,7)==-EINVAL);
+        CHECK(savage3d_mesa_present_plane(&gpu3d,&c,&device,CIUKI_DRM_DEPTH)==-EINVAL);
+        CHECK(writes3d==emitted && m.us==now);
+        struct fb_device stale=device;stale.generation++;
+        int refused=savage3d_mesa_present(&gpu3d,&c,&stale);
+        CHECK(refused==-EOPNOTSUPP && savage3d_mesa_present_plane(&gpu3d,&c,&stale,CIUKI_DRM_BACK)==refused);
+        stale=device;stale.phys+=4096;
+        CHECK(savage3d_mesa_present_plane(&gpu3d,&c,&stale,CIUKI_DRM_FRONT)==-EOPNOTSUPP);
+        gpu3d.generation++;
+        refused=savage3d_mesa_present(&gpu3d,&c,&device);
+        CHECK(refused && savage3d_mesa_present_plane(&gpu3d,&c,&device,CIUKI_DRM_BACK)==refused);
+        if (overlap) CHECK(refused==-EOPNOTSUPP);
+        gpu3d.generation--;
+        if (overlap) CHECK(writes3d==emitted && m.us==now);
+        CHECK(scanout_copies3d==shown && gpu3d.present_ticket==ticket);
+        CHECK(!savage3d_mesa_sync(&gpu3d) && !gpu3d.mesa_active && !gpu3d.dirty && !locks);
+        CHECK(plane_intact3d(&c,red,blue) && !gpu3d.lost && !test_engine.quarantined);
+        CHECK(!savage3d_mesa_guards(&gpu3d,&c,false) && m.reg[0x8128/4]==0x12345678);
+        /* A damaged guard of the shown back plane is still charged. */
+        uint32_t back_tail=c.back+((c.color_pitch*((c.height+15)&~15u)+4095u)&~4095u);
+        store3d(back_tail+256,0,4);
+        CHECK(savage3d_mesa_present_plane(&gpu3d,&c,&device,CIUKI_DRM_BACK)==-EIO && gpu3d.guard_offset==back_tail+256);
+        CHECK(gpu3d.lost && test_engine.quarantined && !gpu3d.mesa_active && !locks);
+        CHECK(savage3d_mesa_present_plane(&gpu3d,&c,&device,CIUKI_DRM_BACK)==-EOPNOTSUPP);
+        finish();
+    }
+    puts("fx-savageplane PRESENT_PLANE: front/back shown by the presentation copy from the named plane (synchronous and queued), planes intact, EINVAL, lease refusal, guard quarantine PASS");
+}
 static void present_overlap3d(void)
 {
     struct mesa_drm_config c=async_config3d();
@@ -442,4 +532,5 @@ static void mesa_async3d(void)
     puts("fx-q3mesa3 drained-stream hold: tickets retired every poll, one release per frame barrier, state and power restored PASS");
     present_overlap3d();
     present_switch_off3d();
+    present_plane3d();
 }

@@ -226,3 +226,93 @@ installer and shortcut decisions above.
     choice, the Savage plane present, and the first PE32 execution.
   - The status and staged directives are in
     `build/codex/fx-hlfix-d3d-plan.md`.
+
+## Round 3 (2026-11-18): D3D-1 fx-d3dinteg, D3D-2 fx-savageplane, D3D-3 fx-d3dhl
+
+**D3D-1, the image integration.**
+
+- `scripts/win32/wine9_d3d.py`:
+  - `cached_build` runs from the upper step of the image build. Its key is
+    the archive, the vendored manifest, the platform patch, the recipe file,
+    the flags and the address region.
+  - A rebuild must reproduce `config/wine9-d3d.json`. Two clean builds gave
+    identical PE hashes.
+  - `stage` adds `wined3d.dll`, `d3d8.dll`, `d3d9.dll`, and Wine's
+    `ddraw.dll` as `wineddraw.dll`. It verifies hashes and bases (inside
+    `0x75000000`-`0x76000000`), refuses shadowed builtins and overlaps, and
+    writes `BUILTIN.BIN`.
+  - The image builder copies the four PEs, the notices and the platform
+    patch.
+- Import closure against the current core and upper PEs: 0 missing, no W21
+  stub bound.
+- Image size: the standard 512 MiB image's FAT32 has 208 MiB free
+  (FSInfo of the last img53L build), and the lane adds 2.9 MB.
+- **Shim `ddraw-wined3d@1`** (shim id 12; W20 table of the personality
+  contract), with two forms:
+  - Bare: the whole process uses Wine's DirectDraw. The loader's
+    `w32_ldr_store_name` maps the module `ddraw.dll` to the builtin file
+    `wineddraw.dll`, and `w32_builtin_version` follows it.
+  - `(a.dll|b.dll)`: only the static `ddraw.dll` imports of those modules
+    bind to the separate module `wineddraw.dll` (`w32_ldr_import_name`).
+    The importer list lives in the new field
+    `ciuki_w32_compat.ddraw_importers[128]`; the record grows from 800 to
+    928 bytes, in both headers.
+  - The kernel validates the field and prints it in `[win32] start ... shims=`.
+
+**Decision: the hl.exe entry is scoped to hw.dll.** The lead's decision
+accepted that the launcher and the software renderer would also run on
+Wine's DirectDraw, provided the HL tests passed under the shim. They do not:
+- Under Wine's DirectDraw a CPU-drawn flip chain (`scene5.c`) reaches the
+  screen as one padded texture per frame.
+- At 640x480 that texture is 1024x512 RGB565. It is beyond the Mesa Savage
+  limit (`driCalculateMaxTextureLevels`, savage_xmesa.c:428, 512 on the
+  fixture heap), so Wine consumes `GL_INVALID_VALUE` and nothing is presented.
+- At 320x240 (512x256) it works.
+
+So `SHIMS.INI` uses `ddraw-wined3d@1(hw.dll)`:
+- the engine DLL that carries the D3D renderer gets Wine's DirectDraw;
+- `hl.exe`'s own DirectDraw (the launcher's mode set and the software
+  renderer) keeps the authored DirectDraw, which the round 1/2 HL tests
+  cover.
+
+**Wine 9 platform patch additions.** All are recorded in
+`third_party/wine9-d3d/README.md`.
+- `wined3d_private.h` / `state.c`: `const uint32_t *tss`. The fx-d3dcaps
+  addition broke the PE build (DWORD is unsigned long on the Windows target).
+- `ddraw/surface.c`: 3D render targets and Z-buffers no longer take the
+  reserved, sysmem-pinned allocation of 16-bit modes.
+  - Evidence: the Half-Life-class Direct3D 6 scene at 640x480x16 hit a CPU
+    clear and then a 1024x512 RGB565 upload (`GL_INVALID_VALUE`,
+    texture.c:1043; render target `pin_sysmem=1`, `locations=SYSMEM` from
+    `ddraw_surface_reserve_memory`).
+  - Upstream reason for the reservation: low-bpp video memory surfaces of
+    2D titles. That is kept for every other surface.
+- `wined3d/resource.c` `wined3d_resource_init`: a resource with no bind
+  flags passed every capability check, so after the non-power-of-two 2D
+  type was skipped it took `GL_TEXTURE_RECTANGLE` without
+  ARB_texture_rectangle (`GL_INVALID_ENUM` on Savage). A type that cannot be
+  textured is now skipped, and the padded 2D texture is used.
+
+**Fixture rot repaired.** `tests/host/win32/d3d9/mesa_common.inc` used a
+positional `struct drm_driver` initializer, which broke when `poll` was
+added. It is now designated.
+
+**D3D-3, the Half-Life-class DirectX 6 sequence.**
+- `scene6.c`: `DirectDrawCreate`, IDirectDraw4, IDirect3D3 HAL enumeration,
+  an exclusive mode, a 3D flip chain with D16, IDirect3DDevice3, a viewport,
+  managed RGB565 textures, two-stage lightmaps and the two-pass DESTCOLOR
+  route, Flip, Alt+Tab loss, `RestoreAllSurfaces` and managed contents.
+- The Savage boundary computes its client layout with the production
+  owner's rule (`savage3d_owner.c` `mesa_open`), so it can model 640x480 and
+  800x600 at 16 and 32 bpp (`--mode`, `--color 16`).
+- Gates: sampled uploads, hardware draws, zero fallback, software spans and
+  GL errors, the drawn plane equals the presented plane, no attachment
+  transfers.
+- Before the `ddraw/surface.c` change, 640x480x16 failed with
+  `GL_INVALID_VALUE`.
+
+**D3D-2, the Savage `PRESENT_PLANE`.**
+- `savage3d_mesa_present_plane` shares the queued X.Org EXA copy of
+  `savage3d_mesa_present`, with the source taken from the selected plane.
+- Its sources and tests are in the round 3 section of
+  `build/codex/fx-hlfix-report.md`.

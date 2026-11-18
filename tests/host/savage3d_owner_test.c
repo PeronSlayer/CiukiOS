@@ -31,6 +31,8 @@ static bool prepared3, return_busy3;
 static bool mesa_client3,mesa_teardown3;
 /* fx-agpport (variant 74): the last [3d] mesa heaps record. */
 static char mesa_heaps74[256];
+static char plane_record76[256];
+static unsigned plane_records76;
 /* fx-savage16 (variant 73): the last [3d] mesa open record. */
 static char mesa_open73[256];
 static unsigned mesa_fill_count3,mesa_fail_fill3;
@@ -282,7 +284,7 @@ void klog(const char *fmt,...)
         strstr(line,"[3d] stop_failed") || strstr(line,"[3d] release_failed") || strstr(line,"[3d] stop state=") ||
         strstr(line,"[3d] engine_hang ") || strstr(line,"[3d] stream ") || strstr(line,"[3d] engine_hang_cleanup ") ||
         strstr(line,"[3d] mesa open ") || strstr(line,"[3d] mesa close ") || strstr(line,"[3d] mesa close_refused ") ||
-        strstr(line,"[3d] mesa cost ") || strstr(line,"[3d] diagnostic ") ||
+        strstr(line,"[3d] mesa cost ") || strstr(line,"[3d] diagnostic ") || strstr(line,"[3d] mesa frame=") ||
         strstr(line,"[3d] mesa heaps ") || strstr(line,"[3d] mesa agp ") || strstr(line,"[agp] switch ") ||
         strstr(line,"[3d] admission ") || strstr(line,"[3d] quarantined ");
     if (!known) fprintf(stderr,"Unexpected owner log (variant %u): %s\n",variant3,line);
@@ -291,6 +293,7 @@ void klog(const char *fmt,...)
         assert(mesa_client3 && strlen(line)<254);
         if (strstr(line,"[3d] mesa open ")) memcpy(mesa_open73,line,strlen(line)+1);
         if (strstr(line,"[3d] mesa heaps ")) memcpy(mesa_heaps74,line,strlen(line)+1);
+        if (strstr(line,"[3d] mesa frame=")) { memcpy(plane_record76,line,strlen(line)+1); plane_records76++; }
         if (strstr(line,"[3d] mesa close_refused ")) assert(mesa_teardown3 && strstr(line,"error=-5"));
         if (strstr(line,"[3d] mesa close ")) assert(mesa_teardown3 && strstr(line,"error=0"));
     }
@@ -601,9 +604,23 @@ int savage2d_render3d_stream(struct savage2d *s,const uint32_t *words,unsigned n
 { (void)s; (void)words; (void)n; (void)consumed; assert(0); return -EIO; }
 /* Like the 2D owner: a command whose completion wait fails leaves the
  * engine without an idle proof (wait_idle_budget: cpu_safe=false). */
+/* fx-savageplane: the presentation copies (destination base 0 = scanout)
+ * the Mesa client's driver sends, on either path: the synchronous packet
+ * or the queued ring batch. Source base, descriptor and count. */
+static uint32_t plane_source76,plane_descriptor76;
+static unsigned plane_copies76,plane_packets76,plane_queued76,plane_flips76;
+static void plane_note76(const uint32_t *words,unsigned n,bool queued)
+{
+    for (unsigned i=0;i+8<n;i++)
+        if (words[i]==0x960400e2u && words[i+1] && words[i+5]==0x4bcc0900u) plane_flips76++; /* plane -> plane */
+        else if (words[i]==0x960400e2u && words[i+5]==0x4bcc0900u) {
+            plane_source76=words[i+3];plane_descriptor76=words[i+4];plane_copies76++;
+            if (queued) plane_queued76++; else plane_packets76++;
+        }
+}
 int savage2d_render3d_packet(struct savage2d *s,const uint32_t *words,unsigned n)
 {
-    if(mesa_client3) { assert(s==&engine3 && words && n && locked3);return 0; }
+    if(mesa_client3) { assert(s==&engine3 && words && n && locked3);plane_note76(words,n,false);return 0; }
     assert(s==&engine3 && words && n && locked3 && size_of(THREE_KEY)==14 && !opened && !table_open); packets3++;
     if ((variant3>=30 && variant3<=36) || variant3==56) {
         if (variant3==34 && observed3 && observed3->diagnosing) {
@@ -635,6 +652,7 @@ int savage2d_drm_validate(const uint32_t *words,unsigned n)
 int savage2d_drm_queue(struct savage2d *s,const uint32_t *words,unsigned n,unsigned *done,bool setup)
 {
     (void)setup;assert(mesa_client3 && locked3 && !mesa_teardown3 && s==&engine3 && words && n);
+    plane_note76(words,n,true);
     *done=n;s->drm_tail++;s->drm_count++;s->event_pending=true;s->cpu_safe=false;return 0;
 }
 int savage2d_drm_wait(struct savage2d *s,uint64_t ticket)
@@ -934,6 +952,76 @@ static void mesa_stop3(void)
  * -EOPNOTSUPP (trial log: 512x384x16 "mesa phase=open result=refused
  * error=-95"), budgets assumed 32 bpp colour, and the texture pool was the
  * owner encoder's budget instead of what the client's planes leave. */
+/* fx-savageplane (D3D-2): CIUKI_DRM_PRESENT_PLANE through drm_dispatch and
+ * the production savage_mesa_drm_driver, on the synchronous path (variants
+ * 73 and 75, present_overlap=0) and the queued one (74). Old code: the
+ * driver had no present_plane and drm_dispatch answered -EOPNOTSUPP, so a
+ * DirectDraw/Direct3D 6/7 flip chain could not show either plane. */
+static void mesa_planes76(struct render3d_service *client,const struct ciuki_w32_render3d_args *open,
+                          const struct ciuki_drm_info *info)
+{
+    const bool overlap=variant3==74;
+    const unsigned cpp=fb3.bpp/8;
+    /* The tiled SuperSavage descriptor of a client colour plane (X.Org
+     * savage_exa.c bitmap descriptor: BCI_BD_BW_DISABLE, TILE_DESTINATION,
+     * depth, stride in pixels). */
+    const uint32_t tiled=0x11000000u|((uint32_t)fb3.bpp<<16)|(info->color_pitch/cpp);
+    extern const struct drm_driver savage_mesa_drm_driver;
+    assert(savage_mesa_drm_driver.present_plane && info->front!=info->back);
+    /* The leased framebuffer as fbdev describes it to the presentation
+     * (pixel layout, the 2D engine's own scanout); the fixture's fb3 leaves
+     * both unset because nothing presented before this case. */
+    struct fb_device shown=fb3;
+    shown.red_size=cpp==2 ? 5 : 8; shown.green_size=cpp==2 ? 6 : 8; shown.blue_size=cpp==2 ? 5 : 8;
+    shown.red_pos=cpp==2 ? 11 : 16; shown.green_pos=cpp==2 ? 5 : 8; shown.blue_pos=0;
+    const struct fb_device *engine_fb=engine3.fb; engine3.fb=&shown;
+    struct ciuki_w32_render3d_args p=*open; p.kind=CIUKI_DRM_PRESENT_PLANE; p.bytes=0; p.format=0;
+    /* (This fixture's tiled alias ignores MM48C40, so plane contents are
+     * proven on the BCI model: savage3d_async.inc present_plane3d.) */
+    unsigned copies=plane_copies76,queued=plane_queued76,packets=plane_packets76,records=plane_records76;
+    unsigned flips=plane_flips76;
+    static const uint32_t order[4]={CIUKI_DRM_BACK,CIUKI_DRM_FRONT,CIUKI_DRM_BACK,CIUKI_DRM_BACK};
+    for (unsigned i=0;i<4;i++) {
+        p.resource=order[i];
+        int e=drm_dispatch(client,7,&p,0,0,&shown,true);
+        if (e) fprintf(stderr,"variant %u PRESENT_PLANE %u error=%d\n",variant3,order[i],e);
+        assert(!e && plane_copies76==copies+i+1);
+        assert(plane_source76==(order[i]==CIUKI_DRM_BACK ? info->back : info->front) && plane_descriptor76==tiled);
+        assert(overlap ? plane_queued76==queued+i+1 && plane_packets76==packets
+                       : plane_packets76==packets+i+1 && plane_queued76==queued);
+        /* The first two frames are recorded, with the shown plane. */
+        if (i<2) {
+            const char *want=order[i]==CIUKI_DRM_BACK ? " error=0 plane=back" : " error=0 plane=front";
+            assert(plane_records76==records+i+1 && strstr(plane_record76,"[3d] mesa frame=") && strstr(plane_record76,want));
+        }
+        /* No plane -> plane copy (flip or SWAP) was sent. */
+        assert(plane_flips76==flips);
+    }
+    /* The ordinary presentation still shows the private front. */
+    struct ciuki_w32_render3d_args front=p; front.kind=CIUKI_DRM_PRESENT; front.resource=0;
+    assert(!drm_dispatch(client,7,&front,0,0,&shown,true));
+    assert(plane_copies76==copies+5 && plane_source76==info->front);
+    copies=plane_copies76;
+    /* Invalid plane, payload, and a lost lease: exactly as PRESENT, and
+     * never a word to the engine. */
+    p.resource=7; assert(drm_dispatch(client,7,&p,0,0,&shown,true)==-EINVAL);
+    p.resource=CIUKI_DRM_BACK;
+    uint32_t junk=0; assert(drm_dispatch(client,7,&p,&junk,4,&shown,true)==-EINVAL);
+    for (unsigned kind=0;kind<2;kind++) {
+        struct ciuki_w32_render3d_args stale=kind ? p : front;
+        stale.generation++;
+        assert(drm_dispatch(client,7,&stale,0,0,&shown,true)==-EACCES);
+        stale.generation--;
+        struct fb_device old=shown; old.generation++;
+        int e=drm_dispatch(client,7,&stale,0,0,&old,true);
+        assert(e==-EOPNOTSUPP);
+    }
+    assert(plane_copies76==copies && !observed3->lost && !engine3.quarantined);
+    assert(!drm_dispatch(client,7,&p,0,0,&shown,true) && plane_copies76==copies+1 && plane_source76==info->back);
+    engine3.fb=engine_fb;
+    printf("fx-savageplane mode %ux%ux%u %s: PRESENT_PLANE front/back copy from the named plane, no plane-to-plane copy, records, EINVAL, lease refusal as PRESENT PASS\n",
+        fb3.width,fb3.height,fb3.bpp,overlap ? "queued" : "synchronous");
+}
 static void mesa_mode73(struct render3d_service *client)
 {
     const unsigned cpp=fb3.bpp/8,zbits=fb3.bpp==16 ? 16 : 24,zpp=zbits==16 ? 2 : 4;
@@ -1005,6 +1093,7 @@ static void mesa_mode73(struct render3d_service *client)
         uint32_t texel=1; up.resource=0; up.bytes=4;
         assert(drm_dispatch(client,7,&up,&texel,4,&fb3,true)==-EINVAL);
     }
+    mesa_planes76(client,&a,&info);
     printf("fx-savage16 mode %ux%ux%u: Mesa texture heap %u bytes (owner encoder pool %u)\n",
         fb3.width,fb3.height,fb3.bpp,info.texture_bytes,observed3->texture_bytes);
     mesa_teardown3=true;

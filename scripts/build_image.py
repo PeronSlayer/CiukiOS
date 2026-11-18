@@ -1179,11 +1179,18 @@ def win32_payloads(folder=None):
         from scripts.win32 import wine_help
         staged, help_sources = wine_help.stage(staged_dir, staged, core=folder)
         sources.update(help_sources)
+        # fx-d3dinteg: the Wine 9 graphics lane (wined3d, d3d8, d3d9 and Wine's
+        # DirectDraw as wineddraw.dll, used only under the ddraw-wined3d shim),
+        # verified against config/wine9-d3d.json, with its notices and patch.
+        from scripts.win32 import wine9_d3d
+        staged = wine9_d3d.stage(staged_dir, staged)
+        sources.update(wine9_d3d.notice_sources())
         manifest = staged_dir / "builtin-store.json"
         sources["/System/Win32/builtin-store.json"] = manifest
         sources["/System/Win32/BUILTIN.BIN"] = staged_dir / "BUILTIN.BIN"
         for dll in staged["dlls"]:
-            if dll.get("wine_reused") is True or dll.get("wine_wsh") is True or dll.get("wine_help") is True:
+            if (dll.get("wine_reused") is True or dll.get("wine_wsh") is True or dll.get("wine_help") is True
+                    or dll.get("wine_d3d") is True):
                 sources["/System/Win32/" + dll["name"]] = staged_dir / dll["path"]
         for name in ("LICENSE", "COPYING.LIB", "AUTHORS", "SOURCE-OFFER.txt", "PATCHES.md", "README.md",
                      "musl-COPYRIGHT.txt", "zlib-NOTICE.txt"):

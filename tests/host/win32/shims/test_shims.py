@@ -48,6 +48,7 @@ class ShimTests(unittest.TestCase):
             '-Wno-ignored-attributes','-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-fsanitize=address,undefined',
             '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
             *[str(ROOT/s) for s in sources],'-o',str(program)],check=True)
-        result=subprocess.run([program],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+        result=subprocess.run([program,str(ROOT/'assets/win32/SHIMS.INI')],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
-        self.assertIn('PASS all 12',result.stdout)
+        self.assertIn('PASS all 13',result.stdout)
+        self.assertIn('PASS fx-d3dinteg SHIMS.INI',result.stdout)

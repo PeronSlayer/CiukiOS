@@ -2926,11 +2926,17 @@ static int present_guards(struct savage3d_device *d,const struct mesa_drm_config
  * (savage3d_mesa_sync). With the present_overlap switch off
  * (display3d.cfg, the default) or without the retained ring (no
  * park/resume hooks) the synchronous sequence of before runs unchanged. */
-int savage3d_mesa_present(struct savage3d_device *d,const struct mesa_drm_config *c,const struct fb_device *fb)
+/* `source` is the heap base of the colour plane to show: the private front
+ * for the ordinary presentation, either drawable plane for the round-5
+ * plane presentation (savage3d_mesa_present_plane). Both planes have the
+ * same geometry, tiling and guard pages (mesa_guards), so the sequence and
+ * its words are the same; only the source base word differs. */
+static int mesa_present_from(struct savage3d_device *d,const struct mesa_drm_config *c,const struct fb_device *fb,
+                             uint32_t source)
 {
     if(!d || !qualified(d,d->generation) || !fb || c->color_bits!=fb->bpp) return -EOPNOTSUPP;
     struct render3d_resource r={.kind=c->color_bits==16?R3D_COLOR565:R3D_COLOR,.format=c->color_bits==16?R3D_RGB565:R3D_RGBA8888,
-        .width=c->width,.height=c->height,.pitch=c->width*4u,.offset=c->front-4096u,
+        .width=c->width,.height=c->height,.pitch=c->width*4u,.offset=source-4096u,
         .reserved=((c->color_pitch*((c->height+15)&~15u)+4095u)&~4095u)+8192u,
         .bytes=c->width*c->height*4u,.shadow=(void *)c,.hardware=true,.resident=true};
     struct savage2d *s=d->engine;
@@ -2976,7 +2982,7 @@ int savage3d_mesa_present(struct savage3d_device *d,const struct mesa_drm_config
         memcpy(words+n,border,sizeof(border)); n+=6;
     }
     /* copy_resource(d,&r,0,bd,xy): inline descriptors source then
-     * destination, always from the tiled private front. */
+     * destination, from the selected tiled colour plane. */
     const uint32_t copy[]={0x960400e2u,0,bd,base(&r),descriptor(&r,true),
         0x4bcc0900u,0,(oy<<16)|ox,(r.height<<16)|r.width};
     memcpy(words+n,copy,sizeof(copy)); n+=9;
@@ -2993,6 +2999,33 @@ int savage3d_mesa_present(struct savage3d_device *d,const struct mesa_drm_config
     s->drm_visible=d->present_ticket=s->drm_tail;
     d->copies++; d->scanouts++;
     return 0;
+}
+int savage3d_mesa_present(struct savage3d_device *d,const struct mesa_drm_config *c,const struct fb_device *fb)
+{ return c ? mesa_present_from(d,c,fb,c->front) : -EOPNOTSUPP; }
+/* Round-5 GPU plane presentation (CIUKI_DRM_PRESENT_PLANE): a DirectDraw /
+ * Direct3D 6/7 flip chain keeps two intact drawable planes and names the
+ * one that became visible; opengl32 finishes the stream (no
+ * SAVAGE_CMD_SWAP is queued, so neither plane is copied onto the other)
+ * and this shows the named plane with the same plane -> scanout copy as
+ * the presentation above. The copy only reads the source plane.
+ *
+ * Upstream names the copied plane by the source base alone: Linux v6.1.100
+ * drivers/gpu/drm/savage/savage_state.c savage_dispatch_swap (877-911, in
+ * the CiukiOS port third_party/linux-savage-drm) writes E2/E3 = destination
+ * offset and descriptor, E4/E5 = source offset and descriptor
+ * (back_offset, back_bd) and one RECT|DEST_PBD|SRC_SBD_COLOR ROP-copy
+ * blit, the xf86-video-savage 2.3.9 src/savage_exa.c
+ * SavagePrepareCopy/SavageCopy form (0x960400e2 + 0x4bcc0900), where the
+ * source pixmap offset is the only per-pixmap word. Mesa 7.11.2
+ * src/mesa/drivers/dri/savage/savageioctl.c savageSwapBuffers (440-474)
+ * supplies the ordering (wait for the previous swap event only).
+ * The contract is the one of i8103d_mesa_present_plane,
+ * uc3d_mesa_present_plane and the Matrox present_plane. */
+int savage3d_mesa_present_plane(struct savage3d_device *d,const struct mesa_drm_config *c,const struct fb_device *fb,
+                                uint32_t plane)
+{
+    if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) return -EINVAL;
+    return c ? mesa_present_from(d,c,fb,plane==CIUKI_DRM_BACK ? c->back : c->front) : -EOPNOTSUPP;
 }
 
 /* fx-q3mesa2: `step` is 4 for the complete pages (open, close) and 256 for

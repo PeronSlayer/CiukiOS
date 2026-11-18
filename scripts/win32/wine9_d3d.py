@@ -110,9 +110,156 @@ def build(archive=ARCHIVE, output=OUTPUT, prepared=False):
     return result
 
 
+# fx-d3dinteg: the Wine 9 graphics lane in the image.
+#
+# The image build's upper step runs cached_build: the four PEs are rebuilt
+# only when the pinned archive, the pristine vendored bytes, the platform
+# patch or this recipe change, and a rebuild must reproduce
+# config/wine9-d3d.json. stage() then adds them to the image's builtin store:
+# wined3d.dll, d3d8.dll and d3d9.dll under their own names, Wine's ddraw.dll
+# as wineddraw.dll. The loader gives wineddraw.dll the module name ddraw.dll
+# only in processes whose shim set has ddraw-wined3d@1
+# (sdk/win32/ldr/loader.c w32_ldr_store_name); every other process keeps the
+# authored DirectDraw.
+RECORD = ROOT / 'config/wine9-d3d.json'
+STAGED_NAMES = {'wined3d.dll': 'wined3d.dll', 'd3d8.dll': 'd3d8.dll',
+                'd3d9.dll': 'd3d9.dll', 'ddraw.dll': 'wineddraw.dll'}
+NOTICES = ('README.md', 'COPYING.LIB', 'LICENSE', 'AUTHORS', 'UPSTREAM.json', 'ciuki-platform.patch')
+
+
+def recipe_key():
+    """SHA-256 over every build input except the archive: the vendored
+    manifest, the platform patch, this recipe and the pinned flags/region."""
+    import hashlib
+    h = hashlib.sha256()
+    for part in (wu.sha(VENDOR / 'UPSTREAM.json'), wu.sha(VENDOR / 'ciuki-platform.patch'),
+                 wu.sha(Path(__file__)), CROSS_CFLAGS, wu.LDFLAGS, ','.join(MODULES),
+                 f'{wine_d3d.BASE:#x}-{wine_d3d.LIMIT:#x}'):
+        h.update(part.encode() + b'\0')
+    return h.hexdigest()
+
+
+def archive_sha():
+    return json.loads((VENDOR / 'UPSTREAM.json').read_text())['archive_sha256']
+
+
+def pes_match(output, data):
+    pe_dir = Path(output) / 'pe'
+    return all((pe_dir / name).is_file() and wu.sha(pe_dir / name) == entry['sha256']
+               for name, entry in data['dlls'].items())
+
+
+def record(output=OUTPUT):
+    """Write config/wine9-d3d.json from a finished build (after two identical
+    builds). Runtime qualification stays false: the lead's QEMU and hardware
+    gate (D3D-4) sets it."""
+    built = json.loads((Path(output) / 'build.json').read_text())
+    data = {'schema': 1, 'version': 'wine-9.0', 'archive_sha256': built['archive_sha256'],
+            'platform_patch_sha256': built['platform_patch_sha256'], 'recipe_sha256': recipe_key(),
+            'cflags': built['cflags'], 'ldflags': built['ldflags'],
+            'dlls': {name: {'sha256': r['sha256'], 'base': r['base'], 'size_of_image': r['size_of_image'],
+                            'staged_name': STAGED_NAMES[name], 'license': r['license']}
+                     for name, r in sorted(built['dlls'].items())},
+            'selection': 'ddraw-wined3d@1 shim (SHIMS.INI or the AppCompat override); '
+                         'default: the authored ddraw.dll',
+            'image_staged': True, 'runtime_qualified': False}
+    wu.dump(RECORD, data)
+    return data
+
+
+def cached_build(output=OUTPUT, archive=ARCHIVE, keep=False, log=print):
+    """Build once per input set; refuse output that does not reproduce the
+    record. Never downloads. Returns the actions taken."""
+    output, archive = Path(output), Path(archive)
+    data = json.loads(RECORD.read_text())
+    cache_path = output / 'cache.json'
+    cache = json.loads(cache_path.read_text()) if cache_path.is_file() else {}
+    key = {'archive_sha256': archive_sha(), 'recipe_sha256': recipe_key()}
+    if data.get('recipe_sha256') != key['recipe_sha256'] or data.get('archive_sha256') != key['archive_sha256']:
+        raise ValueError('config/wine9-d3d.json does not describe the current recipe '
+                         '(build twice and run wine9_d3d.py --record)')
+    if all(cache.get(k) == v for k, v in key.items()) and pes_match(output, data):
+        return ['cached Wine 9 graphics PEs current']
+    reason = ('no cached Wine 9 graphics build' if not cache else
+              'Wine 9 archive changed' if cache.get('archive_sha256') != key['archive_sha256'] else
+              'patch or recipe changed' if cache.get('recipe_sha256') != key['recipe_sha256'] else
+              'cached PEs missing or changed')
+    if pes_match(output, data):
+        actions = [reason + ': the reproduced PEs already present are adopted']
+    else:
+        if not archive.is_file():
+            raise ValueError(reason + ', and the pinned Wine 9 archive is absent (' + str(archive) +
+                             '); the build never downloads')
+        log('[d3d9] ' + reason + ': rebuilding the Wine 9 graphics DLLs')
+        build(archive, output)
+        if not pes_match(output, data):
+            raise ValueError('the Wine 9 graphics build does not reproduce config/wine9-d3d.json')
+        actions = [reason + ': rebuilt ' + str(len(MODULES)) + ' PEs']
+    if not keep:
+        for name in ('source', 'objects'):
+            shutil.rmtree(output / name, ignore_errors=True)
+    wu.dump(cache_path, key)
+    return actions
+
+
+def stage(folder, store, candidate=OUTPUT):
+    """Add the recorded Wine 9 graphics PEs to the staged builtin store FOLDER
+    (after the upper and WSH stages): verified copies, manifest, BUILTIN.BIN."""
+    import struct
+    from scripts.win32 import upper_dlls
+    folder, candidate = Path(folder), Path(candidate)
+    data = json.loads(RECORD.read_text())
+    dlls = list(store['dlls'])
+    names = {d['name'].lower() for d in dlls}
+    for name, entry in sorted(data['dlls'].items()):
+        source = candidate / 'pe' / name
+        if not source.is_file() or wu.sha(source) != entry['sha256']:
+            raise ValueError('Wine 9 graphics PE missing or changed: ' + name +
+                             ' (run make upper: scripts/win32/wine9_d3d.py --cached)')
+        staged = STAGED_NAMES[name]
+        if staged in names:
+            raise ValueError('Wine 9 graphics PE shadows a builtin: ' + staged)
+        raw = source.read_bytes()
+        pe = census.PE(raw)
+        if pe.base != entry['base'] or not wine_d3d.BASE <= pe.base < pe.base + pe.size <= wine_d3d.LIMIT:
+            raise ValueError('Wine 9 graphics PE outside its reserved region: ' + name)
+        shutil.copyfile(source, folder / staged)
+        dlls.append({'name': staged, 'path': staged, 'base': pe.base, 'size': pe.size,
+                     'sha256': entry['sha256'], 'version': upper_dlls.pe_version(raw),
+                     'license': entry['license'], 'wine_d3d': True,
+                     'origin': 'Wine 9.0 graphics lane (third_party/wine9-d3d)' +
+                               (', selected by the ddraw-wined3d shim' if staged != name else '')})
+    spans = sorted((d['base'], d['base'] + d['size'], d['name']) for d in dlls)
+    if any(a[1] > b[0] for a, b in zip(spans, spans[1:])):
+        raise ValueError('Wine 9 graphics builtin address overlap')
+    merged = dict(store, dlls=dlls, wine_d3d={'record_sha256': wu.sha(RECORD),
+                                              'runtime_qualified': data['runtime_qualified']})
+    wu.dump(folder / 'builtin-store.json', merged)
+    binary = struct.pack('<II', 1, len(dlls))
+    for d in dlls:
+        binary += struct.pack('<64s65s3xII4H', d['name'].encode(), d['sha256'].encode(), d['base'], d['size'],
+                              *d['version'])
+    (folder / 'BUILTIN.BIN').write_bytes(binary)
+    return merged
+
+
+def notice_sources():
+    """Licence, notices, the zero-fuzz platform patch and the pin, for the image."""
+    return {'/system/licenses/WINE9-D3D-' + name: VENDOR / name for name in NOTICES}
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--archive', type=Path, default=ARCHIVE)
     parser.add_argument('--output', type=Path, default=OUTPUT)
+    parser.add_argument('--cached', action='store_true', help='rebuild only on changed inputs')
+    parser.add_argument('--keep', action='store_true', help='keep source/objects (host fixtures)')
+    parser.add_argument('--record', action='store_true', help='write config/wine9-d3d.json from the build')
     args = parser.parse_args()
-    print(json.dumps(build(args.archive, args.output), indent=2))
+    if args.record:
+        print(json.dumps(record(args.output), indent=2))
+    elif args.cached:
+        for action in cached_build(args.output, args.archive, args.keep):
+            print('[d3d9] ' + action)
+    else:
+        print(json.dumps(build(args.archive, args.output), indent=2))

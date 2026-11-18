@@ -81,8 +81,10 @@ def build_wine(sanitize=False):
 
 
 
-def build_runner(sanitize=False, mga=False, driver=None):
+def build_runner(sanitize=False, mga=False, driver=None, color=None):
     driver=driver or ("mga" if mga else "savage")
+    if color and driver!='savage':
+        raise ValueError('--color is modeled by the Savage boundary only')
     import importlib.util
     from scripts.win32 import gdi32
     out = OUT.with_name('native-ubsan' if sanitize=='undefined' else 'native-sanitized') if sanitize else OUT
@@ -92,6 +94,11 @@ def build_runner(sanitize=False, mga=False, driver=None):
         obj=out/f'scene{version}.o'
         subprocess.run(['clang',*flags,f'-DD3D_VERSION={version}',f'-Dscene=scene{version}',
             '-c',str(HERE/'scene.c'),'-o',str(obj)],check=True)
+        objects.append(obj)
+    # fx-d3dhl: the Half-Life-class DirectX 6 sequence (IDirectDraw4/IDirect3D3).
+    for name in ('scene6','scene5'): # 5: its software renderer on the same DirectDraw
+        obj=out/(name+'.o')
+        subprocess.run(['clang',*flags,'-c',str(HERE/(name+'.c')),'-o',str(obj)],check=True)
         objects.append(obj)
     for source in (HERE/'platform.c',SOURCE/'libs/dxguid/dxguid.c',SOURCE/'libs/uuid/uuid.c'):
         obj=out/(source.stem+'.o')
@@ -115,12 +122,13 @@ def build_runner(sanitize=False, mga=False, driver=None):
         'i810':('i810',['-DCIUKI_MESA_VERIFIER_ONLY']), 'sis':('sis',[]),
         'unichrome':('unichrome',['-I'+str(ROOT/'third_party/linux-dri1-drm/via')]),'r128':('rage128',[])}
     folder,extra=families[driver];cflags+=extra
+    if color:cflags.append(f'-DD3D_COLOR_BITS={color}')
     units=[HERE/('mesa_boundary.c' if driver=='savage' else 'mesa_'+driver+'_boundary.c'),
         ROOT/'src/kernel/drivers/video/drm/drm.c',ROOT/('src/kernel/drivers/video/'+folder+'/mesa_drm.c')]
     units+=list((ROOT/'sdk/win32/opengl32').glob('*.c'))
     units+=[ROOT/'sdk/win32/gdi32'/n for n in gdi32.SOURCES if n not in ('compiler.c','compiler.S')]
     units+=[ROOT/'sdk/win32/services/bytes.c',ROOT/'tests/host/win32/gdi32/support.c',ROOT/'tests/host/win32/no_environment.c',ROOT/'sdk/libgl/software/renderer.c']
-    binary=out/('d3d_mesa_'+driver)
+    binary=out/('d3d_mesa_'+driver+(str(color) if color else ''))
     subprocess.run(['clang',*cflags,*map(str,units),*map(str,objects),str(library),str(lib),str(small),'-Wl,--gc-sections','-lm','-pthread','-o',str(binary)],check=True)
     return binary
 
@@ -133,7 +141,9 @@ if __name__=='__main__':
     family=parser.add_mutually_exclusive_group()
     family.add_argument('--mga',action='store_true',help='Alias for --driver mga')
     family.add_argument('--driver',choices=('savage','mga','sis','i810','unichrome','r128'))
-    parser.add_argument('--version',type=int,choices=(7,8,9),action='append',help='Focused version; default runs all three')
+    parser.add_argument('--version',type=int,choices=(5,6,7,8,9),action='append',help='Focused version; default runs 7, 8 and 9 (6: Half-Life-class DirectX 6 sequence)')
+    parser.add_argument('--mode',help='Savage only: WxH display mode (default 320x240)')
+    parser.add_argument('--color',type=int,choices=(16,32),help='Savage only: colour depth (default 32)')
     parser.add_argument('--formats',action='store_true',help='Enumerate formats without drawing; not scene acceptance')
     parser.add_argument('--draw-only',action='store_true',help='D3D7 diagnostic: omit Flip, not presentation acceptance')
     parser.add_argument('--readback',action='store_true',help='D3D7 draw-only diagnostic: application render-target Lock')
@@ -142,7 +152,7 @@ if __name__=='__main__':
     args=parser.parse_args()
     if args.readback and (not args.draw_only or args.version!=[7]):
         parser.error('--readback requires --draw-only --version 7')
-    binary=build_runner('undefined' if args.ubsan else args.sanitize,args.mga,args.driver)
+    binary=build_runner('undefined' if args.ubsan else args.sanitize,args.mga,args.driver,args.color)
     failed=False
     options=[]
     if args.formats:options.append('--formats')
@@ -150,6 +160,7 @@ if __name__=='__main__':
     if args.readback:options.append('--readback')
     if args.texture is not None:options.append(f'--texture={args.texture}')
     if args.depth is not None:options.append(f'--depth={args.depth}')
+    if args.mode:options.append('--mode='+args.mode)
     for version in args.version or (7,8,9):
         result=subprocess.run([str(binary),str(version),*options],timeout=120)
         label='formats' if args.formats else 'draw-only diagnostic' if args.draw_only and version==7 else 'acceptance'

@@ -157,12 +157,10 @@
      if (FAILED(hr = wined3d_device_context_set_rendertarget_views(device->immediate_context, 0, 1, &rtv, TRUE)))
 --- a/dlls/ddraw/surface.c
 +++ b/dlls/ddraw/surface.c
-@@ -105,6 +105,21 @@
-             ddraw->prev_frame_time = time;
-             ddraw->frames = 0;
+@@ -107,6 +107,21 @@
          }
-+    }
-+
+     }
+ 
 +    if (!read && surface->ddraw->d3ddevice && (surface->surface_desc.ddsCaps.dwCaps & DDSCAPS_FLIP))
 +    {
 +        if (!ddraw->d3ddevice->ciuki_drawable)
@@ -176,11 +174,13 @@
 +            return DDERR_SURFACELOST;
 +        }
 +        return hr == S_FALSE ? DDERR_UNSUPPORTED : hr_ddraw_from_wined3d(hr);
-     }
-
++    }
++
      /* The interaction between ddraw and GDI drawing is not all that well
+      * documented, and somewhat arcane. In ddraw exclusive mode, GDI draws
+      * seemingly go to the *original* frontbuffer/primary surface, while ddraw
 @@ -6286,7 +6301,19 @@
-
+ 
          if (FAILED(hr = wined3d_texture_create(wined3d_device, &draw_texture_desc, layers,
                  levels, 0, NULL, texture, &ddraw_texture_wined3d_parent_ops, &draw_texture)))
 -            WARN("Failed to create draw texture, hr %#lx.\n", hr);
@@ -198,8 +198,24 @@
 +                WARN("Failed to create draw texture, hr %#lx.\n", hr);
 +        }
      }
-
+ 
      /* Some applications assume surfaces will always be mapped at the same
+@@ -6926,8 +6953,15 @@
+     if (desc->ddsCaps.dwCaps2 & DDSCAPS2_CUBEMAP)
+         layers = 6;
+ 
++    /* CiukiOS: 3D render targets and depth buffers stay GPU-resident. A
++     * reserved (sysmem-pinned) render target starts in SYSMEM, so the first
++     * clear runs on the CPU and the first draw uploads a screen-sized
++     * texture, which exceeds the Mesa Savage/i810 texture limits at 640x480
++     * and above in 16-bit modes (GL_INVALID_VALUE, nothing drawn). Other
++     * video memory surfaces keep the upstream reservation. */
+     reserve_memory = !(desc->dwFlags & DDSD_LPSURFACE)
+             && desc->ddsCaps.dwCaps & DDSCAPS_VIDEOMEMORY
++            && !(desc->ddsCaps.dwCaps & (DDSCAPS_3DDEVICE | DDSCAPS_ZBUFFER))
+             && wined3d_display_mode_format.dwRGBBitCount <= 16;
+ 
+     if (FAILED(hr = ddraw_texture_init(texture, ddraw, layers, levels, sysmem_fallback, reserve_memory)))
 --- a/dlls/wined3d/Makefile.in
 +++ b/dlls/wined3d/Makefile.in
 @@ -1,6 +1,6 @@
@@ -804,6 +820,22 @@
      }
      return ret;
  }
+--- a/dlls/wined3d/resource.c
++++ b/dlls/wined3d/resource.c
+@@ -150,6 +150,13 @@
+             tex_2d_ok = TRUE;
+             continue;
+         }
++        /* CiukiOS: a resource without bind flags passes none of the checks
++         * above. After a non-power-of-two 2D texture was skipped, do not pick
++         * a texture rectangle or renderbuffer that cannot be textured (no
++         * ARB_texture_rectangle on Savage/i810/SiS/Rage 128): the padded 2D
++         * texture below is the working type. */
++        if (tex_2d_ok && !(format->caps[gl_type] & WINED3D_FORMAT_CAP_TEXTURE))
++            continue;
+         break;
+     }
+ 
 --- a/dlls/wined3d/surface.c
 +++ b/dlls/wined3d/surface.c
 @@ -412,7 +412,7 @@
@@ -1458,7 +1490,7 @@
 +}
 +
 +HRESULT wined3d_ffp_legacy_texenv_mode(const struct wined3d_gl_info *gl_info,
-+        const DWORD *tss, const struct wined3d_texture *texture, unsigned int stage,
++        const uint32_t *tss, const struct wined3d_texture *texture, unsigned int stage,
 +        BOOL color_key, BOOL alpha_blend, GLenum *mode)
 +{
 +    DWORD color = tss[WINED3D_TSS_COLOR_OP], alpha = tss[WINED3D_TSS_ALPHA_OP];
@@ -1672,7 +1704,7 @@
  void print_glsl_info_log(const struct wined3d_gl_info *gl_info, GLuint id, BOOL program);
 +BOOL wined3d_ffp_legacy_texenv(const struct wined3d_gl_info *gl_info);
 +HRESULT wined3d_ffp_legacy_texenv_mode(const struct wined3d_gl_info *gl_info,
-+        const DWORD *tss, const struct wined3d_texture *texture, unsigned int stage,
++        const uint32_t *tss, const struct wined3d_texture *texture, unsigned int stage,
 +        BOOL color_key, BOOL alpha_blend, GLenum *mode);
 +
  void set_tex_op_nvrc(const struct wined3d_gl_info *gl_info, const struct wined3d_state *state,

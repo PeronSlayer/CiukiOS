@@ -80,6 +80,8 @@ upper:
 	@$(CAP) python3 scripts/win32/wine_upper.py cached-build
 	@$(CAP) python3 scripts/win32/wsh.py build/win32/wsh --cached --providers build/apps/win32 --providers build/win32/upper/pe
 	@$(CAP) python3 scripts/win32/wine_help.py cached-build
+	@# fx-d3dinteg: Wine 9 graphics lane (wined3d, d3d8, d3d9, wineddraw), cached per archive/patch/recipe
+	@$(CAP) python3 scripts/win32/wine9_d3d.py --cached
 
 kernel:
 	@python3 scripts/build_kernel.py

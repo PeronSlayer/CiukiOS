@@ -107,9 +107,12 @@ class LoaderTests(unittest.TestCase):
                 for i,name in enumerate(('exe','current','system','windows','path')):
                     directory=store/name;directory.mkdir()
                     if i>=chosen: (directory/'ordinary.dll').write_bytes(raw)
-                (store/'known.dll').write_bytes(known)
+                (store/'known.dll').write_bytes(known);wine=bytearray(raw);struct.pack_into('<I',wine,fixtures.O+28,0x70030000);(store/'wine-known.dll').write_bytes(wine)
                 expected=('exe','current','system','windows','path')[chosen]+'\\ordinary.dll'
-                self.assertIn('PASS search-order-builtin',self.command(self.units,'search',store,expected))
+                result=self.command(self.units,'search',store,expected)
+                self.assertIn('PASS search-order-builtin',result)
+                self.assertIn('PASS fx-d3dinteg ddraw-wined3d alias',result)
+                self.assertIn('PASS fx-d3dinteg ddraw-wined3d(hw.dll)',result)
 
     def test_altered_search_uses_top_dll_folder_and_restores_normal_order(self):
         import shutil
