@@ -16,32 +16,32 @@
   "frames": {
     "combo-dropped-640x480": {
       "height": 480,
-      "sha256": "5e2f7f9745f494b65d2924e8dfb463a67206157e88cb63daec7b362f1cf9bc5c",
+      "sha256": "ae3aa282a007ad37bf103449e7df6cf4dab0c4eb9087b3119a604f8b1b915b01",
       "width": 640
     },
     "combo-dropped-800x600": {
       "height": 600,
-      "sha256": "7a78bd2473476481bf39e87318ba9568b1bdff3f9d011b7bf8cae37ba1c2cc58",
+      "sha256": "36e938665d637b7b259787c8805fa5aeb990864537161092c08a9026bb7bcc9b",
       "width": 800
     },
     "controls-edit-focus-640x480": {
       "height": 480,
-      "sha256": "0703b6efef4b9c803be0b1235c7bec163654ec4f59a5ec78e657f33ecdf40b0f",
+      "sha256": "8dab1a0f4d4a2357e3943dcdf2f51195718ff203333691125daf56178444e351",
       "width": 640
     },
     "controls-edit-focus-800x600": {
       "height": 600,
-      "sha256": "305d02af719ca9fbf1da43b7ef9c0d25d3f57e5e3321ed42c6d390ce217e1c66",
+      "sha256": "5b6c1bc9ac9da5b5ef63ee353728e6d27daf9488e18b8fa3b3b725759e03c449",
       "width": 800
     },
     "controls-gallery-640x480": {
       "height": 480,
-      "sha256": "225b64afb8818e0f7af17a15e36ccc89ac897ca1de560769bda62cf4bcc559dd",
+      "sha256": "a1da430715c9e113b9b891159972434efd2518237a8ddffabe3ee03702a53610",
       "width": 640
     },
     "controls-gallery-800x600": {
       "height": 600,
-      "sha256": "a664cf12240b8d13ad9d8379b675c430ae091d2a745f396cdfdae3755f2809b0",
+      "sha256": "9ab5c2a97492b19096180a41d670beb76b3364f98a46b0e9d118f025a6aa0324",
       "width": 800
     },
     "dialog-classic-640x480": {
