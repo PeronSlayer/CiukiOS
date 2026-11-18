@@ -56,6 +56,9 @@ FAMILIES = {
     'wise-32': ('Wise Installation System 32-bit', PRIVATE / 'wise-python22', 'Python-2.2.exe', 300),
     'wise-uplink': ('Wise Installation System 32-bit (game)', WORKLOADS / 'half-life-uplink', 'hluplink.exe', 300),
     'msi-20': ('Windows Installer 2.0 redistributable (IExpress + MSI)', PRIVATE / 'msi-redist', 'instmsia.exe', 240),
+    # fx-inst-msi: a Windows Installer package opened as Explorer opens it
+    # (Msi.Package "Open": msiexec /i), the reused Wine 10.0 MSI engine.
+    'msi-python24': ('Windows Installer package (Python 2.4, 2004)', PRIVATE / 'msi-python24', 'python-2.4.msi', 300),
     'vb6-runtime': ('IExpress (VB6 SP6 runtime, advpack INF)', PRIVATE / 'vb6-runtime', 'vbrun60sp6.exe', 240),
     'dx81': ('DirectX 8.1 redistributable (WinZip SE + DXSETUP)', PRIVATE / 'dx81', 'DX81Redist.exe', 300),
     'dx9c': ('DirectX 9.0c redistributable (IExpress + DXSETUP)', PRIVATE / 'dx9c', 'directx_dec2006_redist.exe', 300),
@@ -81,6 +84,8 @@ def image_kind(path):
     """'PE', 'NE', 'MZ' or '?' from the headers only."""
     with open(path, 'rb') as f:
         dos = f.read(64)
+        if dos[:8] == bytes.fromhex('d0cf11e0a1b11ae1') and path.suffix.lower() in ('.msi', '.msp'):
+            return 'MSI'  # MS-CFB compound file: a Windows Installer package
         if len(dos) < 64 or dos[:2] != b'MZ':
             return '?'
         f.seek(struct.unpack_from('<I', dos, 60)[0])
@@ -182,7 +187,7 @@ def run_one(name, seconds=None, options='defaults=4000,60'):
         result['stage'] = 'absent'
         return result
     result['kind'] = image_kind(path)
-    if result['kind'] != 'PE':
+    if result['kind'] not in ('PE', 'MSI'):
         result['stage'] = 'not-run (%s: Win16/DOS host, see closure)' % result['kind']
         return result
     from . import test_is5boot
@@ -210,7 +215,23 @@ def run_one(name, seconds=None, options='defaults=4000,60'):
                         pass
                     return original_start(image, command, *args, **kwargs)
                 service.start = start
-            child = service.start('D:\\' + entry, '"D:\\' + entry + '"', 'D:\\')
+            if result['kind'] == 'MSI':
+                # The Msi.Package Open verb (apps/w32srv/msi_defaults.inc): the
+                # image stages MSIEXEC.EXE in C:\\WINDOWS\\SYSTEM; so does H1.
+                from scripts.win32 import wine_upper
+                import shutil
+                shutil.copyfile(wine_upper.CACHE / 'pe/msiexec.exe', service.root / 'C/WINDOWS/SYSTEM/msiexec.exe')
+                # Script custom actions (types 5/6, 37/38) instantiate the
+                # ActiveScript engines the image stages in C:\\WINDOWS\\SYSTEM
+                # (scripts/win32/wsh.py; registered by apps/w32srv/wsh_defaults.inc).
+                engines = ROOT / 'build/win32/wsh/pe'
+                for engine in ('vbscript.dll', 'jscript.dll', 'scrrun.dll'):
+                    if (engines / engine).is_file():
+                        shutil.copyfile(engines / engine, service.root / 'C/WINDOWS/SYSTEM' / engine)
+                child = service.start('C:\\WINDOWS\\SYSTEM\\msiexec.exe',
+                                      'C:\\WINDOWS\\SYSTEM\\msiexec.exe /i "D:\\' + entry + '"', 'D:\\')
+            else:
+                child = service.start('D:\\' + entry, '"D:\\' + entry + '"', 'D:\\')
             deadline = began + (seconds or limit)
             while time.monotonic() < deadline:
                 if all(c.process.poll() is not None for c in list(service.children)):
@@ -245,11 +266,14 @@ def run_one(name, seconds=None, options='defaults=4000,60'):
             # Installed files: anything outside TEMP and the WINDOWS tree (a
             # game may install to C:\\Program Files or its own C:\\GAMES folder).
             program = [p for p in written if 'TEMP' not in p.parts and 'WINDOWS' not in p.parts]
+            installed = [p for p in written if 'TEMP' not in p.parts and p.relative_to(service.root / 'C').parts[0]
+                         not in ('WINDOWS', 'System', 'Program Files')]
             result['written'] = {'files': len(written), 'bytes': sum(p.stat().st_size for p in written),
                                  'temp_files': len(temp), 'program_files': len(program),
                                  'program_bytes': sum(p.stat().st_size for p in program),
                                  'system_files': len([p for p in written if 'SYSTEM' in p.parts or 'SYSTEM32' in p.parts]),
-                                 'links': len([p for p in written if p.suffix.lower() in ('.lnk', '.pif')])}
+                                 'links': len([p for p in written if p.suffix.lower() in ('.lnk', '.pif')]),
+                                 'other_installed_files': len(installed)}
             keep = os.environ.get('CIUKI_CENSUS_KEEP')
             if keep:
                 # Local diagnosis only: the PE images the installer unpacked

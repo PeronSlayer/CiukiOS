@@ -90,14 +90,20 @@ static uint32_t string_value(struct response *r, uint32_t key, const char *name,
     if (e) return e;
     unsigned count=r->header.data_bytes;
     unsigned expanded=r->header.type==2 && expand_value;
-    if ((r->header.type!=1 && !expanded) || r->header.name_bytes || count<2 || count%2 ||
-        r->bytes[count-1] || r->bytes[count-2]) return 13;
+    if ((r->header.type!=1 && !expanded) || r->header.name_bytes || count<2 || count%2) return 13;
+    /* fx-inst-msi: a string stored without its terminating NUL is read as
+     * Windows readers read it (RegGetValue appends the terminator; Microsoft
+     * "RegQueryValueEx", remarks on unterminated REG_SZ data): Wine 10.0's
+     * MSI writes UninstallString and ModifyPath as REG_EXPAND_SZ without one
+     * (dlls/msi/action.c ACTION_RegisterProduct), and an entry must not drop
+     * out of Add/Remove Programs for it. */
+    if (!r->bytes[count-1] && !r->bytes[count-2]) count-=2;
     unsigned at=0;
-    for (unsigned i=0;i+2<count;i+=2) {
+    for (unsigned i=0;i<count;i+=2) {
         uint32_t c=r->bytes[i]|(uint32_t)r->bytes[i+1]<<8;
         if (!c) return 13;
         if (c>=0xd800 && c<=0xdbff) {
-            if (i+4>=count) return 13;
+            if (i+4>count) return 13;
             uint32_t low=r->bytes[i+2]|(uint32_t)r->bytes[i+3]<<8;
             if (low<0xdc00 || low>0xdfff) return 13;
             c=0x10000+((c-0xd800)<<10)+(low-0xdc00); i+=2;
@@ -212,6 +218,18 @@ int ciuki_win32_uninstall_registered(const char *key)
     pthread_mutex_unlock(&registry_lock);free(r);
     return absent ? 0 : error ? native_error(error) : 1;
 }
+/* A registry GUID string "{8-4-4-4-12}" (a ProductCode key name). */
+static int desk_product_code(const char *key)
+{
+    static const unsigned dash[]={9,14,19,24};
+    if(strlen(key)!=38 || key[0]!='{' || key[37]!='}')return 0;
+    for(unsigned i=1;i<37;i++){
+        int is_dash=i==dash[0]||i==dash[1]||i==dash[2]||i==dash[3];
+        char c=key[i];
+        if(is_dash ? c!='-' : !((c>='0'&&c<='9')||(c>='A'&&c<='F')||(c>='a'&&c<='f')))return 0;
+    }
+    return 1;
+}
 int ciuki_win32_uninstall_run(const char *key)
 {
     if(!key)return -EINVAL;
@@ -231,7 +249,18 @@ int ciuki_win32_uninstall_run(const char *key)
         if(!error && protected)error=5;
         if(!error)error=number(r,h,"SystemComponent",&protected);
         if(!error && protected)error=5;
-        if(!error)error=string(r,h,"UninstallString",command,sizeof(command));
+        uint32_t installer=0;
+        if(!error)error=number(r,h,"WindowsInstaller",&installer);
+        /* fx-inst-msi: a Windows Installer product (WindowsInstaller=1, the
+         * key is its ProductCode) is removed with "MsiExec.exe /X{code}", as
+         * Add/Remove Programs does since Windows 2000; its UninstallString is
+         * the maintenance command "MsiExec.exe /I{code}" (Wine 10.0 action.c
+         * ACTION_RegisterProduct, as Windows Installer writes it). MSIEXEC.EXE
+         * is the Windows Installer 2.0 front end in the system directory
+         * (HKLM\\...\\Installer InstallerLocation). */
+        if(!error && installer==1 && desk_product_code(key))
+            snprintf(command,sizeof(command),"C:\\WINDOWS\\SYSTEM\\MSIEXEC.EXE /X%s",key);
+        else if(!error)error=string(r,h,"UninstallString",command,sizeof(command));
         uint32_t e=call(r,W32R_CLOSE,h,NULL,NULL,0);if(!error)error=e;
     }
     pthread_mutex_unlock(&registry_lock);free(r);

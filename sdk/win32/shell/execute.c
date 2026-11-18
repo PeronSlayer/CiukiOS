@@ -56,11 +56,9 @@ static int read_default(const char *key,char *out,DWORD cap,int expand){
   }
   return 1;
 }
+/* fx-inst-msi: Windows Installer files are no longer refused; an .msi
+ * opens through its Msi.Package association (msiexec /i) like any document. */
 static DWORD refused(const char *file){
-  if(!w32_stricmp(extension(file),".msi") || !w32_stricmp(base(file),"msiexec.exe") || !w32_stricmp(base(file),"msi.dll")){
-    w32_report_refusal(W32_REFUSE_MSI,file,120);
-    return 120;
-  }
   for(const char *p=file;*p;p++)if(*p==':' && p!=file+1){w32_diag("refuse","shell-url",file);return 1155;}
   return 0;
 }

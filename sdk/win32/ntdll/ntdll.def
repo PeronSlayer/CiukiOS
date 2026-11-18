@@ -118,6 +118,7 @@ EXPORTS
     RtlImageRvaToVa
     RtlInitializeBitMap
     RtlIsTextUnicode
+    RtlComputeCrc32
     RtlRandom
     RtlSetBits
     RtlTimeToSecondsSince1970

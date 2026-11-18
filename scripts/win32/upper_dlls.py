@@ -310,7 +310,13 @@ ABSENT_DELAYED = {
         'GdipGetImageDimension', 'GdipGetImageThumbnail', 'GdipLoadImageFromFile')},
     'iphlpapi.dll': {'GetAdaptersInfo': 'ERROR_NOT_SUPPORTED',
                     'GetAdaptersAddresses': 'ERROR_NOT_SUPPORTED'},
-    'crypt32.dll': {**{n:'NULL' for n in ('CertCreateCertificateContext', 'CertDuplicateCertificateChain')},
+    # fx-inst-msi: CertDuplicateCertificateContext for MSI's signature query;
+    # MSISIP registers its SIP with CryptSIPAdd/RemoveProvider (no provider
+    # store without Authenticode: the registration fails, as on a Windows 98
+    # without the IE crypto update).
+    'crypt32.dll': {**{n:'NULL' for n in ('CertCreateCertificateContext', 'CertDuplicateCertificateChain',
+                                          'CertDuplicateCertificateContext')},
+                    **{n:'FALSE' for n in ('CryptSIPAddProvider', 'CryptSIPRemoveProvider')},
                     **{n:'FALSE' for n in ('CertFreeCertificateChain', 'CertFreeCertificateContext', 'CertNameToStrA')}},
     'cryptui.dll': {'CryptUIDlgViewCertificateW':'FALSE'},
     'dhcpcsvc.dll': {'DhcpRequestParams':'ERROR_NOT_SUPPORTED'},
@@ -323,7 +329,15 @@ ABSENT_DELAYED = {
     # SHELL32 binds ordinal 218 (IEParseDisplayNameWithBCW, NONAME upstream).
     'shdocvw.dll': {'#218': 'E_NOTIMPL'},
     'urlmon.dll': {n: 'E_NOTIMPL' for n in ('CoInternetParseUrl', 'CreateFormatEnumerator',
-                                            'CreateURLMoniker', 'RegisterFormatEnumerator')},
+                                            'CreateURLMoniker', 'RegisterFormatEnumerator',
+                                            # fx-inst-msi: MSI's URL package sources (package.c).
+                                            'URLDownloadToCacheFileW')},
+    # fx-inst-msi: delay imports of the reused MSI that Windows 98 has no DLL
+    # for. Win32 side-by-side assemblies are Windows XP's (MsiAssembly rows:
+    # assembly.c fails its cache and installs nothing into it); BindImage is
+    # an optimisation whose failure MSI only logs (action.c).
+    'sxs.dll': {'CreateAssemblyCache': 'E_NOTIMPL'},
+    'imagehlp.dll': {'BindImage': 'FALSE'},
     'uxtheme.dll': {**{n: 'E_HANDLE' for n in (
         'CloseThemeData', 'DrawThemeBackground', 'DrawThemeEdge', 'DrawThemeText', 'DrawThemeTextEx',
         'GetThemeBackgroundContentRect', 'GetThemeBackgroundExtent', 'GetThemeColor',
@@ -336,7 +350,12 @@ ABSENT_DELAYED = {
     'windowscodecs.dll': {'WICConvertBitmapSource': 'E_NOTIMPL'},
     'wintrust.dll': {'CryptCATAdminAcquireContext': 'FALSE', 'CryptCATAdminAddCatalog': 'NULL',
                      'CryptCATAdminReleaseCatalogContext': 'FALSE',
-                     'CryptCATAdminReleaseContext': 'FALSE'},
+                     'CryptCATAdminReleaseContext': 'FALSE',
+                     # fx-inst-msi: MsiGetFileSignatureInformation (msi.c) and the
+                     # MsiDigitalSignature check: no trust provider, as Windows 98
+                     # without Authenticode answers.
+                     'WinVerifyTrustEx': 'E_NOTIMPL', 'WTHelperGetProvSignerFromChain': 'NULL',
+                     'WTHelperGetProvCertFromChain': 'NULL'},
 }
 # fx-bc-w32q (lead decision 2026-11-11): exports of an absent DLL that no
 # reused Wine DLL imports but that programs look up with GetProcAddress once
@@ -456,6 +475,9 @@ def build_absent_stubs(out, base, flags=None):
 
 # The cached upper build of make build-full (make upper; scripts/win32/wine_upper.py cached-build).
 UPPER_PE = ROOT / 'build/win32/upper/pe'
+# fx-inst-msi: reused DLLs that Windows 98 keeps as files in C:\WINDOWS\SYSTEM
+# (the Windows Installer 2.0 set InstMsiA installs), staged there as well.
+SYSTEM_DIRECTORY_DLLS = ('msi.dll', 'mspatcha.dll', 'odbccp32.dll', 'msimsg.dll', 'msisip.dll')
 STAGED_ORIGIN = 'Wine 10.0 reused upper DLL (LGPL-2.1-or-later)'
 
 

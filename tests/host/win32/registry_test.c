@@ -894,6 +894,7 @@ DECL(int,ChangeServiceConfig2W,(void *,uint32_t,void *));DECL(int,QueryServiceCo
 DECL(int,QueryServiceStatusEx,(void *,uint32_t,void *,uint32_t,uint32_t *));DECL(int,StartServiceW,(void *,uint32_t,const WCHAR **));
 DECL(int,QueryServiceStatus,(void *,void *));DECL(int,StartServiceA,(void *,uint32_t,const char **));
 DECL(int,ConvertSidToStringSidW,(const void *,WCHAR **));
+void *LocalAlloc(uint32_t flags,uint32_t bytes){(void)flags;return malloc(bytes);} /* sidstring.c in the host model */
 DECL(int,CreateProcessAsUserW,(void *,const WCHAR *,WCHAR *,void *,void *,int,uint32_t,void *,const WCHAR *,void *,void *));
 DECL(int,GetFileSecurityW,(const WCHAR *,uint32_t,void *,uint32_t,uint32_t *));DECL(int,GetFileSecurityA,(const char *,uint32_t,void *,uint32_t,uint32_t *));
 DECL(int,SetFileSecurityW,(const WCHAR *,uint32_t,void *));DECL(int,LookupPrivilegeValueW,(const WCHAR *,const WCHAR *,void *));
@@ -1041,7 +1042,9 @@ static void upper_security(void)
     uint8_t service_status[28];memset(service_status,0x5a,sizeof(service_status));last_error=0;
     CHECK(!QueryServiceStatus((void *)1,service_status)&&last_error==120&&service_status[0]==0x5a);
     last_error=0;CHECK(!StartServiceA((void *)1,0,NULL)&&last_error==120);
-    CHECK(!ConvertSidToStringSidW(sid,&text)&&text==(WCHAR *)1&&last_error==120);
+    /* fx-inst-msi: ConvertSidToStringSidW is real now (sdk/win32/advapi32/sidstring.c); the wire forms are covered by msi/advapi_msi_test.c. */
+    {const WCHAR want[]={'S','-','1','-','5','-','3','2','-','5','4','4',0};
+     CHECK(ConvertSidToStringSidW(sid,&text)&&text&&!memcmp(text,want,sizeof(want)));free(text);text=(WCHAR *)1;}
     CHECK(!CreateProcessAsUserW(NULL,NULL,NULL,NULL,NULL,0,0,NULL,NULL,NULL,NULL)&&last_error==120);
     uint8_t descriptor[20];CHECK(!GetFileSecurityW(L16("C:\\x"),4,descriptor,20,&needed)&&last_error==120&&needed==7);
     /* Amendment 1 item 2: the ANSI form fails identically (outputs untouched). */
@@ -1051,7 +1054,7 @@ static void upper_security(void)
     CHECK(!LookupPrivilegeValueW(NULL,L16("SeBackupPrivilege"),descriptor)&&last_error==1313);
     CHECK(LookupPrivilegeValueW(NULL,L16("SeShutdownPrivilege"),descriptor)&&w32_u32(descriptor)==1);
     CHECK(CommandLineFromMsiDescriptor(L16("x"),NULL,&length)==120&&length==5);
-    CHECK(stub_diagnostics==16);
+    CHECK(stub_diagnostics==15); /* fx-inst-msi: ConvertSidToStringSidW is no longer a W21 stub */
     puts("PASS f5-20A security structures hardware profile random bytes and W21 service NT-security MSI failures");
 }
 /* sec-user-05 (Windows XP, lead addition): MAXIMUM_ALLOWED and the legacy

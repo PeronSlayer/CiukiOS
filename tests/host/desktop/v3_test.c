@@ -1488,6 +1488,8 @@ static void userr7_protocol(void)
     }
     cleanup(); puts("PASS fx-userr7 desktop opposite UI threads, exact popup frame widths and independent sizing");
 }
+static int uninstall_probe(const char *path)
+{ return !strcmp(path,"C:\\WINDOWS\\SYSTEM\\MsiExec.exe") || !strcmp(path,"C:\\WINDOWS\\RunDll32.exe"); }
 static void links(void)
 {
     static struct desk_launch_record r={.label="Game",.target="C:\\Games\\A game.exe",.arguments="-data \"A B\"",.directory="C:\\Games",.icon="C:\\Games\\icon.ico",.show=3,.icon_index=-2}, out;
@@ -1501,6 +1503,15 @@ static void links(void)
     assert(!strcmp(out.target,"C:\\Program Files\\Game\\uninstall.exe") && !strcmp(out.arguments,"/remove \"A B\""));
     assert(!desk_uninstall_command("\"C:\\bad.exe /remove",&out)); assert(!desk_uninstall_command("uninstall.exe",&out)); assert(!desk_uninstall_command("C:\\Program Files\\uninstall.exe",&out));
     puts("PASS counted links retain launch metadata; malformed links and ambiguous uninstall paths fail closed");
+    /* fx-inst-msi: Windows Installer's UninstallString "MsiExec.exe /X{...}"
+     * and IExpress's "RunDll32 advpack.dll,..." name bare programs that
+     * CreateProcess finds in the system, then the Windows directory. */
+    assert(desk_uninstall_command_in("MsiExec.exe /X{C10C1000-0029-4000-8000-000000000001}",&out,uninstall_probe));
+    assert(!strcmp(out.target,"C:\\WINDOWS\\SYSTEM\\MsiExec.exe") && !strcmp(out.arguments,"/X{C10C1000-0029-4000-8000-000000000001}"));
+    assert(desk_uninstall_command_in("RunDll32 advpack.dll,LaunchINFSection C:\\WINDOWS\\INF\\x.inf,Uninstall",&out,uninstall_probe));
+    assert(!strcmp(out.target,"C:\\WINDOWS\\RunDll32.exe") && !strcmp(out.arguments,"advpack.dll,LaunchINFSection C:\\WINDOWS\\INF\\x.inf,Uninstall"));
+    assert(!desk_uninstall_command_in("uninstall.exe",&out,uninstall_probe) && !desk_uninstall_command_in("MsiExec.exe /X",&out,NULL));
+    puts("PASS fx-inst-msi bare uninstall programs resolve in SYSTEM then WINDOWS only");
 }
 static unsigned link_stale, link_started;
 static int list_links(struct desktop *p,struct desk_link_entry *out,unsigned cap)

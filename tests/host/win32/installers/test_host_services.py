@@ -214,6 +214,24 @@ class HostServiceTests(unittest.TestCase):
         for handle in (created[14], again[14]):
             self.assertEqual(call(s, h.OBJECT, {4: 3, 6: handle})[0][15], 0)
 
+    def test_byte_range_locks_of_a_description(self):
+        # fx-inst-msi: W32_F_LOCK/W32_F_UNLOCK (20/21) as the kernel keeps them.
+        name = [(6, 'C:\\WINDOWS\\TEMP\\locked')]
+        first, _ = call(self.session, h.FILE, {4: 1, 10: 0xc0000000, 11: 7, 12: 2}, name)
+        second, _ = call(self.session, h.FILE, {4: 1, 10: 0xc0000000, 11: 7, 12: 3}, name)
+        self.assertEqual((first[17], second[17]), (0, 0))
+        lock = lambda handle, action, flags, start, length: call(
+            self.session, h.FILE, {4: action, 5: handle, 9: length, 13: flags, 14: start})[0][17]
+        self.assertEqual(lock(first[16], 20, 3, 100, 10), 0)      # exclusive
+        self.assertEqual(lock(second[16], 20, 1, 105, 1), 33)     # shared over it: ERROR_LOCK_VIOLATION
+        self.assertEqual(lock(second[16], 20, 1, 110, 5), 0)      # adjacent: allowed
+        self.assertEqual(lock(second[16], 21, 0, 110, 4), 158)    # not the locked range: ERROR_NOT_LOCKED
+        self.assertEqual(lock(first[16], 21, 0, 100, 10), 0)
+        self.assertEqual(lock(second[16], 20, 1, 105, 1), 0)
+        self.session.close_handle(second[16])                     # closing releases its locks
+        self.assertEqual(lock(first[16], 20, 3, 100, 20), 0)
+        self.session.close_handle(first[16])
+
     def test_teardown_continues_after_child_and_tree_cleanup_errors(self):
         child_path = self.session.path('C:/WINDOWS/TEMP/child.exe')
         child_path.write_bytes(b'native transport child')

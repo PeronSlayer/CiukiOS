@@ -96,14 +96,16 @@ static void io_and_refusals(void){
     uint8_t bad[]={0xe4,0x60},word[]={0xed},prefix[]={0x66,0xec};uint32_t ip=tf.eip;
     CHECK(!w32_io_emulate(t,&tf,bad,2)&&!w32_io_emulate(t,&tf,word,1)&&!w32_io_emulate(t,&tf,prefix,2)&&tf.eip==ip);
     w32_fault_count=w32_fault_head=0;struct ciuki_file file;
-    CHECK(w32_loader_open(p,"C:\\title.msi",&file)==-ENOSYS&&w32_fault_queue[0].code==W32_REFUSE_MSI);
-    CHECK(w32_loader_open(p,"msiexec.exe",&file)==-ENOSYS&&w32_loader_open(p,"MSI.DLL",&file)==-ENOSYS);
+    /* fx-inst-msi: Windows Installer images and packages are never refused
+     * by name (no refusal record; any failure is the ordinary open error). */
+    CHECK(w32_loader_open(p,"C:\\title.msi",&file)!=-ENOSYS&&w32_loader_open(p,"msiexec.exe",&file)!=-ENOSYS&&
+          w32_loader_open(p,"MSI.DLL",&file)!=-ENOSYS&&w32_fault_count==0);
     for(unsigned i=2;i<=7;i++)w32_refusal_queue(p,i,"fixture.dll",i==2?5:193);
-    CHECK(w32_fault_count==7);
+    CHECK(w32_fault_count==6);
     w32_fault_count=w32_fault_head=0;destroy_win32(p);diagnostic_log[0]=0;
     make_pe(pe_data,false);put32(pe_data+0x98+96+14*8,0x1000);put32(pe_data+0x98+100+14*8,16);
     struct ciuki_file f={pe_data,sizeof(pe_data),pe_read,0};struct w32_image im;CHECK(w32_pe_validate(&f,&im)==-ENOEXEC&&!strcmp(im.failure,"unsupported-runtime"));
-    puts("PASS virtual PIT/gameport allowlist and monotonic latch, fpu policy and MSI/driver/runtime/loader/server refusals");
+    puts("PASS virtual PIT/gameport allowlist and monotonic latch, fpu policy, no MSI name refusal, driver/runtime/loader/server refusals");
 }
 /* G13 (ER-1, SY-8): a native program killed by a processor fault reaches the
  * desktop mailbox with its registers, stack words and faulting address. */

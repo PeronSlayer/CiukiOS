@@ -607,9 +607,25 @@ LRESULT W32API DispatchMessageA(const MSG *m) {
   u32_dispatch_after(m);
   return r;
 }
+/* fx-inst-msi: later headers widen QS_ALLINPUT with input classes Windows 98
+ * lacks: QS_RAWINPUT (0x400, Windows XP), QS_TOUCH (0x800) and QS_POINTER
+ * (0x1000, Windows 8), so QS_ALLINPUT is 0x4FF in XP-era programs and
+ * 0x1CFF in the reused Wine 10.0 DLLs (include/winuser.h; MSI's custom
+ * action waits in dialog.c msi_dialog_check_messages, COMBASE's
+ * CoWaitForMultipleHandles). Those classes select nothing here and are
+ * accepted, not refused; QS_ALLPOSTMESSAGE (0x100) wakes for posted
+ * messages as QS_POSTMESSAGE does. */
+#define QS_NEWER_INPUT 0x1c00u
+#define QS_ALLPOSTMESSAGE_BIT 0x100u
+static DWORD u32_queue_mask(DWORD mask) {
+  if (mask & QS_ALLPOSTMESSAGE_BIT)
+    mask = (mask & ~QS_ALLPOSTMESSAGE_BIT) | QS_POSTMESSAGE;
+  return mask & ~QS_NEWER_INPUT;
+}
 DWORD W32API MsgWaitForMultipleObjectsEx(DWORD n, const HANDLE *handles,
                                          DWORD ms, DWORD mask, DWORD flags) {
   U32_GUARD;
+  mask = u32_queue_mask(mask);
   if (n > 63 || (n && !handles) || (mask & ~QS_ALLINPUT) || (flags & ~7u)) {
     u32_fail(87);
     return W32_WAIT_FAILED;
@@ -690,6 +706,7 @@ DWORD W32API MsgWaitForMultipleObjects(DWORD n, const HANDLE *h, BOOL all,
 }
 DWORD W32API GetQueueStatus(UINT mask) {
   U32_GUARD;
+  mask = u32_queue_mask(mask);
   if (!mask)
     return 0;
   u32_pump();
