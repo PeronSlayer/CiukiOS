@@ -7,6 +7,7 @@
 #include <ciuki/display.h>
 #include <ciuki/dos_video_modes.h>
 #include <ciuki/timing.h>
+#include <ciuki/hw_delay.h>
 #include "platform.h"
 #include "savage2d.h"
 #include "../xddx/include/bios.h"
@@ -53,9 +54,15 @@ static int step(const char *name,int e)
  * BIOS answer) never disables the provider (fx-q3lease item 4). */
 /* fx-q3lease item 6: the VT transitions of a lease (a DOS full screen or an
  * app mode on a DDX-owned desktop) are always recorded, success included. */
-static int vt_step(const char *name,int e)
+static uint32_t transaction_waited_us,transaction_points;
+/* fx-q3audio: waited_us is the upstream usleep() time of this VT step (busy
+ * udelay steps), points the kernel safe points offered during it. */
+static int vt_step_measured(const char *name,int (*run)(struct savage_ddx *),struct savage_ddx *d)
 {
-    klog("[savage-ddx] step=%s mode=%u error=%d state=%d",name,transaction_mode,e,ddx?(int)savage_ddx_state(ddx):-1);
+    transaction_waited_us=transaction_points=0;
+    int e=run(d);
+    klog("[savage-ddx] step=%s mode=%u error=%d state=%d waited_us=%u points=%u",name,transaction_mode,e,
+        ddx?(int)savage_ddx_state(ddx):-1,transaction_waited_us,transaction_points);
     return e;
 }
 static void strike(void)
@@ -140,19 +147,17 @@ static int platform_write(void *arg,uint32_t at,unsigned width,uint32_t value)
  * turned into a failed LeaveVT (trial log: step=leave_vt mode=274
  * error=-22 after the 3D engine ran, CR66 bit 0 set -> SavageGEReset).
  * Wait the whole interval in udelay-sized steps, with the transaction
- * deadline checked between steps, as owner.c hw_delay does. */
+ * deadline checked between steps, as owner.c hw_delay does.
+ * fx-q3audio: upstream usleep() also gives the CPU away; a kernel safe point
+ * follows every step (ciuki/hw_delay.h, f0-42 R1). Without it a LeaveVT after
+ * Quake III held the desktop task in the kernel for 161-174 ms and the audio
+ * refill missed its 160 ms lead (one transport underrun per lease return).
+ * waited_us/points of the transaction go into the leave_vt/enter_vt record. */
 static int platform_delay(void *arg,unsigned us)
 {
     (void)arg;
-    while(us){
-        int e=platform_checkpoint();if(e)return e;
-        unsigned part=us>1000u?1000u:us;
-        e=udelay(part);
-        if(e==-EINVAL && part>50u){part=50u;e=udelay(part);} /* interrupts disabled: 50 us steps */
-        if(e)return e;
-        us-=part;
-    }
-    return platform_checkpoint();
+    transaction_waited_us+=us;transaction_points+=(us+HW_DELAY_STEP_US-1u)/HW_DELAY_STEP_US;
+    return hw_delay_us(us,HW_DELAY_STEP_US,platform_checkpoint);
 }
 static int platform_vinit(void *arg,const struct xddx_crtc_mode *m,struct xddx_vga *r)
 { (void)arg;int e=platform_checkpoint();if(!e)xddx_vga_mode(m,bpp,(unsigned)m->HDisplay*(bpp/8),r);return e; }
@@ -423,7 +428,7 @@ int savage_display_end(void)
     bios_lease.deadline_ms=deadline_after_ms(4500);
     /* savage_ddx_close is the upstream LeaveVT (SavageLeaveVT restores the
      * desktop registers saved at ScreenInit) followed by the unmap. */
-    int e=vt_step("leave_vt",savage_ddx_close(ddx));
+    int e=vt_step_measured("leave_vt",savage_ddx_close,ddx);
     if(e && !firmware_desktop()){
         /* fx-q3front: the video BIOS restored the desktop mode on the same
          * pinned transaction. The DDX snapshot is abandoned (its LeaveVT did
@@ -488,11 +493,11 @@ int savage_display_power(const struct fb_device *f,bool resume)
 {
     if(!resume){
         int e=savage_display_prepare(f,f->mode_id);if(e)return e;e=savage_display_begin(f->mode_id);if(e)return e;
-        e=vt_step("leave_vt",savage_ddx_leave_vt(ddx));if(!e){away=true;power_saved=true;}return e;
+        e=vt_step_measured("leave_vt",savage_ddx_leave_vt,ddx);if(!e){away=true;power_saved=true;}return e;
     }
     if(!power_saved || !ddx || !away)return -EIO;
     bios_lease.deadline_ms=deadline_after_ms(4500);
-    int e=vt_step("enter_vt",savage_ddx_enter_vt(ddx));
+    int e=vt_step_measured("enter_vt",savage_ddx_enter_vt,ddx);
     if(!e)e=step("enter-palette",platform_palette()); /* CMapEnterVT: reload the colormap */
     if(!e){away=false;e=step("commit",savage_ddx_commit(ddx));if(!e){ddx=NULL;e=step("power-release",platform_release());}}
     if(!e)power_saved=false;return e;

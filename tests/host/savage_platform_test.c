@@ -67,7 +67,15 @@ int udelay(uint32_t us)
     if(++delay_calls==fail_delay_at)return -EFAULT;
     card_model.delay+=us;return 0;
 }
-void kpreempt_point(void){}
+/* fx-q3audio: the busy wait between two kernel safe points (core/task.c
+ * kpreempt_point); upstream usleep() gives the CPU away, the port must offer
+ * a safe point at least every 1000 us (f0-42 R1). */
+static uint64_t point_delay,point_gap_max;static unsigned points;
+void kpreempt_point(void)
+{
+    uint64_t gap=card_model.delay-point_delay;if(gap>point_gap_max)point_gap_max=gap;
+    point_delay=card_model.delay;points++;
+}
 int biosvm_video_prepare(void){return 0;}
 /* owner.c (linked for the shared savage2d symbols) and the platform glue log
  * through klog; the fixture keeps every line for the step assertions. */
@@ -343,11 +351,23 @@ static void q3front_cases(void)
      * udelay-sized steps instead of failing -EINVAL (step=leave_vt -22). */
     struct fb_device next;q3front_lease(0x112,&next);
     uint64_t before=card_model.delay;
+    point_delay=card_model.delay;point_gap_max=0;points=0;
     int e=savage_display_end();
     if(e || !strstr(klog_text,"[savage-ddx] step=leave_vt mode=274 error=0")){printf("end=%d\n%s",e,klog_text);abort();}
     assert(card_model.delay-before>=10000); /* the GE reset waited its 10 ms steps */
+    /* fx-q3audio: the same waits offer a kernel safe point every udelay
+     * step. The fx-q3front loop held the CPU for the whole GE reset (one
+     * 40 ms stretch here, 161-174 ms on the trial machine), and the audio
+     * refill missed its lead at every Quake III lease return. */
+    if(point_gap_max>1000 || card_model.delay-point_delay>1000 || points<40){
+        printf("LeaveVT busy wait without safe point: max_gap_us=%llu tail_us=%llu points=%u waited_us=%llu\n",
+            (unsigned long long)point_gap_max,(unsigned long long)(card_model.delay-point_delay),points,
+            (unsigned long long)(card_model.delay-before));abort();}
+    {char want[96];snprintf(want,sizeof(want),"waited_us=%llu points=",(unsigned long long)(card_model.delay-before));
+     if(!strstr(klog_text,want)){printf("leave_vt record without %s\n%s",want,klog_text);abort();}}
     savage_display_complete(true);all_released();assert(!ddx && !strikes && !broker_refusals);
     puts("Runtime Savage DDX: LeaveVT after 3D (CR66 GE reset, 10 ms upstream waits) restores the desktop PASS");
+    puts("Runtime Savage DDX: fx-q3audio LeaveVT waits offer a kernel safe point every <= 1000 us and record waited_us/points PASS");
 
     /* 3. A LeaveVT that still fails (a device fault in the restore) gives
      * the desktop back through the video BIOS on the same pinned lease. */

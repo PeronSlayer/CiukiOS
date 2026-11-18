@@ -20,6 +20,7 @@
 #include <ciuki/registry.h>
 #include <ciuki/swdib.h>
 #include <ciuki/sync.h>
+#include <ciuki/hw_delay.h>
 #include <ciuki/timing.h>
 #include <ciuki/vga_ports.h>
 #include "../native.h"
@@ -181,16 +182,12 @@ static void sv_out(void *ctx, uint16_t port, uint8_t value) { (void)ctx; if (por
 /* fx-q3front (class of the Savage LeaveVT -22): upstream usleep(10000) in
  * s3v_accel.c/s3v_driver.c exceeds udelay's 1000 us busy-wait bound, which
  * answers -EINVAL without waiting. Wait the whole interval in steps. */
+/* fx-q3audio: a kernel safe point after every step, as upstream usleep()
+ * gives the CPU away (ciuki/hw_delay.h, f0-42 R1). */
 static void sv_delay(void *ctx, unsigned us)
 {
     (void)ctx;
-    while (us) {
-        unsigned part = us > 1000u ? 1000u : us;
-        int e = udelay(part);
-        if (e == -EINVAL && part > 50u) { part = 50u; e = udelay(part); }
-        if (e) return;
-        us -= part;
-    }
+    (void)hw_delay_us(us, HW_DELAY_STEP_US, 0);
 }
 static uint64_t sv_now(void *ctx)
 {
