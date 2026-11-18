@@ -410,12 +410,12 @@ static void test_placement_directory_traffic(void) {
  * (a birthday search over "Document " + 10 characters, about 2^16 hashes)
  * and expects the change between them to reach w32srv. */
 static DWORD record_fnv(const struct u32_window *w,const char *title) {
-  uint8_t data[1045];
-  struct w32r_window v={U32_PTR(w->handle),w->pid,w->tid,U32_PTR(w->parent),w->cls->atom,w->style};
-  w32_copy(data,&v,24);
-  UINT n=u32_utf8((char *)data+24,1021,title);
+  uint8_t data[sizeof(struct w32r_window)+1021];
+  struct w32r_window v={U32_PTR(w->handle),w->pid,w->tid,U32_PTR(w->parent),w->cls->atom,w->style,U32_PTR(w->owner)};
+  w32_copy(data,&v,sizeof(v));
+  UINT n=u32_utf8((char *)data+sizeof(v),1021,title);
   DWORD hash=2166136261u;
-  for(UINT i=0;i<25+n;i++)hash=(hash^data[i])*16777619u;
+  for(UINT i=0;i<sizeof(v)+1+n;i++)hash=(hash^data[i])*16777619u;
   return hash;
 }
 static void test_record_collision(void) {

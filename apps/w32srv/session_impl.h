@@ -69,7 +69,7 @@ static uint32_t wr_power_call(struct wr_server *s,uint32_t pid,const struct w32r
                 p->windows[p->count++].w=s->power_query->windows[i].w;
         s->power=p;wr_power_advance(s);return 0;
     }
-    uint8_t bytes[24+W32R_NAME];
+    uint8_t bytes[sizeof(struct w32r_window)+W32R_NAME];
     for(unsigned i=0;i<4096;i++){
         struct w32r_request q={.op=W32R_WINDOW_ENUM,.index=i};struct w32r_reply v={0};
         uint32_t err=wr_directory_call(s,pid,&q,"",NULL,&v,bytes);
@@ -111,7 +111,7 @@ static uint32_t wr_end_call(struct wr_server *s,uint32_t pid,const struct w32r_r
         struct wr_end *e=calloc(1,sizeof(*e));if(!e)return 8;
         e->flags=a->flags&0x1fu;e->hold=!!(a->flags&W32R_SESSION_HOLD);
         e->deadline=e->hold?UINT64_MAX:s->now+10000;
-        uint8_t bytes[24+W32R_NAME];
+        uint8_t bytes[sizeof(struct w32r_window)+W32R_NAME];
         for(unsigned i=0;i<4096;i++){
             struct w32r_request q={.op=W32R_WINDOW_ENUM,.index=i};struct w32r_reply v={0};
             uint32_t err=wr_directory_call(s,pid,&q,"",NULL,&v,bytes);

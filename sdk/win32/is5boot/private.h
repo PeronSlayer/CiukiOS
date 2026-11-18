@@ -17,6 +17,7 @@ int is5_arguments(char *, unsigned, const char *, const char *, const char *, co
 int is5_environment(char *, unsigned, const char *, unsigned);
 int is5_cleanup_text(char *, unsigned, const char *, const char *, const char *);
 int is5_join(char *, const char *, const char *);
+int is5_support_name(const char *, unsigned);
 int is5_ne(const uint8_t *, uint32_t);
 int is5_string(const uint8_t *, uint32_t, unsigned, char *, unsigned);
 const char *is5_tail(const char *);

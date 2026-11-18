@@ -295,7 +295,8 @@ BOOL u32_create_wire(struct u32_window *w) {
   return 1;
 }
 BOOL u32_resize(struct u32_window *w) {
-  if (!w || w->destroying || w->creating || w->dcs || !w->serial)
+  if (!w || w->destroying || w->creating || !w->serial ||
+      (w->dcs && !u32_dcs_movable(w))) /* fx-wormsauto: held DCs move along */
     return 1;
   UINT width, height;
   u32_surface_size(w, &width, &height);
@@ -316,6 +317,8 @@ BOOL u32_resize(struct u32_window *w) {
   u32_backend.drop_surface(&w->surface);
   w->surface = replacement;
   w->damage.n = 0;
+  if (w->dcs)
+    u32_dcs_retarget(w);
   u32_invalidate_frame(w->handle); /* fx-bc-w32q round 6: the menu bar is in the surface too */
   return 1;
 }

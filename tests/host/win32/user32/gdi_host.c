@@ -167,7 +167,8 @@ static const struct {
                EXPORT(SetEnhMetaFileBits), EXPORT(DeleteMetaFile), EXPORT(DeleteEnhMetaFile),
                EXPORT(GetWinMetaFileBits), EXPORT(SetWinMetaFileBits),
                EXPORT(ExcludeClipRect), EXPORT(GetClipBox), /* fx-hlrun: ExcludeUpdateRgn */
-               EXPORT(GetDCOrgEx), EXPORT(DPtoLP)};
+               EXPORT(GetDCOrgEx), EXPORT(DPtoLP),
+               EXPORT(w32_gdi_bind_surface) /* fx-wormsauto: held DCs follow a resize */};
 extern void *host_app_gdi_proc(const char *) __attribute__((weak));
 void *host_gdi_proc(const char *name) {
   for (unsigned i = 0; i < sizeof(exports) / sizeof(*exports); i++)

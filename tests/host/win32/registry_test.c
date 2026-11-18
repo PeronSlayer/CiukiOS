@@ -23,6 +23,8 @@ static struct file *file(struct disk *d,const char *name)
     struct file *empty=NULL;for(unsigned i=0;i<16;i++){if(!strcmp(d->f[i].name,name))return &d->f[i];if(!d->f[i].name[0])empty=&d->f[i];}
     CHECK(empty);snprintf(empty->name,sizeof(empty->name),"%s",name);return empty;
 }
+/* fx-wormsauto: the window directory record (owner field included). */
+#define WR ((uint32_t)sizeof(struct w32r_window))
 static void clear(struct disk *d){for(unsigned i=0;i<16;i++)free(d->f[i].data);memset(d,0,sizeof(*d));}
 static void clone(struct disk *out,const struct disk *in)
 {
@@ -550,8 +552,8 @@ static void batch_reconciliation(void)
 static uint32_t lazy_window(struct wr_server *s,uint32_t parent,const char *title)
 {
     CHECK(!rpc(s,10,W32R_WINDOW_ALLOC,0,"","Control",0,NULL,0,7));uint32_t h=r.key;
-    uint8_t set[24+W32R_NAME];struct w32r_window v={h,10,7,parent,0,0};size_t n=strlen(title)+1;
-    memcpy(set,&v,24);memcpy(set+24,title,n);CHECK(!rpc(s,10,W32R_WINDOW_SET,h,"","",0,set,(uint32_t)(24+n),0));
+    uint8_t set[WR+W32R_NAME];struct w32r_window v={h,10,7,parent,0,0,0};size_t n=strlen(title)+1;
+    memcpy(set,&v,WR);memcpy(set+WR,title,n);CHECK(!rpc(s,10,W32R_WINDOW_SET,h,"","",0,set,(uint32_t)(WR+n),0));
     return h;
 }
 static void atom_process_crash(const char *path)
@@ -645,8 +647,8 @@ static void lazy_directory(void)
     CHECK(!wr_tick(&s,3000)&&d.event==4&&wr_deadline(&s)==UINT64_MAX);
     CHECK(!wr_tick(&s,9000)&&d.event==4);
     /* fx-netshare-io: an identical WINDOW_SET arms no checkpoint. */
-    {uint8_t same[24+W32R_NAME];struct w32r_window v={controls[0],10,7,dialog,0,0};memcpy(same,&v,24);memcpy(same+24,"Next >",7);
-     CHECK(!rpc(&s,10,W32R_WINDOW_SET,controls[0],"","",0,same,31,0)&&wr_deadline(&s)==UINT64_MAX&&d.event==4);}
+    {uint8_t same[WR+W32R_NAME];struct w32r_window v={controls[0],10,7,dialog,0,0,0};memcpy(same,&v,WR);memcpy(same+WR,"Next >",7);
+     CHECK(!rpc(&s,10,W32R_WINDOW_SET,controls[0],"","",0,same,WR+7,0)&&wr_deadline(&s)==UINT64_MAX&&d.event==4);}
     /* A failed lazy commit is retried at the interval, not in a zero-time loop. */
     uint32_t retried=lazy_window(&s,dialog,"Retry");
     d.event=0;d.fail=1;unsigned logs=d.logs;
@@ -659,11 +661,11 @@ static void lazy_directory(void)
     CHECK(!wr_tick(&s,15000)&&wr_deadline(&s)==UINT64_MAX);
     /* (3) A crash (no flush) loses only the unflushed window records. */
     uint32_t lost=lazy_window(&s,dialog,"Lost");
-    uint8_t set[24+W32R_NAME];struct w32r_window v={controls[0],10,7,dialog,0,0};memcpy(set,&v,24);memcpy(set+24,"Changed",8);
-    CHECK(!rpc(&s,10,W32R_WINDOW_SET,controls[0],"","",0,set,32,0));
+    uint8_t set[WR+W32R_NAME];struct w32r_window v={controls[0],10,7,dialog,0,0,0};memcpy(set,&v,WR);memcpy(set+WR,"Changed",8);
+    CHECK(!rpc(&s,10,W32R_WINDOW_SET,controls[0],"","",0,set,WR+8,0));
     wr_destroy(&s);start(&s,&d);
     CHECK(rpc(&s,10,W32R_WINDOW_GET,lost,"","",0,NULL,0,0)==1400);
-    CHECK(!rpc(&s,10,W32R_WINDOW_GET,controls[0],"","",0,NULL,0,0)&&!strcmp((const char *)result+40+24,"Next >"));
+    CHECK(!rpc(&s,10,W32R_WINDOW_GET,controls[0],"","",0,NULL,0,0)&&!strcmp((const char *)result+40+WR,"Next >"));
     CHECK(!rpc(&s,10,W32R_WINDOW_GET,carried,"","",0,NULL,0,0)&&!rpc(&s,10,W32R_WINDOW_GET,retried,"","",0,NULL,0,0));
     CHECK(rpc(&s,10,W32R_WINDOW_GET,controls[19],"","",0,NULL,0,0)==1400);
     CHECK(!rpc(&s,10,W32R_ATOM_FIND,0,"","Lazy class",0,NULL,0,1)&&r.key==atom);
@@ -713,18 +715,18 @@ static void directory_boundary(void)
     uint32_t next=s.next_id;
     CHECK(rpc(&s,10,W32R_WINDOW_ALLOC,0,"","",0,NULL,0,7)==8&&s.next_id==next);
     CHECK(!wr_flush(&s)); /* A refused ALLOC leaves a flushable checkpoint. */
-    uint8_t set[26];struct w32r_window v={empty,10,7,0,0,0};memcpy(set,&v,24);memcpy(set+24,"x",2);
+    uint8_t set[WR+2];struct w32r_window v={empty,10,7,0,0,0,0};memcpy(set,&v,WR);memcpy(set+WR,"x",2);
     CHECK(rpc(&s,10,W32R_WINDOW_SET,empty,"","",0,set,sizeof(set),0)==8);
-    CHECK(!rpc(&s,10,W32R_WINDOW_GET,empty,"","",0,NULL,0,0)&&result[64]==0);
+    CHECK(!rpc(&s,10,W32R_WINDOW_GET,empty,"","",0,NULL,0,0)&&result[40+WR]==0);
     CHECK(!wr_flush(&s)); /* A refused SET leaves the old record intact. */
     wr_destroy(&s);start(&s,&d);
     CHECK(rpc(&s,10,W32R_WINDOW_SET,empty,"","",0,set,sizeof(set),0)==8); /* parsed byte count */
     /* Shrink another record by one byte, then SET exactly to the boundary. */
     CHECK(!rpc(&s,10,W32R_WINDOW_ENUM,0,"","",0,NULL,0,1));
-    uint32_t other=r.key;struct w32r_window w;memcpy(&w,result+40,24);
-    size_t len=strlen((char *)result+64);CHECK(len>4);
-    uint8_t smaller[24+W32R_NAME];memcpy(smaller,&w,24);sized_title((char *)smaller+24,len-1);
-    CHECK(!rpc(&s,10,W32R_WINDOW_SET,other,"","",0,smaller,(uint32_t)(24+len),0));
+    uint32_t other=r.key;struct w32r_window w;memcpy(&w,result+40,WR);
+    size_t len=strlen((char *)result+40+WR);CHECK(len>4);
+    uint8_t smaller[WR+W32R_NAME];memcpy(smaller,&w,WR);sized_title((char *)smaller+WR,len-1);
+    CHECK(!rpc(&s,10,W32R_WINDOW_SET,other,"","",0,smaller,(uint32_t)(WR+len),0));
     CHECK(!rpc(&s,10,W32R_WINDOW_SET,empty,"","",0,set,sizeof(set),0));
     CHECK(!wr_flush(&s));
     CHECK(!rpc(&s,10,W32R_WINDOW_FREE,empty,"","",0,NULL,0,0));

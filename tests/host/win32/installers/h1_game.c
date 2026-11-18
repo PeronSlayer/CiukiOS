@@ -1476,7 +1476,13 @@ static int32_t desktop_send(const struct ciuki_message *m) {
             put32(s->data + 16 + k * 4, input[k]);
         if (s) { put32(s->data + 16 + DESK_INPUT_VALUES * 4, get32(m->data + 16)); put32(s->data + 20 + DESK_INPUT_VALUES * 4, get32(m->data + 24)); }
     }
-    if (token) {
+    /* fx-instcensus: the desktop never answers an accessibility
+     * publication (apps/desktop/client.c: DESK_ACCESS_PUBLISH fans out
+     * ACCESS_EVENTs and returns without v3_reply), and USER refuses a
+     * window-0 RESULT for it (apps/desktop/protocol.c), closing the whole
+     * desktop connection: since fx-gaps-a (USER publishes WinEvents) every
+     * GUI program on H1 lost its windows ("desktop-connection-lost"). */
+    if (token && !(op == DESK_ACCESS_PUBLISH && !id && !generation)) {
         struct ciuki_message *r = event(DESK_V3_RESULT, 8, token, id, generation);
         if (r) { put32(r->data + 16, op); put32(r->data + 20, (uint32_t)result); }
     }
@@ -1936,6 +1942,15 @@ int h1_game_kernel(void *record, uint32_t size, int32_t *status) {
         last_activity = now_ms();
     if (h->operation == W32_SERVICE && size == sizeof(struct ciuki_w32_service_args)) {
         struct ciuki_w32_service_args *a = record;
+        /* fx-wormsauto: USER polls its session notifications (shell, fonts)
+         * at every message pump (session.c); H1 has none to give. Answered
+         * here, the poll no longer prints a KERNEL ENOSYS record per pump,
+         * which filled the run's log budget within seconds and cut the
+         * dialogs and default presses of a GUI installer from the record. */
+        if (a->action == W32_SVC_SESSION && a->service == W32_SERVICE_W32SRV) {
+            a->result = 0; a->pid = 0; a->error = 0; *status = 0;
+            return 1;
+        }
         if (a->action != W32_SVC_CONNECT || a->service != W32_SERVICE_DESKTOP)
             return 0;
         a->endpoint = DESKTOP_FD; a->result = 1; a->error = 0; *status = 0;

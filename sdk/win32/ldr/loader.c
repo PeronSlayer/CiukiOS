@@ -516,13 +516,26 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
         ULONG preferred = (flags & W32_LOAD_DATAFILE) ? 0 : m->pe.preferred;
         int exact =
             !(flags & W32_LOAD_DATAFILE) && (builtin || !m->pe.dirs[5].size || (m->pe.flags & 1));
-        /* Preferred bases outside the contract's user region are not mapped. */
+        /* Preferred bases outside the contract's user region are not mapped.
+         * fx-wormsauto: a program's own DLL whose preferred base lies in the
+         * builtin system-DLL region (0x70000000 and up) but which carries
+         * relocations is relocated below it, as Windows relocates a DLL whose
+         * preferred base is unavailable (Microsoft Learn, "Rebasing"; Wine
+         * 10.0 ntdll/loader.c map_image_into_view falls back to any free
+         * address). The Worms Armageddon CD ships the Windows NT IMAGEHLP.DLL
+         * (base 0x76ac0000); refusing it made its autorun report "Function
+         * sysFilefind has returned error code". Images without relocations
+         * there are still refused. */
+        int reserved = !builtin && (preferred >= 0x70000000 || m->pe.size > 0x70000000 - preferred);
         if (!(flags & W32_LOAD_DATAFILE) &&
             (preferred < 0x10000 || preferred >= 0x7ffe0000 ||
-             m->pe.size > 0x7ffe0000 - preferred ||
-             (!builtin && (preferred >= 0x70000000 || m->pe.size > 0x70000000 - preferred))))
+             m->pe.size > 0x7ffe0000 - preferred || (reserved && exact)))
             ok = error(l, 193, "image-address-range", name, 0);
         else {
+            if (!(flags & W32_LOAD_DATAFILE) && reserved) {
+                w32_diag("load", name, "relocated-from-system-range");
+                preferred = 0;
+            }
             void *image = l->services->image
                 ? l->services->image(l->services->opaque, &f, preferred, exact, (builtin?1:0)|((flags&W32_LOAD_DATAFILE)?2:0))
                 : l->services->map(l->services->opaque, preferred, m->pe.size, exact);

@@ -179,6 +179,21 @@ int w32_kernel32_runtime(void) {
   CHECK(lstrcpyW(wide_text, wide_ab) == wide_text && lstrcatW(wide_text, wide_ab) == wide_text &&
         lstrlenW(wide_text) == 4 && wide_text[2] == 'a');
   CHECK(lstrcpynW(wide_text, wide_ab, 2) == wide_text && wide_text[0] == 'a' && !wide_text[1]);
+  /* fx-wormsauto: the ANSI family survives NULL as Windows' does (the
+   * InstallShield 5.76 engine calls lstrcpyA(buffer, NULL)). */
+  extern char *W32API lstrcpyA(char *, const char *);
+  extern char *W32API lstrcatA(char *, const char *);
+  extern char *W32API lstrcpynA(char *, const char *, int);
+  extern int W32API lstrlenA(const char *);
+  extern int W32API lstrcmpA(const char *, const char *);
+  extern int W32API lstrcmpiA(const char *, const char *);
+  char narrow[8] = "keep";
+  SetLastError(0);
+  CHECK(!lstrcpyA(narrow, 0) && GetLastError() == 87 && !w32_strcmp(narrow, "keep"));
+  CHECK(!lstrcatA(narrow, 0) && !lstrcpyA(0, "x") && !lstrcpynA(narrow, 0, 4) && !w32_strcmp(narrow, "keep"));
+  CHECK(lstrcpynA(narrow, 0, 0) == narrow && !lstrlenA(0) && lstrlenA(narrow) == 4);
+  CHECK(!lstrcmpA(0, 0) && lstrcmpA(0, "a") < 0 && lstrcmpA("a", 0) > 0 && lstrcmpiA(0, "A") < 0);
+  CHECK(lstrcpyA(narrow, "ab") == narrow && lstrcatA(narrow, "c") == narrow && !w32_strcmp(narrow, "abc"));
   HANDLE event = CreateEventA(0, 0, 0, 0);
   CHECK(event);
   CHECK(WaitForSingleObject(event, 0) == 258);

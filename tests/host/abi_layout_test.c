@@ -459,6 +459,17 @@ _Static_assert(__builtin_offsetof(struct ciuki_font_classification,selection)==1
 _Static_assert(W32R_CALLER == 4u, "fx-q3resp caller attribution packet kind");
 _Static_assert(W32R_PROCESS_OWNER == 26u, "Recycle Bin process identity RPC");
 _Static_assert(W32R_PRINT_NOTIFY == 27u, "print worker notification RPC");
+/* fx-wormsauto: the window directory record gains its owner (GW_OWNER of another
+ * process's window); six 32-bit fields became seven. */
+_Static_assert(sizeof(struct w32r_window)==28,"w32r_window size");
+_Static_assert(_Alignof(struct w32r_window)==4,"w32r_window alignment");
+_Static_assert(__builtin_offsetof(struct w32r_window,hwnd)==0,"w32r_window.hwnd");
+_Static_assert(__builtin_offsetof(struct w32r_window,pid)==4,"w32r_window.pid");
+_Static_assert(__builtin_offsetof(struct w32r_window,tid)==8,"w32r_window.tid");
+_Static_assert(__builtin_offsetof(struct w32r_window,parent)==12,"w32r_window.parent");
+_Static_assert(__builtin_offsetof(struct w32r_window,class_atom)==16,"w32r_window.class_atom");
+_Static_assert(__builtin_offsetof(struct w32r_window,flags)==20,"w32r_window.flags");
+_Static_assert(__builtin_offsetof(struct w32r_window,owner)==24,"w32r_window.owner");
 _Static_assert(sizeof(((struct ciuki_security_launch *)0)->reserved)==8,"ciuki_security_launch reserved extent");
 _Static_assert(sizeof(((struct ciuki_security_console *)0)->reserved)==12,"ciuki_security_console reserved extent");
 _Static_assert(sizeof(((struct ciuki_security_link *)0)->reserved)==8,"ciuki_security_link reserved extent");
