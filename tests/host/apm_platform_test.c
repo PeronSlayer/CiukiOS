@@ -26,9 +26,13 @@ static struct task fake_tasks[8];
 struct task *g_current;
 struct ciuki_boot_info g_boot;
 #define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); failures++; } } while (0)
+/* fx-rclick: every APM BIOS call that ran is followed by the UHCI legacy
+ * re-check (the call's SMI may re-arm USB legacy support). */
+static unsigned apm_calls, legacy_rechecks;
 int biosvm_apm_call(struct biosvm_regs *r, uint32_t ms)
 {
     CHECK(r->interrupt == 0x15 && ms && ms <= 2000);
+    apm_calls++;
     uint32_t fn = r->eax;
     if (fn == 0x5304) disconnects++;
     if (broker_dead) return -EIO;
@@ -92,6 +96,7 @@ bool power_devices_resume_ready(void) { return true; }
 static unsigned resume_locks;
 void security_attention_resume(void) { resume_locks++; }
 #include "../../src/kernel/core/apm_platform.c"
+void usb_legacy_recheck(const char *when) { legacy_rechecks++; CHECK(when && !strcmp(when, "apm")); }
 void task_sleep_ms(uint32_t ms) { ticks += ms; service_once(); }
 int main(void)
 {
@@ -193,6 +198,7 @@ int main(void)
     CHECK(power_source_activate(POWER_SOURCE_APM) == -EBUSY);
     power_source_release(POWER_SOURCE_NONE, false, 0);
     power_source_snapshot(&snap); CHECK(snap.provider == POWER_SOURCE_APM);
+    CHECK(apm_calls && legacy_rechecks == apm_calls);
     printf("APM production provider: %u checks, %u failures\n", checks, failures);
     return failures != 0;
 }

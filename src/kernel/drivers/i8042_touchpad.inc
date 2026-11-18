@@ -294,13 +294,8 @@ int input_touchpad_settings(struct ciuki_touchpad_settings *s, bool set)
 static void touchpad_buttons(struct controller *c, uint64_t tick)
 {
     struct input_queue *q = &c->queue;
-    q->native_buttons = c->touchpad.pad_buttons | c->touchpad.stick_buttons;
-    unsigned buttons = q->native_buttons;
-    for (unsigned i = 0; i < 3; i++) if (q->usb_buttons[i]) buttons |= 1u << i;
-    unsigned changed = q->stats.buttons ^ buttons;
-    q->stats.buttons = buttons;
-    for (unsigned i = 0; i < 5; i++)
-        if (changed & (1u << i)) enqueue(c, INPUT_BTN, i, !!(buttons & (1u << i)), tick);
+    /* fx-rclick: the PS/2 device's own transitions (i8042.c pointer_transition). */
+    pointer_device_buttons(c, &q->native_buttons, c->touchpad.pad_buttons | c->touchpad.stick_buttons, 5, tick);
 }
 
 /* ALPS v1/v2 snapshots share the main buttons. As in alps_report_buttons,

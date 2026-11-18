@@ -41,6 +41,7 @@ static uint64_t off_deadline;
  * call's budget waits for the engine (all of it, up to 500 ms, for
  * disconnect and Set Power State, which must not be skipped); EAGAIN means
  * nothing ran. */
+void usb_legacy_recheck(const char *) __attribute__((weak));
 static int firmware_call(void *ctx, struct biosvm_regs *r, uint32_t ms)
 {
     (void)ctx;
@@ -54,6 +55,9 @@ static int firmware_call(void *ctx, struct biosvm_regs *r, uint32_t ms)
     uint32_t left = spent >= ms ? 1u : ms - (uint32_t)spent;
     int e = biosvm_apm_call(r, left);
     if (acpi_ec_firmware_release) acpi_ec_firmware_release();
+    /* fx-rclick: the call's SMI may re-arm UHCI legacy support; clear it at
+     * once (pci-quirks.c uhci_check_and_reset_hc semantics, usb_core.c). */
+    if (e != -EAGAIN && usb_legacy_recheck) usb_legacy_recheck("apm");
     return e;
 }
 /* fx-18: APM is excluded unless admitted: no ACPI tables, or ACPI settled

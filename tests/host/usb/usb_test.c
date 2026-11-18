@@ -1516,6 +1516,29 @@ static void receiver_wheel(void)
     uint8_t underflow[]={0xb4};assert(!usb_mouse_parse(&h,underflow,sizeof(underflow)));
     puts("PASS F1-66 receiver report ID, 16 buttons, packed signed 12-bit axes, wheel signs, unrelated IDs, descriptor truncation/limits, protocol STALL boot fallback");
 }
+/* fx-rclick: a wide report-ID mouse (16 buttons, 16-bit X/Y, wheel, AC Pan;
+ * 9 payload bytes plus the ID, the layout of current wireless/gaming mice)
+ * keeps the report protocol and its wheel; buttons 4/5 are side/extra. The
+ * old 56-bit cap rejected it and the mouse fell back to boot without wheel. */
+static void wide_mouse(void)
+{
+    static const uint8_t wide[]={
+        0x05,0x01,0x09,0x02,0xa1,0x01,0x85,0x02,0x09,0x01,0xa1,0x00,
+        0x05,0x09,0x19,0x01,0x29,0x10,0x15,0x00,0x25,0x01,0x95,0x10,0x75,0x01,0x81,0x02,
+        0x05,0x01,0x16,0x01,0x80,0x26,0xff,0x7f,0x75,0x10,0x95,0x02,0x09,0x30,0x09,0x31,0x81,0x06,
+        0x15,0x81,0x25,0x7f,0x75,0x08,0x95,0x01,0x09,0x38,0x81,0x06,
+        0x05,0x0c,0x0a,0x38,0x02,0x95,0x01,0x81,0x06,
+        0xc0,0xc0};
+    struct usb_hid h={0};
+    assert(usb_mouse_parse(&h,wide,sizeof(wide)) && h.wheel && h.report_ids && h.mouse[0].bits==64);
+    assert(h.mouse[0].x.size==16 && h.mouse[0].buttons[3].bit==3 && h.mouse[0].buttons[4].bit==4);
+    h.report_protocol=true;
+    uint8_t r[10]={2, 0x1a,0x00, 0xfe,0xff, 0x05,0x00, 0xff, 0x01};
+    struct usb_mouse_input in;
+    assert(usb_mouse_decode(&h,r,sizeof(r),&in)==1);
+    assert(in.buttons==0x1a && in.x==-2 && in.y==5 && in.wheel==-1 && in.pan==1);
+    puts("PASS fx-rclick wide report-ID mouse: report protocol kept, 16-bit axes, wheel, AC Pan, buttons 4/5");
+}
 static void chained_bulk(void)
 {
     static uint8_t bytes[65536];
@@ -1842,6 +1865,34 @@ static void hid_packet_capacity(bool ohci)
     printf("PASS F1-104b %s interrupt: 32/64 bytes in all 64 slots, retirement, previous/next/bulk guards, oversize/MPS refusal; arena=%u slot=%u bulk_td=%u bulk_buffer=%u\n",
            ohci ? "OHCI" : "UHCI",USB_DMA_BYTES,USB_HID_STRIDE,USB_BULK_TD,USB_BULK_BUFFER);
 }
+/* fx-rclick: the APM BIOS's SMI re-arms UHCI legacy support after the
+ * handoff (Linux pci-quirks.c uhci_check_and_reset_hc: any LEGSUP bit outside
+ * RO|RWC). The check after an APM call and the periodic scan clear it with
+ * UHCI_USBLEGSUP_RWC, record it, keep the schedule, and reports keep flowing. */
+static char legacy_record[256];
+static void legacy_hook(const char *r) { if (strstr(r,"[usb] uhci legacy rearmed")) snprintf(legacy_record,sizeof(legacy_record),"%s",r); }
+static void legacy_rearm(void)
+{
+    setup(false,false); assert(!attach()); model_step();
+    assert(m.host.ready && !(m.config[0xc0/4]&0x20bf));
+    static uint8_t schedule[USB_DMA_BYTES]; memcpy(schedule,m.dma,sizeof(schedule));
+    unsigned before=usb_legacy_rearms(); record_hook=legacy_hook; legacy_record[0]=0;
+    usb_host_legacy_check(&m.host,"apm");
+    assert(usb_legacy_rearms()==before && !legacy_record[0]);   /* clean: no write, no record */
+    m.config[0xc0/4]|=0x0010|0x000f;   /* USBSMIEN and the 60h/64h trap enables, set again by SMM */
+    usb_host_legacy_check(&m.host,"apm");
+    assert(!(m.config[0xc0/4]&0x20bf) && usb_legacy_rearms()==before+1);
+    assert(strstr(legacy_record,"[usb] uhci legacy rearmed controller=") && strstr(legacy_record,"legsup=001f when=apm result=1"));
+    assert(!memcmp(schedule,m.dma,sizeof(schedule)) && m.host.ready && !m.host.quarantined);
+    m.config[0xc0/4]|=0x2000; m.now+=250; model_step();   /* PIRQ enable re-armed: the next topology scan */
+    assert(!(m.config[0xc0/4]&0x20bf) && usb_legacy_rearms()==before+2 && strstr(legacy_record,"when=scan"));
+    m.dev[1].report[0]=2;m.dev[1].report[1]=5;m.dev[1].report_len=4;
+    m.now+=20;model_step();
+    assert(buttons[1]==1 && last_x==5);
+    memset(m.dev[1].report,0,4);m.dev[1].report_len=4;m.now+=20;model_step();assert(!buttons[1]);
+    record_hook=NULL;
+    puts("PASS fx-rclick UHCI legacy re-armed by firmware: cleared after an APM call and at the scan, recorded, schedule kept, right button delivered");
+}
 static void power_sleep(bool ohci)
 {
     setup(ohci,false); assert(!attach());
@@ -1857,10 +1908,10 @@ static void power_sleep(bool ohci)
 }
 int main(void)
 {
-    power_sleep(false); power_sleep(true);
+    power_sleep(false); power_sleep(true); legacy_rearm();
     scan_option(); unsupported_hid_peer(false); unsupported_hid_peer(true); hid_packet_capacity(false); hid_packet_capacity(true);
     if(getenv("USB_TEST_F1_60_ONLY")) {binding_eighth_packet();return 0;}
-    receiver_wheel();chained_bulk();binding_eighth_packet();
+    receiver_wheel();wide_mouse();chained_bulk();binding_eighth_packet();
     enumeration_retries(false);enumeration_retries(true);
     live_port(false);live_port(true);hid_recovery(false);hid_recovery(true);
     persistent_nak(false);persistent_nak(true);

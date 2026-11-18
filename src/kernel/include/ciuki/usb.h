@@ -84,14 +84,18 @@
 #define USB_HID_DESCRIPTOR_MAX 2040u
 #define USB_MOUSE_REPORTS 8u
 struct usb_mouse_field { uint16_t bit; uint8_t size; };
+/* fx-rclick: HID buttons 1-5 (left, right, middle, side, extra; Linux
+ * hid-input maps Button 4/5 to BTN_SIDE/BTN_EXTRA), the same five the PS/2
+ * IntelliMouse Explorer decoder reports (input.h INPUT_SIDE/INPUT_EXTRA). */
+#define USB_MOUSE_BUTTONS 5u
 struct usb_mouse_report {
-    struct usb_mouse_field x, y, wheel, pan, buttons[3];
+    struct usb_mouse_field x, y, wheel, pan, buttons[USB_MOUSE_BUTTONS];
     uint16_t bits;
     uint8_t id, button_count;
 };
 struct usb_mouse_input {
     int32_t x, y, wheel, pan;
-    uint8_t buttons; /* public left/right/middle bitmap */
+    uint8_t buttons; /* left/right/middle/side/extra bitmap */
 };
 #define USB_PID_SETUP 0x2du
 #define USB_PID_IN 0x69u
@@ -314,6 +318,13 @@ extern const struct usb_hc_ops usb_uhci_ops, usb_ohci_ops, usb_ehci_ops;
 int usb_ehci_activate(struct usb_host *, struct usb_host *, unsigned);
 int usb_uhci_suspend(struct usb_host *);
 int usb_uhci_resume(struct usb_host *);
+/* fx-rclick: firmware USB legacy support re-armed after the handoff
+ * (uhci.c). The core checks every owned UHCI at each topology scan and after
+ * each APM BIOS call (usb_legacy_recheck, weak for the APM platform). */
+int usb_uhci_legacy_check(struct usb_host *, unsigned *legsup);
+void usb_legacy_recheck(const char *when);
+void usb_host_legacy_check(struct usb_host *, const char *when);
+unsigned usb_legacy_rearms(void);
 int usb_ohci_suspend(struct usb_host *);
 int usb_ohci_resume(struct usb_host *);
 int usb_ehci_suspend(struct usb_host *);

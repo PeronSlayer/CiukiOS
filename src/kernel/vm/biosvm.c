@@ -66,6 +66,14 @@ static bool fullscreen_io, video_direct_running, video_dispi;
 static uint16_t apm_native[APM_NATIVE_PORTS];
 static unsigned apm_native_count;
 static bool apm_call_running, apm_direct_running;
+/* fx-rclick: whether the current APM request reached the V86 entry. A call
+ * that waited for the broker (another BIOS transaction, a video lease) and
+ * expired never ran: the caller sees -EAGAIN and retries on its next turn,
+ * as for a busy EC hold. Seen on the trial machine: Get PM Event (530Bh)
+ * expired in the broker's queue behind a display transaction at desktop
+ * start, `[apm] call fn=530b error=-110 reason=broker`, and the backend
+ * treated that as a firmware failure and stopped APM for the session. */
+static bool apm_entered;
 /* The firmware owns all registers in its claimed VGA ranges, including S3
  * extensions. This grant is deliberately separate from the guest VDD grant.
  * The scheduler clears the complete bitmap before calling this hook. */
@@ -826,6 +834,7 @@ static int run_vm(struct biosvm_regs *regs, uint32_t ms, unsigned test)
     if (apm && apm_deadline_active) {
         uint64_t now = deadline_after_ms(0);
         if (deadline_passed(apm_deadline)) return -V86_ETIMEDOUT;
+        apm_entered = true;   /* fx-rclick: from here the BIOS runs */
         uint64_t left = apm_deadline - now;
         if (left < ms) ms = (uint32_t)left;
     }
@@ -1012,21 +1021,24 @@ int biosvm_apm_call(struct biosvm_regs *regs, uint32_t ms)
     int e = biosvm_init_for(drivers_input_firmware());
     if (e) return e;
     if (g_current == vm_thread) return -EBUSY;
-    if (!kmutex_lock_until(&request_mutex, end)) return -V86_ETIMEDOUT;
+    if (!kmutex_lock_until(&request_mutex, end)) return -EAGAIN;   /* fx-rclick: nothing ran */
     if (family_disabled(BIOS_APM)) e = -V86_EIO;
     /* Quarantined video leases stay pinned, but their returned worker is
-     * no longer an active video transaction and must not block APM. */
-    else if (((video_claimed || fullscreen_video) && !family_disabled(BIOS_VIDEO)) || firmware.io) e = -EBUSY;
-    else if (deadline_passed(end)) e = -V86_ETIMEDOUT;
+     * no longer an active video transaction and must not block APM.
+     * fx-rclick: a busy broker or an expired wait ran nothing: -EAGAIN. */
+    else if (((video_claimed || fullscreen_video) && !family_disabled(BIOS_VIDEO)) || firmware.io) e = -EAGAIN;
+    else if (deadline_passed(end)) e = -EAGAIN;
     else {
         /* The worker subtracts queue time before entering V86. Expired
          * requests never execute; live faults/timeouts retain quarantine. */
         apm_deadline = end;
         apm_deadline_active = true;
+        apm_entered = false;
         call_budget_ms = ms;
         e = submit(regs, ms, 0);
         call_budget_ms = 0;
         apm_deadline_active = false;
+        if (e == -V86_ETIMEDOUT && !apm_entered) e = -EAGAIN;
     }
     kmutex_unlock(&request_mutex);
     return e;

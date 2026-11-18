@@ -1977,6 +1977,46 @@ static void test_firmware_mapping(void)
     printf("firmware queue bridge: PASS (set-1/E0/Pause/text/motion/buttons, generation/source/sequence, loss, quarantine)\n");
 }
 
+/* fx-rclick: PS/2 aux resynchronisation (Linux psmouse-base.c: bad sync
+ * byte resets the packet, a partial packet older than HZ/2 is dropped). A
+ * lost or stolen byte ends the device's own holds, so no button stays held. */
+static void test_ps2_resync(void)
+{
+    reset_native();
+    native.accepting = true; native.stats.active = true;
+    struct input_event e;
+    while (input_read(&e)) ;
+    unsigned resyncs = native.queue.stats.resync;
+    ps2_resync_count = 0;   /* earlier cases used the rate-limited records */
+    /* Right held, then the next packet's header byte is lost (SMM read). */
+    mouse_byte(&native, 0x0A, 100); mouse_byte(&native, 0, 100); mouse_byte(&native, 0, 100);
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_RIGHT && e.value == 1);
+    mouse_byte(&native, 0x05, 110);   /* a delta byte: no sync bit */
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_RIGHT && !e.value && !input_read(&e));
+    CHECK(!native.queue.stats.buttons && !native.queue.native_buttons && native.queue.stats.resync == resyncs + 1);
+    CHECK(strstr(last_log, "[input] ps2 resync reason=sync byte=05 pos=0 held=02"));
+    mouse_byte(&native, 0x00, 110);
+    CHECK(!input_read(&e));
+    /* The next aligned packet reports the real buttons: a held button is pressed anew. */
+    mouse_byte(&native, 0x0A, 120); mouse_byte(&native, 0, 120); mouse_byte(&native, 0, 120);
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_RIGHT && e.value == 1);
+    /* A partial packet the device never completes: the reader's turn after
+     * MOUSE_PACKET_GAP_MS ends the hold. */
+    mouse_byte(&native, 0x0A, 130); mouse_byte(&native, 0x01, 130);
+    g_ticks = 130 + MOUSE_PACKET_GAP_MS;
+    CHECK(!input_read(&e) && native.queue.mouse_pos == 2);
+    g_ticks = 131 + MOUSE_PACKET_GAP_MS;
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_RIGHT && !e.value && !native.queue.mouse_pos);
+    CHECK(strstr(last_log, "[input] ps2 resync reason=timeout byte=0a pos=2 held=02"));
+    /* A late byte after the gap starts a new packet. */
+    mouse_byte(&native, 0x09, 2000); mouse_byte(&native, 0, 2000); mouse_byte(&native, 0, 2000);
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && e.value == 1);
+    mouse_byte(&native, 0x09, 2100);
+    mouse_byte(&native, 0x08, 2100 + MOUSE_PACKET_GAP_MS + 1); mouse_byte(&native, 0, 2700); mouse_byte(&native, 0, 2700);
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && !e.value && !input_read(&e));
+    CHECK(strstr(last_log, "[input] ps2 resync") && !native.queue.stats.buttons);
+    puts("PS/2 resync (fx-rclick): lost sync byte, partial-packet timeout and gap end the device's holds; aligned packets restore them PASS");
+}
 static void test_usb_shared_queue(void)
 {
     reset_native();
@@ -2007,13 +2047,43 @@ static void test_usb_shared_queue(void)
     input_usb_event(INPUT_KEY, INPUT_KEY_A, 0, 73, 9);
     CHECK(!native.queue.stats.keys_down);
     while (input_read(&e)) ;
+    /* fx-rclick: each device's own transitions reach the queue (Linux input
+     * core and mousedev mixdev; Windows per-device button messages). A press
+     * while another device holds the button is a release and a fresh press;
+     * the first release ends the merged button, a later one adds nothing. */
     input_usb_event(INPUT_BTN, INPUT_LEFT, 1, 73, 10);
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && e.value == 1 && e.source == INPUT_USB);
     mouse_byte(&native, 9, 10); mouse_byte(&native, 0, 10); mouse_byte(&native, 0, 10);
-    CHECK(input_read(&e) && e.type == INPUT_BTN && e.value == 1);
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && !e.value);
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && e.value == 1 && !input_read(&e));
     input_usb_event(INPUT_BTN, INPUT_LEFT, 0, 73, 11);
-    CHECK(!input_read(&e) && native.queue.stats.buttons == 1);
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && !e.value && !native.queue.stats.buttons);
     mouse_byte(&native, 8, 12); mouse_byte(&native, 0, 12); mouse_byte(&native, 0, 12);
-    CHECK(input_read(&e) && e.type == INPUT_BTN && !e.value);
+    CHECK(!input_read(&e) && !native.queue.stats.buttons && !native.queue.usb_buttons[INPUT_LEFT]);
+    /* The trial defect (upd11): a PS/2 packet that leaves the right bit set
+     * absorbed every right press and release of the USB mouse. They are now
+     * delivered; the overlap is counted and recorded with the holder. */
+    unsigned masked_before = input_button_masked_count;
+    mouse_byte(&native, 0x0A, 12); mouse_byte(&native, 0, 12); mouse_byte(&native, 0, 12);
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_RIGHT && e.value == 1);
+    for (unsigned click = 0; click < 2; click++) {
+        input_usb_event(INPUT_BTN, INPUT_RIGHT, 1, 73, 12);
+        if (!click) {
+            CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_RIGHT && !e.value);
+            CHECK(input_button_masked_count == masked_before + 1 &&
+                  strstr(last_log, "[input] button overlap source=usb code=1 value=1 refs=1 native=02 merged=02"));
+        }
+        CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_RIGHT && e.value == 1 && e.source == INPUT_USB);
+        input_usb_event(INPUT_BTN, INPUT_RIGHT, 0, 73, 12);
+        CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_RIGHT && !e.value && !input_read(&e));
+    }
+    CHECK(input_button_masked_count == masked_before + 1 && !native.queue.stats.buttons);
+    /* The PS/2 release of the stale bit: the merged button is already up. */
+    mouse_byte(&native, 8, 12); mouse_byte(&native, 0, 12); mouse_byte(&native, 0, 12);
+    CHECK(!input_read(&e) && !native.queue.stats.buttons && !native.queue.native_buttons);
+    /* A release from a device that holds nothing is not a transition. */
+    input_usb_event(INPUT_BTN, INPUT_MIDDLE, 0, 73, 12);
+    CHECK(!input_read(&e) && !native.queue.stats.buttons);
     input_usb_event(INPUT_REL, INPUT_WHEEL, -2, 73, 13);
     CHECK(input_read(&e) && e.type == INPUT_REL && e.code == INPUT_WHEEL && e.value == -2 && e.source == INPUT_USB);
     g_boot.input_policy = CBI_INPUT_FIRMWARE;
@@ -2135,6 +2205,7 @@ int main(int argc, char **argv)
     test_fault_probe_refusals();
     test_firmware_mapping();
     test_usb_shared_queue();
+    test_ps2_resync();
     test_dukekeys_physical();
     i8042_fault_end();
     printf("i8042: %u checks, %u failures\n", checks, failures);

@@ -872,6 +872,38 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("(8 cases)", result.stdout)
             self.assertIn("PASS fx-powerdisp DPMS", result.stdout)
 
+    def test_rclick_input_path(self):
+        """fx-rclick: right/middle/wheel through desk_input on the production shell (background, icon at
+        release, top bar, taskbar, window content), linked with the session-end card (session_screen.c and
+        LOGON_UI's ui.c/frame.c) exactly as the desktop binary links them."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="rclick-", dir=parent) as temp:
+            env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=0", DESKTOP_TEST_ONLY="rclick")
+            flags = ["-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra",
+                     "-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+            card = []
+            for source in ("apps/libdeskui/keymap.c", "apps/libdeskui/screen.c", "apps/logon/logon_proto.c",
+                           "apps/desktop/session_screen.c", "apps/desktop/session_compose.c",
+                           "apps/logon/ui.c", "apps/logon/frame.c"):
+                obj = Path(temp) / (Path(source).stem + "-card.o")
+                subprocess.run(["cc", *flags, "-I", str(ROOT / "apps/logon"), "-I", str(ROOT / "apps/accounts"),
+                                "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "sdk/private"),
+                                "-idirafter" + str(ROOT / "src/kernel/include"), "-c", str(ROOT / source),
+                                "-o", str(obj)], check=True, env=env, capture_output=True)
+                card.append(obj)
+            out = Path(temp) / "desktop-test"
+            sources = [ROOT / "apps/desktop" / n for n in
+                       ("protocol.c", "client.c", "input.c", "compositor.c", "theme.c")] + SHELL_SOURCES
+            sources += [ROOT / "tests/host/desktop" / n for n in ("fake.c", "desktop_test.c")]
+            sources += [ROOT / "apps/libdeskui" / n for n in ("icons.c", "icon_map.c", "iconx.c", "fileicon.c")]
+            subprocess.run(["cc", *flags, "-Werror", "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
+                            "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "src/kernel/include"),
+                            *(str(s) for s in sources), *(str(o) for o in card), "-o", str(out)], check=True, env=env)
+            result = subprocess.run([str(out)], capture_output=True, text=True, env=env, timeout=600)
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            self.assertIn("PASS fx-rclick", result.stdout)
+
     def test_approved_portrait_determinism(self):
         c = load("desktop_conversion_test", ROOT / "apps/desktop/convert_portrait.py")
         source = ROOT / "assets/brand/ciuki-logo.png"

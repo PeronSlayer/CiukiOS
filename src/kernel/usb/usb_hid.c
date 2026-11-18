@@ -108,12 +108,18 @@ static bool mouse_layout(struct usb_hid *hid, const struct hid_layout *l, bool e
     for (unsigned r=0;r<l->reports;r++) {
         struct usb_mouse_report *p=&layouts[r];
         p->id=l->report[r].id; p->bits=l->report[r].bits[HID_INPUT];
-        /* Preserve the previously qualified mouse layout/packet boundary. */
-        if (extended_required && p->bits>(l->numbered ? 56u : 64u)) return false;
+        /* fx-rclick: a mouse report may fill the interrupt packet (HID 1.11
+         * 5.6: reports are not limited to the boot layout; Linux hid-core
+         * accepts any report the endpoint carries). The old 56/64-bit cap
+         * made wider mice (16-bit axes, many buttons, wheel and pan) fall
+         * back to the boot protocol and lose their wheel. usb_hid_attach
+         * still checks every report against the endpoint's packet size. */
+        unsigned limit=(HID_PACKET_MAX-(l->numbered ? 1u : 0u))*8u;
+        if (extended_required && p->bits>limit) return false;
         for (unsigned j=0;j<l->fields;j++) {
             const struct hid_field *f=&l->field[j];
             if (f->report!=r || f->kind!=HID_INPUT || f->application!=0x10002) continue;
-            if (p->bits>(l->numbered ? 56u : 64u)) return false;
+            if (p->bits>limit) return false;
             for (unsigned i=0;i<f->count;i++) {
                 uint32_t u=hid_usage_at(l,f,i);
                 struct usb_mouse_field *field=0;
@@ -121,7 +127,7 @@ static bool mouse_layout(struct usb_hid *hid, const struct hid_layout *l, bool e
                     if ((f->flags&7)!=2 || f->size!=1 || f->minimum!=0 || f->maximum!=1) return false;
                     unsigned button=u&65535;
                     if (button>p->button_count) p->button_count=button;
-                    if (button<=3) field=&p->buttons[button-1];
+                    if (button<=USB_MOUSE_BUTTONS) field=&p->buttons[button-1];
                 } else if (u==0x10030 || u==0x10031 || u==0x10038 || u==0xc0238) {
                     if ((f->flags&7)!=6 || f->size>16 || f->minimum>=0 || f->maximum<=0) return false;
                     field=u==0x10030 ? &p->x : u==0x10031 ? &p->y : u==0x10038 ? &p->wheel : &p->pan;
@@ -181,12 +187,16 @@ int usb_mouse_decode(const struct usb_hid *h, const uint8_t *b, unsigned len,
         if (len<(p->bits+7)/8+(h->report_ids ? 1u : 0)) return -USB_EPROTO;
         if (!p->x.size) return 0;
         const uint8_t *payload=b+(h->report_ids ? 1:0);
-        for (unsigned i=0;i<3;i++) if (mouse_value(payload,p->buttons[i],false)) out->buttons|=1u<<i;
+        for (unsigned i=0;i<USB_MOUSE_BUTTONS;i++) if (mouse_value(payload,p->buttons[i],false)) out->buttons|=1u<<i;
         out->x=mouse_value(payload,p->x,true); out->y=mouse_value(payload,p->y,true);
         out->wheel=mouse_value(payload,p->wheel,true); out->pan=mouse_value(payload,p->pan,true);
     } else {
         if (len<(h->wheel ? 4u : 3u)) return -USB_EPROTO;
-        out->buttons=b[0]&7; out->x=(int8_t)b[1]; out->y=(int8_t)b[2];
+        /* fx-rclick: boot protocol buttons 1-5 as Linux v6.12
+         * drivers/hid/usbhid/usbmouse.c usb_mouse_irq (byte 0 bits 0-4). The
+         * fourth byte stays a wheel only when the descriptor proved one: the
+         * T23 receiver's legal 8-byte boot suffix carries other data there. */
+        out->buttons=b[0]&31; out->x=(int8_t)b[1]; out->y=(int8_t)b[2];
         if (h->wheel) out->wheel=(int8_t)b[3];
     }
     return 1;
@@ -378,9 +388,9 @@ int usb_hid_report(struct usb_device *d, struct usb_hid *h, const uint8_t *b, un
         int32_t x=mouse.x,y=mouse.y,wheel=mouse.wheel;
         /* AC Pan is decoded independently. The public ABI has vertical
          * wheel only; horizontal pan must never become Y or wheel. */
-        unsigned changed=(buttons^h->previous[0])&7;
+        unsigned changed=(buttons^h->previous[0])&((1u<<USB_MOUSE_BUTTONS)-1u);
         uint64_t tick=d->host->io.now(d->host->io.cookie);
-        for (unsigned i=0;i<3;i++) if (changed&(1u<<i)) input_usb_event(INPUT_BTN,(uint16_t)i,!!(buttons&(1u<<i)),d->generation,tick);
+        for (unsigned i=0;i<USB_MOUSE_BUTTONS;i++) if (changed&(1u<<i)) input_usb_event(INPUT_BTN,(uint16_t)i,!!(buttons&(1u<<i)),d->generation,tick);
         input_usb_event(INPUT_REL,INPUT_X,x,d->generation,tick);
         input_usb_event(INPUT_REL,INPUT_Y,y,d->generation,tick);
         if (h->wheel) input_usb_event(INPUT_REL,INPUT_WHEEL,wheel,d->generation,tick);
@@ -400,13 +410,13 @@ void usb_hid_release(struct usb_device *d, struct usb_hid *h)
     if (h->reports) {
         uint8_t before[32], after[32]={0}; memcpy(before,h->reports->state.keyboard,32);
         report_keys(d,h,before,after);
-        for (unsigned i=0;i<3;i++) if (h->previous[0]&(1u<<i))
+        for (unsigned i=0;i<USB_MOUSE_BUTTONS;i++) if (h->previous[0]&(1u<<i))
             input_usb_event(INPUT_BTN,i,0,d->generation,d->host->io.now(d->host->io.cookie));
         usb_hid_lifecycle(d,h,false);
     } else if (h->protocol==1) {
         for (unsigned i=0;i<8;i++) if (h->previous[0] & (1u<<i)) key(d,h,0xe0+i,modifiers[i],0);
         for (unsigned i=2;i<8;i++) if (first(h->previous,i)) key(d,h,h->previous[i],code(h->previous[i]),0);
-    } else for (unsigned i=0;i<3;i++) if (h->previous[0] & (1u<<i)) input_usb_event(INPUT_BTN,(uint16_t)i,0,d->generation,d->host->io.now(d->host->io.cookie));
+    } else for (unsigned i=0;i<USB_MOUSE_BUTTONS;i++) if (h->previous[0] & (1u<<i)) input_usb_event(INPUT_BTN,(uint16_t)i,0,d->generation,d->host->io.now(d->host->io.cookie));
     memset(h->previous,0,8); h->active=false; h->repeat_key=0;
     input_devices_changed(INPUT_USB, false);
 }

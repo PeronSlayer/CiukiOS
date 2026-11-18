@@ -9,6 +9,27 @@ _Static_assert(USB_UHCI_BULK_QH + 16 <= USB_TD, "UHCI queues overlap the general
 _Static_assert(USB_UHCI_TERM_QH % 16 == 0 && USB_UHCI_TERM_QH >= USB_TAIL + 16 && USB_UHCI_TERM_QH + 16 <= USB_BUFFER, "UHCI terminating QH placement");
 static volatile uint32_t *words(struct usb_host *h, unsigned at)
 { return (volatile uint32_t *)(h->dma + at); }
+/* fx-rclick: USB legacy support re-armed by the firmware after the handoff.
+ * Linux v6.12 drivers/usb/host/pci-quirks.c uhci_check_and_reset_hc: any
+ * LEGSUP bit outside UHCI_USBLEGSUP_RO (0x5040) and UHCI_USBLEGSUP_RWC
+ * (0x8f00) means the BIOS's SMI legacy emulation is enabled again (trap
+ * enables for 60h/64h, USB SMI enable, PIRQ); uhci_reset_hc then writes
+ * UHCI_USBLEGSUP_RWC, which clears every enable and acknowledges the trap
+ * statuses. The controller here is running with its schedule, so only LEGSUP
+ * is rewritten (no global reset): the frame list, the interrupt QHs and
+ * their TDs stay as they are and no queued report is dropped.
+ * Returns 0 clean, 1 re-armed and cleared, -USB_EIO when it stays armed. */
+#define UHCI_LEGSUP 0xc0u
+#define UHCI_LEGSUP_RO 0x5040u
+#define UHCI_LEGSUP_RWC 0x8f00u
+int usb_uhci_legacy_check(struct usb_host *h, unsigned *legsup)
+{
+    unsigned v = h->io.config_read(h->io.cookie, UHCI_LEGSUP, 2);
+    if (legsup) *legsup = v;
+    if (!(v & ~(UHCI_LEGSUP_RO | UHCI_LEGSUP_RWC))) return 0;
+    h->io.config_write(h->io.cookie, UHCI_LEGSUP, UHCI_LEGSUP_RWC, 2);
+    return h->io.config_read(h->io.cookie, UHCI_LEGSUP, 2) & ~(UHCI_LEGSUP_RO | UHCI_LEGSUP_RWC) ? -USB_EIO : 1;
+}
 static int start(struct usb_host *h)
 {
     unsigned legacy = h->io.config_read(h->io.cookie, 0xc0, 2);

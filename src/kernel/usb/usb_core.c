@@ -1127,6 +1127,27 @@ static bool root_debounce(struct usb_host *h, unsigned port)
     }
     return false;
 }
+/* fx-rclick: the IBM APM BIOS's SMI handler re-enabled UHCI legacy support
+ * on the trial machine once APM connected (upd11: the USB mouse's right
+ * button was lost while APM polling ran; the boot where 530Bh failed and
+ * APM stopped kept the mouse whole). Rate-limited records. */
+static unsigned legacy_rearm_count;
+unsigned usb_legacy_rearms(void) { return legacy_rearm_count; }
+void usb_host_legacy_check(struct usb_host *h, const char *when)
+{
+    if (h->pci.prog_if != 0 || !h->owned || h->quarantined || h->suspended) return;
+    unsigned legsup = 0;
+    int r = usb_uhci_legacy_check(h, &legsup);
+    if (!r) return;
+    unsigned n = __atomic_add_fetch(&legacy_rearm_count, 1, __ATOMIC_RELAXED);
+    if (n <= 8 || !(n % 64))
+        klog("[usb] uhci legacy rearmed controller=%s legsup=%04x when=%s result=%d count=%u",
+             h->owner, legsup, when, r, n);
+}
+void usb_legacy_recheck(const char *when)
+{
+    for (unsigned i = 0; i < host_count; i++) usb_host_legacy_check(&hosts[i], when ? when : "check");
+}
 extern void usb_force_service(struct usb_host *) __attribute__((weak));
 void usb_step(struct usb_host *h)
 {
@@ -1142,6 +1163,7 @@ void usb_step(struct usb_host *h)
         uint64_t tick = h->io.now(h->io.cookie);
         bool first_scan = !h->scanned;
         h->next_scan = tick + 250;
+        usb_host_legacy_check(h, "scan");   /* fx-rclick */
         if (!h->scanned) {
             h->scanned = true; h->scan_window = tick;
             klog("[usb] worker controller=%s first_scan_tick=%llu interval_ms=250", h->owner, tick);

@@ -2229,10 +2229,62 @@ static void test_powerdisp(void)
     assert(!ciuki_intl_set_language("en")); assert(!desk_theme_use("Ciuki Blue"));
     printf("PASS fx-powerdisp shell: gauge colours/plug/bolt, flyout fit and parts, slider, keys, per-source restore, resume, read-only and none, OSD and its guards (%u cases)\n",cases);
 }
+/* fx-rclick: right, middle and wheel through the desktop's real input path
+ * (desk_input -> route_input -> desk_shell_button), at 1024x768 with the
+ * 24 px top bar and the moved icon grid: the background menu, an icon's
+ * menu at the release (WM_CONTEXTMENU follows the button up), the top bar
+ * and the taskbar menus, a window's content, and no button left held. */
+static void rclick(int x,int y,int button)
+{
+    pointer(x,y); flush_all();
+    event(CIUKI_INPUT_BUTTON,button,1,0); event(CIUKI_INPUT_BUTTON,button,0,0);
+}
+static void test_rclick(void)
+{
+    setup(1024,768); desk_shell_enable(&d);
+    assert(d.sh.icon_count>1 && d.sh.cfg.desktop_icons);
+    rclick(600,400,CIUKI_BUTTON_RIGHT);
+    assert(d.sh.levels==1 && d.sh.menus[0].kind==SH_MENU_DESKTOP && !d.buttons);
+    desk_menu_close(&d);
+    struct desk_box ib=d.sh.icons[0].box;
+    assert(ib.y>=DESK_TOPBAR);
+    pointer(ib.x+ib.w/2,ib.y+8); flush_all();
+    event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_RIGHT,1,0);
+    assert(!d.sh.levels && d.sh.icon_drag==0 && d.sh.icon_button==CIUKI_BUTTON_RIGHT);   /* the press selects */
+    event(CIUKI_INPUT_BUTTON,CIUKI_BUTTON_RIGHT,0,0);
+    assert(d.sh.levels==1 && d.sh.menus[0].kind==SH_MENU_ICON && d.sh.menu_owner==0 && !d.buttons);
+    desk_menu_close(&d);
+    rclick(400,DESK_TOPBAR/2,CIUKI_BUTTON_RIGHT);   /* empty part of the top bar */
+    assert(d.sh.levels==1 && d.sh.menus[0].kind==SH_MENU_TASKBAR);
+    desk_menu_close(&d);
+    struct desk_box bar=desk_taskbar(&d);
+    rclick(bar.x+bar.w/2,bar.y+bar.h/2,CIUKI_BUTTON_RIGHT);
+    assert(d.sh.levels==1 && d.sh.menus[0].kind==SH_MENU_TASKBAR);
+    desk_menu_close(&d);
+    rclick(600,400,CIUKI_BUTTON_MIDDLE);   /* no shell action, nothing held */
+    assert(!d.sh.levels && !d.buttons);
+    struct ciuki_input_event wheel={.type=CIUKI_INPUT_WHEEL,.value=-1};
+    desk_input(&d,&wheel); assert(!d.sh.levels && !d.buttons);
+    /* A window's content receives the right and middle edges. */
+    int w=client(10,11,200,150,0x112233); desk_move(&d,w,300,300); flush_all();
+    struct desk_box body=desk_content(&d.clients[w]);
+    for (int button=CIUKI_BUTTON_RIGHT;button<=CIUKI_BUTTON_MIDDLE;button++) {
+        fake_sent=0; rclick(body.x+10,body.y+10,button); flush_all();
+        unsigned down=0,up=0;
+        for (unsigned k=0;k<fake_sent;k++) if (fake_destinations[k]==10) {
+            struct desk_packet pk; assert(desk_parse(&fake_messages[k],0,NULL,&pk));
+            if (pk.opcode==DESK_BUTTON && pk.event.code==button) { down+=pk.event.value==1; up+=pk.event.value==0; }
+        }
+        assert(down==1 && up==1 && !d.sh.levels && !d.buttons);
+    }
+    cleanup();
+    puts("PASS fx-rclick: right button on the background, an icon (menu at release), the top bar, the taskbar and a window; middle and wheel hold nothing");
+}
 int main(void)
 {
     /* fx-powerdisp: DESKTOP_TEST_ONLY=power runs the power tests alone. */
     const char *only=getenv("DESKTOP_TEST_ONLY");
+    if (only && !strcmp(only,"rclick")) { test_rclick(); fake_reset(); return 0; }
     if (only && !strcmp(only,"power")) {
         test_power_status(); test_power_policy(); test_native_power(); test_powerdisp(); test_scheme_monitor();
         fake_reset(); puts("PASS desktop power tests"); return 0;
@@ -2244,7 +2296,7 @@ int main(void)
     test_joystick_broker();
     test_protocol(); test_titles(); test_folder_windows(); test_cursor_requests(); test_resize_protocol(); test_damage();
     test_resize(); test_resize_title_buttons(); test_input(); test_console_typing(); test_lifecycle(); test_ping_receive_budget();
-    test_compositor(); test_icon_full_label(); test_shell(); test_media_shell(); test_graphics_menu();
+    test_compositor(); test_icon_full_label(); test_shell(); test_rclick(); test_media_shell(); test_graphics_menu();
     test_graphics_service(); test_native_lease(); test_menu(); test_ide_launch(); test_note_wordpad(); test_wordpad_media_launch(); test_sharing_launch(); test_terminal(); test_dos_pipe(); test_dos_run();
     test_volume_steps(); test_hid_consumer(); test_dos_fullscreen_menu(); test_dos_fullscreen_restore_frame();
     test_game_data_properties();

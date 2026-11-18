@@ -2428,7 +2428,7 @@ static void test_fullscreen_fault_apm(void)
         if (faults[n]==0x4F04) {
             CHECK(!biosvm_video_fullscreen_begin(0x101,info));
             unsigned before=enters;
-            CHECK(biosvm_apm_probe(&r)==-EBUSY && enters==before);
+            CHECK(biosvm_apm_probe(&r)==-EAGAIN && enters==before);   /* fx-rclick: live video, nothing ran */
             video_fault_ax=0x4F02; /* EnterVT programs the desktop, rather than restoring 4F04 */
             CHECK(biosvm_video_fullscreen_end(0x118,info)==-V86_EIO);
         } else {
@@ -2451,7 +2451,7 @@ static void test_fullscreen_fault_apm(void)
         before=enters;
         CHECK(biosvm_video_fullscreen_begin(0x101,info)==-V86_EIO && enters==before);
     }
-    puts("PASS fx-biosvm review 2: fatal full-screen entry/restore, cleanup keeps quarantined leases, healthy APM admitted; live video still EBUSY");
+    puts("PASS fx-biosvm review 2: fatal full-screen entry/restore, cleanup keeps quarantined leases, healthy APM admitted; live video still busy (EAGAIN)");
 }
 /* fx-18: the T23 APM BIOS installation check as executed in the trial of
  * e831e685 (f000:4ccf: IN AL,DX with DX=1004h), followed by the
@@ -2678,10 +2678,13 @@ static void test_apm_probe(void)
         CHECK(biosvm_apm_call(&r,0) == -EINVAL && enters == before);
         CHECK(biosvm_apm_call(&r,2001) == -EINVAL && enters == before);
         /* Queue latency is charged to the same deadline; an expired call
-         * never enters firmware or poisons an otherwise healthy VM. */
+         * never enters firmware or poisons an otherwise healthy VM.
+         * fx-rclick: it ran nothing, so the caller retries (-EAGAIN), as on
+         * the trial machine where 530Bh expired behind a display call and
+         * APM stopped for the session. */
         r = (struct biosvm_regs){.interrupt=0x15, .eax=0x530b};
         apm_queue_delay = 101;
-        CHECK(biosvm_apm_call(&r,100) == -V86_ETIMEDOUT && enters == before && !quarantined);
+        CHECK(biosvm_apm_call(&r,100) == -EAGAIN && enters == before && !quarantined && !family_quarantined[BIOS_APM]);
         CHECK(!apm_deadline_active && !request_mutex.owner && !request_pending);
         r = (struct biosvm_regs){.interrupt=0x15, .eax=0x530b};
         apm_queue_delay = 25; uint64_t end_tick = g_ticks + 100;
@@ -2705,7 +2708,7 @@ static void test_apm_probe(void)
         CHECK(biosvm_apm_probe(NULL) == -EINVAL && enters == before);
         flags = 0; CHECK(biosvm_apm_probe(&r) == -V86_EPERM && enters == before); flags = V86_IF;
         video_claimed = true;
-        CHECK(biosvm_apm_probe(&r) == -EBUSY && enters == before); video_claimed = false;
+        CHECK(biosvm_apm_probe(&r) == -EAGAIN && enters == before); video_claimed = false;
         if (native) {
             /* An installation routine cannot steal the native controller. */
             static const uint8_t bad[] = {0xe4,0x60,0xcf};
@@ -2835,7 +2838,7 @@ static void test_delay_and_family_isolation(void)
      * leases, so APM waits (live video) while input still runs. */
     CHECK(biosvm_video_switch(0x111,info)==-V86_EIO && video_recovering && !family_quarantined[BIOS_VIDEO]);
     struct biosvm_regs r; execution_fault=0;
-    CHECK(biosvm_apm_probe(&r)==-EBUSY);
+    CHECK(biosvm_apm_probe(&r)==-EAGAIN);
     r=(struct biosvm_regs){.interrupt=0x16,.eax=0x1100}; CHECK(!biosvm_call(&r,100));
     execution_fault=2;
     CHECK(biosvm_video_switch(0x111,info)==-V86_EIO && family_quarantined[BIOS_VIDEO]);

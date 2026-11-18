@@ -98,7 +98,7 @@ struct input_queue {
     uint64_t sequence;
     unsigned head, tail;
     bool down[513], native_down[513], extended, breaking;
-    uint8_t usb_keys[513], usb_buttons[3], native_buttons;
+    uint8_t usb_keys[513], usb_buttons[5], native_buttons;
     uint8_t pause_pos, mouse_pos, packet[9];
     uint64_t mouse_tick;
 };
@@ -412,11 +412,72 @@ void input_hid_event(uint16_t type, uint16_t code, int32_t value, uint32_t devic
     native.event_source=0; native.event_generation=0;
     irq_restore(f);
 }
+/* fx-rclick: pointer buttons follow each device's own transitions, never
+ * the union of the devices' levels. Linux input core keeps a key state per
+ * device (input_handle_event drops only a device's own repeats) and the
+ * mixed pointer follows the last event of any device (mousedev.c
+ * mousedev_key_event sets and clears the mixdev bit); Windows posts each
+ * device's WM_xBUTTONDOWN/UP. The earlier union (f1-42: "USB's three buttons
+ * neither erase nor alias native bits") let one device's held or stale bit
+ * absorb every press and release of another device's same button.
+ * A press while another device holds the button is delivered as a release
+ * and a fresh press (the newest transition owns the merged button); a
+ * release clears the merged button; a release of a button that is already
+ * up produces nothing, so the last holder's release is never doubled. */
+#define BUTTON_MASK_RECORDS 16u
+static unsigned button_mask_records;
+unsigned input_button_masked_count;   /* presses that took over a button another device held */
+static bool pointer_transition(struct controller *c, unsigned i, bool down, uint64_t tick)
+{
+    struct input_queue *q = &c->queue;
+    unsigned mask = 1u << i;
+    bool overlap = false;
+    if (down) {
+        if (q->stats.buttons & mask) { enqueue(c, INPUT_BTN, (uint16_t)i, 0, tick); overlap = true; input_button_masked_count++; }
+        q->stats.buttons |= mask;
+        enqueue(c, INPUT_BTN, (uint16_t)i, 1, tick);
+    } else if (q->stats.buttons & mask) {
+        q->stats.buttons &= ~mask;
+        enqueue(c, INPUT_BTN, (uint16_t)i, 0, tick);
+    }
+    return overlap;
+}
+/* A device's new button level: one transition per changed bit. Split in
+ * two so a PS/2 packet updates the merged state before its motion is queued
+ * (an overflow RESYNC snapshots the complete packet's buttons) and queues
+ * its button events after the motion, as before. */
+static unsigned pointer_device_apply(struct controller *c, uint8_t *held, unsigned buttons, unsigned count, unsigned *before)
+{
+    struct input_queue *q = &c->queue;
+    unsigned all = (1u << count) - 1u, changed = (*held ^ buttons) & all;
+    *held = (uint8_t)(buttons & all);
+    *before = q->stats.buttons;
+    for (unsigned i = 0; i < count; i++) if (changed & (1u << i)) {
+        if (buttons & (1u << i)) q->stats.buttons |= 1u << i; else q->stats.buttons &= ~(1u << i);
+    }
+    return changed;
+}
+static void pointer_device_emit(struct controller *c, unsigned changed, unsigned buttons, unsigned before, unsigned count, uint64_t tick)
+{
+    for (unsigned i = 0; i < count; i++) if (changed & (1u << i)) {
+        unsigned mask = 1u << i;
+        if (buttons & mask) {
+            if (before & mask) { enqueue(c, INPUT_BTN, (uint16_t)i, 0, tick); input_button_masked_count++; }
+            enqueue(c, INPUT_BTN, (uint16_t)i, 1, tick);
+        } else if (before & mask) enqueue(c, INPUT_BTN, (uint16_t)i, 0, tick);
+    }
+}
+static void pointer_device_buttons(struct controller *c, uint8_t *held, unsigned buttons, unsigned count, uint64_t tick)
+{
+    unsigned before, changed = pointer_device_apply(c, held, buttons, count, &before);
+    pointer_device_emit(c, changed, buttons, before, count, tick);
+}
 static void input_external_event(uint16_t type, uint16_t code, int32_t value, gen_t generation, uint64_t tick, bool serial)
 {
     const char *drop = !generation ? "generation" :
         !serial && drivers_input_firmware() ? "firmware_policy" : 0;
     if (drop) { usb_event_drop(drop,type,code,value,generation); return; }
+    bool masked = false; unsigned masked_refs = 0, masked_native = 0, masked_merged = 0;
     uint32_t f = irq_save();
     struct input_queue *q = &native.queue;
     native.event_source = serial ? INPUT_NATIVE : INPUT_USB; native.event_generation = generation;
@@ -433,20 +494,28 @@ static void input_external_event(uint16_t type, uint16_t code, int32_t value, ge
                     value == 2 ? "repeat_without_press" : "key_value";
     } else if (type == INPUT_KEY) {
         drop = "key_code";
-    } else if (type == INPUT_BTN && code < 3 && (value == 0 || value == 1)) {
+    } else if (type == INPUT_BTN && code < 5 && (value == 0 || value == 1)) {   /* fx-rclick: side/extra too */
         uint8_t *refs = &q->usb_buttons[code];
-        unsigned before = q->stats.buttons;
-        if (value && *refs < 255) (*refs)++; else if (!value && *refs) (*refs)--;
-        unsigned mask = 1u << code;
-        if (*refs || (q->native_buttons & mask)) q->stats.buttons |= mask;
-        else q->stats.buttons &= ~mask;
-        if ((before ^ q->stats.buttons) & mask) enqueue(&native, INPUT_BTN, code, !!(q->stats.buttons & mask), tick);
+        masked_native = q->native_buttons; masked_merged = q->stats.buttons;
+        if (value && *refs < 255) {
+            (*refs)++;
+            masked = pointer_transition(&native, code, true, tick);
+        } else if (!value && *refs) {
+            (*refs)--;
+            (void)pointer_transition(&native, code, false, tick);
+        } else drop = value ? "button_refcount" : "unbalanced_release";
+        masked_refs = *refs;
     } else if (type == INPUT_REL && code <= INPUT_WHEEL && value)
         enqueue(&native, INPUT_REL, code, value, tick);
     native.event_source = 0; native.event_generation = 0;
     irq_restore(f);
     /* Diagnostics must not hold the queue's IRQ exclusion across serial I/O. */
     if (drop) usb_event_drop(drop,type,code,value,generation);
+    if (masked && button_mask_records < BUTTON_MASK_RECORDS) {
+        button_mask_records++;
+        klog("[input] button overlap source=%s code=%u value=%d refs=%u native=%02x merged=%02x count=%u",
+             serial ? "serial" : "usb", code, value, masked_refs, masked_native, masked_merged, input_button_masked_count);
+    }
 }
 void input_usb_event(uint16_t type, uint16_t code, int32_t value, gen_t generation, uint64_t tick)
 { input_external_event(type,code,value,generation,tick,false); }
@@ -490,17 +559,65 @@ static void touchpad_byte(struct controller *c, uint8_t b, uint64_t tick);
 static void touchpad_loss(struct controller *c);
 static void touchpad_flush(struct controller *c, uint64_t tick);
 
+/* fx-rclick: PS/2 aux stream resynchronisation (Linux v6.12
+ * drivers/input/mouse/psmouse-base.c: psmouse_receive_byte drops a partial
+ * packet older than HZ/2, psmouse_handle_byte resets the packet on
+ * PSMOUSE_BAD_DATA). A byte that firmware SMM takes from the controller, or a
+ * lost byte, shifts the packet boundaries: a delta byte may then pass as a
+ * header and carry invented button bits. Every detected loss of sync (a
+ * header without the always-one bit 3 or with overflow bits, a partial
+ * packet older than MOUSE_PACKET_GAP_MS, a corrupt fourth byte) discards the
+ * partial packet and ends the PS/2 device's own button holds: the packets
+ * since the last good boundary are not trusted, and the next aligned packet
+ * reports the real buttons again (a held button is pressed anew). Records
+ * are rate-limited: the first eight, then every 64th. */
+static unsigned ps2_resync_count, ps2_resync_pending;
+static const char *ps2_resync_reason;
+static uint8_t ps2_resync_byte, ps2_resync_pos, ps2_resync_held;
+static void ps2_desync(struct controller *c, const char *reason, uint8_t byte, uint64_t tick)
+{
+    struct input_queue *q = &c->queue;
+    uint8_t held = q->native_buttons, pos = q->mouse_pos;
+    q->mouse_pos = 0;
+    if (held) pointer_device_buttons(c, &q->native_buttons, 0, 5, tick);
+    ps2_resync_count++;
+    if (ps2_resync_count <= 8 || !(ps2_resync_count % 64)) {
+        ps2_resync_pending = ps2_resync_count; ps2_resync_reason = reason;
+        ps2_resync_byte = byte; ps2_resync_pos = pos; ps2_resync_held = held;
+    }
+}
+/* Outside the queue exclusion (work context or after irq_restore). */
+static void ps2_resync_flush(void)
+{
+    uint32_t f = irq_save();
+    unsigned count = ps2_resync_pending; ps2_resync_pending = 0;
+    const char *reason = ps2_resync_reason; uint8_t byte = ps2_resync_byte, pos = ps2_resync_pos, held = ps2_resync_held;
+    irq_restore(f);
+    if (count)
+        klog("[input] ps2 resync reason=%s byte=%02x pos=%u held=%02x count=%u", reason, byte, pos, held, count);
+}
+/* A partial packet the device never completed: psmouse's HZ/2 rule, applied
+ * at the reader's turn as well so a silent device cannot keep a stale hold. */
+static void mouse_expire(struct controller *c, uint64_t now)
+{
+    struct input_queue *q = &c->queue;
+    if (c->touchpad.info.protocol || !q->mouse_pos || now - q->mouse_tick <= MOUSE_PACKET_GAP_MS) return;
+    q->stats.resync++;
+    ps2_desync(c, "timeout", q->packet[0], now);
+}
 static void mouse_byte(struct controller *c, uint8_t b, uint64_t tick)
 {
     if (c->touchpad.info.protocol) { touchpad_byte(c, b, tick); return; }
     struct input_queue *q = &c->queue;
     if (q->mouse_pos && tick - q->mouse_tick > MOUSE_PACKET_GAP_MS) {
-        q->mouse_pos = 0;
+        ps2_desync(c, "gap", b, tick);
         q->stats.resync++;
     }
     q->mouse_tick = tick;
     if (!q->mouse_pos && (!(b & 8) || (b & 0xC0))) {
         q->stats.resync++;              /* count every rejected candidate header */
+        ps2_desync(c, (b & 8) ? "overflow" : "sync", b, tick);
+        ps2_resync_flush();
         return;
     }
     q->packet[q->mouse_pos++] = b;
@@ -510,6 +627,10 @@ static void mouse_byte(struct controller *c, uint8_t b, uint64_t tick)
         /* Unsupported extensions/corruption: retain a possible suffix header.
          * No packet has been published, including its buttons or motion. */
         q->stats.resync++;
+        uint8_t keep[4]; memcpy(keep, q->packet, 4);
+        ps2_desync(c, "byte4", q->packet[3], tick);
+        memcpy(q->packet, keep, 4);
+        ps2_resync_flush();
         unsigned skip = 1;
         while (skip < 4 && (!(q->packet[skip] & 8) || (q->packet[skip] & 0xC0))) skip++;
         q->mouse_pos = (uint8_t)(4 - skip);
@@ -523,24 +644,22 @@ static void mouse_byte(struct controller *c, uint8_t b, uint64_t tick)
      * zero (Linux standard-packet convention), not an artificial -256. */
     int x = q->packet[1] ? (int)q->packet[1] - ((h & 0x10) ? 256 : 0) : 0;
     int y = q->packet[2] ? (int)q->packet[2] - ((h & 0x20) ? 256 : 0) : 0;
-    q->native_buttons = h & 7;
+    unsigned native_now = h & 7;
     int wheel = 0;
     if (c->stats.aux_id == 3)
         wheel = q->packet[3] - ((q->packet[3] & 0x80) ? 256 : 0);
     else if (c->stats.aux_id == 4) {
         wheel = (q->packet[3] & 15) - ((q->packet[3] & 8) ? 16 : 0);
-        q->native_buttons |= (q->packet[3] & 0x30) >> 1;
+        native_now |= (q->packet[3] & 0x30) >> 1;
     }
-    unsigned buttons = q->native_buttons;
-    for (unsigned i = 0; i < 3; i++) if (q->usb_buttons[i]) buttons |= 1u << i;
-    unsigned changed = buttons ^ q->stats.buttons;
-    q->stats.buttons = buttons;        /* RESYNC snapshots this complete packet */
+    /* fx-rclick: the PS/2 device's own transitions (pointer_transition);
+     * the merged state is this complete packet's before any event is queued. */
+    unsigned before, changed = pointer_device_apply(c, &q->native_buttons, native_now, 5, &before);
     if (x) enqueue(c, INPUT_REL, INPUT_X, x, tick);
     if (y) enqueue(c, INPUT_REL, INPUT_Y, -y, tick);
     if (wheel) enqueue(c, INPUT_REL, INPUT_WHEEL, -wheel, tick);
-    for (unsigned i = 0; i < 5; i++)
-        if (changed & (1u << i))
-            enqueue(c, INPUT_BTN, (uint16_t)i, !!(buttons & (1u << i)), tick);
+    pointer_device_emit(c, changed, native_now, before, 5, tick);
+    ps2_resync_flush();
 }
 
 static bool dequeue(struct controller *c, struct input_event *out)
@@ -566,7 +685,9 @@ bool input_read(struct input_event *out)
     keyboard_preferences_service();
     uint32_t f = irq_save();
     touchpad_flush(&native, g_ticks);
+    mouse_expire(&native, g_ticks);
     irq_restore(f);
+    ps2_resync_flush();
     return dequeue(&native, out);
 }
 /* sec-k07: dequeue only while the queue feeds the caller's domain, in the
@@ -578,8 +699,10 @@ bool input_read_domain(struct input_event *out, bool trusted)
     keyboard_preferences_service();
     uint32_t f = irq_save();
     touchpad_flush(&native, g_ticks);
+    mouse_expire(&native, g_ticks);
     bool have = secure_trusted == trusted && dequeue(&native, out);
     irq_restore(f);
+    ps2_resync_flush();
     return have;
 }
 void input_snapshot(struct input_stats *out)
