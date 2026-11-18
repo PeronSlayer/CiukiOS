@@ -159,6 +159,12 @@ int ne_load_segment(const struct ne_image *, uint16_t segment, struct ne_buffer,
  * 3041h) for the runtime's guarded self-load bridge; 0 is the policy above. */
 #define NE_POLICY_SELFLOAD 0x1u
 #define NE_POLICY_USE32 0x2u
+/* fx-inst-win16 (contract D-F9): OSFIXUP records (the floating-point
+ * emulator fixups of Microsoft C -f) are recorded and ignored, their bytes
+ * unchanged, as Wine 10.0 dlls/krnl386.exe16/ne_segment.c NE_RelocateSegment
+ * does for NE_RELTYPE_OSFIXUP; the host patches the INT 34h-3Dh forms in
+ * place on their first execution (run.c). Without it they are refused. */
+#define NE_POLICY_OSFIXUP 0x4u
 int ne_load_policy_ex(const struct ne_image *, uint32_t policy, struct ne_error *);
 int ne_load_segment_ex(const struct ne_image *, uint16_t segment, struct ne_buffer, uint32_t policy,
                        struct ne_error *);

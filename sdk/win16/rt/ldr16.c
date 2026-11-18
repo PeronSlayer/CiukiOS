@@ -67,6 +67,27 @@ uint32_t w16_ldr_find(const struct w16_loader *l, const char *name, uint32_t *sl
         if (l->modules[i].state != W16_MOD_FREE && !l->releasing[i] && same_cstr(l->modules[i].name, name)) { *slot = i; return 0; }
     return W16_ERROR_MOD_NOT_FOUND;
 }
+/* fx-inst-win16: KERNEL.GetModuleHandle by name (Wine 10.0
+ * dlls/krnl386.exe16/ne_module.c GetModuleHandle16): a module whose name is
+ * NAME (the resident-name-table name, compared exactly, then without regard
+ * to case: Wine's "Winword 6" quickfix), else the module whose file has the
+ * base name NAME names after the last '\', '/' or ':' (case-insensitive,
+ * extension kept: "ADOBERSC.DLL" finds the module ADOBERSC.DLL whatever name
+ * its .DEF gave). InstallShield 3's loader asks by file name after its
+ * LoadLibrary and unloads the library when this answers 0. */
+uint32_t w16_ldr_find_loaded(const struct w16_loader *l, const char *name, uint32_t *slot)
+{
+    if (!w16_ldr_find(l, name, slot)) return 0;
+    const char *base = name;
+    for (const char *c = name; *c; c++) if (*c == '\\' || *c == '/' || *c == ':') base = c + 1;
+    for (uint32_t i = 0; i < W16_MODULES_MAX; i++) {
+        if (l->modules[i].state == W16_MOD_FREE || l->releasing[i]) continue;
+        const char *file = l->modules[i].path, *name_at = file;
+        for (const char *c = file; *c; c++) if (*c == '\\' || *c == '/' || *c == ':') name_at = c + 1;
+        if (*name_at && same_cstr(name_at, base)) { *slot = i; return 0; }
+    }
+    return W16_ERROR_MOD_NOT_FOUND;
+}
 static int builtin_of(const struct w16_loader *l, const uint8_t *name, uint32_t len)
 {
     for (uint32_t i = 0; i < l->builtin_count; i++)
@@ -172,6 +193,9 @@ static struct ne_buffer *make_store(struct w16_loader *l, struct w16_module *m, 
         store[i].bytes = p ? p : *scratch;
         store[i].size = p ? bytes : NE_SEGMENT_BYTES;
         store[i].selector = m->seg_selector[i];
+        /* fx-inst-win16: a segment the self-loader has not allocated yet
+         * has hSeg 0; Wine's fixups use SEL(hSeg) = 1 for it. */
+        if (!store[i].selector && m->selfload && m->state == W16_MOD_LOADING) store[i].selector = 1;
     }
     return store;
 }
@@ -321,23 +345,147 @@ void w16_ldr_destroy(struct w16_loader *l)
     w16_zero(l, sizeof *l);
 }
 
+/* fx-inst-win16: the module database is the Windows in-memory module table
+ * that Wine 10.0 dlls/krnl386.exe16/ne_module.c build_module() creates (and
+ * NE_LoadDLLs completes): the 40h-byte NE header, then the segment table in
+ * 10-byte entries {filepos, size, flags, minsize, hSeg}, the resource,
+ * resident-name, module-reference (module handles once bound) and
+ * imported-name tables, the entry table converted to bundles
+ * (build_bundle_data) and the OFSTRUCT file information. The header's
+ * near pointers name these tables; 02h is the usage count, 08h the DGROUP
+ * segment entry, 0Ah the OFSTRUCT. Self-loaders read and write it through
+ * the module handle (DS = hModule; segment table at [22h], cseg at [1Ch]).
+ * Only Windows' own layout is kept: Wine's extra fields after 40h are not. */
+#define DB_HEADER 0x40u
+#define DB_SEGMENT 10u
+static uint16_t raw16(const struct ne_image *n, uint32_t at) { return w16_get16(n->bytes + n->ne_offset + at); }
+/* build_bundle_data: {first, last, next} bundles of 5-byte {type, flags,
+ * segnum, offs} entries; skipped ordinals start a new bundle. */
+static uint32_t bundles(uint8_t *db, uint32_t at, uint32_t limit, const uint8_t *t, uint32_t length)
+{
+    uint32_t bundle = at, entry = at + 6u, i = 0;
+    uint16_t first = 0, last = 0;
+    if (entry > limit) return 0;
+    w16_zero(db + at, 6);
+    while (i < length) {
+        uint8_t count = t[i++], type;
+        if (!count) break;
+        if (i >= length) return 0;
+        type = t[i++];
+        if (type) {
+            last = (uint16_t)(last + count);
+            for (uint32_t k = 0; k < count; k++) {
+                uint8_t flags, segment; uint16_t offset;
+                if (type == 0xffu) {
+                    if (i + 6u > length) return 0;
+                    flags = t[i]; segment = t[i + 3]; offset = w16_get16(t + i + 4); i += 6u;
+                } else {
+                    if (i + 3u > length) return 0;
+                    flags = t[i]; segment = type; offset = w16_get16(t + i + 1); i += 3u;
+                }
+                if (entry + 5u > limit) return 0;
+                db[entry] = type; db[entry + 1] = flags; db[entry + 2] = segment; w16_put16(db + entry + 3, offset);
+                entry += 5u;
+            }
+        } else if (first == last) {
+            first = (uint16_t)(first + count); last = (uint16_t)(last + count);
+        } else {
+            if (entry + 6u > limit) return 0;
+            w16_put16(db + bundle, first); w16_put16(db + bundle + 2, last); w16_put16(db + bundle + 4, (uint16_t)entry);
+            bundle = entry; first = last = (uint16_t)(last + count); entry += 6u;
+            w16_zero(db + bundle, 6);
+        }
+    }
+    w16_put16(db + bundle, first); w16_put16(db + bundle + 2, last); w16_put16(db + bundle + 4, 0);
+    return entry;
+}
 static uint32_t module_db(struct w16_loader *l, struct w16_module *m)
 {
     const struct ne_image *n = m->image;
-    uint32_t end = 64u, bytes;
-    /* The resident part of the NE header: header and every table it addresses. */
-    for (uint32_t at = 34; at <= 42; at += 2) { uint32_t o = w16_get16(n->bytes + n->ne_offset + at); if (o > end) end = o; }
-    {
-        uint32_t o = w16_get16(n->bytes + n->ne_offset + 4) + w16_get16(n->bytes + n->ne_offset + 6);
-        if (o > end) end = o;
-    }
-    if (end > n->size - n->ne_offset) end = n->size - n->ne_offset;
-    if (end > 0xfff0u) end = 0xfff0u;
-    uint32_t e = w16_global_alloc(l->heap, W16_GMEM_FIXED, end, 0, &m->handle);
+    const uint8_t *h = n->bytes + n->ne_offset;
+    uint32_t avail = n->size - n->ne_offset, bytes;
+    uint32_t cseg = raw16(n, 0x1c), cmod = raw16(n, 0x1e), segtab = raw16(n, 0x22), rsrc = raw16(n, 0x24),
+             res = raw16(n, 0x26), mod = raw16(n, 0x28), imp = raw16(n, 0x2a), ent = raw16(n, 0x04),
+             cbent = raw16(n, 0x06), cmovent = raw16(n, 0x30), path = 0;
+    if (cseg != n->segment_count || cmod != n->module_count || segtab + cseg * 8u > avail || res > avail ||
+        mod < res || mod > avail || imp > avail || ent < imp || ent + cbent > avail || mod + cmod * 2u > avail)
+        return W16_ERROR_BAD_FORMAT;
+    uint32_t rsrc_bytes = rsrc < res ? res - rsrc : 0;
+    uint32_t spare = cbent > cmovent * 6u ? 2u * (cbent - cmovent * 6u) : 0;
+    while (m->path[path]) path++;
+    uint32_t size = DB_HEADER + cseg * DB_SEGMENT + rsrc_bytes + (mod - res) + cmod * 2u + (ent - imp) +
+                    cbent + 6u + spare + 8u + path + 1u;
+    if (size > 0xfff0u) return W16_ERROR_BAD_FORMAT;
+    uint32_t e = w16_global_alloc(l->heap, W16_GMEM_FIXED | W16_GMEM_ZEROINIT, size, 0, &m->handle);
     if (e) return e;
     uint8_t *db = w16_global_pointer(l->heap, m->handle, &bytes);
-    w16_copy(db, n->bytes + n->ne_offset, end);
-    w16_global_block_of(l->heap, m->handle)->owner = m->handle;
+    w16_global_block_of(l->heap, m->handle)->owner = m->handle;   /* FarSetOwner16(hModule, hModule) */
+    w16_zero(db, size);
+    w16_copy(db, h, DB_HEADER);
+    w16_put16(db + 0x02, 0);                                        /* count */
+    if (!(n->flags & NE_MODULE_LIBRARY) && raw16(n, 0x12) < 0x1400u) w16_put16(db + 0x12, 0x1400u);
+    w16_put16(db + 0x0c, (uint16_t)(raw16(n, 0x0c) & ~(0x0020u | 0x0010u)));  /* ~(BUILTIN|WIN32) */
+    uint32_t at = DB_HEADER;
+    m->db_segtab = (uint16_t)at; w16_put16(db + 0x22, (uint16_t)at);
+    for (uint32_t i = 0; i < cseg; i++, at += DB_SEGMENT) w16_copy(db + at, h + segtab + i * 8u, 8);
+    w16_put16(db + 0x24, (uint16_t)(rsrc_bytes ? at : 0));
+    if (rsrc_bytes) { w16_copy(db + at, h + rsrc, rsrc_bytes); at += rsrc_bytes; }
+    w16_put16(db + 0x26, (uint16_t)at); w16_copy(db + at, h + res, mod - res); at += mod - res;
+    m->db_modtab = (uint16_t)(cmod ? at : 0); w16_put16(db + 0x28, m->db_modtab);
+    if (cmod) { w16_copy(db + at, h + mod, cmod * 2u); at += cmod * 2u; }
+    w16_put16(db + 0x2a, (uint16_t)at); w16_copy(db + at, h + imp, ent - imp); at += ent - imp;
+    w16_put16(db + 0x04, (uint16_t)at);
+    uint32_t limit = at + cbent + 6u + spare;
+    if (!bundles(db, at, limit, h + ent, cbent)) return W16_ERROR_BAD_FORMAT;
+    at = limit;
+    w16_put16(db + 0x0a, (uint16_t)at);                              /* OFSTRUCT */
+    db[at] = (uint8_t)(8u + path); db[at + 1] = 1;                   /* cBytes, fFixedDisk */
+    w16_copy(db + at + 8, m->path, path); at += 8u + path + 1u;
+    w16_put16(db + 0x08, (uint16_t)(m->dgroup ? m->db_segtab + (m->dgroup - 1u) * DB_SEGMENT : 0));
+    w16_put16(db + 0x06, 0); w16_put16(db + 0x38, 0); w16_put16(db + 0x3a, 0);
+    m->db_bytes = (uint16_t)at;
+    return 0;
+}
+/* The handles the loader knows, written into the database: each segment's
+ * hSeg with ALLOCATED/LOADED (NE_CreateSegment, NE_LoadSegment) and each
+ * module reference as the bound module's handle (NE_LoadDLLs). */
+uint32_t w16_ldr_db_sync(struct w16_loader *l, uint32_t slot)
+{
+    struct w16_module *m;
+    uint32_t bytes;
+    if (!l || slot >= W16_MODULES_MAX || (m = &l->modules[slot])->state == W16_MOD_FREE) return W16_ERROR_INVALID_HANDLE;
+    uint8_t *db = w16_global_pointer(l->heap, m->handle, &bytes);
+    if (!db || bytes < m->db_bytes) return W16_ERROR_INVALID_HANDLE;
+    w16_put16(db + 0x02, m->usage);
+    for (uint32_t i = 0; i < m->image->segment_count; i++) {
+        uint8_t *e = db + m->db_segtab + i * DB_SEGMENT;
+        uint16_t flags = w16_get16(e + 4);
+        if (m->seg_handle[i]) flags |= W16_NE_SEG_ALLOCATED;
+        if (m->seg_state[i] == W16_SEG_LOADED) flags |= W16_NE_SEG_LOADED;
+        w16_put16(e + 4, flags);
+        if (m->seg_handle[i]) w16_put16(e + 8, m->seg_handle[i]);
+    }
+    for (uint32_t j = 0; m->db_modtab && m->bindings && j < m->image->module_count; j++) {
+        uint16_t b = m->bindings[j], handle = 0;
+        if (b & BIND_BUILTIN) handle = (uint16_t)(W16_BUILTIN_HANDLE + (b & ~BIND_BUILTIN));
+        else if (b && BIND_SLOT(b) < W16_MODULES_MAX) handle = l->modules[BIND_SLOT(b)].handle;
+        if (handle) w16_put16(db + m->db_modtab + j * 2u, handle);
+    }
+    return 0;
+}
+uint32_t w16_ldr_db_segment(struct w16_loader *l, uint32_t slot, uint16_t segno, uint16_t *handle, uint16_t *flags,
+                            int write)
+{
+    struct w16_module *m;
+    uint32_t bytes;
+    if (!l || slot >= W16_MODULES_MAX || (m = &l->modules[slot])->state == W16_MOD_FREE ||
+        !segno || segno > m->image->segment_count) return W16_ERROR_INVALID_HANDLE;
+    uint8_t *db = w16_global_pointer(l->heap, m->handle, &bytes);
+    if (!db || bytes < m->db_bytes) return W16_ERROR_INVALID_HANDLE;
+    uint8_t *e = db + m->db_segtab + (segno - 1u) * DB_SEGMENT;
+    if (write) { w16_put16(e + 8, *handle); w16_put16(e + 4, *flags); return 0; }
+    if (handle) *handle = w16_get16(e + 8);
+    if (flags) *flags = w16_get16(e + 4);
     return 0;
 }
 static uint32_t segments(struct w16_loader *l, struct w16_module *m)
@@ -346,6 +494,9 @@ static uint32_t segments(struct w16_loader *l, struct w16_module *m)
     for (uint32_t i = 0; i < n->segment_count; i++) {
         const struct ne_segment *s = &n->segments[i];
         bool data = (s->flags & NE_SEG_DATA) != 0;
+        /* fx-inst-win16, Wine 10.0 ne_segment.c NE_CreateSegment: "selfloader
+         * allocates segment itself" for every segment but the first. */
+        if (m->selfload && i) continue;
         uint32_t bytes = (m->dgroup == i + 1u) ? n->autodata_bytes : s->allocation;
         uint16_t flags = (uint16_t)(((s->flags & NE_SEG_MOVABLE) ? W16_GMEM_MOVEABLE : 0) |
                                     ((s->flags & (NE_SEG_MOVABLE | NE_SEG_DISCARDABLE)) == (NE_SEG_MOVABLE | NE_SEG_DISCARDABLE) && !data ? W16_GMEM_DISCARDABLE : 0));
@@ -394,6 +545,16 @@ static uint32_t bind_modules(struct w16_loader *l, uint32_t slot, struct w16_loa
             }
         }
         l->modules[slot].bindings[i] = (uint16_t)(dep + 1u);
+        /* fx-inst-win16: Wine NE_LoadDLLs runs a self-loading DLL's loader
+         * before the importer's fixups; this loader relocates synchronously
+         * without guest code, so an implicit import of a self-loading DLL
+         * is refused by name (LoadLibrary of one is served by the host). */
+        if (l->modules[dep].state == W16_MOD_SELFLOAD) {
+            *bound = i + 1u;
+            set_error(error, W16_ERROR_NOT_SUPPORTED, NE_SELFLOAD);
+            if (error) { error->module_index = (uint16_t)(i + 1u); text_copy(error->module, W16_MODULE_NAME, name, len, true); }
+            return W16_ERROR_NOT_SUPPORTED;
+        }
     }
     *bound = n->module_count;
     return 0;
@@ -437,7 +598,8 @@ uint32_t w16_ldr_load(struct w16_loader *l, const uint8_t *bytes, uint32_t size,
     struct ne_image *image = mem(l)->meta_alloc(l->heap->mem_cookie, sizeof *image);
     if (!image) return W16_ERROR_NOT_ENOUGH_MEMORY;
     if (ne_parse(bytes, size, image, &ne) ||
-        ne_load_policy_ex(image, ((flags & W16_LDR_ALLOW_SELFLOAD) ? NE_POLICY_SELFLOAD : 0) | ((flags & W16_LDR_ALLOW_USE32) ? NE_POLICY_USE32 : 0), &ne)) {
+        ne_load_policy_ex(image, ((flags & W16_LDR_ALLOW_SELFLOAD) ? NE_POLICY_SELFLOAD : 0) | ((flags & W16_LDR_ALLOW_USE32) ? NE_POLICY_USE32 : 0) |
+                         ((flags & W16_LDR_ALLOW_OSFIXUP) ? NE_POLICY_OSFIXUP : 0), &ne)) {
         meta_free(l, image);
         set_error(error, W16_ERROR_BAD_FORMAT, ne.rule);
         return W16_ERROR_BAD_FORMAT;
@@ -464,7 +626,8 @@ uint32_t w16_ldr_load(struct w16_loader *l, const uint8_t *bytes, uint32_t size,
     m->data_model = (uint8_t)(image->flags & NE_MODULE_DATA_MASK);
     m->library = (image->flags & NE_MODULE_LIBRARY) != 0;
     m->selfload = image->selfload_state != 0;
-    m->policy = (m->selfload ? NE_POLICY_SELFLOAD : 0) | ((flags & W16_LDR_ALLOW_USE32) ? NE_POLICY_USE32 : 0);
+    m->policy = (m->selfload ? NE_POLICY_SELFLOAD : 0) | ((flags & W16_LDR_ALLOW_USE32) ? NE_POLICY_USE32 : 0) |
+                ((flags & W16_LDR_ALLOW_OSFIXUP) ? NE_POLICY_OSFIXUP : 0);
     m->dgroup = m->data_model ? image->autodata : 0;
     for (uint32_t i = 0; i < W16_MODULE_NAME - 1u && name[i]; i++) m->name[i] = name[i];
     if (path) for (uint32_t i = 0; i < W16_MODULE_PATH - 1u && path[i]; i++) m->path[i] = path[i];
@@ -509,6 +672,7 @@ uint32_t w16_ldr_load(struct w16_loader *l, const uint8_t *bytes, uint32_t size,
         m->state = W16_MOD_SELFLOAD;
     } else m->state = W16_MOD_READY;
     m->instances = m->dgroup ? 1 : 0;
+    w16_ldr_db_sync(l, slot);
     *slot_out = slot;
     return 0;
 fail:
@@ -525,6 +689,15 @@ uint32_t w16_ldr_new_instance(struct w16_loader *l, uint32_t slot, uint16_t *ins
     if (!l || slot >= W16_MODULES_MAX || (m = &l->modules[slot])->state != W16_MOD_READY || !instance) return W16_ERROR_INVALID_HANDLE;
     if (!m->dgroup) { *instance = m->handle; return 0; }
     if (m->data_model != 2u) { *instance = m->instance[0]; return 0; }  /* SINGLEDATA: one DGROUP */
+    /* fx-inst-win16: a self-loaded DGROUP exists only as the self-loader
+     * produced it (Wine NE_GetInstance: the DGROUP entry's hSeg); it is the
+     * first task's instance. Wine has no second-instance path for
+     * self-loading programs (NE_LoadSegment returns early once the segment
+     * is LOADED), so a second concurrent instance is refused by name. */
+    if (m->selfload) {
+        if (m->selfload_instance) return W16_ERROR_NOT_SUPPORTED;
+        m->selfload_instance = 1; *instance = m->instance[0]; return 0;
+    }
     for (k = 1; k < W16_TASKS_MAX && m->instance[k]; k++) {}
     if (k == W16_TASKS_MAX) return W16_ERROR_NOT_ENOUGH_MEMORY;
     uint16_t handle;
@@ -553,6 +726,7 @@ uint32_t w16_ldr_free_instance(struct w16_loader *l, uint32_t slot, uint16_t ins
 {
     struct w16_module *m;
     if (!l || slot >= W16_MODULES_MAX || (m = &l->modules[slot])->state == W16_MOD_FREE) return W16_ERROR_INVALID_HANDLE;
+    if (m->selfload && m->selfload_instance && instance == m->instance[0]) { m->selfload_instance = 0; return 0; }
     for (uint32_t k = 1; k < W16_TASKS_MAX; k++)
         if (m->instance[k] && m->instance[k] == instance) {
             w16_global_free(l->heap, instance); m->instance[k] = 0; m->instances--;
@@ -614,22 +788,71 @@ uint32_t w16_ldr_selfload_entries(const struct w16_loader *l, uint32_t slot, uin
     if (exit_proc) *exit_proc = (uint32_t)w16_get16(s + W16_SELFLOAD_EXIT_PROC) | ((uint32_t)w16_get16(s + W16_SELFLOAD_EXIT_PROC + 2) << 16);
     return 0;
 }
-/* LoadAppSeg's result must be the module's own block for that segment,
- * live, of the segment's type and at least its allocation (§5.2). */
-uint32_t w16_ldr_selfload_accept(struct w16_loader *l, uint32_t slot, uint16_t segno, uint16_t handle)
+/* fx-inst-win16: a segment block the self-loader allocated (MyAlloc,
+ * GlobalAlloc) and recorded in the database becomes the module's segment
+ * (Wine 10.0 NE_LoadSegment stores LoadAppSeg's handle as hSeg and marks
+ * it LOADED). It must be live, owned by the module or by the loading task,
+ * of the segment's type, at least the segment's initialized bytes, and not
+ * already another segment of the module. Segment 1 is the loader's own.
+ * Wine fixes up no prologs for self-loaded segments; the self-loader asks
+ * for that with PatchCodeHandle. */
+uint32_t w16_ldr_selfload_adopt(struct w16_loader *l, uint32_t slot, uint16_t segno, uint16_t handle, uint16_t task_owner)
 {
     struct w16_module *m;
     if (!l || slot >= W16_MODULES_MAX || (m = &l->modules[slot])->state != W16_MOD_SELFLOAD ||
         !segno || segno > m->image->segment_count) return W16_ERROR_INVALID_HANDLE;
-    const struct w16_global_block *b = w16_global_block_of(l->heap, handle);
+    if (segno == 1u) return handle && (handle == m->seg_handle[0] || handle == m->seg_selector[0]) ? 0 : W16_ERROR_ACCESS_DENIED;
+    struct w16_global_block *b = handle ? w16_global_block_of(l->heap, handle) : 0;
     const struct ne_segment *s = &m->image->segments[segno - 1];
-    if (!b || b->handle != m->seg_handle[segno - 1] || b->owner != m->handle || (b->kind & W16_GBLOCK_DISCARDED) ||
-        !(b->kind & W16_GBLOCK_LIVE) || ((b->kind & W16_GBLOCK_CODE) != 0) == ((s->flags & NE_SEG_DATA) != 0) ||
-        b->bytes < s->allocation) return W16_ERROR_ACCESS_DENIED;
+    if (!b || !(b->kind & W16_GBLOCK_LIVE) || (b->kind & W16_GBLOCK_DISCARDED) || b->handle == m->handle ||
+        (b->owner != m->handle && (!task_owner || b->owner != task_owner)) ||
+        ((b->kind & W16_GBLOCK_CODE) != 0) == ((s->flags & NE_SEG_DATA) != 0) || b->bytes < s->initialized_size)
+        return W16_ERROR_ACCESS_DENIED;
+    for (uint32_t i = 0; i < m->image->segment_count; i++)
+        if (i != segno - 1u && m->seg_handle[i] == b->handle) return W16_ERROR_ACCESS_DENIED;
+    if ((s->flags & NE_SEG_FLAG_32BIT) && w16_sel_width(l->heap->sel, b->selector, true)) return W16_ERROR_ACCESS_DENIED;
+    b->owner = m->handle;
+    if (m->dgroup == segno) { b->kind |= W16_GBLOCK_DGROUP; m->instance[0] = b->handle; }
+    m->seg_handle[segno - 1] = b->handle; m->seg_selector[segno - 1] = b->selector;
     m->seg_state[segno - 1] = W16_SEG_LOADED;
-    if (!(s->flags & NE_SEG_DATA)) w16_ldr_patch_prologs(l, slot, segno);
-    for (uint32_t i = 0; i < m->image->segment_count; i++) if (m->seg_state[i] != W16_SEG_LOADED) return 0;
+    return w16_ldr_db_sync(l, slot);
+}
+uint32_t w16_ldr_selfload_complete(struct w16_loader *l, uint32_t slot)
+{
+    struct w16_module *m;
+    if (!l || slot >= W16_MODULES_MAX || (m = &l->modules[slot])->state != W16_MOD_SELFLOAD) return W16_ERROR_INVALID_HANDLE;
+    for (uint32_t i = 0; i < m->image->segment_count; i++) if (m->seg_state[i] != W16_SEG_LOADED) return W16_ERROR_INVALID_PARAMETER;
     m->state = W16_MOD_READY;
+    return w16_ldr_db_sync(l, slot);
+}
+/* The kernel-side test interface of the earlier protocol: adopt, then
+ * READY once every segment is the module's. */
+uint32_t w16_ldr_selfload_accept(struct w16_loader *l, uint32_t slot, uint16_t segno, uint16_t handle)
+{
+    uint32_t e = w16_ldr_selfload_adopt(l, slot, segno, handle, 0);
+    if (e) return e;
+    struct w16_module *m = &l->modules[slot];
+    for (uint32_t i = 0; i < m->image->segment_count; i++) if (m->seg_state[i] != W16_SEG_LOADED) return 0;
+    return w16_ldr_selfload_complete(l, slot);
+}
+/* EntryAddrProc16 = NE_GetEntryPointEx on the database: a constant entry
+ * gives FFFFh:value, any other the selector of the hSeg the database holds
+ * for its segment (0 while the self-loader has not allocated it). */
+uint32_t w16_ldr_db_entry(const struct w16_loader *l, uint32_t slot, uint16_t ordinal, uint32_t *farptr)
+{
+    const struct w16_module *m;
+    uint32_t bytes;
+    if (!l || !farptr || slot >= W16_MODULES_MAX || (m = &l->modules[slot])->state == W16_MOD_FREE) return W16_ERROR_INVALID_HANDLE;
+    if (m->state != W16_MOD_SELFLOAD) return entry_far(m, ordinal, farptr);
+    const struct ne_image *n = m->image;
+    if (!ordinal || ordinal > n->entry_count || n->entries[ordinal - 1].kind == NE_UNUSED) return W16_ERROR_PROC_NOT_FOUND;
+    const struct ne_entry *e = &n->entries[ordinal - 1];
+    if (e->kind == NE_CONSTANT) { *farptr = w16_far(0xffffu, e->offset); return 0; }
+    const uint8_t *db = w16_global_pointer((struct w16_global_heap *)l->heap, m->handle, &bytes);
+    if (!db || bytes < m->db_bytes) return W16_ERROR_INVALID_HANDLE;
+    uint16_t handle = w16_get16(db + m->db_segtab + (e->segment - 1u) * DB_SEGMENT + 8u);
+    const struct w16_global_block *b = handle ? w16_global_block_of((struct w16_global_heap *)l->heap, handle) : 0;
+    *farptr = w16_far(b ? b->selector : 0, e->offset);
     return 0;
 }
 

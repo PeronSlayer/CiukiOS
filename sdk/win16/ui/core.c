@@ -140,10 +140,14 @@ int w16ui_callback16(struct w16ui *c, uintptr_t native, uint32_t *farproc) {
     }
     return w16ui_fail(c, W16UI_UNSUPPORTED, "win16-native-procedure-stub-unbound");
 }
+/* fx-inst-win16: inst16.c (DDEML callbacks, hooks) registers its per-bridge cleanup here when it first
+ * holds state, so the small unit builds of core.c need not link it. */
+void (*w16ui_inst16_shutdown_hook)(struct w16ui *);
 void w16ui_shutdown(struct w16ui *c) {
     if (c->dying) return;
     c->dying = 1;
     w16ui_dde_shutdown(c);
+    if (w16ui_inst16_shutdown_hook) w16ui_inst16_shutdown_hook(c);
     /* Revoke entry before cancellation/removal of windows by the runtime.
      * No guest callback, WEP or destructor runs on forced teardown. */
     for (unsigned i = 0; i < W16UI_CALLBACKS; i++) if (c->callbacks[i].used) {

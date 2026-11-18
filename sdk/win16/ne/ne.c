@@ -464,6 +464,7 @@ int ne_relocate_segment_ex(const struct ne_image *n, uint16_t number, const stru
         struct ne_address a;
         uint32_t pos = r->source, w = width(r->source_type), additive = r->flags & 4;
         uint32_t visits = 0;
+        if ((r->flags & 3) == 3 && (policy & NE_POLICY_OSFIXUP)) continue;   /* recorded, ignored (D-F9) */
         if (address(n, r, store, resolve, arg, &a, error, i)) return -1;
         if (((r->source_type & 0x7f) == 3 || (r->source_type & 0x7f) == 5) && a.offset > 65535u)
             return fail(error, NE_RELOC_TARGET, 0, number, i);

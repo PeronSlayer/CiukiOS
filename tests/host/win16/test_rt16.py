@@ -870,14 +870,81 @@ class LoaderTests(unittest.TestCase):
         out = (U32 * 3)()
         self.assertEqual(self.host.call('h_selfload', slot, out), 0)
         self.assertEqual((out[0], out[1]), ((s1 << 16) | 0x30, (s1 << 16) | 0x38))
+        # fx-inst-win16: Wine 10.0 NE_CreateSegment leaves segments 2..n to
+        # the self-loader, which finds them in the Windows module database.
         s2, h2, st2, b2 = self.host.segment(slot, 2)
-        self.assertEqual((st2, b2[:3]), (0, b'\x00\x00\x00'))           # not loaded by the kernel
-        self.assertEqual(self.host.call('h_selfload_accept', slot, 2, self.host.segment(slot, 3)[1]), 5)
-        self.assertEqual(self.host.call('h_selfload_accept', slot, 2, h2), 0)
-        self.assertEqual(self.host.call('h_selfload_accept', slot, 3, self.host.segment(slot, 3)[1]), 0)
+        self.assertEqual((h2, st2), (0, 0))                                 # not allocated by the kernel
+        module = self.host.module(slot)['handle']
+        db = self.host.block(module)
+        self.assertEqual(db[:2], b'NE')
+        segtab = u16(db, 0x22)
+        self.assertEqual(segtab, 0x40)
+        self.assertEqual(u16(db, 0x08), segtab + 2 * 10)                    # dgroup_entry: segment 3's entry
+        self.assertEqual(u16(db, segtab + 8), self.host.segment(slot, 1)[1])    # segment 1's hSeg
+        self.assertEqual(u16(db, segtab + 4) & 6, 6)                        # ALLOCATED|LOADED
+        self.assertEqual((u16(db, segtab + 10 + 8), u16(db, segtab + 10 + 4) & 6), (0, 0))
+        info = u16(db, 0x0a)
+        self.assertEqual(db[info + 1], 1)                                   # OFSTRUCT.fFixedDisk
+        h = U16()
+        self.assertEqual(self.host.call('h_global_alloc', 0x0042, 16, module, 1, C.byref(h)), 0)
+        code = h.value
+        self.assertEqual(self.host.call('h_adopt', slot, 3, code, 0), 5)    # a code block for a data segment
+        self.assertEqual(self.host.call('h_global_alloc', 0x0040, 16, 0x1234, 0, C.byref(h)), 0)
+        foreign = h.value
+        self.assertEqual(self.host.call('h_adopt', slot, 3, foreign, 0), 5)     # another owner's block
+        self.assertEqual(self.host.call('h_complete', slot), 87)            # not every segment yet
+        self.assertEqual(self.host.call('h_adopt', slot, 2, code, 0), 0)
+        self.assertEqual(self.host.call('h_adopt', slot, 3, code, 0), 5)    # already segment 2
+        self.assertEqual(self.host.call('h_adopt', slot, 3, foreign, 0x1234), 0)  # the loading task's block
+        self.assertEqual(self.host.call('h_global_owner', foreign), module)
+        entry = U32()
+        self.assertEqual(self.host.call('h_db_entry', slot, 1, C.byref(entry)), 0)  # EntryAddrProc on the database
+        self.assertEqual(entry.value >> 16, code | 1)
+        self.assertEqual(self.host.call('h_complete', slot), 0)
         self.assertEqual(self.host.module(slot)['state'], 2)
+        db = self.host.block(module)
+        self.assertEqual(u16(db, segtab + 10 + 8), code)                    # hSeg written back
+        inst = U16()
+        self.assertEqual(self.host.call('h_new_instance', slot, C.byref(inst)), 0)
+        self.assertEqual(inst.value, foreign)                               # the self-loaded DGROUP
+        self.assertEqual(self.host.call('h_new_instance', slot, C.byref(inst)), 50)  # no second instance
+        self.assertEqual(self.host.call('h_free_instance', slot, foreign), 0)
         self.host.call('h_release', slot)
         self.assertBaseline()
+
+    def test_handle_selectors_any_rpl(self):
+        """fx-inst-win16: a moveable handle (selector minus one, RPL 2) names
+        its descriptor as Windows and Wine let programs load it."""
+        h = U16()
+        self.assertEqual(self.host.call('h_global_alloc', 0x0002, 256, 0, 0, C.byref(h)), 0)
+        handle = h.value
+        self.assertEqual(handle & 7, 6)
+        a, b = U32(), U32()
+        self.assertEqual(self.host.call('h_linear', handle, 0, C.byref(a)), 0)
+        self.assertEqual(self.host.call('h_linear', handle | 1, 0, C.byref(b)), 0)
+        self.assertEqual(a.value, b.value)
+        self.assertEqual(self.host.call('h_pin', handle), 0)
+        self.assertEqual(self.host.call('h_unpin', handle | 1), 0)
+        self.assertNotEqual(self.host.call('h_linear', handle & ~4 & 0xffff, 0, C.byref(a)), 0)   # TI=0 stays refused
+
+    def test_segment_growth_moves_pinned_block(self):
+        """fx-inst-win16: LOCAL_GrowHeap's GlobalReAlloc16 moves a fixed DS
+        block even while its selector is in a frame; only a page lock keeps
+        it. An ordinary GlobalReAlloc of a fixed block needs GMEM_MOVEABLE."""
+        h, r = U16(), U16()
+        self.assertEqual(self.host.call('h_global_alloc', 0x0040, 0x1000, 0, 0, C.byref(h)), 0)
+        handle = h.value
+        far = U32()
+        self.assertEqual(self.host.call('h_global_lock', handle, C.byref(far)), 0)
+        sel = far.value >> 16
+        self.assertEqual(self.host.call('h_pin', sel), 0)
+        self.assertNotEqual(self.host.call('h_realloc', handle, 0x9000, 0, C.byref(r)), 0)   # the ordinary rule refuses
+        self.assertEqual(self.host.call('h_grow', handle, 0x9000, C.byref(r)), 0)
+        self.assertEqual(r.value, handle)
+        self.assertEqual(self.host.call('h_global_lock', handle, C.byref(far)), 0)
+        self.assertEqual(far.value >> 16, sel)                              # the selector stays
+        self.assertGreaterEqual(len(self.host.block(handle)), 0x9000)
+        self.assertEqual(self.host.call('h_unpin', sel), 0)
 
 
 if __name__ == '__main__':

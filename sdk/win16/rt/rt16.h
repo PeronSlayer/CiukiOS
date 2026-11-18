@@ -177,6 +177,7 @@ uint32_t w16_global_alloc_ex(struct w16_global_heap *g, uint16_t flags, uint32_t
 uint32_t w16_global_alloc_code(struct w16_global_heap *g, uint16_t flags, uint32_t bytes, uint16_t owner, uint16_t *handle);
 uint32_t w16_global_free(struct w16_global_heap *g, uint16_t handle);
 uint32_t w16_global_realloc(struct w16_global_heap *g, uint16_t handle, uint32_t bytes, uint16_t flags, uint16_t *result);
+uint32_t w16_global_grow_segment(struct w16_global_heap *g, uint16_t handle, uint32_t bytes, uint16_t *result);
 uint32_t w16_global_lock(struct w16_global_heap *g, uint16_t handle, uint32_t *farptr);
 uint32_t w16_global_unlock(struct w16_global_heap *g, uint16_t handle, bool *still_locked);
 uint32_t w16_global_fix(struct w16_global_heap *g, uint16_t handle, bool fix);
@@ -285,6 +286,7 @@ void w16_thunks_destroy(struct w16_thunk_segment *s);
 #define W16_MODULE_PATH 128u
 #define W16_LDR_ALLOW_SELFLOAD 0x01u
 #define W16_LDR_ALLOW_USE32 0x02u
+#define W16_LDR_ALLOW_OSFIXUP 0x04u   /* NE_POLICY_OSFIXUP: x87 emulator fixups recorded, not applied */
 /* Loader-wide (struct w16_loader.dynalink): bind unresolved imports to
  * undefined-dynalink stubs as Windows 3.x/9x do, instead of refusing the
  * load. The production host sets it; the census/parser default refuses. */
@@ -305,6 +307,12 @@ struct w16_module {
     uint32_t policy;                            /* NE_POLICY_* the module was admitted with */
     uint16_t instance[W16_TASKS_MAX];           /* DGROUP handles of live instances; [0] the segment's */
     uint16_t res_handle[NE_MAX_RESOURCES], res_usage[NE_MAX_RESOURCES];
+    /* fx-inst-win16: offsets of the Windows module database tables (Wine
+     * 10.0 build_module), kept here so a guest edit of the database header
+     * never moves what the loader reads; the self-loaded DGROUP handed to
+     * the first task. */
+    uint16_t db_segtab, db_modtab, db_bytes;
+    uint8_t selfload_instance;
 };
 struct w16_load_error {
     uint32_t error;                             /* Win32 error */
@@ -346,6 +354,8 @@ uint32_t w16_ldr_load(struct w16_loader *l, const uint8_t *bytes, uint32_t size,
  * and releases dependencies. Returns the remaining use count. */
 uint32_t w16_ldr_release(struct w16_loader *l, uint32_t slot);
 uint32_t w16_ldr_find(const struct w16_loader *l, const char *name, uint32_t *slot);
+/* By module name, else by the base name of the module file (GetModuleHandle16). */
+uint32_t w16_ldr_find_loaded(const struct w16_loader *l, const char *name, uint32_t *slot);
 uint32_t w16_ldr_entry(const struct w16_loader *l, uint32_t slot, uint16_t ordinal, uint32_t *farptr);
 uint32_t w16_ldr_proc(const struct w16_loader *l, uint32_t slot, const char *name, uint32_t *farptr);
 uint32_t w16_ldr_new_instance(struct w16_loader *l, uint32_t slot, uint16_t *instance);
@@ -361,6 +371,25 @@ uint32_t w16_entry_regs(const struct w16_loader *l, uint32_t slot, enum w16_entr
 uint32_t w16_ldr_selfload_entries(const struct w16_loader *l, uint32_t slot, uint32_t *boot_app,
                                   uint32_t *load_app_seg, uint32_t *exit_proc);
 uint32_t w16_ldr_selfload_accept(struct w16_loader *l, uint32_t slot, uint16_t segment, uint16_t handle);
+/* fx-inst-win16 (Wine 10.0 ne_segment.c NE_LoadAllSegments/NE_LoadSegment,
+ * ne_module.c build_module/NE_LoadDLLs, MyAlloc/EntryAddrProc/
+ * PatchCodeHandle): the self-loader allocates segments 2..n itself and
+ * stores their handles in the module database's segment table. `adopt`
+ * takes one such block for a segment (live, owned by the module or by
+ * `task_owner`, of the segment's type and size, not another segment's) and
+ * makes the module its owner; `complete` turns a fully adopted module
+ * READY. db_segment reads/writes a 10-byte segment entry; db_entry is
+ * EntryAddrProc on the database. W16_BUILTIN_HANDLE + index is the module
+ * handle of a builtin (GetModuleHandle, module-reference table). */
+#define W16_BUILTIN_HANDLE 0xff00u
+#define W16_NE_SEG_ALLOCATED 0x0002u
+#define W16_NE_SEG_LOADED 0x0004u
+uint32_t w16_ldr_selfload_adopt(struct w16_loader *l, uint32_t slot, uint16_t segment, uint16_t handle, uint16_t task_owner);
+uint32_t w16_ldr_selfload_complete(struct w16_loader *l, uint32_t slot);
+uint32_t w16_ldr_db_segment(struct w16_loader *l, uint32_t slot, uint16_t segment, uint16_t *handle, uint16_t *flags,
+                            int write);
+uint32_t w16_ldr_db_entry(const struct w16_loader *l, uint32_t slot, uint16_t ordinal, uint32_t *farptr);
+uint32_t w16_ldr_db_sync(struct w16_loader *l, uint32_t slot);
 uint32_t w16_ldr_patch_prologs(struct w16_loader *l, uint32_t slot, uint16_t segment); /* PatchCodeHandle */
 /* Resources (FindResource/LoadResource/LockResource/FreeResource/SizeofResource). */
 uint32_t w16_res_find(const struct w16_loader *l, uint32_t slot, uint32_t type, const char *type_name,

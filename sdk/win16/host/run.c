@@ -8,6 +8,7 @@ static uint32_t winmem(struct w16_host *,unsigned,const struct w16_export *);
 static uint32_t drivers(struct w16_host *,unsigned,const struct w16_export *);
 static void low(uint32_t *r,uint16_t value){*r=(*r&0xffff0000u)|value;}
 static uint32_t thunks(struct w16_host *,unsigned,const struct w16_export *);
+static uint32_t win87em(struct w16_host *,unsigned,const struct w16_export *);
 #define K(o,n,c,b,r) {"KERNEL",n,o,W16_EXPORT_STUB,c,b,r,0,0,(void *)kernel}
 #define M(n,b) {"WINMEM32",n,0,W16_EXPORT_STUB,W16_CC_PASCAL,b,W16_RET_WORD,0,0,(void *)winmem}
 /* fx-bc-w16c: SOUND.DRV and KEYBOARD.DRV, the system driver modules every
@@ -58,6 +59,16 @@ const struct w16_export w16_host_kernel_exports[]={
     K(150,"DirectedYield",W16_CC_PASCAL,2,W16_RET_WORD),
     K(166,"WinExec",W16_CC_PASCAL,6,W16_RET_WORD),
     K(199,"SetHandleCount",W16_CC_PASCAL,2,W16_RET_WORD),
+    /* fx-inst-win16: the self-loading interface (Wine 10.0
+     * krnl386.exe16.spec 403/404 FarSetOwner/FarGetOwner, 667 EntryAddrProc,
+     * 668 MyAlloc, 110 PatchCodeHandle), AccessResource and GetNumTasks. */
+    K(403,"FarSetOwner",W16_CC_PASCAL,4,W16_RET_VOID),
+    K(404,"FarGetOwner",W16_CC_PASCAL,2,W16_RET_WORD),
+    K(667,"EntryAddrProc",W16_CC_PASCAL,4,W16_RET_LONG),
+    K(668,"MyAlloc",W16_CC_PASCAL,6,W16_RET_LONG),
+    K(110,"PatchCodeHandle",W16_CC_PASCAL,2,W16_RET_LONG),
+    K(64,"AccessResource",W16_CC_PASCAL,4,W16_RET_WORD),
+    K(152,"GetNumTasks",W16_CC_PASCAL,0,W16_RET_WORD),
     /* fx-bc-w16c round 2: Windows 95 generic thunks (KERNEL.513-518, the
      * ordinals of Windows 95/98 and NT WOW; Wine 10.0 krnl386.exe16.spec).
      * CallProc32W pops its variable frame itself; _CallProcEx32W is cdecl. */
@@ -92,6 +103,12 @@ const struct w16_export w16_host_kernel_exports[]={
     SND(10,"StopSound",0,W16_RET_WORD),SND(11,"WaitSoundState",2,W16_RET_WORD),SND(12,"SyncAllVoices",0,W16_RET_WORD),
     SND(13,"CountVoiceNotes",2,W16_RET_WORD),SND(14,"GetThresholdEvent",0,W16_RET_LONG),SND(15,"GetThresholdStatus",0,W16_RET_WORD),
     SND(16,"SetVoiceThreshold",4,W16_RET_WORD),SND(17,"DoBeep",0,W16_RET_WORD),
+    /* fx-inst-win16: WIN87EM.DLL (Wine 10.0 win87em.dll16.spec: 1 register
+     * _fpMath, 3-5 pascal __WinEm87Info/Restore/Save (ptr word)). */
+    {"WIN87EM","_fpMath",1,W16_EXPORT_STUB,W16_CC_REGISTER,0,W16_RET_WORD,0,0,(void *)win87em},
+    {"WIN87EM","__WinEm87Info",3,W16_EXPORT_STUB,W16_CC_PASCAL,6,W16_RET_WORD,0,0,(void *)win87em},
+    {"WIN87EM","__WinEm87Restore",4,W16_EXPORT_STUB,W16_CC_PASCAL,6,W16_RET_WORD,0,0,(void *)win87em},
+    {"WIN87EM","__WinEm87Save",5,W16_EXPORT_STUB,W16_CC_PASCAL,6,W16_RET_WORD,0,0,(void *)win87em},
     KBD(4,"ToAscii",14,W16_RET_WORD),KBD(5,"AnsiToOem",8,W16_RET_WORD),KBD(6,"OemToAnsi",8,W16_RET_WORD),
     KBD(128,"OemKeyScan",2,W16_RET_LONG),KBD(129,"VkKeyScan",2,W16_RET_WORD),KBD(130,"GetKeyboardType",2,W16_RET_WORD),
     KBD(131,"MapVirtualKey",4,W16_RET_WORD),KBD(132,"GetKBCodePage",0,W16_RET_WORD),KBD(133,"GetKeyNameText",10,W16_RET_WORD),
@@ -139,8 +156,12 @@ static int escapes_current(struct w16_host *h,unsigned i) {
 static void unpin_frame(struct w16_host *h,uint16_t pins[6]) {
     for(unsigned n=0;n<6;n++)if(pins[n]){w16_sel_unpin(&h->selectors,pins[n]);pins[n]=0;}
 }
+/* fx-inst-win16: a data register may hold a selector of any RPL (a
+ * moveable handle is the selector minus one); its entry is pinned. A null
+ * selector with RPL bits pins nothing. */
+static uint16_t pin_selector(uint16_t sel){return (sel&~3u)?(uint16_t)((sel&4u)?sel|3u:sel):0;}
 static uint32_t pin_frame(struct w16_host *h,const struct ciuki_w32_win16_args *f,uint16_t pins[6]) {
-    uint16_t sels[6]={f->cs,f->ss,f->ds,f->es,f->fs,f->gs};
+    uint16_t sels[6]={f->cs,f->ss,pin_selector(f->ds),pin_selector(f->es),pin_selector(f->fs),pin_selector(f->gs)};
     w16_zero(pins,12);
     for(unsigned n=0;n<6;n++)if(sels[n]) {
         uint32_t e=w16_sel_pin(&h->selectors,sels[n]);
@@ -249,6 +270,91 @@ static uint32_t module_call(struct w16_host *h,unsigned i,unsigned slot,int wep,
     h->tasks[i].depth--;if(!s->escaped)s->frame=saved;view(&h->tasks[i],&s->frame);unpin_frame(h,pins);
     return error;
 }
+/* fx-inst-win16: NE_OpenFile (Wine 10.0 ne_segment.c): the module file
+ * opened read-only, deny-write, as a DOS handle of task i; -1 on failure. */
+int32_t w16_host_open_module(struct w16_host *h,unsigned i,unsigned slot) {
+    const struct w16_module *m=&h->loader.modules[slot];uint16_t buffer;uint32_t bytes;
+    if(!h->ops.dos || w16_global_alloc(&h->globals,W16_GMEM_ZEROINIT,W16_MODULE_PATH,h->tasks[i].handle,&buffer))return -1;
+    uint8_t *text=w16_global_pointer(&h->globals,buffer,&bytes);
+    for(unsigned n=0;n+1<W16_MODULE_PATH && m->path[n];n++)text[n]=(uint8_t)m->path[n];
+    struct ciuki_w32_win16_args r={.eax=0x3d20,.ds=W16_GLOBAL_SELECTOR_OF(buffer),.edx=0};
+    uint32_t error=h->ops.dos(h->cookie,&h->tasks[i],&r);
+    w16_global_free(&h->globals,buffer);
+    return error || (r.eflags&1)?-1:(int32_t)(r.eax&65535);
+}
+/* WOWCallback16Ex(target, WCB16_PASCAL) of the self-loader on its own
+ * stack: SS = DS = ES = the 0xFF00-byte self-loading selector, SP below
+ * its top; words are pushed first argument first; DX:AX comes back. */
+static uint32_t selfload_call(struct w16_host *h,unsigned i,uint32_t target,const uint16_t *words,unsigned count,
+                              uint16_t stack,uint32_t *result) {
+    struct w16_host_state *s=&h->state[i];struct w16_task *t=&h->tasks[i];
+    if(!(target>>16) || !w16_frame_code_ok((uint16_t)(target>>16),(uint16_t)target,lookup,&h->selectors))
+        return fail(h,i,"win16-selfload-entry",11);
+    struct ciuki_w32_win16_args saved=s->frame;
+    uint16_t pins[6];uint32_t error=pin_frame(h,&saved,pins);if(error)return error;
+    unsigned depth=t->depth++;
+    if(depth==W16_CALLBACK_DEPTH){t->depth--;unpin_frame(h,pins);return 8;}
+    s->escaped=0;
+    s->frame.ss=s->frame.ds=s->frame.es=stack;s->frame.fs=s->frame.gs=0;s->frame.esp=0xff00u-0x20u;
+    s->boundary[depth].ss=stack;s->boundary[depth].sp=0xff00u-0x20u;s->boundary[depth].slack=0;
+    for(unsigned n=0;!error && n<count;n++)error=push(h,&s->frame,words[n],2);
+    if(!error)error=push(h,&s->frame,h->stubs.selector,2);
+    if(!error)error=push(h,&s->frame,0,2);
+    if(!error){s->frame.cs=(uint16_t)(target>>16);s->frame.eip=(uint16_t)target;error=drive(h,i,1);}
+    if(!error && s->escaped)error=fail(h,i,"win16-selfload-escaped",1460);
+    if(result)*result=((s->frame.edx&65535u)<<16)|(s->frame.eax&65535u);
+    t->depth--;s->frame=saved;s->escaped=0;view(t,&s->frame);unpin_frame(h,pins);
+    return error;
+}
+/* fx-inst-win16: Wine 10.0 ne_segment.c NE_LoadAllSegments for a
+ * self-loading module: segment 1 is loaded (w16_ldr_load wrote MyAlloc,
+ * EntryAddrProc and SetOwner into its header); a 0xFF00-byte selector owned
+ * by the module is the loader's stack; BootApp(hModule, hFile) runs, then
+ * LoadAppSeg(hModule, hFile, segnum) for each later segment the database
+ * does not mark LOADED, its result becoming hSeg (LOADED). Every segment
+ * handle then passes w16_ldr_selfload_adopt. A segment with no file data
+ * that the self-loader left unallocated gets a zeroed block as
+ * NE_CreateSegment would give it. */
+uint32_t w16_host_selfload(struct w16_host *h,unsigned i,unsigned slot) {
+    struct w16_module *m=&h->loader.modules[slot];struct w16_host_state *s=&h->state[i];
+    if(m->state!=W16_MOD_SELFLOAD)return 0;
+    if(s->selfloading)return fail(h,i,"win16-selfload-nested",50);
+    uint32_t boot,load,error=w16_ldr_selfload_entries(&h->loader,slot,&boot,&load,0);
+    if(error)return fail(h,i,"win16-selfload-header",error);
+    uint16_t stack;
+    if((error=w16_global_alloc(&h->globals,W16_GMEM_ZEROINIT,0xff00u,m->handle,&stack)))return fail(h,i,"win16-selfload-stack",error);
+    uint16_t stack_sel=W16_GLOBAL_SELECTOR_OF(stack);
+    int32_t file=w16_host_open_module(h,i,slot);
+    if(file<0)return fail(h,i,"win16-selfload-open",2);
+    s->selfloading=slot+1u;
+    uint16_t words[3]={m->handle,(uint16_t)file,0};
+    error=selfload_call(h,i,boot,words,2,stack_sel,0);
+    for(uint16_t segno=2;!error && segno<=m->image->segment_count;segno++) {
+        uint16_t handle=0,flags=0;
+        if((error=w16_ldr_db_segment(&h->loader,slot,segno,&handle,&flags,0)))break;
+        if(!(flags&W16_NE_SEG_LOADED)) {
+            if(m->image->segments[segno-1].sector) {
+                uint32_t result=0;words[2]=segno;
+                if((error=selfload_call(h,i,load,words,3,stack_sel,&result)))break;
+                handle=(uint16_t)result;
+            } else if(!handle) {
+                const struct ne_segment *g=&m->image->segments[segno-1];
+                uint32_t bytes=m->dgroup==segno?m->image->autodata_bytes:g->allocation;
+                if((error=w16_global_alloc_ex(&h->globals,W16_GMEM_ZEROINIT,bytes?bytes:1u,m->handle,
+                                              (g->flags&NE_SEG_DATA)?0:W16_GBLOCK_CODE,&handle)))break;
+            }
+            flags|=W16_NE_SEG_LOADED;
+            if((error=w16_ldr_db_segment(&h->loader,slot,segno,&handle,&flags,1)))break;
+        }
+        if((error=w16_ldr_selfload_adopt(&h->loader,slot,segno,handle,h->tasks[i].handle))) {
+            error=fail(h,i,"win16-selfload-segment",error);break;
+        }
+    }
+    s->selfloading=0;
+    struct ciuki_w32_win16_args close={.eax=0x3e00,.ebx=(uint32_t)file};h->ops.dos(h->cookie,&h->tasks[i],&close);
+    if(!error && (error=w16_ldr_selfload_complete(&h->loader,slot)))error=fail(h,i,"win16-selfload-incomplete",error);
+    return error;
+}
 /* fx-bc-w16c round 2: Windows 95 KERNEL calls the exported DllEntryPoint of
  * a 16-bit DLL whose expected Windows version is 4.0 or later, after LibMain
  * with DLL_PROCESS_ATTACH (1) and before WEP with DLL_PROCESS_DETACH (0):
@@ -278,6 +384,7 @@ static uint32_t dll_entry(struct w16_host *h,unsigned i,unsigned slot,uint32_t r
 static uint32_t initialize_module(struct w16_host *h,unsigned task,unsigned slot) {
     if(h->initialized[slot])return 0;h->initialized[slot]=1;
     struct w16_module *m=&h->loader.modules[slot];
+    if(m->state==W16_MOD_SELFLOAD) {uint32_t error=w16_host_selfload(h,task,slot);if(error){h->initialized[slot]=0;return error;}}
     for(unsigned j=0;j<m->image->module_count;j++)if(m->bindings[j] && !(m->bindings[j]&0x8000)) {
         unsigned dep=(m->bindings[j]&0x3fff)-1;
         if(dep>=W16_MODULES_MAX)return 11;
@@ -365,6 +472,22 @@ void w16_host_retire_module(void *p,uint32_t slot) {
     }
     h->initialized[slot]=0;
 }
+/* fx-inst-win16: LocalAlloc grows the heap with its DS segment (Wine 10.0
+ * krnl386.exe16/local.c LOCAL_GrowHeap: GlobalReAlloc16 of the segment, up
+ * to 64 KiB) when the heap ends at the segment end. The block keeps its
+ * selector; the heap gets the new bytes. */
+static uint32_t local_grow(void *p,uint32_t bytes,uint8_t **segment) {
+    struct w16_local_grow *g=p;struct w16_host *h=g->host;
+    struct w16_global_block *b=w16_global_block_of(&h->globals,g->heap->selector);
+    if(!b || bytes>65536u)return 6;
+    uint16_t handle=b->handle,selector=b->selector,result=0;
+    uint32_t e=w16_global_grow_segment(&h->globals,handle,bytes,&result),n;
+    if(e)return e;
+    b=w16_global_block_of(&h->globals,result);
+    if(!b || b->selector!=selector)return 8;
+    *segment=w16_global_pointer(&h->globals,result,&n);
+    return *segment && n>=bytes?0:8;
+}
 static struct w16_local_heap *local_for(struct w16_host *h,unsigned i,uint16_t ds) {
     if(ds==h->state[i].local.selector || ds==h->tasks[i].dgroup)return &h->state[i].local;
     for(unsigned j=0;j<W16_MODULES_MAX;j++) {
@@ -376,6 +499,7 @@ static struct w16_local_heap *local_for(struct w16_host *h,unsigned i,uint16_t d
             if(!segment || w16_local_init(heap,segment,bytes,ds,0,m->image->heap)) {
                 h->memory->meta_free(h->memory_cookie,heap);return 0;
             }
+            h->library_grow[j]=(struct w16_local_grow){h,heap};heap->grow=local_grow;heap->grow_cookie=&h->library_grow[j];
             h->library_local[j]=heap;
         }
         return h->library_local[j];
@@ -393,6 +517,7 @@ static uint32_t initialize(struct w16_host *h,unsigned i) {
     if(m->image->heap) {
         uint32_t e=w16_local_init(&s->local,segment,bytes,t->dgroup,0,m->image->heap);
         if(e)return e;
+        s->grow=(struct w16_local_grow){h,&s->local};s->local.grow=local_grow;s->local.grow_cookie=&s->grow;
     }
     uint32_t n;uint8_t *psp=w16_global_pointer(&h->globals,s->psp_block,&n);unsigned tail=0x81;
     psp[0x81u+psp[0x80]]=0; /* Win16 CRTs consume a NUL-terminated command tail. */
@@ -1115,7 +1240,13 @@ static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e)
         uint8_t *segment=h->memory->pointer(h->memory_cookie,base,bytes+1);
         if(!segment)return 487;
         struct w16_local_heap *heap=local_for(h,i,sel);if(!heap)return 8;
-        error=w16_local_init(heap,segment,bytes+1,sel,start,end);value=!error;break;
+        error=w16_local_init(heap,segment,bytes+1,sel,start,end);value=!error;
+        /* fx-inst-win16: the reinitialized heap keeps its growth (LOCAL_GrowHeap). */
+        if(!error && heap==&s->local){s->grow=(struct w16_local_grow){h,heap};heap->grow=local_grow;heap->grow_cookie=&s->grow;}
+        else if(!error)for(unsigned j=0;j<W16_MODULES_MAX;j++)if(h->library_local[j]==heap) {
+            h->library_grow[j]=(struct w16_local_grow){h,heap};heap->grow=local_grow;heap->grow_cookie=&h->library_grow[j];
+        }
+        break;
     }
     case 29:case 117:w16_host_yield(h,0);break;
     /* fx-is5win16 (Wine 10.0 dlls/krnl386.exe16). KERNEL.1 FatalExit is a
@@ -1200,7 +1331,7 @@ static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e)
         char name[W16_MODULE_PATH];if((error=guest_string(h,pointer,name,sizeof(name))))return error;
         int b=builtin_name(h,name);
         if(b>=0)value=0xff00u+(unsigned)b;
-        else {uint32_t slot;if(!w16_ldr_find(&h->loader,name,&slot))value=h->loader.modules[slot].handle;}
+        else {uint32_t slot;if(!w16_ldr_find_loaded(&h->loader,name,&slot))value=h->loader.modules[slot].handle;}
         break;
     }
     case 50: {
@@ -1269,7 +1400,11 @@ static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e)
         __atomic_add_fetch(&h->epoch,1,__ATOMIC_RELEASE);h->ops.wake(h->cookie,&h->epoch);break;
     case 122:value=h->locked;break;
     case 51:error=w16_thunk_make(&s->thunks,pointer,f->ds,false,&value);break;
-    case 52:if((error=args(h,f,0,&pointer,4)))return error;error=w16_thunk_free(&s->thunks,pointer);break;
+    /* FreeProcInstance16 is void and ignores an address that is not a live
+     * thunk (Wine 10.0 krnl386.exe16/task.c TASK_FreeThunk: a pointer that is
+     * in no thunk segment, or a thunk already freed, changes nothing);
+     * InstallShield 3's _INST16 frees the same procedure instance twice. */
+    case 52:if((error=args(h,f,0,&pointer,4)))return error;(void)w16_thunk_free(&s->thunks,pointer);break;
     case 55: {
         struct ciuki_w32_win16_args after=*f;if((error=return16(h,&after,4)))return error;
         words[0]=(uint16_t)after.eip;words[1]=after.cs;words[2]=(uint16_t)after.esp;words[3]=(uint16_t)after.ebp;
@@ -1286,6 +1421,108 @@ static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e)
             return fail(h,i,"win16-throw-invalid-frame",487);
         f->eip=words[0];f->cs=words[1];f->esp=words[2];f->ebp=words[3];f->esi=words[4];f->edi=words[5];f->ds=words[6];f->ss=words[8];
         f->eax=word;s->escaped=(uint8_t)escapes_current(h,i);view(t,f);return 0;
+    /* fx-inst-win16, Wine 10.0 global.c FarSetOwner16/FarGetOwner16: the
+     * block's owner field; an invalid handle changes nothing / gives 0. */
+    case 403: {
+        uint16_t handle;if((error=args(h,f,2,&handle,2)))return error;
+        struct w16_global_block *block=w16_global_block_of(&h->globals,handle);
+        if(block) {
+            block->owner=word;
+            unsigned index=W16_SEL_INDEX(block->selector),run=h->selectors.entries[index].run;
+            for(unsigned n=0;n<(run?run:1u) && index+n<h->selectors.capacity;n++)h->selectors.entries[index+n].owner=word;
+        }
+        break;
+    }
+    case 404: {struct w16_global_block *block=w16_global_block_of(&h->globals,word);value=block?block->owner:0;break;}
+    /* ne_module.c EntryAddrProc16: NE_GetEntryPointEx of the module, on its
+     * database while its self-loader runs. */
+    case 667: {
+        uint16_t module;if((error=args(h,f,2,&module,2)))return error;
+        /* A builtin module (KERNEL, USER, ...: Wine's are NE modules too)
+         * gives its export's stub, as GetProcAddress by ordinal does. */
+        if(module>=W16_BUILTIN_HANDLE && module-W16_BUILTIN_HANDLE<h->builtin_count) {
+            const struct w16_builtin *b=&h->builtins[module-W16_BUILTIN_HANDLE];
+            const struct w16_export *entry=w16_exports_find(b->exports,b->count,word,"",0);
+            /* An ordinal no builtin exports gets the "Call to Undefined
+             * Dynalink" stub the loader binds for imports (fx-bc-w16c), so
+             * a call names the import instead of jumping to 0000:0000. */
+            if(entry?w16_stubs_bind(&h->stubs,(uint16_t)(module-W16_BUILTIN_HANDLE),entry,&value):
+               w16_stubs_bind_undefined(&h->stubs,(uint16_t)(0x8000u|(module-W16_BUILTIN_HANDLE)),word,&value))value=0;
+            if(h->ops.demand)h->ops.demand(h->cookie,b->name,word,"",entry && value);
+        }
+        for(unsigned slot=0;slot<W16_MODULES_MAX;slot++)if(h->loader.modules[slot].state && h->loader.modules[slot].handle==module) {
+            if(w16_ldr_db_entry(&h->loader,slot,word,&value))value=0;
+            break;
+        }
+        f->ecx=(f->ecx&0xffff0000u)|module; /* Wine: CURRENT_STACK16->ecx = hModule */
+        break;
+    }
+    /* ne_segment.c MyAlloc16: GlobalAlloc16(NE_Ne2MemFlags(wFlags),
+     * wSize << wElem) when wSize or MOVEABLE, a code selector unless the
+     * flags say DATA or DATA|ALLOCATED|LOADED; DX:AX = SEL:handle, or
+     * handle:0 for a zero size. The block belongs to the module whose
+     * self-loader runs (its owner after FarSetOwner in Wine). */
+    case 668: {
+        uint16_t size,flags;
+        if((error=args(h,f,2,&size,2)) || (error=args(h,f,4,&flags,2)))return error;
+        uint32_t bytes=word<16u?(uint32_t)size<<word:0;uint16_t handle=0;
+        if(size || (flags&0x0010u)) {
+            uint16_t memory=W16_GMEM_ZEROINIT;
+            if(flags&0x1000u)memory|=W16_GMEM_DISCARDABLE;
+            if((flags&0x0010u) || !(flags&(0x0001u|0x0004u|0x0002u)))memory|=W16_GMEM_MOVEABLE;
+            int code=(flags&7u)!=1u && (flags&7u)!=7u;
+            uint16_t owner=s->selfloading?h->loader.modules[s->selfloading-1u].handle:t->handle;
+            if(code && bytes>65536u)bytes=0; /* a code segment is at most 64 KiB */
+            if(bytes>W16_GLOBAL_MAX_BYTES || w16_global_alloc_ex(&h->globals,memory,bytes,owner,code?W16_GBLOCK_CODE:0,&handle))handle=0;
+        }
+        struct w16_global_block *block=handle?w16_global_block_of(&h->globals,handle):0;
+        value=!block?0:bytes?((uint32_t)block->selector<<16)|handle:(uint32_t)handle<<16;
+        break;
+    }
+    /* ne_segment.c PatchCodeHandle16: the module owning the selector fixes
+     * up the exported prologs of the segment the database names with it;
+     * DX:AX = SEL:handle. */
+    case 110: {
+        struct w16_global_block *block=w16_global_block_of(&h->globals,word);
+        uint16_t selector=block?block->selector:word;
+        value=((uint32_t)selector<<16)|word;
+        if(!block)break;
+        for(unsigned slot=0;slot<W16_MODULES_MAX;slot++) {
+            struct w16_module *m=&h->loader.modules[slot];
+            if(!m->state || m->handle!=block->owner)continue;
+            for(uint16_t segno=1;segno<=m->image->segment_count;segno++) {
+                uint16_t handle=0;
+                if(w16_ldr_db_segment(&h->loader,slot,segno,&handle,0,0) || !handle)continue;
+                struct w16_global_block *seg=w16_global_block_of(&h->globals,handle);
+                if(!seg || seg->selector!=selector || (m->image->segments[segno-1].flags&NE_SEG_DATA))continue;
+                if(m->state==W16_MOD_SELFLOAD && w16_ldr_selfload_adopt(&h->loader,slot,segno,handle,t->handle))break;
+                w16_ldr_patch_prologs(&h->loader,slot,segno);break;
+            }
+            break;
+        }
+        break;
+    }
+    case 152: {unsigned n=0;for(unsigned j=0;j<W16_TASKS_MAX;j++)if((h->tasks[j].flags&W16_TASK_LIVE) && !h->state[j].exiting)n++;value=n;break;}
+    /* resource.c AccessResource16: a DOS handle of the module file opened
+     * read-only and positioned at the resource; -1 on failure. */
+    case 64: {
+        uint16_t instance;if((error=args(h,f,2,&instance,2)))return error;
+        value=0xffffu;
+        for(unsigned slot=0;slot<W16_MODULES_MAX;slot++) {
+            struct w16_module *m=&h->loader.modules[slot];int match=m->state && m->handle==instance;
+            for(unsigned k=0;m->state && !match && k<W16_TASKS_MAX;k++)match=m->instance[k] && m->instance[k]==instance;
+            if(!instance && m->state && slot==s->slot)match=1;
+            if(!match)continue;
+            uint32_t offset,bytes;
+            if(w16_res_locate(&h->loader,slot,word,&offset,&bytes))break;
+            int32_t fd=w16_host_open_module(h,i,slot);
+            if(fd<0)break;
+            struct ciuki_w32_win16_args r={.eax=0x4200,.ebx=(uint32_t)fd,.ecx=offset>>16,.edx=offset&65535u};
+            if(h->ops.dos(h->cookie,t,&r) || (r.eflags&1)){r=(struct ciuki_w32_win16_args){.eax=0x3e00,.ebx=(uint32_t)fd};h->ops.dos(h->cookie,t,&r);break;}
+            value=(uint16_t)fd;break;
+        }
+        break;
+    }
     case 91:
         if((error=return16(h,f,0)))return error;
         error=initialize(h,i);view(t,f);return error;
@@ -1296,6 +1533,69 @@ static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e)
     if(e->returns!=W16_RET_VOID)f->eax=(f->eax&0xffff0000u)|(value&0xffffu);
     if(e->returns==W16_RET_LONG)f->edx=(f->edx&0xffff0000u)|(value>>16);
     view(t,f);return 0;
+}
+#include "win87em.inc"
+/* fx-inst-win16: one x87 primitive of win87em.asm, called as a nested far
+ * call on the task's stack (CX in, AX out), so it acts on the task's own
+ * coprocessor state as Wine's inline FNINIT/FLDCW/FCLEX/FSTSW do. */
+static uint32_t fpu_step(struct w16_host *h,unsigned i,uint16_t offset,uint16_t cx,uint16_t *ax) {
+    struct w16_host_state *s=&h->state[i];struct w16_task *t=&h->tasks[i];uint32_t error,bytes;
+    if(!h->fpu_code) {
+        if((error=w16_global_alloc_code(&h->globals,0,sizeof(w87_code),0,&h->fpu_code)))return error;
+        w16_copy(w16_global_pointer(&h->globals,h->fpu_code,&bytes),w87_code,sizeof(w87_code));
+    }
+    struct ciuki_w32_win16_args saved=s->frame;
+    uint16_t pins[6];if((error=pin_frame(h,&saved,pins)))return error;
+    unsigned depth=t->depth++;
+    if(depth==W16_CALLBACK_DEPTH){t->depth--;unpin_frame(h,pins);return 8;}
+    s->escaped=0;s->boundary[depth].ss=s->frame.ss;s->boundary[depth].sp=stack_offset(h,&s->frame);s->boundary[depth].slack=0;
+    error=push(h,&s->frame,h->stubs.selector,2);
+    if(!error)error=push(h,&s->frame,0,2);
+    if(!error) {
+        s->frame.cs=W16_GLOBAL_SELECTOR_OF(h->fpu_code);s->frame.eip=offset;s->frame.ecx=(s->frame.ecx&0xffff0000u)|cx;
+        error=drive(h,i,1);
+    }
+    if(!error && ax)*ax=(uint16_t)s->frame.eax;
+    t->depth--;s->frame=saved;s->escaped=0;view(t,&s->frame);unpin_frame(h,pins);
+    return error;
+}
+/* WIN87EM.1 _fpMath (Wine 10.0 dlls/win87em.dll16/win87em.c): BX selects
+ * the operation; the emulator variables are Wine's statics (one per host:
+ * the Win16 group shares WIN87EM's data segment). 3-5 are Wine stubs. */
+static uint32_t win87em(struct w16_host *h,unsigned i,const struct w16_export *e) {
+    struct ciuki_w32_win16_args *f=&h->state[i].frame;uint32_t error=0;
+    if(e->ordinal!=1){if((error=return16(h,f,e->arg_bytes)))return error;view(&h->tasks[i],f);return 0;}
+    uint16_t ax=(uint16_t)f->eax,dx=(uint16_t)f->edx,status=0;int set_dx=0;
+    switch((uint16_t)f->ebx) {
+    case 0:case 1:case 2: /* install / init / deinstall: WIN87_Init (+ RefCount) */
+        if((uint16_t)f->ebx==0)h->fpu_ref++;
+        if(!(error=fpu_step(h,i,W87_INIT,0,0))) {
+            ax=0x1332;h->fpu_cw1=ax;ax&=(uint16_t)~0x00c3u;               /* WIN87_SetCtrlWord */
+            error=fpu_step(h,i,W87_SETCW,ax,0);h->fpu_cw2=ax;
+        }
+        if(!error){ax=0;error=fpu_step(h,i,W87_CLEAR,0,0);h->fpu_sw2=0;}  /* WIN87_ClearCtrlWord */
+        if((uint16_t)f->ebx==2 && h->fpu_ref)h->fpu_ref--;
+        break;
+    case 3:break;
+    case 4:h->fpu_cw1=ax;ax&=(uint16_t)~0x00c3u;error=fpu_step(h,i,W87_SETCW,ax,0);h->fpu_cw2=ax;break;
+    case 5:ax=h->fpu_cw1;break;
+    case 6:error=fpu_step(h,i,W87_ROUND,0,0);break;
+    case 7:ax=0;dx=0;set_dx=1;break;                 /* Wine leaves FISTP out: 0 */
+    case 8:
+        ax=0;if(!(error=fpu_step(h,i,W87_STATUS,0,&status)))ax|=status&0x3fu;
+        ax=(uint16_t)((ax|h->fpu_sw2)&~0xe000u);h->fpu_sw2=ax;break;
+    case 9:ax=0;error=fpu_step(h,i,W87_CLEAR,0,0);h->fpu_sw2=0;break;
+    case 10:ax=0;break;
+    case 11:dx=0;ax=1;set_dx=1;break;
+    case 12:h->fpu_int02=ax;break;
+    default:ax=0xffffu;dx=0xffffu;set_dx=1;break;
+    }
+    if(error)return error;
+    f=&h->state[i].frame;
+    if((error=return16(h,f,0)))return error;
+    f->eax=(f->eax&0xffff0000u)|ax;
+    if(set_dx)f->edx=(f->edx&0xffff0000u)|dx;
+    view(&h->tasks[i],f);return 0;
 }
 static uint32_t pair(uint32_t high,uint32_t lo){return ((high&65535u)<<16)|(lo&65535u);}
 /* fx-bc-w16c: DPMI 0.9 lets a client build a descriptor in steps (0000h
@@ -1538,9 +1838,9 @@ uint32_t w16_host_event(struct w16_host *h,unsigned i,int *done) {
             goto dos3call;
         }
         if(e->implementation==(void *)kernel || e->implementation==(void *)winmem || e->implementation==(void *)drivers ||
-           e->implementation==(void *)thunks) {
+           e->implementation==(void *)thunks || e->implementation==(void *)win87em) {
             uint32_t error=e->implementation==(void *)kernel?kernel(h,i,e):e->implementation==(void *)winmem?winmem(h,i,e):
-                e->implementation==(void *)thunks?thunks(h,i,e):drivers(h,i,e);
+                e->implementation==(void *)thunks?thunks(h,i,e):e->implementation==(void *)win87em?win87em(h,i,e):drivers(h,i,e);
             /* fx-is5win16: FatalExit/FatalAppExit end the task like INT 21h 4Ch. */
             if(!error && s->exiting && e->implementation==(void *)kernel && (e->ordinal==1 || e->ordinal==137))*done=1;
             return error?(h->dying?error:fail(h,i,"win16-kernel-service",error)):0;
@@ -1673,11 +1973,12 @@ static uint32_t drive(struct w16_host *h,unsigned i,int callback) {
         uint16_t *data_registers[4]={&s->frame.ds,&s->frame.es,&s->frame.fs,&s->frame.gs};
         for(unsigned n=0;n<4;n++) {
             uint16_t sel=*data_registers[n];
-            if((sel&7u)==7u && W16_SEL_INDEX(sel)<h->selectors.capacity &&
+            if((sel&4u) && W16_SEL_INDEX(sel)<h->selectors.capacity &&
                (h->selectors.entries[W16_SEL_INDEX(sel)].kind==W16_SEL_FREE ||
                 (h->selectors.entries[W16_SEL_INDEX(sel)].flags&W16_SELF_DEFERRED_FREE)))*data_registers[n]=0;
         }
-        uint16_t selectors[6]={s->frame.cs,s->frame.ss,s->frame.ds,s->frame.es,s->frame.fs,s->frame.gs};
+        uint16_t selectors[6]={s->frame.cs,s->frame.ss,pin_selector(s->frame.ds),pin_selector(s->frame.es),
+                               pin_selector(s->frame.fs),pin_selector(s->frame.gs)};
         uint16_t event_pins[6]={0};
         unsigned pinned=0;uint32_t error=0;
         for(;pinned<6;pinned++)if(selectors[pinned] && (error=w16_sel_pin(&h->selectors,selectors[pinned])))break;
@@ -1710,6 +2011,14 @@ static int callback_locked(void *p,struct w16_task *t,const struct w16_callback_
     if(i>=W16_TASKS_MAX || !call || call->count>16 || t->depth==W16_CALLBACK_DEPTH ||
        h->state[i].tid!=h->ops.tid(h->cookie) || h->token!=h->state[i].tid)return 0;
     struct w16_host_state *s=&h->state[i];struct ciuki_w32_win16_args saved=s->frame;
+    /* A window procedure whose MakeProcInstance thunk was freed while its window lived
+     * (an installer frees its dialog procedures, then broadcasts a registered message to
+     * every window): Windows 3.x kept the thunk bytes and the call went through; here the
+     * freed thunk traps (INT 3, thunk16.c), so the delivery is declined and the sender gets
+     * 0, as for a dead callback, instead of a fault that ends the group. */
+    for(unsigned j=0;j<W16_TASKS_MAX;j++)
+        if((h->tasks[j].flags&W16_TASK_LIVE) &&
+           w16_thunk_stale(&h->state[j].thunks,(uint16_t)(call->target>>16),(uint16_t)((call->target&65535u)+1u)))return 0;
     uint16_t pins[6];if(pin_frame(h,&saved,pins))return 0;
     s->escaped=0;s->frame.eax=t->regs.eax; /* P4: AX carries MakeProcInstance identity. */
     unsigned depth=t->depth++;s->boundary[depth].ss=s->frame.ss;s->boundary[depth].sp=stack_offset(h,&s->frame);
@@ -1754,6 +2063,11 @@ uint32_t w16_host_call32(struct w16_host *h,unsigned i,struct w16_address32 targ
 uint32_t w16_host_execute(struct w16_host *h,unsigned i) {
     if(!w16_host_enter(h,i))return 5;
     struct w16_host_state *s=&h->state[i];
+    if(!s->ready && h->loader.modules[s->slot].state==W16_MOD_SELFLOAD) {
+        uint32_t error=w16_host_selfload(h,i,s->slot);
+        if(!error)error=w16_host_task_entry(h,i);
+        if(error){w16_host_leave(h);return error;}
+    }
     if(!s->ready) {
         full(&s->frame,&h->tasks[i].regs);
         uint32_t error=push(h,&s->frame,h->stubs.selector,2);

@@ -127,12 +127,18 @@ static inline bool w16_frame_stack_ok(uint16_t ss, uint32_t esp, w16_desc_lookup
     uint32_t limit = w16_desc_limit_bytes(low, high);
     return w16_desc_expand_down(high) ? (sp > limit) : (sp <= limit);
 }
-/* DS/ES/FS/GS: null or a loadable (present, readable, DPL 3) LDT selector. */
+/* DS/ES/FS/GS: null or a loadable (present, readable, DPL 3) LDT selector.
+ * fx-inst-win16: of any RPL. A data-segment load checks max(CPL, RPL) <=
+ * DPL (Intel SDM Vol. 3A 5.7, "Privilege Level Checking When Accessing Data
+ * Segments"), which RPL 0-3 all pass for DPL 3; Windows moveable global
+ * handles are the selector minus one (RPL 2; Wine 10.0 krnl386.exe16/
+ * global.c GLOBAL_CreateBlock) and programs load them into DS/ES. The
+ * entry is looked up through its RPL 3 selector. */
 static inline bool w16_frame_data_ok(uint16_t selector, w16_desc_lookup_fn lookup, void *cookie)
 {
     uint32_t low, high;
     if ((selector & ~3u) == 0) return true;
-    if (!w16_desc_selector_ldt3(selector) || !lookup(cookie, selector, &low, &high)) return false;
+    if (!(selector & 4u) || !lookup(cookie, (uint16_t)(selector | 3u), &low, &high)) return false;
     if (!w16_desc_present(high) || w16_desc_system(high) || w16_desc_dpl(high) != 3u) return false;
     return !w16_desc_code(high) || w16_desc_readable_code(high);
 }

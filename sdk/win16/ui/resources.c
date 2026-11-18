@@ -177,8 +177,14 @@ int w16ui_resource_export(struct w16ui *c,const struct w16ui_export *e,const uin
     uintptr_t instance=0;
     if(e->ordinal!=220 && !w16ui_handle32(c,W16UI_INSTANCE,(uint16_t)a[0],&instance))return 0;
     if(type==9) {
-        if(size%5 || size/5>1024)return w16ui_fail(c,1814,"win16-accelerator-resource-bounds");
+        /* The table ends at the entry whose fVirt has 80h set (Wine 10.0
+         * dlls/user.exe16/user.c TranslateAccelerator16 walks to it); resource
+         * compilers pad the resource to its allocated size (InstallShield 3's
+         * _INST16 has a 512-byte table of four entries), so the bytes after
+         * it are ignored. */
+        if(size<5 || size/5>1024)return w16ui_fail(c,1814,"win16-accelerator-resource-bounds");
         unsigned count=size/5;
+        for(unsigned i=0;i<size/5;i++)if(bytes[i*5]&0x80){count=i+1;break;}
         ACCEL *native=w16ui_scope_block(c,scope,count*sizeof(*native));
         if(!native)return 0;
         for(unsigned i=0;i<count;i++) {

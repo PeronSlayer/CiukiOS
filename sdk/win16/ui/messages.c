@@ -225,7 +225,10 @@ static int prepare(struct w16ui *c, struct w16ui_scope *s, uintptr_t procedure, 
     unsigned kind = w16ui_message_class(m);
     if (kind == W16UI_UNKNOWN || kind == W16UI_DROP)
         return w16ui_fail(c,W16UI_UNSUPPORTED,"win16-message-unclassified-or-not-delivered");
-    if (post && (kind == W16UI_POINTER || kind == W16UI_RETAINED || kind == W16UI_CALLBACK))
+    /* WM_WININICHANGE (1Ah) carries the changed section name as a string; with a null
+     * lParam (the usual broadcast of a WIN.INI edit, which Wise 16-bit and InstallShield
+     * 3 post at the end of an installation) nothing needs to outlive the call. */
+    if (post && (kind == W16UI_POINTER || kind == W16UI_RETAINED || kind == W16UI_CALLBACK) && !(m == 0x1a && lp == 0))
         return w16ui_fail(c,W16UI_SYNC_ONLY,"win16-post-synchronous-message");
     if (kind == W16UI_TRANSFER) return w16ui_dde32(c,&s->original,a,post);
     switch (m) {

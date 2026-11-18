@@ -4,6 +4,7 @@
  * with fixtures laid out by scripts/win16/fixtures.py and compare the
  * results with hand-computed bytes. Never executes 16-bit code. */
 #include "../../../sdk/win16/rt/rt16.h"
+#include "../../../sdk/win16/rt/mixed16.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -167,3 +168,21 @@ uint32_t h_res_free(struct host *h, uint32_t slot, uint16_t handle) { return w16
 uint16_t h_global_flags(struct host *h, uint16_t handle) { return w16_global_flags(&h->heap, handle); }
 uint32_t h_global_discard(struct host *h, uint16_t handle) { return w16_global_discard(&h->heap, handle); }
 uint32_t h_sizes(void) { return (uint32_t)(sizeof(struct w16_load_error) | (sizeof(struct w16_regs) << 16)); }
+/* fx-inst-win16: module database, self-load adoption, RPL-agnostic
+ * selectors and Wine-rule segment growth. */
+uint32_t h_global_alloc(struct host *h, uint16_t flags, uint32_t bytes, uint16_t owner, uint32_t code, uint16_t *handle)
+{ return w16_global_alloc_ex(&h->heap, flags, bytes, owner, code ? W16_GBLOCK_CODE : 0, handle); }
+uint32_t h_global_lock(struct host *h, uint16_t handle, uint32_t *far) { return w16_global_lock(&h->heap, handle, far); }
+uint32_t h_grow(struct host *h, uint16_t handle, uint32_t bytes, uint16_t *result) { return w16_global_grow_segment(&h->heap, handle, bytes, result); }
+uint32_t h_realloc(struct host *h, uint16_t handle, uint32_t bytes, uint16_t flags, uint16_t *result) { return w16_global_realloc(&h->heap, handle, bytes, flags, result); }
+uint32_t h_pin(struct host *h, uint16_t sel) { return w16_sel_pin(&h->sel, sel); }
+uint32_t h_unpin(struct host *h, uint16_t sel) { return w16_sel_unpin(&h->sel, sel); }
+uint32_t h_linear(struct host *h, uint16_t sel, uint32_t offset, uint32_t *linear)
+{ return w16_linear32(&h->sel, (struct w16_address32){offset, sel, 0}, 1, false, linear); }
+uint32_t h_global_base(struct host *h, uint16_t handle) { struct w16_global_block *b = w16_global_block_of(&h->heap, handle); return b ? b->base : 0; }
+uint32_t h_global_owner(struct host *h, uint16_t handle) { struct w16_global_block *b = w16_global_block_of(&h->heap, handle); return b ? b->owner : 0xffffffffu; }
+uint32_t h_adopt(struct host *h, uint32_t slot, uint16_t seg, uint16_t handle, uint16_t task) { return w16_ldr_selfload_adopt(&h->ldr, slot, seg, handle, task); }
+uint32_t h_complete(struct host *h, uint32_t slot) { return w16_ldr_selfload_complete(&h->ldr, slot); }
+uint32_t h_db_segment(struct host *h, uint32_t slot, uint16_t seg, uint16_t *handle, uint16_t *flags, int write)
+{ return w16_ldr_db_segment(&h->ldr, slot, seg, handle, flags, write); }
+uint32_t h_db_entry(struct host *h, uint32_t slot, uint16_t ordinal, uint32_t *far) { return w16_ldr_db_entry(&h->ldr, slot, ordinal, far); }

@@ -17,7 +17,7 @@ def production_binary():
     global _BINARY
     if _BINARY:return _BINARY
     sources=[ROOT/'tests/host/win16/app16_host_test.c',ROOT/'tests/host/win16/x86run.c',ROOT/'tests/host/dosvm_guest_cpu.c',
-        ROOT/'tests/host/win16/app16_lz_test.c',ROOT/'tests/host/win16/app16_files.c',ROOT/'tests/host/win16/app16_fold.c',ROOT/'tests/host/win16/app16_gdi.c',
+        ROOT/'tests/host/win16/app16_lz_test.c',ROOT/'tests/host/win16/app16_files.c',ROOT/'tests/host/win16/app16_fold.c',ROOT/'tests/host/win16/app16_gdi.c',ROOT/'tests/host/win16/app16_registry.c',
         *[ROOT/'sdk/win32/lz32'/n for n in ('lz32.c','decode.c')],
         *[ROOT/'sdk/win32/lz32/mspack'/n for n in ('kwajd.c','szddd.c','lzssd.c','mszipd.c')],
         ROOT/'sdk/win32/gdi32/native_font.c',ROOT/'sdk/libfont/font.c',

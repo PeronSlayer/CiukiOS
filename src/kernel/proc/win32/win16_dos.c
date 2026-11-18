@@ -19,6 +19,11 @@ struct w16_dos_session {
     bool table_live,busy;
 };
 static bool descriptor(struct w16_dos_session *s,uint16_t sel,uint32_t *lo,uint32_t *hi) {
+    /* fx-inst-win16: an LDT selector of any RPL names its entry (a Windows
+     * moveable handle is the selector minus one, RPL 2, and programs pass
+     * it in DS; desc16.h w16_frame_data_ok). */
+    if(!(sel&4u))return false;
+    sel=(uint16_t)(sel|3u);
     for(unsigned n=0;n<s->descriptor_count;n++)if(s->descriptors[n].selector==sel) {
         *lo=s->descriptors[n].low;*hi=s->descriptors[n].high;return true;
     }
