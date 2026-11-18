@@ -160,7 +160,7 @@ static void test_security_records(struct proc_thread *system)
     a=security_args(1);a.size=63;CHECK(invoke(system,&a)==-EINVAL);
     a=security_args(15);CHECK(invoke(system,&a)==-EINVAL);
     a=security_args(16);CHECK(invoke(system,&a)==-EPERM); /* fx-ota ssh: SSH service lineage only */
-    a=security_args(17);CHECK(invoke(system,&a)==-EINVAL);
+    a=security_args(19);CHECK(invoke(system,&a)==-EINVAL); /* 17/18: registry cache (fx-hlmode); 19 is the first unassigned operation */
     a=security_args(1);a.flags=1;CHECK(invoke(system,&a)==-EINVAL);
     a=security_args(1);a.output_address++;CHECK(invoke(system,&a)==-EINVAL);
     a=security_args(1);a.output_address=SEC_ARGS;CHECK(invoke(system,&a)==-EINVAL);
@@ -1000,7 +1000,7 @@ static void test_service_listen(struct proc_thread *logon,struct proc_thread *at
     CHECK(extended_call(uit,15,0,&in,&listener,64)==-EPERM);
     in.service=7; CHECK(extended_call(at,15,0,&in,&listener,64)==-EINVAL); in.service=2;
     in.endpoint_fd=3; CHECK(extended_call(at,15,0,&in,&listener,64)==-EINVAL); in.endpoint_fd=0;
-    struct ciuki_security_args beyond=security_args(17); CHECK(invoke(at,&beyond)==-EINVAL); /* 16: fx-ota SPAWN_REMOTE */
+    struct ciuki_security_args beyond=security_args(19); CHECK(invoke(at,&beyond)==-EINVAL); /* 16: fx-ota SPAWN_REMOTE; 17/18: fx-hlmode registry cache */
     CHECK(desktop_objects.descriptions==descriptions);
     CHECK(!extended_call(at,15,0,&in,&listener,64));
     CHECK(listener.service==2 && listener.server_role==3 && listener.endpoint_fd>=0 &&
