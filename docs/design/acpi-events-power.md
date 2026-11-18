@@ -944,3 +944,20 @@ behind the exact QEMU E820 map: the old rule fails at `rsdt` as the run
 did; the power rule parses S5 and the blocks; the window admits 604h for
 5307h only; bounds of the tail rule), `tests/host/power_s5_test.c`
 `test_firmware_pm_blocks`, `tests/host/apm_t23_test.c` case 7.
+
+## Amendment fx-powerdisp (2026-11-17): SMI_EN write-back during APM calls
+
+The fx-18 window (rule 2 above) kept the PMBASE block outside the FADT
+blocks read only. On every trial since fx-18 the trial laptop's APM BIOS
+wrote SMI_EN's low byte during Connect (5301h: port 1030h, value 23h, the
+enables already set); the write was denied, the call faulted, the BIOS VM
+was quarantined and APM never connected, so no battery or AC data reached
+the tray or the Power Meter. The host fixture's Connect touched no port, so
+the gap was never exercised. SMI_EN (PMBASE+30h, 4 bytes) now admits a
+write that sets no enable which was not already set when the window was
+built (after the f1-94 mitigation, so LEGACY_USB_EN stays cleared; BIOS_RLS
+never) and clears neither GBL_SMI_EN nor APMC_EN; the rest of the block
+stays read only. The window record adds `smi_en=` and `smi_en_allowed=`.
+Details and sources: `docs/design/power-display.md`; evidence:
+`tests/host/apm_t23_test.c` (the fixture's Connect now performs the write;
+the old rule fails the connection checks).

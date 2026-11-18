@@ -3054,6 +3054,10 @@ msgid "Advanced..."
 msgstr "Avanzate..."
 
 #: apps/control/app.c
+msgid "Brightness..."
+msgstr "Luminosità..."
+
+#: apps/control/app.c
 msgid "Manage printers, print jobs and the default printer."
 msgstr "Gestisci stampanti, processi di stampa e stampante predefinita."
 
@@ -7738,6 +7742,23 @@ msgstr "Allo scattare dell'allarme, il computer:"
 #: apps/control/power.inc
 msgid "&Force stand by or shutdown even if a program stops responding"
 msgstr "&Forza standby o arresto anche se un programma non risponde"
+
+#: apps/control/power.inc
+msgid "Use Fn+Home and Fn+End to change the brightness."
+msgstr "Usare Fn+Home e Fn+Fine per regolare la luminosità."
+
+#: apps/control/power.inc
+msgid "Use the computer's brightness keys to change the brightness."
+msgstr "Usare i tasti della luminosità del computer per regolarla."
+
+#: apps/control/power.inc
+msgctxt "dialog:power schemes"
+msgid "Screen b&rightness:"
+msgstr "&Luminosità schermo:"
+
+#: apps/control/power.inc
+msgid "The brightness could not be changed."
+msgstr "Impossibile modificare la luminosità."
 
 #: apps/control/power.inc
 msgid "Power Schemes"

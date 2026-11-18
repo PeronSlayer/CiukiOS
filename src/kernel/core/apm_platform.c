@@ -231,13 +231,16 @@ static void install_window(void)
     struct registry_smi chip;
     bool have_chip = registry_smi_snapshot && registry_smi_snapshot(&chip) && chip.decoded && chip.base;
     apm_port_window_build(&window, have_fadt ? &fadt : NULL, have_chip ? chip.base : 0, have_chip ? 128 : 0);
+    /* fx-powerdisp: the BIOS's SMI_EN write-back (Connect, T23 trials). */
+    if (have_chip) apm_port_window_smi_en(&window, chip.base, chip.smi_en);
     if (have_chip) sci_state = chip.pm1_cnt & 1;
     (void)biosvm_apm_set_window(&window);
-    klog("[apm] window ranges=%u source=%s%s pm1_cnt=%04x chipset=%04x sci_en=%s",
+    klog("[apm] window ranges=%u source=%s%s pm1_cnt=%04x chipset=%04x sci_en=%s smi_en=%08x smi_en_allowed=%08x",
          window.count, window.source & APM_PORT_SOURCE_FADT ? "fadt" : "none",
          window.source & APM_PORT_SOURCE_CHIPSET ? "+chipset" : "",
          have_fadt ? fadt.pm1a_cnt : 0, have_chip ? chip.base : 0,
-         sci_state == 0xffff ? "unknown" : sci_state ? "1" : "0");
+         sci_state == 0xffff ? "unknown" : sci_state ? "1" : "0",
+         have_chip ? chip.smi_en : 0, window.smi_en_allowed);
 }
 /* fx-18: with ACPI tables, the first firmware call waits for the ACPI
  * inventory's ownership decision (bounded). */

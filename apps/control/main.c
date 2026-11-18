@@ -1202,6 +1202,10 @@ static int disk_management(void *ctx)
     memcpy(request.data+12,"diskmgmt",8); desk_put32(request.data+20,0);
     return du_window_queue(&m->window,&request) ? -errno : 0;
 }
+static int read_backlight(void *ctx, struct ciuki_backlight *out)   /* fx-powerdisp */
+{ (void)ctx; return ciuki_backlight_get(out) ? -errno : 0; }
+static int write_backlight(void *ctx, struct ciuki_backlight *out, uint32_t level)
+{ (void)ctx; return ciuki_backlight_set(out, level) ? -errno : 0; }
 static int read_power_events(void *ctx, struct ciuki_power_events *out)   /* G11 */
 { (void)ctx; return ciuki_power_events(out) ? -errno : 0; }
 
@@ -1901,7 +1905,8 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     h->dun_begin=dialup_start;h->dun_poll=dialup_result;h->notify=control_notify;
     h->cert_begin=certificate_start;h->cert_poll=certificate_result;
     h->engine=engine_query; h->engine_info=generic_engine_query; h->render3d_info=render3d_query; h->accel_retry=accel_retry;
-    h->network=network_query; h->power=open_power; h->power_status=read_power_status; h->power_events=read_power_events; h->power_capabilities=power_capabilities; h->log_read=log_read;
+    h->network=network_query; h->power=open_power; h->power_status=read_power_status; h->power_events=read_power_events; h->power_capabilities=power_capabilities;
+    h->backlight_get=read_backlight; h->backlight_set=write_backlight;   /* fx-powerdisp */ h->log_read=log_read;
     h->open_applet=open_applet; h->open_telephony=open_telephony; h->disk_management=disk_management; h->network=network_query; h->power=open_power; h->power_status=read_power_status; h->log_read=log_read;
     h->autoplay_list=autoplay_list; h->autoplay_forget=autoplay_forget;
     h->save_async=1; h->fonts_async=1; h->mixer_async=1; h->job_notify=notify_completion;

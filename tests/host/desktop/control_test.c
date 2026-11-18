@@ -458,6 +458,71 @@ static void power_pick(const char *label)
 static int popup_has(const char *label)
 { if(u.combo_open) for(unsigned k=0;k<u.combo_open->count;k++) if(!strcmp(u.combo_open->items[k].text[0],label)) return 1;
     for (unsigned k=0;k<u.popup_count;k++) if (!strcmp(u.popup[k].label,label)) return 1; return 0; }
+/* fx-powerdisp: call-73 BRIGHTNESS fixtures (method, flags, levels, current) and the SETs seen. */
+static struct ciuki_backlight backlight_record;
+static uint32_t backlight_sets[8]; static unsigned backlight_set_count;
+static int backlight_get(void *ctx, struct ciuki_backlight *b) { (void)ctx; *b=backlight_record; return 0; }
+static int backlight_set(void *ctx, struct ciuki_backlight *b, uint32_t level)
+{ (void)ctx; assert(backlight_set_count<8); backlight_sets[backlight_set_count++]=level; backlight_record.current=level; *b=backlight_record; return 0; }
+static void backlight_fixture(uint32_t method, uint32_t flags, uint32_t current)
+{
+    backlight_record=(struct ciuki_backlight){.version=CIUKI_BACKLIGHT_VERSION,.size=sizeof(backlight_record),.method=method,.flags=flags,
+        .levels=method==CIUKI_BACKLIGHT_NONE ? 0u : 8u,.current=current,.requested=CIUKI_POWER_UNKNOWN,.ac_level=CIUKI_POWER_UNKNOWN,
+        .battery_level=CIUKI_POWER_UNKNOWN,.percent=CIUKI_POWER_UNKNOWN};
+    backlight_set_count=0;
+}
+static int brightness_applet_page;
+static int brightness_applet(void *ctx, int page) { (void)ctx; brightness_applet_page=page; return 0; }
+enum { PW_BRIGHT_L=1940, PW_BRIGHT_AC, PW_BRIGHT_DC, PW_BRIGHT_AC_V, PW_BRIGHT_DC_V, PW_BRIGHT_HINT };
+static void power_brightness_page(void)
+{
+    saved_n=0; saves=applies=0;
+    power_events_record=(struct ciuki_power_events){.version=1,.size=sizeof(power_events_record),.standby_reason=CIUKI_POWER_STANDBY_AVAILABLE};
+    power_events_ok=1;
+    /* None: no row, no Brightness... on Display Settings. */
+    backlight_fixture(CIUKI_BACKLIGHT_NONE,0,CIUKI_POWER_UNKNOWN);
+    attach(CP_HOME); a.host.power_status=apm_t23_fixture; a.host.power_events=power_events; a.host.backlight_get=backlight_get; a.host.backlight_set=backlight_set;
+    cp_open(&a,CP_POWER); assert(!du_get(&u,PW_BRIGHT_L) && !du_get(&u,PW_BRIGHT_AC) && !du_get(&u,PW_BRIGHT_DC)); cp_detach(&a);
+    /* Read-only ThinkPad NVRAM: the level and the Fn keys, no slider; it follows the keys. */
+    backlight_fixture(CIUKI_BACKLIGHT_THINKPAD,CIUKI_BACKLIGHT_HOTKEYS,5);
+    attach(CP_HOME); a.host.power_status=apm_t23_fixture; a.host.power_events=power_events; a.host.backlight_get=backlight_get; a.host.backlight_set=backlight_set;
+    cp_open(&a,CP_POWER);
+    assert(!strcmp(du_get(&u,PW_BRIGHT_L)->text,"Brightness: 71%") && strstr(du_get(&u,PW_BRIGHT_HINT)->text,"Fn+Home") && !du_get(&u,PW_BRIGHT_AC));
+    const char *frames=getenv("POWERDISP_FRAMES");   /* fx-powerdisp frame review */
+    if (frames) { render_settled(&u); at_save(frames,"cp-power-readonly",&u); }
+    backlight_record.current=7; cp_tick(&a); assert(!strcmp(du_get(&u,PW_BRIGHT_L)->text,"Brightness: 100%"));
+    /* The method becomes settable (ACPI owned): the page is rebuilt with sliders. */
+    backlight_record.method=CIUKI_BACKLIGHT_ACPI; backlight_record.flags|=CIUKI_BACKLIGHT_CAN_SET; cp_tick(&a);
+    struct du_widget *ac=du_get(&u,PW_BRIGHT_AC), *dc=du_get(&u,PW_BRIGHT_DC);
+    assert(ac && dc && ac->value==7 && dc->value==7 && !strcmp(du_get(&u,PW_BRIGHT_DC_V)->text,"100%") && !du_get(&u,PW_BRIGHT_HINT));
+    if (frames) { render_settled(&u); at_save(frames,"cp-power-sliders",&u); }
+    /* On batteries: the battery slider applies at once and is saved; the AC one is only saved. */
+    dc->value=2; power_emit(DU_EV_CHANGE,PW_BRIGHT_DC,0,NULL);
+    assert(backlight_set_count==1 && backlight_sets[0]==2 && strstr(saved,"power_brightness_dc=29\n") && !strcmp(du_get(&u,PW_BRIGHT_DC_V)->text,"29%"));
+    ac=du_get(&u,PW_BRIGHT_AC); ac->value=6; power_emit(DU_EV_CHANGE,PW_BRIGHT_AC,0,NULL);
+    assert(backlight_set_count==1 && strstr(saved,"power_brightness_ac=86\n"));
+    /* Geometry: the row stays inside the tab body, the value labels beside their sliders. */
+    assert(ac->box.y+ac->box.h<=CP_HEIGHT-70 && du_get(&u,PW_BRIGHT_AC_V)->box.x>=ac->box.x+ac->box.w &&
+           du_get(&u,PW_BRIGHT_DC_V)->box.x+du_get(&u,PW_BRIGHT_DC_V)->box.w<=CP_WIDTH-16);
+    cp_detach(&a);
+    /* Display Properties Settings: Brightness... (Windows' "Adjust brightness") opens Power Management. */
+    for (unsigned k=0;k<2;k++) {
+        backlight_fixture(k ? CIUKI_BACKLIGHT_ACPI : CIUKI_BACKLIGHT_NONE, k ? CIUKI_BACKLIGHT_CAN_SET : 0u, k ? 3u : CIUKI_POWER_UNKNOWN);
+        attach(CP_HOME); a.host.backlight_get=backlight_get; a.host.open_applet=brightness_applet; brightness_applet_page=-1;
+        cp_open(&a,CP_DISPLAY); a.display_tab=CP_SCREEN_SETTINGS;
+        struct du_event tab={.type=DU_EV_SELECT,.id=CP_DISPLAY_TABS_ID,.index=CP_SCREEN_SETTINGS};
+        setting_event(&tab); cp_tick(&a);
+        struct du_widget *button=du_get(&u,4138);
+        if (!k) assert(!button);
+        else {
+            struct du_widget *refresh=du_get(&u,CP_REFRESH), *advanced=du_get(&u,4133);
+            assert(button && refresh && advanced && button->box.x>=refresh->box.x+refresh->box.w && button->box.x+button->box.w<advanced->box.x);
+            setting_click(4138); assert(brightness_applet_page==CP_POWER);
+        }
+        cp_detach(&a);
+    }
+    puts("PASS fx-powerdisp Control Panel: brightness row absent without a method, read-only level with the Fn keys, per-source sliders (current source applied, both saved), Display Settings Brightness... opens Power Management");
+}
 static void power_policy_page(void)
 {
     saved_n=0; saves=applies=0;
@@ -540,17 +605,22 @@ static void power_page(void)
 {
     assert(cp_page_index("power-meter")==CP_POWER);   /* the status lines are on the Power Meter tab */
     attach(CP_HOME); a.host.power_status=power_fixture; cp_open(&a,CP_POWER);
-    assert(strstr(du_get(&u,1800)->text,"AC: Unknown") && strstr(du_get(&u,1800)->text,"Lid: Unknown"));
-    assert(strstr(du_get(&u,1801)->text,"Firmware retained") && !strstr(du_get(&u,1801)->text,"APM"));
-    assert(strstr(du_get(&u,1802)->text,"Unknown / Unknown") && strstr(du_get(&u,1802)->text,"units unknown"));
+    /* fx-powerdisp: the tray's line for each battery comes first. */
+    assert(!strcmp(du_get(&u,1800)->text,"Battery 1: unknown charge, state unknown"));
+    assert(strstr(du_get(&u,1801)->text,"AC: Unknown") && strstr(du_get(&u,1801)->text,"Lid: Unknown"));
+    assert(strstr(du_get(&u,1802)->text,"Firmware retained") && !strstr(du_get(&u,1802)->text,"APM"));
+    assert(strstr(du_get(&u,1803)->text,"Unknown / Unknown") && strstr(du_get(&u,1803)->text,"units unknown"));
     a.host.power_status=apm_fixture; cp_tick(&a);
-    assert(strstr(du_get(&u,1800)->text,"AC: Backup power") && strstr(du_get(&u,1800)->text,"Lid: Unknown"));
-    assert(strstr(du_get(&u,1801)->text,"CiukiOS (APM 1.2)"));
-    assert(strstr(du_get(&u,1802)->text,"Discharging; capacity 40 / 100 %"));
-    assert(!strcmp(du_get(&u,1803)->text,"Remaining life: 1 h 02 min; critical"));
+    assert(!strcmp(du_get(&u,1800)->text,"Battery 1: 40% remaining (1 hr 02 min), critical"));
+    assert(strstr(du_get(&u,1801)->text,"AC: Backup power") && strstr(du_get(&u,1801)->text,"Lid: Unknown"));
+    assert(strstr(du_get(&u,1802)->text,"CiukiOS (APM 1.2)"));
+    assert(strstr(du_get(&u,1803)->text,"Discharging; capacity 40 / 100 %"));
+    assert(!strcmp(du_get(&u,1804)->text,"Remaining life: 1 h 02 min; critical"));
     a.host.power_status=apm_t23_fixture; cp_tick(&a);
-    assert(strstr(du_get(&u,1800)->text,"AC: Disconnected") && strstr(du_get(&u,1802)->text,"Battery 1: Discharging; capacity 75 / 100 %"));
-    assert(!strcmp(du_get(&u,1803)->text,"Remaining life: 1 h 30 min") && !strcmp(du_get(&u,1804)->text,"Battery 2: Not installed"));
+    assert(!strcmp(du_get(&u,1800)->text,"Battery 1: 75% remaining (1 hr 30 min), discharging") &&
+           !strcmp(du_get(&u,1801)->text,"Battery 2: not installed"));
+    assert(strstr(du_get(&u,1802)->text,"AC: Disconnected") && strstr(du_get(&u,1804)->text,"Battery 1: Discharging; capacity 75 / 100 %"));
+    assert(!strcmp(du_get(&u,1805)->text,"Remaining life: 1 h 30 min") && !strcmp(du_get(&u,1806)->text,"Battery 2: Not installed"));
     a.host.power_status=NULL; (void)cp_page_index("power-meter"); cp_open(&a,CP_POWER);
     assert(!strcmp(du_get(&u,1800)->text,"Power status: Unknown"));
     assert(!du_get(&u,1802)->text[0]); cp_detach(&a);
@@ -1137,7 +1207,7 @@ int main(int argc, char **argv)
     programs_page();
     setup_page();
     power_page();
-    power_policy_page();
+    power_policy_page(); power_brightness_page();   /* fx-powerdisp */
     /* No desktop.cfg yet: the defaults, Ciuk2 filled. */
     attach(CP_DISPLAY);
     assert(!strcmp(a.cfg.theme, "Ciuki Blue") && !strcmp(desk_theme->name, "Ciuki Blue"));

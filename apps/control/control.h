@@ -245,6 +245,10 @@ struct cp_host {
     int (*power)(void *); /* opens the shell's safe shutdown dialog */
     int (*power_status)(void *, struct ciuki_power_status *);
     int (*power_events)(void *, struct ciuki_power_events *);   /* G11: call-73 EVENTS; NULL: unavailable */
+    /* fx-powerdisp: call-73 BRIGHTNESS (cached) and BRIGHTNESS_SET (queued);
+     * NULL: no backlight interface. 0 or a negative errno. */
+    int (*backlight_get)(void *, struct ciuki_backlight *);
+    int (*backlight_set)(void *, struct ciuki_backlight *, uint32_t level);
     int (*audio_diagnostics)(void *, struct ciuki_audio_diagnostics *);
     int (*audio_endpoint)(void *,struct ciuki_audio_endpoint *);
     int (*touchpad_query)(void *); /* cached broker query; 1 supported, 0 absent */
@@ -440,6 +444,10 @@ struct cp_app {
     struct pp_summary pw_summary;
     struct ciuki_power_events pw_events;
     int pw_hibernate, pw_events_ok, pw_lid_known, pw_tab, pw_details, pw_popup_owner, pw_tab_count, pw_tabs_map[5];
+    /* fx-powerdisp: the backlight record (pw_backlight_ok: usable) and the
+     * Power Schemes tab's per-source brightness rows. */
+    struct ciuki_backlight pw_backlight;
+    int pw_backlight_ok;
     struct du_item pw_tabs[5];
     struct du_menu_item pw_menu[16];
     char pw_menu_labels[16][PP_NAME_MAX];

@@ -30,6 +30,14 @@ ACPI_STATUS fw_ec_add(ACPI_HANDLE);
 ACPI_STATUS fw_ec_enable(void);
 void fw_ec_poll(void);
 void fw_ec_reset(void);
+/* fx-powerdisp: ACPI video backlight (video.c). */
+void fw_video_reset(void);
+void fw_video_add(ACPI_HANDLE);
+void fw_video_start(void);
+bool fw_video_notify(ACPI_HANDLE, UINT32);
+void fw_video_poll(void);
+void fw_video_resume(void);
+void fw_video_stop(void);
 bool fw_ec_ready(void);
 bool fw_ec_idle(void);
 bool fw_ec_faulted(void);

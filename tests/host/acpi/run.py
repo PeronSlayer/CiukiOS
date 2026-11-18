@@ -31,8 +31,8 @@ def main():
     headers = b''.join(p.read_bytes() for p in sorted((OUT / 'include').rglob('*.h')))
     headers += b''.join(p.read_bytes() for p in sorted((ROOT / 'src/kernel/acpi').glob('*.h')))
     headers += b''.join((ROOT / 'src/kernel/include/ciuki' / n).read_bytes() for n in
-                        ('abi.h', 'firmware.h', 'firmware_abi.h', 'registry.h', 'sync.h'))
-    for p in [*sources, *(ROOT / 'src/kernel/acpi' / n for n in ('osl.c', 'tables.c', 'inventory.c', 'regions.c', 'sources.c', 'thermal.c', 'ec.c', 'events.c'))]:
+                        ('abi.h', 'firmware.h', 'firmware_abi.h', 'registry.h', 'sync.h', 'backlight.h'))
+    for p in [*sources, *(ROOT / 'src/kernel/acpi' / n for n in ('osl.c', 'tables.c', 'inventory.c', 'regions.c', 'sources.c', 'thermal.c', 'ec.c', 'events.c', 'video.c'))]:
         obj = OUT / (p.stem + '.o')
         cmd = [*common, '-DCIUKI_ACPI_HOST', *recipe['flags'](OUT), '-c', p, '-o', obj]
         digest = hashlib.sha256(headers + p.read_bytes() + repr(cmd).encode()).hexdigest()
@@ -41,6 +41,9 @@ def main():
             run(cmd)
             stamp.write_text(digest)
         objects.append(obj)
+    # fx-powerdisp: the pure backlight model video.c uses (core/backlight_model.c).
+    run([*common, '-I', ROOT / 'src/kernel/include', '-c', ROOT / 'src/kernel/core/backlight_model.c', '-o', OUT / 'backlight_model.o'])
+    objects.append(OUT / 'backlight_model.o')
     run([*common, '-U__linux__', '-U_LINUX', '-DCIUKI_ACPICA', '-DCIUKI_ACPI_HOST', '-D_DEFAULT_SOURCE',
          '-I', OUT / 'include', '-I', ROOT / 'src/kernel/acpi', '-I', ROOT / 'src/kernel/include',
          '-c', ROOT / 'tests/host/acpi/test.c', '-o', OUT / 'test.o'])
@@ -55,7 +58,7 @@ def main():
     cases += [[OUT / 'events_test', OUT, case] for case in ('events', 'no-crt', 'passive', 'hot', 'unit', 'unknown', 'bix',
         'ec-events', 'ec-timeout', 'route', 'enable-timeout', 'rollback', 'init-failure', 'pts-failure', 'storm', 'thermal-change', 'global-lock',
         'gpe-loop', 'shared-power', 'critical-battery', 'lid-open', 'battery-limit', 'eisa-button', 'cid-button', 'already-enabled',
-        'provider-busy', 't23-legacy', 'tzp-poll', 'tzp-zero', 'tzp-ec', 'sleep-button', 's1', 's1-timeout', 's1-pts-failure', 's3', 's3-timeout', 's3-vector-failure', 's4', 's4-timeout', 's4-no-bios', 's4-legacy', 's4-enable-timeout')]
+        'provider-busy', 't23-legacy', 'video', 'video-index', 'video-none', 'tzp-poll', 'tzp-zero', 'tzp-ec', 'sleep-button', 's1', 's1-timeout', 's1-pts-failure', 's3', 's3-timeout', 's3-vector-failure', 's4', 's4-timeout', 's4-no-bios', 's4-legacy', 's4-enable-timeout')]
     cases += [[OUT / 'test', OUT, case] for case in ('inventory', 'ssdt', 'checksum', 'root64', 'dsdt64', 'length', 'aml', 'loop', 'sleep', 'write', 'region', 'osl', 'broker', 'pnp', 'page')]
     cases += [[OUT / 'test', OUT, case] for case in ('crs-bad', 'mem64', 'large', 'module-loop', 'rsdt', 'rsdp-checksum', 'pnp-bad', 'no-acpi', 'eisa', 'ec', 'module-write', 'start-failure')]
     cases += [[OUT / 'test', OUT, case] for case in ('serial', 'serial-disabled', 'serial-cid', 'serial-level', 'serial-low', 'serial-variable')]

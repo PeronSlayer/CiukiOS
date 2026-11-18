@@ -33,6 +33,7 @@ void pp_defaults(struct pp_config *c)
     c->low = (struct pp_alarm){1, 10, 0, 1, PP_ACTION_NONE, 0};
     c->critical = (struct pp_alarm){1, 3, 1, 1, PP_ACTION_STANDBY, 0};
     c->hibernate=1; c->show_meter = 1; c->power_button = PP_BUTTON_SHUTDOWN; c->lid = PP_LID_NONE;
+    c->brightness[PP_AC] = c->brightness[PP_BATTERY] = PP_BRIGHTNESS_NONE;   /* fx-powerdisp */
 }
 static int number(const char *s, unsigned long max, unsigned long *out)
 {
@@ -113,6 +114,12 @@ static int assign(struct pp_config *c, const char *key, const char *v)
         *(key[6] == 'm' ? &c->show_meter : &c->password) = (int)n; return 1;
     }
     if (!strcmp(key,"power_hibernate")) { unsigned long n; if(!number(v,1,&n))return 0;c->hibernate=(int)n;return 1; }
+    if (!strcmp(key, "power_brightness_ac") || !strcmp(key, "power_brightness_dc")) {   /* fx-powerdisp */
+        int *slot = &c->brightness[key[17] == 'a' ? PP_AC : PP_BATTERY];
+        if (!strcmp(v, "none")) { *slot = PP_BRIGHTNESS_NONE; return 1; }
+        if (!number(v, 100, &n)) return 0;
+        *slot = (int)n; return 1;
+    }
     if (!strcmp(key, "power_button")) return named(v, button_names, 3, &c->power_button);
     if (!strcmp(key, "power_lid")) return named(v, lid_names, 4, &c->lid);
     return 0;
@@ -170,6 +177,10 @@ int pp_store(const struct pp_config *c, char *extra, size_t size)
     APPEND("power_hibernate=%d\n",!!c->hibernate);
     APPEND("power_meter=%d\npower_password=%d\npower_button=%s\npower_lid=%s\n", !!c->show_meter, !!c->password,
            button_names[c->power_button>=0 && c->power_button<=PP_BUTTON_HIBERNATE ? c->power_button : 0], lid_names[c->lid >= 0 && c->lid <= PP_LID_HIBERNATE ? c->lid : 0]);
+    /* fx-powerdisp: only a chosen level is written (older files stay byte-identical). */
+    for (int src = 0; src < PP_SOURCES; src++)
+        if (c->brightness[src] >= 0 && c->brightness[src] <= 100)
+            APPEND("power_brightness_%s=%d\n", src == PP_AC ? "ac" : "dc", c->brightness[src]);
 #undef APPEND
     kept[used] = 0;   /* settings.c ends every extra line with a newline */
     memcpy(extra, kept, used + 1);
@@ -313,6 +324,8 @@ void pp_tooltip(const struct pp_summary *s, const char *scheme, char *out, size_
 {
     char first[96];
     if (!s->valid || (!s->batteries && s->ac == 2)) snprintf(first, sizeof(first), "%s", _("Battery status unknown"));
+    /* fx-powerdisp: an emptied bay on AC (Windows 98's meter: "No battery is installed"). */
+    else if (s->bays && !s->batteries) snprintf(first, sizeof(first), "%s", _("AC power, no battery installed"));
     else if (s->on_battery) {
         if (s->percent < 0) snprintf(first, sizeof(first), "%s", _("On battery power"));
         else if (s->seconds >= 0)
@@ -368,4 +381,88 @@ int pp_status_changed(struct pp_broadcast_state *b, const struct pp_summary *s)
     b->ac = ac; b->flag = flag; b->seconds = seconds;
     if (due) b->percent = percent;   /* a slow drift adds up to the 3 % step */
     return due;
+}
+
+/* ---- fx-powerdisp: the panel backlight (power_policy.h). */
+int pp_backlight_usable(const struct ciuki_backlight *b)
+{
+    return b && b->version == CIUKI_BACKLIGHT_VERSION && b->size == sizeof(*b) && b->method != CIUKI_BACKLIGHT_NONE &&
+           b->levels >= 2 && b->levels <= 32;
+}
+uint32_t pp_brightness_index(int percent, uint32_t levels)
+{
+    if (levels < 2) return 0;
+    if (percent < 0) percent = 0;
+    if (percent > 100) percent = 100;
+    return ((uint32_t)percent * (levels - 1) + 50u) / 100u;
+}
+int pp_brightness_percent(uint32_t index, uint32_t levels)
+{
+    if (levels < 2) return 0;
+    if (index >= levels) index = levels - 1;
+    return (int)((index * 100u + (levels - 1) / 2) / (levels - 1));
+}
+static int backlight_known(const struct ciuki_backlight *b) { return b->current < b->levels; }
+int pp_backlight_step(struct pp_backlight_state *st, struct pp_config *c, const struct pp_summary *s,
+                      const struct ciuki_backlight *b, uint32_t resumes, uint32_t *index)
+{
+    if (!pp_backlight_usable(b)) { st->primed = 0; return 0; }
+    int source = pp_source(s), result = 0, apply = 0;
+    int settable = !!(b->flags & CIUKI_BACKLIGHT_CAN_SET);
+    if (!st->primed) {
+        *st = (struct pp_backlight_state){1, source, b->changes, resumes};
+        apply = 1;
+    } else {
+        if (b->changes != st->changes) {
+            st->changes = b->changes; result |= PP_BL_OSD;
+            if (settable && backlight_known(b)) {
+                int percent = pp_brightness_percent(b->current, b->levels);
+                if (c->brightness[source] != percent) { c->brightness[source] = percent; result |= PP_BL_STORED; }
+            }
+        }
+        if (source != st->source) { st->source = source; apply = 1; }
+        if (resumes != st->resumes) { st->resumes = resumes; apply = 1; }
+    }
+    if (apply && settable && c->brightness[source] >= 0) {
+        *index = pp_brightness_index(c->brightness[source], b->levels);
+        result |= PP_BL_APPLY;
+    }
+    return result;
+}
+int pp_backlight_user(struct pp_config *c, const struct pp_summary *s, const struct ciuki_backlight *b, uint32_t index)
+{
+    if (!pp_backlight_usable(b) || index >= b->levels) return 0;
+    int source = pp_source(s), percent = pp_brightness_percent(index, b->levels);
+    if (c->brightness[source] == percent) return 0;
+    c->brightness[source] = percent; return 1;
+}
+void pp_backlight_label(const struct ciuki_backlight *b, char *out, size_t size)
+{
+    if (!pp_backlight_usable(b)) { snprintf(out, size, "%s", _("Brightness control is not available on this computer.")); return; }
+    if (!backlight_known(b)) snprintf(out, size, "%s", _("Brightness: unknown"));
+    else snprintf(out, size, _("Brightness: %d%%"), pp_brightness_percent(b->current, b->levels));
+}
+static int battery_percent(const struct ciuki_power_battery *b)
+{
+    if (b->unit > CIUKI_POWER_UNIT_PERCENT || !b->full || b->full == CIUKI_POWER_UNKNOWN || b->remaining == CIUKI_POWER_UNKNOWN) return -1;
+    return b->remaining >= b->full ? 100 : (int)((uint64_t)b->remaining * 100u / b->full);
+}
+void pp_battery_line(const struct ciuki_power_battery *b, unsigned number, char *out, size_t size)
+{
+    if (b->present == 0) { snprintf(out, size, _("Battery %u: not installed"), number); return; }
+    if (b->present != 1) { snprintf(out, size, _("Battery %u: status unknown"), number); return; }
+    int percent = battery_percent(b);
+    uint32_t t = b->seconds;
+    int discharging = b->state != CIUKI_POWER_UNKNOWN && (b->state & 1);
+    if (t == CIUKI_POWER_UNKNOWN && discharging && b->unit <= 1 && b->rate && b->rate != CIUKI_POWER_UNKNOWN &&
+        b->remaining != CIUKI_POWER_UNKNOWN) t = (uint32_t)((uint64_t)b->remaining * 3600u / b->rate);
+    const char *state = b->state == CIUKI_POWER_UNKNOWN ? _("state unknown") : (b->state & 4) ? _("critical") :
+                        (b->state & 2) ? _("charging") : (b->state & 1) ? _("discharging") :
+                        percent >= 100 ? _("fully charged") : _("not charging");
+    char level[24];
+    if (percent < 0) snprintf(level, sizeof(level), "%s", _("unknown charge"));
+    else snprintf(level, sizeof(level), _("%d%% remaining"), percent);
+    if (discharging && t != CIUKI_POWER_UNKNOWN && t <= 99u * 3600u)
+        snprintf(out, size, _("Battery %u: %s (%u hr %02u min), %s"), number, level, t / 3600u, t / 60u % 60u, state);
+    else snprintf(out, size, _("Battery %u: %s, %s"), number, level, state);
 }

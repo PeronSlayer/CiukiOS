@@ -1988,8 +1988,14 @@ void desk_saver_tick(struct desktop *d)
     if (!d->saver_active && d->sh.cfg.saver_enabled && d->sh.cfg.saver_seconds>0 &&
         idle>=(uint64_t)d->sh.cfg.saver_seconds*1000000000ull)
         if (!desk_saver_start(d,(unsigned)d->sh.cfg.saver_kind)) { d->saver_preview=0; saver_record(d,"idle",0); }
-    if (!d->monitor_off && !d->monitor_failed && d->sh.cfg.monitor_seconds>0 &&
-        idle>=(uint64_t)d->sh.cfg.monitor_seconds*1000000000ull) {
+    /* fx-powerdisp: power-policy.md item 6 merged. Windows 98's Turn off
+     * monitor is the active power scheme's timer for the current source
+     * (G11 computed it but DPMS still read G10's monitor_seconds, which no
+     * page sets any more); G10's value applies until the first power record. */
+    uint64_t monitor=d->sh.power_status.version==CIUKI_POWER_VERSION ? (uint64_t)d->sh.power_monitor_seconds :
+                     d->sh.cfg.monitor_seconds>0 ? (uint64_t)d->sh.cfg.monitor_seconds : 0;
+    if (!d->monitor_off && !d->monitor_failed && monitor &&
+        idle>=monitor*1000000000ull) {
         int e=saver_monitor_off(d,2);
         if (e) { d->monitor_failed=1; snprintf(d->notice,sizeof(d->notice),_("Monitor power is unavailable (%d)."),-e); }
     }
@@ -3238,6 +3244,7 @@ void desk_power_begin(struct desktop *d, int action)
     d->power.close_deadline=d->now_ns+DESK_POWER_CLOSE_NS;
     desk_menu_close(d);
     d->sh.volume_open=d->sh.volume_drag=d->sh.switcher=d->sh.tooltip=0;
+    d->sh.power_open=d->sh.brightness_drag=0;   /* fx-powerdisp */
     d->sh.want_run[0]=0; d->action=-1;
     d->drag=-1; d->resize_edges=0; d->geometry_outline=0; d->title_down=d->title_hot=0;
     for (int i=0; i<DESK_CLIENTS; i++) {

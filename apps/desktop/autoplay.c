@@ -253,7 +253,7 @@ static int input_owned(const struct desktop *d, int prompt)
     if (d->focus>=0 && d->focus<DESK_CLIENTS &&
         (d->clients[d->focus].internal || (!prompt && d->clients[d->focus].dosbox))) return 1;
     if (d->sh.levels || d->sh.switcher || d->action>=0 || d->sh.want_run[0] || d->keyboard_geometry || d->drag>=0 ||
-        d->sh.volume_open || d->sh.network_open || d->sh.media_open) return 1;
+        d->sh.volume_open || d->sh.network_open || d->sh.media_open || d->sh.power_open) return 1;
     /* Match desk_cursor_update's bounded launch feedback. LOGON's Windows
      * server can leave a transport awaiting its first window; a hidden
      * window can retain a pending presentation. Neither owns input forever

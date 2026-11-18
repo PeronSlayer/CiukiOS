@@ -1080,6 +1080,7 @@ static int nv_covered(const struct desktop *d, int x, int y)
     if (d->sh.volume_open && desk_contains(volume_popup(d),x,y)) return 1;
     if (d->sh.network_open && desk_contains(network_popup(d),x,y)) return 1;
     if (d->sh.media_open && desk_contains(media_popup(d),x,y)) return 1;
+    if (d->sh.power_open && desk_contains(power_flyout(d),x,y)) return 1;   /* fx-powerdisp */
     return 0;
 }
 static void nv_menu_action(struct desktop *d, int arg)

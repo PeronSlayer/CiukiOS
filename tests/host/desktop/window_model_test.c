@@ -2213,7 +2213,9 @@ static void row_power(unsigned m)
     snprintf(d.sh.cfg.extra,sizeof(d.sh.cfg.extra),"power_meter=0\n"); desk_shell_power_config(&d); step("meter hidden, tooltip gone");
     d.sh.cfg.extra[0]=0; desk_shell_power_config(&d); step("meter shown again");
     bi=desk_shell_tray_icon_box(&d,SH_TRAY_POWER); click(bi.x+4,bi.y+4,CIUKI_BUTTON_LEFT);
-    assert(d.sh.levels==1 && d.sh.menus[0].kind==SH_MENU_POWER); step("scheme menu");
+    struct desk_box parts[5]; desk_shell_power_flyout_parts(&d,parts); assert(d.sh.power_open && parts[1].w); step("battery flyout");   /* fx-powerdisp */
+    click(parts[1].x+8,parts[1].y+4,CIUKI_BUTTON_LEFT);
+    assert(!d.sh.power_open && d.sh.levels==1 && d.sh.menus[0].kind==SH_MENU_POWER); step("scheme menu");
     tap(DU_KEY_ESC); step("scheme menu closed");
     pointer_to(300,300);
     p=row_power_record(8,0); assert(!desk_shell_power_update(&d,&p)); desk_shell_power_events(&d,&ev,3);

@@ -112,6 +112,9 @@ static void shell_notice_record(const char *kind, int icon, const char *title, c
 #define SH_WINDOW    DU_WINDOW
 #define SH_TIP       0xffffe1u      /* tooltip paper */
 static void tooltip_hide(struct desktop *d);
+static void power_flyout_damage(struct desktop *d);   /* fx-powerdisp, shell_power.inc */
+static struct desk_box power_flyout(const struct desktop *d);
+static void power_flyout_close(struct desktop *d);
 static void logon_paint(struct desktop *,struct desk_box);
 static struct desk_box logon_caret(struct desktop *);
 static struct desk_box address_caret(struct desktop *);
@@ -2449,6 +2452,7 @@ void desk_shell_power_config(struct desktop *d)
     if (d->sh.power_machine_set) pp_machine_apply(&d->sh.power_cfg, &d->sh.power_machine);   /* sec-k08 (U4-6) */
     d->sh.power_meter_hidden = !d->sh.power_cfg.show_meter;
     if (d->sh.tooltip == 6 && !desk_shell_power_shown(d)) tooltip_hide(d);
+    if (!desk_shell_power_shown(d)) power_flyout_close(d);   /* fx-powerdisp: no icon, no flyout */
     desk_shell_tray_damage(d,width);
     power_tooltip_damage(d,tip);
     d->sh.power_monitor_seconds = pp_timer(&d->sh.power_cfg,&d->sh.power_summary,PP_MONITOR);
@@ -2485,8 +2489,11 @@ int desk_shell_power_update(struct desktop *d, const struct ciuki_power_status *
     int width = desk_shell_tray_box(d).w;
     struct desk_box tip = d->sh.tooltip == 6 ? tooltip_box(d) : (struct desk_box){0};
     uint32_t lid = d->sh.power_status.version == CIUKI_POWER_VERSION ? d->sh.power_status.lid_open : CIUKI_POWER_UNKNOWN;
+    power_flyout_damage(d);   /* fx-powerdisp: the flyout follows the record */
     d->sh.power_status = *p; desk_shell_tray_damage(d,width);
     pp_summarize(p,&d->sh.power_summary);
+    if (!desk_shell_power_shown(d)) power_flyout_close(d);
+    power_flyout_damage(d);
     power_tooltip_damage(d,tip);
     /* G11: the power button (ACPI's coalesced request) and the lid run the
      * Advanced choices; Stand by falls back to Shut down where unqualified. */
@@ -2501,6 +2508,7 @@ int desk_shell_power_update(struct desktop *d, const struct ciuki_power_status *
 }
 #include "shell_notify.h"
 #include "shell_tray.h"
+#include "shell_power.inc"   /* fx-powerdisp */
 
 static void power_alarm(struct desktop *d, int kind)
 {
@@ -2808,28 +2816,9 @@ static void draw_tray(struct desktop *d, struct du_canvas *canvas)
     du_icon_blit(&c,notification.x,notification.y,desk_shell_icon("dialog-information",SH_TRAY_ICON_SIZE),SH_TRAY_ICON_SIZE,
                  d->sh.notify.visible_count || d->sh.notify.unread || d->sh.notify_history_open ? DU_ICON_NORMAL : DU_ICON_GHOST);
     nv_badge(d,&c,notification);   /* fx-notify: unread count */
-    if (desk_shell_power_shown(d)) {
-        const struct ciuki_power_status *p = &d->sh.power_status;
-        struct desk_box bi = desk_shell_tray_icon_box(d, SH_TRAY_POWER);
-        uint64_t full = 0, remaining = 0; unsigned unit = CIUKI_POWER_UNKNOWN, present = 0; int known = p->battery_count > 0;
-        for (unsigned i = 0; i < p->battery_count && i < CIUKI_POWER_BATTERIES; i++) {
-            const struct ciuki_power_battery *b = &p->batteries[i];
-            if (b->present == 0) continue; /* fx-18: an empty bay (APM CH bit 4) is not unknown charge */
-            present++;
-            if (b->present != 1 || b->unit > CIUKI_POWER_UNIT_PERCENT || !b->full || b->full == CIUKI_POWER_UNKNOWN || b->remaining == CIUKI_POWER_UNKNOWN ||
-                (unit != CIUKI_POWER_UNKNOWN && unit != b->unit)) { known = 0; break; }
-            unit = b->unit; full += b->full; remaining += b->remaining;
-        }
-        if (!present) known = 0;
-        unsigned percent = known && full ? (unsigned)(remaining * 100 / full) : 0;
-        if (percent > 100) percent = 100;
-        du_icon_blit(&c,bi.x,bi.y,desk_shell_icon(known && percent < 10 ? "battery-caution" : "battery",SH_TRAY_ICON_SIZE),SH_TRAY_ICON_SIZE,
-                     known ? DU_ICON_NORMAL : DU_ICON_DISABLED);
-        /* AC is separate from charge: '+' connected, '-' on battery (or APM
-         * backup power); unknown AC draws no glyph. ACPI and APM share this path. */
-        if (p->ac_online == 1 || p->ac_online == 0 || p->ac_online == CIUKI_POWER_AC_BACKUP)
-            du_text(&c,bi.x+9,bi.y+4,p->ac_online == 1 ? "+" : "-",desk_theme->topbar_text);
-    }
+    /* fx-powerdisp: the battery gauge (shell_power.h) replaces the Tango
+     * "battery" icon with its +/- mark: charge, alarm colours, plug, bolt. */
+    if (desk_shell_power_shown(d)) power_gauge(d,&c,desk_shell_tray_icon_box(d, SH_TRAY_POWER));
     if (d->sh.resources.visible) {
         /* G30: Tango "applications-system" with a level bar: green, amber (low) or red (critical). */
         struct desk_box ri = desk_shell_tray_icon_box(d, SH_TRAY_RESOURCES);
@@ -4896,7 +4885,9 @@ void desk_shell_overlay(struct desktop *d, struct desk_box clip)
     if (d->sh.volume_open) draw_volume(d, clip);
     if (d->sh.network_open) draw_network(d, clip);
     if (d->sh.media_open) draw_media(d,clip);
-    if (d->sh.tooltip && !d->sh.notify_history_open && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open && !d->sh.levels) draw_tooltip(d, clip);
+    if (d->sh.power_open) draw_power_flyout(d,clip);   /* fx-powerdisp */
+    if (osd_visible(d)) draw_osd(d,clip);
+    if (d->sh.tooltip && !d->sh.notify_history_open && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open && !d->sh.power_open && !d->sh.levels) draw_tooltip(d, clip);
     if(d->sh.text_editor && d->sh.text_editor->popup) {
         d->sh.text_editor->canvas=canvas(d,clip);du_draw_overlays(d->sh.text_editor);
     }
@@ -4921,8 +4912,10 @@ unsigned desk_shell_occluders(const struct desktop *d,struct desk_box *boxes)
     if(d->sh.volume_open)boxes[n++]=volume_popup(d);
     if(d->sh.network_open)boxes[n++]=network_popup(d);
     if(d->sh.media_open)boxes[n++]=media_popup(d);
+    if(d->sh.power_open)boxes[n++]=power_flyout(d);   /* fx-powerdisp */
+    if(osd_visible(d))boxes[n++]=osd_box(d);
     if(d->sh.tooltip && !d->sh.notify_history_open && !d->sh.volume_open &&
-       !d->sh.network_open && !d->sh.media_open && !d->sh.levels)boxes[n++]=tooltip_box(d);
+       !d->sh.network_open && !d->sh.media_open && !d->sh.power_open && !d->sh.levels)boxes[n++]=tooltip_box(d);
     if(d->sh.switcher)boxes[n++]=switcher_box(d);
     return n;
 }
@@ -4935,7 +4928,7 @@ unsigned desk_shell_occluders(const struct desktop *d,struct desk_box *boxes)
  * outline of the selected desktop icon follows the desktop's activation
  * (the list view's WM_SETFOCUS/WM_KILLFOCUS repaint). */
 static int tooltip_visible(const struct desktop *d)
-{ return d->sh.tooltip && !d->sh.notify_history_open && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open && !d->sh.levels; }
+{ return d->sh.tooltip && !d->sh.notify_history_open && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open && !d->sh.power_open && !d->sh.levels; }
 void desk_shell_reconcile(struct desktop *d)
 {
     bind_shell(d);
@@ -4963,6 +4956,8 @@ void desk_shell_reconcile(struct desktop *d)
     if (d->sh.notify_history_open) popups[SH_LEVELS+3]=outer(nv_history_box(d));
     for (unsigned k=0;k<d->sh.notify.visible_count && k<NC_VISIBLE;k++) popups[SH_LEVELS+5+k]=nv_outer(nv_box(d,k,NULL));   /* fx-notify: sliding panels */
     if (d->sh.switcher) popups[SH_LEVELS+4]=outer(switcher_box(d));
+    if (d->sh.power_open) popups[SH_LEVELS+9]=outer(power_flyout(d));   /* fx-powerdisp */
+    if (osd_visible(d)) popups[SH_LEVELS+10]=outer(osd_box(d));
     for (unsigned k=0;k<SH_OVERLAYS;k++) {
         if (memcmp(&popups[k],&d->popup_shown[k],sizeof(popups[k]))) { damage(d,d->popup_shown[k]); damage(d,popups[k]); }
         d->popup_shown[k]=popups[k];
@@ -6130,6 +6125,7 @@ int desk_shell_button(struct desktop *d, int button, int down)
             }
         }
         if (button == CIUKI_BUTTON_LEFT && d->sh.volume_drag) { d->sh.volume_drag = 0; return 1; }
+        if (button == CIUKI_BUTTON_LEFT && power_flyout_release(d)) return 1;   /* fx-powerdisp */
         return 0;
     }
     tooltip_hide(d);
@@ -6204,6 +6200,7 @@ int desk_shell_button(struct desktop *d, int button, int down)
             if (d->sh.network_open) damage(d,outer(network_popup(d)));
             if (d->sh.media_open) damage(d,outer(media_popup(d)));
             d->sh.volume_open=d->sh.network_open=d->sh.media_open=0;
+            power_flyout_close(d);   /* fx-powerdisp */
             desk_menu_open(d,SH_MENU_POWER_METER,x,y); return 1;
         }
         if (button==CIUKI_BUTTON_RIGHT) {
@@ -6219,6 +6216,7 @@ int desk_shell_button(struct desktop *d, int button, int down)
                 if (d->sh.network_open) damage(d,outer(network_popup(d)));
                 if (d->sh.media_open) damage(d,outer(media_popup(d)));
                 d->sh.volume_open=d->sh.network_open=d->sh.media_open=0;
+                power_flyout_close(d);   /* fx-powerdisp */
                 if (volume) { d->sh.menu_owner=-1; desk_menu_open(d,SH_MENU_TRAY_VOLUME,x,y); }
                 else if (clock) { d->sh.menu_owner=-2; desk_menu_open(d,SH_MENU_TASKBAR,x,y); }
                 else { d->sh.menu_owner=page; desk_menu_open(d,SH_MENU_TRAY_SETTINGS,x,y); }
@@ -6226,6 +6224,7 @@ int desk_shell_button(struct desktop *d, int button, int down)
             }
         }
     }
+    if (d->sh.power_open && power_flyout_press(d,x,y,button)) return 1;   /* fx-powerdisp */
     if (d->sh.media_open) {
         struct desk_box p=media_popup(d);
         if (desk_contains(p,x,y)) {
@@ -6273,9 +6272,10 @@ int desk_shell_button(struct desktop *d, int button, int down)
             return 1;
         }
         if (desk_contains(desk_shell_tray_icon_box(d, SH_TRAY_POWER),x,y) && button == CIUKI_BUTTON_LEFT) {
-            /* G11: Windows 98's meter: a click changes the power scheme. */
-            struct desk_box bi=desk_shell_tray_icon_box(d, SH_TRAY_POWER);
-            desk_menu_open(d,SH_MENU_POWER,bi.x,bi.y+bi.h);
+            /* fx-powerdisp: the battery flyout (each battery, source,
+             * brightness); its scheme row opens G11's scheme menu, which a
+             * click on the Windows 98 meter opened directly. */
+            power_flyout_toggle(d);
             return 1;
         }
         if (desk_contains(desk_shell_tray_icon_box(d, SH_TRAY_ACCESS),x,y) && button == CIUKI_BUTTON_LEFT) {   /* G25: the status indicator opens Accessibility Options */
@@ -6462,6 +6462,7 @@ void desk_shell_motion(struct desktop *d)
     }
     if (d->sh.band) band_update(d,x,y);
     if (d->sh.volume_drag) volume_set_from(d, y);
+    power_flyout_motion(d, x, y);   /* fx-powerdisp */
     nv_motion_update(d);   /* fx-notify: hover pauses a panel's timeout */
     for (int l = d->sh.levels - 1; l >= 0; l--) {
         struct sh_menu *m = &d->sh.menus[l];
@@ -6546,6 +6547,7 @@ int desk_shell_folder_click(struct desktop *d, int single)
 void desk_shell_tick(struct desktop *d)
 {
     if (!d->shell) return;
+    osd_tick(d);   /* fx-powerdisp: the brightness OSD's two seconds */
     /* The lease covers every shell pixel. Keep service/power recovery live,
      * and defer caret, hover, icon inventory and panel refresh until return.
      * Their retained deadlines are ignored by desktop_pause_ns as well. */
@@ -6637,7 +6639,7 @@ void desk_shell_tick(struct desktop *d)
         }
     }
     if (!d->sh.tooltip && d->sh.hover_since && target && !d->sh.notify_history_open &&
-        !d->sh.levels && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open &&
+        !d->sh.levels && !d->sh.volume_open && !d->sh.network_open && !d->sh.media_open && !d->sh.power_open &&
         d->now_ns>=d->sh.hover_since && d->now_ns-d->sh.hover_since>=600000000ull) {
         d->sh.tooltip=target; damage(d,tooltip_box(d));
     }
@@ -7637,6 +7639,7 @@ int desk_shell_key(struct desktop *d, int code, int value)
         if (value && code==DU_KEY_DOWN && d->sh.media_scroll+media_rows(d)<media_count(d)) { d->sh.media_scroll++; damage(d,outer(media_popup(d))); return 1; }
         if (value && code==DU_KEY_UP && d->sh.media_scroll) { d->sh.media_scroll--; damage(d,outer(media_popup(d))); return 1; }
     }
+    if (power_flyout_key(d, code, value)) return 1;   /* fx-powerdisp */
     if (d->sh.network_open && code == DU_KEY_ESC) { if (value) { d->sh.network_open = 0; damage(d, outer(network_popup(d))); } return 1; }
     if (code==0x130 || code==0x12e || code==0x120 ||
         (d->sh.volume_open && (code==DU_KEY_UP || code==DU_KEY_DOWN))) {

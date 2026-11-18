@@ -4,7 +4,7 @@
 #ifndef CIUKI_USER_POWER_H
 #define CIUKI_USER_POWER_H
 #include <ciuki/abi.h>
-#define __CIUKI_POWER_VERSION__ 2
+#define __CIUKI_POWER_VERSION__ 3
 /* action: CIUKI_POWER_REBOOT, CIUKI_POWER_OFF, CIUKI_POWER_QUERY,
  * CIUKI_POWER_STANDBY or CIUKI_POWER_CANCEL_STANDBY.
  * QUERY returns CIUKI_POWER_CAN_* and CIUKI_POWER_STOPPED/UNCERTAIN bits.
@@ -49,4 +49,13 @@ int ciuki_power_events(struct ciuki_power_events *events);
  * ciuki_power(CIUKI_POWER_STANDBY), ENOTSUP while QUERY lacks
  * CIUKI_POWER_CAN_STANDBY. */
 int ciuki_power_policy(struct ciuki_power_policy *policy);
+/* fx-powerdisp (version 3): the panel backlight. ciuki_backlight_get reads
+ * the cached record (any native client, no firmware call);
+ * ciuki_backlight_set queues `level` (0..levels-1) for the method's worker
+ * and returns at once with the record refreshed; -1 with errno ENOTSUP when
+ * the method cannot set (CIUKI_BACKLIGHT_CAN_SET clear: none, or the read-only
+ * ThinkPad NVRAM level), ERANGE outside the levels. Both initialize
+ * version/size. */
+int ciuki_backlight_get(struct ciuki_backlight *backlight);
+int ciuki_backlight_set(struct ciuki_backlight *backlight, uint32_t level);
 #endif

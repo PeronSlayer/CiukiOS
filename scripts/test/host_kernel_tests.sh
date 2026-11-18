@@ -469,6 +469,11 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/apm_t23_test.c" \
     "$root/src/kernel/core/apm.c" "$root/src/kernel/core/apm_ports.c" -o "$out/apm_t23_test"
 "$out/apm_t23_test"
+# fx-powerdisp: backlight model (Linux acpi_video.c/thinkpad_acpi.c sequences) and the call-73 record.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/backlight_test.c" \
+    "$root/src/kernel/core/backlight_model.c" -o "$out/backlight_test"
+"$out/backlight_test"
 # APM suspend-service owner: call-73 stop path as quiesce_dma, PIC/PIT/RTC resume.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/power_platform_test.c" \
@@ -954,15 +959,17 @@ if [[ ${1:-} == --dosvm ]]; then exit "$dosvm_status"; fi
 # F1 firmware queue: fake-time scheduler and the existing production VM fakes.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/fwqueue_test.c" \
-    "$root/src/kernel/core/apm.c" -o "$out/fwqueue_test"
+    "$root/src/kernel/core/apm.c" "$root/src/kernel/drivers/video/vesa/ddx.c" -o "$out/fwqueue_test"
 "$out/fwqueue_test"
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -DFWQUEUE_FIRMWARE_TEST -I "$root/src/kernel/include" \
-    "$root/tests/host/fwqueue_test.c" "$root/src/kernel/core/apm.c" -o "$out/fwqueue_firmware_test"
+    "$root/tests/host/fwqueue_test.c" "$root/src/kernel/core/apm.c" \
+    "$root/src/kernel/drivers/video/vesa/ddx.c" -o "$out/fwqueue_firmware_test"
 "$out/fwqueue_firmware_test"
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -DFWQUEUE_SERVICE_TEST -I "$root/src/kernel/include" \
-    "$root/tests/host/fwqueue_test.c" "$root/src/kernel/core/apm.c" -o "$out/fwqueue_service_test"
+    "$root/tests/host/fwqueue_test.c" "$root/src/kernel/core/apm.c" \
+    "$root/src/kernel/drivers/video/vesa/ddx.c" -o "$out/fwqueue_service_test"
 "$out/fwqueue_service_test"
 
 # sec-k01 H01: immutable production subjects and call-101 transactions.

@@ -41,10 +41,28 @@ void apm_port_window_build(struct apm_port_window *w, const struct apm_pm_blocks
     }
     add(w, 0x80, 1, APM_PORT_DELAY);
 }
+/* SMI_EN bits (Intel 290716-001 9.8.3.14; ciuki/smi.h names them). */
+#define SMI_EN_GBL_BIT 0x01u
+#define SMI_EN_EOS_BIT 0x02u
+#define SMI_EN_APMC_BIT 0x20u
+#define SMI_EN_BIOS_RLS_BIT 0x80u
+void apm_port_window_smi_en(struct apm_port_window *w, uint16_t chipset_base, uint32_t current)
+{
+    if (!w || !chipset_base || chipset_base > 0xffffu - 0x33u || w->count >= APM_PORT_RANGES) return;
+    unsigned at = w->count;
+    for (unsigned i = 0; i < w->count; i++)
+        if (w->ranges[i].kind == APM_PORT_CHIPSET && w->ranges[i].first == chipset_base) { at = i; break; }
+    if (at == w->count) return; /* only inside the qualified chipset window */
+    for (unsigned i = w->count; i > at; i--) w->ranges[i] = w->ranges[i - 1];
+    w->ranges[at] = (struct apm_port_range){(uint16_t)(chipset_base + 0x30), (uint16_t)(chipset_base + 0x33), APM_PORT_SMI_EN};
+    w->count++;
+    w->smi_en_allowed = (current & ~SMI_EN_BIOS_RLS_BIT) | SMI_EN_EOS_BIT;
+    w->smi_en_keep = current & (SMI_EN_GBL_BIT | SMI_EN_APMC_BIT);
+}
 const char *apm_port_kind_name(uint8_t kind)
 {
     static const char *const names[] = {"none", "apmc", "pm1_evt", "pm1_cnt", "pm2_cnt",
-                                        "pm_tmr", "gpe", "chipset", "delay"};
+                                        "pm_tmr", "gpe", "chipset", "delay", "smi_en"};
     return kind < sizeof(names) / sizeof(names[0]) ? names[kind] : "none";
 }
 enum apm_port_verdict apm_port_check(const struct apm_port_window *w, uint16_t port, unsigned width,
@@ -82,6 +100,17 @@ enum apm_port_verdict apm_port_check(const struct apm_port_window *w, uint16_t p
             break;
         case APM_PORT_PM_TMR: case APM_PORT_CHIPSET:
             if (write) { v = APM_PORT_DENY; why = "read_only"; }
+            break;
+        case APM_PORT_SMI_EN:
+            if (write) {
+                uint32_t written = 0, mask = 0, offset = port - r->first;
+                for (unsigned b = 0; b < width; b++) {
+                    written |= ((value >> (8 * b)) & 0xffu) << (8 * (offset + b));
+                    mask |= 0xffu << (8 * (offset + b));
+                }
+                if (written & ~w->smi_en_allowed) { v = APM_PORT_DENY; why = "smi_en_set"; }
+                else if (~written & mask & w->smi_en_keep) { v = APM_PORT_DENY; why = "smi_en_clear"; }
+            }
             break;
         case APM_PORT_DELAY: v = APM_PORT_ABSORB; break;
         default: break;

@@ -962,14 +962,16 @@ static inline void desk_track_sources(struct desktop *d)
         x->mouse_stamp=++x->tracking_serial;
     }
 }
-/* Win98's meter is a battery gauge: no battery (desktop PC, QEMU), no icon.
+/* Win98's meter is a battery gauge: no battery bay (desktop PC, QEMU), no
+ * icon. fx-powerdisp: a portable whose bays are all empty (running on AC
+ * with the battery removed) keeps the icon while "Show power meter on
+ * taskbar" is set: the gauge then shows the plug and an empty body.
  * Inline so the tray geometry (compositor.c) and the painter share one rule. */
 static inline int desk_shell_power_shown(const struct desktop *d)
 {
     const struct ciuki_power_status *p=&d->sh.power_status;
     if (p->version != CIUKI_POWER_VERSION || d->sh.power_meter_hidden) return 0;
-    for (unsigned i=0;i<p->battery_count && i<CIUKI_POWER_BATTERIES;i++) if (p->batteries[i].present!=0) return 1;
-    return 0;
+    return p->battery_count > 0 && p->battery_count <= CIUKI_POWER_BATTERIES;
 }
 /* Worker publication only; never inspect live shell state from a worker. */
 static inline void desk_wake(struct desktop *d)

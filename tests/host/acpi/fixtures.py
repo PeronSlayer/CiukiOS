@@ -122,7 +122,7 @@ def generate(out):
                      'ec-events', 'ec-timeout', 'route', 'enable-timeout', 'rollback',
                      'init-failure', 'pts-failure', 'storm', 'thermal-change', 'global-lock',
                      'gpe-loop', 'shared-power', 'critical-battery', 'lid-open', 'battery-limit', 'eisa-button', 'cid-button', 'already-enabled',
-                     'provider-busy', 't23-legacy', 'tzp-poll', 'tzp-zero', 'tzp-ec', 'sleep-button', 's1', 's1-timeout', 's1-pts-failure', 's3', 's3-timeout', 's3-vector-failure', 's4', 's4-timeout', 's4-no-bios', 's4-legacy', 's4-enable-timeout')
+                     'provider-busy', 't23-legacy', 'video', 'video-index', 'video-none', 'tzp-poll', 'tzp-zero', 'tzp-ec', 'sleep-button', 's1', 's1-timeout', 's1-pts-failure', 's3', 's3-timeout', 's3-vector-failure', 's4', 's4-timeout', 's4-no-bios', 's4-legacy', 's4-enable-timeout')
     for case in runtime_cases:
         battery_info = [integer(2 if case == 'unit' else 0), integer(6000), integer(5000), integer(1), integer(11000),
                         integer(500), integer(100), integer(1), integer(1)] + [string('fixture')] * 4
@@ -150,6 +150,26 @@ def generate(out):
             sb += device('EC00', name('_HID',string('PNP0C09')) + name('_CRS',buffer(crs)) + name('_GPE',integer(1)) +
                          region + field + method('_Q42', b'\x86\\\x2e_SB_PWRB\x0a\x80') + method('READ',b'\xa4REG0'))
         if case == 'init-failure': sb += device('BAD0', method('_INI',pkg(b'\xa2',b'\x01\xa3')))
+        if case.startswith('video'):
+            # fx-powerdisp: ACPI Appendix B display adapter with _DOS and an
+            # LCD output (_ADR 0110h) with _BCL/_BCM/_BQC, shaped like the
+            # 2000-2004 laptop DSDTs Linux's acpi_video.c serves: _BCL[0]
+            # AC level, [1] battery level, then the levels. HKUP/HKDN raise
+            # the brightness-key notifications 0x86/0x87 on the output.
+            lcd_path = b'\\\x2f\x03_SB_VID_LCD0'
+            if case == 'video-index':
+                bcl = [100, 50] + [10 * i for i in range(1, 11)]
+                # _BCM: BRTV = Arg0; BIDX = Arg0 / 10 - 1 (the index _BQC returns).
+                bcm = b'\x70\x68\\BRTV' + b'\x78\x68' + integer(10) + b'\x00' + b'\\BIDX' + b'\x74\\BIDX\x01\\BIDX'
+                bqc = method('_BQC', b'\xa4\\BIDX')
+            else:
+                bcl = [100, 50, 10, 20, 30, 50, 70, 100]
+                bcm = b'\x70\x68\\BRTV'
+                bqc = method('_BQC', b'\xa4\\BRTV')
+            out_body = name('_ADR', integer(0x110)) + name('_BCL', package([integer(v) for v in bcl]))
+            if case != 'video-none': out_body += pkg(b'\x14', b'_BCM\x01' + bcm) + bqc
+            out_body += method('HKUP', b'\x86' + lcd_path + b'\x0a\x86') + method('HKDN', b'\x86' + lcd_path + b'\x0a\x87')
+            sb += device('VID_', name('_ADR', integer(0x00020000)) + pkg(b'\x14', b'_DOS\x01\x70\x68\\DOSV') + device('LCD0', out_body))
         thermal = name('_TMP', integer(3200))
         # fx-3 follow-up 2: _TZP present (5 s), zero, absent (other cases);
         # tzp-ec: _TMP reads the EC (Return((\_SB.EC00.REG0 * 10) + 2732)) and asks for 1 s.
@@ -183,6 +203,8 @@ def generate(out):
                 aml += pkg(b'\x14',('_'+event).encode()+b'\x01'+body)
         pts = pkg(b'\xa2',b'\x01\xa3') if case in ('pts-failure','s1-pts-failure') else b'\x70\x68\\PTSV'
         aml += name('\\PTSV',integer(0)) + pkg(b'\x14',b'_PTS\x01'+pts)
+        if case.startswith('video'):
+            aml += name('\\DOSV',integer(7)) + name('\\BRTV',integer(30)) + name('\\BIDX',integer(2))
         aml += scope(b'\\_GPE',method('_L00',pkg(b'\xa2',b'\x01\xa3') if case == 'gpe-loop' else b'\x86\\\x2e_SB_PWRB\x0a\x80'))
         image = bytearray(0x100000)
         dsdt = sdt('DSDT',aml); image[0x10000:0x10000+len(dsdt)] = dsdt

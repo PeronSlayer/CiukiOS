@@ -581,6 +581,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DISPLAY, "Bold | Grassetto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Brick | Mattone"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Bricks | Mattoni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DISPLAY, "Brightness... | Luminosità..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Browse... | Sfoglia..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Built-in schemes cannot be deleted. | Impossibile eliminare le combinazioni predefinite."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DISPLAY, "Buttons | Pulsanti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1626,6 +1627,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_POWER, "Save As... | Salva..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Save Scheme | Salva combinazione"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Save this power scheme as: | Salva la combinazione di risparmio energia come:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_POWER, "Screen brightness: | Luminosità schermo:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Set off critical battery alarm when power level reaches: | Attiva l'allarme di batteria in esaurimento al raggiungimento del livello:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Set off low battery alarm when power level reaches: | Attiva l'allarme di batteria scarica al raggiungimento del livello:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Settings for %s power scheme | Impostazioni per la combinazione %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1641,6 +1643,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_POWER, "Stand by | Standby"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "System standby: | Standby del sistema:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "The battery values apply now: the computer runs on batteries. | Sono in uso i valori per la batteria: il computer è alimentato a batteria."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_POWER, "The brightness could not be changed. | Impossibile modificare la luminosità."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "The plugged-in values apply now: the computer runs on AC power. | Sono in uso i valori per l'alimentazione da rete: il computer è collegato alla rete elettrica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "This computer can stand by. | Il computer supporta lo standby."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Total battery power remaining: %d%% (%d hr %02d min)%s | Carica residua totale della batteria: %d%% (%d h %02d min)%s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1650,6 +1653,8 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_POWER, "Turn off monitor: | Spegni monitor:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Type a new name of 1 to 31 characters, without , or =. | Digitare un nuovo nome da 1 a 31 caratteri, senza , o =."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Unknown | Sconosciuto"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_POWER, "Use Fn+Home and Fn+End to change the brightness. | Usare Fn+Home e Fn+Fine per regolare la luminosità."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_POWER, "Use the computer's brightness keys to change the brightness. | Usare i tasti della luminosità del computer per regolarla."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Uses the logged-on profile password. FAT files remain shared. | Usa la password del profilo connesso. I file FAT restano condivisi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "Uses your account password; locked before the computer stands by. | Usa la password dell'account; il computer viene bloccato prima dello standby."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_POWER, "When I close the lid of my portable computer: | Quando si chiude il coperchio del computer portatile:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
