@@ -398,6 +398,17 @@ structure. Windows 9x thread blocks differed beyond `NT_TIB`; any title that
 depends on a 9x-only field MUST be handled by a named shim after the
 difference has been established (see "Sources").
 
+**[F5]** The TEB bytes `0xF10`–`0xFFF` (the NT 5.x fields after the TLS
+slots: `TlsLinks`, `ReservedForNtRpc` at `0xF1C`, `ReservedForOle` at `0xF80`,
+`TlsExpansionSlots` at `0xF94`) MUST stay zero-initialised and untouched by
+the core DLLs: the reused Wine DLLs keep per-thread data there (rpcrt4's
+thread data, combase's apartment data). The core's private extension
+(`CoreTlsGeneration`, `CoreSocketError`, `CoreFilterDepth`, `CoreDebug`)
+starts at `0x1000` (`_Static_assert` in `sdk/win32/include/w32/ntdll.h`;
+fx-inst-ikernel: it began at `0xF10`, so a TLS generation word aliased
+`ReservedForNtRpc` and rpcrt4 faulted in its first outgoing call once TLS
+slot 3 had been used).
+
 **[F5]** Thread creation MUST reserve the stack from the PE header
 (`SizeOfStackReserve`, default 1 MiB, rounded to 64 KiB) or from the
 `CreateThread` argument, commit `SizeOfStackCommit` plus one guard page, and

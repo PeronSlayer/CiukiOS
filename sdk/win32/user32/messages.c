@@ -608,10 +608,16 @@ LRESULT W32API DispatchMessageA(const MSG *m) {
 DWORD W32API MsgWaitForMultipleObjectsEx(DWORD n, const HANDLE *handles,
                                          DWORD ms, DWORD mask, DWORD flags) {
   U32_GUARD;
-  if (n > 63 || (n && !handles) || (mask & ~QS_ALLINPUT) || (flags & ~7u)) {
+  if (n > 63 || (n && !handles) || (mask & ~(QS_ALLINPUT | QS_ALLPOSTMESSAGE)) || (flags & ~7u)) {
     u32_fail(87);
     return W32_WAIT_FAILED;
   }
+  /* fx-inst-ikernel: COM's single-threaded apartment waits with
+   * QS_SENDMESSAGE | QS_ALLPOSTMESSAGE | QS_PAINT (Wine 10.0 combase.c
+   * CoWaitForMultipleHandles); refusing the bit failed every outgoing
+   * cross-process call of an STA client with E_INVALIDARG. */
+  if (mask & QS_ALLPOSTMESSAGE)
+    mask = (mask & ~QS_ALLPOSTMESSAGE) | QS_POSTMESSAGE;
   DWORD values[63];
   for (UINT i = 0; i < n; i++)
     values[i] = U32_PTR(handles[i]);
@@ -683,10 +689,20 @@ DWORD W32API GetQueueStatus(UINT mask) {
     return 0;
   u32_pump();
   u32_mark();
+  UINT all_post = mask & QS_ALLPOSTMESSAGE, requested = mask;
+  if (all_post)
+    mask = (mask & ~QS_ALLPOSTMESSAGE) | QS_POSTMESSAGE;
   struct ciuki_w32_message_args a = {.action = W32_MSG_STATUS, .bits = mask};
   if (mask & ~QS_ALLINPUT || !u32_message(&a))
     return 0;
-  return ((a.result & mask) << 16) | (a.message.wparam & mask);
+  DWORD now = a.result & mask, added = a.message.wparam & mask;
+  if (all_post) {   /* QS_ALLPOSTMESSAGE reports a posted message as such */
+    now |= now & QS_POSTMESSAGE ? QS_ALLPOSTMESSAGE : 0;
+    added |= added & QS_POSTMESSAGE ? QS_ALLPOSTMESSAGE : 0;
+    now &= requested;
+    added &= requested;
+  }
+  return (now << 16) | added;
 }
 BOOL W32API WaitMessage(void) {
   U32_GUARD;

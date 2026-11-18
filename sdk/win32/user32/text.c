@@ -196,6 +196,31 @@ char *W32API CharNextA(const char *s) {
 char *W32API CharPrevA(const char *start, const char *s) {
   return (char *)(s > start ? s - 1 : start);
 }
+/* fx-inst-ikernel: the code-page forms, as Wine 10.0 dlls/kernelbase/
+ * string.c CharNextExA/CharPrevExA (USER32 forwards them there; Windows 98
+ * USER32 exports both, Microsoft "CharNextExA", "CharPrevExA"): a lead byte
+ * of the given DBCS code page and its trail byte form one character.
+ * InstallShield's self-extracting launcher imports CharNextExA. */
+BOOL W32API IsDBCSLeadByteEx(DWORD, uint8_t);
+char *W32API CharNextExA(uint16_t codepage, const char *s, DWORD flags) {
+  (void)flags;
+  if (!s || !*s)
+    return (char *)s;
+  if (IsDBCSLeadByteEx(codepage, (uint8_t)s[0]) && s[1])
+    return (char *)(s + 2);
+  return (char *)(s + 1);
+}
+char *W32API CharPrevExA(uint16_t codepage, const char *start, const char *s, DWORD flags) {
+  if (!start)
+    return (char *)start;
+  while (*start && start < s) {
+    const char *next = CharNextExA(codepage, start, flags);
+    if (next >= s)
+      break;
+    start = next;
+  }
+  return (char *)start;
+}
 WCHAR *W32API CharNextW(const WCHAR *s) {
   return (WCHAR *)(s && *s ? s + 1 : s);
 }

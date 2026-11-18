@@ -265,8 +265,8 @@ Wine `b073859675060c9211fcbccfd90e4e87520dc2c2`, archive SHA-256 `c5e0b3f5f7efaf
 | comdlg32.dll | `0x74120000` | 999,424 | 999,424 | 244 | 2 | 1,258 | `fc0abf6318de3dc1` | reused, qualified (staged builtin) |
 | shell32.dll | `0x74220000` | 3,293,184 | 3,293,184 | 804 | 3 | 3,490 | `4774e9f60c15c7ec` | reused, qualified (staged builtin) |
 | shlwapi.dll | `0x74550000` | 352,256 | 352,256 | 86 | 3 | 83 | `5adf31e74026c1f4` | reused, qualified (staged builtin) |
-| ole32.dll | `0x745b0000` | 630,784 | 630,784 | 154 | 2 | 70 | `ea605b124f259945` | reused, qualified (staged builtin) |
-| combase.dll | `0x74650000` | 266,240 | 266,240 | 65 | 3 | 0 | `3dfe7a238ec51b63` | reused, qualified (staged builtin) |
+| ole32.dll | `0x745b0000` | 630,784 | 630,784 | 154 | 2 | 70 | `75aad80d0db7743f` | reused, qualified (staged builtin) |
+| combase.dll | `0x74650000` | 266,240 | 266,240 | 65 | 3 | 0 | `f48abbf583e6042e` | reused, qualified (staged builtin) |
 | oleaut32.dll | `0x746a0000` | 540,672 | 659,456 | 132 | 31 | 53 | `98da69c3fce2f19b` | reused, qualified (staged builtin) |
 | rpcrt4.dll | `0x74750000` | 434,176 | 434,176 | 106 | 3 | 3 | `aae0ef02feb035e2` | reused, qualified (staged builtin) |
 | riched20.dll | `0x747c0000` | 405,504 | 417,792 | 99 | 7 | 25 | `4711e2afd270b7ed` | reused, qualified (staged builtin) |
@@ -312,6 +312,8 @@ Wine `b073859675060c9211fcbccfd90e4e87520dc2c2`, archive SHA-256 `c5e0b3f5f7efaf
 | `0023-comdlg32-fd31-folder-tree.patch` | `74d0f5ccd0b4365d` |
 | `0024-riched20-unicode-class.patch` | `ef8ab7ed898b1be8` |
 | `0025-actxprxy-msvcrt.patch` | `90903b770f5d4dfc` |
+| `0040-combase-apartment-ipid-tag.patch` | `ca2727e82b066e19` |
+| `0041-ole32-classfactory-lockserver.patch` | `d583298522e78fff` |
 
 `0006-shell32-icon-trim.json` (resource filter): 430 icon images (1,776,519 bytes) in, 235 (357,298 bytes) out.
 
@@ -494,44 +496,44 @@ Wine 10.0 `dlls/*/tests` programs (test-runtime imports missing from the core ar
 | Unit | Outcome | Executed | Failures | Skipped | Failed checks reported | ENOSYS kernel operations |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | comctl32:animate | timeout | - | - | - | 3 | - |
-| comctl32:button | completed | 0 | 0 | 1 | 0 | 0x00000002×1, 0x00000006×2, 0x00000100×2, 0x00000109×4, 0x0000010a×2 |
-| comctl32:combo | completed | 1 | 1 | 0 | 1 | 0x00000002×21, 0x00000006×2, 0x00000100×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
-| comctl32:datetime | completed | 151 | 104 | 1 | 104 | 0x00000002×20, 0x00000006×3, 0x00000100×2, 0x00000109×8, 0x0000010a×5, 0x00000200×1 |
-| comctl32:edit | completed | 0 | 0 | 1 | 0 | 0x00000002×1, 0x00000006×2, 0x00000100×2, 0x00000109×4, 0x0000010a×2 |
-| comctl32:header | completed | 1 | 1 | 0 | 1 | 0x00000002×25, 0x00000006×2, 0x00000100×2, 0x00000109×23, 0x0000010a×2, 0x00000200×1 |
-| comctl32:imagelist | completed | 4973 | 0 | 1 | 0 | 0x00000002×41, 0x00000006×2, 0x00000100×2, 0x00000109×23, 0x0000010a×2, 0x00000200×1 |
-| comctl32:ipaddress | completed | 28 | 24 | 2 | 24 | 0x00000002×20, 0x00000006×2, 0x00000100×2, 0x00000109×6, 0x0000010a×2, 0x00000200×1 |
-| comctl32:listbox | completed | 0 | 0 | 1 | 0 | 0x00000002×1, 0x00000006×2, 0x00000100×2, 0x00000109×4, 0x0000010a×2 |
-| comctl32:listview | crashed c0000094 | - | - | - | 325 | 0x00000002×20, 0x00000006×2, 0x00000109×22, 0x0000010a×1, 0x00000200×1 |
+| comctl32:button | completed | 0 | 0 | 1 | 0 | 0x00000002×1, 0x00000006×2, 0x00000109×4, 0x0000010a×2 |
+| comctl32:combo | completed | 1 | 1 | 0 | 1 | 0x00000002×21, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
+| comctl32:datetime | completed | 151 | 104 | 1 | 104 | 0x00000002×20, 0x00000006×3, 0x00000109×8, 0x0000010a×5, 0x00000200×1 |
+| comctl32:edit | completed | 0 | 0 | 1 | 0 | 0x00000002×1, 0x00000006×2, 0x00000109×4, 0x0000010a×2 |
+| comctl32:header | completed | 1 | 1 | 0 | 1 | 0x00000002×25, 0x00000006×2, 0x00000109×24, 0x0000010a×2, 0x00000200×1 |
+| comctl32:imagelist | completed | 4973 | 0 | 1 | 0 | 0x00000002×41, 0x00000006×2, 0x00000109×24, 0x0000010a×2, 0x00000200×1 |
+| comctl32:ipaddress | completed | 28 | 24 | 2 | 24 | 0x00000002×20, 0x00000006×2, 0x00000109×6, 0x0000010a×2, 0x00000200×1 |
+| comctl32:listbox | completed | 0 | 0 | 1 | 0 | 0x00000002×1, 0x00000006×2, 0x00000109×4, 0x0000010a×2 |
+| comctl32:listview | crashed c0000094 | - | - | - | 325 | 0x00000002×20, 0x00000006×2, 0x00000109×23, 0x0000010a×1, 0x00000200×1 |
 | comctl32:misc | timeout | - | - | - | 42 | - |
-| comctl32:monthcal | completed-then-faulted | 395 | 281 | 3 | 281 | 0x00000002×20, 0x00000006×2, 0x00000100×2, 0x00000109×25, 0x0000010a×9, 0x00000200×1 |
-| comctl32:pager | completed-then-faulted | 708 | 379 | 0 | 379 | 0x00000002×20, 0x00000006×160, 0x00000100×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
+| comctl32:monthcal | completed-then-faulted | 395 | 281 | 3 | 281 | 0x00000002×20, 0x00000006×2, 0x00000109×26, 0x0000010a×9, 0x00000200×1 |
+| comctl32:pager | completed-then-faulted | 708 | 379 | 0 | 379 | 0x00000002×20, 0x00000006×160, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
 | comctl32:progress | timeout | - | - | - | 3 | - |
 | comctl32:propsheet | timeout | - | - | - | 5 | - |
 | comctl32:rebar | timeout | - | - | - | 16 | - |
-| comctl32:static | completed | 0 | 0 | 1 | 0 | 0x00000002×1, 0x00000006×2, 0x00000100×2, 0x00000109×4, 0x0000010a×2 |
-| comctl32:status | completed-then-faulted | 509 | 476 | 1 | 476 | 0x00000002×24, 0x00000006×3, 0x00000100×2, 0x00000109×22, 0x0000010a×2, 0x00000200×1 |
-| comctl32:tab | crashed c0000005 | - | - | - | 3691 | 0x00000002×96, 0x00000006×2, 0x00000109×34, 0x0000010a×1, 0x00000200×1 |
-| comctl32:toolbar | completed-then-faulted | 979 | 657 | 5 | 657 | 0x00000002×21, 0x00000006×2, 0x00000100×2, 0x00000109×23, 0x0000010a×2, 0x00000200×1 |
+| comctl32:static | completed | 0 | 0 | 1 | 0 | 0x00000002×1, 0x00000006×2, 0x00000109×4, 0x0000010a×2 |
+| comctl32:status | completed-then-faulted | 509 | 476 | 1 | 476 | 0x00000002×24, 0x00000006×3, 0x00000109×23, 0x0000010a×2, 0x00000200×1 |
+| comctl32:tab | crashed c0000005 | - | - | - | 3690 | 0x00000002×96, 0x00000006×2, 0x00000109×35, 0x0000010a×1, 0x00000200×2 |
+| comctl32:toolbar | completed-then-faulted | 979 | 657 | 5 | 657 | 0x00000002×21, 0x00000006×2, 0x00000109×24, 0x0000010a×2, 0x00000200×1 |
 | comctl32:tooltips | timeout | - | - | - | 6 | - |
-| comctl32:trackbar | completed | 1 | 1 | 1 | 1 | 0x00000002×20, 0x00000006×2, 0x00000100×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
-| comctl32:treeview | completed | 1 | 1 | 0 | 1 | 0x00000002×21, 0x00000006×2, 0x00000100×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
-| comctl32:updown | completed | 125 | 89 | 2 | 89 | 0x00000002×20, 0x00000006×2, 0x00000100×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
-| comdlg32:filedlg | crashed c0000005 | - | - | - | 0 | 0x00000002×32, 0x00000006×3, 0x00000109×32, 0x0000010a×1, 0x00000200×1 |
-| comdlg32:finddlg | completed | 43 | 18 | 0 | 18 | 0x00000002×20, 0x00000006×2, 0x00000100×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
-| comdlg32:fontdlg | completed | 8 | 5 | 1 | 5 | 0x00000002×25, 0x00000006×2, 0x00000100×2, 0x00000109×26, 0x0000010a×2, 0x00000200×1 |
-| comdlg32:printdlg | completed | 15 | 0 | 4 | 0 | 0x00000002×21, 0x00000006×2, 0x00000100×2, 0x00000109×10, 0x0000010a×2, 0x00000200×1 |
+| comctl32:trackbar | completed | 1 | 1 | 1 | 1 | 0x00000002×20, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
+| comctl32:treeview | completed | 1 | 1 | 0 | 1 | 0x00000002×21, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
+| comctl32:updown | completed | 125 | 89 | 2 | 89 | 0x00000002×20, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
+| comdlg32:filedlg | crashed c0000005 | - | - | - | 0 | 0x00000002×32, 0x00000006×3, 0x00000109×33, 0x0000010a×1, 0x00000200×1 |
+| comdlg32:finddlg | completed | 43 | 18 | 0 | 18 | 0x00000002×20, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
+| comdlg32:fontdlg | completed | 8 | 5 | 1 | 5 | 0x00000002×25, 0x00000006×2, 0x00000109×27, 0x0000010a×2, 0x00000200×1 |
+| comdlg32:printdlg | completed | 15 | 0 | 4 | 0 | 0x00000002×21, 0x00000006×2, 0x00000109×10, 0x0000010a×2, 0x00000200×1 |
 | ole32:compobj | crashed c0000005 | - | - | - | 35 | 0x00000002×1, 0x00000006×21, 0x0000000a×3, 0x00000100×4, 0x00000101×3, 0x00000109×14, 0x0000010a×1, 0x0000010b×1 |
 | ole32:ole2 | crashed c0000005 | - | - | - | 1 | 0x00000002×2, 0x00000006×2, 0x00000109×4, 0x0000010a×1 |
-| riched20:editor | crashed c0000005 | - | - | - | 1663 | 0x00000002×9, 0x00000006×18, 0x00000101×48, 0x00000109×30, 0x0000010a×1, 0x00000200×2 |
+| riched20:editor | crashed c0000005 | - | - | - | 1663 | 0x00000002×9, 0x00000006×18, 0x00000101×48, 0x00000109×31, 0x0000010a×1, 0x00000200×2 |
 | riched20:richole | crashed c0000005 | - | - | - | 2 | 0x00000002×1, 0x00000006×3, 0x00000109×4, 0x0000010a×1 |
-| riched20:txtsrv | completed | 213 | 13 | 0 | 13 | 0x00000002×33, 0x00000006×5, 0x00000100×2, 0x00000109×63, 0x0000010a×2 |
-| shell32:brsfolder | completed | 1 | 1 | 4 | 1 | 0x00000002×1, 0x00000006×3, 0x00000100×2, 0x00000109×7, 0x0000010a×2 |
+| riched20:txtsrv | completed | 213 | 13 | 0 | 13 | 0x00000002×33, 0x00000006×5, 0x00000109×64, 0x0000010a×2 |
+| shell32:brsfolder | completed | 1 | 1 | 4 | 1 | 0x00000002×1, 0x00000006×3, 0x00000109×7, 0x0000010a×2 |
 | shell32:shelllink | crashed c0000005 | - | - | - | 22 | 0x00000002×1, 0x00000006×2, 0x00000100×2, 0x00000109×18, 0x0000010a×1 |
 | shell32:shellole | crashed c0000005 | - | - | - | 18 | 0x00000002×1, 0x00000006×3, 0x0000000a×2, 0x00000100×2, 0x00000101×4, 0x00000109×4, 0x0000010a×1 |
-| shell32:shellpath | completed | 0 | 0 | 0 | 0 | 0x00000002×1, 0x00000006×2, 0x00000100×2, 0x00000109×4, 0x0000010a×2 |
-| shell32:shlexec | exited | - | - | - | 2 | 0x00000002×1, 0x00000006×4, 0x00000100×2, 0x00000109×9, 0x0000010a×2 |
-| shell32:shlfileop | crashed c0000005 | - | - | - | 806 | 0x00000002×62, 0x00000006×7, 0x00000100×439, 0x00000109×4071, 0x0000010a×1, 0x00000200×1 |
+| shell32:shellpath | completed | 0 | 0 | 0 | 0 | 0x00000002×1, 0x00000006×2, 0x00000109×4, 0x0000010a×2 |
+| shell32:shlexec | exited | - | - | - | 2 | 0x00000002×1, 0x00000006×4, 0x00000109×9, 0x0000010a×2 |
+| shell32:shlfileop | crashed c0000005 | - | - | - | 809 | 0x00000002×34, 0x00000006×7, 0x00000100×439, 0x00000109×4062, 0x0000010a×1, 0x00000200×1 |
 | shell32:shlfolder | crashed c0000005 | - | - | - | 0 | 0x00000002×1, 0x00000006×3, 0x00000109×3, 0x0000010a×1 |
 | shell32:systray | timeout | - | - | - | 9 | - |
 
@@ -544,7 +546,7 @@ Surface: the 96 MSVCRT functions the reused DLLs import.
 | Candidate | Bytes | Pages (model) | Surface covered | Notes |
 | --- | ---: | ---: | ---: | --- |
 | Wine 10.0 `msvcrt.dll` PE | 606,208 file, 614,400 SizeOfImage | 153 (148 seed + 5 COW) | 96/96 | 1290 exported names, MSVCRT ABI |
-| CiukiOS newlib port (SDK `libc.a` `e385e386f329037a`) | 104,942 text + 460 data | 27 | 81/96 | missing: __iob_func, _assert, _create_locale, _findclose, _free_locale, _ltow, _scprintf, _snwprintf_l, _wcslwr, _wfindfirst, _wfindnext, _wfopen, _wgetenv, _wopen, wcscpy_s; no MSVCRT ABI |
+| CiukiOS newlib port (SDK `libc.a` `516e7020e4a16c3a`) | 104,958 text + 460 data | 27 | 81/96 | missing: __iob_func, _assert, _create_locale, _findclose, _free_locale, _ltow, _scprintf, _snwprintf_l, _wcslwr, _wfindfirst, _wfindnext, _wfopen, _wgetenv, _wopen, wcscpy_s; no MSVCRT ABI |
 
 Wine side: actual PE and section-store model. Newlib side: static CiukiOS SDK ELF with every covered surface function referenced, --gc-sections, minus an empty program; MSVCRT ABI glue (FILE/_iob layout, _errno, locale, SEH/C++ EH, startup) not included.
 

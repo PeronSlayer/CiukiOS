@@ -168,7 +168,8 @@ def build(out, base, flags):
         'MultiByteToWideChar':24,'WideCharToMultiByte':32,'GetOEMCP':0,
         'CreateFileA':28,'ReadFile':20,'WriteFile':20,'FlushFileBuffers':4,'DeleteFileA':4,'GetFileSize':8,'CloseHandle':4,'FindResourceA':12,'FindResourceW':12,'LoadResource':8,'SizeofResource':8,'GetProcAddress':8,'GetModuleHandleA':4,'LoadLibraryA':4,
         'GetUserDefaultUILanguage':0,  # fx-l10n: USER's own texts (ui_text.h)
-        'GetEnvironmentVariableA':12}  # fx-settings-save-2: the user's desktop.cfg (runtime.c)
+        'GetEnvironmentVariableA':12,  # fx-settings-save-2: the user's desktop.cfg (runtime.c)
+        'IsDBCSLeadByteEx':8}  # fx-inst-ikernel: CharNextExA/CharPrevExA (text.c)
     imp=objdir/'kernel32.def';imp.write_text('LIBRARY kernel32.dll\nEXPORTS\n'+''.join(f' {n}@{a}\n' for n,a in kernel_imports.items()))
     lib=objdir/'kernel32.lib';subprocess.run(['llvm-dlltool','-m','i386','-k','-d',str(imp),'-l',str(lib)],check=True)
     rc=objdir/'version.rc';rc.write_text((out/'generated/user32.rc').read_text().replace('CiukiOS placeholder user32.dll','CiukiOS USER core') + '\n' + (ROOT/'sdk/win32/user32/editmenu.rc').read_text())

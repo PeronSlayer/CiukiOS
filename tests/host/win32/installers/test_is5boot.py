@@ -259,7 +259,10 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
                 self.sessions.append(result)
                 return result
 
-        def start(self, image, command, cwd='C:\\WINDOWS\\TEMP', flags=0):
+        def start(self, image, command, cwd='C:\\WINDOWS\\TEMP', flags=0, desktop=True):
+            # Every child gets the game-exec desktop here (a program on the
+            # image's desktop starts its children there too); `desktop` is
+            # the base Services.start keyword a spawn passes (fx-instcensus).
             source = Session(self, 0, cwd).path(image)
             with source.open('rb') as f:
                 dos = f.read(64)
@@ -302,7 +305,27 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
     target = service.root / 'C/System/Win32/is5boot.exe'
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(helper, target)
+    stage_upper_files(service.root)
     return service
+
+
+def stage_upper_files(root):
+    """fx-inst-ikernel: the reused Wine files the image puts in C:\\WINDOWS\\SYSTEM
+    (scripts/build_image staging: RPCSS.EXE, STDOLE2.TLB, STDOLE32.TLB), so
+    out-of-process COM and typelib marshalling find them as on the image."""
+    from scripts.win32 import upper_dlls
+    from tests.host.win32.wine import test_wine_upper as upper
+    staged = Path(root) / 'upper-staged'
+    staged.mkdir(exist_ok=True)
+    try:
+        files = {**upper_dlls.stage_programs(staged, upper.BUILD / 'pe')[0],
+                 **upper_dlls.stage_typelibs(staged, upper.BUILD / 'pe')}
+        for install, source in files.items():
+            destination = Path(root) / 'C' / install.lstrip('/')
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, destination)
+    finally:
+        shutil.rmtree(staged, ignore_errors=True)
 
 
 def dialog_shown(service, process):

@@ -67,7 +67,7 @@ static void files(void){
         if(action==W32_F_CHDIR)assert(a.error==3); /* directory was removed */
         else if(action==W32_F_FIRST)assert(a.error==2);
         else if(action==W32_F_NEXT)assert(a.error==6);
-        else if(action>=W32_F_LOCK)assert(a.error==120);
+        else if(action>=W32_F_LOCK)assert(a.error==6); /* fx-inst-ikernel: locks exist; handle 0 names none */
         else assert(!a.error);
     }
     char protected[]="C:\\System\\protected.txt";

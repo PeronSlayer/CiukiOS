@@ -1197,6 +1197,9 @@ def win32_payloads(folder=None):
         # class table combase starts for CLSCTX_LOCAL_SERVER activation.
         programs, _ = upper_dlls.stage_programs(staged_dir)
         sources.update(programs)
+        # fx-inst-ikernel: STDOLE2.TLB and STDOLE32.TLB in the system directory,
+        # imported by every typelib-marshalled IDispatch interface.
+        sources.update(upper_dlls.stage_typelibs(staged_dir))
         if programs:   # the guest check of out-of-process OLE (docs/validation/fx-bc-oleoop.md)
             from scripts.win32 import oleoop_fixture
             sources["/System/Win32/oleoop.exe"] = oleoop_fixture.build(
