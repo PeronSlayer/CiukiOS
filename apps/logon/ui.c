@@ -718,6 +718,13 @@ static void view_texts(struct lui *u, const char **head, const char **body, char
 {
     uint32_t mode=u->state_valid ? u->state.mode : 0;
     *head=NULL; *body=NULL;
+    if (u->se.action) {   /* fx-sessionend: LOGON's titles, the desktop's status */
+        *head=u->se.title[0] ? u->se.title : u->se.action==LUI_SE_LOGOFF ? _("Logging off...") :
+              u->se.action==LUI_SE_RESTART ? _("CiukiOS is restarting...") : _("CiukiOS is shutting down...");
+        *body=u->se.body;
+        (void)line; (void)bytes;
+        return;
+    }
     switch (mode) {
     case 0: *head=_("Please wait..."); *body=_("Connecting to the logon service."); break;
     case LGN_MODE_STARTING: *head=_("Please wait...");
@@ -808,17 +815,72 @@ static void view_texts(struct lui *u, const char **head, const char **body, char
 }
 /* Progress and terminal screens: the Ciuki medallion, the title and the
  * explanation, centred in the card; Retry (enrollment) in the footer. */
+/* fx-sessionend: the session-end screens (LOGON's Logging off, Shutting
+ * down, Restarting and "safe to turn off", and the desktop's phase before
+ * them) keep the medallion and the title in one place: where a screen with
+ * a one-line explanation is centred. Longer content grows downwards and
+ * moves up only as far as it must to stay above limit. */
+static int session_top(struct lui *u, const char *head, int content, int limit)
+{
+    int ref=MEDAL+16+wrap(u,CX,0,CW,LUI_TEXT_TITLE,1,head,1)+8+desk_font_line(font_of(LUI_TEXT_BODY))+3;
+    int y=CT+(FOOT_Y+CTRL_H-CT-ref)/2;
+    if (y+content>limit) y=limit-content;
+    return y<CT ? CT : y;
+}
+static int session_mode(const struct lui *u)
+{ return u->se.action || (u->state_valid && (u->state.mode==LGN_MODE_ENDING || u->state.mode==LGN_MODE_POWER)); }
 static void waiting(struct lui *u, const char *head, const char *body, int foot)
 {
     int h=MEDAL+16+(wrap(u,CX,0,CW,LUI_TEXT_TITLE,1,head,1));
     if (body && *body) h=wrap(u,CX,h+8,CW,LUI_TEXT_BODY,1,body,1);
     int bottom=foot ? FOOT_Y-8 : FOOT_Y+CTRL_H, y=CT+(bottom-CT-h)/2;
+    if (session_mode(u)) y=session_top(u,head,h,bottom);
     if (y<CT) y=CT;
     struct lui_text *t=put(u,CX+(CW-MEDAL)/2,y,LUI_TEXT_AVATAR,"",0);
     if (t) { t->box=(struct du_rect){CX+(CW-MEDAL)/2,y,MEDAL,MEDAL}; t->uid=0; }
     y=title(u,y+MEDAL+16,head);
     if (body && *body) y=wrap(u,CX,y+8,CW,LUI_TEXT_BODY,1,body,0);
     status_text(u,y+12);
+}
+/* fx-sessionend: the desktop's session-end card: the medallion and the
+ * title where LOGON's session-end screens have them, the status below,
+ * the progress bar, and the card's buttons right-aligned in the footer row
+ * (Windows: End Now beside Cancel). A status too long for the card drops
+ * the medallion rather than clipping the text. */
+#define SE_BAR_W 240
+#define SE_BAR_H 8
+static void session_layout(struct lui *u, const char *head, const char *body)
+{
+    const struct lui_session *s=&u->se;
+    int foot=s->buttons>0, limit=foot ? FOOT_Y-8 : FOOT_Y+CTRL_H;
+    int text_h=wrap(u,CX,0,CW,LUI_TEXT_TITLE,1,head,1);
+    if (body && *body) text_h=wrap(u,CX,text_h+8,CW,LUI_TEXT_BODY,1,body,1);
+    if (s->total) text_h+=14+SE_BAR_H;
+    int medal=MEDAL+16+text_h<=limit-CT, y;
+    if (medal) {
+        y=session_top(u,head,MEDAL+16+text_h,limit);
+        struct lui_text *t=put(u,CX+(CW-MEDAL)/2,y,LUI_TEXT_AVATAR,"",0);
+        if (t) { t->box=(struct du_rect){CX+(CW-MEDAL)/2,y,MEDAL,MEDAL}; t->uid=0; }
+        y+=MEDAL+16;
+    } else y=CT;
+    y=title(u,y,head);
+    if (body && *body) y=wrap(u,CX,y+8,CW,LUI_TEXT_BODY,1,body,0);
+    if (s->total) {
+        char frac[24]; snprintf(frac,sizeof(frac),"%u/%u",s->done<s->total ? s->done : s->total,s->total);
+        struct lui_text *t=put(u,0,0,LUI_TEXT_PROGRESS,frac,strlen(frac));
+        if (t) t->box=(struct du_rect){CX+(CW-SE_BAR_W)/2,y+14,SE_BAR_W,SE_BAR_H};
+    }
+    int w[LUI_SE_BUTTONS], total=0;
+    unsigned n=s->buttons<LUI_SE_BUTTONS ? s->buttons : LUI_SE_BUTTONS;
+    for (unsigned i=0;i<n;i++) {
+        w[i]=button_w(s->button[i].label,s->button[i].primary ? LUI_STYLE_PRIMARY : LUI_STYLE_BUTTON);
+        total+=w[i]+(i ? GAP : 0);
+    }
+    int x=CX+CW-total;
+    for (unsigned i=0;i<n;i++) {
+        add(u,LUI_SE_BUTTON,(int)i,x,FOOT_Y,w[i],CTRL_H,s->button[i].label,s->button[i].primary ? LUI_STYLE_PRIMARY : LUI_STYLE_BUTTON);
+        x+=w[i]+GAP;
+    }
 }
 /* Card views are centred vertically between the card's top and its footer
  * row, keeping room for a two-line status so an error does not move the
@@ -852,6 +914,7 @@ static void layout(struct lui *u)
     const char *head, *body; char line[400];
     view_texts(u,&head,&body,line,sizeof(line));
     int welcome=mode==LGN_MODE_WELCOME, power_choice=u->view==LUI_VIEW_CONFIRM_POWER, y=CT, card=1;
+    if (u->se.action) { session_layout(u,head,body); goto bar; }   /* fx-sessionend */
     if (!u->state_valid) { waiting(u,head,body,0); goto bar; }
     if (welcome && !power_choice) {
         if (u->view==LUI_VIEW_LIST) {
@@ -983,7 +1046,7 @@ bar:
         u->chrome[u->chrome_count++]=(struct lui_item){LUI_POWER_MENU,1,restart_box,C_("logon power","Restart"),LUI_STYLE_ICON};
         if (!bar_icon) u->chrome[u->chrome_count++]=(struct lui_item){LUI_POWER_MENU,0,power_box,_("Turn Off Computer"),LUI_STYLE_ICON};
     }
-    if (u->item_count) {   /* the keyboard layout the fields type with */
+    if (u->item_count && !u->se.action) {   /* the keyboard layout the fields type with; fx-sessionend: no fields on the session-end card */
         int x=(power_item>=0 ? restart_box.x : LUI_W-8)-8;
         const char *code=layout_language((unsigned)u->layout);
         struct lui_text *t=put(u,0,0,LUI_TEXT_PILL,code,strlen(code));
@@ -1564,6 +1627,14 @@ void lui_paint(struct lui *u, struct du_canvas *c)
         const struct lui_text *t=&u->texts[i];
         if (!look_meets(c,(struct du_rect){t->box.x-3,t->box.y-3,t->box.w+6,t->box.h+6})) continue;
         if (t->role==LUI_TEXT_AVATAR) { avatar_paint(u,c,t); continue; }
+        if (t->role==LUI_TEXT_PROGRESS) {   /* fx-sessionend: track and accent fill, rounded */
+            unsigned done=0, total=0;
+            if (sscanf(t->text,"%u/%u",&done,&total)!=2 || !total) continue;
+            look_rrect(c,t->box,t->box.h/2,p->field_line);
+            int w=(int)((uint64_t)t->box.w*done/total);
+            if (w>=t->box.h) look_rrect(c,(struct du_rect){t->box.x,t->box.y,w,t->box.h},t->box.h/2,p->accent);
+            continue;
+        }
         if (t->role==LUI_TEXT_PILL) {
             look_box(c,t->box,t->box.h/2,1,p->bar_line,p->bar_hot);
             caption(c,t->box,t->font,t->text,p->bar_text);
@@ -1584,4 +1655,88 @@ void lui_paint(struct lui *u, struct du_canvas *c)
     u->hot=lui_hot(u);
     u->dirty=0; u->damage_count=0;
     u->cost.view_us+=us_of(u)-dynamic;
+}
+/* ---- fx-sessionend: the desktop's session-end card ------------------------ */
+static int same_text(const struct lui_text *a, const struct lui_text *b)
+{ return a->role==b->role && a->font==b->font && !memcmp(&a->box,&b->box,sizeof(a->box)) && !strcmp(a->text,b->text); }
+static int same_item(const struct lui_item *a, const struct lui_item *b)
+{
+    return a->action==b->action && a->index==b->index && a->style==b->style && !memcmp(&a->box,&b->box,sizeof(a->box)) &&
+        ((!a->label && !b->label) || (a->label && b->label && !strcmp(a->label,b->label)));
+}
+void lui_session_show(struct lui *u, const struct lui_session *s)
+{
+    if (!s->action) return;
+    uint32_t mode=s->action==LUI_SE_LOGOFF ? LGN_MODE_ENDING : LGN_MODE_POWER;
+    uint32_t flags=(s->action==LUI_SE_RESTART ? LGN_STATE_RESTART : 0)|(s->safe ? LGN_STATE_SAFE : 0);
+    int fresh=u->se.action!=s->action || !u->state_valid || u->state.mode!=mode || u->state.flags!=flags;
+    if (!fresh && !memcmp(&u->se,s,sizeof(*s))) return;
+    int same_buttons=!fresh && u->se.buttons==s->buttons && !memcmp(u->se.button,s->button,sizeof(s->button));
+    int focus=same_buttons ? u->focus : (int)s->focus;
+    /* The previous layout, to repaint only what moved or changed. */
+    static struct lui_text old_texts[LUI_LINES];
+    static struct lui_item old_items[LUI_ITEMS];
+    unsigned old_tn=u->text_count, old_in=u->item_count;
+    int old_focus=u->focus, partial=!fresh && u->laid && u->dirty!=1;
+    memcpy(old_texts,u->texts,sizeof(old_texts)); memcpy(old_items,u->items,sizeof(old_items));
+    u->se=*s;
+    u->state_valid=1; u->visible=1; u->busy=0; u->view=LUI_VIEW_LIST; u->status[0]=0;
+    u->state.mode=mode; u->state.flags=flags;
+    if (!partial) { u->focus=focus; u->laid=0; u->dirty=1; return; }
+    layout(u);
+    u->focus=u->item_count ? (focus<(int)u->item_count ? focus : 0) : 0;
+    for (unsigned i=0;i<u->text_count;i++) {
+        unsigned k=0; while (k<old_tn && !same_text(&u->texts[i],&old_texts[k])) k++;
+        if (k==old_tn) invalidate(u,u->texts[i].box);
+    }
+    for (unsigned k=0;k<old_tn;k++) {
+        unsigned i=0; while (i<u->text_count && !same_text(&u->texts[i],&old_texts[k])) i++;
+        if (i==u->text_count) invalidate(u,old_texts[k].box);
+    }
+    for (unsigned i=0;i<u->item_count;i++)
+        if (i>=old_in || !same_item(&u->items[i],&old_items[i]) || ((int)i==u->focus)!=((int)i==old_focus)) invalidate(u,u->items[i].box);
+    for (unsigned k=u->item_count;k<old_in;k++) invalidate(u,old_items[k].box);
+    for (unsigned k=0;k<old_in && k<u->item_count;k++) if (!same_item(&u->items[k],&old_items[k])) invalidate(u,old_items[k].box);
+}
+int lui_session_input(struct lui *u, const struct ciuki_input_event *e)
+{
+    if (!u->se.action) return -1;
+    if (!u->laid || u->dirty==1) layout(u);
+    if (e->type==CIUKI_INPUT_MOTION) {   /* only the controls whose hover state changed */
+        u->mouse_x=e->value; u->mouse_y=e->value2;
+        uint32_t changed=lui_hot(u)^u->hot;
+        for (unsigned i=0;i<30 && changed;i++) if ((changed&(1u<<i)) && i<u->item_count) invalidate(u,u->items[i].box);
+        return -1;
+    }
+    if (e->type==CIUKI_INPUT_BUTTON && e->code==CIUKI_BUTTON_LEFT && e->value) {
+        for (unsigned i=0;i<u->item_count;i++)
+            if (u->items[i].action==LUI_SE_BUTTON && du_contains(u->items[i].box,u->mouse_x,u->mouse_y)) {
+                int old=u->focus; u->focus=(int)i; refocus(u,old);
+                return u->se.button[u->items[i].index].id;
+            }
+        return -1;
+    }
+    if (e->type!=CIUKI_INPUT_KEY) return -1;
+    unsigned code=(unsigned)e->code;
+    if (code==DU_KEY_LSHIFT || code==DU_KEY_RSHIFT) { if (e->value) u->modifiers|=DU_SHIFT; else u->modifiers&=~DU_SHIFT; return -1; }
+    if (!e->value) return -1;
+    const struct lui_item *it=focused(u);
+    int old=u->focus;
+    switch (code) {
+    case DU_KEY_TAB: case DU_KEY_LEFT: case DU_KEY_RIGHT:
+        if (u->item_count) {
+            int back=code==DU_KEY_LEFT || (code==DU_KEY_TAB && (u->modifiers&DU_SHIFT));
+            u->focus=back ? (u->focus+(int)u->item_count-1)%(int)u->item_count : (u->focus+1)%(int)u->item_count;
+            refocus(u,old);
+        }
+        return -1;
+    case DU_KEY_ENTER: case 0x11c: case DU_KEY_SPACE:
+        return it && it->action==LUI_SE_BUTTON ? u->se.button[it->index].id : -1;
+    case DU_KEY_ESC:
+        return u->se.cancel;
+    default:
+        for (unsigned i=0;i<u->se.buttons && i<LUI_SE_BUTTONS;i++)
+            if (u->se.button[i].key && u->se.button[i].key==code) return u->se.button[i].id;
+        return -1;
+    }
 }

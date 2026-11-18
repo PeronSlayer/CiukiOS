@@ -82,7 +82,9 @@ enum lui_action {
     /* sec-user-04: administrator log-off of a locked session, G32 enrollment */
     LUI_OVERRIDE, LUI_OVERRIDE_OK, LUI_FIELD_OLD, LUI_FIELD_CONFIRM, LUI_FIELD_LABEL, LUI_ROW, LUI_PLAN_OK, LUI_ENROLL_OK,
     /* fx-diskresize: read-only C: offers on the welcome screen */
-    LUI_SCANDISK, LUI_REPAIR
+    LUI_SCANDISK, LUI_REPAIR,
+    /* fx-sessionend: a control of the desktop's session-end card (index = button slot) */
+    LUI_SE_BUTTON
 };
 /* fx-logonui: how an item is drawn; behaviour depends only on action. */
 enum lui_style { LUI_STYLE_BUTTON, LUI_STYLE_PRIMARY, LUI_STYLE_LINK, LUI_STYLE_TILE, LUI_STYLE_ROW, LUI_STYLE_FIELD,
@@ -90,8 +92,29 @@ enum lui_style { LUI_STYLE_BUTTON, LUI_STYLE_PRIMARY, LUI_STYLE_LINK, LUI_STYLE_
 struct lui_item { int action, index; struct du_rect box; const char *label; int style; };
 /* fx-logonui: one laid-out line of text (layout checker and painter). */
 enum lui_role { LUI_TEXT_TITLE, LUI_TEXT_BODY, LUI_TEXT_SOFT, LUI_TEXT_LABEL, LUI_TEXT_STATUS, LUI_TEXT_AVATAR, LUI_TEXT_PILL,
-                LUI_TEXT_SAFE, LUI_TEXT_HEAD /* a title too wide for the large face */ };
+                LUI_TEXT_SAFE, LUI_TEXT_HEAD /* a title too wide for the large face */,
+                LUI_TEXT_PROGRESS /* fx-sessionend: a progress bar; text "done/total" */ };
 struct lui_text { struct du_rect box; int font, role; char text[128]; uint32_t uid; /* LUI_TEXT_AVATAR: the account, 0 = Ciuki */ };
+/* fx-sessionend: the desktop's phase of Log Off, Shut Down and Restart
+ * (closing programs, a program that does not respond, a veto, saving
+ * settings) painted by this view with LOGON's own session-end layout, so
+ * that LOGON_UI's ending and power screens continue it with the same
+ * top bar, card, medallion and title. The desktop owns the content and the
+ * actions (desk_sescreen in apps/desktop/session_screen.c); the view never
+ * calls LOGON for it. Zero-initialise before filling: lui_session_show
+ * compares whole records. */
+enum { LUI_SE_NONE, LUI_SE_LOGOFF, LUI_SE_SHUTDOWN, LUI_SE_RESTART };
+#define LUI_SE_BUTTONS 3
+struct lui_session {
+    int action;                  /* LUI_SE_*; LUI_SE_NONE: LOGON's own screens */
+    int safe;                    /* Safe Mode in the footer, as LOGON shows it */
+    char title[96];              /* "": the action's title (LOGON's ending/power title) */
+    char body[400];              /* the status text; '\n' breaks lines */
+    unsigned done, total;        /* progress bar: done of total; total 0: none */
+    unsigned buttons, focus;     /* focus: the button focused when the set appears */
+    int cancel;                  /* the button id Esc activates, -1 none */
+    struct { int id; unsigned key; int primary; char label[48]; } button[LUI_SE_BUTTONS];   /* key: access-key scan code, 0 none */
+};
 struct lui {
     const struct lui_host *host;
     struct lgn_state state;
@@ -140,6 +163,7 @@ struct lui {
     unsigned damage_count;
     int64_t clock_minute;
     int64_t (*wall_s)(void *);
+    struct lui_session se;   /* fx-sessionend: action LUI_SE_NONE in LOGON_UI */
 };
 
 void lui_init(struct lui *, const struct lui_host *, const uint32_t *portrait, int layout);
@@ -198,6 +222,16 @@ void lui_static_invalidate(void);
 /* Bit i set: item i is drawn hot (tile, row or link under the pointer). */
 uint32_t lui_hot(const struct lui *);
 void lui_cost_take(struct lui *, struct lui_cost *);
+/* fx-sessionend: show (or update) the desktop's session-end card. The
+ * first call lays out and repaints everything; a later one repaints only
+ * the texts and controls that changed (the status, the progress bar, the
+ * buttons). */
+void lui_session_show(struct lui *, const struct lui_session *);
+/* One input event for the session-end card (MOTION in design pixels):
+ * Tab/Shift+Tab move the focus, Enter/Space activate it, Esc the cancel
+ * button, a button's access key or a click activates that button. Returns
+ * the activated button's id, or -1. */
+int lui_session_input(struct lui *, const struct ciuki_input_event *);
 /* Serial names of the modes and views (view and frame records). */
 const char *lui_mode_name(uint32_t);
 const char *lui_view_name(int);

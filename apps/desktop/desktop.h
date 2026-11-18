@@ -399,6 +399,7 @@ struct desk_power_sequence {
     /* Force already ended the programs once (SIGKILL); the next Force is the
      * forced restart or power off (CIUKI_POWER_FORCE_*). */
     int forced, force_power;
+    int stopped;                /* fx-sessionend: DONE with devices stopped ("safe to turn off") */
     char text[400];
 };
 /* G4: the taskbar's window arrangement with its Undo (client.c). Windows 98
@@ -1082,6 +1083,13 @@ void desk_session_tick(struct desktop *);
 void desk_session_cancel(struct desktop *);
 uint64_t desk_session_deadline(const struct desktop *);  /* next session/hung-close turn, 0 none */
 int desk_session_busy(const struct desktop *);             /* a session query or the power sequence runs */
+/* fx-sessionend: what the session-end card shows. The power sequence: the
+ * targets closed (*done) of the returned total and the first one still
+ * running. The G3 query: the participant in turn (*at of *count), its
+ * name, and whether it shows its own prompt (a "save changes?" question the
+ * user must see: the card steps aside while it is open). */
+int desk_power_progress(struct desktop *, unsigned *done, const char **waiting);
+int desk_session_progress(struct desktop *, unsigned *at, unsigned *count, const char **name, int *prompt);
 void desk_end_task_open(struct desktop *, int kind, int session, uint32_t pid, uint32_t target, const char *name);
 void desk_end_task_choice(struct desktop *, int end);       /* 1 End Task / Yes, 0 Cancel / No */
 void desk_power_begin(struct desktop *, int action);

@@ -1588,8 +1588,12 @@ static void caption_parts(struct desktop *d, struct desk_box f)
     for (unsigned k=0;k<4;k++) desk_damage_add(&d->damage,parts[k],d->width,d->height);
 }
 extern void desk_shell_reconcile(struct desktop *) __attribute__((weak));
+/* fx-sessionend (session_screen.c, desktop binary only): the session-end
+ * card follows the session and power state before every frame decision. */
+extern void desk_sescreen_reconcile(struct desktop *) __attribute__((weak));
 void desk_scene_reconcile(struct desktop *d)
 {
+    if (desk_sescreen_reconcile) desk_sescreen_reconcile(d);
     for (int i=0;i<DESK_CLIENTS;i++) {
         struct desk_client *c=&d->clients[i];
         struct desk_shown *s=&d->shown[i];

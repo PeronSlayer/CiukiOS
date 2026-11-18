@@ -45,6 +45,7 @@ void lui_frame_pointer(struct desktop *d, struct lui *u)
 unsigned lui_pointer_shape(const struct lui *u)
 {
     unsigned mode=u->state_valid ? u->state.mode : LGN_MODE_STARTING;
+    if (u->se.action && u->se.buttons) return DESK_CURSOR_ARROW;   /* fx-sessionend: the card asks the user */
     if (u->busy || mode==LGN_MODE_STARTING || mode==LGN_MODE_LOADING || mode==LGN_MODE_ENDING ||
         (mode==LGN_MODE_POWER && !(u->state.flags&(LGN_STATE_POWER_STOPPED|LGN_STATE_POWER_UNCERTAIN)))) return DESK_CURSOR_BUSY;
     for (unsigned i=0;i<u->item_count;i++) {

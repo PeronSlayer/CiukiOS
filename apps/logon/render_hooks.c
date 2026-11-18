@@ -45,3 +45,7 @@ void access_mag_paint(uint32_t *dst, size_t dst_stride, struct access_mag_box pa
     (void)dst; (void)dst_stride; (void)panel; (void)screen; (void)screen_stride;
     (void)source; (void)level; (void)invert; (void)border;
 }
+/* fx-sessionend: the desktop's session-end card (session_screen.c) is not
+ * part of LOGON_UI, which paints its own session-end screens. */
+void desk_sescreen_reconcile(struct desktop *d)
+{ (void)d; }

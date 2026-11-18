@@ -187,6 +187,76 @@ class LogonFrameTests(unittest.TestCase):
                                             env={**base, **languages[language]}, capture_output=True, text=True, timeout=600)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_sessionend_glue(self):
+        """fx-sessionend: the desktop glue (session_screen.c) covers, steps
+        aside for a program's own prompt, binds no frame for an unchanged
+        state, maps the card's controls to the existing actions and holds
+        the card after Log Off until LOGON or the interim gate takes over."""
+        out = ROOT / 'build/host/security/logon_frames'
+        out.mkdir(parents=True, exist_ok=True)
+        program = out / 'sessionend-glue'
+        sources = ['tests/host/security/sessionend_glue_test.c', 'apps/desktop/session_screen.c', 'apps/desktop/session_compose.c',
+                   *(s for s in SOURCES if not s.startswith('tests/') and s != 'apps/logon/render_hooks.c')]
+        subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-ffunction-sections', '-fdata-sections', '-fsanitize=address,undefined',
+                        '-fno-sanitize-recover=all', '-Wl,--gc-sections', '-I', str(ROOT / 'src/kernel/include'),
+                        '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'),
+                        *(str(ROOT / s) for s in sources), '-pthread', '-o', str(program)], check=True)
+        result = subprocess.run([str(program)], env={**os.environ, 'LC_ALL': 'C'}, capture_output=True, text=True, timeout=300)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS session-end glue', result.stdout)
+
+    def test_sessionend_screens(self):
+        """fx-sessionend: the desktop's session-end card in every state and
+        LOGON_UI's session-end screens, English and Italian: layout, mapping,
+        a hand-over that changes only the status (none for Log Off), stable
+        medallion and title, partial repaints, keyboard. Frames for review
+        with CIUKI_SESSIONEND_FRAMES=<dir> (PNG per state, size and language,
+        plus contact sheets)."""
+        out = ROOT / 'build/host/security/logon_frames'
+        out.mkdir(parents=True, exist_ok=True)
+        program = out / 'sessionend'
+        sources = ['tests/host/security/sessionend_screens.c', 'apps/desktop/session_compose.c',
+                   *(s for s in SOURCES if not s.startswith('tests/'))]
+        subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-ffunction-sections', '-fdata-sections', '-fsanitize=address,undefined',
+                        '-fno-sanitize-recover=all', '-Wl,--gc-sections', '-I', str(ROOT / 'src/kernel/include'),
+                        '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'),
+                        *(str(ROOT / s) for s in sources), '-pthread', '-o', str(program)], check=True)
+        locale = out / 'locale'
+        l10n = runpy.run_path(str(ROOT / 'scripts/l10n.py'))
+        l10n['compile_all'](ROOT, locale)
+        portrait = out / 'portrait.xrgb'
+        portrait.write_bytes(runpy.run_path(str(ROOT / 'apps/desktop/convert_portrait.py'))['convert'](
+            ROOT / 'assets/brand/ciuki-logo.png'))
+        shots = os.environ.get('CIUKI_SESSIONEND_FRAMES')
+        base = {k: v for k, v in os.environ.items() if k not in ('LC_ALL', 'LC_MESSAGES', 'LANG', 'CIUKI_LOCALE_DIR')}
+        languages = {'en': {'LC_ALL': 'C'}, 'it': {'LC_MESSAGES': 'it_IT.UTF-8', 'CIUKI_LOCALE_DIR': str(locale)}}
+        for language, env in languages.items():
+            with self.subTest(language=language):
+                result = subprocess.run([str(program), '-', str(portrait), '640x480,800x600,1024x768,1280x1024,1366x768,1920x1080'],
+                                        env={**base, **env}, capture_output=True, text=True, timeout=600)
+                print(result.stdout, end='')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn('PASS session-end screens rendered', result.stdout)
+                self.assertIn('HANDOVER handover-logoff differ_px=0 outside_status_px=0', result.stdout)
+                if not shots:
+                    continue
+                target = out / ('sessionend-' + language)
+                target.mkdir(exist_ok=True)
+                for old in target.glob('*.xrgb'):
+                    old.unlink()
+                result = subprocess.run([str(program), str(target), str(portrait), '800x600,1024x768'],
+                                        env={**base, **env}, capture_output=True, text=True, timeout=600)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                from PIL import Image
+                Path(shots).mkdir(parents=True, exist_ok=True)
+                for frame in sorted(target.glob('*.xrgb')):
+                    name, size = frame.stem.rsplit('-', 1)
+                    w, h = map(int, size.split('x'))
+                    Image.frombytes('RGB', (w, h), frame.read_bytes(), 'raw', 'BGRX').save(
+                        Path(shots) / f'{name}-{size}-{language}.png')
+
 
 if __name__ == '__main__':
     unittest.main()
