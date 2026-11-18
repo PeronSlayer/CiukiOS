@@ -318,11 +318,20 @@ void u32_display_event(struct u32_window *w, const struct desk_packet *p) {
  * the kernel's first-frame watchdog revoked the launcher's lease. */
 #define GDI_RECTS 8
 #define GDI_GRACE_MS 250
+/* fx-hlfix: a refused GDI frame is retried after one frame interval, never
+ * on the next flush (a PeekMessage loop flushes hundreds of times a second),
+ * and a generation whose frames keep failing stops composing until the next
+ * grant. The trial machine's Half-Life launcher recomposed and resubmitted
+ * the same 640x480 rectangle about 110 times a second for minutes: 92 % of a
+ * CPU in gdi_compose and the byte helpers, while the kernel refused every
+ * damaged FRAME before dispatch and the screen kept the first composition. */
+#define GDI_RETRY_MS 16
+#define GDI_FAIL_LIMIT 8
 static struct {
-  DWORD token, generation, width, height, bpp, pitch, bytes, granted;
+  DWORD token, generation, width, height, bpp, pitch, bytes, granted, retry_at;
   uint8_t *pixels;
-  BOOL full, busy, damaged;
-  UINT n;
+  BOOL full, busy, damaged, retry, halted, reported;
+  UINT n, failures;
   RECT dirty[GDI_RECTS];
 } gdi;
 /* The last lease token/generation a DirectDraw or OpenGL frame reached
@@ -344,6 +353,9 @@ static BOOL gdi_lease(struct dd_lease *out) {
   }
   return 0;
 }
+static uint64_t gdi_area(const RECT *r) {
+  return (uint64_t)(r->right - r->left) * (uint64_t)(r->bottom - r->top);
+}
 /* ROOT's damage R (root-surface coordinates) as screen pixels of the lease. */
 void u32_display_gdi_damage(struct u32_window *root, RECT r) {
   if (!gdi_leased || !root || root->parent)
@@ -353,28 +365,41 @@ void u32_display_gdi_damage(struct u32_window *root, RECT r) {
   if (IsRectEmpty(&r))
     return;
   gdi.damaged = 1;
-  /* Merge only while the union stays inside ROOT: a union across windows
-   * could cover pixels no GDI window owns (the program's own frame). */
+  /* Merge only while the union stays inside ROOT (a union across windows
+   * could cover pixels no GDI window owns: the program's own frame) and,
+   * fx-hlfix, only while it does not mostly cover pixels nobody drew: an
+   * animation in one corner and a button in the other stay two small
+   * rectangles instead of one full-screen frame per paint. */
   RECT inside = {o.x, o.y, o.x + (LONG)root->surface.width, o.y + (LONG)root->surface.height};
+  UINT best = GDI_RECTS;
+  uint64_t growth = 0;
   for (UINT i = 0; i < gdi.n; i++) {
     RECT both, cut;
     UnionRect(&both, &gdi.dirty[i], &r);
-    if (IntersectRect(&cut, &both, &inside) && EqualRect(&cut, &both)) {
+    if (!IntersectRect(&cut, &both, &inside) || !EqualRect(&cut, &both))
+      continue;
+    uint64_t parts = gdi_area(&gdi.dirty[i]) + gdi_area(&r), whole = gdi_area(&both);
+    if (whole <= 2 * parts) {
       gdi.dirty[i] = both;
       return;
+    }
+    if (best == GDI_RECTS || whole - parts < growth) {
+      best = i;
+      growth = whole - parts;
     }
   }
   if (gdi.n < GDI_RECTS)
     gdi.dirty[gdi.n++] = r;
+  else if (best < GDI_RECTS)
+    UnionRect(&gdi.dirty[best], &gdi.dirty[best], &r);
   else
     gdi.full = 1; /* too many separate updates: recompose the whole screen */
 }
-static DWORD gdi_pixel(DWORD p, DWORD bpp) {
-  return bpp == 32 ? p & 0xffffffu
-                   : ((p >> 8) & 0xf800u) | ((p >> 5) & 0x7e0u) | ((p >> 3) & 0x1fu);
-}
 /* Compose AREA (screen pixels inside the lease) from this process's visible
- * top-level windows, bottom to top; with BLACK, uncovered pixels are black. */
+ * top-level windows, bottom to top; with BLACK, uncovered pixels are black.
+ * fx-hlfix: whole-word loads/stores and inline RGB565 packing; the former
+ * per-pixel calls to the out-of-line byte helpers (w32_u32, w32_put16,
+ * byte-wise w32_fill) made one 640x480 composition cost several ms. */
 static void gdi_compose(RECT area, BOOL black) {
   struct u32_window *order[U32_WINDOWS];
   UINT n = 0;
@@ -393,25 +418,37 @@ static void gdi_compose(RECT area, BOOL black) {
   UINT bytes = gdi.bpp / 8;
   if (black)
     for (LONG y = area.top; y < area.bottom; y++)
-      w32_fill(gdi.pixels + y * gdi.pitch + area.left * bytes, 0, (area.right - area.left) * bytes);
+      __builtin_memset(gdi.pixels + y * gdi.pitch + area.left * bytes, 0,
+                       (area.right - area.left) * bytes);
   for (UINT k = 0; k < n; k++) {
     struct u32_window *w = order[k];
     POINT o = u32_surface_origin(w);
     RECT r = {o.x, o.y, o.x + (LONG)w->surface.width, o.y + (LONG)w->surface.height}, cut;
     if (!IntersectRect(&cut, &r, &area))
       continue;
+    LONG count = cut.right - cut.left;
     for (LONG y = cut.top; y < cut.bottom; y++) {
       const uint8_t *src = (const uint8_t *)w->surface.pixels + (y - o.y) * w->surface.pitch + (cut.left - o.x) * 4;
       uint8_t *dst = gdi.pixels + y * gdi.pitch + cut.left * bytes;
-      for (LONG x = cut.left; x < cut.right; x++, src += 4, dst += bytes) {
-        DWORD v = gdi_pixel(w32_u32(src), gdi.bpp);
-        if (bytes == 4) w32_put32(dst, v);
-        else w32_put16(dst, (uint16_t)v);
-      }
+      if (bytes == 4)
+        for (LONG x = 0; x < count; x++) {
+          uint32_t p;
+          __builtin_memcpy(&p, src + x * 4, 4);
+          p &= 0xffffffu;
+          __builtin_memcpy(dst + x * 4, &p, 4);
+        }
+      else
+        for (LONG x = 0; x < count; x++) {
+          uint32_t p;
+          __builtin_memcpy(&p, src + x * 4, 4);
+          uint16_t v = (uint16_t)(((p >> 8) & 0xf800u) | ((p >> 5) & 0x7e0u) | ((p >> 3) & 0x1fu));
+          __builtin_memcpy(dst + x * 2, &v, 2);
+        }
     }
   }
 }
-static BOOL gdi_submit(const RECT *area) {
+/* 0 presented; otherwise the native errno of the refusal. */
+static DWORD gdi_submit(const RECT *area) {
   struct ciuki_w32_display_args a = {.header = {1, sizeof(a), W32_DISPLAY, 0},
                                      .action = W32_DISPLAY_FRAME,
                                      .token = gdi.token,
@@ -428,7 +465,61 @@ static BOOL gdi_submit(const RECT *area) {
   int32_t r = (int32_t)u32_backend.gate(CIUKI_SYS_W32, U32_PTR(&a), sizeof(a), 0);
   u32_resume(saved);
   gdi.busy = 0;
-  return r >= 0 && !a.error && a.result;
+  if (r < 0)
+    return (DWORD)-r;
+  return a.error ? a.error : a.result ? 0 : 5 /* EIO */;
+}
+static void gdi_drop(void) {
+  gdi.n = 0;
+  gdi.damaged = 0;
+  gdi.full = 0;
+  gdi.retry = 0;
+}
+/* fx-hlfix: what a refused frame means.
+ *  EACCES/EPERM: the token or generation is no longer the holder's (revoked,
+ *    regranted, secure console): drop; a new grant recomposes everything.
+ *  EINVAL on a partial frame: the kernel does not take this rectangle (an
+ *    older validator, or outside the surface); without program frames send
+ *    the whole screen instead, with program frames drop it (a whole GDI
+ *    composition would paint black over the program's own frame).
+ *  anything else (EBUSY: a DirectDraw/OpenGL frame of this program is in
+ *    flight; ENOMEM, EIO): keep the update and retry one frame later.
+ * Every refusal counts; GDI_FAIL_LIMIT consecutive refusals stop this
+ * generation's presenter, so no error can turn into a composing loop. */
+static void gdi_refused(DWORD error, BOOL partial, BOOL app) {
+  if (!gdi.reported) {
+    gdi.reported = 1;
+    display_record(partial ? "gdi-refused-partial" : "gdi-refused", 0, gdi.width, gdi.height,
+                   gdi.bpp, -1, error);
+  }
+  /* A frame in flight (EBUSY/EAGAIN) is transient by construction: it is
+   * paced by the retry delay but never stops the presenter. */
+  if (error != 16 /* EBUSY */ && error != 11 /* EAGAIN */ && ++gdi.failures >= GDI_FAIL_LIMIT) {
+    gdi.halted = 1;
+    gdi_drop();
+    display_record("gdi-halted", 0, gdi.width, gdi.height, gdi.bpp, -1, error);
+    return;
+  }
+  if (error == 13 /* EACCES */ || error == 1 /* EPERM */) {
+    gdi_drop();
+    return;
+  }
+  if (error == 22 /* EINVAL */ && partial) {
+    if (app) { /* the caller did not keep the rectangle */
+      if (!gdi.n)
+        gdi.damaged = 0;
+      return;
+    }
+    gdi.full = 1;
+    gdi.damaged = 1;
+    gdi.n = 0;
+  }
+  gdi.retry = 1;
+  gdi.retry_at = u32_ticks() + GDI_RETRY_MS;
+}
+static void gdi_presented(void) {
+  gdi.failures = 0;
+  gdi.retry = 0;
 }
 void u32_display_gdi_present(void) {
   struct dd_lease l;
@@ -437,8 +528,7 @@ void u32_display_gdi_present(void) {
   if (!gdi_lease(&l) || (l.bpp != 16 && l.bpp != 32) || l.width > 2048 || l.height > 2048 ||
       l.pitch < l.width * (l.bpp / 8)) {
     gdi.token = gdi.generation = 0;
-    gdi.n = 0;
-    gdi.damaged = 0;
+    gdi_drop();
     if (gdi.pixels && !gdi_leased) { /* the lease ended: give the shadow back */
       u32_free(gdi.pixels);
       gdi.pixels = 0;
@@ -458,12 +548,20 @@ void u32_display_gdi_present(void) {
     gdi.token = l.token; gdi.generation = l.generation;
     gdi.width = l.width; gdi.height = l.height; gdi.bpp = l.bpp; gdi.pitch = l.pitch;
     gdi.granted = u32_ticks();
+    gdi.failures = 0;
+    gdi.retry = gdi.halted = gdi.reported = 0;
     gdi.full = 1; /* updates recorded since the grant are kept (GDI_DAMAGE runs first) */
     /* A mode change repaints the whole screen with the windows' contents
      * (Windows 98 redraws every window after it); the window surfaces
      * already hold them, so the composition needs no new paint. */
     gdi.damaged = 1;
   }
+  if (gdi.halted) {
+    gdi_drop();
+    return;
+  }
+  if (gdi.retry && (int32_t)(u32_ticks() - gdi.retry_at) < 0)
+    return; /* nothing is composed before the retry is due */
   BOOL app = __atomic_load_n(&app_token, __ATOMIC_SEQ_CST) == l.token &&
              __atomic_load_n(&app_generation, __ATOMIC_SEQ_CST) == l.generation;
   RECT screen = {0, 0, (LONG)gdi.width, (LONG)gdi.height};
@@ -473,34 +571,76 @@ void u32_display_gdi_present(void) {
     if (!gdi.damaged || (int32_t)(u32_ticks() - gdi.granted) < GDI_GRACE_MS)
       return;
     gdi_compose(screen, 1);
-    if (gdi_submit(0)) {
-      gdi.full = 0;
-      gdi.n = 0;
-      gdi.damaged = 0;
-      display_record("gdi-frame", 0, gdi.width, gdi.height, gdi.bpp, 1, 0);
+    DWORD e = gdi_submit(0);
+    if (e) {
+      gdi_refused(e, 0, 0);
+      return;
     }
-    return;
-  }
-  if (gdi.full) { /* the program presents its own frames: from now on only new GDI paints */
+    gdi_presented();
     gdi.full = 0;
     gdi.n = 0;
     gdi.damaged = 0;
+    display_record("gdi-frame", 0, gdi.width, gdi.height, gdi.bpp, 1, 0);
     return;
   }
-  while (gdi.n) {
-    RECT r;
-    if (!IntersectRect(&r, &gdi.dirty[0], &screen)) {
-      gdi.dirty[0] = gdi.dirty[--gdi.n];
-      continue;
-    }
-    gdi_compose(r, 0);
-    if (!gdi_submit(&r))
-      return; /* keep the update for the next flush (refused/busy) */
-    if (gdi.n && gdi.token == l.token)
-      gdi.dirty[0] = gdi.dirty[--gdi.n];
-    else
-      break;
+  if (gdi.full) { /* the program presents its own frames: from now on only new GDI paints */
+    gdi_drop();
+    return;
   }
+  /* Each FRAME waits for its presenter slot. Without program frames every
+   * pixel of the screen is GDI's, so the pending rectangles go as one
+   * bounding frame instead of one paced frame each. */
+  if (!app && gdi.n > 1) {
+    for (UINT i = 1; i < gdi.n; i++)
+      UnionRect(&gdi.dirty[0], &gdi.dirty[0], &gdi.dirty[i]);
+    gdi.n = 1;
+  }
+  while (gdi.n) {
+    /* Taken off the list before the call: another GUI thread of this
+     * process may record new damage while USER is suspended. */
+    RECT d = gdi.dirty[0], r;
+    gdi.dirty[0] = gdi.dirty[--gdi.n];
+    if (!IntersectRect(&r, &d, &screen))
+      continue;
+    gdi_compose(r, 0);
+    DWORD e = gdi_submit(&r);
+    if (gdi.token != l.token || gdi.generation != l.generation)
+      break; /* regranted during the call: the new generation starts over */
+    if (e) {
+      BOOL keep = e != 13 && e != 1 && !(e == 22 && app);
+      if (keep) {
+        if (gdi.n < GDI_RECTS)
+          gdi.dirty[gdi.n++] = d;
+        else
+          UnionRect(&gdi.dirty[0], &gdi.dirty[0], &d);
+      }
+      gdi_refused(e, 1, app);
+      return;
+    }
+    gdi_presented();
+  }
+  if (!gdi.n)
+    gdi.damaged = 0;
+}
+/* fx-hlfix: milliseconds until the presenter has work that is due (the
+ * grace period's complete composition, a refused frame's retry), or
+ * 0xffffffff when nothing waits. A thread about to block in its message wait
+ * bounds the wait by it, so a launcher waiting in GetMessage still gets its
+ * first composition and its retried frame without another event. */
+DWORD u32_display_gdi_due(void) {
+  if (!gdi_leased || !gdi.token || gdi.halted || gdi.busy)
+    return 0xffffffffu;
+  DWORD now = u32_ticks(), at;
+  if (gdi.retry && (gdi.n || gdi.full))
+    at = gdi.retry_at;
+  else if (gdi.full && gdi.damaged &&
+           !(__atomic_load_n(&app_token, __ATOMIC_SEQ_CST) == gdi.token &&
+             __atomic_load_n(&app_generation, __ATOMIC_SEQ_CST) == gdi.generation))
+    at = gdi.granted + GDI_GRACE_MS;
+  else
+    return 0xffffffffu;
+  int32_t left = (int32_t)(at - now);
+  return left > 0 ? (DWORD)left : 0;
 }
 
 /* f7 (Quake III Arena): ChangeDisplaySettings and EnumDisplaySettings.

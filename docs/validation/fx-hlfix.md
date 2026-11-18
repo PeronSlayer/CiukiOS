@@ -65,3 +65,135 @@ The previously documented Half-Life imports GetBoundsRect, OpenFileMappingA
 and WindowFromDC already have implementations and existing host regressions.
 The directive's unknown trial failure must be matched to logs/imports before
 claiming that the original game starts or renders correctly.
+
+---
+
+# fx-hlfix (2026-11-18): Half-Life frozen picture and CPU loop on a leased screen
+
+This section is a later directive with the same id. It does not change the
+installer and shortcut decisions above.
+
+## Evidence
+
+- **Frozen boot (upd11, black box)**: the 28 s before power-off show
+  `hl.exe` with one lease (`[3d] cpu ... generation=15846`).
+  - Main thread: 92 % user time.
+  - Hot pages: `7048a000`, `7042f000`, `7042e000`.
+  - No `W32_DISPLAY` operation (`513.x`) appears in `[3d] ops`. About 113
+    calls a second are counted as `0.0`, which is a record refused by
+    `w32_record_validate` before the operation is known.
+  - No `[display] present` records.
+- **Same signature on upd9**: the HL launcher at mode 273 (640x480x16) had one
+  `phase=gdi-frame`. After it the hot pages and ops are identical, and two
+  dialogs (`#32770`) were answered blind before Ctrl+Alt+Del.
+- **Module map**: upd11 was built from the img53L worktree at 10:50
+  (`build/lead-scratch/upd11-chain.sh`).
+  - Its `builtin-store.json` puts `user32.dll` at `0x70410000`-`0x7080e000`.
+    `ntdll.dll` is at `0x70000000`.
+  - Relinking the same `user32-objects` with `/map` produces an identical
+    `.text` size. That map places:
+    - `gdi_compose` at `0x7042edf0`-`0x7042f060`, straddling both hot pages;
+    - `u32_display_gdi_present` at `0x7042e960`;
+    - `w32_u32`, `w32_put16` and `w32_fill` (`services/bytes.c`) on page
+      `0x7048a000`.
+  - No `sw.dll`, `hw.dll` or Mesa page appears, so the engine never ran. The
+    launcher was the only code running.
+
+## Root causes
+
+1. **The kernel refused every damaged FRAME.**
+   - `src/kernel/proc/win32/records.c` (f5-08, 2026-10-19) rejected
+     `W32_DISPLAY_FRAME` with `first`/`count` before dispatch.
+   - fx-swpresent (f685843e8) implemented damaged frames in
+     `display_present.c` (`frame_damage`) and documented them in
+     `present_abi.h`, but did not update the validator.
+   - fx-hlvideo's GDI presenter therefore got only its first, whole frame
+     accepted. Every later GDI paint failed with EINVAL: logo animation,
+     buttons and dialogs.
+   - Host tests did not catch it because the USER fixture's display gate
+     never ran the kernel validator. `kernel_core_test.c` even asserted the
+     refusal.
+2. **A refusal became a CPU loop.**
+   - `u32_display_gdi_present` kept the refused rectangle and retried it on
+     every flush.
+   - `PeekMessage` flushes on every call, so the HL launcher's
+     message loop recomposed and resubmitted about 110 times a second.
+   - Damage merging grew the rectangle to the whole 640x480 window.
+   - The result was 92 % CPU and a picture frozen at the first composition.
+     Invisible dialogs made the system look hung, which is what the owner
+     reported as "displayed badly" and "froze the PC".
+3. **The composition was slow.** Per-pixel calls to the out-of-line byte
+   helpers, plus a byte-wise `w32_fill`, cost several ms per 640x480
+   composition. `services/bytes.c` is a separate object with no LTO.
+4. **The grace frame waited for an event.** A launcher blocked in
+   `GetMessage` received its first composition only when the next message
+   arrived. upd9 shows `first-frame ms=484` instead of 250.
+
+## Sources and decisions
+
+- Microsoft, [IDirectDraw7::SetCooperativeLevel](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdraw7-setcooperativelevel)
+  and [GetGDISurface](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdraw7-getgdisurface):
+  GDI keeps drawing on the primary surface of an exclusive full-screen
+  program, so only the pixels GDI paints change.
+- Wine 10.0 `dlls/ddraw/surface.c`, `ddraw_surface_update_frontbuffer(surface,
+  rect, read, swap_interval)`
+  ([mirror](https://raw.githubusercontent.com/wine-mirror/wine/wine-10.0/dlls/ddraw/surface.c)):
+  `Unlock` of the primary pushes only the locked rectangle
+  (`&surface->ddraw->primary_lock`); `ReleaseDC` passes NULL (whole surface).
+  Front-buffer updates by rectangle are the reference behaviour. CiukiOS
+  keeps damaged FRAMEs and fixes the validator rather than presenting whole
+  frames for every GDI paint.
+- **Decision: one record rule.** `ciuki_w32_display_record_valid`
+  (`present_abi.h`) is the W32_DISPLAY rule.
+  - `records.c` uses it.
+  - The USER fixture's display gate calls the kernel's own
+    `w32_record_validate` and the `frame_damage` bounds, so a presenter can
+    no longer pass host tests with records the kernel refuses.
+  - A damaged FRAME needs a non-zero width and height. An origin without a
+    size is refused.
+- **Decision: refusal policy** (`gdi_refused`).
+  - EACCES or EPERM drops the update, because the token is stale.
+  - EINVAL on a partial frame falls back to one whole composition when no
+    program frame exists. When the program presents its own frames the
+    update is dropped, so GDI never paints black over them.
+  - Anything else retries after 16 ms, never on the next flush.
+  - Eight consecutive non-transient refusals stop that generation's
+    presenter until the next grant, with the record `[user32] display
+    phase=gdi-halted`. EBUSY and EAGAIN are transient, are paced, and never
+    halt it.
+- **Decision: pacing.**
+  - With no program frames, pending rectangles go as one bounding frame. The
+    whole screen belongs to GDI, so the union is exact, and each FRAME waits
+    for a presenter slot.
+  - With program frames, rectangles from different windows stay separate.
+  - Merging also requires that the union is at most twice the two areas.
+- **Decision: the message wait.** `MsgWaitForMultipleObjectsEx` bounds its
+  slice by `u32_display_gdi_due()`, read after the pre-block flush, with a
+  minimum of 1 ms. The grace composition and the retries then happen
+  without another event, and cannot spin.
+- **Decision: composition speed.** The loops use whole-word loads and stores
+  and inline RGB565 packing. The PE build of `gdi_compose` has no call in
+  its pixel loops.
+
+## Regaining control and starvation
+
+- In the frozen boot the desktop kept running: `desktop_us` was 40-70 ms per
+  second and the display worker was idle.
+- The black box holds no `present_lease=attention` and no revoke in its last
+  28 s, so no Ctrl+Alt+Del reached the kernel in that window.
+- Alt+Tab already revokes the lease through the switcher (`apps/desktop/shell.c`
+  `switcher_open`). Ctrl+Alt+Del is the kernel secure attention: upd9 shows
+  `attention`, then revoke, and fx-q3lease3 ends the EPERM revoke loop.
+- The game thread ran at normal priority 9.
+- The freeze was the picture, not the scheduler. No scheduler change was
+  made.
+
+## Not changed here
+
+- The kernel `display-...` task at about 50 % during Quake III is owned by
+  fx-q3audio.
+- The OpenGL copy path (`opengl32/present.c`, used when no GPU frame is
+  presented) got the same whole-word conversion. The DirectDraw XRGB1555
+  shim conversion (`ddraw/native.c`, `w32_dib_put` per pixel) only serves
+  the 555 compatibility shim and is unchanged.
+- Direct3D renderer: owned by the d3d (wined3d) lane.
