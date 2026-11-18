@@ -147,11 +147,13 @@ static void ready(void)
     lui_frame_bind(&d,&frame,&ui); settle(); lui_presented(&ui,0);
     CHECK(ui.input_ready);
 }
+/* fx-logonui: the static copy and the design compare cover only the
+ * repainted rectangle (painted_px, diffed_px), no longer the whole design. */
 static double model_us(const struct lui_frame_stats *s, uint64_t uploaded, int diff)
 {
     double us=(double)s->composed_px*COMPOSE_CYCLES/T23_MHZ;
-    us+=(double)LUI_W*LUI_H*4/COPY_MB_S;                  /* static layer copy */
-    if (diff) us+=(double)LUI_W*LUI_H*4*2/DIFF_MB_S;      /* design compare */
+    us+=(double)s->painted_px*4/COPY_MB_S;                /* static layer copy */
+    if (diff) us+=(double)s->diffed_px*4*2/DIFF_MB_S;     /* design compare */
     us+=(double)uploaded*4/UPLOAD_MB_S;
     return us;
 }
@@ -212,12 +214,15 @@ int main(void)
     struct ciuki_input_event m={.type=CIUKI_INPUT_MOTION,.value=600,.value2=300};
     lui_input(&ui,&m); CHECK(!ui.dirty);
     m.value=610; m.value2=310; lui_input(&ui,&m); CHECK(!ui.dirty);
-    /* Onto the OK button (hover is drawn only on links, tiles and rows):
-     * still no repaint; a button's look does not depend on the pointer. */
+    /* fx-logonui: onto the Log On button, which lightens under the pointer:
+     * a partial repaint of that button only, then nothing while it stays. */
     const struct lui_item *ok=find(LUI_OK);
     CHECK(ok);
     m.value=ok->box.x+2; m.value2=ok->box.y+2; lui_input(&ui,&m);
-    CHECK(!ui.dirty);
+    { struct du_rect a=lui_repaint_area(&ui);
+      CHECK(ui.dirty==2 && a.x>=ok->box.x-3 && a.y>=ok->box.y-3 && a.x+a.w<=ok->box.x+ok->box.w+3 && a.y+a.h<=ok->box.y+ok->box.h+3); }
+    lui_frame_bind(&d,&frame,&ui); settle(); oracle();
+    m.value=ok->box.x+4; lui_input(&ui,&m); CHECK(!ui.dirty);
     /* Typing: only the field's pixels. */
     struct ciuki_input_event k={.type=CIUKI_INPUT_KEY,.code=0x1e,.value=1};
     lui_input(&ui,&k); CHECK(ui.dirty);

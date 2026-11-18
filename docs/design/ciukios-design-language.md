@@ -266,3 +266,81 @@ The taxonomy and source inventory are in `control-panel-taxonomy.md`.
   around the tab, the curve continuous and symmetric, the caption before the
   curve, the medallion clear of the caption, the tray clear of the tab and
   inside the bar; no source file may use a shared bar height (`DESK_BAR`).
+
+## 15. Session screens (logon, lock, security menu, waiting, power)
+
+Added 2026-11-18 for directive fx-logonui (owner request 2026-11-17: session
+screens unique to CiukiOS, neutral refined colours, a shared top bar, video and
+cursor fluidity first). Implemented in `apps/logon/ui.c` with the palette and
+primitives of `apps/logon/look.h`; validation in
+`docs/validation/fx-logonui.md`.
+
+**Structure.** Every screen LOGON_UI owns is one card centred on the screen
+under a shared top bar, with a footer band:
+
+- *Top bar* (32 px, hairline at the bottom): the Ciuki medallion (the approved
+  portrait box-filtered to 18 px in a 22 px disc of the portrait's flattening
+  colour) and "CiukiOS" at the left edge; the local date and time centred on
+  the screen; at the right edge the keyboard indicator (the layout's Windows 98
+  tray code, EN, IT...), Restart and Shut Down icon buttons. The icons appear
+  only where a power choice exists today (Welcome, Logon unavailable, the
+  account conversion, the Ctrl+Alt+Del menu) and open the existing Turn off
+  computer confirmation (Restart preselected for the restart icon). They are
+  mouse targets; on Welcome the Shut Down icon is the screen's existing Turn
+  Off Computer control, last in the Tab order as before.
+- *Card* (440 x 384 design px, 12 px radius, 1 px border, soft shadow):
+  title in Inter 22 Bold (balanced over two lines when needed; a single word
+  wider than the card falls back to Inter 13 Bold), explanation centred in the
+  body ink, then the controls; links at the bottom left, the screen's main or
+  closing button at the bottom right. Progress and terminal screens (Please
+  wait, Logging on, Logging off, Shutting down, Restarting, It is now safe to
+  turn off your computer, Shutdown could not complete) show the 88 px Ciuki
+  medallion above the title, centred in the card.
+- *Footer band* (24 px): the tagline centred; "Safe Mode" in both bottom
+  corners in Safe Mode.
+
+On larger screens the bands stay at the screen edges (left, centre and right
+zones), the card stays centred, and the background continues plainly.
+
+**Controls.** Text fields and buttons are 30 px high with 6 px radius;
+command buttons are at least 96 px wide (caption + 32 px); the default
+action is the accent (primary) button. Account tiles, the password header, the
+locked screen and the security menu show the account's round picture (one
+painter, `account_disc` in `ui.c`; the picture source is the account picture
+lane's hook `account_picture`), and without a picture a Ciuki-tan disc with the
+account's first character; names that do not fit one line use a
+smaller face, then two lines. The Turn off computer choice shows Shut Down and
+Restart as two large tiles with their symbols (IEC 60417-5009 standby, a
+clockwise arrow). Keyboard focus is a 2 px ring in the focus role inside the
+control; hover lightens the control (fields excepted).
+
+**Palette roles** (`struct lui_palette`; the default is Mist, owner decision
+2026-11-18: light, blue-tinted, with Ciuki Blue touches; Graphite and Slate
+remain only on the comparison sheet):
+
+| Role | Mist | Use |
+| --- | --- | --- |
+| `bg` → `bg_bottom` | `#e8edf3` → `#dae2eb` | Screen background, a vertical gradient (plain above and below the centred design) |
+| `bar` → `bar_bottom`, `bar_line`, `bar_text` | `#1f3d57` → `#29506f`, `#142b40`, `#f5f8fb` | Ciuki Blue top bar (gradient), its hairline, its text and icons |
+| `bar_hot` | `#34597a` | Hovered top bar icon, keyboard indicator |
+| `card` / `card_line` | `#ffffff` / `#cfd8e2` | Card surface and border, avatar ring |
+| `title` / `text` / `soft` / `label` | `#1a3550` / `#3a4652` / `#525d6a` / `#26313c` | Titles (deep Ciuki Blue), explanations, subtitles and tagline, field captions |
+| `field` / `field_line` / `field_text` | `#f7f9fb` / `#aab6c3` / `#101a24` | Text fields |
+| `accent` / `accent_hot` / `accent_text` | `#245780` / `#2d6594` / `#ffffff` | Primary button (Ciuki Blue selection colour) |
+| `focus` | `#3b72a3` | Keyboard focus ring (the bar's icons are ringed in `bar_text`) |
+| `button` / `button_hot` / `button_line` / `button_text` | `#eef2f6` / `#e1e8f0` / `#bcc7d2` / `#16202b` | Secondary buttons, choice tiles |
+| `tile_hot` / `tile_sel` | `#eef3f8` / `#dde9f5` | Hovered and focused account tiles and rows |
+| `link` / `link_hot` | `#245780` / `#173f70` | Links |
+| `warn` | `#8a4d0a` | Status messages, Safe Mode |
+| `avatar` / `avatar_text` | `#e5c189` / `#2a1a08` | Letter avatars (the Start button's Ciuki tan) |
+
+Every text role keeps at least 4.5:1 on its surface (the gradient's ends
+included) in every palette (WCAG 2
+contrast; checked by `tests/host/security/logon_screens.c`).
+
+**Fluidity rules** (hard requirement): the gradients, shadow, rounded card,
+bar and medallion are rendered once per mode into the static layer; an event repaints
+only the rectangles of the controls it changes (hover, focus, typing, caret)
+or the clock's rectangle (a new minute); a pointer motion that changes no
+hover state repaints nothing; the pointer itself belongs to the compositor.
+

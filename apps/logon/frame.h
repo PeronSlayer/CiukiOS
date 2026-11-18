@@ -8,6 +8,9 @@ struct lui_frame_stats {
     uint64_t diff_us, compose_us;
     uint64_t composed_px, damage_px;
     unsigned binds, full, damage_boxes;
+    /* fx-logonui: design pixels repainted and compared, and the view's
+     * paint time, per bind. */
+    uint64_t painted_px, diffed_px, paint_us;
 };
 struct lui_frame {
     struct lui *ui;

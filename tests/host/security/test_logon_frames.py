@@ -114,6 +114,76 @@ class LogonFrameTests(unittest.TestCase):
                         *(str(ROOT / s) for s in sources), '-pthread', '-o', str(program)], check=True)
         subprocess.run([str(program)], check=True)
 
+    def _program(self, name, test_source):
+        out = ROOT / 'build/host/security/logon_frames'
+        out.mkdir(parents=True, exist_ok=True)
+        program = out / name
+        sources = [test_source, *(s for s in SOURCES if not s.startswith('tests/'))]
+        subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-ffunction-sections', '-fdata-sections', '-fsanitize=address,undefined',
+                        '-fno-sanitize-recover=all', '-Wl,--gc-sections', '-I', str(ROOT / 'src/kernel/include'),
+                        '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'),
+                        *(str(ROOT / s) for s in sources), '-pthread', '-o', str(program)], check=True)
+        return out, program
+
+    def test_repaint_areas(self):
+        """fx-logonui: clock, caret, typing, focus and hover repaint only their
+        controls; partial repaints equal full ones; plain motion paints nothing."""
+        _, program = self._program('repaint', 'tests/host/security/logon_repaint_test.c')
+        result = subprocess.run([str(program)], capture_output=True, text=True, timeout=300)
+        print(result.stdout, end='')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('logon repaint: PASS', result.stdout)
+        for event in ('keystroke', 'caret-blink', 'tab-focus', 'hover-tile', 'hover-link', 'hover-bar-icon',
+                      'hover-button', 'clock-minute'):
+            line = next(l for l in result.stdout.splitlines() if l.startswith('REPAINT ' + event + ' '))
+            painted = int(line.split('painted_px=')[1].split()[0])
+            self.assertLess(painted, 640 * 480 // 8, line)
+
+    def test_screens_layout(self):
+        """fx-logonui: every session screen in English and Italian, three
+        palettes and two themes: no text or control outside its region, no
+        overlap, no clipped caption, reachable at every screen size, every
+        palette's text at least 4.5:1. CIUKI_LOGONUI_FRAMES=<dir> keeps PNGs."""
+        out, program = self._program('screens', 'tests/host/security/logon_screens.c')
+        locale = out / 'locale'
+        l10n = runpy.run_path(str(ROOT / 'scripts/l10n.py'))
+        l10n['compile_all'](ROOT, locale)
+        portrait = out / 'portrait.xrgb'
+        portrait.write_bytes(runpy.run_path(str(ROOT / 'apps/desktop/convert_portrait.py'))['convert'](
+            ROOT / 'assets/brand/ciuki-logo.png'))
+        shots = os.environ.get('CIUKI_LOGONUI_FRAMES')
+        base = {k: v for k, v in os.environ.items() if k not in ('LC_ALL', 'LC_MESSAGES', 'LANG', 'CIUKI_LOCALE_DIR')}
+        languages = {'en': {'LC_ALL': 'C'}, 'it': {'LC_MESSAGES': 'it_IT.UTF-8', 'CIUKI_LOCALE_DIR': str(locale)}}
+        sizes = '640x480,800x600,1024x768,1280x1024,1366x768,1920x1080'
+        runs = [(language, palette, 'Ciuki Blue') for language in languages for palette in ('0', '1', '2')]
+        runs += [(language, '0', 'Platinum') for language in languages]
+        for language, palette, theme in runs:
+            with self.subTest(language=language, palette=palette, theme=theme):
+                target = '-'
+                if shots and palette == '0' and theme == 'Ciuki Blue':
+                    target = out / ('frames-' + language)
+                    target.mkdir(exist_ok=True)
+                    for old in target.glob('*.xrgb'):
+                        old.unlink()
+                result = subprocess.run([str(program), str(target), str(portrait),
+                                         '1024x768,800x600' if target != '-' else sizes, palette, theme],
+                                        env={**base, **languages[language]}, capture_output=True, text=True, timeout=600)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn('PASS logon screens rendered', result.stdout)
+                if target != '-':
+                    from PIL import Image
+                    Path(shots).mkdir(parents=True, exist_ok=True)
+                    for frame in sorted(target.glob('*.xrgb')):
+                        name, size = frame.stem.rsplit('-', 1)
+                        w, h = map(int, size.split('x'))
+                        Image.frombytes('RGB', (w, h), frame.read_bytes(), 'raw', 'BGRX').save(
+                            Path(shots) / f'{name}-{size}-{language}.png')
+                    # the layout and mapping checks also run at every size
+                    result = subprocess.run([str(program), '-', str(portrait), sizes, palette, theme],
+                                            env={**base, **languages[language]}, capture_output=True, text=True, timeout=600)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()
