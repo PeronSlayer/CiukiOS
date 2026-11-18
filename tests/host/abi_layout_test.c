@@ -5542,6 +5542,7 @@ static const struct expectation expectations[] = {
     /* sec-k07 */
     {"constant.CIUKI_INPUT_ATTENTION", (uint32_t)(CIUKI_INPUT_ATTENTION), 13u},
     {"constant.CIUKI_INPUT_HWHEEL", (uint32_t)(CIUKI_INPUT_HWHEEL), 14u},
+    {"constant.CIUKI_INPUT_ABSOLUTE", (uint32_t)(CIUKI_INPUT_ABSOLUTE), 15u},
     {"constant.CIUKI_BUS_USB", (uint32_t)(CIUKI_BUS_USB), 3u},
     {"constant.CIUKI_INPUT_RESYNC", (uint32_t)(CIUKI_INPUT_RESYNC), 5u},
     {"constant.CIUKI_KEY_VALUE_UP", (uint32_t)(CIUKI_KEY_VALUE_UP), 0u},

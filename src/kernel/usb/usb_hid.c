@@ -285,19 +285,27 @@ static void linux_event(void *ctx, enum ciuki_hid_event type, unsigned code, int
         else if (code==CIUKI_HID_REL_WHEEL) input_usb_event(INPUT_REL,INPUT_WHEEL,value,d->generation,tick);
         else if (code==CIUKI_HID_REL_HWHEEL) input_usb_event(INPUT_REL,INPUT_HWHEEL,value,d->generation,tick);
         break;
+    case CIUKI_HID_EV_ABS:   /* fx-usbhid: USB tablet, x = code, y = value, 0..65535 */
+        input_usb_event(INPUT_POINTER_ABS,0,(int32_t)((code&0xffffu)|((uint32_t)value&0xffffu)<<16),d->generation,tick);
+        break;
     case CIUKI_HID_EV_CONSUMER:
         input_hid_event(INPUT_CONSUMER,(uint16_t)code,!!value,usb_hid_locator(d,h),d->generation,tick);
         break;
     default: break;
     }
 }
-/* Linux handles every HID interface the way usbhid + hid-generic do, except
- * game controllers: their DirectInput capabilities, calibration, force
- * feedback and DOS game-port projection are the CiukiOS joystick layer's
- * (hid_input.c), which keeps its own report layout. */
-static bool linux_attach(struct usb_device *d, struct usb_hid *hid, const uint8_t *b, unsigned len, bool boot)
+/* Linux handles every HID interface the way usbhid + hid-generic do. Game
+ * controllers' DirectInput capabilities, calibration, force feedback and DOS
+ * game-port projection stay the CiukiOS joystick layer's (hid_input.c), which
+ * keeps its own report layout: an interface that is only a game controller
+ * stays there entirely; one that combines a game controller with keyboard,
+ * pointer or consumer collections keeps both (LINUX_WITH_JOYSTICK): Linux
+ * delivers the rest and drops its joystick events, the joystick layer
+ * publishes only axes, hats and buttons (usb_hid_report). */
+enum { LINUX_NONE, LINUX_ONLY, LINUX_WITH_JOYSTICK };
+static int linux_attach(struct usb_device *d, struct usb_hid *hid, const uint8_t *b, unsigned len, bool boot)
 {
-    if (!ciuki_hid_create || !ciuki_hid_report || !ciuki_hid_destroy || !ciuki_hid_classes || !ciuki_hid_report_bytes) return false;
+    if (!ciuki_hid_create || !ciuki_hid_report || !ciuki_hid_destroy || !ciuki_hid_classes || !ciuki_hid_report_bytes) return LINUX_NONE;
     hid->linux_owner=d;
     char name[48];
     ksnprintf(name,sizeof(name),"USB HID %04x:%04x",d->vendor,d->product);
@@ -308,24 +316,33 @@ static bool linux_attach(struct usb_device *d, struct usb_hid *hid, const uint8_
     int e=ciuki_hid_create(&h,&p);
     const char *reason=e ? "no_listener" : 0;
     unsigned classes=h ? ciuki_hid_classes(h) : 0;
-    if (!reason && (classes&CIUKI_HID_HAS_JOYSTICK)) reason="joystick_layer";
-    /* One interrupt packet carries one report (usb_hid_poll). */
-    if (!reason && ciuki_hid_report_bytes(h)>hid->packet) reason="report_exceeds_packet";
+    unsigned others=classes&(CIUKI_HID_HAS_KEYS|CIUKI_HID_HAS_POINTER|CIUKI_HID_HAS_CONSUMER|CIUKI_HID_HAS_ABSOLUTE);
+    if (!reason && (classes&CIUKI_HID_HAS_JOYSTICK) && !others) reason="joystick_layer";
+    /* usbhid: the interrupt IN transfer is as long as the longest input
+     * report; reports longer than the endpoint's packet arrive as several
+     * packets and end with a short packet (usb_hid_poll assembles them). */
+    unsigned longest=h ? ciuki_hid_report_bytes(h) : 0;
+    if (!reason && longest>hid->packet) {
+        if (longest>KHEAP_MAX_REQUEST) reason="report_too_long";
+        else if (!(hid->assembly=kzalloc(longest))) reason="no_memory";
+        else { hid->assembly_cap=(uint16_t)longest; hid->assembled=0; }
+    }
     if (!reason && boot && usb_control(d,0x21,11,1,hid->interface,0,0)) reason="set_protocol";
     if (reason) {
         if (h) ciuki_hid_destroy(h);
+        if (hid->assembly) { kfree(hid->assembly); hid->assembly=NULL; hid->assembly_cap=0; }
         hid->linux_owner=NULL;
         klog("[usb] hid linux addr=%u interface=%u result=%d classes=%02x path=ciukios reason=%s",
              d->address,hid->interface,e,classes,reason);
-        return false;
+        return LINUX_NONE;
     }
     hid->linux_hid=h; hid->report_protocol=true;
     hid->wheel=(classes&CIUKI_HID_HAS_WHEEL)!=0;
-    klog("[usb] hid linux addr=%u interface=%u classes=%02x keys=%u pointer=%u wheel=%u hwheel=%u consumer=%u leds=%u",
+    klog("[usb] hid linux addr=%u interface=%u classes=%02x keys=%u pointer=%u wheel=%u hwheel=%u consumer=%u leds=%u absolute=%u joystick=%u report=%u packet=%u",
          d->address,hid->interface,classes,!!(classes&CIUKI_HID_HAS_KEYS),!!(classes&CIUKI_HID_HAS_POINTER),
          !!(classes&CIUKI_HID_HAS_WHEEL),!!(classes&CIUKI_HID_HAS_HWHEEL),!!(classes&CIUKI_HID_HAS_CONSUMER),
-         !!(classes&CIUKI_HID_HAS_LEDS));
-    return true;
+         !!(classes&CIUKI_HID_HAS_LEDS),!!(classes&CIUKI_HID_HAS_ABSOLUTE),!!(classes&CIUKI_HID_HAS_JOYSTICK),longest,hid->packet);
+    return classes&CIUKI_HID_HAS_JOYSTICK ? LINUX_WITH_JOYSTICK : LINUX_ONLY;
 }
 int usb_hid_attach(struct usb_device *d, struct usb_hid *hid, unsigned report_len)
 {
@@ -343,7 +360,21 @@ int usb_hid_attach(struct usb_device *d, struct usb_hid *hid, unsigned report_le
         }
         err=usb_control(d,0x81,6,0x2200,hid->interface,b,report_len);
         if (err>0) descriptor_record(d,hid,b,(unsigned)err);
-        if (err==(int)report_len && linux_attach(d,hid,b,report_len,boot)) { kfree(b); goto linux_attached; }
+        int linux_mode=err==(int)report_len ? linux_attach(d,hid,b,report_len,boot) : LINUX_NONE;
+        if (linux_mode==LINUX_ONLY) { kfree(b); goto linux_attached; }
+        if (linux_mode==LINUX_WITH_JOYSTICK) {
+            /* The game controller part of a combined interface: the joystick
+             * layer's own layout, capabilities and force feedback. */
+            bool kept=false;
+            hid->reports=kzalloc(sizeof(*hid->reports));
+            if (hid->reports && (hid->reports->layout=kzalloc(sizeof(*hid->reports->layout))) &&
+                hid_parse(hid->reports->layout,b,report_len) && (hid->reports->layout->classes&CIUKI_HID_JOYSTICK) &&
+                !usb_hid_describe(d,hid)) kept=true;
+            if (kept && usb_force_parse) hid->force=usb_force_parse(b,report_len);
+            if (!kept) discard_reports(hid);
+            klog("[usb] hid linux addr=%u interface=%u joystick_layer=%u",d->address,hid->interface,kept);
+            kfree(b); goto linux_attached;
+        }
         bool parsed=false;
         if (err==(int)report_len) {
             if (hid->protocol==2) parsed=usb_mouse_parse(hid,b,report_len);
@@ -440,7 +471,21 @@ int usb_hid_report(struct usb_device *d, struct usb_hid *h, const uint8_t *b, un
     if (h->linux_hid) {
         /* hid_input_report: an unknown report ID or an empty report is
          * ignored (-1); only an invalid call is an error. */
+        if (!len) return 0;
         int r=ciuki_hid_report(h->linux_hid,b,len);
+        if (h->reports) {
+            /* A combined interface's game controller: the joystick layer
+             * publishes its axes, hats and buttons only; Linux delivered the
+             * keys, pointer and consumer usages of the same report. */
+            struct hid_values values;
+            if (hid_decode(h->reports->layout,b,len,&values)==1) {
+                const struct hid_layout *l=h->reports->layout;
+                unsigned id=l->numbered ? b[0] : 0, k=0;
+                while (k<l->reports && l->report[k].id!=id) k++;
+                memset(values.keyboard,0,sizeof(values.keyboard)); values.consumers=0;
+                if (k<l->reports) usb_hid_publish(d,h,&values,k);
+            }
+        }
         return r==-EINVAL ? r : 0;
     }
     if (h->reports) {
@@ -512,19 +557,22 @@ void usb_hid_release(struct usb_device *d, struct usb_hid *h)
     if (usb_force_detach) usb_force_detach(h);
     if (!h->active) return;
     if (d->host->ops->interrupt_stop) d->host->ops->interrupt_stop(d,h);
-    if (h->linux_hid) {
+    bool linux=h->linux_hid!=NULL;
+    if (linux) {
         /* hidinput_disconnect releases every key and button it reported. */
         ciuki_hid_destroy(h->linux_hid); h->linux_hid=NULL; h->linux_owner=NULL;
-    } else if (h->reports) {
+        kfree(h->assembly); h->assembly=NULL; h->assembly_cap=h->assembled=0;
+    }
+    if (h->reports) {
         uint8_t before[32], after[32]={0}; memcpy(before,h->reports->state.keyboard,32);
         report_keys(d,h,before,after);
         for (unsigned i=0;i<USB_MOUSE_BUTTONS;i++) if (h->previous[0]&(1u<<i))
             input_usb_event(INPUT_BTN,i,0,d->generation,d->host->io.now(d->host->io.cookie));
         usb_hid_lifecycle(d,h,false);
-    } else if (h->protocol==1) {
+    } else if (!linux && h->protocol==1) {
         for (unsigned i=0;i<8;i++) if (h->previous[0] & (1u<<i)) key(d,h,0xe0+i,modifiers[i],0);
         for (unsigned i=2;i<8;i++) if (first(h->previous,i)) key(d,h,h->previous[i],code(h->previous[i]),0);
-    } else for (unsigned i=0;i<USB_MOUSE_BUTTONS;i++) if (h->previous[0] & (1u<<i)) input_usb_event(INPUT_BTN,(uint16_t)i,0,d->generation,d->host->io.now(d->host->io.cookie));
+    } else if (!linux) for (unsigned i=0;i<USB_MOUSE_BUTTONS;i++) if (h->previous[0] & (1u<<i)) input_usb_event(INPUT_BTN,(uint16_t)i,0,d->generation,d->host->io.now(d->host->io.cookie));
     memset(h->previous,0,8); h->active=false; h->repeat_key=0;
     input_devices_changed(INPUT_USB, false);
 }
@@ -603,7 +651,9 @@ void usb_hid_poll(struct usb_device *d, struct usb_hid *h)
         uint8_t b[64]; int n;
         /* HID 1.11 Appendix B allows boot mouse suffixes up to eight
          * bytes. Request room for them; usb_hid_report uses the boot prefix. */
-        if (async) n=host->ops->interrupt(d,h,b,h->packet<(h->reports ? HID_PACKET_MAX : 8u) ? h->packet : (h->reports ? HID_PACKET_MAX : 8u));
+        /* fx-usbhid: a Linux-driven interface reads whole packets. */
+        unsigned room=h->linux_hid ? HID_PACKET_MAX : h->reports ? HID_PACKET_MAX : 8u;
+        if (async) n=host->ops->interrupt(d,h,b,h->packet<room ? h->packet : room);
         else {
             h->pending_at=host->io.now(host->io.cookie);
             h->next_poll=h->pending_at+h->interval;
@@ -614,9 +664,25 @@ void usb_hid_poll(struct usb_device *d, struct usb_hid *h)
         if (n>=0) {
             h->recovery_tried=false;
             h->toggle^=1;
-            if (usb_hid_report(d,h,b,(unsigned)n)) { hid_fail(d,"hid_report_length"); return; }
-            latency_record(d,h);
-            report_record(d,h,b,(unsigned)n);
+            const uint8_t *report=b; unsigned length=(unsigned)n;
+            bool complete=true;
+            if (h->assembly) {
+                /* fx-usbhid: Linux usbhid's interrupt transfer is as long as
+                 * the longest input report: it ends with a short packet
+                 * (zero-length included) or when the report is complete
+                 * (USB 2.0 5.7.3, 8.5.3.2). The packets in between are
+                 * collected here. */
+                unsigned take=h->assembly_cap-h->assembled;
+                if ((unsigned)n<take) take=(unsigned)n;
+                memcpy(h->assembly+h->assembled,b,take); h->assembled=(uint16_t)(h->assembled+take);
+                if ((unsigned)n==h->packet && h->assembled<h->assembly_cap) complete=false;
+                else { report=h->assembly; length=h->assembled; h->assembled=0; }
+            }
+            if (complete && (length || !h->linux_hid)) {   /* a zero-length packet ends a Linux transfer; it is not a report */
+                if (usb_hid_report(d,h,report,length)) { hid_fail(d,"hid_report_length"); return; }
+                latency_record(d,h);
+                report_record(d,h,report,length);
+            }
         } else if (h->trace.valid || n!=-USB_EAGAIN) {
             poll_record(d,h,n);
             if (n!=-USB_EAGAIN) {

@@ -2277,7 +2277,15 @@ static void test_rclick(void)
         }
         assert(down==1 && up==1 && !d.sh.levels && !d.buttons);
     }
+    /* fx-usbhid: a USB tablet's absolute position moves the pointer there,
+     * without the Control Panel speed; programs see ordinary motion. */
+    struct ciuki_input_event tablet={.type=CIUKI_INPUT_ABSOLUTE,.value=65535,.value2=0};
+    desk_input(&d,&tablet); assert(d.mouse_x==1023 && d.mouse_y==0);
+    tablet.value=32768; tablet.value2=32768; desk_input(&d,&tablet);
+    assert(d.mouse_x==(int32_t)(32768LL*1023/65535) && d.mouse_y==(int32_t)(32768LL*767/65535));
+    tablet.value=70000; desk_input(&d,&tablet); assert(d.mouse_x==(int32_t)(32768LL*1023/65535));   /* out of range: ignored */
     cleanup();
+    puts("PASS fx-usbhid: absolute pointer positions (USB tablet) scaled to the screen");
     puts("PASS fx-rclick: right button on the background, an icon (menu at release), the top bar, the taskbar and a window; middle and wheel hold nothing");
 }
 int main(void)

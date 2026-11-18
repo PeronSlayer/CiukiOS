@@ -26,6 +26,7 @@ struct ciuki_hid {
     u8 *buf;            /* one input report, padded to its declared size */
     unsigned buf_len;
     unsigned long held[BITS_TO_LONGS(KEY_CNT)];   /* keys/buttons the sink holds */
+    struct input_dev *abs_dirty;   /* an absolute pointer moved since its last EV_SYN */
 };
 static struct ciuki_hid *seam_of(struct input_dev *dev)
 {
@@ -286,6 +287,7 @@ void input_unregister_device(struct input_dev *dev)
     /* input_dev_release_keys: every key the device holds is released. */
     if (h) for (unsigned k = 0; k < KEY_CNT; k++) if (test_bit(k, dev->key)) bridge(dev, EV_KEY, k, 0);
     if (h) bridge(dev, EV_SYN, SYN_REPORT, 0);
+    if (h && h->abs_dirty == dev) h->abs_dirty = NULL;
     input_free_device(dev);
 }
 void input_alloc_absinfo(struct input_dev *dev)
@@ -383,8 +385,34 @@ static int pointer_button(unsigned code)
     case BTN_MIDDLE: return 2;
     case BTN_SIDE: return 3;
     case BTN_EXTRA: return 4;
+    /* Digitizers and touch screens (hid-input: Tip Switch BTN_TOUCH, Barrel
+     * Switch BTN_STYLUS, Secondary Barrel BTN_STYLUS2): Windows' pen and
+     * touch mouse emulation presses left, right, middle. */
+    case BTN_TOUCH: return 0;
+    case BTN_STYLUS: return 1;
+    case BTN_STYLUS2: return 2;
     default: return -1;
     }
+}
+/* An absolute pointer (USB tablet, digitizer, touch screen): absolute X and
+ * Y with pointer buttons or a digitizer tool, as opposed to a game
+ * controller's axes. */
+static bool abs_pointer(const struct input_dev *d)
+{
+    if (!test_bit(EV_ABS, d->evbit) || !test_bit(ABS_X, d->absbit) || !test_bit(ABS_Y, d->absbit)) return false;
+    if (test_bit(BTN_LEFT, d->keybit) || test_bit(BTN_TOUCH, d->keybit)) return true;
+    for (unsigned k = BTN_DIGI; k < BTN_WHEEL; k++) if (test_bit(k, d->keybit)) return true;
+    return false;
+}
+/* The axis value on 0..65535 (Windows MOUSEEVENTF_ABSOLUTE normalized
+ * coordinates; the desktop scales them to its screen). */
+static unsigned normalized(const struct input_absinfo *a)
+{
+    if (a->maximum <= a->minimum) return 0;
+    int64_t v = (int64_t)a->value - a->minimum;
+    if (v < 0) v = 0;
+    if (v > (int64_t)a->maximum - a->minimum) v = (int64_t)a->maximum - a->minimum;
+    return (unsigned)(v * 65535 / ((int64_t)a->maximum - a->minimum));
 }
 static void bridge(struct input_dev *dev, unsigned type, unsigned code, int value)
 {
@@ -392,7 +420,17 @@ static void bridge(struct input_dev *dev, unsigned type, unsigned code, int valu
     if (!h || !h->p.event) return;
     void *ctx = h->p.ctx;
     switch (type) {
-    case EV_SYN: h->p.event(ctx, CIUKI_HID_EV_SYNC, 0, 0); return;
+    case EV_SYN:
+        if (h->abs_dirty == dev && dev->absinfo) {
+            h->abs_dirty = NULL;
+            h->p.event(ctx, CIUKI_HID_EV_ABS, normalized(&dev->absinfo[ABS_X]), (int32_t)normalized(&dev->absinfo[ABS_Y]));
+        }
+        h->p.event(ctx, CIUKI_HID_EV_SYNC, 0, 0); return;
+    case EV_ABS:
+        /* input_get_disposition already kept the changed value in absinfo;
+         * the pair goes out once per report (EV_SYN). */
+        if ((code == ABS_X || code == ABS_Y) && abs_pointer(dev)) h->abs_dirty = dev;
+        return;
     case EV_KEY: {
         if (value == 2) return;   /* CiukiOS's own typematic runs on the USB side */
         int b = pointer_button(code);
@@ -430,11 +468,8 @@ static unsigned classify(struct hid_device *hid)
         if (test_bit(REL_WHEEL, d->relbit)) c |= CIUKI_HID_HAS_WHEEL;
         if (test_bit(REL_HWHEEL, d->relbit)) c |= CIUKI_HID_HAS_HWHEEL;
         if (test_bit(EV_LED, d->evbit)) c |= CIUKI_HID_HAS_LEDS;
-        if (test_bit(EV_ABS, d->evbit)) {
-            for (unsigned k = BTN_DIGI; k < BTN_WHEEL; k++) if (test_bit(k, d->keybit)) c |= CIUKI_HID_HAS_ABSOLUTE;
-            if ((test_bit(ABS_X, d->absbit) || test_bit(ABS_Y, d->absbit)) && test_bit(BTN_LEFT, d->keybit)) c |= CIUKI_HID_HAS_ABSOLUTE;
-            else if (test_bit(ABS_X, d->absbit) || test_bit(ABS_HAT0X, d->absbit)) c |= CIUKI_HID_HAS_JOYSTICK;
-        }
+        if (abs_pointer(d)) c |= CIUKI_HID_HAS_ABSOLUTE;
+        else if (test_bit(EV_ABS, d->evbit) && (test_bit(ABS_X, d->absbit) || test_bit(ABS_HAT0X, d->absbit))) c |= CIUKI_HID_HAS_JOYSTICK;
     }
     return c;
 }

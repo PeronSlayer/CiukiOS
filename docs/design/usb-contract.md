@@ -1238,9 +1238,14 @@ HID interfaces are parsed and mapped by Linux v6.12's HID core, ported whole
 
 The bounded parser of this contract (`hid_report.c`) remains for:
 - game controllers (the joystick layer's DirectInput capabilities,
-  calibration, force feedback and DOS game port);
-- interfaces whose reports exceed one interrupt packet;
+  calibration, force feedback and DOS game port), alone, or beside Linux on
+  an interface that combines a game controller with other collections;
 - devices that refuse SET_PROTOCOL(report).
+
+Round 2 adds two things:
+- Reports longer than one packet are assembled until the transfer's short
+  packet, as usbhid does.
+- Absolute pointers (USB tablets) reach the desktop as `CIUKI_INPUT_ABSOLUTE`.
 
 Pointer buttons merge per device (fx-rclick): each device's transitions are
 delivered. docs/validation/fx-usbhid.md lists every difference from Linux.
