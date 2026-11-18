@@ -454,38 +454,6 @@ DWORD W32API GetFullPathNameA(const char *p, DWORD n, char *out, char **file) {
   }
   return r;
 }
-static DWORD directory(const char *s, DWORD n, char *out) {
-  DWORD length = w32_strlen(s);
-  if (n <= length)
-    return length + 1;
-  if (!out) {
-    SetLastError(87);
-    return 0;
-  }
-  w32_copy(out, s, length + 1);
-  return length;
-}
-DWORD W32API GetWindowsDirectoryA(char *p, DWORD n) {
-  return directory("C:\\WINDOWS", n, p);
-}
-DWORD W32API GetSystemDirectoryA(char *p, DWORD n) {
-  return directory("C:\\WINDOWS\\SYSTEM", n, p);
-}
-DWORD W32API GetTempPathA(DWORD n, char *out) {
-  char value[260];
-  const char *vars[] = {"TMP", "TEMP", "USERPROFILE"};
-  for (unsigned i = 0; i < 3; i++) {
-    DWORD r = GetEnvironmentVariableA(vars[i], value, sizeof(value));
-    if (r && r < 259) {
-      if (value[r - 1] != '\\' && value[r - 1] != '/') {
-        value[r++] = '\\';
-        value[r] = 0;
-      }
-      return directory(value, n, out);
-    }
-  }
-  return directory("C:\\WINDOWS\\TEMP\\", n, out);
-}
 DWORD W32API GetTempFileNameA(const char *path, const char *prefix,
                               DWORD unique, char *out) {
   if (!path || !prefix || !out) {

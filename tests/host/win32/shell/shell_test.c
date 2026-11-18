@@ -180,6 +180,31 @@ static void runonce(void)
     assert(run->values && !machine->values && !user->values);finish_restart();
     puts("PASS RunServicesOnce HKLM/HKCU insertion order deletion before handoff commit failure replay no Run");
 }
+/* fx-inst-shellreboot: RunOnceEx (Microsoft KB 232509) runs between the HKLM and HKCU RunOnce
+ * entries (KB 179365 order of the Windows 98 startup keys), sections in alphabetical order. */
+static void runonceex(void)
+{
+    struct wr_key *machine=key(0,"RunOnce"),*user=key(1,"RunOnce"),*second=key(0,"RunOnceEx\\0002"),*first=key(0,"RunOnceEx\\0001"),
+        *depend=key(0,"RunOnceEx\\Depend"),*named=key(0,"RunOnceEx\\Alpha");
+    value(user,"u","user.exe");value(machine,"m","machine.exe");
+    value(second,"Line1","||later.exe -quiet /x");value(second,"Line2","||last.exe");
+    value(first,"Dll","shdocvw.dll|DllRegisterServer");value(first,"Empty","||");value(first,"A","||early.exe /s");
+    value(depend,"0001","my.dll");value(named,"N","||named.exe");
+    char cmd[2048];uint32_t type,handed;
+    assert(ws_restart_pending(shell)&&!ws_restart_begin(shell,2));drive();
+    assert(!ws_restart_next(shell,cmd,sizeof(cmd),&type,&handed)&&type==1&&!strcmp(cmd,"machine.exe"));
+    /* "0001" < "0002" < "Alpha" alphabetically; the DLL entry form and an empty "||" are consumed, not run */
+    assert(!ws_restart_next(shell,cmd,sizeof(cmd),&type,&handed)&&type==3&&!strcmp(cmd,"early.exe /s"));
+    assert(!first->values);
+    assert(!ws_restart_next(shell,cmd,sizeof(cmd),&type,&handed)&&type==3&&!strcmp(cmd,"later.exe -quiet /x"));
+    recreate();assert(ws_restart_phase(shell)==2);
+    assert(!ws_restart_next(shell,cmd,sizeof(cmd),&type,&handed)&&type==3&&!strcmp(cmd,"last.exe"));
+    assert(!ws_restart_next(shell,cmd,sizeof(cmd),&type,&handed)&&type==3&&!strcmp(cmd,"named.exe"));
+    assert(!ws_restart_next(shell,cmd,sizeof(cmd),&type,&handed)&&type==2&&!strcmp(cmd,"user.exe"));
+    assert(!second->values&&!named->values&&depend->values&&!machine->values&&!user->values);   /* Depend is not a command section */
+    finish_restart();
+    puts("PASS RunOnceEx sections alphabetical between HKLM and HKCU RunOnce ||command DLL form skipped Depend ignored deleted before handoff replay");
+}
 static uint32_t desktop_call(void *o,unsigned op,unsigned action,uint32_t flags,struct w32r_reply *r,void *data,size_t cap)
 {(void)o;assert(op!=W32R_SHUTDOWN || action!=W32R_SHUTDOWN_POLL);return rpc(99,op,action,0,0,flags,"","",NULL,0,r,data,cap);}
 static unsigned live=1,killed,launched,last_notice;
@@ -366,6 +391,6 @@ int main(int argc,char **argv)
     wr_posix_io(&io,root);real_sync=io.sync;io.sync=sync_fault;io.log=log_line;assert(wr_init(&server,&io,0));
     ws_posix_fs(&fs);real_write=fs.write;fs.write=write_fault;real_rename=fs.rename;fs.rename=rename_fault;fs.log=log_line;
     struct ws_config config={programs,root};shell=ws_create(&fs,&config,&server);assert(shell);server.shell=shell;server.shell_call=ws_call;server.shell_exit=ws_exit;
-    if(!strcmp(argv[1],"fixture"))restart_fixture_test();else if(!strcmp(argv[1],"dde"))dde();else if(!strcmp(argv[1],"wininit"))wininit();else if(!strcmp(argv[1],"runonce"))runonce();else if(!strcmp(argv[1],"groups"))groups();else session();
+    if(!strcmp(argv[1],"fixture"))restart_fixture_test();else if(!strcmp(argv[1],"dde"))dde();else if(!strcmp(argv[1],"wininit"))wininit();else if(!strcmp(argv[1],"runonce"))runonce();else if(!strcmp(argv[1],"runonceex"))runonceex();else if(!strcmp(argv[1],"groups"))groups();else session();
     ws_destroy(shell);wr_destroy(&server);assert(logs);return 0;
 }
