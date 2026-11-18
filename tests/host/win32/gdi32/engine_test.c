@@ -493,6 +493,10 @@ static void drawing(void) {
   uint32_t pixels[64 * 48] = {0};
   struct w32_dib s = test_dib(pixels, 64, 48, 32, 0, 1);
   HDC dc = dc_for(&s);
+  /* fx-inst-engines: GetFontLanguageInfo (Windows 95/98 GDI32; Inno Setup 5 Compil32.exe imports it). */
+  extern DWORD W32API GetFontLanguageInfo(HDC);
+  assert(GetFontLanguageInfo(dc) == 0);            /* the default (Latin) font */
+  assert(GetFontLanguageInfo((HDC)0) == 0x8000);   /* GCP_ERROR for an invalid device context */
   HBRUSH b = CreateSolidBrush(RGB(80, 120, 160));
   assert(SelectObject(dc, b));
   assert(Rectangle(dc, 2, 2, 20, 20));

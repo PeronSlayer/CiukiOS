@@ -148,7 +148,10 @@ static void *resolve(struct w32_loader *l,struct w32_module *k32,const char *nam
 }
 /* DXSETUP's INF section DllRegisterServer for XACT: the engine registers its
  * own COM class. Best effort: a failure is recorded, never fatal. */
-static void register_engines(struct w32_loader *l,struct k32 *k,const char *system){
+/* noinline: each KiB-sized path buffer must live in its own small frame; inlined into
+ * w32_installer_intercept they exceed 4 KiB and the mingw build then needs the CRT's
+ * __alloca stack probe, which the freestanding ntdll does not have. */
+__attribute__((noinline)) static void register_engines(struct w32_loader *l,struct k32 *k,const char *system){
   for(ULONG i=0;i<k->installed_count;i++){
     const char *name=k->installed[i];
     if(!w32_dxredist_wanted(name)||name[0]!='x'||name[1]!='a'||name[2]!='c'||name[3]!='t')continue;
@@ -165,7 +168,7 @@ static void register_engines(struct w32_loader *l,struct k32 *k,const char *syst
     w32_ldr_free(l,m);l->error=saved;
   }
 }
-static void install_helpers(struct w32_loader *l,const char *path){
+__attribute__((noinline)) static void install_helpers(struct w32_loader *l,const char *path){
   struct w32_error saved=l->error;struct w32_module *m=0;
   if(!w32_ldr_load(l,"kernel32.dll",0,&m)){l->error=saved;w32_diag("installer","dxsetup-helpers","no-kernel32");return;}
   static struct k32 k;w32_fill(&k,0,sizeof(k));k.loader=l;

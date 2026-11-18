@@ -156,6 +156,8 @@ class User32Tests(unittest.TestCase):
                      'TRACE CF_BITMAP','TRACE DrawIconEx','TRACE palette callbacks','TRACE ddraw on USER seam'):
             self.assertIn(line,output)
         self.assertIn('PASS USER windows messages input paint clipboard',output)
+        # fx-inst-engines: more than 64 registered classes (the Unreal setup asserted on the 65th).
+        self.assertIn('TRACE fx-inst-engines class table: 300 classes registered, windowed and unregistered',output)
         # fx-t31-ddraw: hidden windows are never painted synchronously (hl.exe video options).
         self.assertIn('TRACE fx-t31-ddraw hidden windows:',output)
         self.assertIn('TRACE fx-t31-ddraw review: shown window repaints its children',output)

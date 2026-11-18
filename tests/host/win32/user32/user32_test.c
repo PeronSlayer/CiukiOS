@@ -1092,6 +1092,29 @@ static LRESULT W32API tray_restart_proc(HWND h, UINT message, WPARAM wp, LPARAM 
   }
   return DefWindowProcA(h,message,wp,lp);
 }
+/* fx-inst-engines: an application may register far more than 64 window classes (the Unreal
+ * Tournament setup registers one per WWindow subclass and asserted at the 65th). */
+static void test_class_table(void) {
+  enum { MANY = 300 };
+  static ATOM atoms[MANY];
+  char name[32];
+  for (UINT i = 0; i < MANY; i++) {
+    snprintf(name, sizeof(name), "FxManyClass%u", i);
+    WNDCLASSEXA c = {.cbSize = sizeof(c), .lpfnWndProc = DefWindowProcA, .lpszClassName = name};
+    atoms[i] = RegisterClassExA(&c);
+    CHECK(atoms[i] >= 0xc000);
+    for (UINT j = 0; j < i; j++)
+      CHECK(atoms[j] != atoms[i]);
+  }
+  snprintf(name, sizeof(name), "FxManyClass%u", MANY - 1);
+  HWND last = CreateWindowExA(0, name, "many", WS_CAPTION, 10, 10, 60, 60, 0, 0, 0, 0);
+  CHECK(last && DestroyWindow(last));
+  for (UINT i = 0; i < MANY; i++) {
+    snprintf(name, sizeof(name), "FxManyClass%u", i);
+    CHECK(UnregisterClassA(name, 0));
+  }
+  printf("TRACE fx-inst-engines class table: %u classes registered, windowed and unregistered\n", (unsigned)MANY);
+}
 static void test_shell_restart(void) {
   shell_created_message=RegisterWindowMessageA("TaskbarCreated"); CHECK(shell_created_message>=0xc000);
   WNDCLASSEXA cls={.cbSize=sizeof(cls),.lpfnWndProc=tray_restart_proc,.lpszClassName="Tray restart fixture"};
@@ -5756,6 +5779,7 @@ static void run(void) {
   test_modal_prompt_wire();
   test_lifecycle();
   test_victim_send_frame();
+  test_class_table();
   CHECK(UnregisterClassA("USER fixture", 0));
   #ifndef U32_TEST_EXTERNAL_MODULES
   shell_clients(dir);

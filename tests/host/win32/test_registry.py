@@ -130,6 +130,7 @@ class RegistryTests(unittest.TestCase):
     def test_szdd_and_all_kwaj_methods(self):self.execute('lz',self.out)
     def test_f5_20a_upper_registry_and_security(self):self.execute('upper')
     def test_f5_20b_nt_delete_key_by_handle(self):self.execute('handle-delete')
+    def test_fx_inst_engines_create_ignores_parent_access_mask(self):self.execute('create-under-read-handle')
     def test_xp_maximum_allowed_for_standard_users(self):self.execute('xp-access')  # sec-user-05
 
     def test_f5_20a_decided_exports_in_facades(self):

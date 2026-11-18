@@ -53,7 +53,7 @@ FAMILIES = {
     'inno-4': ('Inno Setup 4.2', PRIVATE / 'inno-4', 'isetup-4.2.7.exe', 240),
     'inno-5': ('Inno Setup 5.2', PRIVATE / 'inno-5', 'isetup-5.2.3.exe', 240),
     'nsis-2': ('NSIS 2.46', PRIVATE / 'nsis-2', 'nsis-2.46-setup.exe', 240),
-    'wise-32': ('Wise Installation System 32-bit', PRIVATE / 'wise-python22', 'Python-2.2.exe', 300),
+    'wise-32': ('Wise Installation System 32-bit', PRIVATE / 'wise-python22', 'Python-2.2.exe', 480),
     'wise-uplink': ('Wise Installation System 32-bit (game)', WORKLOADS / 'half-life-uplink', 'hluplink.exe', 300),
     'msi-20': ('Windows Installer 2.0 redistributable (IExpress + MSI)', PRIVATE / 'msi-redist', 'instmsia.exe', 240),
     'vb6-runtime': ('IExpress (VB6 SP6 runtime, advpack INF)', PRIVATE / 'vb6-runtime', 'vbrun60sp6.exe', 240),
@@ -75,6 +75,75 @@ FAMILIES = {
     'is5-ne-worms': ('InstallShield 5 NE stub (Worms CD, fx-wormsauto)', main_tree() / 'legacy/local/worms-cd', 'Install.exe', 0),
     'is3-16': ('InstallShield 3 16-bit self-extracting', PRIVATE / 'ar30-16', 'AR16E30.EXE', 0),
 }
+
+
+# fx-inst-engines: scripted answers per family. The H1 operator takes the default action once a
+# window is idle: Enter, or with "answers=" the Nth character instead ('.' keeps Enter, a letter is a
+# dialog mnemonic, '!' is Escape). A family whose wizard has a non-default page (a licence to accept,
+# a Cancel default) lists its sequence here; the others run on Enter alone.
+ANSWERS = {'inno-4': '.NA_NNNNIIFFF', 'inno-5': '.NA_NNNNIIFFF', 'winzipse-ut': 'NNNIFF', 'blizzard-sc': 'A.N!!!'}
+# Exit codes that mean success for a family. Total Annihilation's Cavedog setup is an MFC dialog program whose
+# WinMain returns CWinApp::m_msgCur.wParam, the last message the dialog loop pumped: after the operator's Enter
+# that is the key-up of VK_RETURN, 13 (0x0d); a mouse click on OK would leave another value. The census
+# measures the install (files), not that stale value (AfxWinMain / CWinApp::ExitInstance, MFC 4 source).
+EXIT_OK = {'vendor-ta': (0, 13)}
+# MindVision VISE wizard pages are windows created without a title, its progress window and message boxes
+# have one: the h1_game installer driver (command-line "+set ciuki_installer ...", cut off before the
+# program sees it) presses Enter on an untitled page idle for 4 s, 'y' on the licence page. The generic
+# Enter-on-anything driver would also press the default (Cancel-like) button of VISE's message boxes
+# (fx-q3vise, tests/host/win32/installers/test_quake3.py).
+COMMAND_SUFFIX = {'vise-q3': ' +set ciuki_installer 4000 +set ciuki_installer_max 12 '
+                             '+set ciuki_installer_keys .y +set ciuki_installer_untitled 1'}
+NO_DEFAULTS = {'vise-q3'}
+# Extra H1 options per family: "click=X,Y,W,H" clicks once at (X,Y) of the focused W x H window when idle (a
+# Blizzard Storm menu has no default item for Enter).
+EXTRA_OPTIONS = {'blizzard-sc': 'click=260,230,600,440'}
+UNINSTALL_KEY = 'hklm\\software\\microsoft\\windows\\currentversion\\uninstall\\'
+
+
+# The uninstaller's own dialogs (a confirmation whose default is Yes, a completion box): Enter unless listed.
+UNINSTALL_ANSWERS = {'inno-4': 'Y.', 'inno-5': 'Y.', 'blizzard-sc': 'U.', 'winzipse-ut': 'NNNFF'}
+
+
+def options_for(name, base='defaults=4000,60', uninstall=False):
+    if name in NO_DEFAULTS and not uninstall:
+        return ''
+    answers = (UNINSTALL_ANSWERS if uninstall else ANSWERS).get(name)
+    return base + (' answers=' + answers if answers else '') + (' ' + EXTRA_OPTIONS[name] if name in EXTRA_OPTIONS and not uninstall else '')
+
+
+def uninstall_entries(registry):
+    """{key: {value name: text}} of the Uninstall subkeys of the logical registry (names are the vendor's)."""
+    try:
+        snapshot = registry.snapshot()
+    except RuntimeError:  # bounded snapshot: the census records the facts it has
+        return {}
+    found = {}
+    for key, value in snapshot.items():
+        if not key.startswith(UNINSTALL_KEY):
+            continue
+        rest = key[len(UNINSTALL_KEY):]
+        sub, _, name = rest.partition('@')
+        if '\\' in sub or not sub:
+            continue
+        entry = found.setdefault(sub, {})
+        if name and value != 'key':
+            raw = bytes.fromhex(value[1])
+            # REG_SZ as the service stores it: UTF-16LE from the wire tests, else the ANSI bytes.
+            entry[name] = (raw.decode('utf-16le', 'replace') if len(raw) > 1 and raw[1] == 0
+                           else raw.decode('latin-1')).split('\0')[0]
+    return found
+
+
+def command_image(command):
+    """(image path, command line) from an UninstallString: quoted or bare path, rest are its arguments."""
+    command = command.strip()
+    if command.startswith('"'):
+        end = command.find('"', 1)
+        return (command[1:end], command) if end > 0 else (command.strip('"'), command)
+    lower = command.lower()
+    end = lower.find('.exe')
+    return (command[:end + 4], command) if end > 0 else (command, command)
 
 
 def image_kind(path):
@@ -105,9 +174,9 @@ class _Case(unittest.TestCase):
         pass
 
 
-def run_one(name, seconds=None, options='defaults=4000,60'):
+def run_one(name, seconds=None, options=None):
     # Local diagnosis only (CIUKI_CENSUS_OPTIONS): extra H1 game-exec settings.
-    options = (options + ' ' + os.environ.get('CIUKI_CENSUS_OPTIONS', '')).strip()
+    options = ((options or options_for(name)) + ' ' + os.environ.get('CIUKI_CENSUS_OPTIONS', '')).strip()
     family, medium, entry, limit = FAMILIES[name]
     result = {'id': name, 'family': family}
     path = medium / entry
@@ -125,7 +194,10 @@ def run_one(name, seconds=None, options='defaults=4000,60'):
     began = time.monotonic()
     try:
         with patch.object(test_is5boot, 'CD', medium), patch.object(test_is5boot, 'OUT', OUT):
-            service = test_is5boot.cd_services(case, Path(scratch.name) / 'root', options, (4 << 30, 8 << 30))
+            # The image stages the Liberation faces; the font service is on (CIUKI_CENSUS_FONTS=0 turns it off). Without
+            # it dialog text has no metrics: the Wise 32-bit setup of Half-Life Uplink stayed on its first page.
+            service = test_is5boot.cd_services(case, Path(scratch.name) / 'root', options, (4 << 30, 8 << 30),
+                                               fonts=os.environ.get('CIUKI_CENSUS_FONTS', '1') != '0')
             keep = os.environ.get('CIUKI_CENSUS_KEEP')
             if keep:
                 # Local diagnosis only: every image a process is started from
@@ -143,14 +215,30 @@ def run_one(name, seconds=None, options='defaults=4000,60'):
                         pass
                     return original_start(image, command, *args, **kwargs)
                 service.start = start
-            child = service.start('D:\\' + entry, '"D:\\' + entry + '"', 'D:\\')
+            child = service.start('D:\\' + entry, '"D:\\' + entry + '"' + COMMAND_SUFFIX.get(name, ''), 'D:\\')
             deadline = began + (seconds or limit)
             while time.monotonic() < deadline:
                 if all(c.process.poll() is not None for c in list(service.children)):
                     break
                 time.sleep(0.25)
             result['seconds'] = round(time.monotonic() - began, 1)
+            trace_file = os.environ.get('CIUKI_CENSUS_TRACE')
+            if trace_file:
+                # Local diagnosis only: every served request of every process
+                # (file, registry and object calls with their Win32 error).
+                # It names installer paths, so it is never printed or kept.
+                with open(trace_file, 'w') as out:
+                    for entry in list(service.trace):
+                        out.write(' '.join(str(x) for x in entry) + '\n')
             result['timeout'] = any(c.process.poll() is None for c in list(service.children))
+            installed_registry = uninstall_entries(service.registry)
+            if os.environ.get('CIUKI_CENSUS_REGDUMP'):
+                # Local diagnosis only: registry create/set/delete requests with their access masks.
+                import struct as _s
+                for raw in list(service.registry.trace):
+                    f = _s.unpack_from('<10I', raw)
+                    print('REG op=%d key=0x%x type=%d access=0x%x path=%r' % (
+                        f[1], f[2], f[4], f[5], raw[40:40 + f[7]].rstrip(b'\0')[:90]), file=sys.stderr)
             procs = []
             records = []
             for c in list(service.children):
@@ -182,6 +270,15 @@ def run_one(name, seconds=None, options='defaults=4000,60'):
                                  'program_bytes': sum(p.stat().st_size for p in program),
                                  'system_files': len([p for p in written if 'SYSTEM' in p.parts or 'SYSTEM32' in p.parts]),
                                  'links': len([p for p in written if p.suffix.lower() in ('.lnk', '.pif')])}
+            for name_ in filter(None, os.environ.get('CIUKI_CENSUS_CAT', '').split(',')):
+                # Local diagnosis only: print a small file a probe program wrote under C: (relative path).
+                target = service.root / 'C' / name_
+                if target.is_file():
+                    print('CAT', name_, target.read_bytes()[:2000].decode('latin-1'), file=sys.stderr)
+            if os.environ.get('CIUKI_CENSUS_VERBOSE'):
+                from collections import Counter
+                result['written_dirs'] = dict(Counter('/'.join(p.relative_to(service.root / 'C').parts[:3]) for p in written
+                                                      if 'TEMP' not in p.parts))
             keep = os.environ.get('CIUKI_CENSUS_KEEP')
             if keep:
                 # Local diagnosis only: the PE images the installer unpacked
@@ -192,6 +289,10 @@ def run_one(name, seconds=None, options='defaults=4000,60'):
                 for path in written:
                     if path.suffix.lower() in ('.exe', '.dll', '.tmp', '.ocx', '.e32') and path.stat().st_size > 64:
                         shutil.copyfile(path, folder / path.name)
+            result['uninstall_keys'] = len(installed_registry)
+            if os.environ.get('CIUKI_CENSUS_VERBOSE'):
+                result['uninstall_values'] = {k: sorted(v) for k, v in installed_registry.items()}
+            installed_files = result['written']['program_files'] + result['written']['system_files']
             hives = sorted((service.root / 'hives').rglob('*'))
             result['hives_bytes'] = sum(p.stat().st_size for p in hives if p.is_file())
             result['dialogs'] = sum(1 for p in procs if p['dialogs'])
@@ -200,9 +301,24 @@ def run_one(name, seconds=None, options='defaults=4000,60'):
                 stage = 'ui'
             if result['written']['program_files']:
                 stage = 'copied'
-            if not result['timeout'] and procs and procs[0]['exit'] == 0 and result['written']['program_files']:
+            # Completed: the setup process ended by itself with exit 0 and left files outside TEMP
+            # (its own folder, or the system folder for a runtime redistributable).
+            if not result['timeout'] and procs and procs[0]['exit'] in EXIT_OK.get(name, (0,)) and installed_files:
                 stage = 'completed'
             result['stage'] = stage
+            if stage == 'completed' and installed_registry and not os.environ.get('CIUKI_CENSUS_NO_UNINSTALL'):
+                result['uninstall'] = run_uninstaller(service, test_is5boot, installed_registry, seconds or limit,
+                    (options_for(name, uninstall=True) + ' ' + os.environ.get('CIUKI_CENSUS_OPTIONS', '')).strip())
+                result['uninstall']['files_before'] = installed_files
+                after = [p for p in (service.root / 'C').rglob('*') if p.is_file()
+                         and 'System' not in p.relative_to(service.root / 'C').parts[:1]
+                         and 'TEMP' not in p.parts and 'WINDOWS' not in p.parts]
+                result['uninstall']['program_files_after'] = len(after)
+                trace_file = os.environ.get('CIUKI_CENSUS_TRACE')
+                if trace_file:  # the same local dump again, now with the uninstaller's requests
+                    with open(trace_file, 'w') as out:
+                        for entry in list(service.trace):
+                            out.write(' '.join(str(x) for x in entry) + '\n')
     except unittest.SkipTest as skip:
         result['stage'] = 'skipped: %s' % skip
     except Exception as error:  # the census records harness failures, it does not stop
@@ -217,6 +333,48 @@ def run_one(name, seconds=None, options='defaults=4000,60'):
         case._cleanups.clear()
         scratch.cleanup()
     return result
+
+
+def run_uninstaller(service, test_is5boot, entries, seconds, options):
+    """Run the first UninstallString the install registered, with the family's answers, in the same tree."""
+    outcome = {'ran': False}
+    for key, values in entries.items():
+        # the logical snapshot case-folds value names
+        command = values.get('uninstallstring') or values.get('quietuninstallstring')
+        if not command:
+            continue
+        image, line = command_image(command)
+        before = {c.process.pid for c in list(service.children)}
+        # the harness options are fixed when the services are created: swap them for the uninstaller's answers
+        original = service.start_adapter
+        def start_adapter(arguments, label, *rest, **more):
+            # (the install of a family without defaults, VISE, started with three arguments)
+            arguments = [*arguments[:3], *([options] if options else [])]
+            return original(arguments, label, *rest, **more)
+        service.start_adapter = start_adapter
+        try:
+            child = service.start(image, line, image.rsplit('\\', 1)[0] + '\\' if '\\' in image else 'C:\\')
+        except (OSError, ValueError) as error:
+            outcome['start_error'] = type(error).__name__ + ': ' + str(error)[:120]
+            continue
+        deadline = time.monotonic() + seconds
+        # (kept patched until the uninstaller's own children are done)
+        while time.monotonic() < deadline:
+            if all(c.process.poll() is not None for c in list(service.children)):
+                break
+            time.sleep(0.25)
+        outcome.update(ran=True, timeout=any(c.process.poll() is None for c in list(service.children)),
+                       exit=child.process.poll(), spawned=len({c.process.pid for c in list(service.children)} - before))
+        outcome['key_removed'] = key not in uninstall_entries(service.registry)
+        # what the operator did in the uninstaller's processes (counts only)
+        logs = [test_is5boot.records(c) for c in list(service.children) if c.process.pid not in before]
+        outcome['presses'] = sum(len(re.findall(r'^GAME default n=', log, re.M)) for log in logs)
+        outcome['windows'] = sum(len(set(re.findall(r'^GAME desktop op=2 window=(\d+) generation=(\d+)', log, re.M))) for log in logs)
+        if os.environ.get('CIUKI_CENSUS_VERBOSE'):
+            outcome['log'] = [line[:140] for log in logs for line in log.splitlines()
+                              if line.startswith(('GAME default', 'GAME desktop op=2 ', 'GAME desktop op=5 ', 'GAME desktop op=71', 'GAME installer'))][:80]
+        break
+    return outcome
 
 
 def main(argv):

@@ -996,7 +996,8 @@ void h1_game_options(const char *text) {
         }
         host_print("GAME secret loaded="); host_number(secret[0] != 0); host_print("\n");
     }
-    for (unsigned i = 0; a && i < sizeof(answers) - 1 && ((a[i] >= 'a' && a[i] <= 'z') || a[i] == '.' || a[i] == '!' || a[i] == '*'); i++)
+    for (unsigned i = 0; a && i < sizeof(answers) - 1 && ((a[i] >= 'a' && a[i] <= 'z') || (a[i] >= 'A' && a[i] <= 'Z') || a[i] == '.' || a[i] == '!' || a[i] == '*' ||
+                a[i] == '_' || a[i] == '~' || a[i] == '#'); i++)
         answers[i] = a[i];
     host_print("GAME defaults idle_ms="); host_number(idle); host_print(" max="); host_number(max);
     host_print(" answers="); host_print(answers); host_print("\n");
@@ -1050,7 +1051,7 @@ static void click_tick(void) {
     }
 }
 static void default_key(void) {
-    if (defaults_sent >= defaults_max || !focus_id || INBOX - (in_tail - in_head) < 3)
+    if (defaults_sent >= defaults_max || !focus_id || INBOX - (in_tail - in_head) < 6)
         return;
     uint32_t t = now_ms();
     if (t - last_activity < defaults_idle)
@@ -1090,10 +1091,25 @@ static void default_key(void) {
         host_print("GAME secret typed characters="); host_number(n); host_print("\n");
         c = '.';
     }
+    /* fx-inst-engines: an upper-case letter is Alt+letter (the access key of a wizard button or radio,
+     * delivered as the guest keyboard does: Alt down, key and text, key up, Alt up); '_' is Space
+     * (checks a box, presses the focused button), '~' is Tab and '#' Alt+F4 (closes the window). */
+    if ((c >= 'A' && c <= 'Z') || c == '#') {
+        char lower = c == '#' ? 0 : (char)(c + 32);
+        uint8_t letter = c == '#' ? 0x3e : key_scan[(uint8_t)lower];
+        key_event(CIUKI_INPUT_KEY, 0x38, 1, t - start_ms);
+        key_event(CIUKI_INPUT_KEY, letter, 1, t - start_ms);
+        if (lower)
+            key_event(CIUKI_INPUT_TEXT, (uint8_t)lower, 0, t - start_ms);
+        key_event(CIUKI_INPUT_KEY, letter, 0, t - start_ms + 40);
+        key_event(CIUKI_INPUT_KEY, 0x38, 0, t - start_ms + 50);
+        return;
+    }
     /* fx-hlrun: '!' is Escape (IDCANCEL of a dialog). */
-    uint8_t scan = c == '!' ? 0x01 : c && c != '.' ? key_scan[(uint8_t)c] : 0x1c;
+    uint8_t scan = c == '!' ? 0x01 : c == '_' ? 0x39 : c == '~' ? 0x0f : c && c != '.' ? key_scan[(uint8_t)c] : 0x1c;
+    uint32_t text = c == '!' ? 0x1b : c == '_' ? ' ' : c == '~' ? '\t' : c && c != '.' ? (uint8_t)c : '\r';
     key_event(CIUKI_INPUT_KEY, scan, 1, t - start_ms);
-    key_event(CIUKI_INPUT_TEXT, c == '!' ? 0x1b : c && c != '.' ? (uint8_t)c : '\r', 0, t - start_ms);
+    key_event(CIUKI_INPUT_TEXT, text, 0, t - start_ms);
     key_event(CIUKI_INPUT_KEY, scan, 0, t - start_ms + 40);
 }
 /* ---- fake desktop ------------------------------------------------------ */

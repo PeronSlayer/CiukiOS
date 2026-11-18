@@ -100,6 +100,16 @@ class HostServiceTests(unittest.TestCase):
         call(s, h.OBJECT, {4: 3, 6: a[16]})
         self.assertEqual(call(s, h.FILE, {4: 10}, [(6, 'C:\\WINDOWS\\TEMP\\locked')])[0][17], 0)
 
+    def test_create_directory_error_codes_follow_the_kernel(self):
+        """fx-inst-engines: W32_F_MKDIR on a missing parent is ERROR_PATH_NOT_FOUND (3, files.c), an existing
+        name ERROR_ALREADY_EXISTS (183). The host answered 2, and the RollerCoaster Tycoon demo setup,
+        which creates the parent on 3 and retries, ended with "a file or files could not be copied"."""
+        s = self.session
+        self.assertEqual(call(s, h.FILE, {4: 12}, [(6, 'C:\\WINDOWS\\TEMP\\Parent\\Child')])[0][17], 3)
+        self.assertEqual(call(s, h.FILE, {4: 12}, [(6, 'C:\\WINDOWS\\TEMP\\Parent')])[0][17], 0)
+        self.assertEqual(call(s, h.FILE, {4: 12}, [(6, 'C:\\WINDOWS\\TEMP\\Parent\\Child')])[0][17], 0)
+        self.assertEqual(call(s, h.FILE, {4: 12}, [(6, 'C:\\WINDOWS\\TEMP\\Parent\\Child')])[0][17], 183)
+
     def test_protected_roots_renames_and_handle_metadata(self):
         s = self.session
         for path in ('C:\\System', 'C:\\System\\Win32', 'C:\\', 'D:\\'):
@@ -210,7 +220,9 @@ class HostServiceTests(unittest.TestCase):
     def test_actual_child_wait_query_close_and_transport(self):
         # Native protocol unit fixture: genuine process exit 23, not PE evidence.
         (self.service.root / 'C/WINDOWS/TEMP/child.exe').write_bytes(b'authored transport unit marker')
-        refused, _ = call(self.session, h.PROCESS, {10: 4}, [(4, 'C:\\WINDOWS\\TEMP\\child.exe'),
+        # DEBUG_PROCESS (1) stays refused; CREATE_SUSPENDED (4) and the priority classes are accepted since
+        # fx-inst-engines (Jazz Jackrabbit 2's uninstaller passes 0x44).
+        refused, _ = call(self.session, h.PROCESS, {10: 1}, [(4, 'C:\\WINDOWS\\TEMP\\child.exe'),
             (5, '"C:\\WINDOWS\\TEMP\\child.exe"'), (6, 'C:\\WINDOWS\\TEMP')])
         self.assertEqual(refused[15], 87)
         self.assertFalse(self.service.children)

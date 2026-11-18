@@ -791,7 +791,13 @@ class Session:
                 # The reused advpack launches its waited child with
                 # CREATE_DEFAULT_ERROR_MODE | CREATE_NEW_PROCESS_GROUP.
                 # Each adapter starts with fresh core DLL error-mode state.
-                if a[10] & ~(0x08000000 | 0x04000000 | 0x200) or a[9]:
+                # fx-inst-engines: also the priority classes (0x20 normal, 0x40 idle, 0x80 high) and
+                # CREATE_SUSPENDED (0x4), which Jazz Jackrabbit 2's uninstaller combines (0x44) to
+                # re-launch a temporary copy of itself. H1 starts a suspended child at once (the
+                # adapter has no cross-process thread control); a parent that finishes configuring the
+                # child before ResumeThread is the one case this approximates.
+                if a[10] & ~(0x08000000 | 0x04000000 | 0x200 | 0x20 | 0x40 | 0x80 | 0x4) or a[9]:
+                    self.service.trace.append(('spawn-refused', hex(a[10]), a[9]))
                     raise OSError(errno.EINVAL, 'unsupported spawn flags/inheritance')
                 # fx-hlis5: the caller's STARTUPINFO (flags, show) for the
                 # child's parameters; bit 31 marks a supplied record.
@@ -947,7 +953,16 @@ class Session:
                     a[17] = 183
                     return
                 p.rename(target)
-        elif action == 12: p.mkdir()
+        elif action == 12:
+            # The kernel (src/kernel/proc/win32/files.c, W32_F_MKDIR): a missing parent is
+            # ERROR_PATH_NOT_FOUND (3), not ERROR_FILE_NOT_FOUND (2); setup programs create
+            # the parent and retry on exactly that code (the RollerCoaster Tycoon demo setup
+            # failed with "a file or files could not be copied" on 2).
+            try:
+                p.mkdir()
+            except FileNotFoundError:
+                a[17] = 3
+                return
         elif action == 13: p.rmdir()
         elif action == 14:
             if not p.is_dir(): raise NotADirectoryError(errno.ENOTDIR, 'cwd')

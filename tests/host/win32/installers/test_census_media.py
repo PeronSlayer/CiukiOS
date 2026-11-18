@@ -53,5 +53,55 @@ class SystemSurfaceTests(unittest.TestCase):
         self.assertFalse([r for r in result.get('records', []) if 'SHFOLDER' in r and 'missing' in r], result)
 
 
+class EngineCompletionTests(unittest.TestCase):
+    """fx-inst-engines: families that reach `completed` in the census (files outside TEMP, exit code of the
+    family, the Uninstall key of those that register one) and whose uninstaller then removes the key and the
+    files. Each takes 30-150 s; absent installers skip."""
+
+    def completed(self, name, seconds, uninstall=True, leftovers=0):
+        result = run(self, name, seconds)
+        self.assertEqual(result['stage'], 'completed', result)
+        self.assertFalse([r for r in result.get('records', []) if r.startswith(('REFUSE', 'FAULT'))], result)
+        if uninstall:
+            u = result.get('uninstall', {})
+            self.assertTrue(u.get('ran') and not u.get('timeout') and u.get('key_removed'), result)
+            self.assertLessEqual(u['program_files_after'], leftovers, result)
+        return result
+
+    def test_inno_setup_4_installs_creates_shortcuts_and_uninstalls(self):
+        """Needs: the window class table beyond 64 classes (Delphi), RegCreateKeyEx under a parent handle opened
+        without KEY_CREATE_SUB_KEY, and IsBadWritePtr of a stack buffer (SHFOLDER's SHGetFolderPathA)."""
+        result = self.completed('inno-4', 240, leftovers=1)
+        self.assertGreaterEqual(result['written']['links'], 1, result)
+
+    def test_inno_setup_5_installs_creates_shortcuts_and_uninstalls(self):
+        result = self.completed('inno-5', 240)
+        self.assertGreaterEqual(result['written']['links'], 1, result)
+
+    def test_wise_32_installs_and_uninstalls(self):
+        result = self.completed('wise-32', 300)
+        self.assertGreaterEqual(result['written']['links'], 1, result)
+
+    def test_winzip_se_unreal_setup_installs_and_uninstalls(self):
+        self.completed('winzipse-ut', 300)
+
+    def test_vise_installs_and_uninstalls(self):
+        result = self.completed('vise-q3', 300)
+        self.assertGreaterEqual(result['written']['links'], 1, result)
+
+    def test_blizzard_starcraft_shareware_installs_and_uninstalls(self):
+        self.completed('blizzard-sc', 300)
+
+    def test_vendor_installers_complete(self):
+        self.completed('vendor-ta', 240, uninstall=False)   # no uninstaller: three files, MFC exit value 13 (census.EXIT_OK)
+        self.completed('vendor-jazz2', 240)                  # its uninstaller re-launches a CREATE_SUSPENDED copy
+
+    def test_iexpress_vb6_runtime_package_exits_zero(self):
+        """wextract.exe treats a zero DoInfInstall result as failure; the real ADVPACK returns TRUE (see
+        test_instengines.py for the loader convention)."""
+        result = self.completed('vb6-runtime', 120, uninstall=False)
+        self.assertGreaterEqual(result['written']['system_files'], 1, result)
+
+
 if __name__ == '__main__':
     unittest.main()

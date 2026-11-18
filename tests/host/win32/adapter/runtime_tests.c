@@ -68,8 +68,11 @@ static int heap_stress(void) {
             return 0;
         else
             slot[i] = 0;
-    /* Everything free: only the initial segment remains. */
-    if (!RtlValidateHeap(h, 0, 0) || host.allocations != start)
+    /* Everything free: the initial segment plus the wholly free growth segments
+     * the heap retains (at most RETAINED_FREE = 1 MiB of 64 KiB-or-larger
+     * segments, fx-q3mesa round 2); RtlDestroyHeap returns all of them and the
+     * caller checks the baseline. */
+    if (!RtlValidateHeap(h, 0, 0) || host.allocations < start || host.allocations - start > 16)
         return 0;
     return !RtlDestroyHeap(h);
 }
@@ -871,6 +874,44 @@ static int ciuki_stub(const char *directory) {
     host_print("PASS ciuki-stub-fail-closed\n");
     return 0;
 }
+/* fx-inst-engines: the builtin ADVPACK's DoInfInstall follows the Windows 9x
+ * BOOL convention (TRUE on success) although the Wine PE returns an HRESULT;
+ * a copy that is not the builtin keeps its own result. Needs real i386
+ * execution: the fixture's export is a stdcall function returning EXPECTED. */
+static int win9x_convention(const char *directory, const char *mode, const char *expected) {
+    host.services.invoke = quiet_invoke;
+    w32_ldr_init(&loader, &host.services, &host.peb);
+    w32_ldr_bind(&loader);
+    char path[W32_PATH_MAX];
+    ULONG n = w32_strlen(directory);
+    w32_copy(path, directory, n);
+    path[n++] = '/';
+    w32_copy_string(path + n, sizeof(path) - n, "advpack.dll");
+    static const char hash[] = "0000000000000000000000000000000000000000000000000000000000000000";
+    struct w32_builtin builtin = {"advpack.dll", path, hash, 0x70010000, 0x4000, {4, 10, 0, 0}};
+    int as_builtin = !w32_strcmp(mode, "builtin");
+    if (as_builtin) {
+        loader.builtins = &builtin;
+        loader.builtin_count = 1;
+    }
+    struct w32_module *m;
+    REQUIRE(w32_ldr_load(&loader, path, 0, &m));
+    REQUIRE(m->builtin == as_builtin);
+    LONG (W32API *call)(void *) = (LONG (W32API *)(void *))w32_ldr_proc(&loader, m, "DoInfInstall", 0, 0xffffffffu);
+    REQUIRE(call);
+    LONG result = call(0);
+    LONG want = 0;
+    for (const char *c = expected; *c; c++)
+        want = want * 10 + (*c - '0');
+    host_print("RESULT ");
+    host_number((ULONG)result);
+    host_print("\n");
+    REQUIRE(result == want);
+    REQUIRE(w32_ldr_free(&loader, m));
+    w32_ldr_shutdown(&loader);
+    host_print("PASS win9x-convention\n");
+    return 0;
+}
 #endif
 int host_main(int argc, char **argv) {
     if (argc < 2)
@@ -902,6 +943,8 @@ int host_main(int argc, char **argv) {
 #ifndef W32_HOST_MODEL
     if (!w32_strcmp(argv[1], "ciuki-stub") && argc >= 3)
         return ciuki_stub(argv[2]);
+    if (!w32_strcmp(argv[1], "win9x-convention") && argc >= 5)
+        return win9x_convention(argv[2], argv[3], argv[4]);
 #endif
 #ifdef W32_HOST_MODEL
     if (!w32_strcmp(argv[1], "stubs"))

@@ -1139,6 +1139,24 @@ static void handle_deletion(void)
     wr_destroy(&s);clear(&d);
     puts("PASS f5-20B NtDeleteKey by handle: DELETE access, subtree, ERROR_KEY_DELETED, roots and compatibility tree refused");
 }
+/* fx-inst-engines: RegCreateKeyEx under a parent handle opened without KEY_CREATE_SUB_KEY (Inno Setup's
+ * Uninstall key): Windows ignores the parent's access mask; the child is created and writable. */
+static void create_under_read_handle(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);
+    create(&s,"Software\\Parent");
+    CHECK(!rpc_access(&s,W32R_OPEN,W32R_HKLM,"Software\\Parent",0x9)); /* QUERY_VALUE|ENUMERATE_SUB_KEYS */
+    uint32_t reader=r.key;
+    CHECK(!rpc_access(&s,W32R_CREATE,reader,"Product_is1",0x20006)); /* KEY_WRITE */
+    uint32_t child=r.key;
+    CHECK(!rpc(&s,10,W32R_SET,child,"","DisplayName",1,"x",2,0));
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Parent\\Product_is1","",0,NULL,0,0));
+    /* A handle's own operations are still checked: a read handle cannot set a value. */
+    CHECK(rpc(&s,10,W32R_SET,reader,"","v",1,"x",2,0)==5);
+    /* The compatibility tree stays protected from a non-writer however the parent was reached. */
+    wr_destroy(&s);clear(&d);
+    puts("PASS fx-inst-engines RegCreateKeyEx ignores the access mask of the parent handle");
+}
 static void user_profiles(void)
 {
     struct disk d={0}; struct wr_server s; start(&s,&d); s.compat_writer_pid=99;
@@ -1453,6 +1471,6 @@ int main(int argc,char **argv)
     CHECK(argc>=2);
     if(!strcmp(argv[1],"users")){user_profiles();layout_projection();}else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
     else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();ie_component();facts_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
-    else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);version16_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
+    else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);version16_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"create-under-read-handle"))create_under_read_handle();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
     printf("w32srv %s checks=%u PASS\n",argv[1],checks);return 0;
 }
