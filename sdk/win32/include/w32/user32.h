@@ -163,6 +163,11 @@ typedef struct {
 #define QS_HOTKEY W32_QS_HOTKEY
 #define QS_INPUT 7u
 #define QS_ALLINPUT 255u
+/* fx-inst-ikernel: "a posted message is in the queue", whatever filter
+ * (Microsoft GetQueueStatus/MsgWaitForMultipleObjectsEx; Wine 10.0
+ * winuser.h). The kernel's wake bits are the Windows 98 set (W32_QS_ALL):
+ * USER waits for it as QS_POSTMESSAGE. */
+#define QS_ALLPOSTMESSAGE 0x100u
 #define MWMO_WAITALL 1u
 #define MWMO_ALERTABLE 2u
 #define MWMO_INPUTAVAILABLE 4u

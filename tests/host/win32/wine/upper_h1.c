@@ -468,10 +468,15 @@ static void installer_report(void *opaque, uint32_t action, uint32_t reason,
         host_print(" eax=");print_hex(c->Eax);
         host_print(" ecx=");print_hex(c->Ecx);
         host_print(" edx=");print_hex(c->Edx);
-        host_print(" stack=");print_hex((ULONG)(uintptr_t)host.teb.Tib.StackLimit);
-        host_print("-");print_hex((ULONG)(uintptr_t)host.teb.Tib.StackBase);
+        /* fx-inst-ikernel: the faulting thread's own TEB (fs:[0x18]); a
+         * worker thread's stack is not the main thread's. */
+        const struct w32_teb *self=&host.teb;
+        __asm__ volatile("movl %%fs:0x18,%0":"=r"(self));
+        if(!self)self=&host.teb;
+        host_print(" stack=");print_hex((ULONG)(uintptr_t)self->Tib.StackLimit);
+        host_print("-");print_hex((ULONG)(uintptr_t)self->Tib.StackBase);
         host_print("\nSTACK");
-        uintptr_t at=c->Esp,low=(uintptr_t)host.teb.Tib.StackLimit,high=(uintptr_t)host.teb.Tib.StackBase;
+        uintptr_t at=c->Esp,low=(uintptr_t)self->Tib.StackLimit,high=(uintptr_t)self->Tib.StackBase;
         for(unsigned i=0;i<32 && at>=low && at<=high && high-at>=4;i++,at+=4){
             host_print(" ");print_hex(*(const uint32_t *)at);
         }

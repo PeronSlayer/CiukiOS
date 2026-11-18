@@ -706,6 +706,7 @@ DWORD W32API MsgWaitForMultipleObjects(DWORD n, const HANDLE *h, BOOL all,
 }
 DWORD W32API GetQueueStatus(UINT mask) {
   U32_GUARD;
+  UINT all_post = mask & QS_ALLPOSTMESSAGE, requested = mask & ~QS_NEWER_INPUT;
   mask = u32_queue_mask(mask);
   if (!mask)
     return 0;
@@ -714,7 +715,14 @@ DWORD W32API GetQueueStatus(UINT mask) {
   struct ciuki_w32_message_args a = {.action = W32_MSG_STATUS, .bits = mask};
   if (mask & ~QS_ALLINPUT || !u32_message(&a))
     return 0;
-  return ((a.result & mask) << 16) | (a.message.wparam & mask);
+  DWORD now = a.result & mask, added = a.message.wparam & mask;
+  if (all_post) {   /* QS_ALLPOSTMESSAGE reports a posted message as such */
+    now |= now & QS_POSTMESSAGE ? QS_ALLPOSTMESSAGE : 0;
+    added |= added & QS_POSTMESSAGE ? QS_ALLPOSTMESSAGE : 0;
+    now &= requested;
+    added &= requested;
+  }
+  return (now << 16) | added;
 }
 BOOL W32API WaitMessage(void) {
   U32_GUARD;

@@ -90,6 +90,15 @@ struct w32_teb {
     ULONG LastErrorValue, CountOfOwnedCriticalSections;
     uint8_t reserved[0xe10 - 0x3c];
     void *TlsSlots[64];
+    /* fx-inst-ikernel: the reused Wine DLLs address the NT 5.x TEB past the
+     * TLS slots: TlsLinks 0xf10, ReservedForNtRpc 0xf1c (rpcrt4's per-thread
+     * data), ReservedForOle 0xf80 (combase's), TlsExpansionSlots 0xf94. The
+     * core's private extension began at 0xf10 and TLS generation words and
+     * those pointers shared storage: after the TLS slot 3 of IKernel.exe's
+     * C runtime was used, rpcrt4 found the generation word 1 where its
+     * thread data pointer lives and faulted in its first outgoing call. The
+     * extension now starts after the NT TEB's last page of fields. */
+    uint8_t NtReserved[0x1000 - 0xf10];
     /* Private core extension, outside the frozen Windows-compatible prefix. */
     ULONG CoreTlsGeneration[64];
     ULONG CoreSocketError;
@@ -100,6 +109,7 @@ struct w32_teb {
 _Static_assert(sizeof(void *) == 4 && sizeof(UNICODE_STRING) == 8, "i386 ABI");
 _Static_assert(offsetof(struct w32_teb, ProcessEnvironmentBlock) == 0x30, "TEB.PEB");
 _Static_assert(offsetof(struct w32_teb, TlsSlots) == 0xe10, "TEB.TlsSlots");
+_Static_assert(offsetof(struct w32_teb, CoreTlsGeneration) == 0x1000, "TEB private extension after the NT fields");
 _Static_assert(offsetof(struct w32_peb, ProcessParameters) == 0x10, "PEB parameters");
 _Static_assert(offsetof(struct w32_peb, ProcessHeap) == 0x18, "PEB heap");
 _Static_assert(offsetof(struct w32_process_parameters, StandardOutput) == 0x1c, "process stdout");

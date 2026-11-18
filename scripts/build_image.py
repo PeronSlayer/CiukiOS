@@ -1209,6 +1209,9 @@ def win32_payloads(folder=None):
         # class table combase starts for CLSCTX_LOCAL_SERVER activation.
         programs, _ = upper_dlls.stage_programs(staged_dir)
         sources.update(programs)
+        # fx-inst-ikernel: STDOLE2.TLB and STDOLE32.TLB in the system directory,
+        # imported by every typelib-marshalled IDispatch interface.
+        sources.update(upper_dlls.stage_typelibs(staged_dir))
         # fx-inst-msi: Windows Installer 2.0 lives in the Windows 98 system
         # directory (MSIEXEC.EXE above, from stage_programs): InstMsiA and
         # setup bootstrappers read GetFileVersionInfo of SYSTEM\MSI.DLL and

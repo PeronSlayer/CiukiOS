@@ -25,6 +25,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import sys
 import tempfile
@@ -46,6 +47,14 @@ def main_tree():
 
 
 PRIVATE = Path(os.environ.get('CIUKI_INSTALLERS', main_tree() / 'legacy/local/installers'))
+
+
+def sample(name):
+    """A private sample of the main tree, or of this worktree while the lead
+    has not moved it there yet (fx-inst-ikernel downloads land in the
+    implementing worktree's own ignored legacy/local/installers)."""
+    own = ROOT / 'legacy/local/installers' / name
+    return PRIVATE / name if (PRIVATE / name).is_dir() or not own.is_dir() else own
 WORKLOADS = main_tree() / 'build/downloads/win32'
 
 # id: (family, medium directory, entry point relative to it, seconds)
@@ -67,6 +76,8 @@ FAMILIES = {
     'is-ar505': ('InstallShield 5.5/6 self-extracting (Acrobat Reader 5)', PRIVATE / 'ar505', 'RP505ENU.EXE', 300),
     'is-ar30-32': ('InstallShield 3 32-bit self-extracting (Acrobat Reader 3)', PRIVATE / 'ar30-32', 'AR32E30.EXE', 240),
     'isx2': ('InstallShield Express 2 product setup', PRIVATE / 'isexpress2', 'isx2.exe', 240),
+    # fx-inst-ikernel: InstallShield 6 (IKernel.exe local COM server, setup.inx) game demo of 2000.
+    'is6-mdk2': ('InstallShield 6 IKernel (game demo)', sample('mdk2-demo'), 'MDK2Demo.exe', 600),
     'iexpress-aoe': ('IExpress + Microsoft game setup (setupenu.dll)', WORKLOADS / 'aoe-trial', 'MSAoE.exe', 300),
     'winzipse-ut': ('WinZip SE + vendor Setup.exe', WORKLOADS / 'ut-demo-348', 'UTDEMO348.EXE', 300),
     'winzipse-rct': ('WinZip SE + vendor Setup.exe', WORKLOADS / 'rct-demo', 'RCTYCOON.EXE', 300),
@@ -78,6 +89,13 @@ FAMILIES = {
     'is5-ne-worms': ('InstallShield 5 NE stub (Worms CD, fx-wormsauto)', main_tree() / 'legacy/local/worms-cd', 'Install.exe', 0),
     'is3-16': ('InstallShield 3 16-bit self-extracting', PRIVATE / 'ar30-16', 'AR16E30.EXE', 0),
 }
+
+
+# fx-inst-ikernel: self-extractors that open their own file for writing (the
+# InstallShield 5.5/6 PackageForTheWeb launcher: "The media is write
+# protected" on a read-only medium) are copied to a writable C:\\DOWNLOAD, as
+# a user's download folder is, and started from there.
+WRITABLE = {'is-ar505'}
 
 
 def image_kind(path):
@@ -203,7 +221,6 @@ def run_one(name, seconds=None, options='defaults=4000,60'):
                 # Local diagnosis only: every image a process is started from
                 # (an unpacked setup engine is often deleted on exit), for an
                 # offline import closure; never copied into tracked files.
-                import shutil
                 original_start = service.start
                 def start(image, command, *args, **kwargs):
                     try:
@@ -215,11 +232,15 @@ def run_one(name, seconds=None, options='defaults=4000,60'):
                         pass
                     return original_start(image, command, *args, **kwargs)
                 service.start = start
-            if result['kind'] == 'MSI':
+            if name in WRITABLE:
+                folder = service.root / 'C/DOWNLOAD'
+                folder.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, folder / entry)
+                child = service.start('C:\\DOWNLOAD\\' + entry, '"C:\\DOWNLOAD\\' + entry + '"', 'C:\\DOWNLOAD\\')
+            elif result['kind'] == 'MSI':
                 # The Msi.Package Open verb (apps/w32srv/msi_defaults.inc): the
                 # image stages MSIEXEC.EXE in C:\\WINDOWS\\SYSTEM; so does H1.
                 from scripts.win32 import wine_upper
-                import shutil
                 shutil.copyfile(wine_upper.CACHE / 'pe/msiexec.exe', service.root / 'C/WINDOWS/SYSTEM/msiexec.exe')
                 # Script custom actions (types 5/6, 37/38) instantiate the
                 # ActiveScript engines the image stages in C:\\WINDOWS\\SYSTEM
@@ -278,7 +299,6 @@ def run_one(name, seconds=None, options='defaults=4000,60'):
             if keep:
                 # Local diagnosis only: the PE images the installer unpacked
                 # (for an offline import closure); never copied into tracked files.
-                import shutil
                 folder = Path(keep) / name
                 folder.mkdir(parents=True, exist_ok=True)
                 for path in written:

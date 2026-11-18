@@ -31,6 +31,7 @@ W32R_MAX = 65536 + 4096 + 1021 + 64
 MAGIC = 0x32494643
 REQUEST_TIMEOUT = 30
 FILE, SYSTEM, PROCESS = 0x109, 0x10a, 0x10b
+NPIPE_ARGS = 72   # src/kernel/include/ciuki/abi.h struct ciuki_npipe_args
 OBJECT, WAIT = 0x100, 0x101
 
 
@@ -48,7 +49,8 @@ def build_bridge(out, fonts=False):
     sources = [ROOT / 'apps/w32srv' / (n + '.c') for n in
                ('registry', 'storage', 'directory', 'defaults', 'posix_io', 'progman', 'restart', 'shell_fs')]
     sources += [ROOT / 'apps/desktop/installer_registry.c', ROOT / 'apps/desktop/protocol.c', HERE / 'service_bridge.c',
-                ROOT / 'apps/libdeskui/clipstore.c', HERE / 'clip_service.c']   # fx-bc-w32q: the desktop clipboard store
+                ROOT / 'apps/libdeskui/clipstore.c', HERE / 'clip_service.c',   # fx-bc-w32q: the desktop clipboard store
+                HERE / 'h1_npipe.c']   # fx-inst-ikernel: call-102 named pipes shared by the run's processes
     flags = ['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
              '-I' + str(ROOT / 'sdk/win32/include'), '-I' + str(ROOT / 'src/kernel/include')]
     extra, link = [], []
@@ -95,6 +97,14 @@ class Registry:
             function = getattr(self.lib, 'installer_service_' + name)
             function.restype, function.argtypes = result, args
             setattr(self, '_' + name, function)
+        # fx-inst-ikernel: the named-pipe broker (h1_npipe.c).
+        self._np_call = self.lib.h1np_call
+        self._np_call.restype = C.c_int32
+        self._np_call.argtypes = [C.c_uint32, C.c_uint32, C.c_void_p, C.c_char_p, C.c_void_p, C.c_uint32, C.c_uint32]
+        self._np_exit = self.lib.h1np_exit
+        self._np_exit.restype, self._np_exit.argtypes = None, [C.c_uint32]
+        self._np_live = self.lib.h1np_live
+        self._np_live.restype, self._np_live.argtypes = C.c_uint32, []
         self.lock = threading.RLock()
         self.trace = []
         self.ctx = self._create(os.fsencode(root))
@@ -131,6 +141,46 @@ class Registry:
             if not error and used.value > cap:
                 return 13, b''
             return error, out.raw[:used.value]
+
+    def npipe(self, pid, raw, cap):
+        """fx-inst-ikernel: one call-102/close/dup/fcntl gate call of a pipe
+        descriptor (h1_game.c npipe_gate): nr, ecx, edx, the 72-byte
+        ciuki_npipe_args, its name bytes, then the WRITE data. The reply is
+        the record and the READ/PEEK bytes; status H1_NP_BLOCK (-1000) asks
+        the adapter to retry with its lock released."""
+        if len(raw) < 12 + NPIPE_ARGS:
+            return -22, b''
+        nr, ecx, edx = struct.unpack_from('<3I', raw)
+        args = C.create_string_buffer(bytes(raw[12:12 + NPIPE_ARGS]), NPIPE_ARGS)
+        action, name_bytes, size = (struct.unpack_from('<I', raw, 12 + i)[0] for i in (8, 20, 48))
+        at = 12 + NPIPE_ARGS
+        named = nr == 102 and action in (1, 2, 5)
+        name = bytes(raw[at:at + name_bytes]) if named else None
+        if named:
+            if name_bytes > 256 or len(raw) < at + name_bytes:
+                return -22, b''
+            at += name_bytes
+        data = None
+        if nr == 102 and action == 10:      # WRITE: the bytes follow
+            if len(raw) != at + size:
+                return -22, b''
+            data = C.create_string_buffer(bytes(raw[at:]), max(size, 1))
+        elif nr == 102 and action in (6, 9):  # PEEK/READ: room for the bytes
+            if size > LIMIT - NPIPE_ARGS or cap < NPIPE_ARGS + size:
+                return -22, b''
+            data = C.create_string_buffer(max(size, 1))
+        status = self._np_call(pid, nr, args, name, data, ecx, edx)
+        out = args.raw[:NPIPE_ARGS]
+        if not status and nr == 102 and action in (6, 9):
+            result = struct.unpack_from('<I', out, 52)[0]
+            out += data.raw[:min(result, size)]
+        return status, out
+
+    def npipe_exit(self, pid):
+        self._np_exit(pid)
+
+    def npipe_live(self):
+        return self._np_live()
 
     def observe(self, stage):
         with self.lock:
@@ -613,6 +663,7 @@ class Session:
         if self.service.registry.ctx:
             with self.service.registry.lock:
                 self.service.registry._exit(self.service.registry.ctx, self.pid)
+        self.service.registry.npipe_exit(self.pid)   # its pipe descriptors close, as at a kernel exit
         if errors: raise RuntimeError(str(errors))
 
     def close_handle(self, handle):
@@ -696,6 +747,7 @@ class Session:
                 while True:
                     self.pending_header, self.pending_payload = bytearray(), bytearray()
                     self.expected_payload = None
+                    kind = None
                     complete = False
                     detail = ''
                     try:
@@ -741,12 +793,20 @@ class Session:
                     sock.settimeout(self.service.request_timeout)
                     send(sock, struct.pack('<iI', status, len(out)) + out)
                     self.last_reply = f'status={status} bytes={len(out)}'
-                    with self.service.lock:
-                        # f5-15B: the sixth element names the request (paths,
-                        # spawned image, registry path/name) and the reply's
-                        # Win32 error; the operation string is unchanged.
-                        self.service.trace.append(('reply', self.pid, self.last_operation, status, len(out),
-                                                   detail + self.reply_error(out, status)))
+                    # fx-inst-ikernel: a pipe call that would block is
+                    # retried by the adapter, and a polling wait (timeout 0,
+                    # h1_game.c thread_wait) repeats every millisecond: neither
+                    # is traced (a DCOM installer made millions, and the trace
+                    # list outgrew the memory cap).
+                    polled = (complete and kind == 1 and len(raw) >= 36 and
+                              struct.unpack_from('<I', raw, 8)[0] == WAIT and not struct.unpack_from('<I', raw, 32)[0])
+                    if not (kind == 6 and status == -1000) and not polled:
+                        with self.service.lock:
+                            # f5-15B: the sixth element names the request (paths,
+                            # spawned image, registry path/name) and the reply's
+                            # Win32 error; the operation string is unchanged.
+                            self.service.trace.append(('reply', self.pid, self.last_operation, status, len(out),
+                                                       detail + self.reply_error(out, status)))
                     if not complete:
                         break
         except BaseException as error:
@@ -768,6 +828,8 @@ class Session:
         if kind == 5:  # fx-bc-w32q: desktop clipboard (h1_game.c DESK_V3_CLIPBOARD)
             error, out = self.service.registry.clip(self.pid, raw, cap)
             return (0 if not error else -int(error)), out
+        if kind == 6:  # fx-inst-ikernel: a named-pipe gate call (h1_npipe.c)
+            return self.service.registry.npipe(self.pid, raw, cap)
         if kind == 3:  # startup cwd, copied before any PE executes
             return 0, self.cwd.encode() + b'\0'
         if kind == 4:
@@ -796,7 +858,11 @@ class Session:
                 # The reused advpack launches its waited child with
                 # CREATE_DEFAULT_ERROR_MODE | CREATE_NEW_PROCESS_GROUP.
                 # Each adapter starts with fresh core DLL error-mode state.
-                if a[10] & ~(0x08000000 | 0x04000000 | 0x200) or a[9]:
+                # fx-inst-ikernel: combase starts RPCSS.EXE and every
+                # LocalServer32 EXE with DETACHED_PROCESS (Wine 10.0
+                # dlls/combase/rpc.c start_rpcss, create_server); the
+                # priority classes are accepted as the kernel does.
+                if a[10] & ~(0x08000000 | 0x04000000 | 0x200 | 0x8 | 0x10 | 0x20 | 0x40 | 0x80 | 0x100) or a[9]:
                     raise OSError(errno.EINVAL, 'unsupported spawn flags/inheritance')
                 # fx-hlis5: the caller's STARTUPINFO (flags, show) for the
                 # child's parameters; bit 31 marks a supplied record.
@@ -1090,6 +1156,18 @@ class Session:
         elif action == 11:
             self.handles[handle].flags = a[12] & 1
             a[14] = 1
+        elif action == 4 and a[7] == a[8] == 0xffffffff:
+            # fx-inst-ikernel: DuplicateHandle within the calling process
+            # (both process handles GetCurrentProcess()): a file handle gets
+            # its own descriptor of the same open file, an event, mutex or
+            # process handle names the same object; DUPLICATE_CLOSE_SOURCE
+            # (1) closes the original. The H1 section model keeps a copy of
+            # a mapped file's handle, as a Windows section references its file.
+            h = self.handles[handle]
+            value = os.dup(h.value) if h.kind == 7 else h.value
+            a[14] = self.add(Handle(h.kind, value, h.name, h.share, h.access, h.flags))
+            if a[10] & 1:
+                self.close_handle(handle)
         else: a[15] = 120
 
     def wait(self, a, raw):

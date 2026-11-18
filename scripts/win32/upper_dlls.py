@@ -603,6 +603,27 @@ def stage_programs(staged_dir, pe_dir=None):
     return staged, skipped
 
 
+def stage_typelibs(staged_dir, pe_dir=None):
+    """fx-inst-ikernel: Wine's OLE Automation type libraries (record
+    'typelibs': STDOLE2.TLB, STDOLE32.TLB) copied next to the staged builtins,
+    verified by hash; {image path: staged file}. They are data only (no code
+    runs from them), so no DLL qualification gates them; OLEAUT32 loads them
+    by the HKCR TypeLib registration of the w32srv OLE defaults."""
+    import shutil
+    record = json.loads(UPPER_RECORD.read_text())
+    pe_dir = Path(pe_dir or UPPER_PE)
+    staged = {}
+    for name, entry in sorted(record.get('typelibs', {}).items()):
+        source = pe_dir / name
+        if not source.is_file() or sha(source) != entry['sha256']:
+            raise ValueError('reused Wine type library missing or changed: ' + name +
+                             ' (run make upper: scripts/win32/wine_upper.py cached-build)')
+        target = Path(staged_dir) / name
+        shutil.copyfile(source, target)
+        staged[entry['install']] = target
+    return staged
+
+
 def census_stub_amendments():
     """Exports the reused Wine DLLs need from existing census W21 DLLs
     (config/wine-upper.json rule ciukios-stub-dll): DLL -> names."""
