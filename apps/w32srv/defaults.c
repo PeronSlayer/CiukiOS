@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "registry.h"
+#include <w32/dxlevel.h>
 #include <stdio.h>
 #include <string.h>
 #include "wsh_defaults.inc"
@@ -166,8 +167,8 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
     }
     /* --- end sec-user-04 --- */
     struct wr_key *dx=ensure(s,0,"Software\\Microsoft\\DirectX");
-    if(!string(s,dx,"Version","4.07.00.0716",0))return 0;
-    const uint8_t installed[]={0,0,0,0,7,0,0,0};
+    if(!string(s,dx,"Version",W32_DX_VERSION_STRING,0))return 0;
+    const uint8_t installed[]={0,0,0,0,W32_DX_INSTALLED_LEVEL,0,0,0};
     int exists=0;for(struct wr_value *v=dx->values;v;v=v->next)if(wr_equal(v->name,"InstalledVersion"))exists=1;
     if(!s->hive[0].sequence&&!exists&&wr_put(s,dx,"InstalledVersion",3,installed,sizeof(installed)))return 0;
     static const char *const classes[][2]={
