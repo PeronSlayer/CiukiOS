@@ -216,6 +216,14 @@ msgid "The old password is incorrect. Type the password this account used before
 msgstr "La vecchia password non è corretta. Digitare la password usata da questo account prima dell'aggiornamento."
 
 #: apps/logon/ui.c
+msgid "CiukiOS is restarting..."
+msgstr "Riavvio in corso..."
+
+#: apps/logon/ui.c
+msgid "CiukiOS is shutting down..."
+msgstr "Arresto di CiukiOS in corso..."
+
+#: apps/logon/ui.c
 msgid "Please wait..."
 msgstr "Attendere..."
 
@@ -238,14 +246,6 @@ msgstr "Benvenuto"
 #: apps/logon/ui.c
 msgid "Saving your settings and closing your programs."
 msgstr "Salvataggio delle impostazioni e chiusura dei programmi in corso."
-
-#: apps/logon/ui.c
-msgid "CiukiOS is restarting..."
-msgstr "Riavvio di CiukiOS in corso..."
-
-#: apps/logon/ui.c
-msgid "CiukiOS is shutting down..."
-msgstr "Arresto di CiukiOS in corso..."
 
 #: apps/logon/ui.c
 msgid "Please wait."

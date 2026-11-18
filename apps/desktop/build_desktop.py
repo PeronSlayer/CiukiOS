@@ -246,7 +246,9 @@ def build():
                            # sec-user-03: LOGON session binding and the private LOGON client
                            "logon_session.c", "../logon/logon_proto.c", "../logon/client_ciuki.c",
                            # fx-acctpics: the session account's picture (ACCOUNTS LIST, User Accounts' client)
-                           "account_picture_query.c", "../control/accounts_client.c"],
+                           "account_picture_query.c", "../control/accounts_client.c",
+                           # fx-sessionend: the session-end card is LOGON_UI's view (apps/logon/ui.c, frame.c)
+                           "session_screen.c", "session_compose.c", "../logon/ui.c", "../logon/frame.c"],
                "demo": ["../demo/demo.c", "protocol.c", "compositor.c", "theme.c"],
                "dosbox": ["../dosbox/dosbox.c", "../dosbox/clipboard.c", "win32_launch.c", "protocol.c"]}
     evidence, commands = {}, {}

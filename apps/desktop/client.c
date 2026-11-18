@@ -3184,6 +3184,28 @@ static void power_terminate(struct desktop *d, struct desk_power_target *t, int 
     if (d->terminate && d->terminate(t->pid,sig)<0 && errno==ESRCH) t->gone=1;
     for (int i=0; i<DESK_CLIENTS; i++) if (d->children[i].pid==t->pid) d->children[i].term_sent=1;
 }
+/* fx-sessionend: the full-screen session-end card (session_screen.c) shows
+ * the power sequence and the session's End Task question when it is linked
+ * (the desktop binary); host harnesses without it keep the windows. The
+ * card repaints only what changed, so the power steps do not repaint the
+ * whole desktop (desk_theme_changed) while it covers the screen. */
+extern int desk_sescreen_owns(const struct desktop *) __attribute__((weak));
+extern void desk_sescreen_vetoed(struct desktop *, const char *) __attribute__((weak));
+extern void desk_sescreen_hold(struct desktop *) __attribute__((weak));
+static int sescreen(const struct desktop *d) { return desk_sescreen_owns && desk_sescreen_owns(d); }
+static int power_window(struct desktop *d) { return sescreen(d) ? -1 : desk_internal_open(d,DESK_INTERNAL_POWER); }
+static void power_changed(struct desktop *d) { if (!sescreen(d)) desk_theme_changed(d); }
+int desk_power_progress(struct desktop *d, unsigned *done, const char **waiting)
+{
+    struct desk_power_sequence *p=&d->power;
+    unsigned closed=0; *waiting=NULL;
+    for (unsigned i=0; i<p->count; i++) {
+        if (!power_live(d,&p->targets[i])) closed++;
+        else if (!*waiting) *waiting=p->targets[i].name;
+    }
+    *done=closed;
+    return (int)p->count;
+}
 /* T23 c42f556e: every live Win32 process is a target too. The first Quake
  * III installer lost its desktop connection and went on copying its files
  * with no window: no client and no child named it, so it was never closed,
@@ -3273,8 +3295,8 @@ void desk_power_begin(struct desktop *d, int action)
     snprintf(d->power.text,sizeof(d->power.text),"%s",action==3 ? _("Logging off...\nClosing programs and virtual machines.") :
                        action==DESK_ACTION_DOSMODE ? _("Preparing to run CiukiDOS mode...\nClosing programs and virtual machines.") :
                        _("Shutting down...\nClosing programs and virtual machines."));
-    d->power.window=desk_internal_open(d,DESK_INTERNAL_POWER);
-    desk_theme_changed(d);
+    d->power.window=power_window(d);
+    desk_theme_changed(d);   /* menus and popups closed; the card's first frame is full */
 }
 /* Review 2, finding 3: once call 73 runs the kernel may be flushing or
  * stopping devices; the sequence cannot be taken back until it returns
@@ -3294,7 +3316,7 @@ void desk_power_cancel(struct desktop *d)
         if(e){
             d->power.last_error=e<0 ? -e : e;
             snprintf(d->power.text,sizeof(d->power.text),_("CiukiDOS restart could not be cancelled (error %d).\nRetry Cancel to clear the boot selection."),d->power.last_error);
-            desk_theme_changed(d);return;
+            power_changed(d);return;
         }
     }
     /* fx-dosmode: Cancel before the session started keeps the desktop. */
@@ -3315,7 +3337,7 @@ void desk_power_cancel(struct desktop *d)
     memset(d->keys,0,sizeof(d->keys)); d->buttons=d->routed_buttons=0; d->routed_popup=0;
     d->sh.want_save=d->sh.want_mixer=d->sh.want_reload=d->sh.want_power=0;
     desk_focus(d,focus>=0 && d->clients[focus].window ? focus : -1);
-    desk_theme_changed(d);
+    power_changed(d);   /* fx-sessionend: the card's unbind repaints the desktop once; a held card is not repainted */
 }
 /* The user decides (Windows 98: the End Task dialog at shut down; here
  * "Some programs are still running" with Force and Cancel). The text names
@@ -3363,8 +3385,8 @@ p->state=DESK_POWER_BUSY;
             _("\nClick Force again to turn off the computer without waiting:\nunsaved information may be lost and ScanDisk will check the disk at the next start."));
     }
     if (p->window>=0) desk_drop_client(d,p->window);
-    p->window=desk_internal_open(d,DESK_INTERNAL_POWER);
-    desk_theme_changed(d);
+    p->window=power_window(d);
+    power_changed(d);
 }
 void desk_power_force(struct desktop *d)
 {
@@ -3388,11 +3410,14 @@ void desk_power_force(struct desktop *d)
     if (p->force_power) snprintf(p->text,sizeof(p->text),"%s",p->action==1 ? _("Shutting down...\nForcing the computer to restart.") :
                                  _("Shutting down...\nForcing the computer to turn off."));
     else snprintf(p->text,sizeof(p->text),"%s",_("Shutting down...\nWaiting for terminated programs."));
-    desk_theme_changed(d);
+    power_changed(d);
 }
 /* Log Off alone keeps a resident desktop; DOS mode follows system restart. */
 static void power_session_end(struct desktop *d)
 {
+    /* fx-sessionend: the card stays until LOGON's screen replaces it (no
+     * desktop frame between the two). */
+    if (sescreen(d) && desk_sescreen_hold) desk_sescreen_hold(d);
     desk_power_cancel(d);
     if (d->logoff) d->logoff(d);
 }
@@ -3528,7 +3553,8 @@ void desk_power_tick(struct desktop *d)
             snprintf(p->text,sizeof(p->text),"%s",_("Programs are closed and devices have stopped.\nIt is now safe to turn off your computer."));
         else
             snprintf(p->text,sizeof(p->text),_("Programs are closed and devices have stopped.\nIt is now safe to turn off your computer.\nPower-off returned error %d."),error);
-        desk_theme_changed(d); return;
+        p->stopped=!p->force_power && !(progress&CIUKI_POWER_UNCERTAIN);   /* fx-sessionend: the card's "safe to turn off" title */
+        power_changed(d); return;
     }
     if (error==EBUSY || error==EAGAIN) {   /* EAGAIN: the desktop's own worker or no thread (review 2, finding 2) */
         if (p->state==DESK_POWER_FORCE || d->now_ns>=p->busy_deadline) power_busy(d);
@@ -3633,6 +3659,7 @@ static void session_finish(struct desktop *d)
     for (int i=0; i<DESK_CLIENTS; i++) d->clients[i].session_end=0;
 }
 static void session_step(struct desktop *d);
+static int session_w32_prompt(const struct desktop *d);
 static void session_agree(struct desktop *d, struct desk_session_part *p, int state)
 {
     p->state=state;
@@ -3755,7 +3782,16 @@ static void session_step(struct desktop *d)
             p->state=DESK_PART_AGREED; p->answered=0; s->at++; continue;
         }
         s->w32_error_since=0;
-        if (st.state==DESK_W32_VETOED) { desk_session_cancel(d); return; }
+        if (st.state==DESK_W32_VETOED) {
+            /* fx-sessionend: a veto behind the program's own prompt was the user's answer; a silent one is named. */
+            if (desk_sescreen_vetoed && !session_w32_prompt(d)) {
+                const char *name=NULL;
+                for (int i=0; i<DESK_CLIENTS && !name; i++)
+                    if (d->clients[i].window && st.pid && d->clients[i].pid==st.pid && d->clients[i].version==DESK_V3_VERSION && d->clients[i].title[0]) name=d->clients[i].title;
+                desk_sescreen_vetoed(d,name);
+            }
+            desk_session_cancel(d); return;
+        }
         if (st.state==DESK_W32_HELD || st.state==DESK_W32_ENDED) { session_agree(d,p,DESK_PART_AGREED); return; }
         if (st.pid && st.pid==s->w32_killed_pid && d->now_ns>=s->w32_killed_ns+DESK_KILL_WAIT_NS) {
             /* Review 2, finding 1: a process End Task killed that the broker
@@ -3779,6 +3815,40 @@ static void session_step(struct desktop *d)
         return;
     }
     if (s->state==DESK_SESSION_QUERY && s->at>=s->count) session_finish(d);
+}
+/* A Win32 participant's own prompt: a visible modal dialog (DialogBox or
+ * MessageBox, DESK_V3_MODAL) owned by a window of the process in turn and
+ * opened after its query was fetched (review 2, finding 7). */
+static int session_w32_prompt(const struct desktop *d)
+{
+    const struct desk_session *s=&d->session;
+    if (!s->w32_pid) return 0;
+    for (int i=0; i<DESK_CLIENTS; i++) if (d->clients[i].window && d->clients[i].pid==s->w32_pid && d->clients[i].version==DESK_V3_VERSION) {
+        const struct desk_client *c=&d->clients[i];
+        if ((int32_t)(c->window_id-s->w32_mark)>0 && (c->v3_style&DESK_V3_MODAL) && !c->minimized && c->owner_id)
+            for (int k=0; k<DESK_CLIENTS; k++) if (d->clients[k].window && d->clients[k].window_id==c->owner_id && d->clients[k].pid==s->w32_pid) return 1;
+    }
+    return 0;
+}
+int desk_session_progress(struct desktop *d, unsigned *at, unsigned *count, const char **name, int *prompt)
+{
+    const struct desk_session *s=&d->session;
+    *at=s->at; *count=s->count; *name=NULL; *prompt=0;
+    if (s->state!=DESK_SESSION_QUERY) return 0;
+    if (s->at>=s->count) return 1;
+    const struct desk_session_part *p=&s->parts[s->at];
+    if (p->kind==DESK_PART_WINDOW) {
+        int i=session_slot(d,p->window_id);
+        if (i>=0) *name=d->clients[i].title;
+        /* DOS_ACTIVE also answers ASKING; its question is the card's own. */
+        *prompt=p->state==DESK_PART_ASKING && !(d->end_task.kind && d->end_task.session);
+    } else if (p->kind==DESK_PART_WIN32) {
+        for (int i=0; i<DESK_CLIENTS && s->w32_pid && !*name; i++)
+            if (d->clients[i].window && d->clients[i].pid==s->w32_pid && d->clients[i].version==DESK_V3_VERSION && d->clients[i].title[0])
+                *name=d->clients[i].title;
+        *prompt=!(d->end_task.kind && d->end_task.session) && session_w32_prompt(d);
+    }
+    return 1;
 }
 void desk_session_begin(struct desktop *d, int action)
 {
@@ -3944,6 +4014,7 @@ static void session_answer(struct desktop *d, int i, uint32_t serial, uint32_t a
     switch (answer) {
     case DESK_SESSION_VETO:
         fprintf(stderr,"[desktop] end-session veto pid=%u\n",c->pid);
+        if (desk_sescreen_vetoed && p->state!=DESK_PART_ASKING) desk_sescreen_vetoed(d,c->title);   /* fx-sessionend: a silent veto is named */
         p->answered=0; desk_session_cancel(d); return;
     case DESK_SESSION_AGREE: p->answered=1; session_agree(d,p,DESK_PART_AGREED); return;
     case DESK_SESSION_ASKING: p->answered=1; p->state=DESK_PART_ASKING; return;
@@ -3978,6 +4049,11 @@ void desk_end_task_open(struct desktop *d, int kind, int session, uint32_t pid, 
     }
     d->end_task=(struct desk_end_task){.kind=kind,.session=session,.pid=pid,.target=target,.window=-1};
     snprintf(d->end_task.name,sizeof(d->end_task.name),"%s",name && name[0] ? name : _("Program"));
+    if (session && sescreen(d)) {   /* fx-sessionend: the question is on the session-end card */
+        desk_sound(d,du_message_sound(DU_DLG_ICON_WARNING));
+        fprintf(stderr,"[desktop] end task dialog kind=%s pid=%u session=%d\n",kind==DESK_HANG_DOS ? "dos" : "not-responding",pid,session);
+        return;
+    }
     int w=desk_internal_open(d,DESK_INTERNAL_END_TASK);
     if (w<0) {
         fprintf(stderr,"[desktop] end task dialog unavailable pid=%u session=%d\n",pid,session);

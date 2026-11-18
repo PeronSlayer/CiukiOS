@@ -356,10 +356,13 @@ static void trail_damage(struct desktop *d)
     for(unsigned k=0;k<d->pointer_trail_count;k++)
         desk_damage_add(&d->damage,(struct desk_box){d->pointer_trail[k].x-64,d->pointer_trail[k].y-64,128,128},d->width,d->height);
 }
+extern int desk_sescreen_cursor(const struct desktop *) __attribute__((weak));
 void desk_cursor_update(struct desktop *d)
 {
     unsigned shape=DESK_CURSOR_ARROW, edges=0;
-    if (d->power.state || d->sh.user_gate) {
+    int card=desk_sescreen_cursor ? desk_sescreen_cursor(d) : -1;   /* fx-sessionend: the session-end card's pointer */
+    if (card>=0) shape=(unsigned)card;
+    else if (d->power.state || d->sh.user_gate) {
         /* The power / logon dialog owns pointer feedback while it blocks clients. */
     } else if (d->shell && d->sh.dnd.active && !d->sh.dnd.menu) {
         /* fx-19: IDropSource::GiveFeedback default cursors for the effect. */
@@ -403,7 +406,7 @@ void desk_cursor_update(struct desktop *d)
     unsigned old_custom=d->v3_cursor_id, old_slot=d->v3_cursor_slot, old_hidden=d->v3_cursor_hidden;
     d->v3_cursor_id=0; d->v3_cursor_hidden=0;
     int vi=d->v3_pointer_window ? d->v3_pointer_window-1 : desk_hit(d,d->mouse_x,d->mouse_y);
-    if (vi>=0 && desk_modal_target(d,vi)==vi && !d->sh.user_gate && !d->sh.levels && !d->sh.switcher && !d->power.state && d->drag<0) {
+    if (card<0 && vi>=0 && desk_modal_target(d,vi)==vi && !d->sh.user_gate && !d->sh.levels && !d->sh.switcher && !d->power.state && d->drag<0) {
         struct desk_client *vc=&d->clients[vi];
         if (vc->version==DESK_V3_VERSION && (d->v3_pointer_window || desk_contains(desk_content(vc),d->mouse_x,d->mouse_y))) {
             d->v3_cursor_id=vc->v3_cursor; d->v3_cursor_slot=(unsigned)vi;
@@ -518,11 +521,15 @@ static void input(struct desktop *d, const struct ciuki_input_event *in)
 }
 /* fx-menuhold: everything after the input statistics, so a held keyboard
  * event replays through exactly the path it would have taken on arrival. */
+extern int desk_sescreen_input(struct desktop *, const struct ciuki_input_event *) __attribute__((weak));
 static void route_input(struct desktop *d, const struct ciuki_input_event *in)
 {
     struct ciuki_input_event e = *in;
     uint64_t stamp=in->monotonic_ns ? in->monotonic_ns : d->now_ns;
     if (d->sh.want_power && !d->sh.gate && !d->power.state) return;
+    /* fx-sessionend: the session-end card takes its keys and clicks (End
+     * Now, Cancel, Force, OK); motion still moves the pointer below. */
+    if (desk_sescreen_input && e.type!=CIUKI_INPUT_MOTION && desk_sescreen_input(d,&e)) return;
     if (d->power.state) {
         if (e.type==CIUKI_INPUT_MOTION) {
             d->cursor_dirty=1;

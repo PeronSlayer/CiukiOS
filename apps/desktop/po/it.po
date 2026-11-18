@@ -237,7 +237,7 @@ msgstr "Programma Windows (PID %u)"
 msgid "Logging off...\nClosing programs and virtual machines."
 msgstr "Disconnessione in corso...\nChiusura dei programmi e delle macchine virtuali."
 
-#: apps/desktop/client.c
+#: apps/desktop/client.c apps/desktop/session_compose.c
 msgid "Preparing to run CiukiDOS mode...\nClosing programs and virtual machines."
 msgstr "Preparazione della modalità CiukiDOS...\nChiusura dei programmi e delle macchine virtuali."
 
@@ -388,7 +388,7 @@ msgstr "Modalità CiukiDOS"
 msgid "This program is set to run in CiukiDOS mode and cannot run while other programs are running. All other programs will close if you choose to continue.\n\nDo you want to continue?"
 msgstr "Il programma è impostato per l'esecuzione in modalità CiukiDOS e non può essere eseguito mentre sono in esecuzione altri programmi. Se si sceglie di continuare, tutti gli altri programmi verranno chiusi.\n\nContinuare?"
 
-#: apps/desktop/client.c
+#: apps/desktop/client.c apps/desktop/session_compose.c
 msgid "Program"
 msgstr "Programma"
 
@@ -476,6 +476,82 @@ msgstr "Il programma di installazione deve riavviare Windows. CiukiOS chiuderà 
 #: apps/desktop/client.c apps/desktop/shell.c apps/desktop/win32_native.c apps/desktop/win32_storage.inc
 msgid "Restart CiukiOS"
 msgstr "Riavvia CiukiOS"
+
+#: apps/desktop/compositor.c
+msgid "Sunday"
+msgstr "domenica"
+
+#: apps/desktop/compositor.c
+msgid "Monday"
+msgstr "lunedì"
+
+#: apps/desktop/compositor.c
+msgid "Tuesday"
+msgstr "martedì"
+
+#: apps/desktop/compositor.c
+msgid "Wednesday"
+msgstr "mercoledì"
+
+#: apps/desktop/compositor.c
+msgid "Thursday"
+msgstr "giovedì"
+
+#: apps/desktop/compositor.c
+msgid "Friday"
+msgstr "venerdì"
+
+#: apps/desktop/compositor.c
+msgid "Saturday"
+msgstr "sabato"
+
+#: apps/desktop/compositor.c
+msgid "January"
+msgstr "gennaio"
+
+#: apps/desktop/compositor.c
+msgid "February"
+msgstr "febbraio"
+
+#: apps/desktop/compositor.c
+msgid "March"
+msgstr "marzo"
+
+#: apps/desktop/compositor.c
+msgid "April"
+msgstr "aprile"
+
+#: apps/desktop/compositor.c
+msgid "May"
+msgstr "maggio"
+
+#: apps/desktop/compositor.c
+msgid "June"
+msgstr "giugno"
+
+#: apps/desktop/compositor.c
+msgid "July"
+msgstr "luglio"
+
+#: apps/desktop/compositor.c
+msgid "August"
+msgstr "agosto"
+
+#: apps/desktop/compositor.c
+msgid "September"
+msgstr "settembre"
+
+#: apps/desktop/compositor.c
+msgid "October"
+msgstr "ottobre"
+
+#: apps/desktop/compositor.c
+msgid "November"
+msgstr "novembre"
+
+#: apps/desktop/compositor.c
+msgid "December"
+msgstr "dicembre"
 
 #: apps/desktop/compositor.c apps/desktop/shell.c
 msgid "Closing..."
@@ -1003,7 +1079,7 @@ msgstr "OK"
 msgid "Next >"
 msgstr "Avanti >"
 
-#: apps/desktop/folder.c apps/desktop/logon.inc apps/desktop/shell.c apps/desktop/shell_g18.h
+#: apps/desktop/folder.c apps/desktop/logon.inc apps/desktop/session_compose.c apps/desktop/shell.c apps/desktop/shell_g18.h
 msgid "Cancel"
 msgstr "Annulla"
 
@@ -2004,6 +2080,92 @@ msgstr "Impossibile avviare '%.120s'.\n%s (%d). Controllare il nome e riprovare.
 msgid "Scheduled task did not start: %.40s"
 msgstr "Operazione pianificata non avviata: %.40s"
 
+#: apps/desktop/session_compose.c
+#, c-format
+msgid "Closing programs: %u of %u.\nWaiting for %s."
+msgstr "Chiusura dei programmi: %u di %u.\nIn attesa di %s."
+
+#: apps/desktop/session_compose.c
+msgid "Closing programs..."
+msgstr "Chiusura dei programmi in corso..."
+
+#: apps/desktop/session_compose.c
+#, c-format
+msgid "%s is not responding.\nTo return to CiukiOS and check the status of the program, click Cancel. If you end the program now, you will lose any unsaved information in it. To end the program now, click End Now."
+msgstr "%s non risponde.\nPer tornare a CiukiOS e controllare lo stato del programma, scegliere Annulla. Se si termina il programma ora, tutte le informazioni non salvate andranno perse. Per terminare il programma ora, scegliere Termina ora."
+
+#: apps/desktop/session_compose.c
+msgid "This program"
+msgstr "Questo programma"
+
+#: apps/desktop/session_compose.c
+msgid "&End Now"
+msgstr "&Termina ora"
+
+#: apps/desktop/session_compose.c apps/desktop/shell.c
+msgid "CiukiOS cannot shut down this program automatically. It is recommended that you quit this program with its quit or exit command.\n\nIf you close it now, you will lose any unsaved information in this program. Do you want to close it now?"
+msgstr "CiukiOS non è in grado di chiudere automaticamente questo programma. Si consiglia di uscire dal programma con il relativo comando di chiusura o di uscita.\n\nSe lo si chiude ora, tutte le informazioni non salvate nel programma andranno perse. Chiudere il programma ora?"
+
+#: apps/desktop/session_compose.c apps/desktop/shell.c
+msgid "&Yes"
+msgstr "&Sì"
+
+#: apps/desktop/session_compose.c apps/desktop/shell.c
+msgid "&No"
+msgstr "&No"
+
+#: apps/desktop/session_compose.c
+msgid "Log off cancelled"
+msgstr "Disconnessione annullata"
+
+#: apps/desktop/session_compose.c
+msgid "Shut down cancelled"
+msgstr "Arresto annullato"
+
+#: apps/desktop/session_compose.c
+msgid "Restart cancelled"
+msgstr "Riavvio annullato"
+
+#: apps/desktop/session_compose.c
+#, c-format
+msgid "%s cancelled the log off. Your programs are still running."
+msgstr "%s ha annullato la disconnessione. I programmi sono ancora in esecuzione."
+
+#: apps/desktop/session_compose.c
+msgid "A program"
+msgstr "Un programma"
+
+#: apps/desktop/session_compose.c
+#, c-format
+msgid "%s cancelled the shutdown. Your programs are still running."
+msgstr "%s ha annullato l'arresto. I programmi sono ancora in esecuzione."
+
+#: apps/desktop/session_compose.c
+#, c-format
+msgid "%s cancelled the restart. Your programs are still running."
+msgstr "%s ha annullato il riavvio. I programmi sono ancora in esecuzione."
+
+#: apps/desktop/session_compose.c
+#, c-format
+msgid "Closing programs and virtual machines: %u of %u closed.\nWaiting for %s."
+msgstr "Chiusura dei programmi e delle macchine virtuali: %u di %u chiusi.\nIn attesa di %s."
+
+#: apps/desktop/session_compose.c
+msgid "Closing programs and virtual machines."
+msgstr "Chiusura dei programmi e delle macchine virtuali in corso."
+
+#: apps/desktop/session_compose.c
+msgid "Saving your settings and closing your programs."
+msgstr "Salvataggio delle impostazioni e chiusura dei programmi in corso."
+
+#: apps/desktop/session_compose.c apps/desktop/shell.c
+msgid "&Force"
+msgstr "&Forza"
+
+#: apps/desktop/session_compose.c
+msgid "It is now safe to turn off your computer"
+msgstr "È ora possibile spegnere il computer"
+
 #: apps/desktop/settings.c apps/desktop/shell_g18.h
 msgid "None"
 msgstr "Nessuno"
@@ -2885,82 +3047,6 @@ msgid "This path is too long for the desktop launch channel."
 msgstr "Il percorso è troppo lungo per il canale di avvio del desktop."
 
 #: apps/desktop/shell.c
-msgid "Sunday"
-msgstr "domenica"
-
-#: apps/desktop/shell.c
-msgid "Monday"
-msgstr "lunedì"
-
-#: apps/desktop/shell.c
-msgid "Tuesday"
-msgstr "martedì"
-
-#: apps/desktop/shell.c
-msgid "Wednesday"
-msgstr "mercoledì"
-
-#: apps/desktop/shell.c
-msgid "Thursday"
-msgstr "giovedì"
-
-#: apps/desktop/shell.c
-msgid "Friday"
-msgstr "venerdì"
-
-#: apps/desktop/shell.c
-msgid "Saturday"
-msgstr "sabato"
-
-#: apps/desktop/shell.c
-msgid "January"
-msgstr "gennaio"
-
-#: apps/desktop/shell.c
-msgid "February"
-msgstr "febbraio"
-
-#: apps/desktop/shell.c
-msgid "March"
-msgstr "marzo"
-
-#: apps/desktop/shell.c
-msgid "April"
-msgstr "aprile"
-
-#: apps/desktop/shell.c
-msgid "May"
-msgstr "maggio"
-
-#: apps/desktop/shell.c
-msgid "June"
-msgstr "giugno"
-
-#: apps/desktop/shell.c
-msgid "July"
-msgstr "luglio"
-
-#: apps/desktop/shell.c
-msgid "August"
-msgstr "agosto"
-
-#: apps/desktop/shell.c
-msgid "September"
-msgstr "settembre"
-
-#: apps/desktop/shell.c
-msgid "October"
-msgstr "ottobre"
-
-#: apps/desktop/shell.c
-msgid "November"
-msgstr "novembre"
-
-#: apps/desktop/shell.c
-msgid "December"
-msgstr "dicembre"
-
-#: apps/desktop/shell.c
 #, c-format
 msgid "%s, %d %s %d"
 msgstr "%s %d %s %d"
@@ -3305,10 +3391,6 @@ msgid "Credits"
 msgstr "Riconoscimenti"
 
 #: apps/desktop/shell.c
-msgid "CiukiOS cannot shut down this program automatically. It is recommended that you quit this program with its quit or exit command.\n\nIf you close it now, you will lose any unsaved information in this program. Do you want to close it now?"
-msgstr "CiukiOS non è in grado di chiudere automaticamente questo programma. Si consiglia di uscire dal programma con il relativo comando di chiusura o di uscita.\n\nSe lo si chiude ora, tutte le informazioni non salvate nel programma andranno perse. Chiudere il programma ora?"
-
-#: apps/desktop/shell.c
 msgid "This program is not responding. It may be busy, waiting for a response from you, or it may have stopped running.\n\nClick Cancel to return to CiukiOS and check the status of the program.\n\nClick End Task to close the program immediately. You will lose any unsaved information in this program."
 msgstr "Il programma non risponde. Potrebbe essere occupato, essere in attesa di una risposta dell'utente oppure aver smesso di funzionare.\n\nFare clic su Annulla per tornare a CiukiOS e controllare lo stato del programma.\n\nFare clic su Termina operazione per chiudere immediatamente il programma. Tutte le informazioni non salvate nel programma andranno perse."
 
@@ -3356,16 +3438,8 @@ msgid "Drive %c: is running low on disk space.\nTo free space by deleting old or
 msgstr "Lo spazio sull'unità %c: si sta esaurendo.\nPer liberare spazio eliminando file vecchi o non necessari, fare clic su Pulitura disco."
 
 #: apps/desktop/shell.c
-msgid "&Yes"
-msgstr "&Sì"
-
-#: apps/desktop/shell.c
 msgid "&End Task"
 msgstr "&Termina operazione"
-
-#: apps/desktop/shell.c
-msgid "&No"
-msgstr "&No"
 
 #: apps/desktop/shell.c
 msgid "Licences"
@@ -3515,10 +3589,6 @@ msgstr "&Apri:"
 #: apps/desktop/shell.c
 msgid "&Browse..."
 msgstr "&Sfoglia..."
-
-#: apps/desktop/shell.c
-msgid "&Force"
-msgstr "&Forza"
 
 #: apps/desktop/shell.c
 msgctxt "dialog:low disk"
