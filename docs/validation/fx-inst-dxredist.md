@@ -103,3 +103,20 @@ real kernel (the order change in `w32_ciuki_start` is only host-verified).
 3. Regression found and fixed on the way: `w32_ciuki_start` called `w32_installer_intercept` unconditionally, which broke the
    host-model units that link `start.c` without the loader (`test_native_session`, `test_identity_facades`); the call is now
    outside the host model, where there is no loader to admit.
+
+## Round 3
+
+DSOUND ordinal 10, `DirectSoundFullDuplexCreate(capGuid, renderGuid, capDesc, bufDesc, hwnd, level, ppDSFD, ppCapBuf8,
+ppBuf8, pUnkOuter)` and `IDirectSoundFullDuplex` (Wine 10.0 `dlls/dsound/duplex.c`; dsound.spec `10 stdcall
+DirectSoundFullDuplexCreate(ptr ptr ptr ptr long long ptr ptr ptr ptr)`), in `sdk/win32/audio/dsound.c` on the existing
+DirectSound8 and DirectSoundCapture8 objects. The object owns the render device and the capture device. Initialize creates
+the render device (default or named GUID), applies the cooperative level, creates the render buffer, creates the capture
+device and buffer, queries the buffer to IDirectSoundCaptureBuffer8 and returns both; a second Initialize gives
+DSERR_ALREADYINITIALIZED, any failure releases everything created and leaves the outputs NULL, an aggregated call gives
+CLASS_E_NOAGGREGATION, a NULL object pointer E_INVALIDARG. Also reachable through `CLSID_DirectSoundFullDuplex`
+{FEA4300C-7959-4147-B26A-2377B9E7A91D} via `DllGetClassObject`. Exported @10 by `scripts/win32/audio.py`.
+Tests: export ordinal in `test_audio.test_pe_exports_imports_and_i686`; the PE COM probe (`src/probes/win32_audio/
+dsound_com.h`, used by the H1 route and the guest) calls it by name in both modes: the no-device H1 route passed here
+(NULL out, aggregation, device error with no leaked object, `DllCanUnloadNow` clean). The device-backed route could not be
+verified on this host: it already fails at the pre-existing first `Initialize` step (line 69 of the probe) without any of
+these changes, so the success path (create, second Initialize, release order, unload accounting) needs the lead's run.

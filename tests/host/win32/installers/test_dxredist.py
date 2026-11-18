@@ -352,6 +352,7 @@ class DxRedistTests(unittest.TestCase):
         self.assertIn('PASS GetDeviceID', p.stdout)
         source = (ROOT / 'scripts/win32/audio.py').read_text()
         self.assertIn("'GetDeviceID':9", source)
+        self.assertIn("'DirectSoundFullDuplexCreate':10", source)
 
     def test_single_directx_level_definition(self):
         from scripts.win32 import dx_level

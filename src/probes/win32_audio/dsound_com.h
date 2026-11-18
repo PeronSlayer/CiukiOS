@@ -91,6 +91,33 @@ static unsigned probe_dsound_com(int native_audio) {
     DS_DROP(buffer); /* final Release must stop/unregister or close capture */
     DS_STEP(unload()==0);
   }
+  {
+    /* fx-inst-dxredist round 3: DSOUND ordinal 10, DirectSoundFullDuplexCreate (render + capture pair). */
+    struct wa_format fd_format={1,1,22050,44100,2,16,0};
+    struct probe_ds_desc fd_render={sizeof(fd_render),0x80,4096,0,&fd_format,{0}};
+    struct probe_dc_desc fd_capture={sizeof(fd_capture),0,4096,0,&fd_format,0,0};
+    int32_t (W32API *create)(const void *,const void *,const void *,const void *,void *,uint32_t,
+                             void **,void **,void **,void *)=(void *)GetProcAddress(module,"DirectSoundFullDuplexCreate");
+    void *fd=0,*cbuf=0,*rbuf=0,*cbuf2=0,*rbuf2=0;
+    DS_STEP(create);
+    DS_STEP(create(0,0,&fd_capture,&fd_render,0,2,&fd,&cbuf,&rbuf,module)==(int32_t)0x80040110 && !fd);
+    DS_STEP(create(0,0,&fd_capture,&fd_render,0,2,0,&cbuf,&rbuf,0)==(int32_t)0x80070057);
+    if (!native_audio) {
+      int32_t r=create(0,0,&fd_capture,&fd_render,0,2,&fd,&cbuf,&rbuf,0);
+      DS_STEP((r==(int32_t)0x88780078 || r==(int32_t)0x8878000a) && !fd && !cbuf && !rbuf);
+      DS_STEP(unload()==0);
+    } else {
+      DS_STEP(create(0,0,&fd_capture,&fd_render,0,2,&fd,&cbuf,&rbuf,0)==0 && fd && cbuf && rbuf);
+      DS_STEP(((int32_t(W32API *)(void *,const void *,const void *,const void *,const void *,void *,uint32_t,
+                                  void **,void **))DS_SLOT(fd,3))(fd,0,0,&fd_capture,&fd_render,0,2,&cbuf2,&rbuf2)
+              ==(int32_t)0x88780082 && !cbuf2 && !rbuf2);
+      DS_STEP(((int32_t(W32API *)(void *,const void *,void **))DS_SLOT(fd,0))(fd,&ids[1],&other)==(int32_t)0x80004002);
+      DS_DROP(rbuf); DS_DROP(cbuf);
+      DS_STEP(unload()==1); /* the full-duplex object owns both devices */
+      DS_DROP(fd);
+      DS_STEP(unload()==0);
+    }
+  }
 done:
   DS_DROP(other); DS_DROP(buffer); DS_DROP(device);
   if (module) FreeLibrary(module);

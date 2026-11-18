@@ -10,7 +10,7 @@ ROOT=Path(__file__).resolve().parents[2]
 # Export inventory only, checked against the pinned dsound.spec. No Wine code.
 DS_ORDINALS={'DirectSoundCreate':1,'DirectSoundEnumerateA':2,'DirectSoundEnumerateW':3,
              'DirectSoundCaptureCreate':6,'DirectSoundCaptureEnumerateA':7,
-             'DirectSoundCaptureEnumerateW':8,'GetDeviceID':9,'DirectSoundCreate8':11,
+             'DirectSoundCaptureEnumerateW':8,'GetDeviceID':9,'DirectSoundFullDuplexCreate':10,'DirectSoundCreate8':11,
              'DirectSoundCaptureCreate8':12}
 
 def build(out,base,flags):
