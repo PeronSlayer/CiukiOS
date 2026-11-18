@@ -964,6 +964,22 @@ trusted logon UI's input grant; code = CIUKI_SECURITY_SECURE_ATTENTION.
 
 ```c
 #define CIUKI_INPUT_ATTENTION 13
+```
+
+fx-usbhid: horizontal wheel (USB HID AC Pan, Linux REL_HWHEEL): value =
+signed detents, positive to the right (Windows WM_MOUSEHWHEEL sign).
+
+```c
+#define CIUKI_INPUT_HWHEEL 14
+```
+
+fx-usbhid: absolute pointer position (USB tablet, digitizer, touch screen):
+value = x, value2 = y, each 0..65535 across the screen (Windows
+MOUSEEVENTF_ABSOLUTE normalized coordinates). The desktop moves the
+pointer there and gives programs ordinary motion.
+
+```c
+#define CIUKI_INPUT_ABSOLUTE 15
 #define CIUKI_KEY_VALUE_UP 0
 #define CIUKI_KEY_VALUE_DOWN 1
 #define CIUKI_KEY_VALUE_REPEAT 2
@@ -7637,6 +7653,54 @@ struct ciuki_pointer_track {
     int32_t clip_w;
     int32_t clip_h;
 };
+```
+
+fx-dinputdirect: mouse input straight to the full-screen game. While a
+Win32 process holds the display present lease with the pointer captured,
+the session desktop may route the merged queue's mouse events (relative
+motion, wheel, the three buttons) to it in the kernel, as Windows 98's
+mouse VxD feeds DirectInput and USER's raw input queue without the shell.
+Keys stay on the desktop path (switch keys, layouts, accessibility); the
+secure attention, a revoke and the holder's exit disarm in the kernel.
+The desktop calls ROUTE on its input grant: flags ARM with its pointer
+state arms (refused unless the holder owns the active lease and the
+console is the session's), flags 0 disarms; both return the kernel's
+current position, remainders, buttons and counters, ARM set while armed.
+The holder reads its records with CIUKI_SYS_INPUT_READ on
+CIUKI_INPUT_LEASE_FD: MOTION code 1 the raw delta (DirectInput), MOTION
+code 0 the client position, BUTTON 1..3, WHEEL/HWHEEL, source
+CIUKI_INPUT_SOURCE_LEASE; an empty queue answers -EAGAIN.
+
+```c
+#define INPUT_LEASE_ROUTE 0x490Cu
+#define CIUKI_INPUT_LEASE_FD (-2)
+#define CIUKI_INPUT_SOURCE_LEASE 7u
+#define CIUKI_INPUT_LEASE_ARM 1u
+#define CIUKI_INPUT_LEASE_RELATIVE 2u
+#define CIUKI_INPUT_LEASE_CLIP 4u
+#define CIUKI_INPUT_LEASE_SWAP 8u
+struct ciuki_input_lease {
+    uint32_t size;
+    uint32_t flags;
+    uint32_t holder;
+    uint32_t buttons;
+    int32_t x;
+    int32_t y;
+    int32_t rx;
+    int32_t ry;
+    int32_t width;
+    int32_t height;
+    uint32_t speed;
+    int32_t clip_x;
+    int32_t clip_y;
+    int32_t clip_w;
+    int32_t clip_h;
+    int32_t origin_x;
+    int32_t origin_y;
+    uint32_t scale;
+    uint32_t delivered;
+    uint32_t lost;
+};
 
 struct ciuki_touchpad_settings {
     uint32_t version;
@@ -11784,6 +11848,33 @@ struct ciuki_w32_display_args {
 };
 ```
 
+fx-hlfix: the copied-record rule for W32_DISPLAY, shared by the kernel's
+w32_record_validate (proc/win32/records.c) and the user-mode presenters'
+host fixtures, so a presenter can never emit a record the kernel refuses
+before dispatch. A damaged FRAME (count!=0, first=y<<16|x,
+count=height<<16|width) is a valid record; its bounds against the leased
+surface are checked by the FRAME handler (display_present.c frame_damage,
+EINVAL outside the surface). Before fx-hlfix the validator refused every
+damaged FRAME although fx-swpresent had implemented it, so USER's GDI
+presenter (fx-hlvideo) never reached the screen after its first frame.
+Returns 1 for a well-formed record, 0 otherwise.
+
+```c
+static inline int ciuki_w32_display_record_valid(const struct ciuki_w32_display_args *a)
+{
+    if (a->result || a->error || a->action<W32_DISPLAY_GRANT || a->action>W32_DISPLAY_CAPTURE) return 0;
+    if (a->action==W32_DISPLAY_GRANT) return !(a->token || a->generation || a->address || a->first || a->count);
+    if (a->mode || a->scale) return 0;
+    const unsigned char *surface=(const unsigned char *)&a->surface;
+    for (unsigned i=0;i<sizeof(a->surface);i++) if (surface[i]) return 0;
+    if (a->action==W32_DISPLAY_CAPTURE) return !(a->first || (!a->address && a->count));
+    if (a->action==W32_DISPLAY_FRAME)
+        return !a->count ? !a->first : (a->count&0xffffu) && (a->count>>16);
+    if (a->action!=W32_DISPLAY_PALETTE && (a->first || a->count)) return 0;
+    return !(a->action==W32_DISPLAY_REVOKE && a->address);
+}
+```
+
 Desktop mode-selection helper: exact dimensions/depth, then exact integer
 multiples, then the smallest enclosing 16/32-bit mode; an enclosing 8-bit
 mode only when no direct-colour mode fits (fx-ddrawfix: a scaled 320x200x8
@@ -12673,17 +12764,30 @@ Additive copied F5-16 records. SPDX-License-Identifier: MIT
 #include <ciuki/abi.h>
 #define W32_COMPAT 0x10du
 #define W32_REPORT 0x10eu
-#define W32_SHIM_COUNT 12u
+#define W32_SHIM_COUNT 13u
 enum w32_shim_id {
     W32_SH_VERSION, W32_SH_DDRAW_555, W32_SH_DDRAW_SCALE,
     W32_SH_DDRAW_WINDOWED, W32_SH_HEAP_ZERO, W32_SH_HEAP_PAD,
     W32_SH_MEMSTATUS_CAP, W32_SH_IO_PIT, W32_SH_IO_GAMEPORT,
-    W32_SH_DLL_NATIVE, W32_SH_FPU_CW, W32_SH_W_STUBS
+    W32_SH_DLL_NATIVE, W32_SH_FPU_CW, W32_SH_W_STUBS,
+    W32_SH_DDRAW_WINED3D
+```
+
+fx-d3dinteg: ddraw.dll is the Wine 9 DirectDraw/Direct3D 1-7
+
+```c
 };
 #define W32_SHIM_BIT(id) (1u << (id))
 struct ciuki_w32_compat {
     uint32_t mask, version, heap_pad, memory_mib, fpu_cw, scale, width, height;
     char native_dlls[256], w_exports[512];
+```
+
+fx-d3dinteg: ddraw-wined3d importers ("hw.dll|..."); empty: the whole
+process uses Wine's DirectDraw.
+
+```c
+char ddraw_importers[128];
 };
 struct ciuki_w32_compat_args {
     struct ciuki_w32_header header;
@@ -13674,10 +13778,12 @@ zero on hover), x/y are client coordinates. CANCEL follows focus loss,
 input resynchronization or resize. The application paints DU_CANVAS.
 G28: DU_POINTER_WHEEL (only for canvases with wheel_events set) reports the
 wheel: x is the signed number of detents (positive scrolls up), y the pointer's
-client y.
+client y. fx-usbhid: DU_POINTER_HWHEEL (same canvases) reports a USB mouse's
+horizontal wheel: x is the signed number of detents (positive scrolls right).
 
 ```c
-enum du_pointer_phase { DU_POINTER_DOWN, DU_POINTER_MOVE, DU_POINTER_UP, DU_POINTER_CANCEL, DU_POINTER_WHEEL };
+enum du_pointer_phase { DU_POINTER_DOWN, DU_POINTER_MOVE, DU_POINTER_UP, DU_POINTER_CANCEL, DU_POINTER_WHEEL,
+                        DU_POINTER_HWHEEL };
 enum { DU_HELP_F1 = 1, DU_HELP_CONTEXT = 2 };
 struct du_event {
     enum du_event_type type;
