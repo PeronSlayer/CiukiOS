@@ -82,6 +82,7 @@ bool crit_begin_inactive(void) { return false; }
 void crit_label(const char *section) { (void)section; }
 #define switch_context(old, next) ((void)(old), (void)(next))
 #define task_set_class timing_task_set_class
+#define task_set_base timing_task_set_base   /* fx-threadprio: defined in the task.c slice too */
 #define task_focus timing_task_focus
 #define task_input_delivered timing_task_input_delivered
 #define task_device_deadline timing_task_device_deadline
@@ -98,6 +99,7 @@ void task_start(struct task *);
 #include <deadline_timers.inc>
 #include <signal_scheduler.inc>
 #undef task_set_class
+#undef task_set_base
 #undef task_focus
 #undef task_input_delivered
 #undef task_device_deadline
