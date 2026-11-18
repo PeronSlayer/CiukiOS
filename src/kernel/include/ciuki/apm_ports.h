@@ -51,6 +51,24 @@ enum apm_port_verdict apm_port_check(const struct apm_port_window *, uint16_t po
                                      bool write, uint32_t value, uint16_t function,
                                      uint8_t *kind, const char **reason);
 const char *apm_port_kind_name(uint8_t kind);
+/* fx-apm2: the APM BIOS's software-SMI command ports (APM_CNT B2h, the
+ * FADT SMI_CMD when it differs) execute natively in the BIOS VM: the TSS
+ * I/O bitmap admits one byte each while an APM call runs. The SMI that a
+ * write raises saves the state of the context that executed the OUT, and
+ * the SMI handler reads the APM request from that saved state and writes
+ * the result (registers and FLAGS) back into it (coreboot
+ * southbridge/intel/common/smihandler.c smi_apmc_find_state_save; Intel
+ * SDM vol. 3C ch. 32 SMRAM state save map). Emulated from ring 0, the
+ * SMI saved the monitor's registers: the T23 BIOS's Connect then spun on
+ * JP $ (7A FE at f000:677b, PF set) until the 2 s deadline (fx-apm2).
+ * Only isolated bytes are listed (no granted neighbour), so every word or
+ * dword access still traps into apm_port_check (apmc_width), as does
+ * APM_STS (B3h). Returns the count (<= max) in `ports`. */
+#define APM_NATIVE_PORTS 2u
+unsigned apm_port_window_native(const struct apm_port_window *, uint16_t *ports, unsigned max);
+/* True for the SMI-raising byte of an APMC range (its first port; APM_STS
+ * at +1 is a plain data register the monitor may emulate). */
+bool apm_port_smi_command(const struct apm_port_window *, uint16_t port);
 /* ACPI layer: the FADT blocks captured by the inventory (0, or -ENOENT
  * without tables), and the legacy-EC hold around one APM BIOS call
  * (acpi/ec.c: 0 held or nothing to exclude, -EAGAIN busy at the deadline). */

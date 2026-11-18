@@ -961,3 +961,35 @@ stays read only. The window record adds `smi_en=` and `smi_en_allowed=`.
 Details and sources: `docs/design/power-display.md`; evidence:
 `tests/host/apm_t23_test.c` (the fixture's Connect now performs the write;
 the old rule fails the connection checks).
+
+## Amendment fx-apm2 (2026-11-18): the software SMI runs in the BIOS's context
+
+With the SMI_EN write-back admitted, the trial laptop's Connect (5301h)
+reached the next step and failed there: it wrote APM_CNT (B2h), then spun
+at f000:677b on `JP $` (bytes `7a fe`, FLAGS 0046h: PF set) until the 2 s
+deadline, and the APM family was quarantined. The loop waits for the SMI
+handler to clear PF in the **saved state of the context that executed the
+OUT**: the handler reads the request from, and writes the result into, the
+SMRAM state save (Intel SDM vol. 3C, "System Management Mode", SMRAM state
+save map; coreboot `southbridge/intel/common/smihandler.c`
+`smi_apmc_find_state_save`: synchronous I/O write to APM_CNT with AL = the
+command, result stored into the saved RAX). The BIOS VM trapped that OUT
+and repeated it with `outb` in ring 0, so the SMI saved the monitor's
+registers, the result went into the kernel, and the BIOS never saw it.
+
+Rule (amends item 2 of the fx-18 window): during an APM call, and only
+then, the software-SMI command bytes (APM_CNT B2h, and the FADT SMI_CMD
+when it differs and is not adjacent to a granted byte) are admitted in the
+TSS I/O permission bitmap, so the BIOS's own OUT reaches the chipset and
+the SMI saves and resumes the V86 context, as on bare metal, under DOS with
+EMM386 and in Linux's protected-mode APM calls (`arch/x86/kernel/apm_32.c`).
+APM_STS (B3h) stays trapped and emulated (a data register), and any word or
+dword access to the command port still traps (its neighbour is not
+granted) and is refused by the width rule. A byte write to a command port
+that still reaches the monitor is refused (`reason=apmc_monitor`), never
+replayed from ring 0. Records: `[apm] native count=… port0=… port1=…
+reason=smi_caller_context` when the window is installed; on a failed APM
+call `[biosvm] step=fault_window` (48 code bytes around CS:IP) and
+`[apm] trace …` (the last eight trapped accesses with values and repeat
+counts, then the guest FLAGS and EAX). The 2 s deadline and the family
+quarantine remain the safety net. Details: `docs/validation/fx-apm2.md`.

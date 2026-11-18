@@ -58,18 +58,31 @@ static bool family_quarantined[BIOS_FAMILIES];
 static bool video_resetting;
 static bool fullscreen_video;
 static bool fullscreen_io, video_direct_running, video_dispi;
+/* fx-apm2: the APM BIOS's software-SMI command ports run natively during an
+ * APM call (apm_port_window_native): the SMI must save and return to the
+ * BIOS's own V86 context, as on bare metal, under DOS with EMM386 and under
+ * Linux's protected-mode APM calls. apm_call_running spans the call;
+ * apm_direct_running only the V86 entry, like video_direct_running. */
+static uint16_t apm_native[APM_NATIVE_PORTS];
+static unsigned apm_native_count;
+static bool apm_call_running, apm_direct_running;
 /* The firmware owns all registers in its claimed VGA ranges, including S3
  * extensions. This grant is deliberately separate from the guest VDD grant.
  * The scheduler clears the complete bitmap before calling this hook. */
 void biosvm_task_switch(const struct task *t)
 {
-    if (t!=vm_thread || !video_direct_running) return;
-    const struct arch_io_range ports[]={
-        {CIUKI_VGA_MONO_FIRST,CIUKI_VGA_MONO_END},
-        {CIUKI_VGA_COLOR_FIRST,CIUKI_VGA_COLOR_END},
-        {0x1CE,0x1D2}
-    };
-    arch_io_install(ports,video_dispi ? 3 : 2);
+    if (t!=vm_thread || (!video_direct_running && !apm_direct_running)) return;
+    struct arch_io_range ports[3+APM_NATIVE_PORTS];
+    unsigned n=0;
+    if (video_direct_running) {
+        ports[n++]=(struct arch_io_range){CIUKI_VGA_MONO_FIRST,CIUKI_VGA_MONO_END};
+        ports[n++]=(struct arch_io_range){CIUKI_VGA_COLOR_FIRST,CIUKI_VGA_COLOR_END};
+        if (video_dispi) ports[n++]=(struct arch_io_range){0x1CE,0x1D2};
+    }
+    if (apm_direct_running)
+        for (unsigned i=0;i<apm_native_count;i++)
+            ports[n++]=(struct arch_io_range){apm_native[i],(uint32_t)apm_native[i]+1u};
+    arch_io_install(ports,n);
 }
 /* fx-q3vbe (T23 712f000a: one 4F02 timeout in a Quake III lease return left
  * the desktop and every DOS full screen without mode sets). A video call
@@ -518,7 +531,7 @@ static void video_port_note(uint16_t port, unsigned width, bool write, uint32_t 
     if (video_port_count == VIDEO_PORTS) { video_port_dropped++; return; }
     video_ports[video_port_count++] = (__typeof__(video_ports[0])){port, (uint8_t)width, write, 1, value, result};
 }
-static void video_fault_record(void)
+static void fault_window_record(void)
 {
     static const char hex[] = "0123456789abcdef";
     char text[2 * 48 + 1];
@@ -532,6 +545,10 @@ static void video_fault_record(void)
     text[2 * n] = 0;
     klog("[biosvm] step=fault_window cs=%04x ip=%04x from=%05x bytes=%s",
          firmware.fault.cs, firmware.fault.ip, from, text);
+}
+static void video_fault_record(void)
+{
+    fault_window_record();
     for (unsigned i = 0; i < video_port_count; i++)
         klog("[biosvm] step=fault_port port=%04x width=%u write=%u count=%u last=%08x result=%d",
              video_ports[i].port, video_ports[i].width, video_ports[i].write, video_ports[i].count,
@@ -576,6 +593,7 @@ void biosvm_last_failure(struct biosvm_failure *out)
 {
     if (out) *out = last_failure;
 }
+static void apm_fault_record(void);
 static int run_vm_body(struct biosvm_regs *regs, uint32_t ms, unsigned test)
 {
     int entry_irq = -1;
@@ -631,10 +649,12 @@ static int run_vm_body(struct biosvm_regs *regs, uint32_t ms, unsigned test)
         write_cr3(vm_as.pd_phys);
         cli();
         video_direct_running=fullscreen_io && video_active && !synthetic;
+        apm_direct_running=apm_call_running && apm_native_count && !synthetic;
         biosvm_task_switch(vm_thread);
         v86_enter(&frame, &continuation);
         cli();
         video_direct_running=false;
+        apm_direct_running=false;
         arch_io_install(0,0);
         continuation = 0;
         write_cr3(old_cr3);
@@ -657,6 +677,7 @@ static int run_vm_body(struct biosvm_regs *regs, uint32_t ms, unsigned test)
              firmware.fault.count, firmware.state);
         record_failure(&input, rc, (uint32_t)elapsed, ms);
         if (video_active) video_fault_record();
+        else if (apm_call_running) apm_fault_record();
     } else last_failure = (struct biosvm_failure){0};
     return rc;
 }
@@ -674,13 +695,54 @@ int biosvm_apm_set_window(const struct apm_port_window *w)
     if (!w || w->count > APM_PORT_RANGES) return -EINVAL;
     /* Only the APM worker sets it, and its calls are synchronous: no APM
      * call can be reading the window while it changes. */
-    uint32_t f = irq_save(); apm_window = *w; apm_window_set = true; irq_restore(f);
+    uint16_t native[APM_NATIVE_PORTS];
+    unsigned count = apm_port_window_native(w, native, APM_NATIVE_PORTS);
+    uint32_t f = irq_save();
+    apm_window = *w; apm_window_set = true;
+    memcpy(apm_native, native, sizeof(native)); apm_native_count = count;
+    irq_restore(f);
+    klog("[apm] native count=%u port0=%04x port1=%04x reason=smi_caller_context",
+         count, count > 0 ? native[0] : 0, count > 1 ? native[1] : 0);
     return 0;
 }
 void biosvm_apm_io_snapshot(struct biosvm_apm_io *out)
 {
     if (!out) return;
     uint32_t f = irq_save(); *out = apm_io_stats; irq_restore(f);
+}
+/* fx-apm2: the last trapped APM port accesses of the current call, with
+ * values and repeats (a polling loop shows as one entry with its count),
+ * logged when the call fails, with the code bytes around CS:IP. */
+#define APM_TRACE 8u
+static struct { uint16_t port; uint8_t width, write, kind; int8_t verdict; uint32_t value, count; } apm_trace[APM_TRACE];
+static unsigned apm_trace_head, apm_trace_total;
+static void apm_trace_note(uint16_t port, unsigned width, bool write, uint32_t value, uint8_t kind, int verdict)
+{
+    if (apm_trace_total) {
+        unsigned last = (apm_trace_head + APM_TRACE - 1) % APM_TRACE;
+        if (apm_trace[last].port == port && apm_trace[last].write == write && apm_trace[last].value == value &&
+            apm_trace[last].width == width && apm_trace[last].verdict == verdict) {
+            apm_trace[last].count++;
+            return;
+        }
+    }
+    apm_trace[apm_trace_head] = (__typeof__(apm_trace[0])){port, (uint8_t)width, write, kind, (int8_t)verdict, value, 1};
+    apm_trace_head = (apm_trace_head + 1) % APM_TRACE;
+    apm_trace_total++;
+}
+static void apm_fault_record(void)
+{
+    fault_window_record();
+    unsigned n = apm_trace_total < APM_TRACE ? apm_trace_total : APM_TRACE;
+    for (unsigned i = 0; i < n; i++) {
+        unsigned at = (apm_trace_head + APM_TRACE - n + i) % APM_TRACE;
+        klog("[apm] trace fn=%04x n=%u port=%04x width=%u write=%u value=%08x count=%u kind=%s verdict=%d",
+             apm_function, i, apm_trace[at].port, apm_trace[at].width, apm_trace[at].write, apm_trace[at].value,
+             apm_trace[at].count, apm_port_kind_name(apm_trace[at].kind), apm_trace[at].verdict);
+    }
+    klog("[apm] trace fn=%04x entries=%u native=%u port0=%04x flags=%04x eax=%08x",
+         apm_function, apm_trace_total, apm_native_count, apm_native_count ? apm_native[0] : 0,
+         (uint16_t)frame.tf.eflags, frame.tf.eax);
 }
 static void apm_note(uint16_t port, unsigned width, bool write, uint8_t kind)
 {
@@ -717,7 +779,15 @@ static int apm_io(void *arg, uint16_t port, unsigned width, bool write, uint32_t
     uint8_t kind = APM_PORT_NONE; const char *reason = "outside_window";
     enum apm_port_verdict v = apm_port_check(&apm_window, port, width, write, *value, apm_function, &kind, &reason);
     if (kind == APM_PORT_NONE) return -ENOSYS; /* virtual devices, then the generic denial */
+    /* fx-apm2: an APMC byte write that still traps (no native grant for
+     * this port) is refused: a software SMI raised from the monitor would
+     * save the monitor's registers, not the BIOS's request, and the SMI
+     * handler would write its result into the kernel. */
+    if (v == APM_PORT_ALLOW && write && apm_port_smi_command(&apm_window, port)) {
+        v = APM_PORT_DENY; reason = "apmc_monitor";
+    }
     if (v == APM_PORT_DENY) {
+        apm_trace_note(port, width, write, *value, kind, (int)v);
         apm_io_stats.denied++; firmware.stats.disallowed_io++;
         firmware.denied = true; firmware.denied_port = port; firmware.denied_width = (uint8_t)width;
         firmware.denied_write = write;
@@ -732,6 +802,7 @@ static int apm_io(void *arg, uint16_t port, unsigned width, bool write, uint32_t
     if (v == APM_PORT_ABSORB) {
         apm_io_stats.absorbed++;
         if (!write) *value = width == 1 ? 0xffu : width == 2 ? 0xffffu : 0xffffffffu;
+        apm_trace_note(port, width, write, *value, kind, (int)v);
         return 0;
     }
     apm_io_stats.allowed++;
@@ -741,6 +812,7 @@ static int apm_io(void *arg, uint16_t port, unsigned width, bool write, uint32_t
         else if (width == 2) cpu_outw(port, (uint16_t)*value);
         else outl(port, *value);
     } else *value = width == 1 ? inb(port) : width == 2 ? cpu_inw(port) : inl(port);
+    apm_trace_note(port, width, write, *value, kind, (int)v);
     return 0;
 }
 
@@ -760,6 +832,7 @@ static int run_vm(struct biosvm_regs *regs, uint32_t ms, unsigned test)
     uint32_t saved_limit = firmware.max_call_ms;
     if (apm) {
         apm_function = (uint16_t)regs->eax; firmware.io = apm_io;
+        apm_call_running = true; apm_trace_head = apm_trace_total = 0;
         /* The dedicated broker admits <=2000 ms, including connect/off.
          * Scope that ceiling here; generic input keeps its 500 ms bound.
          * ms above already excludes time spent in the request queue. */
@@ -796,7 +869,7 @@ static int run_vm(struct biosvm_regs *regs, uint32_t ms, unsigned test)
             }
         }
     }
-    if (apm) { firmware.io = 0; firmware.max_call_ms = saved_limit; }
+    if (apm) { firmware.io = 0; firmware.max_call_ms = saved_limit; apm_call_running = false; }
     return e;
 }
 

@@ -82,6 +82,17 @@ static int video_checkpoint_error;
 static unsigned video_records;
 static bool video_preempt_io;
 static unsigned video_native_io;
+/* fx-apm2: ICH APM_CNT software-SMI model. A byte write to B2h with
+ * APMC_EN raises an SMI that saves the state of whichever context executed
+ * the OUT; the BIOS's SMI handler finds its request there (AL = command)
+ * and writes the result back into that saved state (coreboot
+ * southbridge/intel/common/smihandler.c smi_apmc_find_state_save, Intel
+ * SDM vol. 3C ch. 32). The T23 BIOS then waits with JP $ (7A FE, f000:677b
+ * in the trial log of fx-powerdisp) for the handler to clear PF. */
+static bool smi_model;
+static uint8_t smi_command = 0x81;
+static unsigned smi_guest, smi_monitor, apm_native_io;
+#define FAKE_PF 0x4u
 int display_fullscreen_record(const char *step,int result)
 { (void)result;CHECK(step);video_records++;return 0; }
 int display_fullscreen_checkpoint(const char *step,int result)
@@ -147,6 +158,9 @@ static void outb(uint16_t p, uint8_t b)
     }
     /* Status-only readback is a latch, not PIT reprogramming. */
     if (p == 0x43 && b == 0xE2) return;
+    /* The monitor's own OUT: the SMI saves the kernel's registers; the
+     * handler's result never reaches the BIOS VM. */
+    if (smi_model && p == 0xb2) smi_monitor++;
     physical[p] = b;
 }
 static uint16_t cpu_inw(uint16_t p) { hw_reads++; return physical[p] | (uint16_t)physical[p + 1] << 8; }
@@ -359,6 +373,8 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
     for (unsigned p=0;p<65536;p++) {
         bool direct=fullscreen_io && video_active && !synthetic &&
             (ciuki_vga_port(p) || (video_dispi && p>=0x1CE && p<0x1D2));
+        for (unsigned i=0;apm_call_running && !synthetic && i<apm_native_count;i++)
+            direct=direct || p==apm_native[i];
         CHECK(!!(firmware_bitmap[p/8]&(1u<<(p%8)))!=direct);
     }
     CHECK(firmware_bitmap[8192]==255);
@@ -571,6 +587,46 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
             video_native_io++;
             if (video_preempt_io) { video_preempt_io=false;sti();schedule(); }
             live.tf.eip++;continue;
+        } else if (code[0]>=0xE4 && code[0]<=0xE7 &&
+                   !(firmware_bitmap[code[1]/8]&(1u<<(code[1]%8))) &&
+                   (!(code[0]&1) || !(firmware_bitmap[(code[1]+1u)/8]&(1u<<((code[1]+1u)%8))))) {
+            /* fx-apm2: IN/OUT imm8 the TSS bitmap admits run natively. */
+            unsigned width=code[0]&1 ? 2 : 1;
+            if (code[0]&2) {
+                if (smi_model && code[1]==0xb2 && width==1) {
+                    hw_writes++; physical[0xb2]=(uint8_t)live.tf.eax;
+                    if ((live.tf.eax&255u)==smi_command) {
+                        /* Handler: request found in the guest's saved state;
+                         * AH=00h, CF and PF cleared on RSM. */
+                        smi_guest++;
+                        live.tf.eax&=~0xFF00u;
+                        live.tf.eflags&=~(1u|FAKE_PF);
+                    }
+                } else if (width==1) outb(code[1],(uint8_t)live.tf.eax);
+                else cpu_outw(code[1],(uint16_t)live.tf.eax);
+            } else {
+                uint32_t value=width==1 ? inb(code[1]) : cpu_inw(code[1]);
+                live.tf.eax=(live.tf.eax&~(width==1 ? 255u : 65535u))|value;
+            }
+            apm_native_io++;
+            live.tf.eip+=2;continue;
+        } else if (code[0] == 0x0C) {
+            /* OR AL,imm8: ZF and PF from the result (CF/OF cleared). */
+            uint8_t al=(uint8_t)(live.tf.eax|code[1]);
+            live.tf.eax=(live.tf.eax&~255u)|al;
+            live.tf.eflags&=~(1u|FAKE_PF|V86_ZF);
+            if (!al) live.tf.eflags|=V86_ZF;
+            if (!(__builtin_popcount(al)&1)) live.tf.eflags|=FAKE_PF;
+            live.tf.eip+=2;
+            continue;
+        } else if (code[0] == 0x7A && (live.tf.eflags & FAKE_PF) && (int8_t)code[1] == -2) {
+            /* JP $ with PF set: spins until the timer reaches the deadline. */
+            g_ticks = firmware.deadline;
+            live.tf.vector = 0x20;
+        } else if (code[0] == 0x7A) {
+            live.tf.eip += 2;
+            if (live.tf.eflags & FAKE_PF) live.tf.eip += (int8_t)code[1];
+            continue;
         } else if (code[0] == 0x90) {
             live.tf.eip++;
             if (!firmware.shadow)
@@ -2424,7 +2480,9 @@ static void test_apm_t23_window(void)
     CHECK(r.eax == 0x0102 && r.ebx == 0x504d && r.ecx == 3 && hw_reads == 1 && hw_writes == 1);
     CHECK(physical[0xb2] == 0x00 && physical[0x80] == 0x5a); /* AL from PM1_CNT; 80h absorbed */
     struct biosvm_apm_io io; biosvm_apm_io_snapshot(&io);
-    CHECK(io.allowed == io0.allowed + 2 && io.writes == io0.writes + 1 && io.absorbed == io0.absorbed + 1 && io.denied == io0.denied);
+    /* fx-apm2: APM_CNT is written natively (TSS bitmap), not by the monitor:
+     * only the PM1_CNT read and the 80h absorb pass through apm_io. */
+    CHECK(io.allowed == io0.allowed + 1 && io.writes == io0.writes && io.absorbed == io0.absorbed + 1 && io.denied == io0.denied);
     /* The same window never reaches outside an APM call: a DOS/input call
      * reading 1004h is still the generic policy denial. */
     static const uint8_t sci[] = {0xba,0x04,0x10, 0xb0,0x01, 0xee, 0xcf}; /* OUT DX,AL with SCI_EN */
@@ -2432,6 +2490,91 @@ static void test_apm_t23_window(void)
     CHECK(biosvm_apm_probe(&r) == -V86_EPERM && !hw_writes && family_quarantined[BIOS_APM] && !quarantined);
     boot_fixture(false); apm_window_set = false;
     puts("PASS APM T23 window: trial fault reproduced without it; PM1_CNT read, APM_CNT write, 80h absorbed; SCI_EN write denied");
+}
+/* fx-apm2: the T23 APM BIOS's Connect (5301h) in the trial log of
+ * fx-powerdisp: IN 1004h (PM1_CNT), IN/OUT 1030h (SMI_EN write-back 23h),
+ * OUT B2h (APM_CNT), then JP $ (7A FE at f000:677b, PF set) until the SMI
+ * handler clears PF in the saved state of the context that executed the
+ * OUT. The monitor emulated that OUT in ring 0, so the SMI saved the
+ * kernel's registers and the BIOS spun to the 2 s deadline (error -110,
+ * family quarantine). Fixed: APM_CNT runs natively during APM calls. */
+static const uint8_t t23_connect[] = {
+    0xba,0x04,0x10, 0xec,                 /* MOV DX,1004h; IN AL,DX     */
+    0xba,0x30,0x10, 0xec, 0xb0,0x23, 0xee, /* IN AL,DX (1030h); MOV AL,23h; OUT DX,AL */
+    0xb0,0x81, 0x0c,0x00,                 /* MOV AL,81h; OR AL,0 -> PF=1 */
+    0xe6,0xb2,                            /* OUT B2h,AL (software SMI)  */
+    0x7a,0xfe,                            /* JP $ (until the SMI clears PF) */
+    0xcf};
+static void t23_connect_fixture(const uint8_t *code, unsigned n)
+{
+    boot_fixture(false); g_boot.flags = 0;
+    ivt(0x15, 0xf000, 0x400); memcpy(ram + 0xf0400, code, n);
+    const struct apm_pm_blocks fadt = {.pm1a_evt = 0x1000, .pm1a_cnt = 0x1004, .pm_tmr = 0x1008, .gpe0 = 0x1028,
+        .gpe1 = 0x102c, .smi_cmd = 0xb2, .pm1_evt_len = 4, .pm1_cnt_len = 2, .pm_tmr_len = 4, .gpe0_len = 4, .gpe1_len = 4};
+    struct apm_port_window w; apm_port_window_build(&w, &fadt, 0x1000, 128);
+    apm_port_window_smi_en(&w, 0x1000, 0x4023);
+    CHECK(!biosvm_apm_set_window(&w));
+    physical[0x1004] = 0; physical[0x1030] = 0x23; physical[0xb2] = physical[0xb3] = 0;
+    smi_model = true; smi_guest = smi_monitor = apm_native_io = 0; hw_writes = 0;
+}
+static void test_apm_t23_smi_context(void)
+{
+    struct biosvm_regs r = {.interrupt = 0x15, .eax = 0x5301};
+    struct biosvm_failure x;
+    /* The window's native set: APM_CNT alone (APM_STS B3h stays trapped). */
+    t23_connect_fixture(t23_connect, sizeof(t23_connect));
+    CHECK(apm_native_count == 1 && apm_native[0] == 0xb2);
+    CHECK(apm_port_smi_command(&apm_window, 0xb2) && !apm_port_smi_command(&apm_window, 0xb3) &&
+          !apm_port_smi_command(&apm_window, 0x1004));
+    /* Connect completes: the SMI saw the BIOS's own registers. */
+    CHECK(!biosvm_apm_call(&r, 2000) && !quarantined && !family_quarantined[BIOS_APM]);
+    CHECK(smi_guest == 1 && !smi_monitor && apm_native_io == 1 && physical[0xb2] == 0x81);
+    CHECK(!(r.flags & 1) && !((r.eax >> 8) & 0xff));
+    CHECK(physical[0x1030] == 0x23); /* SMI_EN write-back still through the bounded rule */
+    biosvm_last_failure(&x); CHECK(!x.error);
+    /* No grant outside APM calls: the entry assertion in v86_enter checks
+     * every bit; an input call afterwards sees B2h trapped again. */
+    CHECK(!apm_call_running && !apm_direct_running);
+    /* A word write to APM_CNT still traps (B3h is not granted) and the
+     * width rule refuses it; no SMI from either context. */
+    static const uint8_t word[] = {0xba,0xb2,0x00, 0xb8,0x81,0x00, 0xef, 0xcf};
+    t23_connect_fixture(word, sizeof(word));
+    r = (struct biosvm_regs){.interrupt = 0x15, .eax = 0x5301};
+    CHECK(biosvm_apm_call(&r, 2000) == -V86_EPERM && family_quarantined[BIOS_APM] && !smi_guest && !smi_monitor);
+    biosvm_last_failure(&x); CHECK(!strcmp(x.reason, "port_denied") && x.port == 0xb2 && x.width == 2 && x.write);
+    /* APM_STS (B3h) is a data register: trapped and emulated, no SMI. */
+    static const uint8_t sts[] = {0xb0,0x5a, 0xe6,0xb3, 0xe4,0xb3, 0xcf};
+    t23_connect_fixture(sts, sizeof(sts));
+    r = (struct biosvm_regs){.interrupt = 0x15, .eax = 0x5301};
+    CHECK(!biosvm_apm_call(&r, 2000) && physical[0xb3] == 0x5a && (r.eax & 0xff) == 0x5a && !smi_guest && !smi_monitor);
+    /* The pre-fx-apm2 execution model (no native grant): the trapped
+     * APM_CNT write is refused instead of raising the SMI in the monitor's
+     * context, so the call fails at once with an exact record rather than
+     * spinning on JP $ for 2 s with the handler's result in the kernel. */
+    t23_connect_fixture(t23_connect, sizeof(t23_connect));
+    apm_native_count = 0;
+    r = (struct biosvm_regs){.interrupt = 0x15, .eax = 0x5301};
+    CHECK(biosvm_apm_call(&r, 2000) == -V86_EPERM && family_quarantined[BIOS_APM] && !smi_guest && !smi_monitor);
+    biosvm_last_failure(&x); CHECK(!strcmp(x.reason, "port_denied") && x.port == 0xb2 && x.width == 1 && x.write);
+    /* A BIOS that waits for an SMI that never comes still ends at the
+     * deadline with the loop's bytes on record (the safety net). */
+    t23_connect_fixture(t23_connect, sizeof(t23_connect));
+    smi_command = 0x82; /* handler ignores the request: PF stays set */
+    r = (struct biosvm_regs){.interrupt = 0x15, .eax = 0x5301};
+    CHECK(biosvm_apm_call(&r, 2000) == -V86_ETIMEDOUT && family_quarantined[BIOS_APM] && !smi_guest && !smi_monitor);
+    biosvm_last_failure(&x); CHECK(!strcmp(x.reason, "timeout") && x.cs == 0xf000 && x.ip == 0x400 + 17);
+    smi_command = 0x81; smi_model = false;
+    /* Native set rules: FADT SMI_CMD elsewhere is granted too; a neighbour
+     * of a granted byte never is (a word access must keep trapping). */
+    struct apm_port_window w; uint16_t n[APM_NATIVE_PORTS];
+    const struct apm_pm_blocks other = {.smi_cmd = 0xb0}, next = {.smi_cmd = 0xb1};
+    apm_port_window_build(&w, &other, 0, 0);
+    CHECK(apm_port_window_native(&w, n, APM_NATIVE_PORTS) == 2 && n[0] == 0xb2 && n[1] == 0xb0);
+    apm_port_window_build(&w, &next, 0, 0);
+    CHECK(apm_port_window_native(&w, n, APM_NATIVE_PORTS) == 1 && n[0] == 0xb2);
+    CHECK(apm_port_window_native(0, n, 2) == 0 && apm_port_window_native(&w, 0, 2) == 0);
+    boot_fixture(false); apm_window_set = false;
+    puts("PASS fx-apm2 T23 Connect: APM_CNT native, SMI result in the BIOS context; word write and monitor-context SMI refused; B3h emulated; JP $ timeout recorded");
 }
 /* fx-25: the T23 APM BIOS (trial of f441c5bd) completes 5300h and returns
  * by a far return, not IRET: the registers were AX=0102h BX=504Dh CX=0003h
@@ -2850,6 +2993,7 @@ int main(int argc,char **argv)
     test_apm_cmos();
     test_apm_t23_window();
     test_apm_t23_retf();
+    test_apm_t23_smi_context();
     printf("firmware diagnostics: max=%u bytes (strictly below 240)\n", diagnostic_max);
     printf("v86/firmware host tests: %s (%u checks, %u failures)\n", failures ? "FAIL" : "PASS", checks, failures);
     fflush(stdout);

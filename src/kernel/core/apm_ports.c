@@ -121,3 +121,36 @@ enum apm_port_verdict apm_port_check(const struct apm_port_window *w, uint16_t p
     if (reason) *reason = why;
     return v;
 }
+static bool listed(const uint16_t *ports, unsigned count, uint32_t port)
+{
+    for (unsigned i = 0; i < count; i++) if (ports[i] == port) return true;
+    return false;
+}
+unsigned apm_port_window_native(const struct apm_port_window *w, uint16_t *ports, unsigned max)
+{
+    unsigned n = 0;
+    if (!w || !ports || w->count > APM_PORT_RANGES) return 0;
+    if (max > APM_NATIVE_PORTS) max = APM_NATIVE_PORTS;
+    for (unsigned i = 0; i < w->count && n < max; i++) {
+        const struct apm_port_range *r = &w->ranges[i];
+        if (r->kind != APM_PORT_APMC || !r->first) continue;
+        uint16_t p = r->first; /* APM_CNT; the range's next byte is APM_STS */
+        /* The first containing range decides (apm_port_check): grant only a
+         * port this APMC range actually owns, never a neighbour of another
+         * granted byte (a word access must keep trapping). */
+        bool owned = true;
+        for (unsigned j = 0; j < i; j++)
+            if (p >= w->ranges[j].first && p <= w->ranges[j].last) { owned = false; break; }
+        if (!owned || listed(ports, n, p) || listed(ports, n, p - 1u) || listed(ports, n, p + 1u)) continue;
+        ports[n++] = p;
+    }
+    return n;
+}
+bool apm_port_smi_command(const struct apm_port_window *w, uint16_t port)
+{
+    if (!w || w->count > APM_PORT_RANGES) return false;
+    for (unsigned i = 0; i < w->count; i++)
+        if (port >= w->ranges[i].first && port <= w->ranges[i].last)
+            return w->ranges[i].kind == APM_PORT_APMC && port == w->ranges[i].first;
+    return false;
+}
