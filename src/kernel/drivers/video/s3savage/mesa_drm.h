@@ -25,7 +25,10 @@ struct mesa_drm_config {
      * agp_textures map (savage_bci.c savage_do_init_bci). */
     uint32_t agp_texture,agp_texture_bytes;
 };
-struct mesa_drm_stats { uint64_t submissions,words,draws,rejected; };
+/* fx-q3perf4: vertex_checks/target_checks count the CiukiOS preflight's
+ * per-vertex and per-target validations (each unique vertex and layout once
+ * per command buffer; targets once per state change). */
+struct mesa_drm_stats { uint64_t submissions,words,draws,rejected,vertex_checks,target_checks; };
 struct mesa_drm *mesa_drm_create(const struct mesa_drm_host *,const struct mesa_drm_config *);
 void mesa_drm_destroy(struct mesa_drm *);
 /* Private UAPI command argument after the outer transport has copied it and

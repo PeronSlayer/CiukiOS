@@ -1707,6 +1707,21 @@ static void test_input(void) {
   CHECK(ShowCursor(1) == 0 && sent_count(DESK_SET_CURSOR) == cursor_sent + 2);
   CHECK(ClipCursor(&(RECT){10, 10, 40, 40}) && sent_count(DESK_V3_POINTER) == pointer_sent + 1);
   CHECK(ClipCursor(0) && sent_count(DESK_V3_POINTER) == pointer_sent + 2);
+  /* fx-q3perf4: "The cursor is set only if the new cursor is different from
+   * the previous cursor" (Microsoft SetCursor): a WM_SETCURSOR answered on
+   * every mouse move must not cost the desktop one message per move. */
+  {
+    UINT before = sent_count(DESK_SET_CURSOR);
+    HCURSOR wait = LoadCursorA(0, (char *)(uintptr_t)32514);
+    CHECK(wait && wait != cursor);
+    for (UINT k = 0; k < 100; k++) SetCursor(cursor);
+    CHECK(sent_count(DESK_SET_CURSOR) == before);
+    SetCursor(wait); SetCursor(wait); CHECK(sent_count(DESK_SET_CURSOR) == before + 1);
+    SetCursor(cursor); CHECK(sent_count(DESK_SET_CURSOR) == before + 2);
+    CHECK(ShowCursor(0) == -1 && sent_count(DESK_SET_CURSOR) == before + 3);
+    CHECK(ShowCursor(1) == 0 && sent_count(DESK_SET_CURSOR) == before + 4);
+    puts("PASS fx-q3perf4 SetCursor: an unchanged cursor sends nothing, a new shape or visibility one message");
+  }
   printf("TRACE capture focus loss/resync cursor clip warp\n");
 }
 static void test_paint(void) {

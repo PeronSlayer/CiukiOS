@@ -17,6 +17,7 @@
 #include <ciuki/sync.h>
 #include <ciuki/timing.h>
 #include <ciuki/agp.h>
+#include <ciuki/kzero.h>
 
 #define LARGE_SLOTS 32u
 static struct { void *virt; uint32_t phys, pages; } large[LARGE_SLOTS];
@@ -68,7 +69,11 @@ static uint32_t platform_alloc_pages(void *ctx, unsigned count, bool zero)
     uint32_t phys = count == 1 ? pmm_alloc() : pmm_alloc_contig(count);
     if (!phys) return 0;
     mm_claim(phys, count, MM_DMA);
-    if (zero) memset(P2V(phys), 0, (size_t)count * 4096u);
+    /* fx-q3perf4: Linux zeroes each GFP_KERNEL page at a reschedule point
+     * (might_sleep); clear in 64 KiB pieces with a kernel safe point after
+     * each, then one more for the per-page allocation loop of the AGP core. */
+    if (zero) kzero_preemptible(P2V(phys), (size_t)count * 4096u);
+    else kpreempt_point();
     return phys;
 }
 static void platform_free_pages(void *ctx, uint32_t phys, unsigned count)

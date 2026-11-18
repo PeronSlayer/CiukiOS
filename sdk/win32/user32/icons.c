@@ -26,6 +26,13 @@ struct icon {
 static struct icon icons[64];
 static DWORD serial = 0x10000;
 static DWORD cached[16][4], cached_generation[16];
+/* fx-q3perf4: the last DESK_SET_CURSOR sent on each connection slot, with
+ * its window and generation. "The cursor is set only if the new cursor is
+ * different from the previous cursor; otherwise, the function returns
+ * immediately" (Microsoft Learn, SetCursor): an identical request is not
+ * sent again, so a WM_SETCURSOR answered on every mouse move costs the
+ * desktop nothing while a full-screen game holds the display. */
+static struct { DWORD generation, value[3]; HWND window; BOOL valid; } sent[16];
 void u32_icons_cleanup(void) {
   for (unsigned k=0;k<64;k++) u32_free(icons[k].cursor_file);
   w32_fill(icons, 0, sizeof(icons));
@@ -148,10 +155,21 @@ static BOOL publish(void) {
     }
   }
   uint8_t b[12];
-  desk_put32(b, shape(current));
-  desk_put32(b + 4, id);
-  desk_put32(b + 8, current ? cursor_count : -1);
-  return u32_wire(w, DESK_SET_CURSOR, b, 12, -1);
+  DWORD value[3] = {shape(current), id, current ? (DWORD)cursor_count : (DWORD)-1};
+  desk_put32(b, value[0]);
+  desk_put32(b + 4, value[1]);
+  desk_put32(b + 8, value[2]);
+  UINT slot = w->wire - 1;
+  if (sent[slot].valid && sent[slot].generation == w->generation && sent[slot].window == w->handle &&
+      sent[slot].value[0] == value[0] && sent[slot].value[1] == value[1] && sent[slot].value[2] == value[2])
+    return 1;
+  if (!u32_wire(w, DESK_SET_CURSOR, b, 12, -1)) {
+    sent[slot].valid = 0;
+    return 0;
+  }
+  sent[slot].valid = 1; sent[slot].generation = w->generation; sent[slot].window = w->handle;
+  for (UINT k = 0; k < 3; k++) sent[slot].value[k] = value[k];
+  return 1;
 }
 int W32API ShowCursor(BOOL show) {
   U32_GUARD;

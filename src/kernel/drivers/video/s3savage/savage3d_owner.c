@@ -1938,9 +1938,10 @@ static void mesa_totals(const struct savage_mesa_client *m,const char *state,int
 {
     struct mesa_drm_stats t={0};
     if(m->drm) mesa_drm_get_stats(m->drm,&t);
-    klog("[3d] mesa %s frames=%llu submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu last_command=%u last_error=%d scanouts=%llu error=%d",
+    /* fx-q3perf4: vertex_checks/target_checks of the CiukiOS preflight. */
+    klog("[3d] mesa %s frames=%llu submissions=%llu words=%llu draws=%llu rejected=%llu control_errors=%llu last_command=%u last_error=%d scanouts=%llu error=%d vertex_checks=%llu target_checks=%llu",
         state,m->frames,t.submissions,t.words,t.draws,t.rejected,m->control_errors,m->last_command,m->last_error,
-        m->device->scanouts-m->scanouts_at_open,error);
+        m->device->scanouts-m->scanouts_at_open,error,t.vertex_checks,t.target_checks);
     klog("[3d] mesa cost transport=pio submit_us=%llu transfer_us=%llu present_us=%llu idle_waits=%llu poll_us=%llu submit_jobs=%llu",
         m->submit_us,m->transfer_us,m->present_us,m->device->engine->idle_waits-m->idle_at_open,
         m->device->engine->poll_us-m->poll_at_open,m->submit_jobs);

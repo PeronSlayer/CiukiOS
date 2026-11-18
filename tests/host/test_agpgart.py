@@ -69,6 +69,21 @@ class AgpTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, (case, result.stdout[-3000:], result.stderr[-3000:]))
             print(result.stdout.splitlines()[-1], flush=True)
 
+    def test_heap_clear_safe_points(self):
+        """fx-q3perf4: Linux clears AGP pages at GFP_KERNEL reschedule points;
+        the platform clears in 64 KiB pieces with kpreempt_point after each
+        (trial: one 61 ms memset stretch for a 16 MiB Quake III AGP heap)."""
+        OUT.mkdir(parents=True, exist_ok=True)
+        binary = OUT / 'kzero_test'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', '-I', str(ROOT / 'src/kernel/include'),
+                        str(ROOT / 'tests/host/kzero_test.c'), '-o', str(binary)], check=True)
+        subprocess.run([str(binary)], check=True)
+        source = (ROOT / 'src/kernel/drivers/agpgart.c').read_text()
+        body = source[source.index('static uint32_t platform_alloc_pages('):source.index('static void platform_free_pages(')]
+        self.assertIn('kzero_preemptible(P2V(phys)', body)
+        self.assertNotIn('memset(', body)
+
     def test_kernel_objects(self):
         OUT.mkdir(parents=True, exist_ok=True)
         flags = kernel_cflags()
