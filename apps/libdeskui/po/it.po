@@ -9,6 +9,81 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
+#: apps/libdeskui/account_picture.inc
+msgctxt "account picture"
+msgid "Dog"
+msgstr "Cane"
+
+#: apps/libdeskui/account_picture.inc
+msgctxt "account picture"
+msgid "Cat"
+msgstr "Gatto"
+
+#: apps/libdeskui/account_picture.inc
+msgctxt "account picture"
+msgid "Horse"
+msgstr "Cavallo"
+
+#: apps/libdeskui/account_picture.inc
+msgctxt "account picture"
+msgid "Fish"
+msgstr "Pesce"
+
+#: apps/libdeskui/account_picture.inc
+msgctxt "account picture"
+msgid "Butterfly"
+msgstr "Farfalla"
+
+#: apps/libdeskui/account_picture.inc
+msgctxt "account picture"
+msgid "Duck"
+msgstr "Anatra"
+
+#: apps/libdeskui/account_picture.inc
+msgctxt "account picture"
+msgid "Sunflower"
+msgstr "Girasole"
+
+#: apps/libdeskui/account_picture.inc
+msgctxt "account picture"
+msgid "Leaf"
+msgstr "Foglia"
+
+#: apps/libdeskui/account_picture.inc
+msgctxt "account picture"
+msgid "Mountain"
+msgstr "Montagna"
+
+#: apps/libdeskui/account_picture.inc
+msgctxt "account picture"
+msgid "Guitar"
+msgstr "Chitarra"
+
+#: apps/libdeskui/account_picture.inc
+msgctxt "account picture"
+msgid "Chess"
+msgstr "Scacchi"
+
+#: apps/libdeskui/account_picture.inc
+msgctxt "account picture"
+msgid "Football"
+msgstr "Pallone"
+
+#: apps/libdeskui/account_picture.inc
+msgctxt "account picture"
+msgid "Car"
+msgstr "Auto"
+
+#: apps/libdeskui/account_picture.inc
+msgctxt "account picture"
+msgid "Airplane"
+msgstr "Aeroplano"
+
+#: apps/libdeskui/account_picture.inc
+msgctxt "account picture"
+msgid "Hot-air balloon"
+msgstr "Mongolfiera"
+
 #: apps/libdeskui/commdlg.c
 msgctxt "dialog title"
 msgid "Replace"

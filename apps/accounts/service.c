@@ -45,6 +45,20 @@ static int pictures_valid(const struct acct_kernel *k, const struct acct_db *d)
         if (!k->picture_valid(k->ctx, d->records[i].uid, d->records[i].picture)) return 0;
     return 1;
 }
+/* fx-acctpics: a recovered database keeps working when a chosen picture has
+ * left the catalogue (an update renamed it, an administrator deleted the
+ * file): the record still names a catalogue-relative path, only its file is
+ * gone, and the UI shows the account's default picture (Windows XP shows
+ * its default tile when the user's picture file is missing). Refusing the
+ * whole database there (-EIO) locked every account out. The catalogue's
+ * presence is still checked when a picture is chosen (ACCT_PICTURE/UPDATE)
+ * and for a provisioning seed. */
+static int pictures_syntax(const struct acct_db *d)
+{
+    for (unsigned i = 0; i < d->count; ++i)
+        if (!acct_picture_syntax(d->records[i].picture)) return 0;
+    return 1;
+}
 int acct_service_open(struct acct_service *s, const struct acct_store *store, int host_test)
 {
     if (!s || !store || !adapter_valid(store)) return -EINVAL;
@@ -76,7 +90,7 @@ int acct_service_resume(struct acct_service *s)
     int e = s->store.owner.authenticate(s->store.owner.ctx);
     if (!e) e = acct_store_recover(&s->store, &s->db);
     if (!e) e = acct_store_allocations(&s->store, &s->db);
-    if (!e && !pictures_valid(&s->store.kernel, &s->db)) e = -EIO;
+    if (!e && !pictures_syntax(&s->db)) e = -EIO;
     if (!e) e=acct_results_open(s);
     if (!e) s->available = 1;
     else if (e != -ENOENT) return e;

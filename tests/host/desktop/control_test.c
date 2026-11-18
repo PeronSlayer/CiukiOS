@@ -686,6 +686,42 @@ static void accounts_controls(void)
     cp_tick(&a); assert(!a.account_task && strstr(a.account_note,"created") && du_get(&u,1620)->count==4);
     struct du_event pick={.type=DU_EV_SELECT,.id=1620,.index=3}; setting_event(&pick);
     assert(a.account_uid==1001 && !acct_disabled(1636) && !acct_disabled(1634));
+    /* fx-acctpics: every row carries its account's picture (the uid's default
+     * while the field is empty) and the picture well beside the list stays
+     * inside the page; Change Picture is a 5 x 3 grid of the catalogue with
+     * keyboard navigation, and OK submits the catalogue name. */
+    {
+        const struct du_widget *list=du_get(&u,1620);
+        for(unsigned i=0;i<list->count;i++) assert(list->items[i].icon16);
+        assert(list->box.x+list->box.w+8+64+4<=CP_WIDTH-8 && list->columns[0].width>=120);
+        accounts_frame("accounts-pictures");
+        acct_click(1633); assert(a.account_task==4);
+        struct du_widget *grid=acct_widget(1658);
+        assert(grid && grid->view==DU_THUMBS && grid->count==DU_ACCOUNT_PICTURES && u.dialog.items[u.dialog.focus].id==1658);
+        assert(grid->active==1);   /* Bob, uid 1001: the default Cat */
+        assert(grid->box.x>=u.dialog.box.x && grid->box.x+grid->box.w<=u.dialog.box.x+u.dialog.box.w &&
+               grid->box.y+grid->box.h<=u.dialog.items[0].box.y);
+        for(unsigned i=0;i<DU_ACCOUNT_PICTURES;i++) {
+            assert(a.account_previews[i] && grid->previews[i]==a.account_previews[i]);
+            int x=grid->box.x+2+(int)(i%5)*96+48, y=grid->box.y+2+(int)(i/5)*96+34;
+            assert(du_list_hit(grid,x,y)==(int)i);   /* 5 columns, 3 rows, no scrolling */
+            struct du_rect label=du_list_label(grid,i);
+            assert(label.x>=grid->box.x && label.x+label.w<=grid->box.x+grid->box.w && label.y+label.h<=grid->box.y+grid->box.h);
+        }
+        accounts_frame("accounts-picture-grid");
+        at_tap(&u,DU_KEY_RIGHT); assert(grid->active==2);
+        at_tap(&u,DU_KEY_DOWN); assert(grid->active==7);
+        at_tap(&u,DU_KEY_END); assert(grid->active==14);
+        at_tap(&u,DU_KEY_HOME); assert(grid->active==0);
+        at_tap(&u,DU_KEY_RIGHT); at_tap(&u,DU_KEY_RIGHT); assert(grid->active==2);
+        at_tap(&u,DU_KEY_ENTER);
+        assert(!u.dialog.kind && acct_pending.action==CPA_PICTURE && acct_pending.uid==1001 && !strcmp(acct_pending.picture,"horse.qoi"));
+        strcpy(acct_view.records[3].picture,"horse.qoi");
+        cp_tick(&a); assert(strstr(a.account_note,"picture was changed") && !a.account_task);
+        acct_click(1633); assert(acct_widget(1658)->active==2); at_tap(&u,DU_KEY_ESC); assert(!u.dialog.kind);
+        setting_click(1655); accounts_frame("accounts-properties-picture"); at_tap(&u,DU_KEY_ESC);
+        puts("PASS fx-acctpics User Accounts pictures: row pictures, picture well, 5 x 3 Change Picture grid with keys, catalogue name submitted");
+    }
     acct_click(1636); assert(a.account_task==7); acct_click(1650);
     assert(acct_pending.action==CPA_DELETE && acct_pending.uid==1001);
     acct_error=-EBUSY; cp_tick(&a); assert(strstr(a.account_note,"logged on") && !a.account_task && !u.dialog.kind); acct_error=0;

@@ -985,8 +985,12 @@ msgid "Type any password, up to 127 characters, the same in both boxes. Leave bo
 msgstr "Digitare una password qualsiasi, al massimo 127 caratteri, uguale in entrambe le caselle. Lasciare vuote entrambe le caselle per non usare una password: l'account accederà solo da questo computer, non dalla rete."
 
 #: apps/control/accounts.inc
-msgid "No account pictures are installed yet. The account shows the approved Ciuki portrait."
-msgstr "Non sono ancora installate immagini per gli account. L'account mostra il ritratto ufficiale di Ciuki."
+msgid "Pick a picture with the mouse or the arrow keys. It appears on the Welcome screen, in the Start menu and in User Accounts."
+msgstr "Scegliere un'immagine con il mouse o con i tasti di direzione. Compare nella schermata di benvenuto, nel menu Avvio e in Account utente."
+
+#: apps/control/accounts.inc
+msgid "No account pictures are installed. The account shows its initial."
+msgstr "Non sono installate immagini per gli account. L'account mostra la propria iniziale."
 
 #: apps/control/accounts.inc
 msgid "The account will not appear on the Welcome screen and cannot log on."

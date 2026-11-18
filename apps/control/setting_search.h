@@ -2005,7 +2005,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_USERS, "New password (optional, up to 127 characters): | Nuova password (facoltativa, al massimo 127 caratteri):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "New password: | Nuova password:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "New user | Nuovo utente"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_USERS, "No account pictures are installed yet. The account shows the approved Ciuki portrait. | Non sono ancora installate immagini per gli account. L'account mostra il ritratto ufficiale di Ciuki."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "No account pictures are installed. The account shows its initial. | Non sono installate immagini per gli account. L'account mostra la propria iniziale."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "No more accounts can be created on this computer. | Impossibile creare altri account su questo computer."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Not allowed: CiukiOS needs at least one enabled computer administrator, and the built-in CiukiAdministrator and Guest accounts keep their name and type. | Operazione non consentita: CiukiOS richiede almeno un amministratore del computer attivo e gli account predefiniti CiukiAdministrator e Guest mantengono nome e tipo."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "OK | OK"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -2016,6 +2016,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_USERS, "Other Passwords... | Altre password..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Password for %s | Password per %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Password protection for screen saver / Lock | Protezione con password per screen saver / blocco"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "Pick a picture with the mouse or the arrow keys. It appears on the Welcome screen, in the Start menu and in User Accounts. | Scegliere un'immagine con il mouse o con i tasti di direzione. Compare nella schermata di benvenuto, nel menu Avvio e in Account utente."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Pick an account to change: | Scegliere l'account da modificare:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Properties | Proprietà"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Reading the accounts... | Lettura degli account in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */

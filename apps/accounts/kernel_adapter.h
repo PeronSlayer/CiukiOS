@@ -14,7 +14,10 @@
 
 #define ACCT_KERNEL_LINKS 32u   /* accepted endpoints kept open by the service */
 #define ACCT_KERNEL_LEASES 64u  /* retained subjects over those endpoints */
-#define ACCT_KERNEL_PICTURES "/System/Security/Pictures"
+/* fx-acctpics: the account picture catalogue, a PROGRAM folder every account
+ * reads (libdeskui DU_ACCOUNT_PICTURE_ROOT); /System/Security is SECRET, so
+ * no UI could have shown a picture kept there. */
+#define ACCT_KERNEL_PICTURES "/System/Assets/AccountPictures"
 
 struct acct_kernel_link {
     int fd;

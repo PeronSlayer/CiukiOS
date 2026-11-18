@@ -58,6 +58,7 @@ struct fake {
     struct fake_peer peers[FAKE_PEERS];
     uint64_t owner_generation, now;
     unsigned allocations, fail_alloc, outstanding, entropy_calls, fail_entropy;
+    int pictures_removed;   /* fx-acctpics: the catalogue lost its files after they were chosen */
     unsigned event, cut, failed, owner_used, sid_nonce;
     unsigned prepare_calls, commit_calls, abort_calls;
     uint32_t active_uid;

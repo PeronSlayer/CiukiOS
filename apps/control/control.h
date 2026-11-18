@@ -362,6 +362,11 @@ struct cp_app {
     int account_remove;                      /* fx-accounts2: the password task removes the password */
     unsigned account_action, account_count;
     uint32_t account_uid, account_submitted_uid, account_shown[CPA_MAX];
+    /* fx-acctpics: the Change Picture grid (DU_THUMBS, 64 px previews owned by
+     * libdeskui's account picture cache) and the picture it submits. */
+    struct du_item account_pictures[DU_ACCOUNT_PICTURES];
+    const uint32_t *account_previews[DU_ACCOUNT_PICTURES];
+    char account_picture[CPA_PICTURE_MAX];
     int secure_resume;                       /* LOGON session: secure_resume preference (Power page) */
     /* --- end sec-user-04 --- */
     struct regional regional_edit, regional_pending;

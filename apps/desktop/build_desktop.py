@@ -244,7 +244,9 @@ def build():
                "desktop": ["clipboard.c", "v3_fixture.c", "w32_fixture_gate.c", "installer_fixture.c", "installer_registry.c", "installer_title.c", "win32_presenter.c", "win32_crash.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "desktop.c", "selftest_frames.c", "client.c", "gl_present.c", "protocol.c", "input.c", "compositor.c", "theme.c", "assets.c", *SHELL,
                            "../libdeskui/icons.c", "../libdeskui/icon_map.c", "recovery.c", "recovery_view.c", "../sysrecovery/regcheck.c", "../sysrecovery/scanreport.c",
                            # sec-user-03: LOGON session binding and the private LOGON client
-                           "logon_session.c", "../logon/logon_proto.c", "../logon/client_ciuki.c"],
+                           "logon_session.c", "../logon/logon_proto.c", "../logon/client_ciuki.c",
+                           # fx-acctpics: the session account's picture (ACCOUNTS LIST, User Accounts' client)
+                           "account_picture_query.c", "../control/accounts_client.c"],
                "demo": ["../demo/demo.c", "protocol.c", "compositor.c", "theme.c"],
                "dosbox": ["../dosbox/dosbox.c", "../dosbox/clipboard.c", "win32_launch.c", "protocol.c"]}
     evidence, commands = {}, {}
