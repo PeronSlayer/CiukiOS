@@ -1215,7 +1215,7 @@ __attribute__((noinline)) static void test_cd_player_menu(void)
     desk_menu_close(&d);
     desk_menu_open(&d,SH_MENU_ACCESSORIES,0,0);
     int row=item_at(&d.sh.menus[0],"CD Player");
-    assert(row>=0 && !strcmp(d.sh.menus[0].items[row].icon,"media-optical"));
+    assert(row>=0 && !strcmp(d.sh.menus[0].items[row].icon,"tango-cd-player"));
     assert(d.sh.menus[0].items[row].action==SH_ACT_WIN32_PROGRAM);
     d.sh.menus[0].hot=row; key(&d,DU_KEY_ENTER);
     assert(cd_player_launches==1 && !d.program_count && !d.sh.levels);
