@@ -20,7 +20,9 @@ UNDEFINED = re.compile(r'\bU _([A-Za-z][A-Za-z0-9_]*)@(\d+)\s*$', re.M)
 # fx-gap61 round 3: the Address Book dialogs (dialogs.c) use USER's modal
 # dialogs and the comctl32 property sheet, as tapi32's dialogs do.
 USER32 = {'DialogBoxIndirectParamA', 'EndDialog', 'EnableWindow', 'GetDlgItem', 'GetDlgItemTextA', 'GetPropA', 'RemovePropA',
-          'SendDlgItemMessageA', 'SetDlgItemTextA', 'SetFocus', 'SetPropA'}
+          'SendDlgItemMessageA', 'SetDlgItemTextA', 'SetFocus', 'SetPropA',
+          # fx-gap61 round 4: Import's modeless progress window
+          'CreateDialogIndirectParamA', 'DestroyWindow', 'PeekMessageA', 'IsDialogMessageA', 'TranslateMessage', 'DispatchMessageA'}
 COMCTL32 = {'PropertySheetA'}
 
 

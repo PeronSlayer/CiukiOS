@@ -877,8 +877,8 @@ msgstr "Il file non è una Rubrica di Windows (.wab), un vCard, un file LDIF o u
 
 #: apps/mail/mail_view.c
 #, c-format
-msgid "%d contacts imported, %u skipped (already present or not contacts)."
-msgstr "%d contatti importati, %u ignorati (già presenti o non contatti)."
+msgid "%d contacts and groups imported, %u skipped (already present or not contacts)."
+msgstr "%d contatti e gruppi importati, %u ignorati (già presenti o non contatti)."
 
 #: apps/mail/mail_view.c
 msgid "Address Book exported."

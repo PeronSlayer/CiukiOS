@@ -20,7 +20,8 @@ CHECKS = (
     'display.win32_mode', 'display.accel_after', 'display.pointer',
     'desktop.frame_time', 'dos.return', 'dos.mode', 'security.registry_backup',
     'security.lock_latency', 'optical.drive', 'optical.disc', 'audio.device',
-    'audio.silent_stream', 'audio.midi', 'network.nic', 'network.dhcp',
+    'audio.silent_stream', 'audio.midi', 'network.nic', 'network.adapters',
+    'network.dhcp',
     'usb.controllers', 'usb.devices', 'storage.ata', 'storage.large_read',
     'security.kdf', 'system.idle', 'serial.records', 'memory.end',
 )

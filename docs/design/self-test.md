@@ -93,8 +93,8 @@ Each check has a bound and returns PASS, FAIL or SKIP with its figures. The mode
 that returns after its bound (`deadline_exceeded=1 limit_ms=<bound>`, measured figures kept).
 Every check skips with a reason when its device or subsystem is absent, so the same image runs on
 every supported machine. The table is `selftest_phase1` and `selftest_phase2` in
-`selftest_checks.c`; the bounds add up to 713 s in the worst case (fx-selftest2 added 114 s;
-twelve minutes is the documented ceiling), while the host T23 profile completes in about 53 s of
+`selftest_checks.c`; the bounds add up to 719 s in the worst case (fx-selftest2 added 114 s, fx-gap61 `dos.mode` 5 s
+and `network.adapters` 1 s; twelve minutes is the documented ceiling), while the host T23 profile completes in about 53 s of
 check time plus the real desktop, 3D and DOS start-up times.
 
 | Check | Bound | What it observes | PASS / SKIP |
@@ -131,6 +131,7 @@ check time plus the real desktop, 3D and DOS start-up times.
 | `audio.silent_stream` | 6 s | 0.5 s of digital silence through the mixer, drained: frames, time, underruns, IRQs (nothing audible) | SKIP no device |
 | `audio.midi` | 4 s | MIDI synthesizer allocation with one All Notes Off (Control Change 123) message | SKIP no device or output rate |
 | `network.nic` | 2 s | adapter, driver, MAC, state, link, frame counters | SKIP no adapter or disabled |
+| `network.adapters` | 1 s | fx-gap61 NW-1: every PCI network controller (class 02h), bound or not: location, vendor:device, subsystem vendor:device, revision, class, binding driver (`none` when unbound), running, quarantined (one detail line each; the first adapter's IDs in the figures). The IDs an NDIS miniport profile is keyed on (ND13, `docs/design/ndis-miniport-host-contract.md`), measured on the machine | PASS at least one controller recorded (a recording check: the driver's health is `network.nic`'s verdict); SKIP no network controller |
 | `network.dhcp` | 30 s | waits for the DHCP lease when the link is up and DHCP is configured | SKIP no adapter, link down or static address |
 | `usb.controllers` | 10 s | controllers by kind (UHCI/OHCI/EHCI), ready, quarantined, after their port scan (Details per controller) | SKIP no controller |
 | `usb.devices` | 2 s | present, configured and quarantined devices (Details per device) | SKIP no device |

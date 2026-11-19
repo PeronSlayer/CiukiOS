@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -190,11 +191,80 @@ DWORD W32API GetEnvironmentVariableA(const char *name, char *out, DWORD cap)
     memcpy(out, v, n + 1);
     return (DWORD)n;
 }
+/* fx-gap61 round 4: a small registry the tests fill (fake_reg_set): values by full key path
+ * ("HKLM\\Software\\..."); keys exist when a value lies at or below them. */
+struct fake_reg_value { char key[256], name[128]; DWORD type, size; uint8_t data[256]; };
+static struct fake_reg_value reg_values[32]; static unsigned reg_count;
+static char reg_open[16][256];
+void fake_reg_set(const char *key, const char *name, DWORD type, const void *data, DWORD size)
+{
+    if (reg_count >= 32 || size > 256) abort();
+    struct fake_reg_value *v = &reg_values[reg_count++];
+    snprintf(v->key, sizeof(v->key), "%s", key); snprintf(v->name, sizeof(v->name), "%s", name);
+    v->type = type; v->size = size; memcpy(v->data, data, size);
+}
+static int reg_under(const char *key, const char *path) { size_t n = strlen(path); return !strncasecmp(key, path, n) && (!key[n] || key[n] == '\\'); }
 LONG W32API RegOpenKeyExA(DWORD key, const char *path, DWORD options, DWORD access, DWORD *out)
-{ (void)key; (void)path; (void)options; (void)access; (void)out; return 2; }
+{
+    (void)options; (void)access;
+    char full[256];
+    const char *base = key == 0x80000002u ? "HKLM" : key == 0x80000001u ? "HKCU" : key >= 1 && key <= 16 && reg_open[key - 1][0] ? reg_open[key - 1] : 0;
+    if (!base || !out) return 6;
+    snprintf(full, sizeof(full), path && *path ? "%s\\%s" : "%s", base, path);
+    int found = 0;
+    for (unsigned i = 0; i < reg_count && !found; i++) found = reg_under(reg_values[i].key, full);
+    if (!found) return 2;
+    for (DWORD h = 0; h < 16; h++) if (!reg_open[h][0]) { snprintf(reg_open[h], sizeof(reg_open[h]), "%s", full); *out = h + 1; return 0; }
+    return 8;
+}
+LONG W32API RegCloseKey(DWORD key) { if (key >= 1 && key <= 16) reg_open[key - 1][0] = 0; return 0; }
+LONG W32API RegEnumKeyExA(DWORD key, DWORD index, char *name, DWORD *len, DWORD *reserved, char *klass, DWORD *klass_len, void *time)
+{
+    (void)reserved; (void)klass; (void)klass_len; (void)time;
+    if (key < 1 || key > 16 || !reg_open[key - 1][0]) return 6;
+    const char *path = reg_open[key - 1]; size_t n = strlen(path);
+    char seen[32][128]; unsigned k = 0;
+    for (unsigned i = 0; i < reg_count; i++) {
+        const char *v = reg_values[i].key;
+        if (!reg_under(v, path) || !v[n]) continue;
+        char child[128]; size_t c = 0; for (const char *p = v + n + 1; *p && *p != '\\' && c + 1 < sizeof(child); p++) child[c++] = *p; child[c] = 0;
+        int dup = 0; for (unsigned j = 0; j < k; j++) dup |= !strcasecmp(seen[j], child);
+        if (!dup) snprintf(seen[k++], 128, "%s", child);
+    }
+    if (index >= k) return 259;
+    if (strlen(seen[index]) + 1 > *len) return 234;
+    strcpy(name, seen[index]); *len = (DWORD)strlen(name);
+    return 0;
+}
+LONG W32API RegEnumValueA(DWORD key, DWORD index, char *name, DWORD *len, DWORD *reserved, DWORD *type, void *data, DWORD *size)
+{
+    (void)reserved;
+    if (key < 1 || key > 16 || !reg_open[key - 1][0]) return 6;
+    DWORD k = 0;
+    for (unsigned i = 0; i < reg_count; i++) {
+        struct fake_reg_value *v = &reg_values[i];
+        if (strcasecmp(v->key, reg_open[key - 1]) || k++ != index) continue;
+        if (strlen(v->name) + 1 > *len || v->size > *size) return 234;
+        strcpy(name, v->name); *len = (DWORD)strlen(name); *type = v->type; memcpy(data, v->data, v->size); *size = v->size;
+        return 0;
+    }
+    return 259;
+}
 LONG W32API RegQueryValueExA(DWORD key, const char *name, void *reserved, DWORD *type, void *data, DWORD *n)
-{ (void)key; (void)name; (void)reserved; (void)type; (void)data; (void)n; return 2; }
-LONG W32API RegCloseKey(DWORD key) { (void)key; return 0; }
+{
+    (void)reserved;
+    if (key < 1 || key > 16 || !reg_open[key - 1][0]) return 2;
+    for (unsigned i = 0; i < reg_count; i++) {
+        struct fake_reg_value *v = &reg_values[i];
+        if (strcasecmp(v->key, reg_open[key - 1]) || strcasecmp(v->name, name ? name : "")) continue;
+        if (type) *type = v->type;
+        if (data && n && v->size > *n) return 234;
+        if (data) memcpy(data, v->data, v->size);
+        if (n) *n = v->size;
+        return 0;
+    }
+    return 2;
+}
 
 /* Test controls: a native-style profile lock held by pid, released later. */
 static char held_lock[1024];
@@ -240,7 +310,7 @@ long fake_pid(void) { return (long)getpid(); }
  * page when the script presses OK. */
 typedef intptr_t (*FAKE_DLGPROC)(void *, unsigned, uintptr_t, intptr_t);
 struct fake_item { char *text; uintptr_t data; };
-struct fake_control { unsigned id, klass; int enabled, readonly; char text[1024]; struct fake_item *items; int count, cursel; void *dialog; };
+struct fake_control { unsigned id, klass; int enabled, readonly; char text[1024]; struct fake_item *items; int count, cursel; void *dialog; int position, range; };
 struct fake_dialog { char caption[256]; FAKE_DLGPROC proc; struct fake_control control[96]; unsigned controls; const char *prop_name; void *prop; int ended; intptr_t result; };
 int (*fake_ui_script)(void *dialog, const char *caption);
 char fake_ui_open_path[260];
@@ -329,11 +399,39 @@ intptr_t W32API SendDlgItemMessageA(void *h, int id, unsigned m, uintptr_t w, in
     case 0x189: if ((int)w < 0 || (int)w >= c->count) return -1; strcpy((char *)l, c->items[w].text); return (intptr_t)strlen(c->items[w].text);
     case 0x18a: if ((int)w < 0 || (int)w >= c->count) return -1; return (intptr_t)strlen(c->items[w].text);
     case 0x18b: return c->count;                                                 /* LB_GETCOUNT */
+    case 0x402: c->position = (int)w; return 0;                                 /* PBM_SETPOS */
+    case 0x406: c->range = (int)l; return 0;                                    /* PBM_SETRANGE32 (upper bound) */
     case 0x199: if ((int)w < 0 || (int)w >= c->count) return -1; return (intptr_t)c->items[w].data;
     case 0x19a: if ((int)w < 0 || (int)w >= c->count) return -1; c->items[w].data = (uintptr_t)l; return 0;
     default: return 0;
     }
 }
+/* fx-gap61 round 4: a modeless dialog (Import's progress window) stays until DestroyWindow;
+ * the test reads what it showed last. */
+struct fake_modeless_seen { char caption[256]; int created, destroyed, position, range, steps; } fake_progress;
+static struct fake_dialog *modeless;
+void *W32API CreateDialogIndirectParamA(HANDLE instance, const void *template_bytes, void *owner, FAKE_DLGPROC proc, intptr_t param)
+{
+    (void)instance; (void)owner;
+    if (modeless) return 0;
+    modeless = fake_build(template_bytes, proc);
+    proc(modeless, 0x110, 0, param);
+    snprintf(fake_progress.caption, sizeof(fake_progress.caption), "%s", modeless->caption); fake_progress.created++;
+    return modeless;
+}
+BOOL W32API DestroyWindow(void *h)
+{
+    if (!h || h != modeless) return 0;
+    struct fake_control *bar = fake_control(h, 1301);
+    if (bar) { fake_progress.position = bar->position; fake_progress.range = bar->range; }
+    modeless->proc(modeless, 2, 0, 0); fake_free(modeless); modeless = 0; fake_progress.destroyed++;
+    return 1;
+}
+BOOL W32API PeekMessageA(void *msg, void *h, unsigned first, unsigned last, unsigned remove)
+{ (void)msg; (void)h; (void)first; (void)last; (void)remove; fake_progress.steps++; return 0; }
+BOOL W32API IsDialogMessageA(void *h, void *msg) { (void)h; (void)msg; return 0; }
+BOOL W32API TranslateMessage(const void *msg) { (void)msg; return 0; }
+intptr_t W32API DispatchMessageA(const void *msg) { (void)msg; return 0; }
 /* PROPSHEETPAGEA / PROPSHEETHEADERA as sdk/win32/include/w32/propsheet.h lays them out. */
 struct fake_page { DWORD size, flags; HANDLE instance; const void *resource; HANDLE icon; const char *title; FAKE_DLGPROC proc; intptr_t param;
                    void *callback; unsigned *ref; const char *header, *subheader; };
@@ -376,6 +474,7 @@ int fake_ui_select(void *h, int id, const char *prefix)
     return -1;
 }
 int fake_ui_count(void *h, int id) { struct fake_control *c = fake_control(h, id); return c ? c->count : -1; }
+const char *fake_ui_item(void *h, int id, int i) { struct fake_control *c = fake_control(h, id); return c && i >= 0 && i < c->count ? c->items[i].text : ""; }
 const char *fake_ui_text(void *h, int id) { struct fake_control *c = fake_control(h, id); return c ? c->text : 0; }
 int fake_ui_enabled(void *h, int id) { struct fake_control *c = fake_control(h, id); return c && c->enabled; }
 int fake_ui_readonly(void *h, int id) { struct fake_control *c = fake_control(h, id); return c && c->readonly; }
@@ -383,13 +482,75 @@ int fake_ui_readonly(void *h, int id) { struct fake_control *c = fake_control(h,
 struct fake_open { DWORD size; void *owner; HANDLE instance; const char *filter; char *custom; DWORD max_custom, index; char *file; DWORD max_file;
                    char *title; DWORD max_title; const char *directory, *caption; DWORD flags; uint16_t offset, extension; const char *def;
                    intptr_t user; void *hook; const char *template_name; };
+const char *fake_ui_open_filter = "*.wab";        /* the dialog the test expects (its filter names this pattern) */
+char fake_ui_save_path[260];
 static BOOL W32API fake_open_file(struct fake_open *o)
 {
-    if (!fake_ui_open_path[0] || o->size != sizeof(*o) || !strstr(o->filter, "*.wab")) return 0;
+    if (!fake_ui_open_path[0] || o->size != sizeof(*o) || !strstr(o->filter, fake_ui_open_filter)) return 0;
     snprintf(o->file, o->max_file, "%s", fake_ui_open_path);
     return 1;
 }
-HANDLE W32API LoadLibraryA(const char *name) { return !strcmp(name, "comdlg32.dll") ? (HANDLE)(intptr_t)0x7000 : 0; }
+static BOOL W32API fake_save_file(struct fake_open *o)
+{
+    if (!fake_ui_save_path[0] || o->size != sizeof(*o) || !strstr(o->filter, fake_ui_open_filter)) return 0;
+    snprintf(o->file, o->max_file, "%s", fake_ui_save_path);
+    return 1;
+}
+/* fx-gap61 round 4: wsock32 for IWABObject::LDAPUrl: one connection to a scripted LDAP server.
+ * Every whole request message goes to fake_ldap_answer (the test's server); its replies come
+ * back from recv a few bytes at a time, so the client has to reassemble them. */
+size_t (*fake_ldap_answer)(const uint8_t *msg, size_t n, uint8_t *out, size_t cap);
+struct fake_ldap_seen { char host[64]; unsigned port, connects, closes; } fake_ldap;
+static uint8_t ldap_in[8192], ldap_out[65536]; static size_t ldap_in_n, ldap_out_n, ldap_out_at;
+static int W32API fake_wsa_startup(uint16_t v, void *data) { (void)v; (void)data; return 0; }
+static uintptr_t W32API fake_socket(int f, int t, int p) { (void)f; (void)t; (void)p; ldap_in_n = ldap_out_n = ldap_out_at = 0; return 77; }
+static int W32API fake_setsockopt(uintptr_t s, int l, int o, const char *v, int n) { (void)s; (void)l; (void)o; (void)v; (void)n; return 0; }
+static uint32_t W32API fake_inet_addr(const char *t) { return !strcmp(t, "127.0.0.1") ? 0x0100007fu : 0xffffffffu; }
+static void *W32API fake_gethostbyname(const char *name)
+{
+    static char address[4] = {127, 0, 0, 1}, *list[2] = {address, 0};
+    static struct { char *name; char **aliases; short type, length; char **list; } h = {0, 0, 2, 4, list};
+    snprintf(fake_ldap.host, sizeof(fake_ldap.host), "%s", name);
+    return strcmp(name, "nohost.example") ? &h : 0;
+}
+static int W32API fake_connect(uintptr_t s, const void *a, int n)
+{ (void)s; (void)n; const uint8_t *sa = a; fake_ldap.port = (unsigned)sa[2] << 8 | sa[3]; fake_ldap.connects++; return 0; }
+static int W32API fake_send(uintptr_t s, const char *p, int n, int f)
+{
+    (void)s; (void)f;
+    if (ldap_in_n + (size_t)n > sizeof(ldap_in)) return -1;
+    memcpy(ldap_in + ldap_in_n, p, (size_t)n); ldap_in_n += (size_t)n;
+    for (;;) {                                                  /* each whole message: SEQUENCE, short or long length */
+        if (ldap_in_n < 2) break;
+        size_t head = 2, len = ldap_in[1];
+        if (len & 0x80) { size_t k = len & 0x7f; if (ldap_in_n < 2 + k) break; len = 0; for (size_t i = 0; i < k; i++) len = len << 8 | ldap_in[2 + i]; head += k; }
+        if (ldap_in_n < head + len) break;
+        if (fake_ldap_answer) ldap_out_n += fake_ldap_answer(ldap_in, head + len, ldap_out + ldap_out_n, sizeof(ldap_out) - ldap_out_n);
+        memmove(ldap_in, ldap_in + head + len, ldap_in_n - head - len); ldap_in_n -= head + len;
+    }
+    return n;
+}
+static int W32API fake_recv(uintptr_t s, char *p, int n, int f)
+{
+    (void)s; (void)f;
+    size_t left = ldap_out_n - ldap_out_at, k = left < 7 ? left : 7;
+    if ((size_t)n < k) k = (size_t)n;
+    memcpy(p, ldap_out + ldap_out_at, k); ldap_out_at += k;
+    return (int)k;
+}
+static int W32API fake_closesocket(uintptr_t s) { (void)s; fake_ldap.closes++; return 0; }
+HANDLE W32API LoadLibraryA(const char *name)
+{ return !strcmp(name, "comdlg32.dll") ? (HANDLE)(intptr_t)0x7000 : !strcmp(name, "wsock32.dll") ? (HANDLE)(intptr_t)0x7100 : 0; }
 void *W32API GetProcAddress(HANDLE module, const char *name)
-{ return module == (HANDLE)(intptr_t)0x7000 && !strcmp(name, "GetOpenFileNameA") ? (void *)fake_open_file : 0; }
+{
+    if (module == (HANDLE)(intptr_t)0x7100) {
+        static const struct { const char *name; void *f; } table[] = {{"WSAStartup", (void *)fake_wsa_startup}, {"socket", (void *)fake_socket},
+            {"connect", (void *)fake_connect}, {"send", (void *)fake_send}, {"recv", (void *)fake_recv}, {"closesocket", (void *)fake_closesocket},
+            {"setsockopt", (void *)fake_setsockopt}, {"gethostbyname", (void *)fake_gethostbyname}, {"inet_addr", (void *)fake_inet_addr}};
+        for (size_t i = 0; i < sizeof(table) / sizeof(table[0]); i++) if (!strcmp(table[i].name, name)) return table[i].f;
+        return 0;
+    }
+    if (module != (HANDLE)(intptr_t)0x7000) return 0;
+    return !strcmp(name, "GetOpenFileNameA") ? (void *)fake_open_file : !strcmp(name, "GetSaveFileNameA") ? (void *)fake_save_file : 0;
+}
 uint16_t W32API GetUserDefaultUILanguage(void) { return 0x409; }

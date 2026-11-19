@@ -61,16 +61,27 @@ void *wab_table_new(struct wab_session *, struct wab_bag *rows, unsigned count, 
 #define WAB_GROUPS 64
 #define WAB_MEMBERS 64
 #define WAB_EXTRA 1024
-struct wab_rec { char name[96], email[160], phone[64], extra[WAB_EXTRA]; };
-struct wab_grp { char name[96]; unsigned count; char member[WAB_MEMBERS][256]; };
-struct wab_store { unsigned contacts, groups; struct wab_rec *rec; struct wab_grp *grp; };
+/* fx-gap61 round 4: every contact and group has a stable entry id (1..0x7fffffff),
+ * given once when it is added and kept by every edit (contacts.tsv version 3,
+ * groups.tsv version 2, apps/files/people.h); next_id and next_group are the
+ * ids the next added contact and group get. A version 1/2 contacts file or
+ * a version 1 groups file reads as ids 1..n in file order (the migration). */
+#define WAB_ID_MAX 0x7fffffffu
+struct wab_rec { char name[96], email[160], phone[64], extra[WAB_EXTRA]; uint32_t id; };
+struct wab_grp { char name[96]; unsigned count; char member[WAB_MEMBERS][256]; uint32_t id; };
+struct wab_store { unsigned contacts, groups; struct wab_rec *rec; struct wab_grp *grp; uint32_t next_id, next_group; };
 int wab_store_path(char out[260]);                                   /* the per-user book directory */
 void wab_make_dirs(char *path);                                      /* creates each missing folder of a drive path */
 HRESULT wab_store_load(const char *dir, struct wab_store *);
 void wab_store_free(struct wab_store *);
 HRESULT wab_store_lock(const char *dir, char owner[300]);
 void wab_store_unlock(const char *dir, const char *owner);
+/* Saves the store; a program's own store (<file>.ciukiwab) then writes its .wab file (wabfile.c). */
 HRESULT wab_store_save(const char *dir, const struct wab_store *, int contacts, int groups);
+HRESULT wab_store_save_only(const char *dir, const struct wab_store *, int contacts, int groups);
+/* Adds a record or a group at the end with the next id; MAPI_E_TOO_BIG when full. */
+HRESULT wab_store_add_contact(struct wab_store *, const struct wab_rec *, unsigned *index);
+HRESULT wab_store_add_group(struct wab_store *, unsigned *index);
 /* Contact record <-> MAPI properties. */
 HRESULT wab_rec_to_bag(const struct wab_rec *, struct wab_bag *);
 HRESULT wab_bag_to_rec(const struct wab_bag *, struct wab_rec *);
@@ -97,17 +108,35 @@ struct wab_contact;
 void wab_contact_from_rec(const struct wab_rec *, struct wab_contact *);
 HRESULT wab_contact_to_rec(const struct wab_contact *, struct wab_rec *);
 HRESULT wab_vcard_contact(const char *text, uint32_t n, struct wab_contact *);   /* the first card */
-HRESULT wab_vcard_write(const struct wab_bag *, const char *path);
-HRESULT wab_vcard_read(const char *text, uint32_t n, struct wab_bag *);      /* the first card; MAPI_E_INVALID_PARAMETER without one */
-/* Adds the contacts of a binary .wab file to the store at dir (under its
- * lock); a contact with the same name and e-mail is skipped. */
-HRESULT wab_import_binary(const char *dir, const char *data, uint32_t n, unsigned *added, unsigned *skipped);
+/* dir: the store whose names.tsv maps the named properties registered under
+ * HKLM\Software\Microsoft\WAB\WAB4\NamedVCardProps (fx-gap61 round 4). */
+HRESULT wab_vcard_write(const char *dir, const struct wab_bag *, const char *path);
+HRESULT wab_vcard_read(const char *dir, const char *text, uint32_t n, struct wab_bag *);   /* the first card; MAPI_E_INVALID_PARAMETER without one */
+/* ---- binary .wab files (wabfile.c) ---- */
+/* Import progress (IWABObject::Import with MAPI_DIALOG): step is called with 0 first, then as records are added. */
+struct wab_import_progress { void (*step)(struct wab_import_progress *, unsigned done, unsigned total); HANDLE window; };
+/* Adds the contacts and distribution lists of a binary .wab file to the
+ * store at dir (under its lock); a contact with the same name and e-mail,
+ * or a group whose name is taken, is skipped. */
+HRESULT wab_import_binary(const char *dir, const char *data, uint32_t n, struct wab_import_progress *, unsigned *added, unsigned *skipped);
+/* A program's own .wab file (WAB_PARAM.szFileName): the store <file>.ciukiwab follows it. */
+int wab_store_file(const char *dir, char file[260]);                   /* 0 and the file of a program's store */
+HRESULT wab_file_open(const char *file, const char *dir);              /* WABOpen: read the file in, or create it */
+HRESULT wab_file_write_back(const char *dir, const struct wab_store *);  /* under the store lock */
 
 /* ---- named properties (vcard.c): <book>\names.tsv maps ids 0x8000.. to names ---- */
 #define WAB_NAMED_FIRST 0x8000u
 #define WAB_NAMED_LAST 0xfffeu
 HRESULT wab_names_to_ids(const char *dir, ULONG count, MAPINAMEID **names, ULONG flags, SPropTagArray **out, const struct wab_mem *);
 HRESULT wab_ids_to_names(const char *dir, SPropTagArray **tags, const WAB_GUID *set, ULONG *count, MAPINAMEID ***out, const struct wab_mem *);
+
+/* ---- LDAP URLs (ldapurl.c, fx-gap61 round 4) ---- */
+struct wab_ldap_url { char host[128], dn[256], attributes[256], filter[512]; unsigned port; int scope, server_only; };   /* scope 0 base, 1 one, 2 sub */
+#define WAB_LDAP_HITS 100
+struct wab_ldap_hits { unsigned count; struct wab_contact *contact; };   /* contact: WAB_LDAP_HITS, allocated on first use */
+int wab_ldap_parse(const char *url, struct wab_ldap_url *);              /* RFC 4516; -1 not an ldap:// URL we can use */
+HRESULT wab_ldap_search(const struct wab_ldap_url *, const char *base, int scope, const char *filter, struct wab_ldap_hits *);
+void wab_ldap_find_filter(const char criteria[5][96], char *out, uint32_t cap);   /* Find People's fields as a filter */
 
 /* ---- dialogs (dialogs.c): USER modal dialogs and property sheets ---- */
 struct wab_contact;
@@ -126,18 +155,32 @@ struct wab_ui_pick {
 };
 struct wab_ui_find {
     const struct wab_ui_book *book;
+    const char *look_in;                      /* "Look in:" (NULL: the Address Book); results already in found/result are shown at once */
     char criteria[5][96];                     /* Name, E-mail, Address, Phone, Other */
     unsigned found, *result;                  /* result: book indices, capacity book->count */
     void *ctx;
     unsigned (*search)(void *ctx, struct wab_ui_find *);
     int (*properties)(void *ctx, HANDLE owner, unsigned index);
 };
-/* 1 OK, 0 Cancel, 2 "Add to Address Book" (add_button), -1 failure. */
-int wab_ui_properties(HANDLE owner, struct wab_contact *, int read_only, int add_button);
+/* fx-gap61 round 4: an entry's NetMeeting servers and Digital IDs, kept
+ * beside the store under its stable id (<book>\entries\<id>, dialogs.c).
+ * open with a NULL dir or id 0 starts empty (a new entry, a vCard); save
+ * writes a changed set, under the id the entry has once it is saved. */
+struct entry_extra;
+struct entry_extra *wab_extra_open(const char *dir, uint32_t id);
+int wab_extra_save(struct entry_extra *, const char *dir, uint32_t id);
+void wab_extra_close(struct entry_extra *);
+void wab_extra_remove(const char *dir, uint32_t id);              /* the entry was deleted */
+/* 1 OK, 0 Cancel, 2 "Add to Address Book" (add_button), -1 failure.
+ * The sheet's pages: Personal, Home, Business, Other, NetMeeting, Digital IDs. */
+int wab_ui_properties(HANDLE owner, struct wab_contact *, int read_only, int add_button, struct entry_extra *);
 int wab_ui_group(HANDLE owner, char name[96], char (*member)[256], unsigned *count, const struct wab_ui_book *);
 int wab_ui_pick(HANDLE owner, struct wab_ui_pick *);                  /* 1 OK, 0 Cancel/Close */
 void wab_ui_pick_free(struct wab_ui_pick *);
 int wab_ui_find(HANDLE owner, struct wab_ui_find *);
+/* The Import progress window: a modeless dialog with a progress bar, shown by begin and closed by end. */
+void wab_ui_progress_begin(HANDLE owner, struct wab_import_progress *);
+void wab_ui_progress_end(struct wab_import_progress *);
 HRESULT wab_open_dialog(HANDLE owner, char *out, uint32_t capacity);   /* MAPI_E_USER_CANCEL when cancelled */
 
 /* ---- objects (wab32.c) ---- */

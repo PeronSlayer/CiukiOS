@@ -20,7 +20,9 @@ void wab_from_people(const struct people_contact *, struct wab_contact *);
 int wab_to_people(const struct wab_contact *, struct people_contact *);
 /* Imports a file by its content (.wab signature, vCard, LDIF, else CSV) into
  * the address book directory; duplicates (same name and e-mail) are skipped.
- * Returns the number added; *skipped counts duplicates and unsupported records. */
+ * The distribution lists of a .wab file become groups (one whose name is
+ * taken is skipped). Returns the number of contacts and groups added;
+ * *skipped counts duplicates, unsupported records and dropped members. */
 int wab_import_file(const char *directory, const char *path, unsigned *skipped);
 int wab_export_file(const char *directory, const char *path, int format);   /* 0 CSV, 1 vCard, 2 LDIF */
 /* Address completion for the mail composer: contacts whose display name,
@@ -36,9 +38,13 @@ int wab_resolve(const struct people_book *, const char *typed, char *out, size_t
  * keeps working when a contact is renamed. */
 #define WAB_GROUPS 64
 #define WAB_GROUP_MEMBERS 64
-struct wab_group { char name[96]; unsigned count; char member[WAB_GROUP_MEMBERS][256]; };
+/* fx-gap61 round 4: version 2 ("CiukiOS Address Book Groups 2 next=<n>")
+ * starts each line with the group's stable entry id (as contacts.tsv
+ * version 3); version 1 files read as ids 1..n. id 0 is a new group: save
+ * gives it the next id and writes it back into the array. */
+struct wab_group { char name[96]; unsigned count; char member[WAB_GROUP_MEMBERS][256]; uint32_t id; };
 int wab_groups_load(const char *directory, struct wab_group *, unsigned capacity);   /* count, 0 without a file */
-int wab_groups_save(const char *directory, const struct wab_group *, unsigned count);
+int wab_groups_save(const char *directory, struct wab_group *, unsigned count);
 /* Sets the members from a typed list resolved against the book; -ENOENT names an unknown entry in *bad. */
 int wab_group_set_members(struct wab_group *, const struct people_book *, const char *typed, char *bad, size_t bad_capacity);
 /* The members as one comma-separated list (for the group dialog and the composer). */

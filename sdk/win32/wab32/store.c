@@ -21,9 +21,13 @@ extern LONG W32API RegOpenKeyExA(DWORD, const char *, DWORD, DWORD, DWORD *);
 extern LONG W32API RegQueryValueExA(DWORD, const char *, void *, DWORD *, void *, DWORD *);
 extern LONG W32API RegCloseKey(DWORD);
 
-#define CONTACTS_HEADER "CiukiOS Address Book 2\n"
+#define CONTACTS_HEADER "CiukiOS Address Book 3 next="
+#define CONTACTS_HEADER_V2 "CiukiOS Address Book 2\n"
 #define CONTACTS_HEADER_V1 "CiukiOS Address Book 1\n"
-#define GROUPS_HEADER "CiukiOS Address Book Groups 1\n"
+#define GROUPS_HEADER "CiukiOS Address Book Groups 2 next="
+#define GROUPS_HEADER_V1 "CiukiOS Address Book Groups 1\n"
+#define LINE_BYTES (336 + WAB_EXTRA)          /* id, three fields and the details of one contact */
+#define GROUP_BYTES (WAB_MEMBERS * 257 + 112)
 #define INVALID ((HANDLE)(intptr_t)-1)
 
 static uint32_t slen(const char *s) { uint32_t n = 0; if (s) while (s[n]) n++; return n; }
@@ -48,6 +52,23 @@ static int sequal(const char *a, const char *b) { while (*a && *a == *b) { a++; 
 static char lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
 static int sequal_fold(const char *a, const char *b) { while (*a && lower(*a) == lower(*b)) { a++; b++; } return lower(*a) == lower(*b); }
 static void decimal(char *out, uint32_t v) { char t[12]; int n = 0; do { t[n++] = (char)('0' + v % 10); v /= 10; } while (v); int i = 0; while (n) out[i++] = t[--n]; out[i] = 0; }
+/* A stored entry id: 1..WAB_ID_MAX in decimal, no leading zero; the first byte after it in *end. */
+static int id_parse(const char *s, uint32_t *out, const char **end)
+{
+    uint64_t v = 0; const char *p = s;
+    if (*p < '1' || *p > '9') return 0;
+    for (; *p >= '0' && *p <= '9'; p++) { v = v * 10 + (uint64_t)(*p - '0'); if (v > WAB_ID_MAX) return 0; }
+    *out = (uint32_t)v; *end = p;
+    return 1;
+}
+/* The header of a file (version 3 / 2 with "next=<id>\n", else the older ones): the version and the first record. */
+static int header_version(const char *data, uint32_t n, const char *current, const char *older, int older_version, uint32_t *next, uint32_t *start)
+{
+    uint32_t h = slen(current), k = slen(older); const char *end;
+    if (n > h && wab_bytes_equal(data, current, h) && id_parse(data + h, next, &end) && *end == '\n') { *start = (uint32_t)(end + 1 - data); return older_version + 1; }
+    if (n >= k && wab_bytes_equal(data, older, k)) { *start = k; return older_version; }
+    return 0;
+}
 
 /* ---- location ---- */
 void wab_make_dirs(char *path)
@@ -122,22 +143,27 @@ static int extra_clean(const char *s)
 }
 static HRESULT parse_contacts(char *data, uint32_t n, struct wab_store *s)
 {
-    int version = 0;
-    if (n >= slen(CONTACTS_HEADER)) {
-        if (wab_bytes_equal(data, CONTACTS_HEADER, slen(CONTACTS_HEADER))) version = 2;
-        else if (wab_bytes_equal(data, CONTACTS_HEADER_V1, slen(CONTACTS_HEADER_V1))) version = 1;
-    }
-    for (uint32_t i = 0; i < n; i++) if (!data[i]) version = 0;
+    for (uint32_t i = 0; i < n; i++) if (!data[i]) return MAPI_E_CALL_FAILED;
+    uint32_t start = 0, next = 0;
+    int version = header_version(data, n, CONTACTS_HEADER, CONTACTS_HEADER_V2, 2, &next, &start);
+    if (!version && n >= slen(CONTACTS_HEADER_V1) && wab_bytes_equal(data, CONTACTS_HEADER_V1, slen(CONTACTS_HEADER_V1))) { version = 1; start = slen(CONTACTS_HEADER_V1); }
     if (!version) return MAPI_E_CALL_FAILED;
     uint32_t lines = 0;
     for (uint32_t i = 0; i < n; i++) lines += data[i] == '\n';
     if (lines > WAB_CONTACTS + 1) return MAPI_E_TOO_BIG;
     s->rec = wab_heap((lines ? lines : 1) * (uint32_t)sizeof(struct wab_rec));
     if (!s->rec) return MAPI_E_NOT_ENOUGH_MEMORY;
-    for (char *p = data + slen(CONTACTS_HEADER), *end = data + n; p < end;) {
+    for (char *p = data + start, *end = data + n; p < end;) {
         char *nl = p; while (nl < end && *nl != '\n') nl++;
         if (nl == end) return MAPI_E_CALL_FAILED;
         *nl = 0;
+        uint32_t id = s->contacts + 1;                 /* versions 1 and 2: the position (the one-time migration) */
+        if (version == 3) {
+            const char *after;
+            if (!id_parse(p, &id, &after) || *after != '\t' || id >= next) return MAPI_E_CALL_FAILED;
+            for (unsigned k = 0; k < s->contacts; k++) if (s->rec[k].id == id) return MAPI_E_CALL_FAILED;
+            p = (char *)after + 1;
+        }
         char *email = p; while (*email && *email != '\t') email++;
         if (!*email) return MAPI_E_CALL_FAILED;
         *email++ = 0;
@@ -145,29 +171,39 @@ static HRESULT parse_contacts(char *data, uint32_t n, struct wab_store *s)
         if (!*phone) return MAPI_E_CALL_FAILED;
         *phone++ = 0;
         char *extra = 0;
-        if (version == 2) { extra = phone; while (*extra && *extra != '\t') extra++; if (*extra) { *extra++ = 0; if (!*extra) return MAPI_E_CALL_FAILED; } else extra = 0; }
+        if (version >= 2) { extra = phone; while (*extra && *extra != '\t') extra++; if (*extra) { *extra++ = 0; if (!*extra) return MAPI_E_CALL_FAILED; } else extra = 0; }
         struct wab_rec *r = &s->rec[s->contacts];
         if (!*p || scopy(r->name, sizeof(r->name), p) || scopy(r->email, sizeof(r->email), email) || scopy(r->phone, sizeof(r->phone), phone)
             || scopy(r->extra, sizeof(r->extra), extra ? extra : "") || !text_clean(r->name) || !text_clean(r->email) || !text_clean(r->phone) || !extra_clean(r->extra))
             return MAPI_E_CALL_FAILED;
+        r->id = id;
         s->contacts++;
         p = nl + 1;
     }
+    s->next_id = version == 3 ? next : s->contacts + 1;
     return S_OK;
 }
 static HRESULT parse_groups(char *data, uint32_t n, struct wab_store *s)
 {
-    uint32_t h = slen(GROUPS_HEADER);
-    if (n < h || !wab_bytes_equal(data, GROUPS_HEADER, h)) return MAPI_E_CALL_FAILED;
+    uint32_t start = 0, next = 0;
+    int version = header_version(data, n, GROUPS_HEADER, GROUPS_HEADER_V1, 1, &next, &start);
+    if (!version) return MAPI_E_CALL_FAILED;
     s->grp = wab_heap(WAB_GROUPS * (uint32_t)sizeof(struct wab_grp));
     if (!s->grp) return MAPI_E_NOT_ENOUGH_MEMORY;
-    for (char *p = data + h, *end = data + n; p < end;) {
+    for (char *p = data + start, *end = data + n; p < end;) {
         char *nl = p; while (nl < end && *nl != '\n') nl++;
         if (nl == end) return MAPI_E_CALL_FAILED;
         *nl = 0;
         if (*p) {
             if (s->groups >= WAB_GROUPS) return MAPI_E_TOO_BIG;
             struct wab_grp *g = &s->grp[s->groups];
+            g->id = s->groups + 1;
+            if (version == 2) {
+                const char *after;
+                if (!id_parse(p, &g->id, &after) || *after != '\t' || g->id >= next) return MAPI_E_CALL_FAILED;
+                for (unsigned k = 0; k < s->groups; k++) if (s->grp[k].id == g->id) return MAPI_E_CALL_FAILED;
+                p = (char *)after + 1;
+            }
             unsigned k = 0;
             for (char *field = p;;) {
                 char *tab = field; while (*tab && *tab != '\t') tab++;
@@ -182,6 +218,7 @@ static HRESULT parse_groups(char *data, uint32_t n, struct wab_store *s)
         }
         p = nl + 1;
     }
+    s->next_group = version == 2 ? next : s->groups + 1;
     return S_OK;
 }
 void wab_store_free(struct wab_store *s)
@@ -191,15 +228,15 @@ void wab_store_free(struct wab_store *s)
 }
 HRESULT wab_store_load(const char *dir, struct wab_store *s)
 {
-    s->contacts = s->groups = 0; s->rec = 0; s->grp = 0;
+    s->contacts = s->groups = 0; s->rec = 0; s->grp = 0; s->next_id = s->next_group = 1;
     char path[300]; char *data; uint32_t n;
     if (sjoin(path, sizeof(path), dir, "contacts.tsv")) return MAPI_E_INVALID_PARAMETER;
-    HRESULT hr = wab_read_file(path, &data, &n, (WAB_CONTACTS + 1) * (324 + WAB_EXTRA));
+    HRESULT hr = wab_read_file(path, &data, &n, (WAB_CONTACTS + 1) * LINE_BYTES);
     if (!hr && data) { hr = parse_contacts(data, n, s); wab_heap_free(data); }
     if (!hr && !s->rec && !(s->rec = wab_heap(sizeof(struct wab_rec)))) hr = MAPI_E_NOT_ENOUGH_MEMORY;
     if (!hr) {
         if (sjoin(path, sizeof(path), dir, "groups.tsv")) hr = MAPI_E_INVALID_PARAMETER;
-        else if (!(hr = wab_read_file(path, &data, &n, WAB_GROUPS * (WAB_MEMBERS * 257 + 100) + 64)) && data) { hr = parse_groups(data, n, s); wab_heap_free(data); }
+        else if (!(hr = wab_read_file(path, &data, &n, WAB_GROUPS * GROUP_BYTES + 64)) && data) { hr = parse_groups(data, n, s); wab_heap_free(data); }
     }
     if (!hr && !s->grp && !(s->grp = wab_heap(WAB_GROUPS * (uint32_t)sizeof(struct wab_grp)))) hr = MAPI_E_NOT_ENOUGH_MEMORY;
     if (hr) wab_store_free(s);
@@ -303,14 +340,25 @@ static HRESULT replace_file(const char *dir, const char *leaf, const char *data,
 }
 HRESULT wab_store_save(const char *dir, const struct wab_store *s, int contacts, int groups)
 {
+    HRESULT hr = wab_store_save_only(dir, s, contacts, groups);
+    char file[260];
+    if (!hr && !wab_store_file(dir, file)) hr = wab_file_write_back(dir, s);   /* fx-gap61 round 4: a program's .wab file follows */
+    return hr;
+}
+HRESULT wab_store_save_only(const char *dir, const struct wab_store *s, int contacts, int groups)
+{
     HRESULT hr = S_OK;
+    char number[12];
     if (contacts) {
-        struct out o = {wab_heap(s->contacts * (324 + WAB_EXTRA) + 64), 0, s->contacts * (324 + WAB_EXTRA) + 64, 0};
+        struct out o = {wab_heap(s->contacts * LINE_BYTES + 64), 0, s->contacts * LINE_BYTES + 64, 0};
         if (!o.p) return MAPI_E_NOT_ENOUGH_MEMORY;
-        emit(&o, CONTACTS_HEADER);
+        emit(&o, CONTACTS_HEADER); decimal(number, s->next_id); emit(&o, number); emit(&o, "\n");
         for (unsigned i = 0; i < s->contacts; i++) {
             const struct wab_rec *r = &s->rec[i];
-            if (!r->name[0] || !text_clean(r->name) || !text_clean(r->email) || !text_clean(r->phone) || !extra_clean(r->extra)) { o.bad = 1; break; }
+            if (!r->name[0] || !text_clean(r->name) || !text_clean(r->email) || !text_clean(r->phone) || !extra_clean(r->extra)
+                || !r->id || r->id >= s->next_id) { o.bad = 1; break; }
+            for (unsigned j = 0; j < i; j++) if (s->rec[j].id == r->id) o.bad = 1;
+            decimal(number, r->id); emit(&o, number); emit(&o, "\t");
             emit(&o, r->name); emit(&o, "\t"); emit(&o, r->email); emit(&o, "\t"); emit(&o, r->phone);
             if (r->extra[0]) { emit(&o, "\t"); emit(&o, r->extra); }
             emit(&o, "\n");
@@ -320,13 +368,14 @@ HRESULT wab_store_save(const char *dir, const struct wab_store *s, int contacts,
         if (hr) return hr;
     }
     if (groups) {
-        struct out o = {wab_heap(s->groups * (WAB_MEMBERS * 257 + 100) + 64), 0, s->groups * (WAB_MEMBERS * 257 + 100) + 64, 0};
+        struct out o = {wab_heap(s->groups * GROUP_BYTES + 64), 0, s->groups * GROUP_BYTES + 64, 0};
         if (!o.p) return MAPI_E_NOT_ENOUGH_MEMORY;
-        emit(&o, GROUPS_HEADER);
+        emit(&o, GROUPS_HEADER); decimal(number, s->next_group); emit(&o, number); emit(&o, "\n");
         for (unsigned i = 0; i < s->groups && !o.bad; i++) {
             const struct wab_grp *g = &s->grp[i];
-            if (!g->name[0] || !text_clean(g->name)) { o.bad = 1; break; }
-            for (unsigned j = 0; j < i; j++) if (sequal_fold(g->name, s->grp[j].name)) o.bad = 1;
+            if (!g->name[0] || !text_clean(g->name) || !g->id || g->id >= s->next_group) { o.bad = 1; break; }
+            for (unsigned j = 0; j < i; j++) if (sequal_fold(g->name, s->grp[j].name) || s->grp[j].id == g->id) o.bad = 1;
+            decimal(number, g->id); emit(&o, number); emit(&o, "\t");
             emit(&o, g->name);
             for (unsigned m = 0; m < g->count; m++) { if (!g->member[m][0] || !text_clean(g->member[m])) o.bad = 1; emit(&o, "\t"); emit(&o, g->member[m]); }
             emit(&o, "\n");
@@ -335,6 +384,27 @@ HRESULT wab_store_save(const char *dir, const struct wab_store *s, int contacts,
         wab_heap_free(o.p);
     }
     return hr;
+}
+
+HRESULT wab_store_add_contact(struct wab_store *s, const struct wab_rec *r, unsigned *index)
+{
+    if (s->contacts >= WAB_CONTACTS || s->next_id > WAB_ID_MAX) return MAPI_E_TOO_BIG;
+    struct wab_rec *grown = wab_heap((s->contacts + 1) * (uint32_t)sizeof(struct wab_rec));
+    if (!grown) return MAPI_E_NOT_ENOUGH_MEMORY;
+    wab_bytes_copy(grown, s->rec, s->contacts * (uint32_t)sizeof(struct wab_rec));
+    wab_heap_free(s->rec); s->rec = grown;
+    grown[s->contacts] = *r; grown[s->contacts].id = s->next_id++;
+    *index = s->contacts++;
+    return S_OK;
+}
+HRESULT wab_store_add_group(struct wab_store *s, unsigned *index)
+{
+    if (s->groups >= WAB_GROUPS || s->next_group > WAB_ID_MAX) return MAPI_E_TOO_BIG;
+    struct wab_grp *g = &s->grp[s->groups];
+    for (uint32_t i = 0; i < sizeof(*g); i++) ((uint8_t *)g)[i] = 0;
+    g->id = s->next_group++;
+    *index = s->groups++;
+    return S_OK;
 }
 
 /* ---- contact record <-> properties ---- */
@@ -546,7 +616,7 @@ HRESULT wab_bag_to_rec(const struct wab_bag *b, struct wab_rec *r)
     return hr;
 }
 int wab_rec_equal(const struct wab_rec *a, const struct wab_rec *b)
-{ return sequal(a->name, b->name) && sequal(a->email, b->email) && sequal(a->phone, b->phone) && sequal(a->extra, b->extra); }
+{ return a->id == b->id && sequal(a->name, b->name) && sequal(a->email, b->email) && sequal(a->phone, b->phone) && sequal(a->extra, b->extra); }
 void wab_member_split(const char *m, char *name, uint32_t ncap, char *addr, uint32_t acap)
 {
     const char *lt = m; while (*lt && *lt != '<') lt++;
@@ -571,26 +641,15 @@ void wab_member_split(const char *m, char *name, uint32_t ncap, char *addr, uint
 /* ---- entry identifiers ---- */
 static const uint8_t ciuki_uid[16] = {'C', 'i', 'u', 'k', 'i', 'O', 'S', 'W', 'A', 'B', '-', 'E', 'I', 'D', '0', '1'};
 static const uint8_t oneoff_uid[16] = {0x81, 0x2b, 0x1f, 0xa4, 0xbe, 0xa3, 0x10, 0x19, 0x9d, 0x6e, 0x00, 0xdd, 0x01, 0x0f, 0x54, 0x02};
-static uint64_t hash(const char *a, const char *b, int folded)
-{
-    uint64_t h = 0xcbf29ce484222325ull;
-    for (const char *p = a; *p; p++) { h ^= (uint8_t)(folded ? lower(*p) : *p); h *= 0x100000001b3ull; }
-    h ^= 0; h *= 0x100000001b3ull;
-    for (const char *p = b; p && *p; p++) { h ^= (uint8_t)*p; h *= 0x100000001b3ull; }
-    return h;
-}
-static uint64_t key_of(unsigned kind, const struct wab_store *s, unsigned i)
-{ return kind == WAB_EID_CONTACT ? hash(s->rec[i].name, s->rec[i].email, 0) : kind == WAB_EID_GROUP ? hash(s->grp[i].name, 0, 1) : 0; }
+/* An entry id names its object by the stable id (fx-gap61 round 4): bytes
+ * 24..27 hold it, so an edit (a new name or address) keeps the entry id. */
 void wab_eid_make(uint8_t out[WAB_EID_SIZE], unsigned kind, const struct wab_store *s, unsigned index)
 {
     for (unsigned i = 0; i < WAB_EID_SIZE; i++) out[i] = 0;
     wab_bytes_copy(out + 4, ciuki_uid, 16);
     out[20] = (uint8_t)kind;
-    uint64_t h = key_of(kind, s, index);
-    uint32_t ordinal = 0;
-    if (kind == WAB_EID_CONTACT) for (unsigned i = 0; i < index; i++) ordinal += key_of(kind, s, i) == h;
-    wab_bytes_copy(out + 24, &h, 8);
-    wab_bytes_copy(out + 32, &ordinal, 4);
+    uint32_t id = kind == WAB_EID_CONTACT ? s->rec[index].id : kind == WAB_EID_GROUP ? s->grp[index].id : 0;
+    wab_bytes_copy(out + 24, &id, 4);
 }
 int wab_eid_kind(const uint8_t *e, ULONG cb)
 {
@@ -603,10 +662,10 @@ int wab_eid_find(const uint8_t *e, ULONG cb, const struct wab_store *s)
 {
     int kind = wab_eid_kind(e, cb);
     if (kind != WAB_EID_CONTACT && kind != WAB_EID_GROUP) return -1;
-    uint64_t h; uint32_t ordinal, seen = 0;
-    wab_bytes_copy(&h, e + 24, 8); wab_bytes_copy(&ordinal, e + 32, 4);
+    uint32_t id; wab_bytes_copy(&id, e + 24, 4);
+    if (!id) return -1;
     unsigned n = kind == WAB_EID_CONTACT ? s->contacts : s->groups;
-    for (unsigned i = 0; i < n; i++) if (key_of((unsigned)kind, s, i) == h && seen++ == ordinal) return (int)i;
+    for (unsigned i = 0; i < n; i++) if ((kind == WAB_EID_CONTACT ? s->rec[i].id : s->grp[i].id) == id) return (int)i;
     return -1;
 }
 HRESULT wab_oneoff_make(const WCHAR *name, const WCHAR *type, const WCHAR *address, int unicode, int no_rich, uint8_t **out, uint32_t *n)
