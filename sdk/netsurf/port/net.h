@@ -98,6 +98,7 @@ size_t ciuki_net_fetch_summary(char *,size_t);
 /* fx-nsperf: connects the system refused for resources (ENOBUFS, ENOMEM,
  * EAGAIN, EMFILE, ENFILE) and retried later instead of failing the fetch. */
 unsigned ciuki_net_connect_retries(void);
+unsigned ciuki_net_pump_deferrals(void);
 void ciuki_netsurf_log_record(const char *);
 /* fx-bc-nw5: after a final 401, the protection space to prompt for: the
  * chosen challenge's realm, or the host for NTLM (which has no realm).

@@ -50,6 +50,7 @@ struct ciuki_turn_stats {
     enum ciuki_turn_phase max_phase;         /* the phase that took most of the longest turn */
     uint64_t lowered, raised, refused;       /* priority changes */
     bool background;                         /* the thread is at the background step now */
+    uint64_t busy_ns;                        /* every turn's work (the load's CPU time) */
 };
 extern struct ciuki_turn_stats ciuki_turns;
 /* Enter phase, closing the previous one. PUMP and SCHEDULE lower the
@@ -59,6 +60,54 @@ void ciuki_turn_mark(enum ciuki_turn_phase phase);
  * and the next starts with the INPUT phase. */
 void ciuki_turn_input_read(void);
 const char *ciuki_turn_phase_name(enum ciuki_turn_phase phase);
+/* fx-nsresponsive round 3 (T23 da2b6d17: a 1.26 s scheduler turn and a
+ * 575 ms fetch pump while Wikipedia loaded, with no record of what ran):
+ * the work a turn did, by kind. Time is exclusive: a kind entered inside
+ * another (script run by a DOM event of the HTML parser) is charged to the
+ * inner kind only. Charged with the turn clock (budget time). Anything not
+ * inside a kind (fetch callbacks, cache, DOM work outside parse, chrome) is
+ * the turn's remainder. */
+enum ciuki_work {
+    CIUKI_WORK_JS,      /* QuickJS: compile, run, timers, events (duk_qjs.c) */
+    CIUKI_WORK_HTML,    /* HTML parse of fetched data (html_process_data) */
+    CIUKI_WORK_CSS,     /* style sheet parse and conversion (css.c) */
+    CIUKI_WORK_BOX,     /* box construction slices, with style selection */
+    CIUKI_WORK_LAYOUT,  /* layout spans (budget.c) */
+    CIUKI_WORK_IMAGE,   /* image header conversion and bitmap decode */
+    CIUKI_WORK_TLS,     /* BearSSL engine: handshake and record decryption */
+    CIUKI_WORK_KINDS
+};
+/* Enter returns the depth before it; leave_to restores that depth (the
+ * QuickJS shim unwinds with longjmp, so its exits restore a depth). A
+ * change that keeps the same kind on top reads no clock (a system call on
+ * CiukiOS). */
+unsigned ciuki_work_enter(enum ciuki_work kind) __attribute__((weak));
+void ciuki_work_leave(enum ciuki_work kind) __attribute__((weak));
+void ciuki_work_leave_to(unsigned depth) __attribute__((weak));
+/* For callers that are also built into host unit tests without
+ * responsive.c (weak references, no turns there). */
+static inline unsigned ciuki_work_begin(enum ciuki_work kind)
+{ return ciuki_work_enter ? ciuki_work_enter(kind) : 0; }
+static inline void ciuki_work_end(unsigned depth)
+{ if (ciuki_work_leave_to) ciuki_work_leave_to(depth); }
+const char *ciuki_work_name(enum ciuki_work kind);
+/* The longest turns of the process, kept for the exit records
+ * "[netsurf] turn top rank=..." (chrome.c). */
+#define CIUKI_TURN_TOP 4u
+struct ciuki_turn_record {
+    uint64_t ns, phase_ns[CIUKI_TURN_PHASES], work_ns[CIUKI_WORK_KINDS];
+};
+extern struct ciuki_turn_record ciuki_turn_top[CIUKI_TURN_TOP];
+extern uint64_t ciuki_work_total_ns[CIUKI_WORK_KINDS];
+/* Budget time spent in the current phase so far (0 in the wait). The fetch
+ * pump stops handing data to the content handlers after
+ * CIUKI_PUMP_BUDGET_NS and resumes with the next connection on the next
+ * turn (fetch_ciuki.c, net.c), so one pump is not every connection's
+ * 16 KiB slice plus its parse. */
+uint64_t ciuki_turn_phase_elapsed_ns(void) __attribute__((weak));
+#define CIUKI_PUMP_BUDGET_NS 12000000u
+/* Format the work split of a turn record into buf: " js_us=.. html_us=..". */
+int ciuki_work_format(char *buf, unsigned size, const uint64_t work_ns[CIUKI_WORK_KINDS]);
 /* Run-time choice for host negative controls: CIUKI_NETSURF_TURN_PRIORITY=0
  * keeps the thread at normal (the code before fx-nsresponsive). */
 bool ciuki_turn_priority_enabled(void);
