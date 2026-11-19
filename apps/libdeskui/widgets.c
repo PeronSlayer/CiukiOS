@@ -1153,6 +1153,7 @@ static int tab_padding(const struct du_widget *w)
  * the pointer plus one. Other tab controls are unchanged. */
 #define TAB_CLOSABLE_MIN 56
 #define TAB_CLOSE_ZONE 20
+#define TAB_ICON 16   /* the page icon a closable tab may carry (items[i].icon16) */
 static int tabs_closable(const struct du_widget *w) { return w->kind == DU_TABS && w->closable_tab_width > 0; }
 static int closable_width(const struct du_widget *w)
 {
@@ -1263,8 +1264,12 @@ static void draw_tabs(struct du_canvas *c, const struct du_widget *w, int focuse
         if (tabs_closable(w)) {
             int ty = r.y + (DU_TAB_H - 2 - DU_GLYPH_H) / 2 + (sel ? 1 : 0), tx = at + 8;
             struct du_rect box = {at + width - TAB_CLOSE_ZONE + 3, b.y + 3, 14, 14};
-            /* items[i].ghost dims the label (a tab whose page is not loaded, as Firefox shows an unloaded tab) */
-            tab_label_fit(c, font, tx, ty, width - 8 - TAB_CLOSE_ZONE, t, w->items[i].ghost ? DU_GRAY : DU_INK);
+            /* items[i].icon16 (the page's icon, 16x16 ARGB) leads the label; items[i].ghost dims the label and the icon (a tab
+             * whose page is not loaded, as Firefox shows an unloaded tab) */
+            const uint32_t *icon = w->items[i].icon16;
+            int lead = icon ? TAB_ICON + 3 : 0;
+            if (icon) du_icon_blit(c, tx, r.y + (r.h - TAB_ICON) / 2, icon, TAB_ICON, w->items[i].ghost ? DU_ICON_GHOST : DU_ICON_NORMAL);
+            tab_label_fit(c, font, tx + lead, ty, width - 8 - TAB_CLOSE_ZONE - lead, t, w->items[i].ghost ? DU_GRAY : DU_INK);
             draw_tab_close(c, box, w->value == (int)i + 1, sel ? DU_INK : DU_GRAY);
             if (sel && focused) du_dotted(c, (struct du_rect){tx - 3, ty - 3, width - TAB_CLOSE_ZONE - 2, DU_GLYPH_H + 7});
             at += width;

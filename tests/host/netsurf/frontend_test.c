@@ -34,6 +34,7 @@ void amendment_layout_checks(struct content *);
 #include "netsurf/bitmap.h"
 #include "framebuffer/ciuki/chrome.c"
 #include "tests/host/desktop/fake_vfs.h"
+#include "apps/files/operations.h"
 #include "framebuffer/fbtk/event.c"
 #include "sdk/netsurf/port/docmem.h"
 #include "content/fetch.h"
@@ -764,6 +765,8 @@ static uint32_t recycle_fixed;
 static int64_t recycle_clock(void) { return 1792000000; }
 static uint64_t recycle_size(char drive) { (void)drive;return recycle_capacity; }
 static uint32_t recycle_media(void) { return recycle_fixed; }
+static int live_owner(uint32_t pid,uint32_t *actual,uint64_t *start)
+{ *actual=pid?pid:(uint32_t)getpid();*start=7;return 0; }
 static unsigned bin_items(const char *prefix)
 {
     unsigned n=0;
@@ -777,6 +780,33 @@ static bool info2_has(const char *drive_dir,const char *text)
     size_t length=strlen(text),size=n>=0?(size_t)fake_nodes[n].meta.size:0;
     for(size_t at=0;at+length<=size;at++)if(!memcmp(fake_nodes[n].data+at,text,length))return true;
     return false;
+}
+/* the shell's Undo journal (Files' Edit > Undo, apps/files/operations.inc): levels in it, and the newest one's kind and first source */
+static unsigned undo_levels(unsigned *kind,char *source)
+{
+    struct fm_undo_log log;
+    if(fm_undo_load(&fake_vfs,&log))return 0;
+    unsigned levels=log.levels;
+    if(kind)*kind=log.kind;
+    if(source)snprintf(source,FM_PATH,"%s",log.count?log.entries[0].source:"");
+    fm_undo_free(&log);
+    return levels;
+}
+/* what Files' Edit > Undo does: start the newest level and run its job to the end; returns the start error */
+static int files_undo(void)
+{
+    struct fm_job *job=calloc(1,sizeof(*job));
+    assert(job);
+    int error=fm_undo_start(job,&fake_vfs);
+    if(!error) {
+        for(unsigned i=0;(job->state==FM_RUNNING || job->state==FM_REPLACE) && i<100000;i++) {
+            if(job->state==FM_REPLACE)fm_job_answer(job,FM_YES);else (void)fm_job_step(job);
+        }
+        assert(job->state==FM_DONE);
+        fm_job_destroy(job);
+    }
+    free(job);
+    return error;
 }
 static void shift_delete(void)
 { input(CIUKI_INPUT_KEY,DU_KEY_LSHIFT,1,0);press_key(DU_KEY_DELETE);input(CIUKI_INPUT_KEY,DU_KEY_LSHIFT,0,0); }
@@ -819,6 +849,13 @@ static void download_delete_checks(void)
     assert(ui.dialog.id==LIBRARY_DIALOG && fake_lookup("/Downloads/one.bin")<0 && row_of("one.bin")<0 && strstr(du_get(&ui,STATUS)->text,"Recycle Bin"));
     assert(bin_items("/RECYCLED/D")==1 && info2_has("/RECYCLED","C:\\Downloads\\one.bin"));
     assert(!file_has("Downloads.lst","/Downloads/one.bin") && file_has("Downloads.lst","/Downloads/two.bin"));
+    /* ... and records an Undo level in the shell's journal, like an Explorer delete: Files' Edit > Undo brings the file back */
+    {
+        unsigned kind=0;char source[FM_PATH];
+        assert(undo_levels(&kind,source)==1 && kind==FM_DELETE && !strcmp(source,"/Downloads/one.bin"));
+        assert(!files_undo() && fake_lookup("/Downloads/one.bin")>=0 && !bin_items("/RECYCLED/D") && !undo_levels(NULL,NULL));
+        assert(!ciuki_recycle_delete("/Downloads/one.bin",0,NULL) && fake_lookup("/Downloads/one.bin")<0 && bin_items("/RECYCLED/D")==1);
+    }
     /* Remove from list takes the entry and keeps the file */
     click_row(row_of("two.bin"));press_button(10);
     assert(row_of("two.bin")<0 && fake_lookup("/Downloads/two.bin")>=0 && !file_has("Downloads.lst","/Downloads/two.bin"));
@@ -832,6 +869,8 @@ static void download_delete_checks(void)
     du_dialog_finish(&ui,1,NULL);assert(fake_lookup("/Downloads/two.bin")>=0 && row_of("two.bin")>=0);
     shift_delete();du_dialog_finish(&ui,0,NULL);
     assert(fake_lookup("/Downloads/two.bin")<0 && row_of("two.bin")<0 && bin_items("/RECYCLED/D")==1 && strstr(du_get(&ui,STATUS)->text,"File deleted"));
+    /* a delete for good has no inverse: as in Files it clears the journal (the earlier recycled delete can no longer be undone) */
+    assert(!undo_levels(NULL,NULL));
     /* a file on a drive that is not a fixed disk goes for good, and the question says so */
     click_row(row_of("usb.bin"));press_button(22);
     assert(ui.dialog.id==LIB_DELETE_DIALOG && !strcmp(ui.dialog.title,"Delete file permanently") && strstr(ui.dialog.text,"cannot be restored") && ui.dialog.focus==1);
@@ -876,6 +915,59 @@ static void download_delete_checks(void)
         if(r<0)assert(stayed && !recycled && !binned);          /* refused: nothing moved, nothing recorded */
         else assert(!stayed && recycled && binned);              /* done: in the bin */
         if(stayed)assert(!ciuki_recycle_delete("/Downloads/inject.bin",CIUKI_RECYCLE_PERMANENT,NULL) && fake_lookup("/Downloads/inject.bin")<0);
+    }
+    /* the journal: recycled deletes stack newest first (Explorer undoes the last ten), Undo restores them in turn, a delete that
+     * cannot take its level never fails, and a journal held by another job for more than two seconds leaves the file alone */
+    {
+        int recycled=0,journaled=0;unsigned kind=0;char source[FM_PATH];
+        /* the failure injection above may have failed the unlink of the lock or the journal itself: a fresh start, as the session start does */
+        (void)fake_vfs.unlink(fake_vfs.ctx,FM_UNDO_LOCK_FILE);(void)fake_vfs.unlink(fake_vfs.ctx,FM_UNDO_FILE);
+        for(int i=0;i<FAKE_NODES;i++)    /* ... and the bins' own locks (INFO2.lck) */
+            if(fake_nodes[i].live && strstr(fake_nodes[i].path,".lck"))(void)fake_vfs.unlink(fake_vfs.ctx,fake_nodes[i].path);
+        assert(!undo_levels(NULL,NULL));
+        fake_file("/Downloads/j1.bin",5,11);fake_file("/Downloads/j2.bin",5,12);
+        assert(!ciuki_recycle_delete_undo("/Downloads/j1.bin",0,&recycled,&journaled) && recycled && journaled && undo_levels(&kind,source)==1);
+        assert(!ciuki_recycle_delete_undo("/Downloads/j2.bin",0,&recycled,&journaled) && recycled && journaled);
+        assert(undo_levels(&kind,source)==2 && kind==FM_DELETE && !strcmp(source,"/Downloads/j2.bin"));
+        assert(!files_undo() && fake_lookup("/Downloads/j2.bin")>=0 && fake_lookup("/Downloads/j1.bin")<0 && undo_levels(&kind,source)==1 && !strcmp(source,"/Downloads/j1.bin"));
+        assert(!files_undo() && fake_lookup("/Downloads/j1.bin")>=0 && !undo_levels(NULL,NULL) && files_undo()==-ENOENT);
+        /* a delete for good (Shift) reports no level and drops the older ones */
+        assert(!ciuki_recycle_delete_undo("/Downloads/j1.bin",0,&recycled,&journaled) && journaled && undo_levels(NULL,NULL)==1);
+        assert(!ciuki_recycle_delete_undo("/Downloads/j2.bin",CIUKI_RECYCLE_PERMANENT,&recycled,&journaled) && !recycled && !journaled && !undo_levels(NULL,NULL));
+        /* a level whose original path is taken again is dropped, never replayed over the new file */
+        fake_file("/Downloads/j2.bin",5,12);
+        assert(!ciuki_recycle_delete_undo("/Downloads/j2.bin",0,&recycled,&journaled) && journaled && undo_levels(NULL,NULL)==1);
+        fake_file("/Downloads/j2.bin",5,13);          /* the original path is taken again: Undo must not overwrite it */
+        assert(files_undo()==-EEXIST && !undo_levels(NULL,NULL) && fake_lookup("/Downloads/j2.bin")>=0);
+        /* a settings folder that cannot be written (no journal, no lock) never stops the delete: it still goes through the bin */
+        {
+            char folder[FM_PATH];snprintf(folder,sizeof(folder),"%s",FM_UNDO_FILE);
+            char *cut=strrchr(folder,'/');assert(cut);*cut=0;
+            fake_file("/Downloads/j3.bin",5,14);
+            snprintf(fake_readonly,sizeof(fake_readonly),"%s",folder);
+            assert(!ciuki_recycle_delete_undo("/Downloads/j3.bin",0,&recycled,&journaled) && recycled && !journaled && fake_lookup("/Downloads/j3.bin")<0);
+            fake_readonly[0]=0;
+            assert(!undo_levels(NULL,NULL) && fake_lookup(FM_UNDO_LOCK_FILE)<0);
+        }
+        /* the journal lock is held by a live job: the delete waits two seconds, then leaves the file and says so */
+        const char *lock=FM_UNDO_LOCK_FILE;
+        uint8_t record[24]={'C','I','U','K','U','L','K','1'};
+        desk_link_put32(record+8,(uint32_t)getpid());desk_link_put32(record+16,7);desk_link_put32(record+20,0);
+        assert(!fm_write_new(&fake_vfs,lock,record,sizeof(record)));
+        fm_undo_owner_hook=live_owner;
+        struct timespec t0,t1;clock_gettime(CLOCK_MONOTONIC,&t0);
+        assert(ciuki_recycle_delete_undo("/Downloads/j2.bin",0,&recycled,&journaled)==-EBUSY && !recycled && !journaled);
+        clock_gettime(CLOCK_MONOTONIC,&t1);
+        long ms=(t1.tv_sec-t0.tv_sec)*1000+(t1.tv_nsec-t0.tv_nsec)/1000000;
+        assert(ms>=1500 && ms<8000 && fake_lookup("/Downloads/j2.bin")>=0 && !undo_levels(NULL,NULL));
+        download_record("j2.bin","/Downloads/j2.bin",5,CIUKI_DL_SAVED);library_reload(0,false);
+        click_row(row_of("j2.bin"));press_button(22);du_dialog_finish(&ui,0,NULL);
+        assert(row_of("j2.bin")>=0 && fake_lookup("/Downloads/j2.bin")>=0 && strstr(du_get(&ui,STATUS)->text,"Another file operation"));
+        assert(library);
+        assert(!fake_vfs.unlink(fake_vfs.ctx,lock));fm_undo_owner_hook=NULL;
+        assert(!ciuki_recycle_delete_undo("/Downloads/j2.bin",0,&recycled,&journaled) && recycled && journaled);
+        assert(!files_undo() && fake_lookup("/Downloads/j2.bin")>=0);
+        library_reload(0,false);
     }
     /* the file system of the process itself (no test tree): Shift+Delete removes a real file */
     ciuki_recycle_vfs=NULL;
@@ -1042,7 +1134,7 @@ static void window_open_checks(void)
 static void tab_focus_checks(void)
 {
     char page[600];
-    write_page("focus.html","<!doctype html><title>Focus</title><body style=\"margin:0\"><form><input name=f value=abc style=\"width:200px;height:24px\"></form><p>text</p></body>\n",page,sizeof(page));
+    write_page("focus.html","<!doctype html><title>Focus</title><body style=\"margin:0\"><form><input name=f value=abc style=\"display:block;width:200px;height:24px\"><input name=g value=xyz style=\"display:block;margin-top:20px;width:200px;height:24px\"></form><p>text</p></body>\n",page,sizeof(page));
     navigate(page);struct browser_window *first=window_list->bw;pump_title(first,"Focus");
     struct gui_window *first_window=window_list;
     /* a real click on the field: the framebuffer front end hands it to the core, the core puts the form field's caret
@@ -1059,17 +1151,22 @@ static void tab_focus_checks(void)
     /* another tab shows: the first gives up its caret, but remembers where it was */
     tab_new(NULL);
     assert(window_list!=first_window && !fbtk_get_caret(first_window->browser,&cx,&cy,&ch) && first_window->caret_held);
-    /* the core moves the caret while the tab is hidden (a script focused another field): the new place is kept */
-    gui_window_place_caret(first_window,60,30,18,NULL);
-    assert(!fbtk_get_caret(first_window->browser,&cx,&cy,&ch) && first_window->caret_x==60);
-    gui_window_place_caret(first_window,held_x,held_y,held_h,NULL);
-    /* back: the same caret at the same place, and the keys go to the page, not to the strip or the address */
+    /* a click reaches the core while the tab is hidden (the same call the front end makes for a mouse press and its release,
+     * here on the hidden window: what a script focusing another field leads to): the core puts the caret of the second field
+     * (below the first, 44..68 px) and the hidden tab keeps the new place instead of showing it */
+    browser_window_mouse_click(first,BROWSER_MOUSE_PRESS_1,30,56);
+    browser_window_mouse_click(first,BROWSER_MOUSE_CLICK_1,30,56);
+    assert(!fbtk_get_caret(first_window->browser,&cx,&cy,&ch) && first_window->caret_held);
+    int second_y=first_window->caret_y,second_x=first_window->caret_x,second_h=first_window->caret_h;
+    assert(second_y>=44 && second_y<68 && second_x>0 && second_x<=200 && second_h>=10 && second_h<=24 && second_y>held_y);
+    /* back: the caret is at the place the core chose, and the keys go to the page, not to the strip or the address */
     tab_switch(0);
-    assert(window_list==first_window && fbtk_get_caret(first_window->browser,&cx,&cy,&ch) && cx==held_x && cy==held_y && ch==held_h);
+    assert(window_list==first_window && fbtk_get_caret(first_window->browser,&cx,&cy,&ch) && cx==second_x && cy==second_y && ch==second_h);
     assert(!toolbar_keys && ui.focus<0 && fbtk->u.root.input==first_window->browser);
+    held_x=second_x;held_y=second_y;held_h=second_h;
     test_surface.count=0;
     text("Z");assert(test_surface.count==1);drain();          /* the character is queued for the page */
-    assert(first_window->caret_x>held_x && first_window->caret_y==held_y);   /* the field took it: the core moved its caret on */
+    assert(first_window->caret_x>held_x && first_window->caret_y==held_y);   /* the second field took it: the core moved its caret on */
     held_x=first_window->caret_x;
     /* a click on the tab strip hands the keys to the page too (Firefox leaves the strip), the field still has the caret */
     tab_switch(1);
@@ -1091,6 +1188,42 @@ static void tab_focus_checks(void)
     while(tabs.count>1)tab_close(tabs.count-1);
     puts("PASS fx-browser2-ui round 3 focus: the caret of a field and the keys come back with its tab, the address box keeps its focus, a removed caret stays removed");
 }
+/* The page's icon: the core fetches <link rel="icon"> (here a data: PNG, 32x32, red left half and blue right half), the front end
+ * keeps it reduced to 16x16 with the tab that owns the window, the strip shows it, and an unloaded tab shows it dimmed. */
+static void tab_icon_checks(void)
+{
+    static const char png[]="iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAMElEQVR42u3OoQ0AAAzDsP7/dHdEwYhBYCSnSZfGvQEAAAAAAAAAAAAAAAAAAPgGHFfR+GqIPd1EAAAAAElFTkSuQmCC";
+    char html[700],page[600],plain[600];
+    snprintf(html,sizeof(html),"<!doctype html><title>Icon</title><link rel=\"icon\" href=\"data:image/png;base64,%s\"><p>icon page</p>\n",png);
+    write_page("icon.html",html,page,sizeof(page));
+    write_page("plain.html","<!doctype html><title>Plain</title><p>no icon</p>\n",plain,sizeof(plain));
+    navigate(page);struct browser_window *bw=window_list->bw;pump_title(bw,"Icon");
+    for(unsigned i=0;i<3000 && !tabs.tab[0].has_icon;i++) { ciuki_fetch_pump();schedule_run();drain();nanosleep(&(struct timespec){0,2000000},NULL); }
+    assert(tabs.tab[0].has_icon);
+    /* 32x32 to 16x16: each icon pixel averages one 2x2 block of one colour, exactly */
+    for(unsigned row=0;row<CIUKI_TAB_ICON;row++)
+        for(unsigned col=0;col<CIUKI_TAB_ICON;col++)
+            assert(tabs.tab[0].icon[row*CIUKI_TAB_ICON+col]==(col<8?0xffff0000u:0xff0000ffu));
+    struct du_widget *strip=du_get(&ui,TABS);
+    assert(strip->items[0].icon16==tabs.tab[0].icon && !strip->items[0].ghost);
+    /* a second tab: its own icon state; the first keeps its icon while it is hidden */
+    tab_new(plain);pump_title(tabs.tab[1].handle,"Plain");
+    assert(!tabs.tab[1].has_icon && tabs.tab[0].has_icon && !strip->items[1].icon16 && strip->items[0].icon16);
+    /* the first tab loses its page to save memory: the strip keeps its icon and dims it with the title */
+    tab_unload(0);
+    assert(tabs.tab[0].unloaded && tabs.tab[0].has_icon && strip->items[0].ghost && strip->items[0].icon16==tabs.tab[0].icon);
+    /* loaded again, the page's icon comes back with the page (its own fetch) */
+    tab_switch(0);pump_title(tabs.tab[0].handle,"Icon");
+    for(unsigned i=0;i<3000 && !tabs.tab[0].has_icon;i++) { ciuki_fetch_pump();schedule_run();drain();nanosleep(&(struct timespec){0,2000000},NULL); }
+    assert(tabs.tab[0].has_icon && !strip->items[0].ghost);
+    /* a navigation starts: the core says "no icon" (set_icon(NULL)) until the new page has its own */
+    navigate(plain);
+    assert(!tabs.tab[0].has_icon && !strip->items[0].icon16);
+    pump_title(tabs.tab[0].handle,"Plain");
+    assert(!tabs.tab[0].has_icon);
+    while(tabs.count>1)tab_close(tabs.count-1);
+    puts("PASS fx-browser2-ui round 5 tab icons: the core's favicon is kept per tab at 16x16, shown dimmed while the tab is unloaded, cleared by a navigation");
+}
 /* ---- the memory of tabs ---- */
 static void big_page(const char *name,const char *title,unsigned paragraphs,const char *head,char *url,size_t size)
 {
@@ -1106,6 +1239,7 @@ static void big_page(const char *name,const char *title,unsigned paragraphs,cons
 static void tab_memory_checks(void)
 {
     char small[600],large[600],third[600];
+    tab_unloads=0;      /* the count of unloads for memory starts here (the icon checks unloaded a tab by hand) */
     write_page("small.html","<!doctype html><title>Small</title><p>small</p>\n",small,sizeof(small));
     big_page("large.html","Large",6500,NULL,large,sizeof(large));
     write_page("third.html","<!doctype html><title>Third</title><p>third</p>\n",third,sizeof(third));
@@ -1371,6 +1505,7 @@ static void exercise(void)
     download_list_checks();
     window_open_checks();
     tab_focus_checks();
+    tab_icon_checks();
     tab_memory_checks();
     library_move_checks();
     download_delete_checks();

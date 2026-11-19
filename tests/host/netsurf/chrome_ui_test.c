@@ -591,6 +591,22 @@ static void library_frame(int w, int h, const char *name, const char *path)
 	free(lib);
 }
 
+/* a 32x32 RGBA picture (a disc of one colour on a transparent ground, a light spot in it) reduced to the tab's 16x16 icon */
+static void make_icon(struct ciuki_tab *tab, unsigned red, unsigned green, unsigned blue)
+{
+	uint8_t rgba[32 * 32 * 4];
+	for (int y = 0; y < 32; y++)
+		for (int x = 0; x < 32; x++) {
+			int dx = 2 * x - 31, dy = 2 * y - 31, inside = dx * dx + dy * dy <= 30 * 30, spot = (dx + 14) * (dx + 14) + (dy + 14) * (dy + 14) <= 10 * 10;
+			uint8_t *p = rgba + (y * 32 + x) * 4;
+			p[0] = (uint8_t) (spot ? 255 : red);
+			p[1] = (uint8_t) (spot ? 255 : green);
+			p[2] = (uint8_t) (spot ? 255 : blue);
+			p[3] = inside ? 255 : 0;
+		}
+	assert(!ciuki_tab_icon_set(tab, rgba, 32, 32, 32 * 4, 0));
+}
+
 static void scenario(int w, int h, const char *name, const char *path)
 {
 	if (!strncmp(name, "lib-", 4)) {
@@ -621,8 +637,8 @@ static void scenario(int w, int h, const char *name, const char *path)
 			ciuki_tabs_update(&t, i + 1, NULL, titles[i], NULL);
 		}
 		ciuki_tabs_select(&t, 2);
-	} else if (!strcmp(name, "unloaded")) {
-		/* a strip with two unloaded tabs (dimmed titles) and the second tab shown */
+	} else if (!strcmp(name, "unloaded") || !strcmp(name, "icons")) {
+		/* a strip with two unloaded tabs (dimmed titles; with page icons in "icons", dimmed too) and the second tab shown */
 		ciuki_tabs_open(&t, "https://en.wikipedia.org/wiki/Dog");
 		ciuki_tabs_update(&t, 1, NULL, "Dog - Wikipedia", NULL);
 		ciuki_tabs_open(&t, "https://www.rust-lang.org/");
@@ -632,6 +648,12 @@ static void scenario(int w, int h, const char *name, const char *path)
 		for (unsigned i = 0; i < 4; i++)
 			t.tab[i].handle = (void *) 1;
 		ciuki_tabs_select(&t, 1);
+		if (!strcmp(name, "icons")) {
+			make_icon(&t.tab[0], 30, 110, 200);
+			make_icon(&t.tab[1], 190, 60, 40);
+			make_icon(&t.tab[2], 40, 150, 60);
+			make_icon(&t.tab[3], 120, 60, 170);
+		}
 		ciuki_tabs_unloaded(&t, 2);
 		ciuki_tabs_unloaded(&t, 3);
 	} else if (strcmp(name, "single")) {
@@ -966,6 +988,135 @@ static void unit_unloaded_strip(void)
 	assert(darkest(dim, W) == loaded_ink);
 }
 
+/* the page icon of a tab: reduced to 16x16 by averaging, alpha-weighted */
+static void unit_tab_icon(void)
+{
+	static uint8_t big[32 * 32 * 4], small[4 * 4 * 4];
+	struct ciuki_tab *t = calloc(1, sizeof(*t));
+	assert(t && !t->has_icon);
+	/* red left half, blue right half: each icon pixel averages one 2x2 block of one colour */
+	for (int y = 0; y < 32; y++)
+		for (int x = 0; x < 32; x++) {
+			uint8_t *p = big + (y * 32 + x) * 4;
+			p[0] = x < 16 ? 255 : 0; p[1] = 0; p[2] = x < 16 ? 0 : 255; p[3] = 255;
+		}
+	assert(!ciuki_tab_icon_set(t, big, 32, 32, 32 * 4, 0) && t->has_icon);
+	for (int y = 0; y < 16; y++)
+		for (int x = 0; x < 16; x++)
+			assert(t->icon[y * 16 + x] == (x < 8 ? 0xffff0000u : 0xff0000ffu));
+	/* a stride wider than the row */
+	static uint8_t wide[16 * 16 * 4 * 2];
+	for (int y = 0; y < 16; y++)
+		for (int x = 0; x < 16; x++) {
+			uint8_t *p = wide + y * 16 * 4 * 2 + x * 4;
+			p[0] = 10; p[1] = 20; p[2] = 30; p[3] = 255;
+		}
+	assert(!ciuki_tab_icon_set(t, wide, 16, 16, 16 * 4 * 2, 0) && t->icon[0] == 0xff0a141eu && t->icon[255] == 0xff0a141eu);
+	/* a transparent pixel beside an opaque red one: half transparent, still pure red (the colour is alpha-weighted) */
+	memset(big, 0, sizeof(big));
+	for (int y = 0; y < 32; y++) {
+		uint8_t *p = big + (y * 32) * 4;
+		p[0] = 255; p[3] = 255;			/* x = 0 red opaque, x = 1 clear (all zero) */
+	}
+	assert(!ciuki_tab_icon_set(t, big, 32, 32, 32 * 4, 0) && t->icon[0] == 0x80ff0000u && !t->icon[1]);
+	/* an opaque bitmap's alpha byte is ignored */
+	for (int i = 0; i < 4 * 4; i++) { small[i * 4] = 1; small[i * 4 + 1] = 2; small[i * 4 + 2] = 3; small[i * 4 + 3] = 0; }
+	assert(!ciuki_tab_icon_set(t, small, 4, 4, 4 * 4, 1) && t->icon[0] == 0xff010203u && t->icon[255] == 0xff010203u);
+	assert(!ciuki_tab_icon_set(t, small, 4, 4, 4 * 4, 0) && t->icon[0] == 0);	/* alpha 0: nothing to show */
+	/* a small icon grows by nearest pixel: 2x2 quadrants of four colours */
+	static const uint32_t colours[4] = { 0x11223344u, 0x55667788u, 0x99aabbccu, 0xddeeff00u };
+	for (int y = 0; y < 2; y++)
+		for (int x = 0; x < 2; x++) {
+			uint32_t c = colours[y * 2 + x];
+			uint8_t *p = small + (y * 2 + x) * 4;
+			p[0] = (uint8_t) (c >> 16); p[1] = (uint8_t) (c >> 8); p[2] = (uint8_t) c; p[3] = (uint8_t) (c >> 24);
+		}
+	assert(!ciuki_tab_icon_set(t, small, 2, 2, 8, 0));
+	assert(t->icon[0] == 0x11223344u && t->icon[7] == 0x11223344u && t->icon[8] == 0x55667788u && t->icon[15] == 0x55667788u &&
+	       t->icon[8 * 16] == 0x99aabbccu && t->icon[255] == 0xddeeff00u);
+	/* refused: empty, too large, a stride under the row, no pixels; the tab is left without an icon */
+	assert(ciuki_tab_icon_set(t, big, 0, 4, 16, 0) == -1 && !t->has_icon && !t->icon[0]);
+	assert(!ciuki_tab_icon_set(t, small, 2, 2, 8, 0) && t->has_icon);
+	assert(ciuki_tab_icon_set(t, big, 4, 1025, 16, 0) == -1 && !t->has_icon);
+	assert(ciuki_tab_icon_set(t, big, 1025, 4, 4100, 0) == -1);
+	assert(ciuki_tab_icon_set(t, big, 4, 4, 15, 0) == -1);
+	assert(ciuki_tab_icon_set(t, NULL, 4, 4, 16, 0) == -1);
+	assert(!ciuki_tab_icon_set(t, small, 2, 2, 8, 0) && t->has_icon);
+	ciuki_tab_icon_clear(t);
+	assert(!t->has_icon && !t->icon[0] && !t->icon[255]);
+	/* the icon belongs to the tab: it moves with it and starts empty in a new one */
+	struct ciuki_tabs *tabs = calloc(1, sizeof(*tabs));
+	assert(tabs);
+	ciuki_tabs_init(tabs, "https://a.test/");
+	assert(!ciuki_tab_icon_set(&tabs->tab[0], small, 2, 2, 8, 0));
+	assert(ciuki_tabs_open(tabs, "https://b.test/") == 1 && !tabs->tab[1].has_icon && tabs->tab[0].has_icon);
+	ciuki_tabs_select(tabs, 1);
+	(void) ciuki_tabs_close(tabs, 0);
+	assert(tabs->count == 1 && !tabs->tab[0].has_icon);
+	assert(!ciuki_tab_icon_set(&tabs->tab[0], small, 2, 2, 8, 0));
+	(void) ciuki_tabs_open(tabs, "https://c.test/");
+	ciuki_tabs_select(tabs, 0);
+	tabs->tab[0].handle = (void *) 1;
+	ciuki_tabs_unloaded(tabs, 0);
+	assert(tabs->tab[0].unloaded && tabs->tab[0].has_icon && tabs->tab[0].icon[0] == 0x11223344u);	/* an unloaded tab keeps its icon */
+	free(tabs);
+	free(t);
+}
+
+/* the strip draws the icon before the title, and dims it with the title of an unloaded tab */
+static void unit_icon_strip(void)
+{
+	enum { W = 800, H = 600 };
+	static uint8_t solid[16 * 16 * 4];
+	struct ciuki_tabs *t = calloc(1, sizeof(*t));
+	pixels = calloc((size_t) W * H + 1, 4);
+	ui = calloc(1, sizeof(*ui));
+	assert(t && pixels && ui);
+	du_init(ui, pixels, W, H);
+	ui->event = ignore;
+	ui->focused_window = 1;
+	ciuki_chrome_ui_build(ui);
+	ciuki_chrome_ui_layout(ui, W, H, 1, 0);
+	ciuki_tabs_init(t, "https://a.test/");
+	for (unsigned i = 1; i < 4; i++)
+		ciuki_tabs_open(t, "https://b.test/");
+	for (unsigned i = 0; i < 4; i++) {
+		ciuki_tabs_update(t, i, NULL, "Same title", NULL);
+		t->tab[i].handle = (void *) 1;
+	}
+	for (int i = 0; i < 16 * 16; i++) { solid[i * 4] = 255; solid[i * 4 + 1] = 0; solid[i * 4 + 2] = 0; solid[i * 4 + 3] = 255; }
+	/* tabs 1 and 2 carry the same opaque red icon; tab 3 none */
+	assert(!ciuki_tab_icon_set(&t->tab[1], solid, 16, 16, 64, 0) && !ciuki_tab_icon_set(&t->tab[2], solid, 16, 16, 64, 0));
+	ciuki_tabs_select(t, 0);
+	ciuki_chrome_ui_set_tabs(ui, t);
+	struct du_widget *strip = du_get(ui, TABS);
+	assert(!strip->items[0].icon16 && strip->items[1].icon16 == t->tab[1].icon && strip->items[2].icon16 == t->tab[2].icon && !strip->items[3].icon16);
+	du_render(ui);
+	int width = (strip->box.w - 6) / 4 > CIUKI_CHROME_TAB_MAX_W ? CIUKI_CHROME_TAB_MAX_W : (strip->box.w - 6) / 4;
+	int at1 = strip->box.x + 2 + width, at2 = strip->box.x + 2 + 2 * width, at3 = strip->box.x + 2 + 3 * width, y = strip->box.y + 11;
+	/* the frame is XRGB: the high byte is not part of the colour */
+	assert((pixels[(size_t) y * W + at1 + 8 + 8] & 0xffffffu) == 0xff0000u && (pixels[(size_t) y * W + at2 + 8 + 8] & 0xffffffu) == 0xff0000u);	/* the icon, as it is */
+	/* the title starts after the icon (3 px of space), without one it starts at the tab's own margin */
+	struct du_rect with_icon = { at1 + 8, strip->box.y + 4, 16, 14 }, label_after = { at1 + 8 + 19, strip->box.y + 4, width - 8 - 20 - 19, 14 };
+	struct du_rect without = { at3 + 8, strip->box.y + 4, 19, 14 };
+	assert(darkest(with_icon, W) < 100 && darkest(label_after, W) < 100 && darkest(without, W) < 100);
+	/* tab 2 loses its page: its icon is dimmed with its title, tab 1 is unchanged */
+	ciuki_tabs_unloaded(t, 2);
+	ciuki_chrome_ui_set_tabs(ui, t);
+	assert(strip->items[2].ghost && strip->items[2].icon16 == t->tab[2].icon && !strip->items[1].ghost);
+	du_render(ui);
+	uint32_t plain_pixel = pixels[(size_t) y * W + at1 + 8 + 8] & 0xffffffu, dim_pixel = pixels[(size_t) y * W + at2 + 8 + 8] & 0xffffffu;
+	assert(plain_pixel == 0xff0000u);
+	assert(dim_pixel != plain_pixel && ((dim_pixel >> 16) & 255) < 255 && ((dim_pixel >> 16) & 255) > 128 && ((dim_pixel >> 8) & 255) > 60 && (dim_pixel & 255) > 60);	/* halfway to the strip's ground */
+	/* loaded again: the icon is plain once more */
+	t->tab[2].handle = (void *) 1;
+	t->tab[2].unloaded = 0;
+	ciuki_chrome_ui_set_tabs(ui, t);
+	du_render(ui);
+	assert((pixels[(size_t) y * W + at2 + 8 + 8] & 0xffffffu) == 0xff0000u);
+	free(t);
+}
+
 int main(int argc, char **argv)
 {
 	if (argc >= 2 && !strcmp(argv[1], "unit")) {
@@ -975,6 +1126,8 @@ int main(int argc, char **argv)
 		unit_smooth();
 		unit_chrome();
 		unit_unloaded_strip();
+		unit_tab_icon();
+		unit_icon_strip();
 		puts("chrome_ui unit ok");
 		return 0;
 	}

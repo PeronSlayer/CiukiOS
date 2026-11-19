@@ -13907,7 +13907,8 @@ DU_EDIT: capture a Shell Link virtual-key/modifier word in value
 
 fx-browser2-ui: DU_TABS only. Zero: the ordinary tab control. Above zero: a browser tab strip whose tabs are at most
 this many pixels wide, each with a close box (pressing it emits DU_EV_CANCEL with the tab index; see widgets.c).
-A tab whose items[i].ghost is set is drawn with a dimmed label (the browser's unloaded tabs).
+A tab whose items[i].icon16 is set shows that 16x16 ARGB page icon before its label. A tab whose items[i].ghost is set is
+drawn with a dimmed label and a dimmed icon (the browser's unloaded tabs).
 
 ```c
 int closable_tab_width;

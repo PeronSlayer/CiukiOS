@@ -40,6 +40,10 @@
 #include "content/content.h"
 #include "desktop/browser_history.h"
 #include "desktop/hotlist.h"
+#include "netsurf/bitmap.h"
+#include "desktop/gui_internal.h"
+#include "desktop/browser_private.h"
+#include "utils/corestrings.h"
 #include "framebuffer/gui.h"
 #include "framebuffer/fbtk.h"
 #include "framebuffer/framebuffer.h"
@@ -1389,20 +1393,22 @@ static void download_clear(struct ciuki_download_log *log,const void *context)
 static void download_cancel(struct gui_download_window *d);
 /* Delete the saved file of a download (after the user confirmed, or the policy did not ask) and take it off the
  * list. The file goes to the Recycle Bin like Explorer's Delete (recycle.h: the system service, its policy and its
- * records), or is deleted for good (\a flags CIUKI_RECYCLE_PERMANENT, Shift+Delete; also a removable drive or a bin
- * switched off). A file that is already gone only leaves the list; anything that is not a regular file is not
+ * records) and records an Undo level in the shell's journal, so Files' Edit > Undo brings it back, or is deleted for
+ * good (\a flags CIUKI_RECYCLE_PERMANENT, Shift+Delete; also a removable drive or a bin switched off; that clears the
+ * journal, as in Files). A file that is already gone only leaves the list; anything that is not a regular file is not
  * touched; a file the bin may not hold stays with its entry. */
 static void download_delete_file(const struct ciuki_library_row *row,unsigned select,unsigned flags)
 {
-    int recycled=0;
-    int error=-ciuki_recycle_delete(row->url,flags,&recycled);
+    int recycled=0,journaled=0;
+    int error=-ciuki_recycle_delete_undo(row->url,flags,&recycled,&journaled);
     if(error) {
         ciuki_log_line("[netsurf] download event=delete-error errno=%d",error);
-        ciuki_chrome_status(error==EFBIG?_("The file is too large for the Recycle Bin. Hold Shift while you delete to remove it permanently."):
+        ciuki_chrome_status(error==EBUSY?_("Another file operation is in progress. Try again in a moment."):
+                            error==EFBIG?_("The file is too large for the Recycle Bin. Hold Shift while you delete to remove it permanently."):
                             error==ENAMETOOLONG?_("The path is too long for the Recycle Bin. Hold Shift while you delete to remove it permanently."):
                             _("Unable to delete the file."));
     } else {
-        ciuki_log_line("[netsurf] download event=delete recycled=%d",recycled);
+        ciuki_log_line("[netsurf] download event=delete recycled=%d undo=%d",recycled,journaled);
         if(!downloads_edit(download_forget,row))ciuki_chrome_status(_("Unable to keep the download list; it stays in memory."));
         else ciuki_chrome_status(recycled?_("File sent to the Recycle Bin."):_("File deleted."));
     }
@@ -1937,6 +1943,47 @@ void ciuki_chrome_title(struct gui_window *window,const char *title)
     /* the desktop window carries the title of the tab shown */
     if(at>=0 && (unsigned)at!=tabs.active)return;
     window_title(title);
+}
+/* Is \a icon the icon the page being loaded (else the page shown) asks for? The core starts the icon fetch from the page's
+ * <link rel="icon"> (or its default location) and delivers it to the window whatever the window shows by then: an icon fetch
+ * still running when the user navigates away would put the old page's icon on the new page. The candidates are what
+ * browser_window_update_favicon() chooses: the first "icon" and "shortcut icon" links, else /favicon.ico of an http(s) page,
+ * else the resource: default. */
+static bool icon_of_page(struct browser_window *bw,struct hlcache_handle *icon)
+{
+    struct hlcache_handle *page=bw->loading_content?bw->loading_content:bw->current_content;
+    nsurl *url=hlcache_handle_get_url(icon),*candidate=NULL;
+    bool same=false;
+    if(!page)return false;
+    for(int rel=0;rel<2 && !same;rel++) {
+        struct content_rfc5988_link *link=content_find_rfc5988_link(page,rel?corestring_lwc_shortcut_icon:corestring_lwc_icon);
+        if(link && link->href)same=nsurl_compare(link->href,url,NSURL_COMPLETE);
+    }
+    if(!same && nsurl_join(hlcache_handle_get_url(page),"/favicon.ico",&candidate)==NSERROR_OK) {
+        same=nsurl_compare(candidate,url,NSURL_COMPLETE);
+        nsurl_unref(candidate);candidate=NULL;
+    }
+    if(!same && nsurl_create("resource:favicon.ico",&candidate)==NSERROR_OK) {
+        same=nsurl_compare(candidate,url,NSURL_COMPLETE);
+        nsurl_unref(candidate);
+    }
+    return same;
+}
+/* The core fetched the page's icon (or, with NULL, starts a navigation): keep it, reduced to 16x16, with the tab that owns the
+ * window; the strip shows it before the title, dimmed when the tab is unloaded. The handle is not kept. An icon that the page
+ * shown or loading does not name (a fetch of the page before it) is ignored, so the strip never shows the previous page's. */
+void ciuki_chrome_icon(struct gui_window *window,struct hlcache_handle *icon)
+{
+    int at=tab_of(window);
+    if(at<0)return;
+    struct ciuki_tab *t=&tabs.tab[at];
+    struct bitmap *bitmap=icon?content_get_bitmap(icon):NULL;
+    const struct gui_bitmap_table *gb=guit->bitmap;
+    if(icon && !icon_of_page(window->bw,icon))return;
+    if(!bitmap || ciuki_tab_icon_set(t,gb->get_buffer(bitmap),gb->get_width(bitmap),gb->get_height(bitmap),
+                                     gb->get_rowstride(bitmap),gb->get_opaque(bitmap)))
+        ciuki_tab_icon_clear(t);
+    if(active)tab_show();
 }
 void ciuki_chrome_release(void)
 { if(active)du_release(&ui); }

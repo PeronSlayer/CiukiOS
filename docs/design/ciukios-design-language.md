@@ -399,7 +399,9 @@ the toolkit's own (nothing is drawn by the browser); validation in
   user selected (in that page's folder, and the new row is selected), and to
   the top level when the user selected nothing: the panel selects its first
   row by itself, which is not a choice. Delete file sends the saved file to the
-  Recycle Bin (Files' service: its policy, per-drive bins and INFO2 records);
+  Recycle Bin (Files' service: its policy, per-drive bins and INFO2 records) and
+  records an Undo level in the shell's journal, so Edit > Undo in Files brings it
+  back (a delete for good clears the journal, as in Files);
   Shift+Delete on the Downloads page deletes it for good, after asking with
   "Delete file permanently" (default Cancel), as does a file on a drive that
   keeps no bin, or with "Do not move files to the Recycle Bin" set. Without
@@ -417,7 +419,9 @@ the toolkit's own (nothing is drawn by the browser); validation in
   memory is short, is unloaded: it stays in the strip with its title and
   returns, loaded again and scrolled back, when shown. Its title is drawn
   dimmed in the strip (`gray`, the theme's disabled ink; the toolkit's `ghost`
-  flag on the tab's item) until the page is loaded again.
+  flag on the tab's item), and so is its page icon, until the page is loaded again.
+- **Page icon**: a tab shows the page's icon (16x16, from the page's own icon link)
+  before its title; the strip never shows the icon of the page before.
 - **Smooth scrolling** moves the page by 3/8 of the distance left every 16 ms
   (a wheel detent ends in about 190 ms); steps add up and never overshoot.
 ## 17. About CiukiOS (fx-aboutui, 2026-11-18)

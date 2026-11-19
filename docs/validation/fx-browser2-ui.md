@@ -216,6 +216,46 @@ own, a WindowProxy by the id left in `out`, 3 a tab opened with `noopener`/`nore
 must pass the same third argument and treat 3 as null. The popup parser (`window_names.c`, `ciuki_window_popup_requested`,
 `ciuki_window_noopener`) is engine-independent. Patch numbers 0044-0046 are free here; 0042/0043 are the B6 lane's.
 
+## Round 5 (2026-11-19)
+
+Last items of the lane: the download delete takes part in the shell's Undo journal, the page's icon in the tab strip (dimmed for
+an unloaded tab), and the hidden-tab caret restore driven by a click.
+
+* **A browser download delete records an Undo level, like Explorer** (`ciuki_recycle_delete_undo()` in `recycle.c`).
+  Explorer's delete passes `FOF_ALLOWUNDO` and Edit > Undo (Ctrl+Z, Windows 98 Resource Kit appendix G `wrkappg_1.htm`) brings the
+  file back; CiukiOS keeps the one shared ten-level journal of `docs/design/file-operations.md` (`FM_UNDO_FILE`, the broker guard
+  `fm_registry_exchange`) for Files and the desktop. The delete job now sets `job->record_undo` as Files' `job_launch` does, so a
+  recycled file is one `FM_DELETE` level that Files' Edit > Undo restores to its first path, and a delete for good (Shift) has no
+  inverse and clears the journal, as in Files. Failure rules: a level that cannot be written never fails the delete (the journal
+  is dropped, `undo_error`/`undo_lost`); a journal that cannot be created or locked (an unwritable settings folder) runs the same
+  job again without a level, still through the Recycle Bin policy; a lock held by another job (a Files copy of a big tree) is waited
+  for 80 steps (about two seconds), then the file stays and the status line says "Another file operation is in progress. Try
+  again in a moment." (`-EBUSY`, Italian string added). The log line gains `undo=0|1`. `ciuki_recycle_delete()` is unchanged for
+  callers that do not want a level. On the target `fm_registry_exchange` is wired to `files_registry_exchange` (the same broker
+  Files uses). Host test (`frontend_test.c`, `download_delete_checks`): the level exists with kind `FM_DELETE` and the right source,
+  `fm_undo_start` (what Edit > Undo runs) restores the file and empties the journal; two deletes stack newest first and undo in
+  turn; Shift clears the journal and reports no level; a level whose original path is taken again returns `-EEXIST` and drops the
+  level without overwriting the new file; a read-only settings folder still recycles without a level; a live lock held by a
+  fake owner makes the delete wait at least 1.5 s and leave the file, then succeed once the lock goes.
+* **The page's icon in the tab strip** (patch `0050-fx-browser2-favicon.patch`, `ciuki_chrome_icon` in `chrome.c`, `tabs.c`
+  `ciuki_tab_icon_set`). NetSurf's core fetches `<link rel="icon">` (`browser_window_update_favicon`, `desktop/browser_window.c`)
+  and hands it to `gui_window_table.set_icon`, which the framebuffer front end did not provide (the core's no-op default
+  ran). The table now names `ciuki_chrome_icon`; the icon is reduced to 16x16 by an alpha-weighted box average, kept with the tab
+  (bounded: 1 KiB per tab, bitmaps over 1024 pixels on a side are refused) and drawn by the toolkit before the title
+  (`du_item.icon16`, already in `deskui.h`). An unloaded tab keeps its icon and draws it dimmed (`DU_ICON_GHOST`, the same
+  treatment the toolkit gives other disabled icons) together with the dimmed title; a navigation starts with `set_icon(NULL)`
+  and clears it. **Race found by the test:** the core starts the icon fetch for the page's link and again when the page ends, and
+  delivers the result to the window whatever it shows by then, so an icon fetch still running when the user navigates puts the
+  *previous page's* icon on the new page (the host test saw exactly this). `ciuki_chrome_icon` therefore keeps an icon only if
+  the page being loaded (else the page shown) names it: its first `icon` or `shortcut icon` link, its `/favicon.ico`, or the
+  `resource:` default; this reads `loading_content` and `current_content` (`desktop/browser_private.h`). No `favicon.png` ships in
+  `/system/netsurf`, so a page without an icon shows none (Firefox would draw its globe; not done).
+* **The hidden-tab caret restore is driven by a click.** The earlier test simulated the core moving a hidden tab's caret with a
+  direct call to `gui_window_place_caret`. `tab_focus_checks` now sends the press and release the front end sends to the core
+  (`browser_window_mouse_click` `PRESS_1`/`CLICK_1`) to the *hidden* window, on a second field below the first: the core places that
+  field's caret, the hidden tab keeps the new place and shows nothing, and on switching back the caret is at the place the core
+  chose (not the old one) and the next key moves it on.
+
 ## Tests
 
 Round 4 additions: `chrome_ui_test unit` (`unit_unloaded_strip`: the item's `ghost` follows `unloaded`, and the rendered
@@ -308,10 +348,12 @@ bash scripts/test/host_kernel_tests.sh --abi                          # du_widge
   the heap: the DOM, box and style memory of a page is taken as eight times its source. A measurement of the real figure per
   page on the T23 would let the factor be checked.
 * An unloaded tab loses its form fields, its script state and its history (the page is loaded again), as in Firefox; the
-  strip dims its title (round 4).
+  strip dims its title and icon (rounds 4 and 5).
 * A caret the page placed is kept per window; a page whose layout changed while it was hidden gets it back at the old
   place until the core moves it (it does on the next key or click).
 * `window.open` returns a WindowProxy of the tab limited to the cross-origin members (`location`, `close`, `closed`, `focus`,
   `blur`, `name`); `document` and `postMessage` of the opened tab are not reachable (they are not across processes either).
+* The Undo level of a download delete is not shown anywhere in the browser (Edit > Undo lives in Files and the desktop); the
+  browser has no Undo command of its own. A page without an icon shows none (no default icon resource ships).
 * Clearing the whole history stays in Control Panel > Internet Options.
 * `CIUKI_TABS_MAX` stays 8.

@@ -70,7 +70,8 @@ void ciuki_chrome_ui_set_tabs(struct du_ui *ui, const struct ciuki_tabs *tabs)
 	for (unsigned i = 0; i < tabs->count; i++) {
 		ciuki_tab_label(&tabs->tab[i], _("New tab"), tab_label[i], sizeof(tab_label[i]));
 		tab_text[i] = tab_label[i];
-		tab_items[i] = (struct du_item){ .text = { tab_label[i] }, .ghost = tabs->tab[i].unloaded };	/* dimmed title: the page is not loaded */
+		/* dimmed title and icon: the page is not loaded */
+		tab_items[i] = (struct du_item){ .text = { tab_label[i] }, .icon16 = tabs->tab[i].has_icon ? tabs->tab[i].icon : NULL, .ghost = tabs->tab[i].unloaded };
 	}
 	w->items = tab_items;
 	w->count = tabs->count;
