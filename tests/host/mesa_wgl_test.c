@@ -52,6 +52,7 @@ static struct {
     unsigned token,generation;
     int qualified,no_lease;
     unsigned open_busy,pauses; /* fx-q3native */
+    unsigned open_format,open_levels; /* q3gl16: the DRM drawable opened */
     HDC dc;
     unsigned char *texture;
 } model;
@@ -68,15 +69,31 @@ BOOL w32_user_gl_damage(DWORD dc) { return dc==model.dc; }
 static unsigned display_bpp=32;
 BOOL w32_user_display_mode(DWORD *v) { v[0]=640;v[1]=480;v[2]=display_bpp;return 1; }
 extern DWORD W32API w32_gdi_gamma_presenter(BOOL);
-struct gl_lease { DWORD active,token,generation,width,height,bpp,pitch; };
-int32_t w32_user_display_lease(uintptr_t window,DWORD w,DWORD h,DWORD bpp,struct gl_lease *l) {
-    assert(window==7); *l=(struct gl_lease){!model.no_lease,model.token,model.generation,w,h,bpp,w*(bpp/8)};return 0;
+/* q3gl16: USER's real tuple (w32/display_lease.h), written whole as
+ * user32 display.c does (*out = w->lease, 8 words with the surface format
+ * of fx-hlplay-soft round 4). The old 7-word fake hid a stack overflow in
+ * opengl32's private copy of the struct. */
+#include <w32/display_lease.h>
+static unsigned lease_x555; /* the desktop leased a x1r5g5b5 16-bit mode */
+int32_t w32_user_display_lease(uintptr_t window,DWORD w,DWORD h,DWORD bpp,struct dd_lease *l) {
+    assert(window==7);
+    *l=(struct dd_lease){!model.no_lease,model.token,model.generation,w,h,bpp,w*(bpp/8),
+        bpp==32?CIUKI_PRESENT_XRGB8888:bpp==16?(lease_x555?CIUKI_PRESENT_XRGB1555:CIUKI_PRESENT_RGB565):CIUKI_PRESENT_INDEX8};
+    return 0;
 }
 void w32_user_display_release(uintptr_t window) { assert(window==7); }
-int32_t gl_host_display_frame(struct ciuki_w32_display_args *a,const void *p) { (void)p;a->result=1;return 0; }
+static unsigned cpu_frames; static uint16_t cpu_frame_pixel; /* q3gl16: CPU-provider FRAME */
+int32_t gl_host_display_frame(struct ciuki_w32_display_args *a,const void *p) {
+    if(a->action==W32_DISPLAY_FRAME && p) { cpu_frames++; memcpy(&cpu_frame_pixel,p,2); }
+    a->result=1;return 0;
+}
 static bool qualified(void *ctx,uint32_t generation) { (void)ctx;return model.qualified && generation==model.generation; }
 static int open_device(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **p) {
     (void)s; assert((a->format==32 || a->format==16) && (a->levels==16 || a->levels==24));
+    /* q3gl16: savage3d_owner.c mesa_open refuses RGB565 with D24 (Mesa's
+     * 16 bpp Savage screen is Z16 only, savage_xmesa.c savageInitScreen). */
+    if(a->format==16 && a->levels==24) return -EOPNOTSUPP;
+    model.open_format=a->format;model.open_levels=a->levels;
     struct mesa_drm_config c=layout();
     c.depth_bits=a->levels;c.depth_pitch=a->levels==16?1280:2560;
     /* fx-hlplay-gl round 2: an RGB565 drawable (16 bpp mode), mesa_savage_test rgb565_frame's layout. */
@@ -401,6 +418,7 @@ static void q3_world(void) {
 }
 #include "mesa_q3perf.inc"
 #include "mesa_hlgl.inc" /* fx-hlplay-gl */
+#include "mesa_q3gl16.inc" /* q3gl16 */
 int main(int argc,char **argv) {
     (void)argv;
     setbuf(stdout,NULL);
@@ -527,6 +545,7 @@ int main(int argc,char **argv) {
     puts("fx-q3native: transient DRM_OPEN refusals retried within 5 s before the permanent provider choice; definitive refusal immediate PASS");
     hl_gl(32);
     hl_gl(16); /* fx-hlplay-gl round 2: hl.exe's default 640x480x16 mode */
+    q3_gl16(); /* q3gl16: the trial crash at the first wglMakeCurrent of a 16 bpp Quake III */
     assert(DeleteDC(model.dc));test_reset();free(model.texture);free(model.service);
     puts("WGL -> shared Mesa -> copied DRM verifier: Q3 states, 10 GPU frames, zero software spans, initial texture upload only, shared contexts, single/front flush with no back copy, permanent fallback provider/state across leases and rebinds PASS");
 }

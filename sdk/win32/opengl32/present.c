@@ -10,13 +10,18 @@ extern void *W32API GetModuleHandleA(const char *);
 extern void *W32API GetProcAddress(void *, const char *);
 extern DWORD w32r_gate(DWORD, DWORD, DWORD, DWORD);
 #endif
-struct gl_lease {
-  DWORD active, token, generation, width, height, bpp, pitch;
-};
+/* q3gl16: the lease tuple is USER's own struct dd_lease (one definition,
+ * w32/display_lease.h). A private 7-word copy here outlived fx-hlplay-soft
+ * round 4, which appended the surface format: USER wrote 8 words into a
+ * 7-word stack object, the format (RGB565 = 2) landed on gl_mesa_lease's
+ * saved ESI and gl_mesa_bind continued with c = 2 (trial machine: crash in
+ * gl_hw_coherent, opengl32.dll+0xb155, esi=00000002). */
+#include <w32/display_lease.h>
+_Static_assert(sizeof(struct dd_lease) == DD_LEASE_WORDS * sizeof(uint32_t), "dd_lease words");
 static struct {
   BOOL(W32API *target)(DWORD, DWORD *);
   BOOL(W32API *damage)(DWORD);
-  int32_t(W32API *lease)(uintptr_t, DWORD, DWORD, DWORD, struct gl_lease *);
+  int32_t(W32API *lease)(uintptr_t, DWORD, DWORD, DWORD, struct dd_lease *);
   void(W32API *release)(uintptr_t);
   void(W32API *presented)(DWORD, DWORD); /* fx-hlvideo, optional */
 } user;
@@ -52,7 +57,7 @@ static void bind_user(void) {
 #ifdef W32_HOST_MODEL
   extern BOOL w32_user_gl_target(DWORD, DWORD *);
   extern BOOL w32_user_gl_damage(DWORD);
-  extern int32_t w32_user_display_lease(uintptr_t, DWORD, DWORD, DWORD, struct gl_lease *);
+  extern int32_t w32_user_display_lease(uintptr_t, DWORD, DWORD, DWORD, struct dd_lease *);
   extern void w32_user_display_release(uintptr_t);
   extern void w32_user_display_presented(DWORD, DWORD) __attribute__((weak));
   user.target = w32_user_gl_target;
@@ -150,10 +155,15 @@ int gl_mesa_lease(struct gl_context *c,struct ciuki_w32_render3d_args *out) {
   /* USER's answer: not a top-level captionless popup, or a hidden one not
    * sized to the full-screen mode (user32 u32_gl_lease_eligible). */
   if(!values[3] || !user.lease) { gl_mesa_lease_refusal="window"; return 0; }
-  struct gl_lease lease={0};
+  struct dd_lease lease={0};
   int32_t e=user.lease(values[2],c->sw.width,c->sw.height,c->sw.rgb565?16:32,&lease);
   if(e || !lease.active) { gl_mesa_lease_refusal="refused"; gl_mesa_lease_error=e; return 0; }
   if(lease.width!=c->sw.width || lease.height!=c->sw.height) { gl_mesa_lease_refusal="size"; return 0; }
+  /* q3gl16: a 16-bit DRM colour buffer is RGB565 (Mesa 7.11 savage_xmesa.c
+   * savageCreateScreen/savageInitDriver: cpp 2 is r5g6b5, no 5:5:5 visual);
+   * scanning it out on a x1r5g5b5 mode would show wrong colours. Such a
+   * mode keeps the CPU provider, whose present packs 5:5:5. */
+  if(dd_lease_555(&lease)) { gl_mesa_lease_refusal="format"; return 0; }
   gl_mesa_lease_refusal=0;
   c->leased_window=values[2];
   *out=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.token=lease.token,.generation=lease.generation,
@@ -169,7 +179,7 @@ static int32_t display_call(struct ciuki_w32_display_args *a, const void *payloa
   return (int32_t)w32r_gate(CIUKI_SYS_W32, (DWORD)(uintptr_t)a, sizeof(*a), 0);
 #endif
 }
-static int present_gamma(struct gl_context *c, const struct gl_lease *lease) {
+static int present_gamma(struct gl_context *c, const struct dd_lease *lease) {
   if (!c->gamma_registered)
     return 1;
   DWORD serial = gdi_gamma.ramp(0);
@@ -302,7 +312,7 @@ BOOL gl_present(struct gl_context *c, int front) {
      * once before it, then probe the new generation for a fresh context. */
     int first_lease = c->leased_window != window;
     if (first_lease) gl_hw_coherent(c);
-    struct gl_lease lease = {0};
+    struct dd_lease lease = {0};
     if (user.lease(window, c->sw.width, c->sw.height, c->sw.rgb565 ? 16 : 32,
                    &lease) ||
         !lease.active)
@@ -315,7 +325,10 @@ BOOL gl_present(struct gl_context *c, int front) {
       return 0;
     if (!present_gamma(c, &lease))
       return 0;
-    int gpu = front ? 0 : gl_hw_present(c, lease.token, lease.generation,
+    /* q3gl16: the GPU copy path writes RGB565 at 16 bpp; a 5:5:5 lease
+     * takes the CPU copy below, which packs the lease's own layout. */
+    int x555 = dd_lease_555(&lease);
+    int gpu = front || x555 ? 0 : gl_hw_present(c, lease.token, lease.generation,
         lease.width, lease.height, lease.bpp, lease.pitch);
     if (gpu < 0) return 0;
     /* GPU frame: the attachments stay resident, nothing is read back. */
@@ -344,6 +357,12 @@ BOOL gl_present(struct gl_context *c, int front) {
         for (unsigned x = 0; x < lease.width; x++) {
           uint32_t p = row[x];
           __builtin_memcpy(out + x * 4, &p, 4);
+        }
+      else if (x555)
+        for (unsigned x = 0; x < lease.width; x++) {
+          uint32_t p = row[x];
+          uint16_t v = (uint16_t)(((p >> 9) & 0x7c00u) | ((p >> 6) & 0x3e0u) | ((p >> 3) & 31u));
+          __builtin_memcpy(out + x * 2, &v, 2);
         }
       else
         for (unsigned x = 0; x < lease.width; x++) {

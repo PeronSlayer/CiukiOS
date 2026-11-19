@@ -2169,7 +2169,7 @@ static struct flip_state {
     const struct accel_ops *ops;     /* "engine": the accelerator that flips */
     uint8_t *mapped;                 /* "vbe": both pages */
     int handle; gen_t handle_generation;
-} flip = {.handle=-1};
+} lease_flip = {.handle=-1}; /* q3gl16: not "flip": host fixtures include fbdev.c with s3savage/owner.c, whose flip() is a function */
 static void *flip_window;
 static uint32_t flip_capacity;
 static bool flip_idle(int handle, gen_t generation) { (void)handle; (void)generation; return true; }
@@ -2183,8 +2183,8 @@ static void flip_release(int handle, gen_t generation, void *mapped)
 /* Presenter held: forget the state; returns what flip_release must free. */
 static void flip_take(int *handle, gen_t *generation, void **mapped)
 {
-    *handle=flip.handle; *generation=flip.handle_generation; *mapped=flip.mapped;
-    flip=(struct flip_state){.handle=-1};
+    *handle=lease_flip.handle; *generation=lease_flip.handle_generation; *mapped=lease_flip.mapped;
+    lease_flip=(struct flip_state){.handle=-1};
 }
 static bool flip_engine_ready(const struct accel_ops *ops)
 {
@@ -2198,24 +2198,24 @@ static bool flip_vbe_ready(void)
 }
 static bool flip_live(uint32_t generation)
 {
-    if (!live() || generation!=device.generation || device.windowed || flip.generation!=generation || !flip.row) return false;
-    return flip.mapped ? flip_vbe_ready() : flip_engine_ready(flip.ops);
+    if (!live() || generation!=device.generation || device.windowed || lease_flip.generation!=generation || !lease_flip.row) return false;
+    return lease_flip.mapped ? flip_vbe_ready() : flip_engine_ready(lease_flip.ops);
 }
 uint32_t fbdev_flip_page(uint32_t generation, const char **method, uint32_t *hidden)
 {
     int old_handle=-1; gen_t old_generation=0; void *old_mapped=0;
     kmutex_lock(&presenter);
     uint32_t row=0;
-    if (flip_live(generation)) row=flip.row;
+    if (flip_live(generation)) row=lease_flip.row;
     else if (live() && generation==device.generation && !device.windowed && !changing &&
              (device.bpp==8 || device.bpp==16 || device.bpp==32) && device.pitch && device.height) {
-        if (flip.row) flip_take(&old_handle,&old_generation,&old_mapped);
+        if (lease_flip.row) flip_take(&old_handle,&old_generation,&old_mapped);
         uint32_t first=0, end=offscreen_end(&first);
         uint32_t at=(device.height>first ? device.height : first)+FLIP_ALIGN-1;
         at-=at%FLIP_ALIGN;
         uint64_t bytes=(uint64_t)device.pitch*(device.height+device.height);
         if (flip_engine_ready(acceleration) && end && (uint64_t)at+device.height<=end) {
-            flip=(struct flip_state){.generation=generation,.row=at,.method="engine",.ops=acceleration,.handle=-1};
+            lease_flip=(struct flip_state){.generation=generation,.row=at,.method="engine",.ops=acceleration,.handle=-1};
             if (video_cache_epoch<INT32_MAX) video_cache_epoch++; /* the offscreen rows are the lease's */
             row=at;
         } else if (flip_vbe_ready() && device.phys && bytes<=g_boot.display.vram_bytes &&
@@ -2233,14 +2233,14 @@ uint32_t fbdev_flip_page(uint32_t generation, const char **method, uint32_t *hid
                 registry_quarantine(h,hg); mapped=0; h=-1;
             }
             if (mapped) {
-                flip=(struct flip_state){.generation=generation,.row=device.height,.method="vbe",.mapped=mapped,
+                lease_flip=(struct flip_state){.generation=generation,.row=device.height,.method="vbe",.mapped=mapped,
                     .handle=h,.handle_generation=hg};
                 row=device.height;
             }
         }
     }
-    if (method) *method=row ? flip.method : 0;
-    if (hidden) *hidden=row ? (flip.shown ? 0 : flip.row) : 0;
+    if (method) *method=row ? lease_flip.method : 0;
+    if (hidden) *hidden=row ? (lease_flip.shown ? 0 : lease_flip.row) : 0;
     presenter_unlock();
     if (old_handle>=0 || old_mapped) flip_release(old_handle,old_generation,old_mapped);
     return row;
@@ -2253,14 +2253,14 @@ int fbdev_flip_rows(uint32_t generation, uint32_t page, unsigned x, unsigned y, 
     int e=0;
     unsigned bytes=device.bpp/8;
     if (!flip_live(generation)) e=-EIO;
-    else if ((page && page!=flip.row) || page==flip.shown) e=-EINVAL; /* never the shown page */
+    else if ((page && page!=lease_flip.row) || page==lease_flip.shown) e=-EINVAL; /* never the shown page */
     else if (x>=device.width || width>device.width-x || y>=device.height || rows>device.height-y ||
              !bytes || stride<width*bytes || (uint64_t)width*bytes*rows>FBDEV_NATIVE_BAND_BYTES) e=-EINVAL;
-    else if (!page || flip.mapped) {
+    else if (!page || lease_flip.mapped) {
         /* Page 0 is the device's own mapping; the "vbe" second page is the
          * CPU alias of both pages. */
         struct fb_device v=device;
-        if (page) { v.mapped=flip.mapped; v.height=page+device.height; v.size=device.pitch*v.height; }
+        if (page) { v.mapped=lease_flip.mapped; v.height=page+device.height; v.size=device.pitch*v.height; }
         struct fb_rect r={(int32_t)x,(int32_t)(page+y),(int32_t)width,(int32_t)rows};
         struct fb_rect busy={(int32_t)x,(int32_t)y,(int32_t)width,(int32_t)rows};
         if (!present_begin(&device,&busy)) e=-EBUSY;
@@ -2289,13 +2289,13 @@ int fbdev_flip_settle(uint32_t generation)
 {
     kmutex_lock(&presenter);
     int e=flip_live(generation) ? 0 : -EIO;
-    uint64_t shown_ms=flip.shown_ms, since=g_ticks-shown_ms;
+    uint64_t shown_ms=lease_flip.shown_ms, since=g_ticks-shown_ms;
     bool waited=e || since>=FLIP_PERIOD_MS || !shown_ms;
-    if (!waited && !flip.mapped && flip.ops->wait_vblank) {
+    if (!waited && !lease_flip.mapped && lease_flip.ops->wait_vblank) {
         /* The engine's own retrace wait (Savage VerticalRetraceWait): the
          * start written by the last flip is latched when it returns. */
         service_begin();
-        e=flip.ops->wait_vblank(flip.ops->ctx);
+        e=lease_flip.ops->wait_vblank(lease_flip.ops->ctx);
         service_end();
         waited=true;
     }
@@ -2308,31 +2308,31 @@ int fbdev_flip_show(uint32_t generation, uint32_t page)
 {
     kmutex_lock(&presenter);
     int e=flip_live(generation) ? 0 : -EIO;
-    if (!e && page && page!=flip.row) e=-EINVAL;
-    if (!e && !flip.mapped) {
+    if (!e && page && page!=lease_flip.row) e=-EINVAL;
+    if (!e && !lease_flip.mapped) {
         service_begin();
-        e=flip.ops->flip(flip.ops->ctx,page,false);
+        e=lease_flip.ops->flip(lease_flip.ops->ctx,page,false);
         service_end();
     }
-    bool firmware=!e && flip.mapped;
+    bool firmware=!e && lease_flip.mapped;
     presenter_unlock();
     /* The BIOS VM is entered without the presenter (its own request lock
      * orders firmware access; biosvm checks again that no accelerator
      * runs). VESAAdjustFrame's 4F07h waits for the retrace itself. */
     if (firmware) e=biosvm_video_display_start(0,page);
     kmutex_lock(&presenter);
-    if (!e && flip.generation==generation) { flip.shown=page; flip.shown_ms=g_ticks; }
+    if (!e && lease_flip.generation==generation) { lease_flip.shown=page; lease_flip.shown_ms=g_ticks; }
     presenter_unlock();
     return e;
 }
 void fbdev_flip_home(void)
 {
     kmutex_lock(&presenter);
-    bool shown=flip.row && flip.shown, engine=shown && !flip.mapped && flip_engine_ready(flip.ops),
-         firmware=shown && flip.mapped && live() && flip.generation==device.generation;
+    bool shown=lease_flip.row && lease_flip.shown, engine=shown && !lease_flip.mapped && flip_engine_ready(lease_flip.ops),
+         firmware=shown && lease_flip.mapped && live() && lease_flip.generation==device.generation;
     if (engine) {
         service_begin();
-        (void)flip.ops->flip(flip.ops->ctx,0,false);
+        (void)lease_flip.ops->flip(lease_flip.ops->ctx,0,false);
         service_end();
     }
     int handle=-1; gen_t generation=0; void *mapped=0;
@@ -2347,7 +2347,7 @@ static void flip_forget(void)
 {
     kmutex_lock(&presenter);
     int handle=-1; gen_t generation=0; void *mapped=0;
-    if (flip.row) flip_take(&handle,&generation,&mapped);
+    if (lease_flip.row) flip_take(&handle,&generation,&mapped);
     presenter_unlock();
     if (handle>=0 || mapped) flip_release(handle,generation,mapped);
 }

@@ -36,9 +36,10 @@ BOOL w32_user_gl_target(DWORD dc,DWORD *v) {
 BOOL w32_user_gl_damage(DWORD dc) { return dc==model.dc; }
 BOOL w32_user_display_mode(DWORD *v) { v[0]=320;v[1]=240;v[2]=16;return 1; }
 extern DWORD W32API w32_gdi_gamma_presenter(BOOL);
-struct gl_lease { DWORD active,token,generation,width,height,bpp,pitch; };
-int32_t w32_user_display_lease(uintptr_t window,DWORD w,DWORD h,DWORD bpp,struct gl_lease *l) {
-    assert(window>=7 && window<24); *l=(struct gl_lease){!model.no_lease,model.token,model.generation,w,h,bpp,w*(bpp/8)};return 0;
+/* q3gl16: USER's real lease tuple (8 words, surface format last). */
+#include <w32/display_lease.h>
+int32_t w32_user_display_lease(uintptr_t window,DWORD w,DWORD h,DWORD bpp,struct dd_lease *l) {
+    assert(window>=7 && window<24); *l=(struct dd_lease){!model.no_lease,model.token,model.generation,w,h,bpp,w*(bpp/8),bpp==32?1u:bpp==16?2u:4u /* CIUKI_PRESENT_* */};return 0;
 }
 void w32_user_display_release(uintptr_t window) { assert(window>=7 && window<24); }
 int32_t gl_host_display_frame(struct ciuki_w32_display_args *a,const void *p) { (void)p;a->result=1;return 0; }

@@ -57,6 +57,12 @@ BOOL W32API IsWindowVisible(HWND h) {
     return w && (w->style & WS_VISIBLE);
 }
 BOOL W32API IsIconic(HWND h) { (void)h; return 0; }
+/* fx-hlplay-soft round 4 (display.c primary surface): no GDI engine in this
+ * fixture, so the screen-primary path never qualifies (u32_gdi NULL). */
+const struct u32_gdi *u32_gdi;
+void u32_dcs_retarget(struct u32_window *root) { (void)root; assert(!"no primary surface here"); }
+POINT u32_surface_origin(struct u32_window *w) { (void)w; return (POINT){0}; }
+BOOL W32API GetWindowRect(HWND h, RECT *r) { (void)h; (void)r; return 0; }
 BOOL W32API IsRectEmpty(const RECT *r) { return r->right <= r->left || r->bottom <= r->top; }
 BOOL W32API OffsetRect(RECT *r, int x, int y) { r->left += x; r->right += x; r->top += y; r->bottom += y; return 1; }
 BOOL W32API IntersectRect(RECT *r, const RECT *a, const RECT *b) {
@@ -120,7 +126,9 @@ BOOL u32_wire(struct u32_window *w, UINT operation, const void *payload, UINT by
     unsigned width = desk_get32(p + 4), height = desk_get32(p + 8), bpp = desk_get32(p + 12);
     held_token = ++generation;
     holder = w->handle;
-    w->lease = (struct dd_lease){1, held_token, generation, width, height, bpp, width * (bpp / 8)};
+    w->lease = (struct dd_lease){1, held_token, generation, width, height, bpp, width * (bpp / 8),
+        /* fx-hlplay-soft round 4: the surface format of the desktop grant. */
+        bpp == 32 ? 1u : bpp == 16 ? 2u : 4u};
     grants++;
     return 1;
 }
