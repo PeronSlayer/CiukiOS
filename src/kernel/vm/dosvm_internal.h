@@ -186,7 +186,11 @@ struct dosvm_perf_sample {
     uint64_t guest_us, monitor_us, present_us, harvest_us, log_us, edges, insn[V86_INSNS];
     uint32_t cost_count[DOSVM_COST_COUNT], batched, lean_exits, dac_batched, dac_counted, linear_direct;
     uint32_t fast_exits;            /* fx-doomwin: plane selects retired at trap entry */
-    uint32_t control_fast[6];       /* PM flags/time/mouse; VME returns/IF minimum/VIP GP */
+    /* PM flags/time/mouse; VME returns/IF minimum/VIP GP; fx-dosvideo:
+     * time/mouse calls the entry route refused at a gate that has no lean
+     * refusal reason: [6] the client hooked the PM vector, [7] instruction
+     * form (prefix, opcode, immediate), [8] frame state at trap entry. */
+    uint32_t control_fast[9];
     struct dosvm_pm_flags_count pm_flags;
     struct dosvm_oplpoll_count oplpoll; /* fx-oplpoll: window deltas */
     uint64_t cost_us[DOSVM_COST_COUNT];
@@ -212,7 +216,7 @@ struct dosvm_perf_raw {
     uint32_t ms, frames, starts, harvests, direct_pages, trapped_bytes, converted_bytes, rows;
     uint32_t port_remaps, burst_insn, latch_read_windows, batched, port_overflow, ticks;
     uint32_t lean_exits, dac_batched, dac_counted, linear_direct, fast_exits;
-    uint32_t control_fast[6];
+    uint32_t control_fast[9];
     struct dosvm_pm_flags_count pm_flags;
     struct dosvm_oplpoll_count oplpoll;  /* read after the IRQ-off capture */
     uint32_t present_samples, present_waits;
@@ -690,7 +694,7 @@ struct dosvm {
         /* fx-doomwin: the subset of lean_exits retired by dosvm_trap_fast
          * (sequencer/graphics-controller selects at trap entry). */
         uint32_t fast_exits, last_fast_exits;
-        uint32_t control_fast[6], last_control_fast[6];
+        uint32_t control_fast[9], last_control_fast[9];
         struct dosvm_pm_flags_count pm_flags, last_pm_flags;
         /* fx-oplpoll: cumulative counts (dosvm_opl_poll.inc). */
         struct dosvm_oplpoll_count oplpoll, last_oplpoll;

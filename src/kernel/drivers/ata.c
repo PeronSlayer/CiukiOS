@@ -155,6 +155,7 @@ static void device_control(struct ata_channel *c, uint8_t v)
 static uint64_t now(struct ata_channel *c) { return c->ops->now_ms(c->port_ctx); }
 /* f1-92: why a command boundary expired, for the fault/quarantine records. */
 enum { ATA_EXPIRY_NONE, ATA_EXPIRY_DEADLINE, ATA_EXPIRY_CHECK, ATA_EXPIRY_NO_BM_IRQ };
+#define ATA_DMA_IRQ_GRACE_MS 10u
 /* Device deadline only. ATA-6 has no way to withdraw an issued command short
  * of a reset (9.x protocols end only in the device's idle states), so a
  * caller's cancellation or request budget (f3-49b request seam) must not end
@@ -180,7 +181,7 @@ static const char *fault_cause(struct ata_device *d, uint8_t status, uint8_t bm,
     if (expiry == ATA_EXPIRY_NO_BM_IRQ) return "bm_no_interrupt";
     if (expiry == ATA_EXPIRY_DEADLINE) return "timeout";
     if (dma && !d->issued) return "dma_prepare";
-    if (status == 0xff || !status) return "no_device";
+    if (status == 0xff || (!status && !d->atapi)) return "no_device"; /* 00h is a valid packet end */
     if (status & (ATA_ERR | ATA_DF)) return "device_error";
     if (dma && (bm & ATA_BM_ERROR)) return "bm_error";
     if (dma && !c->dma.started) return "dma_not_started";
@@ -284,7 +285,9 @@ static int dma_failure(struct ata_device *d, uint64_t start, uint8_t status)
     d->dma_errors++;
     d->status = status; d->error = reg_read(c, 1); d->elapsed_ms = now(c) - start;
     uint8_t ending = alternate(c);
-    bool fallback = idle && !unstarted && !c->quiescing && (ending & ATA_DRDY) && ending != 0xff &&
+    /* fx-dosvideo: DRDY is not part of the PACKET completion (SFF-8020i
+     * 5.2, see packet_raw); a packet unit is idle with BSY/DRQ/DF clear. */
+    bool fallback = idle && !unstarted && !c->quiescing && (d->atapi || (ending & ATA_DRDY)) && ending != 0xff &&
                     !(ending & (ATA_BSY | ATA_DRQ | ATA_DF));
     klog("[ata%u] dma quarantine unit=%u mode=udma%u generation=%u command=%02x issued=%u bm=%02x status=%02x error=%02x elapsed_ms=%llu fallback=%s cause=%s",
          c->index, d->unit, d->udma_mode, d->generation, d->command, d->issued, bm,
@@ -675,6 +678,176 @@ static int packet_raw(struct ata_device *d, const uint8_t *packet, unsigned leng
     if (!e && *done) d->block.stats.pio++;
     return e;
 }
+/* fx-dosvideo: ATAPI READ through the SFF-8038i/Intel bus master, as
+ * Windows 98 ESDI_506.PDR does for a CD-ROM whose Device Manager "DMA" box
+ * is checked (Resource Kit chapter 26, "Optimizing I/O Transfers by Using
+ * Direct Memory Access") and as Linux does: libata atapi_xlat/ata_bmdma
+ * (Features bit 0 DMA, bit 2 DMADIR from atapi_id_dmadir; byte count
+ * registers still loaded, min(bytes, 63 KiB), because some controllers
+ * snoop them), old ide-cd (DMA only for block reads, length a multiple of
+ * 16 bytes) and ata_check_atapi_dma (the same modulo-16 rule).
+ * ATA/ATAPI-6 8.23 PACKET (Features bit 0 DMA) and 9.8 (PACKET protocol, DMA data transfer):
+ * PRDs and direction are loaded, PACKET is issued, the command packet goes
+ * out by PIO at DRQ with CoD=1/IO=0, then the master is started
+ * (libata atapi_send_cdb: bmdma_start after the CDB) and the command ends
+ * with one INTRQ, BSY=0 DRQ=0. ERR at that end is CHECK CONDITION: the
+ * master is stopped, -FS_EAGAIN returns and REQUEST SENSE follows by PIO;
+ * it never quarantines DMA. Every other end is a DMA failure under the
+ * f1-92 rules (dma_failure: PIO repeat once when both engines are idle). */
+static bool packet_uses_dma(const struct ata_device *d, const uint8_t *p, uint32_t capacity)
+{
+    return d->dma_enabled && d->channel->dma.ops && capacity && !(capacity & 15) &&
+        capacity <= ATA_DMA_BYTES && (p[0] == 0x28 || p[0] == 0xbe);
+}
+static int packet_dma_wait(struct ata_device *d, uint32_t *sequence, uint64_t start, uint64_t deadline)
+{
+    struct ata_channel *c = d->channel;
+    uint64_t limit = deadline;
+    uint8_t cause = ATA_EXPIRY_DEADLINE;
+    for (;;) {
+        uint64_t check = hardware_check_io_deadline ? hardware_check_io_deadline() : 0;
+        if (check && check < limit) limit = check;
+        struct irq_wait w = { c, *sequence, c->request_generation };
+        if (expired(c, limit) || !kwait_wait_until(&c->wait, irq_ready, &w,
+                                                    c->ops->deadline_ticks(c->port_ctx, limit))) {
+            if (c->expiry != ATA_EXPIRY_CHECK) c->expiry = cause;
+            return failure(d, start, alternate(c));
+        }
+        uint32_t f = irq_save();
+        uint8_t bm = c->dma.irq_status, snapshot = c->irq_status;
+        *sequence = c->irq_sequence;
+        irq_restore(f);
+        d->status = snapshot;
+        if (c->stopped || c->quiescing) return failure(d, start, snapshot);
+        if (bm & (ATA_BM_IRQ | ATA_BM_ERROR)) return 0;
+        /* An interrupt-DRQ unit's command-packet edge, or another stray
+         * edge: the master is still running (ata_dma_irq). */
+        early_irq(d, "packet_dma", snapshot, bm);
+        uint8_t s = alternate(c);
+        if (s != 0xff && (s & (ATA_BSY | ATA_DRQ)) && !(s & (ATA_ERR | ATA_DF))) {
+            limit = deadline; cause = ATA_EXPIRY_DEADLINE;
+            continue;
+        }
+        uint64_t grace = now(c) + ATA_DMA_IRQ_GRACE_MS;
+        if (grace < limit) { limit = grace; cause = ATA_EXPIRY_NO_BM_IRQ; }
+    }
+}
+static int packet_dma(struct ata_device *d, const uint8_t *packet, unsigned length,
+                      void *buffer, uint32_t capacity, uint32_t *done, uint32_t limit)
+{
+    struct ata_channel *c = d->channel;
+    uint64_t start = now(c), deadline = start + limit;
+    uint64_t first_start = !c->dma_completion_logged && g_tsc_per_ms ? ktime_cycles() : 0;
+    uint32_t sequence = 0;
+    *done = 0;
+    if (c->stopped || c->quiescing || d->block.quarantined) return -FS_EQUARANTINED;
+    device_control(c, c->control_shadow | ATA_NIEN);
+    d->issued = false;
+    int e = packet_select(d, start, deadline);
+    if (e) return e;
+    if (ata_dma_prepare(c, buffer, capacity, false)) return dma_failure(d, start, alternate(c));
+    device_control(c, (uint8_t)(c->control_shadow & ~ATA_NIEN));
+    reg_write(c, 1, (uint8_t)(1u | (d->packet_dmadir ? 4u : 0u)));
+    reg_write(c, 2, 0); reg_write(c, 3, 0);
+    uint32_t count = capacity > 63u * 1024u ? 63u * 1024u : capacity;
+    reg_write(c, 4, (uint8_t)count); reg_write(c, 5, (uint8_t)(count >> 8));
+    e = issue(d, 0xa0, start, &sequence);
+    for (unsigned samples = 0; !e; samples++) {
+        uint8_t status = alternate(c);
+        d->status = status;
+        if (expired(c, deadline) || c->stopped || c->quiescing || status == 0xff || (status & ATA_DF)) {
+            e = failure(d, start, status); break;
+        }
+        if (status & ATA_BSY) {
+            if (pace(c)) { e = failure(d, start, alternate(c)); break; }
+            if ((samples & 31) == 31) task_sleep_ms(1);
+            continue;
+        }
+        if ((status & ATA_ERR) || !(status & ATA_DRQ) || (reg_read(c, 2) & 7) != 1) e = failure(d, start, status);
+        break;
+    }
+    if (!e) {
+        /* An interrupt-DRQ unit (IDENTIFY PACKET word 0 bits 6:5 = 01b)
+         * raised INTRQ with this packet request. Acknowledge it, clear the
+         * master's Interrupt latch (write one, master idle) and take the
+         * edge sequence BEFORE the packet goes out: every later edge,
+         * including a CHECK CONDITION end before Start, belongs to the
+         * command (the master latches it, libata ata_bmdma_port_intr). */
+        uint32_t f = irq_save();
+        reg_read(c, 7);
+        uint8_t bm = c->dma.ops->in8(c->dma.ctx, (uint16_t)(c->dma.base + 2));
+        c->dma.ops->out8(c->dma.ctx, (uint16_t)(c->dma.base + 2), (uint8_t)((bm & 0x60) | ATA_BM_IRQ));
+        c->dma.irq_status = 0;
+        sequence = c->irq_sequence;
+        irq_restore(f);
+        for (unsigned i = 0; i < d->packet_bytes && !e; i += 2) {
+            uint16_t word = i < length ? packet[i] : 0;
+            if (i + 1 < length) word |= (uint16_t)packet[i + 1] << 8;
+            c->ops->out16(c->port_ctx, c->base, word);
+            if (pace(c) || expired(c, deadline)) e = failure(d, start, alternate(c));
+        }
+    }
+    if (!e) {
+        d->packet_commands++;
+        uint32_t f = irq_save();
+        ata_dma_start(c);
+        irq_restore(f);
+        e = packet_dma_wait(d, &sequence, start, deadline);
+    }
+    bool check = false;
+    uint8_t s = alternate(c), bm = c->dma.irq_status;
+    if (!e) {
+        bool ended = c->dma.started && (bm & ATA_BM_IRQ) && !(bm & ATA_BM_ERROR) && s != 0xff &&
+                     !(s & (ATA_BSY | ATA_DRQ | ATA_DF));
+        if (ended && (s & ATA_ERR)) check = true;              /* Active may remain: early end */
+        else if (!ended || (bm & ATA_BM_ACTIVE)) e = dma_failure(d, start, s);
+    }
+    if (!ata_dma_stop(c) && !e) { check = false; e = dma_failure(d, start, s); }
+    ata_dma_finish(c, buffer, false, !e && !check);
+    reg_read(c, 7);
+    disarm(c);
+    d->elapsed_ms = now(c) - start;
+    if (d->elapsed_ms > d->max_packet_ms) d->max_packet_ms = d->elapsed_ms;
+    if (e) return e;
+    if (check) { d->error = reg_read(c, 1); return -FS_EAGAIN; }
+    *done = capacity;
+    d->block.stats.dma++;
+    d->packet_dma_commands++;
+    d->dma_requests++; d->dma_bytes += capacity;
+    if (c->dma.bounced) d->dma_bounces++;
+    if (!c->dma_completion_logged) {
+        c->dma_completion_logged = true;
+        uint64_t us = first_start ? (ktime_cycles() - first_start) * 1000 / g_tsc_per_ms : d->elapsed_ms * 1000;
+        klog("[ata%u] dma first-completion unit=%u kind=atapi opcode=%02x bytes=%u elapsed_us=%u",
+             c->index, d->unit, packet[0], capacity, us > UINT32_MAX ? UINT32_MAX : (uint32_t)us);
+    }
+    return 0;
+}
+/* One packet transaction: DMA when admitted, else (and once after a DMA
+ * failure that proved both engines idle, f1-92) the PIO protocol. */
+static int packet_transfer(struct ata_device *d, const uint8_t *p, unsigned length,
+                           void *buf, uint32_t cap, uint32_t *done, uint32_t limit)
+{
+    struct ata_channel *c = d->channel;
+    if (!packet_uses_dma(d, p, cap)) {
+        int e = packet_raw(d, p, length, buf, cap, done, limit);
+        if (!e && cap && (p[0] == 0x28 || p[0] == 0xbe)) d->packet_pio_commands++;
+        return e;
+    }
+    uint64_t start = now(c);
+    int e = packet_dma(d, p, length, buf, cap, done, limit);
+    if (e == -FS_EIO && d->dma_quarantined && !d->dma_enabled &&
+        !c->stopped && !c->quiescing && !d->block.quarantined) {
+        if (d->dma_retries != UINT32_MAX) d->dma_retries++;
+        gen_t failed = d->generation;
+        uint64_t elapsed = now(c) - start;
+        e = elapsed < limit ? packet_raw(d, p, length, buf, cap, done, (uint32_t)(limit - elapsed)) : -FS_EIO;
+        if (!e) d->packet_pio_commands++;
+        klog("[ata%u] dma retry unit=%u kind=atapi generation=%u command=a0 opcode=%02x mode=pio result=%d count=%u",
+             c->index, d->unit, failed, p[0], e, d->dma_retries);
+    }
+    return e;
+}
 static int packet_checked(struct ata_device *d, const uint8_t *p, unsigned length,
                           void *buf, uint32_t cap, uint32_t *done, uint32_t deadline)
 {
@@ -693,7 +866,7 @@ static int packet_checked(struct ata_device *d, const uint8_t *p, unsigned lengt
     int e;
     uint8_t request[12] = { 3, 0, 0, 0, 18 }, sense[18]; uint32_t n;
     for (;;) {
-        e = packet_raw(d, p, length, buf, cap, done, (uint32_t)(deadline-elapsed));
+        e = packet_transfer(d, p, length, buf, cap, done, (uint32_t)(deadline-elapsed));
         if (e != -FS_EAGAIN) {
             if (e) *done=0;
             if (becoming)
@@ -920,10 +1093,11 @@ int atapi_start(struct ata_device *d)
     return atapi_packet(d, p, sizeof(p), 0, 0, &n);
 }
 static int atapi_check_block(struct blkdev *b) { return atapi_ready(b->ctx); }
-static int identify_packet(struct ata_device *d)
+/* IDENTIFY PACKET DEVICE (A1h) data in, nIEN polled (discovery and the
+ * fx-dosvideo mode verification). */
+static int packet_identify_data(struct ata_device *d, uint8_t data[512])
 {
-    if(ata_addin_match(d->channel->pci)) return -FS_EOPNOTSUPP;
-    struct ata_channel *c = d->channel; uint8_t data[512];
+    struct ata_channel *c = d->channel;
     uint64_t start = now(c), deadline = start + ATAPI_COMMAND_MS; uint32_t sequence;
     d->issued = false;
     unsigned stage = 0;
@@ -933,11 +1107,88 @@ static int identify_packet(struct ata_device *d)
     if (!e) { e = data_block(d, data, false, start, deadline); stage = 4; }
     if (!e) { e = poll_status(d, start, deadline, 0, ATA_DRQ); stage = 5; }
     disarm(c);
-    if (e) {
-        /* Lead diagnostics (QEMU evidence of 2026-10-11): which stage failed. */
+    if (e) /* Lead diagnostics (QEMU evidence of 2026-10-11): which stage failed. */
         klog("[ata%u] atapi identify unit=%u stage=%u error=%d status=%02x error_reg=%02x", c->index, d->unit, stage, e, alternate(c), reg_read(c, 1));
-        return e;
+    return e;
+}
+/* IDENTIFY (PACKET) DEVICE word 80, major version number: the highest
+ * supported ATA/ATAPI version bit (libata ata_id_major_version). */
+static unsigned identify_major(const uint8_t data[512])
+{
+    uint16_t w = fs_rd16(data + 80 * 2);
+    if (!w || w == 0xffff) return 0;
+    unsigned v = 0;
+    for (unsigned i = 1; i < 15; i++) if (w & (1u << i)) v = i;
+    return v;
+}
+/* fx-dosvideo: UDMA for a packet unit, negotiated like an ATA disk on the
+ * same controller (ata_chipset_plan_packet: PIIX/ICH only), then SET
+ * FEATURES 03h (mandatory for PACKET devices, ATA-6 8.46) and a second
+ * IDENTIFY PACKET that must report exactly that mode. A refusal (ABRT), a
+ * missing bus master or an unqualified chipset keeps PIO with a reason;
+ * an ambiguous SET FEATURES end is a DMA failure under f1-92 (PIO stays,
+ * or the channel is quarantined when the unit is not idle). */
+__attribute__((noinline)) static int packet_dma_enable(struct ata_device *d, const uint8_t data[512])
+{
+    struct ata_channel *c = d->channel;
+    d->packet_dma_reason = !c->dma.ops ? "bm_unavailable" : !c->chipset.pci ? "firmware_mode_unavailable" : 0;
+    if (d->packet_dma_reason) return 0;
+    struct ata_timing_plan plan;
+    int mode = ata_chipset_plan_packet(&c->chipset, d->unit, data, &plan);
+    if (mode < 0) { d->packet_dma_reason = c->chipset.reason; return 0; }
+    if (ata_chipset_program(c, &plan)) {
+        c->fault_cause = "chipset_program";
+        return failure(d, now(c), alternate(c));
     }
+    d->udma_mode = (uint8_t)mode;
+    uint64_t start = now(c), deadline = start + ATAPI_COMMAND_MS;
+    uint32_t sequence;
+    d->issued = false;
+    int e = packet_select(d, start, deadline);
+    if (!e) {
+        d->dma_configuring = true;
+        device_control(c, (uint8_t)(c->control_shadow & ~ATA_NIEN));
+        reg_write(c, 1, 3); reg_write(c, 2, (uint8_t)(0x40 | mode));
+        e = issue(d, 0xef, start, &sequence);
+    }
+    if (!e) e = wait_irq_result(d, &sequence, start, deadline, ATA_CLASSIFY_ABORT);
+    for (unsigned samples = 0; !e; samples++) {
+        uint8_t st = alternate(c);
+        d->status = st;
+        if (c->stopped || c->quiescing || expired(c, deadline) || st == 0xff) { e = failure(d, start, st); break; }
+        if (!(st & ATA_BSY)) {
+            if (command_abort(d, st)) e = 1;
+            else if (st & (ATA_ERR | ATA_DF | ATA_DRQ)) e = failure(d, start, st);
+            break;
+        }
+        if (pace(c)) { e = failure(d, start, st); break; }
+        if ((samples & 31) == 31) task_sleep_ms(1);
+    }
+    d->dma_configuring = false;
+    disarm(c);
+    if (c->stopped) return e;
+    if (e == 1) { d->packet_dma_reason = "set_features_refused"; return 0; }
+    if (e) { d->packet_dma_reason = "set_features_failed"; return 0; }  /* dma_failure: PIO fallback */
+    uint8_t after[512];
+    e = packet_identify_data(d, after);
+    if (e) return e;
+    if (ata_dma_mode(after) != mode || memcmp(after + 54, data + 54, 40)) {
+        /* PIO timing is independent of the UDMA fields: stay PIO. */
+        d->packet_dma_reason = "mode_verify";
+        return 0;
+    }
+    d->packet_dmadir = identify_major(after) >= 7 && (fs_rd16(after + 62 * 2) & 0x8000);
+    d->power_timing = plan; d->power_timing_valid = true;
+    d->dma_enabled = true;
+    d->packet_dma_reason = "negotiated";
+    return 0;
+}
+static int identify_packet(struct ata_device *d)
+{
+    if(ata_addin_match(d->channel->pci)) return -FS_EOPNOTSUPP;
+    struct ata_channel *c = d->channel; uint8_t data[512];
+    int e = packet_identify_data(d, data);
+    if (e) return e;
     uint16_t config = fs_rd16(data);
     d->packet_type = (config >> 8) & 31;
     if ((config & 0xc000) != 0x8000 || (config & 3) > 1) return -FS_EOPNOTSUPP;
@@ -949,9 +1200,16 @@ static int identify_packet(struct ata_device *d)
     d->model[40] = 0;
     d->identified = true; d->block.request_read = atapi_read; d->block.read = blkdev_read; d->block.write = 0; d->block.flush = 0;
     d->block.sector_size = 2048; d->block.media_generation = 1; d->block.media_check = atapi_check_block;
-    klog("[ata%u] unit=%u kind=atapi type=%u packet_bytes=%u mode=pio reason=atapi_pio",
-         c->index, d->unit, d->packet_type, d->packet_bytes);
-    return 0;
+    e = packet_dma_enable(d, data);
+    if (d->dma_enabled)
+        klog("[ata%u] unit=%u kind=atapi type=%u packet_bytes=%u mode=udma%u bm=%04x dmadir=%u reason=%s",
+             c->index, d->unit, d->packet_type, d->packet_bytes, d->udma_mode, c->dma.base, d->packet_dmadir,
+             d->packet_dma_reason);
+    else
+        klog("[ata%u] unit=%u kind=atapi type=%u packet_bytes=%u mode=pio reason=%s",
+             c->index, d->unit, d->packet_type, d->packet_bytes,
+             d->packet_dma_reason ? d->packet_dma_reason : "atapi_pio");
+    return e;
 }
 
 /* A separate frame keeps the IDENTIFY buffer out of its caller's frame.
@@ -1436,8 +1694,8 @@ static int dma_early(struct ata_device *d, uint32_t *sequence, uint64_t start)
  * on with the same deadline (ATA-6 9.7 HDMA1/HDMA2). If the drive already
  * reports the end of the command without a latched Interrupt, the real edge
  * is either in flight or missing: wait a bounded grace, then fail as
- * bm_no_interrupt (the timeout path stops the master and proves idle). */
-#define ATA_DMA_IRQ_GRACE_MS 10u
+ * bm_no_interrupt (the timeout path stops the master and proves idle).
+ * ATA_DMA_IRQ_GRACE_MS is defined with the expiry causes above. */
 static int dma_wait(struct ata_device *d, uint32_t *sequence, uint64_t start, uint64_t deadline)
 {
     struct ata_channel *c = d->channel;
@@ -1750,7 +2008,9 @@ static int ata_power_command(struct ata_device *d, uint8_t command)
     uint64_t start = now(c), end = start + ATA_COMMAND_MS;
     uint32_t sequence;
     d->issued = false;
-    int e = select_device(d, start, end, 0);
+    /* fx-dosvideo: a packet unit restores its UDMA mode with SET FEATURES
+     * too; its selection never waits for DRDY (packet_select). */
+    int e = d->atapi ? packet_select(d, start, end) : select_device(d, start, end, 0);
     if (!e) {
         device_control(c, (uint8_t)(c->control_shadow & ~ATA_NIEN));
         if(command==0xef){reg_write(c,1,3);reg_write(c,2,(uint8_t)(0x40|d->udma_mode));}

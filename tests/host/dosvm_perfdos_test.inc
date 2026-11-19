@@ -167,7 +167,10 @@ static void test_perfdos(void)
         CHECK(!dosvm_mouse_query(v, &cur) && v->mouse.wheel == 9);
         CHECK(!dosvm_write(v, 0x33 * 4, &mouse_stub, 4));
         struct dpmi_vec mouse_vec = v->dpmi.vec[0x33]; v->dpmi.vec[0x33].off++;
+        unsigned hooked = v->perf.control_fast[6], form = v->perf.control_fast[7];
         CHECK(!perfdos_fast(v, 0x33u << 3 | 2) && !v->fast_retired && v->mouse.wheel == 9);
+        /* fx-dosvideo: a client-hooked PM vector is counted as such. */
+        CHECK(v->perf.control_fast[6] == hooked + 1 && v->perf.control_fast[7] == form);
         v->dpmi.vec[0x33] = mouse_vec;
         /* Entry obligations refuse without retiring the service. */
         for (unsigned guard = 0; guard < 8; guard++) {
@@ -184,7 +187,11 @@ static void test_perfdos(void)
             /* fx-claude-dosperf: IF clear with an IRQ pending: the ordinary
              * route arms IF recovery (if_recovery_prepare). */
             if (guard == 7) { v->monitor.vif = false; v->monitor.pic[0].imr = 0xFE; v86_irq_raise(&v->monitor, 0); }
+            unsigned hooked_before = v->perf.control_fast[6];
             CHECK(!perfdos_fast(v, 0x21u << 3 | 2) && !v->fast_retired && cur.tf.eip == ip);
+            /* fx-dosvideo: only the hooked-vector guard is a silent gate;
+             * the others keep their lean refusal reasons. */
+            CHECK(v->perf.control_fast[6] == hooked_before + (guard == 3));
             g_need_resched = false; v->fullscreen_hold = false; v->dpmi.vec[0x21] = vec;
             kernel_int21 = (uint32_t)DOS_SEG << 16; v->midnight = 0; v->dpmi.return_steps = 0;
             v->monitor.vif = true; v->dpmi.if_traced = v->dpmi.if_trace_live = false;
@@ -253,7 +260,11 @@ static void test_perfdos(void)
             CHECK(!perfdos_fast(v, 0x1Au << 3 | 2) && !v->fast_retired && cur.tf.eip == ip + 12);
             CHECK(!dosvm_write(v, 0x1A * 4, &stub_1a, 4));
             cur.tf.eax = 0xBEEF0200;
+            unsigned silent[3] = { v->perf.control_fast[6], v->perf.control_fast[7], v->perf.control_fast[8] };
             CHECK(!perfdos_fast(v, 0x1Au << 3 | 2) && !v->fast_retired && cur.tf.eip == ip + 12);
+            /* fx-dosvideo: another function is not a candidate: no count. */
+            CHECK(v->perf.control_fast[6] == silent[0] && v->perf.control_fast[7] == silent[1] &&
+                  v->perf.control_fast[8] == silent[2]);
             cur.tf.eax = 0xBEEF0000; struct dpmi_vec vec_1a = v->dpmi.vec[0x1A]; v->dpmi.vec[0x1A].off++;
             CHECK(!perfdos_fast(v, 0x1Au << 3 | 2) && !v->fast_retired);
             v->dpmi.vec[0x1A] = vec_1a;

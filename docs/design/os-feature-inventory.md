@@ -382,7 +382,7 @@ see `dos-program-properties.md` for their respective selection/paste paths.
 | ID | Feature: Windows 98 reference behaviour | Ref | Status | Line | CiukiOS evidence / what is missing |
 | --- | --- | --- | --- | --- | --- |
 | ST-1 | FAT12, FAT16 and FAT32 read and write, long file names | RK-disk | done (host) | integ11b | `src/kernel/fs/fat.c`; `tests/host/fs/test_fs.c`, `test_fat12.c`, `test_powercuts.c` |
-| ST-2 | IDE/ATA disks with bus-master DMA, ATAPI CD-ROM | RK-dev | done (host) | integ11b | `src/kernel/drivers/ata.c`, `ata_dma.c`, chipset files; `tests/host/ata_test.c`, `atapi_test.inc`. ATAPI stays on PIO |
+| ST-2 | IDE/ATA disks with bus-master DMA, ATAPI CD-ROM | RK-dev | done (host) | integ11b | `src/kernel/drivers/ata.c`, `ata_dma.c`, chipset files; `tests/host/ata_test.c`, `atapi_test.inc`, `atapi_dma_test.inc`. ATAPI READ(10)/READ CD by bus-master DMA on PIIX/ICH (fx-dosvideo), PIO elsewhere |
 | ST-3 | Disk cache with write-behind, flushed at shutdown | RK-perf | done (host) | integ11b | `src/kernel/fs/cache.c`, `mount.c:679,949-964`; `tests/host/fs/test_cache_writeback.c`, `test_storage_power_flush.c` |
 | ST-4 | CD-ROM file system (ISO 9660, Joliet) and audio CDs | RK-mm (CDFS) | done (host) | integ11b | `src/kernel/fs/iso9660.c`; `tests/host/fs/test_optical.c` |
 | ST-5 | Floppy drive A:/B: read and write | RK-disk | done (host) | integ11b | `src/kernel/drivers/floppy.c`; `tests/host/floppy_test.c`, `floppy_fat_test.c` |
