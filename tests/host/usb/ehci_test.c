@@ -520,8 +520,16 @@ static void sleep_resume(void)
         assert(!usb_host_resume(hc()) && hc()->ready && !hc()->suspended);
         assert(generation==hc()->generation && leases==lease_count && !memcmp(schedule,m.dma,sizeof(schedule)));
     }
+    /* standby: CONFIGFLAG cleared during the sleep (Linux v6.12 ehci_resume
+     * "lost power, restarting"): the controller is halted, reset and
+     * restarted with its schedule rebuilt, not quarantined. */
+    assert(!usb_host_suspend(hc()) && hc()->suspended);
+    e.regs[0x60/4] = 0;
+    assert(!usb_host_resume(hc()) && hc()->ready && !hc()->quarantined);
+    assert(hc()->resume_resets == 1 && hc()->resume_reason && !strcmp(hc()->resume_reason, "configure_flag"));
+    assert(e.regs[0x60/4] & 1);
     usb_host_quarantine(hc(),"sleep_test_end");
-    puts("PASS G11B EHCI: retained periodic/async schedules and claims, two suspend/resume cycles");
+    puts("PASS G11B EHCI: retained periodic/async schedules and claims, two suspend/resume cycles; lost CONFIGFLAG restarts the controller");
 }
 int main(void)
 {

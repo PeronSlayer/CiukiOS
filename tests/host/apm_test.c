@@ -438,6 +438,12 @@ static void test_qualified_sleep(void)
     unsigned rejected=m.rejects;CHECK(!apm_backend_cancel_standby(&b) && m.rejects==rejected);
     m.fault_function=0x5307; m.bios_error=0x60; resumed=m.resumes;
     CHECK(apm_backend_standby(&b)<0 && b.state==APM_CONNECTED && m.resumes==resumed+1);
+    CHECK(b.sleep_state==1 && b.sleep_carry && b.sleep_ah==0x60);
+    /* standby: CF with AH=53h is the BIOS's missing return code (Linux v6.12
+     * apm_32.c APM_NO_ERROR), a completed standby, not a refusal. */
+    m.bios_error=0x53; resumed=m.resumes;
+    CHECK(!apm_backend_standby(&b) && b.state==APM_CONNECTED && m.resumes==resumed+1);
+    CHECK(b.sleep_state==1 && b.sleep_carry && b.sleep_ah==0x53);
     m.fault_function=0; m.capabilities=0; b.capabilities_due=true;
     CHECK(!apm_backend_service(&b) && !apm_backend_can_standby(&b));
     puts("APM G11B: BX=0 capabilities, standby/suspend selection, processing heartbeat, resume on BIOS refusal PASS");

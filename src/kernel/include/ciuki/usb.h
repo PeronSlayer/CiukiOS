@@ -305,6 +305,13 @@ struct usb_host {
     bool attempted, ready, quarantined, touched, owned, busy;
     bool suspended, sleep_ready;
     uint32_t sleep_regs[12];
+    /* standby: why the last resume could not keep the controller's context
+     * (NULL when it did), the end of the post-resume window in which a HID
+     * failure resets the bus instead of quarantining the device, and the
+     * number of controller resets done by resume. */
+    const char *resume_reason;
+    uint64_t resume_grace_until;
+    unsigned resume_resets;
     bool irq_attached, irq_pending;
     bool completion_irq, irq_fallback;
     uint64_t completion_interrupts;
@@ -328,8 +335,15 @@ struct usb_host {
 };
 extern const struct usb_hc_ops usb_uhci_ops, usb_ohci_ops, usb_ehci_ops;
 int usb_ehci_activate(struct usb_host *, struct usb_host *, unsigned);
+/* standby: the controllers' resume returns 0 when the controller kept its
+ * context, 1 when the firmware reset or reprogrammed it (Linux v6.12
+ * uhci_check_and_reset_hc, ohci_rh_resume, ehci_resume "lost power"), or a
+ * negative error; the core then resets the controller and re-enumerates. */
 int usb_uhci_suspend(struct usb_host *);
 int usb_uhci_resume(struct usb_host *);
+void usb_uhci_finish_reset(struct usb_host *);
+int usb_resume_bus_master(struct usb_host *);
+#define USB_RESUME_GRACE_MS 5000u
 /* fx-rclick: firmware USB legacy support re-armed after the handoff
  * (uhci.c). The core checks every owned UHCI at each topology scan and after
  * each APM BIOS call (usb_legacy_recheck, weak for the APM platform). */

@@ -90,6 +90,11 @@ struct apm_backend {
     uint16_t last_event;
     uint8_t bios_error;
     uint16_t last_function; /* fx-25: function of the last firmware call */
+    /* standby: the last Set Power State standby/suspend as the BIOS
+     * returned it (state, CF, AH), kept for the platform's record. */
+    uint16_t sleep_state;
+    bool sleep_carry;
+    uint8_t sleep_ah;
     int transport_error;
     int error;
     int emergency_error;
