@@ -82,7 +82,7 @@ int w16ui_handle16(struct w16ui *c, unsigned kind, uintptr_t native, uint16_t *g
     if (kind == W16UI_DC || kind == W16UI_GDI) {
         for (unsigned i = kind == W16UI_GDI ? 32u : 1u; i < W16UI_HANDLES; i++)
             if (c->handles[i].used == 2 && c->handles[i].kind == kind && c->handles[i].owner == c->owner) {
-                c->handles[i] = (struct w16ui_handle){native, c->owner, (uint16_t)kind, 1, 0};
+                c->handles[i] = (struct w16ui_handle){native, c->owner, (uint16_t)kind, 1, 0, 0};
                 *guest = (uint16_t)i;
                 return 1;
             }
