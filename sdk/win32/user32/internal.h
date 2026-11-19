@@ -29,7 +29,9 @@ void u32_clip_render_all(HWND, BOOL);
  * many children. Each entry is about 3 KiB (1.5 MiB per process). */
 #define U32_WINDOWS 512
 #define U32_MESSAGE ((HWND)(intptr_t)-3) /* HWND_MESSAGE, no desktop surface */
-#define U32_CLASSES 64
+/* fx-inst-engines: the Windows class table holds thousands of classes (atoms 0xC000-0xFFFF); the
+ * Unreal Tournament setup alone registers one per WWindow subclass and asserted when a 65th failed. */
+#define U32_CLASSES 512
 #define U32_THREADS 64
 #define U32_TIMERS 128
 #define U32_RECTS 64

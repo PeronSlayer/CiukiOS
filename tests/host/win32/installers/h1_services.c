@@ -297,6 +297,26 @@ static int image_query(uint32_t address,struct ciuki_w32_memory_info *out){
     }
     return 0;
 }
+/* fx-inst-engines: the calling thread's own stack is committed read/write memory. The adapter's
+ * query knew only anonymous regions and images, so VirtualQuery of a stack buffer said "free" and
+ * IsBadWritePtr(stack buffer) answered TRUE: SHFOLDER.DLL (Inno Setup's _shfoldr.dll) validates its
+ * output buffer with it and failed every SHGetFolderPathA with E_INVALIDARG, so Inno could not
+ * expand {group} and created no shortcuts. */
+#ifdef W32_HOST_MODEL
+/* The native (model) builds of this file link neither adapter/model.c nor an i386 TEB: NtCurrentTeb()
+ * returns this pointer, null unless a test installs a model TEB (h1_endpoint_test.c). */
+_Thread_local struct w32_teb *w32_model_teb;
+#endif
+static int stack_query(uint32_t address,struct ciuki_w32_memory_info *out){
+    const struct w32_teb *teb=NtCurrentTeb();
+    if(!teb)return 0;
+    const struct w32_tib *tib=&teb->Tib;
+    uint32_t low=PTR(tib->StackLimit)&~4095u,high=(PTR(tib->StackBase)+4095u)&~4095u;
+    if(!low || high<=low || address<low || address>=high)return 0;
+    uint32_t base=address&~4095u;
+    *out=(struct ciuki_w32_memory_info){base,low,W32_PAGE_READWRITE,high-base,W32_MEM_COMMIT,W32_PAGE_READWRITE,0x20000};
+    return 1;
+}
 /* fx-inst-ikernel: the committed stack of a thread (h1_game.c; weak here for
  * the fixtures built without it). The kernel's VirtualQuery answers stack
  * pages as committed read-write memory; without this the adapter reported
@@ -311,6 +331,7 @@ static int memory(void *record,uint32_t op){
         for(unsigned i=0;i<512;i++)if(regions[i].at && q->address>=regions[i].at && q->address-regions[i].at<regions[i].bytes){
             q->info=(struct ciuki_w32_memory_info){regions[i].at,regions[i].at,regions[i].protect,regions[i].bytes,W32_MEM_COMMIT,regions[i].protect,0x20000};return 0;}
         if(image_query(q->address,&q->info))return 0;
+        if(stack_query(q->address,&q->info))return 0;
         {uint32_t base,bytes;
          if(h1_game_stack_query(q->address,&base,&bytes)){
             q->info=(struct ciuki_w32_memory_info){base,base,4,bytes,W32_MEM_COMMIT,4,0x20000};return 0;}}

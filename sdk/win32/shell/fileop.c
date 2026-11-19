@@ -4,11 +4,16 @@
 #include <w32/server.h>
 enum { MOVE=1,COPY=2,DELETE=3,RENAME=4 };
 static const char *base(const char *p){const char *b=p;for(;*p;p++)if(*p=='\\' || *p=='/')b=p+1;return b;}
-static int list(const char *s,const char **paths,unsigned *count){
+/* fx-inst-engines: a double-NUL list of any length (Windows puts no count limit on SHFILEOPSTRUCT pFrom/pTo; Wine 10.0
+ * dlls/shell32/shlfileop.c parse_file_list grows its FILE_LIST per entry). With paths==0 only the entries are
+ * counted. The RollerCoaster Tycoon demo setup passes one FO_COPY/FOF_MULTIDESTFILES call for every file of its
+ * Data, Scenarios and Tracks folders (more than 64 names), which this function used to refuse with DE_INVALIDFILES. */
+static int list(const char *s,const char **paths,unsigned room,unsigned *count){
   *count=0;if(!s)return 0;
   unsigned at=0;
   while(at<32768 && s[at]){
-    if(*count==64)return 0;paths[(*count)++]=s+at;
+    if(paths){if(*count==room)return 0;paths[*count]=s+at;}
+    (*count)++;
     unsigned n=0;while(at+n<32768 && s[at+n])n++;
     if(!n || n>=260 || at+n+1>=32768)return 0;at+=n+1;
   }
@@ -502,17 +507,19 @@ static DWORD fileop_item(SHELL_FILEOP *a,const char *src,const char *to,unsigned
   if(a->operation==DELETE && (a->flags&0x40)){
     int moved=0;DWORD result=rb_recycle(src,&moved);if(result || moved)return result;
   }
+  if(a->operation==COPY || a->operation==MOVE){
+    /* fx-inst-engines: FO_COPY and FO_MOVE create the destination's missing folders (Wine 10.0 shlfileop.c
+     * create_dest_dirs, called per entry by copy_files and move_files; FOF_NOCONFIRMMKDIR only drops the question).
+     * The RollerCoaster Tycoon demo setup copies Data\*, Scenarios\* and Tracks\* into a new product folder with a
+     * single FOF_MULTIDESTFILES call and never creates those folders itself. */
+    char full[260];DWORD n=GetFullPathNameA(to,260,full,0);
+    if(!n || n>=260)return n?0x79:GetLastError();
+    char *leaf=(char *)base(full);
+    if(leaf>full+3){leaf[-1]=0;if(GetFileAttributesA(full)==~0u && !shell_mkdirs(full))return GetLastError();}
+  }
   return tree(src,to,a->operation,a->flags,0,progress);
 }
-int W32API SHFileOperationA(SHELL_FILEOP *a){
-  if(!a)return 87;
-  a->aborted=0;a->mappings=0;
-  if(a->operation<1 || a->operation>4)return 87;
-  /* FOF_ALLOWUNDO: deletes go to the Recycle Bin (rb_recycle); the other
-   * operations keep no undo information (G8). Name mappings are not allocated. */
-  if(a->flags&0x20)return 120;
-  const char *src[64],*dst[64];unsigned ns=0,nd=0;
-  if(!list(a->from,src,&ns) || (a->operation!=DELETE && !list(a->to,dst,&nd)))return 0x7c;
+static int fileop_run(SHELL_FILEOP *a,const char **src,unsigned ns,const char **dst,unsigned nd){
   if(a->operation==RENAME && (ns!=1 || nd!=1))return 0x72;
   if(a->operation==RENAME){
     char from[260],to[260];
@@ -559,11 +566,27 @@ int W32API SHFileOperationA(SHELL_FILEOP *a){
         char item[260];DWORD n=w32_strlen(folder),m=w32_strlen(data.name);
         if(n+m>=260){result=0x79;break;}
         w32_copy(item,folder,n);w32_copy(item+n,data.name,m+1);
-        result=fileop_item(a,item,dst[(a->flags&1)?i:0],ns,progress);
+        result=fileop_item(a,item,a->operation!=DELETE?dst[(a->flags&1)?i:0]:0,ns,progress); /* DELETE has no pTo list: dst is empty */
       }while(!result && FindNextFileA(find,&data));
       FindClose(find);continue;
     }
     result=fileop_item(a,src[i],a->operation!=DELETE?dst[(a->flags&1)?i:0]:0,ns,progress);
   }
   shell_progress_end(progress);if(result==0x75)a->aborted=1;return (int)result;
+}
+int W32API SHFileOperationA(SHELL_FILEOP *a){
+  if(!a)return 87;
+  a->aborted=0;a->mappings=0;
+  if(a->operation<1 || a->operation>4)return 87;
+  /* FOF_ALLOWUNDO: deletes go to the Recycle Bin (rb_recycle); the other
+   * operations keep no undo information (G8). Name mappings are not allocated. */
+  if(a->flags&0x20)return 120;
+  unsigned ns=0,nd=0;
+  if(!list(a->from,0,0,&ns) || (a->operation!=DELETE && !list(a->to,0,0,&nd)))return 0x7c;
+  const char **table=shell_alloc((ns+nd)*(DWORD)sizeof(*table));
+  if(!table)return 8;
+  int result;
+  if(!list(a->from,table,ns,&ns) || (a->operation!=DELETE && !list(a->to,table+ns,nd,&nd)))result=0x7c;
+  else result=fileop_run(a,table,ns,table+ns,nd);
+  shell_free(table);return result;
 }

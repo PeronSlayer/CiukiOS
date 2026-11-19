@@ -45,7 +45,7 @@ TABLE = {
     'advapi32.dll': (4, 80, 0, 1675), 'version.dll': W98SE, 'lz32.dll': W98SE, 'mpr.dll': W98SE,
     'winspool.drv': W98SE, 'imm32.dll': W98SE, 'wsock32.dll': W98SE, 'ws2_32.dll': W98SE,
     'netapi32.dll': W98SE, 'tapi32.dll': W98SE, 'opengl32.dll': W98SE, 'glu32.dll': W98SE,
-    'crtdll.dll': (4, 0, 1183, 1),
+    'crtdll.dll': (4, 0, 1183, 1), 'imagehlp.dll': W98SE,
     'winmm.dll': MULTIMEDIA, 'msacm32.dll': MULTIMEDIA, 'msvfw32.dll': MULTIMEDIA, 'avifil32.dll': MULTIMEDIA,
     'ddraw.dll': DIRECTX, 'dsound.dll': DIRECTX, 'dinput.dll': DIRECTX, 'dinput8.dll': DIRECTX,
     'dsetup.dll': DIRECTX, 'dsetup32.dll': DIRECTX,

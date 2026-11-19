@@ -37,6 +37,7 @@ static void *alloc(void *o,uint32_t n){return map(o,0,n,0);}
 static int protect(void *o,void *p,uint32_t n,uint32_t mode){(void)o;return !mprotect(p,n,(int)mode);}
 static unsigned provider_opens,provider_closes;
 static uint8_t provider[]="trusted builtin";
+extern _Thread_local struct w32_teb *w32_model_teb; /* defined by h1_services.c in this build */
 static int open_unused(void *o,const char *n,struct w32_file *f){
     (void)o;assert(!strcmp(n,"/trusted/provider.dll"));provider_opens++;
     *f=(struct w32_file){provider,sizeof(provider),provider};return 1;
@@ -71,6 +72,20 @@ static void *exercise(void *fd){
     a.protect=W32_PAGE_READWRITE;call(&a,sizeof(a));assert(a.old_protect==W32_PAGE_READONLY);
     a.header=HEADER(W32_VM_FREE,a);a.flags=W32_MEM_RELEASE;a.bytes=0;call(&a,sizeof(a));
     call(&q,sizeof(q));assert(q.info.state==W32_MEM_FREE);
+    /* fx-inst-engines: the calling thread's stack is committed read/write (SHFOLDER validates its output
+     * buffer with IsBadWritePtr, which is VirtualQuery over the stack). A model TEB places the stack. */
+    {
+        static struct w32_teb fake;
+        static uint8_t stack[3*4096] __attribute__((aligned(4096)));
+        fake.Tib.StackLimit=stack;fake.Tib.StackBase=stack+sizeof(stack);
+        struct w32_teb *saved=w32_model_teb;w32_model_teb=&fake;
+        q.address=PTR(stack)+5000;call(&q,sizeof(q));
+        assert(q.info.state==W32_MEM_COMMIT && q.info.protect==W32_PAGE_READWRITE &&
+               q.info.base==PTR(stack)+4096 && q.info.region_size==2*4096);
+        q.address=PTR(stack)+sizeof(stack);call(&q,sizeof(q));assert(q.info.state==W32_MEM_FREE);
+        q.address=PTR(stack)-1;call(&q,sizeof(q));assert(q.info.state==W32_MEM_FREE);
+        w32_model_teb=saved;
+    }
     /* Image pages go through the loader's protect service, not VM_ALLOC.
      * Exercise that route without requiring the confined i386 adapter. */
     void *image=map(&host,0,8192,0);assert(image);

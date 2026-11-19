@@ -253,6 +253,17 @@
     "base": "740e66d3a"
    }
   },
+  "is6-mdk2": {
+   "family": "InstallShield 6 IKernel (game demo)",
+   "source": "legacy/local/installers/mdk2-demo",
+   "entry": "MDK2Demo.exe",
+   "case": "acc-installer-is6-mdk2",
+   "floor": "ui",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-ikernel"
+   ]
+  },
   "iexpress-aoe": {
    "family": "IExpress + Microsoft game setup (setupenu.dll)",
    "source": "build/downloads/win32/aoe-trial",
@@ -378,6 +389,50 @@
     "seconds": 240.0,
     "base": "740e66d3a"
    }
+  },
+  "setupfactory-5": {
+   "family": "Setup Factory 5 (irsetup)",
+   "source": "legacy/local/installers/setupfactory5",
+   "entry": "Suf5010.exe",
+   "case": "acc-installer-setupfactory-5",
+   "floor": "completed",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines"
+   ]
+  },
+  "setupfactory-6": {
+   "family": "Setup Factory 6 (irsetup)",
+   "source": "legacy/local/installers/setupfactory6",
+   "entry": "suf6002ev.exe",
+   "case": "acc-installer-setupfactory-6",
+   "floor": "ui",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines"
+   ]
+  },
+  "ghost-studio": {
+   "family": "Ghost Installer Studio demo setup",
+   "source": "legacy/local/installers/ghost-studio",
+   "entry": "GIStudioDemo.exe",
+   "case": "acc-installer-ghost-studio",
+   "floor": "completed",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines"
+   ]
+  },
+  "gentee": {
+   "family": "Gentee installer",
+   "source": "legacy/local/installers/gentee-gen",
+   "entry": "Setup Generator.ver.2000.2.6.Multi (eng).exe",
+   "case": "acc-installer-gentee",
+   "floor": "completed",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines"
+   ]
   },
   "is5-ne-worms": {
    "family": "InstallShield 5 NE stub (Worms CD, fx-wormsauto)",

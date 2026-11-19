@@ -187,8 +187,14 @@ uint32_t w32_display_call(struct proc_thread *t,struct ciuki_w32_display_args *a
  * native_path_root set, the stub completes a relative name against C:\ as
  * the real service does for a process whose current directory is the root
  * (fx-installcompat: CreateProcess names the found image fully qualified). */
-static bool native_path_root;
+static bool native_path_root, native_path_drive;
 uint32_t w32_native_path(struct process *p,const char *n,char *out,char *full){(void)p;
+    /* fx-inst-engines: with native_path_drive, C:\ is the native root as on the image. */
+    if(native_path_drive && (n[0]=='C' || n[0]=='c') && n[1]==':' && (n[2]=='\\' || n[2]=='/')){
+        snprintf(full,FS_PATH_BYTES,"%s",n);snprintf(out,CIUKI_PATH_MAX,"/%s",n+3);
+        for(char *c=out;*c;c++)if(*c=='\\')*c='/';
+        return 0;
+    }
     if(!native_path_root || !n[0] || n[1]==':' || n[0]=='\\' || n[0]=='/')return 2;
     snprintf(full,FS_PATH_BYTES,"C:\\%s",n);snprintf(out,CIUKI_PATH_MAX,"/%s",n);return 0;}
 int px_chdir(struct process *p,const char *path){(void)p;(void)path;return -ENOENT;}
@@ -460,6 +466,9 @@ static int loader_open(void *cwd,const char *path,struct ciuki_file *out){
         *out=(struct ciuki_file){pe_data,sizeof(pe_data),pe_read,0};return 0;
     }
     if(!strcmp(path,"/fixture.exe")){*out=(struct ciuki_file){pe_data,sizeof(pe_data),pe_read,0};return 0;}
+    /* fx-inst-engines: a native program (ELF, no extension); no ".exe" twin. */
+    if(!strcmp(path,"/Programs/ciuknote")){*out=fixture_file();return 0;}
+    if(!strcmp(path,"/Programs/ciuknote.exe"))return -ENOENT;
     /* fx-dosfromwin: the DOS agent (a PE), a batch file found by
      * CreateProcess, and no native COMMAND.COM anywhere on the search path. */
     if(!strcmp(path,"/System/Win32/dosagent.exe")) {
@@ -763,6 +772,33 @@ static void test_advpack_process_flags(struct proc_thread *parent)
         native_path_root=false;
         memcpy(parent->process->w32_source_name,saved_source,sizeof(saved_source));
         puts("PASS fx-installcompat CreateProcess: a searched bare image name reaches the child fully qualified, command line verbatim");
+    }
+    /* fx-inst-engines: CreateProcess of a native program, as ShellExecute runs the txtfile association
+     * ("/Programs/ciuknote" "%1") for a setup's readme. The name is tried as given (the Windows ".exe" rule named
+     * a missing file: error 2), and the native child gets argv from the command line by the C runtime rules, a
+     * drive path as its native path. The stack's string area ends at CIUKI_MAIN_STACK_LIMIT: argv, then envp. */
+    {
+        const char image[]="/Programs/ciuknote";
+        const char line[]="\"/Programs/ciuknote\" \"C:\\Program Files\\Setup Factory\\readme.txt\" x\\\"y  \"a b\" \xe9";
+        const char expected[]="/Programs/ciuknote\0/Program Files/Setup Factory/readme.txt\0x\"y\0a b\0\xc3\xa9\0A=B";
+        CHECK(!ua_write(parent->process->memory,scratch.address+1024,image,sizeof(image)));
+        CHECK(!ua_write(parent->process->memory,scratch.address+1280,line,sizeof(line)));
+        native_path_drive=true;
+        struct ciuki_w32_spawn_args a={.image=scratch.address+1024,.command=scratch.address+1280,
+            .environment=scratch.address+512,.environment_bytes=sizeof(env)};
+        CHECK(!w32_process_call(parent,&a));
+        if(a.error){printf("native CreateProcess: error %u\n",a.error);CHECK(false);}
+        struct process *child=proc_find(a.pid);CHECK(child && child->personality!=PROC_WIN32);
+        char got[sizeof(expected)];
+        CHECK(!ua_read(child->memory,got,CIUKI_MAIN_STACK_LIMIT-sizeof(expected),sizeof(expected)));
+        if(memcmp(got,expected,sizeof(expected))){
+            for(unsigned i=0;i<sizeof(got);i++)if(!got[i])got[i]='|';
+            got[sizeof(got)-1]=0;printf("native argv: [%s]\n",got);CHECK(false);
+        }
+        CHECK(!w32_handle_close(parent->process,a.process_handle) && !w32_handle_close(parent->process,a.thread_handle));
+        proc_discard(child);
+        native_path_drive=false;
+        puts("PASS fx-inst-engines CreateProcess: a native program by its own name, argv split by the C runtime rules, drive paths native");
     }
     /* fx-dosfromwin: CreateProcess of a batch file and of the command
      * interpreter (no native COMMAND.COM: the DOS session's own, through the
