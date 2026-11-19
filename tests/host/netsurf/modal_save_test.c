@@ -11,6 +11,7 @@
  * dispatch. A one-sector barrier by the worker took 404 ms (four dispatches),
  * 1135 of 1173 save device requests took >= 32 ms, the Save ran at ~8 KB/s.
  * Host only; no OS image or guest. SPDX-License-Identifier: MIT */
+#include "sdk/netsurf/port/responsive.h"
 #include "sdk/netsurf/port/download_store.h"
 #include "src/kernel/fs/vfs.h"
 #include <assert.h>
@@ -124,6 +125,9 @@ static bool ciuki_chrome_busy(void) { return false; }
 static void ciuki_chrome_capture(void *fb) { (void)fb; }
 static void *fbtk_get_nsfb(fbtk_widget_t *w) { (void)w;return NULL; }
 static void ciuki_frame_bench_run(fbtk_widget_t *w,struct gui_window *g) { (void)w;(void)g; }
+/* fx-nsresponsive: framebuffer_run marks its turn phases; the measurement is not under test here */
+void ciuki_turn_mark(enum ciuki_turn_phase phase) { (void) phase; }
+void ciuki_turn_input_read(void) {}
 #include "framebuffer_run.inc"
 
 int main(int argc,char **argv)
