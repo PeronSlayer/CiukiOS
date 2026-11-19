@@ -18,7 +18,7 @@ int gl_mesa_extension(const char *name) { (void)name;return 1; }
 void gl_mesa_shutdown(void) {}
 #else
 #include "../../mesa/device.h"
-struct shared_device { struct cm_device *device; unsigned refs; };
+struct shared_device { struct cm_device *device; unsigned refs; int lost_logged; unsigned rebinds_logged; uint32_t refused_logged; };
 struct mesa_state {
     struct shared_device *shared;
     struct cm_context *context;
@@ -152,6 +152,44 @@ static void provider_record(struct gl_context *c) {
     number(line,&at," bpp=",c->sw.rgb565?16:32);
     text(line,&at,"\n"); line[at]=0; gl_debug_write(line,at);
 }
+/* q3vid: the device follows the program's lease (sdk/mesa/device.c
+ * cm_device_follow): a revoke (Alt+Tab, a click on the desktop, the
+ * activation of another program) and the next grant of the same mode keep
+ * the HGLRC on the hardware, as a Windows ICD's context survives a
+ * deactivation. One bounded record per transition. */
+static void follow_text(char *line,unsigned *at,const char *s);
+static void follow_number(char *line,unsigned *at,const char *key,uint64_t n);
+static void lost_record(struct shared_device *s) {
+    struct cm_device_status st; cm_device_state(s->device,&st);
+    if(!st.lost || s->lost_logged) return;
+    s->lost_logged=1;
+    char line[200]; unsigned at=0;
+    follow_text(line,&at,"[gl] mesa phase=lost");
+    follow_number(line,&at," token=",st.token); follow_number(line,&at," generation=",st.generation);
+    follow_number(line,&at," rebinds=",st.rebinds);
+    follow_text(line,&at,"\n"); line[at]=0; gl_debug_write(line,at);
+}
+static int follow(struct shared_device *s,const struct ciuki_w32_render3d_args *a) {
+    lost_record(s);
+    int f=cm_device_follow(s->device,a);
+    struct cm_device_status st; cm_device_state(s->device,&st);
+    char line[200]; unsigned at=0;
+    if(st.rebinds!=s->rebinds_logged) {
+        s->rebinds_logged=st.rebinds; s->lost_logged=0;
+        follow_text(line,&at,"[gl] mesa phase=rebound");
+        follow_number(line,&at," token=",st.token); follow_number(line,&at," generation=",st.generation);
+        follow_number(line,&at," rebinds=",st.rebinds); follow_number(line,&at," replayed_bytes=",st.replayed_bytes);
+    } else if(f<0 && cm_device_can_follow(s->device) && s->refused_logged!=a->token) {
+        s->refused_logged=a->token;
+        follow_text(line,&at,"[gl] mesa phase=rebind result=refused");
+        follow_number(line,&at," token=",a->token); follow_number(line,&at," generation=",a->generation);
+        follow_number(line,&at," width=",a->width); follow_number(line,&at," height=",a->height);
+        follow_number(line,&at," error=",(unsigned)(st.error<0?-st.error:st.error));
+    }
+    if(at) { follow_text(line,&at,"\n"); line[at]=0; gl_debug_write(line,at); }
+    if(st.lost) lost_record(s);
+    return f;
+}
 int gl_mesa_bind(struct gl_context *c) {
     struct ciuki_w32_render3d_args a={0};
     struct mesa_state *m=c->mesa_private;
@@ -173,10 +211,14 @@ int gl_mesa_bind(struct gl_context *c) {
     }
     if(!gl_mesa_lease(c,&a)) {
         if(!m) provider_record(c);
+        /* q3vid: a hardware context whose lease is momentarily gone (the
+         * program deactivated, or the mode being set again) stays current;
+         * its work is discarded until the lease returns. */
+        if(m && cm_device_can_follow(m->shared->device)) { lost_record(m->shared); return cm_make_current(m->context)?1:-1; }
         return m?-1:0;
     }
-    if(m) return cm_device_matches(m->shared->device,&a) && cm_make_current(m->context)?1:-1;
-    if(shared && !cm_device_matches(shared->device,&a)) return 0;
+    if(m) return follow(m->shared,&a)>=0 && cm_make_current(m->context)?1:-1;
+    if(shared && follow(shared,&a)<0) return 0;
     int fresh=!shared;
     if(fresh) {
         gl_hw_coherent(c); gl_hw_close(c);
@@ -260,12 +302,29 @@ static void number(char *line,unsigned *at,const char *key,uint64_t n) {
     do { digits[count++]=(char)('0'+n%10); n/=10; } while(n);
     while(count && *at<245) line[(*at)++]=digits[--count];
 }
+static void follow_text(char *line,unsigned *at,const char *s) {
+    while(*s && *at<195) line[(*at)++]=*s++;
+}
+static void follow_number(char *line,unsigned *at,const char *key,uint64_t n) {
+    follow_text(line,at,key); char digits[24]; unsigned count=0;
+    do { digits[count++]=(char)('0'+n%10); n/=10; } while(n);
+    while(count && *at<195) line[(*at)++]=digits[--count];
+}
 int gl_mesa_present(struct gl_context *c,int front) {
     struct mesa_state *m=c->mesa_private; if(!m) return -1;
     struct ciuki_w32_render3d_args lease={0};
-    if(!gl_mesa_lease(c,&lease) || !cm_device_matches(m->shared->device,&lease)) return 0;
+    if(!gl_mesa_lease(c,&lease)) { lost_record(m->shared); return 0; }
+    int f=follow(m->shared,&lease);
+    if(f<0) return 0;
     unsigned source=c->mesa_present_source;
     int e=(source || front || !c->doublebuffer)?cm_finish(m->context):cm_swap(m->context);
+    if(!f) {
+        /* q3vid: the new lease is still activating (its DRM_OPEN answered
+         * EBUSY) or went again: this frame went nowhere, the next present
+         * asks again. */
+        struct cm_cost now; cm_get_cost(m->context,&now); m->previous=now;
+        return 1;
+    }
     if(!e) e=source ? cm_device_present_plane(m->shared->device,
         source==GL_FRONT?CIUKI_DRM_FRONT:CIUKI_DRM_BACK) : cm_device_present(m->shared->device);
     struct cm_cost now; cm_get_cost(m->context,&now);

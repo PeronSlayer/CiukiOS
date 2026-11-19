@@ -640,6 +640,8 @@ struct desktop {
     uint32_t lease_route_published[20];
     unsigned lease_route_errors, lease_route_arms;
     int lease_route_last_error; /* fx-hlplay: the kernel's last refusal (negative errno) */
+    uint64_t lease_route_retry_ns;    /* q3vid: a refused arm is asked again from this time */
+    uint32_t lease_route_generation;  /* q3vid: the lease generation the route was armed for */
     const uint32_t *portrait;
     uint64_t saver_idle, saver_frame, saver_poll;
     unsigned saver_active, saver_kind, saver_sequence, saver_reported;
@@ -1329,6 +1331,10 @@ void desk_pointer_reload(struct desktop *);
 int desk_pointer_pending(struct desktop *); /* 1 queued/completed, 2 decoding */
 void desk_pointer_tick(struct desktop *);
 void desk_lease_route_tick(struct desktop *); /* fx-dinputdirect, input.c */
+/* q3vid (input.c): the leased mode's screen in desktop coordinates while a
+ * full-screen lease is active (0 without one), and the pointer kept in it. */
+int desk_lease_screen(const struct desktop *, struct desk_box *);
+void desk_lease_pointer_confine(struct desktop *);
 const char *desk_lease_route_state(const struct desktop *); /* fx-hlplay: "armed" or why not (input.c) */
 int desk_pointer_install(struct desktop *, int slot, unsigned id, const void *, unsigned bytes, unsigned size);
 void desk_cursor_motion(struct desktop *);

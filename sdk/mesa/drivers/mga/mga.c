@@ -322,4 +322,5 @@ static int share(void *a,void *b) {
     return _mesa_share_state(dst,src);
 }
 extern int cm_mga_wire_control(void *,cm_exchange,unsigned,void *,size_t);
-const struct cm_driver cm_mga_driver={CM_MGA_FAMILY,create,destroy,make_current,swap,finish,cost,cm_mga_wire_control,share,65536};
+/* q3vid: no rebound (sdk/mesa/device.c cm_device_follow): MGA texture images reach the card by DMA (DRM_MGA_ILOAD), not through display.upload: the device cannot write them again on a new lease; a context keeps its lease, as before. */
+const struct cm_driver cm_mga_driver={CM_MGA_FAMILY,create,destroy,make_current,swap,finish,cost,cm_mga_wire_control,share,65536,0};

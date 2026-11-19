@@ -70,6 +70,9 @@ bool display_fullscreen_native(void);
  * without one; the DOS VM guards only the extension registers it knows. */
 const char *display_fullscreen_driver_id(void);
 bool display_fullscreen_active(void);
+/* q3vid: only the DOS full screen (VM-owned scanout), never a present lease
+ * whose mode a native driver set (display_fullscreen_active() is true then). */
+bool display_dos_fullscreen_active(void);
 /* IRQ safe, records the hotkey/fault time without doing any I/O. */
 void display_fullscreen_return_request(void);
 /* Thread context: a new entry transaction; its first step's step_ms then

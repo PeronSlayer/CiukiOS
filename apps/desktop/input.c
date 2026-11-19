@@ -491,6 +491,38 @@ static int32_t axis(int32_t old, int32_t delta, uint32_t limit)
     if (n >= limit) return (int32_t)limit - 1;
     return (int32_t)n;
 }
+/* q3vid: while a full-screen lease is active the screen is the leased mode
+ * (Windows 98: ChangeDisplaySettings sets the desktop to that resolution and
+ * the cursor is confined to the screen; Wine 9 win32u/input.c
+ * clip_fullscreen_window clips the cursor to the monitor of a foreground
+ * full-screen window). The desktop keeps its own coordinate space during
+ * the lease, so the leased screen is the box at the origin that the lease
+ * window covers: the mode times the window's scale. T23 a92b2aa0: after
+ * Quake III's vid_restart to 512x384 the pointer stayed at the desktop's
+ * centre (512,384), just outside that screen; a click there activated the
+ * desktop and revoked the lease while the renderer was opening. */
+int desk_lease_screen(const struct desktop *d, struct desk_box *out)
+{
+    if (d->v3_lease_state!=1 || !d->v3_lease_w || !d->v3_lease_h || !d->width || !d->height) return 0;
+    uint32_t scale=1;
+    for (int k=0;k<DESK_CLIENTS;k++) {
+        const struct desk_client *c=&d->clients[k];
+        if (c->window && c->window_id && c->window_id==d->v3_lease_window && c->v3_scale) { scale=c->v3_scale; break; }
+    }
+    uint64_t w=(uint64_t)d->v3_lease_w*scale, h=(uint64_t)d->v3_lease_h*scale;
+    if (w>d->width) w=d->width;
+    if (h>d->height) h=d->height;
+    *out=(struct desk_box){0,0,(int)w,(int)h};
+    return 1;
+}
+void desk_lease_pointer_confine(struct desktop *d)
+{
+    struct desk_box b;
+    if (!desk_lease_screen(d,&b)) return;
+    int32_t x=d->mouse_x<b.x ? b.x : d->mouse_x>=b.x+b.w ? b.x+b.w-1 : d->mouse_x;
+    int32_t y=d->mouse_y<b.y ? b.y : d->mouse_y>=b.y+b.h ? b.y+b.h-1 : d->mouse_y;
+    if (x!=d->mouse_x || y!=d->mouse_y) { d->mouse_x=x; d->mouse_y=y; d->cursor_dirty=1; }
+}
 /* G25: the accessibility filters (access_desktop.c) are weak, like the shell: programs linking this file
  * without them see the raw stream. */
 extern int desk_access_filter(struct desktop *, const struct ciuki_input_event *) __attribute__((weak));
@@ -730,6 +762,7 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
             if (e.source != DESK_ACCESS_SOURCE && !absolute) desk_shell_scale_motion(d, &dx, &dy);   /* Control Panel mouse speed; 1:1 by default; MouseKeys steps are exact pixels */
             d->mouse_x = axis(d->mouse_x, dx, d->width);
             d->mouse_y = axis(d->mouse_y, dy, d->height);
+            desk_lease_pointer_confine(d);   /* q3vid: the leased mode is the screen */
         }
         if (d->v3_pointer_window) {
             struct desk_client *vc=&d->clients[d->v3_pointer_window-1];
@@ -1006,7 +1039,10 @@ const char *desk_lease_route_state(const struct desktop *d)
 }
 static void lease_route_apply(struct desktop *d, const struct ciuki_input_lease *s)
 {
-    if (s->width==(int32_t)d->width && s->height==(int32_t)d->height) {
+    /* q3vid: the route's screen is the leased mode (desk_lease_screen), a
+     * box at the origin of the desktop's own space: its positions are
+     * desktop positions. */
+    if (s->x>=0 && s->y>=0 && s->x<(int32_t)d->width && s->y<(int32_t)d->height) {
         d->mouse_x=s->x; d->mouse_y=s->y;
         if (d->shell) { d->sh.motion_rx=s->rx; d->sh.motion_ry=s->ry; }
     }
@@ -1030,9 +1066,12 @@ void desk_lease_route_tick(struct desktop *d)
         return;
     }
     const struct desk_client *c=&d->clients[i];
-    struct desk_box b=desk_content(c), screen={0,0,(int)d->width,(int)d->height}, clip=screen;
+    struct desk_box b=desk_content(c), screen={0,0,(int)d->width,(int)d->height}, clip;
+    (void)desk_lease_screen(d,&screen);   /* q3vid: the leased mode is the screen */
+    desk_lease_pointer_confine(d);
+    clip=screen;
     struct ciuki_input_lease s={.size=sizeof(s),.flags=CIUKI_INPUT_LEASE_ARM,.holder=d->v3_lease_pid,
-        .buttons=d->buttons&7u,.x=d->mouse_x,.y=d->mouse_y,.width=(int32_t)d->width,.height=(int32_t)d->height,
+        .buttons=d->buttons&7u,.x=d->mouse_x,.y=d->mouse_y,.width=screen.w,.height=screen.h,
         .speed=d->shell ? (uint32_t)cfg_mouse_numerator((d->sh.cfg.mouse_spi_speed+1)/2) : 8u,
         .origin_x=b.x,.origin_y=b.y,.scale=c->v3_scale ? c->v3_scale : 1u};
     if (d->shell) { s.rx=d->sh.motion_rx; s.ry=d->sh.motion_ry; }
@@ -1044,6 +1083,13 @@ void desk_lease_route_tick(struct desktop *d)
     /* Renew only when what the kernel applies changes; the position, the
      * remainders and the buttons are the kernel's while routed. */
     int refused=was.size && (was.flags&LEASE_ROUTE_REFUSED);
+    /* q3vid: a refusal is retried once a second, not every turn (the
+     * kernel's answer can change: T23 a92b2aa0 kept "refused:-16" for a whole
+     * game), and a new lease (another generation: a mode change, a
+     * reactivation) arms again even with the same parameters, because the
+     * kernel's revoke disarmed the route. */
+    if (refused && d->now_ns>=d->lease_route_retry_ns) refused=0, was.size=0;
+    if (routed && d->lease_route_generation!=d->v3_lease_generation) routed=0, was.size=0;
     if ((routed || refused) && was.holder==s.holder && (was.flags&~LEASE_ROUTE_REFUSED)==s.flags &&
         was.width==s.width && was.height==s.height &&
         was.speed==s.speed && was.origin_x==s.origin_x && was.origin_y==s.origin_y && was.scale==s.scale &&
@@ -1062,8 +1108,10 @@ void desk_lease_route_tick(struct desktop *d)
         if (routed && !e) lease_route_apply(d,&s);
         sent.flags|=LEASE_ROUTE_REFUSED;
         memcpy(d->lease_route_published,&sent,sizeof(sent));
+        d->lease_route_retry_ns=d->now_ns+1000000000ull;
         return;
     }
+    d->lease_route_generation=d->v3_lease_generation;
     if (!routed) d->lease_route_arms++;
     else lease_route_apply(d,&s);
     sent.flags=s.flags;
