@@ -919,6 +919,22 @@ void u32_erase_window(HWND h) {
   }
   BOOL handled = SendMessageA(h, WM_ERASEBKGND, (WPARAM)dc, 0) != 0;
   ReleaseDC(h, dc);
+  /* area3d round 2: a WM_ERASEBKGND handler that called BeginPaint itself
+   * (MFC programs) painted and validated the window here: it gets no
+   * WM_PAINT for this update, so an owner-drawn control gets no
+   * WM_DRAWITEM. Windows does the same for erase-now; the record says when
+   * it happened (bounded, 48 per process). */
+  if ((w = u32_window(h)) && !w->update.n && region.n) {
+    static UINT records;
+    if (records < 48) {
+      records++;
+      extern int wsprintfA(char *, const char *, ...);
+      char line[120];
+      wsprintfA(line, "[user32] erase-validated hwnd=%u parent=%u handled=%u", U32_PTR(h), U32_PTR(w->parent),
+                (UINT)handled);
+      u32_debug_line(line);
+    }
+  }
   if ((w = u32_window(h)) && !handled && !w->erase && w->update.n)
     w->erase = U32_ERASE_DELAYED;
 }

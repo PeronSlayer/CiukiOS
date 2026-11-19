@@ -185,6 +185,11 @@ int gdi_dib_copy_prepare(struct gdi_dib_copy *, struct w32_dib *, int, int,
                          int, int, const struct w32_dib *, int, int, int, int,
                          unsigned);
 void gdi_dib_copy_rect(void *, const RECT *);
+/* area3d round 2: nonzero (the default) sends raster operations, solid
+ * fills and DIB transfers to the Wine 10.0 DIB engine (wine_dibdrv.c);
+ * host tests clear it to compare with the per-pixel engine. */
+extern int gdi_wine_engine;
+int gdi_wine_alpha(struct dc *, RECT, const struct w32_dib *, int, int, DWORD);
 /* Private source coverage: set bits mark pixels written by RLE runs. */
 BOOL gdi_dib_blt_covered(struct w32_dib *, int, int, int, int,
     const struct w32_dib *, int, int, int, int, unsigned, unsigned,

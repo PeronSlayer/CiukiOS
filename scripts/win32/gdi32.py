@@ -14,7 +14,7 @@ from scripts import build_kernel
 
 SOURCES = ('dib.c', 'region.c', 'objects.c', 'clip.c', 'bitmap.c', 'palette.c',
            'draw.c', 'path.c', 'utilities.c', 'render3d.c', 'printing.c', 'printprops.c', 'text.c', 'font.c', 'compat.c', 'upper.c', 'metafile.c',
-           'uniscribe.c', 'bridge.c', 'pixelformat.c', 'compiler.c', 'compiler.S')
+           'uniscribe.c', 'bridge.c', 'pixelformat.c', 'wine_dibdrv.c', 'compiler.c', 'compiler.S')
 C_EXPORTS = ('w32_dib_validate','w32_dib_raw','w32_dib_rgb','w32_dib_encode',
              'w32_dib_put','w32_gdi_rop3','w32_dib_blt')
 FLAGS = ['--target=i686-pc-windows-msvc', '-march=pentiumpro', '-O2',

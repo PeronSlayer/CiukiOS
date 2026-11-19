@@ -189,6 +189,65 @@ class Gdi32Tests(unittest.TestCase):
         self.assertIn('PASS monomask', p.stdout)
         print(p.stdout, end='')
 
+    def test_dibdrv_sources_are_wine_10_plus_recorded_patch(self):
+        # area3d round 2: the vendored DIB engine is the pinned Wine 10.0
+        # dlls/win32u/dibdrv plus 0001-dibdrv-ciukios.patch, byte for byte.
+        import tarfile
+        import tempfile
+        record = json.loads((ROOT/'third_party/wine/dibdrv-sources.json').read_text())
+        vendored = ROOT/'third_party/wine/dibdrv'
+        self.assertEqual(digest((ROOT/record['patch']).read_bytes()), record['patch_sha256'])
+        for name, row in {**record['files'], **record['extracts']}.items():
+            self.assertEqual(digest((vendored/name).read_bytes()), row['sha256'], name)
+        for name, value in record['authored'].items():
+            self.assertEqual(digest((vendored/name).read_bytes()), value, name)
+        archive = ROOT/record['archive']
+        if not archive.is_file():
+            self.skipTest('pinned Wine archive absent: ' + str(archive))
+        self.assertEqual(digest(archive.read_bytes()), record['archive_sha256'])
+        with tempfile.TemporaryDirectory(dir=self.out) as scratch:
+            wanted = ['wine-10.0/' + row['upstream'] for row in {**record['files'], **record['extracts']}.values()]
+            with tarfile.open(archive) as tar:
+                tar.extractall(scratch, members=[m for m in tar.getmembers() if m.name in wanted], filter='data')
+            top = Path(scratch)/'wine-10.0'
+            for name, row in record['files'].items():
+                self.assertEqual(digest((top/row['upstream']).read_bytes()), row['upstream_sha256'], name)
+            subprocess.run(['patch', '-p1', '--fuzz=0', '--quiet', '-i', str(ROOT/record['patch'])], cwd=top, check=True)
+            for name, row in record['files'].items():
+                self.assertEqual((top/row['upstream']).read_bytes(), (vendored/name).read_bytes(), name)
+            for name, row in record['extracts'].items():
+                first, last = row['lines']
+                lines = (top/row['upstream']).read_bytes().splitlines(keepends=True)[first - 1:last]
+                self.assertEqual(b''.join(lines), (vendored/name).read_bytes(), name)
+
+    def test_wine_dib_engine_equals_per_pixel_engine(self):
+        # area3d round 2: the Wine 10.0 DIB engine (third_party/wine/dibdrv)
+        # against the per-pixel engine, all ROP3 codes, every layout.
+        sources = [s for s in self.sources if s != HERE/'engine_test.c'] + [HERE/'wineblt_test.c']
+        binary = self.out/'wineblt-tests'
+        subprocess.run(['clang', *self.flags, '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        *map(str, sources), str(self.fontlib), '-pthread', '-o', str(binary)], check=True, env=self.env)
+        p = subprocess.run([str(binary)], capture_output=True, text=True, env=self.env, timeout=500)
+        self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+        for line in ('PASS wineblt rops', 'PASS wineblt transfers', 'PASS wineblt mono', 'PASS wineblt overlap',
+                     'PASS wineblt alpha'):
+            self.assertIn(line, p.stdout)
+        print(p.stdout, end='')
+
+    def test_transparent_animation_frame_costs(self):
+        # area3d round 2: one comctl32 ACS_TRANSPARENT frame (Half-Life's
+        # launcher title) on a 16-bit window, per-pixel engine against the
+        # Wine engine in the scalar build: the same picture, 3x faster at least.
+        sources = [s for s in self.sources if s != HERE/'engine_test.c'] + [HERE/'animate_bench.c']
+        binary = self.out/'animate-bench'
+        subprocess.run(['clang', *self.flags, '-mno-sse', '-mno-sse2', '-mno-mmx', '-fno-vectorize',
+                        '-fno-slp-vectorize', *map(str, sources), str(self.fontlib), '-pthread',
+                        '-o', str(binary)], check=True, env=self.env)
+        p = subprocess.run([str(binary), '48', 'compare'], capture_output=True, text=True, env=self.env, timeout=300)
+        self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+        self.assertIn('PASS animate bench compare', p.stdout)
+        print(p.stdout, end='')
+
     def test_gdi_memory_from_the_process_heap(self):
         # fx-hlplay round 2: no services page allocation per GDI object.
         sources = [s for s in self.sources if s != HERE/'engine_test.c'] + [HERE/'heap_test.c']
