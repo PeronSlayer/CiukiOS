@@ -1925,6 +1925,17 @@ void fbdev_render3d_yield(void)
     if (grants_display_yield) grants_display_yield();
     kmutex_lock(&presenter);
 }
+/* fx-q3disp: as fbdev_render3d_yield, but the job sleeps one scheduler tick
+ * while the engine works through the queue it was given (the Savage FIFO/
+ * COB credit, a ring event, the final idle). A busy poll here was the
+ * display worker's 45-75 % of the CPU in a GPU-bound Quake III second. */
+int fbdev_render3d_sleep(void)
+{
+    framebuffer_write_drain(); presenter_unlock();
+    task_sleep_ms(1);
+    kmutex_lock(&presenter);
+    return 0;
+}
 
 /* Batch ownership is deliberately stronger than presenter ownership. begin
  * claims the entire drawing domain even on a software-only boot; that claim

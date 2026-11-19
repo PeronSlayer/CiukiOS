@@ -410,6 +410,102 @@ static void overlap_model(void)
     }
     puts("Savage presentation overlap: one frame in flight on the timed model, SWAP before copy, previous copy proven before the next, never slower PASS");
 }
+/* fx-q3disp (T23 5d2ebc6c, Quake III GPU-bound at 20 fps: [3d] cpu
+ * display_us 446-755 ms a second, [3d] driver fifo_wait_us 330-470 ms and
+ * fence_poll_us 100-610 ms, [3d] queue fifo_avg=32776/32800): the display
+ * worker polled the full COB and the swap event for the whole GPU time.
+ * A runtime job (stream_sleep set) now sleeps through backpressure that
+ * queued work covers. In the model a sleep is one 1 ms tick in which the
+ * CPU belongs to other tasks; the busy poll is every waited microsecond
+ * that was not a sleep. Old code: no stream_sleep, the waits poll for the
+ * whole GPU time (this test does not build on it; the "poll" run below is
+ * the old behaviour, kept for every wait without the hook). */
+static struct { uint64_t sleeps; bool refuse; } sleeper;
+static int bus_sleep(void *ctx)
+{
+    (void)ctx;
+    if (sleeper.refuse) return -ENOSYS;
+    bus.cpu_ns+=1000000u; sleeper.sleeps++; return 0;
+}
+struct sleep_run { struct overlap o; uint64_t total_us, spin_us, sleep_us, fifo_sleeps, fence_sleeps, idle_sleeps; };
+static struct sleep_run run_sleep(uint64_t gpu_ns,uint64_t cpu_ns,bool sleep)
+{
+    struct savage2d *s=&test_engine;
+    start_cob(0x7e0000); bind_bus(BCI_FIFO_WORDS+COB_ENTRIES);
+    memset(&sleeper,0,sizeof(sleeper));
+    s->stream_sleep=sleep ? bus_sleep : 0; s->stream_sleep_arg=0;
+    uint64_t wait0=s->poll_us+s->fifo_wait_us,sleep0=s->sleep_us;
+    uint64_t f0=s->fifo_sleeps,e0=s->fence_sleeps,i0=s->idle_sleeps;
+    uint64_t t0=bus.cpu_ns;
+    struct sleep_run r={.o=run_present(18,8,gpu_ns,cpu_ns,4000000u,true)};
+    r.total_us=(bus.cpu_ns-t0)/1000u; /* the whole run, as the wait counters */
+    uint64_t wait=s->poll_us+s->fifo_wait_us-wait0;
+    r.sleep_us=s->sleep_us-sleep0; r.spin_us=wait>r.sleep_us ? wait-r.sleep_us : 0;
+    r.fifo_sleeps=s->fifo_sleeps-f0; r.fence_sleeps=s->fence_sleeps-e0; r.idle_sleeps=s->idle_sleeps-i0;
+    CHECK(!r.o.error && !s->quarantined && !bus.overflow && s->cpu_safe && !s->event_pending);
+    CHECK(sleep || (!r.fifo_sleeps && !r.fence_sleeps && !r.idle_sleeps && !r.sleep_us));
+    s->stream_sleep=0;
+    finish();
+    return r;
+}
+static void sleep_model(void)
+{
+    static const struct { const char *name; uint64_t gpu_ns, cpu_ns; } cases[]={
+        {"gpu_bound",90000000u,10000000u},
+        {"trial_like",45000000u,20000000u},  /* the 5d2ebc6c gameplay seconds: 49 ms frames */
+        {"fence_bound",30000000u,8000000u},  /* one frame in the COB: the swap event waits */
+        {"cpu_bound",3000000u,60000000u},
+    };
+    for (unsigned i=0;i<ARRAY_SIZE(cases);i++) {
+        struct sleep_run poll=run_sleep(cases[i].gpu_ns,cases[i].cpu_ns,false);
+        struct sleep_run slept=run_sleep(cases[i].gpu_ns,cases[i].cpu_ns,true);
+        uint64_t window=slept.total_us;
+        printf("SAVAGE_SLEEP_MODEL case=%s poll_frame_us=%llu sleep_frame_us=%llu window_us=%llu poll_spin_us=%llu sleep_spin_us=%llu sleep_us=%llu fifo_sleeps=%llu fence_sleeps=%llu idle_sleeps=%llu\n",
+            cases[i].name,(unsigned long long)poll.o.frame_us,(unsigned long long)slept.o.frame_us,
+            (unsigned long long)window,(unsigned long long)poll.spin_us,(unsigned long long)slept.spin_us,
+            (unsigned long long)slept.sleep_us,(unsigned long long)slept.fifo_sleeps,
+            (unsigned long long)slept.fence_sleeps,(unsigned long long)slept.idle_sleeps);
+        /* The frame rate the GPU sets is kept (within 2 % plus one tick). */
+        CHECK(slept.o.frame_us<=poll.o.frame_us+poll.o.frame_us/50+1000);
+        if (i<3) {
+            /* The old poll held the CPU for a quarter or more of the run... */
+            CHECK(poll.spin_us*4>=poll.total_us);
+            /* ...the sleeping waits poll under 5 % of it. */
+            CHECK(slept.spin_us*20<window && slept.sleep_us*10>=poll.spin_us*7);
+            CHECK(slept.fence_sleeps>0);
+        }
+        if (!i) CHECK(slept.fifo_sleeps>0); /* two 90 ms frames outgrow the COB */
+    }
+    /* A hook that refuses (no fbdev, a host fixture) keeps the old poll. */
+    {
+        struct savage2d *s=&test_engine;
+        start_cob(0x7e0000); bind_bus(BCI_FIFO_WORDS+COB_ENTRIES);
+        memset(&sleeper,0,sizeof(sleeper)); sleeper.refuse=true;
+        s->stream_sleep=bus_sleep;
+        struct overlap o=run_present(6,2,90000000u,10000000u,4000000u,true);
+        CHECK(!o.error && !s->quarantined && !sleeper.sleeps && !s->sleep_us);
+        s->stream_sleep=0; finish();
+    }
+    /* A GPU that never drains is still contained at the 3D bound: sleeping
+     * moves no deadline (RENDER3D_WAIT_US from the queue call). */
+    {
+        struct savage2d *s=&test_engine;
+        start_cob(0x7e0000); bind_bus(BCI_FIFO_WORDS+COB_ENTRIES);
+        memset(&sleeper,0,sizeof(sleeper));
+        s->stream_sleep=bus_sleep;
+        unsigned n=frame_words();
+        bus.write_ns=450; bus.read_ns=1000; bus.parse_ns=50; bus.raster_ns=4000000000ull;
+        int e=0; uint64_t t0=bus.cpu_ns;
+        for (unsigned rep=0;rep<3 && !e;rep++)
+            for (unsigned at=0;at<n && !e;) { unsigned done=0; e=savage2d_drm_queue(s,frame+at,n-at,&done,!rep && !at); at+=done; }
+        uint64_t us=(bus.cpu_ns-t0)/1000u;
+        printf("SAVAGE_SLEEP_HANG error=%d elapsed_us=%llu sleeps=%llu quarantined=%u\n",e,(unsigned long long)us,
+            (unsigned long long)sleeper.sleeps,(unsigned)s->quarantined);
+        CHECK(e && s->quarantined && s->render3d_hang && sleeper.sleeps>0 && us>=RENDER3D_WAIT_US && us<=RENDER3D_WAIT_US*3);
+        s->stream_sleep=0; finish();
+    }
+    puts("Savage sleeping waits: GPU-bound and fence-bound frames keep their rate, the display worker polls < 5 % of the window, hangs still contained PASS");
+}
 int main(void)
 {
     cob_plan();
@@ -418,5 +514,6 @@ int main(void)
     cost_model();
     gpu_estimate();
     overlap_model();
+    sleep_model();
     return failures ? 1 : 0;
 }

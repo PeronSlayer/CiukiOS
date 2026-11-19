@@ -1010,7 +1010,7 @@ int main(void)
         CHECK(acceleration->fill_rect(acceleration->ctx,&dead_fill,0)<0 && engine.quarantined);
         m.dead=false;
         CHECK(!engine.scanout_row && !(m.reg[start_reg]&0x7ffffff8u));
-        CHECK(!fbdev_flip_page(device.generation,&how,&hidden) && !flip.row);
+        CHECK(!fbdev_flip_page(device.generation,&how,&hidden) && !lease_flip.row);
         fbdev_flip_home();
         CHECK(!(m.reg[start_reg]&0x7ffffff8u));
         printf("fx-hlplay lease flip page %u: panic and Savage quarantine show row 0, fbdev releases the page PASS\n",lease_page);

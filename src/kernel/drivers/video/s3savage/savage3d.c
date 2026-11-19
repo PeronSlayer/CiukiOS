@@ -1223,6 +1223,9 @@ static void stream_note(struct savage3d_device *d,const struct savage_stream_rec
 }
 static void stream_yield_hook(void *ctx)
 { struct savage3d_device *d=ctx; d->job_yield(d->memory.ctx); }
+/* fx-q3disp: the runtime job's sleep (engine->stream_sleep). */
+static int stream_sleep_hook(void *ctx)
+{ struct savage3d_device *d=ctx; return d->job_sleep(d->memory.ctx); }
 static int draw_stream(struct savage3d_device *d,unsigned total)
 {
     unsigned done=0;
@@ -1236,6 +1239,8 @@ static int draw_stream(struct savage3d_device *d,unsigned total)
     bool runtime=d->locked && d->job_yield && !d->probe_checkpoint;
     d->engine->stream_yield=runtime ? stream_yield_hook : 0;
     d->engine->stream_yield_arg=d;
+    d->engine->stream_sleep=runtime && d->job_sleep ? stream_sleep_hook : 0;
+    d->engine->stream_sleep_arg=d;
     while (!e && done<total) {
         if (now_us(d)-d->slice_started>=20000) { e=-ETIMEDOUT; break; }
         if (d->stream_windows>=SAVAGE3D_STREAM_WINDOWS) { e=-ETIMEDOUT; break; }
@@ -1251,6 +1256,7 @@ static int draw_stream(struct savage3d_device *d,unsigned total)
         }
     }
     d->engine->stream_yield=0; d->engine->stream_yield_arg=0;
+    d->engine->stream_sleep=0; d->engine->stream_sleep_arg=0;
     /* The failing window, else the first one that closed early. */
     stream_note(d,e || !closed.stage ? &d->engine->stream : &closed,e!=0);
     if (!e) d->packets++;
@@ -2731,6 +2737,7 @@ static int mesa_release(struct savage3d_device *d,int e)
     if ((!d->dirty && d->engine->cpu_safe && !d->engine->event_pending) ||
         savage2d_render3d_contained(d->engine)) {
         d->engine->stream_yield=0; d->engine->stream_yield_arg=0;
+        d->engine->stream_sleep=0; d->engine->stream_sleep_arg=0;
         hook_job(d,0,0); d->mesa_active=false; leave(d);
     } else mesa_park(d); /* unproven writer/state retains exclusion */
     return e ? e : d->dirty ? -EIO : 0;
@@ -2786,6 +2793,8 @@ int savage3d_mesa_queue(struct savage3d_device *d,const struct mesa_drm_config *
         d->mesa_active=true;
         d->engine->stream_yield=d->job_yield ? stream_yield_hook : 0;
         d->engine->stream_yield_arg=d;
+        d->engine->stream_sleep=d->job_yield && d->job_sleep ? stream_sleep_hook : 0;
+        d->engine->stream_sleep_arg=d;
         hook_job(d,&d->mesa_saved,0);
         d->engine->render3d_first=c->heap_first; d->engine->render3d_end=c->heap_first+c->heap_bytes;
         e=power_on(d,&d->mesa_saved);

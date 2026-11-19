@@ -644,7 +644,7 @@ static void flip_frames(void)
 #ifndef FLIP_VBE_FIXTURE
     /* fx-hlplay round 5: a CIUKI_ACCEL_FLIP page (the desktop's) is the
      * page a capture reads too (no lease flip is live after the refusal). */
-    assert(!flip.row && acceleration==&fake_engine);
+    assert(!lease_flip.row && acceleration==&fake_engine);
     for (unsigned y=0;y<f->height;y++) memset(flip_vram+(size_t)y*f->pitch,(int)(y*7u+1u),f->width*(f->bpp/8));
     scanout_row=f->height; scanout_ops=acceleration; scanout_generation=f->generation;
     capture_is_page(f->height,"capture of a CIUKI_ACCEL_FLIP page");

@@ -181,6 +181,19 @@ struct savage2d {
      * Null for qualification (its engine windows do not yield). */
     void (*stream_yield)(void *);
     void *stream_yield_arg;
+    /* fx-q3disp: a runtime 3D job's sleep (fbdev_render3d_sleep: presenter
+     * released, the task sleeps one scheduler tick, claim and accel_inflight
+     * kept). Set with stream_yield by the Mesa/render3d runtime job only.
+     * While it is set, an untimed wait for GPU backpressure (FIFO/COB
+     * credit, a ring event, the final idle) sleeps instead of polling the
+     * status register every POLL_US: the queued work keeps the engine busy
+     * meanwhile, and the single CPU goes to the game, desktop and audio
+     * (Linux Documentation/timers/delay_sleep_functions.rst: sleep, not
+     * udelay, for waits of milliseconds). Returns 0 when it slept. */
+    int (*stream_sleep)(void *);
+    void *stream_sleep_arg;
+    /* fx-q3disp counters: sleeps by wait kind and their wall time. */
+    uint64_t fifo_sleeps, fence_sleeps, idle_sleeps, sleep_us;
     enum savage_chip chip;
     uint32_t status_reg, fifo_mask, cob_offset, saved_cob;
     /* fx-savagecob: BCI entries the COB adds to the 32 on-chip ones (Linux

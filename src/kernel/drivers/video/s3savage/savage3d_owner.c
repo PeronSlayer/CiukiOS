@@ -424,6 +424,8 @@ static int enter(void *ctx,uint32_t generation)
 { (void)ctx; return fbdev_render3d_enter(generation); }
 static void leave(void *ctx) { (void)ctx; fbdev_render3d_leave(); }
 static void job_yield(void *ctx) { (void)ctx; fbdev_render3d_yield(); }
+/* fx-q3disp: GPU backpressure waits sleep a tick (savage2d.h stream_sleep). */
+static int job_sleep(void *ctx) { (void)ctx; return fbdev_render3d_sleep(); }
 static void mesa_park(void *ctx) { (void)ctx; fbdev_render3d_park(); }
 static int mesa_resume(void *ctx,uint32_t generation) { (void)ctx; return fbdev_render3d_resume(generation); }
 static bool safe_extent(uint32_t first,uint32_t bytes)
@@ -1221,7 +1223,7 @@ static void qualification(void)
         device=(struct savage3d_device){.engine=engine,.generation=fb->generation,.heap=heap,
             .mode_width=fb->width,.mode_height=fb->height,
             .texture_bytes=SAVAGE3D_TEXTURE_MIN,
-            .memory={0,memory_read,memory_write,enter,leave},.job_yield=job_yield,.lost_notify=lost_notify,
+            .memory={0,memory_read,memory_write,enter,leave},.job_yield=job_yield,.job_sleep=job_sleep,.lost_notify=lost_notify,
             .mesa_park=mesa_park,.mesa_resume=mesa_resume,
             .probe_checkpoint=probe_checkpoint,.probe_phase=probe_phase,.probe_slice=probe_slice,
             .reserve=reserve_heap,.unreserve=return_heap,.detach_owner=return_heap};
@@ -1655,6 +1657,8 @@ struct savage_mesa_client {
     /* fx-savage16: control_us split (event waits inside controls, number of
      * controls) and the engine's GPU busy bases for the [3d] gpu record. */
     uint64_t event_wait_us,controls,control_submit_us,busy_base,pending_base;
+    /* fx-q3disp: the engine's sleep counters at the window start. */
+    uint64_t fifo_sleep_base,fence_sleep_base,idle_sleep_base,sleep_us_base;
     /* fx-agpport: the client's AGP texture heap (drm_agpsupport handle,
      * 0 = none) and why it has none. */
     uint32_t agp_handle;
@@ -1727,6 +1731,14 @@ static void mesa_perf_emit(struct savage_mesa_client *m)
         busy,pending,window,wait,m->perf.frames,pid,
         busy*10>=window*8 ? "gpu" : wait*5<window ? "cpu" : "mixed",
         m->device->present_ticket>s->drm_done ? 1u : 0u);
+    /* fx-q3disp: sleeps of the GPU-backpressure waits in this window and
+     * their wall time; the display worker's CPU is the [3d] cpu record's
+     * display_us, which these sleeps no longer contain. */
+    klog_periodic("[3d] sleep pid=%u fifo_sleeps=%llu fence_sleeps=%llu idle_sleeps=%llu sleep_us=%llu",
+        pid,s->fifo_sleeps-m->fifo_sleep_base,s->fence_sleeps-m->fence_sleep_base,
+        s->idle_sleeps-m->idle_sleep_base,s->sleep_us-m->sleep_us_base);
+    m->fifo_sleep_base=s->fifo_sleeps; m->fence_sleep_base=s->fence_sleeps;
+    m->idle_sleep_base=s->idle_sleeps; m->sleep_us_base=s->sleep_us;
     m->busy_base=s->gpu_busy_us; m->pending_base=s->gpu_pending_us;
     drm_frame_perf_reset(&m->perf,now);
     m->control_us=m->upload_bytes=m->read_bytes=0;
@@ -1920,6 +1932,8 @@ static int mesa_open(struct render3d_service *s,const struct ciuki_w32_render3d_
     m->stall_base=d->engine->fifo_waits;
     savage2d_gpu_split(d->engine,m->perf.start);
     m->busy_base=d->engine->gpu_busy_us; m->pending_base=d->engine->gpu_pending_us;
+    m->fifo_sleep_base=d->engine->fifo_sleeps; m->fence_sleep_base=d->engine->fence_sleeps;
+    m->idle_sleep_base=d->engine->idle_sleeps; m->sleep_us_base=d->engine->sleep_us;
     d->engine->drm_high_water=d->engine->drm_count;
     d->engine->fifo_samples=d->engine->fifo_used_sum=0; d->engine->fifo_used_max=0;
     /* fx-savage16: cpp/zpp are Mesa's savageScreen->cpp/zpp (bytes per
