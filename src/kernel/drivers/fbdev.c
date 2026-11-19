@@ -2287,7 +2287,7 @@ static void flip_release(int handle, gen_t generation, void *mapped)
 static void flip_take(int *handle, gen_t *generation, void **mapped)
 {
     *handle=lease_flip.handle; *generation=lease_flip.handle_generation; *mapped=lease_flip.mapped;
-    flip=(struct flip_state){.handle=-1};
+    lease_flip=(struct flip_state){.handle=-1};
 }
 static bool flip_engine_ready(const struct accel_ops *ops)
 {
@@ -2318,7 +2318,7 @@ uint32_t fbdev_flip_page(uint32_t generation, const char **method, uint32_t *hid
         at-=at%FLIP_ALIGN;
         uint64_t bytes=(uint64_t)device.pitch*(device.height+device.height);
         if (flip_engine_ready(acceleration) && end && (uint64_t)at+device.height<=end) {
-            flip=(struct flip_state){.generation=generation,.row=at,.method="engine",.ops=acceleration,.handle=-1};
+            lease_flip=(struct flip_state){.generation=generation,.row=at,.method="engine",.ops=acceleration,.handle=-1};
             if (video_cache_epoch<INT32_MAX) video_cache_epoch++; /* the offscreen rows are the lease's */
             flip_timing_init(true);
             row=at;
@@ -2337,7 +2337,7 @@ uint32_t fbdev_flip_page(uint32_t generation, const char **method, uint32_t *hid
                 registry_quarantine(h,hg); mapped=0; h=-1;
             }
             if (mapped) {
-                flip=(struct flip_state){.generation=generation,.row=device.height,.method="vbe",.mapped=mapped,
+                lease_flip=(struct flip_state){.generation=generation,.row=device.height,.method="vbe",.mapped=mapped,
                     .handle=h,.handle_generation=hg};
                 flip_timing_init(false);
                 row=device.height;
