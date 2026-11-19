@@ -71,6 +71,7 @@ void ciuki_font_prefetch(void); /* font.c (fx-15) */
 #include "content/handlers/html/html.h"
 #include "chrome.h"
 #include "budget.h"
+#include "responsive.h"
 #include "logline.h"
 #include "pointer.h"
 #include "navigation.h"
@@ -194,6 +195,7 @@ static unsigned content_cursor=DESK_CURSOR_ARROW;
 static struct form_control *file_gadget;
 static struct gui_window *file_window;
 static struct hlcache_handle *wallpaper_picture;
+static struct nsurl *context_link;   /* fx-nsresponsive: the link under the context menu */
 static uint32_t *wallpaper_underlay;
 static struct du_rect wallpaper_box;
 static void wallpaper_restore(void)
@@ -213,6 +215,8 @@ static void wallpaper_release(void)
 {
     if(wallpaper_picture)hlcache_handle_release(wallpaper_picture);
     wallpaper_picture=NULL;
+    if(context_link)nsurl_unref(context_link);
+    context_link=NULL;
 }
 const char *ciuki_resource_path="/system/netsurf";
 const char *ciuki_capture_path;
@@ -711,30 +715,14 @@ done:
 /* Called by the framebuffer click handler with scrolled coordinates. The
  * core applies zoom and resolves frames and embedded image objects. Retain
  * the object while the menu is open, even if the page navigates meanwhile. */
+/* fx-nsresponsive: the page context menu (context_menu.h), opened by the
+ * click handler (patch 0014) for a right click at page point (x, y). */
+static bool context_open(struct browser_window *,const struct browser_window_features *,int,int,int,int);
 bool ciuki_chrome_context(struct gui_window *window,int x,int y)
 {
     struct browser_window_features features;
     if(!active || !window || browser_window_get_features(window->bw,x,y,&features)!=NSERROR_OK)return false;
-    struct hlcache_handle *picture=features.object ? features.object : features.main;
-    if(!picture || content_get_type(picture)!=CONTENT_IMAGE)return false;
-    wallpaper_menu_end();du_menu_close(&ui);wallpaper_release();
-    if(hlcache_handle_clone(picture,&wallpaper_picture)!=NSERROR_OK)return false;
-    /* fx-l10n: the popup keeps the item array; the label follows the UI language. */
-    static struct du_menu_item menu[]={ {N_("Set as &Wallpaper"),PICTURE_WALLPAPER,0,0,0} };
-    menu[0].label=_("Set as &Wallpaper");
-    du_popup(&ui,menu,1,ui.mouse_x,ui.mouse_y,-1);
-    ui.menu_opened=0; /* browser chrome has no toolkit animation timer */
-    struct du_rect box=du_menu_box(&ui,menu,1,ui.mouse_x,ui.mouse_y);
-    box.x-=3;box.y-=2;box.w+=8;box.h+=8;
-    wallpaper_box=du_intersection(box,(struct du_rect){0,0,ui.canvas.width,ui.canvas.height});
-    if(wallpaper_box.w<=0 || wallpaper_box.h<=0 ||
-       !(wallpaper_underlay=malloc((size_t)wallpaper_box.w*wallpaper_box.h*4))) {
-        du_menu_close(&ui);wallpaper_release();return false;
-    }
-    for(int row=0;row<wallpaper_box.h;row++)
-        memcpy(wallpaper_underlay+row*wallpaper_box.w,
-            ui.canvas.pixels+(wallpaper_box.y+row)*ui.canvas.width+wallpaper_box.x,(size_t)wallpaper_box.w*4);
-    fbtk_request_redraw(fbtk);return true;
+    return context_open(window->bw,&features,x,y,ui.mouse_x,ui.mouse_y);
 }
 static void wallpaper_activate(void)
 {
@@ -1614,9 +1602,11 @@ static int library_key(struct du_ui *u,unsigned code)
     if(code==DU_KEY_DOWN && focus==LIB_SEARCH && ciuki_chrome_ui_library_row(u)>=0) { ciuki_chrome_ui_library_focus_list(u);return 1; }
     return 0;
 }
+#include "context_actions.inc"   /* fx-nsresponsive */
 static void event(struct du_ui *u,const struct du_event *e,void *unused)
 {
     (void)unused;
+    if(e->type==DU_EV_ACTIVATE && ciuki_context_id(e->id)) { context_activate(e->id);return; }
     /* fx-browser2-ui: tab strip, address suggestions */
     if(e->id==TABS && e->type==DU_EV_SELECT) { tab_switch((unsigned)e->index);return; }
     if(e->id==TABS && e->type==DU_EV_CANCEL && e->index>=0) { tab_close((unsigned)e->index);return; }
@@ -2004,6 +1994,8 @@ bool ciuki_chrome_input(const struct ciuki_input_event *input)
         bool ctrl=ui.modifiers&DU_CTRL,alt=ui.modifiers&DU_ALT;
         if(e.value && !ui.dialog.kind) {
             if(print_key(e.code))return true;
+            /* fx-nsresponsive: Shift+F10 and the Menu key open the page's context menu */
+            if(!toolbar_keys && ciuki_context_menu_key(e.code,ui.modifiers)) { (void)context_keyboard();return true; }
             if(ctrl && e.code==0x26) { focus_address();return true; }
             if(ctrl && e.code==0x31) { action(NEW_WINDOW);return true; }
             /* fx-browser2-ui: tabs (Ctrl+T new, Ctrl+W close, Ctrl+Tab next, Ctrl+Shift+Tab previous) */
@@ -2590,6 +2582,21 @@ void ciuki_chrome_exit_report(void)
     exit_reported=true;
     fflush(stderr);ciuki_write_all(2,line,strlen(line));
     netsurf_log(line);
+    /* fx-nsresponsive: the longest UI turn (the browser's own input latency
+     * bound, responsive.h), its main phase and the background step changes. */
+    if(format_line(line,sizeof(line),"[netsurf] turns count=%llu long=%llu max_us=%llu phase=%s pump_max_us=%llu schedule_max_us=%llu input_max_us=%llu redraw_max_us=%llu present_max_us=%llu lowered=%llu raised=%llu refused=%llu",
+            (unsigned long long)ciuki_turns.turns,(unsigned long long)ciuki_turns.long_turns,
+            (unsigned long long)(ciuki_turns.max_ns/1000u),ciuki_turn_phase_name(ciuki_turns.max_phase),
+            (unsigned long long)(ciuki_turns.max_phase_ns[CIUKI_TURN_PUMP]/1000u),
+            (unsigned long long)(ciuki_turns.max_phase_ns[CIUKI_TURN_SCHEDULE]/1000u),
+            (unsigned long long)(ciuki_turns.max_phase_ns[CIUKI_TURN_INPUT]/1000u),
+            (unsigned long long)(ciuki_turns.max_phase_ns[CIUKI_TURN_REDRAW]/1000u),
+            (unsigned long long)(ciuki_turns.max_phase_ns[CIUKI_TURN_PRESENT]/1000u),
+            (unsigned long long)ciuki_turns.lowered,(unsigned long long)ciuki_turns.raised,
+            (unsigned long long)ciuki_turns.refused)>0) {
+        ciuki_write_all(2,line,strlen(line));
+        netsurf_log(line);
+    }
 }
 /* die() and early returns: stderr already has their message; the log file
  * still gets an exit line. The surface may be gone, so it is not read. */

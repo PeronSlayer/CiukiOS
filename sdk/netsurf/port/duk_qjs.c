@@ -318,11 +318,18 @@ static struct duk_heap *heap_of(JSContext *ctx)
 	return JS_GetRuntimeOpaque(JS_GetRuntime(ctx));
 }
 
+/* fx-nsresponsive: a long script keeps the desktop channel read, like a
+ * long layout (budget.c keepalive: at most every 20 ms; it holds input so
+ * the desktop's queue for this client never fills, and runs no handlers).
+ * QuickJS calls the handler every few thousand operations. Weak: host
+ * tests link the engine without the browser. */
+extern void ciuki_ui_keepalive(void) __attribute__((weak));
 static int interrupt_cb(JSContext *ctx, void *opaque)
 {
 	extern duk_bool_t dukky_check_timeout(void *udata);
 	struct duk_heap *h = opaque;
 	(void) ctx;
+	if (ciuki_ui_keepalive) ciuki_ui_keepalive();
 	return h->dying ? 0 : dukky_check_timeout(h->udata) ? 1 : 0;
 }
 

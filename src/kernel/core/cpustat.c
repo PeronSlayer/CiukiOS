@@ -523,7 +523,8 @@ static void cpu_emit(void)
         .starvation_expired = sched_now.starvation_expired - sched_base.starvation_expired,
         .budget_exhausted = sched_now.budget_exhausted - sched_base.budget_exhausted,
         .audio_urgent = sched_now.audio_urgent - sched_base.audio_urgent,
-        .wakeups = sched_now.wakeups - sched_base.wakeups
+        .wakeups = sched_now.wakeups - sched_base.wakeups,
+        .raw_input_granted = sched_now.raw_input_granted - sched_base.raw_input_granted
     };
     sched_base = sched_now;
     uint32_t site = stretch_eip, sid = stretch_id;
@@ -640,10 +641,10 @@ static void cpu_emit(void)
     unsigned normal = 1000 - idle - irq - device - interactive;
     klog_periodic("[cpu] window_ms=%u idle_pm=%u irq_pm=%u device_pm=%u interactive_pm=%u normal_pm=%u switches=%u boosts=%u overruns=%u exited_pm=%u",
         window, idle, irq, device, interactive, normal, sw, boosts, ov, exited);
-    klog_periodic("[cpu] boosts_input=%u/%u boosts_io=%u/%u boosts_starvation=%u/%u device_budget=%u audio_urgent=%u wakeups=%u",
+    klog_periodic("[cpu] boosts_input=%u/%u boosts_io=%u/%u boosts_starvation=%u/%u device_budget=%u audio_urgent=%u wakeups=%u raw_input=%u",
         sched_delta.input_granted, sched_delta.input_expired, sched_delta.io_granted, sched_delta.io_expired,
         sched_delta.starvation_granted, sched_delta.starvation_expired, sched_delta.budget_exhausted,
-        sched_delta.audio_urgent, sched_delta.wakeups);
+        sched_delta.audio_urgent, sched_delta.wakeups, sched_delta.raw_input_granted);
     char line[230]; unsigned at = 0;
     for (unsigned i = 0; i < ARRAY_SIZE(top) && top[i].cycles; i++)
     {

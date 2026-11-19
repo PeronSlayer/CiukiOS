@@ -18,10 +18,14 @@
 #include "plot.h"
 #include "ciuki_port/surface.h"
 #include "ciuki_port/budget.h"
+#include "ciuki_port/responsive.h"
 #include "apps/libdeskui/clipboard.h"
 
 extern void ciuki_chrome_caret_packet(const struct desk_packet *) __attribute__((weak));
 extern int ciuki_chrome_caret_timeout(int) __attribute__((weak));
+/* fx-nsresponsive: the blocking wait is not part of a turn (responsive.c);
+ * weak, so the surface library links into host tests without the frontend. */
+extern void ciuki_turn_mark(enum ciuki_turn_phase) __attribute__((weak));
 static bool clip_waiting;
 static uint64_t clip_now(void)
 {
@@ -238,8 +242,10 @@ static bool input(nsfb_t *fb,nsfb_event_t *event,int timeout)
     if(ciuki_chrome_caret_timeout)timeout=ciuki_chrome_caret_timeout(timeout);
     if(timeout) {
         int r;
+        if(ciuki_turn_mark)ciuki_turn_mark(CIUKI_TURN_WAIT);
         if(ciuki_browser_wait)r=ciuki_browser_wait(s->connection.channel,timeout);
         else { struct pollfd fd={s->connection.channel,POLLIN,0};r=poll(&fd,1,timeout); }
+        if(ciuki_turn_mark)ciuki_turn_mark(CIUKI_TURN_INPUT);
         if(r<0 && errno!=EINTR)ciuki_browser_mark_closed(s,"event-wait",errno);
     }
     return false;

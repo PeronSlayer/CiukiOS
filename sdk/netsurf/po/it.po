@@ -119,10 +119,6 @@ msgid "The wallpaper could not be saved or sent."
 msgstr "Impossibile salvare o inviare lo sfondo."
 
 #: sdk/netsurf/port/chrome.c
-msgid "Set as &Wallpaper"
-msgstr "Imposta come &sfondo"
-
-#: sdk/netsurf/port/chrome.c
 msgid "Profile unavailable."
 msgstr "Profilo non disponibile."
 
@@ -548,7 +544,7 @@ msgstr "Rino&mina"
 msgid "C&ut"
 msgstr "&Taglia"
 
-#: sdk/netsurf/port/chrome_ui.c
+#: sdk/netsurf/port/chrome_ui.c sdk/netsurf/port/context_menu.c
 msgid "&Paste"
 msgstr "&Incolla"
 
@@ -685,6 +681,106 @@ msgstr "Download"
 #: sdk/netsurf/port/chrome_ui.c
 msgid "&Search:"
 msgstr "&Cerca:"
+
+#: sdk/netsurf/port/context_actions.inc
+msgid "The download could not be started."
+msgstr "Impossibile avviare il download."
+
+#: sdk/netsurf/port/context_actions.inc
+msgid "The clipboard is not available."
+msgstr "Gli Appunti non sono disponibili."
+
+#: sdk/netsurf/port/context_actions.inc
+msgid "The picture could not be copied."
+msgstr "Impossibile copiare l'immagine."
+
+#: sdk/netsurf/port/context_actions.inc
+msgid "The page source could not be shown."
+msgstr "Impossibile visualizzare il sorgente della pagina."
+
+#: sdk/netsurf/port/context_menu.c
+msgid "&Undo"
+msgstr "&Annulla"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "Cu&t"
+msgstr "&Taglia"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "&Copy"
+msgstr "&Copia"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "&Delete"
+msgstr "&Elimina"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "Select &All"
+msgstr "Seleziona t&utto"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "Open Link in New &Tab"
+msgstr "Apri collegamento in una nuova sc&heda"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "Open Link in &New Window"
+msgstr "Apri collegamento in una nuova &finestra"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "Copy Link Addr&ess"
+msgstr "Copia &indirizzo collegamento"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "Save Lin&k As..."
+msgstr "Salva &destinazione con nome..."
+
+#: sdk/netsurf/port/context_menu.c
+msgid "View &Image"
+msgstr "&Visualizza immagine"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "Cop&y Image"
+msgstr "Copia imma&gine"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "Copy Image Add&ress"
+msgstr "Copia indi&rizzo immagine"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "Sa&ve Image As..."
+msgstr "Salva i&mmagine con nome..."
+
+#: sdk/netsurf/port/context_menu.c
+msgid "Set as &Wallpaper"
+msgstr "Imposta come &sfondo"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "&Back"
+msgstr "&Indietro"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "&Forward"
+msgstr "&Avanti"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "&Reload"
+msgstr "A&ggiorna"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "&Stop"
+msgstr "I&nterrompi"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "Sa&ve Page As..."
+msgstr "&Salva pagina con nome..."
+
+#: sdk/netsurf/port/context_menu.c
+msgid "&Print..."
+msgstr "Stam&pa..."
+
+#: sdk/netsurf/port/context_menu.c
+msgid "View Page S&ource"
+msgstr "&Visualizza sorgente pagina"
 
 #: sdk/netsurf/port/fetch_ciuki.c
 msgid "Content Advisor refused this page's rating."
