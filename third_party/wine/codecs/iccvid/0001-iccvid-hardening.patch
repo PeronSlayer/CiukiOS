@@ -1,0 +1,120 @@
+--- a/dlls/iccvid/iccvid.c
++++ b/dlls/iccvid/iccvid.c
+@@ -83,14 +83,29 @@
+ 
+ 
+ /* ------------------------------------------------------------------------ */
+-static unsigned char *in_buffer, uiclip[1024], *uiclp = NULL;
++static unsigned char *in_buffer, *in_end, uiclip[1024], *uiclp = NULL;
+ 
+-#define get_byte() *(in_buffer++)
++/* CiukiOS patch 0001: reads stop at the end of the frame (zero past it). */
++static inline unsigned char cvid_get_byte(void)
++{
++    unsigned char b = in_buffer < in_end ? *in_buffer : 0;
++    in_buffer++;
++    return b;
++}
++static inline unsigned short cvid_get_word(void)
++{
++    unsigned short hi = cvid_get_byte();
++    return (unsigned short)(hi << 8 | cvid_get_byte());
++}
++static inline unsigned long cvid_get_long(void)
++{
++    unsigned long hi = cvid_get_word();
++    return hi << 16 | cvid_get_word();
++}
++#define get_byte() cvid_get_byte()
+ #define skip_byte() in_buffer++
+-#define get_word() ((unsigned short)(in_buffer += 2, \
+-    (in_buffer[-2] << 8 | in_buffer[-1])))
+-#define get_long() ((unsigned long)(in_buffer += 4, \
+-    (in_buffer[-4] << 24 | in_buffer[-3] << 16 | in_buffer[-2] << 8 | in_buffer[-1])))
++#define get_word() cvid_get_word()
++#define get_long() cvid_get_long()
+ 
+ 
+ /* ---------------------------------------------------------------------- */
+@@ -120,9 +135,9 @@
+         c->u = get_byte(); /* chroma */
+         c->v = get_byte();
+ 
+-        uvr = c->v << 1;
++        uvr = c->v * 2; /* CiukiOS patch 0001: no shift of a negative value */
+         uvg = -((c->u+1) >> 1) - c->v;
+-        uvb = c->u << 1;
++        uvb = c->u * 2;
+ 
+         c->r[0] = uiclp[c->y0 + uvr]; c->g[0] = uiclp[c->y0 + uvg]; c->b[0] = uiclp[c->y0 + uvb];
+         c->r[1] = uiclp[c->y1 + uvr]; c->g[1] = uiclp[c->y1 + uvg]; c->b[1] = uiclp[c->y1 + uvb];
+@@ -423,6 +438,7 @@
+     y = 0;
+     y_bottom = 0;
+     in_buffer = buf;
++    in_end = buf + (size > 0 ? size : 0);
+ 
+     frame.flags = get_byte();
+     frame.length = get_byte() << 16;
+@@ -489,11 +505,14 @@
+             if((cvinfo->v1_codebook[i] = malloc(sizeof(cvid_codebook) * 260)) == NULL)
+                 {
+                 ERR("CVID: codebook v1 alloc err\n");
++                free(cvinfo->v4_codebook[i]); /* CiukiOS patch 0001 */
+                 return;
+                 }
++            /* CiukiOS patch 0001: strip_num counts the codebooks allocated so
++             * far and never shrinks, so free_cvinfo frees every one. */
++            cvinfo->strip_num = i + 1;
+             }
+         }
+-    cvinfo->strip_num = frame.strips;
+ 
+     TRACE("CVID: %ux%u, strips %u, length %lu\n",
+           frame.width, frame.height, frame.strips, frame.length);
+@@ -525,7 +544,7 @@
+         TRACE("   %d) %04lx %04ld <%ld,%ld> <%ld,%ld> yt %ld\n",
+               cur_strip, strip_id, top_size, x0, y0, x1, y1, y_bottom);
+ 
+-        while(top_size > 0)
++        while(top_size > 0 && in_buffer < in_end) /* CiukiOS patch 0001: stop at the frame end */
+             {
+             chunk_id  = get_word();
+             chunk_size = get_word();
+@@ -540,14 +559,16 @@
+                 case 0x2000:
+                 case 0x2200:
+                     codebook = (chunk_id == 0x2200 ? v1_codebook : v4_codebook);
+-                    cnum = chunk_size/6;
++                    cnum = chunk_size > 0 ? chunk_size/6 : 0;
++                    if(cnum > 260) cnum = 260; /* CiukiOS patch 0001: codebook capacity */
+                     for(i = 0; i < cnum; i++) read_codebook(codebook+i, 0);
+                     break;
+ 
+                 case 0x2400:
+                 case 0x2600:        /* 8 bit per pixel */
+                     codebook = (chunk_id == 0x2600 ? v1_codebook : v4_codebook);
+-                    cnum = chunk_size/4;
++                    cnum = chunk_size > 0 ? chunk_size/4 : 0;
++                    if(cnum > 260) cnum = 260; /* CiukiOS patch 0001: codebook capacity */
+                     for(i = 0; i < cnum; i++) read_codebook(codebook+i, 1);
+                     break;
+ 
+@@ -563,7 +584,7 @@
+ 
+                         for(i = 0; i < 32; i++)
+                             {
+-                            if(flag & 0x80000000)
++                            if((flag & 0x80000000) && ci < 260) /* CiukiOS patch 0001 */
+                                 {
+                                 chunk_size -= 6;
+                                 read_codebook(codebook+ci, 0);
+@@ -588,7 +609,7 @@
+ 
+                         for(i = 0; i < 32; i++)
+                             {
+-                            if(flag & 0x80000000)
++                            if((flag & 0x80000000) && ci < 260) /* CiukiOS patch 0001 */
+                                 {
+                                 chunk_size -= 4;
+                                 read_codebook(codebook+ci, 1);
