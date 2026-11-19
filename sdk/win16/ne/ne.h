@@ -6,7 +6,7 @@
 
 /* Parser work limits, not runtime task/memory quotas. Storage is caller-owned. */
 #define NE_MAX_SEGMENTS 254u
-#define NE_MAX_ENTRIES 1024u
+#define NE_MAX_ENTRIES 4096u /* Visual Basic 4.0 VB40016.DLL has 2010 entry slots */
 #define NE_MAX_NAMES 512u
 #define NE_MAX_MODULES 256u
 #define NE_MAX_RESOURCES 256u

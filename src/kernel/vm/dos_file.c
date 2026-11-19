@@ -10,6 +10,7 @@
 #define NO_MORE (-210)
 #define BAD_PARENT (-211)
 #define CURRENT_DIRECTORY (-212)
+#define LFN_BAD_LENGTH (-213) /* DOS 24: 71A0h name buffer too small */
 static bool request_cancelled(void *);
 static unsigned device_kind(const char *);
 static int device_index(struct dos_file *d,const char *path) {
@@ -189,6 +190,7 @@ void dos_file_error_from_fs(struct dos_file_error *e,int error,bool write) {
     case -CURRENT_DIRECTORY: *e=(struct dos_file_error){16,3,3,2}; break;
     case FS_EXDEV: *e=(struct dos_file_error){17,9,3,2}; break;
     case -NO_MORE: *e=(struct dos_file_error){18,8,3,2}; break;
+    case -LFN_BAD_LENGTH: *e=(struct dos_file_error){24,7,4,1}; break;
     case FS_EROFS: *e=(struct dos_file_error){19,11,7,2}; break;
     case FS_EIO: case FS_EUCLEAN: case FS_EQUARANTINED: case VFS_ETIMEOUT: case VFS_ECANCELLED:
         *e=(struct dos_file_error){write ? 29 : 30,5,1,2}; break;
@@ -538,15 +540,19 @@ static int path_error(struct vfs_table *t,char *native,int error) {
     char save=*leaf; *leaf=0; struct fat_entry ent; int e=vfs_stat(t,native,&ent); *leaf=save;
     return e==-FS_ENOENT || e==-FS_ENOTDIR ? BAD_PARENT : error;
 }
-static int search(struct dos_file *d,struct dos_file_process *p,struct dos_file_frame *f,bool first) {
-    if (!check(d,p->dta,43,true)) return BAD_POINTER;
-    struct dos_file_cursor *c=0; uint8_t bytes[43]; struct fat_entry entry; int e=0; uint32_t first_position=0;
-    read_guest(d,p->dta,bytes,43);
+/* A cursor whose drive was remounted or remapped is dead (DTA, FCB and LFN alike). */
+static void reap_cursors(struct dos_file *d) {
     for (unsigned i=0;i<DOS_FILE_SEARCHES;i++) {
         struct dos_file_cursor *old=&d->cursor[i];
         if (old->used && (old->find.generation!=old->table->vfs->generation[old->find.drive] ||
             d->view[old->drive].generation!=old->find.generation)) old->used=false;
     }
+}
+static int search(struct dos_file *d,struct dos_file_process *p,struct dos_file_frame *f,bool first) {
+    if (!check(d,p->dta,43,true)) return BAD_POINTER;
+    struct dos_file_cursor *c=0; uint8_t bytes[43]; struct fat_entry entry; int e=0; uint32_t first_position=0;
+    read_guest(d,p->dta,bytes,43);
+    reap_cursors(d);
     if (first) {
         char path[FS_PATH_BYTES],native[FS_PATH_BYTES]; struct vfs_table *t; unsigned g;
         e=guest_string(d,f->ds,f->dx,path); if (e) return e;
@@ -559,7 +565,7 @@ static int search(struct dos_file *d,struct dos_file_process *p,struct dos_file_
         for (unsigned i=0;i<DOS_FILE_SEARCHES;i++) {
             struct dos_file_cursor *old=&d->cursor[i];
             if (!old->used && !c) c=old;
-            if (old->used && !old->fcb && old->psp==p->psp && old->table==t && old->drive==g &&
+            if (old->used && !old->fcb && !old->lfn && old->psp==p->psp && old->table==t && old->drive==g &&
                 old->find.directory==find.directory && old->find.ro_directory==find.ro_directory &&
                 old->find.generation==find.generation && old->find.attr_mask==find.attr_mask &&
                 !strncmp(old->find.pattern,find.pattern,sizeof(find.pattern))) {
@@ -571,7 +577,7 @@ static int search(struct dos_file *d,struct dos_file_process *p,struct dos_file_
             .psp=p->psp,.drive=(uint8_t)g,.find=find,.table=t};
     } else {
         if (fs_rd16(bytes)!=0x49df || fs_rd32(bytes+10)!=d->generation || fs_rd16(bytes+14)!=p->psp) return NO_MORE;
-        for (unsigned i=0;i<DOS_FILE_SEARCHES;i++) if (d->cursor[i].used && !d->cursor[i].fcb && d->cursor[i].id==fs_rd32(bytes+2) &&
+        for (unsigned i=0;i<DOS_FILE_SEARCHES;i++) if (d->cursor[i].used && !d->cursor[i].fcb && !d->cursor[i].lfn && d->cursor[i].id==fs_rd32(bytes+2) &&
             (d->cursor[i].nonce ^ (fs_rd32(bytes+16)*0x9e3779b1u))==fs_rd32(bytes+6) && d->cursor[i].psp==p->psp) { c=&d->cursor[i]; break; }
         if (!c) return NO_MORE;
         /* Each copied DTA has its own cursor position. The bounded live record
@@ -595,6 +601,7 @@ static int search(struct dos_file *d,struct dos_file_process *p,struct dos_file_
 }
 #include "dos_file_fcb.inc"
 #include "dos_file_nls.inc"
+#include "dos_file_lfn.inc"
 static __attribute__((noinline)) int handle_service(struct dos_file *d,struct dos_file_process *p,struct dos_file_frame *f) {
     unsigned ah=f->ax>>8,al=f->ax&255; int e=0; char path[FS_PATH_BYTES],native[FS_PATH_BYTES];
     struct vfs_table *t=0; unsigned g=0; struct fat_entry ent;
@@ -872,6 +879,7 @@ static int service(struct dos_file *d,struct dos_file_process *p,struct dos_file
         int status=fcb_service(d,p,f); d->adapter_depth--; return status; }
     if (ah==0x29) return fcb_parse(d,p,f);
     if (ah==0x65 || ah==0x66 || ah==0x38) return nls_service(d,p,f);
+    if (ah==0x71) return lfn_service(d,p,f);
     return handle_service(d,p,f);
 }
 static void clear_requests(struct dos_file *d) {
@@ -992,6 +1000,9 @@ enum dos_file_result dos_file_dispatch(struct dos_file *d,struct dos_file_frame 
     /* Device transfers enter the guest driver in the original interrupt frame. */
     struct dos_file_process *p=process(d,d->selected);
     bool chain=!dos_file_serves(vector,f->ax);
+    /* The Win16 host serves the Windows 9x LFN search/volume calls itself; a
+     * V86/DPMI guest reaches them through the IFS, so they stay chained there. */
+    if (chain && origin==DOS_FILE_HOST && vector==0x21 && lfn_served(f->ax)) chain=false;
     if (vector==0x21 && ((f->ax>>8)==0x69 || f->ax==0x440d || f->ax==0x4411)) {
         unsigned minor=f->cx&255;
         unsigned drive=f->ax==0x440d && (minor==0x4b || minor==0x6b) ? f->bx>>8 : f->bx&255;

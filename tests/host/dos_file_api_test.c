@@ -1079,6 +1079,7 @@ static bool protected_check(void *arg,uint16_t selector,uint16_t offset,size_t b
     (void)arg;
     return selector!=0x87 || (offset<=0x200 && bytes<=0x200u-offset && !(write&&protected_readonly));
 }
+#include "dos_file_lfn_win16_test.inc"
 static void protected_file_tests(void) {
     setup();bridge.protected_address=protected_address;bridge.protected_check=protected_check;
     strcpy((char *)guest+0x50020,"C:\\W16FILE.DAT");
@@ -1098,7 +1099,7 @@ int main(int argc,char **argv) {
         unified_drive_tests(true); device.logical=false; unified_drive_tests(true);
         assert(!blk_request_pool_host_cleanup()); assert(!allocations_live); fflush(stdout); return 0;
     }
-    if(argc==2 && !strcmp(argv[1],"--win16")){protected_file_tests();return 0;}
+    if(argc==2 && !strcmp(argv[1],"--win16")){protected_file_tests();win16_lfn_tests();assert(!blk_request_pool_host_cleanup());assert(!allocations_live);return 0;}
     bool continuation=argc==2 && !strcmp(argv[1],"--continuation");
     setup(); resident_allocations=1; frame_tests(); state_tests(); mutation_tests(); sharing_tests(); search_tests(); device_tests(); error_tests(continuation); wait_tests(); trace_tests(); CHECK(aborts==1); teardown();
     if (!continuation) {
