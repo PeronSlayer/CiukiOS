@@ -383,21 +383,21 @@ STUB_GENERATOR = Path(__file__).resolve()
 # Internet Explorer 4/5 WININET.DLL that game CDs ship delay-loads the
 # CRYPT32 certificate store for HTTPS: no store, no certificate.
 MEDIA_STUBS = {
-    # fx-inst-engines: Ghost Installer 3.x's GIShell.exe (run by its setup) imports the IE4+ URLMON
-    # security and zone manager factories statically; the stub's E_NOTIMPL as for its other entries.
-    'urlmon.dll': {n: 'E_NOTIMPL' for n in ('CoInternetCreateSecurityManager', 'CoInternetCreateZoneManager')},
     'crypt32.dll': {**{n: 'NULL' for n in ('CertDuplicateCertificateContext', 'CertFindCertificateInStore',
                                            'CertFindRDNAttr', 'CertOpenSystemStoreA', 'CertRDNValueToStrA')},
                     **{n: 'FALSE' for n in ('CertCloseStore', 'CertControlStore',
                                             'CertGetCertificateContextProperty',
                                             'CertSetCertificateContextProperty', 'CryptDecodeObject')}},
-    # fx-wormsauto: the Macromedia Flash Player ActiveX control (SWFlash.ocx,
-    # installed by the Worms Armageddon CD's Shockwave setup) imports these
-    # URLMON entries statically; without them the control never loads, so
-    # neither its DllRegisterServer nor its hosting can run. There is no URL
-    # moniker engine (contract N6): both fail as Wine 10.0's urlmon does for an
-    # unsupported request (E_NOTIMPL), and a local movie needs neither.
-    'urlmon.dll': {n: 'E_NOTIMPL' for n in ('HlinkSimpleNavigateToMoniker', 'RegisterBindStatusCallback')},
+    # One URLMON entry (a second key in the literal silently replaced the first: fx-gap61 G7, the merge of
+    # two lanes left Ghost Installer's GIShell.exe without its factories). There is no URL moniker engine
+    # (contract N6): every entry fails as Wine 10.0's urlmon does for an unsupported request (E_NOTIMPL).
+    #  - fx-inst-engines: Ghost Installer 3.x's GIShell.exe (run by its setup) imports the IE4+ URLMON
+    #    security and zone manager factories statically.
+    #  - fx-wormsauto: the Macromedia Flash Player ActiveX control (SWFlash.ocx, installed by the Worms
+    #    Armageddon CD's Shockwave setup) imports these entries statically; without them the control never
+    #    loads, so neither its DllRegisterServer nor its hosting can run; a local movie needs neither.
+    'urlmon.dll': {n: 'E_NOTIMPL' for n in ('CoInternetCreateSecurityManager', 'CoInternetCreateZoneManager',
+                                            'HlinkSimpleNavigateToMoniker', 'RegisterBindStatusCallback')},
 }
 
 

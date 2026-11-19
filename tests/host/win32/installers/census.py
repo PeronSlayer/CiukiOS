@@ -100,6 +100,9 @@ FAMILIES = {
 # dialog mnemonic, '!' is Escape). A family whose wizard has a non-default page (a licence to accept,
 # a Cancel default) lists its sequence here; the others run on Enter alone.
 ANSWERS = {'inno-4': '.NA_NNNNIIFFF', 'inno-5': '.NA_NNNNIIFFF', 'winzipse-ut': 'NNNIFF', 'blizzard-sc': 'A.N!!!',
+           # fx-gap61 G7: the IExpress extractor's licence page holds a read-only multiline edit with the focus, which keeps
+           # Enter on Windows too: the user accepts with the "Yes" button (&Yes)
+           'dx9c': 'Y',
            # Ghost Installer's skinned wizard: language, welcome, readme; on the licence page Tab to "Yes, I agree"
            # and Space; then destination, setup type, program group, ready, finish (Enter each).
            'ghost-studio': '...~_..........'}
@@ -323,6 +326,8 @@ class _Case(unittest.TestCase):
 ORDER = ('not-run', 'started', 'ui', 'copied', 'completed')
 POLL, SCAN = 0.25, 2.0      # seconds between exit checks / between stage evaluations
 CAP_FACTOR = 6              # wall-clock cap of an unbounded wait = CAP_FACTOR x the family's seconds
+CAP_MAX = 1800              # ... and never more than half an hour (a hung installer never holds the suite)
+PRODUCT_IDLE = 20           # seconds without progress after the setup exited 0: what still runs is the installed product
 TICKS = os.sysconf('SC_CLK_TCK')
 
 
@@ -375,16 +380,18 @@ def live_stage(service, test_is5boot):
     return stage, (len(children), lines, files, cpu)
 
 
-def wait_for(service, test_is5boot, began, limit, until=None, seconds=None):
+def wait_for(service, test_is5boot, began, limit, until=None, seconds=None, ok=(0,)):
     """Wait for the installer; return why it stopped: `exit` (every process ended),
-    `marker` (stage `until` reached), `stall` (no progress for `limit` seconds) or `cap`.
+    `marker` (stage `until` reached), `product` (the setup exited with a success code and what still runs
+    made no progress for PRODUCT_IDLE seconds: the program its last page launched, "Run NSIS"),
+    `stall` (no progress for `limit` seconds) or `cap`.
 
     `seconds` is the old fixed deadline (local diagnosis, --seconds=N). Without it
     the wait ends on stage markers: a loaded host only makes the run longer, it
     cannot lower the stage the way a time-limited count did."""
     limit = max(limit, 60)   # a stall needs a minute without progress at least
-    last, changed, scanned = None, time.monotonic(), 0.0
-    cap = began + (seconds or limit * CAP_FACTOR)
+    last, changed, scanned, ended = None, time.monotonic(), 0.0, None
+    cap = began + (seconds or min(limit * CAP_FACTOR, CAP_MAX))
     while True:
         now = time.monotonic()
         if all(c.process.poll() is not None for c in list(service.children)):
@@ -396,8 +403,13 @@ def wait_for(service, test_is5boot, began, limit, until=None, seconds=None):
             stage, signature = live_stage(service, test_is5boot)
             if until and until != 'completed' and rank(stage) >= rank(until):
                 return 'marker'
+            children = list(service.children)
+            if ended is None and children and children[0].process.poll() in ok:
+                ended = now   # the setup's own process ended by itself
             if signature != last:
                 last, changed = signature, now
+            elif ended is not None and now - max(changed, ended) >= PRODUCT_IDLE:
+                return 'product'
             elif now - changed >= limit:
                 return 'stall'
         time.sleep(POLL)
@@ -464,8 +476,19 @@ def run_one(name, seconds=None, options=None, until=None):
                                       'C:\\WINDOWS\\SYSTEM\\msiexec.exe /i "D:\\' + entry + '"', 'D:\\')
             else:
                 child = service.start('D:\\' + entry, '"D:\\' + entry + '"' + COMMAND_SUFFIX.get(name, ''), 'D:\\')
-            result['wait'] = wait_for(service, test_is5boot, began, limit, until, seconds)
+            result['wait'] = wait_for(service, test_is5boot, began, limit, until, seconds, EXIT_OK.get(name, (0,)))
             result['seconds'] = round(time.monotonic() - began, 1)
+            if result['wait'] == 'product':
+                # The setup ended by itself; the process left is the installed program its last page started (it
+                # runs for ever, like a game or a menu). Counted, then ended, so the run reads as the setup's own.
+                alive = [c for c in list(service.children) if c.process.poll() is None]
+                result['product'] = {'running': len(alive)}
+                for c in alive:
+                    c.process.kill()
+                for c in alive:
+                    deadline = time.monotonic() + 10
+                    while c.process.poll() is None and time.monotonic() < deadline:
+                        time.sleep(0.1)
             trace_file = os.environ.get('CIUKI_CENSUS_TRACE')
             if trace_file:
                 # Local diagnosis only: every served request of every process

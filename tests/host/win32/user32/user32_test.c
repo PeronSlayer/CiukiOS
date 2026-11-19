@@ -6180,6 +6180,9 @@ static void test_scroll_hint(void)
    * coordinates. The logical-unit reading scrolled 12 device rows here. */
   for (int y=0;y<ch;y++) w32_put32(px+(size_t)(cy+y)*pitch+(size_t)cx*4,0x20000u+(DWORD)y);
   ui_kernel_pause(20);u32_flush_now();
+  /* block-scope prototypes: the dialogs harness includes this file before it declares them */
+  extern HANDLE W32API GetModuleHandleA(const char *);
+  extern void *W32API GetProcAddress(HANDLE, const char *);
   HANDLE gdi=GetModuleHandleA("gdi32.dll");
   int (W32API *map_mode)(HDC,int)=gdi ? (void *)GetProcAddress(gdi,"SetMapMode") : 0;
   BOOL (W32API *window_ext)(HDC,int,int,void *)=gdi ? (void *)GetProcAddress(gdi,"SetWindowExtEx") : 0;

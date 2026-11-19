@@ -14,16 +14,16 @@
    "source": "legacy/local/installers/inno-4",
    "entry": "isetup-4.2.7.exe",
    "case": "acc-installer-inno4",
-   "floor": "ui",
+   "floor": "completed",
    "gate": "completed",
    "advances": [
     "fx-inst-engines",
     "fx-inst-shellreboot"
    ],
    "measured": {
-    "stage": "ui",
-    "seconds": 240.2,
-    "base": "740e66d3a"
+    "stage": "completed",
+    "seconds": null,
+    "base": "efe73e7d0"
    }
   },
   "inno-5": {
@@ -31,16 +31,16 @@
    "source": "legacy/local/installers/inno-5",
    "entry": "isetup-5.2.3.exe",
    "case": "acc-installer-inno5",
-   "floor": "ui",
+   "floor": "completed",
    "gate": "completed",
    "advances": [
     "fx-inst-engines",
     "fx-inst-shellreboot"
    ],
    "measured": {
-    "stage": "ui",
-    "seconds": 240.1,
-    "base": "740e66d3a"
+    "stage": "completed",
+    "seconds": null,
+    "base": "efe73e7d0"
    }
   },
   "nsis-2": {
@@ -48,16 +48,16 @@
    "source": "legacy/local/installers/nsis-2",
    "entry": "nsis-2.46-setup.exe",
    "case": "acc-installer-nsis2",
-   "floor": "copied",
+   "floor": "completed",
    "gate": "completed",
    "advances": [
     "fx-inst-engines",
     "fx-inst-shellreboot"
    ],
    "measured": {
-    "stage": "copied",
-    "seconds": 240.0,
-    "base": "740e66d3a"
+    "stage": "completed",
+    "seconds": 315.3,
+    "base": "efe73e7d0"
    }
   },
   "wise-32": {
@@ -65,15 +65,15 @@
    "source": "legacy/local/installers/wise-python22",
    "entry": "Python-2.2.exe",
    "case": "acc-installer-wise32",
-   "floor": "ui",
+   "floor": "completed",
    "gate": "completed",
    "advances": [
     "fx-inst-engines"
    ],
    "measured": {
-    "stage": "ui",
-    "seconds": 300.0,
-    "base": "740e66d3a"
+    "stage": "completed",
+    "seconds": 96.1,
+    "base": "efe73e7d0"
    }
   },
   "wise-uplink": {
@@ -97,15 +97,15 @@
    "source": "legacy/local/installers/msi-redist",
    "entry": "instmsia.exe",
    "case": "acc-installer-msi20",
-   "floor": "ui",
+   "floor": "completed",
    "gate": "completed",
    "advances": [
     "fx-inst-engines"
    ],
    "measured": {
-    "stage": "ui",
-    "seconds": 7.6,
-    "base": "740e66d3a"
+    "stage": "completed",
+    "seconds": 14.5,
+    "base": "efe73e7d0"
    }
   },
   "msi-python24": {
@@ -129,15 +129,15 @@
    "source": "legacy/local/installers/vb6-runtime",
    "entry": "vbrun60sp6.exe",
    "case": "acc-installer-vb6-runtime",
-   "floor": "started",
+   "floor": "completed",
    "gate": "completed",
    "advances": [
     "fx-inst-engines"
    ],
    "measured": {
-    "stage": "started",
-    "seconds": 3.8,
-    "base": "740e66d3a"
+    "stage": "completed",
+    "seconds": 15.1,
+    "base": "efe73e7d0"
    }
   },
   "dx81": {
@@ -421,7 +421,12 @@
    "gate": "completed",
    "advances": [
     "fx-inst-engines"
-   ]
+   ],
+   "measured": {
+    "stage": "completed",
+    "seconds": null,
+    "base": "efe73e7d0"
+   }
   },
   "gentee": {
    "family": "Gentee installer",
@@ -565,6 +570,13 @@
    "gate": "completed",
    "twin": "test_installer_media.Win16WinExecTests.test_winexec_of_a_batch_reaches_createprocess",
    "qemu_only": "the DOS Box and the batch itself (the hosted Win16 harness records the launch of the quoted full path and exits 0 without waiting)"
+  },
+  "wizard-thread": {
+   "family": "Wizard worker thread: cross-thread SendMessage ends the wizard (authored dlgthread.exe, fx-gap61 G7)",
+   "case": "acc-installer-wizard-thread",
+   "floor": "completed",
+   "gate": "completed",
+   "twin": "test_dlgthread.WizardThreadTests.test_the_wizard_ends_from_the_last_message_of_its_worker_thread"
   }
  }
 }

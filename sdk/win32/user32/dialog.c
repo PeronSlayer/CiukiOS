@@ -1232,6 +1232,26 @@ BOOL u32_dialog_control_key(HWND h, UINT vk, BOOL wants_return) {
   }
   return 0;
 }
+/* fx-gap61 G7 (W32-5): the dialog that receives the commands and the focus
+ * changes IsDialogMessage generates. A child dialog with DS_CONTROL does not
+ * keep them: they go to the first ancestor that is not DS_CONTROL, or whose
+ * parent is not a dialog (Wine 10.0 dlls/user32/dialog.c
+ * DIALOG_FindMsgDestination: "undocumented behaviour"). A wizard page that
+ * is a DS_CONTROL dialog (the NSIS InstallOptions pages, whose own message loop
+ * calls IsDialogMessage(page) first and the wizard second) then reaches the
+ * wizard's default button and tab order: Enter finishes the Finish page. */
+static HWND message_destination(HWND dlg) {
+  for (UINT depth = 0; depth < U32_WINDOWS; depth++) {
+    struct u32_window *w = u32_window(dlg);
+    if (!w || !(w->style & DS_CONTROL))
+      break;
+    HWND parent = GetParent(dlg);
+    if (!parent || !dialog(parent))
+      break;
+    dlg = parent;
+  }
+  return dlg;
+}
 BOOL W32API IsDialogMessageA(HWND dlg, MSG *msg) {
   U32_GUARD;
   if (!msg || !IsWindow(dlg))
@@ -1239,6 +1259,7 @@ BOOL W32API IsDialogMessageA(HWND dlg, MSG *msg) {
   if (msg->hwnd != dlg && !IsChild(dlg, msg->hwnd))
     return 0;
   if(u32_property_sheet_key(dlg,msg)) return 1;
+  dlg = message_destination(dlg);
   UINT m = msg->message;
   if (m == WM_KEYDOWN || m == WM_CHAR || m == WM_SYSCHAR) {
     HWND target = msg->hwnd;

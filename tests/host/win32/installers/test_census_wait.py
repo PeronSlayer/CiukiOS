@@ -164,6 +164,43 @@ class WaitTests(unittest.TestCase):
         self.assertEqual(why, 'cap')
         self.assertGreaterEqual(seconds, 100 * census.CAP_FACTOR)
 
+    def test_the_program_the_last_page_launched_does_not_hold_the_run(self):
+        """fx-gap61 G7: NSIS's Finish page starts the installed program ("Run NSIS"); the setup itself exits 0
+        and the program runs for ever. Once the setup ended with a success code and nothing moves for
+        PRODUCT_IDLE seconds the run ends as `product`, not after the family's stall limit."""
+        child = self.service.children[0]
+        self.service.install()
+        self.service.children.append(Child())
+
+        def hook(seconds):
+            if seconds >= 30:
+                child.process.finish(0)
+        why, seconds = self.wait(limit=240, hook=hook)
+        self.assertEqual(why, 'product')
+        self.assertTrue(30 + census.PRODUCT_IDLE <= seconds < 30 + census.PRODUCT_IDLE + 15, seconds)
+
+    def test_a_product_that_keeps_working_is_not_cut_off(self):
+        """A setup that hands the install to a child engine and exits (progress continues) is not a product."""
+        child, engine = self.service.children[0], Child()
+        self.service.children.append(engine)
+
+        def hook(seconds):
+            engine.log += 'record\n'
+            if seconds >= 30:
+                child.process.finish(0)
+            if seconds >= 200:
+                engine.process.finish(0)
+        self.assertEqual(self.wait(limit=240, hook=hook)[0], 'exit')
+
+    def test_a_failed_setup_is_not_a_product_run(self):
+        child = self.service.children[0]
+        self.service.children.append(Child())
+
+        def hook(seconds):
+            if seconds >= 30:
+                child.process.finish(1)
+        self.assertEqual(self.wait(limit=240, hook=hook)[0], 'stall')
+
     def test_new_files_count_as_progress(self):
         count = [0]
 
@@ -187,9 +224,11 @@ class WaitTests(unittest.TestCase):
 
 class FamilyTableTests(unittest.TestCase):
     def test_every_family_wait_cap_is_bounded(self):
-        # The longest cap (a family of 300 s) is half an hour: a hung installer never holds the suite.
-        longest = max(limit for *_, limit in census.FAMILIES.values())
-        self.assertLessEqual(longest * census.CAP_FACTOR, 1800)
+        # A hung installer never holds the suite: the cap of every family is at most half an hour
+        # (a family of 600 s, the IKernel demo, is 6 x 600 s clipped to CAP_MAX).
+        self.assertEqual(census.CAP_MAX, 1800)
+        for name, (*_, limit) in census.FAMILIES.items():
+            self.assertLessEqual(min(max(limit, 60) * census.CAP_FACTOR, census.CAP_MAX), 1800, name)
 
 
 if __name__ == '__main__':

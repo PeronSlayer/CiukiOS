@@ -326,6 +326,8 @@ MSI_CHECKS = ('stage-source', 'create-database', 'create-tables', 'insert-rows',
               'folder-removed', 'registry-removed', 'arp-removed', 'uninstall-action')
 MSI_REPORT_BYTES = ''.join('OK %s\r\n' % c for c in MSI_CHECKS).encode() + b'DONE 0\r\n'
 MSI_REPORT = {'size': len(MSI_REPORT_BYTES), 'sha256': hashlib.sha256(MSI_REPORT_BYTES).hexdigest()}
+# C:\WINDOWS\TEMP\DLGTHREAD.TXT of dlgthread.exe when the wizard ended through its worker thread's messages.
+WIZARD_REPORT = b'OK 7 1\r\n'
 
 
 # C:\WINDOWS\TEMP\COMPAT.LOG of compat.exe <mode> (tests/win32/fixtures/installers/compat.c) when every
@@ -412,6 +414,14 @@ def build(record=None):
     cases.append(compat_case(a['dos-pipe'], 'dospipe',
                              'A DOS program started from a Win32 program with redirected standard handles on anonymous pipes: its input comes back as its output, exit code 5',
                              middle=[dos_run_step('dos-run-stdio', 1, 1)]))
+    cases.append(authored_case(
+        a['wizard-thread']['case'], a['wizard-thread'], 'D:\\WIZARD\\DLGTHREAD.EXE', 'DLGTHREAD.EXE', wizard_pages=False,
+        title='A wizard whose worker thread ends it: cross-thread SendMessage to a page, the page handler moves the wizard on, EndDialog',
+        disk={'files': [{'path': 'C:\\WINDOWS\\TEMP\\DLGTHREAD.TXT', 'size': len(WIZARD_REPORT),
+                         'sha256': hashlib.sha256(WIZARD_REPORT).hexdigest()}], 'menu_links': False},
+        note='dlgthread.exe (tests/win32/fixtures/installers/dlgthread.c) is the NSIS 2.x / Wise shape: DialogBox(wizard), a page created in '
+             'WM_INITDIALOG, a worker thread that SendMessage()s progress and WM_USER+4 to the page, whose handler SendMessage()s the wizard '
+             '(WM_USER+8) and the wizard DestroyWindow()s the page and EndDialog(7)s; DLGTHREAD.TXT holds "OK 7 1" and the process exits 0.'))
     w = a['win16-winexec-pe']
     cases.append(authored_case(
         w['case'], w, 'D:\\WIN16\\WINEXEC.EXE', 'CHILD16.EXE', wizard_pages=False,

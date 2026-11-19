@@ -291,14 +291,14 @@ authored rows have no census measurement: their evidence is the host twin and th
 <!-- census-stages:begin -->
 | id | family | floor | measured | gate | advanced by | acceptance case |
 | --- | --- | --- | --- | --- | --- | --- |
-| inno-4 | Inno Setup 4.2 | ui | ui (240.2 s) | completed | fx-inst-engines, fx-inst-shellreboot | `acc-installer-inno4` |
-| inno-5 | Inno Setup 5.2 | ui | ui (240.1 s) | completed | fx-inst-engines, fx-inst-shellreboot | `acc-installer-inno5` |
-| nsis-2 | NSIS 2.46 | copied | copied (240.0 s) | completed | fx-inst-engines, fx-inst-shellreboot | `acc-installer-nsis2` |
-| wise-32 | Wise Installation System 32-bit | ui | ui (300.0 s) | completed | fx-inst-engines | `acc-installer-wise32` |
+| inno-4 | Inno Setup 4.2 | completed | completed | completed | fx-inst-engines, fx-inst-shellreboot | `acc-installer-inno4` |
+| inno-5 | Inno Setup 5.2 | completed | completed | completed | fx-inst-engines, fx-inst-shellreboot | `acc-installer-inno5` |
+| nsis-2 | NSIS 2.46 | completed | completed (315.3 s) | completed | fx-inst-engines, fx-inst-shellreboot | `acc-installer-nsis2` |
+| wise-32 | Wise Installation System 32-bit | completed | completed (96.1 s) | completed | fx-inst-engines | `acc-installer-wise32` |
 | wise-uplink | Wise Installation System 32-bit (game) | ui | ui (300.1 s) | completed | fx-inst-engines | `acc-installer-wise-uplink` |
-| msi-20 | Windows Installer 2.0 redistributable (IExpress + MSI) | ui | ui (7.6 s) | completed | fx-inst-engines | `acc-installer-msi20` |
+| msi-20 | Windows Installer 2.0 redistributable (IExpress + MSI) | completed | completed (14.5 s) | completed | fx-inst-engines | `acc-installer-msi20` |
 | msi-python24 | Windows Installer package (Python 2.4, 2004) | ui | ui (29.8 s) | completed | fx-inst-ikernel | `acc-installer-msi-python24` |
-| vb6-runtime | IExpress (VB6 SP6 runtime, advpack INF) | started | started (3.8 s) | completed | fx-inst-engines | `acc-installer-vb6-runtime` |
+| vb6-runtime | IExpress (VB6 SP6 runtime, advpack INF) | completed | completed (15.1 s) | completed | fx-inst-engines | `acc-installer-vb6-runtime` |
 | dx81 | DirectX 8.1 redistributable (WinZip SE + DXSETUP) | ui | ui (22.3 s) | completed | fx-inst-dxredist | `acc-installer-dx81` |
 | dx9c | DirectX 9.0c redistributable (IExpress + DXSETUP) | ui | ui (300.1 s) | completed | fx-inst-dxredist | `acc-installer-dx9c` |
 | is5-pe | InstallShield 5.x PE stub (game demo) | ui | ui (300.0 s) | completed | fx-inst-ikernel | `acc-installer-is5` |
@@ -317,7 +317,7 @@ authored rows have no census measurement: their evidence is the host twin and th
 | blizzard-sc | Blizzard CD setup | ui | ui (240.0 s) | completed | fx-inst-engines | `acc-installer-blizzard-sc` |
 | setupfactory-5 | Setup Factory 5 (irsetup) | completed | - | completed | fx-inst-engines | `acc-installer-setupfactory-5` |
 | setupfactory-6 | Setup Factory 6 (irsetup) | ui | - | completed | fx-inst-engines | `acc-installer-setupfactory-6` |
-| ghost-studio | Ghost Installer Studio demo setup | completed | - | completed | fx-inst-engines | `acc-installer-ghost-studio` |
+| ghost-studio | Ghost Installer Studio demo setup | completed | completed | completed | fx-inst-engines | `acc-installer-ghost-studio` |
 | gentee | Gentee installer | completed | - | completed | fx-inst-engines | `acc-installer-gentee` |
 | is5-ne-worms | InstallShield 5 NE stub (Worms CD, fx-wormsauto) | not-run | not-run | completed | fx-inst-win16, fx-wormsauto | `acc-installer-is5-worms` |
 | is3-16 | InstallShield 3 16-bit self-extracting | not-run | not-run | completed | fx-inst-win16 | `acc-installer-is3` |
@@ -334,6 +334,7 @@ authored rows have no census measurement: their evidence is the host twin and th
 | dos-from-win32 (authored) | DOS programs started from Win32: EXE exit code, BAT, command.com /c (authored compat.exe dos, fx-dosfromwin) | completed | QEMU only | completed | - | `acc-installer-dos-from-win32` |
 | dos-pipe (authored) | DOS program with redirected standard handles from Win32 (authored compat.exe dospipe, PIPE.EXE, fx-dosfromwin part 6 (d)) | completed | QEMU only | completed | - | `acc-installer-dos-pipe` |
 | win16-winexec-bat (authored) | Win16 setup that WinExecs a DOS batch (authored winexec16.exe bat, SETUPW.BAT, Open Watcom 1.9, fx-dosfromwin part 6 (e)) | completed | host twin (+ QEMU: the DOS Box and the batch itself (the hosted Win16 harness records the launch of the quoted full path and exits 0 without waiting)) | completed | - | `acc-installer-win16-winexec-bat` |
+| wizard-thread (authored) | Wizard worker thread: cross-thread SendMessage ends the wizard (authored dlgthread.exe, fx-gap61 G7) | completed | host twin | completed | - | `acc-installer-wizard-thread` |
 <!-- census-stages:end -->
 
 ### Measured at the base of this lane (H1, 2026-11-18, commit 740e66d3a, lanes 1 and 5 merged)

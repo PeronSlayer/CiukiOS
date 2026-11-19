@@ -120,12 +120,24 @@ class EngineCompletionTests(unittest.TestCase):
     def test_inno_setup_4_installs_creates_shortcuts_and_uninstalls(self):
         """Needs: the window class table beyond 64 classes (Delphi), RegCreateKeyEx under a parent handle opened
         without KEY_CREATE_SUB_KEY, and IsBadWritePtr of a stack buffer (SHFOLDER's SHGetFolderPathA)."""
-        result = self.completed('inno-4', 240, leftovers=1)
+        result = self.completed('inno-4', None, leftovers=1)   # its last page starts the compiler: the census ends it (`product`)
         self.assertGreaterEqual(result['written']['links'], 1, result)
 
     def test_inno_setup_5_installs_creates_shortcuts_and_uninstalls(self):
-        result = self.completed('inno-5', 240)
+        result = self.completed('inno-5', None)   # same: the finish page launches the installed program
         self.assertGreaterEqual(result['written']['links'], 1, result)
+
+    def test_nsis_2_installs_through_its_wizard_and_uninstalls(self):
+        """fx-gap61 G7 (W32-5): NSIS 2.x runs the sections in a thread that reports with cross-thread SendMessage and
+        ends the wizard with WM_NOTIFY_INSTPROC_DONE (H1 answered every cross-thread send with error 1400, so the
+        wizard sat on "Installing" for ever), and its InstallOptions Finish page is a DS_CONTROL child dialog whose
+        own message loop needs IsDialogMessage to hand Enter to the wizard's Finish button (Wine 10.0
+        DIALOG_FindMsgDestination). The Finish page starts the installed program ("Run NSIS"), which the census
+        counts and ends once the setup exited 0 and nothing moves."""
+        result = self.completed('nsis-2', None)
+        self.assertEqual(result['written']['links'], 2, result)
+        self.assertEqual(result['product'], {'running': 1}, result)
+        self.assertEqual(result['processes'][0]['exit'], 0, result)
 
     def test_wise_32_installs_and_uninstalls(self):
         result = self.completed('wise-32', 300)
@@ -201,6 +213,15 @@ class EngineCompletionTests(unittest.TestCase):
         test_instengines.py for the loader convention)."""
         result = self.completed('vb6-runtime', 120, uninstall=False)
         self.assertGreaterEqual(result['written']['system_files'], 1, result)
+
+    def test_iexpress_windows_installer_20_redistributable_completes(self):
+        """fx-gap61 G7: instmsia.exe is an IExpress package (wextract) that extracts its cabinet and runs the Windows
+        Installer 2.0 engine setup; wextract's worker thread reports with cross-thread SendMessage, which H1 refused
+        (error 1400): the package stopped at its first box with exit 87. It completes: both processes exit 0 and the
+        engine files land in the system folder."""
+        result = self.completed('msi-20', 120, uninstall=False)
+        self.assertGreaterEqual(result['written']['system_files'], 1, result)
+        self.assertEqual([p['exit'] for p in result['processes']], [0, 0], result)
 
 
 if __name__ == '__main__':
