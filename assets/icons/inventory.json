@@ -2126,6 +2126,17 @@
     "status": "retained"
   },
   {
+    "icon": "audio-input-microphone",
+    "object": "apps/desktop/shell.c:audio-input-microphone",
+    "previous": "audio-input-microphone",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
     "icon": "audio-volume-high",
     "object": "apps/desktop/shell.c:audio-volume-high",
     "previous": "audio-volume-high",
