@@ -429,8 +429,12 @@ enum desk_opcode {
      * profile identity is independent of the actual executable's FAT alias.
      * It may then append u32 explicit physical working-directory length +
      * ASCII bytes (1..96). The command and directory are physical DOS paths,
-     * never DFV2 guest drive aliases. Earlier packet extents remain valid;
-     * older peers reject the longer extent instead of discarding Start in. */
+     * never DFV2 guest drive aliases, unless flags has DESK_DOS_MODE_GUEST
+     * (fx-gap61 DOS-9): then they are the DOS window's own paths (C: the
+     * user's CiukiDOS drive, D: this computer's C:), a program kept on the
+     * CiukiDOS drive, which CiukiDOS mode serves as its own drive letter.
+     * Earlier packet extents remain valid; older peers reject the longer
+     * extent (and the new flag) instead of discarding them. */
     DESK_DOS_MODE = 100,
     /* Native v2, own window only, 8 bytes/no fds: DESK_NATIVE_* flags. */
     DESK_SET_WINDOW_FLAGS = 101,
@@ -633,6 +637,7 @@ _Static_assert((DESK_OWNED_STYLES&(DESK_V3_POPUP_BITS|DESK_V3_DESKTOP|DESK_V3_TO
 #define DESK_DOS_EXCLUSIVE 2u
 #define DESK_DOS_FLAGS 3u
 #define DESK_DOS_MODE_WARN 1u
+#define DESK_DOS_MODE_GUEST 2u /* fx-gap61 DOS-9: DOS-window paths */
 enum desk_clip_op { DESK_CLIP_QUERY = 1, DESK_CLIP_EMPTY, DESK_CLIP_PUT, DESK_CLIP_CLOSE,
                     DESK_CLIP_GET, DESK_CLIP_WATCH, DESK_CLIP_REGISTER, DESK_CLIP_NAME, DESK_CLIP_OPEN, DESK_CLIP_RELEASE, DESK_CLIP_DISPLAY, DESK_CLIP_DISPLAY_REPLY };
 enum desk_clip_kind { DESK_CLIP_REPLY = 1, DESK_CLIP_RENDER, DESK_CLIP_CHANGED, DESK_CLIP_DESTROY, DESK_CLIP_DISPLAY_EVENT };

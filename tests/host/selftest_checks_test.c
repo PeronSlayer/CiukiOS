@@ -232,6 +232,16 @@ static struct storage fake_storage;
 static struct fat_volume *fake_c = (struct fat_volume *)&fake_storage;
 static unsigned opens;
 struct storage *storage_get(void) { return &fake_storage; }
+/* fx-gap61 dos.mode: the T23 profile's installed CiukiDOS mode payload. */
+static int dos_mode_case;   /* 0 good, 1 armed selector, 2 sector mismatch, 3 missing driver */
+int dosvm_dos_mode_probe(struct dosvm_dos_mode_probe *p)
+{
+    memset(p, 0, sizeof(*p));
+    if (!t23) return -5;
+    p->kernel_bytes = 71812; p->selector = dos_mode_case == 1 ? 2 : 1; p->runs = 3; p->lba = 2049024;
+    p->match = dos_mode_case != 2; p->missing = dos_mode_case == 3 ? 1u << 4 : 0;
+    return 0;
+}
 int vfs_table_init(struct vfs *v, struct vfs_table *t, unsigned drive) { (void)v; (void)t; CHECK(drive == 2); return 0; }
 void vfs_table_destroy(struct vfs_table *t) { (void)t; }
 /* fx-selftest2: C: as the canonical image ships it, in part: the largest
@@ -1037,7 +1047,7 @@ static void run_trial(const char *folder)
         CHECK(listed || r2[i].status != SELFTEST_FAIL);
     }
     CHECK(s.failed == ARRAY_SIZE(basics));
-    CHECK(strstr(log_text, "Self-test complete: 30 passed, 8 failed, 2 skipped\n"));
+    CHECK(strstr(log_text, "Self-test complete: 31 passed, 8 failed, 2 skipped\n"));
     printf("t23 trial 74f361b1: %u passed, %u failed, %u skipped\n", s.passed, s.failed, s.skipped);
     if (folder) {
         char path[512];
@@ -1059,9 +1069,23 @@ static void test_basics_dos(void)
     puts("fx-selftest2 basics: DOS file path after a DOS VM run");
 }
 
+/* fx-gap61 DOS-9: dos.mode on the T23 profile and each refusal. */
+static void test_dos_mode(void)
+{
+    desktop_machine(); dos_mode_case = 0;
+    EXPECT("dos.mode", SELFTEST_PASS, 0);
+    CHECK(strstr(log_text, "PASS dos.mode ") && strstr(log_text, " payload_missing=0x0 kernel_bytes=71812 selector=disarmed map_error=0 lba=2049024 runs=3 match=1"));
+    desktop_machine(); dos_mode_case = 1; EXPECT("dos.mode", SELFTEST_FAIL, "selector_armed");
+    desktop_machine(); dos_mode_case = 2; EXPECT("dos.mode", SELFTEST_FAIL, "physical_mismatch");
+    desktop_machine(); dos_mode_case = 3; EXPECT("dos.mode", SELFTEST_FAIL, "payload_missing");
+    machine(false); dos_mode_case = 0; EXPECT("dos.mode", SELFTEST_SKIP, "no_storage");
+    puts("fx-gap61 dos.mode: payload, one-shot selector and whole-disk sector map; refusals named");
+}
+
 int main(int argc, char **argv)
 {
     test_kdf_timing();
+    test_dos_mode();
     test_basics();
     run(false, false, argc > 1 ? argv[1] : 0);
     run(true, true, 0);

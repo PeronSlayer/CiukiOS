@@ -20,6 +20,7 @@
 
 #pragma weak display_selftest_info
 #pragma weak biosvm_video_state_snapshot
+#pragma weak dosvm_dos_mode_probe
 
 static struct dosvm *vm;
 static struct dosvm_key key;
@@ -290,4 +291,27 @@ void selftest_dos_return(void *ctx, const struct selftest_check *c, uint64_t unt
     if (exited && after.vms == baseline.vms && !left) selftest_set(r, SELFTEST_PASS, 0);
     else fail(r, forced ? "exit_forced" : !prompt ? "no_prompt" : after.vms != baseline.vms ? "vm_not_released" :
                  "overlay_left");
+}
+
+/* fx-gap61 DOS-9: what Restart in CiukiDOS mode needs here, without the
+ * reboot (selftest.h). The session itself is proven by a CiukiDOS mode
+ * restart on the machine (docs/validation/fx-gap61-dosmode.md). */
+void selftest_dos_mode(void *ctx, const struct selftest_check *c, uint64_t until, struct selftest_result *r)
+{
+    (void)ctx; (void)c; (void)until;
+    if (!dosvm_dos_mode_probe) { skip(r, "no_service"); return; }
+    struct dosvm_dos_mode_probe p;
+    int e = dosvm_dos_mode_probe(&p);
+    if (e == -5) { skip(r, "no_storage"); return; }   /* FS_EIO: the system volume is not mounted */
+    if (e) { selftest_figures(r, "error=%d", e); fail(r, "storage"); return; }
+    static const char *const selectors[] = { "malformed", "absent", "disarmed", "armed" };
+    selftest_figures(r, "payload_missing=0x%x kernel_bytes=%u selector=%s map_error=%d lba=%llu runs=%u match=%u",
+                     p.missing, p.kernel_bytes, selectors[p.selector + 1], p.map_error,
+                     (unsigned long long)p.lba, p.runs, p.match);
+    if (p.missing) fail(r, "payload_missing");
+    else if (p.selector < 0) fail(r, "selector_malformed");
+    else if (p.selector == 2) fail(r, "selector_armed");
+    else if (p.map_error) fail(r, "map_error");
+    else if (!p.match) fail(r, "physical_mismatch");
+    else selftest_set(r, SELFTEST_PASS, 0);
 }

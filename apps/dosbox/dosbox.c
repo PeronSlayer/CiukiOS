@@ -379,7 +379,9 @@ static int window_action(int action, uint32_t id, uint32_t generation, int fulls
  * simultaneously"). The desktop warns when the program asks it to, asks
  * every program to close (G3; a veto cancels) and starts the MS-DOS mode
  * session itself; this DOS Box ends without a VM. */
-static int dos_mode_request(int channel, const char *command, uint32_t warn,const char *directory)
+/* guest (fx-gap61 DOS-9): command and profile folder are this window's own
+ * paths (C: the CiukiDOS drive); the desktop maps them for CiukiDOS mode. */
+static int dos_mode_request(int channel, const char *command, uint32_t warn,const char *directory,int guest)
 {
     struct ciuki_message m;
     size_t n=strlen(command),k=strlen(window.profile.key),d=directory ? strlen(directory) : 0;
@@ -395,11 +397,11 @@ static int dos_mode_request(int channel, const char *command, uint32_t warn,cons
         desk_message(&m, DESK_DOS_MODE, (unsigned)length);
         desk_put32(m.data+16+n,k);memcpy(m.data+20+n,window.profile.key,k);
         if(d){desk_put32(m.data+20+n+k,(uint32_t)d);memcpy(m.data+24+n+k,directory,d);}
-        desk_put32(m.data+4, 1); desk_put32(m.data+8, warn ? DESK_DOS_MODE_WARN : 0);
+        desk_put32(m.data+4, 1); desk_put32(m.data+8, (warn ? DESK_DOS_MODE_WARN : 0)|(guest && n ? DESK_DOS_MODE_GUEST : 0));
         desk_put32(m.data+12, (uint32_t)n); memcpy(m.data+16, command, n);
         e=send_packet(channel, &m);
     }
-    fprintf(stderr,"dosbox: ms-dos mode requested warn=%u result=%d\n",warn ? 1u : 0u,e ? -errno : 0);
+    fprintf(stderr,"dosbox: ms-dos mode requested warn=%u guest=%d result=%d\n",warn ? 1u : 0u,guest && n ? 1 : 0,e ? -errno : 0);
     close(channel);
     return e ? 1 : 0;
 }
@@ -510,6 +512,30 @@ out:
     free(blank); close(surface); close(channel);
     return result;
 }
+/* fx-gap61 DOS-9 runtime check (fx-area-selftest, "dosbox --ciukidos-drive-check"):
+ * the export Restart in CiukiDOS mode makes of this user's CiukiDOS drive (the
+ * DOS Box C:), on this disk and with this user's data, then the image is
+ * dropped unread. One stderr record; exit 0 when both steps succeed. */
+/* The record the kernel call fills (host replays read it there). */
+void *dosbox_drive_check_record;
+static int drive_check(void)
+{
+    struct ciuki_dosvm_drive_image r; memset(&r,0,sizeof(r)); r.version=1; r.size=sizeof(r);
+    struct ciuki_dosvm_command c; memset(&c,0,sizeof(c));
+    c.version=CIUKI_DOSVM_VERSION; c.size=sizeof(c);
+    c.text.buffer=(uint32_t)(uintptr_t)&r; c.text.capacity=sizeof(r); dosbox_drive_check_record=&r;
+    uint64_t t0=now_ms();
+    int e=ciuki_dosvm(CIUKI_DOSVM_DRIVE_EXPORT,&c) ? errno : 0;
+    uint64_t t1=now_ms();
+    if (e) { dosbox_drive_check_record=NULL; fprintf(stderr,"dosbox: ciukidos drive check failed step=export error=%d\n",e); return 1; }
+    struct ciuki_dosvm_drive_image d; memset(&d,0,sizeof(d)); d.version=1; d.size=sizeof(d); d.flags=CIUKI_DOSVM_DRIVE_DISCARD;
+    c.text.buffer=(uint32_t)(uintptr_t)&d; dosbox_drive_check_record=&d;
+    int de=ciuki_dosvm(CIUKI_DOSVM_DRIVE_ABSORB,&c) ? errno : 0;
+    dosbox_drive_check_record=NULL;
+    fprintf(stderr,"dosbox: ciukidos drive check %s sectors=%u runs=%u lba=%u export_ms=%llu discard_error=%d\n",
+            de ? "failed" : "ok",r.disk_sectors,r.runs,r.header_lba,(unsigned long long)(t1-t0),de);
+    return de ? 1 : 0;
+}
 int main(int argc, char **argv)
 {
     uint64_t entry_ms = now_ms();
@@ -526,6 +552,7 @@ int main(int argc, char **argv)
     const char *launch_pif=NULL;   /* fx-dosfromwin: a .PIF target's settings, this launch only */
     char typed[DOSBOX_COMMAND_MAX + 1] = "";
     size_t typed_length = 0;
+    if (argc==2 && !strcmp(argv[1],"--ciukidos-drive-check")) return drive_check();
     for (int i = 1; i < argc; i++) {
         if (!strncmp(argv[i], "--channel-fd=", 13)) {
             char *end; long n = strtol(argv[i] + 13, &end, 10);
@@ -638,11 +665,11 @@ int main(int argc, char **argv)
         int n=snprintf(typed,sizeof(typed),"%s%s%s",physical_executable,
                        startup.arguments && *startup.arguments ? " " : "",startup.arguments ? startup.arguments : "");
         if(n<0 || (size_t)n>=sizeof(typed)){fprintf(stderr,"dosbox: CiukiDOS mode command is too long\n");return 2;}
-        return dos_mode_request(channel,typed,window.profile.dosmode.warn,physical_directory);
+        return dos_mode_request(channel,typed,window.profile.dosmode.warn,physical_directory,0);
     }
     if (!dos_mode_session && !properties_requested && window.profile.dosmode.enabled && typed_length)
-        return dos_mode_request(channel,typed,window.profile.dosmode.warn,NULL);
-    if (dos_mode_session) return dos_mode_request(channel,typed,window.profile.dosmode.warn,NULL);
+        return dos_mode_request(channel,typed,window.profile.dosmode.warn,NULL,1);
+    if (dos_mode_session) return dos_mode_request(channel,typed,window.profile.dosmode.warn,NULL,1);
     /* fx-bc-dos2: Suggest CiukiDOS mode as necessary (Apps.inf "dos"). */
     {
         uint32_t realmode=0;
