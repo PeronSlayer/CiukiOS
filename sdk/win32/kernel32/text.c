@@ -379,6 +379,31 @@ int W32API MultiByteToWideChar(DWORD cp, DWORD flags, const char *src, int n,
     SetLastError(122);
   return result;
 }
+#include "compositions.h"
+static WCHAR k32_compose(WCHAR base, WCHAR mark) {
+  unsigned lo = 0, hi = sizeof(k32_compositions) / sizeof(k32_compositions[0]);
+  uint32_t key = (uint32_t)base << 16 | mark;
+  while (lo < hi) {
+    unsigned mid = (lo + hi) / 2;
+    uint32_t at = (uint32_t)k32_compositions[mid][0] << 16 | k32_compositions[mid][1];
+    if (at == key)
+      return k32_compositions[mid][2];
+    if (at < key)
+      lo = mid + 1;
+    else
+      hi = mid;
+  }
+  return 0;
+}
+/* The byte of an SBCS page for a character, -1 when the page has none. */
+static int sbcs_byte(const WCHAR *table, WCHAR wch) {
+  if (wch < 128)
+    return wch;
+  for (int j = 0; j < 128; j++)
+    if (table[j] == wch)
+      return j + 128;
+  return -1;
+}
 int W32API WideCharToMultiByte(DWORD cp, DWORD flags, const WCHAR *src, int n,
                                char *out, int cap, const char *def,
                                BOOL *used) {
@@ -441,7 +466,16 @@ int W32API WideCharToMultiByte(DWORD cp, DWORD flags, const WCHAR *src, int n,
     SetLastError(87);
     return 0;
   }
-  if (flags & ~0x400u) {
+  /* fx-inst-engines: the flags Wine 10.0 accepts for every code page
+   * (kernelbase/locale.c WideCharToMultiByte: WC_DISCARDNS, WC_SEPCHARS,
+   * WC_DEFAULTCHAR, WC_ERR_INVALID_CHARS, WC_COMPOSITECHECK,
+   * WC_NO_BEST_FIT_CHARS). The statically linked Microsoft C runtime builds
+   * its case tables at start-up through __crtLCMapStringA, which ends in
+   * WideCharToMultiByte(cp, WC_COMPOSITECHECK | WC_SEPCHARS, ...); refused,
+   * its setSBUpLow keeps an uninitialised upper-case vector and _mbsupr
+   * turns lower-case letters into stack bytes (Setup Factory 5: MakeUpper
+   * cut "%ProgramFiles%" to "%P"). */
+  if (flags & ~(0x10u | 0x20u | 0x40u | 0x80u | 0x200u | 0x400u)) {
     SetLastError(1004);
     return 0;
   }
@@ -451,32 +485,53 @@ int W32API WideCharToMultiByte(DWORD cp, DWORD flags, const WCHAR *src, int n,
       n++;
     n++;
   }
-  int result = n; /* a short buffer is filled first (Wine wcstombs_sbcs) */
-  if (cap && cap < n) {
-    n = cap;
-    result = 0;
-  }
+  /* A short buffer is filled first (Wine wcstombs_sbcs, wcstombs_sbcs_slow). */
+  int pos = 0;
   BOOL replace = 0;
+  const char fallback = def ? *def : '?';
   for (int i = 0; i < n; i++) {
-    int c = src[i] < 128 ? src[i] : -1;
-    if (c < 0)
-      for (int j = 0; j < 128; j++)
-        if (table[j] == src[i]) {
-          c = j + 128;
-          break;
-        }
-    if (c < 0) {
-      c = def ? (uint8_t)*def : '?';
-      replace = 1;
+    int c = -1, skip = 0;
+    /* WC_COMPOSITECHECK (Wine wcstombs_sbcs_slow): a base and a following
+     * non-spacing character that compose to a character of the page become
+     * that byte; otherwise WC_DEFAULTCHAR gives the default character for
+     * both, WC_DISCARDNS drops the non-spacing one, and WC_SEPCHARS (the
+     * default) converts them separately. */
+    if ((flags & 0x200u) && i + 1 < n) {
+      WCHAR composed = k32_compose(src[i], src[i + 1]);
+      if (composed) {
+        c = sbcs_byte(table, composed);
+        if (c >= 0)
+          skip = 1;
+        else if (flags & 0x40u) {
+          c = (uint8_t)fallback;
+          replace = 1;
+          skip = 1;
+        } else if (flags & 0x10u)
+          skip = 1;
+      }
     }
-    if (cap)
-      out[i] = (char)c;
+    if (c < 0) {
+      c = sbcs_byte(table, src[i]);
+      if (c < 0) {
+        c = (uint8_t)fallback;
+        replace = 1;
+      }
+    }
+    i += skip;
+    if (cap) {
+      if (pos == cap) {
+        if (used)
+          *used = replace;
+        SetLastError(122);
+        return 0;
+      }
+      out[pos] = (char)c;
+    }
+    pos++;
   }
   if (used)
     *used = replace;
-  if (!result)
-    SetLastError(122);
-  return result;
+  return pos;
 }
 int k32_path(const char *src, char out[778]) {
   if (!src) {

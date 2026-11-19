@@ -72,6 +72,10 @@ FAMILIES = {
     'vise-q3': ('MindVision VISE', WORKLOADS / 'quake3-demo', 'Q3ADemo.exe', 300),
     'blizzard-diablo': ('Blizzard CD setup', WORKLOADS / 'diablo-shareware/extracted', 'SETUP.EXE', 240),
     'blizzard-sc': ('Blizzard CD setup', WORKLOADS / 'starcraft-shareware/extracted', 'SETUP.EXE', 240),
+    'setupfactory-5': ('Setup Factory 5 (irsetup)', PRIVATE / 'setupfactory5', 'Suf5010.exe', 300),
+    'setupfactory-6': ('Setup Factory 6 (irsetup)', PRIVATE / 'setupfactory6', 'suf6002ev.exe', 300),
+    'ghost-studio': ('Ghost Installer Studio demo setup', PRIVATE / 'ghost-studio', 'GIStudioDemo.exe', 300),
+    'gentee': ('Gentee installer', PRIVATE / 'gentee-gen', 'Setup Generator.ver.2000.2.6.Multi (eng).exe', 240),
     'is5-ne-worms': ('InstallShield 5 NE stub (Worms CD, fx-wormsauto)', main_tree() / 'legacy/local/worms-cd', 'Install.exe', 0),
     'is3-16': ('InstallShield 3 16-bit self-extracting', PRIVATE / 'ar30-16', 'AR16E30.EXE', 0),
 }
@@ -81,7 +85,10 @@ FAMILIES = {
 # window is idle: Enter, or with "answers=" the Nth character instead ('.' keeps Enter, a letter is a
 # dialog mnemonic, '!' is Escape). A family whose wizard has a non-default page (a licence to accept,
 # a Cancel default) lists its sequence here; the others run on Enter alone.
-ANSWERS = {'inno-4': '.NA_NNNNIIFFF', 'inno-5': '.NA_NNNNIIFFF', 'winzipse-ut': 'NNNIFF', 'blizzard-sc': 'A.N!!!'}
+ANSWERS = {'inno-4': '.NA_NNNNIIFFF', 'inno-5': '.NA_NNNNIIFFF', 'winzipse-ut': 'NNNIFF', 'blizzard-sc': 'A.N!!!',
+           # Ghost Installer's skinned wizard: language, welcome, readme; on the licence page Tab to "Yes, I agree"
+           # and Space; then destination, setup type, program group, ready, finish (Enter each).
+           'ghost-studio': '...~_..........'}
 # Exit codes that mean success for a family. Total Annihilation's Cavedog setup is an MFC dialog program whose
 # WinMain returns CWinApp::m_msgCur.wParam, the last message the dialog loop pumped: after the operator's Enter
 # that is the key-up of VK_RETURN, 13 (0x0d); a mouse click on OK would leave another value. The census
@@ -97,19 +104,34 @@ COMMAND_SUFFIX = {'vise-q3': ' +set ciuki_installer 4000 +set ciuki_installer_ma
 NO_DEFAULTS = {'vise-q3'}
 # Extra H1 options per family: "click=X,Y,W,H" clicks once at (X,Y) of the focused W x H window when idle (a
 # Blizzard Storm menu has no default item for Enter).
-EXTRA_OPTIONS = {'blizzard-sc': 'click=260,230,600,440'}
+EXTRA_OPTIONS = {'blizzard-sc': 'click=260,230,600,440', 'blizzard-diablo': 'click=180,42,640,480'}
 UNINSTALL_KEY = 'hklm\\software\\microsoft\\windows\\currentversion\\uninstall\\'
 
 
 # The uninstaller's own dialogs (a confirmation whose default is Yes, a completion box): Enter unless listed.
-UNINSTALL_ANSWERS = {'inno-4': 'Y.', 'inno-5': 'Y.', 'blizzard-sc': 'U.', 'winzipse-ut': 'NNNFF'}
+# A setup that registers no Uninstall key but installs its own uninstaller (Blizzard's Diablo shareware setup writes
+# C:\\WINDOWS\\diabswun.exe and Start menu links, no Add/Remove entry).
+# Its uninstaller is reached as the Windows user reaches it: the Start menu shortcut whose name says "uninstall"
+# (start_menu_uninstaller), not a path known in advance.
+START_MENU_UNINSTALL = {'blizzard-diablo'}
+# Gentee registers its UninstallString as a bare path that contains a space (C:\\Program Files\\...\\uninstall.exe).
+# The census runs every UninstallString as Add/Remove Programs runs it (apps/desktop/win32_registry.c,
+# uninstall_record): CreateProcess(NULL, line), the documented split search, the found image quoted in the child's
+# command line (Wine 10.0 get_file_name), so the uninstaller's argv[0] is the whole path.
+UNINSTALL_ANSWERS = {'inno-4': 'Y.', 'inno-5': 'Y.', 'blizzard-sc': 'U.', 'winzipse-ut': 'NNNFF', 'winzipse-rct': '.yn..', 'gentee': '.'}
+
+
+# Gentee's uninstaller ends on a custom window ("Uninstallation was successful", the files that were created after the
+# install, Delete / Delete All / Close) that takes no keyboard accelerator: one click on "Delete All" (the surface is 458x325).
+UNINSTALL_OPTIONS = {'gentee': 'click=150,299,458,325'}
 
 
 def options_for(name, base='defaults=4000,60', uninstall=False):
     if name in NO_DEFAULTS and not uninstall:
         return ''
     answers = (UNINSTALL_ANSWERS if uninstall else ANSWERS).get(name)
-    return base + (' answers=' + answers if answers else '') + (' ' + EXTRA_OPTIONS[name] if name in EXTRA_OPTIONS and not uninstall else '')
+    extra = UNINSTALL_OPTIONS.get(name) if uninstall else EXTRA_OPTIONS.get(name)
+    return base + (' answers=' + answers if answers else '') + (' ' + extra if extra else '')
 
 
 def uninstall_entries(registry):
@@ -135,15 +157,51 @@ def uninstall_entries(registry):
     return found
 
 
-def command_image(command):
-    """(image path, command line) from an UninstallString: quoted or bare path, rest are its arguments."""
+def command_image(command, exists=lambda image: True):
+    """(image path, command line) from an UninstallString, as CreateProcess(NULL, line) resolves it (Microsoft Learn,
+    CreateProcess lpApplicationName NULL; Wine 10.0 dlls/kernelbase/process.c get_file_name): a quoted name as given;
+    else the first word, then each longer split at a space, '.exe' appended to a name without an extension, the first
+    one `exists` accepts. A name found after a split reaches the child quoted, the rest of the line unchanged."""
     command = command.strip()
     if command.startswith('"'):
         end = command.find('"', 1)
         return (command[1:end], command) if end > 0 else (command.strip('"'), command)
-    lower = command.lower()
-    end = lower.find('.exe')
-    return (command[:end + 4], command) if end > 0 else (command, command)
+    ends = [i for i, c in enumerate(command) if c in ' \t'] + [len(command)]
+    for k, end in enumerate(ends):
+        name = command[:end]
+        image = name if '.' in re.split(r'[\\/]', name)[-1] else name + '.exe'
+        if exists(image):
+            return image, (command if k == 0 else '"' + name + '"' + command[end:])
+    return command, command
+
+
+def link_fields(raw):
+    """(label, target, arguments, directory, icon) of a CiukiOS shortcut (CIUKLNK3/4: show, icon index, five counted
+    UTF-8 strings; tests/host/win32/installers/flow_driver.py link_record), None for anything else."""
+    header = 72 if raw[:8] == b'CIUKLNK4' else 40 if raw[:8] == b'CIUKLNK3' else 0
+    if not header or len(raw) < header:
+        return None
+    sizes = struct.unpack_from('<5I', raw, 16)
+    if header + sum(sizes) != len(raw):
+        return None
+    fields, at = [], header
+    for size in sizes:
+        fields.append(raw[at:at + size].decode('utf-8', 'replace'))
+        at += size
+    return tuple(fields)
+
+
+def start_menu_uninstaller(root):
+    """The command line of the Start menu shortcut whose file name says "uninstall" (C:\\WINDOWS\\Start Menu,
+    the per-user profile menus included), as "target" arguments; None when there is none."""
+    for path in sorted((root / 'C').rglob('*.lnk')):
+        parts = [p.casefold() for p in path.relative_to(root / 'C').parts]
+        if 'start menu' not in parts or 'uninst' not in path.stem.casefold():
+            continue
+        fields = link_fields(path.read_bytes())
+        if fields and fields[1]:
+            return '"%s"%s' % (fields[1], ' ' + fields[2] if fields[2] else '')
+    return None
 
 
 def image_kind(path):
@@ -259,6 +317,8 @@ def run_one(name, seconds=None, options=None):
                 ('REFUSE', 'FAULT', 'fault', 'REPORT', '[win32]', 'GAME exit')) and not r.startswith(quiet)][:60]
             if os.environ.get('CIUKI_CENSUS_VERBOSE'):
                 result['all_records'] = records
+            # Native programs the setup started (a readme in the native text viewer): counted, names are the image's.
+            result['native_launches'] = len(service.native_launches)
             written = [p for p in (service.root / 'C').rglob('*') if p.is_file()
                        and 'System' not in p.relative_to(service.root / 'C').parts[:1]]
             temp = [p for p in written if 'TEMP' in p.parts]
@@ -306,8 +366,12 @@ def run_one(name, seconds=None, options=None):
             if not result['timeout'] and procs and procs[0]['exit'] in EXIT_OK.get(name, (0,)) and installed_files:
                 stage = 'completed'
             result['stage'] = stage
-            if stage == 'completed' and installed_registry and not os.environ.get('CIUKI_CENSUS_NO_UNINSTALL'):
-                result['uninstall'] = run_uninstaller(service, test_is5boot, installed_registry, seconds or limit,
+            menu = start_menu_uninstaller(service.root) if name in START_MENU_UNINSTALL else None
+            if name in START_MENU_UNINSTALL:
+                result['start_menu_uninstaller'] = menu is not None
+            if stage == 'completed' and (installed_registry or menu) and not os.environ.get('CIUKI_CENSUS_NO_UNINSTALL'):
+                result['uninstall'] = run_uninstaller(service, test_is5boot,
+                    installed_registry or {'-': {'uninstallstring': menu}}, seconds or limit,
                     (options_for(name, uninstall=True) + ' ' + os.environ.get('CIUKI_CENSUS_OPTIONS', '')).strip())
                 result['uninstall']['files_before'] = installed_files
                 after = [p for p in (service.root / 'C').rglob('*') if p.is_file()
@@ -343,7 +407,8 @@ def run_uninstaller(service, test_is5boot, entries, seconds, options):
         command = values.get('uninstallstring') or values.get('quietuninstallstring')
         if not command:
             continue
-        image, line = command_image(command)
+        session = test_is5boot.host_services.Session(service, 0, 'C:\\')
+        image, line = command_image(command, lambda candidate: session.path(candidate).is_file())
         before = {c.process.pid for c in list(service.children)}
         # the harness options are fixed when the services are created: swap them for the uninstaller's answers
         original = service.start_adapter
@@ -365,7 +430,7 @@ def run_uninstaller(service, test_is5boot, entries, seconds, options):
             time.sleep(0.25)
         outcome.update(ran=True, timeout=any(c.process.poll() is None for c in list(service.children)),
                        exit=child.process.poll(), spawned=len({c.process.pid for c in list(service.children)} - before))
-        outcome['key_removed'] = key not in uninstall_entries(service.registry)
+        outcome['key_removed'] = key not in uninstall_entries(service.registry) if key != '-' else None  # '-': no registered key
         # what the operator did in the uninstaller's processes (counts only)
         logs = [test_is5boot.records(c) for c in list(service.children) if c.process.pid not in before]
         outcome['presses'] = sum(len(re.findall(r'^GAME default n=', log, re.M)) for log in logs)

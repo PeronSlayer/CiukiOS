@@ -34,6 +34,39 @@ FILE, SYSTEM, PROCESS = 0x109, 0x10a, 0x10b
 OBJECT, WAIT = 0x100, 0x101
 
 
+# fx-inst-engines: the native programs the image ships in /Programs (scripts/build_image.py, the image's own layout).
+# The registry's file associations name them (apps/w32srv/defaults.c: txtfile -> "/Programs/ciuknote" "%1"), so a
+# ShellExecute of a readme starts one. H1 has no native programs: such a launch gets a stand-in that has already
+# exited with 0 (the user closed the viewer), and is counted in Services.native_launches.
+import re as _re
+NATIVE_PROGRAMS = frozenset(m.casefold() for m in _re.findall(r'"(/Programs/[A-Za-z0-9_.-]+)"\s*:',
+                                                           (ROOT / 'scripts/build_image.py').read_text()))
+
+
+class _Exited:
+    def __init__(self, pid):
+        self.pid, self.returncode = pid, 0
+
+    def poll(self):
+        return 0
+
+    def wait(self, timeout=None):
+        return 0
+
+    def kill(self):
+        pass
+
+
+class NativeStandIn:
+    """A shipped native program started by a Win32 caller: exited at once with 0 (see NATIVE_PROGRAMS)."""
+    def __init__(self, label, command, pid):
+        self.process, self.output, self.command = _Exited(pid), '', command
+        self.session = type('NativeSession', (), {'image': label, 'pid': pid})()
+
+    def finish(self, timeout):
+        return 0, ''
+
+
 # fx-hlrun: the Liberation faces gdi32 loads as its system fonts.
 FONTS = ROOT / 'assets/fonts/liberation'
 FALLBACK_FONTS = ROOT / 'assets/fonts/fallback'
@@ -298,6 +331,7 @@ class Services:
         self.request_timeout = REQUEST_TIMEOUT
         self.spawning = threading.local()   # fx-hlis5: STARTUPINFO of the spawn in progress
         self.environment = None             # fx-hlis5: session environment block, None: fixed
+        self.native_launches = []           # fx-inst-engines: (image, command) of native program stand-ins
 
     def session(self, cwd='C:\\WINDOWS\\TEMP'):
         with self.lock:
@@ -306,7 +340,21 @@ class Services:
             self.sessions.append(result)
             return result
 
+    def native_stand_in(self, image, command):
+        """A NativeStandIn for a shipped native program (NATIVE_PROGRAMS), None for any other image."""
+        if image.replace('\\', '/').casefold() not in NATIVE_PROGRAMS:
+            return None
+        with self.lock:
+            self.next_pid += 1
+            child = NativeStandIn(image, command, 0x40000000 + self.next_pid)
+            self.native_launches.append((image, command))
+            self.trace.append(('spawn-native', image, child.process.pid))
+        return child
+
     def start(self, image, command, cwd='C:\\WINDOWS\\TEMP', flags=0, desktop=False):
+        native = self.native_stand_in(image, command)
+        if native:
+            return native
         Session(self, 0, cwd).path(image).stat()  # fail before allocating child handles
         # fx-bc-w32q round 4: a child of a program that has the desktop has
         # it too (game-exec), as every program on the image's desktop does.
@@ -317,6 +365,12 @@ class Services:
             raise RuntimeError('an H1 executable is required for child creation')
         parent, child = socket.socketpair()
         session = self.session(cwd)
+        # Inherited handles (bInheritHandles): same numbers in the child; a file descriptor is duplicated
+        # (it shares the offset, as an inherited Windows file handle does), other objects are shared.
+        for number, h in (getattr(self.spawning, 'inherit', None) or {}).items():
+            session.handles[number] = Handle(h.kind, os.dup(h.value) if h.kind == 7 else h.value, h.name, h.share,
+                                             h.access, h.flags)
+            session.next_handle = max(session.next_handle, number)
         log = tempfile.TemporaryFile(dir=self.root)
         try:
             process = subprocess.Popen([str(self.program), *arguments,
@@ -493,10 +547,26 @@ class Session:
         with .exe appended when it has no extension, is looked up in the
         parent's image directory, the parent's current directory,
         C:\\WINDOWS\\SYSTEM and C:\\WINDOWS. The adapter's loader would treat a
-        bare name as a DLL search (fx-is5boot: the IS5 engine's final launch)."""
-        if not image or any(c in image for c in '\\/:'):
+        bare name as a DLL search (fx-is5boot: the IS5 engine's final launch).
+        fx-inst-engines: an explicit path gets .exe too when its last component
+        has no extension, as the kernel's executable() does; KERNEL32's
+        unquoted command-line split search ("C:\\Program Files\\X\\uninstall /x")
+        tries "C:\\Program" first, which Windows looks up as C:\\Program.exe."""
+        if not image:
             return image
-        name = image if '.' in image else image + '.exe'
+        last = image.replace('/', '\\').replace(':', '\\').rsplit('\\', 1)[-1]
+        if '.' not in last and image[0] == '/' and image[1:2] not in ('/', '\\'):
+            # A native program ("/Programs/ciuknote") by its own name first, as the kernel's executable() tries it.
+            if image.casefold() in NATIVE_PROGRAMS:
+                return image
+            try:
+                if self.path(image).is_file():
+                    return image
+            except OSError:
+                pass
+        name = image if '.' in last else image + '.exe'
+        if any(c in image for c in '\\/:'):
+            return name
         parent = getattr(self, 'image', '') or ''
         directories = [parent.rsplit('\\', 1)[0]] if '\\' in parent else []
         directories += [self.cwd, 'C:\\WINDOWS\\SYSTEM', 'C:\\WINDOWS']
@@ -796,7 +866,11 @@ class Session:
                 # re-launch a temporary copy of itself. H1 starts a suspended child at once (the
                 # adapter has no cross-process thread control); a parent that finishes configuring the
                 # child before ResumeThread is the one case this approximates.
-                if a[10] & ~(0x08000000 | 0x04000000 | 0x200 | 0x20 | 0x40 | 0x80 | 0x4) or a[9]:
+                # bInheritHandles (a[9]) is honoured as the kernel does (process.c w32_handles_inherit): the child
+                # gets, under the same numbers, every handle created inheritable (a file opened with the 0x10000
+                # flag, an object created with the inherit flag). The Gentee uninstaller re-launches a temporary
+                # copy of itself with bInheritHandles = TRUE; the host refused it ("Can't run process ...").
+                if a[10] & ~(0x08000000 | 0x04000000 | 0x200 | 0x20 | 0x40 | 0x80 | 0x4) or a[9] not in (0, 1):
                     self.service.trace.append(('spawn-refused', hex(a[10]), a[9]))
                     raise OSError(errno.EINVAL, 'unsupported spawn flags/inheritance')
                 # fx-hlis5: the caller's STARTUPINFO (flags, show) for the
@@ -804,12 +878,15 @@ class Session:
                 spawning = getattr(self.service, 'spawning', None)
                 if spawning is not None:
                     spawning.startup = (a[16] & 0xffff, (a[16] >> 16) & 0x7fff) if a[16] & 0x80000000 else None
+                    spawning.inherit = {number: h for number, h in self.handles.items()
+                                        if a[9] and (h.kind == 7 and h.flags & 0x10000 or h.kind in (1, 2, 3, 4) and h.flags & 1)}
                 try:
                     child = self.service.start(self.search(image), command, cwd or self.cwd, a[10],
                                                desktop=self.desktop)
                 finally:
                     if spawning is not None:
                         spawning.startup = None
+                        spawning.inherit = None
                 a[11], a[12] = self.add(Handle(1, child)), self.add(Handle(2, child))
                 a[13], a[14], a[15] = child.process.pid, child.process.pid, 0
             elif op == OBJECT:
@@ -858,6 +935,15 @@ class Session:
             exists = p.exists()
             if disposition not in range(1, 6):
                 raise OSError(errno.EINVAL, 'disposition')
+            # fx-inst-engines: a directory opens only with FILE_FLAG_BACKUP_SEMANTICS (0x02000000), OPEN_EXISTING, no
+            # write access and no delete-on-close; anything else is ERROR_ACCESS_DENIED, as the kernel answers
+            # (src/kernel/proc/win32/files.c W32_F_OPEN, Windows 95/98 CreateFile cannot open a directory as a file).
+            # The host opened the CD root for the Blizzard Storm setup (Diablo shareware), whose ReadFile then
+            # failed with 31 and ended in "SFile read error" instead of treating the open as a missing file.
+            if exists and p.is_dir() and (not a[13] & 0x02000000 or disposition != 3 or access & 0x40000000 or
+                                          a[13] & 0x04000000):
+                a[17] = 5
+                return
             for session in self.service.sessions:
                 for h in session.handles.values():
                     if h.kind == 7 and h.name == str(p) and ((access & 0x80000000 and not h.share & 1) or

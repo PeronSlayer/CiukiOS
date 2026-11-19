@@ -108,8 +108,11 @@ int32_t w32_ciuki_call(void *record, uint32_t bytes) {
   struct ciuki_w32_header *header = record;
   if (header->operation == W32_PROCESS) {
     struct ciuki_w32_spawn_args *a = record;
+    /* fx-inst-engines: the image found after a split at a space reaches the
+     * child quoted, the rest unchanged (Wine 10.0 get_file_name). */
     CHECK(!a->error &&
-          !strcmp((char *)(uintptr_t)a->command, expected_command));
+          !strcmp((char *)(uintptr_t)a->command,
+                  spawn_calls ? "\"C:\\Program Files\\Tool.exe\" /a  /b" : expected_command));
     CHECK(a->inherit == 1 && a->handle_flags == 3);
     CHECK(!(a->flags&0x400)&&a->environment_bytes==expected_environment_bytes);
     CHECK(!memcmp((void *)(uintptr_t)a->environment,expected_environment,expected_environment_bytes));

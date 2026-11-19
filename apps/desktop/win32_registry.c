@@ -212,6 +212,43 @@ int ciuki_win32_uninstall_registered(const char *key)
     pthread_mutex_unlock(&registry_lock);free(r);
     return absent ? 0 : error ? native_error(error) : 1;
 }
+/* fx-inst-engines (lead decision): Add/Remove Programs runs an
+ * UninstallString as CreateProcess(NULL, UninstallString) runs it. A quoted or
+ * space-free image is taken as it is (desk_uninstall_command). An unquoted
+ * line whose first word is not a file is searched the way Microsoft Learn
+ * documents for lpApplicationName NULL ("c:\program files\sub dir\program
+ * name" is tried as c:\program.exe, c:\program files\sub.exe, c:\program
+ * files\sub dir\program.exe, c:\program files\sub dir\program name.exe; .exe
+ * is appended to a name without an extension): the first existing file is the
+ * image and the rest of the line its arguments. The launcher then gives the
+ * child "image" plus the arguments, as Wine 10.0 get_file_name
+ * (dlls/kernelbase/process.c) rewrites such a line with the found name quoted.
+ * Gentee registers "C:\Program Files\<product>\uninstall.exe" unquoted. */
+static int uninstall_record(const char *command,struct desk_launch_record *record)
+{
+    if(desk_uninstall_command(command,record))return 0;
+    const char *p=command;while(*p==' ')p++;
+    if(*p=='"' || !*p)return -EINVAL;
+    for(const char *end=p;;){
+        while(*end && *end!=' ' && *end!='\t')end++;
+        size_t n=(size_t)(end-p);
+        const char *base=p;for(size_t i=0;i<n;i++)if(p[i]=='\\' || p[i]=='/')base=p+i+1;
+        int extension=memchr(base,'.',(size_t)(end-base))!=NULL;
+        if(n+(extension ? 0 : 4)<sizeof(record->target)){
+            char candidate[sizeof(record->target)],native[sizeof(record->target)];struct stat st;
+            memcpy(candidate,p,n);strcpy(candidate+n,extension ? "" : ".exe");
+            if(!desk_w32_native_path(candidate,native,sizeof(native)) && !stat(native,&st) && S_ISREG(st.st_mode)){
+                const char *rest=end;while(*rest==' ' || *rest=='\t')rest++;
+                if(strlen(rest)>=sizeof(record->arguments))return -E2BIG;
+                memset(record,0,sizeof(*record));strcpy(record->label,"Uninstall");   /* l10n-ignore: launch record identity */
+                record->show=1;strcpy(record->target,candidate);strcpy(record->arguments,rest);
+                return desk_launch_valid(record) ? 0 : -EINVAL;
+            }
+        }
+        if(!*end)return -ENOENT;
+        end++;
+    }
+}
 int ciuki_win32_uninstall_run(const char *key)
 {
     if(!key)return -EINVAL;
@@ -235,8 +272,8 @@ int ciuki_win32_uninstall_run(const char *key)
         uint32_t e=call(r,W32R_CLOSE,h,NULL,NULL,0);if(!error)error=e;
     }
     pthread_mutex_unlock(&registry_lock);free(r);
-    int result=error ? native_error(error) : !desk_uninstall_command(command,record) ? -EINVAL :
-        ciuki_win32_shell_launch_wait(record);
+    int result=error ? native_error(error) : uninstall_record(command,record);
+    if(!result)result=ciuki_win32_shell_launch_wait(record);
     free(record);return result;
 }
 /* Retire only a metadata-only registration. Existing uninstall commands and

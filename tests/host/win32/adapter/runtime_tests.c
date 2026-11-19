@@ -716,6 +716,50 @@ static int search_order(const char *directory, const char *expected) {
     host_print("PASS search-order-builtin\n");
     return 0;
 }
+/* fx-inst-engines: a builtin first mapped by a load that then fails stays registered. The production services
+ * never release a builtin view (services/ciuki.c unmap); with the rollback forgetting the module, the next load of
+ * that builtin found its own view in the way (relocation-base-collision). */
+static void (*plain_unmap)(void *, void *, ULONG);
+static void production_unmap(void *opaque, void *p, ULONG n) {
+    if ((uintptr_t)p >= 0x70000000u && (uintptr_t)p < 0x7ffe0000u)
+        return;
+    plain_unmap(opaque, p, n);
+}
+static int builtin_rollback(const char *directory) {
+    host.services.invoke = quiet_invoke;
+    plain_unmap = host.services.unmap;
+    host.services.unmap = production_unmap;
+    w32_ldr_init(&loader, &host.services, &host.peb);
+    w32_ldr_bind(&loader);
+    char known[W32_PATH_MAX], consumer[W32_PATH_MAX];
+    ULONG n = w32_strlen(directory);
+    w32_copy(known, directory, n);
+    known[n] = '/';
+    w32_copy(consumer, known, n + 1);
+    w32_copy_string(known + n + 1, sizeof(known) - n - 1, "known.dll");
+    w32_copy_string(consumer + n + 1, sizeof(consumer) - n - 1, "consumer.exe");
+    static const char hash[] = "0000000000000000000000000000000000000000000000000000000000000000";
+    struct w32_builtin builtin = {"known.dll", known, hash, 0x70010000, 0x4000, {4, 10, 0, 0}};
+    loader.builtins = &builtin;
+    loader.builtin_count = 1;
+    struct w32_module *m;
+    REQUIRE(!w32_ldr_load(&loader, consumer, 0, &m));
+    REQUIRE(!w32_strcmp(loader.error.reason, "missing-export"));
+    if (!w32_ldr_load(&loader, "known.dll", 0, &m)) {
+        host_print("FAIL reload ");
+        host_print(loader.error.reason ? loader.error.reason : "-");
+        host_print("\n");
+        return 1;
+    }
+    REQUIRE(m->builtin && m->pe.base == 0x70010000);
+    REQUIRE(w32_ldr_free(&loader, m));
+    w32_ldr_shutdown(&loader);
+    host.services.unmap = plain_unmap;
+    plain_unmap(&host, (void *)(uintptr_t)0x70010000u, 0x4000);   /* the view production keeps */
+    REQUIRE(!host.allocations && !host.mappings);
+    host_print("PASS builtin-rollback-retained\n");
+    return 0;
+}
 static int altered_search(const char *directory) {
     host.services.invoke=quiet_invoke;
     w32_ldr_init(&loader,&host.services,&host.peb);w32_ldr_bind(&loader);
@@ -940,6 +984,8 @@ int host_main(int argc, char **argv) {
         return search_order(argv[2], argv[3]);
     if (!w32_strcmp(argv[1], "altered-search") && argc >= 3)
         return altered_search(argv[2]);
+    if (!w32_strcmp(argv[1], "builtin-rollback") && argc >= 3)
+        return builtin_rollback(argv[2]);
 #ifndef W32_HOST_MODEL
     if (!w32_strcmp(argv[1], "ciuki-stub") && argc >= 3)
         return ciuki_stub(argv[2]);

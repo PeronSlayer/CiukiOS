@@ -448,7 +448,55 @@ static void mapping(void) {
   puts("PASS kernel32 unicode LCMapString case byte reversal sort keys");
 }
 
+/* fx-inst-engines: the Microsoft C runtime's case tables, built at start-up by the CRT's own sequence (VC 5/6
+ * mbctype.c setSBUpLow over __crtGetStringTypeA/__crtLCMapStringA with Unicode support), with the arguments the H1
+ * trace of Setup Factory 5's irsetup.exe measured: MultiByteToWideChar(1252, MB_PRECOMPOSED) of all 256 bytes,
+ * GetStringTypeW(CT_CTYPE1), LCMapStringW upper/lower with locale 0, WideCharToMultiByte(1252, WC_COMPOSITECHECK |
+ * WC_SEPCHARS = 0x220) back. That call was refused (ERROR_INVALID_FLAGS); the CRT then kept an uninitialised upper-case
+ * vector and MakeUpper cut the engine's variable names after their first lower-case letter. */
+static void crt_case_tables(void) {
+  unsigned char bytes[256], lower[256], upper[256];
+  WCHAR wide[256], mapped[256];
+  uint16_t types[256];
+  for (int i = 0; i < 256; i++) bytes[i] = (unsigned char)i;
+  bytes[0] = ' ';
+  CHECK(MultiByteToWideChar(1252, 1, (const char *)bytes, 256, 0, 0) == 256);
+  CHECK(MultiByteToWideChar(1252, 1, (const char *)bytes, 256, wide, 256) == 256);
+  CHECK(GetStringTypeW(1, wide, 256, types));
+  CHECK(LCMapStringW(0, 0x100, wide, 256, 0, 0) == 256);
+  CHECK(LCMapStringW(0, 0x100, wide, 256, mapped, 256) == 256);
+  CHECK(WideCharToMultiByte(1252, 0x220, mapped, 256, 0, 0, 0, 0) == 256);
+  CHECK(WideCharToMultiByte(1252, 0x220, mapped, 256, (char *)lower, 256, 0, 0) == 256);
+  CHECK(LCMapStringW(0, 0x200, wide, 256, mapped, 256) == 256);
+  CHECK(WideCharToMultiByte(1252, 0x220, mapped, 256, (char *)upper, 256, 0, 0) == 256);
+  for (int c = 1; c < 128; c++) {
+    int is_upper = c >= 'A' && c <= 'Z', is_lower = c >= 'a' && c <= 'z';
+    CHECK(!!(types[c] & 1) == is_upper);
+    CHECK(!!(types[c] & 2) == is_lower);
+    CHECK(lower[c] == (is_upper ? c + 32 : c));
+    CHECK(upper[c] == (is_lower ? c - 32 : c));
+  }
+  CHECK(upper[0xe9] == 0xc9 && lower[0xc9] == 0xe9);
+  /* Wine 10.0 wcstombs_sbcs_slow: WC_COMPOSITECHECK composes a base and a non-spacing character the page has; a
+   * composition the page lacks is the default character for both (WC_DEFAULTCHAR), the base alone (WC_DISCARDNS) or
+   * both converted separately (WC_SEPCHARS, the default). Other flags stay ERROR_INVALID_FLAGS. */
+  const WCHAR acute[] = {'e', 0x301, 'x'}, macron[] = {'a', 0x304, 'x'};
+  char out[8] = {0};
+  BOOL used = 0;
+  CHECK(WideCharToMultiByte(1252, 0x200, acute, 3, 0, 0, 0, 0) == 2);
+  CHECK(WideCharToMultiByte(1252, 0x200, acute, 3, out, 8, 0, &used) == 2 && (uint8_t)out[0] == 0xe9 && out[1] == 'x' && !used);
+  CHECK(WideCharToMultiByte(1252, 0, acute, 3, out, 8, 0, &used) == 3 && out[0] == 'e' && out[1] == '?' && used);
+  CHECK(WideCharToMultiByte(1252, 0x240, macron, 3, out, 8, "#", &used) == 2 && out[0] == '#' && out[1] == 'x' && used);
+  CHECK(WideCharToMultiByte(1252, 0x210, macron, 3, out, 8, 0, &used) == 2 && out[0] == 'a' && out[1] == 'x' && !used);
+  CHECK(WideCharToMultiByte(1252, 0x220, macron, 3, out, 8, 0, &used) == 3 && out[0] == 'a' && out[1] == '?' && used);
+  SetLastError(0);
+  CHECK(!WideCharToMultiByte(1252, 0x200, acute, 3, out, 1, 0, 0) && GetLastError() == 122 && (uint8_t)out[0] == 0xe9);
+  CHECK(!WideCharToMultiByte(1252, 0x1, acute, 3, out, 8, 0, 0) && GetLastError() == 1004);
+  CHECK(WideCharToMultiByte(437, 0x200, acute, 3, out, 8, 0, 0) == 2 && (uint8_t)out[0] == 0x82);
+  puts("PASS kernel32 unicode CRT case tables and WC_COMPOSITECHECK");
+}
 int main(void) {
+  crt_case_tables();
   files_modules_objects();
   locale_types(); version_languages();
   collation();

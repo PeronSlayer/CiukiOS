@@ -90,7 +90,15 @@ struct w32_teb {
     ULONG LastErrorValue, CountOfOwnedCriticalSections;
     uint8_t reserved[0xe10 - 0x3c];
     void *TlsSlots[64];
-    /* Private core extension, outside the frozen Windows-compatible prefix. */
+    /* fx-inst-engines: the rest of the NT TEB (TlsLinks at 0xf10 to
+     * EffectiveContainerId ending at 0x1000; Wine 10.0 include/winternl.h).
+     * The reused Wine DLLs own fields here: rpcrt4 ReservedForNtRpc (0xf1c),
+     * ole32/combase ReservedForOle (0xf80), imm32 GdiBatchCount (0xf70). They
+     * stay zero until those DLLs set them. The private extension below
+     * started at 0xf10: rpcrt4 read CoreTlsGeneration[3] as its thread data
+     * and faulted in DLL_THREAD_DETACH (Ghost Installer's copy thread). */
+    uint8_t NtTebTail[0x1000 - 0xf10];
+    /* Private core extension, after the whole Windows-compatible TEB. */
     ULONG CoreTlsGeneration[64];
     ULONG CoreSocketError;
     ULONG CoreFilterDepth, CoreDebugIndex;
@@ -100,6 +108,8 @@ struct w32_teb {
 _Static_assert(sizeof(void *) == 4 && sizeof(UNICODE_STRING) == 8, "i386 ABI");
 _Static_assert(offsetof(struct w32_teb, ProcessEnvironmentBlock) == 0x30, "TEB.PEB");
 _Static_assert(offsetof(struct w32_teb, TlsSlots) == 0xe10, "TEB.TlsSlots");
+_Static_assert(offsetof(struct w32_teb, NtTebTail) == 0xf10 && offsetof(struct w32_teb, CoreTlsGeneration) == 0x1000,
+               "TEB private extension after the NT TEB (ReservedForNtRpc 0xf1c, ReservedForOle 0xf80)");
 _Static_assert(offsetof(struct w32_peb, ProcessParameters) == 0x10, "PEB parameters");
 _Static_assert(offsetof(struct w32_peb, ProcessHeap) == 0x18, "PEB heap");
 _Static_assert(offsetof(struct w32_process_parameters, StandardOutput) == 0x1c, "process stdout");

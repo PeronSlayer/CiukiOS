@@ -166,6 +166,15 @@ BOOL W32API CreateProcessA(const char *application, char *command,
       .flags = flags | (console_inherit ? 4u : 0u)};
   a.header = K32_HEADER(W32_PROCESS, a);
   int32_t status;
+  /* fx-inst-engines: an unquoted command line whose image is found only
+   * after a split at a space ("C:\\Program Files\\X\\uninst.exe") reaches the
+   * child with that name quoted, the rest unchanged: Wine 10.0
+   * dlls/kernelbase/process.c get_file_name ("build a new command-line with
+   * quotes" when the first word was not the file), so the child's argv[0] is
+   * the whole path. Gentee's uninstaller, registered as a bare path with a
+   * space, reads its log name from argv[1]. */
+  char *quoted = 0;
+  DWORD quoted_bytes = 0;
   for (;;) {
     status = w32_ciuki_call(&a, sizeof(a));
     if(!status && a.error==120 && console_inherit && !(flags&4u)){console_inherit=0;a.flags=flags;a.error=0;continue;}
@@ -188,10 +197,31 @@ BOOL W32API CreateProcessA(const char *application, char *command,
     module_end = q;
     if (!k32_path(module, path)) {
       if (owned) { if (unicode_owned) k32_free(owned,bytes); else FreeEnvironmentStringsA(owned); }
+      if (quoted) k32_free(quoted, quoted_bytes);
       return 0;
     }
+    if (!quoted) {
+      DWORD length = 0;
+      while (command[length]) length++;
+      quoted_bytes = length + 3;
+      quoted = k32_alloc(quoted_bytes);
+      if (!quoted) {
+        a.error = 8;
+        break;
+      }
+    }
+    DWORD at = 0;
+    quoted[at++] = '"';
+    w32_copy(quoted + at, module_start, n);
+    at += n;
+    quoted[at++] = '"';
+    for (const char *rest = module_end; *rest; rest++)
+      quoted[at++] = *rest;
+    quoted[at] = 0;
+    a.command = K32_PTR(quoted);
     a.error = 0;
   }
+  if (quoted) k32_free(quoted, quoted_bytes);
   if (owned) { if (unicode_owned) k32_free(owned,bytes); else FreeEnvironmentStringsA(owned); }
   if (!k32_status(status))
     return 0;

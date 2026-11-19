@@ -369,7 +369,7 @@ class Kernel32Files(unittest.TestCase):
             *[k32+n+'.c' for n in ('unicode','collate','locale','wide','text')]],'PASS kernel32 unicode checks=')
         for part in ('files modules objects version environment command line process',
                      'locale info string types','CompareString levels word sort flags A/W',
-                     'LCMapString case byte reversal sort keys'):
+                     'LCMapString case byte reversal sort keys','CRT case tables and WC_COMPOSITECHECK'):
             self.assertIn('PASS kernel32 unicode '+part,out)
 
     def test_f5_20a_ntdll_native_registry_strings(self):

@@ -127,7 +127,9 @@ static void processes(void){
         else assert(s.error==120);
     }
     close_handle(process);close_handle(thread);
-    a.inherit=1;call(&a,sizeof(a));assert(a.error==87);
+    /* fx-inst-engines: bInheritHandles TRUE/FALSE are served (the child inherits the inheritable handles); any
+     * other value is not a BOOL and is refused. */
+    a.inherit=2;call(&a,sizeof(a));assert(a.error==87);
 }
 static void registry(void){
     /* Use the real outer C RPC encoder for the existing w32srv wire ABI. */

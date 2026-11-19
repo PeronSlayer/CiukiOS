@@ -121,6 +121,46 @@ uintptr_t W32API ActivateKeyboardLayout(uintptr_t h, UINT flags) {
   }
   return old;
 }
+/* fx-inst-engines: LoadKeyboardLayoutA/W, Windows 95/98 USER32 exports
+ * (Ghost Installer's GIShell.exe imports LoadKeyboardLayoutA; the loader
+ * refused it). Microsoft Learn, LoadKeyboardLayoutA: pwszKLID names the
+ * layout as eight hexadecimal digits ("00000409"); the result is the input
+ * locale identifier of that layout, and "if no matching locale is
+ * available, the return value is the default language of the system".
+ * KLF_ACTIVATE (1) activates it as ActivateKeyboardLayout does, with
+ * KLF_SETFORPROCESS (0x100). Wine 10.0 dlls/user32/input.c parses the
+ * identifier the same way. CiukiOS loads no layout the user has not
+ * installed in Control Panel: such an identifier, like an unknown one,
+ * answers the system default. */
+uintptr_t W32API LoadKeyboardLayoutA(const char *klid, UINT flags) {
+  U32_GUARD;
+  if (!klid) return u32_fail(87),0;
+  UINT value=0,digits=0;
+  for (;klid[digits] && digits<8;digits++) {
+    char c=klid[digits];
+    UINT v=c>='0' && c<='9' ? (UINT)(c-'0') : c>='a' && c<='f' ? (UINT)(c-'a'+10) : c>='A' && c<='F' ? (UINT)(c-'A'+10) : 16;
+    if (v>15) break;
+    value=value<<4|v;
+  }
+  u32_settings();
+  UINT mask=installed_layouts();
+  const struct ciuki_layout_info *info=0;
+  if (digits==8 && !klid[8])
+    for (UINT k=0;k<CIUKI_LAYOUT_COUNT;k++)
+      if ((mask&(1u<<k)) && ciuki_keymap_info(k)->klid==value) {info=ciuki_keymap_info(k);break;}
+  if (!info) info=ciuki_keymap_info(u32_layout<CIUKI_LAYOUT_COUNT ? u32_layout : 0);
+  if (!info) return 0;
+  if (flags&1) ActivateKeyboardLayout(info->hkl,flags&0x100);
+  return info->hkl;
+}
+uintptr_t W32API LoadKeyboardLayoutW(const WCHAR *klid, UINT flags) {
+  if (!klid) return LoadKeyboardLayoutA(0,flags);
+  char name[10];   /* a ninth character makes the A parser refuse it, as a longer name */
+  UINT i=0;
+  for (;klid[i] && i<9;i++) name[i]=klid[i]<128 ? (char)klid[i] : '?';
+  name[i]=0;
+  return LoadKeyboardLayoutA(name,flags);
+}
 int W32API GetKeyboardType(int type) {
   return type == 0 ? 4 : type == 1 ? 0 : type == 2 ? 12 : 0;
 }

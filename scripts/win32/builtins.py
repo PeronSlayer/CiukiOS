@@ -156,6 +156,16 @@ def build(out=None):
     from scripts.win32 import shfolder
     shfolder_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
     store['dlls']=[d for d in store['dlls'] if d['name']!='shfolder.dll']+[shfolder.build(out,shfolder_base,flags)]
+    # fx-inst-engines: CRTDLL.DLL, forwarders to the reused MSVCRT and the
+    # CRTDLL-only entries, replaces its census placeholder; appended last so
+    # that no earlier builtin base moves.
+    from scripts.win32 import crtdll
+    crtdll_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
+    store['dlls']=[d for d in store['dlls'] if d['name']!='crtdll.dll']+[crtdll.build(out,crtdll_base,flags)]
+    # fx-inst-engines: IMAGEHLP.DLL (no census placeholder); appended last.
+    from scripts.win32 import imagehlp
+    imagehlp_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
+    store['dlls']=[d for d in store['dlls'] if d['name']!='imagehlp.dll']+[imagehlp.build(out,imagehlp_base,flags)]
     if outgrown:
         offline_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
         store['dlls']=[d for d in store['dlls'] if d['name']!='wsock32.dll']+[kernel32.build_offline(out,offline_base,flags)]

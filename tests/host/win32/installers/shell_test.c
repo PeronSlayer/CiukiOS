@@ -388,6 +388,28 @@ static void operations(void){
   assert(GetFileAttributesA("C:\\Game\\Maps")==~0u && RemoveDirectoryA("C:\\Game"));
   op=(SHELL_FILEOP){.operation=3,.from="C:\\Absent\\*.*\0",.flags=0x14};assert(SHFileOperationA(&op)==3 || !SHFileOperationA(&op));
   puts("PASS fx-installers SHFileOperation: wildcards, FOF_FILESONLY, read-only files deleted, question only before replacing");
+  {
+    /* fx-inst-engines: FO_COPY with FOF_MULTIDESTFILES and 100 source/destination pairs in one call (the
+     * RollerCoaster Tycoon demo setup names every file of Data, Scenarios and Tracks together). The old fixed
+     * table of 64 entries answered DE_INVALIDFILES (0x7c) and the setup rolled its install back. Destination
+     * folders do not exist yet: the shell creates them (FOF_NOCONFIRMMKDIR). */
+    static char from[100*40+2],to[100*48+2];unsigned f=0,t=0;
+    assert(shell_mkdirs("C:\\Many Source"));
+    for(unsigned i=0;i<100;i++){
+      char name[40],dest[48];snprintf(name,sizeof name,"C:\\Many Source\\f%03u.dat",i);
+      snprintf(dest,sizeof dest,"C:\\Many Target\\Sub %u\\f%03u.dat",i%3,i);
+      host_put(name,"many");
+      memcpy(from+f,name,strlen(name)+1);f+=(unsigned)strlen(name)+1;
+      memcpy(to+t,dest,strlen(dest)+1);t+=(unsigned)strlen(dest)+1;
+    }
+    from[f]=0;to[t]=0;
+    op=(SHELL_FILEOP){.operation=2,.from=from,.to=to,.flags=0x215};
+    assert(!SHFileOperationA(&op) && !op.aborted);
+    assert(GetFileAttributesA("C:\\Many Target\\Sub 0\\f000.dat")!=~0u && GetFileAttributesA("C:\\Many Target\\Sub 0\\f099.dat")!=~0u && GetFileAttributesA("C:\\Many Target\\Sub 2\\f098.dat")!=~0u);
+    op=(SHELL_FILEOP){.operation=3,.from="C:\\Many Source\0C:\\Many Target\0",.flags=0x14};assert(!SHFileOperationA(&op));
+    assert(GetFileAttributesA("C:\\Many Source")==~0u && GetFileAttributesA("C:\\Many Target")==~0u);
+    puts("PASS fx-inst-engines SHFileOperation: a hundred multi-destination pairs in one call");
+  }
   op=(SHELL_FILEOP){.operation=2,.from="C:\\Source Tree\0",.to="C:\\Source Tree\\Child Folder\0",.flags=0x14};assert(SHFileOperationA(&op)==0x76);
   op=(SHELL_FILEOP){.operation=3,.from="C:\\Destination\\Source Tree\0",.flags=0x14};assert(!SHFileOperationA(&op));
   assert(CopyFileA("C:\\other.txt","C:\\temporary.txt",1));

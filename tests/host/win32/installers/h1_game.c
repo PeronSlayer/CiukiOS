@@ -401,7 +401,7 @@ uint32_t __attribute__((cdecl, used)) h1_api_enter(uint32_t slot, uint32_t *ret_
         unsigned text_arg = !w32_strcmp(n, "USER32!SetWindowTextA") || !w32_strcmp(n, "ADVAPI32!RegQueryValueExA") ||
                             !w32_strcmp(n, "ADVAPI32!RegSetValueExA") || !w32_strcmp(n, "ADVAPI32!RegOpenKeyExA") ||
                             !w32_strcmp(n, "ADVAPI32!RegCreateKeyExA") || !w32_strcmp(n, "KERNEL32!CreateFileA") ||
-                            !w32_strcmp(n, "KERNEL32!LoadLibraryA") ? 2 : 0;
+                            !w32_strcmp(n, "KERNEL32!LoadLibraryA") || !w32_strcmp(n, "USER32!MessageBoxA") ? 2 : 0;
         if (!w32_strcmp(n, "KERNEL32!CreateFileA") || !w32_strcmp(n, "KERNEL32!LoadLibraryA") || !w32_strcmp(n, "WINMM!mciSendStringA") ||
             !w32_strcmp(n, "KERNEL32!GetProcAddress"))
             text_arg = !w32_strcmp(n, "KERNEL32!GetProcAddress") ? 2 : 1;
@@ -413,6 +413,30 @@ uint32_t __attribute__((cdecl, used)) h1_api_enter(uint32_t slot, uint32_t *ret_
             for (; k < 60 && f[k]; k++) t[k] = f[k] >= ' ' && f[k] < 127 ? f[k] : '?';
             t[k] = 0;
             host_print(" text="); host_print(t);
+        }
+        if (api_text && (!w32_strcmp(n, "KERNEL32!lstrcmpiA") || !w32_strcmp(n, "KERNEL32!lstrcmpA") || !w32_strcmp(n, "KERNEL32!lstrlenA"))) {
+            /* "apitext=1" (transient diagnosis only): both operands (lstrlenA: the one), cut to 40 bytes (local only) */
+            for (unsigned which = 1; which <= (w32_strcmp(n, "KERNEL32!lstrlenA") ? 2u : 1u); which++) {
+                const char *f = (const char *)(uintptr_t)ret_slot[which];
+                host_print(which == 1 ? " a=" : " b=");
+                if ((uintptr_t)f > 0xffff && (uintptr_t)f < 0x7ffe0000u)
+                    for (unsigned k = 0; k < 40 && f[k]; k++) { char c[2] = {f[k] >= ' ' && f[k] < 127 ? f[k] : '?', 0}; host_print(c); }
+            }
+        }
+        if (api_text && !w32_strcmp(n, "SHELL32!SHFileOperationA") && ret_slot[1] > 0xffff && ret_slot[1] < 0x7ffe0000u) {
+            /* "apitext=1" (transient diagnosis only): SHFILEOPSTRUCT wFunc and fFlags, and the first 100 bytes of
+             * the pFrom and pTo lists with the NULs shown as '|' (names are the program's text: local only). */
+            const uint32_t *op = (const uint32_t *)(uintptr_t)ret_slot[1];
+            host_print(" wfunc="); hex(op[1]); host_print(" fflags="); hex(op[4]);
+            for (unsigned which = 2; which <= 3; which++) {
+                const char *f = (const char *)(uintptr_t)op[which];
+                host_print(which == 2 ? " from=" : " to=");
+                if ((uintptr_t)f > 0xffff && (uintptr_t)f < 0x7ffe0000u)
+                    for (unsigned k = 0; k < 100 && (f[k] || (k && f[k - 1])); k++) {
+                        char c[2] = {f[k] ? (f[k] >= ' ' && f[k] < 127 ? f[k] : '?') : '|', 0};
+                        host_print(c);
+                    }
+            }
         }
         if (!w32_strcmp(n, "GDI32!CreateFontA") && ret_slot[14] && ret_slot[14] < 0x7ffe0000u) {
             char face[32]; const char *f = (const char *)(uintptr_t)ret_slot[14]; unsigned k = 0;
@@ -1769,16 +1793,18 @@ static int create_thread(struct ciuki_w32_thread *a) {
     if (t->state == 3) { /* reuse an exited thread's slot */
         for (unsigned h = 0; h < 256; h++) if (thread_handles[h] == i + 1) return (int)0xC000009Au;
         host.services.free(&host, t->stack, t->stack_bytes);
-        host.services.free(&host, t->teb, 4096);
+        host.services.free(&host, t->teb, CIUKI_W32_TEB_SIZE);
     }
     uint32_t bytes = a->stack_bytes > (1u << 20) ? (a->stack_bytes + 65535) & ~65535u : 1u << 20;
     w32_fill(t, 0, sizeof(*t));
     t->stack = host.services.alloc(&host, bytes);
-    t->teb = host.services.alloc(&host, 4096);
+    /* fx-inst-engines: a whole CiukiOS TEB (CIUKI_W32_TEB_SIZE, as the kernel maps it). The private extension
+     * of struct w32_teb lies past 0x1000 (after the NT TEB); 4096 bytes left it outside the allocation. */
+    t->teb = host.services.alloc(&host, CIUKI_W32_TEB_SIZE);
     if (!t->stack || !t->teb) return (int)0xC0000017u; /* STATUS_NO_MEMORY */
     t->stack_bytes = bytes; t->entry = a->entry; t->argument = a->argument; t->suspend = 1; t->state = 1;
     struct w32_teb *teb = t->teb;
-    w32_fill(teb, 0, 4096);
+    w32_fill(teb, 0, CIUKI_W32_TEB_SIZE);
     teb->Tib.ExceptionList = (void *)~(uintptr_t)0;
     teb->Tib.StackBase = t->stack + bytes;
     teb->Tib.StackLimit = t->stack;

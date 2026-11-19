@@ -798,11 +798,19 @@ int w32_ldr_load(struct w32_loader *l, const char *name, ULONG flags, struct w32
         struct w32_error saved = l->error;
         for (ULONG i = 0; i < count; i++)
             old[i].m->dependency_count = old[i].deps;
-        /* Roll back just this transaction, including builtins first mapped
-         * during it; retain successful recursive loads with external refs. */
+        /* Roll back just this transaction; retain successful recursive loads
+         * with external refs. fx-inst-engines: a builtin first mapped during
+         * it stays registered once bound. The services never release a
+         * builtin view (services/ciuki.c unmap, f5-20C), so a forgotten one
+         * left its image mapped and every later load of that DLL failed with
+         * relocation-base-collision (Ghost Installer: FileMan.dll's missing
+         * IMAGEHLP rolled back WINMM, MPR, WINSPOOL and COMDLG32, then every
+         * tool DLL importing them was refused). A bound builtin is
+         * initialized by the next load that needs it, as Windows 98 keeps its
+         * shared-arena system DLLs loaded. */
         for (struct w32_module *n = l->modules; n; n = n->next) {
             n->mark = n->load_order <= cutoff || n->references;
-            n->builtin = n->builtin && n->mark;
+            n->builtin = n->builtin && (n->mark || n->state >= M_BOUND);
         }
         collect(l, 0);
         l->error = saved;
@@ -829,8 +837,8 @@ void *w32_ldr_proc(struct w32_loader *l, struct w32_module *m, const char *name,
     if (!p) {
         m->dependency_count = olddeps;
         for (struct w32_module *n = l->modules; n; n = n->next)
-            if (n->load_order > cutoff && !n->references && !n->busy)
-                n->builtin = 0;
+            if (n->load_order > cutoff && !n->references && !n->busy && n->state < M_BOUND)
+                n->builtin = 0;   /* a bound builtin stays (see w32_ldr_load's rollback) */
     }
     m->references--;
     if (!p && !l->transaction_depth) {

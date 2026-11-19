@@ -110,6 +110,17 @@ class HostServiceTests(unittest.TestCase):
         self.assertEqual(call(s, h.FILE, {4: 12}, [(6, 'C:\\WINDOWS\\TEMP\\Parent\\Child')])[0][17], 0)
         self.assertEqual(call(s, h.FILE, {4: 12}, [(6, 'C:\\WINDOWS\\TEMP\\Parent\\Child')])[0][17], 183)
 
+    def test_directory_opens_follow_the_kernel(self):
+        """fx-inst-engines: CreateFile of a directory is ERROR_ACCESS_DENIED (5) unless it passes
+        FILE_FLAG_BACKUP_SEMANTICS with OPEN_EXISTING and no write access (files.c W32_F_OPEN). The host opened
+        the CD root for every caller and the Blizzard setup (Diablo shareware) then failed its ReadFile with 31."""
+        s = self.session
+        folder = [(6, 'C:\\WINDOWS\\TEMP')]
+        self.assertEqual(call(s, h.FILE, {4: 1, 10: 0x80000000, 11: 3, 12: 3}, folder)[0][17], 5)
+        self.assertEqual(call(s, h.FILE, {4: 1, 10: 0x80000000, 11: 3, 12: 4}, folder)[0][17], 5)
+        self.assertEqual(call(s, h.FILE, {4: 1, 10: 0xc0000000, 11: 3, 12: 3, 13: 0x02000000}, folder)[0][17], 5)
+        self.assertEqual(call(s, h.FILE, {4: 1, 10: 0x80000000, 11: 3, 12: 3, 13: 0x02000000}, folder)[0][17], 0)
+
     def test_protected_roots_renames_and_handle_metadata(self):
         s = self.session
         for path in ('C:\\System', 'C:\\System\\Win32', 'C:\\', 'D:\\'):
@@ -245,6 +256,65 @@ class HostServiceTests(unittest.TestCase):
         self.assertEqual((self.service.root / 'C/WINDOWS/TEMP/transport-child.done').read_bytes(), b'child\n')
         self.assertEqual(call(self.session, h.OBJECT, {4: 9, 6: thread})[0][5], 2)
         for handle in (process, thread): self.assertEqual(call(self.session, h.OBJECT, {4: 3, 6: handle})[0][15], 0)
+        self.assertEqual(self.service.children[-1].finish(10)[0], 23)
+
+    def test_explicit_image_without_extension_gets_exe(self):
+        """fx-inst-engines: an explicit image path whose last component has no extension is looked up with .exe
+        appended (kernel process.c executable()), so KERNEL32's split search of an unquoted command line
+        ("C:\\WINDOWS\\TEMP\\child /x" -> C:\\WINDOWS\\TEMP\\child.exe) starts the program. The host used the name as
+        given and answered ERROR_FILE_NOT_FOUND; a name with an extension stays as given."""
+        root = self.service.root / 'C/WINDOWS/TEMP'
+        (root / 'child.exe').write_bytes(b'authored transport unit marker')
+        self.assertEqual(self.session.search('C:\\WINDOWS\\TEMP\\child'), 'C:\\WINDOWS\\TEMP\\child.exe')
+        self.assertEqual(self.session.search('C:\\Dir.v2\\tool'), 'C:\\Dir.v2\\tool.exe')
+        self.assertEqual(self.session.search('C:\\WINDOWS\\TEMP\\child.com'), 'C:\\WINDOWS\\TEMP\\child.com')
+        a, _ = call(self.session, h.PROCESS, {9: 0, 10: 0}, [(4, 'C:\\WINDOWS\\TEMP\\child'),
+                                                         (5, 'C:\\WINDOWS\\TEMP\\child /x'), (6, 'C:\\WINDOWS\\TEMP')])
+        self.assertEqual(a[15], 0)
+        self.assertTrue(self.service.children)
+        (root / 'transport-child.release').write_bytes(b'continue')
+        self.assertEqual(self.service.children[-1].finish(10)[0], 23)
+
+    def test_native_program_launch_gets_a_stand_in(self):
+        """fx-inst-engines: ShellExecute of a readme runs the txtfile association ("/Programs/ciuknote" "%1",
+        apps/w32srv/defaults.c), a native program the image ships (scripts/build_image.py). H1 has no native
+        programs: the host answered ERROR_FILE_NOT_FOUND and Setup Factory 5 looped on "Setup can not execute the
+        following program" (Retry). The launch now gets a stand-in that has exited with 0; other names stay 2."""
+        self.assertEqual(self.session.search('/Programs/ciuknote'), '/Programs/ciuknote')
+        line = '"/Programs/ciuknote" "C:\\Program Files\\X\\readme.txt"'
+        a, _ = call(self.session, h.PROCESS, {9: 0, 10: 0}, [(4, '/Programs/ciuknote'), (5, line), (6, 'C:\\')])
+        self.assertEqual(a[15], 0)
+        self.assertEqual(self.service.native_launches, [('/Programs/ciuknote', line)])
+        self.assertFalse(self.service.children)
+        waited, _ = call(self.session, h.WAIT, {5: 1, 8: 1000}, buffer=struct.pack('<I', a[11]))
+        self.assertEqual(waited[11:13], (0, 0))
+        self.assertEqual(call(self.session, h.OBJECT, {4: 9, 6: a[11]})[0][14], 0)
+        missing, _ = call(self.session, h.PROCESS, {9: 0, 10: 0}, [(4, '/Programs/nothere'), (5, '"/Programs/nothere"'),
+                                                                  (6, 'C:\\')])
+        self.assertEqual(missing[15], 2)
+
+    def test_inherited_handles_follow_bInheritHandles(self):
+        """fx-inst-engines: bInheritHandles = TRUE hands the child every inheritable handle under the same number
+        (process.c w32_handles_inherit; files opened with flag 0x10000). The host refused it, and the Gentee
+        uninstaller, which re-launches a copy of itself with TRUE, ended in "Can't run process"."""
+        root = self.service.root / 'C/WINDOWS/TEMP'
+        (root / 'child.exe').write_bytes(b'authored transport unit marker')
+        (root / 'data.bin').write_bytes(b'inherited bytes')
+        image = [(4, 'C:\\WINDOWS\\TEMP\\child.exe'), (5, '"C:\\WINDOWS\\TEMP\\child.exe"'), (6, 'C:\\WINDOWS\\TEMP')]
+        inheritable = call(self.session, h.FILE, {4: 1, 10: 0x80000000, 11: 7, 12: 3, 13: 0x10000},
+                           [(6, 'C:\\WINDOWS\\TEMP\\data.bin')])[0][16]
+        private = call(self.session, h.FILE, {4: 1, 10: 0x80000000, 11: 7, 12: 3, 13: 0},
+                       [(6, 'C:\\WINDOWS\\TEMP\\data.bin')])[0][16]
+        self.assertEqual(call(self.session, h.PROCESS, {9: 2, 10: 0}, image)[0][15], 87)
+        self.assertFalse(self.service.children)
+        a, _ = call(self.session, h.PROCESS, {9: 1, 10: 0}, image)
+        self.assertEqual(a[15], 0)
+        child = self.service.children[-1].session
+        self.assertEqual(sorted(child.handles), [inheritable])
+        self.assertEqual(child.handles[inheritable].kind, 7)
+        self.assertNotIn(private, child.handles)
+        self.assertIn(private, self.session.handles)
+        (root / 'transport-child.release').write_bytes(b'continue')
         self.assertEqual(self.service.children[-1].finish(10)[0], 23)
 
     def test_timeout_then_termination_reaps_real_child(self):

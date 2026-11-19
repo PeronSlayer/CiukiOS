@@ -173,8 +173,9 @@ static inline unsigned desk_link_encode(const struct desk_launch_record *r, uint
     return total;
 }
 /* Preserve the quoted Windows argument tail exactly; never use /bin/sh.
- * Unquoted executables with spaces are rejected instead of trying ambiguous
- * progressively longer paths (which would permit executable substitution). */
+ * This parser takes the first word of an unquoted line only; an unquoted
+ * image with spaces is not guessed here. Add/Remove Programs then searches it
+ * as CreateProcess(NULL, line) does (win32_registry.c, uninstall_record). */
 static inline int desk_uninstall_command(const char *command, struct desk_launch_record *out)
 {
     if (!command || !out) return 0;

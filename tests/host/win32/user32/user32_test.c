@@ -1677,8 +1677,31 @@ static void thread_input_locales(void) {
   u32_input_snapshot(shared_input);u32_keyboard_reset();other->id=0;discard();
   puts("PASS fx-kbdlayout USER: thread HKLs survive unrelated snapshots; window activation never changes the saved default");
 }
+/* fx-inst-engines: LoadKeyboardLayoutA/W (Microsoft Learn: the KLID's input locale identifier, the system default
+ * when no matching locale is available, KLF_ACTIVATE activates it). Ghost Installer's GIShell.exe imports it. */
+extern uintptr_t W32API LoadKeyboardLayoutA(const char *, UINT);
+extern uintptr_t W32API LoadKeyboardLayoutW(const WCHAR *, UINT);
+static void load_keyboard_layouts(void) {
+  UINT saved[DESK_INPUT_VALUES];for(UINT k=0;k<DESK_INPUT_VALUES;k++)saved[k]=shared_input[k];
+  shared_input[0]=shared_input[DESK_INPUT_DEFAULT_LAYOUT-1]=CIUKI_LAYOUT_IT;
+  shared_input[DESK_INPUT_INSTALLED-1]=3;u32_input_snapshot(shared_input);u32_layout=CIUKI_LAYOUT_IT;
+  struct u32_thread *t=u32_thread();CHECK(t);
+  t->keyboard_layout=CIUKI_LAYOUT_IT+1;
+  CHECK(LoadKeyboardLayoutA("00000409",0)==0x04090409 && u32_thread_layout(t)==CIUKI_LAYOUT_IT);  /* loaded, not active */
+  CHECK(LoadKeyboardLayoutA("00000409",1)==0x04090409 && u32_thread_layout(t)==CIUKI_LAYOUT_US);  /* KLF_ACTIVATE */
+  CHECK(LoadKeyboardLayoutA("0000040c",0)==0x04100410);   /* French not installed: the system default */
+  CHECK(LoadKeyboardLayoutA("409",0)==0x04100410 && LoadKeyboardLayoutA("000004091",0)==0x04100410);
+  const WCHAR wide[]={'0','0','0','0','0','4','1','0',0};
+  CHECK(LoadKeyboardLayoutW(wide,1)==0x04100410 && u32_thread_layout(t)==CIUKI_LAYOUT_IT);
+  SetLastError(0);CHECK(!LoadKeyboardLayoutA(0,0) && GetLastError()==87);
+  t->keyboard_layout=0;
+  for(UINT k=0;k<DESK_INPUT_VALUES;k++)shared_input[k]=saved[k];
+  u32_input_snapshot(shared_input);u32_keyboard_reset();discard();
+  puts("PASS fx-inst-engines USER: LoadKeyboardLayoutA/W by KLID, system default otherwise, KLF_ACTIVATE");
+}
 static void test_input(void) {
   thread_input_locales();
+  load_keyboard_layouts();
   MSG msg;
   struct u32_window *w = u32_window(windows[0]);
   for (UINT layout = 0; layout < 2; layout++) {
