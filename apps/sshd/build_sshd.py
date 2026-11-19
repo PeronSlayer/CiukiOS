@@ -59,7 +59,7 @@ CLISVR = ["common-session", "packet", "common-algo", "common-kex", "common-chann
           "netio", "chachapoly", "gcm", "kex-x25519", "kex-dh", "kex-ecdh", "kex-pqhybrid", "sntrup761", "mlkem768"]
 SCP = ["scp", "progressmeter", "atomicio", "scpmisc", "compat", "dbctype"]
 PORT = ["ciuki_compat", "ciuki_peer", "ciuki_text", "ciuki_guard", "ciuki_log", "ciuki_auth", "ciuki_spawn", "ciuki_pty", "ciuki_scp_compat"]
-SHELL = ["main", "line", "builtins", "run", "screenshot", "logs", "paths"]
+SHELL = ["main", "line", "builtins", "run", "screenshot", "logs", "paths", "areatest"]
 
 
 def module(name, path):
@@ -169,6 +169,9 @@ def compile_all(src, objdir, jobs):
             CFLAGS + ["-ffunction-sections", "-fdata-sections", "-idirafter" + str(ROOT / "src/kernel/include")])
     add(ROOT / "src/kernel/lib/sha256.c", objdir / "shell_sha256.o",
         CFLAGS + ["-ffunction-sections", "-fdata-sections", "-idirafter" + str(ROOT / "src/kernel/include")])
+    # fx-area-selftest: the area self-test model shared with /Programs/areatest
+    add(ROOT / "apps/areatest/model.c", objdir / "shell_areatest_model.o",
+        CFLAGS + ["-ffunction-sections", "-fdata-sections", "-idirafter" + str(ROOT / "src/kernel/include")])
     failures = []
 
     def run(job):
@@ -194,7 +197,8 @@ def link(objects, output, libs=()):
 
 def inputs():
     files = [q for q in HERE.rglob("*") if q.is_file() and "__pycache__" not in q.parts]
-    files += [PIN, ROOT / "src/kernel/include/ciuki/abi.h", SDK / "manifest.json"]
+    files += [PIN, ROOT / "src/kernel/include/ciuki/abi.h", SDK / "manifest.json",
+              ROOT / "apps/areatest/model.c", ROOT / "apps/areatest/model.h"]
     return {str(q.relative_to(ROOT)): digest(q) for q in sorted(set(files))}
 
 

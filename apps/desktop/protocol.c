@@ -762,6 +762,21 @@ int desk_parse(const struct ciuki_message *m, int client,
     }
     if (p->opcode==DESK_DOS_FULLSCREEN)
         return !client && m->data[0]==DESK_SHELL_VERSION && m->length==4 && !m->fd_count && m->data[2]!=DESK_RESIZE_MINOR;
+    if (p->opcode==DESK_AREATEST) {   /* fx-area-selftest */
+        if (!client || m->data[0]!=DESK_SHELL_VERSION || m->length!=24 || m->fd_count || m->data[2]) return 0;
+        p->serial=desk_get32(m->data+4); p->request=desk_get32(m->data+8);
+        for (unsigned k=0;k<3;k++) p->values[k]=desk_get32(m->data+12+k*4);
+        return p->serial && p->request>=DESK_AT_STATS && p->request<=DESK_AT_LAST;
+    }
+    if (p->opcode==DESK_AREATEST_RESULT) {
+        if (client || m->data[0]!=DESK_SHELL_VERSION || m->length<20 || m->fd_count || m->data[2]) return 0;
+        p->serial=desk_get32(m->data+4); p->request=desk_get32(m->data+8);
+        p->result=(int32_t)desk_get32(m->data+12); p->count=desk_get32(m->data+16);
+        if (!p->serial || p->request<DESK_AT_STATS || p->request>DESK_AT_LAST || p->result>INT32_MAX/2 || p->result<-4095 ||
+            p->count>DESK_AT_PAYLOAD_MAX || p->count!=m->length-20) return 0;
+        memcpy(p->argument,m->data+20,p->count); p->argument[p->count]=0;
+        return 1;
+    }
     if (p->opcode==DESK_DOS_POLICY) {
         /* fx-pif: flags, keys the desktop keeps, shortcut key, Run. */
         p->flags=desk_get32(m->data+4); p->values[0]=desk_get32(m->data+8);

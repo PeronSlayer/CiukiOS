@@ -41,6 +41,7 @@
 #ifdef __i386__
 #include "../sysrecovery/recovery.h"   /* sec-user-06: rc_backup for the self-test */
 #include "selftest_frames.h"            /* fx-selftest2: the display figures of the self-test */
+#include "areatest_desk.h"               /* fx-area-selftest */
 #endif
 #include "l10n.h"                       /* fx-l10n: the session UI language for children */
 #include "welcome_policy.h"               /* fx-bc-ux1: launch arguments of Welcome's buttons */
@@ -794,6 +795,7 @@ static void launch_bind(struct desktop *d, int index, const struct desk_program 
     c->program=kind;
     c->taskman=!strcmp(program->name,"tasks");
     c->sysapp=!strcmp(program->name,"sysinfo") || !strcmp(program->name,"sysmon") || !strcmp(program->name,"schedtask") || !strcmp(program->name,"resmeter");
+    c->selftest=desk_areatest_claim && desk_areatest_claim(program->name);   /* fx-area-selftest */
     c->gfxdemo=!strcmp(program->name,"gfxdemo");
     c->dosbox=!strcmp(program->name,"dosbox");
     c->mixer=!strcmp(program->name,"mixer") || !strcmp(program->name,"music") || !strcmp(program->name,"terminal");
@@ -2590,7 +2592,8 @@ static void selftest_registry_backup(struct desktop *d)
 static int selftest_frames_running(void)
 {
 #ifdef __i386__
-    return selftest_view.boot && desk_selftest_kind();
+    /* fx-area-selftest: a script the trial self-test driver started runs too. */
+    return (selftest_view.boot || (desk_areatest_frames_pending && desk_areatest_frames_pending())) && desk_selftest_kind();
 #else
     return 0;
 #endif
@@ -2601,7 +2604,8 @@ static void selftest_frames_turn(struct desktop *d)
     if (!selftest_frames_running()) return;
     char line[240];
     int n=desk_selftest_turn(d,monotonic(),line,sizeof(line));
-    if (n>0) (void)ciuki_raw_debug_write((uint32_t)(uintptr_t)line,(uint32_t)n,0,0,0,0);
+    if (n>0 && desk_areatest_frames_pending && desk_areatest_frames_pending()) desk_areatest_frames_answer(d,line,(size_t)n);
+    else if (n>0) (void)ciuki_raw_debug_write((uint32_t)(uintptr_t)line,(uint32_t)n,0,0,0,0);
 #else
     (void)d;
 #endif
@@ -4696,6 +4700,7 @@ int main(int argc, char **argv)
         if (!gate && d->shell && d->presents && !startup_sound) { startup_sound=1; desk_sound(d,SOUND_STARTUP); desk_sound(d,SOUND_LOGON); }
         if (!gate && d->shell && d->presents && !accel_noticed && (accel_noticed=accel_notice(d))) d->accel_lost=0;
         if (!gate && d->shell && d->presents) selftest_poll(d);
+        if (!gate && d->shell && desk_areatest_poll) desk_areatest_poll(d);   /* fx-area-selftest (trial machines only) */
         if (d->accel_lost && accel_noticed) {
             /* f2-92: the engine was quarantined after the notice: say so. */
             d->accel_lost=0; accel_noticed=0;

@@ -26,6 +26,11 @@
   gate. Such recorded restrictions remain applicable even to done (host) rows.
   No row is promoted to done (runtime) in this audit. Historical runtime notes
   are bounded to their original images and cannot qualify later merged code.
+- **Runtime proof (fx-area-selftest, 2026-11-19):** every row below is listed in
+  `config/area-selftest.lst` with its fx-areas area and its runtime checks (or `gap=`); the lead's
+  `ciuki-areatest run` on the trial machine writes one status per row
+  ([area self-test](area-selftest.md)). `done (runtime)` is still set only by the lead from that
+  evidence for a named image.
 - **Evidence:** section file/test anchors and fresh check results are in
   `docs/validation/fx-inventory.md`; DOS and F7 ledgers below distinguish the
   recent directives, original-installer host replay and physical qualification.
