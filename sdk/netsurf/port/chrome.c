@@ -1842,16 +1842,31 @@ void ciuki_chrome_render(void)
     if(ui.dialog.kind) {
         chrome_ui_render();ciuki_browser_damage(surface,(nsfb_bbox_t){0,0,ui.canvas.width,ui.canvas.height});status_dirty=false;return;
     }
-    /* Render only chrome strips, preserving the framebuffer's owned content. */
+    /* Render only chrome strips, preserving the framebuffer's owned content.
+     * du_render repaints ui.updates, not ui.invalid: a full repaint (dirty 1)
+     * must discard the regions a former du_invalidate left there (the tab
+     * strip alone, after tab_show), or the toolbar is never painted until a
+     * resize; a partial one must not repaint over the page. */
     if(ui.dirty) {
-        struct du_rect r=partial ? du_intersection(changed,(struct du_rect){0,0,ui.canvas.width,CIUKI_BROWSER_TOP}) :
-            (struct du_rect){0,0,ui.canvas.width,CIUKI_BROWSER_TOP};
-        ui.dirty=3;ui.invalid=r;chrome_ui_render();
-        ciuki_browser_damage(surface,(nsfb_bbox_t){r.x,r.y,r.x+r.w,r.y+r.h});
+        struct du_rect strip={0,0,ui.canvas.width,CIUKI_BROWSER_TOP},r=strip;
+        unsigned n=0;
+        if(partial) {
+            r=du_intersection(changed,strip);
+            for(unsigned i=0;i<ui.update_count;i++) {
+                struct du_rect q=du_intersection(ui.updates[i],strip);
+                if(q.w>0 && q.h>0)ui.updates[n++]=q;
+            }
+        } else ui.updates[n++]=strip;
+        ui.update_count=n;ui.dirty=3;ui.invalid=r;
+        if(n) {
+            chrome_ui_render();
+            ciuki_browser_damage(surface,(nsfb_bbox_t){r.x,r.y,r.x+r.w,r.y+r.h});
+        } else ui.dirty=0;
     }
     if(status_dirty) {
-        ui.dirty=3;ui.invalid=(struct du_rect){0,ui.canvas.height-CIUKI_BROWSER_STATUS,ui.canvas.width,CIUKI_BROWSER_STATUS};chrome_ui_render();
-        ciuki_browser_damage(surface,(nsfb_bbox_t){0,ui.canvas.height-CIUKI_BROWSER_STATUS,ui.canvas.width,ui.canvas.height});status_dirty=false;
+        struct du_rect st={0,ui.canvas.height-CIUKI_BROWSER_STATUS,ui.canvas.width,CIUKI_BROWSER_STATUS};
+        ui.updates[0]=st;ui.update_count=1;ui.dirty=3;ui.invalid=st;chrome_ui_render();
+        ciuki_browser_damage(surface,(nsfb_bbox_t){st.x,st.y,st.x+st.w,st.y+st.h});status_dirty=false;
     }
 }
 /* fx-nsperf: libnsfb updates only collect damage (surface.c). The frame
