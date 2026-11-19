@@ -157,8 +157,18 @@ int W32API ChoosePixelFormat(HDC h, const PIXELFORMATDESCRIPTOR *p) {
     unsigned cost = (color * 512 + depth) * 512 + stencil;
     /* Accelerated first, then the mode's depth (also when no driver is
      * qualified: the closest match to the display), then precision. */
-    unsigned implementation=accelerated && !(accelerated&(1u<<(n-1))) ? 2u : 0u;
-    if (depth_now && candidate.cColorBits != depth_now) implementation++;
+    unsigned implementation=accelerated && !(accelerated&(1u<<(n-1))) ? 4u : 0u;
+    if (depth_now && candidate.cColorBits != depth_now) implementation+=2u;
+    /* q3gl16: in a 16 bpp mode the hardware GL (Mesa) draws 16-bit colour
+     * with a 16-bit depth buffer. Mesa 7.11 savage_xmesa.c savageInitScreen
+     * (savageFillInModes(cpp*8, cpp==2 ? 16 : 24, ...)), mga_xmesa.c,
+     * r128_screen.c and i810screen.c pair an RGB565 screen with Z16 only;
+     * CiukiOS's Savage DRM refuses RGB565 with D24 (savage3d_owner.c
+     * mesa_open). The qualification above is the render3d encoder's, which
+     * may also be pending while the new mode's 3D admission runs, so a
+     * 24/32-bit depth request (Half-Life's hw.dll) took RGB565 D24 and
+     * fell to the CPU. Z16 ranks first among a 16 bpp mode's formats. */
+    if (depth_now == 16 && candidate.cColorBits == 16 && candidate.cDepthBits != 16) implementation++;
     if (implementation<best_class || (implementation==best_class && cost < best_cost)) {
       best_class=implementation;
       best_cost = cost;

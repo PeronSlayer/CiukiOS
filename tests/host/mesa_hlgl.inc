@@ -88,6 +88,7 @@ static void hl_gl(unsigned bpp)
     assert(got.cColorBits==bpp && got.cDepthBits>=16 && !got.cStencilBits && (got.dwFlags&PFD_DOUBLEBUFFER) &&
            !(got.dwFlags&PFD_GENERIC_FORMAT));
     if(bpp==32) assert(got.cDepthBits==24);
+    if(bpp==16) assert(format==2 && got.cDepthBits==16); /* q3gl16: RGB565 Z16, the Savage DRM's 16 bpp visual */
     assert(SetPixelFormat(model.dc,format,&pfd));
     unsigned opens=model.opens,presents=model.presents,rejected=model.gpu.rejected,triangles=model.gpu.triangles;
     HGLRC rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc));
@@ -236,5 +237,5 @@ static void hl_gl(unsigned bpp)
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
     display_bpp=32;
     printf("PASS fx-hlplay-gl Half-Life hw.dll pixel format in a %u bpp mode (24/32 -> %s) and GoldSrc GL states on Mesa Savage: "
-           "hardware, zero fallback, zero software spans\n",bpp,bpp==16?"RGB565":"XRGB8888 D24");
+           "hardware, zero fallback, zero software spans\n",bpp,bpp==16?"RGB565 Z16":"XRGB8888 D24");
 }

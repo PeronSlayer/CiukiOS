@@ -479,7 +479,7 @@ static void flip_frames(void)
     fake_small=true;
 #endif
     fill_source(); assert(!present(0,0)); reference(NULL);
-    assert(!strcmp(record.path,"direct") && !flip_calls && !flip.row);
+    assert(!strcmp(record.path,"direct") && !flip_calls && !lease_flip.row);
     same_page(0,"one page only");
 #ifdef FLIP_VBE_FIXTURE
     g_boot.display.vram_bytes=vram;
@@ -546,7 +546,7 @@ static void flip_frames(void)
     /* The lease ends at row 0 whatever it showed. */
     assert(!present_damage(40,40,5,5) && flip_row_shown==480);
     unlease();
-    assert(flip_row_shown==0 && !flip.row);
+    assert(flip_row_shown==0 && !lease_flip.row);
     /* A display start the family refuses: that frame fails, the lease goes
      * back to row 0 for good and the next frame is written whole there. */
     lease_mode(0x111,s,1);

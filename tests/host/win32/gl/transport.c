@@ -6,7 +6,8 @@
 #include <assert.h>
 #include <pthread.h>
 #include <string.h>
-struct gl_lease { DWORD active, token, generation, width, height, bpp, pitch; };
+/* q3gl16: USER's real lease tuple (8 words, surface format last). */
+#include <w32/display_lease.h>
 struct ciuki_w32_compat gl_test_compat;
 HDC gl_test_dc;
 unsigned gl_test_width, gl_test_height, gl_test_popup, gl_test_dead;
@@ -49,14 +50,14 @@ BOOL w32_user_gl_damage(DWORD dc) {
   gl_test_damage++;
   return !gl_test_failure && !gl_test_dead;
 }
-int32_t w32_user_display_lease(uintptr_t w, DWORD x, DWORD y, DWORD bpp, struct gl_lease *l) {
+int32_t w32_user_display_lease(uintptr_t w, DWORD x, DWORD y, DWORD bpp, struct dd_lease *l) {
   assert(w == 7);
   /* A grant may switch the display mode (kernel fixture, f7-15 review). */
   extern void gl_test_lease_hook(void) __attribute__((weak));
   if (!gl_test_lease && gl_test_lease_hook) gl_test_lease_hook();
   frame_bpp = bpp; frame_width = x; frame_height = y;
   frame_pitch = x * (bpp / 8) + gl_test_pitch_padding;
-  *l = (struct gl_lease){1, gl_test_token, gl_test_generation, x, y, bpp, frame_pitch};
+  *l = (struct dd_lease){1, gl_test_token, gl_test_generation, x, y, bpp, frame_pitch,bpp==32?1u:bpp==16?2u:4u /* CIUKI_PRESENT_* */};
   gl_test_lease = 1;
   return 0;
 }

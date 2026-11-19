@@ -224,13 +224,15 @@ static void mode_formats(HDC dc) {
     }
     PIXELFORMATDESCRIPTOR got; int n=ChoosePixelFormat(dc,&hl);
     assert(n && DescribePixelFormat(dc,n,40,&got) && got.cColorBits==bpp && !(got.dwFlags&PFD_GENERIC_FORMAT));
+    /* q3gl16: a 16 bpp mode's hardware visual is RGB565 Z16 (Mesa savage/mga/r128/i810). */
+    assert(n==(bpp==16 ? 2 : 5) && got.cDepthBits==(bpp==16 ? 16 : 24));
     int q3=gl_quake3_enumerate_format(dc,8);
     if (!q3) q3=gl_quake3_enumerate_format(dc,0); /* GLW_InitDriver's retry without stencil */
     assert(q3==(bpp==16 ? 2 : 9));
   }
   replay_mode_bpp=0;
   assert(gl_quake3_enumerate_format(dc,8)==9 && ChoosePixelFormat(dc,&hl)==5);
-  puts("PASS fx-hlplay-gl formats follow the full-screen mode: 16 bpp offers RGB565 only (HL 24/32 -> RGB565, Q3 enumeration -> 2), 32 bpp XRGB8888, no mode: driver set unchanged");
+  puts("PASS fx-hlplay-gl formats follow the full-screen mode: 16 bpp offers RGB565 only (HL 24/32 -> RGB565 Z16, Q3 enumeration -> 2), 32 bpp XRGB8888, no mode: driver set unchanged");
 }
 static void optional_formats_replay(void) {
   static unsigned pixels[64*64]; uint32_t z[64*64]; uint8_t stencil[64*64];
