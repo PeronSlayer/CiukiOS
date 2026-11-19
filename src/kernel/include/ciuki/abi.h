@@ -1565,6 +1565,13 @@ _Static_assert(sizeof(struct ciuki_network_admin2) == 548, "network admin v2 ABI
 #define CIUKI_NETWORK_CACHE_GET 10u
 #define CIUKI_NETWORK_CACHE_REMOVE 11u
 #define CIUKI_NETWORK_CACHE_ENUM 12u
+/* fx-gap61 round 3 (NW-12): Windows 9x domain logon record. target holds "\\controller", a NUL, then this
+ * computer's name (1-15 characters); user/domain/password are the caller's own credentials (as for MAP). The
+ * kernel sets up a user session on \\controller\IPC$, makes RAP NetWkstaUserLogon (level 1) and disconnects;
+ * nothing is kept. On success target is \\controller\NETLOGON\<script> (empty without a logon script) and index
+ * the account privilege (0 guest, 1 user, 2 administrator, 0xFFFFFFFF when the controller validated the session
+ * but does not answer NetWkstaUserLogon); a refused password or account is EACCES. */
+#define CIUKI_NETWORK_DOMAIN_LOGON 13u
 #define CIUKI_NETWORK_CACHE_SHARE 6u
 #define CIUKI_NETWORK_CACHE_ANY 256u
 #define CIUKI_NETWORK_REMEMBER 1u

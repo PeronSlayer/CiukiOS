@@ -363,6 +363,35 @@ int smb_disconnect(struct smb_client *c)
     begin(c,0x71,0);int r=request(c);c->connected=0;
     smb_wipe(c->signing_key,sizeof(c->signing_key));c->signing_bytes=0;return r;
 }
+int smb_tree_connect(struct smb_client *c,const char *server,const char *share,struct smb_tree *out)
+{
+    if(!c||!server||!share||!out||!*server||!*share)return -EINVAL;
+    if(!c->connected||c->dead)return -ENOTCONN;
+    if(!(c->security&1)||c->printer)return -EACCES;                          /* share-level trees need the share password */
+    char tree[520];int n=snprintf(tree,sizeof(tree),"\\\\%s\\%s",server,share);
+    if(n<0||(size_t)n>=sizeof(tree))return -ENAMETOOLONG;
+    int ipc=!strcmp(share,"IPC$")||!strcmp(share,"ipc$");
+    begin(c,0x75,4);unsigned char *p=c->wire+33;p[0]=0xff;put16(p+6,1);
+    int r=append(c,"",1);if(!r)r=string(c,tree,0);if(!r)r=string(c,ipc?"IPC":"A:",1);if(!r)r=request(c);
+    if(!r)r=words(c,3);if(r)return r;
+    *out=(struct smb_tree){.tid=get16(c->wire+24),.ipc=ipc};
+    if((c->caps&0x1000)&&(get16(c->wire+37)&2)&&!ipc) {
+        int m=snprintf(out->dfs_prefix,sizeof(out->dfs_prefix),"\\%s\\%s",server,share);
+        if(m>0&&(size_t)m<sizeof(out->dfs_prefix))out->dfs=1;
+    }
+    return 0;
+}
+void smb_tree_swap(struct smb_client *c,struct smb_tree *t)
+{
+    struct smb_tree active={.tid=c->tid,.ipc=c->ipc,.dfs=c->dfs};memcpy(active.dfs_prefix,c->dfs_prefix,sizeof(active.dfs_prefix));
+    c->tid=t->tid;c->ipc=t->ipc;c->dfs=t->dfs;memcpy(c->dfs_prefix,t->dfs_prefix,sizeof(c->dfs_prefix));
+    c->flags2=(uint16_t)(t->dfs?c->flags2|0x1000:c->flags2&~0x1000u);*t=active;
+}
+int smb_tree_disconnect(struct smb_client *c,struct smb_tree *t)
+{
+    if(!c||!t)return -EINVAL;if(!c->connected||c->dead)return 0;
+    smb_tree_swap(c,t);begin(c,0x71,0);int r=request(c);smb_tree_swap(c,t);return r;
+}
 int smb_close(struct smb_client *c,uint16_t fid)
 { begin(c,4,3);put16(c->wire+33,fid);put32(c->wire+35,0xffffffff);return request(c); }
 int smb_print_open(struct smb_client *c,const char *identifier,uint16_t *fid)
@@ -522,6 +551,9 @@ static int dfs_parse(struct smb_client *c,struct smb_dfs *out,struct dfs_work *w
         }
         at+=size;
     }
+    size_t whole=strlen(w->request),rest=strlen(w->rest);
+    if(rest>whole||memcmp(w->request+whole-rest,w->rest,rest))return poison(c,-EPROTO);
+    out->rest=(unsigned)rest;out->consumed=(unsigned)(whole-rest);
     return out->count?0:poison(c,-EPROTO);
 }
 int smb_dfs_referral(struct smb_client *c,const char *dfs_path,struct smb_dfs *out)
@@ -564,6 +596,74 @@ int smb_shares(struct smb_client *c,smb_emit emit,void *ctx)
             }
         }
     }free(data);return r;
+}
+/* ---- RAP NetWkstaUserLogon (fx-gap61 round 3, NW-12) ---- */
+static const unsigned char *find_nul(const unsigned char *p,size_t n) { for(size_t i=0;i<n;i++)if(!p[i])return p+i;return NULL; }
+static int rap_string(const unsigned char *data,unsigned dn,unsigned converter,uint32_t pointer,char *out,size_t cap)
+{
+    out[0]=0;unsigned low=pointer&0xffffu;if(!low)return 0;                     /* NULL pointer: empty string */
+    if(low<converter||low-converter>=dn)return -EPROTO;
+    const unsigned char *s=data+(low-converter),*end=find_nul(s,dn-(low-converter));if(!end)return -EPROTO;
+    size_t n=(size_t)(end-s);if(n>=cap)return -ENAMETOOLONG;
+    for(size_t i=0;i<n;i++)if(s[i]<32||s[i]>=127)return -EILSEQ;               /* OEM text beyond ASCII is refused */
+    memcpy(out,s,n);out[n]=0;return 0;
+}
+int smb_wksta_user_logon(struct smb_client *c,const char *user,const char *workstation,struct smb_logon_info *out)
+{
+    if(!c||!user||!workstation||!out)return -EINVAL;
+    if(!c->ipc)return -EINVAL;
+    size_t un=strlen(user),wn=strlen(workstation);
+    if(!un||un>20||!wn||wn>15)return -EINVAL;
+    unsigned char params[96]={0};put16(params,132);
+    memcpy(params+2,"OOWb54WrLh",11);memcpy(params+13,"WB21BWDWWDDDDDDDzzzD",21);put16(params+34,1);
+    /* user_logon_req_1: name[21] pad password[15] pad workstation[16], upper case (Samba cli_NetWkstaUserLogon) */
+    for(size_t i=0;i<un;i++) { unsigned char ch=(unsigned char)user[i];if(ch<33||ch>=127)return -EILSEQ;params[36+i]=(unsigned char)(ch>='a'&&ch<='z'?ch-32:ch); }
+    for(size_t i=0;i<wn;i++) { unsigned char ch=(unsigned char)workstation[i];if(ch<33||ch>=127)return -EILSEQ;params[74+i]=(unsigned char)(ch>='a'&&ch<='z'?ch-32:ch); }
+    unsigned dn=4096;put16(params+90,(uint16_t)dn);put16(params+92,(uint16_t)dn);
+    unsigned char reply[8],*data=malloc(dn);if(!data)return -ENOMEM;unsigned pl=sizeof(reply);
+    int r=transaction(c,0,1,params,94,0,0,reply,&pl,data,&dn);
+    if(!r) {
+        if(pl<6)r=poison(c,-EPROTO);
+        else {
+            unsigned status=get16(reply),converter=get16(reply+2);
+            if(status==5||status==86||status==2221||status==1326)r=-EACCES;      /* access denied, bad password, no such user */
+            else if(status==234)r=-EOVERFLOW;
+            else if(status)r=-EIO;
+            else if(dn<78)r=poison(c,-EPROTO);
+            else {
+                memset(out,0,sizeof(*out));out->code=get16(data);
+                const unsigned char *name=data+2,*end=find_nul(name,21);if(!end) { r=poison(c,-EPROTO);goto done; }
+                for(const unsigned char *q=name;q<end;q++)if(*q<32||*q>=127) { r=poison(c,-EPROTO);goto done; }
+                memcpy(out->name,name,(size_t)(end-name));
+                out->privilege=get16(data+24);out->flags=get32(data+26);out->password_age=get32(data+50);
+                if(out->privilege>2) { r=poison(c,-EPROTO);goto done; }
+                r=rap_string(data,dn,converter,get32(data+62),out->computer,sizeof(out->computer));
+                if(!r)r=rap_string(data,dn,converter,get32(data+66),out->domain,sizeof(out->domain));
+                if(!r)r=rap_string(data,dn,converter,get32(data+70),out->script,sizeof(out->script));
+                if(r==-EPROTO)r=poison(c,r);
+            }
+        }
+    }
+done:
+    if(r)memset(out,0,sizeof(*out));
+    free(data);return r;
+}
+int smb_logon_script_unc(const char *controller,const char *script,char *out,size_t cap)
+{
+    if(!controller||!script||!out||!cap)return -EINVAL;
+    out[0]=0;if(!*script)return -ENOENT;
+    if(!*controller||strchr(controller,'\\')||strchr(controller,'/'))return -EINVAL;
+    if(separator(script[0])||strchr(script,':'))return -EACCES;               /* only a path relative to NETLOGON */
+    for(const char *p=script;*p;) {
+        size_t k=0;while(p[k]&&!separator(p[k]))k++;
+        if(!k||(k==1&&p[0]=='.')||(k==2&&p[0]=='.'&&p[1]=='.'))return -EACCES;
+        for(size_t i=0;i<k;i++)if((unsigned char)p[i]<32||strchr("*?\"<>|",p[i]))return -EACCES;
+        p+=k;if(*p)p++;if(!*p&&separator(p[-1]))return -EACCES;
+    }
+    int n=snprintf(out,cap,"\\\\%s\\NETLOGON\\%s",controller,script);
+    if(n<0||(size_t)n>=cap) { out[0]=0;return -ENAMETOOLONG; }
+    for(char *p=out;*p;p++)if(*p=='/')*p='\\';
+    return 0;
 }
 static int path_params(struct smb_client *c,const char *path,unsigned level,unsigned char *p,unsigned *n)
 {

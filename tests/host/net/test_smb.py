@@ -140,6 +140,9 @@ class SMBTests(unittest.TestCase):
             ("network-provider-test", ["tests/host/net/network_provider_test.c", "src/kernel/fs/network_provider.c", "src/kernel/fs/vfs_network.c"]),
             ("network-smb-test", ["tests/host/net/network_smb_test.c", "src/kernel/fs/network_provider.c",
                                   "src/kernel/fs/vfs_network.c", "src/kernel/fs/network_smb.c", "apps/files/smb_client.c"]),
+            # fx-gap61 round 3 NW-12: DFS links followed by the redirector on the same server.
+            ("network-dfs-test", ["tests/host/net/network_dfs_test.c", "src/kernel/fs/network_provider.c",
+                                  "src/kernel/fs/vfs_network.c", "src/kernel/fs/network_smb.c", "apps/files/smb_client.c"]),
         ):
             OUT.mkdir(parents=True, exist_ok=True)
             command = ["clang", "-std=c17", "-DFS_HOST", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror",

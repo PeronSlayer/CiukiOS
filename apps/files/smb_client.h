@@ -57,10 +57,32 @@ int smb_change_password(struct smb_client *,const char *,const char *,const char
 struct smb_dfs_target { char unc[SMB_DFS_UNC]; };      /* \\server\share\path, the unconsumed rest of the request appended */
 struct smb_dfs {
     unsigned version, count, flags, ttl, root;              /* referral version, entries kept, header flags, seconds, ServerType==1 */
+    unsigned consumed, rest;                                /* UTF-8 bytes of the request path matched by the link / appended to each target */
     struct smb_dfs_target target[SMB_DFS_TARGETS];
     unsigned char raw[8192];
 };
 int smb_dfs_referral(struct smb_client *,const char *dfs_path,struct smb_dfs *);
+/* fx-gap61 round 3 NW-12: further trees on the authenticated session (a DFS link on the same server, the IPC$ tree
+ * the referral request travels on; MS-DFSC 3.1.4.1). User-level security only: the tree connect carries no
+ * password (MS-CIFS 2.2.4.55.1), so no secret is reused. smb_tree_swap exchanges the active tree with *t; calling it
+ * twice restores the original. */
+struct smb_tree { uint16_t tid; int ipc, dfs; char dfs_prefix[520]; };
+int smb_tree_connect(struct smb_client *, const char *server, const char *share, struct smb_tree *);
+void smb_tree_swap(struct smb_client *, struct smb_tree *);
+int smb_tree_disconnect(struct smb_client *, struct smb_tree *);
+/* fx-gap61 round 3 NW-12: RAP NetWkstaUserLogon (opcode 132, level 1; descriptors "OOWb54WrLh" and
+ * "WB21BWDWWDDDDDDDzzzD"), the call a Windows 9x client makes on the domain controller's IPC$ after the session
+ * setup to learn its logon record, including the logon script path relative to the controller's NETLOGON share.
+ * Wire layout cross-checked with Samba's api_WWkstaUserLogon (source3/smbd/lanman.c); no Samba code is used. */
+struct smb_logon_info {
+    unsigned code, privilege;               /* usrlog1_code (0 = validated), USER_PRIV_GUEST/USER/ADMIN = 0/1/2 */
+    uint32_t flags, password_age;
+    char name[22], computer[64], domain[64], script[260];
+};
+int smb_wksta_user_logon(struct smb_client *, const char *user, const char *workstation, struct smb_logon_info *);
+/* \\controller\NETLOGON\<script> for a script path from the record; -EACCES for anything that is not a relative
+ * path below NETLOGON (drive letters, UNC, "." or ".." components, control characters), -ENOENT when empty. */
+int smb_logon_script_unc(const char *controller, const char *script, char *out, size_t cap);
 int smb_session(struct smb_client *, struct smb_io, const struct smb_path *, const char *, const char *, const char *);
 /* random fills the requested bytes or returns negative errno. With a callback,
  * encrypted user authentication uses NTLMv2; there is no downgrade on failure. */

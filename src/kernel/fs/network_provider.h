@@ -96,6 +96,7 @@ struct np_host {
 };
 struct np_connection;
 struct np_handle;
+struct np_domain_logon;
 struct np_router {
     fs_lock lock;
     struct np_host host;
@@ -112,6 +113,8 @@ struct np_router {
     uint32_t sharing,primary_logon,logon_flags;
     char logon_domain[16];
     int (*password_callbacks[NP_PROVIDERS])(void *,const char *,const char *,const char *,const char *);
+    /* fx-gap61 round 3: RAP NetWkstaUserLogon on server\IPC$ (CIUKI_NETWORK_DOMAIN_LOGON). */
+    int (*logon_callbacks[NP_PROVIDERS])(void *,const struct np_domain_logon *);
     struct np_cached *cache[NP_CACHE];
 
 };
@@ -120,6 +123,16 @@ void np_destroy(struct np_router *);
 int np_register(struct np_router *,const struct np_ops *,void *);
 int np_password_register(struct np_router *,const char *,int (*)(void *,const char *,const char *,const char *,const char *));
 int np_password_change(struct np_router *,struct np_identity,const char *,const char *,const char *,const char *);
+/* fx-gap61 round 3 NW-12: the Windows 9x domain logon record (RAP NetWkstaUserLogon). The provider connects to
+ * \\server\IPC$ with the caller's credentials, asks, disconnects, and returns script (the NETLOGON UNC of the
+ * logon script, or empty) and the account privilege. */
+#define NP_PRIVILEGE_UNKNOWN 0xffffffffu
+struct np_domain_logon {
+    const char *server, *user, *domain, *password, *workstation;
+    char *script; unsigned script_bytes; unsigned *privilege;
+};
+int np_logon_register(struct np_router *,const char *,int (*)(void *,const struct np_domain_logon *));
+int np_domain_logon(struct np_router *,struct np_identity,const struct np_domain_logon *);
 /* Serialized native callback; save is durable and runs before publication.
  * Refuse a binding/component change while any connection owns resources. */
 int np_configure(struct np_router *,uint32_t,uint32_t,uint32_t,int (*)(void *,uint32_t,uint32_t,uint32_t),void *);

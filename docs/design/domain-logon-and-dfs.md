@@ -78,3 +78,56 @@ then (1) behind the password-list option. Until decided, `-EXDEV` reaches the ca
 entries, seven damaged-response cases under ASan/UBSan), `tests/host/net/terminal_commands_test.c` (NET LOGON: both
 name forms, wrong password, no controller, connection failure, syntax). Runtime: a Windows NT or Samba domain
 controller and a Samba `msdfs root = yes` share are needed (lead).
+
+## Round 3 (fx-gap61 G2, 2026-11-19, `date -Is` 2026-11-19T18:27:57+01:00)
+
+### B implemented as option 3 (same-server links)
+
+The redirector (`src/kernel/fs/network_smb.c`) now follows DFS links, choosing the option this note recommended
+first because it needs no credential: a request that returns `-EXDEV` (STATUS_PATH_NOT_COVERED) asks the server for
+a referral over its `IPC$` tree **on the already authenticated session** (MS-DFSC 3.1.4.1: the referral goes to the
+DFS root server's IPC$), and a target on the same server (server name compared case-insensitively with the mapped
+one) becomes a further tree of that session through a TREE_CONNECT_ANDX without password (user-level security only;
+MS-CIFS 2.2.4.55.1). Targets are tried in referral order (replica failover); a link whose every target is on another
+server is refused with `-EACCES` and nothing is sent to that server. The link prefix (`PathConsumed`, now returned as
+`smb_dfs.consumed`) must end on a component boundary and make progress, or the answer is a protocol violation and
+the connection is retired. Followed links (four per connection) live as long as the connection; file handles opened
+under a link carry its slot in bits 16-23 of the provider file id, so read/write/close/lock/flush/truncate/metadata
+go to the right tree; a rename across a link boundary is `-EXDEV` (cross-device), as on Windows. A link inside a
+followed link is followed the same way (nested trees). Option (1)/(2) (other servers) still needs the lead's
+decision; nothing here retains a password.
+
+### The Windows 9x logon record (part of A, usable now by NET LOGON)
+
+Windows 9x learns the logon script from the controller's LAN Manager call NetWkstaUserLogon (RAP opcode 132,
+descriptors `OOWb54WrLh` / `WB21BWDWWDDDDDDDzzzD`, level 1). The layout was cross-checked with Samba's server
+(`source3/smbd/lanman.c`, `api_WWkstaUserLogon`, branch `v4-0-stable`) and client (`source3/libsmb/clirap.c`,
+`cli_NetWkstaUserLogon`); Samba is GPLv3, so only the wire facts are used, the code is independent. The script
+path is relative to the controller's NETLOGON share (KB Q150800 for Win95/98 domain logon, Resource Kit
+`wrkc18_2.htm`). New:
+
+- `smb_wksta_user_logon()` (shared SMB client): request with name and workstation in upper case and no password in
+  the parameter block; reply strings by converter-relative pointers, ASCII only; status 5/86/1326/2221 = `-EACCES`;
+  short records, pointers outside the data, unterminated names or unknown privileges poison the session.
+- `smb_logon_script_unc()`: `\\controller\NETLOGON\<script>` only for relative paths below NETLOGON (no drive, UNC,
+  rooted path, `.`/`..`, empty component or wildcard).
+- `CIUKI_NETWORK_DOMAIN_LOGON` (13, `struct ciuki_network_mapping`): the caller's own credentials, one session on
+  `\\controller\IPC$` (the session setup is the validation), NetWkstaUserLogon, disconnect; returns the script UNC
+  and the privilege (0xFFFFFFFF when a controller validated the session but does not implement the call). Same
+  privilege as `CIUKI_NETWORK_MAP`: no new authority, nothing kept.
+- Terminal `NET LOGON` uses it and prints "Logon script: \\PDC\NETLOGON\...". It does not run the script (decision).
+
+Decision A (the automatic step after the local logon, run by the ACCOUNT service) is unchanged: it would issue the
+same `CIUKI_NETWORK_DOMAIN_LOGON` and then run the script; that is still for the lead's security review.
+
+### #DOM Browser (NW-6)
+
+The Browser half of LMHOSTS `#DOM` is the domain master browser `<domain>[0x1B]` (MS-BRWS 2.1.1.1; KB Q150800: a
+Windows 95/98 segment master browser needs `"domain         \0x1b" #PRE` to find the PDC, which it uses to send its
+list to and get the domain list from). `apps/netshare` now does both Windows 98 uses: as the segment's local master
+it resolves `<workgroup><1B>` every 12 minutes (MS-BRWS 3.3.2 timers), sends GetBackupListRequest to it (2.2.4),
+answers its GetBackupListResponse (2.2.5) with a MasterAnnouncement to `<PDC>[0x00]` (2.2.8, 3.3.6) and pulls the
+domain-wide server and domain lists with NetServerEnum2 (the existing replication client); and when Network
+Neighborhood selects a domain no local master announces, it asks `<domain>[0x1B]` (MS-BRWS 3.1.6) and replicates from
+the responder or from the backup browser it names (resolved as `<name>[0x20]`). The h-node lookup (WINS, broadcast,
+LMHOSTS with explicit 16th characters, `#PRE`) runs on a worker thread so file service never waits on it.

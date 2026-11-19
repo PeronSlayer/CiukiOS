@@ -685,6 +685,21 @@ int np_password_register(struct np_router *r,const char *name,int (*callback)(vo
     for(unsigned i=0;i<NP_PROVIDERS;i++)if(r->providers[i] && !strcmp(r->providers[i]->name,name)) {r->password_callbacks[i]=callback;e=0;break;}
     fs_lock_drop(&r->lock);return e;
 }
+int np_logon_register(struct np_router *r,const char *name,int (*callback)(void *,const struct np_domain_logon *))
+{
+    fs_lock_take(&r->lock);int e=-ENOENT;
+    for(unsigned i=0;i<NP_PROVIDERS;i++)if(r->providers[i] && !strcmp(r->providers[i]->name,name)) {r->logon_callbacks[i]=callback;e=0;break;}
+    fs_lock_drop(&r->lock);return e;
+}
+int np_domain_logon(struct np_router *r,struct np_identity id,const struct np_domain_logon *q)
+{
+    if(!id.session || !q || !q->server || !q->user || !q->domain || !q->password || !q->workstation || !q->script || !q->script_bytes || !q->privilege)return -EINVAL;
+    q->script[0]=0;*q->privilege=0;
+    fs_lock_take(&r->lock);int e=-ENODEV;
+    if(r->installed!=3 || !r->bindings)e=-ENETDOWN;
+    else for(unsigned i=0;i<NP_PROVIDERS;i++)if(r->providers[i] && r->logon_callbacks[i]) { e=r->logon_callbacks[i](r->provider_context[i],q);break; }
+    fs_lock_drop(&r->lock);return e;
+}
 int np_password_change(struct np_router *r,struct np_identity id,const char *server,const char *user,const char *old,const char *replacement)
 {
     if(!id.session || !server || !user || !old || !replacement)return -EINVAL;

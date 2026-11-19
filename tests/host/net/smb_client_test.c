@@ -132,10 +132,75 @@ static void dfs_tests(void)
     puts("PASS SMB1 DFS client: CAP_DFS/SMB_SHARE_IS_IN_DFS negotiation, SMB_FLAGS2_DFS and full-path names, STATUS_PATH_NOT_COVERED as -EXDEV, TRANS2_GET_DFS_REFERRAL v1/v2/v3 parsing with PathConsumed in bytes, name-list entries skipped, hostile responses refused");
 }
 
+/* fx-gap61 round 3 NW-12: RAP NetWkstaUserLogon, the Windows 9x domain logon record (logon script path). */
+static unsigned logon_record(unsigned char *d,unsigned converter,const char *script)
+{
+    memset(d,0,512);w16(d,0);memcpy(d+2,"ALICE",5);w16(d+24,1);w32(d+26,0);w32(d+38,0xffffffffu);w32(d+50,3600);
+    unsigned at=78;const char *strings[3]={"\\\\PDC","CORP",script};
+    for(unsigned i=0;i<3;i++) { w32(d+62+4*i,strings[i] ? converter+at : 0);if(strings[i]) { size_t n=strlen(strings[i])+1;memcpy(d+at,strings[i],n);at+=(unsigned)n; } }
+    return at;
+}
+static void logon_tests(void)
+{
+    struct smb_logon_info info;char unc[300];
+    memset(&server,0,sizeof(server));server.security=3;server.caps=4|16;server.v2=0;
+    assert(!smb_parse_unc("\\\\PDC\\IPC$",&path));
+    assert(!smb_session(&client,(struct smb_io){&server,send_bytes,recv_bytes},&path,"User","Password","Domain"));
+    w16(server.logon_param,0);w16(server.logon_param+2,0x1000);w16(server.logon_param+4,0);server.logon_param_len=6;
+    server.logon_data_len=logon_record(server.logon_data,0x1000,"scripts\\alice.bat");
+    assert(!smb_wksta_user_logon(&client,"alice","ciukibox",&info) && server.logon_calls==1);
+    assert(!strcmp(server.logon_user,"ALICE") && !strcmp(server.logon_station,"CIUKIBOX"));
+    assert(!info.code && info.privilege==1 && info.password_age==3600 && !strcmp(info.name,"ALICE"));
+    assert(!strcmp(info.computer,"\\\\PDC") && !strcmp(info.domain,"CORP") && !strcmp(info.script,"scripts\\alice.bat"));
+    assert(!smb_logon_script_unc("PDC",info.script,unc,sizeof(unc)) && !strcmp(unc,"\\\\PDC\\NETLOGON\\scripts\\alice.bat"));
+    assert(!smb_logon_script_unc("PDC","logon/a.cmd",unc,sizeof(unc)) && !strcmp(unc,"\\\\PDC\\NETLOGON\\logon\\a.cmd"));
+    /* No script configured: a NULL pointer. */
+    server.logon_data_len=logon_record(server.logon_data,0x1000,NULL);
+    assert(!smb_wksta_user_logon(&client,"alice","ciukibox",&info) && !info.script[0]);
+    assert(smb_logon_script_unc("PDC",info.script,unc,sizeof(unc))==-ENOENT);
+    /* Escapes from NETLOGON are refused. */
+    const char *bad[]={"..\\x.bat","a\\..\\..\\x.bat","\\\\evil\\share\\x.bat","\\x.bat","C:x.bat","a\\\\b.bat","dir\\","a\x01.bat",".\\x.bat","x*.bat"};
+    for(unsigned i=0;i<sizeof(bad)/sizeof(*bad);i++)assert(smb_logon_script_unc("PDC",bad[i],unc,sizeof(unc))==-EACCES && !unc[0]);
+    assert(smb_logon_script_unc("P\\DC","x.bat",unc,sizeof(unc))==-EINVAL);
+    assert(smb_logon_script_unc("PDC","x.bat",unc,12)==-ENAMETOOLONG);
+    /* Refused user: status 2221 (NERR_UserNotFound) and 86 (bad password). */
+    w16(server.logon_param,2221);assert(smb_wksta_user_logon(&client,"alice","ciukibox",&info)==-EACCES && !info.name[0]);
+    w16(server.logon_param,86);assert(smb_wksta_user_logon(&client,"alice","ciukibox",&info)==-EACCES);
+    w16(server.logon_param,0);
+    /* Arguments the record cannot carry. */
+    assert(smb_wksta_user_logon(&client,"a-name-longer-than-20","x",&info)==-EINVAL);
+    assert(smb_wksta_user_logon(&client,"alice","sixteen-chars-xx",&info)==-EINVAL);
+    assert(smb_wksta_user_logon(&client,"al ice","x",&info)==-EILSEQ && server.logon_calls==4);
+    assert(!smb_disconnect(&client));
+    /* Hostile records: each poisons its own session. */
+    for(unsigned k=0;k<5;k++) {
+        memset(&server,0,sizeof(server));server.security=3;server.caps=4|16;
+        assert(!smb_session(&client,(struct smb_io){&server,send_bytes,recv_bytes},&path,"User","Password","Domain"));
+        w16(server.logon_param+2,0x1000);server.logon_param_len=6;server.logon_data_len=logon_record(server.logon_data,0x1000,"x.bat");
+        int expected=-EPROTO;
+        switch(k) {
+        case 0:server.logon_data_len=77;break;                                         /* short fixed record */
+        case 1:w32(server.logon_data+70,0x1000+400);break;                              /* script pointer past the data */
+        case 2:memset(server.logon_data+2,'A',22);break;                               /* unterminated name */
+        case 3:w16(server.logon_data+24,9);break;                                       /* unknown privilege */
+        case 4:server.logon_data[server.logon_data_len-3]=0x80;expected=-EILSEQ;break;  /* non-ASCII script */
+        }
+        assert(smb_wksta_user_logon(&client,"alice","ciukibox",&info)==expected && !info.script[0]);
+        if(expected==-EPROTO)assert(client.dead);
+    }
+    /* Only on IPC$. */
+    memset(&server,0,sizeof(server));server.security=3;server.caps=4|16;
+    assert(!smb_parse_unc("\\\\PDC\\Share",&path));
+    assert(!smb_session(&client,(struct smb_io){&server,send_bytes,recv_bytes},&path,"User","Password","Domain"));
+    assert(smb_wksta_user_logon(&client,"alice","ciukibox",&info)==-EINVAL && !server.logon_calls);assert(!smb_disconnect(&client));
+    puts("PASS RAP NetWkstaUserLogon: level-1 request without password, logon record with converter-relative strings, NETLOGON script path confined to the share, refused users and hostile records");
+}
+
 int main(void)
 {
     ntlmv2_vectors();
     dfs_tests();
+    logon_tests();
     memset(&server,0,sizeof(server));server.security=3;server.caps=4|16;
     assert(!smb_parse_unc("\\\\SERVER\\IPC$",&path));
     assert(!smb_session(&client,(struct smb_io){&server,send_bytes,recv_bytes},&path,"User","Password","Domain"));

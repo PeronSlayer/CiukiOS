@@ -169,6 +169,88 @@ static void publish_restore(struct ns_publish *p)
 }
 static void publish_tick(struct ns_publish *p,const struct ns_browser *b,uint64_t now)
 { const struct ns_browser *view=ns_publish_due(p,b,now);if (view) ns_publish_done(p,publish_write(view),now); }
+/* fx-gap61 round 3 NW-6/NW-12: the Browser half of LMHOSTS #DOM. The domain master browser's <domain>[0x1B]
+ * name is resolved off the event loop (the h-node resolver may wait for WINS and broadcast retries while this
+ * loop serves files); one lookup at a time, polled by the loop. The host build has no resolver unless a test
+ * installs ns_dmb_resolver. */
+struct dmb_state { int purpose, asking; char group[16], name[16]; uint64_t next; uint32_t token, address; };
+static int (*ns_dmb_resolver)(const char *,unsigned,uint32_t *)
+#ifdef __CIUKIOS__
+    =ciuki_netbios_resolve
+#endif
+    ;
+#ifdef __CIUKIOS__
+#include <pthread.h>
+static pthread_mutex_t dmb_lock=PTHREAD_MUTEX_INITIALIZER;
+static int dmb_busy,dmb_result;static char dmb_query[16];static unsigned dmb_suffix;static uint32_t dmb_answer;
+static void *dmb_worker(void *unused)
+{
+    (void)unused;char name[16];unsigned suffix;uint32_t address=0;
+    pthread_mutex_lock(&dmb_lock);memcpy(name,dmb_query,sizeof(name));suffix=dmb_suffix;pthread_mutex_unlock(&dmb_lock);
+    int found=!ns_dmb_resolver(name,suffix,&address) && address;
+    pthread_mutex_lock(&dmb_lock);dmb_answer=address;dmb_result=found ? 1 : -1;pthread_mutex_unlock(&dmb_lock);return NULL;
+}
+static int dmb_lookup_start(const char *name,unsigned suffix)
+{
+    pthread_mutex_lock(&dmb_lock);int busy=dmb_busy;
+    if (!busy) { dmb_busy=1;dmb_result=0;snprintf(dmb_query,sizeof(dmb_query),"%s",name);dmb_suffix=suffix; }
+    pthread_mutex_unlock(&dmb_lock);if (busy) return 0;
+    pthread_t thread;pthread_attr_t attributes;int e=pthread_attr_init(&attributes);
+    if (!e) { (void)pthread_attr_setdetachstate(&attributes,PTHREAD_CREATE_DETACHED);e=pthread_create(&thread,&attributes,dmb_worker,NULL);pthread_attr_destroy(&attributes); }
+    if (e) { pthread_mutex_lock(&dmb_lock);dmb_busy=0;pthread_mutex_unlock(&dmb_lock);return 0; }
+    return 1;
+}
+/* 1 with *address, -1 not found, 0 still running. */
+static int dmb_lookup_poll(uint32_t *address)
+{
+    pthread_mutex_lock(&dmb_lock);int r=dmb_result;if (r) { *address=dmb_answer;dmb_busy=0;dmb_result=0; }pthread_mutex_unlock(&dmb_lock);return r;
+}
+#else
+static int dmb_pending;static uint32_t dmb_pending_address;
+static int dmb_lookup_start(const char *name,unsigned suffix)
+{ dmb_pending=ns_dmb_resolver && !ns_dmb_resolver(name,suffix,&dmb_pending_address) && dmb_pending_address ? 1 : -1;return 1; }
+static int dmb_lookup_poll(uint32_t *address) { int r=dmb_pending;dmb_pending=0;if (r>0) *address=dmb_pending_address;return r; }
+#endif
+static int own_address(const struct link *links,unsigned count,uint32_t address)
+{ for (unsigned i=0;i<count;i++) if (links[i].address==address) return 1;return 0; }
+/* Sync the domain-wide server and domain lists from the domain master browser (or the backup it named). */
+static void dmb_sync(struct dmb_state *d,struct ns_sync *s,const struct ns_config *config,struct ns_config *scratch,uint32_t address,const char *name,uint64_t now)
+{
+    *scratch=*config;strcpy(scratch->workgroup,d->group);
+    if (s->fd>=0) return;                                       /* a sync is running: the next timer round retries */
+    s->next=0;(void)ns_sync_start(s,address,name,scratch,now);
+}
+static void dmb_tick(struct dmb_state *d,const struct ns_browser *browser,const struct ns_config *config,struct ns_config *scratch,
+                     const char *selected,struct link *links,unsigned count,struct ns_sync *syncs,int fd,uint16_t *sequence,uint64_t now)
+{
+    char group[16];
+    int purpose=ns_dmb_target(browser,config,selected,links[0].election.master && links[0].master_registered>=3,group);
+    if (purpose!=d->purpose || !ns_equal(group,d->group)) { memset(d,0,sizeof(*d));d->purpose=purpose;strcpy(d->group,group); }
+    if (!purpose) return;
+    if (!d->asking && now>=d->next && dmb_lookup_start(group,0x1b)) {
+        d->asking=1;d->next=now+(purpose==NS_DMB_REMOTE ? NS_DMB_RETRY : NS_DMB_PERIOD);
+    }
+    if (!d->asking) return;
+    uint32_t address=0;int r=dmb_lookup_poll(&address);if (!r) return;
+    int step=d->asking;d->asking=0;
+    if (r<0 || own_address(links,count,address)) return;
+    if (step==2) { dmb_sync(d,&syncs[0],config,scratch,address,d->name,now);return; }
+    uint8_t packet[512];d->address=address;d->token=((uint32_t)*sequence<<16)^(uint32_t)now^0x1b1b0000u;if (!d->token) d->token=1;
+    size_t n=ns_backup_request(config,links[0].address,(*sequence)++,group,d->token,packet,sizeof(packet));datagram(fd,138,address,packet,n);
+}
+/* GetBackupListResponse from the domain master browser: announce this segment's master to the PDC (segment
+ * master browser) and pull the domain-wide lists from the responder or the backup browser it named. */
+static int dmb_response(struct dmb_state *d,const uint8_t *payload,size_t bytes,const char *source,uint32_t from,const struct ns_config *config,
+                        struct ns_config *scratch,struct link *l,struct ns_sync *syncs,int fd,uint16_t *sequence,uint8_t *out,uint64_t now)
+{
+    char chosen[16];
+    if (!d->token || from!=d->address || !ns_backup_response(payload,bytes,d->token,source,chosen)) return 0;
+    d->token=0;d->next=now+NS_DMB_PERIOD;                       /* answered: the 12-minute NetServerEnum2 timer */
+    if (d->purpose==NS_DMB_SEGMENT) { size_t n=ns_master_announcement(config,l->address,(*sequence)++,source,out,2048);datagram(fd,138,from,out,n); }
+    if (ns_equal(chosen,source)) dmb_sync(d,&syncs[0],config,scratch,from,source,now);
+    else { strcpy(d->name,chosen);if (dmb_lookup_start(chosen,0x20)) d->asking=2; }
+    return 1;
+}
 int ns_daemon(const char *path)
 {
     struct sigaction action;memset(&action,0,sizeof(action));action.sa_handler=stop;sigemptyset(&action.sa_mask);
@@ -184,6 +266,7 @@ int ns_daemon(const char *path)
     for (unsigned i=0;i<CLIENTS;i++) clients[i].fd=-1;
     for (unsigned i=0;i<INTERFACES;i++) ns_sync_init(&syncs[i]);
     struct ns_session *peers[CLIENTS];for (unsigned i=0;i<CLIENTS;i++) peers[i]=&clients[i].session;
+    struct dmb_state dmb;memset(&dmb,0,sizeof(dmb));
     char selected[16]="";ns_defaults(config);int fd[4]={-1,-1,-1,-1};uint64_t refresh=0;uint16_t sequence=1;unsigned count=0;
     while (running) {
         uint64_t now=now_ms();
@@ -266,6 +349,7 @@ int ns_daemon(const char *path)
                 n=ns_announce(config,l->address,sequence++,packet,sizeof(packet),1);datagram(fd[1],138,l->broadcast,packet,n);ns_publish_mark(publish,now);l->announce=now+60000;
             }
         }
+        if (count && fd[1]>=0 && config->browse) dmb_tick(&dmb,browser,config,next,selected,links,count,syncs,fd[1],&sequence,now);
         if (available) { if (fd[2]<0) fd[2]=endpoint(139,0);if (fd[3]<0) fd[3]=endpoint(445,0); }
         else { for (unsigned i=0;i<CLIENTS;i++) disconnect(&clients[i]);for (unsigned i=2;i<4;i++) if (fd[i]>=0) { close(fd[i]);fd[i]=-1; } }
         struct pollfd fds[4+CLIENTS];for (unsigned i=0;i<4;i++) fds[i]=(struct pollfd){.fd=fd[i],.events=POLLIN};
@@ -288,7 +372,8 @@ int ns_daemon(const char *path)
                     if (payload[0]==0x0f && bytes>=33 && memchr(payload+6,0,16) && ns_name_valid((const char *)payload+6,15) && !ns_equal((const char *)payload+6,config->computer)) {
                         l->master_address=from.sin_addr.s_addr;strcpy(l->master_name,(const char *)payload+6);
                     }
-                    if (payload[0]==0x0a && bytes>=7 && payload[1] && payload[1]<=NS_PEERS) {
+                    if (payload[0]==0x0a && dmb_response(&dmb,payload,bytes,source,from.sin_addr.s_addr,config,next,l,syncs,fd[1],&sequence,out,now)) {}
+                    else if (payload[0]==0x0a && bytes>=7 && payload[1] && payload[1]<=NS_PEERS) {
                         uint32_t token=(uint32_t)payload[2]|(uint32_t)payload[3]<<8|(uint32_t)payload[4]<<16|(uint32_t)payload[5]<<24;
                         if (token==l->backup_token) {
                             size_t offset=6;char chosen[16]="";uint32_t ip=0;

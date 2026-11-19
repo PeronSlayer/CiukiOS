@@ -577,6 +577,11 @@ msgid "The domain controller %s has validated the logon of %s in the domain %s.\
 msgstr "Il controller di dominio %s ha convalidato l'accesso di %s nel dominio %s.\n"
 
 #: apps/terminal/network_use.inc
+#, c-format
+msgid "Logon script: %s\n"
+msgstr "Script di accesso: %s\n"
+
+#: apps/terminal/network_use.inc
 msgid "The domain password you supplied is not correct.\n"
 msgstr "La password di dominio fornita non è corretta.\n"
 
