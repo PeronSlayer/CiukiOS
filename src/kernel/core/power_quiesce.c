@@ -17,6 +17,10 @@ extern void dosvm_fullscreen_finish_power(void) __attribute__((weak));
  * without them): each terminal step leaves its black-box stage record
  * before it runs, and a restart stops the display accelerator. */
 extern void power_shutdown_stage(const char *) __attribute__((weak));
+/* standby (core/power.c; weak for the harnesses without it): one record per
+ * reversible restore with each owner's result, so a failed Stand by names
+ * the device (docs/validation/standby.md: an EIO with no owner named). */
+extern void power_resume_record(int ata, int usb, int audio, int net, int result) __attribute__((weak));
 extern void power_shutdown_display(void) __attribute__((weak));
 static void stage(const char *name) { if (power_shutdown_stage) power_shutdown_stage(name); }
 static bool display_terminal,display_held,display_preparing;
@@ -130,13 +134,17 @@ bool power_devices_resume_ready(void)
 }
 int power_devices_resume(void)
 {
-    int first = 0, e;
-    if (sleep_stage >= 4 && (e = ata_power_resume())) first = e;
-    if (sleep_stage >= 3 && (e = usb_power_resume()) && !first) first = e;
-    if (sleep_stage >= 2 && (e = audio_power_resume()) && !first) first = e;
-    if (sleep_stage >= 1 && (e = net_power_resume()) && !first) first = e;
+    /* Each owner restores itself and resets what lost its context (USB:
+     * controller reset and re-enumeration); its result is what stays lost. */
+    int first = 0, ata = 0, usb = 0, audio = 0, net = 0;
+    unsigned stage_was = sleep_stage;
+    if (sleep_stage >= 4 && (ata = ata_power_resume())) first = ata;
+    if (sleep_stage >= 3 && (usb = usb_power_resume()) && !first) first = usb;
+    if (sleep_stage >= 2 && (audio = audio_power_resume()) && !first) first = audio;
+    if (sleep_stage >= 1 && (net = net_power_resume()) && !first) first = net;
     sleep_stage = 0;
     if (first) sleep_failed = true;
+    if (stage_was && power_resume_record) power_resume_record(ata, usb, audio, net, first);
     display_resume();
     return first;
 }

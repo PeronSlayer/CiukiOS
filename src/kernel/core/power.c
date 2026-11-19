@@ -521,6 +521,11 @@ void power_shutdown_stage(const char *name)
     klog("[power] shutdown stage=%s kind=%s", name, power_stage_kind);
     power_checkpoint();
 }
+/* standby, called by core/power_quiesce.c after every reversible restore. */
+void power_resume_record(int ata, int usb, int audio, int net, int result)
+{
+    klog("[power] devices resume ata=%d usb=%d audio=%d net=%d result=%d", ata, usb, audio, net, result);
+}
 /* fx-t34-reboot, called by core/power_quiesce.c after the DOS display owner
  * returned: a restart returns the accelerator to its firmware state (engine
  * idle, command interface off, firmware registers), as before a VBE mode

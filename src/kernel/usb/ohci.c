@@ -218,15 +218,28 @@ int usb_ohci_suspend(struct usb_host *h)
     usb_write(h, 4, (h->sleep_regs[0] & ~0xfcu) | 0xc0u, 4);
     return usb_wait_register(h, 4, 4, 0xc0, 0xc0, 100);
 }
+/* standby: Linux v6.12 drivers/usb/host/ohci-hub.c ohci_rh_resume: InterruptRouting
+ * or a schedule enable set ("BIOS/SMM active"; our suspend cleared them) or
+ * HCFS other than Suspend/Resume (Reset after lost power, Operational after a
+ * firmware restart) means "lost power":
+ * usb_root_hub_lost_power and a full restart. The HCCA must still be ours. */
 int usb_ohci_resume(struct usb_host *h)
 {
     static const unsigned regs[] = {4, 0x10, 0x18, 0x20, 0x28, 0x34, 0x40, 0x44};
+    unsigned control = usb_read(h, 4, 4), hcca = usb_read(h, 0x18, 4);
+    const char *lost = control == UINT32_MAX ? "removed" : control & 0x13c ? "firmware_owner" :
+        (control & 0xc0) != 0xc0 && (control & 0xc0) != 0x40 ? "functional_state" :
+        hcca != h->sleep_regs[2] ? "hcca" : NULL;
+    klog("[usb] ohci resume controller=%s control=%08x hcca=%08x state=%s", h->owner, control, hcca, lost ? lost : "kept");
+    if (lost) { h->resume_reason = lost; return 1; }
     usb_write(h, 0x14, UINT32_MAX, 4);
     for (unsigned i = 2; i < 8; i++) usb_write(h, regs[i], h->sleep_regs[i], 4);
+    int e = usb_resume_bus_master(h);
+    if (e) return e;
     usb_write(h, 4, (h->sleep_regs[0] & ~0xfcu) | 0x40u, 4);
     usb_sleep(h, 20);
     usb_write(h, 4, h->sleep_regs[0], 4);
-    int e = usb_wait_register(h, 4, 4, 0xc0, 0x80, 100);
+    e = usb_wait_register(h, 4, 4, 0xc0, 0x80, 100);
     if (!e) usb_write(h, 0x10, h->sleep_regs[1], 4);
     return e;
 }
