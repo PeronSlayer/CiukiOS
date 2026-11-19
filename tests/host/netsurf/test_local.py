@@ -269,12 +269,14 @@ class LocalTests(unittest.TestCase):
                 line=self.assert_exit_reason(completed,"capture")
                 self.assertTrue(line.endswith(" network=unknown"),line)
                 lines=log.read_text().splitlines()
-                self.assertEqual(len(lines),run+1,lines)
-                self.assertRegex(lines[-1],"^"+stamp+re.escape(line)+"$")
+                # fx-nsresponsive: a normal exit appends the exit line and the "turns" record after it
+                self.assertEqual(len(lines),2*(run+1),lines)
+                self.assertRegex(lines[-2],"^"+stamp+re.escape(line)+"$")
+                self.assertRegex(lines[-1],"^"+stamp+"\\[netsurf\\] turns count=\\d+ long=\\d+ ")
             log.write_text("x"*(64*1024)+"\n")
             self.run_page("about:blank","--ciuki-log="+str(log))
             lines=log.read_text().splitlines()
-            self.assertEqual(len(lines),1,lines[:2])
+            self.assertEqual(len(lines),2,lines[:3])
             self.assertRegex(lines[0],"^"+stamp+"\\[netsurf\\] exit reason=capture ")
             log.unlink()
             completed=subprocess.run([str(self.base / "stage/Programs/netsurf"),"--ciuki-log="+str(log),"--channel-fd=1","about:blank"],
