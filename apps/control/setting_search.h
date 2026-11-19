@@ -1382,6 +1382,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "Access denied: check the password and signed-in user. | Accesso negato: controllare la password e l'utente connesso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Adapter Properties | Proprietà scheda"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Add... | Aggiungi..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Administrators on other computers connect to the hidden ADMIN$ and C$ shares with this password and manage this computer's files. | Gli amministratori di altri computer si connettono alle condivisioni nascoste ADMIN$ e C$ con questa password e gestiscono i file di questo computer."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "All available network components are already installed. | Tutti i componenti di rete disponibili sono già installati."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "An administrator can save this setting for all adapters. | Un amministratore può salvare questa impostazione per tutte le schede."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Apply | Applica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1417,6 +1418,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "Disconnect mapped and open network resources before changing bindings. | Disconnettere le risorse di rete connesse e aperte prima di modificare le associazioni."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Domain: | Dominio:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Driver: %s   PCI: %04x:%04x | Driver: %s   PCI: %04x:%04x"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Enable Remote Administration of this server | Attiva amministrazione remota del server"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Enable WINS resolution | Attiva risoluzione WINS"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Enable this network interface | Attiva questa interfaccia di rete"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Enter IPv4 addresses as four numbers from 0 to 255. | Immettere gli indirizzi IPv4 come quattro numeri da 0 a 255."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1476,6 +1478,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "Node type: %s | Tipo di nodo: %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Obtain an IP address automatically | Ottieni automaticamente un indirizzo IP"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Packets sent: %llu   Received: %llu | Pacchetti inviati: %llu   Ricevuti: %llu"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Password: | Password:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Primary Network Logon: | Accesso primario alla rete:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Primary WINS: | WINS primario:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Printer sharing over TCP/IP | Condivisione stampanti su TCP/IP"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1489,6 +1492,10 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "Reading or applying network settings... | Lettura o applicazione delle impostazioni di rete in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Refresh | Aggiorna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Release | Rilascia"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Remote Administration | Amministrazione remota"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Remote administration is off. | Amministrazione remota disattivata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Remote administration is on: ADMIN$ and C$ accept the remote administration password. | Amministrazione remota attivata: ADMIN$ e C$ accettano la password di amministrazione remota."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Remove a shared folder first: the remote administration shares need two free share slots. | Rimuovere prima una cartella condivisa: le condivisioni di amministrazione remota richiedono due posizioni libere."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Remove | Rimuovi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Renew | Rinnova"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Resource assignments are managed by the system. | Le assegnazioni delle risorse sono gestite dal sistema."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1516,9 +1523,12 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_NETWORK, "The network service could not start. Refresh and try again. | Impossibile avviare il servizio di rete. Aggiornare e riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "The provider operation failed. Refresh before retrying. | Operazione del provider non riuscita. Aggiornare prima di riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "The provider refused the current password or account. | Il provider ha rifiutato la password attuale o l'account."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Turn on file sharing first (Network, File and Print Sharing). | Attivare prima la condivisione dei file (Rete, Condivisione di file e stampanti)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Type a Windows NT domain of 1 to 15 characters without spaces. | Digitare un dominio Windows NT di 1-15 caratteri senza spazi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Type the same new password in both boxes (1 to 14 characters). | Digitare la stessa nuova password in entrambe le caselle (da 1 a 14 caratteri)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Type the same password in both boxes (1 to 14 characters). | Digitare la stessa password in entrambe le caselle (da 1 a 14 caratteri)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Use 1 to 14 ASCII characters for this network password. | Usare da 1 a 14 caratteri ASCII per questa password di rete."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_NETWORK, "Use 1 to 14 characters. Network passwords ignore letter case. File sharing must be on. | Usare da 1 a 14 caratteri. Le password di rete non distinguono maiuscole e minuscole. La condivisione dei file deve essere attiva."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Use 1 to 14 characters. Network passwords ignore letter case. | Usare da 1 a 14 caratteri. Le password di rete non distinguono tra maiuscole e minuscole."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Use DHCP for WINS resolution | Usa DHCP per la risoluzione WINS"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_NETWORK, "Use names up to 15 characters and valid WINS IPv4 addresses. | Usare nomi fino a 15 caratteri e indirizzi WINS IPv4 validi."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -2026,6 +2036,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_USERS, "Properties | Proprietà"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Reading the accounts... | Lettura degli account in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Refresh | Aggiorna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "Remote Administration... | Amministrazione remota..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Remote administration: no provider installed. | Amministrazione remota: nessun provider installato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Remove Password | Rimuovi password"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Remove Password... | Rimuovi password..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -2081,6 +2092,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_USERS, "Type | Tipo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "User Accounts | Account utente"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "User name (letters, digits, _ or -): | Nome utente (lettere, cifre, _ o -):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "User profiles: every user has their own preferences, desktop icons, Network Neighborhood, Start menu and program groups. | Profili utente: ogni utente ha preferenze, icone del desktop, Risorse di rete, menu Avvio e gruppi di programmi propri."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "User service unavailable (%d). | Servizio utenti non disponibile (%d)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "User settings loaded. | Impostazioni utente caricate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Without a password the account logs on at this computer by pressing Enter, but it cannot log on over the network (SSH). You can set a password again at any time. | Senza password l'account accede a questo computer premendo Invio, ma non può accedere dalla rete (SSH). È possibile impostare di nuovo una password in qualsiasi momento."}, /* l10n-ignore: bilingual index from marked source text; never displayed */

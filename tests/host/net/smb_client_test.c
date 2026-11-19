@@ -32,7 +32,12 @@ static void ntlmv2_vectors(void)
     assert(smb_ntlmv2("Password","User","Domain",challenge,nonce,0,target,sizeof(target)-1,lm,nt,sizeof(nt),&bytes,key)==-EINVAL);
     const uint8_t no_eol[]={1,0,4,0,0,0,0,0};
     assert(smb_ntlmv2("Password","User","Domain",challenge,nonce,0,no_eol,sizeof(no_eol),lm,nt,sizeof(nt),&bytes,key)==-EINVAL);
-    assert(smb_ntlmv2("Password","\xc3\xa9","Domain",challenge,nonce,0,target,sizeof(target),lm,nt,sizeof(nt),&bytes,key)==-EOPNOTSUPP);
+    /* fx-gap61 (NW-12): a non-ASCII account is uppercased in Unicode (MS-NLMP 3.3.2 NTOWFv2, Windows
+     * RtlUpcaseUnicodeString); expected proof computed independently (Python hmac/md5 and a reference MD4). */
+    const uint8_t accented[]={0x97,0x05,0xb6,0x0f,0xa3,0x24,0xad,0xc6,0x14,0x90,0xc2,0x40,0xa2,0x88,0x41,0xe9};
+    assert(!smb_ntlmv2("Password","\xc3\xa9ric","Domain",challenge,nonce,0,target,sizeof(target),lm,nt,sizeof(nt),&bytes,key) && !memcmp(nt,accented,16));
+    assert(!smb_ntlmv2("Password","\xc3\x89RIC","Domain",challenge,nonce,0,target,sizeof(target),lm,nt,sizeof(nt),&bytes,key) && !memcmp(nt,accented,16));
+    assert(!smb_ntlmv2("Password","eric","Domain",challenge,nonce,0,target,sizeof(target),lm,nt,sizeof(nt),&bytes,key) && memcmp(nt,accented,16));
     assert(!smb_ntlmv2("Password","user","Domain",challenge,nonce,0,target,sizeof(target),lm,nt,sizeof(nt),&bytes,key));
     assert(!memcmp(nt,proof,16));
 }

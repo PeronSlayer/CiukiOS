@@ -5785,6 +5785,9 @@ _Static_assert(sizeof(struct ciuki_w32_shared) == 24, "ciuki_w32_shared frozen s
 #define IPPROTO_UDP 17
 #define NSPROTO_IPX 1000
 #define NSPROTO_SPX 1256
+/* fx-gap61 (NW-13): SPX II sockets fall back to SPX on the wire (an SPX II
+ * endpoint talks SPX to a peer that does not set the SPX II bit). */
+#define NSPROTO_SPXII 1257
 #define IPX_PTYPE 0x4000
 #define IPX_FILTERPTYPE 0x4001
 #define IPX_DSTYPE 0x4002

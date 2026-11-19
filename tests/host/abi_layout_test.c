@@ -3386,6 +3386,7 @@ static const struct expectation expectations[] = {
     {"constant.SOCK_SEQPACKET", SOCK_SEQPACKET, 5u},
     {"constant.NSPROTO_IPX", NSPROTO_IPX, 1000u},
     {"constant.NSPROTO_SPX", NSPROTO_SPX, 1256u},
+    {"constant.NSPROTO_SPXII", NSPROTO_SPXII, 1257u},
     {"constant.SO_LINGER", SO_LINGER, 13u},
     {"constant.SO_SNDBUF", SO_SNDBUF, 7u},
     {"constant.SO_RCVBUF", SO_RCVBUF, 8u},

@@ -64,7 +64,8 @@ ACCESSORIES = {
     "mail": ["../mail/mail_main.c", "../mail/mail_view.c", "../mail/mime.c", "../mail/store.c", "../mail/conn.c", "../mail/secure.c", "../mail/session.c", "../mail/imap.c",
              "../mail/wab.c", "../mail/groups.c", "../mail/ldap.c", "../files/people.c", "../../sdk/netsurf/port/tls.c"],
     # fx-bc-net7 (NW-10): Telnet on the VT100/VT52 screen of the Serial Terminal.
-    "telnet": ["../serial/telnet_main.c", "../serial/telnet_view.c", "../serial/telnet_model.c", "../serial/screen.c"],
+    # fx-gap61 (NW-10): + the fixed-pitch terminal face (Preferences > Fonts...).
+    "telnet": ["../serial/telnet_main.c", "../serial/telnet_view.c", "../serial/telnet_model.c", "../serial/screen.c", "../serial/telnet_font.c"],
     # fx-bc-ux1: Welcome to CiukiOS (BT-14) and the CiukiOS Update centre (SY-14).
     "welcome": ["welcome_main.c", "welcome_view.c"],
     "update": ["update_gui.c", "update_view.c", "update_centre.c"],
@@ -99,7 +100,8 @@ def inputs():
     files.extend(p for p in (ROOT / "assets/emoji").iterdir() if p.is_file())
     files.append(ROOT / "scripts/build_emoji.py")
     files.append(ROOT / "third_party/xorg-server-headers/ciuki/exa_offscreen.inc")  # fx-deskaccel: accel_backend.c
-    files.extend(ROOT / p for p in ("src/shared/native_locations.h", "src/shared/native_machine_locations.inc"))
+    files.extend(ROOT / p for p in ("src/shared/native_locations.h", "src/shared/native_machine_locations.inc",
+                                    "src/shared/unicode_upper.inc"))  # fx-gap61: the SMB client's NTLMv2 account uppercasing
     files.append(ROOT / "src/kernel/fs/native_namespace.inc")  # real-mode DOS view projection
     files.extend(ROOT / name for name in ("scripts/build_sounds.py", "assets/sounds/LICENSE.txt",
                  "assets/sounds/CREDITS.TXT", "assets/sounds/kenney-interface/UPSTREAM.json",
@@ -335,7 +337,7 @@ def build():
                           *(str(ROOT / "apps/desktop" / p) for p in files), *(mail_libs if name == "mail" else []),
                           *([str(library)] if name in ("desktop", "dosbox", "files", "tasks", "ciuknote", "ciukide", "control", "terminal", "regedit", "gfxdemo", "hwreport", "printers", "printspool", "netshare", *SYSTOOLS, *ACCESSORIES) else []),
                           *( ["-I", str(ROOT / "build/apps/lua/lua-5.4.8/src"), str(ROOT / "build/apps/lua/liblua.a")] if name == "terminal" else []),
-                          *( ["-ldisk"] if name in ("terminal", "diskmgmt") else []), *( ["-lm"] if name in (*ACCESSORIES,"desktop") else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "msconfig", "sectest", "ciuknote", "files", "welcome", "serial", "printers") else []), "-o", str(OUT / name)]
+                          *( ["-ldisk"] if name in ("terminal", "diskmgmt") else []), *( ["-lm"] if name in (*ACCESSORIES,"desktop") else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote", "telnet") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "msconfig", "sectest", "ciuknote", "files", "welcome", "serial", "printers") else []), "-o", str(OUT / name)]
         subprocess.run(commands[name], check=True, cwd=ROOT, env=env)
         evidence[name] = lua.checker().inspect(OUT / name)
     # Toolkit/compositor remain integer-only; TinyGL's scene uses the SDK x87 ABI.

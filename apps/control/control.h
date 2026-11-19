@@ -348,6 +348,7 @@ struct cp_app {
     struct cp_provider_request provider_request;
     struct du_item provider_items[CP_PROVIDER_ROWS];
     unsigned provider_selected, provider_active, provider_busy;
+    unsigned provider_remote;   /* fx-gap61 (SS-2): the Remote Administration panel of Passwords */
     char provider_note[128];
     int settings_directory_reported; /* same unresolved file collision: one dialog */
     int settings_reload_error; /* persisted file; notification submission needs retry */

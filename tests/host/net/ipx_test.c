@@ -208,6 +208,69 @@ static void timeouts(void)
     ipx_close(&nodes[0],client);ipx_close(&nodes[1],server);ipx_close(&nodes[1],listener);
     puts("PASS bounded SPX handshake retries and lost-peer watchdog termination, retransmit pool drain");
 }
+/* fx-gap61 (NW-13): a client on network 11h reaches network 22h through the RIP router that answers. */
+static uint8_t routed_frame[1514]; static unsigned routed_size, routed_frames;
+static int routed_send(void *arg,const uint8_t *p,unsigned n) { (void)arg; memcpy(routed_frame,p,n); routed_size=n; routed_frames++; return 0; }
+static void rip_answer(struct ipx_stack *c,const uint8_t router[6],unsigned network,unsigned hops,unsigned ticks)
+{
+    uint8_t p[60]={0},wire[1514];memcpy(p,c->node,6);memcpy(p+6,router,6);ipx_put16(p+12,0x8137);
+    p[14]=p[15]=255;ipx_put16(p+16,40);p[19]=1;memcpy(p+20,c->network,4);memcpy(p+24,c->node,6);ipx_put16(p+30,0x453);
+    memcpy(p+32,c->network,4);memcpy(p+36,router,6);ipx_put16(p+42,0x453);ipx_put16(p+44,2);
+    p[46]=(uint8_t)(network>>24);p[47]=(uint8_t)(network>>16);p[48]=(uint8_t)(network>>8);p[49]=(uint8_t)network;
+    ipx_put16(p+50,hops);ipx_put16(p+52,ticks);
+    int n=ipx_encode(wire,p,54,IPX_LLC);CHECK(n>0);ipx_input(c,wire,(unsigned)n);
+}
+static void routing(void)
+{
+    struct ipx_stack c;uint8_t node[6]={2,0,0,0,0,0x10},r1[6]={2,0,0,0,0,0x51},r2[6]={2,0,0,0,0,0x52};
+    ipx_init(&c,node,NULL,routed_send);CHECK(!ipx_set_framing(&c,CIUKI_IPX_FRAME_LLC));c.network[3]=0x11;ipx_tick(&c,10);
+    int e=ipx_open(&c,SOCK_DGRAM,NSPROTO_IPX+4);struct ciuki_sockaddr_ipx any={.family=AF_IPX};CHECK(e>=0 && !ipx_bind(&c,(unsigned)e,&any));
+    struct ciuki_sockaddr_ipx far={.family=AF_IPX,.network={0,0,0,0x22},.node={2,0,0,0,0,0x99}};ipx_put16((uint8_t *)&far.socket,0x4444);
+    /* No route yet: one RIP request (operation 1, network 22h, socket 453h), the send waits. */
+    routed_frames=0;CHECK(ipx_send(&c,(unsigned)e,"hello",5,&far)==-EAGAIN);CHECK(routed_frames==1);
+    uint8_t canonical[1514];unsigned f=0,off=ipx_decode(routed_frame,routed_size,&f);CHECK(off && f==IPX_LLC);
+    int bytes=ipx_encode(canonical,routed_frame,routed_size,IPX_II);CHECK(bytes>=54);
+    CHECK(canonical[19]==1 && ipx_be16(canonical+30)==0x453 && ipx_be16(canonical+44)==1 && canonical[49]==0x22 && ipx_be16(canonical+50)==0xffff);
+    CHECK(ipx_send(&c,(unsigned)e,"hello",5,&far)==-EAGAIN && routed_frames==1);     /* no request storm */
+    CHECK(!(ipx_events(&c,(unsigned)e)&POLLOUT));                                     /* a blocking sender waits */
+    unsigned length=sizeof(struct ciuki_ipx_netnum_data);struct ciuki_ipx_netnum_data info={.netnum={0,0,0,0x22}};
+    CHECK(ipx_option(&c,(unsigned)e,false,NSPROTO_IPX,IPX_GETNETINFO_NORIP,&info,&length)==-ENETUNREACH);
+    /* Two routers answer; the one with fewer ticks wins, a slower later answer does not replace it. */
+    rip_answer(&c,r2,0x22,3,9);CHECK(ipx_events(&c,(unsigned)e)&POLLOUT);rip_answer(&c,r1,0x22,4,5);rip_answer(&c,r2,0x22,1,7);
+    CHECK(ipx_send(&c,(unsigned)e,"hello",5,&far)==5);
+    bytes=ipx_encode(canonical,routed_frame,routed_size,IPX_II);CHECK(bytes>0 && !memcmp(canonical,r1,6));     /* to the router's node */
+    CHECK(canonical[23]==0x22 && !memcmp(canonical+24,far.node,6) && !memcmp(canonical+44,"hello",5));         /* the IPX header names the peer */
+    length=sizeof(info);memset(&info,0,sizeof(info));info.netnum[3]=0x22;
+    CHECK(!ipx_option(&c,(unsigned)e,false,NSPROTO_IPX,IPX_GETNETINFO,&info,&length) && info.hopcount==4 && info.netdelay==5 && !memcmp(info.router,r1,6));
+    /* Directed broadcasts are not forwarded; a network nobody routes is unreachable after the retries. */
+    struct ciuki_sockaddr_ipx all=far;memset(all.node,255,6);unsigned on=1,size=4;CHECK(!ipx_option(&c,(unsigned)e,true,SOL_SOCKET,SO_BROADCAST,&on,&size));
+    CHECK(ipx_send(&c,(unsigned)e,"x",1,&all)==-ENETUNREACH);
+    struct ciuki_sockaddr_ipx none=far;none.network[3]=0x33;routed_frames=0;
+    CHECK(ipx_send(&c,(unsigned)e,"x",1,&none)==-EAGAIN);ipx_tick(&c,600);ipx_tick(&c,1200);CHECK(routed_frames==3);
+    CHECK(!(ipx_events(&c,(unsigned)e)&POLLOUT));ipx_tick(&c,1600);CHECK(ipx_events(&c,(unsigned)e)&POLLOUT);
+    CHECK(ipx_send(&c,(unsigned)e,"x",1,&none)==-ENETUNREACH);
+    /* SPX connect to a routed network: the request leaves once the route is known. */
+    int s=ipx_open(&c,SOCK_STREAM,NSPROTO_SPX);CHECK(s>=0 && !ipx_bind(&c,(unsigned)s,&any));
+    struct ciuki_sockaddr_ipx spx=far;spx.network[3]=0x44;routed_frames=0;
+    CHECK(ipx_connect(&c,(unsigned)s,&spx)==-EINPROGRESS && c.endpoint[s].route_wait && routed_frames==1);
+    rip_answer(&c,r2,0x44,2,3);ipx_tick(&c,1700);
+    CHECK(!c.endpoint[s].route_wait && c.endpoint[s].tx && routed_frames==2);
+    bytes=ipx_encode(canonical,routed_frame,routed_size,IPX_II);CHECK(bytes>0 && !memcmp(canonical,r2,6) && canonical[19]==5 && canonical[44]==0xc0);
+    /* A routed reply (router MAC, remote IPX source) is accepted; a local sender cannot forge another node. */
+    uint8_t reply[60]={0},wire[1514];memcpy(reply,node,6);memcpy(reply+6,r1,6);ipx_put16(reply+12,0x8137);reply[14]=reply[15]=255;ipx_put16(reply+16,32);reply[19]=4;
+    memcpy(reply+20,c.network,4);memcpy(reply+24,node,6);reply[30]=c.endpoint[e].local.socket&255;reply[31]=(uint8_t)(c.endpoint[e].local.socket>>8);
+    memcpy(reply+32,far.network,4);memcpy(reply+36,far.node,6);ipx_put16(reply+42,0x4444);reply[44]='o';reply[45]='k';
+    int rn=ipx_encode(wire,reply,46,IPX_LLC);CHECK(rn>0 && !ipx_link_origin(wire,(unsigned)rn));ipx_input(&c,wire,(unsigned)rn);
+    char got[8];struct ciuki_sockaddr_ipx from;unsigned flags=0;CHECK(ipx_recv(&c,(unsigned)e,got,sizeof(got),0,&from,&flags)==2 && !memcmp(from.node,far.node,6) && from.network[3]==0x22);
+    memcpy(reply+32,c.network,4);rn=ipx_encode(wire,reply,46,IPX_LLC);CHECK(rn<0);            /* same network, MAC is not the IPX source */
+    /* Routes age out after three minutes. */
+    ipx_tick(&c,1700+IPX_ROUTE_MS+1);routed_frames=0;CHECK(ipx_send(&c,(unsigned)e,"hello",5,&far)==-EAGAIN && routed_frames==1);
+    ipx_close(&c,(unsigned)s);ipx_close(&c,(unsigned)e);
+    /* SPX II sockets open as SPX (fallback); other protocols stay refused. */
+    int two=ipx_open(&c,SOCK_STREAM,NSPROTO_SPXII);CHECK(two>=0 && c.endpoint[two].packet_type==5);ipx_close(&c,(unsigned)two);
+    CHECK(ipx_open(&c,SOCK_SEQPACKET,NSPROTO_SPXII+1)==-EPROTONOSUPPORT);
+    puts("PASS IPX routing: RIP request, fastest router, router next hop, GETNETINFO(_NORIP), no directed broadcast, unreachable, SPX connect waits for the route, aging");
+}
 /* DOS legacy calls exercise real ECB parsing, pin ownership and completion. */
 static struct dosvm_ipx dos;
 static uint8_t memory[0x10000],mac[6];static unsigned pins;
@@ -262,7 +325,7 @@ int main(void)
     for(unsigned i=0;i<5;i++) { uint8_t node[6]={2,0,0,0,0,(uint8_t)(i+1)};
         ipx_init(&nodes[i],node,(void *)(uintptr_t)i,i?segment:native_send); }
     memcpy(bridge.host_node,nodes[0].node,6);bridge.host_input=native_receive;
-    tick(0);for(active_nodes=2;active_nodes<=5;active_nodes++)datagrams();active_nodes=5;mixed_framings();framing();exhaustion();spx(SOCK_STREAM);spx(SOCK_SEQPACKET);timeouts();dos_test();
+    tick(0);for(active_nodes=2;active_nodes<=5;active_nodes++)datagrams();active_nodes=5;mixed_framings();framing();exhaustion();spx(SOCK_STREAM);spx(SOCK_SEQPACKET);timeouts();routing();dos_test();
     for(unsigned i=0;i<5;i++)for(unsigned e=0;e<IPX_ENDPOINTS;e++)if(nodes[i].endpoint[e].used)ipx_close(&nodes[i],e);
     for(unsigned i=0;i<5;i++)ipx_link(&nodes[i],false);
     net_bridge_shutdown(&bridge);CHECK(!pool.used);printf("PASS f6-25 IPX/SPX: %u checks\n",checks);return 0;

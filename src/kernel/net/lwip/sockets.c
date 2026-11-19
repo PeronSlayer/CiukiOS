@@ -1068,7 +1068,7 @@ int net_socket_create(struct process *p, int family, int type, int protocol)
     if (base != SOCK_STREAM && base != SOCK_DGRAM && base != SOCK_RAW && !(family==AF_IPX && base==SOCK_SEQPACKET)) return -ESOCKTNOSUPPORT;
     if (family==AF_INET && protocol && protocol != (base == SOCK_STREAM ? IPPROTO_TCP : base == SOCK_RAW ? IPPROTO_ICMP : IPPROTO_UDP)) return -EPROTONOSUPPORT;
     if (base == SOCK_RAW && (family==AF_IPX || protocol != IPPROTO_ICMP)) return -EPROTONOSUPPORT;
-    if(family==AF_IPX && protocol && (base==SOCK_DGRAM ? protocol<NSPROTO_IPX || protocol>NSPROTO_IPX+255 : protocol!=NSPROTO_SPX))return -EPROTONOSUPPORT;
+    if(family==AF_IPX && protocol && (base==SOCK_DGRAM ? protocol<NSPROTO_IPX || protocol>NSPROTO_IPX+255 : protocol!=NSPROTO_SPX && protocol!=NSPROTO_SPXII))return -EPROTONOSUPPORT;
     if (!workers_ready) return -ENOBUFS;
     int fd = file_fd_reserve(p); if (fd < 0) return fd;
     int e; struct socket_object *s = reserve_socket(p, base, &e); if (!s) { file_fd_cancel(p, fd); return e; }

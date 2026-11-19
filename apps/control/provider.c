@@ -26,6 +26,7 @@ static void publish(const struct ns_config *c,struct cp_provider_view *v)
     memset(v,0,sizeof(*v));v->generation=c->generation;v->owner=c->owner;
     memcpy(v->wins,c->wins,sizeof(v->wins));v->files=c->files;v->printers=c->printers;v->browse=c->browse;
     memcpy(v->computer,c->computer,sizeof(v->computer));memcpy(v->workgroup,c->workgroup,sizeof(v->workgroup));
+    v->remote_admin=ns_share_find(c,CP_REMOTE_ADMIN_SHARE)>=0;
     for(unsigned i=0;i<NS_SHARES;i++) {
         const struct ns_share *s=&c->shares[i];if(!s->present || s->access!=NS_PASSWORD)continue;
         for(unsigned full=0;full<2;full++) {
@@ -35,6 +36,35 @@ static void publish(const struct ns_config *c,struct cp_provider_view *v)
             snprintf(r->label,sizeof(r->label),full ? _("%s (full access password)") : _("%s (read only password)"),s->name);
         }
     }
+}
+/* fx-gap61 (SS-2): the remote-administration shares. Enabling replaces any
+ * share already using either name; both carry the same full-access password
+ * and no read-only password, so a remote administrator has full access. */
+static int remote_admin(struct ns_config *c,const struct cp_provider_request *q)
+{
+    static const char *const names[2]={CP_REMOTE_ADMIN_SHARE,CP_REMOTE_DRIVE_SHARE},*const paths[2]={CP_REMOTE_ADMIN_PATH,CP_REMOTE_DRIVE_PATH};
+    static const char *const comments[2]={"Remote Admin","Default share"};   /* l10n-ignore: SMB share comments as Windows sends them */
+    if(q->view.remote_admin>1)return -EINVAL;
+    if(!q->view.remote_admin) {
+        for(unsigned k=0;k<2;k++){int i=ns_share_find(c,names[k]);if(i>=0)memset(&c->shares[i],0,sizeof(c->shares[i]));}
+        return 0;
+    }
+    if(!memchr(q->password,0,15) || !memchr(q->confirm,0,15) || !q->password[0] || strcmp(q->password,q->confirm))return -EINVAL;
+    if(!c->files)return -ENOTCONN;              /* share-level remote administration rides on File Sharing */
+    uint8_t hash[16];if(ns_lm_hash(q->password,hash))return -errno;
+    int slot[2];
+    for(unsigned k=0;k<2;k++) {
+        slot[k]=ns_share_find(c,names[k]);
+        for(int i=0;slot[k]<0 && i<NS_SHARES;i++) if(!c->shares[i].present && (k==0 || i!=slot[0]))slot[k]=i;
+        if(slot[k]<0){cp_provider_wipe(hash,sizeof(hash));return -ENOSPC;}
+    }
+    for(unsigned k=0;k<2;k++) {
+        struct ns_share *s=&c->shares[slot[k]];memset(s,0,sizeof(*s));
+        s->present=1;s->type=NS_DISK;s->access=NS_PASSWORD;s->full_set=1;memcpy(s->full_hash,hash,16);
+        snprintf(s->name,sizeof(s->name),"%s",names[k]);snprintf(s->path,sizeof(s->path),"%s",paths[k]);snprintf(s->comment,sizeof(s->comment),"%s",comments[k]);
+    }
+    cp_provider_wipe(hash,sizeof(hash));
+    return ns_config_valid(c) ? 0 : -EINVAL;
 }
 static int execute(const char *path,const struct cp_provider_request *q,struct cp_provider_view *v,struct ns_config *c)
 {
@@ -63,6 +93,8 @@ static int execute(const char *path,const struct cp_provider_request *q,struct c
         if(!e)memcpy(q->full ? s->full_hash : s->read_hash,replacement,16);
         cp_provider_wipe(old,sizeof(old));cp_provider_wipe(replacement,sizeof(replacement));
         if(e)return e;
+    } else if(q->operation==CP_PROVIDER_REMOTE_ADMIN) {
+        int e=remote_admin(c,q);if(e)return e;
     } else return -EINVAL;
     if(ns_save(path,c))return -errno;
     publish(c,v);return 0;

@@ -3,6 +3,7 @@
 static void smb_wipe(void *p,size_t n) { volatile unsigned char *v=p;while(n--)*v++=0; }
 static uint32_t rol32(uint32_t x,unsigned n) { return (x<<n)|(x>>(32-n)); }
 #include "smb_md5.inc"
+#include "../../src/shared/unicode_upper.inc"
 static void smb_md4(const unsigned char *p,size_t n,unsigned char out[16])
 {
     uint32_t h[4]={0x67452301,0xefcdab89,0x98badcfe,0x10325476};
@@ -98,10 +99,12 @@ int smb_ntlmv2(const char *password,const char *user,const char *domain,
     int r=utf16(password,unicode,sizeof(unicode),&bytes,0);
     if(!r)r=utf16(user,identity,sizeof(identity),&un,0);
     if(!r) {
+        /* NTOWFv2 = HMAC-MD5(MD4(password), UPPERCASE(user) || domain) ([MS-NLMP]
+         * 3.3.2): the user name is uppercased in Unicode, as Windows'
+         * RtlUpcaseUnicodeString does (simple case mapping, BMP; fx-gap61 NW-12). */
         for(size_t i=0;i<un;i+=2) {
             unsigned c=get16(identity+i);
-            if(c>=128) { r=-EOPNOTSUPP;break; }
-            if(c>='a'&&c<='z')put16(identity+i,(uint16_t)(c-32));
+            if(c<0xd800 || c>0xdfff)put16(identity+i,cu_unicode_upper((uint16_t)c));
         }
     }
     if(!r)r=utf16(domain,identity+un,sizeof(identity)-un,&dn,0);

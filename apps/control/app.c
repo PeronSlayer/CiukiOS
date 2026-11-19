@@ -3385,7 +3385,7 @@ void cp_open(struct cp_app *a, int page)
     accounts_wipe(a);
     np_clear(a);a->np_active=0;a->mm_active=0;a->codec_open=0;
     provider_secrets_clear(a);
-    memset(a->dun_password,0,sizeof(a->dun_password));a->provider_active=0;
+    memset(a->dun_password,0,sizeof(a->dun_password));a->provider_active=0;a->provider_remote=0;
     if (page==CP_USERS || page==CP_PASSWORDS) { a->account_loaded=0; a->account_task=0; a->account_note[0]=0; a->account_password_page=page==CP_PASSWORDS; }
     a->machine_locked=a->host.self_admin && !a->host.self_admin(a->host.ctx);
     if (a->game_save) { game_note(a,_("Waiting for game properties to finish saving..."));return; }
