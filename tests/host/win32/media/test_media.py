@@ -264,6 +264,29 @@ class Media(unittest.TestCase):
                 self.assertEqual(raw[8:], expected(frame, width, height, scale))
         self.assertIn('LIVE heap=0 audio=0', trace)
 
+    def test_hl_intro_cinepak_mci_sequence(self):
+        """area3d: Half-Life's launcher plays media\\valve.avi with "open %s
+        type AVIVideo alias %s parent %d style child wait", "window %s handle
+        %d state restore wait" and "play %s wait" (hl.exe strings). The old
+        bounded Cinepak decoder refused the 1998 intros' frames (MCI error
+        296, MCIERR_INVALID_FILE, on the trial machine); Wine 10.0 iccvid
+        decodes them. Fails on the old video.c with 296 at "play"."""
+        result = subprocess.run([str(self.avi_program()), str(self.fixtures), 'hl-intro.trace',
+                                 '--hl=intro.avi'], capture_output=True, text=True, env=env(), timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for step in range(3):
+            self.assertIn(f'HL-INTRO step={step} error=0', result.stdout)
+        raw = (self.fixtures / 'hl-intro.frame').read_bytes()
+        w, h = int.from_bytes(raw[:4], 'little'), int.from_bytes(raw[4:8], 'little')
+        gray = (self.fixtures / 'intro.gray').read_bytes()
+        shown = bytearray()
+        for y in range(16):
+            for x in range(32):
+                p = raw[8 + (y * w + x) * 4: 8 + (y * w + x) * 4 + 3]
+                self.assertTrue(p[0] == p[1] == p[2], (x, y, p))
+                shown.append(p[0])
+        self.assertEqual(bytes(shown), gray)
+
     def test_activemovie_mci_decoder_renderer_transport(self):
         result = subprocess.run([str(self.avi_program(mplayer=True)), str(self.fixtures),
                                  'active.trace', '--active'], capture_output=True,

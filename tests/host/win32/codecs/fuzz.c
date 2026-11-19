@@ -158,15 +158,22 @@ int main(void) {
   uintptr_t mh = ICOpen(CC_FOUR('v','i','d','c'), mi.compression, 2);
   assert(mh && !ICSendMessage(mh,0x400c,(uintptr_t)&mi,(uintptr_t)&mo));
   assert(!ICDecompress(mh,0,&mi,multi,&mo,pixels));
+  /* area3d: Wine 10.0 iccvid decodes truncated and damaged frames as far as
+   * they go (ICERR_OK); the property kept here is that every read stays
+   * inside biSizeImage and every write inside the output (ASan). */
   for (uint32_t n = 1; n < size; n++) {
+    uint8_t *cut = malloc(n);
+    assert(cut);
+    memcpy(cut, multi, n);
     mi.bytes = n;
-    assert(ICDecompress(mh,0,&mi,multi,&mo,pixels) < 0);
+    assert(ICDecompress(mh,0,&mi,cut,&mo,pixels) == 0);
+    free(cut);
   }
   mi.bytes = size;
   for (unsigned field = 0; field < 12; field++) {
     unsigned at = 10 + strip + field;
     multi[at] ^= 0x80;
-    assert(ICDecompress(mh,0,&mi,multi,&mo,pixels) < 0);
+    assert(ICDecompress(mh,0,&mi,multi,&mo,pixels) == 0);
     multi[at] ^= 0x80;
   }
   assert(!ICClose(mh)); free(multi);

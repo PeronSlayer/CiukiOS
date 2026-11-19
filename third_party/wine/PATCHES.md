@@ -388,3 +388,27 @@ The process model, RPC interface and all actions remain upstream. Sources,
 decisions and the CiukiOS core additions MSI needs (ADVAPI32 MD5 and
 ConvertSidToStringSid, NTDLL RtlComputeCrc32) are recorded in
 `docs/validation/fx-inst-msi.md`.
+
+## area3d Cinepak: Wine 10.0 iccvid
+
+`codecs/iccvid/iccvid.c` and `iccvid_private.h` are the Wine 10.0
+`dlls/iccvid` files from the pinned archive (`config/wine-pin.json`), with
+`codecs/iccvid/0001-iccvid-hardening.patch` applied (upstream file plus that
+patch reproduces the vendored file byte for byte). The patch makes the frame
+reader stop at `biSizeImage` (bytes past it read as zero, and a strip's
+chunk loop ends there, since a zero chunk size read past the end would
+never decrease the strip size), codebook chunks write at most the 260
+entries each codebook holds (upstream lets a truncated 0x2400/0x2600 header
+turn `chunk_size/4` into 0xffffffff entries, a heap overflow found by ASan
+with a truncated frame), the codebook count never shrinks so every
+allocated codebook is freed (upstream leaks the codebooks of strips beyond a
+later frame's strip count; found by the fuzz harness's heap balance), and
+writes the
+chroma doubling as `* 2` instead of a left shift of a negative `char`. The
+whole driver (DriverProc, query, get-format, begin, decompress, end) is
+compiled into the codec images through `sdk/win32/codecs/wine_iccvid.inc`,
+over the forwarding headers `sdk/win32/codecs/{windef,winbase,wingdi,winuser,
+commdlg,vfw,mmsystem}.h` and `wine/debug.h` (`wine_codec_compat.h`: i386
+layouts and values copied from Wine's include/). The ICM manager sends 'cvid'
+decompression messages to `ICCVID_DriverProc`. Record and evidence:
+`docs/validation/area3d.md`.

@@ -126,7 +126,7 @@ void am_movie_close(struct am_movie *m){
   if(!m)return;
   if(m->mpeg_video)plm_video_destroy(m->mpeg_video);
   if(m->mpeg_audio)plm_audio_destroy(m->mpeg_audio);
-  am_free(m->smc);am_free(m->indices);am_free(m->video.frame_map);am_free(m->audio.frame_map);am_free(m->video.samples);am_free(m->audio.samples);am_free(m->cinepak);
+  am_free(m->smc);am_free(m->indices);am_free(m->video.frame_map);am_free(m->audio.frame_map);am_free(m->video.samples);am_free(m->audio.samples);cc_cinepak_release(m->cinepak);am_free(m->cinepak);
   am_free(m->previous);am_free(m->source);am_free(m->video_bytes);am_free(m->audio_bytes);am_free(m);
 }
 static int mpeg_split(struct am_movie *m){
@@ -493,7 +493,7 @@ int am_movie_video(struct am_movie *m,uint32_t frame,uint8_t *out,uint32_t pitch
   if(frame>=m->video.output_frames)frame=m->video.output_frames-1;
   uint32_t target=m->video.frame_map[frame],stride=(m->info.width*3+3)&~3u;
   if(target==0xffffffffu){for(uint32_t y=0;y<m->info.height;y++)cc_zero(out+y*pitch,m->info.width*3);return 1;}
-  if(target<m->qt_next){m->qt_next=0;cc_zero(m->previous,stride*m->info.height);if(m->cinepak)cc_zero(m->cinepak,sizeof(*m->cinepak));if(m->smc)cc_zero(m->smc,sizeof(*m->smc));if(m->indices)cc_zero(m->indices,((m->info.width+3)/4)*((m->info.height+3)/4)*16);}
+  if(target<m->qt_next){m->qt_next=0;cc_zero(m->previous,stride*m->info.height);if(m->cinepak)cc_cinepak_release(m->cinepak);if(m->smc)cc_zero(m->smc,sizeof(*m->smc));if(m->indices)cc_zero(m->indices,((m->info.width+3)/4)*((m->info.height+3)/4)*16);}
   while(m->qt_next<=target){if(!qt_frame(m,m->qt_next))return 0;m->qt_next++;}
   m->video_next=frame+1;
   for(uint32_t y=0;y<m->info.height;y++)cc_copy(out+y*pitch,m->previous+y*stride,m->info.width*3);

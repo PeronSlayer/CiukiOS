@@ -127,7 +127,9 @@ def build(out, base=0x72000000, flags=None):
         objects = []; symbols = {}
         for unit in units:
             obj = out/(module+'-'+unit+'.obj')
-            run(['clang', *flags, *defines, *(['-I'+str(folder/'freestanding')] if unit=='active_movie.c' else []), '-c', folder/unit, '-o', obj]); objects.append(obj)
+            # area3d: -I folder resolves the Wine forwarding headers (windef.h,
+            # vfw.h, ...) of the vendored Wine codec drivers (wine_iccvid.inc).
+            run(['clang', *flags, *defines, '-I'+str(folder), *(['-I'+str(folder/'freestanding')] if unit=='active_movie.c' else []), '-c', folder/unit, '-o', obj]); objects.append(obj)
             nm = run(['llvm-nm', '--defined-only', obj]).stdout
             for decoration in re.findall(r'\bT\s+(_[A-Za-z][\w@]*)', nm):
                 symbols[decoration[1:].split('@')[0]] = decoration
