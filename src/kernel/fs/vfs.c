@@ -4261,7 +4261,18 @@ static int startup_write(struct vfs *v,struct vfs_table *table,unsigned drive,st
             if (!e) e=vfs_write(table,fd,data,size,&done);
             if (!e && done!=size) e=-FS_EIO;
             if (!e && log.size>size) e=vfs_truncate(table,fd,size);
-            if (!e) e=vfs_commit(table,fd);
+            /* fx-brightset: no vfs_commit. It is FAT_TX_COMMIT, a durable
+             * commit of the whole volume (every writer's dirty blocks, the
+             * ordered drain and FLUSH CACHE): on T23 trial a0e05877 each
+             * flush of this 3584-byte log took 267-1035 ms during a logon,
+             * every 0.5-2 s, while ACCOUNTS lookups, registry requests and
+             * the Shut Down dialog waited (registry op=16 1955 ms,
+             * account_ms 1944). The log is advisory, like Windows 98 Task
+             * Monitor's Applog records (Windows 98 Resource Kit ch. 10,
+             * "Disk Defragmenter"), and self-validating (magic, volume
+             * serial, CRC: a torn or stale record reads as empty,
+             * fat_startup.inc): the lazy writer and the shutdown flush make
+             * it durable. */
         }
         int closed=vfs_close(table,fd);
         if (!e) e=closed;

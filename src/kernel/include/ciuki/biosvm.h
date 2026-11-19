@@ -45,6 +45,12 @@ int biosvm_call(struct biosvm_regs *regs, uint32_t deadline_ms);
  * Native-owned ports remain denied except CMOS through the RTC owner's
  * serialized byte accessor. No DOS entry. */
 int biosvm_apm_call(struct biosvm_regs *regs, uint32_t deadline_ms);
+/* fx-brightset: runs fn (a short native port/memory sequence, no sleep)
+ * while no BIOS VM request runs: the request lock is held, or interrupts
+ * are off before the first initialization. fn's result, -EAGAIN when the
+ * lock was not free within ms (1..2000; fn did not run), -EINVAL, -EBUSY
+ * from the BIOS VM worker itself. */
+int biosvm_firmware_exclusive(int (*fn)(void *), void *arg, uint32_t ms);
 /* Kernel-only, fixed INT15/5300 installation check, 100 ms. Does not
  * connect, accept caller registers, or widen input/DOS firmware access. */
 int biosvm_apm_probe(struct biosvm_regs *out);

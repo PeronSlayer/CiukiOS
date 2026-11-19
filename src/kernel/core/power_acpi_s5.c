@@ -189,6 +189,21 @@ int power_firmware_reset(struct acpi_reset_register *out, const char **why)
     for (unsigned i = 0; i < w.count; i++) s5_unmap(w.maps[i].p, w.maps[i].len);
     return e;
 }
+/* fx-brightset: one read-only DSDT scan (drivers/thinkpad_ec.c, the
+ * ThinkPad \CMOS signature check), with its own windows. */
+int power_firmware_dsdt_scan(int (*fn)(void *arg, const uint8_t *dsdt, uint32_t len), void *arg, const char **why)
+{
+    if (!fn || !why) return -EINVAL;
+    *why = "rsdp";
+    if (!s5_rsdp()) return -ENOENT;
+    struct reset_windows w = {0};
+    const uint8_t *dsdt = NULL;
+    uint32_t len = 0;
+    int e = acpi_dsdt_locate(reset_map_cb, &w, s5_rsdp(), &dsdt, &len, why);
+    if (!e) e = fn(arg, dsdt, len);
+    for (unsigned i = 0; i < w.count; i++) s5_unmap(w.maps[i].p, w.maps[i].len);
+    return e;
+}
 static bool s5_why_is_s5(void) { return s5.why && s5.why[0] == 's' && s5.why[1] == '5' && !s5.why[2]; }
 static const char *s5_source_name(unsigned source)
 {

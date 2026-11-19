@@ -98,6 +98,13 @@ void power_source_acpi_settled(uint32_t ownership)
     irq_restore(f);
 }
 bool power_source_acpi_decided(void) { return acpi_settled; }
+uint32_t power_source_acpi_ownership(void)
+{
+    uint32_t f = irq_save();
+    uint32_t o = acpi_settled ? acpi_ownership : CIUKI_POWER_PENDING;
+    irq_restore(f);
+    return o;
+}
 bool power_source_apm_admitted(bool acpi_tables)
 {
     uint32_t f = irq_save();

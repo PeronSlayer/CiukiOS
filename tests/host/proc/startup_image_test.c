@@ -63,7 +63,10 @@ int main(int argc,char **argv) {
     CHECK(!image_open(client->cwd,"/SHORT.BIN",&image)); image.close(image.cookie);
     CHECK(disk[0].writes==writes && disk[0].flushes==flushes && volumes[0].mutation_sequence==mutations);
     CHECK(log_clock()==before); /* queued, not yet written */
-    CHECK(vfs_startup_flush(&vfs,true)==1 && disk[0].flushes>flushes);
+    /* fx-brightset: written through the cache, never a durable volume
+     * commit (no device FLUSH): the advisory log is left to the lazy writer
+     * and the shutdown flush, so a session-start burst no longer stalls C:. */
+    CHECK(vfs_startup_flush(&vfs,true)==1 && disk[0].flushes==flushes);
     CHECK(log_clock()==before+1 && !maintenance_calls);
     /* A burst larger than the queue: the oldest starts are dropped, the rest
      * reach the log in one flush. */

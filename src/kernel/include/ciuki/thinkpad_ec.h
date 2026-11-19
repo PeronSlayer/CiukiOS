@@ -10,7 +10,7 @@ struct thinkpad_ec_io {
     void (*write)(void *, uint16_t, uint8_t);
     uint64_t (*now)(void *);
     void (*pause)(void *);
-    /* fx-26: CMOS NVRAM byte 60h (the firmware's mixer copy), or NULL. */
+    /* fx-26: NVRAM byte 60h, CMOS index 6Eh (the firmware's mixer copy), or NULL. */
     uint8_t (*nvram)(void *);
 };
 struct thinkpad_ec {
@@ -76,6 +76,14 @@ struct thinkpad_ec {
 #define THINKPAD_EC_ACTIVE_MS 250u       /* EC cadence after a mirrored key change */
 #define THINKPAD_EC_ACTIVE_HOLD_MS 3000u /* ... for this long after the last change */
 #define THINKPAD_EC_NVRAM_MIXER 0x60u
+/* fx-brightset: thinkpad_acpi.c's NVRAM addresses are /dev/nvram offsets.
+ * Linux v6.12 drivers/char/nvram.c __nvram_read_byte reads RTC CMOS
+ * register NVRAM_FIRST_BYTE + i, NVRAM_FIRST_BYTE = 14
+ * (include/uapi/linux/nvram.h), so byte 60h is CMOS index 6Eh. Until
+ * fx-brightset the watch read CMOS 60h, which never changed on the T23
+ * ("nvram_changes=0 ... missed=1 nvram=04 ec=03" in every keys record). */
+#define THINKPAD_NVRAM_FIRST_BYTE 14u
+#define THINKPAD_EC_NVRAM_MIXER_CMOS (THINKPAD_NVRAM_FIRST_BYTE + THINKPAD_EC_NVRAM_MIXER)
 /* fx-3: system master 0..100 -> EC level 0..14, rounded to nearest. */
 unsigned thinkpad_ec_level(unsigned master);
 /* Returns the poll interval (0 off); *source names the deciding token
