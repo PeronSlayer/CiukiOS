@@ -21,13 +21,14 @@
 #include FT_MODULE_H
 #include FT_DRIVER_H
 #include FT_TRUETYPE_TABLES_H
+#include FT_OUTLINE_H
 
 #define FONT_FILE_MAX (8u * 1024u * 1024u)
 #define CIUKI_FONT_CHAIN_MAX 16 /* fx-browser2: faces in one explicit chain */
 #define CIUKI_FONT_RANGES_MAX 64 /* fx-browser2: unicode-range pairs of a face */
 #define GLYPH_BYTES_MAX (64u * 1024u)
 struct cache_entry {
-    unsigned glyph, size;
+    unsigned glyph, size, phase;
     uint64_t used;
     int valid;
     FT_Pos lsb_delta, rsb_delta;
@@ -75,6 +76,9 @@ struct ciuki_font_face {
     unsigned n_ranges;
 };
 static unsigned bucket_of(unsigned glyph, unsigned size) { return (glyph * 31u + size) % BITMAP_BUCKETS; }
+/* fx-browser2-js round 4: sub-pixel positioning in quarters of a pixel (as Skia and Gecko do): the glyph is rendered with
+ * its outline shifted right by phase/4 px; only for faces in linear-advance (browser) mode. */
+#define PHASES 4u
 static void index_reset(struct ciuki_font_face *f)
 {
     for (unsigned i = 0; i < BITMAP_BUCKETS; i++) f->bucket[i] = -1;
@@ -363,16 +367,17 @@ static FT_Pos glyph_advance(const struct ciuki_font_face *f, const FT_GlyphSlot 
     if (f->linear && slot->linearHoriAdvance > 0) return (FT_Pos)((slot->linearHoriAdvance + 512) >> 10);
     return slot->advance.x;
 }
-static struct cache_entry *cached(struct ciuki_font_face *f, unsigned glyph, unsigned size)
+static struct cache_entry *cached(struct ciuki_font_face *f, unsigned glyph, unsigned size, unsigned phase)
 {
     for (int i = f->bucket[bucket_of(glyph, size)]; i >= 0; i = f->cache[i].next) {
         struct cache_entry *e = &f->cache[i];
-        if (e->valid && e->glyph == glyph && e->size == size) { e->used = ++f->clock; f->stats.hits++; return e; }
+        if (e->valid && e->glyph == glyph && e->size == size && e->phase == phase) { e->used = ++f->clock; f->stats.hits++; return e; }
     }
     f->stats.misses++;
     if (set_size(f, size)) return NULL;
     f->allocation_failed = 0;
-    FT_Error error = FT_Load_Glyph(f->ft, glyph, FT_LOAD_NO_BITMAP | FT_LOAD_TARGET_NORMAL);
+    FT_Error error = FT_Load_Glyph(f->ft, glyph, FT_LOAD_NO_BITMAP | (f->linear ? FT_LOAD_TARGET_LIGHT : FT_LOAD_TARGET_NORMAL));
+    if (!error && phase && f->ft->glyph->format == FT_GLYPH_FORMAT_OUTLINE) FT_Outline_Translate(&f->ft->glyph->outline, (FT_Pos)(phase * 64 / PHASES), 0);
     if (!error) error = FT_Render_Glyph(f->ft->glyph, FT_RENDER_MODE_NORMAL);
     if (error || f->allocation_failed) { face_error(f, error); return NULL; }
     FT_GlyphSlot slot = f->ft->glyph;
@@ -389,7 +394,7 @@ static struct cache_entry *cached(struct ciuki_font_face *f, unsigned glyph, uns
     while (f->stats.glyphs == CIUKI_FONT_CACHE_GLYPHS || bytes > CIUKI_FONT_CACHE_BYTES - f->stats.bytes) evict(f, oldest(f));
     struct cache_entry *entry = NULL;
     for (unsigned i = 0; i < CIUKI_FONT_CACHE_GLYPHS; i++) if (!f->cache[i].valid) { entry = &f->cache[i]; break; }
-    entry->glyph = glyph; entry->size = size; entry->valid = 1; entry->used = ++f->clock;
+    entry->glyph = glyph; entry->size = size; entry->phase = phase; entry->valid = 1; entry->used = ++f->clock;
     entry->lsb_delta = slot->lsb_delta; entry->rsb_delta = slot->rsb_delta;
     entry->bitmap = (struct ciuki_font_bitmap){b->width, b->rows, b->width, slot->bitmap_left, -slot->bitmap_top, (int32_t)glyph_advance(f, slot), pixels};
     unsigned bucket = bucket_of(glyph, size);
@@ -404,7 +409,7 @@ static int metrics(struct ciuki_font_face *f, unsigned glyph, unsigned size, int
     if (m->size != size || m->glyph != glyph) {
         if (set_size(f, size)) return -1;
         f->allocation_failed = 0;
-        FT_Error error = FT_Load_Glyph(f->ft, glyph, FT_LOAD_NO_BITMAP | FT_LOAD_TARGET_NORMAL);
+        FT_Error error = FT_Load_Glyph(f->ft, glyph, FT_LOAD_NO_BITMAP | (f->linear ? FT_LOAD_TARGET_LIGHT : FT_LOAD_TARGET_NORMAL));
         if (error || f->allocation_failed) return face_error(f, error);
         FT_GlyphSlot slot = f->ft->glyph;
         if (glyph_advance(f, slot) < INT32_MIN || glyph_advance(f, slot) > INT32_MAX) return fail(EOVERFLOW);
@@ -423,7 +428,7 @@ int ciuki_font_raster(struct ciuki_font_face *f, unsigned glyph, unsigned size, 
 {
     if (!f || !out || glyph >= f->metrics.glyph_count || !size_valid(size)) return fail(EINVAL);
     memset(out, 0, sizeof(*out)); pthread_mutex_lock(&f->mutex);
-    struct cache_entry *entry = cached(f, glyph, size);
+    struct cache_entry *entry = cached(f, glyph, size, 0);
     struct ciuki_font_bitmap *b = entry ? &entry->bitmap : NULL;
     int result = -1;
     if (b) {
@@ -655,13 +660,14 @@ static struct ciuki_font_face *chained(struct ciuki_font_face *f, uint32_t cp,
 }
 
 static int run(struct ciuki_font_face *f, unsigned size, const char *text, size_t length,
-               int x, int baseline, ciuki_font_painter painter, void *ctx, int32_t *out)
+               int x, int baseline, ciuki_font_painter painter, void *ctx, int32_t *out, int32_t origin)
 {
     if (!f || (!text && length) || !size_valid(size) || !out) return fail(EINVAL);
     pthread_mutex_lock(&f->mutex);
     if (set_size(f, size)) { pthread_mutex_unlock(&f->mutex); return -1; }
     const unsigned char *s = (const unsigned char *)text;
-    int64_t pen = 0; FT_Pos previous_rsb = 0; int previous = -1, result = 0;
+    if (!f->linear) origin = 0;
+    int64_t pen = origin; FT_Pos previous_rsb = 0; int previous = -1, result = 0;
     int previous_source = -1;
     while (length) {
         uint32_t cp = decode(&s, &length);
@@ -693,7 +699,7 @@ static int run(struct ciuki_font_face *f, unsigned size, const char *text, size_
         struct ciuki_font_bitmap *b = NULL;
         int32_t advance; FT_Pos lsb_delta, rsb_delta;
         if (painter) {
-            struct cache_entry *entry = cached(face, glyph, size);
+            struct cache_entry *entry = cached(face, glyph, size, face->linear ? (unsigned)(((pen + 8) >> 4) & 3) : 0);
             if (!entry) { result = -1; goto glyph_done; }
             b = &entry->bitmap; advance = b->advance; lsb_delta = entry->lsb_delta; rsb_delta = entry->rsb_delta;
         } else if (metrics(face, glyph, size, &advance, &lsb_delta, &rsb_delta)) { result = -1; goto glyph_done; }
@@ -704,7 +710,7 @@ static int run(struct ciuki_font_face *f, unsigned size, const char *text, size_
         previous_rsb = rsb_delta;
         if (pen < INT32_MIN || pen > INT32_MAX) { result = fail(EOVERFLOW); goto glyph_done; }
         if (painter) {
-            int64_t gx = x + (pen < 0 ? pen - 32 : pen + 32) / 64 + b->left, gy = (int64_t)baseline + b->top;
+            int64_t gx = x + (face->linear ? ((pen + 8) >> 4) >> 2 : (pen < 0 ? pen - 32 : pen + 32) / 64) + b->left, gy = (int64_t)baseline + b->top;
             if (gx < INT_MIN || gx > INT_MAX || gy < INT_MIN || gy > INT_MAX) { result = fail(EOVERFLOW); goto glyph_done; }
             if (b->width && b->height) { result = painter(ctx, (int)gx, (int)gy, b); if (result) goto glyph_done; }
         }
@@ -714,7 +720,7 @@ static int run(struct ciuki_font_face *f, unsigned size, const char *text, size_
         if (result) break;
     }
     if (!result && (pen < INT32_MIN || pen > INT32_MAX)) result = fail(EOVERFLOW);
-    if (!result) *out = (int32_t)pen;
+    if (!result) *out = (int32_t)(pen - origin);
     pthread_mutex_unlock(&f->mutex); return result;
 }
 int ciuki_font_set_linear_advance(struct ciuki_font_face *f, int on)
@@ -726,10 +732,13 @@ int ciuki_font_set_linear_advance(struct ciuki_font_face *f, int on)
     return 0;
 }
 int ciuki_font_measure(struct ciuki_font_face *f, unsigned size, const char *s, size_t n, int32_t *out)
-{ return run(f, size, s, n, 0, 0, NULL, NULL, out); }
+{ return run(f, size, s, n, 0, 0, NULL, NULL, out, 0); }
 int ciuki_font_paint(struct ciuki_font_face *f, unsigned size, const char *s, size_t n, int x, int baseline,
                      ciuki_font_painter painter, void *ctx, int32_t *out)
-{ if (!painter) return fail(EINVAL); return run(f, size, s, n, x, baseline, painter, ctx, out); }
+{ if (!painter) return fail(EINVAL); return run(f, size, s, n, x, baseline, painter, ctx, out, 0); }
+int ciuki_font_paint_frac(struct ciuki_font_face *f, unsigned size, const char *s, size_t n, int x, int origin, int baseline,
+                          ciuki_font_painter painter, void *ctx, int32_t *out)
+{ if (!painter || origin < -4096 || origin > 4096) return fail(EINVAL); return run(f, size, s, n, x, baseline, painter, ctx, out, (int32_t)origin); }
 int ciuki_font_cache_info(struct ciuki_font_face *f, struct ciuki_font_cache_stats *out)
 {
     if (!f || !out) return fail(EINVAL);

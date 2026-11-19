@@ -1338,6 +1338,68 @@ void *duk_push_buffer(duk_context *d, duk_size_t size, duk_bool_t dynamic)
 	return p;
 }
 
+void *duk_get_buffer_data(duk_context *d, duk_idx_t idx, duk_size_t *out_size)
+{
+	JSValue v = at(d, idx)->v;
+	size_t n = 0, off = 0, len = 0, bpe = 0;
+	uint8_t *p = NULL;
+
+	if (!JS_IsObject(v)) {
+		if (out_size) *out_size = 0;
+		return NULL;
+	}
+	p = JS_GetArrayBuffer(d->js, &n, v);
+	if (p == NULL) {
+		JSValue ab;
+		JS_FreeValue(d->js, JS_GetException(d->js));	/* not an ArrayBuffer */
+		ab = JS_GetTypedArrayBuffer(d->js, v, &off, &len, &bpe);
+		if (JS_IsException(ab)) {
+			JS_FreeValue(d->js, JS_GetException(d->js));
+		} else {
+			p = JS_GetArrayBuffer(d->js, &n, ab);
+			JS_FreeValue(d->js, ab);
+			if (p != NULL) {
+				p += off;
+				n = len;
+			} else {
+				JS_FreeValue(d->js, JS_GetException(d->js));
+			}
+		}
+	}
+	if (out_size) *out_size = p != NULL ? n : 0;
+	return p;
+}
+
+uint8_t *duk_qjs_serialize(duk_context *d, duk_idx_t idx, size_t *out_length)
+{
+	size_t n = 0;
+	uint8_t *p = JS_WriteObject(d->js, &n, at(d, idx)->v, JS_WRITE_OBJ_REFERENCE), *copy;
+
+	if (p == NULL) {
+		JS_FreeValue(d->js, JS_GetException(d->js));
+		return NULL;
+	}
+	copy = malloc(n ? n : 1);
+	if (copy != NULL) {
+		memcpy(copy, p, n);
+		*out_length = n;
+	}
+	js_free(d->js, p);
+	return copy;
+}
+
+int duk_qjs_deserialize(duk_context *d, const uint8_t *data, size_t length)
+{
+	JSValue v = JS_ReadObject(d->js, data, length, JS_READ_OBJ_REFERENCE);
+
+	if (JS_IsException(v)) {
+		JS_FreeValue(d->js, JS_GetException(d->js));
+		return -1;
+	}
+	push(d, v);
+	return 0;
+}
+
 void duk_push_buffer_object(duk_context *d, duk_idx_t idx, duk_size_t off, duk_size_t len, duk_uint_t flags)
 {
 	JSValue args[3], r;

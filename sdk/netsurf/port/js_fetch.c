@@ -30,7 +30,8 @@ struct jsfetch {
 	bool in_start, finished_in_start, scheduled;
 	int result;		/* 0 running, 1 delivered ok, -1 failed */
 	const char *failure;	/* static text when failed */
-	char *post;		/* request body or NULL */
+	char *post;		/* request body or NULL (post_length bytes and a NUL) */
+	size_t post_length;
 	char **hdr;		/* "Name: value" lines, NULL terminated */
 	unsigned nhdr;
 	uint8_t *body;
@@ -48,12 +49,16 @@ struct jsfetch {
 	char origin[160];	/* serialized origin of the document, "null" when opaque */
 	char *unsafe;		/* CORS-unsafe request-header names, sorted, lower case, comma separated */
 	bool need_preflight;
+	/* Fetch request redirect mode (https://fetch.spec.whatwg.org/#concept-request-redirect-mode) */
+	int redirect;		/* REDIRECT_* */
+	bool opaque_redirect;	/* answered with an opaque-redirect filtered response */
 };
 
 enum { MODE_CORS, MODE_SAME_ORIGIN, MODE_NO_CORS };
 enum { CRED_OMIT, CRED_SAME_ORIGIN, CRED_INCLUDE };
 enum { TAINT_BASIC, TAINT_CORS, TAINT_OPAQUE };
 enum { STAGE_ACTUAL, STAGE_PREFLIGHT };
+enum { REDIRECT_FOLLOW, REDIRECT_ERROR, REDIRECT_MANUAL };
 
 static struct jsfetch *requests;
 static size_t total_bytes;
@@ -462,19 +467,20 @@ static void deliver(struct jsfetch *j)
 	duk_context *ctx = j->ctx;
 	bool ok = j->result > 0;
 	bool opaque = ok && j->taint == TAINT_OPAQUE;
+	bool redirect = ok && j->opaque_redirect;	/* Fetch "opaque-redirect filtered response": status 0, no headers, no body */
 	const char *final = opaque ? "" : nsurl_access(j->url);
-	const char *type = j->taint == TAINT_CORS ? "cors" : opaque ? "opaque" : "basic"; /* l10n-ignore: Fetch Response.type values */
+	const char *type = redirect ? "opaqueredirect" : j->taint == TAINT_CORS ? "cors" : opaque ? "opaque" : "basic"; /* l10n-ignore: Fetch Response.type values */
 
 	duk_push_global_object(ctx);
 	duk_get_prop_string(ctx, -1, CIUKI_JS_FETCH_HANDLER);
 	duk_push_int(ctx, j->id);
 	duk_push_boolean(ctx, ok);
 	/* An opaque response (mode no-cors, cross-origin) shows the page nothing: status 0, no headers, no body. */
-	duk_push_int(ctx, opaque ? 0 : (duk_int_t) j->status);
+	duk_push_int(ctx, opaque || redirect ? 0 : (duk_int_t) j->status);
 	duk_push_string(ctx, final);
-	duk_push_lstring(ctx, j->head && !opaque ? j->head : "", opaque ? 0 : j->head_length);
+	duk_push_lstring(ctx, j->head && !opaque && !redirect ? j->head : "", opaque || redirect ? 0 : j->head_length);
 	if (ok) {
-		size_t n = opaque ? 0 : j->length;
+		size_t n = opaque || redirect ? 0 : j->length;
 		uint8_t *p = duk_push_buffer(ctx, n, 0);
 		if (n) memcpy(p, j->body, n);
 	} else {
@@ -634,6 +640,22 @@ static void callback(const fetch_msg *m, void *p)
 		break;
 	case FETCH_REDIRECT: {
 		nsurl *to = NULL;
+		if (j->stage == STAGE_ACTUAL && j->redirect == REDIRECT_ERROR) {
+			/* Fetch HTTP-redirect fetch step 4: redirect mode "error" */
+			fail_running(j, "A redirect was received and the request's redirect mode is error."); /* l10n-ignore: script-visible text, not interface */
+			break;
+		}
+		if (j->stage == STAGE_ACTUAL && j->redirect == REDIRECT_MANUAL) {
+			/* step 5: redirect mode "manual" answers with the opaque-redirect filtered response (the CORS check
+			 * does not apply to it) and does not follow the Location */
+			if (j->fetch)
+				fetch_abort(j->fetch);
+			j->fetch = NULL;
+			j->opaque_redirect = true;
+			j->taint = TAINT_BASIC;
+			finish(j, 1, NULL);
+			break;
+		}
 		if (++j->redirects > CIUKI_JS_FETCH_MAX_REDIRECTS) {
 			finish(j, -1, "Too many redirects."); /* l10n-ignore: script-visible text, not interface */
 			break;
@@ -708,6 +730,7 @@ static nserror start_fetch(struct jsfetch *j)
 	/* Fetch: credentials are sent when the mode is include, or same-origin and the URL is same-origin. */
 	bool omit = j->cred == CRED_OMIT || (j->cred == CRED_SAME_ORIGIN && cross) || preflight;
 	const char *serialized = j->tainted_origin ? "null" : j->origin; /* l10n-ignore: protocol token */
+	char body_line[48];
 
 	if (!list)
 		return NSERROR_NOMEM;
@@ -748,6 +771,11 @@ static nserror start_fetch(struct jsfetch *j)
 	}
 	if (omit)
 		list[n++] = "X-Ciuki-Credentials: omit"; /* l10n-ignore: private line consumed by fetch_ciuki.c */
+	if (!preflight && j->post && j->post_length) {
+		/* the body is bytes, not a URL-encoded string: fetch_ciuki.c sends exactly this many (NULs included) */
+		snprintf(body_line, sizeof(body_line), "X-Ciuki-Body-Length: %zu", j->post_length); /* l10n-ignore: private line consumed by fetch_ciuki.c */
+		list[n++] = body_line;
+	}
 	list[n] = NULL;
 	e = fetch_start(j->url, j->document, callback, j, false, preflight ? NULL : j->post, NULL, true, false, list, &j->fetch);
 	free(list);
@@ -769,9 +797,9 @@ static unsigned count_owner(void *owner)
 int ciuki_js_fetch_start(void *owner, struct duk_hthread *ctx, struct nsurl *document, int id,
 			 const char *url, const char *method, const char *headers,
 			 const char *body, size_t body_length, const char *mode, const char *credentials,
-			 const char **why)
+			 const char *redirect, const char **why)
 {
-	int req_mode = MODE_CORS, req_cred = CRED_SAME_ORIGIN;
+	int req_mode = MODE_CORS, req_cred = CRED_SAME_ORIGIN, req_redirect = REDIRECT_FOLLOW;
 	bool cross;
 
 	struct jsfetch *j;
@@ -787,8 +815,8 @@ int ciuki_js_fetch_start(void *owner, struct duk_hthread *ctx, struct nsurl *doc
 		*why = "Only the GET and POST methods are supported."; /* l10n-ignore: script-visible text, not interface */
 		return -1;
 	}
-	if (post && body && (body_length > MAX_REQUEST_BODY || memchr(body, 0, body_length))) {
-		*why = "The request body is too large or not text."; /* l10n-ignore: script-visible text, not interface */
+	if (post && body && body_length > MAX_REQUEST_BODY) {
+		*why = "The request body is too large."; /* l10n-ignore: script-visible text, not interface */
 		return -1;
 	}
 	if (count_owner(owner) >= CIUKI_JS_FETCH_PER_WINDOW) {
@@ -818,6 +846,15 @@ int ciuki_js_fetch_start(void *owner, struct duk_hthread *ctx, struct nsurl *doc
 		*why = "Unsupported credentials mode."; /* l10n-ignore: script-visible text, not interface */
 		return -1;
 	}
+	if (redirect && !strcmp(redirect, "error")) /* l10n-ignore: Fetch redirect mode */
+		req_redirect = REDIRECT_ERROR;
+	else if (redirect && !strcmp(redirect, "manual")) /* l10n-ignore: Fetch redirect mode */
+		req_redirect = REDIRECT_MANUAL;
+	else if (redirect && strcmp(redirect, "follow")) { /* l10n-ignore: Fetch redirect mode */
+		nsurl_unref(target);
+		*why = "Unsupported redirect mode."; /* l10n-ignore: script-visible text, not interface */
+		return -1;
+	}
 	/* Fetch main fetch: a cross-origin request needs mode cors (or no-cors, which yields an opaque response);
 	 * the document of an opaque origin (file:) is cross-origin to every http(s) URL. */
 	cross = !same_origin(target, document);
@@ -838,6 +875,7 @@ int ciuki_js_fetch_start(void *owner, struct duk_hthread *ctx, struct nsurl *doc
 	j->document = nsurl_ref(document);
 	j->mode = req_mode;
 	j->cred = req_cred;
+	j->redirect = req_redirect;
 	j->taint = !cross ? TAINT_BASIC : req_mode == MODE_NO_CORS ? TAINT_OPAQUE : TAINT_CORS;
 	serialize_origin(document, j->origin, sizeof(j->origin));
 	j->hdr = calloc(MAX_HEADER_LINES + 1, sizeof(*j->hdr));
@@ -848,6 +886,7 @@ int ciuki_js_fetch_start(void *owner, struct duk_hthread *ctx, struct nsurl *doc
 		if (!j->post) goto fail;
 		memcpy(j->post, body, body_length);
 		j->post[body_length] = 0;
+		j->post_length = body_length;
 	} else if (post) {
 		j->post = strdup("");
 	}

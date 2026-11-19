@@ -11424,6 +11424,15 @@ whole pixels; fallback and chained faces follow the face the text is run on. Off
 
 ```c
 int ciuki_font_set_linear_advance(struct ciuki_font_face *, int on);
+```
+
+ciuki_font_paint with the pen starting `origin` 26.6 pixels (|origin| <= 64 px) to the right of x: with linear advances
+the glyphs are placed at quarter-pixel positions, so a text run keeps the fractional position the layout gave it. The
+returned advance excludes the origin. Hinted faces ignore the fraction.
+
+```c
+int ciuki_font_paint_frac(struct ciuki_font_face *, unsigned em_size, const char *, size_t length,
+                          int x, int origin, int baseline, ciuki_font_painter, void *, int32_t *advance);
 int ciuki_font_cache_info(struct ciuki_font_face *, struct ciuki_font_cache_stats *);
 void ciuki_font_cache_clear(struct ciuki_font_face *);
 #endif
