@@ -333,7 +333,11 @@ int main(int argc,char **argv)
          * account/profile decoders and dispatcher. Formerly 44/152: control
          * operations streamed four RPCs before either StartUp folder ran. */
         assert(registry_calls-before_registry<=17);
-        assert(account_calls-before_accounts<100);
+        /* fx-inst-sysfacts (18 Nov) seeds RunServices/RunServicesOnce in every hive, as Windows 9x has them
+         * (KB 179365): the two startup scans that used to end at a missing key now open, size and close
+         * it (+4 registry requests, 11 -> 15; +16 account re-reads, 86 -> 102). The bound keeps the
+         * streaming regression (152) out with a margin of six. */
+        assert(account_calls-before_accounts<108);
         desktop_matrix(p);assert(!desk_w32_flush());
         /* fx-q3ping: every request above re-read the caller's account, over
          * one ACCOUNTS link. A new link per check waited for the service's

@@ -316,7 +316,7 @@ const struct du_icon_map du_icon_map[] = {
     {"settings:wallpaper", "preferences-desktop-wallpaper"},
     {"settings:screensaver", "preferences-desktop-screensaver"},
     {"settings:fonts", "preferences-desktop-font"},
-    {"settings:keyboard", "input-keyboard"},
+    {"settings:keyboard", "preferences-desktop-keyboard-shortcuts"},   /* fx-cpia3: one icon for the Keyboard applet on every screen */
     {"settings:shortcuts", "preferences-desktop-keyboard-shortcuts"},
     {"settings:mouse", "input-mouse"},
     {"settings:game-controllers", "input-gaming"},

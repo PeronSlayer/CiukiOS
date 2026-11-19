@@ -9,7 +9,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 FRAMES = {  # Reviewed through the real toolkit before pinning.
-    "program-hidden": "3a7724964dfdac09e966dcb125b256de652dbd7e33b521c89a4f85efe69e5c01",
+    "program-hidden": "3610a624a1fe599eaff0d2fd03f518cbc1e59e7ed2d81c086bf2ad51bcb24ea8",
     "program-visible": "274ef53bbf5e6ef543ef5445159a133a2096253c0ffed5805d9c78c2661ddde2",
     "misc": "4e7fc5d10aaa8f1b39cbc227a443cacef56af7967be58923859fd43ab9d37224",
     "memory": "207aad273b23c9d849df4d1ad696f9afdee24f73366111341beb6e642878992c",
