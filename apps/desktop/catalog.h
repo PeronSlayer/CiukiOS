@@ -9,50 +9,50 @@
 #include <string.h>
 struct desk_catalog_entry { const char *name, *label, *tango; int takes_file; const char *extensions; };
 static const struct desk_catalog_entry desk_catalog[] = {
-    {"gfxdemo", "Graphics Demo", "video-display", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
-    {"hwreport", "Hardware Report", "preferences-desktop-peripherals", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
-    {"scandisk", "ScanDisk", "drive-harddisk", 1, ""},
-    {"msconfig", "System Configuration", "preferences-system", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"gfxdemo", "Graphics Demo", "tango-graphics-demo", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"hwreport", "Hardware Report", "tango-hardware-report", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"scandisk", "ScanDisk", "tango-scandisk", 1, ""},
+    {"msconfig", "System Configuration", "tango-system-configuration", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {"printers", "Printers", "printer", 0, ""},
     {"netshare", "Network Neighborhood and Sharing", "network-workgroup", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     /* G30 system tools (apps/systools). */
-    {"resmeter", "Resource Meter", "haiku-resource-meter", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"resmeter", "Resource Meter", "tango-resource-meter", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {"schedtask", "Scheduled Tasks", "x-office-calendar", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
-    {"sysinfo", "System Information", "haiku-system-info", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
-    {"diskmgmt", "Disk Management", "drive-harddisk", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
-    {"sysmon", "System Monitor", "haiku-system-monitor", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
-    {"regedit", "Registry Editor", "haiku-registry", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
-    {"logview", "Log Viewer", "haiku-log-viewer", 0, ""},   /* G13: boot, NetSurf, Setup and crash logs */ /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"sysinfo", "System Information", "tango-system-information", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"diskmgmt", "Disk Management", "tango-disk-management", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"sysmon", "System Monitor", "tango-system-monitor", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"regedit", "Registry Editor", "tango-registry-editor", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"logview", "Log Viewer", "tango-log-viewer", 0, ""},   /* G13: boot, NetSurf, Setup and crash logs */ /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {"quickview", "Quick View", "document-print-preview", 1, ""},   /* FM-32: opened from a file's context menu, no file types */ /* l10n-ignore: shared data, msgid in l10n_shared.inc */
-    {"clipbrd", "Clipboard Viewer", "edit-paste", 1, "clp"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
-    {"briefcase", "Briefcase", "folder", 1, ""},
+    {"clipbrd", "Clipboard Viewer", "tango-clipboard-viewer", 1, "clp"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"briefcase", "Briefcase", "tango-briefcase", 1, ""},
     {"calc", "Calculator", "accessories-calculator", 0, ""},
     {"charmap", "Character Map", "accessories-character-map", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {"clock", "Clock", "haiku-clock", 0, ""},   /* Haiku clock; Settings > Date & Time keeps the Tango calendar */
     /* fx-bc-acc1 HP-5: WinHelp (.hlp) and HTML Help (.chm) files open in Help, as Winhlp32 and HH.EXE do. */
     {"help", "CiukiOS Help", "help-browser", 1, "hlp|chm"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {"mixer", "Volume Control", "audio-volume-high", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
-    {"recorder", "Sound Recorder", "audio-input-microphone", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
-    {"mplayer", "Media Player", "video-x-generic", 1, "mid|rmi|avi"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
-    {"music", "Music Player", "audio-x-generic", 1, "wav|mp3|ogg|m3u"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
-    {"viewer", "Image Viewer", "image-x-generic", 1, "bmp|png|jpg|jpeg|jpe|gif|xrgb|tif|tiff"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"recorder", "Sound Recorder", "tango-sound-recorder", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"mplayer", "Media Player", "tango-media-player", 1, "mid|rmi|avi"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"music", "Music Player", "tango-music-player", 1, "wav|mp3|ogg|m3u"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"viewer", "Image Viewer", "tango-image-viewer", 1, "bmp|png|jpg|jpeg|jpe|gif|xrgb|tif|tiff"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     /* G27 card and board games (Programs > Games). */
     {"mines", "Minesweeper", "haiku-mines", 0, ""},
     {"solitaire", "Solitaire", "applications-games", 0, ""},
-    {"freecell", "FreeCell", "applications-games", 0, ""},
-    {"hearts", "Hearts", "emblem-favorite", 0, ""},
-    {"serial", "Serial Terminal", "haiku-serial", 1, "cserial"},   /* Native direct-COM/modem connection files. */ /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"freecell", "FreeCell", "tango-freecell", 0, ""},
+    {"hearts", "Hearts", "tango-hearts", 0, ""},
+    {"serial", "Serial Terminal", "tango-serial-terminal", 1, "cserial"},   /* Native direct-COM/modem connection files. */ /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     /* fx-bc-ux1: System Tools > Welcome to CiukiOS (BT-14) and the update centre of Start > CiukiOS Update (SY-14). */
-    {"welcome", "Welcome to CiukiOS", "dialog-information", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"welcome", "Welcome to CiukiOS", "start-here", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {"update", "CiukiOS Update", "system-software-update", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     /* fx-bc-net7: Mail and News (NW-9) and Telnet (NW-10); system programs like the other accessories. */
     {"mail", "Mail and News", "internet-mail", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
-    {"telnet", "Telnet", "applications-internet", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
-    {"dcc", "Direct Cable Connection", "network-wired", 0, ""},   /* fx-net-scope: null-modem host/guest link */ /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"telnet", "Telnet", "tango-telnet", 0, ""}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"dcc", "Direct Cable Connection", "tango-direct-cable", 0, ""},   /* fx-net-scope: null-modem host/guest link */ /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     /* Viewer is the default; keep Paint available in the shell's Open With. */
     {"paint", "CiukPaint", "applications-graphics", 1, "bmp|png"},
     /* G28: WordPad opens Rich Text Format, and since G28b Word 6/95/97 (.doc) and Write (.wri) documents (text files stay with CiukNote). */
-    {"wordpad", "WordPad", "x-office-document", 1, "rtf|doc|wri"},
+    {"wordpad", "WordPad", "tango-wordpad", 1, "rtf|doc|wri"},
 };
 #define DESK_CATALOG_COUNT (sizeof(desk_catalog) / sizeof(desk_catalog[0]))
 /* Native applications with their own desktop window (f6-19). The program
@@ -74,17 +74,18 @@ static const struct desk_application_entry desk_applications[] = {
  * applies its Full-screen default before typing at the DOS prompt
  * (apps/dosbox/autorun.h). Commands
  * use only characters autorun.h can type; title is the window title.
- * Icon: Tango input-gaming (a game), distinct from the Games folder
- * (applications-games) and from the Ciuki Demo. */
+ * Icon: tango-dos-game (Tango input-gaming with the media-floppy MS-DOS
+ * badge, fx-iconaudit), distinct from the Game controllers applet
+ * (input-gaming), the Games folder and the Ciuki Demo. */
 struct desk_game_entry { const char *label, *title, *command, *tango; int fullscreen; };
 static const struct desk_game_entry desk_games[] = {
-    {"Wolfenstein 3D (shareware)", "Wolfenstein 3D", "\\WOLF3D\\WOLF3D.EXE", "input-gaming", 1}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
-    {"DOOM (shareware)", "DOOM", "\\DOOM\\DOOM.EXE -config CIUKI.CFG", "input-gaming", 1}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
-    {"Quake (shareware)", "Quake", "\\QUAKE\\QUAKE.EXE", "input-gaming", 1}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"Wolfenstein 3D (shareware)", "Wolfenstein 3D", "\\WOLF3D\\WOLF3D.EXE", "tango-dos-game", 1}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"DOOM (shareware)", "DOOM", "\\DOOM\\DOOM.EXE -config CIUKI.CFG", "tango-dos-game", 1}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"Quake (shareware)", "Quake", "\\QUAKE\\QUAKE.EXE", "tango-dos-game", 1}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     /* Blizzard's Warcraft II demo (owner 2026-10-25). WAR2.BAT starts WAR2.EXE, which uses the DOS VM's
      * VESA BIOS (640x480x256 in the window, war2vbe); DIG.INI/MDI.INI are generated for the VM's Sound Blaster. */
-    {"Warcraft II (demo)", "Warcraft II", "\\WAR2\\WAR2.BAT", "input-gaming", 1}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
-    {"Duke Nukem 3D (shareware)", "Duke Nukem 3D", "\\DUKE3D\\DUKE3D.BAT", "input-gaming", 1}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"Warcraft II (demo)", "Warcraft II", "\\WAR2\\WAR2.BAT", "tango-dos-game", 1}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+    {"Duke Nukem 3D (shareware)", "Duke Nukem 3D", "\\DUKE3D\\DUKE3D.BAT", "tango-dos-game", 1}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
 };
 #define DESK_GAME_COUNT (sizeof(desk_games) / sizeof(desk_games[0]))
 static inline const struct desk_catalog_entry *desk_catalog_find(const char *name)

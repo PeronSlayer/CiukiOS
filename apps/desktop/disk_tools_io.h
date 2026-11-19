@@ -14,7 +14,8 @@ static inline int sh_disk_tools_seed(const char *programs)
     if (!stat(marker,&st)) return 0;
     if (errno!=ENOENT) return -errno;
     for (unsigned k=0;k<FM_DISK_TOOL_COUNT;k++) {
-        e=sh_shortcut_add(folder,"/Programs/files",D_("files",fm_disk_tools[k].label),fm_disk_tools[k].argument);
+        /* fx-iconaudit: the English name, shown translated by the Start menu (shell.c seeded_label), as the other seeded shortcuts. */
+        e=sh_shortcut_add(folder,"/Programs/files",fm_disk_tools[k].label,fm_disk_tools[k].argument);
         if (e && e!=-EEXIST) return e;
     }
     return sh_write_atomic(marker,"1\n",2);

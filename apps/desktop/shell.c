@@ -411,70 +411,85 @@ const uint32_t *desk_shell_icon(const char *name, int size)
 /* ---- programs ---------------------------------------------------------- */
 /* target is a system PE launched through the existing Win32 service; NULL
  * uses the native /Programs inventory. Both share this menu catalogue. */
-struct program_info { const char *name, *label, *icon, *category, *target; };
+/* category: the built-in menus (shell.c build(): the gate sessions' Programs
+ * tree, which tests/host/desktop/shell_menu.py models for the scripted QEMU
+ * cases). group (fx-iconaudit): the folder of the All Users Start Menu\Programs
+ * that the first logon seeds with the program's shortcut, the Windows 98
+ * layout ("" the Programs root; NULL no shortcut: Control Panel, Printers and
+ * Task Manager are in Settings, Help and CiukiOS Update on the Start menu).
+ * Windows 98 Resource Kit: Programs > Accessories > Communications,
+ * Entertainment and System Tools (wrkc10_9, wrkc12_2, wrkc12_5, wrkc21_2,
+ * wrkc27_2). Games stays a Programs group (the bundled DOS games, the games
+ * edition and installers stage Programs\Games; see docs/validation/fx-iconaudit.md). */
+struct program_info { const char *name, *label, *icon, *category, *target, *group; };
 /* Menu order of the known programs; anything else in /Programs is "developer".
  * Icons: the Tango names of icon_map.c program:* (Files and Task Manager
  * show the same icon for the same program; test_icons.py compares them). */
 static const struct program_info programs[] = {
-    {"ciuknote", "CiukNote", "accessories-text-editor", "programs", NULL},
-    {"files", "Files", "system-file-manager", "programs", NULL}, /* l10n-ignore */
+    {"ciuknote", "CiukNote", "accessories-text-editor", "programs", NULL, "Accessories"},
+    {"files", "Files", "system-file-manager", "programs", NULL, ""}, /* l10n-ignore */
     /* f6-19: the browser application (catalog.h desk_applications record). */
-    {"netsurf", "NetSurf", "internet-web-browser", "programs", NULL},
-    {"tasks", N_("Task Manager"), "utilities-system-monitor", "programs", NULL},
-    {"dosbox", "DOS Box", "media-floppy", "programs", NULL}, /* l10n-ignore */
-    {"demo", "Ciuki Demo", "input-keyboard", "programs", NULL},   /* the keyboard/mouse input demo */ /* l10n-ignore */
-    {"lua", "Lua", "weather-clear-night", "programs", NULL}, /* l10n-ignore */
-    {"printers", N_("Printers"), "printer", "programs", NULL},
-    {"control", N_("Control Panel"), "preferences-desktop", "programs", NULL},
-    {"mplayer", N_("Media Player"), "video-x-generic", "entertainment", NULL},
-    {"music", N_("Music Player"), "audio-x-generic", "programs", NULL},
-    {"viewer", N_("Image Viewer"), "image-x-generic", "programs", NULL},
-    {"paint", "CiukPaint", "applications-graphics", "programs", NULL},
-    {"terminal", N_("Terminal"), "utilities-terminal", "programs", NULL},
-    {"mail", N_("Mail and News"), "internet-mail", "programs", NULL},   /* fx-bc-net7 NW-9: Outlook Express's place beside the browser */
-    {"cdplayer", N_("CD Player"), "media-optical", "accessories", "C:\\WINDOWS\\CDPLAYER.EXE"},
-    {"calc", N_("Calculator"), "accessories-calculator", "accessories", NULL},
-    {"gfxdemo", N_("Graphics Demo"), "video-display", "accessories", NULL},
-    {"charmap", N_("Character Map"), "accessories-character-map", "accessories", NULL},
-    {"wordpad", "WordPad", "x-office-document", "accessories", NULL},
-    {"briefcase", N_("Briefcase"), "folder", "accessories", NULL},
-    {"clock", N_("Clock"), "haiku-clock", "accessories", NULL},
-    {"help", N_("CiukiOS Help"), "help-browser", "accessories", NULL},
-    {"mixer", N_("Volume Control"), "audio-volume-high", "accessories", NULL},
+    {"netsurf", "NetSurf", "internet-web-browser", "programs", NULL, ""},
+    {"tasks", N_("Task Manager"), "tango-task-manager", "programs", NULL, NULL},
+    {"dosbox", "DOS Box", "tango-dos-prompt", "programs", NULL, ""}, /* l10n-ignore */
+    {"demo", "Ciuki Demo", "tango-input-demo", "programs", NULL, "Developer"},   /* the keyboard/mouse input demo */ /* l10n-ignore */
+    {"lua", "Lua", "weather-clear-night", "programs", NULL, "Developer"}, /* l10n-ignore */
+    {"printers", N_("Printers"), "printer", "programs", NULL, NULL},
+    {"control", N_("Control Panel"), "preferences-desktop", "programs", NULL, NULL},
+    {"mplayer", N_("Media Player"), "tango-media-player", "entertainment", NULL, "Accessories/Entertainment"},
+    {"music", N_("Music Player"), "tango-music-player", "programs", NULL, "Accessories/Entertainment"},
+    {"viewer", N_("Image Viewer"), "tango-image-viewer", "programs", NULL, "Accessories"},
+    {"paint", "CiukPaint", "applications-graphics", "programs", NULL, "Accessories"},
+    {"terminal", N_("Terminal"), "utilities-terminal", "programs", NULL, ""},
+    {"mail", N_("Mail and News"), "internet-mail", "programs", NULL, ""},   /* fx-bc-net7 NW-9: Outlook Express's place beside the browser */
+    {"cdplayer", N_("CD Player"), "tango-cd-player", "accessories", "C:\\WINDOWS\\CDPLAYER.EXE", "Accessories/Entertainment"},
+    {"calc", N_("Calculator"), "accessories-calculator", "accessories", NULL, "Accessories"},
+    {"gfxdemo", N_("Graphics Demo"), "tango-graphics-demo", "accessories", NULL, "Developer"},
+    {"charmap", N_("Character Map"), "accessories-character-map", "accessories", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
+    {"wordpad", "WordPad", "tango-wordpad", "accessories", NULL, "Accessories"},
+    {"briefcase", N_("Briefcase"), "tango-briefcase", "accessories", NULL, "Accessories"},
+    {"clock", N_("Clock"), "haiku-clock", "accessories", NULL, "Accessories"},
+    {"help", N_("CiukiOS Help"), "help-browser", "accessories", NULL, NULL},
+    {"mixer", N_("Volume Control"), "audio-volume-high", "accessories", NULL, "Accessories/Entertainment"},
     /* fx-tapi: Accessories > Communications, as Windows 98 (HyperTerminal, Phone Dialer, Direct Cable Connection). */
-    {"dialer", N_("Phone Dialer"), "x-office-address-book", "communications", "C:\\WINDOWS\\DIALER.EXE"},
-    {"serial", N_("Serial Terminal"), "haiku-serial", "communications", NULL},
-    {"dcc", N_("Direct Cable Connection"), "network-wired", "communications", NULL},
-    {"telnet", "Telnet", "applications-internet", "communications", NULL},   /* fx-bc-net7 NW-10 */ /* l10n-ignore */
-    {"mines", N_("Minesweeper"), "haiku-mines", "games", NULL},
-    {"solitaire", N_("Solitaire"), "applications-games", "games", NULL},
-    {"freecell", "FreeCell", "applications-games", "games", NULL},
-    {"hearts", "Hearts", "emblem-favorite", "games", NULL}, /* l10n-ignore */
-    {"hwreport", N_("Hardware Report"), "preferences-desktop-peripherals", "system-tools", NULL},
-    {"scandisk", "ScanDisk", "drive-harddisk", "system-tools", NULL},
-    {"msconfig", N_("System Configuration"), "preferences-system", "system-tools", NULL},
-    {"logview", N_("Log Viewer"), "haiku-log-viewer", "system-tools", NULL},
-    {"clipbrd", N_("Clipboard Viewer"), "edit-paste", "system-tools", NULL},
-    {"resmeter", N_("Resource Meter"), "haiku-resource-meter", "system-tools", NULL},
-    {"schedtask", N_("Scheduled Tasks"), "x-office-calendar", "system-tools", NULL},
-    {"diskmgmt", N_("Disk Management"), "drive-harddisk", "system-tools", NULL},
-    {"sysinfo", N_("System Information"), "haiku-system-info", "system-tools", NULL},
-    {"sysmon", N_("System Monitor"), "haiku-system-monitor", "system-tools", NULL},
+    {"dialer", N_("Phone Dialer"), "tango-phone-dialer", "communications", "C:\\WINDOWS\\DIALER.EXE", "Accessories/Communications"},
+    {"serial", N_("Serial Terminal"), "tango-serial-terminal", "communications", NULL, "Accessories/Communications"},
+    {"dcc", N_("Direct Cable Connection"), "tango-direct-cable", "communications", NULL, "Accessories/Communications"},
+    {"telnet", "Telnet", "tango-telnet", "communications", NULL, "Accessories/Communications"},   /* fx-bc-net7 NW-10 */ /* l10n-ignore */
+    {"mines", N_("Minesweeper"), "haiku-mines", "games", NULL, "Games/Classic Games"}, /* l10n-ignore: folder path */
+    {"solitaire", N_("Solitaire"), "applications-games", "games", NULL, "Games/Classic Games"}, /* l10n-ignore: folder path */
+    {"freecell", "FreeCell", "tango-freecell", "games", NULL, "Games/Classic Games"}, /* l10n-ignore: folder path */
+    {"hearts", "Hearts", "tango-hearts", "games", NULL, "Games/Classic Games"}, /* l10n-ignore */
+    {"hwreport", N_("Hardware Report"), "tango-hardware-report", "system-tools", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
+    {"scandisk", "ScanDisk", "tango-scandisk", "system-tools", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
+    {"msconfig", N_("System Configuration"), "tango-system-configuration", "system-tools", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
+    {"logview", N_("Log Viewer"), "tango-log-viewer", "system-tools", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
+    {"clipbrd", N_("Clipboard Viewer"), "tango-clipboard-viewer", "system-tools", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
+    {"resmeter", N_("Resource Meter"), "tango-resource-meter", "system-tools", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
+    {"schedtask", N_("Scheduled Tasks"), "x-office-calendar", "system-tools", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
+    {"diskmgmt", N_("Disk Management"), "tango-disk-management", "system-tools", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
+    {"sysinfo", N_("System Information"), "tango-system-information", "system-tools", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
+    {"sysmon", N_("System Monitor"), "tango-system-monitor", "system-tools", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
     /* fx-bc-ux1: Welcome (BT-14, System Tools as Windows 98's "Welcome To
      * Windows") and the update centre (SY-14, Start and Settings only). */
-    {"welcome", N_("Welcome to CiukiOS"), "dialog-information", "system-tools", NULL},
-    {"update", N_("CiukiOS Update"), "system-software-update", "hidden", NULL},
-    {"regedit", N_("Registry Editor"), "haiku-registry", "accessories", NULL},
-    {"viewer", N_("Image Viewer"), "image-x-generic", "accessories", NULL},
-    {"hello", "Hello", "face-wink", "developer", NULL}, /* l10n-ignore */
-    {"ciukide", "CiukIDE", "applications-development", "developer", NULL},
-    {"tcc", "Tiny C Compiler", "text-x-script", "developer", NULL}, /* l10n-ignore */
-    {"libc_smoke", "libc smoke test", "package-x-generic", "developer", NULL}, /* l10n-ignore */
+    {"welcome", N_("Welcome to CiukiOS"), "start-here", "system-tools", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
+    {"update", N_("CiukiOS Update"), "system-software-update", "hidden", NULL, NULL},
+    {"regedit", N_("Registry Editor"), "tango-registry-editor", "accessories", NULL, "Accessories/System Tools"}, /* l10n-ignore: folder path */
+    {"viewer", N_("Image Viewer"), "tango-image-viewer", "accessories", NULL, "Accessories"},
+    {"hello", "Hello", "face-wink", "developer", NULL, "Developer"}, /* l10n-ignore */
+    {"ciukide", "CiukIDE", "applications-development", "developer", NULL, "Developer"},
+    {"tcc", "Tiny C Compiler", "tango-c-compiler", "developer", NULL, "Developer"}, /* l10n-ignore */
+    {"libc_smoke", "libc smoke test", "tango-library-test", "developer", NULL, "Developer"}, /* l10n-ignore */
+    /* fx-iconaudit: Sound Recorder (Accessories > Entertainment) and Network
+     * Neighborhood and Sharing (the desktop icon; no Start shortcut) had no row
+     * and fell into Developer. */
+    {"recorder", N_("Sound Recorder"), "tango-sound-recorder", "entertainment", NULL, "Accessories/Entertainment"},
+    {"netshare", N_("Network Neighborhood and Sharing"), "network-workgroup", "hidden", NULL, NULL},
     /* U6-4: keep the probe launchable by Run while hiding menu entries. */
-    {"sectest", N_("Security Test"), "emblem-readonly", "hidden", NULL},
-    {"diskmaint", N_("Disk Maintenance"), "drive-harddisk", "hidden", NULL},
+    {"sectest", N_("Security Test"), "emblem-readonly", "hidden", NULL, NULL},
+    {"diskmaint", N_("Disk Maintenance"), "tango-disk-maintenance", "hidden", NULL, NULL},
     /* FM-32: opened from a file's Quick View command only, as in Windows 98. */
-    {"quickview", N_("Quick View"), "document-print-preview", "hidden", NULL},
+    {"quickview", N_("Quick View"), "document-print-preview", "hidden", NULL, NULL},
 };
 static const struct program_info *program_find(const char *name)
 {
@@ -490,6 +505,35 @@ const char *desk_program_menu_label(const char *name)
 { const struct program_info *p=program_find(name);return p ? p->label : name; }
 const char *desk_program_category(const char *name)
 { const struct program_info *p = program_find(name); return p ? p->category : "developer"; }
+/* fx-iconaudit: a document shows its type's icon (icon_map.c type:<ext>), as Windows 98
+ * shows a document icon, never the program that opens it; a type with no icon of its
+ * own (.clp, .hlp, .cserial, .acw) shows its default program's (catalog.h). */
+static const char *desk_document_icon(const char *name,const struct desk_catalog_entry *cat)
+{
+    const char *type=du_icon_file(name,0,0);
+    return cat && type==du_icon_name("type:unknown") ? cat->tango : type;
+}
+/* fx-iconaudit: a Files disk tool's own icon (icon_map.c tool:<name>), never Files'. */
+static const char *desk_disk_tool_icon(unsigned k)
+{
+    char key[40];
+    snprintf(key,sizeof(key),"tool:%s",fm_disk_tools[k].name);
+    return du_icon_name(key);
+}
+/* fx-iconaudit: the seeded Start Menu folder of a /Programs program (programs[] group),
+ * "Developer" for an unknown one (as its built-in category), NULL for none. */
+const char *desk_program_start_group(const char *name)
+{ const struct program_info *p = program_find(name); return p ? p->group : "Developer"; } /* l10n-ignore: folder path */
+/* The bundled Windows programs (programs[] rows with a target): CD Player, Phone Dialer. */
+unsigned desk_program_win32_count(void)
+{ unsigned n=0; for (size_t k=0;k<sizeof(programs)/sizeof(programs[0]);k++) n+=programs[k].target!=NULL; return n; }
+const char *desk_program_win32(unsigned index,const char **label,const char **group)
+{
+    for (size_t k=0;k<sizeof(programs)/sizeof(programs[0]);k++) if (programs[k].target && !index--) {
+        *label=programs[k].label; *group=programs[k].group; return programs[k].target;
+    }
+    return NULL;
+}
 static int builtin_snapshot(const struct desktop *d,const char *program,const char *argument)
 {
     char source[260]; if (desk_builtin_path(source,d->sh.profile.root,program,argument)) return -1;
@@ -528,6 +572,11 @@ static const char *client_icon(const struct desktop *d, int i)
         for (unsigned k=0;k<CP_APPLETS;k++) if (!strcmp(c->title,cp_applets[k].label) || !strcmp(c->title,shared_label(cp_applets[k].label,shown,sizeof(shown)))) return cp_applets[k].icon;
         return "preferences-desktop";
     }
+    /* fx-iconaudit: a Files disk tool window (/Programs/files --disk-tool=..., titled with the
+     * tool) shows the tool's icon on its caption, taskbar button and Alt+Tab, as its shortcut. */
+    if (!strcmp(c->application,"files"))
+        for (unsigned k=0;k<FM_DISK_TOOL_COUNT;k++)
+            if (!strcmp(c->title,fm_disk_tools[k].label) || !strcmp(c->title,D_("files",fm_disk_tools[k].label))) return desk_disk_tool_icon(k);
     /* Programs > Games: the DOS Box window carries the game's title. */
     for (unsigned k = 0; k < DESK_GAME_COUNT; k++)
         if (!strcmp(c->title, desk_games[k].title)) return desk_games[k].tango;
@@ -741,12 +790,33 @@ static int custom_folder_personal(const struct sh_folder_snapshot *s,int folder)
     }
     return 0;
 }
+/* fx-iconaudit: the seeded All Users groups and shortcuts are named in English
+ * on disk (one Programs tree for every user) and shown in the session's
+ * language, as Windows 2000's desktop.ini LocalizedFileNames does for the
+ * Start menu; any other name is shown as it is. */
+static const char *const seeded_groups[] = {
+    N_("Accessories"), N_("System Tools"), N_("Communications"), N_("Entertainment"),
+    N_("Games"), N_("Classic Games"), N_("Developer"), N_("StartUp"),
+};
+static const char *seeded_label(const char *label)
+{
+    for (size_t k=0;k<sizeof(seeded_groups)/sizeof(*seeded_groups);k++)
+        if (!strcmp(label,seeded_groups[k])) return _(seeded_groups[k]);
+    for (size_t k=0;k<sizeof(programs)/sizeof(programs[0]);k++)
+        if (programs[k].group && !strcmp(label,programs[k].label)) return _(programs[k].label);
+    for (unsigned k=0;k<FM_DISK_TOOL_COUNT;k++)
+        if (!strcmp(label,fm_disk_tools[k].label)) return D_("files",fm_disk_tools[k].label);
+    return label;
+}
 static void custom_folder_items(struct desktop *d,struct sh_menu *m,int folder)
 {
     const struct sh_folder_snapshot *s=d->sh.custom;
     if (!s) return;
     folder=custom_folder_merged(s,folder,0);
-    unsigned shown=0;int extra=0;unsigned limit=m->kind==SH_MENU_START ? SH_ITEMS-11 : SH_FOLDER_ITEMS;
+    /* fx-iconaudit: a folder lists all its entries in one scrolling menu, as Windows 98
+     * ("custom scrolling menus", Resource Kit wrkapph_5); the Open Folder entry
+     * remains only for a folder beyond the menu's capacity (SH_MENU_FOLDER_ITEMS). */
+    unsigned shown=0;int extra=0;unsigned limit=m->kind==SH_MENU_START ? SH_ITEMS-11 : SH_MENU_FOLDER_ITEMS;
     unsigned order[SH_ENTRIES],count=0;
     /* Keep common ordering, merge personal entries by case-insensitive name.
      * A personal shortcut replaces a common shortcut at the same position. */
@@ -760,14 +830,30 @@ static void custom_folder_items(struct desktop *d,struct sh_menu *m,int folder)
             if (e->folder<0 || s->entries[order[at]].folder<0) order[at]=k;
             continue;
         }
-        if (personal) for (unsigned j=0;j<count;j++) if (strcasecmp(s->entries[order[j]].label,e->label)>0) {at=j;break;}
+        if (personal) for (unsigned j=0;j<count;j++) {   /* fx-iconaudit: groups first, as the scan */
+            const struct sh_folder_item *o=&s->entries[order[j]];
+            if ((o->folder<0 && e->folder>=0) || ((o->folder>=0)==(e->folder>=0) && strcasecmp(o->label,e->label)>0)) {at=j;break;}
+        }
         memmove(order+at+1,order+at,(count-at)*sizeof(*order));order[at]=k;count++;
     }
+    /* fx-iconaudit: without the user's own .order, groups then shortcuts by the name shown
+     * (a translated seeded name sorts in the session's language). */
+    if (folder>=0 && folder<SH_FOLDERS && !s->ordered[folder])
+        for (unsigned j=1;j<count;j++) {
+            unsigned k=order[j],at=j;
+            const struct sh_folder_item *e=&s->entries[k];
+            while (at>0) {
+                const struct sh_folder_item *o=&s->entries[order[at-1]];
+                if (!((o->folder<0 && e->folder>=0) || ((o->folder>=0)==(e->folder>=0) && strcasecmp(seeded_label(o->label),seeded_label(e->label))>0))) break;
+                order[at]=order[at-1]; at--;
+            }
+            order[at]=k;
+        }
     for (unsigned j=0;j<count;j++) {
         unsigned k=order[j];
         if (shown++>=limit) { extra=1;continue; }
         const struct sh_folder_item *e=&s->entries[k];
-        item(m,e->label,e->folder>=0 ? "folder" : e->icon[0] ? du_icon_name(e->icon) : "application-x-executable",   /* program groups use the folder icon, as in Windows 98 */
+        item(m,seeded_label(e->label),e->folder>=0 ? "folder" : e->icon[0] ? du_icon_name(e->icon) : "application-x-executable",   /* program groups use the folder icon, as in Windows 98 */
              
              e->folder>=0 ? SH_ACT_SUBMENU : SH_ACT_SHELL_ITEM,e->folder>=0 ? SH_MENU_FOLDER_BASE+custom_folder_merged(s,e->folder,0) : (int)k,0);
         /* fx-exeicons: a shortcut with an own icon (installer-created ones
@@ -821,6 +907,7 @@ static void custom_reorder(struct desktop *d,int from,int to)
     if (from<to) memmove(s->entries+from,s->entries+from+1,(size_t)(to-from)*sizeof(e));
     else memmove(s->entries+to+1,s->entries+to,(size_t)(from-to)*sizeof(e));
     s->entries[to]=e;
+    if (parent>=0 && parent<SH_FOLDERS) s->ordered[parent]=1;   /* fx-iconaudit: the user's arrangement, kept until the rescan reads .order */
     custom_request(d,SH_EDIT_ORDER,s->folders[parent],NULL,NULL);
     for (unsigned k=0;k<s->count && d->sh.edit.count<SH_FOLDER_ITEMS;k++) if (s->entries[k].parent==parent)
         snprintf(d->sh.edit.order[d->sh.edit.count++],CFG_PATH_MAX,"%s",custom_basename(s->entries[k].path));
@@ -914,7 +1001,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         }
         if (program_index(d,"files")>=0)
             for (unsigned k=0;k<FM_DISK_TOOL_COUNT;k++)
-                item(m,D_("files",fm_disk_tools[k].label),"drive-harddisk",SH_ACT_DISK_TOOL,(int)k,0);
+                item(m,D_("files",fm_disk_tools[k].label),desk_disk_tool_icon(k),SH_ACT_DISK_TOOL,(int)k,0);   /* fx-iconaudit: each tool its own icon */
         shortcut_programs_menu(d,m,kind);
         break;
     case SH_MENU_ENTERTAINMENT:
@@ -1018,7 +1105,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         /* fx-bc-ux1 (SM-5): "Click Start, point to Settings, and then click Windows Update." */
         if (program_index(d,"update")>=0)
             item_text(m,C_("menu:settings","CiukiOS &Update..."),"system-software-update",SH_ACT_LAUNCH,program_index(d,"update"),0);
-        item_text(m, C_("menu:settings","&Task Manager"), "utilities-system-monitor", SH_ACT_TASKMAN, 0, program_index(d, "tasks") < 0 ? SH_ITEM_DISABLED : 0);
+        item_text(m, C_("menu:settings","&Task Manager"), "tango-task-manager", SH_ACT_TASKMAN, 0, program_index(d, "tasks") < 0 ? SH_ITEM_DISABLED : 0);
         break;
     }
     case SH_MENU_HELP:
@@ -3367,7 +3454,7 @@ static void icons_build(struct desktop *d)
         char path[FM_PATH]; if (fm_entry_path(&d->sh.folder->model,i,path)) return;   /* sec-user-05: physical in a merged view */
         const struct desk_catalog_entry *cat=desk_catalog_file(path);
         icon_add(d,e->name,e->meta.type==FM_DIR ? "files" : cat ? cat->name : "ciuknote",path,
-            e->meta.type==FM_DIR ? "folder" : strlen(e->name)>4 && fm_same_path(e->name+strlen(e->name)-4,".lnk") ? "emblem-symbolic-link" : e->meta.exec ? du_icon_file(e->name,0,1) : cat ? cat->tango : du_icon_file(e->name,0,0), SH_ACT_LAUNCH,0);
+            e->meta.type==FM_DIR ? "folder" : strlen(e->name)>4 && fm_same_path(e->name+strlen(e->name)-4,".lnk") ? "emblem-symbolic-link" : e->meta.exec ? du_icon_file(e->name,0,1) : desk_document_icon(e->name,cat), SH_ACT_LAUNCH,0);
         if (d->sh.icon_count!=(int)i+4) return;
         d->sh.icons[i+3].selected=(uint8_t)!!e->selected;
     }
@@ -4590,7 +4677,7 @@ static void draw_drag_image(struct desktop *d, struct desk_box clip)
     unsigned rows = g->count < 4 ? g->count : 4;
     for (unsigned r = 0; r < rows; r++) {
         const struct desk_catalog_entry *cat = g->types[r] == 'D' ? NULL : desk_catalog_file(g->paths[r]);
-        const char *icon = g->types[r] == 'D' ? "folder" : cat ? cat->tango : du_icon_file(g->paths[r], 0, 0);
+        const char *icon = g->types[r] == 'D' ? "folder" : desk_document_icon(g->paths[r], cat);
         int x = image.x, y = image.y + (int)r * 36;
         du_icon_blit(&c, x, y, desk_shell_icon(icon, 32), 32, DU_ICON_GHOST);
         char label[40]; snprintf(label, sizeof(label), "%.39s", fm_basename(g->paths[r]));

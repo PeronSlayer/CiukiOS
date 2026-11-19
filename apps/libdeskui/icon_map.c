@@ -11,70 +11,81 @@
  * One icon per object everywhere: the desktop shell's own tables (shell.c
  * programs[] and Start menu, catalog.h) use the same Tango names as the
  * program:, menu: and settings: entries below (test_icons.py checks it), so
- * a program shows one icon in the Start menu, Files' /Programs and Task Manager. */
+ * a program shows one icon in the Start menu, Files' /Programs and Task Manager.
+ * fx-iconaudit (owner 2026-11-19): no two programs, disk tools or Start menu
+ * commands share an icon; tango-* names are deterministic compositions of
+ * two Tango icons (system_icons.py COMPOSITES), not new artwork. */
 #include "deskui.h"
 #include <string.h>
 
 const struct du_icon_map du_icon_map[] = {
     /* /Programs programs (the desktop menu lists /Programs) */
-    {"program:hwreport", "preferences-desktop-peripherals"},
-    {"program:scandisk", "drive-harddisk"},
-    {"program:msconfig", "preferences-system"},
+    {"program:hwreport", "tango-hardware-report"},
+    {"program:scandisk", "tango-scandisk"},
+    {"program:msconfig", "tango-system-configuration"},
     {"program:printers", "printer"},
-    {"program:resmeter", "haiku-resource-meter"},
+    {"program:resmeter", "tango-resource-meter"},
     {"program:schedtask", "x-office-calendar"},
-    {"program:diskmgmt", "drive-harddisk"},
-    {"program:diskmaint", "drive-harddisk"},
-    {"program:sysinfo", "haiku-system-info"},
-    {"program:sysmon", "haiku-system-monitor"},
-    {"program:regedit", "haiku-registry"},
+    {"program:diskmgmt", "tango-disk-management"},
+    {"program:diskmaint", "tango-disk-maintenance"},
+    {"program:sysinfo", "tango-system-information"},
+    {"program:sysmon", "tango-system-monitor"},
+    {"program:regedit", "tango-registry-editor"},
     {"program:*", "application-x-executable"},
     {"program:files", "system-file-manager"},
     {"program:control", "preferences-desktop"},
     {"program:ciuknote", "accessories-text-editor"},
     {"program:ciukide", "applications-development"},
-    {"program:tcc", "text-x-script"},
-    {"program:tasks", "utilities-system-monitor"},
+    {"program:tcc", "tango-c-compiler"},
+    {"program:tasks", "tango-task-manager"},
     {"program:terminal", "utilities-terminal"},
-    {"program:dosbox", "media-floppy"},          /* MS-DOS Prompt class VM window */
-    {"program:demo", "input-keyboard"}, /* keyboard/mouse input demo window */
-    {"program:gfxdemo", "video-display"},
+    {"program:dosbox", "tango-dos-prompt"},          /* MS-DOS Prompt class VM window */
+    {"program:demo", "tango-input-demo"}, /* keyboard/mouse input demo window */
+    {"program:gfxdemo", "tango-graphics-demo"},
     {"program:hello", "face-wink"},                   /* prints a greeting */
     {"program:lua", "weather-clear-night"},                  /* Lua interpreter (runs scripts; the Developer folder is applications-development) */
-    {"program:libc_smoke", "package-x-generic"},     /* C library self-test */
+    {"program:libc_smoke", "tango-library-test"},     /* C library self-test */
     {"program:sectest", "emblem-readonly"},          /* sec-user-06: runtime security probe (Developer) */
     {"program:desktop", "user-desktop"},
     {"program:setup", "system-installer"},
     {"program:netsurf", "internet-web-browser"},       /* NetSurf, the browser application (apps/desktop/catalog.h) */
     {"program:netshare", "network-workgroup"},        /* fx-bc-nw1/nw2: Network Neighborhood and Sharing (catalog.h) */
     /* Accessories (apps/desktop/catalog.h: the launcher's Tango names). */
-    {"program:cdplayer", "media-optical"},
-    {"program:dialer", "x-office-address-book"},   /* fx-tapi Phone Dialer */
-    {"program:dcc", "network-wired"},                 /* fx-net-scope Direct Cable Connection */
-    {"program:clipbrd", "edit-paste"},                  /* same catalogue icon in Files and the desktop */
-    {"program:briefcase", "folder"},
-    {"program:recorder", "audio-input-microphone"},
+    {"program:cdplayer", "tango-cd-player"},
+    {"program:dialer", "tango-phone-dialer"},   /* fx-tapi Phone Dialer */
+    {"program:dcc", "tango-direct-cable"},                 /* fx-net-scope Direct Cable Connection */
+    {"program:clipbrd", "tango-clipboard-viewer"},                  /* same catalogue icon in Files and the desktop */
+    {"program:briefcase", "tango-briefcase"},
+    {"program:recorder", "tango-sound-recorder"},
     {"program:calc", "accessories-calculator"},
     {"program:charmap", "accessories-character-map"},
     {"program:clock", "haiku-clock"},              /* Tango has no clock application icon */
     {"program:help", "help-browser"},
-    {"program:logview", "haiku-log-viewer"},             /* Log Viewer (G13) */
-    {"program:mplayer", "video-x-generic"},
+    {"program:logview", "tango-log-viewer"},             /* Log Viewer (G13) */
+    {"program:mplayer", "tango-media-player"},
     {"program:quickview", "document-print-preview"},   /* Quick View (FM-32), as its catalogue row */
-    {"program:music", "audio-x-generic"},
+    {"program:music", "tango-music-player"},
     {"program:mixer", "audio-volume-high"},
-    {"program:viewer", "image-x-generic"},
+    {"program:viewer", "tango-image-viewer"},
     {"program:paint", "applications-graphics"},
-    {"program:wordpad", "x-office-document"},                  /* G28 */
+    {"program:wordpad", "tango-wordpad"},                  /* G28 */
     {"program:mines", "haiku-mines"},                   /* G27 Minesweeper */
     {"program:solitaire", "applications-games"},       /* G27 Solitaire */
-    {"program:freecell", "applications-games"},        /* G27 FreeCell */
-    {"program:hearts", "emblem-favorite"},             /* G27 Hearts */
-    {"program:serial", "haiku-serial"},               /* G27 Serial Terminal */
+    {"program:freecell", "tango-freecell"},        /* G27 FreeCell */
+    {"program:hearts", "tango-hearts"},             /* G27 Hearts */
+    {"program:serial", "tango-serial-terminal"},               /* G27 Serial Terminal */
     {"program:mail", "internet-mail"},                /* fx-bc-net7 Mail and News */
-    {"program:telnet", "applications-internet"},      /* fx-bc-net7 Telnet */
-    {"program:welcome", "dialog-information"},              /* fx-bc-ux1 Welcome to CiukiOS */
+    {"program:telnet", "tango-telnet"},      /* fx-bc-net7 Telnet */
+    {"program:welcome", "start-here"},              /* fx-bc-ux1 Welcome to CiukiOS */
     {"program:update", "system-software-update"},     /* fx-bc-ux1 CiukiOS Update */
+
+    /* fx-iconaudit: the Files disk tools (apps/files/disk_tools.h fm_disk_tools) are
+     * shortcuts to /Programs/files --disk-tool=<name>: each shows its own tool, never Files. */
+    {"tool:*", "drive-harddisk"},
+    {"tool:defrag", "tango-defragmenter"},
+    {"tool:cleanup", "tango-disk-cleanup"},
+    {"tool:convert", "tango-drive-converter"},
+    {"tool:backup", "tango-backup"},
 
     /* Start menu */
     {"menu:*", "application-x-executable"},
@@ -88,7 +99,7 @@ const struct du_icon_map du_icon_map[] = {
     {"menu:help", "help-browser"},
     {"menu:run", "go-jump"},
     {"menu:files", "system-file-manager"},
-    {"menu:tasks", "utilities-system-monitor"},
+    {"menu:tasks", "tango-task-manager"},
     {"menu:shutdown", "system-shutdown"},
     {"menu:restart", "view-refresh"},
     {"menu:logout", "system-log-out"},
@@ -96,12 +107,14 @@ const struct du_icon_map du_icon_map[] = {
     {"menu:accessories", "applications-accessories"},
     {"menu:development", "applications-development"},
     {"menu:games", "applications-games"},
-    {"menu:game", "input-gaming"},                     /* a game of Programs > Games (catalog.h desk_games) */
+    {"menu:game", "tango-dos-game"},                   /* a bundled DOS game (catalog.h desk_games): Game controllers keeps input-gaming */
     {"menu:graphics", "applications-graphics"},
     {"menu:internet", "applications-internet"},
     {"menu:multimedia", "applications-multimedia"},
     {"menu:office", "applications-office"},
     {"menu:system-tools", "applications-system"},
+    {"menu:communications", "applications-internet"},   /* fx-iconaudit: Accessories > Communications */
+    {"menu:entertainment", "applications-multimedia"},  /* fx-iconaudit: Accessories > Entertainment */
 
     /* Toolbar and menu commands */
     {"action:new", "document-new"},
@@ -411,6 +424,20 @@ const char *du_icon_file(const char *filename, int directory, int executable)
         if ((found = exact(key))) return found;
     }
     return du_icon_name("type:unknown");
+}
+
+const char *du_icon_disk_tool(const char *arguments, char *object, size_t size)
+{
+    const char *at = arguments ? strstr(arguments, "--disk-tool=") : NULL;
+    if (!at || !object || size < 6) return NULL;
+    at += 12;
+    size_t n = 0;
+    while (at[n] >= 'a' && at[n] <= 'z') n++;
+    if (!n || n + 6 > size) return NULL;
+    memcpy(object, "tool:", 5);
+    memcpy(object + 5, at, n);
+    object[5 + n] = 0;
+    return exact(object) ? object : NULL;
 }
 
 const struct du_icon *du_icon_for(const char *object, unsigned size)

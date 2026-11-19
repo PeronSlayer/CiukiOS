@@ -2,6 +2,7 @@
 #include "l10n.h"   /* fx-l10n: also when a test includes this file directly */
 #include "customize_io.h"
 #include "disk_tools_io.h"
+#include "start_layout.h"
 struct custom_worker {
     pthread_mutex_t lock; pthread_cond_t changed; pthread_t thread;
     int started,stop,pending,busy,ready,error,operation,seeded;
@@ -21,9 +22,11 @@ static struct custom_worker custom_worker;
 static int custom_seed(struct custom_worker *w)
 {
     /* Once only: deleted default shortcuts must stay deleted after a restart. */
-    char marker[CFG_PATH_MAX]; sh_join(marker,sizeof(marker),sh_start_folder(),".g20-seeded");
+    char marker[CFG_PATH_MAX],layout[CFG_PATH_MAX];
+    sh_join(marker,sizeof(marker),sh_start_folder(),".g20-seeded");
+    sh_join(layout,sizeof(layout),sh_start_folder(),".fx-iconaudit-layout");
     /* fx-layout L5: the session's All Users Programs folder (contract 36). */
-    const char *programs=sh_programs_folder(); char group_path[CFG_PATH_MAX],quick[CFG_PATH_MAX],links[CFG_PATH_MAX];
+    const char *programs=sh_programs_folder(); char quick[CFG_PATH_MAX],links[CFG_PATH_MAX];
     struct stat st; int previously_seeded=!stat(marker,&st);
     /* Add the disk-tool links once to existing profiles as well. Keep a
      * separate marker so deleting a link continues to be respected. */
@@ -33,33 +36,15 @@ static int custom_seed(struct custom_worker *w)
         int r=sh_disk_tools_seed(w->user_programs[0] ? w->user_programs : programs);
         if (r) return r;
     }
-    if (previously_seeded) return 0;
-    int error=sh_mkdirs(programs);
-    for (unsigned k=0;k<w->seed_count && !error;k++) {
-        const char *category=desk_program_category(w->seed_programs[k].name);
-        if (!strcmp(category,"hidden")) continue;   /* U6-4: no default sectest shortcut */
-        const char *group=!strcmp(category,"accessories") ? "Accessories" : !strcmp(category,"system-tools") ? "Accessories/System Tools" : !strcmp(category,"developer") ? "Developer" : !strcmp(category,"games") ? "Games/Classic Games" : ""; /* l10n-ignore */
-        char folder[CFG_PATH_MAX];
-        if (sh_join(folder,sizeof(folder),programs,group)) { error=-ENAMETOOLONG;break; }
-        int r=sh_shortcut_add(folder,w->seed_programs[k].path,desk_program_menu_label(w->seed_programs[k].name),NULL);
-        if (r && r!=-EEXIST) error=r;
+    if (previously_seeded) {
+        if (!stat(layout,&st)) return 0;
+        int r=sh_layout_migrate(programs,w->seed_programs,w->seed_count);
+        return r ? r : sh_write_atomic(layout,"1\n",2);
     }
-    if (!error && sh_join(group_path,sizeof(group_path),programs,"Accessories")) error=-ENAMETOOLONG;
-    if (!error) {
-        int r=sh_shortcut_add(group_path,"C:\\WINDOWS\\CDPLAYER.EXE","CD Player",NULL); /* l10n-ignore */
-        if (r && r!=-EEXIST) error=r;
-    }
-    if (!error && sh_join(group_path,sizeof(group_path),programs,"Games")) error=-ENAMETOOLONG;
-    if (!error) error=sh_mkdirs(group_path);
-    for (unsigned k=0;k<DESK_GAME_COUNT && !error;k++) {
-        char args[512];snprintf(args,sizeof(args),"\"--name=%s\" \"%s\"",desk_games[k].title,desk_games[k].command); /* l10n-ignore */
-        int r=sh_shortcut_add(group_path,"/Programs/dosbox",desk_games[k].label,args);
-        if (r && r!=-EEXIST) error=r;
-    }
-    if (!error && sh_join(group_path,sizeof(group_path),programs,"StartUp")) error=-ENAMETOOLONG;
-    if (!error) error=sh_mkdirs(group_path);
+    int error=sh_layout_seed(programs,w->seed_programs,w->seed_count);
     if (!error) error=sh_mkdirs(sh_quick_folder(quick,sizeof(quick)));
     if (!error) error=sh_mkdirs(sh_links_folder(links,sizeof(links)));
+    if (!error) error=sh_write_atomic(layout,"1\n",2);
     if (!error) error=sh_write_atomic(marker,"1\n",2);
     return error;
 }

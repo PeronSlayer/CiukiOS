@@ -23,13 +23,52 @@ HAIKU = ASSETS / 'upstream/haiku-icons.tar.gz'
 HAIKU_SHA = 'e956e60f84c12bd1d946a68c4df6f49c49ab7329365390c434e6dbbdb9a560b5'
 SELECTED = {
     'haiku-clock': 'App_Clock',
-    'haiku-log-viewer': 'Server_Syslog',
-    'haiku-serial': 'App_SerialConnect',
-    'haiku-registry': 'App_ResourceEdit',
-    'haiku-system-monitor': 'App_Pulse',
-    'haiku-resource-meter': 'App_Chart',
-    'haiku-system-info': 'Prefs_Devices',
     'haiku-mines': 'Misc_Bomb',
+}
+# fx-iconaudit: Tango has no single icon for these subjects. Each is composed
+# deterministically from two pinned Tango 0.8.90 icons, never redrawn: the
+# base icon at the store size with the badge icon (its largest PNG, area
+# filtered to 5/8 of the size) over its bottom-right corner, the geometry of
+# the existing Computer + portrait composite (computer_pixels). Integer
+# source-over compositing, straight alpha, rounding half up (compose()).
+# Badges carry one meaning across the family: system-search = view/inspect,
+# media-floppy = MS-DOS, network-wired = cable link, audio = sound.
+COMPOSITES = {
+    'tango-backup': ('drive-harddisk', 'package-x-generic'),
+    'tango-briefcase': ('folder', 'view-refresh'),
+    'tango-c-compiler': ('text-x-script', 'applications-development'),
+    'tango-cd-player': ('media-optical', 'audio-x-generic'),
+    'tango-clipboard-viewer': ('edit-paste', 'system-search'),
+    'tango-defragmenter': ('drive-harddisk', 'view-refresh'),
+    'tango-direct-cable': ('computer', 'network-wired'),
+    'tango-disk-cleanup': ('drive-harddisk', 'edit-clear'),
+    'tango-disk-maintenance': ('drive-harddisk', 'emblem-system'),
+    'tango-disk-management': ('drive-harddisk', 'preferences-system'),
+    'tango-dos-game': ('input-gaming', 'media-floppy'),
+    'tango-dos-prompt': ('utilities-terminal', 'media-floppy'),
+    'tango-drive-converter': ('drive-harddisk', 'go-jump'),
+    'tango-freecell': ('applications-games', 'face-glasses'),
+    'tango-graphics-demo': ('video-display', 'applications-graphics'),
+    'tango-hardware-report': ('preferences-desktop-peripherals', 'x-office-document'),
+    'tango-hearts': ('applications-games', 'emblem-favorite'),
+    'tango-image-viewer': ('image-x-generic', 'system-search'),
+    'tango-input-demo': ('input-keyboard', 'input-mouse'),
+    'tango-library-test': ('package-x-generic', 'system-search'),
+    'tango-log-viewer': ('text-x-generic', 'system-search'),
+    'tango-media-player': ('applications-multimedia', 'media-playback-start'),
+    'tango-music-player': ('audio-x-generic', 'audio-volume-high'),
+    'tango-phone-dialer': ('x-office-address-book', 'network-transmit-receive'),
+    'tango-registry-editor': ('emblem-system', 'accessories-text-editor'),
+    'tango-resource-meter': ('computer', 'battery'),
+    'tango-scandisk': ('drive-harddisk', 'system-search'),
+    'tango-serial-terminal': ('utilities-terminal', 'network-wired'),
+    'tango-sound-recorder': ('audio-input-microphone', 'media-record'),
+    'tango-system-configuration': ('text-x-generic', 'preferences-system'),
+    'tango-system-information': ('computer', 'dialog-information'),
+    'tango-system-monitor': ('utilities-system-monitor', 'applications-system'),
+    'tango-task-manager': ('preferences-system-windows', 'utilities-system-monitor'),
+    'tango-telnet': ('utilities-terminal', 'applications-internet'),
+    'tango-wordpad': ('x-office-document', 'format-text-bold'),
 }
 # Scope of the static icon catalogue: map, shell tables, CP hierarchy, Files,
 # device classes and common dialogs. Arbitrary user shortcuts use documented
@@ -47,11 +86,28 @@ CATALOGUES = (
     'apps/desktop/shell_notify.h',   # fx-notify: kind and category icons of notifications
 )
 PREVIOUS = {
-    'program:clock': 'appointment-new', 'program:logview': 'x-office-spreadsheet',
-    'program:serial': 'network-wired', 'program:regedit': 'x-office-address-book',
-    'program:sysmon': 'network-transmit-receive', 'program:resmeter': 'applications-system',
-    'program:sysinfo': 'document-properties', 'program:mines': 'face-smile',
-    'program:freecell': 'face-glasses',
+    # fx-icons stand-ins replaced by Haiku subjects.
+    'program:clock': 'appointment-new', 'program:mines': 'face-smile',
+    # fx-iconaudit (owner 2026-11-19): generic, repeated or unclear icons replaced.
+    'program:briefcase': 'folder', 'program:calc': 'accessories-calculator',
+    'program:cdplayer': 'media-optical', 'program:clipbrd': 'edit-paste', 'program:dcc': 'network-wired',
+    'program:demo': 'input-keyboard', 'program:dialer': 'x-office-address-book',
+    'program:diskmaint': 'drive-harddisk', 'program:diskmgmt': 'drive-harddisk',
+    'program:dosbox': 'media-floppy', 'program:freecell': 'applications-games',
+    'program:gfxdemo': 'video-display', 'program:hearts': 'emblem-favorite',
+    'program:hwreport': 'preferences-desktop-peripherals', 'program:libc_smoke': 'package-x-generic',
+    'program:logview': 'haiku-log-viewer', 'program:mplayer': 'video-x-generic',
+    'program:msconfig': 'preferences-system', 'program:music': 'audio-x-generic',
+    'program:recorder': 'audio-input-microphone', 'program:regedit': 'haiku-registry',
+    'program:resmeter': 'haiku-resource-meter', 'program:scandisk': 'drive-harddisk',
+    'program:serial': 'haiku-serial', 'program:sysinfo': 'haiku-system-info',
+    'program:sysmon': 'haiku-system-monitor', 'program:tasks': 'utilities-system-monitor',
+    'program:tcc': 'text-x-script', 'program:telnet': 'applications-internet',
+    'program:viewer': 'image-x-generic', 'program:welcome': 'dialog-information',
+    'program:wordpad': 'x-office-document', 'menu:game': 'input-gaming',
+    'menu:tasks': 'utilities-system-monitor',
+    'tool:backup': 'system-file-manager', 'tool:cleanup': 'system-file-manager',
+    'tool:convert': 'system-file-manager', 'tool:defrag': 'system-file-manager',
 }
 NOTICES = {'TANGO.TXT': 'upstream/COPYING', 'AUTHORS.TXT': 'upstream/AUTHORS',
            'CREDITS.TXT': 'CREDITS.TXT', 'HAIKU.TXT': 'upstream/HAIKU-LICENSE',
@@ -98,7 +154,48 @@ def sources():
                 else:
                     png[size] = (member, sha(raw), c.canonical(rgba))
             icons[name] = {'context': 'apps', 'png': png}
+    for name, (base, badge) in COMPOSITES.items():
+        icons[name] = {'context': 'apps', 'png': composite(c, icons, base, badge)}
     return icons
+
+
+def compose(base, badge, size, side):
+    """Badge (side x side RGBA8, straight alpha) over the bottom-right corner of base (size x size)."""
+    out = bytearray(base)
+    offset = size - side
+    for y in range(side):
+        for x in range(side):
+            q = (y * side + x) * 4
+            a = badge[q + 3]
+            if not a:
+                continue
+            p = ((offset + y) * size + offset + x) * 4
+            under = out[p + 3] * (255 - a) // 255
+            total = a + under
+            for ch in range(3):
+                out[p + ch] = (badge[q + ch] * a + out[p + ch] * under + total // 2) // total
+            out[p + 3] = total
+    return bytes(out)
+
+
+def composite(c, icons, base, badge):
+    """{size: (recipe, sha256 of the pixels, RGBA8)} at every store size; Tango sources only."""
+    if base.startswith(('haiku-', 'tango-')) or badge.startswith(('haiku-', 'tango-')):
+        raise ValueError('composites use Tango icons only')
+    base_png, badge_png = icons[base]['png'], icons[badge]['png']
+    top = max(badge_png)
+    png = {}
+    for size in c.STORE_SIZES:
+        if size in base_png:
+            under = base_png[size][2]
+        else:   # the reader's own derivation (convert_icons.nearest, larger preferred)
+            src = c.nearest(base_png, size)
+            under = c.area_scale(base_png[src][2], src, size)
+        side = size * 5 // 8
+        pixels = c.canonical(compose(under, c.area_scale(badge_png[top][2], top, side), size, side))
+        recipe = f'composite/{size}x{size}/{base}+{badge}'
+        png[size] = (recipe, sha(pixels), pixels)
+    return png
 
 
 def build_store():
@@ -106,8 +203,11 @@ def build_store():
     notice = c.NOTICE + ' Haiku icons: Copyright (c) 2007-2026 Haiku, Inc.; MIT. See HAIKU.TXT and HAIKU-AUTHORS.TXT. Archive SHA-256 ' + HAIKU_SHA + '.'
     data, record = c.build_store(sources=sources(), notice_text=notice)
     record['license'] = 'Per-icon Public Domain / MIT; see MANIFEST.JSON and shipped notices'
-    record['conversion'] += '; Haiku native 16/32, 22/48 area-filtered from 64'
-    record['supplements'] = {'Haiku': {'archive_sha256': HAIKU_SHA, 'license': 'MIT', 'icons': SELECTED}}
+    record['conversion'] += ('; Haiku native 16/32, 22/48 area-filtered from 64; tango-* composites: '
+                             'Tango base at the store size + Tango badge (largest PNG area-filtered to 5/8) '
+                             'source-over its bottom-right corner')
+    record['supplements'] = {'Haiku': {'archive_sha256': HAIKU_SHA, 'license': 'MIT', 'icons': SELECTED},
+                             'Tango composites': {'license': 'Public Domain', 'icons': {k: list(v) for k, v in COMPOSITES.items()}}}
     return data, record
 
 
@@ -227,6 +327,11 @@ def payloads():
         if not identity:
             entry['archive'] = 'upstream/haiku-icons.tar.gz' if haiku else 'upstream/tango-icon-theme-0.8.90.tar.gz'
             entry['source_sha256s'] = {v[0]: v[1] for v in icons[name]['png'].values()}
+        if name in COMPOSITES:   # fx-iconaudit: the two Tango members of every size, and the recipe
+            parts = [icons[part]['png'] for part in COMPOSITES[name]]
+            entry['composite'] = list(COMPOSITES[name])
+            entry['sources'] = sorted({v[0] for png in parts for v in png.values()})
+            entry['source_sha256s'] = {v[0]: v[1] for png in parts for v in png.values()}
         if identity:
             if name == 'ciuki-computer':
                 entry['sources'] += sorted({v[0] for v in icons['computer']['png'].values()})

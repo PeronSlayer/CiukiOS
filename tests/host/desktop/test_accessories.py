@@ -592,15 +592,17 @@ class AccessoriesTests(unittest.TestCase):
         self.assertEqual(licenses["/system/licenses/stb_image.txt"], ROOT / "third_party/stb/LICENSE")
         listing = subprocess.run(["tar", "tzf", str(ROOT / "assets/icons/upstream/tango-icon-theme-0.8.90.tar.gz")],
                                  check=True, capture_output=True, text=True).stdout
-        haiku = load("acc_system_icons", ROOT / "apps/desktop/system_icons.py").SELECTED
+        system_icons = load("acc_system_icons", ROOT / "apps/desktop/system_icons.py")
+        haiku, composites = system_icons.SELECTED, system_icons.COMPOSITES
         haiku_listing = set(subprocess.run(["tar", "tzf", str(ROOT / "assets/icons/upstream/haiku-icons.tar.gz")],
                                            check=True, capture_output=True, text=True).stdout.split())
         for _, _, icon, _ in entries:
             if icon in haiku:   # the store's Haiku supplement: native 16/32 and the 64 px source of 22/48
                 for size in (16, 32, 64):
                     self.assertIn(f"haiku-icons-master/png/{size}x{size}/{haiku[icon]}.png", haiku_listing, icon)
-            else:
-                self.assertRegex(listing, rf"/32x32/[a-z]+/{re.escape(icon)}\.png")
+            else:   # fx-iconaudit: a tango-* composite is two Tango members
+                for part in composites.get(icon, (icon,)):
+                    self.assertRegex(listing, rf"/32x32/[a-z]+/{re.escape(part)}\.png")
         # File-taking accessories are exactly the ones the desktop passes LAUNCH arguments to.
         # G14: ScanDisk takes a drive root (Check Now on the drive's Tools tab). FM-32: Quick View takes the file it previews.
         self.assertEqual({e[0] for e in entries if e[3] == "1"}, {"briefcase", "clipbrd", "help", "mplayer", "music", "paint", "quickview", "scandisk", "serial", "viewer", "wordpad"})

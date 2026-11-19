@@ -123,7 +123,8 @@ class TelephonyTests(unittest.TestCase):
         shell = (ROOT / 'apps/desktop/shell.c').read_text()
         # fx-l10n (6eae8dff6) marks Start menu labels for translation; the
         # launcher name, icon, folder and path stay as Windows 98 has them.
-        self.assertIn('{"dialer", N_("Phone Dialer"), "x-office-address-book", "communications", "C:\\\\WINDOWS\\\\DIALER.EXE"}', shell)
+        # fx-iconaudit: its own composite icon; the sixth field is its seeded Start Menu folder.
+        self.assertIn('{"dialer", N_("Phone Dialer"), "tango-phone-dialer", "communications", "C:\\\\WINDOWS\\\\DIALER.EXE", "Accessories/Communications"}', shell)
         it = (ROOT / 'apps/desktop/po/it.po').read_text()
         self.assertRegex(it, r'msgid "Phone Dialer"\nmsgstr "[^"]+"')
         self.assertIn('SH_MENU_COMMUNICATIONS', shell)

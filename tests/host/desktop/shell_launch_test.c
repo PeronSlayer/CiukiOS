@@ -1320,7 +1320,7 @@ __attribute__((noinline)) static void test_games_menu(void)
     int games=item_at(programs,"Games"), accessories=item_at(programs,"Accessories");
     assert(games==accessories+1 && programs->items[games].action==SH_ACT_SUBMENU &&
            programs->items[games].arg==SH_MENU_GAMES && !strcmp(programs->items[games].icon,"folder"));
-    for (unsigned g=0; g<DESK_GAME_COUNT; g++) assert(!strcmp(desk_games[g].tango,"input-gaming"));   /* a game, not the Games folder */
+    for (unsigned g=0; g<DESK_GAME_COUNT; g++) assert(!strcmp(desk_games[g].tango,"tango-dos-game"));   /* a DOS game, not the Games folder or Game controllers (fx-iconaudit) */
     desk_menu_close(&d);
     for (unsigned g=0; g<DESK_GAME_COUNT; g++) {
         /* Start menu, Programs, Games, then the game's row: the keyboard path a user takes. */
@@ -1369,13 +1369,13 @@ __attribute__((noinline)) static void test_games_menu(void)
            !strcmp(desk_games[2].title,"Quake") && !strcmp(desk_games[2].command,"\\QUAKE\\QUAKE.EXE"));
     /* Owner 2026-10-25: the Warcraft II demo sits with the DOS games (not inside Classic Games). */
     assert(!strcmp(desk_games[3].label,"Warcraft II (demo)") && !strcmp(desk_games[3].title,"Warcraft II") &&
-           !strcmp(desk_games[3].command,"\\WAR2\\WAR2.BAT") && !strcmp(desk_games[3].tango,"input-gaming"));
+           !strcmp(desk_games[3].command,"\\WAR2\\WAR2.BAT") && !strcmp(desk_games[3].tango,"tango-dos-game"));
     desk_menu_open(&d,SH_MENU_GAMES,0,0);
     assert(item_at(&d.sh.menus[0],"Warcraft II (demo)")>=0 && item_at(&d.sh.menus[0],"Warcraft II (demo)")>item_at(&d.sh.menus[0],"Quake (shareware)"));
     desk_menu_close(&d);
     desk_menu_open(&d,SH_MENU_CLASSIC_GAMES,0,0);assert(item_at(&d.sh.menus[0],"Warcraft II (demo)")<0);desk_menu_close(&d);
     assert(!strcmp(desk_games[4].label,"Duke Nukem 3D (shareware)") && !strcmp(desk_games[4].title,"Duke Nukem 3D") &&
-           !strcmp(desk_games[4].command,"\\DUKE3D\\DUKE3D.BAT") && !strcmp(desk_games[4].tango,"input-gaming"));
+           !strcmp(desk_games[4].command,"\\DUKE3D\\DUKE3D.BAT") && !strcmp(desk_games[4].tango,"tango-dos-game"));
     desk_menu_open(&d,SH_MENU_GAMES,0,0);
     assert(item_at(&d.sh.menus[0],desk_games[4].label)>item_at(&d.sh.menus[0],desk_games[3].label));
     desk_menu_close(&d);

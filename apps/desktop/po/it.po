@@ -2655,6 +2655,10 @@ msgid "Developer"
 msgstr "Sviluppo"
 
 #: apps/desktop/shell.c
+msgid "StartUp"
+msgstr "Esecuzione automatica"
+
+#: apps/desktop/shell.c
 msgid "Communications"
 msgstr "Comunicazioni"
 

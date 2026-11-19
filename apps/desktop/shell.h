@@ -535,6 +535,9 @@ int desk_shell_caption_icon(struct desktop *, int client, uint64_t stamp, int me
 int desk_task_count(const struct desktop *);
 const char *desk_program_icon_name(const char *program);
 const char *desk_program_category(const char *program);
+const char *desk_program_start_group(const char *program);   /* fx-iconaudit: seeded Start Menu folder, NULL none */
+unsigned desk_program_win32_count(void);
+const char *desk_program_win32(unsigned index, const char **label, const char **group);
 const uint32_t *desk_shell_icon(const char *tango_name, int size);
 const uint32_t *desk_shell_window_icon(struct desktop *, int index, int size);   /* title-bar icon (compositor) */
 int desk_shell_wallpaper_update(struct desktop *);
