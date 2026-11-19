@@ -10,7 +10,11 @@ enum {
     AP_WINDOW, AP_ACTIVE_BORDER, AP_INACTIVE_BORDER, AP_3D, AP_DISABLED,
     AP_SMALL_TITLE, AP_PALETTE, AP_WORKSPACE, AP_HOT, AP_ITEMS
 };
-enum { AP_LARGE_ICONS=1, AP_FULL_DRAG=2, AP_SMOOTH=4, AP_MENU_ANIMATION=8 };
+enum { AP_LARGE_ICONS=1, AP_FULL_DRAG=2, AP_SMOOTH=4, AP_MENU_ANIMATION=8,
+       /* fx-deskmotion: "Animate windows when minimizing and maximizing"
+        * OFF (Windows ANIMATIONINFO.iMinAnimate 0). Stored inverted so that
+        * appearance records saved before the setting existed keep it on. */
+       AP_NO_WINDOW_ANIMATION=16 };
 #define AP_SCHEMES 8
 #define AP_BUILTINS CLASSIC_SCHEMES
 #define AP_NAME_MAX CLASSIC_NAME_MAX
@@ -144,7 +148,7 @@ static inline int ap_size_max(int i) {
     return i==AP_ACTIVE_BORDER || i==AP_INACTIVE_BORDER ? 8 : i==AP_ICON_X || i==AP_ICON_Y ? 255 : 128;
 }
 static inline int ap_valid(const struct appearance *a) {
-    if(a->dpi<48 || a->dpi>240 || (a->effects&~15u)) return 0;
+    if(a->dpi<48 || a->dpi>240 || (a->effects&~31u)) return 0;
     for(int i=0;i<AP_ITEMS;i++) {
         const struct ap_item *v=&a->item[i];
         if((v->colour|v->gradient|v->text)>0xffffff || v->size<ap_size_min(i) || v->size>ap_size_max(i) || v->font>6 || v->points<6 || v->points>36 || v->style>3) return 0;

@@ -247,8 +247,12 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
      * refuses frames (hidden console, full-screen session); its frames
      * would only wake the loop for another refused retry. */
     if (!d->v3_lease_state && !desk_display_refused(d) && d->pointer_next) loop_deadline(now,d->pointer_next,&wait);
-    if (!d->v3_lease_state && d->animation.active)
-        loop_deadline(now,d->animation.started+(d->animation.step+1)*25000000ull,&wait);
+    /* fx-deskmotion: one outline position per refresh while it runs, on the
+     * animation's own clock (desk_animation_tick). */
+    if (!d->v3_lease_state && d->animation.active) {
+        uint64_t age=now>d->animation.started ? now-d->animation.started : 0;
+        loop_deadline(now,d->animation.started+(age/DESK_FRAME_NS+1)*DESK_FRAME_NS,&wait);
+    }
     if (!d->v3_lease_state) for(unsigned k=0;k<d->pointer_trail_count;k++)loop_deadline(now,d->pointer_trail[k].until,&wait);
     reason=PAUSE_TIMER;
     if (d->shell && !d->sh.gate && !d->power.state && input_settings_retry_ns)
@@ -4768,6 +4772,8 @@ int main(int argc, char **argv)
             /* fx-deskaccel: what the drag cost the 2D backend (accel_backend.c). */
             if (n && desk_accel_record_line && (n=desk_accel_record_line(d,line,sizeof(line)))>0)
                 (void)write(STDERR_FILENO,line,(size_t)n);
+            /* fx-deskmotion: one record per finished window animation. */
+            if ((n=desk_animation_line(d,line,sizeof(line)))>0) (void)write(STDERR_FILENO,line,(size_t)n);
         }
         /* The controller hashes the framebuffer during this report: send it
          * only after the checkpoint frame has been presented completely. */

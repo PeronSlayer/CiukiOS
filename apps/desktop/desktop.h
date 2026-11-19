@@ -113,6 +113,10 @@ struct desk_frame_stats {
      * path composed, and those it left to the plain path (page 1 without
      * the native opcodes it needs). */
     uint64_t flip_batch, flip_batch_refused;
+    /* fx-deskmotion: the present stage split (move copy with its beam wait,
+     * the exposure, other damage, the queued engine stream) and the WRITE
+     * payload the kernel replays with the CPU (WRITE not native). */
+    uint64_t move_ns, expose_ns, damage_ns, flush_ns, replay_bytes;
 };
 /* f2-92: an unchanged surface kept in engine-only video memory below the
  * scanout (CIUKI_ACCEL_OFFSCREEN rows): the wallpaper/icon background, or a
@@ -140,6 +144,14 @@ struct desk_vram_entry {
 #define DESK_LINKS_SCAN 1u
 #define DESK_LINKS_GAMES 2u
 #define DESK_FRAME_NS 16666667ull /* VBE does not expose measured refresh; conservative 60 Hz */
+/* fx-deskmotion: window zoom animation (minimise/restore, maximise/restore,
+ * open, close, sheets): 200 ms (AnimateWindow's typical duration, NSWindow's
+ * 0.20 s resize time, Compiz's zoom), two caption bands (the leading one and
+ * a trail). Outlines with thin edges, and a third element, cost the T23
+ * profile several times more (docs/design/window-animations.md). */
+#define DESK_ANIM_NS 200000000ull
+#define DESK_ANIM_TRAIL 2
+enum { DESK_ANIM_ZOOM=1, DESK_ANIM_OPEN, DESK_ANIM_CLOSE, DESK_ANIM_SHEET, DESK_ANIM_MINIMISE, DESK_ANIM_RESTORE, DESK_ANIM_MAXIMISE };
 #define DESK_SMALL_FRAME_NS 33333333ull  /* f2-95: 30 fps for continuous small damage */
 /* fx-claude-fluid: an input stamp older than this against the turn clock is
  * not the click that started a launch (launch_program, desktop.c). */
@@ -243,6 +255,7 @@ struct desk_client {
     uint64_t launch_input_ns;     /* original click, retained through first-frame presentation */
     uint64_t launched_ns;         /* its launch time (desktop.c: the gate scenarios' input hold) */
     uint64_t window_ns, damage_ns; /* fx-15: its first CREATE_WINDOW and first frame (first-frame record) */
+    int animated;                 /* fx-deskmotion: it zoomed (or unrolled) open, so it zooms closed */
     int spawn_pending;            /* fx-8: slot reserved while the launcher worker creates its process */
     int accept_files;             /* fx-19: DragAcceptFiles (DESK_ACCEPT_FILES) */
     /* fx-notify: the native notification being assembled from DESK_NOTIFY
@@ -670,11 +683,18 @@ struct desktop {
     unsigned cascade;
     unsigned usb_wheel_records;
     unsigned v3_stale_updates;   /* q3exec2/3: stale per-window messages refused alone (first 8 logged) */
+    /* fx-deskmotion: zoom rects (docs/design/window-animations.md): a
+     * trail of DESK_ANIM_TRAIL outlines from `from` to `to` over
+     * DESK_ANIM_NS, one position per frame. box is the leading outline. */
     struct {
-        struct desk_box from, to, box;
-        uint64_t started;
-        unsigned step;
-        int active;
+        struct desk_box from, to, box, trail[DESK_ANIM_TRAIL];
+        uint64_t started, duration, frames;
+        unsigned step, count;
+        int active, kind;   /* kind: DESK_ANIM_* */
+        /* The record of the last animation (desk_animation_line): its frames,
+         * counted while it runs and for the frame that clears its last band. */
+        struct { int kind, closing, ready; uint64_t start_ns, end_ns, frames, frame_max_ns, composite_ns, present_ns,
+                 scene_px, engine_ops, replay_bytes; } stats;
     } animation;
     uint8_t keys[513];
     uint32_t buttons, routed_buttons;
@@ -750,6 +770,7 @@ struct desktop {
     struct desk_interaction {
         int kind; uint64_t start_ns, end_ns, last_end_ns, frames, composite_ns, present_ns, frame_max_ns,
             interval_max_ns, input_lag_max_ns, requests, engine_ops, lfb_bytes, scene_px;
+        uint64_t move_ns, expose_ns, damage_ns, flush_ns, replay_bytes, lag_sum_ns;   /* fx-deskmotion */
     } interaction;
     struct desk_client clients[DESK_CLIENTS];
     /* fx-bc-w32q round 4: the connections' transmit rings. A connection
@@ -1305,6 +1326,28 @@ void desk_cursor_update(struct desktop *);
 void desk_geometry_begin(struct desktop *, int index, int size);
 void desk_geometry_end(struct desktop *, int cancel);
 void desk_animate(struct desktop *, struct desk_box from, struct desk_box to);
+void desk_animate_kind(struct desktop *, struct desk_box from, struct desk_box to, int kind);   /* fx-deskmotion */
+/* fx-deskmotion: one "[desktop] animate" record per finished animation. */
+int desk_animation_line(struct desktop *, char *line, size_t size);
+/* fx-deskmotion: window animations are on (Display Properties > Effects,
+ * not in Safe Mode). */
+int desk_animations_enabled(const struct desktop *);
+/* fx-deskmotion: the caption band of an interpolated rectangle: as tall as
+ * a title bar (an eighth of the rectangle when that is less, never under 4
+ * rows). */
+static inline struct desk_box desk_animation_band(struct desk_box b)
+{
+    int band=b.h/8;
+    if (band>DESK_TITLE) band=DESK_TITLE;
+    if (band<4) band=b.h<4 ? b.h : 4;
+    return (struct desk_box){b.x,b.y,b.w,band};
+}
+/* Element k (0 leading) of a running animation, 0 when there is none: a
+ * caption band, filled dark with its last row light (compositor.c). */
+int desk_animation_outline(const struct desktop *, unsigned k, struct desk_box *band, uint32_t *dark, uint32_t *light);
+void desk_animate_open(struct desktop *, int index);    /* zoom from the centre, or a sheet from the owner */
+void desk_animate_close(struct desktop *, int index);
+int64_t desk_animation_ease(int64_t t);   /* smoothstep in 1/4096 units */
 void desk_animation_tick(struct desktop *);
 void desk_move(struct desktop *, int index, int32_t x, int32_t y);
 void desk_resize(struct desktop *, int index, struct desk_box frame);

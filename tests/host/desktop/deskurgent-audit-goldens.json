@@ -182,13 +182,13 @@
   "window_open_close_animation": {
     "allowed_px": 0,
     "copy_bytes": 0,
-    "damage_px": 63066,
-    "frames": 12,
+    "damage_px": 266674,
+    "frames": 16,
     "full": 0,
     "outside_px": 0,
     "partial": 0,
-    "presents": 128,
-    "scene_px": 63066,
+    "presents": 44,
+    "scene_px": 266674,
     "turns": 16
   },
   "window_resize_edge": {
