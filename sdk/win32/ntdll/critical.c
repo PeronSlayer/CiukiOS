@@ -91,8 +91,12 @@ NTSTATUS W32API RtlEnterCriticalSection(RTL_CRITICAL_SECTION *c) {
 }
 NTSTATUS W32API RtlLeaveCriticalSection(RTL_CRITICAL_SECTION *c) {
     const struct w32_services *s = w32_get_services();
-    if (!c || !s || __atomic_load_n(&c->OwningThread, __ATOMIC_RELAXED) != s->thread_id(s->opaque) ||
-        c->RecursionCount <= 0)
+    /* fx-inst-engines: no owner check. Windows' retail RtlLeaveCriticalSection and Wine 10.0
+     * (dlls/ntdll/sync.c, RtlLeaveCriticalSection: no OwningThread comparison) release a section
+     * whichever thread calls: NSIS 2.0's threaded LZMA decoder hands one section back and forth
+     * between its decoder and its extractor thread as a binary semaphore, and every one of its
+     * installs waited for ever on the first Enter when this returned STATUS_INVALID_PARAMETER. */
+    if (!c || !s || c->RecursionCount <= 0)
         return STATUS_INVALID_PARAMETER;
     __atomic_sub_fetch(&c->LockCount, 1, __ATOMIC_SEQ_CST);
     if (!--c->RecursionCount) {
