@@ -110,7 +110,10 @@ class DisplayDriverTests(unittest.TestCase):
         self.assertIn('drivers/video/s3virge/build.py', (ROOT/'scripts'/'build_kernel.py').read_text())
         self.assertEqual(set(sources), expected)
         self.assertEqual(len(sources), len(set(sources)))
-        objects = [Path(p).parent.name+'_'+Path(p).stem for p in sources]
+        # Recipe units are linked into their recipe's own combined object
+        # (radeon_dri1.o, mach64_dri1.o, ...) under its own prefix.
+        direct = [p for p in sources if not re.search(r'/mesa/[^/]+\.c$', p)]
+        objects = [Path(p).parent.name+'_'+Path(p).stem for p in direct]
         self.assertEqual(len(objects), len(set(objects)))
         registry = (ROOT/'src/kernel/drivers/video/registry.c').read_text()
         body = re.search(r'const drivers\[\]\s*=\s*\{(.*?)\};', registry, re.S)[1]

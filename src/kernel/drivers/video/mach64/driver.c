@@ -26,9 +26,15 @@ extern const struct render3d_backend *mach64_3d_backend(void) __attribute__((wea
 extern void mach64_3d_boot_diagnostic(struct m64_engine *, const struct fb_device *) __attribute__((weak));
 extern void mach64_3d_bind_vfs(struct vfs *) __attribute__((weak));
 extern int mach64_3d_owner_stop(struct m64_engine *) __attribute__((weak));
+/* fx-gap61 (G5): the hardware GL of this family is the complete Mesa 7.11.2
+ * mach64 driver over the drm.git mach64 module (mesa_platform.c,
+ * docs/validation/fx-mesamach64.md). The f7-27 setup-engine backend stays
+ * the opt-in 3d=probe boot diagnostic only. */
+extern const struct render3d_backend *mach64_mesa_backend(void) __attribute__((weak));
+extern int mach64_mesa_owner_stop(struct m64_engine *) __attribute__((weak));
 static const struct render3d_family render_family = {
     .status=R3D_UNQUALIFIED, .potential_units=2, .potential_texture_size=1024,
-    .backend=mach64_3d_backend
+    .backend=mach64_mesa_backend
 };
 
 static const struct display_match matches[]={
@@ -193,6 +199,14 @@ static int activation(void *ctx)
     if (e) m64_quarantine(s,"activation_comparison_failed");
     return e;
 }
+/* Both 3D owners close before the 2D stop proof; either one refusing keeps
+ * the 2D owner alive (engine.c stop). */
+static int stop_3d(struct m64_engine *s)
+{
+    int e=mach64_mesa_owner_stop ? mach64_mesa_owner_stop(s) : 0;
+    if (!e && mach64_3d_owner_stop) e=mach64_3d_owner_stop(s);
+    return e;
+}
 static const struct accel_ops *start(const struct fb_device *d,struct vfs *vfs)
 {
     if (mach64_3d_bind_vfs) mach64_3d_bind_vfs(vfs);
@@ -239,7 +253,7 @@ static const struct accel_ops *start(const struct fb_device *d,struct vfs *vfs)
     m64_attach(&engine,d,&io,cursor_ok ? cursor_mapping : 0,cursor_offset);
     engine.vram_bytes=vram;
     engine.mem_cntl=mem_cntl;
-    if (mach64_3d_owner_stop) engine.render3d_stop=mach64_3d_owner_stop;
+    engine.render3d_stop=stop_3d;
     int e=fbdev_accel_probe(d,activation,&engine);
     reason=engine.reason;
     if (e) { blocked=true; if (!engine.quarantined) reason="activation_refused"; return 0; }
@@ -299,3 +313,15 @@ const struct display_driver mach64_driver={
     .attempt_failed=attempt_failed,.desktop_presented=mach64_3d_desktop_presented,.record=record,.quarantine=quarantine,.summary=summary,
     .snapshot=snapshot,.cursor_test=cursor_test
 };
+
+/* fx-gap61 (G5): existing-owner attachment for the Mesa/DRM port only; no
+ * second PCI/MMIO discovery or claim. */
+struct m64_engine *mach64_mesa_display(uint32_t generation);
+struct m64_engine *mach64_mesa_display(uint32_t generation)
+{
+    const struct fb_device *fb=fbdev_get();
+    if (!engine.active || engine.quarantined || !fb || fb->generation!=generation ||
+        engine.fb.generation!=generation || !registers || register_claim<0 ||
+        !registry_valid(register_claim,register_generation)) return 0;
+    return &engine;
+}
