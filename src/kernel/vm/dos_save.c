@@ -383,6 +383,12 @@ int dos_save_open(struct dos_save *s,const struct dos_save_io *io,
 fail:
     dos_save_release(s); return e;
 }
+bool dos_save_present(const struct dos_save *s,uint32_t lba)
+{
+    if (lba>=s->sectors) return false;
+    const uint32_t *page=s->index[lba/1024u];
+    return page && page[lba%1024u];
+}
 int dos_save_read(struct dos_save *s,uint32_t lba,void *data)
 {
     if (lba>=s->sectors) return -FS_EINVAL;

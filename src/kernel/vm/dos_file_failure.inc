@@ -84,6 +84,12 @@ static void dos_failure_return(struct dosvm *v,struct dos_failure_state *s,uint3
          * API. CF=1/AX=7100h is the documented unsupported answer, not a
          * file/device failure. Retire it without consuming the log quota. */
         if ((in->ax==0x7160 || in->ax==0x7147) && f->ax==0x7100) return;
+        /* fx-dosarea: FreeCOM's LOADHIGH/LH (FDAUTO.BAT "LH C:\\SHARE.COM")
+         * relocates its XMS-swap transient portion by EXECing the invalid
+         * name ";=/", which "will fail, but won't display an error message"
+         * (FreeCOM shell/loadhigh.c, initialise()). That designed file-not-
+         * found is not a failure of the guest's file system either. */
+        if (in->ax==0x4b00 && f->ax==2 && !strncmp(e->path,";=/",4)) return;
         uint64_t now=file_wall(v);
         if (s->logged>=8 && now<s->next) return;
         if (s->logged<8) s->logged++;

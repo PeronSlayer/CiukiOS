@@ -129,6 +129,31 @@ int dpmi_pm_interrupt(struct dosvm *v, struct v86_frame *f, uint8_t n)
     return 0;
 }
 
+/* fx-dosarea: the same delivery to a live client handler (never a host
+ * offset) for the trap-entry route, or false with *f unchanged; the
+ * ordinary route then takes the INT and reports any fault itself. A failed
+ * push may have stored bytes below the client's ESP, exactly the bytes the
+ * ordinary route stores again before its stack fault. f->tf.eip is already
+ * the INT's return address. Windows 95/98 VMM: a protected-mode software
+ * interrupt goes to the handler the client installed with INT 31h 0205h
+ * without a switch to the virtual machine (DPMI 0.9 section 2.4). */
+bool dpmi_pm_interrupt_fast(struct dosvm *v, struct v86_frame *f, uint8_t n)
+{
+    struct dpmi_vec h = v->dpmi.vec[n];
+    if (h.sel == DPMI_HOST_CS || !dpmi_handler_live(v, h)) return false;
+    struct v86_frame n2 = *f;
+    unsigned w = dpmi_width(v);
+    if (!dpmi_push(v, &n2, pm_image(v, f->tf.eflags), w) || !dpmi_push(v, &n2, (uint16_t)f->tf.cs, w) ||
+        !dpmi_push(v, &n2, f->tf.eip, w))
+        return false;
+    n2.tf.cs = h.sel;
+    n2.tf.eip = h.off;
+    n2.tf.eflags &= ~V86_TF;
+    if (n < 8) v86_set_vif(&v->monitor, false);
+    *f = n2;
+    return true;
+}
+
 static int default_exception(struct dosvm *v, struct v86_frame *f, unsigned n)
 {
     /* 0.9 section 10.4: 0-5 and 7 are reflected as interrupts; 6 and

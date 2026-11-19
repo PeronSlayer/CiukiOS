@@ -188,9 +188,12 @@ struct dosvm_perf_sample {
     uint32_t fast_exits;            /* fx-doomwin: plane selects retired at trap entry */
     /* PM flags/time/mouse; VME returns/IF minimum/VIP GP; fx-dosvideo:
      * time/mouse calls the entry route refused at a gate that has no lean
-     * refusal reason: [6] the client hooked the PM vector, [7] instruction
-     * form (prefix, opcode, immediate), [8] frame state at trap entry. */
-    uint32_t control_fast[9];
+     * refusal reason: [6] the PM vector names a host offset that is not its
+     * default handler, or a stale client handler, [7] instruction form
+     * (prefix, opcode, immediate), [8] frame state at trap entry.
+     * fx-dosarea: [9] INT 21h/1Ah/33h delivered at trap entry to the
+     * client's own protected-mode handler (DOS/4GW's INT 21h hook). */
+    uint32_t control_fast[10];
     struct dosvm_pm_flags_count pm_flags;
     struct dosvm_oplpoll_count oplpoll; /* fx-oplpoll: window deltas */
     uint64_t cost_us[DOSVM_COST_COUNT];
@@ -216,7 +219,7 @@ struct dosvm_perf_raw {
     uint32_t ms, frames, starts, harvests, direct_pages, trapped_bytes, converted_bytes, rows;
     uint32_t port_remaps, burst_insn, latch_read_windows, batched, port_overflow, ticks;
     uint32_t lean_exits, dac_batched, dac_counted, linear_direct, fast_exits;
-    uint32_t control_fast[9];
+    uint32_t control_fast[10];
     struct dosvm_pm_flags_count pm_flags;
     struct dosvm_oplpoll_count oplpoll;  /* read after the IRQ-off capture */
     uint32_t present_samples, present_waits;
@@ -755,7 +758,8 @@ struct dosvm {
         /* fx-doomwin: the subset of lean_exits retired by dosvm_trap_fast
          * (sequencer/graphics-controller selects at trap entry). */
         uint32_t fast_exits, last_fast_exits;
-        uint32_t control_fast[9], last_control_fast[9];
+        uint32_t control_fast[10], last_control_fast[10];
+        bool fast_hooked; /* fx-dosarea: the entry route's INT went to a client handler */
         struct dosvm_pm_flags_count pm_flags, last_pm_flags;
         /* fx-oplpoll: cumulative counts (dosvm_opl_poll.inc). */
         struct dosvm_oplpoll_count oplpoll, last_oplpoll;
@@ -1213,6 +1217,7 @@ bool dpmi_lean_quiet(const struct dosvm *, const struct v86_frame *);
 void dpmi_lean_retire(struct dosvm *, const struct v86_frame *);
 bool dpmi_lean_trace_holds(const struct dosvm *, const struct v86_frame *);
 void dpmi_lean_trace_resume(struct dosvm *, const struct v86_frame *);
+bool dpmi_pm_interrupt_fast(struct dosvm *, struct v86_frame *, uint8_t vector);
 bool dpmi_lean_flags(struct dosvm *, struct v86_frame *, const struct dpmi_seg *, uint8_t op);
 void dpmi_entry_flags(struct dosvm *, struct v86_frame *, const struct dpmi_seg *, uint8_t op);
 int dpmi_io_repeat(struct dosvm *, struct v86_frame *);

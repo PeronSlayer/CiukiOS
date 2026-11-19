@@ -150,6 +150,35 @@ int dos_save_store_archive_empty(struct vfs_table *t,const char *root,const char
     bool empty; e=save_is_empty(t,path,&id,&empty); if (e) return e;
     return empty ? save_archive(t,root,path,game) : -FS_EBUSY;
 }
+/* fx-dosarea: the system-only classification below (save_is_empty) only
+ * decides whether an archived journal of another base may replace the
+ * current one. Selection then considers nothing but .BAK archives of this
+ * title and kernel whose base differs from the current one; with none of
+ * them the current journal is kept whatever the classification says, so it
+ * is not computed. T23 da2b6d17/5aa45cc4: every Warcraft II launch after
+ * its first one spent 78-80 s here. Unreadable names, headers or searches
+ * count as candidates, so the complete path keeps its error reporting. */
+static int save_recovery_candidate(struct vfs_table *t,const char *root,const struct dos_save_identity *id,bool *found)
+{
+    *found=false;
+    char pattern[DOS_SAVE_PATH]; save_format(pattern,sizeof(pattern),"%s\\G%u*",root,id->game);
+    struct vfs_find find; struct fat_entry entry;
+    int e=vfs_find_first(t,pattern,0,&find,&entry);
+    while (!e && !*found) {
+        size_t n=strlen(entry.name);
+        if (!(entry.attr&FAT_ATTR_DIR) && n>4 && !strncmp(entry.name+n-4,".BAK",5)) {
+            char candidate_path[DOS_SAVE_PATH]; struct dos_save_identity candidate;
+            int count=save_format(candidate_path,sizeof(candidate_path),"%s\\%s",root,entry.name);
+            int r=count<0 || (unsigned)count>=DOS_SAVE_PATH ? -FS_ENAMETOOLONG : save_identity(t,candidate_path,&candidate);
+            if (r==-FS_EINVAL) r=0; /* the complete path skips it as well */
+            else if (r || (candidate.game==id->game && candidate.kernel==id->kernel &&
+                           memcmp(candidate.base,id->base,65))) *found=true;
+        }
+        if (!*found) e=vfs_find_next(t,&find,&entry);
+    }
+    if (e && e!=-FS_ENOENT) *found=true;
+    return 0;
+}
 int dos_save_store_select(struct vfs_table *t,const char *root,struct dos_save_identity *id,
                           dos_save_base_verify verify,void *arg,char path[DOS_SAVE_PATH],char empty_current[DOS_SAVE_PATH])
 {
@@ -159,7 +188,9 @@ int dos_save_store_select(struct vfs_table *t,const char *root,struct dos_save_i
     struct fat_entry entry; bool empty=false;
     int e=vfs_stat(t,path,&entry);
     if (!e && verify && entry.size && !(entry.attr&FAT_ATTR_DIR)) {
-        e=save_is_empty(t,path,id,&empty); if (e) return e;
+        bool candidate=true;
+        e=save_recovery_candidate(t,root,id,&candidate); if (e) return e;
+        if (candidate) { e=save_is_empty(t,path,id,&empty); if (e) return e; }
     }
     if (e!=-FS_ENOENT && !empty) return e;
     if (!verify) return -FS_ENOENT;

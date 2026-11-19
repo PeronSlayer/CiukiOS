@@ -75,6 +75,7 @@ static void rebase_current_cases(const struct dos_save_identity *new_base)
     puts("PASS fx-dosrebase2: empty current restores retained archive; written current and concurrent write win; unavailable base and sharing preserve current; written/empty/retained journals kept");
 }
 #include "restore_test.inc"
+#include "dosarea_start_test.inc"
 static void rebase_tests(void)
 {
     empty_probe_tests();
@@ -229,6 +230,7 @@ static void rebase_tests(void)
     uint32_t bytes_out,count_out,journal_out;
     OK(dosvm_titles_list(&legacy_owner,0x1000,sizeof(manager_text),&bytes_out,&count_out,&journal_out));
     assert(!count_out && journal_out==1);
+    dosarea_start_tests(guest);
     free(guest); vfs_table_destroy(&table); OK(vfs_detach(&space,2)); vfs_destroy(&space); cache_destroy(&cache);
     puts("PASS fx-dosrebase: desktop/DOOM/Duke archives, retained export, idle exclusion, two FAT allocations, migration, empty directories, attributes/timestamps, metadata-only/content kernel changes, old/new runtime inventories, removed binaries, user executable and archives preserved, idempotence");
 }

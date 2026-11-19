@@ -1414,6 +1414,7 @@ static void test_memory_services(bool locked)
 #include "dosvm_cost_test.inc"
 #include "dosvm_exit_test.inc"
 #include "dosvm_perfdos_test.inc"
+#include "dosvm_dosarea_test.inc" /* fx-dosarea: client-hooked PM INT at trap entry */
 #include "dosvm_idle_test.inc"
 #include "dosvm_fullscreen_test.inc"
 #include "dosvm_clipboard_test.inc"
@@ -1525,7 +1526,7 @@ int main(void)
         free(ram); fflush(stdout); return 0;
     }
     if (getenv("CIUKI_VM_DOSVIDEO")) {
-        test_dosvideo();test_dosvideo_r2();printf("fx-dosvideo checks=%u PASS\n",checks);free(ram);fflush(stdout);return 0;
+        test_dosvideo();test_dosvideo_r2();test_dosarea_hooked();printf("fx-dosvideo checks=%u PASS\n",checks);free(ram);fflush(stdout);return 0;
     }
     if (getenv("CIUKI_VM_DUKE3DSVGA")) {
         test_duke_svga_mapping();test_duke_svga_lease();test_duke_audio_lifetime();
@@ -1537,7 +1538,8 @@ int main(void)
     if (getenv("CIUKI_VM_EMS")) { test_ems_wc2(); printf("fx-wc2-ems checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DPMICHAIN")) { test_dpmichain(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_ACC19")) { test_livekey(); test_acc19_idle_keyboard(); test_acc19_vga(); free(ram); fflush(stdout); return 0; }
-    if (getenv("CIUKI_VM_VME")) { test_perfdos(); test_vme(); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_DOSAREA")) { test_perfdos(); test_dosarea_hooked(); printf("fx-dosarea checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
+    if (getenv("CIUKI_VM_VME")) { test_perfdos(); test_dosarea_hooked(); test_vme(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSPM")) { test_dospm(); printf("DOS PM checks=%u PASS\n", checks); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_ACC18_AUDIO")) { test_audio_adpcm(); free(ram); fflush(stdout); return 0; }
     if (getenv("CIUKI_VM_DOSSCHED")) {
@@ -1664,7 +1666,7 @@ int main(void)
     if (getenv("CIUKI_VM_AUDIO_COST")) { test_vm_source_budget(); free(ram); return 0; }
     if (getenv("CIUKI_VM_QUAKE_START")) { test_quake_start(); free(ram); return 0; }
     if (getenv("CIUKI_VM_BOOT_START")) { test_startup_boot(); free(ram); return 0; }
-    if (getenv("CIUKI_VM_PERFDOS")) { test_perfdos(); free(ram); return 0; }
+    if (getenv("CIUKI_VM_PERFDOS")) { test_perfdos(); test_dosarea_hooked(); free(ram); return 0; }
     if (getenv("CIUKI_VM_EXIT_TEST")) { test_exit_cost(); free(ram); return 0; }
     if (getenv("CIUKI_VM_DISK_TRACE")) { test_disk_trace(); free(ram); return 0; }
     if (getenv("CIUKI_VM_FX4")) { test_fx4_vm_create(); test_fx4b_launch_paths(); printf("fx-4 checks=%u\n",checks); fflush(stdout); free(ram); return 0; }
@@ -1758,6 +1760,7 @@ int main(void)
     test_101_video();
     test_exit_cost();
     test_perfdos();
+    test_dosarea_hooked();
     test_vme();
     test_exitcost2();
     test_t26("all");

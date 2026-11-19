@@ -657,11 +657,11 @@ static void perf_live(struct dosvm *v, const struct dosvm_perf_sample *s, unsign
             v->info.key.id, v->info.key.generation, n, pm->cli, pm->sti,
             pm->cli_off, pm->cli_armed, pm->pvi_returns, pm->pvi_gp);
     }
-    if (s->control_fast[0] || s->control_fast[1] || s->control_fast[2] || s->control_fast[3])
-        klog_periodic("[dosvm] control_fast vm=%u gen=%u window_ms=%u flags=%u time=%u mouse=%u vme_returns=%u vme_if_min=%u vme_vip_gp=%u",
+    if (s->control_fast[0] || s->control_fast[1] || s->control_fast[2] || s->control_fast[3] || s->control_fast[9])
+        klog_periodic("[dosvm] control_fast vm=%u gen=%u window_ms=%u flags=%u time=%u mouse=%u vme_returns=%u vme_if_min=%u vme_vip_gp=%u hooked=%u",
             v->info.key.id, v->info.key.generation, s->ms,
             s->control_fast[0], s->control_fast[1], s->control_fast[2],
-            s->control_fast[3], s->control_fast[4], s->control_fast[5]);
+            s->control_fast[3], s->control_fast[4], s->control_fast[5], s->control_fast[9]);
     if (s->control_fast[6] || s->control_fast[7] || s->control_fast[8])
         klog_periodic("[dosvm] control_refused vm=%u gen=%u window_ms=%u hooked=%u form=%u frame=%u",
             v->info.key.id, v->info.key.generation, s->ms,
