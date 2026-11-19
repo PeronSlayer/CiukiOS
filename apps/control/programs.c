@@ -115,7 +115,7 @@ static int system_path(const char *location)
 {
     if(!strncasecmp(location,"/mnt/",5) && location[5] && location[6]=='/')location+=6;
     static const char *const names[]={"desktop","shell-launch","demo","gfxdemo","dosbox","files","tasks","ciuknote","ciukide","control","terminal","regedit","hwreport","resmeter","schedtask","sysinfo","sysmon","logview","calc","charmap","clock","help","mixer","music","paint","viewer","wordpad","lua","quickview","diskmaint",
-        "printspool","sectest","tcc","hello","libc_smoke","setup","Installers"}; /* l10n-ignore: program ids and product name */
+        "printspool","sectest","areatest","tcc","hello","libc_smoke","setup","Installers"}; /* l10n-ignore: program ids and product name */
     /* fx-layout L5: the native root (Users, Shared, System) is the system's
      * as /Windows is; a profile's own files are reached through the
      * ownership rules of programs_owned.inc, as on layout 0. */

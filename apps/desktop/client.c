@@ -5,6 +5,7 @@
 #pragma weak desk_schedsvc_exited
 /* SPDX-License-Identifier: MIT */
 #include "desktop.h"
+#include "areatest_desk.h"   /* fx-area-selftest */
 #include "caption.h"
 #include "../libdeskui/deskui.h"
 #include "gate.h"
@@ -1168,6 +1169,7 @@ static void client_frame_ready(struct desktop *d,struct desk_client *c)
         if (d->launch_mark) d->launch_mark(CIUKI_LAUNCH_DAMAGE,c->pid,0);
     }
     c->awaiting_frame=0;
+    c->last_damage_ns=client_clock(d); c->damages++;   /* fx-area-selftest: AREATEST WINDOW */
 }
 void desk_gfx_complete(struct desktop *d, int i, int result, uint64_t completed, uint64_t next)
 {
@@ -1356,6 +1358,9 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         }
         desk_queue(d,i,&reply); break;
     }
+    case DESK_AREATEST:   /* fx-area-selftest */
+        if (desk_areatest_request) desk_areatest_request(d, i, &p);
+        break;
     case DESK_SYSTEM_QUERY: {
         if (!c->taskman && !c->gfxdemo) {
             desk_message(&reply,DESK_TASK_RESULT,16); desk_put32(reply.data+4,p.serial);
@@ -1626,7 +1631,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             d->tasks_stage >= 5) d->tasks_checkpoint = 1;
         break;
     case DESK_WINDOWS_QUERY:
-        if (c->taskman || c->sysapp) desk_task_windows(d, i, p.serial);
+        if (c->taskman || c->sysapp || c->selftest) desk_task_windows(d, i, p.serial);
         else {
             desk_message(&reply, DESK_TASK_RESULT, 16); desk_put32(reply.data + 4, p.serial);
             desk_put32(reply.data + 8, DESK_WINDOWS_QUERY); desk_put32(reply.data + 12, (uint32_t)-EPERM);
@@ -1700,6 +1705,11 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         int sysapp_launch = c->sysapp && p.opcode == DESK_LAUNCH && desk_program_graphical(p.title) && !p.argument[0];
         /* G14: WIN at a Command prompt only start opens the normal desktop. */
         int terminal_win = terminal && p.opcode == DESK_LAUNCH && !strcmp(p.title, "win") && !p.argument[0];
+        /* fx-area-selftest: the trial self-test driver holds Task Manager's
+         * requests and launches catalogue programs with their arguments or
+         * opens an absolute path through the shell (areatest_desk.c). */
+        int selftest_request = c->selftest && !c->taskman && (p.opcode == DESK_END_TASK || p.opcode == DESK_SWITCH_TO ||
+            (p.opcode == DESK_LAUNCH && (desk_program_graphical(p.title) || (!strcmp(p.title, "shell-open") && p.argument[0] == '/'))));
         /* fx-8: a queued launch owes this TASK_RESULT; it is sent when the
          * launcher worker completes, to this requester only. */
         d->launch_deferred = 0;
@@ -1711,11 +1721,12 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             snprintf(r->argument, sizeof(r->argument), "%s", p.argument);
         }
         int32_t result = terminal_win ? (desk_recovery_win ? desk_recovery_win(d) : -ENOSYS) :
-            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !share_settings && !network_open && !note_wordpad && !wordpad_media && !music_midi && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !about_open && !sysapp_launch && !scheduled_run && !browser_wallpaper && !welcome_launch && !update_restart ? -EPERM :
+            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !share_settings && !network_open && !note_wordpad && !wordpad_media && !music_midi && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !about_open && !sysapp_launch && !scheduled_run && !browser_wallpaper && !welcome_launch && !update_restart && !selftest_request ? -EPERM :
             update_restart ? (d->shell && !d->sh.gate && !d->power.state ? (d->sh.want_power = 1, 0) : -EBUSY) :
             about_open ? (d->shell && !d->sh.gate && !d->power.state ? desk_about_program(d, i, p.argument) : -EBUSY) :
             p.opcode == DESK_END_TASK ? (terminal_end && p.pid == 1 ? -EPERM : desk_task_end(d, p.window_id, p.pid)) :
             p.opcode == DESK_SWITCH_TO ? desk_task_switch(d, p.window_id) :
+            selftest_request && p.opcode == DESK_LAUNCH ? (desk_areatest_launch ? desk_areatest_launch(d, p.title, p.argument) : -ENOSYS) :
             shell_open ? (d->power.state ? -EBUSY : d->open_path ? d->open_path(d,p.argument) : -ENOSYS) :
             install ? (d->power.state ? -EBUSY : d->install_program ? d->install_program(d,p.argument) : -ENOSYS) :
             scheduled_run ? (desk_schedsvc_run ? desk_schedsvc_run(d, p.argument + 4) : -ENOSYS) :

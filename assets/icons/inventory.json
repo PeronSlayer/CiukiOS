@@ -4602,6 +4602,17 @@
     "status": "generic fallback"
   },
   {
+    "icon": "applications-system",
+    "object": "program:areatest",
+    "previous": "applications-system",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
     "icon": "folder",
     "object": "program:briefcase",
     "previous": "folder",

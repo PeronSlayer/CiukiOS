@@ -2521,6 +2521,10 @@ msgid "Security Test"
 msgstr "Test di sicurezza"
 
 #: apps/desktop/shell.c
+msgid "Area Self-Test"
+msgstr "Autotest per aree"
+
+#: apps/desktop/shell.c
 msgid "Disk Maintenance"
 msgstr "Manutenzione disco"
 

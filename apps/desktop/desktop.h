@@ -225,6 +225,9 @@ struct desk_client {
     int32_t shade_height;
     int taskman;                  /* f2-33: launched /Programs/tasks; may send task requests */
     int sysapp;                   /* G30: launched sysinfo/sysmon/schedtask/resmeter; window list and argument-free catalogue launches */
+    int selftest;                 /* fx-area-selftest: the /Programs/areatest started for a trial request (areatest_desk.c) */
+    uint64_t last_damage_ns;      /* fx-area-selftest: its latest frame (AREATEST WINDOW) */
+    uint32_t damages;             /* fx-area-selftest: frames received */
     int gfxdemo;                  /* launch-bound graphics diagnostics authority */
     int dosbox;                   /* launch-bound DOS full-screen menu */
     /* fx-pif DOS_POLICY of a DOS window (protocol.h): dos_policy once one

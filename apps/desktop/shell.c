@@ -472,6 +472,8 @@ static const struct program_info programs[] = {
     {"libc_smoke", "libc smoke test", "package-x-generic", "developer", NULL}, /* l10n-ignore */
     /* U6-4: keep the probe launchable by Run while hiding menu entries. */
     {"sectest", N_("Security Test"), "emblem-readonly", "hidden", NULL},
+    /* fx-area-selftest: started by the desktop for a trial request only. */
+    {"areatest", N_("Area Self-Test"), "applications-system", "hidden", NULL},
     {"diskmaint", N_("Disk Maintenance"), "drive-harddisk", "hidden", NULL},
     /* FM-32: opened from a file's Quick View command only, as in Windows 98. */
     {"quickview", N_("Quick View"), "document-print-preview", "hidden", NULL},
@@ -7942,6 +7944,80 @@ int desk_link_launch(struct desktop *d, unsigned index)
         result=!inside && d->v3_launch ? d->v3_launch(d,record) : desk_shell_open_record(d,record,0);
     }
     free(record); return result;
+}
+
+/* ---- fx-area-selftest (areatest_desk.c, docs/design/area-selftest.md) --- */
+/* The pixels a menu entry draws at `size`, resolved exactly as draw_menu does. */
+static const uint32_t *census_icon(struct desktop *d, const struct sh_item *it, int size)
+{
+    const uint32_t *ic = it->action==SH_ACT_WIN32_LINK && d->v3_link_icon && it->arg>=0 && (unsigned)it->arg<d->v3_link_count ?
+        d->v3_link_icon(d,d->v3_links[it->arg].source,(unsigned)size) : NULL;
+    if (!ic && it->file_icon) ic=du_file_icon_flags(it->file_icon,0,(unsigned)size,0);
+    if (!ic && it->icon) ic=desk_shell_icon(it->icon,size);
+    return ic;
+}
+static int census_kind(int kind)
+{
+    switch (kind) {
+    case SH_MENU_START: case SH_MENU_PROGRAMS: case SH_MENU_DEVELOPER: case SH_MENU_DOCUMENTS: case SH_MENU_SETTINGS:
+    case SH_MENU_ACCESSORIES: case SH_MENU_GAMES: case SH_MENU_SYSTEM_TOOLS: case SH_MENU_FIND: case SH_MENU_CLASSIC_GAMES:
+    case SH_MENU_ENTERTAINMENT: case SH_MENU_COMMUNICATIONS: return 1;
+    default: return (kind >= SH_MENU_SETTINGS_CATEGORY && kind <= SH_MENU_SETTINGS_LAST) || (kind >= SH_MENU_FOLDER_BASE && kind < 32768);
+    }
+}
+/* One entry of a menu as the user opens it: built into a private copy (the
+ * open menus are untouched), one row "label\ticon\taction\targ\tflags\t
+ * hash16\thash32". Returns the entry count, or -errno. */
+int desk_shell_areatest_menu(struct desktop *d, int kind, unsigned index, char *out, size_t cap)
+{
+    static struct sh_menu census;
+    if (!d->shell) return -ENODEV;
+    if (!kind) kind=SH_MENU_START;
+    if (!census_kind(kind)) return -EINVAL;
+    build(d,&census,kind);
+    if (index>=(unsigned)census.count) { if (cap) out[0]=0; return census.count; }
+    const struct sh_item *it=&census.items[index];
+    uint32_t hash[2]={0,0}; static const int sizes[2]={16,32};
+    for (unsigned k=0;k<2;k++) {
+        const uint32_t *ic=it->flags&SH_ITEM_SEPARATOR ? NULL : census_icon(d,it,sizes[k]);
+        if (ic) {
+            hash[k]=2166136261u;
+            const uint8_t *b=(const uint8_t *)ic;
+            for (size_t n=0;n<(size_t)sizes[k]*(size_t)sizes[k]*4u;n++) { hash[k]^=b[n]; hash[k]*=16777619u; }
+        }
+    }
+    char label[sizeof(it->label)]; size_t n=0;
+    for (const char *p=it->label;*p && n+1<sizeof(label);p++) if (*p!='&' || p[1]=='&') label[n++]=*p=='\t' ? ' ' : *p;
+    label[n]=0;
+    int w=snprintf(out,cap,"%s\t%s\t%u\t%d\t%u\t%08x\t%08x",label,it->icon ? it->icon : it->file_icon ? it->file_icon : "-",
+                   (unsigned)it->action,(int)it->arg,(unsigned)it->flags,(unsigned)hash[0],(unsigned)hash[1]);
+    if (w<0 || (size_t)w>=cap) return -ENAMETOOLONG;
+    return census.count;
+}
+/* Volume and brightness keys through the production handler (press and
+ * release), as a USB or ThinkPad consumer key reaches it. out: volume,
+ * muted, brightness index before, the same after, mixer state. */
+int desk_shell_areatest_key(struct desktop *d, unsigned action, uint32_t out[7])
+{
+    if (!d->shell) return -ENODEV;
+    if (action!=CIUKI_CONSUMER_VOLUME_UP && action!=CIUKI_CONSUMER_VOLUME_DOWN && action!=CIUKI_CONSUMER_MUTE &&
+        action!=CIUKI_CONSUMER_BRIGHTNESS_UP && action!=CIUKI_CONSUMER_BRIGHTNESS_DOWN) return -EINVAL;
+    int brightness=power_shown_index(d);
+    out[0]=(uint32_t)d->sh.volume; out[1]=(uint32_t)d->sh.muted; out[2]=(uint32_t)brightness;
+    int handled=desk_shell_consumer(d,action,1);
+    (void)desk_shell_consumer(d,action,0);
+    brightness=power_shown_index(d);
+    out[3]=(uint32_t)d->sh.volume; out[4]=(uint32_t)d->sh.muted; out[5]=(uint32_t)brightness; out[6]=(uint32_t)d->sh.mixer_state;
+    return handled ? 0 : -ENOTSUP;
+}
+/* The Shut Down dialog's Stand by. */
+int desk_shell_areatest_standby(struct desktop *d)
+{
+    if (!d->shell) return -ENODEV;
+    if (!d->sh.power_can_standby) return -ENOTSUP;
+    if (d->sh.want_standby || d->power.state) return -EBUSY;
+    d->sh.want_standby=1;
+    return 0;
 }
 
 #include "logon.inc"
