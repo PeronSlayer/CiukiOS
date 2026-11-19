@@ -43,13 +43,15 @@ static int write_data(struct transfer *t,const uint8_t *p,size_t n)
 static void info(struct transfer *t,uint8_t *out,size_t cap)
 {
     memset(out,0,cap);size_t n=strlen(t->name);
-    memcpy(out,t->name,n+1);snprintf((char *)out+n+1,cap-n-1,"%u",t->size);
+    memcpy(out,t->name,n+1);
+    if(t->crash && t->mtime)snprintf((char *)out+n+1,cap-n-1,"%u %o 0",t->size,t->mtime);   /* length, modification date and mode (octal) */
+    else snprintf((char *)out+n+1,cap-n-1,"%u",t->size);
 }
 static int read_info(struct transfer *t,const uint8_t *p,size_t n)
 {
     const uint8_t *zero=memchr(p,0,n);
     if(!zero || zero==p) { fail(t,_("Missing remote filename"));return 0; }
-    size_t at=(size_t)(zero-p)+1;t->known_size=0;
+    size_t at=(size_t)(zero-p)+1;t->known_size=0;t->mtime=0;
     if (at>sizeof(t->name) || memchr(p,'/',at) || memchr(p,'\\',at) || memchr(p,':',at) || p[0]=='.') { fail(t,_("Invalid remote filename"));return 0; }
     memcpy(t->name,p,at);
     if(at<n && p[at]>='0' && p[at]<='9') {
@@ -60,6 +62,11 @@ static int read_info(struct transfer *t,const uint8_t *p,size_t n)
         }
         if(at==n || (p[at] && p[at]!=' ')) { fail(t,_("Invalid file size"));return 0; }
         t->size=size;t->known_size=1;
+        if(at<n && p[at]==' ') {   /* ZFILE/YMODEM information: the modification date follows the length, in octal */
+            uint32_t when=0;at++;
+            while(at<n && p[at]>='0' && p[at]<='7' && when<=UINT32_MAX/8)when=when*8+(uint32_t)(p[at++]-'0');
+            t->mtime=when;
+        }
     }
     return 1;
 }
@@ -69,6 +76,13 @@ static int begin_file(struct transfer *t)
     t->position=0;
     if (t->batch.begin && t->batch.begin(t->batch.ctx,t->name,t->size,t->known_size)<0) { fail(t,_("Cannot open received file"));return 0; }
     return 1;
+}
+/* ZCRESUM: the session decides where the partial file ends; the receiver asks the sender to continue from there. */
+static int resume_file(struct transfer *t)
+{
+    uint32_t offset=0;t->position=0;
+    if(t->batch.resume(t->batch.ctx,t->name,t->size,t->mtime,&offset)<0 || (t->known_size && offset>t->size)) { fail(t,_("Cannot open received file"));return 0; }
+    t->position=offset;return 1;
 }
 static int finish_file(struct transfer *t)
 {
@@ -318,6 +332,7 @@ static void kbyte(struct transfer *t,uint8_t c)
     if(t->used==t->want) { kframe(t);t->used=0; }
 }
 /* ---------------- ZMODEM (CRC16, bounded ZCRCW sender) ---------------- */
+enum { ZCRESUM=3 };   /* ZF0 conversion option: resume an interrupted file transfer (zmodem.h) */
 enum { ZRQINIT=0,ZRINIT=1,ZSINIT=2,ZACK=3,ZFILE=4,ZSKIP=5,ZNAK=6,ZABORT=7,ZFIN=8,ZRPOS=9,ZDATA=10,ZEOF=11,ZFERR=12 };
 enum { Z_INIT,Z_FILE,Z_DATA,Z_EOF,Z_FIN,Z_COMPLETE };
 static uint32_t position(const uint8_t *p)
@@ -349,7 +364,7 @@ static void zdata(struct transfer *t,const uint8_t *p,size_t n,uint8_t end)
 static void zfile(struct transfer *t)
 {
     uint8_t metadata[256];info(t,metadata,sizeof(metadata));size_t at=t->out_length;
-    zheader(t,ZFILE,0,1);zdata(t,metadata,strlen(t->name)+1+strlen((char *)metadata+strlen(t->name)+1)+1,'k');
+    zheader(t,ZFILE,t->crash ? (uint32_t)ZCRESUM<<24 : 0,1);zdata(t,metadata,strlen(t->name)+1+strlen((char *)metadata+strlen(t->name)+1)+1,'k');
     remember(t,at);t->phase=Z_FILE;
 }
 static void znext(struct transfer *t)
@@ -383,7 +398,7 @@ static void zreceived_header(struct transfer *t)
         return;
     }
     if(type==ZRQINIT)zresponse(t,ZRINIT,1024);
-    else if(type==ZFILE || type==ZSINIT) { t->parse=10;t->used=0;t->end=0;t->escape=0; }
+    else if(type==ZFILE || type==ZSINIT) { if(type==ZFILE)t->zf0=pos>>24;t->parse=10;t->used=0;t->end=0;t->escape=0; }
     else if(type==ZDATA) {
         if(t->phase!=Z_DATA || pos!=t->position)zresponse(t,ZRPOS,t->position);
         else { t->parse=10;t->used=0;t->end=0;t->escape=0; }
@@ -405,7 +420,8 @@ static void zreceived_data(struct transfer *t)
     if(t->header_type==ZFILE) {
         if(t->phase==Z_INIT || (t->phase==Z_EOF && t->batch.begin)) {
             if(!read_info(t,t->frame,n))return;
-            if(!begin_file(t))return;
+            if(t->crash && t->zf0==ZCRESUM && t->batch.resume) { if(!resume_file(t))return; }
+            else if(!begin_file(t))return;
             t->phase=Z_DATA;
         }
         zresponse(t,ZRPOS,t->position);
@@ -462,8 +478,9 @@ static void zbyte(struct transfer *t,uint8_t c)
 
 int transfer_init(struct transfer *t,int protocol,int sending,const struct transfer_io *io,const char *name,uint32_t size)
 {
-    if(protocol<TRANSFER_YMODEM || protocol>TRANSFER_YMODEMG || !io || !io->read || !io->write || !io->seek || !name || !*name || strlen(name)>100)return -EINVAL;
-    memset(t,0,sizeof(*t));t->io=*io;t->protocol=protocol;t->sending=sending;t->size=size;t->known_size=sending;
+    if(protocol<TRANSFER_YMODEM || protocol>TRANSFER_ZMODEM_CR || !io || !io->read || !io->write || !io->seek || !name || !*name || strlen(name)>100)return -EINVAL;
+    int crash=protocol==TRANSFER_ZMODEM_CR;if(crash)protocol=TRANSFER_ZMODEM;
+    memset(t,0,sizeof(*t));t->io=*io;t->protocol=protocol;t->crash=crash;t->sending=sending;t->size=size;t->known_size=sending;
     snprintf(t->name,sizeof(t->name),"%s",name);snprintf(t->message,sizeof(t->message),_("Waiting for peer"));
     t->kmax=80;t->kquote='#';t->keol=13;
     if(protocol==TRANSFER_KERMIT && sending) { t->phase='S';kpacket(t,0,'S',kparams,sizeof(kparams),1); }

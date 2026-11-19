@@ -189,6 +189,39 @@ static int config_save(const char *r,const struct cp_config *c)
 int cp_config_save(const char *r,const struct cp_config *c)
 {if(config_lock(r))return -1;int e=config_save(r,c);config_unlock(r);if(!e)cp_service_notify(r);return e;}
 
+/* fx-gap61 CD-3: the printer extension record (print.h). */
+int cp_ext_load(const char *r,struct cp_ext *x)
+{
+    char p[CP_PATH+64];memset(x,0,sizeof(*x));x->magic=CP_EXT_MAGIC;x->version=1;
+    if(config_path(p,sizeof(p),r,"printers.ext"))return -1;
+    struct cp_ext *file=malloc(sizeof(*file));if(!file)return -1;
+    if(read_saved(p,file,sizeof(*file))){int e=errno;free(file);if(e==ENOENT)return 0;errno=e;return -1;}
+    int ok=file->magic==CP_EXT_MAGIC && file->version==1;
+    for(unsigned i=0;ok && i<CP_PRINTERS;i++)ok=valid_string(file->printers[i].name,sizeof(file->printers[i].name)) &&
+        valid_string(file->printers[i].comment,sizeof(file->printers[i].comment)) && file->printers[i].source<CP_SOURCES;
+    if(ok)memcpy(x,file,sizeof(*x));free(file);
+    if(!ok){errno=EINVAL;return -1;}return 0;
+}
+const struct cp_ext_entry *cp_ext_for(const struct cp_ext *x,const struct cp_config *c,unsigned slot)
+{
+    if(!x || !c || slot>=CP_PRINTERS || !c->printers[slot].present || !x->printers[slot].name[0] ||
+       strcmp(x->printers[slot].name,c->printers[slot].name))return NULL;
+    return &x->printers[slot];
+}
+int cp_ext_set(const char *r,unsigned slot,const char *name,const char *comment,unsigned source)
+{
+    if(slot>=CP_PRINTERS || !name || !*name || strlen(name)>=64 || !comment || strlen(comment)>=CP_COMMENT || source>=CP_SOURCES){errno=EINVAL;return -1;}
+    for(const char *c=comment;*c;c++)if((unsigned char)*c<32){errno=EINVAL;return -1;}
+    char p[CP_PATH+64];if(config_path(p,sizeof(p),r,"printers.ext"))return -1;
+    if(config_lock(r))return -1;
+    struct cp_ext *x=malloc(sizeof(*x));if(!x){config_unlock(r);return -1;}
+    if(cp_ext_load(r,x) && errno!=EINVAL){int e=errno;free(x);config_unlock(r);errno=e;return -1;}
+    /* a damaged record is replaced: cp_ext_load left the defaults in x */
+    struct cp_ext_entry *e=&x->printers[slot];memset(e,0,sizeof(*e));
+    snprintf(e->name,sizeof(e->name),"%s",name);snprintf(e->comment,sizeof(e->comment),"%s",comment);e->source=source;
+    int rc=save_record(p,x,sizeof(*x));free(x);config_unlock(r);return rc;
+}
+
 int cp_init(const char *r)
 {
     /* sec-user-05: a profile queue's Settings parent is created inside the profile. */

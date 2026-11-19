@@ -1204,6 +1204,38 @@ static void test_note_wordpad(void)
     #undef WP_LAUNCH
     cleanup(); puts("PASS WordPad launch: CiukNote, Files and Quick View hand over a document, nothing else");
 }
+/* fx-gap61 G3 round 2: File > Send. Paint and WordPad may start Mail with one attached file, nobody else, nothing else. */
+static int mail_launches;
+static int mail_launch_test(struct desktop *desktop, const struct desk_program *p)
+{ (void)desktop; assert(!strcmp(p->name,"mail")); mail_launches++; return 654; }
+static void test_mail_send(void)
+{
+    static const char *const accepted[]={"paint","wordpad"};
+    setup(640,480); int i=client(5,12,64,48,0x123456);
+    d.clients[i].version=DESK_SHELL_VERSION; desk_flush(&d,i);
+    strcpy(d.programs[0].name,"mail"); strcpy(d.programs[0].path,"/Programs/mail"); d.program_count=1;
+    d.launch=mail_launch_test; mail_launches=0;
+    struct ciuki_message m;
+    #define MAIL_LAUNCH(NAME,ARG) do { unsigned n_=(unsigned)strlen(NAME),p_=(unsigned)strlen(ARG); request(&m,DESK_LAUNCH,16+n_+p_); m.data[0]=DESK_SHELL_VERSION; \
+        desk_put32(m.data+4,61); desk_put32(m.data+8,n_); memcpy(m.data+12,NAME,n_); desk_put32(m.data+12+n_,p_); memcpy(m.data+16+n_,ARG,p_); } while (0)
+    for (unsigned k=0;k<2;k++) {
+        strcpy(d.clients[i].application,accepted[k]); int before=mail_launches;
+        MAIL_LAUNCH("mail","--attach=/Documents/Users/Ann/AppData/CiukiOS/Outgoing/Letter.rtf"); desk_receive(&d,i,&m); assert(terminal_result(i)==654 && mail_launches==before+1);
+        MAIL_LAUNCH("mail","--attach=/Documents/a b/Untitled.bmp"); desk_receive(&d,i,&m); assert(terminal_result(i)==654 && mail_launches==before+2);   /* spaces are fine */
+        const char *const refused[]={"--attach=relative/file.bmp","--attach=/","--attach=/Documents/","--attach=/Documents/../System/secret","--attach=/Documents/./x",
+            "--attach=/Documents//x","--attach=/Documents/\"quoted\".bmp","/Documents/x.eml","--compose"};
+        for (unsigned r=0;r<sizeof(refused)/sizeof(*refused);r++) { MAIL_LAUNCH("mail",refused[r]); desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM && mail_launches==before+2); }
+        char longer[DESK_ARG_MAX+1]; snprintf(longer,sizeof(longer),"--attach=/%0149d",1);   /* 150 bytes of path: allowed */
+        MAIL_LAUNCH("mail",longer); desk_receive(&d,i,&m); assert(terminal_result(i)==654 && mail_launches==before+3);
+        MAIL_LAUNCH("paint","--attach=/Documents/x.bmp"); desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM);   /* only Mail */
+    }
+    strcpy(d.clients[i].application,"calc"); int before=mail_launches;
+    MAIL_LAUNCH("mail","--attach=/Documents/x.bmp"); desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM && mail_launches==before);   /* other programs: no */
+    strcpy(d.clients[i].application,"paint"); d.clients[i].taskman=1;
+    MAIL_LAUNCH("mail","--attach=/Documents/x.bmp"); desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM && mail_launches==before);
+    #undef MAIL_LAUNCH
+    cleanup(); puts("PASS fx-gap61 Send: Paint and WordPad start Mail with one attached file, nothing else");
+}
 /* A delivered embedded launch owns its stage independently of WordPad. */
 static int media_launch_mode,media_launches;
 static struct desk_launch_request media_launch_request;
@@ -2321,7 +2353,7 @@ int main(void)
     test_protocol(); test_titles(); test_folder_windows(); test_cursor_requests(); test_resize_protocol(); test_damage();
     test_resize(); test_resize_title_buttons(); test_input(); test_console_typing(); test_lifecycle(); test_ping_receive_budget();
     test_compositor(); test_icon_full_label(); test_shell(); test_rclick(); test_media_shell(); test_graphics_menu();
-    test_graphics_service(); test_native_lease(); test_menu(); test_ide_launch(); test_note_wordpad(); test_wordpad_media_launch(); test_sharing_launch(); test_terminal(); test_dos_pipe(); test_dos_run();
+    test_graphics_service(); test_native_lease(); test_menu(); test_ide_launch(); test_note_wordpad(); test_mail_send(); test_wordpad_media_launch(); test_sharing_launch(); test_terminal(); test_dos_pipe(); test_dos_run();
     test_volume_steps(); test_hid_consumer(); test_dos_fullscreen_menu(); test_dos_fullscreen_restore_frame();
     test_game_data_properties();
     test_power_status();

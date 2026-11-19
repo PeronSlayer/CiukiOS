@@ -44,8 +44,8 @@ ACCESSORIES = {
     # G28b adds the Word and Write importers, the picture codec (stb) and the shared printing code.
     "wordpad": ["../wordpad/main.c", "../wordpad/app.c", "../wordpad/rich.c", "../wordpad/rtf.c", "../wordpad/layout.c",
                 "../wordpad/ole.c", "../wordpad/msword.c", "../wordpad/write.c", "../wordpad/export.c", "../wordpad/image.c",
-                "../wordpad/fonts.c", "../wordpad/objects.c", "../wordpad/links.c", "com_bridge.c", "../ciuknote/doc.c", "../ciuknote/vfs.c"],
-    "paint": ["../paint/main.c", "../paint/paint.c", "../paint/io.c", "../paint/stb.c", "../paint/xform.c", "wallpaper.c", "../desktop/settings.c"],
+                "../wordpad/fonts.c", "../wordpad/objects.c", "../wordpad/links.c", "com_bridge.c", "send.c", "../ciuknote/doc.c", "../ciuknote/vfs.c"],
+    "paint": ["../paint/main.c", "../paint/paint.c", "../paint/io.c", "../paint/stb.c", "../paint/xform.c", "wallpaper.c", "send.c", "../desktop/settings.c"],
     "viewer": ["viewer_main.c", "viewer_view.c", "viewer_model.c", "viewer_wang.c", "viewer_stb.c", "scan.c", "com_bridge.c", "wallpaper.c", "../desktop/settings.c"],
     # G27 games (apps/games): engine, window and main; the card drawing is shared.
     "mines": ["../games/mines_main.c", "../games/mines_view.c", "../games/mines_model.c", "../games/cards.c"],
@@ -61,7 +61,7 @@ ACCESSORIES = {
     "hearts": ["../games/hearts_main.c", "../games/hearts_view.c", "../games/hearts_model.c", "../games/cards.c"],
     # fx-bc-net7 (NW-9): Mail and News with the Windows Address Book shared with Find People.
     # Round 3: SSL/STARTTLS through the browser's BearSSL port (tls.c, same trust store) and IMAP4rev1; mail_tls() adds BearSSL and the anchors.
-    "mail": ["../mail/mail_main.c", "../mail/mail_view.c", "../mail/mime.c", "../mail/store.c", "../mail/conn.c", "../mail/secure.c", "../mail/session.c", "../mail/imap.c",
+    "mail": ["../mail/mail_main.c", "send.c", "../mail/mail_view.c", "../mail/mime.c", "../mail/store.c", "../mail/conn.c", "../mail/secure.c", "../mail/session.c", "../mail/imap.c",
              "../mail/wab.c", "../mail/wab_format.c", "../mail/groups.c", "../mail/ldap.c", "../files/people.c", "../../sdk/netsurf/port/tls.c"],
     # fx-bc-net7 (NW-10): Telnet on the VT100/VT52 screen of the Serial Terminal.
     # fx-gap61 (NW-10): + the fixed-pitch terminal face (Preferences > Fonts...).
@@ -325,7 +325,7 @@ def build():
     for name, files in ACCESSORIES.items():
         sources[name] = [f"../accessories/{p}" for p in (*files, "acc.c")]
     sources["control"] += ["../control/printing.c"]
-    for name in ("ciuknote", "paint", "viewer", "wordpad", "control", "help", "sysinfo"):
+    for name in ("ciuknote", "paint", "viewer", "wordpad", "control", "help", "sysinfo", "serial"):
         sources[name] += ["../libprint/print.c", "../libprint/render.c", "../libprint/dialog.c"]
     mail_flags, mail_libs = mail_tls(temp / "mail-tls")
     for name, files in sources.items():

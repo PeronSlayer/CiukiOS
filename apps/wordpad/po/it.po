@@ -126,6 +126,11 @@ msgstr "Imposta pa&gina..."
 
 #: apps/wordpad/app.c
 msgctxt "menu:wordpad-file"
+msgid "Sen&d..."
+msgstr "In&via..."
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-file"
 msgid "E&xit"
 msgstr "&Esci"
 
@@ -153,6 +158,11 @@ msgstr "&Copia"
 msgctxt "menu:wordpad-edit"
 msgid "&Paste"
 msgstr "I&ncolla"
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-edit"
+msgid "Paste &Special..."
+msgstr "Incolla s&peciale..."
 
 #: apps/wordpad/app.c
 msgctxt "menu:wordpad-edit"
@@ -193,6 +203,11 @@ msgstr "Agg&iorna collegamento"
 msgctxt "menu:wordpad-edit"
 msgid "Lin&ks..."
 msgstr "Colle&gamenti..."
+
+#: apps/wordpad/app.c
+msgctxt "menu:wordpad-edit"
+msgid "Object P&roperties"
+msgstr "Propri&età oggetto"
 
 #: apps/wordpad/app.c
 msgctxt "menu:wordpad-view"
@@ -896,6 +911,148 @@ msgstr "&Cambia origine..."
 #: apps/wordpad/app.c
 msgid "&Break Link"
 msgstr "&Interrompi collegamento"
+
+#: apps/wordpad/app.c
+msgid "Inserts the Clipboard as an object that you can edit."
+msgstr "Inserisce gli Appunti come oggetto modificabile."
+
+#: apps/wordpad/app.c
+msgid "Rich Text Format"
+msgstr "Rich Text Format"
+
+#: apps/wordpad/app.c
+msgid "Inserts the Clipboard as text with fonts and paragraph styles."
+msgstr "Inserisce gli Appunti come testo con la sua formattazione."
+
+#: apps/wordpad/app.c
+msgid "Unformatted Text"
+msgstr "Testo non formattato"
+
+#: apps/wordpad/app.c
+msgid "Inserts the Clipboard as text without any formatting."
+msgstr "Inserisce gli Appunti come testo senza formattazione."
+
+#: apps/wordpad/app.c
+msgid "Picture (Metafile)"
+msgstr "Immagine (metafile)"
+
+#: apps/wordpad/app.c
+msgid "Inserts the Clipboard as a picture."
+msgstr "Inserisce gli Appunti come immagine."
+
+#: apps/wordpad/app.c
+msgid "Device Independent Bitmap"
+msgstr "Bitmap indipendente dal dispositivo"
+
+#: apps/wordpad/app.c
+msgid "Inserts the Clipboard as a bitmap picture."
+msgstr "Inserisce gli Appunti come immagine bitmap."
+
+#: apps/wordpad/app.c
+msgid "The Clipboard no longer holds that form."
+msgstr "Gli Appunti non contengono più questo formato."
+
+#: apps/wordpad/app.c
+msgid "Paste Special"
+msgstr "Incolla speciale"
+
+#: apps/wordpad/app.c
+msgid "The Clipboard is empty or holds nothing WordPad can insert."
+msgstr "Gli Appunti sono vuoti o non contengono nulla che WordPad possa inserire."
+
+#: apps/wordpad/app.c
+msgid "Choose the form in which the contents of the Clipboard are inserted."
+msgstr "Scegliere il formato con cui inserire il contenuto degli Appunti."
+
+#: apps/wordpad/app.c
+msgid "&As:"
+msgstr "&Come:"
+
+#: apps/wordpad/app.c
+msgid "Result"
+msgstr "Risultato"
+
+#: apps/wordpad/app.c
+msgid "The scale must be a whole number from 1 to 1000 percent."
+msgstr "La scala deve essere un numero intero da 1 a 1000 percento."
+
+#: apps/wordpad/app.c
+msgid "Media Clip"
+msgstr "Clip multimediale"
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "%u KB"
+msgstr "%u KB"
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "%u bytes"
+msgstr "%u byte"
+
+#: apps/wordpad/app.c
+msgid "Contained in this document"
+msgstr "Contenuto in questo documento"
+
+#: apps/wordpad/app.c
+#, c-format
+msgid "Original size: %s wide, %s high"
+msgstr "Dimensioni originali: larghezza %s, altezza %s"
+
+#: apps/wordpad/app.c
+msgid "General"
+msgstr "Generale"
+
+#: apps/wordpad/app.c
+msgid "View"
+msgstr "Visualizza"
+
+#: apps/wordpad/app.c
+msgid "Link"
+msgstr "Collegamento"
+
+#: apps/wordpad/app.c
+msgid "Object Properties"
+msgstr "Proprietà oggetto"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-objprops"
+msgid "Type:"
+msgstr "Tipo:"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-objprops"
+msgid "Size:"
+msgstr "Dimensioni:"
+
+#: apps/wordpad/app.c
+msgctxt "dialog:wordpad-objprops"
+msgid "Location:"
+msgstr "Posizione:"
+
+#: apps/wordpad/app.c
+msgid "Scale &width (%):"
+msgstr "Scala &larghezza (%):"
+
+#: apps/wordpad/app.c
+msgid "Scale &height (%):"
+msgstr "Scala &altezza (%):"
+
+#: apps/wordpad/app.c
+msgid "&Reset"
+msgstr "&Ripristina"
+
+#: apps/wordpad/app.c
+msgid "More options: Edit > Links."
+msgstr "Altre opzioni: Modifica > Collegamenti."
+
+#: apps/wordpad/app.c
+msgid "The document cannot be sent from this session."
+msgstr "Impossibile inviare il documento da questa sessione."
+
+#: apps/wordpad/app.c
+msgid "The document could not be sent:"
+msgstr "Impossibile inviare il documento:"
 
 #: apps/wordpad/app.c
 msgid "Fonts: Liberation (SIL OFL 1.1).\nlibdeskui and WordPad: MIT licence."

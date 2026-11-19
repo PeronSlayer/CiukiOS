@@ -17,9 +17,12 @@ enum paint_command {
     /* G27: Image > Stretch/Skew, Edit Colours, Set As Wallpaper. */
     M_STRETCH, M_COLOURS, M_WALL_TILE, M_WALL_CENTER,
     /* fx-area-accessories: Edit > Copy To / Paste From (the selection to and from a picture file). */
-    M_COPYTO, M_PASTEFROM
+    M_COPYTO, M_PASTEFROM,
+    /* fx-gap61 G3 round 2: File > Print Preview and Send, the recent file list, View > Zoom > Custom, Show Thumbnail and View Bitmap. */
+    M_PREVIEW, M_SEND, M_ZOOM_CUSTOM, M_THUMB, M_VIEWBMP, M_RECENT1, M_RECENT2, M_RECENT3, M_RECENT4
 };
-enum { P_CANVAS = 100, P_HSCROLL, P_VSCROLL, P_STATUS, P_TOOL = 200, P_SWATCH = 300, P_OPTIONS = 400 };
+#define PAINT_MRU 4
+enum { P_CANVAS = 100, P_HSCROLL, P_VSCROLL, P_STATUS, P_TOOL = 200, P_SWATCH = 300, P_OPTIONS = 400, P_PREVIEW = 450 /* three buttons */ };
 struct paint_state {
     int width, height, tool, zoom, scroll_x, scroll_y, dirty, can_undo, can_redo;
     int selection, floating, text, operation, selection_x, selection_y, selection_w, selection_h;
@@ -47,6 +50,13 @@ int paint_request_close(void); /* 1: unsaved prompt pending; 0: safe to close */
 void paint_wallpaper_callback(int (*set)(void *, const char *, int), void *host, const char *folder);
 void paint_decline_callback(void (*declined)(void *)); /* G3: an exit the user cancelled (host = paint_callbacks host) */
 void paint_print_callback(void (*printing)(void *, int setup));
+/* Print Preview: the page the printing service would use, in points: width and height are the paper as it is printed
+ * (already swapped when `landscape`), then the margins. 0 or -errno. */
+struct paint_page { unsigned width, height, landscape, left, top, right, bottom; };
+void paint_page_callback(int (*page)(void *host, struct paint_page *));
+/* File > Send (Windows 98 Paint: MAPISendDocuments): `send` mails one file. The picture is sent as the saved file when it
+ * is unchanged, otherwise as a copy written in `folder` named like the picture (or Untitled.bmp). 0 or -errno. */
+void paint_send_callback(int (*send)(void *host, const char *file), const char *folder);
 void paint_snapshot(struct paint_state *);
 /* Stored 0x00RRGGBB values, independent of swatches. */
 uint32_t paint_pixel(int x, int y);

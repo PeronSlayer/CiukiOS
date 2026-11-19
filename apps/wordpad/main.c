@@ -11,6 +11,8 @@
 #include "../libdeskui/recent.h"
 #include "../libdeskui/mediaobj.h"
 #include "../libprint/dialog.h"
+#include "../accessories/send.h"
+#include "../desktop/profile.h"
 #include <errno.h>
 #include <locale.h>
 #include <stdio.h>
@@ -65,6 +67,13 @@ static int host_activate_media(void *ctx,const void *data,uint32_t n)
     e=du_window_queue(&m->window,&msg);if(e){int error=errno;unlink(stage->path);free(stage);return -error;}stage->next=m->media_stages;m->media_stages=stage;return 0;
 }
 static time_t host_now(void *p) { (void)p; return time(NULL); }
+/* File > Send: CiukiOS Mail opens a message with the file attached (accessories/send.h). */
+static int host_send(void *p, const char *file)
+{
+    struct pad_main *m = p;
+    if (m->app.send_folder[0]) acc_send_prune(m->app.send_folder);   /* copies older than a week go */
+    return acc_send_mail(&m->window, file);
+}
 static void host_recent(const char *path) { (void)du_recent_add(path); }
 static void host_quit(void *p) { du_window_close(&((struct pad_main *)p)->window); }
 static int close_request(struct du_window *w, void *p) { (void)w; return wp_close_request(p); }
@@ -73,7 +82,8 @@ static void host_declined(void *p) { du_window_close_reply(&((struct pad_main *)
 static void host_print(void *p, const struct cp_page *initial)
 {
     struct pad_main *m = p;
-    cp_ui_doc(&m->printing, &m->ui, m->app.named ? cn_basename(m->app.path) : _("Untitled - WordPad"), initial, wp_print_prepare, &m->app);
+    cp_ui_doc_ex(&m->printing, &m->ui, m->app.named ? cn_basename(m->app.path) : _("Untitled - WordPad"), initial, wp_print_prepare2, &m->app,
+                 m->app.print_selection);   /* Selection is offered when text or an object is selected */
 }
 static void print_event(struct du_ui *u, const struct du_event *e, void *arg)
 {
@@ -265,6 +275,8 @@ int main(int argc, char **argv)
     a->activate_media=host_activate_media;
     a->fs = cn_native_fs(); a->draw = wp_fonts(); a->images = &image_ops; a->format_time = strftime; a->print = host_print;
     a->now = host_now; a->quit = host_quit; a->declined = host_declined;
+    a->send = host_send;
+    if (!profile_data(a->send_folder, sizeof(a->send_folder), "CiukiOS/Outgoing", 1)) a->send_folder[0] = 0;   /* no profile folder: only a saved document can be sent */
     a->recent = host_recent; a->host = m;a->object_from_file=object_from_file;a->object_operation=object_operation;a->object_catalog=object_catalog;a->link_stamp=link_stamp;
     m->floats = (struct wp_float_host){float_open, float_close, float_place, m}; a->floats = &m->floats;
     const char *tz = getenv("LANG");

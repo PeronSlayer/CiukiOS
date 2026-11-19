@@ -101,7 +101,7 @@ static const struct du_menu_item edit_template[3] = {{NC_("menu:telnet-edit", "&
 static const struct du_menu_item terminal_template[3] = {
     {NC_("menu:telnet-terminal", "&Start Logging..."), TV_LOG_START, 0, 0, 0}, {NC_("menu:telnet-terminal", "S&top Logging"), TV_LOG_STOP, 0, 0, DU_ITEM_DISABLED},
     {NC_("menu:telnet-terminal", "&Preferences..."), TV_PREFERENCES, 0, 0, 0}};
-static const struct du_menu_item help_template[1] = {{NC_("menu:telnet-help", "&About Telnet"), TV_ABOUT, 0, 0, 0}};
+static const struct du_menu_item help_template[2] = {{NC_("menu:telnet-help", "&Help Topics"), TV_HELP, DU_KEY_F1, 0, 0}, {NC_("menu:telnet-help", "&About Telnet"), TV_ABOUT, 0, 0, 0}};
 static void telnet_layout(struct du_ui *u, void *user)
 {
     struct telnet_app *a = user; struct du_widget *w = du_get(u, TV_CANVAS), *st = du_get(u, TV_STATUS);
@@ -116,9 +116,9 @@ void telnet_attach(struct telnet_app *a, struct du_ui *u)
     memcpy(a->connect_items, connect_template, sizeof(connect_template)); memcpy(a->edit_items, edit_template, sizeof(edit_template));
     memcpy(a->terminal_items, terminal_template, sizeof(terminal_template)); memcpy(a->help_items, help_template, sizeof(help_template));
     translate_items(a->connect_items, 3, "menu:telnet-connect"); translate_items(a->edit_items, 3, "menu:telnet-edit");
-    translate_items(a->terminal_items, 3, "menu:telnet-terminal"); translate_items(a->help_items, 1, "menu:telnet-help");
+    translate_items(a->terminal_items, 3, "menu:telnet-terminal"); translate_items(a->help_items, 2, "menu:telnet-help");
     a->menus[0] = (struct du_menu){C_("menu:telnet-bar", "&Connect"), a->connect_items, 8}; a->menus[1] = (struct du_menu){C_("menu:telnet-bar", "&Edit"), a->edit_items, 3};
-    a->menus[2] = (struct du_menu){C_("menu:telnet-bar", "&Terminal"), a->terminal_items, 3}; a->menus[3] = (struct du_menu){C_("menu:telnet-bar", "&Help"), a->help_items, 1};
+    a->menus[2] = (struct du_menu){C_("menu:telnet-bar", "&Terminal"), a->terminal_items, 3}; a->menus[3] = (struct du_menu){C_("menu:telnet-bar", "&Help"), a->help_items, 2};
     u->menus = a->menus; u->menu_count = 4;
     struct du_widget *w = du_add(u, DU_CANVAS, TV_CANVAS, telnet_grid_box(a), ""); w->accepts_tab = 1; w->wheel_events = 1;
     du_add(u, DU_STATUS, TV_STATUS, (struct du_rect){0, u->canvas.height - 20, u->canvas.width, 20}, "");
@@ -311,6 +311,7 @@ void telnet_event(struct du_ui *u, const struct du_event *e, void *user)
             break;
         case TV_LOG_STOP: telnet_log_stop(s); break;
         case TV_PREFERENCES: prefs_dialog(a); u->dialog.accept = prefs_accept; u->dialog.accept_ctx = a; u->dialog.changed = prefs_changed; u->dialog.sheet_ctx = a; break;
+        case TV_HELP: if (du_help(u, NULL)) du_message(u, TV_D_INFO, _("Telnet"), _("CiukiOS Help could not be opened."), DU_DLG_ICON_WARNING, NULL, 0, 0, 0); break;
         case TV_ABOUT: if (du_about(u, _("Telnet"), _("VT100/ANSI and VT52 emulation, logging.\nPer-user preferences. Code: MIT."))) du_message(u, TV_D_INFO, _("About Telnet"), _("CiukiOS Telnet - Classic computing, one woof at a time.\nVT100/ANSI and VT52 emulation, logging and per-user preferences. Code: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0); break;
         default: return;
         }

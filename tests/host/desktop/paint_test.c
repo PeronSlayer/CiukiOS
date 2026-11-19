@@ -814,6 +814,159 @@ static void copy_to_paste_from(const char *folder)
     remove(file);
     puts("paint copy-to/paste-from: PASS file round trip, cancel, bad extension, missing file, clipboard untouched");
 }
+
+/* fx-gap61 G3 round 2 (AX-3): the recent file list, Custom Zoom, Show Thumbnail, View Bitmap, Print Preview and Send. */
+static char sent_file[1100]; static unsigned sent_count; static int send_result;
+static int host_send(void *arg,const char *file) { (void)arg; snprintf(sent_file,sizeof(sent_file),"%s",file); sent_count++; return send_result; }
+static struct paint_page preview_page_value;
+static int host_page(void *arg,struct paint_page *page) { (void)arg; *page=preview_page_value; return 0; }
+static const struct du_menu_item *menu_item(int menu,int id)
+{
+    for (unsigned i=0;i<ui.menus[menu].count;i++) if (ui.menus[menu].items[i].id==id) return &ui.menus[menu].items[i];
+    return NULL;
+}
+static void make_picture(const char *file,enum paint_format format,uint32_t colour)
+{
+    struct paint_image image={.w=40,.h=30,.pixels=calloc(40*30,4)}; assert(image.pixels);
+    for (int i=0;i<40*30;i++) image.pixels[i]=colour;
+    assert(!paint_write_image(file,format,&image)); free(image.pixels);
+}
+static void recent_files(const char *scratch,const char *renders)
+{
+    char settings[1100],names[6][1100]; snprintf(settings,sizeof(settings),"%s/recent-settings.bin",scratch);
+    const char *ext[]={"a.bmp","b.png","c.gif","d.jpg","e.bmp","f.png"}; const enum paint_format fmt[]={PAINT_BMP24,PAINT_PNG,PAINT_GIF,PAINT_JPEG,PAINT_BMP24,PAINT_PNG};
+    /* The labels show the end of a long path: a fixed-length tail keeps the menu frame the same in every run. */
+    char folder[1100]; snprintf(folder,sizeof(folder),"%s/recent-pictures",scratch); mkdir(folder,0755);
+    snprintf(folder,sizeof(folder),"%s/recent-pictures/of-the-test-folder",scratch); mkdir(folder,0755);
+    for (int i=0;i<6;i++) { snprintf(names[i],sizeof(names[i]),"%s/%s",folder,ext[i]); make_picture(names[i],fmt[i],0x203040u*(unsigned)(i+1)); }
+    char list[1100+16]; snprintf(list,sizeof(list),"%s.recent",settings); remove(list); remove(settings);
+    paint_detach(); assert(!paint_attach(&ui)); paint_print_callback(host_print); paint_page_callback(host_page); paint_send_callback(host_send,scratch);
+    assert(paint_settings_load(settings)==-ENOENT);
+    /* No recent files: the File menu is the fixed part only, Exit last. */
+    assert(!menu_item(0,M_RECENT1) && ui.menus[0].items[ui.menus[0].count-1].id==M_EXIT);
+    for (int i=0;i<6;i++) {
+        assert(!paint_open(names[i]));
+        assert(menu_item(0,M_RECENT1) && !strcmp(paint_path(),names[i]));
+    }
+    /* Four entries, newest first (f, e, d, c); the label shows the number and the path. */
+    assert(menu_item(0,M_RECENT4) && !menu_item(0,M_RECENT4+1));
+    assert(!strncmp(menu_item(0,M_RECENT1)->label,"&1 ",3) && strstr(menu_item(0,M_RECENT1)->label,"f.png"));
+    assert(strstr(menu_item(0,M_RECENT4)->label,"c.gif"));
+    assert(ui.menus[0].items[ui.menus[0].count-1].id==M_EXIT && ui.menus[0].items[ui.menus[0].count-2].id==0);   /* a separator before Exit */
+    du_menu_open(&ui,0,0); render(renders,"paint-file-menu"); du_menu_close(&ui);
+    /* Reopening an entry moves it to the top. */
+    paint_command(M_RECENT3); assert(!strcmp(paint_path(),names[3]) && strstr(menu_item(0,M_RECENT1)->label,"d.jpg"));
+    assert(strstr(menu_item(0,M_RECENT2)->label,"f.png") && strstr(menu_item(0,M_RECENT4)->label,"c.gif") ||
+           strstr(menu_item(0,M_RECENT4)->label,"e.bmp"));
+    /* Unsaved changes: the question comes first; No opens the entry anyway. */
+    attributes(41,31); assert(state().dirty);
+    paint_command(M_RECENT2); assert(ui.dialog.kind && du_dialog_id(&ui)==500); /* D_CHANGES */
+    int id=du_dialog_id(&ui); du_dialog_close(&ui); deliver(id,1,"");
+    assert(!state().dirty && state().width==40);
+    /* The list is saved with the settings and read again in a new session. */
+    char saved[4][1100]; for (int i=0;i<4;i++) snprintf(saved[i],sizeof(saved[i]),"%s",menu_item(0,M_RECENT1+i)->label);
+    paint_detach(); assert(!paint_attach(&ui)); paint_print_callback(host_print);
+    assert(paint_settings_load(settings)==-ENOENT);
+    for (int i=0;i<4;i++) assert(!strcmp(menu_item(0,M_RECENT1+i)->label,saved[i]));
+    /* A file that cannot be opened leaves the list and is reported. */
+    char gone[1100]; snprintf(gone,sizeof(gone),"%s",strchr(menu_item(0,M_RECENT1)->label,' ')+1);
+    int first=-1; for (int i=0;i<6;i++) if (strstr(gone,ext[i])) first=i;
+    assert(first>=0); remove(names[first]);
+    paint_command(M_RECENT1); assert(ui.dialog.kind); dialog_button(0);
+    assert(!strstr(menu_item(0,M_RECENT1)->label,ext[first]) && !menu_item(0,M_RECENT4));
+    assert(!menu_item(0,M_RECENT4));
+    /* Saving a picture adds it too. */
+    char saveas[1100]; snprintf(saveas,sizeof(saveas),"%s/saved.bmp",folder);
+    assert(!paint_save(saveas,PAINT_BMP24) && strstr(menu_item(0,M_RECENT1)->label,"saved.bmp"));
+    for (int i=0;i<6;i++) remove(names[i]);
+    remove(saveas); remove(list); remove(settings); remove(folder); snprintf(folder,sizeof(folder),"%s/recent-pictures",scratch); remove(folder);
+    puts("PASS fx-gap61 Paint recent file list: four entries, order, persistence, unreadable entry, Save adds");
+}
+static void zoom_thumbnail_bitmap(const char *renders)
+{
+    paint_detach(); assert(!paint_attach(&ui)); paint_print_callback(host_print);
+    attributes(600,400); paint_command(M_CLEARIMG); foreground(2); at_click_widget(&ui,P_TOOL+T_RECT); opt(1,51); stroke(T_RECT,10,10,590,390,1);
+    foreground(24); stroke(T_ELLIPSE,100,100,500,300,1);
+    /* Custom zoom: the five Windows 98 factors; Cancel keeps the zoom. */
+    paint_command(M_ZOOM_CUSTOM); assert(ui.dialog.kind && !strcmp(ui.dialog.title,"Custom Zoom"));
+    for (int i=0;i<5;i++) ui.dialog.items[3+i].value=i==2;
+    render(renders,"paint-custom-zoom");
+    dialog_button(1); assert(state().zoom==1);
+    paint_command(M_ZOOM_CUSTOM); for (int i=0;i<5;i++) ui.dialog.items[3+i].value=i==2; dialog_button(0);
+    assert(!ui.dialog.kind && state().zoom==4);
+    paint_command(M_ZOOM_CUSTOM); assert(ui.dialog.items[5].value && !ui.dialog.items[3].value); dialog_button(1);   /* the current zoom is preselected */
+    /* Show Thumbnail: enabled while the picture is magnified, a click centres the editor there. */
+    assert(!(menu_item(2,M_THUMB)->flags&DU_ITEM_DISABLED));
+    paint_command(M_THUMB); assert(menu_item(2,M_THUMB)->flags&DU_ITEM_CHECKED);
+    du_menu_open(&ui,2,0); render(renders,"paint-view-menu"); du_menu_close(&ui);
+    render(renders,"paint-thumbnail");
+    struct paint_state s=state(); int pw=(s.view.w-8)/s.zoom;
+    int bx=s.view.x+s.view.w-8-164+2+80, by=s.view.y+s.view.h-8-124+2+14+53;   /* the middle of a 160x106 thumbnail picture */
+    at_click(&ui,bx,by);
+    s=state(); assert(s.selection==0 && abs(s.scroll_x-(300-pw/2))<=8 && abs(s.scroll_y-(200-(s.view.h-8)/s.zoom/2))<=8);
+    paint_command(M_Z1); assert(menu_item(2,M_THUMB)->flags&DU_ITEM_DISABLED);
+    paint_command(M_Z4); assert(menu_item(2,M_THUMB)->flags&DU_ITEM_CHECKED);   /* still on when the zoom returns */
+    paint_command(M_THUMB); paint_command(M_Z1);
+    /* View Bitmap: only the picture, from the corner; a key or a click ends it; Ctrl+F toggles. */
+    assert(!du_get(&ui,P_TOOL)->hidden);
+    at_chord(&ui,DU_KEY_LCTRL,0x21);
+    assert(du_get(&ui,P_TOOL)->hidden && du_get(&ui,P_VSCROLL)->hidden && (menu_item(2,M_VIEWBMP)->flags&DU_ITEM_CHECKED));
+    render(renders,"paint-view-bitmap");
+    assert((ui.canvas.pixels[(size_t)(20+10)*ui.canvas.width+10]&0xffffff)==(paint_rgb(paint_pixel(10,10))&0xffffff));
+    assert((ui.canvas.pixels[(size_t)(20+200)*ui.canvas.width+300]&0xffffff)==(paint_rgb(paint_pixel(300,200))&0xffffff));
+    at_tap(&ui,0x1e); assert(!du_get(&ui,P_TOOL)->hidden);
+    paint_command(M_VIEWBMP); assert(du_get(&ui,P_TOOL)->hidden); at_click(&ui,200,200); assert(!du_get(&ui,P_TOOL)->hidden);
+    paint_command(M_VIEWBMP); at_chord(&ui,DU_KEY_LCTRL,0x21); assert(!du_get(&ui,P_TOOL)->hidden);   /* Ctrl+F again returns */
+    paint_command(M_VIEWBMP); paint_command(M_NEW); if (ui.dialog.kind) { dialog_button(1); } ui.dialog.kind=0; assert(!du_get(&ui,P_TOOL)->hidden);   /* another command ends it */
+    puts("PASS fx-gap61 Paint Custom Zoom, Show Thumbnail (click scrolls), View Bitmap (keys, click, Ctrl+F)");
+}
+static void preview_and_send(const char *scratch,const char *renders)
+{
+    paint_detach(); assert(!paint_attach(&ui)); print_requests=setup_requests=0;
+    /* Without a printing service or a page the preview is disabled; so is Send without a mail callback. */
+    assert((menu_item(0,M_PREVIEW)->flags&DU_ITEM_DISABLED) && (menu_item(0,M_SEND)->flags&DU_ITEM_DISABLED));
+    paint_command(M_PREVIEW); assert(du_get(&ui,P_PREVIEW)->hidden);
+    paint_print_callback(host_print); paint_command(M_PREVIEW); assert(du_get(&ui,P_PREVIEW)->hidden);   /* a page is needed too */
+    preview_page_value=(struct paint_page){612,792,0,72,72,72,72}; paint_page_callback(host_page);
+    assert(!(menu_item(0,M_PREVIEW)->flags&DU_ITEM_DISABLED));
+    attributes(200,100); paint_command(M_CLEARIMG); foreground(2); at_click_widget(&ui,P_TOOL+T_RECT); opt(1,51); stroke(T_RECT,0,0,199,99,1);
+    paint_command(M_PREVIEW);
+    assert(!du_get(&ui,P_PREVIEW)->hidden && !du_get(&ui,P_PREVIEW+2)->hidden && du_get(&ui,P_TOOL)->hidden);
+    render(renders,"paint-print-preview");
+    /* Letter portrait, one inch margins, a 200 x 100 picture: fitted to the printable width, from the top left margin. */
+    uint32_t red=paint_rgb(paint_pixel(5,5))&0xffffff;
+    assert((ui.canvas.pixels[(size_t)152*ui.canvas.width+319]&0xffffff)==red);            /* inside the picture */
+    assert((ui.canvas.pixels[(size_t)230*ui.canvas.width+319]&0xffffff)==0xffffff);       /* paper below it */
+    assert((ui.canvas.pixels[(size_t)70*ui.canvas.width+175]&0xffffff)==0xffffff);        /* the margin is blank paper */
+    /* The preview's own buttons. */
+    at_click_widget(&ui,P_PREVIEW); assert(print_requests==1 && !du_get(&ui,P_PREVIEW)->hidden);
+    at_click_widget(&ui,P_PREVIEW+1); assert(setup_requests==1 && !du_get(&ui,P_PREVIEW)->hidden);
+    du_focus(&ui,P_CANVAS); at_tap(&ui,0x1c); assert(print_requests==2);                    /* Enter prints (the picture area has the focus) */
+    preview_page_value=(struct paint_page){792,612,1,36,36,36,36};
+    ui.dirty=1; render(renders,"paint-print-preview-landscape");
+    at_tap(&ui,0x01); assert(du_get(&ui,P_PREVIEW)->hidden && !du_get(&ui,P_TOOL)->hidden);   /* Esc closes */
+    paint_command(M_PREVIEW); at_click_widget(&ui,P_PREVIEW+2); assert(du_get(&ui,P_PREVIEW)->hidden);   /* so does Close */
+    paint_command(M_PREVIEW); paint_command(M_Z2); assert(du_get(&ui,P_PREVIEW)->hidden && state().zoom==2);   /* and any other command */
+    paint_command(M_Z1);
+    /* Send: an unchanged saved picture goes as it is; a changed or untitled one as a copy in the Send folder. */
+    char folder[1100],file[1100],copy[1100]; snprintf(folder,sizeof(folder),"%s/outgoing",scratch); mkdir(folder,0755);
+    snprintf(file,sizeof(file),"%s/send-me.png",scratch);
+    paint_send_callback(host_send,folder); assert(!(menu_item(0,M_SEND)->flags&DU_ITEM_DISABLED));
+    paint_command(M_SEND); assert(sent_count==1);                                          /* untitled: a copy named Untitled */
+    snprintf(copy,sizeof(copy),"%s/Untitled.bmp",folder); assert(!strcmp(sent_file,copy));
+    struct paint_image back={0}; assert(!paint_read_image(copy,&back) && back.w==200 && back.h==100 && (paint_rgb(back.pixels[5])&0xffffff)==red); free(back.pixels);
+    assert(!paint_save(file,PAINT_PNG));
+    paint_command(M_SEND); assert(sent_count==2 && !strcmp(sent_file,file));               /* unchanged: the file itself */
+    foreground(24); stroke(T_RECT,50,20,60,30,1); assert(state().dirty);
+    paint_command(M_SEND); assert(sent_count==3);
+    snprintf(copy,sizeof(copy),"%s/send-me.png",folder); assert(!strcmp(sent_file,copy));  /* changed: a copy, the document untouched */
+    assert(state().dirty && !strcmp(paint_path(),file));
+    assert(!paint_read_image(copy,&back) && back.w==200 && (paint_rgb(back.pixels[25*200+55])&0xffffff)==(paint_rgb(paint_pixel(55,25))&0xffffff)); free(back.pixels);
+    send_result=-ENOENT; paint_command(M_SEND); assert(ui.dialog.kind); render(renders,"paint-send-failed"); dialog_button(0); send_result=0;
+    paint_send_callback(host_send,NULL); paint_command(M_SEND); assert(ui.dialog.kind && sent_count==4); dialog_button(0);   /* no folder: the dirty picture cannot be copied */
+    remove(file); remove(copy); snprintf(copy,sizeof(copy),"%s/Untitled.bmp",folder); remove(copy); remove(folder);
+    puts("PASS fx-gap61 Paint Print Preview (geometry, buttons, keys) and Send (saved file, copy, failure)");
+}
 int main(int argc,char **argv)
 {
     assert(argc==3); pixels[PAINT_W*PAINT_H]=0xdeadbeefu;
@@ -846,5 +999,6 @@ int main(int argc,char **argv)
     paint_command(M_ABOUT); render(argv[2],"paint-about"); dialog_button(0);
     cursors(argv[2]); footprint_matches_stamp(); freeform_and_text(argv[2]); g27(argv[1]); wallpaper_tests(argv[1]); copy_to_paste_from_dialogs(argv[1]);
     settings_and_quality(argv[1],argv[2]); shared_clipboard(); copy_to_paste_from(argv[1]);
+    recent_files(argv[1],argv[2]); zoom_thumbnail_bitmap(argv[2]); preview_and_send(argv[1],argv[2]);
     paint_detach(); assert(!ui.count); du_clip_bind(NULL,NULL); clip_destroy(&shared); puts("paint: PASS"); return 0;
 }

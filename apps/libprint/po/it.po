@@ -18,6 +18,11 @@ msgid "Cancel"
 msgstr "Annulla"
 
 #: apps/libprint/dialog.c
+msgctxt "page setup units"
+msgid "in"
+msgstr "mm"
+
+#: apps/libprint/dialog.c
 msgid "Letter (8.5 x 11 in)"
 msgstr "Letter (8,5 x 11 pollici)"
 
@@ -54,6 +59,22 @@ msgid "Graphics"
 msgstr "Grafica"
 
 #: apps/libprint/dialog.c
+msgid "Automatically select"
+msgstr "Selezione automatica"
+
+#: apps/libprint/dialog.c
+msgid "Upper tray"
+msgstr "Vassoio superiore"
+
+#: apps/libprint/dialog.c
+msgid "Lower tray"
+msgstr "Vassoio inferiore"
+
+#: apps/libprint/dialog.c
+msgid "Manual feed"
+msgstr "Alimentazione manuale"
+
+#: apps/libprint/dialog.c
 msgid "Offline"
 msgstr "Non in linea"
 
@@ -64,6 +85,11 @@ msgstr "In pausa"
 #: apps/libprint/dialog.c
 msgid "Ready"
 msgstr "Pronta"
+
+#: apps/libprint/dialog.c
+#, c-format
+msgid "Default printer; %s"
+msgstr "Stampante predefinita; %s"
 
 #: apps/libprint/dialog.c
 msgid "Pictures require a PostScript or PCL printer."
@@ -87,23 +113,17 @@ msgstr "Imposta pagina"
 
 #: apps/libprint/dialog.c
 msgctxt "dialog:page setup"
-msgid "&Name:"
-msgstr "&Nome:"
-
-#: apps/libprint/dialog.c
-msgctxt "dialog:page setup"
-msgid "&Port:"
-msgstr "&Porta:"
-
-#: apps/libprint/dialog.c
-msgctxt "dialog:page setup"
-msgid "&Driver:"
-msgstr "D&river:"
-
-#: apps/libprint/dialog.c
-msgctxt "dialog:page setup"
 msgid "Paper &size:"
 msgstr "Formato &carta:"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:page setup"
+msgid "Sourc&e:"
+msgstr "&Alimentazione:"
+
+#: apps/libprint/dialog.c
+msgid "Orientation"
+msgstr "Orientamento"
 
 #: apps/libprint/dialog.c
 msgctxt "dialog:page setup"
@@ -116,20 +136,22 @@ msgid "&Landscape"
 msgstr "Ori&zzontale"
 
 #: apps/libprint/dialog.c
-msgid "Orientation:"
-msgstr "Orientamento:"
+msgctxt "dialog:page setup"
+msgid "&Width:"
+msgstr "&Larghezza:"
 
 #: apps/libprint/dialog.c
-msgid "Width (pt):"
-msgstr "Largh. (pt):"
+msgctxt "dialog:page setup"
+msgid "&Height:"
+msgstr "Al&tezza:"
 
 #: apps/libprint/dialog.c
-msgid "Height (pt):"
-msgstr "Altezza (pt):"
+msgid "Margins (millimeters)"
+msgstr "Margini (millimetri)"
 
 #: apps/libprint/dialog.c
-msgid "Margins (72 points = 1 inch)"
-msgstr "Margini (72 punti = 1 pollice)"
+msgid "Margins (inches)"
+msgstr "Margini (pollici)"
 
 #: apps/libprint/dialog.c
 msgctxt "dialog:page setup"
@@ -152,6 +174,30 @@ msgid "&Bottom:"
 msgstr "&Inferiore:"
 
 #: apps/libprint/dialog.c
+msgid "Sample"
+msgstr "Anteprima"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:page setup"
+msgid "&Name:"
+msgstr "&Nome:"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:page setup"
+msgid "&Port:"
+msgstr "&Porta:"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:page setup"
+msgid "&Driver:"
+msgstr "D&river:"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:page setup"
+msgid "C&omment:"
+msgstr "C&ommento:"
+
+#: apps/libprint/dialog.c
 msgid "Documents are kept on this computer until the printer is ready."
 msgstr "I documenti restano sul computer finché la stampante non è pronta."
 
@@ -168,6 +214,11 @@ msgid "PostScript: color output"
 msgstr "PostScript: stampa a colori"
 
 #: apps/libprint/dialog.c
+msgctxt "dialog:page setup"
+msgid "Pri&nter..."
+msgstr "Stampant&e..."
+
+#: apps/libprint/dialog.c
 msgid "The printer is not available."
 msgstr "La stampante non è disponibile."
 
@@ -182,6 +233,10 @@ msgid "&Print"
 msgstr "&Stampa"
 
 #: apps/libprint/dialog.c
+msgid "Printer"
+msgstr "Stampante"
+
+#: apps/libprint/dialog.c
 msgctxt "dialog:print"
 msgid "&Name:"
 msgstr "&Nome:"
@@ -190,6 +245,22 @@ msgstr "&Nome:"
 msgctxt "dialog:print"
 msgid "P&roperties..."
 msgstr "&Proprietà..."
+
+#: apps/libprint/dialog.c
+msgid "Status:"
+msgstr "Stato:"
+
+#: apps/libprint/dialog.c
+msgid "Type:"
+msgstr "Tipo:"
+
+#: apps/libprint/dialog.c
+msgid "Where:"
+msgstr "Dove:"
+
+#: apps/libprint/dialog.c
+msgid "Comment:"
+msgstr "Commento:"
 
 #: apps/libprint/dialog.c
 msgctxt "dialog:print"
@@ -208,13 +279,23 @@ msgstr "Pa&gine"
 
 #: apps/libprint/dialog.c
 msgctxt "dialog:print"
-msgid "&From:"
+msgid "Fro&m:"
 msgstr "&Da:"
 
 #: apps/libprint/dialog.c
 msgctxt "dialog:print"
 msgid "&To:"
-msgstr "&fino a:"
+msgstr "&A:"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:print"
+msgid "&Selection"
+msgstr "Se&lezione"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:print"
+msgid "Copies"
+msgstr "Copie"
 
 #: apps/libprint/dialog.c
 msgctxt "dialog:print"
@@ -223,7 +304,12 @@ msgstr "Numero di &copie:"
 
 #: apps/libprint/dialog.c
 msgctxt "dialog:print"
-msgid "Print to &file"
+msgid "C&ollate"
+msgstr "Fascic&ola"
+
+#: apps/libprint/dialog.c
+msgctxt "dialog:print"
+msgid "Print to fil&e"
 msgstr "Stampa su fil&e"
 
 #: apps/libprint/dialog.c

@@ -184,7 +184,7 @@ int main(void)
     assert(a->requested_properties && !a->property.active);
     while(!du_job_ready(&a->work)){struct timespec pause={0,1000000};nanosleep(&pause,NULL);}idle(a);
     assert(a->property.active==4);du_dialog_key(&a->ui,DU_KEY_ESC);
-    e.id=PROPERTIES;event(&a->ui,&e,a);du_set_text(&a->ui.dialog.items[3],"595");du_set_text(&a->ui.dialog.items[15],"842");
+    e.id=PROPERTIES;event(&a->ui,&e,a);du_set_text(&a->ui.dialog.items[3],"595pt");du_set_text(&a->ui.dialog.items[15],"842pt");
     a->ui.dialog.focus=0;du_dialog_key(&a->ui,DU_KEY_ENTER);assert(a->work.started);du_job_finish(&a->work);publish(a);
     assert(a->config.printers[1].page.width==595 && a->config.printers[1].page.height==842);
     cp_ui_text(&a->property,&a->ui,"Unsaved document","Full document",13);assert(a->property.active==1);
@@ -193,7 +193,32 @@ int main(void)
     assert(a->property.active==3 && du_dialog_depth(&a->ui)==1 && du_dialog_level(&a->ui,0)->id==31000);frame(a,"native-print-properties");
     du_dialog_key(&a->ui,DU_KEY_ESC);assert(a->property.active==1 && !du_dialog_depth(&a->ui) && du_dialog_id(&a->ui)==31000);   /* Print (libprint PRINT_DIALOG) */
     du_dialog_key(&a->ui,DU_KEY_ESC);assert(!a->property.active && !a->property.snapshot && !a->work.started);
-    cp_ui_setup(&a->property,&a->ui);frame(a,"native-page-setup");du_dialog_key(&a->ui,DU_KEY_ESC);
+    cp_ui_setup(&a->property,&a->ui);frame(a,"native-page-setup");
+    /* fx-gap61 CD-3: Page Setup's Printer button shows the default printer's Properties over it; OK stores the Comment (extension
+     * record) and the printer's configuration, and returns to Page Setup with its own page; Cancel stores nothing. */
+    {
+        struct cp_config *stored=malloc(sizeof(*stored));assert(stored && !cp_config_load(tmp,stored));unsigned slot=stored->default_printer;
+        struct cp_page page_before=a->property.page;
+        struct du_event press={.type=DU_EV_ACTIVATE,.id=-32000-33};
+        int consumed=a->ui.dialog.on_event(&a->ui,&press);
+        assert(consumed && a->property.active==5 && du_dialog_depth(&a->ui)==1 && a->ui.dialog.items[2].kind==DU_TABS);
+        du_set_text(&a->ui.dialog.items[33],"Cancelled comment");du_dialog_key(&a->ui,DU_KEY_ESC);
+        assert(a->property.active==2 && !du_dialog_depth(&a->ui) && du_dialog_id(&a->ui)==31001 && !memcmp(&page_before,&a->property.page,sizeof(page_before)));
+        struct cp_ext *ext=malloc(sizeof(*ext));assert(ext && !cp_ext_load(tmp,ext));
+        char old_comment[CP_COMMENT]="";if(cp_ext_for(ext,stored,slot))snprintf(old_comment,sizeof(old_comment),"%s",cp_ext_for(ext,stored,slot)->comment);
+        assert(strcmp(old_comment,"Cancelled comment") && strcmp(old_comment,"Hallway, ground floor"));   /* Cancel stored nothing */
+        assert(a->ui.dialog.on_event(&a->ui,&press) && a->property.active==5);
+        du_set_text(&a->ui.dialog.items[33],"Hallway, ground floor");a->ui.dialog.items[31].value=CP_SOURCE_AUTO;
+        a->ui.dialog.focus=0;du_dialog_key(&a->ui,DU_KEY_ENTER);
+        assert(a->property.active==2 && !du_dialog_depth(&a->ui) && du_dialog_id(&a->ui)==31001 && !memcmp(&page_before,&a->property.page,sizeof(page_before)));
+        assert(!cp_ext_load(tmp,ext) && cp_ext_for(ext,stored,slot) && !strcmp(cp_ext_for(ext,stored,slot)->comment,"Hallway, ground floor"));
+        assert(!cp_config_load(tmp,stored) && stored->printers[slot].present);   /* the configuration was rewritten whole and still loads */
+        free(ext);free(stored);
+    }
+    du_dialog_key(&a->ui,DU_KEY_ESC);
+    /* The Printers folder saves the selected printer after an accepted property dialog (its own persistence): let that finish. */
+    while(a->work.started && !du_job_ready(&a->work)){struct timespec pause={0,1000000};nanosleep(&pause,NULL);}
+    if(a->work.started){du_job_finish(&a->work);publish(a);}
     cp_ui_destroy(&a->property);
     /* fx-netprint: Add Printer for a network printer, Connect and Capture Printer Port. */
     connect_printer=fake_connect;e.type=DU_EV_ACTIVATE;e.id=ADD;event(&a->ui,&e,a);
@@ -222,5 +247,5 @@ int main(void)
     assert(!cp_capture_get(tmp,0,&captured) && captured==CP_PRINTERS && !cp_capture_get(tmp,1,&captured) && captured==CP_PRINTERS && !strcmp(a->port_labels[row],"\\\\SERVER\\LASER"));
     puts("PASS fx-netprint Add Printer network path, masked password, unavailable printer added offline, Connect, Capture Printer Port LPT1/LPT2 and end capture");
     char path[256];snprintf(path,sizeof(path),"%s/capture",tmp);assert(!unlink(path));
-    snprintf(path,sizeof(path),"%s/printers",tmp);unlink(path);snprintf(path,sizeof(path),"%s/SERVICE.CRD",tmp);assert(!unlink(path));assert(!rmdir(tmp));free(pixels);free(a);puts("printers UI: PASS (wizard validation, drivers, default, printer pause, job controls, purge, repaint)");return 0;
+    snprintf(path,sizeof(path),"%s/printers",tmp);unlink(path);snprintf(path,sizeof(path),"%s/printers.ext",tmp);unlink(path);snprintf(path,sizeof(path),"%s/printers",tmp);snprintf(path,sizeof(path),"%s/SERVICE.CRD",tmp);assert(!unlink(path));assert(!rmdir(tmp));free(pixels);free(a);puts("printers UI: PASS (wizard validation, drivers, default, printer pause, job controls, purge, repaint)");return 0;
 }

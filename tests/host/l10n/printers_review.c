@@ -42,9 +42,22 @@ int main(int argc,char **argv)
         char name[64];snprintf(name,sizeof(name),"printers-properties-tab%u",tab);capture(argv[1],name);
         du_dialog_key(&fixture.ui,DU_KEY_ESC);
     }
+    /* fx-gap61 CD-3: Comment and default tray come from the extension record. */
+    assert(!cp_ext_set(root,0,"Generic / Text Only","Shared by the whole office",CP_SOURCE_AUTO));
+    assert(!cp_ext_set(root,printer,"Office Laser","Second floor, next to the copier",CP_SOURCE_UPPER));
     cp_ui_text(&fixture.property,&fixture.ui,"Document","Example",7);capture(argv[1],"printers-print");
     du_dialog_key(&fixture.ui,DU_KEY_ESC);
+    /* A selection is offered and chosen; two copies enable Collate. */
+    static const char body[]="Dear customer, thank you for your order. We ship it on Monday.";
+    cp_ui_text_selection(&fixture.property,&fixture.ui,"Letter",body,sizeof(body)-1,6,14);
+    du_set_text(&fixture.ui.dialog.items[5],"2");
+    {struct du_event change={.type=DU_EV_CHANGE,.id=-32005};assert(!fixture.ui.dialog.on_event(&fixture.ui,&change));}
+    capture(argv[1],"printers-print-selection");
+    du_dialog_key(&fixture.ui,DU_KEY_ESC);
     cp_ui_setup(&fixture.property,&fixture.ui);capture(argv[1],"printers-page-setup");
-    du_dialog_key(&fixture.ui,DU_KEY_ESC);cp_ui_destroy(&fixture.property);
+    /* The Printer button opens the printer's Properties over Page Setup. */
+    {struct du_event press={.type=DU_EV_ACTIVATE,.id=-32000-33};assert(fixture.ui.dialog.on_event(&fixture.ui,&press));}
+    capture(argv[1],"printers-page-setup-printer");
+    du_dialog_key(&fixture.ui,DU_KEY_ESC);du_dialog_key(&fixture.ui,DU_KEY_ESC);cp_ui_destroy(&fixture.property);
     du_release(&fixture.ui);puts("PASS Printers folder, local/network wizard, four properties pages, Print and Page Setup");
 }

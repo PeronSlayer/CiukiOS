@@ -137,6 +137,16 @@ int main(int argc, char **argv)
     ev(DU_EV_ACTIVATE, MV_C_DRAFT, 0); mail_select_node(&app, (int)find_node("Drafts")); assert(app.list_count == 1);
     ev(DU_EV_OPEN, MV_LIST, 0); assert(app.mode == MAIL_COMPOSE && !strcmp(du_get(&ui, MV_C_TO)->text, "carl@x.test") && app.compose_draft[0]);
     ev(DU_EV_ACTIVATE, MV_C_CANCEL, 0);
+    /* fx-gap61 G3 round 2: File > Send of Paint and WordPad starts a message with the file attached and its name as the subject. */
+    { char doc[700]; snprintf(doc, sizeof(doc), "%s/Letter.rtf", scratch); FILE *g = fopen(doc, "w"); assert(g); fputs("{\\rtf1 sent from WordPad}", g); fclose(g);
+      mail_compose_attach(&app, doc);
+      assert(app.mode == MAIL_COMPOSE && app.attachment_count == 1 && !strcmp(du_get(&ui, MV_C_SUBJECT)->text, "Letter.rtf") &&
+             strstr(du_get(&ui, MV_C_ATTACHED)->text, "Letter.rtf") && !du_get(&ui, MV_C_TO)->text[0] && du_focused(&ui) == MV_C_TO);
+      shot("mail-compose-send");
+      du_set_text(du_get(&ui, MV_C_TO), "carl@x.test"); sent[0] = 0; sent_used = 0;
+      ev(DU_EV_ACTIVATE, MV_C_SEND, 0); assert(app.mode == MAIL_BROWSE); wait_job();
+      assert(strstr(sent, "RCPT TO:<carl@x.test>") && strstr(sent, "Subject: Letter.rtf") && strstr(sent, "filename=\"Letter.rtf\"") && strstr(sent, "application/rtf"));
+      remove(doc); }
     /* Delete moves to Deleted Items. */
     mail_select_node(&app, (int)find_node("Inbox")); ev(DU_EV_SELECT, MV_LIST, 1); ev(DU_EV_ACTIVATE, MC_DELETE, 0);
     assert(app.list_count == 1); mail_select_node(&app, (int)find_node("Deleted Items")); assert(app.list_count == 1);

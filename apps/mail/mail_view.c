@@ -311,6 +311,16 @@ void mail_compose(struct mail_app *a, int kind)
     }
     from_label(a); attached_label(a); set_mode(a, MAIL_COMPOSE);
 }
+void mail_compose_attach(struct mail_app *a, const char *file)
+{
+    mail_compose(a, 0);
+    if (!file || !file[0] || a->attachment_count >= MAIL_ATTACHMENTS || strlen(file) >= sizeof(a->attachments[0])) return;
+    snprintf(a->attachments[a->attachment_count++], sizeof(a->attachments[0]), "%s", file);
+    const char *name = strrchr(file, '/'); name = name ? name + 1 : file;
+    du_set_text(du_get(a->ui, MV_C_SUBJECT), name);
+    attached_label(a);
+    du_focus(a->ui, MV_C_TO);
+}
 static __attribute__((noinline)) void open_draft(struct mail_app *a, int index)
 {
     if (index < 0 || (unsigned)index >= a->list_count) return;

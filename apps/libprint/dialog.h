@@ -7,6 +7,12 @@
 /* G28b: builds the formatted document for the printer and page the user chose; runs on the UI thread when OK is pressed.
  * driver is the printer's cp_driver. 0 or -errno; the arrays are owned by the controller afterwards (cp_doc_free). */
 typedef int (*cp_prepare_fn)(void *ctx, const struct cp_page *page, unsigned driver, struct cp_doc *out);
+/* fx-gap61 CD-3: what the Windows 98 Print dialog decided besides the page (PRINTDLG PD_SELECTION, PD_COLLATE).
+ * selection: print only the selected part of the document (the Selection radio; offered only when the caller said
+ * it has one); the page range is then 0..0. uncollated and source are applied by the spooler (print.h
+ * cp_submit_options); a preparer needs them only to lay the document out differently for a paper source. */
+struct cp_request { struct cp_page page; unsigned driver; int selection, uncollated; unsigned source; };
+typedef int (*cp_prepare2_fn)(void *ctx, const struct cp_request *request, struct cp_doc *out);
 #include <stdio.h>
 /* One controller per client. The worker owns only the immutable snapshot. */
 struct cp_ui {
@@ -27,6 +33,14 @@ struct cp_ui {
     struct du_item printer_rows[CP_PRINTERS];
     unsigned printer_ids[CP_PRINTERS];
     struct du_dialog *parent_dialog;
+    /* fx-gap61 CD-3 (appended: a zeroed controller from an earlier caller still means "no selection, printer's source") */
+    cp_prepare2_fn prepare2;
+    int has_selection, selection_only, uncollated, source_explicit, nested_setup;
+    unsigned paper_source;              /* enum cp_source when source_explicit: Page Setup's paper source */
+    size_t sel_start, sel_end;          /* cp_ui_text_selection: the selected bytes of the text */
+    struct cp_ext *ext;                 /* the printers' comments and default sources, read with the config */
+    struct cp_page setup_page; unsigned setup_printer;   /* Page Setup's own page and printer while its Printer button shows Properties */
+    char prop_comment[CP_COMMENT]; unsigned prop_source;   /* Printer Properties result, stored in the extension record */
 };
 void cp_ui_setup(struct cp_ui *, struct du_ui *);
 /* Printer defaults, General/Details/Paper fields; result is 1 on OK.
@@ -36,6 +50,11 @@ void cp_ui_text(struct cp_ui *, struct du_ui *, const char *, const char *, size
 void cp_ui_image(struct cp_ui *, struct du_ui *, const char *, const uint32_t *, unsigned, unsigned);
 /* Print dialog for a formatted document; `initial` (may be NULL) is the paper and margins the document was set up with. */
 void cp_ui_doc(struct cp_ui *, struct du_ui *, const char *title, const struct cp_page *initial, cp_prepare_fn, void *ctx);
+/* Print dialog with the Selection radio offered: `selection` bytes [sel_start, sel_end) of the text print alone when
+ * the user picks it (cp_ui_text with a selection; Notepad and WordPad have one). */
+void cp_ui_text_selection(struct cp_ui *, struct du_ui *, const char *title, const char *text, size_t bytes, size_t sel_start, size_t sel_end);
+/* cp_ui_doc whose preparer also learns the Selection choice; has_selection offers the radio. */
+void cp_ui_doc_ex(struct cp_ui *, struct du_ui *, const char *title, const struct cp_page *initial, cp_prepare2_fn, void *ctx, int has_selection);
 /* Takes ownership of document, including on refusal. Render runs on the UI
  * owner after Print is accepted; the worker receives only the completed file.
  * Callback returns 0 or -1/errno; no partial output is published. */

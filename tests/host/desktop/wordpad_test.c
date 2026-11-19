@@ -6,6 +6,7 @@
  *   wordpad_test <prefix>       also write rendered screens as <prefix>-<name>.xrgb
  * SPDX-License-Identifier: MIT */
 #include "app.h"
+#include "../../../apps/libprint/dialog.h"
 #include "../../../apps/libdeskui/mediaobj.h"
 #include "../../../apps/libdeskui/clipboard.h"
 #include "../../../apps/libdeskui/clipstore.h"
@@ -1291,23 +1292,23 @@ static void dialog_click(unsigned slot) { struct du_rect r = ui.dialog.items[slo
 static void test_recent_files(void)
 {
     reset();
-    assert(app.menus[0].count == 9 && !app.mru_count);            /* no list, no extra rows: Exit is the last item */
+    assert(app.menus[0].count == 12 && !app.mru_count && app.file_items[9].id == M_SEND && app.file_items[11].id == M_EXIT);   /* no list: the file commands, Send, a separator, Exit */
     static const char *const names[] = {"/Documents/a.txt", "/Documents/b.txt", "/Documents/c.txt", "/Documents/d.txt", "/Documents/e.txt"};
     for (unsigned i = 0; i < 5; i++) add_file(names[i], "text", 4);
     for (unsigned i = 0; i < 4; i++) assert(!wp_open_path(&app, names[i]));
     assert(app.mru_count == 4 && !strcmp(app.mru[0], names[3]) && !strcmp(app.mru[3], names[0]));
-    /* Items: the eight file commands, a separator, four recent files, a separator, Exit. */
-    assert(app.menus[0].count == 8 + 1 + 4 + 1 + 1);
-    assert(app.file_items[8].flags & DU_ITEM_SEPARATOR && !strcmp(app.file_items[9].label, "&1 /Documents/d.txt"));
-    assert(app.file_items[9].id == M_RECENT1 && app.file_items[12].id == M_RECENT4 && app.file_items[13].flags & DU_ITEM_SEPARATOR);
-    assert(app.file_items[14].id == M_EXIT);
+    /* Items: the ten file commands (the last is Send), a separator, four recent files, a separator, Exit. */
+    assert(app.menus[0].count == 10 + 1 + 4 + 1 + 1);
+    assert(app.file_items[10].flags & DU_ITEM_SEPARATOR && !strcmp(app.file_items[11].label, "&1 /Documents/d.txt"));
+    assert(app.file_items[11].id == M_RECENT1 && app.file_items[14].id == M_RECENT4 && app.file_items[15].flags & DU_ITEM_SEPARATOR);
+    assert(app.file_items[16].id == M_EXIT);
     /* A fifth file pushes the oldest out; reopening one moves it to the top without a duplicate. */
     assert(!wp_open_path(&app, names[4]));
     assert(app.mru_count == 4 && !strcmp(app.mru[0], names[4]) && !strcmp(app.mru[3], names[1]));
     assert(!wp_open_path(&app, names[2]) && !strcmp(app.mru[0], names[2]) && !strcmp(app.mru[1], names[4]) && app.mru_count == 4);
     /* The list is part of the user's options and survives a new session. */
     reattach();
-    assert(app.mru_count == 4 && !strcmp(app.mru[0], names[2]) && !strcmp(app.mru[2], names[3]) && app.menus[0].count == 15);
+    assert(app.mru_count == 4 && !strcmp(app.mru[0], names[2]) && !strcmp(app.mru[2], names[3]) && app.menus[0].count == 17);
     /* A recent file command opens the file (after the unsaved-changes question). */
     cmd(M_RECENT3); assert(has_text("text") && !strcmp(app.path, names[3]) && !strcmp(app.mru[0], names[3]));
     type("x"); cmd(M_RECENT2); assert(dialog_is(D_CHANGES)); answer(1); assert(!strcmp(app.path, app.mru[0]) && !ui.dialog.kind);
@@ -1315,7 +1316,7 @@ static void test_recent_files(void)
     struct node *gone = find(names[4]); assert(gone); gone->path[0] = 0;
     assert(!strcmp(app.mru[2], names[4])); unsigned before = app.mru_count; cmd(M_RECENT3);
     for (unsigned i = 0; i < before; i++) assert(strcmp(app.mru[i], names[4]));
-    assert(app.mru_count == before - 1 && app.menus[0].count == 8 + 1 + app.mru_count + 1 + 1); if (ui.dialog.kind) ENTER;
+    assert(app.mru_count == before - 1 && app.menus[0].count == 10 + 1 + app.mru_count + 1 + 1); if (ui.dialog.kind) ENTER;
     puts("PASS fx-gap61 WordPad recent file list: order, limit, persistence, open, removal");
 }
 static void test_links(void)
@@ -1335,13 +1336,13 @@ static void test_links(void)
     for (size_t cut = 0; cut < 64; cut++) (void)wp_link_info(link_fixture, cut, &info);   /* every short prefix is bounded */
 
     reset(); app.object_operation = fake_link_operation; app.link_stamp = fake_link_stamp; link_calls = 0; object_failure = 0;
-    wp_refresh(&app); assert(app.edit_items[14].id == M_LINKS && (app.edit_items[14].flags & DU_ITEM_DISABLED));
+    wp_refresh(&app); assert(app.edit_items[15].id == M_LINKS && (app.edit_items[15].flags & DU_ITEM_DISABLED));
     cmd(M_LINKS); assert(!ui.dialog.kind);
     add_file("/Documents/chart.bmp", "BM", 2);
     cmd(M_INSERTOBJ); ui.dialog.items[4].value = 0; ui.dialog.items[6].value = 1;
     du_set_text(&ui.dialog.items[7], "/Documents/chart.bmp"); ui.dialog.items[8].value = 1; answer(0);
     assert(link_op == WP_OBJECT_LINK && wp_pic_at(&app.doc, 0)->objkind == WP_OBJ_LINK);
-    type("ab"); wp_refresh(&app); assert(!(app.edit_items[14].flags & DU_ITEM_DISABLED));
+    type("ab"); wp_refresh(&app); assert(!(app.edit_items[15].flags & DU_ITEM_DISABLED));
     cmd(M_LINKS); assert(dialog_is(D_LINKS) && ui.dialog.items[4].count == 1);
     assert(strstr(ui.dialog.items[5].text, "C:\\Docs\\chart.bmp") && ui.dialog.items[7].value && !ui.dialog.items[6].value);
     assert(!strcmp(app.link_text[0][0], "chart.bmp") && !strcmp(app.link_text[0][2], "Manual"));
@@ -1371,8 +1372,134 @@ static void test_links(void)
     type("/Documents/chart.bmp"); ENTER; assert(dialog_is(D_LINKS) && link_op == WP_OBJECT_LINK && wp_pic_at(&app.doc, 0)->objkind == WP_OBJ_LINK);
     dialog_click(11); struct wp_pic *p = wp_pic_at(&app.doc, 0);
     assert(p && !p->objlen && p->objkind == WP_OBJ_NONE && p->len && ui.dialog.items[4].count == 0 && ui.dialog.items[8].disabled);
-    answer(0); wp_refresh(&app); assert(app.edit_items[14].flags & DU_ITEM_DISABLED);
+    answer(0); wp_refresh(&app); assert(app.edit_items[15].flags & DU_ITEM_DISABLED);
     CTRL(0x2c); assert(wp_pic_at(&app.doc, 0)->objkind == WP_OBJ_LINK);
+}
+
+
+/* fx-gap61 G3 round 2 (AX-2): File > Send, Edit > Paste Special and Edit > Object Properties (Windows 98 WordPad). */
+static char sent_file[CN_PATH]; static unsigned sent_count; static int send_result;
+static int fixture_send(void *ctx, const char *file) { (void)ctx; snprintf(sent_file, sizeof(sent_file), "%s", file); sent_count++; return send_result; }
+static int node_contains(const char *path, const char *text)
+{
+    struct node *n = find(path); size_t t = strlen(text);
+    if (!n || n->size < t) return 0;
+    for (size_t i = 0; i + t <= n->size; i++) if (!memcmp(n->data + i, text, t)) return 1;
+    return 0;
+}
+static void test_send(void)
+{
+    reset(); sent_count = 0; send_result = 0;
+    app.send = fixture_send; snprintf(app.send_folder, sizeof(app.send_folder), "/Send");
+    wp_refresh(&app);
+    assert(app.file_items[9].id == M_SEND && !(app.file_items[9].flags & DU_ITEM_DISABLED));
+    /* An untitled document goes as a copy in the Send folder (Rich Text Format, named Document); the document stays as it is. */
+    type("hello world");
+    cmd(M_SEND); assert(sent_count == 1 && !strcmp(sent_file, "/Send/Document.rtf") && file_is("/Send/Document.rtf", "{\\rtf1") && node_contains("/Send/Document.rtf", "hello world"));
+    assert(app.modified && !app.named && !ui.dialog.kind);
+    /* A saved, unchanged document goes as the file it is. */
+    add_file("/Documents/note.txt", "plain", 5); assert(!wp_open_path(&app, "/Documents/note.txt") && !app.modified);
+    cmd(M_SEND); assert(sent_count == 2 && !strcmp(sent_file, "/Documents/note.txt") && !find("/Send/note.txt"));
+    /* A changed one goes as a copy in its own format; the document, its name and its state are untouched. */
+    select_range(5, 5); type("!"); assert(app.modified);
+    cmd(M_SEND); assert(sent_count == 3 && !strcmp(sent_file, "/Send/note.txt") && node_contains("/Send/note.txt", "plain!"));
+    assert(app.modified && !strcmp(app.path, "/Documents/note.txt") && file_is("/Documents/note.txt", "plain") && !node_contains("/Documents/note.txt", "!"));
+    /* A mail failure is reported; so is a session without a Send folder. */
+    send_result = -ENOENT; cmd(M_SEND); assert(sent_count == 4 && dialog_is(D_INFO) && strstr(ui.dialog.text, "could not be sent"));
+    screen("send-failed"); ENTER; send_result = 0;
+    app.send_folder[0] = 0; cmd(M_SEND); assert(sent_count == 4 && dialog_is(D_INFO) && strstr(ui.dialog.text, "cannot be sent")); ENTER;
+    /* Without a mail connection the item is disabled. */
+    app.send = NULL; wp_refresh(&app); assert(app.file_items[9].flags & DU_ITEM_DISABLED); cmd(M_SEND); assert(!ui.dialog.kind && sent_count == 4);
+    puts("PASS fx-gap61 WordPad Send: saved file, copy in the document's format, failure, disabled without mail");
+}
+/* fx-gap61 CD-3 (wired by G3 round 2): the Print dialog's Selection radio prints only the selected part. */
+static void test_print_selection(void)
+{
+    reset(); type("first line\nsecond line\nthird"); printed = 0;
+    select_range(0, 0); cmd(M_PRINT); assert(printed == 1 && !app.print_selection);                   /* nothing selected: no Selection radio */
+    select_range(11, 22); cmd(M_PRINT); assert(printed == 2 && app.print_selection);                   /* "second line" selected */
+    struct cp_request rq = {.page = {612, 792, 0, 72, 72, 72, 72, 1, 0, 0}, .driver = CP_TEXT, .selection = 1};
+    struct cp_doc out; assert(!wp_print_prepare2(&app, &rq, &out));
+    assert(out.plain_bytes == 11 && !memcmp(out.plain, "second line", 11)); cp_doc_free(&out);
+    rq.selection = 0; assert(!wp_print_prepare2(&app, &rq, &out) && out.plain_bytes == 30 && !memcmp(out.plain, "first line\r\nsecond line\r\nthird", 30)); cp_doc_free(&out);
+    rq.selection = 1; rq.driver = CP_POSTSCRIPT; assert(!wp_print_prepare2(&app, &rq, &out) && out.nops >= 1 && out.pages == 1 && out.text_bytes >= 11 && memchr(out.text, 's', out.text_bytes));
+    for (unsigned i = 0; i < out.nops; i++) if (out.ops[i].kind == CP_OP_TEXT) assert(out.ops[i].offset + out.ops[i].length <= out.text_bytes);
+    cp_doc_free(&out);
+    assert(has_text("first line\nsecond line\nthird") && sel_is(11, 22));                              /* the document is untouched */
+    puts("PASS fx-gap61 WordPad Print Selection: radio offered with a selection, only the selected part is prepared");
+}
+static void test_paste_special(void)
+{
+    clip_init(&cstore); du_clip_bind(ctransport, &cstore); cclient = 1;
+    reset(); type("bold plain"); select_range(0, 4); CTRL(0x30); select_range(0, 10); CTRL(0x2e);   /* the Clipboard: Rich Text Format and text */
+    reattach();   /* a new session: only the Clipboard remains */
+    assert(app.edit_items[6].id == M_PASTESPECIAL && !(app.edit_items[6].flags & DU_ITEM_DISABLED));
+    cmd(M_PASTESPECIAL); assert(dialog_is(D_PASTESPECIAL) && app.paste_special.count == 2 && ui.dialog.items[5].count == 2);
+    assert(!strcmp(app.paste_special.rows[0].text[0], "Rich Text Format") && !strcmp(app.paste_special.rows[1].text[0], "Unformatted Text"));
+    assert(strstr(ui.dialog.items[7].text, "fonts and paragraph styles"));
+    ui.dialog.items[5].active = 1; { struct du_event e = {.type = DU_EV_SELECT, .id = 441}; ui.dialog.changed(&ui, &e, &app); }
+    assert(strstr(ui.dialog.items[7].text, "without any formatting"));
+    screen("paste-special");
+    answer(0); assert(!ui.dialog.kind && has_text("bold plain") && !(attr_at(0).flags & WP_BOLD));      /* as plain text: no bold */
+    CTRL(0x2c); assert(!app.doc.len);
+    cmd(M_PASTESPECIAL); answer(0); assert(has_text("bold plain") && (attr_at(0).flags & WP_BOLD) && !(attr_at(5).flags & WP_BOLD));   /* Rich Text: the formatting */
+    CTRL(0x2c); cmd(M_PASTESPECIAL); answer(1); assert(!app.doc.len && !ui.dialog.kind);                  /* Cancel inserts nothing */
+    /* A bitmap on the Clipboard is offered as a picture. */
+    reset(); cclient = 2;
+    { uint32_t px[6] = {0xff0000, 0x00ff00, 0x0000ff, 0xffffff, 0, 0x808080}; void *dib; uint32_t db; assert(!clip_dib_encode(px, 3, 3, 2, &dib, &db));
+      assert(!du_clip_open() && !du_clip_empty() && !du_clip_put(8, dib, db) && !du_clip_close()); free(dib); }
+    cclient = 1; cmd(M_PASTESPECIAL); assert(dialog_is(D_PASTESPECIAL) && app.paste_special.count == 1 && !strcmp(app.paste_special.rows[0].text[0], "Device Independent Bitmap"));
+    answer(0); assert(wp_pic_at(&app.doc, 0) && wp_pic_at(&app.doc, 0)->kind == WP_PIC_DIB);
+    /* An empty Clipboard says so. */
+    reset(); cclient = 2; assert(!du_clip_open() && !du_clip_empty() && !du_clip_close()); cclient = 1; du_clipboard_set("");
+    cmd(M_PASTESPECIAL); assert(dialog_is(D_INFO) && strstr(ui.dialog.text, "Clipboard is empty")); ENTER;
+    du_clip_bind(NULL, NULL); clip_destroy(&cstore);
+    /* Without a desktop clipboard the toolkit's own text is offered. */
+    reset(); du_clipboard_set("zz"); cmd(M_PASTESPECIAL); assert(dialog_is(D_PASTESPECIAL) && app.paste_special.count == 1 && !strcmp(app.paste_special.rows[0].text[0], "Unformatted Text"));
+    answer(0); assert(has_text("zz"));
+    puts("PASS fx-gap61 WordPad Paste Special: formats offered, plain text versus Rich Text, bitmap, empty Clipboard, Cancel");
+}
+static void test_object_properties(void)
+{
+    reset(); app.object_operation = fake_link_operation; app.link_stamp = fake_link_stamp; link_calls = 0; object_failure = 0;
+    type("ab"); { struct wp_pic *p = wp_pic_new(WP_PIC_PNG, png_head, sizeof(png_head)); assert(!wp_insert_pic(&app.doc, 1, p, NULL)); }
+    select_range(0, 0); wp_refresh(&app); assert(app.edit_items[16].id == M_OBJPROPS && (app.edit_items[16].flags & DU_ITEM_DISABLED));
+    cmd(M_OBJPROPS); assert(!ui.dialog.kind);                                                            /* no picture selected: nothing */
+    select_range(1, 1 + WP_PIC_MARK_LEN); assert(!(app.edit_items[16].flags & DU_ITEM_DISABLED));
+    cmd(M_OBJPROPS); assert(dialog_is(D_OBJPROPS) && ui.dialog.items[3].count == 2);                   /* General and View */
+    assert(!strcmp(ui.dialog.items[5].text, "PNG") && !strcmp(ui.dialog.items[7].text, "33 bytes") && !strcmp(ui.dialog.items[9].text, "Contained in this document"));
+    assert(!strcmp(ui.dialog.items[11].text, "100") && !strcmp(ui.dialog.items[13].text, "100") && strstr(ui.dialog.items[15].text, "Original size:"));
+    assert(!ui.dialog.items[5].hidden && ui.dialog.items[11].hidden);
+    screen("object-properties");
+    ui.dialog.items[3].active = 1; { struct du_event e = {.type = DU_EV_SELECT, .index = 1}; ui.dialog.changed(&ui, &e, &app); }
+    assert(ui.dialog.items[5].hidden && !ui.dialog.items[11].hidden && !ui.dialog.items[14].hidden);
+    screen("object-view");
+    /* A scale outside 1..1000 is refused; Reset restores 100; a valid scale is one undoable change. */
+    du_set_text(&ui.dialog.items[11], "0"); answer(0); assert(dialog_is(D_OBJPROPS) && strstr(ui.dialog.text, "whole number"));
+    dialog_click(14); assert(!strcmp(ui.dialog.items[11].text, "100") && !strcmp(ui.dialog.items[13].text, "100"));
+    du_set_text(&ui.dialog.items[11], "50"); du_set_text(&ui.dialog.items[13], "200");
+    unsigned level = app.nundo; int w0, h0; wp_pic_size(wp_pic_at(&app.doc, 1), &w0, &h0);
+    answer(0); assert(!ui.dialog.kind && app.nundo == level + 1);
+    { struct wp_pic *p = wp_pic_at(&app.doc, 1); int w, h; assert(p && p->scalex == 50 && p->scaley == 200); wp_pic_size(p, &w, &h); assert(abs(w - w0 / 2) <= 1 && abs(h - h0 * 2) <= 1); }
+    assert(app.doc.len == 2 + WP_PIC_MARK_LEN);
+    CTRL(0x2c); assert(wp_pic_at(&app.doc, 1)->scalex == 100 && wp_pic_at(&app.doc, 1)->scaley == 100);
+    select_range(1, 1 + WP_PIC_MARK_LEN); cmd(M_OBJPROPS); answer(1); assert(!ui.dialog.kind && wp_pic_at(&app.doc, 1)->scalex == 100);   /* Cancel */
+    /* A linked object has the Link page: source, update option, Update Now. */
+    reset(); app.object_operation = fake_link_operation; app.link_stamp = fake_link_stamp; link_calls = 0; object_failure = 0;
+    add_file("/Documents/chart.bmp", "BM", 2);
+    cmd(M_INSERTOBJ); ui.dialog.items[4].value = 0; ui.dialog.items[6].value = 1;
+    du_set_text(&ui.dialog.items[7], "/Documents/chart.bmp"); ui.dialog.items[8].value = 1; answer(0);
+    assert(wp_pic_at(&app.doc, 0)->objkind == WP_OBJ_LINK);
+    select_range(0, WP_PIC_MARK_LEN); cmd(M_OBJPROPS); assert(dialog_is(D_OBJPROPS) && ui.dialog.items[3].count == 3);
+    assert(strstr(ui.dialog.items[9].text, "C:\\Docs\\chart.bmp") && ui.dialog.items[5].text[0]);      /* Location: the link source */
+    ui.dialog.items[3].active = 2; { struct du_event e = {.type = DU_EV_SELECT, .index = 2}; ui.dialog.changed(&ui, &e, &app); }
+    assert(!ui.dialog.items[19].hidden && strstr(ui.dialog.items[19].text, "C:\\Docs\\chart.bmp") && ui.dialog.items[21].value && !ui.dialog.items[20].value);
+    screen("object-link");
+    dialog_click(22); assert(link_op == WP_OBJECT_UPDATE);
+    unsigned level2 = app.nundo; dialog_click(20); answer(0);
+    assert(!ui.dialog.kind && wp_pic_at(&app.doc, 0)->objkind == WP_OBJ_AUTLINK && app.nundo >= level2 + 1);
+    CTRL(0x2c); assert(wp_pic_at(&app.doc, 0)->objkind == WP_OBJ_LINK);
+    puts("PASS fx-gap61 WordPad Object Properties: General, View scale (limits, Reset, undo), Link page");
 }
 
 static void load_fixture(const char *name, const char *as)
@@ -1500,7 +1627,7 @@ int main(int argc, char **argv)
     test_paragraph_formatting(); test_font_dialog(); test_clipboard(); test_find_replace(); test_files(); test_large_files();
     test_changes_prompts(); test_dialogs_insert_page_menu(); test_preview(); test_ruler_and_layout_ui();
     test_undo_levels(); test_justify_ui(); test_options_units_wrap(); test_ruler_drag(); test_pictures(); test_rich_clipboard(); test_media_embedding(); test_print();
-    test_open_word_write(); test_locale_help_tips();test_object_bridge();test_registered_objects();test_links();test_recent_files();test_toolbar_docking();test_floating_bars();
+    test_open_word_write(); test_locale_help_tips();test_object_bridge();test_registered_objects();test_links();test_recent_files();test_send();test_print_selection();test_paste_special();test_object_properties();test_toolbar_docking();test_floating_bars();
     test_roundtrip_options();
     wp_detach(&app);
     puts("PASS wordpad");

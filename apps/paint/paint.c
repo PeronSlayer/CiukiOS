@@ -52,6 +52,9 @@ static void *callback_host;
 static int (*wallpaper_cb)(void *, const char *, int);
 static void *wallpaper_host;
 static const char *wallpaper_folder;
+static int (*page_cb)(void *, struct paint_page *);   /* Print Preview: the page the printing service would use */
+static int (*send_cb)(void *, const char *);          /* File > Send: mails one file */
+static const char *send_folder;                       /* where the copy of a changed picture is written */
 static void fmt_u32(char *out, u32 n) { sprintf(out, "%u", (unsigned)n); }
 static void no_memory(void);
 static void layout(void);
@@ -1155,6 +1158,10 @@ static const int zooms[5] = { 1, 2, 4, 6, 8 };
 #define OPT_W 52
 #define OPT_H 80
 static int show_tools = 1, show_colors = 1, show_status = 1, show_grid;
+/* fx-gap61 G3 round 2: View > Zoom > Show Thumbnail, View > View Bitmap and File > Print Preview. */
+static int show_thumb, view_bitmap, preview_on;
+static char mru[PAINT_MRU][DU_TEXT_MAX]; static unsigned mru_count;   /* File menu: the recent files, newest first */
+static char mru_label[PAINT_MRU][72];
 static int W, H, tby, optx, opty, cby, sby, vx, vy, vw, vh;
 static int partial_layout;
 static int ptr_x = -1, ptr_y;
@@ -1169,12 +1176,32 @@ static int i2sx(int ix) { return vx + 4 + (ix - scx) * zoom; }
 static int i2sy(int iy) { return vy + 4 + (iy - scy) * zoom; }
 static int s2i(int d, int sc) { return sc + (d >= 0 ? d / zoom : -((zoom - 1 - d) / zoom)); }
 static void to_img(int sx, int sy, int *x, int *y) { *x = s2i(sx - vx - 4, scx); *y = s2i(sy - vy - 4, scy); }
+/* View > Zoom > Show Thumbnail: the whole picture at normal size (reduced to fit when it is larger) in the lower right corner
+ * of the picture area, under a caption. Windows 98 shows it in a small window; the picture area is this window's own surface. */
+#define THUMB_CAP 14
+static void thumb_size(int *pw, int *ph)
+{
+    int mw = imin(160, imax(8, (vw - 16) / 2)), mh = imin(120, imax(8, (vh - 16 - THUMB_CAP) / 2));
+    int w = cv.w, h = cv.h;
+    if (w > mw || h > mh) {
+        if ((long)w * mh > (long)h * mw) { h = imax(1, (int)((long)h * mw / w)); w = mw; }
+        else { w = imax(1, (int)((long)w * mh / h)); h = mh; }
+    }
+    *pw = w; *ph = h;
+}
+static struct du_rect thumb_box(void)
+{
+    int w, h; thumb_size(&w, &h);
+    int ow = imax(w, du_text_width(_("Thumbnail")) + 8) + 4, oh = h + 4 + THUMB_CAP;
+    return (struct du_rect){vx + vw - ow - 8, vy + vh - oh - 8, ow, oh};
+}
 static void flush(void)
 {
     if (dx1>=dx0 && dy1>=dy0) {
         struct du_rect r={vx+4+(dx0-scx)*zoom,vy+4+(dy0-scy)*zoom,
                           (dx1-dx0+1)*zoom,(dy1-dy0+1)*zoom};
         du_invalidate(ui,du_intersection(r,(struct du_rect){vx,vy,vw,vh}));
+        if (show_thumb && zoom>1 && !view_bitmap && !preview_on) du_invalidate(ui,thumb_box());
     }
     dx0=dy0=0; dx1=dy1=-1;
 }
@@ -1574,12 +1601,18 @@ static void tool_up(int x, int y)
 /* Native menus. Scan codes match libdeskui's keymap/accelerator handling. */
 #define ITEM(label, id, key, mod) {label, id, key, mod, 0}
 #define SEP {"", 0, 0, 0, DU_ITEM_SEPARATOR}
-static struct du_menu_item file_items[] = {
+/* fx-gap61 G3 round 2: the Windows 98 File menu (Print Preview, Send, the recent files before Exit). file_base is the fixed
+ * part; mru_sync builds file_items from it and the recent file list. */
+static struct du_menu_item file_base[] = {
     ITEM(NC_("menu:paint-file", "&New"), M_NEW, 0x31, DU_CTRL), ITEM(NC_("menu:paint-file", "&Open..."), M_OPEN, 0x18, DU_CTRL),
     ITEM(NC_("menu:paint-file", "&Save"), M_SAVE, 0x1f, DU_CTRL), ITEM(NC_("menu:paint-file", "Save &As..."), M_SAVEAS, 0, 0), SEP,
-    ITEM(NC_("menu:paint-file", "Page Set&up..."), M_PAGESETUP, 0, 0), ITEM(NC_("menu:paint-file", "&Print..."), M_PRINT, 0x19, DU_CTRL), SEP,
+    ITEM(NC_("menu:paint-file", "Print Pre&view"), M_PREVIEW, 0, 0),
+    ITEM(NC_("menu:paint-file", "Page Set&up..."), M_PAGESETUP, 0, 0), ITEM(NC_("menu:paint-file", "&Print..."), M_PRINT, 0x19, DU_CTRL),
+    ITEM(NC_("menu:paint-file", "Sen&d..."), M_SEND, 0, 0), SEP,
     ITEM(NC_("menu:paint-file", "Set As &Wallpaper (Tiled)"), M_WALL_TILE, 0, 0), ITEM(NC_("menu:paint-file", "Set As Wallpaper (&Centered)"), M_WALL_CENTER, 0, 0), SEP,
     ITEM(NC_("menu:paint-file", "E&xit"), M_EXIT, DU_KEY_F4, DU_ALT) };
+#define FILE_BASE_N (sizeof(file_base) / sizeof(file_base[0]))
+static struct du_menu_item file_items[FILE_BASE_N + PAINT_MRU + 1];
 static struct du_menu_item edit_items[] = {
     ITEM(NC_("menu:paint-edit", "&Undo"), M_UNDO, 0x2c, DU_CTRL), ITEM(NC_("menu:paint-edit", "&Repeat"), M_REDO, 0x15, DU_CTRL), SEP,
     ITEM(NC_("menu:paint-edit", "Cu&t"), M_CUT, 0x2d, DU_CTRL), ITEM(NC_("menu:paint-edit", "&Copy"), M_COPY, 0x2e, DU_CTRL),
@@ -1590,8 +1623,10 @@ static struct du_menu_item view_items[] = {
     ITEM(NC_("menu:paint-view", "&Tool Box"), M_TOOLBOX, 0x14, DU_CTRL), ITEM(NC_("menu:paint-view", "&Colour Box"), M_COLORBOX, 0x26, DU_CTRL),
     ITEM(NC_("menu:paint-view", "&Status Bar"), M_STATUS, 0, 0), SEP, ITEM(NC_("menu:paint-view", "Zoom &In"), M_ZOOMIN, DU_KEY_PGDN, DU_CTRL),
     ITEM(NC_("menu:paint-view", "Zoom &Out"), M_ZOOMOUT, DU_KEY_PGUP, DU_CTRL), ITEM(NC_("menu:paint-view", "&1x (Actual Size)"), M_Z1, 0, 0),
-    ITEM("&2x", M_Z2, 0, 0), ITEM("&4x", M_Z4, 0, 0), ITEM("&6x", M_Z6, 0, 0), ITEM("&8x", M_Z8, 0, 0), SEP, /* l10n-ignore: zoom factors */
-    ITEM(NC_("menu:paint-view", "Show &Grid"), M_GRID, 0x22, DU_CTRL), ITEM(NC_("menu:paint-view", "Text &Font..."), M_FONT, 0, 0) };
+    ITEM("&2x", M_Z2, 0, 0), ITEM("&4x", M_Z4, 0, 0), ITEM("&6x", M_Z6, 0, 0), ITEM("&8x", M_Z8, 0, 0), /* l10n-ignore: zoom factors */
+    ITEM(NC_("menu:paint-view", "&Custom Zoom..."), M_ZOOM_CUSTOM, 0, 0), SEP,
+    ITEM(NC_("menu:paint-view", "Show &Grid"), M_GRID, 0x22, DU_CTRL), ITEM(NC_("menu:paint-view", "Show T&humbnail"), M_THUMB, 0, 0), SEP,
+    ITEM(NC_("menu:paint-view", "View &Bitmap"), M_VIEWBMP, 0x21, DU_CTRL), ITEM(NC_("menu:paint-view", "Text &Font..."), M_FONT, 0, 0) };
 static struct du_menu_item image_items[] = {
     ITEM(NC_("menu:paint-image", "&Flip/Rotate..."), M_FLIP, 0x13, DU_CTRL), ITEM(NC_("menu:paint-image", "&Stretch/Skew..."), M_STRETCH, 0x11, DU_CTRL), ITEM(NC_("menu:paint-image", "&Invert Colours"), M_INVERT, 0x17, DU_CTRL),
     ITEM(NC_("menu:paint-image", "&Attributes..."), M_ATTR, 0x12, DU_CTRL), ITEM(NC_("menu:paint-image", "&Clear Image"), M_CLEARIMG, 0, 0), SEP,
@@ -1604,6 +1639,24 @@ static struct du_menu_item context_items[] = {
     ITEM(NC_("menu:paint-context", "Cu&t"), M_CUT, 0, 0), ITEM(NC_("menu:paint-context", "&Copy"), M_COPY, 0, 0), ITEM(NC_("menu:paint-context", "&Paste"), M_PASTE, 0, 0),
     ITEM(NC_("menu:paint-context", "C&lear Selection"), M_CLEARSEL, 0, 0), ITEM(NC_("menu:paint-context", "Select &All"), M_SELALL, 0, 0), SEP,
     ITEM(NC_("menu:paint-context", "&Flip/Rotate..."), M_FLIP, 0, 0), ITEM(NC_("menu:paint-context", "&Invert Colours"), M_INVERT, 0, 0) };
+/* The File menu: the fixed items, then (when there are any) the recent files between the last separator and Exit. */
+static void mru_sync(void)
+{
+    unsigned n = 0, last = (unsigned)FILE_BASE_N - 1;
+    for (unsigned i = 0; i < last; i++) file_items[n++] = file_base[i];
+    if (mru_count) {
+        for (unsigned i = 0; i < mru_count; i++) {
+            size_t len = strlen(mru[i]);
+            const char *shown = mru[i];
+            if (len > 40) shown = mru[i] + len - 40;               /* the end of a long path, which names the picture */
+            snprintf(mru_label[i], sizeof(mru_label[i]), "&%u %s%s", i + 1, shown == mru[i] ? "" : "...", shown);
+            file_items[n++] = (struct du_menu_item){mru_label[i], (int)(M_RECENT1 + i), 0, 0, 0};
+        }
+        file_items[n++] = (struct du_menu_item){"", 0, 0, 0, DU_ITEM_SEPARATOR};
+    }
+    file_items[n++] = file_base[last];
+    menus[0].count = n;
+}
 /* The tables above hold the English labels; they are translated in place when the window attaches.
  * The pristine labels are kept so that attaching again (or after a language change) starts from English. */
 #define COUNT_OF(a) (sizeof(a) / sizeof((a)[0]))
@@ -1617,9 +1670,10 @@ static void translate_items(struct du_menu_item *items, unsigned count, const ch
 }
 static void translate_menus(void)
 {
-    static const char *file_en[COUNT_OF(file_items)], *edit_en[COUNT_OF(edit_items)], *view_en[COUNT_OF(view_items)], *image_en[COUNT_OF(image_items)],
+    static const char *file_en[COUNT_OF(file_base)], *edit_en[COUNT_OF(edit_items)], *view_en[COUNT_OF(view_items)], *image_en[COUNT_OF(image_items)],
                       *color_en[COUNT_OF(color_items)], *help_en[COUNT_OF(help_items)], *context_en[COUNT_OF(context_items)], *bar_en[COUNT_OF(menus)];
-    translate_items(file_items, COUNT_OF(file_items), "menu:paint-file", file_en);
+    translate_items(file_base, COUNT_OF(file_base), "menu:paint-file", file_en);
+    mru_sync();
     translate_items(edit_items, COUNT_OF(edit_items), "menu:paint-edit", edit_en);
     translate_items(view_items, COUNT_OF(view_items), "menu:paint-view", view_en);
     translate_items(image_items, COUNT_OF(image_items), "menu:paint-image", image_en);
@@ -1643,14 +1697,21 @@ static void update_menus(void)
     for (int i = 0; i < 5; i++) context_items[i].flags = edit_items[i + 3].flags;
     flag(&view_items[0], DU_ITEM_CHECKED, show_tools); flag(&view_items[1], DU_ITEM_CHECKED, show_colors);
     flag(&view_items[2], DU_ITEM_CHECKED, show_status);
-    for (int i = 0; i < 5; i++) flag(&view_items[6 + i], DU_ITEM_CHECKED, zoom == zooms[i]);
-    flag(&view_items[12], DU_ITEM_CHECKED, show_grid); flag(&view_items[12], DU_ITEM_DISABLED, zoom < 4);
+    for (unsigned i = 0; i < COUNT_OF(view_items); i++) {
+        struct du_menu_item *m = &view_items[i];
+        if (m->id >= M_Z1 && m->id <= M_Z8) flag(m, DU_ITEM_CHECKED, zoom == zooms[m->id - M_Z1]);
+        else if (m->id == M_GRID) { flag(m, DU_ITEM_CHECKED, show_grid); flag(m, DU_ITEM_DISABLED, zoom < 4); }
+        else if (m->id == M_THUMB) { flag(m, DU_ITEM_CHECKED, show_thumb); flag(m, DU_ITEM_DISABLED, zoom < 2); }
+        else if (m->id == M_VIEWBMP) flag(m, DU_ITEM_CHECKED, view_bitmap);
+    }
     flag(&image_items[6], DU_ITEM_CHECKED, opaque);
-    for (unsigned i=0;i<sizeof(file_items)/sizeof(file_items[0]);i++) {
+    for (unsigned i=0;i<COUNT_OF(file_items);i++) {
         if (file_items[i].id==M_WALL_TILE || file_items[i].id==M_WALL_CENTER)
             flag(&file_items[i],DU_ITEM_DISABLED,!wallpaper_cb);
         else if (file_items[i].id==M_PRINT || file_items[i].id==M_PAGESETUP)
             flag(&file_items[i],DU_ITEM_DISABLED,!printing_cb);
+        else if (file_items[i].id==M_PREVIEW) flag(&file_items[i],DU_ITEM_DISABLED,!printing_cb || !page_cb);
+        else if (file_items[i].id==M_SEND) flag(&file_items[i],DU_ITEM_DISABLED,!send_cb);
     }
 }
 static void context_menu(int x, int y) { update_menus(); du_popup(ui, context_items, 8, x, y, P_CANVAS); }
@@ -1676,13 +1737,18 @@ static void layout(void)
     canvas->pointer_cursor=cursors[tool];
     canvas->cursor_box=(struct du_rect){vx+4,vy+4,imax(0,imin(cv.w-scx,(vw-4)/zoom))*zoom,
         imax(0,imin(cv.h-scy,(vh-4)/zoom))*zoom};
+    /* View Bitmap and Print Preview take the whole client area below the menu bar: the canvas widget covers it (a click
+     * returns from View Bitmap), every other control is hidden, and the picture tool's cursor box is empty. */
+    int overlay = view_bitmap || preview_on;
+    if (overlay) { canvas->box = (struct du_rect){0, top, W, imax(0, H - top)}; canvas->cursor_box = (struct du_rect){0, 0, 0, 0}; }
     struct du_widget *hs = du_get(ui, P_HSCROLL), *vs = du_get(ui, P_VSCROLL);
     hs->box = (struct du_rect){vx, vy + vh, vw, 16}; hs->vertical = 0;
+    hs->hidden = overlay; vs->hidden = overlay;
     hs->total = cv.w; hs->page = page_w(); hs->value = scx;
     vs->box = (struct du_rect){vx + vw, vy, 16, vh}; vs->vertical = 1;
     vs->total = cv.h; vs->page = page_h(); vs->value = scy;
     struct du_widget *st = du_get(ui, P_STATUS);
-    st->box = (struct du_rect){0, sby, W, SB_H}; st->hidden = !show_status;
+    st->box = (struct du_rect){0, sby, W, SB_H}; st->hidden = !show_status || overlay;
     st->panels[0] = imax(1, W - 212); st->panels[1] = 104;
     char hint[100], position[32] = "", size[40];
     snprintf(hint, sizeof(hint), "%s", status[0] ? status : tool==T_SELECT && free_select ?
@@ -1694,13 +1760,19 @@ static void layout(void)
     if (strcmp(st->text,status_text)) { du_set_text(st,status_text); if (!st->hidden) du_invalidate(ui,st->box); }
     for (int i = 0; i < NTOOLS; i++) {
         struct du_widget *w = du_get(ui, P_TOOL + i);
-        w->hidden = !show_tools; w->box = (struct du_rect){4 + (i & 1) * 26, top + 4 + (i >> 1) * 26, 25, 25};
+        w->hidden = !show_tools || overlay; w->box = (struct du_rect){4 + (i & 1) * 26, top + 4 + (i >> 1) * 26, 25, 25};
     }
     struct du_widget *opt = du_get(ui, P_OPTIONS);
-    opt->hidden = !show_tools; opt->box = (struct du_rect){optx, opty, OPT_W, OPT_H};
+    opt->hidden = !show_tools || overlay; opt->box = (struct du_rect){optx, opty, OPT_W, OPT_H};
     for (int i = 0; i < NSWATCH; i++) {
         struct du_widget *w = du_get(ui, P_SWATCH + i);
-        w->hidden = !show_colors; w->box = (struct du_rect){50 + (i % 14) * 17, cby + 6 + (i / 14) * 18, 16, 16};
+        w->hidden = !show_colors || overlay; w->box = (struct du_rect){50 + (i % 14) * 17, cby + 6 + (i / 14) * 18, 16, 16};
+    }
+    /* Print Preview's buttons (Windows 98: Print, Page Setup and Close of the preview toolbar). */
+    static const int pv_x[3] = {6, 96, 220}, pv_w[3] = {84, 118, 80};
+    for (int i = 0; i < 3; i++) {
+        struct du_widget *w = du_get(ui, P_PREVIEW + i);
+        w->hidden = !preview_on; w->box = (struct du_rect){pv_x[i], top + 3, pv_w[i], 24};
     }
     update_menus();
     if (!partial_layout) ui->dirty=1;
@@ -1921,9 +1993,125 @@ static struct du_rect paint_caret(struct du_ui *u,const struct du_widget *w,void
     int x,y;text_position((int)text_edit.cursor,&x,&y);
     return du_intersection(w->cursor_box,(struct du_rect){i2sx(x),i2sy(y),imax(1,zoom),16*text_scale*zoom});
 }
+/* View > View Bitmap: the picture at normal size from its top left corner over the whole client area, nothing else. */
+static void view_bitmap_render(struct du_ui *u)
+{
+    struct du_canvas *c = &u->canvas;
+    struct du_rect all = {0, 20, W, imax(0, H - 20)}, r = du_intersection(c->clip, all);
+    if (r.w <= 0 || r.h <= 0) return;
+    du_fill(c, r, DU_SHADOW);
+    for (int y = r.y; y < r.y + r.h; y++) {
+        int sy = y - all.y;
+        if (sy >= cv.h) break;
+        uint32_t *dst = c->pixels + (size_t)y * c->width;
+        for (int x = r.x; x < r.x + r.w && x < cv.w; x++) dst[x] = rgb(pixel(x, sy));
+    }
+}
+/* File > Print Preview: the page as the printing service lays it out (libprint cp_submit_image: the picture fitted to the
+ * printable area, aspect kept, from the top left margin). The page comes from the host (the default printer's paper and
+ * margins, or what Page Setup changed). */
+#define PV_BAR 30
+static const char *pv_text[3]; static int pv_down = -1;   /* the toolbar buttons' labels (translated at attach); the one held down */
+static void pv_button(struct du_canvas *c, int i)
+{
+    struct du_rect b = du_get(ui, P_PREVIEW + i)->box;
+    if (du_intersection(c->clip, b).w <= 0) return;
+    du_raised(c, b, pv_down == i, 0);
+    char label[48]; size_t n = 0;
+    for (const char *t = pv_text[i]; *t && n + 1 < sizeof(label); t++) if (*t != '&') label[n++] = *t;
+    label[n] = 0;
+    du_text(c, b.x + (b.w - du_text_width(label)) / 2 + (pv_down == i), b.y + 4 + (pv_down == i), label, DU_INK);
+}
+static int preview_page(struct paint_page *pg)
+{
+    memset(pg, 0, sizeof(*pg));
+    if (page_cb && !page_cb(callback_host, pg) && pg->width >= 72 && pg->height >= 72 &&
+        pg->left + pg->right < pg->width && pg->top + pg->bottom < pg->height) return 0;
+    *pg = (struct paint_page){612, 792, 0, 72, 72, 72, 72};   /* Letter, one inch margins */
+    return 1;
+}
+static void preview_render(struct du_ui *u)
+{
+    struct du_canvas *c = &u->canvas;
+    struct du_rect all = {0, 20, W, imax(0, H - 20)};
+    struct du_rect clip = du_intersection(c->clip, all);
+    if (clip.w <= 0 || clip.h <= 0) return;
+    du_fill(c, clip, DU_SHADOW);
+    struct du_rect bar = {0, 20, W, PV_BAR};
+    du_fill(c, du_intersection(clip, bar), DU_FACE);
+    du_fill(c, du_intersection(clip, (struct du_rect){0, 20 + PV_BAR - 1, W, 1}), DU_SHADOW);
+    for (int i = 0; i < 3; i++) pv_button(c, i);
+    struct paint_page pg; preview_page(&pg);
+    struct du_rect area = {12, 20 + PV_BAR + 10, imax(8, W - 24), imax(8, H - 20 - PV_BAR - 10 - SB_H - 10)};
+    long pw = pg.width, ph = pg.height;
+    int w, h;
+    if (pw * area.h > ph * area.w) { w = area.w; h = (int)(ph * area.w / pw); } else { h = area.h; w = (int)(pw * area.h / ph); }
+    w = imax(w, 8); h = imax(h, 8);
+    struct du_rect paper = {area.x + (area.w - w) / 2, area.y + (area.h - h) / 2, w, h};
+    du_fill(c, du_intersection(clip, (struct du_rect){paper.x + 3, paper.y + 3, w, h}), DU_INK);   /* the page's shadow */
+    du_fill(c, du_intersection(clip, paper), WHITE);
+    du_outline(c, paper, DU_INK);
+    long dw = (long)pg.width - pg.left - pg.right, dh = (long)pg.height - pg.top - pg.bottom;
+    if (dw > 0 && dh > 0 && cv.w > 0 && cv.h > 0) {
+        if (dw * cv.h > dh * cv.w) dw = dh * cv.w / cv.h; else dh = dw * cv.h / cv.w;
+        struct du_rect pic = {paper.x + (int)((long)pg.left * w / pw), paper.y + (int)((long)pg.top * h / ph),
+                              imax(1, (int)(dw * w / pw)), imax(1, (int)(dh * h / ph))};
+        struct du_rect r = du_intersection(du_intersection(clip, paper), pic);
+        for (int y = r.y; y < r.y + r.h; y++) {
+            uint32_t *dst = c->pixels + (size_t)y * c->width;
+            int sy = (int)((long)(y - pic.y) * cv.h / pic.h);
+            for (int x = r.x; x < r.x + r.w; x++) dst[x] = rgb(pixel((int)((long)(x - pic.x) * cv.w / pic.w), sy));
+        }
+    }
+    struct du_rect strip = {0, H - SB_H, W, SB_H};
+    du_fill(c, du_intersection(clip, strip), DU_FACE);
+    du_fill(c, du_intersection(clip, (struct du_rect){0, H - SB_H, W, 1}), DU_HILITE);
+    char text[64]; snprintf(text, sizeof(text), "%s", _("Page 1 of 1"));
+    if (du_intersection(clip, strip).h > 0) du_text(c, 6, H - SB_H + 3, text, DU_INK);
+}
+/* View > Zoom > Show Thumbnail, drawn over the lower right corner of the picture area while the picture is magnified. */
+static void thumbnail_render(struct du_canvas *c)
+{
+    struct du_rect o = thumb_box();
+    if (!show_thumb || zoom < 2 || du_intersection(c->clip, o).w <= 0) return;
+    du_fill(c, o, DU_FACE);
+    du_edge(c, o, DU_RAISED);
+    struct du_rect cap = {o.x + 2, o.y + 2, o.w - 4, THUMB_CAP};
+    du_fill(c, cap, DU_SELECT);
+    du_text(c, cap.x + 3, cap.y, _("Thumbnail"), DU_SELECT_INK);
+    int w, h; thumb_size(&w, &h);
+    struct du_rect pic = {o.x + 2 + (o.w - 4 - w) / 2, o.y + 2 + THUMB_CAP, w, h};
+    struct du_rect r = du_intersection(c->clip, pic);
+    for (int y = r.y; y < r.y + r.h; y++) {
+        uint32_t *dst = c->pixels + (size_t)y * c->width;
+        int sy = (int)((long)(y - pic.y) * cv.h / h);
+        for (int x = r.x; x < r.x + r.w; x++) dst[x] = rgb(pixel((int)((long)(x - pic.x) * cv.w / w), sy));
+    }
+    /* The part of the picture the editor shows now. */
+    struct du_rect view = {pic.x + (int)((long)scx * w / cv.w), pic.y + (int)((long)scy * h / cv.h),
+                           imax(2, (int)((long)imin(page_w(), cv.w) * w / cv.w)), imax(2, (int)((long)imin(page_h(), cv.h) * h / cv.h))};
+    view = du_intersection(view, pic);
+    if (view.w > 0 && view.h > 0 && du_intersection(c->clip, o).w > 0) du_outline(c, view, DU_SELECT);
+}
+/* A click in the thumbnail centres the editor on that place of the picture. */
+static int thumbnail_click(int sx, int sy)
+{
+    struct du_rect o = thumb_box();
+    if (!show_thumb || zoom < 2 || !du_contains(o, sx, sy)) return 0;
+    int w, h; thumb_size(&w, &h);
+    int px = o.x + 2 + (o.w - 4 - w) / 2, py = o.y + 2 + THUMB_CAP;
+    if (sy < py) return 1;   /* the caption */
+    int ix = (int)((long)(sx - px) * cv.w / imax(1, w)), iy = (int)((long)(sy - py) * cv.h / imax(1, h));
+    int ox = scx, oy = scy;
+    scx = ix - page_w() / 2; scy = iy - page_h() / 2; clamp_scroll();
+    scroll_canvas(ox, oy);
+    return 1;
+}
 static void render(struct du_ui *u, void *arg)
 {
     (void)arg; struct du_canvas *c = &u->canvas; struct du_rect saved = c->clip;
+    if (view_bitmap) { view_bitmap_render(u); return; }
+    if (preview_on) { preview_render(u); return; }
     c->clip = du_intersection(saved, (struct du_rect){vx,vy,vw,vh});
     du_fill(c, c->clip, DU_SHADOW);
     int cols = imax(0, imin(cv.w - scx, (vw - 4) / zoom));
@@ -1969,6 +2157,7 @@ static void render(struct du_ui *u, void *arg)
         }
     }
     footprint();
+    thumbnail_render(c);
     c->clip = saved;
     du_outline(c, (struct du_rect){vx - 1,vy - 1,vw + 17,vh + 17}, DU_SHADOW);
     if (show_tools && saved.x<TB_W && saved.x+saved.w>0 && saved.y<imax(vy+vh+17,opty+OPT_H) && saved.y+saved.h>tby) {
@@ -1995,9 +2184,11 @@ static void render(struct du_ui *u, void *arg)
 }
 
 /* Modal controls on libdeskui. The accept hook reads values before release. */
-enum { D_CHANGES=500, D_OPEN, D_SAVE, D_OVERWRITE, D_FORMAT, D_ATTR, D_FLIP, D_FONT, D_STRETCH, D_COLOURS, D_SETTINGS, D_COPYTO, D_PASTEFROM };
-enum { A_NONE, A_NEW, A_OPEN, A_EXIT, A_DROP };
+enum { D_CHANGES=500, D_OPEN, D_SAVE, D_OVERWRITE, D_FORMAT, D_ATTR, D_FLIP, D_FONT, D_STRETCH, D_COLOURS, D_SETTINGS, D_COPYTO, D_PASTEFROM, D_ZOOM };
+enum { A_NONE, A_NEW, A_OPEN, A_EXIT, A_DROP, A_RECENT };
 static char dropped_path[DU_TEXT_MAX];   /* fx-19: a picture dropped on the window */
+static char recent_path[DU_TEXT_MAX];    /* File > recent file: the entry chosen, kept while the unsaved-changes question is open */
+static int candidate_zoom;
 static int pending, closing, candidate_w, candidate_h, candidate_transform;
 static enum paint_format save_format = PAINT_BMP24, candidate_format;
 static char pending_path[DU_TEXT_MAX];
@@ -2012,12 +2203,14 @@ static char settings_path[PAINT_PATH_MAX];
 /* Explicit byte layout, independent of host endianness or struct padding. */
 #define SETTINGS_BYTES (9 + (NSWATCH + 16) * 3)
 #define LEGACY_SETTINGS_BYTES (9 + LEGACY_COLORS * 3 + NSWATCH + 16 * 3)
+static void mru_load(void);
 int paint_settings_load(const char *file)
 {
     if (!ui || !file) return -EINVAL;
     if (strlen(file)>=sizeof(settings_path)) return -ENAMETOOLONG;
     if (dirty || op_open || path[0]) return -EBUSY;
     strcpy(settings_path,file);
+    mru_load();
     FILE *f=fopen(file,"rb"); if (!f) return -errno;
     u8 data[LEGACY_SETTINGS_BYTES];
     size_t n=fread(data,1,sizeof(data),f);
@@ -2069,6 +2262,56 @@ static int settings_save(void)
     if (!r && rename(temp,settings_path)) r=-errno;
     if (r) unlink(temp);
     return r;
+}
+/* File > recent files: MFC's CRecentFileList (four entries, newest first; a reopened file moves to the top). They are kept
+ * with the program settings, one absolute path per line in "<settings file>.recent" (the settings file itself is a fixed
+ * binary record), so a profile without settings keeps the list for the session only. */
+static int mru_file(char *out, size_t cap)
+{
+    int n=settings_path[0] ? snprintf(out,cap,"%s.recent",settings_path) : -1;
+    return n>0 && (size_t)n<cap ? 0 : -1;
+}
+static void mru_save(void)
+{
+    char file[PAINT_PATH_MAX+16]; if (mru_file(file,sizeof(file))) return;
+    char temp[PAINT_PATH_MAX+32]; snprintf(temp,sizeof(temp),"%s.tmp",file);
+    FILE *f=fopen(temp,"wb"); if (!f) return;
+    int bad=0;
+    for (unsigned i=0;i<mru_count && !bad;i++) bad=fprintf(f,"%s\n",mru[i])<0;
+    if (fclose(f)) bad=1;
+    if (bad || rename(temp,file)) unlink(temp);
+}
+static void mru_load(void)
+{
+    char file[PAINT_PATH_MAX+16]; mru_count=0; memset(mru,0,sizeof(mru));
+    if (mru_file(file,sizeof(file))) { mru_sync(); return; }
+    FILE *f=fopen(file,"rb");
+    char line[DU_TEXT_MAX+2];
+    while (f && mru_count<PAINT_MRU && fgets(line,sizeof(line),f)) {
+        size_t n=strlen(line); while (n && (line[n-1]=='\n' || line[n-1]=='\r')) line[--n]=0;
+        if (n && n<DU_TEXT_MAX && line[0]=='/') snprintf(mru[mru_count++],sizeof(mru[0]),"%s",line);
+    }
+    if (f) fclose(f);
+    mru_sync();
+}
+static void mru_remove(const char *file)
+{
+    for (unsigned i=0;i<mru_count;i++) if (!strcmp(mru[i],file)) {
+        memmove(mru[i],mru[i+1],(size_t)(mru_count-i-1)*sizeof(mru[0])); mru_count--; i--;
+    }
+    mru_sync(); mru_save();
+}
+static void mru_add(const char *file)
+{
+    if (!file[0] || file[0]!='/' || strlen(file)>=DU_TEXT_MAX) return;
+    char keep[DU_TEXT_MAX]; snprintf(keep,sizeof(keep),"%s",file);
+    for (unsigned i=0;i<mru_count;i++) if (!strcmp(mru[i],keep)) {
+        memmove(mru[i],mru[i+1],(size_t)(mru_count-i-1)*sizeof(mru[0])); mru_count--; i--;
+    }
+    if (mru_count==PAINT_MRU) mru_count--;
+    memmove(mru[1],mru[0],(size_t)mru_count*sizeof(mru[0]));
+    snprintf(mru[0],sizeof(mru[0]),"%s",keep); mru_count++;
+    mru_sync(); mru_save();
 }
 static const char *format_ext(enum paint_format f)
 { return f==PAINT_PNG ? ".png" : f==PAINT_GIF ? ".gif" : f==PAINT_JPEG ? ".jpg" : ".bmp"; }
@@ -2147,6 +2390,8 @@ static int accept_controls(struct du_ui *u, int button, void *arg)
         if (candidate_format==PAINT_JPEG && !integer(d->items[8].text,1,100,&candidate_quality)) {
             du_set_text(&d->items[7],_("JPEG quality must be 1-100:")); d->focus=8; return 1;
         }
+    } else if (d->id==D_ZOOM) {
+        for (int i=0;i<5;i++) if (d->items[3+i].value) candidate_zoom=zooms[i];
     } else if (d->id==D_FONT) {
         candidate_font=d->items[2].active; candidate_scale=number(d->items[4].text,4);
         candidate_bold=d->items[5].value;
@@ -2202,6 +2447,18 @@ static void format_dialog(void)
     control(7,DU_LABEL,_("JPEG &quality (1-100):"),20,180,218,22);
     control(8,DU_EDIT,quality,248,180,60,22);
     ui->dialog.accept=accept_controls;
+}
+/* View > Zoom > Custom: Windows 98's Custom Zoom box (Current zoom; 100%, 200%, 400%, 600%, 800%). */
+static void zoom_dialog(void)
+{
+    custom_dialog(D_ZOOM,_("Custom Zoom"),240,214);
+    char text[48]; snprintf(text,sizeof(text),_("Current zoom: %d%%"),zoom*100);
+    control(2,DU_LABEL,text,16,36,208,20);
+    for (int i=0;i<5;i++) {
+        char label[8]; snprintf(label,sizeof(label),"%d%%",zooms[i]*100);   /* l10n-ignore: zoom percentages */
+        control(3+(unsigned)i,DU_RADIO,label,44,60+i*22,120,20)->value=zooms[i]==zoom;
+    }
+    candidate_zoom=zoom; ui->dialog.accept=accept_controls;
 }
 static void font_dialog(void)
 {
@@ -2273,6 +2530,11 @@ static void run_pending(void)
     else if (action==A_OPEN) file_dialog(0);
     else if (action==A_EXIT) { closing=1; if (quit_cb) quit_cb(callback_host); }
     else if (action==A_DROP) error_message(paint_open(dropped_path));
+    else if (action==A_RECENT) {
+        int r=paint_open(recent_path);
+        if (r && r!=-ENOMEM) mru_remove(recent_path);   /* MFC CWinApp::OnOpenRecentFile: a file that cannot be opened leaves the list */
+        error_message(r);
+    }
 }
 static void ask_then(int action)
 {
@@ -2330,6 +2592,29 @@ static void set_wallpaper(int mode)
 }
 void paint_wallpaper_callback(int (*set)(void *, const char *, int), void *host, const char *folder)
 { wallpaper_cb=set; wallpaper_host=host; wallpaper_folder=folder; }
+/* File > Send (Windows 98 Paint: MAPISendDocuments): the unchanged saved picture is sent as it is; otherwise a copy of the
+ * picture as it is now is written in the Send folder, named like the picture (Untitled when it has no name), and sent. */
+static void send_picture(void)
+{
+    if (!send_cb) return;
+    finish_pending(); drop_selection();
+    char copy[PAINT_PATH_MAX]; const char *file=NULL;
+    if (path[0] && !dirty && !op_open && strlen(path)<=150) file=path;
+    else {
+        if (!send_folder) { message(_("The picture cannot be sent from this session.")); return; }
+        char name[DU_TEXT_MAX]; const char *base=strrchr(path,'/'); snprintf(name,sizeof(name),"%s",path[0] ? (base ? base+1 : path) : "Untitled");   /* l10n-ignore: file name */
+        char *dot=strrchr(name,'.'); if (dot && dot!=name) *dot=0;
+        int n=snprintf(copy,sizeof(copy),"%s/%.100s%s",send_folder,name,format_ext(save_format));
+        if (n<0 || (size_t)n>=sizeof(copy) || n>150) { error_message(-ENAMETOOLONG); return; }
+        int r=paint_write_image_quality(copy,save_format,&cv,jpeg_quality);
+        if (r) { error_message(r); return; }
+        file=copy;
+    }
+    int r=send_cb(callback_host,file);
+    if (r) { char text[160]; snprintf(text,sizeof(text),_("The picture could not be sent: %s"),ciuki_strerror(-r)); message(text); }
+}
+void paint_page_callback(int (*page)(void *, struct paint_page *)) { page_cb=page; update_menus(); }
+void paint_send_callback(int (*send)(void *, const char *), const char *folder) { send_cb=send; send_folder=folder; update_menus(); }
 static void do_save(const char *p)
 {
     int r=paint_save(p,save_format);
@@ -2379,6 +2664,7 @@ static void dialog_result(const struct du_event *e)
     else if (e->id==D_SETTINGS) file_dialog(1);
     else if (e->id==D_ATTR && !e->index) { if (candidate_w!=cv.w || candidate_h!=cv.h) resize_canvas(candidate_w,candidate_h); }
     else if (e->id==D_FLIP && !e->index) transform(candidate_transform);
+    else if (e->id==D_ZOOM && !e->index) set_zoom(candidate_zoom,scx+page_w()/2,scy+page_h()/2);
     else if (e->id==D_STRETCH && !e->index) stretch_skew_apply();
     else if (e->id==D_COLOURS) {
         uint32_t color;
@@ -2392,8 +2678,12 @@ static void dialog_result(const struct du_event *e)
     }
     layout();
 }
+static void send_picture(void);
 void paint_command(int id)
 {
+    /* View Bitmap and Print Preview give way to any other command; Print, Page Setup and Send work from the preview. */
+    if (view_bitmap && id!=M_VIEWBMP) view_bitmap=0;
+    if (preview_on && id!=M_PREVIEW && id!=M_PRINT && id!=M_PAGESETUP && id!=M_SEND && id!=M_HELP && id!=M_ABOUT) preview_on=0;
     /* Edit accelerators belong to the text field while text is being typed. */
     if (text_on && (id==M_CUT || id==M_COPY || id==M_PASTE || id==M_SELALL || id==M_CLEARSEL)) {
         unsigned code=id==M_CUT?0x2d:id==M_COPY?0x2e:id==M_PASTE?0x2f:id==M_SELALL?0x1e:DU_KEY_DELETE;
@@ -2406,6 +2696,11 @@ void paint_command(int id)
     case M_SAVEAS: finish_pending(); drop_selection(); format_dialog(); break;
     case M_PAGESETUP: case M_PRINT:
         finish_pending(); if (printing_cb) printing_cb(callback_host,id==M_PAGESETUP); break;
+    case M_PREVIEW: if (printing_cb && page_cb) { finish_pending(); drop_selection(); view_bitmap=0; preview_on=!preview_on; } break;
+    case M_SEND: send_picture(); break;
+    case M_RECENT1: case M_RECENT2: case M_RECENT3: case M_RECENT4:
+        if ((unsigned)(id-M_RECENT1)<mru_count) { snprintf(recent_path,sizeof(recent_path),"%s",mru[id-M_RECENT1]); ask_then(A_RECENT); }
+        break;
     case M_EXIT: ask_then(A_EXIT); break;
     case M_UNDO: undo(0); break; case M_REDO: undo(1); break;
     case M_CUT: if (sel_on && copy_selection()) clear_selection(); break;
@@ -2419,6 +2714,9 @@ void paint_command(int id)
     case M_ZOOMIN: case M_ZOOMOUT: set_zoom(zoom_step(id==M_ZOOMIN?1:-1),scx+page_w()/2,scy+page_h()/2); break;
     case M_Z1: case M_Z2: case M_Z4: case M_Z6: case M_Z8: set_zoom(zooms[id-M_Z1],scx+page_w()/2,scy+page_h()/2); break;
     case M_GRID: if (zoom>=4) show_grid=!show_grid; break;
+    case M_ZOOM_CUSTOM: zoom_dialog(); break;
+    case M_THUMB: if (zoom>=2) show_thumb=!show_thumb; break;
+    case M_VIEWBMP: finish_pending(); drop_selection(); preview_on=0; view_bitmap=!view_bitmap; break;
     case M_FONT: font_dialog(); break; case M_FLIP: finish_pending(); flip_dialog(); break;
     case M_STRETCH: finish_pending(); stretch_dialog(); break;
     case M_COLOURS: finish_pending(); colours_dialog(); break;
@@ -2522,6 +2820,26 @@ static void event(struct du_ui *u, const struct du_event *e, void *arg)
         return;
     }
     if (e->type==DU_EV_ACTIVATE) { paint_command(e->id); return; }
+    /* View Bitmap ends with any key or a click; the Print Preview keys are Esc (close) and Enter (print). */
+    if (view_bitmap) {
+        int modifier=e->key==DU_KEY_LCTRL || e->key==DU_KEY_RCTRL || e->key==DU_KEY_LSHIFT || e->key==DU_KEY_RSHIFT || e->key==DU_KEY_LALT || e->key==DU_KEY_RALT || e->key==DU_KEY_CAPS;
+        if ((e->type==DU_EV_KEY && !modifier) || (e->type==DU_EV_POINTER && e->index==DU_POINTER_DOWN)) { view_bitmap=0; layout(); }
+        return;
+    }
+    if (preview_on) {
+        if (e->type==DU_EV_POINTER && e->id>=P_PREVIEW && e->id<P_PREVIEW+3) {   /* the toolbar buttons: Print, Page Setup, Close */
+            int i=e->id-P_PREVIEW; struct du_rect b=du_get(u,e->id)->box;
+            if (e->index==DU_POINTER_DOWN) { pv_down=i; du_invalidate(u,b); }
+            else if (e->index==DU_POINTER_UP || e->index==DU_POINTER_CANCEL) {
+                int hit=e->index==DU_POINTER_UP && pv_down==i && du_contains(b,e->x,e->y);
+                pv_down=-1; du_invalidate(u,b);
+                if (hit) paint_command(i==0 ? M_PRINT : i==1 ? M_PAGESETUP : M_PREVIEW);
+            }
+        }
+        else if (e->type==DU_EV_KEY && e->key==DU_KEY_ESC) paint_command(M_PREVIEW);
+        else if (e->type==DU_EV_KEY && e->key==DU_KEY_ENTER && !u->dialog.kind) paint_command(M_PRINT);
+        return;
+    }
     if (e->type==DU_EV_CHANGE && (e->id==P_HSCROLL || e->id==P_VSCROLL)) {
         int ox=scx,oy=scy;
         if (e->id==P_HSCROLL) scx=e->index; else scy=e->index;
@@ -2550,6 +2868,7 @@ static void event(struct du_ui *u, const struct du_event *e, void *arg)
     }
     if (e->id==P_OPTIONS) { if (e->index==DU_POINTER_DOWN) { option_click(e->x,e->y); layout(); } return; }
     if (e->id!=P_CANVAS) return;
+    if (e->index==DU_POINTER_DOWN && !drag && thumbnail_click(e->x,e->y)) { partial_layout=1; layout(); partial_layout=0; return; }
     int old_x=ptr_x,old_y=ptr_y;
     if (e->index==DU_POINTER_MOVE && u->capture<0 && !du_contains(du_get(u,P_CANVAS)->box,e->x,e->y)) {
         /* Erase the departing preview while retaining the last image
@@ -2605,6 +2924,7 @@ int paint_attach(struct du_ui *u)
     line_w=pen_size=1; fill_style=0; brush_kind=PEN_ROUND; brush_size=eraser_size=air_size=1;
     text_scale=1; text_bold=0; opaque=1; font_file[0]=0;
     show_tools=show_colors=show_status=1; show_grid=0; ptr_x=-1;
+    show_thumb=view_bitmap=preview_on=0; mru_count=0; page_cb=NULL; send_cb=NULL; send_folder=NULL;
     pending=closing=text_drag=drag=drag_mode=curve_stage=npt=0;
     save_format=PAINT_BMP24; status[0]=0; seed=12345;
     memset(slot_of,0,sizeof(slot_of)); nslots=op_open=undo_kind=undone=dirty=0;
@@ -2623,6 +2943,14 @@ int paint_attach(struct du_ui *u)
     for (int i=0;i<NTOOLS;i++) if (!du_add(u,DU_CANVAS,P_TOOL+i,(struct du_rect){0,0,1,1},_(tool_names[i]))) goto full;
     for (int i=0;i<NSWATCH;i++) if (!du_add(u,DU_CANVAS,P_SWATCH+i,(struct du_rect){0,0,1,1},"")) goto full;
     if (!du_add(u,DU_CANVAS,P_OPTIONS,(struct du_rect){0,0,1,1},"")) goto full;
+    static const char *const preview_labels[3]={NC_("button:paint-preview", "&Print..."),NC_("button:paint-preview", "Page Set&up..."),NC_("button:paint-preview", "&Close")};
+    for (int i=0;i<3;i++) {
+        pv_text[i]=C_("button:paint-preview",preview_labels[i]);
+        struct du_widget *b=du_add(u,DU_CANVAS,P_PREVIEW+i,(struct du_rect){0,0,1,1},"");
+        if (!b) goto full;
+        b->hidden=1;
+    }
+    pv_down=-1;
     layout(); du_focus(u,P_CANVAS); update_title(); return 0;
 full:
     paint_detach(); return -ENOSPC;
@@ -2639,12 +2967,14 @@ void paint_detach(void)
     ui->event=NULL; ui->paint=NULL; ui->text_caret=NULL; ui->layout=NULL; ui->menus=NULL; ui->menu_count=ui->count=0;
     ui=NULL; quit_cb=NULL; decline_cb=NULL; printing_cb=NULL; title_cb=NULL; callback_host=NULL; text=NULL;
     ui=NULL; quit_cb=NULL; decline_cb=NULL; title_cb=NULL; callback_host=NULL; wallpaper_cb=NULL; wallpaper_folder=NULL; text=NULL;
+    page_cb=NULL; send_cb=NULL; send_folder=NULL; view_bitmap=preview_on=0;
 }
 static int install_image(const char *p, struct paint_image next)
 {
     finish_pending(); drop_selection(); drop_undo(); pool_free(); img_free(&cv);
     image_revision++; cv=next; snprintf(path,sizeof(path),"%s",p); dirty=0; scx=scy=0;
     save_format=PAINT_BMP24; format_of(strrchr(p,'.'),&save_format);
+    mru_add(path);
     update_title(); layout(); return 0;
 }
 static struct { struct du_job job; struct paint_image image; char path[PAINT_PATH_MAX]; int error; uint64_t revision; } opening;
@@ -2681,7 +3011,7 @@ int paint_save(const char *p, enum paint_format format)
     char name[DU_TEXT_MAX]; snprintf(name,sizeof(name),"%s",p);
     finish_pending(); drop_selection();
     int r=paint_write_image_quality(name,format,&cv,jpeg_quality);
-    if (!r) { snprintf(path,sizeof(path),"%s",name); save_format=format; dirty=0; update_title(); layout(); }
+    if (!r) { snprintf(path,sizeof(path),"%s",name); save_format=format; dirty=0; mru_add(path); update_title(); layout(); }
     return r;
 }
 int paint_request_close(void)

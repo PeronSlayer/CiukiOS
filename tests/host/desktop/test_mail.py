@@ -51,6 +51,7 @@ RENDERS = {
     "mail-inbox.xrgb": "475260e3b19d88dd354710de74e05d4bf2cc815d5f104ac951c38033ce4ddc5c",
     "mail-compose.xrgb": "55ddfd97c015963b354a5aafed6c6cca6d0553d93dfe41ebbad6a07d683dcdec",
     "mail-compose-new.xrgb": "45c027b39b35a2c711bfff1780ab24a4acd43596da0ee5d8cd7ed759e953f50e",
+    "mail-compose-send.xrgb": "2888400e2fe747c830755c73f56fa7cbd1e05d9593ccfb71bad188038af72e7d",   # fx-gap61 G3 round 2: File > Send of Paint/WordPad, reviewed
     "mail-addressbook.xrgb": "9a251756ecb1cfb6919ffaa9aacfd3a051c3a19f9e0fce95fcef65dff0afd6af",
     "mail-group.xrgb": "6bf9a848c0aa843bcdf5bc69ab83fbfceed250e04e46614c1d5dfc0c9e80f9ea",
     "mail-contact.xrgb": "571273c8af6e40cd313462acefaeab9035a0edd72fc1c22d73f3a01b1e1a2597",

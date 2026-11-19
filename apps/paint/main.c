@@ -5,6 +5,7 @@
 #include "../accessories/acc.h"
 #include "../libprint/dialog.h"
 #include "../accessories/wallpaper.h"
+#include "../accessories/send.h"
 #include "../desktop/profile.h"
 #include "../desktop/personal_dir.h"
 #include "../desktop/personal_adopt.h"
@@ -12,7 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-struct paint_main { struct du_window window; struct du_ui ui; struct cp_ui printing; void (*event)(struct du_ui *,const struct du_event *,void *); const char *path; char wallpaper_dir[192]; };
+struct paint_main { struct du_window window; struct du_ui ui; struct cp_ui printing; void (*event)(struct du_ui *,const struct du_event *,void *); const char *path; char wallpaper_dir[192], send_dir[192]; struct cp_page default_page; int default_loaded; };
 static void print_request(void *arg,int setup)
 {
     struct paint_main *m=arg;
@@ -24,6 +25,32 @@ static void print_request(void *arg,int setup)
     for (int y=0;y<s.height;y++) for (int x=0;x<s.width;x++) pixels[(size_t)y*s.width+x]=paint_pixel(x,y);
     cp_ui_image(&m->printing,&m->ui,paint_path()[0]?acc_basename(paint_path()):_("Untitled - CiukPaint"),pixels,(unsigned)s.width,(unsigned)s.height);
     free(pixels);
+}
+/* Print Preview: the paper and margins the Print dialog would start from (what Page Setup chose in this session, else the
+ * default printer's). */
+static int page_request(void *arg,struct paint_page *out)
+{
+    struct paint_main *m=arg; struct cp_page page;
+    if (m->printing.initialized) page=m->printing.page;
+    else {
+        if (!m->default_loaded) {   /* read once: the preview paints often */
+            struct cp_config *config=malloc(sizeof(*config));
+            if (!config) return -ENOMEM;
+            if (cp_config_load(m->printing.root,config)) { int e=errno ? -errno : -EIO; free(config); return e; }
+            m->default_page=config->printers[config->default_printer<CP_PRINTERS ? config->default_printer : 0].page;
+            m->default_loaded=1; free(config);
+        }
+        page=m->default_page;
+    }
+    *out=(struct paint_page){page.landscape ? page.height : page.width,page.landscape ? page.width : page.height,page.landscape,
+                             page.left,page.top,page.right,page.bottom};
+    return 0;
+}
+static int send_request(void *arg,const char *file)
+{
+    struct paint_main *m=arg;
+    if (m->send_dir[0]) acc_send_prune(m->send_dir);   /* copies older than a week go */
+    return acc_send_mail(&m->window,file);
 }
 static void print_event(struct du_ui *u,const struct du_event *e,void *arg)
 {
@@ -80,7 +107,10 @@ int main(int argc, char **argv)
         if (r && r!=-ENOENT) fprintf(stderr,"paint: settings: %s\n",strerror(-r));
     }
     paint_callbacks(quit,title,m); paint_decline_callback(declined); m->window.close_request=closing;
-    paint_print_callback(print_request);m->event=m->ui.event;m->ui.event=print_event;m->ui.user=m;
+    paint_print_callback(print_request);paint_page_callback(page_request);
+    m->event=m->ui.event;m->ui.event=print_event;m->ui.user=m;
+    const char *send_dir=profile_data(m->send_dir,sizeof(m->send_dir),"CiukiOS/Outgoing",1);
+    paint_send_callback(send_request,send_dir);   /* no profile folder: only an unchanged saved picture can be sent */
     const char *wall_dir=profile_data(m->wallpaper_dir,sizeof(m->wallpaper_dir),"CiukiOS/Wallpapers",1);
     /* Bootstrap sessions keep the installed location. A profile error never
      * redirects a user's generated picture into machine storage. */

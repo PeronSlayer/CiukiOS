@@ -2,6 +2,7 @@
  * WordPad application logic. Layout of the file: helpers, editing core,
  * view and painting, find, files, dialogs, commands, events, lifecycle. */
 #include "app.h"
+#include "../libprint/dialog.h"
 #include "../desktop/documents.h"
 #undef stat /* SDK sys/stat.h aliases stat; cn_fs.stat is an application callback. */
 #include "l10n.h"
@@ -57,14 +58,17 @@ static const struct du_menu_item file_template[] = {
     {NC_("menu:wordpad-file", "&New"), M_NEW, K_N, DU_CTRL, 0}, {NC_("menu:wordpad-file", "&Open..."), M_OPEN, K_O, DU_CTRL, 0}, {NC_("menu:wordpad-file", "&Save"), M_SAVE, K_S, DU_CTRL, 0},
     {NC_("menu:wordpad-file", "Save &As..."), M_SAVEAS, 0, 0, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:wordpad-file", "&Print..."), M_PRINT, K_P, DU_CTRL, 0}, {NC_("menu:wordpad-file", "Print Pre&view"), M_PREVIEW, 0, 0, 0},
-    {NC_("menu:wordpad-file", "Page Set&up..."), M_PAGESETUP, 0, 0, 0}, {NC_("menu:wordpad-file", "E&xit"), M_EXIT, 0, 0, 0}};
+    {NC_("menu:wordpad-file", "Page Set&up..."), M_PAGESETUP, 0, 0, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
+    {NC_("menu:wordpad-file", "Sen&d..."), M_SEND, 0, 0, 0}, {NC_("menu:wordpad-file", "E&xit"), M_EXIT, 0, 0, 0}};
 static const struct du_menu_item edit_template[] = {
     {NC_("menu:wordpad-edit", "&Undo"), M_UNDO, K_Z, DU_CTRL, 0}, {NC_("menu:wordpad-edit", "&Redo"), M_REDO, K_Y, DU_CTRL, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:wordpad-edit", "Cu&t"), M_CUT, K_X, DU_CTRL, 0}, {NC_("menu:wordpad-edit", "&Copy"), M_COPY, K_C, DU_CTRL, 0}, {NC_("menu:wordpad-edit", "&Paste"), M_PASTE, K_V, DU_CTRL, 0},
+    {NC_("menu:wordpad-edit", "Paste &Special..."), M_PASTESPECIAL, 0, 0, 0},
     {NC_("menu:wordpad-edit", "C&lear"), M_CLEAR, DU_KEY_DELETE, 0, 0}, {NC_("menu:wordpad-edit", "Select &All"), M_SELALL, K_A, DU_CTRL, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR},
     {NC_("menu:wordpad-edit", "&Find..."), M_FIND, K_F, DU_CTRL, 0}, {NC_("menu:wordpad-edit", "Find &Next"), M_FINDNEXT, K_F3, 0, 0}, {NC_("menu:wordpad-edit", "R&eplace..."), M_REPLACE, K_H, DU_CTRL, 0},
     {NC_("menu:wordpad-edit", "Edit &Object"), M_OBJECT_EDIT, 0, 0, 0}, {NC_("menu:wordpad-edit", "Up&date Link"), M_OBJECT_UPDATE, 0, 0, 0},
-    {NC_("menu:wordpad-edit", "Lin&ks..."), M_LINKS, 0, 0, 0}};
+    {NC_("menu:wordpad-edit", "Lin&ks..."), M_LINKS, 0, 0, 0},
+    {NC_("menu:wordpad-edit", "Object P&roperties"), M_OBJPROPS, DU_KEY_ENTER, DU_ALT, 0}};
 static const struct du_menu_item view_template[] = {
     {NC_("menu:wordpad-view", "&Toolbar"), M_TOOLBAR, 0, 0, 0}, {NC_("menu:wordpad-view", "&Format Bar"), M_FORMATBAR, 0, 0, 0}, {NC_("menu:wordpad-view", "&Ruler"), M_RULER, 0, 0, 0}, {NC_("menu:wordpad-view", "&Status Bar"), M_STATUS, 0, 0, 0},
     {NULL, 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:wordpad-view", "&Options..."), M_OPTIONS, 0, 0, 0}};
@@ -75,7 +79,7 @@ static const struct du_menu_item format_template[] = {
 static const struct du_menu_item help_template[] = {
     {NC_("menu:wordpad-help", "&Help Topics"), M_HELP, DU_KEY_F1, 0, 0}, {NC_("menu:wordpad-help", "&What's This?"), M_CONTEXTHELP, DU_KEY_F1, DU_SHIFT, 0}, {NULL, 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:wordpad-help", "&About WordPad"), M_ABOUT, 0, 0, 0}};
 /* Positions inside the menus (wp_refresh updates their flags). */
-enum { E_UNDO = 0, E_REDO, E_CUT = 3, E_COPY, E_PASTE, E_CLEAR, E_LINKS = 14 };
+enum { E_UNDO = 0, E_REDO, E_CUT = 3, E_COPY, E_PASTE, E_PASTESPECIAL, E_CLEAR, E_LINKS = 15, E_OBJPROPS };
 static unsigned links_scan(struct wp_app *);
 
 /* ---- helpers --------------------------------------------------------------- */
@@ -113,6 +117,15 @@ static const struct wp_text_ops *tops(const struct wp_app *a) { return &a->draw-
 static void sel_range(const struct wp_app *a, size_t *lo, size_t *hi)
 { *lo = a->cursor < a->anchor ? a->cursor : a->anchor; *hi = a->cursor < a->anchor ? a->anchor : a->cursor; }
 static int has_selection(const struct wp_app *a) { return a->cursor != a->anchor; }
+/* The picture or object that is the whole selection, and where it is; NULL when the selection is something else. */
+static struct wp_pic *selected_picture_at(const struct wp_app *a, size_t *at)
+{
+    size_t lo, hi; sel_range(a, &lo, &hi);
+    if (hi - lo != WP_PIC_MARK_LEN) return NULL;
+    struct wp_pic *p = wp_pic_at(&a->doc, lo);
+    if (p && at) *at = lo;
+    return p;
+}
 
 /* ---- layout and scrolling ---------------------------------------------------------- */
 
@@ -243,6 +256,17 @@ void wp_refresh(struct wp_app *a)
     set_flag(&a->edit_items[E_COPY], DU_ITEM_DISABLED, !sel);
     set_flag(&a->edit_items[E_CLEAR], DU_ITEM_DISABLED, !sel);
     set_flag(&a->edit_items[E_LINKS], DU_ITEM_DISABLED, !links_scan(a));
+    set_flag(&a->edit_items[E_OBJPROPS], DU_ITEM_DISABLED, !selected_picture_at(a, NULL));
+    {   /* Edit Object and Update Link work on the object at the caret or selection (object_modify), a link only for Update Link */
+        size_t at = a->cursor < a->anchor ? a->cursor : a->anchor;
+        const struct wp_pic *op = wp_pic_at(&a->doc, at);
+        int object = op && op->objlen && a->object_operation, link = object && (op->objkind == WP_OBJ_LINK || op->objkind == WP_OBJ_AUTLINK);
+        for (unsigned i = 0; i < a->menus[1].count; i++) {
+            if (a->edit_items[i].id == M_OBJECT_EDIT) set_flag(&a->edit_items[i], DU_ITEM_DISABLED, !object);
+            else if (a->edit_items[i].id == M_OBJECT_UPDATE) set_flag(&a->edit_items[i], DU_ITEM_DISABLED, !link);
+        }
+    }
+    for (unsigned i = 0; i < a->menus[0].count; i++) if (a->file_items[i].id == M_SEND) set_flag(&a->file_items[i], DU_ITEM_DISABLED, !a->send);
     set_flag(&a->view_items[0], DU_ITEM_CHECKED, a->show_toolbar);
     set_flag(&a->view_items[1], DU_ITEM_CHECKED, a->show_format);
     set_flag(&a->view_items[2], DU_ITEM_CHECKED, a->show_ruler);
@@ -579,11 +603,15 @@ static int clip_get_format(unsigned format, void **data, uint32_t *n)
     du_clip_close();
     return e;
 }
-/* Paste from the system clipboard: Rich Text Format first (formatting survives between programs), then text, then a picture. */
-static int paste_system(struct wp_app *a)
+/* The forms the Clipboard's contents can take in the document: paste picks the first available in this order (Rich Text
+ * Format first, since formatting survives between programs); Edit > Paste Special lets the user choose one. */
+enum { PS_ANY, PS_OBJECT, PS_RTF, PS_TEXT, PS_METAFILE, PS_DIB };
+/* Paste from the system clipboard in the form `only` (PS_ANY: the first available); 1 when something was inserted. PS_TEXT
+ * and the text of PS_ANY are left to the caller. */
+static int paste_system(struct wp_app *a, int only)
 {
     int object=du_clip_register(_("Embedded Object"));
-    if(object>0 && du_clip_available((unsigned)object)==1){
+    if((only==PS_ANY||only==PS_OBJECT) && object>0 && du_clip_available((unsigned)object)==1){
         void *cfb=NULL;uint32_t cn=0;
         if(!clip_get_format((unsigned)object,&cfb,&cn) && cfb){
             struct wp_ole storage;uint8_t *media=NULL;size_t mn=0;int err=wp_ole_open(&storage,cfb,cn);
@@ -602,7 +630,7 @@ static int paste_system(struct wp_app *a)
     }
     int rtf_id = du_clip_register(RTF_FORMAT_NAME);
     if (rtf_id <= 0) return 0;
-    if (du_clip_available((unsigned)rtf_id) == 1) {
+    if ((only == PS_ANY || only == PS_RTF) && du_clip_available((unsigned)rtf_id) == 1) {
         void *d = NULL; uint32_t n = 0;
         if (!clip_get_format((unsigned)rtf_id, &d, &n) && d) {
             while (n && ((unsigned char *)d)[n - 1] == 0) n--;
@@ -613,9 +641,10 @@ static int paste_system(struct wp_app *a)
         }
         free(d);
     }
-    if (du_clip_available(DESK_CF_UNICODETEXT) == 1 || du_clip_available(DESK_CF_TEXT) == 1) return 0;   /* the text path below */
+    if (only == PS_ANY && (du_clip_available(DESK_CF_UNICODETEXT) == 1 || du_clip_available(DESK_CF_TEXT) == 1)) return 0;   /* the text path */
+    if (only != PS_ANY && only != PS_METAFILE && only != PS_DIB) return 0;
     const unsigned diagrams[] = {DESK_CF_ENHMETAFILE, DESK_CF_METAFILEPICT};
-    for (unsigned i = 0; i < 2; i++) if (du_clip_available(diagrams[i]) == 1) {
+    for (unsigned i = 0; i < 2 && (only == PS_ANY || only == PS_METAFILE); i++) if (du_clip_available(diagrams[i]) == 1) {
         void *d = NULL; uint32_t n = 0;
         if (!clip_get_format(diagrams[i], &d, &n) && d) {
             struct wp_pic *p = wp_pic_from_metafile(diagrams[i], d, n);
@@ -623,7 +652,7 @@ static int paste_system(struct wp_app *a)
             if (p) { insert_picture(a, p); return 1; }
         } else free(d);
     }
-    if (du_clip_available(DESK_CF_DIB) == 1) {
+    if ((only == PS_ANY || only == PS_DIB) && du_clip_available(DESK_CF_DIB) == 1) {
         void *d = NULL; uint32_t n = 0;
         if (!clip_get_format(DESK_CF_DIB, &d, &n) && d) {
             struct wp_pic *p = wp_pic_new(WP_PIC_DIB, d, n);
@@ -638,9 +667,8 @@ static const char *clipboard_text(void)
     const char *text = du_system_clipboard_text_get();
     return text ? text : du_clipboard_get();
 }
-static void paste(struct wp_app *a)
+static void paste_text(struct wp_app *a)
 {
-    if (paste_system(a)) return;
     const char *text = clipboard_text(); size_t n = strlen(text);
     if (!n) return;
     if (a->clip_valid && a->clip_plain && !strcmp(text, a->clip_plain)) { paste_slice(a, &a->clip); return; }   /* our own copy: keep its formatting */
@@ -648,6 +676,11 @@ static void paste(struct wp_app *a)
     if (wp_sanitize(text, n, &clean, &len)) { memory_note(a, -ENOMEM); return; }
     replace_selection(a, clean, len, WP_EDIT_OTHER);
     free(clean);
+}
+static void paste(struct wp_app *a)
+{
+    if (paste_system(a, PS_ANY)) return;
+    paste_text(a);
 }
 
 /* ---- painting ------------------------------------------------------------------------------ */
@@ -1954,10 +1987,10 @@ static void settings_load(struct wp_app *a)
  * Windows\CurrentVersion\Applets\Wordpad\Recent File List). */
 static void mru_sync(struct wp_app *a)
 {
-    unsigned n = 0;
-    for (unsigned i = 0; i < 8; i++) a->file_items[n++] = a->file_base[i];
+    unsigned n = 0, last = (unsigned)(sizeof(file_template) / sizeof(*file_template)) - 1;
+    for (unsigned i = 0; i < last; i++) a->file_items[n++] = a->file_base[i];
+    a->file_items[n++] = (struct du_menu_item){NULL, 0, 0, 0, DU_ITEM_SEPARATOR};   /* Send, then the recent files, then Exit */
     if (a->mru_count) {
-        a->file_items[n++] = (struct du_menu_item){NULL, 0, 0, 0, DU_ITEM_SEPARATOR};
         for (unsigned i = 0; i < a->mru_count; i++) {
             size_t len = strlen(a->mru[i]);
             const char *shown = a->mru[i];
@@ -1967,7 +2000,7 @@ static void mru_sync(struct wp_app *a)
         }
         a->file_items[n++] = (struct du_menu_item){NULL, 0, 0, 0, DU_ITEM_SEPARATOR};
     }
-    a->file_items[n++] = a->file_base[8];
+    a->file_items[n++] = a->file_base[last];
     a->menus[0].count = n;
 }
 static void mru_drop_entry(struct wp_app *a, unsigned i)
@@ -2247,6 +2280,7 @@ static void print_document(struct wp_app *a)
     if (!a->print) { box(a, D_INFO, "WordPad", DU_DLG_ICON_INFO, NULL, 0, 0, 0, _("Printing is not available in this session.")); return; }
     struct cp_page cp;
     page_to_cp(&a->page, &cp);
+    a->print_selection = has_selection(a);
     a->print(a->host, &cp);
 }
 static void picture_dialog(struct wp_app *a)
@@ -2413,6 +2447,165 @@ static void links_dialog(struct wp_app *a)
     a->link_active = 0; d->focus = 4;
     links_fill(a);
 }
+/* ---- Edit > Paste Special (OleUIPasteSpecial) ---------------------------------------------------------------------------- */
+
+/* The forms the Clipboard offers now, in the order paste prefers them; returns how many (at most 5). */
+static unsigned paste_special_forms(struct wp_app *a)
+{
+    unsigned n = 0;
+    int object = du_clip_register(_("Embedded Object")), rtf = du_clip_register(RTF_FORMAT_NAME);
+    static const struct { unsigned kind; const char *label, *result; } forms[] = {
+        {PS_OBJECT, N_("Embedded Object"), N_("Inserts the Clipboard as an object that you can edit.")},
+        {PS_RTF, N_("Rich Text Format"), N_("Inserts the Clipboard as text with fonts and paragraph styles.")},
+        {PS_TEXT, N_("Unformatted Text"), N_("Inserts the Clipboard as text without any formatting.")},
+        {PS_METAFILE, N_("Picture (Metafile)"), N_("Inserts the Clipboard as a picture.")},
+        {PS_DIB, N_("Device Independent Bitmap"), N_("Inserts the Clipboard as a bitmap picture.")}};
+    int have[5] = {
+        object > 0 && du_clip_available((unsigned)object) == 1,
+        rtf > 0 && du_clip_available((unsigned)rtf) == 1,
+        clipboard_text()[0] != 0,                    /* paste inserts text only when there is some */
+        du_clip_available(DESK_CF_ENHMETAFILE) == 1 || du_clip_available(DESK_CF_METAFILEPICT) == 1,
+        du_clip_available(DESK_CF_DIB) == 1};
+    for (unsigned i = 0; i < 5; i++) if (have[i]) {
+        a->paste_special.kind[n] = forms[i].kind;
+        a->paste_special.rows[n] = (struct du_item){.text = {_(forms[i].label)}};
+        snprintf(a->paste_special.result[n], sizeof(a->paste_special.result[n]), "%s", _(forms[i].result));
+        n++;
+    }
+    return a->paste_special.count = n;
+}
+static void paste_special_changed(struct du_ui *u, const struct du_event *e, void *ctx)
+{
+    struct wp_app *a = ctx;
+    (void)e;
+    int i = u->dialog.items[5].active;
+    if (i >= 0 && (unsigned)i < a->paste_special.count && strcmp(u->dialog.items[7].text, a->paste_special.result[i])) {
+        du_set_text(&u->dialog.items[7], a->paste_special.result[i]); du_invalidate(u, u->dialog.box);
+    }
+}
+static int paste_special_accept(struct du_ui *u, int button, void *ctx)
+{
+    struct wp_app *a = ctx;
+    if (button != 0) return 0;
+    int i = u->dialog.items[5].active;
+    if (i < 0 || (unsigned)i >= a->paste_special.count) return 0;
+    unsigned kind = a->paste_special.kind[i];
+    du_dialog_close(u);
+    if (kind == PS_TEXT) paste_text(a);
+    else if (!paste_system(a, (int)kind)) box(a, D_INFO, "WordPad", DU_DLG_ICON_INFO, NULL, 0, 0, 0, _("The Clipboard no longer holds that form."));
+    return 0;
+}
+static void paste_special_dialog(struct wp_app *a)
+{
+    if (!paste_special_forms(a)) {
+        box(a, D_INFO, _("Paste Special"), DU_DLG_ICON_INFO, NULL, 0, 0, 0, _("The Clipboard is empty or holds nothing WordPad can insert."));
+        return;
+    }
+    const char *buttons[] = {"OK", _("Cancel")};   /* l10n-ignore: OK is the same in Italian */
+    du_form_dialog(a->ui, D_PASTESPECIAL, _("Paste Special"), _("Choose the form in which the contents of the Clipboard are inserted."), 420, 270, buttons, 2, 1);
+    struct du_dialog *d = &a->ui->dialog; d->accept = paste_special_accept; d->accept_ctx = a; d->changed = paste_special_changed; d->sheet_ctx = a;
+    du_property_control(a->ui, 4, DU_LABEL, 440, (struct du_rect){12, 34, 380, 18}, _("&As:"));
+    struct du_widget *list = du_property_control(a->ui, 5, DU_LISTVIEW, 441, (struct du_rect){12, 54, 392, 92}, "");
+    list->items = a->paste_special.rows; list->count = (int)a->paste_special.count; list->view = DU_LIST; list->focus_rect = 1; list->active = 0;
+    list->selection_active = 1;
+    du_property_control(a->ui, 6, DU_LABEL, 442, (struct du_rect){12, 152, 380, 18}, _("Result"));
+    du_property_control(a->ui, 7, DU_LABEL, 443, (struct du_rect){24, 172, 380, 20}, a->paste_special.result[0]);
+    d->focus = 5;
+}
+
+/* ---- Edit > Object Properties (MFC COlePropertiesDialog: General, View and, for a link, Link) --------------------------------- */
+
+enum { OP_PAGES = 3, OP_RESET = 460, OP_UPDATE, OP_AUTO, OP_MANUAL };
+static void objprops_visible(struct wp_app *a)
+{
+    struct du_dialog *d = &a->ui->dialog;
+    unsigned page = d->items[3].active;
+    for (unsigned i = 4; i < d->count; i++) d->items[i].hidden = (uint8_t)(i <= 9 ? page != 0 : i <= 15 ? page != 1 : i <= 18 ? 1 : page != 2);   /* 16..18 only fill the slots */
+    du_invalidate(a->ui, d->box);
+}
+static void objprops_changed(struct du_ui *u, const struct du_event *e, void *ctx)
+{
+    struct wp_app *a = ctx;
+    if (e->type == DU_EV_ACTIVATE && e->id == OP_RESET) { du_set_text(&u->dialog.items[11], "100"); du_set_text(&u->dialog.items[13], "100"); }
+    else if (e->type == DU_EV_ACTIVATE && e->id == OP_UPDATE) {
+        if (wp_pic_at(&a->doc, a->objprops.at)) (void)link_update(a, a->objprops.at);
+        const struct wp_pic *p = wp_pic_at(&a->doc, a->objprops.at);
+        struct wp_link_info info;
+        if (p && !wp_link_info(p->objdata, p->objlen, &info)) { snprintf(a->objprops.text[3], sizeof(a->objprops.text[3]), "%s", info.source); du_set_text(&u->dialog.items[19], a->objprops.text[3]); }
+    }
+    objprops_visible(a);
+}
+static int objprops_accept(struct du_ui *u, int button, void *ctx)
+{
+    struct wp_app *a = ctx;
+    struct du_dialog *d = &u->dialog;
+    if (button != 0) return button == 2 ? 1 : 0;
+    struct wp_pic *p = wp_pic_at(&a->doc, a->objprops.at);
+    if (!p) return 0;
+    char *end; long sx = strtol(d->items[11].text, &end, 10); int okx = d->items[11].text[0] && !*end && sx >= 1 && sx <= 1000;
+    long sy = strtol(d->items[13].text, &end, 10); int oky = d->items[13].text[0] && !*end && sy >= 1 && sy <= 1000;
+    if (!okx || !oky) { snprintf(d->text, sizeof(d->text), "%s", _("The scale must be a whole number from 1 to 1000 percent.")); return 1; }
+    unsigned kind = p->objkind;
+    if (a->objprops.linked) kind = d->items[21].value ? WP_OBJ_LINK : WP_OBJ_AUTLINK;
+    if ((unsigned)sx == p->scalex && (unsigned)sy == p->scaley && kind == p->objkind) return 0;
+    struct wp_pic *n = pic_clone(p, p->objlen != 0, kind);
+    du_dialog_close(u);
+    if (!n) { memory_note(a, -ENOMEM); return 0; }
+    n->scalex = (uint16_t)sx; n->scaley = (uint16_t)sy;
+    if (link_replace(a, a->objprops.at, n)) memory_note(a, -ENOMEM);
+    return 0;
+}
+static void objprops_dialog(struct wp_app *a)
+{
+    size_t at = 0;
+    struct wp_pic *p = selected_picture_at(a, &at);
+    if (!p) return;
+    a->objprops.at = at;
+    struct wp_link_info info; int linked = (p->objkind == WP_OBJ_LINK || p->objkind == WP_OBJ_AUTLINK) && p->objlen;
+    if (linked && wp_link_info(p->objdata, p->objlen, &info)) snprintf(info.source, sizeof(info.source), "%s", _("(unknown source)"));
+    a->objprops.linked = linked;
+    static const char *const kind_names[] = {N_("Object"), "PNG", "JPEG", N_("Bitmap"), N_("Metafile"), N_("Metafile"), N_("Picture")};   /* l10n-ignore: image formats */
+    const char *type = !strcmp(p->cls, DU_MEDIA_CLASS) ? _("Media Clip") : p->cls[0] ? p->cls : _(kind_names[p->kind < 7 ? p->kind : 0]);
+    snprintf(a->objprops.text[0], sizeof(a->objprops.text[0]), "%s", type);
+    uint32_t bytes = p->objlen ? p->objlen : p->len;
+    if (bytes >= 1024) snprintf(a->objprops.text[1], sizeof(a->objprops.text[1]), _("%u KB"), (unsigned)((bytes + 1023) / 1024));
+    else snprintf(a->objprops.text[1], sizeof(a->objprops.text[1]), _("%u bytes"), (unsigned)bytes);
+    snprintf(a->objprops.text[2], sizeof(a->objprops.text[2]), "%s", linked ? info.source : _("Contained in this document"));
+    int w, h; struct wp_pic natural = *p; natural.scalex = natural.scaley = 100; wp_pic_size(&natural, &w, &h);
+    char width[24], height[24]; format_units(width, sizeof(width), w, a->units); format_units(height, sizeof(height), h, a->units);
+    snprintf(a->objprops.text[3], sizeof(a->objprops.text[3]), _("Original size: %s wide, %s high"), width, height);
+    a->objprops.pages[0] = (struct du_item){.text = {_("General")}}; a->objprops.pages[1] = (struct du_item){.text = {_("View")}};
+    a->objprops.pages[2] = (struct du_item){.text = {_("Link")}};
+    du_property_sheet(a->ui, D_OBJPROPS, _("Object Properties"), 420, 290, a->objprops.pages, linked ? 3u : 2u);
+    struct du_dialog *d = &a->ui->dialog;
+    d->accept = objprops_accept; d->accept_ctx = a; d->changed = objprops_changed; d->sheet_ctx = a; d->items[2].disabled = 1;
+    static const char *const names[3] = {NC_("dialog:wordpad-objprops", "Type:"), NC_("dialog:wordpad-objprops", "Size:"), NC_("dialog:wordpad-objprops", "Location:")};
+    for (unsigned i = 0; i < 3; i++) {
+        du_property_control(a->ui, 4 + 2 * i, DU_LABEL, 470 + (int)(2 * i), (struct du_rect){24, 52 + (int)i * 32, 80, 20}, C_("dialog:wordpad-objprops", names[i]));
+        du_property_control(a->ui, 5 + 2 * i, DU_LABEL, 471 + (int)(2 * i), (struct du_rect){110, 52 + (int)i * 32, 280, 20}, a->objprops.text[i]);
+    }
+    du_property_control(a->ui, 10, DU_LABEL, 480, (struct du_rect){24, 52, 150, 20}, _("Scale &width (%):"));
+    char scale[8]; snprintf(scale, sizeof(scale), "%u", p->scalex ? p->scalex : 100);
+    du_property_control(a->ui, 11, DU_EDIT, 481, (struct du_rect){180, 50, 70, 22}, scale);
+    du_property_control(a->ui, 12, DU_LABEL, 482, (struct du_rect){24, 84, 150, 20}, _("Scale &height (%):"));
+    snprintf(scale, sizeof(scale), "%u", p->scaley ? p->scaley : 100);
+    du_property_control(a->ui, 13, DU_EDIT, 483, (struct du_rect){180, 82, 70, 22}, scale);
+    du_property_control(a->ui, 14, DU_BUTTON, OP_RESET, (struct du_rect){24, 118, 110, 24}, _("&Reset"));
+    du_property_control(a->ui, 15, DU_LABEL, 484, (struct du_rect){24, 154, 370, 20}, a->objprops.text[3]);
+    for (unsigned i = 16; i <= 18; i++) du_property_control(a->ui, i, DU_LABEL, 485 + (int)i, (struct du_rect){0, 0, 0, 0}, "");
+    if (linked) {
+        static char source[200]; snprintf(source, sizeof(source), "%s %s", _("Source:"), info.source);
+        du_property_control(a->ui, 19, DU_LABEL, 490, (struct du_rect){24, 52, 370, 20}, source);
+        struct du_widget *automatic = du_property_control(a->ui, 20, DU_RADIO, OP_AUTO, (struct du_rect){24, 84, 160, 22}, _("&Automatic"));
+        struct du_widget *manual = du_property_control(a->ui, 21, DU_RADIO, OP_MANUAL, (struct du_rect){24, 108, 160, 22}, _("&Manual"));
+        automatic->total = manual->total = OP_AUTO; automatic->value = p->objkind == WP_OBJ_AUTLINK; manual->value = p->objkind == WP_OBJ_LINK;
+        du_property_control(a->ui, 22, DU_BUTTON, OP_UPDATE, (struct du_rect){24, 142, 120, 24}, _("&Update Now"));
+        du_property_control(a->ui, 23, DU_LABEL, 491, (struct du_rect){24, 178, 370, 20}, _("More options: Edit > Links."));
+    }
+    d->focus = 4;
+    objprops_visible(a);
+}
+
 int wp_links_poll(struct wp_app *a)
 {
     if (!a->link_stamp || !a->object_operation || a->object_busy || a->ui->dialog.kind || a->preview) return 0;
@@ -2440,6 +2633,37 @@ int wp_links_poll(struct wp_app *a)
         if (a->ui->dialog.kind) break;   /* an error note was shown: the next poll continues */
     }
     return updated;
+}
+/* File > Send (Windows 98 WordPad: MAPISendDocuments): a document that is saved and unchanged goes as the file it is;
+ * otherwise a copy of the document as it is now is written in the Send folder (Rich Text Format, or text for a text
+ * document) and sent, the document itself staying as it is. */
+static int write_copy(struct wp_app *a, const char *path)
+{
+    a->doc.page = a->page; a->doc.has_page = 1;
+    char *data = NULL; size_t n = 0;
+    int e = a->format == WP_FMT_TEXT ? wp_text_write_as(&a->doc, &data, &n, a->crlf, a->doc.text_encoding) : wp_rtf_write(&a->doc, &data, &n);
+    if (!e && n > WP_FILE_MAX) e = -EFBIG;
+    if (!e) e = a->fs->save(a->fs->ctx, path, data, n);
+    free(data);
+    return e;
+}
+static void send_document(struct wp_app *a)
+{
+    if (!a->send) return;
+    char copy[CN_PATH]; const char *file = NULL;
+    if (a->named && !a->modified && a->path[0] == '/' && strlen(a->path) <= 150) file = a->path;
+    else {
+        if (!a->send_folder[0]) { box(a, D_INFO, "WordPad", DU_DLG_ICON_INFO, NULL, 0, 0, 0, _("The document cannot be sent from this session.")); return; }
+        char name[CN_PATH]; snprintf(name, sizeof(name), "%s", a->named ? cn_basename(a->path) : "Document");   /* l10n-ignore: file name */
+        char *dot = strrchr(name, '.'); if (dot && dot != name) *dot = 0;
+        int n = snprintf(copy, sizeof(copy), "%s/%.100s%s", a->send_folder, name, a->format == WP_FMT_TEXT ? ".txt" : ".rtf");
+        if (n < 0 || (size_t)n >= sizeof(copy) || n > 150) { failure(a, _("The document could not be sent:"), name, ENAMETOOLONG); return; }
+        int e = write_copy(a, copy);
+        if (e) { failure(a, _("The document could not be sent:"), name, e); return; }
+        file = copy;
+    }
+    int e = a->send(a->host, file);
+    if (e) failure(a, _("The document could not be sent:"), cn_basename(file), -e);
 }
 static void command(struct wp_app *a, int id)
 {
@@ -2473,6 +2697,9 @@ static void command(struct wp_app *a, int id)
     case M_OBJECT_EDIT: object_modify(a,WP_OBJECT_EDIT);break;
     case M_OBJECT_UPDATE: object_modify(a,WP_OBJECT_UPDATE);break;
     case M_LINKS: links_dialog(a);break;
+    case M_SEND: send_document(a); break;
+    case M_PASTESPECIAL: paste_special_dialog(a); break;
+    case M_OBJPROPS: objprops_dialog(a); break;
     case M_OPTIONS: options_dialog(a); break;
     case M_JUSTIFY: set_align(a, WP_JUSTIFY); break;
     case M_CONTEXTHELP: du_context_help(a->ui, 1); break;
@@ -2735,6 +2962,22 @@ int wp_print_prepare(void *app, const struct cp_page *page, unsigned driver, str
     if (b.err) { free(b.ops); free(b.text); for (unsigned i = 0; i < b.ni; i++) free(b.imgs[i].pixels); free(b.imgs); cp_doc_free(out); return b.err; }
     out->ops = b.ops; out->nops = b.n; out->text = b.text; out->text_bytes = b.tn; out->images = b.imgs; out->nimages = b.ni; out->pages = count;
     return 0;
+}
+
+/* Print with the dialog's Selection choice: only the selected part of the document is laid out and printed. */
+int wp_print_prepare2(void *app, const struct cp_request *request, struct cp_doc *out)
+{
+    struct wp_app *a = app;
+    size_t lo, hi; sel_range(a, &lo, &hi);
+    if (!request->selection || lo == hi) return wp_print_prepare(app, &request->page, request->driver, out);
+    struct wp_doc slice;
+    if (wp_init(&slice)) return -ENOMEM;
+    int e = wp_slice(&slice, &a->doc, lo, hi);
+    if (e) { wp_free(&slice); return e; }
+    struct wp_doc whole = a->doc; a->doc = slice;      /* the layout and the page descriptions read a->doc: print the slice in its place */
+    e = wp_print_prepare(app, &request->page, request->driver, out);
+    a->doc = whole; wp_free(&slice);
+    return e;
 }
 
 /* ---- keyboard and pointer ------------------------------------------------------------------------------------------- */

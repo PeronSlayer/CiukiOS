@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 /* SPDX-License-Identifier: MIT
  * Production wire engines, binary round trips over fragmented lossy links. */
 #include "../../../apps/serial/transfer.h"
@@ -180,6 +181,106 @@ static void kermit_block_checks(void)
         assert(receiver.seq==3 && receiver.kcheck_type==check);
     }
 }
+/* fx-gap61 axr2 (AX-8): ZMODEM with Crash Recovery. A partial file survives an interrupted transfer; the next transfer of the same
+ * file (length and modification date) continues at its end, and every other case starts over. Bytes are compared with the source. */
+struct partial { struct file f; uint32_t size,mtime; int valid; unsigned asked; uint32_t last_size,last_mtime; };
+static int resume_hook(void *ctx,const char *name,uint32_t size,uint32_t mtime,uint32_t *offset)
+{
+    struct partial *p=ctx;p->asked++;p->last_size=size;p->last_mtime=mtime;
+    assert(!strcmp(name,"crash.bin"));
+    if(p->valid && p->size==size && p->mtime==mtime && p->f.n<=size)*offset=(uint32_t)p->f.n;
+    else { memset(&p->f,0,sizeof(p->f));*offset=0; }
+    p->valid=1;p->size=size;p->mtime=mtime;
+    return 0;
+}
+static int lying_hook(void *ctx,const char *name,uint32_t size,uint32_t mtime,uint32_t *offset)
+{ (void)ctx;(void)name;(void)mtime;*offset=size+1;return 0; }
+static int partial_seek(void *ctx,uint32_t at) { (void)ctx;(void)at;return -1; }
+static int partial_put(void *ctx,const uint8_t *b,size_t n) { struct partial *p=ctx;return put(&p->f,b,n); }
+static int partial_get(void *ctx,uint8_t *b,size_t n) { struct partial *p=ctx;return get(&p->f,b,n); }
+static uint32_t last_start;   /* where the first data subpacket of a session ended */
+static unsigned crash_session(struct partial *dest,const struct file *source,uint32_t mtime,int sender_crash,int receiver_crash,unsigned stop_at,int expect_done)
+{
+    static struct file src;src=*source;src.at=0;
+    struct transfer_io a={get,put,seek,&src},b={partial_get,partial_put,partial_seek,dest};
+    struct transfer_batch_io bb={.resume=resume_hook,.ctx=dest};
+    assert(!transfer_init(&sender,sender_crash ? TRANSFER_ZMODEM_CR : TRANSFER_ZMODEM,1,&a,"crash.bin",(uint32_t)src.n));
+    sender.mtime=mtime;
+    assert(!transfer_init(&receiver,receiver_crash ? TRANSFER_ZMODEM_CR : TRANSFER_ZMODEM,0,&b,"local",0));
+    transfer_set_batch(&receiver,&bb);
+    unsigned wire=0;
+    last_start=0;
+    for(unsigned loop=0;loop<400000 && (!sender.state || !receiver.state);loop++) {
+        uint8_t bytes[2400];size_t n;
+        if((n=transfer_take(&sender,bytes,loop%29+1))) { wire+=(unsigned)n;assert(transfer_input(&receiver,bytes,n)==n || receiver.state<0); }
+        if((n=transfer_take(&receiver,bytes,loop%13+1)))assert(transfer_input(&sender,bytes,n)==n || sender.state<0);
+        if(!last_start && sender.position)last_start=sender.position;
+        if(stop_at && receiver.position>=stop_at)return wire;   /* the connection drops here */
+        if(sender.state<0 || receiver.state<0)break;
+        transfer_tick(&sender,20);transfer_tick(&receiver,20);
+    }
+    if(expect_done)assert(sender.state==1 && receiver.state==1);
+    else assert(receiver.state<0 || sender.state<0);
+    return wire;
+}
+static void crash_recovery(void)
+{
+    static struct file original;static struct partial dest;
+    memset(&original,0,sizeof(original));original.n=11000;
+    for(size_t i=0;i<original.n;i++)original.data[i]=(uint8_t)(i*31+(i>>8)*7);
+    /* ZFILE carries ZCRESUM in ZF0 and the file's date after its length, in octal (Forsberg ZMODEM reference). */
+    {
+        static struct file empty;struct transfer_io io={get,put,seek,&empty};struct transfer z;uint8_t bytes[2400];
+        assert(!transfer_init(&z,TRANSFER_ZMODEM_CR,1,&io,"crash.bin",11000));z.mtime=0x5f5e100u;
+        transfer_take(&z,bytes,sizeof(bytes));
+        uint8_t h[5]={1,0,0,0,0};uint16_t crc=xmodem_crc16(h,5);char hex[32];snprintf(hex,sizeof(hex),"**\030B0100000000%04x",crc);
+        transfer_input(&z,(const uint8_t *)hex,strlen(hex));
+        size_t n=transfer_take(&z,bytes,sizeof(bytes));assert(n>20 && bytes[0]=='*' && bytes[1]==24 && bytes[2]=='A');
+        uint8_t plain[2400];unsigned got=0;   /* the stream with its ZDLE escapes removed: header (type, ZF3..ZF0, CRC) then the file information */
+        for(size_t i=3;i<n;i++) { uint8_t c=bytes[i];if(c==24 && i+1<n){ i++;c=bytes[i]=='l' ? 127 : bytes[i]=='m' ? 255 : (uint8_t)(bytes[i]^64); }plain[got++]=c; }
+        assert(got>20 && plain[0]==4 && plain[1]==0 && plain[2]==0 && plain[3]==0 && plain[4]==3);   /* ZFILE with ZF0 = ZCRESUM */
+        assert(memmem(plain,got,"crash.bin\0" "11000 575360400 0",27));
+    }
+    /* An interrupted transfer, then the same file again: the second one sends only what is missing, byte for byte. */
+    memset(&dest,0,sizeof(dest));
+    unsigned first=crash_session(&dest,&original,1700000000u,1,1,5000,0);unsigned first_start=last_start;
+    assert(dest.asked==1 && dest.f.n>=5000 && dest.f.n<11000 && !memcmp(dest.f.data,original.data,dest.f.n) && dest.last_size==11000 && dest.last_mtime==1700000000u);
+    size_t held=dest.f.n;
+    unsigned second=crash_session(&dest,&original,1700000000u,1,1,0,1);unsigned second_start=last_start;
+    assert(dest.asked==2 && dest.f.n==11000 && !memcmp(dest.f.data,original.data,11000));
+    assert(held>=5000 && second_start>=held && second_start<=held+1024);   /* the first part was not sent again: the first data subpacket follows it */
+    assert(first_start<=1024);
+    (void)first;(void)second;
+    assert(sender.state==1 && receiver.position==11000);
+    /* The same length with another date is another file: it starts over and replaces the partial. */
+    memset(&dest,0,sizeof(dest));crash_session(&dest,&original,1700000000u,1,1,4000,0);assert(dest.f.n>0 && dest.f.n<11000);
+    crash_session(&dest,&original,1700000001u,1,1,0,1);assert(dest.f.n==11000 && !memcmp(dest.f.data,original.data,11000) && dest.mtime==1700000001u);
+    /* Everything is already there: the sender sends nothing and the transfer completes. */
+    unsigned again=crash_session(&dest,&original,1700000001u,1,1,0,1);assert(dest.f.n==11000 && again<600);
+    /* An empty file and a one-byte file through the same path. */
+    {
+        struct file tiny;memset(&tiny,0,sizeof(tiny));
+        memset(&dest,0,sizeof(dest));crash_session(&dest,&tiny,5,1,1,0,1);assert(dest.f.n==0);
+        tiny.n=1;tiny.data[0]=0x18;memset(&dest,0,sizeof(dest));crash_session(&dest,&tiny,5,1,1,0,1);assert(dest.f.n==1 && dest.f.data[0]==0x18);
+    }
+    /* Only a receiver in this mode honours ZCRESUM, and a plain sender never asks for it. */
+    memset(&dest,0,sizeof(dest));dest.f.n=0;
+    crash_session(&dest,&original,9,1,0,0,1);assert(dest.asked==0 && dest.f.n==11000 && !memcmp(dest.f.data,original.data,11000));
+    memset(&dest,0,sizeof(dest));crash_session(&dest,&original,9,0,1,0,1);assert(dest.asked==0 && dest.f.n==11000);
+    /* A restart offset beyond the announced length is refused. */
+    {
+        static struct file src;src=original;src.at=0;static struct partial none;memset(&none,0,sizeof(none));
+        struct transfer_io a={get,put,seek,&src},b={partial_get,partial_put,partial_seek,&none};
+        struct transfer_batch_io bb={.resume=lying_hook,.ctx=&none};
+        assert(!transfer_init(&sender,TRANSFER_ZMODEM_CR,1,&a,"crash.bin",11000));sender.mtime=9;
+        assert(!transfer_init(&receiver,TRANSFER_ZMODEM_CR,0,&b,"local",0));transfer_set_batch(&receiver,&bb);
+        for(unsigned loop=0;loop<4000 && !receiver.state && !sender.state;loop++) {
+            uint8_t bytes[2400];size_t n=transfer_take(&sender,bytes,sizeof(bytes));if(n)transfer_input(&receiver,bytes,n);
+            n=transfer_take(&receiver,bytes,sizeof(bytes));if(n)transfer_input(&sender,bytes,n);
+        }
+        assert(receiver.state==-1 && !strcmp(receiver.message,"Cannot open received file"));
+    }
+}
 int main(void)
 {
     setvbuf(stdout,NULL,_IONBF,0);
@@ -191,7 +292,8 @@ int main(void)
         run(protocol,0,0);run(protocol,1,0);run(protocol,128,0);run(protocol,1024,0);
         for(int damage=0;damage<=2;damage++)run(protocol,11011,damage);
     }
+    crash_recovery();
     ymodem_g();batches(TRANSFER_YMODEMG);
     for(size_t size=0;size<=11011;size=size?size*3+1:1)run(TRANSFER_YMODEMG,size,0);run(TRANSFER_YMODEMG,1024,0);run(TRANSFER_YMODEMG,11011,0);
-    puts("transfer: PASS (all byte values, exact lengths, empty files, fragmentation, CRC/checksum recovery, lost ACK, cancellation, timeout)");
+    puts("transfer: PASS (ZMODEM crash recovery, all byte values, exact lengths, empty files, fragmentation, CRC/checksum recovery, lost ACK, cancellation, timeout)");
 }

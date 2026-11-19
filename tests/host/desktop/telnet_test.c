@@ -149,6 +149,10 @@ static void window_tests(const char *renders, const char *fonts)
     const char *clip = du_clipboard_get(); assert(clip && !strcmp(clip, "Ciuk"));
     at_click(&ui, 4 + 30 * 7, 24 + 10 * 16); assert(!app.sel.active && (app.edit_items[0].flags & DU_ITEM_DISABLED));   /* a click selects nothing */
     telnet_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = TV_SELECT_ALL}, &app); assert(app.sel.active);
+    /* fx-gap61 axr2: Help > Help Topics opens CiukiOS Help; without it the program says so (never an inert item). */
+    assert(ui.menu_count == 4 && app.menus[3].count == 2 && app.help_items[0].id == TV_HELP && app.help_items[1].id == TV_ABOUT && app.help_items[0].key == DU_KEY_F1);
+    { int before = ui.dialog.kind; telnet_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = TV_HELP}, &app);
+      assert(!before && ui.dialog.kind && !strcmp(ui.dialog.title, "Telnet")); ui.dialog.kind = 0; }
     telnet_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = TV_COPY}, &app);
     clip = du_clipboard_get(); assert(clip && strstr(clip, " CiukiBBS\r\n") && strstr(clip, "login:"));
     /* Preferences > Fonts... (nested Font dialog: fixed faces only) and Background Color... */

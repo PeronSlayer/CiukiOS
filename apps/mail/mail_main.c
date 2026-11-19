@@ -7,6 +7,7 @@
 #include "mail.h"
 #include "l10n.h"
 #include "../accessories/acc.h"
+#include "../accessories/send.h"
 #include "../desktop/profile.h"
 #include <ciuki/net.h>
 #include <arpa/inet.h>
@@ -50,7 +51,13 @@ struct mail_main { struct du_window window; struct du_ui ui; struct mail_app app
 static void quit(void *host) { du_window_close(&((struct mail_main *)host)->window); }
 int main(int argc, char **argv)
 {
-    int channel, test; const char *path;
+    int channel, test; const char *path, *attach = NULL;
+    /* --attach=<file>: Paint's and WordPad's File > Send start a new message with the file attached (accessories/send.h). */
+    for (int i = 1; i < argc; i++) if (acc_send_argument(argv[i])) {
+        attach = acc_send_argument(argv[i]);
+        for (int k = i; k < argc; k++) argv[k] = argv[k + 1];
+        argc--; break;
+    }
     if (acc_args(argc, argv, "mail", &channel, &test, &path)) return 2;
     struct mail_main *m = calloc(1, sizeof(*m)); if (!m) return 1;
     int w, h; acc_window_size(MAIL_W, MAIL_H, &w, &h);
@@ -63,6 +70,7 @@ int main(int argc, char **argv)
     mail_attach(&m->app, &m->ui);
     du_help_topic(&m->ui, "mail");
     if (e && mail_root) du_message(&m->ui, MD_INFO, _("Mail and News"), _("The mail folders could not be opened."), DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
+    if (attach && !e) mail_compose_attach(&m->app, attach);
     if (path && !e) {                                     /* an .eml opened from Files is copied into Inbox and shown */
         FILE *f = fopen(path, "rb"); char *data = malloc(MIME_MESSAGE_MAX); size_t n = 0;
         if (f && data) { n = fread(data, 1, MIME_MESSAGE_MAX, f); char file[24]; if (n && !store_add(&m->app.store, "Inbox", data, n, 0, file)) mail_select_node(&m->app, 1); }
