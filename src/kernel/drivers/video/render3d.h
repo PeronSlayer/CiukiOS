@@ -288,6 +288,9 @@ void fbdev_render3d_park(void);
 int fbdev_render3d_resume(uint32_t);
 /* Inside enter/leave only: yields the presenter mutex, keeps the job's claim. */
 void fbdev_render3d_yield(void);
+/* fx-q3disp: the same release for one scheduler tick (task_sleep_ms(1)),
+ * for waits on GPU backpressure that queued work covers. 0 when it slept. */
+int fbdev_render3d_sleep(void);
 int fbdev_render3d_prepare(uint32_t);
 /* fx-q3lease3: 2D for this generation ended without an accelerator and
  * nothing re-arms it before the next mode change: prepare cannot succeed. */

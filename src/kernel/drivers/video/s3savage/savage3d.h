@@ -241,6 +241,9 @@ struct savage3d_device {
     /* Optional, between bounded windows of an entered job (memory.ctx):
      * releases only the presenter mutex and yields; the claim is kept. */
     void (*job_yield)(void *);
+    /* fx-q3disp, optional: the same release, sleeping one scheduler tick
+     * (engine->stream_sleep). Returns 0 when it slept. */
+    int (*job_sleep)(void *);
     struct render3d_extent heap;
     uint32_t generation;
     uint32_t texture_bytes;

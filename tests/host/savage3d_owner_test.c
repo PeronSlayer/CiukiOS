@@ -571,6 +571,8 @@ int fbdev_render3d_enter(uint32_t generation)
 }
 void fbdev_render3d_leave(void) { assert(locked3); locked3=0; }
 void fbdev_render3d_yield(void) { assert(locked3); }
+/* fx-q3disp: refusing keeps the paced poll of these fixtures. */
+int fbdev_render3d_sleep(void) { assert(locked3); return -ENOSYS; }
 static bool mesa_parked3;
 void fbdev_render3d_park(void) { assert(mesa_client3 && locked3 && !mesa_parked3);mesa_parked3=true;locked3=0; }
 int fbdev_render3d_resume(uint32_t generation)
@@ -679,7 +681,7 @@ int __wrap_savage3d_probe(struct savage3d_device *d)
     }
     if (variant3<21 || (variant3>=30 && variant3<=36) || ((variant3==55 || variant3==56) && !mode_probe_done)) { observed3=d; return __real_savage3d_probe(d); }
     if (variant3==28) assert(deferred28==1 && retry_sleeps28==1); /* only the retry reaches hardware */
-    assert(!locked3 && prepared3 && d->consumer && d->probe_checkpoint && d->job_yield && (variant3==68 || size_of(THREE_KEY)==14));
+    assert(!locked3 && prepared3 && d->consumer && d->probe_checkpoint && d->job_yield && d->job_sleep && (variant3==68 || size_of(THREE_KEY)==14));
     observed3=d;
     /* fx-t29 variant 60: the re-run minimum after the 2D recovery fails
      * (a contained refusal): only then is 3D off for the boot. */

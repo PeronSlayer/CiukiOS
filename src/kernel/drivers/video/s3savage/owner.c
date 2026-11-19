@@ -143,6 +143,47 @@ static void stream_yield_slice(struct savage2d *s, const struct bci_budget *budg
     s->stream_yield(s->stream_yield_arg);
     *last = s->io.now_us(s->io.ctx);
 }
+/* fx-q3disp (T23 5d2ebc6c, Quake III on a GL lease: [3d] cpu display_us
+ * 446-755 ms every second, [3d] tasks k:display-#108 0/486-674 ms, [3d]
+ * driver fifo_wait_us 330-470 ms and fence_poll_us 100-610 ms a second,
+ * [3d] queue fifo_avg=32776 of 32800 entries, stalls=43000-58000): with the
+ * GPU the bottleneck, the display worker that runs the Mesa/DRM jobs polled
+ * MM48C60 and the event tag every POLL_US for the whole backpressure, and
+ * refilled the full COB a few entries at a time. Linux v6.1 savage_bci.c
+ * waits the same way (savage_bci_wait_fifo_s4, savage_bci_wait_event_reg:
+ * DRM_UDELAY(1) loops), but there the wait is the game's own ioctl in a
+ * preemptible kernel; here it is a kernel task beside the game, desktop and
+ * audio on one CPU. Linux's guidance for waits of milliseconds is to sleep
+ * (Documentation/timers/delay_sleep_functions.rst; i915's wait_for() spins
+ * a few microseconds, then sleeps with usleep_range). So a runtime job
+ * (stream_sleep set) sleeps through backpressure that queued work covers:
+ *   - FIFO credit: once the queue holds more than half of the 32 + COB
+ *     entries (Linux savage_bci_wait_fifo_s4 admits n words at used <=
+ *     cob_size + 32 - n), sleep until it has drained to half, then refill
+ *     in one burst (the low-water mark is held at most FIFO_LOW_WATER_MAX_US,
+ *     then any credit is taken). Half a COB is 16400 words, at least 13 ms
+ *     of engine work at the fastest rate the trial machine showed (4.7 MB
+ *     of vertices a second), so a 1 ms tick never starves the engine.
+ *   - the ring event and the final idle: SLEEP_SPIN_US of polling (a frame
+ *     about to finish is not delayed), then one sleep per tick.
+ * Every bound is unchanged: the same deadlines, read caps, final
+ * observation and render3d_hang. Qualification and 2D waits never sleep. */
+#define SLEEP_SPIN_US 200u
+#define FIFO_LOW_WATER_MAX_US 50000u
+static bool wait_may_sleep(const struct savage2d *s, const struct bci_budget *budget)
+{ return s->stream_sleep && budget && budget->untimed && !initializing && !probing; }
+/* One sleep. False when the hook refused or the clock did not move by a
+ * poll interval (a clock only a delay advances): the caller then paces
+ * with POLL_US exactly as before. */
+static bool wait_sleep(struct savage2d *s, uint64_t *counter)
+{
+    uint64_t before = s->io.now_us(s->io.ctx);
+    if (s->stream_sleep(s->stream_sleep_arg)) return false;
+    uint64_t after = s->io.now_us(s->io.ctx);
+    (*counter)++;
+    s->sleep_us += after - before;
+    return after - before >= POLL_US;
+}
 static uint64_t deadline_left(const struct bci_budget *budget, uint64_t now)
 { return budget->deadline > now ? budget->deadline - now : 0; }
 static bool final_observation(const struct bci_budget *budget)
@@ -260,6 +301,7 @@ static int wait_idle_budget(struct savage2d *s,struct bci_budget *budget)
      * baud a single log can exceed the entire wait. */
     uint64_t start = s->io.now_us(s->io.ctx), slice = start, yielded = start;
     const bool untimed = final_observation(budget);
+    const bool may_sleep = wait_may_sleep(s, budget);
     int result = -EIO;
     bool last_idle = false;
     uint64_t busy_read = 0, done_read = 0; /* fx-savage16 */
@@ -283,7 +325,10 @@ static int wait_idle_budget(struct savage2d *s,struct bci_budget *budget)
             uint32_t delay = interval;
             uint64_t left = untimed ? deadline_left(budget, now) : bound - elapsed;
             if (!final && delay > left) delay = (uint32_t)left;
-            if (s->io.delay_us(s->io.ctx, delay)) { s->reason = "delay_failed"; break; }
+            /* fx-q3disp: past the short spin, a runtime idle wait sleeps. */
+            if (!final && may_sleep && elapsed >= SLEEP_SPIN_US && wait_sleep(s, &s->idle_sleeps))
+                yielded = s->io.now_us(s->io.ctx);
+            else if (s->io.delay_us(s->io.ctx, delay)) { s->reason = "delay_failed"; break; }
         }
         if (!budget_read(s,budget)) break;
         uint32_t status = s->io.read32(s->io.ctx, s->status_reg);
@@ -603,7 +648,8 @@ static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budge
     const bool untimed = final_observation(budget);
     const uint32_t bound = wait_bound_us(budget);
     const unsigned polls = wait_bound_polls(budget);
-    bool waited=false;
+    const bool may_sleep = wait_may_sleep(s, budget);
+    bool waited=false, sleeping=false;
     for (unsigned i = 0; i < polls; i++) {
         bool final = false;
         if (i) {
@@ -618,8 +664,10 @@ static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budge
             }
             stream_yield_slice(s, budget, now, &yielded);
         }
-        /* Busy reads keep the completion wait's pacing. */
-        if ((i || fifo_busy) && s->io.delay_us(s->io.ctx, POLL_US)) { s->reason = "delay_failed"; goto failed; }
+        /* Busy reads keep the completion wait's pacing; a deep queue sleeps
+         * (fx-q3disp). */
+        if (i && sleeping && !final && wait_sleep(s, &s->fifo_sleeps)) yielded = s->io.now_us(s->io.ctx);
+        else if ((i || fifo_busy) && s->io.delay_us(s->io.ctx, POLL_US)) { s->reason = "delay_failed"; goto failed; }
         if (!budget_read(s,budget)) goto failed;
         uint32_t status = s->io.read32(s->io.ctx, s->status_reg);
         s->last_raw = status;
@@ -631,12 +679,17 @@ static int fifo_space(struct savage2d *s, unsigned need,struct bci_budget *budge
         fifo_busy = used != 0;
         const unsigned capacity = BCI_FIFO_WORDS + s->cob_entries;
         fifo_free = used < capacity ? capacity - used : 0;
-        if (fifo_free >= need) {
+        /* fx-q3disp low-water mark: a sleeping wait refills from half. */
+        const unsigned low = capacity / 2u;
+        bool refill = !sleeping || used <= low || final ||
+            s->io.now_us(s->io.ctx) - start >= FIFO_LOW_WATER_MAX_US;
+        if (fifo_free >= need && refill) {
             if (waited) gpu_fifo_waited(s, s->io.now_us(s->io.ctx)-start);
             return 0;
         }
         s->fifo_waits++;
         waited=true;
+        if (!sleeping && may_sleep && s->cob_entries && used > low) sleeping = true;
         if (final) break;
     }
     s->reason = "fifo_timeout";
@@ -831,11 +884,16 @@ int savage2d_drm_wait(struct savage2d *s,uint64_t ticket)
     uint64_t start=s->io.now_us(s->io.ctx),yielded=start;
     uint64_t deadline=s->drm_ring[s->drm_head].deadline;
     struct bci_budget budget={.untimed=true,.deadline=deadline,.yield_after=start+WAIT_US};
+    const bool may_sleep=wait_may_sleep(s,&budget);
     int e=0;
     for (unsigned i=0;i<RENDER3D_POLLS;i++) {
         e=savage2d_drm_poll(s);
         if (e || s->drm_done>=ticket) break;
         uint64_t now=s->io.now_us(s->io.ctx);
+        /* fx-q3disp: past the short spin, the event wait sleeps a tick. */
+        if (may_sleep && now-start>=SLEEP_SPIN_US && wait_sleep(s,&s->fence_sleeps)) {
+            yielded=s->io.now_us(s->io.ctx); continue;
+        }
         stream_yield_slice(s,&budget,now,&yielded);
         if (s->io.delay_us(s->io.ctx,POLL_US)) { s->reason="delay_failed"; e=render3d_hang(s); break; }
     }
