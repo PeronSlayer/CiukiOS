@@ -660,6 +660,10 @@ int fbdev_present_native(uint32_t generation, unsigned x, unsigned y,
     return fbdev_present_native_rows(generation,x,y,count,1,pixels,count*4u);
 }
 
+/* fx-hlplay round 5: capture_page (below, with the flip state). */
+static void *capture_window;
+static uint32_t capture_capacity;
+static const volatile uint8_t *capture_page(unsigned first, unsigned rows, bool *windowed);
 /* One-shot primary readback, never called by the upload/SwapBuffers path.
  * The lease lock excludes new frames; the presenter excludes mode/2D changes.
  * Native 3D scanout has already idled its engine before completing the frame. */
@@ -681,12 +685,16 @@ int fbdev_capture_rows(uint32_t generation, unsigned first, unsigned rows, void 
     else if (!present_begin(&device,&r)) e=-EAGAIN;
     else {
         if (acceleration && (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) e=-EIO;
+        /* fx-hlplay round 5: the page on screen. */
+        bool windowed=false;
+        const volatile uint8_t *shown=e ? 0 : capture_page(first,rows,&windowed);
+        if (!e && !shown) e=-EIO;
         /* Only the native-byte snapshot is serialized with presentation.
          * Colour conversion and user copies run after both display locks. */
         /* fx-swpresent: aligned dword reads where the row allows them; a
          * byte read per byte costs four uncached/WC read transactions. */
         if (!e) for (unsigned y=first;y<first+rows;y++) {
-            volatile const uint8_t *src=device.mapped+y*device.pitch;
+            volatile const uint8_t *src=shown+(size_t)(y-first)*device.pitch;
             uint8_t *dst=(uint8_t *)pixels+(y-first)*device.width*(device.bpp/8);
             unsigned n=device.width*(device.bpp/8), b=0;
             if (!((uintptr_t)src&3u))
@@ -696,6 +704,7 @@ int fbdev_capture_rows(uint32_t generation, unsigned first, unsigned rows, void 
                 }
             for (;b<n;b++) dst[b]=src[b];
         }
+        if (windowed) vmm_revoke_mmio(capture_window,capture_capacity);
         (void)present_end(&device,&r,false);
     }
     presenter_unlock();
@@ -2160,8 +2169,17 @@ int fbdev_command_info(uint32_t generation, struct ciuki_command_info *out)
  * whose video memory cannot hold two pages, a windowed (banked) mode or a
  * lease that uses the 3D engine keeps the copy into the visible page. */
 extern int biosvm_video_display_start(uint32_t x, uint32_t y) __attribute__((weak));
+/* fx-hlplay round 5: the refresh of the mode that is set (display.c: the
+ * rate of the VBE 3.0 CRTCInfoBlock programmed with it; 0 for the firmware's
+ * default timing, whose rate the firmware does not report). */
+extern uint32_t display_refresh_millihz(void) __attribute__((weak));
 #define FLIP_ALIGN 32u
-#define FLIP_PERIOD_MS 20u /* one refresh at 50 Hz or faster */
+/* fx-hlplay round 5: the refresh period is the mode's own (fbdev_flip_timing
+ * sources). A measured period outside 5-50 ms (200-20 Hz) is no retrace (a
+ * BIOS whose 4F07h BL=80h does not wait, an emulated CRTC) and is ignored. */
+#define FLIP_PERIOD_MIN_US 5000u
+#define FLIP_PERIOD_MAX_US 50000u
+#define FLIP_PERIOD_ASSUMED_US 20000u /* 50 Hz: nothing known (the round-4 bound) */
 static struct flip_state {
     uint32_t generation, row, shown;
     uint64_t shown_ms;
@@ -2169,7 +2187,92 @@ static struct flip_state {
     const struct accel_ops *ops;     /* "engine": the accelerator that flips */
     uint8_t *mapped;                 /* "vbe": both pages */
     int handle; gen_t handle_generation;
+    uint32_t period_us;              /* one refresh of the mode (fx-hlplay round 5) */
+    const char *timing;              /* its source (fbdev_flip_timing) */
+    bool firmware_measure;           /* "vbe": measure at the first display start */
 } lease_flip = {.handle=-1}; /* q3gl16: not "flip": host fixtures include fbdev.c with s3savage/owner.c, whose flip() is a function */
+/* The slowest vertical rate the monitor accepts (EDID 1.3/1.4 display range
+ * limits descriptor, tag FDh, byte 5 with the 1.4 offset flag of byte 4):
+ * the running mode refreshes at least that fast. 0 without one. */
+static uint32_t edid_range_period_us(void)
+{
+    const uint8_t *e=g_boot.edid;
+    if (!(g_boot.flags&CBI_F_EDID_VALID) || e[0] || e[1]!=0xff || e[7]) return 0;
+    for (unsigned block=0;block<4;block++) {
+        const uint8_t *d=e+54+block*18;
+        if (d[0] || d[1] || d[2] || d[3]!=0xfd || (d[4]&0xf0)) continue;
+        unsigned hz=d[5]+(e[19]>=4 && (d[4]&1) ? 255u : 0u);
+        if (hz) return (1000000u+hz-1)/hz;
+    }
+    return 0;
+}
+/* Two consecutive vertical-retrace starts of the running CRTC, timed with
+ * the TSC: the engine's own wait (Savage VerticalRetraceWait: CR17 bit 7 and
+ * the input status vertical retrace bit). Presenter held; at most two
+ * refreshes, once per flipped lease. */
+static uint32_t flip_retrace_period_us(const struct accel_ops *ops)
+{
+    if (!ops || !ops->wait_vblank || !g_tsc_per_ms) return 0;
+    service_begin();
+    int e=ops->wait_vblank(ops->ctx);
+    uint64_t first=fb_read_tsc();
+    if (!e) e=ops->wait_vblank(ops->ctx);
+    uint64_t second=fb_read_tsc();
+    service_end();
+    if (e || second<=first) return 0;
+    uint64_t us=(second-first)*1000u/g_tsc_per_ms;
+    return us>=FLIP_PERIOD_MIN_US && us<=FLIP_PERIOD_MAX_US ? (uint32_t)us : 0;
+}
+/* Presenter held, a new flip: its refresh period and source. */
+static void flip_timing_init(bool engine)
+{
+    uint32_t millihz=display_refresh_millihz ? display_refresh_millihz() : 0, us=0;
+    const char *source=0;
+    if (millihz>=1000000000u/FLIP_PERIOD_MAX_US && millihz<=1000000000u/FLIP_PERIOD_MIN_US) {
+        us=(uint32_t)((1000000000ull+millihz-1)/millihz); source="crtc";
+    }
+    if (!source && engine && (us=flip_retrace_period_us(lease_flip.ops))) source="retrace";
+    lease_flip.firmware_measure=!source && !engine;
+    if (!source && (us=edid_range_period_us()) && us<=FLIP_PERIOD_MAX_US) source="edid-range";
+    if (!source) { us=FLIP_PERIOD_ASSUMED_US; source="assumed"; }
+    lease_flip.period_us=us; lease_flip.timing=source;
+}
+/* fx-hlplay round 5, presenter held, engine idle: rows [first, first+rows)
+ * of the page the display shows. Row 0 is the device mapping; a "vbe"
+ * flip's second page is its CPU alias; an engine page (a flipped lease or a
+ * CIUKI_ACCEL_FLIP page, in the accelerator's offscreen rows, which have no
+ * CPU mapping) is read through capture_window, an uncached alias of exactly
+ * those rows made for this read (*windowed: revoke it afterwards). The rows
+ * stay the owner's: nothing is written and the engine is idle (sync). */
+extern void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes) __attribute__((weak));
+static const volatile uint8_t *capture_page(unsigned first, unsigned rows, bool *windowed)
+{
+    uint32_t row=0;
+    if (lease_flip.row && lease_flip.generation==device.generation && lease_flip.shown) row=lease_flip.shown;
+    else if (scanout_row && scanout_ops && scanout_ops==acceleration && scanout_generation==device.generation)
+        row=scanout_row;
+    if (!row) return device.mapped+(size_t)first*device.pitch;
+    if (lease_flip.mapped && row==lease_flip.shown) return lease_flip.mapped+(size_t)(row+first)*device.pitch;
+    uint64_t end=(uint64_t)(row+first+rows)*device.pitch;
+    if (!vmm_replace_mmio || !change_capacity || !device.phys || (uint64_t)rows*device.pitch+PAGE_SIZE>change_capacity ||
+        (g_boot.display.vram_bytes && end>g_boot.display.vram_bytes) || device.phys+end>UINT32_MAX) return 0;
+    if (!capture_window) {
+        capture_capacity=change_capacity;
+        capture_window=vmm_reserve_mmio(capture_capacity);
+        if (!capture_window) return 0;
+    }
+    uint8_t *mapped=vmm_replace_mmio(capture_window,capture_capacity,
+                                     device.phys+(row+first)*device.pitch,rows*device.pitch);
+    *windowed=mapped!=0;
+    return mapped;
+}
+/* Whole milliseconds of g_ticks that contain one period: the tick count is
+ * read once at the flip and once at the check, each up to 1 ms late. */
+static uint32_t flip_period_ms(void)
+{
+    uint32_t us=lease_flip.period_us ? lease_flip.period_us : FLIP_PERIOD_ASSUMED_US;
+    return (us+999u)/1000u+1u;
+}
 static void *flip_window;
 static uint32_t flip_capacity;
 static bool flip_idle(int handle, gen_t generation) { (void)handle; (void)generation; return true; }
@@ -2184,7 +2287,7 @@ static void flip_release(int handle, gen_t generation, void *mapped)
 static void flip_take(int *handle, gen_t *generation, void **mapped)
 {
     *handle=lease_flip.handle; *generation=lease_flip.handle_generation; *mapped=lease_flip.mapped;
-    lease_flip=(struct flip_state){.handle=-1};
+    flip=(struct flip_state){.handle=-1};
 }
 static bool flip_engine_ready(const struct accel_ops *ops)
 {
@@ -2215,8 +2318,9 @@ uint32_t fbdev_flip_page(uint32_t generation, const char **method, uint32_t *hid
         at-=at%FLIP_ALIGN;
         uint64_t bytes=(uint64_t)device.pitch*(device.height+device.height);
         if (flip_engine_ready(acceleration) && end && (uint64_t)at+device.height<=end) {
-            lease_flip=(struct flip_state){.generation=generation,.row=at,.method="engine",.ops=acceleration,.handle=-1};
+            flip=(struct flip_state){.generation=generation,.row=at,.method="engine",.ops=acceleration,.handle=-1};
             if (video_cache_epoch<INT32_MAX) video_cache_epoch++; /* the offscreen rows are the lease's */
+            flip_timing_init(true);
             row=at;
         } else if (flip_vbe_ready() && device.phys && bytes<=g_boot.display.vram_bytes &&
                    (uint64_t)device.phys+bytes<=UINT32_MAX) {
@@ -2233,8 +2337,9 @@ uint32_t fbdev_flip_page(uint32_t generation, const char **method, uint32_t *hid
                 registry_quarantine(h,hg); mapped=0; h=-1;
             }
             if (mapped) {
-                lease_flip=(struct flip_state){.generation=generation,.row=device.height,.method="vbe",.mapped=mapped,
+                flip=(struct flip_state){.generation=generation,.row=device.height,.method="vbe",.mapped=mapped,
                     .handle=h,.handle_generation=hg};
+                flip_timing_init(false);
                 row=device.height;
             }
         }
@@ -2290,7 +2395,8 @@ int fbdev_flip_settle(uint32_t generation)
     kmutex_lock(&presenter);
     int e=flip_live(generation) ? 0 : -EIO;
     uint64_t shown_ms=lease_flip.shown_ms, since=g_ticks-shown_ms;
-    bool waited=e || since>=FLIP_PERIOD_MS || !shown_ms;
+    uint32_t period_ms=flip_period_ms();
+    bool waited=e || since>=period_ms || !shown_ms;
     if (!waited && !lease_flip.mapped && lease_flip.ops->wait_vblank) {
         /* The engine's own retrace wait (Savage VerticalRetraceWait): the
          * start written by the last flip is latched when it returns. */
@@ -2301,8 +2407,17 @@ int fbdev_flip_settle(uint32_t generation)
     }
     presenter_unlock();
     /* Otherwise one refresh period since the flip includes its retrace. */
-    if (!waited) while (g_ticks-shown_ms<FLIP_PERIOD_MS) task_sleep_ms(1);
+    if (!waited) while (g_ticks-shown_ms<period_ms) task_sleep_ms(1);
     return e;
+}
+uint32_t fbdev_flip_timing(uint32_t generation, const char **source)
+{
+    kmutex_lock(&presenter);
+    bool live=lease_flip.row && lease_flip.generation==generation;
+    uint32_t us=live ? lease_flip.period_us : 0;
+    if (source) *source=live ? lease_flip.timing : 0;
+    presenter_unlock();
+    return us;
 }
 int fbdev_flip_show(uint32_t generation, uint32_t page)
 {
@@ -2314,14 +2429,29 @@ int fbdev_flip_show(uint32_t generation, uint32_t page)
         e=lease_flip.ops->flip(lease_flip.ops->ctx,page,false);
         service_end();
     }
-    bool firmware=!e && lease_flip.mapped;
+    bool firmware=!e && lease_flip.mapped, measure=firmware && lease_flip.firmware_measure;
+    if (measure) lease_flip.firmware_measure=false;
     presenter_unlock();
     /* The BIOS VM is entered without the presenter (its own request lock
      * orders firmware access; biosvm checks again that no accelerator
      * runs). VESAAdjustFrame's 4F07h waits for the retrace itself. */
     if (firmware) e=biosvm_video_display_start(0,page);
+    /* fx-hlplay round 5: BL=80h sets the start during the vertical retrace
+     * (VBE Core 3.0, function 07h): a second call with the same start
+     * returns at the next retrace, one refresh after the first. */
+    uint32_t measured=0;
+    if (measure && !e && g_tsc_per_ms) {
+        uint64_t first=fb_read_tsc();
+        if (!biosvm_video_display_start(0,page)) {
+            uint64_t us=(fb_read_tsc()-first)*1000u/g_tsc_per_ms;
+            if (us>=FLIP_PERIOD_MIN_US && us<=FLIP_PERIOD_MAX_US) measured=(uint32_t)us;
+        }
+    }
     kmutex_lock(&presenter);
-    if (!e && lease_flip.generation==generation) { lease_flip.shown=page; lease_flip.shown_ms=g_ticks; }
+    if (!e && lease_flip.generation==generation) {
+        lease_flip.shown=page; lease_flip.shown_ms=g_ticks;
+        if (measured) { lease_flip.period_us=measured; lease_flip.timing="retrace"; }
+    }
     presenter_unlock();
     return e;
 }
@@ -2340,6 +2470,34 @@ void fbdev_flip_home(void)
     presenter_unlock();
     if (firmware && biosvm_video_display_start) (void)biosvm_video_display_start(0,0);
     if (handle>=0 || mapped) flip_release(handle,generation,mapped);
+}
+/* fx-hlplay round 5: the panic path. Interrupts are off and the panic may
+ * have interrupted the presenter, a flip or the BIOS VM: no lock, no
+ * firmware, no engine wait, no allocation. Every family that flips resets
+ * its display start with register writes (accel_ops.panic_home; the Savage
+ * owner's SavageAdjustFrame to row 0), whatever the bookkeeping says: a
+ * flip interrupted between its register write and its record is homed too.
+ * Families without accel_ops.flip never show another page. */
+void fbdev_panic_scanout_home(void)
+{
+    const struct accel_ops *a=__atomic_load_n(&acceleration,__ATOMIC_ACQUIRE);
+    if (a && a->flip && a->panic_home) a->panic_home(a->ctx);
+    scanout_row=0; scanout_ops=0;
+}
+/* The "vbe" method's display start is VESAAdjustFrame through the BIOS VM,
+ * which a panic may have interrupted: the fatal screen, drawn into row 0,
+ * is copied into the second page through the write-combined alias of both
+ * pages, so the CRTC shows it on either page (also while a 4F07h was in
+ * flight). Aligned dword copies; at most one page. */
+void fbdev_panic_mirror(void)
+{
+    uint8_t *pages=lease_flip.mapped, *visible=device.mapped;   /* the console's alias of row 0 */
+    uint32_t row=lease_flip.row, pitch=device.pitch, height=device.height;
+    if (!pages || !visible || !row || !pitch || !height || row<height || device.windowed) return;
+    const volatile uint32_t *src=(const volatile uint32_t *)(const void *)visible;
+    volatile uint32_t *dst=(volatile uint32_t *)(void *)(pages+(size_t)row*pitch);
+    for (size_t i=0,n=(size_t)pitch*height/4u;i<n;i++) dst[i]=src[i];
+    framebuffer_write_drain();
 }
 /* A mode change programs a new display start; only the bookkeeping and
  * the second page's mapping and claim go (change_begin, presenter free). */

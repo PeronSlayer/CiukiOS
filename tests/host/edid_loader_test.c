@@ -144,7 +144,28 @@ int main(int argc,char **argv)
     memcpy(memory+0x20000+candidate,&id,2);run(copy);
     assert(inventory->display.mode_count==1 && inventory->display.modes[0].id==0x160 &&
            inventory->display.modes[0].pitch==672 && !inventory->display.modes[0].linear);
+    assert(!inventory->display.modes[0].green_size); /* indexed: no mask */
     puts("PASS fx-dosvideo assembled loader: banked-only indexed mode retained independently of desktop validation, exact BIOS ID and padded pitch");
+    /* fx-hlplay round 5: a direct-colour entry records its green mask size:
+     * LinGreenMaskSize (56) for an LFB mode of VBE 3.0, GreenMaskSize (33)
+     * for VBE 2.0 or a banked mode. 1:5:5:5 and 5:6:5 16-bit modes. */
+    static const struct { uint16_t vbe, attributes; uint8_t banked, linear, want; } greens[]={
+        {0x300,0x99,6,5,5},{0x300,0x19,5,6,5},{0x200,0x99,5,6,5},{0x300,0x99,5,6,6},{0x200,0x19,6,0,6}};
+    for (unsigned g=0;g<sizeof(greens)/sizeof(greens[0]);g++) {
+        memset(memory,0,sizeof(memory));memcpy(memory+0x20000,loader,24576);
+        inventory=(void *)(memory+0x20000+info);
+        inventory->vbe_ctrl[4]=(uint8_t)greens[g].vbe;inventory->vbe_ctrl[5]=(uint8_t)(greens[g].vbe>>8);
+        inventory->vbe_ctrl[18]=64;
+        mode=memory+0x20000+buffer;
+        memcpy(mode,&greens[g].attributes,2);mode[24]=1;mode[25]=16;mode[27]=6;
+        uint16_t lw=640,lh=480,lp=1280,lid=(uint16_t)(0x110+g);uint32_t base=0xe0000000u;
+        memcpy(mode+18,&lw,2);memcpy(mode+20,&lh,2);memcpy(mode+16,&lp,2);memcpy(mode+50,&lp,2);memcpy(mode+40,&base,4);
+        mode[33]=greens[g].banked;mode[56]=greens[g].linear;
+        memcpy(memory+0x20000+candidate,&lid,2);run(copy);
+        assert(inventory->display.mode_count==1 && inventory->display.modes[0].id==lid &&
+               inventory->display.modes[0].green_size==greens[g].want);
+    }
+    puts("PASS fx-hlplay assembled loader: direct-colour inventory entries carry the green mask size (VBE 3.0 linear or banked/VBE 2.0 field)");
     memset(base_edid+1,255,6);base_edid[8]=0x4c;base_edid[9]=0x2d;
     base_edid[18]=1;base_edid[19]=4;
     extension[0]=2;extension[1]=3;checksum(extension);

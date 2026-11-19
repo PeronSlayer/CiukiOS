@@ -62,9 +62,12 @@ static BOOL display(struct dd_display *out) {
   out->bpp = info.bpp;
   out->vram = info.vram_bytes;
   out->count = info.mode_count;
-  for (DWORD i = 0; i < info.mode_count; i++)
+  for (DWORD i = 0; i < info.mode_count; i++) {
     out->modes[i] = (struct dd_mode){info.modes[i].width, info.modes[i].height,
                                      info.modes[i].bpp};
+    out->layout[i] = (struct dd_mode_layout){info.modes[i].pitch,
+                                             info.modes[i].linear, 0};
+  }
   return 1;
 }
 static DDRESULT lease(uintptr_t hwnd, DWORD w, DWORD h, DWORD bpp,

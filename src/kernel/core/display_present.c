@@ -271,6 +271,7 @@ static int present_account(const char *path, const struct band_plan *b, uint32_t
 #pragma weak fbdev_flip_settle
 #pragma weak fbdev_flip_show
 #pragma weak fbdev_flip_home
+#pragma weak fbdev_flip_timing
 struct flip_damage { bool whole, any; unsigned x0, y0, x1, y1; };
 static struct flip_damage flip_pending[2]; /* lease lock; [0] row 0, [1] the second page */
 static bool flip_on, lease_render3d;
@@ -731,7 +732,13 @@ static int frame(struct proc_thread *t, struct ciuki_w32_display_args *a)
                             partial ? "copy-damage" : "copy",&plan,us,&snapshot);
     }
     kmutex_unlock(&lease_lock);
-    if (started) klog("[display] present flip=start method=%s row=%u pid=%u token=%u",method,page_row,p->pid,a->token);
+    if (started) {
+        /* fx-hlplay round 5: the refresh period the next frames wait out. */
+        const char *timing=0;
+        uint32_t period=fbdev_flip_timing ? fbdev_flip_timing(a->generation,&timing) : 0;
+        klog("[display] present flip=start method=%s row=%u pid=%u token=%u refresh_mhz=%u timing=%s",method,page_row,
+             p->pid,a->token,period ? (uint32_t)(1000000000ull/period) : 0u,timing ? timing : "none");
+    }
     if (first) first_frame_record(p->pid,a->token,flipping ? "flip" : direct ? "direct" : plan.pin ? "convert" : "copy");
     if (log) present_log(&snapshot,log==1 ? "first" : "periodic",log==2);
     t->cleanup=0; t->operation=0; frame_cleanup(&op);

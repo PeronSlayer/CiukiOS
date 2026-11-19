@@ -254,6 +254,11 @@ void display_monitor_log(void)
     klog("[display] detected_modes count=%u bios_count=%u",count,g_boot.display.mode_count);
 }
 
+/* fx-hlplay round 5: the rate of the timing programmed with the current
+ * mode (vesa ddx.c: PixelClock/(HTotal*VTotal) of the VBE 3.0 CRTCInfoBlock
+ * built from the EDID detailed timing), 0 for the firmware default timing.
+ * fbdev's page flip waits out one such refresh (fbdev_flip_timing). */
+uint32_t display_refresh_millihz(void) { return __atomic_load_n(&current_refresh,__ATOMIC_RELAXED); }
 int display_refresh_query(struct ciuki_display_refresh *out)
 {
     if(out->version!=CIUKI_MONITOR_VERSION || out->size!=sizeof(*out) || out->mode_id>UINT16_MAX) return -EINVAL;
@@ -291,8 +296,12 @@ int display_query(struct ciuki_display_info *out)
         for (unsigned i=0;i<b->mode_count && i<CBI_DISPLAY_MAX;i++) {
             const struct ciuki_boot_display_mode *m=&b->modes[i];
             if (!monitor_allows(&monitor,m)) continue;
+            /* fx-hlplay round 5: the loader's green mask size marks the
+             * 1:5:5:5 16-bit modes (CIUKI_DISPLAY_MODE_X1R5G5B5). */
+            uint8_t flags=m->linear ? (uint8_t)(CIUKI_DISPLAY_MODE_LINEAR |
+                (m->bpp==16 && m->green_size==5 ? CIUKI_DISPLAY_MODE_X1R5G5B5 : 0u)) : 0u;
             out->modes[out->mode_count++]=(struct ciuki_display_mode){m->id,m->width,m->height,m->bpp,
-                m->pitch,m->linear,f->present && m->id==f->mode_id};
+                m->pitch,flags,f->present && m->id==f->mode_id};
         }
     } else if (g_boot.flags & CBI_F_VBE_CTRL_VALID) {
         out->vbe_version = g_boot.vbe_ctrl[4] | (uint32_t)g_boot.vbe_ctrl[5] << 8;

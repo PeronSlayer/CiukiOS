@@ -107,7 +107,7 @@ static void unlease(void)
 }
 static int present(uint32_t first, uint32_t count)
 {
-    g_ticks+=20; /* past the 60 Hz pacing deadline */
+    g_ticks+=25; /* past the 60 Hz pacing deadline and one 50 Hz refresh with its 1 ms tick margin */
     struct ciuki_w32_display_args q={.action=W32_DISPLAY_FRAME,.pid=other.pid,.token=held.token,
         .generation=held.generation,.address=USER_BASE,.first=first,.count=count};
     w32_display_call(&game_thread,&q);
@@ -366,6 +366,17 @@ static void native16(void)
 static uint8_t *flip_vram;              /* rows [480, 960) of the fixture's VRAM */
 static uint32_t flip_row_shown, flip_calls, flip_writes, flip_writes_shown, vblank_waits;
 static int flip_fail; /* the family refuses the next display start */
+/* fx-hlplay round 5: a CRTC whose vertical retrace starts every
+ * retrace_cycles TSC cycles (0: the wait returns at once, as on a BIOS whose
+ * BL=80h does not wait or an emulated CRTC). */
+static uint64_t retrace_cycles;
+static __attribute__((unused)) unsigned panic_homes;
+static void retrace_wait(void)
+{
+    if (!retrace_cycles) return;
+    uint64_t next=(__builtin_ia32_rdtsc()/retrace_cycles+1)*retrace_cycles;
+    while (__builtin_ia32_rdtsc()<next) __builtin_ia32_pause();
+}
 static uint8_t *page_at(uint32_t row)
 {
     const struct fb_device *f=fbdev_get();
@@ -382,6 +393,33 @@ static void same_page(uint32_t row, const char *what)
                        page[(size_t)y*f->pitch+x],expected[(size_t)y*f->pitch+x]);
                 exit(1);
             }
+}
+#ifndef FLIP_VBE_FIXTURE
+static void *capture_reserve(uint32_t cap);
+#endif
+/* fx-hlplay round 5: a capture equals the page on screen, row by row. */
+static void capture_is_page(uint32_t row, const char *what)
+{
+    const struct fb_device *f=fbdev_get();
+    unsigned bytes=f->width*(f->bpp/8);
+    uint8_t *got=malloc((size_t)f->width*f->height*4); assert(got);
+#ifndef FLIP_VBE_FIXTURE
+    reserve_hook=capture_reserve; /* the capture window is reserved once, here */
+#endif
+    assert(!fbdev_capture_rows(f->generation,0,f->height,got,f->width*f->height*4));
+#ifndef FLIP_VBE_FIXTURE
+    reserve_hook=0;
+#endif
+    const uint8_t *page=page_at(row), *other=page_at(row ? 0 : f->height);
+    bool differs=false;
+    for (unsigned y=0;y<f->height;y++) {
+        if (memcmp(got+(size_t)y*bytes,page+(size_t)y*f->pitch,bytes)) {
+            printf("FAIL %s: capture row %u is not page %u\n",what,y,row); exit(1);
+        }
+        if (memcmp(got+(size_t)y*bytes,other+(size_t)y*f->pitch,bytes)) differs=true;
+    }
+    assert(differs); /* the other page lacks the last frame: the capture read the shown one */
+    free(got);
 }
 #ifdef FLIP_VBE_FIXTURE
 static uint8_t *alias;
@@ -406,6 +444,7 @@ int biosvm_video_display_start(uint32_t x, uint32_t y)
      * or the second page. */
     assert(!presenter.owner && !x && (y==0 || y==fbdev_get()->height));
     if (flip_fail && y) { int e=flip_fail; flip_fail=0; return e; }
+    retrace_wait(); /* BL=80h: the start is set during the next vertical retrace */
     flip_row_shown=y; flip_calls++;
     return 0;
 }
@@ -436,9 +475,26 @@ static int fake_flip(void *c, uint32_t row, bool wait)
     if (flip_fail && row) { int e=flip_fail; flip_fail=0; return e; }
     flip_row_shown=row; flip_calls++; return 0;
 }
-static int fake_vblank(void *c) { (void)c; vblank_waits++; return 0; }
+static int fake_vblank(void *c) { (void)c; vblank_waits++; retrace_wait(); return 0; }
+/* fx-hlplay round 5: register-only display start reset (panic path). */
+static void fake_panic_home(void *c) { (void)c; flip_row_shown=0; panic_homes++; }
 static const struct accel_ops fake_engine={.sync=fake_sync,.capabilities=fake_caps,.cpu_ready=fake_ready,
-    .stop=fake_stop,.write_rect=fake_write,.offscreen=fake_offscreen,.wait_vblank=fake_vblank,.flip=fake_flip};
+    .stop=fake_stop,.write_rect=fake_write,.offscreen=fake_offscreen,.wait_vblank=fake_vblank,.flip=fake_flip,
+    .panic_home=fake_panic_home};
+/* fx-hlplay round 5: the uncached capture window over the engine's
+ * offscreen rows (fbdev capture_page); the fixture's VRAM is flip_vram. */
+static uint8_t capture_token[4096];
+static unsigned capture_maps;
+static void *capture_reserve(uint32_t cap)
+{ return cap==change_capacity ? capture_token : 0; }
+void *vmm_replace_mmio(void *p, uint32_t cap, uint32_t phys, uint32_t bytes)
+{
+    const struct fb_device *f=fbdev_get();
+    uint32_t second=f->phys+f->pitch*f->height;
+    assert(p==capture_token && cap==change_capacity && phys>=second && phys+bytes<=second+f->pitch*(f->height+32));
+    capture_maps++;
+    return flip_vram+(phys-second);
+}
 #endif
 /* Only the damaged source pixels change (the FRAME damage contract), so
  * the accumulated reference equals the whole surface after every frame. */
@@ -469,6 +525,7 @@ static void flip_frames(void)
 #ifndef FLIP_VBE_FIXTURE
     flip_vram=calloc(1,(size_t)f->pitch*(f->height+32)); assert(flip_vram);
     acceleration=&fake_engine;
+    capture_maps=0; panic_homes=0;
 #endif
     flip_row_shown=flip_calls=flip_writes=flip_writes_shown=vblank_waits=0;
     /* Video memory short of a second page: the copy into the visible page. */
@@ -507,7 +564,12 @@ static void flip_frames(void)
         assert(!present_damage(rects[i][0],rects[i][1],rects[i][2],rects[i][3]));
         assert(flip_calls==3+i && flip_row_shown==(i%2 ? 0u : 480u) && !strcmp(record.path,"flip-damage"));
         same_page(flip_row_shown,"flipped damage");
+        /* fx-hlplay round 5: screen captures read the page on screen. */
+        if (i>=8) capture_is_page(flip_row_shown,"capture of the shown page");
     }
+#ifndef FLIP_VBE_FIXTURE
+    assert(capture_maps==1); /* the engine page through the capture window, row 0 directly */
+#endif
     assert(!flip_writes_shown && !reads);
 #ifndef FLIP_VBE_FIXTURE
     assert(flip_writes);
@@ -545,6 +607,20 @@ static void flip_frames(void)
     lease_render3d=false;
     /* The lease ends at row 0 whatever it showed. */
     assert(!present_damage(40,40,5,5) && flip_row_shown==480);
+    /* fx-hlplay round 5: a panic now. Register families show row 0 at
+     * once (panic_home); the VBE method copies the fatal screen (drawn into
+     * row 0) into the second page, since it cannot call the BIOS. */
+    fbdev_panic_scanout_home();
+#ifdef FLIP_VBE_FIXTURE
+    assert(flip_row_shown==480);
+    memset(f->mapped,0x3c,(size_t)f->pitch*f->height); /* the fatal screen */
+    fbdev_panic_mirror();
+    for (unsigned y=0;y<f->height;y++)
+        assert(!memcmp(page_at(480)+(size_t)y*f->pitch,f->mapped+(size_t)y*f->pitch,f->width*(f->bpp/8)));
+#else
+    assert(flip_row_shown==0 && panic_homes==1);
+    fbdev_panic_mirror(); /* no CPU second page: nothing */
+#endif
     unlease();
     assert(flip_row_shown==0 && !lease_flip.row);
     /* A display start the family refuses: that frame fails, the lease goes
@@ -565,6 +641,16 @@ static void flip_frames(void)
     same_page(0,"after a refused flip, whole at row 0");
     assert(!present_damage(80,80,5,5) && !strcmp(record.path,"direct-damage") && flip_row_shown==0);
     same_page(0,"no flip after a refusal");
+#ifndef FLIP_VBE_FIXTURE
+    /* fx-hlplay round 5: a CIUKI_ACCEL_FLIP page (the desktop's) is the
+     * page a capture reads too (no lease flip is live after the refusal). */
+    assert(!flip.row && acceleration==&fake_engine);
+    for (unsigned y=0;y<f->height;y++) memset(flip_vram+(size_t)y*f->pitch,(int)(y*7u+1u),f->width*(f->bpp/8));
+    scanout_row=f->height; scanout_ops=acceleration; scanout_generation=f->generation;
+    capture_is_page(f->height,"capture of a CIUKI_ACCEL_FLIP page");
+    assert(capture_maps==2);
+    scanout_row=0; scanout_ops=0;
+#endif
     unlease();
     assert(!flip_refused || !display_present_active());
 #ifndef FLIP_VBE_FIXTURE
@@ -575,7 +661,81 @@ static void flip_frames(void)
     printf("PASS fx-hlplay page flip (%s): 13 frames into the hidden page, each shown page equals every frame so far, "
            "no write to the shown page, retrace wait before a fast frame, gamma whole on both pages, one-page video memory "
            "keeps the copy, a refused display start ends the flip, 3D lease and "
-           "revoke back at row 0\n",method);
+           "revoke back at row 0, captures read the shown page, a panic shows row 0 (engine) or mirrors it (vbe)\n",method);
+}
+
+/* fx-hlplay round 5: the refresh period a flipped frame waits out is the
+ * mode's own: the programmed CRTC timing, else two measured vertical
+ * retraces (the engine's wait_vblank; two VBE 4F07h BL=80h calls), else the
+ * EDID range limit's slowest vertical rate, else 50 Hz. A frame 1 ms after
+ * the last flip then waits exactly that period (VBE: 1 ms sleeps; engine:
+ * one retrace wait). */
+static void flip_timing(void)
+{
+    struct ciuki_present_surface s={640,480,1280,640*480*2,CIUKI_PRESENT_RGB565};
+#ifdef FLIP_VBE_FIXTURE
+    reserve_hook=alias_reserve; replace_hook=alias_replace;
+#endif
+    static const struct { uint32_t millihz, retrace_us; bool edid; const char *source; uint32_t lo, hi; } cases[]={
+        {75000,0,false,"crtc",13334,13334},
+        {0,16667,false,"retrace",16000,17400},
+        {0,0,true,"edid-range",17858,17858},
+        {0,0,false,"assumed",20000,20000}};
+    uint64_t tsc=g_tsc_per_ms; uint32_t flags=g_boot.flags; uint8_t edid[128]; memcpy(edid,g_boot.edid,128);
+    for (unsigned i=0;i<4;i++) {
+        lease_mode(0x111,s,1);
+        const struct fb_device *f=fbdev_get();
+#ifndef FLIP_VBE_FIXTURE
+        flip_vram=calloc(1,(size_t)f->pitch*(f->height+32)); assert(flip_vram);
+        acceleration=&fake_engine;
+#endif
+        current_refresh=cases[i].millihz;                      /* display.c: the programmed timing */
+        g_tsc_per_ms=100000; retrace_cycles=(uint64_t)cases[i].retrace_us*100u;
+        memset(g_boot.edid,0,128); g_boot.flags&=~CBI_F_EDID_VALID;
+        if (cases[i].edid) {
+            memset(g_boot.edid+1,0xff,6); g_boot.edid[18]=1; g_boot.edid[19]=3;
+            uint8_t *d=g_boot.edid+54+18; /* range limits in the second descriptor */
+            d[3]=0xfd; d[5]=56; d[6]=75; d[7]=30; d[8]=60; d[9]=8;
+            g_boot.flags|=CBI_F_EDID_VALID;
+        }
+        flip_row_shown=flip_calls=vblank_waits=0;
+        fill_source(); assert(!present(0,0)); reference(NULL);
+        assert(!strcmp(record.path,"flip") && flip_row_shown==480);
+        const char *source=0;
+        uint32_t us=fbdev_flip_timing(f->generation,&source);
+        if (!source || strcmp(source,cases[i].source) || us<cases[i].lo || us>cases[i].hi) {
+            printf("FAIL flip timing case %u: %s %u us\n",i,source ? source : "none",us); exit(1);
+        }
+        uint32_t period_ms=(us+999u)/1000u+1u;
+        unsigned waits=vblank_waits, sleeps=present_sleeps;
+        present_wait=true; g_ticks+=1; next_frame=0; /* no 60 Hz pacing sleep: only the flip's own wait */
+        fill_damage(3,3,2,2);
+        struct ciuki_w32_display_args q={.action=W32_DISPLAY_FRAME,.pid=other.pid,.token=held.token,
+            .generation=held.generation,.address=USER_BASE,.first=pack(3,3),.count=pack(2,2)};
+        w32_display_call(&game_thread,&q); assert(!q.error);
+        reference(NULL); same_page(flip_row_shown,"paced flip with the mode's refresh");
+#ifdef FLIP_VBE_FIXTURE
+        assert(present_sleeps-sleeps==period_ms-1u); (void)waits;
+#else
+        assert(vblank_waits==waits+1u && present_sleeps==sleeps); (void)period_ms;
+#endif
+        present_wait=false;
+        unlease();
+#ifndef FLIP_VBE_FIXTURE
+        free(flip_vram); flip_vram=0;
+#endif
+#ifdef FLIP_VBE_FIXTURE
+        printf("PASS fx-hlplay flip refresh (vbe): source=%s period_us=%u, a frame 1 ms after the flip sleeps %u ms\n",
+               source,us,period_ms-1u);
+#else
+        printf("PASS fx-hlplay flip refresh (engine): source=%s period_us=%u, a frame 1 ms after the flip waits one "
+               "retrace (wait_vblank), no sleep\n",source,us);
+#endif
+    }
+    g_tsc_per_ms=tsc; retrace_cycles=0; g_boot.flags=flags; memcpy(g_boot.edid,edid,128); current_refresh=0;
+#ifdef FLIP_VBE_FIXTURE
+    reserve_hook=0; replace_hook=0;
+#endif
 }
 
 /* First frame and the frame after a PALETTE change are whole even with damage. */
@@ -653,6 +813,7 @@ int main(int argc, char **argv)
     if (bench) { costs(true); return 0; }
 #ifdef FLIP_VBE_FIXTURE
     flip_frames(); /* only the page flip runs with the firmware display start */
+    flip_timing();
     free(expected); free(aperture); free(window); free(firmware_window);
     return 0;
 #endif
@@ -660,6 +821,7 @@ int main(int argc, char **argv)
     direct_frames();
     native16();
     flip_frames();
+    flip_timing();
     forced_full();
     costs(false);
     free(expected); free(aperture); free(window); free(firmware_window);

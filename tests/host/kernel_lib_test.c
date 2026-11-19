@@ -138,9 +138,19 @@ static void test_bootinfo(void)
     bi.flags |= CBI_F_VBE_CTRL_VALID; bi.vbe_ctrl[5] = 3; bi.vbe_ctrl[19] = 1;
     bi.display.vbe_version = 0x300; bi.display.vram_bytes = 16 * 1024 * 1024;
     bi.display.mode_count = 2;
-    bi.display.modes[0] = (struct ciuki_boot_display_mode){0x118,1024,768,32,4096,1,0};
-    bi.display.modes[1] = (struct ciuki_boot_display_mode){0x111,640,480,16,1280,1,0};
+    bi.display.modes[0] = (struct ciuki_boot_display_mode){0x118,1024,768,32,4096,1,8};
+    bi.display.modes[1] = (struct ciuki_boot_display_mode){0x111,640,480,16,1280,1,6};
     CHECK(bootinfo_validate(&bi, &why) == 0);
+    /* fx-hlplay round 5: green_size is a mask size (0-8), 0 for indexed modes. */
+    bi.display.modes[1].green_size = 9;
+    CHECK(bootinfo_validate(&bi, &why) != 0 && !strcmp(why, "display_mode"));
+    bi.display.modes[1].green_size = 5;
+    CHECK(bootinfo_validate(&bi, &why) == 0);
+    bi.display.modes[1].bpp = 8; bi.display.modes[1].pitch = 640;
+    CHECK(bootinfo_validate(&bi, &why) != 0 && !strcmp(why, "display_mode"));
+    bi.display.modes[1].green_size = 0;
+    CHECK(bootinfo_validate(&bi, &why) == 0);
+    bi.display.modes[1].bpp = 16; bi.display.modes[1].pitch = 1280; bi.display.modes[1].green_size = 6;
     bi.display.modes[1].id = 0x118;
     CHECK(bootinfo_validate(&bi, &why) != 0 && !strcmp(why, "display_duplicate"));
     bi.display.modes[1].id = 0x111; bi.display.modes[1].pitch = 1279;

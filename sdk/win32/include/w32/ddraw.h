@@ -193,6 +193,14 @@ struct dd_mode {
   DWORD bpp;
 };
 #define DD_DISPLAY_MAX_MODES 128u
+/* fx-hlplay round 5: what the desktop's lease chooser (present_abi.h
+ * ciuki_present_choose_mode) reads of a hardware mode besides its size and
+ * depth: its pitch and its CIUKI_DISPLAY_MODE_* bits (linear, 1:5:5:5). */
+struct dd_mode_layout {
+  uint16_t pitch;
+  uint8_t flags;
+  uint8_t reserved;
+};
 struct dd_display {
   DWORD width;
   DWORD height;
@@ -200,6 +208,7 @@ struct dd_display {
   DWORD vram;
   DWORD count;
   struct dd_mode modes[DD_DISPLAY_MAX_MODES];
+  struct dd_mode_layout layout[DD_DISPLAY_MAX_MODES]; /* modes[i]'s, zero when unknown */
 };
 struct dd_backend {
   BOOL (*display)(struct dd_display *);

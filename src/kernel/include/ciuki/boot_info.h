@@ -100,7 +100,11 @@ struct ciuki_e820 {
 /* Copied values only: no real-mode pointers escape the loader. */
 struct ciuki_boot_display_mode {
     uint16_t id, width, height, bpp, pitch;
-    uint8_t linear, reserved;
+    /* fx-hlplay round 5: green_size is the green mask size of a direct-colour
+     * mode (VBE ModeInfoBlock GreenMaskSize, or LinGreenMaskSize for a VBE
+     * 3.0+ linear mode): 5 for 1:5:5:5, 6 for 5:6:5; 0 for indexed modes and
+     * from loaders before it (then a 16-bit mode is taken as 5:6:5). */
+    uint8_t linear, green_size;
 } __attribute__((packed));
 struct ciuki_boot_display {
     uint32_t tag, size, vbe_version, vram_bytes;

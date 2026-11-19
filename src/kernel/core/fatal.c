@@ -13,6 +13,8 @@
 #include <ciuki/reboot.h>
 #include <ciuki/netlog.h>
 #include <ciuki/update.h> /* fx-ota: fatal_restart_seconds of the trial configuration */
+#include <ciuki/fbdev.h>  /* fx-hlplay round 5: fbdev_panic_mirror */
+#pragma weak fbdev_panic_mirror
 #endif
 
 /* The kernel formatter has no precision: bounded copies stand in for %.Ns. */
@@ -148,6 +150,9 @@ __attribute__((noreturn)) void fatal_screen(const struct fatal_report *r)
     console_set_color(0xFFFFFF, 0x0000AA);
     console_write(clear, sizeof(clear) - 1);
     console_write(text, n);
+    /* fx-hlplay round 5: console_reclaim showed row 0 again on every family
+     * that flips by register; a VBE flip's second page gets the same screen. */
+    if (fbdev_panic_mirror) fbdev_panic_mirror();
     /* fx-ota: a trial machine restarts by itself (the record is on the
      * serial line, in the black box and on the LAN); a key still decides
      * earlier. About one microsecond per port 0x80 write. */

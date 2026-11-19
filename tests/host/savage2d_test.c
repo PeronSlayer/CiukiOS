@@ -807,6 +807,50 @@ int main(void)
         CHECK(!(m.reg[0x81c4/4]&0x7ffffff8u) || !(m.reg[0x81c0/4]&0x7ffffff8u));
         finish();
     }
+    for(unsigned bpp=16;bpp<=32;bpp+=16){
+        prepare(bpp);
+        struct savage2d *se=acceleration->ctx;
+        uint32_t page=(device.height+31u)&~31u, pitch=savage_ddx_pitch(se->ddx);
+        se->rows=page+device.height+64; se->offscreen_first=device.height; se->offscreen_ok=true;
+        CHECK(!acceleration->flip(acceleration->ctx,page,false) && se->scanout_row==page);
+        /* fx-hlplay round 5: every way out of the engine shows row 0. The
+         * register that carried the page is the one checked (on SuperSavage
+         * ADDR0 holds only bit 31, so "either register is 0" proves nothing). */
+        unsigned start_reg=(m.reg[0x81c4/4]&0x7ffffff8u)==page*pitch ? 0x81c4u/4u : 0x81c0u/4u;
+        CHECK((m.reg[start_reg]&0x7ffffff8u)==page*pitch);
+        /* (a) A quarantine caused by a failed DDX request: d->error is held
+         * (status reads all-ones), so every DDX register write is dropped;
+         * the display start must still return to row 0. */
+        m.dead=true;
+        struct fb_rect dead_fill={0,0,4,4};
+        CHECK(acceleration->fill_rect(acceleration->ctx,&dead_fill,0)<0 && se->quarantined);
+        CHECK(!se->scanout_row && !(m.reg[start_reg]&0x7ffffff8u));
+        m.dead=false;
+        printf("fx-hlplay savage quarantine with a retained DDX error homes the scanout bpp=%u PASS\n",bpp);
+        /* (b) panic_home: register stores only, whatever the engine state. */
+        CHECK(acceleration->panic_home!=NULL);
+        se->quarantined=false; se->active=true; se->cpu_safe=true;
+        se->scanout_row=page; m.reg[start_reg]=page*pitch|(m.reg[start_reg]&~0x7ffffff8u);
+        acceleration->panic_home(acceleration->ctx);
+        CHECK(!se->scanout_row && !(m.reg[start_reg]&0x7ffffff8u));
+        /* (c) a 3D quarantine taken without the presenter owes the home to
+         * the next presenter-held call (owed_fault). */
+        se->quarantined=false; se->active=true; se->cpu_safe=true; se->render3d_fault=false;
+        se->scanout_row=page; m.reg[start_reg]=page*pitch|(m.reg[start_reg]&~0x7ffffff8u);
+        savage2d_render3d_fault(se,false);
+        CHECK(se->quarantined && se->fault_owed);
+        CHECK(!acceleration->cursor_off(acceleration->ctx));
+        CHECK(!se->fault_owed && !se->scanout_row && !(m.reg[start_reg]&0x7ffffff8u));
+        /* (d) a stop whose idle proof fails (-EIO) still shows row 0. */
+        se->quarantined=false; se->active=true; se->render3d_fault=false; se->final_idle_checked=false;
+        se->scanout_row=page; m.reg[start_reg]=page*pitch|(m.reg[start_reg]&~0x7ffffff8u);
+        se->cpu_safe=false; se->status_ready=true; m.dead=true;
+        CHECK(acceleration->stop(acceleration->ctx)==-EIO);
+        CHECK(!se->scanout_row && !(m.reg[start_reg]&0x7ffffff8u));
+        m.dead=false; se->cpu_safe=true; se->quarantined=false; se->active=true;
+        printf("fx-hlplay savage panic_home, owed 3D quarantine and failed stop home the scanout bpp=%u PASS\n",bpp);
+        finish();
+    }
     boot_fixture_accel(false);g_boot.display.tag=CBI_DISPLAY_TAG;
     fbdev_accel_schedule(&settings_vfs);run_accel_init();
     CHECK(acceleration==&engine.ops && engine.active && engine.cpu_safe && !engine.quarantined);
@@ -851,6 +895,45 @@ int main(void)
     for(unsigned i=1;i<=5;i++)CHECK(binding_resources[i].state==RS_RELEASED);
     CHECK(!engine.active && !engine.ddx);finish();
     puts("Savage production accel_ops: upstream fill/copy and cursor conversion, 16/32-bit pixels, VT stop PASS");
+    boot_fixture_accel(false);g_boot.display.tag=CBI_DISPLAY_TAG;
+    fbdev_accel_schedule(&settings_vfs);run_accel_init();
+    CHECK(acceleration==&engine.ops && engine.active && !engine.quarantined);
+    {
+        if (!acceleration->offscreen(acceleration->ctx,NULL)) {
+            engine.offscreen_first=device.height; engine.rows=((device.height+31u)&~31u)+device.height+32u;
+            engine.offscreen_ok=true; if (engine.write_state<=0) engine.write_state=1;
+        }
+        uint32_t first=0,end=acceleration->offscreen(acceleration->ctx,&first),page=(first+31u)&~31u;
+        CHECK(end>=page+device.height);
+        /* fx-hlplay round 5, on the merged tree: a lease flipped by fbdev
+         * (method engine through the owner's accel_ops.flip) returns to
+         * row 0 when the owner stops or quarantines, and fbdev then
+         * releases its flip state. */
+        uint32_t pitch=savage_ddx_pitch(engine.ddx);
+        unsigned start_reg=0x81c4u/4u;
+        const char *how=0; uint32_t hidden=0;
+        uint32_t lease_page=fbdev_flip_page(device.generation,&how,&hidden);
+        CHECK(lease_page==page && how && !strcmp(how,"engine") && hidden==page);
+        CHECK(!fbdev_flip_show(device.generation,lease_page) && engine.scanout_row==lease_page);
+        if ((m.reg[start_reg]&0x7ffffff8u)!=lease_page*pitch) start_reg=0x81c0u/4u;
+        CHECK((m.reg[start_reg]&0x7ffffff8u)==lease_page*pitch);
+        /* Panic: lock-free home of every family that flips (fbdev). */
+        fbdev_panic_scanout_home();
+        CHECK(!engine.scanout_row && !(m.reg[start_reg]&0x7ffffff8u));
+        CHECK(!fbdev_flip_show(device.generation,lease_page) && engine.scanout_row==lease_page);
+        /* Quarantine with a retained DDX error (status all-ones). */
+        m.dead=true;
+        struct fb_rect dead_fill={0,0,4,4};
+        CHECK(acceleration->fill_rect(acceleration->ctx,&dead_fill,0)<0 && engine.quarantined);
+        m.dead=false;
+        CHECK(!engine.scanout_row && !(m.reg[start_reg]&0x7ffffff8u));
+        CHECK(!fbdev_flip_page(device.generation,&how,&hidden) && !flip.row);
+        fbdev_flip_home();
+        CHECK(!(m.reg[start_reg]&0x7ffffff8u));
+        printf("fx-hlplay lease flip page %u: panic and Savage quarantine show row 0, fbdev releases the page PASS\n",lease_page);
+    }
+    finish();
+
     /* fx-q3lease item 3: an attempt that meets a mode transaction in flight
      * (a firmware full-screen lease or its revoke) defers; it neither
      * quarantines the engine nor turns the session summary to software. */
