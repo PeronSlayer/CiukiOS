@@ -112,6 +112,7 @@ extern void desk_accel_settle(struct desktop *) __attribute__((weak));
 extern void desk_accel_settle_all(struct desktop *) __attribute__((weak));
 extern int desk_accel_idle(struct desktop *, uint64_t, struct desk_box *) __attribute__((weak));
 extern void desk_accel_vblank(struct desktop *, int) __attribute__((weak));
+extern void desk_accel_copy_wait(struct desktop *, int, int, uint64_t) __attribute__((weak));
 extern int desk_accel_band_plan(struct desktop *, const struct desk_box *, int, const struct ciuki_rect *,
                                 struct ciuki_rect *, int, int *) __attribute__((weak));
 extern uint64_t desk_accel_frame_deadline(struct desktop *, uint64_t, uint64_t, uint64_t) __attribute__((weak));
@@ -120,7 +121,7 @@ extern void desk_accel_offscreen_reset(struct desktop *) __attribute__((weak));
 extern void desk_accel_release(struct desktop *) __attribute__((weak));
 /* fx-deskaccel round 3: page flipping (accel_backend.h). */
 extern uint32_t desk_accel_page(struct desktop *, int) __attribute__((weak));
-extern int desk_accel_flip_wanted(struct desktop *, int) __attribute__((weak));
+extern int desk_accel_flip_wanted(struct desktop *, int, int) __attribute__((weak));
 extern void desk_accel_engine_rate(struct desktop *, uint64_t, uint64_t) __attribute__((weak));
 extern int desk_accel_flip(struct desktop *, uint32_t, uint64_t) __attribute__((weak));
 extern int desk_accel_flip_probe(struct desktop *) __attribute__((weak));
@@ -3057,9 +3058,12 @@ static int flip_begin(struct desktop *d, int moving, const pixman_region32_t *co
     if (!desk_accel_page || !desk_accel_flip) return 0;
     int want=1;
     if (!d->flip_front) {
-        int width=0;
-        if (moving) { const pixman_box32_t *e=pixman_region32_extents((pixman_region32_t *)copied); width=e->x2-e->x1; }
-        if (!moving || !desk_accel_flip_wanted || !(want=desk_accel_flip_wanted(d,width))) return 0;
+        int width=0, height=0;
+        if (moving) {
+            const pixman_box32_t *e=pixman_region32_extents((pixman_region32_t *)copied);
+            width=e->x2-e->x1; height=e->y2-e->y1;
+        }
+        if (!moving || !desk_accel_flip_wanted || !(want=desk_accel_flip_wanted(d,width,height))) return 0;
     }
     uint32_t page=desk_accel_page(d,want);
     if (page==UINT32_MAX || page<d->height || page>(uint32_t)INT32_MAX-d->height) return 0;
@@ -3132,15 +3136,30 @@ static int move_copy(struct desktop *d, const pixman_region32_t *region, const s
         count=desk_accel_band_plan(d,boxes,n,copy,steps,512,&first);
     }
     uint64_t start=0, px=0;
+    /* fx-deskaccel round 6: the wait is scheduled against the beam
+     * (desk_accel_copy_wait): the rows the copy writes, and the pixels the
+     * engine writes before its front first reaches the top row: all of a
+     * bottom-up copy (a downward move), one row of a top-down one; for
+     * bands, the steps up to the first that writes the top row. */
+    const pixman_box32_t *e=pixman_region32_extents((pixman_region32_t *)region);
     if (count<=0) {
-        if (desk_accel_vblank) desk_accel_vblank(d,top);
-        start=time_now(d);
+        for (int i=0;i<n;i++) px+=(uint64_t)(b[i].x2-b[i].x1)*(uint64_t)(b[i].y2-b[i].y1);
+        if (desk_accel_copy_wait)
+            desk_accel_copy_wait(d,e->y1,e->y2,copy->dst_y>copy->src_y ? px : (uint64_t)(e->x2-e->x1));
+        else if (desk_accel_vblank) desk_accel_vblank(d,top);
+        start=time_now(d); px=0;
         if (copy_each(d,region,copy,1)) return -1;
         for (int i=0;i<n;i++) px+=(uint64_t)(b[i].x2-b[i].x1)*(uint64_t)(b[i].y2-b[i].y1);
     } else for (int k=0;k<count;k++) {
         if (k==first) {
             if (frame_flush(d)) return engine_failed(d);
-            if (desk_accel_vblank) desk_accel_vblank(d,top);
+            uint64_t lead=0;
+            for (int j=first;j<count;j++) {
+                lead+=(uint64_t)steps[j].width*steps[j].height;
+                if (steps[j].dst_y<=top && steps[j].dst_y+(int32_t)steps[j].height>top) break;
+            }
+            if (desk_accel_copy_wait) desk_accel_copy_wait(d,e->y1,e->y2,lead);
+            else if (desk_accel_vblank) desk_accel_vblank(d,top);
             start=time_now(d);
         }
         if (screen_copy(d,&steps[k])) return -1;
@@ -3238,7 +3257,21 @@ static unsigned command_spans(struct desktop *d, const struct desk_span *s, int 
             d->frame_stats.cache_rows++;
             continue;
         }
-        records[n++]=(struct ciuki_batch_record){.opcode=CIUKI_CMD_WRITE,.dx=s[k].x,.dy=y,.dw=w,.dh=1,.sw=w,.sh=1,
+        /* fx-deskaccel round 6: the same columns uploaded on the row above
+         * continue that WRITE record. Its rows need not be contiguous: the
+         * other spans of a row lie between them, at the same distance from
+         * one row to the next while the rows share their span layout, which
+         * becomes the record's stride (swdib_validate: stride >= the row). */
+        int merged=0;
+        for (unsigned j=n;j-- && !merged && j+DESK_SPAN_MAX*2>=n;) {
+            struct ciuki_batch_record *r=&records[j];
+            if (r->opcode!=CIUKI_CMD_WRITE || r->dst!=0 || r->dx!=s[k].x || r->dw!=w || r->dy+(int)r->dh!=y ||
+                r->dh>=CIUKI_BATCH_MAX_DIMENSION || *bytes<=r->data_offset) continue;
+            unsigned stride=r->dh==1 ? *bytes-r->data_offset : r->stride;
+            if (stride<w*4 || r->data_offset+r->dh*stride!=*bytes) continue;
+            r->stride=stride; r->dh++; r->sh++; r->data_bytes=(r->sh-1)*stride+w*4; merged=1;
+        }
+        if (!merged) records[n++]=(struct ciuki_batch_record){.opcode=CIUKI_CMD_WRITE,.dx=s[k].x,.dy=y,.dw=w,.dh=1,.sw=w,.sh=1,
             .data_offset=*bytes,.data_bytes=w*4,.stride=w*4};
         memcpy(payload+*bytes,row+(s[k].x-x0),(size_t)w*4); *bytes+=(w*4+7)&~7u;
     }
@@ -3264,6 +3297,44 @@ static int flip_batch_target(const struct desktop *d, uint32_t *target, int32_t 
     *target=2; *offset=d->flip_rows-(int32_t)d->vram_first;
     return 1;
 }
+/* fx-deskaccel round 6: row records of one box merge. The kernel's batch
+ * executor finishes and syncs every record before the next (batch.c: one
+ * engine sync per record, plus validation and, for a WRITE the driver does
+ * not take natively, the swdib replay between two syncs), so a box presented
+ * as one record per row paid that per row: the 6-pixel shadow sides of a
+ * dragged window are two boxes of a few hundred one-row records. A row joins
+ * the previous record when it continues it (same columns, next row): FILL of
+ * the same colour, MONO of the same two colours (a one-colour row is a MONO
+ * row of either), or WRITE; a one- or two-colour row no wider than
+ * DESK_ROW_MERGE_PX also joins a WRITE (its bytes cost less than a record),
+ * and such a narrow row whose colours differ from the MONO row above starts
+ * a WRITE record (a shadow's edge over the wallpaper: other colours on every
+ * row), so the rows below join it instead of each being a MONO record.
+ * Merged rows are contiguous in the payload at the record's stride
+ * (swdib_validate: data_bytes = (sh-1)*stride + row). */
+#define DESK_BATCH_PAYLOAD 65536u
+#define DESK_ROW_MERGE_PX 256
+static int row_merge(struct ciuki_batch_record *r, uint8_t *payload, unsigned *bytes, const uint32_t *row, int w, int y,
+                     unsigned colours, uint32_t fg, uint32_t bg, int mono)
+{
+    if (r->dy+(int)r->dh!=y || r->dw!=(unsigned)w || r->dh>=CIUKI_BATCH_MAX_DIMENSION || r->clip_count) return 0;
+    unsigned at=r->data_offset+r->data_bytes;
+    if (r->opcode==CIUKI_CMD_FILL) {
+        if (colours!=1 || (r->foreground&0xffffffu)!=fg) return 0;
+        r->dh++; return 1;
+    }
+    if (r->opcode==CIUKI_CMD_MONO) {
+        uint32_t f=r->foreground&0xffffffu, g=r->background&0xffffffu;
+        if (colours>2 || (fg!=f && fg!=g) || (colours==2 && bg!=f && bg!=g)) return 0;
+        for (int x=0;x<w;x++) if ((row[x]&0xffffffu)==f) payload[at+(unsigned)x/8]|=(uint8_t)(128u>>(x%8));
+    } else if (r->opcode==CIUKI_CMD_WRITE) {
+        if (colours<3 && w>DESK_ROW_MERGE_PX && (colours==1 || mono)) return 0;
+        memcpy(payload+at,row,(size_t)w*4);
+    } else return 0;
+    r->dh++; r->sh++; r->data_bytes+=r->stride;
+    *bytes=(r->data_offset+r->data_bytes+7)&~7u;
+    return 1;
+}
 static int present_box_commands(struct desktop *d, struct desk_box b)
 {
     uint32_t page_target; int32_t page_dy;
@@ -3272,7 +3343,11 @@ static int present_box_commands(struct desktop *d, struct desk_box b)
      * sync, a move's copy) complete before this batch writes over them. */
     if (frame_flush(d)) return -EIO;
     flip_note(d,b.x,b.y,(uint32_t)b.w,(uint32_t)b.h);
-    unsigned row_bytes=(((unsigned)b.w*4+7)&~7u), capacity=(row_bytes>256 ? row_bytes : 256)*32;
+    /* fx-deskaccel round 6: rows of one kind merge into one record (below),
+     * so a narrow box (a shadow side, an exposed strip) takes more rows per
+     * batch: DESK_BATCH_PAYLOAD bytes, at least 32 rows as before. */
+    unsigned row_bytes=(((unsigned)b.w*4+7)&~7u), per_row=row_bytes>256 ? row_bytes : 256;
+    unsigned batch_rows=per_row*32>=DESK_BATCH_PAYLOAD ? 32u : DESK_BATCH_PAYLOAD/per_row, capacity=per_row*batch_rows;
     uint8_t *payload=calloc(1,capacity);
     struct ciuki_batch_record *records=calloc(64,sizeof(*records));
     if (!payload || !records) { free(payload); free(records); return -ENOMEM; }
@@ -3284,9 +3359,12 @@ static int present_box_commands(struct desktop *d, struct desk_box b)
                  (page_target==1 || (d->command_native&(1u<<CIUKI_CMD_COPY)));
     for (int y=b.y;y<b.y+b.h;) {
         memset(payload,0,capacity);
-        unsigned n=0, bytes=0; int video=0;
-        for (unsigned rows=0;rows<32 && y<b.y+b.h;rows++,y++) {
+        unsigned n=0, bytes=0; int video=0, last=-1;
+        for (unsigned rows=0;rows<batch_rows && y<b.y+b.h;rows++,y++) {
             if (n>64-DESK_SPAN_MAX-2) break;
+            /* Round 6: a row's payload is at most its pixels plus the 8-byte
+             * padding of each span; the batch ends before it could overflow. */
+            if (bytes+row_bytes+DESK_SPAN_MAX*8u>capacity) break;
             const uint32_t *row=d->pixels+(size_t)y*d->width+b.x, *old=command_previous(d,b,y);
             /* A preceding WRITE/MONO in this batch completes before STRETCH.
              * Keep this selection when a driver also advertises other DM2
@@ -3334,11 +3412,23 @@ static int present_box_commands(struct desktop *d, struct desk_box b)
                     .dx=b.x,.dy=y,.dw=b.w,.dh=1,.key=key};
                 continue;
             }
+            /* fx-deskaccel round 6 (T23 a92b2aa0: 33 requests a frame while
+             * dragging About, the batch executor syncing the engine after
+             * every one-row record of the shadow ring): a row continues the
+             * previous row's record when it has the same kind. */
+            if (last>=0 && (unsigned)last==n-1 && row_merge(&records[last],payload,&bytes,row,b.w,y,colours,fg,bg,
+                                                           (d->command_caps&CIUKI_CAP_MONO)!=0)) continue;
+            /* A narrow row whose two colours differ from the MONO row above
+             * (a shadow's edge over a gradient: new colours on every row)
+             * starts a WRITE record, which the next such rows join. */
+            int varying=b.w<=DESK_ROW_MERGE_PX && last>=0 && (unsigned)last==n-1 &&
+                        records[last].opcode==CIUKI_CMD_MONO && records[last].dy+(int)records[last].dh==y;
+            last=(int)n;
             struct ciuki_batch_record *r=&records[n++];
             *r=(struct ciuki_batch_record){.dx=b.x,.dy=y,.dw=b.w,.dh=1};
             if (colours==1) { r->opcode=CIUKI_CMD_FILL; r->foreground=fg; continue; }
             r->sw=b.w; r->sh=1; r->data_offset=bytes;
-            if (colours==2 && (d->command_caps&CIUKI_CAP_MONO)) {
+            if (colours==2 && (d->command_caps&CIUKI_CAP_MONO) && !varying) {
                 r->opcode=CIUKI_CMD_MONO; r->foreground=fg; r->background=bg;
                 r->stride=r->data_bytes=((unsigned)b.w+7)/8;
                 for (int x=0;x<b.w;x++) if ((row[x]&0xffffffu)==fg) payload[bytes+x/8]|=128u>>(x%8);

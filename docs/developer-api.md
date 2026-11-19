@@ -6935,6 +6935,27 @@ takes the engine or the off-screen rows, and on an engine fault or stop.
 
 ```c
 #define CIUKI_ACCEL_FLIP 16u
+```
+
+fx-deskaccel round 6: the running mode's refresh, without waiting, so a
+caller can schedule its copies against the beam instead of waiting for
+every vertical retrace. colour selects the answer:
+CIUKI_REFRESH_PERIOD: the refresh period in microseconds: the rate of the
+  CRTC timing set with the mode, or else two consecutive vertical retrace
+  starts timed once per mode generation with the driver's own retrace wait
+  (as CIUKI_ACCEL_VBLANK waits; at most two refreshes, at the first query);
+CIUKI_REFRESH_LINES: (vertical total << 16) | vertical sync start, in scan
+  lines, read from the CRTC registers (VGA CR06/CR07/CR10 and the chip's
+  extension bits, xorg-server 1.7.7 vgaHW.c vgaHWInit; Savage CR5E,
+  xf86-video-savage 2.3.9 SavageModeInit): the vertical retrace starts at
+  the sync start line, scan line 0 of the frame follows (total - sync
+  start) lines later; 0 when the driver cannot read them.
+-EOPNOTSUPP when nothing is known; generation as for every request.
+
+```c
+#define CIUKI_ACCEL_REFRESH 17u
+#define CIUKI_REFRESH_PERIOD 0u
+#define CIUKI_REFRESH_LINES 1u
 #define CIUKI_BATCH_VERSION 1u
 #define CIUKI_BATCH_MAGIC 826426435u
 #define CIUKI_BATCH_MAX_BYTES 1048576u
