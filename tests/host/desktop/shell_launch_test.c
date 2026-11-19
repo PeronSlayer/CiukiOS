@@ -2040,6 +2040,42 @@ static void test_custom_launch_result(void)
     puts("PASS fx-accfix5 customize: positive PID and zero succeed, negative launch and shortcut errors survive");
 }
 #endif
+#ifndef DESK_FOOTPRINT_TEST
+/* fx-gap61 axr3: File > Send of Paint and WordPad through the worker: queued, busy, no Windows personality (CiukiOS Mail takes the file). */
+static int mail_probe_launches; static char mail_probe_argument[DESK_ARG_MAX+1];
+static int mail_probe_launch(struct desktop *desktop,const struct desk_program *program)
+{
+    assert(!strcmp(program->name,"mail") && desktop->launch_arg);
+    mail_probe_launches++;snprintf(mail_probe_argument,sizeof(mail_probe_argument),"%s",desktop->launch_arg);return 321;
+}
+static void test_mail_send_worker(void)
+{
+    struct desktop *d=calloc(1,sizeof(*d));struct links_worker *w=calloc(1,sizeof(*w));assert(d && w);
+    desk_init(d,&fake_ops,640,480);
+    assert(!pthread_mutex_init(&w->mutex,NULL) && !pthread_cond_init(&w->changed,NULL));w->desktop=d;
+    strcpy(d->programs[0].name,"mail");strcpy(d->programs[0].path,"/Programs/mail");d->program_count=1;d->launch=mail_probe_launch;
+    struct links_worker *previous=links_worker;
+    /* No worker (a gate or host session): CiukiOS Mail starts at once with the attachment. */
+    links_worker=NULL;mail_probe_launches=0;
+    assert(mail_send_path(d,"relative.rtf")==-EINVAL && mail_send_path(d,"/Documents/Letter.rtf")==321 && mail_probe_launches==1);   /* the launcher's own answer (its pid) */
+    assert(!strcmp(mail_probe_argument,"--attach=/Documents/Letter.rtf"));
+    /* A worker: the request is queued once, a second one waits. */
+    links_worker=w;
+    assert(!mail_send_path(d,"/Documents/Letter.rtf") && w->launch_requested==5 && !strcmp(w->source,"/Documents/Letter.rtf") && mail_probe_launches==1);
+    assert(mail_send_path(d,"/Documents/Other.rtf")==-EBUSY && !strcmp(w->source,"/Documents/Letter.rtf"));
+    char longer[200];memset(longer,'a',sizeof(longer));longer[0]='/';longer[199]=0;assert(mail_send_path(d,longer)==-EINVAL);
+    /* The worker's side: no Windows mail personality (no registry service) means CiukiOS Mail, which the event loop starts. */
+    extern uint32_t (*fm_registry_exchange)(const void *,uint32_t,void *,uint32_t,uint32_t *);
+    fm_registry_exchange=NULL;
+    static const struct fm_vfs fs={0};shortcut_edit_fs=&fs;
+    int native=0;assert(!mail_send_once("/Documents/Letter.rtf",&native) && native==1);
+    assert(mail_send_once("/Documents/Letter.rtf",&native)==0);   /* a second call behaves the same */
+    shortcut_edit_fs=NULL;
+    links_worker=previous;assert(!pthread_cond_destroy(&w->changed) && !pthread_mutex_destroy(&w->mutex));
+    free(w);free(d);fake_reset();
+    puts("PASS fx-gap61 axr3 Send: queued once, busy while one is pending, invalid paths refused, CiukiOS Mail without a registered client");
+}
+#endif
 static void *test_repair_prompt_worker(void *arg)
 {
     struct links_worker *w=arg;
@@ -2617,6 +2653,9 @@ int main(int argc,char **argv)
 
     if (argc==2 && !strcmp(argv[1],"--files-computer")) { test_files_computer_launchers(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--music-midi")) { test_music_midi_launcher(); return 0; }
+#ifndef DESK_FOOTPRINT_TEST
+    if (argc==2 && !strcmp(argv[1],"--mail-send")) { test_mail_send_worker(); return 0; }   /* fx-gap61 axr3 */
+#endif
     if (argc==2 && !strcmp(argv[1],"--lockspin")) { test_lockspin(); return 0; }   /* fx-lockspin */
     test_firstboot_activation();
     #ifndef DESK_FOOTPRINT_TEST

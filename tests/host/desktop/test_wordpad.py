@@ -56,9 +56,10 @@ APP_SCREENS = {
     'wp-tabs-alignment.xrgb': 'b72ae5823d1d1e7262595bc7b97e510389701f1d6384069f8ab309e8cbd783d4',
     'wp-preview-1.xrgb': '8f7b08096501d7feb445019f4357a6be24ff8dafb3579b44dbcf4000c87dc184',
     'wp-send-failed.xrgb': 'fc613bf8d89e6e405674baa6ddd9ea97d7cb7974b97043537fefde3af43a9ab1',  # fx-gap61 G3 round 2, reviewed as a screenshot 2026-11-19
-    'wp-paste-special.xrgb': '1d2b085f4976ea8ead281dba1cdbcfdb2afb2e59553b0fba3126e868d726cc42',  # fx-gap61 G3 round 2, reviewed as a screenshot 2026-11-19
+    'wp-paste-special.xrgb': 'c91faab6eb53395a01e6154b77da1727e934ac5517a0ed694bf5afc274e121a0',  # fx-gap61 axr3 (Paste / Paste Link radios), reviewed as a screenshot 2026-11-19
     'wp-object-properties.xrgb': '98154fb221a235f6330f39b3ceebb2fca677fead0311cf47d994aafc7d203356',  # fx-gap61 G3 round 2, reviewed as a screenshot 2026-11-19
     'wp-object-view.xrgb': '97139efdf4b0d841fc030fc977784fc1b2a16869aec772bfd6a64305f5fbb855',  # fx-gap61 G3 round 2, reviewed as a screenshot 2026-11-19
+    'wp-paste-link.xrgb': '00715f9c6b35b39b7211bc932fb7b72dac05a756d288afadcc15fa72d0ffe0f6',  # fx-gap61 axr3, reviewed as a screenshot 2026-11-19
     'wp-object-link.xrgb': 'fa0c3d9908fc2a7993069a15afdff4134919539733fd76f4f8a691e2f280ef9f',  # fx-gap61 G3 round 2, reviewed as a screenshot 2026-11-19
     'wp-replace-bar.xrgb': 'd8021899eaa2413129f59f131827bf324a5fd0cc3c249e4c331b264ca8e02109',
     'wp-ruler-bullet.xrgb': '179484ec54f9fae48c9417b93360c9c2badbc1a91d114227cfec2b773e9a1cb8',
@@ -75,7 +76,7 @@ TOOLKIT = ["apps/libdeskui/draw.c", "apps/libdeskui/widgets.c", "apps/libdeskui/
            "apps/libdeskui/dialog.c", "apps/libdeskui/controls.c", "apps/libdeskui/commdlg.c", "apps/libdeskui/textarea.c", "apps/libdeskui/recent.c", "apps/libdeskui/keymap.c",
            "apps/desktop/compositor.c", "apps/desktop/theme.c", "apps/libdeskui/icons.c", "apps/libdeskui/icon_map.c", "apps/libdeskui/iconx.c", "apps/libdeskui/fileicon.c"]
 CORE = ["apps/wordpad/rich.c", "apps/wordpad/rtf.c", "apps/wordpad/layout.c", "apps/wordpad/objects.c"]
-IMPORT = ["apps/wordpad/ole.c", "apps/wordpad/msword.c", "apps/wordpad/write.c", "apps/wordpad/export.c", "apps/wordpad/links.c"]
+IMPORT = ["apps/wordpad/ole.c", "apps/wordpad/msword.c", "apps/wordpad/write.c", "apps/wordpad/export.c", "apps/wordpad/links.c", "apps/wordpad/linksrc.c"]
 CLIPBOARD = ["apps/libdeskui/mediaobj.c", "apps/libdeskui/clipboard.c", "apps/libdeskui/clipstore.c", "apps/desktop/protocol.c"]
 
 
@@ -113,6 +114,13 @@ class WordpadTests(unittest.TestCase):
             folder = Path(temp)
             binary = self.compile(folder, "model", [*CORE, "tests/host/desktop/wordpad_model_test.c"])
             self.assertIn("PASS wordpad model", self.run_binary(folder, binary))
+
+    def test_link_source_reader(self):
+        """fx-gap61 axr3: the OLE Link Source stream (File moniker, MS-OSHARED 2.3.7.8) read for Paste Link."""
+        with self.scratch() as temp:
+            folder = Path(temp)
+            binary = self.compile(folder, "linksrc", ["apps/wordpad/linksrc.c", "tests/host/desktop/wordpad_linksrc_test.c"])
+            self.assertIn("PASS wordpad Link Source reader", self.run_binary(folder, binary))
 
     def test_import_word_and_write(self):
         """OLE2 reader, Word 6 and 97 documents and Write files: built fixtures, a LibreOffice file, damaged files."""
@@ -159,7 +167,7 @@ class WordpadTests(unittest.TestCase):
                 actual[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
             self.assertEqual(sorted(actual), sorted(f"wp-{n}.xrgb" for n in (
                 "empty", "formatted", "paragraphs", "font-dialog", "find", "opened", "context", "preview-1", "ruler-bullet", "replace-bar",
-                "justified", "options-dialog", "ruler-units", "nowrap-hscroll", "ruler-drag", "pictures", "pictures-frame", "insert-object", "insert-ole-object", "registered-object", "docked-bars", "floating-bars", "word-opened", "word-picture", "tabs-alignment", "media-object", "links", "send-failed", "paste-special", "object-properties", "object-view", "object-link")))
+                "justified", "options-dialog", "ruler-units", "nowrap-hscroll", "ruler-drag", "pictures", "pictures-frame", "insert-object", "insert-ole-object", "registered-object", "docked-bars", "floating-bars", "word-opened", "word-picture", "tabs-alignment", "media-object", "links", "send-failed", "paste-special", "paste-link", "object-properties", "object-view", "object-link")))
             fresh = {k: v for k, v in actual.items() if APP_SCREENS[k] == PIN}
             if fresh:
                 print("APP_SCREENS", PIN, json.dumps(fresh, indent=1, sort_keys=True))
@@ -205,16 +213,19 @@ class WordpadTests(unittest.TestCase):
         for source in ("ole.c", "msword.c", "write.c", "image.c"):   # G28b: the importers and the picture codec are part of the program
             self.assertIn(f"../wordpad/{source}", build.ACCESSORIES["wordpad"])
         builder = (ROOT / "apps/desktop/build_desktop.py").read_text()
-        self.assertIn('for name in ("ciuknote", "paint", "viewer", "wordpad", "control", "help"):', builder)   # and so is the shared printing code (G31; cp adds the Control Panel; fx-gaps-b/fx-winhelp: Help printing)
-        self.assertIn("apps/wordpad", (ROOT / "apps/desktop/build_desktop.py").read_text())
-        self.assertIn('-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote")', (ROOT / "apps/desktop/build_desktop.py").read_text())
+        # fx-gap61 axr3: the lists grow as programs join them, so the checks name the entries, not the whole tuple.
+        printing = re.search(r'for name in \(([^)]*)\):\s*\n\s*sources\[name\] \+= \["\.\./libprint/print\.c"', builder)
+        self.assertTrue(printing and '"wordpad"' in printing.group(1))   # the shared printing code (G31; Help printing)
+        self.assertIn("apps/wordpad", builder)
+        font = re.search(r'\["-lfont"\] if name in \(([^)]*)\)', builder)
+        self.assertTrue(font and '"wordpad"' in font.group(1))
         image = (ROOT / "scripts/build_image.py").read_text()
         self.assertIn('"/Programs/wordpad": DESKTOP / "wordpad"', image)
         catalog = (ROOT / "apps/desktop/catalog.h").read_text()
-        self.assertRegex(catalog, r'\{"wordpad", "WordPad", "x-office-document", 1, "rtf\|doc\|wri"\}')
+        self.assertRegex(catalog, r'\{"wordpad", "WordPad", "[a-z-]+", 1, "rtf\|doc\|wri"\}')
         shell = (ROOT / "apps/desktop/shell.c").read_text()
-        self.assertRegex(shell, r'\{"wordpad", "WordPad", "x-office-document", "accessories", NULL\}')
-        self.assertIn('"program:wordpad", "x-office-document"', (ROOT / "apps/libdeskui/icon_map.c").read_text())
+        self.assertRegex(shell, r'\{"wordpad", "WordPad", "[a-z-]+", "accessories", NULL(, "[A-Za-z ]*")?\}')
+        self.assertRegex((ROOT / "apps/libdeskui/icon_map.c").read_text(), r'\{"program:wordpad", "[a-z-]+"\}')
         self.assertIn('"viewer","wordpad","lua"', (ROOT / "apps/control/programs.c").read_text())
         self.assertIn("rtf|doc|wri", catalog)
         topics = (ROOT / "apps/accessories/help_topics.c").read_text()

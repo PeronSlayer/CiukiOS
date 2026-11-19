@@ -127,4 +127,8 @@ int fm_briefcase_update(const struct fm_vfs *, const char *, const struct fm_bri
 int fm_mail_client(struct desk_launch_record *, const char *);
 /* On failure, partial drafts are cleaned here and the output is empty. */
 int fm_mail_draft(const struct fm_vfs *, const char *, char *const *, unsigned, char [FM_PATH], const struct fm_send_callbacks *);
+/* File > Send of Paint and WordPad (fx-gap61 axr3): fm_mail_send(fs, file, draft folder, record, draft, cb) returns 0 (start
+ * `record`, the draft written), FM_MAIL_SEND_NATIVE (CiukiOS Mail takes the file) or -errno. */
+#define FM_MAIL_SEND_NATIVE 1
+int fm_mail_send(const struct fm_vfs *, const char *, const char *, struct desk_launch_record *, char [FM_PATH], const struct fm_send_callbacks *);
 #endif

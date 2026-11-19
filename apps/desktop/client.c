@@ -1685,8 +1685,9 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             !strcmp(p.title,"mplayer") && embedded_media_argument(p.argument);
         int note_wordpad = p.opcode == DESK_LAUNCH && c->program == DESK_APP_NOTE && !c->taskman &&
                            !strcmp(p.title, "wordpad") && p.argument[0] == '/';
-        /* fx-gap61 G3 round 2: File > Send of Paint and WordPad starts CiukiOS Mail with one attached file
-         * ("--attach=<absolute path>", accessories/send.h); nothing else may start Mail with an argument. */
+        /* fx-gap61 G3 round 2: File > Send of Paint and WordPad starts the mail client with one attached file
+         * ("--attach=<absolute path>", accessories/send.h); nothing else may start Mail with an argument. axr3: the desktop
+         * hands it to the registered Software\Clients\Mail client when there is one (d->mail_send), else CiukiOS Mail starts. */
         int mail_send = p.opcode==DESK_LAUNCH && !c->taskman && (!strcmp(c->application,"paint") || !strcmp(c->application,"wordpad")) &&
                         !strcmp(p.title,"mail") && desk_mail_attach_argument(p.argument);
         int music_midi = p.opcode==DESK_LAUNCH && !strcmp(c->application,"music") && !c->taskman &&
@@ -1749,7 +1750,8 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             shell_open ? (d->power.state ? -EBUSY : d->open_path ? d->open_path(d,p.argument) : -ENOSYS) :
             install ? (d->power.state ? -EBUSY : d->install_program ? d->install_program(d,p.argument) : -ENOSYS) :
             scheduled_run ? (desk_schedsvc_run ? desk_schedsvc_run(d, p.argument + 4) : -ENOSYS) :
-            c->taskman && p.argument[0] ? -EPERM : ide_run ? desk_ide_launch(d,p.argument) : desk_task_launch(d, p.title, p.argument);
+            c->taskman && p.argument[0] ? -EPERM : ide_run ? desk_ide_launch(d,p.argument) :
+            mail_send && d->mail_send ? (d->power.state ? -EBUSY : d->mail_send(d, p.argument + 9)) : desk_task_launch(d, p.title, p.argument);
         int deferred = p.opcode == DESK_LAUNCH && !result && d->launch_deferred;
         memset(&d->launch_request, 0, sizeof(d->launch_request)); d->launch_deferred = 0;
         /* Outside the desktop's child group use its existing kernel authority.

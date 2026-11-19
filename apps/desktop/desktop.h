@@ -591,6 +591,7 @@ struct desktop {
     int (*cancel_link)(struct desktop *);
     void (*repair_link)(struct desktop *,int);
     int (*open_path)(struct desktop *,const char *); /* G8, shared with Files and G9 */
+    int (*mail_send)(struct desktop *,const char *); /* fx-gap61 axr3: File > Send of Paint and WordPad: absolute path of the one attachment; 0 queued, -errno */
     struct desk_ops ops;
     int display, input, output, focus, drag;
     int v3_pointer_window; /* slot + 1, zero means no capture/clip */

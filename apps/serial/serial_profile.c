@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: MIT
- * CiukiOS connections: direct-COM v1 and modem v2; not HyperTerminal .ht. */
+ * CiukiOS connections: direct-COM v1 and modem v2; a HyperTerminal .ht is refused with an explanation (no public format). */
 #include "serial.h"
 #include "l10n.h"
 #include <errno.h>
 #include <string.h>
+#include <strings.h>
 #include <stdlib.h>
 #if !defined(__linux__) && !defined(__APPLE__)
 #include <unistd.h>
@@ -59,6 +60,14 @@ int serial_profile_load(struct serial_term *t, const char *path)
 {
     if (!path || !*path) return -EINVAL;
     if (strlen(path) >= 512) return -ENAMETOOLONG;
+    /* fx-gap61 axr3: a HyperTerminal connectoid (Microsoft KB Q131227: ".HT files store settings for individual HyperTerminal
+     * connections"). Hilgraeve published no description of its binary layout and no real file could be obtained to derive one
+     * (docs/validation/fx-gap61-axr3.md), so it is not guessed: the user is told, and nothing is read. */
+    size_t length = strlen(path);
+    if (length > 3 && !strcasecmp(path + length - 3, ".ht")) {
+        snprintf(t->message, sizeof(t->message), "%s", _("A HyperTerminal .ht session cannot be read: its format is not public."));
+        return -ENOEXEC;
+    }
     FILE *f = fopen(path, "rb");
     if (!f) return -errno;
     char data[1024], canonical[1024]; size_t n = fread(data, 1, sizeof(data), f);

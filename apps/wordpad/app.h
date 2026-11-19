@@ -167,10 +167,13 @@ struct wp_app {
     struct du_menu_item file_items[11 + WP_MRU + 2], edit_items[20], view_items[6], insert_items[3], format_items[5], help_items[4];
     struct du_menu_item popup[8], list_popup[WP_COLORS + 1];
     /* Edit > Paste Special: the formats the Clipboard holds now, and Object Properties' page and edited values. */
-    struct { unsigned kind[8], count; struct du_item rows[8]; char result[8][96]; } paste_special;
+    struct { unsigned kind[8], count; struct du_item rows[8], link_row; char result[8][96], link_result[96]; int link; } paste_special;
+    unsigned paste_seen;   /* the Clipboard state the Edit menu was drawn for (bit 31: valid) */
     struct { size_t at; int linked; struct du_item pages[3]; char text[4][160]; } objprops;
 };
 
+/* Refreshes the menus when the Clipboard changed what can be pasted (called from the idle loop). */
+void wp_clip_poll(struct wp_app *);
 int wp_attach(struct wp_app *, struct du_ui *);
 void wp_detach(struct wp_app *);
 void wp_event(struct du_ui *, const struct du_event *, void *);

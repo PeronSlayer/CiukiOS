@@ -106,7 +106,8 @@ class TerminalTests(unittest.TestCase):
         for path in ('apps/build_apps.py', 'scripts/build_image.py'):
             self.assertIn('terminal', (ROOT / path).read_text())
         shell = (ROOT / 'apps/desktop/shell.c').read_text()
-        self.assertIn('{"terminal", N_("Terminal"), "utilities-terminal", "programs", NULL}', shell)
+        # fx-gap61 axr3: the entry gained a sixth field (the Start menu folder label), so the check names the first five
+        self.assertIn('{"terminal", N_("Terminal"), "utilities-terminal", "programs", NULL', shell)
         self.assertIn('"terminal"', (ROOT / 'tests/host/desktop/shell_menu.py').read_text())
         self.assertIn('{"program:terminal", "utilities-terminal"}', (ROOT / 'apps/libdeskui/icon_map.c').read_text())
         self.assertIn('liblua.a', (ROOT / 'apps/desktop/build_desktop.py').read_text())
