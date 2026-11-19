@@ -61,6 +61,9 @@ struct u32_graphics {
   int(W32API *save_dc)(DWORD);
   BOOL(W32API *restore_dc)(DWORD,int);
   int(W32API *intersect_clip_rect)(DWORD,int,int,int,int);
+  /* fx-ddraw8: LoadImage(LR_CREATEDIBSECTION) (Wine 10.0 BITMAP_Load). */
+  DWORD(W32API *dib_section)(DWORD, const void *, UINT, void **, HANDLE, DWORD);
+  int(W32API *set_dib_bits)(DWORD, DWORD, UINT, UINT, const void *, const void *, UINT);
 };
 const struct u32_graphics *u32_graphics(void);
 int u32_stricmp(const char *, const char *);

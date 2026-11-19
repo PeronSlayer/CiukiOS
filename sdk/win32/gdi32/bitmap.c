@@ -308,6 +308,23 @@ static int wine_transfer(struct w32_dib *dst, unsigned start, unsigned lines,
   struct wine_rect rect = {0, sy, width, sy + (int)lines};
   return wine_dib_convert(&to, 0, dy, &from, &rect);
 }
+/* fx-ddraw8: Wine 10.0 win32u/dibdrv/bitblt.c matching_color_info: an
+ * indexed transfer between DIBs of the same depth and the same colour table
+ * copies the indices; only a different format converts through RGB. Nearest-
+ * colour encoding would move duplicate palette entries (DXMfc.dll's sprite
+ * sheets read the indices of a LoadImage(LR_CREATEDIBSECTION) 8-bpp DIB). */
+static int same_indexed(const struct w32_dib *a, const struct w32_dib *b) {
+  if (a->bpp > 8 || a->bpp != b->bpp || a->color_count != b->color_count)
+    return 0;
+  for (unsigned i = 0; i < a->color_count; i++)
+    if ((a->colors[i] & 0xffffff) != (b->colors[i] & 0xffffff))
+      return 0;
+  return 1;
+}
+static DWORD transfer_value(const struct w32_dib *dst, const struct w32_dib *src,
+                            int raw, int x, int y) {
+  return raw ? w32_dib_raw(src, x, y) : w32_dib_encode(dst, w32_dib_rgb(src, x, y));
+}
 static int scan_transfer(struct w32_dib *dst, unsigned start, unsigned lines,
                          const struct w32_dib *src, int get) {
   unsigned height = get ? src->height : dst->height;
@@ -320,7 +337,10 @@ static int scan_transfer(struct w32_dib *dst, unsigned start, unsigned lines,
    * count from the bottom row); the bitmap side is addressed in logical
    * top-down rows, so orientation never depends on how the bitmap object
    * itself is stored (Microsoft SetDIBits/GetDIBits uStartScan). */
-  if (wine_transfer(dst, start, lines, src, get))
+  /* fx-ddraw8 index-preserving copy first (same depth and colour table, as
+   * Wine's matching_color_info); the Wine DIB engine converts the rest. */
+  int raw = same_indexed(dst, src);
+  if (!raw && wine_transfer(dst, start, lines, src, get))
     return (int)lines;
   const struct w32_dib *dib = get ? dst : src;
   for (unsigned i = 0; i < lines; i++)
@@ -331,8 +351,7 @@ static int scan_transfer(struct w32_dib *dst, unsigned start, unsigned lines,
       unsigned dy =
           get ? (dib->top_down ? i : lines - 1 - i)
               : (dib->top_down ? start + i : dst->height - 1 - start - i);
-      w32_dib_put(dst, (int)x, (int)dy,
-                  w32_dib_encode(dst, w32_dib_rgb(src, (int)x, (int)sy)));
+      w32_dib_put(dst, (int)x, (int)dy, transfer_value(dst, src, raw, (int)x, (int)sy));
     }
   return (int)lines;
 }
@@ -354,10 +373,10 @@ int W32API SetDIBits(HDC h, HBITMAP bitmap, unsigned start, unsigned lines,
     /* RLE is a whole-image transfer: start/nonzero lines are ignored. */
     lines=src->height<dst->height ? src->height : dst->height;
     unsigned width=src->width<dst->width ? src->width : dst->width;
+    int raw=same_indexed(dst,src);
     for (unsigned y=0;y<lines;y++) for (unsigned x=0;x<width;x++) {
       if (w32_dib_raw(&input.coverage,(int)x,(int)y))
-        w32_dib_put(dst,(int)x,(int)y,
-            w32_dib_encode(dst,w32_dib_rgb(src,(int)x,(int)y)));
+        w32_dib_put(dst,(int)x,(int)y,transfer_value(dst,src,raw,(int)x,(int)y));
     }
     result=(int)src->height;
   } else {

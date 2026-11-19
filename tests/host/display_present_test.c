@@ -484,6 +484,21 @@ int main(void)
     display_present_poll();assert(kernel_returns==returns_before+1);
     complete();
     puts("PASS fx-q3front: secure attention revokes the full-screen lease from the display worker");
+    /* fx-ddraw8: the holder faults (its process stays live behind the crash
+     * dialog): the next poll returns the lease. Another PID's fault, or one
+     * recorded with no lease, changes nothing and is not kept. */
+    a=grant_args();w32_display_call(&dt,&a);assert(!a.error && active);
+    returns_before=kernel_returns;
+    display_present_holder_fault(game.pid+100);display_present_poll();assert(active);
+    display_present_holder_fault(game.pid);assert(active && game.state==PROC_LIVE);
+    display_present_poll();
+    assert(!active && !display_present_active() && !suspended && kernel_returns==returns_before+1);
+    display_present_holder_fault(game.pid);display_present_poll();assert(kernel_returns==returns_before+1);
+    complete();
+    a=grant_args();w32_display_call(&dt,&a);assert(!a.error && active);
+    display_present_poll();assert(active);
+    assert(display_present_revoke_kernel()==1);complete();
+    puts("PASS fx-ddraw8: a faulted lease holder (process still live behind its crash dialog) loses the lease at the next poll");
     return 0;
 }
 #ifdef DESKTOP_ADAPTER_FIXTURE
