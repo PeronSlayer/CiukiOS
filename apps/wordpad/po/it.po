@@ -949,6 +949,18 @@ msgid "Inserts the Clipboard as a bitmap picture."
 msgstr "Inserisce gli Appunti come immagine bitmap."
 
 #: apps/wordpad/app.c
+msgid "Linked File"
+msgstr "File collegato"
+
+#: apps/wordpad/app.c
+msgid "Inserts a link that follows changes to the source file."
+msgstr "Inserisce un collegamento che segue le modifiche del file."
+
+#: apps/wordpad/app.c
+msgid "The Clipboard no longer holds a source that can be linked."
+msgstr "Gli Appunti non contengono più un'origine a cui collegarsi."
+
+#: apps/wordpad/app.c
 msgid "The Clipboard no longer holds that form."
 msgstr "Gli Appunti non contengono più questo formato."
 
@@ -963,6 +975,14 @@ msgstr "Gli Appunti sono vuoti o non contengono nulla che WordPad possa inserire
 #: apps/wordpad/app.c
 msgid "Choose the form in which the contents of the Clipboard are inserted."
 msgstr "Scegliere il formato con cui inserire il contenuto degli Appunti."
+
+#: apps/wordpad/app.c
+msgid "&Paste"
+msgstr "&Incolla"
+
+#: apps/wordpad/app.c
+msgid "Paste &Link"
+msgstr "Incolla co&llegamento"
 
 #: apps/wordpad/app.c
 msgid "&As:"

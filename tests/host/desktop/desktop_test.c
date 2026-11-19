@@ -1208,6 +1208,9 @@ static void test_note_wordpad(void)
 static int mail_launches;
 static int mail_launch_test(struct desktop *desktop, const struct desk_program *p)
 { (void)desktop; assert(!strcmp(p->name,"mail")); mail_launches++; return 654; }
+static int mail_send_calls,mail_send_result; static char mail_send_file[200];
+static int mail_send_test(struct desktop *desktop,const char *file)
+{ (void)desktop; mail_send_calls++; snprintf(mail_send_file,sizeof(mail_send_file),"%s",file); return mail_send_result; }
 static void test_mail_send(void)
 {
     static const char *const accepted[]={"paint","wordpad"};
@@ -1229,6 +1232,19 @@ static void test_mail_send(void)
         MAIL_LAUNCH("mail",longer); desk_receive(&d,i,&m); assert(terminal_result(i)==654 && mail_launches==before+3);
         MAIL_LAUNCH("paint","--attach=/Documents/x.bmp"); desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM);   /* only Mail */
     }
+    /* fx-gap61 axr3: with the shell's mail route the desktop, not the client, decides (registered Software\Clients\Mail client or
+     * CiukiOS Mail); only the validated absolute path reaches it, and nothing else does. */
+    d.mail_send=mail_send_test; mail_send_calls=0; mail_send_result=0;
+    for (unsigned k=0;k<2;k++) {
+        strcpy(d.clients[i].application,accepted[k]); int sent=mail_send_calls, before_hook=mail_launches;
+        MAIL_LAUNCH("mail","--attach=/Documents/a b/Letter.rtf"); desk_receive(&d,i,&m);
+        assert(terminal_result(i)==0 && mail_send_calls==sent+1 && !strcmp(mail_send_file,"/Documents/a b/Letter.rtf") && mail_launches==before_hook);
+        mail_send_result=-EBUSY; MAIL_LAUNCH("mail","--attach=/x.bmp"); desk_receive(&d,i,&m); assert(terminal_result(i)==-EBUSY && mail_send_calls==sent+2); mail_send_result=0;
+        MAIL_LAUNCH("mail","--attach=/Documents/../System/secret"); desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM && mail_send_calls==sent+2);
+        MAIL_LAUNCH("mail","--compose"); desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM && mail_send_calls==sent+2);
+    }
+    strcpy(d.clients[i].application,"calc"); { int sent=mail_send_calls; MAIL_LAUNCH("mail","--attach=/x.bmp"); desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM && mail_send_calls==sent); }
+    d.mail_send=NULL;
     strcpy(d.clients[i].application,"calc"); int before=mail_launches;
     MAIL_LAUNCH("mail","--attach=/Documents/x.bmp"); desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM && mail_launches==before);   /* other programs: no */
     strcpy(d.clients[i].application,"paint"); d.clients[i].taskman=1;

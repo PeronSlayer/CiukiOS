@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MIT
- * File > Send of Paint and WordPad (Windows 98: MAPISendDocuments). The document file is handed to CiukiOS Mail, which
- * opens a new message with the file attached and its name as the subject: the desktop starts "mail --attach=<file>"
- * for these two programs only (client.c). The user's own mail client of Software\Clients\Mail is the Files program's
- * Send To business; Windows 98 Paint and WordPad send through the default MAPI client, and CiukiOS's MAPI client is Mail. */
+ * File > Send of Paint and WordPad (Windows 98: MAPISendDocuments on the default MAPI client). The program asks the desktop
+ * for "mail --attach=<file>" (one absolute path, client.c). The desktop answers it as Files' Send To does: when a client is
+ * registered under Software\Clients\Mail (HKCU before HKLM) it receives an unsent draft with the file attached (or the Simple
+ * MAPI selection manifest), through the client's own command (fm_mail_send, apps/files/sendto.inc); with none registered
+ * CiukiOS Mail opens a new message with the file attached and its name as the subject. */
 #ifndef CIUKI_ACC_SEND_H
 #define CIUKI_ACC_SEND_H
 #include "../libdeskui/deskui.h"
