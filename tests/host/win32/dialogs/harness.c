@@ -929,6 +929,7 @@ static void menus_frames(HWND, const char *);
 #include "installer_ui.inc"
 #include "orbz.inc"
 #include "dlgdir.inc"
+#include "dlgkeys.inc"
 
 static const char *mode;
 static void harness_run(void) {
@@ -961,6 +962,8 @@ static void harness_run(void) {
     test_templates();
   else if (!strcmp(mode, "keyboard"))
     test_keyboard();
+  else if (!strcmp(mode, "dlgkeys"))
+    test_dlgkeys();
   else if (!strcmp(mode, "edit"))
     test_edit();
   else if (!strcmp(mode, "lists"))

@@ -1193,6 +1193,15 @@ static BOOL mnemonic(HWND dlg, UINT ch) {
   }
   return 0;
 }
+/* A WM_SYSCHAR that reached DefWindowProc inside a dialog whose loop did not
+ * call IsDialogMessage: run the dialog manager's mnemonic search here, so
+ * Alt+letter presses the button as it does through IsDialogMessage. */
+BOOL u32_dialog_sysmnemonic(HWND h, UINT ch) {
+  HWND dlg = u32_dialog_of(h);
+  if (!dlg || ch <= ' ' || GetMenu(dlg))
+    return 0;
+  return mnemonic(dlg, ch);
+}
 static void press(HWND dlg, UINT id) {
   HWND ctl = GetDlgItem(dlg, (int)id);
   if (ctl && !IsWindowEnabled(ctl)) {
@@ -1201,6 +1210,27 @@ static void press(HWND dlg, UINT id) {
   }
   SendMessageA(dlg, WM_COMMAND, (id & 0xffff) | (BN_CLICKED << 16),
                (LPARAM)ctl);
+}
+/* A multiline or single-line control inside a dialog that did not see the key
+ * through IsDialogMessage: Enter presses the default button, Escape cancels
+ * (Wine 10.0 dlls/user32/edit.c EDIT_WM_KeyDown VK_RETURN and VK_ESCAPE,
+ * dlls/riched20/txthost.c handle_dialog_enter). Returns 1 when consumed. */
+BOOL u32_dialog_control_key(HWND h, UINT vk, BOOL wants_return) {
+  HWND dlg = u32_dialog_of(h);
+  if (!dlg)
+    return 0;
+  if (vk == VK_RETURN) {
+    if (wants_return || GetKeyState(VK_CONTROL) < 0)
+      return 0;
+    LRESULT def = SendMessageA(dlg, DM_GETDEFID, 0, 0);
+    press(dlg, (def >> 16) == DC_HASDEFID ? (UINT)(def & 0xffff) : IDOK);
+    return 1;
+  }
+  if (vk == VK_ESCAPE) {
+    PostMessageA(dlg, WM_CLOSE, 0, 0);
+    return 1;
+  }
+  return 0;
 }
 BOOL W32API IsDialogMessageA(HWND dlg, MSG *msg) {
   U32_GUARD;

@@ -291,6 +291,9 @@ class DialogTests(unittest.TestCase):
     def test_modal_loop_keyboard_navigation_and_default_buttons(self):
         self.execute('keyboard')
 
+    def test_dialog_keys_with_readonly_edit_and_rich_edit_focus(self):
+        self.execute('dlgkeys')
+
     def test_edit_caret_selection_and_undo(self):
         self.execute('edit')
 

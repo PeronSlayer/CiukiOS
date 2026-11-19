@@ -1317,6 +1317,10 @@ static LRESULT edit_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
         (wp == VK_UP || wp == VK_DOWN || wp == 0x73 || wp == VK_RETURN ||
          wp == VK_ESCAPE))
       return SendMessageA(w->parent, WM_KEYDOWN, wp, lp);
+    if ((wp == VK_RETURN || (wp == VK_ESCAPE && multiline(w))) &&
+        u32_dialog_control_key(h, (UINT)wp,
+                               multiline(w) && (w->style & ES_WANTRETURN)))
+      return 0;
     if (wp == VK_TAB && multiline(w) && u32_dialog_of(h)) {
       SendMessageA(u32_dialog_of(h), WM_NEXTDLGCTL, shift, 0);
       return 0;

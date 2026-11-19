@@ -1631,6 +1631,20 @@ static LRESULT rich_message(HWND h, UINT msg, WPARAM wp, LPARAM lp, BOOL wide,
     BOOL ctrl = !!(GetKeyState(VK_CONTROL) & 0x8000),
          shift = !!(GetKeyState(VK_SHIFT) & 0x8000);
     LONG pos = r->caret;
+    /* Dialog keys for a loop without IsDialogMessage (Wine 10.0
+     * dlls/riched20/txthost.c: dialog-mode VK_ESCAPE, VK_TAB, VK_RETURN). */
+    if (!ctrl && (wp == VK_RETURN || wp == VK_ESCAPE || wp == VK_TAB) &&
+        (w->style & ES_MULTILINE) && u32_dialog_of(h)) {
+      if (wp == VK_TAB)
+        SendMessageA(u32_dialog_of(h), WM_NEXTDLGCTL, shift, 0);
+      else if (u32_dialog_control_key(h, (UINT)wp,
+                                      !!(w->style & ES_WANTRETURN)))
+        ;
+      else
+        goto rich_key_default;
+      break;
+    }
+  rich_key_default:
     if (ctrl && (wp == 'A' || wp == 'C' || wp == 'X' || wp == 'V' ||
                  wp == 'Z' || wp == 'Y')) {
       if (wp == 'A')

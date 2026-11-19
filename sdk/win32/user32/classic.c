@@ -1217,7 +1217,10 @@ LRESULT u32_classic_default(HWND h, UINT m, WPARAM wp, LPARAM lp,
       return SendMessageA(h, WM_CONTEXTMENU, (WPARAM)h, (LPARAM)-1);
     return u32_menu_key(h, m, wp, lp);
   case WM_SYSKEYUP:
+    return u32_menu_key(h, m, wp, lp);
   case WM_SYSCHAR:
+    if (u32_dialog_sysmnemonic(h, (UINT)wp & 0xffff))
+      return 0;
     return u32_menu_key(h, m, wp, lp);
   case WM_SYSCOMMAND: {
     UINT command = (UINT)wp & 0xfff0u;
