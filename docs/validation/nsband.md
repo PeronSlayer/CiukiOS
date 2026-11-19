@@ -22,6 +22,24 @@ without a stale tab-strip update, every toolbar pixel, the address box, the Back
 Wallpaper buttons and the tab strip must be painted. It fails on the old chrome.c
 (assertion at the toolbar region) and passes now.
 
-Scroll bars: the green arrows are NetSurf's fbtk page scroll bars (framebuffer resource
-bitmaps), not toolkit widgets; the design language (scroll bar 14-16 px, Tango/Ciuki Blue)
-is not met there. Not part of this urgent fix; see the report.
+## Round 2: the page scroll bars are the toolkit's
+
+The green arrows were NetSurf's fbtk scroll widgets (frontends/framebuffer/fbtk/scroll.c: bitmap arrow
+buttons, a grey well, a hand-drawn thumb, 18 px). Patch `0050-nsband-toolkit-scrollbars.patch` replaces
+them: one widget per bar draws and handles arrows, track and thumb through `sdk/netsurf/port/scrollbar.c`,
+which calls libdeskui's own `du_sb_draw`, `du_sb_part`, `du_sb_apply`, `du_sb_grab`, `du_sb_drag`
+(`apps/libdeskui/widgets.c`), so the 16 px size (design language, section 5 table), theme colours
+(both themes: Platinum groove and thumb, Ciuki Blue checker track) and the pressed arrow / page / thumb
+states are the toolkit's, not a copy. `fb_furniture_size` is 16 (options.h) and `CIUKI_SCROLLBAR_PX` 16.
+
+Behaviour: arrow = one `page` step of fbtk (100 px); track click = the toolkit's page step; the thumb is
+proportional with the toolkit's 8 px minimum and drags with the toolkit's grab offset; a held arrow or track
+repeats after 400 ms every 100 ms (the toolkit's REPEAT_FIRST_NS / REPEAT_NEXT_NS), a page repeat stops where
+the thumb reaches the pointer; the pointer is grabbed until release. The toolkit's scroll bar has no hover
+state (du_sb_draw takes only the pressed part), so none is drawn: reusing it means the same look.
+
+Tests: `scrollbar_test.c` (test_browser2 `test_scrollbar_is_the_toolkits`): frames at 800x700 and 640x480,
+vertical and horizontal, every theme, all pressed parts and five thumb states equal du_sb_draw's frame and touch
+no pixel outside the bar; part, step, page, drag semantics. `frontend_test.c` `scrollbar_checks`: the real fbtk
+window's bars are 16 px and the frame under them equals the toolkit's drawing of their state, also while the up
+arrow is held and after release.
