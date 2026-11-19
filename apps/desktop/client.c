@@ -381,6 +381,30 @@ static int v3_is_motion(const struct ciuki_message *m)
     return m->data[0]==DESK_V3_VERSION && m->data[1]==DESK_MOTION && m->length==56 &&
         desk_get32(m->data+28)==CIUKI_INPUT_MOTION;
 }
+/* fx-phantomclick: DESK_V3_RELATIVE_EVENT (DirectInput's raw delta) of the
+ * same window and generation: consecutive deltas that are still waiting for
+ * a slow client are one delta with the sum, as Microsoft's "Interpreting
+ * Mouse Axis Data" reads the raw counts since the previous read. */
+static int v3_is_relative(const struct ciuki_message *m)
+{
+    return m->data[0]==DESK_V3_VERSION && m->data[1]==DESK_V3_RELATIVE_EVENT && m->length==56 &&
+        desk_get32(m->data+28)==CIUKI_INPUT_MOTION;
+}
+/* The messages that carry no button or key state: a full queue may lose them
+ * (the next position or delta follows), never a transition. */
+static int v3_is_droppable(const struct ciuki_message *m)
+{
+    return m->data[1]==DESK_MOTION || m->data[1]==DESK_V3_RELATIVE_EVENT;
+}
+static int v3_is_edge(const struct ciuki_message *m)
+{
+    return m->data[1]==DESK_BUTTON || m->data[1]==DESK_KEY;
+}
+static int32_t v3_sum(int32_t a, int32_t b)
+{
+    int64_t n=(int64_t)a+b;
+    return n>INT32_MAX ? INT32_MAX : n<INT32_MIN ? INT32_MIN : (int32_t)n;
+}
 static struct ciuki_message *v3_trailing(struct desk_client *p)
 {
     if (p->v3_over_count) return &p->v3_over[(p->v3_over_head+p->v3_over_count-1)%DESK_V3_OVER_MAX];
@@ -449,7 +473,34 @@ static void v3_hold(struct desktop *d, int pi, const struct ciuki_message *wire)
         if (q && v3_is_motion(q) && desk_get32(q->data+8)==desk_get32(wire->data+8) &&
             desk_get32(q->data+12)==desk_get32(wire->data+12)) { *q=*wire; return; }
     }
+    if (v3_is_relative(wire)) {
+        struct ciuki_message *q=v3_trailing(p);
+        if (q && v3_is_relative(q) && desk_get32(q->data+8)==desk_get32(wire->data+8) &&
+            desk_get32(q->data+12)==desk_get32(wire->data+12)) {
+            int32_t x=v3_sum((int32_t)desk_get32(q->data+44),(int32_t)desk_get32(wire->data+44));
+            int32_t y=v3_sum((int32_t)desk_get32(q->data+48),(int32_t)desk_get32(wire->data+48));
+            *q=*wire; desk_put32(q->data+44,(uint32_t)x); desk_put32(q->data+48,(uint32_t)y);
+            return;
+        }
+    }
     if (!p->v3_over) p->v3_over=malloc(sizeof(*p->v3_over)*DESK_V3_OVER_MAX);
+    if (p->v3_over && p->v3_over_count==DESK_V3_OVER_MAX && v3_is_edge(wire)) {
+        /* fx-phantomclick: the transport is full behind a slow client and a
+         * button or key edge arrives. Discarding the newest message would
+         * lose a release (the program keeps the button held: continuous fire
+         * after one click, a stuck key) or a press; the oldest motion waiting
+         * here gives way instead, the order of everything else is kept. */
+        for (unsigned k=0;k<p->v3_over_count;k++) {
+            struct ciuki_message *victim=&p->v3_over[(p->v3_over_head+k)%DESK_V3_OVER_MAX];
+            if (!v3_is_droppable(victim)) continue;
+            queued_attachments_close(d,victim);
+            for (unsigned j=k;j>0;j--)
+                p->v3_over[(p->v3_over_head+j)%DESK_V3_OVER_MAX]=p->v3_over[(p->v3_over_head+j-1)%DESK_V3_OVER_MAX];
+            p->v3_over_head=(p->v3_over_head+1)%DESK_V3_OVER_MAX; p->v3_over_count--;
+            p->v3_over_lost++;
+            break;
+        }
+    }
     if (!p->v3_over || p->v3_over_count==DESK_V3_OVER_MAX) {
         queued_attachments_close(d,wire);
         p->v3_over_lost++; /* bounded: only reachable inside the silence deadline, newest message discarded */
@@ -459,6 +510,22 @@ static void v3_hold(struct desktop *d, int pi, const struct ciuki_message *wire)
     }
     p->v3_over[(p->v3_over_head+p->v3_over_count++)%DESK_V3_OVER_MAX]=*wire;
     if (p->version==DESK_V3_VERSION) v3_check_silent(d,pi);
+}
+/* fx-phantomclick: a button message of client `i` that has not reached its
+ * channel yet (transmit slots or the overflow behind a slow client). The
+ * kernel route must not arm while one waits: the program would drain the
+ * ring's next transition before this one, in no fixed order. Same transport
+ * peer resolution as desk_queue. */
+int desk_client_button_pending(const struct desktop *d, int i)
+{
+    if (i<0 || i>=DESK_CLIENTS) return 0;
+    const struct desk_client *c=&d->clients[i];
+    const struct desk_client *p=c->version==DESK_V3_VERSION && c->v3_peer ? &d->clients[c->v3_peer-1] : c;
+    for (unsigned k=0;k<p->tx_count;k++)
+        if (p->tx[(p->tx_head+k)%DESK_TX_MAX].data[1]==DESK_BUTTON) return 1;
+    for (unsigned k=0;k<p->v3_over_count;k++)
+        if (p->v3_over[(p->v3_over_head+k)%DESK_V3_OVER_MAX].data[1]==DESK_BUTTON) return 1;
+    return 0;
 }
 static void v3_refill(struct desktop *d, int pi)
 {

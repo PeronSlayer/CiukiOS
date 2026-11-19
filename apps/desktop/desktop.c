@@ -4318,7 +4318,7 @@ int main(int argc, char **argv)
     d->display_info=ciuki_display_info;
     d->pointer_position=logon_session ? desk_native_pointer_position : NULL;
     d->pointer_track=logon_session ? DESK_NATIVE_POINTER_TRACK : NULL;   /* fx-t31-ui */
-    d->lease_route=logon_session ? DESK_NATIVE_LEASE_ROUTE : NULL;   /* fx-dinputdirect */
+    d->lease_route=desk_lease_route_session(test,fullscreen_test,channel_count) ? DESK_NATIVE_LEASE_ROUTE : NULL;   /* fx-dinputdirect, fx-phantomclick: every interactive session */
     d->pointer_resync=logon_session;
     d->gfx_benchmark=gfx_benchmark;
     if (desk_load_portrait(portrait)) { fprintf(stderr,"desktop: approved Ciuki asset unavailable\n"); free(portrait); free(d); return gate_setup_error(gate,GATE_SETUP_PORTRAIT,EIO); }

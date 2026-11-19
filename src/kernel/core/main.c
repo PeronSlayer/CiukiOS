@@ -13,7 +13,9 @@
 #include <ciuki/version.h>
 #include <ciuki/timing.h>
 #include <ciuki/setup_mode.h>
+#include <ciuki/hid_linux.h>
 #include "loader_progress.inc"
+#pragma weak ciuki_hid_platform_reserve
 
 struct ciuki_boot_info g_boot;
 
@@ -68,6 +70,8 @@ void kmain(uint32_t magic, uint32_t bi_phys)
     pmm_init();
     vmm_init();
     kheap_init();
+    /* fx-phantomclick: the HID parser pool is taken before any fragmentation. */
+    if (ciuki_hid_platform_reserve) ciuki_hid_platform_reserve();
     if (dosvm_init())
         klog("[dosvm] NORMAL slot storage unavailable; DOS creation disabled");
     df_tss_init(vmm_kernel_pd());

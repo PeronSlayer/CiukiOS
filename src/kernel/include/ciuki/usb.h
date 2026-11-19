@@ -96,6 +96,7 @@ struct usb_mouse_report {
 struct usb_mouse_input {
     int32_t x, y, wheel, pan;
     uint8_t buttons; /* left/right/middle/side/extra bitmap */
+    uint8_t report;  /* index of the descriptor's mouse report the buttons belong to (0 for the boot protocol) */
 };
 #define USB_PID_SETUP 0x2du
 #define USB_PID_IN 0x69u
@@ -157,6 +158,10 @@ struct usb_force;
 struct usb_hid {
     uint8_t interface, protocol, endpoint, packet, interval, toggle;
     uint8_t previous[8], leds;
+    /* fx-phantomclick: the buttons each mouse report last carried (Linux
+     * hid-input keeps the state per field); previous[0] stays the device's
+     * merged level that has been published. */
+    uint8_t mouse_buttons[USB_MOUSE_REPORTS];
     uint8_t report_records, key_records, poll_records, latency_records;
     uint8_t pipe_state; /* 0 idle, 1 linked, 2 retiring */
     uint16_t repeat_key, report_length, pipe_frame, retire_frame;

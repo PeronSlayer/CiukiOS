@@ -4314,7 +4314,9 @@ _Static_assert(sizeof(struct ciuki_pointer_track)==60,"pointer track size");
  * secure attention, a revoke and the holder's exit disarm in the kernel.
  * The desktop calls ROUTE on its input grant: flags ARM with its pointer
  * state arms (refused unless the holder owns the active lease and the
- * console is the session's), flags 0 disarms; both return the kernel's
+ * console is the session's; -EAGAIN while the desktop's own input queue
+ * still holds a button transition or resync it has not read: read it and
+ * ask again), flags 0 disarms; both return the kernel's
  * current position, remainders, buttons and counters, ARM set while armed.
  * The holder reads its records with CIUKI_SYS_INPUT_READ on
  * CIUKI_INPUT_LEASE_FD: MOTION code 1 the raw delta (DirectInput), MOTION
