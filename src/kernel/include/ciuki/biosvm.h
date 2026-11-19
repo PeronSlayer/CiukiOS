@@ -113,6 +113,12 @@ void *biosvm_video_window_panic(uint32_t *bytes) __attribute__((weak));
  * of a present lease without an accelerator; thread context, no display
  * lock held. -EBUSY when the adapter belongs to another owner. */
 int biosvm_video_display_start(uint32_t x, uint32_t y);
+/* fx-ddraw8: VESALoadPalette (VBE 4F09h) of count B,G,R,0 entries with
+ * 8-bit components on the VESA driver's active 8-bpp screen: the palette of
+ * a palettised DirectDraw present lease. Thread context, no display lock
+ * held; -EBUSY when the adapter belongs to another owner, -ENODEV when the
+ * screen is not indexed. */
+int biosvm_video_palette(unsigned first, unsigned count, const uint8_t *bgr0);
 /* Palette precision the driver last programmed (6, or 8 after a successful
  * 4F08h in an indexed mode); the VBE/FP PanelID size it read, if any. */
 unsigned biosvm_video_dac_bits(void) __attribute__((weak));

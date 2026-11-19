@@ -2259,11 +2259,29 @@ static void tracking_outline(void)
     free(before);free(incremental);cleanup();
     puts("PASS revfix 4 desktop tracking outline paints, moves, erases, rejects stale tuples and clears on teardown without geometry changes");
 }
+/* fx-ddraw8: the 72-byte LEASE_EVENT of an exact 8-bpp grant (Worms
+ * Armageddon, mode 101h 640x480x8, INDEX8 source) reaches the client; a
+ * native depth no mode has (24) is still refused. */
+static void lease_event_native8(void)
+{
+    for (unsigned depth=8;depth<=32;depth+=8) {
+        struct ciuki_message m; desk_v3_message(&m,DESK_V3_LEASE_EVENT,72,0,7,1);
+        uint8_t *b=m.data+16;
+        const uint32_t words[]={1,9,640,480,8,111504,111606,0x101,1,640,480,640,307200,CIUKI_PRESENT_INDEX8,640,480,depth,0};
+        for (unsigned k=0;k<sizeof(words)/sizeof(*words);k++) desk_put32(b+4*k,words[k]);
+        struct desk_packet p; int ok=desk_parse(&m,0,NULL,&p);
+        assert(ok==(depth!=24));
+        if (ok) assert(p.flags==1 && p.lease.native_bpp==depth && p.lease.surface.format==CIUKI_PRESENT_INDEX8 &&
+                       p.lease.mode==0x101 && p.width==640 && p.bpp==8);
+    }
+    puts("PASS fx-ddraw8 LEASE_EVENT: 640x480x8 INDEX8 grant on an 8-bpp native mode accepted, 24-bpp native refused");
+}
 int main(int argc,char **argv)
 {
     zero_token_requests();
     gaps_access();
     setvbuf(stdout,NULL,_IONBF,0);
+    lease_event_native8();
     if(argc==2 && !strcmp(argv[1],"--hlmode-only")){input_and_lease();return 0;}
     if(argc==2 && !strcmp(argv[1],"--gl-present-only")){gl_completion();return 0;}
 #ifdef DESKTOP_GUEST_FIXTURE

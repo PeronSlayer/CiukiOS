@@ -239,6 +239,8 @@ void w32_refusal_queue(struct process *p,uint32_t reason,const char *module,uint
     diag_name(f.exe,sizeof(f.exe),p->name);diag_name(f.module,sizeof(f.module),module);diag_enqueue(p,&f);
     klog("[win32] refuse %s pid=%u module=%s error=%u",reasons[reason],p->pid,f.module,error);
 }
+/* fx-ddraw8: the crash dialog must be visible over a full-screen lease. */
+extern void display_present_holder_fault(uint32_t) __attribute__((weak));
 void w32_crash_capture(struct proc_thread *t,const struct ciuki_w32_context *c,uint32_t code,const char *module,uint32_t base){
     struct w32_diagnostic_state *s=diag_state(t->process);if(!s||s->crashed)return;
     s->crashed=true;t->process->w32->exit_reason=W32_EXIT_CRASH;
@@ -254,6 +256,7 @@ void w32_crash_capture(struct proc_thread *t,const struct ciuki_w32_context *c,u
         f.pid,f.tid,f.code,f.module,f.offset,f.eip,regs[0],regs[1],regs[2],regs[3],regs[4],regs[5],regs[6],regs[7],regs[8],f.valid,
         f.stack[0],f.stack[1],f.stack[2],f.stack[3],f.stack[4],f.stack[5],f.stack[6],f.stack[7]);
     s->dialog_queued=diag_enqueue(t->process,&f);
+    if(display_present_holder_fault)display_present_holder_fault(f.pid);
 }
 /* f5-19b P6/f5-16: the Win16 crash record (kind W32_REPORT_WIN16_FAULT,
  * the 64-byte record in `module`); the host process ends as a crash, so the
@@ -267,6 +270,7 @@ void w32_win16_crash_report(struct proc_thread *t,const void *record,uint32_t by
     diag_name(f.exe,sizeof(f.exe),t->process->name);memcpy(f.module,record,64);
     w32_log("[win32] win16 crash pid=%u tid=%u code=%08x ip=%04x address=%08x",f.pid,f.tid,code,ip,address);
     s->dialog_queued=diag_enqueue(t->process,&f);
+    if(display_present_holder_fault)display_present_holder_fault(f.pid);
 }
 /* G13 (ER-1, SY-8): a native program killed by a processor fault goes to the
  * same desktop mailbox as a Win32 crash, so the desktop shows "has performed

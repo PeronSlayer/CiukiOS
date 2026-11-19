@@ -247,6 +247,14 @@ static int lease_request_fields(const uint8_t *b, struct desk_packet *p, int all
             (p->bpp!=8 && p->bpp!=16 && p->bpp!=32)))) return 0;
     return 1;
 }
+/* fx-ddraw8: an 8-bpp native mode is a valid grant. Windows 98 sets the
+ * palettised mode itself for SetDisplayMode(640,480,8) (DirectX 6 SDK,
+ * IDirectDraw::SetDisplayMode; the primary's DDPIXELFORMAT is
+ * DDPF_PALETTEINDEXED8), and the desktop's mode choice (present_abi.h)
+ * returns an exact 8-bpp mode first. Refusing it here dropped the program's
+ * whole connection: Worms Armageddon on T23 upd12f, mode 101h 640x480x8,
+ * "[user32] display phase=lease ... result=-1 error=1062" after
+ * "warning check=desktop-connection-lost". */
 static int lease_event_fields(const uint8_t *b, unsigned n, struct desk_packet *p)
 {
     if (n!=20 && n!=72) return 0;
@@ -266,7 +274,8 @@ static int lease_event_fields(const uint8_t *b, unsigned n, struct desk_packet *
             p->lease.surface.format<1 || p->lease.surface.format>4 ||
             p->lease.native_width<p->width*p->lease.scale ||
             p->lease.native_height<p->height*p->lease.scale ||
-            (p->lease.native_bpp!=16 && p->lease.native_bpp!=32) || p->result)) return 0;
+            (p->lease.native_bpp!=8 && p->lease.native_bpp!=16 && p->lease.native_bpp!=32) ||
+            p->result)) return 0;
     }
     return 1;
 }

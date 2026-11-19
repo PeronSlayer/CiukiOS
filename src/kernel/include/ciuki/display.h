@@ -26,6 +26,9 @@ int display_return_for_present(struct process *, uint16_t mode, bool recover);
 /* fx-q3front: a physical Ctrl+Alt+Delete (IRQ context, nonblocking): the
  * display worker revokes a full-screen present lease at its next poll. */
 void display_present_attention(void);
+/* fx-ddraw8: a Win32 process faulted (crash dialog queued); if it holds the
+ * full-screen present lease, the display worker revokes it at once. */
+void display_present_holder_fault(uint32_t pid);
 int display_recovery_query(struct ciuki_display_recovery *);
 struct ciuki_w32_display_args;
 uint32_t w32_display_call(struct proc_thread *, struct ciuki_w32_display_args *);
