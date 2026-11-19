@@ -749,6 +749,7 @@ static void v3_zoom_limits(void)
 
 
 #include "taskbar_custom_test.h"
+#include "start_context_test.h"
 static void native_window_flags(int i,unsigned flags)
 {
     struct ciuki_message m;desk_message(&m,DESK_SET_WINDOW_FLAGS,8);
@@ -995,7 +996,7 @@ static void properties_gestures(void)
     for (int shift=0;shift<2;shift++) {
         desk_menu_open(&d,SH_MENU_PROGRAMS,10,10); d.sh.menus[d.sh.levels-1].hot=found;
         if (shift) with(DU_KEY_LSHIFT,DU_KEY_F10); else tap(KEY_MENU);
-        assert(d.sh.levels && d.sh.menus[0].kind==SH_MENU_BUILTIN_ITEM);
+        assert(d.sh.levels>1 && d.sh.menus[d.sh.levels-1].kind==SH_MENU_BUILTIN_ITEM);
         pick("Properties"); assert(strstr(launched_arg,"--builtin-program=ciuknote"));
     }
     /* Persisted Start entries use their own source through every key route. */
@@ -1008,7 +1009,7 @@ static void properties_gestures(void)
         if (!route) alt(DU_KEY_ENTER);
         else {
             if (route==1) tap(KEY_MENU); else with(DU_KEY_LSHIFT,DU_KEY_F10);
-            assert(d.sh.menus[0].kind==SH_MENU_START_ITEM);pick("Properties");
+            assert(d.sh.menus[d.sh.levels-1].kind==SH_MENU_START_ITEM);pick("Properties");
         }
         assert(!strcmp(launched_arg,"--properties=/Documents/Start/Editor.lnk"));
     }
@@ -1056,6 +1057,7 @@ int main(void)
     ux1_shell();
     topmost_bands();
     g20_all();
+    sc_cases();
     cascade(); tile(); exclusions(); minimize_all(); taskbar_menu(); mnemonics(); windows_keys(); start_menu_activation(); taskbar_focus();
     alt_keys(); context_keys(); caption_icon(); v3_zoom_limits();
     printf("PASS G4 taskbar: cascade and tile geometry, exclusions, undo, minimize all and Show Desktop, taskbar menu, access keys, Windows-key shortcuts, Start menu closed by an activation, taskbar keyboard focus, Alt shortcuts, context-menu keys, caption icon, Win32 maximised state and track limits; %u frames equal to a full redraw\n",checked);

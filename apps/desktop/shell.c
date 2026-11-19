@@ -310,7 +310,7 @@ static const uint32_t *large_icon(const char *name,int size)
     for(unsigned i=0;i<count;i++) if(cache[i].size==size && cache[i].generation==generation && !strcmp(cache[i].name,name)) return cache[i].pixels;
     const char *base=!strcmp(name,"ciuki-computer") ? "computer" : name;
     unsigned source_size=name[0]=='/' ? size<=16 ? 16 : size<=22 ? 22 : size<=32 ? 32 : 48 : 48;
-    const uint32_t *source=name[0]=='/' ? du_file_icon_flags(name,0,source_size,0) : strcmp(name,"ciuki") ? desk_shell_icon(base,48) : NULL;
+    const uint32_t *source=name[0]=='/' ? du_file_icon_keep(name,0,source_size,0) : strcmp(name,"ciuki") ? desk_shell_icon(base,48) : NULL;
     if (name[0]=='/' && !source) return NULL; /* a pending/default icon must not hide a later publication */
     unsigned needed=(unsigned)size*(unsigned)size*4;
     if(count==16 || bytes+needed>1024*1024) {
@@ -347,7 +347,7 @@ const uint32_t *desk_shell_icon(const char *name, int size)
             const uint32_t *scaled=large_icon(name,size);
             if (scaled) return scaled;
         }
-        const uint32_t *own=size==16 || size==22 || size==32 || size==48 ? du_file_icon(name,0,(unsigned)size) : NULL;
+        const uint32_t *own=size==16 || size==22 || size==32 || size==48 ? du_file_icon_keep(name,0,(unsigned)size,DU_FILE_ICON_DEFAULT) : NULL;
         if (own) return own;
         char fallback[64];
         if (du_file_icon_fallback(name,fallback,sizeof(fallback))>=0) {
@@ -900,6 +900,25 @@ static void custom_prompt(struct desktop *d,int mode,const char *initial)
     snprintf(d->sh.run_text,sizeof(d->sh.run_text),"%s",initial ? initial : "");
     d->sh.run_length=(unsigned)strlen(d->sh.run_text); damage_all(d);
 }
+static void custom_order_request(struct desktop *d,int parent)
+{
+    struct sh_folder_snapshot *s=d->sh.custom;
+    custom_request(d,SH_EDIT_ORDER,s->folders[parent],NULL,NULL);
+    for (unsigned k=0;k<s->count && d->sh.edit.count<SH_FOLDER_ITEMS;k++) if (s->entries[k].parent==parent)
+        snprintf(d->sh.edit.order[d->sh.edit.count++],CFG_PATH_MAX,"%s",custom_basename(s->entries[k].path));
+}
+/* deskicons: the shared middle of every Start item's context menu (Windows 98: Send To, Cut, Copy, Create
+ * Shortcut). A program that is not a file of the Start menu folder has no Cut/Copy. */
+static void start_item_common(struct desktop *d,struct sh_menu *m,int file)
+{
+    (void)d;
+    item(m,_("Send To"),NULL,SH_ACT_SUBMENU,SH_MENU_START_SENDTO,0);
+    separator(m);
+    item_text(m,C_("menu:icon","Cu&t"),"edit-cut",SH_ACT_START_CLIP,1,file ? 0 : SH_ITEM_DISABLED);
+    item_text(m,C_("menu:icon","&Copy"),"edit-copy",SH_ACT_START_CLIP,0,file ? 0 : SH_ITEM_DISABLED);
+    separator(m);
+    item(m,_("Create Shortcut"),NULL,SH_ACT_START_SHORTCUT,1,0);
+}
 static void custom_reorder(struct desktop *d,int from,int to)
 {
     struct sh_folder_snapshot *s=d->sh.custom;
@@ -910,9 +929,31 @@ static void custom_reorder(struct desktop *d,int from,int to)
     else memmove(s->entries+to+1,s->entries+to,(size_t)(from-to)*sizeof(e));
     s->entries[to]=e;
     if (parent>=0 && parent<SH_FOLDERS) s->ordered[parent]=1;   /* fx-iconaudit: the user's arrangement, kept until the rescan reads .order */
-    custom_request(d,SH_EDIT_ORDER,s->folders[parent],NULL,NULL);
-    for (unsigned k=0;k<s->count && d->sh.edit.count<SH_FOLDER_ITEMS;k++) if (s->entries[k].parent==parent)
-        snprintf(d->sh.edit.order[d->sh.edit.count++],CFG_PATH_MAX,"%s",custom_basename(s->entries[k].path));
+    custom_order_request(d,parent);
+}
+/* deskicons: Sort by Name of a Start menu folder: sub-folders first, then items, each by name as Explorer
+ * sorts a folder (case-insensitively); the order is saved in the folder's .order like a manual one. */
+static void custom_sort(struct desktop *d,int parent)
+{
+    struct sh_folder_snapshot *s=d->sh.custom;
+    if (!s || parent<0 || parent>=SH_FOLDERS || d->sh.edit.operation) return;
+    unsigned slots[SH_FOLDER_ITEMS], n=0;
+    for (unsigned k=0;k<s->count && n<SH_FOLDER_ITEMS;k++) if (s->entries[k].parent==parent) slots[n++]=k;
+    struct sh_folder_item sorted[SH_FOLDER_ITEMS];
+    for (unsigned i=0;i<n;i++) sorted[i]=s->entries[slots[i]];
+    for (unsigned i=1;i<n;i++) {   /* stable insertion sort: n is at most SH_FOLDER_ITEMS */
+        struct sh_folder_item e=sorted[i]; unsigned j=i;
+        while (j>0) {
+            const struct sh_folder_item *p=&sorted[j-1];
+            int before=(e.folder>=0)!=(p->folder>=0) ? e.folder>=0 : strcasecmp(e.label,p->label)<0;
+            if (!before) break;
+            sorted[j]=sorted[j-1]; j--;
+        }
+        sorted[j]=e;
+    }
+    for (unsigned i=0;i<n;i++) s->entries[slots[i]]=sorted[i];
+    s->ordered[parent]=1;
+    custom_order_request(d,parent);
 }
 static void build(struct desktop *d, struct sh_menu *m, int kind)
 {
@@ -1341,6 +1382,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         break;
     case SH_MENU_LINK_ITEM:
         item(m,_("Open"),NULL,SH_ACT_WIN32_LINK,d->sh.menu_owner,SH_ITEM_DEFAULT);
+        start_item_common(d,m,0);
         item(m,_("Find Target..."),NULL,SH_ACT_LINK_TARGET,d->sh.menu_owner,0);
         if (link_deletable(d,d->sh.menu_owner))   /* fx-w98audit: a Start menu shortcut is a file: Delete sends it to the Recycle Bin */
             item_text(m,C_("menu:icon","&Delete"),"edit-delete",SH_ACT_LINK_DELETE,d->sh.menu_owner,0);
@@ -1348,16 +1390,19 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         break;
     case SH_MENU_WIN32_ITEM:
         item(m,_("Open"),NULL,SH_ACT_WIN32_PROGRAM,d->sh.menu_owner,SH_ITEM_DEFAULT);
+        start_item_common(d,m,0);
         item(m,_("Find Target..."),NULL,SH_ACT_WIN32_TARGET,d->sh.menu_owner,0);
         item(m,_("Properties"),"document-properties",SH_ACT_WIN32_PROPERTIES,d->sh.menu_owner,0);
         break;
     case SH_MENU_BUILTIN_ITEM:
         item(m,_("Open"),NULL,SH_ACT_LAUNCH,d->sh.menu_owner,SH_ITEM_DEFAULT);
+        start_item_common(d,m,0);
         item(m,_("Find Target..."),NULL,SH_ACT_BUILTIN_TARGET,d->sh.menu_owner,0);
         item(m,_("Properties"),"document-properties",SH_ACT_BUILTIN_PROPERTIES,d->sh.menu_owner,0);
         break;
     case SH_MENU_GAME_ITEM:
         item(m,_("Open"),NULL,SH_ACT_GAME,d->sh.menu_owner,SH_ITEM_DEFAULT);
+        start_item_common(d,m,0);
         item(m,_("Find Target..."),NULL,SH_ACT_GAME_TARGET,d->sh.menu_owner,0);
         item(m,_("Properties"),"document-properties",SH_ACT_GAME_SETTINGS,d->sh.menu_owner,0);
         item(m,_("Game data..."),NULL,SH_ACT_GAME_DATA,d->sh.menu_owner,0);
@@ -1371,15 +1416,26 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         item_text(m,C_("menu:tray volume","&Open Volume Controls"),NULL,SH_ACT_VOLUME_CONTROLS,0,program_index(d,"mixer")<0 ? SH_ITEM_DISABLED : SH_ITEM_DEFAULT);
         item_text(m,C_("menu:tray volume","&Adjust Audio Properties"),"preferences-desktop-multimedia",SH_ACT_CONTROL,CP_MULTIMEDIA+1,program_index(d,"control")<0 ? SH_ITEM_DISABLED : 0);
         break;
-    case SH_MENU_START_ITEM:
+    case SH_MENU_START_ITEM: case SH_MENU_START_FCTX:
+        /* deskicons: the Windows 98 context menu of a Start menu item (a file) or folder, shown over the
+         * open Start menu: Open, [Explore, Sort by Name,] Send To, Cut, Copy, Create Shortcut, Delete,
+         * Rename, Properties. */
         item(m,_("Open"),NULL,SH_ACT_START_OPEN,0,SH_ITEM_DEFAULT);
+        if (kind==SH_MENU_START_FCTX) {
+            item(m,_("Explore"),"folder",SH_ACT_START_EXPLORE,0,0);
+            item(m,_("Sort by Name"),NULL,SH_ACT_START_SORT,0,0);
+        }
+        start_item_common(d,m,1);
         item(m,_("Delete"),NULL,SH_ACT_START_DELETE,0,0);
         item(m,_("Rename"),NULL,SH_ACT_START_RENAME,0,0);
-        item(m,_("Explore"),NULL,SH_ACT_START_EXPLORE,0,0);
-        if (d->sh.custom && d->sh.custom_item>=0 && (unsigned)d->sh.custom_item<d->sh.custom->count &&
+        if (kind==SH_MENU_START_ITEM && d->sh.custom && d->sh.custom_item>=0 && (unsigned)d->sh.custom_item<d->sh.custom->count &&
             properties_link_path(d->sh.custom->entries[d->sh.custom_item].path))
             item(m,_("Find Target..."),NULL,SH_ACT_START_TARGET,0,0);
+        separator(m);
         item(m,_("Properties"),"document-properties",SH_ACT_START_PROPERTIES,0,0);
+        break;
+    case SH_MENU_START_SENDTO:
+        item(m,_("Desktop (create shortcut)"),"user-desktop",SH_ACT_START_SHORTCUT,0,0);
         break;
     default:
         if (kind>=SH_MENU_FOLDER_BASE && kind<SH_MENU_FOLDER_BASE+SH_FOLDERS) {
@@ -1519,6 +1575,45 @@ void desk_menu_close(struct desktop *d)
         damage(d, desk_start_bounds(d));
     }
 }
+/* deskicons: a context menu over the open Start menu. Windows 98 keeps the Start menu open while an item's
+ * context menu is shown: the menu is one more level, flagged ctx, and the levels below stay as they are.
+ * ctx_base is the first context level (or -1). */
+static int ctx_base(const struct desktop *d)
+{
+    for (int l=0;l<d->sh.levels;l++) if (d->sh.menus[l].ctx) return l;
+    return -1;
+}
+static void desk_menu_push(struct desktop *d,int kind,int32_t x,int32_t y)
+{
+    if (d->sh.levels<=0 || d->sh.levels>=SH_LEVELS) { desk_menu_open(d,kind,x,y); return; }
+    int base=ctx_base(d);
+    if (base>=0) { for (int l=base;l<d->sh.levels;l++) damage(d,outer(d->sh.menus[l].box)); d->sh.levels=base; }
+    desk_sound(d,SOUND_MENU_OPEN);
+    struct sh_menu *m=&d->sh.menus[d->sh.levels];
+    build(d,m,kind); m->ctx=1;
+    layout(d,m,x,y,0);
+    d->sh.ctx_kind=kind;
+    d->sh.levels++;
+    damage(d,outer(m->box));
+}
+/* The context menu of the Start menu item at menus[level].items[k], over the open Start menu. 1 when one opened. */
+static int start_item_context(struct desktop *d,int level,int k,int32_t x,int32_t y)
+{
+    const struct sh_item *it=&d->sh.menus[level].items[k];
+    int ci=custom_index(d,it);
+    if (ci>=0) {
+        d->sh.custom_item=ci;
+        int folder=d->sh.custom->entries[ci].folder>=0;
+        desk_menu_push(d,folder ? SH_MENU_START_FCTX : SH_MENU_START_ITEM,x,y);
+        return 1;
+    }
+    int kind=it->action==SH_ACT_GAME ? SH_MENU_GAME_ITEM : it->action==SH_ACT_LAUNCH ? SH_MENU_BUILTIN_ITEM :
+             it->action==SH_ACT_WIN32_PROGRAM ? SH_MENU_WIN32_ITEM : it->action==SH_ACT_WIN32_LINK ? SH_MENU_LINK_ITEM : 0;
+    if (!kind) return 0;
+    d->sh.menu_owner=it->arg;
+    desk_menu_push(d,kind,x,y);
+    return 1;
+}
 /* fx-t31-ui: another window was activated while a shell menu was open (a
  * program's new window, a dialog box, an activation request). Windows
  * cancels menu mode on an activation change: the system sends WM_CANCELMODE
@@ -1556,7 +1651,7 @@ static void submenu(struct desktop *d, int level, int index)
     if (level + 1 >= SH_LEVELS) return;
     desk_sound(d,SOUND_MENU_OPEN);
     struct sh_menu *s = &d->sh.menus[level + 1];
-    build(d, s, it->arg);
+    build(d, s, it->arg); s->ctx = m->ctx;
     int32_t y = item_y(m, index) - 3;
     layout(d, s, m->box.x + m->box.w - 3, y, 0);
     if (s->box.x < m->box.x + m->box.w - 3) layout(d, s, m->box.x - s->box.w + 3, y, 0);
@@ -1722,9 +1817,73 @@ static void game_data_action(struct desktop *d,int index,unsigned button)
 static void desktop_refresh(struct desktop *d)
 {
     du_file_icons_invalidate();
+    desk_shell_desktop_rescan(d);
+    d->sh.background_valid=0; damage_all(d);
+}
+/* deskicons: the icons of a Start menu snapshot, extracted before the snapshot is published: the menu that
+ * waits for its scan then opens complete (with the persistent cache this is a lookup per entry). Runs on the
+ * Start menu worker, never the UI; the budget (entries) bounds a cold medium, the rest is queued to the icon worker. */
+unsigned desk_shell_warm_icons(const struct sh_folder_snapshot *s,unsigned budget)
+{
+    unsigned warmed=0,spent=0;
+    for (unsigned k=0;s && k<s->count;k++) {
+        const struct sh_folder_item *e=&s->entries[k];
+        if (e->folder>=0 || !e->own_icon) continue;
+        if (spent>=budget) { (void)du_file_icon_flags(e->path,0,16,0); continue; }   /* queued for the icon worker */
+        spent++;
+        warmed+=du_file_icon_warm(e->path,0,(1u<<0)|(1u<<2))!=0;
+    }
+    return warmed;
+}
+/* deskicons: a rescan after a shortcut was added: the links and the folder read again; the icons already
+ * drawn stay (the icon cache keeps its pixels), a new one appears when its own is ready. */
+void desk_shell_desktop_rescan(struct desktop *d)
+{
     d->v3_links_force|=DESK_LINKS_SCAN; d->v3_links_next=0; desk_links_refresh(d);
     desk_folder_command(d,DF_REFRESH,-1,0,0);
-    d->sh.background_valid=0; damage_all(d);
+}
+/* deskicons: Create Shortcut / Send To > Desktop for the item whose context menu was open (d->sh.ctx_kind). */
+static void start_shortcut_request(struct desktop *d)
+{
+    const char *target=NULL,*args=NULL; char label[64]="",arguments[512],linkname[64];
+    int arg=d->sh.menu_owner;
+    switch (d->sh.ctx_kind) {
+    case SH_MENU_START_ITEM: case SH_MENU_START_FCTX:
+        if (d->sh.custom && d->sh.custom_item>=0 && (unsigned)d->sh.custom_item<d->sh.custom->count) {
+            const struct sh_folder_item *e=&d->sh.custom->entries[d->sh.custom_item];
+            target=e->path; snprintf(label,sizeof(label),"%.58s",e->label);
+        }
+        break;
+    case SH_MENU_BUILTIN_ITEM:
+        if (arg>=0 && (unsigned)arg<d->program_count) {
+            target=d->programs[arg].path; snprintf(label,sizeof(label),"%.58s",desk_program_menu_label(d->programs[arg].name));
+        }
+        break;
+    case SH_MENU_WIN32_ITEM:
+        if (arg>=0 && (size_t)arg<sizeof(programs)/sizeof(programs[0]) && programs[arg].target) {
+            target=programs[arg].target; snprintf(label,sizeof(label),"%.58s",_(programs[arg].label));
+        }
+        break;
+    case SH_MENU_GAME_ITEM:
+        if (arg>=0 && (unsigned)arg<DESK_GAME_COUNT) {
+            target="/Programs/dosbox"; snprintf(label,sizeof(label),"%.58s",desk_games[arg].label);
+            snprintf(arguments,sizeof(arguments),"\"--name=%s\" \"%s\"",desk_games[arg].title,desk_games[arg].command); /* l10n-ignore */
+            args=arguments;
+        }
+        break;
+    case SH_MENU_LINK_ITEM:
+        if (arg>=0 && (unsigned)arg<d->v3_link_count && d->v3_links[arg].source[0]=='/') {
+            const char *base=strrchr(d->v3_links[arg].source,'/'); base=base ? base+1 : d->v3_links[arg].source;
+            snprintf(linkname,sizeof(linkname),"%.58s",base);
+            size_t n=strlen(linkname); if (n>4 && !strcasecmp(linkname+n-4,".lnk")) linkname[n-4]=0;
+            target=d->v3_links[arg].source; snprintf(label,sizeof(label),"%s",linkname);
+        }
+        break;
+    default: break;
+    }
+    if (!target || !label[0]) return;
+    custom_request(d,SH_EDIT_ADD,target,sh_desktop_folder(),label);
+    if (args && d->sh.edit.operation==SH_EDIT_ADD) snprintf(d->sh.edit.arguments,sizeof(d->sh.edit.arguments),"%s",args);
 }
 static void act(struct desktop *d, const struct sh_item *it)
 {
@@ -1778,6 +1937,17 @@ static void act(struct desktop *d, const struct sh_item *it)
             } else shell_explore(d,e->folder>=0 ? e->path : d->sh.custom->folders[e->parent]);
         }
         break;
+    case SH_ACT_START_CLIP:
+        if (d->sh.custom && d->sh.custom_item>=0 && (unsigned)d->sh.custom_item<d->sh.custom->count) {
+            int e=desk_folder_clip_path(d,d->sh.custom->entries[d->sh.custom_item].path,it->arg);
+            if (e) desk_shell_notify_error(d,it->arg ? _("Cannot move") : _("Cannot copy"),e);
+        }
+        break;
+    case SH_ACT_START_SORT:
+        if (d->sh.custom && d->sh.custom_item>=0 && (unsigned)d->sh.custom_item<d->sh.custom->count)
+            custom_sort(d,d->sh.custom->entries[d->sh.custom_item].folder);
+        break;
+    case SH_ACT_START_SHORTCUT: start_shortcut_request(d); break;
     case SH_ACT_LAUNCH:
         if (it->arg>=0 && (unsigned)it->arg<d->program_count && builtin_launch(d,d->programs[it->arg].name,NULL)) break;
         d->action = it->arg; break;
@@ -2155,7 +2325,7 @@ static void draw_menu(struct desktop *d, const struct sh_menu *m, struct desk_bo
         if (hot) hot_row(&c, (struct du_rect){platinum ? x0 - 1 : x0, y, platinum ? w + 2 : w, h});
         const uint32_t *ic = it->action==SH_ACT_WIN32_LINK && d->v3_link_icon && it->arg>=0 && (unsigned)it->arg<d->v3_link_count ?
             d->v3_link_icon(d,d->v3_links[it->arg].source,(unsigned)m->icon) : NULL;
-        if (!ic && it->file_icon && (m->icon==16 || m->icon==22 || m->icon==32 || m->icon==48)) ic=du_file_icon_flags(it->file_icon,0,(unsigned)m->icon,0);
+        if (!ic && it->file_icon && (m->icon==16 || m->icon==22 || m->icon==32 || m->icon==48)) ic=du_file_icon_keep(it->file_icon,0,(unsigned)m->icon,0);
         if (!ic) ic=desk_shell_icon(it->icon,m->icon);
         if (ic) du_icon_blit(&c, x0 + 6, y + (h - m->icon) / 2, ic, m->icon, it->flags & SH_ITEM_DISABLED ? DU_ICON_DISABLED : DU_ICON_NORMAL);
         if (it->flags & SH_ITEM_CHECKED)
@@ -3829,7 +3999,7 @@ static const uint32_t *entry_file_icon(struct desktop *d, int k, int size)
     const struct fm_entry *e = &d->sh.folder->model.entries[k - 3];
     int dir = e->meta.type == FM_DIR;
     if (dir ? !(e->meta.attributes & (CIUKI_ATTR_READONLY | CIUKI_ATTR_SYSTEM)) : !e->meta.exec && !du_file_icon_candidate(e->name, 0)) return NULL;
-    return du_file_icon_flags(d->sh.icons[k].argument, e->meta.modified, (unsigned)size, DU_FILE_ICON_DEFAULT);
+    return du_file_icon_keep(d->sh.icons[k].argument, e->meta.modified, (unsigned)size, DU_FILE_ICON_DEFAULT);
 }
 static void draw_icons(struct desktop *d, struct desk_box clip)
 {
@@ -6237,14 +6407,24 @@ int desk_shell_button(struct desktop *d, int button, int down)
     if (!down && button==CIUKI_BUTTON_LEFT && d->sh.custom_drag>=0) {
         int from=d->sh.custom_drag, dragging=d->sh.custom_dragging;
         d->sh.custom_drag=-1;d->sh.custom_dragging=0;
+        int landed=0;
         for (int l=d->sh.levels-1;l>=0;l--) {
             int hit=menu_hit(&d->sh.menus[l],d->mouse_x,d->mouse_y);
             if (hit>=0) {
                 int to=custom_index(d,&d->sh.menus[l].items[hit]);
                 if (dragging) { custom_reorder(d,from,to);desk_menu_close(d); }
                 else activate(d,l,hit);
+                landed=1;
                 break;
             }
+        }
+        /* deskicons: an item dragged out of the Start menu and dropped on the desktop makes its shortcut there
+         * (Windows 98: the drag of a Start menu item is a copy of its shortcut; a folder gets a shortcut too). */
+        if (!landed && dragging && d->sh.custom && (unsigned)from<d->sh.custom->count && d->sh.cfg.desktop_icons &&
+            d->mouse_y>DESK_TOPBAR && d->mouse_y<(int32_t)d->height-DESK_TASKBAR_H && desk_hit(d,d->mouse_x,d->mouse_y)<0) {
+            d->sh.custom_item=from; d->sh.ctx_kind=d->sh.custom->entries[from].folder>=0 ? SH_MENU_START_FCTX : SH_MENU_START_ITEM;
+            desk_menu_close(d);
+            start_shortcut_request(d);
         }
         return 1;
     }
@@ -6321,6 +6501,16 @@ int desk_shell_button(struct desktop *d, int button, int down)
     d->sh.hover_since = d->now_ns;
     if (d->sh.switcher) switcher_finish(d, 0);
     if (d->sh.taskbar_key) taskbar_blur(d, 0);   /* a click moves the focus to what it hits */
+    /* deskicons: a click outside an open context menu closes only that menu; the Start menu stays. */
+    if (d->sh.levels && ctx_base(d)>=0) {
+        int inside=0;
+        for (int l=d->sh.levels-1;l>=ctx_base(d) && !inside;l--) inside=menu_hit(&d->sh.menus[l],x,y)!=-1;
+        if (!inside) {
+            for (int l=ctx_base(d);l<d->sh.levels;l++) damage(d,outer(d->sh.menus[l].box));
+            d->sh.levels=ctx_base(d);
+            return 1;
+        }
+    }
     /* The protrusion is above the menu too: clicking it toggles Start. */
     if (d->sh.levels && desk_start_contains(d,x,y)) {
         int start=d->sh.menus[0].kind==SH_MENU_START;
@@ -6335,17 +6525,9 @@ int desk_shell_button(struct desktop *d, int button, int down)
             if (k == -1) continue;
             if (k==-3 || k==-4) { menu_scroll(d,&d->sh.menus[l],k==-3 ? -SH_SUB_ROW : SH_SUB_ROW);return 1; }
             int ci=k>=0 ? custom_index(d,&d->sh.menus[l].items[k]) : -1;
-            if (ci>=0 && button==CIUKI_BUTTON_RIGHT) {
-                d->sh.custom_item=ci; desk_menu_close(d); desk_menu_open(d,SH_MENU_START_ITEM,x,y); return 1;
-            }
+            if (k>=0 && button==CIUKI_BUTTON_RIGHT && !d->sh.menus[l].ctx && start_item_context(d,l,k,x,y)) return 1;
             if (ci>=0 && button==CIUKI_BUTTON_LEFT) {
                 d->sh.custom_drag=ci; d->sh.custom_dragging=0; d->sh.custom_press_x=x;d->sh.custom_press_y=y;return 1;
-            }
-            if (k>=0 && button==CIUKI_BUTTON_RIGHT &&
-                (d->sh.menus[l].items[k].action==SH_ACT_WIN32_PROGRAM || d->sh.menus[l].items[k].action==SH_ACT_LAUNCH || d->sh.menus[l].items[k].action==SH_ACT_GAME || d->sh.menus[l].items[k].action==SH_ACT_WIN32_LINK)) {
-                int kind=d->sh.menus[l].items[k].action==SH_ACT_GAME ? SH_MENU_GAME_ITEM : d->sh.menus[l].items[k].action==SH_ACT_LAUNCH ? SH_MENU_BUILTIN_ITEM : d->sh.menus[l].items[k].action==SH_ACT_WIN32_PROGRAM ? SH_MENU_WIN32_ITEM : SH_MENU_LINK_ITEM;
-                int owner=d->sh.menus[l].items[k].arg;
-                desk_menu_close(d);d->sh.menu_owner=owner;desk_menu_open(d,kind,x,y);
             }
             /* fx-w98audit: a right click never runs a command (right-clicking
              * "Shut Down..." used to open the dialog); it only opens a submenu. */
@@ -6660,7 +6842,8 @@ void desk_shell_motion(struct desktop *d)
     if (d->sh.volume_drag) volume_set_from(d, y);
     power_flyout_motion(d, x, y);   /* fx-powerdisp */
     nv_motion_update(d);   /* fx-notify: hover pauses a panel's timeout */
-    for (int l = d->sh.levels - 1; l >= 0; l--) {
+    int lowest = ctx_base(d) > 0 ? ctx_base(d) : 0;   /* deskicons: over a context menu the Start menu below keeps its row */
+    for (int l = d->sh.levels - 1; l >= lowest; l--) {
         struct sh_menu *m = &d->sh.menus[l];
         int k = desk_start_contains(d,x,y) ? -1 : menu_hit(m, x, y);
         if (k == -1) continue;
@@ -6799,6 +6982,10 @@ void desk_shell_tick(struct desktop *d)
     if (icons!=d->sh.icon_generation) {
         icon_cache_count=0; /* discard scaled defaults after a deferred icon lookup */
         d->sh.icon_generation=icons;
+        /* deskicons: the T23 log record of an icon that was late (a lookup answered "not yet"): the number of
+         * items and the longest wait in ms. A warm cache and the prefetch before a list is shown keep it silent. */
+        unsigned late_max=0, late=du_file_icons_late(&late_max);
+        if (late) fprintf(stderr,"[desktop] icon-late items=%u max_wait_ms=%u\n",late,late_max);
         for (int k=0;k<d->sh.icon_count;k++) damage(d,desk_shell_icon_extent(d,k));
         menus_damage(d);
         damage(d,desk_taskbar(d));
@@ -7037,18 +7224,9 @@ static int menu_key(struct desktop *d, int code)
 {
     int l = d->sh.levels - 1;
     struct sh_menu *m = &d->sh.menus[l];
-    if ((code==0x15d || (code==DU_KEY_F10 && (d->sh.modifiers&DU_SHIFT))) && m->hot>=0) {
-        int custom=custom_index(d,&m->items[m->hot]);
-        if (custom>=0) {
-            struct desk_box box=m->box; d->sh.custom_item=custom;
-            desk_menu_close(d); desk_menu_open(d,SH_MENU_START_ITEM,box.x,box.y); return 1;
-        }
-    }
-    if ((code==0x15d || (code==DU_KEY_F10 && (d->sh.modifiers&DU_SHIFT))) && m->hot>=0 &&
-        (m->items[m->hot].action==SH_ACT_WIN32_PROGRAM || m->items[m->hot].action==SH_ACT_LAUNCH || m->items[m->hot].action==SH_ACT_GAME || m->items[m->hot].action==SH_ACT_WIN32_LINK)) {
-        int kind=m->items[m->hot].action==SH_ACT_GAME ? SH_MENU_GAME_ITEM : m->items[m->hot].action==SH_ACT_LAUNCH ? SH_MENU_BUILTIN_ITEM : m->items[m->hot].action==SH_ACT_WIN32_PROGRAM ? SH_MENU_WIN32_ITEM : SH_MENU_LINK_ITEM;
-        int owner=m->items[m->hot].arg;struct desk_box box=m->box;
-        desk_menu_close(d);d->sh.menu_owner=owner;desk_menu_open(d,kind,box.x,box.y);return 1;
+    if ((code==0x15d || (code==DU_KEY_F10 && (d->sh.modifiers&DU_SHIFT))) && m->hot>=0 && !m->ctx) {
+        struct desk_box box=m->box; int32_t y=item_y(m,m->hot);
+        if (start_item_context(d,l,m->hot,box.x+box.w/2,y)) return 1;
     }
     switch (code) {
     case DU_KEY_UP: case DU_KEY_DOWN:
@@ -8099,7 +8277,7 @@ static const uint32_t *census_icon(struct desktop *d, const struct sh_item *it, 
 {
     const uint32_t *ic = it->action==SH_ACT_WIN32_LINK && d->v3_link_icon && it->arg>=0 && (unsigned)it->arg<d->v3_link_count ?
         d->v3_link_icon(d,d->v3_links[it->arg].source,(unsigned)size) : NULL;
-    if (!ic && it->file_icon) ic=du_file_icon_flags(it->file_icon,0,(unsigned)size,0);
+    if (!ic && it->file_icon) ic=du_file_icon_keep(it->file_icon,0,(unsigned)size,0);
     if (!ic && it->icon) ic=desk_shell_icon(it->icon,size);
     return ic;
 }

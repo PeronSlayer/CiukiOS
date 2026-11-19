@@ -124,6 +124,8 @@ static int w98audit_links(struct desktop *desk, struct desk_link_entry *out, uns
 }
 static int w98audit_link_icon(void)
 { for (int i=3;i<d.sh.icon_count;i++) if (d.sh.icons[i].action==SH_ACT_WIN32_LINK) return i; return -1; }
+static int menu_actions(const struct sh_menu *m,int action)
+{ int n=0; for (int k=0;k<m->count;k++) n+=m->items[k].action==action; return n; }
 static void w98audit_installed_link_case(void)
 {
     fake_create("/Documents/Shared",FM_DIR); fake_file("/Documents/Shared/Vendor Tool.lnk",40,3);
@@ -167,9 +169,9 @@ static void w98audit_installed_link_case(void)
     strcpy(items[1].source,"/System/shell/game.lnk"); items[1].desktop=2;
     d.v3_links=items; d.v3_link_count=2;
     d.sh.menu_owner=0; desk_menu_open(&d,SH_MENU_LINK_ITEM,20,60);
-    assert(d.sh.menus[0].count==4 && d.sh.menus[0].items[2].action==SH_ACT_LINK_DELETE); desk_menu_close(&d);
+    assert(menu_actions(&d.sh.menus[0],SH_ACT_LINK_DELETE)==1 && menu_actions(&d.sh.menus[0],SH_ACT_START_SHORTCUT)==1); desk_menu_close(&d);
     d.sh.menu_owner=1; desk_menu_open(&d,SH_MENU_LINK_ITEM,20,60);
-    assert(d.sh.menus[0].count==3); desk_menu_close(&d);
+    assert(!menu_actions(&d.sh.menus[0],SH_ACT_LINK_DELETE)); desk_menu_close(&d);   /* deskicons: Send To and Create Shortcut remain */
     d.v3_links=saved; d.v3_link_count=saved_count; d.v3_links_list=NULL;
     puts("PASS fx-w98audit installed shortcuts: Delete in the desktop icon and Start menu item menus, Del key, Recycle Bin question; desktop Undo follows the Undo stack, Paste follows CF_HDROP");
 }
@@ -179,6 +181,7 @@ static void w98audit_installed_link_case(void)
 #include "desktop_arrange_test.h"
 #include "deskstall_test.h"
 #include "deskicons_test.h"
+#include "iconcache_test.h"
 static void w98audit_installed_link_case(void);
 int main(int argc,char **argv)
 {
@@ -187,6 +190,7 @@ int main(int argc,char **argv)
     if (argc==2 && !strcmp(argv[1],"--deferred-commands")) { deferred_command_cases(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--deferred-drag")) { deferred_drag_cases(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--storage-stall")) { deskstall_cases(); return 0; }
+    if (argc>=2 && !strcmp(argv[1],"--iconcache")) return iconcache_cases(argc,argv);
     if (argc>=2 && !strcmp(argv[1],"--deskicons")) { deskicons_cases(argc>2 ? argv[2] : NULL,argc>3 ? argv[3] : NULL); return di_failed && !di_soft; }
     setvbuf(stdout,NULL,_IOLBF,0); assert(argc==3); poll_frame=pthread_self(); out=argv[1]; fake_reset(); fake_image_tree();
     fake_create(DESK_FOLDER,FM_DIR); fake_create(DESK_TRASH,FM_DIR);

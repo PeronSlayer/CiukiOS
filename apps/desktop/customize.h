@@ -64,7 +64,7 @@ enum { SH_EDIT_NONE, SH_EDIT_REFRESH, SH_EDIT_ADD, SH_EDIT_DELETE, SH_EDIT_RENAM
 struct sh_edit_request {
     int operation;
     struct desk_file_item item, destination_item, source_items[SH_FOLDER_ITEMS];
-    char path[CFG_PATH_MAX], destination[CFG_PATH_MAX], name[64];
+    char path[CFG_PATH_MAX], destination[CFG_PATH_MAX], name[64], arguments[512];   /* arguments: the shortcut's command line (SH_EDIT_ADD of one program) */
     unsigned count;
     char order[SH_FOLDER_ITEMS][CFG_PATH_MAX];
     unsigned sources_count;

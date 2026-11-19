@@ -24,7 +24,20 @@
  * a worker a lookup extracts at once (tools and host harnesses).
  *
  * Pixel buffers are freed only when an entry unused for FI_GRACE_NS is
- * evicted, so a pointer a caller obtained in its current paint stays valid. */
+ * evicted, so a pointer a caller obtained in its current paint stays valid.
+ *
+ * deskicons (ShellIconCache): as the Windows 98 shell, an item keeps the
+ * last icon it drew until a new one is ready. A changed subject (mtime), an
+ * invalidation (du_file_icons_invalidate) or a refresh never drops the
+ * pixels: the entry is extracted again in the background and the new pixels
+ * replace the old atomically (the old buffer is retired and freed after the
+ * grace time). The cache is persistent: du_file_icons_cache_load reads
+ * <path> at session start (entries by path, icon location, size, mtime) and
+ * the worker rewrites it atomically when it has been idle after a change,
+ * so the first frame already has every icon. du_file_icon_warm extracts on
+ * the calling (non-UI) thread so that a list is complete before it is shown,
+ * and a lookup that had to answer "not yet" is counted as late
+ * (du_file_icons_late) for the log. */
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -36,6 +49,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
 #include "mailbox.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -554,7 +568,10 @@ struct fi_entry {
     char *key; uint32_t hash; int64_t mtime;
     int state, own, dead, resolved;
     int groups;
-    unsigned want, have;
+    int stale, warm, missed, dirty, from_cache;      /* stale: extract again, keep the pixels; warm: loaded from the persistent cache, not yet confirmed; missed: a lookup answered "not yet" */
+    uint64_t asked_ns;                   /* the first miss of the current wait */
+    char loc[DU_FILE_ICON_PATH]; int32_t loc_index;   /* the icon location the pixels came from (cache record) */
+    unsigned want, have, redo;
     uint32_t *px[DU_FILE_ICON_SLOTS], *overlay[DU_FILE_ICON_SLOTS];
     char fallback[sizeof(((struct du_icon_source *)0)->fallback)];
     uint64_t used;
@@ -571,8 +588,12 @@ static struct {
     unsigned generation, retry;
     size_t bytes;
     struct du_file_icon_stats stats;
+    struct fi_junk { uint32_t *p; size_t bytes; uint64_t when; struct fi_junk *next; } *junk;
+    char cache_path[DU_FILE_ICON_PATH]; int cache_dirty; uint64_t cache_saved_ns;
+    unsigned late_items, late_max_ms;
 } C = {.lock = PTHREAD_MUTEX_INITIALIZER, .changed = PTHREAD_COND_INITIALIZER};
 
+static unsigned keep_epoch;   /* bumped when the cache is emptied: remembered pixel pointers are then dead */
 static uint32_t hash_key(const char *s)
 {
     uint32_t h = 0x811c9dc5u;
@@ -592,6 +613,22 @@ static void entry_free(struct fi_entry *e)
         free(e->px[k]); free(e->overlay[k]);
     }
     free(e->key); free(e);
+}
+/* A replaced buffer may still be on screen in a paint that obtained it: it is freed once the grace time passed. */
+static void retire(uint32_t *p, size_t bytes, uint64_t now)
+{
+    if (!p) return;
+    struct fi_junk *j = malloc(sizeof(*j));
+    if (!j) return;   /* never free a possibly visible buffer: leak the few bytes instead */
+    j->p = p; j->bytes = bytes; j->when = now; j->next = C.junk; C.junk = j;
+}
+static void reap(uint64_t now)
+{
+    struct fi_junk **link = &C.junk;
+    while (*link) {
+        struct fi_junk *j = *link;
+        if (now - j->when >= FI_GRACE_NS) { *link = j->next; free(j->p); free(j); } else link = &j->next;
+    }
 }
 /* Drop the least recently used finished entry idle for the grace time. */
 static int evict(uint64_t now)
@@ -618,10 +655,11 @@ static void enqueue(struct fi_entry *e)
 }
 
 /* Resolve and extract an entry's wanted sizes; called without the lock. */
-static void work(const char *key, unsigned want, int *own, int *resolved, int *groups, char *fallback, size_t cap, uint32_t **px)
+static void work(const char *key, unsigned want, int *own, int *resolved, int *groups, char *fallback, size_t cap, uint32_t **px,
+                 char *loc, size_t loc_cap, int32_t *loc_index)
 {
     struct du_icon_source *s = malloc(sizeof(*s));
-    *own = 0; *resolved = 0; *groups = 0;
+    *own = 0; *resolved = 0; *groups = 0; if (loc_cap) loc[0] = 0; *loc_index = 0;
     snprintf(fallback, cap, "type:unknown");
     if (!s) return;
     const char *bar = strchr(key, '|');
@@ -642,6 +680,7 @@ static void work(const char *key, unsigned want, int *own, int *resolved, int *g
             n++;
         }
         *own = n && !extract(s->file, s->index, sizes, outs, n, groups);
+        if (*own) { snprintf(loc, loc_cap, "%s", s->file); *loc_index = s->index; }
         if (!*own) for (int k = 0; k < DU_FILE_ICON_SLOTS; k++) { free(px[k]); px[k] = NULL; }
     }
     free(s);
@@ -649,20 +688,43 @@ static void work(const char *key, unsigned want, int *own, int *resolved, int *g
 
 /* Publish a finished extraction into its entry; called with the lock. */
 /* notify: the worker published (the generation tells the UI to repaint);
- * an extraction in line is seen by the very lookup that asked for it. */
-static void publish(struct fi_entry *e, unsigned want, int own, int resolved, int groups, const char *fallback, uint32_t **px, int notify)
+ * an extraction in line is seen by the very lookup that asked for it.
+ * New pixels replace the old ones of the same size atomically; identical
+ * pixels change nothing (no repaint). loc: the icon location they came from. */
+static void publish(struct fi_entry *e, unsigned want, int own, int resolved, int groups, const char *fallback, uint32_t **px, int notify,
+                    const char *loc, int32_t loc_index)
 {
+    uint64_t now = now_ns();
+    int changed = !e->have;
     e->groups = groups;
     e->resolved = e->resolved || resolved;
     for (int k = 0; k < DU_FILE_ICON_SLOTS; k++) if (px[k]) {
-        if (!e->px[k]) { e->px[k] = px[k]; C.bytes += (size_t)slot_sizes[k] * slot_sizes[k] * 4; }
-        else free(px[k]);
+        size_t bytes = (size_t)slot_sizes[k] * slot_sizes[k] * 4;
+        if (!e->px[k]) { e->px[k] = px[k]; C.bytes += bytes; changed = 1; }
+        else if (!memcmp(e->px[k], px[k], bytes)) free(px[k]);      /* the same icon again */
+        else {
+            retire(e->px[k], bytes, now); C.bytes -= bytes;
+            if (e->overlay[k]) { retire(e->overlay[k], bytes, now); C.bytes -= bytes; e->overlay[k] = NULL; }
+            e->px[k] = px[k]; C.bytes += bytes; changed = 1;
+        }
     }
-    e->own = e->own || own;
-    if (!e->have) snprintf(e->fallback, sizeof(e->fallback), "%s", fallback);
-    e->have |= want; e->state = FI_DONE;
-    if (notify) __atomic_add_fetch(&C.generation,1,__ATOMIC_RELEASE);
-    C.stats.extracted++;
+    /* An extraction that failed while the item had an icon keeps that icon (the file may be half written). */
+    int keep_old = !own && e->own && e->have;
+    if (!keep_old) {
+        if (!e->have || e->own != own || (!own && strcmp(e->fallback, fallback))) changed = 1;
+        e->own = own;
+        if (!e->have || !own) snprintf(e->fallback, sizeof(e->fallback), "%s", fallback);
+        if (own && loc) { snprintf(e->loc, sizeof(e->loc), "%s", loc); e->loc_index = loc_index; }
+    }
+    e->have |= want; e->state = FI_DONE; e->stale = 0; e->warm = 0;
+    if (changed) { e->dirty = 1; C.cache_dirty = 1; if (notify) __atomic_add_fetch(&C.generation, 1, __ATOMIC_RELEASE); }
+    if (e->missed && e->asked_ns) {
+        uint64_t wait = (now - e->asked_ns) / 1000000ull;
+        C.late_items++; if (wait > C.late_max_ms) C.late_max_ms = (unsigned)wait;
+        C.stats.late++; if (wait > C.stats.late_max_ms) C.stats.late_max_ms = (uint32_t)wait;
+    }
+    e->missed = 0; e->asked_ns = 0;
+    if (changed) C.stats.extracted++; else C.stats.confirmed++;   /* confirmed: looked at again, the same icon */
     if (!own) C.stats.defaults++;
 }
 /* No worker (tools, host harnesses, scripted gate runs): extract at once.
@@ -670,38 +732,50 @@ static void publish(struct fi_entry *e, unsigned want, int own, int resolved, in
 static void work_here(struct fi_entry *e, unsigned want)
 {
     uint32_t *px[DU_FILE_ICON_SLOTS] = {0};
-    int own = 0, resolved = 0, groups = 0;
-    char fallback[sizeof(e->fallback)], *key = strdup(e->key);
-    e->state = FI_WORKING;
+    int own = 0, resolved = 0, groups = 0; int32_t loc_index = 0;
+    char fallback[sizeof(e->fallback)], loc[DU_FILE_ICON_PATH], *key = strdup(e->key);
+    e->state = FI_WORKING; e->redo = 0;
     pthread_mutex_unlock(&C.lock);
-    if (key) work(key, want, &own, &resolved, &groups, fallback, sizeof(fallback), px);
+    loc[0] = 0;
+    if (key) work(key, want, &own, &resolved, &groups, fallback, sizeof(fallback), px, loc, sizeof(loc), &loc_index);
     else snprintf(fallback, sizeof(fallback), "type:unknown");
     free(key);
     pthread_mutex_lock(&C.lock);
-    publish(e, want, own, resolved, groups, fallback, px, 0);
+    publish(e, want, own, resolved, groups, fallback, px, 0, loc, loc_index);
 }
+static int cache_save_locked(void);   /* worker: the persistent cache, written outside the lock */
 static void *worker(void *arg)
 {
     desk_worker_role("file-icons");
     (void)arg;
     pthread_mutex_lock(&C.lock);
     for (;;) {
-        while (!C.stopping && !C.head) pthread_cond_wait(&C.changed, &C.lock);
+        while (!C.stopping && !C.head) {
+            if (C.cache_dirty && C.cache_path[0]) {
+                /* Idle after a change: rewrite the cache once it has been quiet for the debounce time. */
+                struct timespec until; clock_gettime(CLOCK_REALTIME, &until); until.tv_sec += 2;
+                if (pthread_cond_timedwait(&C.changed, &C.lock, &until) == ETIMEDOUT && !C.head && !C.stopping && C.cache_dirty) cache_save_locked();
+            } else pthread_cond_wait(&C.changed, &C.lock);
+        }
         if (C.stopping) break;
         struct fi_entry *e = C.head;
         C.head = e->next; if (!C.head) C.tail = NULL;
         e->state = FI_WORKING;
-        unsigned want = e->want & ~e->have;
+        unsigned want = (e->want & ~e->have) | e->redo;
+        e->redo = 0;
+        if (!want) { e->state = FI_DONE; continue; }
         char *key = strdup(e->key);
         pthread_mutex_unlock(&C.lock);
         uint32_t *px[DU_FILE_ICON_SLOTS] = {0};
-        int own = 0, resolved = 0, groups = 0;
-        char fallback[sizeof(e->fallback)];
-        if (key) work(key, want, &own, &resolved, &groups, fallback, sizeof(fallback), px);
+        int own = 0, resolved = 0, groups = 0; int32_t loc_index = 0;
+        char fallback[sizeof(e->fallback)], loc[DU_FILE_ICON_PATH];
+        loc[0] = 0;
+        if (key) work(key, want, &own, &resolved, &groups, fallback, sizeof(fallback), px, loc, sizeof(loc), &loc_index);
         else snprintf(fallback, sizeof(fallback), "type:unknown");
         free(key);
         pthread_mutex_lock(&C.lock);
-        publish(e, want, own, resolved, groups, fallback, px, 1);
+        publish(e, want, own, resolved, groups, fallback, px, 1, loc, loc_index);
+        reap(now_ns());
         int idle = !C.head;
         void (*wake)(void *) = C.wake; void *ctx = C.wake_ctx;
         pthread_mutex_unlock(&C.lock);
@@ -740,18 +814,23 @@ void du_file_icons_stop(void)
     if (running) pthread_join(C.thread, NULL);
     pthread_mutex_lock(&C.lock);
     C.running = 0; C.stopping = 0; C.async_requested=0;
+    if (C.cache_dirty && C.cache_path[0]) cache_save_locked();
     for (unsigned k = 0; k < C.count; k++) entry_free(C.entries[k]);
     C.count = 0; C.head = C.tail = NULL;
+    for (struct fi_junk *j = C.junk; j;) { struct fi_junk *next = j->next; free(j->p); free(j); j = next; }
+    C.junk = NULL; C.late_items = C.late_max_ms = 0; C.cache_dirty = 0;
+    __atomic_add_fetch(&keep_epoch, 1, __ATOMIC_RELEASE);
+    memset(&C.stats, 0, sizeof(C.stats));
     pthread_mutex_unlock(&C.lock);
 }
 
 void du_file_icons_invalidate(void)
 {
+    /* Windows 98 refreshes the shell icon cache in place: every item keeps the icon it drew; each is resolved
+     * and extracted again on its next lookup and the new pixels replace the old atomically. */
     pthread_mutex_lock(&C.lock);
     uint64_t now=now_ns();
-    for(unsigned k=0;k<C.count;k++) {
-        C.entries[k]->dead=1;C.entries[k]->used=now;
-    }
+    for(unsigned k=0;k<C.count;k++) { C.entries[k]->stale=1; C.entries[k]->used=now; }
     C.generation++;
     void (*wake)(void *)=C.wake;void *ctx=C.wake_ctx;
     pthread_mutex_unlock(&C.lock);
@@ -799,6 +878,14 @@ static void overlay(const uint32_t *src, uint32_t *dst, unsigned size)
     }
 }
 
+/* Queue or run an extraction of e (finished, state FI_DONE) for the sizes of want; called with the lock. */
+static void dispatch(struct fi_entry *e, unsigned want)
+{
+    e->redo |= want;
+    if (C.running) enqueue(e);
+    else if (!C.async_requested) { unsigned redo = e->redo; work_here(e, redo); }
+}
+
 const uint32_t *du_file_icon_flags(const char *key, int64_t mtime, unsigned size, unsigned flags)
 {
     int slot = slot_of(size);
@@ -806,14 +893,30 @@ const uint32_t *du_file_icon_flags(const char *key, int64_t mtime, unsigned size
     uint32_t h = hash_key(key);
     uint64_t now = now_ns();
     const uint32_t *result = NULL;
-    if (du_mailbox_trylock(&C.lock,&C.retry)) return NULL;
+    /* The worker holds the lock for a publication or a copy of one entry: a few microseconds. Try a few
+     * times before answering "not now" (the caller keeps the icon it drew and is asked to repaint). */
+    for (unsigned tries = 0; pthread_mutex_trylock(&C.lock); tries++) {
+        if (tries >= 3) { if (du_mailbox_trylock(&C.lock,&C.retry)) return NULL; break; }
+        struct timespec nap = {0, 40000}; nanosleep(&nap, NULL);
+    }
+    reap(now);
     C.stats.lookups++;
     struct fi_entry *e = NULL;
     for (unsigned k = 0; k < C.count; k++) {
         struct fi_entry *c = C.entries[k];
         if (c->hash == h && !c->dead && !strcmp(c->key, key)) { e = c; break; }
     }
-    if (e && mtime && e->mtime != mtime && e->state == FI_DONE) { e->dead = 1; e->used = now; e = NULL; C.stats.stale++; }
+    if (e && e->state == FI_DONE) {
+        /* Keep what is shown; look again in the background when the subject changed, the associations were
+         * invalidated or the entry came from the persistent cache without a time to confirm it. */
+        int changed = mtime && e->mtime != mtime;
+        if (e->warm && mtime && !changed) e->warm = 0;           /* the cached icon is of this very file */
+        else if (changed || e->stale || e->warm) {
+            if (changed) { e->mtime = mtime; C.stats.stale++; }
+            e->stale = 0; e->warm = 0;
+            dispatch(e, e->have | (1u << slot));
+        }
+    }
     if (!e) {
         if (C.count == FI_CAP || C.bytes > FI_BYTES) evict(now);
         if (C.count == FI_CAP || !(e = calloc(1, sizeof(*e))) || !(e->key = strdup(key))) {
@@ -831,22 +934,23 @@ const uint32_t *du_file_icon_flags(const char *key, int64_t mtime, unsigned size
     e->used = now;
     if (e->state == FI_DONE && e->own && !(e->have & (1u << slot))) {
         e->want |= 1u << slot;
-        if (C.running) enqueue(e);
-        else if (!C.async_requested) work_here(e, 1u << slot);
+        dispatch(e, 1u << slot);
     }
-    if (e->state != FI_QUEUED || e->have) {
-        if (e->own && e->px[slot]) result = e->px[slot];
-        else if (!e->own && e->have && e->resolved && (flags & DU_FILE_ICON_DEFAULT))
-            result = du_icon_argb(du_icon_name(e->fallback), size);
-        if (result && (flags & DU_FILE_ICON_LINK)) {
-            if (!e->overlay[slot] && (e->overlay[slot] = malloc((size_t)size * size * 4))) {
-                overlay(result, e->overlay[slot], size);
-                C.bytes += (size_t)size * size * 4;
-            }
-            result = e->overlay[slot];
+    if (e->own && e->px[slot]) result = e->px[slot];   /* also while it is being extracted again */
+    else if (!e->own && e->have && e->resolved && (flags & DU_FILE_ICON_DEFAULT))
+        result = du_icon_argb(du_icon_name(e->fallback), size);
+    if (result && (flags & DU_FILE_ICON_LINK)) {
+        if (!e->overlay[slot] && (e->overlay[slot] = malloc((size_t)size * size * 4))) {
+            overlay(result, e->overlay[slot], size);
+            C.bytes += (size_t)size * size * 4;
         }
+        result = e->overlay[slot];
     }
-    if (result) C.stats.hits++;
+    if (result) { C.stats.hits++; if (e->from_cache) C.stats.warm_hits++; }
+    else if (!e->have || e->state != FI_DONE) {
+        /* "Not yet": the item draws its default now. The wait is logged when the icon arrives. */
+        if (!e->missed) { e->missed = 1; e->asked_ns = now; }
+    }
     pthread_mutex_unlock(&C.lock);
     return result;
 }
@@ -883,4 +987,254 @@ int du_file_icon_fallback(const char *key, char *out, size_t cap)
     }
     pthread_mutex_unlock(&C.lock);
     return found;
+}
+
+/* ---- warm extraction, persistent cache, late log ------------------------------------ */
+/* Extract the sizes of mask (bits of the 16, 22, 32, 48 slots) on the CALLING thread, off the UI: a list is
+ * made complete before it is shown. 1 when the entry has them, 0 when another thread is extracting it (the
+ * lookup will find it ready) or nothing could be stored. A cached entry is never extracted again here. */
+int du_file_icon_warm(const char *key, int64_t mtime, unsigned mask)
+{
+    mask &= (1u << DU_FILE_ICON_SLOTS) - 1;
+    if (!key || key[0] != '/' || !mask || strlen(key) >= DU_FILE_ICON_KEY) return 0;
+    uint32_t h = hash_key(key);
+    uint64_t now = now_ns();
+    pthread_mutex_lock(&C.lock);
+    reap(now);
+    struct fi_entry *e = NULL;
+    for (unsigned k = 0; k < C.count; k++) {
+        struct fi_entry *c = C.entries[k];
+        if (c->hash == h && !c->dead && !strcmp(c->key, key)) { e = c; break; }
+    }
+    if (!e) {
+        if (C.count == FI_CAP || C.bytes > FI_BYTES) evict(now);
+        if (C.count == FI_CAP || !(e = calloc(1, sizeof(*e))) || !(e->key = strdup(key))) {
+            if (e) free(e);
+            C.stats.refused++; pthread_mutex_unlock(&C.lock); return 0;
+        }
+        e->hash = h; e->mtime = mtime; e->used = now; e->state = FI_DONE; e->want = mask;
+        C.entries[C.count++] = e;
+    }
+    if (e->state != FI_DONE) { pthread_mutex_unlock(&C.lock); return 0; }
+    if (mtime && e->mtime != mtime && !e->warm) { e->mtime = mtime; e->redo |= e->have; C.stats.stale++; }
+    else if (mtime && e->warm) { e->mtime = e->mtime == mtime ? e->mtime : mtime; if (e->mtime != mtime) e->redo |= e->have; }
+    if (e->stale) { e->redo |= e->have; e->stale = 0; }
+    unsigned want = (mask & ~e->have) | e->redo;
+    if (e->have && !e->own && e->resolved && !e->redo) want = 0;     /* a default is complete */
+    if (!want) { e->used = now; if (mtime && e->warm && e->mtime == mtime) e->warm = 0; pthread_mutex_unlock(&C.lock); return 1; }
+    e->want |= mask; e->redo = 0; e->state = FI_WORKING; e->used = now;
+    char *copy = strdup(e->key);
+    pthread_mutex_unlock(&C.lock);
+    uint32_t *px[DU_FILE_ICON_SLOTS] = {0};
+    int own = 0, resolved = 0, groups = 0; int32_t loc_index = 0;
+    char fallback[sizeof(e->fallback)], loc[DU_FILE_ICON_PATH];
+    loc[0] = 0;
+    if (copy) work(copy, want, &own, &resolved, &groups, fallback, sizeof(fallback), px, loc, sizeof(loc), &loc_index);
+    else snprintf(fallback, sizeof(fallback), "type:unknown");
+    free(copy);
+    pthread_mutex_lock(&C.lock);
+    publish(e, want, own, resolved, groups, fallback, px, 1, loc, loc_index);
+    pthread_mutex_unlock(&C.lock);
+    return 1;
+}
+
+/* Items that waited for an icon (a lookup answered "not yet") since the last call, and the longest wait. */
+unsigned du_file_icons_late(unsigned *max_ms)
+{
+    if (max_ms) *max_ms = 0;
+    if (du_mailbox_trylock(&C.lock,&C.retry)) return 0;   /* UI thread: never wait; the next tick asks again */
+    unsigned n = C.late_items;
+    if (max_ms) *max_ms = C.late_max_ms;
+    C.late_items = C.late_max_ms = 0;
+    pthread_mutex_unlock(&C.lock);
+    return n;
+}
+
+/* The persistent cache (Windows 98's ShellIconCache). One file: magic, version, count, then per entry
+ * the path, the subject's mtime, the icon location (file and index) the pixels came from, the resolved
+ * default object and the pixels of the extracted sizes; a trailing FNV-1a over everything before it.
+ * Anything wrong with the file leaves the cache cold. */
+#define FI_MAGIC "CIUKICIC"
+#define FI_VERSION 1u
+static void put32(uint8_t **p, uint32_t v) { for (int i = 0; i < 4; i++) *(*p)++ = (uint8_t)(v >> (8 * i)); }
+static void put64(uint8_t **p, uint64_t v) { put32(p, (uint32_t)v); put32(p, (uint32_t)(v >> 32)); }
+static uint32_t get32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint32_t fnv_bytes(const uint8_t *p, size_t n)
+{ uint32_t h = 0x811c9dc5u; while (n--) h = (h ^ *p++) * 0x01000193u; return h; }
+static int cache_host_path(const char *path, char *out, size_t cap)
+{ int n = snprintf(out, cap, "%s%s", root, path); return n < 0 || (size_t)n >= cap ? -1 : 0; }
+
+/* A growing output buffer for the cache file. */
+struct fi_out { uint8_t *p; size_t n, cap; int bad; };
+static uint8_t *out_room(struct fi_out *o, size_t need)
+{
+    if (o->bad) return NULL;
+    if (o->n + need > o->cap) {
+        size_t cap = o->cap ? o->cap * 2 : 65536;
+        while (cap < o->n + need) cap *= 2;
+        uint8_t *q = realloc(o->p, cap);
+        if (!q) { o->bad = 1; return NULL; }
+        o->p = q; o->cap = cap;
+    }
+    return o->p + o->n;
+}
+/* One entry's record, with the lock held; 1 when it was written. */
+static int cache_record(struct fi_out *o, const struct fi_entry *e)
+{
+    if (e->dead || e->state != FI_DONE || !e->have || (!e->own && !e->resolved)) return 0;
+    uint32_t mask = 0; size_t pixels = 0;
+    if (e->own) for (int s = 0; s < DU_FILE_ICON_SLOTS; s++) if (e->px[s]) { mask |= 1u << s; pixels += (size_t)slot_sizes[s] * slot_sizes[s] * 4; }
+    size_t kl = strlen(e->key), ll = strlen(e->loc), fl = strlen(e->fallback);
+    uint8_t *p = out_room(o, 28 + kl + ll + fl + pixels);
+    if (!p) return 0;
+    uint8_t *start = p;
+    put32(&p, (uint32_t)kl); put64(&p, (uint64_t)e->mtime);
+    put32(&p, (uint32_t)ll); put32(&p, (uint32_t)e->loc_index);
+    put32(&p, (uint32_t)fl); put32(&p, mask | (e->own ? 0x100u : 0) | (e->resolved ? 0x200u : 0));
+    memcpy(p, e->key, kl); p += kl; memcpy(p, e->loc, ll); p += ll; memcpy(p, e->fallback, fl); p += fl;
+    for (int s = 0; s < DU_FILE_ICON_SLOTS; s++) if (mask & (1u << s)) {
+        size_t n = (size_t)slot_sizes[s] * slot_sizes[s];
+        for (size_t i = 0; i < n; i++) put32(&p, e->px[s][i]);
+    }
+    o->n += (size_t)(p - start);
+    return 1;
+}
+/* Write the cache atomically (temporary file, then rename). Called with the lock, which is released: the
+ * entries are copied one at a time, each under the lock for the few microseconds its copy takes, so that
+ * a lookup of the UI never waits for the whole cache; the file I/O runs with no lock. */
+static int cache_save_locked(void)
+{
+    char path[DU_FILE_ICON_PATH]; snprintf(path, sizeof(path), "%s", C.cache_path);
+    C.cache_dirty = 0;
+    struct fi_out o = {0};
+    uint8_t *head = out_room(&o, 16);
+    if (!head) { pthread_mutex_unlock(&C.lock); pthread_mutex_lock(&C.lock); return -1; }
+    memcpy(head, FI_MAGIC, 8); { uint8_t *q = head + 8; put32(&q, FI_VERSION); put32(&q, 0); }
+    o.n = 16;
+    unsigned count = 0;
+    for (unsigned k = 0;; k++) {
+        if (k >= C.count) break;
+        count += (unsigned)cache_record(&o, C.entries[k]);
+        pthread_mutex_unlock(&C.lock);     /* between entries: a waiting lookup goes first */
+        sched_yield();
+        pthread_mutex_lock(&C.lock);
+    }
+    pthread_mutex_unlock(&C.lock);
+    int r = -1;
+    uint8_t *tail = out_room(&o, 4);
+    if (tail) {
+        uint8_t *c = o.p + 12; put32(&c, count);
+        put32(&tail, fnv_bytes(o.p, o.n));
+        o.n += 4;
+        char host[DU_FILE_ICON_PATH * 2 + 8], temp[sizeof(host) + 8];
+        if (!cache_host_path(path, host, sizeof(host)) && snprintf(temp, sizeof(temp), "%s.tmp", host) < (int)sizeof(temp)) {
+            FILE *f = fopen(temp, "wb");
+            if (f) {
+                r = fwrite(o.p, 1, o.n, f) == o.n ? 0 : -1;
+                if (fclose(f)) r = -1;
+                if (!r && rename(temp, host)) r = -1;
+                if (r) unlink(temp);
+            }
+        }
+    }
+    free(o.p);
+    pthread_mutex_lock(&C.lock);
+    if (r) fprintf(stderr, "[desktop] icon-cache save failed (%s)\n", path); else C.cache_saved_ns = now_ns();   /* a failure waits for the next change: no retry loop */
+    return r;
+}
+int du_file_icons_cache_save(void)
+{
+    pthread_mutex_lock(&C.lock);
+    int r = C.cache_path[0] ? cache_save_locked() : -1;
+    pthread_mutex_unlock(&C.lock);
+    return r;
+}
+
+/* Read the cache file at session start. Entries become finished and warm: each is confirmed by the mtime of
+ * its first lookup, or looked at again once in the background when the caller has no time. Returns the
+ * number of entries loaded, or -1 (a missing or damaged file: the cache starts cold). */
+int du_file_icons_cache_load(const char *path)
+{
+    if (!path || path[0] != '/' || strlen(path) >= DU_FILE_ICON_PATH) return -1;
+    pthread_mutex_lock(&C.lock);
+    snprintf(C.cache_path, sizeof(C.cache_path), "%s", path);
+    pthread_mutex_unlock(&C.lock);
+    char host[DU_FILE_ICON_PATH * 2 + 8];
+    if (cache_host_path(path, host, sizeof(host))) return -1;
+    FILE *f = fopen(host, "rb");
+    if (!f) return -1;
+    struct stat st;
+    if (fstat(fileno(f), &st) || st.st_size < 20 || st.st_size > (off_t)(FI_BYTES + (1u << 20))) { fclose(f); return -1; }
+    size_t n = (size_t)st.st_size;
+    uint8_t *data = malloc(n);
+    if (!data || fread(data, 1, n, f) != n) { fclose(f); free(data); return -1; }
+    fclose(f);
+    int loaded = -1;
+    if (memcmp(data, FI_MAGIC, 8) || get32(data + 8) != FI_VERSION || get32(data + n - 4) != fnv_bytes(data, n - 4)) { free(data); return -1; }
+    uint32_t count = get32(data + 12);
+    const uint8_t *p = data + 16, *end = data + n - 4;
+    pthread_mutex_lock(&C.lock);
+    uint64_t now = now_ns();
+    loaded = 0;
+    for (uint32_t i = 0; i < count && C.count < FI_CAP; i++) {
+        if ((size_t)(end - p) < 28) break;
+        uint32_t kl = get32(p), ll = get32(p + 12), fl = get32(p + 20), flags = get32(p + 24);
+        int64_t mtime = (int64_t)((uint64_t)get32(p + 4) | (uint64_t)get32(p + 8) << 32);
+        int32_t index = (int32_t)get32(p + 16);
+        p += 28;
+        if (kl >= DU_FILE_ICON_KEY || ll >= DU_FILE_ICON_PATH || fl >= sizeof(((struct fi_entry *)0)->fallback) || (size_t)(end - p) < (size_t)kl + ll + fl) break;
+        size_t pixels = 0;
+        for (int s = 0; s < DU_FILE_ICON_SLOTS; s++) if (flags & (1u << s)) pixels += (size_t)slot_sizes[s] * slot_sizes[s] * 4;
+        if ((size_t)(end - p) < (size_t)kl + ll + fl + pixels) break;
+        struct fi_entry *e = calloc(1, sizeof(*e));
+        if (!e) break;
+        e->key = malloc(kl + 1);
+        if (!e->key) { free(e); break; }
+        memcpy(e->key, p, kl); e->key[kl] = 0; p += kl;
+        memcpy(e->loc, p, ll); e->loc[ll] = 0; p += ll;
+        memcpy(e->fallback, p, fl); e->fallback[fl] = 0; p += fl;
+        e->hash = hash_key(e->key); e->mtime = mtime; e->loc_index = index;
+        e->own = (flags & 0x100u) != 0; e->resolved = (flags & 0x200u) != 0;
+        int ok = 1;
+        for (int s = 0; s < DU_FILE_ICON_SLOTS && ok; s++) if (flags & (1u << s)) {
+            size_t cells = (size_t)slot_sizes[s] * slot_sizes[s];
+            e->px[s] = malloc(cells * 4);
+            if (!e->px[s]) { ok = 0; break; }
+            for (size_t c = 0; c < cells; c++) e->px[s][c] = get32(p + c * 4);
+            p += cells * 4; C.bytes += cells * 4; e->have |= 1u << s;
+        }
+        if (!ok || C.bytes > FI_BYTES) { entry_free(e); break; }
+        if (!e->own) e->have = 0x5;                         /* a default: 16 and 32 stand for "resolved" */
+        e->want = e->have; e->state = FI_DONE; e->warm = 1; e->from_cache = 1; e->used = now;
+        C.entries[C.count++] = e; loaded++;
+    }
+    C.stats.loaded = (uint32_t)loaded;
+    pthread_mutex_unlock(&C.lock);
+    free(data);
+    return loaded;
+}
+
+/* The icon last drawn for a key: a lookup that cannot answer (the cache lock is held by the worker for a
+ * publication, or the entry is being extracted again) leaves the item with the icon it had. UI thread only,
+ * so no lock; a remembered pointer is used for FI_KEEP_NS after its last confirmation, well inside the grace
+ * time of a retired or evicted buffer (FI_GRACE_NS). */
+#define FI_KEEP_SLOTS 256u
+#define FI_KEEP_NS 2000000000ull
+static struct fi_keep { uint32_t hash; unsigned size, flags, epoch; const uint32_t *px; uint64_t seen; char key[DU_FILE_ICON_KEY]; } keeps[FI_KEEP_SLOTS];
+const uint32_t *du_file_icon_keep(const char *key, int64_t mtime, unsigned size, unsigned flags)
+{
+    const uint32_t *px = du_file_icon_flags(key, mtime, size, flags);
+    if (!key || key[0] != '/' || strlen(key) >= DU_FILE_ICON_KEY) return px;
+    uint32_t h = hash_key(key) ^ size * 0x9e3779b1u ^ flags * 0x85ebca6bu;
+    struct fi_keep *k = &keeps[h % FI_KEEP_SLOTS];
+    uint64_t now = now_ns();
+    unsigned epoch = __atomic_load_n(&keep_epoch, __ATOMIC_ACQUIRE);
+    int same = k->hash == h && k->size == size && k->flags == flags && k->epoch == epoch && !strcmp(k->key, key);
+    if (px) {
+        if (!same) { k->hash = h; k->size = size; k->flags = flags; k->epoch = epoch; snprintf(k->key, sizeof(k->key), "%s", key); }
+        k->px = px; k->seen = now;
+        return px;
+    }
+    if (same && k->px && now - k->seen < FI_KEEP_NS) return k->px;
+    return NULL;
 }
