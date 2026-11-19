@@ -17,15 +17,15 @@ import hashlib
 # F2-99: new software arrow/shadow; old raster reproduces all former pins (integ-fix1).
 # fx-13: cursor set scaled to the classic 13x19 arrow.
 BOOT_GOLDENS = {
-    "absent-ro": "59560935e73803548aa503861e916bf4c46cba114e00af4e37035d205b07594b",
-    "absent-rw": "59560935e73803548aa503861e916bf4c46cba114e00af4e37035d205b07594b",
-    "identical-unpresented": "2e0c0a70877dfa1ffffa140d6f1caadcddcfede501370ce9feed2b31cf48c9e9",
-    "present-ro": "59560935e73803548aa503861e916bf4c46cba114e00af4e37035d205b07594b",
-    "present-ro-seeded": "59560935e73803548aa503861e916bf4c46cba114e00af4e37035d205b07594b",
-    "present-rw": "59560935e73803548aa503861e916bf4c46cba114e00af4e37035d205b07594b",
-    "present-rw-seeded": "59560935e73803548aa503861e916bf4c46cba114e00af4e37035d205b07594b",
-    "theme": "983ef0c15ab587ea4fce7a64e68e1ed765098b8203fb4dd2e59643f5208ea8f9",
-    "wallpaper-change": "2e0c0a70877dfa1ffffa140d6f1caadcddcfede501370ce9feed2b31cf48c9e9"
+    "absent-ro": "1fa08806d5036781fdfec8c234825cac82f7612d072ee71288dbb7ec671e4027",
+    "absent-rw": "1fa08806d5036781fdfec8c234825cac82f7612d072ee71288dbb7ec671e4027",
+    "identical-unpresented": "f22e777f328727ff51390d89be850982438a37dd28c35d7fc6d6f81df346a55a",
+    "present-ro": "1fa08806d5036781fdfec8c234825cac82f7612d072ee71288dbb7ec671e4027",
+    "present-ro-seeded": "1fa08806d5036781fdfec8c234825cac82f7612d072ee71288dbb7ec671e4027",
+    "present-rw": "1fa08806d5036781fdfec8c234825cac82f7612d072ee71288dbb7ec671e4027",
+    "present-rw-seeded": "1fa08806d5036781fdfec8c234825cac82f7612d072ee71288dbb7ec671e4027",
+    "theme": "4d6a20c1cb642be968b50ea1eb1349ce3f70e2df7bc9fea0bd4354f2c0ea8b83",
+    "wallpaper-change": "f22e777f328727ff51390d89be850982438a37dd28c35d7fc6d6f81df346a55a"
 }
 
 def build_footprint(folder, env, overrides=None, extra_flags=()):

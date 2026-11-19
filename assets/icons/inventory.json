@@ -5306,9 +5306,9 @@
     "status": "retained"
   },
   {
-    "icon": "input-keyboard",
+    "icon": "preferences-desktop-keyboard-shortcuts",
     "object": "settings:keyboard",
-    "previous": "input-keyboard",
+    "previous": "preferences-desktop-keyboard-shortcuts",
     "previous_derived_sizes": [
       48
     ],
