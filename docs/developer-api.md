@@ -12466,22 +12466,6 @@ Import is one root transaction; no deletion or cross-root transaction syntax.
 ```c
 int reg_export(struct reg_root *, const char *key, const char *path);
 int reg_import(struct reg_root *, const char *path);
-```
-
-Windows interchange (XF-5, docs/validation/fx-gap61-formats.md). reg_import
-also recognises REGEDIT4 / "Windows Registry Editor Version 5.00" text
-(ANSI or UTF-16LE, [-key] and "name"=- deletions) and Windows 9x CREG
-hives (merged at the root); Windows keys keep their HKEY_* component under
-the root. reg_export_as writes a branch in the chosen format (a CREG hive
-root is the exported key). reg_import_creg merges a hive at `key`.
-reg_file_kind identifies a file without reading it all (-1 errno). Native
-limits apply; non-string/dword types are kept as binary.
-
-```c
-enum reg_file_format { REG_FILE_NATIVE = 0, REG_FILE_REGEDIT4, REG_FILE_REGEDIT5, REG_FILE_CREG };
-int reg_file_kind(const char *path);
-int reg_export_as(struct reg_root *, const char *key, const char *path, enum reg_file_format);
-int reg_import_creg(struct reg_root *, const char *key, const char *path);
 #endif
 ```
 
