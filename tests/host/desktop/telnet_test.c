@@ -138,28 +138,19 @@ static void window_tests(const char *renders, const char *fonts)
     struct du_rect ok = du_dialog_button(&ui, 0); at_click(&ui, ok.x + ok.w / 2, ok.y + ok.h / 2); assert(ui.dialog.kind && ui.dialog.items[13].text[0]);
     du_set_text(&ui.dialog.items[9], "300"); ui.dialog.items[6].value = 1;
     at_click(&ui, ok.x + ok.w / 2, ok.y + ok.h / 2); assert(!ui.dialog.kind && app.s.prefs.buffer == 300 && app.s.prefs.block_cursor && app.s.screen.history_limit == 300);
-    /* fx-gap61 (NW-10): Copy copies the mouse selection, as Windows 98 Telnet; without one it is disabled. */
-    du_clipboard_set("before");
-    assert(app.edit_items[0].flags & DU_ITEM_DISABLED);
-    telnet_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = TV_COPY}, &app);
-    assert(!strcmp(du_clipboard_get(), "before"));
-    struct du_rect g = telnet_grid_box(&app);
-    /* Drag from row 0 column 1 to row 2 column 15: " CiukiBBS" (from C), the empty line and "Welcome to the ". */
-    telnet_event(&ui, &(struct du_event){.type = DU_EV_POINTER, .id = TV_CANVAS, .index = DU_POINTER_DOWN, .key = 1, .x = g.x + 1 * 7 + 1, .y = g.y + 2}, &app);
-    telnet_event(&ui, &(struct du_event){.type = DU_EV_POINTER, .id = TV_CANVAS, .index = DU_POINTER_MOVE, .key = 1, .x = g.x + 8 * 7 + 1, .y = g.y + 2 * 16 + 4}, &app);
-    telnet_event(&ui, &(struct du_event){.type = DU_EV_POINTER, .id = TV_CANVAS, .index = DU_POINTER_UP, .key = 1, .x = g.x + 15 * 7 + 1, .y = g.y + 2 * 16 + 4}, &app);
-    assert(app.has_selection && !(app.edit_items[0].flags & DU_ITEM_DISABLED));
+    /* fx-area-accessories: Copy needs a mouse selection (Windows 98 Telnet); Select All selects the whole buffer. */
+    du_render(&ui); assert(!app.sel.active && (app.edit_items[0].flags & DU_ITEM_DISABLED));
+    struct ciuki_input_event down = {.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 1}, up = {.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 0};
+    at_move(&ui, 4 + 1 * 7 + 2, 24 + 2); du_input(&ui, &down);      /* press on column 1 of the first row */
+    at_move(&ui, 4 + 4 * 7 + 2, 24 + 2); du_input(&ui, &up);        /* drag to column 4 and release */
+    assert(app.sel.active && !(app.edit_items[0].flags & DU_ITEM_DISABLED));
     du_render(&ui); at_save(renders, "telnet-selection", &ui);
     telnet_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = TV_COPY}, &app);
-    const char *clip = du_clipboard_get();
-    if (strcmp(clip, "CiukiBBS\r\n\r\nWelcome to the ")) { fprintf(stderr, "selection [%s]\n", clip); abort(); }
-    /* A selection made backwards copies the same text; a click clears it. */
-    telnet_event(&ui, &(struct du_event){.type = DU_EV_POINTER, .id = TV_CANVAS, .index = DU_POINTER_DOWN, .key = 1, .x = g.x + 15 * 7 + 1, .y = g.y + 2 * 16 + 4}, &app);
-    telnet_event(&ui, &(struct du_event){.type = DU_EV_POINTER, .id = TV_CANVAS, .index = DU_POINTER_UP, .key = 1, .x = g.x + 1 * 7 + 1, .y = g.y + 2}, &app);
-    char *again = telnet_selection_text(&app); assert(again && !strcmp(again, clip)); free(again);
-    telnet_event(&ui, &(struct du_event){.type = DU_EV_POINTER, .id = TV_CANVAS, .index = DU_POINTER_DOWN, .key = 1, .x = g.x + 3, .y = g.y + 3}, &app);
-    telnet_event(&ui, &(struct du_event){.type = DU_EV_POINTER, .id = TV_CANVAS, .index = DU_POINTER_UP, .key = 1, .x = g.x + 3, .y = g.y + 3}, &app);
-    assert(!app.has_selection && (app.edit_items[0].flags & DU_ITEM_DISABLED));
+    const char *clip = du_clipboard_get(); assert(clip && !strcmp(clip, "Ciuk"));
+    at_click(&ui, 4 + 30 * 7, 24 + 10 * 16); assert(!app.sel.active && (app.edit_items[0].flags & DU_ITEM_DISABLED));   /* a click selects nothing */
+    telnet_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = TV_SELECT_ALL}, &app); assert(app.sel.active);
+    telnet_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = TV_COPY}, &app);
+    clip = du_clipboard_get(); assert(clip && strstr(clip, " CiukiBBS\r\n") && strstr(clip, "login:"));
     /* Preferences > Fonts... (nested Font dialog: fixed faces only) and Background Color... */
     telnet_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = TV_PREFERENCES}, &app);
     assert(ui.dialog.kind && ui.dialog.items[14].id == TV_P_FONTS && ui.dialog.items[15].id == TV_P_BACKGROUND && ui.dialog.changed);

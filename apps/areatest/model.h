@@ -1,0 +1,185 @@
+/* fx-area-selftest: the area self-test model shared by the on-target driver
+ * (/Programs/areatest), the SSH command (ciuki-areatest in ciuki-shell) and
+ * the host tests. Portable C, no desktop or kernel dependency.
+ *
+ * - The manifest (config/area-selftest.lst, staged as
+ *   /System/AreaTest/AREATEST.LST): areas, checks and every inventory row of
+ *   docs/design/os-feature-inventory.md with its area.
+ * - The request file the SSH command writes and the desktop honours
+ *   (/System/Settings/areatest.req, administrators only).
+ * - The report (/Documents/SelfTest/AREATEST.LOG): one CHECK line per check,
+ *   one ROW line per inventory row, a SUMMARY line.
+ * - The log slice evaluation: the driver marks each check in the kernel log
+ *   ("[areatest] begin <check> run=<run>"); the SSH command reads BOOT.LOG
+ *   through the administrator log service and applies each check's
+ *   expect/reject predicates to the lines between its markers.
+ * Design: docs/design/area-selftest.md.
+ * SPDX-License-Identifier: MIT */
+#ifndef CIUKI_AREATEST_MODEL_H
+#define CIUKI_AREATEST_MODEL_H
+#include <stddef.h>
+#include <stdint.h>
+
+#define AT_FORMAT 1u
+#define AT_AREAS 9u            /* 0 core (outside the lanes) and fx-areas 1..8 */
+#define AT_CHECKS_MAX 192u
+#define AT_ROWS_MAX 448u
+#define AT_CHECK_ROWS 12u
+#define AT_PREDICATES 3u
+#define AT_ID_MAX 32u
+#define AT_ROW_ID_MAX 12u
+#define AT_TEXT_MAX 160u
+#define AT_FIGURES_MAX 240u
+#define AT_REASON_MAX 48u
+#define AT_LINE_MAX 512u
+
+#define AT_MANIFEST_PATH "/System/AreaTest/AREATEST.LST"
+#define AT_REQUEST_PATH "/System/Settings/areatest.req"
+#define AT_REPORT_DIR "/Documents/SelfTest"
+#define AT_REPORT_PATH "/Documents/SelfTest/AREATEST.LOG"
+#define AT_FINAL_PATH "/Documents/SelfTest/AREAREPORT.TXT"
+#define AT_REQUEST_MAX_AGE_S 600u   /* a request older than ten minutes is ignored */
+#define AT_MARK_PREFIX "[areatest] "
+
+enum at_kind {
+    AT_KIND_NONE = 0,
+    AT_KIND_PROGRAM,   /* launch through the desktop, window, settle, close */
+    AT_KIND_MENU,      /* Start menu census: every entry resolves, icons distinct */
+    AT_KIND_FRAMES,    /* the desktop's frame script: full frames and a window drag */
+    AT_KIND_SCROLL,    /* the driver's own window scrolls through DESK_SCROLL */
+    AT_KIND_GL,        /* a GL program with a full-screen lease (mode change) */
+    AT_KIND_WIN32,     /* an authored Win32 fixture opened through the shell */
+    AT_KIND_DOS,       /* a DOS Box running a program */
+    AT_KIND_INSTALLER, /* install and uninstall through Add/Remove Programs */
+    AT_KIND_STANDBY,   /* stand by and resume (only when the request allows it) */
+    AT_KIND_KEYS,      /* volume and brightness keys through the desktop's handler */
+    AT_KIND_KERNEL,    /* evidence of the T-boot self-test (SELFTEST.LOG) */
+    AT_KIND_INPUT,     /* a key chord through the desktop's input path, then the window it opens */
+    AT_KIND_COUNT
+};
+enum at_status {
+    AT_PENDING = 0, AT_PASS, AT_FAIL, AT_SKIP, AT_UNCHECKED, AT_KERNEL, AT_STATUS_COUNT
+};
+
+struct at_check {
+    char id[AT_ID_MAX];
+    unsigned kind, area, bound_ms;
+    char program[96];                /* catalogue name, or an absolute path for WIN32 */
+    char arg[AT_TEXT_MAX];           /* LAUNCH argument (spaces split into argv) */
+    char kernel[AT_ID_MAX];          /* KERNEL: the SELFTEST.LOG check id */
+    char expect[AT_PREDICATES][96];  /* log lines that must appear in the check's slice */
+    char reject[AT_PREDICATES][96];  /* log lines that must not appear */
+    char rows[AT_CHECK_ROWS][AT_ROW_ID_MAX];
+    unsigned row_count;
+    /* results */
+    unsigned status, ms;
+    uint32_t pid;
+    char figures[AT_FIGURES_MAX];
+    char reason[AT_REASON_MAX];
+};
+struct at_row {
+    char id[AT_ROW_ID_MAX];
+    unsigned area;
+    char gap[AT_REASON_MAX];   /* why no runtime check exists yet (manifest) */
+    unsigned status;           /* aggregated */
+};
+struct at_manifest {
+    unsigned format, area_count, check_count, row_count;
+    char area_key[AT_AREAS][16];
+    char area_name[AT_AREAS][72];
+    struct at_check checks[AT_CHECKS_MAX];
+    struct at_row rows[AT_ROWS_MAX];
+};
+
+const char *at_kind_name(unsigned kind);
+unsigned at_kind_parse(const char *name);
+const char *at_status_name(unsigned status);
+unsigned at_status_parse(const char *name);
+
+/* Parses the manifest text. Returns 0, or -1 with a "line N: ..." message. */
+int at_manifest_parse(struct at_manifest *, const char *text, size_t length, char *error, size_t error_size);
+int at_manifest_check_index(const struct at_manifest *, const char *id);
+int at_manifest_row_index(const struct at_manifest *, const char *id);
+/* Keep only the checks whose id starts with one of the comma-separated
+ * prefixes (empty or NULL keeps all); the others become SKIP filtered. */
+void at_manifest_filter(struct at_manifest *, const char *prefixes);
+
+/* Row status from its checks: UNCHECKED without checks; FAIL if any FAIL;
+ * UNCHECKED if a check never ran (PENDING); KERNEL while a T-boot check is
+ * unresolved; PASS if at least one PASS and the rest PASS/SKIP; SKIP if every
+ * check skipped. */
+void at_rows_aggregate(struct at_manifest *);
+struct at_counts { unsigned checks[AT_STATUS_COUNT], rows[AT_STATUS_COUNT]; };
+void at_counts(const struct at_manifest *, struct at_counts *);
+
+/* Report text. Lines end in "\n"; at most AT_LINE_MAX bytes each. Every
+ * function returns the length written (0 when it did not fit). */
+size_t at_report_header(char *out, size_t cap, const char *run, const char *request, const char *build, uint64_t started);
+size_t at_report_check(char *out, size_t cap, const struct at_check *);
+size_t at_report_row(char *out, size_t cap, const struct at_manifest *, unsigned row);
+size_t at_report_summary(char *out, size_t cap, const struct at_manifest *, uint64_t ms);
+/* Reads the CHECK lines of a report back into the manifest (statuses,
+ * figures, reason, pid). Returns the number of checks updated, -1 on a bad
+ * header. Unknown ids are ignored. `complete` is set when SUMMARY is present. */
+int at_report_load(struct at_manifest *, const char *text, size_t length, char *run, size_t run_size, int *complete);
+
+/* key=value figure helpers (values: [A-Za-z0-9_:.,/+-], others become '_'). */
+void at_figure(char *figures, size_t cap, const char *key, const char *value);
+void at_figure_u(char *figures, size_t cap, const char *key, unsigned long long value);
+void at_set_reason(struct at_check *, const char *reason);
+/* Final status of a check from its measured bound: a check that took longer
+ * than its bound fails with deadline_exceeded=1. */
+void at_check_finish(struct at_check *, unsigned status, unsigned ms);
+
+/* Request file: "areatest-request format=1 id=<hex8> time=<unix> only=<prefixes> standby=0|1". */
+struct at_request { char id[16]; uint64_t time; char only[AT_TEXT_MAX]; int standby; };
+size_t at_request_format(char *out, size_t cap, const struct at_request *);
+int at_request_parse(struct at_request *, const char *text, size_t length);
+/* 1 when the request is fresh at `now` (not older than AT_REQUEST_MAX_AGE_S,
+ * not more than 60 s in the future), else 0. */
+int at_request_fresh(const struct at_request *, uint64_t now);
+/* trial.cfg: the SSH service is enabled (`ssh=1`), the same rule as
+ * system_ssh_parse (ciuki/system_settings.h). */
+int at_trial_ssh_enabled(const char *text, size_t length);
+/* The desktop's request watcher: 1 when trial.cfg enables the SSH service,
+ * the request parses, is fresh at `now` and its id differs from `last_id`
+ * (the request this desktop process already honoured); fills *out. */
+int at_request_should_launch(const char *trial, size_t trial_length, const char *request, size_t request_length,
+                             uint64_t now, const char *last_id, struct at_request *out);
+
+/* Kernel-log slice evaluation. Feed BOOT.LOG lines in order; the evaluator
+ * follows "[areatest] begin <id> run=<run>", "[areatest] pid <id> <pid>" and
+ * "[areatest] end <id> run=<run>" marks of the given run (the kernel prefixes
+ * them with "[user <pid>] "). Within a check's slice each expect predicate
+ * that matches is recorded and any reject predicate that matches fails the
+ * check. A predicate is a substring with "%PID%" replaced by the check's pid
+ * and '*' matching any run of bytes. */
+struct at_slice {
+    char run[16];
+    int current;                 /* check index inside begin..end, or -1 */
+    unsigned seen_begin, seen_end;
+    uint32_t pid[AT_CHECKS_MAX];
+    uint8_t marked[AT_CHECKS_MAX];               /* bit0 begin, bit1 end */
+    uint8_t expect_hit[AT_CHECKS_MAX];           /* bit i: expect[i] matched */
+    uint8_t reject_hit[AT_CHECKS_MAX];
+};
+void at_slice_begin(struct at_slice *, const char *run);
+void at_slice_line(struct at_slice *, const struct at_manifest *, const char *line, size_t length);
+/* Applies the slice to the checks: a PASS check with an unmatched expect or a
+ * matched reject becomes FAIL (reason log_expect_missing / log_reject_seen,
+ * figures log_expect=<mask> log_reject=<mask>); a check whose marks were not
+ * found gets log_marks=0 (and fails only if it has predicates). Returns the
+ * number of checks changed. */
+int at_slice_apply(const struct at_slice *, struct at_manifest *);
+/* Pattern match used by the slice ('*' wildcard, %PID% substitution). */
+int at_match(const char *pattern, const char *line, size_t length, uint32_t pid);
+
+/* KERNEL checks: applies SELFTEST.LOG result lines ("PASS id ...",
+ * "FAIL id ...", "SKIP id ...") to the checks naming that id. Returns the
+ * number of checks resolved. */
+int at_kernel_apply(struct at_manifest *, const char *text, size_t length);
+
+/* FNV-1a 32-bit. */
+uint32_t at_fnv1a(const void *data, size_t length, uint32_t seed);
+#define AT_FNV_SEED 2166136261u
+#endif

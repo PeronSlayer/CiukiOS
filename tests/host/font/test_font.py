@@ -399,21 +399,23 @@ class FontTests(unittest.TestCase):
         face = self.face(FONTS / "LiberationSerif-Italic.ttf")
         b = Bitmap(); self.assertEqual(self.lib.ciuki_font_raster(face, self.glyph(face, ord("A")), 853, C.byref(b)), 0)
         original = C.string_at(b.coverage, b.width * b.height)
-        for cp in range(32, 232): self.raster(face, cp, 853)
-        s = self.stats(face); self.assertEqual(s.glyphs, 128); self.assertGreater(s.evictions, 0); self.assertLessEqual(s.bytes, 256 * 1024)
+        # fx-nsresponsive round 2: CIUKI_FONT_CACHE_GLYPHS is 512 (was 128)
+        for size in (853, 700, 600, 500):
+            for cp in range(32, 232): self.raster(face, cp, size)
+        s = self.stats(face); self.assertEqual(s.glyphs, 512); self.assertGreater(s.evictions, 0); self.assertLessEqual(s.bytes, 256 * 1024)
         self.lib.ciuki_font_cache_clear(face); self.assertEqual(C.string_at(b.coverage, b.width * b.height), original)
         self.lib.ciuki_font_bitmap_free(C.byref(b)); self.assertEqual(self.stats(face).bytes, 0)
         for cp in range(33, 160):
             self.raster(face, cp, 8192)
             self.assertLessEqual(self.stats(face).bytes, 256 * 1024)
-        self.assertLess(self.stats(face).glyphs, 128)  # byte limit evicts before entry limit
+        self.assertLess(self.stats(face).glyphs, 512)  # byte limit evicts before entry limit
         self.lib.ciuki_font_cache_clear(face)
         def by_id(glyph):
             bitmap = Bitmap()
             self.assertEqual(self.lib.ciuki_font_raster(face, glyph, 853, C.byref(bitmap)), 0)
             self.lib.ciuki_font_bitmap_free(C.byref(bitmap))
-        for glyph in range(128): by_id(glyph)
-        by_id(0); by_id(128)  # the used entry survives, glyph 1 is least recent
+        for glyph in range(512): by_id(glyph)
+        by_id(0); by_id(512)  # the used entry survives, glyph 1 is least recent
         misses = self.stats(face).misses
         by_id(0); self.assertEqual(self.stats(face).misses, misses)
         by_id(1); self.assertEqual(self.stats(face).misses, misses + 1)

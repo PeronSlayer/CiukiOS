@@ -341,12 +341,29 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_DATETIME, "We | Me"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "Wednesday | mercoledì"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DATETIME, "You do not have permission to change the system time. | Non si dispone dell'autorizzazione per modificare l'ora di sistema."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "%s (current) | %s (corrente)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "(No e-mail program is registered) | (Nessun programma di posta registrato)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "(No program of this kind is installed) | (Nessun programma di questo tipo installato)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "(None) | (Nessuno)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "Changes are pending. Choose Apply to save. | Modifiche in sospeso. Scegliere Applica per salvarle."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "Choose the programs CiukiOS uses to browse the Web, send e-mail and play music. | Scegliere i programmi che CiukiOS utilizza per esplorare il Web, inviare posta elettronica e riprodurre musica."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DEFAULT_PROGRAMS, "Default Programs | Programmi predefiniti"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DEFAULT_PROGRAMS, "Default program settings are not available. | Le impostazioni dei programmi predefiniti non sono disponibili."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DEFAULT_PROGRAMS, "File Types / Open With... | Tipi di file / Apri con..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DEFAULT_PROGRAMS, "Make NetSurf the default | Imposta NetSurf come predefinito"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DEFAULT_PROGRAMS, "Web and HTML file associations are shared with Files. | Le associazioni dei file Web e HTML sono condivise con File."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_DEFAULT_PROGRAMS, "Web browser: NetSurf | Browser Web: NetSurf"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "E-mail program: | Programma di posta elettronica:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "File Types could not be opened. | Impossibile aprire Tipi di file."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "File Types opened in Files. | Tipi di file aperto in File."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "File Types... | Tipi di file..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "Music player: | Lettore musicale:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "No changes to save. | Nessuna modifica da salvare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "Only an administrator can change which program opens these files and links. | Solo un amministratore può modificare il programma che apre questi file e collegamenti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "Please wait... | Attendere..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "Reading the current default programs... | Lettura dei programmi predefiniti correnti in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "Saving your choices... | Salvataggio delle scelte in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "Some default programs could not be changed. Try again. | Impossibile modificare alcuni programmi predefiniti. Riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "The current default programs could not be read completely. | Impossibile leggere completamente i programmi predefiniti correnti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "Web browser: | Browser Web:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "Your choice also sets which program opens Web pages, links and music files. | La scelta determina anche il programma che apre pagine Web, collegamenti e file musicali."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "Your choices could not be saved. | Impossibile salvare le scelte."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_DEFAULT_PROGRAMS, "Your default programs were saved. | I programmi predefiniti sono stati salvati."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "3D objects | Oggetti 3D"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "A package includes appearance, wallpaper, sounds, pointers, | Un pacchetto comprende aspetto, sfondo, suoni, puntatori,"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_DESKTOP_THEMES, "Active title bar | Barra del titolo attiva"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -841,6 +858,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Allowed minimum: | Minimo consentito:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Always allow these exact hosts (separate with ;): | Consenti sempre questi host esatti (separati da ;):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Always | Sempre"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Apply or cancel your Internet changes before opening Default Programs. | Applicare o annullare le modifiche alle impostazioni Internet prima di aprire Programmi predefiniti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Apply or cancel your Internet changes before opening Desktop Web. | Applica o annulla le modifiche Internet prima di aprire Web sul desktop."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Back | Indietro"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Background: | Sfondo:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -865,6 +883,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Changes are pending. Choose Apply to save. | Modifiche in sospeso. Scegliere Applica per salvarle."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Check the Secure proxy address, its port and the exceptions. | Controllare l'indirizzo del proxy Protetto, la porta e le eccezioni."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Choose Apply on Internet Properties to save. | Scegliere Applica in Proprietà Internet per salvare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Choose the Web browser, e-mail program and music player CiukiOS uses by default. | Scegliere il browser Web, il programma di posta elettronica e il lettore musicale che CiukiOS utilizza per impostazione predefinita."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Choose the allowed categories and values. | Scegliere le categorie e i valori consentiti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Clear History | Cancella cronologia"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Clearing applies to every open browser window. | La cancellazione si applica a tutte le finestre del browser aperte."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -888,7 +907,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Custom Level... | Livello personalizzato..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Custom rating services (.rat)... | Servizi di classificazione personalizzati (.rat)..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Days to keep pages in history (0 to 999) | Giorni di permanenza delle pagine nella cronologia (da 0 a 999)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_INTERNET, "Default browser could not be changed. | Impossibile cambiare il browser predefinito."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Default Programs... | Programmi predefiniti..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Default search page (http or https) | Pagina di ricerca predefinita (http o https)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Desktop Web could not be opened. | Impossibile aprire Web sul desktop."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Desktop Web... | Web sul desktop..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -914,6 +933,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Enter valid limits within the service scale. | Immettere limiti validi all'interno della scala del servizio."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Export certificate | Esporta certificato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Export... | Esporta..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "File Types / Open With... | Tipi di file / Apri con..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "File Types could not be opened. | Impossibile aprire Tipi di file."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "File Types opened in Files. | Tipi di file aperto in File."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Fonts used for pages that do not specify their own. | Tipi di carattere usati per le pagine che non specificano i propri."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -973,7 +993,6 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Multimedia | Multimedia"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Name | Nome"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Name: | Nome:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_INTERNET, "NetSurf is the default browser. | NetSurf è il browser predefinito."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Never | Mai"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "New services require explicit category settings. | I nuovi servizi richiedono impostazioni di categoria esplicite."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Nudity | Nudità"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1069,6 +1088,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Verifying user name and password | Verifica di nome utente e password"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Violence | Violenza"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Visited links: | Collegamenti visitati:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Web and HTML file associations are shared with Files. | Le associazioni dei file Web e HTML sono condivise con File."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Web page font: | Carattere pagina Web:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Working | Operazione in corso"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Your Internet settings were saved, but only administrators can change Content Advisor: that change was not saved. | Le impostazioni Internet sono state salvate, ma solo gli amministratori possono modificare Supervisore contenuto: questa modifica non è stata salvata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1958,12 +1978,14 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_UNINSTALL, "Name | Nome"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Next | Successiva"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "No programs are registered. | Nessun programma registrato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_UNINSTALL, "Please wait while the list is being created... | Attendere. Creazione dell'elenco in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Previous | Precedente"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Program inventory unavailable. Refresh to try again. | Inventario programmi non disponibile. Aggiornare per riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Program removed. | Programma rimosso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Protected components cannot be removed. | Impossibile rimuovere i componenti protetti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Publisher | Autore"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Reading installed components... | Lettura dei componenti installati in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_UNINSTALL, "Reading the installed programs... | Lettura dei programmi installati in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Refresh | Aggiorna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Registering program... | Registrazione del programma in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_UNINSTALL, "Removal incomplete: %s. Refresh and try again. | Rimozione incompleta: %s. Aggiornare e riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */

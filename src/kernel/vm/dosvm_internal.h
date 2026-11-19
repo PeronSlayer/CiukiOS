@@ -332,6 +332,66 @@ struct dosvm_wp {
     uint32_t return_hits, return_dropped, return_unarmed;
     uint32_t refused;                    /* VMM-served writes refused (dosvm_user_buffer) */
 };
+/* fx-dosvideo round 2: the stutter records of a 5 s window (dosvm_perf.inc
+ * perf_cadence_live). Producers write the active bank with IF clear; the
+ * reporter detaches it by flipping cad.bank (f3-31: no clear, copy or
+ * division with IF clear) and reads and clears it with IF set. Cycle sums
+ * and maxima on the TSC; histogram bins in the record's order. */
+#define DOSVM_CAD_BINS 5u
+struct dosvm_cad_hist {
+    uint32_t count, bins[DOSVM_CAD_BINS];
+    uint64_t sum, max;
+};
+#define DOSVM_CAD_FRAME_BINS 6u
+struct dosvm_cad_window {
+    /* vm_perf_sched: on-CPU share of the closed one-second buckets (the
+     * lowest, the highest, their sum; run and length in TSC/1024), the
+     * preemptions with the ready wait until the VM ran again (<1,1-5,5-20,
+     * 20-50,>=50 ms) and the task that ran at the longest, and voluntary
+     * blocks (HLT/idle sleep, I/O) with the longest. */
+    uint32_t buckets, blocks;
+    uint64_t min_run, min_len, max_run, max_len, sum_run, sum_len, block_max;
+    struct dosvm_cad_hist ready;
+    char by_name[9];
+    uint16_t by_id;
+    /* vm_perf_irqlat: request (IRQ 0: the 8254 OUT edge; other lines: the
+     * device's raise) to the guest's acceptance, <0.5,0.5-2,2-5,5-20,>=20 ms;
+     * [0] IRQ 0, [1] the Sound Blaster line. */
+    struct dosvm_cad_hist irq[2];
+    /* vm_perf_ifs: monitor-served INT 21h 3Fh (dosvm_file_fast21) service
+     * time per request (<0.1,0.1-1,1-5,5-20,>=20 ms), declines and their time. */
+    struct dosvm_cad_hist ifs;
+    uint64_t ifs_bytes, ifs_declined_cycles;
+    uint32_t ifs_declined;
+    /* vm_perf_frames: full-screen display updates seen by the watchdog's
+     * aperture/LFB dirty samples (about every 10 ms). A frame starts at a
+     * dirty sample after a clean one; intervals between frame starts
+     * <50,50-84,84-134,134-250,250-500,>=500 ms. */
+    uint64_t frame_gap_max, frame_int_max, frame_int_sum;
+    uint32_t frame_samples, frame_updates, frames, frame_intervals, frame_bins[DOSVM_CAD_FRAME_BINS];
+    /* vm_perf_site: the code bytes at the window's first trapped PIT access
+     * offered to trap entry, the window's such accesses, and the PIT cycles
+     * the trap-entry runs retired after a first access (pit_run). */
+    uint32_t site_eip, site_hits, pit_run;
+    uint16_t site_cs, site_port;
+    uint8_t site_bytes[12], site_len;
+    bool site_pm;
+};
+struct dosvm_cadence {
+    /* Switch state: the open run interval, the open bucket and the last
+     * switch-out (ready or blocked, and the incoming task). */
+    uint64_t run_at, run_cycles, bucket_at, bucket_run, out_at;
+    bool running, out_ready;
+    uint16_t out_by;
+    char out_name[9];
+    /* The oldest outstanding request per line; deliveries seen. */
+    uint64_t irq_request[16], irq0_owed_at;
+    uint32_t irq_seen[16];
+    uint64_t frame_sample_at, frame_start_at;
+    bool frame_dirty;
+    unsigned bank;
+    struct dosvm_cad_window w[2];
+};
 struct desktop_description;
 struct dosvm {
     struct dosvm_info info;
@@ -460,6 +520,7 @@ struct dosvm {
     bool clock_inline;                  /* fx-t34-dos: the tick interrupted this worker; its exit runs the clock turn */
     bool clock_inline_off;              /* fx-t34-dos: host A/B replay of the vm-clock-only route; never set by the kernel */
     uint32_t clock_inline_ticks, clock_signal_ticks; /* fx-t34-dos: ticks served inline / by the vm-clock task */
+    struct dosvm_cadence cad;           /* fx-dosvideo r2: stutter records (vm_perf_sched/irqlat/ifs/frames/site) */
     uint32_t fullscreen_ip, fullscreen_cs;
     uint64_t fullscreen_progress;
     int fullscreen_error;
@@ -946,6 +1007,12 @@ void dosvm_vme_enter(struct trap_frame *); /* IF=0, before physical IRQ dispatch
 void dosvm_observe_arm(struct dosvm *, const struct v86_frame *, bool exec);
 void dosvm_observe_termination(struct dosvm *);
 void dosvm_isr_begin(struct dosvm *, struct dpmi_record *, unsigned irq);
+/* fx-dosvideo round 2 (dosvm_perf.inc): stutter records. */
+void dosvm_cad_irq_request(struct dosvm *, unsigned irq, uint64_t at);
+void dosvm_cad_irq_check(struct dosvm *);
+void dosvm_cad_ifs(struct dosvm *, uint64_t cycles, uint32_t bytes, bool served);
+void dosvm_cad_frame_sample(struct dosvm *, bool dirty);
+void dosvm_cad_frame_reset(struct dosvm *);
 void dosvm_isr_end(struct dosvm *, const struct dpmi_record *);
 void dosvm_irq_complete(struct dosvm *, const struct dpmi_record *);
 bool dosvm_irq_held(const struct dosvm *, unsigned irq);

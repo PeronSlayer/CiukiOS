@@ -123,6 +123,25 @@ void selftest_dos_mode13(void *, const struct selftest_check *, uint64_t, struct
 void selftest_dos_vbe101(void *, const struct selftest_check *, uint64_t, struct selftest_result *);
 void selftest_dos_return(void *, const struct selftest_check *, uint64_t, struct selftest_result *);
 bool selftest_dos_ran(void);        /* fx-selftest2: dos.window started a DOS VM in this run */
+/* fx-gap61 DOS-9 (CiukiDOS mode): dos.mode checks what a Restart in
+ * CiukiDOS mode needs on this machine without rebooting: the physical DOS
+ * payload (/System/DOS KERNEL.SYS within the loader's extent, COMMAND.COM,
+ * REALDOS.COM, WIN.COM, CIUKIDSK.SYS), a disarmed one-shot DOSBOOT.CFG,
+ * and the whole-disk sector map a real-mode reader uses: the first
+ * physical sector of UNIFIED.IMG read from the disk below every cache
+ * equals the file's first sector (dosvm_saves.c). */
+#define DOS_MODE_PAYLOADS 5u
+struct dosvm_dos_mode_probe {
+    uint32_t missing;          /* bit i: payload i absent or of a wrong size */
+    uint32_t kernel_bytes;
+    int selector;              /* 0 absent, 1 disarmed, 2 armed, -1 malformed */
+    int map_error;
+    uint32_t runs;             /* physical runs of UNIFIED.IMG (first 64) */
+    uint64_t lba;              /* its first whole-disk sector */
+    bool match;
+};
+int dosvm_dos_mode_probe(struct dosvm_dos_mode_probe *);
+void selftest_dos_mode(void *, const struct selftest_check *, uint64_t, struct selftest_result *);
 /* Check tables (core/selftest_checks.c). */
 extern const struct selftest_check selftest_phase1[];
 extern const unsigned selftest_phase1_count;

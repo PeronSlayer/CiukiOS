@@ -1,0 +1,763 @@
+/* /Programs/areatest --request=<id> [--channel-fd=N]: the area self-test
+ * driver (docs/directives/fx-area-selftest.md, docs/design/area-selftest.md).
+ *
+ * The desktop starts it for a fresh trial request (areatest_desk.c); it
+ * drives every check of /System/AreaTest/AREATEST.LST the way a user does:
+ * it launches programs and Control Panel applets through the desktop's own
+ * LAUNCH path, finds their window in the Task Manager window list, waits
+ * until the window has drawn and stopped drawing (its data loaded) while it
+ * answers the desktop, closes it with End Task (the window's cooperative
+ * close) and checks that its process ended. It takes the Start menu census,
+ * the frame and scroll timings, the volume/brightness keys and (when the
+ * request allows it) Stand by through the desktop's AREATEST queries, and
+ * marks every check in the kernel log for the SSH command's log predicates.
+ * The report is /Documents/SelfTest/AREATEST.LOG, rewritten after every
+ * check with a trailing RUNNING line.
+ * SPDX-License-Identifier: MIT */
+#include "model.h"
+#include "../accessories/acc.h"
+#include <ciuki/abi.h>
+#include <ciuki/devices.h>
+#include <ciuki/input_abi.h>
+#include <ciuki/power.h>
+#include <ciuki/proc.h>
+#include <ciuki/raw.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/utsname.h>
+#include <time.h>
+#include <unistd.h>
+#include "l10n.h"
+
+#define WIN_W 480
+#define WIN_H 196
+#define ROWS_MAX 128u
+#define MS 1000000ull
+/* shell.h: SH_ACT_SUBMENU and SH_ITEM_SEPARATOR, the values the MENU rows carry
+ * (protocol.h DESK_AT_MENU; areatest_desk.c asserts them). */
+#define MENU_ACT_SUBMENU 1u
+#define MENU_ITEM_SEPARATOR 1u
+#define MENU_ITEM_DISABLED 2u
+#define MENU_KIND_DOCUMENTS 4      /* shell.h SH_MENU_DOCUMENTS: recent files show their type's icon */
+#define SETTLE_QUIET_MS 700u
+
+enum { ID_TITLE = 1, ID_STATUS, ID_COUNTS, ID_SCROLL };
+struct win { uint32_t id, pid, flags; char title[DESK_TITLE_MAX + 1]; char path[DESK_ARG_MAX + 1]; };
+struct app {
+    struct du_window window; struct du_ui ui;
+    struct at_manifest *m;
+    struct at_request request;
+    char run[16], build[48];
+    uint64_t started_ns, started_unix;
+    uint32_t serial, self;
+    int closed;
+    /* the pending request */
+    uint32_t want, want_op; int got; int32_t result; unsigned payload_n; char payload[DESK_AT_PAYLOAD_MAX + 1];
+    /* FRAMES answer */
+    uint32_t frames_serial; int frames_armed, frames_got; char frames_text[DESK_AT_PAYLOAD_MAX + 1];
+    /* window list */
+    uint32_t list_serial; int list_done, list_error; unsigned list_count, list_received;
+    struct win rows[ROWS_MAX]; uint8_t seen[ROWS_MAX];
+    struct win snapshot[ROWS_MAX]; unsigned snapshot_count;
+};
+static struct app app;
+
+/* ---- kernel-log marks ----------------------------------------------------- */
+static void mark(const char *verb, const char *id, const char *extra)
+{
+    char line[160];
+    int n = snprintf(line, sizeof(line), AT_MARK_PREFIX "%s %s %s", verb, id, extra);
+    if (n > 0 && (size_t)n < sizeof(line)) (void)ciuki_raw_debug_write((uint32_t)(uintptr_t)line, (uint32_t)n, 0, 0, 0, 0);
+}
+
+/* ---- window and loop ------------------------------------------------------ */
+static void status(struct app *a, int id, const char *text)
+{
+    struct du_widget *w = du_get(&a->ui, id);
+    if (w && strcmp(w->text, text)) { du_set_text(w, text); du_invalidate(&a->ui, w->box); }
+}
+static void on_message(struct du_window *w, const struct desk_packet *p, void *ctx)
+{
+    (void)w; struct app *a = ctx;
+    if (p->opcode == DESK_AREATEST_RESULT) {
+        if (a->frames_armed && p->request == DESK_AT_FRAMES && p->serial == a->frames_serial) {
+            snprintf(a->frames_text, sizeof(a->frames_text), "%s", p->argument); a->frames_got = 1; a->frames_armed = 0; return;
+        }
+        if (p->serial == a->want && p->request == a->want_op) {
+            a->result = p->result; a->payload_n = p->count; memcpy(a->payload, p->argument, p->count); a->payload[p->count] = 0;
+            a->got = 1;
+        }
+    } else if (p->opcode == DESK_TASK_RESULT) {
+        if (p->request == DESK_WINDOWS_QUERY && p->serial == a->list_serial) { a->list_done = 1; a->list_error = p->result; }
+        else if (p->serial == a->want && p->request == a->want_op) { a->result = p->result; a->got = 1; }
+    } else if (p->opcode == DESK_WINDOW_INFO && p->serial == a->list_serial && !a->list_done) {
+        if (!p->count) { a->list_count = 0; a->list_done = 1; return; }
+        if (p->count > ROWS_MAX || p->index >= p->count) { a->list_error = -E2BIG; a->list_done = 1; return; }
+        a->list_count = p->count;
+        struct win *r = &a->rows[p->index];
+        r->id = p->window_id; r->pid = p->pid; r->flags = p->flags;
+        snprintf(r->title, sizeof(r->title), "%s", p->title); snprintf(r->path, sizeof(r->path), "%s", p->argument);
+        if (!a->seen[p->index]) { a->seen[p->index] = 1; a->list_received++; }
+        if (a->list_received == a->list_count) a->list_done = 1;
+    }
+}
+static int close_request(struct du_window *w, void *ctx) { (void)w; ((struct app *)ctx)->closed = 1; return 1; }
+
+typedef int (*done_fn)(struct app *);
+static int got_reply(struct app *a) { return a->got; }
+static int got_list(struct app *a) { return a->list_done; }
+static int got_frames(struct app *a) { return a->frames_got; }
+/* Runs the window glue until done() or the deadline; 0 when the window closed. */
+static int pump(struct app *a, uint64_t deadline, done_fn done)
+{
+    for (;;) {
+        if (a->closed) return 0;
+        if (done && done(a)) return 1;
+        uint64_t now = du_now();
+        if (now >= deadline) return 1;
+        if (du_window_turn(&a->window, now) <= 0) { a->closed = 1; return 0; }
+        uint64_t next = now + 20 * MS;
+        if (next > deadline) next = deadline;
+        if (du_window_wait(&a->window, next)) { a->closed = 1; return 0; }
+    }
+}
+static void sleep_ms(struct app *a, unsigned ms) { (void)pump(a, du_now() + (uint64_t)ms * MS, NULL); }
+static uint32_t next_serial(struct app *a) { a->serial = a->serial + 1 ? a->serial + 1 : 1; return a->serial; }
+static int queue(struct app *a, struct ciuki_message *m)
+{
+    for (unsigned k = 0; k < 50; k++) {
+        if (!du_window_queue(&a->window, m)) return 0;
+        sleep_ms(a, 10);
+    }
+    return -EAGAIN;
+}
+/* AREATEST request; returns the result (or -ETIMEDOUT), payload in a->payload. */
+static int32_t at_call(struct app *a, uint32_t op, uint32_t x, uint32_t y, uint32_t z, unsigned timeout_ms)
+{
+    struct ciuki_message m;
+    desk_message(&m, DESK_AREATEST, 24); m.data[0] = DESK_SHELL_VERSION;
+    a->want = next_serial(a); a->want_op = op; a->got = 0; a->payload_n = 0;
+    desk_put32(m.data + 4, a->want); desk_put32(m.data + 8, op);
+    desk_put32(m.data + 12, x); desk_put32(m.data + 16, y); desk_put32(m.data + 20, z);
+    if (queue(a, &m)) return -EAGAIN;
+    pump(a, du_now() + (uint64_t)timeout_ms * MS, got_reply);
+    return a->got ? a->result : -ETIMEDOUT;
+}
+static int windows(struct app *a)
+{
+    struct ciuki_message m;
+    desk_message(&m, DESK_WINDOWS_QUERY, 8); m.data[0] = DESK_SHELL_VERSION;
+    a->list_serial = next_serial(a); a->list_done = 0; a->list_error = 0; a->list_count = 0; a->list_received = 0;
+    memset(a->seen, 0, sizeof(a->seen));
+    desk_put32(m.data + 4, a->list_serial);
+    if (queue(a, &m)) return -EAGAIN;
+    pump(a, du_now() + 3000 * MS, got_list);
+    if (!a->list_done) return -ETIMEDOUT;
+    return a->list_error < 0 ? a->list_error : (int)a->list_count;
+}
+static int launch(struct app *a, const char *program, const char *argument)
+{
+    struct ciuki_message m;
+    a->want = next_serial(a); a->want_op = DESK_LAUNCH; a->got = 0;
+    if (desk_launch_message(&m, a->want, program, argument && *argument ? argument : NULL)) return -EINVAL;
+    m.data[0] = DESK_SHELL_VERSION;
+    if (queue(a, &m)) return -EAGAIN;
+    pump(a, du_now() + 15000 * MS, got_reply);   /* a queued launch answers when its worker completes */
+    return a->got ? a->result : -ETIMEDOUT;
+}
+static int end_task(struct app *a, uint32_t window, uint32_t pid)
+{
+    struct ciuki_message m;
+    desk_message(&m, DESK_END_TASK, 16); m.data[0] = DESK_SHELL_VERSION;
+    a->want = next_serial(a); a->want_op = DESK_END_TASK; a->got = 0;
+    desk_put32(m.data + 4, a->want); desk_put32(m.data + 8, window); desk_put32(m.data + 12, pid);
+    if (queue(a, &m)) return -EAGAIN;
+    pump(a, du_now() + 3000 * MS, got_reply);
+    return a->got ? a->result : -ETIMEDOUT;
+}
+static int process_alive(uint32_t pid)
+{
+    static uint8_t buffer[sizeof(struct ciuki_proc_system) + CIUKI_PROCESS_MAX * sizeof(struct ciuki_proc_record)];
+    int n = ciuki_proc_list(buffer, (uint32_t)sizeof(buffer));
+    if (n < 0) return -1;
+    const struct ciuki_proc_record *r = (const struct ciuki_proc_record *)(buffer + sizeof(struct ciuki_proc_system));
+    for (int i = 0; i < n; i++) if (r[i].pid == pid) return 1;
+    return 0;
+}
+static int find_window(const struct app *a, uint32_t id)
+{
+    for (unsigned i = 0; i < a->list_count; i++) if (a->rows[i].id == id) return (int)i;
+    return -1;
+}
+static int in_snapshot(const struct app *a, uint32_t id)
+{
+    for (unsigned i = 0; i < a->snapshot_count; i++) if (a->snapshot[i].id == id) return 1;
+    return 0;
+}
+static void take_snapshot(struct app *a)
+{
+    a->snapshot_count = windows(a) > 0 ? a->list_count : 0;
+    memcpy(a->snapshot, a->rows, a->snapshot_count * sizeof(a->rows[0]));
+}
+static unsigned elapsed_ms(uint64_t since) { return (unsigned)((du_now() - since) / MS); }
+
+/* ---- report --------------------------------------------------------------- */
+static void write_report(struct app *a, const char *running)
+{
+    static char text[AT_CHECKS_MAX * AT_LINE_MAX + AT_ROWS_MAX * 160 + 1024];
+    size_t n = at_report_header(text, sizeof(text), a->run, a->request.id, a->build, a->started_unix);
+    at_rows_aggregate(a->m);
+    for (unsigned i = 0; i < a->m->check_count; i++) n += at_report_check(text + n, sizeof(text) - n, &a->m->checks[i]);
+    if (running) n += (size_t)snprintf(text + n, sizeof(text) - n, "RUNNING %s\n", running);
+    else {
+        for (unsigned i = 0; i < a->m->row_count; i++) n += at_report_row(text + n, sizeof(text) - n, a->m, i);
+        n += at_report_summary(text + n, sizeof(text) - n, a->m, (du_now() - a->started_ns) / MS);
+    }
+    (void)mkdir(AT_REPORT_DIR, 0777);
+    char temp[] = AT_REPORT_PATH ".tmp";
+    int fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    if (fd < 0) return;
+    size_t done = 0;
+    while (done < n) { ssize_t w = write(fd, text + done, n - done); if (w <= 0) break; done += (size_t)w; }
+    (void)fsync(fd); close(fd);
+    if (rename(temp, AT_REPORT_PATH)) { (void)unlink(AT_REPORT_PATH); (void)rename(temp, AT_REPORT_PATH); }
+}
+
+/* ---- checks --------------------------------------------------------------- */
+struct opened { uint32_t window, pid; int reused; unsigned open_ms; };
+/* Waits for the window of a launch: new since the snapshot (and of `pid`
+ * when known), else an existing window of `pid` that the launch reused. */
+static int path_is(const char *path, const char *program)
+{
+    size_t n = strlen(path), k = program ? strlen(program) : 0;
+    return !k || (n > k && path[n - k - 1] == '/' && !strcmp(path + n - k, program));
+}
+static int wait_window_of(struct app *a, uint32_t pid, const char *program, uint64_t since, unsigned bound, struct opened *o)
+{
+    while (elapsed_ms(since) < bound && !a->closed) {
+        if (windows(a) > 0) {
+            for (unsigned i = 0; i < a->list_count; i++) {
+                const struct win *r = &a->rows[i];
+                if (r->pid == a->self || in_snapshot(a, r->id) || (pid && r->pid != pid) || !path_is(r->path, program)) continue;
+                o->window = r->id; o->pid = r->pid; o->reused = 0; o->open_ms = elapsed_ms(since); return 0;
+            }
+            if (pid) for (unsigned i = 0; i < a->list_count; i++)
+                if (a->rows[i].pid == pid) { o->window = a->rows[i].id; o->pid = pid; o->reused = 1; o->open_ms = elapsed_ms(since); return 0; }
+        }
+        sleep_ms(a, 150);
+    }
+    return -ETIMEDOUT;
+}
+static int wait_window(struct app *a, uint32_t pid, uint64_t since, unsigned bound, struct opened *o)
+{ return wait_window_of(a, pid, NULL, since, bound, o); }
+struct winstate { uint32_t pid, first_ms, idle_ms, frames, flags; };
+static int window_state(struct app *a, uint32_t window, struct winstate *s)
+{
+    int32_t r = at_call(a, DESK_AT_WINDOW, window, 0, 0, 2000);
+    if (r < 0) return r;
+    if (a->payload_n < 20) return -EPROTO;
+    const uint8_t *b = (const uint8_t *)a->payload;
+    s->pid = desk_get32(b); s->first_ms = desk_get32(b + 4); s->idle_ms = desk_get32(b + 8);
+    s->frames = desk_get32(b + 12); s->flags = desk_get32(b + 16);
+    return 0;
+}
+/* Settled: drew its first frame, answers the desktop, and has not drawn for
+ * SETTLE_QUIET_MS (its data is loaded and painted). */
+static int wait_settled(struct app *a, struct at_check *c, uint32_t window, uint64_t since, struct winstate *s)
+{
+    unsigned unresponsive = 0;
+    while (elapsed_ms(since) < c->bound_ms && !a->closed) {
+        int e = window_state(a, window, s);
+        if (e == -ESRCH) return -ESRCH;   /* the window closed by itself */
+        if (!e) {
+            if (s->flags & DESK_AT_WINDOW_UNRESPONSIVE) { if (++unresponsive >= 3) return -EDEADLK; }
+            else unresponsive = 0;
+            if (s->first_ms != UINT32_MAX && !(s->flags & DESK_AT_WINDOW_UNRESPONSIVE) && s->idle_ms != UINT32_MAX && s->idle_ms >= SETTLE_QUIET_MS) return 0;
+        }
+        sleep_ms(a, 200);
+    }
+    return -ETIMEDOUT;
+}
+/* Ends the window and its process; figures close_ms, exit_ms. */
+static int close_program(struct app *a, struct at_check *c, const struct opened *o, unsigned bound_ms)
+{
+    uint64_t t = du_now();
+    int e = end_task(a, o->window, o->pid);
+    if (e < 0 && e != -ESRCH) { at_figure_u(c->figures, sizeof(c->figures), "end_task_error", (unsigned long long)-e); return -EIO; }
+    int gone = 0;
+    while (elapsed_ms(t) < bound_ms && !a->closed) {
+        if (windows(a) >= 0 && find_window(a, o->window) < 0) { gone = 1; break; }
+        sleep_ms(a, 150);
+    }
+    at_figure_u(c->figures, sizeof(c->figures), "close_ms", elapsed_ms(t));
+    if (!gone) return -ETIMEDOUT;
+    if (o->reused || !o->pid) return 0;
+    while (elapsed_ms(t) < bound_ms + 3000 && process_alive(o->pid) == 1) sleep_ms(a, 100);
+    int alive = process_alive(o->pid) == 1;
+    at_figure_u(c->figures, sizeof(c->figures), "exit_ms", elapsed_ms(t));
+    return alive ? -EBUSY : 0;
+}
+static int wait_exit(struct app *a, uint32_t window, uint32_t pid, uint64_t since, unsigned bound)
+{
+    while (elapsed_ms(since) < bound && !a->closed) {
+        if (windows(a) >= 0 && find_window(a, window) < 0 && (!pid || process_alive(pid) != 1)) return 0;
+        sleep_ms(a, 250);
+    }
+    return -ETIMEDOUT;
+}
+static void fail(struct at_check *c, unsigned *status, const char *reason, int error)
+{
+    *status = AT_FAIL; at_set_reason(c, reason);
+    if (error) at_figure_u(c->figures, sizeof(c->figures), "errno", (unsigned long long)(error < 0 ? -error : error));
+}
+
+/* program, gl, win32, dos and installer: one launch, its window, its end. */
+static unsigned check_launch(struct app *a, struct at_check *c, uint64_t t0)
+{
+    unsigned status = AT_PASS;
+    char program[AT_ID_MAX], argument[AT_TEXT_MAX];
+    if (c->program[0] == '/') {
+        /* An absolute path opens through the shell, as a double-click in
+         * Files does: a Win32 program, an installer or a DOS program. */
+        snprintf(program, sizeof(program), "%s", "shell-open");
+        snprintf(argument, sizeof(argument), "%s", c->program);
+        struct stat st;
+        if (stat(c->program, &st)) { at_set_reason(c, "fixture_absent"); return AT_SKIP; }
+    } else { snprintf(program, sizeof(program), "%s", c->program); snprintf(argument, sizeof(argument), "%s", c->arg); }
+    take_snapshot(a);
+    int pid = launch(a, program, argument);
+    at_figure_u(c->figures, sizeof(c->figures), "launch_ms", elapsed_ms(t0));
+    if (pid < 0) { fail(c, &status, "launch_refused", pid); return status; }
+    struct opened o = {0};
+    if (wait_window(a, (uint32_t)pid, t0, c->bound_ms, &o)) { fail(c, &status, "no_window", 0); return status; }
+    c->pid = o.pid;
+    char text[16]; snprintf(text, sizeof(text), "%u", (unsigned)o.pid); mark("pid", c->id, text);
+    at_figure_u(c->figures, sizeof(c->figures), "open_ms", o.open_ms);
+    if (o.reused) at_figure(c->figures, sizeof(c->figures), "reused", "1");
+    struct winstate s = {0};
+    if (c->kind == AT_KIND_GL || c->kind == AT_KIND_WIN32) {
+        /* A benchmark or fixture ends by itself: its frames, then its exit. */
+        int e = wait_exit(a, o.window, o.pid, t0, c->bound_ms);
+        at_figure_u(c->figures, sizeof(c->figures), "run_ms", elapsed_ms(t0));
+        if (e) {
+            if (close_program(a, c, &o, 8000)) fail(c, &status, "close_failed", 0);
+            else if (c->kind == AT_KIND_GL) fail(c, &status, "did_not_finish", 0);
+            else at_figure(c->figures, sizeof(c->figures), "ended_by", "end_task");
+        }
+        return status;
+    }
+    int e = wait_settled(a, c, o.window, t0, &s);
+    if (!e || e == -ETIMEDOUT) {
+        at_figure_u(c->figures, sizeof(c->figures), "first_frame_ms", s.first_ms == UINT32_MAX ? 0 : s.first_ms);
+        at_figure_u(c->figures, sizeof(c->figures), "frames", s.frames);
+    }
+    if (c->kind == AT_KIND_DOS && e == -ESRCH) return status;   /* the DOS program ended and its window closed */
+    if (e == -ESRCH) { fail(c, &status, "window_closed_itself", 0); return status; }
+    if (e == -EDEADLK) fail(c, &status, "not_responding", 0);
+    else if (e) fail(c, &status, "not_settled", 0);
+    else at_figure_u(c->figures, sizeof(c->figures), "settled_ms", elapsed_ms(t0));
+    if (c->kind == AT_KIND_DOS) {   /* the program runs to its end; the box then closes or returns to the prompt */
+        if (wait_exit(a, o.window, 0, du_now(), 20000) == 0) return status;
+    }
+    if (o.reused) return status;
+    int closed = close_program(a, c, &o, 8000);
+    if (closed == -ETIMEDOUT) fail(c, &status, "close_timeout", 0);
+    else if (closed == -EBUSY) fail(c, &status, "process_lingers", 0);
+    else if (closed) fail(c, &status, "close_failed", closed);
+    if (c->kind == AT_KIND_INSTALLER && status == AT_PASS) {
+        /* Add/Remove's Install route started the installer and it closed;
+         * driving its pages and the uninstall is not automated yet. */
+        at_figure(c->figures, sizeof(c->figures), "scope", "launch_only");
+        at_set_reason(c, "install_uninstall_not_driven");
+        return AT_SKIP;
+    }
+    return status;
+}
+
+/* Start menu census: every menu the user can open from Start, every entry's
+ * icon resolved as the menu draws it; launchable entries need an icon and no
+ * two different entries may show the same picture. */
+struct entry { char label[44]; uint32_t hash16, hash32; unsigned action; int arg; };
+static unsigned check_menu(struct app *a, struct at_check *c)
+{
+    static int kinds[48]; static struct entry entries[400];
+    unsigned nk = 1, ne = 0, menus = 0, missing = 0, duplicates = 0, total = 0;
+    char dup[120] = "", noicon[80] = "";
+    kinds[0] = 0;
+    for (unsigned k = 0; k < nk && !a->closed; k++) {
+        int count = at_call(a, DESK_AT_MENU, (uint32_t)kinds[k], 0, 0, 3000);
+        if (count < 0) { if (!k) { unsigned s = AT_PASS; fail(c, &s, "menu_refused", count); return s; } continue; }
+        menus++;
+        for (int i = 0; i < count && !a->closed; i++) {
+            if (at_call(a, DESK_AT_MENU, (uint32_t)kinds[k], (uint32_t)i, 0, 3000) < 0) continue;
+            char *f[7] = {0}; char *p = a->payload; unsigned nf = 0;
+            while (nf < 7) { f[nf++] = p; char *tab = strchr(p, '\t'); if (!tab) break; *tab = 0; p = tab + 1; }
+            if (nf < 7) continue;
+            unsigned action = (unsigned)strtoul(f[2], NULL, 10), flags = (unsigned)strtoul(f[4], NULL, 10);
+            int arg = (int)strtol(f[3], NULL, 10);
+            if (flags & MENU_ITEM_SEPARATOR) continue;
+            total++;
+            if (action == MENU_ACT_SUBMENU) {
+                int known = 0;
+                for (unsigned q = 0; q < nk; q++) if (kinds[q] == arg) known = 1;
+                if (!known && nk < sizeof(kinds) / sizeof(*kinds)) kinds[nk++] = arg;
+                continue;   /* folders share the folder picture, as in Windows 98 */
+            }
+            if (flags & MENU_ITEM_DISABLED) continue;
+            uint32_t h16 = (uint32_t)strtoul(f[5], NULL, 16), h32 = (uint32_t)strtoul(f[6], NULL, 16);
+            if (kinds[k] == MENU_KIND_DOCUMENTS) { if (!h16 && !h32) missing++; continue; }   /* type icons repeat by design */
+            if (!h16 && !h32) { missing++; if (strlen(noicon) + strlen(f[0]) + 2 < sizeof(noicon)) { if (noicon[0]) strcat(noicon, ","); strcat(noicon, f[0]); } continue; }
+            int seen = 0;
+            for (unsigned q = 0; q < ne; q++) {
+                if (!strcmp(entries[q].label, f[0]) || (entries[q].action == action && entries[q].arg == arg)) { seen = 1; break; }   /* the same entry or program twice */
+                if (entries[q].hash16 == h16 || entries[q].hash32 == h32) {
+                    duplicates++; seen = 1;
+                    if (strlen(dup) + strlen(f[0]) + strlen(entries[q].label) + 3 < sizeof(dup)) {
+                        if (dup[0]) strcat(dup, ",");
+                        strcat(dup, entries[q].label); strcat(dup, "="); strcat(dup, f[0]);
+                    }
+                    break;
+                }
+            }
+            if (!seen && ne < sizeof(entries) / sizeof(*entries)) {
+                snprintf(entries[ne].label, sizeof(entries[ne].label), "%s", f[0]);
+                entries[ne].hash16 = h16; entries[ne].hash32 = h32; entries[ne].action = action; entries[ne].arg = arg; ne++;
+            }
+        }
+    }
+    at_figure_u(c->figures, sizeof(c->figures), "menus", menus);
+    at_figure_u(c->figures, sizeof(c->figures), "entries", total);
+    at_figure_u(c->figures, sizeof(c->figures), "distinct_icons", ne);
+    at_figure_u(c->figures, sizeof(c->figures), "duplicates", duplicates);
+    at_figure_u(c->figures, sizeof(c->figures), "missing_icons", missing);
+    if (dup[0]) at_figure(c->figures, sizeof(c->figures), "same_icon", dup);
+    if (noicon[0]) at_figure(c->figures, sizeof(c->figures), "no_icon", noicon);
+    unsigned s = AT_PASS;
+    if (duplicates) fail(c, &s, "icons_not_distinct", 0);
+    else if (missing) fail(c, &s, "entry_without_icon", 0);
+    return s;
+}
+
+static unsigned long long figure_value(const char *text, const char *key)
+{
+    size_t k = strlen(key);
+    for (const char *p = text; (p = strstr(p, key)); p += k)
+        if ((p == text || p[-1] == ' ') && p[k] == '=') return strtoull(p + k + 1, NULL, 10);
+    return 0;
+}
+/* The desktop's frame-test script over the program's window: full-screen
+ * damage frames and a 16-step window drag, from the compositor's counters.
+ * Thresholds of fx-selftest2 (docs/validation/fx-selftest2.md): a move frame
+ * within one 60 Hz frame, a full frame under 393 ms (0.5 us per pixel at
+ * 1024x768, which separates the software path). */
+static unsigned check_frames(struct app *a, struct at_check *c, uint64_t t0)
+{
+    unsigned status = AT_PASS;
+    take_snapshot(a);
+    int pid = launch(a, c->program, c->arg);
+    if (pid < 0) { fail(c, &status, "launch_refused", pid); return status; }
+    struct opened o = {0}; struct winstate s;
+    if (wait_window(a, (uint32_t)pid, t0, c->bound_ms, &o)) { fail(c, &status, "no_window", 0); return status; }
+    (void)wait_settled(a, c, o.window, t0, &s);
+    a->frames_got = 0; a->frames_armed = 0;
+    int32_t r = at_call(a, DESK_AT_FRAMES, 0, 0, 0, 3000);
+    a->frames_serial = a->want;
+    if (r < 0) fail(c, &status, "frames_refused", r);
+    else {
+        a->frames_armed = 1;   /* the script's answer follows with the same serial */
+        pump(a, du_now() + 15000 * MS, got_frames);
+        if (!a->frames_got) fail(c, &status, "no_answer", 0);
+        else {
+            const char *t = a->frames_text;
+            unsigned long long full = figure_value(t, "full_composite_us") + figure_value(t, "full_present_us");
+            unsigned long long move = figure_value(t, "move_composite_us") + figure_value(t, "move_present_us");
+            at_figure_u(c->figures, sizeof(c->figures), "full_frames", figure_value(t, "full"));
+            at_figure_u(c->figures, sizeof(c->figures), "full_frame_us", full);
+            at_figure_u(c->figures, sizeof(c->figures), "move_frames", figure_value(t, "move"));
+            at_figure_u(c->figures, sizeof(c->figures), "move_frame_us", move);
+            at_figure_u(c->figures, sizeof(c->figures), "move_copies", figure_value(t, "move_copies"));
+            at_figure_u(c->figures, sizeof(c->figures), "move_bytes", figure_value(t, "move_bytes"));
+            if (!figure_value(t, "complete")) fail(c, &status, "script_incomplete", 0);
+            else if (figure_value(t, "move") && move > 16667) fail(c, &status, "drag_frame_slow", 0);
+            else if (full > 393000) fail(c, &status, "full_frame_slow", 0);
+        }
+    }
+    if (!o.reused && close_program(a, c, &o, 8000) && status == AT_PASS) fail(c, &status, "close_failed", 0);
+    return status;
+}
+
+struct stats { uint64_t frames, composite_ns, present_ns, copies, bytes; };
+static int read_stats(struct app *a, struct stats *s)
+{
+    if (at_call(a, DESK_AT_STATS, 0, 0, 0, 2000) < 0 || a->payload_n < 40) return -EIO;
+    const uint8_t *b = (const uint8_t *)a->payload;
+    uint64_t v[5];
+    for (unsigned k = 0; k < 5; k++) v[k] = (uint64_t)desk_get32(b + k * 8) | (uint64_t)desk_get32(b + k * 8 + 4) << 32;
+    s->frames = v[0]; s->composite_ns = v[1]; s->present_ns = v[2]; s->copies = v[3]; s->bytes = v[4];
+    return 0;
+}
+/* Scrolling through du_scroll (ScrollWindowEx): the window glue sends the
+ * DESK_SCROLL hint and the desktop moves the pixels it shows. */
+static unsigned check_scroll(struct app *a, struct at_check *c)
+{
+    unsigned status = AT_PASS;
+    struct du_widget *w = du_get(&a->ui, ID_SCROLL);
+    struct stats before, after;
+    if (!w || read_stats(a, &before)) { fail(c, &status, "stats_refused", 0); return status; }
+    const unsigned steps = 16;
+    for (unsigned k = 0; k < steps && !a->closed; k++) {
+        char line[64]; snprintf(line, sizeof(line), "Scroll test line %u", k);
+        du_scroll(&a->ui, w->box, 0, -8);
+        du_set_text(w, line);
+        sleep_ms(a, 40);
+    }
+    sleep_ms(a, 100);
+    if (read_stats(a, &after)) { fail(c, &status, "stats_refused", 0); return status; }
+    uint64_t frames = after.frames - before.frames;
+    uint64_t per = frames ? (after.composite_ns - before.composite_ns + after.present_ns - before.present_ns) / frames / 1000u : 0;
+    at_figure_u(c->figures, sizeof(c->figures), "steps", steps);
+    at_figure_u(c->figures, sizeof(c->figures), "frames", frames);
+    at_figure_u(c->figures, sizeof(c->figures), "frame_us", per);
+    at_figure_u(c->figures, sizeof(c->figures), "copies", after.copies - before.copies);
+    at_figure_u(c->figures, sizeof(c->figures), "bytes", after.bytes - before.bytes);
+    if (!frames) fail(c, &status, "no_frames", 0);
+    else if (per > 16667) fail(c, &status, "scroll_frame_slow", 0);
+    return status;
+}
+
+/* Volume and brightness keys through the desktop's consumer-key handler;
+ * every change is undone by the opposite key. */
+static unsigned check_keys(struct app *a, struct at_check *c)
+{
+    unsigned status = AT_PASS, ran = 0;
+    uint32_t v[7];
+    #define KEY(action) (at_call(a, DESK_AT_KEY, (action), 0, 0, 2000))
+    #define WORDS() do { for (unsigned k = 0; k < 7; k++) v[k] = a->payload_n >= 28 ? desk_get32((const uint8_t *)a->payload + k * 4) : 0; } while (0)
+    int r = KEY(CIUKI_CONSUMER_VOLUME_UP); WORDS();
+    if (r == 0 && v[6] == 2) {
+        ran++;
+        int up = v[3] == (v[0] < 100 ? v[0] + 1 : 100);
+        r = KEY(CIUKI_CONSUMER_VOLUME_DOWN); WORDS();
+        int down = r == 0 && (v[0] == 100 || v[3] + 1 == v[0] || v[3] == v[0] - 1);
+        at_figure_u(c->figures, sizeof(c->figures), "volume", v[3]);
+        if (!up || !down) fail(c, &status, "volume_key", 0);
+        r = KEY(CIUKI_CONSUMER_MUTE); WORDS();
+        int toggled = r == 0 && v[4] != v[1];
+        r = KEY(CIUKI_CONSUMER_MUTE); WORDS();
+        if (!toggled || r != 0 || v[4] == v[1]) fail(c, &status, "mute_key", 0);
+    } else at_figure(c->figures, sizeof(c->figures), "volume", r == 0 ? "no_mixer" : "refused");
+    r = KEY(CIUKI_CONSUMER_BRIGHTNESS_DOWN); WORDS();
+    if (r == 0 && v[2] != UINT32_MAX && (int32_t)v[2] >= 0) {
+        ran++;
+        int moved = v[5] != v[2];
+        uint32_t first = v[2];
+        r = KEY(CIUKI_CONSUMER_BRIGHTNESS_UP); WORDS();   /* undo the step down, or step up from the lowest level */
+        if (!moved) { moved = v[5] != v[2]; if (moved) { r = KEY(CIUKI_CONSUMER_BRIGHTNESS_DOWN); WORDS(); } }
+        at_figure_u(c->figures, sizeof(c->figures), "brightness", first);
+        if (!moved || v[5] != first) fail(c, &status, "brightness_key", 0);
+    } else at_figure(c->figures, sizeof(c->figures), "brightness", "not_settable");
+    #undef KEY
+    #undef WORDS
+    if (!ran && status == AT_PASS) { at_set_reason(c, "no_mixer_no_backlight"); return AT_SKIP; }
+    return status;
+}
+
+/* A keyboard shortcut through the desktop's input path (arg: chords of
+ * decimal key codes as the desktop receives them, PC/AT set 1 with 0x100 for
+ * E0-prefixed keys: "347+18" is Win+E; chords separated by spaces), then
+ * the window of `program` it must open, settled and closed. */
+static unsigned check_input(struct app *a, struct at_check *c, uint64_t t0)
+{
+    unsigned status = AT_PASS, keys = 0;
+    take_snapshot(a);
+    char chords[AT_TEXT_MAX];
+    snprintf(chords, sizeof(chords), "%s", c->arg);
+    for (char *chord = strtok(chords, " "); chord; chord = strtok(NULL, " ")) {
+        uint32_t code[6]; unsigned n = 0;
+        for (char *p = chord; *p && n < 6;) {
+            char *end; unsigned long v = strtoul(p, &end, 10);
+            if (end == p || !v || v > 767) { fail(c, &status, "bad_chord", 0); return status; }
+            code[n++] = (uint32_t)v;
+            p = *end == '+' ? end + 1 : end;
+            if (*end && *end != '+') { fail(c, &status, "bad_chord", 0); return status; }
+        }
+        for (unsigned k = 0; k < n; k++) {
+            int r = at_call(a, DESK_AT_INPUT, CIUKI_INPUT_KEY, code[k], 1, 2000);
+            if (r < 0) { fail(c, &status, "input_refused", r); return status; }
+            keys++; sleep_ms(a, 40);
+        }
+        for (unsigned k = n; k-- > 0;) { (void)at_call(a, DESK_AT_INPUT, CIUKI_INPUT_KEY, code[k], 0, 2000); sleep_ms(a, 40); }
+    }
+    at_figure_u(c->figures, sizeof(c->figures), "keys", keys);
+    struct opened o = {0}; struct winstate s = {0};
+    if (wait_window_of(a, 0, c->program, t0, c->bound_ms, &o)) { fail(c, &status, "no_window", 0); return status; }
+    c->pid = o.pid;
+    char text[16]; snprintf(text, sizeof(text), "%u", (unsigned)o.pid); mark("pid", c->id, text);
+    at_figure_u(c->figures, sizeof(c->figures), "open_ms", o.open_ms);
+    int e = wait_settled(a, c, o.window, t0, &s);
+    if (e == -EDEADLK) fail(c, &status, "not_responding", 0);
+    else if (e) fail(c, &status, "not_settled", 0);
+    if (!o.reused) {
+        int closed = close_program(a, c, &o, 8000);
+        if (closed && status == AT_PASS) fail(c, &status, closed == -EBUSY ? "process_lingers" : "close_failed", closed);
+    }
+    return status;
+}
+
+struct census { unsigned usb, sound; };
+static void device_census(struct census *k)
+{
+    static struct ciuki_devices_info info;
+    memset(k, 0, sizeof(*k));
+    info.version = CIUKI_DEVICES_VERSION; info.size = sizeof(info);
+    if (ciuki_devices(&info)) return;
+    for (unsigned i = 0; i < info.count && i < CIUKI_DEVICES_MAX; i++) {
+        const struct ciuki_device_record *d = &info.devices[i];
+        if (d->state != CIUKI_DEVICE_READY) continue;
+        if (d->bus_type == CIUKI_BUS_USB) k->usb++;
+        if (d->class_id == CIUKI_DEVICE_SOUND) k->sound++;
+    }
+}
+/* Stand by from the Shut Down dialog's path; resume is the machine's wake
+ * (key, lid or power button: no timed wake is implemented). USB devices and
+ * the sound device must be back after resume. Runs only when the request
+ * says standby=1, because someone must wake the machine. */
+static unsigned check_standby(struct app *a, struct at_check *c, uint64_t t0)
+{
+    if (!a->request.standby) { at_set_reason(c, "standby_not_requested"); return AT_SKIP; }
+    unsigned status = AT_PASS;
+    struct census before, after;
+    struct ciuki_power_events e0, e1;
+    memset(&e0, 0, sizeof(e0)); memset(&e1, 0, sizeof(e1));
+    device_census(&before);
+    if (ciuki_power_events(&e0)) { fail(c, &status, "power_events", errno); return status; }
+    int r = at_call(a, DESK_AT_STANDBY, 0, 0, 0, 3000);
+    if (r == -ENOTSUP) { at_set_reason(c, "cannot_stand_by"); return AT_SKIP; }
+    if (r < 0) { fail(c, &status, "standby_refused", r); return status; }
+    while (elapsed_ms(t0) < c->bound_ms && !a->closed) {
+        if (!ciuki_power_events(&e1) && e1.resumes > e0.resumes) break;
+        sleep_ms(a, 500);
+    }
+    if (e1.resumes <= e0.resumes) { fail(c, &status, "no_resume", 0); return status; }
+    at_figure_u(c->figures, sizeof(c->figures), "resume_ms", elapsed_ms(t0));
+    sleep_ms(a, 5000);   /* devices settle after the resume transaction */
+    device_census(&after);
+    at_figure_u(c->figures, sizeof(c->figures), "usb_before", before.usb);
+    at_figure_u(c->figures, sizeof(c->figures), "usb_after", after.usb);
+    at_figure_u(c->figures, sizeof(c->figures), "sound_before", before.sound);
+    at_figure_u(c->figures, sizeof(c->figures), "sound_after", after.sound);
+    if (after.usb < before.usb) fail(c, &status, "usb_lost", 0);
+    else if (after.sound < before.sound) fail(c, &status, "audio_lost", 0);
+    return status;
+}
+
+static void run_check(struct app *a, struct at_check *c)
+{
+    char text[96];
+    snprintf(text, sizeof(text), "%s (%s)", c->id, at_kind_name(c->kind));
+    status(a, ID_STATUS, text);
+    write_report(a, c->id);
+    char extra[24]; snprintf(extra, sizeof(extra), "run=%s", a->run);
+    mark("begin", c->id, extra);
+    uint64_t t0 = du_now();
+    unsigned s;
+    c->figures[0] = 0; c->reason[0] = 0;
+    switch (c->kind) {
+    case AT_KIND_PROGRAM: case AT_KIND_GL: case AT_KIND_WIN32: case AT_KIND_DOS: case AT_KIND_INSTALLER: s = check_launch(a, c, t0); break;
+    case AT_KIND_MENU: s = check_menu(a, c); break;
+    case AT_KIND_FRAMES: s = check_frames(a, c, t0); break;
+    case AT_KIND_SCROLL: s = check_scroll(a, c); break;
+    case AT_KIND_KEYS: s = check_keys(a, c); break;
+    case AT_KIND_STANDBY: s = check_standby(a, c, t0); break;
+    case AT_KIND_INPUT: s = check_input(a, c, t0); break;
+    default: s = AT_SKIP; at_set_reason(c, "unknown_kind"); break;
+    }
+    at_check_finish(c, s, elapsed_ms(t0));
+    mark("end", c->id, extra);
+    sleep_ms(a, 300);   /* the desktop repaints what the program covered */
+}
+
+static int read_text(const char *path, char **out, size_t *length)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    struct stat st;
+    if (fstat(fd, &st) || st.st_size <= 0 || st.st_size > 1024 * 1024) { close(fd); return -EFBIG; }
+    char *b = malloc((size_t)st.st_size + 1);
+    if (!b) { close(fd); return -ENOMEM; }
+    size_t done = 0;
+    while (done < (size_t)st.st_size) { ssize_t n = read(fd, b + done, (size_t)st.st_size - done); if (n <= 0) break; done += (size_t)n; }
+    close(fd);
+    b[done] = 0; *out = b; *length = done;
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    struct app *a = &app;
+    const char *request_id = NULL;
+    char *rest[16]; int count = 0;
+    for (int i = 0; i < argc && count < 16; i++) {
+        if (i && !strncmp(argv[i], "--request=", 10)) request_id = argv[i] + 10;
+        else rest[count++] = argv[i];
+    }
+    int channel, test; const char *path;
+    if (acc_args(count, rest, "areatest", &channel, &test, &path) || path || test) return 2;
+    a->self = (uint32_t)getpid();
+    a->m = calloc(1, sizeof(*a->m));
+    if (!a->m) return 1;
+    if (du_window_open(&a->window, &a->ui, channel, WIN_W, WIN_H, _("CiukiOS Area Self-Test"))) return 1;
+    a->window.user = a; a->window.message = on_message; a->window.close_request = close_request;
+    du_add(&a->ui, DU_LABEL, ID_TITLE, (struct du_rect){12, 10, WIN_W - 24, 18}, _("Checking every area of CiukiOS. Please do not use the computer."));
+    du_add(&a->ui, DU_LABEL, ID_STATUS, (struct du_rect){12, 40, WIN_W - 24, 18}, _("Starting..."));
+    du_add(&a->ui, DU_LABEL, ID_COUNTS, (struct du_rect){12, 66, WIN_W - 24, 18}, "");
+    du_add(&a->ui, DU_LABEL, ID_SCROLL, (struct du_rect){12, 100, WIN_W - 24, 80}, "");
+    int exit_code = 0;
+    /* the request this desktop honoured, and the manifest */
+    char *text = NULL; size_t length = 0; char error[96];
+    int e = read_text(AT_REQUEST_PATH, &text, &length);
+    if (e || at_request_parse(&a->request, text, length) || !request_id || strcmp(a->request.id, request_id)) {
+        status(a, ID_STATUS, _("No self-test request for this run."));
+        free(text); exit_code = 2; goto out;
+    }
+    free(text); text = NULL;
+    e = read_text(AT_MANIFEST_PATH, &text, &length);
+    if (e || at_manifest_parse(a->m, text, length, error, sizeof(error))) {
+        char line[128]; snprintf(line, sizeof(line), _("Manifest unreadable: %s"), e ? strerror(-e) : error);
+        status(a, ID_STATUS, line); free(text); exit_code = 3; goto out;
+    }
+    free(text); text = NULL;
+    if (at_call(a, DESK_AT_STATS, 0, 0, 0, 3000) < 0) {
+        status(a, ID_STATUS, _("The desktop did not start this program for a self-test request."));
+        exit_code = 2; goto out;
+    }
+    struct utsname u;
+    snprintf(a->build, sizeof(a->build), "%s", uname(&u) == 0 ? u.release : "-");
+    a->started_ns = du_now(); a->started_unix = (uint64_t)time(NULL);
+    snprintf(a->run, sizeof(a->run), "%08x", (unsigned)(at_fnv1a(&a->started_ns, sizeof(a->started_ns), AT_FNV_SEED) ^ (uint32_t)a->started_unix));
+    at_manifest_filter(a->m, a->request.only);
+    for (unsigned i = 0; i < a->m->check_count; i++) if (a->m->checks[i].kind == AT_KIND_KERNEL) a->m->checks[i].status = AT_KERNEL;
+    char started[64]; snprintf(started, sizeof(started), "request=%s", a->request.id);
+    mark("start", a->run, started);
+    for (unsigned i = 0; i < a->m->check_count && !a->closed; i++) {
+        struct at_check *c = &a->m->checks[i];
+        if (c->kind == AT_KIND_KERNEL || c->status == AT_SKIP) continue;
+        run_check(a, c);
+        struct at_counts k; at_counts(a->m, &k);
+        char line[96]; snprintf(line, sizeof(line), _("%u passed, %u failed, %u skipped"), k.checks[AT_PASS], k.checks[AT_FAIL], k.checks[AT_SKIP]);
+        status(a, ID_COUNTS, line);
+    }
+    write_report(a, NULL);
+    mark("finish", a->run, a->closed ? "aborted=1" : "aborted=0");
+    status(a, ID_STATUS, a->closed ? _("Stopped.") : _("Done. The report is in My Documents\\SelfTest\\AREATEST.LOG."));
+    if (!a->closed) sleep_ms(a, 3000);
+out:
+    if (exit_code && !a->closed) sleep_ms(a, 5000);
+    du_window_destroy(&a->window);
+    free(a->m);
+    return exit_code;
+}

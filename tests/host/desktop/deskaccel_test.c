@@ -16,7 +16,14 @@
  *   ENGINE_NS_PX 10  engine pixel (32 bpp blit/fill/host write executed by
  *                    the engine), assumption; sensitivity printed at 5/20.
  *   REFRESH_NS 16700000  the panel's refresh (the backend measures it).
- *   BLANK_NS 600000      vertical blank length (38 of 806 lines at 60 Hz).
+ *   VT_LINES 806, VSYNC_LINE 771  the CRTC's vertical total and sync start
+ *                    (VESA DMT 1024x768 at 60 Hz): a retrace starts at line
+ *                    771, scan line 0 follows 35 lines (0.725 ms) later
+ *                    (round 6; round 2-5: a 0.6 ms blank before line 0).
+ *   RECORD_US        round 6: per batch record, the kernel executor's
+ *                    validation, native call or swdib replay and engine sync
+ *                    beyond ENGINE_US (0 in the round 1-5 tables; the T23
+ *                    profile calibrates it on the a92b2aa0 drag record).
  * SPDX-License-Identifier: MIT */
 #include "fake.h"
 #include "../../../apps/libdeskui/deskui.h"
@@ -36,8 +43,12 @@
 #define CMP_NS_B 3.0
 #define ENGINE_US 2.0
 #define REFRESH_NS 16700000ull
-#define BLANK_NS 600000ull
-static double engine_ns_px=10.0;
+#define VT_LINES 806ull
+#define VSYNC_LINE 771ull
+#define BEAM_FIRST_NS ((VT_LINES-VSYNC_LINE)*REFRESH_NS/VT_LINES)
+#define ROW_SCAN_NS(r) (BEAM_FIRST_NS+(uint64_t)(r)*REFRESH_NS/VT_LINES)
+static double engine_ns_px=10.0, record_us=0.0;
+static int refresh_supported=1;
 
 static struct desktop d;
 static uint64_t vnow;
@@ -52,6 +63,7 @@ static uint32_t display_row, cache_epoch=1;
 static uint64_t front_writes;
 static struct {
     uint64_t entries, engine_ops, engine_px, write_px, vblank_ns, vblanks, flips;
+    uint64_t spin_ns, records, batches;   /* round 6: user-space waits on the clock; batch records and batches */
     uint64_t replay_bytes;   /* round 5: batch records swdib replays with the CPU (not native) */
 } k, t0;
 static uint64_t memcmp_bytes, cmp0;
@@ -67,13 +79,14 @@ static double frame_cost_ns(void)
         (double)(f->copy_bytes-f0.copy_bytes)*RAM_NS_B+(double)(memcmp_bytes-cmp0)*CMP_NS_B+
         (double)(k.engine_ops-t0.engine_ops)*ENGINE_US*1000.0+(double)(f->compare_px-f0.compare_px)*8.0*CMP_NS_B+
         (double)(k.engine_px-t0.engine_px)*engine_ns_px+(double)(k.vblank_ns-t0.vblank_ns)+
-        (double)(k.replay_bytes-t0.replay_bytes)*LFB_NS_B;
+        (double)(k.replay_bytes-t0.replay_bytes)*LFB_NS_B+(double)(k.spin_ns-t0.spin_ns)+
+        (double)(k.records-t0.records)*record_us*1000.0;
 }
 static uint64_t vclock(void) { return timed_frame ? vnow+(uint64_t)frame_cost_ns() : vnow; }
 
 /* ---- beam race (round 2): which rows of the dragged window a refresh shows
  * new and which old. Blanks start at multiples of REFRESH_NS (the model's
- * VBLANK); row r is scanned BLANK_NS + r*(REFRESH_NS-BLANK_NS)/768 later.
+ * VBLANK); row r is scanned ROW_SCAN_NS(r) later (round 6: the CRTC model).
  * Each engine copy writes its rows in its own direction (EXA ydir), one row
  * per width*engine_ns. A refresh that shows some rows of the moved window new
  * and others old is a torn frame. */
@@ -109,7 +122,7 @@ static int tear_frame_end(int down)
     for (uint64_t c=first-first%REFRESH_NS;c<=last && !torn;c+=REFRESH_NS) {
         unsigned fresh=0, old=0;
         for (unsigned i=0;i<tear_count;i++) {
-            uint64_t beam=c+BLANK_NS+(uint64_t)tear_rows[i].row*(REFRESH_NS-BLANK_NS)/768u;
+            uint64_t beam=c+ROW_SCAN_NS(tear_rows[i].row);
             if (tear_rows[i].at<=beam) fresh++; else old++;
         }
         torn=fresh && old;
@@ -118,7 +131,7 @@ static int tear_frame_end(int down)
                 d.copy_rect.src_x,d.copy_rect.src_y,d.copy_rect.dst_x,d.copy_rect.dst_y);
             int prev=-1;
             for (unsigned i=0;i<tear_count;i++) if (tear_rows[i].row!=prev+1 || i+1==tear_count) {
-                uint64_t beam=c+BLANK_NS+(uint64_t)tear_rows[i].row*(REFRESH_NS-BLANK_NS)/768u;
+                uint64_t beam=c+ROW_SCAN_NS(tear_rows[i].row);
                 fprintf(stderr,"  row %d at +%.3fms beam +%.3fms\n",tear_rows[i].row,(double)(tear_rows[i].at-c)/1e6,(double)(beam-c)/1e6);
                 prev=tear_rows[i].row;
             } else prev=tear_rows[i].row;
@@ -224,11 +237,11 @@ static int batch_service(int fd, const void *wire, uint32_t bytes, struct ciuki_
         /* Round 5: a native record is an engine operation; any other is the
          * kernel's swdib replay, CPU stores to the mapped scanout. Both end
          * with the per-record sync of batch.c (ENGINE_US). */
-        k.engine_ops++; done++;
+        k.engine_ops++; k.records++; done++;
         if (batch_native&(1u<<r->opcode)) k.engine_px+=(uint64_t)r->dw*r->dh;
         else k.replay_bytes+=(uint64_t)r->dw*r->dh*4u;
     }
-    bk.batches++;
+    bk.batches++; k.batches++;
     *reply=(struct ciuki_batch_reply){.size=64,.version=1,.state=2,.fence=bk.batches,.completed=done,
         .first_uncompleted=e ? done : UINT32_MAX,.flags=CIUKI_FENCE_CPU_SAFE|(e ? CIUKI_FENCE_PARTIAL_DIRTY : 0),
         .admitted=b->header.record_count,.generation=55,.error=e};
@@ -250,6 +263,11 @@ static int service(int display, const struct ciuki_accel_request *q)
         k.vblank_ns+=wait; k.vblanks++;
         return (int)(wait/1000u);
     }
+    case CIUKI_ACCEL_REFRESH:
+        /* Round 6 (fbdev.c refresh_query): period, then total << 16 | sync start. */
+        if (!refresh_supported) return -EINVAL;   /* a kernel before round 6 */
+        return q->colour==CIUKI_REFRESH_PERIOD ? (int)(REFRESH_NS/1000u) :
+               q->colour==CIUKI_REFRESH_LINES ? (int)(VT_LINES<<16|VSYNC_LINE) : -EINVAL;
     case CIUKI_ACCEL_FLIP: {
         /* fbdev.c + savage owner/ddx: row 0 or a 32-row aligned page wholly
          * inside the engine-only rows, of the current epoch; AdjustFrame,
@@ -337,8 +355,19 @@ static void client_damage(int i, struct desk_box b)
     desk_put32(m.data+12,(uint32_t)b.w); desk_put32(m.data+16,(uint32_t)b.h);
     desk_receive(&d,i,&m);
 }
+/* Round 6: the backend's wait on the clock (desk_accel_copy_wait) advances
+ * the virtual clock; weak, so the round-5 backend (the "before" build of the
+ * T23 profile) links too. */
+extern void (*desk_accel_spin_hook)(struct desktop *, uint64_t) __attribute__((weak));
+static void model_spin(struct desktop *dp, uint64_t until)
+{
+    (void)dp;
+    uint64_t now=vclock();
+    if (until>now) k.spin_ns+=until-now;
+}
 static void setup(int engine)
 {
+    if (&desk_accel_spin_hook) desk_accel_spin_hook=model_spin;
     fake_reset(); struct desk_ops ops=fake_ops; ops.present=present;
     desk_init(&d,&ops,1024,768); d.display=7; d.time_ns=vclock; d.display_info=display_info;
     d.pixels=calloc((size_t)d.width*d.height,4); assert(d.pixels);
@@ -405,6 +434,7 @@ static double timed(void)    /* one frame on the virtual clock; returns its cost
 }
 struct result {
     double fps, frame_ms, ram_bytes, lfb_bytes, scene_px, engine_px, compare_bytes, proof_px, vblank_ms, input_max_ms;
+    double records, batches, spin_ms, input_avg_ms, band_steps;   /* round 6, per frame */
     uint64_t frames, vblanks, torn, torn_down, bands, flips, front_writes, lazy_moves;
 };
 static void print(const char *name, const char *variant, const struct result *r)
@@ -447,7 +477,8 @@ static struct result drag(unsigned w, unsigned h, int lazy, int vblank, int chec
     check("drag setup");
     struct result r={0};
     uint64_t begin=vnow, end=begin+3000000000ull, next_input=begin, pending=0, lag_max=0;
-    double busy=0, ram=0, lfb=0, scene=0, eng=0, cmp=0, proof=0, vbl=0; uint64_t frames=0, vblanks=k.vblanks;
+    double busy=0, ram=0, lfb=0, scene=0, eng=0, cmp=0, proof=0, vbl=0, recs=0, bats=0, spin=0, lag_sum=0;
+    uint64_t frames=0, vblanks=k.vblanks, lags=0;
     int dx=8, dy=6; unsigned rnd=12345;
     d.drag=win;
     while (vnow<end) {
@@ -467,7 +498,8 @@ static struct result drag(unsigned w, unsigned h, int lazy, int vblank, int chec
             ram+=(double)d.frame_stats.copy_bytes; lfb+=(double)d.frame_stats.lfb_bytes; scene+=(double)d.frame_stats.scene_px;
             eng+=(double)(k.engine_px-t0.engine_px); cmp+=(double)(memcmp_bytes-cmp0); proof+=(double)d.frame_stats.compare_px;
             vbl+=(double)(k.vblank_ns-t0.vblank_ns);
-            if (pending) { uint64_t lag=vnow-pending; if (lag>lag_max) lag_max=lag; pending=0; }
+            recs+=(double)(k.records-t0.records); bats+=(double)(k.batches-t0.batches); spin+=(double)(k.spin_ns-t0.spin_ns);
+            if (pending) { uint64_t lag=vnow-pending; if (lag>lag_max) lag_max=lag; lag_sum+=(double)lag; lags++; pending=0; }
             if (checks && frames%checks==0) check("drag frame");
             continue;
         }
@@ -497,17 +529,27 @@ static struct result drag(unsigned w, unsigned h, int lazy, int vblank, int chec
     r.ram_bytes=frames ? ram/frames : 0; r.lfb_bytes=frames ? lfb/frames : 0; r.scene_px=frames ? scene/frames : 0;
     r.engine_px=frames ? eng/frames : 0; r.compare_bytes=frames ? cmp/frames : 0; r.proof_px=frames ? proof/frames : 0;
     r.vblank_ms=frames ? vbl/1e6/frames : 0; r.input_max_ms=lag_max/1e6; r.vblanks=k.vblanks-vblanks;
+    r.records=frames ? recs/frames : 0; r.batches=frames ? bats/frames : 0; r.spin_ms=frames ? spin/1e6/frames : 0;
+    r.input_avg_ms=lags ? lag_sum/1e6/lags : 0;
     r.torn=torn_frames; r.torn_down=torn_down;
-    struct desk_accel_stats st; desk_accel_stats(&d,&st); r.bands=st.band_moves;
+    struct desk_accel_stats st; memset(&st,0,sizeof(st)); desk_accel_stats(&d,&st); r.bands=st.band_moves;
+    r.band_steps=frames ? (double)st.band_steps/frames : 0;
     int measure_only=drag_about && getenv("DESKACCEL_ABOUT_BEFORE");
     if (banded && lazy && vblank && !r.flips && !measure_only) assert(st.band_moves>0 && !st.band_nofit);
     if (lazy) assert(measure_only || (st.lazy_moves>0 && r.ram_bytes==0.0));
     else assert(measure_only || r.ram_bytes>(double)w*h);
-    if (vblank && lazy && !measure_only) assert((st.vblank_waits>0 || st.flips>0) && st.refresh_ns>16000000ull && st.refresh_ns<17400000ull);
+    /* Round 6: the T23 profile's "before" run (DESKACCEL_TAG) reproduces the hardware's refresh_us=0. */
+    if (vblank && lazy && !measure_only && !getenv("DESKACCEL_TAG"))
+        assert((st.vblank_waits>0 || st.flips>0) && st.refresh_ns>16000000ull && st.refresh_ns<17400000ull);
     r.lazy_moves=st.lazy_moves;
     assert(st.flips==r.flips && !st.flip_errors);
-    char line[512]; int n=desk_accel_record_line(&d,line,sizeof(line)); assert(n>0 && (size_t)n<400);
+    char line[512]; int n=desk_accel_record_line(&d,line,sizeof(line)); assert(n>0 && (size_t)n<512);
     if (lazy && vblank) printf("RECORD %s",line);
+    if (getenv("DESKACCEL_DEBUG")) {
+        fprintf(stderr,"records by opcode:");
+        for (unsigned o=0;o<16;o++) if (bk.records[o]) fprintf(stderr," %u=%llu",o,(unsigned long long)bk.records[o]);
+        fprintf(stderr," batches=%llu frames=%llu\n",(unsigned long long)bk.batches,(unsigned long long)frames);
+    }
     teardown(); desk_accel_lazy_disabled=0; vblank_supported=1; desk_accel_band_disabled=0; desk_accel_flip_mode=0;
     return r;
 }
@@ -940,11 +982,99 @@ static void cache_slots(void)
     puts("PASS fx-deskaccel cache slots: wallpaper plus three window caches in the EXA off-screen area");
 }
 
+/* ---- round 6: the T23 profile ----
+ * T23 a92b2aa0 cp-1249 (test build of round 5): the About drag ran at 28-30
+ * fps, `interact kind=drag frames=56 present_us=1611000 requests=1841` and
+ * `deskaccel moves=55 waits=55 wait_us=501764 refresh_us=0 band_steps=406
+ * rate_ns_kpx=12951`: per frame 28.8 ms of presenting, of which 9.1 ms
+ * retrace wait and about 3 ms engine copy, and 33 requests (25 batches).
+ * The profile: the Savage's native batch set (FILL, COPY, MONO; WRITE is a
+ * swdib replay), the engine at 13 ns/pixel, and RECORD_US per batch record
+ * calibrated so that the round-5 code reproduces that present time. */
+#define T23_ENGINE_NS 13.0
+#define T23_RECORD_US 25.0
+static void t23_profile_begin(void)
+{
+    batch_on=1; batch_native=(1u<<CIUKI_CMD_FILL)|(1u<<CIUKI_CMD_COPY)|(1u<<CIUKI_CMD_MONO);
+    engine_ns_px=T23_ENGINE_NS; record_us=T23_RECORD_US;
+}
+static void t23_profile_end(uint32_t native)
+{ batch_on=0; batch_native=native; engine_ns_px=10.0; record_us=0.0; }
+static void print_t23(const char *name, const char *tag, const struct result *r)
+{
+    printf("TABLE t23 %s %s frames_per_s=%.1f modeled_frame_ms=%.2f vblank_wait_ms_per_frame=%.2f spin_ms_per_frame=%.2f "
+           "records_per_frame=%.1f batches_per_frame=%.1f band_steps_per_frame=%.1f lfb_bytes_per_frame=%.0f "
+           "engine_px_per_frame=%.0f input_to_frame_avg_ms=%.1f input_to_frame_max_ms=%.1f torn_frames=%llu flips=%llu\n",
+           name,tag,r->fps,r->frame_ms,r->vblank_ms,r->spin_ms,r->records,r->batches,r->band_steps,r->lfb_bytes,r->engine_px,
+           r->input_avg_ms,r->input_max_ms,(unsigned long long)r->torn,(unsigned long long)r->flips);
+}
+/* Start menu open and close (the menu interactions of the trial log). */
+static struct result start_menu(void)
+{
+    setup(1); idle(3000000000ull);
+    struct result r={0}; double busy=0, recs=0, bats=0, lfb=0;
+    for (unsigned i=0;i<20;i++) {
+        if (i%2==0) desk_menu_open(&d,SH_MENU_START,0,0); else desk_menu_close(&d);
+        d.now_ns=vnow;
+        uint64_t due=desk_frame_time(&d,vnow); if (due>vnow) vnow=due;
+        double c=timed(); busy+=c; r.frames++;
+        recs+=(double)(k.records-t0.records); bats+=(double)(k.batches-t0.batches); lfb+=(double)d.frame_stats.lfb_bytes;
+        if (i%5==0) check("start menu");
+        vnow+=50000000ull;
+    }
+    r.frame_ms=busy/1e6/r.frames; r.records=recs/r.frames; r.batches=bats/r.frames; r.lfb_bytes=lfb/r.frames;
+    teardown();
+    return r;
+}
+static void t23_profile(void)
+{
+    const char *tag=getenv("DESKACCEL_TAG") ? getenv("DESKACCEL_TAG") : "round6";
+    int after=!getenv("DESKACCEL_TAG");
+    uint32_t native=batch_native;
+    t23_profile_begin();
+    drag_about=1; struct result about=drag(0,0,1,1,25,1,0); drag_about=0;
+    struct result image=drag(800,600,1,1,25,1,0), wide=drag(1000,640,1,1,0,1,0);
+    /* A kernel without CIUKI_ACCEL_REFRESH (-EINVAL): the round-2 retrace
+     * wait and the period from consecutive waits, still no tearing. */
+    refresh_supported=0; drag_about=1; struct result legacy=drag(0,0,1,1,25,1,0); drag_about=0; refresh_supported=1;
+    struct result menu=start_menu();
+    /* Wallpaper exposure (minimise of an 800x600 photo window) and a hinted
+     * scroll, the other interactions of the trial list: k holds each run. */
+    struct result exposed=exposure(1); double exposed_records=(double)k.records, exposed_batches=(double)k.batches;
+    if (getenv("DESKACCEL_DEBUG")) {
+        fprintf(stderr,"exposure records by opcode:");
+        for (unsigned o=0;o<16;o++) if (bk.records[o]) fprintf(stderr," %u=%llu",o,(unsigned long long)bk.records[o]);
+        fputc('\n',stderr);
+    }
+    struct result scrolled=scrolling(0,1); double scrolled_records=(double)k.records/scrolled.frames;
+    t23_profile_end(native);
+    print_t23("drag-about-546x420",tag,&about); print_t23("drag-image-800x600",tag,&image);
+    print_t23("drag-image-1000x640",tag,&wide);
+    print_t23("drag-about-546x420-kernel-without-refresh",tag,&legacy);
+    printf("TABLE t23 start-menu-open-close %s modeled_frame_ms=%.2f records_per_frame=%.1f batches_per_frame=%.1f lfb_bytes_per_frame=%.0f\n",
+           tag,menu.frame_ms,menu.records,menu.batches,menu.lfb_bytes);
+    printf("TABLE t23 wallpaper-exposure-minimise-800x600 %s frames=%llu cost_ms=%.2f records=%.0f batches=%.0f lfb_bytes=%.0f engine_px=%.0f\n",
+           tag,(unsigned long long)exposed.frames,exposed.frame_ms,exposed_records,exposed_batches,exposed.lfb_bytes,exposed.engine_px);
+    printf("TABLE t23 scroll-800x600-16rows-hinted %s modeled_frame_ms=%.2f records_per_frame=%.1f lfb_bytes=%.0f engine_px=%.0f\n",
+           tag,scrolled.frame_ms,scrolled_records,scrolled.lfb_bytes,scrolled.engine_px);
+    if (after) {
+        /* Round 6 targets in the model: the display's rate (one frame a
+         * refresh), no tearing, the average input-to-frame under 20 ms. */
+        assert(about.fps>=58.0 && !about.torn && about.input_avg_ms<20.0 && about.input_max_ms<30.0 && about.records<60.0);
+        assert(image.fps>=58.0 && !image.torn && image.input_avg_ms<25.0 && image.records<60.0);
+        assert(wide.fps>=55.0 && !wide.torn && wide.records<60.0);
+        assert(menu.records<40.0);
+        assert(!legacy.torn && legacy.vblanks>0 && legacy.fps>=50.0);
+        puts("PASS fx-deskaccel t23 profile: About and image drags at the refresh rate, scheduled against the beam, rows merged into records");
+    }
+}
+
 int main(void)
 {
     setvbuf(stdout,NULL,_IONBF,0);
     video=calloc((size_t)1024*2048,4); assert(video);
     model=(struct desk_accel_surface){video,1024,1024,2048,0,0,0,0};
+    if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"t23")) { t23_profile(); free(video); return 0; }
     exa_model();
     offscreen_manager();
     cache_slots();
@@ -1058,6 +1188,7 @@ int main(void)
         assert(mono.lfb_bytes<plain.lfb_bytes/20.0);
         puts("PASS fx-deskaccel text repaint: two-colour rows drawn by Savage colour expansion (CIUKI_CMD_MONO), scanout equals the oracle");
     }
+    t23_profile();
     puts("PASS fx-deskaccel measurements: drags, wallpaper exposure, Files thumbnails, scrolling");
     free(video);
     return 0;

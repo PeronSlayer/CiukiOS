@@ -1,0 +1,113 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-gap61 (G5): seam of the Linux v4.4 DRI1 radeon module port. The whole
+ * module (radeon_cp.c, radeon_state.c, radeon_mem.c, radeon_irq.c,
+ * drm_buffer.c, ati_pcigart.c) is linked into one object that exports only
+ * radeon_mesa_* (see build.py). Two instances run the same original code:
+ *  - the verifier: the original load/firstopen/master/CP-init lifecycle on a
+ *    private register file, then every client ioctl through the original
+ *    handlers into a staging ring; nothing in it reaches hardware;
+ *  - the transport: the same lifecycle on the owner's MMIO with a private
+ *    PCI GART, which replays the verifier's completed staging ring.
+ * No PCI discovery, client pointer, mapping or interrupt is part of it. */
+#ifndef CIUKI_RADEON_MESA_H
+#define CIUKI_RADEON_MESA_H
+#include <stdint.h>
+#include <stddef.h>
+
+/* Private GART layout (bytes from the GART start); one contiguous coherent
+ * allocation of RADEON_MESA_GART_BYTES backs it. */
+#define RADEON_MESA_RING_BYTES 65536u
+#define RADEON_MESA_RPTR_OFFSET 65536u        /* ring read pointer and scratch writeback */
+#define RADEON_MESA_BUFFERS_OFFSET 131072u    /* RADEON_MESA_BUFFERS x 64 KiB DMA buffers */
+#define RADEON_MESA_BUFFER_BYTES 65536u
+#define RADEON_MESA_BUFFERS 1u
+#define RADEON_MESA_HEAP_OFFSET 262144u       /* client GART heap (radeon_mem.c region GART) */
+#define RADEON_MESA_GART_BYTES 1048576u
+#define RADEON_MESA_HEAP_BYTES (RADEON_MESA_GART_BYTES - RADEON_MESA_HEAP_OFFSET)
+#define RADEON_MESA_STAGING_BYTES 262144u     /* verifier staging ring */
+
+/* Owner services. read/write/write8 are the existing owner's bounded MMIO
+ * accessors (transport only). dma_alloc returns pinned, coherent,
+ * physically contiguous pages below 4 GiB; *bus is authoritative. */
+struct radeon_mesa_io {
+    void *ctx;
+    void *(*alloc)(void *, size_t);
+    void (*free)(void *, void *);
+    uint32_t (*read)(void *, unsigned);
+    void (*write)(void *, unsigned, uint32_t);
+    void (*write8)(void *, unsigned, uint8_t);
+    void (*delay_us)(void *, unsigned);
+    void *(*dma_alloc)(void *, uint32_t, uint32_t *);
+    void (*dma_free)(void *, void *, uint32_t, uint32_t);
+    void (*barrier)(void *);
+};
+
+/* Chip identity, as Linux passes it to radeon_driver_load: family is the
+ * radeon_family value (CHIP_R100 .. CHIP_RV280) and flags the rest of the
+ * drm_pciids.h driver_data (RADEON_IS_MOBILITY, RADEON_SINGLE_CRTC, ...);
+ * r200 selects the R200 CP microcode and init function. */
+struct radeon_mesa_chip {
+    uint32_t pci_id, family, flags, r200;
+    uint32_t mc_fb_location, config_aper_size; /* owner register values, read once */
+};
+
+/* The private client: color/depth targets and the texture extent are
+ * card offsets inside the owner's exclusive VRAM heap. */
+struct radeon_mesa_config {
+    struct radeon_mesa_chip chip;
+    uint32_t width, height, color_bits, depth_bits;
+    uint32_t heap_first, heap_bytes, front, back, depth, color_pitch, depth_pitch;
+    uint32_t texture, texture_bytes;
+};
+
+struct radeon_mesa_stats { uint64_t submissions, words, draws, rejected, gart_bytes, texture_bytes; };
+
+/* One staged DMA buffer copy for the transport (texture uploads). */
+struct radeon_mesa_dma { uint32_t offset; const void *data; uint32_t bytes; };
+
+struct radeon_mesa_host {
+    void *ctx;
+    void *(*alloc)(void *, size_t);
+    void (*free)(void *, void *);
+    /* Synchronous: returns after the transport proved completion. On error
+     * the owner retains every resource and quarantines. */
+    int (*submit)(void *, const uint32_t *, unsigned, const struct radeon_mesa_dma *, unsigned);
+    int (*idle)(void *);
+    /* Copy into the client GART heap (offset from its start). */
+    int (*gart_write)(void *, uint32_t, const void *, uint32_t);
+    /* CPU access to the exclusive VRAM heap at a card offset. */
+    int (*memory)(void *, uint32_t, void *, uint32_t, int);
+};
+
+/* Results of one control (copied back to the client in the wire args). */
+struct radeon_mesa_result { uint32_t scratch[4]; uint32_t value; };
+
+struct radeon_mesa;
+struct radeon_mesa *radeon_mesa_create(const struct radeon_mesa_host *, const struct radeon_mesa_config *);
+void radeon_mesa_destroy(struct radeon_mesa *);
+int radeon_mesa_control(struct radeon_mesa *, unsigned, const void *, uint32_t, struct radeon_mesa_result *);
+/* Raw byte access to a private extent (CIUKI_DRM_FRONT/BACK/DEPTH/TEXTURE). */
+int radeon_mesa_transfer(struct radeon_mesa *, uint32_t, uint32_t, void *, uint32_t, int);
+void radeon_mesa_get_stats(const struct radeon_mesa *, struct radeon_mesa_stats *);
+/* Bytes of verifier RAM one client charges (staging ring, buffers, arena). */
+uint32_t radeon_mesa_resident_bytes(void);
+/* PRESENT: the original radeon_cp_dispatch_swap with the private front
+ * buffer as source and the leased scanout (card offset, pitch in bytes,
+ * 64-byte multiple) as destination, one box of the drawable size. */
+int radeon_mesa_present(struct radeon_mesa *, uint32_t, uint32_t);
+
+/* Transport. */
+struct radeon_mesa_cp;
+struct radeon_mesa_cp *radeon_mesa_cp_create(const struct radeon_mesa_io *, const struct radeon_mesa_chip *,
+                                             const void *, size_t);
+/* Original radeon_driver_load/firstopen/master_create, NEW_MEMMAP and
+ * radeon_cp_init (forced PCI GART). On failure nothing stays enabled
+ * except what radeon_mesa_cp_destroy can prove released. */
+int radeon_mesa_cp_begin(struct radeon_mesa_cp *);
+int radeon_mesa_cp_submit(struct radeon_mesa_cp *, const uint32_t *, unsigned, const struct radeon_mesa_dma *, unsigned);
+int radeon_mesa_cp_gart_write(struct radeon_mesa_cp *, uint32_t, const void *, uint32_t);
+int radeon_mesa_cp_idle(struct radeon_mesa_cp *);
+/* Stops the CP, disables the PCI GART and frees its pages; on failure all
+ * DMA backing stays pinned. */
+int radeon_mesa_cp_destroy(struct radeon_mesa_cp *);
+#endif

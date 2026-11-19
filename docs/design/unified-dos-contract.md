@@ -67,6 +67,18 @@ and [fx-bc evidence](../validation/fx-bc-dos.md). The new fork sources still
 need a successful pinned rebuild/qualification outside this sandbox before
 image integration.
 
+**fx-gap61 amendment (2026-11-19, DOS-9).** The physical session now also
+has the user's private DOS drive, without a live handover and without
+changing the fork: before the orderly shutdown the VMM writes the merged
+drive (base plus journal) to a file of the owner's store and names its
+whole-disk sectors; the real-mode block driver `CIUKIDSK.SYS` serves it to
+the same unified kernel's local FAT code; at the next native read of that
+namespace the changed sectors become one journal commit. The statement above
+that there is no private-journal export is superseded for this file-level
+round trip; the V86/DPMI rules are unchanged. See
+[dos-program-properties](dos-program-properties.md#the-ciukidos-drive-in-ciukidos-mode-fx-gap61-g4-dos-9)
+and [fx-gap61-dosmode](../validation/fx-gap61-dosmode.md).
+
 
 One guest kernel binary, its DOS drivers and its shell run in the existing
 private V86/DPMI address space. The CiukiOS VMM remains a separately linked

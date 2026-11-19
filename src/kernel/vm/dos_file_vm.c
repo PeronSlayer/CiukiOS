@@ -629,7 +629,12 @@ bool dosvm_file_fast21(struct dosvm *v,struct dosvm_fast21 *q) {
      * translation's output check (dpmi_dos.c xl_range, fx-kfix-r7 P2-3). */
     if (q->ah==0x3f && !dos_unified_user_write(&r->unified,q->buffer,q->count)) return false;
     struct dfv2_fast f={.ah=q->ah,.al=q->al,.handle=q->handle,.buffer=q->buffer,.count=q->count,.offset=q->offset};
-    if (!dfv2_ifs_handle_fast(&r->ifs,&f)) return false;
+    /* fx-dosvideo r2 (vm_perf_ifs): each read's service time, served or
+     * declined to the kernel's own route. */
+    uint64_t begin=q->ah==0x3f ? dosvm_perf_stamp() : 0;
+    bool served=dfv2_ifs_handle_fast(&r->ifs,&f);
+    if (begin) { uint64_t end=dosvm_perf_stamp(); dosvm_cad_ifs(v,end>begin ? end-begin : 0,served ? f.result : 0,served); }
+    if (!served) return false;
     q->result=f.result;
     return true;
 }

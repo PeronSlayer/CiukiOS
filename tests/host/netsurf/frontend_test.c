@@ -1432,16 +1432,16 @@ static void exercise(void)
     input(CIUKI_INPUT_MOTION,0,100,200);drain();
     struct browser_widget_s *bw=fbtk_get_userpw(window_list->browser);
     bw->panx=bw->pany=bw->scrollx=bw->scrolly=0;
-    /* fx-browser2-ui: the wheel scrolls by easing, 3/8 of the distance left every 16 ms; a detent is
-     * three 100 px steps, the first one moves at once and the others add to the target */
+    /* fx-browser2-ui: the wheel scrolls by easing; a detent is three 100 px steps, the first one moves at
+     * once and the others add to the target. fx-nsresponsive round 2: eased by time (smooth.h). */
     input(CIUKI_INPUT_WHEEL,0,-3,0);drain();
-    assert(bw->pany==ciuki_smooth_step(100) && bw->smooth_active && bw->smooth_target==300);
+    assert(bw->pany==ciuki_smooth_offset(100,0) && bw->smooth_active && bw->smooth_target==300);
     for(unsigned i=0;i<60 && bw->smooth_active;i++) { nanosleep(&(struct timespec){0,17000000},NULL);schedule_run(); }
     assert(!bw->smooth_active && bw->scrolly+bw->pany==300);
     /* a second detent in the opposite direction while at rest returns by easing too */
     bw->pany=0;bw->scrolly=400;
     input(CIUKI_INPUT_WHEEL,0,2,0);drain();
-    assert(bw->pany==ciuki_smooth_step(-100) && bw->smooth_target==200);
+    assert(bw->pany==ciuki_smooth_offset(-100,0) && bw->smooth_target==200);
     for(unsigned i=0;i<60 && bw->smooth_active;i++) { nanosleep(&(struct timespec){0,17000000},NULL);schedule_run(); }
     assert(!bw->smooth_active && bw->scrolly+bw->pany==200);
     bw->pany=0;bw->scrolly=0;bw->smooth_active=false;

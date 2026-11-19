@@ -197,7 +197,7 @@ static int (*snapshot_io)(struct blkdev *,uint64_t,const void *,bool);
 static unsigned ifs_failure_logs,lazy_defer_logs[3];
 static char ifs_failure_log[256];
 void klog(const char *format_,...) {
-    if (strstr(format_,"action=migrate")) { va_list args; va_start(args,format_); vprintf(format_,args); va_end(args); puts(""); }
+    if (strstr(format_,"action=migrate") || strstr(format_,"dos-mode-drive")) { va_list args; va_start(args,format_); vprintf(format_,args); va_end(args); puts(""); }
     if (strstr(format_,"[dosvm] lazy-defer")) {
         char record[256]; va_list args; va_start(args,format_);
         vsnprintf(record,sizeof(record),format_,args); va_end(args);
@@ -803,9 +803,11 @@ static void desktop_store_tests(void)
 #include "snapshot_test.inc"
 #include "admission_test.inc"
 #include "rebase_test.inc"
+#include "dosmode_drive_test.inc"
 int main(int argc,char **argv) {
     setvbuf(stdout,0,_IOLBF,0);
     if (argc==2 && !strcmp(argv[1],"--rebase")) rebase_tests();
+    else if (argc==2 && !strcmp(argv[1],"--dos-mode-drive")) dos_mode_drive_tests();
     else if (argc==2 && !strcmp(argv[1],"--stores")) { store_tests(); partitioned_export_test(); profile_store_tests(); }
     else if (argc==2 && !strcmp(argv[1],"--obligation-marker")) obligation_coalesced_drain();
     else if (argc==2 && !strcmp(argv[1],"--obligation-delete")) obligation_unlink_retry();
@@ -817,6 +819,6 @@ int main(int argc,char **argv) {
     else if (argc==2 && !strcmp(argv[1],"--storage-commit")) { slow_commit_tests(); mirror_commit_test(); interrupted_mirror_tests(); storage_budget_test(); partitioned_provider_test(); }
     else if (argc==2 && !strcmp(argv[1],"--partitioned-provider")) partitioned_provider_test();
     else if (argc==2 && !strcmp(argv[1],"--large-managers")) large_manager_test();
-    else { rebase_tests(); crash_tests(); interrupted_journal_tests(); store_tests(); partitioned_export_test(); physical_cut_tests(false); physical_cut_tests(true); profile_store_tests(); desktop_store_tests(); durability_tests(); slow_commit_tests(); mirror_commit_test(); interrupted_mirror_tests(); storage_budget_test(); partitioned_provider_test(); large_manager_test(); copy_perf_tests(); snapshot_tests(); admission_tests(); }
+    else { rebase_tests(); crash_tests(); interrupted_journal_tests(); store_tests(); partitioned_export_test(); dos_mode_drive_tests(); physical_cut_tests(false); physical_cut_tests(true); profile_store_tests(); desktop_store_tests(); durability_tests(); slow_commit_tests(); mirror_commit_test(); interrupted_mirror_tests(); storage_budget_test(); partitioned_provider_test(); large_manager_test(); copy_perf_tests(); snapshot_tests(); admission_tests(); }
     assert(!fs_host_contig_live); fflush(stdout); return 0;
 }

@@ -802,6 +802,23 @@ msgstr "Spazio"
 msgid "Shift+"
 msgstr "Maiusc+"
 
+#: apps/dosbox/realmode.h
+msgid "Your CiukiDOS drive is not available in CiukiDOS mode, so the program cannot start."
+msgstr "L'unità CiukiDOS non è disponibile in modalità CiukiDOS, quindi il programma non può essere avviato."
+
+#: apps/dosbox/realmode.h
+msgid "Press a key to return to CiukiOS."
+msgstr "Premere un tasto per tornare a CiukiOS."
+
+#: apps/dosbox/realmode.h
+#, c-format
+msgid "%s is your CiukiDOS drive (drive C: in DOS windows). C: is this computer's disk."
+msgstr "%s è l'unità CiukiDOS (unità C: nelle finestre DOS). C: è il disco di questo computer."
+
+#: apps/dosbox/realmode.h
+msgid "Type EXIT to return to CiukiOS."
+msgstr "Digitare EXIT per tornare a CiukiOS."
+
 #: apps/dosbox/window.h
 msgid "Mark text"
 msgstr "Contrassegna testo"

@@ -347,7 +347,9 @@ class LocalTests(unittest.TestCase):
                         for line in completed.stderr.splitlines() if line.startswith("[netsurf] frame-bench kind=")]
                 kinds={}
                 for frame in frames:kinds.setdefault(frame["kind"],[]).append(frame)
-                self.assertEqual({k:len(v) for k,v in kinds.items()},{"first":1,"repaint":3,"scroll":12,"small":3,"page":1},completed.stderr)
+                self.assertEqual({k:len(v) for k,v in kinds.items()},{"first":1,"repaint":3,"scroll":12,"verify":1,"small":3,"page":1},completed.stderr)
+                # fx-nsresponsive round 2: the pans left what a repaint draws
+                self.assertEqual(int(kinds["verify"][0]["damage_px"]),0,kinds["verify"])
                 for line in completed.stderr.splitlines():
                     if line.startswith("[netsurf] frame-bench summary "):print(name,line,flush=True)
                 for frame in frames:

@@ -36,9 +36,26 @@ static unsigned memio(x86emu_t *e,u32 at,u32 *value,unsigned type)
     assert(at<=sizeof(memory) && size<=sizeof(memory)-at);
     if(kind==X86EMU_MEMIO_W)memcpy(memory+at,value,size);else{*value=0;memcpy(value,memory+at,size);}return 0;
 }
+/* fx-gap61 DOS-9: List of Lists with NUL -> CON -> (CIUKDSK unit) chain. */
+static int dos_drive_number=-1;
+static unsigned lists;
+static void device(unsigned at,unsigned next,unsigned attr,const char *name,int drive)
+{
+    memory[at]=(unsigned char)next;memory[at+1]=(unsigned char)(next>>8);
+    memory[at+2]=next==0xffff ? 0xff : 0x00;memory[at+3]=next==0xffff ? 0xff : 0x18;
+    memory[at+4]=(unsigned char)attr;memory[at+5]=(unsigned char)(attr>>8);
+    memcpy(memory+at+10,name,8);memory[at+18]=(unsigned char)drive;
+}
 static int interrupt(x86emu_t *e,u8 vector,unsigned type)
 {
     (void)type;assert(vector==0x21);
+    if(e->x86.R_AH==0x52){
+        lists++;
+        device(0x18022,0x100,0x8004,"NUL     ",0);
+        device(0x18100,dos_drive_number>=0 ? 0x200 : 0xffff,0x8013,"CON     ",0);
+        if(dos_drive_number>=0)device(0x18200,0xffff,0x0002,"\x01" "CIUKDSK",dos_drive_number);
+        e->x86.seg[R_ES_INDEX].sel=0x1800;e->x86.seg[R_ES_INDEX].base=0x18000;e->x86.R_BX=0;return 1;
+    }
     if(e->x86.R_AH==0x4a){e->x86.R_EFLG&=~1u;return 1;}
     if(e->x86.R_AH==0x0d){flushes++;return 1;}
     assert(e->x86.R_AX==0x4b00 && !execs && !flushes);execs++;
@@ -46,7 +63,8 @@ static int interrupt(x86emu_t *e,u8 vector,unsigned type)
     unsigned params=e->x86.R_ES_BASE+e->x86.R_BX;
     unsigned off=memory[params+2]|(unsigned)memory[params+3]<<8;
     unsigned seg=memory[params+4]|(unsigned)memory[params+5]<<8;
-    const char *tail=italian_shell ? " C:\\SYSTEM\\DOS\\IT\\ /E:4096 /K C:\\SYSTEM\\DOS\\AUTOEXEC.BAT" : " C:\\ /E:4096 /K C:\\SYSTEM\\DOS\\AUTOEXEC.BAT";
+    char tail[96];snprintf(tail,sizeof(tail),"%s%s",italian_shell ? " C:\\SYSTEM\\DOS\\IT\\ /E:4096 /K C:\\SYSTEM\\DOS\\AUTOEXEC.BAT" : " C:\\ /E:4096 /K C:\\SYSTEM\\DOS\\AUTOEXEC.BAT",
+                                dos_drive_number==3 ? " D:" : "");
     assert(memory[seg*16+off]==strlen(tail));
     assert(!memcmp(memory+seg*16+off+1,tail,strlen(tail)) && memory[seg*16+off+1+strlen(tail)]==13);
     if(fail_exec)e->x86.R_EFLG|=1u;else e->x86.R_EFLG&=~1u;return 1;
@@ -61,7 +79,8 @@ static void execute(const char *path,int shell,int failure)
     e->x86.R_EIP=0x100;e->x86.R_SP=0xfffe;e->x86.R_EFLG=0x202;e->max_instr=100000;
     flushes=execs=resets=0;fail_exec=(unsigned)failure;
     x86emu_set_memio_handler(e,memio);x86emu_set_intr_handler(e,interrupt);
-    x86emu_run(e,X86EMU_RUN_MAX_INSTR);assert(flushes==1 && execs==(unsigned)shell && resets==1);x86emu_done(e);
+    lists=0;
+    x86emu_run(e,X86EMU_RUN_MAX_INSTR);assert(flushes==1 && execs==(unsigned)shell && resets==1 && lists==(unsigned)shell);x86emu_done(e);
 }
 int main(int argc,char **argv)
 {
@@ -108,7 +127,62 @@ int main(int argc,char **argv)
     assert(!dosbox_real_selection(0));
     assert(!unlink(DOSBOX_REAL_DIR "/WIN.COM"));assert(dosbox_real_prepare("")<0);
     cfg=read_text(DOSBOX_REAL_SELECT);assert(!memcmp(cfg,"CDOSB0010DOSBOOT",16));free(cfg);
+    /* fx-gap61 DOS-9: the user's CiukiDOS drive (the DOS Box C:). */
+    {
+        assert(!dosbox_real_selection(0));
+        FILE *w=fopen(DOSBOX_REAL_DIR "/WIN.COM","wb");assert(w && fputs("fixture",w)>=0 && !fclose(w));
+        struct dosbox_real_drive drive={1,0x3e8,{0x33221100u,0x77665544u}};
+        struct dosbox_profile g;dosbox_profile_default(&g,"C:\\GAMES\\KEEN\\KEEN1.EXE /x");
+        strcpy(g.directory,"C:\\GAMES\\KEEN");assert(!dosbox_profile_save(&g));
+        assert(!dosbox_real_prepare_request("C:\\GAMES\\KEEN\\KEEN1.EXE /x",g.key,NULL,1,&drive));
+        cfg=read_text(DOSBOX_REAL_DIR "/CONFIG.SYS");bat=read_text(DOSBOX_REAL_DIR "/AUTOEXEC.BAT");
+        const char *device=strstr(cfg,"DEVICE=C:\\SYSTEM\\DOS\\CIUKIDSK.SYS 3E8 0011223344556677\r\n");
+        assert(device && device<strstr(cfg,"FILES=27") && device<strstr(cfg,"SHELL="));
+        assert(strstr(bat,"SET CIUKIDRV=%1\r\n"));
+        assert(strstr(bat,"PATH C:\\SYSTEM\\DOS;%PATH%\r\nIF \"%CIUKIDRV%\"==\"\" GOTO CIUKI_NODRIVE\r\n%CIUKIDRV%\r\n"
+                          "CD %CIUKIDRV%\\GAMES\\KEEN\r\nIF ERRORLEVEL 1 GOTO CIUKI_RETURN\r\n"
+                          "CALL %CIUKIDRV%\\GAMES\\KEEN\\KEEN1.EXE /x\r\nGOTO CIUKI_RETURN\r\n:CIUKI_NODRIVE\r\nECHO "));
+        assert(strstr(bat,"\r\nPAUSE >NUL\r\n:CIUKI_RETURN\r\nC:\\SYSTEM\\DOS\\WIN.COM\r\n"));
+        assert(strstr(bat,"SET CIUKIDRV=%1\r\n")<strstr(bat,"IF \"%CIUKIDRV%\""));
+        free(cfg);free(bat);
+        FILE *f=fopen(DOSBOX_REAL_SELECT,"rb");assert(f);unsigned char armed[512];assert(fread(armed,1,512,f)==512);assert(!fclose(f));
+        assert(!memcmp(armed,"CDOSB0011DOSBOOT",16));
+        /* The window's D: is this computer's C:; E: has no fixed letter. */
+        assert(!dosbox_real_prepare_request("D:\\TOOLS\\EDIT.EXE",NULL,"D:\\WORK",1,&drive));
+        bat=read_text(DOSBOX_REAL_DIR "/AUTOEXEC.BAT");
+        assert(strstr(bat,"C:\r\nCD C:\\WORK\r\nIF ERRORLEVEL 1 GOTO CIUKI_RETURN\r\nCALL C:\\TOOLS\\EDIT.EXE\r\n"));free(bat);
+        assert(!dosbox_real_selection(0));
+        assert(dosbox_real_prepare_request("E:\\SETUP.EXE",NULL,NULL,1,&drive)<0 && errno==EXDEV);
+        cfg=read_text(DOSBOX_REAL_SELECT);assert(!memcmp(cfg,"CDOSB0010DOSBOOT",16));free(cfg);
+        assert(dosbox_real_prepare_request("C:\\GAMES\\KEEN\\KEEN1.EXE /x",g.key,NULL,1,NULL)<0 && errno==ENXIO);
+        cfg=read_text(DOSBOX_REAL_SELECT);assert(!memcmp(cfg,"CDOSB0010DOSBOOT",16));free(cfg);
+        /* A program on this computer's C: keeps its physical paths; the
+         * session still has the CiukiDOS drive. */
+        assert(!dosbox_real_prepare_request("C:\\TOOLS\\TEST.EXE",NULL,"C:\\TOOLS",0,&drive));
+        cfg=read_text(DOSBOX_REAL_DIR "/CONFIG.SYS");bat=read_text(DOSBOX_REAL_DIR "/AUTOEXEC.BAT");
+        assert(strstr(cfg,"CIUKIDSK.SYS 3E8 0011223344556677") && strstr(bat,"SET CIUKIDRV=%1"));
+        assert(strstr(bat,"C:\r\nCD C:\\TOOLS\r\nIF ERRORLEVEL 1 GOTO CIUKI_RETURN\r\nCALL C:\\TOOLS\\TEST.EXE\r\n:CIUKI_RETURN") && !strstr(bat,"CIUKI_NODRIVE"));
+        free(cfg);free(bat);
+        /* Restart in CiukiDOS mode: the prompt opens on the CiukiDOS drive. */
+        assert(!dosbox_real_prepare_request("",NULL,NULL,0,&drive));
+        bat=read_text(DOSBOX_REAL_DIR "/AUTOEXEC.BAT");
+        const char *prompt=strstr(bat,"IF \"%CIUKIDRV%\"==\"\" GOTO CIUKI_PROMPT\r\nECHO %CIUKIDRV% is your CiukiDOS drive");
+        assert(prompt && strstr(prompt,"\r\nECHO Type EXIT to return to CiukiOS.\r\n%CIUKIDRV%\r\n:CIUKI_PROMPT\r\n"));
+        assert(strstr(bat,"CALL C:\\WINDOWS\\DOSSTART.BAT")<prompt && !strstr(bat,"WIN.COM"));free(bat);
+        /* Without the drive (no space): the session is the one before. */
+        assert(!dosbox_real_prepare_request("",NULL,NULL,0,NULL));
+        cfg=read_text(DOSBOX_REAL_DIR "/CONFIG.SYS");bat=read_text(DOSBOX_REAL_DIR "/AUTOEXEC.BAT");
+        assert(!strstr(cfg,"CIUKIDSK") && !strstr(bat,"CIUKIDRV"));free(cfg);free(bat);
+        /* ECHO text in code page 437, batch-safe. */
+        char echo[128]={0};struct dosbox_real_text t={echo,0,sizeof(echo)};
+        assert(!dr_echo(&t,"\xc3\xa8 l'unit\xc3\xa0 %s al 100% <ok> \xe2\x82\xac"));
+        assert(!strcmp(echo,"ECHO \x8a l'unit\x85 %CIUKIDRV% al 100%% ?ok? ?\r\n"));
+        assert(!dosbox_real_selection(0));
+        puts("PASS fx-gap61 CiukiDOS drive: CIUKIDSK.SYS line first, %1 drive, DOS-window C:/D: mapped, E: and a missing drive refused before arming, prompt on the drive, CP437 ECHO");
+    }
     execute(argv[1],1,0);execute(argv[1],1,1);execute(argv[2],0,0);
+    /* fx-gap61 DOS-9: CIUKIDSK.SYS as D: gives AUTOEXEC.BAT its %1. */
+    dos_drive_number=3;execute(argv[1],1,0);dos_drive_number=-1;
     /* fx-l10n: an Italian UI language boots country 039 and the Italian FreeCOM. */
     assert(!dosbox_real_selection(0));
     FILE *w=fopen(DOSBOX_REAL_DIR "/WIN.COM","wb");assert(w && fputs("fixture",w)>=0 && !fclose(w));
@@ -117,7 +191,7 @@ int main(int argc,char **argv)
     assert(strstr(cfg,"\r\nCOUNTRY=039\r\nSHELL=C:\\SYSTEM\\DOS\\REALDOS.COM /IT\r\n"));
     assert(strstr(bat,"SET COMSPEC=C:\\SYSTEM\\DOS\\IT\\COMMAND.COM\r\n"));free(cfg);free(bat);
     assert(!ciuki_intl_set_language("en"));assert(!dosbox_real_selection(0));
-    italian_shell=1;execute(argv[1],1,0);italian_shell=0;
+    italian_shell=1;execute(argv[1],1,0);dos_drive_number=3;execute(argv[1],1,0);dos_drive_number=-1;italian_shell=0;
     /* fx-layout L5: a native session. COMSPEC, SHELL and PATH stay on the
      * physical DOS anchor C:\\SYSTEM\\DOS; DOSSTART.BAT is looked up in the
      * Windows directory's physical backing folder, 8.3 components only. */

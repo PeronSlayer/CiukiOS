@@ -36,6 +36,7 @@ struct ciuki_browser_storage {
 struct ciuki_present_stats {
     uint64_t presents, messages, damage_px, compared_px, copied_px, refused;
     uint64_t scrolls;   /* fx-deskaccel round 3: DESK_SCROLL sends */
+    uint64_t scroll_px; /* fx-nsresponsive round 2: pixels those moved */
 };
 /* fx-deskaccel round 3: libnsfb pan copies (fb_pan's nsfb_plot_copy) of
  * one UI turn, replayed on the shared surface and sent as DESK_SCROLL. */
@@ -78,6 +79,7 @@ struct ciuki_browser_surface {
     struct ciuki_browser_scroll scrolls[CIUKI_BROWSER_SCROLLS];
     unsigned scroll_count;
     bool scroll_overflow;
+    bool in_copy;   /* fx-nsresponsive round 2: inside the pan copy (no update damage) */
 };
 int ciuki_browser_open(struct ciuki_browser_surface *,const struct ciuki_browser_ops *,int,int,int);
 void ciuki_browser_close(struct ciuki_browser_surface *);

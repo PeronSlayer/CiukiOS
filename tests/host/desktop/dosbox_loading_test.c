@@ -201,6 +201,7 @@ int ciuki_channel_send(int fd, const struct ciuki_message *m, uint32_t flags)
             assert(!memcmp(m->data+at+4,"C:\\GAMEDATA",strlen("C:\\GAMEDATA")));
         }
         if(scenario>=50 && scenario!=57)assert(!strcmp(p.profile_key,"C:\\LONG FOLDER\\GAME.EXE"));
+        if(scenario>=50)assert(!(p.flags&DESK_DOS_MODE_GUEST));   /* physical aliases, never DOS-window paths */
         dos_mode_flags=p.flags; snprintf(dos_mode_command,sizeof(dos_mode_command),"%s",p.argument);
     }
     if (p.opcode==DESK_DOS_POLICY && scenario>=43) {
@@ -267,9 +268,20 @@ int ciuki_channel_recv(int fd, struct ciuki_message *m, uint32_t flags)
     m->data[0] = DESK_SHELL_VERSION; m->sender_pid = 999;
     return (int)m->length;
 }
+static unsigned drive_exports,drive_discards;
 int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
 {
     assert(c->version == 1 && c->size == sizeof(*c));
+    if (op == CIUKI_DOSVM_DRIVE_EXPORT || op == CIUKI_DOSVM_DRIVE_ABSORB) {
+        struct ciuki_dosvm_drive_image *r=dosbox_drive_check_record;
+        assert((scenario==61 || scenario==62) && r && c->text.capacity==sizeof(*r) && r->version==1 && r->size==sizeof(*r) && !r->game);
+        if (op == CIUKI_DOSVM_DRIVE_EXPORT) {
+            drive_exports++; assert(!r->flags);
+            if (scenario==62) { errno=ENOSPC; return -1; }
+            r->header_lba=4096; r->disk_sectors=262144; r->runs=2; r->nonce[0]=7; return 0;
+        }
+        assert(r->flags==CIUKI_DOSVM_DRIVE_DISCARD); drive_discards++; return 0;
+    }
     /* fx-bc-dos2: PIF lookup along the private AUTOEXEC PATH; no private C: here. */
     if (op == CIUKI_DOSVM_PRIVATE_FILE) { assert(!c->id && !c->generation); errno = ENOENT; return -1; }
     if (op == CIUKI_DOSVM_IMAGE_QUERY) {
@@ -489,7 +501,18 @@ int main(int argc, char **argv)
     setvbuf(stdout,NULL,_IONBF,0);
     assert(argc == 2 || argc == 3); scenario = atoi(argv[1]);
     if (argc==3) { nonvideo=(unsigned)atoi(argv[2]); assert(nonvideo==1 || nonvideo==2); }
-    assert(scenario>=0 && scenario<=60);
+    assert(scenario>=0 && scenario<=62);
+    if (scenario==61 || scenario==62) {
+        /* fx-gap61 DOS-9: the area self-test's CiukiDOS drive check exports
+         * the user's drive (namespace 0) and drops the image; an export that
+         * fails (62: no space) is reported, nothing is dropped. */
+        char *check[]={"dosbox","--ciukidos-drive-check"};
+        int result=dosbox_main(2,check);
+        assert(result==(scenario==61 ? 0 : 1) && drive_exports==1 && drive_discards==(scenario==61 ? 1u : 0u));
+        assert(!vm_created && !surfaces && !dos_mode_requests);
+        printf("PASS fx-gap61 CiukiDOS drive check scenario=%d %s\n",scenario,scenario==61 ? "export then discard" : "export failure reported");
+        return 0;
+    }
     if (scenario==58) { shipped_full=1; scenario=33; }
     if (scenario==59 || scenario==60) {
         /* fx-dosfromwin: a program a Windows caller waits for. Windows 98
@@ -543,8 +566,8 @@ int main(int argc, char **argv)
             memset(window.profile.key,'K',96);window.profile.key[96]=0;
             memset(command,'A',41);memcpy(command,"C:\\",3);command[41]=0;
             memset(directory,'B',96);memcpy(directory,"C:\\",3);directory[96]=0;
-            assert(dos_mode_request(3,command,0,directory)==2 && !dos_mode_requests);
-            command[40]=0;assert(!dos_mode_request(3,command,0,directory));
+            assert(dos_mode_request(3,command,0,directory,0)==2 && !dos_mode_requests);
+            command[40]=0;assert(!dos_mode_request(3,command,0,directory,0));
         } else {
             if(scenario==54)request[10]=""; /* no known physical assignment */
             if(scenario==55)request[12]="C:\\DATA%TEMP%";
@@ -593,7 +616,9 @@ int main(int argc, char **argv)
         struct dosbox_profile stored; dosbox_profile_default(&stored,scenario==43 ? "" : "\\DOOM\\DOOM.EXE");
         assert(!dosbox_profile_load(&stored));   /* MS-DOS mode remembers no usage */
         (void)rmdir(DOSBOX_SETTINGS_DIR);
-        assert(dos_mode_requests==1 && dos_mode_flags==(scenario==44 ? 0 : DESK_DOS_MODE_WARN));
+        /* fx-gap61 DOS-9: a program typed in the window names DOS-window
+         * paths (GUEST); the empty prompt request names none. */
+        assert(dos_mode_requests==1 && dos_mode_flags==((scenario==44 ? 0 : DESK_DOS_MODE_WARN)|(scenario==43 ? 0 : DESK_DOS_MODE_GUEST)));
         assert(!strcmp(dos_mode_command,scenario==43 ? "" : "\\DOOM\\DOOM.EXE -config CIUKI.CFG"));
         assert(!surfaces && !phase && !closed && !vm_created && !presents && !dos_policies && !fs_calls);
         printf("PASS fx-dosmode scenario=%d physical restart requested, original profile preserved, no VM/window or exclusive-session substitute\n",scenario);

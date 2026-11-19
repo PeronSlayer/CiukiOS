@@ -9,6 +9,9 @@
 #define reg_enum_keys desktop_master_reg_enum_keys
 #define reg_enum_values desktop_master_reg_enum_values
 #define reg_export desktop_master_reg_export
+#define reg_export_as desktop_master_reg_export_as
+#define reg_file_kind desktop_master_reg_file_kind
+#define reg_import_creg desktop_master_reg_import_creg
 #define reg_fail desktop_master_reg_fail
 #define reg_file_read desktop_master_reg_file_read
 #define reg_file_write desktop_master_reg_file_write

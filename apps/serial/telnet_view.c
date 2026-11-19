@@ -5,6 +5,7 @@
  * scroll-back buffer and the mouse selection that Edit > Copy copies. */
 #include "telnet.h"
 #include "l10n.h"
+#include "terminal_select.h"
 #include "../libdeskui/internal.h"
 #include <errno.h>
 #include <stdio.h>
@@ -24,46 +25,8 @@ void telnet_use_font(struct telnet_app *a)
         (void)telnet_font_apply(&a->font, "", TELNET_FONT_DEFAULT_POINTS, 0);
     }
 }
-/* Selection: ordered endpoints in display lines (negative = history). */
-static void selection_bounds(const struct telnet_app *a, int *l0, int *c0, int *l1, int *c1)
-{
-    int al = a->sel_line0, ac = a->sel_col0, bl = a->sel_line1, bc = a->sel_col1;
-    if (bl < al || (bl == al && bc < ac)) { int t = al; al = bl; bl = t; t = ac; ac = bc; bc = t; }
-    *l0 = al; *c0 = ac; *l1 = bl; *c1 = bc;
-}
-static int selected(const struct telnet_app *a, int line, int col)
-{
-    if (!a->has_selection) return 0;
-    int l0, c0, l1, c1; selection_bounds(a, &l0, &c0, &l1, &c1);
-    if (line < l0 || line > l1) return 0;
-    if (line == l0 && col < c0) return 0;
-    if (line == l1 && col >= c1) return 0;
-    return 1;
-}
-static int line_text(const struct telnet_app *a, int line, char *out)
-{
-    if (line >= 0) { if (line >= SCREEN_ROWS) return -1; screen_row_text(&a->s.screen, line, out); return 0; }
-    return screen_history_text(&a->s.screen, (unsigned)(-line - 1), out) ? 0 : -1;
-}
-char *telnet_selection_text(const struct telnet_app *a)
-{
-    if (!a->has_selection) return NULL;
-    int l0, c0, l1, c1; selection_bounds(a, &l0, &c0, &l1, &c1);
-    if (l0 == l1 && c0 == c1) return NULL;
-    size_t cap = (size_t)(l1 - l0 + 1) * (SCREEN_COLS + 2) + 1, n = 0;
-    char *text = malloc(cap); if (!text) return NULL;
-    for (int line = l0; line <= l1; line++) {
-        char row[SCREEN_COLS + 1] = "";
-        if (line_text(a, line, row)) row[0] = 0;
-        int from = line == l0 ? c0 : 0, to = line == l1 ? c1 : SCREEN_COLS, length = (int)strlen(row);
-        if (to > length) to = length;
-        if (from < to) { memcpy(text + n, row + from, (size_t)(to - from)); n += (size_t)(to - from); }
-        if (line != l1) { text[n++] = '\r'; text[n++] = '\n'; }
-    }
-    text[n] = 0; return text;
-}
 static void clear_selection(struct telnet_app *a)
-{ if (a->has_selection || a->selecting) { a->has_selection = a->selecting = 0; du_invalidate(a->ui, telnet_grid_box(a)); } }
+{ if (a->sel.active) { screen_select_clear(&a->sel); du_invalidate(a->ui, telnet_grid_box(a)); } }
 static void status(struct telnet_app *a)
 {
     const struct telnet_session *s = &a->s; char text[256];
@@ -88,7 +51,7 @@ static void sync_menu(struct telnet_app *a)
         snprintf(a->recent_labels[i], sizeof(a->recent_labels[i]), "&%d %s", i + 1, host);
         a->connect_items[4 + i].label = a->recent_labels[i]; a->connect_items[4 + i].flags = s->state == TELNET_IDLE ? 0 : DU_ITEM_DISABLED;
     }
-    a->edit_items[0].flags = a->has_selection && (a->sel_line0 != a->sel_line1 || a->sel_col0 != a->sel_col1) ? 0 : DU_ITEM_DISABLED;   /* Copy needs a selection */
+    a->edit_items[0].flags = a->sel.active ? 0 : DU_ITEM_DISABLED;   /* Copy needs a selection, as Windows 98 Telnet */
     a->edit_items[1].flags = s->state == TELNET_ONLINE ? 0 : DU_ITEM_DISABLED;
     a->terminal_items[0].flags = s->log ? DU_ITEM_DISABLED : 0; a->terminal_items[1].flags = s->log ? 0 : DU_ITEM_DISABLED;
 }
@@ -116,9 +79,10 @@ void telnet_paint(struct du_ui *u, void *user)
         for (int x = 0; x < SCREEN_COLS; x++) {
             uint32_t ink, paper; screen_cell_colors(&cells[x], ink_default, paper_default, &ink, &paper);
             if (cells[x].attr & SCREEN_BOLD && (cells[x].color & 15) == 15) ink = 0x000080u;
-            if (selected(a, source, x)) { uint32_t t = ink; ink = paper; paper = t; }   /* a selection shows inverted, as in a console window */
+            int hot = a->sel.active && screen_selected(&a->sel, screen_view_line(s, back, y), (unsigned)x);
+            if (hot) { paper = 0x000080u; ink = 0xffffffu; }   /* the highlight */
             struct du_rect cell = {box.x + x * a->font.cell_w, box.y + y * a->font.cell_h, a->font.cell_w, a->font.cell_h};
-            if (paper != paper_default) du_fill(&c, cell, paper);
+            if (paper != paper_default || hot) du_fill(&c, cell, paper);
             if ((cells[x].attr & SCREEN_BLINK) && a->s.prefs.blink && (u->now / 500000000ull) % 2) continue;
             if (cells[x].ch != ' ') telnet_font_draw(&a->font, &c, cell.x, cell.y, cells[x].ch, ink);
             if (cells[x].attr & SCREEN_UNDERLINE) du_fill(&c, (struct du_rect){cell.x, cell.y + a->font.cell_h - 2, a->font.cell_w, 1}, ink);
@@ -132,7 +96,8 @@ static const struct du_menu_item connect_template[8] = {
     {NC_("menu:telnet-connect", "&Remote System..."), TV_CONNECT, 0, 0, 0}, {NC_("menu:telnet-connect", "&Disconnect"), TV_DISCONNECT, 0, 0, DU_ITEM_DISABLED},
     {NC_("menu:telnet-connect", "E&xit"), TV_EXIT, DU_KEY_F4, DU_ALT, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
     {"", TV_RECENT0, 0, 0, DU_ITEM_SEPARATOR}, {"", TV_RECENT1, 0, 0, DU_ITEM_SEPARATOR}, {"", TV_RECENT2, 0, 0, DU_ITEM_SEPARATOR}, {"", TV_RECENT3, 0, 0, DU_ITEM_SEPARATOR}};
-static const struct du_menu_item edit_template[2] = {{NC_("menu:telnet-edit", "&Copy"), TV_COPY, 0, 0, 0}, {NC_("menu:telnet-edit", "&Paste"), TV_PASTE, 0, 0, DU_ITEM_DISABLED}};
+static const struct du_menu_item edit_template[3] = {{NC_("menu:telnet-edit", "&Copy"), TV_COPY, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:telnet-edit", "&Paste"), TV_PASTE, 0, 0, DU_ITEM_DISABLED},
+    {NC_("menu:telnet-edit", "Select &All"), TV_SELECT_ALL, 0, 0, 0}};
 static const struct du_menu_item terminal_template[3] = {
     {NC_("menu:telnet-terminal", "&Start Logging..."), TV_LOG_START, 0, 0, 0}, {NC_("menu:telnet-terminal", "S&top Logging"), TV_LOG_STOP, 0, 0, DU_ITEM_DISABLED},
     {NC_("menu:telnet-terminal", "&Preferences..."), TV_PREFERENCES, 0, 0, 0}};
@@ -150,9 +115,9 @@ void telnet_attach(struct telnet_app *a, struct du_ui *u)
     a->ui = u; u->event = telnet_event; u->user = a; u->paint = telnet_paint; u->text_caret=telnet_caret; u->layout = telnet_layout;
     memcpy(a->connect_items, connect_template, sizeof(connect_template)); memcpy(a->edit_items, edit_template, sizeof(edit_template));
     memcpy(a->terminal_items, terminal_template, sizeof(terminal_template)); memcpy(a->help_items, help_template, sizeof(help_template));
-    translate_items(a->connect_items, 3, "menu:telnet-connect"); translate_items(a->edit_items, 2, "menu:telnet-edit");
+    translate_items(a->connect_items, 3, "menu:telnet-connect"); translate_items(a->edit_items, 3, "menu:telnet-edit");
     translate_items(a->terminal_items, 3, "menu:telnet-terminal"); translate_items(a->help_items, 1, "menu:telnet-help");
-    a->menus[0] = (struct du_menu){C_("menu:telnet-bar", "&Connect"), a->connect_items, 8}; a->menus[1] = (struct du_menu){C_("menu:telnet-bar", "&Edit"), a->edit_items, 2};
+    a->menus[0] = (struct du_menu){C_("menu:telnet-bar", "&Connect"), a->connect_items, 8}; a->menus[1] = (struct du_menu){C_("menu:telnet-bar", "&Edit"), a->edit_items, 3};
     a->menus[2] = (struct du_menu){C_("menu:telnet-bar", "&Terminal"), a->terminal_items, 3}; a->menus[3] = (struct du_menu){C_("menu:telnet-bar", "&Help"), a->help_items, 1};
     u->menus = a->menus; u->menu_count = 4;
     struct du_widget *w = du_add(u, DU_CANVAS, TV_CANVAS, telnet_grid_box(a), ""); w->accepts_tab = 1; w->wheel_events = 1;
@@ -178,7 +143,7 @@ void telnet_tick(struct telnet_app *a)
     }
     a->text_blink_phase=phase;
     if (state != a->s.state && a->s.state == TELNET_ONLINE && a->prefs_path[0]) (void)telnet_prefs_save(&a->s.prefs, a->prefs_path);   /* the recent list */
-    if (a->s.received != before_rx && a->has_selection && !a->selecting) clear_selection(a);   /* new output moves the lines */
+    if (a->s.received != before_rx && a->sel.active) screen_select_clear(&a->sel);   /* new output moves the lines under the selection */
     if (a->s.received + a->s.sent != before || state != a->s.state) du_invalidate(a->ui, telnet_grid_box(a));
     sync_menu(a); status(a);
 }
@@ -299,33 +264,15 @@ static int connect_accept(struct du_ui *ui, int button, void *ctx)
     if (e) { snprintf(a->s.message, sizeof(a->s.message), "%s", e == -EINVAL ? _("Type a host name.") : ciuki_strerror(-e)); return e == -EINVAL; }
     return 0;
 }
-static void copy_selection(struct telnet_app *a)
-{
-    char *text = telnet_selection_text(a); if (!text) return;   /* Edit > Copy copies the selected text (Telnet Help) */
-    du_clipboard_set(text); free(text);
-}
-static int cell_at(const struct telnet_app *a, int x, int y, int *line, int *col)
-{
-    struct du_rect b = telnet_grid_box(a);
-    int cx = (x - b.x + a->font.cell_w / 2) / a->font.cell_w, cy = (y - b.y) / a->font.cell_h;
-    if (cx < 0) cx = 0; if (cx > SCREEN_COLS) cx = SCREEN_COLS;
-    if (cy < 0) cy = 0; if (cy >= SCREEN_ROWS) cy = SCREEN_ROWS - 1;
-    *line = cy - a->s.scroll_back; *col = cx; return 0;
-}
 void telnet_event(struct du_ui *u, const struct du_event *e, void *user)
 {
     struct telnet_app *a = user; struct telnet_session *s = &a->s;
     switch (e->type) {
     case DU_EV_TICK: if (e->id == TV_TIMER) telnet_tick(a); return;
     case DU_EV_POINTER:
-        if (e->id == TV_CANVAS && (e->index == DU_POINTER_DOWN || e->index == DU_POINTER_MOVE || e->index == DU_POINTER_UP) && e->key == 1) {
-            int line, col; cell_at(a, e->x, e->y, &line, &col);
-            if (e->index == DU_POINTER_DOWN) { a->selecting = 1; a->has_selection = 1; a->sel_line0 = a->sel_line1 = line; a->sel_col0 = a->sel_col1 = col; }
-            else if (a->selecting) { a->sel_line1 = line; a->sel_col1 = col; if (e->index == DU_POINTER_UP) a->selecting = 0; }
-            if (!a->selecting && a->sel_line0 == a->sel_line1 && a->sel_col0 == a->sel_col1) a->has_selection = 0;   /* a click clears it */
+        if (e->id == TV_CANVAS && terminal_select_pointer(&a->sel, &s->screen, s->scroll_back, telnet_grid_box(a), a->font.cell_w, a->font.cell_h, e)) {
             sync_menu(a); du_invalidate(u, telnet_grid_box(a)); return;
         }
-        if (e->id == TV_CANVAS && e->index == DU_POINTER_CANCEL) { a->selecting = 0; return; }
         if (e->id == TV_CANVAS && e->index == DU_POINTER_WHEEL) {
             s->scroll_back += e->x * 3; if (s->scroll_back < 0) s->scroll_back = 0;
             if (s->scroll_back > (int)s->screen.history_count) s->scroll_back = (int)s->screen.history_count;
@@ -356,7 +303,8 @@ void telnet_event(struct du_ui *u, const struct du_event *e, void *user)
             break; }
         case TV_DISCONNECT: telnet_disconnect(s); break;
         case TV_EXIT: if (a->quit) a->quit(a->host); break;
-        case TV_COPY: copy_selection(a); break;
+        case TV_COPY: if (terminal_select_copy(&s->screen, &a->sel)) snprintf(s->message, sizeof(s->message), "%s", _("Select the text to copy first.")); break;
+        case TV_SELECT_ALL: screen_select_all(&a->sel, &s->screen); break;
         case TV_PASTE: { const char *text = du_clipboard_get(); if (text) telnet_send_text(s, text, strlen(text)); break; }
         case TV_LOG_START:
             if (du_file_dialog(u, TV_D_LOG, 1, _("Open Log File"), a->documents, "telnet.log", du_posix_lister, NULL)) snprintf(s->message, sizeof(s->message), "%s", _("Not enough memory."));   /* l10n-ignore: default file name */

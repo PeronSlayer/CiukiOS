@@ -44,7 +44,7 @@ int main(void) {
     setbuf(stdout,NULL);
     hw.vram=malloc(0x1000000);assert(hw.vram);memset(hw.vram,0x7d,0x1000000);hw.module=0x40;
     struct sis_engine engine={.generation=SIS_300,.active=true,.cpu_safe=true,
-        .io={NULL,read_io,write_io,index_read,index_write,now,drain},
+        .io={NULL,read_io,write_io,index_read,index_write,now,drain,NULL},
         .fb={.present=true,.mapped=hw.vram,.red_size=8,.red_pos=16,.green_size=8,.green_pos=8,.blue_size=8,.generation=42,.width=640,.height=480,.bpp=32,.pitch=2560,.size=640*480*4}};
     struct sis3d_device device={.engine=&engine,.heap={0x100000,0xf00000},.generation=42,
         .mode_width=640,.mode_height=480,.qualified=true,.minimum_passed=true,.fullsize_qualified=true,.perspective_qualified=true,

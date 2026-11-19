@@ -4,11 +4,16 @@
  * A hostile deflate stream cannot grow an allocation past one MiB.
  * These allocators have no global state and work on concurrent callers. */
 #define FI_PNG_BYTES (1u << 20)
+/* A freestanding includer (the Win32 USER DLL) defines ICONPNG_EXTERNAL_ALLOC
+ * and supplies icon_png_malloc/realloc/free itself. */
+#ifndef ICONPNG_EXTERNAL_ALLOC
 static void *icon_png_malloc(size_t n) { return n <= FI_PNG_BYTES ? malloc(n) : NULL; }
 static void *icon_png_realloc(void *p, size_t n) { return n <= FI_PNG_BYTES ? realloc(p, n) : NULL; }
+static void icon_png_free(void *p) { free(p); }
+#endif
 #define STBI_MALLOC(n) icon_png_malloc(n)
 #define STBI_REALLOC(p,n) icon_png_realloc(p,n)
-#define STBI_FREE(p) free(p)
+#define STBI_FREE(p) icon_png_free(p)
 #define STBI_ONLY_PNG
 #define STBI_NO_STDIO
 #define STBI_NO_LINEAR
@@ -54,16 +59,16 @@ int du_iconx_png(struct iconx *x, uint32_t at, uint32_t bytes, unsigned size, ui
 {
     if (!out || !size || size > ICONX_SIZE_MAX || bytes > FI_PNG_BYTES ||
         at > x->limit || bytes > x->limit - at) return ICONX_EFORMAT;
-    uint8_t *data = malloc(bytes);
+    uint8_t *data = icon_png_malloc(bytes);
     if (!data) return ICONX_ELIMIT;
-    if (iconx_read(x, at, data, bytes)) { free(data); return ICONX_EIO; }
+    if (iconx_read(x, at, data, bytes)) { icon_png_free(data); return ICONX_EIO; }
     int w = 0, h = 0, channels = 0;
     if (!stbi_info_from_memory(data, (int)bytes, &w, &h, &channels) ||
         w <= 0 || h <= 0 || w > (int)ICONX_SIZE_MAX || h > (int)ICONX_SIZE_MAX) {
-        free(data); return ICONX_EFORMAT;
+        icon_png_free(data); return ICONX_EFORMAT;
     }
     uint8_t *rgba = stbi_load_from_memory(data, (int)bytes, &w, &h, &channels, 4);
-    free(data);
+    icon_png_free(data);
     if (!rgba) return ICONX_EFORMAT;
     /* The same alpha-weighted integer area filter as iconx's DIB path. */
     uint32_t total = (unsigned)w * (unsigned)h;

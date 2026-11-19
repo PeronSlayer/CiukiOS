@@ -1,0 +1,259 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-gap61 (G5): the hardware side of the Linux v4.4 DRI1 radeon module.
+ * The original radeon_driver_load / firstopen / master_create / driver_open,
+ * SETPARAM NEW_MEMMAP and radeon_cp_init (PCI GART forced as the DDX's
+ * ForcePCIMode, microcode from linux-firmware) run on the existing owner's
+ * MMIO with one private coherent GART allocation. Submissions replay the
+ * verifier's completed staging ring with the original ring macros and wait
+ * with the original radeon_do_cp_idle; the CP runs only for the duration of
+ * a submission (radeon_do_cp_start/stop), because the shared 2D owner
+ * requires CP_CSQ_CNTL zero for its own drawing. Teardown is the original
+ * radeon_driver_lastclose path; registers Linux leaves changed and the
+ * desktop relies on (AGP aperture, surfaces, bus master) are restored. */
+#include "port.h"
+#include "radeon_cp.c"
+
+struct radeon_mesa_cp {
+    struct radeon_mesa_io io;
+    struct radeon_mesa_chip chip;
+    struct ciuki_radeon_port port;
+    struct drm_device dev;
+    struct drm_master master;
+    struct drm_file file;
+    struct pci_dev pci;
+    struct drm_device_dma dma;
+    struct drm_sg_mem sg;
+    struct page pages[CIUKI_RADEON_GART_PAGES];
+    struct page *pagelist[CIUKI_RADEON_GART_PAGES];
+    dma_addr_t busaddr[CIUKI_RADEON_GART_PAGES];
+    unsigned char *gart;
+    uint32_t gart_bus;
+    /* Registers Linux changes and does not restore. */
+    uint32_t saved_agp_location, saved_agp_command, saved_bus_cntl, saved_gen_int_cntl;
+    uint32_t saved_surface[RADEON_MAX_SURFACES][3];
+    int saved, loaded, mastered, opened, initialized, broken;
+};
+
+/* radeon_cp_init_microcode's family to firmware mapping (R100/R200 rows). */
+static int chip_class(const struct radeon_mesa_chip *chip)
+{
+    switch (chip->family) {
+    case CHIP_R100: case CHIP_RV100: case CHIP_RV200: case CHIP_RS100: case CHIP_RS200:
+        return 1;
+    case CHIP_R200: case CHIP_RV250: case CHIP_RV280: case CHIP_RS300:
+        return 2;
+    default:
+        return 0;
+    }
+}
+
+static const char *firmware_name(const struct radeon_mesa_chip *chip)
+{
+    return chip_class(chip) == 1 ? FIRMWARE_R100 : chip_class(chip) == 2 ? FIRMWARE_R200 : NULL;
+}
+
+struct radeon_mesa_cp *radeon_mesa_cp_create(const struct radeon_mesa_io *io, const struct radeon_mesa_chip *chip,
+                                             const void *firmware, size_t bytes)
+{
+    if (!io || !io->alloc || !io->free || !io->read || !io->write || !io->write8 || !io->delay_us ||
+        !io->dma_alloc || !io->dma_free || !io->barrier || !chip || !firmware_name(chip) ||
+        !firmware || !bytes || (bytes & 7u) || bytes > 65536 || (chip->flags & RADEON_FAMILY_MASK) ||
+        (chip->flags & (RADEON_IS_IGPGART | RADEON_IS_PCIE | RADEON_IS_AGP)) ||
+        (!!chip->r200) != (chip_class(chip) == 2)) return NULL;
+    struct radeon_mesa_cp *c = io->alloc(io->ctx, sizeof(*c));
+    if (!c) return NULL;
+    memset(c, 0, sizeof(*c));
+    c->io = *io;
+    c->chip = *chip;
+    c->port = (struct ciuki_radeon_port){.io = &c->io, .ctx = io->ctx, .alloc = io->alloc, .free = io->free,
+        .firmware = {.size = bytes, .data = firmware}, .firmware_name = firmware_name(chip)};
+    c->gart = io->dma_alloc(io->ctx, RADEON_MESA_GART_BYTES, &c->gart_bus);
+    if (!c->gart || !c->gart_bus || (c->gart_bus & (PAGE_SIZE - 1)) ||
+        c->gart_bus > 0xffffffffu - RADEON_MESA_GART_BYTES) {
+        if (c->gart) io->dma_free(io->ctx, c->gart, RADEON_MESA_GART_BYTES, c->gart_bus);
+        io->free(io->ctx, c);
+        return NULL;
+    }
+    memset(c->gart, 0, RADEON_MESA_GART_BYTES);
+    c->sg = (struct drm_sg_mem){.virtual = c->gart, .pages = (int)CIUKI_RADEON_GART_PAGES,
+        .pagelist = c->pagelist, .busaddr = c->busaddr};
+    for (unsigned i = 0; i < CIUKI_RADEON_GART_PAGES; i++) {
+        c->pages[i].phys = c->gart_bus + i * PAGE_SIZE;
+        c->pagelist[i] = &c->pages[i];
+    }
+    c->dev = (struct drm_device){.sg = &c->sg, .pdev = &c->pci, .dma = &c->dma, .master = &c->master, .port = &c->port};
+    c->pci = (struct pci_dev){.vendor = 0x1002, .device = (unsigned short)chip->pci_id};
+    c->file.master = &c->master;
+    return c;
+}
+
+static void save_registers(struct radeon_mesa_cp *c)
+{
+    const struct radeon_mesa_io *io = &c->io;
+    c->saved_agp_location = io->read(io->ctx, RADEON_MC_AGP_LOCATION);
+    c->saved_agp_command = io->read(io->ctx, RADEON_AGP_COMMAND);
+    c->saved_bus_cntl = io->read(io->ctx, RADEON_BUS_CNTL);
+    c->saved_gen_int_cntl = io->read(io->ctx, RADEON_GEN_INT_CNTL);
+    for (unsigned i = 0; i < RADEON_MAX_SURFACES; i++) {
+        c->saved_surface[i][0] = io->read(io->ctx, RADEON_SURFACE0_INFO + 16 * i);
+        c->saved_surface[i][1] = io->read(io->ctx, RADEON_SURFACE0_LOWER_BOUND + 16 * i);
+        c->saved_surface[i][2] = io->read(io->ctx, RADEON_SURFACE0_UPPER_BOUND + 16 * i);
+    }
+    c->saved = 1;
+}
+
+static void restore_registers(struct radeon_mesa_cp *c)
+{
+    const struct radeon_mesa_io *io = &c->io;
+    if (!c->saved) return;
+    for (unsigned i = 0; i < RADEON_MAX_SURFACES; i++) {
+        io->write(io->ctx, RADEON_SURFACE0_INFO + 16 * i, c->saved_surface[i][0]);
+        io->write(io->ctx, RADEON_SURFACE0_LOWER_BOUND + 16 * i, c->saved_surface[i][1]);
+        io->write(io->ctx, RADEON_SURFACE0_UPPER_BOUND + 16 * i, c->saved_surface[i][2]);
+    }
+    io->write(io->ctx, RADEON_MC_AGP_LOCATION, c->saved_agp_location);
+    io->write(io->ctx, RADEON_AGP_COMMAND, c->saved_agp_command);
+    io->write(io->ctx, RADEON_GEN_INT_CNTL, c->saved_gen_int_cntl);
+    io->write(io->ctx, RADEON_BUS_CNTL, c->saved_bus_cntl);
+    c->saved = 0;
+}
+
+int radeon_mesa_cp_begin(struct radeon_mesa_cp *c)
+{
+    if (!c || c->loaded || c->broken) return -EINVAL;
+    struct drm_device *dev = &c->dev;
+    uintptr_t ring = (uintptr_t)c->gart, rptr = (uintptr_t)(c->gart + RADEON_MESA_RPTR_OFFSET);
+    uintptr_t buffers = (uintptr_t)(c->gart + RADEON_MESA_BUFFERS_OFFSET);
+    int e = 0;
+    ciuki_radeon_enter(&c->port);
+    save_registers(c);
+    if (!ciuki_radeon_map(&c->port, ring, RADEON_MESA_RING_BYTES, _DRM_SCATTER_GATHER, NULL) ||
+        !ciuki_radeon_map(&c->port, rptr, PAGE_SIZE, _DRM_SCATTER_GATHER, NULL) ||
+        !ciuki_radeon_map(&c->port, buffers, RADEON_MESA_BUFFERS * RADEON_MESA_BUFFER_BYTES,
+                          _DRM_SCATTER_GATHER, NULL)) e = -ENOMEM;
+    if (!e) { e = radeon_driver_load(dev, (c->chip.family & RADEON_FAMILY_MASK) | (c->chip.flags & RADEON_FLAGS_MASK)); c->loaded = !!dev->dev_private; }
+    if (!e) e = radeon_driver_firstopen(dev);
+    if (!e) { e = radeon_master_create(dev, &c->master); c->mastered = !e; }
+    if (!e) { e = radeon_driver_open(dev, &c->file); c->opened = !e; }
+    if (!e) {
+        drm_radeon_setparam_t memmap = {.param = RADEON_SETPARAM_NEW_MEMMAP, .value = 1};
+        e = ciuki_radeon_setparam(dev, &memmap, &c->file);
+    }
+    if (!e) {
+        /* Buffers and pitches never reach hardware from this instance: the
+         * verifier's instance emits every drawing command. */
+        drm_radeon_init_t init = {.func = c->chip.r200 ? RADEON_INIT_R200_CP : RADEON_INIT_CP,
+            .sarea_priv_offset = sizeof(struct drm_sarea), .is_pci = 1, .cp_mode = RADEON_CSQ_PRIBM_INDBM,
+            .gart_size = RADEON_MESA_GART_BYTES, .ring_size = RADEON_MESA_RING_BYTES, .usec_timeout = 10000,
+            .fb_bpp = 32, .depth_bpp = 32, .ring_offset = ring, .ring_rptr_offset = rptr,
+            .buffers_offset = buffers, .gart_textures_offset = 0};
+        e = radeon_cp_init(dev, &init, &c->file);
+        c->initialized = !e;
+    }
+    if (!e && c->port.fault) e = -EFAULT;
+    ciuki_radeon_leave();
+    if (e) c->broken = 1;
+    return e;
+}
+
+/* GPU address of the GART start: the verifier derives the same value from
+ * the same memory-controller registers (radeon_do_init_cp, new memmap). */
+static drm_radeon_private_t *private(struct radeon_mesa_cp *c)
+{
+    return c && c->initialized && !c->broken ? c->dev.dev_private : NULL;
+}
+
+int radeon_mesa_cp_gart_write(struct radeon_mesa_cp *c, uint32_t at, const void *data, uint32_t bytes)
+{
+    if (!private(c) || (bytes && !data) || at > RADEON_MESA_HEAP_BYTES || bytes > RADEON_MESA_HEAP_BYTES - at)
+        return -EINVAL;
+    /* Synchronous transport: the CP is stopped and idle between calls. */
+    memcpy(c->gart + RADEON_MESA_HEAP_OFFSET + at, data, bytes);
+    c->io.barrier(c->io.ctx);
+    return 0;
+}
+
+int radeon_mesa_cp_idle(struct radeon_mesa_cp *c)
+{
+    drm_radeon_private_t *dev_priv = private(c);
+    if (!dev_priv) return -ENODEV;
+    ciuki_radeon_enter(&c->port);
+    int e = radeon_do_wait_for_idle(dev_priv);
+    ciuki_radeon_leave();
+    if (e) c->broken = 1;
+    return e;
+}
+
+int radeon_mesa_cp_submit(struct radeon_mesa_cp *c, const uint32_t *words, unsigned n,
+                          const struct radeon_mesa_dma *dma, unsigned ndma)
+{
+    drm_radeon_private_t *dev_priv = private(c);
+    if (!dev_priv || (n && !words) || n > RADEON_MESA_STAGING_BYTES / 4 || ndma > RADEON_MESA_BUFFERS ||
+        (ndma && !dma)) return -EINVAL;
+    for (unsigned i = 0; i < ndma; i++) {
+        const struct radeon_mesa_dma *d = &dma[i];
+        if (!d->data || d->offset < RADEON_MESA_BUFFERS_OFFSET || d->bytes > RADEON_MESA_BUFFER_BYTES ||
+            d->offset - RADEON_MESA_BUFFERS_OFFSET > RADEON_MESA_BUFFERS * RADEON_MESA_BUFFER_BYTES - d->bytes)
+            return -EINVAL;
+    }
+    for (unsigned i = 0; i < ndma; i++) memcpy(c->gart + dma[i].offset, dma[i].data, dma[i].bytes);
+    c->io.barrier(c->io.ctx);
+    ciuki_radeon_enter(&c->port);
+    radeon_do_cp_start(dev_priv);
+    /* Replay in slices of a quarter ring; BEGIN_RING waits for the CP to
+     * free space with the original radeon_wait_ring. */
+    unsigned chunk = (RADEON_MESA_RING_BYTES / 4) / 4;
+    for (unsigned done = 0; done < n;) {
+        unsigned k = n - done < chunk ? n - done : chunk;
+        RING_LOCALS;
+        BEGIN_RING(k);
+        OUT_RING_TABLE(words + done, k);
+        ADVANCE_RING();
+        COMMIT_RING();
+        done += k;
+    }
+    int e = radeon_do_cp_idle(dev_priv);
+    if (!e && c->port.fault) e = -EFAULT;
+    /* A CP that did not prove idle keeps running and owns its pages: the
+     * owner quarantines and nothing is freed (radeon_mesa_cp_destroy). */
+    if (!e) radeon_do_cp_stop(dev_priv);
+    ciuki_radeon_leave();
+    if (e) c->broken = 1;
+    return e;
+}
+
+int radeon_mesa_cp_destroy(struct radeon_mesa_cp *c)
+{
+    if (!c) return 0;
+    if (c->broken && c->initialized) return -EIO;
+    struct drm_device *dev = &c->dev;
+    ciuki_radeon_enter(&c->port);
+    if (c->opened) {
+        radeon_driver_preclose(dev, &c->file);
+        radeon_driver_postclose(dev, &c->file);
+        c->opened = 0;
+    }
+    if (c->initialized) {
+        drm_radeon_private_t *dev_priv = dev->dev_private;
+        if (dev_priv->cp_running) {
+            int e = radeon_do_cp_idle(dev_priv);
+            if (e) { ciuki_radeon_leave(); c->broken = 1; return e; }
+        }
+        /* Original lastclose: stop, engine reset, interrupts and surfaces
+         * off, heap takedown, PCI GART off and its table freed. */
+        radeon_driver_lastclose(dev);
+        c->initialized = 0;
+    }
+    if (c->mastered) { radeon_master_destroy(dev, &c->master); c->mastered = 0; }
+    if (c->loaded) { radeon_driver_unload(dev); c->loaded = 0; }
+    for (unsigned i = 0; i < c->port.nmaps; i++)
+        if (c->port.maps[i].type == _DRM_SHM && c->port.maps[i].handle) {
+            ciuki_radeon_kfree(c->port.maps[i].handle);
+            c->port.maps[i].handle = NULL;
+        }
+    restore_registers(c);
+    ciuki_radeon_leave();
+    c->io.dma_free(c->io.ctx, c->gart, RADEON_MESA_GART_BYTES, c->gart_bus);
+    c->io.free(c->io.ctx, c);
+    return 0;
+}

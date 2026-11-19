@@ -455,6 +455,11 @@ _Static_assert(sizeof(((struct ciuki_font_classification *)0)->panose)==10,"font
 _Static_assert(__builtin_offsetof(struct ciuki_font_classification,family_class)==10,"font classification.family_class");
 _Static_assert(__builtin_offsetof(struct ciuki_font_classification,weight)==12,"font classification.weight");
 _Static_assert(__builtin_offsetof(struct ciuki_font_classification,selection)==14,"font classification.selection");
+/* fx-nsresponsive round 2: 512 cached glyph bitmaps per face (was 128: four
+ * subpixel phases of one size of Latin text did not fit); the byte cap of
+ * the cache is unchanged. */
+_Static_assert(CIUKI_FONT_CACHE_GLYPHS==512u,"libfont glyph cache entries per face");
+_Static_assert(CIUKI_FONT_CACHE_BYTES==256u*1024u,"libfont glyph cache byte cap per face");
 #include "../../sdk/win32/include/w32/server.h"
 _Static_assert(W32R_CALLER == 4u, "fx-q3resp caller attribution packet kind");
 _Static_assert(W32R_PROCESS_OWNER == 26u, "Recycle Bin process identity RPC");
@@ -1347,6 +1352,7 @@ _Static_assert(DESK_FOLDER_PATH == 97, "fx-shell-gaps1 folder path opcode");
 _Static_assert(DESK_FOLDER_OPEN == 98, "fx-shell-gaps1 folder open opcode");
 _Static_assert(DESK_DOS_POLICY == 99, "fx-pif policy opcode");
 _Static_assert(DESK_DOS_MODE == 100, "fx-dosmode session opcode");
+_Static_assert(DESK_DOS_MODE_GUEST == 2u && DESK_DOS_MODE_WARN == 1u, "fx-gap61 DOS_MODE flags");
 _Static_assert(DESK_DOS_SAVER == 1u, "fx-pif screen saver flag");
 _Static_assert(DESK_DOS_EXCLUSIVE == 2u, "fx-pif mouse exclusive flag");
 _Static_assert(DESK_DOS_FLAGS == 3u, "fx-pif policy flags");
@@ -3065,6 +3071,9 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_ACCEL_CACHE_EPOCH", CIUKI_ACCEL_CACHE_EPOCH, 14u},
     {"constant.CIUKI_ACCEL_VBLANK", CIUKI_ACCEL_VBLANK, 15u},
     {"constant.CIUKI_ACCEL_FLIP", CIUKI_ACCEL_FLIP, 16u},   /* fx-deskaccel round 3: page flip */
+    {"constant.CIUKI_ACCEL_REFRESH", CIUKI_ACCEL_REFRESH, 17u},   /* fx-deskaccel round 6: refresh timing */
+    {"constant.CIUKI_REFRESH_PERIOD", CIUKI_REFRESH_PERIOD, 0u},
+    {"constant.CIUKI_REFRESH_LINES", CIUKI_REFRESH_LINES, 1u},
     {"constant.CIUKI_ACCEL_QUERY_COMMANDS", CIUKI_ACCEL_QUERY_COMMANDS, 12u},
     {"constant.CIUKI_BATCH_VERSION", CIUKI_BATCH_VERSION, 1u},
     {"constant.CIUKI_BATCH_MAGIC", CIUKI_BATCH_MAGIC, 826426435u},
@@ -4920,6 +4929,24 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_dosvm_save_version.base", __builtin_offsetof(struct ciuki_dosvm_save_version, base), 24u},
     {"offsetof.ciuki_dosvm_save_version.archive", __builtin_offsetof(struct ciuki_dosvm_save_version, archive), 89u},
     {"offsetof.ciuki_dosvm_save_version.reserved", __builtin_offsetof(struct ciuki_dosvm_save_version, reserved), 153u},
+    /* fx-gap61 DOS-9: the private DOS drive in CiukiDOS mode. */
+    {"constant.CIUKI_DOSVM_DRIVE_EXPORT", CIUKI_DOSVM_DRIVE_EXPORT, 32u},
+    {"constant.CIUKI_DOSVM_DRIVE_ABSORB", CIUKI_DOSVM_DRIVE_ABSORB, 33u},
+    {"constant.CIUKI_DOSVM_DRIVE_DISCARD", CIUKI_DOSVM_DRIVE_DISCARD, 1u},
+    {"constant.CIUKI_DOSVM_DRIVE_STALE", CIUKI_DOSVM_DRIVE_STALE, 1u},
+    {"sizeof.ciuki_dosvm_drive_image", sizeof(struct ciuki_dosvm_drive_image), 64u},
+    {"alignof.ciuki_dosvm_drive_image", _Alignof(struct ciuki_dosvm_drive_image), 4u},
+    {"offsetof.ciuki_dosvm_drive_image.version", __builtin_offsetof(struct ciuki_dosvm_drive_image, version), 0u},
+    {"offsetof.ciuki_dosvm_drive_image.size", __builtin_offsetof(struct ciuki_dosvm_drive_image, size), 4u},
+    {"offsetof.ciuki_dosvm_drive_image.game", __builtin_offsetof(struct ciuki_dosvm_drive_image, game), 8u},
+    {"offsetof.ciuki_dosvm_drive_image.flags", __builtin_offsetof(struct ciuki_dosvm_drive_image, flags), 12u},
+    {"offsetof.ciuki_dosvm_drive_image.header_lba", __builtin_offsetof(struct ciuki_dosvm_drive_image, header_lba), 16u},
+    {"offsetof.ciuki_dosvm_drive_image.nonce", __builtin_offsetof(struct ciuki_dosvm_drive_image, nonce), 20u},
+    {"offsetof.ciuki_dosvm_drive_image.disk_sectors", __builtin_offsetof(struct ciuki_dosvm_drive_image, disk_sectors), 28u},
+    {"offsetof.ciuki_dosvm_drive_image.runs", __builtin_offsetof(struct ciuki_dosvm_drive_image, runs), 32u},
+    {"offsetof.ciuki_dosvm_drive_image.changed", __builtin_offsetof(struct ciuki_dosvm_drive_image, changed), 36u},
+    {"offsetof.ciuki_dosvm_drive_image.state", __builtin_offsetof(struct ciuki_dosvm_drive_image, state), 40u},
+    {"offsetof.ciuki_dosvm_drive_image.reserved", __builtin_offsetof(struct ciuki_dosvm_drive_image, reserved), 44u},
     {"constant.CIUKI_DOSVM_IMAGE_QUERY", CIUKI_DOSVM_IMAGE_QUERY, 17u},
     {"constant.CIUKI_DOSVM_TEXT_CHUNK", CIUKI_DOSVM_TEXT_CHUNK, 22u},
     {"constant.CIUKI_DOSVM_POLICY", CIUKI_DOSVM_POLICY, 23u},

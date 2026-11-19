@@ -16,16 +16,48 @@ struct cm_device {
     unsigned char *staging; /* fx-q3mesa3: retained wire record (cm_device_staging) */
     size_t staging_bytes;
     int error,probe;
+    /* q3vid: the lease this device was opened on is gone (cm_device_follow). */
+    int lost;
+    unsigned rebinds;
+    uint32_t refused_token,refused_generation; /* a lease whose layout differs: not reopened again */
+    int last_follow_error;
+    uint64_t replayed_bytes;
+    unsigned char *touched[2]; /* 64 KiB granules of the card / AGP texture heaps ever uploaded */
 };
+#define CM_GRANULE 65536u
+/* q3vid: a DRM operation on a lease that is no longer the display's (the
+ * kernel's EACCES: w32_render3d_call display_present_drm_live, drm_dispatch
+ * token/generation) is lock contention, not a device failure. On Linux a DRI1
+ * client never reaches the DRM without the hardware lock: while the X server
+ * is switched away (VT switch) it holds the lock and the client sleeps in
+ * drmGetLock (libdrm xf86drm.c, Mesa 7.11.2 savage_xmesa.c savageGetLock),
+ * so the upstream drivers treat every ioctl error as fatal and call exit(1)
+ * (savageioctl.c savageFlushCmdBufLocked "cmdbuf ioctl returned",
+ * savageEmitEventLocked, savageWaitEvent). A Win32 game cannot sleep there:
+ * its activation (the lease's return) comes through its own message loop.
+ * So while the lease is gone the device does no hardware work and reports
+ * success, as a DRI1 client whose work never reached the chip; the program's
+ * next lease of the same layout reopens it (cm_device_follow). Only for a
+ * family that can restore its device memory on the new lease
+ * (cm_driver.rebound); the others keep the error, as before. */
+static int lease_bound(unsigned kind) {
+    return kind!=CIUKI_DRM_OPEN && kind!=CIUKI_DRM_QUERY && kind!=CIUKI_DRM_CLOSE;
+}
 static int exchange(struct cm_device *d,struct ciuki_w32_render3d_args *a,void *data) {
     if(d->probe) return -13; /* No hardware operation on capability contexts. */
     if(d->error && a->kind!=CIUKI_DRM_CLOSE) return d->error;
+    if(d->lost && a->kind!=CIUKI_DRM_CLOSE) return 0;
     a->header=(struct ciuki_w32_header){1,sizeof(*a),W32_RENDER3D,0};
     a->action=CIUKI_R3D_DRM; a->context=d->request.context;
     a->token=d->request.token; a->generation=d->request.generation;
     a->width=d->request.width; a->height=d->request.height;
     int e=d->exchange(d->opaque,a,data);
+    if(e==-13 && d->request.context && lease_bound(a->kind) && d->driver && d->driver->rebound) { d->lost=1; return 0; }
     return e;
+}
+static void touch(struct cm_device *d,unsigned heap,uint32_t offset,uint32_t bytes) {
+    if(!d->touched[heap] || !bytes) return;
+    for(uint32_t g=offset/CM_GRANULE;g<=(offset+bytes-1)/CM_GRANULE;g++) d->touched[heap][g/8]|=(unsigned char)(1u<<(g%8));
 }
 /* fx-q3mesa3: each record is one W32_RENDER3D system call, one display
  * worker job and, on Savage, one engine barrier and drawing claim. Records
@@ -47,12 +79,16 @@ static int transfer(struct cm_device *d,unsigned plane,unsigned offset,void *dat
 static int upload(void *opaque,uint32_t offset,const void *data,uint32_t bytes) {
     struct cm_device *d=opaque;
     const struct ciuki_drm_info *i=&d->info;
-    if(offset>=i->texture && bytes<=i->texture_bytes && offset-i->texture<=i->texture_bytes-bytes)
+    if(offset>=i->texture && bytes<=i->texture_bytes && offset-i->texture<=i->texture_bytes-bytes) {
+        touch(d,0,offset-i->texture,bytes);
         return transfer(d,CIUKI_DRM_TEXTURE,offset-i->texture,(void *)data,bytes,1);
+    }
     /* fx-agpport: a texture Mesa placed in its AGP heap (SAVAGE_AGP_HEAP). */
     if(i->agp_texture_bytes && offset>=i->agp_texture && bytes<=i->agp_texture_bytes &&
-       offset-i->agp_texture<=i->agp_texture_bytes-bytes)
+       offset-i->agp_texture<=i->agp_texture_bytes-bytes) {
+        touch(d,1,offset-i->agp_texture,bytes);
         return transfer(d,CIUKI_DRM_AGP_TEXTURE,offset-i->agp_texture,(void *)data,bytes,1);
+    }
     return -22;
 }
 static int spans(void *opaque,int write) {
@@ -122,6 +158,11 @@ static struct cm_device *device_open(cm_exchange call,void *opaque,const struct 
         .agp_texture=i->agp_texture,.agp_texture_bytes=i->agp_texture_bytes};
     d->display.framebuffer=calloc(1,(size_t)end);
     d->display.aperture=calloc(1,(size_t)alias); d->scratch=malloc(65536);
+    if(!probe) {
+        d->touched[0]=calloc(1,i->texture_bytes/CM_GRANULE/8+1);
+        d->touched[1]=calloc(1,i->agp_texture_bytes/CM_GRANULE/8+1);
+        if(!d->touched[0] || !d->touched[1]) { cm_device_close(d); return NULL; }
+    }
     /* The RAM image of the AGP heap Mesa writes textures into; only
      * dirty texture objects are copied to the kernel (cm_texture_update). */
     if(i->agp_texture_bytes) d->display.agp=calloc(1,i->agp_texture_bytes);
@@ -135,6 +176,7 @@ void cm_device_close(struct cm_device *d) {
     if(!d) return;
     struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_CLOSE};
     if(!d->probe) (void)exchange(d,&a,NULL);
+    free(d->touched[0]); free(d->touched[1]);
     free(d->staging); free(d->scratch); free(d->display.agp); free(d->display.aperture); free(d->display.framebuffer); free(d);
 }
 struct cm_context *cm_device_context(struct cm_device *d,struct cm_context *share,int double_buffer,unsigned alpha,unsigned stencil) {
@@ -150,6 +192,73 @@ int cm_device_present_plane(struct cm_device *d,unsigned plane) {
     if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) return -22;
     struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_PRESENT_PLANE,.resource=plane};
     return exchange(d,&a,NULL);
+}
+/* q3vid: the device's memory as the client last wrote it. The kernel frees
+ * a lease's card and AGP texture memory when it is revoked (the desktop's
+ * own offscreen use reclaims it); every texture granule ever uploaded is
+ * written again from the RAM images the driver keeps (display.framebuffer at
+ * the card heap, display.agp), so the driver finds its textures where it
+ * left them, as a DRI1 client does after the X server returns the lock.
+ * Colour and depth buffers are redrawn by the next frame. */
+static int replay(struct cm_device *d) {
+    const struct ciuki_drm_info *i=&d->info;
+    for(unsigned heap=0;heap<2;heap++) {
+        uint32_t size=heap?i->agp_texture_bytes:i->texture_bytes;
+        const unsigned char *image=heap?d->display.agp:d->display.framebuffer+i->texture;
+        for(uint32_t at=0;at<size;at+=CM_GRANULE) {
+            uint32_t g=at/CM_GRANULE;
+            if(!(d->touched[heap][g/8]&(1u<<(g%8)))) continue;
+            uint32_t n=size-at<CM_GRANULE?size-at:CM_GRANULE;
+            int e=transfer(d,heap?CIUKI_DRM_AGP_TEXTURE:CIUKI_DRM_TEXTURE,at,(void *)(image+at),n,1);
+            if(e) return e;
+            d->replayed_bytes+=n;
+        }
+    }
+    return 0;
+}
+static int same_layout(const struct ciuki_drm_info *a,const struct ciuki_drm_info *b) {
+    struct ciuki_drm_info x=*a,y=*b; x.generation=y.generation=0;
+    return !memcmp(&x,&y,sizeof(x));
+}
+int cm_device_follow(struct cm_device *d,const struct ciuki_w32_render3d_args *a) {
+    if(!d || !a || d->probe) return -1;
+    /* A family whose device memory cannot be written again (no rebound
+     * hook) keeps the lease it opened with, as before. */
+    if(!d->driver || !d->driver->rebound) return cm_device_matches(d,a)?1:-1;
+    if(d->request.width!=a->width || d->request.height!=a->height || d->request.format!=a->format ||
+       d->request.levels!=a->levels) return -1;
+    if(d->request.token==a->token && d->request.generation==a->generation) return d->lost?0:1;
+    if(d->refused_token==a->token && d->refused_generation==a->generation) return -1;
+    /* Another lease of the same layout: open it (DRM_OPEN on the new
+     * tuple). Until that succeeds the device keeps its own lease; an
+     * operation the kernel refuses for it marks it lost (exchange). */
+    struct ciuki_drm_info info={0};
+    struct ciuki_w32_render3d_args o=*a;
+    o.header=(struct ciuki_w32_header){1,sizeof(o),W32_RENDER3D,0};
+    o.action=CIUKI_R3D_DRM; o.kind=CIUKI_DRM_OPEN; o.context=0; o.bytes=sizeof(info);
+    int e=d->exchange(d->opaque,&o,&info);
+    d->last_follow_error=e;
+    if(e) return d->lost?0:1;   /* still activating (EBUSY/ETIMEDOUT) or already gone: the next call asks again */
+    if(info.version!=CIUKI_DRM_VERSION || info.generation!=a->generation || !same_layout(&info,&d->info)) {
+        struct ciuki_w32_render3d_args c=o; c.kind=CIUKI_DRM_CLOSE; c.context=o.context; c.bytes=0;
+        (void)d->exchange(d->opaque,&c,NULL);
+        d->refused_token=a->token; d->refused_generation=a->generation; d->last_follow_error=-22;
+        return -1;
+    }
+    d->request.token=a->token; d->request.generation=a->generation; d->request.context=o.context;
+    d->info.generation=info.generation;
+    d->lost=0; d->rebinds++;
+    e=replay(d);
+    if(e) { d->last_follow_error=e; return 0; }
+    if(d->driver->rebound) d->driver->rebound(d);
+    return 2;
+}
+int cm_device_can_follow(const struct cm_device *d) { return d && !d->probe && d->driver && d->driver->rebound; }
+void cm_device_state(const struct cm_device *d,struct cm_device_status *out) {
+    *out=(struct cm_device_status){0};
+    if(!d) return;
+    out->lost=d->lost; out->rebinds=d->rebinds; out->token=d->request.token; out->generation=d->request.generation;
+    out->replayed_bytes=d->replayed_bytes; out->error=d->last_follow_error;
 }
 int cm_device_matches(const struct cm_device *d,const struct ciuki_w32_render3d_args *a) {
     return d && d->request.token==a->token && d->request.generation==a->generation &&

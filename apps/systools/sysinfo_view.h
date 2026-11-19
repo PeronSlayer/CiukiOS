@@ -12,7 +12,7 @@
 #define SIV_MIN_HEIGHT 320
 enum { SIV_TREE = 1, SIV_LIST, SIV_STATUS };
 enum {
-    SIM_SAVE = 100, SIM_EXIT, SIM_REFRESH, SIM_HWREPORT, SIM_SYSMON, SIM_RESMETER, SIM_TASKS, SIM_CONTROL,
+    SIM_SAVE = 100, SIM_EXIT, SIM_REFRESH, SIM_HWREPORT, SIM_SYSMON, SIM_RESMETER, SIM_TASKS, SIM_CONTROL, SIM_PRINT,
     SID_SAVE = 200, SID_MESSAGE
 };
 struct sysinfo_host {
@@ -23,6 +23,8 @@ struct sysinfo_host {
     int (*launch)(void *ctx, const char *program);
     int (*write_file)(void *ctx, const char *path, const char *text, size_t length);   /* 0 or -errno */
     void (*quit)(void *ctx);
+    /* fx-area-accessories: File > Print: the report as text for the print dialog (NULL: Print is disabled). 0 or -errno. */
+    int (*print)(void *ctx, const char *title, const char *text, size_t length);
 };
 struct sysinfo_app {
     struct du_ui *ui;

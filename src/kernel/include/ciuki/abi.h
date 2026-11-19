@@ -4054,6 +4054,23 @@ enum { CIUKI_ACCEL_QUERY, CIUKI_ACCEL_COPY, CIUKI_ACCEL_FILL,
  * kernel shows row 0 again when the desktop's grant closes, a 3D client
  * takes the engine or the off-screen rows, and on an engine fault or stop. */
 #define CIUKI_ACCEL_FLIP 16u
+/* fx-deskaccel round 6: the running mode's refresh, without waiting, so a
+ * caller can schedule its copies against the beam instead of waiting for
+ * every vertical retrace. colour selects the answer:
+ * CIUKI_REFRESH_PERIOD: the refresh period in microseconds: the rate of the
+ *   CRTC timing set with the mode, or else two consecutive vertical retrace
+ *   starts timed once per mode generation with the driver's own retrace wait
+ *   (as CIUKI_ACCEL_VBLANK waits; at most two refreshes, at the first query);
+ * CIUKI_REFRESH_LINES: (vertical total << 16) | vertical sync start, in scan
+ *   lines, read from the CRTC registers (VGA CR06/CR07/CR10 and the chip's
+ *   extension bits, xorg-server 1.7.7 vgaHW.c vgaHWInit; Savage CR5E,
+ *   xf86-video-savage 2.3.9 SavageModeInit): the vertical retrace starts at
+ *   the sync start line, scan line 0 of the frame follows (total - sync
+ *   start) lines later; 0 when the driver cannot read them.
+ * -EOPNOTSUPP when nothing is known; generation as for every request. */
+#define CIUKI_ACCEL_REFRESH 17u
+#define CIUKI_REFRESH_PERIOD 0u
+#define CIUKI_REFRESH_LINES 1u
 #define CIUKI_BATCH_VERSION 1u
 #define CIUKI_BATCH_MAGIC 826426435u
 #define CIUKI_BATCH_MAX_BYTES 1048576u
@@ -4570,6 +4587,36 @@ struct ciuki_dosvm_save_version {
     char base[65];
     char archive[64];
     uint8_t reserved[3];
+};
+/* fx-gap61 DOS-9: the caller's own private DOS drive in CiukiDOS mode.
+ * Own-profile, idle namespace; text.buffer/capacity points to exactly one
+ * drive_image record, all other command inputs zero. DRIVE_EXPORT input:
+ * version=1, size, game (0 desktop DOS Box drive); writes the drive's
+ * merged sectors to DOSM<game>.IMG in the caller's DOS store and returns the
+ * first physical sector of that file (header_lba), its nonce, the drive's
+ * sectors and the number of physical runs, for the real-mode CIUKIDSK.SYS
+ * driver. DRIVE_ABSORB input: version, size, game, flags (DISCARD: delete
+ * the image without reading it back); writes every sector the CiukiDOS
+ * mode session changed into the namespace's journal as one commit, then
+ * deletes the image; changed=sectors written. A namespace whose journal
+ * changed after the export keeps its journal: the image is kept as
+ * DOSM<game>.OLD (state=CIUKI_DOSVM_DRIVE_STALE). ENOENT: no image. */
+#define CIUKI_DOSVM_DRIVE_EXPORT 32u
+#define CIUKI_DOSVM_DRIVE_ABSORB 33u
+#define CIUKI_DOSVM_DRIVE_DISCARD 1u /* ABSORB flags */
+#define CIUKI_DOSVM_DRIVE_STALE 1u   /* ABSORB state */
+struct ciuki_dosvm_drive_image {
+    uint32_t version;
+    uint32_t size;
+    uint32_t game;
+    uint32_t flags;
+    uint32_t header_lba;
+    uint32_t nonce[2];
+    uint32_t disk_sectors;
+    uint32_t runs;
+    uint32_t changed;
+    uint32_t state;
+    uint32_t reserved[5];
 };
 #define CIUKI_DOSVM_PRIVATE_STAT 0xffffffffu
 struct ciuki_dosvm_private_entry {

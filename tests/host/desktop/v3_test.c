@@ -1346,7 +1346,8 @@ static void lease_route_tick_test(void)
     desk_put32(m.data+28,30); desk_put32(m.data+32,20); assert(!desk_v3_receive(&d,root,&m));
     desk_lease_route_tick(&d);
     assert(route_count==1 && (route_calls[0].flags&CIUKI_INPUT_LEASE_ARM) && (route_calls[0].flags&CIUKI_INPUT_LEASE_RELATIVE) &&
-           (route_calls[0].flags&CIUKI_INPUT_LEASE_CLIP) && route_calls[0].holder==42 && route_calls[0].width==800 &&
+           (route_calls[0].flags&CIUKI_INPUT_LEASE_CLIP) && route_calls[0].holder==42 &&
+           route_calls[0].width==320 && route_calls[0].height==200 &&   /* q3vid: the leased screen */
            route_calls[0].speed>=1 && route_calls[0].scale>=1 && d.lease_route_arms==1);
     assert(!strcmp(desk_lease_route_state(&d),"armed"));
     desk_lease_route_tick(&d); desk_lease_route_tick(&d); assert(route_count==1);   /* armed: no call per turn */
@@ -1366,6 +1367,50 @@ static void lease_route_tick_test(void)
     assert(!strcmp(desk_lease_route_state(&d),"refused:-1"));          /* -EPERM */
     route_error=0; cleanup();
     puts("PASS fx-dinputdirect desktop: route armed for the captured lease holder only, once; revoke takes the kernel's pointer back; refusals not retried");
+}
+/* q3vid (T23 a92b2aa0): Quake III's vid_restart to 512x384 left the pointer
+ * at the desktop's centre, outside the leased screen, where a click activated
+ * the desktop and revoked the lease while the renderer opened; and the kernel
+ * route, once refused (EBUSY), was never asked again for the whole game.
+ * The leased mode is the screen: the pointer is confined to it at the grant,
+ * on motion and on SetCursorPos; the route's screen is that mode; a refusal
+ * is retried once a second and a new lease generation arms again. */
+static void q3vid_lease_screen_test(void)
+{
+    setup(); int root=peer(10,42), a=create(root,20,1,1,0,0); desk_focus(&d,a); flush();
+    struct desk_box box;
+    d.mouse_x=700; d.mouse_y=500; assert(!desk_lease_screen(&d,&box));
+    d.v3_lease=lease; request_lease(root,1); assert(d.v3_lease_state==1);
+    assert(desk_lease_screen(&d,&box) && box.x==0 && box.y==0 && box.w==320 && box.h==200);
+    assert(d.mouse_x==319 && d.mouse_y==199);                          /* confined at the grant */
+    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=250,.value2=180}; desk_input(&d,&e);
+    assert(d.mouse_x==319 && d.mouse_y==199);                          /* motion cannot leave it */
+    e.value=-100; e.value2=-50; desk_input(&d,&e); assert(d.mouse_x==219 && d.mouse_y==149);
+    struct ciuki_message m; msg(&m,DESK_V3_WARP,8,1,1);                /* SetCursorPos far outside */
+    desk_put32(m.data+16,600); desk_put32(m.data+20,500); assert(!desk_v3_receive(&d,root,&m));
+    assert(d.mouse_x<320 && d.mouse_y<200);
+    /* The kernel route: refused (EBUSY), asked again after a second, armed
+     * on the leased screen; a new lease generation arms it again. */
+    d.now_ns=5000000000ull;
+    d.lease_route=fake_lease_route; route_count=0; route_error=-EBUSY;
+    msg(&m,DESK_V3_POINTER,20,1,1); desk_put32(m.data+16,DESK_V3_CAPTURE|DESK_V3_RELATIVE|DESK_V3_HIDDEN);
+    assert(!desk_v3_receive(&d,root,&m));
+    desk_lease_route_tick(&d); desk_lease_route_tick(&d); assert(route_count==1);
+    assert(!strcmp(desk_lease_route_state(&d),"refused:-16"));
+    route_error=0; d.now_ns+=500000000ull; desk_lease_route_tick(&d); assert(route_count==1);
+    d.now_ns+=600000000ull; desk_lease_route_tick(&d);
+    assert(route_count==2 && (route_calls[1].flags&CIUKI_INPUT_LEASE_ARM) && route_calls[1].width==320 &&
+           route_calls[1].height==200 && route_calls[1].x<320 && route_calls[1].y<200);
+    assert(!strcmp(desk_lease_route_state(&d),"armed"));
+    desk_lease_route_tick(&d); assert(route_count==2);
+    d.v3_lease_generation++;                                           /* revoke + regrant between two turns */
+    desk_lease_route_tick(&d); assert(route_count==3 && (route_calls[2].flags&CIUKI_INPUT_LEASE_ARM));
+    desk_lease_route_tick(&d); assert(route_count==3);
+    /* The revoke frees the pointer: the whole desktop again. */
+    desk_v3_revoke(&d); assert(!d.v3_lease_state && !desk_lease_screen(&d,&box));
+    e.value=400; e.value2=300; desk_input(&d,&e); assert(d.mouse_x>320 && d.mouse_y>200);
+    d.clients[a].v3_lease_wanted=0; route_error=0; cleanup();
+    puts("PASS q3vid: the leased mode is the pointer's screen (grant, motion, SetCursorPos); route on that screen, refusal retried each second, re-armed for a new lease");
 }
 /* fx-phantomclick: the route is not armed while a button message of the
  * holder is still on its way over the desktop's channel (the kernel's next
@@ -2231,6 +2276,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
+    native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

@@ -755,6 +755,10 @@ class DesktopTests(unittest.TestCase):
         # all ask the desktop to restart without creating a VM or window.
         self.dosbox_loading_replay((42, 43, 44), False)
 
+    def test_dosbox_ciukidos_drive_check(self):
+        """fx-gap61 DOS-9: the area self-test's drive check (61 ok, 62 export refused)."""
+        self.dosbox_loading_replay((61, 62), False)
+
     def test_dosbox_waited(self):
         """fx-dosfromwin: DOS_RUN's waited mode (59 Close on exit on, 60 off)."""
         self.dosbox_loading_replay((59, 60), False)
@@ -788,6 +792,9 @@ class DesktopTests(unittest.TestCase):
                     continue
                 if 50 <= scenario <= 57:
                     self.assertIn("PASS fx-bc restart scenario=%d " % scenario, result.stdout)
+                    continue
+                if scenario in (61, 62):
+                    self.assertIn("PASS fx-gap61 CiukiDOS drive check scenario=%d " % scenario, result.stdout)
                     continue
                 if 33 <= scenario <= 37: self.assertIn("PASS fx-dosfull scenario=%d " % scenario, result.stdout)
                 if 45 <= scenario <= 49: self.assertIn("PASS fx-fsframe scenario=%d " % scenario, result.stdout)

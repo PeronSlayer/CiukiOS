@@ -132,7 +132,12 @@ int main(void) {
     HGLRC peer=wglCreateContext(model.dc);assert(peer && wglShareLists(rc,peer));
     assert(wglMakeCurrent(model.dc,peer) && w32_glIsTexture(textures[0]));
     assert(wglMakeCurrent(model.dc,rc) && wglDeleteContext(peer));
-    model.token++;assert(!wglMakeCurrent(model.dc,rc));model.token--;
+    /* q3vid: a hardware context follows its window's next lease of the same
+     * layout instead of failing wglMakeCurrent (GLW_InitDriver treats that
+     * as fatal); while the new lease cannot be opened yet (the old client
+     * still holds the device: EBUSY) it stays on its own. */
+    model.token++;assert(wglMakeCurrent(model.dc,rc));model.token--;
+    assert(wglMakeCurrent(model.dc,rc) && model.service->drm);
     w32_glDeleteTextures(2,textures);assert(wglMakeCurrent(0,0) && wglDeleteContext(rc) && !model.service->drm);
     pfd.dwFlags&=~PFD_DOUBLEBUFFER;
     assert(DeleteDC(model.dc));model.dc=w32_gdi_surface_dc(&dib,(POINT){0},0,0);assert(model.dc);
