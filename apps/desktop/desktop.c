@@ -47,8 +47,8 @@ int ciuki_devices(struct ciuki_devices_info *info);
 #ifdef __i386__
 #include "../sysrecovery/recovery.h"   /* sec-user-06: rc_backup for the self-test */
 #include "selftest_frames.h"            /* fx-selftest2: the display figures of the self-test */
-#include "areatest_desk.h"               /* fx-area-selftest */
 #endif
+#include "areatest_desk.h"               /* fx-area-selftest (weak on host builds that do not link it) */
 #include "l10n.h"                       /* fx-l10n: the session UI language for children */
 #include "welcome_policy.h"               /* fx-bc-ux1: launch arguments of Welcome's buttons */
 #include <ciuki/runtime.h>

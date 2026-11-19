@@ -699,12 +699,11 @@ static int read_text(const char *path, char **out, size_t *length)
 int main(int argc, char **argv)
 {
     struct app *a = &app;
-    const char *request_id = NULL;
     char *rest[16]; int count = 0;
-    for (int i = 0; i < argc && count < 16; i++) {
-        if (i && !strncmp(argv[i], "--request=", 10)) request_id = argv[i] + 10;
-        else rest[count++] = argv[i];
-    }
+    /* the request the desktop honoured arrives on argv (areatest_desk.c); a
+     * launch without it is refused below, and the desktop refuses the
+     * AREATEST queries of any program it did not start for a request */
+    int have_request = at_request_from_args(&a->request, argc > 16 ? 16 : argc, argv, rest, &count) == 0;
     int channel, test; const char *path;
     if (acc_args(count, rest, "areatest", &channel, &test, &path) || path || test) return 2;
     a->self = (uint32_t)getpid();
@@ -719,12 +718,11 @@ int main(int argc, char **argv)
     int exit_code = 0;
     /* the request this desktop honoured, and the manifest */
     char *text = NULL; size_t length = 0; char error[96];
-    int e = read_text(AT_REQUEST_PATH, &text, &length);
-    if (e || at_request_parse(&a->request, text, length) || !request_id || strcmp(a->request.id, request_id)) {
+    int e;
+    if (!have_request) {
         status(a, ID_STATUS, _("No self-test request for this run."));
-        free(text); exit_code = 2; goto out;
+        exit_code = 2; goto out;
     }
-    free(text); text = NULL;
     e = read_text(AT_MANIFEST_PATH, &text, &length);
     if (e || at_manifest_parse(a->m, text, length, error, sizeof(error))) {
         char line[128]; snprintf(line, sizeof(line), _("Manifest unreadable: %s"), e ? strerror(-e) : error);

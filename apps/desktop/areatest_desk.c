@@ -74,12 +74,24 @@ void desk_areatest_poll(struct desktop *d)
     struct at_request q;
     if (r <= 0 || t <= 0 || !at_request_should_launch(trial, (size_t)t, request, (size_t)r, (uint64_t)time(NULL), watch.last_id, &q)) return;
     snprintf(watch.last_id, sizeof(watch.last_id), "%s", q.id);
-    char argument[32];
-    snprintf(argument, sizeof(argument), "--request=%s", q.id);
-    watch.claim = 1;
-    int pid = desk_task_launch(d, "areatest", argument);
+    int pid = desk_areatest_start(d, &q);
     fprintf(stderr, "[desktop] areatest request id=%s only=%s standby=%d launch=%d\n", q.id, q.only[0] ? q.only : "-", q.standby, pid);
+}
+
+/* Starts /Programs/areatest for a request this desktop honours and hands it
+ * the whole request on argv. desk_task_launch's single `argument` is dropped
+ * for a program that takes neither a file nor a page (desktop.c
+ * launch_prepare), so the vector launcher carries it. */
+int desk_areatest_start(struct desktop *d, const struct at_request *q)
+{
+    char words[AT_REQUEST_ARGC][AT_TEXT_MAX + 16];
+    const char *args[AT_REQUEST_ARGC];
+    if (at_request_args(q, &words[0][0], sizeof(words[0]), AT_REQUEST_ARGC) != AT_REQUEST_ARGC) return -EINVAL;
+    for (unsigned i = 0; i < AT_REQUEST_ARGC; i++) args[i] = words[i];
+    watch.claim = 1;
+    int pid = desk_task_launch_args(d, "areatest", args, AT_REQUEST_ARGC);
     if (pid < 0) watch.claim = 0;
+    return pid;
 }
 
 int desk_areatest_claim(const char *program)

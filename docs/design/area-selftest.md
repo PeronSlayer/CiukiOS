@@ -51,7 +51,10 @@ That boundary is deliberate and is not widened here. Instead:
    of `system_ssh_parse`) it looks at the request file every two seconds (one `stat`; the file is
    read only when its time or size changed). A request is honoured once per id and only when it is
    at most ten minutes old (`at_request_should_launch`). On any other machine nothing is polled.
-3. The desktop starts `/Programs/areatest --request=<id>` through its ordinary launch path and
+3. The desktop starts `/Programs/areatest --request=<id> --time=<unix> --only=<csv|-> --standby=<0|1>`
+   (`desk_areatest_start`, the vector launcher: the single-argument launcher drops a word for a program
+   that takes neither a file nor a page, which is how the first trial run saw "No self-test request")
+   and the program reads the request from that argv, never from a settings file (atfix). The desktop
    marks that one client `selftest` (`desk_areatest_claim` in `launch_bind`). A copy of the program
    started any other way has no privilege and exits ("No self-test request for this run").
 4. A `selftest` client has Task Manager's requests (window list, End Task, Switch To), may launch
