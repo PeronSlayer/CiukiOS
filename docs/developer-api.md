@@ -11291,7 +11291,14 @@ see docs/design/fonts-contract.md for the backend's trust requirements.
 #define CIUKI_FONT_H
 #include <stddef.h>
 #include <stdint.h>
-#define CIUKI_FONT_CACHE_GLYPHS 128u
+```
+
+fx-nsresponsive round 2: 512 glyph bitmaps per face (was 128: one size of
+Latin text in four subpixel phases did not fit, so every repaint of a
+Wikipedia page rendered about 330 glyphs again); bytes still capped.
+
+```c
+#define CIUKI_FONT_CACHE_GLYPHS 512u
 #define CIUKI_FONT_CACHE_BYTES (256u * 1024u)
 #define CIUKI_FONT_NAME_MAX 128
 struct ciuki_font_face;

@@ -1,0 +1,477 @@
+CiukiOS fx-nsresponsive round 2: pages with position: sticky boxes scroll by copy (only the sticky boxes whose shift changes are repainted; columns of boxes stuck in place are left out of the copy); smooth scrolling eased by time (ScrollWindowEx SW_SMOOTHSCROLL duration, 30 Hz frames); pan counters for the "[netsurf] present" record; the frame bench sees fb_pan copies as moves.
+
+--- a/netsurf/content/handlers/html/redraw_fx.h
++++ b/netsurf/content/handlers/html/redraw_fx.h
+@@ -63,6 +63,18 @@
+ /** Does the HTML content have a position: sticky box? */
+ bool html_fx_has_sticky(struct hlcache_handle *h);
+ 
++/** fx-nsresponsive round 2: the viewport rectangles (0..width, 0..height)
++ *  that a vertical pan from scroll offset y0 to y1 leaves wrong after the
++ *  pixel copy because a sticky box's shift changes.  Returns their number
++ *  (at most max), or -1 when the frontend must repaint the whole view.
++ *  Sticky boxes stuck at the same place on the screen before and after go
++ *  to \a fixed instead (at most fixed_max, the rest are damage): such a
++ *  box is wrong after a copy of its columns, right without one. */
++struct rect;
++int html_fx_sticky_pan_damage(struct hlcache_handle *h, int scroll_x,
++		int y0, int y1, int width, int height, struct rect *out, int max,
++		struct rect *fixed, int *fixed_count, int fixed_max);
++
+ /** The window scrolled to (x, y): run the page's scroll listeners (fx-browser2-js). */
+ void html_fx_window_scrolled(struct hlcache_handle *h, int x, int y);
+ 
+--- a/netsurf/content/handlers/html/redraw_fx.c
++++ b/netsurf/content/handlers/html/redraw_fx.c
+@@ -50,6 +50,7 @@
+ #include "content/content_protected.h"
+ 
+ #include "html/box.h"
++#include "html/box_inspect.h"
+ #include "html/private.h"
+ #include "html/redraw_fx.h"
+ #include "html/html.h"
+@@ -544,6 +545,122 @@
+ 	return c != NULL && ((const html_content *) c)->ciuki_has_sticky;
+ }
+ 
++/*
++ * fx-nsresponsive round 2: a vertical pan of a page with sticky boxes is
++ * the pixel copy plus the exposed strip plus, for each sticky box whose
++ * shift changes between the two scroll offsets, its painted extent before
++ * (as the copy moved it) and after.  Only those rectangles are wrong after
++ * the copy: everything else moved with the page (CSS Positioned Layout 3,
++ * section 3.4: a sticky box is offset from its in-flow place only while the
++ * scrollport's top passes it, by at most what its containing block allows;
++ * the shift below is the one html_fx_sticky_shift paints with).
++ */
++static int fx_sticky_shift_at(const html_content *html, struct box *box,
++		float viewport_h, int sy)
++{
++	css_fixed length;
++	css_unit unit;
++	int x, y, px, py;
++	float top, box_top, limit, shift;
++
++	if (css_computed_top(box->style, &length, &unit) != CSS_TOP_SET)
++		return 0;
++	top = fx_len(box->style, &html->unit_len_ctx, length, unit, viewport_h);
++	box_coords(box, &x, &y);
++	box_coords(box->parent, &px, &py);
++	box_top = (float) (y - box->border[TOP].width);
++	limit = (float) (py + box->parent->padding[TOP] + box->parent->height +
++			box->parent->padding[BOTTOM]) -
++			(box_top + (float) (box->border[TOP].width + box->padding[TOP] +
++			box->height + box->padding[BOTTOM] + box->border[BOTTOM].width));
++	shift = (float) sy + top - box_top;
++	if (shift > limit) shift = limit;
++	return shift > 0 ? (int) shift : 0;
++}
++
++int html_fx_sticky_pan_damage(struct hlcache_handle *h, int scroll_x,
++		int y0, int y1, int width, int height, struct rect *out, int max,
++		struct rect *fixed, int *fixed_count, int fixed_max)
++{
++	struct content *c;
++	const html_content *html;
++	struct box *box;
++	int n = 0;
++
++	*fixed_count = 0;
++	if (h == NULL || content_get_type(h) != CONTENT_HTML)
++		return -1;
++	c = hlcache_handle_get_content(h);
++	html = (const html_content *) c;
++	if (c == NULL || html->layout == NULL || html->bw == NULL ||
++			html->bw->window == NULL)
++		return -1;
++	/* depth-first over the whole tree: sticky boxes may sit anywhere */
++	for (box = html->layout; box != NULL; ) {
++		if (box->style != NULL && box->parent != NULL &&
++				css_computed_position(box->style) ==
++				CSS_POSITION_STICKY) {
++			int s0 = fx_sticky_shift_at(html, box,
++					(float) html->unit_len_ctx.viewport_height, y0);
++			int s1 = fx_sticky_shift_at(html, box,
++					(float) html->unit_len_ctx.viewport_height, y1);
++			if (s0 != s1) {
++				int x, y, l, t, r, b;
++				box_coords(box, &x, &y);
++				l = box->descendant_x0 < -box->border[LEFT].width ?
++						box->descendant_x0 : -box->border[LEFT].width;
++				t = box->descendant_y0 < -box->border[TOP].width ?
++						box->descendant_y0 : -box->border[TOP].width;
++				r = box->padding[LEFT] + box->width + box->padding[RIGHT] +
++						box->border[RIGHT].width;
++				b = box->padding[TOP] + box->height + box->padding[BOTTOM] +
++						box->border[BOTTOM].width;
++				if (box->descendant_x1 > r) r = box->descendant_x1;
++				if (box->descendant_y1 > b) b = box->descendant_y1;
++				if (s1 - s0 == y1 - y0 && *fixed_count < fixed_max) {
++					/* stuck before and after: the same place on the
++					 * screen; the frontend may leave its columns out
++					 * of the copy */
++					struct rect q = { x + l - scroll_x - 1, y + t + s1 - y1 - 1,
++							x + r - scroll_x + 1, y + b + s1 - y1 + 1 };
++					if (q.x0 < 0) q.x0 = 0;
++					if (q.y0 < 0) q.y0 = 0;
++					if (q.x1 > width) q.x1 = width;
++					if (q.y1 > height) q.y1 = height;
++					if (q.x0 < q.x1 && q.y0 < q.y1)
++						fixed[(*fixed_count)++] = q;
++					goto next;
++				}
++				/* one pixel of margin for the float rounding of the shift */
++				for (int k = 0; k < 2; k++) {
++					int s = k == 0 ? s0 : s1;
++					struct rect q = { x + l - scroll_x - 1, y + t + s - y1 - 1,
++							x + r - scroll_x + 1, y + b + s - y1 + 1 };
++					if (q.x0 < 0) q.x0 = 0;
++					if (q.y0 < 0) q.y0 = 0;
++					if (q.x1 > width) q.x1 = width;
++					if (q.y1 > height) q.y1 = height;
++					if (q.x0 >= q.x1 || q.y0 >= q.y1)
++						continue;
++					if (n == max)
++						return -1;
++					out[n++] = q;
++				}
++			}
++		}
++	next:
++		if (box->children != NULL) {
++			box = box->children;
++			continue;
++		}
++		while (box != NULL && box->next == NULL)
++			box = box->parent;
++		if (box != NULL)
++			box = box->next;
++	}
++	return n;
++}
++
+ /** The window was scrolled (the front end applied a pan): the page's scroll listeners run (CSSOM View, "run the
+  *  scroll steps": a scroll event at the document, bubbling to the window).  x and y are the new offsets. */
+ void html_fx_window_scrolled(struct hlcache_handle *h, int x, int y)
+--- a/netsurf/frontends/framebuffer/gui.c
++++ b/netsurf/frontends/framebuffer/gui.c
+@@ -95,6 +95,10 @@
+ 	/* fx-browser2-ui: frame-paced scrolling */
+ 	int smooth_target; /**< document offset being scrolled to */
+ 	bool smooth_active; /**< a smooth_tick is scheduled */
++	/* fx-nsresponsive round 2: time-based easing (smooth.h) */
++	int smooth_from; /**< document offset the easing started at */
++	uint64_t smooth_start_ms; /**< when it started (monotonic) */
++	bool smooth_first; /**< the next tick is the first frame */
+ };
+ 
+ static struct gui_drag {
+@@ -211,29 +215,42 @@
+ 
+ /*
+  * fx-browser2-ui: smooth scrolling. The wheel, the arrow and page keys move
+- * the page by a step; it is eased: every 16 ms the page covers 3/8 of the
+- * distance left (at least one pixel), so a 100 px wheel detent takes about
+- * 190 ms (12 frames) and consecutive detents add up. The pan machinery (a pixel copy of
+- * what stays visible and a redraw of the strip uncovered) is the same one
+- * an immediate scroll uses. Scrollbar drags and scroll positions set by the
+- * core or the chrome are immediate.
++ * the page by a step; it is eased. fx-nsresponsive round 2: by time, as
++ * ScrollWindowEx's SW_SMOOTHSCROLL takes a duration, not a frame count: the
++ * page reaches the target CIUKI_SMOOTH_MS after the last step, with a frame
++ * at most every CIUKI_SMOOTH_FRAME_MS, the first one at once. A frame that
++ * comes late jumps to where the easing is by then, so a slow machine shows
++ * fewer frames instead of a longer scroll. Every frame copies the whole
++ * view on both sides (the browser's surface and the desktop's DESK_SCROLL),
++ * so the old 16 ms frames (12-16 frames for a 100-300 px step) cost the T23
++ * that many view copies. The pan machinery (a pixel copy of what stays
++ * visible and a redraw of the strip uncovered) is the same one an immediate
++ * scroll uses. Scrollbar drags and scroll positions set by the core or the
++ * chrome are immediate.
+  */
+ static void smooth_tick(void *p)
+ {
+ 	struct gui_window *gw = p;
+ 	struct browser_widget_s *bwidget = fbtk_get_userpw(gw->browser);
+-	int before = bwidget->scrolly + bwidget->pany, rest, step;
++	int before = bwidget->scrolly + bwidget->pany, position;
++	uint64_t now = 0, elapsed = 0;
+ 
+-	rest = bwidget->smooth_target - before;
+-	if (rest == 0) {
+-		bwidget->smooth_active = false;
+-		return;
++	if (bwidget->smooth_first) {
++		bwidget->smooth_first = false;
++	} else {
++		nsu_getmonotonic_ms(&now);
++		elapsed = now > bwidget->smooth_start_ms ?
++			now - bwidget->smooth_start_ms : 0;
+ 	}
+-	step = ciuki_smooth_step(rest);
+-	widget_scroll_y_now(gw, step, false);
+-	if (bwidget->scrolly + bwidget->pany == before ||
+-			bwidget->smooth_target == bwidget->scrolly + bwidget->pany) {
+-		/* at an end of the page, or arrived */
++	position = bwidget->smooth_from + ciuki_smooth_offset(
++		bwidget->smooth_target - bwidget->smooth_from,
++		elapsed > 60000 ? 60000u : (unsigned) elapsed);
++	if (position != before)
++		widget_scroll_y_now(gw, position - before, false);
++	if (bwidget->smooth_target == bwidget->scrolly + bwidget->pany ||
++			(position != before &&
++			 bwidget->scrolly + bwidget->pany == before)) {
++		/* arrived, or at an end of the page */
+ 		bwidget->smooth_active = false;
+ 		return;
+ 	}
+@@ -261,8 +278,12 @@
+ 	if (target < 0)
+ 		target = 0;
+ 	bwidget->smooth_target = target;
++	/* a new step eases from where the page is now, over the full duration */
++	bwidget->smooth_from = bwidget->scrolly + bwidget->pany;
++	nsu_getmonotonic_ms(&bwidget->smooth_start_ms);
+ 	if (!bwidget->smooth_active && target != bwidget->scrolly + bwidget->pany) {
+ 		bwidget->smooth_active = true;
++		bwidget->smooth_first = true;
+ 		smooth_tick(gw);
+ 	}
+ }
+@@ -343,6 +364,85 @@
+ 	fb_queue_redraw(gw->browser, x0, y0, x1, y1);
+ }
+ 
++#define CIUKI_STICKY_PAN_RECTS 16
++/* fx-nsresponsive round 2: pans for the "[netsurf] present" record
++ * (nsfb_surface.c): all, with sticky boxes, their repainted pixels, and the
++ * pans that repainted the whole view instead. */
++static uint64_t pan_count, pan_sticky, pan_sticky_px, pan_full;
++void ciuki_pan_stats(uint64_t *pans, uint64_t *sticky_pans, uint64_t *sticky_px, uint64_t *repaints);
++void ciuki_pan_stats(uint64_t *pans, uint64_t *sticky_pans, uint64_t *sticky_px, uint64_t *repaints)
++{
++	*pans = pan_count;
++	*sticky_pans = pan_sticky;
++	*sticky_px = pan_sticky_px;
++	*repaints = pan_full;
++}
++/* fx-nsresponsive round 2: the host frame bench learns each pan copy as the
++ * Ciuki surface does (nsfb_surface.c ciuki_copy: a move, not damage). */
++void ciuki_frame_bench_copy(int begin, const nsfb_bbox_t *src, const nsfb_bbox_t *dst);
++static void
++fb_pan_copy(nsfb_t *nsfb, nsfb_bbox_t *srcbox, nsfb_bbox_t *dstbox)
++{
++	if (ciuki_frame_bench)
++		ciuki_frame_bench_copy(1, srcbox, dstbox);
++	nsfb_plot_copy(nsfb, srcbox, nsfb, dstbox);
++	if (ciuki_frame_bench)
++		ciuki_frame_bench_copy(0, srcbox, dstbox);
++}
++static void fb_redraw(fbtk_widget_t *widget, struct browser_widget_s *bwidget,
++		struct browser_window *bw);
++/* fx-nsresponsive round 2: paint one viewport rectangle now, keeping the
++ * redraw already queued for the widget. */
++static void
++fb_redraw_rect(fbtk_widget_t *widget, struct browser_widget_s *bwidget,
++		struct browser_window *bw, const struct rect *r)
++{
++	bbox_t queued = bwidget->redraw_box;
++	bool required = bwidget->redraw_required;
++
++	bwidget->redraw_box.x0 = r->x0;
++	bwidget->redraw_box.y0 = r->y0;
++	bwidget->redraw_box.x1 = r->x1;
++	bwidget->redraw_box.y1 = r->y1;
++	fb_redraw(widget, bwidget, bw);
++	bwidget->redraw_box = queued;
++	bwidget->redraw_required = required;
++}
++
++/* fx-nsresponsive round 2: a vertical pan copy without the columns
++ * [cut0, cut1) (a sticky box stuck at the same place on the screen); the
++ * narrower side first, as the desktop keeps a frame's last DESK_SCROLL. */
++static void
++fb_pan_copy_columns(nsfb_t *nsfb, const nsfb_bbox_t *src, const nsfb_bbox_t *dst,
++		int cut0, int cut1)
++{
++	nsfb_bbox_t s[2], d[2];
++	int n = 0;
++
++	if (cut1 <= cut0 || cut1 <= dst->x0 || cut0 >= dst->x1) {
++		s[0] = *src;
++		d[0] = *dst;
++		fb_pan_copy(nsfb, &s[0], &d[0]);
++		return;
++	}
++	if (cut0 > dst->x0) {
++		s[n] = *src; d[n] = *dst;
++		s[n].x1 = d[n].x1 = cut0;
++		n++;
++	}
++	if (cut1 < dst->x1) {
++		s[n] = *src; d[n] = *dst;
++		s[n].x0 = d[n].x0 = cut1;
++		n++;
++	}
++	if (n == 2 && d[0].x1 - d[0].x0 > d[1].x1 - d[1].x0) {
++		nsfb_bbox_t t = s[0]; s[0] = s[1]; s[1] = t;
++		t = d[0]; d[0] = d[1]; d[1] = t;
++	}
++	for (int i = 0; i < n; i++)
++		fb_pan_copy(nsfb, &s[i], &d[i]);
++}
++
+ static void
+ fb_pan(fbtk_widget_t *widget,
+        struct browser_widget_s *bwidget,
+@@ -355,6 +455,10 @@
+ 	int height;
+ 	nsfb_bbox_t srcbox;
+ 	nsfb_bbox_t dstbox;
++	struct rect sticky[CIUKI_STICKY_PAN_RECTS + 1];
++	struct rect fixed[4];
++	int sticky_count, fixed_count = 0, cut0 = 0, cut1 = 0;
++	static int sticky_repaint = -1;
+ 
+ 	nsfb_t *nsfb = fbtk_get_nsfb(widget);
+ 
+@@ -367,16 +471,66 @@
+ 	x = fbtk_get_absx(widget);
+ 	y = fbtk_get_absy(widget);
+ 
++	/* fx-nsresponsive round 2: a vertical pan of a page with position:
++	 * sticky boxes is still a pixel copy; the sticky boxes whose shift
++	 * changes are repainted where the copy left them and where they are
++	 * now (redraw_fx.c html_fx_sticky_pan_damage). A full repaint per wheel
++	 * frame cost 30-70 ms on the T23 model on Wikipedia (Vector 2022:
++	 * .vector-sticky-pinned-container is position: sticky). */
++	sticky_count = 0;
++	if (sticky_repaint < 0) {
++		/* host negative control: the repaint before fx-nsresponsive */
++		const char *mode = getenv("CIUKI_NETSURF_STICKY_REPAINT");
++		sticky_repaint = mode != NULL && mode[0] == '1';
++	}
++	if (html_fx_has_sticky(browser_window_get_content(bw))) {
++		sticky_count = bwidget->panx != 0 || sticky_repaint ? -1 :
++			html_fx_sticky_pan_damage(browser_window_get_content(bw),
++				bwidget->scrollx, bwidget->scrolly,
++				bwidget->scrolly + bwidget->pany, width, height,
++				sticky, CIUKI_STICKY_PAN_RECTS, fixed, &fixed_count, 4);
++	}
++	if (sticky_count >= 0 && fixed_count > 0) {
++		/* Stuck boxes stay where they are on the screen: their columns
++		 * are left out of the copy and repainted whole (their own pixels
++		 * compare equal, so only the page around them is sent; the
++		 * desktop copies the rest of the view). Wikipedia's pinned menu
++		 * column. Columns that do not overlap: repaint them. */
++		cut0 = fixed[0].x0;
++		cut1 = fixed[0].x1;
++		for (int i = 1; i < fixed_count; i++) {
++			if (fixed[i].x0 < cut1 && cut0 < fixed[i].x1) {
++				cut0 = min(cut0, fixed[i].x0);
++				cut1 = max(cut1, fixed[i].x1);
++			} else {
++				cut0 = cut1 = 0;
++				break;
++			}
++		}
++		if (cut1 > cut0) {
++			sticky[sticky_count++] = (struct rect){ cut0, 0, cut1, height };
++		} else {
++			for (int i = 0; i < fixed_count; i++) {
++				if (sticky_count == CIUKI_STICKY_PAN_RECTS) {
++					sticky_count = -1;
++					break;
++				}
++				sticky[sticky_count++] = fixed[i];
++			}
++		}
++	}
++
+ 	/* if the pan exceeds the viewport size just redraw the whole area;
+-	 * fx-browser2-visual: also when the page has position: sticky boxes,
+-	 * which move against the page while it scrolls */
+-	if (html_fx_has_sticky(browser_window_get_content(bw)) ||
++	 * fx-browser2-visual: also when the sticky boxes cannot be followed */
++	if (sticky_count < 0 ||
+ 	    bwidget->pany >= height || bwidget->pany <= -height ||
+ 	    bwidget->panx >= width || bwidget->panx <= -width) {
+ 
+ 		bwidget->scrolly += bwidget->pany;
+ 		bwidget->scrollx += bwidget->panx;
+ 		fb_queue_redraw(widget, 0, 0, width, height);
++		pan_count++;
++		pan_full++;
+ 
+ 		/* ensure we don't try to scroll again */
+ 		bwidget->panx = 0;
+@@ -398,7 +552,7 @@
+ 		dstbox.y1 = dstbox.y0 + height + bwidget->pany;
+ 
+ 		/* move part that remains visible up */
+-		nsfb_plot_copy(nsfb, &srcbox, nsfb, &dstbox);
++		fb_pan_copy_columns(nsfb, &srcbox, &dstbox, x + cut0, x + cut1);
+ 
+ 		/* redraw newly exposed area */
+ 		bwidget->scrolly += bwidget->pany;
+@@ -417,7 +571,7 @@
+ 		dstbox.y1 = dstbox.y0 + height - bwidget->pany;
+ 
+ 		/* move part that remains visible down */
+-		nsfb_plot_copy(nsfb, &srcbox, nsfb, &dstbox);
++		fb_pan_copy_columns(nsfb, &srcbox, &dstbox, x + cut0, x + cut1);
+ 
+ 		/* redraw newly exposed area */
+ 		bwidget->scrolly += bwidget->pany;
+@@ -438,7 +592,7 @@
+ 		dstbox.y1 = dstbox.y0 + height;
+ 
+ 		/* move part that remains visible left */
+-		nsfb_plot_copy(nsfb, &srcbox, nsfb, &dstbox);
++		fb_pan_copy(nsfb, &srcbox, &dstbox);
+ 
+ 		/* redraw newly exposed area */
+ 		bwidget->scrollx += bwidget->panx;
+@@ -457,7 +611,7 @@
+ 		dstbox.y1 = dstbox.y0 + height;
+ 
+ 		/* move part that remains visible right */
+-		nsfb_plot_copy(nsfb, &srcbox, nsfb, &dstbox);
++		fb_pan_copy(nsfb, &srcbox, &dstbox);
+ 
+ 		/* redraw newly exposed area */
+ 		bwidget->scrollx += bwidget->panx;
+@@ -469,6 +623,32 @@
+ 	bwidget->panx = 0;
+ 	bwidget->pany = 0;
+ 
++	/* fx-nsresponsive round 2: the sticky boxes the copy moved, now, at the
++	 * new offset (the strip queued above is painted by fb_redraw next).
++	 * Overlapping rectangles (a stuck box before and after: the same place
++	 * give or take the pan) are painted once, as their bounds. */
++	for (int i = 0; i < sticky_count; i++) {
++		for (int j = i + 1; j < sticky_count; j++) {
++			if (sticky[j].x0 < sticky[i].x1 && sticky[i].x0 < sticky[j].x1 &&
++			    sticky[j].y0 < sticky[i].y1 && sticky[i].y0 < sticky[j].y1) {
++				sticky[i].x0 = min(sticky[i].x0, sticky[j].x0);
++				sticky[i].y0 = min(sticky[i].y0, sticky[j].y0);
++				sticky[i].x1 = max(sticky[i].x1, sticky[j].x1);
++				sticky[i].y1 = max(sticky[i].y1, sticky[j].y1);
++				sticky[j] = sticky[--sticky_count];
++				j = i;   /* the grown rectangle may meet earlier ones */
++			}
++		}
++	}
++	pan_count++;
++	if (sticky_count > 0)
++		pan_sticky++;
++	for (int i = 0; i < sticky_count; i++) {
++		pan_sticky_px += (uint64_t) (sticky[i].x1 - sticky[i].x0) *
++				(uint64_t) (sticky[i].y1 - sticky[i].y0);
++		fb_redraw_rect(widget, bwidget, bw, &sticky[i]);
++	}
++
+ 	/* fx-browser2-js: the page's scroll listeners (window scroll event) */
+ 	if (bwidget->scrollx != fx_old_x || bwidget->scrolly != fx_old_y)
+ 		html_fx_window_scrolled(browser_window_get_content(bw),

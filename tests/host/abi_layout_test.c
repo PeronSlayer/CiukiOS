@@ -455,6 +455,11 @@ _Static_assert(sizeof(((struct ciuki_font_classification *)0)->panose)==10,"font
 _Static_assert(__builtin_offsetof(struct ciuki_font_classification,family_class)==10,"font classification.family_class");
 _Static_assert(__builtin_offsetof(struct ciuki_font_classification,weight)==12,"font classification.weight");
 _Static_assert(__builtin_offsetof(struct ciuki_font_classification,selection)==14,"font classification.selection");
+/* fx-nsresponsive round 2: 512 cached glyph bitmaps per face (was 128: four
+ * subpixel phases of one size of Latin text did not fit); the byte cap of
+ * the cache is unchanged. */
+_Static_assert(CIUKI_FONT_CACHE_GLYPHS==512u,"libfont glyph cache entries per face");
+_Static_assert(CIUKI_FONT_CACHE_BYTES==256u*1024u,"libfont glyph cache byte cap per face");
 #include "../../sdk/win32/include/w32/server.h"
 _Static_assert(W32R_CALLER == 4u, "fx-q3resp caller attribution packet kind");
 _Static_assert(W32R_PROCESS_OWNER == 26u, "Recycle Bin process identity RPC");
