@@ -407,14 +407,39 @@ static void test_context(void)
     struct uaddr u;vm_init(&u);struct ciuki_w32_vm a=request(0x400000,4096,W32_MEM_RESERVE|W32_MEM_COMMIT,W32_PAGE_EXECUTE_READWRITE);CHECK(!w32_vm_alloc(&u,&a));
     struct trap_frame tf={.gs=0x23,.fs=0x4b,.es=0x23,.ds=0x23,.cs=0x1b,.user_ss=0x23,.eip=0x400000,.user_esp=0x400800,.eflags=0x202};
     struct ciuki_w32_context good,c;w32_context_capture(&good,&tf);
-    CHECK(w32_context_validate(&good,&u,false,0));
-    for(unsigned i=0;i<9;i++){
-        c=good;uint32_t *field[]={&c.gs,&c.fs,&c.ds,&c.cs,&c.ss,&c.eflags,&c.eip,&c.esp,&c.flags};
-        *field[i]=i==5?0x3202:i==6?0xc0000000:i==7?0x7ffe0000:0;CHECK(!w32_context_validate(&c,&u,false,0));
-    }
-    c=good;c.flags|=W32_CONTEXT_EXTENDED;memset(c.extended,255,512);CHECK(w32_context_validate(&c,&u,true,0xffbf));
-    uint32_t mx;memcpy(&mx,c.extended+24,4);CHECK(mx==0xffbf);for(unsigned i=288;i<512;i++)CHECK(!c.extended[i]);
-    c.debug[0]=0x400000;CHECK(!w32_context_validate(&c,&u,true,0));
+    /* w32crash: RtlCaptureContext (flags 0x1000f) leaves Dr0-Dr7 and the
+     * FXSAVE area as the stack held them; NtContinue/NtRaiseException take
+     * only the named parts and never refuse (trial upd12f: c000000d). */
+    struct ciuki_w32_context state=good,user=good;
+    for(unsigned i=0;i<6;i++)user.debug[i]=0x20a7c1e8u+i;memset(user.extended,0x5a,512);
+    user.flags=0x1000f;user.eax=0x1234;user.eip=0x400010;user.esp=0x4007f0;
+    w32_context_apply(&state,&user,false,0);
+    CHECK(state.eax==0x1234&&state.eip==0x400010&&state.esp==0x4007f0);
+    for(unsigned i=0;i<6;i++)CHECK(!state.debug[i]);
+    for(unsigned i=0;i<512;i++)CHECK(!state.extended[i]);
+    CHECK(state.flags==(W32_CONTEXT_FULL|W32_CONTEXT_FLOAT));
+    /* Selectors and system EFLAGS bits are forced, the user bits (ID) kept;
+     * EIP/ESP are the program's (a bad one faults in ring 3, as on Windows,
+     * heap code included: Windows 98 has no no-execute bit). */
+    state=good;user=good;user.gs=0;user.fs=0x23;user.ds=0x0f;user.cs=0x08;user.ss=0x10;user.es=0x2b;
+    user.eflags=0x00277ed7u;user.eip=0xc0000000u;user.esp=0x7ffe0000u;
+    w32_context_apply(&state,&user,false,0);
+    CHECK(state.cs==0x1b&&state.ss==0x23&&state.ds==0x23&&state.es==0x23&&state.gs==0x23&&state.fs==0x4b);
+    CHECK(state.eflags==0x00240ed7u);CHECK(state.eip==0xc0000000u&&state.esp==0x7ffe0000u);
+    /* Only the parts the flags name: CONTEXT_INTEGER alone keeps control. */
+    state=good;user=good;user.flags=0x10002;user.eax=7;user.eip=0x400100;w32_context_apply(&state,&user,false,0);
+    CHECK(state.eax==7&&state.eip==0x400000);
+    /* Without CONTEXT_i386 no part applies (Windows KeContextToKframes). */
+    state=good;user=good;user.flags=0x7;user.eax=9;w32_context_apply(&state,&user,false,0);CHECK(state.eax==good.eax);
+    /* FXSAVE image: reserved fields and MXCSR sanitized. */
+    state=good;state.flags|=W32_CONTEXT_EXTENDED;c=good;c.flags|=W32_CONTEXT_EXTENDED;memset(c.extended,255,512);
+    w32_context_apply(&state,&c,true,0xffbf);
+    uint32_t mx;memcpy(&mx,state.extended+24,4);CHECK(mx==0xffbf);for(unsigned i=288;i<512;i++)CHECK(!state.extended[i]);
+    /* A legacy FNSAVE image without the FXSAVE one is the state to load. */
+    c.flags=0x1000f;state=good;state.flags|=W32_CONTEXT_EXTENDED;w32_context_apply(&state,&c,true,0);
+    CHECK(!(state.flags&0x20));
+    /* Trap capture keeps user EFLAGS (ID) and drops system bits (IOPL, NT, RF, VM, VIF, VIP). */
+    tf.eflags=0x003f7ad7u;w32_context_capture(&c,&tf);CHECK(c.eflags==0x00240ad7u);
     uint8_t fast[]={0x66,0x0f,0x34};CHECK(w32_sysenter(fast,3));CHECK(!w32_sysenter(fast,2));
     uint8_t cli[]={0x66,0xfa},softint[]={0xcd,0x2e};CHECK(w32_privileged(cli,2));CHECK(!w32_privileged(softint,2));
     CHECK(w32_exception_code(0,false,0,0,0)==W32_EXCEPTION_DIVIDE);
@@ -424,7 +449,7 @@ static void test_context(void)
     CHECK(w32_exception_code(16,false,0,4,0)==0xc000008e);
     CHECK(w32_exception_code(16,false,0,0x41,0)==0xc0000092);
     ua_destroy(&u);
-    puts("w32 contexts: exact selectors, flags, address permissions, x87/MXCSR sanitization, fault classes PASS");
+    puts("w32 contexts: named parts only, debug fields ignored, selectors/EFLAGS forced, x87/MXCSR sanitization, fault classes PASS");
 }
 static uint8_t pe_data[0x2400],loader_data[0x2400],dll_data[0x2400];
 static int pe_read(void *cookie,uint32_t off,void *dst,uint32_t n){CHECK(off<=sizeof(pe_data)&&n<=sizeof(pe_data)-off);memcpy(dst,(uint8_t*)cookie+off,n);return 0;}
@@ -1023,13 +1048,15 @@ static void test_spawn_exceptions(void)
     struct ciuki_w32_identity id={.header={1,sizeof(id),W32_IDENTITY,0}};uint32_t va=t->teb+256;CHECK(!ua_write(p->memory,va,&id,sizeof(id)));
     tf=(struct trap_frame){.eax=96,.ebx=va,.ecx=sizeof(id)};CHECK(!w32_syscall(&tf));CHECK(!ua_read(p->memory,&id,va,sizeof(id))&&id.build==2222&&!p->memory->pins);
     tf=(struct trap_frame){.eax=CIUKI_SYS_BRK};CHECK(proc_syscall(&tf)==-EPERM);
-    /* Invalid continuation kills only its process; a native peer survives. */
+    /* w32crash: a continuation with a ring-0 selector and stack garbage in
+     * the debug fields (RtlCaptureContext names neither) is sanitized, not
+     * fatal, as Windows' NtContinue; a native peer is untouched. */
     struct process *peer;struct proc_thread *peer_thread=make_process(proc_supervisor(),&peer);CHECK(peer_thread);
     w32_context_restore(&tf,&ctx);tf.vector=6;w32_deliver(t,&tf,&exc,&ctx);
-    ctx.cs=8;expect_exit=true;
-    if(!setjmp(exited)){w32_continue(t,&tf,&ctx);CHECK(false);}
-    expect_exit=false;CHECK(p->raw_exit==(int32_t)W32_STATUS_INVALID_PARAMETER&&peer->state==PROC_LIVE);
-    fpu_task_release(t->task);g_current=&controller;proc_collect();proc_stop(peer,0,0);proc_collect();proc_set_file_ops(0);free(im);
+    ctx.cs=8;ctx.flags=0x1000f;for(unsigned i=0;i<6;i++)ctx.debug[i]=0x7001c00au+i;
+    CHECK(w32_continue(t,&tf,&ctx)&&!t->w32_delivery&&tf.cs==SEL_UCODE&&tf.eip==ctx.eip);
+    CHECK(p->state==PROC_LIVE&&peer->state==PROC_LIVE);
+    fpu_task_release(t->task);g_current=&controller;proc_stop(p,0,0);proc_collect();proc_stop(peer,0,0);proc_collect();proc_set_file_ops(0);free(im);
     CHECK(!g_user_mappings&&!pages_used);
     puts("w32 spawn/delivery: missing-loader rollback, preferred image, TEB/PEB/verbatim parameters, gate, nested continue, emergency stack, stack growth, syscall copying, teardown PASS");
 }
