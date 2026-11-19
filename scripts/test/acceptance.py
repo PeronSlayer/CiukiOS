@@ -556,10 +556,18 @@ def validate_case(case, root=ROOT):
     refuse(isinstance(media, dict) and len(media) <= 6, 'media: at most 6 generated images')
     for name, spec in media.items():
         refuse(re.fullmatch('[a-z0-9-]{1,16}', name) and isinstance(spec, dict), 'media names [a-z0-9-]')
-        refuse(spec.get('generator') == 'xorriso' and set(spec) <= {'generator', 'level', 'joliet', 'volume_sequence', 'label', 'seed', 'content'},
+        refuse(spec.get('generator') == 'xorriso' and set(spec) <= {'generator', 'level', 'joliet', 'volume_sequence', 'label', 'seed', 'content', 'source', 'image'},
                'media are xorriso images: level, joliet, volume_sequence, label, content')
         # fx-acc1: content "is5" is the InstallShield 5 test medium (iso_fixtures.is5_files).
-        refuse(spec.get('content') in (None, 'is5'), 'media content: is5 or the default fixture tree')
+        refuse(spec.get('content') in (None, 'is5', 'local'), 'media content: is5, local or the default fixture tree')
+        # fx-wormsinst: content local masters the owner's disc from legacy/local in place.
+        refuse((spec.get('content') == 'local') == ('source' in spec) and (spec.get('content') != 'local' or (
+               isinstance(spec['source'], str) and re.fullmatch(r'legacy/local/[A-Za-z0-9._/-]+', spec['source'])
+               and '..' not in spec['source'].split('/'))), 'media content local needs source legacy/local/<path>')
+        # fx-hlacc: "image" attaches an existing local disc image in place (content/source unused).
+        refuse(spec.get('image') is None or (isinstance(spec['image'], str) and 'content' not in spec and 'source' not in spec
+               and re.fullmatch(r'(?:legacy/local|build/lead-scratch)/[A-Za-z0-9._/-]+\.iso', spec['image'])
+               and '..' not in spec['image'].split('/')), 'media image is legacy/local/ or build/lead-scratch/ <path>.iso')
         refuse(spec.get('volume_sequence') is None or type(spec['volume_sequence']) is int and 0 <= spec['volume_sequence'] <= 0xFFFF,
                'media volume_sequence 0..65535')
     refuse(not media or devices.get('optical') == 'empty', 'media need devices.optical "empty"')
@@ -1599,7 +1607,7 @@ class Session:
         if spec.get('changed') and current == self.ctx.get('baseline'):
             s['stable_since'] = None
             return False
-        if current != s['last']:
+        if current != s['last'] or s['stable_since'] is None:
             s['last'] = current; s['stable_since'] = now
             return False
         if now - s['stable_since'] >= spec.get('stable', 2.0):

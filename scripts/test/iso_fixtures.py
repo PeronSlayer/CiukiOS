@@ -166,7 +166,11 @@ def is5_engine_pe(log_path=None, exit_code=None):
 
 
 def sha(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    h = hashlib.sha256()
+    with Path(path).open('rb') as f:
+        for block in iter(lambda: f.read(1 << 20), b''):
+            h.update(block)
+    return h.hexdigest()
 
 def command(args):
     p = subprocess.run(args, capture_output=True, text=True, env=dict(os.environ, LC_ALL='C.UTF-8', TZ='UTC'))
@@ -215,8 +219,36 @@ def root_entries(entries):
     return sorted(e['path'] for e in entries if e['path'].count('/') == 1)
 
 
+def attach_image(spec, directory, media_name):
+    # fx-hlacc: the owner's own disc image is attached in place (no copy, never
+    # tracked): only an existing .iso under legacy/local/ or build/lead-scratch/.
+    name = spec['image']
+    if not isinstance(name, str) or '..' in name.split('/') or not name.endswith('.iso') or \
+            not (name.startswith('legacy/local/') or name.startswith('build/lead-scratch/')) or \
+            not all(c.isalnum() or c in '._-/' for c in name):
+        raise ValueError('local ISO image must be legacy/local/ or build/lead-scratch/ <path>.iso')
+    root = Path(__file__).resolve().parents[2]
+    # a linked worktree has no copy of the private tree: fall back to the main checkout
+    main = Path(command(['git', '-C', str(root), 'rev-parse', '--path-format=absolute', '--git-common-dir']).stdout.strip()).parent
+    image = next((c for c in (root / name, main / name) if c.is_file()), root / name)
+    if not image.is_file():
+        raise ValueError('local ISO image absent: ' + name)
+    listing = command(['xorriso', '-indev', str(image), '-ls', '/']).stdout
+    root = sorted('/' + l.strip().strip("'") for l in listing.splitlines() if l.startswith("'") and l.strip() not in ("'/':",))
+    manifest = {'generator': 'xorriso', 'level': spec.get('level', 3), 'joliet': bool(spec.get('joliet')),
+                'content': 'local-image', 'seed': 1, 'path': str(image), 'size': image.stat().st_size,
+                'declared_files': {}, 'entries': [], 'label': spec.get('label', 'LOCAL'), 'root_entries': root,
+                'sha256': sha(image)}
+    (Path(directory) / f'media-{media_name}-manifest.json').write_text(json.dumps(
+        {k: v for k, v in manifest.items() if k != 'path'}, indent=2) + '\n')
+    return manifest
+
+
 def generate(spec, directory, index=0, media_name=None):
     directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    if spec.get('image') is not None:
+        return attach_image(spec, directory, media_name or str(index))
     directory.mkdir(parents=True, exist_ok=True)
     level = spec.get('level', 3)
     if level not in (1, 2, 3) or spec.get('seed', 1) != 1:
@@ -233,8 +265,21 @@ def generate(spec, directory, index=0, media_name=None):
     if source.exists() or extracted.exists():
         raise ValueError('ISO scratch directory already exists')
     content = spec.get('content')
-    if content not in (None, 'is5'):
-        raise ValueError('ISO content: is5 or the default fixture tree')
+    if content not in (None, 'is5', 'local'):
+        raise ValueError('ISO content: is5, local or the default fixture tree')
+    local = None
+    if content == 'local':
+        # fx-wormsinst: the owner's own disc, read in place from legacy/local
+        # (never copied, never tracked): the image is mastered straight from
+        # that directory, Joliet names so 'Setup.now.exe' keeps its spelling.
+        root = Path(__file__).resolve().parents[2]
+        name = spec.get('source', '')
+        if not isinstance(name, str) or '..' in name.split('/') or not name.startswith('legacy/local/') or \
+                not all(c.isalnum() or c in '._-/' for c in name):
+            raise ValueError('local ISO source must be legacy/local/<path>')
+        local = root / name
+        if not local.is_dir():
+            raise ValueError('local ISO source absent: ' + name)
     files = {'README.TXT': b'Ciuki F4 optical fixture seed=1\n',
              'DATA/ODD.BIN': bytes((i * 17 + 3) & 255 for i in range(4099)),
              'DATA/EMPTY.BIN': b''}
@@ -245,19 +290,20 @@ def generate(spec, directory, index=0, media_name=None):
     if spec.get('joliet') and content is None:
         files['Caf\u00e9/Gr\u00fc\u00dfe.txt'] = 'Ciuki: caff\u00e8, Gr\u00fc\u00dfe.\n'.encode()
     try:
-        source.mkdir()
-        for path, data in sorted(files.items()):
-            p = source / path
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(data)
-        for p in [*source.rglob('*'), source]:
-            os.utime(p, (EPOCH, EPOCH))
+        if local is None:
+            source.mkdir()
+            for path, data in sorted(files.items()):
+                p = source / path
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(data)
+            for p in [*source.rglob('*'), source]:
+                os.utime(p, (EPOCH, EPOCH))
         args = ['xorriso', '-as', 'mkisofs', '-iso-level', str(level),
                 '--norock', '-V', label, '--modification-date=' + DATE,
                 '--set_all_file_dates', DATE, '-uid', '0', '-gid', '0']
         if spec.get('joliet'):
             args += ['-J']
-        args += ['-o', str(image), str(source)]
+        args += ['-o', str(image), str(local or source)]
         command(args)
         extracted.mkdir()
         result = command(['xorriso', '-osirrox', 'on', '-indev', str(image), '-extract', '/', str(extracted)])
@@ -270,7 +316,7 @@ def generate(spec, directory, index=0, media_name=None):
         manifest = {'generator': 'xorriso', 'level': level, 'joliet': bool(spec.get('joliet')),
                     **({'content': content} if content else {}),
                     'seed': 1, 'path': str(image.resolve()), 'size': image.stat().st_size,
-                    'declared_files': {p: hashlib.sha256(b).hexdigest() for p, b in sorted(files.items())},
+                    'declared_files': {} if local else {p: hashlib.sha256(b).hexdigest() for p, b in sorted(files.items())},
                     'entries': entries, 'independent_tool': 'xorriso -osirrox on -extract /',
                     'tool_version': command(['xorriso', '-version']).stdout,
                     'extract_output': (result.stdout + result.stderr)[-3000:]}
