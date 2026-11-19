@@ -25,7 +25,7 @@ Wallpaper buttons and the tab strip must be painted. It fails on the old chrome.
 ## Round 2: the page scroll bars are the toolkit's
 
 The green arrows were NetSurf's fbtk scroll widgets (frontends/framebuffer/fbtk/scroll.c: bitmap arrow
-buttons, a grey well, a hand-drawn thumb, 18 px). Patch `0050-nsband-toolkit-scrollbars.patch` replaces
+buttons, a grey well, a hand-drawn thumb, 18 px). Patch `0052-nsband-toolkit-scrollbars.patch` replaces
 them: one widget per bar draws and handles arrows, track and thumb through `sdk/netsurf/port/scrollbar.c`,
 which calls libdeskui's own `du_sb_draw`, `du_sb_part`, `du_sb_apply`, `du_sb_grab`, `du_sb_drag`
 (`apps/libdeskui/widgets.c`), so the 16 px size (design language, section 5 table), theme colours
