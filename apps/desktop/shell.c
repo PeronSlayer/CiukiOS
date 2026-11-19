@@ -427,6 +427,8 @@ static const struct program_info programs[] = {
     {"printers", N_("Printers"), "printer", "programs", NULL},
     {"control", N_("Control Panel"), "preferences-desktop", "programs", NULL},
     {"mplayer", N_("Media Player"), "video-x-generic", "entertainment", NULL},
+    /* fx-area-accessories: installed in /Programs and catalogued, but absent here it fell into the Developer folder. */
+    {"recorder", N_("Sound Recorder"), "audio-input-microphone", "entertainment", NULL},
     {"music", N_("Music Player"), "audio-x-generic", "programs", NULL},
     {"viewer", N_("Image Viewer"), "image-x-generic", "programs", NULL},
     {"paint", "CiukPaint", "applications-graphics", "programs", NULL},

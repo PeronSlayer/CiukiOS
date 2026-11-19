@@ -19,6 +19,7 @@ RENDERS = {
     "telnet-idle.xrgb": "708019b4316611a35160e642adb8e608f1dec2bb6e7548306a402db0c0a34c10",
     "telnet-connect.xrgb": "91feb998543c710b263456650a4b4e501a355d2ef09f82d9145380f030f14579",
     "telnet-connected.xrgb": "fb666689c0d0a4586180806fe0dace7c12153171866649b1f41b64aae7fd024f",
+    "telnet-selection.xrgb": "4097f515cb0e07b260c2e5cca5485403e432db314b52cfd83d121cff9cd60dee",
     "telnet-preferences.xrgb": "85246546e5cce8359ed3a6689752f93d88cc7e4b48625d8883add5b83b352ade",
 }
 

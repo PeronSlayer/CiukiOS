@@ -8,7 +8,8 @@
 enum { RE_TREE = 1, RE_VALUES, RE_PATH, RE_STATUS, RE_POLL,
        RE_IMPORT = 20, RE_EXPORT, RE_REFRESH, RE_NEW_KEY, RE_NEW_STRING,
        RE_NEW_INT, RE_NEW_BOOL, RE_NEW_BINARY, RE_EDIT, RE_DELETE, RE_FIND, RE_NEXT,
-       RE_ABOUT, RE_NAME = 50, RE_DATA, RE_CONFIRM, RE_FILE, RE_SEARCH, RE_ERROR };
+       RE_ABOUT, RE_RENAME, RE_COPY_KEY, RE_STATUS_BAR, RE_EXIT, RE_TOGGLE,
+       RE_NAME = 50, RE_DATA, RE_CONFIRM, RE_FILE, RE_SEARCH, RE_ERROR, RE_DONE };
 struct re_node { char *path; unsigned root, depth, parent; int expanded, children; };
 struct re_value { struct reg_value_info info; char *text; };
 struct re_startup;
@@ -19,7 +20,11 @@ struct re_app {
     struct re_node *nodes; unsigned count, selected;
     struct du_item *tree_rows; unsigned *visible; unsigned visible_count;
     struct re_value *values; struct du_item *value_rows; unsigned value_count, value_selected;
-    struct du_menu menus[3]; struct du_menu_item file_menu[3], edit_menu[10], help_menu[1];
+    /* fx-area-accessories: Windows 98 menus (Registry, Edit, View, Help) and the three context menus. */
+    struct du_menu menus[4];
+    struct du_menu_item file_menu[3], edit_menu[14], view_menu[2], help_menu[1], tree_popup[7], value_popup[4], blank_popup[4];
+    int status_visible;
+    void (*quit)(void *host); void *host;
     const char *directory;
     int operation, value_type, deleting_value, defer_icons;
     unsigned pending_root;

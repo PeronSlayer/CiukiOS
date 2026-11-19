@@ -315,6 +315,58 @@ int screen_history_text(const struct screen *s, unsigned back, char *out)
     if (!row) return 0;
     row_text(row, out); return 1;
 }
+unsigned screen_line_count(const struct screen *s) { return s->history_count + SCREEN_ROWS; }
+const struct screen_cell *screen_line(const struct screen *s, unsigned line)
+{
+    if (line >= s->history_count + SCREEN_ROWS) return NULL;
+    return line >= s->history_count ? s->cells[line - s->history_count] : screen_history_row(s, s->history_count - 1 - line);
+}
+unsigned screen_view_line(const struct screen *s, int scroll_back, int row)
+{
+    int line = (int)s->history_count - scroll_back + row;
+    return line < 0 ? 0 : (unsigned)line;
+}
+void screen_select_clear(struct screen_selection *sel) { sel->active = 0; }
+void screen_select_begin(struct screen_selection *sel, unsigned line, unsigned col)
+{ sel->active = 0; sel->anchor_line = sel->line = line; sel->anchor_col = sel->col = col; }
+void screen_select_extend(struct screen_selection *sel, unsigned line, unsigned col)
+{ sel->line = line; sel->col = col; sel->active = line != sel->anchor_line || col != sel->anchor_col; }
+void screen_select_all(struct screen_selection *sel, const struct screen *s)
+{
+    sel->anchor_line = 0; sel->anchor_col = 0; sel->line = screen_line_count(s) - 1; sel->col = SCREEN_COLS - 1; sel->active = 1;
+}
+static void selection_order(const struct screen_selection *sel, unsigned *l0, unsigned *c0, unsigned *l1, unsigned *c1)
+{
+    int forward = sel->anchor_line < sel->line || (sel->anchor_line == sel->line && sel->anchor_col <= sel->col);
+    *l0 = forward ? sel->anchor_line : sel->line; *c0 = forward ? sel->anchor_col : sel->col;
+    *l1 = forward ? sel->line : sel->anchor_line; *c1 = forward ? sel->col : sel->anchor_col;
+}
+int screen_selected(const struct screen_selection *sel, unsigned line, unsigned col)
+{
+    if (!sel->active) return 0;
+    unsigned l0, c0, l1, c1; selection_order(sel, &l0, &c0, &l1, &c1);
+    if (line < l0 || line > l1) return 0;
+    if (line == l0 && col < c0) return 0;
+    return !(line == l1 && col > c1);
+}
+size_t screen_selection_text(const struct screen *s, const struct screen_selection *sel, char *out, size_t cap)
+{
+    if (!sel->active) { if (out && cap) out[0] = 0; return 0; }
+    unsigned l0, c0, l1, c1; selection_order(sel, &l0, &c0, &l1, &c1);
+    unsigned last = screen_line_count(s) - 1; if (l1 > last) { l1 = last; c1 = SCREEN_COLS - 1; }
+    size_t n = 0;
+    for (unsigned line = l0; line <= l1; line++) {
+        const struct screen_cell *cells = screen_line(s, line); if (!cells) break;
+        unsigned from = line == l0 ? c0 : 0, to = line == l1 ? c1 : SCREEN_COLS - 1;
+        if (to >= SCREEN_COLS) to = SCREEN_COLS - 1;
+        int length = (int)to - (int)from + 1;
+        while (length > 0 && cells[from + (unsigned)length - 1].ch == ' ') length--;   /* no trailing blanks */
+        for (int i = 0; i < length; i++) { if (out && n + 1 < cap) out[n] = (char)(cells[from + (unsigned)i].ch ? cells[from + (unsigned)i].ch : ' '); n++; }
+        if (line != l1) { if (out && n + 2 < cap) { out[n] = '\r'; out[n + 1] = '\n'; } n += 2; }
+    }
+    if (out && cap > n) out[n] = 0;
+    return n;
+}
 size_t screen_key(const struct screen *s, int key, char out[8])
 {
     static const char letters[] = "ABCDPQRS";

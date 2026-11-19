@@ -22,6 +22,7 @@ static void desktop_applies(struct mixer_app *a)
     device.left = last_l; device.right = last_r; device.mute = last_mute; device.save_state = CIUKI_MIXER_SAVED;
     mixer_result(a, 0);
 }
+static void count_quit(void *host) { ++*(unsigned *)host; }
 int main(int argc, char **argv)
 {
     const char *folder = argc > 1 ? argv[1] : NULL;
@@ -37,6 +38,7 @@ int main(int argc, char **argv)
         mixer_split(vol, bal, &l, &r); mixer_join(l, r, &v, &b);
         assert(v == vol && (vol < 50 || abs(b - bal) <= 2));   /* integer channel levels: coarse balance at low volume */
     }
+    unsigned quits = 0;
     static const struct mixer_backend backend = { get, set, NULL, get_line, set_line };
     static uint32_t pixels[MIXER_W * MIXER_H];
     static struct du_ui ui; static struct mixer_app app;
@@ -92,6 +94,11 @@ int main(int argc, char **argv)
     /* No device. */
     fail_get = 1; mixer_refresh(&app);
     assert(!app.available && du_get(&ui, MX_VOLUME)->disabled && strstr(app.status, "unavailable"));
+    /* fx-area-accessories: Options > Exit asks the host to close the window (Windows 98 Volume Control). */
+    assert(app.menus[0].count == 3 && app.options_items[2].id == MX_M_EXIT);
+    mixer_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = MX_M_EXIT}, &app); assert(!quits);
+    app.quit = count_quit; app.host = &quits;
+    mixer_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = MX_M_EXIT}, &app); assert(quits == 1);
     puts("mixer: PASS");
     return 0;
 }

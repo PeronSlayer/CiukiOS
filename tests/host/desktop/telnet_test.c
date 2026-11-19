@@ -113,9 +113,19 @@ static void window_tests(const char *renders)
     struct du_rect ok = du_dialog_button(&ui, 0); at_click(&ui, ok.x + ok.w / 2, ok.y + ok.h / 2); assert(ui.dialog.kind && ui.dialog.items[13].text[0]);
     du_set_text(&ui.dialog.items[9], "300"); ui.dialog.items[6].value = 1;
     at_click(&ui, ok.x + ok.w / 2, ok.y + ok.h / 2); assert(!ui.dialog.kind && app.s.prefs.buffer == 300 && app.s.prefs.block_cursor && app.s.screen.history_limit == 300);
-    /* Copy puts the screen text on the clipboard. */
+    /* fx-area-accessories: Copy needs a mouse selection (Windows 98 Telnet); Select All selects the whole buffer. */
+    du_render(&ui); assert(!app.sel.active && (app.edit_items[0].flags & DU_ITEM_DISABLED));
+    struct ciuki_input_event down = {.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 1}, up = {.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 0};
+    at_move(&ui, 4 + 1 * 7 + 2, 24 + 2); du_input(&ui, &down);      /* press on column 1 of the first row */
+    at_move(&ui, 4 + 4 * 7 + 2, 24 + 2); du_input(&ui, &up);        /* drag to column 4 and release */
+    assert(app.sel.active && !(app.edit_items[0].flags & DU_ITEM_DISABLED));
+    du_render(&ui); at_save(renders, "telnet-selection", &ui);
     telnet_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = TV_COPY}, &app);
-    const char *clip = du_clipboard_get(); assert(clip && strstr(clip, " CiukiBBS\r\n") && strstr(clip, "login:"));
+    const char *clip = du_clipboard_get(); assert(clip && !strcmp(clip, "Ciuk"));
+    at_click(&ui, 4 + 30 * 7, 24 + 10 * 16); assert(!app.sel.active && (app.edit_items[0].flags & DU_ITEM_DISABLED));   /* a click selects nothing */
+    telnet_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = TV_SELECT_ALL}, &app); assert(app.sel.active);
+    telnet_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = TV_COPY}, &app);
+    clip = du_clipboard_get(); assert(clip && strstr(clip, " CiukiBBS\r\n") && strstr(clip, "login:"));
     telnet_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = TV_DISCONNECT}, &app); assert(app.s.state == TELNET_IDLE);
     close(peer);
     puts("PASS telnet window");
