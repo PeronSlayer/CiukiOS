@@ -30,7 +30,7 @@ int w16ui_runtime_kernel(void *opaque,unsigned ordinal,const uint32_t *a,uint32_
     switch(ordinal) {
     /* Windows 98: 3.98 and DOS 7.10; a module marked in WIN.INI [Compatibility] with
      * 0x00200000 (read when its task was made) sees 3.10 (Resource Kit ch. 25). */
-    case 3:*out=(b->current && (b->current->compat&W16_COMPAT_WINVER31))?
+    case 3:*out=b->get_version?b->get_version:(b->current && (b->current->compat&W16_COMPAT_WINVER31))?
         ((W16_VERSION_GETVERSION&0xffff0000u)|W16_VERSION_WIN31):W16_VERSION_GETVERSION;return 1;
     case 36:*out=b->current?b->current->handle:0;return 1;
     case 37:*out=b->current?b->current->psp:0;return 1;

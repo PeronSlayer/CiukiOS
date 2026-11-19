@@ -14,6 +14,9 @@ struct w16ui_binding {
     struct w16_task *tasks;
     uint32_t task_count;
     struct w16_task *current;
+    /* KERNEL.GetVersion answer forced by a fixture (instwin16: an installer whose own gate refuses Windows 9x);
+     * 0 keeps the Windows 98 answer and the WIN.INI [Compatibility] rule of KERNEL.3. */
+    uint32_t get_version;
     /* Probe actual page permissions. Required even when mem.pointer succeeds. */
     int (*probe)(void *,uint32_t,uint32_t,int);
     void *probe_cookie;

@@ -1137,6 +1137,8 @@ int app16_main(int argc, char **argv)
                                &x86run_ops, &a->cpu, open_library, a);
     unsigned task = 0;
     active=h;
+    /* CIUKI_APP16_GETVERSION (hex): KERNEL.GetVersion answer, for an installer whose own gate refuses Windows 9x. */
+    if (getenv("CIUKI_APP16_GETVERSION")) h->binding.get_version = (uint32_t)strtoul(getenv("CIUKI_APP16_GETVERSION"), 0, 16);
     if (!e) {h->ui.ops.callback=callback;h->ui.ops.callback_typed=callback_typed;h->ui.ops.revoke=revoke_callback;}
     /* CIUKI_APP16_GUEST names the module's guest path (C:\\...): the image
      * is placed there and the task gets that module file name. */
