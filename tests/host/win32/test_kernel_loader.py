@@ -444,7 +444,12 @@ class KernelLoaderTests(unittest.TestCase):
             system-=programs
             help_names={d['name'] for d in meta['builtins'] if d.get('wine_help') is True}
             help_system={'/WINDOWS/SYSTEM/'+n for n in help_names}
-            self.assertEqual(system,wsh_twain|help_system)
+            # fx-instaccept: Windows Installer 2.0 and its OLE type libraries live in
+            # C:\WINDOWS\SYSTEM as on Windows 98 (config/cd-components.json Wine component).
+            msi_system={'/WINDOWS/SYSTEM/'+n for n in ('MSI.DLL','MSIEXEC.EXE','MSIHND.DLL','MSIMSG.DLL','MSISIP.DLL',
+                                                       'MSPATCHA.DLL','ODBCCP32.DLL','STDOLE2.TLB','STDOLE32.TLB')}
+            self.assertEqual(system,wsh_twain|help_system|(msi_system&system))
+            self.assertEqual(msi_system&system,msi_system)
             combined=directories|{'/System','/system/licenses'}
             self.assertEqual(len(combined),len({d.casefold() for d in combined}))
             # f5-20C: 32 + nine absent-DLL W21 stubs (+ mciavi32.dll, f5-12B);
