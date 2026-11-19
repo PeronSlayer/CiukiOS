@@ -1561,6 +1561,29 @@ class UninstallTests(unittest.TestCase):
                 acceptance.validate_case(case(disk=bad, steps=steps))
         self.assertIsNone(acceptance.disk_probe({'files': [{'path': r'C:\x'}]}))
 
+    def test_registry_present_probe(self):
+        """fx-inst-acceptance: `registry_present` needs every expression to match a committed hive key."""
+        uninstall = 'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\CiukiShellAudit'
+        keys = {uninstall.upper(): (uninstall, {})}
+        spec = {'menu_links': False, 'registry_present': [r'^HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\CiukiShellAudit$']}
+        acceptance.validate_case(case(disk=spec, steps=[{'name': 'go', 'wait': '^L:CPU signature='}]))
+        self.assertEqual(acceptance.disk_probe(spec), {'registry_present': spec['registry_present']})
+        probe = win32_inventory.probe(None, {}, keys, acceptance.disk_probe(spec))
+        self.assertEqual(probe['registry_present'][0]['count'], 1)
+        self.assertEqual(acceptance.disk_check(spec, {'probe': probe})['status'], 'pass')
+        gone = win32_inventory.probe(None, {}, {}, acceptance.disk_probe(spec))
+        self.assertEqual(gone['registry_present'][0]['count'], 0)
+        self.assertEqual(acceptance.disk_check(spec, {'probe': gone})['status'], 'fail')
+        self.assertEqual(acceptance.disk_check(spec, {})['status'], 'fail')   # the probe never ran
+        for probe_result, wanted in ((probe, 'disk registry_present: present'), (gone, 'disk registry_present: missing: ')):
+            text = acceptance.describe({'outcome': 'fail', 'case': 'x', 'evidence': {'acceptance': {
+                'item': 9, 'title': 't', 'checks': {}, 'steps': [], 'assertions': [], 'figures': {},
+                'disk': acceptance.disk_check(spec, {'probe': probe_result})}}})
+            self.assertTrue(any(line.startswith(wanted) for line in text), text)
+        for bad in ({'registry_present': ['^HKLM\\\\X$'] * 33}, {'registry_present': ['(']}):
+            with self.subTest(bad=bad), self.assertRaises(res.Refusal):
+                acceptance.validate_case(case(disk={'menu_links': False, **bad}, steps=[{'name': 'go', 'wait': '^L:CPU signature='}]))
+
     def test_absence_probe_and_check(self):
         texts = {r'C:\SYSTEM\SECURITY\REGISTRY\MACHINE\PROGRAMS.REG':
                  b'; ciuki-registry generation=4\n[Programs]\n[Programs\\BundledGames]\n[Programs\\BundledGames\\doom-shareware]\nInstalled = 1\n'}

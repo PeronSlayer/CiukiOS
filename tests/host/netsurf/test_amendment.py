@@ -90,9 +90,14 @@ class SanitizerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=self.out) as directory:
             page=Path(directory) / "interaction.html"
             page.write_text('<!doctype html><title>Input</title><a href="data:text/plain,clicked">link</a><div style="height:2400px">scroll</div>')
-            self.compile_run("frontend-input",[HERE / "frontend_test.c",HERE / "layout_deadline_test.c",self.source / "frontends/framebuffer/bitmap.c",*linked],libraries,
+            self.compile_run("frontend-input",[HERE / "frontend_test.c",HERE / "layout_deadline_test.c",ROOT / "tests/host/desktop/fake_vfs.c",self.source / "frontends/framebuffer/bitmap.c",*linked],libraries,
                 ["-w","640","-h","480","--ciuki-resources="+str(self.base / "stage/system/netsurf"),
                  "--ciuki-profile="+directory,page.as_uri()])
+
+    def test_window_features(self):
+        """fx-browser2-ui round 3: window.open() features decide between a tab and a pop-up window (HTML window
+        open steps: tokenize, drop noopener/noreferrer, check if a popup window is requested)."""
+        self.compile_run("window-features",[HERE / "window_features_test.c",ROOT / "sdk/netsurf/port/window_names.c"])
 
     def test_short_data_mime(self):
         self.compile_run("short-data",[HERE / "data_test.c"],["-lnsutils","-lwapcaplet"])

@@ -33,6 +33,7 @@ struct ciuki_fetch {
     size_t delivered; /* decoded body bytes handed to the core (f6-18 observer) */
     char realm[256];  /* fx-bc-nw5: FETCH_AUTH protection space */
     bool logon;       /* the security zone lets this site ask for a logon */
+    bool omit;        /* fx-browser2-js: credentials mode omit: no cookies, no logon, Set-Cookie ignored */
 };
 /* Host harnesses link the fetcher without chrome.c: silent defaults. */
 __attribute__((weak)) void ciuki_test_fetch_observe(const char *url,unsigned status,size_t bytes,int tls_error,const char *error)
@@ -205,7 +206,7 @@ static bool http_event(void *context,enum ciuki_http_event e,const void *bytes,s
         }
         return true;
     }
-    if(e==CIUKI_HTTP_HEADER && count>11 && !strncasecmp(bytes,"Set-Cookie:",11)){
+    if(e==CIUKI_HTTP_HEADER && count>11 && !strncasecmp(bytes,"Set-Cookie:",11) && !f->omit){
         /* NetSurf owns domain/path/Secure/HttpOnly/PSL/context policy. */
         const char *s=bytes;size_t n=count-13;char *cookie=malloc(n+1);
         if(!cookie){ciuki_net_failure(f->job,_("Unable to allocate HTTP cookie."));f->error=f->job->error;return false;}
@@ -261,6 +262,34 @@ static void *setup(struct fetch *parent,nsurl *url,bool only_2xx,bool downgrade,
         }
         f->advisor.custom_count++;
     }
+    /* fx-browser2-js: a script's fetch() (js_fetch.c) talks to this fetcher through the header list.  A POST names its
+     * own Content-Type there (the request line builder writes the type itself); two private lines carry the
+     * Fetch standard's request attributes the core fetch API has no field for: "X-Ciuki-Credentials: omit" (credentials
+     * mode omit, or a cross-origin request without credentials: no cookie, no stored logon, Set-Cookie ignored)
+     * and "X-Ciuki-Method: OPTIONS" (a CORS preflight).  All three are taken out of the list here; js_fetch.c never lets a
+     * page set them. */
+    char script_type[101];const char *typed_headers[CIUKI_HTTP_FIELDS+1];
+    if(headers) {
+        unsigned used=0;bool typed=false,changed=false;
+        for(unsigned i=0;headers[i];i++) {
+            if(!strncasecmp(headers[i],"X-Ciuki-Credentials:",20)) { f->omit=true;changed=true;continue; }
+            if(!strncasecmp(headers[i],"X-Ciuki-Method:",15)) {
+                const char *value=headers[i]+15;while(*value==' ' || *value=='\t')value++;
+                if(!post && !strcmp(value,"OPTIONS"))r.options=true;
+                changed=true;continue;
+            }
+            if(post && !strncasecmp(headers[i],"Content-Type:",13)) {
+                const char *value=headers[i]+13;while(*value==' ' || *value=='\t')value++;
+                if(strlen(value)<sizeof(script_type)) { memcpy(script_type,value,strlen(value)+1);typed=true; }
+                changed=true;continue;
+            }
+            if(used==CIUKI_HTTP_FIELDS) { f->error=_("Too many HTTP request headers.");break; }
+            typed_headers[used++]=headers[i];
+        }
+        typed_headers[used]=NULL;
+        if(typed)r.post_type=script_type;
+        if(changed) { r.headers=typed_headers;headers=typed_headers; }
+    }
     const char *fresh_headers[CIUKI_HTTP_FIELDS+1];
     if(f->advisor.enabled) {
         unsigned used=0;
@@ -305,12 +334,12 @@ static void *setup(struct fetch *parent,nsurl *url,bool only_2xx,bool downgrade,
     /* fx-bc-nw5: stored origin credentials for this URL's protection space
      * (urldb, filled by the core's about:query/auth form), unless the
      * zone's User Authentication setting is Anonymous logon. */
-    f->logon=internet_logon_allowed(options,r.host);
+    f->logon=internet_logon_allowed(options,r.host) && !f->omit;
     if(!f->error && f->logon)r.auth=urldb_get_auth_details(url,NULL);
     char languages[200];
     if(!internet_accept_language(options,languages,sizeof(languages)))r.accept_language=languages;
     {
-        if(!f->error && internet_allowed(options,r.host,INTERNET_COOKIE))cookie=urldb_get_cookie(url,true);
+        if(!f->error && !f->omit && internet_allowed(options,r.host,INTERNET_COOKIE))cookie=urldb_get_cookie(url,true);
         r.cookie=cookie;r.target=target?target:"/";
         f->job=ciuki_net_job(&r,http_event,f);
         if(!f->job){free(form);free(target);free(cookie);if(host)lwc_string_unref(host);if(port)lwc_string_unref(port);ciuki_advisor_destroy(&f->advisor);nsurl_unref(f->url);free(f);return NULL;}

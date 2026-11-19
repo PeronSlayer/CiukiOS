@@ -136,3 +136,92 @@ int ciuki_window_receive(const char *profile,char kind[16],char argument[32])
     }
     closedir(d);return result;
 }
+
+/* ---- window features (HTML Living Standard, window open steps) ----
+ * Only the features the popup test reads are kept, each with its last value (the tokenized map is an
+ * ordered map: a later value replaces an earlier one); any other name only makes the map non-empty. So
+ * a feature string of any length is read in one pass with no table to overflow. */
+#define FEATURE_NAME 16u
+#define FEATURE_VALUE 16u
+enum { F_POPUP,F_LOCATION,F_TOOLBAR,F_MENUBAR,F_RESIZABLE,F_SCROLLBARS,F_STATUS,F_KNOWN };
+static const char *const feature_names[F_KNOWN]={"popup","location","toolbar","menubar","resizable","scrollbars","status"};
+static bool separator(char c) { return c==' ' || c=='\t' || c=='\n' || c=='\f' || c=='\r' || c=='=' || c==','; }
+static bool white(char c) { return c==' ' || c=='\t' || c=='\n' || c=='\f' || c=='\r'; }
+static char lower(char c) { return c>='A' && c<='Z'?(char)(c-'A'+'a'):c; }
+static const char *normalize(const char *name)
+{
+    if(!strcmp(name,"screenx"))return "left";
+    if(!strcmp(name,"screeny"))return "top";
+    if(!strcmp(name,"innerwidth"))return "width";
+    if(!strcmp(name,"innerheight"))return "height";
+    return name;
+}
+/* "parse a boolean feature": empty, "yes", "true" are true; else the integer prefix, an error being 0. */
+static bool boolean(const char *value)
+{
+    if(!*value || !strcmp(value,"yes") || !strcmp(value,"true"))return true;
+    const char *p=value;
+    while(white(*p))p++;
+    if(*p=='+' || *p=='-')p++;
+    bool digits=false,nonzero=false;
+    for(;*p>='0' && *p<='9';p++) { digits=true;if(*p!='0')nonzero=true; }
+    return digits && nonzero;
+}
+struct features {
+    char value[F_KNOWN][FEATURE_VALUE];bool given[F_KNOWN],other;
+    bool noopener_given,noreferrer_given;char noopener[FEATURE_VALUE],noreferrer[FEATURE_VALUE];
+};
+/* "tokenize the features argument", keeping what the tests below read */
+static void tokenize(const char *features,struct features *f)
+{
+    memset(f,0,sizeof(*f));
+    const char *p=features?features:"";
+    while(*p) {
+        char name[FEATURE_NAME],text[FEATURE_VALUE];unsigned n=0,v=0;bool name_cut=false;
+        text[0]=0;
+        while(*p && separator(*p))p++;
+        for(;*p && !separator(*p);p++) {
+            if(n+1<sizeof(name))name[n++]=lower(*p);else name_cut=true;
+        }
+        name[n]=0;
+        /* skip to the first '=' without crossing a ',' or a non-separator */
+        while(*p && *p!='=') { if(*p==',' || !separator(*p))break;p++; }
+        if(*p && separator(*p)) {
+            while(*p && separator(*p)) { if(*p==',')break;p++; }
+            for(;*p && !separator(*p);p++)if(v+1<sizeof(text))text[v++]=lower(*p);
+            text[v]=0;
+        }
+        const char *key=normalize(name);
+        if(!*key)continue;
+        if(!name_cut && !strcmp(key,"noopener")) { f->noopener_given=true;snprintf(f->noopener,sizeof(f->noopener),"%s",text);continue; }
+        if(!name_cut && !strcmp(key,"noreferrer")) { f->noreferrer_given=true;snprintf(f->noreferrer,sizeof(f->noreferrer),"%s",text);continue; }
+        unsigned known=F_KNOWN;
+        for(unsigned i=0;!name_cut && i<F_KNOWN;i++)if(!strcmp(key,feature_names[i]))known=i;
+        if(known<F_KNOWN) { f->given[known]=true;snprintf(f->value[known],FEATURE_VALUE,"%s",text); }
+        else f->other=true;
+    }
+}
+bool ciuki_window_popup_requested(const char *features)
+{
+    struct features f;tokenize(features,&f);
+    /* noopener and noreferrer were removed before the test */
+    bool any=f.other;
+    for(unsigned i=0;i<F_KNOWN;i++)any=any || f.given[i];
+    if(!any)return false;
+    if(f.given[F_POPUP])return boolean(f.value[F_POPUP]);
+#define SET(i,fallback) (f.given[i]?boolean(f.value[i]):(fallback))
+    if(!SET(F_LOCATION,false) && !SET(F_TOOLBAR,false))return true;
+    if(!SET(F_MENUBAR,false))return true;
+    if(!SET(F_RESIZABLE,true))return true;
+    if(!SET(F_SCROLLBARS,false))return true;
+    if(!SET(F_STATUS,false))return true;
+#undef SET
+    return false;
+}
+/* "window open steps": noreferrer true makes noopener true; else noopener parsed as a boolean feature when given. */
+bool ciuki_window_noopener(const char *features)
+{
+    struct features f;tokenize(features,&f);
+    if(f.noreferrer_given && boolean(f.noreferrer))return true;
+    return f.noopener_given && boolean(f.noopener);
+}

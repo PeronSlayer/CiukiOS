@@ -60,7 +60,58 @@ BOOL u32_connect(void) {
   connected = 1;
   return 1;
 }
+/* fx-aboutui round 4: ShellAbout waits for DESK_V3_ABOUT_CLOSED (token of its DESK_LAUNCH request). The desktop sends it
+ * after the request's RESULT, which can already be pumped inside u32_wire: a close seen before the caller has registered
+ * its wait is kept in a small ring and found by u32_about_register. A registered wait is marked closed and its thread
+ * woken (QS_POSTMESSAGE) so that MsgWaitForMultipleObjectsEx returns. */
+#define ABOUT_WAITS 8u
+static struct about_wait { DWORD token, tid; BOOL closed; } about_waits[ABOUT_WAITS];
+static DWORD about_early[ABOUT_WAITS];
+static UINT about_early_next;
+static void about_closed_event(DWORD token) {
+  for (UINT i = 0; i < ABOUT_WAITS; i++)
+    if (about_waits[i].token == token) {
+      about_waits[i].closed = 1;
+      struct ciuki_w32_message_args a = {.action = W32_MSG_MARK,
+                                         .tid = about_waits[i].tid,
+                                         .bits = QS_POSTMESSAGE,
+                                         .message = {.wparam = QS_POSTMESSAGE}};
+      u32_message(&a);
+      return;
+    }
+  about_early[about_early_next++ % ABOUT_WAITS] = token;
+}
+/* Starts waiting for `token`; 1 when its close was already seen (nothing to wait for), 0 registered, -1 no free entry. */
+int u32_about_register(DWORD token) {
+  for (UINT i = 0; i < ABOUT_WAITS; i++)
+    if (about_early[i] == token) {
+      about_early[i] = 0;
+      return 1;
+    }
+  for (UINT i = 0; i < ABOUT_WAITS; i++)
+    if (!about_waits[i].token) {
+      about_waits[i].token = token;
+      about_waits[i].tid = u32_tid();
+      about_waits[i].closed = 0;
+      return 0;
+    }
+  return -1;
+}
+BOOL u32_about_closed(DWORD token) {
+  for (UINT i = 0; i < ABOUT_WAITS; i++)
+    if (about_waits[i].token == token)
+      return about_waits[i].closed;
+  return 1;
+}
+void u32_about_release(DWORD token) {
+  for (UINT i = 0; i < ABOUT_WAITS; i++)
+    if (about_waits[i].token == token)
+      w32_fill(&about_waits[i], 0, sizeof(about_waits[i]));
+}
 BOOL u32_wire(struct u32_window *w, UINT op, const void *data, UINT n, int fd) {
+  return u32_wire_token(w, op, data, n, fd, 0);
+}
+BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int fd, DWORD *out_token) {
   /* q3exec3: every per-window message names a live wire id and generation.
    * Once DESK_CLOSE is sent the desktop no longer has the window, and the
    * DESK_CLOSED answer clears the id: nothing after the close may name it
@@ -88,7 +139,10 @@ retry:
       du3_request(&u32_desktop, op, w ? w->wire : 0, w ? w->generation : 0, data, n, fd);
   if (!token)
     return u32_fail(1062);
-  if (op == DESK_ACCESS_PUBLISH || op == DESK_DAMAGE || op == DESK_V3_SOUND || op == DESK_TEXT_CARET)
+  if (out_token)
+    *out_token = token;
+  if (op == DESK_ACCESS_PUBLISH || op == DESK_DAMAGE || op == DESK_V3_SOUND || op == DESK_TEXT_CARET ||
+      op == DESK_SCROLL)
     return 1;
   struct request request = {requests, token, w ? w->wire : 0, w ? w->generation : 0, u32_tid(), 0, 0};
   requests = &request;
@@ -295,7 +349,8 @@ BOOL u32_create_wire(struct u32_window *w) {
   return 1;
 }
 BOOL u32_resize(struct u32_window *w) {
-  if (!w || w->destroying || w->creating || w->dcs || !w->serial)
+  if (!w || w->destroying || w->creating || !w->serial ||
+      (w->dcs && !u32_dcs_movable(w))) /* fx-wormsauto: held DCs move along */
     return 1;
   UINT width, height;
   u32_surface_size(w, &width, &height);
@@ -316,6 +371,9 @@ BOOL u32_resize(struct u32_window *w) {
   u32_backend.drop_surface(&w->surface);
   w->surface = replacement;
   w->damage.n = 0;
+  w->scroll_pending = 0; /* fx-deskaccel: the old surface's scroll */
+  if (w->dcs)
+    u32_dcs_retarget(w);
   u32_invalidate_frame(w->handle); /* fx-bc-w32q round 6: the menu bar is in the surface too */
   return 1;
 }
@@ -442,6 +500,7 @@ static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
   if (p->opcode==DESK_ACCESS_EVENT) { u32_winevent_receive(p->access_event); return; }
   if (p->opcode==DESK_V3_SHELL_READY) return; /* restore completes before TaskbarCreated */
   if(p->opcode==DESK_V3_CONTRAST) { u32_contrast_load(p->flags,p->index,1); return; }
+  if(p->opcode==DESK_V3_ABOUT_CLOSED) { about_closed_event(p->request); return; }
   if(p->opcode==DESK_INPUT_STATE) {
     BOOL changed=0;
     if(p->index<=DESK_INPUT_VALUES)for(UINT k=1;k<=DESK_INPUT_VALUES;k++)
@@ -707,37 +766,94 @@ static void restore_shell(void) {
  * wheel), so they enter the same dispatch as the desktop's
  * RELATIVE_EVENT/MOTION/BUTTON packets, for the window that holds the
  * pointer (exclusive DirectInput window, capture, foreground). */
-static void lease_input_drain(void) {
+/* fx-phantomclick: the program never reads a transition out of order or
+ * loses one the kernel already handed over.
+ * - Order: the desktop forwards a transition that was queued before it armed
+ *   the route on its channel, and the kernel routes every later one here.
+ *   The ring is read first and the channel is drained after that, so a
+ *   channel message older than any record read is always delivered before
+ *   it (the desktop writes the channel before it arms; a record exists only
+ *   after the arm). A channel still not empty after its turn's budget holds
+ *   the records back for the next pump.
+ * - Loss: records already read from the kernel (its read state includes
+ *   them, nothing hands them back) wait in lease_stash while the target
+ *   window has no wire yet (creation, desktop reconnection) and go out in
+ *   order once it has; they are dropped only when no target window exists
+ *   any more. */
 #ifdef CIUKI_INPUT_LEASE_FD
+static struct ciuki_input_event lease_stash[16];
+static int lease_stash_n, lease_stash_k;
+#endif
+static int u32_drain_channel(struct u32_thread *t) {
+  struct desk_packet p;
+  for (UINT i = 0; i < 256; i++) {
+    int r = du3_next(&u32_desktop, &p);
+    if (r != 1)
+      return 1;
+    u32_event(&p);
+    /* A window procedure run by that event releases the USER lock; another
+     * thread may have deferred a key down to this thread meanwhile. It is
+     * older than the next packet: take it first (Codex review P2). */
+    deferred_drain(t);
+  }
+  return 0;
+}
+static void lease_input_drain(int channel_empty) {
+#ifndef CIUKI_INPUT_LEASE_FD
+  (void)channel_empty;
+#else
+  struct u32_thread *t = u32_thread();
   if (!u32_input_exclusive && !u32_capture)
-    return;
-  BOOL leased = 0;
-  for (UINT i = 0; i < U32_WINDOWS && !leased; i++)
-    if (u32_windows[i].handle && u32_windows[i].lease.active)
-      leased = 1;
-  if (!leased)
-    return;
-  struct ciuki_input_event e[16];
+    lease_stash_n = lease_stash_k = 0;   /* the pointer was released: the program's device state is cleared */
+  if (lease_stash_n && !channel_empty)
+    return;   /* older channel messages first */
   for (UINT round = 0; round < 64; round++) {
-    int n = (int)u32_backend.gate(CIUKI_SYS_INPUT_READ, (DWORD)CIUKI_INPUT_LEASE_FD, U32_PTR(e), 16);
-    if (n <= 0 || n > 16)
-      return;
+    if (!lease_stash_n) {
+      if (!u32_input_exclusive && !u32_capture)
+        return;
+      BOOL leased = 0;
+      for (UINT i = 0; i < U32_WINDOWS && !leased; i++)
+        if (u32_windows[i].handle && u32_windows[i].lease.active)
+          leased = 1;
+      if (!leased)
+        return;
+      int n = (int)u32_backend.gate(CIUKI_SYS_INPUT_READ, (DWORD)CIUKI_INPUT_LEASE_FD, U32_PTR(lease_stash), 16);
+      if (n <= 0 || n > 16)
+        return;
+      lease_stash_n = n; lease_stash_k = 0;
+      if (!u32_drain_channel(t))
+        return;   /* the channel is not empty yet: the records wait for the next pump */
+    }
     HWND target = u32_input_exclusive ? u32_input_exclusive : u32_capture ? u32_capture : u32_foreground;
     struct u32_window *w = u32_root(u32_window(target));
-    for (int k = 0; w && w->wire && w->generation && k < n; k++) {
+    if (!w) {
+      lease_stash_n = lease_stash_k = 0;   /* nothing left to deliver to */
+      return;
+    }
+    while (lease_stash_k < lease_stash_n) {
+      if (!w->wire || !w->generation)
+        return;   /* the window is being (re)created: keep the rest in order */
+      struct ciuki_input_event e = lease_stash[lease_stash_k++];   /* consumed before the dispatch: another thread must not repeat it */
       struct desk_packet p;
       w32_fill(&p, 0, sizeof(p));
       p.window_id = w->wire;
       p.generation = w->generation;
-      p.event = e[k];
-      if (e[k].type == CIUKI_INPUT_MOTION) {
-        p.opcode = e[k].code == 1 ? DESK_V3_RELATIVE_EVENT : DESK_MOTION;
+      p.event = e;
+      if (e.type == CIUKI_INPUT_MOTION) {
+        p.opcode = e.code == 1 ? DESK_V3_RELATIVE_EVENT : DESK_MOTION;
         p.event.code = 0;
       } else
-        p.opcode = e[k].type == CIUKI_INPUT_BUTTON ? DESK_BUTTON : DESK_MOTION;
+        p.opcode = e.type == CIUKI_INPUT_BUTTON ? DESK_BUTTON : DESK_MOTION;
       u32_event(&p);
+      w = u32_root(u32_window(target));   /* the procedure may have destroyed it */
+      if (!w) {
+        lease_stash_n = lease_stash_k = 0;
+        return;
+      }
     }
-    if (n < 16)
+    int full = lease_stash_n == 16;
+    lease_stash_n = lease_stash_k = 0;
+    if (!full)
       return;
   }
 #endif
@@ -757,18 +873,7 @@ void u32_pump(void) {
    * keystroke lost in the console, QEMU 2026-10-26). */
   struct u32_thread *t = u32_thread();
   deferred_drain(t);
-  struct desk_packet p;
-  for (UINT i = 0; i < 256; i++) {
-    int r = du3_next(&u32_desktop, &p);
-    if (r != 1)
-      break;
-    u32_event(&p);
-    /* A window procedure run by that event releases the USER lock; another
-     * thread may have deferred a key down to this thread meanwhile. It is
-     * older than the next packet: take it first (Codex review P2). */
-    deferred_drain(t);
-  }
-  lease_input_drain();
+  lease_input_drain(u32_drain_channel(t));
   /* q3exec2: every window of the program is gone with the connection and
    * no new one can be shown; record it once on the serial log. */
   static BOOL lost;

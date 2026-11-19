@@ -187,3 +187,12 @@ DWORD WINAPI MapFileAndCheckSumA(const char *name, DWORD *header_sum, DWORD *che
 DWORD WINAPI MapFileAndCheckSumW(const WCHAR *name, DWORD *header_sum, DWORD *check_sum) {
   return checksum_file(CreateFileW(name, 0x80000000u, 3, 0, 3, 0x80, 0), header_sum, check_sum);
 }
+
+/* fx-inst-msi/fx-inst-engines merge: the reused MSI imports BindImage through a delay import and only
+ * logs its failure (Wine dlls/msi/action.c); the typed failure that the absent-DLL stub gave
+ * (FALSE, ERROR_NOT_SUPPORTED) now lives in this real IMAGEHLP. */
+BOOL WINAPI BindImage(const char *image, const char *dll_path, const char *symbol_path) {
+  (void)image; (void)dll_path; (void)symbol_path;
+  SetLastError(50);                            /* ERROR_NOT_SUPPORTED */
+  return 0;
+}

@@ -344,6 +344,9 @@ static int fault(struct savage2d *s)
         /* Cursor is not an engine writer; hide it without touching scanout.
          * Never reset/re-enable or release an engine with unproven idle. */
         if (s->ddx) (void)savage_ddx_cursor_quiesce(s->ddx);
+        /* fx-deskaccel round 3: the CPU fallback draws row 0; show it again
+         * (a display start register write, no engine access). */
+        if (s->scanout_row) { savage_ddx_scanout_home(s->ddx); s->scanout_row=0; }
         if (s->io.fault) s->io.fault(s->io.ctx);
         /* f2-92: a drawing request's failure flips the indicator; the
          * records are emitted after the presenter lock is released. */
@@ -999,6 +1002,31 @@ static int fill_rect(void *ctx,const struct fb_rect *r,uint32_t colour)
     if (e) return fail(s,"upstream_fill");
     s->submitted=true;s->cpu_safe=true;s->operations++;note_used();return 0;
 }
+/* fx-deskaccel: accel_ops.wait_vblank, the DDX's retrace wait. A transport
+ * fault quarantines as any engine request; an expired poll continues, as
+ * upstream does after its own spin limit. */
+static int wait_vblank(void *ctx)
+{
+    struct savage2d *s=ctx;
+    if (!s->active || s->quarantined || !s->ddx) return -EOPNOTSUPP;
+    int e=savage_ddx_wait_vblank(s->ddx);
+    if (e) return fail(s,"upstream_vblank");
+    return 0;
+}
+/* fx-deskaccel round 3: accel_ops.flip, the DDX's AdjustFrame (ddx.c
+ * savage_ddx_flip). Row 0 or a page wholly inside the engine-only rows. */
+static int flip(void *ctx, uint32_t row, bool wait)
+{
+    struct savage2d *s=ctx;
+    if (!s->active || s->quarantined || !s->ddx) return -EOPNOTSUPP;
+    if (row && (row<s->offscreen_first || row<s->height || (uint64_t)row+s->height>s->rows || !s->offscreen_ok))
+        return -EINVAL;
+    int e=savage_ddx_flip(s->ddx,row,wait);
+    if (e==-22) return -EINVAL;
+    if (e) return fail(s,"upstream_flip");
+    s->scanout_row=row;
+    return 0;
+}
 static int pattern_rect(void *ctx,const struct fb_rect *r,const uint8_t pattern[8],uint32_t fg,uint32_t bg)
 {
     struct savage2d *s=ctx;uint32_t low=0,high=0;
@@ -1097,6 +1125,7 @@ static int stop_engine(void *ctx)
     struct savage2d *s=ctx;
     if (!s->touched) return s->cpu_safe ? 0 : sync_engine(s);
     if (sync_engine(s)) return -EIO;
+    if (s->scanout_row) { savage_ddx_scanout_home(s->ddx); s->scanout_row=0; }   /* fx-deskaccel round 3 */
     int e=s->ddx ? savage_ddx_close(s->ddx) : 0;
     if (e) return fail(s,"upstream_leave_vt");
     s->active=false;s->touched=false;s->cursor_loaded=false;s->mmio_saved=false;s->ddx=NULL;
@@ -1176,8 +1205,9 @@ static int start_engine(struct savage2d *s,const struct savage_io *io,const stru
     s->ops=(struct accel_ops){s,sync_engine,copy_rect,fill_rect,pattern_rect,
         cursor_set,cursor_move,cursor_show,stop_engine,capabilities,cpu_ready,
         write_rect,offscreen_rows,set_pause,.verify_write=verify_write,.cursor_off=cursor_off,
-        .command_bits=command_bits,.command=command,.queued_commands=false};
+        .command_bits=command_bits,.command=command,.queued_commands=false,.wait_vblank=wait_vblank,.flip=flip};
     s->drm_head=s->drm_count=0;s->drm_observed=0;gpu_ring_reset(s);
+    s->scanout_row=0;   /* fx-deskaccel round 3: the mode set showed row 0 */
     s->event_pending=s->fault_owed=false;
     s->render3d_fault=s->render3d_hang=s->render3d_reset=false;
     s->hang_offscreen=s->lockup_confirmed=s->ge_idle=false;

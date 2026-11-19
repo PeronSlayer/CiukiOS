@@ -40,7 +40,15 @@ MODULES = ('comctl32', 'comdlg32', 'shell32', 'shlwapi', 'ole32', 'combase',
            # fx-bc-oleoop: the standard proxies of IServiceProvider and the other
            # ActiveX interfaces; a local server's class object reaches its
            # client through IServiceProvider (combase rpc_get_local_class_object).
-           'actxprxy')
+           'actxprxy',
+           # fx-inst-msi: Windows Installer 2.0 (the whole Wine engine; the
+           # custom action server is MSIEXEC.EXE, PROGRAMS) with the two helper
+           # DLLs Windows 98 SE carries for it: MSPATCHA (patch deltas, which
+           # InstMsiA 2.0 installs) and ODBCCP32 (ODBC driver/data source setup,
+           # MDAC 2.1 of Windows 98 SE), and the rest of InstMsiA 2.0's file set:
+           # MSIMSG (the engine's message resources) and MSISIP (the MSI
+           # signature SIP provider).
+           'msi', 'mspatcha', 'odbccp32', 'msimsg', 'msisip')
 # fx-bc-oleoop: 0001 keeps rpcrt4's local transports (ncacn_np, ncalrpc) over
 # the Win32 named pipes; 0002 starts RPCSS as the Windows 9x process.
 PATCHES = ('0001-local-rpc-transport.patch', '0002-rpcss-process-activation.patch',
@@ -62,13 +70,31 @@ PATCHES = ('0001-local-rpc-transport.patch', '0002-rpcss-process-activation.patc
            # fx-bc-w32q: RichEdit20W/RichEdit50W are Unicode classes under the 9x version.
            '0024-riched20-unicode-class.patch',
            # fx-bc-oleoop: ACTXPRXY links the one system MSVCRT (as 0004 does).
-           '0025-actxprxy-msvcrt.patch')
+           '0025-actxprxy-msvcrt.patch',
+           # fx-inst-ikernel: an STA's IPIDs name it by a per-process tag, not a
+           # truncated 32-bit thread id (out-of-process calls into IKernel.exe).
+           '0040-combase-apartment-ipid-tag.patch',
+           # fx-inst-msi: MSI/MSIEXEC as Windows Installer 2.0 for Windows 9x.
+           '0041-msi-windows-installer-2.patch',
+           # fx-inst-ikernel: IClassFactory::LockServer through a proxy is sent as
+           # RemoteLockServer (unknwn.idl call_as), not answered E_NOTIMPL.
+           '0042-ole32-classfactory-lockserver.patch')
            # fx-dlgdir 0039-comdlg32-destination-browse.patch is held out until the lead re-records
            # config/wine-upper.json (two identical builds) and requalifies comdlg32 (H1 evidence).
 # fx-bc-oleoop: Wine programs built with the upper DLLs. RPCSS.EXE (the COM
 # class table, running object table and endpoint mapper) runs from the
 # Windows 9x system directory, C:\WINDOWS\SYSTEM, as on Windows 98.
-PROGRAMS = ('rpcss',)
+PROGRAMS = ('rpcss',
+            # fx-inst-msi: the Windows Installer front end and custom action
+            # server, in C:\WINDOWS\SYSTEM as InstMsiA 2.0 installs it.
+            'msiexec')
+# fx-inst-ikernel: the OLE Automation type libraries, Wine's data-only
+# stdole32.tlb (version 1.0, widl --oldtlb) and stdole2.tlb (2.0), installed
+# where Windows 98 keeps them. Every typelib-marshalled (PSOAInterface)
+# interface derived from IDispatch or IUnknown imports one of them: without
+# them OLEAUT32 could build no proxy or stub for InstallShield's IKernel.
+TYPELIBS = ('stdole2.tlb', 'stdole32.tlb')
+TYPELIB_INSTALL = {'stdole2.tlb': '/WINDOWS/SYSTEM/STDOLE2.TLB', 'stdole32.tlb': '/WINDOWS/SYSTEM/STDOLE32.TLB'}
 CFLAGS = '-O2 -g0 -march=pentiumpro -mno-sse -mno-sse2 -mno-mmx -fno-ident'
 LDFLAGS = '--no-default-config -Wl,-timestamp:0'
 # Fixed CiukiOS builtin-region bases, packed in MODULES order with 64 KiB
@@ -234,6 +260,9 @@ def build(output, archive=None, *, modules=MODULES, patches=PATCHES,
         (pe_dir / module_filename(name)).unlink(missing_ok=True)
     for name in programs:
         (pe_dir / (name + '.exe')).unlink(missing_ok=True)
+    typelibs = TYPELIBS if modules is MODULES else ()
+    for name in typelibs:
+        (pe_dir / name).unlink(missing_ok=True)
     patch_hashes, filters = {}, {}
     with (output / 'build.log').open('w') as log:
         for name in patches:
@@ -277,6 +306,11 @@ def build(output, archive=None, *, modules=MODULES, patches=PATCHES,
             run(['make', '-j1', 'i386_LDFLAGS=' + LDFLAGS, target], work, log)
             run(['llvm-objcopy', '--strip-all', work / target, pe_dir / (name + '.exe')], work, log)
             print('Built ' + name + '.exe', flush=True)
+        for name in typelibs:
+            target = f'dlls/{name}/i386-windows/{name}'
+            run(['make', '-j1', 'i386_LDFLAGS=' + LDFLAGS, target], work, log)
+            run(['llvm-objcopy', '--strip-all', work / target, pe_dir / name], work, log)
+            print('Built ' + name, flush=True)
     records = {}
     for name in modules:
         path = pe_dir / module_filename(name)
@@ -292,6 +326,9 @@ def build(output, archive=None, *, modules=MODULES, patches=PATCHES,
               'dlls': records, 'memory_model': upper_dlls.MEMORY_MODEL,
               'programs': {name + '.exe': program_record(pe_dir / (name + '.exe'), install)
                            for name, install in programs.items()},
+              'typelibs': {name: {'sha256': sha(pe_dir / name), 'file_bytes': (pe_dir / name).stat().st_size,
+                                  'wine_reused': True, 'license': 'LGPL-2.1-or-later',
+                                  'install': TYPELIB_INSTALL[name]} for name in typelibs},
               'status': 'PE build evidence only; import/load gates required'}
     if overlays:
         result['overlays'] = overlay_hashes
@@ -312,7 +349,7 @@ def program_record(path, install=None):
 
 
 # Where each built program is installed in the image (Windows 98 locations).
-PROGRAM_INSTALL = {'rpcss.exe': '/WINDOWS/SYSTEM/RPCSS.EXE'}
+PROGRAM_INSTALL = {'rpcss.exe': '/WINDOWS/SYSTEM/RPCSS.EXE', 'msiexec.exe': '/WINDOWS/SYSTEM/MSIEXEC.EXE'}
 
 
 RECORD = ROOT / 'config/wine-upper.json'
@@ -378,8 +415,10 @@ RULES = {
     'w21-nt-security': 'NT token/ACL services (file ACLs, privileges, user tokens, SID '
                        'strings) are absent from Windows 9x and FAT; Windows 9x fails with '
                        'ERROR_CALL_NOT_IMPLEMENTED; W21 stub with that failure.',
-    'w21-msi': 'Windows Installer descriptors (advertised shortcuts) need MSI, which '
-               'CiukiOS refuses (W32_REFUSE_MSI); W21 stub returning ERROR_CALL_NOT_IMPLEMENTED.',
+    'w21-msi': 'Windows Installer descriptors (advertised shortcuts): the reused Wine 10.0 MSI '
+               '(fx-inst-msi) creates advertised shortcuts as ordinary links to the key file '
+               '(action.c ITERATE_CreateShortcuts) and stubs MsiProvideComponentFromDescriptor, '
+               'so CommandLineFromMsiDescriptor stays a W21 stub returning ERROR_CALL_NOT_IMPLEMENTED.',
     'w21-dpi': 'Per-monitor DPI internals (Windows 8.1+) reached only through SHCORE '
                'forwarders; W21 stub failing, callers fall back to 96 DPI.',
     'core-security-structures': 'Security descriptors and ACLs are plain data structures: '
@@ -984,7 +1023,8 @@ def record(output, sdk, runs):
     build_record = json.loads((output / 'build.json').read_text())
     for other in runs:
         again = json.loads(Path(other).read_text())
-        if again['dlls'] != build_record['dlls'] or again.get('programs') != build_record.get('programs'):
+        if (again['dlls'] != build_record['dlls'] or again.get('programs') != build_record.get('programs') or
+                again.get('typelibs') != build_record.get('typelibs')):
             raise ValueError('upper builds differ between runs: ' + str(other))
     current = json.loads((output / 'decisions.json').read_text())
     rows = json.loads((output / 'import-audit.json').read_text())
@@ -1001,6 +1041,7 @@ def record(output, sdk, runs):
                        for n, r in sorted(build_record['dlls'].items())},
               'programs': {n: {**r, 'imports': current.get('programs', {}).get(n, {})}
                            for n, r in sorted(build_record.get('programs', {}).items())},
+              'typelibs': dict(sorted(build_record.get('typelibs', {}).items())),
               'not_reused': NOT_REUSED, 'rules': RULES,
               'pending_qualification': PENDING_QUALIFICATION,
               'baseline': baseline_of(old),
@@ -1092,7 +1133,8 @@ def recipe_key():
     """SHA-256 of the patch set (names in order, file hashes) and of the
     recipe parameters that shape the PE bytes."""
     parts = {'patches': [[name, sha(ROOT / 'third_party/wine/patches' / name)] for name in PATCHES],
-             'modules': list(MODULES), 'programs': list(PROGRAMS), 'cflags': CFLAGS, 'ldflags': LDFLAGS,
+             'modules': list(MODULES), 'programs': list(PROGRAMS), 'typelibs': list(TYPELIBS),
+             'cflags': CFLAGS, 'ldflags': LDFLAGS,
              'base_region': [UPPER_BASE, UPPER_LIMIT], 'strip': 'llvm-objcopy --strip-all'}
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest(), parts
 
@@ -1114,7 +1156,8 @@ def pes_match(output, data=None):
     data = data or json.loads(RECORD.read_text())
     pe = Path(output) / 'pe'
     return all((pe / n).is_file() and sha(pe / n) == r['sha256']
-               for n, r in [*data['dlls'].items(), *data.get('programs', {}).items()])
+               for n, r in [*data['dlls'].items(), *data.get('programs', {}).items(),
+                            *data.get('typelibs', {}).items()])
 
 
 def record_differences(output, data=None):
@@ -1259,7 +1302,8 @@ def cached_build(output=CACHE, core=CORE_DIR, archive=ARCHIVE, keep=False, log=p
         if not keep:
             for name in ('source', 'objects'):
                 shutil.rmtree(output / name, ignore_errors=True)
-        wrong = sorted(n for n, r in [*data['dlls'].items(), *data.get('programs', {}).items()]
+        wrong = sorted(n for n, r in [*data['dlls'].items(), *data.get('programs', {}).items(),
+                                      *data.get('typelibs', {}).items()]
                        if not (output / 'pe' / n).is_file() or sha(output / 'pe' / n) != r['sha256'])
         if wrong:
             raise ValueError('the upper build does not reproduce config/wine-upper.json: ' + ', '.join(wrong) +
@@ -1380,6 +1424,13 @@ def validate(data, patches=ROOT / 'third_party/wine/patches'):
             raise ValueError('program install path or licence: ' + name)
         if not entry.get('imports') or any(row['missing'] for row in entry['imports'].values()):
             raise ValueError('program import unresolved or not audited: ' + name)
+    # fx-inst-ikernel: the data-only OLE Automation type libraries.
+    typelibs = data.get('typelibs', {})
+    if set(typelibs) != set(TYPELIBS):
+        raise ValueError('built type library set differs from the recipe')
+    for name, entry in typelibs.items():
+        if entry.get('install') != TYPELIB_INSTALL[name] or entry.get('license') != 'LGPL-2.1-or-later':
+            raise ValueError('type library install path or licence: ' + name)
     low, high = data['recipe']['base_region']
     spans = sorted((r['base'], r['base'] + r['size_of_image'], n) for n, r in data['dlls'].items())
     for (start, end, name), following in zip(spans, spans[1:] + [(high, high, '')]):

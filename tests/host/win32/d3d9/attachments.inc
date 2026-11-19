@@ -5,13 +5,14 @@ static unsigned attachment_access, attachment_depth_bits;
 static uint64_t attachment_read_bytes, attachment_write_bytes;
 static uint64_t application_read_spans;
 unsigned d3d_native_color_bits(void);
+extern unsigned d3d_mode_w,d3d_mode_h;
 
 static int attachment_transfer(uint32_t region,uint32_t at,void *data,uint32_t bytes,bool write)
 {
     assert(attachment_access);
     assert(region>=CIUKI_DRM_FRONT && region<=CIUKI_DRM_DEPTH);
     unsigned bpp=region==CIUKI_DRM_DEPTH?(attachment_depth_bits==16?2:4):d3d_native_color_bits()/8;
-    unsigned size=320*240*bpp;
+    unsigned size=d3d_mode_w*d3d_mode_h*bpp;
     assert(at<=size && bytes<=size-at);
     /* Constant pixels make the transport oracle independent of GL's row
      * orientation and padding. They do not simulate rasterization. */

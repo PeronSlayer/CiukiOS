@@ -503,4 +503,93 @@ static void shared_services(void)
     assert(image[8]==255 && image[9]==255 && !image[10] && !image[11]);
     puts("Shared X server: integer CVT, upstream vgaHWInit golden, option parser and cursor conversion PASS");
 }
-int main(void) { setvbuf(stdout,NULL,_IONBF,0);clocks();cases();failures();catalogue_outputs();duoview();mmio_enable_order();palette_dri();shared_services();return 0; }
+/* fx-deskaccel: SavageEXAInit registers the upstream hook record; Solid,
+ * Copy, UploadToScreen and WaitMarker then come from it. Savage's
+ * PrepareSolid declines 32 bpp, so 32-bpp fills keep the XAA trace; Copy,
+ * Upload and Sync traces equal the pre-registration (reference) traces.
+ * The retrace wait is upstream VerticalRetraceWait: CR17, then input
+ * status 1 bit 3 out of and into retrace, bounded on a stuck register. */
+static void exa_hooks(void)
+{
+    static const uint16_t chips[]={0x8c2e,0x8a22,0x8a20,0x9102};
+    struct model *a=malloc(sizeof(*a)),*b=malloc(sizeof(*b));assert(a && b);
+    unsigned checked=0;
+    for (unsigned chip=0;chip<sizeof(chips)/sizeof(chips[0]);chip++)
+    for (unsigned bpp=16;bpp<=32;bpp+=16) {
+        init_model(a,chips[chip],false);init_model(b,chips[chip],false);
+        struct savage_ddx_config c=config(chips[chip]);c.use_bios=false;
+        void *storage=calloc(1,savage_ddx_context_bytes()),*ref=calloc(1,reference_savage_ddx_context_bytes());
+        assert(storage && ref);
+        struct savage_ddx *d=NULL,*r=NULL;
+        struct savage_ddx_services sa=services(a),sb=services(b);
+        assert(!savage_ddx_open(storage,savage_ddx_context_bytes(),&c,&sa,&d));
+        assert(!reference_savage_ddx_open(ref,reference_savage_ddx_context_bytes(),&c,&sb,&r));
+        struct savage_ddx_mode m=mode(0);
+        assert(!savage_ddx_screen_init(d,&m,bpp));assert(!reference_savage_ddx_screen_init(r,&m,bpp));
+        assert(!savage_ddx_exa(d,NULL));
+        clear_trace(a);
+        assert(!savage_ddx_exa_init(d,15u<<20));
+        assert(!a->count);   /* SavageEXAInit fills a record; no register access */
+        struct savage_ddx_exa_info info;assert(savage_ddx_exa(d,&info));
+        uint32_t pitch=savage_ddx_pitch(d);
+        assert(info.offscreen_base==(savage_ddx_tiled(d) ? info.offscreen_base : 480u*pitch));
+        assert(info.memory_size==15u<<20 && info.flags==1u && info.max_x==4096 && info.max_y==4096);
+        assert(info.pitch_align==(savage_ddx_tiled(d) ? 128u : 32u));
+        assert(info.offset_align==(chips[chip]==0x9102 || (chips[chip]>=0x8c22 && chips[chip]<=0x8c2f) ? 16u : 8u));
+        assert(info.upload && !info.download);   /* SavageEXAInit: DownloadFromScreen #if 0 */
+#define PAIR(name,...) do { clear_trace(a);clear_trace(b); \
+    assert(!savage_ddx_##name(d,__VA_ARGS__));assert(!reference_savage_ddx_##name(r,__VA_ARGS__));equal(a,b); } while(0)
+        if (bpp==32) PAIR(fill,5,7,19,23,0x1234,false);   /* EXA declines: the XAA trace */
+        else {
+            clear_trace(a);assert(!savage_ddx_fill(d,5,7,19,23,0x1234,false));
+            /* SavageSolid: cmd, colour, BCI_X_Y(x1,y1), BCI_W_H(x2-x1,y2-y1). */
+            assert(a->events[a->count-1].value==((23u<<16)|19) && a->events[a->count-2].value==((7u<<16)|5));
+            assert(a->events[a->count-3].value==0x1234);
+            uint32_t cmd=a->events[a->count-4].value;
+            /* BCI_CMD_RECT|RECT_XP|RECT_YP|DEST_PBD|SRC_SOLID|SEND_COLOR, ROP
+             * SavageGetSolidROP(GXcopy)=0xF0 (savage_bci.h, savage_exa.c). */
+            assert(cmd==(0x48000000u|0x01000000u|0x02000000u|0x00000800u|0x00008000u|(0xF0u<<16)));
+        }
+        PAIR(copy,2,3,4,5,9,11,-1);       /* PrepareCopy/Copy/DoneCopy through the record */
+        PAIR(copy,10,20,1,2,7,8,-1);
+        uint8_t image[129];for(unsigned i=0;i<sizeof(image);i++) image[i]=(uint8_t)i;
+        PAIR(upload,1,2,7,2,image+1,sizeof(image)-1,7*bpp/8);
+        clear_trace(a);clear_trace(b);assert(!savage_ddx_sync(d));assert(!reference_savage_ddx_sync(r));equal(a,b);
+        /* VerticalRetraceWait: the model's status toggles bits 0 and 3. */
+        clear_trace(a);assert(!savage_ddx_wait_vblank(d));
+        assert(a->count>=3 && a->count<16);
+        a->frozen_status=true;a->status=8;clear_trace(a);a->calls=0;
+        assert(!savage_ddx_wait_vblank(d));   /* stuck in retrace: upstream gives up after 0x10000 reads */
+        assert(a->calls>=0x10000 && a->calls<=2*0x10000+8);
+        a->frozen_status=false;
+        /* fx-deskaccel round 3: the page flip is upstream SavageAdjustFrame
+         * (primary stream address MM81C0/MM81C4 per family), then upstream
+         * VerticalRetraceWait (input status 1 reads); a row upstream would
+         * round (not a multiple of 32) is refused before any access; the
+         * home flip writes row 0 without waiting. */
+        clear_trace(a);assert(savage_ddx_flip(d,40,true)==-22 && !a->count);
+        uint32_t row=480+32, address=row*pitch; unsigned writes=0, retrace=0, early=0;
+        clear_trace(a);assert(!savage_ddx_flip(d,row,true));
+        for (unsigned i=0;i<a->count;i++) {
+            const struct event *e=&a->events[i];
+            if (e->type==WRITE && (e->offset==0x81c0 || e->offset==0x81c4) && (e->value&0x7ffffff8u)==address) writes++;
+            if (e->type==READ && e->offset==0x83da) { if (writes) retrace++; else early++; }
+        }
+        assert(writes>=1 && retrace>=1 && !early);
+        clear_trace(a);assert(!savage_ddx_flip(d,0,false));
+        writes=retrace=0;
+        for (unsigned i=0;i<a->count;i++) {
+            const struct event *e=&a->events[i];
+            if (e->type==WRITE && (e->offset==0x81c0 || e->offset==0x81c4) && !(e->value&0x7ffffff8u)) writes++;
+            if (e->type==READ && e->offset==0x83da) retrace++;
+        }
+        assert(writes>=1 && !retrace);
+        clear_trace(a);clear_trace(b);
+        assert(!savage_ddx_close(d));assert(!reference_savage_ddx_close(r));
+        free(storage);free(ref);checked++;
+#undef PAIR
+    }
+    free(a);free(b);
+    printf("Savage DDX: fx-deskaccel EXA record (SavageEXAInit), Solid 16 bpp/XAA 32 bpp, Copy/Upload/WaitMarker traces, VerticalRetraceWait bounded, page flip AdjustFrame then retrace (%u cases) PASS\n",checked);
+}
+int main(void) { setvbuf(stdout,NULL,_IONBF,0);clocks();cases();failures();catalogue_outputs();duoview();mmio_enable_order();palette_dri();shared_services();exa_hooks();return 0; }

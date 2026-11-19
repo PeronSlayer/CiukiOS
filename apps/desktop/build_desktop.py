@@ -98,6 +98,7 @@ def inputs():
              for p in directory.rglob("*") if p.is_file() and "__pycache__" not in p.parts]
     files.extend(p for p in (ROOT / "assets/emoji").iterdir() if p.is_file())
     files.append(ROOT / "scripts/build_emoji.py")
+    files.append(ROOT / "third_party/xorg-server-headers/ciuki/exa_offscreen.inc")  # fx-deskaccel: accel_backend.c
     files.extend(ROOT / p for p in ("src/shared/native_locations.h", "src/shared/native_machine_locations.inc"))
     files.append(ROOT / "src/kernel/fs/native_namespace.inc")  # real-mode DOS view projection
     files.extend(ROOT / name for name in ("scripts/build_sounds.py", "assets/sounds/LICENSE.txt",
@@ -142,6 +143,11 @@ def inputs():
         files.extend(p for p in (ROOT / "assets/fonts/upstream" / face).iterdir() if p.is_file())
     if (SDK / "sysroot/include/ciuki/desktop.h").read_bytes() != (ROOT / "apps/desktop/protocol.h").read_bytes():
         raise ValueError("SDK desktop header is stale; rebuild SDK")
+    # fx-deskaccel: the SDK headers precede src/kernel/include, so an SDK built
+    # before an abi.h change compiles the desktop against the old ABI
+    # (accel_backend.c needs CIUKI_ACCEL_VBLANK). Refuse it, as for desktop.h.
+    if (SDK / "sysroot/include/ciuki/abi.h").read_bytes() != (ROOT / "src/kernel/include/ciuki/abi.h").read_bytes():
+        raise ValueError("SDK ciuki/abi.h is stale; rebuild SDK")
     return {"sdk_manifest_sha256": digest(SDK / "manifest.json"),
             "sources": {str(p.relative_to(ROOT)): digest(p) for p in sorted(files)},
             "cflags": CFLAGS,
@@ -241,7 +247,7 @@ def build():
     env["TMPDIR"] = str(temp)
     start = time.monotonic()
     sources = {"shell-launch": ["win32_launcher.c", "win32_launch.c", "protocol.c"],
-               "desktop": ["clipboard.c", "v3_fixture.c", "w32_fixture_gate.c", "installer_fixture.c", "installer_registry.c", "installer_title.c", "win32_presenter.c", "win32_crash.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "desktop.c", "selftest_frames.c", "client.c", "gl_present.c", "protocol.c", "input.c", "compositor.c", "theme.c", "assets.c", *SHELL,
+               "desktop": ["clipboard.c", "v3_fixture.c", "w32_fixture_gate.c", "installer_fixture.c", "installer_registry.c", "installer_title.c", "win32_presenter.c", "win32_crash.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "desktop.c", "selftest_frames.c", "client.c", "gl_present.c", "protocol.c", "input.c", "compositor.c", "accel_backend.c", "theme.c", "assets.c", *SHELL,
                            "../libdeskui/icons.c", "../libdeskui/icon_map.c", "recovery.c", "recovery_view.c", "../sysrecovery/regcheck.c", "../sysrecovery/scanreport.c",
                            # sec-user-03: LOGON session binding and the private LOGON client
                            "logon_session.c", "../logon/logon_proto.c", "../logon/client_ciuki.c",

@@ -28,7 +28,10 @@ Win32 dialogs retain their template/z-order and WS_TABSTOP/WS_GROUP contracts.
 WM_GETDLGCODE decides whether a control owns a key; dialog processing must not
 interfere with property-sheet switching or with a control explicitly requesting
 Tab. WM_NEXTDLGCTL transfers focus and edit selection. Auto-radio checks maintain
-one tab stop per group, and arrow navigation sends the button notification.
+one tab stop per group. Arrow navigation checks the auto radio it reaches (`BM_CLICK`, Wine 10.0
+`IsDialogMessageW`); focus alone only sends the radio's `BN_CLICKED` notification to its parent
+(Wine 10.0 `button.c` `WM_SETFOCUS`), so a program that sets its own initial check is not overridden
+(fx-wormsauto).
 
 Sources reviewed before implementation:
 

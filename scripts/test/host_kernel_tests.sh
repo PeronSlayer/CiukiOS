@@ -19,6 +19,10 @@ if [[ ${1:-} == --updateux ]]; then
     nice -n 19 python3 -B "$root/tests/host/test_updateux.py" --group ui
     exit 0
 fi
+if [[ ${1:-} == --deskaccel ]]; then
+    nice -n 19 python3 -B "$root/tests/host/desktop/test_deskaccel.py"
+    exit 0
+fi
 if [[ ${1:-} == --abi ]]; then
     bash "$root/scripts/test/host_abi_tests.sh"
     exit 0
@@ -296,6 +300,10 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections 
     -fsanitize=address,undefined -fno-sanitize-recover=undefined -I "$root/src/kernel/include" \
     "$root/tests/host/devices_test.c" "$root/src/kernel/drivers/ac97_codec.c" \
     -Wl,--gc-sections -o "$out/devices_test"
+# fx-aboutui: CPUID cache descriptor decoding.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/cpuid_cache_test.c" -o "$out/cpuid_cache_test"
+"$out/cpuid_cache_test"
 python3 -B -m unittest discover -s "$root/tests/host" -p test_hwreport.py
 "$out/devices_test"
 
@@ -562,6 +570,9 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 
 # X.Org DDX through the production resource owner and framebuffer renderer.
 python3 -B "$root/tests/host/test_savage_owner.py"
+# fx-deskaccel: desktop composited through the EXA hooks (engine model, banded
+# moves, scroll hints, cache slots, fallbacks); also alone with --deskaccel.
+nice -n 19 python3 -B "$root/tests/host/desktop/test_deskaccel.py"
 
 # f2-125: per-game controller/COM/LPT panel, persistence and launch services.
 python3 -B "$root/tests/host/desktop/test_game_properties.py"

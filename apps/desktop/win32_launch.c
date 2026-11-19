@@ -78,8 +78,8 @@ int desk_w32_identify(const char *path)
 {
     FILE *f=fopen(path,"rb");if(!f)return -errno;
     uint8_t h[DESK_EXE_HEADER];size_t n=fread(h,1,sizeof(h),f);
-    size_t suffix=strlen(path);
-    int result=suffix>=4&&!strcasecmp(path+suffix-4,".msi")?DESK_W32_PE:-ENOEXEC;
+    /* fx-inst-msi: an .msi is a document (Msi.Package association), not an image. */
+    int result=-ENOEXEC;
     if(n>=4 && !memcmp(h,"\177ELF",4)) result=DESK_W32_ELF;
     else if(n>=2 && h[0]=='M' && h[1]=='Z') {
         uint32_t at=desk_exe_lfanew(h,n);uint8_t next[DESK_EXE_HEADER];size_t got=0;

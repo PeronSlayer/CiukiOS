@@ -8,6 +8,7 @@
 #include "../libdeskui/job.h"
 #include "../desktop/help_request.h"
 #include "help_launch.h"
+#include "../systools/sysreq.h"
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <errno.h>
@@ -28,7 +29,15 @@ struct help_main {
     int back_pending,opening_back;
     struct hf_document *document; unsigned page;
     int error; uint64_t open_revision,request_revision,opening_revision;
+    uint32_t about_serial;
 };
+/* fx-aboutui: About CiukiOS is the desktop's one window (DESK_LAUNCH "about", no argument). */
+static void open_about(void *host)
+{
+    struct help_main *m=host;
+    if (sysreq_launch(&m->window,&m->about_serial,"about")<0)
+        du_message(&m->ui,H_D_INFO,_("CiukiOS Help"),_("The About CiukiOS window could not be opened."),DU_DLG_ICON_WARNING,NULL,0,0,0);
+}
 static void quit(void *host) { du_window_close(&((struct help_main *)host)->window); }
 static void print_request(void *host,const char *title,const char *text,size_t length)
 {
@@ -154,6 +163,8 @@ static void message(struct du_window *w,const struct desk_packet *p,void *user)
 {
     (void)w; struct help_main *m=user;
     if (p->opcode==DESK_LAUNCH && !strcmp(p->title,"help")) request(m,p->argument);
+    else if (p->opcode==DESK_TASK_RESULT && p->request==DESK_LAUNCH && m->about_serial && p->serial==m->about_serial && p->result<0)
+        du_message(&m->ui,H_D_INFO,_("CiukiOS Help"),_("The About CiukiOS window could not be opened."),DU_DLG_ICON_WARNING,NULL,0,0,0);
 }
 int main(int argc, char **argv)
 {
@@ -170,7 +181,7 @@ int main(int argc, char **argv)
     }
     if (help_attach(&m->app, &m->ui)) { du_window_destroy(&m->window); free(m); return 1; }
     m->app.quit = quit; m->app.host = m; m->app.reopen_back=reopen_back;
-    m->app.printing=print_request; m->app.reload_current=reload_current; m->ui.event=print_event;
+    m->app.printing=print_request; m->app.about=open_about; m->app.reload_current=reload_current; m->ui.event=print_event;
     if (!test) m->app.external_open=external_open;
     m->window.message=message; m->window.user=m;
     if (path) {

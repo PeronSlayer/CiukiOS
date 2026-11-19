@@ -797,6 +797,7 @@ BOOL u32_destroy(struct u32_window *w, UINT mode) {
    * every window of the connection in one step. Pending frame updates of a
    * closing window are discarded (u32_flush skips destroying windows). */
   w->damage.n = 0;
+  w->scroll_pending = 0;
   w->ping = 0;
   if (w->wire && !u32_exiting) {
     w->closing = 1;
@@ -1145,6 +1146,30 @@ static void minmax_offer(struct u32_window *w, MINMAXINFO *out) {
  * activation; the erase; and WM_WINDOWPOSCHANGED with the final rectangle
  * and SWP_NOCLIENTSIZE/SWP_NOCLIENTMOVE when the client area kept its size
  * or place, which DefWindowProc turns into WM_MOVE and WM_SIZE. */
+/* fx-hlplay-gl round 2: a top-level SetWindowPos/ShowWindow the desktop
+ * refused (placement or stacking) leaves the window as it was and returns
+ * FALSE; programs rarely check (Half-Life's engine window is shown with
+ * ShowWindow and then drawn through OpenGL), so the refusal is recorded:
+ * at most 32 lines per process, never on a successful call. */
+static void pos_refused(const struct u32_window *w, UINT flags, const char *stage) {
+#ifndef W32_HOST_MODEL
+  static UINT records;
+  if (records >= 32)
+    return;
+  records++;
+  extern int wsprintfA(char *, const char *, ...);
+  DWORD saved = GetLastError();
+  char line[200];
+  wsprintfA(line, "[user32] position refused stage=%s pid=%u tid=%u hwnd=%u flags=%04x visible=%u error=%u", stage,
+            w->pid, w->tid, U32_PTR(w->handle), flags, !!(w->style & WS_VISIBLE), saved);
+  u32_backend.gate(CIUKI_SYS_DEBUG_WRITE, U32_PTR(line), w32_strlen(line), 0);
+  SetLastError(saved);
+#else
+  (void)w;
+  (void)flags;
+  (void)stage;
+#endif
+}
 #define POS_NOCHANGE (SWP_NOSIZE | SWP_NOMOVE | SWP_NOCLIENTSIZE | SWP_NOCLIENTMOVE | SWP_NOZORDER)
 #define POS_STATUS (POS_NOCHANGE | SWP_FRAMECHANGED | SWP_HIDEWINDOW | SWP_SHOWWINDOW)
 static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
@@ -1250,6 +1275,7 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
         w->style = old_style;
         w->exstyle = old_exstyle;
         w->z = old_z;
+        pos_refused(w, flags, "place");
         return 0;
       }
       rect = w->rect; /* the desktop's answer */
@@ -1261,6 +1287,7 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
       w->style = old_style;
       w->exstyle = old_exstyle;
       u32_place(w);
+      pos_refused(w, flags, "order");
       return 0;
     }
     u32_restack(w, after);
@@ -1771,6 +1798,7 @@ HWND W32API SetParent(HWND h, HWND parent) {
     /* q3exec3: as in u32_destroy, nothing names the old wire id after its
      * DESK_CLOSE (no queued frame update, no PING answer). */
     w->damage.n = 0;
+    w->scroll_pending = 0;
     w->ping = 0;
     w->closing = 1;
     u32_wire(w, DESK_CLOSE, 0, 0, -1);
@@ -2160,7 +2188,7 @@ static UINT directory_list(HWND *hs, BOOL all) {
   UINT n = 0;
   for (; n < 4096; n++) {
     struct w32r_reply r;
-    uint8_t data[1045];
+    uint8_t data[sizeof(struct w32r_window) + W32R_NAME];
     if (!u32_directory(W32R_WINDOW_ENUM, 0, n, 0, all ? 1 : 0, "", 0, 0, &r,
                        data, sizeof(data))) {
       if (GetLastError() != 259)
@@ -2396,7 +2424,22 @@ HWND W32API GetWindow(HWND h, UINT cmd) {
       return u32_fail(1400), (HWND)0;
     if (!v.parent && cmd <= 3)
       return top_level_step(h, cmd);
-    return 0; /* its owner, children and child siblings are its process's */
+    if (cmd == 4) /* GW_OWNER: the owner its USER published */
+      return (HWND)(uintptr_t)v.owner;
+    if (cmd == 5) { /* GW_CHILD: its first child in the directory */
+      HWND *hs = u32_alloc(4096 * sizeof(*hs));
+      HWND first = 0;
+      if (hs) {
+        UINT n = directory_list(hs, 1);
+        struct w32r_window c;
+        for (UINT i = 0; n != UINT32_MAX && i < n && !first; i++)
+          if (u32_directory_window(hs[i], &c, 0) && c.parent == U32_PTR(h))
+            first = hs[i];
+        u32_free(hs);
+      }
+      return first;
+    }
+    return 0; /* the siblings of another process's child windows are its process's */
   }
   if (cmd == 4)
     return w->owner;

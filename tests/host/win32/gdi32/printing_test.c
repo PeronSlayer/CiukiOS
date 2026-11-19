@@ -868,6 +868,31 @@ int main(int argc, char **argv) {
   assert(EndDoc(print_prompt_dc)==1 && DeleteDC(print_prompt_dc));
   load_job(id,&job);assert(!strcmp(job.target,"/WINDOWS/SPOOL/selected.prn"));discard_job(id);
   puts("PASS fx-bc PrintDlg driver/port tuple, FILE prompt cancel/accept, exact queued output target and no GDI lock across the dialog");
+  /* fx-inst-sysfacts round 2: the Windows 98 SE deletions and the driver
+   * directory (Acrobat's uninstaller, DirectX 8.1 SETUPAPI.DLL). */
+  {
+    char dir[64]; DWORD got = 0;
+    assert(!GetPrinterDriverDirectoryA(0, 0, 1, 0, 0, &got) && last_error == 122 && got == 18);
+    assert(GetPrinterDriverDirectoryA(0, "Windows 4.0", 1, dir, sizeof(dir), &got) && !strcmp(dir, "C:\\WINDOWS\\SYSTEM"));
+    assert(!GetPrinterDriverDirectoryA(0, 0, 2, dir, sizeof(dir), &got) && last_error == 124);
+    assert(!GetPrinterDriverDirectoryA(0, "Windows NT x86", 1, dir, sizeof(dir), &got) && last_error == 1805);
+    WCHAR wdir[64];
+    assert(GetPrinterDriverDirectoryW(0, 0, 1, wdir, sizeof(wdir), &got) && got == 36 && wdir[0] == 'C' && !wdir[17]);
+    assert(!DeletePrinterDriverA(0, 0, "Acrobat PDFWriter") && last_error == 1797);
+    assert(!DeletePrinterDriverA(0, 0, "CiukiOS native") && last_error == 3001);   /* in use */
+    assert(!DeletePortA(0, 0, "C:\\Acrobat\\*.pdf") && last_error == 1796);
+    assert(!DeletePortA(0, 0, "/dev/lpt0") && last_error == 5);
+    assert(!DeleteMonitorA(0, 0, "PDFWriter Monitor") && last_error == 3000);
+    assert(!DeleteMonitorA(0, 0, "CiukiOS native") && last_error == 5);
+    void *gone;
+    assert(SetDefaultPrinterA("PCL") && OpenPrinterA("PCL", &gone, 0));
+    assert(DeletePrinter(gone) && ClosePrinter(gone));
+    assert(!OpenPrinterA("PCL", &gone, 0) && last_error == 1801);
+    DWORD size = 64; char def[64];
+    assert(GetDefaultPrinterA(def, &size) && !strcmp(def, "PostScript"));   /* the first remaining one */
+    assert(EnumPrintersA(2, 0, 1, 0, 0, &needed, &returned) || last_error == 122);
+    puts("PASS fx-inst-sysfacts WINSPOOL: driver directory, driver/port/monitor deletion errors, DeletePrinter and default handover");
+  }
   test_reset();
   snprintf(path, sizeof(path), "%s/printers", root);
   assert(!unlink(path));

@@ -102,8 +102,11 @@ class TelephonyTests(unittest.TestCase):
                 tapi = [s for r in rows if r['dll'].lower() == 'tapi32.dll' for s in r['symbols']]
                 self.assertTrue(tapi, program.name)
                 self.assertEqual([s for s in tapi if s not in exports], [], program.name)
+                # fx-aboutui: Phone Dialer's About is shell32's ShellAboutA.
                 self.assertLessEqual({r['dll'].lower() for r in rows},
-                                     {'kernel32.dll', 'user32.dll', 'advapi32.dll', 'comctl32.dll', 'tapi32.dll'}, program.name)
+                                     {'kernel32.dll', 'user32.dll', 'advapi32.dll', 'comctl32.dll', 'tapi32.dll', 'shell32.dll'}, program.name)
+                if program.name == 'dialer.exe':
+                    self.assertIn('ShellAboutA', [s for r in rows if r['dll'].lower() == 'shell32.dll' for s in r['symbols']])
 
     def test_shipping_and_control_panel_wiring(self):
         builtins = (ROOT / 'scripts/win32/builtins.py').read_text()

@@ -47,8 +47,13 @@ FUNCTIONS = {
         'SavageSetupForScreenToScreenCopy', 'SavageSubsequentScreenToScreenCopy',
         'SavageSetupForMono8x8PatternFill', 'SavageSubsequentMono8x8PatternFillRect',
         'SavageWriteBitmapCPUToScreenColorExpand'],
-    'savage_exa.c': ['SavageGetSolidROP', 'SavageSetBD', 'SavagePrepareCopy',
-                      'SavageCopy', 'SavageUploadToScreen'],
+    # fx-deskaccel: the whole EXA hook set SavageEXAInit registers (Solid,
+    # Copy, UploadToScreen, WaitMarker) and the initialiser itself.
+    # SavageDownloadFromScreen stays out: SavageEXAInit leaves it unregistered
+    # (#if 0) and it dereferences FBBase, an address token in this port.
+    'savage_exa.c': ['SavageEXAInit', 'SavageEXASync', 'SavageGetSolidROP', 'SavageSetBD',
+                      'SavagePrepareSolid', 'SavageSolid', 'SavageDoneSolid',
+                      'SavagePrepareCopy', 'SavageCopy', 'SavageDoneCopy', 'SavageUploadToScreen'],
 }
 
 

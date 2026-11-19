@@ -1,0 +1,7 @@
+{
+  "comment": "NSIS 3.11 (January 2025) and SCons 4.10.1 pinned for the fx-inst-acceptance NSIS 3 authored fixture. The source archive builds the host makensis with the pinned SCons (SKIPSTUBS/SKIPPLUGINS/SKIPUTILS/SKIPMISC/SKIPDOC: only makensis is compiled; the Windows stubs, includes and plugins come from the release ZIP, as for config/nsis.json). The archives are untrusted downloads kept in build/downloads/nsis3 (never executed on the host except the pinned SCons and the compiled makensis); the build never downloads and has no fallback. SCons is checked against the sha256 PyPI publishes for it.",
+  "source": {"file": "build/downloads/nsis3/nsis-3.11-src.tar.bz2", "size": 1817928, "sha256": "19e72062676ebdc67c11dc032ba80b979cdbffd3886c60b04bb442cdd401ff4b", "url": "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11-src.tar.bz2"},
+  "binary": {"file": "build/downloads/nsis3/nsis-3.11.zip", "size": 2361546, "sha256": "c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1", "url": "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11.zip"},
+  "scons": {"file": "build/downloads/nsis3/scons-4.10.1.tar.gz", "size": 3258403, "sha256": "99c0e94a42a2c1182fa6859b0be697953db07ba936ecc9817ae0d218ced20b15", "url": "https://files.pythonhosted.org/packages/7d/c9/2f430bb39e4eccba32ce8008df4a3206df651276422204e177a09e12b30b/scons-4.10.1.tar.gz", "pypi": "https://pypi.org/pypi/SCons/4.10.1/json"},
+  "license": "zlib/libpng (nsis-3.11/COPYING in both archives); SCons is MIT"
+}

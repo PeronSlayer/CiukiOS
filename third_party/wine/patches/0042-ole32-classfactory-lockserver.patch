@@ -1,0 +1,38 @@
+CiukiOS Wine 10.0: ole32-classfactory-lockserver
+Pinned base: b073859675060c9211fcbccfd90e4e87520dc2c2
+Modified by CiukiOS, 2026-11-18 (fx-inst-ikernel). LGPL-2.1-or-later.
+IClassFactory::LockServer through a proxy is sent as RemoteLockServer
+([call_as(LockServer)] in unknwn.idl); upstream answered E_NOTIMPL.
+
+--- a/dlls/ole32/usrmarshal.c
++++ b/dlls/ole32/usrmarshal.c
+@@ -1277,20 +1277,25 @@
+     return IClassFactory_CreateInstance(This, NULL, riid, (void **) ppvObject);
+ }
+ 
++/* CiukiOS: unknwn.idl declares LockServer [local] with
++ * [call_as(LockServer)] RemoteLockServer: the proxy sends the call as
++ * RemoteLockServer and the stub calls the class object's LockServer, as for
++ * CreateInstance above (MIDL call_as). A client of a LocalServer32 EXE may
++ * keep the server alive this way; upstream answered E_NOTIMPL. */
+ HRESULT CALLBACK IClassFactory_LockServer_Proxy(
+     IClassFactory* This,
+     BOOL fLock)
+ {
+-    FIXME(":stub\n");
+-    return E_NOTIMPL;
++    TRACE("(%d)\n", fLock);
++    return IClassFactory_RemoteLockServer_Proxy(This, fLock);
+ }
+ 
+ HRESULT __RPC_STUB IClassFactory_LockServer_Stub(
+     IClassFactory* This,
+     BOOL fLock)
+ {
+-    FIXME(":stub\n");
+-    return E_NOTIMPL;
++    TRACE("(%d)\n", fLock);
++    return IClassFactory_LockServer(This, fLock);
+ }
+ 
+ /* call_as/local stubs for objidl.idl */

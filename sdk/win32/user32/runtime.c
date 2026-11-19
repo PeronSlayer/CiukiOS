@@ -63,7 +63,7 @@ void u32_set_backend(const struct u32_backend *b) {
     u32_backend = *b;
 }
 void u32_set_gdi(const struct u32_gdi *g) {
-  u32_gdi = g && g->version >= 1 && g->version <= 3 ? g : 0; /* q3exec4: v3 adds visible */
+  u32_gdi = g && g->version >= 1 && g->version <= 4 ? g : 0; /* q3exec4: v3 adds visible; fx-wormsauto: v4 retarget */
 }
 static volatile DWORD owner;
 static UINT depth;
@@ -287,15 +287,15 @@ BOOL u32_directory_utf8(UINT op, HWND h, DWORD index, DWORD type, DWORD flags,
   return e ? u32_fail(e) : 1;
 }
 BOOL u32_directory_window(HWND h, struct w32r_window *v, char *title) {
-  uint8_t b[1045];
+  uint8_t b[sizeof(struct w32r_window) + W32R_NAME];
   struct w32r_reply r;
   if (!u32_directory(W32R_WINDOW_GET, h, 0, 0, 0, "", 0, 0, &r, b, sizeof(b)) ||
-      r.data_bytes < 25)
+      r.data_bytes < sizeof(*v) + 1)
     return 0;
-  w32_copy(v, b, 24);
+  w32_copy(v, b, sizeof(*v));
   if (title) {
     UINT at = 0;
-    const uint8_t *p = b + 24;
+    const uint8_t *p = b + sizeof(*v);
     while (*p && at < 255) {
       unsigned c = *p++;
       if (c >= 0xe0) {
@@ -327,11 +327,13 @@ static BOOL same_bytes(const void *a, const void *b, UINT n) {
   return 1;
 }
 BOOL u32_sync_window(struct u32_window *w) {
-  uint8_t data[1045];
+  uint8_t data[sizeof(struct w32r_window) + W32R_NAME];
+  /* fx-wormsauto: the owner too (GW_OWNER across processes). */
   struct w32r_window v = {U32_PTR(w->handle), w->pid,       w->tid,
-                          U32_PTR(w->parent), w->cls->atom, w->style};
-  w32_copy(data, &v, 24);
-  UINT n = u32_utf8((char *)data + 24, 1021, w->title);
+                          U32_PTR(w->parent), w->cls->atom, w->style,
+                          U32_PTR(w->owner)};
+  w32_copy(data, &v, sizeof(v));
+  UINT n = u32_utf8((char *)data + sizeof(v), W32R_NAME, w->title);
   /* Compared by bytes (review P2: two titles collided under a 32-bit
    * hash), the fixed fields and the title USER holds. */
   if (w->synced && same_bytes(&w->synced_record, &v, sizeof(v)) &&
@@ -340,7 +342,7 @@ BOOL u32_sync_window(struct u32_window *w) {
     return 1;
   }
   struct w32r_reply r;
-  BOOL ok = u32_directory(W32R_WINDOW_SET, w->handle, 0, 0, 0, "", data, 25 + n,
+  BOOL ok = u32_directory(W32R_WINDOW_SET, w->handle, 0, 0, 0, "", data, sizeof(v) + 1 + n,
                           &r, 0, 0);
   if (ok) {
     w->synced = 1;

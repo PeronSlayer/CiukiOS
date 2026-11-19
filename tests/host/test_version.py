@@ -69,8 +69,8 @@ class VersionTests(unittest.TestCase):
         credits = (ROOT / "docs/credits.md").read_text()
         self.assertIn("Classic computing, one woof at a time.", credits)
         # About shows the kernel's uname version, which is this file's display string (build_kernel passes it).
-        shell = (ROOT / "apps/desktop/shell.c").read_text()
-        self.assertIn('_("Dedicated to Ciuki.  Version %s"), human_version', shell)   # fx-l10n: the sentence is translated
+        about = (ROOT / "apps/desktop/about_ui.inc").read_text()
+        self.assertIn('_("Version %s"), human', about)   # fx-aboutui: the human name, translated sentence
 
     def test_kernel_and_image_builders_read_the_same_source(self):
         self.assertEqual(kernel_build.read_version(), version.load())
@@ -122,6 +122,23 @@ class VersionTests(unittest.TestCase):
         for value in ('1.0.0-beta', '1.0.0+build.1', '1.0.0-beta.1\n', '1.0.٠'):
             with self.assertRaises(ValueError):
                 version.identity(value)
+
+    def test_build_number_and_version_display_reach_the_manifest(self):
+        """fx-aboutui: the build number is the commit count of the source (not the hash) and travels with version_display."""
+        spec = importlib.util.spec_from_file_location('build_kernel_number', ROOT / 'scripts/build_kernel.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        number = module.build_number()
+        self.assertIsInstance(number, int)
+        self.assertGreaterEqual(number, 0)
+        count = subprocess.run(['git', '-C', str(ROOT), 'rev-list', '--count', 'HEAD'], capture_output=True, text=True)
+        if count.returncode == 0:
+            self.assertEqual(number, int(count.stdout))
+        kernel = (ROOT / 'scripts/build_kernel.py').read_text()
+        self.assertIn('f"-DCIUKI_BUILD_NUMBER={number}"', kernel)
+        self.assertIn('"build_number": number', kernel)
+        self.assertIn('"build_number": clock_record.get("build_number", 0)', (ROOT / 'scripts/build_image.py').read_text())
+        self.assertIn('"version_display": clock_record.get("version_display"', (ROOT / 'scripts/build_image.py').read_text())
 
     @unittest.skipUnless(shutil.which('clang'), 'requires clang')
     def test_runtime_human_names(self):

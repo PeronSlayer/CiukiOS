@@ -265,6 +265,8 @@ void desk_drop_client(struct desktop *d, int i)
                 (void)d->terminate(k->pid,SIGKILL);
             }
         }
+    /* fx-aboutui: a connection that goes is not told that the About window closed. */
+    if (!c->v3_peer && d->sh.about_wait_peer==(unsigned)i+1) d->sh.about_wait_peer=0;
     /* fx-owned-dialogs: the owned windows of a native (v2) connection share
      * its channel as a v3 program's windows do; they go with it. */
     if (!c->v3_peer) {
@@ -272,12 +274,15 @@ void desk_drop_client(struct desktop *d, int i)
     }
     if (d->v3_lease_window==c->window_id && c->window_id) desk_v3_revoke(d);
     if(d->v3_outline_window==i+1) {
-        desk_damage_add(&d->damage,d->v3_outline,d->width,d->height);d->v3_outline_window=0;
+        desk_damage_outline(&d->damage,d->v3_outline,d->width,d->height);d->v3_outline_window=0;
     }
     if (d->v3_reactivate_pending==i+1)d->v3_reactivate_pending=0;
     if (d->v3_pointer_window==i+1) desk_v3_pointer_release(d);
     if (c->v3_peer && c->window_id) for (int j=0;j<DESK_CLIENTS;j++)
         if (d->clients[j].v3_peer==c->v3_peer && d->clients[j].owner_id==c->window_id) desk_drop_client(d,j);
+    /* fx-aboutui: the About window of a program goes with its owner (Windows destroys owned windows with their owner). */
+    if (c->window_id && d->about>=0 && d->about!=i && d->clients[d->about].window && d->clients[d->about].owner_id==c->window_id) desk_drop_client(d,d->about);
+    if (d->sh.about_pending.valid && c->window_id && d->sh.about_pending.window_id==c->window_id) d->sh.about_pending.valid=0;
     if (desk_clip_drop) desk_clip_drop(d,i);
     /* fx-dosmode: the MS-DOS mode session ends with its DOS Box (EXIT, the
      * program's return, a crash or a spawn that never connected). */
@@ -315,7 +320,7 @@ void desk_drop_client(struct desktop *d, int i)
     }
     free(c->v3_over); free(c->task_snapshot); tx_release(d,c); free(c->v3_cursor_pixels); free(c->v3_icon16);
     if (c->channel >= 0 && !c->v3_peer && !c->channel_invalid) d->ops.close(c->channel);
-    if (d->about == i) d->about = -1;
+    if (d->about == i) { d->about = -1; d->sh.about_app.active = 0; desk_about_closed(d); }   /* fx-aboutui: the next About is CiukiOS's own unless a program asks */
     if (c->internal) desk_internal_closed(d, i);
     memset(c, 0, sizeof(*c));
     c->channel = c->surface = -1;
@@ -380,6 +385,30 @@ static int v3_is_motion(const struct ciuki_message *m)
 {
     return m->data[0]==DESK_V3_VERSION && m->data[1]==DESK_MOTION && m->length==56 &&
         desk_get32(m->data+28)==CIUKI_INPUT_MOTION;
+}
+/* fx-phantomclick: DESK_V3_RELATIVE_EVENT (DirectInput's raw delta) of the
+ * same window and generation: consecutive deltas that are still waiting for
+ * a slow client are one delta with the sum, as Microsoft's "Interpreting
+ * Mouse Axis Data" reads the raw counts since the previous read. */
+static int v3_is_relative(const struct ciuki_message *m)
+{
+    return m->data[0]==DESK_V3_VERSION && m->data[1]==DESK_V3_RELATIVE_EVENT && m->length==56 &&
+        desk_get32(m->data+28)==CIUKI_INPUT_MOTION;
+}
+/* The messages that carry no button or key state: a full queue may lose them
+ * (the next position or delta follows), never a transition. */
+static int v3_is_droppable(const struct ciuki_message *m)
+{
+    return m->data[1]==DESK_MOTION || m->data[1]==DESK_V3_RELATIVE_EVENT;
+}
+static int v3_is_edge(const struct ciuki_message *m)
+{
+    return m->data[1]==DESK_BUTTON || m->data[1]==DESK_KEY;
+}
+static int32_t v3_sum(int32_t a, int32_t b)
+{
+    int64_t n=(int64_t)a+b;
+    return n>INT32_MAX ? INT32_MAX : n<INT32_MIN ? INT32_MIN : (int32_t)n;
 }
 static struct ciuki_message *v3_trailing(struct desk_client *p)
 {
@@ -449,7 +478,34 @@ static void v3_hold(struct desktop *d, int pi, const struct ciuki_message *wire)
         if (q && v3_is_motion(q) && desk_get32(q->data+8)==desk_get32(wire->data+8) &&
             desk_get32(q->data+12)==desk_get32(wire->data+12)) { *q=*wire; return; }
     }
+    if (v3_is_relative(wire)) {
+        struct ciuki_message *q=v3_trailing(p);
+        if (q && v3_is_relative(q) && desk_get32(q->data+8)==desk_get32(wire->data+8) &&
+            desk_get32(q->data+12)==desk_get32(wire->data+12)) {
+            int32_t x=v3_sum((int32_t)desk_get32(q->data+44),(int32_t)desk_get32(wire->data+44));
+            int32_t y=v3_sum((int32_t)desk_get32(q->data+48),(int32_t)desk_get32(wire->data+48));
+            *q=*wire; desk_put32(q->data+44,(uint32_t)x); desk_put32(q->data+48,(uint32_t)y);
+            return;
+        }
+    }
     if (!p->v3_over) p->v3_over=malloc(sizeof(*p->v3_over)*DESK_V3_OVER_MAX);
+    if (p->v3_over && p->v3_over_count==DESK_V3_OVER_MAX && v3_is_edge(wire)) {
+        /* fx-phantomclick: the transport is full behind a slow client and a
+         * button or key edge arrives. Discarding the newest message would
+         * lose a release (the program keeps the button held: continuous fire
+         * after one click, a stuck key) or a press; the oldest motion waiting
+         * here gives way instead, the order of everything else is kept. */
+        for (unsigned k=0;k<p->v3_over_count;k++) {
+            struct ciuki_message *victim=&p->v3_over[(p->v3_over_head+k)%DESK_V3_OVER_MAX];
+            if (!v3_is_droppable(victim)) continue;
+            queued_attachments_close(d,victim);
+            for (unsigned j=k;j>0;j--)
+                p->v3_over[(p->v3_over_head+j)%DESK_V3_OVER_MAX]=p->v3_over[(p->v3_over_head+j-1)%DESK_V3_OVER_MAX];
+            p->v3_over_head=(p->v3_over_head+1)%DESK_V3_OVER_MAX; p->v3_over_count--;
+            p->v3_over_lost++;
+            break;
+        }
+    }
     if (!p->v3_over || p->v3_over_count==DESK_V3_OVER_MAX) {
         queued_attachments_close(d,wire);
         p->v3_over_lost++; /* bounded: only reachable inside the silence deadline, newest message discarded */
@@ -459,6 +515,22 @@ static void v3_hold(struct desktop *d, int pi, const struct ciuki_message *wire)
     }
     p->v3_over[(p->v3_over_head+p->v3_over_count++)%DESK_V3_OVER_MAX]=*wire;
     if (p->version==DESK_V3_VERSION) v3_check_silent(d,pi);
+}
+/* fx-phantomclick: a button message of client `i` that has not reached its
+ * channel yet (transmit slots or the overflow behind a slow client). The
+ * kernel route must not arm while one waits: the program would drain the
+ * ring's next transition before this one, in no fixed order. Same transport
+ * peer resolution as desk_queue. */
+int desk_client_button_pending(const struct desktop *d, int i)
+{
+    if (i<0 || i>=DESK_CLIENTS) return 0;
+    const struct desk_client *c=&d->clients[i];
+    const struct desk_client *p=c->version==DESK_V3_VERSION && c->v3_peer ? &d->clients[c->v3_peer-1] : c;
+    for (unsigned k=0;k<p->tx_count;k++)
+        if (p->tx[(p->tx_head+k)%DESK_TX_MAX].data[1]==DESK_BUTTON) return 1;
+    for (unsigned k=0;k<p->v3_over_count;k++)
+        if (p->v3_over[(p->v3_over_head+k)%DESK_V3_OVER_MAX].data[1]==DESK_BUTTON) return 1;
+    return 0;
 }
 static void v3_refill(struct desktop *d, int pi)
 {
@@ -971,23 +1043,33 @@ void desk_move(struct desktop *d, int i, int32_t x, int32_t y)
         struct desk_box touched;
         if (desk_intersect(d->damage.boxes[k],carried,&touched)) continuing=0;
     }
-    /* A new copy is useful only when its source is clean: damage inside
-     * the window's own carried area (its update, a cancelled move's boxes)
-     * is recomposed there anyway. */
+    /* fx-deskurgent: a new copy no longer needs a clean source. Damage inside
+     * the carried rectangle at the position this move starts from (a picture
+     * or thumbnail being decoded, a spinner, an animated GIF) is exact for
+     * this copy: the compositor cuts it, and the same box shifted by the move
+     * (region_cut in desk_redraw), out of the copy and composes those pixels
+     * from the clients, as Windows 98 BitBlts the window and repaints only
+     * the invalid part (SetWindowPos without SWP_NOCOPYBITS). Requiring a
+     * clean source made every motion of a window that keeps repainting
+     * (Files thumbnails, a picture viewer) a software recomposition of both
+     * outer boxes: 1.62 Mpx instead of 0.25 Mpx for ten motions of a
+     * 460x320 window (docs/validation/fx-deskurgent.md). A move that
+     * continues a copy planned earlier in the frame keeps the old rule
+     * above: damage at an intermediate position cannot be mapped back to
+     * the original source. */
+    /* ... as long as the copy still saves work: when the damage covers more than half of
+     * the carried rectangle (a playing video, a full repaint) the copy plus the cut pieces cost
+     * more than composing the window, and the old rule applies (the DOS video window of
+     * accel_test uploads twice the pixels otherwise). The damage list is disjoint boxes. */
     int clean=1;
-    for (unsigned k=0;!continuing && clean && k<d->damage.count;k++) {
-        struct desk_box touched;
-        if (desk_intersect(d->damage.boxes[k],carried,&touched)) clean=0;
+    if (!continuing) {
+        uint64_t dirty_px=0;
+        for (unsigned k=0;k<d->damage.count;k++) {
+            struct desk_box touched;
+            if (desk_intersect(d->damage.boxes[k],carried,&touched)) dirty_px+=(uint64_t)touched.w*(uint64_t)touched.h;
+        }
+        clean=dirty_px*2<=(uint64_t)carried.w*(uint64_t)carried.h;
     }
-    /* fx-26: a new move copies even while other damage is pending (a clock,
-     * a playing DOS window, a notification sliding in), as long as none is
-     * inside its own source: the compositor cuts every damage box, and its
-     * image at the source, out of the copy
-     * (copy_region/region_cut in desk_redraw), as Windows 98 copies the
-     * window bits with BitBlt and repaints only the invalid parts
-     * (SetWindowPos without SWP_NOCOPYBITS). Requiring no damage at all made
-     * every drag frame a software recomposition of both outer boxes while
-     * anything else on screen changed (T23 f441c5bd). */
     int copy = d->frame_valid && !d->present_damage.count && (continuing || (!d->copy_pending && clean)) && !d->power.state && !d->geometry_outline && !d->animation.active &&
         !c->internal && !c->collapsed && desk_scene_visible(d,c) && c->order>0;
 
@@ -1151,7 +1233,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         (!c->hello && p.opcode != DESK_HELLO) ||
         (c->hello && p.opcode == DESK_HELLO) ||
         (p.opcode == DESK_CREATE_WINDOW && c->window) ||
-        ((p.opcode == DESK_DAMAGE || p.opcode == DESK_MOVE || p.opcode == DESK_CLOSE || p.opcode == DESK_SET_TITLE || p.opcode==DESK_SET_CURSOR || p.opcode==DESK_SET_WINDOW_FLAGS) && !c->window) ||
+        ((p.opcode == DESK_DAMAGE || p.opcode == DESK_MOVE || p.opcode == DESK_CLOSE || p.opcode == DESK_SET_TITLE || p.opcode==DESK_SET_CURSOR || p.opcode==DESK_SET_WINDOW_FLAGS || p.opcode==DESK_SCROLL) && !c->window) ||
         ((p.opcode == DESK_DAMAGE || p.opcode==DESK_GFX_FRAME) && swap && (!c->resizable || swap > c->resize_serial ||
             swap <= c->applied_serial || s.width < c->min_width || s.height < c->min_height ||
             s.width > c->max_width || s.height > c->max_height ||
@@ -1374,6 +1456,12 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         client_frame_ready(d,c);
         break;
     }
+    case DESK_SCROLL:
+        /* fx-deskaccel round 2: the rectangle's damage plus the translation
+         * the compositor may copy on screen (compositor.c scroll_plan). */
+        desk_client_scroll_hint(d,i,(struct desk_box){p.x,p.y,(int32_t)p.width,(int32_t)p.height},p.scroll_dx,p.scroll_dy);
+        (void)desk_client_damage(d,i,surface_damage(c,(uint32_t)p.x,(uint32_t)p.y,p.width,p.height));
+        break;
     case DESK_FILE_DROP:
         if (d->shell && !d->sh.gate && !d->power.state && c->window && c->program==DESK_APP_FILES) {
             struct desk_box content=desk_content(c);
@@ -1586,6 +1674,9 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         int install=p.opcode==DESK_LAUNCH && c->program==DESK_APP_CONTROL && !strcmp(p.title,"install") && p.argument[0];
         /* G15: every program's F1 and Help menu opens CiukiOS Help (topic:<id> or no argument). */
         int help_open = p.opcode == DESK_LAUNCH && !c->taskman && !strcmp(p.title, "help") && desk_help_argument(p.argument);
+        /* fx-aboutui: every program's About opens the shell's one About window: title "about"; no argument is CiukiOS's own,
+         * "name[\ntext]" is the program's (about_facts.h). */
+        int about_open = p.opcode == DESK_LAUNCH && !c->taskman && !strcmp(p.title, "about") && desk_about_argument_valid(p.argument);
         /* fx-bc-ux1: Welcome's Internet and Maintenance buttons; CiukiOS Update's Restart Now. */
         int welcome_launch = p.opcode == DESK_LAUNCH && !c->taskman && desk_welcome_launch(c->application, p.title, p.argument);
         int update_restart = p.opcode == DESK_LAUNCH && !c->taskman && desk_update_restart(c->application, p.title, p.argument);
@@ -1610,8 +1701,9 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             snprintf(r->argument, sizeof(r->argument), "%s", p.argument);
         }
         int32_t result = terminal_win ? (desk_recovery_win ? desk_recovery_win(d) : -ENOSYS) :
-            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !share_settings && !network_open && !note_wordpad && !wordpad_media && !music_midi && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !sysapp_launch && !scheduled_run && !browser_wallpaper && !welcome_launch && !update_restart ? -EPERM :
+            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !share_settings && !network_open && !note_wordpad && !wordpad_media && !music_midi && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !about_open && !sysapp_launch && !scheduled_run && !browser_wallpaper && !welcome_launch && !update_restart ? -EPERM :
             update_restart ? (d->shell && !d->sh.gate && !d->power.state ? (d->sh.want_power = 1, 0) : -EBUSY) :
+            about_open ? (d->shell && !d->sh.gate && !d->power.state ? desk_about_program(d, i, p.argument) : -EBUSY) :
             p.opcode == DESK_END_TASK ? (terminal_end && p.pid == 1 ? -EPERM : desk_task_end(d, p.window_id, p.pid)) :
             p.opcode == DESK_SWITCH_TO ? desk_task_switch(d, p.window_id) :
             shell_open ? (d->power.state ? -EBUSY : d->open_path ? d->open_path(d,p.argument) : -ENOSYS) :
@@ -4153,6 +4245,39 @@ static void v3_reply(struct desktop *d, int peer, const struct desk_packet *p, i
     desk_put32(m.data+16,p->opcode); desk_put32(m.data+20,(uint32_t)error);
     desk_queue(d,peer,&m);
 }
+/* fx-aboutui round 4: the hIcon a ShellAbout request carries itself (one 32 x 32 surface; hWnd NULL always, a window's request
+ * may too). It is a one-shot icon of this request (about_icon_pending window_id 0). */
+static int about_carried_icon(struct desktop *d, const struct ciuki_message *m, const struct ciuki_surface_info *info)
+{
+    struct about_icon_pending *pending=&d->sh.about_pending;
+    if (!m->fd_count) return 0;
+    const uint8_t *pixels=d->ops.map(m->fds[0],PROT_READ);
+    if (!pixels || pixels==MAP_FAILED) return -ENOMEM;
+    for (unsigned y=0;y<32;y++) memcpy(pending->pixels+y*32,pixels+(size_t)y*info->stride,32*4);
+    d->ops.unmap((void *)pixels,info->allocation_bytes);
+    pending->window_id=0; pending->valid=1;
+    return 0;
+}
+/* fx-aboutui round 4: ShellAbout returns when the About window closes (Windows: a modal dialog). The reply to the request
+ * said it was accepted; DESK_V3_ABOUT_CLOSED (the request's token, no window) says it is over. One About window, so one
+ * waiter: a second request takes the window over and the first is told at once (its window was replaced). */
+void desk_about_closed(struct desktop *d)
+{
+    unsigned peer=d->sh.about_wait_peer; uint32_t token=d->sh.about_wait_token;
+    d->sh.about_wait_peer=0; d->sh.about_wait_token=0;
+    if (!peer || peer>DESK_CLIENTS || !token) return;
+    const struct desk_client *a=&d->clients[peer-1];
+    if (!a->hello || a->version!=DESK_V3_VERSION || a->v3_peer) return;   /* the connection is gone */
+    struct ciuki_message m;
+    desk_v3_message(&m,DESK_V3_ABOUT_CLOSED,0,token,0,0);
+    desk_queue(d,peer-1,&m);
+}
+void desk_about_wait(struct desktop *d, int peer, uint32_t token)
+{
+    if (peer<0 || peer>=DESK_CLIENTS || !token) return;
+    if (d->sh.about_wait_peer) desk_about_closed(d);
+    d->sh.about_wait_peer=(unsigned)peer+1; d->sh.about_wait_token=token;
+}
 static int v3_find(const struct desktop *d, int peer, unsigned id, unsigned generation)
 {
     for (int k=0;k<DESK_CLIENTS;k++) {
@@ -4803,6 +4928,14 @@ static int input_setting(struct desktop *d, int i, const struct desk_packet *p)
 static int window_icon(struct desktop *d, int i, const struct desk_packet *p, const struct ciuki_surface_info *info, int fd)
 {
     struct desk_client *c=&d->clients[i];
+    if (p->index==(32u|DESK_V3_ICON_ABOUT)) {   /* fx-aboutui: the hIcon of this window's next ShellAbout call */
+        const uint8_t *pixels=d->ops.map(fd,PROT_READ);
+        if (!pixels || pixels==MAP_FAILED) return -ENOMEM;
+        for (unsigned y=0;y<32;y++) memcpy(d->sh.about_pending.pixels+y*32,pixels+(size_t)y*info->stride,32*4);
+        d->ops.unmap((void *)pixels,info->allocation_bytes);
+        d->sh.about_pending.window_id=c->window_id; d->sh.about_pending.valid=1;
+        return 0;
+    }
     if (!p->index) c->v3_icon_mask=0;
     else {
         if (!c->v3_icon16) {
@@ -4961,7 +5094,13 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         return error;
     }
     if (p.opcode==DESK_LAUNCH && !id && !generation) {
-        int error=p.request ? help_launch(d,anchor,p.argument) : -EINVAL;
+        /* fx-aboutui: ShellAbout(NULL, ...): the connection's request, with no owner window. */
+        int about=p.request && !strcmp(p.title,"about");
+        int error=about ? (d->shell && !d->sh.gate && !d->power.state ? about_carried_icon(d,m,&info) : -EBUSY) : 0;
+        if (about && !error) error=desk_about_owned(d,peer,0,p.argument+11);
+        else if (!about) error=p.request ? help_launch(d,anchor,p.argument) : -EINVAL;
+        if (about && !error) desk_about_wait(d,peer,p.request);
+        if (about && m->fd_count) { if (error) close_attachments(d,m,-1); else d->ops.close(m->fds[0]); }
         if (p.request) v3_reply(d,peer,&p,error);
         return error;
     }
@@ -5047,6 +5186,15 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             if (error>0) error=0;
             break;
         }
+        /* fx-aboutui: ShellAbout from a Win32 program: "ciukiabout:<name>[\n<text>]" (protocol.c gives it the title "about")
+         * opens the one About window with the program's name and (its window's) icon. */
+        if (!strcmp(p.title,"about")) {
+            error=d->shell && !d->sh.gate && !d->power.state ? about_carried_icon(d,m,&info) : -EBUSY;
+            if (!error) error=desk_about_program(d,i,p.argument+11);
+            if (!error && p.request) desk_about_wait(d,peer,p.request);
+            if (!error && m->fd_count) d->ops.close(m->fds[0]);
+            break;
+        }
         error=help_launch(d,c,p.argument);
         break;
     }
@@ -5115,6 +5263,13 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         break;
     }
     case DESK_TEXT_CARET: text_caret(d,i,&p); return 0;
+    case DESK_SCROLL:
+        /* fx-deskaccel round 2: ScrollWindowEx/ScrollDC (user32), no reply. */
+        if (c->window) {
+            desk_client_scroll_hint(d,i,(struct desk_box){p.x,p.y,(int32_t)p.width,(int32_t)p.height},p.scroll_dx,p.scroll_dy);
+            (void)desk_client_damage(d,i,surface_damage(c,(uint32_t)p.x,(uint32_t)p.y,p.width,p.height));
+        }
+        return 0;
     case DESK_NOTIFY: (void)desk_shell_notify_native(d,i,&p); return 0;   /* fx-notify: NetSurf and Win32 hosts */
     case DESK_V3_SOUND: {
         if (d->sound_event) d->sound_event(d,p.flags);
@@ -5146,10 +5301,10 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         break;
     case DESK_V3_TRACK_OUTLINE:
         if(d->v3_outline_window && d->v3_outline_window!=i+1) {error=-EBUSY;break;}
-        if(d->v3_outline_window)desk_damage_add(&d->damage,d->v3_outline,d->width,d->height);
+        if(d->v3_outline_window)desk_damage_outline(&d->damage,d->v3_outline,d->width,d->height);
         d->v3_outline_window=p.flags ? i+1 : 0;
         d->v3_outline=(struct desk_box){p.x,p.y,(int)p.width,(int)p.height};
-        if(p.flags)desk_damage_add(&d->damage,d->v3_outline,d->width,d->height);
+        if(p.flags)desk_damage_outline(&d->damage,d->v3_outline,d->width,d->height);
         break;
     case DESK_V3_PLACE:
         if ((p.style&(DESK_V3_MODAL|DESK_OWNED_NOACTIVATE)) && !c->owner_id) { error=-EINVAL; break; }

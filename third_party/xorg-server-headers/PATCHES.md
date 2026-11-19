@@ -55,3 +55,24 @@ and KGA functions and VGA flags from `src/vgaHW.c` / `include/vgaHW.h`;
 its reduced timing record uses integer HSync/VRefresh and resolved CRTC
 fields. This compilation view is used by the checked shared VGA service.
 No source in the imported inventory is modified.
+
+## EXA off-screen view (fx-deskaccel, 2026-11-18)
+
+`src/exa_offscreen.c` and `include/exa.h` (release paths `exa/exa_offscreen.c`,
+`exa/exa.h`) are imported byte for byte. `ciuki/generate.py` renders
+`ciuki/exa_offscreen.inc`: the `ExaOffscreenArea` records of `exa.h` and the
+complete routines ExaOffscreenKickOut, exaUpdateEvictionCost,
+exaFindAreaToEvict, exaOffscreenAlloc, ExaOffscreenSwapOut,
+ExaOffscreenMerge, exaOffscreenFree, exaOffscreenInit and ExaOffscreenFini
+with their original `#line` locations, made `static`; no line is edited.
+The user is the desktop (`apps/desktop/accel_backend.c`), CiukiOS's
+counterpart of the X server. Its glue supplies `ScreenPtr`, `ExaScreenPriv`
+(`info`, `offScreenCounter`, `numOffscreenAvailable`), `xalloc`/`xfree` from a
+fixed pool of 32 area records, and `ExaOffscreenMarkUsed`'s one statement
+(`last_use = offScreenCounter++`) without pixmap privates. Not compiled:
+ExaOffscreenDefragment (moves pixmaps through `CreatePixmap` and the driver's
+Copy hook; the desktop's caches are re-uploaded instead), ExaOffscreenEjectPixmaps,
+ExaOffscreenSwapIn and exaEnableDisableFBAccess (X VT/pixmap-migration
+lifecycle; an engine loss or offscreen epoch change re-initialises the
+manager). The shared `xddx/include/xserver.h` declares `ExaDriverRec` with
+the upstream field names and order of `struct _ExaDriver`.

@@ -1217,7 +1217,10 @@ LRESULT u32_classic_default(HWND h, UINT m, WPARAM wp, LPARAM lp,
       return SendMessageA(h, WM_CONTEXTMENU, (WPARAM)h, (LPARAM)-1);
     return u32_menu_key(h, m, wp, lp);
   case WM_SYSKEYUP:
+    return u32_menu_key(h, m, wp, lp);
   case WM_SYSCHAR:
+    if (u32_dialog_sysmnemonic(h, (UINT)wp & 0xffff))
+      return 0;
     return u32_menu_key(h, m, wp, lp);
   case WM_SYSCOMMAND: {
     UINT command = (UINT)wp & 0xfff0u;
@@ -1268,4 +1271,16 @@ void u32_classic_destroy(HWND h) {
   u32_dialog_destroyed(h);
   u32_menu_destroy_window(h);
   u32_caret_destroyed(h);
+}
+/* fx-inst-sysfacts round 2: DrawAnimatedRects (Windows 98 USER32; the
+ * DirectX 8.1 redistributable's SETUPAPI.DLL imports it). The "exploding
+ * window" outline animation between the two rectangles is decoration: the
+ * CiukiOS desktop animates its own windows. Wine 10.0
+ * dlls/user32/uitools.c DrawAnimatedRects draws nothing and succeeds. */
+BOOL W32API DrawAnimatedRects(HWND hwnd, int animation, const RECT *from, const RECT *to) {
+  (void)hwnd;
+  (void)animation;
+  (void)from;
+  (void)to;
+  return 1;
 }

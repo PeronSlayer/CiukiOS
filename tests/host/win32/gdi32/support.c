@@ -132,13 +132,23 @@ void test_save(const char *folder, const char *name, const struct w32_dib *d) {
 }
 /* f5-10C selection layer imports. The engine tests install their own
  * providers; the font store is exercised by tests/host/win32/dialogs. */
+/* fx-inst-sysfacts round 2: an absolute host path opened for reading
+ * (GetEnhMetaFileA tests) is a real read-only file; everything else fails. */
+static FILE *host_read_file;
 void *W32API CreateFileA(const char *n, DWORD a, DWORD s, void *sa, DWORD c,
                          DWORD f, void *t) {
-  (void)n, (void)a, (void)s, (void)sa, (void)c, (void)f, (void)t;
+  (void)s, (void)sa, (void)f, (void)t;
+  if (n && n[0] == '/' && a == 0x80000000u && c == 3 && !host_read_file &&
+      (host_read_file = fopen(n, "rb")))
+    return host_read_file;
   return (void *)(intptr_t)-1;
 }
 BOOL W32API ReadFile(void *h, void *d, DWORD n, DWORD *got, void *o) {
-  (void)h, (void)d, (void)n, (void)got, (void)o;
+  (void)o;
+  if (h && h == host_read_file) {
+    *got = (DWORD)fread(d, 1, n, host_read_file);
+    return 1;
+  }
   return 0;
 }
 BOOL W32API WriteFile(void *h, const void *d, DWORD n, DWORD *put, void *o) {
@@ -146,7 +156,15 @@ BOOL W32API WriteFile(void *h, const void *d, DWORD n, DWORD *put, void *o) {
   return 0;
 }
 DWORD W32API GetFileSize(void *h, DWORD *high) {
-  (void)h, (void)high;
+  if (h && h == host_read_file) {
+    long at = ftell(host_read_file);
+    fseek(host_read_file, 0, SEEK_END);
+    long size = ftell(host_read_file);
+    fseek(host_read_file, at, SEEK_SET);
+    if (high) *high = 0;
+    return (DWORD)size;
+  }
+  (void)high;
   return 0xffffffffu;
 }
 DWORD W32API SetFilePointer(void *h, LONG at, LONG *high, DWORD how) {
@@ -154,7 +172,10 @@ DWORD W32API SetFilePointer(void *h, LONG at, LONG *high, DWORD how) {
   return 0xffffffffu;
 }
 BOOL W32API CloseHandle(void *h) {
-  (void)h;
+  if (h && h == host_read_file) {
+    fclose(host_read_file);
+    host_read_file = 0;
+  }
   return 1;
 }
 BOOL W32API CopyFileA(const char *a, const char *b, BOOL f) {

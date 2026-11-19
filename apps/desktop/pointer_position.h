@@ -35,4 +35,14 @@ static inline int desk_native_lease_route(struct desktop *d, struct ciuki_input_
 #else
 #define DESK_NATIVE_LEASE_ROUTE NULL
 #endif
+/* fx-phantomclick: Windows 98 gives the foreground exclusive DirectInput
+ * program the mouse whatever kind of session it runs in, so the route is
+ * bound for every interactive desktop on the real display and input grants
+ * (the logon session and the interim one alike), never for the crash
+ * isolation / VM full-screen test modes or a desktop served over test
+ * channels (their input descriptor is not the kernel's grant). */
+static inline int desk_lease_route_session(int test, int fullscreen_test, int channel_count)
+{
+    return !test && !fullscreen_test && !channel_count;
+}
 #endif

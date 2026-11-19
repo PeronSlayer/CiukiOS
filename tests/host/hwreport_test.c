@@ -65,7 +65,8 @@ int main(int argc,char **argv)
 {
     assert(argc==2);
     char *text=malloc(HR_TEXT_MAX); struct disk *disk=calloc(1,sizeof(*disk)); assert(text && disk);
-    struct ciuki_devices_info d={.version=1,.size=sizeof(d),.count=4,.generation=7,.cpu_family=6,.cpu_model=11,.cpu_stepping=1};
+    struct ciuki_devices_info d={.version=CIUKI_DEVICES_VERSION,.size=sizeof(d),.count=4,.generation=7,.cpu_family=6,.cpu_model=11,.cpu_stepping=1,
+        .cpu_signature=0x6B1,.cpu_brand_index=6,.cpu_cache_source=CIUKI_CPU_CACHE_LEAF2,.cpu_cache_l1d_kb=16,.cpu_cache_l1i_kb=16,.cpu_cache_l2_kb=512,.build_number=5768};
     strcpy(d.cpu_vendor,"GenuineIntel"); strcpy(d.cpu_brand,"Pentium III"); strcpy(d.boot_options,"private-host=DO-NOT-EXPORT");
     for (unsigned i=0;i<4;i++) {
         d.devices[i]=(struct ciuki_device_record){.id=i,.bus_type=i==1 ? 3 : 1,.vendor=0x8086,.device=0x7010,.pci_class=1,.subclass=1,.prog_if=0x85,.class_id=i+4,.resource_count=1};
@@ -94,7 +95,7 @@ int main(int argc,char **argv)
     struct hr_source s={.devices=&d,.hardware=&h,.display=&v,.engine=&e,.network=&net,.power=&pw,.firmware=firmware,.device_name=names,
         .boot_log=log,.latest_log=log,.boot_length=sizeof(log)-1,.latest_length=sizeof(log)-1};
     size_t n=0; assert(!hr_format(&s,text,HR_TEXT_MAX,&n) && n==strlen(text) && fw_calls==2);
-    const char *required[]={"[CPU]","GenuineIntel","Family 6 model 11 stepping 1","EDX=0x00008001","[Memory map]","ACPI NVS bytes=16384",
+    const char *required[]={"[CPU]","GenuineIntel","Family 6 model 11 stepping 1","CPUID.01 EAX=0x000006b1 brand=6","Cache source=1 L1D=16 KB L1I=16 KB L2=512 KB L3=0 KB","Build number 5768","EDX=0x00008001","[Memory map]","ACPI NVS bytes=16384",
         "[SMBIOS]","BIOS date: 10/22/1999","[PCI devices]","Fixture PCI product","[USB devices]","Fixture USB product",
         "end-exclusive=0x1f8","primary=native secondary=native bus-master-capable=1","[ACPI/PnP inventory]","PNP0C0A","CID: PNP0303",
         "Device 2 parent=1","[Power]","Provider=apm ownership=os error=0 ac=0 lid=-1 batteries=2",
@@ -108,6 +109,7 @@ int main(int argc,char **argv)
     fw_bad=1; assert(!hr_format(&s,text,HR_TEXT_MAX,&n) && strstr(text,"Invalid/stale firmware page")); fw_bad=0;
     fw_error=1; assert(!hr_format(&s,text,HR_TEXT_MAX,&n) && strstr(text,"error -11")); fw_error=0;
     d.count=65; assert(hr_format(&s,text,HR_TEXT_MAX,&n)==-EINVAL); d.count=4;
+    d.version=2; assert(hr_format(&s,text,HR_TEXT_MAX,&n)==-EINVAL); d.version=CIUKI_DEVICES_VERSION;   /* the real record's version, not a literal 1 */
     h.version=2; assert(hr_format(&s,text,HR_TEXT_MAX,&n)==-EINVAL); h.version=3;
     memset(d.devices[0].name,'X',sizeof(d.devices[0].name)); s.device_name=NULL;
     assert(!hr_format(&s,text,HR_TEXT_MAX,&n));

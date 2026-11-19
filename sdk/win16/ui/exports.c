@@ -132,7 +132,13 @@ int w16ui_export_call(struct w16ui *c, const struct w16ui_export *entry, uint32_
         } else ok = write(c,original[i],(void *)args[i],sizes[i]);
     }
     unsigned kind = handle_kind(entry->result);
-    if(equal(entry->name,"ShellExecute") && value<=32)kind=0;
+    /* fx-inst-win16: ShellExecute16 returns HINSTANCE_16(ShellExecuteA(...)) (Wine 10.0 dlls/shell.dll16/shell.c):
+     * the low 16 bits of the native value, which names the started program, not a Win16 module instance. A value
+     * above 32 whose low word is 32 or less (a native handle ending in 0020h) is reported as 33, still a success. */
+    if(equal(entry->name,"ShellExecute")) {
+        kind=0;
+        if(value>32)value=(uint16_t)value>32?(uint16_t)value:33;
+    }
     if(equal(entry->name,"ExtractIcon") && (uint16_t)original[2]==0xffff)kind=0;
     uint16_t guest_handle = 0;
     if (ok && kind) ok = w16ui_handle16(c,kind,value,&guest_handle);

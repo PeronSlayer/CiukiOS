@@ -28,10 +28,24 @@ static FILE *files[128];
 /* fx-is5win16: the guest disk is FAT, names are case-insensitive
  * (app16_fold.c, outside the W32 headers). */
 void app16_fold(char *,size_t);
+/* fx-inst-win16: the DOS current drive and the current directory of each
+ * drive (MS-DOS 5 INT 21h 0Eh/19h/3Bh/47h): a name without a drive is on the
+ * current drive, one without a leading backslash in that drive's current
+ * directory (no leading or trailing backslash, upper case). */
+unsigned app16_drive=2;
+char app16_cwd[26][80];
+static void absolute(char out[300],const char *in) {
+    unsigned drive=app16_drive;
+    if(in[0] && in[1]==':'){drive=(unsigned)((in[0]&~32)-'A');in+=2;if(drive>25)drive=2;}
+    if(in[0]=='\\')snprintf(out,300,"%c:%s",'A'+drive,in);
+    else if(app16_cwd[drive][0])snprintf(out,300,"%c:\\%s\\%s",'A'+drive,app16_cwd[drive],in);
+    else snprintf(out,300,"%c:\\%s",'A'+drive,in);
+}
 static void path(char out[1024],const char *in) {
+    char full[300];
+    if(in[0]!='/'){absolute(full,in);in=full;}
     if(!strncmp(in,"C:\\WINDOWS\\FONTS\\",17)) {snprintf(out,1024,"assets/fonts/liberation/%s",in+17);return;}
     size_t n=(size_t)snprintf(out,1024,"%s/",root),start=n;
-    if(!strchr(in,':') && in[0]!='/' && in[0]!='\\') {memcpy(out+n,"C/",2);n+=2;}
     for(;*in && n<1023;in++)if(*in!=':')out[n++]=*in=='\\'?'/':*in;
     out[n]=0;app16_fold(out,start);
 }
@@ -41,6 +55,7 @@ static void path(char out[1024],const char *in) {
  * delete, rename or directory change on it fails with access denied (5)
  * and nothing reaches the host directory. */
 static int cdrom;
+int app16_cdrom(void) {return cdrom;}
 static int read_only(const char *host) {
     size_t n=strlen(root);
     return cdrom && !strncmp(host,root,n) && host[n]=='/' && host[n+1]=='D' && (host[n+2]=='/' || !host[n+2]);
@@ -112,6 +127,17 @@ DWORD W32API GetTempFileNameA(const char *dir,const char *prefix,DWORD unique,ch
     }
     SetLastError(80);return 0;
 }
+/* fx-inst-win16: the MS-DOS 5 full name of a guest name (INT 21h 60h). */
+void app16_dos_full(const char *in,char out[300]) {absolute(out,in);for(char *c=out;*c;c++)if(*c>='a' && *c<='z')*c-=32;}
+/* INT 21h 56h: rename (MS-DOS errors 2, 3, 5, 11h not same device). */
+unsigned app16_dos_rename(const char *from,const char *to) {
+    char a[1024],b[1024],x[300],y[300];absolute(x,from);absolute(y,to);
+    if((x[0]&~32)!=(y[0]&~32))return 0x11;
+    path(a,from);path(b,to);struct stat st;
+    if(read_only(a) || read_only(b))return 5;
+    if(stat(a,&st))return 2;if(!stat(b,&st))return 5;
+    return rename(a,b)?3:0;
+}
 /* fx-is5win16: 0 absent, 1 file, 2 directory (INT 21h 4300h). */
 unsigned app16_dos_kind(const char *name) {
     char p[1024];path(p,name);struct stat st;
@@ -181,12 +207,17 @@ void host_app_shell_init(const char *),host_app_shell_done(void);
 void app16_files_init(void) {
     peb.FastPebLock=&ini_lock;teb.ProcessEnvironmentBlock=&peb;w32_model_teb=&teb;RtlInitializeCriticalSection(&ini_lock);
     strcpy(root,"build/host/win16/app-production/fs-XXXXXX");assert(mkdtemp(root));
+    /* The owner of the run finds (and removes) the disk even when the guest faults before APP16_FILES. */
+    printf("APP16_FILES_ROOT %s\n",root);fflush(stdout);
     const char *disc=getenv("CIUKI_APP16_CDROM");cdrom=0;
     if(disc && *disc) {
         char link[1024],target[1024];snprintf(link,sizeof link,"%s/D",root);
         assert(realpath(disc,target));assert(!symlink(target,link));cdrom=1;
     }
-    put_file("CIUKI.TXT","woof",4);put_file("A:\\README.TXT","Classic computing, one woof at a time.\r\n",sizeof("Classic computing, one woof at a time.\r\n")-1);
+    put_file("CIUKI.TXT","woof",4);
+    /* A Windows 98 base-system file Program Manager's AddItem resolves a command against (the
+     * Microsoft Setup Toolkit adds its help item as "winhelp <file>.hlp"): a stand-in image. */
+    put_file("C:\\WINDOWS\\WINHELP.EXE","MZ winhelp stand-in",19);put_file("A:\\README.TXT","Classic computing, one woof at a time.\r\n",sizeof("Classic computing, one woof at a time.\r\n")-1);
     const uint8_t szdd[]={0x53,0x5a,0x44,0x44,0x88,0xf0,0x27,0x33,'A','E',4,0,0,0,15,'w','o','o','f'};
     put_file("A:\\NOTEPAD.EX_",szdd,sizeof(szdd));const char *dll=getenv("CIUKI_APP16_DLL");assert(dll);FILE *input=fopen(dll,"rb");assert(input);
     uint8_t compressed[65536];size_t dll_bytes=fread(compressed,1,sizeof(compressed),input);assert(feof(input));fclose(input);
@@ -233,7 +264,7 @@ void app16_files_done(void) {
 static struct ws_fs shell_fs;
 static const char *shell_path(const char *in,char out[1024]) {
     if(in[0]!='/')return in;
-    snprintf(out,1024,"%s/C%s",root,in);return out;
+    snprintf(out,1024,"%s/C%s",root,in);app16_fold(out,strlen(root)+1);return out;   /* FAT names are case-insensitive */
 }
 static int shell_stat(void *o,const char *p,int *d,uint64_t *n){(void)o;char x[1024];return shell_fs.stat(shell_fs.opaque,shell_path(p,x),d,n);}
 static int shell_mkdir(void *o,const char *p){(void)o;char x[1024];return shell_fs.mkdir(shell_fs.opaque,shell_path(p,x));}

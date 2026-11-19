@@ -36,6 +36,7 @@ static struct {
     uint64_t now, release_at;
     unsigned step;
     bool newer, frozen, stall, dead, corrupt, hide_fail, readback_fail, stall_after;
+    unsigned st01_reads, st01_flip; /* fx-deskaccel: retrace model */
 } model;
 static uint8_t reference[32*32*4];
 static struct resource resources[64];
@@ -105,6 +106,10 @@ static uint32_t read_reg(void *ctx, unsigned bits, uint32_t reg)
     (void)ctx; model.reads++;
     if (model.dead) return bits==8 ? 255 : bits==16 ? 65535 : UINT32_MAX;
     if (reg==0x3c9) { assert(model.palette_read<6); return model.palette[model.palette_read++]; }
+    if (reg==0x3da || reg==0x3ba) {
+        model.st01_reads++;
+        if (model.st01_flip) return model.st01_reads>=model.st01_flip && model.st01_reads<model.st01_flip*2 ? 0 : 0x08;
+    }
     if (model.stall) {
         if (model.newer && reg==0x2090) return 0;
         if (!model.newer && reg==0x40010) return 0x80000000;
@@ -605,10 +610,34 @@ static void nomination_tests(bool newer)
     assert(!model.reads && !model.writes && !claims);
     setup(newer,32); assert(!d->eligible(&live));
 }
+/* fx-deskaccel: the i810 DDX's retrace wait (xf86-video-intel 2.21.15
+ * legacy/i810/i810_dga.c) as accel_ops.wait_vblank. */
+static void vblank_tests(void)
+{
+    static struct i810_engine a;
+    static struct i740_engine b;
+    setup(true,16); make_core(true,&a,&b);
+    struct video_native *s=&a.native;
+    assert(s->ops.wait_vblank);
+    unsigned writes=model.writes;
+    put(8,0x3cc,0x01); model.st01_flip=3; model.st01_reads=0;   /* colour base: 0x3DA */
+    assert(!s->ops.wait_vblank(s) && model.st01_reads==6 && model.writes==writes);
+    put(8,0x3cc,0x00); model.st01_reads=0;                      /* monochrome base: 0x3BA */
+    assert(!s->ops.wait_vblank(s) && model.st01_reads==6);
+    model.st01_flip=0; model.st01_reads=0; model.step=1000;    /* never leaves retrace: time bound */
+    s->pause=pause_wait; s->pause_arg=&model; model.pauses=0;
+    assert(!s->ops.wait_vblank(s) && model.pauses && s->ready && !s->quarantined);
+    assert(model.now>=80000u);
+    model.dead=true;                                            /* lost register window */
+    assert(s->ops.wait_vblank(s)==-EIO && s->quarantined);
+    assert(s->ops.wait_vblank(s)==-EOPNOTSUPP);
+    model.dead=false;
+}
 int main(int argc, char **argv)
 {
     assert(argc==3); bool newer=!strcmp(argv[1],"i810"); const char *test=argv[2];
     if (!strcmp(test,"core")) core_tests(newer);
+    else if (!strcmp(test,"vblank")) { assert(newer); vblank_tests(); }
     else if (!strcmp(test,"nomination")) nomination_tests(newer);
     else if (!strcmp(test,"reservation")) reservation_tests();
     else if (strstr(test,"marker")) marker_tests(newer,test);

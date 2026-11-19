@@ -88,6 +88,10 @@ msgid "Build the four foundations from ace to king in suit.\nMove one card at a 
 msgstr "Costruire le quattro pile base dall'asso al re dello stesso seme.\nSpostare una carta alla volta in una cella libera, oppure una sequenza a colori alterni lungo una colonna; la lunghezza della sequenza dipende dalle celle libere e dalle colonne vuote.\nFare clic su una carta e poi sulla destinazione, oppure trascinarla. Con un doppio clic o con il pulsante destro la carta va alla pila base.\nF2 avvia una nuova partita, F3 seleziona un numero di partita, F10 annulla l'ultima mossa."
 
 #: apps/games/freecell_view.c
+msgid "Game numbers 1 - 32000 deal like Windows FreeCell.\nCode: MIT."
+msgstr "Partite 1 - 32000 come in FreeCell di Windows.\nCodice: MIT."
+
+#: apps/games/freecell_view.c
 msgid "About FreeCell"
 msgstr "Informazioni su FreeCell"
 
@@ -250,6 +254,10 @@ msgid "Avoid hearts (1 point each) and the queen of spades (13). The lowest scor
 msgstr "Evitare le carte di cuori (1 punto ciascuna) e la donna di picche (13 punti). Quando un giocatore raggiunge 100 punti vince chi ha il punteggio più basso.\nA ogni mano si passano tre carte (a sinistra, a destra, di fronte, poi nessuna); il due di fiori apre la prima mano; bisogna rispondere al seme; non si può aprire con cuori finché non ne è stato giocato uno.\nChi prende tutti i 26 punti fa cappotto e gli altri ricevono 26 punti ciascuno.\nFare clic su una carta per selezionarla da passare o per giocarla."
 
 #: apps/games/hearts_view.c
+msgid "One player against three computer players.\nCode: MIT."
+msgstr "Un giocatore contro tre avversari del computer.\nCodice: MIT."
+
+#: apps/games/hearts_view.c
 msgid "About Hearts"
 msgstr "Informazioni su Cuori"
 
@@ -370,6 +378,10 @@ msgid "Left click opens a square, right click flags it (twice for ? with Marks).
 msgstr "Il pulsante sinistro scopre una casella, il destro la segna con una bandierina (due volte per ? con Segni attivato).\nEntrambi i pulsanti, o il pulsante centrale, su un numero scoprono le caselle vicine quando le bandierine corrispondono.\nPer vincere bisogna scoprire tutte le caselle senza mine. Il primo clic non trova mai una mina.\nF2 avvia una nuova partita."
 
 #: apps/games/mines_view.c
+msgid "Find every mine without stepping on one.\nCode: MIT."
+msgstr "Trova tutte le mine senza calpestarne nessuna.\nCodice: MIT."
+
+#: apps/games/mines_view.c
 msgid "About Minesweeper"
 msgstr "Informazioni su Prato fiorito"
 
@@ -473,6 +485,10 @@ msgstr "Guida di Solitario"
 #: apps/games/solitaire_view.c
 msgid "Drag cards, or runs of alternating colours, down the columns; build the four foundations from ace to king in suit.\nClick the stock to draw; click the empty stock to turn the waste over.\nDouble click, or right click, sends a card to a foundation.\nF2 deals again; Ctrl+Z undoes the last move.\nStandard scoring: waste to column +5, to foundation +10, turning a card +5, foundation to column -15."
 msgstr "Trascinare le carte, o le sequenze a colori alterni, lungo le colonne; costruire le quattro pile base dall'asso al re dello stesso seme.\nFare clic sul mazzo per pescare; fare clic sul mazzo vuoto per rigirare gli scarti.\nCon un doppio clic o con il pulsante destro una carta va alla pila base.\nF2 distribuisce di nuovo; Ctrl+Z annulla l'ultima mossa.\nPunteggio standard: dagli scarti a una colonna +5, a una pila base +10, carta girata +5, da una pila base a una colonna -15."
+
+#: apps/games/solitaire_view.c
+msgid "Build the four foundations from ace to king.\nCode: MIT."
+msgstr "Costruisci le quattro pile da asso a re.\nCodice: MIT."
 
 #: apps/games/solitaire_view.c
 msgid "About Solitaire"

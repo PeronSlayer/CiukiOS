@@ -1179,11 +1179,18 @@ def win32_payloads(folder=None):
         from scripts.win32 import wine_help
         staged, help_sources = wine_help.stage(staged_dir, staged, core=folder)
         sources.update(help_sources)
+        # fx-d3dinteg: the Wine 9 graphics lane (wined3d, d3d8, d3d9 and Wine's
+        # DirectDraw as wineddraw.dll, used only under the ddraw-wined3d shim),
+        # verified against config/wine9-d3d.json, with its notices and patch.
+        from scripts.win32 import wine9_d3d
+        staged = wine9_d3d.stage(staged_dir, staged)
+        sources.update(wine9_d3d.notice_sources())
         manifest = staged_dir / "builtin-store.json"
         sources["/System/Win32/builtin-store.json"] = manifest
         sources["/System/Win32/BUILTIN.BIN"] = staged_dir / "BUILTIN.BIN"
         for dll in staged["dlls"]:
-            if dll.get("wine_reused") is True or dll.get("wine_wsh") is True or dll.get("wine_help") is True:
+            if (dll.get("wine_reused") is True or dll.get("wine_wsh") is True or dll.get("wine_help") is True
+                    or dll.get("wine_d3d") is True):
                 sources["/System/Win32/" + dll["name"]] = staged_dir / dll["path"]
         for name in ("LICENSE", "COPYING.LIB", "AUTHORS", "SOURCE-OFFER.txt", "PATCHES.md", "README.md",
                      "musl-COPYRIGHT.txt", "zlib-NOTICE.txt"):
@@ -1202,6 +1209,20 @@ def win32_payloads(folder=None):
         # class table combase starts for CLSCTX_LOCAL_SERVER activation.
         programs, _ = upper_dlls.stage_programs(staged_dir)
         sources.update(programs)
+        # fx-inst-ikernel: STDOLE2.TLB and STDOLE32.TLB in the system directory,
+        # imported by every typelib-marshalled IDispatch interface.
+        sources.update(upper_dlls.stage_typelibs(staged_dir))
+        # fx-inst-msi: Windows Installer 2.0 lives in the Windows 98 system
+        # directory (MSIEXEC.EXE above, from stage_programs): InstMsiA and
+        # setup bootstrappers read GetFileVersionInfo of SYSTEM\MSI.DLL and
+        # its helpers, as the Installer key's InstallerLocation names it.
+        for name in upper_dlls.SYSTEM_DIRECTORY_DLLS:
+            if any(d["name"] == name and d.get("wine_reused") is True for d in staged["dlls"]):
+                sources["/WINDOWS/SYSTEM/" + name.upper()] = staged_dir / name
+        # The authored MSIHND.DLL identity (scripts/win32/msi.py) completes
+        # InstMsiA 2.0's file set when the engine itself is staged.
+        if "/WINDOWS/SYSTEM/MSI.DLL" in sources and any(d["name"] == "msihnd.dll" for d in staged["dlls"]):
+            sources["/WINDOWS/SYSTEM/MSIHND.DLL"] = folder / "msihnd.dll"
         if programs:   # the guest check of out-of-process OLE (docs/validation/fx-bc-oleoop.md)
             from scripts.win32 import oleoop_fixture
             sources["/System/Win32/oleoop.exe"] = oleoop_fixture.build(
@@ -1636,6 +1657,7 @@ def write_manifest(image, kernel, image_sha, payloads, metadata, *, directories=
         "version": clock_record.get("version", read_version()["version"]),
         "version_full": clock_record.get("version_full", "unknown"),
         "version_display": clock_record.get("version_display", read_version()["display"]),
+        "build_number": clock_record.get("build_number", 0),
         "git_revision": rev,
         "git_dirty": dirty,
         "image": image.name,

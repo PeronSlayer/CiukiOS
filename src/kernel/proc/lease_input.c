@@ -22,6 +22,22 @@
  * from the session desktop, outside the trusted console; secure attention,
  * the lease revoke and the holder's exit disarm it here, and the desktop's
  * next ROUTE call reads back the final pointer state.
+ *
+ * fx-phantomclick: button transitions are never invented or lost by the
+ * route's own bookkeeping (Linux 6.12 drivers/hid/hid-input.c and
+ * drivers/input/input.c: state is per device, a lost report never invents a
+ * press; Windows 98 mouse VxD hands every button transition to its sinks).
+ * - A full ring gives up its oldest motion or wheel record, never a button
+ *   transition: a dropped release left the game's button held (continuous
+ *   fire after one click) and a dropped press delivered a release alone.
+ * - The state the holder has read (read_buttons) is kept apart from the
+ *   authoritative one (buttons). When the desktop ends the route, the
+ *   transitions the holder never read are handed back to the desktop's own
+ *   path (input_lease_handback) in the physical (unswapped) form, so the
+ *   program's view converges on the final state exactly once; the records
+ *   themselves are not replayed and a kernel-side disarm (secure attention,
+ *   revoke, holder exit) hands nothing back: the program's DirectInput state
+ *   is cleared by the deactivation that caused it.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
@@ -41,11 +57,13 @@ extern void w32_changed_wake(void) __attribute__((weak));
 extern bool security_same(const struct process *, const struct process *) __attribute__((weak));
 
 /* 1024 records: about 2.5 s of a 100 Hz PS/2 mouse (four records a packet)
- * while the game loads or stalls; the oldest are dropped and counted. */
+ * while the game loads or stalls; the oldest motion/wheel records are
+ * dropped and counted, button transitions are kept. */
 #define LEASE_RING 1024u
 static struct {
     bool armed, relative, swap, wake_queued;
-    uint32_t holder, buttons, sequence, delivered, lost, arms;
+    uint32_t holder, buttons, read_buttons, sequence, delivered, lost, arms;
+    uint64_t tick;
     int32_t origin_x, origin_y;
     uint32_t scale;
     struct ptrack pos;
@@ -59,9 +77,22 @@ static void wake_work(void *arg)
     uint32_t f = irq_save(); lease.wake_queued = false; irq_restore(f);
     if (w32_changed_wake) w32_changed_wake();
 }
+/* The ring is full: free one slot. The oldest record that is not a button
+ * transition goes (the older records move up one place to close the gap);
+ * only a ring made of button records gives up its oldest. */
+static void make_room(void)
+{
+    unsigned victim = 0;
+    while (victim < lease.count && lease.ring[(lease.head + victim) % LEASE_RING].type == CIUKI_INPUT_BUTTON) victim++;
+    if (victim == lease.count) victim = 0;
+    for (unsigned k = victim; k > 0; k--)
+        lease.ring[(lease.head + k) % LEASE_RING] = lease.ring[(lease.head + k - 1) % LEASE_RING];
+    lease.head = (lease.head + 1) % LEASE_RING; lease.count--; lease.lost++;
+}
 static void push(uint32_t type, int32_t code, int32_t value, int32_t value2, uint64_t tick)
 {
-    if (lease.count == LEASE_RING) { lease.head = (lease.head + 1) % LEASE_RING; lease.count--; lease.lost++; }
+    lease.tick = tick;
+    if (lease.count == LEASE_RING) make_room();
     lease.ring[(lease.head + lease.count) % LEASE_RING] = (struct ciuki_input_event){
         .sequence = ++lease.sequence, .source = CIUKI_INPUT_SOURCE_LEASE, .type = type,
         .monotonic_ns = tick * UINT64_C(1000000), .code = code, .value = value, .value2 = value2 };
@@ -128,7 +159,15 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
     if (!(s->flags & CIUKI_INPUT_LEASE_ARM)) {
         uint32_t f = irq_save();
         bool was = lease.armed; uint32_t holder = lease.holder;
+        uint32_t unread = was ? (lease.read_buttons ^ lease.buttons) & 7u : 0;
         disarm_locked(); state_out(s);
+        /* The holder never read these transitions: the desktop's own path
+         * carries the net result to the program, in order, once. */
+        if (unread)
+            for (unsigned b = 0; b < 3; b++) if (unread & (1u << b)) {
+                unsigned phys = lease.swap && b != 2 ? 1u - b : b;
+                input_lease_handback((uint16_t)phys, (lease.buttons & (1u << b)) != 0, lease.tick);
+            }
         irq_restore(f);
         if (was && klog) klog("[input] lease route=disarmed holder=%u reason=desktop delivered=%u lost=%u",
                               holder, s->delivered, s->lost);
@@ -150,13 +189,20 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
         return -EINVAL;
     uint32_t f = irq_save();
     bool renew = lease.armed && lease.holder == s->holder;
+    if (!renew && input_buttons_pending()) {
+        /* A button transition is still unread in the desktop's queue: it
+         * will reach the program on the desktop's channel, so a transition
+         * routed from now on could overtake it. The desktop asks again. */
+        irq_restore(f);
+        return -EAGAIN;
+    }
     if (!renew) {
         lease.head = lease.count = 0; lease.arms++;
         /* The desktop's state is the starting point; while armed the kernel's
          * position, remainders and buttons are authoritative. */
         lease.pos = (struct ptrack){ .armed = true };
         lease.pos.x = s->x; lease.pos.y = s->y; lease.pos.rx = s->rx; lease.pos.ry = s->ry;
-        lease.buttons = s->buttons & 7u;
+        lease.buttons = lease.read_buttons = s->buttons & 7u;
     }
     lease.holder = s->holder;
     lease.relative = (s->flags & CIUKI_INPUT_LEASE_RELATIVE) != 0;
@@ -188,11 +234,27 @@ int lease_input_read(struct process *p, uint32_t events, uint32_t capacity)
         struct ciuki_input_event e;
         uint32_t f = irq_save();
         bool have = lease.armed && lease.holder == p->pid && lease.count;
-        if (have) { e = lease.ring[lease.head]; lease.head = (lease.head + 1) % LEASE_RING; lease.count--; lease.delivered++; }
+        uint32_t was_read = lease.read_buttons;
+        if (have) {
+            e = lease.ring[lease.head]; lease.head = (lease.head + 1) % LEASE_RING; lease.count--; lease.delivered++;
+            if (e.type == CIUKI_INPUT_BUTTON && e.code >= 1 && e.code <= 3) {
+                uint32_t mask = 1u << (e.code - 1);
+                if (e.value) lease.read_buttons |= mask; else lease.read_buttons &= ~mask;
+            }
+        }
         irq_restore(f);
         if (!have) break;
         err = copy_to_user(events + count * sizeof(e), &e, sizeof(e));
-        if (err) break;
+        if (err) {
+            /* The record did not reach the program: it stays the next one. */
+            f = irq_save();
+            lease.read_buttons = was_read; lease.delivered--;
+            if (lease.armed && lease.holder == p->pid && lease.count < LEASE_RING) {
+                lease.head = (lease.head + LEASE_RING - 1) % LEASE_RING; lease.ring[lease.head] = e; lease.count++;
+            } else lease.lost++;
+            irq_restore(f);
+            break;
+        }
         count++;
     }
     ua_unpin(p->memory, &pin);

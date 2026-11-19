@@ -126,7 +126,7 @@ int main(void)
      * (7,700-24,000 per frame on the frame bench's article). Text-like rows:
      * glyph-sized dark runs on white, 21-row lines with 5 blank rows. */
     {
-        unsigned W=640,H=480,top=36,view=H-36-22;
+        unsigned W=640,H=480,top=58,view=H-58-22;   /* fx-browser2-ui: the tab strip adds 22 rows */
         uint32_t *page=malloc((size_t)W*2000*4);assert(page);
         /* Start from a presented surface (earlier cases left unreported
          * private pixels on purpose). */
@@ -180,6 +180,42 @@ int main(void)
         assert(!memcmp(s->current.map,s->current.back,(size_t)H*W*4));
         free(page);
         puts("PASS fx-nsperf present: a text scroll frame and a status-bar change are a few DAMAGE messages, collected per UI turn; a refused send resumes");
+        /* fx-deskaccel round 3: fb_pan's copy reaches the surface as
+         * DESK_SCROLL (nsfb_surface.c wraps libnsfb's copy); the map is moved
+         * the same way before the message, so only the exposed strip and
+         * the scroll bar are DAMAGE. */
+        uint64_t damage_px=s->stats.damage_px;messages=s->stats.messages;unsigned first=sends;
+        nsfb_bbox_t dest={0,(int)top,(int)W-16,(int)(top+view-60)};
+        for(unsigned y=0;y<view-60;y++)
+            memmove(s->current.back+(size_t)(top+y)*W,s->current.back+(size_t)(top+60+y)*W,(size_t)(W-16)*4);
+        ciuki_browser_scroll(s,dest,0,-60);
+        for(unsigned y=view-60;y<view;y++)for(unsigned x=0;x<W-16;x++)s->current.back[(size_t)(top+y)*W+x]=0xffffffu-(x+y)%5;
+        ciuki_browser_update(s,(nsfb_bbox_t){0,(int)(top+view-60),(int)W-16,(int)(top+view)});
+        assert(!ciuki_browser_present(s) && !s->dirty && s->stats.scrolls==1);
+        assert(sent[first%256].data[1]==DESK_SCROLL);
+        struct desk_packet q;struct ciuki_surface_info si=s->current.info;
+        assert(desk_parse(&sent[first%256],1,&si,&q) && q.opcode==DESK_SCROLL && q.x==0 && q.y==(int)top &&
+               q.width==W-16 && q.height==view-60 && q.scroll_dx==0 && q.scroll_dy==-60);
+        for(unsigned i=first+1;i<sends;i++)assert(sent[i%256].data[1]==DESK_DAMAGE && desk_get32(sent[i%256].data+20)>=top+view-60);
+        assert(s->stats.damage_px-damage_px<=(uint64_t)60*W && s->stats.messages-messages<=3);
+        assert(!memcmp(s->current.map,s->current.back,(size_t)H*W*4));
+        /* A refused SCROLL: the moved rows become the retried DAMAGE. */
+        for(unsigned y=0;y<view-30;y++)
+            memmove(s->current.back+(size_t)(top+y)*W,s->current.back+(size_t)(top+30+y)*W,(size_t)(W-16)*4);
+        ciuki_browser_scroll(s,(nsfb_bbox_t){0,(int)top,(int)W-16,(int)(top+view-30)},0,-30);
+        fail_after=sends;
+        assert(ciuki_browser_present(s)==-1 && s->retry_present && s->dirty);
+        fail_after=0;first=sends;
+        while(s->dirty)assert(!ciuki_browser_present(s));
+        assert(sent[first%256].data[1]==DESK_DAMAGE && desk_get32(sent[first%256].data+20)==top &&
+               desk_get32(sent[first%256].data+28)==view-30);
+        assert(!memcmp(s->current.map,s->current.back,(size_t)H*W*4));
+        /* Out-of-surface translations are plain damage. */
+        first=sends;
+        ciuki_browser_scroll(s,(nsfb_bbox_t){0,(int)top,(int)W,(int)(top+10)},0,(int)top+5);
+        while(s->dirty)assert(!ciuki_browser_present(s));
+        for(unsigned i=first;i<sends;i++)assert(sent[i%256].data[1]!=DESK_SCROLL);
+        puts("PASS fx-deskaccel NetSurf pan: DESK_SCROLL before the exposed strip's DAMAGE, map moved alike, refused scroll retried as damage");
     }
     int old=s->current.fd;
     p=configure(800,600,10);ciuki_browser_packet(s,&p);assert(s->pending.fd>=0 && s->current.fd==old && fds[old].live);
@@ -194,7 +230,7 @@ int main(void)
     p=configure(640,480,13);p.generation=2;ciuki_browser_packet(s,&p);assert(s->last_configure==12);
     s->configure=0;
     struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=50,.value2=100};ciuki_browser_input(s,&e);
-    nsfb_event_t out;assert(ciuki_browser_event(s,&out) && out.value.vector.x==50 && out.value.vector.y==64);
+    nsfb_event_t out;assert(ciuki_browser_event(s,&out) && out.value.vector.x==50 && out.value.vector.y==42);
     e=(struct ciuki_input_event){.type=CIUKI_INPUT_KEY,.code=0x1d,.value=1};ciuki_browser_input(s,&e);
     assert(ciuki_browser_event(s,&out) && out.value.keycode==NSFB_KEY_LCTRL);
     e.code=0x2e;e.value=2;ciuki_browser_input(s,&e);assert(ciuki_browser_event(s,&out) && out.value.keycode==NSFB_KEY_c);

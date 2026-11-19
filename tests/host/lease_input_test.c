@@ -24,8 +24,10 @@ int ua_pin(struct uaddr *u, struct ua_pin *pin, uint32_t base, uint32_t bytes, b
 void ua_unpin(struct uaddr *u, struct ua_pin *pin) { (void)u; (void)pin; }
 #define USER_BASE 0x10000u
 static struct ciuki_input_event user_events[CIUKI_INPUT_READ_MAX];
+static bool copy_fail;
 int copy_to_user(uint32_t dst, const void *src, uint32_t bytes)
 {
+    if (copy_fail) return -EFAULT;
     CHECK(dst >= USER_BASE && dst + bytes <= USER_BASE + sizeof(user_events));
     memcpy((uint8_t *)user_events + (dst - USER_BASE), src, bytes);
     return 0;
@@ -159,10 +161,242 @@ static void test_lease_routing(void)
     printf("lease input: PASS (authority, 100 packets with 0 desktop events, raw/position records, buttons/swap/wheel, keys to the desktop, revoke, secure attention, disarm)\n");
 }
 
+/* fx-phantomclick: the route never invents or loses a button transition. */
+static unsigned drain_buttons(struct process *p, unsigned *downs, unsigned *ups, unsigned *order_ok)
+{
+    unsigned total = 0; bool held = false;
+    *downs = *ups = 0; *order_ok = 1;
+    for (;;) {
+        int n = read_lease(p);
+        if (n <= 0) break;
+        for (int k = 0; k < n; k++) {
+            const struct ciuki_input_event *e = &user_events[k];
+            if (e->type != CIUKI_INPUT_BUTTON) continue;
+            total++;
+            if (e->value) { (*downs)++; if (held) *order_ok = 0; held = true; }
+            else { (*ups)++; if (!held) *order_ok = 0; held = false; }
+        }
+    }
+    return total;
+}
+static void phantom_setup(uint32_t flags)
+{
+    reset_native(); lease_input_disarm("reset"); drain_native();
+    lease_held = true; copy_fail = false;
+    desktop_proc = (struct process){ .pid = 7, .state = PROC_LIVE, .personality = PROC_NATIVE };
+    game_proc = (struct process){ .pid = 28, .state = PROC_LIVE, .personality = PROC_WIN32 };
+    struct ciuki_input_lease s = arm_state(flags);
+    CHECK(!lease_input_route(&desktop_proc, &s));
+}
+static struct ciuki_input_lease desktop_disarm(void)
+{
+    struct ciuki_input_lease off = { .size = sizeof(off) };
+    CHECK(!lease_input_route(&desktop_proc, &off) && !(off.flags & CIUKI_INPUT_LEASE_ARM));
+    return off;
+}
+static void test_phantomclick(void)
+{
+    struct input_event e; unsigned downs, ups, order;
+
+    /* 1. A press, then more motion than the ring holds, then its release: both
+     * transitions reach the game; only motion is given up. */
+    phantom_setup(CIUKI_INPUT_LEASE_RELATIVE);
+    packet(0, 0, true);
+    for (unsigned i = 0; i < 300; i++) packet(1, 1, true);
+    packet(0, 0, false);
+    CHECK(lease.lost > 0 && lease.count == LEASE_RING);
+    CHECK(drain_buttons(&game_proc, &downs, &ups, &order) == 2 && downs == 1 && ups == 1 && order);
+    CHECK(!lease.buttons && !lease.read_buttons);
+    /* A click that both fell into the overflow is not lost either. */
+    phantom_setup(CIUKI_INPUT_LEASE_RELATIVE);
+    for (unsigned i = 0; i < 4; i++) { packet(0, 0, true); packet(0, 0, false); }
+    for (unsigned i = 0; i < 300; i++) packet(1, 1, false);
+    CHECK(lease.lost > 0);
+    CHECK(drain_buttons(&game_proc, &downs, &ups, &order) == 8 && downs == 4 && ups == 4 && order);
+    (void)desktop_disarm(); drain_native();
+
+    /* 2. The desktop ends the route with a release the game never read: the
+     * desktop's path carries it, once, in the physical numbering. */
+    phantom_setup(0);
+    packet(0, 0, true);
+    CHECK(drain_buttons(&game_proc, &downs, &ups, &order) == 1 && downs == 1);
+    packet(0, 0, false);                       /* unread */
+    struct ciuki_input_lease off = desktop_disarm();
+    CHECK(!off.buttons);
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && !e.value && !input_read(&e));
+    CHECK(!lease_input_pending(&game_proc) && read_lease(&game_proc) == -ENODEV);
+    packet(0, 0, false); CHECK(!input_read(&e));   /* nothing is invented afterwards */
+
+    /* 3. Left-handed: the ring carries the swapped button, the hand-back the
+     * physical one (the desktop swaps again when it reads it). */
+    phantom_setup(CIUKI_INPUT_LEASE_SWAP);
+    packet(0, 0, true);
+    CHECK(drain_buttons(&game_proc, &downs, &ups, &order) == 1 && user_events[0].code == 2 && downs == 1);
+    packet(0, 0, false);
+    (void)desktop_disarm();
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && !e.value && !input_read(&e));
+
+    /* 4. A press the game never read is handed back as the press it was; the
+     * physical release afterwards is the desktop's own. */
+    phantom_setup(0);
+    packet(0, 0, true);
+    off = desktop_disarm();
+    CHECK(off.buttons == 1);
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && e.value == 1 && !input_read(&e));
+    packet(0, 0, false);
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && !e.value && !input_read(&e));
+
+    /* 5. Nothing unread, nothing handed back; a renewal keeps the state. */
+    phantom_setup(0);
+    packet(0, 0, true);
+    CHECK(drain_buttons(&game_proc, &downs, &ups, &order) == 1);
+    struct ciuki_input_lease s = arm_state(CIUKI_INPUT_LEASE_RELATIVE); s.speed = 4;
+    CHECK(!lease_input_route(&desktop_proc, &s) && s.buttons == 1);
+    CHECK(read_lease(&game_proc) == -EAGAIN);
+    off = desktop_disarm();
+    CHECK(off.buttons == 1 && !input_read(&e));
+    packet(0, 0, false); drain_native();
+
+    /* 6. Armed while the button is held: the arm is no transition; the release
+     * is the first and only record. */
+    reset_native(); lease_input_disarm("reset"); drain_native();
+    packet(0, 0, true); drain_native();
+    s = arm_state(0); s.buttons = 1;
+    CHECK(!lease_input_route(&desktop_proc, &s));
+    CHECK(read_lease(&game_proc) == -EAGAIN);
+    packet(0, 0, false);
+    CHECK(drain_buttons(&game_proc, &downs, &ups, &order) == 1 && !downs && ups == 1);
+    (void)desktop_disarm(); drain_native();
+
+    /* 7. The kernel's own disarm (revoke) hands nothing back. */
+    phantom_setup(0);
+    packet(0, 0, true);
+    lease_input_disarm("revoke");
+    off = desktop_disarm();
+    CHECK(off.buttons == 1 && !input_read(&e));
+    packet(0, 0, false); drain_native();
+
+    /* 8. A record that did not reach the program stays the next one. */
+    phantom_setup(0);
+    packet(0, 0, true);
+    unsigned lost_before = lease.lost, delivered_before = lease.delivered;
+    copy_fail = true;
+    CHECK(read_lease(&game_proc) == -EFAULT);
+    CHECK(lease.count == 1 && lease.lost == lost_before && lease.delivered == delivered_before && !lease.read_buttons);
+    copy_fail = false;
+    CHECK(drain_buttons(&game_proc, &downs, &ups, &order) == 1 && downs == 1 && lease.read_buttons == 1);
+    packet(0, 0, false); (void)drain_buttons(&game_proc, &downs, &ups, &order);
+    (void)desktop_disarm(); drain_native();
+    printf("lease input: PASS fx-phantomclick (overflow keeps transitions, unread transitions handed back once, swap, arm while held, kernel disarm, failed copy)\n");
+}
+
+/* fx-phantomclick: the arm race. A press queued in the desktop's queue just
+ * before the route arms is forwarded by the desktop over its channel, its
+ * release arrives after the arm and travels in the ring: two transports with
+ * no common order. The kernel refuses to arm while the desktop's queue holds
+ * a button transition (or a resync) it has not read, and accepts the arm once
+ * the desktop has read it, so the unread press and its release are never
+ * split between the transports. */
+static void test_arm_race(void)
+{
+    struct input_event e; unsigned downs, ups, order, arms0;
+    reset_native(); lease_input_disarm("reset"); drain_native();
+    arms0 = lease.arms;
+    lease_held = true; copy_fail = false;
+    desktop_proc = (struct process){ .pid = 7, .state = PROC_LIVE, .personality = PROC_NATIVE };
+    game_proc = (struct process){ .pid = 28, .state = PROC_LIVE, .personality = PROC_WIN32 };
+
+    /* The press is queued natively, the desktop has not read it. */
+    packet(0, 0, true);
+    CHECK(input_buttons_pending());
+    struct ciuki_input_lease s = arm_state(0);
+    CHECK(lease_input_route(&desktop_proc, &s) == -EAGAIN);
+    CHECK(!lease.armed && lease.arms == arms0);
+    packet(0, 0, false);                         /* the release is native too: it must not be diverted */
+    CHECK(native_pending() >= 2 && !lease.count);
+    /* The desktop reads both (its own path carries them, in order). */
+    unsigned seen_down = 0, seen_up = 0;
+    while (input_read(&e)) if (e.type == INPUT_BTN) { if (e.value) seen_down++; else seen_up++; }
+    CHECK(seen_down == 1 && seen_up == 1 && !input_buttons_pending());
+    s = arm_state(0);
+    CHECK(!lease_input_route(&desktop_proc, &s) && lease.armed && lease.arms == arms0 + 1);
+
+    /* A press read by the desktop before the arm, released after it: the
+     * desktop's state at the arm says held, the release is the first record. */
+    (void)desktop_disarm(); drain_native();
+    packet(0, 0, true);
+    while (input_read(&e)) ;
+    s = arm_state(0); s.buttons = 1;
+    CHECK(!lease_input_route(&desktop_proc, &s));
+    packet(0, 0, false);
+    unsigned total = drain_buttons(&game_proc, &downs, &ups, &order);
+    CHECK(total == 1 && !downs && ups == 1);   /* a release first: the arm itself was no transition */
+
+    /* A renewal while a button is pending in the native queue is not an arm
+     * (the holder keeps its route): only the first arm waits. */
+    packet(0, 0, false);
+    struct ciuki_input_lease renew = arm_state(CIUKI_INPUT_LEASE_RELATIVE);
+    CHECK(!lease_input_route(&desktop_proc, &renew));
+    (void)desktop_disarm(); drain_native();
+
+    /* A resync carries the button state: it is unread state too. */
+    reset_native(); lease_input_disarm("reset");
+    for (unsigned i = 0; i < 4200; i++) input_usb_event(INPUT_REL, INPUT_X, 1, 73, 20 + i);
+    CHECK(input_buttons_pending());
+    s = arm_state(0);
+    CHECK(lease_input_route(&desktop_proc, &s) == -EAGAIN);
+    drain_native();
+    s = arm_state(0);
+    CHECK(!lease_input_route(&desktop_proc, &s));
+    (void)desktop_disarm(); drain_native();
+    printf("lease input: PASS fx-phantomclick arm race (a button the desktop has not read refuses the arm, the arm follows its read)\n");
+}
+
+/* fx-phantomclick: USB and PS/2 in one queue. A USB release while the PS/2
+ * pointing stick reports no change is a release and nothing else; the PS/2
+ * stream's loss of sync ends the stick's own holds, not the USB mouse's. */
+static void test_merge(void)
+{
+    struct input_event e;
+    reset_native(); lease_input_disarm("reset"); drain_native();
+    input_usb_event(INPUT_BTN, INPUT_LEFT, 1, 73, 10);
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && e.value == 1 && !input_read(&e));
+    for (unsigned i = 0; i < 50; i++) packet(i & 3, -(int)(i & 1), false);   /* the stick moves, no button */
+    unsigned buttons = 0;
+    while (input_read(&e)) if (e.type == INPUT_BTN) buttons++;
+    CHECK(!buttons && native.queue.stats.buttons == 1);
+    input_usb_event(INPUT_BTN, INPUT_LEFT, 0, 73, 11);
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && !e.value && !input_read(&e));
+    for (unsigned i = 0; i < 8; i++) packet(1, 1, false);
+    buttons = 0;
+    while (input_read(&e)) if (e.type == INPUT_BTN) buttons++;
+    CHECK(!buttons && !native.queue.stats.buttons);
+
+    /* The stick presses the button the USB mouse holds (the newest transition
+     * owns it), then its stream loses sync: the USB mouse's hold stays. */
+    input_usb_event(INPUT_BTN, INPUT_LEFT, 1, 73, 12);
+    packet(0, 0, true);
+    CHECK(input_read(&e) && e.value == 1 && input_read(&e) && !e.value && input_read(&e) && e.value == 1 && !input_read(&e));
+    mouse_byte(&native, 0x00, 13);             /* a header without the always-one bit */
+    CHECK(!input_read(&e) && native.queue.stats.buttons == 1 && !native.queue.native_buttons);
+    input_usb_event(INPUT_BTN, INPUT_LEFT, 0, 73, 14);
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && !e.value && !input_read(&e));
+    CHECK(!native.queue.stats.buttons && !native.queue.usb_buttons[INPUT_LEFT]);
+    /* Without a USB holder the loss of sync still ends the stick's own hold. */
+    packet(0, 0, true);
+    CHECK(input_read(&e) && e.value == 1 && !input_read(&e));
+    mouse_byte(&native, 0x00, 15);
+    CHECK(input_read(&e) && e.type == INPUT_BTN && e.code == INPUT_LEFT && !e.value && !input_read(&e));
+    printf("lease input: PASS fx-phantomclick merge (USB release with a quiet stick, sync loss under a USB hold)\n");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     test_lease_routing();
+    test_phantomclick();
+    test_arm_race();
+    test_merge();
     printf("lease input: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;
 }

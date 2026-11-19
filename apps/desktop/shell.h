@@ -20,6 +20,7 @@
 #include "run_model.h"
 #include "low_resources.h"
 #include "notify_center.h"
+#include "about_facts.h"
 #include <stdint.h>
 #include <stddef.h>
 #include <ciuki/abi.h>
@@ -371,9 +372,18 @@ struct desk_shell {
     char status[96];
     uint64_t mem_total_k, mem_free_k; uint32_t cpu_mhz, processes, uptime_s; int system_valid;
     char cpu_name[48];
+    struct about_facts about;      /* fx-aboutui: the About summary, read when the window opens */
+    struct about_app about_app;    /* fx-aboutui: the program whose About is shown (active=0: CiukiOS) */
+    struct about_icon_pending about_pending;   /* fx-aboutui: a ShellAbout hIcon waiting for its request */
+    unsigned about_wait_peer;      /* fx-aboutui: v3 connection (slot + 1) whose ShellAbout waits for the close, 0 none */
+    uint32_t about_wait_token;     /* the DESK_LAUNCH request token that peer is told about (DESK_V3_ABOUT_CLOSED) */
+    int about_focus, about_copied; /* focused control (ABOUT_FOCUS_*) and "copied" notice */
 };
 struct desktop;
 struct desk_client;
+/* fx-aboutui: controls of the About CiukiOS window (rectangles for the host tests). */
+enum { ABOUT_CTL_TAB = 0, ABOUT_CTL_SYSINFO = 10, ABOUT_CTL_COPY, ABOUT_CTL_OK, ABOUT_CTL_LICENCES, ABOUT_CTL_LIST };
+struct desk_box desk_about_control(const struct desktop *, int control);
 /* mode 1: logon (Cancel selects default); mode 2: password lock. */
 void desk_logon_open(struct desktop *, int mode);
 void desk_logon_result(struct desktop *, const struct users_view *, int error);
@@ -443,6 +453,8 @@ int desk_date_picture(const char *picture, int year, int month, int day, int wee
 extern const char *const desk_weekday_names[7];
 extern const char *const desk_month_names[12];
 void desk_shell_tray_damage(struct desktop *, int previous_width);
+int desk_shortcut_hides_extension(const char *name);   /* fx-deskurgent: ".lnk" is never shown (NeverShowExt) */
+const char *desk_volume_icon_name(int volume, int muted);   /* fx-deskurgent: Tango audio-volume-muted/low/medium/high */
 int desk_shell_power_update(struct desktop *, const struct ciuki_power_status *);
 /* G11: the power meter icon is shown (a valid record and "Show power meter
  * on taskbar"). */

@@ -207,6 +207,10 @@ msgid "Save Playlist"
 msgstr "Salva playlist"
 
 #: apps/music/view.c
+msgid "WAV PCM, MP3 and Ogg Vorbis. Code: MIT.\nminimp3: CC0. stb_vorbis: MIT."
+msgstr "WAV PCM, MP3 e Ogg Vorbis. Codice: MIT.\nminimp3: CC0. stb_vorbis: MIT."
+
+#: apps/music/view.c
 msgid "About Music Player"
 msgstr "Informazioni su Lettore musicale"
 

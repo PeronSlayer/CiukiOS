@@ -108,6 +108,8 @@ int u32_dialog_long(HWND, int, LONG *, BOOL);
 void u32_dialog_destroyed(HWND);
 void u32_dialog_focus(HWND, HWND);
 HWND u32_dialog_of(HWND);
+BOOL u32_dialog_control_key(HWND, UINT, BOOL);
+BOOL u32_dialog_sysmnemonic(HWND, UINT);
 int u32_menu_height(struct u32_window *);
 void u32_menu_destroy_window(HWND);
 void u32_menu_paint(struct u32_window *);

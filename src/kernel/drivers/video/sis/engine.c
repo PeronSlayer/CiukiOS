@@ -202,6 +202,26 @@ int sis_fill(void *ctx,const struct fb_rect *r,uint32_t colour)
 { return solid(ctx,r,colour,false); }
 int sis_invert(void *ctx,const struct fb_rect *r)
 { struct sis_engine *s=ctx; return solid(s,r,s->fb.bpp==16 ? 0xffff : 0xffffff,true); }
+/* fx-deskaccel: accel_ops.wait_vblank, xf86-video-sis 0.12.0 sis_driver.c
+ * SISWaitRetraceCRT1: nothing to wait for when CR17 bit 7 shows the CRTC
+ * stopped or SR1F bits 6-7 the display powered down; otherwise wait out a
+ * retrace in progress, then for the next one (SISINPSTAT bit 3), each loop
+ * bounded by upstream's watchdog of 65536 reads and here also by
+ * SIS_VBLANK_US. An expired watchdog continues, as upstream. */
+int sis_wait_vblank(void *ctx)
+{
+    struct sis_engine *s=ctx;
+    if (!s->active || s->quarantined || !s->io.input_status) return -EOPNOTSUPP;
+    if (!(s->io.indexed_read(s->io.ctx,true,0x17)&0x80)) return 0;
+    if (seq(s,0x1f)&0xc0) return 0;
+    uint64_t start=s->io.now(s->io.ctx);
+    for (int phase=0;phase<2;phase++) {
+        unsigned watchdog=65536;
+        while (((s->io.input_status(s->io.ctx)&0x08)!=0)==(phase==0) && --watchdog)
+            if (s->io.now(s->io.ctx)-start>=SIS_VBLANK_US) return 0;
+    }
+    return 0;
+}
 int sis_copy(void *ctx,const struct fb_rect *r,int32_t dx,int32_t dy)
 {
     struct sis_engine *s=ctx;

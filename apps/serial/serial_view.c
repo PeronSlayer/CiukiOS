@@ -274,6 +274,7 @@ void serial_event(struct du_ui *u, const struct du_event *e, void *user)
         case SV_DTR: report(a, serial_set_modem(t, t->outputs ^ SERIAL_DTR)); break;
         case SV_RTS: if (!(t->outputs & SERIAL_RTS_CTS)) report(a, serial_set_modem(t, t->outputs ^ SERIAL_RTS)); break;
         case SV_ABOUT:
+            if (du_about(u, _("Serial Terminal"), _("Native COM ports, modem calls, TTY/ANSI, X/Y/ZMODEM\nand Kermit. Code: MIT.")))
             du_message(u, SV_D_INFO, _("About Serial Terminal"), _("CiukiOS Serial Terminal - Classic computing, one woof at a time.\nNative COM ports, modem calls, TTY/ANSI, text capture,\nX/Y/ZMODEM and Kermit. Code: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
             break;
         default: return;

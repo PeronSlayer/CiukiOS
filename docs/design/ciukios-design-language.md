@@ -346,3 +346,104 @@ only the rectangles of the controls it changes (hover, focus, typing, caret)
 or the clock's rectangle (a new minute); a pointer motion that changes no
 hover state repaints nothing; the pointer itself belongs to the compositor.
 
+
+## 16. Browser chrome (fx-browser2-ui)
+
+Added 2026-11-18 for directive fx-browser2-ui. The NetSurf window's controls are
+the toolkit's own (nothing is drawn by the browser); validation in
+`docs/validation/fx-browser2-ui.md`.
+
+- **Tab strip** (`DU_TABS` with `closable_tab_width` set, `DU_TAB_H`, 22 px with its page
+  line): tabs of equal width, at most 200 px, that shrink to fit down to 56 px; the
+  label is cut with an ellipsis (selected tab `font_bold`, the others `font_ui`),
+  and a close box (14 px, a cross in `ink`, `gray` on unselected tabs, the `hover`
+  role under the pointer) sits at the right of every tab. Pressing it emits
+  `DU_EV_CANCEL`; a middle click on the tab does the same. Eight tabs at most.
+- **Toolbar**: ten 28 px icon buttons (Tango, 22 px), the name as the tooltip:
+  Back, Forward, Reload, Stop, Home, Bookmark, Library, New tab, New window,
+  Wallpaper; then the address box (editable combo with suggestions).
+- **Library** (Ctrl+B Bookmarks, Ctrl+H History, Ctrl+J Downloads; Ctrl+Shift+B
+  and Ctrl+Shift+H keep the full profile pages): a 640 x 440 form dialog with
+  one Close button. A tab control with the three pages holds, from the top, the
+  "Search:" field (it has the focus on opening, so typing filters at once), the
+  Details list (columns sized from the translated header and its widest
+  sample, `inactive_selection` while the search field has the focus) and, to its
+  right, 132 px command buttons stacked with 30 px pitch. Bookmarks: Open, Open
+  in new tab, Add this page, New folder, Rename, Cut, Paste, Sort by name, Sort
+  by address, Remove bookmark / Remove folder;
+  the list is the tree, folders and pages with 16 px Tango icons, two spaces of
+  indent per level. History: Open, Open in new tab, Forget page. Downloads:
+  Open, Show in folder, Cancel download (a download in progress) or Remove from
+  list, Delete file (a saved file: it goes to the Recycle Bin like Explorer's Delete, after the question the Recycle Bin policy asks; a delete for good asks, default Cancel),
+  Clear list; downloads in progress come first with "Downloading n %",
+  "Ready to save" or "Saving". A button that cannot act on the selected row is
+  disabled, never hidden. A name to type (New folder, Rename) and the removal of
+  a folder are dialogs stacked on the panel; the removal's default button is the
+  safe one (Cancel). The count (one sentence, plural forms) sits under the list.
+  An empty list shows one sentence in secondary ink inside it (section 12):
+  what is missing and, for bookmarks, what to do. Enter opens the selected row,
+  Delete removes it, F2 renames a bookmark, Down from the search field enters the
+  list, Esc closes. A download that is still arriving has no dialog of its own:
+  the status line says where its progress is and the panel shows it.
+  Bookmarks move like files: Cut (Ctrl+X) then Paste (Ctrl+V), or drag a row;
+  a folder or a page dropped (or pasted) onto a folder goes inside it, last;
+  onto a page it goes just before that page; dropped on empty space, or pasted
+  with nothing selected by the user, it goes to the top level, last. The row
+  under the pointer while dragging uses the drop-target look of the toolkit
+  (`drop_hot`, the selection colour). A folder never goes into itself. Sort
+  by name and Sort by address (the column headers do the same) order the
+  folder the user selected, or the one holding the selected page, or the top
+  level when the user selected nothing: folders first, then pages,
+  case-insensitive, and the same button again reverses the order. A new page or
+  folder goes inside the folder the user selected, right after the page the
+  user selected (in that page's folder, and the new row is selected), and to
+  the top level when the user selected nothing: the panel selects its first
+  row by itself, which is not a choice. Delete file sends the saved file to the
+  Recycle Bin (Files' service: its policy, per-drive bins and INFO2 records);
+  Shift+Delete on the Downloads page deletes it for good, after asking with
+  "Delete file permanently" (default Cancel), as does a file on a drive that
+  keeps no bin, or with "Do not move files to the Recycle Bin" set. Without
+  "Display delete confirmation dialog" a recycled file goes at once. A file
+  too large for the bin stays, and the status line says to hold Shift.
+- **Window requests**: a link to a new window (`target="_blank"`, or a name
+  nothing has) and `window.open()` without features that ask for a pop-up open a
+  new tab in the foreground, as Firefox does; the tab remembers the tab it came
+  from and closing it returns there. `window.open()` with features that ask for a
+  pop-up (HTML "check if a popup window is requested") keeps the window of its
+  own. A request without a user action waits behind the "Allow pop-up" button.
+- **Leaving and returning to a tab** keeps the focus (the address box, or the
+  page and the caret of the field the page had) and the scroll position. A
+  background tab over its memory budget, or the one shown longest ago when
+  memory is short, is unloaded: it stays in the strip with its title and
+  returns, loaded again and scrolled back, when shown. Its title is drawn
+  dimmed in the strip (`gray`, the theme's disabled ink; the toolkit's `ghost`
+  flag on the tab's item) until the page is loaded again.
+- **Smooth scrolling** moves the page by 3/8 of the distance left every 16 ms
+  (a wheel detent ends in about 190 ms); steps add up and never overshoot.
+## 17. About CiukiOS (fx-aboutui, 2026-11-18)
+
+Owner request: a real, complete About that is nice to look at, with the internals trimmed. One window for
+the whole system (`apps/desktop/about_ui.inc`); every About entry that names CiukiOS opens it (section
+"About CiukiOS" of `docs/desktop.md`). It follows sections 4-9 and 11 (the 4 px grid, the 75 x 23 command
+button, the tab strip with the joined page, the etched group, mnemonics unique per page).
+
+| Element | Rule |
+| --- | --- |
+| Window | 540 px wide (scaled with the DPI setting); the height is the General page's need at the current font (393 px at 12 px Inter, which fits 640x480 unclamped), placed inside the work area; System Information, Copy and OK below the page |
+| Pages | General, Credits, Licences (tab strip, 20 px; Riconoscimenti is the widest label) |
+| Header band | 88 px (taller when a larger font needs it), the active title gradient across the page width, 16 px from the left edge to the approved portrait (72 px box filter of the 256 px asset, 1 px light ring), 16 px to the text column: `font_large` name, tagline, bold `Version 1.0.0 Beta 1 (build N)`, in `title_text`. A program's own About (ShellAbout) puts the program's icon (its 32 px window icon or its 48 px Tango icon, centred in the portrait box, no ring), its name in `font_large` and up to two lines of its text in the same column; CiukiOS's version line and the tagline move to the two lines under the band |
+| Dedication | two lines under the band in ink, `font_ui`; 10 px below the band |
+| Summary group | etched group "Your computer", 8 rows of `font_ui` + 3 px; labels in `dark`, values in ink, missing values in `gray` ("Not detected"); one label column measured from the translated labels; a value that does not fit ends in an ellipsis (the full name is in System Information) |
+| Lists | a sunken well, a column caption strip (18 px gradient), rows of one line height, group names bold in the selection colour, a 14 px scroll bar with a raised thumb; columns measured from the widest component text |
+| Buttons | System Information... and Copy at the left, OK at the right (75 px minimum, caption + 24 px); the focused button is the default button; the focus is a 2 px ring |
+| Units | Windows units: KB below 1 MB, whole MB below 1 GB, GB with one decimal; Italian uses the decimal comma through the translated format |
+| Copy | the support report is English whatever the UI language, one `Name: value` line each |
+
+Contrast: the band text is `title_text` on the title gradient (white on `#173f70` to `#3f719d`, at least
+5.2:1; Platinum uses its own title text); every other text is ink, `dark` or `gray` on the face or the well.
+
+Sources (checked 2026-11-18): Microsoft, "Windows Interface Guidelines for Software Design" (property sheets
+and tab controls, command buttons, default button, keyboard interface); Windows 98 Resource Kit, chapter 27
+"Troubleshooting Tools", Table 27.1 (Microsoft System Information, MSInfo: "hardware resources, devices
+installed, and the corresponding device drivers", reports for support: the detailed report is a surface of its
+own, the About page keeps the short summary); Intel AP-485 (241618-031) and AMD publication 20734 rev 3.13 for the processor names (docs/validation/2026-11-19-aboutui-cpuid.md); Microsoft ShellAboutW for the program's own About.

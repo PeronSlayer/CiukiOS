@@ -2137,6 +2137,28 @@
     "status": "retained"
   },
   {
+    "icon": "audio-volume-low",
+    "object": "apps/desktop/shell.c:audio-volume-low",
+    "previous": "audio-volume-low",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "audio-volume-medium",
+    "object": "apps/desktop/shell.c:audio-volume-medium",
+    "previous": "audio-volume-medium",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
     "icon": "audio-volume-muted",
     "object": "apps/desktop/shell.c:audio-volume-muted",
     "previous": "audio-volume-muted",

@@ -41,12 +41,15 @@
     "include/xf86Modes.h": "hw/xfree86/modes/xf86Modes.h",
     "include/dri.h": "hw/xfree86/dri/dri.h",
     "src/xf86cvt.c": "hw/xfree86/modes/xf86cvt.c",
-    "configure.ac": "configure.ac"
+    "configure.ac": "configure.ac",
+    "src/exa_offscreen.c": "exa/exa_offscreen.c",
+    "include/exa.h": "exa/exa.h"
   },
   "users": [
     "third_party/xf86-video-vesa-2.3.0 (fx-vesaddx)",
     "third_party/xf86-video-s3virge-1.10.4 (fx-s3virge)",
-    "third_party/xf86-video-savage-2.3.9 (fx-savageddx)"
+    "third_party/xf86-video-savage-2.3.9 (fx-savageddx)",
+    "apps/desktop/accel_offscreen.c (fx-deskaccel: EXA off-screen memory manager)"
   ],
   "files": {
     "COPYING": "6309fd2eacb40c791cc4ea3b2d5a6ac096075c53803d77e1687b6d90aab0f888",
@@ -56,6 +59,7 @@
     "include/dgaproc.h": "f5da0ca495cec0d203628cc07f101a6cf58b4e82143850ef3bfaceba0f7e743d",
     "include/dri.h": "7e3fce03682a3b826e1ce2bc3268364b20b65a196f105ff98204e669ea2cd24e",
     "include/edid.h": "4381941b55c2001aaf68d38c1040fbcb96db4d4eb734dc249ddc20baa580579f",
+    "include/exa.h": "6cbeac4203257007c96a4cd25336536dccf2b31c994e176d8d9d5737fee0ed30",
     "include/fourcc.h": "f971852ee31ec4a4370fced9071ee2fc80dae2baa1ebfec0ecd079c8b0bd8b50",
     "include/shadowfb.h": "90c5ff183bd9690024c3ea960335d816afc350e3602a5e51c61ce12d74a0c374",
     "include/vbe.h": "50d2c52fcd6287ebb9d6d5e1d5095e9673860b0cb11ebe3a9d9f66a111d0a31d",
@@ -77,6 +81,7 @@
     "include/xf86int10.h": "cec1ff5f2df94d75d4455a3d438e71358d14a271d489d9b24f6a335a74949b21",
     "include/xf86str.h": "ae407b32d5fc7d63203db38c04d9ed79e384b5c1c3af8670a56458c956049b7b",
     "include/xf86xv.h": "50a2546c72232716dcf52b207174ee21e70dee8bb372e956b7294910db0ddae1",
+    "src/exa_offscreen.c": "f628253236e8195d4bf2aa420435490293ff3ac82b2a20a68dada38637d294cd",
     "src/vbe.c": "e023f37f0849efdbe126005a6570e669c69d0cfd393ecea29537962414ea67ca",
     "src/vbeModes.c": "176ed88439a4fd722669e2415bccd42862ad319d1c5be8daec2585e8b0553a47",
     "src/vbe_module.c": "d87ab6b261bc5cc90bf76a30f1eea3b83178b0fefc4024f9200009ceeb7add02",

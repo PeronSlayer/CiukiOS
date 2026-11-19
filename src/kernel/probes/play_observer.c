@@ -275,9 +275,9 @@ void play_publish_summary(struct play_observation *o, const char *name, play_emi
     if (o->audio_seen) OUT("case=audio_open segment=play pid=%u stream_id=%u rate=%u channels=%u",o->pid,o->stream_id,o->rate,o->channels);
     OUT("case=cpu segment=play pid=%u busy_ms=%llu elapsed_ms=%u",o->pid,o->cpu_end-o->cpu_begin,duration);
     OUT("case=commit segment=play pid=%u peak_bytes=%u",o->pid,o->peak_bytes);
-    static const char *shims[]={"version","ddraw-555","ddraw-scale","ddraw-windowed","heap-zero","heap-pad","memstatus-cap","io-pit","io-gameport","dll-native","fpu-cw","w-stubs"};
+    static const char *shims[]={"version","ddraw-555","ddraw-scale","ddraw-windowed","heap-zero","heap-pad","memstatus-cap","io-pit","io-gameport","dll-native","fpu-cw","w-stubs","ddraw-wined3d"};
     if (!o->shims) OUT("case=shim segment=play pid=%u name=none",o->pid);
-    for (unsigned i=0; i<12; i++) if (o->shims&(1u<<i)) OUT("case=shim segment=play pid=%u name=%s",o->pid,shims[i]);
+    for (unsigned i=0; i<sizeof(shims)/sizeof(shims[0]); i++) if (o->shims&(1u<<i)) OUT("case=shim segment=play pid=%u name=%s",o->pid,shims[i]);
     if (o->width && o->height && o->bpp) OUT("case=mode segment=play pid=%u width=%u height=%u bpp=%u",o->pid,o->width,o->height,o->bpp);
     OUT("case=progress segment=play pid=%u checkpoint=%s counter=%u",o->pid,o->config.checkpoint,o->first_progress);
     OUT("case=progress segment=play pid=%u checkpoint=%s counter=%u",o->pid,o->config.checkpoint,o->last_progress);

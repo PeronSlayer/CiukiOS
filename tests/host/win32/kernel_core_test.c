@@ -909,6 +909,27 @@ static void test_advpack_process_flags(struct proc_thread *parent)
     CHECK(!w32_system_call(&desktop_thread,&query) && !query.result && !query.low && !query.high);
     g_ticks=saved_ticks;
     children[1]->state=PROC_LIVE;
+    /* fx-inst-acceptance: the kernel half of WaitForInputIdle on a real child process. A GUI-subsystem child that has
+     * not created its queue yet is not idle (WAIT_TIMEOUT: the caller keeps waiting; it used to fail at once with
+     * ERROR_NOT_GUI_PROCESS); the idle latch answers 0; a console child, an exited child and a closed handle fail. */
+    {
+        uint32_t handle;struct w32_process *w=children[2]->w32;
+        struct ciuki_w32_message_args q={.action=W32_MSG_INPUT_IDLE};
+        CHECK(!w32_handle_install(parent->process,w->identity,0,false,&handle));
+        w->gui=true;w->input_idle=false;q.token=handle;
+        CHECK(!w32_message_call(parent,&q) && !q.error && q.result==W32_WAIT_TIMEOUT);
+        w->input_idle=true;q=(struct ciuki_w32_message_args){.action=W32_MSG_INPUT_IDLE,.token=handle};
+        CHECK(!w32_message_call(parent,&q) && !q.error && q.result==0);
+        w->gui=false;w->input_idle=false;q=(struct ciuki_w32_message_args){.action=W32_MSG_INPUT_IDLE,.token=handle};
+        CHECK(!w32_message_call(parent,&q) && q.error==1471 && q.result==W32_WAIT_FAILED);
+        w->gui=true;children[2]->state=PROC_ZOMBIE;q=(struct ciuki_w32_message_args){.action=W32_MSG_INPUT_IDLE,.token=handle};
+        CHECK(!w32_message_call(parent,&q) && q.error==6 && q.result==W32_WAIT_FAILED);
+        children[2]->state=PROC_LIVE;
+        CHECK(!w32_handle_close(parent->process,handle));
+        q=(struct ciuki_w32_message_args){.action=W32_MSG_INPUT_IDLE,.token=handle};
+        CHECK(!w32_message_call(parent,&q) && q.error==6 && q.result==W32_WAIT_FAILED);
+        puts("PASS fx-inst-acceptance kernel input idle: no queue yet is not idle, latch, console 1471, exited and closed 6");
+    }
     for(unsigned i=0;i<4;i++)proc_discard(children[i]);
     fake_desktop_pid=saved_desktop;
     puts("PASS fx-launchfb kernel: CreateProcess default/ON/OFF/both, overlap, authority, present, idle, exit, timeout");

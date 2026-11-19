@@ -151,7 +151,12 @@ def render(folder):
 # ProxyStubClsid32, the OLE automation and Text Object Model type
 # libraries. Without them CoMarshalInterface cannot marshal IDataObject, so
 # OleSetClipboard failed and rich edit Copy returned E_NOINTERFACE.
-OLE_DLLS = ('ole32.dll', 'oleaut32.dll', 'riched20.dll',
+OLE_DLLS = (# fx-inst-ikernel: the OLE Automation type libraries 1.0 and 2.0
+            # (HKCR\TypeLib\{00020430-...}) in C:\WINDOWS\SYSTEM, which every
+            # typelib-marshalled IDispatch interface imports. First, so that
+            # OLEAUT32's own rows for the stdole2 interfaces (names, proxies) win.
+            'stdole2.tlb', 'stdole32.tlb',
+            'ole32.dll', 'oleaut32.dll', 'riched20.dll',
             # fx-bc-oleoop: proxy/stub registrations (IServiceProvider for local servers)
             'actxprxy.dll')
 

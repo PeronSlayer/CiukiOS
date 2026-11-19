@@ -6,18 +6,33 @@ test skips when its installer is absent. They run unmodified as confined
 PE code with the production DLLs of this tree.
 
   nice -n 19 python3 -B -m unittest tests.host.win32.installers.test_census_media
+
+fx-inst-acceptance: `CensusStageTests` runs every family of census.FAMILIES and
+fails when it reaches a lower stage than its floor in census_stages.json
+(started < ui < copied < completed): floors only move forward, a lane that
+advances a family raises its floor in the same change. The wait ends on the stage
+marker of the floor (census.wait_for: a dialog or GDI frame, a file outside
+TEMP/WINDOWS, the exit 0 of the first process), on the exit of every process, on
+a stall (no new record, file or CPU second for the family's seconds) or on the
+cap of six times those seconds, so that a loaded host only lengthens a run. A family whose medium is
+absent is skipped (the private installers are never tracked). With
+CIUKI_CENSUS_JSONL=<file> each result is appended to <file> as one JSON line,
+the input of `python3 -B -m tests.host.win32.installers.census_stages --merge
+<file> --write` (the table of docs/validation/fx-instcensus.md).
 """
 # SPDX-License-Identifier: LGPL-2.1-or-later
+import json
+import os
 import unittest
 
-from . import census
+from . import census, census_stages
 
 
-def run(test, name, seconds):
+def run(test, name, seconds, until=None):
     family, medium, entry, _ = census.FAMILIES[name]
     if not (medium / entry).is_file():
         test.skipTest('%s installer absent (%s)' % (family, medium))
-    result = census.run_one(name, seconds)
+    result = census.run_one(name, seconds, until=until)
     if result['stage'].startswith('skipped'):
         test.skipTest(result['stage'])
     test.assertNotEqual(result['stage'], 'harness-error', result)
@@ -53,6 +68,40 @@ class SystemSurfaceTests(unittest.TestCase):
         self.assertFalse([r for r in result.get('records', []) if 'SHFOLDER' in r and 'missing' in r], result)
 
 
+class CensusStageTests(unittest.TestCase):
+    """One test per census family: it reaches at least its floor (generated below)."""
+
+    def check_family(self, name):
+        family = census_stages.load()['families'][name]
+        floor = census_stages.rank(family['floor'])
+        # The wait ends on the stage marker of the floor (or on the exit, a stall or the cap), never
+        # at a wall-clock limit: a loaded host cannot lower the stage a family reaches.
+        result = run(self, name, None, until=family['floor'] if floor else None)
+        if os.environ.get('CIUKI_CENSUS_JSONL'):
+            with open(os.environ['CIUKI_CENSUS_JSONL'], 'a') as stream:
+                stream.write(json.dumps(result) + '\n')
+        if result['stage'].startswith('absent'):
+            self.skipTest('%s medium absent' % name)
+        self.assertGreaterEqual(census_stages.rank(result['stage']), floor,
+                                '%s reached %s, below its floor %s (stages only move forward)' % (
+                                    name, result['stage'], family['floor']))
+        if floor >= census_stages.rank('ui'):
+            # A family that shows its UI loads every static import: no refusal of the main
+            # image; the optional GetProcAddress probes stay records (see SystemSurfaceTests).
+            refused = [r for r in result.get('records', []) if r.startswith('REFUSE') and 'image-address-range' in r]
+            self.assertEqual(refused, [], result)
+
+
+def _make(name):
+    def test(self):
+        self.check_family(name)
+    test.__doc__ = 'census family %s reaches its floor' % name
+    return test
+
+
+for _name in census.FAMILIES:
+    setattr(CensusStageTests, 'test_%s' % _name.replace('-', '_'), _make(_name))
+del _name
 class EngineCompletionTests(unittest.TestCase):
     """fx-inst-engines: families that reach `completed` in the census (files outside TEMP, exit code of the
     family, the Uninstall key of those that register one) and whose uninstaller then removes the key and the

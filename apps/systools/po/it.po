@@ -1298,6 +1298,10 @@ msgid "Scheduled Tasks Log"
 msgstr "Registro di Operazioni pianificate"
 
 #: apps/systools/schedtask_ui.c
+msgid "Tasks are stored in your user profile and run by\nthe desktop while you are logged on."
+msgstr "Le operazioni sono nel profilo utente ed eseguite\ndal desktop mentre si è connessi."
+
+#: apps/systools/schedtask_ui.c
 msgid "About Scheduled Tasks"
 msgstr "Informazioni su Operazioni pianificate"
 
@@ -1364,6 +1368,38 @@ msgstr "Processore"
 #: apps/systools/sysinfo.c
 msgid "CPU family/model/stepping"
 msgstr "Famiglia/modello/stepping CPU"
+
+#: apps/systools/sysinfo.c
+msgid "CPU signature"
+msgstr "Firma della CPU"
+
+#: apps/systools/sysinfo.c
+msgid "%08X, brand index %u"
+msgstr "%08X, indice del marchio %u"
+
+#: apps/systools/sysinfo.c
+msgid "L1 cache"
+msgstr "Cache L1"
+
+#: apps/systools/sysinfo.c
+msgid "%u KB data, %u KB instruction"
+msgstr "%u KB dati, %u KB istruzioni"
+
+#: apps/systools/sysinfo.c
+msgid "L2 cache"
+msgstr "Cache L2"
+
+#: apps/systools/sysinfo.c
+msgid "%u KB"
+msgstr "%u KB"
+
+#: apps/systools/sysinfo.c
+msgid "L3 cache"
+msgstr "Cache L3"
+
+#: apps/systools/sysinfo.c
+msgid "Build number"
+msgstr "Numero di build"
 
 #: apps/systools/sysinfo.c
 #, c-format

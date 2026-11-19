@@ -296,11 +296,8 @@ int W32API StartServiceA(void *service, uint32_t count, const char **arguments) 
   (void)arguments;
   W21("StartServiceA", 0);
 }
-int W32API ConvertSidToStringSidW(const void *sid, WCHAR **text) {
-  (void)sid;
-  (void)text;
-  W21("ConvertSidToStringSidW", 0);
-}
+/* fx-inst-msi: ConvertSidToStringSidA/W are implemented in sidstring.c
+ * (the sec-user-05 SIDs have a string form; Wine 10.0 MSI keys on it). */
 int W32API CreateProcessAsUserW(void *token, const WCHAR *application, WCHAR *command,
                                 void *process, void *thread, int inherit, uint32_t flags,
                                 void *environment, const WCHAR *directory, void *startup,

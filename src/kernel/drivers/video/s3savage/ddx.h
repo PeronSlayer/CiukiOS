@@ -90,6 +90,23 @@ int savage_ddx_upload(struct savage_ddx *, int x, int y, int w, int h,
 int savage_ddx_set_rows(struct savage_ddx *, unsigned);
 uint32_t savage_ddx_descriptor(const struct savage_ddx *);
 int savage_ddx_sync(struct savage_ddx *);
+/* fx-deskaccel: SavageEXAInit over the attached engine (EXAendfb = endfb);
+ * afterwards fill/copy/upload/sync use the registered EXA hooks. */
+int savage_ddx_exa_init(struct savage_ddx *, uint32_t endfb);
+struct savage_ddx_exa_info {
+    uint32_t offscreen_base, memory_size;
+    unsigned flags, pitch_align, offset_align, max_x, max_y;
+    bool download, upload;
+};
+bool savage_ddx_exa(const struct savage_ddx *, struct savage_ddx_exa_info *);
+/* fx-deskaccel: upstream VerticalRetraceWait (savage_regs.h). */
+int savage_ddx_wait_vblank(struct savage_ddx *);
+/* fx-deskaccel round 3: show the page at `row` (multiple of 32): engine
+ * idle, upstream SavageAdjustFrame(0, row), then (wait) VerticalRetraceWait. */
+int savage_ddx_flip(struct savage_ddx *, uint32_t row, bool wait);
+/* The display start back at row 0 (SavageAdjustFrame only: no engine access),
+ * for a quarantine or a stop; nothing when the registers are not mapped. */
+void savage_ddx_scanout_home(struct savage_ddx *);
 /* Upstream engine reset only; does not clear a failed mode transaction. */
 int savage_ddx_reset(struct savage_ddx *);
 int savage_ddx_cursor_image(struct savage_ddx *, const uint8_t image[1024], uint32_t fg, uint32_t bg);

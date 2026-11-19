@@ -94,7 +94,15 @@ struct w32_loader {
     uint8_t tls_used[W32_MAX_TLS];
     ULONG transaction_depth, collecting;
     uint8_t process_start, terminating;
+    /* fx-hlplay-gl: the delay-load thunk for SYMBOL of MODULE when a static
+     * import is redirected by a shim (ddraw.dll -> wineddraw.dll for a
+     * ddraw-wined3d importer); NULL binds at load time. Set by ntdll. */
+    void *(*delay_import)(struct w32_loader *, const char *module, const char *symbol);
 };
+/* fx-hlplay-gl: ntdll's delay-load thunks (ntdll/delay_import.c). */
+void *w32_delay_import(struct w32_loader *, const char *, const char *);
+void *w32_delay_target(struct w32_loader *, unsigned);
+unsigned w32_delay_index(const char *, const char *);
 int w32_builtin_validate(const struct w32_builtin *, ULONG, struct w32_error *);
 void w32_ldr_init(struct w32_loader *, const struct w32_services *, struct w32_peb *);
 int w32_ldr_load(struct w32_loader *, const char *, ULONG, struct w32_module **);
@@ -103,6 +111,8 @@ void w32_ldr_shutdown(struct w32_loader *);
 /* fx-exitq3: ExitProcess's DLL_PROCESS_DETACH only; images stay mapped. */
 void w32_ldr_process_detach(struct w32_loader *);
 struct w32_module *w32_ldr_module(struct w32_loader *, const char *);
+const char *w32_ldr_store_name(const struct w32_loader *, const char *); /* fx-d3dinteg */
+const char *w32_ldr_import_name(const struct w32_loader *, const char *, const char *); /* fx-d3dinteg */
 void *w32_ldr_proc(struct w32_loader *, struct w32_module *, const char *, ULONG, ULONG);
 int w32_ldr_thread_attach(struct w32_loader *, struct w32_teb *);
 void w32_ldr_thread_detach(struct w32_loader *, struct w32_teb *);

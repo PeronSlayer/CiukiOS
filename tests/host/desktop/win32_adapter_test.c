@@ -188,6 +188,20 @@ static void registry(const char *dir)
     assert(!unlink(first) && !unlink(spaced_file) && !rmdir(spaced));
     snprintf(spaced,sizeof(spaced),"%s/Program Files",dir);assert(!rmdir(spaced));
     puts("PASS unquoted UninstallString: CreateProcess split search, .exe appended, first existing name");
+    /* fx-inst-msi: a Windows Installer product's entry (Wine 10.0 MSI
+     * ACTION_RegisterProduct): UninstallString REG_EXPAND_SZ stored without
+     * a terminator stays listed; Remove runs MSIEXEC.EXE /X{ProductCode}. */
+    const char *code="{C10C1000-0029-4000-8000-000000000001}";
+    struct wr_key *product=fixture(code,"Ciuki MSI Fixture","");
+    const char *maintenance="MsiExec.exe /I{C10C1000-0029-4000-8000-000000000001}";wn=strlen(maintenance);
+    for(size_t i=0;i<wn;i++){wide[2*i]=(uint8_t)maintenance[i];wide[2*i+1]=0;}
+    assert(!wr_put(&server,product,"UninstallString",2,wide,(uint32_t)wn*2));
+    assert(!wr_put(&server,product,"WindowsInstaller",4,one,4));
+    struct desk_uninstall_entry all[64];count=ciuki_win32_uninstall_list(all,64);found=0;
+    for(int i=0;i<count;i++)if(!strcmp(all[i].key,code)){assert(!strcmp(all[i].command,maintenance));found=1;}
+    assert(found);
+    unsigned before=launches;assert(ciuki_win32_uninstall_run(code)==-ENOENT && launches==before); /* no MSIEXEC.EXE on the host */
+    puts("PASS fx-inst-msi: unterminated MSI UninstallString listed; Remove resolves MSIEXEC.EXE /X{ProductCode}");
     malformed=1;assert(ciuki_win32_uninstall_list(list,32)==-EINVAL);malformed=0;
     unavailable=1;assert(ciuki_win32_uninstall_registered("fixture")==-EPIPE);assert(ciuki_win32_uninstall_list(list,32)==-EPIPE);assert(desk_w32_flush()==-EPIPE);unavailable=0;
     assert(!desk_w32_flush());assert(!desk_w32_ready());

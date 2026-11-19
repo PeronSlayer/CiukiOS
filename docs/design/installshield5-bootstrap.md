@@ -30,7 +30,11 @@ contains u32 compressed offset, u32 compressed size, u32 expanded size,
 eight reserved bytes, u16 first-name length and bytes, then u16 second-name
 length and bytes. Offsets are absolute. The second names are the runtime
 names: INSTALL.EXE becomes a unique `_INSnnnn._MP`, zdata.dll becomes
-ZDataI51.dll and WUTL95i.DLL becomes _WUTL951.DLL. BOOT16.EXE is unused.
+ZDataI51.dll and WUTL95i.DLL becomes _WUTL951.DLL for the 5.1 engine; the
+5.5/5.76 engine (Worms Armageddon CD) names them ZDATAI5.DLL and _WUTL50.DLL
+and loads ZDATAI5.DLL beside itself, so the bootstrap writes each support DLL
+under its member's runtime name (fx-wormsauto; a plain 8.3 `zdata*.dll` or
+`_wutl*.dll` leaf, nothing else). BOOT16.EXE is unused.
 Validate every directory entry's ranges, names and overlaps, and the three
 used members' expanded sizes and DCL end markers before publishing output.
 The format has no checksum. Bounds are 16 members, 63-byte leaf names,

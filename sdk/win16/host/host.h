@@ -5,7 +5,7 @@
 #include "../rt/mixed16.h"
 #include "../ui/runtime_binding.h"
 #include "winmem.h"
-#define W16_HOST_EXPORTS 1024u
+#define W16_HOST_EXPORTS 2048u
 #define W16_FLAT_THUNKS 8u
 #define W16_MAPLS_MAX 64u
 #define W16_CALL16_BYTES 128u
@@ -46,6 +46,10 @@ struct w16_host_ops {
      * slot; returns EAX and gives EDX and ECX (CL = argument bytes to pop). */
     uint32_t (*call_sl)(void *,uint32_t,uint32_t,uint32_t *,uint32_t *);
 };
+/* fx-inst-win16: the cookie of a local heap's growth (Wine 10.0
+ * krnl386.exe16/local.c LOCAL_GrowHeap): the host and the heap whose DS
+ * segment GlobalReAlloc enlarges, its selector kept. */
+struct w16_local_grow {struct w16_host *host;struct w16_local_heap *heap;};
 struct w16_host_state {
     struct ciuki_w32_win16_args frame;
     struct w16_local_heap local;
@@ -61,6 +65,10 @@ struct w16_host_state {
      * keeps it in the TDB); FatalAppExit reads SEM_NOGPFAULTERRORBOX. */
     uint16_t error_mode;
     uint16_t library_uses[W16_MODULES_MAX];
+    /* fx-inst-win16: module slot + 1 whose self-loader runs now on this
+     * task (MyAlloc gives that module its blocks). */
+    uint32_t selfloading;
+    struct w16_local_grow grow;
     /* Live 16->32 calls on this task's own native thread. Provider reentry
      * temporarily reacquires the token; unrelated workers cannot enter. */
     uint32_t native_depth;
@@ -96,6 +104,7 @@ struct w16_host {
     uint32_t polling;
     uint8_t initialized[W16_MODULES_MAX];
     struct w16_local_heap *library_local[W16_MODULES_MAX];
+    struct w16_local_grow library_grow[W16_MODULES_MAX];
     const char *failure;
     uint16_t return32;
     uint16_t bios_ivt,bios_bda,bios_rom,bios_zero;
@@ -104,6 +113,10 @@ struct w16_host {
     struct {uint32_t base,bytes,token;} linear[W16_GLOBAL_BLOCKS_MAX];
     uint32_t linear_sequence;
     struct w16_winmem winmem;
+    /* fx-inst-win16: WIN87EM helper code (win87em.c) and the emulator state
+     * Wine 10.0 dlls/win87em.dll16/win87em.c keeps in statics. */
+    uint16_t fpu_code;
+    uint16_t fpu_ref,fpu_cw1,fpu_cw2,fpu_sw2,fpu_int02;
     /* fx-bc-w16c: DPMI 0007h/0008h/0009h parameters a client set while the
      * descriptor they form is outside this process's window (base 0, an
      * unset limit): kept here, the LDT entry not present, until a later
@@ -141,6 +154,11 @@ uint32_t w16_host_init(struct w16_host *, const struct w16_host_ops *, void *,
     const struct w16_memory_ops *, void *, const struct w16_ldt_ops *, void *,
     const struct w16_run_ops *, void *, w16_open_fn, void *);
 int w16_host_destroy(struct w16_host *, int);
+/* fx-inst-win16 (run.c): runs a self-loading module's BootApp and
+ * LoadAppSeg (Wine 10.0 NE_LoadAllSegments) on task i, then makes it READY. */
+uint32_t w16_host_selfload(struct w16_host *, unsigned, unsigned);
+uint32_t w16_host_task_entry(struct w16_host *, unsigned);
+int32_t w16_host_open_module(struct w16_host *, unsigned, unsigned);
 uint32_t w16_host_task(struct w16_host *, const uint8_t *, uint32_t, const char *,
                        const char *, const char *, uint16_t, unsigned *);
 uint32_t w16_host_execute(struct w16_host *, unsigned);

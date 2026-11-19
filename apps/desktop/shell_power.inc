@@ -253,11 +253,24 @@ static int power_flyout_key(struct desktop *d, int code, int value)
 {
     if (!d->sh.power_open) return 0;
     if (code == DU_KEY_ESC) { if (value) power_flyout_close(d); return 1; }
-    if (code == DU_KEY_LEFT || code == DU_KEY_RIGHT) {
-        int index = power_shown_index(d);
-        if (value && index >= 0) {
-            int next = index + (code == DU_KEY_RIGHT ? 1 : -1);
-            if (next >= 0) { brightness_pick(d, (uint32_t)next); brightness_commit(d); }
+    /* fx-deskurgent: the slider's whole keyboard (as the toolkit's slider and
+     * Windows' trackbar): arrows and Page keys step, Home and End jump. */
+    if (code == DU_KEY_LEFT || code == DU_KEY_RIGHT || code == DU_KEY_UP || code == DU_KEY_DOWN ||
+        code == DU_KEY_PGUP || code == DU_KEY_PGDN || code == DU_KEY_HOME || code == DU_KEY_END) {
+        int index = power_shown_index(d), levels = (int)d->sh.backlight.levels;
+        if (value && index >= 0 && levels > 1) {
+            int page = levels / 5 > 1 ? levels / 5 : 1, next = index;
+            switch (code) {
+            case DU_KEY_LEFT: case DU_KEY_DOWN: next = index - 1; break;
+            case DU_KEY_RIGHT: case DU_KEY_UP: next = index + 1; break;
+            case DU_KEY_PGDN: next = index - page; break;
+            case DU_KEY_PGUP: next = index + page; break;
+            case DU_KEY_HOME: next = 0; break;
+            default: next = levels - 1; break;
+            }
+            if (next < 0) next = 0;
+            if (next > levels - 1) next = levels - 1;
+            if (next != index) { brightness_pick(d, (uint32_t)next); brightness_commit(d); }
         }
         return 1;
     }

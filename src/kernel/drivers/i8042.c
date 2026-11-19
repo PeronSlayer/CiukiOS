@@ -486,6 +486,31 @@ static void pointer_device_buttons(struct controller *c, uint8_t *held, unsigned
     unsigned before, changed = pointer_device_apply(c, held, buttons, count, &before);
     pointer_device_emit(c, changed, buttons, before, count, tick);
 }
+/* fx-phantomclick: the session desktop ended the full-screen mouse route
+ * (proc/lease_input.c). Button transitions the lease holder never read go to
+ * the desktop's own queue, in the physical (unswapped) button numbering, so
+ * the program's view converges on the final state exactly once. The merged
+ * button state already follows the physical level (pointer_device_apply runs
+ * before every divert) and is not touched here. Called with IRQs disabled. */
+void input_lease_handback(uint16_t code, bool down, uint64_t tick)
+{
+    if (secure_trusted || code > INPUT_MIDDLE) return;
+    enqueue(&native, INPUT_BTN, code, down ? 1 : 0, tick);
+}
+/* fx-phantomclick: true while the desktop's own queue still holds a button
+ * transition (or a resync, which carries the button state) the desktop has
+ * not read. The route must not arm then: a press the desktop forwards after
+ * the arm and its release the kernel routes would reach the program on two
+ * transports, in no fixed order. Called with IRQs disabled. */
+bool input_buttons_pending(void)
+{
+    const struct input_queue *q = &native.queue;
+    for (unsigned k = 0, i = q->head; k < q->stats.pending; k++, i = (i + 1) % INPUT_CAPACITY) {
+        const struct input_event *e = &q->ring[i];
+        if ((e->type == INPUT_BTN && e->code <= INPUT_MIDDLE) || e->type == INPUT_RESYNC) return true;
+    }
+    return false;
+}
 static void input_external_event(uint16_t type, uint16_t code, int32_t value, gen_t generation, uint64_t tick, bool serial)
 {
     const char *drop = !generation ? "generation" :
@@ -595,7 +620,18 @@ static void ps2_desync(struct controller *c, const char *reason, uint8_t byte, u
     struct input_queue *q = &c->queue;
     uint8_t held = q->native_buttons, pos = q->mouse_pos;
     q->mouse_pos = 0;
-    if (held) pointer_device_buttons(c, &q->native_buttons, 0, 5, tick);
+    if (held) {
+        /* fx-phantomclick: only the PS/2 device's own holds end. A button a
+         * USB mouse still holds (usb_buttons) stays down in the merged state:
+         * releasing it here dropped the USB release that followed and left
+         * the program's button transitions unbalanced. */
+        unsigned usb_held = 0;
+        for (unsigned i = 0; i < 5; i++) if (q->usb_buttons[i]) usb_held |= 1u << i;
+        unsigned before, changed = pointer_device_apply(c, &q->native_buttons, 0, 5, &before);
+        unsigned keep = changed & usb_held;
+        q->stats.buttons |= keep & before;   /* the merged bit is the USB mouse's now */
+        pointer_device_emit(c, changed & ~keep, 0, before, 5, tick);
+    }
     ps2_resync_count++;
     if (ps2_resync_count <= 8 || !(ps2_resync_count % 64)) {
         ps2_resync_pending = ps2_resync_count; ps2_resync_reason = reason;

@@ -85,6 +85,7 @@ struct help_app {
     unsigned wizard_history[16], wizard_depth;
     void (*quit)(void *host); void *host;
     void (*printing)(void *host, const char *title, const char *text, size_t length);
+    void (*about)(void *host);   /* fx-aboutui: opens the desktop's one About CiukiOS window */
     int (*reopen_back)(struct help_app *, const struct help_location *);
     int (*reload_current)(struct help_app *, const struct help_location *);
     int (*external_open)(struct help_app *, const char *); /* 0 native, 1 handed off, -errno */

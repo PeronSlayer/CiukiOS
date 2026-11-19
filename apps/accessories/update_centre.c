@@ -130,6 +130,27 @@ const char *upd_state_text(enum upd_state s)
     default: return _("Not a valid update package");
     }
 }
+int upd_listed(enum upd_state s) { return s == UPD_READY || s == UPD_STAGED; }
+const char *upd_unlisted_text(enum upd_state s, const char *path, char *out, size_t cap)
+{
+    switch (s) {
+    case UPD_INSTALLED: snprintf(out, cap, "%s", _("This update is already installed on this computer.")); break;
+    case UPD_OTHER_BASE: snprintf(out, cap, "%s", _("This update was built for another version of CiukiOS and cannot be installed here.")); break;
+    case UPD_NEWER_AGENT: snprintf(out, cap, "%s", _("This update needs a newer CiukiOS Update program than this one.")); break;
+    default: snprintf(out, cap, _("%.200s is not a valid CiukiOS update package."), path); break;
+    }
+    return out;
+}
+void upd_activity_text(uint32_t phase, const char *phase_name, const char *title, const char *version, char *out, size_t cap)
+{
+    (void)phase;
+    char shown[48]; size_t n = 0;
+    for (; version[n] && version[n] != '+' && n + 1 < sizeof(shown); n++) shown[n] = version[n];
+    shown[n] = 0;
+    size_t length = strlen(phase_name);
+    int sentence = length && (phase_name[length - 1] == '.' || phase_name[length - 1] == '!' || phase_name[length - 1] == '?');
+    snprintf(out, cap, "%s%s%.63s%s%s", phase_name, sentence ? "\n" : ": ", title, shown[0] ? " " : "", shown);
+}
 void upd_status_text(const struct ciuki_update_job *j, char *out, size_t cap)
 {
     char id[17]; copy(id, sizeof(id), j->identity, strnlen(j->identity, 16));

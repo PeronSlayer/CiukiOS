@@ -224,7 +224,12 @@ BOOL W32API CreateProcessW(const WCHAR *application, WCHAR *command,
                            BOOL inherit, DWORD flags, void *environment,
                            const WCHAR *directory, struct startup_w *startup,
                            void *out) {
-  if (!startup || startup->size != sizeof(*startup)) {
+  /* fx-inst-msi: STARTUPINFO.cb is not validated by Windows, as
+   * CreateProcessA already follows (fx-installers; Wine kernelbase
+   * CreateProcessInternalW reads the fields as given). Wine 10.0's MSI
+   * starts every EXE custom action (types 2, 18, 34, 50) with a zeroed
+   * STARTUPINFOW (dlls/msi/custom.c execute_command). */
+  if (!startup) {
     SetLastError(87);
     return 0;
   }

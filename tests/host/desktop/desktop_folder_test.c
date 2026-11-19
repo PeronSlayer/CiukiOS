@@ -247,6 +247,41 @@ int main(int argc,char **argv)
     static struct desk_launch_record shortcut_record;
     assert(desk_link_decode(fake_nodes[shortcut_node].data,(unsigned)fake_nodes[shortcut_node].meta.size,&shortcut_record));
     assert(!strcmp(shortcut_record.label,"New Shortcut") && !strcmp(shortcut_record.target,"/Programs/files"));
+    {
+    /* fx-deskurgent: a shortcut never shows ".lnk" (Windows 98 NeverShowExt). The icon keeps the file name
+     * (it keys the saved position and the rename) and draws the display form: its label pixels equal the
+     * ones of a plain file with the same name minus ".lnk". */
+    {
+        fake_file(DESK_FOLDER "/New Shortcut",5,20); command(DF_REFRESH,-1); settle();
+        int lnk=named("New Shortcut.lnk"), plain=named("New Shortcut");
+        assert(lnk>=3 && plain>=3 && desk_shortcut_hides_extension("a.LNK") && !desk_shortcut_hides_extension(".lnk") && !desk_shortcut_hides_extension("a.lnks"));
+        d.sh.icon_selected=-1; for (int k=0;k<d.sh.icon_count;k++) d.sh.icons[k].selected=0;
+        d.sh.background_valid=0; desk_composite(&d,(struct desk_box){0,0,1024,768});
+        struct desk_box a=d.sh.icons[lnk].box, b=d.sh.icons[plain].box;
+        assert(a.w==b.w && a.h==b.h && a.h>40);
+        unsigned white_a=0, white_b=0;
+        for (int y=a.h-30;y<a.h-4;y++) for (int x=0;x<a.w;x++) {
+            int wa=(d.pixels[(a.y+y)*1024+a.x+x]&0xffffffu)==0xffffffu, wb=(d.pixels[(b.y+y)*1024+b.x+x]&0xffffffu)==0xffffffu;
+            white_a+=wa; white_b+=wb;
+            if (wa!=wb) { fprintf(stderr,"label differs at %d,%d: the shortcut shows its extension\n",x,y); abort(); }
+        }
+        if (!(white_a>8 && white_a==white_b)) fprintf(stderr,"white a=%u b=%u box h=%d\n",white_a,white_b,a.h);
+        assert(white_a>8 && white_a==white_b);
+        /* Rename: the editor holds the name without ".lnk"; the typed name gets it back. */
+        d.sh.icon_selected=lnk; key(DU_KEY_F2); assert(d.sh.folder->editing==lnk-3 && !strcmp(d.sh.folder->edit,"New Shortcut"));
+        strcpy(d.sh.folder->edit,"Kept Shortcut"); key(DU_KEY_ENTER); desk_folder_service(&d); settle();
+        assert(fake_lookup(DESK_FOLDER "/Kept Shortcut.lnk")>=0 && fake_lookup(DESK_FOLDER "/New Shortcut.lnk")<0 && fake_lookup(DESK_FOLDER "/Kept Shortcut.lnk.lnk")<0);
+        int kept=named("Kept Shortcut.lnk"); d.sh.icon_selected=kept; key(DU_KEY_F2);
+        strcpy(d.sh.folder->edit,"Typed.lnk"); key(DU_KEY_ENTER); desk_folder_service(&d); settle();
+        assert(fake_lookup(DESK_FOLDER "/Typed.lnk")>=0 && fake_lookup(DESK_FOLDER "/Typed.lnk.lnk")<0);
+        /* Put the fixture back for the scenes below. */
+        d.sh.icon_selected=named("Typed.lnk"); key(DU_KEY_F2); strcpy(d.sh.folder->edit,"New Shortcut"); key(DU_KEY_ENTER); desk_folder_service(&d); settle();
+        assert(fake_lookup(DESK_FOLDER "/New Shortcut.lnk")>=0);
+        fake_nodes[fake_lookup(DESK_FOLDER "/New Shortcut")].live=0; command(DF_REFRESH,-1); settle();
+        assert(named("New Shortcut")<0 && named("New Shortcut.lnk")>=3);
+        puts("PASS fx-deskurgent: desktop shortcuts hide .lnk (label pixels, rename in and out)");
+    }
+    }
     int n=named("New Folder"); d.sh.icon_selected=n; key(DU_KEY_F2); assert(d.sh.folder->editing==n-3);
     strcpy(d.sh.folder->edit,"bad:name"); key(DU_KEY_ENTER); desk_folder_service(&d); assert(d.sh.folder->editing>=0 && fake_lookup(DESK_FOLDER "/New Folder")>=0); close_message();
     strcpy(d.sh.folder->edit,"trailing."); key(DU_KEY_ENTER); desk_folder_service(&d); assert(d.sh.folder->editing>=0); close_message();

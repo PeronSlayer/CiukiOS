@@ -12,9 +12,15 @@
  * validator (desc16.h) and the real backend issues W32_LDT. */
 #include "mixed16.h"
 
+/* fx-inst-win16: an LDT selector (TI=1) names its entry whatever its RPL.
+ * A data load checks max(CPL, RPL) <= DPL (Intel SDM Vol. 3A 5.7), which
+ * every RPL passes for DPL 3, and Windows moveable global handles are the
+ * selector minus one (RPL 2; Wine 10.0 krnl386.exe16/global.c
+ * GLOBAL_CreateBlock), so programs load handles into DS/ES. Descriptor
+ * operations reach the LDT backend with the RPL 3 selector. */
 static inline bool valid_index(const struct w16_selector_manager *m, uint16_t sel, uint32_t *i)
 {
-    if ((sel & 7u) != 7u) return false;
+    if (!(sel & 4u)) return false;
     *i = W16_SEL_INDEX(sel);
     return *i < m->capacity && m->entries[*i].kind != W16_SEL_FREE;
 }
@@ -102,7 +108,7 @@ uint32_t w16_sel_descriptor(const struct w16_selector_manager *m, uint16_t sel, 
 {
     uint32_t i;
     if (!valid_index(m, sel, &i)) return W16_ERROR_INVALID_HANDLE;
-    return m->ops->get(m->cookie, sel, low, high);
+    return m->ops->get(m->cookie, W16_SEL_OF(i), low, high);
 }
 
 /* Fills tiles [index, index + count) for a block at base. */
@@ -246,7 +252,7 @@ uint32_t w16_sel_copy(struct w16_selector_manager *m, uint16_t source, uint16_t 
     if (!valid_index(m, source, &i) || m->entries[i].kind == W16_SEL_RESERVED_ENTRY) return W16_ERROR_INVALID_HANDLE;
     /* AllocSelector copies as many selectors as the source limit spans
      * (one per 64 KiB), within the source's run. */
-    e = m->ops->get(m->cookie, source, &low, &high);
+    e = m->ops->get(m->cookie, W16_SEL_OF(i), &low, &high);
     if (e) return e;
     count = w16_desc_present(high) ? (w16_desc_limit_bytes(low, high) >> 16) + 1u : 1u;
     {
@@ -361,7 +367,7 @@ uint32_t w16_sel_access_rights(struct w16_selector_manager *m, uint16_t sel, uns
     valid_index(m, sel, &i);
     if (m->entries[i].kind == W16_SEL_RESERVED_ENTRY) return W16_ERROR_INVALID_HANDLE;
     high = (high & ~0x00f0ff00u) | ((uint32_t)((value & 0xffu) | 0xf0u) << 8) | ((uint32_t)((value >> 12) & 0xfu) << 20);
-    e = m->ops->set(m->cookie, sel, low, high);
+    e = m->ops->set(m->cookie, W16_SEL_OF(i), low, high);
     if (e) return e;
     struct w16_selector *s = &m->entries[i];
     uint32_t start, bytes;
@@ -535,6 +541,7 @@ uint32_t w16_sel_specific(struct w16_selector_manager *m, uint16_t sel, bool all
 /* f5-19e: change D/B transactionally, retaining every other descriptor bit. */
 uint32_t w16_sel_width(struct w16_selector_manager *m, uint16_t sel, bool big)
 {
+    sel = (uint16_t)(sel | 3u);
     uint32_t low, high, e = w16_sel_descriptor(m, sel, &low, &high);
     if (e) return e;
     if (m->entries[W16_SEL_INDEX(sel)].kind == W16_SEL_RESERVED_ENTRY) return W16_ERROR_INVALID_HANDLE;
@@ -551,7 +558,7 @@ uint32_t w16_sel_descriptor_set(struct w16_selector_manager *m,uint16_t sel,uint
 {
     uint32_t i;
     if(!m || !valid_index(m,sel,&i) || m->entries[i].kind==W16_SEL_RESERVED_ENTRY)return 6;
-    uint32_t error=m->ops->set(m->cookie,sel,low,high);if(error)return error;
+    uint32_t error=m->ops->set(m->cookie,W16_SEL_OF(i),low,high);if(error)return error;
     struct w16_selector *s=&m->entries[i];
     s->base=w16_desc_base(low,high);s->bytes=w16_desc_present(high)?w16_desc_limit_bytes(low,high)+1u:0;
     s->flags=(s->flags&~(W16_SELF_CODE|W16_SELF_PRESENT|W16_SELF_WRITABLE|W16_SELF_USE32))|

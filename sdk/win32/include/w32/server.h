@@ -163,7 +163,19 @@ struct w32r_reply {
  * HWND generations and atom identities are checkpointed before publication.
  * Atom index selects 0=global or 1=process-local; key carries an atom ID.
  * Names compare case-insensitively; atoms 1..0xbfff are integer atoms. */
-struct w32r_window { uint32_t hwnd, pid, tid, parent, class_atom, flags; };
+struct w32r_window {
+    uint32_t hwnd;
+    uint32_t pid;
+    uint32_t tid;
+    uint32_t parent;
+    uint32_t class_atom;
+    uint32_t flags;
+    /* fx-wormsauto: the owner window (GW_OWNER), 0 for none. Published with
+     * the other fields so another process's GetWindow(GW_OWNER) answers as
+     * Windows does; the directory checkpoint keeps only the first 24 bytes
+     * (owners of a previous session are stale). */
+    uint32_t owner;
+};
 /* One native message, exactly 256 bytes. Stop-and-wait fragments avoid
  * exhausting the 64-message kernel queue. Each client has one in-flight
  * transaction. BEGIN resets a prior partial transaction; READ pulls replies.

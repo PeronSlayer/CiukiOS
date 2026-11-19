@@ -73,9 +73,11 @@ static void show(struct upd_app *a)
 {
     char activity[768],components[256];
     component_text(a->status.components,components);
-    snprintf(activity,sizeof(activity),"%s: %.63s  %.47s\n%.255s%s%.255s",
-             phase_name(a->status.phase),a->status.title[0] ? a->status.title : _("CiukiOS Update"),
-             a->status.pending_version,components,a->status.in_use[0] ? _("\nSave your work and close: ") : "",a->status.in_use);
+    char headline[160];
+    upd_activity_text(a->status.phase,phase_name(a->status.phase),a->status.title[0] ? a->status.title : _("CiukiOS Update"),
+                      a->status.pending_version,headline,sizeof(headline));
+    snprintf(activity,sizeof(activity),"%s\n%.255s%s%.255s",headline,components,
+             a->status.in_use[0] ? _("\nSave your work and close: ") : "",a->status.in_use);
     if(a->status.phase==CIUKI_UPDATE_PHASE_FAILED) {
         size_t at=strlen(activity);
         snprintf(activity+at,sizeof(activity)-at,"\n%s",upd_error_text(a->status.error));
@@ -88,20 +90,26 @@ static void show(struct upd_app *a)
     upd_status_text(&a->status, a->status_text, sizeof(a->status_text));
     if (a->status_error) snprintf(a->status_text, sizeof(a->status_text), "%s", upd_error_text(a->status_error));
     set_text(a, UPD_STATUS, a->status_text);
+    /* fx-deskurgent: the list holds only the packages that can be installed. */
+    unsigned rows = 0; int value = -1;
     for (unsigned i = 0; i < a->count; i++) {
         const struct upd_package *p = &a->packages[i];
+        if (!upd_listed(p->state)) continue;
         const char *name = strrchr(p->path, '/');
-        snprintf(a->labels[i], sizeof(a->labels[i]), "%.47s", p->version[0] ? p->version : (name ? name + 1 : p->path));
-        a->items[i] = (struct du_item){ .text = { a->labels[i], upd_state_text(p->state), name ? name + 1 : p->path },
-                                        .selected = (int)i == a->selected };
+        snprintf(a->labels[rows], sizeof(a->labels[rows]), "%.47s", p->version[0] ? p->version : (name ? name + 1 : p->path));
+        a->items[rows] = (struct du_item){ .text = { a->labels[rows], upd_state_text(p->state), name ? name + 1 : p->path },
+                                           .selected = (int)i == a->selected };
+        if ((int)i == a->selected) value = (int)rows;
+        a->visible[rows++] = (int)i;
     }
+    a->visible_count = rows;
     struct du_widget *list = du_get(a->ui, UPD_LIST);
-    list->items = a->items; list->count = (int)a->count; list->value = a->selected; du_invalidate(a->ui, list->box);
+    list->items = a->items; list->count = (int)rows; list->value = value; du_invalidate(a->ui, list->box);
     const struct upd_package *p = a->selected >= 0 && (unsigned)a->selected < a->count ? &a->packages[a->selected] : NULL;
-    if (!p) snprintf(a->details, sizeof(a->details), "%s", a->count ? _("Select an update to see its details.") :
-                     _("No update packages were found. Copy a CiukiOS update package (.cup) to the Updates folder of Documents, "
+    if (!p) snprintf(a->details, sizeof(a->details), "%s", rows ? _("Select an update to see its details.") :
+                     _("No updates are available to install. Copy a CiukiOS update package (.cup) to the Updates folder of Documents, "
                        "insert the disk that holds it and click Check Removable Disks, or click Browse."));
-    else if (p->state == UPD_INVALID) snprintf(a->details, sizeof(a->details), _("%.200s is not a valid CiukiOS update package."), p->path);
+    else if (!upd_listed(p->state)) upd_unlisted_text(p->state, p->path, a->details, sizeof(a->details));
     else snprintf(a->details, sizeof(a->details),
                   _("Version %s, built %s: %u files (%u from patches, %u removed), %llu KB to copy. Source: %.160s. "
                     "CiukiOS checks the signature and every file before installing it."),
@@ -146,6 +154,12 @@ void upd_refresh(struct upd_app *a, int removable)
         }
     }
     classify_all(a);
+    /* fx-deskurgent: applied, emptied and foreign packages found by a scan are dropped (they are not
+     * offered, and they would use the 32 slots); only the one the user selected stays. */
+    unsigned live = 0;
+    for (unsigned i = 0; i < a->count; i++)
+        if (upd_listed(a->packages[i].state) || (keep[0] && !strcmp(a->packages[i].path, keep))) a->packages[live++] = a->packages[i];
+    a->count = live;
     a->selected = -1;
     for (unsigned i = 0; i < a->count; i++) if (keep[0] && !strcmp(a->packages[i].path, keep)) a->selected = (int)i;
     /* Windows Update offers what applies: select the newest ready package. */
@@ -163,7 +177,8 @@ static void add_path(struct upd_app *a, const char *path)
     (void)upd_read(path, &a->packages[at]);
     upd_classify(&a->packages[at], &a->status);
     a->selected = at; show(a);
-    if (a->packages[at].state == UPD_INVALID) info(a, UPD_D_INFO, a->details, DU_DLG_ICON_WARNING);
+    /* A package chosen with Browse that cannot be installed is not listed: say why. */
+    if (!upd_listed(a->packages[at].state)) info(a, UPD_D_INFO, a->details, DU_DLG_ICON_WARNING);
 }
 static void restart_prompt(struct upd_app *a)
 {
@@ -265,7 +280,7 @@ void upd_event(struct du_ui *u, const struct du_event *e, void *user)
     struct upd_app *a = user; (void)u;
     if(e->type==DU_EV_TICK) { upd_poll(a); return; }
     if ((e->type == DU_EV_SELECT || e->type == DU_EV_OPEN) && e->id == UPD_LIST) {
-        a->selected = e->index >= 0 && (unsigned)e->index < a->count ? e->index : -1; show(a);
+        a->selected = e->index >= 0 && (unsigned)e->index < a->visible_count ? a->visible[e->index] : -1; show(a);
         if (e->type == DU_EV_OPEN && a->selected >= 0 && a->packages[a->selected].state == UPD_READY && !du_get(u, UPD_INSTALL)->disabled)
             upd_event(u, &(struct du_event){ .type = DU_EV_ACTIVATE, .id = UPD_INSTALL }, a);
         return;

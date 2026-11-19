@@ -207,8 +207,10 @@ void sol_event(struct du_ui *u, const struct du_event *e, void *user)
         else if (e->id == SL_EXIT) { if (a->quit) a->quit(a->host); }
         else if (e->id == SL_HELP)
             du_message(u, 1, _("Solitaire Help"), _("Drag cards, or runs of alternating colours, down the columns; build the four foundations from ace to king in suit.\nClick the stock to draw; click the empty stock to turn the waste over.\nDouble click, or right click, sends a card to a foundation.\nF2 deals again; Ctrl+Z undoes the last move.\nStandard scoring: waste to column +5, to foundation +10, turning a card +5, foundation to column -15."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
-        else if (e->id == SL_ABOUT)
-            du_message(u, 2, _("About Solitaire"), _("CiukiOS Solitaire - Classic computing, one woof at a time.\nCode: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+        else if (e->id == SL_ABOUT) {
+            if (du_about(u, _("Solitaire"), _("Build the four foundations from ace to king.\nCode: MIT.")))
+                du_message(u, 2, _("About Solitaire"), _("CiukiOS Solitaire - Classic computing, one woof at a time.\nCode: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+        }
         return;
     default: return;
     }

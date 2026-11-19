@@ -172,9 +172,11 @@ void clock_event(struct du_ui *u, const struct du_event *e, void *user)
             if (col >= 0 && col < 7 && row >= 0 && row < 6) select_date(a, clock_cell_date(a->shown_year, a->shown_month, row * 7 + col));
         } else if (e->id == CLOCK_M_SECONDS) { a->seconds_hand = !a->seconds_hand; a->view_items[0].flags = a->seconds_hand ? DU_ITEM_CHECKED : 0; }
         else if (e->id == CLOCK_M_24H) { a->h24 = !a->h24; a->view_items[1].flags = a->h24 ? DU_ITEM_CHECKED : 0; }
-        else if (e->id == CLOCK_M_ABOUT)
+        else if (e->id == CLOCK_M_ABOUT) {
+            if (du_about(u, _("Clock"), _("Shows the local time of the system time zone.\nCode: MIT.")))
             du_message(u, 1, _("About Clock"), _("CiukiOS Clock and Calendar - Classic computing, one woof at a time.\n"
                        "It shows the local time of the system time zone (Date/Time Properties).\nCode: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+        }
         u->focus = -1;
         break;
     case DU_EV_KEY: {

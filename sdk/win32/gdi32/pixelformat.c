@@ -54,6 +54,57 @@ static PIXELFORMATDESCRIPTOR describe(int n,unsigned accelerated) {
   p.cGreenShift = (n & 1) ? 8 : 5;
   return p;
 }
+/* fx-hlplay-gl round 2: the colour depth of the full-screen mode this
+ * process set with ChangeDisplaySettings (or DirectDraw's SetDisplayMode,
+ * which USER records the same way); 0 with no such mode. Read fresh: a game
+ * calls ChoosePixelFormat right after its mode change. */
+static unsigned screen_depth(void) {
+  DWORD mode[3] = {0, 0, 0};
+  BOOL(W32API * full)(DWORD *) = 0;
+#ifdef W32_HOST_MODEL
+  full = w32_user_display_mode;
+#else
+  void *m = GetModuleHandleA("user32.dll");
+  full = m ? GetProcAddress(m, "w32_user_display_mode") : 0;
+#endif
+  if (!full || !full(mode))
+    return 0;
+  return mode[2] == 16 || mode[2] == 15 ? 16 : mode[2] >= 24 ? 32 : 0;
+}
+/* fx-hlplay-gl round 2 (lead decision 4): the formats the driver offers as
+ * accelerated are those of the current display depth, as a Windows 98 ICD
+ * offers them: its formats belong to the display mode, every other format
+ * is Microsoft's generic implementation (PFD_GENERIC_FORMAT). Applied while
+ * the program holds a full-screen mode it set: a program on the desktop
+ * (and WineD3D's adapter enumeration, made on the desktop before a game's
+ * mode change) keeps the driver's whole set, unchanged. A program in
+ * a 16 bpp mode therefore gets RGB565 formats from ChoosePixelFormat and
+ * sees only RGB565 formats accelerated when it enumerates them with
+ * DescribePixelFormat (Quake III's GLW_ChoosePFD skips generic formats), in
+ * a 32 bpp mode XRGB8888; neither is moved to the other depth by a second
+ * mode switch. The indices never change; a format of the other depth stays
+ * selectable (closest match) and renders, as Windows' generic formats do.
+ * Only a qualified driver's set is narrowed (no driver: nothing is
+ * accelerated and nothing is described generic, as before), and only when
+ * the driver accelerates some format of the current depth (an RGB565-only
+ * chip on a 32 bpp desktop keeps its RGB565 formats).
+ * Sources: Microsoft, ChoosePixelFormat ("the closest pixel format the
+ * device context supports"; a request for more colour bits than the device
+ * offers gets the depth it offers) and PIXELFORMATDESCRIPTOR
+ * (PFD_GENERIC_FORMAT, PFD_GENERIC_ACCELERATED); OpenGL FAQ 5.030
+ * "Microsoft Windows Specifics" (hardware acceleration depends on the
+ * desktop colour depth); Khronos forum "PixelFormat enumeration" (the
+ * accelerated formats enumerated have the colour depth of the current
+ * display mode). */
+static unsigned offered_formats(HDC h, struct dc *d, unsigned *depth_out) {
+  unsigned mask = accelerated_formats(h, d), depth = screen_depth(), same = 0;
+  for (int n = 0; depth && n < FORMAT_COUNT; n++)
+    if (formats[n].color == depth && (mask & (1u << n)))
+      same |= 1u << n;
+  if (depth_out)
+    *depth_out = depth;
+  return same ? same : mask;
+}
 int W32API DescribePixelFormat(HDC h, int n, unsigned size,
                                PIXELFORMATDESCRIPTOR *out) {
   GDI_GUARD;
@@ -67,7 +118,7 @@ int W32API DescribePixelFormat(HDC h, int n, unsigned size,
   if (out) {
     if (size < 40)
       return 0;
-    *out = describe(n,accelerated_formats(h,gdi_dc(h)));
+    *out = describe(n,offered_formats(h,gdi_dc(h),0));
   }
   return FORMAT_COUNT;
 }
@@ -85,7 +136,7 @@ int W32API ChoosePixelFormat(HDC h, const PIXELFORMATDESCRIPTOR *p) {
     return 0;
   unsigned required = p->dwFlags & (PFD_DRAW_TO_WINDOW | PFD_DRAW_TO_BITMAP |
                                      PFD_SUPPORT_OPENGL | PFD_SUPPORT_GDI);
-  unsigned accelerated=accelerated_formats(h,gdi_dc(h));
+  unsigned depth_now=0, accelerated=offered_formats(h,gdi_dc(h),&depth_now);
   unsigned best_class=~0u;
   unsigned best_cost = ~0u;
   int best = 0;
@@ -104,7 +155,10 @@ int W32API ChoosePixelFormat(HDC h, const PIXELFORMATDESCRIPTOR *p) {
                                           p->cDepthBits ? p->cDepthBits : 16);
     unsigned stencil = precision_cost(candidate.cStencilBits, p->cStencilBits);
     unsigned cost = (color * 512 + depth) * 512 + stencil;
-    unsigned implementation=accelerated && !(accelerated&(1u<<(n-1))) ? 1u : 0u;
+    /* Accelerated first, then the mode's depth (also when no driver is
+     * qualified: the closest match to the display), then precision. */
+    unsigned implementation=accelerated && !(accelerated&(1u<<(n-1))) ? 2u : 0u;
+    if (depth_now && candidate.cColorBits != depth_now) implementation++;
     if (implementation<best_class || (implementation==best_class && cost < best_cost)) {
       best_class=implementation;
       best_cost = cost;

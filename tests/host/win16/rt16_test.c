@@ -389,15 +389,18 @@ static void test_global(void)
         for (unsigned i = 0; i < 128; i++) EQ(p[i], i);
         EQ(w16_global_realloc(g, mv, 0x2000, 0, &h2), 0); EQ(h2, mv); EQ(limit_of(&w, (uint16_t)(mv + 1)), 0x1fff);
     }
-    /* A fixed block grows past its pages only with GMEM_MOVEABLE; a pinned one never. */
+    /* A fixed block grows past its pages only with GMEM_MOVEABLE; a selector
+     * held in a frame (pinned) does not keep it in place (fx-inst-win16,
+     * Wine 10.0 GlobalReAlloc16: only a page lock does). */
     {
         uint32_t old = w16_global_block_of(g, f)->base;
         EQ(w16_global_realloc(g, f, 0x2000, 0, &h2), 8);
         EQ(w16_global_size(g, f), 32); EQ(w16_global_block_of(g, f)->base, old);
         EQ(w16_global_realloc(g, f, 0x2000, W16_GMEM_MOVEABLE, &h2), 0); EQ(h2, f);
         EQ(w16_sel_pin(&w.sel, f), 0);
-        EQ(w16_global_realloc(g, f, 0x9000, W16_GMEM_MOVEABLE, &h2), 8);
-        EQ(w16_global_size(g, f), 0x2000);
+        EQ(w16_global_realloc(g, f, 0x9000, W16_GMEM_MOVEABLE, &h2), 0); EQ(h2, f);
+        EQ(w16_global_size(g, f), 0x9000); EQ(limit_of(&w, f), 0x8fff);
+        EQ(w16_global_realloc(g, f, 0x2000, W16_GMEM_MOVEABLE, &h2), 0);
         EQ(w16_sel_unpin(&w.sel, f), 0);
     }
     /* Discard: the handle survives with a not-present selector; realloc refills it. */

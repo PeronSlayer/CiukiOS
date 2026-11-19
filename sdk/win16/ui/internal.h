@@ -38,6 +38,7 @@ struct w16ui_handle {
     uint16_t kind;
     uint16_t used;
     uint8_t win16;
+    uint32_t forgotten;     /* fx-inst-win16: order in which a used==2 entry was retired (0 = oldest) */
 };
 struct w16ui_callback {
     uint32_t farproc;
@@ -122,6 +123,8 @@ struct w16ui_ops {
     int (*escaping)(void *);
     int (*named_resource)(void *,uint16_t,const char *,uint32_t,const uint8_t **,uint32_t *);
     int (*poll)(void *);
+    /* fx-inst-win16: whether INSTANCE is the instance or module handle of a loaded library (DLL). */
+    int (*library_instance)(void *,uint16_t);
 };
 #define W16UI_WAKE_MESSAGE 0x7ff0u
 #define W16UI_WAKE_PARAM 0x57313601u
@@ -141,6 +144,7 @@ struct w16ui {
     struct w16ui_callback callbacks[W16UI_CALLBACKS];
     uintptr_t controls[W16UI_CONTROLS];
     uint32_t owner;
+    uint32_t forgotten_next;   /* fx-inst-win16: next retirement number of the handle table */
     uint32_t group_handles;
     uint32_t error;
     uint32_t depth;
@@ -231,6 +235,14 @@ int w16ui_special(struct w16ui *, const struct w16ui_export *, const uint32_t *,
 int w16ui_resource_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
 int w16ui_gdi_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
 int w16ui_gdi_extra(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
+/* fx-inst-win16 (inst16.c): DDEML and the installer USER/GDI exports. */
+int w16ui_inst16_owned(const struct w16ui_export *);
+int w16ui_inst16_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
+void w16ui_inst16_shutdown(struct w16ui *);
+/* fx-inst-win16 (instwin16b lane, inst16.c): Setup Toolkit / ACME USER and GDI exports. */
+int w16ui_inst16b_owned(const struct w16ui_export *);
+int w16ui_inst16b_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
+extern void (*w16ui_inst16_shutdown_hook)(struct w16ui *);
 int w16ui_dialog_export(struct w16ui *,const struct w16ui_export *,const uint32_t *,struct w16ui_scope *,uintptr_t *);
 int w16ui_print_export(struct w16ui *,uint32_t,struct w16ui_scope *,uintptr_t *);
 int w16ui_find_dialog(struct w16ui *,unsigned,uint32_t,uintptr_t *);

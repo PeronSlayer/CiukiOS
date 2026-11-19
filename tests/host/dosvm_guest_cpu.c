@@ -253,41 +253,123 @@ static unsigned modrm_ea(uint32_t lin, bool a32, int seg_override, uint32_t *ea)
     *ea = seg->base + off;
     return len;
 }
-/* Minimal x87 control/status unit for FPU detection (libx86emu has none).
- * GUEST_NO_X87 (any value) models a machine without a coprocessor (i386 or
- * i486SX, CR0.EM=0): FNINIT/FNCLEX do nothing and FNSTCW/FNSTSW store
- * nothing, so the stored control word keeps the caller's initial value and
- * the usual detection (Open Watcom __x87id, Borland's emulator start-up)
- * reports no 8087. Any other x87 instruction remains an unexpected event. */
-static uint16_t fpu_cw = 0x037F, fpu_sw;
+/* x87 for guest code (libx86emu has none). GUEST_NO_X87 (any value) models a
+ * machine without a coprocessor (i386 or i486SX, CR0.EM=0): FNINIT/FNCLEX do
+ * nothing and FNSTCW/FNSTSW store nothing, so the stored control word keeps
+ * the caller's initial value and the usual detection (Open Watcom __x87id,
+ * Borland's emulator start-up) reports no 8087; any other x87 instruction is
+ * an unexpected event.
+ * With a coprocessor, fx-inst-win16 runs each guest x87 instruction on the
+ * host's own FPU (an installer engine computes percentages and sizes with
+ * FILD/FIDIV/FMUL...): the guest's 108-byte x87 state (FNSAVE format) is
+ * loaded, the one instruction runs with its memory operand moved through a
+ * scratch buffer (the guest address is computed here, from the guest's
+ * registers and segments, and read or written through ops), the state is
+ * saved again, so the host process's own x87 state is never touched.
+ * Not supported (unexpected event): FLDENV/FNSTENV/FRSTOR/FNSAVE (their 16-bit
+ * operand-size layouts), FISTTP and FCMOVcc (instructions of later CPUs). */
 static int fpu_absent = -1;
+#if defined(__x86_64__)
+#include <sys/mman.h>
+typedef unsigned (*fpu_fn)(void *);
+static uint8_t fpu_state[112] __attribute__((aligned(16)));
+static uint8_t *fpu_code;
+static int fpu_ready;
+/* Size and direction of the x87 memory forms (Intel SDM Vol. 2, opcodes D8-DF). */
+static int fpu_memory(uint8_t op, unsigned reg, unsigned *bytes, bool *reads, bool *writes)
+{
+    *reads = *writes = false;
+    switch (op) {
+    case 0xD8: case 0xDA: *bytes = 4; *reads = true; return 1;
+    case 0xDC: *bytes = 8; *reads = true; return 1;
+    case 0xDE: *bytes = 2; *reads = true; return 1;
+    case 0xD9:
+        if (reg == 0) { *bytes = 4; *reads = true; return 1; }
+        if (reg == 2 || reg == 3) { *bytes = 4; *writes = true; return 1; }
+        if (reg == 5) { *bytes = 2; *reads = true; return 1; }
+        if (reg == 7) { *bytes = 2; *writes = true; return 1; }
+        return 0;
+    case 0xDB:
+        if (reg == 0) { *bytes = 4; *reads = true; return 1; }
+        if (reg == 2 || reg == 3) { *bytes = 4; *writes = true; return 1; }
+        if (reg == 5) { *bytes = 10; *reads = true; return 1; }
+        if (reg == 7) { *bytes = 10; *writes = true; return 1; }
+        return 0;
+    case 0xDD:
+        if (reg == 0) { *bytes = 8; *reads = true; return 1; }
+        if (reg == 2 || reg == 3) { *bytes = 8; *writes = true; return 1; }
+        if (reg == 7) { *bytes = 2; *writes = true; return 1; }
+        return 0;
+    case 0xDF:
+        if (reg == 0) { *bytes = 2; *reads = true; return 1; }
+        if (reg == 2 || reg == 3) { *bytes = 2; *writes = true; return 1; }
+        if (reg == 4) { *bytes = 10; *reads = true; return 1; }
+        if (reg == 5) { *bytes = 8; *reads = true; return 1; }
+        if (reg == 6) { *bytes = 10; *writes = true; return 1; }
+        if (reg == 7) { *bytes = 8; *writes = true; return 1; }
+        return 0;
+    }
+    return 0;
+}
+/* One instruction: opcode, ModRM, then (for the FCOMI family) PUSHFQ/POP to
+ * return the flags, RET. AX of FNSTSW AX comes back in the low half of EAX. */
+static unsigned fpu_run(uint8_t op, uint8_t modrm, void *operand, bool flags)
+{
+    if (!fpu_code) {
+        fpu_code = mmap(0, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (fpu_code == MAP_FAILED) { fpu_code = 0; return 0; }
+    }
+    if (!fpu_ready) {
+        __asm__ volatile("fninit\n\tfnsave %0" : "=m"(fpu_state));
+        fpu_ready = 1;
+    }
+    fpu_code[0] = op; fpu_code[1] = modrm;
+    if (flags) { fpu_code[2] = 0x9C; fpu_code[3] = 0x58; fpu_code[4] = 0xC3; }   /* pushf; pop (e/r)ax; ret */
+    else fpu_code[2] = 0xC3;
+    __builtin___clear_cache((char *)fpu_code, (char *)fpu_code + 8);
+    __asm__ volatile("frstor %0" :: "m"(fpu_state) : "memory");
+    unsigned r = ((fpu_fn)fpu_code)(operand);
+    __asm__ volatile("fnsave %0\n\tfwait" : "=m"(fpu_state) :: "memory");
+    return r;
+}
+#endif
 static int fpu_insn(uint32_t lin, unsigned n, bool a32, int seg_override, uint8_t op)
 {
     uint8_t m;
     if (op == 0x9B) return (int)n + 1;                                   /* FWAIT */
     if (!fetch(lin + n + 1, &m)) return 0;
     if (fpu_absent < 0) fpu_absent = getenv("GUEST_NO_X87") != 0;
+    unsigned reg = (m >> 3) & 7;
     if (fpu_absent) {
         if ((op == 0xDB && (m == 0xE3 || m == 0xE2)) || (op == 0xDF && m == 0xE0)) return (int)n + 2;
-        unsigned reg = (m >> 3) & 7;
         uint32_t ea;
         unsigned len = (m >> 6) == 3 ? 0 : modrm_ea(lin + n + 1, a32, seg_override, &ea);
         if (len && ((op == 0xD9 && (reg == 7 || reg == 5)) || (op == 0xDD && reg == 7))) return (int)(n + 1 + len);
         return 0;
     }
-    if (op == 0xDB && m == 0xE3) { fpu_cw = 0x037F; fpu_sw = 0; return (int)n + 2; } /* FNINIT */
-    if (op == 0xDB && m == 0xE2) { fpu_sw &= 0x7F00; return (int)n + 2; }          /* FNCLEX */
-    if (op == 0xDF && m == 0xE0) { emu->x86.R_AX = fpu_sw; return (int)n + 2; }     /* FNSTSW AX */
-    unsigned reg = (m >> 3) & 7;
-    if ((m >> 6) == 3) return 0;
+#if defined(__x86_64__)
+    if ((m >> 6) == 3) {
+        if ((op == 0xDA || op == 0xDB) && m < 0xE0) return 0;                  /* FCMOVcc */
+        bool compare = (op == 0xDB || op == 0xDF) && ((m & 0xF8) == 0xE8 || (m & 0xF8) == 0xF0);   /* F(U)COMI(P) */
+        unsigned r = fpu_run(op, m, 0, compare);
+        if (op == 0xDF && m == 0xE0) emu->x86.R_AX = (uint16_t)r;           /* FNSTSW AX */
+        else if (compare) emu->x86.R_EFLG = (emu->x86.R_EFLG & ~0x45u) | (r & 0x45u);   /* CF, PF, ZF */
+        return (int)n + 2;
+    }
+    unsigned bytes;
+    bool reads, writes;
+    if (!fpu_memory(op, reg, &bytes, &reads, &writes)) return 0;
     uint32_t ea;
     unsigned len = modrm_ea(lin + n + 1, a32, seg_override, &ea);
     if (!len) return 0;
-    if (op == 0xD9 && reg == 7) { if (!ops->write(ea, &fpu_cw, 2)) return 0; }      /* FNSTCW m16 */
-    else if (op == 0xD9 && reg == 5) { if (!ops->read(ea, &fpu_cw, 2)) return 0; }  /* FLDCW m16 */
-    else if (op == 0xDD && reg == 7) { if (!ops->write(ea, &fpu_sw, 2)) return 0; }  /* FNSTSW m16 */
-    else return 0;
+    uint8_t scratch[16] = {0};
+    if (reads && !ops->read(ea, scratch, bytes)) return 0;
+    fpu_run(op, (uint8_t)((m & 0x38) | 0x07), scratch, false);                 /* [rdi]/[edi] */
+    if (writes && !ops->write(ea, scratch, bytes)) return 0;
     return (int)(n + 1 + len);
+#else
+    return 0;
+#endif
 }
 
 /* Decide whether the next instruction traps before executing. */
@@ -333,7 +415,7 @@ static bool trap_check(struct gcpu_state *s)
         if (op == 0xF0 || op == 0xF2 || op == 0xF3) continue;
         break;
     }
-    if (op == 0x9B || op == 0xD9 || op == 0xDB || op == 0xDD || op == 0xDF) {
+    if (op == 0x9B || (op >= 0xD8 && op <= 0xDF)) {
         int len = fpu_insn(lin, n, a32, seg_override, op);
         if (len > 0) { emu->x86.R_EIP += (uint32_t)len; event->vector = 0; event->executed_descriptor = true; return false; }
         if (op != 0x9B) {

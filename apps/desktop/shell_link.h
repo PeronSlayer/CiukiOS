@@ -9,6 +9,7 @@
 #include "file_item.h"
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 /* Self-contained codec: model-only users do not need the desktop wire parser. */
 static inline uint32_t desk_link_get32(const uint8_t *p)
 { return p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
@@ -172,11 +173,27 @@ static inline unsigned desk_link_encode(const struct desk_launch_record *r, uint
     for (unsigned k=0;k<5;k++) { unsigned n=(unsigned)strlen(fields[k]); desk_link_put32(out+16+k*4,n); memcpy(out+offset,fields[k],n); offset+=n; }
     return total;
 }
+/* fx-inst-msi: whether a regular file exists at a Windows path on C: (the
+ * CiukiOS root); the default probe of desk_uninstall_command. */
+static inline int desk_uninstall_system_file(const char *windows)
+{
+    char native[300]; unsigned n=0;
+    if ((windows[0]!='C' && windows[0]!='c') || windows[1]!=':' || windows[2]!='\\') return 0;
+    for (const char *p=windows+2;*p;p++) { if (n+1>=sizeof(native)) return 0; native[n++]=*p=='\\' ? '/' : *p; }
+    native[n]=0; struct stat st; return !stat(native,&st) && S_ISREG(st.st_mode);
+}
 /* Preserve the quoted Windows argument tail exactly; never use /bin/sh.
- * This parser takes the first word of an unquoted line only; an unquoted
- * image with spaces is not guessed here. Add/Remove Programs then searches it
- * as CreateProcess(NULL, line) does (win32_registry.c, uninstall_record). */
-static inline int desk_uninstall_command(const char *command, struct desk_launch_record *out)
+ * Unquoted executables with spaces are rejected instead of trying ambiguous
+ * progressively longer paths (which would permit executable substitution).
+ * fx-inst-msi: a bare program name (Windows Installer's "MsiExec.exe
+ * /X{ProductCode}", IExpress's "RunDll32 advpack.dll,...") is found as
+ * CreateProcess finds it on Windows 98, in the system directory and then the
+ * Windows directory, with ".exe" appended when it has no extension; the
+ * current and the program's own directories are not searched (an
+ * unprivileged folder could substitute the program). EXISTS reports whether
+ * a candidate Windows path is a file. */
+static inline int desk_uninstall_command_in(const char *command, struct desk_launch_record *out,
+                                            int (*exists)(const char *))
 {
     if (!command || !out) return 0;
     memset(out,0,sizeof(*out)); strcpy(out->label,"Uninstall");   /* l10n-ignore: launch record identity */ out->show=1;
@@ -186,6 +203,22 @@ static inline int desk_uninstall_command(const char *command, struct desk_launch
     while (*p && (quoted ? *p!='"' : *p!=' ')) {
         if (n+1>=sizeof(out->target)) return 0;
         out->target[n++]=*p++;
+    }
+    out->target[n]=0;
+    if (n && !strchr(out->target,'\\') && !strchr(out->target,'/') && !strchr(out->target,':') && exists) {
+        static const char *const folders[]={"C:\\WINDOWS\\SYSTEM\\","C:\\WINDOWS\\"};
+        const char *dot=strrchr(out->target,'.'); char name[sizeof(out->target)];
+        if (n+5>=sizeof(name)) return 0;
+        memcpy(name,out->target,n+1); if (!dot) strcat(name,".exe");
+        unsigned found=0;
+        for (unsigned k=0;k<2 && !found;k++) {
+            char path[sizeof(out->target)];
+            if (strlen(folders[k])+strlen(name)>=sizeof(path)) return 0;
+            strcpy(path,folders[k]); strcat(path,name);
+            if (exists(path)) { strcpy(out->target,path); found=1; }
+        }
+        if (!found) return 0;
+        n=(unsigned)strlen(out->target);
     }
     if (n<4) return 0;
     const char *ext=out->target+n-4;
@@ -198,4 +231,6 @@ static inline int desk_uninstall_command(const char *command, struct desk_launch
     memcpy(out->arguments,p,len+1);
     return desk_launch_valid(out);
 }
+static inline int desk_uninstall_command(const char *command, struct desk_launch_record *out)
+{ return desk_uninstall_command_in(command,out,desk_uninstall_system_file); }
 #endif

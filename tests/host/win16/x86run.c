@@ -69,8 +69,30 @@ static uint32_t x86_run(void *cookie, struct ciuki_w32_win16_args *a)
         .ldt_limit = m->capacity * 8u - 1u, .pm = true };
     struct gcpu_event ev;
     int rc;
+    /* fx-inst-win16: CIUKI_APP16_STEP=FROM:TO prints the registers after each
+     * instruction whose number (counted from the start of the run) lies in
+     * [FROM,TO), for diagnosing an original installer's decision. */
+    static unsigned long long from, to;
+    static int stepping = -1;
+    if (stepping < 0) {
+        const char *range = getenv("CIUKI_APP16_STEP");
+        stepping = range && sscanf(range, "%llu:%llu", &from, &to) == 2;
+    }
     do {                                         /* a timer preemption is transparent to RUN */
-        rc = gcpu_run(&s, 100000, &ev);
+        unsigned budget = 100000;
+        if (stepping && r->executed < to) {
+            if (r->executed < from) { unsigned long long d = from - r->executed; if (d < budget) budget = (unsigned)d; }
+            else budget = 1;
+        }
+        rc = gcpu_run(&s, budget, &ev);
+        if (stepping && r->executed >= from && r->executed < to)
+            fprintf(stderr, "STEP %llu %04x:%04x ax=%04x bx=%04x cx=%04x dx=%04x si=%04x di=%04x bp=%04x sp=%04x ds=%04x es=%04x\n",
+                    (unsigned long long)r->executed, s.cs, (unsigned)s.eip, s.eax & 0xffff, s.ebx & 0xffff, s.ecx & 0xffff,
+                    s.edx & 0xffff, s.esi & 0xffff, s.edi & 0xffff, s.ebp & 0xffff, s.esp & 0xffff, s.ds, s.es);
+        /* fx-inst-win16: CIUKI_APP16_PROGRESS shows where long guest
+         * computations run, every 50 M instructions. */
+        if (getenv("CIUKI_APP16_PROGRESS") && (r->executed + ev.executed) / 50000000u != r->executed / 50000000u)
+            fprintf(stderr, "PROGRESS %llu %04x:%04x\n", (unsigned long long)(r->executed + ev.executed), s.cs, (unsigned)s.eip);
         r->executed += ev.executed;
         if (r->executed > r->limit) return a->error = W32_LDT_ERROR_INVALID_PARAMETER;
     } while (rc == GCPU_BUDGET);
@@ -89,6 +111,10 @@ void x86run_init(struct x86run *r, struct w16_mock *mock)
 {
     memset(r, 0, sizeof *r);
     r->mock = mock; r->limit = 200000000ull;
+    /* fx-inst-win16: CIUKI_APP16_INSTRUCTIONS raises the budget for original
+     * installers (a self-extractor inflates megabytes on this emulator). */
+    const char *limit = getenv("CIUKI_APP16_INSTRUCTIONS");
+    if (limit && *limit) r->limit = strtoull(limit, 0, 10);
     R = r;
     gcpu_init(&guest);
 }

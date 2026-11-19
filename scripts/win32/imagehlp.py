@@ -6,7 +6,7 @@ DepRslvr, WizLib and VBIniDep, `[win32] load IMAGEHLP.DLL missing-dll`, then
 the installation rolled back). As in Wine 10.0 dlls/imagehlp/imagehlp.spec,
 ImageNtHeader, ImageRvaToVa and ImageDirectoryEntryToData are NTDLL's Rtl
 functions; the rest is sdk/win32/imagehlp/imagehlp.c. Other IMAGEHLP exports
-(BindImage, symbol and debug-information APIs) stay absent until a program
+(symbol and debug-information APIs; BindImage is a typed failure for the reused MSI) stay absent until a program
 needs them.
 """
 # SPDX-License-Identifier: LGPL-2.1-or-later
@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FORWARDS = {'ImageNtHeader': 'ntdll.RtlImageNtHeader', 'ImageRvaToVa': 'ntdll.RtlImageRvaToVa',
             'ImageDirectoryEntryToData': 'ntdll.RtlImageDirectoryEntryToData'}
 OWN = {'ImageRvaToSection': 12, 'MapAndLoad': 20, 'UnMapAndLoad': 4, 'CheckSumMappedFile': 16,
-       'MapFileAndCheckSumA': 12, 'MapFileAndCheckSumW': 12}
+       'MapFileAndCheckSumA': 12, 'MapFileAndCheckSumW': 12, 'BindImage': 12}
 
 
 def build(out, base, flags):

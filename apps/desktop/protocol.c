@@ -96,6 +96,16 @@ static int valid_event(unsigned op, const struct ciuki_input_event *e)
            e->code >= 1 && e->code <= 3 && e->value >= 0 &&
            e->value <= 1 && !e->value2 && !e->lost_count;
 }
+/* fx-aboutui: like desk_utf8_valid, but a line feed separates the lines of a program's About text. */
+static int utf8_lines_valid(const uint8_t *s, unsigned n)
+{
+    for (unsigned from = 0, i = 0; i <= n; i++) {
+        if (i < n && s[i] != '\n') continue;
+        if (!desk_utf8_valid(s + from, i - from)) return 0;
+        from = i + 1;
+    }
+    return 1;
+}
 int desk_utf8_valid(const uint8_t *s, unsigned n)
 {
     for (unsigned i=0;i<n;) {
@@ -330,6 +340,21 @@ static int notify_parse(const uint8_t *b, unsigned len, int client, struct desk_
         }
         return 1;
 }
+/* fx-deskaccel SCROLL: rectangle and translation, both inside the surface. */
+static int scroll_parse(const uint8_t *b, const struct ciuki_surface_info *s, struct desk_packet *p)
+{
+    if (!desk_surface_valid(s)) return 0;
+    p->x=(int32_t)desk_get32(b); p->y=(int32_t)desk_get32(b+4);
+    p->width=desk_get32(b+8); p->height=desk_get32(b+12);
+    p->scroll_dx=(int32_t)desk_get32(b+16); p->scroll_dy=(int32_t)desk_get32(b+20);
+    int32_t dx=p->scroll_dx, dy=p->scroll_dy;
+    if (p->x<0 || p->y<0 || !p->width || !p->height || p->width>s->width || p->height>s->height ||
+        (uint32_t)p->x>s->width-p->width || (uint32_t)p->y>s->height-p->height ||
+        dx<-DESK_SCROLL_MAX || dx>DESK_SCROLL_MAX || dy<-DESK_SCROLL_MAX || dy>DESK_SCROLL_MAX || (!dx && !dy)) return 0;
+    /* The source rectangle (x - dx, y - dy, w, h) lies inside the surface. */
+    int64_t sx=(int64_t)p->x-dx, sy=(int64_t)p->y-dy;
+    return sx>=0 && sy>=0 && sx+p->width<=s->width && sy+p->height<=s->height;
+}
 static int v3_parse(const struct ciuki_message *m, int client,
                     const struct ciuki_surface_info *s, struct desk_packet *p)
 {
@@ -354,6 +379,8 @@ static int v3_parse(const struct ciuki_message *m, int client,
         p->flags=desk_get32(b); p->index=desk_get32(b+4);
         return p->flags<=0x7f && p->index<HC_COUNT;
     }
+    if(p->opcode==DESK_V3_ABOUT_CLOSED)   /* fx-aboutui round 4: server to client, the token of the request it closes */
+        return !client && !n && !m->fd_count && !p->window_id && !p->generation && p->request;
     if ((!p->window_id || !p->generation) && !((p->opcode==DESK_ACCESS_SUBSCRIBE || p->opcode==DESK_ACCESS_PUBLISH || p->opcode==DESK_ACCESS_EVENT || p->opcode==DESK_INPUT_SETTINGS || p->opcode==DESK_INPUT_STATE || p->opcode==DESK_V3_RESULT || (client && p->opcode==DESK_LAUNCH)) && !p->window_id && !p->generation)) return 0;
     switch (p->opcode) {
     case DESK_LAUNCH:
@@ -362,9 +389,18 @@ static int v3_parse(const struct ciuki_message *m, int client,
          * argument. G26: a URL (http://, https://, file:/// or about:) asks the
          * desktop to open NetSurf; the desktop fixes the program, the sender
          * must be NetSurf. */
-        if (!client || n<4 || n>4+DESK_ARG_MAX || desk_get32(b)!=n-4 || !desk_utf8_valid(b+4,n-4)) return 0;
+        {
+        int about = n>4+11 && !strncmp((const char *)(b+4),"ciukiabout:",11);
+        if (!client || n<4 || n>4+DESK_ARG_MAX || desk_get32(b)!=n-4 || !(about ? utf8_lines_valid(b+4,n-4) : desk_utf8_valid(b+4,n-4))) return 0;
+        }
         memcpy(p->argument,b+4,n-4);
-        if (n>4 && (!strncmp(p->argument,"http://",7) || !strncmp(p->argument,"https://",8) ||
+        /* fx-aboutui: ShellAbout from a Win32 program, "ciukiabout:<name>[\n<text>]" (not "about:", which is NetSurf's). */
+        if (n>4+11 && !strncmp(p->argument,"ciukiabout:",11)) {
+            p->count=n-4; memcpy(p->title,"about",6);
+            /* round 4: a ShellAbout with hWnd NULL carries its hIcon (one 32 x 32 surface) in the request itself. */
+            if (m->fd_count) { if (!desk_surface_valid(s) || s->width!=32 || s->height!=32) return 0; fd=1; }
+        }
+        else if (n>4 && (!strncmp(p->argument,"http://",7) || !strncmp(p->argument,"https://",8) ||
                     !strncmp(p->argument,"file:///",8) || !strncmp(p->argument,"about:",6))) {
             p->count=n-4; memcpy(p->title,"netsurf",8);
         } else memcpy(p->title,"help",5);
@@ -441,9 +477,9 @@ static int v3_parse(const struct ciuki_message *m, int client,
     case DESK_V3_WINDOW_ICON:
         if (!client || n!=4) return 0;
         p->index=desk_get32(b);
-        if (p->index!=0 && p->index!=16 && p->index!=32) return 0;
+        if (p->index!=0 && p->index!=16 && p->index!=32 && p->index!=(32u|DESK_V3_ICON_ABOUT)) return 0;
         fd=p->index!=0;
-        if (fd && (!desk_surface_valid(s) || s->width!=p->index || s->height!=p->index)) return 0;
+        if (fd && (!desk_surface_valid(s) || s->width!=(p->index&~DESK_V3_ICON_ABOUT) || s->height!=(p->index&~DESK_V3_ICON_ABOUT))) return 0;
         expected=4; break;
     case DESK_V3_FLASH: case DESK_ACCEPT_FILES:
         if (!client || n!=4 || (p->flags=desk_get32(b))>1) return 0;
@@ -548,6 +584,9 @@ static int v3_parse(const struct ciuki_message *m, int client,
         p->width=desk_get32(b); p->height=desk_get32(b+4); p->serial=desk_get32(b+8);
         if (!p->serial) return 0;
         expected=12; fd=1; break;
+    case DESK_SCROLL:
+        if (!client || n!=DESK_SCROLL_BYTES || !scroll_parse(b,s,p)) return 0;
+        expected=DESK_SCROLL_BYTES; break;
     case DESK_DAMAGE: case DESK_V3_PRESENT:
         if (!client || n!=16 || !desk_surface_valid(s)) return 0;
         p->x=(int32_t)desk_get32(b); p->y=(int32_t)desk_get32(b+4);
@@ -683,7 +722,7 @@ static int owned_opcode(const struct ciuki_message *m, int client)
     if (m->data[0]!=DESK_SHELL_VERSION || m->data[3]>DESK_OWNED_MAX) return 0;
     switch (m->data[1]) {
     case DESK_OWNED_WINDOW: case DESK_CREATE_WINDOW: case DESK_DAMAGE: case DESK_MOVE: case DESK_SET_TITLE:
-    case DESK_SET_CURSOR: case DESK_TEXT_CARET: case DESK_CLOSE: case DESK_PONG:
+    case DESK_SET_CURSOR: case DESK_TEXT_CARET: case DESK_CLOSE: case DESK_PONG: case DESK_SCROLL:
         return client;
     case DESK_CONFIGURE: case DESK_FOCUS: case DESK_KEY: case DESK_MOTION: case DESK_BUTTON:
     case DESK_CLOSE_REQUEST: case DESK_CLOSED: case DESK_PING: case DESK_V3_HELP: case DESK_OWNED_CAPTION:
@@ -733,6 +772,10 @@ int desk_parse(const struct ciuki_message *m, int client,
                (!hotkey || (!(hotkey&0xfffff000u) && (hotkey&255u) && (hotkey&0x600u)));
     }
     switch (p->opcode) {
+    case DESK_SCROLL:
+        if (!client || m->length!=4+DESK_SCROLL_BYTES || m->fd_count ||
+            !scroll_parse(m->data+4,s,p)) return 0;
+        n=4+DESK_SCROLL_BYTES; break;
     case DESK_TEXT_CARET:
         if (!client || m->data[0]!=DESK_SHELL_VERSION || m->length!=20 || m->fd_count) return 0;
         p->x=(int32_t)desk_get32(m->data+4);p->y=(int32_t)desk_get32(m->data+8);
@@ -1168,7 +1211,8 @@ int desk_parse(const struct ciuki_message *m, int client,
             if (!a || a > DESK_ARG_MAX || m->length != n + 4 + a) return 0;
             for (unsigned i = 0; i < a; i++) {
                 unsigned char ch = m->data[n+4+i];
-                if (ch < 32 || ch == 127) return 0;
+                /* fx-aboutui: a program's About text has line breaks; desk_about_argument_valid refuses the rest. */
+                if ((ch < 32 || ch == 127) && strcmp(p->title,"about")) return 0;
                 p->argument[i] = (char)ch;
             }
             n += 4 + a;

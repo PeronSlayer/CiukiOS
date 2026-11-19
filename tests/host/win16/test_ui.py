@@ -40,7 +40,7 @@ class UiTests(unittest.TestCase):
             if wine.exists():break
         else:self.skipTest('Wine 10.0 source tree (build/external/wine-10.0) not present')
         specs={'KERNEL':'krnl386.exe16','USER':'user.exe16','GDI':'gdi.exe16','SHELL':'shell.dll16','COMMDLG':'commdlg.dll16',
-               'MMSYSTEM':'mmsystem.dll16','VER':'ver.dll16','TOOLHELP':'toolhelp.dll16'}
+               'MMSYSTEM':'mmsystem.dll16','VER':'ver.dll16','TOOLHELP':'toolhelp.dll16','DDEML':'ddeml.dll16'}
         names={}
         for module,directory in specs.items():
             for line in (wine/directory/(directory+'.spec')).read_text().splitlines():

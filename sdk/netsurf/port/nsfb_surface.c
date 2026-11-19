@@ -143,6 +143,20 @@ static void pump(void)
 }
 static int defaults(nsfb_t *fb)
 { fb->width=ciuki_browser_web() ? (int)ciuki_web_component.width : 800;fb->height=ciuki_browser_web() ? (int)ciuki_web_component.height : 542;fb->format=NSFB_FMT_XRGB8888;select_plotters(fb);return 0; }
+/* fx-deskaccel round 3: libnsfb's generic copy (plot/generic.c copy, the
+ * pan of fb_pan in frontends/framebuffer/gui.c) moves pixels within back;
+ * the Ciuki surface learns the translation to send DESK_SCROLL. */
+static nsfb_plotfn_copy_t *generic_copy;
+static bool ciuki_copy(nsfb_t *fb,nsfb_bbox_t *src,nsfb_bbox_t *dst)
+{
+    if(!generic_copy || !generic_copy(fb,src,dst))return false;
+    struct ciuki_browser_surface *s=fb->surface_priv;
+    if(s && src && dst) {
+        nsfb_bbox_t d={dst->x0,dst->y0+CIUKI_BROWSER_TOP,dst->x1,dst->y1+CIUKI_BROWSER_TOP};
+        ciuki_browser_scroll(s,d,dst->x0-src->x0,dst->y0-src->y0);
+    }
+    return true;
+}
 static void bind_surface(nsfb_t *fb,struct ciuki_browser_surface *s)
 {
     fb->width=s->current.info.width;
@@ -150,6 +164,7 @@ static void bind_surface(nsfb_t *fb,struct ciuki_browser_surface *s)
     fb->ptr=(uint8_t *)s->current.back+CIUKI_BROWSER_TOP*s->current.info.stride;
     fb->linelen=s->current.info.stride; fb->format=NSFB_FMT_XRGB8888;
     select_plotters(fb); fb->clip=(nsfb_bbox_t){0,0,fb->width,fb->height};
+    if(fb->plotter_fns && fb->plotter_fns->copy!=ciuki_copy) { generic_copy=fb->plotter_fns->copy;fb->plotter_fns->copy=ciuki_copy; }
 }
 static int initialise(nsfb_t *fb)
 {

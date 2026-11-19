@@ -401,7 +401,8 @@ uint32_t __attribute__((cdecl, used)) h1_api_enter(uint32_t slot, uint32_t *ret_
         unsigned text_arg = !w32_strcmp(n, "USER32!SetWindowTextA") || !w32_strcmp(n, "ADVAPI32!RegQueryValueExA") ||
                             !w32_strcmp(n, "ADVAPI32!RegSetValueExA") || !w32_strcmp(n, "ADVAPI32!RegOpenKeyExA") ||
                             !w32_strcmp(n, "ADVAPI32!RegCreateKeyExA") || !w32_strcmp(n, "KERNEL32!CreateFileA") ||
-                            !w32_strcmp(n, "KERNEL32!LoadLibraryA") || !w32_strcmp(n, "USER32!MessageBoxA") ? 2 : 0;
+                            !w32_strcmp(n, "KERNEL32!LoadLibraryA") || !w32_strcmp(n, "USER32!MessageBoxA") ? 2 :
+                            !w32_strcmp(n, "USER32!SetDlgItemTextA") ? 3 : 0;
         if (!w32_strcmp(n, "KERNEL32!CreateFileA") || !w32_strcmp(n, "KERNEL32!LoadLibraryA") || !w32_strcmp(n, "WINMM!mciSendStringA") ||
             !w32_strcmp(n, "KERNEL32!GetProcAddress"))
             text_arg = !w32_strcmp(n, "KERNEL32!GetProcAddress") ? 2 : 1;
@@ -699,8 +700,9 @@ static void key_event(uint32_t type, uint32_t code, uint32_t value, uint32_t ms)
  * and exports. This found the VISE engine's FindWindow loop (fx-q3vise). */
 static unsigned installer_waits;
 static int installer_stacks;
+static uint32_t stacks_after; /* "stacksafter=MS": only waits after MS since start (a late hang) */
 static void installer_stack(const char *what, uint32_t a, uint32_t b) {
-    if (!installer_stacks || installer_waits >= 120)
+    if (!installer_stacks || installer_waits >= (stacks_after ? 2000u : 120u) || now_ms() - start_ms < stacks_after)
         return;
     installer_waits++;
     host_print("GAME installer "); host_print(what); host_print(" a="); host_number(a); host_print(" b="); host_number(b);
@@ -936,6 +938,75 @@ static int32_t cd_control(uint32_t op, void *p, uint32_t n) {
         return -95; /* MEDIA_CD_READ_AUDIO: the drive reports no CD-DA reads */
     }
 }
+/* ---- named pipes (fx-inst-ikernel) -----------------------------------------
+ * Call 102 and close/dup/fcntl of a pipe descriptor (40..127, h1_npipe.c)
+ * go to the run's shared broker in the fixture services (kind 6), so the
+ * processes of one installer (its setup, RPCSS.EXE, a LocalServer32 engine)
+ * share the session's \\.\pipe namespace as on the image. Where the
+ * kernel would block the calling thread, the broker answers H1_NP_BLOCK and
+ * this thread retries with the ticket lock released: the process's other
+ * threads (RPC server threads, kernel32's overlapped workers) run meanwhile.
+ * WaitNamedPipe's deadline is kept here (the broker reports the effective
+ * timeout); a NOWAIT call is answered at once, as by the kernel. */
+#define NP_FD0 40
+#define NP_FDS 88
+#define NP_BLOCK (-1000)
+static uint8_t np_request[12 + sizeof(struct ciuki_npipe_args) + CIUKI_NPIPE_NAME_MAX + CIUKI_NPIPE_RING_MAX];
+static uint8_t np_reply[sizeof(struct ciuki_npipe_args) + CIUKI_NPIPE_RING_MAX];
+static uint32_t np_calls, np_retries;
+static int np_fd(uint32_t fd) { return fd >= NP_FD0 && fd < NP_FD0 + NP_FDS; }
+static int32_t npipe_gate(uint32_t call, uint32_t a, uint32_t b, uint32_t c) {
+    struct ciuki_npipe_args local = {0}, *args = &local;
+    if (call == CIUKI_SYS_NPIPE) {
+        if (!a) return -14;
+        args = (struct ciuki_npipe_args *)(uintptr_t)a;
+        if (args->version != CIUKI_NPIPE_VERSION || args->size != sizeof(*args)) return -22;
+    } else
+        local.fd = (int32_t)a;
+    uint32_t action = call == CIUKI_SYS_NPIPE ? args->action : 0;
+    int named = action == CIUKI_NPIPE_CREATE || action == CIUKI_NPIPE_OPEN || action == CIUKI_NPIPE_WAIT;
+    int write = action == CIUKI_NPIPE_WRITE, read = action == CIUKI_NPIPE_READ || action == CIUKI_NPIPE_PEEK;
+    if (named && (args->name_bytes > CIUKI_NPIPE_NAME_MAX || (args->name_bytes && !args->name))) return -22;
+    if ((write || read) && args->bytes > CIUKI_NPIPE_RING_MAX) {
+        if (write) return -22;
+        args->bytes = CIUKI_NPIPE_RING_MAX; /* a READ returns what one ring holds, as a short read */
+    }
+    if ((write || read) && args->bytes && !args->buffer) return -14;
+    uint32_t began = now_ms(), deadline = 0, pause = 1;
+    int timed = 0;
+    np_calls++;
+    for (;;) {
+        uint32_t n = 12;
+        put32(np_request, call); put32(np_request + 4, b); put32(np_request + 8, c);
+        w32_copy(np_request + n, args, sizeof(*args)); n += sizeof(*args);
+        if (named && args->name_bytes) { w32_copy(np_request + n, (const void *)(uintptr_t)args->name, args->name_bytes); n += args->name_bytes; }
+        if (write && args->bytes) { w32_copy(np_request + n, (const void *)(uintptr_t)args->buffer, args->bytes); n += args->bytes; }
+        uint32_t used = 0;
+        int32_t r = h1_installer_rpc(6, np_request, n, np_reply, sizeof(np_reply), &used);
+        if (r != NP_BLOCK) {
+            if (used < sizeof(*args)) return r < 0 ? r : -5;
+            if (call == CIUKI_SYS_NPIPE) {
+                struct ciuki_npipe_args *o = (struct ciuki_npipe_args *)(void *)np_reply;
+                uint32_t buffer = args->buffer, name = args->name;
+                *args = *o;
+                args->buffer = buffer; args->name = name; /* the reply never carries pointers */
+                if (!r && read && used > sizeof(*args))
+                    w32_copy((void *)(uintptr_t)buffer, np_reply + sizeof(*args), used - (uint32_t)sizeof(*args));
+            }
+            return r;
+        }
+        np_retries++;
+        if (action == CIUKI_NPIPE_WAIT) {
+            const struct ciuki_npipe_args *o = (const void *)np_reply;
+            if (!timed) { deadline = o->available; timed = 1; }
+            if (deadline != 0xffffffffu && now_ms() - began >= deadline)
+                return -110; /* ETIMEDOUT: no instance listened in time */
+        }
+        sleep_ms(pause);          /* the ticket lock is free meanwhile */
+        if (pause < 8 && now_ms() - began > 50) pause <<= 1;
+        thread_checkpoint();
+    }
+}
 int h1_game_syscall(uint32_t call, uint32_t a, uint32_t b, uint32_t c, uint32_t d, int32_t *out) {
 #ifdef H1_AUDIO
     extern int h1_audio_syscall(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, int32_t *);
@@ -943,6 +1014,13 @@ int h1_game_syscall(uint32_t call, uint32_t a, uint32_t b, uint32_t c, uint32_t 
         return 1;
 #endif
     (void)d;
+    /* fx-inst-ikernel: kernel32's named pipes (npipe.c, int 0x80 call 102)
+     * and the close/dup/fcntl of their descriptors. */
+    if (enabled && (call == CIUKI_SYS_NPIPE ||
+                    ((call == CIUKI_SYS_CLOSE || call == CIUKI_SYS_DUP || call == CIUKI_SYS_FCNTL) && np_fd(a)))) {
+        *out = npipe_gate(call, a, b, c);
+        return 1;
+    }
     if (!enabled || !cd_present)
         return 0;
     if (call == CIUKI_SYS_OPEN && a) {
@@ -991,6 +1069,8 @@ void h1_game_options(const char *text) {
     for (unsigned k = 0; watch && k < sizeof(api_args) - 1 && watch[k] > ' '; k++) api_args[k] = watch[k];
     if (after(text, "stacks=1"))
         installer_stacks = 1;
+    const char *late = after(text, "stacksafter=");
+    for (; late && *late >= '0' && *late <= '9'; late++) stacks_after = stacks_after * 10 + (uint32_t)(*late - '0');
     if (after(text, "stacks=all"))
         installer_stacks = stacks_every = 1; /* every message wait, not only long ones */
     const char *v = after(text, "defaults=");
@@ -1560,8 +1640,10 @@ static int32_t message(struct ciuki_w32_message_args *a) {
         if (a->action == W32_MSG_INPUT_IDLE) a->result = 1;
         return 0;
     }
-    if (a->action == W32_MSG_SELECT)
+    if (a->action == W32_MSG_SELECT) {
         yield_turn();
+        changed &= ~(a->bits ? a->bits : W32_QS_ALL);   /* the kernel: a peek reads the input it asks for */
+    }
     switch (a->action) {
     case W32_MSG_INPUT_IDLE:
         /* Game mode has one GUI queue. Accept yielding PeekMessage's
@@ -1618,6 +1700,8 @@ static int32_t message(struct ciuki_w32_message_args *a) {
         return 0;
     }
     case W32_MSG_MARK:
+        /* as the kernel (message.c): a class newly marked is new input */
+        changed |= a->bits & a->message.wparam & ~marked;
         marked = (marked & ~a->message.wparam) | (a->bits & a->message.wparam);
         a->result = 1;
         return 0;
@@ -1670,6 +1754,12 @@ static int game_raise(void *opaque, struct w32_exception *r, struct w32_context 
  * words) release the lock too. W32_S_THREAD_EXIT ends the Linux thread. */
 #define THREADS 32
 #define THREAD_HANDLE 0x6f000000u
+/* fx-inst-msi: a whole TEB (struct w32_teb, at most two pages): its
+ * CoreDebug buffers lie past the first page (offset 0x1018), and a Wine DLL's
+ * ERR/FIXME debugstr on a worker thread (MSI's script custom action thread)
+ * faulted in __wine_dbg_strdup with a one-page TEB. */
+#define H1_TEB_BYTES 8192u
+_Static_assert(sizeof(struct w32_teb) <= H1_TEB_BYTES, "H1 thread TEB");
 struct game_thread {
     volatile uint32_t state;   /* 0 free, 1 suspended, 2 running, 3 exited */
     volatile uint32_t suspend;
@@ -1793,18 +1883,18 @@ static int create_thread(struct ciuki_w32_thread *a) {
     if (t->state == 3) { /* reuse an exited thread's slot */
         for (unsigned h = 0; h < 256; h++) if (thread_handles[h] == i + 1) return (int)0xC000009Au;
         host.services.free(&host, t->stack, t->stack_bytes);
-        host.services.free(&host, t->teb, CIUKI_W32_TEB_SIZE);
+        host.services.free(&host, t->teb, H1_TEB_BYTES);
     }
     uint32_t bytes = a->stack_bytes > (1u << 20) ? (a->stack_bytes + 65535) & ~65535u : 1u << 20;
     w32_fill(t, 0, sizeof(*t));
     t->stack = host.services.alloc(&host, bytes);
     /* fx-inst-engines: a whole CiukiOS TEB (CIUKI_W32_TEB_SIZE, as the kernel maps it). The private extension
      * of struct w32_teb lies past 0x1000 (after the NT TEB); 4096 bytes left it outside the allocation. */
-    t->teb = host.services.alloc(&host, CIUKI_W32_TEB_SIZE);
+    t->teb = host.services.alloc(&host, H1_TEB_BYTES);
     if (!t->stack || !t->teb) return (int)0xC0000017u; /* STATUS_NO_MEMORY */
     t->stack_bytes = bytes; t->entry = a->entry; t->argument = a->argument; t->suspend = 1; t->state = 1;
     struct w32_teb *teb = t->teb;
-    w32_fill(teb, 0, CIUKI_W32_TEB_SIZE);
+    w32_fill(teb, 0, H1_TEB_BYTES);
     teb->Tib.ExceptionList = (void *)~(uintptr_t)0;
     teb->Tib.StackBase = t->stack + bytes;
     teb->Tib.StackLimit = t->stack;
@@ -1917,10 +2007,30 @@ static int thread_wait(struct ciuki_w32_wait_args *a, int32_t *status) {
         local += handle_thread(handles[i], 0) != 0;
     for (unsigned i = 1; i < THREADS; i++)
         workers += threads[i].state == 1 || threads[i].state == 2;
-    if (!local && !workers)
+    /* fx-inst-ikernel: MsgWaitForMultipleObjects(Ex) with handles (COM's
+     * single-threaded apartment waits so in CoWaitForMultipleHandles) also
+     * ends when the queue has what the wake mask asks for, as the kernel's
+     * wait does (src/kernel/proc/win32/wait.c): such a wait is polled here,
+     * never handed to the fixture service, which does not see this queue.
+     * Before, an STA waiting for an outgoing call never ran the incoming
+     * call its apartment window had been posted, and both processes hung. */
+    int messages = a->wake_mask && !other_thread(); /* the one queue is the main thread's */
+    if (!local && !workers && !messages)
         return 0; /* no other thread to wait for here: the fixture service waits, as before */
     uint32_t start = now_ms();
     for (;;) {
+        /* Without MWMO_INPUTAVAILABLE (reserved W32_WAIT_NEW_INPUT) only input
+         * that arrived since the queue was last read ends the wait
+         * (kernel wait_ready: w32_queue_changed); input a peek left in the
+         * queue does not, or CoWaitForMultipleHandles, which dispatches only
+         * COM calls, would spin on a pending paint forever. */
+        uint32_t input = (queue_count || quit_pending ? W32_QS_POSTMESSAGE : 0) | marked;
+        for (uint32_t k = 0; k < queue_count; k++) input |= queue_bits[k];
+        if (messages && (a->reserved & W32_WAIT_NEW_INPUT ? input & changed & a->wake_mask
+                                                          : queue_count || quit_pending || (marked & a->wake_mask))) {
+            a->result = a->count; a->error = 0; *status = 0;   /* WAIT_OBJECT_0 + count: input */
+            return 1;
+        }
         if (local) {
             uint32_t done = 0, first = ~0u;
             for (uint32_t i = 0; i < a->count; i++) {
@@ -1949,6 +2059,25 @@ static int thread_wait(struct ciuki_w32_wait_args *a, int32_t *status) {
         }
         sleep_ms(1);
     }
+}
+/* The committed stack range holding ADDRESS: this thread's and every live
+ * thread's (VirtualQuery of a stack page, h1_services.c memory()). */
+int h1_game_stack_query(uint32_t address, uint32_t *base, uint32_t *bytes) {
+    if (!enabled)
+        return 0;
+    for (unsigned i = 0; i < THREADS; i++) {
+        if (threads[i].state != 1 && threads[i].state != 2)
+            continue;
+        const struct w32_teb *teb = threads[i].teb;
+        if (!teb)
+            continue;
+        uint32_t low = (uint32_t)(uintptr_t)teb->Tib.StackLimit, high = (uint32_t)(uintptr_t)teb->Tib.StackBase;
+        if (low && high > low && address >= low && address < high) {
+            *base = low & ~4095u; *bytes = (high - (low & ~4095u) + 4095u) & ~4095u;
+            return 1;
+        }
+    }
+    return 0;
 }
 static void threads_start(void) {
     uint16_t selector;
@@ -1984,6 +2113,15 @@ int h1_game_kernel(void *record, uint32_t size, int32_t *status) {
         last_activity = now_ms();
     if (h->operation == W32_SERVICE && size == sizeof(struct ciuki_w32_service_args)) {
         struct ciuki_w32_service_args *a = record;
+        /* fx-wormsauto: USER polls its session notifications (shell, fonts)
+         * at every message pump (session.c); H1 has none to give. Answered
+         * here, the poll no longer prints a KERNEL ENOSYS record per pump,
+         * which filled the run's log budget within seconds and cut the
+         * dialogs and default presses of a GUI installer from the record. */
+        if (a->action == W32_SVC_SESSION && a->service == W32_SERVICE_W32SRV) {
+            a->result = 0; a->pid = 0; a->error = 0; *status = 0;
+            return 1;
+        }
         if (a->action != W32_SVC_CONNECT || a->service != W32_SERVICE_DESKTOP)
             return 0;
         a->endpoint = DESKTOP_FD; a->result = 1; a->error = 0; *status = 0;
@@ -2188,6 +2326,8 @@ void h1_game_report(void) {
     host_print(" last_checksum="); hex(checksum);
     host_print(" lease="); host_number(lease_w); host_print("x"); host_number(lease_h); host_print("x"); host_number(lease_bpp);
     host_print(" launches="); host_number(launches);
+    host_print(" pipe_calls="); host_number(np_calls);
+    host_print(" pipe_retries="); host_number(np_retries);
     host_print("\n");
     (void)frame_sum;
     api_report();

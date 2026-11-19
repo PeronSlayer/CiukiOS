@@ -493,7 +493,8 @@ static int gate_folder_list(void *ctx,const char *path,unsigned flags,fm_emit em
     return emit(atomic_load(&gate_folder_release) ? "External.txt" : "Original.txt",&meta,arg);
 }
 static int gate_folder_stat(void *ctx,const char *path,struct fm_meta *meta)
-{ (void)ctx; if (!strcmp(path,"/RECYCLED/INFO2")) return -ENOENT; assert(!strcmp(path,DESK_FOLDER)); *meta=(struct fm_meta){.type=FM_DIR}; return 0; }   /* G2: the Recycle Bin icon's poll */
+{ (void)ctx; if (!strcmp(path,"/RECYCLED/INFO2")) return -ENOENT; if (!strcmp(path,"/system/settings/files.undo")) return -ENOENT;   /* Files undo journal probe: absent in the gate model */
+    assert(!strcmp(path,DESK_FOLDER)); *meta=(struct fm_meta){.type=FM_DIR}; return 0; }   /* G2: the Recycle Bin icon's poll */
 static void gate_folder_poll(void)
 {
     static struct desktop d; const struct desk_ops ops={0};

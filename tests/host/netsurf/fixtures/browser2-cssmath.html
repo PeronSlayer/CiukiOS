@@ -1,0 +1,41 @@
+<!doctype html>
+<title>fx-browser2 cssmath</title>
+<!-- fx-browser2-cssmath fixture: CSS Values 4 math functions and CSS
+     Logical Properties 1 shorthands.  Each bar has one colour; the test
+     measures its width and height in the rendered frame. -->
+<style>
+html, body { margin: 0; padding: 0; background: #ffffff; font-size: 10px; }
+div { height: 10px; }
+:root { --pad: 12px; --page-pad: clamp(20px, 4vw, 64px); }
+#a { background: #ff0000; width: min(100% - 2 * 20px, 300px); }
+#b { background: #00ff00; width: calc(50% + 10px); }
+#c { background: #0000ff; width: 1px; padding-left: clamp(10px, 5vw, 40px); }
+#d { background: #ffff00; width: 30px; height: calc(2em + 4px); }
+#e { background: #ff00ff; width: max(20px, 10vw); }
+#f { background: #00ffff; width: calc(min(50%, 200px) + clamp(1px, 2px, 3px)); }
+#g { background: #800000; width: 77px; width: calc(10px * 10px); }
+#h { background: #008000; width: 66px; width: calc(10px / 0); }
+#i { background: #000080; width: calc(var(--pad) * 10); }
+#j { background: #808000; width: 100px; margin-inline: auto; }
+#k { background: #800080; width: 10px; padding-inline: 5px 15px; padding-block: 2px 3px; }
+#l { background: #008080; width: 40px; height: 10vh; }
+#m { background: #c00000; width: min(100% - var(--page-pad) * 2, 900px); margin-inline: auto; }
+#n { background: #00c000; width: calc((100% - 48px) / 3); }
+#o { font-size: clamp(5px, 1px + 1.5vw, 50px); }
+#o div { background: #0000c0; width: 10em; height: 1em; }
+#p { background: #c0c000; width: CALC( 3 * 7px + 1in ); }
+#q { display: flex; column-gap: calc(5% + 2px); height: 10px; }
+#q div { background: #c000c0; width: 50px; }
+/* Plain-length references: a math function must lay out exactly like the
+   plain length it evaluates to. */
+#rc { background: #400000; width: 5vw; }
+#re { background: #004000; width: 10vw; }
+#rd { background: #000040; width: 30px; height: 2em; }
+#rm { background: #404000; width: 4vw; }
+</style>
+<div id="a"></div><div id="b"></div><div id="c"></div><div id="d"></div>
+<div id="e"></div><div id="f"></div><div id="g"></div><div id="h"></div>
+<div id="i"></div><div id="j"></div><div id="k"></div><div id="l"></div>
+<div id="m"></div><div id="n"></div><div id="o"><div></div></div>
+<div id="p"></div><div id="q"><div></div><div></div></div>
+<div id="rc"></div><div id="re"></div><div id="rd"></div><div id="rm"></div>

@@ -77,6 +77,11 @@ int w16ui_kernel_export(struct w16ui *c,const struct w16ui_export *e,const uint3
     const char *name=e->name;
     if(eq(name,"lstrcpy") || eq(name,"lstrcat") || eq(name,"lstrcpyn")) {
         int bounded=eq(name,"lstrcpyn");
+        /* fx-inst-win16: a null (selector 0) destination or source: Wine 10.0 dlls/krnl386.exe16/kernel.c
+         * lstrcpy16/lstrcat16/lstrcpyn16 call KERNEL32 lstrcpyA/lstrcatA/lstrcpynA, which catch the access
+         * violation and return NULL, so the Win16 call answers 0 (ACME's SETUP passes a NULL source here
+         * when a PowerPoint profile string is absent). */
+        if(!(a[0]>>16) || !(a[1]>>16)){*out=0;return 1;}
         uint32_t n=0,offset=0,capacity=bounded?a[2]:65536u-(a[0]&65535);
         if(!capacity){*out=a[0];return 1;}
         const char *input=0;

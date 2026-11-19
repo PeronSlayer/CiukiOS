@@ -1256,7 +1256,13 @@ struct ciuki_security_link {
 #pragma pack(push, 4)
 
 /* F2-41: read-only, fixed copied device inventory (device-manager.md). */
-#define CIUKI_DEVICES_VERSION 2u
+/* fx-aboutui: version 3 appends the processor's CPUID identity (signature, brand index, cache sizes) and the
+ * build number (the commit count of the built source, 0 when unknown) after leases[]; every earlier offset is
+ * unchanged. */
+#define CIUKI_DEVICES_VERSION 3u
+#define CIUKI_CPU_CACHE_NONE 0u      /* cpu_cache_source: the processor reported no cache size */
+#define CIUKI_CPU_CACHE_LEAF2 1u     /* Intel CPUID function 2 descriptors (AP-485 table 3-7) */
+#define CIUKI_CPU_CACHE_EXT 2u       /* extended functions 8000_0005h/8000_0006h (AMD pub. 20734) */
 #define CIUKI_DEVICE_ACCELERATOR_ID 0x30010u
 #define CIUKI_DEVICES_MAX 64u
 #define CIUKI_DEVICE_RESOURCES 8u
@@ -1356,6 +1362,15 @@ struct ciuki_devices_info {
     struct ciuki_device_record devices[64];
     struct ciuki_driver_record drivers[16];
     struct ciuki_device_lease leases[64];
+    uint32_t cpu_signature;
+    uint32_t cpu_brand_index;
+    uint32_t cpu_extended_max;
+    uint32_t cpu_cache_source;
+    uint32_t cpu_cache_l1d_kb;
+    uint32_t cpu_cache_l1i_kb;
+    uint32_t cpu_cache_l2_kb;
+    uint32_t cpu_cache_l3_kb;
+    uint32_t build_number;
 };
 
 /* fx-lowres: read-only call 76, exact size; header version/size on input.
@@ -3999,6 +4014,26 @@ enum { CIUKI_ACCEL_QUERY, CIUKI_ACCEL_COPY, CIUKI_ACCEL_FILL,
 /* Revocable offscreen cache epoch. Offscreen COPY/WRITE background and VIDEO
  * target reserved[0] must equal this value; other reserved words stay zero. */
 #define CIUKI_ACCEL_CACHE_EPOCH 14u
+/* fx-deskaccel: wait for the start of the next vertical blank as the
+ * display's DDX does (xf86-video-savage savage_regs.h VerticalRetraceWait),
+ * so a following engine copy starts at the top of the refresh. Returns the
+ * microseconds waited (>= 0); -EOPNOTSUPP when the driver has no such wait.
+ * No rectangle or colour; generation as for every DISPLAY_ACCEL request. */
+#define CIUKI_ACCEL_VBLANK 15u
+/* fx-deskaccel round 3: page flip. rect.dst_y is the first row of the page
+ * the display shows next: 0 (the visible frame) or a page wholly inside the
+ * engine-only rows (CIUKI_ACCEL_OFFSCREEN), aligned as the driver requires
+ * (Savage: 32 rows); rect.dst_x 0, rect.width and rect.height the screen's;
+ * background the cache epoch for an engine-only page. The driver finishes
+ * the engine's queued work, programs the display start address as its DDX's
+ * AdjustFrame does (xf86-video-savage 2.3.9 SavageDoAdjustFrame) and waits
+ * for the start of the next vertical retrace (the DGA flip order of
+ * xf86-video-i810 1.7.4 I810_SetViewport): on return the page is shown and
+ * the previous one is no longer scanned. Returns the microseconds waited;
+ * -EOPNOTSUPP without a flip-capable driver; -EINVAL for another row. The
+ * kernel shows row 0 again when the desktop's grant closes, a 3D client
+ * takes the engine or the off-screen rows, and on an engine fault or stop. */
+#define CIUKI_ACCEL_FLIP 16u
 #define CIUKI_BATCH_VERSION 1u
 #define CIUKI_BATCH_MAGIC 826426435u
 #define CIUKI_BATCH_MAX_BYTES 1048576u
@@ -4314,7 +4349,9 @@ _Static_assert(sizeof(struct ciuki_pointer_track)==60,"pointer track size");
  * secure attention, a revoke and the holder's exit disarm in the kernel.
  * The desktop calls ROUTE on its input grant: flags ARM with its pointer
  * state arms (refused unless the holder owns the active lease and the
- * console is the session's), flags 0 disarms; both return the kernel's
+ * console is the session's; -EAGAIN while the desktop's own input queue
+ * still holds a button transition or resync it has not read: read it and
+ * ask again), flags 0 disarms; both return the kernel's
  * current position, remainders, buttons and counters, ARM set while armed.
  * The holder reads its records with CIUKI_SYS_INPUT_READ on
  * CIUKI_INPUT_LEASE_FD: MOTION code 1 the raw delta (DirectInput), MOTION
@@ -5082,7 +5119,7 @@ _Static_assert(__builtin_offsetof(struct ciuki_device_lease, state) == 36, "ciuk
 _Static_assert(__builtin_offsetof(struct ciuki_device_lease, generation) == 40, "ciuki_device_lease.generation offset");
 _Static_assert(__builtin_offsetof(struct ciuki_device_lease, start) == 44, "ciuki_device_lease.start offset");
 _Static_assert(__builtin_offsetof(struct ciuki_device_lease, end) == 52, "ciuki_device_lease.end offset");
-_Static_assert(sizeof(struct ciuki_devices_info) == 38536, "ciuki_devices_info size");
+_Static_assert(sizeof(struct ciuki_devices_info) == 38572, "ciuki_devices_info size");
 _Static_assert(_Alignof(struct ciuki_devices_info) == 4, "ciuki_devices_info alignment");
 _Static_assert(__builtin_offsetof(struct ciuki_devices_info, version) == 0, "ciuki_devices_info.version offset");
 _Static_assert(__builtin_offsetof(struct ciuki_devices_info, size) == 4, "ciuki_devices_info.size offset");
@@ -5103,6 +5140,15 @@ _Static_assert(__builtin_offsetof(struct ciuki_devices_info, boot_options) == 13
 _Static_assert(__builtin_offsetof(struct ciuki_devices_info, devices) == 264, "ciuki_devices_info.devices offset");
 _Static_assert(__builtin_offsetof(struct ciuki_devices_info, drivers) == 32520, "ciuki_devices_info.drivers offset");
 _Static_assert(__builtin_offsetof(struct ciuki_devices_info, leases) == 34696, "ciuki_devices_info.leases offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, cpu_signature) == 38536, "ciuki_devices_info.cpu_signature offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, cpu_brand_index) == 38540, "ciuki_devices_info.cpu_brand_index offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, cpu_extended_max) == 38544, "ciuki_devices_info.cpu_extended_max offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, cpu_cache_source) == 38548, "ciuki_devices_info.cpu_cache_source offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, cpu_cache_l1d_kb) == 38552, "ciuki_devices_info.cpu_cache_l1d_kb offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, cpu_cache_l1i_kb) == 38556, "ciuki_devices_info.cpu_cache_l1i_kb offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, cpu_cache_l2_kb) == 38560, "ciuki_devices_info.cpu_cache_l2_kb offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, cpu_cache_l3_kb) == 38564, "ciuki_devices_info.cpu_cache_l3_kb offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, build_number) == 38568, "ciuki_devices_info.build_number offset");
 
 /* f5-03a: frozen i386 Win32 records (2026-10-14). */
 #define CIUKI_W32_VERSION 0x1u

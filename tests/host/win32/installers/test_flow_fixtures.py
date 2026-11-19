@@ -173,6 +173,29 @@ class CabinetWriterTests(unittest.TestCase):
 _H1_PROGRAM = None
 
 
+def wsh_rows():
+    """fx-inst-msi: the ActiveScript engines and Scripting runtime the image
+    stages as fixed-base builtins after the reused set (scripts/win32/wsh.py
+    stage), when their cached build passed its import gate: Windows
+    Installer script custom actions and setup scripts create them by CLSID."""
+    from scripts.win32 import census, upper_dlls
+    folder = ROOT / 'build/win32/wsh'
+    try:
+        imports = json.loads((folder / 'imports.json').read_text())
+        if not json.loads((folder / 'build.json').read_text())['import_gate']:
+            return []
+    except (OSError, ValueError, KeyError):
+        return []
+    rows = []
+    for name in ('jscript.dll', 'vbscript.dll', 'scrrun.dll', 'wshom.ocx'):
+        path = folder / 'pe' / name
+        if not path.is_file() or upper_dlls.sha(path) != imports.get(name, {}).get('sha256'):
+            return []
+        pe = census.PE(path.read_bytes())
+        rows.append((name, str(path), upper_dlls.sha(path), pe.base, pe.size, upper_dlls.pe_version(path.read_bytes())))
+    return rows
+
+
 def h1_program(fixtures, test=None):
     """The H1 installer adapter (upper_h1.c + h1_services.c over the core
     outputs and the qualified reused PEs), built once per process. With a
@@ -199,7 +222,7 @@ def h1_program(fixtures, test=None):
                   'extra_flags': ['-DH1_INSTALLERS', '-DH1_CABLZX', '-I' + str(HERE), '-DMSPACK_NO_DEFAULT_SYSTEM',
                                   '-DSIZEOF_OFF_T=8', '-I' + str(core / 'lz32/compat'), '-I' + str(core / 'lz32/mspack'),
                                   '-Wno-unused-parameter', '-Wno-sign-compare']}
-        program, _ = upper.build_h1(directory, reused, **extras)
+        program, _ = upper.build_h1(directory, reused, extra_rows=wsh_rows(), **extras)
         (directory / 'upper_table.h').write_text(upper.upper_fixture.table_header(
             [('cabinet.dll', upper.RECORD['dlls']['cabinet.dll']['base'])]))
         arrays = {'cab_source': (fixtures / 'fixture.cab').read_bytes(),

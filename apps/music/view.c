@@ -202,9 +202,13 @@ void music_event(struct du_ui *u, const struct du_event *e, void *ctx)
         case M_PREV: music_send(a,MUSIC_PREV,NULL,0); break;
         case M_NEXT: music_send(a,MUSIC_NEXT,NULL,0); break;
         case M_ABOUT:
+            if (du_about(u,_("Music Player"),_("WAV PCM, MP3 and Ogg Vorbis. Code: MIT.\nminimp3: CC0. stb_vorbis: MIT.")))
+            {
             du_message(u,M_ABOUT,_("About Music Player"),_("CiukiOS Music Player - Classic computing, one woof at a time.\n"
                        "WAV PCM, MP3 (minimp3, CC0), Ogg Vorbis (stb_vorbis, MIT).\nSpace: play/pause; S: stop; arrows: seek 5 seconds.\n"
-                       "PgUp/PgDn: track; Ctrl+O: open; Ctrl+S: save playlist."),DU_DLG_ICON_INFO,NULL,0,0,0); break;
+                       "PgUp/PgDn: track; Ctrl+O: open; Ctrl+S: save playlist."),DU_DLG_ICON_INFO,NULL,0,0,0);
+            }
+            break;
         default: return;
         }
         u->focus=-1;

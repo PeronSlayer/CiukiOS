@@ -107,16 +107,28 @@ bool __wrap_nsfb_event(nsfb_t *fb,nsfb_event_t *e,int timeout)
             struct ciuki_navigation record;assert(!ciuki_navigation_read(profile_path,arguments[i],&record));
             assert(record.post && !strcmp(record.post,"dog=Ciuki"));ciuki_navigation_free(&record);
         }
-        /* An unknown name opens a new window that carries the name; a script
-         * without a click is blocked first, as for _blank. */
-        assert(nsurl_create("https://target.example/new",&url)==NSERROR_OK);
+        /* An unknown name opens a new tab of this window that carries the name (fx-browser2-ui round 3: a link
+         * to a new window is a tab); no browser window process is started. */
+        assert(nsurl_create("about:blank",&url)==NSERROR_OK);
         ciuki_chrome_activation(true);
         assert(browser_window_find_target(bw,"helpwin",BROWSER_MOUSE_CLICK_1)==bw);
         assert(browser_window_navigate(bw,url,NULL,BW_NAVIGATE_HISTORY,NULL,NULL,NULL)==NSERROR_OK);nsurl_unref(url);
         ciuki_chrome_activation(false);
+        assert(!sent && tabs.count==2 && tabs.active==1);
+        {
+            const char *tab_name=NULL;assert(browser_window_get_name(tabs.tab[1].handle,&tab_name)==NSERROR_OK && tab_name && !strcmp(tab_name,"helpwin"));
+        }
+        tab_close(1);assert(tabs.count==1 && window_list->bw==bw);
+        /* A window.open() that asks for a pop-up window (features) starts a browser window that carries the name
+         * and the script flag. */
+        assert(nsurl_create("https://target.example/new",&url)==NSERROR_OK);
+        ciuki_chrome_activation(true);
+        char popup_handle[17];
+        assert(ciuki_chrome_script_open_features(url,"","helpwin","width=300,height=200",popup_handle)==2);nsurl_unref(url);
+        ciuki_chrome_activation(false);
         assert(sent==1 && !strncmp(sent_address,"about:ciuki-window/",19));
         struct ciuki_navigation record;assert(!ciuki_navigation_read(profile_path,sent_address+19,&record));
-        assert(!strcmp(record.name,"helpwin") && ciuki_window_handle_valid(record.handle) && !record.script);
+        assert(!strcmp(record.name,"helpwin") && ciuki_window_handle_valid(record.handle) && record.script && !strcmp(record.handle,popup_handle));
         ciuki_navigation_free(&record);launch_done();
         /* window.open(url, "reports") from a click: a WindowProxy whose
          * closed, name, location and focus act on the other process; close()
@@ -136,6 +148,12 @@ bool __wrap_nsfb_event(nsfb_t *fb,nsfb_event_t *e,int timeout)
         click(page,bw,"open-script");assert(sent==2 && !strcmp(title(bw),"script window"));
         assert(!ciuki_navigation_read(profile_path,sent_address+19,&record) && record.script && !strcmp(record.name,"tool"));
         char script_handle[17];strcpy(script_handle,record.handle);ciuki_navigation_free(&record);launch_done();
+        /* fx-browser2-ui round 3, through the real script engine: window.open() without pop-up features is a tab of this
+         * window, and its WindowProxy answers for it; with noopener the tab opens and the script gets null. */
+        click(page,bw,"open-tab");assert(!strcmp(title(bw),"tab jstab open") && tabs.count==2 && tabs.active==1 && tabs.tab[1].script && sent==2);
+        tab_close(1);assert(tabs.count==1 && tabs.active==0 && window_list->bw==bw);
+        click(page,bw,"open-quiet");assert(!strcmp(title(bw),"quiet null") && tabs.count==2 && sent==2);
+        tab_close(1);assert(tabs.count==1 && window_list->bw==bw);
         /* Without a click the same open is blocked and returns null. */
         assert(ciuki_chrome_script_open_named(html->base_url,"/later","later",script_handle)==0 && blocked_window.url);
         /* window.name and _self target this window itself. */

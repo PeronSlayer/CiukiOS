@@ -1,0 +1,1818 @@
+fx-browser2-js, part 2 (CiukiOS, 2026-11-18): fetch(), URL and URLSearchParams.
+
+The prelude (web.js) gains the WHATWG URL Standard objects (URL, URLSearchParams)
+and the Fetch Standard objects (Headers, Request, Response, fetch) in place of
+the rejecting fetch stub. The network side is frontends/framebuffer/ciuki/js_fetch.c
+(http(s), GET and POST, same origin, cookies and Internet Options from the common
+fetcher); web.inc exposes it to the prelude as fetch, fetchAbort and fetchHandler,
+and Window.bnd cancels a window's requests when the window closes down.
+
+Also here: the UI Events constructors (UIEvent, FocusEvent, InputEvent, KeyboardEvent,
+MouseEvent, WheelEvent, PointerEvent), URL-Standard Location getters (the binding returned
+protocol without the colon and the port with one), element scroll geometry (clientWidth,
+scrollWidth, scrollLeft/Top and the setters, scrollTo/scrollBy on elements), and
+js_fire_ui_event(): the wheel event (html_scroll_at_point) and the element scroll event
+(html_overflow_scroll_callback), which NetSurf's DOM layer did not dispatch.
+EventTarget.bnd: the listener search of addEventListener/removeEventListener indexed the
+callback (stack offset -1) instead of the listeners array (-2) and compared the flags with the
+candidate array (-1/-3 instead of -2/-4): a second listener of the same type replaced the
+first, removeEventListener never removed one, and a duplicate was never detected. addEventListener in the prelude
+accepts the options dictionary the generated binding rejects (once, signal, capture; passive
+has no effect).
+dukky.c: dukky_shuffle_array deleted the slot after the last one, so removing the last
+listener of an event type (the common case) left it registered.
+ES module graphs: duk_qjs.c gains a module loader fed with fetched sources (duk_qjs_module_define,
+duk_qjs_module_missing); js_exec_module hands a module whose imports are missing to the prelude, which
+fetches them (fetch(), same origin) and runs it again. html/script.c passes the document URL as the name
+of an inline module so its relative imports resolve.
+
+
+Round 3 (2026-11-19): cross-origin fetch per the Fetch standard's CORS protocol (mode cors/no-cors/same-origin, credentials
+omit/same-origin/include, preflight with Access-Control-Request-*, bounded preflight cache, CORS check, filtered response
+headers, opaque responses; js_fetch.c, X-Ciuki-Credentials/X-Ciuki-Method private lines in fetch_ciuki.c, OPTIONS in net.c);
+localStorage persisted per origin in <profile>/LocalStorage (js_storage.c, 5 MiB quota of the HTML standard with
+QuotaExceededError, streamed saves and loads so no second copy of the store exists in the JS heap, refusal with the quota error
+when the JS memory ledger cannot hold a value, other windows of the origin see a write through the file stamp); import maps
+(imports, trailing-slash prefixes, scopes) and dynamic import() through duk_qjs.c's module hooks and the prelude (the graph
+is fetched with fetch() first); the window as an event target (the generated Window binding only wired load: window
+listeners are kept in the prelude and relayed from the document, after the document's own listeners); the page's scroll
+event ("winscroll" from js_fire_ui_event); innerWidth/outerWidth and media queries include the vertical scroll bar.
+--- a/netsurf/content/handlers/javascript/duktape/web.inc
++++ b/netsurf/content/handlers/javascript/duktape/web.inc
+@@ -24,7 +24,13 @@
+ #include "duktape/private.h"
+ #include <stdlib.h>
+ #include <unistd.h>
++#include <limits.h>
+ #include <string.h>
++#include "frontends/framebuffer/ciuki/js_fetch.h"
++#include "frontends/framebuffer/ciuki/css_gap.h"
++#include "frontends/framebuffer/ciuki/budget.h"
++#include "frontends/framebuffer/ciuki/js_storage.h"
++#include "frontends/framebuffer/ciuki/js_memory.h"
+ 
+ static window_private_t *web_window(duk_context *ctx)
+ {
+@@ -50,13 +56,15 @@
+ 	}
+ }
+ 
+-/* [innerWidth, innerHeight, scrollX, scrollY, documentWidth, documentHeight] */
++/* [layoutWidth, layoutHeight, scrollX, scrollY, documentWidth, documentHeight, scrollbarWidth]: innerWidth is the layout width
++ * plus the vertical scroll bar that a top-level window always has (CSSOM View: the viewport includes its scroll bars) */
+ static duk_ret_t web_view(duk_context *ctx)
+ {
+ 	window_private_t *w = web_window(ctx);
+-	int width = 0, height = 0, sx = 0, sy = 0, cw = 0, ch = 0;
++	int width = 0, height = 0, sx = 0, sy = 0, cw = 0, ch = 0, bar = 0;
+ 	if (w != NULL && w->win != NULL) {
+ 		(void) browser_window_get_dimensions(w->win, &width, &height);
++		bar = w->win->parent == NULL ? CIUKI_SCROLLBAR_PX : 0;
+ 		web_scroll(w->win, &sx, &sy);
+ 		(void) browser_window_get_extents(w->win, true, &cw, &ch);
+ 	}
+@@ -67,6 +75,7 @@
+ 	duk_push_int(ctx, sy);     duk_put_prop_index(ctx, -2, 3);
+ 	duk_push_int(ctx, cw);     duk_put_prop_index(ctx, -2, 4);
+ 	duk_push_int(ctx, ch);     duk_put_prop_index(ctx, -2, 5);
++	duk_push_int(ctx, bar);    duk_put_prop_index(ctx, -2, 6);
+ 	return 1;
+ }
+ 
+@@ -143,6 +152,449 @@
+ 	return 1;
+ }
+ 
++/* box(node[, left, top]): [clientWidth, clientHeight, scrollWidth, scrollHeight, scrollLeft, scrollTop] of the
++ * element's box (CSSOM View, Element scrolling members), or null without a box. With left/top (numbers, either
++ * may be undefined) the scroll position is set first: the box's own scrollbars clamp it and report the move
++ * through html_overflow_scroll_callback, which fires the scroll event. */
++static duk_ret_t web_box(duk_context *ctx)
++{
++	node_private_t *np;
++	struct box *box;
++	int cw, ch, sw, sh, sl = 0, st = 0;
++	duk_get_prop_string(ctx, 0, PRIVATE_MAGIC);
++	np = duk_get_pointer(ctx, -1);
++	duk_pop(ctx);
++	if (np == NULL || np->node == NULL || (box = box_for_node(np->node)) == NULL) {
++		duk_push_null(ctx);
++		return 1;
++	}
++	if (!duk_is_undefined(ctx, 1) && box->scroll_x != NULL)
++		scrollbar_set(box->scroll_x, duk_get_int(ctx, 1), false);
++	if (!duk_is_undefined(ctx, 2) && box->scroll_y != NULL)
++		scrollbar_set(box->scroll_y, duk_get_int(ctx, 2), false);
++	cw = box->padding[LEFT] + box->width + box->padding[RIGHT];
++	ch = box->padding[TOP] + box->height + box->padding[BOTTOM];
++	sw = (box->descendant_x1 > cw ? box->descendant_x1 : cw) - (box->descendant_x0 < 0 ? box->descendant_x0 : 0);
++	sh = (box->descendant_y1 > ch ? box->descendant_y1 : ch) - (box->descendant_y0 < 0 ? box->descendant_y0 : 0);
++	if (box->scroll_x != NULL) sl = scrollbar_get_offset(box->scroll_x);
++	if (box->scroll_y != NULL) st = scrollbar_get_offset(box->scroll_y);
++	duk_push_array(ctx);
++	duk_push_int(ctx, cw); duk_put_prop_index(ctx, -2, 0);
++	duk_push_int(ctx, ch); duk_put_prop_index(ctx, -2, 1);
++	duk_push_int(ctx, sw); duk_put_prop_index(ctx, -2, 2);
++	duk_push_int(ctx, sh); duk_put_prop_index(ctx, -2, 3);
++	duk_push_int(ctx, sl); duk_put_prop_index(ctx, -2, 4);
++	duk_push_int(ctx, st); duk_put_prop_index(ctx, -2, 5);
++	return 1;
++}
++
++/* ---- computed(node, name): the computed or used value of a property of an element's box, as a string -----------------
++ * CSSOM, getComputedStyle(): the generated binding has no body for it (it returned undefined).  A table of the properties
++ * pages read: display, position, visibility, opacity, colours, font-size and weight, the used size, margin, padding and border
++ * widths, the gaps, overflow, z-index and text-align.  Unknown names and elements without a box give undefined (the prelude
++ * answers ""). */
++static const char *web_display_name(uint8_t d)
++{
++	switch (d) {
++	case CSS_DISPLAY_INLINE: return "inline";
++	case CSS_DISPLAY_BLOCK: return "block";
++	case CSS_DISPLAY_LIST_ITEM: return "list-item";
++	case CSS_DISPLAY_INLINE_BLOCK: return "inline-block";
++	case CSS_DISPLAY_TABLE: return "table";
++	case CSS_DISPLAY_INLINE_TABLE: return "inline-table";
++	case CSS_DISPLAY_TABLE_ROW: return "table-row";
++	case CSS_DISPLAY_TABLE_CELL: return "table-cell";
++	case CSS_DISPLAY_NONE: return "none";
++	case CSS_DISPLAY_FLEX: return "flex";
++	case CSS_DISPLAY_INLINE_FLEX: return "inline-flex";
++	case CSS_DISPLAY_GRID: return "grid";
++	case CSS_DISPLAY_INLINE_GRID: return "inline-grid";
++	case CSS_DISPLAY_CONTENTS: return "contents";
++	default: return "block";
++	}
++}
++
++static const char *web_overflow_name(uint8_t o)
++{
++	switch (o) {
++	case CSS_OVERFLOW_HIDDEN: return "hidden";
++	case CSS_OVERFLOW_SCROLL: return "scroll";
++	case CSS_OVERFLOW_AUTO: return "auto";
++	default: return "visible";
++	}
++}
++
++static void web_px(char *out, size_t size, double v)
++{
++	char *dot;
++	snprintf(out, size, "%.4f", v);
++	if ((dot = strchr(out, '.')) != NULL) {
++		size_t n = strlen(out);
++		while (n > 0 && out[n - 1] == '0')
++			out[--n] = 0;
++		if (n > 0 && out[n - 1] == '.')
++			out[--n] = 0;
++	}
++	strncat(out, "px", size - strlen(out) - 1);
++}
++
++static void web_colour(char *out, size_t size, css_color c)
++{
++	unsigned a = (c >> 24) & 0xff, r = (c >> 16) & 0xff, g = (c >> 8) & 0xff, b = c & 0xff;
++	if (a == 0xff)
++		snprintf(out, size, "rgb(%u, %u, %u)", r, g, b);
++	else
++		snprintf(out, size, "rgba(%u, %u, %u, %g)", r, g, b, (double) ((a * 100 + 127) / 255) / 100.0);
++}
++
++static duk_ret_t web_computed(duk_context *ctx)
++{
++	window_private_t *w = web_window(ctx);
++	node_private_t *np;
++	struct box *box;
++	const css_computed_style *style;
++	const char *name = duk_get_string(ctx, 1);
++	char text[64];
++	css_fixed len = 0;
++	css_unit unit = CSS_UNIT_PX;
++	const html_content *html;
++
++	duk_get_prop_string(ctx, 0, PRIVATE_MAGIC);
++	np = duk_get_pointer(ctx, -1);
++	duk_pop(ctx);
++	if (w == NULL || w->htmlc == NULL || name == NULL || np == NULL || np->node == NULL ||
++			(box = box_for_node(np->node)) == NULL)
++		return 0;
++	html = w->htmlc;
++	style = box->style;
++	text[0] = 0;
++	if (!strcmp(name, "width")) web_px(text, sizeof(text), box->width);
++	else if (!strcmp(name, "height")) web_px(text, sizeof(text), box->height);
++	else if (!strcmp(name, "padding-top")) web_px(text, sizeof(text), box->padding[TOP]);
++	else if (!strcmp(name, "padding-right")) web_px(text, sizeof(text), box->padding[RIGHT]);
++	else if (!strcmp(name, "padding-bottom")) web_px(text, sizeof(text), box->padding[BOTTOM]);
++	else if (!strcmp(name, "padding-left")) web_px(text, sizeof(text), box->padding[LEFT]);
++	else if (!strcmp(name, "margin-top")) web_px(text, sizeof(text), box->margin[TOP] == INT_MIN ? 0 : box->margin[TOP]);
++	else if (!strcmp(name, "margin-right")) web_px(text, sizeof(text), box->margin[RIGHT] == INT_MIN ? 0 : box->margin[RIGHT]);
++	else if (!strcmp(name, "margin-bottom")) web_px(text, sizeof(text), box->margin[BOTTOM] == INT_MIN ? 0 : box->margin[BOTTOM]);
++	else if (!strcmp(name, "margin-left")) web_px(text, sizeof(text), box->margin[LEFT] == INT_MIN ? 0 : box->margin[LEFT]);
++	else if (!strcmp(name, "border-top-width")) web_px(text, sizeof(text), box->border[TOP].width);
++	else if (!strcmp(name, "border-right-width")) web_px(text, sizeof(text), box->border[RIGHT].width);
++	else if (!strcmp(name, "border-bottom-width")) web_px(text, sizeof(text), box->border[BOTTOM].width);
++	else if (!strcmp(name, "border-left-width")) web_px(text, sizeof(text), box->border[LEFT].width);
++	else if (style == NULL) return 0;
++	else if (!strcmp(name, "display")) snprintf(text, sizeof(text), "%s", web_display_name(css_computed_display(style, box->parent == NULL)));
++	else if (!strcmp(name, "position")) {
++		switch (css_computed_position(style)) {
++		case CSS_POSITION_RELATIVE: snprintf(text, sizeof(text), "relative"); break;
++		case CSS_POSITION_ABSOLUTE: snprintf(text, sizeof(text), "absolute"); break;
++		case CSS_POSITION_FIXED: snprintf(text, sizeof(text), "fixed"); break;
++		case CSS_POSITION_STICKY: snprintf(text, sizeof(text), "sticky"); break;
++		default: snprintf(text, sizeof(text), "static"); break;
++		}
++	} else if (!strcmp(name, "visibility")) {
++		switch (css_computed_visibility(style)) {
++		case CSS_VISIBILITY_HIDDEN: snprintf(text, sizeof(text), "hidden"); break;
++		case CSS_VISIBILITY_COLLAPSE: snprintf(text, sizeof(text), "collapse"); break;
++		default: snprintf(text, sizeof(text), "visible"); break;
++		}
++	} else if (!strcmp(name, "opacity")) {
++		css_fixed o = INTTOFIX(1);
++		(void) css_computed_opacity(style, &o);
++		snprintf(text, sizeof(text), "%g", (double) FIXTOFLT(o));
++	} else if (!strcmp(name, "color")) {
++		css_color c = 0;
++		(void) css_computed_color(style, &c);
++		web_colour(text, sizeof(text), c);
++	} else if (!strcmp(name, "background-color")) {
++		css_color c = 0;
++		(void) css_computed_background_color(style, &c);
++		web_colour(text, sizeof(text), c);
++	} else if (!strcmp(name, "font-size")) {
++		(void) css_computed_font_size(style, &len, &unit);
++		web_px(text, sizeof(text), FIXTOFLT(css_unit_len2css_px(style, &html->unit_len_ctx, len, unit)));
++	} else if (!strcmp(name, "font-weight")) {
++		switch (css_computed_font_weight(style)) {
++		case CSS_FONT_WEIGHT_100: snprintf(text, sizeof(text), "100"); break;
++		case CSS_FONT_WEIGHT_200: snprintf(text, sizeof(text), "200"); break;
++		case CSS_FONT_WEIGHT_300: snprintf(text, sizeof(text), "300"); break;
++		case CSS_FONT_WEIGHT_500: snprintf(text, sizeof(text), "500"); break;
++		case CSS_FONT_WEIGHT_600: snprintf(text, sizeof(text), "600"); break;
++		case CSS_FONT_WEIGHT_BOLD:
++		case CSS_FONT_WEIGHT_700: snprintf(text, sizeof(text), "700"); break;
++		case CSS_FONT_WEIGHT_800: snprintf(text, sizeof(text), "800"); break;
++		case CSS_FONT_WEIGHT_900: snprintf(text, sizeof(text), "900"); break;
++		default: snprintf(text, sizeof(text), "400"); break;
++		}
++	} else if (!strcmp(name, "column-gap")) {
++		if (css_computed_column_gap(style, &len, &unit) != CSS_COLUMN_GAP_SET)
++			snprintf(text, sizeof(text), "normal");
++		else
++			web_px(text, sizeof(text), FIXTOFLT(css_unit_len2css_px(style, &html->unit_len_ctx, len, unit)));
++	} else if (!strcmp(name, "row-gap")) {
++		css__ciuki_computed_row_gap(style, &len, &unit);
++		web_px(text, sizeof(text), FIXTOFLT(css_unit_len2css_px(style, &html->unit_len_ctx, len, unit)));
++	} else if (!strcmp(name, "overflow-x")) snprintf(text, sizeof(text), "%s", web_overflow_name(css_computed_overflow_x(style)));
++	else if (!strcmp(name, "overflow-y")) snprintf(text, sizeof(text), "%s", web_overflow_name(css_computed_overflow_y(style)));
++	else if (!strcmp(name, "z-index")) {
++		css_fixed z = 0;
++		if (css_computed_z_index(style, &z) == CSS_Z_INDEX_SET)
++			snprintf(text, sizeof(text), "%d", (int) FIXTOINT(z));
++		else
++			snprintf(text, sizeof(text), "auto");
++	} else if (!strcmp(name, "text-align")) {
++		switch (css_computed_text_align(style)) {
++		case CSS_TEXT_ALIGN_RIGHT: case CSS_TEXT_ALIGN_LIBCSS_RIGHT: snprintf(text, sizeof(text), "right"); break;
++		case CSS_TEXT_ALIGN_CENTER: case CSS_TEXT_ALIGN_LIBCSS_CENTER: snprintf(text, sizeof(text), "center"); break;
++		case CSS_TEXT_ALIGN_JUSTIFY: snprintf(text, sizeof(text), "justify"); break;
++		default: snprintf(text, sizeof(text), "left"); break;
++		}
++	} else return 0;
++	duk_push_string(ctx, text);
++	return 1;
++}
++
++/* moduleDefine(url, text): register the source of a module for the loader (duk_qjs.c). */
++static duk_ret_t web_module_define(duk_context *ctx)
++{
++	duk_size_t len = 0;
++	const char *name = duk_get_string(ctx, 0), *src = duk_get_lstring(ctx, 1, &len);
++	if (name == NULL || src == NULL || duk_qjs_module_define(ctx, name, src, len) != 0)
++		duk_error(ctx, DUK_ERR_ERROR, "too many or too large modules");
++	return 0;
++}
++
++/* moduleRun(url, text): run a module; returns the specifiers the loader still lacks (an empty array when
++ * it ran). A failure other than a missing import throws the error's text. */
++static duk_ret_t web_module_run(duk_context *ctx)
++{
++	duk_size_t len = 0;
++	const char *name = duk_get_string(ctx, 0), *src = duk_get_lstring(ctx, 1, &len);
++	unsigned missing, i;
++	const char *dep;
++	if (name == NULL || src == NULL)
++		return 0;
++	if (duk_qjs_eval_module(ctx, src, len, name) == DUK_EXEC_ERROR) {
++		missing = duk_qjs_module_missing(ctx, 0, NULL);
++		if (missing == 0) {
++			const char *text = duk_safe_to_string(ctx, -1);
++			duk_error(ctx, DUK_ERR_ERROR, "%s", text);
++		}
++		duk_pop(ctx);
++		duk_push_array(ctx);
++		for (i = 0; i < missing; i++) {
++			(void) duk_qjs_module_missing(ctx, i, &dep);
++			duk_push_string(ctx, dep);
++			duk_put_prop_index(ctx, -2, i);
++		}
++		return 1;
++	}
++	duk_pop(ctx);
++	(void) duk_qjs_run_jobs(ctx);
++	duk_push_array(ctx);
++	return 1;
++}
++
++/* modHandler(fn): the prelude's module graph loader, called by js_exec_module(name, source, missing) */
++static duk_ret_t web_mod_handler(duk_context *ctx)
++{
++	duk_push_global_object(ctx);
++	duk_dup(ctx, 0);
++	duk_put_prop_string(ctx, -2, "\377ciukiMod");
++	duk_pop(ctx);
++	return 0;
++}
++
++/* dynHandler(fn): called as fn(id, name) for every import() (duk_qjs.c); answered with dynDone */
++static duk_ret_t web_dyn_handler(duk_context *ctx)
++{
++	duk_push_global_object(ctx);
++	duk_dup(ctx, 0);
++	duk_put_prop_string(ctx, -2, "\377ciukiDyn");
++	duk_pop(ctx);
++	return 0;
++}
++
++/* dynDone(id, ok, message) */
++static duk_ret_t web_dyn_done(duk_context *ctx)
++{
++	duk_qjs_dynamic_finish(ctx, duk_get_int(ctx, 0), duk_to_boolean(ctx, 1),
++			duk_is_string(ctx, 2) ? duk_get_string(ctx, 2) : NULL);
++	return 0;
++}
++
++/* modPrep(fn): called before a module script is first run and before an import() is served; the prelude
++ * registers the page's import maps there */
++static duk_ret_t web_mod_prep(duk_context *ctx)
++{
++	duk_push_global_object(ctx);
++	duk_dup(ctx, 0);
++	duk_put_prop_string(ctx, -2, "\377ciukiPrep");
++	duk_pop(ctx);
++	return 0;
++}
++
++/* importMap(scope|null, key, target): one import map entry (duk_qjs.c) */
++static duk_ret_t web_import_map(duk_context *ctx)
++{
++	const char *scope = duk_is_string(ctx, 0) ? duk_get_string(ctx, 0) : NULL;
++	const char *key = duk_get_string(ctx, 1), *target = duk_get_string(ctx, 2);
++
++	if (key == NULL || target == NULL || duk_qjs_importmap_add(ctx, scope, key, target) != 0)
++		duk_error(ctx, DUK_ERR_ERROR, "the import map is too large");
++	return 0;
++}
++
++/* resolve(specifier, base): HTML "resolve a module specifier" with the import map; undefined when it has no mapping */
++static duk_ret_t web_resolve(duk_context *ctx)
++{
++	const char *spec = duk_get_string(ctx, 0), *base = duk_is_string(ctx, 1) ? duk_get_string(ctx, 1) : "";
++	char *url = spec != NULL ? duk_qjs_module_resolve(ctx, spec, base) : NULL;
++
++	if (url == NULL)
++		return 0;
++	duk_push_string(ctx, url);
++	free(url);
++	return 1;
++}
++
++/* uiHandler(fn): the prelude's dispatcher, called by js_fire_ui_event(kind, node, x, y, dx, dy) */
++static duk_ret_t web_ui_handler(duk_context *ctx)
++{
++	duk_push_global_object(ctx);
++	duk_dup(ctx, 0);
++	duk_put_prop_string(ctx, -2, "\377ciukiUi");
++	duk_pop(ctx);
++	return 0;
++}
++
++struct storage_fill { duk_context *ctx; duk_uarridx_t n; };
++
++static int web_storage_item(void *context, const char *key, size_t key_length, const char *value, size_t value_length)
++{
++	struct storage_fill *fill = context;
++
++	duk_push_lstring(fill->ctx, key, key_length);
++	duk_put_prop_index(fill->ctx, -2, fill->n++);
++	duk_push_lstring(fill->ctx, value, value_length);
++	duk_put_prop_index(fill->ctx, -2, fill->n++);
++	return 0;
++}
++
++/* storageLoad(origin): the items stored for an origin as [key0, value0, key1, value1, ...]; undefined when nothing
++ * is stored (or the file is not valid), null when the JS memory ledger could not hold them (js_storage.c; the
++ * script then keeps the items in memory and never overwrites the stored data). The file is parsed in C one item
++ * at a time: no copy of the whole text is made */
++static duk_ret_t web_storage_load(duk_context *ctx)
++{
++	size_t length;
++	struct storage_fill fill;
++
++	if (!duk_is_string(ctx, 0))
++		return 0;
++	length = ciuki_js_storage_size(duk_get_string(ctx, 0));
++	if (length == 0)
++		return 0;
++	if (length + 262144 > ciuki_js_available()) {
++		duk_push_null(ctx);
++		return 1;
++	}
++	fill.ctx = ctx;
++	fill.n = 0;
++	duk_push_array(ctx);
++	if (ciuki_js_storage_each(duk_get_string(ctx, 0), web_storage_item, &fill) != 0) {
++		duk_pop(ctx);
++		return 0;
++	}
++	return 1;
++}
++
++/* storageSave(origin, [key0, value0, key1, value1, ...]): true when the items were stored. The items are
++ * written one at a time (no second copy of the whole text) */
++static duk_ret_t web_storage_save(duk_context *ctx)
++{
++	struct ciuki_js_storage_writer *writer;
++	duk_uarridx_t i, count;
++	bool ok;
++
++	if (!duk_is_string(ctx, 0) || duk_get_type(ctx, 1) != DUK_TYPE_OBJECT)
++		return 0;
++	writer = ciuki_js_storage_begin(duk_get_string(ctx, 0));
++	duk_get_prop_string(ctx, 1, "length");
++	count = duk_get_uint(ctx, -1);
++	duk_pop(ctx);
++	ok = writer != NULL;
++	for (i = 0; ok && i + 1 < count; i += 2) {
++		duk_size_t key_length = 0, value_length = 0;
++		const char *key, *value;
++
++		duk_get_prop_index(ctx, 1, i);
++		duk_get_prop_index(ctx, 1, i + 1);
++		key = duk_get_lstring(ctx, -2, &key_length);
++		value = duk_get_lstring(ctx, -1, &value_length);
++		ok = key != NULL && value != NULL && ciuki_js_storage_put(writer, key, key_length, value, value_length) == 0;
++		duk_pop_2(ctx);
++	}
++	if (writer != NULL)
++		ok = ciuki_js_storage_end(writer, ok) == 0 && ok;
++	duk_push_boolean(ctx, ok);
++	return 1;
++}
++
++/* storageRoom(): bytes the JS memory ledger still admits */
++static duk_ret_t web_storage_room(duk_context *ctx)
++{
++	duk_push_number(ctx, (duk_double_t) ciuki_js_available());
++	return 1;
++}
++
++/* storageStamp(origin): changes when the stored text changes (another window wrote it); 0 when none */
++static duk_ret_t web_storage_stamp(duk_context *ctx)
++{
++	duk_push_number(ctx, duk_is_string(ctx, 0) ? ciuki_js_storage_stamp(duk_get_string(ctx, 0)) : 0.0);
++	return 1;
++}
++
++/* fetch(id, url, method, headers, body, mode, credentials): start a request (js_fetch.c); the answer arrives through
++ * the handler registered with fetchHandler. Throws a TypeError when the request is refused. */
++static duk_ret_t web_fetch(duk_context *ctx)
++{
++	window_private_t *w = web_window(ctx);
++	duk_size_t body_length = 0;
++	const char *why = NULL, *body = NULL;
++	int id = duk_get_int(ctx, 0);
++	const char *url = duk_get_string(ctx, 1), *method = duk_get_string(ctx, 2), *headers = duk_get_string(ctx, 3);
++	const char *mode = duk_is_string(ctx, 5) ? duk_get_string(ctx, 5) : NULL;
++	const char *credentials = duk_is_string(ctx, 6) ? duk_get_string(ctx, 6) : NULL;
++
++	if (!duk_is_undefined(ctx, 4) && !duk_is_null(ctx, 4))
++		body = duk_get_lstring(ctx, 4, &body_length);
++	if (w == NULL || w->win == NULL || w->closed_down ||
++			ciuki_js_fetch_start(w, ctx, browser_window_access_url(w->win), id, url, method, headers,
++					body, body_length, mode, credentials, &why) != 0)
++		duk_error(ctx, DUK_ERR_TYPE_ERROR, "%s", why != NULL ? why : "NetworkError when attempting to fetch resource.");
++	return 0;
++}
++
++/* fetchAbort(id) */
++static duk_ret_t web_fetch_abort(duk_context *ctx)
++{
++	window_private_t *w = web_window(ctx);
++	if (w != NULL)
++		ciuki_js_fetch_abort(w, duk_get_int(ctx, 0));
++	return 0;
++}
++
++/* fetchHandler(fn): the function js_fetch.c calls with (id, ok, status, url, headers, body, redirected, type) */
++static duk_ret_t web_fetch_handler(duk_context *ctx)
++{
++	duk_push_global_object(ctx);
++	duk_dup(ctx, 0);
++	duk_put_prop_string(ctx, -2, CIUKI_JS_FETCH_HANDLER);
++	duk_pop(ctx);
++	return 0;
++}
++
+ /* clipboard(text) */
+ static duk_ret_t web_clipboard(duk_context *ctx)
+ {
+@@ -202,6 +654,24 @@
+ 	web_def(ctx, "random", web_random, 1);
+ 	web_def(ctx, "clipboard", web_clipboard, 1);
+ 	web_def(ctx, "elementFromPoint", web_element_from_point, 2);
++	web_def(ctx, "box", web_box, 3);
++	web_def(ctx, "computed", web_computed, 2);
++	web_def(ctx, "moduleDefine", web_module_define, 2);
++	web_def(ctx, "moduleRun", web_module_run, 2);
++	web_def(ctx, "modHandler", web_mod_handler, 1);
++	web_def(ctx, "dynHandler", web_dyn_handler, 1);
++	web_def(ctx, "dynDone", web_dyn_done, 3);
++	web_def(ctx, "modPrep", web_mod_prep, 1);
++	web_def(ctx, "importMap", web_import_map, 3);
++	web_def(ctx, "resolve", web_resolve, 2);
++	web_def(ctx, "uiHandler", web_ui_handler, 1);
++	web_def(ctx, "fetch", web_fetch, 7);
++	web_def(ctx, "fetchAbort", web_fetch_abort, 1);
++	web_def(ctx, "fetchHandler", web_fetch_handler, 1);
++	web_def(ctx, "storageLoad", web_storage_load, 1);
++	web_def(ctx, "storageSave", web_storage_save, 2);
++	web_def(ctx, "storageStamp", web_storage_stamp, 1);
++	web_def(ctx, "storageRoom", web_storage_room, 0);
+ 	duk_put_global_string(ctx, "__ciuki_web");
+ 	return 0;
+ }
+--- a/netsurf/content/handlers/javascript/duktape/web.js
++++ b/netsurf/content/handlers/javascript/duktape/web.js
+@@ -9,7 +9,8 @@
+  * Sources: CSSOM View (getBoundingClientRect, scrollTo, innerWidth,
+  * elementFromPoint), Intersection Observer, Resize Observer, Media Queries 4
+  * (matchMedia), DOM (toggleAttribute, replaceChildren, insertAdjacentHTML), HTML (dataset,
+- * Storage, readyState), Web Crypto, Async Clipboard, Encoding, DOM Abort. */
++ * Storage, readyState), Web Crypto, Async Clipboard, Encoding, DOM Abort, URL,
++ * Fetch (Headers, Request, Response, fetch; natives in js_fetch.c). */
+ (function (g) {
+   "use strict";
+   var web = g.__ciuki_web;
+@@ -31,9 +32,11 @@
+ 
+   /* ---- viewport ---------------------------------------------------------- */
+   function view() { return web.view(); }
+-  getter(g, "innerWidth", function () { return view()[0]; });
++  /* the viewport of media queries and of vw includes the vertical scroll bar (Media Queries 4, CSS Values 4) */
++  function fullView() { var v = web.view(); return [v[0] + v[6], v[1], v[2], v[3], v[4], v[5]]; }
++  getter(g, "innerWidth", function () { var v = view(); return v[0] + v[6]; });
+   getter(g, "innerHeight", function () { return view()[1]; });
+-  getter(g, "outerWidth", function () { return view()[0]; });
++  getter(g, "outerWidth", function () { var v = view(); return v[0] + v[6]; });
+   getter(g, "outerHeight", function () { return view()[1]; });
+   getter(g, "scrollX", function () { return view()[2]; });
+   getter(g, "scrollY", function () { return view()[3]; });
+@@ -80,10 +83,41 @@
+     def(E, "getBoundingClientRect", function () { return rectOf(this); });
+     def(E, "getClientRects", function () { var r = web.rect(this); return r ? [new DOMRectReadOnly(r[0], r[1], r[2], r[3])] : []; });
+     def(E, "scrollIntoView", function () { var r = web.rect(this), v = view(); if (r) web.scrollTo(v[2], v[3] + r[1]); });
+-    getter(E, "scrollTop", function () { return this === doc.documentElement || this === doc.body ? view()[3] : 0; });
+-    getter(E, "scrollLeft", function () { return this === doc.documentElement || this === doc.body ? view()[2] : 0; });
+-    def(E, "scrollTo", function (a, b) { if (this === doc.documentElement || this === doc.body) g.scrollTo(a, b); });
+-    def(E, "scrollBy", function (a, b) { if (this === doc.documentElement || this === doc.body) g.scrollBy(a, b); });
++    /* Element scrolling members (CSSOM View): a scroll container's own box scrollbars are the state; the
++     * root element and the body stand for the viewport. */
++    var isRoot = function (el) { return el === doc.documentElement || el === doc.body; };
++    var geom = function (el, i, rootValue) {
++      if (isRoot(el)) return rootValue();
++      var m = web.box(el);
++      return m ? m[i] : 0;
++    };
++    var member = function (name, i, rootValue, setter) {
++      Object.defineProperty(E, name, { get: function () { return geom(this, i, rootValue); }, set: setter, configurable: true, enumerable: true });
++    };
++    member("clientWidth", 0, function () { return view()[0]; });
++    member("clientHeight", 1, function () { return view()[1]; });
++    member("scrollWidth", 2, function () { return Math.max(view()[4], view()[0]); });
++    member("scrollHeight", 3, function () { return Math.max(view()[5], view()[1]); });
++    member("scrollLeft", 4, function () { return view()[2]; }, function (v) {
++      if (isRoot(this)) g.scrollTo(+v || 0, view()[3]); else web.box(this, Math.max(0, Math.round(+v || 0)), undefined);
++    });
++    member("scrollTop", 5, function () { return view()[3]; }, function (v) {
++      if (isRoot(this)) g.scrollTo(view()[2], +v || 0); else web.box(this, undefined, Math.max(0, Math.round(+v || 0)));
++    });
++    def(E, "scrollTo", function (a, b) {
++      if (isRoot(this)) { g.scrollTo(a, b); return; }
++      var m = web.box(this) || [0, 0, 0, 0, 0, 0], x, y;
++      if (a !== null && typeof a === "object") { x = a.left === undefined ? undefined : +a.left; y = a.top === undefined ? undefined : +a.top; }
++      else { x = +a || 0; y = +b || 0; }
++      web.box(this, x === undefined ? undefined : Math.max(0, Math.round(x)), y === undefined ? undefined : Math.max(0, Math.round(y)));
++    });
++    def(E, "scrollBy", function (a, b) {
++      if (isRoot(this)) { g.scrollBy(a, b); return; }
++      var m = web.box(this) || [0, 0, 0, 0, 0, 0], dx, dy;
++      if (a !== null && typeof a === "object") { dx = +a.left || 0; dy = +a.top || 0; } else { dx = +a || 0; dy = +b || 0; }
++      web.box(this, Math.max(0, Math.round(m[4] + dx)), Math.max(0, Math.round(m[5] + dy)));
++    });
++    def(E, "scroll", E.scrollTo);
+ 
+     /* DOM: toggleAttribute, replaceChildren */
+     def(E, "toggleAttribute", function (name, force) {
+@@ -169,7 +203,7 @@
+     var m = /^(-?[\d.]+)\s*(px|em|rem|vw|vh|dppx|dpi|dpcm|x)?$/.exec(s.trim());
+     if (!m) return NaN;
+     var v = parseFloat(m[1]), u = m[2] || "px";
+-    return u === "em" || u === "rem" ? v * 16 : u === "vw" ? v * view()[0] / 100 : u === "vh" ? v * view()[1] / 100 :
++    return u === "em" || u === "rem" ? v * 16 : u === "vw" ? v * fullView()[0] / 100 : u === "vh" ? v * view()[1] / 100 :
+       u === "dppx" || u === "x" ? v : u === "dpi" ? v / 96 : u === "dpcm" ? v / 37.795 : v;
+   }
+   function feature(f) {
+@@ -179,14 +213,14 @@
+       /* range syntax: (400px <= width <= 800px), (width >= 600px) */
+       var r = /^\(\s*(?:([^<>=\s]+)\s*(<=|>=|<|>|=)\s*)?(width|height|aspect-ratio)\s*(?:(<=|>=|<|>|=)\s*([^)\s]+))?\s*\)$/.exec(f.toLowerCase());
+       if (!r) return false;
+-      var v = view(), cur = r[3] === "width" ? v[0] : r[3] === "height" ? v[1] : v[0] / (v[1] || 1);
++      var v = fullView(), cur = r[3] === "width" ? v[0] : r[3] === "height" ? v[1] : v[0] / (v[1] || 1);
+       var cmp = function (a, op, b) { return op === "<" ? a < b : op === "<=" ? a <= b : op === ">" ? a > b : op === ">=" ? a >= b : a === b; };
+       var ok = true;
+       if (r[1] !== undefined) ok = ok && cmp(len(r[1]), r[2], cur);
+       if (r[4] !== undefined) ok = ok && cmp(cur, r[4], len(r[5]));
+       return ok;
+     }
+-    var name = m[1], val = m[2] === undefined ? null : m[2].trim(), v2 = view(), w = v2[0], h = v2[1];
++    var name = m[1], val = m[2] === undefined ? null : m[2].trim(), v2 = fullView(), w = v2[0], h = v2[1];
+     var min = name.indexOf("min-") === 0, max = name.indexOf("max-") === 0, base = min || max ? name.slice(4) : name;
+     var cmp2 = function (cur, x) { return min ? cur >= x : max ? cur <= x : cur === x; };
+     switch (base) {
+@@ -343,35 +377,122 @@
+   };
+   def(g, "ResizeObserver", ResizeObserver);
+ 
+-  /* ---- Storage (per document, in memory) -------------------------------------- */
+-  function makeStorage() {
+-    var data = Object.create(null);
++  /* ---- Storage (HTML Living Standard, Web storage) ---------------------------------------------------
++   * localStorage is persistent per origin (js_storage.c, <profile>\LocalStorage) and shared with the other
++   * windows of the origin through the file (re-read when its stamp changes); sessionStorage lives with the
++   * window. Both obey the 5 MiB quota of the standard: the sum of key and value lengths in UTF-16 code units,
++   * doubled, may not exceed 5 242 880 bytes, else setItem throws a QuotaExceededError (DOMException code 22).
++   * Opaque origins (file: documents) keep localStorage in memory only. */
++  var STORAGE_QUOTA = 5 * 1024 * 1024;
++  function quotaError() {
++    var e;
++    if (typeof g.DOMException === "function") { try { e = new g.DOMException("The quota has been exceeded.", "QuotaExceededError"); } catch (x) { e = null; } }
++    if (!e) { e = new Error("The quota has been exceeded."); e.name = "QuotaExceededError"; }
++    if (e.code !== 22) { try { Object.defineProperty(e, "code", { value: 22 }); } catch (x) { } }
++    return e;
++  }
++  function storageOrigin() {
++    var l = g.location, h = l && l.href;
++    return h && /^https?:/i.test(h) && l.origin && l.origin !== "null" ? l.origin : null;
++  }
++  function makeStorage(persistent) {
++    var data = Object.create(null), used = 0, origin = persistent ? storageOrigin() : null, stamp = -1;
++    function recount() { used = 0; for (var k in data) used += 2 * (k.length + data[k].length); }
++    function sync() {                      /* pick up what another window of this origin stored */
++      if (!origin) return;
++      var s = web.storageStamp(origin);
++      if (s === stamp) return;
++      stamp = s;
++      for (var k in data) delete data[k];
++      var items = s ? web.storageLoad(origin) : undefined;
++      if (items === null) {                /* too large for the JS memory ledger: in memory only, never overwrite the stored data */
++        origin = null;
++        recount();
++        return;
++      }
++      if (items) for (var i = 0; i + 1 < items.length; i += 2) data[items[i]] = items[i + 1];
++      recount();
++    }
++    function persist() {
++      if (!origin) return true;
++      var flat = [];
++      for (var k in data) flat.push(k, data[k]);
++      if (!web.storageSave(origin, flat)) return false;
++      stamp = web.storageStamp(origin);
++      return true;
++    }
++    function put(k, v) {
++      k = String(k); v = String(v);
++      sync();
++      var old = k in data ? 2 * (k.length + data[k].length) : 0, now = 2 * (k.length + v.length);
++      if (used - old + now > STORAGE_QUOTA) throw quotaError();
++      /* the JS memory ledger is smaller than the quota on a small machine: refuse with the quota error instead of
++       * running the engine out of memory (the UTF-8 copy of the value for the file must fit) */
++      if (now > old && web.storageRoom() < (/[^\x00-\x7f]/.test(v) ? 3 : 1) * v.length + k.length + 262144) throw quotaError();
++      var before = k in data ? data[k] : undefined;
++      data[k] = v; used += now - old;
++      if (!persist()) {                    /* not stored: undo, as a quota failure */
++        if (before === undefined) delete data[k]; else data[k] = before;
++        used -= now - old;
++        throw quotaError();
++      }
++    }
+     var api = {
+-      getItem: function (k) { k = String(k); return k in data ? data[k] : null; },
+-      setItem: function (k, v) { data[String(k)] = String(v); },
+-      removeItem: function (k) { delete data[String(k)]; },
+-      clear: function () { for (var k in data) delete data[k]; },
+-      key: function (i) { var ks = Object.keys(data); return i >= 0 && i < ks.length ? ks[i] : null; }
++      getItem: function (k) { sync(); k = String(k); return k in data ? data[k] : null; },
++      setItem: function (k, v) { put(k, v); },
++      removeItem: function (k) { sync(); k = String(k); if (k in data) { used -= 2 * (k.length + data[k].length); delete data[k]; persist(); } },
++      clear: function () { sync(); for (var k in data) delete data[k]; used = 0; persist(); },
++      key: function (i) { sync(); var ks = Object.keys(data); i = Number(i); return i >= 0 && i < ks.length ? ks[i] : null; }
+     };
+     return new Proxy(api, {
+       get: function (t, k) {
+-        if (k === "length") return Object.keys(data).length;
++        if (k === "length") { sync(); return Object.keys(data).length; }
+         if (typeof k === "string" && k in api) return api[k];
+-        return typeof k === "string" && k in data ? data[k] : undefined;
++        if (typeof k !== "string") return undefined;
++        sync();
++        return k in data ? data[k] : undefined;
+       },
+-      set: function (t, k, v) { if (typeof k === "string") data[k] = String(v); return true; },
+-      has: function (t, k) { return typeof k === "string" && (k in data || k in api || k === "length"); },
+-      deleteProperty: function (t, k) { delete data[k]; return true; },
+-      ownKeys: function () { return Object.keys(data); },
++      set: function (t, k, v) { if (typeof k === "string") put(k, v); return true; },
++      has: function (t, k) { if (typeof k !== "string") return false; sync(); return k in data || k in api || k === "length"; },
++      deleteProperty: function (t, k) { if (typeof k === "string") api.removeItem(k); return true; },
++      ownKeys: function () { sync(); return Object.keys(data); },
+       getOwnPropertyDescriptor: function (t, k) {
+-        return typeof k === "string" && k in data ? { value: data[k], writable: true, enumerable: true, configurable: true } : undefined;
++        if (typeof k !== "string") return undefined;
++        sync();
++        return k in data ? { value: data[k], writable: true, enumerable: true, configurable: true } : undefined;
+       }
+     });
+   }
+   function Storage() { throw new TypeError("Illegal constructor"); }
+   def(g, "Storage", Storage);
+-  force(g, "localStorage", (function () { var s; return function () { return s || (s = makeStorage()); }; })());
+-  force(g, "sessionStorage", (function () { var s; return function () { return s || (s = makeStorage()); }; })());
++  force(g, "localStorage", (function () { var s; return function () { return s || (s = makeStorage(true)); }; })());
++  force(g, "sessionStorage", (function () { var s; return function () { return s || (s = makeStorage(false)); }; })());
++
++  /* ---- getComputedStyle (CSSOM): the generated binding has no body and returned undefined ------------------------------
++   * A read-only declaration over web.computed(): getPropertyValue(name) and the camelCase properties (columnGap,
++   * backgroundColor, ...) give the computed or used value as a string, "" for what is not known. */
++  force(g, "getComputedStyle", function () {
++    return function getComputedStyle(el) {
++      if (el === null || typeof el !== "object" || typeof el.nodeType !== "number")
++        throw new TypeError("getComputedStyle: argument 1 is not an Element");
++      function read(name) {
++        var v = web.computed(el, String(name).toLowerCase());
++        if (v === undefined && name === "display") v = "none";
++        return v === undefined ? "" : v;
++      }
++      var api = { getPropertyValue: read, getPropertyPriority: function () { return ""; }, item: function () { return ""; },
++        setProperty: function () { }, removeProperty: function () { return ""; }, length: 0, cssText: "", parentRule: null };
++      return new Proxy(api, {
++        get: function (t, k) {
++          if (typeof k !== "string") return undefined;
++          if (k in t) return t[k];
++          return read(k.replace(/[A-Z]/g, function (m) { return "-" + m.toLowerCase(); }));
++        },
++        has: function (t, k) { return typeof k === "string"; },
++        set: function () { return true; }
++      });
++    };
++  });
+ 
+   /* ---- crypto, clipboard, history, fetch ---------------------------------------- */
+   var cryptoObj = g.crypto && typeof g.crypto === "object" ? g.crypto : {};
+@@ -405,8 +526,6 @@
+     } });
+   }
+ 
+-  /* fetch has no network path from scripts: it rejects like a refused connection */
+-  def(g, "fetch", function () { return Promise.reject(new TypeError("NetworkError when attempting to fetch resource.")); });
+ 
+   /* history: the snapshot declares it but returns nothing; pushState and
+    * replaceState only keep the state, the document is not navigated. */
+@@ -817,6 +936,791 @@
+     NewCustom.prototype = Object.create(OldEvent.prototype, { constructor: { value: NewCustom, writable: true, configurable: true } });
+     Object.defineProperty(g, "Event", { value: NewEvent, writable: true, configurable: true });
+     Object.defineProperty(g, "CustomEvent", { value: NewCustom, writable: true, configurable: true });
++
++    /* UI Events (https://www.w3.org/TR/uievents/): the snapshot has KeyboardEvent (getters over the engine's own
++     * event, not constructible) and no MouseEvent family. A constructed event is a plain DOM event with its
++     * dictionary members as own data properties, which shadow any native accessor; the prototype is the
++     * native one when there is one, so `instanceof` also holds for events the browser dispatches itself. */
++    var MODS = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false };
++    var MOUSE = { screenX: 0, screenY: 0, clientX: 0, clientY: 0, button: 0, buttons: 0, relatedTarget: null };
++    function ui(name, parent, defaults, extra) {
++      var old = g[name], K;
++      var base = parent ? g[parent] : OldEvent;
++      var protoBase = base && base.prototype ? base.prototype : OldEvent.prototype;
++      K = function (type, init) {
++        if (!new.target) throw new TypeError("Failed to construct '" + name + "': Please use the 'new' operator");
++        init = init || {};
++        var e = mk(type, init, K.prototype);
++        Object.keys(defaults).forEach(function (k) {
++          var v = init[k] !== undefined ? init[k] : defaults[k];
++          Object.defineProperty(e, k, { value: v, writable: false, configurable: true, enumerable: true });
++        });
++        if (extra) extra(e, init);
++        return e;
++      };
++      Object.defineProperty(K, "name", { value: name });
++      K.prototype = old && old.prototype ? old.prototype : Object.create(protoBase, { constructor: { value: K, writable: true, configurable: true } });
++      Object.defineProperty(g, name, { value: K, writable: true, configurable: true });
++      return K;
++    }
++    function modifierState(e) { return function (k) { return k === "Control" ? e.ctrlKey : k === "Shift" ? e.shiftKey : k === "Alt" ? e.altKey : k === "Meta" ? e.metaKey : false; }; }
++    var uiDefaults = { detail: 0, view: null };
++    ui("UIEvent", null, uiDefaults);
++    ui("FocusEvent", "UIEvent", { detail: 0, view: null, relatedTarget: null });
++    ui("InputEvent", "UIEvent", { detail: 0, view: null, data: null, inputType: "", isComposing: false });
++    var kd = { detail: 0, view: null, key: "", code: "", location: 0, repeat: false, isComposing: false, keyCode: 0, charCode: 0, which: 0 };
++    Object.keys(MODS).forEach(function (k) { kd[k] = false; });
++    ui("KeyboardEvent", "UIEvent", kd, function (e, init) {
++      var kc = init.keyCode !== undefined ? init.keyCode : 0;
++      Object.defineProperty(e, "which", { value: init.which !== undefined ? init.which : kc, configurable: true, enumerable: true });
++      Object.defineProperty(e, "getModifierState", { value: modifierState(e), configurable: true });
++    });
++    var md = { detail: 0, view: null }, k;
++    for (k in MOUSE) md[k] = MOUSE[k];
++    for (k in MODS) md[k] = MODS[k];
++    function mouseExtra(e, init) {
++      var cx = e.clientX, cy = e.clientY;
++      [["x", cx], ["y", cy], ["pageX", cx], ["pageY", cy], ["offsetX", cx], ["offsetY", cy]].forEach(function (a) {
++        Object.defineProperty(e, a[0], { value: init[a[0]] !== undefined ? init[a[0]] : a[1], configurable: true, enumerable: true });
++      });
++      Object.defineProperty(e, "getModifierState", { value: modifierState(e), configurable: true });
++    }
++    ui("MouseEvent", "UIEvent", md, mouseExtra);
++    var wd = {}; for (k in md) wd[k] = md[k];
++    wd.deltaX = 0; wd.deltaY = 0; wd.deltaZ = 0; wd.deltaMode = 0;
++    ui("WheelEvent", "MouseEvent", wd, mouseExtra);
++    var pd = {}; for (k in md) pd[k] = md[k];
++    pd.pointerId = 0; pd.pointerType = ""; pd.isPrimary = false; pd.width = 1; pd.height = 1; pd.pressure = 0;
++    ui("PointerEvent", "MouseEvent", pd, mouseExtra);
++  }
++
++  /* ---- URL and URLSearchParams (WHATWG URL Standard, https://url.spec.whatwg.org/) ---------------
++   * Simplified: ASCII host names only (no IDNA/punycode), IPv6 literals kept verbatim, no IPv4
++   * number normalisation. Enough for the same-document and same-origin work pages do with it. */
++  function wellFormed(s) {
++    return String(s).replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?:[^\ud800-\udbff]|^)[\udc00-\udfff]/g, function (m) {
++      return m.length === 2 ? m.charAt(0) + "�" : "�";
++    });
++  }
++  function pct(s, bad) {
++    var u = unescape(encodeURIComponent(wellFormed(s))), out = "", i, c;
++    for (i = 0; i < u.length; i++) {
++      c = u.charCodeAt(i);
++      out += (c <= 0x20 || c >= 0x7f || bad.indexOf(u.charAt(i)) >= 0) ? "%" + (c + 256).toString(16).slice(1).toUpperCase() : u.charAt(i);
++    }
++    return out;
++  }
++  function pctDecode(s) {
++    try { return decodeURIComponent(s); } catch (e) { return s.replace(/%([0-9a-fA-F]{2})/g, function (m, h) { return String.fromCharCode(parseInt(h, 16)); }); }
++  }
++  var SPECIAL = { "http:": "80", "https:": "443", "ftp:": "21", "ws:": "80", "wss:": "443", "file:": "" };
++  var PATH_BAD = "\"#<>?`{}", QUERY_BAD = "\"#<>", FRAG_BAD = "\"<>`", USER_BAD = "\"#<>?`{}/:;=@[\\]^|";
++  function isSpecial(sch) { return Object.prototype.hasOwnProperty.call(SPECIAL, sch); }
++  function normPath(p, special) {
++    var segs = (special ? p.replace(/\\/g, "/") : p).split("/"), out = [], i, s, last;
++    for (i = 1; i < segs.length; i++) {
++      s = segs[i]; last = i === segs.length - 1;
++      var l = s.toLowerCase();
++      if (l === ".." || l === ".%2e" || l === "%2e." || l === "%2e%2e") { if (out.length) out.pop(); if (last) out.push(""); }
++      else if (l === "." || l === "%2e") { if (last) out.push(""); }
++      else out.push(pct(s, PATH_BAD));
++    }
++    return "/" + out.join("/");
++  }
++  function hostOf(h, special) {
++    if (h.charAt(0) === "[") return /^\[[0-9a-fA-F:.]+\]$/.test(h) ? h.toLowerCase() : null;
++    h = pctDecode(h).toLowerCase();
++    if (special && h === "") return null;
++    if (/[\u0000\t\n\r #\/:<>?@\[\\\]^|%]/.test(h)) return null;
++    return h;
++  }
++  function parseURL(input, base) {
++    input = String(input).replace(/^[\u0000- ]+|[\u0000- ]+$/g, "").replace(/[\t\n\r]/g, "");
++    var u = { scheme: "", user: "", pass: "", host: null, port: "", path: "", query: null, frag: null, opaque: false };
++    var m = /^([A-Za-z][A-Za-z0-9+.\-]*):/.exec(input), rest, special;
++    if (m) {
++      u.scheme = m[1].toLowerCase() + ":";
++      rest = input.slice(m[0].length);
++      special = isSpecial(u.scheme);
++      if (special && base && base.scheme === u.scheme && !/^[\/\\]/.test(rest) && u.scheme !== "file:") return relative(rest, base, u);
++    } else {
++      if (!base) return null;
++      return relative(input, base, u);
++    }
++    return authority(rest, u, special);
++  }
++  function split(rest, u) {
++    var h = rest.indexOf("#"), q;
++    if (h >= 0) { u.frag = pct(rest.slice(h + 1), FRAG_BAD); rest = rest.slice(0, h); }
++    q = rest.indexOf("?");
++    if (q >= 0) { u.query = pct(rest.slice(q + 1), isSpecial(u.scheme) ? QUERY_BAD + "'" : QUERY_BAD); rest = rest.slice(0, q); }
++    return rest;
++  }
++  function authority(rest, u, special) {
++    var path;
++    if (u.scheme === "file:") {
++      u.host = "";
++      if (/^[\/\\]{2}/.test(rest)) {
++        rest = rest.slice(2);
++        var fe = rest.search(/[\/\\?#]/), fh = fe < 0 ? rest : rest.slice(0, fe);
++        if (fh !== "" && fh.toLowerCase() !== "localhost") { if (!setAuthority(fh, u, true)) return null; }
++        path = fe < 0 ? "" : rest.slice(fe);
++      } else path = rest;
++    } else if (special) {
++      rest = rest.replace(/^[\/\\]*/, "");
++      var end = rest.search(/[\/\\?#]/);
++      var auth = end < 0 ? rest : rest.slice(0, end);
++      path = end < 0 ? "" : rest.slice(end);
++      if (!setAuthority(auth, u, true)) return null;
++    } else if (rest.slice(0, 2) === "//") {
++      rest = rest.slice(2);
++      var e2 = rest.search(/[\/?#]/);
++      if (!setAuthority(e2 < 0 ? rest : rest.slice(0, e2), u, false)) return null;
++      path = e2 < 0 ? "" : rest.slice(e2);
++    } else {
++      path = rest;
++      var p0 = split(path, u);
++      u.opaque = p0.charAt(0) !== "/";
++      u.path = u.opaque ? pct(p0, "") : normPath(p0, false);
++      return u;
++    }
++    path = split(path, u);
++    u.path = path === "" ? (special ? "/" : "") : normPath(path.charAt(0) === "/" || special && path.charAt(0) === "\\" ? path : "/" + path, special);
++    return u;
++  }
++  function setAuthority(a, u, special) {
++    var at = a.lastIndexOf("@"), hp = a, cred, c, pm;
++    if (at >= 0) {
++      cred = a.slice(0, at); hp = a.slice(at + 1); c = cred.indexOf(":");
++      u.user = pct(c < 0 ? cred : cred.slice(0, c), USER_BAD);
++      u.pass = c < 0 ? "" : pct(cred.slice(c + 1), USER_BAD);
++    }
++    pm = /:(\d*)$/.exec(hp.charAt(0) === "[" ? hp.slice(hp.indexOf("]") + 1) : hp);
++    if (pm) {
++      hp = hp.slice(0, hp.length - pm[0].length);
++      if (pm[1] !== "") {
++        if (+pm[1] > 65535) return false;
++        u.port = String(+pm[1]);
++        if (special && SPECIAL[u.scheme] === u.port) u.port = "";
++      }
++    } else if (/:[^\]]*$/.test(hp.charAt(0) === "[" ? hp.slice(hp.indexOf("]") + 1) : hp)) return false;
++    u.host = hostOf(hp, special);
++    return u.host !== null;
++  }
++  function relative(input, base, u) {
++    var special = isSpecial(base.scheme), rest;
++    u.scheme = base.scheme;
++    if (base.opaque) {
++      if (input.charAt(0) !== "#") return null;
++      u.path = base.path; u.query = base.query; u.opaque = true; u.frag = pct(input.slice(1), FRAG_BAD);
++      return u;
++    }
++    if (special ? /^[\/\\]{2}/.test(input) : input.slice(0, 2) === "//") return authority(input, u, special);
++    u.user = base.user; u.pass = base.pass; u.host = base.host; u.port = base.port;
++    rest = split(input, u);
++    if (rest === "") {
++      u.path = base.path;
++      if (u.query === null) u.query = base.query;
++      return u;
++    }
++    if (rest.charAt(0) === "/" || (special && rest.charAt(0) === "\\")) u.path = normPath(rest, special);
++    else u.path = normPath(base.path.slice(0, base.path.lastIndexOf("/") + 1) + rest, special);
++    return u;
++  }
++  function serialize(u, noFrag) {
++    var s = u.scheme;
++    if (u.host !== null) s += "//" + (u.user || u.pass ? u.user + (u.pass ? ":" + u.pass : "") + "@" : "") + u.host + (u.port ? ":" + u.port : "");
++    else if (!u.opaque && u.path.slice(0, 2) === "//") s += "/.";
++    s += u.path;
++    if (u.query !== null) s += "?" + u.query;
++    if (!noFrag && u.frag !== null) s += "#" + u.frag;
++    return s;
++  }
++
++  function URLSearchParams(init) {
++    Object.defineProperty(this, "_l", { value: [], enumerable: false, writable: true });
++    Object.defineProperty(this, "_u", { value: null, enumerable: false, writable: true });
++    var self = this;
++    if (init === undefined || init === null) return;
++    if (typeof init === "object" || typeof init === "function") {
++      if (typeof init[Symbol.iterator] === "function") {
++        for (var pair of init) {
++          var a = Array.from(pair);
++          if (a.length !== 2) throw new TypeError("URLSearchParams: each pair needs a name and a value");
++          this._l.push([String(a[0]), String(a[1])]);
++        }
++      } else Object.keys(init).forEach(function (k) { self._l.push([k, String(init[k])]); });
++    } else this._parse(String(init));
++  }
++  var USP = URLSearchParams.prototype;
++  function formDecode(s) { return pctDecode(s.replace(/\+/g, " ")); }
++  function formEncode(s) {
++    var u = unescape(encodeURIComponent(wellFormed(s))), out = "", i, c;
++    for (i = 0; i < u.length; i++) {
++      c = u.charAt(i);
++      out += /[*\-._A-Za-z0-9]/.test(c) ? c : c === " " ? "+" : "%" + (u.charCodeAt(i) + 256).toString(16).slice(1).toUpperCase();
++    }
++    return out;
++  }
++  USP._parse = function (s) {
++    this._l.length = 0;
++    if (s.charAt(0) === "?") s = s.slice(1);
++    s.split("&").forEach(function (p) {
++      if (p === "") return;
++      var i = p.indexOf("=");
++      this._l.push(i < 0 ? [formDecode(p), ""] : [formDecode(p.slice(0, i)), formDecode(p.slice(i + 1))]);
++    }, this);
++  };
++  USP._touch = function () { if (this._u) { var q = this.toString(); this._u._rec.query = q === "" ? null : q; } };
++  USP.append = function (n, v) { this._l.push([String(n), String(v)]); this._touch(); };
++  USP["delete"] = function (n, v) {
++    n = String(n);
++    this._l = this._l.filter(function (p) { return !(p[0] === n && (v === undefined || p[1] === String(v))); });
++    this._touch();
++  };
++  USP.get = function (n) { n = String(n); for (var i = 0; i < this._l.length; i++) if (this._l[i][0] === n) return this._l[i][1]; return null; };
++  USP.getAll = function (n) { n = String(n); return this._l.filter(function (p) { return p[0] === n; }).map(function (p) { return p[1]; }); };
++  USP.has = function (n, v) { n = String(n); return this._l.some(function (p) { return p[0] === n && (v === undefined || p[1] === String(v)); }); };
++  USP.set = function (n, v) {
++    n = String(n); v = String(v);
++    var i = 0, found = false;
++    this._l = this._l.filter(function (p) { if (p[0] !== n) return true; if (found) return false; found = true; p[1] = v; return true; });
++    if (!found) this._l.push([n, v]);
++    this._touch();
++  };
++  USP.sort = function () {
++    var a = this._l.map(function (p, i) { return [p, i]; });
++    a.sort(function (x, y) { return x[0][0] < y[0][0] ? -1 : x[0][0] > y[0][0] ? 1 : x[1] - y[1]; });
++    this._l = a.map(function (x) { return x[0]; }); this._touch();
++  };
++  USP.forEach = function (f, t) { var l = this._l.slice(); for (var i = 0; i < l.length; i++) f.call(t, l[i][1], l[i][0], this); };
++  USP.entries = function () { return this._l.map(function (p) { return [p[0], p[1]]; })[Symbol.iterator](); };
++  USP.keys = function () { return this._l.map(function (p) { return p[0]; })[Symbol.iterator](); };
++  USP.values = function () { return this._l.map(function (p) { return p[1]; })[Symbol.iterator](); };
++  USP[Symbol.iterator] = USP.entries;
++  USP.toString = function () { return this._l.map(function (p) { return formEncode(p[0]) + "=" + formEncode(p[1]); }).join("&"); };
++  Object.defineProperty(USP, "size", { get: function () { return this._l.length; }, configurable: true });
++  Object.keys(USP).forEach(function (k) { Object.defineProperty(USP, k, { enumerable: false }); });
++  Object.defineProperty(USP, Symbol.toStringTag, { value: "URLSearchParams", configurable: true });
++
++  function URL(url, base) {
++    if (!new.target) throw new TypeError("Constructor URL requires 'new'");
++    var b = null, rec;
++    if (base !== undefined) {
++      b = parseURL(base instanceof URL ? base.href : base, null);
++      if (!b) throw new TypeError("Invalid base URL: " + base);
++    }
++    rec = parseURL(url instanceof URL ? url.href : url, b);
++    if (!rec) throw new TypeError("Invalid URL: " + url);
++    Object.defineProperty(this, "_rec", { value: rec, enumerable: false });
++    var sp = new URLSearchParams(rec.query === null ? "" : rec.query);
++    sp._u = this;
++    Object.defineProperty(this, "_sp", { value: sp, enumerable: false });
++  }
++  var UP = URL.prototype;
++  function prop(name, get, set) { Object.defineProperty(UP, name, { get: get, set: set, enumerable: true, configurable: true }); }
++  prop("href", function () { return serialize(this._rec); }, function (v) {
++    var r = parseURL(v, null); if (!r) throw new TypeError("Invalid URL: " + v);
++    Object.keys(r).forEach(function (k) { this._rec[k] = r[k]; }, this); this._sp._parse(r.query === null ? "" : r.query);
++  });
++  prop("origin", function () {
++    var r = this._rec;
++    return isSpecial(r.scheme) && r.scheme !== "file:" ? r.scheme + "//" + r.host + (r.port ? ":" + r.port : "") : "null";
++  });
++  prop("protocol", function () { return this._rec.scheme; }, function (v) {
++    var s = String(v).replace(/:.*$/, "").toLowerCase();
++    if (/^[a-z][a-z0-9+.\-]*$/.test(s) && isSpecial(s + ":") === isSpecial(this._rec.scheme)) this._rec.scheme = s + ":";
++  });
++  prop("username", function () { return this._rec.user; }, function (v) { if (this._rec.host) this._rec.user = pct(v, USER_BAD); });
++  prop("password", function () { return this._rec.pass; }, function (v) { if (this._rec.host) this._rec.pass = pct(v, USER_BAD); });
++  prop("host", function () { var r = this._rec; return r.host === null ? "" : r.host + (r.port ? ":" + r.port : ""); }, function (v) {
++    var t = { scheme: this._rec.scheme, user: "", pass: "", host: null, port: "" };
++    v = String(v).replace(/[\/?#].*$/, "");
++    if (!this._rec.opaque && setAuthority(v, t, isSpecial(t.scheme))) { this._rec.host = t.host; if (/:\d/.test(v)) this._rec.port = t.port; }
++  });
++  prop("hostname", function () { return this._rec.host === null ? "" : this._rec.host; }, function (v) {
++    var h = hostOf(String(v).replace(/[:\/?#].*$/, ""), isSpecial(this._rec.scheme));
++    if (h !== null && !this._rec.opaque) this._rec.host = h;
++  });
++  prop("port", function () { return this._rec.port; }, function (v) {
++    v = String(v); if (v === "") { this._rec.port = ""; return; }
++    var m = /^\d+/.exec(v); if (!m || +m[0] > 65535) return;
++    this._rec.port = SPECIAL[this._rec.scheme] === String(+m[0]) ? "" : String(+m[0]);
++  });
++  prop("pathname", function () { return this._rec.path; }, function (v) {
++    if (this._rec.opaque) return;
++    v = String(v); this._rec.path = normPath(v.charAt(0) === "/" ? v : "/" + v, isSpecial(this._rec.scheme));
++  });
++  prop("search", function () { var q = this._rec.query; return q === null || q === "" ? "" : "?" + q; }, function (v) {
++    v = String(v); if (v.charAt(0) === "?") v = v.slice(1);
++    this._rec.query = v === "" ? null : pct(v, isSpecial(this._rec.scheme) ? QUERY_BAD + "'" : QUERY_BAD);
++    this._sp._parse(this._rec.query === null ? "" : this._rec.query);
++  });
++  prop("hash", function () { var f = this._rec.frag; return f === null || f === "" ? "" : "#" + f; }, function (v) {
++    v = String(v); if (v.charAt(0) === "#") v = v.slice(1);
++    this._rec.frag = v === "" ? null : pct(v, FRAG_BAD);
++  });
++  prop("searchParams", function () { return this._sp; });
++  UP.toString = function () { return this.href; };
++  UP.toJSON = function () { return this.href; };
++  Object.defineProperty(UP, Symbol.toStringTag, { value: "URL", configurable: true });
++  URL.canParse = function (u, b) { try { new URL(u, b); return true; } catch (e) { return false; } };
++  /* the WebIDL snapshot declares URL and URLSearchParams on Window but they cannot be constructed */
++  [["URLSearchParams", URLSearchParams], ["URL", URL]].forEach(function (a) {
++    var ok = false;
++    try { ok = typeof g[a[0]] === "function" && !!new g[a[0]]("http://a/"); } catch (e) { }
++    if (!ok) Object.defineProperty(g, a[0], { value: a[1], writable: true, configurable: true, enumerable: false });
++  });
++  /* The Location binding returns NetSurf's component strings (protocol "http" without the colon, port
++   * ":8080", host without the port); HTML requires the URL Standard forms, which pages test with
++   * strict comparisons (location.protocol === "https:"). Recomputed from href. */
++  (function () {
++    var loc = g.location, proto = loc && Object.getPrototypeOf(loc);
++    if (!proto || proto === Object.prototype) return;
++    var parts = {
++      protocol: function (r) { return r.scheme; },
++      host: function (r) { return r.host === null ? "" : r.host + (r.port ? ":" + r.port : ""); },
++      hostname: function (r) { return r.host === null ? "" : r.host; },
++      port: function (r) { return r.port; },
++      origin: function (r) { return isSpecial(r.scheme) && r.scheme !== "file:" ? r.scheme + "//" + r.host + (r.port ? ":" + r.port : "") : "null"; },
++      pathname: function (r) { return r.path; },
++      search: function (r) { return r.query === null || r.query === "" ? "" : "?" + r.query; },
++      username: function (r) { return r.user; },
++      password: function (r) { return r.pass; }
++    };
++    Object.keys(parts).forEach(function (k) {
++      var d = Object.getOwnPropertyDescriptor(proto, k) || {}, f = parts[k];
++      Object.defineProperty(proto, k, { get: function () { var r = parseURL(this.href, null); return r ? f(r) : ""; }, set: d.set, enumerable: true, configurable: true });
++    });
++  })();
++
++  /* ---- Fetch (https://fetch.spec.whatwg.org/): Headers, Request, Response, fetch -------------------
++   * The network side is js_fetch.c: http(s), GET and POST, 2 MiB bodies, cookies and Internet Options from
++   * the common fetcher, and the CORS protocol of the standard for other origins: `mode` (cors, same-origin,
++   * no-cors) and `credentials` (omit, same-origin, include) are honoured; Response.type is basic, cors or
++   * opaque. The `redirect` mode is not selectable (redirects are always followed). */
++  var TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
++  function Headers(init) {
++    Object.defineProperty(this, "_m", { value: new Map(), enumerable: false });
++    var self = this;
++    if (init === undefined || init === null) return;
++    if (init instanceof Headers) init.forEach(function (v, k) { self.append(k, v); });
++    else if (typeof init[Symbol.iterator] === "function") {
++      for (var p of init) { var a = Array.from(p); if (a.length !== 2) throw new TypeError("Headers: each entry needs a name and a value"); this.append(a[0], a[1]); }
++    } else Object.keys(init).forEach(function (k) { self.append(k, init[k]); });
++  }
++  function hname(n) { n = String(n); if (!TOKEN.test(n)) throw new TypeError("Invalid header name: " + n); return n.toLowerCase(); }
++  function hvalue(v) { v = String(v).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, ""); if (/[\u0000\n\r]/.test(v)) throw new TypeError("Invalid header value"); return v; }
++  var HP = Headers.prototype;
++  HP.append = function (n, v) { n = hname(n); v = hvalue(v); this._m.set(n, this._m.has(n) ? this._m.get(n) + ", " + v : v); };
++  HP.set = function (n, v) { this._m.set(hname(n), hvalue(v)); };
++  HP.get = function (n) { n = hname(n); return this._m.has(n) ? this._m.get(n) : null; };
++  HP.has = function (n) { return this._m.has(hname(n)); };
++  HP["delete"] = function (n) { this._m["delete"](hname(n)); };
++  HP.forEach = function (f, t) { var self = this; Array.from(this._m.keys()).sort().forEach(function (k) { f.call(t, self._m.get(k), k, self); }); };
++  HP.entries = function () { var self = this; return Array.from(this._m.keys()).sort().map(function (k) { return [k, self._m.get(k)]; })[Symbol.iterator](); };
++  HP.keys = function () { return Array.from(this._m.keys()).sort()[Symbol.iterator](); };
++  HP.values = function () { var self = this; return Array.from(this._m.keys()).sort().map(function (k) { return self._m.get(k); })[Symbol.iterator](); };
++  HP[Symbol.iterator] = HP.entries;
++  Object.keys(HP).forEach(function (k) { Object.defineProperty(HP, k, { enumerable: false }); });
++  Object.defineProperty(HP, Symbol.toStringTag, { value: "Headers", configurable: true });
++
++  /* body bytes <-> text: a body is kept as a string (request) or an ArrayBuffer (response) */
++  function bodyBytes(b) {
++    if (typeof b === "string") return new TextEncoder().encode(b);
++    if (b instanceof ArrayBuffer) return new Uint8Array(b);
++    return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
++  }
++  function Body(proto) {
++    Object.defineProperty(proto, "bodyUsed", { get: function () { return this._used; }, configurable: true });
++    function take(self) {
++      if (self._used) return Promise.reject(new TypeError("Body has already been consumed"));
++      self._used = true; return null;
++    }
++    proto.arrayBuffer = function () {
++      var e = take(this); if (e) return e;
++      var b = this._body; if (b === null) return Promise.resolve(new ArrayBuffer(0));
++      var u = bodyBytes(b), out = new Uint8Array(u.length); out.set(u);
++      return Promise.resolve(out.buffer);
++    };
++    proto.text = function () {
++      var e = take(this); if (e) return e;
++      var b = this._body; if (b === null) return Promise.resolve("");
++      return Promise.resolve(typeof b === "string" ? b : new TextDecoder().decode(bodyBytes(b)));
++    };
++    proto.json = function () {
++      return this.text().then(function (t) { return JSON.parse(t); });
++    };
++    Object.keys(proto).forEach(function (k) { Object.defineProperty(proto, k, { enumerable: false }); });
++  }
++  function initBody(self, body, headers) {
++    self._used = false;
++    if (body === undefined || body === null) { self._body = null; return; }
++    if (typeof body === "string") { self._body = body; if (!headers.has("content-type")) headers.set("content-type", "text/plain;charset=UTF-8"); }
++    else if (body instanceof URLSearchParams) { self._body = body.toString(); if (!headers.has("content-type")) headers.set("content-type", "application/x-www-form-urlencoded;charset=UTF-8"); }
++    else if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) { self._body = body instanceof ArrayBuffer ? body.slice(0) : body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength); }
++    else { self._body = String(body); if (!headers.has("content-type")) headers.set("content-type", "text/plain;charset=UTF-8"); }
++  }
++  var STATUS = { 200: "OK", 201: "Created", 202: "Accepted", 204: "No Content", 206: "Partial Content", 301: "Moved Permanently",
++    302: "Found", 303: "See Other", 304: "Not Modified", 307: "Temporary Redirect", 308: "Permanent Redirect", 400: "Bad Request",
++    401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 408: "Request Timeout", 409: "Conflict",
++    410: "Gone", 413: "Content Too Large", 415: "Unsupported Media Type", 419: "Page Expired", 422: "Unprocessable Content", 429: "Too Many Requests",
++    500: "Internal Server Error", 501: "Not Implemented", 502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout" };
++  function Response(body, init) {
++    init = init || {};
++    var status = init.status === undefined ? 200 : +init.status;
++    if (!(status >= 200 && status <= 599)) throw new RangeError("Response: status must be 200 to 599");
++    Object.defineProperty(this, "_p", { value: { status: status, statusText: init.statusText === undefined ? (STATUS[status] || "") : String(init.statusText), url: "", redirected: false, type: "default" }, enumerable: false });
++    Object.defineProperty(this, "headers", { value: new Headers(init.headers), enumerable: true, configurable: true });
++    Object.defineProperty(this, "_body", { value: null, writable: true, enumerable: false });
++    Object.defineProperty(this, "_used", { value: false, writable: true, enumerable: false });
++    if (body !== undefined && body !== null && (status === 204 || status === 205 || status === 304)) throw new TypeError("Response: a null body status cannot have a body");
++    initBody(this, body, this.headers);
++  }
++  var RP = Response.prototype;
++  [["status", "status"], ["statusText", "statusText"], ["url", "url"], ["redirected", "redirected"], ["type", "type"]].forEach(function (a) {
++    Object.defineProperty(RP, a[0], { get: function () { return this._p[a[1]]; }, enumerable: true, configurable: true });
++  });
++  Object.defineProperty(RP, "ok", { get: function () { return this._p.status >= 200 && this._p.status <= 299; }, enumerable: true, configurable: true });
++  Body(RP);
++  RP.clone = function () {
++    if (this._used) throw new TypeError("Response: the body has already been consumed");
++    var r = new Response(null, { status: this._p.status, statusText: this._p.statusText, headers: this.headers });
++    r._body = this._body; Object.assign(r._p, this._p); return r;
++  };
++  Object.defineProperty(RP, "clone", { enumerable: false });
++  Response.error = function () { var r = new Response(null, { status: 200 }); r._p.status = 0; r._p.type = "error"; return r; };
++  Response.json = function (data, init) {
++    var h = new Headers(init && init.headers); if (!h.has("content-type")) h.set("content-type", "application/json");
++    return new Response(JSON.stringify(data), { status: init && init.status, statusText: init && init.statusText, headers: h });
++  };
++  Object.defineProperty(RP, Symbol.toStringTag, { value: "Response", configurable: true });
++
++  function Request(input, init) {
++    init = init || {};
++    var url, method = "GET", headers, body = null, signal = null, src = input instanceof Request ? input : null;
++    var loc = g.location && g.location.href;
++    if (src) { url = src.url; method = src.method; headers = new Headers(src.headers); body = src._body; signal = src.signal; }
++    else {
++      try { url = new URL(String(input), loc || undefined).href; } catch (e) { throw new TypeError("Request: invalid URL " + input); }
++      headers = new Headers();
++    }
++    if (init.method !== undefined) {
++      method = String(init.method);
++      if (!TOKEN.test(method)) throw new TypeError("Request: invalid method");
++      if (/^(get|post|head|put|delete|options|patch)$/i.test(method)) method = method.toUpperCase();
++    }
++    if (init.headers !== undefined) headers = new Headers(init.headers);
++    if (init.signal !== undefined) signal = init.signal;
++    Object.defineProperty(this, "_body", { value: null, writable: true, enumerable: false });
++    Object.defineProperty(this, "_used", { value: false, writable: true, enumerable: false });
++    if (init.body !== undefined && init.body !== null) {
++      if (method === "GET" || method === "HEAD") throw new TypeError("Request: GET and HEAD cannot have a body");
++      initBody(this, init.body, headers);
++    } else if (body !== null) { this._body = body; }
++    var mode = init.mode !== undefined ? String(init.mode) : (src ? src.mode : "cors");
++    var credentials = init.credentials !== undefined ? String(init.credentials) : (src ? src.credentials : "same-origin");
++    if (["cors", "no-cors", "same-origin"].indexOf(mode) < 0) throw new TypeError("Request: invalid mode " + mode);
++    if (["omit", "same-origin", "include"].indexOf(credentials) < 0) throw new TypeError("Request: invalid credentials mode " + credentials);
++    Object.defineProperties(this, {
++      url: { value: url, enumerable: true }, method: { value: method, enumerable: true }, headers: { value: headers, enumerable: true },
++      signal: { value: signal, enumerable: true }, credentials: { value: credentials, enumerable: true },
++      mode: { value: mode, enumerable: true }, cache: { value: init.cache || "default", enumerable: true },
++      redirect: { value: init.redirect || "follow", enumerable: true }, referrer: { value: "about:client", enumerable: true }
++    });
+   }
++  Body(Request.prototype);
++  Request.prototype.clone = function () { return new Request(this); };
++  Object.defineProperty(Request.prototype, "clone", { enumerable: false });
++  Object.defineProperty(Request.prototype, Symbol.toStringTag, { value: "Request", configurable: true });
++
++  var fetchSeq = 0, pending = Object.create(null);
++  function abortReason(sig) {
++    return sig.reason === undefined ? new Error("The operation was aborted.") : sig.reason;
++  }
++  web.fetchHandler(function (id, ok, status, url, headText, body, redirected, type) {
++    var p = pending[id];
++    if (!p) return;
++    delete pending[id];
++    if (p.signal && p.onabort) p.signal.removeEventListener("abort", p.onabort);
++    if (!ok) { p.reject(new TypeError(body)); return; }
++    var h = new Headers();
++    headText.split(/\r?\n/).forEach(function (line) {
++      var i = line.indexOf(":");
++      if (i > 0 && TOKEN.test(line.slice(0, i))) { try { h.append(line.slice(0, i), line.slice(i + 1)); } catch (e) { } }
++    });
++    var r = new Response(null, { status: status === 204 || status === 205 || status === 304 ? status : (status >= 200 && status <= 599 ? status : 502), headers: h });
++    r._body = body.byteLength ? body : null;
++    r._p.url = url; r._p.redirected = !!redirected; r._p.type = type || "basic";
++    if (type === "opaque") { r._p.status = 0; r._p.statusText = ""; }
++    p.resolve(r);
++  });
++  def(g, "fetch", function fetch(input, init) {
++    return new Promise(function (resolve, reject) {
++      var req;
++      try { req = new Request(input, init); } catch (e) { reject(e); return; }
++      var sig = req.signal;
++      if (sig && sig.aborted) { reject(abortReason(sig)); return; }
++      var id = ++fetchSeq, head = "", body = null;
++      req.headers.forEach(function (v, k) { head += k + ": " + v + "\n"; });
++      if (req._body !== null) body = typeof req._body === "string" ? req._body : new TextDecoder().decode(bodyBytes(req._body));
++      pending[id] = { resolve: resolve, reject: reject, signal: sig, onabort: null };
++      try { web.fetch(id, req.url, req.method, head, body, req.mode, req.credentials); } catch (e) { delete pending[id]; reject(e); return; }
++      if (sig) {
++        pending[id].onabort = function () {
++          if (pending[id]) { delete pending[id]; web.fetchAbort(id); reject(abortReason(sig)); }
++        };
++        sig.addEventListener("abort", pending[id].onabort);
++      }
++    });
++  });
++  def(g, "Headers", Headers);
++  def(g, "Request", Request);
++  def(g, "Response", Response);
++
++
++  /* ---- the window as an event target ----------------------------------------------------------------
++   * NetSurf's DOM only dispatches through nodes: listeners added to the window object are stored but never called
++   * (only the load handler is wired). The window's listeners are therefore kept here: events that propagate up
++   * to the document are relayed to them (DOM Standard, event path: window is the last step, capture listeners
++   * first), and window.dispatchEvent() calls them directly. */
++  (function () {
++    var reg = Object.create(null), relays = Object.create(null);
++    /* The generated Window binding inherits EventTarget's methods, so `def` would leave them alone: set own ones. */
++    function own(k, v) { Object.defineProperty(g, k, { value: v, writable: true, configurable: true, enumerable: false }); }
++    function wants(l, capture) { return capture === undefined || !!l.capture === capture; }
++    function run(ev, capture) {
++      var list = reg[ev.type];
++      if (!list) return;
++      list.slice().forEach(function (l) {
++        if (l.removed || !wants(l, capture)) return;
++        if (l.once) drop(ev.type, l.cb, l.capture);
++        try {
++          if (typeof l.cb === "function") l.cb.call(g, ev);
++          else if (l.cb && typeof l.cb.handleEvent === "function") l.cb.handleEvent(ev);
++        } catch (e) { console.error("Uncaught error in a window listener: " + (e && e.message || e)); }
++      });
++    }
++    function drop(type, cb, capture) {
++      var list = reg[type];
++      if (!list) return;
++      for (var i = 0; i < list.length; i++)
++        if (list[i].cb === cb && !!list[i].capture === !!capture) { list[i].removed = true; list.splice(i, 1); return; }
++    }
++    function relay(type, capture) {
++      var key = type + (capture ? "/c" : "/b");
++      if (relays[key] || !doc || typeof nativeAdd !== "function") return;
++      relays[key] = { type: type, capture: capture, fn: function (ev) { run(ev, capture); } };
++      nativeAdd.call(doc, type, relays[key].fn, capture);
++    }
++    /* The window is the last step of the event path: its relay must run after the document's own listeners, so it
++     * is moved to the end of the document's list whenever the document gains a listener of that type. */
++    var nativeAdd = doc.addEventListener, nativeRemove = doc.removeEventListener;
++    Object.defineProperty(doc, "addEventListener", { configurable: true, writable: true, enumerable: false,
++      value: function addEventListener(type, cb, opts) {
++        g.EventTarget.prototype.addEventListener.call(this, type, cb, opts);	/* the options wrapper below */
++        var t = String(type);
++        Object.keys(relays).forEach(function (k) {
++          var r = relays[k];
++          if (r !== true && r.type === t) { nativeRemove.call(doc, t, r.fn, r.capture); nativeAdd.call(doc, t, r.fn, r.capture); }
++        });
++      } });
++    own("addEventListener", function addEventListener(type, cb, opts) {
++      type = String(type);
++      if (cb === null || cb === undefined) return;
++      var capture = typeof opts === "boolean" ? opts : !!(opts && opts.capture);
++      var list = reg[type] || (reg[type] = []);
++      for (var i = 0; i < list.length; i++) if (list[i].cb === cb && !!list[i].capture === capture) return;
++      var entry = { cb: cb, capture: capture, once: !!(opts && typeof opts === "object" && opts.once), removed: false };
++      list.push(entry);
++      if (opts && typeof opts === "object" && opts.signal && typeof opts.signal.addEventListener === "function") {
++        if (opts.signal.aborted) { drop(type, cb, capture); return; }
++        opts.signal.addEventListener("abort", function () { drop(type, cb, capture); });
++      }
++      relay(type, capture);
++    });
++    own("removeEventListener", function removeEventListener(type, cb, opts) {
++      drop(String(type), cb, typeof opts === "boolean" ? opts : !!(opts && opts.capture));
++    });
++    own("dispatchEvent", function dispatchEvent(ev) {
++      if (!ev || typeof ev.type !== "string") throw new TypeError("dispatchEvent: an Event is required");
++      run(ev, true); run(ev, false);
++      return !ev.defaultPrevented;
++    });
++  })();
++
++  /* Input events NetSurf's DOM layer does not dispatch (js_fire_ui_event in dukky.c): a wheel over the page
++   * and the scroll of a scroll container. Returns false when the page cancelled the event. */
++  web.uiHandler(function (kind, target, x, y, dx, dy) {
++    var v = view(), ev, t = target;
++    try {
++      if (kind === "wheel") {
++        t = web.elementFromPoint(x - v[2], y - v[3]) || doc.body || doc.documentElement;
++        if (!t) return true;
++        ev = new g.WheelEvent("wheel", { bubbles: true, cancelable: true, deltaX: dx, deltaY: dy, deltaMode: 0, clientX: x - v[2], clientY: y - v[3] });
++      } else if (kind === "scroll") {
++        if (!t) return true;
++        ev = new g.Event("scroll", { bubbles: false, cancelable: false });
++      } else if (kind === "winscroll") {
++        /* CSSOM View, "run the scroll steps": the scroll event fires at the document and bubbles to the window
++         * (window listeners are relayed from the document, see "the window as an event target") */
++        doc.dispatchEvent(new g.Event("scroll", { bubbles: true, cancelable: false }));
++        return true;
++      } else return true;
++      t.dispatchEvent(ev);
++      return !ev.defaultPrevented;
++    } catch (e) { return true; }
++  });
++
++  /* addEventListener(type, listener, options): the generated binding validates its third argument as the legacy
++   * `capture` boolean and rejects an options dictionary (DOM Standard, "flatten more options": capture, once,
++   * passive, signal) that sites pass routinely. The dictionary is reduced to the boolean here; `once` and
++   * `signal` are done in script, `passive` is accepted and has no effect (no scroll is ever blocked by a
++   * listener). */
++  (function () {
++    var ET = g.EventTarget && g.EventTarget.prototype;
++    if (!ET || typeof ET.addEventListener !== "function" || ET.__ciukiOptions) return;
++    var nativeAdd = ET.addEventListener, nativeRemove = ET.removeEventListener, wrappers = new WeakMap();
++    function capture(o) { return typeof o === "boolean" ? o : !!(o && o.capture); }
++    function callable(fn) {
++      return typeof fn === "function" ? fn : function (e) { return fn.handleEvent(e); };
++    }
++    function key(type, cap) { return String(type) + (cap ? "1" : "0"); }
++    Object.defineProperty(ET, "__ciukiOptions", { value: true, enumerable: false });
++    Object.defineProperty(ET, "addEventListener", { configurable: true, writable: true, enumerable: false, value: function addEventListener(type, fn, opts) {
++      if (fn === null || fn === undefined || (typeof fn !== "function" && typeof fn !== "object")) return;
++      if (typeof fn === "object" && typeof fn.handleEvent !== "function") return;
++      var cap = capture(opts), self = this, f = typeof fn === "function" ? fn : null, once = !!(opts && typeof opts === "object" && opts.once);
++      var sig = opts && typeof opts === "object" ? opts.signal : null;
++      if (sig && sig.aborted) return;
++      if (!f || once) {
++        var held = wrappers.get(fn);
++        if (!held) { held = Object.create(null); wrappers.set(fn, held); }
++        var k = key(type, cap) + "@" + (self === g ? "w" : "");
++        var list = held[k] || (held[k] = []);
++        for (var i = 0; i < list.length; i++) if (list[i].t === self) return;   /* already registered: a no-op */
++        var cb = callable(fn), fired = false, w = function (e) {
++          if (once) {
++            /* removing a listener while its own event is being dispatched does not take effect in the
++             * binding until the dispatch ends: the flag makes the first call the only one */
++            if (fired) return undefined;
++            fired = true;
++            nativeRemove.call(self, type, w, cap);
++            Promise.resolve().then(function () {
++              nativeRemove.call(self, type, w, cap);
++              var j = list.findIndex(function (r) { return r.w === w; });
++              if (j >= 0) list.splice(j, 1);
++            });
++          }
++          return cb.call(this, e);
++        };
++        list.push({ t: self, w: w });
++        f = w;
++      }
++      nativeAdd.call(this, type, f, cap);
++      if (sig && typeof sig.addEventListener === "function") sig.addEventListener("abort", function () { self.removeEventListener(type, fn, cap); });
++    } });
++    Object.defineProperty(ET, "removeEventListener", { configurable: true, writable: true, enumerable: false, value: function removeEventListener(type, fn, opts) {
++      if (fn === null || fn === undefined) return;
++      var cap = capture(opts), held = wrappers.get(fn), self = this;
++      if (held) {
++        var list = held[key(type, cap) + "@" + (self === g ? "w" : "")];
++        if (list) for (var i = 0; i < list.length; i++) if (list[i].t === self) { nativeRemove.call(this, type, list[i].w, cap); list.splice(i, 1); return; }
++      }
++      if (typeof fn === "function") nativeRemove.call(this, type, fn, cap);
++    } });
++  })();
+ 
++  /* ---- ES module graphs (HTML, "fetch a module script graph") ------------------------------------------
++   * The browser runs a module script; QuickJS links it through a synchronous loader that only knows the
++   * sources registered with moduleDefine. When the run fails for lack of an imported module, the entry comes
++   * back here: the missing modules (and the static imports found in their text, to fetch a level at once) are
++   * fetched with fetch() (same origin), defined, and the entry is run again, until it runs or an import
++   * cannot be served. import() goes through dynHandler (the engine's dynamic import hook) with the same fetching; import
++   * maps are registered by prep() (web.modPrep) before the first link. import.meta.url is the engine's own. */
++  (function () {
++    if (!web.modHandler) return;
++    var queue = Promise.resolve(), MAX_FETCHES = 96;
++    var defined = Object.create(null);		/* modules registered with moduleDefine */
++    var STATIC = /\b(?:import|export)\b[^'"`;]*?\bfrom\s*(["'])([^"'\n]+)\1|\bimport\s*(["'])([^"'\n]+)\3/g;
++    function hints(text, base) {
++      var out = [], m;
++      STATIC.lastIndex = 0;
++      while ((m = STATIC.exec(text))) {
++        var u = web.resolve(m[2] || m[4], base);	/* URLs and bare specifiers through the import map */
++        if (u) out.push(u);
++      }
++      return out;
++    }
++    /* Import maps (HTML, "import maps"): <script type="importmap"> JSON, registered once per element before a module
++     * is linked. "imports" and "scopes" map specifier keys to URL targets (resolved against the document). */
++    var seenMaps = typeof WeakSet === "function" ? new WeakSet() : null;
++    function addMap(scope, map) {
++      if (!map || typeof map !== "object") return;
++      Object.keys(map).forEach(function (key) {
++        var target = map[key];
++        if (typeof target !== "string") return;
++        try {
++          var k = /^(?:\.{0,2}\/|[a-z][a-z0-9+.\-]*:)/i.test(key) ? new URL(key, g.location.href).href : key;
++          web.importMap(scope, k, new URL(target, g.location.href).href);
++        } catch (e) { }
++      });
++    }
++    function prep() {
++      var list;
++      try { list = doc.querySelectorAll('script[type="importmap"]'); } catch (e) { return; }
++      for (var i = 0; i < list.length; i++) {
++        var el = list[i];
++        if (seenMaps && seenMaps.has(el)) continue;
++        if (seenMaps) seenMaps.add(el);
++        try {
++          var json = JSON.parse(el.textContent || "{}");
++          addMap(null, json.imports);
++          if (json.scopes && typeof json.scopes === "object")
++            Object.keys(json.scopes).forEach(function (sc) { addMap(new URL(sc, g.location.href).href, json.scopes[sc]); });
++        } catch (e) { console.error("import map: " + (e && e.message || e)); }
++      }
++    }
++    if (web.modPrep) web.modPrep(prep);
++    function pull(list, exact, state) {
++      var jobs = list.filter(function (u) { return !state.have[u] && !defined[u]; }).map(function (u) {
++        state.have[u] = true;
++        if (++state.count > MAX_FETCHES) return Promise.reject(new Error("too many modules"));
++        return fetch(u).then(function (r) {
++          if (!r.ok) throw new Error("module " + u + ": HTTP " + r.status);
++          return r.text();
++        }).then(function (t) {
++          web.moduleDefine(u, t);
++          defined[u] = true;
++          return hints(t, u);
++        }).catch(function (e) { if (exact.indexOf(u) >= 0) throw e; return []; });
++      });
++      return Promise.all(jobs).then(function (lists) {
++        var next = [];
++        lists.forEach(function (l) { l.forEach(function (u) { if (!state.have[u] && !defined[u] && next.indexOf(u) < 0) next.push(u); }); });
++        return next.length ? pull(next, exact, state) : undefined;
++      });
++    }
++    function load(name, src, missing, state) {
++      var wanted = missing.slice();
++      hints(src, name).forEach(function (u) { if (wanted.indexOf(u) < 0) wanted.push(u); });
++      return pull(wanted, missing, state).then(function () {
++        var again = web.moduleRun(name, src);
++        if (!again.length) return;
++        if (state.rounds++ > 32 || again.every(function (u) { return state.have[u] || defined[u]; })) throw new Error("cannot resolve " + again.join(", "));
++        return load(name, src, again, state);
++      });
++    }
++    web.modHandler(function (name, src, missing) {
++      queue = queue.then(function () { return load(name, src, missing, { have: Object.create(null), count: 0, rounds: 0 }); })
++        .catch(function (e) { console.error("module " + name + ": " + (e && e.message || e)); });
++    });
++    /* import(): the engine hands over the resolved module name; fetch its static graph, then let it link. */
++    if (web.dynHandler) web.dynHandler(function (id, name) {
++      prep();
++      Promise.resolve().then(function () { return pull([name], [name], { have: Object.create(null), count: 0, rounds: 0 }); })
++        .then(function () { web.dynDone(id, true); },
++              function (e) { web.dynDone(id, false, String(e && e.message || e)); });
++    });
++  })();
+ })(globalThis);
+--- a/netsurf/content/handlers/javascript/duktape/Window.bnd
++++ b/netsurf/content/handlers/javascript/duktape/Window.bnd
+@@ -24,6 +24,7 @@
+ #include "netsurf/misc.h"
+ #include "utils/ring.h"
+ #include "netsurf/inttypes.h"
++#include "frontends/framebuffer/ciuki/js_fetch.h"
+ 
+ #define WINDOW_CALLBACKS MAGIC(WindowCallbacks)
+ #define HANDLER_MAGIC MAGIC(HANDLER_MAP)
+@@ -232,6 +233,7 @@
+ 	}
+ 
+ 	priv->closed_down = true;
++	ciuki_js_fetch_cancel(priv);
+ 
+ 	NSLOG(dukky, DEEPDEBUG, "Closing down thread");
+ 	while (priv->schedule_ring != NULL) {
+@@ -296,6 +298,7 @@
+ fini Window()
+ %{
+ 	NSLOG(dukky, DEEPDEBUG, "Shutting down Window %p", priv->win);
++	ciuki_js_fetch_cancel(priv);
+ 	/* Cheaply iterate the schedule ring, cancelling any pending callbacks */
+ 	while (priv->schedule_ring != NULL) {
+ 		window_remove_callback_by_handle(ctx, priv, priv->schedule_ring->handle);
+--- a/netsurf/content/handlers/javascript/duktape/EventTarget.bnd
++++ b/netsurf/content/handlers/javascript/duktape/EventTarget.bnd
+@@ -46,12 +46,17 @@
+ 	 * a tuple of the callback and flags
+ 	 */
+ 	duk_uarridx_t idx = 0;
+-	while (duk_get_prop_index(ctx, -1, idx)) {
++	while (duk_get_prop_index(ctx, -2, idx)) { /* fx-browser2-js: -2 is the listeners array, -1 the callback */
+ 		/* ... listeners callback candidate */
+ 		duk_get_prop_index(ctx, -1, 0);
+ 		duk_get_prop_index(ctx, -2, 1);
+ 		/* ... listeners callback candidate candidatecallback candidateflags */
+-		if (duk_strict_equals(ctx, -1, -3) &&
++		/* fx-browser2-js: the stack is "listeners callback candidate
++		 * candidatecallback candidateflags": the callbacks sit at -2 and
++		 * -4 (the comparison at -1/-3 matched a number against an array,
++		 * so a listener was never found, never removed, and a duplicate
++		 * was always added) */
++		if (duk_strict_equals(ctx, -2, -4) &&
+ 		    duk_get_int(ctx, -1) == (duk_int_t)flags) {
+ 			/* already present, nothing to do */
+ 			duk_pop_n(ctx, 5);
+@@ -90,12 +95,17 @@
+ 	 * we remove it and shuffle the rest up.
+ 	 */
+ 	duk_uarridx_t idx = 0;
+-	while (duk_get_prop_index(ctx, -1, idx)) {
++	while (duk_get_prop_index(ctx, -2, idx)) { /* fx-browser2-js: -2 is the listeners array, -1 the callback */
+ 		/* ... listeners callback candidate */
+ 		duk_get_prop_index(ctx, -1, 0);
+ 		duk_get_prop_index(ctx, -2, 1);
+ 		/* ... listeners callback candidate candidatecallback candidateflags */
+-		if (duk_strict_equals(ctx, -1, -3) &&
++		/* fx-browser2-js: the stack is "listeners callback candidate
++		 * candidatecallback candidateflags": the callbacks sit at -2 and
++		 * -4 (the comparison at -1/-3 matched a number against an array,
++		 * so a listener was never found, never removed, and a duplicate
++		 * was always added) */
++		if (duk_strict_equals(ctx, -2, -4) &&
+ 		    duk_get_int(ctx, -1) == (duk_int_t)flags) {
+ 			/* present */
+ 			duk_pop(ctx);
+--- a/netsurf/content/handlers/javascript/duktape/dukky.c
++++ b/netsurf/content/handlers/javascript/duktape/dukky.c
+@@ -1155,10 +1155,37 @@
+ 	dukky_enter_thread(thread);
+ 	duk_set_top(CTX, 0);
+ 	dukky_reset_start_time(CTX);
++	/* fx-browser2-js: the prelude registers the page's import maps before the first link attempt */
++	duk_get_global_string(CTX, "\377ciukiPrep");
++	if (!duk_is_undefined(CTX, -1)) {
++		if (duk_pcall(CTX, 0) != 0)
++			dukky_dump_error(CTX);
++	}
++	duk_set_top(CTX, 0);
+ 	if (duk_qjs_eval_module(CTX, (const char *)txt, txtlen,
+ 			name != NULL ? name : "?unknown module?") == DUK_EXEC_ERROR) {
+-		NSLOG(dukky, DEBUG, "Failed to run module");
+-		dukky_dump_error(CTX);
++		unsigned missing = duk_qjs_module_missing(CTX, 0, NULL), i;
++		const char *dep;
++		duk_get_global_string(CTX, "\377ciukiMod");
++		if (missing > 0 && !duk_is_undefined(CTX, -1)) {
++			/* The graph is on the network: the prelude fetches the modules this one imports (and the ones they
++			 * import), defines them to the loader and runs it again (web.js, module graph). */
++			duk_push_string(CTX, name != NULL ? name : "?unknown module?");
++			duk_push_lstring(CTX, (const char *)txt, txtlen);
++			duk_push_array(CTX);
++			for (i = 0; i < missing; i++) {
++				(void) duk_qjs_module_missing(CTX, i, &dep);
++				duk_push_string(CTX, dep);
++				duk_put_prop_index(CTX, -2, i);
++			}
++			if (duk_pcall(CTX, 3) != 0)
++				dukky_dump_error(CTX);
++			ret = true;
++		} else {
++			NSLOG(dukky, DEBUG, "Failed to run module");
++			duk_pop(CTX);
++			dukky_dump_error(CTX);
++		}
+ 	} else {
+ 		ret = true;
+ 	}
+@@ -1714,7 +1741,10 @@
+ 		idx++;
+ 	}
+ 	/* ... somearr undefined */
+-	duk_del_prop_index(ctx, -2, idx + 1);
++	/* fx-browser2-js: idx is now the last occupied slot (the one moved down, or
++	 * the removed element itself when it was last); the old code deleted idx + 1,
++	 * so removing the last listener of a type left it registered. */
++	duk_del_prop_index(ctx, -2, idx);
+ 	duk_pop(ctx);
+ }
+ 
+@@ -1932,3 +1962,30 @@
+ 	dukky_leave_thread(thread);
+ 	return true;
+ }
++
++/* fx-browser2-js: see js.h */
++/* Events the browser raises for user input the DOM layer of NetSurf does not dispatch (wheel, element
++ * scroll). Returns false when a listener called preventDefault(), true otherwise (also without script). */
++bool js_fire_ui_event(jsthread *thread, const char *kind, struct dom_node *target, int x, int y, int dx, int dy)
++{
++	bool proceed = true;
++	if (thread == NULL)
++		return true;
++	dukky_enter_thread(thread);
++	duk_push_global_object(CTX);
++	duk_get_prop_string(CTX, -1, "\377ciukiUi");
++	if (!duk_is_undefined(CTX, -1)) {
++		duk_push_string(CTX, kind);
++		if (target == NULL || !dukky_push_node(CTX, target))
++			duk_push_null(CTX);
++		duk_push_int(CTX, x);
++		duk_push_int(CTX, y);
++		duk_push_int(CTX, dx);
++		duk_push_int(CTX, dy);
++		if (duk_pcall(CTX, 6) == 0 && duk_is_boolean(CTX, -1) && !duk_get_boolean(CTX, -1))
++			proceed = false;
++	}
++	duk_pop_2(CTX);
++	dukky_leave_thread(thread);
++	return proceed;
++}
+--- a/netsurf/content/handlers/javascript/js.h
++++ b/netsurf/content/handlers/javascript/js.h
+@@ -140,6 +140,14 @@
+  */
+ bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc, struct dom_node *target);
+ 
++/**
++ * fx-browser2-js: raise an input-driven event that NetSurf's DOM layer does not dispatch
++ * itself, through the script's dispatcher: kind "wheel" (x, y in page coordinates, dx and dy
++ * the scroll amount in pixels, target NULL: the element at the point) or "scroll" (target
++ * the scrolled element). Returns false when a listener cancelled the event.
++ */
++bool js_fire_ui_event(jsthread *thread, const char *kind, struct dom_node *target, int x, int y, int dx, int dy);
++
+ bool
+ js_dom_event_add_listener(jsthread *thread,
+ 			  struct dom_document *document,
+--- a/netsurf/content/handlers/javascript/none/none.c
++++ b/netsurf/content/handlers/javascript/none/none.c
+@@ -77,6 +77,11 @@
+ 	return true;
+ }
+ 
++bool js_fire_ui_event(jsthread *thread, const char *kind, struct dom_node *target, int x, int y, int dx, int dy)
++{
++	return true;
++}
++
+ void js_handle_new_element(jsthread *thread, struct dom_element *node)
+ {
+ }
+--- a/netsurf/content/handlers/html/html.c
++++ b/netsurf/content/handlers/html/html.c
+@@ -1634,6 +1634,12 @@
+ 	int box_x = 0, box_y = 0;
+ 	bool handled_scroll = false;
+ 
++	/* fx-browser2-js: a wheel event reaches the page's listeners first; preventDefault() consumes the scroll
++	 * (UI Events, wheel: the default action is the scroll). */
++	if (html->jsthread != NULL && (scrx != 0 || scry != 0) &&
++			!js_fire_ui_event(html->jsthread, "wheel", NULL, x, y, scrx, scry))
++		return true;
++
+ 	/* TODO: invert order; visit deepest box first */
+ 
+ 	while ((next = box_at_point(&html->unit_len_ctx, box, x, y,
+--- a/netsurf/content/handlers/html/interaction.c
++++ b/netsurf/content/handlers/html/interaction.c
+@@ -1632,6 +1632,9 @@
+ 		}
+ 
+ 		html__redraw_a_box(html, box);
++		/* fx-browser2-js: the scroll event of the scrolled element (it does not bubble) */
++		if (html->jsthread != NULL && box->node != NULL)
++			(void) js_fire_ui_event(html->jsthread, "scroll", (struct dom_node *) box->node, 0, 0, 0, 0);
+ 		break;
+ 	case SCROLLBAR_MSG_SCROLL_START:
+ 	{
+--- a/netsurf/content/handlers/html/script.c
++++ b/netsurf/content/handlers/html/script.c
+@@ -91,7 +91,8 @@
+ 			if (src != NULL && js_exec_module(c->jsthread,
+ 					(const uint8_t *) dom_string_data(src),
+ 					dom_string_byte_length(src),
+-					"?inline module?")) {
++					/* the document's URL: the base of the module's relative imports */
++					nsurl_access(content_get_url(&c->base)))) {
+ 				have_run_something = true;
+ 			}
+ 			s = &(c->scripts[i]);

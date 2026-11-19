@@ -556,10 +556,16 @@ def validate_case(case, root=ROOT):
     refuse(isinstance(media, dict) and len(media) <= 6, 'media: at most 6 generated images')
     for name, spec in media.items():
         refuse(re.fullmatch('[a-z0-9-]{1,16}', name) and isinstance(spec, dict), 'media names [a-z0-9-]')
-        refuse(spec.get('generator') == 'xorriso' and set(spec) <= {'generator', 'level', 'joliet', 'volume_sequence', 'label', 'seed', 'content'},
-               'media are xorriso images: level, joliet, volume_sequence, label, content')
+        refuse(spec.get('generator') == 'xorriso' and set(spec) <= {'generator', 'level', 'joliet', 'volume_sequence', 'label', 'seed', 'content', 'source'},
+               'media are xorriso images: level, joliet, volume_sequence, label, content, source')
         # fx-acc1: content "is5" is the InstallShield 5 test medium (iso_fixtures.is5_files).
-        refuse(spec.get('content') in (None, 'is5'), 'media content: is5 or the default fixture tree')
+        # fx-inst-acceptance: "installers" is the authored installer CD (iso_fixtures.installer_files);
+        # "local" masters a directory of lawful or owner-supplied installers (source) at run time.
+        refuse(spec.get('content') in (None, 'is5', 'installers', 'local'),
+               'media content: is5, installers, local or the default fixture tree')
+        refuse((spec.get('content') == 'local') == ('source' in spec) and
+               ('source' not in spec or iso_fixtures.LOCAL_SOURCE.fullmatch(str(spec['source'])) and '..' not in Path(spec['source']).parts),
+               'media source (a directory below legacy/local or build/downloads/win32) goes with content local only')
         refuse(spec.get('volume_sequence') is None or type(spec['volume_sequence']) is int and 0 <= spec['volume_sequence'] <= 0xFFFF,
                'media volume_sequence 0..65535')
     refuse(not media or devices.get('optical') == 'empty', 'media need devices.optical "empty"')
@@ -698,6 +704,10 @@ def validate_case(case, root=ROOT):
         for row in disk.get('files', []):
             refuse(isinstance(row, dict) and set(row) <= {'path', 'size', 'sha256'} and isinstance(row.get('path'), str), 'disk.files rows')
         validate_disk_absence(disk)
+        refuse('installed' not in disk or isinstance(disk['installed'], dict) and set(disk['installed']) <= {'min_files', 'skip'} and
+               type(disk['installed'].get('min_files')) is int and disk['installed']['min_files'] >= 1 and
+               isinstance(disk['installed'].get('skip', []), list) and all(isinstance(s, str) and s for s in disk['installed'].get('skip', [])),
+               'disk.installed: {"min_files": N >= 1, "skip": [path component, ...]}')
         checks.add(disk.get('check', 'disk'))
     items = case.get('items')
     if items is not None:
@@ -715,14 +725,17 @@ def validate_case(case, root=ROOT):
 # are expressions over the run's C: paths and committed hive keys,
 # `text_absent` over one file's text (the native Programs registry root),
 # `nested_absent` over paths inside a nested FAT image (the unified DOS base).
+# fx-inst-acceptance: `registry_present` is the positive twin of `registry_absent`:
+# every expression must match at least one committed hive key (an installer's
+# Uninstall key survived the restart).
 DISK_KEYS = {'check', 'files', 'menu_link_target', 'menu_links', 'required',
-             'absent', 'registry_absent', 'text_absent', 'nested_absent', 'unchanged', 'dos_c'}
-DISK_EVIDENCE = ('files', 'absent', 'registry_absent', 'text_absent', 'nested_absent', 'unchanged', 'dos_c')
+             'absent', 'registry_absent', 'registry_present', 'text_absent', 'nested_absent', 'unchanged', 'dos_c', 'installed'}
+DISK_EVIDENCE = ('files', 'absent', 'registry_absent', 'registry_present', 'text_absent', 'nested_absent', 'unchanged', 'dos_c', 'installed')
 C_PATH = r'C:\\[^\x00-\x1f]+'
 
 
 def validate_disk_absence(disk):
-    for key in ('absent', 'registry_absent'):
+    for key in ('absent', 'registry_absent', 'registry_present'):
         rows = disk.get(key, [])
         refuse(isinstance(rows, list) and len(rows) <= 32, 'disk.%s is a list of up to 32 expressions' % key)
         for pattern in rows:
@@ -758,7 +771,7 @@ def disk_probe(spec):
     """The absence probes win32_inventory.overlay_delta runs on the run's C:."""
     if not spec:
         return None
-    probe = {k: spec[k] for k in ('absent', 'registry_absent', 'text_absent', 'nested_absent', 'dos_c') if spec.get(k)}
+    probe = {k: spec[k] for k in ('absent', 'registry_absent', 'registry_present', 'text_absent', 'nested_absent', 'dos_c') if spec.get(k)}
     return probe or None
 
 
@@ -1056,7 +1069,9 @@ class Session:
                     step['screen'] = {'desktop': False, **title['calibration'][role]}
         pending = self.case.get('pending')
         if pending:
-            missing = [p for p in pending.get('requires', []) if not (self.root / p).exists()]
+            # fx-inst-acceptance: private media of the main tree count from a worktree too.
+            main = iso_fixtures.main_tree(self.root)
+            missing = [p for p in pending.get('requires', []) if not ((self.root / p).exists() or (main / p).exists())]
             if missing or not pending.get('requires') or not self.steps:
                 prefix = 'required pending' if pending.get('blocking') else 'pending'
                 raise EvidenceNotRun('%s %s: %s%s' % (prefix, pending.get('directive', '-'), pending['reason'],
@@ -2024,8 +2039,11 @@ def disk_check(spec, delta):
         link_ok = True   # fx-acc1: no Start-menu link expected (the IS5 test engine); fx-accuninst: an absence-only spec
     absence, absent_ok = absence_check(spec, delta)
     unchanged, unchanged_ok = unchanged_check(spec, delta)
+    installed, installed_ok = installed_check(spec, delta)
+    ok = ok and installed_ok
     return {'check': spec.get('check', 'disk'), 'required': spec.get('required', True),
             'status': 'pass' if ok and link_ok and absent_ok and unchanged_ok else 'fail', 'files': rows, 'menu_links': links[:20],
+            **({'installed': installed} if installed is not None else {}),
             'link_targets': targets[:20], 'menu_link_ok': link_ok, **({'absence': absence} if absence else {}),
             **({'unchanged': unchanged} if unchanged is not None else {})}
 
@@ -2041,6 +2059,9 @@ def absence_check(spec, delta):
         if key in wanted:
             rows = found.get(key)
             ok = ok and rows is not None and len(rows) == len(wanted[key]) and all(not r['count'] for r in rows)
+    if 'registry_present' in wanted:
+        rows = found.get('registry_present')
+        ok = ok and rows is not None and len(rows) == len(wanted['registry_present']) and all(r['count'] for r in rows)
     if 'nested_absent' in wanted:
         nested = found.get('nested_absent')
         ok = ok and bool(nested) and not nested.get('error') and len(nested.get('paths', [])) == len(wanted['nested_absent']['paths']) \
@@ -2054,6 +2075,24 @@ def absence_check(spec, delta):
         ok = ok and bool(rows) and not rows.get('error') and len(rows.get('paths', [])) == expected \
             and all(r['present'] == (r['want'] == 'present') for r in rows['paths'])
     return {k: found.get(k) for k in wanted}, ok
+
+
+INSTALLED_SKIP = ('temp', 'windows')
+
+
+def installed_check(spec, delta):
+    """fx-inst-acceptance: an installer that "copied" files (census stage
+    `copied`, tests/host/win32/installers/census.py program_files): at least
+    `min_files` files were added outside a TEMP or WINDOWS directory (and any
+    other path component `skip` names), whatever the installer calls them."""
+    want = spec.get('installed')
+    if not want:
+        return None, True
+    skip = {s.casefold() for s in (*INSTALLED_SKIP, *want.get('skip', []))}
+    rows = [r['path'] for r in delta.get('added', []) if r.get('kind') == 'file'
+            and not skip & set(r['path'].replace('/', '\\').casefold().split('\\')[1:-1])]
+    ok = 'error' not in delta and len(rows) >= want['min_files']
+    return {'min_files': want['min_files'], 'found': len(rows)}, ok
 
 
 def unchanged_check(spec, delta):
@@ -2111,6 +2150,19 @@ def outcome_label(row):
     return outcome
 
 
+INSTALLER_STAGES = ('started', 'ui', 'copied', 'completed')
+
+
+def installer_stage(checks):
+    """fx-inst-acceptance: the highest census stage (started < ui < copied <
+    completed) whose check passed, for a case that declares them; `none` when
+    even `started` did not pass. Cases without the stage checks return None."""
+    if not {'started', 'completed'} <= set(checks):
+        return None
+    reached = [s for s in INSTALLER_STAGES if checks.get(s, {}).get('status') == 'pass']
+    return reached[-1] if reached else 'none'
+
+
 def describe(row):
     """Key figures of one case for the one-page summary."""
     evidence = row.get('evidence') or {}
@@ -2120,6 +2172,9 @@ def describe(row):
         checks = ', '.join('%s %s' % (name, check['status'].upper()) for name, check in acc.get('checks', {}).items())
         if checks:
             out.append('checks: ' + checks)
+        stage = installer_stage(acc.get('checks', {}))
+        if stage:
+            out.append('installer stage: ' + stage)
         for figure, value in acc.get('figures', {}).items():
             if value.get('page') is False:
                 continue   # in result.json only
@@ -2171,6 +2226,9 @@ def describe(row):
                 elif key == 'nested_absent':
                     left = [r['path'] for r in (rows or {}).get('paths', []) if r['present']]
                     out.append('disk %s: %s' % (key, (rows or {}).get('error') or ('still present: ' + ', '.join(left) if left else 'absent')))
+                elif key == 'registry_present':
+                    missing = [r['pattern'] for r in rows or [] if not r['count']]
+                    out.append('disk %s: %s' % (key, 'not run' if rows is None else 'missing: ' + ', '.join(missing[:3]) if missing else 'present'))
                 else:
                     left = [p for r in rows or [] for p in r['present']]
                     out.append('disk %s: %s' % (key, 'not run' if rows is None else 'still present: ' + ', '.join(left[:5]) if left else 'absent'))

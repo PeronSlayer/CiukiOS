@@ -145,18 +145,18 @@ int main(void)
     assert(!nsfb_event(fb,&e,0) && du_clip_observed()==12345 && live==1);
     unmaps=0;pongs=0; /* following legacy checks count window mappings only */
     puts("PASS FX-24B NetSurf clipboard: UTF-8/UTF-16 between programs, page callbacks, held input, PING, notifications and attachment cleanup");
-    event(DESK_MOTION,CIUKI_INPUT_MOTION,0,50,100);assert(nsfb_event(fb,&e,0) && e.type==NSFB_EVENT_MOVE_ABSOLUTE && e.value.vector.y==64);
+    event(DESK_MOTION,CIUKI_INPUT_MOTION,0,50,100);assert(nsfb_event(fb,&e,0) && e.type==NSFB_EVENT_MOVE_ABSOLUTE && e.value.vector.y==42);
     event(DESK_BUTTON,CIUKI_INPUT_BUTTON,1,1,0);assert(nsfb_event(fb,&e,0) && e.type==NSFB_EVENT_KEY_DOWN);
     /* Drag remains content-owned while crossing over the toolbar. */
-    event(DESK_MOTION,CIUKI_INPUT_MOTION,0,60,5);assert(nsfb_event(fb,&e,0) && e.type==NSFB_EVENT_MOVE_ABSOLUTE && e.value.vector.y==-31);
+    event(DESK_MOTION,CIUKI_INPUT_MOTION,0,60,5);assert(nsfb_event(fb,&e,0) && e.type==NSFB_EVENT_MOVE_ABSOLUTE && e.value.vector.y==-53);
     event(DESK_BUTTON,CIUKI_INPUT_BUTTON,1,0,0);assert(nsfb_event(fb,&e,0) && e.type==NSFB_EVENT_KEY_UP && !s->buttons);
     event(DESK_MOTION,CIUKI_INPUT_MOTION,0,60,5);assert(!nsfb_event(fb,&e,0));
     desk_v3_message(&incoming,DESK_CONFIGURE,32,0,1,1);
     desk_put32(incoming.data+16,800);desk_put32(incoming.data+20,600);desk_put32(incoming.data+24,1);desk_put32(incoming.data+28,9);available=1;
     assert(!nsfb_event(fb,&e,0) && s->swap_request && live==2);
-    result(DESK_V3_RESIZE,s->swap_request);assert(nsfb_event(fb,&e,0) && e.type==NSFB_EVENT_RESIZE && e.value.resize.w==800 && e.value.resize.h==542);
+    result(DESK_V3_RESIZE,s->swap_request);assert(nsfb_event(fb,&e,0) && e.type==NSFB_EVENT_RESIZE && e.value.resize.w==800 && e.value.resize.h==520);
     assert(live==1 && resize_calls==1);
-    uint8_t *pixels;int stride;nsfb_get_buffer(fb,&pixels,&stride);assert(pixels==(uint8_t *)s->current.back+36*stride && stride==3200);
+    uint8_t *pixels;int stride;nsfb_get_buffer(fb,&pixels,&stride);assert(pixels==(uint8_t *)s->current.back+58*stride && stride==3200);
     nsfb_free(fb);assert(!ciuki_browser_active && !live && unmaps==2);
     /* f6-19: a Programs-menu launch has no --channel-fd; the registered surface
      * opens the desktop channel the launcher mapped at fd 3 (the 1.0.0 alpha
@@ -188,7 +188,7 @@ int main(void)
     for(int i=0;i<2;i++)enqueue(DESK_MOTION,CIUKI_INPUT_MOTION,0,70+i,110);
     assert(nsfb_event(fb,&e,0) && e.type==NSFB_EVENT_MOVE_ABSOLUTE && e.value.vector.x==52 && !fifo_count && s->count==2);
     assert(nsfb_event(fb,&e,0) && e.type==NSFB_EVENT_KEY_DOWN && e.value.keycode==NSFB_KEY_MOUSE_1);
-    assert(nsfb_event(fb,&e,0) && e.type==NSFB_EVENT_MOVE_ABSOLUTE && e.value.vector.x==71 && e.value.vector.y==74);
+    assert(nsfb_event(fb,&e,0) && e.type==NSFB_EVENT_MOVE_ABSOLUTE && e.value.vector.x==71 && e.value.vector.y==52);
     enqueue(DESK_BUTTON,CIUKI_INPUT_BUTTON,1,0,0);
     assert(nsfb_event(fb,&e,0) && e.type==NSFB_EVENT_KEY_UP && !s->buttons);
     /* Keepalive during a long layout/paint: the pump reads everything the

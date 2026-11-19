@@ -198,12 +198,47 @@ static void default_formats(int qualified) {
   assert(DeleteDC(dc));
   printf("PASS default pixel formats qualification=%d: class before precision, 16/32 colour, explicit ten indices, ignored generic input, buffering/stereo/GDI rules, zero writes\n",qualified);
 }
+/* fx-hlplay-gl round 2 (lead decision 4): the colour depth of the
+ * full-screen mode the process set (USER's w32_user_display_mode); 0 means
+ * no such mode, the answer every other case of this binary gets. */
+static unsigned replay_mode_bpp;
+BOOL W32API w32_user_display_mode(DWORD *v) {
+  if (!replay_mode_bpp) return 0;
+  v[0]=640; v[1]=480; v[2]=replay_mode_bpp; return 1;
+}
+/* In a full-screen mode only that depth's driver formats are offered
+ * accelerated, as a Windows 98 ICD enumerates them; the others are described
+ * PFD_GENERIC_FORMAT and rank after them. ChoosePixelFormat (Half-Life's
+ * hw.dll 24/32 request) and an enumerating game (Quake III GLW_ChoosePFD,
+ * which skips generic formats) both stay at the mode's depth. The old
+ * driver-wide set offered XRGB8888 in a 16 bpp mode (a second mode switch). */
+static void mode_formats(HDC dc) {
+  PIXELFORMATDESCRIPTOR hl={.nSize=40,.nVersion=1,.dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,
+    .iPixelType=PFD_TYPE_RGBA,.cColorBits=24,.cDepthBits=32};
+  for (unsigned bpp=16;bpp<=32;bpp+=16) {
+    replay_mode_bpp=bpp;
+    for (int n=1;n<=10;n++) {
+      PIXELFORMATDESCRIPTOR p; assert(DescribePixelFormat(dc,n,40,&p)==10);
+      int offered=bpp==16 ? (n==2 || n==4) : (n==1 || n==3 || n==5 || n==9);
+      assert(!!(p.dwFlags&PFD_GENERIC_FORMAT)==!offered);
+    }
+    PIXELFORMATDESCRIPTOR got; int n=ChoosePixelFormat(dc,&hl);
+    assert(n && DescribePixelFormat(dc,n,40,&got) && got.cColorBits==bpp && !(got.dwFlags&PFD_GENERIC_FORMAT));
+    int q3=gl_quake3_enumerate_format(dc,8);
+    if (!q3) q3=gl_quake3_enumerate_format(dc,0); /* GLW_InitDriver's retry without stencil */
+    assert(q3==(bpp==16 ? 2 : 9));
+  }
+  replay_mode_bpp=0;
+  assert(gl_quake3_enumerate_format(dc,8)==9 && ChoosePixelFormat(dc,&hl)==5);
+  puts("PASS fx-hlplay-gl formats follow the full-screen mode: 16 bpp offers RGB565 only (HL 24/32 -> RGB565, Q3 enumeration -> 2), 32 bpp XRGB8888, no mode: driver set unchanged");
+}
 static void optional_formats_replay(void) {
   static unsigned pixels[64*64]; uint32_t z[64*64]; uint8_t stencil[64*64];
   struct w32_dib dib=test_dib(pixels,64,64,32,0,1);
   HDC dc=w32_gdi_surface_dc(&dib,(POINT){0},0,0); assert(dc);
   default_formats(2);
   assert(gl_quake3_enumerate_format(dc,8)==9);
+  mode_formats(dc);
   assert(!w32_gdi_render3d_native(2u)); /* retired pre-SIMD sw_state layout */
   const struct gl_hw_driver *d=w32_gdi_render3d_native(GL_HW_VERSION);
   struct gl_hw_format f={64,64,24,8,0}; struct gl_hw_caps caps; unsigned id;

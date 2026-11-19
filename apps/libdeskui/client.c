@@ -90,6 +90,32 @@ static int help_launch(struct du_ui *u, const char *topic, void *ctx)
     return queue(w, &m) ? -errno : 0;
 }
 
+/* fx-aboutui: the program's About is DESK_LAUNCH "about" with the argument "<name>[\n<text>]" (about_facts.h in the
+ * desktop); the desktop adds the requesting window's icon and opens or retargets its one About window. */
+#define ABOUT_LAUNCH_SERIAL 0x41424f55u
+static int about_launch(struct du_ui *u, const char *name, const char *text, void *ctx)
+{
+    struct du_window *w = ctx; struct ciuki_message m;
+    const char program[] = "about"; size_t n = sizeof(program) - 1;
+    char arg[DESK_ARG_MAX + 1];
+    (void)u;
+    if (!w) return -EINVAL;
+    size_t nl = name ? strlen(name) : 0;
+    if (!nl || nl > 63) return -EINVAL;
+    for (size_t i = 0; i < nl; i++) if ((unsigned char)name[i] < 32 || name[i] == 127) return -EINVAL;
+    size_t a = (size_t)snprintf(arg, sizeof(arg), "%s", name);
+    if (text && *text && a + 1 < DESK_ARG_MAX) {   /* the text is cut at a character boundary when it does not fit */
+        size_t room = DESK_ARG_MAX - a - 1, t = strlen(text);
+        if (t > room) { t = room; while (t && ((unsigned char)text[t] & 0xC0) == 0x80) t--; }
+        arg[a++] = '\n'; memcpy(arg + a, text, t); a += t; arg[a] = 0;
+    }
+    for (size_t i = 0; i < a; i++) if (((unsigned char)arg[i] < 32 && arg[i] != '\n') || arg[i] == 127) arg[i] = ' ';
+    desk_message(&m, DESK_LAUNCH, (unsigned)(12 + n + 4 + a));
+    desk_put32(m.data + 4, ABOUT_LAUNCH_SERIAL); desk_put32(m.data + 8, (uint32_t)n); memcpy(m.data + 12, program, n);
+    desk_put32(m.data + 12 + n, (uint32_t)a); memcpy(m.data + 16 + n, arg, a);
+    return queue(w, &m) ? -errno : 0;
+}
+
 /* A fatal return means this desktop connection is no longer usable. Popup
  * refusal/allocation and temporary backpressure use their local recovery. */
 static int temporary_io(int error)
@@ -178,7 +204,7 @@ static int window_open(struct du_window *w, struct du_ui *u, int channel, int wi
     du_init(u, w->back, width, height);
     u->dialog_owned = 1;   /* fx-owned-dialogs: dialogs in owned windows (DESK_OWNED_WINDOW) */
     u->popup_windows = 1;  /* fx-owned-dialogs-2: menus, lists and tips in pop-up windows */
-    u->help_open = help_launch; u->help_ctx = w;
+    u->help_open = help_launch; u->about_open = about_launch; u->help_ctx = w;
     w->completion=malloc(sizeof(*w->completion));
     if (!w->completion) goto fail;
     if (du_completion_init(w->completion)) { free(w->completion); w->completion=NULL; goto fail; }
@@ -278,12 +304,44 @@ static void add_damage(struct du_window *w, struct du_rect r)
     w->damage = (struct du_rect){x, y, right - x, bottom - y};
 }
 
+/* fx-deskaccel round 3: the du_scroll calls since the last present, as
+ * DESK_SCROLL (apps/desktop/protocol.h), the ScrollWindowEx hint (Windows 98:
+ * a screen-to-screen BitBlt in the display driver). Each is replayed on the
+ * shared surface first, exactly as du_scroll moved the back buffer, so the
+ * moved rows compare equal below and are not damaged; then queued, before
+ * this present's DAMAGE. The desktop proves every row it copies against the
+ * surface; a refused queue leaves the moved rows as damage. Scaled (DPI)
+ * surfaces and replacements present whole and send none. */
+static void present_scrolls(struct du_window *w, int width, int height)
+{
+    struct du_ui *u = w->ui;
+    unsigned count = u->scroll_note_lost ? 0 : u->scroll_note_count;
+    u->scroll_note_count = 0; u->scroll_note_lost = 0;
+    if (w->replacement || (w->dpi && w->dpi != 96) || u->canvas.width != width || u->canvas.height != height) return;
+    for (unsigned i = 0; i < count; i++) {
+        struct du_scroll_note n = u->scroll_notes[i];
+        struct du_rect d = n.dest;
+        if (d.w <= 0 || d.h <= 0 || d.x < 0 || d.y < 0 || d.x + d.w > width || d.y + d.h > height ||
+            d.x - n.dx < 0 || d.y - n.dy < 0 || d.x - n.dx + d.w > width || d.y - n.dy + d.h > height) continue;
+        for (int k = 0; k < d.h; k++) {
+            int y = n.dy > 0 ? d.y + d.h - 1 - k : d.y + k;
+            memmove(w->pixels + (size_t)y * width + d.x, w->pixels + (size_t)(y - n.dy) * width + d.x - n.dx,
+                    (size_t)d.w * 4);
+        }
+        struct ciuki_message m; desk_message(&m, DESK_SCROLL, 4 + DESK_SCROLL_BYTES);
+        desk_put32(m.data + 4, (uint32_t)d.x); desk_put32(m.data + 8, (uint32_t)d.y);
+        desk_put32(m.data + 12, (uint32_t)d.w); desk_put32(m.data + 16, (uint32_t)d.h);
+        desk_put32(m.data + 20, (uint32_t)n.dx); desk_put32(m.data + 24, (uint32_t)n.dy);
+        if (queue(w, &m)) add_damage(w, d);
+    }
+}
 /* Copy only changed pixels from the back buffer and damage their bounds:
  * the compositor never sees a half-rendered frame and repaints little. */
 void du_window_present(struct du_window *w)
 {
     if (w->closed || w->swap_sent || w->present_pending) return;
     int width = (int)w->info.width, height = (int)w->info.height;
+    present_scrolls(w, width, height);
     if(w->dpi && w->dpi!=96) {
         int lw=w->ui->canvas.width, lh=w->ui->canvas.height;
         int x0=width,y0=height,x1=-1,y1=-1;
@@ -954,7 +1012,7 @@ int du_tool_open(struct du_window *w, unsigned slot, struct du_ui *tool, int wid
     struct du_ui *u = w->ui;
     tool->canvas = (struct du_canvas){o->back, width, height, {0, 0, width, height}};
     tool->sound = u->sound; tool->sound_ctx = u->sound_ctx;
-    tool->help_open = u->help_open; tool->help_ctx = u->help_ctx;
+    tool->help_open = u->help_open; tool->about_open = u->about_open; tool->help_ctx = u->help_ctx;
     tool->input_layout = u->input_layout; tool->input_blink_ms = u->input_blink_ms;
     tool->input_wheel_lines = u->input_wheel_lines; tool->input_double_ms = u->input_double_ms;
     tool->popup_windows = 1; tool->focused_window = 0; tool->dirty = 1;

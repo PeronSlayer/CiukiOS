@@ -595,16 +595,35 @@ int k32_from_utf8(const char *src, char *out, DWORD cap) {
   out[n] = 0;
   return 1;
 }
-int W32API lstrlenA(const char *s) { return (int)w32_strlen(s); }
+/* fx-wormsauto: the lstr family survives a NULL (or null-page) string the
+ * way Windows' does: lstrcpy, lstrcat and lstrcpyn trap the fault and return
+ * NULL with ERROR_INVALID_PARAMETER, lstrlen answers 0, lstrcmp/lstrcmpi
+ * order NULL before any string (Microsoft Learn, lstrcpyA: "lstrcpy uses
+ * structured exception handling to avoid access violations"; Wine 10.0
+ * kernelbase/string.c lstrcpyA/lstrcatA/lstrcpynA __TRY/__EXCEPT_PAGE_FAULT,
+ * kernel32 lstrcmpA). The Worms Armageddon InstallShield 5.76 engine calls
+ * lstrcpyA(buffer, NULL) on its folder page and crashed in w32_copy. */
+static int bad_text(const void *p) { return (uintptr_t)p < 0x10000u; }
+static char *lstr_fault(void) {
+  SetLastError(87);
+  return 0;
+}
+int W32API lstrlenA(const char *s) { return bad_text(s) ? 0 : (int)w32_strlen(s); }
 char *W32API lstrcpyA(char *d, const char *s) {
+  if (bad_text(d) || bad_text(s))
+    return lstr_fault();
   w32_copy(d, s, w32_strlen(s) + 1);
   return d;
 }
 char *W32API lstrcatA(char *d, const char *s) {
+  if (bad_text(d) || bad_text(s))
+    return lstr_fault();
   w32_copy(d + w32_strlen(d), s, w32_strlen(s) + 1);
   return d;
 }
 char *W32API lstrcpynA(char *d, const char *s, int n) {
+  if (n > 0 && (bad_text(d) || bad_text(s)))
+    return lstr_fault();
   if (n > 0) {
     int i = 0;
     while (s[i] && i + 1 < n) {
@@ -615,5 +634,13 @@ char *W32API lstrcpynA(char *d, const char *s, int n) {
   }
   return d;
 }
-int W32API lstrcmpA(const char *a, const char *b) { return w32_strcmp(a, b); }
-int W32API lstrcmpiA(const char *a, const char *b) { return w32_stricmp(a, b); }
+int W32API lstrcmpA(const char *a, const char *b) {
+  if (bad_text(a) || bad_text(b))
+    return bad_text(a) && bad_text(b) ? 0 : bad_text(a) ? -1 : 1;
+  return w32_strcmp(a, b);
+}
+int W32API lstrcmpiA(const char *a, const char *b) {
+  if (bad_text(a) || bad_text(b))
+    return bad_text(a) && bad_text(b) ? 0 : bad_text(a) ? -1 : 1;
+  return w32_stricmp(a, b);
+}

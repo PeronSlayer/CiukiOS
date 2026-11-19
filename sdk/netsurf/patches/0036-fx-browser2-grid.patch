@@ -1,0 +1,3159 @@
+fx-browser2-grid (CiukiOS, 2026-11-18): CSS Grid Layout Module Level 1 in NetSurf
+(https://www.w3.org/TR/css-grid-1/), css-align-3 justify-items/justify-self and
+the place-* shorthands, the start/end/self-start/self-end/normal keywords of
+align-items/align-self/align-content/justify-content, flex justify-content
+(css-flexbox-1 section 8.2) and the HTML hidden attribute rule (HTML Living
+Standard 15.3.1). NetSurf upstream has no grid layout (master 2026-11).
+
+libcss: parse/grid.[ch] parses grid-template-columns/rows/areas, grid-template,
+grid-auto-columns/rows/flow, grid-row/column(-start/-end), grid-area,
+justify-items/-self and place-items/-self/-content on the deferred (custom)
+path like gap, so var() applies; values are interned process-wide (8192
+records, 1 MiB, 256 tracks, 1024 area cells, 4096 names) and kept as ids in
+css_computed_style_i.ciuki_grid[12]; accessors in include/libcss/grid.h.
+
+NetSurf: grid containers are BOX_FLEX/BOX_INLINE_FLEX boxes (children are
+blockified like flex items); layout_flex() hands them to layout_grid.c, which
+implements the explicit grid with repeat()/auto-fill/auto-fit, line/span/area
+placement and auto-placement (8.5), implicit tracks, the track sizing
+algorithm (11.3-11.8) with min-width as minimum contribution, gutters, and
+item alignment; layout_minmax_block() uses layout_grid_minmax(). Flex lines
+now distribute free space by justify-content. The HTML hidden attribute is a
+presentational hint (hints.c), not a UA attribute selector: a universal
+attribute selector made every element selection about four times slower.
+
+--- a/libcss/Makefile
++++ b/libcss/Makefile
+@@ -59,6 +59,7 @@
+ INSTALL_ITEMS := $(INSTALL_ITEMS) $(I):include/libcss/font_face.h
+ INSTALL_ITEMS := $(INSTALL_ITEMS) $(I):include/libcss/fpmath.h
+ INSTALL_ITEMS := $(INSTALL_ITEMS) $(I):include/libcss/functypes.h
++INSTALL_ITEMS := $(INSTALL_ITEMS) $(I):include/libcss/grid.h
+ INSTALL_ITEMS := $(INSTALL_ITEMS) $(I):include/libcss/hint.h
+ INSTALL_ITEMS := $(INSTALL_ITEMS) $(I):include/libcss/libcss.h
+ INSTALL_ITEMS := $(INSTALL_ITEMS) $(I):include/libcss/properties.h
+--- a/libcss/include/libcss/grid.h
++++ b/libcss/include/libcss/grid.h
+@@ -0,0 +1,148 @@
++/*
++ * This file is part of LibCSS.
++ * Licensed under the MIT License,
++ *		  http://www.opensource.org/licenses/mit-license.php
++ *
++ * CiukiOS fx-browser2-grid: computed values of CSS Grid Layout Level 1
++ * (https://www.w3.org/TR/css-grid-1/) and of justify-items/justify-self
++ * (https://www.w3.org/TR/css-align-3/).  Track lists and template areas are
++ * interned process-wide; a computed style keeps their ids, so identical
++ * declarations share one immutable record.
++ */
++
++#ifndef libcss_grid_h_
++#define libcss_grid_h_
++
++#ifdef __cplusplus
++extern "C"
++{
++#endif
++
++#include <stdbool.h>
++#include <stdint.h>
++
++#include <libcss/types.h>
++
++/** Track breadth kinds (css-grid-1 section 7.2.1) */
++enum css_grid_breadth_type {
++	CSS_GRID_BREADTH_AUTO = 0,
++	CSS_GRID_BREADTH_LENGTH,	/**< value/unit; unit may be PCT or CALC */
++	CSS_GRID_BREADTH_FR,		/**< value is the flex factor */
++	CSS_GRID_BREADTH_MIN_CONTENT,
++	CSS_GRID_BREADTH_MAX_CONTENT,
++	CSS_GRID_BREADTH_FIT_CONTENT	/**< max only; value/unit is the limit */
++};
++
++typedef struct css_grid_breadth {
++	uint8_t type;		/**< enum css_grid_breadth_type */
++	uint8_t unit;		/**< css_unit of a LENGTH or FIT_CONTENT */
++	css_fixed value;
++} css_grid_breadth;
++
++/** A track sizing function: minmax(min, max); a plain size has min == max */
++typedef struct css_grid_track {
++	css_grid_breadth min;
++	css_grid_breadth max;
++} css_grid_track;
++
++/** Auto repetition (section 7.2.3.2) */
++enum css_grid_auto_repeat {
++	CSS_GRID_REPEAT_NONE = 0,
++	CSS_GRID_REPEAT_AUTO_FILL,
++	CSS_GRID_REPEAT_AUTO_FIT
++};
++
++/**
++ * A track list.  Integer repeat() is expanded.  With auto repetition the
++ * tracks [repeat_first, repeat_first + repeat_count) are repeated as many
++ * times as fit (section 7.2.3.2).
++ */
++typedef struct css_grid_tracklist {
++	uint16_t count;
++	uint16_t repeat_first;
++	uint16_t repeat_count;
++	uint8_t auto_repeat;	/**< enum css_grid_auto_repeat */
++	const css_grid_track *tracks;
++} css_grid_tracklist;
++
++/** grid-template-areas (section 7.3): rows x columns cells of name ids */
++typedef struct css_grid_areas {
++	uint16_t rows;
++	uint16_t columns;
++	const uint32_t *cells;	/**< row-major; 0 is an empty cell (.) */
++} css_grid_areas;
++
++/** Placement kinds (section 8.3) */
++enum css_grid_line_type {
++	CSS_GRID_LINE_AUTO = 0,
++	CSS_GRID_LINE_NUMBER,	/**< a line number, may be negative */
++	CSS_GRID_LINE_SPAN,	/**< span n */
++	CSS_GRID_LINE_NAME	/**< a named area (its -start/-end line) */
++};
++
++/** grid-auto-flow bits (section 8.5) */
++#define CSS_GRID_AUTO_FLOW_COLUMN 0x1
++#define CSS_GRID_AUTO_FLOW_DENSE  0x2
++
++/** justify-items / justify-self (css-align-3 section 6) */
++enum css_justify_e {
++	CSS_JUSTIFY_NORMAL = 0,	/**< also auto, legacy */
++	CSS_JUSTIFY_STRETCH,
++	CSS_JUSTIFY_START,
++	CSS_JUSTIFY_END,
++	CSS_JUSTIFY_CENTER
++};
++
++/** Which placement property */
++enum css_grid_placement {
++	CSS_GRID_COLUMN_START = 0,
++	CSS_GRID_COLUMN_END,
++	CSS_GRID_ROW_START,
++	CSS_GRID_ROW_END
++};
++
++/** Explicit columns, or NULL for none. */
++const css_grid_tracklist *css_computed_grid_template_columns(
++		const css_computed_style *style);
++/** Explicit rows, or NULL for none. */
++const css_grid_tracklist *css_computed_grid_template_rows(
++		const css_computed_style *style);
++/** Implicit column sizes, or NULL for auto. */
++const css_grid_tracklist *css_computed_grid_auto_columns(
++		const css_computed_style *style);
++/** Implicit row sizes, or NULL for auto. */
++const css_grid_tracklist *css_computed_grid_auto_rows(
++		const css_computed_style *style);
++/** Named template areas, or NULL for none. */
++const css_grid_areas *css_computed_grid_template_areas(
++		const css_computed_style *style);
++/** CSS_GRID_AUTO_FLOW_* bits. */
++uint8_t css_computed_grid_auto_flow(const css_computed_style *style);
++/**
++ * A placement property.
++ *
++ * \param style  Computed style
++ * \param which  enum css_grid_placement
++ * \param value  Receives the line number, span count or name id
++ * \return enum css_grid_line_type
++ */
++uint8_t css_computed_grid_placement(const css_computed_style *style,
++		uint8_t which, int32_t *value);
++/** enum css_justify_e */
++uint8_t css_computed_justify_items(const css_computed_style *style);
++/** enum css_justify_e */
++uint8_t css_computed_justify_self(const css_computed_style *style);
++
++/**
++ * Find the rectangle of a named area.
++ *
++ * \return true with zero-based [row0, row1) x [col0, col1) if found
++ */
++bool css_grid_area_find(const css_grid_areas *areas, uint32_t name,
++		int *row0, int *col0, int *row1, int *col1);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+--- a/libcss/include/libcss/libcss.h
++++ b/libcss/include/libcss/libcss.h
+@@ -23,6 +23,7 @@
+ #include <libcss/select.h>
+ #include <libcss/stylesheet.h>
+ #include <libcss/font_face.h>
++#include <libcss/grid.h>
+ 
+ #ifdef __cplusplus
+ }
+--- a/libcss/src/parse/Makefile
++++ b/libcss/src/parse/Makefile
+@@ -1,4 +1,4 @@
+ # Sources
+-DIR_SOURCES := parse.c custom.c language.c important.c propstrings.c font_face.c mq.c
++DIR_SOURCES := parse.c custom.c grid.c language.c important.c propstrings.c font_face.c mq.c
+ 
+ include $(NSBUILD)/Makefile.subdir
+--- a/libcss/src/parse/custom.c
++++ b/libcss/src/parse/custom.c
+@@ -4,6 +4,7 @@
+ #include <string.h>
+ #include <strings.h>
+ #include "parse/custom.h"
++#include "parse/grid.h"
+ #ifdef CIUKI_NETSURF
+ #include "sdk/netsurf/port/docmem_query.h"
+ #endif
+@@ -203,6 +204,9 @@
+ 	bool custom = css__custom_name(property->idata), var = false;
+ 	bool gap = css__custom_ident(property, "gap") || css__custom_ident(property, "row-gap");
+ 	if (gap) handler = css__custom_ident(property, "gap") ? CSS_CUSTOM_GAP : CSS_CUSTOM_ROW_GAP;
++	/* fx-browser2-grid: grid and justify/place properties */
++	int grid = css__grid_handler(property->idata);
++	if (grid != 0) handler = grid;
+ 	int32_t begin = *ctx, end = begin, bang = -1;
+ 	const css_token *t;
+ 	char stack[CSS_CUSTOM_DEPTH];
+@@ -211,9 +215,9 @@
+ 	for (; (t = parserutils_vector_peek(v, end)) != NULL; end++) {
+ 		if (t->type == CSS_TOKEN_FUNCTION && css__custom_ident(t, "var")) var = true;
+ 	}
+-	if (!custom && !var && !gap) return CSS_OK;
++	if (!custom && !var && !gap && grid == 0) return CSS_OK;
+ 	*handled = true;
+-	if (handler < 0 && !custom && !gap) return CSS_INVALID;
++	if (handler < 0 && !custom && !gap && grid == 0) return CSS_INVALID;
+ 	/* Validate balanced component values and !important outside blocks. */
+ 	for (int32_t i = begin; i < end; i++) {
+ 		t = parserutils_vector_peek(v, i);
+@@ -262,6 +266,10 @@
+ 		css_custom_gap parsed;
+ 		error = css__custom_gap_parse(c, tokens, handler, &parsed);
+ 	}
++	if (error == CSS_OK && grid != 0 && !var) {
++		css_grid_value parsed;
++		error = css__grid_parse(c, tokens->vector, handler, NULL, &parsed);
++	}
+ 	size_t name_charge = lwc_string_length(property->idata) + 64;
+ 	bool name_reserved = false;
+ 	if (error == CSS_OK) {
+--- a/libcss/src/parse/custom.h
++++ b/libcss/src/parse/custom.h
+@@ -23,7 +23,8 @@
+ 	lwc_string *name;
+ 	size_t name_charge;
+ 	css_custom_tokens *tokens;
+-	int handler; /* -1 custom; -2/-3 gap; otherwise property_handlers index */
++	int handler; /* -1 custom; -2/-3 gap; -16..-34 grid (parse/grid.h);
++	              * otherwise property_handlers index */
+ 	bool important;
+ 	unsigned next; /* index + 1 within the containing sheet */
+ } css_custom_decl;
+--- a/libcss/src/parse/grid.c
++++ b/libcss/src/parse/grid.c
+@@ -0,0 +1,1089 @@
++/*
++ * This file is part of LibCSS.
++ * Licensed under the MIT License,
++ *		  http://www.opensource.org/licenses/mit-license.php
++ *
++ * CiukiOS fx-browser2-grid: parsing and interning of CSS Grid Layout 1
++ * values (https://www.w3.org/TR/css-grid-1/ sections 7 and 8) and of the
++ * justify-items/justify-self/place-* alignment shorthands (https://www.w3.org/TR/css-align-3/).
++ * Declarations travel the deferred (custom) path like gap, so var() works;
++ * at cascade time css__grid_parse() turns the substituted tokens into field
++ * values of the computed style (css_computed_style_i.ciuki_grid).
++ */
++
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++
++#include <libcss/grid.h>
++
++#include "bytecode/bytecode.h"
++#include "bytecode/opcodes.h"
++#include "parse/grid.h"
++#include "parse/properties/properties.h"
++#include "parse/properties/utils.h"
++#include "utils/parserutilserror.h"
++#include "select/helpers.h"
++
++/* ---- interning ---------------------------------------------------------- */
++
++/* Bounds: every record is immutable and shared; the store is process-wide
++ * like the math function store (utils/mathfn.c). */
++#define GRID_MAX_RECORDS 8192
++#define GRID_MAX_BYTES (1024u * 1024u)
++#define GRID_MAX_TRACKS 256
++#define GRID_MAX_AREA_CELLS 1024
++#define GRID_MAX_NAMES 4096
++
++typedef union grid_view {
++	css_grid_tracklist tracks;
++	css_grid_areas areas;
++} grid_view;
++
++typedef struct grid_record {
++	uint32_t hash;
++	uint32_t kind;		/* 1 tracklist, 2 areas */
++	size_t size;
++	grid_view *view;	/* view, then the interned image */
++} grid_record;
++
++#define RECORD_IMAGE(r) ((void *) ((r)->view + 1))
++
++static void view_fixup(grid_record *r);
++
++static grid_record *records;
++static uint32_t record_count, record_alloc;
++static size_t record_bytes;
++static lwc_string *names[GRID_MAX_NAMES];
++static uint32_t name_count;
++
++static uint32_t grid_hash(const void *data, size_t size, uint32_t kind)
++{
++	const uint8_t *p = data;
++	uint32_t h = 2166136261u ^ kind;
++	for (size_t i = 0; i < size; i++) {
++		h ^= p[i];
++		h *= 16777619u;
++	}
++	return h;
++}
++
++/* Intern a flat byte image (header + array, pointers fixed up by caller). */
++static css_error grid_intern(uint32_t kind, const void *image, size_t size,
++		uint32_t *id)
++{
++	uint32_t hash = grid_hash(image, size, kind);
++	for (uint32_t i = 0; i < record_count; i++) {
++		if (records[i].hash == hash && records[i].kind == kind &&
++				records[i].size == size &&
++				memcmp(RECORD_IMAGE(&records[i]), image, size) == 0) {
++			*id = i + 1;
++			return CSS_OK;
++		}
++	}
++	if (record_count >= GRID_MAX_RECORDS ||
++			record_bytes + size + sizeof(grid_record) > GRID_MAX_BYTES)
++		return CSS_NOMEM;
++	if (record_count == record_alloc) {
++		uint32_t n = record_alloc ? record_alloc * 2 : 64;
++		grid_record *grown = realloc(records, n * sizeof(*grown));
++		if (grown == NULL)
++			return CSS_NOMEM;
++		records = grown;
++		record_alloc = n;
++	}
++	grid_view *view = malloc(sizeof(grid_view) + size);
++	if (view == NULL)
++		return CSS_NOMEM;
++	memcpy(view + 1, image, size);
++	records[record_count] = (grid_record){ hash, kind, size, view };
++	view_fixup(&records[record_count]);
++	record_count++;
++	record_bytes += size + sizeof(grid_record);
++	*id = record_count;
++	return CSS_OK;
++}
++
++/* Interned images keep a relative layout; expose them through views. */
++/* Image headers; the tracks (cells) follow each header directly. */
++typedef struct tracklist_image {
++	uint16_t count, repeat_first, repeat_count;
++	uint8_t auto_repeat, pad;
++} tracklist_image;
++
++typedef struct areas_image {
++	uint16_t rows, columns;
++} areas_image;
++
++#define IMAGE_TRACKS(h) ((css_grid_track *) ((tracklist_image *) (h) + 1))
++#define IMAGE_CELLS(h) ((uint32_t *) ((areas_image *) (h) + 1))
++
++static void view_fixup(grid_record *r)
++{
++	if (r->kind == 1) {
++		const tracklist_image *t = RECORD_IMAGE(r);
++		r->view->tracks.count = t->count;
++		r->view->tracks.repeat_first = t->repeat_first;
++		r->view->tracks.repeat_count = t->repeat_count;
++		r->view->tracks.auto_repeat = t->auto_repeat;
++		r->view->tracks.tracks = IMAGE_TRACKS(t);
++	} else {
++		const areas_image *a = RECORD_IMAGE(r);
++		r->view->areas.rows = a->rows;
++		r->view->areas.columns = a->columns;
++		r->view->areas.cells = IMAGE_CELLS(a);
++	}
++}
++
++const css_grid_tracklist *css__grid_tracklist(uint32_t id)
++{
++	if (id == 0 || id > record_count || records[id - 1].kind != 1)
++		return NULL;
++	return &records[id - 1].view->tracks;
++}
++
++const css_grid_areas *css__grid_areas(uint32_t id)
++{
++	if (id == 0 || id > record_count || records[id - 1].kind != 2)
++		return NULL;
++	return &records[id - 1].view->areas;
++}
++
++static css_error grid_name(lwc_string *name, uint32_t *id)
++{
++	for (uint32_t i = 0; i < name_count; i++) {
++		if (names[i] == name) {	/* lwc strings are interned */
++			*id = i + 1;
++			return CSS_OK;
++		}
++	}
++	if (name_count >= GRID_MAX_NAMES)
++		return CSS_NOMEM;
++	names[name_count++] = lwc_string_ref(name);
++	*id = name_count;
++	return CSS_OK;
++}
++
++bool css_grid_area_find(const css_grid_areas *areas, uint32_t name,
++		int *row0, int *col0, int *row1, int *col1)
++{
++	int r0 = -1, c0 = -1, r1 = -1, c1 = -1;
++	if (areas == NULL || name == 0)
++		return false;
++	for (int r = 0; r < areas->rows; r++) {
++		for (int c = 0; c < areas->columns; c++) {
++			if (areas->cells[r * areas->columns + c] != name)
++				continue;
++			if (r0 < 0 || r < r0) r0 = r;
++			if (c0 < 0 || c < c0) c0 = c;
++			if (r + 1 > r1) r1 = r + 1;
++			if (c + 1 > c1) c1 = c + 1;
++		}
++	}
++	if (r0 < 0)
++		return false;
++	*row0 = r0; *col0 = c0; *row1 = r1; *col1 = c1;
++	return true;
++}
++
++/* ---- token helpers ------------------------------------------------------ */
++
++static bool ident_is(const css_token *t, const char *s)
++{
++	size_t n = strlen(s);
++	return t != NULL && t->type == CSS_TOKEN_IDENT &&
++			lwc_string_length(t->idata) == n &&
++			strncasecmp(lwc_string_data(t->idata), s, n) == 0;
++}
++
++static bool function_is(const css_token *t, const char *s)
++{
++	size_t n = strlen(s);
++	return t != NULL && t->type == CSS_TOKEN_FUNCTION &&
++			lwc_string_length(t->idata) == n &&
++			strncasecmp(lwc_string_data(t->idata), s, n) == 0;
++}
++
++static const css_token *peek(const parserutils_vector *v, int32_t *ctx)
++{
++	consumeWhitespace(v, ctx);
++	return parserutils_vector_peek(v, *ctx);
++}
++
++static bool at_end(const parserutils_vector *v, int32_t *ctx)
++{
++	return peek(v, ctx) == NULL;
++}
++
++/* <length-percentage>, including math functions */
++static css_error length_percentage(css_language *c, const parserutils_vector *v,
++		int32_t *ctx, css_grid_breadth *b, bool non_negative)
++{
++	css_fixed length;
++	uint32_t unit;
++	int32_t save = *ctx;
++	css_error error = css__parse_unit_specifier(c, v, ctx, UNIT_PX,
++			&length, &unit);
++	if (error != CSS_OK) {
++		*ctx = save;
++		return error;
++	}
++	if ((unit & (UNIT_LENGTH | UNIT_PCT)) == 0 ||
++			(non_negative && unit != UNIT_CALC && length < 0)) {
++		*ctx = save;
++		return CSS_INVALID;
++	}
++	b->type = CSS_GRID_BREADTH_LENGTH;
++	b->unit = (uint8_t) css__to_css_unit(unit);
++	b->value = length;
++	return CSS_OK;
++}
++
++/* <track-breadth> = <length-percentage> | <flex> | min-content |
++ * max-content | auto */
++static css_error breadth(css_language *c, const parserutils_vector *v,
++		int32_t *ctx, css_grid_breadth *b, bool allow_flex)
++{
++	const css_token *t = peek(v, ctx);
++	if (t == NULL)
++		return CSS_INVALID;
++	if (ident_is(t, "auto") || ident_is(t, "min-content") ||
++			ident_is(t, "max-content")) {
++		b->type = ident_is(t, "auto") ? CSS_GRID_BREADTH_AUTO :
++				ident_is(t, "min-content") ?
++				CSS_GRID_BREADTH_MIN_CONTENT :
++				CSS_GRID_BREADTH_MAX_CONTENT;
++		b->unit = 0;
++		b->value = 0;
++		parserutils_vector_iterate(v, ctx);
++		return CSS_OK;
++	}
++	if (t->type == CSS_TOKEN_DIMENSION) {
++		size_t consumed = 0;
++		css_fixed n = css__number_from_lwc_string(t->idata, false,
++				&consumed);
++		size_t len = lwc_string_length(t->idata);
++		if (len - consumed == 2 && strncasecmp(
++				lwc_string_data(t->idata) + consumed, "fr", 2) == 0) {
++			if (!allow_flex || n < 0)
++				return CSS_INVALID;
++			b->type = CSS_GRID_BREADTH_FR;
++			b->unit = 0;
++			b->value = n;
++			parserutils_vector_iterate(v, ctx);
++			return CSS_OK;
++		}
++	}
++	return length_percentage(c, v, ctx, b, true);
++}
++
++static bool is_fixed(const css_grid_breadth *b)
++{
++	return b->type == CSS_GRID_BREADTH_LENGTH;
++}
++
++/* <track-size> */
++static css_error track_size(css_language *c, const parserutils_vector *v,
++		int32_t *ctx, css_grid_track *track)
++{
++	const css_token *t = peek(v, ctx);
++	css_error error;
++
++	if (function_is(t, "minmax")) {
++		parserutils_vector_iterate(v, ctx);
++		/* minmax(<inflexible-breadth>, <track-breadth>) */
++		error = breadth(c, v, ctx, &track->min, false);
++		if (error != CSS_OK)
++			return error;
++		t = peek(v, ctx);
++		if (!tokenIsChar(t, ','))
++			return CSS_INVALID;
++		parserutils_vector_iterate(v, ctx);
++		error = breadth(c, v, ctx, &track->max, true);
++		if (error != CSS_OK)
++			return error;
++		t = peek(v, ctx);
++		if (!tokenIsChar(t, ')'))
++			return CSS_INVALID;
++		parserutils_vector_iterate(v, ctx);
++		return CSS_OK;
++	}
++	if (function_is(t, "fit-content")) {
++		parserutils_vector_iterate(v, ctx);
++		track->min.type = CSS_GRID_BREADTH_AUTO;
++		track->min.unit = 0;
++		track->min.value = 0;
++		error = length_percentage(c, v, ctx, &track->max, true);
++		if (error != CSS_OK)
++			return error;
++		track->max.type = CSS_GRID_BREADTH_FIT_CONTENT;
++		t = peek(v, ctx);
++		if (!tokenIsChar(t, ')'))
++			return CSS_INVALID;
++		parserutils_vector_iterate(v, ctx);
++		return CSS_OK;
++	}
++	error = breadth(c, v, ctx, &track->max, true);
++	if (error != CSS_OK)
++		return error;
++	/* A flexible size alone is minmax(auto, <flex>) (section 7.2.4). */
++	track->min = track->max;
++	if (track->max.type == CSS_GRID_BREADTH_FR) {
++		track->min.type = CSS_GRID_BREADTH_AUTO;
++		track->min.value = 0;
++	}
++	return CSS_OK;
++}
++
++/* [ <custom-ident>* ] line names: accepted, not retained (section 7.2.2) */
++static css_error line_names(const parserutils_vector *v, int32_t *ctx)
++{
++	const css_token *t = peek(v, ctx);
++	if (!tokenIsChar(t, '['))
++		return CSS_OK;
++	parserutils_vector_iterate(v, ctx);
++	for (;;) {
++		t = peek(v, ctx);
++		if (t == NULL)
++			return CSS_INVALID;
++		parserutils_vector_iterate(v, ctx);
++		if (tokenIsChar(t, ']'))
++			return CSS_OK;
++		if (t->type != CSS_TOKEN_IDENT)
++			return CSS_INVALID;
++	}
++}
++
++typedef struct tracklist_build {
++	tracklist_image head;
++	css_grid_track tracks[GRID_MAX_TRACKS];
++} tracklist_build;
++
++static css_error track_list(css_language *c, const parserutils_vector *v,
++		int32_t *ctx, tracklist_build *out, bool allow_repeat,
++		bool implicit)
++{
++	const css_token *t;
++	css_error error;
++
++	memset(&out->head, 0, sizeof(out->head));
++	for (;;) {
++		error = line_names(v, ctx);
++		if (error != CSS_OK)
++			return error;
++		t = peek(v, ctx);
++		if (t == NULL || tokenIsChar(t, '/'))
++			break;
++		if (allow_repeat && function_is(t, "repeat")) {
++			int32_t count = 0;
++			uint8_t mode = CSS_GRID_REPEAT_NONE;
++			uint16_t first = out->head.count;
++			parserutils_vector_iterate(v, ctx);
++			t = peek(v, ctx);
++			if (ident_is(t, "auto-fill") || ident_is(t, "auto-fit")) {
++				if (out->head.auto_repeat != CSS_GRID_REPEAT_NONE)
++					return CSS_INVALID;
++				mode = ident_is(t, "auto-fill") ?
++						CSS_GRID_REPEAT_AUTO_FILL :
++						CSS_GRID_REPEAT_AUTO_FIT;
++			} else if (t != NULL && t->type == CSS_TOKEN_NUMBER) {
++				size_t consumed = 0;
++				css_fixed n = css__number_from_lwc_string(
++						t->idata, true, &consumed);
++				count = FIXTOINT(n);
++				if (consumed != lwc_string_length(t->idata) ||
++						count < 1)
++					return CSS_INVALID;
++			} else {
++				return CSS_INVALID;
++			}
++			parserutils_vector_iterate(v, ctx);
++			t = peek(v, ctx);
++			if (!tokenIsChar(t, ','))
++				return CSS_INVALID;
++			parserutils_vector_iterate(v, ctx);
++			for (;;) {
++				error = line_names(v, ctx);
++				if (error != CSS_OK)
++					return error;
++				t = peek(v, ctx);
++				if (tokenIsChar(t, ')'))
++					break;
++				if (out->head.count >= GRID_MAX_TRACKS)
++					return CSS_INVALID;
++				error = track_size(c, v, ctx,
++						&out->tracks[out->head.count]);
++				if (error != CSS_OK)
++					return error;
++				out->head.count++;
++			}
++			parserutils_vector_iterate(v, ctx);
++			if (out->head.count == first)
++				return CSS_INVALID;
++			if (mode != CSS_GRID_REPEAT_NONE) {
++				/* <auto-repeat> takes fixed sizes only
++				 * (section 7.2.3.1). */
++				for (uint16_t i = first; i < out->head.count; i++) {
++					if (!is_fixed(&out->tracks[i].min) &&
++							!is_fixed(&out->tracks[i].max))
++						return CSS_INVALID;
++				}
++				out->head.auto_repeat = mode;
++				out->head.repeat_first = first;
++				out->head.repeat_count = out->head.count - first;
++			} else {
++				uint16_t n = out->head.count - first;
++				if ((uint32_t) first + (uint32_t) n * count >
++						GRID_MAX_TRACKS)
++					return CSS_INVALID;
++				for (int32_t k = 1; k < count; k++) {
++					memcpy(&out->tracks[out->head.count],
++							&out->tracks[first],
++							n * sizeof(css_grid_track));
++					out->head.count += n;
++				}
++			}
++			continue;
++		}
++		if (out->head.count >= GRID_MAX_TRACKS)
++			return CSS_INVALID;
++		error = track_size(c, v, ctx, &out->tracks[out->head.count]);
++		if (error != CSS_OK)
++			return error;
++		out->head.count++;
++	}
++	if (out->head.count == 0)
++		return CSS_INVALID;
++	(void) implicit;
++	return CSS_OK;
++}
++
++static css_error intern_tracks(tracklist_build *b, uint32_t *id)
++{
++	return grid_intern(1, b, sizeof(tracklist_image) +
++			b->head.count * sizeof(css_grid_track), id);
++}
++
++/* grid-template-areas: <string>+ (section 7.3) */
++static css_error areas(const parserutils_vector *v, int32_t *ctx, uint32_t *id)
++{
++	struct { areas_image head; uint32_t cells[GRID_MAX_AREA_CELLS]; } a;
++	const css_token *t;
++	css_error error;
++
++	memset(&a.head, 0, sizeof(a.head));
++	while ((t = peek(v, ctx)) != NULL && t->type == CSS_TOKEN_STRING) {
++		const char *s = lwc_string_data(t->idata);
++		size_t len = lwc_string_length(t->idata), i = 0;
++		uint16_t columns = 0;
++		parserutils_vector_iterate(v, ctx);
++		while (i < len) {
++			size_t start;
++			uint32_t name = 0;
++			while (i < len && (s[i] == ' ' || s[i] == '\t' ||
++					s[i] == '\n' || s[i] == '\r' || s[i] == '\f'))
++				i++;
++			if (i >= len)
++				break;
++			start = i;
++			if (s[i] == '.') {
++				while (i < len && s[i] == '.')
++					i++;
++			} else {
++				while (i < len && s[i] != ' ' && s[i] != '\t' &&
++						s[i] != '\n' && s[i] != '\r' &&
++						s[i] != '\f' && s[i] != '.')
++					i++;
++				lwc_string *ident;
++				if (lwc_intern_string(s + start, i - start,
++						&ident) != lwc_error_ok)
++					return CSS_NOMEM;
++				error = grid_name(ident, &name);
++				lwc_string_unref(ident);
++				if (error != CSS_OK)
++					return error;
++			}
++			if ((uint32_t) a.head.rows * a.head.columns + columns >=
++					GRID_MAX_AREA_CELLS)
++				return CSS_INVALID;
++			a.cells[a.head.rows * (a.head.columns ? a.head.columns :
++					0) + columns] = name;
++			columns++;
++		}
++		if (columns == 0)
++			return CSS_INVALID;
++		if (a.head.rows == 0)
++			a.head.columns = columns;
++		else if (columns != a.head.columns)
++			return CSS_INVALID;	/* rows must have equal cells */
++		a.head.rows++;
++	}
++	if (a.head.rows == 0)
++		return CSS_INVALID;
++	/* Each named area must be a single filled rectangle. */
++	css_grid_areas view = { a.head.rows, a.head.columns, a.cells };
++	for (uint32_t k = 0; k < (uint32_t) a.head.rows * a.head.columns; k++) {
++		int r0, c0, r1, c1;
++		uint32_t name = a.cells[k];
++		if (name == 0)
++			continue;
++		css_grid_area_find(&view, name, &r0, &c0, &r1, &c1);
++		for (int r = r0; r < r1; r++)
++			for (int c = c0; c < c1; c++)
++				if (a.cells[r * a.head.columns + c] != name)
++					return CSS_INVALID;
++	}
++	return grid_intern(2, &a, sizeof(areas_image) +
++			(size_t) a.head.rows * a.head.columns * sizeof(uint32_t),
++			id);
++}
++
++/* <grid-line> = auto | <custom-ident> | <integer> | span <integer> */
++static css_error grid_line(const parserutils_vector *v, int32_t *ctx,
++		uint32_t *out)
++{
++	const css_token *t = peek(v, ctx);
++	if (t == NULL)
++		return CSS_INVALID;
++	if (ident_is(t, "auto")) {
++		parserutils_vector_iterate(v, ctx);
++		*out = 0;
++		return CSS_OK;
++	}
++	if (ident_is(t, "span")) {
++		parserutils_vector_iterate(v, ctx);
++		t = peek(v, ctx);
++		if (t == NULL || t->type != CSS_TOKEN_NUMBER)
++			return CSS_INVALID;
++		size_t consumed = 0;
++		int32_t n = FIXTOINT(css__number_from_lwc_string(t->idata,
++				true, &consumed));
++		if (consumed != lwc_string_length(t->idata) || n < 1)
++			return CSS_INVALID;
++		parserutils_vector_iterate(v, ctx);
++		*out = CSS__GRID_LINE(CSS_GRID_LINE_SPAN, n > 1000 ? 1000 : n);
++		return CSS_OK;
++	}
++	if (t->type == CSS_TOKEN_NUMBER) {
++		size_t consumed = 0;
++		int32_t n = FIXTOINT(css__number_from_lwc_string(t->idata,
++				true, &consumed));
++		if (consumed != lwc_string_length(t->idata) || n == 0)
++			return CSS_INVALID;
++		if (n > 1000) n = 1000;
++		if (n < -1000) n = -1000;
++		parserutils_vector_iterate(v, ctx);
++		*out = CSS__GRID_LINE(CSS_GRID_LINE_NUMBER, n);
++		return CSS_OK;
++	}
++	if (t->type == CSS_TOKEN_IDENT) {
++		uint32_t name;
++		css_error error = grid_name(t->idata, &name);
++		if (error != CSS_OK)
++			return error;
++		parserutils_vector_iterate(v, ctx);
++		*out = CSS__GRID_LINE(CSS_GRID_LINE_NAME, name);
++		return CSS_OK;
++	}
++	return CSS_INVALID;
++}
++
++static css_error justify(const parserutils_vector *v, int32_t *ctx,
++		uint32_t *out, bool self)
++{
++	const css_token *t = peek(v, ctx);
++	if (ident_is(t, "safe") || ident_is(t, "unsafe")) {
++		parserutils_vector_iterate(v, ctx);
++		t = peek(v, ctx);
++	}
++	if (ident_is(t, "normal") || ident_is(t, "legacy") ||
++			(self && ident_is(t, "auto")))
++		*out = CSS_JUSTIFY_NORMAL;
++	else if (ident_is(t, "stretch"))
++		*out = CSS_JUSTIFY_STRETCH;
++	else if (ident_is(t, "start") || ident_is(t, "self-start") ||
++			ident_is(t, "flex-start") || ident_is(t, "left") ||
++			ident_is(t, "baseline"))
++		*out = CSS_JUSTIFY_START;
++	else if (ident_is(t, "end") || ident_is(t, "self-end") ||
++			ident_is(t, "flex-end") || ident_is(t, "right"))
++		*out = CSS_JUSTIFY_END;
++	else if (ident_is(t, "center"))
++		*out = CSS_JUSTIFY_CENTER;
++	else
++		return CSS_INVALID;
++	parserutils_vector_iterate(v, ctx);
++	/* "legacy left", "first baseline": a second keyword is allowed */
++	t = peek(v, ctx);
++	if (t != NULL && t->type == CSS_TOKEN_IDENT && !tokenIsChar(t, '/'))
++		parserutils_vector_iterate(v, ctx);
++	return CSS_OK;
++}
++
++/* ---- the property table -------------------------------------------------- */
++
++static const struct {
++	const char *name;
++	int handler;
++} grid_properties[] = {
++	{ "grid-template-columns", CSS_GRID_HANDLER_TEMPLATE_COLUMNS },
++	{ "grid-template-rows", CSS_GRID_HANDLER_TEMPLATE_ROWS },
++	{ "grid-template-areas", CSS_GRID_HANDLER_TEMPLATE_AREAS },
++	{ "grid-template", CSS_GRID_HANDLER_TEMPLATE },
++	{ "grid-auto-columns", CSS_GRID_HANDLER_AUTO_COLUMNS },
++	{ "grid-auto-rows", CSS_GRID_HANDLER_AUTO_ROWS },
++	{ "grid-auto-flow", CSS_GRID_HANDLER_AUTO_FLOW },
++	{ "grid-column-start", CSS_GRID_HANDLER_COLUMN_START },
++	{ "grid-column-end", CSS_GRID_HANDLER_COLUMN_END },
++	{ "grid-row-start", CSS_GRID_HANDLER_ROW_START },
++	{ "grid-row-end", CSS_GRID_HANDLER_ROW_END },
++	{ "grid-column", CSS_GRID_HANDLER_COLUMN },
++	{ "grid-row", CSS_GRID_HANDLER_ROW },
++	{ "grid-area", CSS_GRID_HANDLER_AREA },
++	{ "justify-items", CSS_GRID_HANDLER_JUSTIFY_ITEMS },
++	{ "justify-self", CSS_GRID_HANDLER_JUSTIFY_SELF },
++	{ "place-items", CSS_GRID_HANDLER_PLACE_ITEMS },
++	{ "place-self", CSS_GRID_HANDLER_PLACE_SELF },
++	{ "place-content", CSS_GRID_HANDLER_PLACE_CONTENT },
++};
++
++int css__grid_handler(lwc_string *property)
++{
++	for (size_t i = 0; i < sizeof(grid_properties) /
++			sizeof(grid_properties[0]); i++) {
++		size_t n = strlen(grid_properties[i].name);
++		if (lwc_string_length(property) == n &&
++				strncasecmp(lwc_string_data(property),
++				grid_properties[i].name, n) == 0)
++			return grid_properties[i].handler;
++	}
++	return 0;
++}
++
++static css_error grid_end_or_slash(const parserutils_vector *v, int32_t *ctx,
++		bool *slash)
++{
++	const css_token *t = peek(v, ctx);
++	*slash = false;
++	if (t == NULL)
++		return CSS_OK;
++	if (tokenIsChar(t, '/')) {
++		parserutils_vector_iterate(v, ctx);
++		*slash = true;
++		return CSS_OK;
++	}
++	return CSS_INVALID;
++}
++
++/* The end line taken from a start line when omitted (section 8.4). */
++static uint32_t implied_end(uint32_t start)
++{
++	return CSS__GRID_LINE_TYPE(start) == CSS_GRID_LINE_NAME ? start : 0;
++}
++
++/* Run a libcss property parser on the single token at *ctx. */
++static css_error one_token(css_language *c, const parserutils_vector *v,
++		int32_t *ctx, css_style *parsed,
++		css_error (*parse)(css_language *, const parserutils_vector *,
++				int32_t *, css_style *))
++{
++	const css_token *t = peek(v, ctx);
++	parserutils_vector *one;
++	css_error error;
++	if (t == NULL)
++		return CSS_INVALID;
++	if (parserutils_vector_create(sizeof(css_token), 2, &one) !=
++			PARSERUTILS_OK)
++		return CSS_NOMEM;
++	error = css_error_from_parserutils_error(
++			parserutils_vector_append(one, (void *) t));
++	if (error == CSS_OK) {
++		int32_t i = 0;
++		error = parse(c, one, &i, parsed);
++	}
++	parserutils_vector_destroy(one);
++	if (error == CSS_OK)
++		parserutils_vector_iterate(v, ctx);
++	return error;
++}
++
++css_error css__grid_parse(css_language *c, const parserutils_vector *v,
++		int handler, css_style *parsed, css_grid_value *out)
++{
++	int32_t ctx = 0;
++	const css_token *t = peek(v, &ctx);
++	css_error error = CSS_OK;
++	bool slash;
++
++	memset(out, 0, sizeof(*out));
++	if (t == NULL)
++		return CSS_INVALID;
++
++	enum flag_value flag = get_css_flag_value(c, t);
++	if (flag != FLAG_VALUE__NONE) {
++		parserutils_vector_iterate(v, &ctx);
++		if (!at_end(v, &ctx))
++			return CSS_INVALID;
++		out->flag = flag;
++		out->set = css__grid_handler_fields(handler);
++		/* The real alignment longhands of the place-* shorthands. */
++		if (parsed != NULL && (handler == CSS_GRID_HANDLER_PLACE_ITEMS ||
++				handler == CSS_GRID_HANDLER_PLACE_SELF ||
++				handler == CSS_GRID_HANDLER_PLACE_CONTENT)) {
++			enum css_properties_e a = handler ==
++					CSS_GRID_HANDLER_PLACE_ITEMS ?
++					CSS_PROP_ALIGN_ITEMS : handler ==
++					CSS_GRID_HANDLER_PLACE_SELF ?
++					CSS_PROP_ALIGN_SELF :
++					CSS_PROP_ALIGN_CONTENT;
++			error = css_stylesheet_style_flag_value(parsed, flag, a);
++			if (error == CSS_OK && handler ==
++					CSS_GRID_HANDLER_PLACE_CONTENT)
++				error = css_stylesheet_style_flag_value(parsed,
++						flag, CSS_PROP_JUSTIFY_CONTENT);
++		}
++		return error;
++	}
++
++	switch (handler) {
++	case CSS_GRID_HANDLER_TEMPLATE_COLUMNS:
++	case CSS_GRID_HANDLER_TEMPLATE_ROWS:
++	case CSS_GRID_HANDLER_AUTO_COLUMNS:
++	case CSS_GRID_HANDLER_AUTO_ROWS:
++	{
++		bool automatic = handler == CSS_GRID_HANDLER_AUTO_COLUMNS ||
++				handler == CSS_GRID_HANDLER_AUTO_ROWS;
++		int field = handler == CSS_GRID_HANDLER_TEMPLATE_COLUMNS ?
++				CSS_GRID_FIELD_TEMPLATE_COLUMNS :
++				handler == CSS_GRID_HANDLER_TEMPLATE_ROWS ?
++				CSS_GRID_FIELD_TEMPLATE_ROWS :
++				handler == CSS_GRID_HANDLER_AUTO_COLUMNS ?
++				CSS_GRID_FIELD_AUTO_COLUMNS :
++				CSS_GRID_FIELD_AUTO_ROWS;
++		if (!automatic && ident_is(t, "none")) {
++			parserutils_vector_iterate(v, &ctx);
++		} else if (automatic && ident_is(t, "auto") &&
++				(parserutils_vector_iterate(v, &ctx),
++				 at_end(v, &ctx))) {
++			/* auto: the initial value, id 0 */
++		} else {
++			tracklist_build *b = malloc(sizeof(*b));
++			if (b == NULL)
++				return CSS_NOMEM;
++			ctx = 0;
++			error = track_list(c, v, &ctx, b, !automatic, automatic);
++			if (error == CSS_OK)
++				error = intern_tracks(b, &out->field[field]);
++			free(b);
++			if (error != CSS_OK)
++				return error;
++		}
++		out->set = 1u << field;
++		break;
++	}
++	case CSS_GRID_HANDLER_TEMPLATE_AREAS:
++		if (ident_is(t, "none"))
++			parserutils_vector_iterate(v, &ctx);
++		else {
++			error = areas(v, &ctx,
++					&out->field[CSS_GRID_FIELD_TEMPLATE_AREAS]);
++			if (error != CSS_OK)
++				return error;
++		}
++		out->set = 1u << CSS_GRID_FIELD_TEMPLATE_AREAS;
++		break;
++	case CSS_GRID_HANDLER_TEMPLATE:
++		/* none | <rows> / <columns> | <areas-with-row-sizes> */
++		out->set = (1u << CSS_GRID_FIELD_TEMPLATE_COLUMNS) |
++				(1u << CSS_GRID_FIELD_TEMPLATE_ROWS) |
++				(1u << CSS_GRID_FIELD_TEMPLATE_AREAS);
++		if (ident_is(t, "none")) {
++			parserutils_vector_iterate(v, &ctx);
++			break;
++		}
++		if (t->type == CSS_TOKEN_STRING) {
++			/* [ <string> <track-size>? ]+ [ / <explicit-track-list> ]?
++			 * (section 7.4); line names are not retained. */
++			tracklist_build *b = malloc(sizeof(*b));
++			parserutils_vector *strings = NULL;
++			if (b == NULL)
++				return CSS_NOMEM;
++			memset(&b->head, 0, sizeof(b->head));
++			if (parserutils_vector_create(sizeof(css_token), 8,
++					&strings) != PARSERUTILS_OK) {
++				free(b);
++				return CSS_NOMEM;
++			}
++			while (error == CSS_OK && (line_names(v, &ctx), t =
++					peek(v, &ctx)) != NULL &&
++					t->type == CSS_TOKEN_STRING) {
++				css_grid_track *track;
++				if (b->head.count >= GRID_MAX_TRACKS) {
++					error = CSS_INVALID;
++					break;
++				}
++				error = css_error_from_parserutils_error(
++						parserutils_vector_append(strings,
++						(void *) t));
++				parserutils_vector_iterate(v, &ctx);
++				track = &b->tracks[b->head.count++];
++				memset(track, 0, sizeof(*track));
++				line_names(v, &ctx);
++				t = peek(v, &ctx);
++				if (error == CSS_OK && t != NULL &&
++						t->type != CSS_TOKEN_STRING &&
++						!tokenIsChar(t, '/') &&
++						!tokenIsChar(t, '['))
++					error = track_size(c, v, &ctx, track);
++			}
++			if (error == CSS_OK) {
++				int32_t sctx = 0;
++				error = areas(strings, &sctx, &out->field[
++						CSS_GRID_FIELD_TEMPLATE_AREAS]);
++			}
++			parserutils_vector_destroy(strings);
++			if (error == CSS_OK)
++				error = intern_tracks(b, &out->field[
++						CSS_GRID_FIELD_TEMPLATE_ROWS]);
++			if (error == CSS_OK &&
++					grid_end_or_slash(v, &ctx, &slash) != CSS_OK)
++				error = CSS_INVALID;
++			if (error == CSS_OK && slash) {
++				error = track_list(c, v, &ctx, b, false, false);
++				if (error == CSS_OK)
++					error = intern_tracks(b, &out->field[
++						CSS_GRID_FIELD_TEMPLATE_COLUMNS]);
++			}
++			free(b);
++			if (error != CSS_OK)
++				return error;
++			break;
++		}
++		{
++			tracklist_build *b = malloc(sizeof(*b));
++			if (b == NULL)
++				return CSS_NOMEM;
++			error = track_list(c, v, &ctx, b, true, false);
++			if (error == CSS_OK)
++				error = intern_tracks(b, &out->field[
++						CSS_GRID_FIELD_TEMPLATE_ROWS]);
++			if (error == CSS_OK) {
++				t = peek(v, &ctx);
++				if (!tokenIsChar(t, '/'))
++					error = CSS_INVALID;
++				else
++					parserutils_vector_iterate(v, &ctx);
++			}
++			if (error == CSS_OK)
++				error = track_list(c, v, &ctx, b, true, false);
++			if (error == CSS_OK)
++				error = intern_tracks(b, &out->field[
++						CSS_GRID_FIELD_TEMPLATE_COLUMNS]);
++			free(b);
++			if (error != CSS_OK)
++				return error;
++		}
++		break;
++	case CSS_GRID_HANDLER_AUTO_FLOW:
++	{
++		uint32_t flow = 0;
++		bool any = false;
++		while ((t = peek(v, &ctx)) != NULL) {
++			if (ident_is(t, "row"))
++				flow &= ~CSS_GRID_AUTO_FLOW_COLUMN;
++			else if (ident_is(t, "column"))
++				flow |= CSS_GRID_AUTO_FLOW_COLUMN;
++			else if (ident_is(t, "dense"))
++				flow |= CSS_GRID_AUTO_FLOW_DENSE;
++			else
++				return CSS_INVALID;
++			any = true;
++			parserutils_vector_iterate(v, &ctx);
++		}
++		if (!any)
++			return CSS_INVALID;
++		out->field[CSS_GRID_FIELD_AUTO_FLOW] = flow;
++		out->set = 1u << CSS_GRID_FIELD_AUTO_FLOW;
++		break;
++	}
++	case CSS_GRID_HANDLER_COLUMN_START:
++	case CSS_GRID_HANDLER_COLUMN_END:
++	case CSS_GRID_HANDLER_ROW_START:
++	case CSS_GRID_HANDLER_ROW_END:
++	{
++		int field = CSS_GRID_FIELD_COLUMN_START +
++				(CSS_GRID_HANDLER_COLUMN_START - handler);
++		error = grid_line(v, &ctx, &out->field[field]);
++		if (error != CSS_OK)
++			return error;
++		out->set = 1u << field;
++		break;
++	}
++	case CSS_GRID_HANDLER_COLUMN:
++	case CSS_GRID_HANDLER_ROW:
++	{
++		int start = handler == CSS_GRID_HANDLER_COLUMN ?
++				CSS_GRID_FIELD_COLUMN_START :
++				CSS_GRID_FIELD_ROW_START;
++		error = grid_line(v, &ctx, &out->field[start]);
++		if (error != CSS_OK)
++			return error;
++		if (grid_end_or_slash(v, &ctx, &slash) != CSS_OK)
++			return CSS_INVALID;
++		if (slash) {
++			error = grid_line(v, &ctx, &out->field[start + 1]);
++			if (error != CSS_OK)
++				return error;
++		} else {
++			out->field[start + 1] = implied_end(out->field[start]);
++		}
++		out->set = 3u << start;
++		break;
++	}
++	case CSS_GRID_HANDLER_AREA:
++	{
++		/* row-start / column-start / row-end / column-end */
++		static const int order[4] = { CSS_GRID_FIELD_ROW_START,
++				CSS_GRID_FIELD_COLUMN_START,
++				CSS_GRID_FIELD_ROW_END,
++				CSS_GRID_FIELD_COLUMN_END };
++		int n = 0;
++		for (;;) {
++			error = grid_line(v, &ctx, &out->field[order[n]]);
++			if (error != CSS_OK)
++				return error;
++			n++;
++			if (grid_end_or_slash(v, &ctx, &slash) != CSS_OK)
++				return CSS_INVALID;
++			if (!slash)
++				break;
++			if (n == 4)
++				return CSS_INVALID;
++		}
++		if (n < 2)
++			out->field[order[1]] = implied_end(out->field[order[0]]);
++		if (n < 3)
++			out->field[order[2]] = implied_end(out->field[order[0]]);
++		if (n < 4)
++			out->field[order[3]] = implied_end(out->field[order[1]]);
++		out->set = (1u << CSS_GRID_FIELD_ROW_START) |
++				(1u << CSS_GRID_FIELD_ROW_END) |
++				(1u << CSS_GRID_FIELD_COLUMN_START) |
++				(1u << CSS_GRID_FIELD_COLUMN_END);
++		break;
++	}
++	case CSS_GRID_HANDLER_JUSTIFY_ITEMS:
++	case CSS_GRID_HANDLER_JUSTIFY_SELF:
++	{
++		bool self = handler == CSS_GRID_HANDLER_JUSTIFY_SELF;
++		int field = self ? CSS_GRID_FIELD_JUSTIFY_SELF :
++				CSS_GRID_FIELD_JUSTIFY_ITEMS;
++		error = justify(v, &ctx, &out->field[field], self);
++		if (error != CSS_OK)
++			return error;
++		out->set = 1u << field;
++		break;
++	}
++	case CSS_GRID_HANDLER_PLACE_ITEMS:
++	case CSS_GRID_HANDLER_PLACE_SELF:
++	{
++		bool self = handler == CSS_GRID_HANDLER_PLACE_SELF;
++		int field = self ? CSS_GRID_FIELD_JUSTIFY_SELF :
++				CSS_GRID_FIELD_JUSTIFY_ITEMS;
++		int32_t at = ctx;
++		css_style *scratch = parsed;
++		if (parsed == NULL) {
++			error = css__stylesheet_style_create(c->sheet, &scratch);
++			if (error != CSS_OK)
++				return error;
++		}
++		error = one_token(c, v, &ctx, scratch, self ?
++				css__parse_align_self : css__parse_align_items);
++		if (parsed == NULL)
++			css__stylesheet_style_destroy(scratch);
++		if (error != CSS_OK)
++			return error;
++		if (at_end(v, &ctx))
++			ctx = at;	/* one value: justify takes it too */
++		error = justify(v, &ctx, &out->field[field], self);
++		if (error != CSS_OK)
++			return error;
++		out->set = 1u << field;
++		break;
++	}
++	case CSS_GRID_HANDLER_PLACE_CONTENT:
++	{
++		int32_t at = ctx;
++		css_style *scratch = parsed;
++		if (parsed == NULL) {
++			error = css__stylesheet_style_create(c->sheet, &scratch);
++			if (error != CSS_OK)
++				return error;
++		}
++		error = one_token(c, v, &ctx, scratch,
++				css__parse_align_content);
++		if (error == CSS_OK) {
++			if (at_end(v, &ctx))
++				ctx = at;
++			error = one_token(c, v, &ctx, scratch,
++					css__parse_justify_content);
++		}
++		if (parsed == NULL)
++			css__stylesheet_style_destroy(scratch);
++		if (error != CSS_OK)
++			return error;
++		out->set = 0;
++		break;
++	}
++	default:
++		return CSS_INVALID;
++	}
++
++	if (!at_end(v, &ctx))
++		return CSS_INVALID;
++	return CSS_OK;
++}
++
++uint32_t css__grid_handler_fields(int handler)
++{
++	switch (handler) {
++	case CSS_GRID_HANDLER_TEMPLATE_COLUMNS:
++		return 1u << CSS_GRID_FIELD_TEMPLATE_COLUMNS;
++	case CSS_GRID_HANDLER_TEMPLATE_ROWS:
++		return 1u << CSS_GRID_FIELD_TEMPLATE_ROWS;
++	case CSS_GRID_HANDLER_TEMPLATE_AREAS:
++		return 1u << CSS_GRID_FIELD_TEMPLATE_AREAS;
++	case CSS_GRID_HANDLER_TEMPLATE:
++		return (1u << CSS_GRID_FIELD_TEMPLATE_COLUMNS) |
++				(1u << CSS_GRID_FIELD_TEMPLATE_ROWS) |
++				(1u << CSS_GRID_FIELD_TEMPLATE_AREAS);
++	case CSS_GRID_HANDLER_AUTO_COLUMNS:
++		return 1u << CSS_GRID_FIELD_AUTO_COLUMNS;
++	case CSS_GRID_HANDLER_AUTO_ROWS:
++		return 1u << CSS_GRID_FIELD_AUTO_ROWS;
++	case CSS_GRID_HANDLER_AUTO_FLOW:
++		return 1u << CSS_GRID_FIELD_AUTO_FLOW;
++	case CSS_GRID_HANDLER_COLUMN_START:
++		return 1u << CSS_GRID_FIELD_COLUMN_START;
++	case CSS_GRID_HANDLER_COLUMN_END:
++		return 1u << CSS_GRID_FIELD_COLUMN_END;
++	case CSS_GRID_HANDLER_ROW_START:
++		return 1u << CSS_GRID_FIELD_ROW_START;
++	case CSS_GRID_HANDLER_ROW_END:
++		return 1u << CSS_GRID_FIELD_ROW_END;
++	case CSS_GRID_HANDLER_COLUMN:
++		return 3u << CSS_GRID_FIELD_COLUMN_START;
++	case CSS_GRID_HANDLER_ROW:
++		return 3u << CSS_GRID_FIELD_ROW_START;
++	case CSS_GRID_HANDLER_AREA:
++		return 15u << CSS_GRID_FIELD_COLUMN_START;
++	case CSS_GRID_HANDLER_JUSTIFY_ITEMS:
++	case CSS_GRID_HANDLER_PLACE_ITEMS:
++		return 1u << CSS_GRID_FIELD_JUSTIFY_ITEMS;
++	case CSS_GRID_HANDLER_JUSTIFY_SELF:
++	case CSS_GRID_HANDLER_PLACE_SELF:
++		return 1u << CSS_GRID_FIELD_JUSTIFY_SELF;
++	default:
++		return 0;
++	}
++}
+--- a/libcss/src/parse/grid.h
++++ b/libcss/src/parse/grid.h
+@@ -0,0 +1,95 @@
++/*
++ * This file is part of LibCSS.
++ * Licensed under the MIT License,
++ *		  http://www.opensource.org/licenses/mit-license.php
++ *
++ * CiukiOS fx-browser2-grid: private grid value parsing (parse/grid.c).
++ */
++
++#ifndef css_parse_grid_h_
++#define css_parse_grid_h_
++
++#include <stdbool.h>
++#include <stdint.h>
++
++#include <libcss/grid.h>
++
++#include "stylesheet.h"
++#include "parse/language.h"
++
++/* Deferred-path handler ids (css_custom_decl.handler); -2/-3 are gap. */
++#define CSS_GRID_HANDLER_TEMPLATE_COLUMNS -16
++#define CSS_GRID_HANDLER_TEMPLATE_ROWS -17
++#define CSS_GRID_HANDLER_TEMPLATE_AREAS -18
++#define CSS_GRID_HANDLER_TEMPLATE -19
++#define CSS_GRID_HANDLER_AUTO_COLUMNS -20
++#define CSS_GRID_HANDLER_AUTO_ROWS -21
++#define CSS_GRID_HANDLER_AUTO_FLOW -22
++#define CSS_GRID_HANDLER_COLUMN_START -23
++#define CSS_GRID_HANDLER_COLUMN_END -24
++#define CSS_GRID_HANDLER_ROW_START -25
++#define CSS_GRID_HANDLER_ROW_END -26
++#define CSS_GRID_HANDLER_COLUMN -27
++#define CSS_GRID_HANDLER_ROW -28
++#define CSS_GRID_HANDLER_AREA -29
++#define CSS_GRID_HANDLER_JUSTIFY_ITEMS -30
++#define CSS_GRID_HANDLER_JUSTIFY_SELF -31
++#define CSS_GRID_HANDLER_PLACE_ITEMS -32
++#define CSS_GRID_HANDLER_PLACE_SELF -33
++#define CSS_GRID_HANDLER_PLACE_CONTENT -34
++#define CSS_GRID_HANDLER_FIRST CSS_GRID_HANDLER_TEMPLATE_COLUMNS
++#define CSS_GRID_HANDLER_LAST CSS_GRID_HANDLER_PLACE_CONTENT
++
++/* Fields of css_computed_style_i.ciuki_grid[] (all initial values are 0).
++ * The four placement fields follow enum css_grid_placement. */
++enum css_grid_field {
++	CSS_GRID_FIELD_TEMPLATE_COLUMNS = 0,
++	CSS_GRID_FIELD_TEMPLATE_ROWS,
++	CSS_GRID_FIELD_TEMPLATE_AREAS,
++	CSS_GRID_FIELD_AUTO_COLUMNS,
++	CSS_GRID_FIELD_AUTO_ROWS,
++	CSS_GRID_FIELD_AUTO_FLOW,
++	CSS_GRID_FIELD_COLUMN_START,
++	CSS_GRID_FIELD_COLUMN_END,
++	CSS_GRID_FIELD_ROW_START,
++	CSS_GRID_FIELD_ROW_END,
++	CSS_GRID_FIELD_JUSTIFY_ITEMS,
++	CSS_GRID_FIELD_JUSTIFY_SELF,
++	CSS_GRID_FIELDS
++};
++
++/* Placement encoding: type in the top byte, signed 24-bit value below. */
++#define CSS__GRID_LINE(type, v) \
++	(((uint32_t) (type) << 24) | ((uint32_t) (v) & 0xffffffu))
++#define CSS__GRID_LINE_TYPE(x) ((uint32_t) (x) >> 24)
++#define CSS__GRID_LINE_VALUE(x) (((int32_t) ((uint32_t) (x) << 8)) >> 8)
++
++typedef struct css_grid_value {
++	uint32_t field[CSS_GRID_FIELDS];
++	uint32_t set;		/* bit per field written by the declaration */
++	enum flag_value flag;	/* inherit/initial/unset/revert, or none */
++} css_grid_value;
++
++/** Deferred-path handler of a grid/alignment property name, or 0. */
++int css__grid_handler(lwc_string *property);
++
++/** Fields a handler writes. */
++uint32_t css__grid_handler_fields(int handler);
++
++/**
++ * Parse a grid declaration value.
++ *
++ * \param c        Language context (strings, sheet)
++ * \param v        Token vector (after var() substitution)
++ * \param handler  CSS_GRID_HANDLER_*
++ * \param parsed   Style receiving real longhands (place-*), or NULL
++ * \param out      Receives the field values
++ */
++css_error css__grid_parse(css_language *c, const parserutils_vector *v,
++		int handler, css_style *parsed, css_grid_value *out);
++
++/** Interned records; NULL for id 0 (none/auto).  Never freed. */
++const css_grid_tracklist *css__grid_tracklist(uint32_t id);
++const css_grid_areas *css__grid_areas(uint32_t id);
++
++#endif
+--- a/libcss/src/parse/properties/properties.gen
++++ b/libcss/src/parse/properties/properties.gen
+@@ -218,11 +218,11 @@
+ 
+ box_sizing:CSS_PROP_BOX_SIZING IDENT:( INHERIT: INITIAL: REVERT: UNSET: CONTENT_BOX:0,BOX_SIZING_CONTENT_BOX BORDER_BOX:0,BOX_SIZING_BORDER_BOX IDENT:)
+ 
+-align_content:CSS_PROP_ALIGN_CONTENT IDENT:( INHERIT: INITIAL: REVERT: UNSET: STRETCH:0,ALIGN_CONTENT_STRETCH FLEX_START:0,ALIGN_CONTENT_FLEX_START FLEX_END:0,ALIGN_CONTENT_FLEX_END CENTER:0,ALIGN_CONTENT_CENTER SPACE_BETWEEN:0,ALIGN_CONTENT_SPACE_BETWEEN SPACE_AROUND:0,ALIGN_CONTENT_SPACE_AROUND SPACE_EVENLY:0,ALIGN_CONTENT_SPACE_EVENLY IDENT:)
++align_content:CSS_PROP_ALIGN_CONTENT IDENT:( INHERIT: INITIAL: REVERT: UNSET: STRETCH:0,ALIGN_CONTENT_STRETCH FLEX_START:0,ALIGN_CONTENT_FLEX_START FLEX_END:0,ALIGN_CONTENT_FLEX_END CENTER:0,ALIGN_CONTENT_CENTER SPACE_BETWEEN:0,ALIGN_CONTENT_SPACE_BETWEEN SPACE_AROUND:0,ALIGN_CONTENT_SPACE_AROUND SPACE_EVENLY:0,ALIGN_CONTENT_SPACE_EVENLY ALIGN_START:0,ALIGN_CONTENT_FLEX_START ALIGN_END:0,ALIGN_CONTENT_FLEX_END NORMAL:0,ALIGN_CONTENT_STRETCH IDENT:)
+ 
+-align_items:CSS_PROP_ALIGN_ITEMS IDENT:( INHERIT: INITIAL: REVERT: UNSET: STRETCH:0,ALIGN_ITEMS_STRETCH FLEX_START:0,ALIGN_ITEMS_FLEX_START FLEX_END:0,ALIGN_ITEMS_FLEX_END CENTER:0,ALIGN_ITEMS_CENTER BASELINE:0,ALIGN_ITEMS_BASELINE IDENT:)
++align_items:CSS_PROP_ALIGN_ITEMS IDENT:( INHERIT: INITIAL: REVERT: UNSET: STRETCH:0,ALIGN_ITEMS_STRETCH FLEX_START:0,ALIGN_ITEMS_FLEX_START FLEX_END:0,ALIGN_ITEMS_FLEX_END CENTER:0,ALIGN_ITEMS_CENTER BASELINE:0,ALIGN_ITEMS_BASELINE ALIGN_START:0,ALIGN_ITEMS_FLEX_START ALIGN_END:0,ALIGN_ITEMS_FLEX_END SELF_START:0,ALIGN_ITEMS_FLEX_START SELF_END:0,ALIGN_ITEMS_FLEX_END NORMAL:0,ALIGN_ITEMS_STRETCH IDENT:)
+ 
+-align_self:CSS_PROP_ALIGN_SELF IDENT:( INHERIT: INITIAL: REVERT: UNSET: STRETCH:0,ALIGN_SELF_STRETCH FLEX_START:0,ALIGN_SELF_FLEX_START FLEX_END:0,ALIGN_SELF_FLEX_END CENTER:0,ALIGN_SELF_CENTER BASELINE:0,ALIGN_SELF_BASELINE AUTO:0,ALIGN_SELF_AUTO IDENT:)
++align_self:CSS_PROP_ALIGN_SELF IDENT:( INHERIT: INITIAL: REVERT: UNSET: STRETCH:0,ALIGN_SELF_STRETCH FLEX_START:0,ALIGN_SELF_FLEX_START FLEX_END:0,ALIGN_SELF_FLEX_END CENTER:0,ALIGN_SELF_CENTER BASELINE:0,ALIGN_SELF_BASELINE AUTO:0,ALIGN_SELF_AUTO ALIGN_START:0,ALIGN_SELF_FLEX_START ALIGN_END:0,ALIGN_SELF_FLEX_END SELF_START:0,ALIGN_SELF_FLEX_START SELF_END:0,ALIGN_SELF_FLEX_END NORMAL:0,ALIGN_SELF_STRETCH IDENT:)
+ 
+ flex_basis:CSS_PROP_FLEX_BASIS IDENT:( INHERIT: INITIAL: REVERT: UNSET: AUTO:0,FLEX_BASIS_AUTO CONTENT:0,FLEX_BASIS_CONTENT IDENT:) LENGTH_UNIT:( UNIT_PX:FLEX_BASIS_SET MASK:UNIT_MASK_FLEX_BASIS RANGE:<0 LENGTH_UNIT:)
+ 
+@@ -234,6 +234,6 @@
+ 
+ flex_wrap:CSS_PROP_FLEX_WRAP IDENT:( INHERIT: INITIAL: REVERT: UNSET: NOWRAP:0,FLEX_WRAP_NOWRAP WRAP_STRING:0,FLEX_WRAP_WRAP WRAP_REVERSE:0,FLEX_WRAP_WRAP_REVERSE IDENT:)
+ 
+-justify_content:CSS_PROP_JUSTIFY_CONTENT IDENT:( INHERIT: INITIAL: REVERT: UNSET: FLEX_START:0,JUSTIFY_CONTENT_FLEX_START FLEX_END:0,JUSTIFY_CONTENT_FLEX_END CENTER:0,JUSTIFY_CONTENT_CENTER SPACE_BETWEEN:0,JUSTIFY_CONTENT_SPACE_BETWEEN SPACE_AROUND:0,JUSTIFY_CONTENT_SPACE_AROUND SPACE_EVENLY:0,JUSTIFY_CONTENT_SPACE_EVENLY IDENT:)
++justify_content:CSS_PROP_JUSTIFY_CONTENT IDENT:( INHERIT: INITIAL: REVERT: UNSET: FLEX_START:0,JUSTIFY_CONTENT_FLEX_START FLEX_END:0,JUSTIFY_CONTENT_FLEX_END CENTER:0,JUSTIFY_CONTENT_CENTER SPACE_BETWEEN:0,JUSTIFY_CONTENT_SPACE_BETWEEN SPACE_AROUND:0,JUSTIFY_CONTENT_SPACE_AROUND SPACE_EVENLY:0,JUSTIFY_CONTENT_SPACE_EVENLY ALIGN_START:0,JUSTIFY_CONTENT_FLEX_START ALIGN_END:0,JUSTIFY_CONTENT_FLEX_END LEFT:0,JUSTIFY_CONTENT_FLEX_START RIGHT:0,JUSTIFY_CONTENT_FLEX_END NORMAL:0,JUSTIFY_CONTENT_FLEX_START STRETCH:0,JUSTIFY_CONTENT_FLEX_START IDENT:)
+ 
+ order:CSS_PROP_ORDER IDENT:( INHERIT: INITIAL: REVERT: UNSET: IDENT:) NUMBER:( true:ORDER_SET NUMBER:)
+--- a/libcss/src/parse/propstrings.c
++++ b/libcss/src/parse/propstrings.c
+@@ -506,6 +506,10 @@
+ 	SMAP("grid"),
+ 	SMAP("inline-grid"),
+ 	SMAP("sticky"),
++	SMAP("start"),
++	SMAP("end"),
++	SMAP("self-start"),
++	SMAP("self-end"),
+ 
+ 	SMAP("aliceblue"),
+ 	SMAP("antiquewhite"),
+--- a/libcss/src/parse/propstrings.h
++++ b/libcss/src/parse/propstrings.h
+@@ -113,6 +113,8 @@
+ 	FLEX_END, SPACE_BETWEEN, SPACE_AROUND, SPACE_EVENLY, ROW, ROW_REVERSE,
+ 	COLUMN_REVERSE, WRAP_STRING, WRAP_REVERSE, AND, OR, ONLY, INFINITE,
+ 	GRID, INLINE_GRID, STICKY,
++	/* fx-browser2-grid: css-align-3 positional keywords */
++	ALIGN_START, ALIGN_END, SELF_START, SELF_END,
+ 
+ 	/* Named colours */
+ 	FIRST_COLOUR,
+--- a/libcss/src/select/computed.c
++++ b/libcss/src/select/computed.c
+@@ -262,6 +262,8 @@
+ 	clone->i.ciuki_row_gap = orig->i.ciuki_row_gap;
+ 	clone->i.ciuki_row_gap_unit = orig->i.ciuki_row_gap_unit;
+ 	clone->i.ciuki_row_gap_inherit = orig->i.ciuki_row_gap_inherit;
++	memcpy(clone->i.ciuki_grid, orig->i.ciuki_grid, sizeof(clone->i.ciuki_grid));
++	clone->i.ciuki_grid_inherit = orig->i.ciuki_grid_inherit;
+ 	*clone_out = clone;
+ 	return CSS_OK;
+ }
+@@ -311,6 +313,14 @@
+ 	composed->i.ciuki_row_gap = gap_source->i.ciuki_row_gap;
+ 	composed->i.ciuki_row_gap_unit = gap_source->i.ciuki_row_gap_unit;
+ 	composed->i.ciuki_row_gap_inherit = 0;
++	/* fx-browser2-grid: grid properties are not inherited unless a
++	 * declaration says inherit (css-grid-1, property tables). */
++	for (unsigned g = 0; g < 12; g++) {
++		bool inherit = (child->i.ciuki_grid_inherit >> g) & 1;
++		composed->i.ciuki_grid[g] = inherit && parent != NULL ?
++				parent->i.ciuki_grid[g] : child->i.ciuki_grid[g];
++	}
++	composed->i.ciuki_grid_inherit = 0;
+ 
+ 	/* Finally, compute absolute values for everything */
+ 	error = css__compute_absolute_values(parent, composed, unit_ctx);
+--- a/libcss/src/select/custom.c
++++ b/libcss/src/select/custom.c
+@@ -4,6 +4,7 @@
+ #include <limits.h>
+ #include <string.h>
+ #include "select/custom.h"
++#include "parse/grid.h"
+ #include "parse/properties/properties.h"
+ #include "parse/important.h"
+ #include "select/computed.h"
+@@ -511,6 +512,78 @@
+ 	return CSS_OK;
+ }
+ 
++/* fx-browser2-grid: cascade the private grid fields of one declaration. */
++static css_error grid_style(css_language *c, const css_custom_tokens *tokens,
++		int handler, css_style *parsed, css_select_state *state, bool important)
++{
++	css_grid_value value;
++	css_error error = css__grid_parse(c, tokens->vector, handler, parsed, &value);
++	if (error != CSS_OK) return error;
++	css_computed_style *result = state->computed;
++	for (unsigned f = 0; f < CSS_GRID_FIELDS; f++) {
++		if (!((value.set >> f) & 1)) continue;
++		if (!css__outranks_state(&state->custom_grid[f][state->current_pseudo],
++				important, state, value.flag))
++			continue;
++		result->i.ciuki_grid[f] = value.flag == FLAG_VALUE__NONE ? value.field[f] : 0;
++		if (value.flag == FLAG_VALUE_INHERIT)
++			result->i.ciuki_grid_inherit |= 1u << f;
++		else
++			result->i.ciuki_grid_inherit &= ~(1u << f);
++	}
++	return CSS_OK;
++}
++
++const css_grid_tracklist *css_computed_grid_template_columns(const css_computed_style *style)
++{
++	return css__grid_tracklist(style->i.ciuki_grid[CSS_GRID_FIELD_TEMPLATE_COLUMNS]);
++}
++
++const css_grid_tracklist *css_computed_grid_template_rows(const css_computed_style *style)
++{
++	return css__grid_tracklist(style->i.ciuki_grid[CSS_GRID_FIELD_TEMPLATE_ROWS]);
++}
++
++const css_grid_tracklist *css_computed_grid_auto_columns(const css_computed_style *style)
++{
++	return css__grid_tracklist(style->i.ciuki_grid[CSS_GRID_FIELD_AUTO_COLUMNS]);
++}
++
++const css_grid_tracklist *css_computed_grid_auto_rows(const css_computed_style *style)
++{
++	return css__grid_tracklist(style->i.ciuki_grid[CSS_GRID_FIELD_AUTO_ROWS]);
++}
++
++const css_grid_areas *css_computed_grid_template_areas(const css_computed_style *style)
++{
++	return css__grid_areas(style->i.ciuki_grid[CSS_GRID_FIELD_TEMPLATE_AREAS]);
++}
++
++uint8_t css_computed_grid_auto_flow(const css_computed_style *style)
++{
++	return (uint8_t) style->i.ciuki_grid[CSS_GRID_FIELD_AUTO_FLOW];
++}
++
++uint8_t css_computed_grid_placement(const css_computed_style *style,
++		uint8_t which, int32_t *value)
++{
++	uint32_t v;
++	if (which > CSS_GRID_ROW_END) return CSS_GRID_LINE_AUTO;
++	v = style->i.ciuki_grid[CSS_GRID_FIELD_COLUMN_START + which];
++	*value = CSS__GRID_LINE_VALUE(v);
++	return (uint8_t) CSS__GRID_LINE_TYPE(v);
++}
++
++uint8_t css_computed_justify_items(const css_computed_style *style)
++{
++	return (uint8_t) style->i.ciuki_grid[CSS_GRID_FIELD_JUSTIFY_ITEMS];
++}
++
++uint8_t css_computed_justify_self(const css_computed_style *style)
++{
++	return (uint8_t) style->i.ciuki_grid[CSS_GRID_FIELD_JUSTIFY_SELF];
++}
++
+ css_error css__custom_apply(const css_custom_decl *decl, css_select_state *state,
+ 		css_stylesheet *sheet)
+ {
+@@ -531,7 +604,9 @@
+ 		consumeWhitespace(tokens->vector, &ctx);
+ 		error = css__stylesheet_style_create(sheet, &parsed);
+ 		if (error != CSS_OK) goto done;
+-		error = decl->handler < -1 ?
++		error = decl->handler <= CSS_GRID_HANDLER_FIRST ?
++				grid_style(&language, tokens, decl->handler, parsed, state, decl->important) :
++				decl->handler < -1 ?
+ 				gap_style(&language, tokens, decl->handler, parsed, state, decl->important) :
+ 				property_handlers[decl->handler](&language, tokens->vector, &ctx, parsed);
+ 		if (decl->handler < -1 && error == CSS_OK) ctx = tokens->count;
+@@ -554,7 +629,9 @@
+ 		error = css__stylesheet_style_create(sheet, &parsed);
+ 		if (error != CSS_OK) goto done;
+ 		int32_t ctx = 0;
+-		error = decl->handler < -1 ?
++		error = decl->handler <= CSS_GRID_HANDLER_FIRST ?
++				grid_style(&language, tokens, decl->handler, parsed, state, decl->important) :
++				decl->handler < -1 ?
+ 				gap_style(&language, tokens, decl->handler, parsed, state, decl->important) :
+ 				property_handlers[decl->handler](&language, tokens->vector, &ctx, parsed);
+ 		if (decl->handler < -1 && error == CSS_OK) ctx = tokens->count;
+--- a/libcss/src/select/select.h
++++ b/libcss/src/select/select.h
+@@ -99,6 +99,7 @@
+ 
+ 	prop_state props[CSS_N_PROPERTIES][CSS_PSEUDO_ELEMENT_COUNT];
+ 	prop_state custom_row_gap[CSS_PSEUDO_ELEMENT_COUNT];
++	prop_state custom_grid[12][CSS_PSEUDO_ELEMENT_COUNT]; /* fx-browser2-grid */
+ 	bool custom_mode, custom_collect;
+ 	unsigned custom_matches, custom_allocated, custom_work;
+ 	struct css_custom_env *custom_parent;
+--- a/libcss/src/select/select_generator.py
++++ b/libcss/src/select/select_generator.py
+@@ -437,6 +437,9 @@
+         t.append('css_fixed ciuki_row_gap;')
+         t.append('css_unit ciuki_row_gap_unit;')
+         t.append('uint32_t ciuki_row_gap_inherit;')
++        # fx-browser2-grid: interned grid values (parse/grid.h fields).
++        t.append('uint32_t ciuki_grid[12];')
++        t.append('uint32_t ciuki_grid_inherit;')
+ 
+         t.comment()
+         commented = []
+--- a/netsurf/content/handlers/css/hints.c
++++ b/netsurf/content/handlers/css/hints.c
+@@ -1579,6 +1579,27 @@
+ 	}
+ }
+ 
++/* fx-browser2-grid: the HTML hidden attribute (HTML Living Standard
++ * 15.3.1, "[hidden] { display: none }").  A UA attribute selector made
++ * every element selection about four times slower (libcss runs universal
++ * attribute selectors for every node), so it is a presentational hint:
++ * zero specificity, overridden by any author display declaration. */
++static void css_hint_hidden(
++		nscss_select_ctx *ctx,
++		dom_node *node)
++{
++	struct css_hint *hint = &(hint_ctx.hints[hint_ctx.len]);
++	dom_exception err;
++	bool hidden;
++
++	err = dom_element_has_attribute(node, corestring_dom_hidden, &hidden);
++	if (err == DOM_NO_ERR && hidden == true) {
++		hint->prop = CSS_PROP_DISPLAY;
++		hint->status = CSS_DISPLAY_NONE;
++		css_hint_advance(&hint);
++	}
++}
++
+ static void css_hint_list(
+ 		nscss_select_ctx *ctx,
+ 		dom_node *node)
+@@ -1729,6 +1750,7 @@
+ 	}
+ 
+ 	if (tag_type != DOM_HTML_ELEMENT_TYPE__UNKNOWN) {
++		css_hint_hidden(pw, node);
+ 		css_hint_color(pw, node);
+ 		css_hint_bg_color(pw, node);
+ 		css_hint_bg_image(pw, node);
+--- a/netsurf/content/handlers/css/utils.h
++++ b/netsurf/content/handlers/css/utils.h
+@@ -38,10 +38,12 @@
+ 
+ 	switch (value) {
+ 	case CSS_DISPLAY_GRID:
+-		return CSS_DISPLAY_BLOCK;
++		/* fx-browser2-grid: grid containers are flex-type boxes
++		 * laid out by layout_grid() (layout_grid.c). */
++		return CSS_DISPLAY_FLEX;
+ 
+ 	case CSS_DISPLAY_INLINE_GRID:
+-		return CSS_DISPLAY_INLINE_BLOCK;
++		return CSS_DISPLAY_INLINE_FLEX;
+ 
+ 	default:
+ 		break;
+@@ -61,10 +63,12 @@
+ 
+ 	switch (value) {
+ 	case CSS_DISPLAY_GRID:
+-		return CSS_DISPLAY_BLOCK;
++		/* fx-browser2-grid: grid containers are flex-type boxes
++		 * laid out by layout_grid() (layout_grid.c). */
++		return CSS_DISPLAY_FLEX;
+ 
+ 	case CSS_DISPLAY_INLINE_GRID:
+-		return CSS_DISPLAY_INLINE_BLOCK;
++		return CSS_DISPLAY_INLINE_FLEX;
+ 
+ 	default:
+ 		break;
+--- a/netsurf/content/handlers/html/Makefile
++++ b/netsurf/content/handlers/html/Makefile
+@@ -17,6 +17,7 @@
+ 	interaction.c		\
+ 	layout.c		\
+ 	layout_flex.c		\
++	layout_grid.c		\
+ 	object.c		\
+ 	redraw.c		\
+ 	redraw_border.c		\
+--- a/netsurf/content/handlers/html/layout.c
++++ b/netsurf/content/handlers/html/layout.c
+@@ -68,6 +68,7 @@
+ #include "html/form_internal.h"
+ #include "html/layout.h"
+ #include "html/layout_internal.h"
++#include "html/layout_grid.h"
+ #include "html/table.h"
+ 
+ /** Array of per-side access functions for computed style margins. */
+@@ -1059,6 +1060,13 @@
+ 		}
+ 	}
+ 
++	/* fx-browser2-grid: the grid track sizing algorithm with the
++	 * children's min/max-content contributions. */
++	if (layout_box_is_grid(block) && !block->object &&
++			!(block->flags & IFRAME)) {
++		layout_grid_minmax(block, &content->unit_len_ctx, &min, &max);
++	}
++
+ 	if (max < min) {
+ 		box_dump(stderr, block, 0, true);
+ 		assert(0);
+--- a/netsurf/content/handlers/html/layout_flex.c
++++ b/netsurf/content/handlers/html/layout_flex.c
+@@ -42,6 +42,7 @@
+ #include "html/private.h"
+ #include "html/box_inspect.h"
+ #include "html/layout_internal.h"
++#include "html/layout_grid.h"
+ 
+ /**
+  * Flex item data
+@@ -821,6 +822,9 @@
+ 	int extra_remainder = 0;
+ 	int extra = 0;
+ 	bool have_in_flow = false;
++	/* fx-browser2-grid: justify-content (css-flexbox-1 section 8.2,
++	 * css-align-3 section 5.3); NetSurf 3.11 placed items at the start. */
++	int justify_lead = 0, justify_between = 0, justify_rest = 0;
+ 
+ 	if (ctx->main_reversed) {
+ 		main_pos = lh__box_size_main(ctx->horizontal, ctx->flex) -
+@@ -829,6 +833,48 @@
+ 
+ 	if (ctx->available_main != AUTO &&
+ 	    ctx->available_main != UNKNOWN_WIDTH &&
++	    line->main_auto_margin_count == 0) {
++		int used = 0, n = 0;
++		for (size_t i = line->first; i < item_count; i++) {
++			if (lh__box_is_absolute(ctx->item.data[i].box))
++				continue;
++			used += ctx->item.data[i].target_main_size;
++			n++;
++		}
++		if (n > 1)
++			used += ctx->gap_main * (n - 1);
++		int free_space = ctx->available_main - used;
++		if (free_space > 0 && n > 0) {
++			switch (css_computed_justify_content(ctx->flex->style)) {
++			case CSS_JUSTIFY_CONTENT_FLEX_END:
++				justify_lead = free_space;
++				break;
++			case CSS_JUSTIFY_CONTENT_CENTER:
++				justify_lead = free_space / 2;
++				break;
++			case CSS_JUSTIFY_CONTENT_SPACE_BETWEEN:
++				if (n > 1) {
++					justify_between = free_space / (n - 1);
++					justify_rest = free_space % (n - 1);
++				}
++				break;
++			case CSS_JUSTIFY_CONTENT_SPACE_AROUND:
++				justify_between = free_space / n;
++				justify_lead = justify_between / 2;
++				break;
++			case CSS_JUSTIFY_CONTENT_SPACE_EVENLY:
++				justify_between = free_space / (n + 1);
++				justify_lead = justify_between;
++				break;
++			default:
++				break;
++			}
++		}
++		main_pos += ctx->main_reversed ? -justify_lead : justify_lead;
++	}
++
++	if (ctx->available_main != AUTO &&
++	    ctx->available_main != UNKNOWN_WIDTH &&
+ 	    ctx->available_main > line->used_main_size) {
+ 		if (line->main_auto_margin_count > 0) {
+ 			extra = ctx->available_main - line->used_main_size;
+@@ -862,7 +908,13 @@
+ 		box_pos_main = ctx->horizontal ? &b->x : &b->y;
+ 
+ 		if (!lh__box_is_absolute(b)) {
+-			if (have_in_flow) main_pos += ctx->main_reversed ? -ctx->gap_main : ctx->gap_main;
++			if (have_in_flow) {
++				int step = ctx->gap_main + justify_between +
++						(justify_rest > 0 ? 1 : 0);
++				if (justify_rest > 0)
++					justify_rest--;
++				main_pos += ctx->main_reversed ? -step : step;
++			}
+ 			have_in_flow = true;
+ 			if (b->margin[main_start] == AUTO) {
+ 				extra_pre = extra + extra_remainder;
+@@ -1091,6 +1143,11 @@
+ 	struct flex_ctx *ctx;
+ 	bool success = false;
+ 
++	/* fx-browser2-grid */
++	if (layout_box_is_grid(flex)) {
++		return layout_grid(flex, available_width, content);
++	}
++
+ 	ctx = layout_flex_ctx__create(content, flex);
+ 	if (ctx == NULL) {
+ 		return false;
+--- a/netsurf/content/handlers/html/layout_grid.c
++++ b/netsurf/content/handlers/html/layout_grid.c
+@@ -0,0 +1,1250 @@
++/*
++ * Copyright 2026 CiukiOS contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ *
++ * NetSurf is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/**
++ * \file
++ * HTML layout: CSS Grid Layout Module Level 1 (fx-browser2-grid).
++ *
++ * NetSurf has no upstream grid layout.  This implements, after
++ * https://www.w3.org/TR/css-grid-1/ :
++ *  - section 7: explicit grid from grid-template-columns/rows/areas,
++ *    repeat(<integer>), repeat(auto-fill|auto-fit) (7.2.3.2);
++ *  - section 8: line-based placement (numbers, negative numbers, spans,
++ *    named areas) and the auto-placement algorithm 8.5 (row or column
++ *    flow, sparse or dense), with implicit tracks from grid-auto-rows/
++ *    grid-auto-columns (7.6);
++ *  - section 11: the track sizing algorithm: initialise (11.4), resolve
++ *    intrinsic sizes for items spanning one track and, distributed, for
++ *    spanning items (11.5), maximise tracks (11.6), expand flexible tracks
++ *    (11.7, including the indefinite case 11.7.1), stretch auto tracks
++ *    (11.8); gutters (css-align-3 section 8);
++ *  - section 10: justify-items/justify-self and align-items/align-self
++ *    (normal behaves as stretch for non-replaced items).
++ *
++ * A grid container is a BOX_FLEX/BOX_INLINE_FLEX box (box_construct.c):
++ * its children are blockified exactly like flex items, so the box tree,
++ * redraw and hit testing are shared; layout_flex() hands grid containers
++ * to layout_grid().  Bounds: at most GRID_MAX_LINES tracks per axis and
++ * GRID_MAX_ITEMS items; beyond them items fall back to the first track.
++ */
++
++#include <assert.h>
++#include <limits.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include <libcss/grid.h>
++
++#include "utils/log.h"
++#include "utils/utils.h"
++
++#include "html/box.h"
++#include "html/html.h"
++#include "html/private.h"
++#include "html/box_inspect.h"
++#include "html/layout_internal.h"
++#include "html/layout_grid.h"
++#include "frontends/framebuffer/ciuki/css_gap.h"
++
++#define GRID_MAX_LINES 512
++#define GRID_MAX_ITEMS 4096
++#define GRID_INFINITE INT_MAX
++
++struct grid_item {
++	struct box *box;
++	int col0, col1;		/* zero-based track range [col0, col1) */
++	int row0, row1;
++	bool col_definite, row_definite;
++	int outer_min, outer_max;	/* min/max-content widths, outer */
++	int outer_height;	/* laid-out border-box height + margins */
++};
++
++struct grid_track {
++	css_grid_track size;
++	int base;
++	int limit;		/* growth limit; GRID_INFINITE when unset */
++	bool collapsed;		/* auto-fit track without items */
++};
++
++struct grid_ctx {
++	const css_unit_ctx *unit_len_ctx;
++	html_content *content;
++	struct box *grid;
++	struct grid_item *items;
++	size_t count;
++	struct grid_track *cols, *rows;
++	int ncols, nrows;		/* tracks in the grid (incl. implicit) */
++	int explicit_cols, explicit_rows;
++	int col_offset, row_offset;	/* implicit tracks before line 1 */
++	int col_gap, row_gap;
++	const css_grid_tracklist *auto_cols, *auto_rows;
++	const css_grid_areas *areas;
++	uint8_t flow;
++};
++
++bool layout_box_is_grid(const struct box *b)
++{
++	enum css_display_e d;
++	if (b == NULL || b->style == NULL ||
++			!(b->type == BOX_FLEX || b->type == BOX_INLINE_FLEX))
++		return false;
++	d = css_computed_display(b->style, false);
++	return d == CSS_DISPLAY_GRID || d == CSS_DISPLAY_INLINE_GRID;
++}
++
++/* Resolve a fixed breadth to device pixels; percentages need a definite
++ * basis (an indefinite one makes them auto, section 7.2.1). */
++static bool grid_fixed(const struct grid_ctx *g, const css_grid_breadth *b,
++		int basis, int *px)
++{
++	if (b->type != CSS_GRID_BREADTH_LENGTH &&
++			b->type != CSS_GRID_BREADTH_FIT_CONTENT)
++		return false;
++	if (nscss_is_pct((css_unit) b->unit, b->value)) {
++		if (basis == AUTO || basis == UNKNOWN_WIDTH || basis < 0)
++			return false;
++		*px = nscss_pct_toint(g->grid->style, g->unit_len_ctx,
++				b->value, (css_unit) b->unit, basis);
++	} else {
++		*px = FIXTOINT(css_unit_len2device_px(g->grid->style,
++				g->unit_len_ctx, b->value, (css_unit) b->unit));
++	}
++	if (*px < 0)
++		*px = 0;
++	return true;
++}
++
++static const css_grid_track auto_track = {
++	{ CSS_GRID_BREADTH_AUTO, 0, 0 }, { CSS_GRID_BREADTH_AUTO, 0, 0 }
++};
++
++/* Number of auto-repetitions (section 7.2.3.2). */
++static int grid_repeat_count(const struct grid_ctx *g,
++		const css_grid_tracklist *list, int available, int gap)
++{
++	int fixed = 0, repeat = 0;
++	if (list->auto_repeat == CSS_GRID_REPEAT_NONE)
++		return 0;
++	if (available == AUTO || available == UNKNOWN_WIDTH || available <= 0)
++		return 1;
++	for (int i = 0; i < list->count; i++) {
++		const css_grid_track *t = &list->tracks[i];
++		int px = 0;
++		/* Use the max breadth if fixed, else the min (7.2.3.2). */
++		if (!grid_fixed(g, &t->max, available, &px))
++			grid_fixed(g, &t->min, available, &px);
++		if (i >= list->repeat_first &&
++				i < list->repeat_first + list->repeat_count)
++			repeat += px + gap;
++		else {
++			fixed += px + gap;
++		}
++	}
++	if (repeat <= 0)
++		return 1;
++	/* Largest count that does not overflow: the final gap is not
++	 * counted. */
++	int n = (available - fixed + gap) / repeat;
++	if (n < 1)
++		n = 1;
++	if (n > GRID_MAX_LINES / (list->repeat_count ? list->repeat_count : 1))
++		n = GRID_MAX_LINES / (list->repeat_count ? list->repeat_count : 1);
++	return n;
++}
++
++/* Expand a template into a track array; returns the track count. */
++static int grid_expand(const struct grid_ctx *g, const css_grid_tracklist *list,
++		int available, int gap, css_grid_track *out, bool *fit_repeat,
++		int max)
++{
++	int n = 0, reps;
++	if (list == NULL)
++		return 0;
++	reps = grid_repeat_count(g, list, available, gap);
++	for (int i = 0; i < list->count && n < max; i++) {
++		bool in_repeat = list->auto_repeat != CSS_GRID_REPEAT_NONE &&
++				i == list->repeat_first;
++		if (in_repeat) {
++			for (int r = 0; r < reps; r++) {
++				for (int k = 0; k < list->repeat_count &&
++						n < max; k++) {
++					out[n] = list->tracks[i + k];
++					if (fit_repeat != NULL)
++						fit_repeat[n] = list->auto_repeat ==
++							CSS_GRID_REPEAT_AUTO_FIT;
++					n++;
++				}
++			}
++			i += list->repeat_count - 1;
++			continue;
++		}
++		out[n] = list->tracks[i];
++		if (fit_repeat != NULL)
++			fit_repeat[n] = false;
++		n++;
++	}
++	return n;
++}
++
++/* Implicit track size: grid-auto-* cycles through its list (7.6). */
++static css_grid_track grid_implicit(const css_grid_tracklist *list, int index)
++{
++	if (list == NULL || list->count == 0)
++		return auto_track;
++	if (index < 0) {
++		int m = (-index) % list->count;
++		return list->tracks[(list->count - m) % list->count];
++	}
++	return list->tracks[index % list->count];
++}
++
++/* Resolve a line (section 8.3) to a zero-based explicit line index.
++ * Returns false for auto/span. */
++static bool grid_line(const struct grid_ctx *g, uint8_t type, int32_t value,
++		bool end, bool columns, int *line)
++{
++	int explicit = columns ? g->explicit_cols : g->explicit_rows;
++	switch (type) {
++	case CSS_GRID_LINE_NUMBER:
++		if (value > 0)
++			*line = value - 1;
++		else
++			*line = explicit + 1 + value;	/* -1 is the last line */
++		return true;
++	case CSS_GRID_LINE_NAME: {
++		int r0, c0, r1, c1;
++		if (css_grid_area_find(g->areas, (uint32_t) value, &r0, &c0,
++				&r1, &c1)) {
++			if (columns)
++				*line = end ? c1 : c0;
++			else
++				*line = end ? r1 : r0;
++			return true;
++		}
++		/* An unknown name refers to an implicit line after the
++		 * explicit grid (8.3.1); treat it as auto. */
++		return false;
++	}
++	default:
++		return false;
++	}
++}
++
++/* Resolve one axis of an item; *definite false means auto-placed with
++ * span (*b - *a). */
++static void grid_axis(const struct grid_ctx *g, const struct box *b,
++		bool columns, int *a, int *z, bool *definite)
++{
++	int32_t sv, ev;
++	uint8_t st = css_computed_grid_placement(b->style, columns ?
++			CSS_GRID_COLUMN_START : CSS_GRID_ROW_START, &sv);
++	uint8_t et = css_computed_grid_placement(b->style, columns ?
++			CSS_GRID_COLUMN_END : CSS_GRID_ROW_END, &ev);
++	int s, e;
++	bool sd = grid_line(g, st, sv, false, columns, &s);
++	bool ed = grid_line(g, et, ev, true, columns, &e);
++
++	*definite = true;
++	if (sd && ed) {
++		if (e < s) { int t = s; s = e; e = t; }
++		if (e == s) e = s + 1;
++	} else if (sd) {
++		e = s + (et == CSS_GRID_LINE_SPAN ? ev : 1);
++	} else if (ed) {
++		s = e - (st == CSS_GRID_LINE_SPAN ? sv : 1);
++	} else {
++		int span = st == CSS_GRID_LINE_SPAN ? sv :
++				et == CSS_GRID_LINE_SPAN ? ev : 1;
++		*definite = false;
++		s = 0;
++		e = span;
++	}
++	*a = s;
++	*z = e;
++}
++
++/* Occupancy of the grid during auto-placement. */
++struct grid_occupancy {
++	unsigned char *cells;
++	int cols, rows;
++};
++
++static bool occ_free(const struct grid_occupancy *o, int r0, int r1,
++		int c0, int c1)
++{
++	for (int r = r0; r < r1; r++) {
++		if (r >= o->rows)
++			return true;
++		for (int c = c0; c < c1; c++) {
++			if (c < o->cols && r >= 0 && c >= 0 &&
++					o->cells[r * o->cols + c])
++				return false;
++		}
++	}
++	return true;
++}
++
++static void occ_mark(struct grid_occupancy *o, int r0, int r1, int c0, int c1)
++{
++	for (int r = r0; r < r1 && r < o->rows; r++)
++		for (int c = c0; c < c1 && c < o->cols; c++)
++			if (r >= 0 && c >= 0)
++				o->cells[r * o->cols + c] = 1;
++}
++
++/* Auto-placement (section 8.5) on the explicit-index plane, then shift
++ * every item so that implicit tracks before line 1 start at index 0. */
++static bool grid_place(struct grid_ctx *g)
++{
++	struct grid_occupancy o;
++	bool column_flow = (g->flow & CSS_GRID_AUTO_FLOW_COLUMN) != 0;
++	bool dense = (g->flow & CSS_GRID_AUTO_FLOW_DENSE) != 0;
++	int min_c = 0, min_r = 0, max_c = g->explicit_cols,
++			max_r = g->explicit_rows;
++	size_t i;
++
++	for (i = 0; i < g->count; i++) {
++		struct grid_item *it = &g->items[i];
++		grid_axis(g, it->box, true, &it->col0, &it->col1,
++				&it->col_definite);
++		grid_axis(g, it->box, false, &it->row0, &it->row1,
++				&it->row_definite);
++		if (it->col_definite) {
++			if (it->col0 < min_c) min_c = it->col0;
++			if (it->col1 > max_c) max_c = it->col1;
++		} else if (it->col1 > max_c && !column_flow) {
++			max_c = it->col1;	/* span wider than the grid */
++		}
++		if (it->row_definite) {
++			if (it->row0 < min_r) min_r = it->row0;
++			if (it->row1 > max_r) max_r = it->row1;
++		} else if (it->row1 > max_r && column_flow) {
++			max_r = it->row1;
++		}
++	}
++	if (max_c < 1) max_c = 1;
++	if (max_r < 1) max_r = 1;
++
++	/* Occupancy grid large enough for every item in the flow direction. */
++	int cols = max_c - min_c, rows = max_r - min_r;
++	if (column_flow)
++		cols += (int) g->count * 2 + 1;
++	else
++		rows += (int) g->count * 2 + 1;
++	if (cols > GRID_MAX_LINES) cols = GRID_MAX_LINES;
++	if (rows > GRID_MAX_LINES) rows = GRID_MAX_LINES;
++	o.cols = cols;
++	o.rows = rows;
++	o.cells = calloc((size_t) cols * rows, 1);
++	if (o.cells == NULL)
++		return false;
++
++	/* 1. Items with definite positions in both axes. */
++	for (i = 0; i < g->count; i++) {
++		struct grid_item *it = &g->items[i];
++		if (it->col_definite && it->row_definite)
++			occ_mark(&o, it->row0 - min_r, it->row1 - min_r,
++					it->col0 - min_c, it->col1 - min_c);
++	}
++
++	/* 2. Items locked to a row (row flow) or column (column flow). */
++	for (i = 0; i < g->count; i++) {
++		struct grid_item *it = &g->items[i];
++		bool locked = column_flow ? it->col_definite && !it->row_definite :
++				it->row_definite && !it->col_definite;
++		if (!locked)
++			continue;
++		if (!column_flow) {
++			int span = it->col1 - it->col0, c = 0;
++			while (c + span <= cols && !occ_free(&o,
++					it->row0 - min_r, it->row1 - min_r,
++					c, c + span))
++				c++;
++			it->col0 = c + min_c;
++			it->col1 = it->col0 + span;
++			it->col_definite = true;
++		} else {
++			int span = it->row1 - it->row0, r = 0;
++			while (r + span <= rows && !occ_free(&o, r, r + span,
++					it->col0 - min_c, it->col1 - min_c))
++				r++;
++			it->row0 = r + min_r;
++			it->row1 = it->row0 + span;
++			it->row_definite = true;
++		}
++		occ_mark(&o, it->row0 - min_r, it->row1 - min_r,
++				it->col0 - min_c, it->col1 - min_c);
++	}
++
++	/* 3. The remaining items, with a cursor (sparse) or from the start
++	 * (dense). */
++	int cur_r = 0, cur_c = 0;
++	int lanes = column_flow ? (max_r - min_r) : (max_c - min_c);
++	for (i = 0; i < g->count; i++) {
++		struct grid_item *it = &g->items[i];
++		if (it->col_definite && it->row_definite)
++			continue;
++		if (dense) {
++			cur_r = 0;
++			cur_c = 0;
++		}
++		if (!column_flow) {
++			int cspan = it->col1 - it->col0;
++			int rspan = it->row1 - it->row0;
++			if (it->col_definite) {
++				/* fixed column: next row with room */
++				int c = it->col0 - min_c;
++				if (c < cur_c && !dense)
++					cur_r++;
++				while (cur_r + rspan <= rows && !occ_free(&o,
++						cur_r, cur_r + rspan, c, c + cspan))
++					cur_r++;
++				it->row0 = cur_r + min_r;
++				cur_c = c;
++			} else {
++				for (;;) {
++					if (cur_c + cspan > lanes) {
++						cur_c = 0;
++						cur_r++;
++					}
++					if (cur_r + rspan > rows ||
++							occ_free(&o, cur_r,
++							cur_r + rspan, cur_c,
++							cur_c + cspan))
++						break;
++					cur_c++;
++				}
++				it->col0 = cur_c + min_c;
++				it->col1 = it->col0 + cspan;
++				it->row0 = cur_r + min_r;
++			}
++			it->row1 = it->row0 + rspan;
++			cur_c = it->col1 - min_c;
++		} else {
++			int cspan = it->col1 - it->col0;
++			int rspan = it->row1 - it->row0;
++			if (it->row_definite) {
++				int r = it->row0 - min_r;
++				if (r < cur_r && !dense)
++					cur_c++;
++				while (cur_c + cspan <= cols && !occ_free(&o,
++						r, r + rspan, cur_c, cur_c + cspan))
++					cur_c++;
++				it->col0 = cur_c + min_c;
++				cur_r = r;
++			} else {
++				for (;;) {
++					if (cur_r + rspan > lanes) {
++						cur_r = 0;
++						cur_c++;
++					}
++					if (cur_c + cspan > cols ||
++							occ_free(&o, cur_r,
++							cur_r + rspan, cur_c,
++							cur_c + cspan))
++						break;
++					cur_r++;
++				}
++				it->row0 = cur_r + min_r;
++				it->row1 = it->row0 + rspan;
++				it->col0 = cur_c + min_c;
++			}
++			it->col1 = it->col0 + cspan;
++			cur_r = it->row1 - min_r;
++		}
++		it->col_definite = it->row_definite = true;
++		occ_mark(&o, it->row0 - min_r, it->row1 - min_r,
++				it->col0 - min_c, it->col1 - min_c);
++	}
++	free(o.cells);
++
++	/* Grid extent, then shift to zero-based track indices. */
++	g->col_offset = -min_c;
++	g->row_offset = -min_r;
++	g->ncols = max_c - min_c;
++	g->nrows = max_r - min_r;
++	for (i = 0; i < g->count; i++) {
++		struct grid_item *it = &g->items[i];
++		it->col0 += g->col_offset;
++		it->col1 += g->col_offset;
++		it->row0 += g->row_offset;
++		it->row1 += g->row_offset;
++		if (it->col1 > g->ncols) g->ncols = it->col1;
++		if (it->row1 > g->nrows) g->nrows = it->row1;
++	}
++	if (g->ncols > GRID_MAX_LINES) g->ncols = GRID_MAX_LINES;
++	if (g->nrows > GRID_MAX_LINES) g->nrows = GRID_MAX_LINES;
++	for (i = 0; i < g->count; i++) {
++		struct grid_item *it = &g->items[i];
++		if (it->col0 < 0 || it->col1 > g->ncols || it->col0 >= it->col1) {
++			it->col0 = 0;
++			it->col1 = 1;
++		}
++		if (it->row0 < 0 || it->row1 > g->nrows || it->row0 >= it->row1) {
++			it->row0 = 0;
++			it->row1 = 1;
++		}
++	}
++	return true;
++}
++
++/* Build the track arrays (explicit, then implicit before/after). */
++static bool grid_tracks(struct grid_ctx *g, bool columns,
++		const css_grid_track *explicit, const bool *fit, int nexplicit)
++{
++	int n = columns ? g->ncols : g->nrows;
++	int offset = columns ? g->col_offset : g->row_offset;
++	struct grid_track *t = calloc(n ? n : 1, sizeof(*t));
++	if (t == NULL)
++		return false;
++	for (int i = 0; i < n; i++) {
++		int e = i - offset;	/* explicit index */
++		if (e >= 0 && e < nexplicit) {
++			t[i].size = explicit[e];
++			t[i].collapsed = fit != NULL && fit[e];
++		} else {
++			t[i].size = grid_implicit(columns ? g->auto_cols :
++					g->auto_rows, e < 0 ? e : e - nexplicit);
++		}
++	}
++	if (columns)
++		g->cols = t;
++	else
++		g->rows = t;
++	return true;
++}
++
++static int span_sum(const struct grid_track *t, int a, int z, int gap)
++{
++	int s = 0;
++	for (int i = a; i < z; i++)
++		s += t[i].base;
++	return s + gap * (z - a - 1);
++}
++
++static bool is_flex(const css_grid_track *s)
++{
++	return s->max.type == CSS_GRID_BREADTH_FR;
++}
++
++static bool min_intrinsic(const css_grid_track *s)
++{
++	return s->min.type == CSS_GRID_BREADTH_AUTO ||
++			s->min.type == CSS_GRID_BREADTH_MIN_CONTENT ||
++			s->min.type == CSS_GRID_BREADTH_MAX_CONTENT;
++}
++
++static bool max_intrinsic(const css_grid_track *s)
++{
++	return s->max.type == CSS_GRID_BREADTH_AUTO ||
++			s->max.type == CSS_GRID_BREADTH_MIN_CONTENT ||
++			s->max.type == CSS_GRID_BREADTH_MAX_CONTENT ||
++			s->max.type == CSS_GRID_BREADTH_FIT_CONTENT;
++}
++
++/**
++ * The track sizing algorithm (section 11.3) for one axis.
++ *
++ * \param contrib_min  per item min-content contribution in this axis
++ * \param contrib_max  per item max-content contribution in this axis
++ * \param available    definite free space, or AUTO for indefinite
++ */
++static void grid_size_tracks(struct grid_ctx *g, struct grid_track *t, int n,
++		bool columns, const int *contrib_min, const int *contrib_max,
++		int available, int gap, bool stretch)
++{
++	int i;
++	size_t k;
++
++	/* 11.4 Initialise. */
++	for (i = 0; i < n; i++) {
++		int px;
++		if (grid_fixed(g, &t[i].size.min, available, &px) &&
++				t[i].size.min.type == CSS_GRID_BREADTH_LENGTH)
++			t[i].base = px;
++		else
++			t[i].base = 0;
++		if (t[i].size.max.type == CSS_GRID_BREADTH_LENGTH &&
++				grid_fixed(g, &t[i].size.max, available, &px))
++			t[i].limit = px;
++		else if (is_flex(&t[i].size))
++			t[i].limit = t[i].base;
++		else
++			t[i].limit = GRID_INFINITE;
++		if (t[i].limit < t[i].base)
++			t[i].limit = t[i].base;
++	}
++
++	/* 11.5 Resolve intrinsic sizes.  Items spanning one track first,
++	 * then spanning items by increasing span, distributing the extra
++	 * equally over the spanned intrinsic tracks (11.5.1). */
++	for (int span = 1; span <= n; span++) {
++		bool any = false;
++		for (k = 0; k < g->count; k++) {
++			const struct grid_item *it = &g->items[k];
++			int a = columns ? it->col0 : it->row0;
++			int z = columns ? it->col1 : it->row1;
++			if (z - a != span)
++				continue;
++			any = true;
++			bool spans_flex = false;
++			for (i = a; i < z; i++)
++				if (is_flex(&t[i].size))
++					spans_flex = true;
++			/* Items crossing a flexible track are handled by 11.7
++			 * when they span more than one track. */
++			if (spans_flex && span > 1)
++				continue;
++			/* Base sizes from the min contributions. */
++			int want = contrib_min[k];
++			int have = span_sum(t, a, z, gap);
++			int m = 0;
++			for (i = a; i < z; i++)
++				if (min_intrinsic(&t[i].size))
++					m++;
++			if (want > have && m > 0) {
++				int extra = want - have, each = extra / m,
++						rest = extra % m;
++				for (i = a; i < z; i++) {
++					if (!min_intrinsic(&t[i].size))
++						continue;
++					t[i].base += each + (rest-- > 0 ? 1 : 0);
++					if (t[i].limit < t[i].base)
++						t[i].limit = t[i].base;
++				}
++			}
++			/* Growth limits from the max contributions. */
++			want = contrib_max[k];
++			int lim = 0, mm = 0;
++			for (i = a; i < z; i++) {
++				if (max_intrinsic(&t[i].size)) {
++					mm++;
++					lim += t[i].limit == GRID_INFINITE ?
++							t[i].base : t[i].limit;
++				} else {
++					lim += t[i].limit == GRID_INFINITE ?
++							t[i].base : t[i].limit;
++				}
++			}
++			lim += gap * (span - 1);
++			if (mm > 0) {
++				int extra = want > lim ? want - lim : 0;
++				int each = extra / mm, rest = extra % mm;
++				for (i = a; i < z; i++) {
++					if (!max_intrinsic(&t[i].size))
++						continue;
++					if (t[i].limit == GRID_INFINITE)
++						t[i].limit = t[i].base;
++					t[i].limit += each + (rest-- > 0 ? 1 : 0);
++					/* fit-content() clamps (7.2.4). */
++					int fc;
++					if (t[i].size.max.type ==
++							CSS_GRID_BREADTH_FIT_CONTENT &&
++							grid_fixed(g, &t[i].size.max,
++							available, &fc) &&
++							t[i].limit > fc)
++						t[i].limit = fc > t[i].base ?
++								fc : t[i].base;
++				}
++			}
++		}
++		if (!any && span > 1)
++			continue;
++	}
++	for (i = 0; i < n; i++) {
++		if (t[i].limit == GRID_INFINITE)
++			t[i].limit = t[i].base;
++		if (t[i].collapsed) {
++			bool used = false;
++			for (k = 0; k < g->count; k++) {
++				int a = columns ? g->items[k].col0 : g->items[k].row0;
++				int z = columns ? g->items[k].col1 : g->items[k].row1;
++				if (i >= a && i < z)
++					used = true;
++			}
++			if (!used) {
++				t[i].base = t[i].limit = 0;
++				/* A collapsed track's gutters collapse too;
++				 * mark it by a negative limit for placement. */
++				t[i].limit = -1;
++			}
++		}
++	}
++
++	int gaps = 0;
++	for (i = 0; i < n - 1; i++)
++		if (t[i].limit >= 0)
++			gaps += gap;
++
++	/* 11.6 Maximise tracks. */
++	if (available != AUTO) {
++		int used = gaps;
++		for (i = 0; i < n; i++)
++			used += t[i].base;
++		int free_space = available - used;
++		int grow = 0;
++		for (i = 0; i < n; i++)
++			if (!is_flex(&t[i].size) && t[i].limit > t[i].base)
++				grow++;
++		while (free_space > 0 && grow > 0) {
++			int each = free_space / grow;
++			if (each == 0)
++				each = 1;
++			grow = 0;
++			for (i = 0; i < n && free_space > 0; i++) {
++				if (is_flex(&t[i].size) || t[i].limit <= t[i].base)
++					continue;
++				int d = t[i].limit - t[i].base;
++				if (d > each)
++					d = each;
++				t[i].base += d;
++				free_space -= d;
++				if (t[i].limit > t[i].base)
++					grow++;
++			}
++		}
++	}
++
++	/* 11.7 Expand flexible tracks. */
++	{
++		int nflex = 0;
++		for (i = 0; i < n; i++) {
++			if (is_flex(&t[i].size) && t[i].limit >= 0)
++				nflex++;
++		}
++		if (nflex > 0) {
++			float fr;
++			if (available != AUTO) {
++				/* 11.7.1 find the size of an fr: tracks whose
++				 * base exceeds their share are inflexible. */
++				bool inflexible[GRID_MAX_LINES] = { false };
++				for (int pass = 0; pass < n + 1; pass++) {
++					int leftover = available - gaps;
++					float flex = 0;
++					for (i = 0; i < n; i++) {
++						if (is_flex(&t[i].size) &&
++								!inflexible[i] &&
++								t[i].limit >= 0)
++							flex += FIXTOFLT(
++								t[i].size.max.value);
++						else
++							leftover -= t[i].base;
++					}
++					if (flex < 1)
++						flex = 1;
++					fr = leftover > 0 ? leftover / flex : 0;
++					bool changed = false;
++					for (i = 0; i < n; i++) {
++						if (!is_flex(&t[i].size) ||
++								inflexible[i] ||
++								t[i].limit < 0)
++							continue;
++						if (fr * FIXTOFLT(
++							t[i].size.max.value) <
++							t[i].base) {
++							inflexible[i] = true;
++							changed = true;
++						}
++					}
++					if (!changed)
++						break;
++				}
++				for (i = 0; i < n; i++) {
++					if (!is_flex(&t[i].size) || inflexible[i] ||
++							t[i].limit < 0)
++						continue;
++					int s = (int) (fr * FIXTOFLT(
++							t[i].size.max.value));
++					if (s > t[i].base)
++						t[i].base = s;
++				}
++			} else {
++				/* Indefinite: the largest of the flex
++				 * fractions of each flexible track (11.7). */
++				fr = 0;
++				for (i = 0; i < n; i++) {
++					float f = FIXTOFLT(t[i].size.max.value);
++					if (!is_flex(&t[i].size) || t[i].limit < 0)
++						continue;
++					float q = f > 1 ? t[i].base / f :
++							(float) t[i].base;
++					if (q > fr)
++						fr = q;
++				}
++				/* and of the items crossing flex tracks */
++				for (k = 0; k < g->count; k++) {
++					const struct grid_item *it =
++							&g->items[k];
++					int a = columns ? it->col0 : it->row0;
++					int z = columns ? it->col1 : it->row1;
++					float f = 0;
++					int rest = gap * (z - a - 1);
++					for (i = a; i < z; i++) {
++						if (is_flex(&t[i].size))
++							f += FIXTOFLT(
++							t[i].size.max.value);
++						else
++							rest += t[i].base;
++					}
++					if (f <= 0)
++						continue;
++					if (f < 1)
++						f = 1;
++					float q = (contrib_max[k] - rest) / f;
++					if (q > fr)
++						fr = q;
++				}
++				for (i = 0; i < n; i++) {
++					if (!is_flex(&t[i].size) || t[i].limit < 0)
++						continue;
++					int s = (int) (fr * FIXTOFLT(
++							t[i].size.max.value));
++					if (s > t[i].base)
++						t[i].base = s;
++				}
++			}
++		}
++	}
++
++	/* 11.8 Stretch auto tracks (justify/align-content normal/stretch). */
++	if (stretch && available != AUTO) {
++		int used = gaps, nauto = 0;
++		for (i = 0; i < n; i++) {
++			used += t[i].base;
++			if (t[i].size.max.type == CSS_GRID_BREADTH_AUTO &&
++					t[i].limit >= 0)
++				nauto++;
++		}
++		if (used < available && nauto > 0) {
++			int extra = available - used, each = extra / nauto,
++					rest = extra % nauto;
++			for (i = 0; i < n; i++) {
++				if (t[i].size.max.type != CSS_GRID_BREADTH_AUTO ||
++						t[i].limit < 0)
++					continue;
++				t[i].base += each + (rest-- > 0 ? 1 : 0);
++			}
++		}
++	}
++}
++
++/* Track start offsets; collapsed tracks (limit < 0) lose their gutter. */
++static void grid_offsets(const struct grid_track *t, int n, int gap, int *pos)
++{
++	int p = 0;
++	for (int i = 0; i < n; i++) {
++		pos[i] = p;
++		if (t[i].limit >= 0)
++			p += t[i].base + (i + 1 < n ? gap : 0);
++	}
++	pos[n] = n > 0 ? p - (t[n - 1].limit >= 0 ? 0 : 0) : 0;
++}
++
++static int grid_area_size(const struct grid_track *t, const int *pos,
++		int a, int z, int gap)
++{
++	(void) gap;
++	int end = pos[z - 1] + (t[z - 1].limit >= 0 ? t[z - 1].base : 0);
++	int size = end - pos[a];
++	return size < 0 ? 0 : size;
++}
++
++static bool grid_layout_item(struct grid_ctx *g, struct box *b, int width)
++{
++	bool ok;
++	switch (b->type) {
++	case BOX_BLOCK:
++		ok = layout_block_context(b, -1, g->content);
++		break;
++	case BOX_TABLE:
++		b->float_container = b->parent;
++		ok = layout_table(b, width, g->content);
++		b->float_container = NULL;
++		break;
++	case BOX_FLEX:
++		b->float_container = b->parent;
++		ok = layout_flex(b, width, g->content);
++		b->float_container = NULL;
++		break;
++	default:
++		ok = true;
++		break;
++	}
++	return ok;
++}
++
++static void grid_ctx_init(struct grid_ctx *g, struct box *grid,
++		html_content *content, const css_unit_ctx *unit_len_ctx)
++{
++	memset(g, 0, sizeof(*g));
++	g->grid = grid;
++	g->content = content;
++	g->unit_len_ctx = unit_len_ctx;
++	g->auto_cols = css_computed_grid_auto_columns(grid->style);
++	g->auto_rows = css_computed_grid_auto_rows(grid->style);
++	g->areas = css_computed_grid_template_areas(grid->style);
++	g->flow = css_computed_grid_auto_flow(grid->style);
++}
++
++static int grid_gap(struct grid_ctx *g, bool row, int basis)
++{
++	css_fixed length;
++	css_unit unit;
++	int px;
++	if (row) {
++		css__ciuki_computed_row_gap(g->grid->style, &length, &unit);
++	} else if (css_computed_column_gap(g->grid->style, &length, &unit) !=
++			CSS_COLUMN_GAP_SET) {
++		return 0;
++	}
++	if (length <= 0 && unit != CSS_UNIT_CALC)
++		return 0;
++	if (nscss_is_pct(unit, length))
++		px = (basis == AUTO || basis == UNKNOWN_WIDTH) ? 0 :
++				nscss_pct_toint(g->grid->style, g->unit_len_ctx,
++				length, unit, basis);
++	else
++		px = FIXTOINT(css_unit_len2device_px(g->grid->style,
++				g->unit_len_ctx, length, unit));
++	return px < 0 ? 0 : px > 4096 ? 4096 : px;
++}
++
++/* The minimum contribution of an item (section 11.5, "minimum
++ * contribution"): its specified min-width when it has one, otherwise its
++ * min-content contribution (the automatic minimum size, 6.6, for an item
++ * whose overflow is visible). */
++static int grid_min_contribution(const struct grid_ctx *g, const struct box *b)
++{
++	css_fixed value;
++	css_unit unit;
++	int px;
++	if (css_computed_min_width(b->style, &value, &unit) ==
++			CSS_MIN_WIDTH_AUTO &&
++			css_computed_overflow_x(b->style) ==
++			CSS_OVERFLOW_VISIBLE)
++		return b->min_width;
++	if (css_computed_min_width(b->style, &value, &unit) ==
++			CSS_MIN_WIDTH_AUTO || nscss_is_pct(unit, value))
++		px = 0;
++	else
++		px = FIXTOINT(css_unit_len2device_px(b->style,
++				g->unit_len_ctx, value, unit));
++	if (px < 0)
++		px = 0;
++	/* margins, borders and padding of the outer size */
++	int fixed = 0;
++	float frac = 0;
++	calculate_mbp_width(g->unit_len_ctx, b->style, LEFT, true, true, true,
++			&fixed, &frac);
++	calculate_mbp_width(g->unit_len_ctx, b->style, RIGHT, true, true, true,
++			&fixed, &frac);
++	px += fixed;
++	return px < b->min_width ? px : b->min_width;
++}
++
++/* Collect the in-flow items and the explicit grid. */
++static bool grid_setup(struct grid_ctx *g, int available_width,
++		css_grid_track **ecols, bool **efit, css_grid_track **erows)
++{
++	size_t n = 0;
++	struct box *b;
++	const css_grid_tracklist *tc, *tr;
++
++	for (b = g->grid->children; b != NULL; b = b->next)
++		if (!lh__box_is_absolute(b))
++			n++;
++	if (n > GRID_MAX_ITEMS)
++		n = GRID_MAX_ITEMS;
++	g->items = calloc(n ? n : 1, sizeof(*g->items));
++	*ecols = calloc(GRID_MAX_LINES, sizeof(css_grid_track));
++	*erows = calloc(GRID_MAX_LINES, sizeof(css_grid_track));
++	*efit = calloc(GRID_MAX_LINES, sizeof(bool));
++	if (g->items == NULL || *ecols == NULL || *erows == NULL ||
++			*efit == NULL)
++		return false;
++	for (b = g->grid->children; b != NULL && g->count < n; b = b->next) {
++		if (lh__box_is_absolute(b))
++			continue;
++		g->items[g->count].box = b;
++		g->items[g->count].outer_min = grid_min_contribution(g, b);
++		g->items[g->count].outer_max = b->max_width;
++		g->count++;
++	}
++
++	tc = css_computed_grid_template_columns(g->grid->style);
++	tr = css_computed_grid_template_rows(g->grid->style);
++	g->col_gap = grid_gap(g, false, available_width);
++	g->explicit_cols = grid_expand(g, tc, available_width, g->col_gap,
++			*ecols, *efit, GRID_MAX_LINES);
++	g->explicit_rows = grid_expand(g, tr, AUTO, 0, *erows, NULL,
++			GRID_MAX_LINES);
++	if (g->areas != NULL) {
++		if (g->areas->columns > g->explicit_cols) {
++			for (int i = g->explicit_cols; i < g->areas->columns &&
++					i < GRID_MAX_LINES; i++)
++				(*ecols)[i] = grid_implicit(g->auto_cols,
++						i - g->explicit_cols);
++			g->explicit_cols = g->areas->columns;
++		}
++		if (g->areas->rows > g->explicit_rows) {
++			for (int i = g->explicit_rows; i < g->areas->rows &&
++					i < GRID_MAX_LINES; i++)
++				(*erows)[i] = grid_implicit(g->auto_rows,
++						i - g->explicit_rows);
++			g->explicit_rows = g->areas->rows;
++		}
++	}
++	return grid_place(g);
++}
++
++static void grid_ctx_free(struct grid_ctx *g)
++{
++	free(g->items);
++	free(g->cols);
++	free(g->rows);
++}
++
++static uint8_t grid_justify(const struct box *grid, const struct box *b)
++{
++	uint8_t j = css_computed_justify_self(b->style);
++	if (j == CSS_JUSTIFY_NORMAL)
++		j = css_computed_justify_items(grid->style);
++	return j;
++}
++
++void layout_grid_minmax(struct box *grid, const css_unit_ctx *unit_len_ctx,
++		int *min, int *max)
++{
++	struct grid_ctx g;
++	css_grid_track *ecols = NULL, *erows = NULL;
++	bool *efit = NULL;
++	int *cmin = NULL, *cmax = NULL;
++
++	*min = *max = 0;
++	grid_ctx_init(&g, grid, NULL, unit_len_ctx);
++	if (!grid_setup(&g, AUTO, &ecols, &efit, &erows) ||
++			!grid_tracks(&g, true, ecols, efit, g.explicit_cols))
++		goto done;
++	cmin = calloc(g.count ? g.count : 1, sizeof(int));
++	cmax = calloc(g.count ? g.count : 1, sizeof(int));
++	if (cmin == NULL || cmax == NULL)
++		goto done;
++	/* min-content: every item at its min contribution. */
++	for (size_t k = 0; k < g.count; k++)
++		cmin[k] = cmax[k] = g.items[k].outer_min;
++	grid_size_tracks(&g, g.cols, g.ncols, true, cmin, cmax, AUTO,
++			g.col_gap, false);
++	*min = span_sum(g.cols, 0, g.ncols, g.col_gap);
++	/* max-content */
++	free(g.cols);
++	g.cols = NULL;
++	if (!grid_tracks(&g, true, ecols, efit, g.explicit_cols))
++		goto done;
++	for (size_t k = 0; k < g.count; k++) {
++		cmin[k] = g.items[k].outer_min;
++		cmax[k] = g.items[k].outer_max;
++	}
++	grid_size_tracks(&g, g.cols, g.ncols, true, cmin, cmax, AUTO,
++			g.col_gap, false);
++	*max = span_sum(g.cols, 0, g.ncols, g.col_gap);
++	if (*max < *min)
++		*max = *min;
++done:
++	free(cmin);
++	free(cmax);
++	free(ecols);
++	free(erows);
++	free(efit);
++	grid_ctx_free(&g);
++}
++
++bool layout_grid(struct box *grid, int available_width, html_content *content)
++{
++	struct grid_ctx g;
++	css_grid_track *ecols = NULL, *erows = NULL;
++	bool *efit = NULL;
++	int *cmin = NULL, *cmax = NULL, *cpos = NULL, *rpos = NULL;
++	int max_height, min_height;
++	bool ok = false;
++	size_t k;
++
++	grid_ctx_init(&g, grid, content, &content->unit_len_ctx);
++
++	layout_find_dimensions(g.unit_len_ctx, available_width, -1, grid,
++			grid->style, NULL, &grid->height, NULL, NULL,
++			&max_height, &min_height, grid->margin, grid->padding,
++			grid->border);
++	available_width = min(available_width, grid->width);
++
++	if (!grid_setup(&g, available_width, &ecols, &efit, &erows))
++		goto done;
++	if (!grid_tracks(&g, true, ecols, efit, g.explicit_cols) ||
++			!grid_tracks(&g, false, erows, NULL, g.explicit_rows))
++		goto done;
++	g.row_gap = grid_gap(&g, true, grid->height);
++
++	cmin = calloc(g.count ? g.count : 1, sizeof(int));
++	cmax = calloc(g.count ? g.count : 1, sizeof(int));
++	cpos = calloc(g.ncols + 1, sizeof(int));
++	rpos = calloc(g.nrows + 1, sizeof(int));
++	if (cmin == NULL || cmax == NULL || cpos == NULL || rpos == NULL)
++		goto done;
++
++	/* Columns (section 11.1 step 1). */
++	for (k = 0; k < g.count; k++) {
++		cmin[k] = g.items[k].outer_min;
++		cmax[k] = g.items[k].outer_max;
++	}
++	grid_size_tracks(&g, g.cols, g.ncols, true, cmin, cmax,
++			available_width, g.col_gap,
++			css_computed_justify_content(grid->style) ==
++					CSS_JUSTIFY_CONTENT_FLEX_START);
++	grid_offsets(g.cols, g.ncols, g.col_gap, cpos);
++
++	/* Lay every item out in its column area to learn its height. */
++	for (k = 0; k < g.count; k++) {
++		struct grid_item *it = &g.items[k];
++		struct box *b = it->box;
++		int area = grid_area_size(g.cols, cpos, it->col0, it->col1,
++				g.col_gap);
++		int max_w, min_w, max_h, min_h;
++
++		b->float_container = b->parent;
++		layout_find_dimensions(g.unit_len_ctx, area, -1, b, b->style,
++				&b->width, &b->height, &max_w, &min_w, &max_h,
++				&min_h, b->margin, b->padding, b->border);
++		b->float_container = NULL;
++		if (b->width == AUTO) {
++			uint8_t j = grid_justify(grid, b);
++			if (j == CSS_JUSTIFY_NORMAL || j == CSS_JUSTIFY_STRETCH)
++				b->width = area - lh__delta_outer_width(b);
++			else	/* fit-content: CSS 2.1 section 10.3.5 */
++				b->width = min(max(b->min_width, area),
++						b->max_width) -
++						lh__delta_outer_width(b);
++		}
++		if (max_w >= 0 && b->width > max_w)
++			b->width = max_w;
++		if (min_w > 0 && b->width < min_w)
++			b->width = min_w;
++		if (b->width < 0)
++			b->width = 0;
++		if (!grid_layout_item(&g, b, b->width))
++			goto done;
++		it->outer_height = b->height + lh__delta_outer_height(b);
++	}
++
++	/* Rows (section 11.1 step 2): contributions are the heights. */
++	for (k = 0; k < g.count; k++)
++		cmin[k] = cmax[k] = g.items[k].outer_height;
++	{
++		int avail_h = AUTO;
++		if (grid->height != AUTO)
++			avail_h = grid->height;
++		grid_size_tracks(&g, g.rows, g.nrows, false, cmin, cmax, avail_h,
++				g.row_gap, css_computed_align_content(grid->style) ==
++						CSS_ALIGN_CONTENT_STRETCH);
++	}
++	grid_offsets(g.rows, g.nrows, g.row_gap, rpos);
++
++	/* Content distribution of the tracks (justify/align-content). */
++	int used_w = span_sum(g.cols, 0, g.ncols, g.col_gap);
++	int shift_x = 0;
++	if (used_w < available_width) {
++		switch (css_computed_justify_content(grid->style)) {
++		case CSS_JUSTIFY_CONTENT_CENTER:
++			shift_x = (available_width - used_w) / 2;
++			break;
++		case CSS_JUSTIFY_CONTENT_FLEX_END:
++			shift_x = available_width - used_w;
++			break;
++		default:
++			break;
++		}
++	}
++
++	/* Place and align items (section 10). */
++	for (k = 0; k < g.count; k++) {
++		struct grid_item *it = &g.items[k];
++		struct box *b = it->box;
++		int aw = grid_area_size(g.cols, cpos, it->col0, it->col1,
++				g.col_gap);
++		int ah = grid_area_size(g.rows, rpos, it->row0, it->row1,
++				g.row_gap);
++		int outer_w = b->width + lh__delta_outer_width(b);
++		int x = grid->padding[LEFT] + shift_x + cpos[it->col0];
++		int y = grid->padding[TOP] + rpos[it->row0];
++		uint8_t j = grid_justify(grid, b);
++		enum css_align_self_e a = lh__box_align_self(grid, b);
++		css_fixed hv;
++		css_unit hu;
++		bool auto_height = css_computed_height(b->style, &hv, &hu) ==
++				CSS_HEIGHT_AUTO;
++
++		if (j == CSS_JUSTIFY_CENTER)
++			x += (aw - outer_w) / 2;
++		else if (j == CSS_JUSTIFY_END)
++			x += aw - outer_w;
++		if (b->margin[LEFT] == AUTO && b->margin[RIGHT] == AUTO)
++			x += (aw - outer_w) / 2;
++		else if (b->margin[LEFT] == AUTO)
++			x += aw - outer_w;
++
++		switch (a) {
++		case CSS_ALIGN_SELF_FLEX_END:
++			y += ah - it->outer_height;
++			break;
++		case CSS_ALIGN_SELF_CENTER:
++			y += (ah - it->outer_height) / 2;
++			break;
++		case CSS_ALIGN_SELF_FLEX_START:
++		case CSS_ALIGN_SELF_BASELINE:
++			break;
++		default:
++			/* stretch (normal): grow an auto height */
++			if (auto_height && !lh__box_is_replace(b) &&
++					it->outer_height < ah) {
++				b->height = ah - lh__delta_outer_height(b);
++				if (!grid_layout_item(&g, b, b->width))
++					goto done;
++			}
++			break;
++		}
++		b->x = x + lh__non_auto_margin(b, LEFT) + b->border[LEFT].width;
++		b->y = y + lh__non_auto_margin(b, TOP) + b->border[TOP].width;
++	}
++
++	if (grid->height == AUTO)
++		grid->height = span_sum(g.rows, 0, g.nrows, g.row_gap);
++	if (max_height >= 0 && grid->height > max_height)
++		grid->height = max_height;
++	if (min_height > 0 && grid->height < min_height)
++		grid->height = min_height;
++	ok = true;
++
++done:
++	free(cmin);
++	free(cmax);
++	free(cpos);
++	free(rpos);
++	free(ecols);
++	free(erows);
++	free(efit);
++	grid_ctx_free(&g);
++	return ok;
++}
+--- a/netsurf/content/handlers/html/layout_grid.h
++++ b/netsurf/content/handlers/html/layout_grid.h
+@@ -0,0 +1,37 @@
++/*
++ * Copyright 2026 CiukiOS contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ */
++
++/**
++ * \file
++ * HTML layout: CSS Grid Layout (fx-browser2-grid), see layout_grid.c.
++ */
++
++#ifndef NETSURF_HTML_LAYOUT_GRID_H
++#define NETSURF_HTML_LAYOUT_GRID_H
++
++#include <stdbool.h>
++
++#include <libcss/libcss.h>
++
++struct box;
++struct html_content;
++
++/** Is this BOX_FLEX/BOX_INLINE_FLEX box a grid container? */
++bool layout_box_is_grid(const struct box *b);
++
++/** Lay out a grid container and its items. */
++bool layout_grid(struct box *grid, int available_width,
++		struct html_content *content);
++
++/** Min-/max-content widths of a grid container's content box. */
++void layout_grid_minmax(struct box *grid, const css_unit_ctx *unit_len_ctx,
++		int *min, int *max);
++
++#endif
+--- a/netsurf/utils/corestringlist.h
++++ b/netsurf/utils/corestringlist.h
+@@ -247,6 +247,7 @@
+ CORESTRING_DOM_STRING(frameborder);
+ CORESTRING_DOM_STRING(hashchange);
+ CORESTRING_DOM_STRING(height);
++CORESTRING_DOM_STRING(hidden); /* fx-browser2-grid */
+ CORESTRING_DOM_STRING(Home);
+ CORESTRING_DOM_STRING(href);
+ CORESTRING_DOM_STRING(hreflang);

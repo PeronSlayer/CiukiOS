@@ -349,7 +349,8 @@ def nested_volume(volume, files, image):
 def probe(volume, files, keys, spec):
     """Absence probes (acceptance disk spec), case-insensitive and anchored:
     `absent` matched against every C:\\... path, `registry_absent` against
-    every committed hive key (HKLM\\..., HKU\\<user>\\...), `text_absent`
+    every committed hive key (HKLM\\..., HKU\\<user>\\...; `registry_present`
+    is the same match, which must find at least one key), `text_absent`
     {path, pattern} at each line of a file's UTF-8 text, `nested_absent`
     {image, paths} inside a nested FAT image and `dos_c` {absent, present}
     paths on the desktop DOS Box's C:."""
@@ -370,6 +371,12 @@ def probe(volume, files, keys, spec):
             expression = re.compile(pattern, re.I)
             hits = sorted(path for path, _ in keys.values() if expression.match(path))
             out['registry_absent'].append({'pattern': pattern, 'count': len(hits), 'present': hits[:PROBE_LIST]})
+    if spec.get('registry_present'):
+        out['registry_present'] = []
+        for pattern in spec['registry_present']:
+            expression = re.compile(pattern, re.I)
+            hits = sorted(path for path, _ in keys.values() if expression.match(path))
+            out['registry_present'].append({'pattern': pattern, 'count': len(hits), 'present': hits[:PROBE_LIST]})
     if spec.get('text_absent'):
         out['text_absent'] = []
         for row in spec['text_absent']:

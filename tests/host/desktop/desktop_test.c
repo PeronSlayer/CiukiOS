@@ -1008,6 +1008,9 @@ static void test_native_lease(void)
     fake_surface(1,800,600,0); d.output=1; d.pixels=fake_ops.map(1,PROT_READ); assert(d.pixels);
     int a=client(10,20,200,100,0x336699),b=client(11,21,200,100,0x993366);
     d.clients[a].version=d.clients[b].version=DESK_SHELL_VERSION;
+    /* fx-hlvideo: a lease belongs to the active application, so another window of the same pid may ask
+     * and keeps it on activation (WM_ACTIVATEAPP only crosses applications). Window b is another application. */
+    d.clients[b].pid=43;
     struct ciuki_message m; struct desk_packet p;
     /* Bounds: action, size, depth, length and direction. */
     lease_message(&m,1,640,480,24); assert(!desk_parse(&m,1,NULL,&p));
@@ -1023,7 +1026,7 @@ static void test_native_lease(void)
     desk_focus(&d,a); lease_event(a,&p);
     desk_receive(&d,a,&m); assert(lease_event(a,&p)==1 && p.flags==0 && p.result==-ENOSYS && !d.v3_lease_state);
     /* Only the focused window may ask. */
-    d.v3_lease=native_lease; desk_receive(&d,b,&m);
+    d.v3_lease=native_lease; m.sender_pid=43; desk_receive(&d,b,&m); m.sender_pid=42;
     assert(lease_event(b,&p)==1 && p.flags==0 && p.result==-EBUSY && !native_grants);
     /* Granted: composition stops and the tuple reaches the client. */
     desk_receive(&d,a,&m);
@@ -1032,8 +1035,8 @@ static void test_native_lease(void)
     assert(d.v3_lease_state==1 && d.v3_lease_window==d.clients[a].window_id && d.v3_lease_pid==42 && native_grants==1);
     /* A second request and another window's release are refused. */
     desk_receive(&d,a,&m); assert(lease_event(a,&p)==1 && p.flags==0 && p.result==-EBUSY);
-    lease_message(&m,0,0,0,0); desk_receive(&d,b,&m);
-    assert(lease_event(b,&p)==1 && p.flags==0 && p.result==-EPERM && p.width==1 && d.v3_lease_state==1);
+    lease_message(&m,0,0,0,0); m.sender_pid=43; desk_receive(&d,b,&m); m.sender_pid=42;
+    assert(!lease_event(b,&p) && d.v3_lease_state==1); /* fx-hlvideo: nothing to release is success, never a revocation */
     /* Focus loss revokes; refocus reactivates the wanted lease. */
     desk_focus(&d,b); assert(!d.v3_lease_state && native_revokes==1 && lease_event(a,&p)==1 && p.flags==3);
     desk_focus(&d,a); assert(d.v3_lease_state==1 && native_grants==2 && lease_event(a,&p)==1 && p.flags==1 && p.lease.token==102);
@@ -2142,6 +2145,18 @@ static void test_powerdisp_case(unsigned w, unsigned h, const char *theme, const
         d.sh.want_backlight=0; b.current=0; desk_shell_backlight_update(&d,&b); assert(!d.sh.brightness_pick);
         /* Keys while the flyout is open. */
         assert(desk_shell_key(&d,DU_KEY_RIGHT,1) && d.sh.want_backlight==2);
+        d.sh.want_backlight=0; b.current=1; desk_shell_backlight_update(&d,&b);
+        /* fx-deskurgent: the slider's whole keyboard; the writes are the Fn keys' (want_backlight = level + 1). */
+        d.sh.want_backlight=0; b.current=3; desk_shell_backlight_update(&d,&b);
+        assert(desk_shell_key(&d,DU_KEY_UP,1) && d.sh.want_backlight==5);
+        assert(desk_shell_key(&d,DU_KEY_DOWN,1) && d.sh.want_backlight==4);
+        assert(desk_shell_key(&d,DU_KEY_HOME,1) && d.sh.want_backlight==1);
+        assert(desk_shell_key(&d,DU_KEY_LEFT,1) && d.sh.want_backlight==1 && d.sh.brightness_pick==1);   /* clamped at the bottom */
+        assert(desk_shell_key(&d,DU_KEY_END,1) && d.sh.want_backlight==8);
+        assert(desk_shell_key(&d,DU_KEY_RIGHT,1) && d.sh.want_backlight==8);                              /* clamped at the top */
+        assert(desk_shell_key(&d,DU_KEY_PGDN,1) && d.sh.want_backlight==7 && desk_shell_key(&d,DU_KEY_PGUP,1) && d.sh.want_backlight==8);
+        assert(desk_shell_key(&d,DU_KEY_UP,0) && d.sh.want_backlight==8);                                 /* a release changes nothing */
+        assert(desk_shell_key(&d,DU_KEY_HOME,1) && d.sh.want_backlight==1 && desk_shell_key(&d,DU_KEY_RIGHT,1) && d.sh.want_backlight==2);   /* the stored battery level the next checks expect */
         d.sh.want_backlight=0; b.current=1; desk_shell_backlight_update(&d,&b);
         /* Unplugged -> AC: the AC level is none, so nothing; back on battery: the stored battery level. */
         d.sh.power_cfg.brightness[PP_AC]=100; power_poll(t23(62,1),3); desk_shell_backlight_update(&d,&b); assert(d.sh.want_backlight==8);

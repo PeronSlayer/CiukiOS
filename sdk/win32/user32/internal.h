@@ -41,6 +41,9 @@ void u32_clip_render_all(HWND, BOOL);
  * WM_WINE_SETACTIVEWINDOW). */
 #define U32_FOREGROUND 0x7ffffffeu
 LRESULT u32_foreground_request(HWND h);
+struct u32_window;
+BOOL u32_dcs_movable(struct u32_window *root);
+void u32_dcs_retarget(struct u32_window *root);
 #define U32_PTR(x) ((DWORD)(uintptr_t)(x))
 struct u32_region {
   RECT r[U32_RECTS];
@@ -86,6 +89,13 @@ struct u32_window {
   uint32_t limits[4]; /* G4: WM_GETMINMAXINFO track sizes the desktop was told (client pixels) */
   struct u32_surface surface;
   struct u32_region update, damage;
+  /* fx-deskaccel round 2: a scroll of the root surface not yet published
+   * (DESK_SCROLL, sent by the flush before this window's DAMAGE batch):
+   * scroll_dest (root-surface coordinates) holds what was at
+   * scroll_dest - (scroll_dx, scroll_dy). */
+  BOOL scroll_pending;
+  RECT scroll_dest;
+  int scroll_dx, scroll_dy;
   struct u32_prop *props;
   BOOL destroying, creating, redraw, internal_paint;
   UINT erase; /* fx-hlrun: U32_ERASE_PENDING or U32_ERASE_DELAYED */
@@ -295,7 +305,13 @@ void u32_layout_publish(struct u32_thread *, BOOL process);
 void u32_input_refresh(void);
 void u32_caret_preferences(void);
 BOOL u32_wire(struct u32_window *, UINT, const void *, UINT, int);
+BOOL u32_wire_token(struct u32_window *, UINT, const void *, UINT, int, DWORD *token); /* also returns the request token */
+int u32_about_register(DWORD token);   /* fx-aboutui round 4: 1 already closed, 0 waiting, -1 no room */
+BOOL u32_about_closed(DWORD token);
+void u32_about_release(DWORD token);
+BOOL u32_about_wire(HICON icon, const void *payload, UINT n, DWORD *token); /* ShellAbout with hWnd NULL: the icon rides the request */
 BOOL u32_window_icon(struct u32_window *); /* fx-exeicons: DESK_V3_WINDOW_ICON */
+BOOL u32_about_icon(struct u32_window *,HICON); /* fx-aboutui: the hIcon of ShellAbout, one-shot */
 BOOL u32_create_wire(struct u32_window *);
 BOOL u32_place(struct u32_window *);
 BOOL u32_order_wire(struct u32_window *, HWND, HWND, UINT);
@@ -328,6 +344,8 @@ int u32_startup_show(const struct u32_window *,int);
 void u32_startup_reset(void);
 void u32_display_event(struct u32_window *, const struct desk_packet *);
 void u32_display_cache(void);
+/* fx-hlplay-gl: a GL window may take the full-screen lease (display.c). */
+BOOL u32_gl_lease_eligible(struct u32_window *, LONG client_width, LONG client_height);
 void u32_display_gdi_damage(struct u32_window *, RECT); /* fx-hlvideo */
 void u32_display_gdi_present(void);
 DWORD u32_display_gdi_due(void); /* fx-hlfix: ms until due presenter work, or 0xffffffff */
@@ -370,6 +388,7 @@ BOOL u32_dialog_modal(struct u32_window *);
 void u32_region_add(struct u32_region *, RECT);
 void u32_region_sub(struct u32_region *, RECT);
 void u32_damage(struct u32_window *, RECT);
+void u32_scroll_damage(struct u32_window *, RECT, int, int); /* fx-deskaccel: DESK_SCROLL */
 void u32_mark(void);
 BOOL u32_modal_peek(MSG *,UINT);
 BOOL u32_rect_intersect(RECT *, RECT, RECT);

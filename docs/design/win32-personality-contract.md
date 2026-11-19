@@ -91,7 +91,7 @@ directives **f5-02 to f5-18**. The lead MAY renumber them (question Q1).
   shipped as VxD or `.drv`).
 - **N5.** NTFS-specific semantics, alternate streams, ACLs, junctions; 64-bit
   images; the NT native API as a public application interface.
-- **N6.** Windows Installer (MSI), Windows Update, Internet Explorer and HTML
+- **N6.** Windows Update, Internet Explorer and HTML
   rendering, DirectShow filter graphs beyond MCI AVI playback, DirectMusic
   and DirectPlay voice (DirectMusic MAY follow the gate if a chosen title
   needs it).
@@ -254,7 +254,9 @@ decisions D1–D11.
   Pentium III-M. `GetTickCount` and `timeGetTime` MUST have 1 ms resolution.
 - **W19 — Installers.** **[F5]** InstallShield, Wise, NSIS 2.x, IExpress
   with advpack, WinZip self-extractors and vendor installers MUST be
-  supported for the acceptance set; MSI MUST be refused with a clear message;
+  supported for the acceptance set; Windows Installer packages (MSI) MUST
+  install and uninstall through Windows Installer 2.0 as on Windows 98 SE
+  with InstMsiA 2.0 (fx-inst-msi, superseding the earlier refusal);
   "restart Windows" MUST be a virtual restart of the personality.
 - **W20 — Shims.** **[F5]** Per-title compatibility shims MUST be named,
   versioned and selected by executable identity from a read-only database,
@@ -397,6 +399,17 @@ NT; offsets `0x2C`, `0x30` and `0xE10` follow the documented `TEB`
 structure. Windows 9x thread blocks differed beyond `NT_TIB`; any title that
 depends on a 9x-only field MUST be handled by a named shim after the
 difference has been established (see "Sources").
+
+**[F5]** The TEB bytes `0xF10`–`0xFFF` (the NT 5.x fields after the TLS
+slots: `TlsLinks`, `ReservedForNtRpc` at `0xF1C`, `ReservedForOle` at `0xF80`,
+`TlsExpansionSlots` at `0xF94`) MUST stay zero-initialised and untouched by
+the core DLLs: the reused Wine DLLs keep per-thread data there (rpcrt4's
+thread data, combase's apartment data). The core's private extension
+(`CoreTlsGeneration`, `CoreSocketError`, `CoreFilterDepth`, `CoreDebug`)
+starts at `0x1000` (`_Static_assert` in `sdk/win32/include/w32/ntdll.h`;
+fx-inst-ikernel: it began at `0xF10`, so a TLS generation word aliased
+`ReservedForNtRpc` and rpcrt4 faulted in its first outgoing call once TLS
+slot 3 had been used).
 
 **[F5]** Thread creation MUST reserve the stack from the PE header
 (`SizeOfStackReserve`, default 1 MiB, rounded to 64 KiB) or from the
@@ -1156,9 +1169,15 @@ MUST NOT be required by any acceptance title. `EWX_SHUTDOWN` and
 `EWX_POWEROFF` MUST end only the Win32 programs and leave power decisions to
 the desktop.
 
-**[F5]** An `.msi` file, `msiexec.exe` or `msi.dll` use MUST show "This
-program uses Windows Installer, which CiukiOS does not support" and record
-`[win32] refuse msi`. A 16-bit setup stub MUST follow W24.
+**[F5]** Windows Installer is the reused Wine 10.0 `MSI.DLL`, `MSIEXEC.EXE`,
+`MSPATCHA.DLL` and `ODBCCP32.DLL` (fx-inst-msi, superseding the f5-16 refusal):
+`MSI.DLL` and `MSIEXEC.EXE` report Windows Installer 2.0 (2.0.2600.2) from
+`C:\WINDOWS\SYSTEM`, `HKLM\Software\Microsoft\Windows\CurrentVersion\Installer`
+names that folder, an `.msi` file opens through its `Msi.Package` verbs
+(`msiexec /i`, `/f`, `/x`) and no layer refuses a Windows Installer image or
+package by its name. Add/Remove Programs removes a product registered with
+`WindowsInstaller=1` with `MSIEXEC.EXE /X{ProductCode}`. A 16-bit setup stub
+MUST follow W24.
 
 ## Compatibility shims
 
@@ -1185,6 +1204,29 @@ in the process's `[win32] start` record.
 | `dll-native` | Prefer the application's copy of a named non-core DLL. |
 | `fpu-cw` | Set the initial x87 control word. |
 | `w-stubs` | Make named Unicode functions fail with `ERROR_CALL_NOT_IMPLEMENTED`, as Windows 9x did. |
+| `ddraw-wined3d` | Load Wine 9's DirectDraw with Direct3D 1-7 over WineD3D (builtin `wineddraw.dll`, module name `ddraw.dll`) instead of the authored DirectDraw (fx-d3dinteg). |
+
+**[F5] (fx-hlplay-gl, pending the lead's review)** An entry MAY also carry
+`registry-once=`, HKCU values (`HKCU\<key>\<value>=dword:<n>` or `=sz:<text>`,
+`;`-separated, at most 8 items and 255 bytes) that the loader writes once per
+user profile before the program's entry point, then marks under
+`HKCU\Software\CiukiOS\Compatibility\RegistryOnce`. It reproduces a setting a
+Windows 98 user makes once in the program's own dialog (Half-Life's renderer);
+later choices are kept. It is process-local, not part of the kernel's compat
+record, and is reported as `[win32] load check=registry-once-<applied|present|failed>`.
+
+**[F5] (fx-hlplay-gl round 2, pending the lead's review)** With an importer
+list (`ddraw-wined3d@1(hw.dll)`) the importer's static `ddraw.dll` imports
+MUST be delay-loaded: the loader stores ntdll thunks for Wine's DirectDraw
+entry points (`DirectDrawCreate`, `DirectDrawCreateEx`,
+`DirectDrawCreateClipper`, `DirectDrawEnumerateA/W/ExA/ExW`,
+`GetSurfaceFromDC`, `DllGetClassObject`, `DllCanUnloadNow`) and
+`wineddraw.dll` with `wined3d.dll` and their imports is loaded at the first
+call (Microsoft linker delay-load model); an import without a thunk binds at
+load time. A failed delay load returns `DDERR_GENERIC`. Records:
+`load check=ddraw.dll:wineddraw.dll-delayed module=<importer>`, then
+`load check=delay-load:<export> module=wineddraw.dll` or
+`delay-load-failed:<export>`.
 
 ## Error reporting and diagnostics
 

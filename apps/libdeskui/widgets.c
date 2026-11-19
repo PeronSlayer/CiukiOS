@@ -1145,8 +1145,26 @@ static int tab_padding(const struct du_widget *w)
     int padding=(w->box.w-6-labels)/(int)w->count;
     return padding<6 ? 6 : padding>18 ? 18 : padding;
 }
+/* fx-browser2-ui: closable tabs. A DU_TABS control whose `closable_tab_width` is set
+ * (the widest tab in pixels) is a browser tab strip: tabs of equal width that
+ * shrink to fit (never under TAB_CLOSABLE_MIN), the label cut with an
+ * ellipsis, and a close box at the right of each tab. Pressing the box emits
+ * DU_EV_CANCEL (id, index = the tab); `value` holds the tab whose box is under
+ * the pointer plus one. Other tab controls are unchanged. */
+#define TAB_CLOSABLE_MIN 56
+#define TAB_CLOSE_ZONE 20
+static int tabs_closable(const struct du_widget *w) { return w->kind == DU_TABS && w->closable_tab_width > 0; }
+static int closable_width(const struct du_widget *w)
+{
+    int n = w->count ? (int)w->count : 1, width = (w->box.w - 6) / n;
+    if (width > w->closable_tab_width) width = w->closable_tab_width;
+    return width < TAB_CLOSABLE_MIN ? TAB_CLOSABLE_MIN : width;
+}
 static int tab_width(const struct du_widget *w, unsigned i, int padding)
-{ return du_text_width_font(desk_theme->font_bold, w->items[i].text[0] ? w->items[i].text[0] : "") + padding; }
+{
+    if (tabs_closable(w)) return closable_width(w);
+    return du_text_width_font(desk_theme->font_bold, w->items[i].text[0] ? w->items[i].text[0] : "") + padding;
+}
 
 int du_tabs_hit(const struct du_widget *w, int x, int y)
 {
@@ -1158,6 +1176,43 @@ int du_tabs_hit(const struct du_widget *w, int x, int y)
         at += width;
     }
     return -1;
+}
+
+int du_tabs_close_hit(const struct du_widget *w, int x, int y)
+{
+    int i = du_tabs_hit(w, x, y);
+    if (i < 0 || !tabs_closable(w)) return -1;
+    int at = w->box.x + 2 + i * closable_width(w);
+    return x >= at + closable_width(w) - TAB_CLOSE_ZONE ? i : -1;
+}
+
+/* label cut at a character boundary with an ellipsis, in the given face */
+static void tab_label_fit(struct du_canvas *c, int font, int x, int y, int width, const char *s, uint32_t ink)
+{
+    if (desk_text_measure(font, s) <= width) { du_text_font(c, font, x, y, s, ink); return; }
+    static const char ellipsis[] = "\xe2\x80\xa6";
+    int dots = desk_text_measure(font, ellipsis);
+    size_t room = width > dots ? desk_text_fit_chars(font, s, width - dots) : 0, bytes = 0;
+    char cut[132];
+    for (size_t chars = 0; s[bytes] && bytes < 120; bytes++)
+        if (((unsigned char)s[bytes] & 0xc0u) != 0x80u && chars++ == room) break;
+    memcpy(cut, s, bytes);
+    memcpy(cut + bytes, ellipsis, sizeof(ellipsis));
+    du_text_font(c, font, x, y, cut, ink);
+}
+
+static void draw_tab_close(struct du_canvas *c, struct du_rect box, int hot, uint32_t ink)
+{
+    if (hot) {
+        du_fill(c, box, desk_theme->hover);
+        du_outline(c, box, desk_mix(desk_theme->outline, DU_FACE, 150));
+    }
+    for (int k = 0; k < 7; k++) {
+        du_fill(c, (struct du_rect){box.x + 3 + k, box.y + 3 + k, 1, 1}, ink);
+        du_fill(c, (struct du_rect){box.x + 3 + k, box.y + 9 - k, 1, 1}, ink);
+        du_fill(c, (struct du_rect){box.x + 4 + k, box.y + 3 + k, 1, 1}, ink);
+        du_fill(c, (struct du_rect){box.x + 4 + k, box.y + 9 - k, 1, 1}, ink);
+    }
 }
 
 static void draw_tabs(struct du_canvas *c, const struct du_widget *w, int focused)
@@ -1205,6 +1260,16 @@ static void draw_tabs(struct du_canvas *c, const struct du_widget *w, int focuse
         }
         const char *t = w->items[i].text[0] ? w->items[i].text[0] : "";
         int font = sel ? desk_theme->font_bold : desk_theme->font_ui;
+        if (tabs_closable(w)) {
+            int ty = r.y + (DU_TAB_H - 2 - DU_GLYPH_H) / 2 + (sel ? 1 : 0), tx = at + 8;
+            struct du_rect box = {at + width - TAB_CLOSE_ZONE + 3, b.y + 3, 14, 14};
+            /* items[i].ghost dims the label (a tab whose page is not loaded, as Firefox shows an unloaded tab) */
+            tab_label_fit(c, font, tx, ty, width - 8 - TAB_CLOSE_ZONE, t, w->items[i].ghost ? DU_GRAY : DU_INK);
+            draw_tab_close(c, box, w->value == (int)i + 1, sel ? DU_INK : DU_GRAY);
+            if (sel && focused) du_dotted(c, (struct du_rect){tx - 3, ty - 3, width - TAB_CLOSE_ZONE - 2, DU_GLYPH_H + 7});
+            at += width;
+            continue;
+        }
         int tw = du_text_width_font(font, t), tx = r.x + (r.w - tw) / 2, ty = r.y + (DU_TAB_H - 2 - DU_GLYPH_H) / 2 + (sel ? 1 : 0);
         du_text_font(c, font, tx, ty, t, DU_INK);
         if (sel && focused) du_dotted(c, (struct du_rect){tx - 3, ty - 3, tw + 6, DU_GLYPH_H + 7});
@@ -1451,6 +1516,9 @@ void du_scroll(struct du_ui *u, struct du_rect r, int dx, int dy)
                 u->canvas.pixels+(size_t)(y-dy)*u->canvas.width+dest.x-dx,(size_t)dest.w*4);
     }
     du_region_add(u->copied,&u->copied_count,dest);
+    if (u->scroll_note_count<DU_SCROLLS && !u->scroll_note_lost)
+        u->scroll_notes[u->scroll_note_count++]=(struct du_scroll_note){dest,dx,dy};
+    else u->scroll_note_lost=1;
     if (dy) du_invalidate(u,(struct du_rect){r.x,dy>0?r.y:r.y+r.h+dy,r.w,dy>0?dy:-dy});
     if (dx) du_invalidate(u,(struct du_rect){dx>0?r.x:r.x+r.w+dx,dest.y,dx>0?dx:-dx,dest.h});
 }
@@ -1944,7 +2012,11 @@ int du_widget_press(struct du_ui *u, struct du_widget *w, int button, int x, int
         if (button == 1) { w->drag = 1; w->drag_offset = (w->vertical ? x - w->box.x : y - w->box.y); }
         return 1;
     case DU_TABS:
-        if (button == 1) select_tab(u, w, du_tabs_hit(w, x, y));
+        if (button == 1) {
+            int closing = du_tabs_close_hit(w, x, y);
+            if (closing >= 0) { du_emit(u, (struct du_event){.type = DU_EV_CANCEL, .id = w->id, .index = closing}); return 1; }
+            select_tab(u, w, du_tabs_hit(w, x, y));
+        }
         return 1;
     default: return 0;
     }
@@ -1963,6 +2035,11 @@ void du_widget_motion(struct du_ui *u, struct du_widget *w, int x, int y)
     }
     case DU_TRACKBAR: du_trackbar_motion(u, w, x, y); break;
     case DU_UPDOWN: du_updown_motion(u, w, x, y); break;
+    case DU_TABS: {
+        int box = tabs_closable(w) ? du_tabs_close_hit(w, x, y) + 1 : 0;
+        if (box != w->value) { w->value = box; du_invalidate(u, w->box); }
+        break;
+    }
     case DU_COMBO: case DU_EDIT: if (w->drag) {
         du_edit_press(w, x, 1);
         du_select_drag(&w->selection, w->text, w->cursor, &w->anchor, &w->cursor);
@@ -2032,6 +2109,11 @@ int du_help(struct du_ui *u, const char *topic)
 {
     if (!u || !u->help_open) return -ENOSYS;
     return u->help_open(u, topic ? topic : u->help_topic, u->help_ctx);
+}
+int du_about(struct du_ui *u, const char *name, const char *text)
+{
+    if (!u || !u->about_open) return -ENOSYS;
+    return u->about_open(u, name, text, u->help_ctx);
 }
 void du_context_help(struct du_ui *u, int on)
 {
@@ -2243,13 +2325,13 @@ void du_input(struct du_ui *u, const struct ciuki_input_event *e)
                 if (old->hot) { old->hot=0; du_invalidate(u,old->box); }
                 /* Give an application canvas one leave motion to erase its
                  * own hover overlay without repainting the entire widget. */
-                if (old->kind==DU_CANVAS && !old->disabled) du_widget_motion(u,old,u->mouse_x,u->mouse_y);
+                if ((old->kind==DU_CANVAS || tabs_closable(old)) && !old->disabled) du_widget_motion(u,old,u->mouse_x,u->mouse_y);
             }
             u->hover = hit;
         }
         if (hit >= 0 && (u->widgets[hit].kind == DU_TOOLBUTTON || u->widgets[hit].kind == DU_BUTTON) &&
             !u->widgets[hit].hot && !u->widgets[hit].disabled) { u->widgets[hit].hot = 1; du_invalidate(u,u->widgets[hit].box); }
-        if (hit >= 0 && u->widgets[hit].kind == DU_CANVAS && !u->widgets[hit].disabled)
+        if (hit >= 0 && (u->widgets[hit].kind == DU_CANVAS || tabs_closable(&u->widgets[hit])) && !u->widgets[hit].disabled)
             du_widget_motion(u, &u->widgets[hit], u->mouse_x, u->mouse_y);
         return;
     }

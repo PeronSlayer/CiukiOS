@@ -244,7 +244,10 @@ int __wrap_main(int argc,char **argv)
     if(budget)ciuki_layout_clock_scale=1000000;
     /* fx-11: a small page's layout is charged roughly 0.1-2 s here: over the
      * 75 ms sub-resource limit, under the 10 s top-level document limit. */
-    if(!strcmp(mode,"browser-document"))ciuki_layout_clock_scale=20000;
+    /* fx-browser2-js round 3: 4000 (was 20000).  The first font open (0.5 ms of host time) is inside the one-line page's layout
+     * span, so at 20000 the page cost 10-13 s of the 10 s budget on a loaded workstation; at 4000 the top-level budget is 2.5 ms
+     * of host time (four times the measurement) while the iframe's 75 ms is 19 us, which its 200 lines always exceed. */
+    if(!strcmp(mode,"browser-document"))ciuki_layout_clock_scale=4000;
     /* t23-render: slow UI turns, budgets charged on the T23 model (32x). */
     slow_ui=!strcmp(mode,"browser-slow-ui");
     if(slow_ui)ciuki_layout_clock_scale=32;

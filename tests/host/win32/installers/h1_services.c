@@ -116,65 +116,144 @@ static int32_t record(void *r,uint32_t size){
     else if(header->operation==W32_OBJECT)((struct ciuki_w32_object_args *)r)->name=((struct ciuki_w32_object_args *)(void *)saved)->name;
     return 0;
 }
+/* fx-inst-ikernel: one request of another kind (6: a named-pipe gate call,
+ * h1_game.c npipe_gate); the caller holds the adapter's lock. */
+int32_t h1_installer_rpc(uint32_t kind,const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used){
+    return rpc(kind,in,n,out,cap,used);
+}
 uint32_t h1_installer_server(const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used){
     int32_t e=rpc(2,in,n,out,cap,used);return e<0?1062u:(uint32_t)e;
 }
 static struct allocation {uint32_t at,bytes,protect;} regions[512];
 /* setupapi's INF parser uses an unnamed, read-only section and keeps the
- * view after NtClose(section). Own the snapshot and the view separately. */
-static struct {uint8_t *data;uint32_t bytes,handle,copy;} sections[128];
-static struct {void *data;uint32_t bytes;} views[128];
+ * view after NtClose(section). Own the snapshot and the view separately.
+ * fx-inst-ikernel: file sections may also be PAGE_READWRITE or
+ * PAGE_WRITECOPY, as the kernel's (src/kernel/proc/win32/sections.c, the
+ * Microsoft CreateFileMapping/MapViewOfFile contract): InstallShield's
+ * self-extractor (PackageForTheWeb) maps its 86 MB package read-write and
+ * took the refusal for a full disk. The model keeps a snapshot of the file
+ * in this process; a FILE_MAP_WRITE view of a read-write section writes its
+ * changed pages back through a duplicate of the file handle (a section
+ * references its file, CloseHandle of the file does not end it) at
+ * FlushViewOfFile and UnmapViewOfFile; a copy-on-write view never does.
+ * A read-write section larger than its file extends the file, as Windows
+ * does. Views of one section in one process are not kept coherent with
+ * each other (each is a copy); no other process shares them. */
+#define SECTION_MAX (256u*1024u*1024u)
+static struct {uint8_t *data;uint32_t bytes,handle,file,protect;} sections[128];
+static struct {void *data;uint32_t bytes,offset;int section,shared_write;} views[128];
 static uint32_t section_generation;
+static int32_t file_io(uint32_t handle,uint32_t action,void *data,uint32_t at,uint32_t n,uint32_t *done){
+    struct ciuki_w32_file_args f={.header={1,sizeof(f),W32_FILE,0},.action=action,.handle=handle,
+        .buffer=PTR(data),.bytes=n,.low=at,.flags=0x10000};
+    int32_t e=record(&f,sizeof(f));*done=f.result;
+    return e?e:(int32_t)f.error;
+}
 static int32_t readonly_section(struct ciuki_w32_section_args *a){
     a->error=0;a->result=0;
-    /* fx-instcensus: PAGE_WRITECOPY too (the kernel's sections.c accepts
-     * it): setup self-extractors map their package copy-on-write. */
-    if(a->kind!=W32_SEC_FILE || (a->protect!=W32_PAGE_READONLY && a->protect!=W32_PAGE_WRITECOPY) || a->name){a->error=120;return 0;}
+    int writable=a->protect==W32_PAGE_READWRITE;
+    if(a->kind!=W32_SEC_FILE || a->name ||
+       (a->protect!=W32_PAGE_READONLY && !writable && a->protect!=W32_PAGE_WRITECOPY)){a->error=120;return 0;}
     struct ciuki_w32_file_info info;
     struct ciuki_w32_file_args f={.header={1,sizeof(f),W32_FILE,0},.action=W32_F_STAT,.handle=a->file,.buffer=PTR(&info),.bytes=sizeof(info)};
     int32_t e=record(&f,sizeof(f));if(e)return e;if(f.error){a->error=f.error;return 0;}
     uint32_t n=a->bytes?a->bytes:info.size_low;
-    /* fx-instcensus: PackageForTheWeb maps its whole package (98 MB for a
-     * game demo); the copy stays bounded by the run's memory cap. */
-    if(info.size_high || !n || n>info.size_low || n>256u*1024u*1024u){a->error=87;return 0;}
+    /* Only a read-write section may be larger than its file (it grows it). */
+    if(info.size_high || !n || (n>info.size_low && !writable) || n>SECTION_MAX){a->error=n>SECTION_MAX?8:87;return 0;}
+    uint32_t present=n<info.size_low?n:info.size_low;
     for(unsigned i=0;i<128;i++)if(!sections[i].data){
+        uint32_t file=0;
+        if(writable){
+            struct ciuki_w32_object_args d={.header={1,sizeof(d),W32_OBJECT,0},.action=W32_OBJ_DUPLICATE,
+                .handle=a->file,.source=0xffffffffu,.target=0xffffffffu,.flags=2};
+            e=record(&d,sizeof(d));if(e)return e;
+            if(d.error || !d.result){a->error=d.error?d.error:6;return 0;}
+            file=d.result;
+        }
         uint8_t *data=host.services.alloc(&host,n);if(!data){a->error=8;return 0;}
-        for(uint32_t at=0;at<n;){
-            uint32_t count=n-at;if(count>65536)count=65536;
-            f=(struct ciuki_w32_file_args){.header={1,sizeof(f),W32_FILE,0},.action=W32_F_READ,.handle=a->file,
-                .buffer=PTR(data+at),.bytes=count,.low=at,.flags=0x10000};
-            e=record(&f,sizeof(f));
-            if(e || f.error || f.result!=count){host.services.free(&host,data,n);a->error=f.error?f.error:30;return e;}
+        w32_fill(data,0,n);
+        for(uint32_t at=0;at<present;){
+            uint32_t count=present-at,done=0;if(count>65536)count=65536;
+            e=file_io(a->file,W32_F_READ,data+at,at,count,&done);
+            if(e || done!=count){host.services.free(&host,data,n);if(e<0)return e;a->error=e?(uint32_t)e:30;return 0;}
             at+=count;
         }
-        sections[i].data=data;sections[i].bytes=n;sections[i].copy=a->protect==W32_PAGE_WRITECOPY;
+        if(writable && n>info.size_low){   /* the file grows to the section size */
+            static const uint8_t zero[4096];
+            for(uint32_t at=info.size_low;at<n;){
+                uint32_t count=n-at,done=0;if(count>sizeof(zero))count=sizeof(zero);
+                e=file_io(file,W32_F_WRITE,(void *)zero,at,count,&done);
+                if(e || done!=count){host.services.free(&host,data,n);if(e<0)return e;a->error=e?(uint32_t)e:112;return 0;}
+                at+=count;
+            }
+        }
+        sections[i].data=data;sections[i].bytes=n;sections[i].file=file;sections[i].protect=a->protect;
         sections[i].handle=0x50000000u+(++section_generation)*4u;a->result=sections[i].handle;return 0;
     }
     a->error=8;return 0;
+}
+/* A section lives while its handle or a view names it (Windows: a view
+ * references its section, a section its file); then its snapshot and its
+ * copy of the file handle go. */
+static void section_release(unsigned s){
+    if(sections[s].handle)return;
+    for(unsigned v=0;v<128;v++)if(views[v].data && views[v].section==(int)s)return;
+    if(sections[s].file){
+        struct ciuki_w32_object_args close={.header={1,sizeof(close),W32_OBJECT,0},.action=W32_OBJ_CLOSE,.handle=sections[s].file};
+        record(&close,sizeof(close));
+    }
+    host.services.free(&host,sections[s].data,sections[s].bytes);
+    sections[s].data=0;sections[s].file=0;
+}
+/* The changed pages of a shared writable view go to the file and the snapshot. */
+static uint32_t view_sync(unsigned v){
+    unsigned s=(unsigned)views[v].section;
+    if(!views[v].shared_write || s>=128 || !sections[s].data)return 0;
+    uint8_t *mine=views[v].data,*base=sections[s].data+views[v].offset;
+    for(uint32_t at=0;at<views[v].bytes;at+=4096){
+        uint32_t n=views[v].bytes-at<4096?views[v].bytes-at:4096,done=0;
+        int same=1;for(uint32_t k=0;k<n && same;k++)same=mine[at+k]==base[at+k];
+        if(same)continue;
+        int32_t e=file_io(sections[s].file,W32_F_WRITE,mine+at,views[v].offset+at,n,&done);
+        if(e || done!=n)return e>0?(uint32_t)e:29; /* ERROR_WRITE_FAULT */
+        w32_copy(base+at,mine+at,n);
+    }
+    return 0;
 }
 static int32_t readonly_view(struct ciuki_w32_view_args *a){
     a->error=0;a->result=0;
     if(a->action==W32_VIEW_MAP){
         for(unsigned i=0;i<128;i++)if(sections[i].data && sections[i].handle==a->section){
-            uint32_t offset=a->offset_lo,n=a->bytes;
+            uint32_t offset=a->offset_lo,n=a->bytes,access=a->access;
             if(a->offset_hi || (offset&65535u) || offset>=sections[i].bytes){a->error=87;return 0;}
             if(!n)n=sections[i].bytes-offset;
-            int copy=a->access==W32_FILE_MAP_COPY && sections[i].copy;
-            if(n>sections[i].bytes-offset || (a->access!=W32_FILE_MAP_READ && !copy)){a->error=5;return 0;}
+            int write=(access&W32_FILE_MAP_WRITE)!=0,copy=(access&W32_FILE_MAP_COPY)!=0;
+            /* MapViewOfFile: write access needs a read-write section, a
+             * copy-on-write view a read-write or write-copy one. */
+            if(n>sections[i].bytes-offset || !access || (access&~(W32_FILE_MAP_READ|W32_FILE_MAP_WRITE|W32_FILE_MAP_COPY)) ||
+               (write && !copy && sections[i].protect!=W32_PAGE_READWRITE) ||
+               (copy && sections[i].protect==W32_PAGE_READONLY)){a->error=5;return 0;}
             for(unsigned v=0;v<128;v++)if(!views[v].data){
                 void *p=host.services.map(&host,a->address,n,a->address!=0);if(!p){a->error=8;return 0;}
                 w32_copy(p,sections[i].data+offset,n);
-                if(!host.services.protect(&host,p,(n+4095u)&~4095u,copy?3:1)){
+                if(!host.services.protect(&host,p,(n+4095u)&~4095u,write||copy?3:1)){
                     host.services.unmap(&host,p,n);a->error=5;return 0;}
-                views[v].data=p;views[v].bytes=n;a->result=PTR(p);return 0;
+                views[v].data=p;views[v].bytes=n;views[v].offset=offset;views[v].section=(int)i;
+                views[v].shared_write=write && !copy;
+                a->result=PTR(p);return 0;
             }
             a->error=8;return 0;
         }
         a->error=6;return 0;
     }
     for(unsigned v=0;v<128;v++)if(views[v].data && PTR(views[v].data)==a->address){
-        if(a->action==W32_VIEW_UNMAP){host.services.unmap(&host,views[v].data,views[v].bytes);views[v].data=0;}
-        else if(a->action!=W32_VIEW_FLUSH){a->error=87;return 0;}
+        if(a->action!=W32_VIEW_UNMAP && a->action!=W32_VIEW_FLUSH){a->error=87;return 0;}
+        uint32_t error=view_sync(v);
+        if(a->action==W32_VIEW_UNMAP){
+            host.services.unmap(&host,views[v].data,views[v].bytes);views[v].data=0;
+            if(views[v].section>=0 && views[v].section<128 && sections[views[v].section].data)section_release((unsigned)views[v].section);
+        }
+        if(error){a->error=error;return 0;}
         a->result=1;return 0;
     }
     a->error=487;return 0;
@@ -238,6 +317,13 @@ static int stack_query(uint32_t address,struct ciuki_w32_memory_info *out){
     *out=(struct ciuki_w32_memory_info){base,low,W32_PAGE_READWRITE,high-base,W32_MEM_COMMIT,W32_PAGE_READWRITE,0x20000};
     return 1;
 }
+/* fx-inst-ikernel: the committed stack of a thread (h1_game.c; weak here for
+ * the fixtures built without it). The kernel's VirtualQuery answers stack
+ * pages as committed read-write memory; without this the adapter reported
+ * them free, IsBadReadPtr/IsBadWritePtr failed on every automatic object
+ * and a Visual C++ 6 runtime's __CxxFrameHandler (InstallShield's ILog.dll)
+ * took a thrown exception for corrupt and terminated the process. */
+__attribute__((weak)) int h1_game_stack_query(uint32_t address,uint32_t *base,uint32_t *bytes){(void)address;(void)base;(void)bytes;return 0;}
 static int memory(void *record,uint32_t op){
     struct ciuki_w32_vm *a=record;
     if(op==W32_VM_QUERY){
@@ -246,6 +332,9 @@ static int memory(void *record,uint32_t op){
             q->info=(struct ciuki_w32_memory_info){regions[i].at,regions[i].at,regions[i].protect,regions[i].bytes,W32_MEM_COMMIT,regions[i].protect,0x20000};return 0;}
         if(image_query(q->address,&q->info))return 0;
         if(stack_query(q->address,&q->info))return 0;
+        {uint32_t base,bytes;
+         if(h1_game_stack_query(q->address,&base,&bytes)){
+            q->info=(struct ciuki_w32_memory_info){base,base,4,bytes,W32_MEM_COMMIT,4,0x20000};return 0;}}
         q->info=(struct ciuki_w32_memory_info){.base=q->address&~4095u,.region_size=4096,.state=0x10000};return 0;
     }
     if(op==W32_VM_ALLOC){
@@ -314,9 +403,9 @@ int h1_installer_kernel(void *r,uint32_t size,int32_t *status){
     switch(h->operation){
     case W32_OBJECT:{
         struct ciuki_w32_object_args *a=r;
-        for(unsigned i=0;i<128;i++)if(sections[i].data && sections[i].handle==a->handle){
+        for(unsigned i=0;i<128;i++)if(sections[i].data && sections[i].handle && sections[i].handle==a->handle){
             a->error=0;
-            if(a->action==W32_OBJ_CLOSE){host.services.free(&host,sections[i].data,sections[i].bytes);sections[i].data=0;a->result=1;}
+            if(a->action==W32_OBJ_CLOSE){sections[i].handle=0;section_release(i);a->result=1;}
             else if(a->action==W32_OBJ_QUERY){a->type=W32_OBJ_SECTION;a->result=0;}
             else a->error=120;
             *status=0;return 1;

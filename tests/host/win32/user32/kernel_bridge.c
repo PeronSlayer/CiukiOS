@@ -60,6 +60,11 @@ uint32_t ui_kernel_child_handle(uint32_t gui) {
   CHECK(!w32_handle_install(ui_processes[0], s->identity, 0, false, &h));
   return h;
 }
+/* fx-inst-acceptance: end (0) or restore (1) the child process, to test a
+ * WaitForInputIdle that is in progress when the child exits. */
+void ui_kernel_child_alive(uint32_t alive) {
+  ui_processes[1]->state = alive ? PROC_LIVE : PROC_ZOMBIE;
+}
 void ui_kernel_close_handle(uint32_t h) { CHECK(!w32_handle_close(ui_processes[0], h)); }
 uint32_t ui_kernel_child_feedback(uint32_t arm) {
   if (arm) ui_processes[1]->w32->launch_feedback_until=g_ticks+5000;

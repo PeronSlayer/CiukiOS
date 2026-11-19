@@ -31,6 +31,8 @@ static int result_handle(struct w16ui *c, unsigned kind, uintptr_t native, uintp
 int w16ui_special(struct w16ui *c, const struct w16ui_export *e, const uint32_t *a,
                   struct w16ui_scope *scope, uintptr_t *result) {
     uintptr_t hwnd, instance;
+    if(w16ui_inst16_owned(e))return w16ui_inst16_export(c,e,a,scope,result);   /* fx-inst-win16 */
+    if(w16ui_inst16b_owned(e))return w16ui_inst16b_export(c,e,a,scope,result);   /* fx-inst-win16 (ACME) */
     if(w16ui_transfer_owned(e))return w16ui_transfer_export(c,e,a,scope,result);
     if(w16ui_compat_owned(e))return w16ui_compat_export(c,e,a,scope,result);
     if(e->module[0]=='K')return w16ui_kernel_export(c,e,a,scope,result);
@@ -75,6 +77,13 @@ int w16ui_special(struct w16ui *c, const struct w16ui_export *e, const uint32_t 
         struct w16_wndclass guest;
         WNDCLASSA native;
         if (!read(c,a[0],&guest,sizeof(guest)) || !w16ui_record32(c,W16UI_WNDCLASS,&guest,&native)) return 0;
+        /* CS_GLOBALCLASS (4000h, Windows 3.1 SDK): any module finds the class by name; the
+         * native lookup treats a class of instance 0 so. A class registered by a library
+         * is global too: the Microsoft Setup Toolkit's MSUILSTF.DLL registers its "PRO" and
+         * "stext" dialog controls without CS_GLOBALCLASS and MSINSSTF.DLL creates dialogs
+         * of them with its own instance, which Windows 3.1 and 95 accept (Wine 10.0
+         * server/class.c find_class would not; the installers need the wider rule). */
+        if ((guest.style & 0x4000u) || (c->ops.library_instance && c->ops.library_instance(c->opaque,guest.instance))) native.hInstance = 0;
         native.lpszMenuName = w16ui_scope_string(c,scope,guest.menu_name,1);
         native.lpszClassName = w16ui_scope_string(c,scope,guest.class_name,1);
         if ((guest.menu_name && !native.lpszMenuName) || !native.lpszClassName) return 0;

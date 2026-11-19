@@ -53,6 +53,12 @@ enum { INPUT_ATTENTION = 13 };
  * normalized coordinates). USB/serial producers only. */
 enum { INPUT_POINTER_ABS = 14 };
 bool input_secure_trusted(void);
+/* fx-phantomclick: IRQs disabled; the desktop ended the full-screen mouse
+ * route with a button transition the lease holder never read (proc/lease_input.c). */
+void input_lease_handback(uint16_t code, bool down, uint64_t tick);
+/* fx-phantomclick: IRQs disabled; the desktop's queue holds a button
+ * transition or resync it has not read (proc/lease_input.c refuses to arm). */
+bool input_buttons_pending(void);
 void input_secure_domain(bool trusted, uint32_t attention);
 void input_secure_stats(uint64_t *discarded, uint64_t *attentions);
 /* sec-user-06: the T boot's security.lock_latency only (drivers/i8042.c);

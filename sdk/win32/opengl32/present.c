@@ -139,12 +139,22 @@ void gl_mesa_gamma_block(struct gl_context *c) {
     gdi_gamma.blocker(TRUE);c->gamma_blocked=1;
   }
 }
+/* fx-hlplay-gl round 2: why gl_mesa_lease found no lease (last call), for
+ * the one record of a permanent software-provider choice (mesa.c). */
+const char *gl_mesa_lease_refusal;
+int gl_mesa_lease_error;
 int gl_mesa_lease(struct gl_context *c,struct ciuki_w32_render3d_args *out) {
-  bind_user(); DWORD values[4];
-  if(!user.target || user.target(c->dc,values)<=0 || !values[3] || !user.lease) return 0;
+  bind_user(); DWORD values[4]={0,0,0,0};
+  gl_mesa_lease_refusal="target"; gl_mesa_lease_error=0;
+  if(!user.target || user.target(c->dc,values)<=0) return 0;
+  /* USER's answer: not a top-level captionless popup, or a hidden one not
+   * sized to the full-screen mode (user32 u32_gl_lease_eligible). */
+  if(!values[3] || !user.lease) { gl_mesa_lease_refusal="window"; return 0; }
   struct gl_lease lease={0};
-  if(user.lease(values[2],c->sw.width,c->sw.height,c->sw.rgb565?16:32,&lease) || !lease.active ||
-     lease.width!=c->sw.width || lease.height!=c->sw.height) return 0;
+  int32_t e=user.lease(values[2],c->sw.width,c->sw.height,c->sw.rgb565?16:32,&lease);
+  if(e || !lease.active) { gl_mesa_lease_refusal="refused"; gl_mesa_lease_error=e; return 0; }
+  if(lease.width!=c->sw.width || lease.height!=c->sw.height) { gl_mesa_lease_refusal="size"; return 0; }
+  gl_mesa_lease_refusal=0;
   c->leased_window=values[2];
   *out=(struct ciuki_w32_render3d_args){.action=CIUKI_R3D_DRM,.token=lease.token,.generation=lease.generation,
       .width=lease.width,.height=lease.height,.format=c->sw.rgb565?16:32,.levels=c->depth_bits};

@@ -60,6 +60,13 @@ void ciuki_hid_destroy(struct ciuki_hid *);
 /* Platform services the port needs (src/kernel/usb/hid_platform.c in the
  * kernel, the test harness on the host). Memory is zeroed. */
 void *ciuki_hid_platform_alloc(size_t bytes);
+/* fx-phantomclick: the HID memory reserved at boot (hid_platform.c). */
+#define CIUKI_HID_PARSER_SLOTS 4u       /* parsers at once: one per USB host worker (USB_HOST_MAX, asserted in usb_hid.c) */
+#define CIUKI_HID_POOL_INTERFACES 8u    /* interfaces whose persistent objects are reserved */
+void ciuki_hid_platform_reserve(void);  /* boot, after pmm_init/kheap_init, before usb_init */
+unsigned ciuki_hid_parser_budget(uint32_t usable_pages, uint32_t free_normal_pages);
+void ciuki_hid_platform_stats(uint32_t *pages, uint32_t *hits, uint32_t *fallbacks, uint32_t *refused);
+unsigned ciuki_hid_platform_peak(void);
 void ciuki_hid_platform_free(void *);
 void ciuki_hid_platform_log(const char *line);
 uint64_t ciuki_hid_platform_ms(void);

@@ -38,7 +38,7 @@ static unsigned keyboard_delay=500,keyboard_interval=33;
 unsigned input_repeat_delay(void){return keyboard_delay;}
 unsigned input_repeat_interval(void){return keyboard_interval;}
 #endif
-static unsigned held[513], buttons[3];
+static unsigned held[513], buttons[3], button_downs[3];
 static int last_x,last_y,last_wheel;
 static unsigned connect_records,disconnect_records,reset_records,enable_records;
 static unsigned descriptor_starts,descriptor_results,descriptor_failures;
@@ -203,7 +203,7 @@ void input_usb_event(uint16_t type,uint16_t code,int32_t value,gen_t gen,uint64_
         if(value==1) {held[code]++;key_downs++;}
         else if(value==0) {assert(held[code]);held[code]--;key_ups++;}
         else {assert(value==2 && held[code]); repeats++;}
-    } else if(type==INPUT_BTN) {assert(code<3); if(value) buttons[code]++; else {assert(buttons[code]);buttons[code]--;}}
+    } else if(type==INPUT_BTN) {assert(code<3); if(value) {buttons[code]++;button_downs[code]++;} else {assert(buttons[code]);buttons[code]--;}}
     else {assert(type==INPUT_REL);if(code==INPUT_X) last_x=value;else if(code==INPUT_Y) last_y=value;else {assert(code==INPUT_WHEEL);last_wheel=value;wheel_events++;}}
 }
 #endif
@@ -1890,6 +1890,21 @@ static void legacy_rearm(void)
     m.now+=20;model_step();
     assert(buttons[1]==1 && last_x==5);
     memset(m.dev[1].report,0,4);m.dev[1].report_len=4;m.now+=20;model_step();assert(!buttons[1]);
+    /* fx-phantomclick: a held button across the firmware's re-arm and its
+     * clearing is one press. The check writes only LEGSUP (Linux v6.12
+     * pci-quirks.c uhci_reset_hc: no controller or port reset), the report
+     * state of the interface is untouched, and the same report arriving again
+     * (a NAK'd poll retried, a duplicate) is not a new transition. */
+    unsigned downs=button_downs[0];
+    assert(!buttons[0]);
+    for(unsigned i=0;i<6;i++) {
+        if(i==2||i==4) {m.config[0xc0/4]|=0x0010|0x000f;usb_host_legacy_check(&m.host,"apm");assert(!(m.config[0xc0/4]&0x20bf));}
+        m.dev[1].report[0]=1;m.dev[1].report[1]=i&1?1:2;m.dev[1].report[2]=0;m.dev[1].report_len=4;   /* left held, moving */
+        m.now+=20;model_step();
+        assert(buttons[0]==1 && button_downs[0]==downs+1);
+    }
+    memset(m.dev[1].report,0,4);m.dev[1].report_len=4;m.now+=20;model_step();
+    assert(!buttons[0] && button_downs[0]==downs+1);
     record_hook=NULL;
     puts("PASS fx-rclick UHCI legacy re-armed by firmware: cleared after an APM call and at the scan, recorded, schedule kept, right button delivered");
 }

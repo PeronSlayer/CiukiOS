@@ -185,6 +185,7 @@ void fc_event(struct du_ui *u, const struct du_event *e, void *user)
         else if (e->id == FCV_HELP)
             du_message(u, 1, _("FreeCell Help"), _("Build the four foundations from ace to king in suit.\nMove one card at a time to a free cell, or a run of alternating colours down a column; the run length is limited by the free cells and empty columns.\nClick a card, then where it goes, or drag it. Double click or right click sends a card on.\nF2 starts a new game, F3 selects a game number, F10 undoes."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
         else if (e->id == FCV_ABOUT)
+            if (du_about(u, "FreeCell", _("Game numbers 1 - 32000 deal like Windows FreeCell.\nCode: MIT.")))
             du_message(u, 2, _("About FreeCell"), _("CiukiOS FreeCell - Classic computing, one woof at a time.\nGame numbers 1 - 32000 deal like Windows FreeCell.\nCode: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
         return;
     default: return;

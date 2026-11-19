@@ -31,8 +31,10 @@ class BrowserUserTools(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('NetSurf local title: G26B JavaScript after',result.stderr)
         self.assertEqual(capture.stat().st_size,640*480*4)
-        print('PASS G26B real NetSurf Duktape executes authored DOM/title mutation')
+        print('PASS G26B real NetSurf JavaScript (QuickJS-ng) executes authored DOM/title mutation')
 
+    @unittest.skip('fx-browser2-js: Duktape is replaced by QuickJS-ng; its i686 value and number tests are '
+                   'test_browser2.QuickJsHostTests.test_i686_x87')
     def test_javascript_values_on_i686(self):
         """QEMU 2026-10-25: example.com's script ended NetSurf with a fault at
         0x200 in duk_hobject_find_entry_tval_ptr_stridx. The target's x87

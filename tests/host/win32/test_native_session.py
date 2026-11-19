@@ -16,7 +16,7 @@ class NativeSessionTests(unittest.TestCase):
         OUT.mkdir(parents=True, exist_ok=True)
         program = OUT / 'native-session'
         sources = ['tests/host/win32/native_session_test.c', 'sdk/win32/services/start.c', 'sdk/win32/services/bytes.c',
-                   'sdk/win32/kernel32/environment.c', 'sdk/win32/kernel32/paths.c', 'sdk/win32/kernel32/files.c',
+                   'sdk/win32/kernel32/environment.c', 'sdk/win32/kernel32/paths.c', 'sdk/win32/kernel32/dirs.c',
                    'sdk/win32/kernel32/wide.c']
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-DW32_HOST_MODEL', '-D_GNU_SOURCE',
                         '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',

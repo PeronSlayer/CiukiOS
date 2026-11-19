@@ -964,6 +964,22 @@ trusted logon UI's input grant; code = CIUKI_SECURITY_SECURE_ATTENTION.
 
 ```c
 #define CIUKI_INPUT_ATTENTION 13
+```
+
+fx-usbhid: horizontal wheel (USB HID AC Pan, Linux REL_HWHEEL): value =
+signed detents, positive to the right (Windows WM_MOUSEHWHEEL sign).
+
+```c
+#define CIUKI_INPUT_HWHEEL 14
+```
+
+fx-usbhid: absolute pointer position (USB tablet, digitizer, touch screen):
+value = x, value2 = y, each 0..65535 across the screen (Windows
+MOUSEEVENTF_ABSOLUTE normalized coordinates). The desktop moves the
+pointer there and gives programs ordinary motion.
+
+```c
+#define CIUKI_INPUT_ABSOLUTE 15
 #define CIUKI_KEY_VALUE_UP 0
 #define CIUKI_KEY_VALUE_DOWN 1
 #define CIUKI_KEY_VALUE_REPEAT 2
@@ -1539,8 +1555,30 @@ pack(4) is scoped and restores the includer's previous setting.
 
 F2-41: read-only, fixed copied device inventory (device-manager.md).
 
+fx-aboutui: version 3 appends the processor's CPUID identity (signature, brand index, cache sizes) and the
+build number (the commit count of the built source, 0 when unknown) after leases[]; every earlier offset is
+unchanged.
+
 ```c
-#define CIUKI_DEVICES_VERSION 2u
+#define CIUKI_DEVICES_VERSION 3u
+#define CIUKI_CPU_CACHE_NONE 0u
+```
+
+cpu_cache_source: the processor reported no cache size
+
+```c
+#define CIUKI_CPU_CACHE_LEAF2 1u
+```
+
+Intel CPUID function 2 descriptors (AP-485 table 3-7)
+
+```c
+#define CIUKI_CPU_CACHE_EXT 2u
+```
+
+extended functions 8000_0005h/8000_0006h (AMD pub. 20734)
+
+```c
 #define CIUKI_DEVICE_ACCELERATOR_ID 0x30010u
 #define CIUKI_DEVICES_MAX 64u
 #define CIUKI_DEVICE_RESOURCES 8u
@@ -1640,6 +1678,15 @@ struct ciuki_devices_info {
     struct ciuki_device_record devices[64];
     struct ciuki_driver_record drivers[16];
     struct ciuki_device_lease leases[64];
+    uint32_t cpu_signature;
+    uint32_t cpu_brand_index;
+    uint32_t cpu_extended_max;
+    uint32_t cpu_cache_source;
+    uint32_t cpu_cache_l1d_kb;
+    uint32_t cpu_cache_l1i_kb;
+    uint32_t cpu_cache_l2_kb;
+    uint32_t cpu_cache_l3_kb;
+    uint32_t build_number;
 };
 ```
 
@@ -6845,6 +6892,34 @@ target reserved[0] must equal this value; other reserved words stay zero.
 
 ```c
 #define CIUKI_ACCEL_CACHE_EPOCH 14u
+```
+
+fx-deskaccel: wait for the start of the next vertical blank as the
+display's DDX does (xf86-video-savage savage_regs.h VerticalRetraceWait),
+so a following engine copy starts at the top of the refresh. Returns the
+microseconds waited (>= 0); -EOPNOTSUPP when the driver has no such wait.
+No rectangle or colour; generation as for every DISPLAY_ACCEL request.
+
+```c
+#define CIUKI_ACCEL_VBLANK 15u
+```
+
+fx-deskaccel round 3: page flip. rect.dst_y is the first row of the page
+the display shows next: 0 (the visible frame) or a page wholly inside the
+engine-only rows (CIUKI_ACCEL_OFFSCREEN), aligned as the driver requires
+(Savage: 32 rows); rect.dst_x 0, rect.width and rect.height the screen's;
+background the cache epoch for an engine-only page. The driver finishes
+the engine's queued work, programs the display start address as its DDX's
+AdjustFrame does (xf86-video-savage 2.3.9 SavageDoAdjustFrame) and waits
+for the start of the next vertical retrace (the DGA flip order of
+xf86-video-i810 1.7.4 I810_SetViewport): on return the page is shown and
+the previous one is no longer scanned. Returns the microseconds waited;
+-EOPNOTSUPP without a flip-capable driver; -EINVAL for another row. The
+kernel shows row 0 again when the desktop's grant closes, a 3D client
+takes the engine or the off-screen rows, and on an engine fault or stop.
+
+```c
+#define CIUKI_ACCEL_FLIP 16u
 #define CIUKI_BATCH_VERSION 1u
 #define CIUKI_BATCH_MAGIC 826426435u
 #define CIUKI_BATCH_MAX_BYTES 1048576u
@@ -7636,6 +7711,56 @@ struct ciuki_pointer_track {
     int32_t clip_y;
     int32_t clip_w;
     int32_t clip_h;
+};
+```
+
+fx-dinputdirect: mouse input straight to the full-screen game. While a
+Win32 process holds the display present lease with the pointer captured,
+the session desktop may route the merged queue's mouse events (relative
+motion, wheel, the three buttons) to it in the kernel, as Windows 98's
+mouse VxD feeds DirectInput and USER's raw input queue without the shell.
+Keys stay on the desktop path (switch keys, layouts, accessibility); the
+secure attention, a revoke and the holder's exit disarm in the kernel.
+The desktop calls ROUTE on its input grant: flags ARM with its pointer
+state arms (refused unless the holder owns the active lease and the
+console is the session's; -EAGAIN while the desktop's own input queue
+still holds a button transition or resync it has not read: read it and
+ask again), flags 0 disarms; both return the kernel's
+current position, remainders, buttons and counters, ARM set while armed.
+The holder reads its records with CIUKI_SYS_INPUT_READ on
+CIUKI_INPUT_LEASE_FD: MOTION code 1 the raw delta (DirectInput), MOTION
+code 0 the client position, BUTTON 1..3, WHEEL/HWHEEL, source
+CIUKI_INPUT_SOURCE_LEASE; an empty queue answers -EAGAIN.
+
+```c
+#define INPUT_LEASE_ROUTE 0x490Cu
+#define CIUKI_INPUT_LEASE_FD (-2)
+#define CIUKI_INPUT_SOURCE_LEASE 7u
+#define CIUKI_INPUT_LEASE_ARM 1u
+#define CIUKI_INPUT_LEASE_RELATIVE 2u
+#define CIUKI_INPUT_LEASE_CLIP 4u
+#define CIUKI_INPUT_LEASE_SWAP 8u
+struct ciuki_input_lease {
+    uint32_t size;
+    uint32_t flags;
+    uint32_t holder;
+    uint32_t buttons;
+    int32_t x;
+    int32_t y;
+    int32_t rx;
+    int32_t ry;
+    int32_t width;
+    int32_t height;
+    uint32_t speed;
+    int32_t clip_x;
+    int32_t clip_y;
+    int32_t clip_w;
+    int32_t clip_h;
+    int32_t origin_x;
+    int32_t origin_y;
+    uint32_t scale;
+    uint32_t delivered;
+    uint32_t lost;
 };
 
 struct ciuki_touchpad_settings {
@@ -9776,6 +9901,12 @@ Legacy flags retain their original geometry for native clients.
 caption without WS_SYSMENU; task icon remains
 
 ```c
+#define DESK_V3_ICON_ABOUT 256u
+```
+
+DESK_V3_WINDOW_ICON: the icon is for the next About window (size field 32|256)
+
+```c
 #define DESK_V3_POPUP_BITS (DESK_V3_BORDER|DESK_V3_DLGFRAME|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING)
 #define DESK_V3_STYLES (3647u|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING|DESK_V3_NOICON)
 ```
@@ -9933,6 +10064,9 @@ with one size x size ARGB8888 surface (straight alpha in the high byte),
 or 0 without a surface to drop the window's icons. The icon the window
 shows in its caption, taskbar button and Alt+Tab: WM_SETICON, else its
 class icon, else its executable's first icon group.
+fx-aboutui: size 32 | DESK_V3_ICON_ABOUT (0x120) with a 32 x 32 surface is a one-shot icon for the sender's next
+ShellAbout request (the hIcon of ShellAboutA/W): it replaces nothing of the window's own icons and is dropped
+by the next About request of any window.
 
 ```c
 DESK_V3_WINDOW_ICON = 97,
@@ -9976,7 +10110,18 @@ Client to desktop: visible (0/1), signed screen x/y, outer w/h.
 Composited preview only; no window placement or surface change.
 
 ```c
-DESK_V3_TRACK_OUTLINE = 117
+DESK_V3_TRACK_OUTLINE = 117,
+```
+
+fx-aboutui round 4: ShellAbout returns when the user closes the About window, as on Windows (a modal dialog).
+Server to client, empty payload, window and generation zero (it concerns the connection, so it also serves a
+ShellAbout with hWnd NULL); the header request field is the token of the DESK_LAUNCH "ciukiabout:" request it
+answers. It follows that request's RESULT exactly once, when the About window that request opened or
+retargeted closes for any reason: the user's OK or close button, Esc, the owner window closing, or another
+program's About request taking the window over. 118 is DESK_SCROLL (v2/v3, another lane).
+
+```c
+DESK_V3_ABOUT_CLOSED = 119
 };
 ```
 
@@ -10481,8 +10626,27 @@ DOS_RUN, pid or -errno), then TASK_RESULT(serial, DOS_PIPE_EXIT, status)
 when that DOS Box ends (the INT 21h/4Dh word, or -errno).
 
 ```c
-DESK_DOS_RUN = 112
+DESK_DOS_RUN = 112,
+```
+
+fx-deskaccel round 2 SCROLL (client to desktop, v2 and v3, no fds, no
+reply; DESK_SCROLL_BYTES after the header): the ScrollWindowEx/ScrollDC
+hint, X11 CopyArea within one window. i32 x, y, w, h: a rectangle of
+the sender's surface whose pixels now hold what the surface had at
+(x - dx, y - dy); i32 dx, dy. The rectangle and its source lie inside
+the surface, w and h are at least 1, |dx| and |dy| at most
+DESK_SCROLL_MAX, (dx, dy) is not (0, 0); the desktop drops a client
+that sends anything else. It is the damage of that rectangle (send no
+DAMAGE for it) and tells the desktop to move the pixels it already
+shows: rows the desktop proves equal to the surface are a screen-to-
+screen copy, others are composed, so a stale or wrong hint costs time,
+never pixels. Exposed parts outside the rectangle come with DAMAGE.
+
+```c
+DESK_SCROLL = 118
 };
+#define DESK_SCROLL_BYTES 24u
+#define DESK_SCROLL_MAX 32767
 #define DESK_DOS_RUN_STDIO 1u
 ```
 
@@ -10867,6 +11031,12 @@ fx-owned-dialogs: v2 header byte 3, the owned window (0 the main window)
 
 ```c
 uint32_t access_event[7];
+    int32_t scroll_dx, scroll_dy;
+```
+
+fx-deskaccel SCROLL: x, y, width, height carry its rectangle
+
+```c
 };
 int desk_utf8_valid(const uint8_t *, unsigned);
 ```
@@ -11175,6 +11345,30 @@ int ciuki_font_open(const char *path, struct ciuki_font_face **out);
 void ciuki_font_close(struct ciuki_font_face *);
 ```
 
+fx-browser2-webfonts: a face from memory (TrueType/OpenType, WOFF or
+WOFF2; the bytes are copied). set_next chains a face, not owned, whose
+glyphs serve code points the face lacks, before the system fallback list;
+cycles are refused.
+
+```c
+int ciuki_font_open_memory(const void *data, size_t length, struct ciuki_font_face **out);
+int ciuki_font_set_next(struct ciuki_font_face *, struct ciuki_font_face *next);
+```
+
+Path of the glyph fallback face (the DejaVu Sans list head) of a face from
+memory; the default is /System/fonts/DejaVuSans.ttf.
+
+```c
+int ciuki_font_set_fallback_path(struct ciuki_font_face *, const char *path);
+```
+
+unicode-range (CSS Fonts 4 section 4.5): at most 64 inclusive code point
+pairs; the face serves only those, 0 pairs means all.
+
+```c
+int ciuki_font_set_ranges(struct ciuki_font_face *, const uint32_t *pairs, unsigned count);
+```
+
 Declared OS/2 code-page ranges; missing/version-0 table returns ENOENT.
 
 ```c
@@ -11208,6 +11402,13 @@ A nonzero callback return aborts painting and is propagated.
 typedef int (*ciuki_font_painter)(void *, int x, int y, const struct ciuki_font_bitmap *);
 int ciuki_font_paint(struct ciuki_font_face *, unsigned em_size, const char *, size_t length,
                      int x, int baseline, ciuki_font_painter, void *, int32_t *advance);
+```
+
+Measure and paint with the unhinted linear advances (fractional 26.6 pixels) instead of the hinted advances rounded to
+whole pixels; fallback and chained faces follow the face the text is run on. Off by default.
+
+```c
+int ciuki_font_set_linear_advance(struct ciuki_font_face *, int on);
 int ciuki_font_cache_info(struct ciuki_font_face *, struct ciuki_font_cache_stats *);
 void ciuki_font_cache_clear(struct ciuki_font_face *);
 #endif
@@ -11782,6 +11983,33 @@ struct ciuki_w32_display_args {
     struct ciuki_present_surface surface;
     uint32_t first, count, result, error;
 };
+```
+
+fx-hlfix: the copied-record rule for W32_DISPLAY, shared by the kernel's
+w32_record_validate (proc/win32/records.c) and the user-mode presenters'
+host fixtures, so a presenter can never emit a record the kernel refuses
+before dispatch. A damaged FRAME (count!=0, first=y<<16|x,
+count=height<<16|width) is a valid record; its bounds against the leased
+surface are checked by the FRAME handler (display_present.c frame_damage,
+EINVAL outside the surface). Before fx-hlfix the validator refused every
+damaged FRAME although fx-swpresent had implemented it, so USER's GDI
+presenter (fx-hlvideo) never reached the screen after its first frame.
+Returns 1 for a well-formed record, 0 otherwise.
+
+```c
+static inline int ciuki_w32_display_record_valid(const struct ciuki_w32_display_args *a)
+{
+    if (a->result || a->error || a->action<W32_DISPLAY_GRANT || a->action>W32_DISPLAY_CAPTURE) return 0;
+    if (a->action==W32_DISPLAY_GRANT) return !(a->token || a->generation || a->address || a->first || a->count);
+    if (a->mode || a->scale) return 0;
+    const unsigned char *surface=(const unsigned char *)&a->surface;
+    for (unsigned i=0;i<sizeof(a->surface);i++) if (surface[i]) return 0;
+    if (a->action==W32_DISPLAY_CAPTURE) return !(a->first || (!a->address && a->count));
+    if (a->action==W32_DISPLAY_FRAME)
+        return !a->count ? !a->first : (a->count&0xffffu) && (a->count>>16);
+    if (a->action!=W32_DISPLAY_PALETTE && (a->first || a->count)) return 0;
+    return !(a->action==W32_DISPLAY_REVOKE && a->address);
+}
 ```
 
 Desktop mode-selection helper: exact dimensions/depth, then exact integer
@@ -12673,17 +12901,30 @@ Additive copied F5-16 records. SPDX-License-Identifier: MIT
 #include <ciuki/abi.h>
 #define W32_COMPAT 0x10du
 #define W32_REPORT 0x10eu
-#define W32_SHIM_COUNT 12u
+#define W32_SHIM_COUNT 13u
 enum w32_shim_id {
     W32_SH_VERSION, W32_SH_DDRAW_555, W32_SH_DDRAW_SCALE,
     W32_SH_DDRAW_WINDOWED, W32_SH_HEAP_ZERO, W32_SH_HEAP_PAD,
     W32_SH_MEMSTATUS_CAP, W32_SH_IO_PIT, W32_SH_IO_GAMEPORT,
-    W32_SH_DLL_NATIVE, W32_SH_FPU_CW, W32_SH_W_STUBS
+    W32_SH_DLL_NATIVE, W32_SH_FPU_CW, W32_SH_W_STUBS,
+    W32_SH_DDRAW_WINED3D
+```
+
+fx-d3dinteg: ddraw.dll is the Wine 9 DirectDraw/Direct3D 1-7
+
+```c
 };
 #define W32_SHIM_BIT(id) (1u << (id))
 struct ciuki_w32_compat {
     uint32_t mask, version, heap_pad, memory_mib, fpu_cw, scale, width, height;
     char native_dlls[256], w_exports[512];
+```
+
+fx-d3dinteg: ddraw-wined3d importers ("hw.dll|..."); empty: the whole
+process uses Wine's DirectDraw.
+
+```c
+char ddraw_importers[128];
 };
 struct ciuki_w32_compat_args {
     struct ciuki_w32_header header;
@@ -12872,6 +13113,20 @@ enum {
 
 struct du_ui;
 struct du_rect { int x, y, w, h; };
+```
+
+fx-deskaccel round 3: one du_scroll since the last present: `dest` now
+holds what was at dest - (dx, dy). The window glue replays it on the
+shared surface and sends it as DESK_SCROLL (the ScrollWindowEx hint), so
+the desktop moves the pixels with a screen-to-screen copy.
+
+```c
+#define DU_SCROLLS 4
+struct du_scroll_note {
+    struct du_rect dest;
+    int dx;
+    int dy;
+};
 struct du_canvas { uint32_t *pixels; int width, height; struct du_rect clip; };
 ```
 
@@ -13612,7 +13867,12 @@ struct du_edit_undo edit_undo;
 
 DU_EDIT: capture a Shell Link virtual-key/modifier word in value
 
+fx-browser2-ui: DU_TABS only. Zero: the ordinary tab control. Above zero: a browser tab strip whose tabs are at most
+this many pixels wide, each with a close box (pressing it emits DU_EV_CANCEL with the tab index; see widgets.c).
+A tab whose items[i].ghost is set is drawn with a dimmed label (the browser's unloaded tabs).
+
 ```c
+int closable_tab_width;
 };
 
 #define DU_ANCHOR_LEFT   1u
@@ -13660,6 +13920,17 @@ DU_EV_MARQUEE, DU_EV_DROPFILES, DU_EV_HELP = 20
 };
 ```
 
+fx-browser2-ui: file_drag == DU_FILE_DRAG_INTERNAL (any non-zero value starts drags as before) makes a list or
+tree a source and a target of drags of its own rows: DU_EV_DRAG (key = the button, index = the dragged row)
+when the pointer leaves the press square, drop_hot follows the row under the pointer (the list scrolls at
+its edges), and the release of the left button emits DU_EV_DRAG with key DU_DRAG_DROP and index = the row
+dropped on (-1: no row). The application starts no shell drag in this mode: the toolkit does the rest.
+
+```c
+#define DU_FILE_DRAG_INTERNAL 2
+#define DU_DRAG_DROP 0x100u
+```
+
 fx-19 DU_EV_SELECT .key from a file_drag list press: PENDING on an
 already selected item without Shift (keep the selection so it can be
 dragged), RELEASE when that press ends without a drag (apply it now).
@@ -13674,10 +13945,12 @@ zero on hover), x/y are client coordinates. CANCEL follows focus loss,
 input resynchronization or resize. The application paints DU_CANVAS.
 G28: DU_POINTER_WHEEL (only for canvases with wheel_events set) reports the
 wheel: x is the signed number of detents (positive scrolls up), y the pointer's
-client y.
+client y. fx-usbhid: DU_POINTER_HWHEEL (same canvases) reports a USB mouse's
+horizontal wheel: x is the signed number of detents (positive scrolls right).
 
 ```c
-enum du_pointer_phase { DU_POINTER_DOWN, DU_POINTER_MOVE, DU_POINTER_UP, DU_POINTER_CANCEL, DU_POINTER_WHEEL };
+enum du_pointer_phase { DU_POINTER_DOWN, DU_POINTER_MOVE, DU_POINTER_UP, DU_POINTER_CANCEL, DU_POINTER_WHEEL,
+                        DU_POINTER_HWHEEL };
 enum { DU_HELP_F1 = 1, DU_HELP_CONTEXT = 2 };
 struct du_event {
     enum du_event_type type;
@@ -14006,6 +14279,22 @@ struct du_dialog_level *dialog_stack[DU_DIALOG_DEPTH];
     unsigned dialog_depth, dialog_calling;
     int dialog_nest, popup_windows, popup_dirty;
     struct du_popup_place popup_placed[DU_POPUPS];
+```
+
+fx-aboutui: du_about's launcher, appended last so every earlier offset is unchanged; help_ctx is its context.
+
+```c
+int (*about_open)(struct du_ui *, const char *name, const char *text, void *);
+```
+
+fx-deskaccel round 3: du_scroll's translations for the window glue
+(oldest first); scroll_note_lost: more than DU_SCROLLS, or a scroll
+the glue cannot replay; the present then sends plain damage.
+
+```c
+struct du_scroll_note scroll_notes[DU_SCROLLS];
+    unsigned scroll_note_count;
+    int scroll_note_lost;
 };
 static inline void du_wake(struct du_ui *u)
 { if (u && u->wake) u->wake(u->wake_ctx); }
@@ -14091,6 +14380,8 @@ void du_invalidate_widget(struct du_ui *, int id);
 
 Retain unchanged pixels; repaint only exposed strips. Pending paint or
 overlays cause a bounded repaint instead of copying stale pixels.
+fx-deskaccel round 3: the translation is kept (scroll_notes) for the
+window glue's DESK_SCROLL.
 
 ```c
 void du_scroll(struct du_ui *, struct du_rect, int dx, int dy);
@@ -14111,6 +14402,16 @@ the contents): 0 or -errno (-ENOSYS without a launcher).
 void du_help_topic(struct du_ui *, const char *topic);
 int du_help(struct du_ui *, const char *topic);
 void du_context_help(struct du_ui *, int on);
+```
+
+fx-aboutui: a program's About box is the desktop's one About window with the program's own name and icon in its
+header (Windows 98 ShellAbout). `name` is the program's name ("CiukPaint"), `text` up to two lines of its own
+description (already translated, '\n' between them; may be NULL). The icon is the program's window icon. Returns 0,
+or -errno (-ENOSYS without a desktop, -EINVAL for a name that is empty or over 63 bytes): the program then shows
+its own message box.
+
+```c
+int du_about(struct du_ui *, const char *name, const char *text);
 ```
 
 Hides the tooltip or What's This? popup (every key and button press does).
@@ -14185,6 +14486,12 @@ int du_tabs_hit(const struct du_widget *, int x, int y);
 ```
 
 f2-33: tab index or -1
+
+```c
+int du_tabs_close_hit(const struct du_widget *, int x, int y);
+```
+
+fx-browser2-ui: tab whose close box is at x,y or -1 (DU_TABS with closable_tab_width set)
 
 Menus
 

@@ -166,6 +166,11 @@ def build(out=None):
     from scripts.win32 import imagehlp
     imagehlp_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
     store['dlls']=[d for d in store['dlls'] if d['name']!='imagehlp.dll']+[imagehlp.build(out,imagehlp_base,flags)]
+    # fx-inst-msi: MSIHND.DLL, the Windows Installer 2.0 UI-handler identity
+    # (scripts/win32/msi.py); appended last so that no earlier builtin base moves.
+    from scripts.win32 import msi
+    msihnd_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
+    store['dlls']=[d for d in store['dlls'] if d['name']!='msihnd.dll']+[msi.build_identity(out,msihnd_base,flags)]
     if outgrown:
         offline_base=max(d['base']+((d['size']+65535)&~65535) for d in store['dlls'])
         store['dlls']=[d for d in store['dlls'] if d['name']!='wsock32.dll']+[kernel32.build_offline(out,offline_base,flags)]
@@ -239,6 +244,12 @@ def build(out=None):
     from scripts.win32 import restart_fixture
     restart=restart_fixture.build(fixture_source,out)
     hashes[restart.name]=hashlib.sha256(restart.read_bytes()).hexdigest()
+    # fx-inst-acceptance: the authored shell/restart probe the QEMU cases
+    # acc-installer-restart and acc-installer-progman start from /System/Win32/Fixtures.
+    from scripts.win32 import shellaudit_fixture
+    audit=shellaudit_fixture.build(fixture_source/'shellaudit')
+    shutil.copyfile(audit,fixture_source/audit.name)
+    hashes[audit.name]=hashlib.sha256((fixture_source/audit.name).read_bytes()).hexdigest()
     # Same authored PE bytes under a separate, explicitly shimmed identity.
     shutil.copyfile(fixture_source/'console.exe',fixture_source/'shim-fixture.exe')
     hashes['shim-fixture.exe']=hashlib.sha256((fixture_source/'shim-fixture.exe').read_bytes()).hexdigest()

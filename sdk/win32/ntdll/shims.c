@@ -1,8 +1,8 @@
 /* Original bounded compatibility database. SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/shims.h>
-const char *const w32_shim_names[12]={"version","ddraw-555","ddraw-scale","ddraw-windowed",
-    "heap-zero","heap-pad","memstatus-cap","io-pit","io-gameport","dll-native","fpu-cw","w-stubs"};
-const uint32_t w32_shim_versions[12]={1,1,1,1,1,1,1,1,1,1,1,1};
+const char *const w32_shim_names[W32_SHIM_COUNT]={"version","ddraw-555","ddraw-scale","ddraw-windowed",
+    "heap-zero","heap-pad","memstatus-cap","io-pit","io-gameport","dll-native","fpu-cw","w-stubs","ddraw-wined3d"};
+const uint32_t w32_shim_versions[W32_SHIM_COUNT]={1,1,1,1,1,1,1,1,1,1,1,1,1};
 struct ciuki_w32_compat w32_shims;
 const struct ciuki_w32_compat *w32_shim_current(void){return &w32_shims;}
 static int compare_n(const char *a,const char *b,unsigned n,int fold){
@@ -61,6 +61,9 @@ static int parameter(unsigned id,char *p,struct ciuki_w32_compat *c) {
         if(!number(p+5,&c->width)||!number(x,&c->height)||c->width<320||c->width>2048||c->height<200||c->height>2048)return 0;return 1;}
     case W32_SH_DLL_NATIVE:return names(p,1)&&w32_copy_string(c->native_dlls,sizeof(c->native_dlls),p);
     case W32_SH_W_STUBS:return names(p,0)&&w32_copy_string(c->w_exports,sizeof(c->w_exports),p);
+    /* fx-d3dinteg: no parameter, the whole process; (a.dll|b.dll), only the
+     * static ddraw.dll imports of those modules (Half-Life's hw.dll). */
+    case W32_SH_DDRAW_WINED3D:return !*p||(names(p,1)&&w32_copy_string(c->ddraw_importers,sizeof(c->ddraw_importers),p));
     default:return !*p;
     }
 }
@@ -74,8 +77,8 @@ int w32_shim_list(const char *s,struct ciuki_w32_compat *out) {
         char version[16];n=0;
         while(*s&&*s!='('&&*s!=','){if(n+1>=sizeof(version))return 0;version[n++]=*s++;}version[n]=0;
         uint32_t v;if(!number(version,&v))return 0;
-        unsigned id=0;while(id<12&&w32_strcmp(name,w32_shim_names[id]))id++;
-        if(id==12||v!=w32_shim_versions[id]||(c.mask&W32_SHIM_BIT(id)))return 0;
+        unsigned id=0;while(id<W32_SHIM_COUNT&&w32_strcmp(name,w32_shim_names[id]))id++;
+        if(id==W32_SHIM_COUNT||v!=w32_shim_versions[id]||(c.mask&W32_SHIM_BIT(id)))return 0;
         n=0;arg[0]=0;
         if(*s=='('){s++;while(*s&&*s!=')'){if(n+1>=sizeof(arg))return 0;arg[n++]=*s++;}arg[n]=0;if(*s++!=')')return 0;}
         if(!parameter(id,arg,&c))return 0;c.mask|=W32_SHIM_BIT(id);
@@ -84,9 +87,16 @@ int w32_shim_list(const char *s,struct ciuki_w32_compat *out) {
     }
     *out=c;return 1;
 }
-struct entry {char exe[128],hash[65];uint32_t stamp,image,bytes,keys;struct ciuki_w32_compat settings;};
+/* fx-hlplay-gl: an entry's registry-once value stays in the input text; the
+ * entry keeps its offset and length, so this parser's frame stays small. */
+struct entry {char exe[128],hash[65];uint32_t stamp,image,bytes,keys,reg_at,reg_len;struct ciuki_w32_compat settings;};
 static const char *base_name(const char *s){const char *b=s;for(;*s;s++)if(*s=='/'||*s=='\\')b=s+1;return b;}
-static int match_entry(const struct entry *e,const struct w32_shim_identity *id,struct w32_shim_match *m) {
+static int same_registry(const char *a,const uint8_t *b,uint32_t n){
+    if(w32_strlen(a)!=n)return 0;
+    for(uint32_t i=0;i<n;i++)if((uint8_t)a[i]!=b[i])return 0;
+    return 1;
+}
+static int match_entry(const struct entry *e,const uint8_t *text,const struct w32_shim_identity *id,struct w32_shim_match *m) {
     if(!(e->keys&16)||!(e->keys&15))return 0;
     if(!w32_stricmp(e->exe,base_name(id->exe))&&(e->keys&8)&&w32_stricmp(e->hash,id->sha256))m->conflicts++;
     if(w32_stricmp(e->exe,base_name(id->exe))||
@@ -95,15 +105,21 @@ static int match_entry(const struct entry *e,const struct w32_shim_identity *id,
     uint32_t rank=e->keys&8?4:(e->keys&3)==3?3:e->keys&3?2:1;
     if(m->rank){
         const uint8_t *a=(const void *)&m->settings,*b=(const void *)&e->settings;
-        for(unsigned i=0;i<sizeof(e->settings);i++)if(a[i]!=b[i]){m->conflicts++;break;}
+        unsigned differ=!same_registry(m->registry,text+e->reg_at,e->reg_len);
+        for(unsigned i=0;!differ&&i<sizeof(e->settings);i++)if(a[i]!=b[i])differ=1;
+        if(differ)m->conflicts++;
     }
-    if(rank>m->rank){m->rank=rank;m->settings=e->settings;}return 1;
+    if(rank>m->rank){
+        m->rank=rank;m->settings=e->settings;
+        w32_fill(m->registry,0,sizeof(m->registry));w32_copy(m->registry,text+e->reg_at,e->reg_len);
+    }
+    return 1;
 }
-int w32_shim_parse(const void *input,uint32_t bytes,const struct w32_shim_identity *id,struct w32_shim_match *out) {
+static int parse(const void *input,uint32_t bytes,const struct w32_shim_identity *id,struct w32_shim_match *m) {
     if(bytes>W32_SHIM_TEXT_MAX||(!input&&bytes)||!id||!id->exe)return 0;
-    const uint8_t *text=input;struct w32_shim_match m={0};struct entry e={0};unsigned entries=0;
+    const uint8_t *text=input;struct entry e={0};unsigned entries=0;
     for(uint32_t at=0;at<bytes;){
-        char line[W32_SHIM_LINE_MAX];unsigned n=0;
+        char line[W32_SHIM_LINE_MAX];unsigned n=0;uint32_t start=at;
         while(at<bytes&&text[at]!='\n'){
             unsigned c=text[at++];if(c=='\r'){if(at<bytes&&text[at]=='\n')break;return 0;}
             if((c<32&&c!='\t')||c>126||n+1>=sizeof(line))return 0;line[n++]=(char)c;
@@ -114,7 +130,7 @@ int w32_shim_parse(const void *input,uint32_t bytes,const struct w32_shim_identi
         if(!*p||*p==';'||*p=='#')continue;
         n=w32_strlen(p);
         if(*p=='['){
-            if(entries&&!match_entry(&e,id,&m))return 0;
+            if(entries&&!match_entry(&e,text,id,m))return 0;
             if(++entries>256||n<3||p[n-1]!=']'||n-2>=sizeof(e.exe))return 0;
             w32_fill(&e,0,sizeof(e));p[n-1]=0;
             for(char *q=p+1;*q;q++)if(*q=='/'||*q=='\\'||*q==':'||*q=='['||*q==']')return 0;
@@ -125,17 +141,31 @@ int w32_shim_parse(const void *input,uint32_t bytes,const struct w32_shim_identi
         char *tail=v;while(tail>p&&(tail[-1]==' '||tail[-1]=='\t'))tail--;*tail=0;v++;
         while(*v==' '||*v=='\t')v++;
         unsigned bit=!w32_strcmp(p,"TimeDateStamp")?1:!w32_strcmp(p,"SizeOfImage")?2:
-            !w32_strcmp(p,"file-size")?4:!w32_strcmp(p,"sha256")?8:!w32_strcmp(p,"shims")?16:0;
+            !w32_strcmp(p,"file-size")?4:!w32_strcmp(p,"sha256")?8:!w32_strcmp(p,"shims")?16:
+            !w32_strcmp(p,"registry-once")?32:0;
         if(!bit||(e.keys&bit))return 0;e.keys|=bit;
         if(bit==16){if(!w32_shim_list(v,&e.settings))return 0;}
+        else if(bit==32){
+            /* The line is a byte copy of the text from START. */
+            uint32_t len=w32_strlen(v);
+            if(!w32_shim_registry_valid(v,len))return 0;
+            e.reg_at=start+(uint32_t)(v-line);e.reg_len=len;
+        }
         else if(bit==8){
             if(w32_strlen(v)!=64)return 0;
             for(unsigned i=0;i<64;i++){unsigned c=(uint8_t)v[i];if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')||(c>='A'&&c<='F')))return 0;}
             w32_copy(e.hash,v,65);
         }else if(!number(v,bit==1?&e.stamp:bit==2?&e.image:&e.bytes))return 0;
     }
-    if(entries&&!match_entry(&e,id,&m))return 0;
-    *out=m;return 1;
+    if(entries&&!match_entry(&e,text,id,m))return 0;
+    return 1;
+}
+/* OUT is all zero unless the whole database is valid. */
+int w32_shim_parse(const void *input,uint32_t bytes,const struct w32_shim_identity *id,struct w32_shim_match *out) {
+    if(!out)return 0;
+    w32_fill(out,0,sizeof(*out));
+    if(parse(input,bytes,id,out))return 1;
+    w32_fill(out,0,sizeof(*out));return 0;
 }
 static int in_list(const char *list,const char *name,int fold){
     unsigned n=w32_strlen(name);
@@ -145,18 +175,24 @@ static int in_list(const char *list,const char *name,int fold){
     }return 0;
 }
 int w32_shim_native(const char *name){return in_list(w32_shims.native_dlls,name,1);}
+/* fx-d3dinteg: 1 when MODULE's ddraw.dll imports go to Wine's DirectDraw. */
+int w32_shim_ddraw_importer(const char *module){
+    return (w32_shims.mask&W32_SHIM_BIT(W32_SH_DDRAW_WINED3D))&&module&&
+        w32_shims.ddraw_importers[0]&&in_list(w32_shims.ddraw_importers,module,1);
+}
 int w32_shim_w_stub(const char *name){return in_list(w32_shims.w_exports,name,0);}
 static int add(char *out,uint32_t cap,unsigned *at,const char *s){unsigned n=w32_strlen(s);if(*at>=cap||n>=cap-*at)return 0;w32_copy(out+*at,s,n+1);*at+=n;return 1;}
 static void decimal(char out[16],uint32_t n){char tmp[16];unsigned k=0,j=0;do{tmp[k++]=(char)('0'+n%10);n/=10;}while(n);while(k)out[j++]=tmp[--k];out[j]=0;}
 int w32_shim_format(const struct ciuki_w32_compat *c,char *out,uint32_t cap){
     unsigned at=0;if(!cap)return 0;out[0]=0;
-    for(unsigned i=0;i<12;i++)if(c->mask&W32_SHIM_BIT(i)){
+    for(unsigned i=0;i<W32_SHIM_COUNT;i++)if(c->mask&W32_SHIM_BIT(i)){
         if(at&&!add(out,cap,&at,","))return 0;
         if(!add(out,cap,&at,w32_shim_names[i])||!add(out,cap,&at,"@1"))return 0;
         char n[16];const char *p=0;
         if(i==W32_SH_VERSION){const char *v[]={"","95","me","nt4","2000","xp"};if(c->version>5)return 0;p=v[c->version];}
         else if(i==W32_SH_DLL_NATIVE)p=c->native_dlls;
         else if(i==W32_SH_W_STUBS)p=c->w_exports;
+        else if(i==W32_SH_DDRAW_WINED3D&&c->ddraw_importers[0])p=c->ddraw_importers;
         else if(i==W32_SH_HEAP_PAD||i==W32_SH_MEMSTATUS_CAP||i==W32_SH_FPU_CW){decimal(n,i==W32_SH_HEAP_PAD?c->heap_pad:i==W32_SH_MEMSTATUS_CAP?c->memory_mib:c->fpu_cw);p=n;}
         else if(i==W32_SH_DDRAW_SCALE){
             if(c->scale){decimal(n,c->scale);p=n;}
@@ -183,4 +219,106 @@ uint32_t w32_shim_stub(volatile uint32_t *once,const char *dll,const char *name,
     if(convention!=7)
         NtCurrentTeb()->LastErrorValue=convention==5?5:convention==8?0x80070490u:convention==9?0x80070006u:120;
     return convention==1?0x80004001u:convention==2?8:convention==3?120:convention==4?UINT32_MAX:convention==6?0x7fffffffu:0;
+}
+/* fx-hlplay-gl: registry-once. One item is "HKCU\<key>\<value>=dword:<n>" or
+ * "HKCU\<key>\<value>=sz:<text>"; items are joined by ';'. Only the current
+ * user's hive: a Windows 98 program keeps its per-user choices there, and a
+ * Standard user can write it. Names use letters, digits, space and _-.;
+ * text values are printable without ';'. */
+char w32_shim_registry[W32_SHIM_REGISTRY_MAX];
+char w32_shim_registry_marker[160];
+static int name_char(unsigned c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c==' '||c=='_'||c=='-'||c=='.';}
+struct registry_item {const char *key,*name,*data;uint32_t key_len,name_len,data_len,dword,type;};
+/* The item at S (N bytes, no ';'), or 0. */
+static int registry_item(const char *s,uint32_t n,struct registry_item *it){
+    if(n<6||compare_n(s,"HKCU\\",5,0))return 0;
+    uint32_t eq=5;while(eq<n&&s[eq]!='=')eq++;
+    if(eq==n)return 0;
+    uint32_t last=eq;while(last>5&&s[last-1]!='\\')last--;
+    if(last<=6)return 0; /* a key path and a value name are both required */
+    for(uint32_t i=5,run=0;i<eq;i++){
+        unsigned c=(uint8_t)s[i];
+        if(c=='\\'){if(!run)return 0;run=0;continue;}
+        if(!name_char(c)||++run>64)return 0;
+    }
+    if(eq-last<1)return 0;
+    it->key=s+5;it->key_len=last-1-5;it->name=s+last;it->name_len=eq-last;
+    if(it->key_len>=128)return 0;
+    const char *v=s+eq+1;uint32_t m=n-eq-1;
+    if(m>=6&&!compare_n(v,"dword:",6,0)){
+        char digits[16];if(m-6<1||m-6>=sizeof(digits))return 0;
+        w32_copy(digits,v+6,m-6);digits[m-6]=0;
+        if(!number(digits,&it->dword))return 0;
+        it->type=4;it->data=0;it->data_len=0;return 1;
+    }
+    if(m>=3&&!compare_n(v,"sz:",3,0)){
+        if(m-3>64)return 0;
+        for(uint32_t i=3;i<m;i++){unsigned c=(uint8_t)v[i];if(c<32||c>126)return 0;}
+        it->type=1;it->data=v+3;it->data_len=m-3;return 1;
+    }
+    return 0;
+}
+int w32_shim_registry_valid(const char *s,uint32_t n){
+    if(!s||!n||n>=W32_SHIM_REGISTRY_MAX)return 0;
+    unsigned items=0;
+    for(uint32_t at=0;at<=n;){
+        uint32_t end=at;while(end<n&&s[end]!=';')end++;
+        struct registry_item it;
+        if(++items>W32_SHIM_REGISTRY_ITEMS||!registry_item(s+at,end-at,&it))return 0;
+        at=end+1;
+    }
+    return 1;
+}
+/* "<exe>:<TimeDateStamp>:<FNV-1a of the value>", so a changed entry applies
+ * once more and another program's entry never counts as this one's. */
+int w32_shim_registry_marker_name(char *out,uint32_t cap,const char *exe,uint32_t stamp,const char *spec){
+    static const char hex[]="0123456789abcdef";
+    const char *b=exe?base_name(exe):"";
+    uint32_t h=2166136261u;for(const char *p=spec;p&&*p;p++)h=(h^(uint8_t)*p)*16777619u;
+    uint32_t n=w32_strlen(b);
+    if(!out||!*b||n>127||cap<n+19)return 0;
+    for(uint32_t i=0;i<n;i++){unsigned c=(uint8_t)b[i];out[i]=(char)(c>='A'&&c<='Z'?c+32:c);}
+    out[n++]=':';
+    for(int i=7;i>=0;i--)out[n++]=hex[(stamp>>(i*4))&15];
+    out[n++]=':';
+    for(int i=7;i>=0;i--)out[n++]=hex[(h>>(i*4))&15];
+    out[n]=0;return 1;
+}
+#define W32_HKCU 0x80000001u
+#define W32_KEY_WRITE_READ 0x2001fu /* KEY_READ|KEY_WRITE */
+/* Writes every item, then the marker; nothing when the marker exists. A
+ * failed item leaves no marker, so the next start tries again. */
+int w32_shim_registry_apply(const char *spec,const char *marker,const struct w32_shim_registry_api *api){
+    if(!spec||!*spec)return W32_SHIM_REGISTRY_NONE;
+    if(!marker||!*marker||!api||!api->create||!api->query||!api->set||!api->close||
+       !w32_shim_registry_valid(spec,w32_strlen(spec)))return W32_SHIM_REGISTRY_FAILED;
+    uint32_t key=0,disposition=0,type=0,value=0,size=sizeof(value);
+    if(api->create(W32_HKCU,W32_SHIM_REGISTRY_MARKER,0,0,0,W32_KEY_WRITE_READ,0,&key,&disposition))
+        return W32_SHIM_REGISTRY_FAILED;
+    int present=!api->query(key,marker,0,&type,(uint8_t *)&value,&size);
+    api->close(key);
+    if(present)return W32_SHIM_REGISTRY_PRESENT;
+    uint32_t n=w32_strlen(spec);
+    for(uint32_t at=0;at<=n;){
+        uint32_t end=at;while(end<n&&spec[end]!=';')end++;
+        struct registry_item it;
+        if(!registry_item(spec+at,end-at,&it))return W32_SHIM_REGISTRY_FAILED;
+        char path[128],name[65];uint8_t data[68];
+        w32_copy(path,it.key,it.key_len);path[it.key_len]=0;
+        w32_copy(name,it.name,it.name_len);name[it.name_len]=0;
+        uint32_t bytes;
+        if(it.type==4){w32_put32(data,it.dword);bytes=4;}
+        else {w32_copy(data,it.data,it.data_len);data[it.data_len]=0;bytes=it.data_len+1;}
+        if(api->create(W32_HKCU,path,0,0,0,W32_KEY_WRITE_READ,0,&key,&disposition))return W32_SHIM_REGISTRY_FAILED;
+        LONG e=api->set(key,name,0,it.type,data,bytes);
+        api->close(key);
+        if(e)return W32_SHIM_REGISTRY_FAILED;
+        at=end+1;
+    }
+    if(api->create(W32_HKCU,W32_SHIM_REGISTRY_MARKER,0,0,0,W32_KEY_WRITE_READ,0,&key,&disposition))
+        return W32_SHIM_REGISTRY_FAILED;
+    value=1;uint8_t one[4];w32_put32(one,value);
+    LONG e=api->set(key,marker,0,4,one,4);
+    api->close(key);
+    return e?W32_SHIM_REGISTRY_FAILED:W32_SHIM_REGISTRY_APPLIED;
 }

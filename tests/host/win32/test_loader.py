@@ -126,9 +126,19 @@ class LoaderTests(unittest.TestCase):
                 for i,name in enumerate(('exe','current','system','windows','path')):
                     directory=store/name;directory.mkdir()
                     if i>=chosen: (directory/'ordinary.dll').write_bytes(raw)
-                (store/'known.dll').write_bytes(known)
+                (store/'known.dll').write_bytes(known);wine=bytearray(raw);struct.pack_into('<I',wine,fixtures.O+28,0x70030000);(store/'wine-known.dll').write_bytes(wine)
+                # fx-hlplay-gl round 2: an importer named hw.dll (ddraw.dll!DirectDrawCreate)
+                # and Wine's DirectDraw stand-in (the exports image, its export renamed).
+                ddraw=bytearray(raw);struct.pack_into('<I',ddraw,fixtures.O+28,0x70040000);name=0x2290-0x2000+0x400
+                ddraw[name:name+17]=b'DirectDrawCreate\0';(store/'wine-ddraw.dll').write_bytes(ddraw)
+                (store/'exe'/'hw.dll').write_bytes(fixtures.synthetic({'id':'hw','features':['import-name','dll'],
+                                                                      'dll':'ddraw.dll','symbol':'DirectDrawCreate'}))
                 expected=('exe','current','system','windows','path')[chosen]+'\\ordinary.dll'
-                self.assertIn('PASS search-order-builtin',self.command(self.units,'search',store,expected))
+                result=self.command(self.units,'search',store,expected)
+                self.assertIn('PASS search-order-builtin',result)
+                self.assertIn('PASS fx-d3dinteg ddraw-wined3d alias',result)
+                self.assertIn('PASS fx-d3dinteg ddraw-wined3d(hw.dll)',result)
+                self.assertIn('PASS fx-hlplay-gl ddraw-wined3d(hw.dll) delay load',result)
 
     def test_failed_load_keeps_a_bound_builtin_loadable(self):
         """fx-inst-engines: CONSUMER imports a name KNOWN (a builtin) lacks; the failed load must not forget the
@@ -152,6 +162,18 @@ class LoaderTests(unittest.TestCase):
             shutil.copyfile(self.images/'provider.dll',folder/'provider.dll')
         shutil.copyfile(self.images/'consumer.exe',store/'other/consumer.exe')
         self.assertIn('PASS alternate import folder',self.command(self.units,'altered-search',store))
+
+    def test_fx_wormsauto_program_dll_based_in_system_region(self):
+        """A relocatable program DLL whose preferred base is in the builtin
+        system region is relocated; one without relocations is refused."""
+        import shutil
+        store=self.out/'reserved-base';store.mkdir(exist_ok=True)
+        shutil.copyfile(self.images/'provider.dll',store/'provider.dll')
+        for source,target in (('consumer-dll.dll','highbase.dll'),('no-reloc-dll.dll','highfixed.dll')):
+            raw=bytearray((self.images/source).read_bytes())
+            pe=struct.unpack_from('<I',raw,60)[0];struct.pack_into('<I',raw,pe+52,0x76ac0000)
+            (store/target).write_bytes(raw)
+        self.assertIn('PASS reserved-base',self.command(self.units,'reserved-base',store))
 
     def test_real_i386_runtime_models(self):
         if not self.i386_available: self.skipTest(self.i386_reason)

@@ -31,6 +31,7 @@ W32R_MAX = 65536 + 4096 + 1021 + 64
 MAGIC = 0x32494643
 REQUEST_TIMEOUT = 30
 FILE, SYSTEM, PROCESS = 0x109, 0x10a, 0x10b
+NPIPE_ARGS = 72   # src/kernel/include/ciuki/abi.h struct ciuki_npipe_args
 OBJECT, WAIT = 0x100, 0x101
 
 
@@ -81,7 +82,8 @@ def build_bridge(out, fonts=False):
     sources = [ROOT / 'apps/w32srv' / (n + '.c') for n in
                ('registry', 'storage', 'directory', 'defaults', 'posix_io', 'progman', 'restart', 'shell_fs')]
     sources += [ROOT / 'apps/desktop/installer_registry.c', ROOT / 'apps/desktop/protocol.c', HERE / 'service_bridge.c',
-                ROOT / 'apps/libdeskui/clipstore.c', HERE / 'clip_service.c']   # fx-bc-w32q: the desktop clipboard store
+                ROOT / 'apps/libdeskui/clipstore.c', HERE / 'clip_service.c',   # fx-bc-w32q: the desktop clipboard store
+                HERE / 'h1_npipe.c']   # fx-inst-ikernel: call-102 named pipes shared by the run's processes
     flags = ['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
              '-I' + str(ROOT / 'sdk/win32/include'), '-I' + str(ROOT / 'src/kernel/include')]
     extra, link = [], []
@@ -128,6 +130,14 @@ class Registry:
             function = getattr(self.lib, 'installer_service_' + name)
             function.restype, function.argtypes = result, args
             setattr(self, '_' + name, function)
+        # fx-inst-ikernel: the named-pipe broker (h1_npipe.c).
+        self._np_call = self.lib.h1np_call
+        self._np_call.restype = C.c_int32
+        self._np_call.argtypes = [C.c_uint32, C.c_uint32, C.c_void_p, C.c_char_p, C.c_void_p, C.c_uint32, C.c_uint32]
+        self._np_exit = self.lib.h1np_exit
+        self._np_exit.restype, self._np_exit.argtypes = None, [C.c_uint32]
+        self._np_live = self.lib.h1np_live
+        self._np_live.restype, self._np_live.argtypes = C.c_uint32, []
         self.lock = threading.RLock()
         self.trace = []
         self.ctx = self._create(os.fsencode(root))
@@ -164,6 +174,46 @@ class Registry:
             if not error and used.value > cap:
                 return 13, b''
             return error, out.raw[:used.value]
+
+    def npipe(self, pid, raw, cap):
+        """fx-inst-ikernel: one call-102/close/dup/fcntl gate call of a pipe
+        descriptor (h1_game.c npipe_gate): nr, ecx, edx, the 72-byte
+        ciuki_npipe_args, its name bytes, then the WRITE data. The reply is
+        the record and the READ/PEEK bytes; status H1_NP_BLOCK (-1000) asks
+        the adapter to retry with its lock released."""
+        if len(raw) < 12 + NPIPE_ARGS:
+            return -22, b''
+        nr, ecx, edx = struct.unpack_from('<3I', raw)
+        args = C.create_string_buffer(bytes(raw[12:12 + NPIPE_ARGS]), NPIPE_ARGS)
+        action, name_bytes, size = (struct.unpack_from('<I', raw, 12 + i)[0] for i in (8, 20, 48))
+        at = 12 + NPIPE_ARGS
+        named = nr == 102 and action in (1, 2, 5)
+        name = bytes(raw[at:at + name_bytes]) if named else None
+        if named:
+            if name_bytes > 256 or len(raw) < at + name_bytes:
+                return -22, b''
+            at += name_bytes
+        data = None
+        if nr == 102 and action == 10:      # WRITE: the bytes follow
+            if len(raw) != at + size:
+                return -22, b''
+            data = C.create_string_buffer(bytes(raw[at:]), max(size, 1))
+        elif nr == 102 and action in (6, 9):  # PEEK/READ: room for the bytes
+            if size > LIMIT - NPIPE_ARGS or cap < NPIPE_ARGS + size:
+                return -22, b''
+            data = C.create_string_buffer(max(size, 1))
+        status = self._np_call(pid, nr, args, name, data, ecx, edx)
+        out = args.raw[:NPIPE_ARGS]
+        if not status and nr == 102 and action in (6, 9):
+            result = struct.unpack_from('<I', out, 52)[0]
+            out += data.raw[:min(result, size)]
+        return status, out
+
+    def npipe_exit(self, pid):
+        self._np_exit(pid)
+
+    def npipe_live(self):
+        return self._np_live()
 
     def observe(self, stage):
         with self.lock:
@@ -323,6 +373,7 @@ class Services:
         self.registry = Registry(library, self.root)
         self.sessions, self.children, self.failures, self.trace = [], [], [], []
         self.named = {}
+        self.locks = {}                     # fx-inst-msi: path -> [(description, start, length, exclusive)]
         self.metadata = {}
         self.lock = threading.RLock()
         self.next_pid = 100
@@ -682,12 +733,17 @@ class Session:
         if self.service.registry.ctx:
             with self.service.registry.lock:
                 self.service.registry._exit(self.service.registry.ctx, self.pid)
+        self.service.registry.npipe_exit(self.pid)   # its pipe descriptors close, as at a kernel exit
         if errors: raise RuntimeError(str(errors))
 
     def close_handle(self, handle):
         h = self.handles.pop(handle)
         if h.kind == 7:
             os.close(h.value)
+            # The description's byte-range locks end with it (Windows
+            # releases a handle's locks when it is closed).
+            locks = self.service.locks.get(h.name, [])
+            locks[:] = [lock for lock in locks if lock[0] != id(h)]
             if h.flags & 0x04000000 and not any(other.kind == 7 and other.name == h.name
                                                  for session in self.service.sessions
                                                  for other in session.handles.values()):
@@ -761,6 +817,7 @@ class Session:
                 while True:
                     self.pending_header, self.pending_payload = bytearray(), bytearray()
                     self.expected_payload = None
+                    kind = None
                     complete = False
                     detail = ''
                     try:
@@ -806,12 +863,20 @@ class Session:
                     sock.settimeout(self.service.request_timeout)
                     send(sock, struct.pack('<iI', status, len(out)) + out)
                     self.last_reply = f'status={status} bytes={len(out)}'
-                    with self.service.lock:
-                        # f5-15B: the sixth element names the request (paths,
-                        # spawned image, registry path/name) and the reply's
-                        # Win32 error; the operation string is unchanged.
-                        self.service.trace.append(('reply', self.pid, self.last_operation, status, len(out),
-                                                   detail + self.reply_error(out, status)))
+                    # fx-inst-ikernel: a pipe call that would block is
+                    # retried by the adapter, and a polling wait (timeout 0,
+                    # h1_game.c thread_wait) repeats every millisecond: neither
+                    # is traced (a DCOM installer made millions, and the trace
+                    # list outgrew the memory cap).
+                    polled = (complete and kind == 1 and len(raw) >= 36 and
+                              struct.unpack_from('<I', raw, 8)[0] == WAIT and not struct.unpack_from('<I', raw, 32)[0])
+                    if not (kind == 6 and status == -1000) and not polled:
+                        with self.service.lock:
+                            # f5-15B: the sixth element names the request (paths,
+                            # spawned image, registry path/name) and the reply's
+                            # Win32 error; the operation string is unchanged.
+                            self.service.trace.append(('reply', self.pid, self.last_operation, status, len(out),
+                                                       detail + self.reply_error(out, status)))
                     if not complete:
                         break
         except BaseException as error:
@@ -833,6 +898,8 @@ class Session:
         if kind == 5:  # fx-bc-w32q: desktop clipboard (h1_game.c DESK_V3_CLIPBOARD)
             error, out = self.service.registry.clip(self.pid, raw, cap)
             return (0 if not error else -int(error)), out
+        if kind == 6:  # fx-inst-ikernel: a named-pipe gate call (h1_npipe.c)
+            return self.service.registry.npipe(self.pid, raw, cap)
         if kind == 3:  # startup cwd, copied before any PE executes
             return 0, self.cwd.encode() + b'\0'
         if kind == 4:
@@ -870,7 +937,12 @@ class Session:
                 # gets, under the same numbers, every handle created inheritable (a file opened with the 0x10000
                 # flag, an object created with the inherit flag). The Gentee uninstaller re-launches a temporary
                 # copy of itself with bInheritHandles = TRUE; the host refused it ("Can't run process ...").
-                if a[10] & ~(0x08000000 | 0x04000000 | 0x200 | 0x20 | 0x40 | 0x80 | 0x4) or a[9] not in (0, 1):
+                # fx-inst-ikernel: combase starts RPCSS.EXE and every
+                # LocalServer32 EXE with DETACHED_PROCESS (Wine 10.0
+                # dlls/combase/rpc.c start_rpcss, create_server); the
+                # priority classes are accepted as the kernel does.
+                # DETACHED_PROCESS and the other classes (0x8 0x10 0x100) are accepted as well.
+                if a[10] & ~(0x08000000 | 0x04000000 | 0x200 | 0x8 | 0x10 | 0x20 | 0x40 | 0x80 | 0x100 | 0x4) or a[9] not in (0, 1):
                     self.service.trace.append(('spawn-refused', hex(a[10]), a[9]))
                     raise OSError(errno.EINVAL, 'unsupported spawn flags/inheritance')
                 # fx-hlis5: the caller's STARTUPINFO (flags, show) for the
@@ -1064,15 +1136,55 @@ class Session:
         elif action in (17, 18):
             if action == 17:
                 pattern = p.name.casefold()
+                wanted = '*' if pattern == '*.*' else pattern
                 # Win32 *.* also matches names with no dot.
-                matches = sorted((q for q in p.parent.iterdir() if fnmatch.fnmatchcase(q.name.casefold(),
-                    '*' if pattern == '*.*' else pattern)), key=lambda q: q.name.casefold())
+                matches = sorted(((q.name, q) for q in p.parent.iterdir() if fnmatch.fnmatchcase(q.name.casefold(),
+                    wanted)), key=lambda q: q[0].casefold())
+                # fx-wormsauto: a FAT subdirectory lists "." and ".." first
+                # (the kernel's vfs_find_first returns its directory entries);
+                # a search of an empty subdirectory therefore never fails.
+                # IMAGEHLP's SearchTreeForFile stops at the first failing
+                # FindFirstFile, so without them the Worms CD autorun never
+                # found the installed Flash Player under C:\WINDOWS.
+                if p.parent.parent != self.service.root:
+                    matches = [(dot, p.parent) for dot in ('.', '..') if fnmatch.fnmatchcase(dot, wanted)] + matches
                 if not matches: a[17] = 2; return
                 handle = self.add(Handle(13, iter(matches)))
                 a[16] = handle
-            try: entry = next(self.handles[handle].value)
+            try: name, entry = next(self.handles[handle].value)
             except StopIteration: a[17] = 18; return
-            output(self.info(entry.stat(), entry.name))
+            output(self.info(entry.stat(), name))
+        elif action in (20, 21):
+            # fx-inst-msi: W32_F_LOCK/W32_F_UNLOCK (LockFile[Ex]/UnlockFile[Ex]),
+            # byte-range locks of one open file description as the kernel
+            # keeps them (src/kernel/proc/win32/files.c): flags bit 1
+            # exclusive; a lock overlapping another description's
+            # exclusive lock, or an exclusive lock overlapping any other,
+            # fails with ERROR_LOCK_VIOLATION (H1 never blocks, as with
+            # LOCKFILE_FAIL_IMMEDIATELY); unlock names an exact range or fails
+            # with ERROR_NOT_LOCKED. Structured storage (OLE32 StgCreateDocfile,
+            # StgOpenStorage) takes these locks on every compound file.
+            h = self.handles[handle]
+            if h.kind != 7:
+                raise KeyError(handle)
+            if not h.access & 0xc0000000 or a[13] & ~3:
+                a[17] = 87
+                return
+            start, length = a[14] | a[15] << 32, count | a[11] << 32
+            locks = self.service.locks.setdefault(h.name, [])
+            if action == 21:
+                for lock in locks:
+                    if lock[:3] == (id(h), start, length):
+                        locks.remove(lock)
+                        return
+                a[17] = 158
+                return
+            exclusive = bool(a[13] & 2)
+            if length and any(start < s + n and s < start + length and (exclusive or other)
+                              for _, s, n, other in locks if n):
+                a[17] = 33
+                return
+            locks.append((id(h), start, length, exclusive))
         elif action == 19:
             free = 128 * 1024 * 1024
             output(struct.pack('<10I64s16s', 12, 3, 0x4349554b, 4096, 512, 255,
@@ -1099,9 +1211,19 @@ class Session:
     def object(self, a, raw):
         action, kind, handle = a[4:7]
         a[15] = 0
-        if action in (1, 2) and kind in (3, 4):
+        if action in (1, 2) and kind in (3, 4, 5):
             name = self.string(raw, a[11])
             value = {'set': bool(a[12]) or kind == 4, 'manual': bool(a[13]) or kind == 4}
+            if kind == 5:
+                # fx-wormsauto: semaphores as the kernel keeps them
+                # (src/kernel/proc/win32/objects.c: 0 < maximum <= INT32_MAX,
+                # initial <= maximum; signaled while the count is positive).
+                # The Visual Basic 5 runtime creates its App.PrevInstance
+                # semaphore at start-up and quits without it.
+                if action == 1 and (not a[13] or a[13] > 0x7fffffff or a[12] > a[13]):
+                    a[15] = 87
+                    return
+                value = {'set': a[12] > 0, 'manual': True, 'count': a[12], 'maximum': a[13]}
             if name:
                 key = (kind, name.casefold())
                 if action == 2 and key not in self.service.named:
@@ -1121,6 +1243,14 @@ class Session:
                 code = h.value.process.poll()
                 a[14], a[16] = 259 if code is None else code & 0xffffffff, h.value.process.pid
             else: a[14] = 0
+        elif action == 8 and self.handles[handle].kind == 5:
+            h = self.handles[handle].value
+            if not a[12] or a[12] > h['maximum'] - h['count']:
+                a[15] = 298  # ERROR_TOO_MANY_POSTS
+                return
+            a[14] = h['count']
+            h['count'] += a[12]
+            h['set'] = True
         elif action in (5, 6, 8):
             h = self.handles[handle]
             h.value['set'] = action != 6
@@ -1128,6 +1258,18 @@ class Session:
         elif action == 11:
             self.handles[handle].flags = a[12] & 1
             a[14] = 1
+        elif action == 4 and a[7] == a[8] == 0xffffffff:
+            # fx-inst-ikernel: DuplicateHandle within the calling process
+            # (both process handles GetCurrentProcess()): a file handle gets
+            # its own descriptor of the same open file, an event, mutex or
+            # process handle names the same object; DUPLICATE_CLOSE_SOURCE
+            # (1) closes the original. The H1 section model keeps a copy of
+            # a mapped file's handle, as a Windows section references its file.
+            h = self.handles[handle]
+            value = os.dup(h.value) if h.kind == 7 else h.value
+            a[14] = self.add(Handle(h.kind, value, h.name, h.share, h.access, h.flags))
+            if a[10] & 1:
+                self.close_handle(handle)
         else: a[15] = 120
 
     def wait(self, a, raw):
@@ -1148,6 +1290,9 @@ class Session:
                     h = handles[index]
                     if h.kind in (1, 2): h.value.finish(10)
                     if h.kind == 3 and not h.value['manual']: h.value['set'] = False
+                    if h.kind == 5:
+                        h.value['count'] -= 1
+                        h.value['set'] = h.value['count'] > 0
                 a[11], a[12] = selected[0], 0
                 self.service.trace.append(('wait', self.pid, selected[0]))
                 return

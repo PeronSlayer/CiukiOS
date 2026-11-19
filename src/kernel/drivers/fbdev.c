@@ -63,6 +63,10 @@ static bool render3d_mode_waiting;
 static bool render3d_shutdown;
 static void (*render3d_cancel_prepare)(void);
 static uint32_t video_cache_epoch;
+/* fx-deskaccel round 3: the page CIUKI_ACCEL_FLIP shows (0: the visible
+ * frame), the driver and generation that showed it. */
+static uint32_t scanout_row, scanout_generation;
+static const struct accel_ops *scanout_ops;
 static struct display_batch *batch_owner;
 static bool batch_cursor_shape;
 static uint64_t batch_slice_start;
@@ -828,9 +832,29 @@ done:
     return err;
 }
 
+/* fx-deskaccel round 3, presenter held: row 0 shown again before anything
+ * that draws it (a 3D client, the console or the next desktop after the
+ * grant closes). A driver that faulted, stopped or set a mode since showed
+ * row 0 itself (savage owner.c fault/stop_engine, SavageModeInit's
+ * AdjustFrame); only the record is cleared then. */
+static void scanout_home_locked(void)
+{
+    if (!scanout_row) return;
+    if (acceleration && acceleration==scanout_ops && scanout_generation==device.generation && acceleration->flip &&
+        (acceleration->capabilities(acceleration->ctx)&1u))
+        (void)acceleration->flip(acceleration->ctx,0,false);
+    scanout_row=0; scanout_ops=0;
+}
+void fbdev_scanout_home(void)
+{
+    kmutex_lock(&presenter);
+    scanout_home_locked();
+    presenter_unlock();
+}
 int fbdev_accel_request(const struct ciuki_accel_request *q)
 {
-    if (!q || q->size != sizeof(*q) || (q->operation > CIUKI_ACCEL_OFFSCREEN && q->operation!=CIUKI_ACCEL_CACHE_EPOCH) ||
+    if (!q || q->size != sizeof(*q) || (q->operation > CIUKI_ACCEL_OFFSCREEN && q->operation!=CIUKI_ACCEL_CACHE_EPOCH &&
+        q->operation!=CIUKI_ACCEL_VBLANK && q->operation!=CIUKI_ACCEL_FLIP) ||
         q->operation == CIUKI_ACCEL_WRITE) return -EINVAL;
     if (changing) return -EBUSY;
     kmutex_lock(&presenter);
@@ -839,6 +863,50 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
     if ((accel_inflight || accel_initializing) && q->operation != CIUKI_ACCEL_QUERY) { err = -EBUSY; goto done; }
     if (q->generation != device.generation) { err = -EAGAIN; goto done; }
     if (q->operation==CIUKI_ACCEL_CACHE_EPOCH) { err=(int)video_cache_epoch; goto done; }
+    if (q->operation==CIUKI_ACCEL_VBLANK) {
+        /* fx-deskaccel: the DDX's own retrace wait, under the presenter lock
+         * so no engine request or CPU present interleaves. */
+        if (!acceleration || !acceleration->wait_vblank || !(acceleration->capabilities(acceleration->ctx)&1u)) {
+            err=-EOPNOTSUPP; goto done;
+        }
+        struct fb_rect busy = {0,0,(int32_t)device.width,(int32_t)device.height};
+        if (!present_begin(&device,&busy)) { err=-EBUSY; goto done; }
+        uint64_t start=fb_read_tsc();
+        err=acceleration->wait_vblank(acceleration->ctx);
+        if (!err) {
+            uint64_t cycles=fb_read_tsc()-start, us=g_tsc_per_ms ? cycles*1000u/g_tsc_per_ms : 0;
+            err=us>INT32_MAX ? INT32_MAX : (int)us;
+        }
+        (void)present_end(&device,&busy,false);
+        goto done;
+    }
+    if (q->operation==CIUKI_ACCEL_FLIP) {
+        /* fx-deskaccel round 3: page flip (abi.h). The page is the visible
+         * frame or wholly inside the engine-only rows of the current epoch. */
+        if (!acceleration || !acceleration->flip || !(acceleration->capabilities(acceleration->ctx)&1u)) {
+            err=-EOPNOTSUPP; goto done;
+        }
+        if (q->rect.dst_y<0 || q->rect.dst_x || q->rect.width!=device.width || q->rect.height!=device.height) {
+            err=-EINVAL; goto done;
+        }
+        uint32_t row=(uint32_t)q->rect.dst_y;
+        if (row) {
+            uint32_t first=0, end=offscreen_end(&first);
+            if (row_band(q->rect.dst_y,device.height,first,end)<=0) { err=-EINVAL; goto done; }
+            if (q->background!=video_cache_epoch) { err=-EAGAIN; goto done; }
+        }
+        struct fb_rect busy = {0,0,(int32_t)device.width,(int32_t)device.height};
+        if (!present_begin(&device,&busy)) { err=-EBUSY; goto done; }
+        uint64_t start=fb_read_tsc();
+        err=acceleration->flip(acceleration->ctx,row,true);
+        if (!err) {
+            scanout_row=row; scanout_ops=row ? acceleration : 0; scanout_generation=device.generation;
+            uint64_t cycles=fb_read_tsc()-start, us=g_tsc_per_ms ? cycles*1000u/g_tsc_per_ms : 0;
+            err=us>INT32_MAX ? INT32_MAX : (int)us;
+        }
+        (void)present_end(&device,&busy,false);
+        goto done;
+    }
     if (q->operation == CIUKI_ACCEL_QUERY) {
         err = (int)fbdev_native_capabilities(); goto done;
     }
@@ -1775,6 +1843,7 @@ int fbdev_render3d_enter(uint32_t generation)
         accel_inflight=false; __atomic_store_n(&drawing,0,__ATOMIC_RELEASE);
         presenter_unlock(); return -EIO;
     }
+    scanout_home_locked();   /* fx-deskaccel round 3: 3D draws and presents row 0 */
     render3d_pin_generation=generation;
     render3d_pin_acceleration=acceleration;
     return 0;

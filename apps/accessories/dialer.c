@@ -20,6 +20,7 @@
 struct dialer_tr { const char *en, *it; };
 static const char *dtr(const char *s);
 extern uint16_t W32API GetUserDefaultUILanguage(void);
+extern int W32API ShellAboutA(HWND, const char *, const char *, HICON);   /* shell32 */
 
 extern char *W32API GetCommandLineA(void);
 extern void W32API ExitProcess(uint32_t);
@@ -448,7 +449,11 @@ static void command(unsigned id)
         LONG e = lineTranslateDialogA(app, book.line < lines ? book.line : 0, TAPI_CURRENT_VERSION, window, have ? canonical : 0);
         if (e && e != (LONG)LINEERR_INUSE) MessageBoxA(window, dtr(N_("Dialing Properties could not be opened.")), dtr(N_("Phone Dialer")), MB_OK | MB_ICONEXCLAMATION);
     } else if (id == M_LOG) show_log();
-    else if (id == M_ABOUT) MessageBoxA(window, dtr(N_("Phone Dialer\r\n\r\nDials voice calls through your modem, using the location and calling card information in Dialing Properties.")), dtr(N_("About Phone Dialer")), MB_OK | MB_ICONASTERISK);
+    else if (id == M_ABOUT) {
+        /* fx-aboutui: the desktop's About window (shell32 ShellAbout, Windows 98); the message box stays as the fallback when the shell refuses. */
+        if (!ShellAboutA(window, dtr(N_("Phone Dialer")), dtr(N_("Dials voice calls through your modem, using Dialing Properties.")), 0))
+            MessageBoxA(window, dtr(N_("Phone Dialer\r\n\r\nDials voice calls through your modem, using the location and calling card information in Dialing Properties.")), dtr(N_("About Phone Dialer")), MB_OK | MB_ICONASTERISK);
+    }
     else if (id == M_EXIT) PostMessageA(window, WM_CLOSE, 0, 0);
 }
 static LRESULT W32API window_proc(HWND h, UINT m, WPARAM w, LPARAM l)
@@ -561,6 +566,7 @@ static const struct dialer_tr dialer_it[] = {
     {"Dialing", "Composizione in corso"},  /* l10n-ignore */
     {"Dialing Properties could not be opened.", "Impossibile aprire Propriet\340 di composizione."},  /* l10n-ignore */
     {"Dialing...", "Composizione in corso..."},  /* l10n-ignore */
+    {"Dials voice calls through your modem, using Dialing Properties.", "Effettua chiamate vocali tramite il modem, usando Propriet\340 di composizione."},  /* l10n-ignore */
     {"Disconnected.", "Disconnesso."},  /* l10n-ignore */
     {"E&xit", "&Esci"},  /* l10n-ignore */
     {"Hanging up...", "Riaggancio in corso..."},  /* l10n-ignore */

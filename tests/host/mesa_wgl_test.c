@@ -14,14 +14,21 @@
 #include "src/kernel/drivers/video/render3d.h"
 #include <ciuki/fbdev.h>
 #include <time.h>
+#include <math.h>
 static uint64_t control_cpu_ns;
 static uint64_t mesa_clock_ms;
 static unsigned mesa_second_records;
 uint64_t gl_test_now_ms(void) { return mesa_clock_ms; }
 static unsigned mesa_open_records;
 static char mesa_open_last[128];
+static unsigned provider_records; /* fx-hlplay-gl round 2 */
+static char provider_last[256];
 void test_gl_diagnostic(const char *line)
 {
+    if (!strncmp(line,"[gl] provider=software reason=",30)) {
+        assert(strlen(line)<sizeof(provider_last) && strstr(line," c=") && strstr(line," width=640 height=480"));
+        strcpy(provider_last,line); provider_records++;
+    }
     if (!strncmp(line,"[gl] second",11)) {
         assert(strlen(line)<246 && strstr(line," ms=") && strstr(line," frames=") &&
             strstr(line," submissions=") && strstr(line," software_spans=0") &&
@@ -57,7 +64,9 @@ BOOL w32_user_gl_target(DWORD dc,DWORD *v) {
     v[0]=640;v[1]=480;v[2]=7;v[3]=1;return 1;
 }
 BOOL w32_user_gl_damage(DWORD dc) { return dc==model.dc; }
-BOOL w32_user_display_mode(DWORD *v) { v[0]=640;v[1]=480;v[2]=32;return 1; }
+/* fx-hlplay-gl round 2: the colour depth of the program's full-screen mode. */
+static unsigned display_bpp=32;
+BOOL w32_user_display_mode(DWORD *v) { v[0]=640;v[1]=480;v[2]=display_bpp;return 1; }
 extern DWORD W32API w32_gdi_gamma_presenter(BOOL);
 struct gl_lease { DWORD active,token,generation,width,height,bpp,pitch; };
 int32_t w32_user_display_lease(uintptr_t window,DWORD w,DWORD h,DWORD bpp,struct gl_lease *l) {
@@ -67,13 +76,15 @@ void w32_user_display_release(uintptr_t window) { assert(window==7); }
 int32_t gl_host_display_frame(struct ciuki_w32_display_args *a,const void *p) { (void)p;a->result=1;return 0; }
 static bool qualified(void *ctx,uint32_t generation) { (void)ctx;return model.qualified && generation==model.generation; }
 static int open_device(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **p) {
-    (void)s; assert(a->format==32 && (a->levels==16 || a->levels==24));
+    (void)s; assert((a->format==32 || a->format==16) && (a->levels==16 || a->levels==24));
     struct mesa_drm_config c=layout();
     c.depth_bits=a->levels;c.depth_pitch=a->levels==16?1280:2560;
+    /* fx-hlplay-gl round 2: an RGB565 drawable (16 bpp mode), mesa_savage_test rgb565_frame's layout. */
+    if(a->format==16) { c.color_bits=16;c.color_pitch=1280; }
     struct mesa_drm_host h={&model.gpu,allocate,deallocate,submit,async_tail,async_wait};
     model.gpu.drm=mesa_drm_create(&h,&c); assert(model.gpu.drm && !mesa_drm_start(model.gpu.drm));
     *i=(struct ciuki_drm_info){.version=CIUKI_DRM_VERSION,.driver=1,.chipset=7,.generation=model.generation,
-        .width=640,.height=480,.color_bits=32,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
+        .width=640,.height=480,.color_bits=c.color_bits,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
         .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
         .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192};
     model.opens++; *p=&model.gpu;return 0;
@@ -389,6 +400,7 @@ static void q3_world(void) {
     w32_glEnable(GL_DEPTH_TEST);w32_glDepthMask(GL_TRUE);w32_glMatrixMode(GL_PROJECTION);w32_glLoadIdentity();w32_glMatrixMode(GL_MODELVIEW);
 }
 #include "mesa_q3perf.inc"
+#include "mesa_hlgl.inc" /* fx-hlplay-gl */
 int main(int argc,char **argv) {
     (void)argv;
     setbuf(stdout,NULL);
@@ -474,7 +486,11 @@ int main(int argc,char **argv) {
     assert(GetDeviceGammaRamp(model.dc,gamma)); /* Existing software gamma remains available. */
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
     model.qualified=1;model.no_lease=1;
+    unsigned providers=provider_records;
     rc=wglCreateContext(model.dc);assert(rc && wglMakeCurrent(model.dc,rc) && !gl_current()->mesa_private);
+    /* fx-hlplay-gl round 2: the permanent software-provider choice is
+     * recorded once, with USER's reason (here the lease reply is inactive). */
+    assert(provider_records==providers+1 && strstr(provider_last,"reason=refused error=0 "));
     GLuint texture;w32_glGenTextures(1,&texture);w32_glBindTexture(GL_TEXTURE_2D,texture);
     uint32_t pixel=0xff123456u;w32_glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,&pixel);
     w32_glMatrixMode(GL_MODELVIEW);w32_glLoadIdentity();w32_glTranslatef(2,3,4);
@@ -485,6 +501,7 @@ int main(int argc,char **argv) {
     assert(!gl_current()->mesa_private && model.opens==2 && matrix[12]==2 && matrix[13]==3 && matrix[14]==4);
     assert(w32_glIsTexture(texture) && w32_glIsList(list));
     assert(wglMakeCurrent(0,0) && wglMakeCurrent(model.dc,rc) && !gl_current()->mesa_private && model.opens==2);
+    assert(provider_records==providers+1); /* once per context, not per make-current */
     w32_glDeleteTextures(1,&texture);w32_glDeleteLists(list,1);
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
     /* fx-q3native: a transient DRM_OPEN refusal at wglMakeCurrent (the lease
@@ -508,6 +525,8 @@ int main(int argc,char **argv) {
     assert(!model.pauses && mesa_open_records==1 && strstr(mesa_open_last,"result=refused error=-13 attempts=1"));
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));model.qualified=1;
     puts("fx-q3native: transient DRM_OPEN refusals retried within 5 s before the permanent provider choice; definitive refusal immediate PASS");
+    hl_gl(32);
+    hl_gl(16); /* fx-hlplay-gl round 2: hl.exe's default 640x480x16 mode */
     assert(DeleteDC(model.dc));test_reset();free(model.texture);free(model.service);
     puts("WGL -> shared Mesa -> copied DRM verifier: Q3 states, 10 GPU frames, zero software spans, initial texture upload only, shared contexts, single/front flush with no back copy, permanent fallback provider/state across leases and rebinds PASS");
 }

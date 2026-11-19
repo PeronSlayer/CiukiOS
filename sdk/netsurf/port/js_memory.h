@@ -7,6 +7,7 @@ void *ciuki_js_alloc(size_t);
 void *ciuki_js_realloc(void *,size_t);
 void ciuki_js_free(void *);
 size_t ciuki_js_charged(void);
+size_t ciuki_js_peak(void);   /* fx-browser2-js */
 /* Budget left (the budget is re-read from free memory while nothing is
  * charged) and the number of refused allocations, for heap setup checks. */
 size_t ciuki_js_available(void);

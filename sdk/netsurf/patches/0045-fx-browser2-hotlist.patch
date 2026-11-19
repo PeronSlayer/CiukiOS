@@ -1,0 +1,259 @@
+fx-browser2-ui (CiukiOS, 2026-11-18): hotlist nodes by index.
+
+The upstream hotlist API removes a bookmark by address and has no way to
+rename a node, to delete a folder, or to add a folder or an address in a given
+folder without a treeview window (hotlist_add_entry/folder place by a y offset
+in the displayed tree). The browser's Library panel lists the hotlist as a tree
+and edits single nodes, so five functions are added next to hotlist_iterate and
+reuse the same internals the treeview callbacks use:
+
+* hotlist_nodes(): the nodes in tree order with their index and depth;
+* hotlist_node_rename(): the treeview's own edit message for a title;
+* hotlist_node_delete(): treeview_delete_node (a folder with its contents);
+* hotlist_node_add_entry() / hotlist_node_add_folder(): first child of a
+  folder node, or of the top level.
+
+Indices are positions in a walk and are valid until the hotlist changes.
+
+--- a/netsurf/desktop/hotlist.c
++++ b/netsurf/desktop/hotlist.c
+@@ -1182,6 +1182,185 @@
+ }
+ 
+ 
++/*
++ * fx-browser2-ui: the hotlist panel of the CiukiOS browser edits single nodes
++ * by their index in tree order. The treeview owns the data; these functions
++ * only locate a node and use the same internals the treeview callbacks use.
++ */
++struct hotlist_nodes_ctx {
++	hotlist_node_cb cb;
++	void *ctx;
++	unsigned index, depth;
++	nserror error;
++};
++static nserror hotlist_nodes_enter_cb(void *ctx, void *node_data,
++		enum treeview_node_type type, bool *abort)
++{
++	struct hotlist_nodes_ctx *d = ctx;
++	nserror err;
++
++	if (type == TREE_NODE_ENTRY) {
++		struct hotlist_entry *e = node_data;
++		err = d->cb(d->ctx, d->index, d->depth, false, e->url,
++				e->data[HL_TITLE].value);
++	} else {
++		struct hotlist_folder *f = node_data;
++		err = d->cb(d->ctx, d->index, d->depth, true, NULL,
++				f->data.value);
++		d->depth++;
++	}
++	d->index++;
++	if (err != NSERROR_OK) {
++		d->error = err;
++		*abort = true;
++	}
++	return NSERROR_OK;
++}
++static nserror hotlist_nodes_leave_cb(void *ctx, void *node_data,
++		enum treeview_node_type type, bool *abort)
++{
++	struct hotlist_nodes_ctx *d = ctx;
++
++	if (type == TREE_NODE_FOLDER && d->depth > 0)
++		d->depth--;
++	return NSERROR_OK;
++}
++nserror hotlist_nodes(void *ctx, hotlist_node_cb cb)
++{
++	struct hotlist_nodes_ctx d = { cb, ctx, 0, 0, NSERROR_OK };
++	nserror err;
++
++	if (hl_ctx.tree == NULL)
++		return NSERROR_BAD_PARAMETER;
++	err = treeview_walk(hl_ctx.tree, NULL, hotlist_nodes_enter_cb,
++			hotlist_nodes_leave_cb, &d,
++			TREE_NODE_ENTRY | TREE_NODE_FOLDER);
++	return err != NSERROR_OK ? err : d.error;
++}
++
++struct hotlist_find_ctx {
++	unsigned index, at;
++	void *data;
++	enum treeview_node_type type;
++};
++static nserror hotlist_find_cb(void *ctx, void *node_data,
++		enum treeview_node_type type, bool *abort)
++{
++	struct hotlist_find_ctx *f = ctx;
++
++	if (f->at++ == f->index) {
++		f->data = node_data;
++		f->type = type;
++		*abort = true;
++	}
++	return NSERROR_OK;
++}
++/* the client data of node \a index, NULL when there is none */
++static void *hotlist_find(unsigned index, enum treeview_node_type *type)
++{
++	struct hotlist_find_ctx f = { index, 0, NULL, TREE_NODE_ENTRY };
++
++	if (hl_ctx.tree == NULL)
++		return NULL;
++	if (treeview_walk(hl_ctx.tree, NULL, hotlist_find_cb, NULL, &f,
++			TREE_NODE_ENTRY | TREE_NODE_FOLDER) != NSERROR_OK)
++		return NULL;
++	*type = f.type;
++	return f.data;
++}
++
++nserror hotlist_node_rename(unsigned index, const char *title)
++{
++	enum treeview_node_type type;
++	struct treeview_node_msg msg;
++	void *node;
++
++	if (title == NULL || title[0] == '\0')
++		return NSERROR_BAD_PARAMETER;
++	node = hotlist_find(index, &type);
++	if (node == NULL)
++		return NSERROR_BAD_PARAMETER;
++	msg.msg = TREE_MSG_NODE_EDIT;
++	msg.data.node_edit.text = title;
++	if (type == TREE_NODE_ENTRY) {
++		msg.data.node_edit.field = hl_ctx.fields[HL_TITLE].field;
++		return hotlist_tree_node_entry_cb(msg, node);
++	}
++	msg.data.node_edit.field = hl_ctx.fields[HL_FOLDER].field;
++	return hotlist_tree_node_folder_cb(msg, node);
++}
++
++nserror hotlist_node_delete(unsigned index)
++{
++	enum treeview_node_type type;
++	void *node = hotlist_find(index, &type);
++
++	if (node == NULL)
++		return NSERROR_BAD_PARAMETER;
++	return treeview_delete_node(hl_ctx.tree, type == TREE_NODE_ENTRY ?
++			((struct hotlist_entry *)node)->entry :
++			((struct hotlist_folder *)node)->folder,
++			TREE_OPTION_NONE);
++}
++
++/* the treeview node a new child goes into: NULL is the top level */
++static nserror hotlist_parent(int folder, treeview_node **parent)
++{
++	enum treeview_node_type type;
++	void *node;
++
++	*parent = NULL;
++	if (folder < 0)
++		return NSERROR_OK;
++	node = hotlist_find((unsigned)folder, &type);
++	if (node == NULL || type != TREE_NODE_FOLDER)
++		return NSERROR_BAD_PARAMETER;
++	*parent = ((struct hotlist_folder *)node)->folder;
++	return NSERROR_OK;
++}
++
++nserror hotlist_node_add_entry(int folder, nsurl *url, const char *title)
++{
++	treeview_node *parent, *entry;
++	nserror err;
++
++	if (hl_ctx.tree == NULL || url == NULL)
++		return NSERROR_BAD_PARAMETER;
++	err = hotlist_parent(folder, &parent);
++	if (err != NSERROR_OK)
++		return err;
++	err = hotlist_add_entry_internal(url,
++			title != NULL && title[0] != '\0' ? title : NULL, NULL,
++			parent, TREE_REL_FIRST_CHILD, &entry);
++	if (err != NSERROR_OK)
++		return err;
++	if (parent != NULL)
++		(void) treeview_node_expand(hl_ctx.tree, parent);
++	return hotlist_schedule_save();
++}
++
++nserror hotlist_node_add_folder(int folder, const char *title)
++{
++	treeview_node *parent;
++	struct hotlist_folder *f;
++	nserror err;
++
++	if (hl_ctx.tree == NULL)
++		return NSERROR_BAD_PARAMETER;
++	err = hotlist_parent(folder, &parent);
++	if (err != NSERROR_OK)
++		return err;
++	err = hotlist_add_folder_internal(
++			title != NULL && title[0] != '\0' ? title : NULL,
++			parent, TREE_REL_FIRST_CHILD, &f, false);
++	if (err != NSERROR_OK)
++		return err;
++	if (parent != NULL)
++		(void) treeview_node_expand(hl_ctx.tree, parent);
++	return hotlist_schedule_save();
++}
++
++
+ /**
+  * Initialise the treeview entry feilds
+  *
+--- a/netsurf/desktop/hotlist.h
++++ b/netsurf/desktop/hotlist.h
+@@ -197,6 +197,51 @@
+ 		hotlist_folder_leave_cb leave_cb);
+ 
+ /**
++ * Client callback for hotlist_nodes, reporting one node
++ *
++ * \param ctx		Client context
++ * \param index		The node's index in tree order (folders and addresses
++ *			are counted, children follow their folder)
++ * \param depth		0 for the top level, one more for each folder above
++ * \param folder		true for a folder, false for an address
++ * \param url		The address of an address node, NULL for a folder
++ * \param title		The node's title
++ * \return NSERROR_OK on success, or appropriate error otherwise
++ */
++typedef nserror (*hotlist_node_cb)(void *ctx, unsigned index, unsigned depth,
++		bool folder, struct nsurl *url, const char *title);
++
++/**
++ * Walk the hotlist in tree order, reporting every node with its index
++ * (fx-browser2-ui). The indices stay valid until the hotlist changes.
++ */
++nserror hotlist_nodes(void *ctx, hotlist_node_cb cb);
++
++/**
++ * Change the title of node \a index (a folder or an address).
++ * NSERROR_BAD_PARAMETER for an unknown index or an empty title.
++ */
++nserror hotlist_node_rename(unsigned index, const char *title);
++
++/**
++ * Delete node \a index; a folder goes with everything in it.
++ */
++nserror hotlist_node_delete(unsigned index);
++
++/**
++ * Add an address at the start of folder \a folder (a node index), or at the
++ * top level when \a folder is negative. \a title may be NULL (the title the
++ * url database knows, else the address).
++ */
++nserror hotlist_node_add_entry(int folder, struct nsurl *url, const char *title);
++
++/**
++ * Add an empty folder at the start of folder \a folder (a node index), or at
++ * the top level when \a folder is negative.
++ */
++nserror hotlist_node_add_folder(int folder, const char *title);
++
++/**
+  * Redraw the hotlist.
+  *
+  * \param x		X coordinate to render treeview at

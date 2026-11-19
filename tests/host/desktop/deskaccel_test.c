@@ -1,0 +1,802 @@
+/* fx-deskaccel: hardware-composited desktop, host evidence.
+ *
+ * The production compositor (apps/desktop/compositor.c) and the 2D backend
+ * (apps/desktop/accel_backend.c) run over a fake display whose 2D engine is
+ * the backend's own CPU model of the EXA operations (desk_accel_software:
+ * Solid, Copy with EXA directions, UploadToScreen) on a 1024x2048 video
+ * memory (scanout rows 0-767, engine-only rows 768-2047, as the T23's
+ * SuperSavage IX/C offers them). Virtual time with the T23 rates of
+ * t23_cpu_model_test.c, plus the engine's own execution time, which is on
+ * the desktop's critical path because the kernel's legacy engine requests
+ * are synchronous (owner.c copy_rect/fill_rect sync before returning).
+ *
+ * Diagnostics, not gates of the hardware (AGENTS.md driver rule 1): the
+ * engine model's pixels are compared with the software composition.
+ *
+ *   ENGINE_NS_PX 10  engine pixel (32 bpp blit/fill/host write executed by
+ *                    the engine), assumption; sensitivity printed at 5/20.
+ *   REFRESH_NS 16700000  the panel's refresh (the backend measures it).
+ *   BLANK_NS 600000      vertical blank length (38 of 806 lines at 60 Hz).
+ * SPDX-License-Identifier: MIT */
+#include "fake.h"
+#include "../../../apps/libdeskui/deskui.h"
+#include "../../../apps/desktop/accel_backend.h"
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define ENTRY_US 3.0
+#define COMPOSE_NS 12.0
+#define LFB_NS_B 7.46
+#define WRITE_NS_B 7.46
+#define RAM_NS_B 1.67
+#define CMP_NS_B 3.0
+#define ENGINE_US 2.0
+#define REFRESH_NS 16700000ull
+#define BLANK_NS 600000ull
+static double engine_ns_px=10.0;
+
+static struct desktop d;
+static uint64_t vnow;
+static int timed_frame;
+static uint32_t *video;              /* 1024 x 2048 video memory */
+static struct desk_accel_surface model;
+static unsigned caps=3;
+static int vblank_supported=1, fail_copy_at, copy_count, flip_supported=1;
+/* Round 3: the first row the display shows (CIUKI_ACCEL_FLIP); writes that
+ * reached the shown page during a flip frame, or while page 1 was shown. */
+static uint32_t display_row, cache_epoch=1;
+static uint64_t front_writes;
+static struct {
+    uint64_t entries, engine_ops, engine_px, write_px, vblank_ns, vblanks, flips;
+} k, t0;
+static uint64_t memcmp_bytes, cmp0;
+int __real_memcmp(const void *, const void *, size_t);
+int __wrap_memcmp(const void *a, const void *b, size_t n) { memcmp_bytes+=n; return __real_memcmp(a,b,n); }
+static struct desk_frame_stats f0;
+
+static double frame_cost_ns(void)
+{
+    const struct desk_frame_stats *f=&d.frame_stats;
+    return (double)(k.entries-t0.entries)*ENTRY_US*1000.0+(double)(f->scene_px-f0.scene_px)*COMPOSE_NS+
+        (double)(f->lfb_bytes-f0.lfb_bytes)*LFB_NS_B+(double)(k.write_px-t0.write_px)*4.0*WRITE_NS_B+
+        (double)(f->copy_bytes-f0.copy_bytes)*RAM_NS_B+(double)(memcmp_bytes-cmp0)*CMP_NS_B+
+        (double)(k.engine_ops-t0.engine_ops)*ENGINE_US*1000.0+(double)(f->compare_px-f0.compare_px)*8.0*CMP_NS_B+
+        (double)(k.engine_px-t0.engine_px)*engine_ns_px+(double)(k.vblank_ns-t0.vblank_ns);
+}
+static uint64_t vclock(void) { return timed_frame ? vnow+(uint64_t)frame_cost_ns() : vnow; }
+
+/* ---- beam race (round 2): which rows of the dragged window a refresh shows
+ * new and which old. Blanks start at multiples of REFRESH_NS (the model's
+ * VBLANK); row r is scanned BLANK_NS + r*(REFRESH_NS-BLANK_NS)/768 later.
+ * Each engine copy writes its rows in its own direction (EXA ydir), one row
+ * per width*engine_ns. A refresh that shows some rows of the moved window new
+ * and others old is a torn frame. */
+static int tear_window=-1, tear_variant;
+static struct { int row; uint64_t at; } tear_rows[4096];
+static unsigned tear_count;
+static uint64_t torn_frames, tear_frames, torn_down;
+/* Round 3: a write that lands in the page being shown: in a flip frame, or
+ * while page 1 is shown, that is a defect (the beam may scan it). */
+static void front_check(int32_t y, uint32_t h)
+{
+    if ((d.flip_frame || display_row) && y<(int32_t)display_row+768 && y+(int64_t)h>(int64_t)display_row) front_writes++;
+}
+static void tear_record(const struct ciuki_rect *r, int ydir)
+{
+    /* Only rows of the page being shown race the beam (round 3). */
+    if (tear_window<0 || !timed_frame || r->dst_y<(int32_t)display_row || r->dst_y>=(int32_t)display_row+768) return;
+    int y0=r->dst_y-(int)display_row;
+    struct desk_box o=d.clients[tear_window].frame;   /* the window itself, not its shadow */
+    if (r->dst_x<o.x || y0<o.y || r->dst_x+(int)r->width>o.x+o.w || y0+(int)r->height>o.y+o.h) return;
+    uint64_t start=vclock(), per=(uint64_t)((double)r->width*engine_ns_px);
+    for (uint32_t n=0;n<r->height && tear_count<4096;n++) {
+        int row=y0+(int)(ydir<0 ? r->height-1-n : n);
+        tear_rows[tear_count].row=row; tear_rows[tear_count++].at=start+(n+1)*per;
+    }
+}
+static int tear_frame_end(int down)
+{
+    if (!tear_count) return 0;
+    uint64_t first=UINT64_MAX, last=0;
+    for (unsigned i=0;i<tear_count;i++) { if (tear_rows[i].at<first) first=tear_rows[i].at; if (tear_rows[i].at>last) last=tear_rows[i].at; }
+    int torn=0;
+    for (uint64_t c=first-first%REFRESH_NS;c<=last && !torn;c+=REFRESH_NS) {
+        unsigned fresh=0, old=0;
+        for (unsigned i=0;i<tear_count;i++) {
+            uint64_t beam=c+BLANK_NS+(uint64_t)tear_rows[i].row*(REFRESH_NS-BLANK_NS)/768u;
+            if (tear_rows[i].at<=beam) fresh++; else old++;
+        }
+        torn=fresh && old;
+        if (torn && getenv("DESKACCEL_TEAR")) {
+            fprintf(stderr,"torn variant=%d down=%d cycle+%.3fms rows=%u fresh=%u old=%u copy=%d,%d->%d,%d\n",tear_variant,down,(double)(first-c)/1e6,tear_count,fresh,old,
+                d.copy_rect.src_x,d.copy_rect.src_y,d.copy_rect.dst_x,d.copy_rect.dst_y);
+            int prev=-1;
+            for (unsigned i=0;i<tear_count;i++) if (tear_rows[i].row!=prev+1 || i+1==tear_count) {
+                uint64_t beam=c+BLANK_NS+(uint64_t)tear_rows[i].row*(REFRESH_NS-BLANK_NS)/768u;
+                fprintf(stderr,"  row %d at +%.3fms beam +%.3fms\n",tear_rows[i].row,(double)(tear_rows[i].at-c)/1e6,(double)(beam-c)/1e6);
+                prev=tear_rows[i].row;
+            } else prev=tear_rows[i].row;
+        }
+    }
+    tear_frames++; torn_frames+=(unsigned)torn; if (torn && down) torn_down++;
+    tear_count=0;
+    return torn;
+}
+
+/* ---- fake display ---- */
+static const uint32_t *surface_of(int surface, unsigned *stride)
+{
+    if (surface==d.output) { *stride=d.width; return d.pixels; }
+    for (int i=0;i<DESK_CLIENTS;i++)
+        if (d.clients[i].window && d.clients[i].surface==surface && d.clients[i].pixels) { *stride=d.clients[i].info.width; return d.clients[i].pixels; }
+    assert(!"unknown surface"); return NULL;
+}
+static int present(int display, int surface, const struct ciuki_rect *r)
+{
+    (void)display; k.entries++;
+    unsigned stride; const uint32_t *src=surface_of(surface,&stride);
+    assert(r->dst_y>=0 && r->dst_y+(int64_t)r->height<=768);   /* the CPU present reaches visible rows only */
+    front_check(r->dst_y,r->height);
+    for (uint32_t y=0;y<r->height;y++)
+        for (uint32_t x=0;x<r->width;x++)
+            video[((uint32_t)r->dst_y+y)*1024u+(uint32_t)r->dst_x+x]=src[((uint32_t)r->src_y+y)*stride+(uint32_t)r->src_x+x]&0xffffffu;
+    return 0;
+}
+static int display_info(int display, struct ciuki_framebuffer_info *out)
+{
+    (void)display; k.entries++;
+    *out=(struct ciuki_framebuffer_info){.size=sizeof(*out),.width=d.width,.height=d.height,.bpp=32,.generation=55};
+    return 0;
+}
+static int service(int display, const struct ciuki_accel_request *q)
+{
+    (void)display; k.entries++;
+    const struct desk_accel_backend *e=&desk_accel_software;
+    switch (q->operation) {
+    case CIUKI_ACCEL_QUERY: return (int)caps;
+    case CIUKI_ACCEL_OFFSCREEN: return caps&1u ? (int)(2048u<<16|768u) : 0;
+    case CIUKI_ACCEL_CACHE_EPOCH: return (int)cache_epoch;
+    case CIUKI_ACCEL_VBLANK: {
+        if (!vblank_supported || !(caps&1u)) return -EOPNOTSUPP;
+        uint64_t now=vclock(), phase=now%REFRESH_NS;
+        /* VerticalRetraceWait: out of a retrace in progress, then to the next start. */
+        uint64_t wait=REFRESH_NS-phase;
+        k.vblank_ns+=wait; k.vblanks++;
+        return (int)(wait/1000u);
+    }
+    case CIUKI_ACCEL_FLIP: {
+        /* fbdev.c + savage owner/ddx: row 0 or a 32-row aligned page wholly
+         * inside the engine-only rows, of the current epoch; AdjustFrame,
+         * then VerticalRetraceWait: shown from the next blank, returned there. */
+        if (!flip_supported || !(caps&1u)) return -EOPNOTSUPP;
+        const struct ciuki_rect *r=&q->rect;
+        if (r->dst_x || r->width!=d.width || r->height!=d.height || r->dst_y<0) return -EINVAL;
+        if (r->dst_y && (r->dst_y<768 || r->dst_y+768>2048 || (r->dst_y&31))) return -EINVAL;
+        if (r->dst_y && q->background!=cache_epoch) return -EAGAIN;
+        uint64_t now=vclock(), wait=REFRESH_NS-now%REFRESH_NS;
+        k.vblank_ns+=wait; k.vblanks++; k.flips++;
+        display_row=(uint32_t)r->dst_y;
+        return (int)(wait/1000u);
+    }
+    case CIUKI_ACCEL_COPY: {
+        if (!(caps&1u)) return -EOPNOTSUPP;
+        if (fail_copy_at && ++copy_count==fail_copy_at) { caps=0; display_row=0; return -EIO; }   /* owner.c fault(): row 0 shown */
+        const struct ciuki_rect *r=&q->rect;
+        tear_record(r,r->dst_y>r->src_y ? -1 : 1);
+        front_check(r->dst_y,r->height);
+        assert(!e->prepare_copy(&model,r->dst_x>r->src_x ? -1 : 1,r->dst_y>r->src_y ? -1 : 1));
+        e->copy(&model,r->src_x,r->src_y,r->dst_x,r->dst_y,(int)r->width,(int)r->height);
+        assert(!e->done_copy(&model));
+        k.engine_ops++; k.engine_px+=(uint64_t)r->width*r->height;
+        return 0;
+    }
+    case CIUKI_ACCEL_FILL: {
+        if (!(caps&1u)) return -EOPNOTSUPP;
+        const struct ciuki_rect *r=&q->rect;
+        assert(r->dst_y+(int64_t)r->height<=768);   /* fbdev_fill_to clips to the visible frame */
+        front_check(r->dst_y,r->height);
+        assert(!e->prepare_solid(&model,q->colour&0xffffffu));
+        e->solid(&model,r->dst_x,r->dst_y,r->dst_x+(int)r->width,r->dst_y+(int)r->height);
+        assert(!e->done_solid(&model));
+        k.engine_ops++; k.engine_px+=(uint64_t)r->width*r->height;
+        return 0;
+    }
+    case CIUKI_ACCEL_WRITE: {
+        if (!(caps&1u)) return -EOPNOTSUPP;
+        const struct ciuki_rect *r=&q->rect;
+        const uint32_t *src=(const uint32_t *)(uintptr_t)((uint64_t)q->write.pixels_hi<<32|q->write.pixels_lo);
+        uint32_t pitch=q->write.stride/4u;
+        front_check(r->dst_y,r->height);
+        uint32_t *rows=malloc((size_t)r->width*r->height*4); assert(rows);
+        for (uint32_t y=0;y<r->height;y++) for (uint32_t x=0;x<r->width;x++)
+            rows[y*r->width+x]=src[((uint32_t)r->src_y+y)*pitch+(uint32_t)r->src_x+x]&0xffffffu;
+        assert(!e->upload(&model,r->dst_x,r->dst_y,(int)r->width,(int)r->height,rows,r->width));
+        free(rows);
+        k.engine_ops++; k.write_px+=(uint64_t)r->width*r->height; k.engine_px+=(uint64_t)r->width*r->height;
+        return 0;
+    }
+    case CIUKI_ACCEL_CURSOR_SET: case CIUKI_ACCEL_CURSOR_MOVE: case CIUKI_ACCEL_CURSOR_SHOW:
+        return caps&2u ? 0 : -EOPNOTSUPP;
+    default: return -EINVAL;
+    }
+}
+
+/* ---- scene ---- */
+static void photo(uint32_t *p, unsigned w, unsigned h, unsigned seed)
+{
+    for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++) {
+        unsigned r=(x*3u+y+seed)&255u, g=((x*y)>>6^(y*5u+seed))&255u, b=((x^y)*7u+seed*13u)&255u;
+        p[y*w+x]=r<<16|g<<8|b;
+    }
+}
+static int window_new(int ch, int surf, unsigned w, unsigned h, int x, int y, int image)
+{
+    fake_channel(ch); int i=desk_add_client(&d,ch); assert(i>=0);
+    struct ciuki_message m; desk_message(&m,DESK_HELLO,4); m.sender_pid=42+i; desk_receive(&d,i,&m);
+    fake_surface(surf,w,h,0x123456);
+    desk_message(&m,DESK_CREATE_WINDOW,20); m.sender_pid=42+i; m.fd_count=1; m.fds[0]=surf;
+    desk_put32(m.data+4,w); desk_put32(m.data+8,h); desk_put32(m.data+12,4); memcpy(m.data+16,"Pict",4);
+    desk_receive(&d,i,&m); assert(d.clients[i].window);
+    desk_move(&d,i,x,y);
+    uint32_t *p=(uint32_t *)d.clients[i].pixels;
+    if (image) photo(p,w,h,(unsigned)i*37u);
+    else for (unsigned n=0;n<w*h;n++) p[n]=0xffffff;
+    return i;
+}
+static void client_damage(int i, struct desk_box b)
+{
+    struct ciuki_message m; desk_message(&m,DESK_DAMAGE,20); m.sender_pid=d.clients[i].pid;
+    desk_put32(m.data+4,(uint32_t)b.x); desk_put32(m.data+8,(uint32_t)b.y);
+    desk_put32(m.data+12,(uint32_t)b.w); desk_put32(m.data+16,(uint32_t)b.h);
+    desk_receive(&d,i,&m);
+}
+static void setup(int engine)
+{
+    fake_reset(); struct desk_ops ops=fake_ops; ops.present=present;
+    desk_init(&d,&ops,1024,768); d.display=7; d.time_ns=vclock; d.display_info=display_info;
+    d.pixels=calloc((size_t)d.width*d.height,4); assert(d.pixels);
+    memset(video,0,(size_t)1024*2048*4);
+    caps=engine ? 3u : 0u; fail_copy_at=copy_count=0; memset(&k,0,sizeof(k)); memcmp_bytes=0;
+    display_row=0; front_writes=0; desk_accel_flip_mode=0; cache_epoch=1; flip_supported=1;
+    if (engine) { d.accel=service; desk_accel_reset(&d,55); }
+    desk_shell_enable(&d);
+    snprintf(d.sh.cfg.wallpaper,sizeof(d.sh.cfg.wallpaper),"builtin:%s",desk_builtin_wallpapers[0].id);
+    desk_shell_apply(&d); assert(!desk_shell_wallpaper_update(&d));
+    d.mouse_x=1000; d.mouse_y=700; d.realtime_second=36000;
+    vnow=1000000000ull;
+}
+static void teardown(void)
+{
+    for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
+    desk_render_release(&d); assert(!d.accel_state);
+    free(d.pixels); free(d.sh.icons); free(d.sh.wall); free(d.sh.autoplay.workspace);
+    assert(!fake_live());
+}
+/* The scanout equals the software composition of the scene; the RAM frame
+ * too, except in the backend's stale boxes. */
+static unsigned oracle_checks;
+static void check(const char *where)
+{
+    uint32_t *expected=calloc((size_t)d.width*d.height,4); assert(expected);
+    struct desktop *o=malloc(sizeof(d)); assert(o); *o=d;
+    o->pixels=expected; o->accel_state=NULL; o->hw_cursor=d.hw_cursor;
+    desk_composite(o,(struct desk_box){0,0,(int)d.width,(int)d.height});
+    for (unsigned y=0;y<d.height;y++) for (unsigned x=0;x<d.width;x++) {
+        uint32_t want=expected[y*d.width+x]&0xffffffu, got=video[(display_row+y)*1024u+x];   /* the page shown */
+        if (want!=got) {
+            fprintf(stderr,"%s: scanout %u,%u got=%06x expected=%06x caps=%u page=%u\n",where,x,y,got,want,caps,display_row); abort();
+        }
+    }
+    struct desk_box stale[64]; unsigned n=desk_accel_stale_boxes(&d,stale,64); assert(n<=64);
+    for (unsigned i=0;i<n;i++) for (int y=stale[i].y;y<stale[i].y+stale[i].h;y++)
+        memcpy(expected+(size_t)y*d.width+stale[i].x,d.pixels+(size_t)y*d.width+stale[i].x,(size_t)stale[i].w*4);
+    if (memcmp(expected,d.pixels,(size_t)d.width*d.height*4)) {
+        for (unsigned p=0;p<d.width*d.height;p++) if (expected[p]!=d.pixels[p]) {
+            fprintf(stderr,"%s: RAM %u,%u got=%06x expected=%06x stale=%u\n",where,p%d.width,p/d.width,d.pixels[p],expected[p],n); break;
+        }
+        abort();
+    }
+    free(o); free(expected); oracle_checks++;
+}
+static void idle(uint64_t ns)
+{
+    for (uint64_t end=vnow+ns;vnow<end;vnow+=1000000ull) {
+        d.now_ns=vnow;
+        if (desk_frame_due(&d,vnow)) assert(!desk_redraw(&d));
+        else if (!d.damage.count && !d.move_damage.count && !d.present_damage.count) (void)desk_accel_cache_step(&d,vnow);
+    }
+}
+static double timed(void)    /* one frame on the virtual clock; returns its cost in ns */
+{
+    memset(&d.frame_stats,0,sizeof(d.frame_stats)); f0=d.frame_stats; t0=k; cmp0=memcmp_bytes; timed_frame=1;
+    int e=desk_redraw(&d);
+    double cost=frame_cost_ns(); timed_frame=0; vnow+=(uint64_t)cost;
+    assert(!e || caps!=3u);
+    return cost;
+}
+struct result {
+    double fps, frame_ms, ram_bytes, lfb_bytes, scene_px, engine_px, compare_bytes, proof_px, vblank_ms, input_max_ms;
+    uint64_t frames, vblanks, torn, torn_down, bands, flips, front_writes;
+};
+static void print(const char *name, const char *variant, const struct result *r)
+{
+    printf("TABLE %s %s frames_per_s=%.1f modeled_frame_ms=%.2f ram_copy_bytes_per_frame=%.0f lfb_bytes_per_frame=%.0f "
+           "scene_px_per_frame=%.0f engine_px_per_frame=%.0f compared_bytes_per_frame=%.0f proof_px_per_frame=%.0f "
+           "vblank_wait_ms_per_frame=%.2f input_to_frame_max_ms=%.1f torn_frames=%llu torn_downward=%llu banded_moves=%llu "
+           "flips=%llu front_writes=%llu\n",
+           name,variant,r->fps,r->frame_ms,r->ram_bytes,r->lfb_bytes,r->scene_px,r->engine_px,r->compare_bytes,
+           r->proof_px,r->vblank_ms,r->input_max_ms,(unsigned long long)r->torn,(unsigned long long)r->torn_down,
+           (unsigned long long)r->bands,(unsigned long long)r->flips,(unsigned long long)r->front_writes);
+}
+
+/* ---- 1/4. full-drag window movement ---- */
+/* flip: desk_accel_flip_mode (0 auto: flips when the measured engine row is
+ * within 10 % of a scan line; 1 always; -1 never). */
+static struct result drag(unsigned w, unsigned h, int lazy, int vblank, int checks, int banded, int flip)
+{
+    setup(1); desk_accel_lazy_disabled=!lazy; vblank_supported=vblank; desk_accel_band_disabled=!banded;
+    desk_accel_flip_mode=flip;
+    int win=window_new(10,20,w,h,8,DESK_TOPBAR+4,1);
+    torn_frames=tear_frames=torn_down=0; tear_count=0; tear_variant=lazy*4+vblank*2+banded;
+    idle(3000000000ull);   /* wallpaper and window caches reach video memory */
+    check("drag setup");
+    struct result r={0};
+    uint64_t begin=vnow, end=begin+3000000000ull, next_input=begin, pending=0, lag_max=0;
+    double busy=0, ram=0, lfb=0, scene=0, eng=0, cmp=0, proof=0, vbl=0; uint64_t frames=0, vblanks=k.vblanks;
+    int dx=8, dy=6; unsigned rnd=12345;
+    d.drag=win;
+    while (vnow<end) {
+        d.now_ns=vnow;
+        while (vnow>=next_input) {
+            struct desk_box f=d.clients[win].frame;
+            if (f.x+dx<0 || f.x+f.w+dx>(int)d.width) dx=-dx;
+            if (f.y+dy<DESK_TOPBAR || f.y+f.h+dy>(int)d.height-DESK_TASKBAR_H) dy=-dy;
+            desk_move(&d,win,f.x+dx,f.y+dy);
+            if (!pending) pending=next_input;
+            next_input+=10000000ull;
+        }
+        if (desk_frame_due(&d,vnow)) {
+            int down=d.copy_pending && d.copy_rect.dst_y>d.copy_rect.src_y;
+            tear_window=win; double c=timed(); tear_window=-1; busy+=c; frames++;
+            (void)tear_frame_end(down);
+            ram+=(double)d.frame_stats.copy_bytes; lfb+=(double)d.frame_stats.lfb_bytes; scene+=(double)d.frame_stats.scene_px;
+            eng+=(double)(k.engine_px-t0.engine_px); cmp+=(double)(memcmp_bytes-cmp0); proof+=(double)d.frame_stats.compare_px;
+            vbl+=(double)(k.vblank_ns-t0.vblank_ns);
+            if (pending) { uint64_t lag=vnow-pending; if (lag>lag_max) lag_max=lag; pending=0; }
+            if (checks && frames%checks==0) check("drag frame");
+            continue;
+        }
+        uint64_t wake=desk_frame_time(&d,vnow); if (wake>next_input) wake=next_input;
+        if (wake<=vnow) wake=vnow+1000000ull;
+        rnd=rnd*1103515245u+12345u;
+        vnow=wake+(uint64_t)((rnd>>16)%2000u)*1000ull;   /* scheduler lateness 0-2 ms */
+    }
+    if (getenv("DESKACCEL_DEBUG")) fprintf(stderr,"drag %ux%u lazy=%d frames=%llu span_ms=%llu damage=%u move=%u copy=%d\n",w,h,lazy,
+        (unsigned long long)frames,(unsigned long long)((vnow-begin)/1000000u),d.damage.count,d.move_damage.count,d.copy_pending);
+    while (d.damage.count || d.move_damage.count || d.copy_pending) {   /* the last motion's frame */
+        uint64_t due=desk_frame_time(&d,vnow); if (due>vnow) vnow=due;
+        d.now_ns=vnow; (void)timed();
+    }
+    check("drag end");
+    /* The button release (input.c) ends the drag and repaints the window. */
+    d.drag=-1; desk_damage_add(&d.damage,desk_outer(&d.clients[win]),d.width,d.height);
+    idle(2000000000ull);   /* the drag ended: idle turns recompose the stale rows */
+    struct desk_box b[64]; assert(!desk_accel_stale_boxes(&d,b,64));
+    assert(!display_row && !d.flip_front);   /* round 3: page 0 shown again after the moves */
+    check("drag settled");
+    r.flips=k.flips; r.front_writes=front_writes;
+    assert(!front_writes);
+    double s=(double)(vnow-begin)/1e9;
+    (void)s;
+    r.frames=frames; r.fps=frames/3.0; r.frame_ms=frames ? busy/1e6/frames : 0;
+    r.ram_bytes=frames ? ram/frames : 0; r.lfb_bytes=frames ? lfb/frames : 0; r.scene_px=frames ? scene/frames : 0;
+    r.engine_px=frames ? eng/frames : 0; r.compare_bytes=frames ? cmp/frames : 0; r.proof_px=frames ? proof/frames : 0;
+    r.vblank_ms=frames ? vbl/1e6/frames : 0; r.input_max_ms=lag_max/1e6; r.vblanks=k.vblanks-vblanks;
+    r.torn=torn_frames; r.torn_down=torn_down;
+    struct desk_accel_stats st; desk_accel_stats(&d,&st); r.bands=st.band_moves;
+    if (banded && lazy && vblank && !r.flips) assert(st.band_moves>0 && !st.band_nofit);
+    if (lazy) assert(st.lazy_moves>0 && r.ram_bytes==0.0);
+    else assert(r.ram_bytes>(double)w*h);
+    if (vblank && lazy) assert((st.vblank_waits>0 || st.flips>0) && st.refresh_ns>16000000ull && st.refresh_ns<17400000ull);
+    assert(st.flips==r.flips && !st.flip_errors);
+    char line[512]; int n=desk_accel_record_line(&d,line,sizeof(line)); assert(n>0 && (size_t)n<400);
+    if (lazy && vblank) printf("RECORD %s",line);
+    teardown(); desk_accel_lazy_disabled=0; vblank_supported=1; desk_accel_band_disabled=0; desk_accel_flip_mode=0;
+    return r;
+}
+
+/* ---- 2. wallpaper exposure (minimise a photo window) ---- */
+extern int desk_span_match_disabled;   /* compositor.c, round 2 */
+static struct result exposure(int spans)
+{
+    setup(1); desk_span_match_disabled=!spans;
+    int win=window_new(10,20,800,600,100,DESK_TOPBAR+20,1);
+    idle(3000000000ull); check("exposure setup");
+    assert(d.vram[0].kind==DESK_VRAM_BACKGROUND && d.vram[0].valid);
+    desk_minimize(&d,win);
+    struct result r={0}; double busy=0; uint64_t rows0=d.stats.cache_rows;
+    for (uint64_t until=vnow+400000000ull;vnow<until;) {
+        d.now_ns=vnow; desk_animation_tick(&d);
+        if (desk_frame_due(&d,vnow)) { busy+=timed(); r.frames++; r.lfb_bytes+=(double)d.frame_stats.lfb_bytes; r.scene_px+=(double)d.frame_stats.scene_px; r.engine_px+=(double)(k.engine_px-t0.engine_px); }
+        else vnow+=1000000ull;
+    }
+    idle(500000000ull); check("exposure end");
+    r.frame_ms=busy/1e6; r.input_max_ms=(double)(d.stats.cache_rows-rows0);   /* rows served from the off-screen wallpaper */
+    teardown(); desk_span_match_disabled=0;
+    return r;
+}
+
+/* ---- 3. Files thumbnails ---- */
+static struct result thumbnails(void)
+{
+    setup(1);
+    int win=window_new(10,20,760,520,120,DESK_TOPBAR+30,0);
+    idle(2000000000ull); check("thumbnails setup");
+    struct result r={0}; double busy=0;
+    uint32_t *p=(uint32_t *)d.clients[win].pixels, thumb[96*72];
+    for (unsigned t=0;t<24;t++) {
+        unsigned col=t%6, row=t/6, x=16+col*120, y=40+row*110;
+        photo(thumb,96,72,t*11u);
+        for (unsigned j=0;j<72;j++) memcpy(p+(y+j)*760+x,thumb+j*96,96*4);
+        client_damage(win,(struct desk_box){(int)x,(int)y,96,72});
+        for (uint64_t until=vnow+40000000ull;vnow<until;) {
+            d.now_ns=vnow;
+            if (desk_frame_due(&d,vnow)) { busy+=timed(); r.frames++; r.lfb_bytes+=(double)d.frame_stats.lfb_bytes; r.scene_px+=(double)d.frame_stats.scene_px; r.engine_px+=(double)(k.engine_px-t0.engine_px); }
+            else vnow+=1000000ull;
+        }
+    }
+    check("thumbnails end");
+    r.frame_ms=r.frames ? busy/1e6/r.frames : 0; r.lfb_bytes/=r.frames; r.scene_px/=r.frames; r.engine_px/=r.frames;
+    teardown();
+    return r;
+}
+
+/* Round 2: DESK_SCROLL, the ScrollWindowEx hint (dest rectangle in surface
+ * coordinates; its pixels came from dest - (dx, dy)). */
+static void client_scroll(int i, struct desk_box b, int dx, int dy)
+{
+    struct ciuki_message m; desk_message(&m,DESK_SCROLL,4+DESK_SCROLL_BYTES); m.sender_pid=d.clients[i].pid;
+    desk_put32(m.data+4,(uint32_t)b.x); desk_put32(m.data+8,(uint32_t)b.y);
+    desk_put32(m.data+12,(uint32_t)b.w); desk_put32(m.data+16,(uint32_t)b.h);
+    desk_put32(m.data+20,(uint32_t)dx); desk_put32(m.data+24,(uint32_t)dy);
+    desk_receive(&d,i,&m);
+    assert(d.clients[i].window);   /* a refused packet drops the client */
+}
+/* ---- 3. scrolling (16 rows a frame), right after a drag (stale rows) ---- */
+static struct result scrolling(int after_drag, int hinted)
+{
+    setup(1);
+    int win=window_new(10,20,800,600,100,DESK_TOPBAR+20,1);
+    idle(3000000000ull);
+    if (after_drag) { d.drag=win; for (int s=1;s<=10;s++) { desk_move(&d,win,100+s*4,DESK_TOPBAR+20+s*2); (void)timed(); } d.drag=-1; }
+    struct result r={0}; double busy=0, cmp=0, proof=0; unsigned accelerated=0;
+    uint32_t *p=(uint32_t *)d.clients[win].pixels, fresh[800*16];
+    for (unsigned f=0;f<40;f++) {
+        memmove(p,p+16*800,(size_t)(600-16)*800*4);
+        photo(fresh,800,16,1000u+f); memcpy(p+(600-16)*800,fresh,sizeof(fresh));
+        if (hinted) { client_scroll(win,(struct desk_box){0,0,800,584},0,-16); client_damage(win,(struct desk_box){0,584,800,16}); }
+        else client_damage(win,(struct desk_box){0,0,800,600});
+        uint64_t copies=d.stats.accel_copies;
+        busy+=timed(); r.frames++;
+        if (d.stats.accel_copies>copies) accelerated++;
+        r.lfb_bytes+=(double)d.frame_stats.lfb_bytes; r.scene_px+=(double)d.frame_stats.scene_px;
+        r.engine_px+=(double)(k.engine_px-t0.engine_px); cmp+=(double)(memcmp_bytes-cmp0); proof+=(double)d.frame_stats.compare_px;
+        vnow+=REFRESH_NS;
+        if (f%10==9) check("scroll");
+    }
+    r.frame_ms=busy/1e6/r.frames; r.lfb_bytes/=r.frames; r.scene_px/=r.frames; r.engine_px/=r.frames;
+    r.compare_bytes=cmp/r.frames; r.proof_px=proof/r.frames; r.vblank_ms=accelerated;
+    if (getenv("DESKACCEL_DEBUG")) fprintf(stderr,"scroll after_drag=%d accelerated=%u\n",after_drag,accelerated);
+    assert(accelerated>=38);   /* after a drag: at most the first frame is composed in software */
+    if (hinted) assert(d.stats.scroll_hinted>=38);
+    teardown();
+    return r;
+}
+/* Round 2: hints that do not describe the surface cost time, never pixels.
+ * 1. A wrong translation: every row fails its proof and is composed.
+ * 2. Damage still pending when the scroll arrives (the client painted, then
+ *    scrolled before the desktop composed): the rows that carry the painted
+ *    pixels fail the proof, the rest are copied.
+ * 3. Two scrolls of the same rectangle before a frame add up.
+ * 4. Refused packets: a source outside the surface, a zero translation. */
+static void scroll_hints(void)
+{
+    setup(1);
+    int win=window_new(10,20,640,400,120,DESK_TOPBAR+40,1);
+    idle(3000000000ull); check("hints setup");
+    uint32_t *p=(uint32_t *)d.clients[win].pixels;
+    uint64_t hinted=d.stats.scroll_hinted, copies;
+    /* 1 */
+    memmove(p,p+8*640,(size_t)(400-8)*640*4); photo(p+(400-8)*640,640,8,77);
+    client_scroll(win,(struct desk_box){0,0,640,376},0,-24);   /* claims 24, moved 8 */
+    client_damage(win,(struct desk_box){0,376,640,16});
+    client_damage(win,(struct desk_box){0,392,640,8});
+    copies=d.stats.accel_copies; idle(50000000ull); check("wrong hint");
+    assert(d.stats.scroll_hinted==hinted);
+    /* 2 */
+    for (unsigned y=100;y<140;y++) for (unsigned x=50;x<300;x++) p[y*640+x]=0xff00ffu;
+    client_damage(win,(struct desk_box){50,100,250,40});
+    memmove(p+12*640,p,(size_t)(400-12)*640*4); photo(p,640,12,78);
+    client_scroll(win,(struct desk_box){0,12,640,388},0,12);
+    client_damage(win,(struct desk_box){0,0,640,12});
+    copies=d.stats.accel_copies; idle(50000000ull); check("hint over pending damage");
+    assert(d.stats.scroll_hinted==hinted+1 && d.stats.accel_copies>copies);
+    /* 3 */
+    for (int k=0;k<2;k++) {
+        memmove(p,p+10*640,(size_t)(400-10)*640*4); photo(p+(400-10)*640,640,10,79u+(unsigned)k);
+        client_scroll(win,(struct desk_box){0,0,640,390},0,-10);
+        client_damage(win,(struct desk_box){0,390,640,10});
+    }
+    assert(d.clients[win].scroll_hint==1 && d.clients[win].scroll_dy==-20);
+    idle(50000000ull); check("combined hints");
+    assert(d.stats.scroll_hinted==hinted+2);
+    /* 4: refused (the protocol drops the connection for a malformed packet) */
+    struct desk_packet q; struct ciuki_message m; struct ciuki_surface_info info=d.clients[win].info;
+    desk_message(&m,DESK_SCROLL,4+DESK_SCROLL_BYTES);
+    desk_put32(m.data+4,0); desk_put32(m.data+8,0); desk_put32(m.data+12,640); desk_put32(m.data+16,390);
+    desk_put32(m.data+20,0); desk_put32(m.data+24,(uint32_t)-10);
+    assert(desk_parse(&m,1,&info,&q) && q.scroll_dy==-10 && q.height==390);
+    desk_put32(m.data+24,(uint32_t)-11); assert(!desk_parse(&m,1,&info,&q));   /* source rows 11..400 */
+    desk_put32(m.data+24,0); assert(!desk_parse(&m,1,&info,&q));               /* no translation */
+    desk_put32(m.data+24,(uint32_t)-10); m.length=4+DESK_SCROLL_BYTES-4; assert(!desk_parse(&m,1,&info,&q));
+    teardown();
+    puts("PASS fx-deskaccel scroll hints: wrong translation composed, pending damage composed, combined hints, refused packets");
+}
+
+/* ---- 5. fallbacks ---- */
+static void fallback_software(void)
+{
+    setup(0);   /* VESA without an engine */
+    int win=window_new(10,20,640,480,40,DESK_TOPBAR+10,1);
+    idle(500000000ull); check("software setup");
+    for (int s=1;s<=12;s++) { desk_move(&d,win,40+s*8,DESK_TOPBAR+10+s*6); (void)timed(); check("software move"); }
+    struct desk_accel_stats st; desk_accel_stats(&d,&st);
+    assert(desk_accel_select(&d)==&desk_accel_software && !st.lazy_moves && !st.vblank_waits);
+    teardown();
+    puts("PASS fx-deskaccel fallback: no engine selects the software backend; moves keep the RAM copy; frames equal the oracle");
+}
+static void fallback_quarantine(void)
+{
+    setup(1);
+    int win=window_new(10,20,640,480,40,DESK_TOPBAR+10,1);
+    idle(3000000000ull); check("quarantine setup");
+    d.drag=win;
+    for (int s=1;s<=6;s++) { desk_move(&d,win,40+s*8,DESK_TOPBAR+10+s*6); (void)timed(); }
+    struct desk_box b[64]; assert(desk_accel_stale_boxes(&d,b,64));   /* lazy RAM while the engine works */
+    fail_copy_at=copy_count+1;   /* the engine faults on the next copy: caps 0 (quarantine) */
+    desk_move(&d,win,40+7*8,DESK_TOPBAR+10+7*6); (void)timed();
+    for (int s=8;s<=12;s++) { desk_move(&d,win,40+s*8,DESK_TOPBAR+10+s*6); (void)timed(); }
+    d.drag=-1;
+    for (unsigned n=0;n<4;n++) { vnow+=REFRESH_NS; if (desk_frame_due(&d,vnow)) (void)timed(); }
+    assert(desk_accel_select(&d)==&desk_accel_software && !desk_accel_stale_boxes(&d,b,64));
+    check("quarantine recovered");
+    teardown();
+    puts("PASS fx-deskaccel fallback: an engine fault mid-drag recomposes the stale rows, later frames are software and equal the oracle");
+}
+static void fallback_vblank(void)
+{
+    setup(1); vblank_supported=0; flip_supported=0;   /* a driver with neither DDX entry */
+    int win=window_new(10,20,640,480,40,DESK_TOPBAR+10,1);
+    idle(3000000000ull);
+    for (int s=1;s<=6;s++) { desk_move(&d,win,40+s*8,DESK_TOPBAR+10+s*6); (void)timed(); }
+    struct desk_accel_stats st; desk_accel_stats(&d,&st);
+    assert(!st.vblank_waits && k.vblanks==0);
+    char line[400]; assert(desk_accel_record_line(&d,line,sizeof(line))>0 && strstr(line,"vbl=off"));
+    check("vblank refused");
+    teardown(); vblank_supported=1;
+    puts("PASS fx-deskaccel fallback: a driver without a retrace wait (-EOPNOTSUPP) is never asked again; moves stay accelerated");
+}
+/* Round 3: page flipping falls back without losing a frame.
+ * 1. A driver without CIUKI_ACCEL_FLIP (-EOPNOTSUPP): asked once, then the
+ *    banded copy (retrace wait); frames equal the oracle.
+ * 2. An engine fault while page 1 is shown: the driver shows row 0
+ *    (owner.c fault), the desktop repaints it in software.
+ * 3. The off-screen rows change hands (3D) while page 1 is shown: the
+ *    kernel showed row 0 first; the desktop repaints it, later moves flip
+ *    from a new page 1.
+ * 4. The idle return to page 0 when the moves stop. */
+static void fallback_flip(void)
+{
+    setup(1); flip_supported=0; desk_accel_flip_mode=1;
+    int win=window_new(10,20,640,480,40,DESK_TOPBAR+10,1);
+    idle(3000000000ull); d.drag=win;
+    for (int s=1;s<=8;s++) { desk_move(&d,win,40+s*8,DESK_TOPBAR+10+s*6); (void)timed(); }
+    struct desk_accel_stats st; desk_accel_stats(&d,&st);
+    assert(!k.flips && !st.flips && st.band_moves>0 && !display_row);
+    check("flip refused");
+    char line[512]; assert(desk_accel_record_line(&d,line,sizeof(line))>0 && strstr(line,"flips=0") && strstr(line,"ferr=0"));
+    teardown();
+    /* 2 */
+    setup(1); desk_accel_flip_mode=1;
+    win=window_new(10,20,640,480,40,DESK_TOPBAR+10,1);
+    idle(3000000000ull); d.drag=win;
+    int s=1;
+    for (;s<=9 && !display_row;s++) { desk_move(&d,win,40+s*8,DESK_TOPBAR+10+s*6); (void)timed(); check("flip move"); }
+    assert(display_row && d.flip_front && !front_writes);
+    fail_copy_at=copy_count+1;
+    desk_move(&d,win,40+s*8,DESK_TOPBAR+10+s*6); (void)timed();
+    assert(!display_row && !d.flip_front);
+    d.drag=-1;
+    for (unsigned n=0;n<4;n++) { vnow+=REFRESH_NS; if (desk_frame_due(&d,vnow)) (void)timed(); }
+    check("fault on page 1");
+    teardown();
+    /* 3 */
+    setup(1); desk_accel_flip_mode=1;
+    win=window_new(10,20,640,480,40,DESK_TOPBAR+10,1);
+    idle(3000000000ull); d.drag=win;
+    for (s=1;s<=9 && !display_row;s++) { desk_move(&d,win,40+s*8,DESK_TOPBAR+10+s*6); (void)timed(); }
+    assert(display_row);
+    cache_epoch++; display_row=0;   /* fbdev_render3d_enter: scanout_home_locked, then the rows change hands */
+    for (int t=0;t<240*1024;t++) video[768*1024+t]=0x00cc00;
+    for (int t=0;t<6;t++) { desk_move(&d,win,40+(s+t)*8,DESK_TOPBAR+10+(s+t)*6); (void)timed(); check("rows taken"); }
+    uint64_t flips=k.flips;
+    assert(flips>0 && !front_writes);
+    /* 4 */
+    d.drag=-1; desk_damage_add(&d.damage,desk_outer(&d.clients[win]),d.width,d.height);
+    idle(1000000000ull);
+    assert(!display_row && !d.flip_front);
+    check("landed");
+    idle(4000000000ull);
+    assert(!d.flip_page);   /* released after idle seconds */
+    teardown();
+    puts("PASS fx-deskaccel fallback: no flip entry (bands), a fault or a 3D takeover while page 1 is shown (row 0 repainted), idle return to page 0 and page release");
+}
+
+/* ---- EXA model and off-screen manager units ---- */
+static void exa_model(void)
+{
+    enum { W=64, H=48 };
+    static uint32_t a[W*H], ref[W*H];
+    struct desk_accel_surface s={a,W,W,H,0,0,0,0};
+    const struct desk_accel_backend *e=&desk_accel_software;
+    for (unsigned i=0;i<W*H;i++) a[i]=ref[i]=i*2654435761u&0xffffffu;
+    /* Overlapping copies in all four directions equal memmove of rows. */
+    static const int moves[][4]={{3,4,9,13},{9,13,3,4},{10,2,2,9},{2,9,10,2}};
+    for (unsigned m=0;m<4;m++) {
+        int sx=moves[m][0],sy=moves[m][1],dx=moves[m][2],dy=moves[m][3],w=40,h=30;
+        assert(!e->prepare_copy(&s,dx>sx ? -1 : 1,dy>sy ? -1 : 1)); e->copy(&s,sx,sy,dx,dy,w,h); assert(!e->done_copy(&s));
+        uint32_t tmp[W*H]; memcpy(tmp,ref,sizeof(tmp));
+        for (int y=0;y<h;y++) memcpy(ref+(dy+y)*W+dx,tmp+(sy+y)*W+sx,(size_t)w*4);
+        assert(!memcmp(a,ref,sizeof(a)));
+    }
+    assert(!e->prepare_solid(&s,0x123456)); e->solid(&s,5,6,25,16); assert(!e->done_solid(&s));
+    for (int y=6;y<16;y++) for (int x=5;x<25;x++) ref[y*W+x]=0x123456;
+    assert(!memcmp(a,ref,sizeof(a)));
+    e->solid(&s,60,40,70,50); assert(e->done_solid(&s)==-EINVAL);   /* outside: latched, nothing written */
+    assert(!memcmp(a,ref,sizeof(a)));
+    uint32_t up[8*3], down[8*3]; for (unsigned i=0;i<24;i++) up[i]=0xa00000u+i;
+    assert(!e->upload(&s,7,9,8,3,up,8) && !e->download(&s,7,9,8,3,down,8) && !memcmp(up,down,sizeof(up)));
+    assert(e->upload(&s,60,9,8,3,up,8)==-EINVAL);
+    puts("PASS fx-deskaccel EXA model: PrepareCopy/Copy in four overlap directions, PrepareSolid/Solid with an error latch, Upload/Download");
+}
+static void offscreen_manager(void)
+{
+    setup(1);
+    d.vram_first=768; d.vram_end=2048;   /* 1280 rows */
+    desk_accel_offscreen_reset(&d);
+    uint32_t bg=desk_accel_place(&d,0,768,0);
+    assert(bg!=UINT32_MAX && bg>=768 && bg+768<=2048);
+    d.vram[0].kind=DESK_VRAM_BACKGROUND;
+    uint32_t w1=desk_accel_place(&d,1,300,0); assert(w1!=UINT32_MAX); d.vram[1].kind=DESK_VRAM_WINDOW;
+    assert(w1+300<=bg || w1>=bg+768);
+    assert(desk_accel_place(&d,1,300,1)==w1);   /* kept */
+    /* 1280-768-300 = 212 rows left: a 400-row window evicts the removable one (EXA's cost rule). */
+    uint32_t w2=desk_accel_place(&d,2,400,0); assert(w2!=UINT32_MAX); d.vram[2].kind=DESK_VRAM_WINDOW;
+    struct desk_accel_stats st; desk_accel_stats(&d,&st);
+    assert(st.areas_evicted==1 && d.vram[1].kind==DESK_VRAM_NONE);
+    assert(desk_accel_place(&d,1,600,0)==UINT32_MAX);   /* the locked wallpaper is never kicked out */
+    desk_accel_stats(&d,&st); assert(st.place_failures==1);
+    d.vram[2].kind=DESK_VRAM_NONE;   /* the compositor dropped it: its area returns on the next placement */
+    assert(desk_accel_place(&d,1,500,0)!=UINT32_MAX);
+    d.vram_epoch++; desk_accel_offscreen_reset(&d);   /* a new epoch starts an empty manager */
+    assert(desk_accel_place(&d,1,1280,0)!=UINT32_MAX);
+    memset(d.vram,0,sizeof(d.vram));
+    teardown();
+    puts("PASS fx-deskaccel EXA off-screen manager: locked wallpaper, removable windows, cost eviction, returned areas, epoch reset");
+}
+
+/* Round 2: three window cache slots beside the wallpaper. Four windows of
+ * 300x150 on the T23 layout (1,280 engine rows: 768 wallpaper + 512 free):
+ * the three front-most are cached, the fourth is not (no slot left). */
+static void cache_slots(void)
+{
+    setup(1);
+    int w[4];
+    for (int i=0;i<4;i++) w[i]=window_new(30+i,60+i,300,150,40+i*60,40+i*130,1);
+    idle(4000000000ull);
+    assert(d.vram[0].kind==DESK_VRAM_BACKGROUND && d.vram[0].valid);
+    unsigned cached=0, back=0;
+    for (int s=1;s<DESK_VRAM_ENTRIES;s++)
+        if (d.vram[s].kind==DESK_VRAM_WINDOW && d.vram[s].valid) { cached++; if (d.vram[s].client==w[0]) back=1; }
+    assert(DESK_VRAM_ENTRIES-1==3 && cached==3 && !back);
+    /* Raising the back window gives it a slot at the next placement review. */
+    desk_focus(&d,w[0]); idle(2000000000ull);
+    cached=back=0;
+    for (int s=1;s<DESK_VRAM_ENTRIES;s++)
+        if (d.vram[s].kind==DESK_VRAM_WINDOW && d.vram[s].valid) { cached++; if (d.vram[s].client==w[0]) back=1; }
+    assert(cached==3 && back);
+    check("cache slots");
+    teardown();
+    puts("PASS fx-deskaccel cache slots: wallpaper plus three window caches in the EXA off-screen area");
+}
+
+int main(void)
+{
+    setvbuf(stdout,NULL,_IONBF,0);
+    video=calloc((size_t)1024*2048,4); assert(video);
+    model=(struct desk_accel_surface){video,1024,1024,2048,0,0,0,0};
+    exa_model();
+    offscreen_manager();
+    cache_slots();
+    fallback_software();
+    fallback_quarantine();
+    fallback_vblank();
+    fallback_flip();
+    static const struct { unsigned w, h; const char *name; } sizes[]={{800,600,"drag-image-800x600"},{1000,640,"drag-image-1000x640"}};
+    for (unsigned i=0;i<2;i++) {
+        struct result before=drag(sizes[i].w,sizes[i].h,0,0,i ? 0 : 25,0,-1);
+        struct result after=drag(sizes[i].w,sizes[i].h,1,1,i ? 0 : 25,1,0);
+        struct result unbanded=drag(sizes[i].w,sizes[i].h,1,1,0,0,-1);
+        struct result novbl=drag(sizes[i].w,sizes[i].h,1,0,0,1,-1);
+        /* Round 3: page flipping forced at the T23-model rate. */
+        struct result flipped=drag(sizes[i].w,sizes[i].h,1,1,i ? 0 : 25,1,1);
+        print(sizes[i].name,"before",&before); print(sizes[i].name,"after",&after);
+        print(sizes[i].name,"after-round1-unbanded",&unbanded); print(sizes[i].name,"after-no-vblank",&novbl);
+        print(sizes[i].name,"after-round3-flip",&flipped);
+        assert(after.frame_ms<before.frame_ms && after.ram_bytes==0.0);
+        /* Round 2: with vertical blank and banded downward moves no refresh
+         * shows the dragged window half old, half new (the beam model).
+         * Round 3: at 10 ns/pixel the engine outruns the beam: the
+         * automatic mode flips only until the first timed move (the probe,
+         * one flip frame, the return to page 0), then bands; forced flips
+         * also tear nothing. */
+        assert(!after.torn && after.bands>0 && after.flips<=4);
+        assert(!flipped.torn && flipped.flips>0 && !flipped.front_writes);
+        if (i==1) {
+            for (unsigned s=0;s<2;s++) {
+                engine_ns_px=s ? 20.0 : 5.0;
+                struct result b2=drag(sizes[i].w,sizes[i].h,0,0,0,0,-1), a2=drag(sizes[i].w,sizes[i].h,1,1,s ? 25 : 0,1,0);
+                struct result band2=drag(sizes[i].w,sizes[i].h,1,1,0,1,-1);
+                char variant[64];
+                snprintf(variant,sizeof(variant),"before-engine-%gns",engine_ns_px); print(sizes[i].name,variant,&b2);
+                snprintf(variant,sizeof(variant),"after-bands-only-engine-%gns",engine_ns_px); print(sizes[i].name,variant,&band2);
+                snprintf(variant,sizeof(variant),"after-engine-%gns",engine_ns_px); print(sizes[i].name,variant,&a2);
+                /* Round 3: slower than the beam (20 ns/pixel x 1000 pixels
+                 * against 20.7 us lines) the automatic mode flips pages and
+                 * no refresh tears; faster, it keeps the bands. */
+                if (s) assert(a2.flips>0 && !a2.torn && !a2.front_writes && band2.torn>0);
+                else assert(a2.flips<=4 && !a2.torn);
+            }
+            engine_ns_px=10.0;
+        }
+    }
+    puts("PASS fx-deskaccel drags: no RAM window copy per frame, scanout equals the oracle, stale rows settle when idle");
+    struct result eb=exposure(0), ea=exposure(1);
+    printf("TABLE wallpaper-exposure-minimise-800x600 whole-rows frames=%llu cost_ms=%.2f lfb_bytes=%.0f scene_px=%.0f engine_px=%.0f cache_rows=%.0f\n",
+           (unsigned long long)eb.frames,eb.frame_ms,eb.lfb_bytes,eb.scene_px,eb.engine_px,eb.input_max_ms);
+    printf("TABLE wallpaper-exposure-minimise-800x600 spans frames=%llu cost_ms=%.2f lfb_bytes=%.0f scene_px=%.0f engine_px=%.0f cache_rows=%.0f\n",
+           (unsigned long long)ea.frames,ea.frame_ms,ea.lfb_bytes,ea.scene_px,ea.engine_px,ea.input_max_ms);
+    /* Round 2: the outline's rows are served by spans of the off-screen
+     * wallpaper instead of being uploaded whole. */
+    assert(ea.input_max_ms>eb.input_max_ms && ea.lfb_bytes<eb.lfb_bytes/2 && ea.frame_ms<eb.frame_ms);
+    struct result th=thumbnails();
+    printf("TABLE files-thumbnails-24x96x72 frames=%llu modeled_frame_ms=%.2f lfb_bytes_per_frame=%.0f scene_px_per_frame=%.0f engine_px_per_frame=%.0f\n",
+           (unsigned long long)th.frames,th.frame_ms,th.lfb_bytes,th.scene_px,th.engine_px);
+    struct result sc=scrolling(0,0), sd=scrolling(1,0), hc=scrolling(0,1), hd=scrolling(1,1);
+    static const char *names[4]={"idle-before","right-after-drag","hinted-idle-before","hinted-right-after-drag"};
+    const struct result *rs[4]={&sc,&sd,&hc,&hd};
+    for (unsigned i=0;i<4;i++)
+        printf("TABLE scroll-800x600-16rows %s frames=%llu modeled_frame_ms=%.2f lfb_bytes=%.0f scene_px=%.0f engine_px=%.0f compared_bytes=%.0f proof_px=%.0f engine_scroll_frames=%.0f\n",
+               names[i],(unsigned long long)rs[i]->frames,rs[i]->frame_ms,rs[i]->lfb_bytes,rs[i]->scene_px,rs[i]->engine_px,
+               rs[i]->compare_bytes,rs[i]->proof_px,rs[i]->vblank_ms);
+    /* Round 2: the hint removes the translation search and the per-pixel proof. */
+    assert(hc.frame_ms<sc.frame_ms*0.8 && hd.frame_ms<sd.frame_ms*0.8 && hc.proof_px<sc.proof_px/10);
+    scroll_hints();
+    printf("oracle checks=%u\n",oracle_checks);
+    puts("PASS fx-deskaccel measurements: drags, wallpaper exposure, Files thumbnails, scrolling");
+    free(video);
+    return 0;
+}

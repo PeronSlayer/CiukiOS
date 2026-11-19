@@ -642,37 +642,71 @@ from its 32 px artwork; the Vista desktop list view draws its labels as
 ([`LVS_EX_TRANSPARENTSHADOWTEXT`](https://learn.microsoft.com/en-us/windows/win32/controls/extended-list-view-styles)),
 the model of the halo above.
 
-## About CiukiOS credits (f2-97)
+## About CiukiOS (fx-aboutui, 2026-11-18; the credits list is f2-97)
 
-The Credits tab of the About window (`apps/desktop/shell.c`, `credits_page`) is a
-scrollable page, replacing the former nine-line text:
+One window, `apps/desktop/about_ui.inc` (included by `shell.c`), in the CiukiOS design language
+([section 16](design/ciukios-design-language.md)), for the whole system and for every program, as in Windows 98
+(`ShellAbout`). Start > About CiukiOS, Help > About CiukiOS and the About topic of CiukiOS Help open it as CiukiOS's
+own About; every program's own About entry opens the same window in program mode (below). A second request retargets
+and raises the same window (`desk_about_program`, `DESK_LAUNCH` title `about`, `client.c`).
 
-- **Header (fixed).** The approved Ciuki portrait, unchanged, area-sampled to 56 px in a
-  sunken frame; `CiukiOS` in the large face; the tagline `Classic computing, one woof at a
-  time.`; `Dedicated to Ciuki.  Version <human version>` (the version string of
-  `config/version.json`, which the kernel reports through `uname`, rendered as `1.0.0 Beta 1`).
-  General shows the human name and full `+build.<build id>.g<short commit>` details.
-- **List (scrolling).** One line per component with three columns: name, version or pin,
-  licence. Seven groups in this order: System, DOS, Windows compatibility, Network and
-  browser, Media, Tools, Icons; group names are bold in the theme's selection colour. The
-  rows come from `apps/desktop/credits.inc`, which mirrors [`docs/credits.md`](credits.md);
-  `tests/host/test_credits.py` fails when the two differ or when a version, licence or
-  notice path drifts from the pins in `config/`, `third_party/*/UPSTREAM.json` and the notice
-  files.
-- **Scrolling.** Up, Down, Page Up, Page Down, Home and End; the mouse wheel (three rows
-  per notch, as the toolkit's list views); a click in the thin scroll bar jumps to that
-  position. Leaving the tab resets the scroll. Left, Right and Tab still change tab, Esc and
-  Enter close the window.
-- **Licences.** The `Licences` button (or the L key) asks the desktop to start Files on
-  `/system/licenses`, the folder of the notices installed in the image.
-- **Tests.** `tests/host/desktop/test_about.py` renders the page with the production
-  compositor (modes `about-credits`, `-end`, `-pgdn`, `-wheel` of `compositor_capture.c`,
-  driven through `desk_input` key and wheel events) and pins the four frames by SHA-256; it
-  also checks that the identity header does not move while the list scrolls. The portrait and
-  the Tango icons are not touched.
+- **General.** A Ciuki Blue band (the title gradient) with the approved portrait box-filtered to 72 px
+  from the exact 256 x 256 asset, `CiukiOS` in the large face, the tagline `Classic computing, one woof at
+  a time.` and `Version 1.0.0 Beta 1 (build 5768)`: the version as users read it (the build manifest's
+  `version_display`, from `config/version.json` through `version_name.h`) and the build number (the commit count
+  of the built source, `scripts/build_kernel.py` `build_number()`, call 76 `build_number`; the line is `Version ...`
+  alone when it is 0); the dedication to Ciuki; and the group "Your computer": processor, memory (`511 MB RAM,
+  402 MB free`), display adapter, screen mode, sound, network, free space of C: and up time, in KB/MB/GB. No build
+  hash, path or licence text appears on this page (the hash is in Copy and System Information).
+- **Program mode (Windows 98 ShellAbout).** Every program's About calls `du_about(ui, name, text)` (libdeskui; the
+  program's own box is the fallback when there is no desktop): `DESK_LAUNCH` `about` with the argument
+  `name[\ntext]` (`about_facts.h` `about_app_parse`: name 1-63 bytes, text up to two lines, no control bytes,
+  160 bytes in all). A Win32 program's `ShellAboutA/W` sends `ciukiabout:<name>[\ntext]` over its v3 connection (not `about:`, which is NetSurf's URL)
+  (`sdk/win32/user32`, `client.c`). The window is titled `About <name>`; the header shows the requesting window's own
+  icon (its DESK_V3_WINDOW_ICON when it has one, else its program's icon) and the program's name and text;
+  under the band the page names the system it runs on (`CiukiOS - Version ...` and the tagline); the summary,
+  Credits, Licences, System Information, Copy and OK are the same. Copy then starts with the program's name.
+  Like Windows' ShellAbout it is **modal to the asking window**: the window is owned by it (the owner is disabled,
+  a click on it flashes the About window, the About window is centred on it and closes with it); a Win32 `hIcon`
+  is sent first (`DESK_V3_WINDOW_ICON`, size `32 | DESK_V3_ICON_ABOUT`; with `hWnd` NULL the request carries it as one
+  attached 32 x 32 surface) and shown in the header instead of the window's icon. `ShellAboutA/W` returns when the user
+  closes the About window, as on Windows: the desktop sends `DESK_V3_ABOUT_CLOSED` (119) after the request's reply and
+  user32 keeps the thread's message loop running, owner disabled, until then (see
+  `docs/validation/2026-11-19-aboutui-shellabout.md`).
+- **Where the summary comes from** (`apps/desktop/about_facts.h`, collector `about_read` in `desktop.c`, read
+  once when the window opens; memory and up time follow every refresh): the call 76 device inventory (CPU
+  brand string; for CPUs older than the brand string the Intel Brand ID, family, model and cache sizes or the AMD
+  family and model name the processor, from Intel AP-485 tables 3-3 and 5-1 and AMD 20734 table 3, the Cyrix, IDT/VIA and Am486 signatures from the vendors' own documents, see
+  `docs/validation/2026-11-19-aboutui-cpuid.md`; sound and network records), the call 71 display query (adapter
+  name from the PCI id through `/system/hwids/pci-ids.json`, as Control Panel does, else the VBE product), call 70
+  (memory and up time) and `MEDIA_GET_SPACE` of drive C: (a cached count). A device that is not there reads "Not
+  detected".
+- **Credits** and **Licences.** The rows of `credits.inc` (`docs/credits.md` is their authority; `test_credits.py`
+  keeps both, the pins and the notice files in step and refuses internal tags such as directive ids or
+  "(integrating)" in a name or version), grouped, with the component and its version on Credits and its licence on
+  Licences. Licences also carries the notice that the Ciuki portrait is a separate project asset, and the
+  Licence files button (L) starts Files on `/system/licenses`, the folder of the notices installed in the image.
+- **Buttons.** System Information... (S) starts the detailed hardware report (`/Programs/sysinfo`, the
+  Windows 98 System Properties / MSInfo split); Copy (C) puts an English support report on the clipboard
+  (product, build number and identifier, processor with family/model/stepping, CPUID signature and brand index,
+  cache sizes, memory, display, sound, network, C:, up time); OK closes.
+- **Keyboard.** Tab and Shift+Tab walk tab strip, System Information, Copy, Licence files (Licences page only)
+  and OK; the focused button is the default button, else OK. Left and Right change page while the tab strip has
+  the focus; Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+Page Up/Down change page from anywhere. On Credits and Licences:
+  Up, Down, Page Up, Page Down, Home, End, the wheel (`desk_shell_wheel`, three rows per notch) and a click in
+  the scroll bar. Esc closes; Enter presses the focused button (OK when the tab strip has the focus).
+- **Layout.** Derived from the font metrics and the translated labels (the window height follows the line
+  height); inside the work area at 640x480 to 1024x768 (the window is placed within it); Ciuki Blue, Platinum,
+  the classic schemes (Windows Standard, High Contrast) and DPI settings above 96; English and Italian.
+- **Tests.** `tests/host/desktop/test_about.py` pins the frames of the three pages at 640x480, 800x600 and
+  1024x768 in both languages, the scroll positions, the focus state, a stress case of 64-byte names, Platinum,
+  Windows Standard, High Contrast Black, 120 and 144 DPI and the program-mode window (native and Win32 icon),
+  runs `about_ui_test.c` (keyboard, mouse, actions, placement, protocol, program mode) and `about_facts_test.c`
+  (the summary model, every processor-name row and the program request parser), and checks the Italian Copy
+  report. The portrait and the Tango icons are not touched.
 
 The wheel reaches the window through `desk_shell_wheel` (`input.c`, `CIUKI_INPUT_WHEEL`):
-only a focused About window on its Credits tab consumes it, every other window still gets
+only a focused About window on its Credits or Licences page consumes it, every other window still gets
 the event.
 
 ## Compositor, 2D engine and open defects (status of 2026-10-22)

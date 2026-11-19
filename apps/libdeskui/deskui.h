@@ -80,6 +80,16 @@ enum {
 
 struct du_ui;
 struct du_rect { int x, y, w, h; };
+/* fx-deskaccel round 3: one du_scroll since the last present: `dest` now
+ * holds what was at dest - (dx, dy). The window glue replays it on the
+ * shared surface and sends it as DESK_SCROLL (the ScrollWindowEx hint), so
+ * the desktop moves the pixels with a screen-to-screen copy. */
+#define DU_SCROLLS 4
+struct du_scroll_note {
+    struct du_rect dest;
+    int dx;
+    int dy;
+};
 struct du_canvas { uint32_t *pixels; int width, height; struct du_rect clip; };
 /* Local XRGB command batches for client-owned canvases. These never submit
  * arbitrary user pointers to the display service. MONO, INVERT and KEYED
@@ -398,6 +408,10 @@ struct du_widget {
     /* Appended: existing field offsets stay stable. No allocations or retained widget pointers. */
     struct du_edit_undo edit_undo;
     int hotkey_capture; /* DU_EDIT: capture a Shell Link virtual-key/modifier word in value */
+    /* fx-browser2-ui: DU_TABS only. Zero: the ordinary tab control. Above zero: a browser tab strip whose tabs are at most
+     * this many pixels wide, each with a close box (pressing it emits DU_EV_CANCEL with the tab index; see widgets.c).
+     * A tab whose items[i].ghost is set is drawn with a dimmed label (the browser's unloaded tabs). */
+    int closable_tab_width;
 };
 
 #define DU_ANCHOR_LEFT   1u
@@ -435,6 +449,13 @@ enum du_event_type {
      * (x/y client position; du_drop_file reads the paths). */
     DU_EV_MARQUEE, DU_EV_DROPFILES, DU_EV_HELP = 20
 };
+/* fx-browser2-ui: file_drag == DU_FILE_DRAG_INTERNAL (any non-zero value starts drags as before) makes a list or
+ * tree a source and a target of drags of its own rows: DU_EV_DRAG (key = the button, index = the dragged row)
+ * when the pointer leaves the press square, drop_hot follows the row under the pointer (the list scrolls at
+ * its edges), and the release of the left button emits DU_EV_DRAG with key DU_DRAG_DROP and index = the row
+ * dropped on (-1: no row). The application starts no shell drag in this mode: the toolkit does the rest. */
+#define DU_FILE_DRAG_INTERNAL 2
+#define DU_DRAG_DROP 0x100u
 /* fx-19 DU_EV_SELECT .key from a file_drag list press: PENDING on an
  * already selected item without Shift (keep the selection so it can be
  * dragged), RELEASE when that press ends without a drag (apply it now). */
@@ -657,6 +678,14 @@ struct du_ui {
     unsigned dialog_depth, dialog_calling;
     int dialog_nest, popup_windows, popup_dirty;
     struct du_popup_place popup_placed[DU_POPUPS];
+    /* fx-aboutui: du_about's launcher, appended last so every earlier offset is unchanged; help_ctx is its context. */
+    int (*about_open)(struct du_ui *, const char *name, const char *text, void *);
+    /* fx-deskaccel round 3: du_scroll's translations for the window glue
+     * (oldest first); scroll_note_lost: more than DU_SCROLLS, or a scroll
+     * the glue cannot replay; the present then sends plain damage. */
+    struct du_scroll_note scroll_notes[DU_SCROLLS];
+    unsigned scroll_note_count;
+    int scroll_note_lost;
 };
 static inline void du_wake(struct du_ui *u)
 { if (u && u->wake) u->wake(u->wake_ctx); }
@@ -708,7 +737,9 @@ int du_edit_undo(struct du_ui *, struct du_widget *);
 void du_invalidate(struct du_ui *, struct du_rect);
 void du_invalidate_widget(struct du_ui *, int id);
 /* Retain unchanged pixels; repaint only exposed strips. Pending paint or
- * overlays cause a bounded repaint instead of copying stale pixels. */
+ * overlays cause a bounded repaint instead of copying stale pixels.
+ * fx-deskaccel round 3: the translation is kept (scroll_notes) for the
+ * window glue's DESK_SCROLL. */
 void du_scroll(struct du_ui *, struct du_rect, int dx, int dy);
 void du_input(struct du_ui *, const struct ciuki_input_event *);
 void du_window_focus(struct du_ui *, int focused);
@@ -724,6 +755,12 @@ void du_post(struct du_ui *, enum du_event_type, int id, int index);
 void du_help_topic(struct du_ui *, const char *topic);
 int du_help(struct du_ui *, const char *topic);
 void du_context_help(struct du_ui *, int on);
+/* fx-aboutui: a program's About box is the desktop's one About window with the program's own name and icon in its
+ * header (Windows 98 ShellAbout). `name` is the program's name ("CiukPaint"), `text` up to two lines of its own
+ * description (already translated, '\n' between them; may be NULL). The icon is the program's window icon. Returns 0,
+ * or -errno (-ENOSYS without a desktop, -EINVAL for a name that is empty or over 63 bytes): the program then shows
+ * its own message box. */
+int du_about(struct du_ui *, const char *name, const char *text);
 /* Hides the tooltip or What's This? popup (every key and button press does). */
 void du_tip_hide(struct du_ui *);
 /* The tooltip of a widget by id; returns the widget or NULL. */
@@ -757,6 +794,7 @@ int du_list_autoscroll(struct du_ui *, struct du_widget *, int x, int y);
 int du_header_hit(const struct du_widget *, int x, int y);
 int du_tree_toggle_hit(const struct du_widget *, int x, int y);
 int du_tabs_hit(const struct du_widget *, int x, int y);          /* f2-33: tab index or -1 */
+int du_tabs_close_hit(const struct du_widget *, int x, int y);    /* fx-browser2-ui: tab whose close box is at x,y or -1 (DU_TABS with closable_tab_width set) */
 
 /* Menus */
 void du_menu_open(struct du_ui *, int menu, int keyboard);

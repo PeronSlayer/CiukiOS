@@ -28,7 +28,7 @@ int w16ui_runtime_kernel(void *opaque,unsigned ordinal,const uint32_t *a,uint32_
     *out=0;if(c->dying)return w16ui_fail(c,6,"win16-group-dying");
     uint16_t owner=b->current?b->current->handle:0;
     switch(ordinal) {
-    case 3:*out=W16_VERSION_GETVERSION;return 1;
+    case 3:*out=b->get_version?b->get_version:W16_VERSION_GETVERSION;return 1;
     case 36:*out=b->current?b->current->handle:0;return 1;
     case 37:*out=b->current?b->current->psp:0;return 1;
     case 132:*out=W16_WINFLAGS;return 1;

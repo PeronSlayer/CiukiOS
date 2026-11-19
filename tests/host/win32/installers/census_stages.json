@@ -1,0 +1,570 @@
+{
+ "schema": 1,
+ "order": [
+  "not-run",
+  "started",
+  "ui",
+  "copied",
+  "completed"
+ ],
+ "base": "740e66d3a",
+ "families": {
+  "inno-4": {
+   "family": "Inno Setup 4.2",
+   "source": "legacy/local/installers/inno-4",
+   "entry": "isetup-4.2.7.exe",
+   "case": "acc-installer-inno4",
+   "floor": "ui",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines",
+    "fx-inst-shellreboot"
+   ],
+   "measured": {
+    "stage": "ui",
+    "seconds": 240.2,
+    "base": "740e66d3a"
+   }
+  },
+  "inno-5": {
+   "family": "Inno Setup 5.2",
+   "source": "legacy/local/installers/inno-5",
+   "entry": "isetup-5.2.3.exe",
+   "case": "acc-installer-inno5",
+   "floor": "ui",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines",
+    "fx-inst-shellreboot"
+   ],
+   "measured": {
+    "stage": "ui",
+    "seconds": 240.1,
+    "base": "740e66d3a"
+   }
+  },
+  "nsis-2": {
+   "family": "NSIS 2.46",
+   "source": "legacy/local/installers/nsis-2",
+   "entry": "nsis-2.46-setup.exe",
+   "case": "acc-installer-nsis2",
+   "floor": "copied",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines",
+    "fx-inst-shellreboot"
+   ],
+   "measured": {
+    "stage": "copied",
+    "seconds": 240.0,
+    "base": "740e66d3a"
+   }
+  },
+  "wise-32": {
+   "family": "Wise Installation System 32-bit",
+   "source": "legacy/local/installers/wise-python22",
+   "entry": "Python-2.2.exe",
+   "case": "acc-installer-wise32",
+   "floor": "ui",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines"
+   ],
+   "measured": {
+    "stage": "ui",
+    "seconds": 300.0,
+    "base": "740e66d3a"
+   }
+  },
+  "wise-uplink": {
+   "family": "Wise Installation System 32-bit (game)",
+   "source": "build/downloads/win32/half-life-uplink",
+   "entry": "hluplink.exe",
+   "case": "acc-installer-wise-uplink",
+   "floor": "ui",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines"
+   ],
+   "measured": {
+    "stage": "ui",
+    "seconds": 300.1,
+    "base": "740e66d3a"
+   }
+  },
+  "msi-20": {
+   "family": "Windows Installer 2.0 redistributable (IExpress + MSI)",
+   "source": "legacy/local/installers/msi-redist",
+   "entry": "instmsia.exe",
+   "case": "acc-installer-msi20",
+   "floor": "ui",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines"
+   ],
+   "measured": {
+    "stage": "ui",
+    "seconds": 7.6,
+    "base": "740e66d3a"
+   }
+  },
+  "msi-python24": {
+   "family": "Windows Installer package (Python 2.4, 2004)",
+   "source": "legacy/local/installers/msi-python24",
+   "entry": "python-2.4.msi",
+   "case": "acc-installer-msi-python24",
+   "floor": "ui",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-ikernel"
+   ],
+   "measured": {
+    "stage": "ui",
+    "seconds": 29.8,
+    "base": "740e66d3a"
+   }
+  },
+  "vb6-runtime": {
+   "family": "IExpress (VB6 SP6 runtime, advpack INF)",
+   "source": "legacy/local/installers/vb6-runtime",
+   "entry": "vbrun60sp6.exe",
+   "case": "acc-installer-vb6-runtime",
+   "floor": "started",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines"
+   ],
+   "measured": {
+    "stage": "started",
+    "seconds": 3.8,
+    "base": "740e66d3a"
+   }
+  },
+  "dx81": {
+   "family": "DirectX 8.1 redistributable (WinZip SE + DXSETUP)",
+   "source": "legacy/local/installers/dx81",
+   "entry": "DX81Redist.exe",
+   "case": "acc-installer-dx81",
+   "floor": "ui",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-dxredist"
+   ],
+   "measured": {
+    "stage": "ui",
+    "seconds": 22.3,
+    "base": "740e66d3a"
+   }
+  },
+  "dx9c": {
+   "family": "DirectX 9.0c redistributable (IExpress + DXSETUP)",
+   "source": "legacy/local/installers/dx9c",
+   "entry": "directx_dec2006_redist.exe",
+   "case": "acc-installer-dx9c",
+   "floor": "ui",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-dxredist"
+   ],
+   "measured": {
+    "stage": "ui",
+    "seconds": 300.1,
+    "base": "740e66d3a"
+   }
+  },
+  "is5-pe": {
+   "family": "InstallShield 5.x PE stub (game demo)",
+   "source": "build/downloads/win32/heroes3-demo",
+   "entry": "h3demo.exe",
+   "case": "acc-installer-is5",
+   "floor": "ui",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-ikernel"
+   ],
+   "measured": {
+    "stage": "ui",
+    "seconds": 300.0,
+    "base": "740e66d3a"
+   }
+  },
+  "is-ar40": {
+   "family": "InstallShield 5.x self-extracting (Acrobat Reader 4)",
+   "source": "legacy/local/installers/ar40",
+   "entry": "ar40por.exe",
+   "case": "acc-installer-is-ar40",
+   "floor": "ui",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-ikernel"
+   ],
+   "measured": {
+    "stage": "ui",
+    "seconds": 7.3,
+    "base": "740e66d3a"
+   }
+  },
+  "is-ar505": {
+   "family": "InstallShield 5.5/6 self-extracting (Acrobat Reader 5)",
+   "source": "legacy/local/installers/ar505",
+   "entry": "RP505ENU.EXE",
+   "case": "acc-installer-is6",
+   "floor": "ui",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-ikernel"
+   ],
+   "measured": {
+    "stage": "ui",
+    "seconds": 300.0,
+    "base": "740e66d3a"
+   }
+  },
+  "is-ar30-32": {
+   "family": "InstallShield 3 32-bit self-extracting (Acrobat Reader 3)",
+   "source": "legacy/local/installers/ar30-32",
+   "entry": "AR32E30.EXE",
+   "case": "acc-installer-is3-32",
+   "floor": "ui",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-win16",
+    "fx-inst-ikernel"
+   ],
+   "measured": {
+    "stage": "ui",
+    "seconds": 11.1,
+    "base": "740e66d3a"
+   }
+  },
+  "isx2": {
+   "family": "InstallShield Express 2 product setup",
+   "source": "legacy/local/installers/isexpress2",
+   "entry": "isx2.exe",
+   "case": "acc-installer-isx2",
+   "floor": "ui",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-ikernel"
+   ],
+   "measured": {
+    "stage": "ui",
+    "seconds": 240.1,
+    "base": "740e66d3a"
+   }
+  },
+  "is6-mdk2": {
+   "family": "InstallShield 6 IKernel (game demo)",
+   "source": "legacy/local/installers/mdk2-demo",
+   "entry": "MDK2Demo.exe",
+   "case": "acc-installer-is6-mdk2",
+   "floor": "ui",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-ikernel"
+   ]
+  },
+  "iexpress-aoe": {
+   "family": "IExpress + Microsoft game setup (setupenu.dll)",
+   "source": "build/downloads/win32/aoe-trial",
+   "entry": "MSAoE.exe",
+   "case": "acc-installer-iexpress-aoe",
+   "floor": "ui",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines"
+   ],
+   "measured": {
+    "stage": "ui",
+    "seconds": 2.3,
+    "base": "740e66d3a"
+   }
+  },
+  "winzipse-ut": {
+   "family": "WinZip SE + vendor Setup.exe",
+   "source": "build/downloads/win32/ut-demo-348",
+   "entry": "UTDEMO348.EXE",
+   "case": "acc-installer-winzipse-ut",
+   "floor": "ui",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines"
+   ],
+   "measured": {
+    "stage": "ui",
+    "seconds": 31.4,
+    "base": "740e66d3a"
+   }
+  },
+  "winzipse-rct": {
+   "family": "WinZip SE + vendor Setup.exe",
+   "source": "build/downloads/win32/rct-demo",
+   "entry": "RCTYCOON.EXE",
+   "case": "acc-installer-winzipse-rct",
+   "floor": "ui",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines"
+   ],
+   "measured": {
+    "stage": "ui",
+    "seconds": 300.2,
+    "base": "740e66d3a"
+   }
+  },
+  "vendor-jazz2": {
+   "family": "Vendor installer (Jazz Jackrabbit 2)",
+   "source": "build/downloads/win32/jazz2-shareware",
+   "entry": "jazz2swf.exe",
+   "case": "acc-installer-vendor-jazz2",
+   "floor": "completed",
+   "gate": "completed",
+   "advances": [],
+   "measured": {
+    "stage": "completed",
+    "seconds": 31.2,
+    "base": "740e66d3a"
+   }
+  },
+  "vendor-ta": {
+   "family": "Vendor installer (Total Annihilation)",
+   "source": "build/downloads/win32/ta-demo",
+   "entry": "Total Annihilation.exe",
+   "case": "acc-installer-vendor-ta",
+   "floor": "copied",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines"
+   ],
+   "measured": {
+    "stage": "copied",
+    "seconds": 14.4,
+    "base": "740e66d3a"
+   }
+  },
+  "vise-q3": {
+   "family": "MindVision VISE",
+   "source": "build/downloads/win32/quake3-demo",
+   "entry": "Q3ADemo.exe",
+   "case": "acc-installer-vise-q3",
+   "floor": "ui",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines"
+   ],
+   "measured": {
+    "stage": "ui",
+    "seconds": 300.2,
+    "base": "740e66d3a"
+   }
+  },
+  "blizzard-diablo": {
+   "family": "Blizzard CD setup",
+   "source": "build/downloads/win32/diablo-shareware/extracted",
+   "entry": "SETUP.EXE",
+   "case": "acc-installer-blizzard-diablo",
+   "floor": "ui",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines"
+   ],
+   "measured": {
+    "stage": "ui",
+    "seconds": 240.2,
+    "base": "740e66d3a"
+   }
+  },
+  "blizzard-sc": {
+   "family": "Blizzard CD setup",
+   "source": "build/downloads/win32/starcraft-shareware/extracted",
+   "entry": "SETUP.EXE",
+   "case": "acc-installer-blizzard-sc",
+   "floor": "ui",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines"
+   ],
+   "measured": {
+    "stage": "ui",
+    "seconds": 240.0,
+    "base": "740e66d3a"
+   }
+  },
+  "setupfactory-5": {
+   "family": "Setup Factory 5 (irsetup)",
+   "source": "legacy/local/installers/setupfactory5",
+   "entry": "Suf5010.exe",
+   "case": "acc-installer-setupfactory-5",
+   "floor": "completed",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines"
+   ]
+  },
+  "setupfactory-6": {
+   "family": "Setup Factory 6 (irsetup)",
+   "source": "legacy/local/installers/setupfactory6",
+   "entry": "suf6002ev.exe",
+   "case": "acc-installer-setupfactory-6",
+   "floor": "ui",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines"
+   ]
+  },
+  "ghost-studio": {
+   "family": "Ghost Installer Studio demo setup",
+   "source": "legacy/local/installers/ghost-studio",
+   "entry": "GIStudioDemo.exe",
+   "case": "acc-installer-ghost-studio",
+   "floor": "completed",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines"
+   ]
+  },
+  "gentee": {
+   "family": "Gentee installer",
+   "source": "legacy/local/installers/gentee-gen",
+   "entry": "Setup Generator.ver.2000.2.6.Multi (eng).exe",
+   "case": "acc-installer-gentee",
+   "floor": "completed",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines"
+   ]
+  },
+  "is5-ne-worms": {
+   "family": "InstallShield 5 NE stub (Worms CD, fx-wormsauto)",
+   "source": "legacy/local/worms-cd",
+   "entry": "Install.exe",
+   "case": "acc-installer-is5-worms",
+   "floor": "not-run",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-win16",
+    "fx-wormsauto"
+   ],
+   "measured": {
+    "stage": "not-run",
+    "seconds": null,
+    "base": "740e66d3a"
+   }
+  },
+  "is3-16": {
+   "family": "InstallShield 3 16-bit self-extracting",
+   "source": "legacy/local/installers/ar30-16",
+   "entry": "AR16E30.EXE",
+   "case": "acc-installer-is3",
+   "floor": "not-run",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-win16"
+   ],
+   "measured": {
+    "stage": "not-run",
+    "seconds": null,
+    "base": "740e66d3a"
+   }
+  }
+ },
+ "authored": {
+  "nsis2-authored": {
+   "family": "NSIS 2.51 (config/nsis.json) compiling tests/win32/fixtures/nsis/fixture.nsi",
+   "case": "acc-installer-nsis2-authored",
+   "floor": "completed",
+   "gate": "completed",
+   "twin": "test_installer_media.AuthoredMediaTests.test_nsis2"
+  },
+  "cab-sfx": {
+   "family": "CAB self-extractor (IExpress/WinZip SE pattern, authored stub over an MSZIP cabinet)",
+   "case": "acc-installer-cab-sfx",
+   "floor": "completed",
+   "gate": "completed",
+   "twin": "test_installer_media.AuthoredMediaTests.test_cab_sfx"
+  },
+  "iexpress-inf": {
+   "family": "IExpress advpack INF chain (authored stub, setupapi/advpack over a cabinet)",
+   "case": "acc-installer-iexpress",
+   "floor": "completed",
+   "gate": "completed",
+   "twin": "test_installer_media.AuthoredMediaTests.test_iexpress_inf"
+  },
+  "msi": {
+   "family": "Windows Installer package authored and installed by the test (MSI.DLL table writer, MSIEXEC.EXE)",
+   "case": "acc-installer-msi",
+   "floor": "completed",
+   "gate": "completed",
+   "twin": "test_installer_media.AuthoredMediaTests.test_msi"
+  },
+  "nsis3-authored": {
+   "family": "NSIS 3.11 ANSI (config/nsis3.json, built with the pinned SCons 4.10.1) compiling tests/win32/fixtures/nsis3/fixture.nsi",
+   "case": "acc-installer-nsis3-authored",
+   "floor": "completed",
+   "gate": "completed",
+   "twin": "test_installer_media.AuthoredMediaTests.test_nsis3"
+  },
+  "restart": {
+   "family": "Restart processing: WININIT.INI [rename], RunOnce and RunOnceEx run after a real restart (authored probe shellaudit.exe, fx-inst-shellreboot)",
+   "case": "acc-installer-restart",
+   "floor": "completed",
+   "gate": "completed",
+   "twin": "test_shellreboot.ShellRebootTests.test_the_image_probe_copies_its_own_restart_children",
+   "qemu_only": "the physical Restart from Start > Shut Down and the desktop boot-time pass (H1 drives the virtual restart sequence)"
+  },
+  "progman": {
+   "family": "Program Manager DDE group and item (authored probe shellaudit.exe progman, DDEML client, fx-inst-shellreboot)",
+   "case": "acc-installer-progman",
+   "floor": "completed",
+   "gate": "completed",
+   "twin": "test_shellreboot.ShellRebootTests.test_program_manager_conversation"
+  },
+  "relative-child": {
+   "family": "Bare-name child lookup and lpCurrentDirectory (authored compat.exe relative, fx-installcompat)",
+   "case": "acc-installer-relative-child",
+   "floor": "completed",
+   "gate": "completed",
+   "twin": "test_installer_media.AuthoredMediaTests.test_compat_relative"
+  },
+  "shellexec-dir": {
+   "family": "ShellExecute lpDirectory and WinExec of a GUI child that WinExec waits for until its first GetMessage (authored compat.exe shellexec strict, fx-installcompat, fx-inst-acceptance)",
+   "case": "acc-installer-shellexec-dir",
+   "floor": "completed",
+   "gate": "completed",
+   "twin": "test_installer_media.AuthoredMediaTests.test_compat_shellexec",
+   "qemu_only": "the WinExec wait itself (H1 has one GUI queue and answers the cross-process input-idle query with an error: the kernel rule is kernel_core_test and user32_test test_input_idle)"
+  },
+  "win16-winexec-pe": {
+   "family": "Win16 setup that WinExecs a PE (authored winexec16.exe, Open Watcom 1.9, fx-installcompat)",
+   "case": "acc-installer-win16-winexec-pe",
+   "floor": "completed",
+   "gate": "completed",
+   "twin": "test_installer_media.Win16WinExecTests.test_winexec_of_a_pe_reaches_createprocess",
+   "qemu_only": "the child process itself (the hosted Win16 harness records the launch, it does not run the PE)"
+  },
+  "dos-from-win32": {
+   "family": "DOS programs started from Win32: EXE exit code, BAT, command.com /c (authored compat.exe dos, fx-dosfromwin)",
+   "case": "acc-installer-dos-from-win32",
+   "floor": "completed",
+   "gate": "completed",
+   "twin": null,
+   "qemu_only": "the DOS Box needs the desktop (H1 only proves the report names the three checks: test_installer_media.AuthoredMediaTests.test_compat_dos_needs_the_desktop_dos_box)"
+  },
+  "dos-pipe": {
+   "family": "DOS program with redirected standard handles from Win32 (authored compat.exe dospipe, PIPE.EXE, fx-dosfromwin part 6 (d))",
+   "case": "acc-installer-dos-pipe",
+   "floor": "completed",
+   "gate": "completed",
+   "twin": null,
+   "qemu_only": "the DOS Box needs the desktop (H1 only proves the report names the two checks: test_installer_media.AuthoredMediaTests.test_compat_dospipe_needs_the_desktop_dos_box)"
+  },
+  "win16-winexec-bat": {
+   "family": "Win16 setup that WinExecs a DOS batch (authored winexec16.exe bat, SETUPW.BAT, Open Watcom 1.9, fx-dosfromwin part 6 (e))",
+   "case": "acc-installer-win16-winexec-bat",
+   "floor": "completed",
+   "gate": "completed",
+   "twin": "test_installer_media.Win16WinExecTests.test_winexec_of_a_batch_reaches_createprocess",
+   "qemu_only": "the DOS Box and the batch itself (the hosted Win16 harness records the launch of the quoted full path and exits 0 without waiting)"
+  }
+ }
+}

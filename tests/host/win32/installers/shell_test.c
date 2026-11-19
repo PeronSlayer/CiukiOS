@@ -626,10 +626,20 @@ static void execute(void){
   assert(!ShellExecuteExA(&a) && GetLastError()==87 && host_spawned==spawned);
   a.verb=NULL;
   puts("PASS fx-bc Win32 printto expands all four operands and refuses malformed printer parameters before spawn");
-  a.file="C:\\setup.msi";assert(!ShellExecuteExA(&a) && host_refusals==1);
+  /* fx-inst-msi: an .msi is a document opened by its Msi.Package
+   * association (Wine 10.0 loader/wine.inf.in, Windows Installer 2.0 on
+   * Windows 98); neither it nor MSIEXEC.EXE is refused by name. */
+  host_registry("Software\\Classes\\.msi","","Msi.Package");
+  host_registry("Software\\Classes\\Msi.Package\\shell\\Open\\command","","C:\\WINDOWS\\SYSTEM\\msiexec.exe /i \"%1\"");
+  a.file="C:\\setup.msi";a.parameters=NULL;a.process=0;
+  assert(ShellExecuteExA(&a) && host_refusals==0);if(a.process)assert(CloseHandle(a.process));
+  assert(!strcmp(host_last_command,"C:\\WINDOWS\\SYSTEM\\msiexec.exe /i \"C:\\setup.msi\""));
   a.file="https://example.com/";assert(!ShellExecuteExA(&a));
-  a.file="C:\\msiexec.exe";assert(!ShellExecuteExA(&a) && host_refusals==2);
-  puts("PASS ShellExecute association verbs / exact command tail / retained process / MSI / URL refusal");
+  a.file="C:\\WINDOWS\\SYSTEM\\msiexec.exe";a.parameters="/i \"C:\\setup.msi\" /qn";a.process=0;
+  assert(ShellExecuteExA(&a) && host_refusals==0);if(a.process)assert(CloseHandle(a.process));
+  assert(!strcmp(host_last_exe,"C:\\WINDOWS\\SYSTEM\\msiexec.exe"));
+  a.parameters=NULL;
+  puts("PASS ShellExecute association verbs / exact command tail / retained process / MSI association / URL refusal");
   /* fx-q3vise: a folder (the VISE engine's call: SEE_MASK 0, no verb,
    * SW_SHOW) opens in Files, with Explorer's hidden stand-in window:
    * CabinetWClass titled with the folder's name, as Windows 98 names it. */

@@ -125,7 +125,7 @@ static void handle_event(struct du_ui *u,const struct du_event *ev,void *ctx)
             .initial=a->model.entries ? a->model.folder : "/",.lister=a->list,.lister_ctx=a->list_ctx};
         error(a,du_folder_dialog(u,BC_D_FOLDER,&o));
     } else if (id==BC_EXIT) { if (a->quit) a->quit(a->host); }
-    else if (id==BC_ABOUT) du_message(u,BC_D_INFO,_("About Briefcase"),_("CiukiOS Briefcase\nClassic computing, one woof at a time.\nTrack originals, update copies and resolve conflicts.\nNative relationship format. Code: MIT; SHA-256: GPL-2.0-only."),DU_DLG_ICON_INFO,NULL,0,0,0);
+    else if (id==BC_ABOUT) { if (du_about(u,_("Briefcase"),_("Track originals, update copies, resolve conflicts.\nCode: MIT; SHA-256: GPL-2.0-only."))) du_message(u,BC_D_INFO,_("About Briefcase"),_("CiukiOS Briefcase\nClassic computing, one woof at a time.\nTrack originals, update copies and resolve conflicts.\nNative relationship format. Code: MIT; SHA-256: GPL-2.0-only."),DU_DLG_ICON_INFO,NULL,0,0,0); }
     else if (!a->model.entries) return;
     else if (id==BC_ADD) error(a,du_file_dialog(u,BC_D_ADD,0,_("Add File to Briefcase"),"/","",a->list,a->list_ctx));
     else if (id==BC_ADD_FOLDER) {

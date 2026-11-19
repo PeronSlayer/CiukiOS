@@ -74,4 +74,8 @@ extern uint64_t ciuki_box_slices, ciuki_box_elements, ciuki_box_slice_max_ns, ci
 /* t23-render: box constructions that took the parser's earlier fetch of the
  * same image (html/object.c) instead of fetching it again. */
 extern unsigned ciuki_speculative_adoptions;
+/* fx-browser2-js round 3: width of the toolkit's scroll bars (frontends/framebuffer/fbtk/scroll.c). CSS Values 4, "viewport-
+ * percentage lengths": with the root's overflow auto the scroll bars are assumed not to exist, so vw and the width of media
+ * queries (Media Queries 4) are the window width including the vertical bar; the framebuffer's browser widget excludes it. */
+#define CIUKI_SCROLLBAR_PX 18
 #endif

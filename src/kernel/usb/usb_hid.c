@@ -192,7 +192,7 @@ int usb_mouse_decode(const struct usb_hid *h, const uint8_t *b, unsigned len,
         unsigned id=h->report_ids ? b[0] : 0, r=0;
         while (r<h->mouse_reports && h->mouse[r].id!=id) r++;
         if (r==h->mouse_reports) return 0;
-        const struct usb_mouse_report *p=&h->mouse[r];
+        const struct usb_mouse_report *p=&h->mouse[r]; out->report=(uint8_t)r;
         if (len<(p->bits+7)/8+(h->report_ids ? 1u : 0)) return -USB_EPROTO;
         if (!p->x.size) return 0;
         const uint8_t *payload=b+(h->report_ids ? 1:0);
@@ -303,6 +303,7 @@ static void linux_event(void *ctx, enum ciuki_hid_event type, unsigned code, int
  * delivers the rest and drops its joystick events, the joystick layer
  * publishes only axes, hats and buttons (usb_hid_report). */
 enum { LINUX_NONE, LINUX_ONLY, LINUX_WITH_JOYSTICK };
+_Static_assert(CIUKI_HID_PARSER_SLOTS>=USB_HOST_MAX,"one HID parser slot per USB host worker");
 static int linux_attach(struct usb_device *d, struct usb_hid *hid, const uint8_t *b, unsigned len, bool boot)
 {
     if (!ciuki_hid_create || !ciuki_hid_report || !ciuki_hid_destroy || !ciuki_hid_classes || !ciuki_hid_report_bytes) return LINUX_NONE;
@@ -314,7 +315,8 @@ static int linux_attach(struct usb_device *d, struct usb_hid *hid, const uint8_t
         .raw_request=linux_request,.event=linux_event};
     struct ciuki_hid *h=NULL;
     int e=ciuki_hid_create(&h,&p);
-    const char *reason=e ? "no_listener" : 0;
+    /* -ENOMEM is an allocation failure, not a device nobody listens to. */
+    const char *reason=e==-ENOMEM ? "no_memory" : e ? "no_listener" : 0;
     unsigned classes=h ? ciuki_hid_classes(h) : 0;
     unsigned others=classes&(CIUKI_HID_HAS_KEYS|CIUKI_HID_HAS_POINTER|CIUKI_HID_HAS_CONSUMER|CIUKI_HID_HAS_ABSOLUTE);
     if (!reason && (classes&CIUKI_HID_HAS_JOYSTICK) && !others) reason="joystick_layer";
@@ -538,9 +540,22 @@ int usb_hid_report(struct usb_device *d, struct usb_hid *h, const uint8_t *b, un
         int32_t x=mouse.x,y=mouse.y,wheel=mouse.wheel;
         /* AC Pan is decoded independently. The public ABI has vertical
          * wheel only; horizontal pan must never become Y or wheel. */
-        unsigned changed=(buttons^h->previous[0])&((1u<<USB_MOUSE_BUTTONS)-1u);
+        /* fx-phantomclick: Linux hid-input compares each field with its own
+         * previous value (hid_input_field) and the input device ignores a
+         * press it already holds and a release it does not. A mouse whose
+         * descriptor carries several mouse report IDs must not compare one
+         * report's buttons with another's: the alternating reports made
+         * every other one a release and a fresh press. */
+        unsigned all=(1u<<USB_MOUSE_BUTTONS)-1u, slot=mouse.report<USB_MOUSE_REPORTS ? mouse.report : 0;
+        unsigned changed=(buttons^h->mouse_buttons[slot])&all, device=h->previous[0]&all;
+        h->mouse_buttons[slot]=(uint8_t)(buttons&all);
         uint64_t tick=d->host->io.now(d->host->io.cookie);
-        for (unsigned i=0;i<USB_MOUSE_BUTTONS;i++) if (changed&(1u<<i)) input_usb_event(INPUT_BTN,(uint16_t)i,!!(buttons&(1u<<i)),d->generation,tick);
+        for (unsigned i=0;i<USB_MOUSE_BUTTONS;i++) if (changed&(1u<<i)) {
+            bool down=!!(buttons&(1u<<i));
+            if (down==!!(device&(1u<<i))) continue;
+            if (down) device|=1u<<i; else device&=~(1u<<i);
+            input_usb_event(INPUT_BTN,(uint16_t)i,down,d->generation,tick);
+        }
         input_usb_event(INPUT_REL,INPUT_X,x,d->generation,tick);
         input_usb_event(INPUT_REL,INPUT_Y,y,d->generation,tick);
         if (h->wheel) input_usb_event(INPUT_REL,INPUT_WHEEL,wheel,d->generation,tick);
@@ -548,7 +563,7 @@ int usb_hid_report(struct usb_device *d, struct usb_hid *h, const uint8_t *b, un
             h->key_records++;
             klog("[input] usb wheel addr=%u interface=%u value=%d",d->address,h->interface,wheel);
         }
-        h->previous[0]=buttons;
+        h->previous[0]=(uint8_t)device;
     }
     return 0;
 }
@@ -573,7 +588,7 @@ void usb_hid_release(struct usb_device *d, struct usb_hid *h)
         for (unsigned i=0;i<8;i++) if (h->previous[0] & (1u<<i)) key(d,h,0xe0+i,modifiers[i],0);
         for (unsigned i=2;i<8;i++) if (first(h->previous,i)) key(d,h,h->previous[i],code(h->previous[i]),0);
     } else if (!linux) for (unsigned i=0;i<USB_MOUSE_BUTTONS;i++) if (h->previous[0] & (1u<<i)) input_usb_event(INPUT_BTN,(uint16_t)i,0,d->generation,d->host->io.now(d->host->io.cookie));
-    memset(h->previous,0,8); h->active=false; h->repeat_key=0;
+    memset(h->previous,0,8); memset(h->mouse_buttons,0,sizeof(h->mouse_buttons)); h->active=false; h->repeat_key=0;
     input_devices_changed(INPUT_USB, false);
 }
 void usb_hid_outputs(struct usb_device *d)
@@ -686,6 +701,10 @@ void usb_hid_poll(struct usb_device *d, struct usb_hid *h)
         } else if (h->trace.valid || n!=-USB_EAGAIN) {
             poll_record(d,h,n);
             if (n!=-USB_EAGAIN) {
+                /* fx-phantomclick: an error ends the interrupt transfer; the
+                 * packets already collected are not the start of the next
+                 * report (usbhid resubmits its URB with a fresh buffer). */
+                h->assembled=0;
                 bool babble=n==-USB_EIO && h->trace.valid &&
                     (host->pci.prog_if==0x20 ? (h->trace.status & 0x38)==0x10 :
                      host->pci.prog_if==0 ? (h->trace.status & 0x00360000u)==(1u<<20) :

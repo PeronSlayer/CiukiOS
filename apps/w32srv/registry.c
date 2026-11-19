@@ -480,15 +480,17 @@ uint32_t wr_dispatch(struct wr_server *s, uint32_t pid, const void *input, size_
         memcpy(bytes,s->user_name,len); r.data_bytes=(uint32_t)len; goto done;
     }
     struct wr_key *k = NULL;
+    /* fx-inst-msi: opening or creating a key relative to a handle needs no
+     * right on that handle (as OPEN already did): NtCreateKey/NtOpenKey check
+     * the target against its own security, never the RootDirectory handle's
+     * granted access (Wine 10.0 server/registry.c create_key and open_key
+     * take the parent with get_hkey_obj(handle, 0)); Windows 9x checks
+     * nothing. wr_key_policy still decides every new or opened key for the
+     * subject. Wine's MSI walks Registry-table paths one component at a time
+     * with KEY_QUERY_VALUE|KEY_SET_VALUE handles (dlls/msi/action.c open_key). */
     uint32_t required = a.op == W32R_SET || a.op == W32R_DELETE_VALUE ? 2 :
                         a.op == W32R_QUERY || a.op == W32R_ENUM_VALUE || a.op == W32R_INFO ? 1 :
                         a.op == W32R_ENUM_KEY ? 8 : a.op == W32R_DELETE_KEY ? 0x10000 : 0;
-    /* fx-inst-engines: W32R_CREATE through a parent handle needs no access right on that handle.
-     * Windows (every version) ignores the access mask of the parent passed to RegCreateKey(Ex): Inno
-     * Setup opens "Uninstall" with KEY_QUERY_VALUE|KEY_ENUMERATE_SUB_KEYS and creates its product key
-     * under that same handle. The new key itself is still checked by wr_key_policy (walk, prospective
-     * child) and the compatibility-tree protection below. Wine commit 8cb3f92e5, server/registry.c:
-     * get_hkey_obj(req->parent, KEY_CREATE_SUB_KEY) became get_hkey_obj(req->parent, 0). */
     if (a.op == W32R_CLOSE) {
         if (a.key & 0x80000000u) { r.error = resolve(s, pid, a.key, 0, &k); goto done; }
         struct wr_handle **at = &s->handles;

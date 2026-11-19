@@ -22,7 +22,7 @@ class RegistryTests(unittest.TestCase):
         cls.env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0',TMPDIR=str(cls.out))
         cls.program=cls.out/'registry-tests'
         sources=[ROOT/'apps/w32srv'/n for n in ('registry.c','storage.c','defaults.c','directory.c','protocol.c','posix_io.c')]
-        sources += [ROOT/'sdk/win32/advapi32'/n for n in ('registry.c','registry_ex.c','security.c','text.c',
+        sources += [ROOT/'sdk/win32/advapi32'/n for n in ('registry.c','registry_ex.c','security.c','sidstring.c','text.c',
                                                          'identity.c')]  # sec-user-05: GetUserName/privileges
         sources += [ROOT/'sdk/win32/services/bytes.c',ROOT/'sdk/win32/version/version.c']
         sources += [ROOT/'sdk/win32/lz32'/n for n in ('lz32.c','decode.c')]
@@ -143,8 +143,13 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(set(rows),set(expected))
             exports={n for e in census.inspect((self.out/'builtin'/dll).read_bytes())['exports'] for n in e['names']}
             self.assertTrue(set(rows)<=exports)
+            # fx-inst-msi: a decided W21 export that the facade implements (ConvertSidToStringSidW, and
+            # LookupPrivilegeValueW of sec-user-05) is closed in the record as an implemented core export.
+            implemented={d['name'] for d in decisions if d['owner']==dll and
+                         str(d.get('f5_20c','')).startswith('closed: implemented core export')}
             for name,row in rows.items():
-                self.assertEqual(row['status'],'W21 typed failure' if expected[name]=='core-w21-stub' else 'implemented')
+                w21=expected[name]=='core-w21-stub' and name not in implemented
+                self.assertEqual(row['status'],'W21 typed failure' if w21 else 'implemented',name)
         self.assertEqual(len(coverage['advapi32.dll']),47)
 
     def test_census_exports_and_builtin_store(self):

@@ -81,6 +81,7 @@
 #define DESK_V3_FRAME_MASK 57344u
 #define DESK_V3_SIZING 65536u
 #define DESK_V3_NOICON 131072u /* caption without WS_SYSMENU; task icon remains */
+#define DESK_V3_ICON_ABOUT 256u /* DESK_V3_WINDOW_ICON: the icon is for the next About window (size field 32|256) */
 #define DESK_V3_POPUP_BITS (DESK_V3_BORDER|DESK_V3_DLGFRAME|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING)
 #define DESK_V3_STYLES (3647u|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING|DESK_V3_NOICON)
 /* The width of a POPUP's captionless frame on each side. */
@@ -183,7 +184,10 @@ enum desk_v3_opcode {
      * with one size x size ARGB8888 surface (straight alpha in the high byte),
      * or 0 without a surface to drop the window's icons. The icon the window
      * shows in its caption, taskbar button and Alt+Tab: WM_SETICON, else its
-     * class icon, else its executable's first icon group. */
+     * class icon, else its executable's first icon group.
+     * fx-aboutui: size 32 | DESK_V3_ICON_ABOUT (0x120) with a 32 x 32 surface is a one-shot icon for the sender's next
+     * ShellAbout request (the hIcon of ShellAboutA/W): it replaces nothing of the window's own icons and is dropped
+     * by the next About request of any window. */
     DESK_V3_WINDOW_ICON = 97,
     /* Server snapshot, window/generation/request zero, no descriptors.
      * 8-byte payload: HIGHCONTRAST flags, shared high_contrast.h scheme index. */
@@ -203,7 +207,14 @@ enum desk_v3_opcode {
     DESK_V3_SYSTEM_MENU = 116,
     /* Client to desktop: visible (0/1), signed screen x/y, outer w/h.
      * Composited preview only; no window placement or surface change. */
-    DESK_V3_TRACK_OUTLINE = 117
+    DESK_V3_TRACK_OUTLINE = 117,
+    /* fx-aboutui round 4: ShellAbout returns when the user closes the About window, as on Windows (a modal dialog).
+     * Server to client, empty payload, window and generation zero (it concerns the connection, so it also serves a
+     * ShellAbout with hWnd NULL); the header request field is the token of the DESK_LAUNCH "ciukiabout:" request it
+     * answers. It follows that request's RESULT exactly once, when the About window that request opened or
+     * retargeted closes for any reason: the user's OK or close button, Esc, the owner window closing, or another
+     * program's About request taking the window over. 118 is DESK_SCROLL (v2/v3, another lane). */
+    DESK_V3_ABOUT_CLOSED = 119
 };
 /* G12: shared settings, v2/v3; no fds. Request: key (0=query), value,
  * flags (SPIF_UPDATEINIFILE=1, SENDCHANGE=2). Snapshot: 21 legacy values or 34 with DESK_INPUT_ACCESS, then changed key and flags.
@@ -530,8 +541,23 @@ enum desk_opcode {
      * pipe mode, as for DOS_PIPE. Replies as for DOS_PIPE: TASK_RESULT(serial,
      * DOS_RUN, pid or -errno), then TASK_RESULT(serial, DOS_PIPE_EXIT, status)
      * when that DOS Box ends (the INT 21h/4Dh word, or -errno). */
-    DESK_DOS_RUN = 112
+    DESK_DOS_RUN = 112,
+    /* fx-deskaccel round 2 SCROLL (client to desktop, v2 and v3, no fds, no
+     * reply; DESK_SCROLL_BYTES after the header): the ScrollWindowEx/ScrollDC
+     * hint, X11 CopyArea within one window. i32 x, y, w, h: a rectangle of
+     * the sender's surface whose pixels now hold what the surface had at
+     * (x - dx, y - dy); i32 dx, dy. The rectangle and its source lie inside
+     * the surface, w and h are at least 1, |dx| and |dy| at most
+     * DESK_SCROLL_MAX, (dx, dy) is not (0, 0); the desktop drops a client
+     * that sends anything else. It is the damage of that rectangle (send no
+     * DAMAGE for it) and tells the desktop to move the pixels it already
+     * shows: rows the desktop proves equal to the surface are a screen-to-
+     * screen copy, others are composed, so a stale or wrong hint costs time,
+     * never pixels. Exposed parts outside the rectangle come with DAMAGE. */
+    DESK_SCROLL = 118
 };
+#define DESK_SCROLL_BYTES 24u
+#define DESK_SCROLL_MAX 32767
 #define DESK_DOS_RUN_STDIO 1u   /* three descriptors: the caller's redirected standard handles */
 #define DESK_DOS_RUN_SHELL 2u   /* the program is the command interpreter: run the DOS session's own */
 #define DESK_DOS_RUN_FLAGS 3u
@@ -703,6 +729,7 @@ struct desk_packet {
     uint32_t placement_version;
     uint32_t owned; /* fx-owned-dialogs: v2 header byte 3, the owned window (0 the main window) */
     uint32_t access_event[7];
+    int32_t scroll_dx, scroll_dy; /* fx-deskaccel SCROLL: x, y, width, height carry its rectangle */
 };
 int desk_utf8_valid(const uint8_t *, unsigned);
 /* fx-notify: one native notification as DESK_NOTIFY messages (HEAD,

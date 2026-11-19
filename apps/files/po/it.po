@@ -1774,6 +1774,10 @@ msgid "Enter\tOpen the selection\nBackspace\tUp one level\nAlt+Left/Right\tBack 
 msgstr "Invio\tApre la selezione\nCanc. indietro\tLivello superiore\nAlt+Sinistra/Destra\tIndietro e Avanti\nAlt+D, F4, Ctrl+G\tBarra degli indirizzi\nF6\tRiquadro successivo\nNum +, -, *\tEspandi, comprimi, espandi tutto\nF2\tRinomina\nF5\tAggiorna\nCanc\tSposta nel Cestino\nMaiusc+Canc\tElimina definitivamente\nAlt+Invio\tProprietà\nCtrl+C/X/V\tCopia, Taglia, Incolla\nCtrl+Z\tAnnulla (le ultime 10 operazioni)\nCtrl+A\tSeleziona tutto\n---\nDigitare le prime lettere di un nome per selezionarlo.\nLe copie conservano la data di modifica e gli attributi."
 
 #: apps/files/app.c
+msgid "Browses disks and folders.\nlibdeskui and Files: MIT licence."
+msgstr "Esplora unità e cartelle.\nlibdeskui e Files: licenza MIT."
+
+#: apps/files/app.c
 msgid "About Files"
 msgstr "Informazioni su Files"
 

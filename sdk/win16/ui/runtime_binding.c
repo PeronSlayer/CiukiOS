@@ -83,6 +83,17 @@ static int enter16_typed(void *opaque,uint32_t proc,uint16_t instance,unsigned k
 static int enter16(void *opaque,uint32_t proc,uint16_t instance,const struct w16ui_message *m,uint32_t *out) {
     return enter16_typed(opaque,proc,instance,W16UI_PROC_WINDOW,m,out);
 }
+/* fx-inst-win16: a window class a library registers is usable by the windows other
+ * modules of the group create (see special.c RegisterClass16). */
+static int library_instance(void *opaque,uint16_t instance) {
+    struct w16ui_binding *b=opaque;
+    if(!instance || !b->loader)return 0;
+    for(unsigned slot=0;slot<W16_MODULES_MAX;slot++) {
+        const struct w16_module *m=&b->loader->modules[slot];
+        if(m->state && m->library && (m->handle==instance || m->instance[0]==instance))return 1;
+    }
+    return 0;
+}
 static int invoke_words(void *opaque,uint32_t proc,uint16_t instance,const uint16_t *words,unsigned count,unsigned returns,uint32_t *out) {
     struct w16ui_binding *b=opaque;
     struct w16_callback_frame frame={.target=proc,.count=(uint8_t)count,.returns=(uint8_t)returns,.kind=W16_CB_CUSTOM};
@@ -256,7 +267,7 @@ int w16ui_runtime_bind(struct w16ui_binding *b,struct w16ui *c) {
     c->ops.file_image=file_image;
     c->ops.named_resource=named_resource;
     c->ops.toolhelp=w16ui_runtime_toolhelp;
-    c->ops.kernel=w16ui_runtime_kernel;c->ops.invoke_words=invoke_words;
+    c->ops.kernel=w16ui_runtime_kernel;c->ops.invoke_words=invoke_words;c->ops.library_instance=library_instance;
     if(b->queue_count)c->ops.post_allowed=post_allowed;
     c->ops.extent=extent;c->ops.global_lock=global_lock;c->ops.global_unlock=global_unlock;
     if(!c->ops.callback && !c->ops.revoke) {
