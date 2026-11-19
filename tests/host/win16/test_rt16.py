@@ -788,15 +788,25 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual((r, rule), (0, 'ok'))
         s1, h1, _, before = self.host.segment(slot, 1)
         s2 = self.host.segment(slot, 2)[0]
+        own = self.host.module(slot)['instance']
+        # Nothing has taken the module's own DGROUP yet: it cannot be freed as an instance.
+        self.assertEqual(self.host.call('h_free_instance', slot, own), 6)
+        # fx-inst-win16 (Wine 10.0 ne_module.c NE_StartTask): the first task of the executable runs on the
+        # module's own DGROUP, the segment its code relocations name.
+        first = U16()
+        self.assertEqual(self.host.call('h_new_instance', slot, C.byref(first)), 0)
+        self.assertEqual(first.value, own)
         # A second instance of a MULTIPLEDATA program: its own DGROUP, relocated to itself.
         inst = U16()
         self.assertEqual(self.host.call('h_new_instance', slot, C.byref(inst)), 0)
-        self.assertNotEqual(inst.value, self.host.module(slot)['instance'])
+        self.assertNotEqual(inst.value, own)
         data = self.host.block(inst.value)
         self.assertEqual(data[0x20:0x22], struct.pack('<H', inst.value | 1))
         self.assertEqual(self.host.segment(slot, 2)[3][0x20:0x22], struct.pack('<H', s2))
         self.assertEqual(self.host.call('h_free_instance', slot, inst.value), 0)
-        self.assertEqual(self.host.call('h_free_instance', slot, self.host.module(slot)['instance']), 6)
+        # The module's own DGROUP lives and dies with the module: freeing the first task's instance keeps it.
+        self.assertEqual(self.host.call('h_free_instance', slot, own), 0)
+        self.assertEqual(self.host.module(slot)['instance'], own)
         # Discard and reload: same handle and selector, identical relocated bytes.
         self.assertEqual(self.host.call('h_discard', slot, 2), 50)       # data is never discarded
         self.assertEqual(self.host.call('h_discard', slot, 1), 0)

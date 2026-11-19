@@ -32,6 +32,7 @@ int w16ui_special(struct w16ui *c, const struct w16ui_export *e, const uint32_t 
                   struct w16ui_scope *scope, uintptr_t *result) {
     uintptr_t hwnd, instance;
     if(w16ui_inst16_owned(e))return w16ui_inst16_export(c,e,a,scope,result);   /* fx-inst-win16 */
+    if(w16ui_inst16b_owned(e))return w16ui_inst16b_export(c,e,a,scope,result);   /* fx-inst-win16 (ACME) */
     if(w16ui_transfer_owned(e))return w16ui_transfer_export(c,e,a,scope,result);
     if(w16ui_compat_owned(e))return w16ui_compat_export(c,e,a,scope,result);
     if(e->module[0]=='K')return w16ui_kernel_export(c,e,a,scope,result);

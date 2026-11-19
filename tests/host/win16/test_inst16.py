@@ -19,7 +19,7 @@
 Each test fails on the code before fx-inst-win16 (validation record:
 docs/validation/fx-inst-win16.md).
 """
-import os, re, shutil, struct, subprocess, unittest, zipfile, resource
+import os, re, shutil, struct, subprocess, unittest, zipfile, zlib, resource
 from pathlib import Path
 from tests.host.win16 import app_fixtures, test_apps
 from scripts.win16 import closure, fixtures
@@ -86,6 +86,26 @@ class Inst16(unittest.TestCase):
             self.assertIn(b'Installed=yes', (disk / 'C/WINDOWS/WIN.INI').read_bytes(), 'WIN.INI edit')
             self.assertIn(b'ciuki16=1', (disk / 'C/WINDOWS/SYSTEM.INI').read_bytes(), 'SYSTEM.INI edit')
             self.assertTrue((disk / 'C/WINDOWS/SYSTEM/CIUKIDLL.DLL').is_file(), 'VerInstallFile expanded the source')
+        finally:
+            if disk:
+                shutil.rmtree(disk, ignore_errors=True)
+
+    def test_acme_engine_api(self):
+        """The calls of the ACME setup engine and the WinZip SE stub (apps/acme16.c): window properties, the
+        Setup Toolkit GDI/USER additions, NULL-safe lstrcpy, and the 9x long-file-name interface of DOS3Call."""
+        tools = app_fixtures.watcom()
+        self.assertIsNotNone(tools, 'pinned Open Watcom installer required')
+        exe = app_fixtures.build_app(tools, 'acme16')
+        r, text = run_host(exe, 'C:\\CIUKI\\ACME16.EXE', OUT / 'acme16.log', 300)
+        disk = disk_of(text)
+        try:
+            self.assertEqual(r, 0, text[-5000:])
+            self.assertIn('status=0 exit=77 faults=0', text, text[-3000:])
+            calls = calls_of(text)
+            for call in ('USER.24', 'USER.25', 'USER.26', 'USER.131', 'USER.166', 'USER.167', 'USER.236', 'USER.238',
+                         'USER.517', 'USER.518', 'GDI.38', 'GDI.154', 'GDI.156', 'GDI.313', 'GDI.104', 'KERNEL.88',
+                         'KERNEL.89', 'KERNEL.353'):
+                self.assertIn(call, calls)
         finally:
             if disk:
                 shutil.rmtree(disk, ignore_errors=True)
@@ -217,6 +237,193 @@ class Inst16(unittest.TestCase):
             self.assertTrue((disk / 'C/WINDOWS/SYSTEM/WING.DLL').is_file())
             group = disk / 'C/WINDOWS/Start Menu/Programs/WinG SDK'
             self.assertTrue(group.is_dir() and len(list(group.glob('*.lnk'))) >= 5, 'Program Manager group items')
+            self.assert_closed(text, (cd / 'SETUP.EXE', 'launcher'))
+        finally:
+            if disk:
+                shutil.rmtree(disk, ignore_errors=True)
+            shutil.rmtree(cd, ignore_errors=True)
+
+    def test_vb3_setup_toolkit_bootstrap(self):
+        """Microsoft Visual Basic 3.0 Setup Toolkit bootstrap (the original 1993 SETUP.EXE, version 1.00.004 of the
+        toolkit update SETUPK.EXE): it reads SETUP.LST, finds VER.DL_ and the second stage on the source medium,
+        copies the second stage to the Windows directory, starts it with the source directory on its command line and
+        waits. The second stage is an authored stand-in for a Visual Basic SETUP1.EXE (apps/vbsetup1.c: VerInstallFile,
+        a PROGMAN group by DDE, an INI entry), since a VB-built SETUP1.EXE needs VBRUN300.DLL of the product."""
+        source = installer('vb3-setupk', 'SETUPK.EXE')
+        if not source:
+            self.skipTest('no local original vb3-setupk')
+        tools = app_fixtures.watcom()
+        self.assertIsNotNone(tools, 'pinned Open Watcom installer required')
+        cd = OUT / 'vb3-cd'
+        shutil.rmtree(cd, ignore_errors=True)
+        cd.mkdir(parents=True)
+        with zipfile.ZipFile(source / 'SETUPK.EXE') as z:
+            (cd / 'SETUP.EXE').write_bytes(z.read('SETUP.EXE'))
+        shutil.copy(app_fixtures.build_app(tools, 'vbsetup1', ('ddeml.lib', 'ver.lib')), cd / 'SETUP1.EXE')
+        (cd / 'VER.DL_').write_bytes(app_fixtures.szdd(app_fixtures.versioned_ne('VER', 0x3000a, 0x67), 'VER.DLL'))
+        (cd / 'SETUP.LST').write_bytes(b'SETUP1.EXE\r\n')
+        r, text = run_host(cd / 'SETUP.EXE', 'D:\\SETUP.EXE', OUT / 'vb3-setup.log', 900, CIUKI_APP16_CDROM=str(cd),
+                           CIUKI_APP16_INSTRUCTIONS='40000000', CIUKI_APP16_DEFAULTS='40', CIUKI_APP16_POLL_TICK='1')
+        disk = disk_of(text)
+        try:
+            self.finish(r, text, disk)
+            self.assertIn('APP16_CHILD status=0 exit=55', text, 'the second stage ran every step')
+            self.assertNotIn('APP16_MESSAGEBOX', text, 'the bootstrap reported no error')
+            self.assertTrue((disk / 'C/WINDOWS/setup1.exe').is_file(), 'the bootstrap copied the second stage')
+            self.assertTrue((disk / 'C/VBAPP/VER.DLL').is_file(), 'VerInstallFile of the expanded VER.DL_')
+            self.assertTrue((disk / 'C/VBAPP/SETUP1.LOG').read_text().startswith('source=D:'))
+            self.assertIn('InstallDir=C:\\VBAPP', (disk / 'C/WINDOWS/WIN.INI').read_text(errors='replace'))
+            self.assertTrue((disk / 'C/WINDOWS/Start Menu/Programs/VB Sample/VB Sample.lnk').is_file())
+            self.assert_closed(text, (cd / 'SETUP.EXE', 'launcher'), (cd / 'SETUP1.EXE', 'engine'))
+        finally:
+            if disk:
+                shutil.rmtree(disk, ignore_errors=True)
+            shutil.rmtree(cd, ignore_errors=True)
+
+    # ---- 16-bit self-extractors and the Microsoft ACME setup -------------------------------------
+    @staticmethod
+    def zip_matches(archive, root):
+        """Every file of a ZIP payload is under `root` (names compared without case) with its CRC-32."""
+        seen = {}
+        for path in Path(root).rglob('*'):
+            if path.is_file():
+                seen[path.relative_to(root).as_posix().lower()] = zlib.crc32(path.read_bytes()) & 0xffffffff
+        with zipfile.ZipFile(archive) as z:
+            members = [i for i in z.infolist() if not i.is_dir()]
+            for i in members:
+                name = i.filename.lower()
+                tail = [k for k in seen if k == name or k.endswith('/' + name)]
+                if not tail or seen[tail[0]] != i.CRC:
+                    return False, i.filename
+        return True, len(members)
+
+    def acme_closed(self, text, folder, names=('MSSETUP', 'MSCPYDIS', 'TRANS16', 'ACMSETUP')):
+        """Static closure of the ACME bootstrap, engine and libraries (imports of the product's own libraries
+        resolve to the shipped files) and dynamic closure of every ordinal the run called."""
+        for path, role in (('Setup.exe', 'launcher'), ('setup/acmsetup.exe', 'engine'), ('setup/mssetup.dll', 'helper'),
+                           ('setup/mscpydis.dll', 'helper'), ('setup/trans16.dll', 'helper')):
+            image = next((p for p in Path(folder).rglob('*') if p.is_file() and p.relative_to(folder).as_posix().lower() == path.lower()), None)
+            if image is None:
+                image = next(p for p in Path(folder).rglob('*') if p.is_file() and p.name.lower() == Path(path).name.lower())
+            missing = [m for m in closure.close([closure.inspect(image, role)])['missing'] if m['module'] not in names]
+            self.assertEqual(missing, [], path)
+        available = {(module, ordinal) for (module, _), ordinal in closure.exports().items() if ordinal}
+        for call in calls_of(text):
+            module, ordinal = call.split('.')
+            self.assertIn((module, int(ordinal)), available, call + ' is not an implemented export')
+
+    def test_microhelp_sfx_nfs2sea(self):
+        """MicroHelp Self-Extracting Windows Application (NE, ZIP payload, CTL3D): the Need for Speed II demo."""
+        source, r, text, disk = self.installer_run('sfx-nfs2sea', 'NFS2SEA.EXE')
+        try:
+            self.finish(r, text, disk)
+            self.assertIn('Extraction Complete!', text)
+            ok, detail = self.zip_matches(source / 'NFS2SEA.EXE', disk / 'C')
+            self.assertTrue(ok, detail)
+            self.assertEqual(detail, 77, 'every file of the archive extracted')
+            self.assert_closed(text, (source / 'NFS2SEA.EXE', 'launcher'))
+        finally:
+            if disk:
+                shutil.rmtree(disk, ignore_errors=True)
+
+    def test_winzip_sfx16_ppview16(self):
+        """WinZip Self-Extractor 16-bit (1995-96 stub): it finds its own image through the 9x long-file-name
+        interface of DOS3Call (7160h then 716Ch) and unzips 36 files with the right CRC-32."""
+        source, r, text, disk = self.installer_run('acme-ppview16', 'PPVIEW16.EXE')
+        try:
+            self.finish(r, text, disk)
+            self.assertIn('36 file(s) unzipped successfully', text)
+            ok, detail = self.zip_matches(source / 'PPVIEW16.EXE', disk / 'C/PPSetup')
+            self.assertTrue(ok, detail)
+            self.assertEqual(detail, 36)
+            self.assert_closed(text, (source / 'PPVIEW16.EXE', 'launcher'))
+        finally:
+            if disk:
+                shutil.rmtree(disk, ignore_errors=True)
+
+    def acme_cd(self, name, entry, member_root=''):
+        source = installer(name, entry)
+        if not source:
+            self.skipTest('no local original ' + name)
+        cd = OUT / (name + '-cd')
+        shutil.rmtree(cd, ignore_errors=True)
+        cd.mkdir(parents=True)
+        with zipfile.ZipFile(source / entry) as z:
+            z.extractall(cd)
+        return cd / member_root
+
+    def acme_run(self, cd, log, entry='SETUP.EXE', **extra):
+        env = dict(CIUKI_APP16_CDROM=str(cd), CIUKI_APP16_INSTRUCTIONS='40000000000', CIUKI_APP16_DEFAULTS='40',
+                   CIUKI_APP16_POLL_TICK='1', **extra)
+        r, text = run_host(cd / entry, 'D:\\' + entry, OUT / log, 3000, **env)
+        return r, text, disk_of(text)
+
+    def test_acme16_ppview97_installs(self):
+        """Microsoft ACME Setup 16-bit (SETUP.EXE bootstrap, ACMSETUP.EXE, MSSETUP.DLL, MSCPYDIS.DLL, TRANS16.DLL,
+        TRANS16.STF): PowerPoint Viewer 97 for Windows 3.x copied, its OLE2 files and registrations done through
+        ShellExecute(regedit), the Program Manager group made, ending in the restart ExitWindowsExec. The run uses
+        the Windows 3.1 GetVersion (CIUKI_APP16_GETVERSION=0a03): the product itself refuses a 32-bit Windows."""
+        cd = self.acme_cd('acme-ppview16', 'PPVIEW16.EXE')
+        r, text, disk = self.acme_run(cd, 'acme-ppview97.log', 'Setup.exe', CIUKI_APP16_GETVERSION='0a03')
+        try:
+            self.finish(r, text, disk)
+            self.assertIn('APP16_CHILD status=0 exit=0', text)
+            self.assertIn('Install Now Click here to install the Microsoft PowerPoint Viewer 97', text)
+            for name in ('PPTVIEW/PPTVIEW.EXE', 'PPTVIEW/PPTVIEW.DLL', 'PPTVIEW/README.TXT', 'PPTVIEW/XLATORS/PP8TRANS.DLL',
+                         'WINDOWS/SYSTEM/OLE2.DLL', 'WINDOWS/SYSTEM/COMPOBJ.DLL', 'WINDOWS/SYSTEM/DIB.DRV',
+                         'WINDOWS/MSAPPS/GRPHFLT/PICTIMP.FLT', 'WINDOWS/_MSSETUP.BAT'):
+                self.assertTrue((disk / 'C' / name).is_file(), name)
+            self.assertTrue((disk / 'C/WINDOWS/Start Menu/Programs/Microsoft Office/PowerPoint Viewer.lnk').is_file(),
+                            'Program Manager group item')
+            self.assertIn('APP16_SHELLEXECUTE verb=open file=regedit.exe parameters=/s C:\\WINDOWS\\SYSTEM\\ole2.reg', text)
+            self.assertIn('APP16_EXITWINDOWS flags=0', text, 'the restart that completes the system files')
+            self.acme_closed(text, cd)
+        finally:
+            if disk:
+                shutil.rmtree(disk, ignore_errors=True)
+            shutil.rmtree(cd, ignore_errors=True)
+
+    def test_acme16_ppview97_refuses_win9x(self):
+        """The same engine on the host's own Windows 9x version: TRANS16.DLL's WarnOn32BitOS custom action ends
+        the setup with its own message, as the product does on Windows 95 (not a host defect)."""
+        cd = self.acme_cd('acme-ppview16', 'PPVIEW16.EXE')
+        r, text, disk = self.acme_run(cd, 'acme-ppview97-9x.log', 'Setup.exe')
+        try:
+            self.finish(r, text, disk)
+            self.assertIn('is designed to run on Windows 16-bit operating systems like Microsoft Windows 3.x', text)
+            self.assertIn('was not completed successfully', text)
+            self.assertIn('APP16_CHILD status=0 exit=1', text)
+            self.assertFalse((disk / 'C/PPTVIEW').exists())
+            self.acme_closed(text, cd)
+        finally:
+            if disk:
+                shutil.rmtree(disk, ignore_errors=True)
+            shutil.rmtree(cd, ignore_errors=True)
+
+    def test_acme16_translator_precondition(self):
+        """ACME 16-bit, PowerPoint 97 Translator for PowerPoint 4.0: the script runs its CheckPPV/WarnOn32BitOS custom
+        actions; without PowerPoint 4.0 or the Viewer the product's own check ends the setup."""
+        cd = self.acme_cd('acme-pp8trans', 'PP8TRANS.EXE', 'PP8TRANS')
+        r, text, disk = self.acme_run(cd, 'acme-pp8trans.log')
+        try:
+            self.finish(r, text, disk)
+            self.assertIn('Welcome to the PowerPoint 97 Translator installation program', text)
+            self.assertIn('was not completed successfully', text)
+            self.assertIn('APP16_CHILD status=0 exit=1', text)
+            self.acme_closed(text, cd)
+        finally:
+            if disk:
+                shutil.rmtree(disk, ignore_errors=True)
+            shutil.rmtree(cd, ignore_errors=True)
+
+    def test_acme16_cabinet_bootstrap_hands_off_to_32bit(self):
+        """The Excel Viewer's 16-bit ACME bootstrap (SETUP.EXE, SETUP.LST [Windows 95 Files]) expands its cabinet
+        and hands off to the 32-bit ACMSETUP through WinExec of a PE (fx-installcompat semantics)."""
+        cd = self.acme_cd('acme-excelvwr', 'EXCELVWR.EXE')
+        r, text, disk = self.acme_run(cd, 'acme-excelvwr.log')
+        try:
+            self.finish(r, text, disk)
+            self.assertRegex(text, r'APP16_LAUNCH_PE show=1 "C:\\~MSSETUP\.T\\~MSSTFQF\.T\\ACMSETUP\.EXE" /T xlview\.stf /S D:\\')
             self.assert_closed(text, (cd / 'SETUP.EXE', 'launcher'))
         finally:
             if disk:

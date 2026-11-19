@@ -47,7 +47,33 @@ struct app16 {
     size_t trace_used;
 };
 static uint32_t fnv(uint32_t h, const char *s) { while (*s) { h ^= (uint8_t)*s++; h *= 16777619u; } return h; }
-static void *alloc(uint32_t n) { return calloc(1, n); }
+/* fx-inst-win16: the USER model's cross-task message queue carries lParam in 32 bits, so a pointer lParam of a
+ * sent message (ACME's broadcast WM_WININICHANGE with a section name) must live below 4 GiB, as every address does
+ * in the 32-bit kernel. The metadata blocks the message scopes come from are therefore allocated from one
+ * MAP_32BIT arena (power-of-two size classes with a free list, 16-byte header holding the class). */
+#include <sys/mman.h>
+static uint8_t *arena32;static size_t arena32_used;static void *arena32_free[32];
+#define ARENA32_BYTES ((size_t)512<<20)
+static void *alloc(uint32_t n) {
+    if (!arena32) {
+        arena32 = mmap(0, ARENA32_BYTES, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_32BIT|MAP_NORESERVE, -1, 0);
+        if (arena32 == MAP_FAILED) {arena32 = 0;return calloc(1, n);}
+    }
+    unsigned cls = 4;while (((size_t)1 << cls) < (size_t)n + 16 && cls < 31) cls++;
+    uint8_t *block;
+    if (arena32_free[cls]) {block = arena32_free[cls];arena32_free[cls] = *(void **)(block + 16);}
+    else {
+        if (arena32_used + ((size_t)1 << cls) > ARENA32_BYTES) return 0;
+        block = arena32 + arena32_used;arena32_used += (size_t)1 << cls;
+    }
+    memset(block, 0, (size_t)1 << cls);*(uint32_t *)block = cls;return block + 16;
+}
+static void afree(void *p) {
+    uint8_t *b = p;
+    if (!p) return;
+    if (!arena32 || b < arena32 || b >= arena32 + ARENA32_BYTES) {free(p);return;}
+    b -= 16;unsigned cls = *(uint32_t *)b;*(void **)(b + 16) = arena32_free[cls];arena32_free[cls] = b;
+}
 /* fx-bc-w16c round 4: a second task. The USER model has two threads in
  * the host process (kernel_bridge.c ui_threads[0] and [1]); the first task
  * runs on thread 0 and a WinExec'd child on thread 1. The harness is one
@@ -107,6 +133,20 @@ static void fault(void *p, const struct ciuki_w32_win16_args *r, const char *nam
             uint32_t lo = 0, hi = 0;
             if (!w16_sel_descriptor(&active->selectors, sels[n], &lo, &hi))
                 fprintf(stderr, "app16 fault descriptor %04x = %08x:%08x\n", sels[n], hi, lo);
+        }
+        /* fx-inst-win16: CIUKI_APP16_CODEDUMP=BEFORE,AFTER prints the code bytes around the faulting CS:EIP
+         * (diagnosis of an original installer's crash). */
+        const char *dump = getenv("CIUKI_APP16_CODEDUMP");unsigned before = 0, after = 0;
+        if (dump && sscanf(dump, "%u,%u", &before, &after) == 2 && before <= 512 && after <= 512) {
+            uint16_t at = (uint16_t)(r->eip >= before ? r->eip - before : 0);uint32_t linear;
+            if (!w16_linear32(&active->selectors, (struct w16_address32){at, r->cs, 0}, before + after, false, &linear)) {
+                const uint8_t *code = w16_mock_memory_ops.pointer(&a->mock, linear, before + after);
+                if (code) {
+                    fprintf(stderr, "app16 fault code %04x:%04x", r->cs, at);
+                    for (unsigned n = 0; n < before + after; n++) fprintf(stderr, " %02x", code[n]);
+                    fprintf(stderr, "\n");
+                }
+            }
         }
     }
 }
@@ -308,19 +348,24 @@ static uint32_t dos_call(void *opaque,struct w16_task *task,struct ciuki_w32_win
     struct app16 *a=opaque;if(!r)return 0;
     unsigned op=r->eax>>8&255;uintptr_t result=0;DWORD count=0;
     uint32_t address=0;void *data=0;
-    if(op==0x3c || op==0x3d || op==0x3f || op==0x40) {
-        uint32_t n=op==0x3c || op==0x3d?128:r->ecx&65535,limit;
+    if(op==0x3c || op==0x3d || op==0x3f || op==0x40 || op==0x6c) {
+        uint32_t n=op==0x3c || op==0x3d || op==0x6c?128:r->ecx&65535,limit;
+        /* fx-inst-win16: the extended open 6Ch (the host forwards 716Ch to it) names the file in DS:SI. */
+        uint32_t name_off=(op==0x6c?r->esi:r->edx)&65535;
         /* fx-inst-win16: a file name near the end of its segment is read up to the limit. */
-        if((op==0x3c || op==0x3d) && !w16_sel_get_limit(&active->selectors,r->ds,&limit) && (r->edx&65535)<=limit &&
-           limit-(r->edx&65535)+1<n)n=limit-(r->edx&65535)+1;
-        if(w16_linear32(&active->selectors,(struct w16_address32){r->edx&65535,r->ds,0},n,op==0x3f,&address))return 487;
+        if((op==0x3c || op==0x3d || op==0x6c) && !w16_sel_get_limit(&active->selectors,r->ds,&limit) && name_off<=limit &&
+           limit-name_off+1<n)n=limit-name_off+1;
+        if(w16_linear32(&active->selectors,(struct w16_address32){name_off,r->ds,0},n,op==0x3f,&address))return 487;
         data=w16_mock_memory_ops.pointer(&a->mock,address,n);if(!data)return 487;
     }
     r->eflags&=~1u;
-    if(op==0x3c || op==0x3d) {
-        /* fx-inst-win16: AL bits 0-1 of 3Dh are the access mode (0 read, 1 write, 2 read/write). */
-        assert(host_app_file(1,(uintptr_t)data,op==0x3c?0x40000000:(r->eax&3)?0xc0000000:0x80000000,op==0x3c?2:3,0,&result));
-        if(result==(uintptr_t)-1){r->eflags|=1;r->eax=2;}else r->eax=(uint32_t)result-0x6000+5;
+    if(op==0x3c || op==0x3d || op==0x6c) {
+        /* fx-inst-win16: AL bits 0-1 of 3Dh are the access mode (0 read, 1 write, 2 read/write); 6Ch has them in
+         * BX and an action in DX (bit 0 open, bit 1 replace, bit 4 create): create/replace is 3Ch, open is 3Dh. */
+        int create=op==0x3c || (op==0x6c && (r->edx&0x12));
+        unsigned mode=op==0x6c?(r->ebx&3):(r->eax&3);
+        assert(host_app_file(1,(uintptr_t)data,create?0x40000000:mode?0xc0000000:0x80000000,create?2:3,0,&result));
+        if(result==(uintptr_t)-1){r->eflags|=1;r->eax=2;}else {r->eax=(uint32_t)result-0x6000+5;if(op==0x6c)r->ecx=create?2:1;}
     } else if(op==0x3f || op==0x40) {
         if(!host_app_file(op==0x3f?2:5,(r->ebx&65535)-5+0x6000,(uintptr_t)data,r->ecx&65535,(uintptr_t)&count,&result) || !result){r->eflags|=1;r->eax=6;}else r->eax=count;
     } else if(op==0x3e) {
@@ -463,6 +508,21 @@ BOOL W32API IsCharAlphaA(char),IsCharAlphaNumericA(char),IsCharUpperA(char),IsCh
 BOOL W32API GetWindowPlacement(HWND,void *),SetWindowPlacement(HWND,const void *);
 HWND W32API GetDesktopWindow(void),GetAncestor(HWND,UINT);BOOL W32API InvertRect(HDC,const RECT *),OpenIcon(HWND);
 DWORD W32API GetProfileStringA(const char *,const char *,const char *,char *,DWORD);
+/* fx-inst-win16: SHELL.DLL ShellExecute (ACME's final "view the readme" step): the fixture records the request and
+ * answers an instance above 32 (success); production binds the real shell32. */
+/* fx-inst-win16: ExitWindows/ExitWindowsExec (an installer's "restart Windows"): the host model has no session
+ * server, so the request is recorded and answered with success, as the shutdown service accepts it. */
+static int W32API exit_windows(unsigned flags,unsigned reserved) {
+    (void)reserved;printf("APP16_EXITWINDOWS flags=%u\n",flags);
+    /* The session ends: every live task ends at the return of this call, as the kernel ends the group. */
+    for(unsigned j=0;active && j<W16_TASKS_MAX;j++)
+        if(active->tasks[j].flags&W16_TASK_LIVE){active->state[j].exiting=1;active->state[j].exit_code=0;}
+    return 1;
+}
+static uintptr_t W32API shell_execute(void *window,const char *verb,const char *file,const char *parameters,const char *directory,int show) {
+    (void)window;printf("APP16_SHELLEXECUTE verb=%s file=%s parameters=%s directory=%s show=%d\n",verb?verb:"",file?file:"",
+        parameters?parameters:"",directory?directory:"",show);return 33;
+}
 static uint32_t launch_pe(void *p,const char *command,uint16_t show) {
     (void)p;launches++;printf("APP16_LAUNCH_PE show=%u %s\n",show,command);return 33;
 }
@@ -476,6 +536,7 @@ uintptr_t W32API DdeCreateDataHandle(DWORD,const void *,DWORD,DWORD,uintptr_t,UI
 BOOL W32API DdeFreeDataHandle(uintptr_t);void *W32API DdeAccessData(uintptr_t,DWORD *);BOOL W32API DdeUnaccessData(uintptr_t);
 BOOL W32API WinHelpA(HWND,const char *,UINT,uintptr_t);
 DWORD W32API GetCurrentThreadId(void);
+int W32API ExcludeUpdateRgn(DWORD,HWND);   /* fx-inst-win16 (ACME block of inst16.c) */
 uint32_t W32API RegOpenKeyA(uint32_t,const char *,uint32_t *),RegCreateKeyA(uint32_t,const char *,uint32_t *),RegCloseKey(uint32_t),
     RegDeleteKeyA(uint32_t,const char *),RegSetValueA(uint32_t,const char *,uint32_t,const char *,uint32_t),
     RegQueryValueA(uint32_t,const char *,char *,uint32_t *),RegEnumKeyA(uint32_t,uint32_t,char *,uint32_t);
@@ -491,7 +552,7 @@ static uintptr_t resolve(void *p,const char *module,const char *name) {
         return (uintptr_t)proc;
     }
     static const struct {const char *name;uintptr_t address;} functions[]={
-        {"GetSaveFileNameA",(uintptr_t)save_dialog},{"MessageBoxA",(uintptr_t)message_box},EXPORT(IsDBCSLeadByte),EXPORT(GetOEMCP),EXPORT(CharToOemBuffA),EXPORT(OemToCharBuffA),EXPORT(OemKeyScan),EXPORT(VkKeyScanA),
+        {"ShellExecuteA",(uintptr_t)shell_execute},{"GetSaveFileNameA",(uintptr_t)save_dialog},{"MessageBoxA",(uintptr_t)message_box},EXPORT(IsDBCSLeadByte),EXPORT(GetOEMCP),EXPORT(CharToOemBuffA),EXPORT(OemToCharBuffA),EXPORT(OemKeyScan),EXPORT(VkKeyScanA),
         EXPORT(GetKeyboardType),EXPORT(MapVirtualKeyA),EXPORT(GetKeyNameTextA),EXPORT(ToAscii),EXPORT(MessageBeep),EXPORT(CreateIconFromResourceEx),EXPORT(DestroyIcon),EXPORT(SetWindowLongA),EXPORT(GetWindowLongA),{"PrintDlgA",(uintptr_t)print_dialog},
         EXPORT(GetWindowsDirectoryA),EXPORT(GetSystemDirectoryA),EXPORT(GetTickCount),
         EXPORT(GetProfileIntA),EXPORT(WriteProfileStringA),EXPORT(WritePrivateProfileStringA),
@@ -541,9 +602,11 @@ static uintptr_t resolve(void *p,const char *module,const char *name) {
         EXPORT(DdeInitializeA),EXPORT(DdeUninitialize),EXPORT(DdeGetLastError),EXPORT(DdeCreateStringHandleA),EXPORT(DdeFreeStringHandle),
         EXPORT(DdeCmpStringHandles),EXPORT(DdeQueryStringA),EXPORT(DdeNameService),EXPORT(DdeConnect),EXPORT(DdeDisconnect),
         EXPORT(DdeClientTransaction),EXPORT(DdeCreateDataHandle),EXPORT(DdeGetData),EXPORT(DdeFreeDataHandle),EXPORT(DdeAccessData),
-        EXPORT(DdeUnaccessData),EXPORT(WinHelpA),EXPORT(ExitWindowsEx),EXPORT(EnumWindows),EXPORT(GetClassLongA),EXPORT(SetClassLongA),
+        EXPORT(DdeUnaccessData),EXPORT(WinHelpA),{"ExitWindowsEx",(uintptr_t)exit_windows},EXPORT(EnumWindows),EXPORT(GetClassLongA),EXPORT(SetClassLongA),
         EXPORT(RedrawWindow),EXPORT(InsertMenuA),EXPORT(ModifyMenuA),EXPORT(SystemParametersInfoA),EXPORT(GetMenuStringA),
-        EXPORT(GetLastActivePopup),EXPORT(GetCurrentThreadId),EXPORT(RegOpenKeyA),EXPORT(RegCreateKeyA),EXPORT(RegCloseKey),EXPORT(RegDeleteKeyA),EXPORT(RegSetValueA),EXPORT(RegQueryValueA),EXPORT(RegEnumKeyA),EXPORT(SetWindowsHookExA),EXPORT(UnhookWindowsHookEx),EXPORT(CallNextHookEx),EXPORT(CallMsgFilterA),EXPORT(DrawFocusRect),EXPORT(EnumChildWindows),EXPORT(GetScrollRange),EXPORT(GetCursor)
+        EXPORT(GetLastActivePopup),EXPORT(GetCurrentThreadId),EXPORT(RegOpenKeyA),EXPORT(RegCreateKeyA),EXPORT(RegCloseKey),EXPORT(RegDeleteKeyA),EXPORT(RegSetValueA),EXPORT(RegQueryValueA),EXPORT(RegEnumKeyA),EXPORT(SetWindowsHookExA),EXPORT(UnhookWindowsHookEx),EXPORT(CallNextHookEx),EXPORT(CallMsgFilterA),EXPORT(DrawFocusRect),EXPORT(EnumChildWindows),EXPORT(GetScrollRange),EXPORT(GetCursor),
+        /* fx-inst-win16 (ACME block of inst16.c) */
+        EXPORT(GetPropA),EXPORT(SetPropA),EXPORT(RemovePropA),EXPORT(HideCaret),EXPORT(ShowCaret),EXPORT(GetCapture),EXPORT(ExcludeUpdateRgn)
     };
     for(unsigned i=0;i<sizeof(functions)/sizeof(functions[0]);i++)if(!strcmp(name,functions[i].name))return functions[i].address;
     fprintf(stderr,"unbound fixture native %s!%s\n",module,name);return 0;
@@ -812,7 +875,7 @@ int app16_main(int argc, char **argv)
     defaults_idle=getenv("CIUKI_APP16_DEFAULTS")?(unsigned)atoi(getenv("CIUKI_APP16_DEFAULTS")):0;defaults_waits=defaults_sent=0;
     ui_kernel_schedule(app16_schedule);child_running=0;
     a->tid = ui_kernel_tid(); a->trace_hash = a->gdi_hash = 2166136261u;
-    w16_mock_init(&a->mock, space, alloc, free);
+    w16_mock_init(&a->mock, space, alloc, afree);
     x86run_init(&a->cpu, &a->mock);
     struct w16_host_ops ops = { .tid = tid, .wait = wait_word, .wake = wake_word, .pause = pause_cpu,
                                 .resolve = resolve, .probe = probe, .fault = fault, .trace = trace };

@@ -32,6 +32,8 @@ void *host_app_gdi_proc(const char *name) {
     /* The painting calls of the Wise 16-bit and Microsoft Setup Toolkit setup windows. */
     E(StretchDIBits);E(SetDIBitsToDevice);E(Polygon);E(Polyline);E(CreatePolygonRgn);E(CreateBitmapIndirect);
     E(SetPaletteEntries);E(EnumFontsA);E(EnumObjects);E(EnumMetaFile);
+    /* fx-inst-win16 (ACME block of inst16.c): GDI.38, 154, 156. */
+    E(Escape);E(GetNearestColor);E(CreateDiscardableBitmap);
 #undef E
     return 0;
 }

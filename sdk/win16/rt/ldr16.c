@@ -698,6 +698,15 @@ uint32_t w16_ldr_new_instance(struct w16_loader *l, uint32_t slot, uint16_t *ins
         if (m->selfload_instance) return W16_ERROR_NOT_SUPPORTED;
         m->selfload_instance = 1; *instance = m->instance[0]; return 0;
     }
+    /* fx-inst-win16: the first task of an executable uses the module's own DGROUP, the segment its code
+     * relocations name (Wine 10.0 dlls/krnl386.exe16/ne_module.c NE_StartTask: the first instance is
+     * NE_DoLoadModule's NE_GetInstance, only a second instance creates and loads another DGROUP). ACME's
+     * ACMSETUP.EXE loads DS from such a relocation (mov ax,DGROUP; mov ds,ax) inside callbacks, so a copy
+     * would hide the globals its WinMain initialized. The segment is handed out once: a later task of a
+     * module that is still loaded gets a freshly loaded copy. */
+    if (!m->library && !m->first_instance_taken && m->instance[0]) {
+        m->first_instance_taken = 1; *instance = m->instance[0]; return 0;
+    }
     for (k = 1; k < W16_TASKS_MAX && m->instance[k]; k++) {}
     if (k == W16_TASKS_MAX) return W16_ERROR_NOT_ENOUGH_MEMORY;
     uint16_t handle;
@@ -727,6 +736,7 @@ uint32_t w16_ldr_free_instance(struct w16_loader *l, uint32_t slot, uint16_t ins
     struct w16_module *m;
     if (!l || slot >= W16_MODULES_MAX || (m = &l->modules[slot])->state == W16_MOD_FREE) return W16_ERROR_INVALID_HANDLE;
     if (m->selfload && m->selfload_instance && instance == m->instance[0]) { m->selfload_instance = 0; return 0; }
+    if (m->first_instance_taken && instance == m->instance[0]) return 0;   /* the module's own DGROUP lives and dies with the module */
     for (uint32_t k = 1; k < W16_TASKS_MAX; k++)
         if (m->instance[k] && m->instance[k] == instance) {
             w16_global_free(l->heap, instance); m->instance[k] = 0; m->instances--;

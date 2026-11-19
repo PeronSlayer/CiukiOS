@@ -1174,6 +1174,11 @@ static uint32_t load_command(struct w16_host *h,unsigned i,char *command,uint32_
         uint32_t env_bytes;const char *environment=(const char *)w16_global_pointer(&h->globals,h->state[i].env_block,&env_bytes);
         unsigned task;error=w16_host_task(h,bytes,size,resolved,tail,environment,show,&task);
         *result=error?(error<32?error:11):h->tasks[task].instance;
+        /* fx-inst-win16: the parent yields to the new task until it has started (Wine 10.0
+         * dlls/krnl386.exe16/ne_module.c NE_CreateThread: DirectedYield16(hTask) until the task has its
+         * instance handle). ACME's SETUP.EXE calls FindWindow right after WinExec and cleans up its files
+         * when the child's window has not appeared. */
+        if(!error)w16_host_yield(h,0);
     } else {
         struct w16_load_error load_error;uint32_t slot;
         error=w16_ldr_load(&h->loader,bytes,size,resolved,h->load_policy,&slot,&load_error);
@@ -1867,6 +1872,9 @@ uint32_t w16_host_event(struct w16_host *h,unsigned i,int *done) {
         if((error=return16(h,f,e->convention==W16_CC_CDECL?0:e->arg_bytes)))return fail(h,i,"win16-api-return",error);
         f->eax=(f->eax&0xffff0000u)|(result&0xffffu);
         if(e->returns==W16_RET_LONG)f->edx=(f->edx&0xffff0000u)|(result>>16);
+        /* fx-inst-win16: a native service that ended the session (ExitWindowsEx accepted by the shutdown service
+         * marks every task `exiting`, as the kernel ends the group) finishes this task at the return. */
+        if(s->exiting)*done=1;
         return 0;
     }
     uint8_t instruction[2];int chained=0;unsigned vector=0;
@@ -1927,6 +1935,25 @@ interrupt:
         uint32_t value=0,error=((f->eax>>8)&255)==0x48?
             w16_global_dos_alloc(&h->globals,(f->ebx&65535u)*16,t->handle,&value):w16_global_dos_free(&h->globals,f->es);
         f->eflags=(f->eflags&~1u)|(error?1u:0u);low(&f->eax,(uint16_t)(error?error:value));if(!chained)f->eip+=2;return 0;
+    }
+    /* fx-inst-win16 (WinZip Self-Extractor 16-bit): a Win16 program on this
+     * Windows 9x host may call the long-file-name interface of DOS3Call
+     * (INT 21h AH=71h; WinZip SE 2.x does 7160h then 716Ch on its own image
+     * because GetVersion reports DOS 7). The shared DOS file personality
+     * has one name space, so the functions whose registers match their
+     * short forms are forwarded to that form (7139/713A/713B/7141/7147/7156
+     * -> 39/3A/3B/41/47/56, 7143h BL=0/1 -> 43h, 7160h CL=0..2 -> 60h,
+     * 716Ch -> 6Ch); every other subfunction answers as Windows 95 does for
+     * a missing LFN function: CF=1, AX=7100h (Wine 10.0
+     * dlls/krnl386.exe16/int21.c INT21_LongFilename maps the same set). */
+    if(vector==0x21 && ((f->eax>>8)&255)==0x71) {
+        unsigned al=f->eax&255,map=0;
+        if(al==0x39 || al==0x3a || al==0x3b || al==0x41 || al==0x47 || al==0x56)map=al<<8;
+        else if(al==0x43 && (f->ebx&255)<2)map=0x4300u|(f->ebx&255);
+        else if(al==0x60 && (f->ecx&255)<3)map=0x6000;
+        else if(al==0x6c)map=0x6c00;
+        if(!map || !h->ops.dos){f->eflags|=1;low(&f->eax,0x7100);if(!chained)f->eip+=2;return 0;}
+        low(&f->eax,(uint16_t)map);
     }
     if(vector==0x2f && (f->eax&65535)==0x1600)f->eax=(f->eax&0xffff0000u)|W16_VERSION_INT2F_1600;
     else if(vector==0x2f && (f->eax&65535)==0x160a){low(&f->eax,0);low(&f->ebx,(uint16_t)((W16_VERSION_INT2F_1600<<8)|(W16_VERSION_INT2F_1600>>8)));low(&f->ecx,3);}

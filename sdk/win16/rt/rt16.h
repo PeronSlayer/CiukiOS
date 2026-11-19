@@ -313,6 +313,7 @@ struct w16_module {
      * the first task. */
     uint16_t db_segtab, db_modtab, db_bytes;
     uint8_t selfload_instance;
+    uint8_t first_instance_taken;               /* fx-inst-win16: the module's own DGROUP went to the first task */
 };
 struct w16_load_error {
     uint32_t error;                             /* Win32 error */

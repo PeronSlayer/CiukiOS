@@ -919,3 +919,152 @@ int w16ui_inst16_export(struct w16ui *c,const struct w16ui_export *e,const uint3
     if(e->module[0]=='U')return user(c,e,a,s,out);
     return gdi(c,e,a,s,out);
 }
+
+/* ------------------------------------------------- Setup Toolkit / ACME */
+/* fx-inst-win16 (instwin16b lane): the exports that the 16-bit ACME setup
+ * (ACMSETUP.EXE, MSSETUP.DLL, MSCPYDIS.DLL, the product's own TRANS16.DLL)
+ * and its DIB.DRV/OLE2 redistributables import beyond the shared set,
+ * each ported from Wine 10.0 (tag wine-10.0):
+ *   USER.24/25/26 RemoveProp/GetProp/SetProp, 131 GetClassLong,
+ *   166/167 HideCaret/ShowCaret, 236 GetCapture, 238 ExcludeUpdateRgn:
+ *     dlls/user.exe16/window.c, one native call with handles widened;
+ *   USER.517/518 WNetAddConnection/WNetCancelConnection:
+ *     dlls/user.exe16/network.c (stubs: WN_NET_ERROR 2, WN_NOT_SUPPORTED 1);
+ *   GDI.38 Escape, 104 RectVisibleOld, 154 GetNearestColor,
+ *   156 CreateDiscardableBitmap, 313 GetRasterizerCaps: dlls/gdi.exe16/gdi.c.
+ * Deviations: GetClassLong of GCL_WNDPROC/GCL_MENUNAME has no 16-bit thunk
+ * here and fails by name; Escape handles the Wine cases whose records are
+ * widened (the INT16-in group, the POINT16-out group, NEXTBAND, SET_BOUNDS,
+ * SET_CLIP_BOX) and answers 0 ("not implemented", the GDI contract) for the
+ * others; GetRasterizerCaps answers the TrueType status Wine's GDI32 gives
+ * (TT_AVAILABLE|TT_ENABLED). */
+int w16ui_inst16b_owned(const struct w16ui_export *e) {
+    if(e->module[0]=='U')return e->ordinal==24 || e->ordinal==25 || e->ordinal==26 || e->ordinal==131 || e->ordinal==166 ||
+        e->ordinal==167 || e->ordinal==236 || e->ordinal==238 || e->ordinal==517 || e->ordinal==518;
+    return e->module[0]=='G' && e->module[1]=='D' && (e->ordinal==38 || e->ordinal==104 || e->ordinal==154 ||
+        e->ordinal==156 || e->ordinal==313);
+}
+/* A property name: an atom (high word 0) or a guest string. */
+static int prop_name(struct w16ui *c,struct w16ui_scope *s,uint32_t far,uintptr_t *name) {
+    if(!(far>>16)){*name=(uint16_t)far;return 1;}
+    const char *text=w16ui_scope_string(c,s,far,0);if(!text)return 0;
+    *name=(uintptr_t)text;return 1;
+}
+int w16ui_inst16b_export(struct w16ui *c,const struct w16ui_export *e,const uint32_t *a,struct w16ui_scope *s,uintptr_t *out) {
+    uintptr_t window=0,dc=0;
+    if(e->module[0]=='U') {
+        switch(e->ordinal) {
+        case 24: case 25: case 26: {
+            uintptr_t name;
+            if(!w16ui_window32(c,(uint16_t)a[0],&window) || !prop_name(c,s,a[1],&name))return 0;
+            if(e->ordinal==24){NATIVE("user32.dll","RemovePropA",uintptr_t,(HWND,uintptr_t));*out=(uint16_t)call((HWND)window,name);}
+            else if(e->ordinal==25){NATIVE("user32.dll","GetPropA",uintptr_t,(HWND,uintptr_t));*out=(uint16_t)call((HWND)window,name);}
+            else {NATIVE("user32.dll","SetPropA",int,(HWND,uintptr_t,uintptr_t));*out=call((HWND)window,name,(uint16_t)a[2])!=0;}
+            return 1;
+        }
+        case 131: { /* GetClassLong16 (window.c): the icon and cursor slots are 16-bit handles */
+            if(!w16ui_window32(c,(uint16_t)a[0],&window))return 0;
+            int16_t offset=(int16_t)a[1];
+            if(offset==-24 || offset==-8)return w16ui_fail(c,50,"win16-getclasslong-thunk");
+            NATIVE("user32.dll","GetClassLongA",uint32_t,(HWND,int));
+            uint32_t value=call((HWND)window,offset);
+            if(offset==-12 || offset==-14 || offset==-34) { /* GCL_HCURSOR GCL_HICON GCL_HICONSM */
+                uint16_t guest=0;
+                if(value && !w16ui_handle16(c,offset==-12?W16UI_CURSOR:W16UI_ICON,value,&guest))return 0;
+                value=guest;
+            }
+            *out=value;return 1;
+        }
+        case 166: case 167: { /* HideCaret16/ShowCaret16 (window.c): WIN_Handle32(0) is 0 */
+            if(a[0] && !w16ui_window32(c,(uint16_t)a[0],&window))return 0;
+            if(e->ordinal==166){NATIVE("user32.dll","HideCaret",int,(HWND));call((HWND)window);}
+            else {NATIVE("user32.dll","ShowCaret",int,(HWND));call((HWND)window);}
+            *out=0;return 1;
+        }
+        case 236: { /* GetCapture16 */
+            NATIVE("user32.dll","GetCapture",HWND,(void));
+            HWND native=call();uint16_t guest=0;
+            if(native && !w16ui_handle16(c,W16UI_WINDOW,(uintptr_t)native,&guest))return 0;
+            *out=guest;return 1;
+        }
+        case 238: { /* ExcludeUpdateRgn16 (hdc, hwnd) */
+            if(!w16ui_handle32(c,W16UI_DC,(uint16_t)a[0],&dc) || !w16ui_window32(c,(uint16_t)a[1],&window))return 0;
+            NATIVE("user32.dll","ExcludeUpdateRgn",int,(uintptr_t,HWND));
+            *out=(uint16_t)call(dc,(HWND)window);return 1;
+        }
+        case 517: *out=2;return 1;  /* WNetAddConnection16: WN16_NET_ERROR (network.c) */
+        case 518: *out=1;return 1;  /* WNetCancelConnection16: WN16_NOT_SUPPORTED */
+        }
+        return w16ui_fail(c,50,"win16-special-export-unimplemented");
+    }
+    switch(e->ordinal) {
+    case 154: { /* GetNearestColor16 (hdc, COLORREF) */
+        if(!w16ui_handle32(c,W16UI_DC,(uint16_t)a[0],&dc))return 0;
+        NATIVE("gdi32.dll","GetNearestColor",uint32_t,(uintptr_t,uint32_t));
+        *out=call(dc,a[1]);return 1;
+    }
+    case 156: { /* CreateDiscardableBitmap16 (hdc, width, height) */
+        if(!w16ui_handle32(c,W16UI_DC,(uint16_t)a[0],&dc))return 0;
+        NATIVE("gdi32.dll","CreateDiscardableBitmap",uintptr_t,(uintptr_t,int,int));
+        uintptr_t bitmap=call(dc,(int16_t)a[1],(int16_t)a[2]);uint16_t guest=0;
+        if(bitmap && !w16ui_handle16(c,W16UI_GDI,bitmap,&guest))return 0;
+        *out=guest;return 1;
+    }
+    case 104: { /* RectVisibleOld16 (hdc, LPRECT16) */
+        if(!w16ui_handle32(c,W16UI_DC,(uint16_t)a[0],&dc))return 0;
+        int16_t g[4];RECT r;
+        if(!w16ui_read(c,a[1],g,sizeof(g)))return 0;
+        r.left=g[0];r.top=g[1];r.right=g[2];r.bottom=g[3];
+        NATIVE("gdi32.dll","RectVisible",int,(uintptr_t,const RECT *));
+        *out=call(dc,&r)!=0;return 1;
+    }
+    case 313: { /* GetRasterizerCaps16 (LPRASTERIZER_STATUS, cb): {nSize, wFlags, nLanguageID} */
+        uint16_t status[3]={6,3,0};uint32_t bytes=(uint16_t)a[1];
+        if(bytes>sizeof(status))bytes=sizeof(status);
+        *out=bytes>=sizeof(status) && w16ui_write(c,a[0],status,bytes);return 1;
+    }
+    case 38: { /* Escape16 (hdc, escape, in_count, in_data, out_data): gdi.c Escape16 */
+        if(!w16ui_handle32(c,W16UI_DC,(uint16_t)a[0],&dc))return 0;
+        unsigned escape=(uint16_t)a[1];
+        NATIVE("gdi32.dll","Escape",int,(uintptr_t,int,int,const char *,void *));
+        union {int32_t i;} in={0};
+        union {POINT p;RECT r;} result;
+        w16ui_zero_bytes(&result,sizeof(result));
+        /* INT16-in group: CLIP_TO_PATH 4097, DRAFTMODE 7, ENUMPAPERBINS 31, EPSPRINTING 33, EXT_DEVICE_CAPS 4099,
+         * GETCOLORTABLE 5, MOUSETRAILS 39, POSTSCRIPT_IGNORE 4117, QUERYESCSUPPORT 8, SET_ARC_DIRECTION 4102,
+         * SET_POLY_MODE 4104, SET_SCREEN_ANGLE 4105, SET_SPREAD 4106 */
+        if(escape==4097 || escape==7 || escape==31 || escape==33 || escape==4099 || escape==5 || escape==39 || escape==4117 ||
+           escape==8 || escape==4102 || escape==4104 || escape==4105 || escape==4106) {
+            int16_t value;if(!w16ui_read(c,a[3],&value,sizeof(value)))return 0;
+            in.i=value;
+            /* the optional out_data of these escapes is a guest buffer of unknown size: not forwarded */
+            *out=(uint16_t)call(dc,(int)escape,sizeof(in.i),(const char *)&in.i,0);return 1;
+        }
+        /* GETPHYSPAGESIZE 12, GETPRINTINGOFFSET 13, GETSCALINGFACTOR 14 */
+        if(escape==12 || escape==13 || escape==14) {
+            int ret=call(dc,(int)escape,0,0,&result.p);
+            int16_t g[2]={(int16_t)result.p.x,(int16_t)result.p.y};
+            if(a[4] && !w16ui_write(c,a[4],g,sizeof(g)))return 0;
+            *out=(uint16_t)ret;return 1;
+        }
+        if(escape==3) { /* NEXTBAND */
+            int ret=call(dc,(int)escape,0,0,&result.r);
+            int16_t g[4]={(int16_t)result.r.left,(int16_t)result.r.top,(int16_t)result.r.right,(int16_t)result.r.bottom};
+            if(a[4] && !w16ui_write(c,a[4],g,sizeof(g)))return 0;
+            *out=(uint16_t)ret;return 1;
+        }
+        /* SET_CLIP_BOX 4108, SET_BOUNDS 4109 */
+        if(escape==4108 || escape==4109) {
+            int16_t g[4];RECT r;if(!w16ui_read(c,a[3],g,sizeof(g)))return 0;
+            r.left=g[0];r.top=g[1];r.right=g[2];r.bottom=g[3];
+            *out=(uint16_t)call(dc,(int)escape,sizeof(r),(const char *)&r,0);return 1;
+        }
+        /* ABORTDOC 2, FLUSHOUTPUT 6, ENDDOC 11, NEWFRAME 1, BEGIN_PATH 4096, SAVE_CTM 4101, RESTORE_CTM 4100 with no
+         * data are passed unmodified to the 32-bit function (gdi.c "pass it unmodified"). */
+        if((escape==1 || escape==2 || escape==6 || escape==11 || escape==4096 || escape==4100 || escape==4101) &&
+           !(uint16_t)a[2] && !a[3] && !a[4]){*out=(uint16_t)call(dc,(int)escape,0,0,0);return 1;}
+        *out=0;return 1;   /* an escape the driver does not implement answers 0 (Windows 3.1 SDK, Escape) */
+    }
+    }
+    return w16ui_fail(c,50,"win16-special-export-unimplemented");
+}
