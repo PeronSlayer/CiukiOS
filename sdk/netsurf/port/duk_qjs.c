@@ -24,6 +24,11 @@
  *    are queued and run at the next safe point, never inside QuickJS's
  *    collector.
  */
+/* clock_gettime and pthreads for the bytecode worker (js_bytecode.inc) under
+ * a strict -std= on the host. */
+#if !defined(_POSIX_C_SOURCE) && !defined(_GNU_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <assert.h>
 #include <setjmp.h>
 #include <stdio.h>
@@ -32,6 +37,13 @@
 
 #include "quickjs.h"
 #include "duk_qjs.h"
+#include "responsive.h"
+
+/* fx-nsresponsive round 3: every entry into the engine is JS work of the
+ * running UI turn (responsive.h; the shim's host tests link no turns). */
+static unsigned js_work_enter(void) { return ciuki_work_begin(CIUKI_WORK_JS); }
+static void js_work_leave(unsigned depth) { ciuki_work_end(depth); }
+#include "js_bytecode.inc"
 
 /* ---- types -------------------------------------------------------------- */
 
@@ -2147,7 +2159,7 @@ void duk_call(duk_context *d, duk_idx_t nargs)
 	if (do_call(d, nargs, 0) < 0) throw_exc(d);
 }
 
-static duk_int_t protected_call(duk_context *d, duk_idx_t nargs, int method)
+static duk_int_t protected_call_body(duk_context *d, duk_idx_t nargs, int method)
 {
 	int first = d->top - nargs - (method ? 2 : 1);
 	duk_catch c;
@@ -2182,11 +2194,18 @@ static duk_int_t protected_call(duk_context *d, duk_idx_t nargs, int method)
 	}
 	return DUK_EXEC_SUCCESS;
 }
+static duk_int_t protected_call(duk_context *d, duk_idx_t nargs, int method)
+{
+	unsigned work = js_work_enter();
+	duk_int_t r = protected_call_body(d, nargs, method);
+	js_work_leave(work);
+	return r;
+}
 
 duk_int_t duk_pcall(duk_context *d, duk_idx_t nargs) { return protected_call(d, nargs, 0); }
 duk_int_t duk_pcall_method(duk_context *d, duk_idx_t nargs) { return protected_call(d, nargs, 1); }
 
-duk_int_t duk_safe_call(duk_context *d, duk_safe_call_function func, void *udata,
+static duk_int_t safe_call_body(duk_context *d, duk_safe_call_function func, void *udata,
 		duk_idx_t nargs, duk_idx_t nrets)
 {
 	int frame = d->top - nargs;
@@ -2234,6 +2253,14 @@ duk_int_t duk_safe_call(duk_context *d, duk_safe_call_function func, void *udata
 	d->base = saved_base;
 	return DUK_EXEC_SUCCESS;
 }
+duk_int_t duk_safe_call(duk_context *d, duk_safe_call_function func, void *udata,
+		duk_idx_t nargs, duk_idx_t nrets)
+{
+	unsigned work = js_work_enter();
+	duk_int_t r = safe_call_body(d, func, udata, nargs, nrets);
+	js_work_leave(work);
+	return r;
+}
 
 static JSValue run_compiled(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv,
 		int magic, JSValueConst *func_data)
@@ -2242,7 +2269,7 @@ static JSValue run_compiled(JSContext *ctx, JSValueConst this_val, int argc, JSV
 	return JS_EvalFunction(ctx, JS_DupValue(ctx, func_data[0]));
 }
 
-static duk_int_t compile(duk_context *d, duk_uint_t flags, const char *src, duk_size_t len, const char *fname)
+static duk_int_t compile_body(duk_context *d, duk_uint_t flags, const char *src, duk_size_t len, const char *fname)
 {
 	char *buf;
 	JSValue code, fn;
@@ -2278,8 +2305,16 @@ static duk_int_t compile(duk_context *d, duk_uint_t flags, const char *src, duk_
 		buf[len] = 0;
 	}
 	(void) lead;
-	code = JS_Eval(d->js, buf, n, fname ? fname : "eval", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY |
-			((flags & DUK_COMPILE_STRICT) ? JS_EVAL_FLAG_STRICT : 0));
+	/* fx-nsresponsive round 3: a script text compiled before (here or by the
+	 * background worker) is read back, not parsed (js_bytecode.h). */
+	code = (flags & DUK_COMPILE_FUNCTION) ? JS_UNDEFINED :
+		bc_lookup(d->js, buf, n, !!(flags & DUK_COMPILE_STRICT), fname ? fname : "eval");
+	if (JS_IsUndefined(code)) {
+		code = JS_Eval(d->js, buf, n, fname ? fname : "eval", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY |
+				((flags & DUK_COMPILE_STRICT) ? JS_EVAL_FLAG_STRICT : 0));
+		if (!JS_IsException(code) && !(flags & DUK_COMPILE_FUNCTION))
+			bc_keep(d->js, buf, n, !!(flags & DUK_COMPILE_STRICT), fname ? fname : "eval", code);
+	}
 	free(buf);
 	if (JS_IsException(code)) return -1;
 	if (flags & DUK_COMPILE_FUNCTION) {
@@ -2294,6 +2329,13 @@ static duk_int_t compile(duk_context *d, duk_uint_t flags, const char *src, duk_
 	}
 	push(d, fn);
 	return 0;
+}
+static duk_int_t compile(duk_context *d, duk_uint_t flags, const char *src, duk_size_t len, const char *fname)
+{
+	unsigned work = js_work_enter();
+	duk_int_t r = compile_body(d, flags, src, len, fname);
+	js_work_leave(work);
+	return r;
 }
 
 duk_int_t duk_pcompile_lstring_filename(duk_context *d, duk_uint_t flags, const char *src, duk_size_t len)
@@ -2339,7 +2381,7 @@ duk_int_t duk_pcompile(duk_context *d, duk_uint_t flags)
 
 /* ---- jobs and modules ----------------------------------------------------------- */
 
-int duk_qjs_run_jobs(duk_context *d)
+static int run_jobs_body(duk_context *d)
 {
 	struct duk_heap *h = d->heap;
 	int count = 0;
@@ -2365,8 +2407,15 @@ int duk_qjs_run_jobs(duk_context *d)
 	run_finalizers(h);
 	return count;
 }
+int duk_qjs_run_jobs(duk_context *d)
+{
+	unsigned work = js_work_enter();
+	int r = run_jobs_body(d);
+	js_work_leave(work);
+	return r;
+}
 
-duk_int_t duk_qjs_eval_module(duk_context *d, const char *src, duk_size_t len, const char *filename)
+static duk_int_t eval_module_body(duk_context *d, const char *src, duk_size_t len, const char *filename)
 {
 	char *buf = malloc(len + 1);
 	JSValue r;
@@ -2383,6 +2432,13 @@ duk_int_t duk_qjs_eval_module(duk_context *d, const char *src, duk_size_t len, c
 	}
 	push(d, r);
 	return DUK_EXEC_SUCCESS;
+}
+duk_int_t duk_qjs_eval_module(duk_context *d, const char *src, duk_size_t len, const char *filename)
+{
+	unsigned work = js_work_enter();
+	duk_int_t r = eval_module_body(d, src, len, filename);
+	js_work_leave(work);
+	return r;
 }
 
 int duk_qjs_module_define(duk_context *d, const char *name, const char *src, duk_size_t len)
@@ -2426,7 +2482,7 @@ unsigned duk_qjs_module_missing(duk_context *d, unsigned index, const char **nam
 	return h->nmissing;
 }
 
-duk_int_t duk_qjs_compile_module(duk_context *d, const char *src, duk_size_t len, const char *filename)
+static duk_int_t compile_module_body(duk_context *d, const char *src, duk_size_t len, const char *filename)
 {
 	char *buf = malloc(len + 1);
 	JSValue r;
@@ -2441,4 +2497,11 @@ duk_int_t duk_qjs_compile_module(duk_context *d, const char *src, duk_size_t len
 	}
 	JS_FreeValue(d->js, r);
 	return DUK_EXEC_SUCCESS;
+}
+duk_int_t duk_qjs_compile_module(duk_context *d, const char *src, duk_size_t len, const char *filename)
+{
+	unsigned work = js_work_enter();
+	duk_int_t r = compile_module_body(d, src, len, filename);
+	js_work_leave(work);
+	return r;
 }

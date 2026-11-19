@@ -248,3 +248,125 @@ whole view every frame.
   tens, not about 1,000 with `width_hits` near 937.
 - `[cpu] top=` samples taken while the wheel turns: the desktop and NetSurf.
 - `[desktop] stall stage=render ... no_frame_ms=` while scrolling: none.
+
+## 7. Round 3: page loads (T23 da2b6d17, 2026-11-19 20:59; host record 2026-11-19 23:03)
+
+Owner on the trial machine (Pentium III, S3 Savage, upd12e): NetSurf lags while loading
+Wikipedia and its own start page; the cursor and everything lag during loads. Log
+`legacy/local/physical/da2b6d17/netsurf-2059.log` (private, read in place).
+
+### 7.1 What the log shows
+
+- L373 `[netsurf] turns count=865 long=83 max_us=1265000 phase=schedule pump_max_us=575000
+  schedule_max_us=1264000 input_max_us=231000 redraw_max_us=186000 present_max_us=154000`:
+  one scheduler callback held the browser 1.26 s; one fetch pump 575 ms.
+- L196 `fetch url=https://en.wikipedia.org/w/load.php stage=done ... bytes=791149`: a 791 KB
+  MediaWiki module batch (JavaScript) arrived just before the passes at L308-L321.
+- The record could not say what ran: the 12 `turn long` records were spent by the start page.
+  Start page (L14-L55): 242 ms (input), 177, 168 and 115 ms (schedule), 164 ms (present).
+- L275 `[cpu] top=netsurf#134:731k...,desktop#47:100k...`: the browser took 73 % of the
+  2 s window during the load, the desktop 10 %.
+- L200 `[cpu] task=netsurf#134 class=2 base=8 effective=9 ... inherited=9` and L293
+  `[sched] inherit from=desktop#47 to=netsurf#134 level=9 reason=channel count=1897`: the
+  browser's background step (8, round 1) is lifted back to 9 by the desktop's channel
+  dependency (`proc/channel.c channel_poll_depend`): the compositor lends its level to the
+  client it polls. See 7.6.
+- L274 `boosts_input=0/0 ... raw_input=0`: no input in that sample window; L365
+  `[desktop] accel ... pointer=hw ... ptrack=armed ptrack_errors=1`.
+
+### 7.2 Causes found on the host (real front end, T23 model = UI-thread CPU x32)
+
+An `LD_PRELOAD` SIGPROF stack sampler (scratch, not committed) on the saved Wikipedia page:
+HTML parse 27 %, style selection 19 %, DOM mutation events 15 % (of which `js_event_cleanup`
+9 %: an EVENT_MAP lookup and delete for every DOMNodeInserted/DOMAttrModified/
+DOMSubtreeModified of the parser), `js_newthread` 5 % (compiling the 140 KB `web.js`
+polyfill for every page). On the start page `js_newthread` was 20 % of the process and the
+whole 197-306 ms first turn.
+
+1. **Every page compiles the 140 KB web API polyfill** (`web.js`) on the UI thread when its
+   script thread is created: 277-306 ms on the T23 model, the start page's first turn.
+2. **A large external script is compiled in one UI turn**: the generated 790 KB module batch
+   (shaped like MediaWiki's `mw.loader.implement` batches) takes 1,250-1,310 ms on the model,
+   the T23's 1,264 ms turn.
+3. **libdom ends every DOM event with a JS map delete** even when no script holds an event.
+4. **The fetch pump serves every connection in one turn**: up to eight 16 KiB slices plus the
+   content handlers' parse of each.
+
+### 7.3 Sources
+
+- Firefox off-main-thread script compilation (ScriptLoader, `JS::CompileToStencilOffThread`;
+  small scripts stay on the main thread): https://spidermonkey.dev/blog/2022/01/14/newsletter-firefox-96-97.html,
+  https://bugzilla.mozilla.org/show_bug.cgi?id=1809861.
+- V8/Chrome code caching (compiled code kept per script and read back):
+  https://v8.dev/blog/code-caching-for-devs, https://v8.dev/blog/code-caching,
+  background compilation https://v8.dev/blog/background-compilation.
+- QuickJS-ng bytecode serialisation `JS_WriteObject`/`JS_ReadObject`
+  (`third_party/quickjs-ng/quickjs.h`: `JS_READ_OBJ_BYTECODE` only from a trusted writer;
+  format tied to the QuickJS version), https://www.mintlify.com/quickjs-ng/quickjs/api/evaluation/bytecode.
+- NetSurf 3.11: `content/handlers/javascript/content.c` (a script content is DONE when its
+  handler says so), `content/handlers/html/script.c` (sync scripts unpause the parser on DONE,
+  async/defer scripts run on DONE), `content/handlers/html/dom_event.c`
+  `dom_default_action_finished_cb` → `js_event_cleanup`, `content/fetch.c` (fetchers polled
+  from the scheduler, one slice at a time). https://github.com/netsurf-browser/netsurf
+
+### 7.4 Changes (patch 0063, port files)
+
+| Change | Files |
+| --- | --- |
+| Work kinds per turn: `js`, `html`, `css`, `box`, `layout`, `image`, `tls`, exclusive time on a stack (QuickJS entries restore a depth: the shim unwinds with longjmp); the `turn long` records carry the split; at exit `[netsurf] work busy_us= <kinds> pump_deferrals=`, `[netsurf] jscache ...` and the four longest turns `[netsurf] turn top rank=N us= <phases> <kinds>` (serial console only; NETSURF.LOG keeps its two lines). Host clock: the UI thread's CPU time. | `responsive.c/h`, `budget.c`, `duk_qjs.c`, `net.c`, `chrome.c`; 0063 (`html.c`, `css.c`, `image_cache.c`) |
+| Bytecode cache: every compiled script text of at least 4 KiB is kept as QuickJS bytecode (key: length, FNV-1a 64 of the text, name, strict) in an 8 MiB process cache, least recently used out; a later compile of the same text reads it back. Full bytecode keeps the source text (Function.prototype.toString). | `js_bytecode.h`, `js_bytecode.inc` (in `duk_qjs.c`) |
+| Background compile: a fetched script of at least 32 KiB is compiled on one worker thread with its own QuickJS runtime (48 MiB limit, THREAD_PRIORITY_BELOW_NORMAL) and reported DONE only when its bytecode is in the cache (polled every 10 ms); the parser and async queue wait for DONE as for the fetch, so order and semantics are unchanged. A failed compile is still DONE and the UI thread reports the error as before. `web.js` is prewarmed at start-up (`js_initialise`); a UI compile of a text the worker is compiling waits for it (a join) instead of compiling it twice. | 0063 (`javascript/content.c`, `dukky.c`) |
+| `js_event_cleanup` returns at once while no EVENT_MAP entry exists in the process (only `dukky_push_event` adds them). | 0063 (`dukky.c`) |
+| Fetch pump budget: after 12 ms (T23 model) of the pump phase, the remaining connections wait for the next turn, which starts with them (round robin). | `net.c` |
+
+Host negative controls (same binary): `CIUKI_NETSURF_JS_CACHE=0` (no cache, no background
+compile), `CIUKI_NETSURF_JS_BACKGROUND=0` (cache only).
+
+### 7.5 Host twin (T23 model: UI-thread CPU x32; 1018x685 as on the T23)
+
+| Page | Code | Longest turn (max input lag / frame) ms | Its JS ms | UI work, sum of kinds, ms | JS total ms |
+| --- | --- | --- | --- | --- | --- |
+| Start page (about:welcome) | before | 284 | 277 | 422 | 360 |
+| Start page (about:welcome) | after | 80 | 72 | 225 | 154 |
+| Saved Wikipedia main page (no scripts) | before | 359 | 291 | 2,074 | 375 |
+| Saved Wikipedia main page (no scripts) | after | 253 (first paint: layout 71 + redraw 150) | 0 | 1,822 | 157 |
+| Same + 790 KB async module batch | before | 1,310 | 1,280 | 3,401 | 1,661 |
+| Same + 790 KB async module batch | after | 261 | 238 | 2,049 | 392 |
+
+The browser handles no input during a turn, so the longest turn is both its maximum
+input lag and its longest interval between frames. The desktop pointer does not depend on
+it (rounds 1-2). "UI work" is the sum of the seven kinds. The host's `busy_us` also counts
+idle turns of the host harness, whose wait does not block, while a background job is
+pending; the target waits with `poll(timeout)`. The worker's compile is on another thread:
+809 KB in 73 ms host (about 2.3 s of T23 CPU, at below-normal priority). The start page's
+"after" includes a join on the host (the prewarm had not finished): there the UI thread
+waits for the worker's remaining compile. On the T23 the 3.3 s start-up (L16) should leave
+the prewarm finished; `jscache joins=0` on the trial will show it.
+
+Bytecode read (release build, `JS_ReadObject`): 809 KB batch 4.8 ms host (about 154 ms on the
+model) against 65 ms to compile; `web.js` 0.5 ms against 7.2 ms. Profile after: no
+`js_event_cleanup`, DOM event dispatch 15.3 % → 3.2 %.
+
+### 7.6 Remaining (not in this lane)
+
+- **Channel inheritance defeats the browser's background step** (L200, L293). The desktop's
+  blocking poll lends level 9 to a client it is not in an RPC with. Kernel/desktop decision.
+- Layout passes stay one slice (round 1, decision 6): the longest remaining turns on the host
+  are a 221 ms layout and the 150 ms first full paint.
+- The JS read and top-level run of a large batch is still one turn (about 250 ms on the
+  model). Stripping the source text would save about 44 ms on the model but changes
+  Function.prototype.toString.
+- No host fixture replays HTTPS, so the pump budget is covered by the 33 network tests
+  (no regression) and by `pump_deferrals=` on the T23, not by a new host bound.
+
+### 7.7 T23 records to read
+
+- `[netsurf] turn top rank=1..4 us= ... js_us= html_us= css_us= box_us= layout_us= image_us= tls_us=`
+  at browser exit: what the longest turns ran.
+- `[netsurf] jscache ... jobs_ok= joins= job_max_ms= job_bytes_max=`: after a Wikipedia load
+  expect `jobs_ok>=2` (`web.js` and the 791 KB batch), `jobs_failed=0`, `job_bytes_max` near
+  791149, and `hits>=2`. `joins=0` means the prewarm finished before the start page.
+- `[netsurf] turns ... max_us=`: compare with 1265000 (da2b6d17); the start page's
+  first `turn long` compare with 168000-242000.
+- `[netsurf] work busy_us= ... tls_us= pump_deferrals=`: TLS share of the load; deferrals >0
+  when several connections deliver at once; `pump_max_us` compare with 575000.
