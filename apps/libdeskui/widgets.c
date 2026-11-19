@@ -2107,6 +2107,11 @@ int du_help(struct du_ui *u, const char *topic)
     if (!u || !u->help_open) return -ENOSYS;
     return u->help_open(u, topic ? topic : u->help_topic, u->help_ctx);
 }
+int du_about(struct du_ui *u, const char *name, const char *text)
+{
+    if (!u || !u->about_open) return -ENOSYS;
+    return u->about_open(u, name, text, u->help_ctx);
+}
 void du_context_help(struct du_ui *u, int on)
 {
     if (!u) return;

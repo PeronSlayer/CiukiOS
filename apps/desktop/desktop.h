@@ -1107,6 +1107,16 @@ void desk_power_cancel(struct desktop *);
 void desk_power_force(struct desktop *);
 int desk_power_input(struct desktop *, const struct ciuki_input_event *);
 void desk_about(struct desktop *);
+/* fx-aboutui: a program's About in the same window (Windows 98 ShellAbout). `argument` is "" (CiukiOS) or "name[\ntext]"
+ * (about_facts.h); `client` supplies the icon. 0, or -EINVAL for a malformed argument. */
+int desk_about_program(struct desktop *, int client, const char *argument);
+/* The same, with the About window owned (modal to) the client's window only when `owned`. */
+int desk_about_owned(struct desktop *, int client, int owned, const char *argument);
+int desk_about_argument_valid(const char *argument);
+/* fx-aboutui round 4: the v3 ShellAbout request `token` of connection `peer` (anchor slot) waits for the About window to close;
+ * desk_about_closed tells it (DESK_V3_ABOUT_CLOSED) when the window goes, for any reason, and forgets it. */
+void desk_about_wait(struct desktop *, int peer, uint32_t token);
+void desk_about_closed(struct desktop *);
 void desk_task_windows(struct desktop *, int index, uint32_t serial);
 int desk_task_end(struct desktop *, uint32_t window_id, uint32_t pid);
 int desk_task_switch(struct desktop *, uint32_t window_id);

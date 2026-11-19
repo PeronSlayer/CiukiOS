@@ -402,11 +402,12 @@ void msconfig_event(struct du_ui *u, const struct du_event *e, void *user)
                          _("%s will be loaded again at the next start."), r ? ciuki_strerror(errno) : a->asd_text[c][0]);
                 asd_refresh(a); status(a, a->message);
             }
-        } else if (e->id == MC_M_ABOUT)
+        } else if (e->id == MC_M_ABOUT) {
+            if (du_about(u, _("System Configuration"), _("Startup, BOOT.CFG options, Automatic Skip Driver,\nRegistry Checker, System File Checker. Code: MIT.")))
             du_message(u, 0, _("About System Configuration"), _("CiukiOS System Configuration - Classic computing, one woof at a time.\n"
                        "Startup selection, BOOT.CFG options, the Automatic Skip Driver agent, Registry Checker and "
                        "System File Checker.\nCode: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
-        else tool(a, e->id);
+        } else tool(a, e->id);
         break;
     case DU_EV_DIALOG:
         if (e->id == MC_DLG_SOURCE && e->index == 0 && e->text && e->text[0] == '/') {

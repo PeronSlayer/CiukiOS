@@ -5176,10 +5176,10 @@ void desk_shell_reconcile(struct desktop *d)
     d->band_shown=band;
     struct desk_box image=dnd_image_box(d);
     if (memcmp(&image,&d->sh.dnd.image,sizeof(image))) dnd_image_damage(d);
-    /* About > System lists the number of desktop windows. */
-    int windows=d->about>=0 && d->clients[d->about].window && d->sh.about_tab==1 ? desk_task_count(d) : -1;
-    if (windows!=d->about_windows && windows>=0) damage(d,desk_content(&d->clients[d->about]));
-    d->about_windows=windows;
+    /* About > General shows the up time: repaint when its second changes (the loop wakes at least once a second). */
+    int uptime=d->about>=0 && d->clients[d->about].window && d->sh.about_tab==0 && d->sh.about.uptime_ns ? (int)about_uptime(&d->sh.about,d->now_ns) : -1;
+    if (uptime!=d->about_windows && uptime>=0) damage(d,desk_content(&d->clients[d->about]));
+    d->about_windows=uptime;
 }
 /* WM-11: a click on the caption icon opens the window menu under it; a second
  * click within the double-click time closes the window (Windows 98). The
@@ -5230,7 +5230,6 @@ static int label_key(const char *label, unsigned code)
     ciuki_intl_accel(label,plain,sizeof(plain),&mark);
     return mark && mark<=strlen(plain) && (unsigned)tolower((unsigned char)plain[mark-1])==letter;
 }
-static const char *const about_tabs[] = {N_("General"), N_("System"), N_("Credits")};
 /* G3: the Windows 98 texts, with CiukiOS for Windows. */
 static const char *end_task_text(const struct desktop *d)
 {
@@ -5247,6 +5246,8 @@ static int shutdown_shown(const struct desktop *d, int k)
 { return k == SD_HIBERNATE ? d->sh.power_can_hibernate && d->sh.power_cfg.hibernate : k == SD_STANDBY ? d->sh.power_can_standby : k == SD_DOSMODE ? desk_dosmode_available(d) : 1; }
 static int shutdown_rows(const struct desktop *d)
 { int n = 0; for (int k = 0; k < SD_CHOICES; k++) n += shutdown_shown(d, k); return n; }
+static int about_content_height(void);
+static void about_title(const struct desktop *d, char *out, size_t cap);
 static void internal_size(const struct desktop *d, int kind, uint32_t *w, uint32_t *h)
 {
     switch (kind) {
@@ -5265,7 +5266,13 @@ static void internal_size(const struct desktop *d, int kind, uint32_t *w, uint32
         *w=32+16*d->sh.cfg.access.status_size; *h=32+16*d->sh.cfg.access.status_size;break;
     case DESK_INTERNAL_SHORTCUT: *w=548; *h=430; break;
     case DESK_INTERNAL_PROGRAMS: *w=460; *h=420; break;
-    case DESK_INTERNAL_ABOUT: *w = 540; *h = 420; break;
+    case DESK_INTERNAL_ABOUT: {   /* fx-aboutui: from the font metrics, inside the work area */
+        struct desk_box work = desk_work_area(d);
+        int need = about_content_height(), room = work.h - DESK_TITLE - DESK_BORDER;
+        int wide = desk_scale(540), fits = (int)d->width - 2 * DESK_BORDER;   /* 540 px at 96 dpi, never wider than the screen */
+        *w = (uint32_t)(wide > fits && fits > 0 ? fits : wide); *h = (uint32_t)(need > room && room > 0 ? room : need);
+        break;
+    }
     case DESK_INTERNAL_AUTOPLAY: *w = 430; *h = 252; break;
     case DESK_INTERNAL_RUN: *w = 372; *h = 128; break;
     case DESK_INTERNAL_RUN_BROWSE: {   /* fx-owned-dialogs-2: the file dialog's own size */
@@ -5345,11 +5352,16 @@ static int internal_open(struct desktop *d, int kind, int notice)
     c->window_id = d->next_window_id;
     c->task_order=++d->next_task_order;
     c->info.width = w; c->info.height = h;
-    snprintf(c->title, sizeof(c->title), "%s", kind==DESK_INTERNAL_SHORTCUT_WIZARD ? _("Create Shortcut") : kind == DESK_INTERNAL_ABOUT ? _("About CiukiOS") : kind == DESK_INTERNAL_RUN ? C_("dialog title","Run") :
+    char about_title_text[DESK_TITLE_MAX + 1] = "";
+    if (kind == DESK_INTERNAL_ABOUT) about_title(d, about_title_text, sizeof(about_title_text));
+    snprintf(c->title, sizeof(c->title), "%s", kind==DESK_INTERNAL_SHORTCUT_WIZARD ? _("Create Shortcut") : kind == DESK_INTERNAL_ABOUT ? about_title_text : kind == DESK_INTERNAL_RUN ? C_("dialog title","Run") :
              kind == DESK_INTERNAL_SHUTDOWN ? _("Shut Down CiukiOS") : kind == DESK_INTERNAL_POWER ? _("Shutting down...") : kind == DESK_INTERNAL_AUTOPLAY ? _("AutoPlay") : kind==DESK_INTERNAL_PROGRAMS ? _("Programs") :
              kind==DESK_INTERNAL_END_TASK ? d->end_task.name : kind==DESK_INTERNAL_RUN_BROWSE ? _("Browse") : kind==DESK_INTERNAL_ACCESS_STATUS ? _("Accessibility Status") : d->sh.message_title);
     c->frame = desk_frame(w, h, 0, DESK_TOPBAR);
-    if (kind == DESK_INTERNAL_ABOUT) { d->about = i; d->sh.about_tab = 0; d->sh.about_scroll = 0; d->sh.want_reload |= 2; }
+    if (kind == DESK_INTERNAL_ABOUT) {
+        d->about = i; d->sh.about_tab = 0; d->sh.about_scroll = 0; d->sh.about_focus = 0; d->sh.about_copied = 0;
+        memset(&d->sh.about, 0, sizeof(d->sh.about)); d->sh.want_reload |= 2;   /* the summary is read for this window */
+    }
     if (kind == DESK_INTERNAL_RUN) {
         d->sh.run_length=0; d->sh.run_text[0]=0;
         d->sh.run=calloc(1,sizeof(*d->sh.run));
@@ -5361,6 +5373,11 @@ static int internal_open(struct desktop *d, int kind, int notice)
     int32_t x = ((int32_t)d->width - c->frame.w) / 2, y = DESK_TOPBAR + 20;
     if (kind == DESK_INTERNAL_RUN) { x = 8; y = DESK_TOPBAR + 8; }   /* under the Ciuki button and its menu */
     else if (kind != DESK_INTERNAL_ABOUT) y = ((int32_t)d->height - c->frame.h) / 2 - 20;
+    else {   /* fx-aboutui: the whole window stays inside the work area (640x480 has no room to spare) */
+        struct desk_box work = desk_work_area(d);
+        if (y + c->frame.h > work.y + work.h) y = work.y + work.h - c->frame.h;
+        if (y < work.y) y = work.y;
+    }
     /* Keep message placement relative to the foreground as before, without
      * making a background service notice modal to that application. */
     uint32_t anchor=owner;
@@ -5660,216 +5677,69 @@ static void multiline(struct du_canvas *c, int32_t x, int32_t y, const char *tex
         } else line[n++] = *s;
     }
 }
-/* fx-l10nfit: a tab is 76 px (the English labels) or as wide as its label in the bold face
- * plus the toolkit's 18 px ("Riconoscimenti"); the tabs follow one another. */
-static int about_tab_width(int k)
-{ int w = du_text_width_font(desk_theme->font_bold, _(about_tabs[k])) + 18; return w > 76 ? w : 76; }
-static struct desk_box about_tab(struct desk_box content, int k)
+#include "about_ui.inc"
+
+/* fx-aboutui: a program's About (Windows 98 ShellAbout) in the one About window. The request's client gives the
+ * icon: its own window icon (a Win32 program's), else its program's icon. A window already open is retitled and
+ * returns to the General page. */
+int desk_about_argument_valid(const char *argument)
 {
-    int x = content.x + 10;
-    for (int i = 0; i < k; i++) x += about_tab_width(i);
-    return (struct desk_box){x, content.y + 8, about_tab_width(k), DU_TAB_H};
+    static struct about_app probe;
+    return !argument[0] || !about_app_parse(&probe, argument);
 }
-static void tab_strip(struct du_canvas *c, struct desk_box content, int active)
+/* fx-aboutui: ShellAbout is modal to the window that asks (Windows 98: DialogBox owned by hWnd). The About window
+ * is owned by it: the desktop's modal rule (desk_modal_target) disables the owner, a click on it flashes the
+ * About window, and the About window closes with its owner. `owned` 0 (hWnd NULL, a connection-scoped request)
+ * leaves it unowned; `client` still supplies the icon. */
+int desk_about_owned(struct desktop *d, int client, int owned, const char *argument)
 {
-    /* The toolkit's tab control (widgets.c draw_tabs) on the fixed About tabs. */
-    const struct desk_theme *t = desk_theme;
-    int platinum = t->control_style == DESK_CONTROLS_PLATINUM, base = content.y + 8 + DU_TAB_H - 1;
-    for (int k = 0; k < 3; k++) {
-        struct desk_box tb = about_tab(content, k);
-        int sel = k == active;
-        struct du_rect r = {tb.x - (sel ? 2 : 0), tb.y + (sel ? 0 : 2), tb.w + (sel ? 4 : 0), DU_TAB_H - (sel ? 0 : 2)};
-        if (platinum) {
-            struct desk_paint p = painter(c);
-            desk_paint_vgradient(&p, r.x + 1, r.y + 1, r.w - 2, r.h - 1, sel ? t->face_top : desk_mix(DU_SHADOW, t->face_top, 50),
-                                 sel ? DU_FACE : desk_mix(DU_SHADOW, t->face_bottom, 60));
-            uint32_t edge = desk_mix(t->outline, DU_FACE, 150);
-            du_hline(c, r.x + 2, r.y, r.w - 4, edge); du_vline(c, r.x, r.y + 2, r.h - 2, edge); du_vline(c, r.x + r.w - 1, r.y + 2, r.h - 2, edge);
-            du_fill(c, (struct du_rect){r.x + 1, r.y + 1, 1, 1}, edge); du_fill(c, (struct du_rect){r.x + r.w - 2, r.y + 1, 1, 1}, edge);
-            du_hline(c, r.x + 2, r.y + 1, r.w - 4, DU_HILITE); du_vline(c, r.x + 1, r.y + 2, r.h - 2, DU_HILITE);
-            if (sel) { du_hline(c, r.x + 1, base, r.w - 2, DU_FACE); du_hline(c, r.x + 3, r.y + 1, r.w - 6, t->accent); }
-        } else {
-            du_fill(c, r, DU_FACE);
-            du_hline(c, r.x + 2, r.y, r.w - 4, DU_HILITE); du_vline(c, r.x, r.y + 2, r.h - 2, DU_HILITE);
-            du_fill(c, (struct du_rect){r.x + 1, r.y + 1, 1, 1}, DU_HILITE);
-            du_vline(c, r.x + r.w - 1, r.y + 2, r.h - 2, DU_DARK); du_vline(c, r.x + r.w - 2, r.y + 1, r.h - 1, DU_SHADOW);
-            if (sel) du_hline(c, r.x + 1, base, r.w - 3, DU_FACE);
+    struct about_icon_pending *pending = &d->sh.about_pending;
+    int have = client >= 0 && client < DESK_CLIENTS && d->clients[client].window && !d->clients[client].internal;
+    if (argument[0]) {
+        if (about_app_parse(&d->sh.about_app, argument)) { pending->valid = 0; return -EINVAL; }
+        struct about_app *a = &d->sh.about_app;
+        a->icon[0] = 0; a->has_pixels = 0;
+        /* The hIcon of this call: carried by the request itself (window_id 0: hWnd NULL, or any owner), else sent just before it
+         * for the asking window. Windows draws the given icon whatever the owner is. */
+        if (pending->valid && !pending->window_id) { memcpy(a->pixels, pending->pixels, sizeof(a->pixels)); a->has_pixels = 1; }
+        if (have) {
+            const struct desk_client *c = &d->clients[client];
+            if (!a->has_pixels && pending->valid && pending->window_id == c->window_id) {
+                memcpy(a->pixels, pending->pixels, sizeof(a->pixels)); a->has_pixels = 1;
+            } else if (!a->has_pixels && (c->v3_icon_mask & 2u)) { memcpy(a->pixels, c->v3_icon32, sizeof(a->pixels)); a->has_pixels = 1; }
+            const char *name = client_icon(d, client);
+            snprintf(a->icon, sizeof(a->icon), "%s", name && strlen(name) < sizeof(a->icon) ? name : "application-x-executable");
         }
-        int font = sel ? t->font_bold : t->font_ui, tw = du_text_width_font(font, _(about_tabs[k]));
-        if (tw + 6 > tb.w) DESK_TEXT_AUDIT("box:tabs", _(about_tabs[k]), (size_t)-1, tb.x, tb.y, tw + 6, DU_TAB_H, tb.x, tb.y, tb.w, DU_TAB_H);
-        du_text_font(c, font, r.x + (r.w - tw) / 2, r.y + (DU_TAB_H - 2 - DU_GLYPH_H) / 2 + (sel ? 1 : 0), _(about_tabs[k]), SH_INK);
+        if (!a->icon[0]) snprintf(a->icon, sizeof(a->icon), "application-x-executable");
+    } else d->sh.about_app.active = 0;
+    pending->valid = 0;
+    int shown = d->about >= 0 && d->clients[d->about].window;
+    desk_about(d);
+    if (d->about < 0 || !d->clients[d->about].window) return 0;
+    struct desk_client *c = &d->clients[d->about];
+    uint32_t owner = owned && have && argument[0] ? d->clients[client].window_id : 0;
+    int changed = c->owner_id != owner;
+    c->owner_id = owner;
+    if (shown) {   /* retarget the open window */
+        about_title(d, c->title, sizeof(c->title));
+        d->sh.about_tab = 0; d->sh.about_scroll = 0; d->sh.about_copied = 0;
+        damage(d, desk_outer(c));
     }
-}
-/* ---- About: scrollable credits (f2-97) --------------------------------- */
-struct credit { unsigned char group; const char *name, *version, *licence; };
-#define CREDIT(group, name, version, licence) {group, name, version, licence},
-static const struct credit credits_list[] = {
-#include "credits.inc"
-};
-#undef CREDIT
-static const char *const credit_groups[] = {CREDIT_GROUPS};
-#define CREDIT_COUNT (sizeof(credits_list) / sizeof(credits_list[0]))
-#define CREDIT_GROUP_COUNT (sizeof(credit_groups) / sizeof(credit_groups[0]))
-#define CREDIT_ROWS (CREDIT_COUNT + CREDIT_GROUP_COUNT)
-#define ABOUT_HEADER_H 74
-/* Geometry of the Credits page: the identity header on top, the scrolling list, the Licences row below. */
-static void credits_geometry(struct desk_box page, struct desk_box *view, struct desk_box *licences, int *rows)
-{
-    int step = line_h();
-    int top = page.y + 8 + ABOUT_HEADER_H, bottom = page.y + page.h - 38;
-    *view = (struct desk_box){page.x + 8, top, page.w - 16, bottom - top};
-    *licences = (struct desk_box){page.x + 12, page.y + page.h - 30, 96, 22};
-    *rows = view->h / step;
-}
-static struct desk_box about_page_box(struct desk_box content)
-{ return (struct desk_box){content.x + 8, content.y + 8 + DU_TAB_H - 1, content.w - 16, content.h - 27 - 42}; }
-static int about_scroll_max(struct desk_box content)
-{
-    struct desk_box view, licences; int rows;
-    credits_geometry(about_page_box(content), &view, &licences, &rows);
-    return (int)CREDIT_ROWS > rows ? (int)CREDIT_ROWS - rows : 0;
-}
-static void about_scroll_to(struct desktop *d, int index, int row)
-{
-    struct desk_box content = desk_content(&d->clients[index]);
-    int max = about_scroll_max(content);
-    row = row < 0 ? 0 : row > max ? max : row;
-    if (row == d->sh.about_scroll) return;
-    d->sh.about_scroll = row;
-    damage(d, desk_outer(&d->clients[index]));
-    d->sh.want_reload |= 2;
-}
-static void about_open_licences(struct desktop *d)
-{
-    if (desk_task_launch(d, "files", "/system/licenses") < 0)
-        desk_shell_message(d, _("Licences"), _("Files could not be started.\n\nThe notices are in /system/licenses."), 1);
-}
-static void credits_page(struct desktop *d, struct du_canvas *c, struct desk_box content, struct desk_box page)
-{
-    const struct desk_theme *t = desk_theme;
-    int step = line_h(), x = page.x + 12, y = page.y + 8;
-    char line[160];
-    if (d->portrait) {
-        /* The approved portrait, unchanged, in a sunken frame (56 px area-sampled). */
-        du_edge(c, (struct du_rect){x - 2, y - 2, 60, 60}, DU_SUNKEN);
-        for (int32_t yy = 0; yy < 56; yy++) for (int32_t xx = 0; xx < 56; xx++)
-            du_fill(c, (struct du_rect){x + xx, y + yy, 1, 1},
-                    d->portrait[(yy * DESK_PORTRAIT_SIZE / 56) * DESK_PORTRAIT_SIZE + xx * DESK_PORTRAIT_SIZE / 56]);
+    if (owner && (changed || !shown)) {   /* centred on its owner, inside the work area */
+        struct desk_box f = d->clients[client].frame, work = desk_work_area(d);
+        int32_t x = f.x + (f.w - c->frame.w) / 2, y = f.y + (f.h - c->frame.h) / 2;
+        if (x + c->frame.w > work.x + work.w) x = work.x + work.w - c->frame.w;
+        if (y + c->frame.h > work.y + work.h) y = work.y + work.h - c->frame.h;
+        if (x < work.x) x = work.x;
+        if (y < work.y) y = work.y;
+        desk_move(d, d->about, x, y);
+        desk_focus(d, d->about);
+        damage(d, desk_taskbar(d));
     }
-    int32_t tx = x + 70, right = page.x + page.w - tx - 8;
-    du_text_font(c, t->font_large, tx, y - 1, "CiukiOS", t->select);
-    du_text_fit(c, tx, y + 26, right, "Classic computing, one woof at a time.", SH_INK); /* l10n-ignore */
-    char human_version[96];
-    ciuki_version_name(human_version, sizeof(human_version), d->version);
-    snprintf(line, sizeof(line), _("Dedicated to Ciuki.  Version %s"), human_version);
-    du_text_fit(c, tx, y + 26 + step, right, line, t->dark);
-    struct desk_box view, licences; int rows;
-    credits_geometry(page, &view, &licences, &rows);
-    du_hline(c, page.x + 8, view.y - 4, page.w - 16, DU_SHADOW);
-    du_hline(c, page.x + 8, view.y - 3, page.w - 16, DU_HILITE);
-    int32_t name_x = view.x + 6, version_x = view.x + view.w - 270, licence_x = view.x + view.w - 162;
-    int skip = d->sh.about_scroll, row = 0, shown = 0;
-    for (unsigned g = 0; g < CREDIT_GROUP_COUNT && shown < rows; g++) {
-        if (row++ >= skip) { bold(c, name_x, view.y + shown * step + 1, _(credit_groups[g]), t->select); shown++; }
-        for (unsigned k = 0; k < CREDIT_COUNT && shown < rows; k++) {
-            if (credits_list[k].group != g) continue;
-            if (row++ < skip) continue;
-            int32_t ly = view.y + shown * step + 1;
-            du_text_fit(c, name_x + 8, ly, version_x - name_x - 12, credits_list[k].name, SH_INK);
-            du_text_fit(c, version_x, ly, licence_x - version_x - 6, credits_list[k].version, t->dark);
-            du_text_fit(c, licence_x, ly, view.x + view.w - licence_x - 14, credits_list[k].licence, SH_INK);
-            shown++;
-        }
-    }
-    int max = about_scroll_max(content);
-    if (max > 0) {   /* a thin scroll bar: track and thumb */
-        int32_t bx = view.x + view.w - 8, bh = rows * step;
-        du_fill(c, (struct du_rect){bx, view.y, 7, bh}, DU_SHADOW);
-        int th = bh * rows / (int)CREDIT_ROWS; if (th < 12) th = 12;
-        int ty = (bh - th) * d->sh.about_scroll / max;
-        du_fill(c, (struct du_rect){bx, view.y + ty, 7, th}, DU_FACE);
-        du_edge(c, (struct du_rect){bx, view.y + ty, 7, th}, DU_BUTTON_EDGE);
-    }
-    push_button(c, licences, _("&Licences"), 0);
-    du_text_fit(c, licences.x + licences.w + 10, licences.y + (licences.h - DU_GLYPH_H) / 2, page.x + page.w - licences.x - licences.w - 20,
-                _("Opens /system/licenses in Files. Scroll with keys or wheel."), DU_GRAY);
+    return 0;
 }
-static void about_page(struct desktop *d, struct du_canvas *c, struct desk_box content)
-{
-    const struct desk_theme *t = desk_theme;
-    int platinum = t->control_style == DESK_CONTROLS_PLATINUM;
-    struct desk_box page = {content.x + 8, content.y + 8 + DU_TAB_H - 1, content.w - 16, content.h - 27 - 42};
-    du_fill(c, R(page), SH_FACE);
-    if (platinum) {
-        du_outline(c, R(page), desk_mix(t->outline, DU_FACE, 150));
-        du_hline(c, page.x + 1, page.y + 1, page.w - 2, DU_HILITE); du_vline(c, page.x + 1, page.y + 1, page.h - 2, DU_HILITE);
-    } else {
-        du_hline(c, page.x, page.y, page.w, DU_HILITE); du_vline(c, page.x, page.y, page.h, DU_HILITE);
-        du_vline(c, page.x + page.w - 1, page.y, page.h, DU_DARK); du_vline(c, page.x + page.w - 2, page.y + 1, page.h - 2, DU_SHADOW);
-        du_hline(c, page.x, page.y + page.h - 1, page.w, DU_DARK); du_hline(c, page.x + 1, page.y + page.h - 2, page.w - 2, DU_SHADOW);
-    }
-    tab_strip(c, content, d->sh.about_tab);
-    int32_t x = page.x + 14, y = page.y + 14, step = line_h();
-    char line[160];
-    if (d->sh.about_tab == 0) {
-        if (d->portrait) {
-            /* The approved portrait, unchanged, in a sunken frame. */
-            struct du_rect frame = {x - 2, y - 2, 116, 116};
-            du_edge(c, frame, DU_SUNKEN);
-            for (int32_t yy = 0; yy < 112; yy++) for (int32_t xx = 0; xx < 112; xx++) {
-                uint32_t p = d->portrait[(yy * DESK_PORTRAIT_SIZE / 112) * DESK_PORTRAIT_SIZE + xx * DESK_PORTRAIT_SIZE / 112];
-                du_fill(c, (struct du_rect){x + xx, y + yy, 1, 1}, p);
-            }
-        }
-        int32_t tx = x + 132, right = page.x + page.w - tx - 8;
-        du_text_font(c, t->font_large, tx, y + 2, "CiukiOS", t->select);
-        du_text(c, tx, y + 30, "Classic computing, one woof at a time.", SH_INK); /* l10n-ignore */
-        du_text_font(c, t->font_bold, tx, y + 30 + step, _("Dedicated to Ciuki"), t->dark);
-        char human_version[96];
-        ciuki_version_name(human_version, sizeof(human_version), d->version);
-        snprintf(line, sizeof(line), "CiukiOS %s", human_version); /* l10n-ignore */
-        du_text_fit(c, tx, y + 36 + 2 * step, right, line, SH_INK);
-        size_t commit_length = strspn(d->build_identity, "0123456789abcdef");
-        snprintf(line, sizeof(line), "%s+build.%s.g%.*s", d->version, d->build_identity,
-                 (int)(commit_length ? commit_length : 7), commit_length ? d->build_identity : "unknown");
-        du_text_fit(c, tx, y + 36 + 3 * step, right, line, SH_INK);
-        du_text(c, tx, y + 36 + 4 * step, !d->realtime_source ? _("Clock: build seed (UTC)") : (d->time_flags & CIUKI_TIME_RTC_LOCAL) ? _("Clock: RTC (local time)") : _("Clock: RTC (UTC)"), SH_INK);
-        snprintf(line, sizeof(line), _("Display: %u x %u, 32-bit colour"), (unsigned)d->width, (unsigned)d->height);
-        du_text(c, tx, y + 36 + 5 * step, line, SH_INK);
-        du_hline(c, page.x + 10, page.y + page.h - 30, page.w - 20, DU_SHADOW);
-        du_hline(c, page.x + 10, page.y + page.h - 29, page.w - 20, DU_HILITE);
-        du_text(c, x, page.y + page.h - 21, _("The Ciuki portrait is a separate project asset."), DU_GRAY);
-    } else if (d->sh.about_tab == 1) {
-        du_icon_blit(c, x, y, desk_shell_icon("ciuki-computer", 32), 32, DU_ICON_NORMAL);
-        int32_t tx = x + 46;
-        bold(c, tx, y + 3, _("System"), SH_INK);
-        snprintf(line, sizeof(line), _("CiukiOS %s on %s"), d->version[0] ? d->version : "", d->sh.cpu_name[0] ? d->sh.cpu_name : "i686");
-        du_text_fit(c, tx, y + 3 + step, page.x + page.w - tx - 8, line, SH_INK);
-        y += 46;
-        static const char *const names[] = {N_("Physical memory:"), N_("Available:"), N_("Processes:"), N_("Up time:"), N_("Processor:"), N_("Desktop windows:")};
-        char values[6][48];
-        int rows = 0;
-        if (d->sh.system_valid) {
-            snprintf(values[0], sizeof(values[0]), "%llu MB", (unsigned long long)(d->sh.mem_total_k / 1024));
-            snprintf(values[1], sizeof(values[1]), "%llu MB", (unsigned long long)(d->sh.mem_free_k / 1024));
-            snprintf(values[2], sizeof(values[2]), "%u", d->sh.processes);
-            snprintf(values[3], sizeof(values[3]), "%u:%02u:%02u", d->sh.uptime_s / 3600, d->sh.uptime_s / 60 % 60, d->sh.uptime_s % 60);
-            rows = 4;
-        } else { du_text(c, x, y, _("The kernel's process list (call 70) is unavailable."), SH_INK); y += step; }
-        for (int k = 0; k < rows; k++) {
-            du_text(c, x, y, _(names[k]), t->dark);
-            du_text(c, x + 130, y, values[k], SH_INK);
-            y += step;
-        }
-        du_text(c, x, y, _(names[4]), t->dark);
-        du_text(c, x + 130, y, _("not reported (no CPUID interface yet)"), SH_INK); y += step;
-        snprintf(line, sizeof(line), "%d", desk_task_count(d));
-        du_text(c, x, y, _(names[5]), t->dark);
-        du_text(c, x + 130, y, line, SH_INK);
-    } else {
-        credits_page(d, c, content, page);
-    }
-}
+int desk_about_program(struct desktop *d, int client, const char *argument)
+{ return desk_about_owned(d, client, 1, argument); }
 #include "shell_g18.h"
 
 static int programs_entry(const struct desktop *d, int row)
@@ -5967,7 +5837,6 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
     }
     case DESK_INTERNAL_ABOUT:
         about_page(d, &c, content);
-        push_button(&c, button_box(content, 0, 1), _("OK"), 1);
         break;
     case DESK_INTERNAL_RUN_BROWSE:
         if (d->sh.run && d->sh.run->browser) run_browser_paint(d,content,clip);
@@ -6129,19 +5998,7 @@ int desk_internal_click(struct desktop *d, int index, int32_t x, int32_t y)
         damage(d,desk_outer(cl)); return 1;
     }
     case DESK_INTERNAL_ABOUT:
-        for (int k = 0; k < 3; k++) if (desk_contains(about_tab(content, k), x, y)) { d->sh.about_tab = k; d->sh.about_scroll = 0; damage(d, desk_outer(cl)); d->sh.want_reload |= 2; return 1; }
-        if (d->sh.about_tab == 2) {
-            struct desk_box view, licences; int rows;
-            credits_geometry(about_page_box(content), &view, &licences, &rows);
-            if (desk_contains(licences, x, y)) { about_open_licences(d); return 1; }
-            if (desk_contains(view, x, y) && x >= view.x + view.w - 10) {   /* scroll bar: page up or down, thumb row proportional */
-                int max = about_scroll_max(content);
-                about_scroll_to(d, index, max ? (y - view.y) * max / (rows * line_h()) : 0);
-                return 1;
-            }
-        }
-        if (desk_contains(button_box(content, 0, 1), x, y)) desk_request_close(d, index);
-        return 1;
+        return about_click(d, index, content, x, y);
     case DESK_INTERNAL_RUN_BROWSE: {
         struct desk_run_ui *r=d->sh.run; if (!r || !r->browser) return 1;
         struct du_ui *u=r->browser;
@@ -7130,11 +6987,10 @@ int desk_shell_wheel(struct desktop *d, int detents)
             menu_scroll(d,&d->sh.menus[l],-detents*SH_SUB_ROW*3);return 1;
         }
     }
-    if (!d->shell || d->focus < 0 || d->clients[d->focus].internal != DESK_INTERNAL_ABOUT || d->sh.about_tab != 2) return 0;
+    if (!d->shell || d->focus < 0 || d->clients[d->focus].internal != DESK_INTERNAL_ABOUT || d->sh.about_tab == ABOUT_GENERAL) return 0;
     unsigned lines=(unsigned)d->sh.cfg.wheel_lines;
     if(lines==101) {
-        struct desk_box view,licences;int rows;
-        credits_geometry(about_page_box(desk_content(&d->clients[d->focus])),&view,&licences,&rows);lines=(unsigned)rows;
+        struct about_layout layout; about_layout(desk_content(&d->clients[d->focus]),&layout); lines=(unsigned)layout.rows;
     }
     int64_t next=(int64_t)d->sh.about_scroll-(int64_t)detents*lines;
     about_scroll_to(d,d->focus,next<0 ? 0 : next>2147483647 ? 2147483647 : (int)next);
@@ -7225,22 +7081,7 @@ static int internal_key(struct desktop *d, int index, int code, int value)
         damage(d,desk_outer(c)); return 1;
     }
     case DESK_INTERNAL_ABOUT:
-        if (code == DU_KEY_ESC || code == DU_KEY_ENTER) desk_request_close(d, index);
-        else if (d->sh.about_tab == 2 && (code == DU_KEY_UP || code == DU_KEY_DOWN || code == DU_KEY_PGUP || code == DU_KEY_PGDN ||
-                                           code == DU_KEY_HOME || code == DU_KEY_END)) {
-            struct desk_box view, licences; int rows, max = about_scroll_max(desk_content(c)), at = d->sh.about_scroll;
-            credits_geometry(about_page_box(desk_content(c)), &view, &licences, &rows);
-            about_scroll_to(d, index, code == DU_KEY_UP ? at - 1 : code == DU_KEY_DOWN ? at + 1 : code == DU_KEY_PGUP ? at - rows + 1 :
-                                       code == DU_KEY_PGDN ? at + rows - 1 : code == DU_KEY_HOME ? 0 : max);
-        }
-        else if (d->sh.about_tab == 2 && label_key(_("&Licences"),code)) about_open_licences(d);   /* L */
-        else if (code == DU_KEY_TAB || code == DU_KEY_RIGHT || code == DU_KEY_LEFT) {
-            d->sh.about_tab = (d->sh.about_tab + (code == DU_KEY_LEFT || (d->sh.modifiers & DU_SHIFT) ? 2 : 1)) % 3;
-            d->sh.about_scroll = 0;
-            d->sh.want_reload |= 2;
-            damage(d, desk_outer(c));
-        }
-        return 1;
+        return about_key(d, index, code);
     case DESK_INTERNAL_END_TASK:
         /* Cancel / No is the default button: Enter keeps the program. */
         if (code == DU_KEY_ESC || code == DU_KEY_ENTER || code == 0x2e || code == 0x31 || label_key(_("&No"),code)) desk_end_task_choice(d, 0);

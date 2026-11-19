@@ -9,6 +9,188 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
+#: apps/desktop/about_ui.inc
+msgid "General"
+msgstr "Generale"
+
+#: apps/desktop/about_ui.inc
+msgid "Credits"
+msgstr "Riconoscimenti"
+
+#: apps/desktop/about_ui.inc
+msgid "this release"
+msgstr "questa versione"
+
+#: apps/desktop/about_ui.inc
+msgid "see fonts"
+msgstr "vedi i caratteri"
+
+#: apps/desktop/about_ui.inc
+msgid "Licences"
+msgstr "Licenze"
+
+#: apps/desktop/about_ui.inc
+msgid "Processor:"
+msgstr "Processore:"
+
+#: apps/desktop/about_ui.inc
+msgid "Memory:"
+msgstr "Memoria:"
+
+#: apps/desktop/about_ui.inc
+msgid "Display adapter:"
+msgstr "Scheda video:"
+
+#: apps/desktop/about_ui.inc
+msgid "Screen mode:"
+msgstr "Modalità schermo:"
+
+#: apps/desktop/about_ui.inc
+msgid "Sound:"
+msgstr "Audio:"
+
+#: apps/desktop/about_ui.inc
+msgid "Network:"
+msgstr "Rete:"
+
+#: apps/desktop/about_ui.inc
+msgid "Disk space (C:):"
+msgstr "Spazio su disco (C:):"
+
+#: apps/desktop/about_ui.inc
+msgid "Up time:"
+msgstr "Tempo di attività:"
+
+#: apps/desktop/about_ui.inc
+msgid "&System Information..."
+msgstr "&Informazioni di sistema..."
+
+#: apps/desktop/about_ui.inc
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/desktop/about_ui.inc
+msgid "&Licence files..."
+msgstr "File di &licenza..."
+
+#: apps/desktop/about_ui.inc
+msgid "Files could not be started.\n\nThe notices are in /system/licenses."
+msgstr "Impossibile avviare Files.\n\nLe note di licenza si trovano in /system/licenses."
+
+#: apps/desktop/about_ui.inc
+#, c-format
+msgid "Version %s (build %u)"
+msgstr "Versione %s (build %u)"
+
+#: apps/desktop/about_ui.inc
+#, c-format
+msgid "Version %s"
+msgstr "Versione %s"
+
+#: apps/desktop/about_ui.inc
+#, c-format
+msgid "About %s"
+msgstr "Informazioni su %s"
+
+#: apps/desktop/about_ui.inc
+msgid "About CiukiOS"
+msgstr "Informazioni su CiukiOS"
+
+#: apps/desktop/about_ui.inc apps/desktop/shell.c apps/desktop/win32_console_impl.h
+msgid "Copy"
+msgstr "Copia"
+
+#: apps/desktop/about_ui.inc
+msgid "The information could not be copied to the clipboard."
+msgstr "Impossibile copiare le informazioni negli Appunti."
+
+#: apps/desktop/about_ui.inc
+#, c-format
+msgid "%u.%u GB"
+msgstr "%u,%u GB"
+
+#: apps/desktop/about_ui.inc
+#, c-format
+msgid "%u MB"
+msgstr "%u MB"
+
+#: apps/desktop/about_ui.inc
+#, c-format
+msgid "%u KB"
+msgstr "%u KB"
+
+#: apps/desktop/about_ui.inc
+msgid "Dedicated to Ciuki, in loving memory.\nYour memory lives on every time this system starts."
+msgstr "Dedicato a Ciuki, in tua memoria.\nIl tuo ricordo vive a ogni avvio del sistema."
+
+#: apps/desktop/about_ui.inc
+msgid "Your computer"
+msgstr "Questo computer"
+
+#: apps/desktop/about_ui.inc
+msgid "Copied to the clipboard."
+msgstr "Copiato negli Appunti."
+
+#: apps/desktop/about_ui.inc
+msgid "Not detected"
+msgstr "Non rilevato"
+
+#: apps/desktop/about_ui.inc
+msgid "Unknown"
+msgstr "Sconosciuto"
+
+#: apps/desktop/about_ui.inc
+#, c-format
+msgid "%s RAM, %s free"
+msgstr "%s di RAM, %s liberi"
+
+#: apps/desktop/about_ui.inc
+#, c-format
+msgid "%u x %u pixels, %u-bit colour"
+msgstr "%u x %u pixel, colore a %u bit"
+
+#: apps/desktop/about_ui.inc
+#, c-format
+msgid "%s free of %s"
+msgstr "%s liberi su %s"
+
+#: apps/desktop/about_ui.inc
+#, c-format
+msgid "%s, counting free space..."
+msgstr "%s, calcolo dello spazio libero..."
+
+#: apps/desktop/about_ui.inc
+msgid "Component"
+msgstr "Componente"
+
+#: apps/desktop/about_ui.inc
+msgid "Version"
+msgstr "Versione"
+
+#: apps/desktop/about_ui.inc
+msgid "Licence"
+msgstr "Licenza"
+
+#: apps/desktop/about_ui.inc
+msgid "CiukiOS stands on the work of many projects. Thank you to everyone who built the software below."
+msgstr "CiukiOS si basa sul lavoro di molti progetti. Grazie a tutti coloro che hanno creato il software elencato qui sotto."
+
+#: apps/desktop/about_ui.inc
+msgid "CiukiOS and its programs are free software. Each component below keeps its own licence; the full notices are in the licence files."
+msgstr "CiukiOS e i suoi programmi sono software libero. Ogni componente qui sotto mantiene la propria licenza; le note complete si trovano nei file di licenza."
+
+#: apps/desktop/about_ui.inc
+msgid "The Ciuki portrait is a separate project asset, not part of the Public Domain Tango icons."
+msgstr "Il ritratto di Ciuki è una risorsa separata del progetto e non fa parte delle icone Tango di pubblico dominio."
+
+#: apps/desktop/about_ui.inc
+msgid "Copyright Alcybercloud.it and the CiukiOS contributors."
+msgstr "Copyright Alcybercloud.it e i collaboratori di CiukiOS."
+
+#: apps/desktop/about_ui.inc apps/desktop/folder.c apps/desktop/shell.c
+msgid "OK"
+msgstr "OK"
+
 #: apps/desktop/access_desktop.c
 msgid "CiukiOS is starting."
 msgstr "Avvio di CiukiOS in corso."
@@ -1071,10 +1253,6 @@ msgstr "Su"
 msgid "< Back"
 msgstr "< Indietro"
 
-#: apps/desktop/folder.c apps/desktop/shell.c
-msgid "OK"
-msgstr "OK"
-
 #: apps/desktop/folder.c
 msgid "Next >"
 msgstr "Avanti >"
@@ -1120,7 +1298,7 @@ msgstr "Connessioni"
 msgid "Power and devices"
 msgstr "Alimentazione e periferiche"
 
-#: apps/desktop/l10n_shared.inc apps/desktop/shell.c apps/desktop/shell_notify.h
+#: apps/desktop/l10n_shared.inc apps/desktop/shell_notify.h
 msgid "System"
 msgstr "Sistema"
 
@@ -2781,10 +2959,6 @@ msgstr "Sc&hermo intero    Alt+Invio"
 msgid "Mark"
 msgstr "Segna"
 
-#: apps/desktop/shell.c apps/desktop/win32_console_impl.h
-msgid "Copy"
-msgstr "Copia"
-
 #: apps/desktop/shell.c
 msgid "QuickEdit on/off"
 msgstr "Modifica rapida sì/no"
@@ -3383,20 +3557,8 @@ msgid "H&ibernate"
 msgstr "S&ospensione"
 
 #: apps/desktop/shell.c
-msgid "General"
-msgstr "Generale"
-
-#: apps/desktop/shell.c
-msgid "Credits"
-msgstr "Riconoscimenti"
-
-#: apps/desktop/shell.c
 msgid "This program is not responding. It may be busy, waiting for a response from you, or it may have stopped running.\n\nClick Cancel to return to CiukiOS and check the status of the program.\n\nClick End Task to close the program immediately. You will lose any unsaved information in this program."
 msgstr "Il programma non risponde. Potrebbe essere occupato, essere in attesa di una risposta dell'utente oppure aver smesso di funzionare.\n\nFare clic su Annulla per tornare a CiukiOS e controllare lo stato del programma.\n\nFare clic su Termina operazione per chiudere immediatamente il programma. Tutte le informazioni non salvate nel programma andranno perse."
-
-#: apps/desktop/shell.c
-msgid "About CiukiOS"
-msgstr "Informazioni su CiukiOS"
 
 #: apps/desktop/shell.c
 msgid "Shutting down..."
@@ -3440,89 +3602,6 @@ msgstr "Lo spazio sull'unità %c: si sta esaurendo.\nPer liberare spazio elimina
 #: apps/desktop/shell.c
 msgid "&End Task"
 msgstr "&Termina operazione"
-
-#: apps/desktop/shell.c
-msgid "Licences"
-msgstr "Licenze"
-
-#: apps/desktop/shell.c
-msgid "Files could not be started.\n\nThe notices are in /system/licenses."
-msgstr "Impossibile avviare Files.\n\nLe note di licenza si trovano in /system/licenses."
-
-#: apps/desktop/shell.c
-#, c-format
-msgid "Dedicated to Ciuki.  Version %s"
-msgstr "Dedicato a Ciuki.  Versione %s"
-
-#: apps/desktop/shell.c
-msgid "&Licences"
-msgstr "&Licenze"
-
-#: apps/desktop/shell.c
-msgid "Opens /system/licenses in Files. Scroll with keys or wheel."
-msgstr "Apre /system/licenses in Files. Scorrere con i tasti o la rotellina."
-
-#: apps/desktop/shell.c
-msgid "Dedicated to Ciuki"
-msgstr "Dedicato a Ciuki"
-
-#: apps/desktop/shell.c
-msgid "Clock: build seed (UTC)"
-msgstr "Orologio: data della build (UTC)"
-
-#: apps/desktop/shell.c
-msgid "Clock: RTC (local time)"
-msgstr "Orologio: RTC (ora locale)"
-
-#: apps/desktop/shell.c
-msgid "Clock: RTC (UTC)"
-msgstr "Orologio: RTC (UTC)"
-
-#: apps/desktop/shell.c
-#, c-format
-msgid "Display: %u x %u, 32-bit colour"
-msgstr "Schermo: %u x %u, colori a 32 bit"
-
-#: apps/desktop/shell.c
-msgid "The Ciuki portrait is a separate project asset."
-msgstr "Il ritratto di Ciuki è una risorsa separata del progetto."
-
-#: apps/desktop/shell.c
-#, c-format
-msgid "CiukiOS %s on %s"
-msgstr "CiukiOS %s su %s"
-
-#: apps/desktop/shell.c
-msgid "Physical memory:"
-msgstr "Memoria fisica:"
-
-#: apps/desktop/shell.c
-msgid "Available:"
-msgstr "Disponibile:"
-
-#: apps/desktop/shell.c
-msgid "Processes:"
-msgstr "Processi:"
-
-#: apps/desktop/shell.c
-msgid "Up time:"
-msgstr "Tempo di attività:"
-
-#: apps/desktop/shell.c
-msgid "Processor:"
-msgstr "Processore:"
-
-#: apps/desktop/shell.c
-msgid "Desktop windows:"
-msgstr "Finestre del desktop:"
-
-#: apps/desktop/shell.c
-msgid "The kernel's process list (call 70) is unavailable."
-msgstr "L'elenco dei processi del kernel (chiamata 70) non è disponibile."
-
-#: apps/desktop/shell.c
-msgid "not reported (no CPUID interface yet)"
-msgstr "non indicato (interfaccia CPUID non ancora disponibile)"
 
 #: apps/desktop/shell.c
 #, c-format

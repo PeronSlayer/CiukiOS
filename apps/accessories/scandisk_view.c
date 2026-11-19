@@ -195,10 +195,12 @@ void scandisk_event(struct du_ui *u, const struct du_event *e, void *user)
     case DU_EV_ACTIVATE:
         if (e->id == SD_START) { if (a->checking) stop(a); else start(a); }
         else if ((e->id == SD_CLOSE || e->id == SD_M_EXIT) && scandisk_close_request(a) && a->quit) a->quit(a->host);
-        else if (e->id == SD_M_ABOUT)
+        else if (e->id == SD_M_ABOUT) {
+            if (du_about(u, "ScanDisk", _("Checks FAT drives: files, folders, disk surface.\nCode: MIT.")))
             du_message(u, 0, _("About ScanDisk"), _("CiukiOS ScanDisk - Classic computing, one woof at a time.\n"
                        "Checks FAT drives: files and folders, lost fragments, cross-linked files and, with Thorough, "
                        "the disk surface.\nCode: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+        }
         break;
     case DU_EV_SELECT:
         if (e->id == SD_DRIVES && e->index >= 0 && (unsigned)e->index < a->count) {

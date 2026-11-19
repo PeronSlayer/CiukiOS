@@ -265,6 +265,8 @@ void desk_drop_client(struct desktop *d, int i)
                 (void)d->terminate(k->pid,SIGKILL);
             }
         }
+    /* fx-aboutui: a connection that goes is not told that the About window closed. */
+    if (!c->v3_peer && d->sh.about_wait_peer==(unsigned)i+1) d->sh.about_wait_peer=0;
     /* fx-owned-dialogs: the owned windows of a native (v2) connection share
      * its channel as a v3 program's windows do; they go with it. */
     if (!c->v3_peer) {
@@ -278,6 +280,9 @@ void desk_drop_client(struct desktop *d, int i)
     if (d->v3_pointer_window==i+1) desk_v3_pointer_release(d);
     if (c->v3_peer && c->window_id) for (int j=0;j<DESK_CLIENTS;j++)
         if (d->clients[j].v3_peer==c->v3_peer && d->clients[j].owner_id==c->window_id) desk_drop_client(d,j);
+    /* fx-aboutui: the About window of a program goes with its owner (Windows destroys owned windows with their owner). */
+    if (c->window_id && d->about>=0 && d->about!=i && d->clients[d->about].window && d->clients[d->about].owner_id==c->window_id) desk_drop_client(d,d->about);
+    if (d->sh.about_pending.valid && c->window_id && d->sh.about_pending.window_id==c->window_id) d->sh.about_pending.valid=0;
     if (desk_clip_drop) desk_clip_drop(d,i);
     /* fx-dosmode: the MS-DOS mode session ends with its DOS Box (EXIT, the
      * program's return, a crash or a spawn that never connected). */
@@ -315,7 +320,7 @@ void desk_drop_client(struct desktop *d, int i)
     }
     free(c->v3_over); free(c->task_snapshot); tx_release(d,c); free(c->v3_cursor_pixels); free(c->v3_icon16);
     if (c->channel >= 0 && !c->v3_peer && !c->channel_invalid) d->ops.close(c->channel);
-    if (d->about == i) d->about = -1;
+    if (d->about == i) { d->about = -1; d->sh.about_app.active = 0; desk_about_closed(d); }   /* fx-aboutui: the next About is CiukiOS's own unless a program asks */
     if (c->internal) desk_internal_closed(d, i);
     memset(c, 0, sizeof(*c));
     c->channel = c->surface = -1;
@@ -1663,6 +1668,9 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         int install=p.opcode==DESK_LAUNCH && c->program==DESK_APP_CONTROL && !strcmp(p.title,"install") && p.argument[0];
         /* G15: every program's F1 and Help menu opens CiukiOS Help (topic:<id> or no argument). */
         int help_open = p.opcode == DESK_LAUNCH && !c->taskman && !strcmp(p.title, "help") && desk_help_argument(p.argument);
+        /* fx-aboutui: every program's About opens the shell's one About window: title "about"; no argument is CiukiOS's own,
+         * "name[\ntext]" is the program's (about_facts.h). */
+        int about_open = p.opcode == DESK_LAUNCH && !c->taskman && !strcmp(p.title, "about") && desk_about_argument_valid(p.argument);
         /* fx-bc-ux1: Welcome's Internet and Maintenance buttons; CiukiOS Update's Restart Now. */
         int welcome_launch = p.opcode == DESK_LAUNCH && !c->taskman && desk_welcome_launch(c->application, p.title, p.argument);
         int update_restart = p.opcode == DESK_LAUNCH && !c->taskman && desk_update_restart(c->application, p.title, p.argument);
@@ -1687,8 +1695,9 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             snprintf(r->argument, sizeof(r->argument), "%s", p.argument);
         }
         int32_t result = terminal_win ? (desk_recovery_win ? desk_recovery_win(d) : -ENOSYS) :
-            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !share_settings && !network_open && !note_wordpad && !wordpad_media && !music_midi && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !sysapp_launch && !scheduled_run && !browser_wallpaper && !welcome_launch && !update_restart ? -EPERM :
+            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !share_settings && !network_open && !note_wordpad && !wordpad_media && !music_midi && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !about_open && !sysapp_launch && !scheduled_run && !browser_wallpaper && !welcome_launch && !update_restart ? -EPERM :
             update_restart ? (d->shell && !d->sh.gate && !d->power.state ? (d->sh.want_power = 1, 0) : -EBUSY) :
+            about_open ? (d->shell && !d->sh.gate && !d->power.state ? desk_about_program(d, i, p.argument) : -EBUSY) :
             p.opcode == DESK_END_TASK ? (terminal_end && p.pid == 1 ? -EPERM : desk_task_end(d, p.window_id, p.pid)) :
             p.opcode == DESK_SWITCH_TO ? desk_task_switch(d, p.window_id) :
             shell_open ? (d->power.state ? -EBUSY : d->open_path ? d->open_path(d,p.argument) : -ENOSYS) :
@@ -4230,6 +4239,39 @@ static void v3_reply(struct desktop *d, int peer, const struct desk_packet *p, i
     desk_put32(m.data+16,p->opcode); desk_put32(m.data+20,(uint32_t)error);
     desk_queue(d,peer,&m);
 }
+/* fx-aboutui round 4: the hIcon a ShellAbout request carries itself (one 32 x 32 surface; hWnd NULL always, a window's request
+ * may too). It is a one-shot icon of this request (about_icon_pending window_id 0). */
+static int about_carried_icon(struct desktop *d, const struct ciuki_message *m, const struct ciuki_surface_info *info)
+{
+    struct about_icon_pending *pending=&d->sh.about_pending;
+    if (!m->fd_count) return 0;
+    const uint8_t *pixels=d->ops.map(m->fds[0],PROT_READ);
+    if (!pixels || pixels==MAP_FAILED) return -ENOMEM;
+    for (unsigned y=0;y<32;y++) memcpy(pending->pixels+y*32,pixels+(size_t)y*info->stride,32*4);
+    d->ops.unmap((void *)pixels,info->allocation_bytes);
+    pending->window_id=0; pending->valid=1;
+    return 0;
+}
+/* fx-aboutui round 4: ShellAbout returns when the About window closes (Windows: a modal dialog). The reply to the request
+ * said it was accepted; DESK_V3_ABOUT_CLOSED (the request's token, no window) says it is over. One About window, so one
+ * waiter: a second request takes the window over and the first is told at once (its window was replaced). */
+void desk_about_closed(struct desktop *d)
+{
+    unsigned peer=d->sh.about_wait_peer; uint32_t token=d->sh.about_wait_token;
+    d->sh.about_wait_peer=0; d->sh.about_wait_token=0;
+    if (!peer || peer>DESK_CLIENTS || !token) return;
+    const struct desk_client *a=&d->clients[peer-1];
+    if (!a->hello || a->version!=DESK_V3_VERSION || a->v3_peer) return;   /* the connection is gone */
+    struct ciuki_message m;
+    desk_v3_message(&m,DESK_V3_ABOUT_CLOSED,0,token,0,0);
+    desk_queue(d,peer-1,&m);
+}
+void desk_about_wait(struct desktop *d, int peer, uint32_t token)
+{
+    if (peer<0 || peer>=DESK_CLIENTS || !token) return;
+    if (d->sh.about_wait_peer) desk_about_closed(d);
+    d->sh.about_wait_peer=(unsigned)peer+1; d->sh.about_wait_token=token;
+}
 static int v3_find(const struct desktop *d, int peer, unsigned id, unsigned generation)
 {
     for (int k=0;k<DESK_CLIENTS;k++) {
@@ -4880,6 +4922,14 @@ static int input_setting(struct desktop *d, int i, const struct desk_packet *p)
 static int window_icon(struct desktop *d, int i, const struct desk_packet *p, const struct ciuki_surface_info *info, int fd)
 {
     struct desk_client *c=&d->clients[i];
+    if (p->index==(32u|DESK_V3_ICON_ABOUT)) {   /* fx-aboutui: the hIcon of this window's next ShellAbout call */
+        const uint8_t *pixels=d->ops.map(fd,PROT_READ);
+        if (!pixels || pixels==MAP_FAILED) return -ENOMEM;
+        for (unsigned y=0;y<32;y++) memcpy(d->sh.about_pending.pixels+y*32,pixels+(size_t)y*info->stride,32*4);
+        d->ops.unmap((void *)pixels,info->allocation_bytes);
+        d->sh.about_pending.window_id=c->window_id; d->sh.about_pending.valid=1;
+        return 0;
+    }
     if (!p->index) c->v3_icon_mask=0;
     else {
         if (!c->v3_icon16) {
@@ -5038,7 +5088,13 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         return error;
     }
     if (p.opcode==DESK_LAUNCH && !id && !generation) {
-        int error=p.request ? help_launch(d,anchor,p.argument) : -EINVAL;
+        /* fx-aboutui: ShellAbout(NULL, ...): the connection's request, with no owner window. */
+        int about=p.request && !strcmp(p.title,"about");
+        int error=about ? (d->shell && !d->sh.gate && !d->power.state ? about_carried_icon(d,m,&info) : -EBUSY) : 0;
+        if (about && !error) error=desk_about_owned(d,peer,0,p.argument+11);
+        else if (!about) error=p.request ? help_launch(d,anchor,p.argument) : -EINVAL;
+        if (about && !error) desk_about_wait(d,peer,p.request);
+        if (about && m->fd_count) { if (error) close_attachments(d,m,-1); else d->ops.close(m->fds[0]); }
         if (p.request) v3_reply(d,peer,&p,error);
         return error;
     }
@@ -5122,6 +5178,15 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             desk_launch_origin(d,DESK_LAUNCH_SHELL,NULL);
             error=desk_task_launch_args(d,"netsurf",args,1);
             if (error>0) error=0;
+            break;
+        }
+        /* fx-aboutui: ShellAbout from a Win32 program: "ciukiabout:<name>[\n<text>]" (protocol.c gives it the title "about")
+         * opens the one About window with the program's name and (its window's) icon. */
+        if (!strcmp(p.title,"about")) {
+            error=d->shell && !d->sh.gate && !d->power.state ? about_carried_icon(d,m,&info) : -EBUSY;
+            if (!error) error=desk_about_program(d,i,p.argument+11);
+            if (!error && p.request) desk_about_wait(d,peer,p.request);
+            if (!error && m->fd_count) d->ops.close(m->fds[0]);
             break;
         }
         error=help_launch(d,c,p.argument);

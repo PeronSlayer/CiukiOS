@@ -198,9 +198,11 @@ void charmap_event(struct du_ui *u, const struct du_event *e, void *user)
             u->focus = -1;
         } else if (e->id == CM_SELECT) { append(a); u->focus = -1; }
         else if (e->id == CM_COPY) { du_clipboard_set(du_get(u, CM_FIELD)->text); u->focus = -1; }
-        else if (e->id == CM_M_ABOUT)
+        else if (e->id == CM_M_ABOUT) {
+            if (du_about(u, _("Character Map"), _("Any installed font, Unicode subsets, Go to Unicode.\nCode: MIT.")))
             du_message(u, 1, _("About Character Map"), _("CiukiOS Character Map - Classic computing, one woof at a time.\nAny installed font, Unicode subsets, Go to Unicode.\nCode: MIT."),
                        DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+        }
         break;
     case DU_EV_SELECT:
         if (e->id == CM_FONTS && e->index >= 0 && (unsigned)e->index < a->font_count && (unsigned)e->index != a->font_selected) select_font(a, (unsigned)e->index);

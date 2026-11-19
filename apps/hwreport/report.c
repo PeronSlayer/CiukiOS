@@ -175,12 +175,16 @@ int hr_format(const struct hr_source *s, char *out, size_t cap, size_t *length)
     if (!s || !out || !cap || !length) return -EINVAL;
     *length=0; out[0]=0; struct text t={out,0,cap,0};
     const struct ciuki_devices_info *d=s->devices;
-    if (d && (d->version!=1 || d->size!=sizeof(*d) || d->count>64 || d->driver_count>16)) return -EINVAL;
+    if (d && (d->version!=CIUKI_DEVICES_VERSION || d->size!=sizeof(*d) || d->count>64 || d->driver_count>16)) return -EINVAL;
     add(&t,_("CiukiOS Hardware Report\nCIUKIREP.TXT\n\nSections: %s\n\nPrivacy: %s\n\n[CPU]\n"),_(hr_summary),_(hr_privacy));
     if (d) {
         value(&t,_("Vendor: "),d->cpu_vendor,sizeof(d->cpu_vendor));
         value(&t,_("Brand: "),d->cpu_brand,sizeof(d->cpu_brand));
         add(&t,"Family %u model %u stepping %u\n",d->cpu_family,d->cpu_model,d->cpu_stepping); /* l10n-ignore: register-level record, keys stay English */
+        /* fx-aboutui: the CPUID identity (signature, Brand ID, cache sizes) and the build number, as call 76 version 3 reports them. */
+        add(&t,"CPUID.01 EAX=0x%08x brand=%u extended-max=0x%08x\n",(unsigned)d->cpu_signature,d->cpu_brand_index,(unsigned)d->cpu_extended_max); /* l10n-ignore: register-level record, keys stay English */
+        if (d->cpu_cache_source) add(&t,"Cache source=%u L1D=%u KB L1I=%u KB L2=%u KB L3=%u KB\n",d->cpu_cache_source,d->cpu_cache_l1d_kb,d->cpu_cache_l1i_kb,d->cpu_cache_l2_kb,d->cpu_cache_l3_kb); /* l10n-ignore: register-level record, keys stay English */
+        add(&t,"Build number %u\n",d->build_number); /* l10n-ignore: register-level record, keys stay English */
     } else add(&t,_("Device inventory unavailable\n"));
     const struct ciuki_hardware_info *h=s->hardware;
     if (h && (h->version!=CIUKI_HARDWARE_VERSION || h->size!=sizeof(*h) || h->log_pending_bytes>sizeof(h->log_pending))) return -EINVAL;

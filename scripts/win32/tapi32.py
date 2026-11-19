@@ -25,6 +25,7 @@ USER32 = {'CheckDlgButton', 'CreateWindowExA', 'DefWindowProcA', 'DestroyWindow'
           'CallWindowProcA', 'GetFocus', 'MessageBeep'}
 USER32.discard('GetCommandLineA')
 COMCTL32 = {'PropertySheetA', 'InitCommonControls'}
+SHELL32 = {'ShellAboutA'}   # fx-aboutui: Phone Dialer's About
 
 
 def route(symbol):
@@ -34,6 +35,8 @@ def route(symbol):
         return 'advapi32'
     if symbol in COMCTL32:
         return 'comctl32'
+    if symbol in SHELL32:
+        return 'shell32'
     if symbol in USER32:
         return 'user32'
     return 'kernel32'
@@ -110,8 +113,17 @@ def build(out, base, flags):
             'sha256': hashlib.sha256(raw).hexdigest(), 'version': stubs.image_version(raw)}
 
 
+def shell_overrides(dlls):
+    """The shell32 imports the loader binds to the built ciukishell.dll (sdk/win32/ldr/loader.c shell_override over
+    sdk/win32/include/w32/shell_exports.h): the platform-owned names that ciukishell.dll really exports."""
+    names = set(re.findall(r'X\((\w+)\)', (ROOT / 'sdk/win32/include/w32/shell_exports.h').read_text()))
+    path = Path(dlls) / 'ciukishell.dll'
+    built = {n for e in census.inspect(path.read_bytes())['exports'] for n in e['names']} if path.is_file() else set()
+    return names & built
+
+
 def resolve(image, dlls):
-    """Every import of IMAGE names an export of the built DLL it binds."""
+    """Every import of IMAGE names an export of the built DLL it binds (shell32: or of ciukishell.dll, as the loader binds it)."""
     exports, missing = {}, []
     for row in census.inspect(Path(image).read_bytes())['imports']:
         dll = row['dll'].lower()
@@ -119,6 +131,8 @@ def resolve(image, dlls):
             path = Path(dlls) / dll
             exports[dll] = ({n for e in census.inspect(path.read_bytes())['exports'] for n in e['names']}
                             if path.is_file() else set())
+            if dll == 'shell32.dll':   # fx-aboutui: Phone Dialer's ShellAboutA is the platform's, forwarded by the loader
+                exports[dll] |= shell_overrides(dlls)
         missing += [dll + '!' + s for s in row['symbols'] if s not in exports[dll]]
     if missing:
         raise ValueError(Path(image).name + ' imports missing exports: ' + ', '.join(missing))

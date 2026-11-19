@@ -2453,6 +2453,7 @@ static void command(struct wp_app *a, int id)
     case M_COLORMENU: case W_COLORBTN: popup_colors(a); break;
     case M_HELP: if (!du_help(a->ui, NULL)) break; help_box(a); break;   /* G15: the WordPad topics in CiukiOS Help */
     case M_ABOUT:
+        if (du_about(a->ui, "WordPad", _("Fonts: Liberation (SIL OFL 1.1).\nlibdeskui and WordPad: MIT licence.")))
         box(a, D_INFO, _("About WordPad"), DU_DLG_ICON_INFO, NULL, 0, 0, 0,
             _("CiukiOS WordPad\nClassic computing, one woof at a time.\n---\nDedicated to Ciuki.\nFonts: Liberation (SIL OFL 1.1).\n"
             "Tango 0.8.90 icons: Public Domain.\nlibdeskui and WordPad: MIT licence."));

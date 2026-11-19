@@ -140,9 +140,11 @@ void lv_event(struct du_ui *u, const struct du_event *e, void *user)
             int wrap = !a->ta.wrap; du_ta_set_wrap(&a->ta, wrap);
             a->view_items[0].flags = wrap ? DU_ITEM_CHECKED : 0;
         }
-        else if (e->id == LV_M_ABOUT)
+        else if (e->id == LV_M_ABOUT) {
+            if (du_about(u, _("Log Viewer"), _("Boot, NetSurf, Setup and crash logs, read-only.\nCode: MIT.")))
             du_message(u, LV_D_INFO, _("About Log Viewer"), _("CiukiOS Log Viewer - Classic computing, one woof at a time.\nBoot, NetSurf, Setup and crash logs, read-only.\nCode: MIT."),
                        DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+        }
         break;
     default: return;
     }

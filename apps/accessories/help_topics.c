@@ -879,17 +879,11 @@ N_("Windows game graphics problems\n\n"
 N_("About CiukiOS\n"
 "\n"
 "CiukiOS - Classic computing, one woof at a time.\n"
-"Version 0.9.2 pre-alpha\n"
 "\n"
-"Dedicated to Ciuki\n"
-"\n"
-"In loving memory of Ciuk (Ciuki), the beloved dog behind\n"
-"CiukiOS. Though you are no longer here, your memory lives on\n"
-"every time this system starts.\n"
-"\n"
-"Copyright Alcybercloud.it and the CiukiOS contributors.\n"
-"The kernel is GPL-2.0-only; desktop programs and libdeskui\n"
-"are MIT.\n")},
+"The About CiukiOS window shows the version, a summary of this\n"
+"computer, the credits and the licences. Choose Help > About\n"
+"CiukiOS in this window or Start > About CiukiOS to open it.\n"
+"System Information in that window gives the full hardware report.\n")},
 {"credits", N_("Credits and licences"), NC_("help book", "Reference"),
  N_("credits;licences;licenses;Tango;stb_image;Lua;newlib;copyright"),
 N_("Credits and licences\n"
@@ -902,7 +896,10 @@ N_("Credits and licences\n"
 "CiukiDOS                        FreeDOS components, GPL\n"
 "\n"
 "The Ciuki portrait and photograph are project assets of\n"
-"CiukiOS; the code licences do not cover them.\n")},
+"CiukiOS; the code licences do not cover them.\n"
+"\n"
+"The Credits and Licences pages of About CiukiOS list every\n"
+"component with its version and licence.\n")},
 };
 const unsigned help_topic_count = sizeof(help_topics) / sizeof(help_topics[0]);
 

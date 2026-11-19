@@ -1657,6 +1657,7 @@ def write_manifest(image, kernel, image_sha, payloads, metadata, *, directories=
         "version": clock_record.get("version", read_version()["version"]),
         "version_full": clock_record.get("version_full", "unknown"),
         "version_display": clock_record.get("version_display", read_version()["display"]),
+        "build_number": clock_record.get("build_number", 0),
         "git_revision": rev,
         "git_dirty": dirty,
         "image": image.name,

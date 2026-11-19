@@ -3209,3 +3209,26 @@ the end's cancel generation. No existing record, call or field changes.
 - **Cancellation.** READ, WRITE and LISTEN given a nonzero `cancel`
   generation return `-ECANCELED` once CANCEL advanced the end's generation.
   Kernel32 uses this for CancelIo and CloseHandle of overlapped requests.
+
+
+## fx-aboutui amendment — processor identity and build number in call 76 (2026-11-19)
+
+`CIUKI_DEVICES_VERSION` is 3 and `struct ciuki_devices_info` is 38572 bytes (it was 38536 at version 2).
+Call 76 `DEVICES` keeps its dispatch by extent: `ecx` is now 38572 and the first two caller words must be
+version 3 and size 38572. Every earlier field keeps its offset; nine `uint32_t` fields are appended after
+`leases[]` (offsets 38536 to 38568, each with an oracle row in `tests/host/abi_layout_test.c` and a
+`_Static_assert` in `abi.h`):
+
+| Field | Meaning |
+| --- | --- |
+| `cpu_signature` | CPUID function 1 `eax` (the raw processor signature; `cpu_family`, `cpu_model` and `cpu_stepping` stay the composed values) |
+| `cpu_brand_index` | CPUID function 1 `ebx[7:0]`, the Intel Brand ID (0: unsupported) |
+| `cpu_extended_max` | EAX of CPUID `80000000h` when the processor has extended functions, else 0 (the brand string is valid from `80000004h`) |
+| `cpu_cache_source` | `CIUKI_CPU_CACHE_NONE` (0), `_LEAF2` (1: Intel function 2 descriptors) or `_EXT` (2: AMD `80000005h`/`80000006h`) |
+| `cpu_cache_l1d_kb`, `cpu_cache_l1i_kb`, `cpu_cache_l2_kb`, `cpu_cache_l3_kb` | cache sizes in KB; 0 when the processor reports none (the P4 trace cache is not a KB size and is not decoded) |
+| `build_number` | the commit count of the built source (`scripts/build_kernel.py` `build_number()`, passed as `CIUKI_BUILD_NUMBER`; also in `build-clock.json` and `build-manifest.json`), 0 when unknown |
+
+No syscall, message number or devctl command is added. The decoding is `src/kernel/include/ciuki/cpuid_cache.h`
+(host test `tests/host/cpuid_cache_test.c`; production path `devices_test.c`); the sources are recorded in
+`docs/validation/2026-11-19-aboutui-cpuid.md`. Callers that compare the version use `CIUKI_DEVICES_VERSION`; the
+SDK and the desktop are built with the kernel, so no old-version caller exists.

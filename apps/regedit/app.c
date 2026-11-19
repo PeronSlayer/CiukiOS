@@ -209,7 +209,7 @@ static void command(struct re_app *a, int id)
     if (id == RE_FIND) { du_input_box(a->ui, RE_SEARCH, _("Find"), _("Search keys, value names and data:"), a->search); return; }
     if (id == RE_NEXT) { if (re_find(a, a->search, 1)) error(a, _("Search"), errno); return; }
     if (id == RE_ABOUT) {
-        du_message(a->ui, RE_ABOUT, _("About Registry Editor"), _("CiukiOS Registry Editor\nClassic computing, one woof at a time.\nReadable text registry. Code: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0); return;
+        if (du_about(a->ui, _("Registry Editor"), _("Readable text registry.\nCode: MIT."))) du_message(a->ui, RE_ABOUT, _("About Registry Editor"), _("CiukiOS Registry Editor\nClassic computing, one woof at a time.\nReadable text registry. Code: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0); return;
     }
     if (begin(a, id)) return;
     if (id == RE_NEW_KEY) du_input_box(a->ui, RE_NAME, _("New key"), _("Key name:"), "");

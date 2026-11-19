@@ -848,6 +848,10 @@ msgid "Choose the folder for the attachments. Existing files are kept."
 msgstr "Scegliere la cartella per gli allegati. I file esistenti vengono mantenuti."
 
 #: apps/mail/mail_view.c
+msgid "POP3, IMAP, SMTP with SSL, NNTP newsgroups,\nAddress Book and LDAP directories. Code: MIT."
+msgstr "POP3, IMAP, SMTP con SSL, newsgroup NNTP,\nRubrica e directory LDAP. Codice: MIT."
+
+#: apps/mail/mail_view.c
 msgid "CiukiOS Mail and News - Classic computing, one woof at a time.\nPOP3, IMAP and SMTP mail with SSL, NNTP newsgroups, the Windows Address Book\nand LDAP directory services. Code: MIT."
 msgstr "CiukiOS Posta e news - Classic computing, one woof at a time.\nPosta POP3, IMAP e SMTP con SSL, newsgroup NNTP, la Rubrica di Windows\ne i servizi di directory LDAP. Codice: MIT."
 

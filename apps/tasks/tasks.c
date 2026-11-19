@@ -236,6 +236,7 @@ static void event(struct du_ui *u, const struct du_event *e, void *ctx)
     case M_EXIT: du_window_close(&a->window); break;
     case M_SHUTDOWN: shut_down(a); break;
     case M_ABOUT:
+        if (du_about(&a->ui, _("Task Manager"), _("Processes: kernel call 70. End Process: call 71.\nTask Manager and libdeskui code: MIT.")))
         message_box(a, _("About Task Manager"), _("CiukiOS Task Manager - Classic computing, one woof at a time.\nProcesses: kernel call 70. End Process: the\ndesktop or the delegated authority (call 71).\nlibdeskui and Task Manager code: MIT."), DU_DLG_ICON_INFO);
         break;
     default: break;

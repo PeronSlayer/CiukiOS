@@ -20,6 +20,7 @@
 #include "run_model.h"
 #include "low_resources.h"
 #include "notify_center.h"
+#include "about_facts.h"
 #include <stdint.h>
 #include <stddef.h>
 #include <ciuki/abi.h>
@@ -371,9 +372,18 @@ struct desk_shell {
     char status[96];
     uint64_t mem_total_k, mem_free_k; uint32_t cpu_mhz, processes, uptime_s; int system_valid;
     char cpu_name[48];
+    struct about_facts about;      /* fx-aboutui: the About summary, read when the window opens */
+    struct about_app about_app;    /* fx-aboutui: the program whose About is shown (active=0: CiukiOS) */
+    struct about_icon_pending about_pending;   /* fx-aboutui: a ShellAbout hIcon waiting for its request */
+    unsigned about_wait_peer;      /* fx-aboutui: v3 connection (slot + 1) whose ShellAbout waits for the close, 0 none */
+    uint32_t about_wait_token;     /* the DESK_LAUNCH request token that peer is told about (DESK_V3_ABOUT_CLOSED) */
+    int about_focus, about_copied; /* focused control (ABOUT_FOCUS_*) and "copied" notice */
 };
 struct desktop;
 struct desk_client;
+/* fx-aboutui: controls of the About CiukiOS window (rectangles for the host tests). */
+enum { ABOUT_CTL_TAB = 0, ABOUT_CTL_SYSINFO = 10, ABOUT_CTL_COPY, ABOUT_CTL_OK, ABOUT_CTL_LICENCES, ABOUT_CTL_LIST };
+struct desk_box desk_about_control(const struct desktop *, int control);
 /* mode 1: logon (Cancel selects default); mode 2: password lock. */
 void desk_logon_open(struct desktop *, int mode);
 void desk_logon_result(struct desktop *, const struct users_view *, int error);

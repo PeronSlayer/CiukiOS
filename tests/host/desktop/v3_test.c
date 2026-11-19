@@ -127,6 +127,13 @@ static void protocol(void)
     assert(desk_parse(&m,1,&s,&p) && p.style==(DESK_V3_CONTEXTHELP|DESK_V3_TOPMOST));
     desk_v3_message(&m,DESK_V3_HELP,0,0,1,1); assert(desk_parse(&m,0,&s,&p) && p.opcode==DESK_V3_HELP && !desk_parse(&m,1,&s,&p));
     desk_v3_message(&m,DESK_V3_HELP,4,0,1,1); assert(!desk_parse(&m,0,&s,&p));
+    /* fx-aboutui round 4: ABOUT_CLOSED is server to client, empty, connection-scoped and names the request it answers. */
+    desk_v3_message(&m,DESK_V3_ABOUT_CLOSED,0,77,0,0);
+    assert(desk_parse(&m,0,&s,&p) && p.opcode==DESK_V3_ABOUT_CLOSED && p.request==77 && !desk_parse(&m,1,&s,&p));
+    desk_v3_message(&m,DESK_V3_ABOUT_CLOSED,0,0,0,0); assert(!desk_parse(&m,0,&s,&p));
+    desk_v3_message(&m,DESK_V3_ABOUT_CLOSED,0,77,1,1); assert(!desk_parse(&m,0,&s,&p));
+    desk_v3_message(&m,DESK_V3_ABOUT_CLOSED,4,77,0,0); assert(!desk_parse(&m,0,&s,&p));
+    desk_v3_message(&m,DESK_V3_ABOUT_CLOSED,0,77,0,0); m.fd_count=1; m.fds[0]=9; assert(!desk_parse(&m,0,&s,&p));
     puts("PASS every v3 message: direction, length, reserved bytes, descriptors, UTF-8");
 }
 static int peer(int fd, unsigned pid)
@@ -1071,6 +1078,73 @@ static void window_order(void)
     assert(!order(root,1,Z,DESK_V3_ORDER_TOP,0) && d.clients[root].channel==10 && d.clients[other].channel==11);
     flush(); cleanup();
     puts("PASS v3 WINDOW_ORDER: insert-after, bottom, topmost bands, owner change, cycles, malformed payloads, authority");
+}
+/* fx-aboutui round 4: ShellAbout returns when the About window closes. The v3 request (window-scoped or, with hWnd NULL,
+ * connection-scoped, the latter carrying hIcon as a 32 x 32 surface) is answered at once; DESK_V3_ABOUT_CLOSED
+ * (request = its token, no window) follows once, when the window closes for any reason, to that connection only. */
+static int about_send(int root, unsigned id, unsigned generation, const char *argument, int icon_fd)
+{
+    struct ciuki_message m; size_t n=strlen(argument);
+    msg(&m,DESK_LAUNCH,4+(unsigned)n,id,generation); m.sender_pid=d.clients[root].pid;
+    desk_put32(m.data+16,(uint32_t)n); memcpy(m.data+20,argument,n);
+    if (icon_fd>=0) { fake_surface(icon_fd,32,32,0xff7498b0u); m.fd_count=1; m.fds[0]=icon_fd; }
+    return desk_v3_receive(&d,root,&m);
+}
+static unsigned about_closed_to(unsigned from, int channel, uint32_t request)
+{
+    unsigned found=0;
+    for (unsigned k=from;k<fake_sent;k++) if (fake_messages[k].data[1]==DESK_V3_ABOUT_CLOSED && fake_destinations[k]==channel) {
+        struct desk_packet p; assert(desk_parse(&fake_messages[k],0,NULL,&p) && !p.window_id && !p.generation);
+        if (!request || p.request==request) found++;
+    }
+    return found;
+}
+static void about_closed(void)
+{
+    setup();
+    int root=peer(10,42), win=create(root,20,1,1,0,0), other=peer(11,43);
+    flush(); unsigned mark=fake_sent;
+    /* A window's request: answered, About open and owned by the window, the connection waits. */
+    assert(!about_send(root,1,1,"ciukiabout:First\nText",-1)); uint32_t first=token;
+    assert(d.about>=0 && d.clients[d.about].owner_id==d.clients[win].window_id && d.sh.about_wait_peer==(unsigned)root+1 && d.sh.about_wait_token==first);
+    flush(); assert(about_closed_to(mark,10,0)==0);   /* open: nothing yet */
+    for (unsigned k=mark;k<fake_sent;k++) if (fake_messages[k].data[1]==DESK_V3_RESULT) assert(desk_get32(fake_messages[k].data+4)==first);
+    desk_request_close(&d,d.about); flush();
+    assert(d.about<0 && d.sh.about_wait_peer==0 && about_closed_to(mark,10,first)==1 && about_closed_to(mark,11,0)==0);
+    /* The RESULT came before the notification. */
+    unsigned result_at=0,closed_at=0;
+    for (unsigned k=mark;k<fake_sent;k++) {
+        if (fake_messages[k].data[1]==DESK_V3_RESULT && desk_get32(fake_messages[k].data+4)==first && fake_destinations[k]==10) result_at=k;
+        if (fake_messages[k].data[1]==DESK_V3_ABOUT_CLOSED) closed_at=k;
+    }
+    assert(result_at && closed_at>result_at);
+    /* hWnd NULL: connection-scoped, unowned, the hIcon rides the request; the attachment is consumed. */
+    mark=fake_sent;
+    assert(!about_send(other,0,0,"ciukiabout:Orphan",30));
+    uint32_t second=token;
+    assert(d.about>=0 && !d.clients[d.about].owner_id && d.sh.about_app.has_pixels && (d.sh.about_app.pixels[3]&0xffffffu)==0x7498b0u &&
+           !d.sh.about_pending.valid && d.sh.about_wait_peer==(unsigned)other+1 && d.sh.about_wait_token==second && fake_fd_free(30));
+    /* Another program's request takes the window over: its predecessor is told at once, once. */
+    assert(!about_send(root,1,1,"ciukiabout:Taker",-1)); uint32_t third=token;
+    flush();
+    assert(about_closed_to(mark,11,second)==1 && d.sh.about_wait_peer==(unsigned)root+1 && d.sh.about_wait_token==third && about_closed_to(mark,10,0)==0);
+    /* The owner closing ends the About window and says so. */
+    mark=fake_sent;
+    desk_drop_client(&d,win); flush();
+    assert(d.about<0 && about_closed_to(mark,10,third)==1);
+    /* A connection that goes is not told: it is forgotten with the window it waited for. */
+    int win2=create(root,21,2,1,0,0); (void)win2;
+    assert(!about_send(root,2,1,"ciukiabout:Again",-1));
+    uint32_t fourth=token; assert(d.sh.about_wait_peer==(unsigned)root+1 && d.sh.about_wait_token==fourth);
+    mark=fake_sent; desk_drop_client(&d,root); flush();
+    assert(d.about<0 && d.sh.about_wait_peer==0 && about_closed_to(mark,10,0)==0);
+    /* A refused request leaves no waiter: unsupported while shutting down, a malformed icon surface. */
+    d.power.state=1; mark=fake_sent;
+    assert(about_send(other,0,0,"ciukiabout:Busy",-1)==-EBUSY); flush();
+    assert(d.about<0 && d.sh.about_wait_peer==0 && about_closed_to(mark,11,0)==0);
+    d.power.state=0;
+    cleanup();
+    puts("PASS v3 ABOUT_CLOSED: sent once after the RESULT when the About window closes, to the asking connection only; takeover, owner close, gone connection, refusal; the hIcon rides a connection-scoped request");
 }
 /* G15 WS_EX_CONTEXTHELP: a "?" caption button in the minimise slot, no minimise or zoom,
  * hover/press code, and a click sends HELP to the client (and only to it). */
@@ -2152,6 +2226,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); stale_updates(); window_order(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
+    native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

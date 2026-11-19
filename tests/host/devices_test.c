@@ -79,13 +79,21 @@ static uint32_t inl(uint16_t p) { (void)p; assert(!"unexpected PCI read"); retur
 static uint16_t cpu_inw(uint16_t p) { (void)p; assert(!"unexpected PM read"); return 0; }
 static int extended;
 static void (*cpu_hook)(void);
+static int cpu_mode;   /* 0 = Pentium III signature only, 1 = Pentium III-M (function 2 caches), 2 = AMD Athlon (8000_0005h/6h) */
 static void cpuid(uint32_t leaf, uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d)
 {
     if (cpu_hook) cpu_hook();
     cpu_calls++; *a = *b = *c = *d = 0;
-    if (leaf == 0) { *a = 1; memcpy(b, "Genu", 4); memcpy(d, "ineI", 4); memcpy(c, "ntel", 4); }
-    else if (leaf == 1) { *a = 0x6b1; *c = 0x200; *d = 0x8001; }
-    else if (leaf == 0x80000000u) *a = extended ? 0x80000004u : 0x80000000u;
+    if (leaf == 0) {
+        *a = cpu_mode == 1 ? 2 : 1;
+        if (cpu_mode == 2) { memcpy(b, "Auth", 4); memcpy(d, "enti", 4); memcpy(c, "cAMD", 4); }
+        else { memcpy(b, "Genu", 4); memcpy(d, "ineI", 4); memcpy(c, "ntel", 4); }
+    }
+    else if (leaf == 1) { *a = cpu_mode == 2 ? 0x642 : 0x6b1; *b = cpu_mode == 1 ? 6 : 0; *c = 0x200; *d = 0x8001; }
+    else if (leaf == 2) { assert(cpu_mode == 1); *a = 0x03020101; *d = 0x0C040883; }   /* Pentium III-M: 0Ch L1D 16, 08h L1I 16, 83h L2 512 KB */
+    else if (leaf == 0x80000000u) *a = cpu_mode == 2 ? 0x80000006u : extended ? 0x80000004u : 0x80000000u;
+    else if (leaf == 0x80000005u) { assert(cpu_mode == 2); *c = 0x40020140u; *d = 0x40020140u; }   /* 64 KB and 64 KB */
+    else if (leaf == 0x80000006u) { assert(cpu_mode == 2); *c = 0x01004140u; }   /* 256 KB L2 */
     else {
         assert(extended && leaf >= 0x80000002u && leaf <= 0x80000004u);
         const char brand[48] = "Synthetic Pentium III CPU"; unsigned off = (leaf - 0x80000002u) * 16;
@@ -350,6 +358,15 @@ int main(void)
     assert(snapshot.boot_flags == CBI_F_SERIAL_LOG && snapshot.uptime_ms == 123456);
     assert(!strcmp(snapshot.cpu_vendor, "GenuineIntel") && !snapshot.cpu_brand[0]);
     assert(snapshot.cpu_family == 6 && snapshot.cpu_model == 11 && snapshot.cpu_stepping == 1 && cpu_calls == 3);
+    assert(snapshot.cpu_signature == 0x6b1 && snapshot.cpu_brand_index == 0 && snapshot.cpu_extended_max == 0x80000000u && snapshot.build_number == 0);
+    assert(snapshot.cpu_cache_source == CIUKI_CPU_CACHE_NONE && !snapshot.cpu_cache_l1d_kb && !snapshot.cpu_cache_l2_kb);
+    cpu_mode = 1; memset(&snapshot, 0xa5, sizeof(snapshot)); devices_snapshot(&snapshot);   /* fx-aboutui: Pentium III-M, brand index 6, function 2 */
+    assert(snapshot.cpu_signature == 0x6b1 && snapshot.cpu_brand_index == 6 && snapshot.cpu_cache_source == CIUKI_CPU_CACHE_LEAF2);
+    assert(snapshot.cpu_cache_l1d_kb == 16 && snapshot.cpu_cache_l1i_kb == 16 && snapshot.cpu_cache_l2_kb == 512 && !snapshot.cpu_cache_l3_kb);
+    cpu_mode = 2; extended = 1; memset(&snapshot, 0xa5, sizeof(snapshot)); devices_snapshot(&snapshot);   /* AMD: extended functions 5 and 6 */
+    assert(!strcmp(snapshot.cpu_vendor, "AuthenticAMD") && snapshot.cpu_signature == 0x642 && snapshot.cpu_cache_source == CIUKI_CPU_CACHE_EXT);
+    assert(snapshot.cpu_cache_l1d_kb == 64 && snapshot.cpu_cache_l1i_kb == 64 && snapshot.cpu_cache_l2_kb == 256 && snapshot.cpu_extended_max == 0x80000006u);
+    cpu_mode = 0; extended = 0; memset(&snapshot, 0xa5, sizeof(snapshot)); devices_snapshot(&snapshot);
     const struct ciuki_device_record *nic = device(0x10018);
     assert(nic->class_id == CIUKI_DEVICE_NETWORK && nic->vendor == 0x10ec && nic->device == 0x8139 && !nic->driver[0]);
     assert(nic->state == CIUKI_DEVICE_FIRMWARE_FIRST && nic->resource_count == 2);

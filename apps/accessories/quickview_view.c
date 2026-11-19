@@ -347,6 +347,7 @@ void qv_event(struct du_ui *u, const struct du_event *e, void *user)
         case QV_M_PAGE: set_page(a, !a->page); break;
         case QV_M_EXIT: if (a->quit) a->quit(a->host); break;
         case QV_M_ABOUT:
+            if (du_about(u, _("Quick View"), _("Previews text, pictures and programs.\nPictures: stb_image v2.30. Code: MIT.")))
             du_message(u, QV_D_INFO, _("About Quick View"), _("CiukiOS Quick View - Classic computing, one woof at a time.\n"
                        "Previews text, pictures (stb_image v2.30) and programs without opening them. Code: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
             break;

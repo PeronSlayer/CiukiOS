@@ -533,6 +533,7 @@ enum { W32_SHELL_EXPORTS(ABI_SHELL_EXPORT) };
 _Static_assert(ABI_SHELL_EXPORT_DragQueryFileW==1,"DragQueryFileW platform forwarding");
 _Static_assert(ABI_SHELL_EXPORT_DragQueryPoint==1,"DragQueryPoint platform forwarding");
 _Static_assert(ABI_SHELL_EXPORT_SHGetKnownFolderPath==1,"SHGetKnownFolderPath platform export");
+_Static_assert(ABI_SHELL_EXPORT_ShellAboutA==1 && ABI_SHELL_EXPORT_ShellAboutW==1,"fx-aboutui ShellAboutA/W platform exports (no wire record or constant)");
 #include "../../sdk/win32/include/w32/mpr.h"
 _Static_assert(RESOURCE_CONNECTED==1u,"RESOURCE_CONNECTED");
 _Static_assert(RESOURCE_GLOBALNET==2u,"RESOURCE_GLOBALNET");
@@ -1045,6 +1046,8 @@ _Static_assert(DESK_FOLDER_OPEN == 98, "fx-shell-gaps1 folder open wire ID");
 _Static_assert(DESK_V3_CURSOR_FILE == 102u, "fx-cursors bounded cursor file transport");
 _Static_assert(DESK_V3_CREATE_STATE_VERSION == 1u, "fx-hiddencreate initial-state tail version");
 _Static_assert(DESK_V3_TRACK_OUTLINE == 117u, "fx-revfix-w98 top-level tracking preview opcode");
+_Static_assert(DESK_V3_ABOUT_CLOSED == 119u, "fx-aboutui round 4 ShellAbout closed notification opcode (118 is DESK_SCROLL of another lane)");
+_Static_assert(DESK_V3_ICON_ABOUT == 256u, "fx-aboutui ShellAbout one-shot icon flag of the DESK_V3_WINDOW_ICON size field");
 #include "../../sdk/win32/include/w32/window_handles.h"
 _Static_assert((uintptr_t)HWND_MESSAGE == (uintptr_t)(intptr_t)-3, "fx-hiddencreate HWND_MESSAGE");
 _Static_assert(DESK_V3_LEASE_CARRIER == 2u, "fx-q3hang CDS carrier lease action");
@@ -1114,7 +1117,8 @@ _Static_assert(__builtin_offsetof(struct du_ui,cascade)==271112,"fx-bc-fm1 du_ui
 _Static_assert(sizeof(struct du_cascade)==16 && __builtin_offsetof(struct du_cascade,items)==0 && __builtin_offsetof(struct du_cascade,count)==4 &&
                __builtin_offsetof(struct du_cascade,parent)==8 && __builtin_offsetof(struct du_cascade,item)==12,"fx-bc-fm1 du_cascade layout");
 _Static_assert(__builtin_offsetof(struct du_ui,cascades)==271368,"fx-bc-fm1 du_ui.cascades offset");
-_Static_assert(sizeof(struct du_ui)==271692,"fx-bc-fm1 du_ui size (fx-owned-dialogs: owned dialog window state; round 2: dialog stack, pop-ups)");
+_Static_assert(__builtin_offsetof(struct du_ui,about_open)==271692,"fx-aboutui du_ui.about_open appended last");
+_Static_assert(sizeof(struct du_ui)==271696,"fx-bc-fm1 du_ui size (fx-owned-dialogs: owned dialog window state; round 2: dialog stack, pop-ups)");
 #endif
 _Static_assert(DU_ITEM_SUBMENU==32u && !(DU_ITEM_SUBMENU&(DU_ITEM_DISABLED|DU_ITEM_CHECKED|DU_ITEM_RADIO|DU_ITEM_SEPARATOR|DU_ITEM_DEFAULT)),"fx-bc-fm1 cascade flag distinct");
 _Static_assert(DU_SUBMENU_DEPTH==16 && DU_SUBMENU_PROBE==~0u,"fx-bc-fm1 round 2 cascade depth and probe level");
@@ -1130,7 +1134,7 @@ _Static_assert(__builtin_types_compatible_p(__typeof__(((struct du_ui *)0)->text
 _Static_assert(__builtin_offsetof(struct du_ui,text_caret)==__builtin_offsetof(struct du_ui,undo)+sizeof(((struct du_ui *)0)->undo),"canvas caret callback appended offset");
 _Static_assert(sizeof(((struct du_ui *)0)->text_caret)==sizeof(void *),"canvas caret callback extent");
 #if defined(__i386__)
-_Static_assert(sizeof(struct du_ui)==271692,"UI with canvas caret callback size (fx-bc-fm1 cascade stack appended after key_wait; fx-owned-dialogs owned dialog state)");
+_Static_assert(sizeof(struct du_ui)==271696,"UI with canvas caret callback size (fx-bc-fm1 cascade stack appended after key_wait; fx-owned-dialogs owned dialog state)");
 _Static_assert(_Alignof(struct du_ui)==4,"UI with canvas caret callback alignment");
 _Static_assert(__builtin_offsetof(struct du_ui,text_caret)==271096,"canvas caret callback target offset");
 _Static_assert(sizeof(struct du_ta_font)==24,"text font adapter size");
@@ -4703,7 +4707,10 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_device_record.cpu_ready", __builtin_offsetof(struct ciuki_device_record, cpu_ready), 500u},
     /* f2-41: fixed inventory contract. */
     {"constant.CIUKI_SYS_DEVICES", (uint32_t)(CIUKI_SYS_DEVICES), 76u},
-    {"constant.CIUKI_DEVICES_VERSION", (uint32_t)(CIUKI_DEVICES_VERSION), 2u},
+    {"constant.CIUKI_DEVICES_VERSION", (uint32_t)(CIUKI_DEVICES_VERSION), 3u},
+    {"constant.CIUKI_CPU_CACHE_NONE", (uint32_t)(CIUKI_CPU_CACHE_NONE), 0u},
+    {"constant.CIUKI_CPU_CACHE_LEAF2", (uint32_t)(CIUKI_CPU_CACHE_LEAF2), 1u},
+    {"constant.CIUKI_CPU_CACHE_EXT", (uint32_t)(CIUKI_CPU_CACHE_EXT), 2u},
     {"constant.CIUKI_DEVICES_MAX", (uint32_t)(CIUKI_DEVICES_MAX), 64u},
     {"constant.CIUKI_DEVICE_RESOURCES", (uint32_t)(CIUKI_DEVICE_RESOURCES), 8u},
     {"constant.CIUKI_DRIVERS_MAX", (uint32_t)(CIUKI_DRIVERS_MAX), 16u},
@@ -4777,7 +4784,7 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_device_lease.generation", __builtin_offsetof(struct ciuki_device_lease, generation), 40u},
     {"offsetof.ciuki_device_lease.start", __builtin_offsetof(struct ciuki_device_lease, start), 44u},
     {"offsetof.ciuki_device_lease.end", __builtin_offsetof(struct ciuki_device_lease, end), 52u},
-    {"sizeof.ciuki_devices_info", sizeof(struct ciuki_devices_info), 38536u},
+    {"sizeof.ciuki_devices_info", sizeof(struct ciuki_devices_info), 38572u},
     {"alignof.ciuki_devices_info", _Alignof(struct ciuki_devices_info), 4u},
     {"offsetof.ciuki_devices_info.version", __builtin_offsetof(struct ciuki_devices_info, version), 0u},
     {"offsetof.ciuki_devices_info.size", __builtin_offsetof(struct ciuki_devices_info, size), 4u},
@@ -4798,6 +4805,15 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_devices_info.devices", __builtin_offsetof(struct ciuki_devices_info, devices), 264u},
     {"offsetof.ciuki_devices_info.drivers", __builtin_offsetof(struct ciuki_devices_info, drivers), 32520u},
     {"offsetof.ciuki_devices_info.leases", __builtin_offsetof(struct ciuki_devices_info, leases), 34696u},
+    {"offsetof.ciuki_devices_info.cpu_signature", __builtin_offsetof(struct ciuki_devices_info, cpu_signature), 38536u},
+    {"offsetof.ciuki_devices_info.cpu_brand_index", __builtin_offsetof(struct ciuki_devices_info, cpu_brand_index), 38540u},
+    {"offsetof.ciuki_devices_info.cpu_extended_max", __builtin_offsetof(struct ciuki_devices_info, cpu_extended_max), 38544u},
+    {"offsetof.ciuki_devices_info.cpu_cache_source", __builtin_offsetof(struct ciuki_devices_info, cpu_cache_source), 38548u},
+    {"offsetof.ciuki_devices_info.cpu_cache_l1d_kb", __builtin_offsetof(struct ciuki_devices_info, cpu_cache_l1d_kb), 38552u},
+    {"offsetof.ciuki_devices_info.cpu_cache_l1i_kb", __builtin_offsetof(struct ciuki_devices_info, cpu_cache_l1i_kb), 38556u},
+    {"offsetof.ciuki_devices_info.cpu_cache_l2_kb", __builtin_offsetof(struct ciuki_devices_info, cpu_cache_l2_kb), 38560u},
+    {"offsetof.ciuki_devices_info.cpu_cache_l3_kb", __builtin_offsetof(struct ciuki_devices_info, cpu_cache_l3_kb), 38564u},
+    {"offsetof.ciuki_devices_info.build_number", __builtin_offsetof(struct ciuki_devices_info, build_number), 38568u},
     {"constant.CIUKI_SYS_DEVCTL", (uint32_t)(CIUKI_SYS_DEVCTL), 69u},
     /* f3-02: DOS window VM record (execution-abi.md, F3-02 amendment). */
     {"constant.CIUKI_SYS_DOSVM", (uint32_t)(CIUKI_SYS_DOSVM), 72u},

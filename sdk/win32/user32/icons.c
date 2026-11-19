@@ -993,16 +993,59 @@ static void icon_argb(const struct icon *i, uint32_t *out32, uint32_t *out16) {
                             : 0;
     }
 }
-static BOOL send_icon(struct u32_window *w, UINT size, const uint32_t *argb) {
+static BOOL send_icon_as(struct u32_window *w, UINT size, UINT code, const uint32_t *argb) {
   struct u32_surface s = {.fd = -1};
   if (!u32_backend.surface(size, size, &s))
     return 0;
   for (UINT y = 0; y < size; y++)
     w32_copy((uint8_t *)s.pixels + y * s.pitch, argb + y * size, size * 4);
   uint8_t b[4];
-  desk_put32(b, size);
+  desk_put32(b, code);
   BOOL ok = u32_wire(w, DESK_V3_WINDOW_ICON, b, 4, s.fd);
   u32_backend.drop_surface(&s);
+  return ok;
+}
+static BOOL send_icon(struct u32_window *w, UINT size, const uint32_t *argb) {
+  return send_icon_as(w, size, size, argb);
+}
+/* fx-aboutui: the hIcon of ShellAboutA/W (Microsoft ShellAboutW: "hIcon: the handle of an icon that the function
+ * displays in the dialog box"). Sent just before the About request as a one-shot 32 x 32 icon for that request
+ * (DESK_V3_WINDOW_ICON, size field 32 | DESK_V3_ICON_ABOUT); the window's own icons are not touched. A handle that
+ * is not an icon is ignored and the request shows the window's icon (Windows then shows its default). 1 when
+ * nothing had to be sent or the desktop accepted it. */
+BOOL u32_about_icon(struct u32_window *w, HICON icon) {
+  struct icon *i = icon ? find(icon) : 0;
+  if (!i || i->cursor || !w || !w->wire)
+    return 1;
+  uint32_t *argb = u32_alloc(1024 * 4);
+  if (!argb)
+    return 0;
+  icon_argb(i, argb, 0);
+  BOOL ok = send_icon_as(w, 32, 32u | DESK_V3_ICON_ABOUT, argb);
+  u32_free(argb);
+  return ok;
+}
+/* fx-aboutui round 4: ShellAbout with hWnd NULL has no window to send the one-shot icon for. As Windows draws the given
+ * icon whatever the owner is, the request itself carries it: one 32 x 32 ARGB surface attached to the DESK_LAUNCH
+ * "ciukiabout:" request (apps/desktop/protocol.c). A handle that is not an icon sends the request without a surface. */
+BOOL u32_about_wire(HICON icon, const void *payload, UINT n, DWORD *token) {
+  struct icon *i = icon ? find(icon) : 0;
+  if (!i || i->cursor)
+    return u32_wire_token(0, DESK_LAUNCH, payload, n, -1, token);
+  uint32_t *argb = u32_alloc(1024 * 4);
+  if (!argb)
+    return 0;
+  struct u32_surface s = {.fd = -1};
+  if (!u32_backend.surface(32, 32, &s)) {
+    u32_free(argb);
+    return 0;
+  }
+  icon_argb(i, argb, 0);
+  for (UINT y = 0; y < 32; y++)
+    w32_copy((uint8_t *)s.pixels + y * s.pitch, argb + y * 32, 32 * 4);
+  BOOL ok = u32_wire_token(0, DESK_LAUNCH, payload, n, s.fd, token);
+  u32_backend.drop_surface(&s);
+  u32_free(argb);
   return ok;
 }
 BOOL u32_window_icon(struct u32_window *w) {

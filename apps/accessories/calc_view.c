@@ -340,15 +340,18 @@ void calc_event(struct du_ui *u, const struct du_event *e, void *user)
                        "@ : square root     r : 1/x     % : percent     F9 : +/-\n"
                        "Ctrl+L MC   Ctrl+R MR   Ctrl+M MS   Ctrl+P M+"), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
         } else if (e->id == CALC_M_ABOUT) {
-            /* The key legend with '%' and '&' is passed as an argument: a lone '&' would read as an accelerator. */
-            char about[768];
-            snprintf(about, sizeof(about), _("CiukiOS Calculator - Classic computing, one woof at a time.\nStandard and Scientific views, double precision.\nCode: MIT.\n"
-                       "Ctrl+L MC   Ctrl+R MR   Ctrl+M MS   Ctrl+P M+\n"
-                       "Scientific: s sin  o cos  t tan  l log  n ln  q x^2  # x^3  y x^y  ! n!\n"
-                       "p pi  x Exp  m dms  ; Int  i Inv  h Hyp  v F-E  ( )  %s\n"
-                       "F2 Degrees  F3 Radians  F4 Grads  F5 Hex  F6 Dec  F7 Oct  F8 Bin\n"
-                       "Ctrl+A Ave  Ctrl+S Statistics Box  Ctrl+T s  Ctrl+D Dat"), "% Mod  & And  | Or  ^ Xor  < Lsh  ~ Not");  /* l10n-ignore */
-            du_message(u, 2, _("About Calculator"), about, DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+            /* The desktop About window; the box below when it cannot open. */
+            if (du_about(u, _("Calculator"), _("Standard and Scientific views, double precision.\nCode: MIT."))) {
+                /* The key legend with '%' and '&' is passed as an argument: a lone '&' would read as an accelerator. */
+                char about[768];
+                snprintf(about, sizeof(about), _("CiukiOS Calculator - Classic computing, one woof at a time.\nStandard and Scientific views, double precision.\nCode: MIT.\n"
+                           "Ctrl+L MC   Ctrl+R MR   Ctrl+M MS   Ctrl+P M+\n"
+                           "Scientific: s sin  o cos  t tan  l log  n ln  q x^2  # x^3  y x^y  ! n!\n"
+                           "p pi  x Exp  m dms  ; Int  i Inv  h Hyp  v F-E  ( )  %s\n"
+                           "F2 Degrees  F3 Radians  F4 Grads  F5 Hex  F6 Dec  F7 Oct  F8 Bin\n"
+                           "Ctrl+A Ave  Ctrl+S Statistics Box  Ctrl+T s  Ctrl+D Dat"), "% Mod  & And  | Or  ^ Xor  < Lsh  ~ Not");  /* l10n-ignore */
+                du_message(u, 2, _("About Calculator"), about, DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+            }
         }
         else if (e->id == CALC_M_ABOUT)
             du_message(u, 2, _("About Calculator"), _("CiukiOS Calculator - Classic computing, one woof at a time.\nStandard and Scientific views, double precision.\nCode: MIT."),

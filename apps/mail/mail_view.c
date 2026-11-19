@@ -1014,7 +1014,7 @@ static __attribute__((noinline)) void command(struct mail_app *a, int id)
     case MC_FORMAT_HTML: case MC_FORMAT_PLAIN: a->compose_html = id == MC_FORMAT_HTML; sync_menus(a); break;
     case MC_REFRESH: rebuild_tree(a); load_list(a); break;
     case MC_CANCEL_JOB: a->cancel = 1; break;
-    case MC_ABOUT: info(a, _("CiukiOS Mail and News - Classic computing, one woof at a time.\nPOP3, IMAP and SMTP mail with SSL, NNTP newsgroups, the Windows Address Book\nand LDAP directory services. Code: MIT."), DU_DLG_ICON_INFO); break;
+    case MC_ABOUT: if (du_about(a->ui, _("Mail and News"), _("POP3, IMAP, SMTP with SSL, NNTP newsgroups,\nAddress Book and LDAP directories. Code: MIT."))) info(a, _("CiukiOS Mail and News - Classic computing, one woof at a time.\nPOP3, IMAP and SMTP mail with SSL, NNTP newsgroups, the Windows Address Book\nand LDAP directory services. Code: MIT."), DU_DLG_ICON_INFO); break;
     case MV_C_SEND: mail_send_compose(a, 0); break;
     case MV_C_DRAFT: mail_send_compose(a, 1); break;
     case MV_C_CANCEL: set_mode(a, MAIL_BROWSE); load_list(a); break;

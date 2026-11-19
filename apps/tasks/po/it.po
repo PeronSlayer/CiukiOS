@@ -110,6 +110,10 @@ msgid "Type the name of a program in /Programs, and CiukiOS\nwill open it for yo
 msgstr "Digitare il nome di un programma in /Programs che\nCiukiOS dovrà aprire."
 
 #: apps/tasks/tasks.c
+msgid "Processes: kernel call 70. End Process: call 71.\nTask Manager and libdeskui code: MIT."
+msgstr "Processi: chiamata kernel 70. Termina: chiamata 71.\nCodice di Gestione attività e libdeskui: MIT."
+
+#: apps/tasks/tasks.c
 msgid "About Task Manager"
 msgstr "Informazioni su Gestione attività"
 

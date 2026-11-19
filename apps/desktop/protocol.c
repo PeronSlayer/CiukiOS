@@ -96,6 +96,16 @@ static int valid_event(unsigned op, const struct ciuki_input_event *e)
            e->code >= 1 && e->code <= 3 && e->value >= 0 &&
            e->value <= 1 && !e->value2 && !e->lost_count;
 }
+/* fx-aboutui: like desk_utf8_valid, but a line feed separates the lines of a program's About text. */
+static int utf8_lines_valid(const uint8_t *s, unsigned n)
+{
+    for (unsigned from = 0, i = 0; i <= n; i++) {
+        if (i < n && s[i] != '\n') continue;
+        if (!desk_utf8_valid(s + from, i - from)) return 0;
+        from = i + 1;
+    }
+    return 1;
+}
 int desk_utf8_valid(const uint8_t *s, unsigned n)
 {
     for (unsigned i=0;i<n;) {
@@ -354,6 +364,8 @@ static int v3_parse(const struct ciuki_message *m, int client,
         p->flags=desk_get32(b); p->index=desk_get32(b+4);
         return p->flags<=0x7f && p->index<HC_COUNT;
     }
+    if(p->opcode==DESK_V3_ABOUT_CLOSED)   /* fx-aboutui round 4: server to client, the token of the request it closes */
+        return !client && !n && !m->fd_count && !p->window_id && !p->generation && p->request;
     if ((!p->window_id || !p->generation) && !((p->opcode==DESK_ACCESS_SUBSCRIBE || p->opcode==DESK_ACCESS_PUBLISH || p->opcode==DESK_ACCESS_EVENT || p->opcode==DESK_INPUT_SETTINGS || p->opcode==DESK_INPUT_STATE || p->opcode==DESK_V3_RESULT || (client && p->opcode==DESK_LAUNCH)) && !p->window_id && !p->generation)) return 0;
     switch (p->opcode) {
     case DESK_LAUNCH:
@@ -362,9 +374,18 @@ static int v3_parse(const struct ciuki_message *m, int client,
          * argument. G26: a URL (http://, https://, file:/// or about:) asks the
          * desktop to open NetSurf; the desktop fixes the program, the sender
          * must be NetSurf. */
-        if (!client || n<4 || n>4+DESK_ARG_MAX || desk_get32(b)!=n-4 || !desk_utf8_valid(b+4,n-4)) return 0;
+        {
+        int about = n>4+11 && !strncmp((const char *)(b+4),"ciukiabout:",11);
+        if (!client || n<4 || n>4+DESK_ARG_MAX || desk_get32(b)!=n-4 || !(about ? utf8_lines_valid(b+4,n-4) : desk_utf8_valid(b+4,n-4))) return 0;
+        }
         memcpy(p->argument,b+4,n-4);
-        if (n>4 && (!strncmp(p->argument,"http://",7) || !strncmp(p->argument,"https://",8) ||
+        /* fx-aboutui: ShellAbout from a Win32 program, "ciukiabout:<name>[\n<text>]" (not "about:", which is NetSurf's). */
+        if (n>4+11 && !strncmp(p->argument,"ciukiabout:",11)) {
+            p->count=n-4; memcpy(p->title,"about",6);
+            /* round 4: a ShellAbout with hWnd NULL carries its hIcon (one 32 x 32 surface) in the request itself. */
+            if (m->fd_count) { if (!desk_surface_valid(s) || s->width!=32 || s->height!=32) return 0; fd=1; }
+        }
+        else if (n>4 && (!strncmp(p->argument,"http://",7) || !strncmp(p->argument,"https://",8) ||
                     !strncmp(p->argument,"file:///",8) || !strncmp(p->argument,"about:",6))) {
             p->count=n-4; memcpy(p->title,"netsurf",8);
         } else memcpy(p->title,"help",5);
@@ -441,9 +462,9 @@ static int v3_parse(const struct ciuki_message *m, int client,
     case DESK_V3_WINDOW_ICON:
         if (!client || n!=4) return 0;
         p->index=desk_get32(b);
-        if (p->index!=0 && p->index!=16 && p->index!=32) return 0;
+        if (p->index!=0 && p->index!=16 && p->index!=32 && p->index!=(32u|DESK_V3_ICON_ABOUT)) return 0;
         fd=p->index!=0;
-        if (fd && (!desk_surface_valid(s) || s->width!=p->index || s->height!=p->index)) return 0;
+        if (fd && (!desk_surface_valid(s) || s->width!=(p->index&~DESK_V3_ICON_ABOUT) || s->height!=(p->index&~DESK_V3_ICON_ABOUT))) return 0;
         expected=4; break;
     case DESK_V3_FLASH: case DESK_ACCEPT_FILES:
         if (!client || n!=4 || (p->flags=desk_get32(b))>1) return 0;
@@ -1168,7 +1189,8 @@ int desk_parse(const struct ciuki_message *m, int client,
             if (!a || a > DESK_ARG_MAX || m->length != n + 4 + a) return 0;
             for (unsigned i = 0; i < a; i++) {
                 unsigned char ch = m->data[n+4+i];
-                if (ch < 32 || ch == 127) return 0;
+                /* fx-aboutui: a program's About text has line breaks; desk_about_argument_valid refuses the rest. */
+                if ((ch < 32 || ch == 127) && strcmp(p->title,"about")) return 0;
                 p->argument[i] = (char)ch;
             }
             n += 4 + a;

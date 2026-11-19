@@ -166,7 +166,7 @@ static void drives(struct hr_native *n)
 void hr_native_collect(struct hr_native *n)
 {
     struct hr_source *s=&n->source; s->ctx=n; s->firmware=firmware; s->device_name=device_name;
-    n->devices=(struct ciuki_devices_info){.version=1,.size=sizeof(n->devices)};
+    n->devices=(struct ciuki_devices_info){.version=CIUKI_DEVICES_VERSION,.size=sizeof(n->devices)};   /* fx-aboutui: was a literal 1, refused by the kernel since version 2 */
     if (!ciuki_devices(&n->devices)) s->devices=&n->devices;
     n->hardware=(struct ciuki_hardware_info){.version=CIUKI_HARDWARE_VERSION,.size=sizeof(n->hardware)};
     if (!ciuki_hardware_inventory(&n->hardware)) s->hardware=&n->hardware;
