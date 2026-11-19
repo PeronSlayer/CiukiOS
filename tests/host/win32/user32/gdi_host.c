@@ -176,7 +176,8 @@ static const struct {
                EXPORT(w32_gdi_bind_surface) /* fx-wormsauto: held DCs follow a resize */,
                EXPORT(w32_gdi_unlock_hook) /* fx-hlplay: held DCs publish their drawing */,
                EXPORT(w32_gdi_move_surface) /* fx-hlplay round 2: the 16-bit primary surface */,
-               EXPORT(w32_gdi_copy_surface) /* fx-hlplay round 3: its back-to-front copy */};
+               EXPORT(w32_gdi_copy_surface) /* fx-hlplay round 3: its back-to-front copy */,
+               EXPORT(SetDIBitsToDevice), EXPORT(StretchDIBits) /* fx-hlmenu: the launcher's animation */};
 extern void *host_app_gdi_proc(const char *) __attribute__((weak));
 void *host_gdi_proc(const char *name) {
   for (unsigned i = 0; i < sizeof(exports) / sizeof(*exports); i++)

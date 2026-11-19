@@ -217,7 +217,13 @@ class User32Tests(unittest.TestCase):
             '_Static_assert(__builtin_offsetof(struct u32_gdi,window_pixel_format)==36,"GDI v1 prefix");\n'
             '_Static_assert(__builtin_offsetof(struct u32_gdi,visible)==40,"GDI v2 prefix");\n'
             '_Static_assert(__builtin_offsetof(struct u32_gdi,retarget)==44,"GDI v3 prefix");\n'
-            '_Static_assert(sizeof(struct u32_gdi)==48,"GDI v4 interface (fx-wormsauto retarget)");\n')
+            '_Static_assert(__builtin_offsetof(struct u32_gdi,touched)==48,"GDI v4 prefix (fx-wormsauto retarget)");\n'
+            '_Static_assert(__builtin_offsetof(struct u32_gdi,move)==52,"GDI v5 prefix (fx-hlplay touched)");\n'
+            '_Static_assert(__builtin_offsetof(struct u32_gdi,copy)==56,"GDI v6 prefix (fx-hlplay round 2 move)");\n'
+            '_Static_assert(sizeof(struct u32_gdi)==60,"GDI v7 interface (fx-hlplay round 3 copy)");\n'
+            # fx-hlmenu: the lease record every consumer (DirectDraw, opengl32)
+            # must share; opengl32's private 7-word copy overflowed by 4 bytes.
+            '_Static_assert(sizeof(struct dd_lease)==32,"lease record (fx-hlplay round 4 format)");\n')
         subprocess.run(['clang','--target=i686-pc-windows-msvc','-ffreestanding','-Wall','-Wextra','-Werror',
             '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
             '-c',str(source),'-o',str(out/'layout.obj')],check=True)

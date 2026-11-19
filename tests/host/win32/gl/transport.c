@@ -6,7 +6,9 @@
 #include <assert.h>
 #include <pthread.h>
 #include <string.h>
-struct gl_lease { DWORD active, token, generation, width, height, bpp, pitch; };
+/* fx-hlmenu: USER's own lease record (8 words since fx-hlplay round 4). */
+#include <w32/display_lease.h>
+#define gl_lease dd_lease
 struct ciuki_w32_compat gl_test_compat;
 HDC gl_test_dc;
 unsigned gl_test_width, gl_test_height, gl_test_popup, gl_test_dead;
@@ -56,7 +58,7 @@ int32_t w32_user_display_lease(uintptr_t w, DWORD x, DWORD y, DWORD bpp, struct 
   if (!gl_test_lease && gl_test_lease_hook) gl_test_lease_hook();
   frame_bpp = bpp; frame_width = x; frame_height = y;
   frame_pitch = x * (bpp / 8) + gl_test_pitch_padding;
-  *l = (struct gl_lease){1, gl_test_token, gl_test_generation, x, y, bpp, frame_pitch};
+  *l = (struct gl_lease){1, gl_test_token, gl_test_generation, x, y, bpp, frame_pitch, 0};
   gl_test_lease = 1;
   return 0;
 }

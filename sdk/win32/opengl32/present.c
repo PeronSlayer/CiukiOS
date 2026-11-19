@@ -10,13 +10,16 @@ extern void *W32API GetModuleHandleA(const char *);
 extern void *W32API GetProcAddress(void *, const char *);
 extern DWORD w32r_gate(DWORD, DWORD, DWORD, DWORD);
 #endif
-struct gl_lease {
-  DWORD active, token, generation, width, height, bpp, pitch;
-};
+/* fx-hlmenu: USER's lease record itself. opengl32 kept a private copy of
+ * the first seven words; fx-hlplay round 4 added the format word to
+ * struct dd_lease, and every w32_user_display_lease call (gl_present,
+ * gl_mesa_lease) then wrote four bytes past the caller's stack record
+ * (ASan stack-buffer-overflow in the user32 GL fixture). */
+#include <w32/display_lease.h>
 static struct {
   BOOL(W32API *target)(DWORD, DWORD *);
   BOOL(W32API *damage)(DWORD);
-  int32_t(W32API *lease)(uintptr_t, DWORD, DWORD, DWORD, struct gl_lease *);
+  int32_t(W32API *lease)(uintptr_t, DWORD, DWORD, DWORD, struct dd_lease *);
   void(W32API *release)(uintptr_t);
   void(W32API *presented)(DWORD, DWORD); /* fx-hlvideo, optional */
 } user;
@@ -52,7 +55,7 @@ static void bind_user(void) {
 #ifdef W32_HOST_MODEL
   extern BOOL w32_user_gl_target(DWORD, DWORD *);
   extern BOOL w32_user_gl_damage(DWORD);
-  extern int32_t w32_user_display_lease(uintptr_t, DWORD, DWORD, DWORD, struct gl_lease *);
+  extern int32_t w32_user_display_lease(uintptr_t, DWORD, DWORD, DWORD, struct dd_lease *);
   extern void w32_user_display_release(uintptr_t);
   extern void w32_user_display_presented(DWORD, DWORD) __attribute__((weak));
   user.target = w32_user_gl_target;
@@ -150,7 +153,7 @@ int gl_mesa_lease(struct gl_context *c,struct ciuki_w32_render3d_args *out) {
   /* USER's answer: not a top-level captionless popup, or a hidden one not
    * sized to the full-screen mode (user32 u32_gl_lease_eligible). */
   if(!values[3] || !user.lease) { gl_mesa_lease_refusal="window"; return 0; }
-  struct gl_lease lease={0};
+  struct dd_lease lease={0};
   int32_t e=user.lease(values[2],c->sw.width,c->sw.height,c->sw.rgb565?16:32,&lease);
   if(e || !lease.active) { gl_mesa_lease_refusal="refused"; gl_mesa_lease_error=e; return 0; }
   if(lease.width!=c->sw.width || lease.height!=c->sw.height) { gl_mesa_lease_refusal="size"; return 0; }
@@ -169,7 +172,7 @@ static int32_t display_call(struct ciuki_w32_display_args *a, const void *payloa
   return (int32_t)w32r_gate(CIUKI_SYS_W32, (DWORD)(uintptr_t)a, sizeof(*a), 0);
 #endif
 }
-static int present_gamma(struct gl_context *c, const struct gl_lease *lease) {
+static int present_gamma(struct gl_context *c, const struct dd_lease *lease) {
   if (!c->gamma_registered)
     return 1;
   DWORD serial = gdi_gamma.ramp(0);
@@ -302,7 +305,7 @@ BOOL gl_present(struct gl_context *c, int front) {
      * once before it, then probe the new generation for a fresh context. */
     int first_lease = c->leased_window != window;
     if (first_lease) gl_hw_coherent(c);
-    struct gl_lease lease = {0};
+    struct dd_lease lease = {0};
     if (user.lease(window, c->sw.width, c->sw.height, c->sw.rgb565 ? 16 : 32,
                    &lease) ||
         !lease.active)

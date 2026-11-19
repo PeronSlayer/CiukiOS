@@ -1013,9 +1013,10 @@ static int wait_vblank(void *ctx)
     if (e) return fail(s,"upstream_vblank");
     return 0;
 }
-/* fx-deskaccel round 3: accel_ops.flip, the DDX's AdjustFrame (ddx.c
+/* fx-deskaccel round 3: accel_ops.flip (page_flip: fbdev.c, which the GL
+ * host fixture includes in the same unit, has a static `flip` state), the DDX's AdjustFrame (ddx.c
  * savage_ddx_flip). Row 0 or a page wholly inside the engine-only rows. */
-static int flip(void *ctx, uint32_t row, bool wait)
+static int page_flip(void *ctx, uint32_t row, bool wait)
 {
     struct savage2d *s=ctx;
     if (!s->active || s->quarantined || !s->ddx) return -EOPNOTSUPP;
@@ -1205,7 +1206,7 @@ static int start_engine(struct savage2d *s,const struct savage_io *io,const stru
     s->ops=(struct accel_ops){s,sync_engine,copy_rect,fill_rect,pattern_rect,
         cursor_set,cursor_move,cursor_show,stop_engine,capabilities,cpu_ready,
         write_rect,offscreen_rows,set_pause,.verify_write=verify_write,.cursor_off=cursor_off,
-        .command_bits=command_bits,.command=command,.queued_commands=false,.wait_vblank=wait_vblank,.flip=flip};
+        .command_bits=command_bits,.command=command,.queued_commands=false,.wait_vblank=wait_vblank,.flip=page_flip};
     s->drm_head=s->drm_count=0;s->drm_observed=0;gpu_ring_reset(s);
     s->scanout_row=0;   /* fx-deskaccel round 3: the mode set showed row 0 */
     s->event_pending=s->fault_owed=false;

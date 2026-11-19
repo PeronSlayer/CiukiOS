@@ -33,9 +33,11 @@ BOOL w32_user_gl_target(DWORD dc,DWORD *v) {
 BOOL w32_user_gl_damage(DWORD dc) { return dc==model.dc; }
 BOOL w32_user_display_mode(DWORD *v) { v[0]=640;v[1]=480;v[2]=32;return 1; }
 extern DWORD W32API w32_gdi_gamma_presenter(BOOL);
-struct gl_lease { DWORD active,token,generation,width,height,bpp,pitch; };
+/* fx-hlmenu: USER's own lease record (8 words since fx-hlplay round 4). */
+#include <w32/display_lease.h>
+#define gl_lease dd_lease
 int32_t w32_user_display_lease(uintptr_t window,DWORD w,DWORD h,DWORD bpp,struct gl_lease *l) {
-    assert(window==7); *l=(struct gl_lease){!model.no_lease,model.token,model.generation,w,h,bpp,w*(bpp/8)};return 0;
+    assert(window==7); *l=(struct gl_lease){!model.no_lease,model.token,model.generation,w,h,bpp,w*(bpp/8),0};return 0;
 }
 void w32_user_display_release(uintptr_t window) { assert(window==7); }
 int32_t gl_host_display_frame(struct ciuki_w32_display_args *a,const void *p) { (void)p;a->result=1;return 0; }
