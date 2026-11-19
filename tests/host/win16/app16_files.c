@@ -20,6 +20,8 @@
 static char root[512];
 extern _Thread_local struct w32_teb *w32_model_teb;
 static struct w32_teb teb;static struct w32_peb peb;static RTL_CRITICAL_SECTION ini_lock;
+/* fx-inst-win16: a task's own native thread (app16_fiber.c) takes the model's thread block, as the first one has it. */
+void app16_files_thread(void){w32_model_teb=&teb;}
 extern DWORD w32r_exchange(const void *,DWORD,void *,DWORD,DWORD *);
 uint32_t w32_server_exchange(const void *r,uint32_t n,void *out,uint32_t cap,uint32_t *used) {return w32r_exchange(r,n,out,cap,used);}
 int w32_copy_string(char *out,uint32_t cap,const char *in){size_t n=strlen(in);if(n>=cap)return 0;memcpy(out,in,n+1);return 1;}
@@ -44,7 +46,14 @@ static void absolute(char out[300],const char *in) {
 static void path(char out[1024],const char *in) {
     char full[300];
     if(in[0]!='/'){absolute(full,in);in=full;}
-    if(!strncmp(in,"C:\\WINDOWS\\FONTS\\",17)) {snprintf(out,1024,"assets/fonts/liberation/%s",in+17);return;}
+    if(!strncmp(in,"C:\\WINDOWS\\FONTS\\",17)) {
+        /* The system fonts are the tracked Liberation files (read); a font a program installs (AddFontResource of a
+         * TrueType file a setup copied there: TipTap, Letris, Pop!) is written to the scratch folder of the build that
+         * the GDI font store names (app16_gdi.c), never into the tracked assets/fonts/liberation of the tree. */
+        snprintf(out,1024,"assets/fonts/liberation/%s",in+17);
+        if(access(out,F_OK))snprintf(out,1024,"build/host/win16/app-production/fonts-installed/%s",in+17);
+        return;
+    }
     size_t n=(size_t)snprintf(out,1024,"%s/",root),start=n;
     for(;*in && n<1023;in++)if(*in!=':')out[n++]=*in=='\\'?'/':*in;
     out[n]=0;app16_fold(out,start);
@@ -217,7 +226,14 @@ void app16_files_init(void) {
     put_file("CIUKI.TXT","woof",4);
     /* A Windows 98 base-system file Program Manager's AddItem resolves a command against (the
      * Microsoft Setup Toolkit adds its help item as "winhelp <file>.hlp"): a stand-in image. */
-    put_file("C:\\WINDOWS\\WINHELP.EXE","MZ winhelp stand-in",19);put_file("A:\\README.TXT","Classic computing, one woof at a time.\r\n",sizeof("Classic computing, one woof at a time.\r\n")-1);
+    put_file("C:\\WINDOWS\\WINHELP.EXE","MZ winhelp stand-in",19);
+    /* fx-inst-win16: the profile files every Windows 98 installation has. An InstallShield 3 engine renames SYSTEM.INI
+     * to its backup before it adds a device driver and treats a missing file as a failed install (and rolls the
+     * whole installation back). */
+    {static const char system_ini[]="[boot]\r\nshell=Explorer.exe\r\n[386Enh]\r\nmouse=*vmouse\r\n[drivers]\r\nwave=mmsystem.dll\r\n";
+     static const char win_ini[]="[windows]\r\nload=\r\nrun=\r\n[Desktop]\r\nWallpaper=(None)\r\n";
+     put_file("C:\\WINDOWS\\SYSTEM.INI",system_ini,sizeof(system_ini)-1);put_file("C:\\WINDOWS\\WIN.INI",win_ini,sizeof(win_ini)-1);}
+put_file("A:\\README.TXT","Classic computing, one woof at a time.\r\n",sizeof("Classic computing, one woof at a time.\r\n")-1);
     const uint8_t szdd[]={0x53,0x5a,0x44,0x44,0x88,0xf0,0x27,0x33,'A','E',4,0,0,0,15,'w','o','o','f'};
     put_file("A:\\NOTEPAD.EX_",szdd,sizeof(szdd));const char *dll=getenv("CIUKI_APP16_DLL");assert(dll);FILE *input=fopen(dll,"rb");assert(input);
     uint8_t compressed[65536];size_t dll_bytes=fread(compressed,1,sizeof(compressed),input);assert(feof(input));fclose(input);
@@ -254,6 +270,8 @@ uint8_t *app16_files_get(const char *guest,size_t *size) {
     uint8_t *image=malloc(1<<20);size_t n=image?fread(image,1,1<<20,f):0;fclose(f);
     if(!n){free(image);return 0;}*size=n;return image;
 }
+/* The host path of a guest path and the root of the fixture disk (app16_snapshot.c). */
+const char *app16_files_native(const char *guest,char out[1024]) {path(out,guest);return root;}
 void app16_files_done(void) {
     for(unsigned i=0;i<128;i++)if(files[i]){fclose(files[i]);files[i]=0;}
     /* The Python owner removes this bounded temporary directory after assertions. */

@@ -110,7 +110,13 @@ static int prepare(struct w16ui *c, struct w16ui_scope *s, uintptr_t procedure, 
     uint16_t m = s->original.message, wp = s->original.wparam;
     uint32_t lp = s->original.lparam;
     uintptr_t h = s->original.hwnd;
-    if (!mapped(c,W16UI_WINDOW,&h)) return 0;
+    /* fx-inst-win16: the window of a message call (SendMessage, DefWindowProc, DispatchMessage, CallWindowProc) is
+     * expanded as any 16-bit HWND (Wine 10.0 user.exe16 WIN_Handle32) and USER32 fails a handle that names no window:
+     * the call returns 0. A window procedure that destroys its own window from WM_TIMER and then falls through to
+     * DefWindowProc (the InstallShield 3 self-extractor's progress dialog) passes the handle just destroyed. */
+    uint16_t guest_window = (uint16_t)h;
+    if (!w16ui_window32(c,guest_window,&h)) return 0;
+    if (!h && guest_window) h = 0x80000000u | guest_window;   /* a forgotten window: never the NULL of a thread message */
     a->hwnd = (HWND)h;
     a->message = w16ui_control32(c,procedure,m);
     a->wparam = wp;

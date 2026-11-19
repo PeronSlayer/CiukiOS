@@ -54,7 +54,7 @@ void ui_kernel_fonts_changed(void);
 void ui_kernel_idle_begin(uint32_t);
 unsigned ui_kernel_idle_end(uint64_t *);
 DWORD W32API WaitForInputIdle(HANDLE, DWORD);
-static DWORD errors[3];
+static DWORD errors[5];
 DWORD W32API GetLastError(void) { return errors[ui_kernel_current()]; }
 void W32API SetLastError(DWORD n) { errors[ui_kernel_current()] = n; if (n && getenv("CIUKI_USER_ERRTRACE")) fprintf(stderr, "LASTERROR %u\n", n); }
 DWORD W32API GetCurrentThreadId(void) { return ui_kernel_tid(); }
@@ -6166,7 +6166,7 @@ static void test_cursor_files(void) {
   puts("TRACE WM-21 LoadCursorFromFile A/W, LoadImage CUR/ANI 64px transport, truncation rejection, cached install, owned copies and owned FromFile handles; fx-t31-ui LoadCursor RT_ANICURSOR");
 }
 #endif
-static unsigned font_changes[3];
+static unsigned font_changes[5];
 static LRESULT W32API font_change_proc(HWND h,UINT m,WPARAM wp,LPARAM lp)
 {
     if(m==0x1d) { CHECK(!wp && !lp);font_changes[ui_kernel_current()]++;return 0; }

@@ -1321,7 +1321,16 @@ static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e)
         uint32_t name,parameters=0;
         if((error=args(h,f,e->ordinal==45?4:e->ordinal==166?2:0,&name,4)))return error;
         if(e->ordinal==45 && (error=args(h,f,0,&parameters,4)))return error;
-        error=load(h,i,name,parameters,e->ordinal!=95,0,e->ordinal==166?word:1,&value);break;
+        error=load(h,i,name,parameters,e->ordinal!=95,0,e->ordinal==166?word:1,&value);
+        /* fx-inst-win16: WinExec/LoadModule of a program lets it start before the caller goes on. Win32 WinExec
+         * (Microsoft Learn, WinExec: "returns when the started process calls the GetMessage function or a
+         * time-out limit is reached") keeps the Windows 3.x behaviour the 16-bit installers rely on: an
+         * InstallShield 3 engine starts its decompression server (`_INz0433._MP 0 /S`) and enumerates the
+         * windows at once for the server's, so the server must have created its window by then. The caller
+         * yields once here; the started task runs to its first message call (the production host's tasks are
+         * threads, where the yield is only a scheduling hint). */
+        if(!error && e->ordinal!=95 && value>=32)w16_host_yield(h,0);
+        break;
     }
     case 96:
         for(unsigned slot=0;slot<W16_MODULES_MAX;slot++)if(h->loader.modules[slot].state && h->loader.modules[slot].handle==word) {
@@ -1647,6 +1656,18 @@ static uint32_t dpmi_descriptor(struct w16_host *h,uint16_t sel,unsigned functio
 }
 /* P3: DPMI 0.9 over this host's LDT and reservations. A 32-bit helper is
  * still part of the same client; it does not create a second DPMI VM. */
+
+/* fx-inst-win16: a Windows 3.x task owns the protected-mode vectors of INT 00h, 02h, 04h, 06h, 07h, 3Eh and 75h:
+ * its TDB keeps them (offsets 26h-4Ah) and the kernel switches them with the task, so one task's handler
+ * (which its C run time restores at exit) is never what another finds with INT 21h/35h. Every other vector is
+ * global. A shared table made the second task restore the first one's stale selector at exit ("Protected mode
+ * interrupt problem", wine-devel 2003-10, https://www.winehq.org/pipermail/wine-devel/2003-October/021164.html;
+ * Matt Pietrek, Windows Internals, the TDB). A new task starts with none set (the default handlers). */
+static uint32_t *vector_slot(struct w16_host *h,unsigned i,unsigned vector) {
+    static const uint8_t owned[7]={0x00,0x02,0x04,0x06,0x07,0x3e,0x75};
+    for(unsigned n=0;n<7;n++)if(owned[n]==vector && i<W16_TASKS_MAX)return &h->state[i].task_vectors[n];
+    return &h->protected_vectors[vector&255];
+}
 static void dpmi(struct w16_host *h,unsigned i) {
     struct ciuki_w32_win16_args *f=&h->state[i].frame;struct w16_task *t=&h->tasks[i];
     uint16_t function=(uint16_t)f->eax,sel=0,rights=0;uint32_t error=0,value=0;
@@ -1731,14 +1752,14 @@ static void dpmi(struct w16_host *h,unsigned i) {
         error=w16_global_realloc(&h->globals,block->handle,(f->ebx&65535u)*16,0,&sel);break;
     }
     case 0x200:case 0x204:
-        value=(function==0x200?h->real_vectors:h->protected_vectors)[f->ebx&255];
+        value=function==0x200?h->real_vectors[f->ebx&255]:*vector_slot(h,i,f->ebx&255);
         if(!value && function==0x204)value=w16_far(h->interrupt_stubs,(uint16_t)((f->ebx&255)*4));
         low(&f->ecx,(uint16_t)(value>>16));low(&f->edx,(uint16_t)value);break;
     case 0x201:case 0x205:
         value=pair(f->ecx,f->edx);
         if(function==0x205 && !w16_frame_code_ok((uint16_t)(value>>16),(uint16_t)value,lookup,&h->selectors))error=87;
         else {
-            (function==0x201?h->real_vectors:h->protected_vectors)[f->ebx&255]=value;
+            if(function==0x201)h->real_vectors[f->ebx&255]=value;else *vector_slot(h,i,f->ebx&255)=value;
             if(function==0x201 && h->bios_ivt) {uint32_t bytes;uint8_t *ivt=w16_global_pointer(&h->globals,h->bios_ivt,&bytes);
                 for(unsigned b=0;b<4;b++)ivt[(f->ebx&255)*4+b]=(uint8_t)(value>>(8*b));}
         }
@@ -1837,6 +1858,9 @@ uint32_t w16_host_event(struct w16_host *h,unsigned i,int *done) {
             return fail(h,i,"win16-undefined-dynalink",127);
         }
         if(e->kind!=W16_EXPORT_STUB)return fail(h,i,"win16-refused-export",127);
+        /* fx-inst-win16: the session is ending (an accepted ExitWindows, below): every other task goes down with it at its
+         * next system call, as the applications of Windows 3.x/9x do when WM_ENDSESSION has been sent. */
+        if(h->session_end && !s->exiting){s->exit_code=0;s->exiting=1;*done=1;return 0;}
         if(h->ops.trace)h->ops.trace(h->cookie,e->module,e->ordinal,e->name);
         /* fx-is5win16: KERNEL.102 DOS3Call is INT 21h (Windows 3.1 SDK:
          * "DOS3Call ... instead of a direct INT 21h"). After its far return
@@ -1880,6 +1904,15 @@ uint32_t w16_host_event(struct w16_host *h,unsigned i,int *done) {
         /* fx-inst-win16: a native service that ended the session (ExitWindowsEx accepted by the shutdown service
          * marks every task `exiting`, as the kernel ends the group) finishes this task at the return. */
         if(s->exiting)*done=1;
+        /* fx-inst-win16: ExitWindows and ExitWindowsExec return only when a task refused to end the session (Windows 3.1
+         * SDK: the call "does not return" once the applications agreed; WM_QUERYENDSESSION is the veto). An accepted
+         * request is the restart the installer asked for (InstallShield 3 finishes with ExitWindows(EW_REBOOTSYSTEM) and
+         * treats a return as a failed restart: it ran its own uninstaller and rolled the installation back before the
+         * desktop restarted the personality). The calling task ends here, as it does when the real system goes down. */
+        if((result&0xffffu) && e->module[0]=='U' && e->module[1]=='S' && e->module[2]=='E' && e->module[3]=='R' && !e->module[4] &&
+           (e->ordinal==7 || e->ordinal==246)) {
+            s->exit_code=0;s->exiting=1;*done=1;h->session_end=1;
+        }
         return 0;
     }
     uint8_t instruction[2];int chained=0;unsigned vector=0;
@@ -1913,8 +1946,8 @@ dos3call:
     }
 interrupt:
     if(vector==0x31){dpmi(h,i);if(!chained)f->eip+=2;return 0;}
-    if(!chained && h->protected_vectors[vector]) {
-        uint32_t target=h->protected_vectors[vector],error=push(h,f,f->eflags,2);
+    if(!chained && *vector_slot(h,i,vector)) {
+        uint32_t target=*vector_slot(h,i,vector),error=push(h,f,f->eflags,2);
         if(!error)error=push(h,f,f->cs,2);
         if(!error)error=push(h,f,f->eip+2,2);
         if(error)return fail(h,i,"win16-interrupt-stack",error);
@@ -1923,10 +1956,10 @@ interrupt:
     if(vector==0x21 && ((f->eax>>8)&255)==0x25) {
         uint32_t target=w16_far(f->ds,(uint16_t)f->edx);
         if(!w16_frame_code_ok(target>>16,(uint16_t)target,lookup,&h->selectors))return fail(h,i,"win16-interrupt-vector",487);
-        h->protected_vectors[f->eax&255]=target;if(!chained)f->eip+=2;return 0;
+        *vector_slot(h,i,f->eax&255)=target;if(!chained)f->eip+=2;return 0;
     }
     if(vector==0x21 && ((f->eax>>8)&255)==0x35) {
-        uint32_t target=h->protected_vectors[f->eax&255];
+        uint32_t target=*vector_slot(h,i,f->eax&255);
         if(!target)target=w16_far(h->interrupt_stubs,(uint16_t)((f->eax&255)*4));f->es=(uint16_t)(target>>16);low(&f->ebx,(uint16_t)target);if(!chained)f->eip+=2;return 0;
     }
     if(vector==0x21 && ((f->eax>>8)&255)==0x4c){s->exit_code=f->eax&255;s->exiting=1;*done=1;return 0;}

@@ -74,6 +74,19 @@ int w16ui_handle16(struct w16ui *c, unsigned kind, uintptr_t native, uint16_t *g
             *guest = (uint16_t)i;
             return 1;
         }
+    /* fx-inst-win16: a device context or GDI object the program has already
+     * released gives its index to the new one. Windows and Wine (10.0 gdi.exe16, handles from a free list) reuse
+     * them all the time; an InstallShield 3 progress bar takes a DC and four objects for each of its thousands of
+     * updates, and the indices it would burn starve the window handles. Window, menu and instance handles keep
+     * the no-reuse rule above. */
+    if (kind == W16UI_DC || kind == W16UI_GDI) {
+        for (unsigned i = kind == W16UI_GDI ? 32u : 1u; i < W16UI_HANDLES; i++)
+            if (c->handles[i].used == 2 && c->handles[i].kind == kind && c->handles[i].owner == c->owner) {
+                c->handles[i] = (struct w16ui_handle){native, c->owner, (uint16_t)kind, 1, 0};
+                *guest = (uint16_t)i;
+                return 1;
+            }
+    }
     /* No index reuse until host teardown: a stale guest handle cannot alias
      * a newly created window/object after destruction. */
     /* Low brush values are COLOR_*+1 in a WNDCLASS background field. */
