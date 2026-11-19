@@ -113,3 +113,14 @@ Native static-Mesa clients can use `sdk/mesa/build.py --sdk <SDK>` and the
 private `cm_device` adapter with `/dev/dri/card0` DEVCTL. The installed native
 `libGL` remains its existing provider; this directive integrates the WGL
 personality. No public SDK API or per-machine image is introduced.
+
+## Radeon R100/R200 (fx-gap61 G5)
+
+The Radeon family follows the same boundaries with two refinements recorded
+in [fx-gap61-gpufam](../validation/fx-gap61-gpufam.md): the Linux v4.4 DRI1
+radeon module is compiled unchanged against a private Linux service header
+(as the agpgart and HID ports) and runs twice, as the client verifier on a
+register file and as the owner's CP transport; and the adapter keeps one
+`__DRIscreen` per device for every context, because the legacy Radeon
+buffer-object manager numbers handles per screen. Both Mesa drivers (radeon
+and r200) share one compilation of their byte-identical common sources.

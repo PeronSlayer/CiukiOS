@@ -368,3 +368,15 @@ void radeon3d_boot_diagnostic(struct radeon_engine *engine,const struct fb_devic
     pending_engine=engine; pending_fb=*fb;
     reported=bg_queue("radeon2d",fb->generation,qualification,0,engine->io.now,engine->io.ctx);
 }
+
+/* fx-gap61: the Linux DRI1 radeon port (mesa_platform.c) shares this
+ * owner's qualified heap claim and mapping; nothing is claimed twice. */
+volatile uint8_t *radeon3d_owner_heap(uint32_t generation,struct render3d_extent *heap,struct radeon_engine **engine,
+                                      struct vfs **vfs)
+{
+    if (!device.qualified || device.lost || device.refused || generation!=device.generation || !linear ||
+        !device.engine || bg.control.active) return 0;
+    *heap=device.heap; *engine=device.engine; *vfs=marker_vfs;
+    return linear;
+}
+void radeon3d_owner_bind_mesa(struct radeon_mesa_owner *owner) { device.mesa_owner=owner; }

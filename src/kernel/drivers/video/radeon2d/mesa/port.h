@@ -1,0 +1,49 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-gap61 (G5): private state behind the Linux services of
+ * include/ciuki_radeon_linux.h, shared by the verifier and transport units
+ * of the radeon DRI1 port. Never exported from the combined object. */
+#ifndef CIUKI_RADEON_PORT_H
+#define CIUKI_RADEON_PORT_H
+#include "ciuki_radeon_linux.h"
+#include "radeon_mesa.h"
+
+#define CIUKI_RADEON_REGFILE_BYTES 0x4000u /* R100/R200 register aperture the lifecycle touches */
+#define CIUKI_RADEON_ARENA_BYTES (72u * 1024u)
+#define CIUKI_RADEON_MAPS 8u
+#define CIUKI_RADEON_WINDOWS 4u
+#define CIUKI_RADEON_GART_PAGES (RADEON_MESA_GART_BYTES / PAGE_SIZE)
+
+struct ciuki_radeon_window { const void *base; uint32_t bytes; int writable; };
+
+struct ciuki_radeon_port {
+    const struct radeon_mesa_io *io;       /* transport: the owner's MMIO; NULL in the verifier */
+    void *ctx;
+    void *(*alloc)(void *, size_t);
+    void (*free)(void *, void *);
+    uint32_t *regs;                        /* verifier register file, CIUKI_RADEON_REGFILE_BYTES */
+    drm_local_map_t maps[CIUKI_RADEON_MAPS];
+    unsigned nmaps;
+    struct firmware firmware;
+    const char *firmware_name;
+    unsigned char *arena;
+    uint32_t arena_used;
+    int arena_on;
+    struct ciuki_radeon_window windows[CIUKI_RADEON_WINDOWS];
+    unsigned nwindows;
+    uint32_t wptr_last;
+    int wrapped;
+    int fault;
+};
+
+/* The display worker (or a host test) runs one port operation at a time. */
+void ciuki_radeon_enter(struct ciuki_radeon_port *);
+void ciuki_radeon_leave(void);
+/* Copy windows: the copied wire payload and the glue's result records are
+ * the only "user" memory an original handler may read or write. */
+void ciuki_radeon_window(const void *, uint32_t, int);
+drm_local_map_t *ciuki_radeon_map(struct ciuki_radeon_port *, resource_size_t, unsigned long, enum drm_map_type,
+                                  void *);
+
+/* Original static handlers of radeon_state.c used by the transport unit. */
+int ciuki_radeon_setparam(struct drm_device *, void *, struct drm_file *);
+#endif

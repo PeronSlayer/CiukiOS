@@ -17,7 +17,7 @@ import fcntl
 ROOT = Path(__file__).resolve().parents[2]
 MESA = ROOT / 'third_party/mesa-7.11.2'
 HERE = Path(__file__).resolve().parent
-FAMILY = runpy.run_path(str(HERE / 'drivers/r128/recipe.py'))
+FAMILIES = [runpy.run_path(str(HERE / 'drivers' / name / 'recipe.py')) for name in ('r128', 'radeon')]
 
 
 def variables(path):
@@ -48,7 +48,7 @@ def sources():
     result += [MESA / 'src/mesa/drivers/dri/unichrome' / p for p in variables(MESA / 'src/mesa/drivers/dri/unichrome/Makefile')('DRIVER_SOURCES')]
     result += [HERE / 'drivers/unichrome/unichrome.c', HERE / 'drivers/unichrome/unichrome_wire.c']
     result += [MESA / 'src/mesa/drivers/dri/common' / p for p in ('utils.c','vblank.c','dri_util.c','texmem.c','drirenderbuffer.c')]
-    return result + FAMILY['sources'](ROOT, variables) + [HERE / "options.c", HERE / "cxx_runtime.cpp", HERE / "loader.c", HERE / "drivers/savage/savage.c", HERE / "drivers.c", HERE / "dri_platform.c", HERE / "device.c", HERE / "drivers/savage/savage_wire.c"]
+    return result + [s for f in FAMILIES for s in f['sources'](ROOT, variables)] + [HERE / "options.c", HERE / "cxx_runtime.cpp", HERE / "loader.c", HERE / "drivers/savage/savage.c", HERE / "drivers.c", HERE / "dri_platform.c", HERE / "device.c", HERE / "drivers/savage/savage_wire.c"]
 
 
 def includes():
@@ -60,7 +60,7 @@ def includes():
             MESA / 'src/mesa/drivers/dri/i810', MESA / 'src/mesa/drivers/dri/i810/server',
             HERE / 'drivers/i810',
             MESA / 'src/mesa/drivers/dri/unichrome', MESA / 'src/mesa/drivers/dri/unichrome/server', ROOT / 'third_party/linux-dri1-drm/via', HERE / 'drivers/unichrome',
-            MESA / 'src/gallium/include', MESA / 'src/gallium/auxiliary', ROOT / 'src/kernel/include')] + FAMILY['includes'](ROOT)
+            MESA / 'src/gallium/include', MESA / 'src/gallium/auxiliary', ROOT / 'src/kernel/include')] + [i for f in FAMILIES for i in f['includes'](ROOT)]
 
 
 def build(folder, sdk=None, sanitize=False, pe=False, extra_flags=()):
@@ -122,7 +122,7 @@ def _build(folder, sdk, sanitize, pe, extra_flags=()):
         obj = folder / ('_'.join(src.relative_to(ROOT).parts)+'.o')
         language = ['-std=gnu++98','-fno-exceptions','-fno-rtti','-fno-threadsafe-statics'] if src.suffix=='.cpp' else ['-std=gnu99']
         dep = obj.with_suffix('.d')
-        extra = FAMILY['flags'](ROOT, src)
+        extra = [a for f in FAMILIES for a in f['flags'](ROOT, src)]
         if 'mga' in src.parts: extra += ['-DdriDriverAPI=cm_mga_DriverAPI', '-D__driConfigOptions=cm_mga_ConfigOptions', '-D__driDriverExtensions=cm_mga_DriverExtensions']
         if "sis" in src.parts and src.is_relative_to(MESA):
             extra += ["-DdriDriverAPI=cm_sis_driDriverAPI", "-D__driDriverExtensions=cm_sis_driDriverExtensions",
