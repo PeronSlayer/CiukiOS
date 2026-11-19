@@ -87,6 +87,32 @@ Directive: `docs/directives/fx-deskaccel.md` (owner 2026-11-18). Report:
   expansion); xorg-server 1.7.7 (`build/downloads/batch2/xorg-server-1.7.7.tar.bz2`,
   SHA-256 `54c4d32b…26ff`) `hw/xfree86/xaa/xaaBitmap.c` 380-470
   (XAAWriteBitmapScanlineColorExpand).
+- Round 6 (T23 test build a92b2aa0, `legacy/local/physical/a92b2aa0/cp-1249.txt`,
+  private, read in place): the drags used the engine (`deskaccel moves=55
+  ... lfb_bytes=0`) but ran at 25-30 fps: `interact kind=drag frames=56
+  present_us=1611000 requests=1841` with `waits=55 wait_us=501764
+  refresh_us=0 band_steps=406 rate_ns_kpx=12951`, i.e. per frame 28.8 ms of
+  presenting, 9.1 ms of it the retrace wait, about 3 ms the engine copy and
+  33 requests. The kernel's batch executor syncs the engine after every
+  record (`src/kernel/drivers/video/batch.c` display_batch_execute; a WRITE
+  the Savage does not take is replayed by swdib between two syncs), and the
+  desktop presented every box one record per row (`compositor.c`
+  present_box_commands), so the 6-pixel shadow sides of a dragged window
+  were hundreds of one-row records a frame. The period was learned only from
+  two consecutive retrace waits 11.7-18.2 ms apart, which 30 fps frames never
+  produced (`refresh_us=0`), so the phase lock never engaged and every move
+  waited a random part of a refresh.
+- Vertical timing as the DDX programs it: xorg-server 1.7.7
+  `hw/xfree86/vgahw/vgaHW.c` vgaHWInit 1249-1274 (CRTC[6] = VTotal - 2,
+  CRTC[7] overflow bits 8/9 of VTotal - 2, VDisplay - 1 and VSyncStart,
+  CRTC[16] = VSyncStart, CRTC[18] = VDisplay - 1;
+  `third_party/xorg-server-headers/src/vgaHW.c`), xf86-video-savage 2.3.9
+  `src/savage_driver.c` SavageModeInit 3898-3901 (CR5E: bit 0 VTotal - 2
+  bit 10, bit 1 VDisplay - 1 bit 10, bits 2 and 4 VSyncStart bit 10) and
+  `src/savage_regs.h` 244-254 (VerticalRetraceWait: CR17 bit 7, then the
+  input status register's bit 3 out of and into retrace, 0x10000 reads
+  each). The VESA DMT 1024x768 at 60 Hz timing (total 806 lines, sync
+  start 771) is the T23 profile of the host model.
 
 ## Model
 
@@ -265,7 +291,67 @@ Directive: `docs/directives/fx-deskaccel.md` (owner 2026-11-18). Report:
    path's CPU present), and page 1 is still left to the plain path (WRITE is
    not native, item 15).
 
+19. **Rows merged into records (round 6).** `present_box_commands` lets a
+   row continue the previous row's record when it has the same kind: FILL
+   of one colour, MONO of the same two colours (a one-colour row joins as
+   either), WRITE (rows contiguous at the record's stride); a one- or
+   two-colour row no wider than 256 pixels joins a WRITE, and a narrow
+   two-colour row whose colours differ from the MONO row above starts a
+   WRITE (a shadow's edge over a gradient). Span WRITEs (item 12's
+   partial-row matches) continue the same columns of the row above with the
+   distance between their rows as stride. A narrow box takes up to 64 KiB of
+   payload per batch instead of 32 rows, and a batch ends before a row could
+   overflow its payload. Host T23 profile: the About drag from 854 records
+   (33 batches) a frame to 14 (10); the Start menu from 420 to 9.
+20. **Refresh from the kernel (round 6).** `CIUKI_ACCEL_REFRESH` (call
+   CIUKI_SYS_DISPLAY_ACCEL operation 17, abi.h): the period of the running
+   mode without a wait (the CRTC rate set with the mode, else two retrace
+   starts timed with the driver's own wait, once per display generation)
+   and the CRTC's vertical total and sync start
+   (`accel_ops.crtc_lines`, Savage: CR06/CR07/CR10/CR12/CR5E). The desktop
+   asks once per generation, on the first frame (`timing_ensure`); every
+   later retrace a wait or a flip returns at refines the period (n refreshes
+   since the anchor, accepted within 1/8 of one). A kernel without it keeps
+   the consecutive-wait measurement.
+21. **Copies scheduled against the beam (round 6).** The beam model: a
+   retrace starts at the sync start line, scan line 0 follows (total - sync
+   start) lines later, line r r lines after that (without the lines: the
+   round-2 5 % blank). `desk_accel_copy_wait` starts a move copy at once
+   when the beam is not inside its rows and reaches the top row only after
+   the copy's front (a bottom-up copy: after the whole copy; top-down: after
+   its first row), otherwise when the beam has left the rows: never a whole
+   refresh. The kernel's retrace wait is taken only when a retrace comes
+   before that start anyway or to re-anchor a phase older than 250 ms when
+   the next retrace is within 1.5 ms and the copy still fits from it. The
+   next frame is started so that its copy comes 1 ms before the retrace
+   that follows at least half a refresh later (its start-to-copy time
+   measured without the wait), so the desktop reads input until then
+   instead of sleeping on the retrace.
+22. **Bands only where the beam crosses (round 6).** A downward move whose
+   whole bottom-up copy can start within 2 ms is not banded. Otherwise the
+   rows from `split` down, whose copy ends before the beam reaches the
+   region's top minus the first band, are one plain copy first (their
+   sources lie above `split - k` only in rows no band has written yet), and
+   only [top, split) is banded.
+23. **Tall windows flip when video memory allows (round 6).** A move of a
+   window at least three quarters of the screen tall asks for page 1
+   (`desk_accel_flip_wanted` 1): it flips when page 1 fits as it is, never
+   in place of the wallpaper's area; otherwise it is banded as before.
+
 ## Limits
+
+- Round 6 input latency: with one copy per refresh placed just before the
+  retrace, an input waits on average half a refresh for the next frame's
+  start, then the frame (copy included). The model's average input-to-frame
+  is 16 ms for About and 21-24 ms for 800x600 and 1000x640 photo windows,
+  whose copies alone take 6-9 ms at the T23's 13 ns/pixel; the worst is a
+  refresh plus the frame (22-45 ms). A worst case under 20 ms would need a
+  frame under 3.3 ms after its start.
+- Round 6: the re-anchoring wait and the scheduled wait run on the
+  desktop's thread (bounded by the time the beam needs to cross the copied
+  rows, and by 1.5 ms for a re-anchor); input that arrives meanwhile is read
+  at the next frame. On a full T23 drag the model spends 0-0.7 ms a frame
+  there.
 
 - Banding keeps the copy front ahead of the beam only while the engine
   writes a row faster than the beam scans it: at 20 ns/pixel a 1000-pixel
