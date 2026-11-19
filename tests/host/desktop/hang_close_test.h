@@ -60,6 +60,9 @@ static void hc_key(int code, int value)
 { struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value}; desk_input(&shutdown_desktop,&e); }
 static void hc_alt_f4(void) { hc_key(0x38,1); hc_key(0x3e,1); hc_key(0x3e,0); hc_key(0x38,0); }
 static uint32_t hc_w32[128]; static unsigned hc_w32_count; static int hc_w32_error; static unsigned hc_w32_lists;
+/* fx-area-shell: the kernel's process name of a windowless program (pid 11). */
+static int hc_process_name(struct desktop *d, uint32_t pid, char *out, size_t size)
+{ (void)d; if (pid!=11) return -ESRCH; snprintf(out,size,"%s","QSETUP.EXE"); return 0; }
 static int hc_w32_pids(struct desktop *d, uint32_t *pids, unsigned cap)
 {
     (void)d; hc_w32_lists++;
@@ -266,7 +269,7 @@ static void test_t23_hang_close(void)
      * process was nobody's target, a failed list meant zero programs, and
      * SIGTERM went out automatically after 3 s. */
     es_setup(); d->terminate=hc_terminate; hc_terms=0;
-    hc_w32[0]=11; hc_w32[1]=13; hc_w32_count=2; hc_w32_error=-EIO; hc_w32_lists=0; d->power_w32_pids=hc_w32_pids;
+    hc_w32[0]=11; hc_w32[1]=13; hc_w32_count=2; hc_w32_error=-EIO; hc_w32_lists=0; d->power_w32_pids=hc_w32_pids; d->process_name=hc_process_name;
     hc_client(13,"Quake III Arena Demo Setup");
     shutdown_busy_left=-1;
     desk_power_begin(d,2);
@@ -275,14 +278,14 @@ static void test_t23_hang_close(void)
     assert(hc_w32_lists==2 && !d->power.w32_list_error && d->power.count==2);
     int named=0;
     for (unsigned k=0;k<d->power.count;k++) {
-        if (d->power.targets[k].pid==11) { assert(!strcmp(d->power.targets[k].name,"Windows program (PID 11)") && d->power.targets[k].w32); named|=1; }
+        if (d->power.targets[k].pid==11) { assert(!strcmp(d->power.targets[k].name,"QSETUP.EXE") && d->power.targets[k].w32); named|=1; }
         if (d->power.targets[k].pid==13) { assert(!strcmp(d->power.targets[k].name,"Quake III Arena Demo Setup") && d->power.targets[k].w32); named|=2; }
     }
     assert(named==3);
     shutdown_at(3900000000ull); assert(!hc_terms && d->power.state==DESK_POWER_CLOSING);
     shutdown_at(4000000000ull);
     assert(!hc_terms && d->power.state==DESK_POWER_BUSY && !shutdown_calls);
-    assert(strstr(d->power.text,"Windows program (PID 11)") && strstr(d->power.text,"could not be asked to save"));
+    assert(strstr(d->power.text,"QSETUP.EXE") && !strstr(d->power.text,"PID") && strstr(d->power.text,"could not be asked to save"));
     desk_power_force(d);
     assert(d->power.state==DESK_POWER_FORCE && hc_killed(11,SIGKILL)==1 && hc_killed(13,SIGKILL)==1 && hc_w32_lists==3);
     desk_power_cancel(d);
@@ -495,7 +498,7 @@ static void test_t23_hang_close(void)
     shutdown_at(11250000000ull);
     assert(!d->session.state && d->session.w32_unknown && d->power.state==DESK_POWER_CLOSING && !d->power.w32_asked);
     for (uint64_t t=11500000000ull; t<=14500000000ull; t+=250000000ull) shutdown_at(t);
-    assert(d->power.state==DESK_POWER_BUSY && strstr(d->power.text,"Windows program (PID 11)"));
+    assert(d->power.state==DESK_POWER_BUSY && strstr(d->power.text,"Windows program") && !strstr(d->power.text,"PID"));   /* no name: the generic one */
     shutdown_busy_left=-1;
     desk_power_force(d); shutdown_at(14750000000ull);
     assert(hc_killed(11,SIGKILL)==2 && d->power.state==DESK_POWER_BUSY && strstr(d->power.text,"Force again"));

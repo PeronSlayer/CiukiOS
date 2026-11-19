@@ -169,10 +169,24 @@ struct desk_box desk_outer(const struct desk_client *c)
     if (!s) return c->frame;
     return (struct desk_box){c->frame.x-s+s/3,c->frame.y-s+s/2,c->frame.w+2*s,c->frame.h+2*s};
 }
+/* fx-area-shell: the shell's own dialogs are Windows 98 dialog boxes (no
+ * WS_MINIMIZEBOX: Run, Shut Down, the shutdown progress, About, message
+ * boxes, Not Responding, shortcut properties and wizard, game data): their
+ * caption has Close only and they are never minimised. */
+int desk_dialog_window(const struct desk_client *c)
+{
+    switch (c->internal) {
+    case DESK_INTERNAL_ABOUT: case DESK_INTERNAL_RUN: case DESK_INTERNAL_SHUTDOWN: case DESK_INTERNAL_MESSAGE:
+    case DESK_INTERNAL_POWER: case DESK_INTERNAL_GAME_DATA: case DESK_INTERNAL_END_TASK: case DESK_INTERNAL_SHORTCUT:
+    case DESK_INTERNAL_SHORTCUT_WIZARD: case DESK_INTERNAL_RUN_BROWSE: return 1;
+    default: return 0;
+    }
+}
 /* Title-bar hit boxes: theme.c desk_title_button_box, the same in every theme. */
 static struct desk_box title_box(const struct desk_client *c, unsigned button)
 {
     if ((c->v3_style&3)==DESK_V3_POPUP || ((c->v3_style&3)==DESK_V3_TOOL && button!=DESK_TB_CLOSE)) return (struct desk_box){0};
+    if (button!=DESK_TB_CLOSE && desk_dialog_window(c)) return (struct desk_box){0};
     /* G15 WS_EX_CONTEXTHELP: the "?" takes the minimise slot and the window has no minimise or zoom. */
     int help=(c->v3_style&DESK_V3_CONTEXTHELP)!=0;
     if (button==DESK_TB_HELP ? !help : help && button!=DESK_TB_CLOSE) return (struct desk_box){0};
@@ -1035,7 +1049,7 @@ static struct desk_frame_style frame_style(struct desktop *d, int i)
         .icon=desk_shell_window_icon && !c->owned_sub && !(c->v3_style&DESK_V3_NOICON) ? desk_shell_window_icon(d,i,16) : NULL,
         .active=((i==d->focus) != !!c->flash) && !c->unresponsive, .alert=c->unresponsive, .collapsed=c->collapsed, .maximized=c->zoomed,
         .buttons=(c->v3_style&DESK_V3_CONTEXTHELP) && (c->v3_style&3)==DESK_V3_OVERLAPPED ? DESK_TB_CLOSE|DESK_TB_HELP :
-            d->shell && !c->owner_id && (c->v3_style&3)!=DESK_V3_TOOL ? DESK_TB_CLOSE|DESK_TB_MINIMIZE|(desk_can_zoom(c) ? DESK_TB_COLLAPSE : 0) : DESK_TB_CLOSE,
+            d->shell && !c->owner_id && (c->v3_style&3)!=DESK_V3_TOOL && !desk_dialog_window(c) ? DESK_TB_CLOSE|DESK_TB_MINIMIZE|(desk_can_zoom(c) ? DESK_TB_COLLAPSE : 0) : DESK_TB_CLOSE,
         .hot=hot, .pressed=hot && code==d->title_down && (d->buttons&1u) ? hot : 0};
 }
 static void window(struct desktop *d, int i, struct desk_box clip)

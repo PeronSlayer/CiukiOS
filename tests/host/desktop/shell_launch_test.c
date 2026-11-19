@@ -278,8 +278,7 @@ int desk_w32_flush(void)
 #undef desk_sound_init
 #undef master_preference_save
 static unsigned footprint_master_saves;
-int ciuki_devices(struct ciuki_devices_info *info)
-{ (void)info; errno=ENODEV; return -1; }
+/* ciuki_devices: desktop.c's host definition (ENODEV), fx-area-shell. */
 static int footprint_master_save(const char *directory,unsigned left,unsigned right,unsigned mute)
 {
     assert(!strcmp(directory,REG_DIRECTORY));
@@ -1472,11 +1471,14 @@ __attribute__((noinline)) static void test_menu_icons(void)
             !strcmp(d.sh.menus[0].items[2].label,cp_applets[a].label));
     }
     desk_menu_open(&d,SH_MENU_DESKTOP,0,0);
-    static const char *const context[]={"Arrange icons","Line up","Refresh","New","Paste","Paste Shortcut","Undo    Ctrl+Z","Show Desktop Icons","","Properties"};
-    assert(d.sh.menus[0].count==10);
-    for (unsigned k=0;k<10;k++) assert(!strcmp(d.sh.menus[0].items[k].label,context[k]));
-    assert(d.sh.menus[0].items[7].flags&SH_ITEM_CHECKED); /* the check mark is the item state, as in Windows menus */
-    assert(d.sh.menus[0].items[9].action==SH_ACT_CONTROL && d.sh.menus[0].items[9].arg==CP_DISPLAY+1);
+    /* fx-area-shell (DT-6): the Windows 98 background menu, its order and separators. */
+    static const char *const context[]={"Arrange Icons","Line Up Icons","","Refresh","","Paste","Paste Shortcut","Undo\tCtrl+Z","","New","","Properties"};
+    assert(d.sh.menus[0].count==12);
+    for (unsigned k=0;k<12;k++) assert(!strcmp(d.sh.menus[0].items[k].label,context[k]) && !context[k][0]==!!(d.sh.menus[0].items[k].flags&SH_ITEM_SEPARATOR));
+    assert(d.sh.menus[0].items[11].action==SH_ACT_CONTROL && d.sh.menus[0].items[11].arg==CP_DISPLAY+1);
+    desk_menu_open(&d,SH_MENU_ARRANGE,0,0);
+    { int k=d.sh.menus[0].count-1; assert(!strcmp(d.sh.menus[0].items[k].label,"Show Desktop Icons") && d.sh.menus[0].items[k].action==SH_ACT_ICONS_SHOW &&
+                                         (d.sh.menus[0].items[k].flags&SH_ITEM_CHECKED)); } /* the check mark is the item state, as in Windows menus */
     desk_menu_open(&d,SH_MENU_NEW,0,0);assert(d.sh.menus[0].count==5);
     /* Start > Settings > Input > Keyboard keeps keyboard submenu traversal. */
     desk_menu_open(&d,SH_MENU_START,0,0);d.sh.menus[0].hot=item_at(&d.sh.menus[0],"Settings");key(&d,DU_KEY_RIGHT);

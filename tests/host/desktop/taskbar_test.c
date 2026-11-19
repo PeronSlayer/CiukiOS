@@ -606,8 +606,9 @@ static void context_keys(void)
     /* Check state is separate from the label and painted without an atlas glyph. */
     for (int state=0;state<2;state++) {
         d.sh.cfg.desktop_icons=state; d.sh.cfg.icon_auto_arrange=state; desk_shell_apply(&d);
+        /* fx-area-shell: both toggles live in Arrange Icons; the background menu is Windows 98's. */
         for (unsigned kind=0;kind<2;kind++) {
-            desk_menu_open(&d,kind ? SH_MENU_ARRANGE : SH_MENU_DESKTOP,300,150);
+            desk_menu_open(&d,SH_MENU_ARRANGE,300,150);
             unsigned found=0;
             for (int i=0;i<d.sh.menus[0].count;i++) {
                 const struct sh_item *it=&d.sh.menus[0].items[i];
@@ -616,6 +617,9 @@ static void context_keys(void)
                 assert(!!(it->flags&SH_ITEM_CHECKED)==state); found++;
             }
             assert(found==1); frame_matches("desktop menu check state"); desk_menu_close(&d);
+            desk_menu_open(&d,SH_MENU_DESKTOP,300,150);
+            for (int i=0;i<d.sh.menus[0].count;i++) assert(d.sh.menus[0].items[i].action!=SH_ACT_ICONS_SHOW && d.sh.menus[0].items[i].action!=SH_ACT_ICON_AUTO);
+            desk_menu_close(&d);
         }
     }
     tap(KEY_MENU); assert(d.sh.levels && d.sh.menus[0].kind==SH_MENU_DESKTOP); tap(DU_KEY_ESC);

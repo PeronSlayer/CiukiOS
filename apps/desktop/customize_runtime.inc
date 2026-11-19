@@ -118,7 +118,7 @@ static void custom_service(struct desktop *d)
         if (d->power.state || d->now_ns<retry) return;
         retry=d->now_ns+2000000000ull;
         int error=custom_prepare(d);
-        if (error) { desk_shell_notify_error(d,_("Shell worker unavailable"),error);return; }
+        if (error) { desk_shell_notify_error(d,_("Start menu and taskbar changes cannot be saved"),error);return; }
 #else
         return;
 #endif

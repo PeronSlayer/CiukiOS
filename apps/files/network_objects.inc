@@ -519,7 +519,7 @@ static void fn_schedule(struct fn_objects *a,int operation)
         r=du_job_start_ui(&a->job,fn_background,a->work,a->ui);
         if (r) { free(a->work);a->work=NULL; }
     }
-    if (r) snprintf(a->status,sizeof(a->status),_("Cannot start the worker: %s"),ciuki_strerror(-r));
+    if (r) snprintf(a->status,sizeof(a->status),_("Cannot start the operation: %s"),ciuki_strerror(-r));
     fn_build(a);
 }
 static int fn_number(const char *s,unsigned *out)

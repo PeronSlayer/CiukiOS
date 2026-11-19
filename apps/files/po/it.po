@@ -904,8 +904,8 @@ msgid "Cannot open the file."
 msgstr "Impossibile aprire il file."
 
 #: apps/files/app.c
-msgid "Cannot start the file worker:"
-msgstr "Impossibile avviare il processo dei file:"
+msgid "Cannot start the file operation:"
+msgstr "Impossibile avviare l'operazione sui file:"
 
 #: apps/files/app.c
 #, c-format
@@ -2061,8 +2061,8 @@ msgid "Disk tools"
 msgstr "Utilità disco"
 
 #: apps/files/disk_ui.inc
-msgid "Cannot start the disk worker:"
-msgstr "Impossibile avviare il processo disco:"
+msgid "Cannot start the disk tool:"
+msgstr "Impossibile avviare lo strumento disco:"
 
 #: apps/files/disk_ui.inc
 msgctxt "dialog:files-backup-job"
@@ -2851,9 +2851,9 @@ msgstr "&Modifica tipi di file registrati..."
 msgid "Change file types, actions and icons."
 msgstr "Modifica tipi di file, azioni e icone."
 
-#: apps/files/folder_options.inc apps/files/operations_ui.inc
-msgid "Extension:"
-msgstr "Estensione:"
+#: apps/files/folder_options.inc
+msgid "Extension"
+msgstr "Estensione"
 
 #: apps/files/folder_options.inc
 msgid "&New Type..."
@@ -2907,8 +2907,8 @@ msgid "&Pause"
 msgstr "&Pausa"
 
 #: apps/files/maintenance_ui.inc
-msgid "Cannot start the worker:"
-msgstr "Impossibile avviare il processo:"
+msgid "Cannot start the operation:"
+msgstr "Impossibile avviare l'operazione:"
 
 #: apps/files/maintenance_ui.inc
 msgctxt "dialog:files-maint"
@@ -3394,8 +3394,8 @@ msgstr "Salvataggio delle modifiche alla connessione in corso..."
 
 #: apps/files/network_objects.inc
 #, c-format
-msgid "Cannot start the worker: %s"
-msgstr "Impossibile avviare il processo: %s"
+msgid "Cannot start the operation: %s"
+msgstr "Impossibile avviare l'operazione: %s"
 
 #: apps/files/network_objects.inc
 msgid "No modem transport is available."
@@ -3786,6 +3786,10 @@ msgstr "&Rimuovi"
 #: apps/files/operations_ui.inc
 msgid "Folder Options - File Types"
 msgstr "Opzioni cartella - Tipi di file"
+
+#: apps/files/operations_ui.inc
+msgid "Extension:"
+msgstr "Estensione:"
 
 #: apps/files/operations_ui.inc
 msgid "Description:"

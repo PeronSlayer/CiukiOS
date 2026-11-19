@@ -2455,6 +2455,7 @@ void desk_minimize(struct desktop *d, int i)
      * every window it owns, as a taskbar click does on Windows 98. */
     if (modal!=i && !desk_task_active(d,i)) { desk_focus(d,modal); return; }
     if (c->owner_id) return;
+    if (!c->minimized && desk_dialog_window(c)) return;   /* fx-area-shell: a dialog box has no minimise (a taskbar click leaves it) */
     if(d->drag==i && d->geometry_outline) desk_geometry_end(d,1);
     struct desk_box from=c->minimized ? desk_task_button(d,i) : c->frame;
     desk_sound(d,c->minimized ? SOUND_RESTORE : SOUND_MINIMISE);
@@ -2640,7 +2641,7 @@ int desk_arrange(struct desktop *d, int kind)
 int desk_minimizable(const struct desktop *d, int i)
 {
     const struct desk_client *c=&d->clients[i];
-    if (!c->window || c->minimized || c->owner_id || !desk_task_visible(c)) return 0;
+    if (!c->window || c->minimized || c->owner_id || !desk_task_visible(c) || desk_dialog_window(c)) return 0;
     return c->version!=DESK_V3_VERSION || (c->v3_style&3)!=DESK_V3_POPUP;
 }
 int desk_minimize_all(struct desktop *d)
@@ -2798,7 +2799,7 @@ void desk_close_timeouts(struct desktop *d)
         if (c->pid && c->close_ns && !c->term_sent && d->now_ns>=c->close_ns && d->terminate) {
             c->term_sent=1;
             if (d->terminate(c->pid,SIGTERM) && errno!=ESRCH)
-                snprintf(d->notice,sizeof(d->notice),_("Close failed (errno %d)"),errno);
+                snprintf(d->notice,sizeof(d->notice),_("The program could not be closed: %s"),ciuki_strerror(errno));
         }
     }
     /* G3: a window asked to close that stops answering PINGs for the
@@ -3368,7 +3369,9 @@ static void power_list_w32(struct desktop *d)
         int known=0;
         for (unsigned j=0; j<p->count; j++) if (p->targets[j].pid==pids[k]) { p->targets[j].w32=1; known=1; }
         if (known) continue;
-        char name[DESK_TITLE_MAX+1]; snprintf(name,sizeof(name),_("Windows program (PID %u)"),pids[k]);
+        /* fx-area-shell: Windows 98's Close Program names a windowless program by its module, never a PID. */
+        char name[DESK_TITLE_MAX+1];
+        if (!d->process_name || d->process_name(d,pids[k],name,sizeof(name)) || !name[0]) snprintf(name,sizeof(name),"%s",_("Windows program"));
         power_target(d,pids[k],name,0,1);
     }
 }
@@ -3702,10 +3705,9 @@ void desk_power_tick(struct desktop *d)
     char text[300];
     int action=p->action;
     desk_power_cancel(d);
-    if (error==ENOSYS) snprintf(text,sizeof(text),action==1 ?
-                               _("Restart is not available yet: this kernel has no\npower interface (call 73). Turn the computer off\nwith its power button once the disk is idle.\n%s (error %d).") :
-                               _("Shut down is not available yet: this kernel has no\npower interface (call 73). Turn the computer off\nwith its power button once the disk is idle.\n%s (error %d)."),
-                               ciuki_strerror(error),error);
+    if (error==ENOSYS) snprintf(text,sizeof(text),"%s",action==1 ?   /* fx-area-shell: no internal call numbers in the text */
+                               _("CiukiOS cannot restart this computer by itself.\nTurn the computer off with its power button once\nthe disk is idle, then turn it on again.") :
+                               _("CiukiOS cannot turn off this computer by itself.\nTurn the computer off with its power button once\nthe disk is idle."));
     /* fx-gap61 DOS-9: CiukiDOS mode staging names its own causes (it is
      * neither a restart nor a shut down that failed). */
     else if (action==DESK_ACTION_DOSMODE) {
@@ -4725,7 +4727,7 @@ void desk_w32_fault_dialog(struct desktop *d,const struct ciuki_w32_fault *f)
         desk_shell_notice_dialog(d,title,_("This program has performed an illegal operation and will be shut down.\n\nIf the problem persists, contact the program vendor."),DU_DLG_ICON_ERROR,1,f->pid,0,details);return;
     }
     switch(f->code){
-    case W32_REFUSE_MSI:snprintf(text,sizeof(text),"%s",_("This program uses Windows Installer, which CiukiOS does not support"));break;
+    case W32_REFUSE_MSI:snprintf(text,sizeof(text),"%s",_("This program uses Windows Installer, which CiukiOS does not support."));break;
     case W32_REFUSE_DRIVER:snprintf(text,sizeof(text),"%s",_("This program requires a Windows device driver, which CiukiOS does not support."));break;
     case W32_REFUSE_RUNTIME:snprintf(text,sizeof(text),"%s",_("This program requires a runtime which CiukiOS does not support."));break;
     case W32_REFUSE_MISSING_DLL:snprintf(text,sizeof(text),_("The dynamic link library %.63s could not be found in the specified path."),f->module);break;

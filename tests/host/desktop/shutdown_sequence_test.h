@@ -305,7 +305,9 @@ static void test_shutdown_sequence(void)
             struct timespec pause={0,1000000}; nanosleep(&pause,NULL);
         }
         assert(last_power_action==(uint32_t)(action==1 ? CIUKI_POWER_REBOOT : CIUKI_POWER_OFF));
-        assert(!d->power.state && strstr(d->sh.message_text,"power interface (call 73)") && strstr(d->sh.message_text,strerror(ENOSYS)));
+        /* fx-area-shell: the user is told what to do, with no internal call number or errno text. */
+        assert(!d->power.state && strstr(d->sh.message_text,action==1 ? "cannot restart this computer" : "cannot turn off this computer") &&
+               strstr(d->sh.message_text,"power button") && !strstr(d->sh.message_text,"call 73") && !strstr(d->sh.message_text,strerror(ENOSYS)));
         shutdown_cleanup();
     }
     shutdown_setup(); shutdown_error=EIO; desk_power_begin(d,2); shutdown_at(1000000000ull);
