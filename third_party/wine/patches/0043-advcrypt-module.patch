@@ -1,0 +1,178 @@
+CiukiOS Wine 10.0: advcrypt-module
+Pinned base: b073859675060c9211fcbccfd90e4e87520dc2c2
+Modified by CiukiOS, 2026-11-19. LGPL-2.1-or-later.
+Windows 98 ADVAPI32 4.80 exports the CryptoAPI 1.0 client (CryptAcquireContext
+and the other Crypt* functions). The CiukiOS ADVAPI32 is authored, so the
+upstream client, dlls/advapi32/crypt.c, is built unchanged as its own module,
+ADVCRYPT.DLL, and ADVAPI32 forwards the Windows 98 Crypt* names to it. The
+module also carries the NTDLL message digests (MD4, MD5, SHA-1: dlls/ntdll/
+crypt.c, unchanged) and RtlGenRandom for the reused BCRYPT and RSAENH, since
+Windows 98 has no NTDLL. Both upstream files are included, not copied.
+Only the entropy source differs: Wine's interrupt statistics (an NT native
+call) are replaced by the CiukiOS kernel entropy service (CIUKI_SYS_GETENTROPY)
+through the user-mode system call gate. A new module directory is registered in
+configure and configure.ac.
+--- a/configure
++++ b/configure
+@@ -975,6 +975,7 @@
+ enable_adsldp
+ enable_adsldpc
+ enable_advapi32
++enable_advcrypt
+ enable_advpack
+ enable_amsi
+ enable_amstream
+@@ -22055,6 +22056,7 @@
+ wine_fn_config_makefile dlls/adsldpc enable_adsldpc
+ wine_fn_config_makefile dlls/advapi32 enable_advapi32
+ wine_fn_config_makefile dlls/advapi32/tests enable_tests
++wine_fn_config_makefile dlls/advcrypt enable_advcrypt
+ wine_fn_config_makefile dlls/advpack enable_advpack
+ wine_fn_config_makefile dlls/advpack/tests enable_tests
+ wine_fn_config_makefile dlls/amsi enable_amsi
+--- a/configure.ac
++++ b/configure.ac
+@@ -2395,6 +2395,7 @@
+ WINE_CONFIG_MAKEFILE(dlls/adsldpc)
+ WINE_CONFIG_MAKEFILE(dlls/advapi32)
+ WINE_CONFIG_MAKEFILE(dlls/advapi32/tests)
++WINE_CONFIG_MAKEFILE(dlls/advcrypt)
+ WINE_CONFIG_MAKEFILE(dlls/advpack)
+ WINE_CONFIG_MAKEFILE(dlls/advpack/tests)
+ WINE_CONFIG_MAKEFILE(dlls/amsi)
+--- a/dlls/advcrypt/Makefile.in
++++ b/dlls/advcrypt/Makefile.in
+@@ -0,0 +1,9 @@
++EXTRADEFS = -D_ADVAPI32_
++MODULE    = advcrypt.dll
++IMPORTLIB = advcrypt
++IMPORTS   = advapi32 msvcrt
++DELAYIMPORTS = rpcrt4
++
++SOURCES = \
++	crypt.c \
++	ntdll_crypt.c
+--- a/dlls/advcrypt/advcrypt.spec
++++ b/dlls/advcrypt/advcrypt.spec
+@@ -0,0 +1,49 @@
++@ stdcall CryptAcquireContextA(ptr str str long long)
++@ stdcall CryptAcquireContextW(ptr wstr wstr long long)
++@ stdcall CryptContextAddRef(long ptr long)
++@ stdcall CryptCreateHash(long long long long ptr)
++@ stdcall CryptDecrypt(long long long long ptr ptr)
++@ stdcall CryptDeriveKey(long long long long ptr)
++@ stdcall CryptDestroyHash(long)
++@ stdcall CryptDestroyKey(long)
++@ stdcall CryptDuplicateHash(long ptr long ptr)
++@ stdcall CryptDuplicateKey(long ptr long ptr)
++@ stdcall CryptEncrypt(long long long long ptr ptr long)
++@ stdcall CryptEnumProviderTypesA(long ptr long ptr ptr ptr)
++@ stdcall CryptEnumProviderTypesW(long ptr long ptr ptr ptr)
++@ stdcall CryptEnumProvidersA(long ptr long ptr ptr ptr)
++@ stdcall CryptEnumProvidersW(long ptr long ptr ptr ptr)
++@ stdcall CryptExportKey(long long long long ptr ptr)
++@ stdcall CryptGenKey(long long long ptr)
++@ stdcall CryptGenRandom(long long ptr)
++@ stdcall CryptGetDefaultProviderA(long ptr long ptr ptr)
++@ stdcall CryptGetDefaultProviderW(long ptr long ptr ptr)
++@ stdcall CryptGetHashParam(long long ptr ptr long)
++@ stdcall CryptGetKeyParam(long long ptr ptr long)
++@ stdcall CryptGetProvParam(long long ptr ptr long)
++@ stdcall CryptGetUserKey(long long ptr)
++@ stdcall CryptHashData(long ptr long long)
++@ stdcall CryptHashSessionKey(long long long)
++@ stdcall CryptImportKey(long ptr long long long ptr)
++@ stdcall CryptReleaseContext(long long)
++@ stdcall CryptSetHashParam(long long ptr long)
++@ stdcall CryptSetKeyParam(long long ptr long)
++@ stdcall CryptSetProvParam(long long ptr long)
++@ stdcall CryptSetProviderA(str long)
++@ stdcall CryptSetProviderExA(str long ptr long)
++@ stdcall CryptSetProviderExW(wstr long ptr long)
++@ stdcall CryptSetProviderW(wstr long)
++@ stdcall CryptSignHashA(long long str long ptr ptr)
++@ stdcall CryptSignHashW(long long wstr long ptr ptr)
++@ stdcall CryptVerifySignatureA(long ptr long long str long)
++@ stdcall CryptVerifySignatureW(long ptr long long wstr long)
++@ stdcall A_SHAFinal(ptr ptr)
++@ stdcall A_SHAInit(ptr)
++@ stdcall A_SHAUpdate(ptr ptr long)
++@ stdcall MD4Final(ptr)
++@ stdcall MD4Init(ptr)
++@ stdcall MD4Update(ptr ptr long)
++@ stdcall MD5Final(ptr)
++@ stdcall MD5Init(ptr)
++@ stdcall MD5Update(ptr ptr long)
++@ stdcall SystemFunction036(ptr long) # RtlGenRandom
+--- a/dlls/advcrypt/crypt.c
++++ b/dlls/advcrypt/crypt.c
+@@ -0,0 +1,11 @@
++/*
++ * CiukiOS: the CryptoAPI client of the Windows 98 ADVAPI32 (CryptAcquireContext
++ * and the other Crypt* exports), compiled as its own module.
++ *
++ * The upstream Wine 10.0 dlls/advapi32/crypt.c is included unchanged except for
++ * the entropy source patched in the same patch; ADVAPI32 forwards the Windows 98
++ * Crypt* exports here. Copyright of the included file: Wine contributors,
++ * LGPL-2.1-or-later (see that file).
++ */
++
++#include "../advapi32/crypt.c"
+--- a/dlls/advcrypt/ntdll_crypt.c
++++ b/dlls/advcrypt/ntdll_crypt.c
+@@ -0,0 +1,7 @@
++/*
++ * CiukiOS: MD4, MD5 and SHA-1 (A_SHA*) message digests of the Wine 10.0 NTDLL
++ * (dlls/ntdll/crypt.c), unchanged, exported from this module because Windows 98
++ * has no NTDLL: the reused BCRYPT hashes through them.
++ */
++
++#include "../ntdll/crypt.c"
+--- a/dlls/advapi32/crypt.c
++++ b/dlls/advapi32/crypt.c
+@@ -2390,23 +2390,37 @@
+ };
+ static CRITICAL_SECTION random_cs = { &random_debug, -1, 0, 0, 0, 0 };
+ 
+-#define MAX_CPUS 256
+-static char random_buf[sizeof(SYSTEM_INTERRUPT_INFORMATION) * MAX_CPUS];
++/* CiukiOS: Windows 98 has no NTDLL, so the interrupt statistics Wine uses are not
++ * available. The random bytes come from the kernel's strong entropy service,
++ * CIUKI_SYS_GETENTROPY (91; edx 0; at most 256 bytes per call; negative errno
++ * when the pool is not seeded), through the user-mode system call gate page
++ * (0x7ffe0100) that the CiukiOS ADVAPI32 and USER32 use. */
++extern int ciuki_syscall( unsigned int number, unsigned int arg1, unsigned int arg2, unsigned int arg3 );
++__asm__( ".text\n"
++         ".globl _ciuki_syscall\n"
++         "_ciuki_syscall:\n"
++         "\tpushl %ebp\n\tpushl %ebx\n\tpushl %esi\n\tpushl %edi\n"
++         "\tmovl 20(%esp),%eax\n\tmovl 24(%esp),%ebx\n\tmovl 28(%esp),%ecx\n\tmovl 32(%esp),%edx\n"
++         "\txorl %esi,%esi\n\txorl %edi,%edi\n\txorl %ebp,%ebp\n"
++         "\tpushl $1f\n\tpushl $0x7ffe0100\n\tretl\n"
++         "1:\tpopl %edi\n\tpopl %esi\n\tpopl %ebx\n\tpopl %ebp\n\tretl\n" );
++
++#define CIUKI_SYS_GETENTROPY 91
++#define MAX_RANDOM 256
++static char random_buf[MAX_RANDOM];
+ static ULONG random_len;
+ static ULONG random_pos;
+ 
+-/* FIXME: assumes interrupt information provides sufficient randomness */
+ static BOOL fill_random_buffer(void)
+ {
+-    ULONG len = sizeof(SYSTEM_INTERRUPT_INFORMATION) * min( NtCurrentTeb()->Peb->NumberOfProcessors, MAX_CPUS );
+-    NTSTATUS status;
++    int status;
+ 
+-    if ((status = NtQuerySystemInformation( SystemInterruptInformation, random_buf, len, NULL )))
++    if ((status = ciuki_syscall( CIUKI_SYS_GETENTROPY, (UINT_PTR)random_buf, MAX_RANDOM, 0 )))
+     {
+-        WARN( "failed to get random bytes %08lx\n", status );
++        WARN( "failed to get random bytes %d\n", status );
+         return FALSE;
+     }
+-    random_len = len;
++    random_len = MAX_RANDOM;
+     random_pos = 0;
+     return TRUE;
+ }

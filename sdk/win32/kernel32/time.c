@@ -785,25 +785,38 @@ void W32API GlobalMemoryStatus(MEMORYSTATUS *m) {
   *m=(MEMORYSTATUS){sizeof(*m),x.load,mem32(x.total_phys),mem32(x.avail_phys),
       mem32(x.total_pagefile),mem32(x.avail_pagefile),mem32(x.total_virtual),mem32(x.avail_virtual)};
 }
+/* fx-gap61 w32r3: the name is the one the registry keeps for the system
+ * (HKLM\System\CurrentControlSet\Control\ComputerName, read by
+ * computername.c); the image default when that service cannot answer. */
+extern int k32_computer_name_read(char *out) __attribute__((weak));
+static DWORD computer_name(char out[16]) {
+  if (!k32_computer_name_read || !k32_computer_name_read(out))
+    w32_copy(out, "CIUKIOS", 8);
+  DWORD n = 0;
+  while (n < 15 && out[n]) n++;
+  out[n] = 0;
+  return n;
+}
 BOOL W32API GetComputerNameA(char *out, DWORD *n) {
   if (!n || !out) {
     SetLastError(87);
     return 0;
   }
-  if (*n < 8) {
-    *n = 8;
+  char name[16];
+  DWORD len = computer_name(name);
+  if (*n < len + 1) {
+    *n = len + 1;
     SetLastError(111);
     return 0;
   }
-  w32_copy(out, "CIUKIOS", 8);
-  *n = 7;
+  w32_copy(out, name, len + 1);
+  *n = len;
   return 1;
 }
 BOOL W32API GetComputerNameW(WCHAR *out, DWORD *n) {
   char name[16];
-  DWORD bytes = sizeof(name);
   if (!n || !out) { SetLastError(87); return 0; }
-  if (!GetComputerNameA(name, &bytes)) return 0;
+  DWORD bytes = computer_name(name);
   if (*n <= bytes) { *n = bytes + 1; SetLastError(111); return 0; }
   for (DWORD i = 0; i <= bytes; i++) out[i] = (uint8_t)name[i];
   *n = bytes;

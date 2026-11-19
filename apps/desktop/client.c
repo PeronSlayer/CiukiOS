@@ -4939,6 +4939,30 @@ void desk_preferences_changed(struct desktop *d)
     for(int i=0;i<DESK_CLIENTS;i++)if(d->clients[i].hello && (d->clients[i].version==DESK_V3_VERSION ?
         !d->clients[i].v3_peer : d->clients[i].window)) input_state(d,i,0);
 }
+/* fx-gap61 w32r3: a Win32 program's SetLocaleInfo (DESK_REGIONAL). The value is checked, applied to the
+ * resident settings and saved by the desktop that owns the profile's desktop.cfg, so no later save reverts
+ * it; every v3 connection then hears DESK_REGIONAL_CHANGED (WM_SETTINGCHANGE "intl" in USER32). */
+_Static_assert(DESK_REGIONAL_FIELDS==REG_FIELDS,"regional protocol fields");
+static int regional_setting(struct desktop *d, const struct desk_packet *p)
+{
+    if(!d->shell || d->sh.gate || d->power.state || p->index>=REG_FIELDS) return -EPERM;
+    struct regional trial=d->sh.cfg.regional;
+    if(!reg_valid(p->index,p->title)) return -EINVAL;
+    reg_copy(trial.value[p->index],p->title);
+    if(!reg_consistent(&trial)) return -EINVAL;
+    d->sh.cfg.regional=trial;
+    d->sh.want_save=1;
+    desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);   /* the clock's date picture */
+    for(int k=0;k<DESK_CLIENTS;k++) {
+        struct desk_client *c=&d->clients[k];
+        if(!c->hello || c->version!=DESK_V3_VERSION || c->v3_peer) continue;
+        struct ciuki_message event;
+        desk_v3_message(&event,DESK_REGIONAL_CHANGED,4,0,0,0);
+        desk_put32(event.data+16,p->index);
+        desk_queue(d,k,&event);
+    }
+    return 0;
+}
 static int input_setting(struct desktop *d, int i, const struct desk_packet *p)
 {
     if(p->flags&DESK_INPUT_THREAD_LAYOUT) {
@@ -5137,6 +5161,11 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             desk_queue(d,i,&event);
         }
         return 0;
+    }
+    if(p.opcode==DESK_REGIONAL && !id && !generation) {
+        int error=regional_setting(d,&p);
+        if(p.request)v3_reply(d,peer,&p,error);
+        return error;
     }
     if(p.opcode==DESK_INPUT_SETTINGS && !id && !generation) {
         int error=input_setting(d,peer,&p);

@@ -71,6 +71,28 @@ class ObligationTables(unittest.TestCase):
         self.assertEqual(win98_exports.KERNEL32['FlushInstructionCache'], win98_exports.IMPL)
         self.assertIn('FlushInstructionCache', WIN98['kernel32.dll']['names'])
 
+    def test_frozen_tables_are_consistent(self):
+        # Every frozen DLL: unique names, ordinals unique and equal to the name list, ordinal-only slots
+        # not shared with a name, every obligation a member of the frozen table or an importer-proven name.
+        for dll in ('user32.dll', 'gdi32.dll', 'winmm.dll'):
+            row = WIN98[dll]
+            self.assertEqual(sorted(row['ordinals']), sorted(row['names']), dll)
+            numbers = list(row['ordinals'].values()) + list(row['ordinal_only'].values())
+            self.assertEqual(len(numbers), len(set(numbers)), dll)
+            self.assertEqual(win98_exports.pins(dll), row['ordinals'])
+            self.assertEqual(win98_exports.unnamed(dll), sorted(row['ordinal_only'].values()))
+        # The 2026-11-17 cross-check that justifies the source: the same dump reproduces Chappell's
+        # KERNEL32 4.10 name list but for four names (see docs/validation/fx-gap61-w32exports.md).
+        self.assertGreater(len(WIN98['user32.dll']['names']), 600)
+        self.assertIn('GetCursorInfo', WIN98['user32.dll']['names'])
+        self.assertEqual(WIN98['winmm.dll']['ordinals']['PlaySoundA'], 2)
+
+    def test_aliases_name_frozen_exports(self):
+        for dll, table in win98_exports.ALIASES.items():
+            for alias in table:
+                self.assertIn(alias, WIN98[dll]['names'], dll + '!' + alias)
+                self.assertNotIn(alias, win98_exports.REQUIRED[dll])  # implemented by alias, not a stub
+
     def test_ordinal_only_kernel32_exports_are_pinned(self):
         pins = win98_exports.KERNEL32_ORDINALS
         self.assertEqual(sorted(pins.values()), sorted(WIN98['kernel32.dll']['ordinal_only'].values()))
@@ -102,13 +124,24 @@ class BuiltStore(unittest.TestCase):
                 os.dup2(old[0], 1)
                 os.dup2(old[1], 2)
 
-    def test_windows98_kernel32_and_advapi32_complete(self):
-        for dll in ('kernel32.dll', 'advapi32.dll'):
+    def test_windows98_export_tables_complete(self):
+        # The inventory: every frozen Windows 98 SE name of KERNEL32, ADVAPI32, USER32, GDI32 and WINMM must
+        # be exported by the built DLL, and ordinal-only slots must exist without a name.
+        for dll in ('kernel32.dll', 'advapi32.dll', 'user32.dll', 'gdi32.dll', 'winmm.dll'):
             names, ordinals = exports(self.store / dll)
             self.assertEqual(sorted(set(WIN98[dll]['names']) - names), [], dll)
             for name, ordinal in WIN98[dll]['ordinal_only'].items():
                 self.assertIn(ordinal, ordinals, f'{dll} #{ordinal} ({name})')
                 self.assertEqual(ordinals[ordinal]['names'], [], f'{dll} #{ordinal} must be ordinal-only')
+
+    def test_windows98_ordinals_of_user32_gdi32_winmm(self):
+        # fx-gap61 g61w32r3: ordinal imports bind by number, so every named export of the three DLLs sits at
+        # its Windows 98 SE ordinal (config/win98-exports.json, export directories of the real DLLs).
+        for dll in ('user32.dll', 'gdi32.dll', 'winmm.dll'):
+            _, ordinals = exports(self.store / dll)
+            wrong = [f'{n}@{o} (found {ordinals.get(o, {}).get("names")})'
+                     for n, o in WIN98[dll]['ordinals'].items() if n not in ordinals.get(o, {}).get('names', [])]
+            self.assertEqual(wrong, [], dll)
 
     def test_reported_and_media_imports_exported(self):
         names, _ = exports(self.store / 'kernel32.dll')

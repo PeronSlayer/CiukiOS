@@ -391,6 +391,27 @@ BOOL u32_input_setting(UINT key, UINT value, UINT flags)
   w32_fill(&context,0,sizeof(context));
   return u32_wire(&context,DESK_INPUT_SETTINGS,data,sizeof(data),-1);
 }
+/* fx-gap61 w32r3: SetLocaleInfo of KERNEL32. The regional formats live in the profile's desktop.cfg,
+ * which the desktop owns and rewrites whole, so KERNEL32 hands each change to the desktop
+ * (DESK_REGIONAL, apps/desktop/protocol.h) through the connection USER32 keeps; the desktop checks,
+ * applies and saves it. KERNEL32 finds this export in a process that loaded USER32. */
+BOOL W32API CiukiRegionalSet(DWORD field, const char *value)
+{
+  uint8_t data[52]={0};
+  if(!value || field>=DESK_REGIONAL_FIELDS || w32_strlen(value)>=48){SetLastError(87);return 0;}
+  desk_put32(data,field);w32_copy(data+4,value,w32_strlen(value));
+  static struct u32_window context;   /* see u32_input_setting: 4 KiB frame limit */
+  w32_fill(&context,0,sizeof(context));
+  return u32_wire(&context,DESK_REGIONAL,data,sizeof(data),-1);
+}
+/* A change another program (or this one) made to the regional formats: Windows broadcasts
+ * WM_SETTINGCHANGE (WM_WININICHANGE) with lParam "intl" to every top-level window. */
+void u32_regional_changed(void)
+{
+  static const char intl[]="intl";
+  for(UINT i=0;i<U32_WINDOWS;i++)
+    if(u32_windows[i].handle && !u32_windows[i].parent) SendNotifyMessageA(u32_windows[i].handle,0x1a,0,(LPARAM)(uintptr_t)intl);
+}
 void u32_input_refresh(void)
 {
   static BOOL busy,read;static DWORD last;

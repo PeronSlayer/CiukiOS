@@ -113,6 +113,7 @@ check gfx.gl_fullscreen kind=gl area=5 bound=45000 program=gfxdemo arg="--benchm
 check gfx.gl_window kind=program area=5 bound=30000 program=gfxdemo arg="--benchmark 3" rows=DS-11
 check gfx.ddraw_fullscreen kind=win32 area=5 bound=60000 program=/System/Win32/Fixtures/ddraw-exercise.exe expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[input] lease route=armed holder=%PID% " reject="[win32] exit pid=%PID% *reason=crash" reject="[display] present_lease=refused pid=%PID% " rows=MM-10,W32-4,WM-18
 check gfx.gl_win32 kind=win32 area=5 bound=60000 program=/System/Win32/Fixtures/gl-exercise.exe reject="[win32] exit pid=%PID% *reason=crash" rows=W32-4,W32-2
+check w32.core kind=win32 area=5 bound=60000 program=/System/Win32/Fixtures/w32core.exe expect="[win32] exit pid=%PID% code=00000000 reason=normal " reject="[win32] exit pid=%PID% *reason=crash" rows=W32-2
 check dos.window kind=program area=6 bound=30000 program=dosbox rows=DOS-1,DOS-2,AX-16
 check dos.video_sb kind=dos area=6 bound=60000 program=/System/AreaTest/AREADOS.COM expect="[vm-audio] vm=* play_dma=" expect="[vm-audio] vm=* cadence blocks=" reject="[dosvm] create refused" rows=DOS-6,DOS-1,MM-9
 check inst.fixture kind=installer area=7 bound=120000 program=/System/Win32/Fixtures/ciuki-installer-fixture.exe rows=W32-5,CP-3

@@ -115,6 +115,7 @@ int32_t desktop_syscall(struct trap_frame *tf)
     }
     case CIUKI_SYS_CHANNEL_SEND: return channel_send(p, (int32_t)tf->ebx, tf->ecx, tf->edx);
     case CIUKI_SYS_NPIPE: return npipe_syscall(p, tf->ebx);
+    case CIUKI_SYS_MAILSLOT: return mailslot_syscall(p, tf->ebx);
     case CIUKI_SYS_SURFACE_REOPEN:
         return tf->ecx || tf->edx ? -EINVAL : surface_reopen(p,tf->ebx);
     case CIUKI_SYS_CHANNEL_RECV: return channel_recv(p, (int32_t)tf->ebx, tf->ecx, tf->edx);

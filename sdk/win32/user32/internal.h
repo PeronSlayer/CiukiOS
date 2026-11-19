@@ -309,6 +309,7 @@ BOOL u32_connect(void);
 void u32_input_snapshot(const uint32_t *);
 UINT u32_input_value(UINT);
 BOOL u32_input_setting(UINT, UINT, UINT);
+void u32_regional_changed(void);   /* fx-gap61 w32r3: WM_SETTINGCHANGE "intl" */
 void u32_layout_publish(struct u32_thread *, BOOL process);
 void u32_input_refresh(void);
 void u32_caret_preferences(void);

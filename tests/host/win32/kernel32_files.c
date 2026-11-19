@@ -81,8 +81,11 @@ void w32_retain(struct w32_object *o) {
     o->refs++;
 }
 extern void w32_find_destroy(struct w32_object *);
+extern void w32_change_destroy(struct w32_object *);
 void w32_release(struct w32_object *o) {
   if (o && !--o->refs) {
+    if (o->type == W32_OBJ_CHANGE)
+      w32_change_destroy(o);
     if (o->type == W32_OBJ_FILE && o->u.file.description)
       o->u.file.description->object.release(&o->u.file.description->object);
     if (o->type == W32_OBJ_FIND)
@@ -504,6 +507,104 @@ static void amendment_files(void) {
   close_handle(h);
   puts("PASS amendment common owner locks shared high ranges delete sharing pending-close protected-handle rename");
 }
+
+/* fx-gap61 w32r3: FindFirstChangeNotification service (W32_F_WATCH). One
+ * waitable change object per watch; the production VFS hook signals it for a
+ * Win32, a native (POSIX) and a legacy (DOS) mutation alike. */
+static uint32_t watch_request(const char *path,uint32_t filter,bool subtree,uint32_t *h) {
+  put_path(USER,path);
+  struct ciuki_w32_file_args a={.action=W32_F_WATCH,.path=USER,.flags=filter,.low=subtree};
+  CHECK(!w32_file_call(client_thread,&a));
+  if (!a.error) *h=a.result;
+  return a.error;
+}
+static uint32_t watch_next(uint32_t h) {
+  struct ciuki_w32_file_args a={.action=W32_F_WATCH_NEXT,.handle=h};
+  CHECK(!w32_file_call(client_thread,&a));return a.error;
+}
+static bool watch_signalled(uint32_t h) { return handles[h/4]->signalled; }
+static unsigned vfs_watch_count(void) {
+  unsigned n=0;for(unsigned i=0;i<VFS_WATCHES;i++) n+=vfs.watches[i]!=0;return n;
+}
+static void change_notification(void) {
+  const uint32_t names=VFS_NOTIFY_FILE_NAME|VFS_NOTIFY_DIR_NAME;
+  uint32_t h=0,sub,attr,size;
+  CHECK(!path_request("C:\\WINDOWS\\watchdir",W32_F_MKDIR));
+  CHECK(!path_request("C:\\WINDOWS\\watchdir\\inner",W32_F_MKDIR));
+  /* Errors: Windows 98 FindFirstChangeNotification needs an existing listable directory. */
+  CHECK(watch_request("C:\\WINDOWS\\absent",names,false,&h)==3);
+  struct ciuki_w32_file_args f=open_request("C:\\WINDOWS\\watchdir\\plain.txt",0xc0000000u,7,1);CHECK(!f.error);
+  uint32_t plain=f.result;
+  CHECK(watch_request("C:\\WINDOWS\\watchdir\\plain.txt",names,false,&h)==267);
+  CHECK(watch_request("C:\\WINDOWS\\watchdir",0,false,&h)==87);
+  CHECK(watch_request("C:\\WINDOWS\\watchdir",0x200,false,&h)==87);
+  CHECK(watch_next(plain)==6);                      /* not a change handle */
+  CHECK(vfs_watch_count()==0);
+  close_handle(plain);
+  CHECK(!path_request("C:\\WINDOWS\\watchdir\\plain.txt",W32_F_DELETE));
+
+  CHECK(!watch_request("C:\\WINDOWS\\watchdir",names,true,&h)&&h);
+  CHECK(handles[h/4]->type==W32_OBJ_CHANGE&&!watch_signalled(h)&&vfs_watch_count()==1);
+  /* Win32 create. */
+  f=open_request("C:\\WINDOWS\\watchdir\\a.txt",0xc0000000u,7,1);CHECK(!f.error);
+  CHECK(watch_signalled(h));uint32_t a_handle=f.result;
+  CHECK(!watch_next(h)&&!watch_signalled(h));       /* FindNextChangeNotification re-arms */
+  /* A write changes size and time, not names: no signal for this filter. */
+  struct ciuki_w32_file_args w={.action=W32_F_WRITE,.handle=a_handle,.buffer=USER2,.bytes=1};
+  CHECK(!w32_file_call(client_thread,&w)&&!w.error&&!watch_signalled(h));
+  close_handle(a_handle);CHECK(!watch_signalled(h));
+  /* Native (POSIX) create reaches the same hook. */
+  int fd=file_open(client,"/WINDOWS/watchdir/native.txt",O_CREAT|O_RDWR,0666);CHECK(fd>=0&&watch_signalled(h));
+  CHECK(!file_close(client,fd));CHECK(!watch_next(h));
+  /* Native rename, then native unlink. */
+  CHECK(!rename_path("/WINDOWS/watchdir/native.txt","/WINDOWS/watchdir/native2.txt")&&watch_signalled(h));CHECK(!watch_next(h));
+  vfs_lock(&vfs,0);CHECK(!px_remove_locked(space,client->cwd,"/WINDOWS/watchdir/native2.txt",false));vfs_unlock(&vfs);
+  CHECK(watch_signalled(h));CHECK(!watch_next(h));
+  /* Legacy (DOS) table create and delete. */
+  struct vfs_table table;CHECK(!vfs_table_init(&vfs,&table,2));
+  int dos=vfs_open(&table,"C:/WINDOWS/watchdir/dos.txt",VFS_READ|VFS_WRITE|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_NONE,0);
+  CHECK(dos>=0&&watch_signalled(h));CHECK(!vfs_close(&table,dos));CHECK(!watch_next(h));
+  CHECK(!vfs_delete(&table,"C:/WINDOWS/watchdir/dos.txt")&&watch_signalled(h));CHECK(!watch_next(h));
+  vfs_table_destroy(&table);
+  /* Subtree: a file in a directory below; a directory made below joins the tree. */
+  f=open_request("C:\\WINDOWS\\watchdir\\inner\\deep.txt",0xc0000000u,7,1);CHECK(!f.error&&watch_signalled(h));
+  close_handle(f.result);CHECK(!watch_next(h));
+  CHECK(!path_request("C:\\WINDOWS\\watchdir\\inner\\newdir",W32_F_MKDIR)&&watch_signalled(h));CHECK(!watch_next(h));
+  f=open_request("C:\\WINDOWS\\watchdir\\inner\\newdir\\x.txt",0xc0000000u,7,1);CHECK(!f.error&&watch_signalled(h));
+  close_handle(f.result);CHECK(!watch_next(h));
+  /* Outside the watched tree: no signal. */
+  f=open_request("C:\\WINDOWS\\outside.txt",0xc0000000u,7,1);CHECK(!f.error&&!watch_signalled(h));close_handle(f.result);
+  CHECK(!path_request("C:\\WINDOWS\\outside.txt",W32_F_DELETE)&&!watch_signalled(h));
+  /* Other classes: attributes and size/last write through their own filters; a flat watch skips the subtree. */
+  CHECK(!watch_request("C:\\WINDOWS\\watchdir",VFS_NOTIFY_ATTRIBUTES,false,&attr));
+  CHECK(!watch_request("C:\\WINDOWS\\watchdir",VFS_NOTIFY_SIZE|VFS_NOTIFY_LAST_WRITE,false,&size));
+  CHECK(!watch_request("C:\\WINDOWS\\watchdir",names,false,&sub));
+  CHECK(vfs_watch_count()==4);
+  f=open_request("C:\\WINDOWS\\watchdir\\b.txt",0xc0000000u,7,1);CHECK(!f.error);uint32_t b=f.result;
+  CHECK(!watch_signalled(attr)&&!watch_signalled(size)&&watch_signalled(sub)&&watch_signalled(h));
+  CHECK(!watch_next(sub));CHECK(!watch_next(h));
+  w=(struct ciuki_w32_file_args){.action=W32_F_WRITE,.handle=b,.buffer=USER2,.bytes=1};
+  CHECK(!w32_file_call(client_thread,&w)&&!w.error&&watch_signalled(size)&&!watch_signalled(attr)&&!watch_signalled(sub));
+  close_handle(b);
+  put_path(USER,"C:\\WINDOWS\\watchdir\\b.txt");
+  struct ciuki_w32_file_args at={.action=W32_F_ATTR,.path=USER,.flags=1};
+  CHECK(!w32_file_call(client_thread,&at)&&!at.error&&watch_signalled(attr));
+  CHECK(!watch_next(attr));
+  f=open_request("C:\\WINDOWS\\watchdir\\inner\\sub.txt",0xc0000000u,7,1);CHECK(!f.error);close_handle(f.result);
+  CHECK(!watch_signalled(sub)&&watch_signalled(h));  /* the flat watch does not see below; the subtree one does */
+  CHECK(!watch_next(h));
+  /* A watched handle works with the wait path's readiness test (object_ready reads `signalled`). */
+  CHECK(!path_request("C:\\WINDOWS\\watchdir\\inner\\sub.txt",W32_F_DELETE)&&watch_signalled(h));
+  /* Closing the handle ends the watch; the per-process bound is VFS_WATCH_OWNER. */
+  close_handle(attr);close_handle(size);close_handle(sub);CHECK(vfs_watch_count()==1);
+  uint32_t many[VFS_WATCH_OWNER+1];unsigned made=1;many[0]=h;
+  for(;made<VFS_WATCH_OWNER;made++) CHECK(!watch_request("C:\\WINDOWS\\watchdir",names,false,&many[made]));
+  uint32_t extra=0;CHECK(watch_request("C:\\WINDOWS\\watchdir",names,false,&extra)==8&&!extra);
+  close_handle(many[1]);CHECK(!watch_request("C:\\WINDOWS\\watchdir",names,false,&many[1]));
+  for(unsigned i=0;i<made;i++) close_handle(many[i]);
+  CHECK(vfs_watch_count()==0);
+  puts("PASS fx-gap61 change notification: Win32, native and DOS mutations signal; filters, subtree, re-arm, bounds, close");
+}
 #ifdef CHAINCACHE_PATHS
 #define main kernel32_fixture_main
 #endif
@@ -585,6 +686,7 @@ int main(int argc, char **argv) {
   amendment_file_identity();
   empty_drives_by_identity();
   amendment_files();
+  change_notification();
   delete_attr_race();
   sequential_win32_reads();
   struct ciuki_w32_file_args a =

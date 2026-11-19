@@ -521,9 +521,16 @@ HICON W32API CreateIconIndirect(const ICONINFO *info) {
     u32_gdi->bitmap(info->hbmColor, &color, 1);
     return 0;
   }
-  if (color.width != 32 || color.height != 32 || color.format != 1 ||
-      (mask.pixels && (mask.width != 32 || mask.height < 32)) ||
-      (!info->fIcon && (info->xHotspot >= 32 || info->yHotspot >= 32))) {
+  /* g61w32r3 gate: any colour size (Wine comctl32 tab.c test_removeimage
+   * and ImageList make 16x16 icons with CreateIcon). USER's icon store is
+   * 32x32 XRGB, so a bitmap of another size is resampled by nearest
+   * neighbour in each dimension, as from_bits does for resources; the mask
+   * has the colour bitmap's width and at least its height (Microsoft
+   * ICONINFO: a monochrome mask may be twice as high). */
+  if (!color.pixels || color.width == 0 || color.height == 0 || color.width > 256 ||
+      color.height > 256 || color.format != 1 ||
+      (mask.pixels && (mask.width != color.width || mask.height < color.height)) ||
+      (!info->fIcon && (info->xHotspot >= color.width || info->yHotspot >= color.height))) {
     u32_gdi->bitmap(info->hbmColor, &color, 1);
     u32_gdi->bitmap(info->hbmMask, &mask, 1);
     u32_fail(120);
@@ -535,16 +542,16 @@ HICON W32API CreateIconIndirect(const ICONINFO *info) {
     u32_gdi->bitmap(info->hbmMask, &mask, 1);
     return 0;
   }
-  i->hotx = info->xHotspot;
-  i->hoty = info->yHotspot;
+  i->hotx = info->xHotspot * 32 / color.width;
+  i->hoty = info->yHotspot * 32 / color.height;
   for (UINT y = 0; y < 32; y++)
     for (UINT x = 0; x < 32; x++) {
-      UINT p = y * 32 + x;
+      UINT p = y * 32 + x, sx = x * color.width / 32, sy = y * color.height / 32;
       i->pixels[p] =
-          w32_u32((uint8_t *)color.pixels + y * color.pitch + x * 4) |
+          w32_u32((uint8_t *)color.pixels + sy * color.pitch + sx * 4) |
           0xff000000;
       if (mask.pixels) {
-        BOOL and = (w32_u32((uint8_t *)mask.pixels + y * mask.pitch + x * 4) &
+        BOOL and = (w32_u32((uint8_t *)mask.pixels + sy * mask.pitch + sx * 4) &
                     0xffffff) != 0;
         i->mask[p] = and;
       }
