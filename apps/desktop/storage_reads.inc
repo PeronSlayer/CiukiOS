@@ -70,7 +70,7 @@ static void shell_reads_service(struct desktop *d)
         shell_reads.mask=shell_reads.pending; shell_reads.logon=d->logon_session;
         snprintf(shell_reads.documents,sizeof(shell_reads.documents),"%s",d->sh.profile.documents);
         int e=cp_job_start(&shell_reads.job,shell_reads_work,NULL,d->wake,d->wake_ctx);
-        if (e) { shell_reads.pending=0; desk_shell_notify_error(d,_("Shell metadata worker unavailable"),e); }
+        if (e) { shell_reads.pending=0; desk_shell_notify_error(d,_("The Start menu cannot be updated"),e); }
         else shell_reads.pending=0;
     }
 }

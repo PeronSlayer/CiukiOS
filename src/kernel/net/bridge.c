@@ -152,7 +152,7 @@ int net_bridge_send(struct net_bridge *b, struct bridge_key k, const uint8_t *p,
     if (!b) return -EINVAL;
     struct bridge_vm *v = lookup(b, k); if (!v || !b->link) return -19;
     if (now > b->now_ms) b->now_ms = now;
-    if (!frame_ok(p, n)) { b->malformed++; return -EINVAL; }
+    if (!frame_ok(p, n) || !ipx_link_origin(p, n)) { b->malformed++; return -EINVAL; }
     if (memcmp(p + 6, v->mac, 6)) { b->filtered++; return -13; }
     if (v->tx.count == BRIDGE_QUEUE || !token(&v->send_rate, now)) { v->tx_dropped++; return -11; }
     int slot = bridge_pool_copy(b->pool, p, n, b->interface, k.generation);
@@ -230,7 +230,7 @@ int net_bridge_receive(struct net_bridge *b, struct bridge_key k, uint8_t *out, 
 int net_bridge_host_send(struct net_bridge *b,const uint8_t *p,unsigned n)
 {
     if(!b || !b->link)return -ENETDOWN;
-    if(!frame_ok(p,n) || memcmp(p+6,b->host_node,6))return -EINVAL;
+    if(!frame_ok(p,n) || !ipx_link_origin(p,n) || memcmp(p+6,b->host_node,6))return -EINVAL;
     bool local=false, any=false;
     for(unsigned i=0;i<BRIDGE_VMS;i++)if(b->vm[i].enabled) {
         bool match=!memcmp(p,b->vm[i].mac,6); local|=match; any|=match || broadcast(p);

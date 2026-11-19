@@ -11,6 +11,7 @@
 #include <string.h>
 #include <unistd.h>
 struct mixer_main { struct du_window window; struct du_ui ui; struct mixer_app app; int fd; uint32_t serial, sent; int line_request; };
+static void quit(void *host) { du_window_close(&((struct mixer_main *)host)->window); }
 static int get(void *ctx, struct ciuki_mixer_master *m)
 {
     struct mixer_main *x = ctx;
@@ -65,6 +66,7 @@ int main(int argc, char **argv)
     }
     du_help_topic(&x->ui, "mixer");   /* G15: F1 opens this program's Help topic */
     x->window.message = on_message; x->window.user = x;
+    x->app.quit = quit; x->app.host = x;
     mixer_attach(&x->app, &x->ui, &backend);
     du_timer_start(&x->ui, MX_T_POLL, 1000000000ull, 1);   /* follow changes made elsewhere (tray, reboot) */
     if (test) du_window_move(&x->window, 24, 48);

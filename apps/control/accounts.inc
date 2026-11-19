@@ -6,7 +6,7 @@
 enum { UA_LIST=1620, UA_HEAD, UA_LINE0, UA_LINE1, UA_LINE2, UA_TASK_HEAD, UA_TASK0=1630,
        UA_FORM_HEAD=1640, UA_NAME_LABEL, UA_NAME, UA_ADMIN, UA_OLD_LABEL, UA_OLD, UA_NEW_LABEL, UA_NEW, UA_CONFIRM_LABEL, UA_CONFIRM,
        UA_GO, UA_CANCEL, UA_NOTE, UA_TEXT, UA_NOTE2, UA_PROPERTIES, UA_PASSWORD_GROUP, UA_PASSWORD_STATE,
-       UA_PICTURES /* fx-acctpics: the Change Picture grid */ };
+       UA_PICTURES /* fx-acctpics: the Change Picture grid */, UA_PROFILES /* fx-gap61: Passwords > User Profiles */ };
 /* fx-acctpics: account pictures (libdeskui account_picture.inc). The page
  * shows the selected account's picture beside the list and a 16 px picture
  * on every row; Properties shows it at 48 px; Change Picture is a grid of
@@ -201,8 +201,19 @@ static void accounts_build(struct cp_app *a)
     y+=group_h+8; x=8;
     if(a->host.provider_begin) { int bw=accounts_button_width(_("Other Passwords..."));
         add(a,DU_BUTTON,CP_PROVIDER_OPEN,x,y,bw,24,_("Other Passwords..."))->disabled=busy;x+=bw+4; }
-    if(a->host.np_begin) add(a,DU_BUTTON,CP_NP_PASSWORDS,x,y,accounts_button_width(_("Network Password...")),24,_("Network Password..."))->disabled=busy;
+    if(a->host.np_begin) { int bw=accounts_button_width(_("Network Password..."));
+        add(a,DU_BUTTON,CP_NP_PASSWORDS,x,y,bw,24,_("Network Password..."))->disabled=busy;x+=bw+4; }
+    /* fx-gap61 (SS-2): Windows 98 Passwords > Remote Administration; only the
+     * Passwords page of a computer administrator offers it. */
+    if(a->host.provider_begin && a->account_password_page && v->self_admin)
+        add(a,DU_BUTTON,CP_PROVIDER_REMOTE_OPEN,x,y,accounts_button_width(_("Remote Administration...")),24,_("Remote Administration..."))->disabled=busy;
     y+=24+8;
+    if(a->account_password_page) {
+        /* Windows 98 Passwords > User Profiles: CiukiOS always keeps a profile per user (security model),
+         * which is Windows 98's "Users can customize their preferences" with both options selected. */
+        add(a,DU_LABEL,UA_PROFILES,8,y,width,2*line,_("User profiles: every user has their own preferences, desktop icons, Network Neighborhood, Start menu and program groups."));
+        y+=2*line+4;
+    }
     if(!a->account_note[0] && !busy) {
         const char *why=!v->self_admin ? _("Only a computer administrator can add, remove or change other accounts. To do it, log off and log on as an administrator.") :
             t && t->uid==v->self_uid ? _("You cannot delete, change the type of or turn off the account you are using.") :

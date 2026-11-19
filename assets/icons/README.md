@@ -167,8 +167,9 @@ Its exact [MIT license](upstream/HAIKU-LICENSE), copyright Haiku, Inc., and
 it. They ship as `HAIKU.TXT` and `HAIKU-AUTHORS.TXT` in `/system/icons`.
 No Haiku logo or leaf is selected.
 
-Eight subjects supplement Tango: Clock, Log Viewer, Serial Terminal, Registry
-Editor, System Monitor, Resource Meter, System Information and Minesweeper.
+Two subjects supplement Tango: Clock and Minesweeper (fx-iconaudit replaced
+the former Log Viewer, Serial Terminal, Registry Editor, System Monitor,
+Resource Meter and System Information exports with Tango composites).
 The archive is preserved; only selected exports enter the runtime store.
 `system-store.json` pins this combined store independently of the original
 Tango baseline above. `inventory.json` records object and drawing references,
@@ -176,6 +177,18 @@ prior stand-ins, generic fallbacks and source-size gaps. Preparation emits
 only referenced PNGs at 16/32/48, and ships `MANIFEST.JSON` (set, source paths,
 license and PNG hashes) plus `INVENTORY.JSON`. Runtime still uses the same
 CIUKICS1 reader. Existing Tango pixels and identity sources are unchanged.
+
+## Tango composites (fx-iconaudit)
+
+Where Tango 0.8.90 has no single icon for a program, `system_icons.py`
+`COMPOSITES` names a `tango-*` store entry made of two pinned Tango icons: the
+base icon at each store size (16, 22, 32, 48) with a second icon, its largest
+PNG area-filtered to 5/8 of the size, composited source-over on the
+bottom-right corner (integer arithmetic, rounding half up), as the Computer +
+portrait composite. These are deterministic conversions of Public Domain
+Tango artwork, not new drawings; `system-store.json` records each recipe and
+`MANIFEST.JSON` the Tango members it uses. The inventory of programs and their
+icons is in [docs/validation/fx-iconaudit.md](../../docs/validation/fx-iconaudit.md).
 
 See [the preparation contract](../../docs/design/system-icons.md) for source
 research, selection, conversion, identity composition and host verification.

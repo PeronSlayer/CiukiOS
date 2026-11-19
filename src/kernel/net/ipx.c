@@ -45,7 +45,7 @@ int ipx_set_framing(struct ipx_stack *s, unsigned type)
 int ipx_open(struct ipx_stack *s, unsigned type, unsigned protocol)
 {
     if(type!=SOCK_DGRAM && type!=SOCK_STREAM && type!=SOCK_SEQPACKET)return -ESOCKTNOSUPPORT;
-    if(protocol && (type==SOCK_DGRAM ? protocol<NSPROTO_IPX || protocol>NSPROTO_IPX+255 : protocol!=NSPROTO_SPX))return -EPROTONOSUPPORT;
+    if(protocol && (type==SOCK_DGRAM ? protocol<NSPROTO_IPX || protocol>NSPROTO_IPX+255 : protocol!=NSPROTO_SPX && protocol!=NSPROTO_SPXII))return -EPROTONOSUPPORT;
     for(unsigned i=0;i<IPX_ENDPOINTS;i++)if(!s->endpoint[i].used) {
         struct ipx_endpoint *e=&s->endpoint[i]; memset(e,0,sizeof(*e));
         e->used=true; e->type=type; e->local.family=AF_IPX; e->peer.family=AF_IPX;
@@ -84,16 +84,85 @@ int ipx_bind(struct ipx_stack *s, unsigned i, const struct ciuki_sockaddr_ipx *a
 }
 static int autobind(struct ipx_stack *s,unsigned i)
 { struct ciuki_sockaddr_ipx a={.family=AF_IPX}; return s->endpoint[i].bound ? 0 : ipx_bind(s,i,&a); }
+/* fx-gap61 (NW-13): remote networks through RIP-learned routers. */
+static bool remote_network(const struct ipx_stack *s,const uint8_t network[4])
+{ return !zero(network,4) && !zero(s->network,4) && memcmp(network,s->network,4); }
+static const struct ipx_route *route_for(const struct ipx_stack *s,const uint8_t network[4])
+{
+    for(unsigned i=0;i<IPX_ROUTES;i++) {
+        const struct ipx_route *r=&s->routes[i];
+        if(r->used && r->expires>s->now && !memcmp(r->network,network,4))return r;
+    }
+    return NULL;
+}
+static int emit_as(struct ipx_stack *,const uint8_t *,unsigned,unsigned);
+static void rip_send(struct ipx_stack *s)
+{
+    /* RIP request (operation 1) for one network with hops and ticks FFFF, broadcast
+     * from socket 453h as the frame-detection probe; routers answer to that socket. */
+    struct ipx_endpoint probe={0}; probe.local.family=AF_IPX;
+    memcpy(probe.local.node,s->node,6); memcpy(probe.local.network,s->network,4);
+    uint8_t socket[2]={4,0x53}; memcpy(&probe.local.socket,socket,2);
+    struct ciuki_sockaddr_ipx to=probe.local; memset(to.node,255,6);
+    uint8_t p[54]; memset(p,0,sizeof(p)); memset(p,255,6); memcpy(p+6,s->node,6); ipx_put16(p+12,0x8137);
+    p[14]=p[15]=255; ipx_put16(p+16,40); p[19]=1;
+    memcpy(p+20,to.network,4); memcpy(p+24,to.node,6); memcpy(p+30,&to.socket,2);
+    memcpy(p+32,probe.local.network,4); memcpy(p+36,probe.local.node,6); memcpy(p+42,&probe.local.socket,2);
+    ipx_put16(p+44,1); memcpy(p+46,s->rip_network,4); memset(p+50,0xff,4);
+    emit_as(s,p,sizeof(p),s->framing);
+}
+static int route_request(struct ipx_stack *s,const uint8_t network[4])
+{
+    if(s->rip_pending && !memcmp(s->rip_network,network,4)) {
+        if(s->now>=s->rip_deadline) { s->rip_pending=false; return -ENETUNREACH; }   /* no router answered */
+        return -EAGAIN;
+    }
+    if(s->rip_pending && s->now<s->rip_deadline)return -EAGAIN;   /* one request at a time; ask again later */
+    memcpy(s->rip_network,network,4); s->rip_pending=true; s->rip_tries=1;
+    s->rip_due=s->now+IPX_RIP_RETRY_MS; s->rip_deadline=s->now+IPX_RIP_RETRY_MS*IPX_RIP_TRIES;
+    rip_send(s); return -EAGAIN;
+}
+static void route_learn(struct ipx_stack *s,const uint8_t *p,unsigned bytes)
+{
+    if(p[19]!=1 || ipx_be16(p+42)!=0x453 || bytes<54 || ipx_be16(p+44)!=2 || (bytes-46)%8 || zero(p+6,6) ||
+       !memcmp(p+6,s->node,6))return;
+    for(unsigned at=46;at+8<=bytes;at+=8) {
+        const uint8_t *network=p+at; unsigned hops=ipx_be16(p+at+4), ticks=ipx_be16(p+at+6);
+        if(zero(network,4) || !memcmp(network,"\xff\xff\xff\xff",4) || !memcmp(network,s->network,4) || hops>=16)continue;
+        struct ipx_route *slot=NULL, *oldest=NULL;
+        for(unsigned i=0;i<IPX_ROUTES;i++) {
+            struct ipx_route *r=&s->routes[i];
+            if(r->used && !memcmp(r->network,network,4)) { slot=r; break; }
+            if(!oldest || !r->used || (oldest->used && r->expires<oldest->expires))oldest=r;
+        }
+        if(slot && slot->expires>s->now && memcmp(slot->router,p+6,6) &&
+           (ticks>slot->ticks || (ticks==slot->ticks && hops>=slot->hops)))continue;   /* keep the faster router */
+        if(!slot)slot=oldest;
+        memcpy(slot->network,network,4); memcpy(slot->router,p+6,6);
+        slot->hops=(uint16_t)hops; slot->ticks=(uint16_t)ticks; slot->expires=s->now+IPX_ROUTE_MS; slot->used=true;
+        if(s->rip_pending && !memcmp(s->rip_network,network,4))s->rip_pending=false;
+        for(unsigned i=0;i<IPX_ENDPOINTS;i++) {
+            struct ipx_endpoint *e=&s->endpoint[i];
+            if(e->used && e->type==SOCK_DGRAM && e->route_wait && !memcmp(e->peer_route,network,4))e->route_wait=false;
+        }
+    }
+}
 static int remote_check(struct ipx_stack *s,const struct ciuki_sockaddr_ipx *a)
 {
     if(a->family!=AF_IPX || a->reserved)return -EAFNOSUPPORT;
     if(!a->socket || zero(a->node,6))return -EADDRNOTAVAIL;
-    if(!zero(a->network,4) && memcmp(a->network,s->network,4))return -ENETUNREACH;
+    if(!zero(a->network,4) && zero(s->network,4))return -ENETUNREACH;   /* no network number: no router on this segment */
+    if(remote_network(s,a->network)) {
+        if(ipx_all(a->node))return -ENETUNREACH;          /* directed broadcasts are not forwarded */
+        return route_for(s,a->network) ? 0 : route_request(s,a->network);
+    }
     return 0;
 }
-static unsigned header(uint8_t *p,struct ipx_endpoint *e,const struct ciuki_sockaddr_ipx *to,unsigned data,unsigned ptype)
+static unsigned header(const struct ipx_stack *s,uint8_t *p,struct ipx_endpoint *e,const struct ciuki_sockaddr_ipx *to,unsigned data,unsigned ptype)
 {
-    memset(p,0,44); memcpy(p,to->node,6); memcpy(p+6,e->local.node,6); ipx_put16(p+12,0x8137);
+    /* Packets for another network go to the router's node; the IPX header keeps the destination. */
+    const struct ipx_route *r=s && remote_network(s,to->network) ? route_for(s,to->network) : NULL;
+    memset(p,0,44); memcpy(p,r ? r->router : to->node,6); memcpy(p+6,e->local.node,6); ipx_put16(p+12,0x8137);
     p[14]=p[15]=255; ipx_put16(p+16,30+data); p[19]=ptype;
     write_address(p+20,to); write_address(p+32,&e->local); return 44;
 }
@@ -112,7 +181,7 @@ static unsigned window(struct ipx_endpoint *e)
 static int spx_packet(struct ipx_stack *s,struct ipx_endpoint *e,unsigned ctrl,unsigned stream,
                       const void *data,unsigned bytes,bool reliable)
 {
-    uint8_t p[576+14]; header(p,e,&e->peer,12+bytes,5);
+    uint8_t p[576+14]; header(s,p,e,&e->peer,12+bytes,5);
     p[44]=ctrl; p[45]=stream; ipx_put16(p+46,e->id); ipx_put16(p+48,e->state==SPX_CONNECTING?0xffff:e->remote_id);
     ipx_put16(p+50,e->sequence); ipx_put16(p+52,e->expected); ipx_put16(p+54,window(e));
     if(bytes)memcpy(p+56,data,bytes);
@@ -131,15 +200,18 @@ int ipx_connect(struct ipx_stack *s,unsigned i,const struct ciuki_sockaddr_ipx *
     if(e->error)return -e->error;
     if(e->connect_error && e->type!=SOCK_DGRAM)return -e->connect_error;
     if(e->type==SOCK_DGRAM && a->family==AF_UNSPEC) { e->connected=false; return 0; }
-    int r=remote_check(s,a); if(r)return r;
+    int r=remote_check(s,a);
+    bool wait=r==-EAGAIN && e->type!=SOCK_DGRAM;     /* SPX: the request leaves when the route arrives */
+    if(r && !wait && !(r==-EAGAIN && e->type==SOCK_DGRAM))return r;
     if(e->state==SPX_CONNECTING)return -EALREADY;
     if(e->type!=SOCK_DGRAM && e->state!=SPX_IDLE)return -EISCONN;
     if(e->type!=SOCK_DGRAM && ipx_all(a->node))return -EADDRNOTAVAIL;
     if(!s->link)return -ENETDOWN;
     if((r=autobind(s,i)))return r;
     e->peer=*a;
-    if(e->type==SOCK_DGRAM) { e->connected=true; return 0; }
+    if(e->type==SOCK_DGRAM) { e->connected=true; return 0; }   /* a datagram connect only names the peer */
     e->state=SPX_CONNECTING; e->last_rx=s->now;
+    if(wait) { e->route_wait=true; e->due=s->now+IPX_RIP_RETRY_MS*IPX_RIP_TRIES*2; return -EINPROGRESS; }
     r=spx_packet(s,e,SPX_SYS|SPX_ACK,0,NULL,0,true);
     if(r) { e->state=SPX_IDLE; return r; }
     return e->connected ? 0 : -EINPROGRESS;
@@ -172,11 +244,13 @@ int ipx_send(struct ipx_stack *s,unsigned i,const void *data,unsigned bytes,cons
     int r=autobind(s,i); if(r)return r;
     if(e->type==SOCK_DGRAM) {
         if(!to) { if(!e->connected)return -EDESTADDRREQ; to=&e->peer; }
-        if((r=remote_check(s,to)))return r;
+        /* A blocking sender waits for the route: no POLLOUT until it is known or the request expires. */
+        if((r=remote_check(s,to))) { e->route_wait=r==-EAGAIN; if(e->route_wait)memcpy(e->peer_route,to->network,4); return r; }
+        e->route_wait=false;
         if(ipx_all(to->node) && !e->broadcast)return -EACCES;
         /* Fits every supported frame format without per-route size changes. */
         if(bytes>1462)return -EMSGSIZE;
-        uint8_t p[1514]; header(p,e,to,bytes,e->packet_type);
+        uint8_t p[1514]; header(s,p,e,to,bytes,e->packet_type);
         if(bytes)memcpy(p+44,data,bytes);
         r=emit(s,p,44+bytes); return r ? r : (int)bytes;
     }
@@ -241,7 +315,7 @@ static void learn(struct ipx_stack *s,const uint8_t *p,unsigned f,unsigned bytes
 static void input_canonical(struct ipx_stack *s,const uint8_t *p,unsigned bytes,unsigned f)
 {
     if(!s->link || (!ipx_all(p) && memcmp(p,s->node,6)))return;
-    learn(s,p,f,bytes);
+    learn(s,p,f,bytes); route_learn(s,p,bytes);
     if(!zero(p+20,4) && !zero(s->network,4) && memcmp(p+20,s->network,4))return;
     if (memcmp(p+6,s->node,6)) ipx_frame_remember(&s->frames,p+6,f);
     struct ciuki_sockaddr_ipx peer; read_address(&peer,p+32);
@@ -363,12 +437,27 @@ void ipx_tick(struct ipx_stack *s,uint64_t now)
         struct ipx_endpoint probe={0}; probe.local.family=AF_IPX;
         memcpy(probe.local.node,s->node,6); uint8_t socket[2]={4,0x53}; memcpy(&probe.local.socket,socket,2);
         struct ciuki_sockaddr_ipx to=probe.local; memset(to.node,255,6);
-        uint8_t p[54]; header(p,&probe,&to,10,1); ipx_put16(p+44,1); memset(p+46,255,4); memset(p+50,0xff,4);
+        uint8_t p[54]; header(s,p,&probe,&to,10,1); ipx_put16(p+44,1); memset(p+46,255,4); memset(p+50,0xff,4);
         for(unsigned f=0;f<IPX_FRAMINGS;f++)emit_as(s,p,sizeof(p),f);
+    }
+    if(s->rip_pending && now>=s->rip_due && now<s->rip_deadline && s->rip_tries<IPX_RIP_TRIES) {
+        s->rip_tries++; s->rip_due=now+IPX_RIP_RETRY_MS; rip_send(s);
     }
     for(unsigned i=0;i<IPX_ENDPOINTS;i++) {
         struct ipx_endpoint *e=&s->endpoint[i];
+        if(e->used && e->type==SOCK_DGRAM && e->route_wait &&
+           (route_for(s,e->peer_route) || !s->rip_pending || now>=s->rip_deadline))e->route_wait=false;   /* writable again: send succeeds or reports ENETUNREACH */
         if(!e->used || e->type==SOCK_DGRAM)continue;
+        if(e->state==SPX_CONNECTING && e->route_wait) {
+            /* The connect request waits for the route to the peer's network. */
+            if(route_for(s,e->peer.network)) {
+                e->route_wait=false; e->last_rx=now;
+                if(spx_packet(s,e,SPX_SYS|SPX_ACK,0,NULL,0,true)) { failed(e,ENOBUFS); if(e->detached)destroy(e); }
+            } else if(now>=e->due) { failed(e,ENETUNREACH); if(e->detached)destroy(e); }
+            else if(!s->rip_pending || memcmp(s->rip_network,e->peer.network,4)) (void)route_request(s,e->peer.network);
+            else if(now>=s->rip_deadline) { s->rip_pending=false; failed(e,ENETUNREACH); if(e->detached)destroy(e); }
+            continue;
+        }
         if(e->tx && now>=e->due) {
             if(e->retries++>=SPX_RETRIES) { failed(e,ETIMEDOUT); if(e->detached)destroy(e); continue; }
             uint8_t copy[590]; uint8_t *p=net_packet_data(e->tx); unsigned n=14+ipx_be16(p+16);
@@ -392,6 +481,7 @@ void ipx_link(struct ipx_stack *s,bool up)
         failed(&s->endpoint[i],ENETDOWN); if(s->endpoint[i].detached)destroy(&s->endpoint[i]);
     } }
     else { s->probed=false; s->routers=0; s->framing=ipx_frame_wire(s->frame_type);
+        memset(s->routes,0,sizeof(s->routes)); s->rip_pending=false;
         memset(&s->frames,0,sizeof(s->frames)); memset(s->scores,0,sizeof(s->scores)); }
 }
 int ipx_events(struct ipx_stack *s,unsigned i)
@@ -399,7 +489,7 @@ int ipx_events(struct ipx_stack *s,unsigned i)
     struct ipx_endpoint *e=endpoint(s,i); if(!e)return POLLNVAL;
     int events=e->count || e->eof || e->shut_read ? POLLIN : 0;
     if(e->state==SPX_LISTEN)for(unsigned j=0;j<IPX_ENDPOINTS;j++)if(s->endpoint[j].used && s->endpoint[j].parent==i+1 && s->endpoint[j].state==SPX_ESTABLISHED)events|=POLLIN;
-    if(e->type==SOCK_DGRAM || (e->connected && !e->tx && (int16_t)(e->sequence-e->allocation)<=0) || e->error || e->shut_write)events|=POLLOUT;
+    if((e->type==SOCK_DGRAM && !e->route_wait) || (e->connected && !e->tx && (int16_t)(e->sequence-e->allocation)<=0) || e->error || e->shut_write)events|=POLLOUT;
     if(e->error)events|=POLLERR|POLLHUP;
     if(e->state==SPX_DEAD || e->eof)events|=POLLIN|POLLHUP;
     return events;
@@ -450,6 +540,15 @@ int ipx_option(struct ipx_stack *s,unsigned i,bool set,int level,unsigned name,v
             needed=sizeof(struct ciuki_ipx_netnum_data); if(set)return -ENOPROTOOPT;
             if(*length<needed)return -EINVAL;
             struct ciuki_ipx_netnum_data a; memcpy(&a,value,needed);
+            if(remote_network(s,a.netnum)) {
+                /* A remote network: its router, hops and ticks; IPX_GETNETINFO asks the routers (RIP),
+                 * IPX_GETNETINFO_NORIP answers from the cache only. */
+                const struct ipx_route *route=route_for(s,a.netnum);
+                if(!route)return name==IPX_GETNETINFO ? route_request(s,a.netnum) : -ENETUNREACH;
+                uint8_t net[4]; memcpy(net,a.netnum,4); memset(&a,0,sizeof(a)); memcpy(a.netnum,net,4);
+                a.hopcount=route->hops; a.netdelay=route->ticks; memcpy(a.router,route->router,6);
+                memcpy(value,&a,needed); *length=needed; return 0;
+            }
             if(!zero(a.netnum,4) && memcmp(a.netnum,s->network,4))return -ENETUNREACH;
             memset(&a,0,sizeof(a)); memcpy(a.netnum,s->network,4); memcpy(value,&a,needed); *length=needed; return 0;
         }

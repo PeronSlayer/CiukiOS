@@ -50,7 +50,7 @@ static HRESULT WINAPI ciuki_sink_invoke(IDispatch *iface,DISPID id,REFIID iid,LC
 }
 static const IDispatchVtbl ciuki_sink_vtable={ciuki_sink_query,ciuki_sink_addref,ciuki_sink_release,
     ciuki_sink_count,ciuki_sink_type,ciuki_sink_names,ciuki_sink_invoke};
-static HRESULT ciuki_connect(IDispatch *object,BSTR prefix)
+HRESULT ciuki_connect(IDispatch *object,BSTR prefix)
 {
     if(!object||!prefix||!ciuki_active_script)return E_INVALIDARG;
     struct ciuki_sink *s=calloc(1,sizeof(*s));if(!s)return E_OUTOFMEMORY;

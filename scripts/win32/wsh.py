@@ -186,6 +186,13 @@ HRESULT ciuki_wsh_collection(BSTR *items,ULONG count,IWshCollection **out)
         if(FAILED(hr)){IShellLinkW_Release(object->link);free(object->path_link);free(object);return hr;}
     }
     init_classinfo(&IID_IWshShortcut,''')
+    # fx-gap61 G3 (AX-14): WshShell.Exec starts the process with STARTF_USESTDHANDLES, which needs
+    # bInheritHandles TRUE (Microsoft CreateProcess: the handles named by hStdInput/Output/Error are inherited only then);
+    # the pinned call passes FALSE, so the child never saw the pipes and StdOut.ReadAll found a pipe with no writer.
+    exec_call = 'CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &si, &object->info)'
+    if after.count(exec_call) != 1:
+        raise ValueError('unexpected pinned WshShell.Exec CreateProcess call')
+    after = after.replace(exec_call, exec_call.replace('FALSE', 'TRUE'))
     path.write_text(after)
     helper = ROOT / 'sdk/win32/wsh_automation.inc'
     shutil.copyfile(helper, path.with_name('ciuki_automation.inc'))
@@ -198,7 +205,8 @@ HRESULT ciuki_wsh_collection(BSTR *items,ULONG count,IWshCollection **out)
             'after': hashlib.sha256(after.encode()).hexdigest(),
             'helper_sha256': upper_dlls.sha(helper), 'collections_sha256': upper_dlls.sha(collections),
             'url_sha256': upper_dlls.sha(url), 'ini_sha256': upper_dlls.sha(ROOT / 'sdk/win32/wsh_ini.h'),
-            'functions': sorted([*bodies, 'WshShell3_ExpandEnvironmentStrings', 'WshShell3_CreateShortcut'])}
+            'functions': sorted([*bodies, 'WshShell3_ExpandEnvironmentStrings', 'WshShell3_CreateShortcut']),
+            'exec_inherits_handles': True}
 
 
 def adapt_jscript(source):
@@ -276,10 +284,221 @@ def adapt_scrrun(source):
     after = before.replace(old, old.replace('SysAllocStringLen(NULL, len);', 'SysAllocStringLen(NULL, len - 1);')
                            .replace('if (!GetFullPathNameW(path, len, object->path, NULL))',
                                     'if (GetFullPathNameW(path, len, object->path, NULL) != len - 1)'))
+    after = adapt_textstream(after)
     path.write_text(after)
     return {'before': hashlib.sha256(before.encode()).hexdigest(),
             'after': hashlib.sha256(after.encode()).hexdigest(),
-            'change': 'Folder path BSTR excludes the GetFullPathNameW terminator'}
+            'change': 'Folder path BSTR excludes the GetFullPathNameW terminator; complete TextStream and standard streams'}
+
+
+def _replace_exact(text, old, new, count=1):
+    if text.count(old) != count:
+        raise ValueError('unexpected pinned text: ' + old[:60])
+    return text.replace(old, new)
+
+
+def adapt_textstream(after):
+    """The complete FSO TextStream and the standard streams (fx-gap61 G3, AX-14).
+
+    Pinned Wine 10.0 scrrun leaves TextStream.Line/Column/AtEndOfLine/
+    WriteBlankLines/Skip/SkipLine and every method of its pipe streams but Write
+    as E_NOTIMPL, and FileSystemObject.GetStandardStream fails, so
+    WScript.StdIn/StdOut/StdErr (which the wscript host reaches through it) and
+    WshExec.StdOut.ReadLine/ReadAll/AtEndOfStream could not work.
+    Microsoft: TextStream Object members (Line and Column start at 1; Skip and
+    SkipLine; WriteBlankLines; AtEndOfLine is true when the next character is a
+    newline), GetStandardStream (0 StdIn, 1 StdOut, 2 StdErr). The console and
+    pipe streams use the OEM code page and block in ReadFile until data or the
+    end of the pipe; closing a standard stream does not close the process handle.
+    """
+    after = _replace_exact(after, '    BOOL eof;\n    WCHAR *read_buf;\n    size_t read_buf_size;\n};',
+        '    BOOL eof;\n    WCHAR *read_buf;\n    size_t read_buf_size;\n'
+        '    LONG line, column;\n    UINT codepage;\n    BOOL pipe, borrowed, has_carry;\n    BYTE carry;\n};')
+    # Code pages: files keep the ANSI code page (zero), pipes and consoles use the OEM one.
+    after = _replace_exact(after, 'len = MultiByteToWideChar(CP_ACP, 0, buf, buf_size, NULL, 0);',
+                           'len = MultiByteToWideChar(stream->codepage, 0, buf, buf_size, NULL, 0);')
+    after = _replace_exact(after, 'MultiByteToWideChar(CP_ACP, 0, buf, buf_size, new_buf + stream->read_buf_size, len);',
+                           'MultiByteToWideChar(stream->codepage, 0, buf, buf_size, new_buf + stream->read_buf_size, len);')
+    after = _replace_exact(after, 'DWORD len = WideCharToMultiByte(CP_ACP, 0, text, SysStringLen(text), NULL, 0, NULL, NULL);',
+                           'DWORD len = WideCharToMultiByte(stream->codepage, 0, text, SysStringLen(text), NULL, 0, NULL, NULL);')
+    after = _replace_exact(after, 'WideCharToMultiByte(CP_ACP, 0, text, SysStringLen(text), buffA, len, NULL, NULL);',
+                           'WideCharToMultiByte(stream->codepage, 0, text, SysStringLen(text), buffA, len, NULL, NULL);')
+    after = _replace_exact(after, '    stream->ITextStream_iface.lpVtbl = &textstreamvtbl;\n    stream->ref = 1;',
+                           '    stream->ITextStream_iface.lpVtbl = &textstreamvtbl;\n    stream->ref = 1;\n    stream->line = stream->column = 1;')
+    after = _replace_exact(after, '    stream->ITextStream_iface.lpVtbl = &pipestreamvtbl;\n    stream->ref = 1;',
+                           '    stream->ITextStream_iface.lpVtbl = &pipestreamvtbl;\n    stream->ref = 1;\n'
+                           '    stream->line = stream->column = 1; stream->pipe = TRUE; stream->codepage = GetOEMCP();')
+    # Release and Close: a borrowed (standard) handle belongs to the process.
+    after = _replace_exact(after, '        CloseHandle(stream->file);\n        free(stream);',
+                           '        if (!stream->borrowed && stream->file) CloseHandle(stream->file);\n        free(stream);')
+    after = replace_function(after, 'textstream_Close', '''    struct textstream *stream = impl_from_ITextStream(iface);
+    HRESULT hr = S_OK;
+    TRACE("%p.\\n", iface);
+    if (stream->file && !stream->borrowed && !CloseHandle(stream->file)) hr = S_FALSE;
+    stream->file = NULL;
+    return hr;''', stub=False)
+    # Line and column bookkeeping for reads and writes.
+    after = _replace_exact(after, 'static BOOL read_from_buffer(struct textstream *stream, size_t len, BSTR *ret, size_t skip)',
+        '''static void textstream_advance(struct textstream *stream, const WCHAR *text, size_t length)
+{
+    for (size_t i = 0; i < length; i++)
+    {
+        if (text[i] == '\\n') { stream->line++; stream->column = 1; }
+        else if (text[i] != '\\r') stream->column++;
+    }
+}
+
+static BOOL read_from_buffer(struct textstream *stream, size_t len, BSTR *ret, size_t skip)''')
+    after = _replace_exact(after, '    if (!(*ret = SysAllocStringLen(stream->read_buf, len))) return FALSE;\n\n    len += skip;',
+        '    if (!(*ret = SysAllocStringLen(stream->read_buf, len))) return FALSE;\n\n    textstream_advance(stream, stream->read_buf, len + skip);\n    len += skip;')
+    # Pipes: a short read is not the end; the end is a broken pipe or a zero-length read.
+    after = replace_function(after, 'read_more_data', '''    char buf[256];
+    DWORD read = 0, held = stream->has_carry ? 1 : 0;
+
+    if (stream->eof) return S_OK;
+
+    if (stream->pipe)
+    {
+        if (held) buf[0] = (char)stream->carry;
+        stream->has_carry = FALSE;
+        if (!ReadFile(stream->file, buf + held, sizeof(buf) - held, &read, NULL))
+        {
+            DWORD error = GetLastError();
+            if (error != ERROR_BROKEN_PIPE && error != ERROR_HANDLE_EOF) return create_error(error);
+            read = 0;
+        }
+        if (!read) stream->eof = TRUE;
+        read += held;
+        /* an incomplete character waits for its other byte */
+        if (!stream->eof && read)
+        {
+            if (stream->unicode ? (read & 1) : IsDBCSLeadByte(buf[read - 1]))
+            {
+                stream->carry = (BYTE)buf[read - 1]; stream->has_carry = TRUE; read--;
+            }
+        }
+        return append_read_data(stream, buf, read);
+    }
+
+    if (!ReadFile(stream->file, buf, sizeof(buf), &read, NULL))
+        return create_error(GetLastError());
+
+    stream->eof = read != sizeof(buf);
+    return append_read_data(stream, buf, read);''', stub=False, prefix='static HRESULT ')
+    after = _replace_exact(after, '    return (ret && written == len) ? S_OK : create_error(GetLastError());\n}\n\nstatic HRESULT WINAPI textstream_WriteLine',
+        '    ret = ret && written == len;\n    if (ret) { stream->line++; stream->column = 1; }\n    return ret ? S_OK : create_error(GetLastError());\n}\n\nstatic HRESULT WINAPI textstream_WriteLine')
+    # textstream_write: column/line advance after a successful write of either encoding.
+    after = _replace_exact(after, '        return (ret && written == SysStringByteLen(text)) ? S_OK : create_error(GetLastError());\n    } else {',
+        '        if (ret && written == SysStringByteLen(text)) { textstream_advance(stream, text, SysStringLen(text)); return S_OK; }\n        return create_error(GetLastError());\n    } else {')
+    after = _replace_exact(after, '        hr = (ret && written == len) ? S_OK : create_error(GetLastError());\n        free(buffA);',
+        '        hr = (ret && written == len) ? S_OK : create_error(GetLastError());\n        if (SUCCEEDED(hr)) textstream_advance(stream, text, SysStringLen(text));\n        free(buffA);')
+    # advance must be declared before textstream_write; it is (defined with read_from_buffer, earlier in the file).
+    bodies = {
+        'textstream_get_Line': 'struct textstream *This = impl_from_ITextStream(iface);\n    if (!line) return E_POINTER;\n    *line = This->line; return S_OK;',
+        'textstream_get_Column': 'struct textstream *This = impl_from_ITextStream(iface);\n    if (!column) return E_POINTER;\n    *column = This->column; return S_OK;',
+        'textstream_get_AtEndOfLine': '''    struct textstream *This = impl_from_ITextStream(iface);
+    if (!eol) return E_POINTER;
+    if (textstream_check_iomode(This, IORead)) { *eol = VARIANT_TRUE; return CTL_E_BADFILEMODE; }
+    while (!This->read_buf_size && !This->eof)
+    {
+        HRESULT hr = read_more_data(This);
+        if (FAILED(hr)) return hr;
+    }
+    *eol = (!This->read_buf_size || This->read_buf[0] == '\\r' || This->read_buf[0] == '\\n') ? VARIANT_TRUE : VARIANT_FALSE;
+    return S_OK;''',
+        'textstream_WriteBlankLines': '''    struct textstream *This = impl_from_ITextStream(iface);
+    TRACE("%p, %ld.\\n", iface, lines);
+    if (textstream_check_iomode(This, IOWrite)) return CTL_E_BADFILEMODE;
+    if (lines < 0) return E_INVALIDARG;
+    while (lines--)
+    {
+        HRESULT hr = textstream_writecrlf(This);
+        if (FAILED(hr)) return hr;
+    }
+    return S_OK;''',
+        'textstream_Skip': '''    struct textstream *This = impl_from_ITextStream(iface);
+    TRACE("%p, %ld.\\n", iface, count);
+    if (textstream_check_iomode(This, IORead)) return CTL_E_BADFILEMODE;
+    if (count < 0) return E_INVALIDARG;
+    while (count > 0)
+    {
+        BSTR dropped;
+        LONG n;
+        while (!This->read_buf_size && !This->eof)
+        {
+            HRESULT hr = read_more_data(This);
+            if (FAILED(hr)) return hr;
+        }
+        if (!This->read_buf_size) return CTL_E_ENDOFFILE;
+        n = count < (LONG)This->read_buf_size ? count : (LONG)This->read_buf_size;
+        if (!read_from_buffer(This, n, &dropped, 0)) return E_OUTOFMEMORY;
+        SysFreeString(dropped);
+        count -= n;
+    }
+    return S_OK;''',
+        'textstream_SkipLine': '''    BSTR dropped;
+    HRESULT hr;
+    TRACE("%p.\\n", iface);
+    hr = textstream_ReadLine(iface, &dropped);
+    if (SUCCEEDED(hr)) { SysFreeString(dropped); hr = S_OK; }
+    return hr;''',
+    }
+    for name, body in bodies.items():
+        after = replace_function(after, name, body)
+    # AtEndOfStream waits for data on a pipe or console.
+    after = replace_function(after, 'textstream_get_AtEndOfStream', '''    struct textstream *This = impl_from_ITextStream(iface);
+    TRACE("(%p)->(%p)\\n", This, eos);
+    if (!eos) return E_POINTER;
+    if (textstream_check_iomode(This, IORead)) { *eos = VARIANT_TRUE; return CTL_E_BADFILEMODE; }
+    while (!This->read_buf_size && !This->eof)
+    {
+        HRESULT hr = read_more_data(This);
+        if (FAILED(hr)) { *eos = VARIANT_TRUE; return hr; }
+    }
+    *eos = (This->eof && !This->read_buf_size) ? VARIANT_TRUE : VARIANT_FALSE;
+    return S_OK;''', stub=False)
+    # The pipe stream is the same stream: every method delegates.
+    delegates = {
+        'pipestream_get_Line': 'return textstream_get_Line(iface, line);',
+        'pipestream_get_Column': 'return textstream_get_Column(iface, column);',
+        'pipestream_get_AtEndOfStream': 'return textstream_get_AtEndOfStream(iface, eos);',
+        'pipestream_get_AtEndOfLine': 'return textstream_get_AtEndOfLine(iface, eol);',
+        'pipestream_Read': 'return textstream_Read(iface, len, text);',
+        'pipestream_ReadLine': 'return textstream_ReadLine(iface, text);',
+        'pipestream_ReadAll': 'return textstream_ReadAll(iface, text);',
+        'pipestream_WriteLine': 'return textstream_WriteLine(iface, text);',
+        'pipestream_WriteBlankLines': 'return textstream_WriteBlankLines(iface, lines);',
+        'pipestream_Skip': 'return textstream_Skip(iface, count);',
+        'pipestream_SkipLine': 'return textstream_SkipLine(iface);',
+    }
+    for name, body in delegates.items():
+        after = replace_function(after, name, body)
+    after = _replace_exact(after, 'static HRESULT WINAPI textstream_get_Line(',
+        'static HRESULT read_more_data(struct textstream *stream);\n\nstatic HRESULT WINAPI textstream_get_Line(')
+    after = replace_function(after, 'filesys_GetStandardStream', '''    DWORD which;
+    IOMode mode;
+    HANDLE handle;
+    struct textstream *stream;
+    HRESULT hr;
+    TRACE("%p %d %d %p\\n", iface, StandardStreamType, Unicode, ppts);
+    if (!ppts) return E_POINTER;
+    *ppts = NULL;
+    switch (StandardStreamType)
+    {
+    case StdIn: which = STD_INPUT_HANDLE; mode = ForReading; break;
+    case StdOut: which = STD_OUTPUT_HANDLE; mode = ForWriting; break;
+    case StdErr: which = STD_ERROR_HANDLE; mode = ForWriting; break;
+    default: return E_INVALIDARG;
+    }
+    handle = GetStdHandle(which);
+    if (!handle || handle == INVALID_HANDLE_VALUE) return create_error(ERROR_INVALID_HANDLE);
+    if (FAILED(hr = DoOpenPipeStream(handle, mode, ppts))) return hr;
+    stream = impl_from_ITextStream(*ppts);
+    stream->borrowed = TRUE;
+    stream->unicode = Unicode == VARIANT_TRUE;
+    if (stream->unicode) stream->codepage = CP_ACP;
+    return S_OK;''')
+    return after
 
 
 def adapt_network(source):
@@ -312,6 +531,36 @@ def adapt_network(source):
     return {'before':hashlib.sha256(before.encode()).hexdigest(),
             'after':hashlib.sha256(after.encode()).hexdigest(),'helper_sha256':upper_dlls.sha(helper),
             'functions':sorted(bodies)}
+
+
+def adapt_arguments(source):
+    """WScript.Arguments.Named, .Unnamed and .ShowUsage (WSH 5.6).
+
+    The pinned IArguments2 has Item, Count and length only. The extra members
+    are answered before the pinned type information, so the compiled type
+    library and the vtable do not change (sdk/win32/wsh_arguments.inc).
+    """
+    path = source / 'programs/wscript/arguments.c'
+    before = path.read_text()
+    marker = '#include "wscript.h"\n'
+    if before.count(marker) != 1:
+        raise ValueError('unexpected pinned arguments includes')
+    after = before.replace(marker, marker + '#include <stdlib.h>\n#include <wchar.h>\n')
+    after = after.replace('#include <wine/debug.h>', '#include <wine/debug.h>\n#include "ciuki_arguments.inc"', 1)
+    after = replace_function(after, 'Arguments2_GetIDsOfNames', '''(void)iface;(void)riid;
+    if(cNames==1){HRESULT ciuki_hr=ciuki_arguments_ids(rgszNames[0],rgDispId);if(ciuki_hr==S_OK)return S_OK;}
+    return ITypeInfo_GetIDsOfNames(arguments_ti, rgszNames, cNames, rgDispId);''', stub=False)
+    after = replace_function(after, 'Arguments2_Invoke', '''(void)riid;(void)lcid;
+    if(dispIdMember>=3&&dispIdMember<=5)return ciuki_arguments_invoke(dispIdMember,wFlags,pDispParams,pVarResult);
+    return ITypeInfo_Invoke(arguments_ti, iface, dispIdMember, wFlags, pDispParams,
+            pVarResult, pExcepInfo, puArgErr);''', stub=False)
+    path.write_text(after)
+    helper = ROOT / 'sdk/win32/wsh_arguments.inc'
+    shutil.copyfile(helper, path.with_name('ciuki_arguments.inc'))
+    return {'before': hashlib.sha256(before.encode()).hexdigest(),
+            'after': hashlib.sha256(after.encode()).hexdigest(),
+            'arguments_sha256': upper_dlls.sha(helper),
+            'functions': ['Arguments2_GetIDsOfNames', 'Arguments2_Invoke']}
 
 
 def adapt_host(source):
@@ -362,7 +611,11 @@ def adapt_host(source):
     at=after.index(marker)
     after=after[:at]+'''static HRESULT ciuki_standard_stream(LONG which,ITextStream **out)
 {
+    /* WScript.StdIn is one object: its read-ahead buffer must not be lost between calls. */
+    static ITextStream *cache[3];
     if(!out)return E_POINTER;*out=NULL;
+    if(which<0||which>2)return E_INVALIDARG;
+    if(cache[which]){*out=cache[which];ITextStream_AddRef(*out);return S_OK;}
     CLSID cls;IDispatch *fso=NULL;HRESULT hr=CLSIDFromProgID(L"Scripting.FileSystemObject",&cls);
     if(SUCCEEDED(hr))hr=CoCreateInstance(&cls,NULL,CLSCTX_INPROC_SERVER,&IID_IDispatch,(void**)&fso);
     LPOLESTR name=L"GetStandardStream";DISPID id;
@@ -374,7 +627,9 @@ def adapt_host(source):
         if(V_VT(&result)!=VT_DISPATCH || !V_DISPATCH(&result))hr=E_UNEXPECTED;
         else hr=IDispatch_QueryInterface(V_DISPATCH(&result),&IID_ITextStream,(void**)out);
     }
-    VariantClear(&result);if(fso)IDispatch_Release(fso);return hr;
+    VariantClear(&result);if(fso)IDispatch_Release(fso);
+    if(SUCCEEDED(hr)){cache[which]=*out;ITextStream_AddRef(*out);}
+    return hr;
 }
 ''' + after[at:]
     for name,which in (('Host_get_StdIn',0),('Host_get_StdOut',1),('Host_get_StdErr',2)):
@@ -388,7 +643,7 @@ def adapt_host(source):
     shutil.copyfile(events,path.with_name('ciuki_events.inc'))
     main=source/'programs/wscript/main.c'
     original=main.read_text();changed=original.replace('static IActiveScriptSite script_site',
-        'IActiveScript *ciuki_active_script;\nextern void ciuki_disconnect_all(void);\nstatic int ciuki_script_failed;\nstatic IActiveScriptSite script_site')
+        'IActiveScript *ciuki_active_script;\nextern void ciuki_disconnect_all(void);\nextern HRESULT ciuki_connect(IDispatch *,BSTR);\nstatic int ciuki_script_failed;\nstatic IActiveScriptSite script_site')
     # Declare failure state before the site callbacks.
     changed=changed.replace('static int ciuki_script_failed;\n','')
     at=changed.index('static HRESULT WINAPI ActiveScriptSite_QueryInterface(')
@@ -491,7 +746,7 @@ def adapt_host(source):
             'changes':['GetObject activation/binding','connection point events','script error status',
                        'native absolute script paths','FSO standard streams','multibyte output allocation',
                        'Settings dialog without a script, //H, //?, //D, //X and .wsh settings files',
-                       'Windows Script Files (.wsf) with //Job, cscript //U']}
+                       'Windows Script Files (.wsf) with //Job, cscript //U, <runtime> usage (/? and ShowUsage), <object events>']}
 
 
 def run(command, cwd, log):
@@ -585,6 +840,7 @@ def build(output, archive, folders):
     changes['dlls/scrrun/filesystem.c'] = adapt_scrrun(source)
     changes['dlls/wshom.ocx/network.c'] = adapt_network(source)
     changes['programs/wscript/host.c'] = adapt_host(source)
+    changes['programs/wscript/arguments.c'] = adapt_arguments(source)
     worker=ROOT/'sdk/win32/reconcile.c'
     shutil.copyfile(worker,source/'programs/regsvr32/regsvr32.c')
     makefile=source/'programs/regsvr32/Makefile.in'
@@ -667,7 +923,7 @@ def cache_key(archive, folders):
                'sdk/win32/reconcile.c','sdk/win32/ole_object_ops.inc','sdk/win32/ole_object_edit.inc',
                'sdk/win32/ole_object.c','sdk/win32/wsh_options.inc',
                'sdk/win32/twain_scan.c','sdk/win32/twain_pixels.inc','sdk/win32/twain_discovery.inc',
-               'sdk/win32/wsh_events.inc','sdk/win32/wsh_url.inc','sdk/win32/wsh_settings.inc','sdk/win32/wsh_ini.h','sdk/win32/wsh_wsf.inc',
+               'sdk/win32/wsh_events.inc','sdk/win32/wsh_url.inc','sdk/win32/wsh_settings.inc','sdk/win32/wsh_ini.h','sdk/win32/wsh_wsf.inc','sdk/win32/wsh_arguments.inc',
                'apps/w32srv/wsh_defaults.inc','config/wine-pin.json')
     return {'inputs': {name:upper_dlls.sha(ROOT/name) for name in helpers},
             'archive':upper_dlls.sha(archive),

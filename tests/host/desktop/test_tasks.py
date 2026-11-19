@@ -33,7 +33,7 @@ INCLUDES = ["-I", str(ROOT / "apps/tasks"), "-I", str(ROOT / "apps/libdeskui"), 
 # 2026-10-15 (main after f2-63 + f2-64): pinned frames re-recorded on the combined tree (FreeType text in the f2-64 dialogs), reviewed against the 9a05ab9f renders.
 RENDERS = {
     "tasks-applications.xrgb": "PIN-FROM-FIRST-RUN",
-    "tasks-newtask.xrgb": "64a4d9e2a64f87f019333513a90b9ac9749c1fc227460e16ddc86d8fe87a5a42",
+    "tasks-newtask.xrgb": "f5832304db6be0f6da3e7fc519dbcaba316f6f7ecd722970ecd3d39f7c93083f",   # fx-iconaudit: Ciuki Demo and Task Manager rows show their own icons (viewed)
     "tasks-performance.xrgb": "PIN-FROM-FIRST-RUN",
     "tasks-processes.xrgb": "PIN-FROM-FIRST-RUN",
 }

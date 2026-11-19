@@ -346,8 +346,10 @@ Shell built-ins: `help`, `whoami`, `ciuki-status` (build id, installed
 identity, base image, uptime, network), `ciuki-logs [list|boot|boot1|boot2|ssh|name]`,
 `dir`, `type`, `exit`, `ciuki-update …`, `ciuki-run <program> [args]`
 (console relayed, Ctrl-C ends it), `ciuki-ps`, `ciuki-stop <pid|name>`,
-`ciuki-screenshot <file.bmp>`, `reboot` (`ciuki-reboot`), `shutdown`, and any
-`/Programs/<name>`. Only administrator accounts can log in; the kernel
+`ciuki-screenshot <file.bmp>`, `ciuki-areatest run|start|wait|report|status`
+(the area self-test of every inventory row, trial machines only; report
+`/Documents/SelfTest/AREAREPORT.TXT`, see `docs/design/area-selftest.md`),
+`reboot` (`ciuki-reboot`), `shutdown`, and any `/Programs/<name>`. Only administrator accounts can log in; the kernel
 refuses SECRET system paths and writes to SEALED ones as for that
 administrator at the console (system files change only through
 `ciuki-update`; `ciuki-logs` reads the logs through the administrator log

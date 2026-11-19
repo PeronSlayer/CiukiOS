@@ -14,10 +14,10 @@ static int entry_valid(const struct cp_dun_entry *e)
         /* Windows 98 VPN entry: host name or IP address of the PPTP server. */
         if(!r->phone[0] || r->phone[0]=='.' || r->phone[0]=='-' || (r->flags&CIUKI_DUN_DIRECT))return 0;
         for(const char *p=r->phone;*p;p++)if(!strchr("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-",*p))return 0;
-        return !(r->flags&~(15u|CIUKI_DUN_VPN)) && r->idle_seconds<=86400;
+        return !(r->flags&~(15u|CIUKI_DUN_VPN|CIUKI_DUN_COMPRESS)) && r->idle_seconds<=86400;
     }
     for(const char *p=r->phone;*p;p++)if(!strchr("0123456789*#,+WwTtPp()- ",*p))return 0;
-    return r->port<CIUKI_COM_MAX && r->baud && r->baud<=115200 && !(r->flags&~15u) && r->idle_seconds<=86400;
+    return r->port<CIUKI_COM_MAX && r->baud && r->baud<=115200 && !(r->flags&~(15u|CIUKI_DUN_COMPRESS)) && r->idle_seconds<=86400;
 }
 static void clean(struct cp_dun_entry *e)
 {

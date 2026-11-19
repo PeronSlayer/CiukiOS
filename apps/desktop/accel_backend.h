@@ -85,6 +85,21 @@ int desk_accel_idle(struct desktop *, uint64_t now, struct desk_box *slice);
  * after a blank skips the wait only while the beam is still above it. */
 void desk_accel_vblank(struct desktop *, int top);
 uint64_t desk_accel_frame_deadline(struct desktop *, uint64_t frame_begin, uint64_t frame_end, uint64_t deadline);
+/* fx-deskaccel round 6 (T23 a92b2aa0: waits=13 wait_us=131605 for 13 moves,
+ * refresh_us=0): the move copy's wait, scheduled against the beam. The
+ * refresh period and the CRTC's vertical total/sync start come from the
+ * kernel (CIUKI_ACCEL_REFRESH, once per display generation), the phase from
+ * the last retrace a wait or a flip returned at. A copy of scanout rows
+ * [top, bottom) whose front first reaches `top` after the engine wrote
+ * `lead_px` pixels (all of them for a bottom-up copy, one row for a top-down
+ * one, the lower rows plus the first band for a split banded move) starts
+ * at once when the beam allows it, otherwise when the beam has left the
+ * rows (never a whole refresh); the kernel's retrace wait is used only when
+ * a retrace comes first anyway, or to re-anchor an old phase. Without the
+ * timing: desk_accel_vblank, as before. desk_accel_spin_hook (host tests)
+ * replaces the wait on the clock. */
+void desk_accel_copy_wait(struct desktop *, int top, int bottom, uint64_t lead_px);
+extern void (*desk_accel_spin_hook)(struct desktop *, uint64_t until);
 /* Banded downward move (fx-deskaccel round 2, lead decision 2026-11-19).
  * EXA copies a downward overlap bottom-up (exaCopyNtoN: ydir<0), so the copy
  * front runs against the beam and a tall window tears. Instead the region is
@@ -103,6 +118,7 @@ uint64_t desk_accel_frame_deadline(struct desktop *, uint64_t frame_begin, uint6
  * rows in video memory (none offered or all taken), too many steps; the
  * caller then copies as before. */
 #define DESK_ACCEL_BAND_ROWS 32u
+#define DESK_ACCEL_SINGLE_WAIT_NS 2000000ull   /* round 6: a whole-copy start this near beats the bands */
 #define DESK_ACCEL_BAND_STEPS 512
 struct ciuki_rect;
 int desk_accel_band_plan(struct desktop *, const struct desk_box *boxes, int n, const struct ciuki_rect *copy,
@@ -120,10 +136,11 @@ extern int desk_accel_band_disabled;   /* host tests: 1 = the plain bottom-up co
  *   free or removable rows, want 2 also in place of the wallpaper; want 0
  *   releases it), UINT32_MAX when video memory does not hold it: the
  *   banded copy is used then.
- * desk_accel_flip_wanted: flip a move of a `width`-pixel window? 2: yes,
+ * desk_accel_flip_wanted: flip a move of a `width` x `height` window? 2: yes,
  *   forced by desk_accel_flip_mode (1 always, -1 never) or because the
  *   measured engine time of one such row is within 10 % of a scan line;
- *   1: the rate is not known yet (flip only if page 1 fits as it is, the
+ *   1: the rate is not known yet, or (round 6) the window is at least three
+ *   quarters of the screen tall (flip only if page 1 fits as it is, the
  *   frame times the engine); 0: no.
  * desk_accel_engine_rate: one timed engine copy of `px` pixels.
  * desk_accel_flip: show the page at `row`; `sync_px` the pixels the frame
@@ -131,7 +148,7 @@ extern int desk_accel_band_disabled;   /* host tests: 1 = the plain bottom-up co
 #define DESK_ACCEL_PAGE_ALIGN 32u
 #define DESK_ACCEL_CALIBRATE_ROWS 64u   /* one timed copy before the first move decision */
 uint32_t desk_accel_page(struct desktop *, int want);
-int desk_accel_flip_wanted(struct desktop *, int width);
+int desk_accel_flip_wanted(struct desktop *, int width, int height);
 void desk_accel_engine_rate(struct desktop *, uint64_t ns, uint64_t px);
 int desk_accel_flip(struct desktop *, uint32_t row, uint64_t sync_px);
 /* 1 when the kernel and driver offer CIUKI_ACCEL_FLIP: learned once per
@@ -154,6 +171,12 @@ struct desk_accel_stats {
     uint64_t band_moves, band_steps, band_nofit;   /* banded downward moves */
     uint64_t flips, flip_wait_us, flip_sync_px, flip_errors, page_nofit, page_wallpaper, calibrations;   /* page flipping */
     unsigned stale_boxes;
+    /* fx-deskaccel round 6 (last: the layout before it is unchanged): move
+     * copies scheduled against the beam: started without any wait, the
+     * user-space waits on the clock (ns), retrace waits taken only to
+     * re-anchor the phase, downward moves copied whole because the beam
+     * allowed it, banded moves whose lower rows were copied whole first. */
+    uint64_t beam_now, beam_spin_ns, anchor_waits, beam_single, band_split;
 };
 void desk_accel_stats(const struct desktop *, struct desk_accel_stats *);
 /* One "[desktop] deskaccel" trial record with the counters since the last

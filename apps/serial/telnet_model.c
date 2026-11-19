@@ -17,7 +17,11 @@
 
 enum { IAC = 255, DONT = 254, DO = 253, WONT = 252, WILL = 251, SB = 250, SE = 240, O_ECHO = 1, O_SGA = 3, O_TTYPE = 24, O_NAWS = 31 };
 void telnet_prefs_default(struct telnet_prefs *p)
-{ memset(p, 0, sizeof(*p)); p->blink = 1; p->vt100_arrows = 1; p->buffer = 25; p->emulation = SCREEN_VT100; }
+{
+    memset(p, 0, sizeof(*p)); p->blink = 1; p->vt100_arrows = 1; p->buffer = 25; p->emulation = SCREEN_VT100;
+    /* Windows 98 Telnet: black text on a white window in the default fixed face. */
+    p->font_points = TELNET_FONT_DEFAULT_POINTS; p->text_color = 0x000000u; p->background = 0xffffffu;
+}
 void telnet_init(struct telnet_session *s)
 {
     memset(s, 0, sizeof(*s)); s->fd = -1; telnet_prefs_default(&s->prefs); strcpy(s->term_type, "vt100");
@@ -44,6 +48,11 @@ int telnet_prefs_load(struct telnet_prefs *p, const char *path)
         else if (!strcmp(line, "block")) p->block_cursor = v != 0; else if (!strcmp(line, "arrows")) p->vt100_arrows = v != 0;
         else if (!strcmp(line, "buffer")) p->buffer = v < 25 ? 25 : v > 399 ? 399 : v;
         else if (!strcmp(line, "emulation")) p->emulation = v == SCREEN_VT52 ? SCREEN_VT52 : SCREEN_VT100;
+        else if (!strcmp(line, "font")) { if (strlen(eq) < sizeof(p->font)) strcpy(p->font, eq); }
+        else if (!strcmp(line, "font_points")) p->font_points = v >= TELNET_FONT_MIN_POINTS && v <= TELNET_FONT_MAX_POINTS ? (unsigned)v : TELNET_FONT_DEFAULT_POINTS;
+        else if (!strcmp(line, "font_style")) p->font_style = v >= 0 && v <= 3 ? (unsigned)v : 0;
+        else if (!strcmp(line, "text_color")) p->text_color = (uint32_t)strtoul(eq, NULL, 16) & 0xffffffu;
+        else if (!strcmp(line, "background")) p->background = (uint32_t)strtoul(eq, NULL, 16) & 0xffffffu;
         else if (!strcmp(line, "recent") && recent < TELNET_RECENT && strlen(eq) < sizeof(p->recent[0])) {
             char host[128], type[16]; unsigned port;
             if (!telnet_parse_recent(eq, host, sizeof(host), &port, type, sizeof(type))) strcpy(p->recent[recent++], eq);
@@ -59,6 +68,8 @@ int telnet_prefs_save(const struct telnet_prefs *p, const char *path)
     FILE *f = fopen(tmp, "w"); if (!f) return -errno;
     int e = fprintf(f, "%slocal_echo=%d\nblink=%d\nblock=%d\narrows=%d\nbuffer=%d\nemulation=%d\n", PREFS_HEADER, p->local_echo, p->blink,
                     p->block_cursor, p->vt100_arrows, p->buffer, p->emulation) < 0 ? -EIO : 0;
+    if (!e && fprintf(f, "font=%s\nfont_points=%u\nfont_style=%u\ntext_color=%06x\nbackground=%06x\n", p->font, p->font_points, p->font_style,
+                      (unsigned)p->text_color, (unsigned)p->background) < 0) e = -EIO;
     for (int i = 0; !e && i < TELNET_RECENT; i++) if (p->recent[i][0] && fprintf(f, "recent=%s\n", p->recent[i]) < 0) e = -EIO;
     if (!e && fflush(f)) e = -errno;
     if (!e && fsync(fileno(f))) e = -errno;

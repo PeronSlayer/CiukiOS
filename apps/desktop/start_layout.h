@@ -1,0 +1,102 @@
+/* SPDX-License-Identifier: MIT
+ * fx-iconaudit: the default All Users Start Menu\Programs layout (Windows 98:
+ * Accessories > Communications, Entertainment, System Tools; Developer for
+ * developer and demo programs) and the one-time move of a profile seeded with
+ * the G20 layout. Used by the shortcut worker (customize_runtime.inc) and the
+ * host frame test (tests/host/desktop/iconaudit_menu_test.c). Internal. */
+#ifndef CIUKI_START_LAYOUT_H
+#define CIUKI_START_LAYOUT_H
+#include "customize_io.h"
+#include "catalog.h"
+#include "desktop.h"
+#include "shell.h"
+#include <sys/stat.h>
+#include <unistd.h>
+/* fx-iconaudit: where the G20 seed (before the Windows 98 layout) put a
+ * program's shortcut: by its built-in category; Sound Recorder and Network
+ * Neighborhood and Sharing had no programs[] row and went to Developer. */
+static inline const char *sh_layout_old_group(const char *name)
+{
+    if (!strcmp(name,"recorder") || !strcmp(name,"netshare")) return "Developer"; /* l10n-ignore: folder path */
+    const char *category=desk_program_category(name);
+    if (!strcmp(category,"hidden")) return NULL;
+    return !strcmp(category,"accessories") ? "Accessories" : !strcmp(category,"system-tools") ? "Accessories/System Tools" : /* l10n-ignore */
+           !strcmp(category,"developer") ? "Developer" : !strcmp(category,"games") ? "Games/Classic Games" : ""; /* l10n-ignore */
+}
+static inline int sh_layout_path(char *out,const char *programs,const char *group,const char *label)
+{
+    char folder[CFG_PATH_MAX],name[72];
+    snprintf(name,sizeof(name),"%s.lnk",label);
+    return sh_join(folder,sizeof(folder),programs,group) || sh_join(out,CFG_PATH_MAX,folder,name) ? -ENAMETOOLONG : 0;
+}
+static inline int sh_layout_add(const char *programs,const char *group,const char *target,const char *label,const char *args)
+{
+    char folder[CFG_PATH_MAX];
+    if (sh_join(folder,sizeof(folder),programs,group)) return -ENAMETOOLONG;
+    int r=sh_shortcut_add(folder,target,label,args);
+    return r==-EEXIST ? 0 : r;
+}
+/* fx-iconaudit: a profile seeded with the old layout gets the Windows 98 one
+ * once. Only the shortcuts the seed itself wrote move, by their seeded name
+ * and folder; a name already taken at the destination stays where it is,
+ * and a seeded shortcut of a program that no longer has one (Control Panel,
+ * Printers, Task Manager, CiukiOS Help: Settings and Start) is removed only
+ * when it still points at that program. User shortcuts are never touched. */
+static inline int sh_layout_migrate(const char *programs,const struct desk_program *list,unsigned count)
+{
+    char from[CFG_PATH_MAX],to[CFG_PATH_MAX];struct stat st;
+    struct desk_launch_record *r=calloc(1,sizeof(*r));
+    if (!r) return -ENOMEM;
+    int error=0;
+    for (unsigned k=0;k<count+1 && !error;k++) {
+        const char *name=k<count ? list[k].name : "cdplayer";
+        const char *old=k<count ? sh_layout_old_group(name) : "Accessories", *group=desk_program_start_group(name); /* l10n-ignore */
+        if (!old || (group && !strcmp(old,group))) continue;
+        if (sh_layout_path(from,programs,old,desk_program_menu_label(name)) || stat(from,&st)) continue;
+        if (!group) {
+            memset(r,0,sizeof(*r));
+            if (k<count && !sh_shortcut_read(from,r) && !strcmp(r->target,list[k].path) && unlink(from)) error=-errno;
+            continue;
+        }
+        if (sh_layout_path(to,programs,group,desk_program_menu_label(name)) || !stat(to,&st)) continue;
+        char folder[CFG_PATH_MAX];
+        if (sh_join(folder,sizeof(folder),programs,group) || (error=sh_mkdirs(folder))) break;
+        if (rename(from,to)) error=-errno;
+    }
+    free(r);
+    /* Programs added to the layout since the first seed (Phone Dialer). */
+    for (unsigned k=0;k<desk_program_win32_count() && !error;k++) {
+        const char *label,*group,*target=desk_program_win32(k,&label,&group);
+        if (group && strcmp(target,"C:\\WINDOWS\\CDPLAYER.EXE")) error=sh_layout_add(programs,group,target,label,NULL);
+    }
+    return error;
+}
+/* fx-iconaudit: the first seed of the All Users Programs folder in the Windows 98
+ * layout (programs[] group; Windows 98 Resource Kit: Programs > Accessories >
+ * Communications, Entertainment, System Tools), for the installed programs. */
+static inline int sh_layout_seed(const char *programs,const struct desk_program *list,unsigned count)
+{
+    char group_path[CFG_PATH_MAX];
+    int error=sh_mkdirs(programs);
+    for (unsigned k=0;k<count && !error;k++) {
+        const char *group=desk_program_start_group(list[k].name);
+        if (!group) continue;   /* Settings, Start or Run only (U6-4: no default sectest shortcut) */
+        error=sh_layout_add(programs,group,list[k].path,desk_program_menu_label(list[k].name),NULL);
+    }
+    /* The bundled Windows programs: CD Player (Entertainment), Phone Dialer (Communications). */
+    for (unsigned k=0;k<desk_program_win32_count() && !error;k++) {
+        const char *label,*group,*target=desk_program_win32(k,&label,&group);
+        if (group) error=sh_layout_add(programs,group,target,label,NULL);
+    }
+    if (!error && sh_join(group_path,sizeof(group_path),programs,"Games")) error=-ENAMETOOLONG;
+    if (!error) error=sh_mkdirs(group_path);
+    for (unsigned k=0;k<DESK_GAME_COUNT && !error;k++) {
+        char args[512];snprintf(args,sizeof(args),"\"--name=%s\" \"%s\"",desk_games[k].title,desk_games[k].command); /* l10n-ignore */
+        int r=sh_shortcut_add(group_path,"/Programs/dosbox",desk_games[k].label,args);
+        if (r && r!=-EEXIST) error=r;
+    }
+    if (!error && sh_join(group_path,sizeof(group_path),programs,"StartUp")) error=-ENAMETOOLONG;
+    if (!error) error=sh_mkdirs(group_path);
+    return error;
+}
+#endif

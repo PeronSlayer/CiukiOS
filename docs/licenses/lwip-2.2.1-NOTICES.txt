@@ -846,7 +846,7 @@ src/netif/ethernet.c
  */
 
 
-=== netif/ppp/vj.c (Dial-Up PPP enabled) ===
+=== src/netif/ppp/vj.c (Dial-Up PPP enabled) ===
 /*
  * Routines to compress and uncompess tcp packets (for transmission
  * over low speed serial lines.

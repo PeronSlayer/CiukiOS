@@ -147,9 +147,12 @@ static void g19_cases(void)
     g19_context(network,"Open"); assert(!strcmp(program,"netshare"));   /* fx-bc-nw2 */
     /* Hide and show from the actual background menu, with a persisted flag. */
     for (unsigned visible=0;visible<2;visible++) {
+        /* fx-area-shell: background menu > Arrange Icons > Show Desktop Icons. */
         desk_menu_open(&d,SH_MENU_DESKTOP,500,200); int row=-1;
-        for (int i=0;i<d.sh.menus[0].count;i++) if (d.sh.menus[0].items[i].action==SH_ACT_ICONS_SHOW) row=i;
-        assert(row>=0); d.sh.menus[0].hot=row; key(DU_KEY_ENTER); assert(d.sh.cfg.desktop_icons==(int)visible); cache_equivalent();
+        for (int i=0;i<d.sh.menus[0].count;i++) if (d.sh.menus[0].items[i].action==SH_ACT_SUBMENU && d.sh.menus[0].items[i].arg==SH_MENU_ARRANGE) row=i;
+        assert(row>=0); d.sh.menus[0].hot=row; key(DU_KEY_ENTER); assert(d.sh.levels==2 && d.sh.menus[1].kind==SH_MENU_ARRANGE); row=-1;
+        for (int i=0;i<d.sh.menus[1].count;i++) if (d.sh.menus[1].items[i].action==SH_ACT_ICONS_SHOW) row=i;
+        assert(row>=0); d.sh.menus[1].hot=row; key(DU_KEY_ENTER); assert(d.sh.cfg.desktop_icons==(int)visible); cache_equivalent();
     }
     /* Link drops create references and leave source bytes unchanged. */
     char *paths[]={DESK_FOLDER "/g19.txt"};

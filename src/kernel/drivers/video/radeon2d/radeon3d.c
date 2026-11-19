@@ -11,6 +11,7 @@
 #include <ciuki/display_driver.h>
 #include "radeon3d.h"
 #include "radeon3d_regs.h"
+#include "mesa_owner.h"
 /* fx-trust-hw: off by default (diagnostics only), as savage3d_precision_gate. */
 bool radeon3d_precision_gate;
 
@@ -773,10 +774,14 @@ const struct render3d_backend *radeon3d_backend(void)
         .depth_formats=CIUKI_R3D_D16,.color_formats=CIUKI_R3D_ARGB8888,
         .texture_formats=63,.depth_functions=255,.alpha_functions=255,
         .blend_factors=15,.combine_modes=15,.filters=31,.max_pixel_work=4096};
-    static const struct render3d_backend backend={.features=RADEON3D_FEATURES,.qualified=qualified,
+    /* fx-gap61: the complete Mesa R100/R200 drivers reach this owner through
+     * the shared DRM dispatcher and the Linux v4.4 DRI1 radeon port. */
+    extern const struct drm_driver radeon_mesa_drm_driver __attribute__((weak));
+    static const struct render3d_backend backend={.drm=&radeon_mesa_drm_driver,.features=RADEON3D_FEATURES,.qualified=qualified,
         .layout=layout,.validate=validate,.enter=enter,.leave=leave,.execute=execute,
         .idle=idle,.quarantine=quarantine,.attach=radeon3d_owner_attach,.max_size=64,.detach=detach,
         .texture_pool_bytes=texture_pool_bytes,.capabilities=&capabilities,.query_caps=query_caps,
+        .prepare=radeon_mesa_owner_prepare,.reserve=radeon_mesa_owner_reserve,.unreserve=radeon_mesa_owner_unreserve,
         .resident_bytes=(sizeof(struct radeon3d_device)+4095u)&~4095u};
     return &backend;
 }

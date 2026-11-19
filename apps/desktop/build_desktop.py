@@ -64,10 +64,13 @@ ACCESSORIES = {
     "mail": ["../mail/mail_main.c", "../mail/mail_view.c", "../mail/mime.c", "../mail/store.c", "../mail/conn.c", "../mail/secure.c", "../mail/session.c", "../mail/imap.c",
              "../mail/wab.c", "../mail/groups.c", "../mail/ldap.c", "../files/people.c", "../../sdk/netsurf/port/tls.c"],
     # fx-bc-net7 (NW-10): Telnet on the VT100/VT52 screen of the Serial Terminal.
-    "telnet": ["../serial/telnet_main.c", "../serial/telnet_view.c", "../serial/telnet_model.c", "../serial/screen.c"],
+    # fx-gap61 (NW-10): + the fixed-pitch terminal face (Preferences > Fonts...).
+    "telnet": ["../serial/telnet_main.c", "../serial/telnet_view.c", "../serial/telnet_model.c", "../serial/screen.c", "../serial/telnet_font.c"],
     # fx-bc-ux1: Welcome to CiukiOS (BT-14) and the CiukiOS Update centre (SY-14).
     "welcome": ["welcome_main.c", "welcome_view.c"],
     "update": ["update_gui.c", "update_view.c", "update_centre.c"],
+    # fx-area-selftest: the trial self-test driver, started by the desktop for an SSH request (docs/design/area-selftest.md).
+    "areatest": ["../areatest/areatest_main.c", "../areatest/model.c"],
 }
 # G30 system tools (apps/systools): Start > Programs > Accessories > System Tools.
 SYSTOOLS = ("diskmgmt", "resmeter", "schedtask", "sysinfo", "sysmon")
@@ -94,12 +97,13 @@ def inputs():
     files = [p for directory in (ROOT / "apps/desktop", ROOT / "apps/demo", ROOT / "apps/gfxdemo", ROOT / "apps/dosbox", ROOT / "apps/libdeskui",
                                  ROOT / "apps/files", ROOT / "apps/netshare", ROOT / "apps/tasks", ROOT / "apps/ciuknote", ROOT / "apps/control",
                                  ROOT / "apps/ciukide", ROOT / "apps/wordpad", ROOT / "apps/regedit", ROOT / "apps/hwreport", ROOT / "apps/systools", ROOT / "apps/accessories", ROOT / "apps/paint",
-                                 ROOT / "apps/music", ROOT / "apps/mplayer", ROOT / "apps/terminal", ROOT / "apps/printers", ROOT / "apps/libprint", ROOT / "apps/games", ROOT / "apps/serial", ROOT / "apps/mail", ROOT / "apps/sysrecovery", ROOT / "apps/logon", ROOT / "apps/update", ROOT / "third_party/minimp3", ROOT / "third_party/stb", ROOT / "assets/fonts/native")
+                                 ROOT / "apps/music", ROOT / "apps/mplayer", ROOT / "apps/terminal", ROOT / "apps/printers", ROOT / "apps/libprint", ROOT / "apps/games", ROOT / "apps/serial", ROOT / "apps/mail", ROOT / "apps/sysrecovery", ROOT / "apps/logon", ROOT / "apps/update", ROOT / "apps/areatest", ROOT / "third_party/minimp3", ROOT / "third_party/stb", ROOT / "assets/fonts/native")
              for p in directory.rglob("*") if p.is_file() and "__pycache__" not in p.parts]
     files.extend(p for p in (ROOT / "assets/emoji").iterdir() if p.is_file())
     files.append(ROOT / "scripts/build_emoji.py")
     files.append(ROOT / "third_party/xorg-server-headers/ciuki/exa_offscreen.inc")  # fx-deskaccel: accel_backend.c
-    files.extend(ROOT / p for p in ("src/shared/native_locations.h", "src/shared/native_machine_locations.inc"))
+    files.extend(ROOT / p for p in ("src/shared/native_locations.h", "src/shared/native_machine_locations.inc",
+                                    "src/shared/unicode_upper.inc"))  # fx-gap61: the SMB client's NTLMv2 account uppercasing
     files.append(ROOT / "src/kernel/fs/native_namespace.inc")  # real-mode DOS view projection
     files.extend(ROOT / name for name in ("scripts/build_sounds.py", "assets/sounds/LICENSE.txt",
                  "assets/sounds/CREDITS.TXT", "assets/sounds/kenney-interface/UPSTREAM.json",
@@ -247,7 +251,7 @@ def build():
     env["TMPDIR"] = str(temp)
     start = time.monotonic()
     sources = {"shell-launch": ["win32_launcher.c", "win32_launch.c", "protocol.c"],
-               "desktop": ["clipboard.c", "v3_fixture.c", "w32_fixture_gate.c", "installer_fixture.c", "installer_registry.c", "installer_title.c", "win32_presenter.c", "win32_crash.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "desktop.c", "selftest_frames.c", "client.c", "gl_present.c", "protocol.c", "input.c", "compositor.c", "accel_backend.c", "theme.c", "assets.c", *SHELL,
+               "desktop": ["clipboard.c", "v3_fixture.c", "w32_fixture_gate.c", "installer_fixture.c", "installer_registry.c", "installer_title.c", "win32_presenter.c", "win32_crash.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "desktop.c", "selftest_frames.c", "areatest_desk.c", "../areatest/model.c", "client.c", "gl_present.c", "protocol.c", "input.c", "compositor.c", "accel_backend.c", "theme.c", "assets.c", *SHELL,
                            "../libdeskui/icons.c", "../libdeskui/icon_map.c", "recovery.c", "recovery_view.c", "../sysrecovery/regcheck.c", "../sysrecovery/scanreport.c",
                            # sec-user-03: LOGON session binding and the private LOGON client
                            "logon_session.c", "../logon/logon_proto.c", "../logon/client_ciuki.c",
@@ -296,7 +300,7 @@ def build():
     sources["ciuki-update"] = ["../update/update_main.c"]   # fx-ota: CiukiOS Update command (console only)
     # sec-user-04: the Control Panel links accounts_client.c and the LOGON CSC1 client (User Accounts).
     sources["ciuknote"] += ["../ciuknote/fonts.c", "../control/fonts_service.c"]
-    sources["control"] = ["../files/model.c", "users.c", "users_io.c", "startup.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "autoplay_registry.c", "../control/main.c", "../control/decoder.c", "../control/programs.c", "../control/components.c", "../control/app.c", "../control/accounts_client.c", "../logon/logon_proto.c", "../logon/client_ciuki.c", "../systools/devctl.c", "../systools/profiles.c", "../control/driver_pack_ui.c", "../control/driver_pack.c", "../control/driver_pack_io.c", "../../src/kernel/ndis/package.c", "../../src/kernel/lib/sha256.c", "../control/display.c", "../control/fonts.c", "../control/fonts_service.c", "sounds.c", "sound_storage.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "image.c"]
+    sources["control"] = ["../files/model.c", "users.c", "users_io.c", "startup.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "autoplay_registry.c", "../control/main.c", "../control/decoder.c", "../control/programs.c", "../control/default_programs.c", "../control/components.c", "../control/app.c", "../control/accounts_client.c", "../logon/logon_proto.c", "../logon/client_ciuki.c", "../systools/devctl.c", "../systools/profiles.c", "../control/driver_pack_ui.c", "../control/driver_pack.c", "../control/driver_pack_io.c", "../../src/kernel/ndis/package.c", "../../src/kernel/lib/sha256.c", "../control/display.c", "../control/fonts.c", "../control/fonts_service.c", "sounds.c", "sound_storage.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "image.c"]
     sources["regedit"] = ["../regedit/main.c", "../regedit/app.c", "../accessories/acc.c"]
     sources["control"].append("../control/provider.c")
     sources["control"].append("../control/dialup.c")
@@ -321,7 +325,7 @@ def build():
     for name, files in ACCESSORIES.items():
         sources[name] = [f"../accessories/{p}" for p in (*files, "acc.c")]
     sources["control"] += ["../control/printing.c"]
-    for name in ("ciuknote", "paint", "viewer", "wordpad", "control", "help"):
+    for name in ("ciuknote", "paint", "viewer", "wordpad", "control", "help", "sysinfo"):
         sources[name] += ["../libprint/print.c", "../libprint/render.c", "../libprint/dialog.c"]
     mail_flags, mail_libs = mail_tls(temp / "mail-tls")
     for name, files in sources.items():
@@ -335,7 +339,7 @@ def build():
                           *(str(ROOT / "apps/desktop" / p) for p in files), *(mail_libs if name == "mail" else []),
                           *([str(library)] if name in ("desktop", "dosbox", "files", "tasks", "ciuknote", "ciukide", "control", "terminal", "regedit", "gfxdemo", "hwreport", "printers", "printspool", "netshare", *SYSTOOLS, *ACCESSORIES) else []),
                           *( ["-I", str(ROOT / "build/apps/lua/lua-5.4.8/src"), str(ROOT / "build/apps/lua/liblua.a")] if name == "terminal" else []),
-                          *( ["-ldisk"] if name in ("terminal", "diskmgmt") else []), *( ["-lm"] if name in (*ACCESSORIES,"desktop") else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "msconfig", "sectest", "ciuknote", "files", "welcome", "serial", "printers") else []), "-o", str(OUT / name)]
+                          *( ["-ldisk"] if name in ("terminal", "diskmgmt") else []), *( ["-lm"] if name in (*ACCESSORIES,"desktop") else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote", "telnet") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "msconfig", "sectest", "ciuknote", "files", "welcome", "serial", "printers") else []), "-o", str(OUT / name)]
         subprocess.run(commands[name], check=True, cwd=ROOT, env=env)
         evidence[name] = lua.checker().inspect(OUT / name)
     # Toolkit/compositor remain integer-only; TinyGL's scene uses the SDK x87 ABI.

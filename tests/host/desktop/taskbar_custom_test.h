@@ -243,9 +243,11 @@ __attribute__((noinline)) static void g20_user_programs(void)
     }
     desk_menu_open(&d,SH_MENU_PROGRAMS,100,60);
     struct sh_menu *m=&d.sh.menus[0];
-    assert(g20_menu_index(m,"Accessories")==0 && g20_menu_index(m,"Games")==1 &&
-           g20_menu_index(m,"Quake 3 Arena Demo")==2 && g20_menu_index(m,"Zeta")==3 && m->count==4);
-    assert(m->items[2].action==SH_ACT_SUBMENU);
+    /* fx-iconaudit: a merged group goes before the shortcuts (Windows 98 order); here the
+     * All Users entries are shortcuts, so the user's Quake group leads. */
+    assert(g20_menu_index(m,"Quake 3 Arena Demo")==0 && g20_menu_index(m,"Accessories")==1 &&
+           g20_menu_index(m,"Games")==2 && g20_menu_index(m,"Zeta")==3 && m->count==4);
+    assert(m->items[0].action==SH_ACT_SUBMENU);
     g20_menu_click("Quake 3 Arena Demo");g20_menu_click("quake3");
     assert(!strcmp(d.sh.custom_open,s->entries[4].path));d.sh.custom_open[0]=0;
     desk_menu_close(&d);free(d.sh.custom);d.sh.custom=NULL;clean();
@@ -272,16 +274,19 @@ static void g20_merged_programs(void)
     assert(g20_menu_index(m,"Same")==-1&&g20_menu_index(m,"sAME")>=0);
     g20_menu_click("sAME");assert(!strcmp(d.sh.custom_open,"/fixture/7.lnk"));
     desk_menu_close(&d);
-    /* Overflow across both roots opens both physical folders. */
-    s->count=SH_FOLDER_ITEMS+4;s->folders_count=SH_ROOTS;
+    /* Overflow across both roots opens both physical folders. fx-iconaudit: only beyond the
+     * scrolling menu's capacity (SH_MENU_FOLDER_ITEMS); an ordinary folder never shows it. */
+    s->count=SH_MENU_FOLDER_ITEMS+4;s->folders_count=SH_ROOTS;
     for(unsigned k=0;k<s->count;k++) {
         s->entries[k]=(struct sh_folder_item){.folder=-1,.parent=k%2 ? SH_ROOT_PROGRAMS : SH_ROOT_USER_PROGRAMS};
         snprintf(s->entries[k].label,64,"Entry %02u",k);
         snprintf(s->entries[k].path,CFG_PATH_MAX,"/fixture/%u.lnk",k);
     }
     desk_menu_open(&d,SH_MENU_PROGRAMS,100,60);m=d.sh.menus;
-    assert(m->count==SH_FOLDER_ITEMS+1&&g20_menu_index(m,"More... Open Folder")>=0);
-    unsigned before=launch_count;g20_menu_click("More... Open Folder");
+    assert(m->count==SH_MENU_FOLDER_ITEMS+1&&g20_menu_index(m,"More... Open Folder")>=0&&m->scroll_max>0);
+    /* The overflow row is the last one of the scrolled menu: End reaches it, Enter opens it. */
+    unsigned before=launch_count;desk_shell_key(&d,DU_KEY_END,1);desk_shell_key(&d,DU_KEY_END,0);
+    assert(m->hot==m->count-1);desk_shell_key(&d,DU_KEY_ENTER,1);desk_shell_key(&d,DU_KEY_ENTER,0);
     assert(launch_count==before+2);
     assert(!strcmp(last_launch_args[before%2],SH_PROGRAMS_FOLDER));
     assert(!strcmp(last_launch_args[(before+1)%2],"/Personal/Programs"));

@@ -392,9 +392,13 @@ static void internet_build(struct cp_app *a)
         add(a,DU_BUTTON,I_LAN,256,270,220,24,_("LAN &Settings..."));
         break;
     case 4:
-        add(a,DU_LABEL,1740,24,100,508,18,_("Web browser: NetSurf"));
-        add(a,DU_BUTTON,I_DEFAULT,24,138,220,26,_("Make NetSurf the default"))->disabled=!a->host.internet_default;
-        add(a,DU_LABEL,1741,24,186,508,18,a->host.internet_default?_("Web and HTML file associations are shared with Files."):_("Default program settings are not available."));
+        /* cpaudit: the default browser, e-mail program and music player are
+         * chosen in Default Programs, whose worker writes the associations
+         * (this button used to write about twenty registry values on the UI
+         * thread). */
+        add(a,DU_LABEL,1740,24,100,508,36,_("Choose the Web browser, e-mail program and music player CiukiOS uses by default."));
+        add(a,DU_BUTTON,I_DEFAULT,24,146,220,26,_("&Default Programs..."));
+        add(a,DU_LABEL,1741,24,186,508,18,_("Web and HTML file associations are shared with Files."));
         add(a,DU_BUTTON,I_PROGRAMS,24,222,220,26,_("File Types / Open With..."))->disabled=!a->host.internet_programs;
         break;
     case 5:
@@ -461,7 +465,9 @@ static int internet_event(struct cp_app *a,const struct du_event *e)
         else text(a,C_STATUS,_("Browsing history cleared in all windows."));return 1;
     }
     if(e->id==I_DEFAULT) {
-        text(a,C_STATUS,a->host.internet_default && !a->host.internet_default(a->host.ctx)?_("NetSurf is the default browser."):_("Default browser could not be changed."));return 1;
+        if(internet_dirty(a)) text(a,C_STATUS,_("Apply or cancel your Internet changes before opening Default Programs."));
+        else cp_open(a,CP_DEFAULT_PROGRAMS);
+        return 1;
     }
     if(e->id==I_PROGRAMS) {
         text(a,C_STATUS,a->host.internet_programs && !a->host.internet_programs(a->host.ctx)?_("File Types opened in Files."):_("File Types could not be opened."));return 1;

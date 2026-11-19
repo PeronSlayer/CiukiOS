@@ -125,7 +125,8 @@ static DWORD handle_value(HANDLE h) { return (DWORD)(uintptr_t)h; }
 BOOL k32_console_active(void) { return parameters()->ConsoleHandle != 0; }
 int k32_console_handle(HANDLE h) {
   return handle_value(h) == W32C_INPUT_HANDLE ||
-         handle_value(h) == W32C_OUTPUT_HANDLE;
+         handle_value(h) == W32C_OUTPUT_HANDLE ||
+         W32C_IS_BUFFER_HANDLE(handle_value(h));
 }
 HANDLE W32API GetStdHandle(DWORD which) {
   struct w32_process_parameters *p = parameters();
@@ -703,6 +704,173 @@ BOOL W32API WriteConsoleOutputW(HANDLE h, const CHAR_INFO *c, COORD size,
 BOOL W32API WriteConsoleOutputA(HANDLE h, const CHAR_INFO *c, COORD size,
                                 COORD origin, SMALL_RECT *region) {
   return rectangle(h, c, size, origin, region, 1);
+}
+/* fx-gap61 G1: the Windows 98 console output readers, scrolling and extra
+ * screen buffers, after Wine 10.0 dlls/kernelbase/console.c (ReadConsoleOutput*,
+ * ScrollConsoleScreenBuffer*, CreateConsoleScreenBuffer,
+ * SetConsoleActiveScreenBuffer) over the session console engine. */
+#define ERROR_INVALID_ACCESS 12u
+static BOOL read_linear(HANDLE h, uint16_t *out, DWORD n, COORD at, DWORD *done,
+                        DWORD mode) {
+  if (!done)
+    return result(ERROR_INVALID_ACCESS);
+  *done = 0;
+  if (n && !out)
+    return result(87);
+  /* One reply carries at most W32R_DATA bytes; continue linearly. */
+  while (n) {
+    DWORD chunk = n < W32R_DATA / 2 ? n : W32R_DATA / 2, got = 0;
+    struct w32r_reply r = {0};
+    DWORD e = call(W32C_READOUT, handle_value(h), coord(at), mode, chunk, 0, 0, 0,
+                   out + *done, chunk * 2, &r);
+    if (e)
+      return result(e);
+    got = r.data_bytes / 2;
+    *done += got;
+    n -= got;
+    if (got < chunk)
+      break;
+    CONSOLE_SCREEN_BUFFER_INFO info;
+    if (!GetConsoleScreenBufferInfo(h, &info) || info.dwSize.X <= 0)
+      break;
+    DWORD next = (DWORD)at.Y * (DWORD)info.dwSize.X + (DWORD)at.X + got;
+    at = (COORD){(int16_t)(next % (DWORD)info.dwSize.X), (int16_t)(next / (DWORD)info.dwSize.X)};
+  }
+  return 1;
+}
+BOOL W32API ReadConsoleOutputCharacterW(HANDLE h, WCHAR *out, DWORD n, COORD at,
+                                        DWORD *done) {
+  return read_linear(h, out, n, at, done, W32C_READ_TEXT);
+}
+BOOL W32API ReadConsoleOutputAttribute(HANDLE h, uint16_t *out, DWORD n, COORD at,
+                                       DWORD *done) {
+  return read_linear(h, out, n, at, done, W32C_READ_ATTR);
+}
+BOOL W32API ReadConsoleOutputCharacterA(HANDLE h, char *out, DWORD n, COORD at,
+                                        DWORD *done) {
+  if (!done)
+    return result(ERROR_INVALID_ACCESS);
+  *done = 0;
+  WCHAR *wide = k32_alloc(n ? n * 2 : 2);
+  if (!wide)
+    return result(8);
+  DWORD read = 0;
+  BOOL ok = read_linear(h, wide, n, at, &read, W32C_READ_TEXT);
+  if (ok && read)
+    *done = (DWORD)WideCharToMultiByte(437, 0, wide, (int)read, out, (int)n, 0, 0);
+  k32_free(wide, n ? n * 2 : 2);
+  return ok;
+}
+BOOL W32API ReadConsoleOutputW(HANDLE h, CHAR_INFO *buffer, COORD size,
+                               COORD at, SMALL_RECT *region) {
+  if (!region || !buffer)
+    return result(87);
+  if (region->Left > region->Right || region->Top > region->Bottom)
+    return result(8); /* Wine: ERROR_NOT_ENOUGH_MEMORY */
+  if (size.X <= at.X || size.Y <= at.Y || at.X < 0 || at.Y < 0) {
+    region->Right = region->Left - 1;
+    region->Bottom = region->Top - 1;
+    return result(1); /* ERROR_INVALID_FUNCTION */
+  }
+  DWORD width = (DWORD)(region->Right - region->Left + 1),
+        height = (DWORD)(region->Bottom - region->Top + 1);
+  if (width > (DWORD)(size.X - at.X))
+    width = (DWORD)(size.X - at.X);
+  if (height > (DWORD)(size.Y - at.Y))
+    height = (DWORD)(size.Y - at.Y);
+  DWORD per = (W32R_DATA - sizeof(SMALL_RECT)) / (width * sizeof(CHAR_INFO));
+  if (!per)
+    return result(87);
+  DWORD cap = sizeof(SMALL_RECT) + (per < height ? per : height) * width * sizeof(CHAR_INFO);
+  uint8_t *reply = k32_alloc(cap);
+  if (!reply)
+    return result(8);
+  SMALL_RECT total = {region->Left, region->Top, -1, -1};
+  DWORD row = 0, e = 0;
+  while (row < height) {
+    DWORD rows = height - row < per ? height - row : per;
+    struct w32r_reply r = {0};
+    COORD from = {region->Left, (int16_t)(region->Top + row)};
+    e = call(W32C_READOUT, handle_value(h), coord(from), W32C_READ_CELLS,
+             width | rows << 16, 0, 0, 0, reply,
+             (DWORD)(sizeof(SMALL_RECT) + rows * width * sizeof(CHAR_INFO)), &r);
+    if (e || r.data_bytes < sizeof(SMALL_RECT))
+      break;
+    SMALL_RECT got;
+    w32_copy(&got, reply, sizeof(got));
+    DWORD gw = (DWORD)(got.Right - got.Left + 1), gh = (DWORD)(got.Bottom - got.Top + 1);
+    for (DWORD y = 0; y < gh; y++)
+      w32_copy(&buffer[(at.Y + row + y) * size.X + at.X],
+               reply + sizeof(SMALL_RECT) + y * gw * sizeof(CHAR_INFO), gw * sizeof(CHAR_INFO));
+    total.Right = got.Right;
+    total.Bottom = got.Bottom;
+    row += gh;
+    if (gh < rows)
+      break;
+  }
+  k32_free(reply, cap);
+  if (e && row == 0)
+    return result(e);
+  *region = total;
+  return 1;
+}
+BOOL W32API ReadConsoleOutputA(HANDLE h, CHAR_INFO *buffer, COORD size,
+                               COORD at, SMALL_RECT *region) {
+  BOOL ok = ReadConsoleOutputW(h, buffer, size, at, region);
+  if (ok && region->Right >= region->Left)
+    for (int y = 0; y <= region->Bottom - region->Top; y++)
+      for (int x = 0; x <= region->Right - region->Left; x++) {
+        CHAR_INFO *cell = &buffer[(at.Y + y) * size.X + at.X + x];
+        char ch = 0;
+        WCHAR wide = cell->Char.UnicodeChar;
+        WideCharToMultiByte(437, 0, &wide, 1, &ch, 1, 0, 0);
+        cell->Char.UnicodeChar = 0;
+        cell->Char.AsciiChar = ch;
+      }
+  return ok;
+}
+BOOL W32API ScrollConsoleScreenBufferW(HANDLE h, const SMALL_RECT *scroll,
+                                       const SMALL_RECT *clip, COORD origin,
+                                       const CHAR_INFO *fill) {
+  if (!scroll || !fill)
+    return result(87);
+  struct w32c_scroll v = {*scroll, clip ? *clip : (SMALL_RECT){0, 0, 0x7fff, 0x7fff},
+                          origin, *fill};
+  struct w32r_reply r = {0};
+  return result(call(W32C_SCROLL, handle_value(h), 0, 0, 0, 0, &v, sizeof(v), 0, 0, &r));
+}
+BOOL W32API ScrollConsoleScreenBufferA(HANDLE h, const SMALL_RECT *scroll,
+                                       const SMALL_RECT *clip, COORD origin,
+                                       const CHAR_INFO *fill) {
+  if (!fill)
+    return result(87);
+  CHAR_INFO wide = {.Attributes = fill->Attributes};
+  char ch = fill->Char.AsciiChar;
+  MultiByteToWideChar(437, 0, &ch, 1, &wide.Char.UnicodeChar, 1);
+  return ScrollConsoleScreenBufferW(h, scroll, clip, origin, &wide);
+}
+#define CONSOLE_TEXTMODE_BUFFER 1u
+HANDLE W32API CreateConsoleScreenBuffer(DWORD access, DWORD share,
+                                        const SECURITY_ATTRIBUTES *sa, DWORD flags,
+                                        void *data) {
+  (void)access;
+  (void)share;
+  (void)sa;
+  if (flags != CONSOLE_TEXTMODE_BUFFER || data) {
+    SetLastError(87);
+    return (HANDLE)(intptr_t)-1;
+  }
+  struct w32r_reply r = {0};
+  DWORD e = call(W32C_NEWBUFFER, 0, 0, 0, 0, 0, 0, 0, 0, 0, &r);
+  if (e) {
+    SetLastError(e);
+    return (HANDLE)(intptr_t)-1;
+  }
+  return (HANDLE)(uintptr_t)r.type;
+}
+BOOL W32API SetConsoleActiveScreenBuffer(HANDLE h) {
+  struct w32r_reply r = {0};
+  return result(call(W32C_ACTIVATE, handle_value(h), 0, 0, 0, 0, 0, 0, 0, 0, &r));
 }
 static BOOL title_utf8(const char *text) {
   struct w32r_reply r = {0};

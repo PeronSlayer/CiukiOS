@@ -143,7 +143,7 @@ static int maintenance_accept(struct du_ui *u,int button,void *ctx)
         /* Re-analyze with Settings before the first move. */
         w->mode=M_DEFRAG; w->defrag.ordinal=0;
         int e=maintenance_launch(a,M_DEFRAG);
-        if (e) error_box(a,_("Disk Defragmenter"),_("Cannot start the worker:"),e);
+        if (e) error_box(a,_("Disk Defragmenter"),_("Cannot start the operation:"),e);
         return 1;
     }
     return 0;
@@ -185,7 +185,7 @@ static int maintenance_result(struct files_app *a,const struct du_event *e)
     if (!w || e->id<D_MAINT || e->id>D_MAINT_RESULT) return 0;
     if (e->id==D_CONVERT_WARNING && e->index==0) {
         int error=maintenance_launch(a,M_CONVERT);
-        if (error) error_box(a,_("Drive Converter"),_("Cannot start the worker:"),error);
+        if (error) error_box(a,_("Drive Converter"),_("Cannot start the operation:"),error);
     }
     return 1;
 }

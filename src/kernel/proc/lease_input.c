@@ -52,7 +52,7 @@
 #pragma weak klog
 extern bool display_present_holder(uint32_t pid) __attribute__((weak));
 bool input_secure_trusted(void); /* drivers/i8042.c */
-extern bool display_fullscreen_active(void) __attribute__((weak));
+extern bool display_dos_fullscreen_active(void) __attribute__((weak));
 extern void w32_changed_wake(void) __attribute__((weak));
 extern bool security_same(const struct process *, const struct process *) __attribute__((weak));
 
@@ -181,7 +181,12 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
     if (!h || h->state != PROC_LIVE || h->personality != PROC_WIN32 || h == desktop) return -EPERM;
     if (!display_present_holder || !display_present_holder(s->holder)) return -EPERM;
     if (security_same && !security_same(desktop, h)) return -EPERM;
-    if (input_secure_trusted() || (display_fullscreen_active && display_fullscreen_active()))
+    /* q3vid (T23 a92b2aa0, Quake III): display_fullscreen_active() is also
+     * true for the present lease itself whenever a native driver set its
+     * mode (display.c present_provider), so every Savage lease refused the
+     * route with EBUSY and the desktop carried the mouse for the whole game.
+     * Only a DOS full screen (a VM owns the screen and the mouse) refuses. */
+    if (input_secure_trusted() || (display_dos_fullscreen_active && display_dos_fullscreen_active()))
         return -EBUSY;
     if (s->width <= 0 || s->height <= 0 || s->x < 0 || s->y < 0 || s->x >= s->width || s->y >= s->height ||
         !s->speed || s->speed > 64 || !s->scale || s->scale > 8 ||

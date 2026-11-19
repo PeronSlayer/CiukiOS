@@ -34,7 +34,10 @@ static inline const char *sh_links_folder(char *out,size_t cap)
 { return profile_machine_child(42,"Links",SH_LINKS_FOLDER,out,cap); }
 #define SH_FOLDERS 32
 #define SH_ENTRIES 256
-#define SH_FOLDER_ITEMS 24
+#define SH_FOLDER_ITEMS 24   /* one edit request (drop, reorder) */
+/* fx-iconaudit: entries one Start-menu folder scans and its menu shows (the
+ * menu scrolls); beyond it the folder is truncated and offers Open Folder. */
+#define SH_MENU_FOLDER_ITEMS 72
 /* root slots stay stable across refreshes, children are assigned after them.
  * SH_ROOT_USER_PROGRAMS (fx-acc4): the logged-on user's own Start Menu\Programs
  * (<profile>/Start Menu/Programs, sec-user-05), empty without a profile; the
@@ -55,6 +58,7 @@ struct sh_folder_snapshot {
     int folder_meta_known[SH_FOLDERS];
     unsigned count, folders_count;
     int truncated,native_seeded;
+    unsigned char ordered[SH_FOLDERS];   /* fx-iconaudit: the folder has the user's own .order */
 };
 enum { SH_EDIT_NONE, SH_EDIT_REFRESH, SH_EDIT_ADD, SH_EDIT_DELETE, SH_EDIT_RENAME, SH_EDIT_ORDER, SH_EDIT_CLEAR, SH_EDIT_TOOLBAR };
 struct sh_edit_request {

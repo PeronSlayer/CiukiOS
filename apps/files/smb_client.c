@@ -30,6 +30,9 @@ static void smb_free(void *v)
 #ifndef EPROTO
 #define EPROTO EIO
 #endif
+#ifndef EXDEV
+#define EXDEV 18
+#endif
 #ifndef ENODATA
 #define ENODATA ENOENT
 #endif
@@ -165,10 +168,12 @@ static int status_error(struct smb_client *c)
     /* fx-bc-nw4: an information level the server does not implement. */
     case 0xc0000002:case 0xc0000003:case 0xc0000148:return -EOPNOTSUPP;
     case 0xc0000008:return -EBADF;
+    case 0xc0000257:return -EXDEV; /* STATUS_PATH_NOT_COVERED: a DFS link on another server (MS-DFSC 3.1.5.1) */
     case 0xc00000cb:case 0xc0000010:return -ENODEV; /* BAD_DEVICE_TYPE, INVALID_DEVICE_REQUEST */
     default:return -EIO;
     }
 }
+static int norm_path(struct smb_client *c,const char *in,char out[SMB_PATH]);
 static void begin(struct smb_client *c,unsigned command,unsigned wc)
 {
     memset(c->wire,0,SMB_WIRE);memcpy(c->wire,"\xffSMB",4);c->wire[4]=(unsigned char)command;
@@ -233,6 +238,15 @@ static int request(struct smb_client *c)
     }
     unsigned char hdr[4]={0,(unsigned char)(n>>16),(unsigned char)(n>>8),(unsigned char)n};
     int r=transfer(c,hdr,4,1);if(!r)r=transfer(c,c->wire,n,1);if(!r)r=receive(c,cmd);return r;
+}
+/* A DFS tree takes full "\\server\\share\\path" names (MS-DFSC 3.1.4.1 step 8); a plain tree the share-relative path. */
+static int norm_path(struct smb_client *c,const char *in,char out[SMB_PATH])
+{
+    char tmp[SMB_PATH];int r=smb_normalize(in,tmp);if(r)return r;
+    if(!c->dfs) { memcpy(out,tmp,strlen(tmp)+1);return 0; }
+    size_t prefix=strlen(c->dfs_prefix),rest=strcmp(tmp,"\\")?strlen(tmp):0;
+    if(prefix+rest>=SMB_PATH)return -ENAMETOOLONG;
+    memcpy(out,c->dfs_prefix,prefix);memcpy(out+prefix,tmp,rest+1);return 0;
 }
 static int words(struct smb_client *c,unsigned n) { return c->wire[32]>=n?0:poison(c,-EPROTO); }
 static int64_t unix_time(uint64_t t) { return t>=116444736000000000ull?(int64_t)((t-116444736000000000ull)/10000000):0; }
@@ -330,7 +344,14 @@ static int session(struct smb_client *c,struct smb_io io,const struct smb_path *
     c->ipc=!strcmp(path->share,"IPC$")||!strcmp(path->share,"ipc$");c->printer=printer;
     if(!r)r=string(c,tree,0);if(!r)r=string(c,c->ipc?"IPC":printer?"LPT1:":"A:",1);if(!r)r=request(c);
     if(!r)r=words(c,3);
-    if(!r) { c->tid=get16(c->wire+24);c->connected=1; }
+    if(!r) {
+        c->tid=get16(c->wire+24);c->connected=1;
+        /* MS-DFSC 2.1: CAP_DFS server and SMB_SHARE_IS_IN_DFS tree: from now on DFS path names. */
+        if((c->caps&0x1000) && (get16(c->wire+37)&2) && !c->ipc && !printer) {
+            int m=snprintf(c->dfs_prefix,sizeof(c->dfs_prefix),"\\%s\\%s",path->server,path->share);
+            if(m>0 && (size_t)m<sizeof(c->dfs_prefix)) { c->dfs=1;c->flags2|=0x1000; }
+        }
+    }
 done:
     if(r) { smb_wipe(c->signing_key,sizeof(c->signing_key));c->signing_bytes=0; }
     smb_wipe(lm,sizeof(lm));smb_wipe(nt,sizeof(nt));smb_wipe(nonce,sizeof(nonce));
@@ -356,7 +377,7 @@ int smb_flush(struct smb_client *c,uint16_t fid)
 { begin(c,5,1);put16(c->wire+33,fid);return request(c); }
 int smb_open(struct smb_client *c,const char *path,int flags,uint16_t *fid,struct smb_info *info)
 {
-    char normalized[SMB_PATH];int r=smb_normalize(path,normalized);if(r)return r;
+    char normalized[SMB_PATH];int r=norm_path(c,path,normalized);if(r)return r;
     if(!fid||!info)return -EINVAL;
     if(c->caps&16) {
         begin(c,0xa2,24);unsigned char *p=c->wire+33;p[0]=0xff;
@@ -439,6 +460,85 @@ static int transaction(struct smb_client *c,unsigned sub,int rap,const void *par
 static int trans2(struct smb_client *c,unsigned sub,const void *params,unsigned pn,const void *data,unsigned dn,
                   unsigned char *po,unsigned *pl,unsigned char *out,unsigned *ol)
 { return transaction(c,sub,0,params,pn,data,dn,po,pl,out,ol); }
+/* ---- DFS referral client (MS-DFSC 2.2.2, 2.2.4, 2.2.5; fx-gap61 NW-12) ---- */
+/* A null-terminated UTF-16LE string at data[off] (whole string inside the buffer) as UTF-8, backslashes kept. */
+static int unicode_string(const unsigned char *data,size_t size,size_t off,char *out,size_t cap)
+{
+    size_t n=0;
+    if(off>=size||(off&1))return -EPROTO;
+    for(size_t i=off;;i+=2) {
+        if(i+2>size)return -EPROTO;
+        uint32_t ch=get16(data+i);
+        if(!ch)break;
+        if(ch>=0xd800&&ch<=0xdbff) {
+            if(i+4>size)return -EPROTO;unsigned low=get16(data+i+2);if(low<0xdc00||low>0xdfff)return -EPROTO;
+            ch=65536+((ch-0xd800)<<10)+low-0xdc00;i+=2;
+        } else if(ch>=0xdc00&&ch<=0xdfff)return -EPROTO;
+        if(ch<32)return -EILSEQ;
+        unsigned need=ch<128?1:ch<2048?2:ch<65536?3:4;
+        if(n+need>=cap)return -ENAMETOOLONG;
+        if(need==1)out[n++]=(char)ch;
+        else { out[n++]=(char)((need==2?0xc0:need==3?0xe0:0xf0)|(ch>>(6*(need-1))));for(unsigned j=need-1;j;j--)out[n++]=(char)(0x80|((ch>>(6*(j-1)))&63)); }
+    }
+    out[n]=0;return 0;
+}
+struct dfs_work {
+    unsigned char params[SMB_PATH*2+8],tail[SMB_PATH*2+2];
+    char request[SMB_PATH],rest[SMB_PATH],address[SMB_DFS_UNC],unc[SMB_DFS_UNC];
+    struct smb_path check;
+};
+static int dfs_parse(struct smb_client *c,struct smb_dfs *out,struct dfs_work *w,unsigned dl,size_t request_bytes)
+{
+    /* RESP_GET_DFS_REFERRAL: PathConsumed (bytes of the request prefix matched), NumberOfReferrals, flags. */
+    if(dl<8)return poison(c,-EPROTO);
+    unsigned consumed=get16(out->raw),entries=get16(out->raw+2);out->flags=get32(out->raw+4);
+    if((consumed&1)||consumed>request_bytes-2||!entries||entries>64)return poison(c,-EPROTO);
+    {   /* the unconsumed rest of the request path, back to UTF-8 */
+        size_t units=request_bytes-2-consumed;memcpy(w->tail,w->params+2+consumed,units);put16(w->tail+units,0);
+        int r=unicode_string(w->tail,units+2,0,w->rest,sizeof(w->rest));if(r)return poison(c,r);
+    }
+    size_t at=8;
+    for(unsigned i=0;i<entries;i++) {
+        if(at+4>dl)return poison(c,-EPROTO);
+        unsigned version=get16(out->raw+at),size=get16(out->raw+at+2);
+        if(version<1||version>4||size<8||size>dl-at||(out->version&&out->version!=version))return poison(c,-EPROTO);
+        out->version=version;unsigned type=get16(out->raw+at+4),flags=get16(out->raw+at+6),skip=0;
+        size_t target=0;
+        if(version==1) { if(size<10)return poison(c,-EPROTO);target=at+8; }
+        else if(version==2) {
+            if(size<22)return poison(c,-EPROTO);out->ttl=get32(out->raw+at+12);target=at+get16(out->raw+at+20);
+        } else {
+            if(size<12)return poison(c,-EPROTO);out->ttl=get32(out->raw+at+8);
+            if(flags&2)skip=1;                                                   /* NameListReferral: a domain/DC list, not a target */
+            else { if(size<34)return poison(c,-EPROTO);target=at+get16(out->raw+at+16); }
+        }
+        if(!skip&&out->count<SMB_DFS_TARGETS) {
+            int r=unicode_string(out->raw,dl,target,w->address,sizeof(w->address));if(r)return poison(c,r);
+            int n=snprintf(w->unc,sizeof(w->unc),"%s%s%s",w->address[0]=='\\'&&w->address[1]!='\\'?"\\":"",w->address,w->rest);
+            if(n<0||(size_t)n>=sizeof(w->unc))return poison(c,-ENAMETOOLONG);
+            /* The target must be a well-formed \\server\share path; a hostile server cannot name anything else. */
+            if(smb_parse_unc(w->unc,&w->check))return poison(c,-EPROTO);
+            memcpy(out->target[out->count].unc,w->unc,strlen(w->unc)+1);out->count++;out->root=type==1;
+        }
+        at+=size;
+    }
+    return out->count?0:poison(c,-EPROTO);
+}
+int smb_dfs_referral(struct smb_client *c,const char *dfs_path,struct smb_dfs *out)
+{
+    if(!c||!c->connected||!dfs_path||!out||!separator(dfs_path[0]))return -EINVAL;
+    while(separator(dfs_path[0])&&separator(dfs_path[1]))dfs_path++;           /* \\server\share -> \server\share */
+    size_t length=strlen(dfs_path);if(length<3||length>=SMB_PATH)return -ENAMETOOLONG;
+    struct dfs_work *w=malloc(sizeof(*w));if(!w)return -ENOMEM;
+    unsigned char reply[4];unsigned pn,pl=sizeof(reply),dl=sizeof(out->raw);size_t bytes=0;
+    for(size_t i=0;i<=length;i++)w->request[i]=dfs_path[i]=='/'?'\\':dfs_path[i];
+    memset(out,0,offsetof(struct smb_dfs,raw));put16(w->params,3);                // MaxReferralLevel: versions 1 to 3
+    int r=utf16(w->request,w->params+2,sizeof(w->params)-2,&bytes,1);pn=2+(unsigned)bytes;
+    if(!r)r=trans2(c,0x10,w->params,pn,NULL,0,reply,&pl,out->raw,&dl);
+    if(!r)r=dfs_parse(c,out,w,dl,bytes);
+    smb_wipe(w,sizeof(*w));free(w);
+    if(r)memset(out,0,offsetof(struct smb_dfs,raw));return r;
+}
 int smb_shares(struct smb_client *c,smb_emit emit,void *ctx)
 {
     if(!c->ipc||!emit)return -EINVAL;
@@ -467,7 +567,7 @@ int smb_shares(struct smb_client *c,smb_emit emit,void *ctx)
 }
 static int path_params(struct smb_client *c,const char *path,unsigned level,unsigned char *p,unsigned *n)
 {
-    char norm[SMB_PATH];int r=smb_normalize(path,norm);if(r)return r;
+    char norm[SMB_PATH];int r=norm_path(c,path,norm);if(r)return r;
     memset(p,0,6);put16(p,(uint16_t)level);
     if(c->flags2&0x8000) { size_t bytes;r=utf16(norm,p+6,SMB_PATH*2,&bytes,1);*n=6+(unsigned)bytes; }
     else { size_t bytes=strlen(norm)+1;for(size_t i=0;i<bytes;i++)if((unsigned char)norm[i]>=128)return -EILSEQ;memcpy(p+6,norm,bytes);*n=6+(unsigned)bytes; }
@@ -483,13 +583,13 @@ int smb_stat(struct smb_client *c,const char *path,struct smb_info *info)
         if(dl<64)return poison(c,-EPROTO);
         *info=(struct smb_info){.size=get64(data+48),.allocated=get64(data+40)};basic_info(info,data);return 0;
     }
-    char norm[SMB_PATH];int r=smb_normalize(path,norm);if(r)return r;
+    char norm[SMB_PATH];int r=norm_path(c,path,norm);if(r)return r;
     begin(c,8,0);r=append(c,"\4",1);if(!r)r=string(c,norm,0);if(!r)r=request(c);if(r)return r;if((r=words(c,10)))return r;
     *info=(struct smb_info){.attributes=get16(c->wire+33),.modified=server_utime(c,get32(c->wire+35)),.size=get32(c->wire+39)};return 0;
 }
 static int path_command(struct smb_client *c,unsigned cmd,const char *path)
 {
-    char norm[SMB_PATH];int r=smb_normalize(path,norm);if(r)return r;
+    char norm[SMB_PATH];int r=norm_path(c,path,norm);if(r)return r;
     begin(c,cmd,cmd==6?1:0);if(cmd==6)put16(c->wire+33,0x37);
     r=append(c,"\4",1);if(!r)r=string(c,norm,0);if(!r)r=request(c);return r;
 }
@@ -498,7 +598,7 @@ int smb_rmdir(struct smb_client *c,const char *p) { return path_command(c,1,p); 
 int smb_unlink(struct smb_client *c,const char *p) { return path_command(c,6,p); }
 int smb_rename(struct smb_client *c,const char *a,const char *b)
 {
-    char from[SMB_PATH],to[SMB_PATH];int r=smb_normalize(a,from);if(!r)r=smb_normalize(b,to);if(r)return r;
+    char from[SMB_PATH],to[SMB_PATH];int r=norm_path(c,a,from);if(!r)r=norm_path(c,b,to);if(r)return r;
     begin(c,7,1);put16(c->wire+33,0x37);r=append(c,"\4",1);if(!r)r=string(c,from,0);if(!r)r=append(c,"\4",1);if(!r)r=string(c,to,0);if(!r)r=request(c);return r;
 }
 int smb_truncate(struct smb_client *c,uint16_t fid,uint64_t size)
@@ -560,7 +660,7 @@ static int set_standard(struct smb_client *c,const char *path,int fid,const stru
 }
 static int set_attributes(struct smb_client *c,const char *path,uint32_t attributes)
 {
-    char norm[SMB_PATH];int r=smb_normalize(path,norm);if(r)return r;
+    char norm[SMB_PATH];int r=norm_path(c,path,norm);if(r)return r;
     /* MS-CIFS 2.2.4.10.1: LastWriteTime 0 leaves the time unchanged. */
     begin(c,9,8);put16(c->wire+33,(uint16_t)(attributes&0x37u));
     r=append(c,"\4",1);if(!r)r=string(c,norm,0);if(!r)r=request(c);return r;
@@ -646,7 +746,7 @@ static int find_close(struct smb_client *c,uint16_t sid)
 { begin(c,0x34,1);put16(c->wire+33,sid);return request(c); }
 int smb_list(struct smb_client *c,const char *path,smb_emit emit,void *ctx)
 {
-    char norm[SMB_PATH],pattern[SMB_PATH];int r=smb_normalize(path,norm);if(r)return r;
+    char norm[SMB_PATH],pattern[SMB_PATH];int r=norm_path(c,path,norm);if(r)return r;
     size_t length=strlen(norm);if(length+3>=sizeof(pattern))return -ENAMETOOLONG;
     memcpy(pattern,norm,length);if(length>1)pattern[length++]='\\';memcpy(pattern+length,"*",2);
     struct find_buffer { unsigned char params[SMB_PATH*2+16],reply[16],data[SMB_CHUNK];char name[SMB_PATH]; };

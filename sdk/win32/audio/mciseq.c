@@ -1,5 +1,7 @@
-/* MCI sequencer device: Standard MIDI Files (format 0/1, optional RIFF
- * RMID wrapper) parsed with bounds, merged per track on the fly, timed by a
+/* MCI sequencer device: Standard MIDI Files (format 0/1/2, optional RIFF
+ * RMID wrapper; format 2 = independent single-track songs played one after
+ * another in track order, each with its own tempo map restarting at
+ * 500000 us/qn, by laying the tracks end to end on one tick axis) parsed with bounds, merged per track on the fly, timed by a
  * tempo map (PPQN) or the SMPTE division, and played through this process's
  * midiStream (f5-12A) as 1-microsecond ticks. Pause re-chases controllers
  * and programs on resume. SPDX-License-Identifier: LGPL-2.1-or-later */
@@ -54,6 +56,7 @@ struct seq {
   uint8_t *file;
   uint32_t size, format, tracks, division;
   struct track start[SEQ_TRACKS], cursor[SEQ_TRACKS];
+  uint64_t base[SEQ_TRACKS], tend[SEQ_TRACKS]; /* format 2 song spans */
   struct tempo tempo[SEQ_TEMPOS];
   uint32_t tempos;
   uint64_t end_tick, end_us;
@@ -213,6 +216,41 @@ static uint64_t us_to_tick(const struct seq *s, uint64_t us) {
   return s->tempo[i].tick +
          (us - s->tempo[i].us) * s->division / s->tempo[i].value;
 }
+/* Adds a tempo-map entry for a tempo meta event (PPQN files only). */
+static int note_event(struct seq *s, const struct event *e) {
+  if (e->tick > s->end_tick)
+    s->end_tick = e->tick;
+  if (e->kind == 3 && !(s->division & 0x8000)) {
+    uint32_t value = (uint32_t)e->data[0] << 16 | e->data[1] << 8 | e->data[2];
+    if (!value)
+      return 0;
+    struct tempo *last = &s->tempo[s->tempos - 1];
+    uint64_t us = last->us + (e->tick - last->tick) * last->value / s->division;
+    if (e->tick == last->tick)
+      last->value = value;
+    else if (s->tempos == SEQ_TEMPOS)
+      return 0;
+    else
+      s->tempo[s->tempos++] = (struct tempo){e->tick, us, value};
+  }
+  return 1;
+}
+/* Format 2: a song starts with the default tempo again. */
+static int reset_tempo(struct seq *s, uint64_t tick) {
+  struct tempo *last = &s->tempo[s->tempos - 1];
+  if (s->division & 0x8000)
+    return 1;
+  if (tick == last->tick) {
+    last->value = 500000;
+    return 1;
+  }
+  if (s->tempos == SEQ_TEMPOS)
+    return 0;
+  s->tempo[s->tempos] = (struct tempo){
+      tick, last->us + (tick - last->tick) * last->value / s->division, 500000};
+  s->tempos++;
+  return 1;
+}
 static uint32_t load(struct seq *s, HANDLE f) {
   DWORD high = 0, size = GetFileSize(f, &high), done = 0;
   if (high || size < 14 || size > SEQ_FILE_MAX)
@@ -258,7 +296,7 @@ static uint32_t load(struct seq *s, HANDLE f) {
     OutputDebugStringA("[midi] field=format0_track_count action=use_one\n");
     declared = 1;
   }
-  if (s->format > 1 || !declared || declared > SEQ_TRACKS || !s->division)
+  if (s->format > 2 || !declared || declared > SEQ_TRACKS || !s->division)
     return MCIERR_INVALID_FILE;
   if (s->division & 0x8000) {
     int fps = -(int8_t)(s->division >> 8);
@@ -288,32 +326,49 @@ static uint32_t load(struct seq *s, HANDLE f) {
   /* First pass: validate every event, build the tempo map, find the end. */
   s->tempo[0] = (struct tempo){0, 0, 500000};
   s->tempos = 1;
-  rewind_tracks(s);
   struct event e;
-  int r;
+  int r = 0;
   uint32_t budget = 4000000;
-  while ((r = next_event(s, &e, 0)) > 0) {
-    if (!budget--)
-      return MCIERR_INVALID_FILE;
-    if (e.tick > s->end_tick)
-      s->end_tick = e.tick;
-    if (e.kind == 3 && !(s->division & 0x8000)) {
-      uint32_t value = (uint32_t)e.data[0] << 16 | e.data[1] << 8 | e.data[2];
-      if (!value)
+  if (s->format == 2) {
+    /* Songs laid end to end: song i starts at the tick where song i-1 ends. */
+    uint64_t base = 0;
+    for (uint32_t i = 0; i < s->tracks; i++) {
+      struct track *c = &s->cursor[i];
+      *c = s->start[i];
+      c->tick += base;
+      if (c->tick > 0xffffffffull)
         return MCIERR_INVALID_FILE;
-      struct tempo *last = &s->tempo[s->tempos - 1];
-      uint64_t us = last->us + (e.tick - last->tick) * last->value /
-                                   s->division;
-      if (e.tick == last->tick)
-        last->value = value;
-      else if (s->tempos == SEQ_TEMPOS)
+      s->start[i] = *c;
+      s->base[i] = base;
+      if (!reset_tempo(s, base))
         return MCIERR_INVALID_FILE;
-      else
-        s->tempo[s->tempos++] = (struct tempo){e.tick, us, value};
+      uint64_t last = c->done ? base : c->tick;
+      while (!c->done) {
+        if (!budget--)
+          return MCIERR_INVALID_FILE;
+        if (!track_event(s, c, &e) || !track_delta(s, c))
+          return MCIERR_INVALID_FILE;
+        if (e.kind == 4)
+          c->done = 1;
+        if (e.tick > last)
+          last = e.tick;
+        if (!note_event(s, &e))
+          return MCIERR_INVALID_FILE;
+      }
+      s->tend[i] = last;
+      base = last;
     }
+  } else {
+    rewind_tracks(s);
+    while ((r = next_event(s, &e, 0)) > 0) {
+      if (!budget--)
+        return MCIERR_INVALID_FILE;
+      if (!note_event(s, &e))
+        return MCIERR_INVALID_FILE;
+    }
+    if (r < 0)
+      return MCIERR_INVALID_FILE;
   }
-  if (r < 0)
-    return MCIERR_INVALID_FILE;
   s->end_us = tick_to_us(s, s->end_tick);
   if (s->end_us > 0xffffffffull * 1000)
     return MCIERR_INVALID_FILE;
@@ -547,6 +602,10 @@ static uint32_t start(struct seq *s, uint64_t from_us, uint64_t to_us) {
   s->holding = 0;
   s->exhausted = 0;
   uint64_t from_tick = us_to_tick(s, from_us);
+  uint32_t song = 0; /* format 2: songs before the start song do not chase */
+  if (s->format == 2)
+    while (song + 1 < s->tracks && s->base[song + 1] <= from_tick)
+      song++;
   for (;;) {
     uint32_t best = SEQ_TRACKS;
     for (uint32_t i = 0; i < s->tracks; i++)
@@ -556,9 +615,11 @@ static uint32_t start(struct seq *s, uint64_t from_us, uint64_t to_us) {
     if (best == SEQ_TRACKS || s->cursor[best].tick >= from_tick)
       break;
     struct event e;
-    if (next_event(s, &e, 0) <= 0)
+    uint32_t which = 0;
+    if (next_event(s, &e, &which) <= 0)
       break;
-    chase_record(s, &e);
+    if (which >= song)
+      chase_record(s, &e);
   }
   s->chase_pending = from_us > 0;
   s->chase_at = 0;
@@ -722,21 +783,40 @@ static uint32_t seq_command(struct mci_device *d, uint32_t msg, uint32_t flags,
     struct mci_status *p = parms;
     if (!p)
       return MCIERR_NULL_PARAMETER_BLOCK;
-    if ((flags & MCI_TRACK) && p->track != 1)
+    if ((flags & MCI_TRACK) &&
+        (s->format == 2 ? (p->track < 1 || p->track > s->tracks)
+                        : p->track != 1))
       return MCIERR_OUTOFRANGE;
     kind = 0;
     switch (p->item) {
     case MCI_STATUS_LENGTH:
-      p->value = from_us(s, s->end_us, &kind);
+      if ((flags & MCI_TRACK) && s->format == 2) {
+        uint32_t i = p->track - 1;
+        p->value = from_us(s, tick_to_us(s, s->tend[i]) -
+                                  tick_to_us(s, s->base[i]), &kind);
+      } else
+        p->value = from_us(s, s->end_us, &kind);
       break;
     case MCI_STATUS_POSITION:
-      p->value =
-          from_us(s, (flags & MCI_STATUS_START) ? 0 : current_us(s), &kind);
+      if ((flags & MCI_TRACK) && s->format == 2)
+        p->value = from_us(s, tick_to_us(s, s->base[p->track - 1]), &kind);
+      else
+        p->value =
+            from_us(s, (flags & MCI_STATUS_START) ? 0 : current_us(s), &kind);
       break;
     case MCI_STATUS_NUMBER_OF_TRACKS:
-    case MCI_STATUS_CURRENT_TRACK:
-      p->value = 1;
+      p->value = s->format == 2 ? s->tracks : 1;
       break;
+    case MCI_STATUS_CURRENT_TRACK: {
+      uint32_t i = 0;
+      if (s->format == 2) {
+        uint64_t tick = us_to_tick(s, current_us(s));
+        while (i + 1 < s->tracks && s->base[i + 1] <= tick)
+          i++;
+      }
+      p->value = i + 1;
+      break;
+    }
     case MCI_STATUS_MODE: {
       uint32_t m = s->mode == PLAYING  ? MCI_MODE_PLAY
                    : s->mode == PAUSED ? MCI_MODE_PAUSE

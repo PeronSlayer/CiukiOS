@@ -23,12 +23,16 @@ enum { FN_QUERY=2100,FN_SEARCH,FN_STOP,FN_LIST,FN_OPEN,FN_NEW,FN_EDIT,FN_DELETE,
        FN_CONFIG_TABS,FN_USER,FN_DOMAIN,FN_PASSWORD,FN_REMEMBER,FN_AUTH,FN_FLOW,FN_IP,FN_DNS1,FN_DNS2,FN_PEER_DNS,FN_GATEWAY,FN_VJ,FN_DISCONNECT,FN_CONNECT_SAVE,
        /* fx-net-scope: Microsoft VPN Adapter device and data encryption. */
        FN_VPN,FN_ENCRYPT,
+       /* fx-gap61 NW-11: Server Types > Enable software compression (MPPC). */
+       FN_COMPRESS,
        /* fx-bc-nw5: Connections > Dial-Up Server. */
        FN_SERVER };
 /* COM port 0 selects the Microsoft VPN Adapter (PPTP, the kernel tunnel
  * slot): the telephone number is the server's host name or IP address. */
 #define FN_VPN_PORT 0u
 #define FN_PPP_ENCRYPT 8u   /* private: Require data encryption (MPPE) */
+#define FN_PPP_COMPRESS 16u /* private: Enable software compression (MPPC, RFC 2118); on by default, as in Windows 98 */
+#define FN_PPP_DEFAULT 23u  /* IP header compression, server DNS, default gateway + software compression */
 enum { FN_LOAD, FN_FIND, FN_STORE, FN_REMOVE };
 struct fn_peer { char name[16],comment[43],address[16]; };
 struct fn_connection {
@@ -293,7 +297,7 @@ static int fn_connection_valid(const struct fn_connection *c)
         fn_credential_valid(c->username,sizeof(c->username)) && fn_credential_valid(c->domain,sizeof(c->domain)) &&
         fn_credential_valid(c->password,sizeof(c->password)) &&
         (!c->domain[0] || strlen(c->domain)+strlen(c->username)+1<64) &&
-        !(c->authentication&~15u) && !(c->ppp_flags&~15u) && c->remember<=1 && c->legacy<=1;
+        !(c->authentication&~15u) && !(c->ppp_flags&~31u) && c->remember<=1 && c->legacy<=1;
 }
 static int fn_serial_format(const struct fn_connection *c,char *out,size_t cap)
 {
@@ -346,7 +350,7 @@ static __attribute__((noinline)) int fn_connection_read(const char *directory,co
         for (unsigned i=0;i<6;i++) if (!fn_line(&tail,names[i],number,sizeof(number)) || !fn_number(number,values[i])) return -EINVAL;
     }
     if (*tail || !fn_connection_valid(c) || fn_connection_format(c,canonical,sizeof(canonical))!=(int)n || memcmp(data,canonical,n)) return -EINVAL;
-    if (legacy) { c->authentication=15;c->ppp_flags=7; }
+    if (legacy) { c->authentication=15;c->ppp_flags=FN_PPP_DEFAULT; }
     return 0;
 }
 static int fn_connection_equal(const struct fn_connection *a,const struct fn_connection *b)
@@ -469,9 +473,11 @@ static void fn_build(struct fn_objects *a)
             static const char *const names[]={N_("Any supported"),"PAP","CHAP-MD5","MS-CHAP",N_("MS-CHAP v2")};static const unsigned auth[]={15,1,2,4,8};
             for(unsigned i=0;i<5;i++)a->auth_items[i]=(struct du_item){.text={_(names[i])}};
             struct du_widget *authbox=fn_add(a,DU_COMBO,FN_AUTH,190,197,370,25,"");authbox->items=a->auth_items;authbox->count=5;for(unsigned i=0;i<5;i++)if(a->desired.authentication==auth[i])authbox->active=i;
-            fn_add(a,DU_CHECKBOX,FN_VJ,30,250,530,24,_("&Use IP header compression"))->value=!!(a->desired.ppp_flags&CIUKI_PPP_VJ);
+            fn_add(a,DU_CHECKBOX,FN_VJ,30,244,530,24,_("&Use IP header compression"))->value=!!(a->desired.ppp_flags&CIUKI_PPP_VJ);
+            /* Windows 98 Server Types > Advanced options: Enable software compression (MPPC), on by default. */
+            fn_add(a,DU_CHECKBOX,FN_COMPRESS,30,272,530,24,_("Enable software &compression"))->value=!!(a->desired.ppp_flags&FN_PPP_COMPRESS);
             /* MPPE is negotiated by the tunnel; the modem relay does not offer it. */
-            struct du_widget *encrypt=fn_add(a,DU_CHECKBOX,FN_ENCRYPT,30,280,530,24,_("Require data &encryption (VPN)"));
+            struct du_widget *encrypt=fn_add(a,DU_CHECKBOX,FN_ENCRYPT,30,300,530,24,_("Require data &encryption (VPN)"));
             encrypt->value=a->desired.port==FN_VPN_PORT && (a->desired.ppp_flags&FN_PPP_ENCRYPT);encrypt->disabled=a->desired.port!=FN_VPN_PORT;
         } else {
             unsigned addresses[]={a->desired.address,a->desired.dns[0],a->desired.dns[1]};static const char *const labels[]={N_("IP address (blank: server):"),N_("Primary DNS:"),N_("Secondary DNS:")};static const int ids[]={FN_IP,FN_DNS1,FN_DNS2};
@@ -513,7 +519,7 @@ static void fn_schedule(struct fn_objects *a,int operation)
         r=du_job_start_ui(&a->job,fn_background,a->work,a->ui);
         if (r) { free(a->work);a->work=NULL; }
     }
-    if (r) snprintf(a->status,sizeof(a->status),_("Cannot start the worker: %s"),ciuki_strerror(-r));
+    if (r) snprintf(a->status,sizeof(a->status),_("Cannot start the operation: %s"),ciuki_strerror(-r));
     fn_build(a);
 }
 static int fn_number(const char *s,unsigned *out)
@@ -534,7 +540,7 @@ static int fn_capture(struct fn_objects *a)
         const char *user=du_get(u,FN_USER)->text,*domain=du_get(u,FN_DOMAIN)->text;if(strlen(user)>=sizeof(c->username) || strlen(domain)>=sizeof(c->domain))return 0;
         strcpy(c->username,user);strcpy(c->domain,domain);c->remember=!!du_get(u,FN_REMEMBER)->value;
         static const unsigned auth[]={15,1,2,4,8};unsigned selected=du_get(u,FN_AUTH)->active;if(selected>=5)return 0;c->authentication=auth[selected];
-        c->ppp_flags=(c->ppp_flags&~(CIUKI_PPP_VJ|FN_PPP_ENCRYPT))|(du_get(u,FN_VJ)->value?CIUKI_PPP_VJ:0)|(c->port==FN_VPN_PORT && du_get(u,FN_ENCRYPT)->value?FN_PPP_ENCRYPT:0);
+        c->ppp_flags=(c->ppp_flags&~(CIUKI_PPP_VJ|FN_PPP_ENCRYPT|FN_PPP_COMPRESS))|(du_get(u,FN_VJ)->value?CIUKI_PPP_VJ:0)|(du_get(u,FN_COMPRESS)->value?FN_PPP_COMPRESS:0)|(c->port==FN_VPN_PORT && du_get(u,FN_ENCRYPT)->value?FN_PPP_ENCRYPT:0);
     } else {
         static const int ids[]={FN_IP,FN_DNS1,FN_DNS2};unsigned *out[]={&c->address,&c->dns[0],&c->dns[1]};
         for(unsigned i=0;i<3;i++) { const char *text=du_get(u,ids[i])->text;uint32_t ip=0;if(*text && (inet_pton(AF_INET,text,&ip)!=1 || !fn_unicast(ip)))return 0;*out[i]=ip; }
@@ -596,7 +602,7 @@ static void fn_event(struct du_ui *u,const struct du_event *e,void *v)
         a->connect_after_save=e->id==FN_CONNECT_SAVE;fn_schedule(a,FN_STORE);return;
     }
     if (e->id==FN_NEW && a->dialup) {
-        memset(&a->original,0,sizeof(a->original));a->desired=(struct fn_connection){.port=1,.baud=57600,.data=8,.stop=1,.outputs=11,.ansi=1,.authentication=15,.ppp_flags=7};a->config_page=0;a->editing=1;a->status[0]=0;fn_build(a);return;
+        memset(&a->original,0,sizeof(a->original));a->desired=(struct fn_connection){.port=1,.baud=57600,.data=8,.stop=1,.outputs=11,.ansi=1,.authentication=15,.ppp_flags=FN_PPP_DEFAULT};a->config_page=0;a->editing=1;a->status[0]=0;fn_build(a);return;
     }
     struct du_widget *w=du_get(u,FN_LIST);if (!w || w->active>=a->count) return;
     unsigned at=w->active;

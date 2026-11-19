@@ -4,6 +4,16 @@
 struct wr_console_member {
   uint32_t pid, controls, closed, ignore, reading, interrupted, worker;
 };
+/* An inactive screen buffer (CreateConsoleScreenBuffer). The active buffer's
+ * cells, information, cursor and output mode live in struct wr_console, so
+ * the desktop snapshot and every output call see the active one; activation
+ * exchanges them with the stored record (Wine conhost screen_buffer_activate). */
+struct wc_buffer {
+  uint32_t handle, output_mode, closed;
+  CHAR_INFO *cells;
+  CONSOLE_SCREEN_BUFFER_INFO info;
+  CONSOLE_CURSOR_INFO cursor;
+};
 struct wr_console {
   struct wr_console *next;
   struct w32c_state state;
@@ -15,7 +25,32 @@ struct wr_console {
   COORD line_home;
   int editing;
   struct wr_console_member members[WR_LIVE];
+  uint32_t active, active_closed, next_buffer;
+  struct wc_buffer stored[W32C_BUFFERS + 1];
 };
+static void wc_free(struct wr_console *c) {
+  free(c->cells);
+  for (unsigned i = 0; i <= W32C_BUFFERS; i++)
+    free(c->stored[i].cells);
+  free(c);
+}
+static struct wc_buffer *wc_stored(struct wr_console *c, uint32_t handle) {
+  for (unsigned i = 0; i <= W32C_BUFFERS; i++)
+    if (c->stored[i].cells && c->stored[i].handle == handle)
+      return &c->stored[i];
+  return NULL;
+}
+static void wc_exchange(struct wr_console *c, struct wc_buffer *b) {
+  struct wc_buffer t = *b;
+  b->cells = c->cells;
+  b->info = c->state.info;
+  b->cursor = c->state.cursor;
+  b->output_mode = c->output_mode;
+  c->cells = t.cells;
+  c->state.info = t.info;
+  c->state.cursor = t.cursor;
+  c->output_mode = t.output_mode;
+}
 static struct wr_console_member *wc_member(struct wr_console *c, uint32_t pid) {
   for (unsigned i = 0; i < WR_LIVE; i++)
     if (c->members[i].pid == pid)
@@ -32,8 +67,7 @@ static void wc_destroy(struct wr_server *s) {
   while (s->consoles) {
     struct wr_console *c = s->consoles;
     s->consoles = c->next;
-    free(c->cells);
-    free(c);
+    wc_free(c);
   }
 }
 static void wc_exit(struct wr_server *s, uint32_t pid) {
@@ -52,8 +86,7 @@ static void wc_exit(struct wr_server *s, uint32_t pid) {
     }
     if (!c->state.processes) {
       *at = c->next;
-      free(c->cells);
-      free(c);
+      wc_free(c);
     } else
       at = &c->next;
   }
@@ -291,13 +324,144 @@ static int wc_control_event(const struct wr_console *c,
     return CTRL_C_EVENT;
   return -1;
 }
+/* An output handle names the original buffer (closed per member, as before)
+ * or a CreateConsoleScreenBuffer buffer, active or stored. */
+static int wc_buffer_open(struct wr_console *c,
+                          const struct wr_console_member *m, uint32_t key) {
+  if (key == W32C_OUTPUT_HANDLE)
+    return !(m->closed & 2u);
+  if (!W32C_IS_BUFFER_HANDLE(key))
+    return 0;
+  if (key == c->active)
+    return !c->active_closed;
+  const struct wc_buffer *b = wc_stored(c, key);
+  return b && !b->closed;
+}
+static uint32_t wc_new_buffer(struct wr_console *c, uint32_t *handle) {
+  struct wc_buffer *slot = NULL;
+  for (unsigned i = 0; i <= W32C_BUFFERS && !slot; i++)
+    if (!c->stored[i].cells)
+      slot = &c->stored[i];
+  uint32_t chosen = 0;
+  for (unsigned n = 1; n <= W32C_BUFFERS && !chosen; n++) {
+    uint32_t h = W32C_BUFFER_HANDLE(n);
+    if (h != c->active && !wc_stored(c, h))
+      chosen = h;
+  }
+  if (!slot || !chosen)
+    return 8;
+  const CONSOLE_SCREEN_BUFFER_INFO *a = &c->state.info;
+  unsigned count = (unsigned)a->dwSize.X * (unsigned)a->dwSize.Y;
+  CHAR_INFO *cells = malloc(count * sizeof(*cells));
+  if (!cells)
+    return 8;
+  for (unsigned i = 0; i < count; i++)
+    cells[i] = (CHAR_INFO){.Char.UnicodeChar = ' ', .Attributes = a->wAttributes};
+  /* Wine create_screen_buffer: the active buffer's size, attributes, window
+   * extent and maximum window; cursor at the origin, 25% and visible,
+   * processed output with wrap. */
+  *slot = (struct wc_buffer){
+      .handle = chosen,
+      .output_mode = ENABLE_PROCESSED_OUTPUT | ENABLE_WRAP_AT_EOL_OUTPUT,
+      .cells = cells,
+      .info = {.dwSize = a->dwSize,
+               .wAttributes = a->wAttributes,
+               .srWindow = {0, 0, (int16_t)(a->srWindow.Right - a->srWindow.Left),
+                            (int16_t)(a->srWindow.Bottom - a->srWindow.Top)},
+               .dwMaximumWindowSize = a->dwMaximumWindowSize},
+      .cursor = {25, 1}};
+  *handle = chosen;
+  return 0;
+}
+static uint32_t wc_activate(struct wr_console *c, uint32_t key) {
+  if (key == c->active) {
+    wc_view(c);
+    return 0;
+  }
+  struct wc_buffer *b = wc_stored(c, key);
+  if (!b)
+    return 6;
+  uint32_t old = c->active;
+  int destroy = c->active_closed && old != W32C_OUTPUT_HANDLE;
+  wc_exchange(c, b);
+  if (destroy) {
+    free(b->cells);
+    *b = (struct wc_buffer){0};
+  } else {
+    b->handle = old;
+    b->closed = 0;
+  }
+  c->active = key;
+  c->active_closed = 0;
+  wc_view(c);
+  return 0;
+}
+/* Wine 10.0 programs/conhost/conhost.c scroll_output. */
+static uint32_t wc_scroll_output(struct wr_console *c, const struct w32c_scroll *p) {
+  CONSOLE_SCREEN_BUFFER_INFO *i = &c->state.info;
+  int width = i->dwSize.X, height = i->dwSize.Y;
+  int xsrc = p->scroll.Left, ysrc = p->scroll.Top,
+      w = p->scroll.Right - p->scroll.Left + 1,
+      h = p->scroll.Bottom - p->scroll.Top + 1;
+  SMALL_RECT clip = {p->clip.Left > 0 ? p->clip.Left : 0, p->clip.Top > 0 ? p->clip.Top : 0,
+                     (int16_t)(p->clip.Right < width - 1 ? p->clip.Right : width - 1),
+                     (int16_t)(p->clip.Bottom < height - 1 ? p->clip.Bottom : height - 1)};
+  if (clip.Left > clip.Right || clip.Top > clip.Bottom || p->scroll.Left < 0 ||
+      p->scroll.Top < 0 || p->scroll.Right >= width || p->scroll.Bottom >= height ||
+      p->scroll.Right < p->scroll.Left || p->scroll.Top > p->scroll.Bottom ||
+      p->origin.X < 0 || p->origin.X >= width || p->origin.Y < 0 || p->origin.Y >= height)
+    return 87;
+  SMALL_RECT src = {xsrc > clip.Left ? (int16_t)xsrc : clip.Left,
+                    ysrc > clip.Top ? (int16_t)ysrc : clip.Top,
+                    (int16_t)(xsrc + w - 1 < clip.Right ? xsrc + w - 1 : clip.Right),
+                    (int16_t)(ysrc + h - 1 < clip.Bottom ? ysrc + h - 1 : clip.Bottom)};
+  SMALL_RECT dst = {p->origin.X, p->origin.Y, (int16_t)(p->origin.X + w - 1),
+                    (int16_t)(p->origin.Y + h - 1)};
+  if (dst.Left < clip.Left) {
+    xsrc += clip.Left - dst.Left;
+    w -= clip.Left - dst.Left;
+    dst.Left = clip.Left;
+  }
+  if (dst.Top < clip.Top) {
+    ysrc += clip.Top - dst.Top;
+    h -= clip.Top - dst.Top;
+    dst.Top = clip.Top;
+  }
+  if (dst.Right > clip.Right)
+    w -= dst.Right - clip.Right;
+  if (dst.Bottom > clip.Bottom)
+    h -= dst.Bottom - clip.Bottom;
+  if (w > 0 && h > 0) {
+    if (ysrc < dst.Top)
+      for (int y = h - 1; y >= 0; y--)
+        memmove(&c->cells[(dst.Top + y) * width + dst.Left],
+                &c->cells[(ysrc + y) * width + xsrc], (size_t)w * sizeof(CHAR_INFO));
+    else
+      for (int y = 0; y < h; y++)
+        memmove(&c->cells[(dst.Top + y) * width + dst.Left],
+                &c->cells[(ysrc + y) * width + xsrc], (size_t)w * sizeof(CHAR_INFO));
+  }
+  for (int y = src.Top; y <= src.Bottom; y++) {
+    int left = src.Left, right = src.Right;
+    if (dst.Top <= y && y <= dst.Bottom) {
+      if (dst.Left <= src.Left && left < dst.Right + 1)
+        left = dst.Right + 1;
+      if (dst.Left >= src.Left && right > dst.Left - 1)
+        right = dst.Left - 1;
+    }
+    for (int x = left; x <= right; x++)
+      c->cells[y * width + x] = p->fill;
+  }
+  wc_view(c);
+  return 0;
+}
 static uint32_t wc_dispatch(struct wr_server *s, uint32_t pid,
                         const struct w32r_request *a, const char *title,
                         const void *data, struct w32r_reply *r, uint8_t *out,
                         size_t cap) {
   if (s->secured)
     return 5; /* SYSTEM registry brokers never expose consoles */
-  if (a->index < W32C_ALLOC || a->index > W32C_LINEAR)
+  if (a->index < W32C_ALLOC || a->index > W32C_LAST)
     return 87;
   struct wr_console *c = wc_for_pid(s, pid);
   int desktop = a->index >= W32C_ENUM && a->index <= W32C_CLOSE;
@@ -342,6 +506,7 @@ static uint32_t wc_dispatch(struct wr_server *s, uint32_t pid,
     c->input_mode = 7 | ENABLE_INSERT_MODE;
     c->output_mode = 3;
     c->state.id = ++s->next_console;
+    c->active = W32C_OUTPUT_HANDLE;
     strcpy(c->state.title, title);
     c->cells = malloc(80 * 300 * sizeof(CHAR_INFO));
     if (!c->cells) {
@@ -391,17 +556,80 @@ static uint32_t wc_dispatch(struct wr_server *s, uint32_t pid,
   }
   int input = a->key == W32C_INPUT_HANDLE;
   if (!desktop && a->index != W32C_TITLE && a->index != W32C_GETTITLE &&
-      a->index != W32C_CONTROL &&
-      (a->key != (input ? W32C_INPUT_HANDLE : W32C_OUTPUT_HANDLE) ||
-       (member->closed & (input ? 1u : 2u))))
+      a->index != W32C_CONTROL && a->index != W32C_NEWBUFFER &&
+      !(input ? !(member->closed & 1u) : wc_buffer_open(c, member, a->key)))
     return 6;
   CONSOLE_SCREEN_BUFFER_INFO *i = &c->state.info;
   unsigned cells = (unsigned)i->dwSize.X * (unsigned)i->dwSize.Y;
   unsigned pos = (a->type & 65535u) + (a->type >> 16) * (unsigned)i->dwSize.X;
   switch (a->index) {
   case W32C_HANDLE_CLOSE:
-    member->closed |= input ? 1u : 2u;
+    if (input || a->key == W32C_OUTPUT_HANDLE)
+      member->closed |= input ? 1u : 2u;
+    else if (a->key == c->active)
+      c->active_closed = 1; /* destroyed when another buffer is activated */
+    else {
+      struct wc_buffer *b = wc_stored(c, a->key);
+      free(b->cells);
+      *b = (struct wc_buffer){0};
+    }
     return 0;
+  case W32C_NEWBUFFER: {
+    uint32_t handle = 0, e = wc_new_buffer(c, &handle);
+    if (!e)
+      r->type = handle;
+    return e;
+  }
+  case W32C_ACTIVATE:
+    return input ? 6 : wc_activate(c, a->key);
+  case W32C_SCROLL: {
+    struct w32c_scroll v;
+    if (input)
+      return 6;
+    if (a->data_bytes != sizeof(v))
+      return 87;
+    memcpy(&v, data, sizeof(v));
+    return wc_scroll_output(c, &v);
+  }
+  case W32C_READOUT: {
+    if (input)
+      return 6;
+    unsigned x = a->type & 65535u, y = a->type >> 16;
+    if (a->flags == W32C_READ_CELLS) {
+      unsigned width = a->access & 65535u, rows = a->access >> 16;
+      if (!width || !rows || x >= (unsigned)i->dwSize.X || y >= (unsigned)i->dwSize.Y ||
+          cap < sizeof(SMALL_RECT) + width * sizeof(CHAR_INFO))
+        return 87;
+      if (width > (unsigned)i->dwSize.X - x)
+        width = (unsigned)i->dwSize.X - x;
+      if (rows > (unsigned)i->dwSize.Y - y)
+        rows = (unsigned)i->dwSize.Y - y;
+      if (rows > (cap - sizeof(SMALL_RECT)) / (width * sizeof(CHAR_INFO)))
+        rows = (unsigned)((cap - sizeof(SMALL_RECT)) / (width * sizeof(CHAR_INFO)));
+      SMALL_RECT region = {(int16_t)x, (int16_t)y, (int16_t)(x + width - 1),
+                           (int16_t)(y + rows - 1)};
+      memcpy(out, &region, sizeof(region));
+      for (unsigned row = 0; row < rows; row++)
+        memcpy(out + sizeof(region) + row * width * sizeof(CHAR_INFO),
+               &c->cells[(y + row) * (unsigned)i->dwSize.X + x], width * sizeof(CHAR_INFO));
+      r->data_bytes = (uint32_t)(sizeof(region) + rows * width * sizeof(CHAR_INFO));
+      return 0;
+    }
+    if (a->flags > W32C_READ_ATTR)
+      return 87;
+    if (x >= (unsigned)i->dwSize.X || y >= (unsigned)i->dwSize.Y)
+      return 0; /* Wine read_output: nothing read, success */
+    r->count = a->access < cells - pos ? a->access : cells - pos;
+    if (r->count > cap / 2)
+      r->count = (uint32_t)(cap / 2);
+    for (unsigned n = 0; n < r->count; n++) {
+      uint16_t value = a->flags == W32C_READ_ATTR ? c->cells[pos + n].Attributes
+                                                  : c->cells[pos + n].Char.UnicodeChar;
+      memcpy(out + n * 2, &value, 2);
+    }
+    r->data_bytes = r->count * 2;
+    return 0;
+  }
   case W32C_CONTROL:
     if (a->flags == 2) {
       member->ignore = !!a->type;
@@ -700,7 +928,31 @@ static uint32_t wc_call(struct wr_server *s, uint32_t pid,
   struct wr_console *before = wc_for_pid(s, pid);
   uint32_t revision = before ? before->state.revision : 0;
   uint32_t queued = before ? before->queued : 0;
+  /* Output data operations on an inactive screen buffer run on that buffer:
+   * exchange it with the active one around the call. */
+  struct wc_buffer *swap = NULL;
+  int data_op = a->index == W32C_WRITE || a->index == W32C_GETMODE ||
+                a->index == W32C_SETMODE || (a->index >= W32C_INFO && a->index <= W32C_SIZE) ||
+                a->index == W32C_CURSORINFO || a->index == W32C_LINEAR ||
+                a->index == W32C_READOUT || a->index == W32C_SCROLL;
+  if (before && data_op && W32C_IS_BUFFER_HANDLE(a->key) && a->key != before->active) {
+    swap = wc_stored(before, a->key);
+    if (swap)
+      wc_exchange(before, swap);
+  } else if (before && data_op && a->key == W32C_OUTPUT_HANDLE &&
+             before->active != W32C_OUTPUT_HANDLE) {
+    swap = wc_stored(before, W32C_OUTPUT_HANDLE);
+    if (swap)
+      wc_exchange(before, swap);
+  }
+  /* The line editor's anchor belongs to the active buffer, where input
+   * echoes; scrolling or resizing an inactive buffer must not move it. */
+  COORD home = before ? before->line_home : (COORD){0, 0};
   uint32_t e = wc_dispatch(s, pid, a, title, data, r, out, cap);
+  if (swap) {
+    wc_exchange(before, swap);
+    before->line_home = home;
+  }
   struct wr_console *c = wc_for_pid(s, pid);
   int changed = c && (!before || c->state.revision != revision || c->queued != queued);
   int input = !e && (a->index == W32C_INJECT || a->index == W32C_CLOSE ||

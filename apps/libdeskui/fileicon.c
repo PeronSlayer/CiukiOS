@@ -333,6 +333,11 @@ static void target_icon(const char *target, const char *arguments, const char *l
         set_fallback(out, "menu:game");
         return;
     }
+    char tool[24];   /* fx-iconaudit: a Files disk tool shortcut shows the tool, not Files */
+    if (!strcmp(native, "/Programs/files") && du_icon_disk_tool(arguments, tool, sizeof(tool))) {
+        set_fallback(out, tool);
+        return;
+    }
     if (depth + 1 < FI_LINK_DEPTH) {
         struct du_icon_source *t_src = malloc(sizeof(*t_src));
         if (t_src) {

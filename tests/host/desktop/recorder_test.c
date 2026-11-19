@@ -165,7 +165,8 @@ static void corpus_tests(struct recorder_app *a,const char *folder)
     click(a,REC_SAVE); assert(a->ui->dialog.id==REC_D_SAVE);
     du_dialog_close(a->ui); event(a,DU_EV_DIALOG,REC_D_SAVE,1,NULL);
     assert(a->dirty && !strcmp(a->path,original_path) && a->position==11);
-    click(a,REC_OPEN); assert(a->ui->dialog.kind==DU_DLG_NONE); /* dirty gate retained */
+    click(a,REC_OPEN); assert(a->ui->dialog.id==REC_D_PROMPT);   /* Windows 98: Save changes? (Save / Discard / Cancel) */
+    du_dialog_close(a->ui); event(a,DU_EV_DIALOG,REC_D_PROMPT,2,NULL); assert(a->ui->dialog.kind==DU_DLG_NONE && a->dirty && a->position==11);
     snprintf(saved,sizeof(saved),"%s/atomic.wav",folder);
     FILE *f=fopen(saved,"wb"); assert(f); assert(fwrite("original",1,8,f)==8); assert(!fclose(f));
     char temp[560]; snprintf(temp,sizeof(temp),"%s.%ld.rec-tmp",saved,(long)getpid());
@@ -417,7 +418,8 @@ int main(int argc,char **argv)
     loaded.dirty=1; assert(recorder_save(&loaded,"/no-such-folder/record.wav")<0 && loaded.dirty);
     assert(!recorder_close(&loaded) && loaded.closing && ui.dialog.id==REC_D_CLOSE);
     du_dialog_close(&ui); event(&loaded,DU_EV_DIALOG,REC_D_CLOSE,2,NULL); assert(!loaded.closing && loaded.dirty);
-    click(&loaded,REC_NEW); assert(loaded.frames==32);
+    click(&loaded,REC_NEW); assert(ui.dialog.id==REC_D_PROMPT); du_dialog_close(&ui); event(&loaded,DU_EV_DIALOG,REC_D_PROMPT,2,NULL);
+    assert(loaded.frames==32 && loaded.dirty);
     loaded.dirty=0; loaded.position=0; click(&loaded,REC_PLAY);
     output_error=-EINTR; recorder_pump(&loaded); assert(!loaded.position && loaded.playing);
     output_error=0;
@@ -430,6 +432,33 @@ int main(int argc,char **argv)
     assert(!recorder_open(&loaded,path) && !loaded.frames);
     FILE *bad=fopen(path,"wb"); assert(bad); fputs("not a WAV",bad); fclose(bad);
     assert(recorder_open(&loaded,path)==-EINVAL && !loaded.frames);
+    {   /* fx-area-accessories: File > Save, File > Revert and the Save changes? prompt of New and Open. */
+        char own[512]; snprintf(own,sizeof(own),"%s/save-revert.wav",argv[1]);
+        assert(a.frames==32 && !recorder_save(&a,own) && !a.dirty);
+        int16_t was=a.pcm[0];
+        click(&a,REC_STOP); assert(a.file_menu[4].flags&DU_ITEM_DISABLED);          /* clean: nothing to revert */
+        a.pcm[0]=(int16_t)(was+7); a.dirty=1; click(&a,REC_STOP); assert(!(a.file_menu[4].flags&DU_ITEM_DISABLED));
+        click(&a,REC_REVERT); assert(a.pcm[0]==was && !a.dirty && !strcmp(a.path,own) && strstr(a.status,"Reverted"));
+        a.pcm[0]=(int16_t)(was+9); a.dirty=1; click(&a,REC_SAVE_FILE);              /* Save writes back to the open file */
+        assert(!a.dirty && ui.dialog.kind==DU_DLG_NONE);
+        assert(!recorder_open(&loaded,own) && loaded.pcm[0]==(int16_t)(was+9));
+        char keep[256]; strcpy(keep,a.path); a.path[0]=0; a.dirty=1; click(&a,REC_SAVE_FILE);   /* an unnamed recording asks for a name */
+        assert(ui.dialog.id==REC_D_SAVE); du_dialog_close(&ui); strcpy(a.path,keep);
+        click(&a,REC_NEW); assert(ui.dialog.id==REC_D_PROMPT);                       /* Cancel keeps the edit */
+        du_dialog_close(&ui); event(&a,DU_EV_DIALOG,REC_D_PROMPT,2,NULL); assert(a.frames==32 && a.dirty);
+        click(&a,REC_NEW); du_dialog_close(&ui); event(&a,DU_EV_DIALOG,REC_D_PROMPT,1,NULL);   /* Discard */
+        assert(!a.frames && !a.dirty && !a.path[0]);
+        assert(!recorder_open(&a,own)); a.pcm[0]=(int16_t)(was+11); a.dirty=1;
+        click(&a,REC_OPEN); assert(ui.dialog.id==REC_D_PROMPT);                      /* Save, then the Open dialog */
+        du_dialog_close(&ui); event(&a,DU_EV_DIALOG,REC_D_PROMPT,0,NULL);
+        assert(!a.dirty && ui.dialog.id==REC_D_OPEN); du_dialog_close(&ui);
+        assert(!recorder_open(&loaded,own) && loaded.pcm[0]==(int16_t)(was+11));
+        a.path[0]=0; a.dirty=1; click(&a,REC_NEW); du_dialog_close(&ui);              /* unnamed: Save goes through Save As, New follows */
+        event(&a,DU_EV_DIALOG,REC_D_PROMPT,0,NULL); assert(ui.dialog.id==REC_D_SAVE);
+        du_dialog_close(&ui); event(&a,DU_EV_DIALOG,REC_D_SAVE,0,own);
+        assert(!a.dirty && !a.frames && !a.path[0]);
+        unlink(own);
+    }
     struct du_window window={0}; loaded.window=&window;
     corpus_tests(&loaded,argv[2]);
     compressed_tests(&loaded,argv[2]); round2_formats(&loaded,argv[2]); editing_tests(&loaded,argv[2],argv[1]);

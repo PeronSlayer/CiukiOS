@@ -18,16 +18,16 @@ msgid "Credits"
 msgstr "Riconoscimenti"
 
 #: apps/desktop/about_ui.inc
+msgid "Licences"
+msgstr "Licenze"
+
+#: apps/desktop/about_ui.inc
 msgid "this release"
 msgstr "questa versione"
 
 #: apps/desktop/about_ui.inc
 msgid "see fonts"
 msgstr "vedi i caratteri"
-
-#: apps/desktop/about_ui.inc
-msgid "Licences"
-msgstr "Licenze"
 
 #: apps/desktop/about_ui.inc
 msgid "Processor:"
@@ -376,8 +376,8 @@ msgstr "Il risparmio energia del monitor non è disponibile (%d)."
 
 #: apps/desktop/client.c
 #, c-format
-msgid "Close failed (errno %d)"
-msgstr "Chiusura non riuscita (errno %d)"
+msgid "The program could not be closed: %s"
+msgstr "Impossibile chiudere il programma: %s"
 
 #: apps/desktop/client.c
 msgid "Windows program"
@@ -409,11 +409,6 @@ msgstr "Operazione pianificata non avviata"
 #: apps/desktop/client.c apps/desktop/desktop.c
 msgid "Program did not start"
 msgstr "Programma non avviato"
-
-#: apps/desktop/client.c
-#, c-format
-msgid "Windows program (PID %u)"
-msgstr "Programma Windows (PID %u)"
 
 #: apps/desktop/client.c
 msgid "Logging off...\nClosing programs and virtual machines."
@@ -531,14 +526,29 @@ msgid "Programs are closed and devices have stopped.\nIt is now safe to turn off
 msgstr "I programmi sono stati chiusi e le periferiche arrestate.\nÈ ora possibile spegnere il computer.\nLo spegnimento automatico ha restituito l'errore %d."
 
 #: apps/desktop/client.c
-#, c-format
-msgid "Restart is not available yet: this kernel has no\npower interface (call 73). Turn the computer off\nwith its power button once the disk is idle.\n%s (error %d)."
-msgstr "Il riavvio non è ancora disponibile: il kernel non ha\nun'interfaccia di alimentazione (chiamata 73). Spegnere il computer\ncon il pulsante di accensione quando il disco è inattivo.\n%s (errore %d)."
+msgid "CiukiOS cannot restart this computer by itself.\nTurn the computer off with its power button once\nthe disk is idle, then turn it on again."
+msgstr "CiukiOS non è in grado di riavviare il computer da solo.\nSpegnere il computer con il pulsante di accensione quando\nil disco non è più in uso, quindi riaccenderlo."
+
+#: apps/desktop/client.c
+msgid "CiukiOS cannot turn off this computer by itself.\nTurn the computer off with its power button once\nthe disk is idle."
+msgstr "CiukiOS non è in grado di spegnere il computer da solo.\nSpegnere il computer con il pulsante di accensione quando\nil disco non è più in uso."
+
+#: apps/desktop/client.c
+msgid "There is not enough free space on drive C: to take your CiukiDOS drive into CiukiDOS mode.\nFree some space and try again."
+msgstr "Spazio libero insufficiente sull'unità C: per portare l'unità CiukiDOS in modalità CiukiDOS.\nLiberare spazio e riprovare."
+
+#: apps/desktop/client.c
+msgid "This program is on a removable disk, which CiukiDOS mode cannot use.\nCopy it to drive C: in a DOS window first."
+msgstr "Il programma si trova su un disco rimovibile, che la modalità CiukiDOS non può utilizzare.\nCopiarlo prima sull'unità C: in una finestra DOS."
+
+#: apps/desktop/client.c
+msgid "Drive C: is too fragmented to take your CiukiDOS drive into CiukiDOS mode.\nRun Disk Defragmenter and try again."
+msgstr "L'unità C: è troppo frammentata per portare l'unità CiukiDOS in modalità CiukiDOS.\nEseguire l'Utilità di deframmentazione dischi e riprovare."
 
 #: apps/desktop/client.c
 #, c-format
-msgid "Shut down is not available yet: this kernel has no\npower interface (call 73). Turn the computer off\nwith its power button once the disk is idle.\n%s (error %d)."
-msgstr "L'arresto non è ancora disponibile: il kernel non ha\nun'interfaccia di alimentazione (chiamata 73). Spegnere il computer\ncon il pulsante di accensione quando il disco è inattivo.\n%s (errore %d)."
+msgid "CiukiDOS mode could not be prepared (error %d): %s."
+msgstr "Impossibile preparare la modalità CiukiDOS (errore %d): %s."
 
 #: apps/desktop/client.c
 #, c-format
@@ -612,8 +622,8 @@ msgid "This program has performed an illegal operation and will be shut down.\n\
 msgstr "Il programma ha eseguito un'operazione non valida e verrà chiuso.\n\nSe il problema persiste, rivolgersi al produttore del programma."
 
 #: apps/desktop/client.c
-msgid "This program uses Windows Installer, which CiukiOS does not support"
-msgstr "Il programma usa Windows Installer, che CiukiOS non supporta"
+msgid "This program uses Windows Installer, which CiukiOS does not support."
+msgstr "Il programma usa Windows Installer, che CiukiOS non supporta."
 
 #: apps/desktop/client.c
 msgid "This program requires a Windows device driver, which CiukiOS does not support."
@@ -756,8 +766,8 @@ msgid "Control Panel"
 msgstr "Pannello di controllo"
 
 #: apps/desktop/customize_runtime.inc apps/desktop/desktop.c
-msgid "Shell worker unavailable"
-msgstr "Servizio della shell non disponibile"
+msgid "Start menu and taskbar changes cannot be saved"
+msgstr "Impossibile salvare le modifiche al menu Avvio e alla barra delle applicazioni"
 
 #: apps/desktop/customize_runtime.inc
 msgid "Taskbar and Start Menu settings"
@@ -799,16 +809,16 @@ msgid "Settings not saved"
 msgstr "Impostazioni non salvate"
 
 #: apps/desktop/desktop.c
-msgid "Wallpaper worker unavailable"
-msgstr "Servizio dello sfondo non disponibile"
+msgid "The wallpaper cannot be shown"
+msgstr "Impossibile visualizzare lo sfondo"
 
 #: apps/desktop/desktop.c
 msgid "Wallpaper cannot be shown"
 msgstr "Impossibile visualizzare lo sfondo"
 
 #: apps/desktop/desktop.c
-msgid "Media worker unavailable"
-msgstr "Servizio dei supporti non disponibile"
+msgid "Disc and removable media changes are not shown"
+msgstr "Le modifiche a dischi e supporti rimovibili non vengono visualizzate"
 
 #: apps/desktop/desktop.c
 msgid "The media could not be checked. Please try again."
@@ -833,6 +843,10 @@ msgstr "Il disco è stato espulso."
 #: apps/desktop/desktop.c
 msgid "It is safe to unplug the USB device."
 msgstr "È possibile scollegare la periferica USB."
+
+#: apps/desktop/desktop.c
+msgid "The device cannot be stopped"
+msgstr "Impossibile arrestare la periferica"
 
 #: apps/desktop/desktop.c apps/desktop/shell.c
 #, c-format
@@ -938,16 +952,16 @@ msgid "Desktop folder unavailable"
 msgstr "Cartella Desktop non disponibile"
 
 #: apps/desktop/desktop.c
-msgid "Profile settings worker unavailable"
-msgstr "Servizio delle impostazioni del profilo non disponibile"
+msgid "Your settings cannot be saved"
+msgstr "Impossibile salvare le impostazioni"
 
 #: apps/desktop/desktop.c
 msgid "Volume applied but not saved"
 msgstr "Volume applicato ma non salvato"
 
 #: apps/desktop/desktop.c
-msgid "Settings worker unavailable"
-msgstr "Servizio delle impostazioni non disponibile"
+msgid "Your settings cannot be reloaded"
+msgstr "Impossibile ricaricare le impostazioni"
 
 #: apps/desktop/desktop.c
 msgid "Settings not loaded"
@@ -995,8 +1009,8 @@ msgid "This shortcut is unavailable or its target could not be started."
 msgstr "Il collegamento non è disponibile o non è stato possibile avviarne la destinazione."
 
 #: apps/desktop/desktop.c
-msgid "AutoPlay worker unavailable"
-msgstr "Servizio di esecuzione automatica non disponibile"
+msgid "AutoPlay is not available"
+msgstr "Esecuzione automatica non disponibile"
 
 #: apps/desktop/desktop.c
 msgid "Task Scheduler unavailable"
@@ -2521,6 +2535,10 @@ msgid "Security Test"
 msgstr "Test di sicurezza"
 
 #: apps/desktop/shell.c
+msgid "Area Self-Test"
+msgstr "Autotest per aree"
+
+#: apps/desktop/shell.c
 msgid "Disk Maintenance"
 msgstr "Manutenzione disco"
 
@@ -2655,6 +2673,10 @@ msgid "Developer"
 msgstr "Sviluppo"
 
 #: apps/desktop/shell.c
+msgid "StartUp"
+msgstr "Esecuzione automatica"
+
+#: apps/desktop/shell.c
 msgid "Communications"
 msgstr "Comunicazioni"
 
@@ -2781,17 +2803,41 @@ msgid "Auto Arrange"
 msgstr "Disposizione automatica"
 
 #: apps/desktop/shell.c
+msgid "Show Desktop Icons"
+msgstr "Mostra icone del desktop"
+
+#: apps/desktop/shell.c
 msgid "Choose Program..."
 msgstr "Scegli programma..."
 
 #: apps/desktop/shell.c
+msgctxt "desktop undo"
+msgid "&Undo Copy\tCtrl+Z"
+msgstr "A&nnulla Copia\tCtrl+Z"
+
+#: apps/desktop/shell.c
+msgctxt "desktop undo"
+msgid "&Undo Move\tCtrl+Z"
+msgstr "A&nnulla Sposta\tCtrl+Z"
+
+#: apps/desktop/shell.c
+msgctxt "desktop undo"
+msgid "&Undo Delete\tCtrl+Z"
+msgstr "A&nnulla Elimina\tCtrl+Z"
+
+#: apps/desktop/shell.c
+msgctxt "desktop undo"
+msgid "&Undo Rename\tCtrl+Z"
+msgstr "A&nnulla Rinomina\tCtrl+Z"
+
+#: apps/desktop/shell.c
 msgctxt "menu:desktop"
-msgid "Arrange &icons"
+msgid "Arrange &Icons"
 msgstr "&Disponi icone"
 
 #: apps/desktop/shell.c
 msgctxt "menu:desktop"
-msgid "Line &up"
+msgid "&Line Up Icons"
 msgstr "&Allinea icone"
 
 #: apps/desktop/shell.c
@@ -2801,25 +2847,23 @@ msgstr "A&ggiorna"
 
 #: apps/desktop/shell.c
 msgctxt "menu:desktop"
-msgid "&New"
-msgstr "&Nuovo"
-
-#: apps/desktop/shell.c
-msgctxt "menu:desktop"
 msgid "&Paste"
 msgstr "&Incolla"
 
 #: apps/desktop/shell.c
-msgid "Paste Shortcut"
-msgstr "Incolla collegamento"
+msgctxt "menu:desktop"
+msgid "Paste &Shortcut"
+msgstr "Incolla &collegamento"
 
 #: apps/desktop/shell.c
-msgid "Undo    Ctrl+Z"
-msgstr "Annulla    Ctrl+Z"
+msgctxt "menu:desktop"
+msgid "&Undo\tCtrl+Z"
+msgstr "A&nnulla\tCtrl+Z"
 
 #: apps/desktop/shell.c
-msgid "Show Desktop Icons"
-msgstr "Mostra icone del desktop"
+msgctxt "menu:desktop"
+msgid "&New"
+msgstr "N&uovo"
 
 #: apps/desktop/shell.c
 msgctxt "menu:desktop"
@@ -2898,8 +2942,8 @@ msgstr "Incolla"
 
 #: apps/desktop/shell.c
 msgctxt "menu:icon"
-msgid "Rena&me    F2"
-msgstr "&Rinomina    F2"
+msgid "Rena&me\tF2"
+msgstr "&Rinomina\tF2"
 
 #: apps/desktop/shell.c
 msgctxt "menu:icon"
@@ -2952,8 +2996,8 @@ msgstr "I&ngrandisci"
 
 #: apps/desktop/shell.c
 msgctxt "menu:window"
-msgid "&Full screen    Alt+Enter"
-msgstr "Sc&hermo intero    Alt+Invio"
+msgid "&Full screen\tAlt+Enter"
+msgstr "Sc&hermo intero\tAlt+Invio"
 
 #: apps/desktop/shell.c apps/desktop/win32_console_impl.h
 msgid "Mark"
@@ -2974,8 +3018,8 @@ msgstr "Sempre in &primo piano"
 
 #: apps/desktop/shell.c
 msgctxt "menu:window"
-msgid "&Close    Alt+F4"
-msgstr "&Chiudi    Alt+F4"
+msgid "&Close\tAlt+F4"
+msgstr "&Chiudi\tAlt+F4"
 
 #: apps/desktop/shell.c
 msgctxt "menu:taskbar"
@@ -3217,8 +3261,8 @@ msgid "The selected items could not be passed to Files."
 msgstr "Impossibile passare gli elementi selezionati a Files."
 
 #: apps/desktop/shell.c
-msgid "This path is too long for the desktop launch channel."
-msgstr "Il percorso è troppo lungo per il canale di avvio del desktop."
+msgid "This path is too long to open."
+msgstr "Il percorso è troppo lungo per essere aperto."
 
 #: apps/desktop/shell.c
 #, c-format
@@ -3316,6 +3360,10 @@ msgstr "Rete: cavo scollegato"
 msgid "Network: link unknown"
 msgstr "Rete: stato della connessione sconosciuto"
 
+#: apps/desktop/shell.c
+msgid "Mute"
+msgstr "Disattiva audio"
+
 #: apps/desktop/shell.c apps/desktop/shell_notify.h
 msgid "Network adapter removed."
 msgstr "Scheda di rete rimossa."
@@ -3404,12 +3452,8 @@ msgid "Stand by failed"
 msgstr "Standby non riuscito"
 
 #: apps/desktop/shell.c
-msgid "No audio"
-msgstr "Nessun audio"
-
-#: apps/desktop/shell.c
-msgid "Mute"
-msgstr "Disattiva audio"
+msgid "No audio\ndevice"
+msgstr "Nessuna periferica\naudio"
 
 #: apps/desktop/shell.c
 #, c-format
@@ -4032,8 +4076,8 @@ msgid "Device disconnect"
 msgstr "Disconnessione periferica"
 
 #: apps/desktop/storage_reads.inc
-msgid "Shell metadata worker unavailable"
-msgstr "Servizio dei metadati della shell non disponibile"
+msgid "The Start menu cannot be updated"
+msgstr "Impossibile aggiornare il menu Avvio"
 
 #: apps/desktop/taskbar_custom.inc
 msgid "Links >>"
@@ -4201,5 +4245,5 @@ msgid "The program could not be started with its requested arguments or working 
 msgstr "Impossibile avviare il programma con gli argomenti o la cartella di lavoro richiesti."
 
 #: apps/desktop/win32_storage.inc
-msgid "The Windows session broker could not complete the request. Try again."
-msgstr "Il gestore delle sessioni Windows non ha potuto completare la richiesta. Riprovare."
+msgid "CiukiOS could not complete the request for the Windows programs. Try again."
+msgstr "CiukiOS non ha potuto completare la richiesta per i programmi Windows. Riprovare."

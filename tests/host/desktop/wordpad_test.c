@@ -63,7 +63,8 @@ static int f_save(void *ctx, const char *path, const char *data, size_t len)
     (void)ctx; if (fail_save) return fail_save;
     struct node *n = find(path);
     if (!n) { n = &nodes[node_count++]; snprintf(n->path, CN_PATH, "%s", path); }
-    free(n->data); n->data = malloc(len + 1); memcpy(n->data, data, len); n->size = len; saves++;
+    free(n->data); n->data = malloc(len + 1); memcpy(n->data, data, len); n->size = len;
+    if (!strstr(path, "wordpad.cfg")) saves++;   /* the options file (recent files, bars) is not a document save */
     return 0;
 }
 static const struct cn_fs fake_fs = {NULL, f_stat, f_list, f_load, f_save};
@@ -1286,6 +1287,37 @@ static int fake_link_operation(void *ctx, enum wp_object_op op, const char *inpu
     return wp_object_result_kind(link_fixture, link_fixture_len, emf.b, emf.n, old ? old->objkind : WP_OBJ_LINK, out);
 }
 static void dialog_click(unsigned slot) { struct du_rect r = ui.dialog.items[slot].box; click(r.x + r.w / 2, r.y + r.h / 2); }
+/* fx-gap61 G3 (AX-2): the File menu's recent file list (MFC CRecentFileList, four entries). */
+static void test_recent_files(void)
+{
+    reset();
+    assert(app.menus[0].count == 9 && !app.mru_count);            /* no list, no extra rows: Exit is the last item */
+    static const char *const names[] = {"/Documents/a.txt", "/Documents/b.txt", "/Documents/c.txt", "/Documents/d.txt", "/Documents/e.txt"};
+    for (unsigned i = 0; i < 5; i++) add_file(names[i], "text", 4);
+    for (unsigned i = 0; i < 4; i++) assert(!wp_open_path(&app, names[i]));
+    assert(app.mru_count == 4 && !strcmp(app.mru[0], names[3]) && !strcmp(app.mru[3], names[0]));
+    /* Items: the eight file commands, a separator, four recent files, a separator, Exit. */
+    assert(app.menus[0].count == 8 + 1 + 4 + 1 + 1);
+    assert(app.file_items[8].flags & DU_ITEM_SEPARATOR && !strcmp(app.file_items[9].label, "&1 /Documents/d.txt"));
+    assert(app.file_items[9].id == M_RECENT1 && app.file_items[12].id == M_RECENT4 && app.file_items[13].flags & DU_ITEM_SEPARATOR);
+    assert(app.file_items[14].id == M_EXIT);
+    /* A fifth file pushes the oldest out; reopening one moves it to the top without a duplicate. */
+    assert(!wp_open_path(&app, names[4]));
+    assert(app.mru_count == 4 && !strcmp(app.mru[0], names[4]) && !strcmp(app.mru[3], names[1]));
+    assert(!wp_open_path(&app, names[2]) && !strcmp(app.mru[0], names[2]) && !strcmp(app.mru[1], names[4]) && app.mru_count == 4);
+    /* The list is part of the user's options and survives a new session. */
+    reattach();
+    assert(app.mru_count == 4 && !strcmp(app.mru[0], names[2]) && !strcmp(app.mru[2], names[3]) && app.menus[0].count == 15);
+    /* A recent file command opens the file (after the unsaved-changes question). */
+    cmd(M_RECENT3); assert(has_text("text") && !strcmp(app.path, names[3]) && !strcmp(app.mru[0], names[3]));
+    type("x"); cmd(M_RECENT2); assert(dialog_is(D_CHANGES)); answer(1); assert(!strcmp(app.path, app.mru[0]) && !ui.dialog.kind);
+    /* A recent file that cannot be opened is reported and removed from the list. */
+    struct node *gone = find(names[4]); assert(gone); gone->path[0] = 0;
+    assert(!strcmp(app.mru[2], names[4])); unsigned before = app.mru_count; cmd(M_RECENT3);
+    for (unsigned i = 0; i < before; i++) assert(strcmp(app.mru[i], names[4]));
+    assert(app.mru_count == before - 1 && app.menus[0].count == 8 + 1 + app.mru_count + 1 + 1); if (ui.dialog.kind) ENTER;
+    puts("PASS fx-gap61 WordPad recent file list: order, limit, persistence, open, removal");
+}
 static void test_links(void)
 {
     static uint8_t other[8192]; size_t n; struct wp_link_info info;
@@ -1468,7 +1500,7 @@ int main(int argc, char **argv)
     test_paragraph_formatting(); test_font_dialog(); test_clipboard(); test_find_replace(); test_files(); test_large_files();
     test_changes_prompts(); test_dialogs_insert_page_menu(); test_preview(); test_ruler_and_layout_ui();
     test_undo_levels(); test_justify_ui(); test_options_units_wrap(); test_ruler_drag(); test_pictures(); test_rich_clipboard(); test_media_embedding(); test_print();
-    test_open_word_write(); test_locale_help_tips();test_object_bridge();test_registered_objects();test_links();test_toolbar_docking();test_floating_bars();
+    test_open_word_write(); test_locale_help_tips();test_object_bridge();test_registered_objects();test_links();test_recent_files();test_toolbar_docking();test_floating_bars();
     test_roundtrip_options();
     wp_detach(&app);
     puts("PASS wordpad");

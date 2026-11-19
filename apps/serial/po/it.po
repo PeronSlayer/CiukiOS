@@ -223,6 +223,21 @@ msgid "Save &As..."
 msgstr "Salva &con nome..."
 
 #: apps/serial/serial_view.c
+msgctxt "menu:serial-edit"
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-edit"
+msgid "&Paste"
+msgstr "I&ncolla"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-edit"
+msgid "Select &All"
+msgstr "Seleziona tutt&o"
+
+#: apps/serial/serial_view.c
 msgctxt "menu:serial-call"
 msgid "&Connect"
 msgstr "&Connetti"
@@ -291,6 +306,16 @@ msgstr "Invia file (YMODEM)..."
 msgctxt "menu:serial-transfer"
 msgid "Receive File (YMODEM)..."
 msgstr "Ricevi file (YMODEM)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Send File (YMODEM-G)..."
+msgstr "Invia file (YMODEM-G)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Receive File (YMODEM-G)..."
+msgstr "Ricevi file (YMODEM-G)..."
 
 #: apps/serial/serial_view.c
 msgctxt "menu:serial-transfer"
@@ -387,6 +412,11 @@ msgctxt "menu:serial-bar"
 msgid "&File"
 msgstr "&File"
 
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-bar"
+msgid "&Edit"
+msgstr "&Modifica"
+
 #: apps/serial/serial_view.c apps/serial/telnet_view.c
 msgid "Cancel"
 msgstr "Annulla"
@@ -454,6 +484,15 @@ msgstr "Invia file"
 #: apps/serial/serial_view.c
 msgid "Receive File"
 msgstr "Ricevi file"
+
+#: apps/serial/serial_view.c apps/serial/telnet_view.c
+msgid "Select the text to copy first."
+msgstr "Selezionare prima il testo da copiare."
+
+#: apps/serial/serial_view.c
+#, c-format
+msgid "Only %zu of %zu characters could be sent."
+msgstr "Inviati solo %zu caratteri su %zu."
 
 #: apps/serial/serial_view.c
 msgid "Native COM ports, modem calls, TTY/ANSI, X/Y/ZMODEM\nand Kermit. Code: MIT."
@@ -531,6 +570,11 @@ msgstr "&Copia"
 msgctxt "menu:telnet-edit"
 msgid "&Paste"
 msgstr "&Incolla"
+
+#: apps/serial/telnet_view.c
+msgctxt "menu:telnet-edit"
+msgid "Select &All"
+msgstr "Seleziona tutt&o"
 
 #: apps/serial/telnet_view.c
 msgctxt "menu:telnet-terminal"
@@ -726,12 +770,20 @@ msgid "Premature end of file"
 msgstr "Fine del file prematura"
 
 #: apps/serial/transfer.c
+msgid "Corrupt block"
+msgstr "Blocco danneggiato"
+
+#: apps/serial/transfer.c
 msgid "Too many corrupt blocks"
 msgstr "Troppi blocchi danneggiati"
 
 #: apps/serial/transfer.c
 msgid "Select a new local destination for the next file"
 msgstr "Selezionare una nuova destinazione locale per il file successivo"
+
+#: apps/serial/transfer.c
+msgid "Block out of sequence"
+msgstr "Blocco fuori sequenza"
 
 #: apps/serial/transfer.c
 msgid "Kermit packet too long"
@@ -888,3 +940,19 @@ msgstr "Il mittente non ha risposto"
 #: apps/serial/xmodem.c
 msgid "Cancelled"
 msgstr "Annullato"
+
+#: apps/serial/telnet_view.c
+msgid "&Fonts..."
+msgstr "&Tipi di carattere..."
+
+#: apps/serial/telnet_view.c
+msgid "Back&ground Color..."
+msgstr "Colore &sfondo..."
+
+#: apps/serial/telnet_view.c
+msgid "Style unavailable"
+msgstr "Stile non disponibile"
+
+#: apps/serial/telnet_view.c
+msgid "Enlarge the window to show the whole terminal."
+msgstr "Ingrandire la finestra per visualizzare l'intero terminale."

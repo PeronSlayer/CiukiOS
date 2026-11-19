@@ -9,7 +9,6 @@ struct cp_topic { int page; const char *description; };
 static int taxonomy_page(const struct cp_app *a)
 {
     if(a->page==CP_SYSTEM && a->system_tab==4) return CP_PERFORMANCE;
-    if(a->page==CP_INTERNET && a->internet_tab==4) return CP_DEFAULT_PROGRAMS;
     if(a->page==CP_ACCESS && a->ac_view==AC_V_WIZARD) return CP_ACCESS_WIZARD;
     return a->page;
 }
@@ -55,7 +54,7 @@ static const struct cp_topic cp_topics[] = {
     {CP_DEVICES,N_("Device status, resources and drivers.")},
     {CP_DRIVERS,N_("Installed drivers and resource use.")},
     {CP_PERFORMANCE,N_("Memory, file system and graphics.")},
-    {CP_DEFAULT_PROGRAMS,N_("Default browser and file types.")},
+    {CP_DEFAULT_PROGRAMS,N_("Web, e-mail and music programs.")},
     {CP_ACCESS_WIZARD,N_("Guided accessibility setup.")}
 };
 struct cp_task { int page, tab; const char *label; };

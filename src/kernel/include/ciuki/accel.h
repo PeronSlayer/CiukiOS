@@ -72,8 +72,14 @@ struct accel_ops {
     /* fx-hlplay round 5, required with flip: the panic path's display start
      * reset to row 0 (core/console.c console_reclaim). Interrupts are off and
      * no lock is taken: register writes only, no engine wait, no allocation,
-     * whatever request the panic interrupted. Last member. */
+     * whatever request the panic interrupted. */
     void (*panic_home)(void *);
+    /* fx-deskaccel round 6, optional, presenter held: the running CRTC's
+     * vertical total, vertical sync start and displayed lines, read from the
+     * chip's CRTC registers as its DDX programs them (Savage: VGA CR06/CR07/
+     * CR10/CR12 plus CR5E, xf86-video-savage 2.3.9 SavageModeInit). 0 or a
+     * negative errno. Last member. */
+    int (*crtc_lines)(void *, uint32_t *total, uint32_t *sync_start, uint32_t *display);
 };
 struct vfs;
 /* -EOPNOTSUPP guarantees no submission and no modified pixels. Legacy

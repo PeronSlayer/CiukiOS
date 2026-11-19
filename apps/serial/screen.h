@@ -52,6 +52,21 @@ const struct screen_cell *screen_history_row(const struct screen *, unsigned bac
  * Telnet's "VT100 Arrows" preference. Returns the length (0: not a terminal key). */
 enum { SCREEN_KEY_UP = 1, SCREEN_KEY_DOWN, SCREEN_KEY_RIGHT, SCREEN_KEY_LEFT, SCREEN_KEY_PF1, SCREEN_KEY_PF2, SCREEN_KEY_PF3, SCREEN_KEY_PF4 };
 size_t screen_key(const struct screen *, int key, char out[8]);
+/* fx-area-accessories: the mouse selection of a terminal window (Edit > Copy, Paste and Select All of Windows 98
+ * HyperTerminal and Telnet). Lines count from the oldest scrolled-off line (0) to the last live row; a selection
+ * is the stream of cells from the anchor to the extent, in reading order. A click without a drag selects nothing. */
+struct screen_selection { int active; unsigned anchor_line, anchor_col, line, col; };
+unsigned screen_line_count(const struct screen *);                       /* history lines + SCREEN_ROWS */
+const struct screen_cell *screen_line(const struct screen *, unsigned line);   /* NULL past the end */
+unsigned screen_view_line(const struct screen *, int scroll_back, int row);    /* the line shown on a view row */
+void screen_select_begin(struct screen_selection *, unsigned line, unsigned col);
+void screen_select_extend(struct screen_selection *, unsigned line, unsigned col);
+void screen_select_all(struct screen_selection *, const struct screen *);
+void screen_select_clear(struct screen_selection *);
+int screen_selected(const struct screen_selection *, unsigned line, unsigned col);
+/* The selected text, rows joined by CR LF with trailing blanks removed. Returns its length; writes it (and a NUL)
+ * only when cap is larger than that length, so a NULL out measures. */
+size_t screen_selection_text(const struct screen *, const struct screen_selection *, char *out, size_t cap);
 /* XRGB colour of a cell (paper and ink), with the defaults given. */
 void screen_cell_colors(const struct screen_cell *, uint32_t default_ink, uint32_t default_paper, uint32_t *ink, uint32_t *paper);
 #endif

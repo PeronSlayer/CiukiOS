@@ -46,7 +46,7 @@ PANEL = ['tests/host/security/control_panel_test.c', 'apps/control/app.c', 'apps
 
 PANEL += ['apps/control/fonts_service.c', 'apps/desktop/win32_launch.c',
           'apps/desktop/soundfont.c',  # integrated Control Panel SoundFont/MIDI worker
-          'tests/host/security/control_desktop_test.c', 'apps/control/decoder.c', 'apps/control/programs.c', 'apps/control/components.c', 'apps/control/driver_pack.c',
+          'tests/host/security/control_desktop_test.c', 'apps/control/decoder.c', 'apps/control/programs.c', 'apps/control/default_programs.c', 'apps/control/components.c', 'apps/control/driver_pack.c',
           'apps/control/driver_pack_io.c', 'src/kernel/ndis/package.c', 'apps/desktop/users_io.c',
           'apps/desktop/sound_storage.c', 'apps/desktop/autoplay_registry.c', 'apps/desktop/win32_native.c','apps/desktop/win32_registry.c',
           'apps/files/model.c', 'apps/files/vfs.c', 'apps/files/smb_client.c', 'apps/files/clipboard.c', 'apps/files/registry_transport.c',

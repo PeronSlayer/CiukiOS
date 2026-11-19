@@ -60,6 +60,17 @@ The upstream patches have narrow purposes:
 13. (0013, fx-bc-nw6) Request DHCP option 46 (NetBIOS node type) beside 44
     and 47; `stack.c` keeps it with the lease.
 
+14. (0014, fx-gap61 NW-11) MPPC software compression (RFC 2118), alone or with MPPE (RFC 3078 sec. 4: compress, then
+    encrypt; header bits A flushed, B restart, C compressed, D encrypted, 12-bit coherency count). `ccp.c` offers and
+    accepts the C bit of CCP option 18 (`ppp_set_mppc()`, new `ccp_options.mppc`), `mppe.c` calls the compressor and
+    decompressor of `mppc.c` (the FreeBSD release/14.1.0 `mppcc.c`/`mppcd.c` ported whole, notice and list of the few
+    changes at the top of the file and in `docs/licenses/mppc-freebsd-14.1.0-NOTICES.txt`) and follows FreeBSD
+    `ng_mppc.c` for the sequence: an expanded frame goes out uncompressed and flushes the history, CCP Reset-Request
+    flushes it, stateless MPPE flushes on every frame, a lost frame makes the receiver discard until a FLUSHED frame.
+    The two 8192-byte histories live in the lwIP heap only while CCP is up (`mppe_free()`: CCP down, PPP restart,
+    PCB free). Checked against the independent RFC 2118 codec of `tests/host/lwip/mppc_ref.h`
+    (`tests/host/lwip/mppc_test.c`, `dialup_test.c`, `pptp_test.c`).
+
 `dialup.c` owns one session's exclusive COM lease, a copied transmit ring and
 an event-driven serial worker. Upstream PPP supplies HDLC, LCP, PAP, CHAP,
 MS-CHAP and MPPE/IPCP. PPPAPI calls synchronize with tcpip_thread; that thread

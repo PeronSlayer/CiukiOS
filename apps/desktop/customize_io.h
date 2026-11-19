@@ -184,6 +184,7 @@ static inline void sh_item_icon(struct sh_folder_item *e,int is_dir,size_t len)
     if (is_dir) {
         static const struct { const char *label,*object; } known[]={
             {"Accessories","menu:accessories"},{"System Tools","menu:system-tools"},{"Games","menu:games"}, /* l10n-ignore */
+            {"Communications","menu:communications"},{"Entertainment","menu:entertainment"}, /* l10n-ignore */
             {"Developer","menu:development"},{"Multimedia","menu:multimedia"},{"Internet","menu:internet"},{"Office","menu:office"}};
         for (unsigned k=0;k<sizeof(known)/sizeof(*known);k++) if (!strcasecmp(e->label,known[k].label)) { strcpy(e->icon,known[k].object);return; }
         return;
@@ -208,7 +209,9 @@ static inline void sh_item_icon(struct sh_folder_item *e,int is_dir,size_t len)
             else if (executable) {
                 for (const char *p=base;*p && *p!='.' && k<sizeof(program)-1;p++) program[k++]=(char)(*p>='A' && *p<='Z' ? *p+32 : *p);
                 program[k]=0;
+                char tool[24];
                 if (!strcmp(program,"dosbox") && r->arguments[0]) sh_object_set(e->icon,"menu:","game");   /* a bundled DOS game */
+                else if (native && !strcmp(program,"files") && du_icon_disk_tool(r->arguments,tool,sizeof(tool))) strcpy(e->icon,tool);   /* fx-iconaudit */
                 else if (k) sh_object_set(e->icon,"program:",program);
             } else sh_object_ext(e->icon,base);
         }
@@ -230,7 +233,7 @@ static inline void sh_folder_scan(struct sh_folder_snapshot *s,unsigned folder)
     struct dirent *de;
     while ((de=readdir(dir))) {
         if (!sh_name_valid(de->d_name) || (folder==SH_ROOT_START && !strcasecmp(de->d_name,"Programs"))) continue;
-        if (s->count>=SH_ENTRIES || s->count-first>=SH_FOLDER_ITEMS) { s->truncated=1; continue; }
+        if (s->count>=SH_ENTRIES || s->count-first>=SH_MENU_FOLDER_ITEMS) { s->truncated=1; continue; }
         struct sh_folder_item *e=&s->entries[s->count];
         if (sh_join(e->path,sizeof(e->path),path,de->d_name)) { s->truncated=1; continue; }
         struct stat st; if (stat(e->path,&st)) continue;
@@ -249,13 +252,18 @@ static inline void sh_folder_scan(struct sh_folder_snapshot *s,unsigned folder)
         s->count++;
     }
     closedir(dir);
+    /* fx-iconaudit: groups before shortcuts, each by name, as the Windows 98
+     * Programs menu (Accessories, StartUp, ... then Windows Explorer); a
+     * folder's .order (the user's own arrangement) still wins below. */
     for (unsigned k=first+1;k<s->count;k++) {
         struct sh_folder_item e=s->entries[k]; unsigned j=k;
-        while (j>first && strcasecmp(s->entries[j-1].label,e.label)>0) { s->entries[j]=s->entries[j-1];j--; }
+        while (j>first && ((s->entries[j-1].folder<0 && e.folder>=0) ||
+               ((s->entries[j-1].folder>=0)==(e.folder>=0) && strcasecmp(s->entries[j-1].label,e.label)>0))) { s->entries[j]=s->entries[j-1];j--; }
         s->entries[j]=e;
     }
     char order[CFG_PATH_MAX]; if (sh_join(order,sizeof(order),path,".order")) return;
     FILE *f=fopen(order,"rb"); if (!f) return;
+    s->ordered[folder]=1;
     unsigned pos=first; char name[CFG_PATH_MAX+1];
     while (pos<s->count && fgets(name,sizeof(name),f)) {
         name[strcspn(name,"\r\n")]=0;

@@ -27,8 +27,10 @@ static void repeat(struct transfer *t)
     if(++t->retries>10) { fail(t,_("Retry limit exceeded"));return; }
     emit(t,t->last,t->last_length);t->quiet=0;
 }
+static void ypump(struct transfer *t);
 size_t transfer_take(struct transfer *t,uint8_t *out,size_t cap)
 {
+    ypump(t);
     size_t n=t->out_length<cap ? t->out_length : cap;
     memcpy(out,t->out,n);memmove(t->out,t->out+n,t->out_length-n);t->out_length-=n;return n;
 }
@@ -85,8 +87,13 @@ static int next_file(struct transfer *t)
     }
     return n;
 }
-/* ---------------- YMODEM ---------------- */
-enum { Y_HEADER,Y_HEADER_ACK,Y_DATA_C,Y_DATA,Y_EOT,Y_END_C,Y_END_ACK,Y_RECEIVE,Y_RECEIVE_END };
+/* ---------------- YMODEM and YMODEM-G ---------------- */
+/* YMODEM-G (Forsberg, "YMODEM.TXT", section on YMODEM-G): the receiver's polling character is 'G' instead of 'C', the
+ * sender streams the blocks without waiting for an ACK, a bad block cancels the transfer (CAN) as there is no
+ * retransmission, and a single EOT ends the file. The header block and the end-of-batch block are acknowledged as in YMODEM. */
+enum { Y_HEADER,Y_HEADER_ACK,Y_DATA_C,Y_DATA,Y_EOT,Y_END_C,Y_END_ACK,Y_RECEIVE,Y_RECEIVE_END,Y_STREAM };
+static int ygram(const struct transfer *t) { return t->protocol==TRANSFER_YMODEMG; }
+static uint8_t ypoll(const struct transfer *t) { return ygram(t) ? 'G' : 'C'; }
 static void yblock(struct transfer *t,const uint8_t *p,size_t size,unsigned number)
 {
     size_t at=t->out_length;
@@ -100,33 +107,40 @@ static void ynext(struct transfer *t)
     if(!n) { size_t at=t->out_length;put(t,4);remember(t,at);t->phase=Y_EOT;return; }
     size_t size=n>128 ? 1024 : 128;
     memset(data+n,0x1a,size-(size_t)n);t->position+=(unsigned)n;
-    yblock(t,data,size,t->seq);t->phase=Y_DATA;
+    yblock(t,data,size,t->seq);t->phase=ygram(t) ? Y_STREAM : Y_DATA;
+    if(ygram(t))t->seq=(t->seq+1)&255;
+}
+/* YMODEM-G sender: the next block follows without an acknowledgement while the output has room. */
+static void ypump(struct transfer *t)
+{
+    if(!t->sending || !ygram(t) || t->phase!=Y_STREAM || t->state)return;
+    while(t->phase==Y_STREAM && !t->state && t->out_length<1100 && sizeof(t->out)-t->out_length>=1100)ynext(t);
 }
 static void ybyte(struct transfer *t,uint8_t c)
 {
     if(t->sending) {
-        if(t->phase==Y_HEADER && c=='C') {
+        if(t->phase==Y_HEADER && c==ypoll(t)) {
             uint8_t data[128];info(t,data,sizeof(data));yblock(t,data,sizeof(data),0);t->phase=Y_HEADER_ACK;
         } else if(t->phase==Y_HEADER_ACK && c==6)t->phase=Y_DATA_C;
-        else if(t->phase==Y_DATA_C && c=='C') { t->seq=1;ynext(t); }
+        else if(t->phase==Y_DATA_C && c==ypoll(t)) { t->seq=1;ynext(t);ypump(t); }
         else if(t->phase==Y_DATA && c==6) { t->seq=(t->seq+1)&255;t->retries=0;ynext(t); }
         else if(t->phase==Y_EOT && c==6)t->phase=Y_END_C;
-        else if(t->phase==Y_END_C && c=='C') {
+        else if(t->phase==Y_END_C && c==ypoll(t)) {
             int more=next_file(t);if (more<0)return;
             if (more) { uint8_t data[128];info(t,data,sizeof(data));yblock(t,data,sizeof(data),0);t->phase=Y_HEADER_ACK;return; }
             uint8_t empty[128]={0};yblock(t,empty,sizeof(empty),0);t->phase=Y_END_ACK;
         } else if(t->phase==Y_END_ACK && c==6)t->state=1;
-        else if(c==0x15 && t->last_length)repeat(t);
+        else if(c==0x15 && t->last_length && !ygram(t))repeat(t);
         return;
     }
     if(!t->used) {
         if(c==4) {
-            if(t->phase==Y_RECEIVE_END) { put(t,6);put(t,'C');return; }
+            if(t->phase==Y_RECEIVE_END) { put(t,6);put(t,ypoll(t));return; }
             if(t->phase!=Y_RECEIVE || (t->known_size && t->position!=t->size)) { fail(t,_("Premature end of file"));return; }
-            /* Standard two-EOT handshake. */
-            if(!t->end) { t->end=1;put(t,0x15);return; }
+            /* Standard two-EOT handshake; YMODEM-G ends at the first EOT. */
+            if(!t->end && !ygram(t)) { t->end=1;put(t,0x15);return; }
             if (!finish_file(t)) return;
-            t->phase=Y_RECEIVE_END;put(t,6);put(t,'C');return;
+            t->phase=Y_RECEIVE_END;put(t,6);put(t,ypoll(t));return;
         }
         if(c!=1 && c!=2)return;
         t->want=(c==1 ? 128 : 1024)+5;t->frame[t->used++]=c;return;
@@ -134,21 +148,24 @@ static void ybyte(struct transfer *t,uint8_t c)
     t->frame[t->used++]=c;if(t->used<t->want)return;
     t->used=0;size_t size=t->want-5;uint8_t *data=t->frame+3;
     uint16_t crc=xmodem_crc16(data,size);unsigned number=t->frame[1];
-    if((uint8_t)(number+t->frame[2])!=255 || data[size]!=(uint8_t)(crc>>8) || data[size+1]!=(uint8_t)crc) { if(++t->retries>10)fail(t,_("Too many corrupt blocks"));else put(t,0x15);return; }
+    if((uint8_t)(number+t->frame[2])!=255 || data[size]!=(uint8_t)(crc>>8) || data[size+1]!=(uint8_t)crc) {
+        if(ygram(t)) { for(unsigned i=0;i<8;i++)put(t,24);fail(t,_("Corrupt block"));return; }   /* no retransmission in YMODEM-G */
+        if(++t->retries>10)fail(t,_("Too many corrupt blocks"));else put(t,0x15);return;
+    }
     if(t->phase==Y_HEADER || t->phase==Y_RECEIVE_END) {
-        if(number) { put(t,0x15);return; }
+        if(number) { if(ygram(t)) { for(unsigned i=0;i<8;i++)put(t,24);fail(t,_("Corrupt block"));return; } put(t,0x15);return; }
         if(!data[0]) { put(t,6);t->state=1;return; }
         if(t->phase==Y_RECEIVE_END && !t->batch.begin) { fail(t,_("Select a new local destination for the next file"));return; }
         if(!read_info(t,data,size))return;
         if (!begin_file(t))return;
-        t->phase=Y_RECEIVE;t->seq=1;t->end=0;put(t,6);put(t,'C');return;
+        t->phase=Y_RECEIVE;t->seq=1;t->end=0;put(t,6);put(t,ypoll(t));return;
     }
-    if(number==((t->seq-1)&255)) { put(t,6);if(!t->position)put(t,'C');return; }
-    if(number!=t->seq) { put(t,0x15);return; }
+    if(number==((t->seq-1)&255)) { if(!ygram(t)) { put(t,6);if(!t->position)put(t,'C'); }return; }
+    if(number!=t->seq) { if(ygram(t)) { for(unsigned i=0;i<8;i++)put(t,24);fail(t,_("Block out of sequence"));return; } put(t,0x15);return; }
     size_t n=size;
     if(t->known_size && n>t->size-t->position)n=t->size-t->position;
     if(!write_data(t,data,n))return;
-    t->seq=(t->seq+1)&255;t->retries=0;put(t,6);
+    t->seq=(t->seq+1)&255;t->retries=0;if(!ygram(t))put(t,6);
 }
 /* ---------------- Kermit ---------------- */
 static const uint8_t kparams[]={94+32,5+32,32,64,13+32,'#','&','3','~'};
@@ -445,13 +462,13 @@ static void zbyte(struct transfer *t,uint8_t c)
 
 int transfer_init(struct transfer *t,int protocol,int sending,const struct transfer_io *io,const char *name,uint32_t size)
 {
-    if(protocol<TRANSFER_YMODEM || protocol>TRANSFER_KERMIT || !io || !io->read || !io->write || !io->seek || !name || !*name || strlen(name)>100)return -EINVAL;
+    if(protocol<TRANSFER_YMODEM || protocol>TRANSFER_YMODEMG || !io || !io->read || !io->write || !io->seek || !name || !*name || strlen(name)>100)return -EINVAL;
     memset(t,0,sizeof(*t));t->io=*io;t->protocol=protocol;t->sending=sending;t->size=size;t->known_size=sending;
     snprintf(t->name,sizeof(t->name),"%s",name);snprintf(t->message,sizeof(t->message),_("Waiting for peer"));
     t->kmax=80;t->kquote='#';t->keol=13;
     if(protocol==TRANSFER_KERMIT && sending) { t->phase='S';kpacket(t,0,'S',kparams,sizeof(kparams),1); }
     if(protocol==TRANSFER_ZMODEM) { if(sending)zresponse(t,ZRQINIT,0);else zresponse(t,ZRINIT,1024); }
-    if(protocol==TRANSFER_YMODEM && !sending)put(t,'C');
+    if((protocol==TRANSFER_YMODEM || protocol==TRANSFER_YMODEMG) && !sending)put(t,protocol==TRANSFER_YMODEMG ? 'G' : 'C');
     return 0;
 }
 size_t transfer_input(struct transfer *t,const uint8_t *in,size_t n)
@@ -460,10 +477,10 @@ size_t transfer_input(struct transfer *t,const uint8_t *in,size_t n)
     while(at<n && t->state>=0 && sizeof(t->out)-t->out_length>=2400) {
         uint8_t c=in[at++];t->quiet=0;
         if(t->protocol!=TRANSFER_KERMIT) {
-            if(c==24 && (t->protocol==TRANSFER_ZMODEM || !t->used)) { if(++t->cans>=(t->protocol==TRANSFER_YMODEM ? 2u : 5u)) { t->state=-2;snprintf(t->message,sizeof(t->message),_("Cancelled by peer"));break; } }
+            if(c==24 && (t->protocol==TRANSFER_ZMODEM || !t->used)) { if(++t->cans>=(t->protocol==TRANSFER_YMODEM || t->protocol==TRANSFER_YMODEMG ? 2u : 5u)) { t->state=-2;snprintf(t->message,sizeof(t->message),_("Cancelled by peer"));break; } }
             else t->cans=0;
         }
-        if(t->protocol==TRANSFER_YMODEM)ybyte(t,c);
+        if(t->protocol==TRANSFER_YMODEM || t->protocol==TRANSFER_YMODEMG)ybyte(t,c);
         else if(t->protocol==TRANSFER_KERMIT)kbyte(t,c);
         else zbyte(t,c);
     }
@@ -479,8 +496,9 @@ void transfer_tick(struct transfer *t,unsigned ms)
     t->quiet=0;
     if(++t->retries>10) { fail(t,_("Peer timed out"));return; }
     if(t->sending) { if(t->last_length)emit(t,t->last,t->last_length); }
-    else if(t->protocol==TRANSFER_YMODEM) {
-        t->used=0;put(t,t->phase==Y_HEADER || t->phase==Y_RECEIVE_END ? 'C' : 0x15);
+    else if(t->protocol==TRANSFER_YMODEM || t->protocol==TRANSFER_YMODEMG) {
+        if(ygram(t) && t->phase!=Y_HEADER && t->phase!=Y_RECEIVE_END) { fail(t,_("Peer timed out"));return; }   /* nothing to ask again for */
+        t->used=0;put(t,t->phase==Y_HEADER || t->phase==Y_RECEIVE_END ? ypoll(t) : 0x15);
     } else if(t->protocol==TRANSFER_KERMIT) { t->used=0;kpacket(t,t->seq,'N',NULL,0,0); }
     else { t->parse=t->used=t->escape=0;zresponse(t,t->phase==Z_INIT ? ZRINIT : ZRPOS,t->phase==Z_INIT ? 1024 : t->position); }
 }

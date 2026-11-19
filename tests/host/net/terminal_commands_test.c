@@ -50,6 +50,14 @@ static int fake_poll(struct pollfd *fds,nfds_t n,int timeout)
 static ssize_t fake_recvfrom(int fd,void *data,size_t bytes,int flags,struct sockaddr *address,socklen_t *length);
 static int fake_close(int fd) { if(fd==61)return 0;assert(fd==21);closed++;return 0; }
 static int use_mapped,use_busy;
+/* fx-gap61 NW-6/NW-12: NET LOGON against a Windows NT domain controller found as <domain><1C>. */
+static unsigned dc_logons,dc_disconnects,dc_resolved;static int dc_down,dc_error;
+int ciuki_netbios_resolve(const char *name,unsigned suffix,uint32_t *address)
+{
+    dc_resolved++;assert(suffix==0x1c);
+    if(dc_down||strcmp(name,"OFFICE")) { errno=ENOENT;return -1; }
+    *address=0x050200c0u;return 0;   /* 192.0.2.5 */
+}
 static int fake_open(const char *name,int flags,...)
 { assert(!strcmp(name,"/dev/net")&&flags==O_RDONLY);return 61; }
 int ciuki_devctl(int fd,uint32_t op,void *record,uint32_t size)
@@ -63,6 +71,16 @@ int ciuki_devctl(int fd,uint32_t op,void *record,uint32_t size)
     if(q->operation==CIUKI_NETWORK_ENUM) {
         if(q->index||!use_mapped) { errno=ENOENT;return -1; }
         q->letter='Z';q->connected=1;q->flags=CIUKI_NETWORK_REMEMBER;strcpy(q->target,"\\\\server\\share");return 0;
+    }
+    if(!q->letter) {   /* the device-less IPC$ connection of NET LOGON */
+        assert(!strcmp(q->target,"\\\\192.0.2.5\\IPC$"));
+        if(q->operation==CIUKI_NETWORK_MAP) {
+            assert(!strcmp(q->user,"alice")&&!strcmp(q->domain,"OFFICE")&&!strcmp(q->password,"secret")&&!(q->flags&CIUKI_NETWORK_REMEMBER));
+            memset(q->password,0,sizeof(q->password));
+            if(dc_error) { errno=dc_error;return -1; }
+            dc_logons++;return 0;
+        }
+        assert(q->operation==CIUKI_NETWORK_DISCONNECT&&!q->password[0]&&!(q->flags&CIUKI_NETWORK_REMEMBER));dc_disconnects++;return 0;
     }
     assert(q->letter=='Z');
     if(q->operation==CIUKI_NETWORK_MAP) {
@@ -157,6 +175,20 @@ int main(void)
     char *list[]={"net","use"};assert(!command(&t,2,list)&&strstr(output,"\\\\server\\share")&&strstr(output,"persistent"));
     char *remove[]={"net","use","Z:","/DELETE","/YES"};use_busy=1;
     assert(command(&t,4,remove)==-EBUSY&&use_mapped);assert(!command(&t,5,remove)&&!use_mapped);
+    /* NET LOGON: validation, wrong password, no controller, syntax. */
+    {   char *logon[]={"net","logon","alice","secret","/DOMAIN:OFFICE","/YES","/SAVEPW:NO"};
+        used=0;output[0]=0;assert(!command(&t,7,logon)&&dc_logons==1&&dc_disconnects==1&&strstr(output,"validated the logon of alice in the domain OFFICE"));
+        char *qualified[]={"net","logon","OFFICE\\alice","secret"};assert(!command(&t,4,qualified)&&dc_logons==2&&dc_disconnects==2);
+        dc_error=EACCES;used=0;output[0]=0;assert(command(&t,5,logon)==-EACCES&&dc_logons==2&&strstr(output,"password you supplied is not correct"));
+        dc_error=ECONNREFUSED;used=0;output[0]=0;assert(command(&t,5,logon)==-ECONNREFUSED&&strstr(output,"No domain server was available"));dc_error=0;
+        dc_down=1;used=0;output[0]=0;assert(command(&t,5,logon)==-ENETUNREACH&&dc_logons==2&&strstr(output,"No domain server was available"));dc_down=0;
+        unsigned before_resolved=dc_resolved;char *other[]={"net","logon","alice","secret","/DOMAIN:SALES"};assert(command(&t,5,other)==-ENETUNREACH&&dc_logons==2&&dc_resolved==before_resolved+1);
+        char *nodomain[]={"net","logon","alice","secret"};assert(command(&t,4,nodomain)==-EINVAL);
+        char *prompt[]={"net","logon","alice","?","/DOMAIN:OFFICE"};used=0;output[0]=0;assert(command(&t,5,prompt)==-EINVAL&&strstr(output,"NET LOGON user"));
+        char *both[]={"net","logon","OFFICE\\alice","secret","/DOMAIN:OFFICE"};assert(command(&t,5,both)==-EINVAL);
+        char *extra[]={"net","logon","alice","secret","more","/DOMAIN:OFFICE"};assert(command(&t,6,extra)==-EINVAL);
+        char *toolong[]={"net","logon","alice","secret","/DOMAIN:ABCDEFGHIJKLMNOPQ"};assert(command(&t,5,toolong)==-EINVAL&&dc_logons==2);
+    }
     char *stats[]={"netstat","-s"};assert(!command(&t,2,stats) && strstr(output,"TCP Statistics") && strstr(output,"Received = 42"));
     char *renew[]={"ipconfig","/renew"};assert(command(&t,2,renew)==-EPERM);
     char *ping[]={"ping","-n","2","-w","50","localhost"};assert(!command(&t,6,ping) && strstr(output,"Received = 2") && closed==1 && pumps);
@@ -171,5 +203,5 @@ int main(void)
     char *routes[]={"netstat","-r"};assert(!command(&t,2,routes) && strstr(output,"192.0.2.1"));
     char *invalid[]={"netstat","-p","other"};assert(command(&t,3,invalid)==-EINVAL);
     char *bad[]={"ping","-n","0","localhost"};assert(command(&t,4,bad)==-EINVAL);
-    puts("PASS G26 Terminal commands: ipconfig/netstat, privilege, echo/TTL/timeout/cancel/DNS/link error and fd cleanup");return 0;
+    puts("PASS G26 Terminal commands: NET LOGON domain validation, ipconfig/netstat, privilege, echo/TTL/timeout/cancel/DNS/link error and fd cleanup");return 0;
 }

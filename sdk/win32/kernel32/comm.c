@@ -91,3 +91,332 @@ BOOL W32API EscapeCommFunction(HANDLE h,DWORD action) {
 }
 BOOL W32API SetCommBreak(HANDLE h) {return EscapeCommFunction(h,8);}
 BOOL W32API ClearCommBreak(HANDLE h) {return EscapeCommFunction(h,9);}
+/* fx-gap61 G1: device control strings, COMMCONFIG and the SERIALUI provider
+ * entry points, ported from Wine 10.0 dlls/kernel32/comm.c (COMM_Parse*,
+ * COMM_BuildOldCommDCB, COMM_BuildNewCommDCB, BuildCommDCBAndTimeoutsW,
+ * CommConfigDialogW, Get/SetDefaultCommConfigW; LGPL-2.1-or-later, Erik Bos,
+ * Marcus Meissner) and dlls/kernelbase/file.c (GetCommConfig, SetCommConfig).
+ * Where Wine records that Windows 9x differs from NT, the Windows 9x
+ * behaviour is kept: an old-style string leaves the flow-control members
+ * alone and "idsr=" sets fOutxDsrFlow. Microsoft Learn BuildCommDCB: "COMx[:]
+ * [baud=b][parity=p][data=d][stop=s][to={on|off}][xon=..][odsr=..][octs=..]
+ * [dtr=..][rts=..][idsr=..]" or the MODE form "96,n,8,1". */
+#define DCB_OUTX_CTS 0x4u
+#define DCB_OUTX_DSR 0x8u
+#define DCB_DSR_SENSITIVITY 0x40u
+#define DCB_OUTX 0x100u
+#define DCB_INX 0x200u
+struct k32_dcb_fields {
+  DWORD baud, flags;
+  uint8_t byte_size, parity, stop_bits;
+};
+static int comm_prefix(const WCHAR *p, const char *text) {
+  for (; *text; text++, p++) {
+    WCHAR c = *p >= 'A' && *p <= 'Z' ? (WCHAR)(*p + 32) : *p;
+    if (c != (WCHAR)*text)
+      return 0;
+  }
+  return 1;
+}
+static const WCHAR *comm_start(const WCHAR *p) {
+  if (comm_prefix(p, "com")) {
+    p += 3;
+    /* Any port above 0, as Windows 9x accepts. */
+    if (*p < '1' || *p > '9')
+      return 0;
+    while (*p >= '0' && *p <= '9')
+      p++;
+    if (*p != ':' && *p != ' ')
+      return 0;
+    while (*p == ' ')
+      p++;
+    if (*p == ':') {
+      p++;
+      while (*p == ' ')
+        p++;
+    }
+  } else if (*p == ' ')
+    return 0;
+  return p;
+}
+static const WCHAR *comm_number(const WCHAR *p, DWORD *n) {
+  if (*p < '0' || *p > '9')
+    return 0;
+  DWORD v = 0;
+  while (*p >= '0' && *p <= '9')
+    v = v * 10 + (DWORD)(*p++ - '0');
+  *n = v;
+  return p;
+}
+static const WCHAR *comm_parity(const WCHAR *p, uint8_t *parity) {
+  switch (*p++ | 32) {
+  case 'e': *parity = 2; break;
+  case 'm': *parity = 3; break;
+  case 'n': *parity = 0; break;
+  case 'o': *parity = 1; break;
+  case 's': *parity = 4; break;
+  default: return 0;
+  }
+  return p;
+}
+static const WCHAR *comm_byte_size(const WCHAR *p, uint8_t *size) {
+  DWORD v;
+  if (!(p = comm_number(p, &v)) || v < 5 || v > 8)
+    return 0;
+  *size = (uint8_t)v;
+  return p;
+}
+static const WCHAR *comm_stop_bits(const WCHAR *p, uint8_t *stop) {
+  DWORD v;
+  if (p[0] == '1' && p[1] == '.' && p[2] == '5') {
+    *stop = 1; /* ONE5STOPBITS */
+    return p + 3;
+  }
+  if (!(p = comm_number(p, &v)) || (v != 1 && v != 2))
+    return 0;
+  *stop = v == 1 ? 0 : 2;
+  return p;
+}
+static const WCHAR *comm_on_off(const WCHAR *p, DWORD *value) {
+  if (comm_prefix(p, "on")) {
+    *value = 1;
+    return p + 2;
+  }
+  if (comm_prefix(p, "off")) {
+    *value = 0;
+    return p + 3;
+  }
+  return 0;
+}
+static BOOL comm_old(const WCHAR *p, struct k32_dcb_fields *d) {
+  if (!(p = comm_number(p, &d->baud)))
+    return 0;
+  switch (d->baud) {
+  case 11: case 30: case 60: d->baud *= 10; break;
+  case 12: case 24: case 48: case 96: d->baud *= 100; break;
+  case 19: d->baud = 19200; break;
+  }
+  while (*p == ' ') p++;
+  if (*p++ != ',') return 0;
+  while (*p == ' ') p++;
+  if (!(p = comm_parity(p, &d->parity))) return 0;
+  while (*p == ' ') p++;
+  if (*p++ != ',') return 0;
+  while (*p == ' ') p++;
+  if (!(p = comm_byte_size(p, &d->byte_size))) return 0;
+  while (*p == ' ') p++;
+  if (*p++ != ',') return 0;
+  while (*p == ' ') p++;
+  if (!(p = comm_stop_bits(p, &d->stop_bits))) return 0;
+  WCHAR last = 0;
+  while (*p == ' ') p++;
+  if (*p == ',') {
+    p++;
+    while (*p == ' ') p++;
+    if (*p) last = *p++;
+    while (*p == ' ') p++;
+  }
+  /* Windows 9x validates the flow-control letter without setting members. */
+  if (last && (last | 32) != 'x' && (last | 32) != 'p')
+    return 0;
+  return !*p;
+}
+static BOOL comm_new(const WCHAR *p, struct k32_dcb_fields *d, DWORD *timeouts) {
+  DWORD v;
+  int baud = 0, stop = 0;
+  while (*p) {
+    while (*p == ' ') p++;
+    if (comm_prefix(p, "baud=")) {
+      baud = 1;
+      if (!(p = comm_number(p + 5, &d->baud))) return 0;
+    } else if (comm_prefix(p, "parity=")) {
+      if (!(p = comm_parity(p + 7, &d->parity))) return 0;
+    } else if (comm_prefix(p, "data=")) {
+      if (!(p = comm_byte_size(p + 5, &d->byte_size))) return 0;
+    } else if (comm_prefix(p, "stop=")) {
+      stop = 1;
+      if (!(p = comm_stop_bits(p + 5, &d->stop_bits))) return 0;
+    } else if (comm_prefix(p, "to=")) {
+      if (!(p = comm_on_off(p + 3, &v))) return 0;
+      for (unsigned i = 0; i < 4; i++) timeouts[i] = 0;
+      timeouts[4] = v ? 60000 : 0;
+    } else if (comm_prefix(p, "xon=")) {
+      if (!(p = comm_on_off(p + 4, &v))) return 0;
+      d->flags = (d->flags & ~(DCB_OUTX | DCB_INX)) | (v ? DCB_OUTX | DCB_INX : 0);
+    } else if (comm_prefix(p, "odsr=")) {
+      if (!(p = comm_on_off(p + 5, &v))) return 0;
+      d->flags = (d->flags & ~DCB_OUTX_DSR) | (v ? DCB_OUTX_DSR : 0);
+    } else if (comm_prefix(p, "octs=")) {
+      if (!(p = comm_on_off(p + 5, &v))) return 0;
+      d->flags = (d->flags & ~DCB_OUTX_CTS) | (v ? DCB_OUTX_CTS : 0);
+    } else if (comm_prefix(p, "dtr=")) {
+      if (!(p = comm_on_off(p + 4, &v))) return 0;
+      d->flags = (d->flags & ~0x30u) | (v << 4);
+    } else if (comm_prefix(p, "rts=")) {
+      if (!(p = comm_on_off(p + 4, &v))) return 0;
+      d->flags = (d->flags & ~0x3000u) | (v << 12);
+    } else if (comm_prefix(p, "idsr=")) {
+      if (!(p = comm_on_off(p + 5, &v))) return 0;
+      /* Windows 9x sets fOutxDsrFlow (NT: fDsrSensitivity). */
+      d->flags = (d->flags & ~DCB_OUTX_DSR) | (v ? DCB_OUTX_DSR : 0);
+    } else
+      return 0;
+    if (*p && *p != ' ')
+      return 0;
+  }
+  if (!stop)
+    d->stop_bits = baud && d->baud == 110 ? 2 : 0;
+  return 1;
+}
+BOOL W32API BuildCommDCBAndTimeoutsW(const WCHAR *device, void *dcb, void *timeouts) {
+  if (!device || !dcb)
+    return parameter();
+  uint8_t *p = dcb;
+  w32_put32(p, 28); /* DCBlength: Windows 9x sets it (Wine) */
+  struct k32_dcb_fields d = {k32_u32(p + 4), k32_u32(p + 8), p[18], p[19], p[20]};
+  DWORD t[5] = {0};
+  if (timeouts)
+    for (unsigned i = 0; i < 5; i++)
+      t[i] = k32_u32((uint8_t *)timeouts + 4 * i);
+  const WCHAR *rest = comm_start(device);
+  int comma = 0;
+  for (const WCHAR *q = rest; q && *q && !comma; q++)
+    comma = *q == ',';
+  if (!rest || !(comma ? comm_old(rest, &d) : comm_new(rest, &d, t)))
+    return parameter();
+  w32_put32(p + 4, d.baud);
+  w32_put32(p + 8, d.flags);
+  p[18] = d.byte_size;
+  p[19] = d.parity;
+  p[20] = d.stop_bits;
+  if (timeouts)
+    for (unsigned i = 0; i < 5; i++)
+      w32_put32((uint8_t *)timeouts + 4 * i, t[i]);
+  return 1;
+}
+BOOL W32API BuildCommDCBW(const WCHAR *device, void *dcb) {
+  return BuildCommDCBAndTimeoutsW(device, dcb, 0);
+}
+static WCHAR *comm_wide(const char *text) {
+  if (!text)
+    return 0;
+  int n = MultiByteToWideChar(0, 0, text, -1, 0, 0);
+  WCHAR *w = n > 0 ? k32_alloc((DWORD)n * 2) : 0;
+  if (w && !MultiByteToWideChar(0, 0, text, -1, w, n)) {
+    k32_free(w, (DWORD)n * 2);
+    w = 0;
+  }
+  return w;
+}
+static void comm_free(WCHAR *w) {
+  if (w)
+    k32_free(w, (k32_wlen(w) + 1) * 2);
+}
+BOOL W32API BuildCommDCBAndTimeoutsA(const char *device, void *dcb, void *timeouts) {
+  if (!device)
+    return parameter();
+  WCHAR *w = comm_wide(device);
+  if (!w) {
+    SetLastError(8);
+    return 0;
+  }
+  BOOL ok = BuildCommDCBAndTimeoutsW(w, dcb, timeouts);
+  comm_free(w);
+  return ok;
+}
+BOOL W32API BuildCommDCBA(const char *device, void *dcb) {
+  return BuildCommDCBAndTimeoutsA(device, dcb, 0);
+}
+/* COMMCONFIG: dwSize, wVersion, wReserved, the 28-byte DCB, provider subtype
+ * PST_RS232 (1), provider offset and size, one WCHAR of provider data. */
+#define K32_COMMCONFIG 52u
+BOOL W32API GetCommConfig(HANDLE h, void *config, DWORD *size) {
+  if (!config || !size)
+    return 0;
+  if (*size < K32_COMMCONFIG) {
+    *size = K32_COMMCONFIG;
+    return 0;
+  }
+  *size = K32_COMMCONFIG;
+  uint8_t *p = config;
+  w32_put32(p, K32_COMMCONFIG);
+  p[4] = 1;
+  p[5] = p[6] = p[7] = 0;
+  w32_put32(p + 8, 28);
+  w32_put32(p + 36, 1);
+  w32_put32(p + 40, 0);
+  w32_put32(p + 44, 0);
+  return GetCommState(h, p + 8);
+}
+BOOL W32API SetCommConfig(HANDLE h, void *config, DWORD size) {
+  (void)size;
+  if (!config)
+    return parameter();
+  return SetCommState(h, (uint8_t *)config + 8);
+}
+/* The port's configuration provider (Windows 98: SERIALUI.DLL, from the
+ * port's PortSubClass/ConfigDialog class entry; Wine names it directly). */
+extern HANDLE W32API LoadLibraryA(const char *);
+extern BOOL W32API FreeLibrary(HANDLE);
+extern void *W32API GetProcAddress(HANDLE, const char *);
+typedef DWORD(W32API *k32_comm_dialog)(const WCHAR *, HANDLE, void *);
+typedef DWORD(W32API *k32_comm_get_default)(const WCHAR *, void *, DWORD *);
+typedef BOOL(W32API *k32_comm_set_default)(const WCHAR *, void *, DWORD);
+static void *comm_provider(const char *entry, HANDLE *module) {
+  *module = LoadLibraryA("serialui.dll");
+  void *proc = *module ? GetProcAddress(*module, entry) : 0;
+  if (*module && !proc) {
+    FreeLibrary(*module);
+    *module = 0;
+  }
+  return proc;
+}
+BOOL W32API CommConfigDialogW(const WCHAR *device, HANDLE window, void *config) {
+  HANDLE module;
+  k32_comm_dialog proc = (k32_comm_dialog)comm_provider("drvCommConfigDialogW", &module);
+  DWORD e = proc ? proc(device, window, config) : 87;
+  if (module)
+    FreeLibrary(module);
+  if (e)
+    SetLastError(e);
+  return !e;
+}
+BOOL W32API CommConfigDialogA(const char *device, HANDLE window, void *config) {
+  WCHAR *w = comm_wide(device);
+  BOOL ok = CommConfigDialogW(w, window, config);
+  comm_free(w);
+  return ok;
+}
+BOOL W32API GetDefaultCommConfigW(const WCHAR *device, void *config, DWORD *size) {
+  HANDLE module;
+  k32_comm_get_default proc =
+      (k32_comm_get_default)comm_provider("drvGetDefaultCommConfigW", &module);
+  DWORD e = proc ? proc(device, config, size) : 87;
+  if (module)
+    FreeLibrary(module);
+  if (e)
+    SetLastError(e);
+  return !e;
+}
+BOOL W32API GetDefaultCommConfigA(const char *device, void *config, DWORD *size) {
+  WCHAR *w = comm_wide(device);
+  BOOL ok = GetDefaultCommConfigW(w, config, size);
+  comm_free(w);
+  return ok;
+}
+BOOL W32API SetDefaultCommConfigW(const WCHAR *device, void *config, DWORD size) {
+  HANDLE module;
+  k32_comm_set_default proc =
+      (k32_comm_set_default)comm_provider("drvSetDefaultCommConfigW", &module);
+  if (!proc)
+    return 0;
+  BOOL ok = proc(device, config, size);
+  FreeLibrary(module);
+  return ok;
+}
+BOOL W32API SetDefaultCommConfigA(const char *device, void *config, DWORD size) {
+  WCHAR *w = comm_wide(device);
+  BOOL ok = SetDefaultCommConfigW(w, config, size);
+  comm_free(w);
+  return ok;
+}

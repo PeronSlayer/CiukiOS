@@ -75,7 +75,8 @@ int main(void)
     for(unsigned k=0;k<ui.count;k++) if(ui.widgets[k].kind==DU_TABS) system_tabs=&ui.widgets[k];
     assert(system_tabs && system_tabs->count==7);
     post(DU_EV_SELECT,system_tabs->id,6);assert(app.system_tab==6 && du_get(&ui,CP_STARTUP_LIST));
-    cp_open(&app,CP_DEFAULT_PROGRAMS);assert(app.page==CP_INTERNET && app.internet_tab==4);
+    /* cpaudit: Default Programs is its own applet, no longer an Internet Options tab. */
+    cp_open(&app,CP_DEFAULT_PROGRAMS);assert(app.page==CP_DEFAULT_PROGRAMS && du_get(&ui,DP_CHOICE0));
     assert(!strcmp(cp_window_title(&app),"Default Programs") && strstr(app.breadcrumb,"Programs > Default Programs"));
     cp_open(&app,CP_ACCESS_WIZARD);assert(app.page==CP_ACCESS && app.ac_view!=0);
     assert(!strcmp(cp_window_title(&app),"Accessibility Wizard") && strstr(app.breadcrumb,"Accessibility > Accessibility Wizard"));
@@ -104,7 +105,8 @@ int main(void)
     query("");
     assert(app.category==CP_CAT_SYSTEM && result(CP_DEVICES)>=0 && result(CP_DRIVERS)>=0 && result(CP_PERFORMANCE)>=0);
     query("Virtual Memory");assert(result(CP_PERFORMANCE)>=0 && result(CP_ADDHW)<0);
-    query("Make NetSurf the default");assert(result(CP_DEFAULT_PROGRAMS)>=0 && result(CP_INTERNET)<0);
+    query("Lettore musicale:");assert(result(CP_DEFAULT_PROGRAMS)>=0 && result(CP_INTERNET)<0);
+    query("File Types / Open With");assert(result(CP_INTERNET)>=0);
     query("");
     cp_open(&app,CP_DISPLAY);struct du_widget *tabs=du_get(&ui,CP_DISPLAY_TABS_ID);assert(tabs && tabs->count==4);
     assert(!strcmp(cp_window_title(&app),"Display Properties"));

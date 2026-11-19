@@ -894,7 +894,8 @@ static void test_shell(void)
     desk_child_exited(&d,42,0);
     desk_about(&d); int about=d.about; assert(about>=0 && d.clients[about].internal);
     desk_about(&d); assert(d.about==about);
-    desk_minimize(&d,about); assert(d.clients[about].minimized);
+    desk_minimize(&d,about); assert(!d.clients[about].minimized);   /* fx-area-shell: About is a dialog box, it has no minimise */
+    assert(desk_close_box(&d.clients[about]).w && !desk_min_box(&d.clients[about]).w && !desk_minimizable(&d,about));
     desk_about(&d); assert(!d.clients[about].minimized && d.focus==about);
     desk_request_close(&d,about); assert(d.about<0);
     cleanup();
@@ -920,7 +921,7 @@ static void test_media_shell(void)
     assert(music==1 && viewer==1);
     strcpy(d.programs[3].name,"regedit"); d.program_count=4;
     assert(!strcmp(desk_program_category("regedit"),"accessories"));
-    assert(!strcmp(desk_program_icon_name("regedit"),"haiku-registry"));
+    assert(!strcmp(desk_program_icon_name("regedit"),"tango-registry-editor"));   /* fx-iconaudit */
     desk_menu_open(&d,SH_MENU_ACCESSORIES,4,32); viewer=0;
     int registry=0;
     for (int i=0;i<d.sh.menus[0].count;i++) registry+=!strcmp(d.sh.menus[0].items[i].label,"Registry Editor");
@@ -952,7 +953,7 @@ static void test_graphics_menu(void)
     setup(1024,768); strcpy(d.programs[0].name,"gfxdemo"); d.program_count=1; desk_shell_enable(&d);
     assert(desk_program_graphical("gfxdemo"));
     assert(!strcmp(desk_program_category("gfxdemo"),"accessories"));
-    assert(!strcmp(desk_program_icon_name("gfxdemo"),"video-display"));
+    assert(!strcmp(desk_program_icon_name("gfxdemo"),"tango-graphics-demo"));   /* fx-iconaudit: not the display device icon */
     desk_menu_open(&d,SH_MENU_ACCESSORIES,4,32); int graphics=0;
     for (int i=0;i<d.sh.menus[0].count;i++) graphics+=!strcmp(d.sh.menus[0].items[i].label,"Graphics Demo");
     assert(graphics==1); cleanup(); puts("PASS Graphics Demo in Accessories");

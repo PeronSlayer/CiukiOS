@@ -39,7 +39,7 @@ static uint32_t call(struct response *r, unsigned op, uint32_t key, const char *
 static int native_error(uint32_t e)
 {
     switch (e) { case 0:return 0; case 2:case 3:return -ENOENT; case 5:return -EACCES;
-    case 8:return -ENOMEM; case 87:case 13:return -EINVAL; case 234:return -EOVERFLOW;
+    case 8:return -ENOMEM; case 87:case 13:return -EINVAL; case 234:return -EOVERFLOW; case 995:return -ECANCELED;
     case 1062:return -EPIPE; default:return -EIO; }
 }
 /* Canonical UTF-16LE -> bounded UTF-8. Reject malformed strings and truncation,
@@ -133,7 +133,7 @@ static uint32_t number(struct response *r,uint32_t key,const char *name,uint32_t
     if(r->header.type!=4 || r->header.data_bytes!=4 || r->header.name_bytes)return 13;
     *out=desk_get32(r->bytes);return 0;
 }
-static int uninstall_list(struct desk_uninstall_entry *out, unsigned cap,const struct desk_uninstall_entry *after,int paged)
+static int uninstall_list(struct desk_uninstall_entry *out, unsigned cap,const struct desk_uninstall_entry *after,int paged,const volatile int *cancel)
 {
     if (!out && cap) return -EINVAL;
     if (!cap) return 0;
@@ -147,6 +147,9 @@ static int uninstall_list(struct desk_uninstall_entry *out, unsigned cap,const s
         if(!error)root=r->header.key;
         else if(error==2)error=0;
         for(unsigned index=0;root && !error;index++) {
+            /* cpaudit: a closed Control Panel stops between keys (995,
+             * ERROR_OPERATION_ABORTED); the root is still closed below. */
+            if(cancel && *cancel){error=995;break;}
             error=call(r,W32R_ENUM_KEY,root,NULL,NULL,index);
             if(error==259){error=0;break;}
             if(error)break;
@@ -199,9 +202,11 @@ static int uninstall_list(struct desk_uninstall_entry *out, unsigned cap,const s
     return error ? native_error(error) : (int)count;
 }
 int ciuki_win32_uninstall_list(struct desk_uninstall_entry *out,unsigned cap)
-{ return uninstall_list(out,cap,NULL,0); }
+{ return uninstall_list(out,cap,NULL,0,NULL); }
+int ciuki_win32_uninstall_list_cancel(struct desk_uninstall_entry *out,unsigned cap,const volatile int *cancel)
+{ return uninstall_list(out,cap,NULL,0,cancel); }
 int ciuki_win32_uninstall_page(struct desk_uninstall_entry *out,unsigned cap,const struct desk_uninstall_entry *after)
-{ return uninstall_list(out,cap,after,1); }
+{ return uninstall_list(out,cap,after,1,NULL); }
 /* Uninstall completion must not depend on a truncated inventory snapshot. */
 int ciuki_win32_uninstall_registered(const char *key)
 {

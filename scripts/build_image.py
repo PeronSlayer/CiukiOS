@@ -34,6 +34,8 @@ SFC_INCLUDE = ("/programs/", "/system/vmm.elf", "/system/fonts/", "/system/icons
                "/system/services/", "/windows/command/",   # img34: command tools; fx-ota M4: accounts, logon, logon-ui, registry follow the kernel ABI; in the identity
                "/system/locale/",   # fx-l10n: compiled message catalogs (docs/design/localization.md)
                "/system/dos/bases/",  # fx-dosrebase: immutable journal bases
+               "/system/areatest/", "/system/win16/", "/windows/hh.exe", "/windows/winhlp32.exe", "/windows/wscript.exe",
+               "/windows/twain_32.dll", "/system/dos4gw.exe", "/system/licenses/",   # 2026-11-19: system payloads updates never refreshed (area self-test manifest missing on the trial machine)
                "/system/soundfonts/fluidr3_ciuki.sf2")   # optional/user banks are outside the mandatory baseline
 IMAGE_BYTES = 512 * 1024 * 1024
 HEADER = struct.Struct("<4sHHIHH")
@@ -329,6 +331,13 @@ def desktop_license_payloads():
     sources["/system/licenses/R128-firmware-MIT.txt"] = ROOT / "third_party/linux-firmware/r128/COPYING.MIT"
     sources["/system/licenses/R128-firmware-NOTICE.txt"] = ROOT / "third_party/linux-firmware/r128/NOTICE.txt"
     sources["/System/firmware/r128_cce.bin"] = ROOT / "third_party/linux-firmware/r128/r128_cce.bin"
+    sources["/system/licenses/Radeon-DRM-NOTICE.txt"] = ROOT / "third_party/linux-dri1-drm/radeon/NOTICE.txt"
+    sources["/system/licenses/Radeon-DRM-GPL-2.txt"] = ROOT / "third_party/linux-dri1-drm/radeon/COPYING.GPL-2"
+    sources["/system/licenses/Radeon-DRM-UPSTREAM.json"] = ROOT / "third_party/linux-dri1-drm/radeon/UPSTREAM.json"
+    sources["/system/licenses/Radeon-firmware-MIT.txt"] = ROOT / "third_party/linux-firmware/radeon/COPYING.MIT"
+    sources["/system/licenses/Radeon-firmware-NOTICE.txt"] = ROOT / "third_party/linux-firmware/radeon/NOTICE.txt"
+    sources["/System/firmware/R100_cp.bin"] = ROOT / "third_party/linux-firmware/radeon/R100_cp.bin"
+    sources["/System/firmware/R200_cp.bin"] = ROOT / "third_party/linux-firmware/radeon/R200_cp.bin"
     sources["/system/licenses/libdrm-headers-NOTICE.txt"] = ROOT / "third_party/libdrm-headers/NOTICE.txt"
     sources["/system/licenses/Mesa-Wine-headers-NOTICE.txt"] = ROOT / "third_party/wine/mesa-headers/NOTICE.txt"
     sources["/system/licenses/QIC-NOTICE.txt"] = ROOT / "apps/files/qic.NOTICE"
@@ -355,6 +364,7 @@ def desktop_license_payloads():
     for name in ("lwip-2.2.1-BSD-3-Clause.txt", "lwip-2.2.1-NOTICES.txt"):
         sources[f"/system/licenses/{name}"] = ROOT / "docs/licenses" / name
     sources["/system/licenses/lwip-2.2.1-import.json"] = ROOT / "src/kernel/net/lwip/import.json"
+    sources["/system/licenses/mppc-freebsd-14.1.0-NOTICES.txt"] = ROOT / "docs/licenses/mppc-freebsd-14.1.0-NOTICES.txt"
     for name in ("jitterentropy-3.7.0-LICENSE.bsd", "jitterentropy-3.7.0-LICENSE.gplv2",
                  "jitterentropy-3.7.0-NOTICES.txt"):
         sources[f"/system/licenses/{name}"] = ROOT / "docs/licenses" / name
@@ -418,6 +428,18 @@ def account_picture_payloads(folder=None):
     return sources, {ACCOUNT_PICTURES}
 
 
+def area_selftest_payloads(folder):
+    """fx-area-selftest (docs/design/area-selftest.md): the check manifest read by
+    /Programs/areatest and ciuki-areatest, and the DOS program of check
+    dos.video_sb (AREADOS.COM, opened through the shell like any .COM)."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / "AREADOS.COM"
+    run("nasm", "-f", "bin", str(ROOT / "src/probes/dos/area_dos.asm"), "-o", target)
+    return {"/System/AreaTest/AREATEST.LST": ROOT / "config/area-selftest.lst",
+            "/System/AreaTest/AREADOS.COM": target}, {"/System/AreaTest"}
+
+
 def desktop_payloads():
     """Validate desktop/demo ELFs and the exact converted portrait independently."""
     spec = importlib.util.spec_from_file_location("build_desktop", ROOT / "apps/desktop/build_desktop.py")
@@ -436,6 +458,7 @@ def desktop_payloads():
                "/Programs/diskmgmt": DESKTOP / "diskmgmt",
                "/Programs/sysinfo": DESKTOP / "sysinfo", "/Programs/sysmon": DESKTOP / "sysmon",
                "/Programs/sectest": DESKTOP / "sectest",   # sec-user-06: runtime security probe
+               "/Programs/areatest": DESKTOP / "areatest",   # fx-area-selftest: trial self-test driver
                "/WINDOWS/COMMAND/ciuki-update": DESKTOP / "ciuki-update",   # fx-ota: CiukiOS Update command (Win98 model: command tools in C:\\WINDOWS\\COMMAND, not on the Start menu)
                "/Programs/control": DESKTOP / "control", "/Programs/ciukide": DESKTOP / "ciukide",
                "/Programs/briefcase": DESKTOP / "briefcase", "/Programs/clipbrd": DESKTOP / "clipbrd", "/Programs/dcc": DESKTOP / "dcc", "/Programs/calc": DESKTOP / "calc", "/Programs/charmap": DESKTOP / "charmap", "/Programs/clock": DESKTOP / "clock",
@@ -837,6 +860,11 @@ def dos_realmode_payloads(dos_image, out, conformance):
         target = folder / name
         run("nasm", "-f", "bin", *defines, str(ROOT / "src/com/realmode.asm"), "-o", target)
         sources["/system/dos/" + name] = target
+    # fx-gap61 DOS-9: the block driver that serves the user's CiukiDOS drive
+    # (the DOS Box C:, exported before the restart) in CiukiDOS mode.
+    target = folder / "CIUKIDSK.SYS"
+    run("nasm", "-f", "bin", str(ROOT / "src/com/ciukidsk.asm"), "-o", target)
+    sources["/system/dos/CIUKIDSK.SYS"] = target
     return sources
 
 
@@ -1453,6 +1481,8 @@ def build_with_stage(kernel, out, boot_cfg, stage):
     directories.update(registry_directories)
     dos_sources, dos_directories, dos_metadata, free = dos_payloads(out)
     sources.update(dos_sources); directories.update(dos_directories); metadata.update(dos_metadata)
+    area_sources, area_directories = area_selftest_payloads(out.parent / "areatest")   # fx-area-selftest
+    sources.update(area_sources); directories.update(area_directories)
     # Owner request 2026-10-25: the Quake III Arena demo installer, unmodified, with its Games shortcut.
     q3a_spec = importlib.util.spec_from_file_location("q3a_demo", ROOT / "scripts/q3a_demo.py")
     q3a = importlib.util.module_from_spec(q3a_spec); q3a_spec.loader.exec_module(q3a)

@@ -164,6 +164,8 @@ _Static_assert(sizeof(struct ciuki_joystick_identity)==56, "joystick identity AB
 #define CIUKI_PPP_DEFAULT_ROUTE 1u
 #define CIUKI_PPP_PEER_DNS 2u
 #define CIUKI_PPP_VJ 4u
+/* fx-gap61 NW-11: offer and accept MPPC software compression (RFC 2118) in CCP. */
+#define CIUKI_PPP_COMPRESS 8u
 #define CIUKI_PPP_AUTH_PAP 1u
 #define CIUKI_PPP_AUTH_CHAP 2u
 #define CIUKI_PPP_AUTH_MSCHAP 4u
@@ -1680,6 +1682,18 @@ _Static_assert(sizeof(struct ciuki_net_state) == 96, "network state ABI");
  * User") and keeps the server answering. */
 #define CIUKI_DUN_ANSWER 128u
 #define CIUKI_DUN_CALLER 256u
+/* fx-gap61 NW-11: "Enable software compression" of the Windows 98 Server Types
+ * dialog and of the Dial-Up Server: MPPC (RFC 2118) is offered and accepted in
+ * CCP option 18 (C bit) alone or together with MPPE; one 8192-byte history per
+ * direction, CCP Reset-Request/Ack resynchronisation. Valid on dial-up, the
+ * Dial-Up Server and the VPN adapter; refused on a null-modem cable (CABLE_*). */
+#define CIUKI_DUN_COMPRESS 512u
+/* fx-gap61 NW-11: "Enable software compression" of the Windows 98 Server Types
+ * dialog and of the Dial-Up Server: MPPC (RFC 2118) is offered and accepted in
+ * CCP option 18 (C bit) alone or together with MPPE; one 8192-byte history per
+ * direction, CCP Reset-Request/Ack resynchronisation. Valid on dial-up, the
+ * Dial-Up Server and the VPN adapter; refused on a null-modem cable (CABLE_*). */
+#define CIUKI_DUN_COMPRESS 512u
 struct ciuki_dialup {
     uint32_t version;
     uint32_t size;
@@ -4040,6 +4054,23 @@ enum { CIUKI_ACCEL_QUERY, CIUKI_ACCEL_COPY, CIUKI_ACCEL_FILL,
  * kernel shows row 0 again when the desktop's grant closes, a 3D client
  * takes the engine or the off-screen rows, and on an engine fault or stop. */
 #define CIUKI_ACCEL_FLIP 16u
+/* fx-deskaccel round 6: the running mode's refresh, without waiting, so a
+ * caller can schedule its copies against the beam instead of waiting for
+ * every vertical retrace. colour selects the answer:
+ * CIUKI_REFRESH_PERIOD: the refresh period in microseconds: the rate of the
+ *   CRTC timing set with the mode, or else two consecutive vertical retrace
+ *   starts timed once per mode generation with the driver's own retrace wait
+ *   (as CIUKI_ACCEL_VBLANK waits; at most two refreshes, at the first query);
+ * CIUKI_REFRESH_LINES: (vertical total << 16) | vertical sync start, in scan
+ *   lines, read from the CRTC registers (VGA CR06/CR07/CR10 and the chip's
+ *   extension bits, xorg-server 1.7.7 vgaHW.c vgaHWInit; Savage CR5E,
+ *   xf86-video-savage 2.3.9 SavageModeInit): the vertical retrace starts at
+ *   the sync start line, scan line 0 of the frame follows (total - sync
+ *   start) lines later; 0 when the driver cannot read them.
+ * -EOPNOTSUPP when nothing is known; generation as for every request. */
+#define CIUKI_ACCEL_REFRESH 17u
+#define CIUKI_REFRESH_PERIOD 0u
+#define CIUKI_REFRESH_LINES 1u
 #define CIUKI_BATCH_VERSION 1u
 #define CIUKI_BATCH_MAGIC 826426435u
 #define CIUKI_BATCH_MAX_BYTES 1048576u
@@ -4556,6 +4587,36 @@ struct ciuki_dosvm_save_version {
     char base[65];
     char archive[64];
     uint8_t reserved[3];
+};
+/* fx-gap61 DOS-9: the caller's own private DOS drive in CiukiDOS mode.
+ * Own-profile, idle namespace; text.buffer/capacity points to exactly one
+ * drive_image record, all other command inputs zero. DRIVE_EXPORT input:
+ * version=1, size, game (0 desktop DOS Box drive); writes the drive's
+ * merged sectors to DOSM<game>.IMG in the caller's DOS store and returns the
+ * first physical sector of that file (header_lba), its nonce, the drive's
+ * sectors and the number of physical runs, for the real-mode CIUKIDSK.SYS
+ * driver. DRIVE_ABSORB input: version, size, game, flags (DISCARD: delete
+ * the image without reading it back); writes every sector the CiukiDOS
+ * mode session changed into the namespace's journal as one commit, then
+ * deletes the image; changed=sectors written. A namespace whose journal
+ * changed after the export keeps its journal: the image is kept as
+ * DOSM<game>.OLD (state=CIUKI_DOSVM_DRIVE_STALE). ENOENT: no image. */
+#define CIUKI_DOSVM_DRIVE_EXPORT 32u
+#define CIUKI_DOSVM_DRIVE_ABSORB 33u
+#define CIUKI_DOSVM_DRIVE_DISCARD 1u /* ABSORB flags */
+#define CIUKI_DOSVM_DRIVE_STALE 1u   /* ABSORB state */
+struct ciuki_dosvm_drive_image {
+    uint32_t version;
+    uint32_t size;
+    uint32_t game;
+    uint32_t flags;
+    uint32_t header_lba;
+    uint32_t nonce[2];
+    uint32_t disk_sectors;
+    uint32_t runs;
+    uint32_t changed;
+    uint32_t state;
+    uint32_t reserved[5];
 };
 #define CIUKI_DOSVM_PRIVATE_STAT 0xffffffffu
 struct ciuki_dosvm_private_entry {
@@ -5785,6 +5846,9 @@ _Static_assert(sizeof(struct ciuki_w32_shared) == 24, "ciuki_w32_shared frozen s
 #define IPPROTO_UDP 17
 #define NSPROTO_IPX 1000
 #define NSPROTO_SPX 1256
+/* fx-gap61 (NW-13): SPX II sockets fall back to SPX on the wire (an SPX II
+ * endpoint talks SPX to a peer that does not set the SPX II bit). */
+#define NSPROTO_SPXII 1257
 #define IPX_PTYPE 0x4000
 #define IPX_FILTERPTYPE 0x4001
 #define IPX_DSTYPE 0x4002

@@ -54,6 +54,23 @@ int main(int argc,char **argv)
     edit(CP_PROVIDER_OLD,"Read-Old");edit(CP_PROVIDER_NEW,"Read-New");edit(CP_PROVIDER_CONFIRM,"Read-New");
     at_click_widget(&ui,CP_PROVIDER_APPLY);ready();assert(!result.error);frame(argv[1],"cp-provider-password-changed");
     edit(CP_PROVIDER_OLD,"erase me");at_click_widget(&ui,CP_PROVIDER_BACK);assert(!app.provider_active && !app.provider_request.old_password[0]);
+    /* fx-gap61 (SS-2): Passwords > Remote Administration for an administrator; User Profiles summary. */
+    assert(du_get(&ui,CP_PROVIDER_REMOTE_OPEN) && du_get(&ui,1659));
+    du_post(&ui,DU_EV_ACTIVATE,CP_PROVIDER_REMOTE_OPEN,0);ready();
+    assert(app.provider_active && du_get(&ui,CP_PROVIDER_REMOTE_ENABLE) && !du_get(&ui,CP_PROVIDER_LIST));
+    at_click_widget(&ui,CP_PROVIDER_REMOTE_ENABLE);edit(CP_PROVIDER_NEW,"Admin-1");edit(CP_PROVIDER_CONFIRM,"Admin-1");
+    at_click_widget(&ui,CP_PROVIDER_APPLY);ready();assert(result.error==-ENOTCONN && strstr(app.provider_note,"file sharing"));
+    assert(!app.provider_request.password[0] && !ns_load(config,&c) && ns_share_find(&c,"ADMIN$")<0);
+    c.files=1;assert(!ns_save(config,&c));at_click_widget(&ui,CP_PROVIDER_REFRESH);ready();
+    du_get(&ui,CP_PROVIDER_REMOTE_ENABLE)->value=1;edit(CP_PROVIDER_NEW,"Admin-1");edit(CP_PROVIDER_CONFIRM,"Admin-2");
+    at_click_widget(&ui,CP_PROVIDER_APPLY);assert(!app.provider_busy && strstr(app.provider_note,"same password"));
+    du_get(&ui,CP_PROVIDER_REMOTE_ENABLE)->value=1;edit(CP_PROVIDER_NEW,"Admin-1");edit(CP_PROVIDER_CONFIRM,"Admin-1");
+    at_click_widget(&ui,CP_PROVIDER_APPLY);ready();assert(!result.error && result.remote_admin && du_get(&ui,CP_PROVIDER_REMOTE_ENABLE)->value);
+    assert(!ns_load(config,&c) && ns_share_find(&c,"ADMIN$")>=0 && ns_share_find(&c,"C$")>=0);
+    frame(argv[1],"cp-provider-remote-admin");
+    du_get(&ui,CP_PROVIDER_REMOTE_ENABLE)->value=0;at_click_widget(&ui,CP_PROVIDER_APPLY);ready();
+    assert(!result.error && !result.remote_admin && !ns_load(config,&c) && ns_share_find(&c,"ADMIN$")<0);
+    at_click_widget(&ui,CP_PROVIDER_BACK);assert(!app.provider_active && !du_get(&ui,CP_PROVIDER_REMOTE_ENABLE));
     du_post(&ui,DU_EV_ACTIVATE,CP_PROVIDER_OPEN,0);ready();edit(CP_PROVIDER_NEW,"erase too");cp_open(&app,CP_NETWORK);
     assert(!app.provider_request.password[0] && !app.provider_active);
     cp_detach(&app);

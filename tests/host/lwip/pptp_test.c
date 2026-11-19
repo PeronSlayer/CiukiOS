@@ -24,6 +24,7 @@
 #include <sys/random.h>
 #include <openssl/evp.h>
 #include <openssl/provider.h>
+#include "mppc_ref.h"
 int entropy_get(void *p,size_t n) {return getrandom(p,n,0)!=(ssize_t)n ? -EAGAIN : 0;}
 struct security_subject {struct ciuki_credential c;int refs;bool live;};
 static struct security_subject owner={.c={.uid=10,.session_id=4},.live=true};
@@ -172,9 +173,20 @@ static unsigned mppe_decrypt(uint8_t *p,unsigned n)
     while(rx_state.count!=count) {rx_state.count=(rx_state.count+1)%4096;key_change(&rx_state,false);}
     rc4(rx_state.session,p+2,n-2);return n;
 }
+/* fx-gap61 NW-11: MPPC with MPPE (RFC 3078 4: compress, then encrypt; stateless, so A is set on every
+ * frame and the history restarts each time). The reference codec is independent of the port. */
+static bool mppc_on;static struct mref mppc_re,mppc_rd;static unsigned mppc_compressed_in,mppc_expanded_in,mppc_in_total;
 static void mppe_send(unsigned proto,const uint8_t *data,unsigned n)
 {
-    uint8_t b[2048];tx_state.count=(tx_state.count+1)%4096;key_change(&tx_state,false);
+    uint8_t b[2400];tx_state.count=(tx_state.count+1)%4096;key_change(&tx_state,false);
+    if(mppc_on) {
+        uint8_t plain[1200],out[1400];unsigned k=0;assert(n<1100);
+        if(proto<0x100)plain[k++]=(uint8_t)proto;else {plain[k++]=(uint8_t)(proto>>8);plain[k++]=(uint8_t)proto;}
+        memcpy(plain+k,data,n);k+=n;mref_flush(&mppc_re);int restart;unsigned elen=mref_encode(&mppc_re,plain,k,out,&restart);
+        if(elen<k) {w16(b,0xb000|tx_state.count);memcpy(b+2,out,elen);rc4(tx_state.session,b+2,elen);ppp_send(0xfd,b,2+elen);}
+        else {w16(b,0x9000|tx_state.count);memcpy(b+2,plain,k);rc4(tx_state.session,b+2,k);ppp_send(0xfd,b,2+k);}
+        return;
+    }
     w16(b,0x9000|tx_state.count);w16(b+2,proto);memcpy(b+4,data,n);rc4(tx_state.session,b+2,n+2);ppp_send(0xfd,b,n+4);
 }
 /* ---- PPP peer */
@@ -183,9 +195,10 @@ static void peer_ip(const uint8_t *p,unsigned n)
 {
     assert(n>=32 && p[0]==0x45 && p[9]==17 && be32(p+12)==0x0a080002u);
     assert(be32(p+16)==REMOTE && be16(p+22)==7 && !memcmp(p+28,"ping",4));
-    uint8_t r[32];memcpy(r,p,32);memcpy(r+12,p+16,4);memcpy(r+16,p+12,4);memcpy(r+20,p+22,2);memcpy(r+22,p+20,2);memcpy(r+28,"pong",4);
+    unsigned rl=n>32 ? n : 32;uint8_t r[640];assert(rl<=sizeof(r));memcpy(r,p,rl);memcpy(r+12,p+16,4);memcpy(r+16,p+12,4);memcpy(r+20,p+22,2);memcpy(r+22,p+20,2);memcpy(r+28,"pong",4);
+    w16(r+2,(uint16_t)rl);w16(r+24,(uint16_t)(rl-20));   /* a padded request gets an answer of the same size */
     r[10]=r[11]=r[26]=r[27]=0;w16(r+10,(uint16_t)~sum16(r,20,0));
-    if(mppe_on)mppe_send(0x21,r,32);else ppp_send(0x21,r,32);
+    if(mppe_on)mppe_send(0x21,r,rl);else ppp_send(0x21,r,rl);
     ip_echo++;
 }
 static void peer(const uint8_t *frame,unsigned n)
@@ -222,13 +235,22 @@ static void peer(const uint8_t *frame,unsigned n)
         if(!ipcp_sent) {const uint8_t inner[]={3,6,10,8,0,1},outer[]={3,6,203,0,113,5};reply(proto,1,78,scenario==PEER_IS_SERVER ? outer : inner,6);ipcp_sent=1;}
     } else if(proto==0x80fd && n>=4 && p[0]==1) {
         if(mppe_on) {
-            assert(n==10 && p[4]==18 && p[5]==6 && (p[9]&64) && (p[6]&1));reply(proto,2,p[1],p+4,n-4);
-            if(!ccp_sent) {const uint8_t options[]={18,6,1,0,0,64};reply(proto,1,79,options,sizeof(options));ccp_sent=1;
+            /* H (stateless) + S and L (128 and 40-bit offered), and the C bit exactly when software compression was asked for. */
+            assert(n==10 && p[4]==18 && p[5]==6 && (p[9]&64) && (p[6]&1) && (mppc_on ? p[9]==0x61 : p[9]==0x60));reply(proto,2,p[1],p+4,n-4);
+            if(!ccp_sent) {const uint8_t options[]={18,6,1,0,0,(uint8_t)(mppc_on ? 0x41 : 0x40)};reply(proto,1,79,options,sizeof(options));ccp_sent=1;
                 mppe_init(&rx_state,start_receive);mppe_init(&tx_state,start_send);}
         } else reply(proto,n==4 ? 2 : 4,p[1],p+4,n-4);
     } else if(proto==0xfd && n>4) {
-        uint8_t b[2048];memcpy(b,p,n);mppe_decrypt(b,n);unsigned inner=be16(b+2);
-        if(inner==0x21)peer_ip(b+4,n-4);
+        uint8_t b[2400];memcpy(b,p,n);mppe_decrypt(b,n);
+        if(mppc_on) {
+            const uint8_t *d=b+2;unsigned dn=n-2;mppc_in_total++;
+            assert((b[0]&0x80) && (b[0]&0x10));       /* stateless: flushed on every frame, encrypted */
+            if(b[0]&0x20) {mref_flush(&mppc_rd);uint8_t *o;int r=mref_decode(&mppc_rd,b+2,n-2,&o);assert(r>0);d=o;dn=(unsigned)r;mppc_compressed_in++;}
+            else mppc_expanded_in++;
+            unsigned used=(d[0]&1)?1:2;assert(dn>used);
+            if((used==1?d[0]:be16(d))==0x21)peer_ip(d+used,dn-used);
+        } else {unsigned inner=be16(b+2);
+        if(inner==0x21)peer_ip(b+4,n-4);}
     } else if(proto==0x21)peer_ip(p,n);
 }
 static void gre_input(const uint8_t *g,unsigned n)
@@ -380,6 +402,15 @@ static void payload(void)
     netconn_set_nonblocking(c,1);uint64_t end=cu_now()+3000;err_t e;do {e=netconn_recv(c,&b);if(e==ERR_OK)break;assert(e==ERR_WOULDBLOCK);cu_sleep(5);}while(cu_now()<end);
     char out[4];assert(e==ERR_OK && netbuf_len(b)==4 && netbuf_copy(b,out,4)==4 && !memcmp(out,"pong",4));netbuf_delete(b);assert(netconn_delete(c)==ERR_OK);
 }
+/* A compressible request: "ping" and 500 zero bytes (the stateless history is empty for every frame). */
+static void payload_big(void)
+{
+    struct netconn *c=netconn_new(NETCONN_UDP);assert(c);ip_addr_t peer;ip_addr_set_ip4_u32(&peer,PP_HTONL(REMOTE));assert(netconn_connect(c,&peer,7)==ERR_OK);
+    static const char body[504]="ping";
+    struct netbuf *b=netbuf_new();assert(b && netbuf_ref(b,body,sizeof(body))==ERR_OK && netconn_send(c,b)==ERR_OK);netbuf_delete(b);
+    netconn_set_nonblocking(c,1);uint64_t end=cu_now()+3000;err_t e;do {e=netconn_recv(c,&b);if(e==ERR_OK)break;assert(e==ERR_WOULDBLOCK);cu_sleep(5);}while(cu_now()<end);
+    char out[4];assert(e==ERR_OK && netbuf_len(b)==sizeof(body) && netbuf_copy(b,out,4)==4 && !memcmp(out,"pong",4));netbuf_delete(b);assert(netconn_delete(c)==ERR_OK);
+}
 static void outside_datagram(void)
 {
     struct netconn *c=netconn_new(NETCONN_UDP);assert(c);ip_addr_t peer;ip_addr_set_ip4_u32(&peer,PP_HTONL(OUTSIDE));assert(netconn_connect(c,&peer,9)==ERR_OK);
@@ -487,6 +518,15 @@ int main(void)
     r=wait_state(CIUKI_DUN_FAILED,3000);assert(r.error==-ENETDOWN && cu_now()-dropped_at<3000 && !link_down_sends);
     struct probe down=probe();assert(down.fallback==&lan);
     assert(tcpip_callback_wait(lan_link,(void *)1)==ERR_OK);offline_checks();
-    puts("PASS actual lwIP PPTP: SCCRQ/OCRQ/SLI/Echo/CCRQ-CDN/StopCCRQ, enhanced GRE seq/ack/duplicate drop, MS-CHAPv2 + stateless MPPE-128 both directions, IPCP/DNS, default gateway, host route to the server, class route, DNS host name, server clear/stop, bad password, busy/refused, keep-alive timeout, ownership and logoff cleanup, server-as-peer and lower-link loss without tunnel recursion, tolerated SLI/WEN/unknown/out-of-phase messages, split GRE header");
+    /* 9. NW-11: MPPE-128 with MPPC software compression (CCP option 18 with H, S and C). */
+    scenario=NORMAL;mppe_on=true;mppc_on=true;mref_flush(&mppc_re);mref_flush(&mppc_rd);
+    assert(!connect_vpn("203.0.113.5",CIUKI_DUN_ENCRYPTED_PASSWORD|CIUKI_DUN_ENCRYPT_DATA|CIUKI_DUN_DEFAULT_ROUTE|CIUKI_DUN_COMPRESS));
+    r=wait_state(CIUKI_DUN_CONNECTED,8000);assert(ccp_sent);
+    {unsigned before_echo=ip_echo;for(unsigned i=0;i<6;i++){payload();payload_big();}
+     if(getenv("PPTP_DEBUG"))fprintf(stderr,"mppc total=%u compressed=%u expanded=%u echo=%u before=%u bad_gre=%u\n",mppc_in_total,mppc_compressed_in,mppc_expanded_in,ip_echo,before_echo,bad_gre);
+     assert(ip_echo==before_echo+12 && mppc_in_total>=12 && mppc_compressed_in+mppc_expanded_in==mppc_in_total && mppc_compressed_in>=1 && !bad_gre);}
+    if(getenv("PPTP_DEBUG"))fprintf(stderr,"mppc total=%u compressed=%u expanded=%u echo=%u\n",mppc_in_total,mppc_compressed_in,mppc_expanded_in,ip_echo);
+    disconnect();r=wait_state(CIUKI_DUN_OFFLINE,8000);offline_checks();mppc_on=false;mppe_on=false;
+    puts("PASS actual lwIP PPTP: SCCRQ/OCRQ/SLI/Echo/CCRQ-CDN/StopCCRQ, enhanced GRE seq/ack/duplicate drop, MS-CHAPv2 + stateless MPPE-128 and MPPE+MPPC (RFC 2118 reference peer) both directions, IPCP/DNS, default gateway, host route to the server, class route, DNS host name, server clear/stop, bad password, busy/refused, keep-alive timeout, ownership and logoff cleanup, server-as-peer and lower-link loss without tunnel recursion, tolerated SLI/WEN/unknown/out-of-phase messages, split GRE header");
     cu_host_shutdown();OSSL_PROVIDER_unload(legacy);OSSL_PROVIDER_unload(normal);return 0;
 }

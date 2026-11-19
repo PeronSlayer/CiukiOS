@@ -45,7 +45,7 @@ struct cache_entry {
  * exactly), Latin-1 code points skip the cmap search, and bitmap lookups use
  * bucket chains instead of a linear scan. */
 #define METRIC_SLOTS 512u
-#define BITMAP_BUCKETS 64u
+#define BITMAP_BUCKETS 256u   /* fx-nsresponsive round 2: 64 for 128 entries; chains stay short at 512 */
 struct metric_entry { unsigned glyph, size; int32_t advance; FT_Pos lsb_delta, rsb_delta; };
 struct ciuki_font_face {
     pthread_mutex_t mutex;

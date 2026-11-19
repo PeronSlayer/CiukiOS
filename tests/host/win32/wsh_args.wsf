@@ -1,0 +1,27 @@
+<package>
+<job id="main">
+<runtime>
+<description>Argument fixture.</description>
+<named name="server" helpstring="Server to access" type="string" required="true"/>
+<named name="verbose" helpstring="Verbose output" type="boolean" required="false"/>
+<unnamed name="file" many="true" required="1" helpstring="Files to process"/>
+<example>Example: wsh_args.wsf /server:x a.txt</example>
+</runtime>
+<script language="JScript">
+var a = WScript.Arguments;
+WScript.Echo("count=" + a.length + " named=" + a.Named.length + " unnamed=" + a.Unnamed.length);
+WScript.Echo("server=" + a.Named.Item("server") + " exists=" + a.Named.Exists("SERVER") + " none=" + a.Named.Exists("zzz"));
+function item(c, k) { try { return c.Item(k); } catch (e) { return "<none>"; } }
+WScript.Echo("verbose=" + a.Named.Exists("verbose") + " v=[" + item(a.Named, "verbose") + "]");
+WScript.Echo("u0=" + item(a.Unnamed, 0) + " u1=" + item(a.Unnamed, 1) + " s=" + a.Named("server") + " s2=" + a.Unnamed(0));
+var names = [];
+for (var e = new Enumerator(a.Named); !e.atEnd(); e.moveNext()) names.push(e.item());
+WScript.Echo("names=" + names.join(","));
+var rest = [];
+for (var f = new Enumerator(a.Unnamed); !f.atEnd(); f.moveNext()) rest.push(f.item());
+WScript.Echo("unnamed=" + rest.join(","));
+if (!a.Named.Exists("go")) a.ShowUsage();
+WScript.Echo("ARGS DONE");
+</script>
+</job>
+</package>

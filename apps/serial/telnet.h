@@ -10,6 +10,7 @@
 #ifndef CIUKI_TELNET_H
 #define CIUKI_TELNET_H
 #include "screen.h"
+#include "telnet_font.h"
 #include "../libdeskui/deskui.h"
 #include "../control/job.h"
 #include <stdio.h>
@@ -22,6 +23,10 @@ enum { TELNET_NO, TELNET_YES, TELNET_WANTYES, TELNET_WANTNO };    /* RFC 1143 op
 struct telnet_prefs {
     int local_echo, blink, block_cursor, vt100_arrows, buffer, emulation;   /* emulation: SCREEN_VT100 or SCREEN_VT52 */
     char recent[TELNET_RECENT][160];          /* "host port termtype" */
+    /* fx-gap61 (NW-10): Preferences > Fonts... (fixed-pitch face, size, style,
+     * text colour) and Background Color...; "" is the built-in face. */
+    char font[64]; unsigned font_points, font_style;
+    uint32_t text_color, background;
 };
 struct telnet_session {
     int (*connect)(void *ctx, const char *host, unsigned port, int *fd);   /* runs on the worker */
@@ -60,17 +65,27 @@ unsigned telnet_port_number(const char *text);                /* "telnet", "dayt
 struct telnet_app {
     uint64_t text_blink_phase;
     struct du_ui *ui; struct telnet_session s;
-    struct du_menu menus[4]; struct du_menu_item connect_items[8], edit_items[2], terminal_items[3], help_items[1];
+    struct du_menu menus[4]; struct du_menu_item connect_items[8], edit_items[3], terminal_items[3], help_items[1];
+    struct screen_selection sel;   /* fx-area-accessories: mouse selection (Edit > Copy, Select All) */
     char recent_labels[TELNET_RECENT][180];
     char prefs_path[512]; const char *documents;
     void (*quit)(void *host); void *host;
     void (*title)(void *host, const char *title);
     struct du_item port_items[5], term_items[3];
+    /* fx-gap61 (NW-10): the terminal face, the choices pending in the open
+     * Preferences dialog (the mouse selection is `sel` above). */
+    struct telnet_font font, probe;     /* probe: the Font dialog's sample and validation */
+    struct telnet_prefs pending; uint32_t custom_colors[16];
 };
 enum { TV_CANVAS = 1, TV_STATUS, TV_TIMER = 1,
        TV_CONNECT = 10, TV_DISCONNECT, TV_EXIT, TV_RECENT0, TV_RECENT1, TV_RECENT2, TV_RECENT3,
-       TV_COPY = 20, TV_PASTE, TV_LOG_START, TV_LOG_STOP, TV_PREFERENCES, TV_ABOUT,
-       TV_D_CONNECT = 40, TV_D_PREFS, TV_D_LOG, TV_D_INFO };
+       TV_COPY = 20, TV_PASTE, TV_LOG_START, TV_LOG_STOP, TV_PREFERENCES, TV_ABOUT, TV_SELECT_ALL,
+       TV_D_CONNECT = 40, TV_D_PREFS, TV_D_LOG, TV_D_INFO, TV_D_FONT, TV_D_COLOR,
+       TV_P_FONTS = 517, TV_P_BACKGROUND };
+/* The terminal grid's box in the window for the current face. */
+struct du_rect telnet_grid_box(const struct telnet_app *);
+/* Applies the face of the preferences; on failure the built-in face is used. */
+void telnet_use_font(struct telnet_app *);
 void telnet_attach(struct telnet_app *, struct du_ui *);
 void telnet_event(struct du_ui *, const struct du_event *, void *);
 void telnet_tick(struct telnet_app *);

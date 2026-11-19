@@ -36,6 +36,7 @@ struct desk_folder {
     struct rb_policy policy; char **pending; unsigned pending_count, delete_flags;
     int bin_op, bin_full, bin_full_job; unsigned command_flags;
     int undo_state;   /* fx-w98audit: 1 the shared Undo stack has a step, 0 empty, -1 not read yet (menu stays enabled) */
+    int undo_verb;    /* fx-area-shell: the step's verb for "Undo Copy/Move/Delete/Rename" (0..3), -1 unknown */
     enum fm_job_kind display_kind;
     char destination[FM_PATH];
     struct du_ui *dialog;

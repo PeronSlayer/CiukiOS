@@ -207,6 +207,9 @@ static int startup_bin_session_start(const struct fm_vfs *);
 #define fm_undo_session_start startup_undo_session_start
 #define rb_session_start startup_bin_session_start
 #endif
+/* desktop.c declares the device inventory only for i686 (<ciuki/devices.h>);
+ * fake.c supplies the replay's empty one. */
+int ciuki_devices(struct ciuki_devices_info *);
 #include "../../../apps/desktop/desktop.c"
 #ifndef DESK_FOOTPRINT_TEST
 #undef fm_undo_session_start
@@ -275,8 +278,7 @@ int desk_w32_flush(void)
 #undef desk_sound_init
 #undef master_preference_save
 static unsigned footprint_master_saves;
-int ciuki_devices(struct ciuki_devices_info *info)
-{ (void)info; errno=ENODEV; return -1; }
+/* ciuki_devices: desktop.c's host definition (ENODEV), fx-area-shell. */
 static int footprint_master_save(const char *directory,unsigned left,unsigned right,unsigned mute)
 {
     assert(!strcmp(directory,REG_DIRECTORY));
@@ -1320,7 +1322,7 @@ __attribute__((noinline)) static void test_games_menu(void)
     int games=item_at(programs,"Games"), accessories=item_at(programs,"Accessories");
     assert(games==accessories+1 && programs->items[games].action==SH_ACT_SUBMENU &&
            programs->items[games].arg==SH_MENU_GAMES && !strcmp(programs->items[games].icon,"folder"));
-    for (unsigned g=0; g<DESK_GAME_COUNT; g++) assert(!strcmp(desk_games[g].tango,"input-gaming"));   /* a game, not the Games folder */
+    for (unsigned g=0; g<DESK_GAME_COUNT; g++) assert(!strcmp(desk_games[g].tango,"tango-dos-game"));   /* a DOS game, not the Games folder or Game controllers (fx-iconaudit) */
     desk_menu_close(&d);
     for (unsigned g=0; g<DESK_GAME_COUNT; g++) {
         /* Start menu, Programs, Games, then the game's row: the keyboard path a user takes. */
@@ -1369,13 +1371,13 @@ __attribute__((noinline)) static void test_games_menu(void)
            !strcmp(desk_games[2].title,"Quake") && !strcmp(desk_games[2].command,"\\QUAKE\\QUAKE.EXE"));
     /* Owner 2026-10-25: the Warcraft II demo sits with the DOS games (not inside Classic Games). */
     assert(!strcmp(desk_games[3].label,"Warcraft II (demo)") && !strcmp(desk_games[3].title,"Warcraft II") &&
-           !strcmp(desk_games[3].command,"\\WAR2\\WAR2.BAT") && !strcmp(desk_games[3].tango,"input-gaming"));
+           !strcmp(desk_games[3].command,"\\WAR2\\WAR2.BAT") && !strcmp(desk_games[3].tango,"tango-dos-game"));
     desk_menu_open(&d,SH_MENU_GAMES,0,0);
     assert(item_at(&d.sh.menus[0],"Warcraft II (demo)")>=0 && item_at(&d.sh.menus[0],"Warcraft II (demo)")>item_at(&d.sh.menus[0],"Quake (shareware)"));
     desk_menu_close(&d);
     desk_menu_open(&d,SH_MENU_CLASSIC_GAMES,0,0);assert(item_at(&d.sh.menus[0],"Warcraft II (demo)")<0);desk_menu_close(&d);
     assert(!strcmp(desk_games[4].label,"Duke Nukem 3D (shareware)") && !strcmp(desk_games[4].title,"Duke Nukem 3D") &&
-           !strcmp(desk_games[4].command,"\\DUKE3D\\DUKE3D.BAT") && !strcmp(desk_games[4].tango,"input-gaming"));
+           !strcmp(desk_games[4].command,"\\DUKE3D\\DUKE3D.BAT") && !strcmp(desk_games[4].tango,"tango-dos-game"));
     desk_menu_open(&d,SH_MENU_GAMES,0,0);
     assert(item_at(&d.sh.menus[0],desk_games[4].label)>item_at(&d.sh.menus[0],desk_games[3].label));
     desk_menu_close(&d);
@@ -1469,11 +1471,14 @@ __attribute__((noinline)) static void test_menu_icons(void)
             !strcmp(d.sh.menus[0].items[2].label,cp_applets[a].label));
     }
     desk_menu_open(&d,SH_MENU_DESKTOP,0,0);
-    static const char *const context[]={"Arrange icons","Line up","Refresh","New","Paste","Paste Shortcut","Undo    Ctrl+Z","Show Desktop Icons","","Properties"};
-    assert(d.sh.menus[0].count==10);
-    for (unsigned k=0;k<10;k++) assert(!strcmp(d.sh.menus[0].items[k].label,context[k]));
-    assert(d.sh.menus[0].items[7].flags&SH_ITEM_CHECKED); /* the check mark is the item state, as in Windows menus */
-    assert(d.sh.menus[0].items[9].action==SH_ACT_CONTROL && d.sh.menus[0].items[9].arg==CP_DISPLAY+1);
+    /* fx-area-shell (DT-6): the Windows 98 background menu, its order and separators. */
+    static const char *const context[]={"Arrange Icons","Line Up Icons","","Refresh","","Paste","Paste Shortcut","Undo\tCtrl+Z","","New","","Properties"};
+    assert(d.sh.menus[0].count==12);
+    for (unsigned k=0;k<12;k++) assert(!strcmp(d.sh.menus[0].items[k].label,context[k]) && !context[k][0]==!!(d.sh.menus[0].items[k].flags&SH_ITEM_SEPARATOR));
+    assert(d.sh.menus[0].items[11].action==SH_ACT_CONTROL && d.sh.menus[0].items[11].arg==CP_DISPLAY+1);
+    desk_menu_open(&d,SH_MENU_ARRANGE,0,0);
+    { int k=d.sh.menus[0].count-1; assert(!strcmp(d.sh.menus[0].items[k].label,"Show Desktop Icons") && d.sh.menus[0].items[k].action==SH_ACT_ICONS_SHOW &&
+                                         (d.sh.menus[0].items[k].flags&SH_ITEM_CHECKED)); } /* the check mark is the item state, as in Windows menus */
     desk_menu_open(&d,SH_MENU_NEW,0,0);assert(d.sh.menus[0].count==5);
     /* Start > Settings > Input > Keyboard keeps keyboard submenu traversal. */
     desk_menu_open(&d,SH_MENU_START,0,0);d.sh.menus[0].hot=item_at(&d.sh.menus[0],"Settings");key(&d,DU_KEY_RIGHT);

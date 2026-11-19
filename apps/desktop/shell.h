@@ -430,6 +430,11 @@ void desk_shell_motion(struct desktop *);
 unsigned desk_shell_cursor(const struct desktop *);
 int desk_shell_key(struct desktop *, int code, int value);
 int desk_shell_consumer(struct desktop *, unsigned action, int value);
+/* fx-area-selftest: the Start menu census, the consumer keys and Stand by for
+ * the trial self-test driver (areatest_desk.c, protocol.h DESK_AREATEST). */
+int desk_shell_areatest_menu(struct desktop *, int kind, unsigned index, char *out, size_t cap);
+int desk_shell_areatest_key(struct desktop *, unsigned action, uint32_t out[7]);
+int desk_shell_areatest_standby(struct desktop *);
 int desk_shell_wheel(struct desktop *, int detents);   /* wheel over the focused built-in window; 1 when consumed */
 int desk_internal_click(struct desktop *, int index, int32_t x, int32_t y);
 void desk_shell_scale_motion(struct desktop *, int32_t *dx, int32_t *dy);
@@ -535,6 +540,9 @@ int desk_shell_caption_icon(struct desktop *, int client, uint64_t stamp, int me
 int desk_task_count(const struct desktop *);
 const char *desk_program_icon_name(const char *program);
 const char *desk_program_category(const char *program);
+const char *desk_program_start_group(const char *program);   /* fx-iconaudit: seeded Start Menu folder, NULL none */
+unsigned desk_program_win32_count(void);
+const char *desk_program_win32(unsigned index, const char **label, const char **group);
 const uint32_t *desk_shell_icon(const char *tango_name, int size);
 const uint32_t *desk_shell_window_icon(struct desktop *, int index, int size);   /* title-bar icon (compositor) */
 int desk_shell_wallpaper_update(struct desktop *);

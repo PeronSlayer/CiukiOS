@@ -31,6 +31,12 @@
 #ifdef __i386__
 #include <ciuki/devices.h>
 #include <ciuki/recovery.h>
+#else
+/* fx-area-shell: host harnesses that compile this file (shell launch, replay,
+ * gate) have no device inventory unless they provide ciuki_devices; About
+ * (fx-aboutui) then shows no device facts. Since fx-aboutui the call was an
+ * implicit declaration there and those harnesses no longer compiled. */
+int ciuki_devices(struct ciuki_devices_info *info);
 #endif
 #include "catalog.h"
 #include "gate.h"
@@ -41,6 +47,7 @@
 #ifdef __i386__
 #include "../sysrecovery/recovery.h"   /* sec-user-06: rc_backup for the self-test */
 #include "selftest_frames.h"            /* fx-selftest2: the display figures of the self-test */
+#include "areatest_desk.h"               /* fx-area-selftest */
 #endif
 #include "l10n.h"                       /* fx-l10n: the session UI language for children */
 #include "welcome_policy.h"               /* fx-bc-ux1: launch arguments of Welcome's buttons */
@@ -794,6 +801,7 @@ static void launch_bind(struct desktop *d, int index, const struct desk_program 
     c->program=kind;
     c->taskman=!strcmp(program->name,"tasks");
     c->sysapp=!strcmp(program->name,"sysinfo") || !strcmp(program->name,"sysmon") || !strcmp(program->name,"schedtask") || !strcmp(program->name,"resmeter");
+    c->selftest=desk_areatest_claim && desk_areatest_claim(program->name);   /* fx-area-selftest */
     c->gfxdemo=!strcmp(program->name,"gfxdemo");
     c->dosbox=!strcmp(program->name,"dosbox");
     c->mixer=!strcmp(program->name,"mixer") || !strcmp(program->name,"music") || !strcmp(program->name,"terminal");
@@ -1054,6 +1062,24 @@ static int desk_browser_fixture_begin(struct desktop *d,const char *url)
     snprintf(line,sizeof(line),"case=browser child=%d",pid<0 ? 0 : pid);
     desk_v3_fixture_report(line);
     return pid<0 ? -error : pid;
+}
+/* fx-area-shell: the kernel record's name of a live process (desktop.h process_name). */
+static int process_name(struct desktop *d, uint32_t pid, char *out, size_t size)
+{
+    (void)d;
+    static uint8_t buffer[CIUKI_PROC_LIST_MIN+CIUKI_PROCESS_MAX*sizeof(struct ciuki_proc_record)];
+    int n=ciuki_proc_list(buffer,sizeof(buffer));
+    if (n<=0) return n<0 ? -(errno ? errno : EIO) : -ESRCH;
+    const struct ciuki_proc_system *sys=(const struct ciuki_proc_system *)buffer;
+    if (sys->version!=CIUKI_PROC_VERSION || sys->records!=(uint32_t)n) return -EIO;
+    for (int i=0; i<n; i++) {
+        struct ciuki_proc_record r;
+        memcpy(&r,buffer+sizeof(*sys)+(size_t)i*sizeof(r),sizeof(r));
+        if (r.pid!=pid || !r.name[0]) continue;
+        snprintf(out,size,"%.*s",(int)strnlen(r.name,sizeof(r.name)),r.name);
+        return 0;
+    }
+    return -ESRCH;
 }
 /* f2-33 scenario: the ended PID has no kernel record any more (reaped, not
  * just exited), while the Task Manager and this desktop are still live. */
@@ -1797,7 +1823,7 @@ static void wallpaper_worker_prepare(struct desktop *d)
 {
     if (!d->shell || d->sh.gate || wallpaper_worker_started || wallpaper_worker_failed) return;
     int e=desk_wall_worker_start(&wallpaper_worker,DESK_WALL_CACHE,startup_stage);
-    if (e) { wallpaper_worker_failed=1; desk_shell_notify_error(d,_("Wallpaper worker unavailable"),e); return; }
+    if (e) { wallpaper_worker_failed=1; desk_shell_notify_error(d,_("The wallpaper cannot be shown"),e); return; }
     wallpaper_worker.notify=d->wake; wallpaper_worker.notify_ctx=d->wake_ctx;
     wallpaper_worker_started=1;
 }
@@ -1810,7 +1836,7 @@ static void wallpaper_poll(struct desktop *d)
         int e=desk_wall_worker_start(&wallpaper_worker,DESK_WALL_CACHE,startup_stage);
         if (e) {
             wallpaper_worker_failed=1; d->sh.wallpaper_pending=0;
-            desk_shell_notify_error(d,_("Wallpaper worker unavailable"),e); return;
+            desk_shell_notify_error(d,_("The wallpaper cannot be shown"),e); return;
         }
         wallpaper_worker.notify=d->wake; wallpaper_worker.notify_ctx=d->wake_ctx;
         wallpaper_worker_started=1;
@@ -2024,7 +2050,7 @@ static int media_read(struct desktop *d)
         media_worker.initial_fd=d->wake ? d->media_fd : -1;
         int error=pthread_create(&media_worker.thread,NULL,media_run,d);
         if (error==EAGAIN) media_retry_ns=monotonic()+1000000000ull;   /* d->media_fd stays the desktop's */
-        else if (error) { media_worker.failed=1; desk_shell_notify_error(d,_("Media worker unavailable"),error); }
+        else if (error) { media_worker.failed=1; desk_shell_notify_error(d,_("Disc and removable media changes are not shown"),error); }
         else {
             media_worker.started=1;
             if (d->wake) d->media_fd=-1;
@@ -2147,7 +2173,7 @@ static void media_remove(struct desktop *d)
     removal.optical=removal.request.drive<26 && d->sh.media.type[removal.request.drive]==CIUKI_MEDIA_OPTICAL;
     if (d->wake) {
         int e=cp_job_start(&removal.job,media_remove_work,NULL,d->wake,d->wake_ctx);
-        if (e) desk_shell_notify_error(d,_("Media worker unavailable"),e);
+        if (e) desk_shell_notify_error(d,_("The device cannot be stopped"),e);
         d->sh.want_remove=0; return;
     }
     /* Synchronous adapter for isolated host models without an event loop. */
@@ -2345,6 +2371,9 @@ static char *about_hwids(void)
     fclose(f);
     return db;
 }
+#ifndef __i386__
+__attribute__((weak)) int ciuki_devices(struct ciuki_devices_info *info) { (void)info; errno=ENODEV; return -1; }
+#endif
 static void about_read(struct desktop *d)
 {
     struct about_facts *f=&d->sh.about;
@@ -2590,7 +2619,8 @@ static void selftest_registry_backup(struct desktop *d)
 static int selftest_frames_running(void)
 {
 #ifdef __i386__
-    return selftest_view.boot && desk_selftest_kind();
+    /* fx-area-selftest: a script the trial self-test driver started runs too. */
+    return (selftest_view.boot || (desk_areatest_frames_pending && desk_areatest_frames_pending())) && desk_selftest_kind();
 #else
     return 0;
 #endif
@@ -2601,7 +2631,8 @@ static void selftest_frames_turn(struct desktop *d)
     if (!selftest_frames_running()) return;
     char line[240];
     int n=desk_selftest_turn(d,monotonic(),line,sizeof(line));
-    if (n>0) (void)ciuki_raw_debug_write((uint32_t)(uintptr_t)line,(uint32_t)n,0,0,0,0);
+    if (n>0 && desk_areatest_frames_pending && desk_areatest_frames_pending()) desk_areatest_frames_answer(d,line,(size_t)n);
+    else if (n>0) (void)ciuki_raw_debug_write((uint32_t)(uintptr_t)line,(uint32_t)n,0,0,0,0);
 #else
     (void)d;
 #endif
@@ -2781,12 +2812,28 @@ static void logon_end(struct desktop *d, unsigned notice);
  * worker (desk_worker_spill) instead of failing the restart with EAGAIN. */
 static struct cp_job dosmode_boot_job;
 static char dosmode_boot_command[97],dosmode_boot_key[97],dosmode_boot_directory[97];
-static int dosmode_boot_result, dosmode_boot_errno;
+static int dosmode_boot_result, dosmode_boot_errno, dosmode_boot_guest, dosmode_boot_exported;
+static unsigned dosmode_boot_game;
+/* fx-gap61 DOS-9: the user's CiukiDOS drive goes with the session: a
+ * program kept on it needs it; Restart in CiukiDOS mode and a program on
+ * this computer's C: get it when it can be written (free space). */
 static void dosmode_boot_work(void *arg)
 {
     (void)arg;
-    dosmode_boot_result=dosbox_real_prepare_startup(dosmode_boot_command,dosmode_boot_key,dosmode_boot_directory);
+    struct dosbox_real_drive drive;
+    dosmode_boot_exported=!dosbox_real_drive_export(dosmode_boot_game,&drive);
+    if(!dosmode_boot_exported){
+        int e=errno;
+        fprintf(stderr,"[desktop] ciukidos drive export game=%u error=%d guest=%d\n",dosmode_boot_game,e,dosmode_boot_guest);
+        memset(&drive,0,sizeof(drive));errno=e;
+    }else fprintf(stderr,"[desktop] ciukidos drive exported game=%u lba=%u\n",dosmode_boot_game,(unsigned)drive.lba);
+    int export_errno=errno;
+    dosmode_boot_result=dosbox_real_prepare_request(dosmode_boot_command,dosmode_boot_key,dosmode_boot_directory,
+                                                    dosmode_boot_guest,&drive);
     dosmode_boot_errno=errno;
+    /* A program on the CiukiDOS drive cannot start without it: name why. */
+    if(dosmode_boot_result && dosmode_boot_guest && !dosmode_boot_exported && dosmode_boot_errno==ENXIO)dosmode_boot_errno=export_errno;
+    if(dosmode_boot_result && dosmode_boot_exported){(void)dosbox_real_drive_discard(dosmode_boot_game);dosmode_boot_exported=0;}
 }
 static int dosmode_boot_prepare(struct desktop *d)
 {
@@ -2795,6 +2842,8 @@ static int dosmode_boot_prepare(struct desktop *d)
         snprintf(dosmode_boot_command,sizeof(dosmode_boot_command),"%s",d->dosmode.command);
         snprintf(dosmode_boot_key,sizeof(dosmode_boot_key),"%s",d->dosmode.profile_key);
         snprintf(dosmode_boot_directory,sizeof(dosmode_boot_directory),"%s",d->dosmode.directory);
+        dosmode_boot_guest=d->dosmode.guest;
+        dosmode_boot_game=d->dosmode.guest ? dosbox_game(d->dosmode.command) : 0;
         int e=cp_job_start(&dosmode_boot_job,dosmode_boot_work,NULL,d->wake,d->wake_ctx);
         if(e){errno=-e;return -1;}
     }
@@ -2808,6 +2857,7 @@ static int dosmode_boot_cancel(struct desktop *d)
     if(dosmode_boot_job.started)return -EBUSY;
     if(!d->dosmode.prepared)return 0;
     if(dosbox_real_selection(0))return -errno;
+    if(dosmode_boot_exported){(void)dosbox_real_drive_discard(dosmode_boot_game);dosmode_boot_exported=0;}
     d->dosmode.prepared=0;return 0;
 }
 static int power_request(struct desktop *d, int action)
@@ -3062,7 +3112,7 @@ static void user_service(struct desktop *d)
     d->v3_links_force|=DESK_LINKS_SCAN;
     desk_logon_done(d); user_switch_saving=user_default_ready=user_initial=0;
     if (error) desk_shell_notify_error(d,_("Desktop folder unavailable"),error);
-    if (!settings_writer_started) desk_shell_notify_error(d,_("Profile settings worker unavailable"),EIO);
+    if (!settings_writer_started) desk_shell_notify_error(d,_("Your settings cannot be saved"),EIO);
     desk_sound(d,SOUND_LOGON);
 }
 /* Serves the requests that shell.c raised while handling input. */
@@ -3214,7 +3264,7 @@ static void shell_service(struct desktop *d)
     }
     if (settings_reload_pending && !settings_writer_started) {
         settings_reload_pending=settings_reload_request=settings_reload_wallpaper=0;
-        desk_shell_notify_error(d,_("Settings worker unavailable"),ENOSYS);
+        desk_shell_notify_error(d,_("Your settings cannot be reloaded"),ENOSYS);
     }
     desktop_wait("settings-read-submit");
     if (settings_reload_request && settings_writer_started && !cfg_writer_read(&settings_writer))
@@ -4174,7 +4224,7 @@ static void shell_discovery_start(struct desktop *d, int gate)
 static void shell_setup(struct desktop *d, int gate)
 {
     shell_discovery_start(d,gate);
-    d->launch=launch_program; d->first_frame=first_frame_record; d->terminate=terminate_child; d->icon=store_icon; d->mixer_set=mixer_apply; d->mixer_line=mixer_line_apply;
+    d->launch=launch_program; d->first_frame=first_frame_record; d->terminate=terminate_child; d->process_name=process_name; d->icon=store_icon; d->mixer_set=mixer_apply; d->mixer_line=mixer_line_apply;
     d->autoplay_fs=fm_native_vfs(); d->autoplay_preference=autoplay_preference; d->media_sound=media_sound;
     d->self_pid=(uint32_t)getpid();
     const char *authority=getenv(CIUKI_TASKS_ENV);
@@ -4242,10 +4292,10 @@ static void shell_setup(struct desktop *d, int gate)
         /* The native bootstrap owns file-worker lifetime. Host models attach
          * storage adapters separately and never write the guest's root paths. */
         int custom_error=custom_prepare(d);
-        if (custom_error) desk_shell_notify_error(d,_("Shell worker unavailable"),custom_error);
+        if (custom_error) desk_shell_notify_error(d,_("Start menu and taskbar changes cannot be saved"),custom_error);
 #endif
         int autoplay_error=desk_autoplay_prepare(d);
-        if (autoplay_error) desk_shell_notify_error(d,_("AutoPlay worker unavailable"),autoplay_error);
+        if (autoplay_error) desk_shell_notify_error(d,_("AutoPlay is not available"),autoplay_error);
         int schedule_error=desk_schedsvc_start(d);
         if (schedule_error) desk_shell_notify_error(d,_("Task Scheduler unavailable"),schedule_error);
         audio_shutdown_wait=d->sound_shutdown; d->sound_shutdown=shutdown_wait;
@@ -4696,6 +4746,7 @@ int main(int argc, char **argv)
         if (!gate && d->shell && d->presents && !startup_sound) { startup_sound=1; desk_sound(d,SOUND_STARTUP); desk_sound(d,SOUND_LOGON); }
         if (!gate && d->shell && d->presents && !accel_noticed && (accel_noticed=accel_notice(d))) d->accel_lost=0;
         if (!gate && d->shell && d->presents) selftest_poll(d);
+        if (!gate && d->shell && desk_areatest_poll) desk_areatest_poll(d);   /* fx-area-selftest (trial machines only) */
         if (d->accel_lost && accel_noticed) {
             /* f2-92: the engine was quarantined after the notice: say so. */
             d->accel_lost=0; accel_noticed=0;

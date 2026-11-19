@@ -126,7 +126,7 @@ static void folder_options(struct files_app *a)
     du_property_control(a->ui,20,DU_LABEL,820,(struct du_rect){24,40,510,20},_("Change file types, actions and icons."));
     w=du_property_control(a->ui,21,DU_LISTVIEW,821,(struct du_rect){24,66,510,130},"");
     w->view=DU_DETAILS; w->list_options|=DU_LIST_SCROLL_COLUMNS; w->selection_active=1; w->column_count=2;
-    w->columns[0]=(struct du_column){_("Type"),350,0}; w->columns[1]=(struct du_column){_("Extension:"),134,0};
+    w->columns[0]=(struct du_column){_("Type"),350,0}; w->columns[1]=(struct du_column){_("Extension"),134,0};   /* fx-area-shell: a column header has no colon */
     du_property_control(a->ui,22,DU_BUTTON,822,(struct du_rect){283,207,245,26},_("&New Type..."));
     du_property_control(a->ui,23,DU_LABEL,823,(struct du_rect){24,238,510,32},"");
     du_property_control(a->ui,24,DU_LABEL,824,(struct du_rect){24,238,510,32},"");

@@ -12,6 +12,7 @@
 #include "midisf.h"
 #include "network_admin.h"
 #include "certificates.h"
+#include "default_programs.h"
 struct cp_setup_result {
     struct cp_component rows[CP_COMPONENT_MAX];
     int count, error, action;
@@ -90,6 +91,9 @@ enum { CP_SAVER_KIND=1980, CP_SAVER_ENABLE, CP_SAVER_WAIT, CP_SAVER_PREVIEW, CP_
 #define CP_FONT_REFERENCE 904
 #define CP_FONT_REFERENCE_LABEL 905
 enum { CP_TAPI_TEXT=8970, CP_TAPI_OPEN, CP_TAPI_STATUS, CP_TAPI_TEXT2 };   /* fx-tapi */
+/* cpaudit: Programs > Default Programs (default_programs.inc). */
+enum { DP_INTRO=9600, DP_LABEL0, DP_LABEL1, DP_LABEL2, DP_CHOICE0, DP_CHOICE1, DP_CHOICE2,
+       DP_NOTE, DP_FILE_TYPES, DP_APPLY, DP_STATE };
 enum { CP_FONT_INSTALL=906, CP_FONT_DELETE, CP_FONT_PICK, CP_FONT_CONFIRM };
 struct cp_font_entry {
     char family[CIUKI_FONT_NAME_MAX], style[CIUKI_FONT_NAME_MAX], file[128];
@@ -158,8 +162,11 @@ struct cp_host {
     int (*power_machine_save)(void *,const char *text,size_t n);
     /* --- end sec-k08 --- */
     int (*internet_clear_history)(void *);
-    int (*internet_default)(void *);
     int (*internet_programs)(void *);
+    /* cpaudit: Default Programs worker. begin(NULL) reads the view, begin(selected)
+     * applies it; poll returns 1 with the view once the worker finished. */
+    int (*defaults_begin)(void *,const int *selected);
+    int (*defaults_poll)(void *,struct cp_defaults_view *);
     int (*internet_load)(void *,struct cp_internet_options *);
     int (*internet_save)(void *,const struct cp_internet_options *);
     int (*menu_begin)(void *,const struct sh_edit_request *,const char *arguments);
@@ -267,6 +274,11 @@ struct cp_host {
     int (*startup_enable)(void *, const struct desk_startup_entry *, int);
     int (*uninstall_list)(void *, struct desk_uninstall_entry *, unsigned);
     int (*programs_page)(void *,int next); /* 0 first page, 1 next page */
+    /* cpaudit: uninstall_list answers -EINPROGRESS until the first inventory
+     * is read off the UI thread; Refresh asks for a new one (the list stays
+     * shown) and scanning is nonzero while a scan is queued or running. */
+    int (*programs_refresh)(void *);
+    int (*programs_scanning)(void *);
     int (*uninstall_run)(void *, const char *key);
     /* 0/-errno synchronously, or -EINPROGRESS: a worker runs the removal and
      * the host calls cp_program_removed with its result (fx-accuninst G9). */
@@ -348,6 +360,7 @@ struct cp_app {
     struct cp_provider_request provider_request;
     struct du_item provider_items[CP_PROVIDER_ROWS];
     unsigned provider_selected, provider_active, provider_busy;
+    unsigned provider_remote;   /* fx-gap61 (SS-2): the Remote Administration panel of Passwords */
     char provider_note[128];
     int settings_directory_reported; /* same unresolved file collision: one dialog */
     int settings_reload_error; /* persisted file; notification submission needs retry */
@@ -383,6 +396,12 @@ struct cp_app {
     int regional_saving, regional_accept;
     struct cp_internet_options internet, internet_original;
     int internet_loaded,internet_tab;
+    /* cpaudit: Default Programs (default_programs.inc). The view is read and
+     * written by the host's worker; the page shows "Reading..." meanwhile. */
+    struct cp_defaults_view defaults;
+    struct du_item defaults_items[CP_DEFAULT_KINDS][CP_DEFAULT_CHOICES+1];
+    char defaults_labels[CP_DEFAULT_KINDS][CP_DEFAULT_CHOICES+1][160];
+    int defaults_selected[CP_DEFAULT_KINDS], defaults_offset[CP_DEFAULT_KINDS], defaults_busy, defaults_loaded, defaults_close;
     unsigned policy_scripts[4];   /* fx-bc-nw5: Security Settings Reset, active scripting per zone */
     struct pics_service *rating_service;
     struct pics_policy rating_policy;

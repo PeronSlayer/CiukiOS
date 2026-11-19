@@ -223,6 +223,12 @@ that token and the same retained COM description. No password in STATUS.
 #define CIUKI_PPP_DEFAULT_ROUTE 1u
 #define CIUKI_PPP_PEER_DNS 2u
 #define CIUKI_PPP_VJ 4u
+```
+
+fx-gap61 NW-11: offer and accept MPPC software compression (RFC 2118) in CCP.
+
+```c
+#define CIUKI_PPP_COMPRESS 8u
 #define CIUKI_PPP_AUTH_PAP 1u
 #define CIUKI_PPP_AUTH_CHAP 2u
 #define CIUKI_PPP_AUTH_MSCHAP 4u
@@ -2057,6 +2063,26 @@ User") and keeps the server answering.
 ```c
 #define CIUKI_DUN_ANSWER 128u
 #define CIUKI_DUN_CALLER 256u
+```
+
+fx-gap61 NW-11: "Enable software compression" of the Windows 98 Server Types
+dialog and of the Dial-Up Server: MPPC (RFC 2118) is offered and accepted in
+CCP option 18 (C bit) alone or together with MPPE; one 8192-byte history per
+direction, CCP Reset-Request/Ack resynchronisation. Valid on dial-up, the
+Dial-Up Server and the VPN adapter; refused on a null-modem cable (CABLE_*).
+
+```c
+#define CIUKI_DUN_COMPRESS 512u
+```
+
+fx-gap61 NW-11: "Enable software compression" of the Windows 98 Server Types
+dialog and of the Dial-Up Server: MPPC (RFC 2118) is offered and accepted in
+CCP option 18 (C bit) alone or together with MPPE; one 8192-byte history per
+direction, CCP Reset-Request/Ack resynchronisation. Valid on dial-up, the
+Dial-Up Server and the VPN adapter; refused on a null-modem cable (CABLE_*).
+
+```c
+#define CIUKI_DUN_COMPRESS 512u
 struct ciuki_dialup {
     uint32_t version;
     uint32_t size;
@@ -6935,6 +6961,27 @@ takes the engine or the off-screen rows, and on an engine fault or stop.
 
 ```c
 #define CIUKI_ACCEL_FLIP 16u
+```
+
+fx-deskaccel round 6: the running mode's refresh, without waiting, so a
+caller can schedule its copies against the beam instead of waiting for
+every vertical retrace. colour selects the answer:
+CIUKI_REFRESH_PERIOD: the refresh period in microseconds: the rate of the
+  CRTC timing set with the mode, or else two consecutive vertical retrace
+  starts timed once per mode generation with the driver's own retrace wait
+  (as CIUKI_ACCEL_VBLANK waits; at most two refreshes, at the first query);
+CIUKI_REFRESH_LINES: (vertical total << 16) | vertical sync start, in scan
+  lines, read from the CRTC registers (VGA CR06/CR07/CR10 and the chip's
+  extension bits, xorg-server 1.7.7 vgaHW.c vgaHWInit; Savage CR5E,
+  xf86-video-savage 2.3.9 SavageModeInit): the vertical retrace starts at
+  the sync start line, scan line 0 of the frame follows (total - sync
+  start) lines later; 0 when the driver cannot read them.
+-EOPNOTSUPP when nothing is known; generation as for every request.
+
+```c
+#define CIUKI_ACCEL_REFRESH 17u
+#define CIUKI_REFRESH_PERIOD 0u
+#define CIUKI_REFRESH_LINES 1u
 #define CIUKI_BATCH_VERSION 1u
 #define CIUKI_BATCH_MAGIC 826426435u
 #define CIUKI_BATCH_MAX_BYTES 1048576u
@@ -8163,6 +8210,50 @@ struct ciuki_dosvm_save_version {
     char base[65];
     char archive[64];
     uint8_t reserved[3];
+};
+```
+
+fx-gap61 DOS-9: the caller's own private DOS drive in CiukiDOS mode.
+Own-profile, idle namespace; text.buffer/capacity points to exactly one
+drive_image record, all other command inputs zero. DRIVE_EXPORT input:
+version=1, size, game (0 desktop DOS Box drive); writes the drive's
+merged sectors to DOSM<game>.IMG in the caller's DOS store and returns the
+first physical sector of that file (header_lba), its nonce, the drive's
+sectors and the number of physical runs, for the real-mode CIUKIDSK.SYS
+driver. DRIVE_ABSORB input: version, size, game, flags (DISCARD: delete
+the image without reading it back); writes every sector the CiukiDOS
+mode session changed into the namespace's journal as one commit, then
+deletes the image; changed=sectors written. A namespace whose journal
+changed after the export keeps its journal: the image is kept as
+DOSM<game>.OLD (state=CIUKI_DOSVM_DRIVE_STALE). ENOENT: no image.
+
+```c
+#define CIUKI_DOSVM_DRIVE_EXPORT 32u
+#define CIUKI_DOSVM_DRIVE_ABSORB 33u
+#define CIUKI_DOSVM_DRIVE_DISCARD 1u
+```
+
+ABSORB flags
+
+```c
+#define CIUKI_DOSVM_DRIVE_STALE 1u
+```
+
+ABSORB state
+
+```c
+struct ciuki_dosvm_drive_image {
+    uint32_t version;
+    uint32_t size;
+    uint32_t game;
+    uint32_t flags;
+    uint32_t header_lba;
+    uint32_t nonce[2];
+    uint32_t disk_sectors;
+    uint32_t runs;
+    uint32_t changed;
+    uint32_t state;
+    uint32_t reserved[5];
 };
 #define CIUKI_DOSVM_PRIVATE_STAT 0xffffffffu
 struct ciuki_dosvm_private_entry {
@@ -9451,6 +9542,13 @@ F6 approved extension, 2026-10-20; public integers are SDK-owned.
 #define IPPROTO_UDP 17
 #define NSPROTO_IPX 1000
 #define NSPROTO_SPX 1256
+```
+
+fx-gap61 (NW-13): SPX II sockets fall back to SPX on the wire (an SPX II
+endpoint talks SPX to a peer that does not set the SPX II bit).
+
+```c
+#define NSPROTO_SPXII 1257
 #define IPX_PTYPE 0x4000
 #define IPX_FILTERPTYPE 0x4001
 #define IPX_DSTYPE 0x4002
@@ -10499,8 +10597,12 @@ appends u32 original-profile-key length + ASCII bytes (1..96). The
 profile identity is independent of the actual executable's FAT alias.
 It may then append u32 explicit physical working-directory length +
 ASCII bytes (1..96). The command and directory are physical DOS paths,
-never DFV2 guest drive aliases. Earlier packet extents remain valid;
-older peers reject the longer extent instead of discarding Start in.
+never DFV2 guest drive aliases, unless flags has DESK_DOS_MODE_GUEST
+(fx-gap61 DOS-9): then they are the DOS window's own paths (C: the
+user's CiukiDOS drive, D: this computer's C:), a program kept on the
+CiukiDOS drive, which CiukiDOS mode serves as its own drive letter.
+Earlier packet extents remain valid; older peers reject the longer
+extent (and the new flag) instead of discarding them.
 
 ```c
 DESK_DOS_MODE = 100,
@@ -10658,8 +10760,53 @@ screen copy, others are composed, so a stale or wrong hint costs time,
 never pixels. Exposed parts outside the rectangle come with DAMAGE.
 
 ```c
-DESK_SCROLL = 118
+DESK_SCROLL = 118,
+```
+
+fx-area-selftest AREATEST (v2 client to desktop, 24 bytes, no fds):
+only the /Programs/areatest the desktop started for a trial request
+(areatest_desk.c, docs/design/area-selftest.md); others get
+AREATEST_RESULT -EPERM. u32 serial (nonzero), op (DESK_AT_*), a, b, c.
+AREATEST_RESULT (desktop to that client, 20 + n bytes, no fds): serial,
+op, signed result, byte count n (0..DESK_AT_PAYLOAD_MAX), n payload bytes
+(u32 words or text, per op). 119 is DESK_V3_ABOUT_CLOSED (shared space).
+
+```c
+DESK_AREATEST = 120, DESK_AREATEST_RESULT = 121
 };
+```
+
+AREATEST operations (areatest_desk.c):
+STATS: payload the compositor's cumulative counters as u64 pairs (low,
+  high): frames, composite_ns, present_ns, accel_copies, lfb_bytes,
+  damage_px, copy_bytes; result 0.
+MENU: a = menu kind (0 the Start menu, else the SH_MENU_* kind a SUBMENU
+  entry names), b = entry index; result = entries in that menu; payload
+  "label\ticon\taction\targ\tflags\thash16\thash32" (hashes: FNV-1a of
+  the pixels the menu draws, 0 without an icon).
+FRAMES: starts the frame-test script (selftest_frames.h); result 0, then
+  one unsolicited AREATEST_RESULT (serial of the request, op FRAMES) with
+  the "desktop_frames ..." figure text.
+WINDOW: a = window id; payload u32 pid, first-frame ms after launch
+  (UINT32_MAX none), ms since the last frame, frames received, flags
+  (1 unresponsive, 2 minimized, 4 closing, 8 focused).
+KEY: a = CIUKI_CONSUMER_* volume/brightness action, pressed and released
+  through the desktop's own handler; payload u32 volume, muted,
+  brightness index before, the same after, mixer state; result 0 or -errno.
+STANDBY: the Shut Down dialog's Stand by (want_standby 1); -ENOTSUP when
+  the machine cannot stand by.
+INPUT: a = CIUKI_INPUT_KEY (keys only), b = key code (1..767, the
+  kernel's input codes), c = 1 press, 0 release, 2 repeat; the event goes
+  through desk_input as a keyboard's would (the kernel's trusted secure
+  attention is not reachable this way).
+
+```c
+enum { DESK_AT_STATS = 1, DESK_AT_MENU, DESK_AT_FRAMES, DESK_AT_WINDOW, DESK_AT_KEY, DESK_AT_STANDBY, DESK_AT_INPUT, DESK_AT_LAST = DESK_AT_INPUT };
+#define DESK_AT_PAYLOAD_MAX DESK_ARG_MAX
+#define DESK_AT_WINDOW_UNRESPONSIVE 1u
+#define DESK_AT_WINDOW_MINIMIZED 2u
+#define DESK_AT_WINDOW_CLOSING 4u
+#define DESK_AT_WINDOW_FOCUSED 8u
 #define DESK_SCROLL_BYTES 24u
 #define DESK_SCROLL_MAX 32767
 #define DESK_DOS_RUN_STDIO 1u
@@ -10722,6 +10869,12 @@ accepted for an owned window (fx-sfix-r7).
 #define DESK_DOS_EXCLUSIVE 2u
 #define DESK_DOS_FLAGS 3u
 #define DESK_DOS_MODE_WARN 1u
+#define DESK_DOS_MODE_GUEST 2u
+```
+
+fx-gap61 DOS-9: DOS-window paths
+
+```c
 enum desk_clip_op { DESK_CLIP_QUERY = 1, DESK_CLIP_EMPTY, DESK_CLIP_PUT, DESK_CLIP_CLOSE,
                     DESK_CLIP_GET, DESK_CLIP_WATCH, DESK_CLIP_REGISTER, DESK_CLIP_NAME, DESK_CLIP_OPEN, DESK_CLIP_RELEASE, DESK_CLIP_DISPLAY, DESK_CLIP_DISPLAY_REPLY };
 enum desk_clip_kind { DESK_CLIP_REPLY = 1, DESK_CLIP_RENDER, DESK_CLIP_CHANGED, DESK_CLIP_DESTROY, DESK_CLIP_DISPLAY_EVENT };
@@ -11291,7 +11444,14 @@ see docs/design/fonts-contract.md for the backend's trust requirements.
 #define CIUKI_FONT_H
 #include <stddef.h>
 #include <stdint.h>
-#define CIUKI_FONT_CACHE_GLYPHS 128u
+```
+
+fx-nsresponsive round 2: 512 glyph bitmaps per face (was 128: one size of
+Latin text in four subpixel phases did not fit, so every repaint of a
+Wikipedia page rendered about 330 glyphs again); bytes still capped.
+
+```c
+#define CIUKI_FONT_CACHE_GLYPHS 512u
 #define CIUKI_FONT_CACHE_BYTES (256u * 1024u)
 #define CIUKI_FONT_NAME_MAX 128
 struct ciuki_font_face;
@@ -12400,6 +12560,22 @@ Import is one root transaction; no deletion or cross-root transaction syntax.
 ```c
 int reg_export(struct reg_root *, const char *key, const char *path);
 int reg_import(struct reg_root *, const char *path);
+```
+
+Windows interchange (XF-5, docs/validation/fx-gap61-formats.md). reg_import
+also recognises REGEDIT4 / "Windows Registry Editor Version 5.00" text
+(ANSI or UTF-16LE, [-key] and "name"=- deletions) and Windows 9x CREG
+hives (merged at the root); Windows keys keep their HKEY_* component under
+the root. reg_export_as writes a branch in the chosen format (a CREG hive
+root is the exported key). reg_import_creg merges a hive at `key`.
+reg_file_kind identifies a file without reading it all (-1 errno). Native
+limits apply; non-string/dword types are kept as binary.
+
+```c
+enum reg_file_format { REG_FILE_NATIVE = 0, REG_FILE_REGEDIT4, REG_FILE_REGEDIT5, REG_FILE_CREG };
+int reg_file_kind(const char *path);
+int reg_export_as(struct reg_root *, const char *key, const char *path, enum reg_file_format);
+int reg_import_creg(struct reg_root *, const char *key, const char *path);
 #endif
 ```
 
@@ -13469,6 +13645,13 @@ extern const struct du_icon_map du_icon_map[];
 extern const unsigned du_icon_map_count;
 const char *du_icon_name(const char *object);
 const char *du_icon_file(const char *filename, int directory, int executable);
+```
+
+fx-iconaudit: the icon object ("tool:defrag") of a /Programs/files shortcut
+whose arguments name a disk tool (--disk-tool=<name>[:C]), else NULL.
+
+```c
+const char *du_icon_disk_tool(const char *arguments, char *object, size_t size);
 const struct du_icon *du_icon_for(const char *object, unsigned size);
 ```
 

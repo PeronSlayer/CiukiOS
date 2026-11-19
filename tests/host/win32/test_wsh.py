@@ -46,7 +46,7 @@ class WSHTests(unittest.TestCase):
         result=subprocess.run([binary],capture_output=True,text=True,timeout=30,
                               env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1'))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr);print(result.stdout,end='')
-        self.assertEqual(result.stdout.count('PASS'),5)
+        self.assertEqual(result.stdout.count('PASS'),7)
 
     def test_adapters_apply_to_pinned_sources(self):
         """The production adapters patch the pinned Wine 10.0 sources.
@@ -64,13 +64,24 @@ class WSHTests(unittest.TestCase):
         out.mkdir(parents=True)
         with tarfile.open(wine_upper.ARCHIVE) as archive:
             members=[m for m in archive.getmembers() if m.isfile() and
-                     m.name.startswith(('wine-10.0/dlls/wshom.ocx/','wine-10.0/programs/wscript/')) and '/tests/' not in m.name]
+                     m.name.startswith(('wine-10.0/dlls/wshom.ocx/','wine-10.0/programs/wscript/','wine-10.0/dlls/scrrun/')) and '/tests/' not in m.name]
             for m in members:
                 target=out/m.name.split('/',1)[1];target.parent.mkdir(parents=True,exist_ok=True)
                 target.write_bytes(archive.extractfile(m).read())
         record=wsh.adapt_automation(out)
         self.assertIn('WshShell3_CreateShortcut',record['functions'])
-        wsh.adapt_network(out);host=wsh.adapt_host(out)
+        wsh.adapt_network(out);host=wsh.adapt_host(out);arguments=wsh.adapt_arguments(out);scrrun=wsh.adapt_scrrun(out)
+        stream=(out/'dlls/scrrun/filesystem.c').read_text()
+        for marker in ('textstream_advance(stream, stream->read_buf, len + skip);','case StdOut: which = STD_OUTPUT_HANDLE; mode = ForWriting; break;',
+                       'return textstream_Skip(iface, count);','if (!stream->borrowed && stream->file) CloseHandle(stream->file);'):
+            self.assertIn(marker,stream)
+        self.assertNotIn('E_NOTIMPL',stream[stream.index('static HRESULT WINAPI pipestream_get_Line'):stream.index('static const ITextStreamVtbl pipestreamvtbl')])
+        self.assertIn('complete TextStream',scrrun['change'])
+        self.assertEqual(arguments['functions'],['Arguments2_GetIDsOfNames','Arguments2_Invoke'])
+        text=(out/'programs/wscript/arguments.c').read_text()
+        for marker in ('#include "ciuki_arguments.inc"','ciuki_arguments_invoke(dispIdMember,wFlags,pDispParams,pVarResult)','ciuki_arguments_ids(rgszNames[0],rgDispId)'):
+            self.assertIn(marker,text)
+        self.assertTrue((out/'programs/wscript/ciuki_arguments.inc').is_file())
         shell=(out/'dlls/wshom.ocx/shell.c').read_text()
         self.assertIn('if(ciuki_url_path(PathLink))return ciuki_url_shortcut_create(PathLink,Shortcut);',shell)
         self.assertTrue((out/'dlls/wshom.ocx/ciuki_url.inc').is_file())
@@ -89,12 +100,12 @@ class WSHTests(unittest.TestCase):
         if not (shutil.which('widl') and shutil.which('clang') and (headers/'windows.h').is_file()):
             return
         (out/'inc').mkdir();(out/'inc/wine').symlink_to('/usr/include/wine')
-        for folder,idl in (('dlls/wshom.ocx','wshom.idl'),('programs/wscript','ihost.idl')):
+        for folder,idl in (('dlls/wshom.ocx','wshom.idl'),('programs/wscript','ihost.idl'),('dlls/scrrun','scrrun.idl')):
             subprocess.run(['widl','-I',str(headers),'-h','-o',idl.replace('.idl','.h'),idl],cwd=out/folder,check=True)
         resource=subprocess.run(['clang','-print-resource-dir'],capture_output=True,text=True,check=True).stdout.strip()
         for unit,defines in (('dlls/wshom.ocx/shell.c',[]),('dlls/wshom.ocx/network.c',[]),
                              ('programs/wscript/main.c',[]),('programs/wscript/main.c',['-DCSCRIPT_BUILD']),
-                             ('programs/wscript/host.c',[])):
+                             ('programs/wscript/host.c',[]),('programs/wscript/arguments.c',[]),('dlls/scrrun/filesystem.c',[])):
             path=out/unit
             result=subprocess.run(['clang','--target=i686-pc-windows-gnu','-fsyntax-only','-fshort-wchar','-D__WINESRC__',
                                    '-DWINE_UNICODE_NATIVE','-nostdinc','-I',str(path.parent),'-I','/usr/include/wine/msvcrt',
@@ -235,10 +246,10 @@ class WSHTests(unittest.TestCase):
             folder=Path(temp).resolve()
             env=dict(os.environ,WINEPREFIX=str(folder/'prefix'),WINEDEBUG='-all',
                      WINEDLLOVERRIDES='winemenubuilder.exe=d;'+','.join(self.REFERENCE_MODULES)+'=n')
-            def run(command, expected_exit=0, timeout=45):
+            def run(command, expected_exit=0, timeout=45, stdin=None):
                 started=time.monotonic()
                 try:
-                    result=subprocess.run(command,env=env,capture_output=True,text=True,timeout=timeout)
+                    result=subprocess.run(command,env=env,capture_output=True,text=True,timeout=timeout,input=stdin)
                 except subprocess.TimeoutExpired:
                     ledger.append({'command':list(map(str,command)),'timeout':timeout})
                     (out/'reference-scripts.json').write_text(json.dumps(ledger,indent=2)+'\n')
@@ -298,6 +309,40 @@ class WSHTests(unittest.TestCase):
                     result=run(['wine',cscript,'//nologo','Z:'+str(script).replace('/','\\')],expected_exit=1)
                     self.assertNotIn('ERROR',result.stdout)
                     for text in expected:self.assertIn(text,result.stderr)
+                # fx-gap61 G3 (AX-14): the standard streams, the complete FSO TextStream and WshExec pipes.
+                folder_arg='Z:'+str(folder).replace('/','\\')
+                result=run(['wine',cscript,'//nologo','Z:'+str(ROOT/'tests/host/win32/wsh_streams.js').replace('/','\\'),folder_arg],
+                           stdin='alpha\r\nbeta gamma\r\nrest of\r\ninput\r\n')
+                for line in ('CIUKI STDOUT line','abcdef','stdout line=4 col=1','first=alpha','atend=false','read=gamma','eol=true',
+                             'all=rest of|input|','atend2=true stdinline=5 col=1','wline=4 wcol=2',
+                             'r1=abcd line=2 col=1 eol=true','after skipline line=3','after skip line=4 col=1 eol=false',
+                             'last=x col=2 atend=true','exec=exec-output','exec lines=line-one|line-two','CIUKI STREAMS DONE'):
+                    self.assertIn(line,result.stdout.replace('\r',''))
+                self.assertIn('CIUKI STDERR line',result.stderr)
+                result=run(['wine',cscript,'//nologo','Z:'+str(ROOT/'tests/host/win32/wsh_streams.vbs').replace('/','\\')],
+                           stdin='one\r\ntwo\r\n')
+                shown=result.stdout.replace('\r','')
+                for line in ('vbs stdout\n','no newline\n','echo: one\n','echo: two\n','VBS STREAMS DONE'):
+                    self.assertIn(line,shown)
+                self.assertIn('vbs stderr',result.stderr)
+                # fx-gap61 G3 (AX-14): WScript.Arguments.Named/Unnamed/ShowUsage and the <runtime> element of a .wsf job.
+                wsf='Z:'+str(ROOT/'tests/host/win32/wsh_args.wsf').replace('/','\\')
+                result=run(['wine',cscript,'//nologo',wsf,'/server:alpha','/verbose+','one','two three','/Go'])
+                shown=result.stdout.replace('\r','')
+                for line in ('count=5 named=3 unnamed=2','server=alpha exists=true none=false','verbose=true v=[+]','u0=one u1=two three s=alpha s2=one',
+                             'names=server,verbose,Go','unnamed=one,two three','ARGS DONE'):
+                    self.assertIn(line,shown)
+                self.assertNotIn('Usage:',shown)
+                result=run(['wine',cscript,'//nologo',wsf,'/server:x','a.txt'])
+                shown=result.stdout.replace('\r','')
+                expected=('Argument fixture.\n\nUsage: wsh_args.wsf /server:value [/verbose] file1 [file2...]\n\nOptions:\n\n'
+                          'server    : Server to access\nverbose   : Verbose output\nfile : Files to process\n\n'
+                          'Example: wsh_args.wsf /server:x a.txt\n')
+                self.assertIn(expected,shown)
+                result=run(['wine',cscript,'//nologo',wsf,'/?'])
+                shown=result.stdout.replace('\r','')
+                self.assertIn(expected,shown)
+                self.assertNotIn('count=',shown)
             finally:
                 subprocess.run(['wineserver','-k'],env=env,capture_output=True,timeout=10)
 

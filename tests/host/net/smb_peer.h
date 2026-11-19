@@ -25,6 +25,11 @@ struct peer {
     int zone;unsigned set_refuse_nt,set_sub,set_level,set_fid,set_bytes,setattr_calls,setattr_attributes,setattr_time;
     unsigned char set_data[64];char set_name[64];
     int saw_password;
+    /* fx-gap61 NW-12 DFS: the tree is in DFS (tree-connect OptionalSupport 2), the Flags2 bits seen on requests,
+     * the last TRANS2_GET_DFS_REFERRAL parameters and the response data the test wants returned. */
+    unsigned dfs_tree,flags2_seen,dfs_request_len,dfs_response_len,dfs_calls;
+    unsigned char dfs_request[2200],dfs_response[4096];
+    char last_path[1100];
     void (*verify)(struct peer *,const unsigned char *,size_t);
     void (*seal)(struct peer *,unsigned char *,size_t);
 };
@@ -33,6 +38,7 @@ static void reply(struct peer *s)
     const unsigned char *q=s->tx+4;unsigned cmd=q[4];s->commands[cmd]++;
     assert(!memcmp(q,"\xffSMB",4));assert(le16(q+26)==1);
     if(s->verify)s->verify(s,q,s->sent-4);
+    s->flags2_seen|=le16(q+10);
     unsigned wc=0;size_t data=0;
     switch(cmd) { case 0x72:wc=17;break;case 0x73:case 0x75:wc=3;break;case 0xa2:wc=34;break;case 0x2d:wc=15;break;case 0x2e:wc=12;data=5;break;case 0x2f:wc=6;break;case 0x25:case 0x32:wc=10;break;case 8:wc=10;break; }
     unsigned char *p=s->rx+4;memset(s->rx,0,sizeof(s->rx));memcpy(p,q,32);p[9]|=0x80;p[32]=(unsigned char)wc;
@@ -58,7 +64,7 @@ static void reply(struct peer *s)
         } else assert(le16(q+47)==1&&le16(q+49)==0);
         if(s->fail==2)w16(p+37,1);
     } else if(cmd==0x75) {
-        assert(le16(q+28)==0x123);w16(p+24,0x456);
+        assert(le16(q+28)==0x123);w16(p+24,0x456);w16(p+37,s->dfs_tree?2:0);
         if(!(s->security&1)) { assert(le16(q+39)==24);s->saw_password=1; }
     } else if(cmd==0xa2) {
         assert(q[32]==24);assert(le32(q+68)==1||le32(q+68)==2);assert(le32(q+76)==2);
@@ -118,6 +124,11 @@ static void reply(struct peer *s)
             else if(level==1) { bytes=18;w32(payload+4,4);w32(payload+8,2000);w32(payload+12,500);w16(payload+16,512); }
             else if(level==2) { bytes=13;w32(payload,0x55aa);payload[4]=4;memcpy(payload+5,"D\0O\0S\0\x31\0",8); }
             else refused=1;
+        }
+        else if(sub==0x10) {
+            /* TRANS2_GET_DFS_REFERRAL (MS-CIFS 2.2.6.16): MaxReferralLevel then the null-terminated Unicode path. */
+            assert(pn>=4&&pn<=sizeof(s->dfs_request)&&!dn);s->dfs_calls++;s->dfs_request_len=pn;memcpy(s->dfs_request,q+po,pn);
+            assert(le16(q+po)==3);bytes=s->dfs_response_len;memcpy(payload,s->dfs_response,bytes);
         }
         else if(sub==5) { assert(le16(q+po)==0x107);bytes=100;w32(payload+48,5);w32(payload+32,s->directory?16:0x20); }
         else if(sub==8 && le16(q+po+2)==0x104) { assert(pn==6&&dn==8);par=2; }

@@ -10,6 +10,7 @@ import struct
 import subprocess
 import unittest
 from . import fixtures as F
+from . import avi_layouts as L
 from scripts.win32 import codecs, census
 
 ROOT=Path(__file__).resolve().parents[4]
@@ -356,6 +357,8 @@ class Codecs(unittest.TestCase):
     def setUpClass(cls):
         OUT.mkdir(parents=True,exist_ok=True)
         sources=[ROOT/'sdk/win32/codecs'/u for u in ('adpcm.c','pcm.c','video.c','acm.c','acmenum.c','vcm.c','avi.c','active_movie.c')]+[Path(__file__).with_name('host.c')]
+        if os.environ.get('CIUKI_AVI_C'):  # run the suite against another avi.c (old-code comparison)
+            sources=[Path(os.environ['CIUKI_AVI_C']) if u.name=='avi.c' else u for u in sources]
         flags=['-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'sdk/win32/codecs')]
         subprocess.run(['clang',*flags,'-shared','-fPIC',*map(str,sources),'-o',str(OUT/'native.so')],check=True)
         cls.lib=C.CDLL(str(OUT/'native.so'))
@@ -371,6 +374,7 @@ class Codecs(unittest.TestCase):
             'ICDecompress':(C.c_int32,[H,U,C.POINTER(Bitmap),PTR,C.POINTER(Bitmap),PTR]),
             'test_file':(None,[PTR,U]),'AVIFileOpenA':(C.c_int32,[C.POINTER(PTR),C.c_char_p,U,PTR]),
             'AVIFileGetStream':(C.c_int32,[PTR,C.POINTER(PTR),U,C.c_int32]),
+            'AVIFileInfoA':(C.c_int32,[PTR,PTR,C.c_int32]),
             'AVIFileRelease':(U,[PTR]),'AVIStreamRelease':(U,[PTR]),
             'AVIStreamLength':(C.c_int32,[PTR]),'AVIStreamRead':(C.c_int32,[PTR,C.c_int32,C.c_int32,PTR,C.c_int32,C.POINTER(C.c_int32),C.POINTER(C.c_int32)]),
             'AVIStreamGetFrameOpen':(PTR,[PTR,PTR]),'AVIStreamGetFrame':(PTR,[PTR,C.c_int32]),'AVIStreamGetFrameClose':(C.c_int32,[PTR]),
@@ -831,6 +835,103 @@ class Codecs(unittest.TestCase):
             finally:self.assertEqual(lib.AVIStreamGetFrameClose(getter),0)
         finally:lib.AVIStreamRelease(stream)
 
+    # ---- XF-4: AVI layouts and index arrangements ----
+    def avi_open(self,data):
+        """Opens an authored AVI; returns (rc, file, keepalive)."""
+        data=buffer(data);self.lib.test_file(data,len(data));file=PTR()
+        rc=self.lib.AVIFileOpenA(C.byref(file),b'layout.avi',0,None)
+        return rc,file,data
+
+    def avi_samples(self,file,order,streams):
+        """Checks stream count, lengths and every chunk's bytes through AVIStreamRead."""
+        info=C.create_string_buffer(108);self.assertEqual(self.lib.AVIFileInfoA(file,info,108),0)
+        self.assertEqual(struct.unpack_from('<I',info.raw,12)[0],len(streams))
+        for number,kind in enumerate(streams):
+            stream=PTR();self.assertEqual(self.lib.AVIFileGetStream(file,C.byref(stream),0,number),0)
+            try:
+                mine=[n for s,n in order if s.number==number]
+                unit=4 if kind==b'auds' else 1
+                self.assertEqual(self.lib.AVIStreamLength(stream),len(mine)*unit)
+                for pos,n in enumerate(mine):
+                    got=C.create_string_buffer(64);nb=C.c_int32();ns=C.c_int32()
+                    self.assertEqual(self.lib.AVIStreamRead(stream,pos*unit,unit if kind==b'auds' else 1,got,64,C.byref(nb),C.byref(ns)),0)
+                    stream_obj=next(s for s,m in order if s.number==number)
+                    self.assertEqual(got.raw[:nb.value],L.payload(stream_obj,n))
+            finally:self.lib.AVIStreamRelease(stream)
+
+    def avi_check(self,kinds,frames,**options):
+        st,order=L.interleaved(kinds,frames)
+        data=L.build(kinds,order,**options)
+        rc,file,keep=self.avi_open(data)
+        self.assertEqual(rc,0,options)
+        try:self.avi_samples(file,order,kinds)
+        finally:self.lib.AVIFileRelease(file)
+        return data
+
+    def test_avi_index_arrangements(self):
+        V,A=b'vids',b'auds'
+        for idx in (None,'rel','abs'):                # idx1 from the movi list, from the file start, absent
+            self.avi_check([V,A],5,idx=idx)
+        st,order=L.interleaved([V,A],5)               # an idx1 whose offsets leave the file stays refused
+        rc,file,keep=self.avi_open(L.build([V,A],order,idx='bad'));self.assertNotEqual(rc,0)
+        for idx in (None,'rel','abs'):                # 'rec ' LISTs with and without AVIIF_LIST entries
+            self.avi_check([V,A],6,idx=idx,rec=2)
+        self.avi_check([V,A],5,idx='rel',pc=True)     # idx1 naming a palette chunk: not a stream sample
+        self.avi_check([V,A],5,idx='rel',ix=True)     # ix## standard index chunks inside movi
+
+    def test_avi_opendml_segments_and_audio_video_only(self):
+        V,A=b'vids',b'auds'
+        self.avi_check([V,A],8,segments=(8,8),opendml=True)           # RIFF AVI + RIFF AVIX, indx/ix##/odml
+        self.avi_check([V,A],9,segments=(6,6,6),opendml=True,ix=True,idx='rel')
+        self.avi_check([V,A],6,segments=(2,6,4))                     # AVIX without odml; uneven segments
+        self.avi_check([V],7);self.avi_check([A],7)                  # video-only and audio-only
+        self.avi_check([V],7,segments=(4,3),opendml=True)
+        st,order=L.interleaved([V,A],6)
+        data=L.build([V,A],order,segments=(6,6))
+        for cut in (len(data)-1,len(data)-5,len(data)-30):          # an AVIX segment cut short: first segment kept
+            rc,file,keep=self.avi_open(data[:cut]);self.assertEqual(rc,0,cut)
+            stream=PTR();self.assertEqual(self.lib.AVIFileGetStream(file,C.byref(stream),four('vids'),0),0)
+            self.assertEqual(self.lib.AVIStreamLength(stream),3);self.lib.AVIStreamRelease(stream);self.lib.AVIFileRelease(file)
+
+    def test_avi_many_streams_duplicates_junk_and_padding(self):
+        V,A,T=b'vids',b'auds',b'txts'
+        kinds=[V,T,A,T,A,V,T,T,A,V]                     # 10 streams, text streams in the middle
+        st,order=L.interleaved(kinds,4)
+        data=L.build(kinds,order,junk=True,idx='rel',dup=True)
+        rc,file,keep=self.avi_open(data);self.assertEqual(rc,0)
+        try:self.avi_samples(file,order,kinds)
+        finally:self.lib.AVIFileRelease(file)
+        big=[V,A]+[T]*28+[A,V]                          # 32 slots plus two skipped streams
+        st,order=L.interleaved(big,3)
+        rc,file,keep=self.avi_open(L.build(big,order,idx='rel'));self.assertEqual(rc,0)  # idx1 also names skipped streams
+        info=C.create_string_buffer(108);self.assertEqual(self.lib.AVIFileInfoA(file,info,108),0)
+        self.assertEqual(struct.unpack_from('<I',info.raw,12)[0],32)
+        self.lib.AVIFileRelease(file)
+        self.avi_check([V,A],5,junk=True)               # JUNK/INFO around, JUNK in movi
+        self.avi_check([V,A],5,odd_tail=True)           # last odd chunk without its pad byte
+        self.avi_check([V,A],5,idx='rel',trailing=b'\0'*37)   # bytes after the RIFF are ignored
+        self.avi_check([V,A],4,strh_len=48)             # 48-byte strh without rcFrame
+        for streams in ([V,A],[A],[V]):
+            self.avi_check(streams,3,idx='abs')
+
+    def test_avi_layout_malformed(self):
+        V,A=b'vids',b'auds'
+        st,order=L.interleaved([V,A],4)
+        data=L.build([V,A],order,idx='rel',rec=2,segments=(4,4),opendml=True,junk=True)
+        ok=0
+        for cut in range(len(data)):                      # every truncation: an error code or a clean open, never a crash
+            rc,file,keep=self.avi_open(data[:cut])
+            if rc==0:ok+=1;self.lib.AVIFileRelease(file)
+        self.assertLess(ok,len(data)//2)
+        for bad in (data[:4]+struct.pack('<I',len(data))+data[8:],            # RIFF size beyond the file
+                    data[:12]+b'JUNK\xff\xff\xff\x7f'+data[20:],             # chunk past the end
+                    L.build([V],[(L.Stream(V,3),0)])):                        # chunk for a stream that does not exist is ignored, no frames
+            rc,file,keep=self.avi_open(bad)
+            if rc==0:self.lib.AVIFileRelease(file)
+        rc,file,keep=self.avi_open(data[:8]+b'AVIX'+data[12:]);self.assertNotEqual(rc,0)   # form type must be AVI
+        txt=L.build([b'txts'],[]);rc,file,keep=self.avi_open(txt);self.assertNotEqual(rc,0)  # no audio/video stream
+        self.assertTrue(True)
+
     def test_gsm_sanitized_random_blocks(self):
         exe=OUT/'gsm-sanitized'
         subprocess.run(['clang',*self.flags,'-fsanitize=address,undefined','-fno-sanitize-recover=all',str(ROOT/'sdk/win32/codecs/adpcm.c'),str(Path(__file__).with_name('gsm_test.c')),'-o',str(exe)],check=True)
@@ -841,6 +942,8 @@ class Codecs(unittest.TestCase):
         exe=OUT/'fuzz'
         key=bytes((4,7,0,0))*3+bytes((4,7,0,1))
         seeds=[key,b'\x34\x92',F.cinepak(gray=True),F.avi((key,b'\0\1'))]
+        for layout in (dict(idx='rel',rec=2),dict(segments=(6,6),opendml=True,junk=True,pc=True),dict(idx='abs',odd_tail=True)):
+            _,order=L.interleaved([b'vids',b'auds'],6);seeds.append(L.build([b'vids',b'auds'],order,**layout))
         from . import active_fixtures as A
         seeds += [A.mpeg(), A.mpeg(1), A.mpeg(3), A.quicktime(),
             A.quicktime(b'rle ',[A.rle_frame((255,0,0))]),

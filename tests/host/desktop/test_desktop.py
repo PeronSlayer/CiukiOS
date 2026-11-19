@@ -43,8 +43,8 @@ SHELL_SOURCES = [ROOT / "apps/desktop" / n for n in ("shell.c", "autoplay.c", "a
 # F2-99: only the new software arrow/shadow footprint differs (integ-fix1 pixel comparison).
 # Fix C (2026-10-24): reviewed G16b/G28b dialogs in the G23 appearance tree; see build/codex/fixc-report.md.
 # fx-suitefix2: both complete frames visually reviewed after the integrated UI lanes.
-RUN_GOLDEN = "0ce482466c858c0539240e9447b1f730d9300594cc28c5b4f50deabbcb3589b1"   # fx-startbar: 24 px top bar, reviewed
-SHUTDOWN_GOLDEN = "3598a4d1907f566728308886566090422bcb48077f8a91e7a416bd106be8bae0"   # fx-startbar: 24 px top bar, reviewed
+RUN_GOLDEN = "6a038f075c1f815f9d268a2b944eae2ea306616e34b42e7da0caa65b802980d7"   # fx-area-shell: dialog caption without minimise, drawn combo arrow; reviewed
+SHUTDOWN_GOLDEN = "8436095f1d8252820ad6f1abe7298cd5f82b61d2171c28ee616d25af83d6efe8"   # fx-area-shell: dialog caption without minimise, drawn combo arrow; reviewed
 # fx-w98audit: the two dialogs frames show the Start menu with "&Log Off..." (access key L), reviewed.
 LOOK_GOLDENS = {
     "ciuki-blue-desktop.ppm": "ecef7ae60a8e069d2f3c883f8b539dfccbadde347a98b0c435e0a55ef14f0290",
@@ -755,6 +755,10 @@ class DesktopTests(unittest.TestCase):
         # all ask the desktop to restart without creating a VM or window.
         self.dosbox_loading_replay((42, 43, 44), False)
 
+    def test_dosbox_ciukidos_drive_check(self):
+        """fx-gap61 DOS-9: the area self-test's drive check (61 ok, 62 export refused)."""
+        self.dosbox_loading_replay((61, 62), False)
+
     def test_dosbox_waited(self):
         """fx-dosfromwin: DOS_RUN's waited mode (59 Close on exit on, 60 off)."""
         self.dosbox_loading_replay((59, 60), False)
@@ -788,6 +792,9 @@ class DesktopTests(unittest.TestCase):
                     continue
                 if 50 <= scenario <= 57:
                     self.assertIn("PASS fx-bc restart scenario=%d " % scenario, result.stdout)
+                    continue
+                if scenario in (61, 62):
+                    self.assertIn("PASS fx-gap61 CiukiDOS drive check scenario=%d " % scenario, result.stdout)
                     continue
                 if 33 <= scenario <= 37: self.assertIn("PASS fx-dosfull scenario=%d " % scenario, result.stdout)
                 if 45 <= scenario <= 49: self.assertIn("PASS fx-fsframe scenario=%d " % scenario, result.stdout)

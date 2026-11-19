@@ -31,6 +31,19 @@ static inline void reg_defaults(struct regional *r,int italian)
     r->italian=!!italian;
     for(unsigned i=0;i<REG_FIELDS;i++) reg_copy(r->value[i],italian ? it[i] : us[i]);
 }
+/* The date and time pictures Regional Settings offers (short date, long
+ * date, time); KERNEL32 EnumDateFormats/EnumTimeFormats enumerate the same
+ * list after the user's current picture, as Windows fills that property page
+ * from those enumerations (fx-gap61 G1). */
+static inline const char *const (*reg_pictures_table(void))[7]
+{
+    static const char *const pictures[3][7]={
+        {"M/d/yy","M/d/yyyy","dd/MM/yyyy","d/M/yy","yyyy-MM-dd","dd.MM.yyyy",NULL}, /* l10n-ignore: stored pictures, rendered as examples */
+        {"dddd, MMMM dd, yyyy","dddd d MMMM yyyy","d MMMM yyyy","MMMM d, yyyy","yyyy-MM-dd",NULL}, /* l10n-ignore: stored pictures, rendered as examples */
+        {"h:mm:ss tt","hh:mm tt","HH:mm:ss","HH:mm","H.mm.ss",NULL} /* l10n-ignore: stored pictures, rendered as examples */
+    };
+    return pictures;
+}
 /* Canonical locale names; UTF-8 aliases select formatting only, not a codec. */
 static inline int reg_id(const char *s)
 {

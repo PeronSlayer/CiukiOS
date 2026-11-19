@@ -17,6 +17,7 @@
 #include <sys/random.h>
 #include <openssl/evp.h>
 #include <openssl/provider.h>
+#include "mppc_ref.h"
 static int entropy_unavailable;
 int entropy_get(void *p,size_t n) {return entropy_unavailable || getrandom(p,n,0)!=(ssize_t)n ? -EAGAIN : 0;}
 struct security_subject {struct ciuki_credential c;_Atomic int refs;_Atomic bool live;};
@@ -34,7 +35,12 @@ void ciuki_stack_dhcp_option(struct netif *n,unsigned t,unsigned o,unsigned l,co
 static pthread_mutex_t serial=PTHREAD_MUTEX_INITIALIZER;
 static uint8_t rx[65536],packet[4096];static unsigned ri,rn,pn,escaped;
 static unsigned auth_mode,challenge_sent,chap_responses,ccp_sent,encrypted_frames,tx_blocked,flood_mode,dropped;
+static unsigned noise_state=7;static unsigned rnd_next(void) {noise_state=noise_state*1103515245u+12345u;return noise_state>>9;}
 static unsigned data_frames;static struct netif *old_route;
+/* fx-gap61 NW-11: MPPC (RFC 2118) peer state: independent reference codec,
+ * the client side counters it verified, and the faults the test injects. */
+static unsigned compress_mode,mppc_in_cc,mppc_out_cc,mppc_frames,mppc_compressed,mppc_flushed,mppc_restarts,mppc_resets,mppc_resetreqs,mppc_flush_next,mppc_skip_cc,mppc_noise;
+static struct mref mppc_rd,mppc_re;static uint8_t mppc_last[4096];static unsigned mppc_last_n;
 static unsigned lease,closed,modem,ppp_mode,auth,ip,frames,bad_auth,hold,short_write=7;
 static uint16_t crc(const uint8_t *b,unsigned n) {uint16_t c=0xffff;while(n--) {c^=*b++;for(unsigned i=0;i<8;i++)c=c&1 ? (uint16_t)((c>>1)^0x8408) : c>>1;}return c;}
 static void enqueue(uint8_t b) {assert(rn<sizeof(rx));rx[(ri+rn++)%sizeof(rx)]=b;}
@@ -77,6 +83,32 @@ static void verify_chap(const uint8_t *p,unsigned n)
     }
     chap_responses++;
 }
+static void mppc_send(unsigned proto,const uint8_t *data,unsigned n);
+static void ip_in(const uint8_t *p,unsigned n)
+{
+    assert(n>=28 && p[0]==0x45 && p[9]==17 && !memcmp(p+16,"\x0a\0\0\1",4));
+    if(p[22]==0 && p[23]==9) {assert(n-28<=sizeof(mppc_last));memcpy(mppc_last,p+28,n-28);mppc_last_n=n-28;mppc_noise++;return;}  /* discard service */
+    assert(n>=32 && p[22]==0 && p[23]==7 && !memcmp(p+28,"ping",4));uint8_t r[32];memcpy(r,p,32);
+    memcpy(r+12,p+16,4);memcpy(r+16,p+12,4);memcpy(r+20,p+22,2);memcpy(r+22,p+20,2);memcpy(r+28,"pong",4);
+    r[10]=r[11]=r[26]=r[27]=0;unsigned sum=0;for(unsigned i=0;i<20;i+=2)sum+=((unsigned)r[i]<<8)|r[i+1];while(sum>>16)sum=(sum&65535)+(sum>>16);sum=~sum;r[10]=(uint8_t)(sum>>8);r[11]=(uint8_t)sum;
+    if(compress_mode)mppc_send(0x21,r,32);else frame(0x21,r,32);
+    data_frames++;
+}
+/* One RFC 2118 frame from the peer: the protocol (PFC form), reference
+ * encoder, A/B/C bits and the coherency count. */
+static void mppc_send(unsigned proto,const uint8_t *data,unsigned n)
+{
+    uint8_t plain[2048],out[2300],b[2300];unsigned k=0;assert(n<sizeof(plain)-2);
+    if(proto<0x100)plain[k++]=(uint8_t)proto;else {plain[k++]=(uint8_t)(proto>>8);plain[k++]=(uint8_t)proto;}
+    memcpy(plain+k,data,n);k+=n;
+    unsigned flags=0;
+    if(mppc_flush_next) {mref_flush(&mppc_re);flags|=0x80;mppc_flush_next=0;}
+    int restart;unsigned elen=mref_encode(&mppc_re,plain,k,out,&restart);
+    unsigned cc=mppc_out_cc;mppc_out_cc=(mppc_out_cc+1)&0xfff;
+    if(mppc_skip_cc) {cc=(cc+mppc_skip_cc)&0xfff;mppc_out_cc=(cc+1)&0xfff;mppc_skip_cc=0;}
+    if(elen<k) {flags|=0x20|(restart?0x40:0);b[0]=(uint8_t)(flags|(cc>>8));b[1]=(uint8_t)cc;memcpy(b+2,out,elen);frame(0xfd,b,2+elen);}
+    else {mppc_flush_next=1;b[0]=(uint8_t)(flags|(cc>>8));b[1]=(uint8_t)cc;memcpy(b+2,plain,k);frame(0xfd,b,2+k);}  /* expanded: sent as it is, history flushed */
+}
 static void peer(void)
 {
     if(!pn)return;
@@ -86,16 +118,22 @@ static void peer(void)
     unsigned n=pn-at-2;const uint8_t *p=packet+at;frames++;
     if(hold)return;
     if(proto==0x21 && flood_mode)return;
-    if(proto==0x21) {
-        assert(n>=32 && p[0]==0x45 && p[9]==17 && !memcmp(p+16,"\x0a\0\0\1",4));
-        assert(p[22]==0 && p[23]==7 && !memcmp(p+28,"ping",4));uint8_t r[32];memcpy(r,p,32);
-        memcpy(r+12,p+16,4);memcpy(r+16,p+12,4);memcpy(r+20,p+22,2);memcpy(r+22,p+20,2);memcpy(r+28,"pong",4);
-        r[10]=r[11]=r[26]=r[27]=0;unsigned sum=0;for(unsigned i=0;i<20;i+=2)sum+=((unsigned)r[i]<<8)|r[i+1];while(sum>>16)sum=(sum&65535)+(sum>>16);sum=~sum;r[10]=(uint8_t)(sum>>8);r[11]=(uint8_t)sum;
-        frame(0x21,r,32);data_frames++;
-    } else if(proto==0xc021 && n>=4) {
+    if(proto==0x21) {assert(!compress_mode);ip_in(p,n);}
+    else if(proto==0xc021 && n>=4) {
         if(p[0]==1) {reply(proto,2,p[1],p+4,n-4);if(!auth) {uint8_t options[]={3,5,0xc2,0x23,auth_mode==1 ? 5 : 0x81};if(!auth_mode) {options[1]=4;options[2]=0xc0;}reply(proto,1,77,options,auth_mode ? 5 : 4);auth=1;}}
         else if(p[0]==2 && p[1]==77 && auth_mode && !challenge_sent) {uint8_t c[23]={16};memcpy(c+1,challenge,16);memcpy(c+17,"SERVER",6);reply(0xc223,1,31,c,23);challenge_sent=1;}
         else if(p[0]==5)reply(proto,6,p[1],NULL,0);
+    } else if(proto==0xfd && compress_mode) {
+        /* RFC 2118 3.1: A flushed, B restart, C compressed, D zero; the count follows the frames. */
+        assert(n>=3 && !(p[0]&0x10));unsigned cc=((unsigned)(p[0]&15)<<8)|p[1];mppc_frames++;
+        if(p[0]&0x80) {mref_flush(&mppc_rd);mppc_flushed++;mppc_in_cc=cc;}
+        assert(cc==mppc_in_cc);mppc_in_cc=(cc+1)&0xfff;
+        if(p[0]&0x40) {mref_restart(&mppc_rd);mppc_restarts++;}
+        uint8_t *d;unsigned dn;
+        if(p[0]&0x20) {int r=mref_decode(&mppc_rd,p+2,n-2,&d);assert(r>0);dn=(unsigned)r;mppc_compressed++;}
+        else {d=(uint8_t *)p+2;dn=n-2;}
+        assert(dn>=22);unsigned used=(d[0]&1)?1:2;assert(d[0]&1 ? d[0]==0x21 : (d[0]==0 && d[1]==0x21));
+        if(!flood_mode)ip_in(d+used,dn-used);
     } else if(proto==0xfd) {assert(auth_mode==3 && n>=35 && (p[0]&0x10));encrypted_frames++;}
     else if(proto==0xc223 && n>=4)verify_chap(p,n);
     else if(proto==0xc023 && n>=6 && p[0]==1) {
@@ -118,11 +156,20 @@ static void peer(void)
     } else if(proto==0x80fd && n>=4 && p[0]==1) {
         if(auth_mode==3) {assert(n==10 && p[4]==18 && p[5]==6 && (p[9]&64));reply(proto,2,p[1],p+4,n-4);
             if(!ccp_sent) {const uint8_t options[]={18,6,1,0,0,64};reply(proto,1,79,options,sizeof(options));ccp_sent=1;}}
+        else if(compress_mode) {
+            /* MPPC alone: the C bit, stateful (H clear), no encryption bits (RFC 2118 sec. 2, RFC 3078 sec. 3). */
+            assert(n==10 && p[4]==18 && p[5]==6 && !p[6] && !p[7] && !p[8] && p[9]==1);reply(proto,2,p[1],p+4,n-4);
+            if(!ccp_sent) {const uint8_t options[]={18,6,0,0,0,1};reply(proto,1,79,options,sizeof(options));ccp_sent=1;mref_flush(&mppc_rd);mref_flush(&mppc_re);mppc_in_cc=mppc_out_cc=0;}}
         else reply(proto,n==4 ? 2 : 4,p[1],p+4,n-4);
+    } else if(proto==0x80fd && n==4 && p[0]==14 && compress_mode) {
+        /* The client asks for a reset: acknowledge and flush before the next frame. */
+        mppc_resetreqs++;reply(proto,15,p[1],NULL,0);mppc_flush_next=1;
+    } else if(proto==0x80fd && n==4 && p[0]==15) {
+        mppc_resets++;
     }
 }
 int com_lease_open(unsigned i,unsigned kind,uint32_t id,uint32_t *g,const char **reason)
-{(void)id;(void)reason;assert(i==1 && kind==CIUKI_COM_OWNER_NATIVE);pthread_mutex_lock(&serial);int e=lease ? -EBUSY : 0;if(!e) {*g=lease=++closed;ri=rn=pn=escaped=auth=ip=ppp_mode=challenge_sent=ccp_sent=0;}pthread_mutex_unlock(&serial);return e;}
+{(void)id;(void)reason;assert(i==1 && kind==CIUKI_COM_OWNER_NATIVE);pthread_mutex_lock(&serial);int e=lease ? -EBUSY : 0;if(!e) {*g=lease=++closed;ri=rn=pn=escaped=auth=ip=ppp_mode=challenge_sent=ccp_sent=0;mppc_frames=mppc_compressed=mppc_flushed=mppc_restarts=mppc_resets=mppc_resetreqs=mppc_flush_next=mppc_noise=0;}pthread_mutex_unlock(&serial);return e;}
 void com_close(unsigned i,uint32_t g) {(void)i;assert(g==lease);pthread_mutex_lock(&serial);lease=0;pthread_mutex_unlock(&serial);}
 int com_control(unsigned i,uint32_t g,uint32_t op,void *v,unsigned size,bool write)
 {
@@ -161,6 +208,16 @@ static void payload(void)
     netconn_set_nonblocking(c,1);uint64_t end=cu_now()+3000;err_t e;do {e=netconn_recv(c,&b);if(e==ERR_OK)break;assert(e==ERR_WOULDBLOCK);cu_sleep(5);}while(cu_now()<end);
     char out[4];assert(e==ERR_OK && netbuf_len(b)==4 && netbuf_copy(b,out,4)==4 && !memcmp(out,"pong",4) && data_frames);netbuf_delete(b);assert(netconn_delete(c)==ERR_OK);
 }
+/* Datagram to the peer's discard port: incompressible noise expands under MPPC. */
+static uint8_t noise_bytes[300];
+static void send_noise(void)
+{
+    struct netconn *c=netconn_new(NETCONN_UDP);assert(c);ip_addr_t peer;ip_addr_set_ip4_u32(&peer,0x0100000a);assert(netconn_connect(c,&peer,9)==ERR_OK);
+    for(unsigned i=0;i<sizeof(noise_bytes);i++)noise_bytes[i]=(uint8_t)(0x80|rnd_next());
+    struct netbuf *b=netbuf_new();assert(b && netbuf_ref(b,noise_bytes,sizeof(noise_bytes))==ERR_OK && netconn_send(c,b)==ERR_OK);netbuf_delete(b);assert(netconn_delete(c)==ERR_OK);
+}
+static void wait_noise(unsigned want)
+{uint64_t end=cu_now()+3000;while(mppc_noise<want && cu_now()<end)cu_sleep(5);assert(mppc_noise==want && mppc_last_n==sizeof(noise_bytes) && !memcmp(mppc_last,noise_bytes,sizeof(noise_bytes)));}
 static void encrypted_send(void *unused)
 {
     (void)unused;ip_addr_t peer;ip_addr_set_ip4_u32(&peer,0x0100000a);struct udp_pcb *u=udp_new();struct pbuf *p=pbuf_alloc(PBUF_TRANSPORT,4,PBUF_RAM);
@@ -187,7 +244,7 @@ static struct ciuki_dialup get(void) {struct ciuki_dialup r={.version=1,.size=si
 static struct ciuki_dialup wait_state(unsigned want)
 {uint64_t end=cu_now()+5000;struct ciuki_dialup r;do {r=get();if(r.state==want)return r;if(r.state==4 && want!=4)break;cu_sleep(5);}while(cu_now()<end);fprintf(stderr,"state %u wanted %u error %d frames %u auth %u ip %u\n",r.state,want,r.error,frames,auth,ip);assert(0);return r;}
 static void connect_now(void)
-{struct ciuki_dialup r=get();r.port=1;r.baud=57600;r.flags=CIUKI_DUN_DEFAULT_ROUTE|(auth_mode ? CIUKI_DUN_ENCRYPTED_PASSWORD : 0)|(auth_mode==3 ? CIUKI_DUN_ENCRYPT_DATA : 0);strcpy(r.phone,"5551234");strcpy(r.user,"user");strcpy(r.password,"secret");assert(!net_dialup_control(CIUKI_DUN_CONNECT,&r,&owner));assert(!r.password[0]);}
+{struct ciuki_dialup r=get();r.port=1;r.baud=57600;r.flags=CIUKI_DUN_DEFAULT_ROUTE|(auth_mode ? CIUKI_DUN_ENCRYPTED_PASSWORD : 0)|(auth_mode==3 ? CIUKI_DUN_ENCRYPT_DATA : 0)|(compress_mode ? CIUKI_DUN_COMPRESS : 0);strcpy(r.phone,"5551234");strcpy(r.user,"user");strcpy(r.password,"secret");assert(!net_dialup_control(CIUKI_DUN_CONNECT,&r,&owner));assert(!r.password[0]);}
 int main(void)
 {
     OSSL_PROVIDER *normal=OSSL_PROVIDER_load(NULL,"default"),*legacy=OSSL_PROVIDER_load(NULL,"legacy");assert(normal && legacy);
@@ -207,9 +264,25 @@ int main(void)
     auth_mode=3;connect_now();r=wait_state(CIUKI_DUN_CONNECTED);assert(ccp_sent && tcpip_callback_wait(encrypted_send,NULL)==ERR_OK);
     uint64_t encrypted_end=cu_now()+3000;while(!encrypted_frames && cu_now()<encrypted_end)cu_sleep(5);assert(encrypted_frames && chap_responses==3);
     assert(!net_dialup_control(CIUKI_DUN_DISCONNECT,&r,&owner));wait_state(CIUKI_DUN_OFFLINE);auth_mode=0;
+    /* NW-11: MPPC alone (software compression, RFC 2118) against the independent reference codec. */
+    compress_mode=1;mref_flush(&mppc_rd);mref_flush(&mppc_re);
+    connect_now();r=wait_state(CIUKI_DUN_CONNECTED);assert(ccp_sent);
+    for(unsigned i=0;i<40;i++)payload();
+    assert(mppc_frames>=40 && mppc_compressed>=30 && !mppc_flushed);
+    send_noise();wait_noise(1);                       /* expands: sent uncompressed, history flushed */
+    payload();payload();assert(mppc_flushed==1);      /* the next frame carries A and still decodes */
+    pthread_mutex_lock(&serial);reply(0x80fd,14,99,NULL,0);pthread_mutex_unlock(&serial);   /* peer Reset-Request */
+    payload();payload();assert(mppc_flushed==2 && mppc_resets>=1);
+    pthread_mutex_lock(&serial);mppc_skip_cc=2;pthread_mutex_unlock(&serial);              /* lost frames: Reset-Request and resynchronisation */
+    {struct netconn *c=netconn_new(NETCONN_UDP);ip_addr_t peer;ip_addr_set_ip4_u32(&peer,0x0100000a);assert(c && netconn_connect(c,&peer,7)==ERR_OK);
+     struct netbuf *b=netbuf_new();assert(b && netbuf_ref(b,"ping",4)==ERR_OK && netconn_send(c,b)==ERR_OK);netbuf_delete(b);
+     uint64_t t=cu_now()+3000;while(!mppc_resetreqs && cu_now()<t)cu_sleep(5);assert(mppc_resetreqs==1);netconn_delete(c);}
+    payload();payload();assert(mppc_flushed==2);   /* our own compressor was not asked to reset */
+    r=get();assert(r.state==CIUKI_DUN_CONNECTED);
+    assert(!net_dialup_control(CIUKI_DUN_DISCONNECT,&r,&owner));wait_state(CIUKI_DUN_OFFLINE);compress_mode=0;
     hold=1;connect_now();r=wait_state(CIUKI_DUN_NEGOTIATING);owner.live=false;
     uint64_t end=cu_now()+15000;while(net_dialup_busy() && cu_now()<end)cu_sleep(5);assert(!net_dialup_busy() && !lease && !owner.refs);
     owner.live=true;hold=0;connect_now();r=wait_state(CIUKI_DUN_CONNECTED);assert(!net_dialup_control(CIUKI_DUN_DISCONNECT,&r,&owner));wait_state(CIUKI_DUN_OFFLINE);
-    puts("PASS actual lwIP PPP/COM: fragmented modem/LCP/PAP/CHAP-MD5/MS-CHAPv2/CCP-MPPE/IPCP/IP payload/DNS/route, bad-password, serial congestion recovery, cancel, stale/session/lease and revoked-subject cleanup");
+    puts("PASS actual lwIP PPP/COM: fragmented modem/LCP/PAP/CHAP-MD5/MS-CHAPv2/CCP-MPPE/CCP-MPPC (RFC 2118 reference peer: A/B/C bits, expansion, Reset-Request/Ack, lost frames)/IPCP/IP payload/DNS/route, bad-password, serial congestion recovery, cancel, stale/session/lease and revoked-subject cleanup");
     cu_host_shutdown();OSSL_PROVIDER_unload(legacy);OSSL_PROVIDER_unload(normal);return 0;
 }

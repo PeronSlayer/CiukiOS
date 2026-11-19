@@ -52,6 +52,7 @@ int fm_registry_set(const char *key, const char *name, const char *value);
 int fm_registry_root_get(uint32_t root, const char *key, const char *name, char *out, unsigned cap);
 int fm_registry_root_set(uint32_t root, const char *key, const char *name, const char *value);
 int fm_registry_enum(const char *key, unsigned index, char *out, unsigned cap);
+int fm_registry_root_enum(uint32_t root, const char *key, unsigned index, char *out, unsigned cap); /* cpaudit: Software\Clients */
 struct fm_convert_compat { unsigned version,found,incomplete; int blocked; char text[1024]; };
 int fm_convert_compatibility(const struct fm_vfs *,unsigned drive,struct fm_convert_compat *);
 void fm_registered_types(struct fm_entry *, unsigned);

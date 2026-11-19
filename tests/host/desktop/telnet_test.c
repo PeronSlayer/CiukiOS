@@ -76,17 +76,42 @@ static void model_tests(const char *scratch)
     telnet_remember(&s.prefs, "host3.test", 26, "vt100");
     assert(!strcmp(s.prefs.recent[0], "host3.test 26 vt100") && !strcmp(s.prefs.recent[1], "host5.test 28 vt100") && !strcmp(s.prefs.recent[3], "host2.test 25 vt100"));
     s.prefs.local_echo = 1; s.prefs.buffer = 200; s.prefs.emulation = SCREEN_VT52;
+    /* fx-gap61 (NW-10): the face, size, style, text and background colours are saved too. */
+    assert(s.prefs.font_points == 9 && s.prefs.background == 0xffffffu && !s.prefs.text_color && !s.prefs.font[0]);
+    strcpy(s.prefs.font, "Liberation Mono"); s.prefs.font_points = 11; s.prefs.font_style = DU_FONT_BOLD; s.prefs.text_color = 0x00ff00u; s.prefs.background = 0x000040u;
     char path[700]; snprintf(path, sizeof(path), "%s/telnet.cfg", scratch);
     assert(!telnet_prefs_save(&s.prefs, path)); struct telnet_prefs back; assert(!telnet_prefs_load(&back, path) && !memcmp(&back, &s.prefs, sizeof(back)));
     f = fopen(path, "w"); fputs("garbage\n", f); fclose(f); assert(telnet_prefs_load(&back, path) == -EINVAL && back.buffer == 25);
     assert(telnet_port_number("daytime") == 13 && telnet_port_number("chargen") == 19 && telnet_port_number("2323") == 2323 && !telnet_port_number("70000") && !telnet_port_number("x"));
+    /* A version-1 file without the font keys keeps the defaults for them. */
+    f = fopen(path, "w"); fputs("CiukiOS Telnet 1\nlocal_echo=1\nbuffer=30\n", f); fclose(f);
+    assert(!telnet_prefs_load(&back, path) && back.local_echo && back.buffer == 30 && back.font_points == 9 && back.background == 0xffffffu);
     puts("PASS telnet model");
+}
+/* fx-gap61 (NW-10): fixed-pitch faces only; the cell follows the face and size. */
+static void font_tests(const char *fonts)
+{
+    struct telnet_font f; telnet_font_init(&f);
+    assert(f.cell_w == 7 && f.cell_h == 16 && !f.active);
+    assert(telnet_font_scan(&f, fonts) >= 1);
+    for (unsigned i = 0; i < f.count; i++) assert(!strncmp(f.faces[i].family, "Liberation Mono", 15));   /* Sans and Serif are proportional */
+    const char *names[8]; unsigned n = telnet_font_families(&f, names, 8);
+    assert(n == 2 && !strcmp(names[0], "Inconsolata") && !strcmp(names[1], "Liberation Mono"));
+    assert(telnet_font_supported(&f, "Liberation Mono", DU_FONT_BOLD) && !telnet_font_supported(&f, "Liberation Sans", 0) && !telnet_font_supported(&f, "Inconsolata", DU_FONT_BOLD));
+    assert(!telnet_font_apply(&f, "Liberation Mono", 12, 0) && f.active && f.cell_w == 10 && f.cell_h >= 15);
+    int small_w = 0; assert(!telnet_font_apply(&f, "Liberation Mono", 8, 0)); small_w = f.cell_w; assert(small_w < 10 && small_w >= 6);
+    assert(telnet_font_apply(&f, "Liberation Sans", 10, 0) == -ENOENT && f.cell_w == small_w);       /* failure keeps the face */
+    assert(telnet_font_apply(&f, "Liberation Mono", 40, 0) == -EINVAL && telnet_font_apply(&f, "Inconsolata", 12, 0) == -EINVAL);
+    assert(!telnet_font_apply(&f, "", 9, 0) && !f.active && f.cell_w == 7 && f.cell_h == 16);
+    telnet_font_close(&f);
+    puts("PASS telnet fonts");
 }
 static uint32_t pixels[TELNET_W * TELNET_H];
 static struct du_ui ui; static struct telnet_app app;
-static void window_tests(const char *renders)
+static void window_tests(const char *renders, const char *fonts)
 {
     du_init(&ui, pixels, TELNET_W, TELNET_H); telnet_init(&app.s);
+    telnet_font_init(&app.font); assert(telnet_font_scan(&app.font, fonts));
     telnet_attach(&app, &ui); du_render(&ui); at_save(renders, "telnet-idle", &ui);
     assert(strstr(du_get(&ui, TV_STATUS)->text, "Not connected") && (app.connect_items[1].flags & DU_ITEM_DISABLED));
     telnet_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = TV_CONNECT}, &app);
@@ -113,16 +138,53 @@ static void window_tests(const char *renders)
     struct du_rect ok = du_dialog_button(&ui, 0); at_click(&ui, ok.x + ok.w / 2, ok.y + ok.h / 2); assert(ui.dialog.kind && ui.dialog.items[13].text[0]);
     du_set_text(&ui.dialog.items[9], "300"); ui.dialog.items[6].value = 1;
     at_click(&ui, ok.x + ok.w / 2, ok.y + ok.h / 2); assert(!ui.dialog.kind && app.s.prefs.buffer == 300 && app.s.prefs.block_cursor && app.s.screen.history_limit == 300);
-    /* Copy puts the screen text on the clipboard. */
+    /* fx-area-accessories: Copy needs a mouse selection (Windows 98 Telnet); Select All selects the whole buffer. */
+    du_render(&ui); assert(!app.sel.active && (app.edit_items[0].flags & DU_ITEM_DISABLED));
+    struct ciuki_input_event down = {.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 1}, up = {.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 0};
+    at_move(&ui, 4 + 1 * 7 + 2, 24 + 2); du_input(&ui, &down);      /* press on column 1 of the first row */
+    at_move(&ui, 4 + 4 * 7 + 2, 24 + 2); du_input(&ui, &up);        /* drag to column 4 and release */
+    assert(app.sel.active && !(app.edit_items[0].flags & DU_ITEM_DISABLED));
+    du_render(&ui); at_save(renders, "telnet-selection", &ui);
     telnet_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = TV_COPY}, &app);
-    const char *clip = du_clipboard_get(); assert(clip && strstr(clip, " CiukiBBS\r\n") && strstr(clip, "login:"));
+    const char *clip = du_clipboard_get(); assert(clip && !strcmp(clip, "Ciuk"));
+    at_click(&ui, 4 + 30 * 7, 24 + 10 * 16); assert(!app.sel.active && (app.edit_items[0].flags & DU_ITEM_DISABLED));   /* a click selects nothing */
+    telnet_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = TV_SELECT_ALL}, &app); assert(app.sel.active);
+    telnet_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = TV_COPY}, &app);
+    clip = du_clipboard_get(); assert(clip && strstr(clip, " CiukiBBS\r\n") && strstr(clip, "login:"));
+    /* Preferences > Fonts... (nested Font dialog: fixed faces only) and Background Color... */
+    telnet_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = TV_PREFERENCES}, &app);
+    assert(ui.dialog.kind && ui.dialog.items[14].id == TV_P_FONTS && ui.dialog.items[15].id == TV_P_BACKGROUND && ui.dialog.changed);
+    { struct du_rect b = ui.dialog.items[14].box; at_click(&ui, b.x + b.w / 2, b.y + b.h / 2); }
+    assert(ui.dialog.kind == DU_DLG_FONT && du_dialog_depth(&ui) == 1);
+    du_render(&ui); at_save(renders, "telnet-fonts", &ui);
+    struct du_font_choice choice = {.family = "Liberation Mono", .points = 8, .color = 0x00c000u}; char text[160]; du_font_format(text, sizeof(text), &choice);
+    du_dialog_finish(&ui, 0, text);
+    assert(ui.dialog.kind && ui.dialog.id == TV_D_PREFS && !du_dialog_depth(&ui));
+    { struct du_rect b = ui.dialog.items[15].box; at_click(&ui, b.x + b.w / 2, b.y + b.h / 2); }
+    assert(ui.dialog.kind == DU_DLG_COLOR); du_dialog_finish(&ui, 0, "#000040");
+    assert(ui.dialog.id == TV_D_PREFS && app.s.prefs.background == 0xffffffu);    /* nothing applies before OK */
+    ok = du_dialog_button(&ui, 0); at_click(&ui, ok.x + ok.w / 2, ok.y + ok.h / 2);
+    assert(!ui.dialog.kind && !strcmp(app.s.prefs.font, "Liberation Mono") && app.s.prefs.font_points == 8 && app.s.prefs.text_color == 0x00c000u && app.s.prefs.background == 0x000040u);
+    assert(app.font.active && app.font.cell_w <= 7 && du_get(&ui, TV_CANVAS)->box.w == SCREEN_COLS * app.font.cell_w);
+    du_render(&ui); at_save(renders, "telnet-font-applied", &ui);
+    /* Cancel discards a pending choice; a too-large face asks for a larger window. */
+    telnet_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = TV_PREFERENCES}, &app);
+    { struct du_rect b = ui.dialog.items[15].box; at_click(&ui, b.x + b.w / 2, b.y + b.h / 2); } du_dialog_finish(&ui, 0, "#ff0000");
+    struct du_rect cancel = du_dialog_button(&ui, 1); at_click(&ui, cancel.x + cancel.w / 2, cancel.y + cancel.h / 2);
+    assert(!ui.dialog.kind && app.s.prefs.background == 0x000040u);
+    telnet_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = TV_PREFERENCES}, &app);
+    { struct du_rect b = ui.dialog.items[14].box; at_click(&ui, b.x + b.w / 2, b.y + b.h / 2); }
+    choice.points = 14; du_font_format(text, sizeof(text), &choice); du_dialog_finish(&ui, 0, text);
+    ok = du_dialog_button(&ui, 0); at_click(&ui, ok.x + ok.w / 2, ok.y + ok.h / 2);
+    assert(app.s.prefs.font_points == 14 && strstr(app.s.message, "Enlarge"));
+    telnet_font_close(&app.font);
     telnet_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = TV_DISCONNECT}, &app); assert(app.s.state == TELNET_IDLE);
     close(peer);
     puts("PASS telnet window");
 }
 int main(int argc, char **argv)
 {
-    assert(argc == 3);
-    model_tests(argv[1]); window_tests(argv[2]);
+    assert(argc == 4);
+    model_tests(argv[1]); font_tests(argv[3]); window_tests(argv[2], argv[3]);
     return 0;
 }

@@ -229,7 +229,10 @@ int main(int argc,char **argv)
     assert(named("Projects")>=3 && named("readme.txt")>=3); capture("listing");
     /* Scripted New > Folder replay through real shell menu keyboard input. */
     d.mouse_x=300; d.mouse_y=220; assert(desk_shell_button(&d,CIUKI_BUTTON_RIGHT,1)); capture("new-menu");
-    for (unsigned k=0;k<4;k++) key(DU_KEY_DOWN); key(DU_KEY_ENTER); assert(d.sh.levels==2 && d.sh.menus[1].kind==SH_MENU_NEW);
+    /* fx-area-shell: the Windows 98 menu has New after the separators; arrows skip separators and greyed items. */
+    { int row=-1; for (int i=0;i<d.sh.menus[0].count;i++) if (d.sh.menus[0].items[i].action==SH_ACT_SUBMENU && d.sh.menus[0].items[i].arg==SH_MENU_NEW) row=i;
+      assert(row>=0); for (unsigned k=0;k<16 && d.sh.menus[0].hot!=row;k++) key(DU_KEY_DOWN); assert(d.sh.menus[0].hot==row); }
+    key(DU_KEY_ENTER); assert(d.sh.levels==2 && d.sh.menus[1].kind==SH_MENU_NEW);
     key(DU_KEY_ENTER); desk_folder_service(&d);
     assert(fake_lookup(DESK_FOLDER "/New Folder")>=0 && d.sh.folder->editing>=0); capture("new-folder"); key(DU_KEY_ESC);
     command(DF_FOLDER,-1); assert(fake_lookup(DESK_FOLDER "/New Folder (2)")>=0); key(DU_KEY_ESC);

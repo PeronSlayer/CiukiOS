@@ -27,6 +27,10 @@ struct smb_client {
     unsigned signing_bytes;
     uint32_t signing_next, signing_reply;
     int dead, connected, ipc, printer;
+    /* fx-gap61 NW-12: the tree is a DFS root or link (SMB_SHARE_IS_IN_DFS on a CAP_DFS server): requests carry
+     * SMB_FLAGS2_DFS and every path is the full \\server\share\path form (MS-DFSC 3.1.4.1 step 8, MS-SMB 2.2.3.1). */
+    int dfs;
+    char dfs_prefix[520];
     /* fx-bc-nw4: NEGOTIATE ServerTimeZone (MS-CIFS 2.2.4.52.2), minutes
      * from UTC with the Windows bias sign: UTC = server local + zone. Core
      * UTIME and SMB_DATE/SMB_TIME fields are server local time. */
@@ -44,6 +48,19 @@ int smb_parse_unc(const char *, struct smb_path *);
 /* Normalize only a relative path within a share; .. cannot escape its root. */
 int smb_normalize(const char *, char [SMB_PATH]);
 int smb_change_password(struct smb_client *,const char *,const char *,const char *);
+/* fx-gap61 NW-12, Windows 98 Distributed File System client (MS-DFSC): STATUS_PATH_NOT_COVERED
+ * (0xC0000257), a link of a DFS root served by another machine, is reported as -EXDEV. The caller then asks
+ * smb_dfs_referral() (TRANS2_GET_DFS_REFERRAL 0x0010 over an IPC$ session of the same server) to resolve the
+ * full path and retries against a returned target. */
+#define SMB_DFS_TARGETS 4
+#define SMB_DFS_UNC (SMB_PATH+520)
+struct smb_dfs_target { char unc[SMB_DFS_UNC]; };      /* \\server\share\path, the unconsumed rest of the request appended */
+struct smb_dfs {
+    unsigned version, count, flags, ttl, root;              /* referral version, entries kept, header flags, seconds, ServerType==1 */
+    struct smb_dfs_target target[SMB_DFS_TARGETS];
+    unsigned char raw[8192];
+};
+int smb_dfs_referral(struct smb_client *,const char *dfs_path,struct smb_dfs *);
 int smb_session(struct smb_client *, struct smb_io, const struct smb_path *, const char *, const char *, const char *);
 /* random fills the requested bytes or returns negative errno. With a callback,
  * encrypted user authentication uses NTLMv2; there is no downgrade on failure. */

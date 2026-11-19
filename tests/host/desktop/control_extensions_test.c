@@ -17,7 +17,7 @@ static int dialup(unsigned op,struct ciuki_dialup *r)
         else if(op==CIUKI_DUN_DISCONNECT)tunnel.state=0;
         *r=tunnel;return 0;
     }
-    if(op==CIUKI_DUN_CONNECT) {assert(!strcmp(r->password,"secret"));live.state=1;}else if(op==CIUKI_DUN_DISCONNECT)live.state=0;else assert(op==CIUKI_DUN_GET);*r=live;return 0;
+    if(op==CIUKI_DUN_CONNECT) {assert(!strcmp(r->password,"secret") && (r->flags&CIUKI_DUN_COMPRESS));live.state=1;}   /* fx-gap61 NW-11: software compression reaches the kernel call */else if(op==CIUKI_DUN_DISCONNECT)live.state=0;else assert(op==CIUKI_DUN_GET);*r=live;return 0;
 }
 static int dun_begin_io(void *ctx,const struct cp_dun_request *in)
 {(void)ctx;struct cp_dun_request q=*in;assert(!dp);cp_dun_run(profile,&q,&dv,dialup);assert(!q.entry.connection.password[0]);dp=1;return 0;}
@@ -77,7 +77,8 @@ int main(int argc,char **argv)
     du_post(&ui,DU_EV_ACTIVATE,CP_NP_APPLY,0);assert(np_sets==2);frame(argv[1],"cp-network-configuration-limited");app.network.count=0;
     cp_open(&app,CP_INTERNET);du_post(&ui,DU_EV_ACTIVATE,1723,0);assert(du_get(&ui,CP_DUN_OPEN));at_click_widget(&ui,CP_DUN_OPEN);ready();
     text(CP_DUN_NAME,"Fixture ISP");text(CP_DUN_PHONE,"9,5551234");text(CP_DUN_USER,"user");secret(CP_DUN_PASSWORD,"secret");frame(argv[1],"cp-dialup-phonebook");
-    at_click_widget(&ui,CP_DUN_STORE);ready();assert(!dv.error && !app.dun_password[0] && !strcmp(dv.entries[0].name,"Fixture ISP"));
+    assert(du_get(&ui,CP_DUN_COMPRESS) && du_get(&ui,CP_DUN_COMPRESS)->value);at_click_widget(&ui,CP_DUN_COMPRESS);assert(!du_get(&ui,CP_DUN_COMPRESS)->value);at_click_widget(&ui,CP_DUN_COMPRESS);assert(du_get(&ui,CP_DUN_COMPRESS)->value);   /* fx-gap61 NW-11: on by default, as in Windows 98 */
+    at_click_widget(&ui,CP_DUN_STORE);ready();assert(!dv.error && !app.dun_password[0] && !strcmp(dv.entries[0].name,"Fixture ISP") && (dv.entries[0].connection.flags&CIUKI_DUN_COMPRESS));
     secret(CP_DUN_PASSWORD,"secret");at_click_widget(&ui,CP_DUN_DIAL);ready();assert(!dv.error && app.dun.live.state==1 && !app.dun_password[0]);frame(argv[1],"cp-dialup-dialing");
     at_click_widget(&ui,CP_DUN_HANGUP);ready();assert(app.dun.live.state==0);
     /* A second phonebook entry on the Microsoft VPN Adapter. */

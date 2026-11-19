@@ -34,10 +34,13 @@ FLAGS = ["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_PO
          "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"]
 # Objects the desktop, its programs and the directive name; identity objects use the portrait.
 REQUIRED = {
-    "program:cdplayer": "media-optical", "program:netsurf": "internet-web-browser",  # f6-19 the browser application
+    "program:cdplayer": "tango-cd-player", "program:netsurf": "internet-web-browser",  # f6-19 the browser application
     "program:files": "system-file-manager", "program:ciuknote": "accessories-text-editor",
-    "program:scandisk": "drive-harddisk", "program:diskmgmt": "drive-harddisk", "program:diskmaint": "drive-harddisk",
-    "program:tasks": "utilities-system-monitor", "program:dosbox": "media-floppy", "program:terminal": "utilities-terminal",
+    # fx-iconaudit: each disk program its own Tango composite (drive-harddisk + a badge).
+    "program:scandisk": "tango-scandisk", "program:diskmgmt": "tango-disk-management", "program:diskmaint": "tango-disk-maintenance",
+    "program:tasks": "tango-task-manager", "program:dosbox": "tango-dos-prompt", "program:terminal": "utilities-terminal",
+    "tool:defrag": "tango-defragmenter", "tool:cleanup": "tango-disk-cleanup", "tool:convert": "tango-drive-converter",
+    "tool:backup": "tango-backup",
     "program:demo": None, "program:hello": None, "program:lua": None, "program:libc_smoke": None,
     "menu:settings": None, "menu:run": None, "menu:help": None, "menu:about": "ciuki", "menu:shutdown": None,
     "menu:restart": None, "menu:logout": None, "menu:start": "ciuki",
@@ -197,16 +200,13 @@ class IconStoreTests(unittest.TestCase):
         programs = set(re.findall(r'"/Programs/([A-Za-z0-9_.-]+)"', (ROOT / "scripts/build_image.py").read_text()))
         self.assertEqual({p for p in programs if f"program:{p}" not in table}, set())
         # Every known program has an explicit icon; no generic executable fallback.
-        # Related card games share the Tango games subject (fx-icons);
-        # disk tools share Tango's hard-disk subject (fx-diskmgmt).
+        # fx-iconaudit (owner 2026-11-19): no two programs, disk tools or the bundled DOS games' icon share one.
         owners = {}
         for obj, tango in table.items():
-            if obj.startswith("program:") and obj != "program:*":
+            if obj.startswith(("program:", "tool:")) and not obj.endswith(":*") or obj == "menu:game":
                 self.assertNotEqual(tango, table["type:executable"], obj)
                 owners.setdefault(tango, []).append(obj)
-        self.assertEqual({t: o for t, o in owners.items() if len(o) > 1},
-                         {"applications-games": ["program:solitaire", "program:freecell"],
-                          "drive-harddisk": ["program:scandisk", "program:diskmgmt", "program:diskmaint"]})
+        self.assertEqual({t: o for t, o in owners.items() if len(o) > 1}, {})
         for obj, tango in table.items():
             if tango == "ciuki":
                 self.assertTrue(obj.endswith((":computer", ":about", ":start")), obj)
@@ -219,9 +219,10 @@ class IconStoreTests(unittest.TestCase):
         table = {l.split()[0]: l.split()[1] for l in self.harness("map", env={"ICONS_STORE": str(self.assets.store())}).splitlines()}
         shell = (ROOT / "apps/desktop/shell.c").read_text()
         catalog = (ROOT / "apps/desktop/catalog.h").read_text()
-        programs = re.findall(r'\{"(\w+)", (?:N_\()?"[^"]+"\)?, "([a-z-]+)", "(?:programs|accessories|communications|developer|system-tools|games)", (?:NULL|"[^"]*")\}', shell)
+        # fx-iconaudit: every programs[] row, its sixth field the seeded Start Menu group (NULL: no shortcut).
+        programs = re.findall(r'\{"(\w+)", (?:N_\()?"[^"]+"\)?, "([a-z-]+)", "(?:programs|accessories|communications|entertainment|developer|system-tools|games|hidden)", (?:NULL|"[^"]*"), (?:NULL|"[^"]*")\}', shell)
         accessories = re.findall(r'\{"(\w+)", "[^"]+", "([a-z-]+)", [01], "[^"]*"\}', catalog)
-        self.assertEqual(len(set(programs)), 47)  # fx-bc-ux1 Welcome; fx-bc-net7 Mail and News and Telnet; integration Programs, G27/G30 tools, Disk Management, Briefcase, Phone Dialer (fx-tapi) and Direct Cable Connection (fx-net-scope)
+        self.assertEqual(len(set(programs)), 54)  # fx-iconaudit: every row (entertainment and hidden ones too, Sound Recorder and Network Neighborhood and Sharing added); fx-bc-ux1 Welcome; fx-bc-net7 Mail and News and Telnet; integration Programs, G27/G30 tools, Disk Management, Briefcase, Phone Dialer (fx-tapi) and Direct Cable Connection (fx-net-scope)
         self.assertEqual(len(accessories), 37)  # fx-hosttriage: Mail and News and Telnet (fx-bc-net7); fx-bc-ux1 Update and Welcome; integration accessories, G27/G30 tools, Media Player, Quick View, Disk Management, Briefcase, Network Neighborhood and Direct Cable Connection
         for name, tango in programs + accessories:
             self.assertEqual(tango, table[f"program:{name}"], name)
@@ -229,7 +230,7 @@ class IconStoreTests(unittest.TestCase):
         # with the shell's menu row (Programs root) and the icon map; NetSurf is the browser.
         applications = re.findall(r'\{"(\w+)", "([^"]+)", "([a-z-]+)", "([^"]+)"\},', catalog.split("desk_applications[]", 1)[1].split("};", 1)[0])
         self.assertEqual(applications, [("netsurf", "NetSurf", "internet-web-browser", "Web browser")])
-        rows_by_name = {m[0]: m for m in re.findall(r'\{"(\w+)", (?:N_\()?"([^"]+)"\)?, "([a-z-]+)", "(programs|accessories|developer|system-tools|games)", (?:NULL|"[^"]*")\}', shell)}
+        rows_by_name = {m[0]: m for m in re.findall(r'\{"(\w+)", (?:N_\()?"([^"]+)"\)?, "([a-z-]+)", "(programs|accessories|developer|system-tools|games)", (?:NULL|"[^"]*"), (?:NULL|"[^"]*")\}', shell)}
         for name, label, tango, _ in applications:
             self.assertEqual(rows_by_name[name], (name, label, tango, "programs"), name)
             self.assertEqual(table[f"program:{name}"], tango, name)
@@ -253,7 +254,7 @@ class IconStoreTests(unittest.TestCase):
                    "Add/Remove Programs": "settings:installer", "Display": "settings:display", "Mouse": "settings:mouse", "Keyboard": "settings:keyboard",
                    "System Sounds": "settings:sound", "Accessibility Options": "settings:accessibility", "Date and Time": "settings:date-time", "Task Manager": "program:tasks",
                    "Keyboard Shortcuts": "settings:shortcuts", "Refresh": "action:refresh", "Properties": "action:properties",
-                   "Close    Alt+F4": "action:stop", "About CiukiOS": "menu:about"}
+                   "Close\\tAlt+F4": "action:stop", "About CiukiOS": "menu:about"}
         for label, obj in objects.items():
             self.assertEqual(rows[label], table[obj], label)
         for label in ("System Tools", "Accessories", "Games", "Developer"):   # program groups use the folder icon (Windows 98)
@@ -268,7 +269,9 @@ class IconStoreTests(unittest.TestCase):
             self.assertRegex(shell, r'(?s)if \(d->pictures_exists\) \{.*?icon_add\(d,\s*_\("Pictures"\),\s*"files",\s*path,\s*"folder"')   # G19: under the profile's Documents
         for label, obj in {"My Documents": "place:home", "Recycle Bin": "place:trash", "Network Neighborhood": "place:network"}.items():
             self.assertEqual(icons[label], table[obj], label)
-        self.assertIn('e->meta.type==FM_DIR ? "folder" : strlen(e->name)>4 && fm_same_path(e->name+strlen(e->name)-4,".lnk") ? "emblem-symbolic-link" : e->meta.exec ? du_icon_file(e->name,0,1) : cat ? cat->tango : du_icon_file(e->name,0,0)', shell)
+        self.assertIn('e->meta.type==FM_DIR ? "folder" : strlen(e->name)>4 && fm_same_path(e->name+strlen(e->name)-4,".lnk") ? "emblem-symbolic-link" : e->meta.exec ? du_icon_file(e->name,0,1) : desk_document_icon(e->name,cat)', shell)
+        # fx-iconaudit: a document keeps its type's icon; only a type without one shows its default program's.
+        self.assertIn('return cat && type==du_icon_name("type:unknown") ? cat->tango : type;', shell)
         self.assertEqual(icons["My Computer"], "ciuki-computer")    # identity: Tango computer with the approved portrait
         # The shell draws only store sizes: menus and the taskbar 16, dialogs and Alt+Tab 32, desktop icons 48.
         self.assertIn("#define SH_DESKTOP_ICON 48", shell)

@@ -138,7 +138,7 @@ static int disk_launch(struct files_app *a,int mode)
     w->mode=mode; w->done=0; w->error=0; memset(&w->view,0,sizeof(w->view));
     __atomic_store_n(&w->cancel,0,__ATOMIC_RELEASE);
     int e=pthread_create(&w->thread,NULL,disk_run,w);
-    if (e) { error_box(a,_("Disk tools"),_("Cannot start the disk worker:"),-e); return -e; }
+    if (e) { error_box(a,_("Disk tools"),_("Cannot start the disk tool:"),-e); return -e; }
     w->started=1;
     if (mode!=DISK_SPACE_QUERY) disk_wait_dialog(a,mode);
     return 0;

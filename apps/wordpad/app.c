@@ -1346,6 +1346,8 @@ static void open_notice(struct wp_app *a, int fmt, const struct wp_report *rep)
     if (text[k - 1] == '\n') text[k - 1] = 0;
     box(a, D_NOTICE, "WordPad", DU_DLG_ICON_WARNING, NULL, 0, 0, 0, "%s", text);
 }
+static void mru_add(struct wp_app *a, const char *path);
+static void mru_remove(struct wp_app *a, const char *path);
 int wp_open_bytes(struct wp_app *a, const char *path, const char *raw, size_t n)
 {
     struct wp_doc fresh; struct wp_report rep;
@@ -1367,6 +1369,7 @@ int wp_open_bytes(struct wp_app *a, const char *path, const char *raw, size_t n)
     a->crlf = 1;
     for (size_t i = 0; i < n && fmt == WP_FMT_TEXT; i++) if (raw[i] == '\n') { a->crlf = i > 0 && raw[i - 1] == '\r'; break; }
     if (a->recent) a->recent(a->path);
+    mru_add(a, a->path);
     relayout(a); reveal(a); invalidate_doc(a); wp_refresh(a);
     open_notice(a, fmt, &rep);
     return 0;
@@ -1417,6 +1420,7 @@ static int save_file(struct wp_app *a, const char *path, int format)
         a->named = 1; a->modified = 0; a->format = format; a->note[0] = 0;
         a->legacy_save_selected=format==WP_FMT_WORD || format==WP_FMT_WRITE;
         if (a->recent) a->recent(a->path);
+        mru_add(a, a->path);
     }
     return e;
 }
@@ -1441,7 +1445,7 @@ static void proceed(struct wp_app *a)
     if (after == WP_AFTER_NEW) new_document(a);
     else if (after == WP_AFTER_OPEN) file_dialog(a, 0, "");
     else if (after == WP_AFTER_EXIT) a->quit(a->host);
-    else if (after == WP_AFTER_DROP) wp_open_path(a, a->dropped);
+    else if (after == WP_AFTER_DROP) { if (wp_open_path(a, a->dropped)) mru_remove(a, a->dropped); }
 }
 static void ask_save_changes(struct wp_app *a, enum wp_after after)
 {
@@ -1885,7 +1889,7 @@ static const char *wp_settings_path(char *out, size_t cap)
 }
 static void settings_save(struct wp_app *a)
 {
-    char buf[480];
+    static char buf[480 + WP_MRU * (CN_PATH + 16)];   /* static: the recent file list does not fit the native 4 KiB frame */
     int n = snprintf(buf, sizeof(buf), "units=%d\n%s=%d\n%s=%d\n%s=%d\n%s=%d\ntoolbar=%d\nformatbar=%d\nruler=%d\nstatusbar=%d\ntoolbar_edge=%d\nformatbar_edge=%d\n", a->units,
                      wrap_keys[0], a->wrap[0], wrap_keys[1], a->wrap[1], wrap_keys[2], a->wrap[2], wrap_keys[3], a->wrap[3],
                      a->show_toolbar, a->show_format, a->show_ruler, a->show_status,a->band_edge[0],a->band_edge[1]);
@@ -1895,13 +1899,17 @@ static void settings_save(struct wp_app *a)
         if (a->float_set[i]) n += snprintf(buf + n, sizeof(buf) - (size_t)n, "%s_x=%d\n%s_y=%d\n", key, a->float_x[i], key, a->float_y[i]);
         if (a->band_edge[i] == WP_BAND_FLOAT && (size_t)n < sizeof(buf)) n += snprintf(buf + n, sizeof(buf) - (size_t)n, "%s_dock=%d\n", key, a->dock_edge[i]);
     }
+    /* fx-gap61 G3 (AX-2): MFC's recent file list (four entries, newest first). */
+    for (unsigned i = 0; n > 0 && (size_t)n < sizeof(buf) && i < a->mru_count; i++)
+        n += snprintf(buf + n, sizeof(buf) - (size_t)n, "recent%u=%s\n", i + 1, a->mru[i]);
     if (n < 0 || (size_t)n >= sizeof(buf)) return;
     char path[320];
     if (n > 0) (void)a->fs->save(a->fs->ctx, wp_settings_path(path, sizeof(path)), buf, (size_t)n);
 }
 static void settings_load(struct wp_app *a)
 {
-    char buf[512], path[320], legacy[320]; size_t n = 0;
+    static char buf[512 + WP_MRU * (CN_PATH + 16)];
+    char path[320], legacy[320]; size_t n = 0;
     /* fx-settings-save-2: the user's own copy; on its first read in a
      * profile, the machine copy an earlier release wrote is adopted. */
     int own = !a->fs->load(a->fs->ctx, wp_settings_path(path, sizeof(path)), buf, sizeof(buf) - 1, &n) && n;
@@ -1915,7 +1923,10 @@ static void settings_load(struct wp_app *a)
         if (eq) {
             *eq = 0;
             int v = atoi(eq + 1);
-            if (!strcmp(line, "units")) { if (v >= 0 && v < WP_UNITS) a->units = v; }
+            if (!strncmp(line, "recent", 6) && line[6] >= '1' && line[6] < '1' + WP_MRU && !line[7]) {
+                if (eq[1] && strlen(eq + 1) < CN_PATH && a->mru_count < WP_MRU) snprintf(a->mru[a->mru_count++], CN_PATH, "%s", eq + 1);
+            }
+            else if (!strcmp(line, "units")) { if (v >= 0 && v < WP_UNITS) a->units = v; }
             else if (!strcmp(line,"toolbar_edge") && v>=0 && v<=WP_BAND_FLOAT)a->band_edge[0]=v;
             /* WordPad's format bar docks only at the top or the bottom (mainfrm.cpp: CBRS_ALIGN_TOP|CBRS_ALIGN_BOTTOM). */
             else if (!strcmp(line,"formatbar_edge") && v>=0 && v<=WP_BAND_FLOAT)a->band_edge[1]=v==2||v==3?0:v;
@@ -1936,6 +1947,48 @@ static void settings_load(struct wp_app *a)
         if (a->band_edge[i] == WP_BAND_FLOAT && !a->float_set[i]) a->band_edge[i] = a->dock_edge[i];
     }
     if (adopted) settings_save(a);   /* the adopted values become the user's own copy */
+}
+/* fx-gap61 G3 (AX-2): the File menu's recent file list. MFC's CRecentFileList (afxwin.h, _AFX_MRU_COUNT = 4) keeps the
+ * newest first, moves a reopened file to the top and, when a recent file cannot be opened, removes it from the list
+ * (CWinApp::OnOpenRecentFile). The list is part of the per-user options (Windows 98: HKCU\Software\Microsoft\
+ * Windows\CurrentVersion\Applets\Wordpad\Recent File List). */
+static void mru_sync(struct wp_app *a)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < 8; i++) a->file_items[n++] = a->file_base[i];
+    if (a->mru_count) {
+        a->file_items[n++] = (struct du_menu_item){NULL, 0, 0, 0, DU_ITEM_SEPARATOR};
+        for (unsigned i = 0; i < a->mru_count; i++) {
+            size_t len = strlen(a->mru[i]);
+            const char *shown = a->mru[i];
+            if (len > 44) shown = a->mru[i] + len - 44;               /* the end of a long path, which names the file */
+            snprintf(a->mru_label[i], sizeof(a->mru_label[i]), "&%u %s%s", i + 1, shown == a->mru[i] ? "" : "...", shown);
+            a->file_items[n++] = (struct du_menu_item){a->mru_label[i], (int)(M_RECENT1 + i), 0, 0, 0};
+        }
+        a->file_items[n++] = (struct du_menu_item){NULL, 0, 0, 0, DU_ITEM_SEPARATOR};
+    }
+    a->file_items[n++] = a->file_base[8];
+    a->menus[0].count = n;
+}
+static void mru_drop_entry(struct wp_app *a, unsigned i)
+{
+    memmove(a->mru[i], a->mru[i + 1], (size_t)(a->mru_count - i - 1) * sizeof(a->mru[0]));
+    a->mru_count--;
+}
+static void mru_remove(struct wp_app *a, const char *path)
+{
+    for (unsigned i = 0; i < a->mru_count; i++) if (!strcmp(a->mru[i], path)) { mru_drop_entry(a, i); i--; }
+    mru_sync(a); settings_save(a);
+}
+static void mru_add(struct wp_app *a, const char *path)
+{
+    if (!path[0] || strlen(path) >= CN_PATH) return;
+    char keep[CN_PATH]; snprintf(keep, sizeof(keep), "%s", path);
+    for (unsigned i = 0; i < a->mru_count; i++) if (!strcmp(a->mru[i], keep)) { mru_drop_entry(a, i); i--; }
+    if (a->mru_count == WP_MRU) a->mru_count--;
+    memmove(a->mru[1], a->mru[0], (size_t)a->mru_count * sizeof(a->mru[0]));
+    snprintf(a->mru[0], sizeof(a->mru[0]), "%s", keep); a->mru_count++;
+    mru_sync(a); settings_save(a);
 }
 static int options_accept(struct du_ui *u, int button, void *ctx)
 {
@@ -2408,6 +2461,9 @@ static void command(struct wp_app *a, int id)
     switch (id) {
     case M_NEW: guard(a, WP_AFTER_NEW); break;
     case M_OPEN: guard(a, WP_AFTER_OPEN); break;
+    case M_RECENT1: case M_RECENT2: case M_RECENT3: case M_RECENT4:
+        if ((unsigned)(id - M_RECENT1) < a->mru_count) { snprintf(a->dropped, sizeof(a->dropped), "%s", a->mru[id - M_RECENT1]); guard(a, WP_AFTER_DROP); }
+        break;
     case M_SAVE: command_save(a); break;
     case M_SAVEAS: file_dialog(a, 1, ""); break;
     case M_PREVIEW: preview_open(a); break;
@@ -3209,6 +3265,7 @@ int wp_attach(struct wp_app *a, struct du_ui *u)
     translate_items(a->insert_items, sizeof(insert_template) / sizeof(*insert_template), "menu:wordpad-insert");
     translate_items(a->format_items, sizeof(format_template) / sizeof(*format_template), "menu:wordpad-format");
     translate_items(a->help_items, sizeof(help_template) / sizeof(*help_template), "menu:wordpad-help");
+    memcpy(a->file_base, a->file_items, sizeof(file_template));
     a->menus[0] = (struct du_menu){C_("menu:wordpad-bar", "&File"), a->file_items, sizeof(file_template) / sizeof(*file_template)};
     a->menus[1] = (struct du_menu){C_("menu:wordpad-bar", "&Edit"), a->edit_items, sizeof(edit_template) / sizeof(*edit_template)};
     a->menus[2] = (struct du_menu){C_("menu:wordpad-bar", "&View"), a->view_items, sizeof(view_template) / sizeof(*view_template)};
@@ -3267,7 +3324,7 @@ int wp_attach(struct wp_app *a, struct du_ui *u)
     du_add(u, DU_BUTTON, W_FCLOSE, zero, "X");
     du_add(u, DU_LABEL, W_RLABEL, zero, C_("dialog:wordpad-find", "Re&place with:")); du_add(u, DU_EDIT, W_REPL, zero, "");
     du_add(u, DU_BUTTON, W_RONE, zero, C_("dialog:wordpad-find", "&Replace")); du_add(u, DU_BUTTON, W_RALL, zero, C_("dialog:wordpad-find", "Replace &All"));
-    settings_load(a);
+    settings_load(a); mru_sync(a);
     wp_layout_ui(a);
     du_focus(u, W_DOC);
     relayout(a);
