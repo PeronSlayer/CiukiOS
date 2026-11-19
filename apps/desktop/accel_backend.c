@@ -77,6 +77,8 @@ static void exa_xfree(void *);
 #define DESK_ACCEL_IDLE_PX 65536u        /* pixels composed per idle turn (~0.8 ms on the T23) */
 #define DESK_ACCEL_LATE_NS 2000000ull    /* a blank this recent counts as reached */
 struct desk_accel_state {
+    /* fx-deskaccel round 4: d->stats.flip_batch/_refused at the last record. */
+    uint64_t flip_batch_reported, flip_refused_reported;
     struct desk_box stale[DESK_ACCEL_STALE_MAX];
     unsigned stale_count;
     uint64_t stale_ns;
@@ -118,7 +120,11 @@ static struct desk_accel_state *state(struct desktop *d)
 {
     if (!d->accel_state) {
         d->accel_state=calloc(1,sizeof(struct desk_accel_state));
-        if (d->accel_state) d->accel_state->desktop=d;
+        if (d->accel_state) {
+            d->accel_state->desktop=d;
+            d->accel_state->flip_batch_reported=d->stats.flip_batch;
+            d->accel_state->flip_refused_reported=d->stats.flip_batch_refused;
+        }
     }
     return d->accel_state;
 }
@@ -342,7 +348,8 @@ int desk_accel_record_line(struct desktop *d, char *line, size_t size)
     const struct desk_accel_stats *a=&s->stats, *b=&s->reported;
     int n=snprintf(line,size,"[desktop] deskaccel be=%s moves=%llu saved_kib=%llu settled_px=%llu idle_px=%llu stale=%u "
         "vbl=%s waits=%llu late=%llu wait_us=%llu verr=%llu refresh_us=%llu areas=%llu evicted=%llu nofit=%llu "
-        "bands=%llu band_steps=%llu band_nofit=%llu flips=%llu fwait_us=%llu fsync_kpx=%llu ferr=%llu page=%u rate_ns_kpx=%llu\n",
+        "bands=%llu band_steps=%llu band_nofit=%llu flips=%llu fwait_us=%llu fsync_kpx=%llu ferr=%llu page=%u rate_ns_kpx=%llu "
+        "fbatch=%llu fbref=%llu\n",
         desk_accel_select(d)->name,(unsigned long long)(a->lazy_moves-b->lazy_moves),
         (unsigned long long)((a->lazy_bytes-b->lazy_bytes)/1024),(unsigned long long)(a->settled_px-b->settled_px),
         (unsigned long long)(a->idle_px-b->idle_px),s->stale_count,s->vblank_off ? "off" : "on",
@@ -354,8 +361,10 @@ int desk_accel_record_line(struct desktop *d, char *line, size_t size)
         (unsigned long long)(a->band_nofit-b->band_nofit),(unsigned long long)(a->flips-b->flips),
         (unsigned long long)(a->flip_wait_us-b->flip_wait_us),(unsigned long long)((a->flip_sync_px-b->flip_sync_px)/1024),
         (unsigned long long)(a->flip_errors-b->flip_errors),s->page ? (unsigned)(s->page->offset/s->row_bytes) : 0u,
-        (unsigned long long)s->rate_ns_kpx);
+        (unsigned long long)s->rate_ns_kpx,(unsigned long long)(d->stats.flip_batch-s->flip_batch_reported),
+        (unsigned long long)(d->stats.flip_batch_refused-s->flip_refused_reported));
     s->reported=s->stats;
+    s->flip_batch_reported=d->stats.flip_batch; s->flip_refused_reported=d->stats.flip_batch_refused;
     return n>0 && (size_t)n<size ? n : 0;
 }
 unsigned desk_accel_stale_boxes(const struct desktop *d, struct desk_box *out, unsigned max)

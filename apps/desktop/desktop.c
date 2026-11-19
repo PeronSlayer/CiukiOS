@@ -4705,7 +4705,7 @@ int main(int argc, char **argv)
         if (!gate) performance_sample(d,d->now_ns); /* f2-95: the turn's clock, 2 s cadence */
         if (!gate) {
             /* fx-t23desk: one record per finished drag or menu session. */
-            char line[400]; int n=desk_interaction_line(d,line,sizeof(line));
+            char line[512]; int n=desk_interaction_line(d,line,sizeof(line));   /* fx-deskaccel round 4: the record grew */
             if (n) (void)write(STDERR_FILENO,line,(size_t)n);
             /* fx-deskaccel: what the drag cost the 2D backend (accel_backend.c). */
             if (n && desk_accel_record_line && (n=desk_accel_record_line(d,line,sizeof(line)))>0)

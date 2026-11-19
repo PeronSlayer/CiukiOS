@@ -159,8 +159,8 @@ Directive: `docs/directives/fx-deskaccel.md` (owner 2026-11-18). Report:
    copies the window from its old place on the shown page to its new place
    on the other page (no overlap), then presents its other damage there
    (every write offset by `flip_rows`; CPU presents and legacy fills of
-   page 1 become engine WRITEs of the RAM rows; the command-batch present
-   path is not used in flip frames), and flips. While page 1 is shown every
+   page 1 become engine WRITEs of the RAM rows; since round 4 the
+   command-batch present path composes flip frames too, item 15), and flips. While page 1 is shown every
    frame is a flip frame; 150 ms after the last flip an idle turn copies
    `flip_behind` back and shows page 0; page 1's area is released after
    3 s. The decision (`desk_accel_flip_wanted`): one timed 64-row engine
@@ -197,6 +197,24 @@ Directive: `docs/directives/fx-deskaccel.md` (owner 2026-11-18). Report:
    BitBlt gets the same rectangles mapped back (DPtoLP). Under MM_TEXT
    nothing changes; under a scaling mapping the scroll moves dx, dy pixels
    and the DESK_SCROLL hint is always sent.
+15. **Batched presents in flip frames (round 4).** When the driver
+   advertises MONO, INVERT or KEYED (`fbdev_command_info` sets those
+   capabilities only for native opcodes), a flip frame's damage goes
+   through `present_box_commands` like any other frame: the queued engine
+   stream (page sync, window copy) is flushed first, the box is noted in
+   `flip_written`, and the records name the page not shown. Page 0 is the
+   scanout target as usual. Page 1 lies in the engine-only rows, i.e. the
+   video target (rows from `vram_first`): every record is moved there
+   (`dst` 2, `dy` + page row - `vram_first`; scanout sources likewise), the
+   KEYED staging row and cache sources stay where they are. The kernel's
+   video target has no CPU mapping (`fbdev.c` video_target_snapshot), so a
+   record the driver does not execute natively has no software replay
+   there: page 1 takes the batch only when FILL and WRITE are native (MONO,
+   INVERT, KEYED are advertised only when native; span COPY records need
+   native COPY, STRETCH rows are not used on page 1). Otherwise the box
+   takes the plain path (engine WRITE of the RAM rows), counted as
+   `fbref=` in the `[desktop] deskaccel` record; `fbatch=` counts boxes the
+   batch composed in flip frames.
 
 ## Limits
 
@@ -215,6 +233,21 @@ Directive: `docs/directives/fx-deskaccel.md` (owner 2026-11-18). Report:
   23-25 ms without the wait, 58-59 instead of 60 frames per second).
 - A hinted scroll still compares every copied pixel once (memcmp); only the
   search and the per-pixel XRGB proof are gone.
+- No CiukiOS display driver advertises MONO, INVERT or KEYED natively
+  today (Savage `owner.c` command_bits: FILL and COPY; 3dfx: SCALED), so
+  the batched present path of item 15, like the non-flip batch path before
+  it, runs only on a driver that adds them; on the T23 a flip frame's text
+  rows are engine WRITEs (EXA UploadToScreen), which is what the Savage EXA
+  driver itself does: xf86-video-savage 2.3.9 `src/savage_exa.c` registers
+  Solid, Copy and UploadToScreen (165-180, "Composite not implemented
+  yet"), so EXA glyphs on a Savage go through upload or software. The
+  upstream source for a native MONO on the Savage is the XAA path,
+  `src/savage_xaa.c` ScanlineCPUToScreenColorExpandFill (registration
+  293-312; SavageSetupForCPUToScreenColorExpandFill 590,
+  SavageSubsequentScanlineCPUToScreenColorExpandFill 624,
+  SavageSubsequentColorExpandScanline 661: BCI `CMD_SRC_MONO` rectangle,
+  one scanline per BCI image transfer, MSB-first bits, dword padding),
+  not ported (lead decision).
 - Batched command presents match spans only for photographic rows; one-
   and two-colour rows keep FILL/MONO (cheaper than a copy), and rows the
   INVERT path takes keep it.

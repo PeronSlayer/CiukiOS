@@ -21,6 +21,7 @@
 #include "fake.h"
 #include "../../../apps/libdeskui/deskui.h"
 #include "../../../apps/desktop/accel_backend.h"
+#include <ciuki/display_batch.h>
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -127,6 +128,7 @@ static int tear_frame_end(int down)
 }
 
 /* ---- fake display ---- */
+static void text_upload(const struct ciuki_rect *);
 static const uint32_t *surface_of(int surface, unsigned *stride)
 {
     if (surface==d.output) { *stride=d.width; return d.pixels; }
@@ -140,16 +142,88 @@ static int present(int display, int surface, const struct ciuki_rect *r)
     unsigned stride; const uint32_t *src=surface_of(surface,&stride);
     assert(r->dst_y>=0 && r->dst_y+(int64_t)r->height<=768);   /* the CPU present reaches visible rows only */
     front_check(r->dst_y,r->height);
+    text_upload(r);
     for (uint32_t y=0;y<r->height;y++)
         for (uint32_t x=0;x<r->width;x++)
             video[((uint32_t)r->dst_y+y)*1024u+(uint32_t)r->dst_x+x]=src[((uint32_t)r->src_y+y)*stride+(uint32_t)r->src_x+x]&0xffffffu;
     return 0;
 }
+/* Round 4: the batched command transport (DISPLAY_COMMANDS/BATCH/FENCE)
+ * over the same video memory, executed by the kernel's own batch validator
+ * and software DIB executor (batch.c, swdib.c) as a driver whose native
+ * opcodes are batch_native. Target 1 is the scanout (rows 0-767), target 2
+ * the engine-only rows 768-2047 (fbdev.c video_target_snapshot). */
+static int batch_on;
+static uint32_t batch_native=(1u<<CIUKI_CMD_FILL)|(1u<<CIUKI_CMD_WRITE)|(1u<<CIUKI_CMD_MONO)|
+                             (1u<<CIUKI_CMD_INVERT)|(1u<<CIUKI_CMD_KEYED);
+static struct {
+    uint64_t batches, records[16], flip_records[16], page1_records[16], refused;
+} bk;
+static struct desk_box text_box;   /* a text window's content: CPU/engine uploads into it are counted */
+static uint64_t text_upload_px;
+static void text_upload(const struct ciuki_rect *r)
+{
+    if (!text_box.w) return;
+    int32_t y=r->dst_y;
+    if (y>=768) { if (!d.flip_page || y<(int32_t)d.flip_page || y>=(int32_t)d.flip_page+768) return; y-=(int32_t)d.flip_page; }
+    struct desk_box cut;
+    if (desk_intersect(text_box,(struct desk_box){r->dst_x,y,(int)r->width,(int)r->height},&cut)) text_upload_px+=(uint64_t)cut.w*cut.h;
+}
 static int display_info(int display, struct ciuki_framebuffer_info *out)
 {
     (void)display; k.entries++;
     *out=(struct ciuki_framebuffer_info){.size=sizeof(*out),.width=d.width,.height=d.height,.bpp=32,.generation=55};
+    if (batch_on) { out->red_size=out->green_size=out->blue_size=8; out->red_pos=16; out->green_pos=8; }
     return 0;
+}
+static int commands_info(int fd, uint32_t generation, struct ciuki_command_info *out)
+{
+    assert(fd==7 && generation==55); k.entries++;
+    *out=(struct ciuki_command_info){.size=sizeof(*out),.version=1,.native_commands=batch_native,
+        .capabilities=CIUKI_CAP_BATCH|CIUKI_CAP_MONO|CIUKI_CAP_INVERT|CIUKI_CAP_KEYED};
+    return 0;
+}
+static int fence_service(int fd, uint64_t id, uint16_t action, uint32_t timeout, struct ciuki_batch_reply *reply)
+{
+    assert(fd==7 && id && action==CIUKI_FENCE_RELEASE && !timeout);
+    *reply=(struct ciuki_batch_reply){.size=64,.version=1,.state=2,.fence=id,.flags=CIUKI_FENCE_CPU_SAFE}; return 0;
+}
+static int batch_service(int fd, const void *wire, uint32_t bytes, struct ciuki_batch_reply *reply)
+{
+    assert(fd==7); k.entries++;
+    struct display_batch *b=calloc(1,sizeof(*b)); assert(b);
+    b->blob=wire; assert(!display_batch_header(wire,bytes,&b->header));
+    b->targets[0]=(struct swdib_target){.identity=video,.rights=3,.kind=CIUKI_TARGET_SCANOUT,.device={.width=d.width,.height=768,
+        .pitch=4096,.size=4096u*768u,.mapped=(void *)video,.bpp=32,.red_size=8,.red_pos=16,.green_size=8,.green_pos=8,.blue_size=8,.generation=55}};
+    if (b->header.target_count==2) {
+        b->targets[1]=b->targets[0]; b->targets[1].kind=CIUKI_TARGET_VIDEO; b->targets[1].offset=768u*4096u;
+        b->targets[1].cache_epoch=cache_epoch;
+        b->targets[1].device.height=2048-768; b->targets[1].device.size=4096u*(2048-768);
+        b->targets[1].device.mapped=(uint8_t *)(video+768u*1024u);
+    }
+    assert(!display_batch_validate(b));
+    int e=0; unsigned done=0;
+    for (unsigned i=0;i<b->header.record_count;i++) {
+        struct swdib_command c; display_batch_command(b,i,&c);
+        const struct ciuki_batch_record *r=c.record;
+        /* A record the driver does not do natively is replayed by swdib on a
+         * mapped target only: the kernel's video target has no CPU mapping
+         * (fbdev.c video_target_snapshot), so such a record fails there. */
+        if (!(batch_native&(1u<<r->opcode)) && (r->dst==2 || r->src==2)) { bk.refused++; e=-EIO; break; }
+        int32_t row=r->dy+(r->dst==2 ? 768 : 0);
+        front_check(row,r->dh);
+        bk.records[r->opcode&15]++;
+        if (d.flip_frame) bk.flip_records[r->opcode&15]++;
+        if (r->dst==2 && d.flip_page && row>=(int32_t)d.flip_page && row<(int32_t)d.flip_page+768) bk.page1_records[r->opcode&15]++;
+        if (r->opcode==CIUKI_CMD_WRITE) text_upload(&(struct ciuki_rect){0,0,r->dx,row,r->dw,r->dh});
+        swdib_execute(&c,NULL,NULL);
+        k.engine_ops++; k.engine_px+=(uint64_t)r->dw*r->dh; done++;
+    }
+    bk.batches++;
+    *reply=(struct ciuki_batch_reply){.size=64,.version=1,.state=2,.fence=bk.batches,.completed=done,
+        .first_uncompleted=e ? done : UINT32_MAX,.flags=CIUKI_FENCE_CPU_SAFE|(e ? CIUKI_FENCE_PARTIAL_DIRTY : 0),
+        .admitted=b->header.record_count,.generation=55,.error=e};
+    free(b); return e;
 }
 static int service(int display, const struct ciuki_accel_request *q)
 {
@@ -210,6 +284,7 @@ static int service(int display, const struct ciuki_accel_request *q)
         const uint32_t *src=(const uint32_t *)(uintptr_t)((uint64_t)q->write.pixels_hi<<32|q->write.pixels_lo);
         uint32_t pitch=q->write.stride/4u;
         front_check(r->dst_y,r->height);
+        text_upload(r);
         uint32_t *rows=malloc((size_t)r->width*r->height*4); assert(rows);
         for (uint32_t y=0;y<r->height;y++) for (uint32_t x=0;x<r->width;x++)
             rows[y*r->width+x]=src[((uint32_t)r->src_y+y)*pitch+(uint32_t)r->src_x+x]&0xffffffu;
@@ -261,6 +336,8 @@ static void setup(int engine)
     memset(video,0,(size_t)1024*2048*4);
     caps=engine ? 3u : 0u; fail_copy_at=copy_count=0; memset(&k,0,sizeof(k)); memcmp_bytes=0;
     display_row=0; front_writes=0; desk_accel_flip_mode=0; cache_epoch=1; flip_supported=1;
+    memset(&bk,0,sizeof(bk)); text_box=(struct desk_box){0,0,0,0}; text_upload_px=0;
+    if (batch_on) { d.commands=commands_info; d.batch=batch_service; d.fence=fence_service; }
     if (engine) { d.accel=service; desk_accel_reset(&d,55); }
     desk_shell_enable(&d);
     snprintf(d.sh.cfg.wallpaper,sizeof(d.sh.cfg.wallpaper),"builtin:%s",desk_builtin_wallpapers[0].id);
@@ -645,6 +722,90 @@ static void fallback_flip(void)
     puts("PASS fx-deskaccel fallback: no flip entry (bands), a fault or a 3D takeover while page 1 is shown (row 0 repainted), idle return to page 0 and page release");
 }
 
+/* Round 4: text in flip frames goes through the batched MONO/INVERT/KEYED
+ * path, never uploaded. A photo window is dragged with page flipping forced
+ * while a text window (two-colour rows) changes every frame:
+ * 1. moving flip frames compose page 1 (the video target) and page 0 (the
+ *    scanout target) alternately; the text rows are MONO records there;
+ * 2. the drag pauses while page 1 is shown: the next frames are still flip
+ *    frames (page 0 hidden); an inverted caret is an INVERT record and other
+ *    small edits KEYED records, against the page brought up to date;
+ * 3. no write reaches the page being shown, every shown page equals the
+ *    software composition, and no pixel of the text window is uploaded
+ *    (CPU present, engine WRITE request or WRITE record).
+ * copy_native adds COPY to the native set (the page sync and span copies are
+ * then batch records too). Variant refuse: FILL not native: page-1 frames
+ * leave the batch to the plain path (the text is uploaded there, as before
+ * round 4), counted as fbref in the record line. */
+static void text_glyphs(uint32_t *p, unsigned w, unsigned h, unsigned seed)
+{
+    for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++)
+        p[y*w+x]=((y%12)<9 && (x%8)<6 && ((x/8*7u+y/12*13u+seed)%5u)<2 && (((x*3u+y)^seed)&1u)) ? 0x000000u : 0xffffffu;
+}
+static void flip_text(int copy_native, int refuse)
+{
+    uint32_t saved=batch_native;
+    if (copy_native) batch_native|=1u<<CIUKI_CMD_COPY;
+    if (refuse) batch_native&=~(1u<<CIUKI_CMD_FILL);
+    batch_on=1; setup(1); desk_accel_flip_mode=1;
+    assert(d.command_caps&CIUKI_CAP_MONO);
+    int win=window_new(10,20,640,480,40,DESK_TOPBAR+10,1);
+    int txt=window_new(11,21,180,200,826,DESK_TOPBAR+300,0);
+    uint32_t *tp=(uint32_t *)d.clients[txt].pixels;
+    idle(3000000000ull); check("flip text setup");
+    text_box=desk_content(&d.clients[txt]);
+    d.drag=win;
+    uint64_t flips=k.flips; int page1_frames=0;
+    for (int s=1;s<=11 || (!d.flip_front && s<=14);s++) {   /* ends with page 1 shown */
+        desk_move(&d,win,40+s*8,DESK_TOPBAR+10+s*6);
+        text_glyphs(tp,180,200,(unsigned)s);
+        client_damage(txt,(struct desk_box){0,0,180,200});
+        int hidden1=!d.flip_front;
+        (void)timed(); check("flip text move");
+        if (hidden1 && d.flip_front) page1_frames++;
+        if (getenv("DESKACCEL_DEBUG")) fprintf(stderr,"flip text s=%d front=%d row=%u flips=%llu page=%u mono=%llu p1=%llu refused=%llu fb=%llu\n",s,d.flip_front,display_row,
+            (unsigned long long)k.flips,d.flip_page,(unsigned long long)bk.flip_records[CIUKI_CMD_MONO],(unsigned long long)bk.page1_records[CIUKI_CMD_MONO],
+            (unsigned long long)bk.refused,(unsigned long long)d.stats.flip_batch);
+    }
+    assert(k.flips>flips && page1_frames>0 && d.flip_front && display_row);
+    uint64_t page1_mono=bk.page1_records[CIUKI_CMD_MONO], flip_mono=bk.flip_records[CIUKI_CMD_MONO];
+    /* 2: page 1 is shown; the drag pauses, the caret blinks, a word changes. */
+    uint64_t inv=bk.flip_records[CIUKI_CMD_INVERT], keyed=bk.flip_records[CIUKI_CMD_KEYED];
+    for (unsigned y=20;y<36;y++) for (unsigned x=60;x<62;x++) tp[y*180+x]^=0xffffffu;
+    client_damage(txt,(struct desk_box){60,20,2,16});
+    assert(d.flip_front); (void)timed(); check("flip text caret");
+    assert(!d.flip_front);   /* the caret frame showed page 0; one more move shows page 1 */
+    desk_move(&d,win,40+15*8,DESK_TOPBAR+10+15*6); (void)timed(); check("flip text move");
+    assert(d.flip_front);
+    for (unsigned y=60;y<70;y++) for (unsigned x=10;x<40;x++) tp[y*180+x]=((x+y)%3) ? 0xffffffu : 0xc00000u;   /* a red word */
+    client_damage(txt,(struct desk_box){10,60,30,10});
+    (void)timed(); check("flip text word");
+    assert(!d.flip_front);
+    d.drag=-1;
+    idle(1000000000ull);
+    assert(!display_row && !d.flip_front);
+    check("flip text landed");
+    struct desk_accel_stats st; desk_accel_stats(&d,&st);
+    char line[512]; assert(desk_accel_record_line(&d,line,sizeof(line))>0);
+    printf("RECORD flip-text%s%s %s",copy_native ? "-copy" : "",refuse ? "-refused" : "",line);
+    printf("TABLE flip-text%s%s flips=%llu page1_frames=%d mono_flip_records=%llu mono_page1_records=%llu "
+           "invert_flip_records=%llu keyed_flip_records=%llu text_upload_px=%llu flip_batch=%llu flip_batch_refused=%llu front_writes=%llu\n",
+           copy_native ? "-copy" : "",refuse ? "-refused" : "",(unsigned long long)(k.flips-flips),page1_frames,
+           (unsigned long long)flip_mono,(unsigned long long)page1_mono,
+           (unsigned long long)(bk.flip_records[CIUKI_CMD_INVERT]-inv),(unsigned long long)(bk.flip_records[CIUKI_CMD_KEYED]-keyed),
+           (unsigned long long)text_upload_px,(unsigned long long)d.stats.flip_batch,(unsigned long long)d.stats.flip_batch_refused,
+           (unsigned long long)front_writes);
+    assert(!front_writes && !bk.refused && !st.flip_errors);
+    assert(bk.flip_records[CIUKI_CMD_INVERT]>inv && bk.flip_records[CIUKI_CMD_KEYED]>keyed);   /* page 0 hidden: scanout target */
+    if (refuse) {
+        assert(d.stats.flip_batch_refused>0 && !page1_mono && text_upload_px>0 && strstr(line,"fbref=0")==NULL);
+    } else {
+        assert(page1_mono>0 && flip_mono>page1_mono && !text_upload_px && d.stats.flip_batch>0 && !d.stats.flip_batch_refused);
+        if (copy_native) assert(bk.records[CIUKI_CMD_COPY]>0);
+    }
+    teardown(); batch_on=0; batch_native=saved; desk_accel_flip_mode=0;
+}
+
 /* ---- EXA model and off-screen manager units ---- */
 static void exa_model(void)
 {
@@ -735,6 +896,8 @@ int main(void)
     fallback_quarantine();
     fallback_vblank();
     fallback_flip();
+    flip_text(0,0); flip_text(1,0); flip_text(0,1);
+    puts("PASS fx-deskaccel flip text: MONO records on page 1 and page 0, INVERT/KEYED on page 0, no text upload, no front-page write; page 1 without native FILL left to the plain path");
     static const struct { unsigned w, h; const char *name; } sizes[]={{800,600,"drag-image-800x600"},{1000,640,"drag-image-1000x640"}};
     for (unsigned i=0;i<2;i++) {
         struct result before=drag(sizes[i].w,sizes[i].h,0,0,i ? 0 : 25,0,-1);
