@@ -161,6 +161,17 @@ class DOSRealModeTests(unittest.TestCase):
                             str(ROOT/'src/com/realmode.asm'), '-o', str(win)], check=True)
             subprocess.run([binary, shell, win], check=True)
 
+    def test_ciukidos_drive_driver(self):
+        """fx-gap61 DOS-9: the assembled CIUKIDSK.SYS under libx86emu."""
+        with tempfile.TemporaryDirectory(prefix='ciukidsk-',dir=ROOT/'build/host') as tmp:
+            folder=Path(tmp);driver=folder/'CIUKIDSK.SYS';test=folder/'test'
+            subprocess.run(['nasm','-f','bin',str(ROOT/'src/com/ciukidsk.asm'),'-o',str(driver)],check=True)
+            self.assertLess(driver.stat().st_size,16384)
+            subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+                            '-fsanitize=address,undefined','-fno-sanitize-recover=all',
+                            str(ROOT/'tests/host/dos/ciukidsk_test.c'),'-lx86emu','-o',str(test)],check=True)
+            subprocess.run([test,driver],check=True)
+
     def test_actual_fork_discriminator_rejects_an_ordinary_bh_value(self):
         import sys
         sys.path.insert(0,str(ROOT/'scripts'))
@@ -198,7 +209,10 @@ class DOSRealModeTests(unittest.TestCase):
             nested = folder/'fixture'
             nested.write_bytes(b'nested-fixture')
             sources = builder.dos_realmode_payloads(nested, folder, Reader)
-            self.assertEqual(len(sources), 5)
+            self.assertEqual(len(sources), 6)
+            driver = sources['/system/dos/CIUKIDSK.SYS'].read_bytes()   # fx-gap61 DOS-9
+            self.assertEqual(driver[:4], b'\xff\xff\xff\xff')
+            self.assertEqual(driver[10:18], b'\x01CIUKDSK')
             for name in ('KERNEL.SYS', 'COMMAND.COM', 'IT/COMMAND.COM'):   # fx-l10n: CiukiDOS mode's Italian FreeCOM
                 self.assertEqual(sources['/system/dos/'+name].read_bytes(), ('exact unified /'+name).encode())
 

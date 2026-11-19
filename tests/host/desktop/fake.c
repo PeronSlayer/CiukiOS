@@ -94,3 +94,6 @@ __attribute__((weak)) int ciuki_dosvm(uint32_t op,struct ciuki_dosvm_command *c)
     if(op==CIUKI_DOSVM_GAME_QUERY){c->state=1;return 0;}
     errno=ENOSYS;return -1;
 }
+/* fx-aboutui's About facts call the device inventory; the desktop replay has
+ * none (weak: a test with its own inventory keeps it). */
+__attribute__((weak)) int ciuki_devices(struct ciuki_devices_info *out) { (void)out; errno=ENOSYS; return -1; }

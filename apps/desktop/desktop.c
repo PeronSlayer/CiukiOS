@@ -2781,12 +2781,28 @@ static void logon_end(struct desktop *d, unsigned notice);
  * worker (desk_worker_spill) instead of failing the restart with EAGAIN. */
 static struct cp_job dosmode_boot_job;
 static char dosmode_boot_command[97],dosmode_boot_key[97],dosmode_boot_directory[97];
-static int dosmode_boot_result, dosmode_boot_errno;
+static int dosmode_boot_result, dosmode_boot_errno, dosmode_boot_guest, dosmode_boot_exported;
+static unsigned dosmode_boot_game;
+/* fx-gap61 DOS-9: the user's CiukiDOS drive goes with the session: a
+ * program kept on it needs it; Restart in CiukiDOS mode and a program on
+ * this computer's C: get it when it can be written (free space). */
 static void dosmode_boot_work(void *arg)
 {
     (void)arg;
-    dosmode_boot_result=dosbox_real_prepare_startup(dosmode_boot_command,dosmode_boot_key,dosmode_boot_directory);
+    struct dosbox_real_drive drive;
+    dosmode_boot_exported=!dosbox_real_drive_export(dosmode_boot_game,&drive);
+    if(!dosmode_boot_exported){
+        int e=errno;
+        fprintf(stderr,"[desktop] ciukidos drive export game=%u error=%d guest=%d\n",dosmode_boot_game,e,dosmode_boot_guest);
+        memset(&drive,0,sizeof(drive));errno=e;
+    }else fprintf(stderr,"[desktop] ciukidos drive exported game=%u lba=%u\n",dosmode_boot_game,(unsigned)drive.lba);
+    int export_errno=errno;
+    dosmode_boot_result=dosbox_real_prepare_request(dosmode_boot_command,dosmode_boot_key,dosmode_boot_directory,
+                                                    dosmode_boot_guest,&drive);
     dosmode_boot_errno=errno;
+    /* A program on the CiukiDOS drive cannot start without it: name why. */
+    if(dosmode_boot_result && dosmode_boot_guest && !dosmode_boot_exported && dosmode_boot_errno==ENXIO)dosmode_boot_errno=export_errno;
+    if(dosmode_boot_result && dosmode_boot_exported){(void)dosbox_real_drive_discard(dosmode_boot_game);dosmode_boot_exported=0;}
 }
 static int dosmode_boot_prepare(struct desktop *d)
 {
@@ -2795,6 +2811,8 @@ static int dosmode_boot_prepare(struct desktop *d)
         snprintf(dosmode_boot_command,sizeof(dosmode_boot_command),"%s",d->dosmode.command);
         snprintf(dosmode_boot_key,sizeof(dosmode_boot_key),"%s",d->dosmode.profile_key);
         snprintf(dosmode_boot_directory,sizeof(dosmode_boot_directory),"%s",d->dosmode.directory);
+        dosmode_boot_guest=d->dosmode.guest;
+        dosmode_boot_game=d->dosmode.guest ? dosbox_game(d->dosmode.command) : 0;
         int e=cp_job_start(&dosmode_boot_job,dosmode_boot_work,NULL,d->wake,d->wake_ctx);
         if(e){errno=-e;return -1;}
     }
@@ -2808,6 +2826,7 @@ static int dosmode_boot_cancel(struct desktop *d)
     if(dosmode_boot_job.started)return -EBUSY;
     if(!d->dosmode.prepared)return 0;
     if(dosbox_real_selection(0))return -errno;
+    if(dosmode_boot_exported){(void)dosbox_real_drive_discard(dosmode_boot_game);dosmode_boot_exported=0;}
     d->dosmode.prepared=0;return 0;
 }
 static int power_request(struct desktop *d, int action)

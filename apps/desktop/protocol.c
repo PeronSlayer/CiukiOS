@@ -1224,7 +1224,7 @@ int desk_parse(const struct ciuki_message *m, int client,
         if (!client || m->data[0] != DESK_SHELL_VERSION || m->length < 16) return 0;
         p->serial = desk_get32(m->data + 4); p->flags = desk_get32(m->data + 8);
         unsigned a = desk_get32(m->data + 12);
-        if ((p->flags & ~DESK_DOS_MODE_WARN) || (!a && !placement) || a > 96 || (m->length != 16+a && !(placement && m->length>=20+a))) return 0;
+        if ((p->flags & ~(DESK_DOS_MODE_WARN|DESK_DOS_MODE_GUEST)) || (!a && !placement) || a > 96 || (m->length != 16+a && !(placement && m->length>=20+a))) return 0;
         for (unsigned i = 0; i < a; i++) {
             if (m->data[16 + i] < 32 || m->data[16 + i] > 126) return 0;
             p->argument[i] = (char)m->data[16 + i];

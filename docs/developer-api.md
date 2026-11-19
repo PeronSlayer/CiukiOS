@@ -8164,6 +8164,50 @@ struct ciuki_dosvm_save_version {
     char archive[64];
     uint8_t reserved[3];
 };
+```
+
+fx-gap61 DOS-9: the caller's own private DOS drive in CiukiDOS mode.
+Own-profile, idle namespace; text.buffer/capacity points to exactly one
+drive_image record, all other command inputs zero. DRIVE_EXPORT input:
+version=1, size, game (0 desktop DOS Box drive); writes the drive's
+merged sectors to DOSM<game>.IMG in the caller's DOS store and returns the
+first physical sector of that file (header_lba), its nonce, the drive's
+sectors and the number of physical runs, for the real-mode CIUKIDSK.SYS
+driver. DRIVE_ABSORB input: version, size, game, flags (DISCARD: delete
+the image without reading it back); writes every sector the CiukiDOS
+mode session changed into the namespace's journal as one commit, then
+deletes the image; changed=sectors written. A namespace whose journal
+changed after the export keeps its journal: the image is kept as
+DOSM<game>.OLD (state=CIUKI_DOSVM_DRIVE_STALE). ENOENT: no image.
+
+```c
+#define CIUKI_DOSVM_DRIVE_EXPORT 32u
+#define CIUKI_DOSVM_DRIVE_ABSORB 33u
+#define CIUKI_DOSVM_DRIVE_DISCARD 1u
+```
+
+ABSORB flags
+
+```c
+#define CIUKI_DOSVM_DRIVE_STALE 1u
+```
+
+ABSORB state
+
+```c
+struct ciuki_dosvm_drive_image {
+    uint32_t version;
+    uint32_t size;
+    uint32_t game;
+    uint32_t flags;
+    uint32_t header_lba;
+    uint32_t nonce[2];
+    uint32_t disk_sectors;
+    uint32_t runs;
+    uint32_t changed;
+    uint32_t state;
+    uint32_t reserved[5];
+};
 #define CIUKI_DOSVM_PRIVATE_STAT 0xffffffffu
 struct ciuki_dosvm_private_entry {
     uint32_t version;
@@ -10499,8 +10543,12 @@ appends u32 original-profile-key length + ASCII bytes (1..96). The
 profile identity is independent of the actual executable's FAT alias.
 It may then append u32 explicit physical working-directory length +
 ASCII bytes (1..96). The command and directory are physical DOS paths,
-never DFV2 guest drive aliases. Earlier packet extents remain valid;
-older peers reject the longer extent instead of discarding Start in.
+never DFV2 guest drive aliases, unless flags has DESK_DOS_MODE_GUEST
+(fx-gap61 DOS-9): then they are the DOS window's own paths (C: the
+user's CiukiDOS drive, D: this computer's C:), a program kept on the
+CiukiDOS drive, which CiukiDOS mode serves as its own drive letter.
+Earlier packet extents remain valid; older peers reject the longer
+extent (and the new flag) instead of discarding them.
 
 ```c
 DESK_DOS_MODE = 100,
@@ -10722,6 +10770,12 @@ accepted for an owned window (fx-sfix-r7).
 #define DESK_DOS_EXCLUSIVE 2u
 #define DESK_DOS_FLAGS 3u
 #define DESK_DOS_MODE_WARN 1u
+#define DESK_DOS_MODE_GUEST 2u
+```
+
+fx-gap61 DOS-9: DOS-window paths
+
+```c
 enum desk_clip_op { DESK_CLIP_QUERY = 1, DESK_CLIP_EMPTY, DESK_CLIP_PUT, DESK_CLIP_CLOSE,
                     DESK_CLIP_GET, DESK_CLIP_WATCH, DESK_CLIP_REGISTER, DESK_CLIP_NAME, DESK_CLIP_OPEN, DESK_CLIP_RELEASE, DESK_CLIP_DISPLAY, DESK_CLIP_DISPLAY_REPLY };
 enum desk_clip_kind { DESK_CLIP_REPLY = 1, DESK_CLIP_RENDER, DESK_CLIP_CHANGED, DESK_CLIP_DESTROY, DESK_CLIP_DISPLAY_EVENT };

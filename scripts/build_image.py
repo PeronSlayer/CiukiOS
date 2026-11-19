@@ -837,6 +837,11 @@ def dos_realmode_payloads(dos_image, out, conformance):
         target = folder / name
         run("nasm", "-f", "bin", *defines, str(ROOT / "src/com/realmode.asm"), "-o", target)
         sources["/system/dos/" + name] = target
+    # fx-gap61 DOS-9: the block driver that serves the user's CiukiDOS drive
+    # (the DOS Box C:, exported before the restart) in CiukiDOS mode.
+    target = folder / "CIUKIDSK.SYS"
+    run("nasm", "-f", "bin", str(ROOT / "src/com/ciukidsk.asm"), "-o", target)
+    sources["/system/dos/CIUKIDSK.SYS"] = target
     return sources
 
 

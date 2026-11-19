@@ -42,6 +42,7 @@ start:
     dec cx
     jmp .scan
 .chosen:
+    call dos_drive
     mov dx, [shell]
     mov bx, params
     mov ax, 0x4b00
@@ -70,16 +71,69 @@ return_gui:
     loop .wait
     jmp 0xffff:0
 %ifndef CIUKI_DOS_RETURN_ONLY
+; fx-gap61 DOS-9: the letter DOS gave CIUKIDSK.SYS (the user's CiukiDOS
+; drive, src/com/ciukidsk.asm) becomes AUTOEXEC.BAT's %1, " D:"; no
+; argument when the driver is not loaded. The device chain starts at the
+; NUL header, List of Lists + 22h (INT 21h AH=52h, DOS 3.1+); a block
+; device header keeps the driver's signature in name bytes 1-7 and its
+; drive number (0 = A:) right after the 18-byte header.
+dos_drive:
+    push es
+    mov ah, 0x52
+    int 0x21
+    lea di, [bx+0x22]
+    mov cx, 64                  ; bounded walk
+.device:
+    test word [es:di+4], 0x8000 ; character device
+    jnz .next
+    push di
+    push cx
+    lea di, [di+11]
+    mov si, signature
+    mov cx, 7
+    repe cmpsb
+    pop cx
+    pop di
+    jne .next
+    mov al, [es:di+18]
+    cmp al, 25
+    ja .done
+    add al, 'A'
+    mov si, [shell]
+    mov di, tail
+    cmp si, command_it
+    jne .append
+    mov di, tail_it
+.append:
+    push ds
+    pop es
+    xor bx, bx
+    mov bl, [di]
+    mov byte [di+bx+1], ' '
+    mov [di+bx+2], al
+    mov byte [di+bx+3], ':'
+    mov byte [di+bx+4], 13
+    add byte [di], 3
+    jmp .done
+.next:
+    cmp word [es:di], 0xffff
+    je .done
+    les di, [es:di]
+    loop .device
+.done:
+    pop es
+    ret
+signature db 'CIUKDSK'
 command db 'C:\SYSTEM\DOS\COMMAND.COM',0
 command_it db 'C:\SYSTEM\DOS\IT\COMMAND.COM',0
 shell dw command
 params dw 0,tail,0,0x5c,0,0x6c,0
 tail db tail_end-tail_text
 tail_text db ' C:\ /E:4096 /K C:\SYSTEM\DOS\AUTOEXEC.BAT'
-tail_end db 13
+tail_end db 13, 0, 0, 0         ; room for " D:" and the CR
 tail_it db tail_it_end-tail_it_text
 tail_it_text db ' C:\SYSTEM\DOS\IT\ /E:4096 /K C:\SYSTEM\DOS\AUTOEXEC.BAT'
-tail_it_end db 13
+tail_it_end db 13, 0, 0, 0
 align 16
 stack times 256 db 0
 stack_top:

@@ -1821,7 +1821,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
     case DESK_DOS_MODE: {
         /* fx-dosmode: only a DOS Box this desktop launched hands over its
          * program; the request starts nothing by itself (warning, G3). */
-        int result = !c->dosbox || !d->shell || d->sh.gate ? -EPERM : desk_dosmode_request_startup(d,p.argument,(int)(p.flags & DESK_DOS_MODE_WARN),p.profile_key,p.startup_directory);
+        int result = !c->dosbox || !d->shell || d->sh.gate ? -EPERM : desk_dosmode_request_guest(d,p.argument,(int)(p.flags & DESK_DOS_MODE_WARN),p.profile_key,p.startup_directory,(p.flags & DESK_DOS_MODE_GUEST)!=0);
         desk_message(&reply, DESK_TASK_RESULT, 16); desk_put32(reply.data + 4, p.serial);
         desk_put32(reply.data + 8, DESK_DOS_MODE); desk_put32(reply.data + 12, (uint32_t)result);
         desk_queue(d, i, &reply);
@@ -3695,6 +3695,14 @@ void desk_power_tick(struct desktop *d)
                                _("Restart is not available yet: this kernel has no\npower interface (call 73). Turn the computer off\nwith its power button once the disk is idle.\n%s (error %d).") :
                                _("Shut down is not available yet: this kernel has no\npower interface (call 73). Turn the computer off\nwith its power button once the disk is idle.\n%s (error %d)."),
                                ciuki_strerror(error),error);
+    /* fx-gap61 DOS-9: CiukiDOS mode staging names its own causes (it is
+     * neither a restart nor a shut down that failed). */
+    else if (action==DESK_ACTION_DOSMODE) {
+        if (error==ENOSPC) snprintf(text,sizeof(text),"%s",_("There is not enough free space on drive C: to take your CiukiDOS drive into CiukiDOS mode.\nFree some space and try again."));
+        else if (error==EXDEV) snprintf(text,sizeof(text),"%s",_("This program is on a removable disk, which CiukiDOS mode cannot use.\nCopy it to drive C: in a DOS window first."));
+        else if (error==EFBIG) snprintf(text,sizeof(text),"%s",_("Drive C: is too fragmented to take your CiukiDOS drive into CiukiDOS mode.\nRun Disk Defragmenter and try again."));
+        else snprintf(text,sizeof(text),_("CiukiDOS mode could not be prepared (error %d): %s."),error,ciuki_strerror(error));
+    }
     else snprintf(text,sizeof(text),action==1 ? _("Restart failed (error %d): %s.") : _("Shut down failed (error %d): %s."),error,ciuki_strerror(error));
     desk_shell_message(d,_("Shut Down CiukiOS"),text,1);
 }
@@ -4037,6 +4045,8 @@ int desk_dosmode_request(struct desktop *d,const char *command,int warn)
 int desk_dosmode_request_profile(struct desktop *d, const char *command, int warn,const char *key)
 { return desk_dosmode_request_startup(d,command,warn,key,NULL); }
 int desk_dosmode_request_startup(struct desktop *d, const char *command, int warn,const char *key,const char *directory)
+{ return desk_dosmode_request_guest(d,command,warn,key,directory,0); }
+int desk_dosmode_request_guest(struct desktop *d, const char *command, int warn,const char *key,const char *directory,int guest)
 {
     struct desk_dosmode *m=&d->dosmode;
     if (!d->shell || d->sh.gate) return -EPERM;
@@ -4059,6 +4069,7 @@ int desk_dosmode_request_startup(struct desktop *d, const char *command, int war
     snprintf(m->profile_key,sizeof(m->profile_key),"%s",key ? key : "");
     snprintf(m->directory,sizeof(m->directory),"%s",directory ? directory : "");
     memcpy(m->command,command,n+1);
+    m->guest=n && guest;
     m->client=m->failed=m->prepared=0; m->pid=0;
     if (warn) {
         /* "Warn before entering MS-DOS mode" (Windows 95/98 text in substance). */

@@ -566,6 +566,7 @@ struct desk_dosmode {
     char command[97];            /* empty: Restart in MS-DOS mode (the prompt) */
     char profile_key[97];
     char directory[97];          /* explicit physical Start in, empty: profile */
+    int guest;                   /* fx-gap61: command/directory are DOS-window paths */
 };
 struct desk_render_cache;
 struct desk_clipboard;
@@ -1108,6 +1109,8 @@ void desk_session_begin(struct desktop *, int action);   /* 1 restart, 2 shut do
 int desk_dosmode_request(struct desktop *, const char *command, int warn);
 int desk_dosmode_request_profile(struct desktop *, const char *, int, const char *);
 int desk_dosmode_request_startup(struct desktop *, const char *, int, const char *, const char *);
+/* fx-gap61 DOS-9: guest=1 when command/directory are DOS-window paths. */
+int desk_dosmode_request_guest(struct desktop *, const char *, int, const char *, const char *, int guest);
 void desk_dosmode_confirm(struct desktop *, int yes);   /* the warning's Yes/No */
 int desk_dosmode_available(const struct desktop *);     /* Shut Down lists Restart in MS-DOS mode */
 void desk_dosmode_tick(struct desktop *);
