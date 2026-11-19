@@ -1040,6 +1040,9 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         item_text(m,C_("menu:arrange","By &Date"),NULL,SH_ACT_ICON_SORT,3,d->sh.cfg.icon_sort==3 ? SH_ITEM_DEFAULT : 0);
         separator(m);
         item(m,_("Auto Arrange"),NULL,SH_ACT_ICON_AUTO,0,d->sh.cfg.icon_auto_arrange ? SH_ITEM_CHECKED : 0);
+        /* fx-area-shell: Show Desktop Icons sits with the arrangement (Windows XP's
+         * Arrange Icons By menu), keeping the background menu Windows 98's. */
+        item(m,_("Show Desktop Icons"),NULL,SH_ACT_ICONS_SHOW,0,d->sh.cfg.desktop_icons ? SH_ITEM_CHECKED : 0);
         break;
     case SH_MENU_OPEN_WITH:
         if (icon_is_entry(d, d->sh.menu_owner)) {
@@ -1051,19 +1054,31 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         }
         break;
     case SH_MENU_DESKTOP:
-        item_text(m,C_("menu:desktop","Arrange &icons"),NULL,SH_ACT_SUBMENU,SH_MENU_ARRANGE,0);
-        item_text(m,C_("menu:desktop","Line &up"),NULL,SH_ACT_ARRANGE,1,d->sh.cfg.icon_auto_arrange ? SH_ITEM_DISABLED : 0);   /* fx-w98audit: Auto Arrange keeps the grid; Windows 98 greys Line Up Icons */
+    {
+        /* fx-area-shell (DT-6): the Windows 98 desktop background menu, in its
+         * order and groups: Arrange Icons, Line Up Icons | Refresh | Paste,
+         * Paste Shortcut, Undo <verb> | New | Properties (Active Desktop,
+         * DT-10, is not implemented and has no item). */
+        static const char *const undo_verbs[]={NC_("desktop undo","&Undo Copy\tCtrl+Z"),NC_("desktop undo","&Undo Move\tCtrl+Z"),
+                                              NC_("desktop undo","&Undo Delete\tCtrl+Z"),NC_("desktop undo","&Undo Rename\tCtrl+Z")};
+        const struct desk_folder *f=d->sh.folder;
+        item_text(m,C_("menu:desktop","Arrange &Icons"),NULL,SH_ACT_SUBMENU,SH_MENU_ARRANGE,0);
+        item_text(m,C_("menu:desktop","&Line Up Icons"),NULL,SH_ACT_ARRANGE,1,d->sh.cfg.icon_auto_arrange ? SH_ITEM_DISABLED : 0);   /* fx-w98audit: Auto Arrange keeps the grid; Windows 98 greys Line Up Icons */
+        separator(m);
         item_text(m,C_("menu:desktop","Re&fresh"),"view-refresh",SH_ACT_REFRESH,0,0);
-        item_text(m,C_("menu:desktop","&New"),"document-new",SH_ACT_SUBMENU,SH_MENU_NEW,d->sh.folder ? 0 : SH_ITEM_DISABLED);
+        separator(m);
         /* fx-w98audit: Windows 98 greys Paste/Paste Shortcut with no files on
          * the clipboard and Undo with nothing to undo; unknown keeps them on. */
-        item_text(m,C_("menu:desktop","&Paste"),"edit-paste",SH_ACT_FILE,DF_PASTE,d->sh.folder && files_clipboard_state(d) ? 0 : SH_ITEM_DISABLED);
-        item(m,_("Paste Shortcut"),NULL,SH_ACT_FILE,DF_PASTE_SHORTCUT,d->sh.folder && files_clipboard_state(d) ? 0 : SH_ITEM_DISABLED);
-        item(m,_("Undo    Ctrl+Z"),"edit-undo",SH_ACT_FILE,DF_UNDO,d->sh.folder && d->sh.folder->undo_state ? 0 : SH_ITEM_DISABLED);
-        item(m,_("Show Desktop Icons"),NULL,SH_ACT_ICONS_SHOW,0,d->sh.cfg.desktop_icons ? SH_ITEM_CHECKED : 0);
+        item_text(m,C_("menu:desktop","&Paste"),"edit-paste",SH_ACT_FILE,DF_PASTE,f && files_clipboard_state(d) ? 0 : SH_ITEM_DISABLED);
+        item_text(m,C_("menu:desktop","Paste &Shortcut"),NULL,SH_ACT_FILE,DF_PASTE_SHORTCUT,f && files_clipboard_state(d) ? 0 : SH_ITEM_DISABLED);
+        item_text(m,f && f->undo_state==1 && f->undo_verb>=0 && f->undo_verb<4 ? C_("desktop undo",undo_verbs[f->undo_verb]) : C_("menu:desktop","&Undo\tCtrl+Z"),
+                  "edit-undo",SH_ACT_FILE,DF_UNDO,f && f->undo_state ? 0 : SH_ITEM_DISABLED);
+        separator(m);
+        item_text(m,C_("menu:desktop","&New"),"document-new",SH_ACT_SUBMENU,SH_MENU_NEW,f ? 0 : SH_ITEM_DISABLED);
         separator(m);
         item_text(m,C_("menu:desktop","P&roperties"),"document-properties",SH_ACT_CONTROL,CP_DISPLAY+1,program_index(d,"control")<0 ? SH_ITEM_DISABLED : 0);
         break;
+    }
     case SH_MENU_TRAY_SETTINGS:
         for (unsigned k=0;k<CP_APPLETS;k++) if (cp_applets[k].page==d->sh.menu_owner) {
             const struct cp_applet *a=&cp_applets[k];
@@ -1114,7 +1129,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
             item(m,_("Create Shortcut"),NULL,SH_ACT_FILE,DF_SHORTCUT,0);
             if (d->sh.folder->model.entries[d->sh.menu_owner-3].meta.type==FM_DIR)
                 item(m,_("Paste"),NULL,SH_ACT_FILE,DF_PASTE_INTO,0);
-            item_text(m,C_("menu:icon","Rena&me    F2"), NULL, SH_ACT_RENAME,d->sh.menu_owner,marked_count(d,0)>1 ? SH_ITEM_DISABLED : 0);
+            item_text(m,C_("menu:icon","Rena&me\tF2"), NULL, SH_ACT_RENAME,d->sh.menu_owner,marked_count(d,0)>1 ? SH_ITEM_DISABLED : 0);
             item_text(m,C_("menu:icon","&Delete"), "edit-delete", SH_ACT_FILE, DF_DELETE,0);
         } else if (icon_can_rename(d,d->sh.menu_owner))
             item_text(m,C_("icon rename","Rena&me"),NULL,SH_ACT_RENAME,d->sh.menu_owner,0);
@@ -1144,10 +1159,10 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         item_text(m, C_("menu:window","&Restore"), NULL, SH_ACT_TASK_RESTORE, owner, !blocked && c && (minimized || c->zoomed) ? SH_ITEM_DEFAULT : SH_ITEM_DISABLED);
         item_text(m, C_("menu:window","&Move"), NULL, SH_ACT_TASK_MOVE, owner, blocked || minimized || (c && c->zoomed) ? SH_ITEM_DISABLED : 0);
         item_text(m, C_("menu:window","&Size"), NULL, SH_ACT_TASK_SIZE, owner, blocked || minimized || !c || !c->resizable || c->zoomed ? SH_ITEM_DISABLED : 0);
-        item_text(m, C_("menu:window","Mi&nimize"), NULL, SH_ACT_TASK_MINIMIZE, owner, blocked || minimized || (c && c->owner_id) ? SH_ITEM_DISABLED : 0);
+        item_text(m, C_("menu:window","Mi&nimize"), NULL, SH_ACT_TASK_MINIMIZE, owner, blocked || minimized || (c && (c->owner_id || desk_dialog_window(c))) ? SH_ITEM_DISABLED : 0);
         item_text(m, C_("menu:window","Ma&ximize"), NULL, SH_ACT_TASK_MAXIMIZE, owner, blocked || !c || !desk_can_zoom(c) || c->zoomed ? SH_ITEM_DISABLED : 0);
         if (owner>=0 && owner<DESK_CLIENTS && d->clients[owner].dosbox)
-            item_text(m,C_("menu:window","&Full screen    Alt+Enter"),NULL,SH_ACT_DOS_FULLSCREEN,owner,0);
+            item_text(m,C_("menu:window","&Full screen\tAlt+Enter"),NULL,SH_ACT_DOS_FULLSCREEN,owner,0);
         if (c && c->dosbox) {
             item(m,_("Mark"),NULL,SH_ACT_DOS_MARK,owner,blocked ? SH_ITEM_DISABLED : 0);
             item(m,_("Copy"),NULL,SH_ACT_DOS_COPY,owner,blocked ? SH_ITEM_DISABLED : 0);
@@ -1159,7 +1174,7 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
             item_text(m,C_("menu:window","&Always on Top"),NULL,SH_ACT_TASK_TOPMOST,owner,
                  (blocked ? SH_ITEM_DISABLED : 0) | ((c->v3_style&DESK_V3_TOPMOST) ? SH_ITEM_CHECKED : 0));
         separator(m);
-        item_text(m, C_("menu:window","&Close    Alt+F4"), "process-stop", SH_ACT_TASK_CLOSE, owner, minimized ? 0 : SH_ITEM_DEFAULT);
+        item_text(m, C_("menu:window","&Close\tAlt+F4"), "process-stop", SH_ACT_TASK_CLOSE, owner, minimized ? 0 : SH_ITEM_DEFAULT);
         break;
     }
     case SH_MENU_TASKBAR: {
@@ -1297,6 +1312,19 @@ static int32_t item_y(const struct sh_menu *m, int index)
     for (int k = 0; k < index && k < m->count; k++) y += m->items[k].flags & SH_ITEM_SEPARATOR ? SH_SEPARATOR : m->row_h;
     return y;
 }
+/* fx-area-shell: a menu label "text\tshortcut" shows the shortcut in its own
+ * column, as Windows menus do for "&Close\tAlt+F4" (MENUITEMINFO; the text
+ * after the tab is aligned in a column). Returns the shortcut or NULL and
+ * copies the text before the tab to head. */
+#define SH_KEY_GAP 24
+static const char *menu_shortcut(const char *label, char *head, size_t size)
+{
+    const char *tab = strchr(label, '\t');
+    size_t n = tab ? (size_t)(tab - label) : strlen(label);
+    if (n >= size) n = size - 1;
+    memcpy(head, label, n); head[n] = 0;
+    return tab ? tab + 1 : NULL;
+}
 static int32_t item_h(const struct sh_menu *m, int index)
 { return m->items[index].flags & SH_ITEM_SEPARATOR ? SH_SEPARATOR : m->row_h; }
 static void layout(struct desktop *d, struct sh_menu *m, int32_t x, int32_t y, int above)
@@ -1313,12 +1341,15 @@ static void layout(struct desktop *d, struct sh_menu *m, int32_t x, int32_t y, i
             link=builtin_snapshot(d,"win32",programs[it->arg].target);
         if (link>=0) { it->action=SH_ACT_WIN32_LINK; it->arg=(int16_t)link; }
     }
+    int32_t keys = 0;
     for (int k = 0; k < m->count; k++) {
-        int32_t w = du_text_width(m->items[k].label);
+        char head[sizeof(m->items[0].label)]; const char *key = menu_shortcut(m->items[k].label, head, sizeof(head));
+        int32_t w = du_text_width(head);
         if (w > widest) widest = w;
+        if (key && du_text_width(key) > keys) keys = du_text_width(key);
     }
     int32_t banner = m->kind == SH_MENU_START ? SH_BANNER : 0;
-    int32_t w = 3 + banner + 6 + m->icon + 10 + widest + 28 + 3, h = 6;
+    int32_t w = 3 + banner + 6 + m->icon + 10 + widest + (keys ? SH_KEY_GAP + keys : 0) + 28 + 3, h = 6;
     if (m->kind == SH_MENU_START && w < 184) w = 184;
     if (w < 150) w = 150;
     for (int k = 0; k < m->count; k++) h += item_h(m, k);
@@ -1792,7 +1823,7 @@ static void act(struct desktop *d, const struct sh_item *it)
             break;
         }
         int n=snprintf(argument,sizeof(argument),"--file-action=%d:%s%s",it->arg,manifest[0]?"@":"",path);
-        if (n<0 || (unsigned)n>=sizeof(argument)) desk_shell_message(d,_("Files"),_("This path is too long for the desktop launch channel."),1);
+        if (n<0 || (unsigned)n>=sizeof(argument)) desk_shell_message(d,_("Files"),_("This path is too long to open."),1);
         else launch_named(d,"files",argument);
         break;
     }
@@ -2016,8 +2047,15 @@ static void draw_menu(struct desktop *d, const struct sh_menu *m, struct desk_bo
         du_triangle(&c,x0+w/2,m->box.y+m->box.h-8,1,3,m->scroll<m->scroll_max ? SH_INK : DU_GRAY);
     }
     c.clip=du_intersection(c.clip,(struct du_rect){x0,m->box.y+3+(m->scroll_max ? 12 : 0),w,m->box.h-6-(m->scroll_max ? 24 : 0)});
+    int32_t keys = 0;
+    for (int k = 0; k < m->count; k++) {
+        char head[sizeof(m->items[0].label)]; const char *key = menu_shortcut(m->items[k].label, head, sizeof(head));
+        if (key && du_text_width(key) > keys) keys = du_text_width(key);
+    }
     for (int k = 0; k < m->count; k++) {
         const struct sh_item *it = &m->items[k];
+        char label[sizeof(it->label)]; const char *key = menu_shortcut(it->label, label, sizeof(label));
+        int32_t kx = x0 + w - 28 - keys;   /* the shortcut column ends where the submenu arrow area starts */
         int32_t y = item_y(m, k), h = item_h(m, k);
         if (it->flags & SH_ITEM_SEPARATOR) {
             du_hline(&c, x0 + 2, y + 3, w - 4, DU_SHADOW);
@@ -2035,13 +2073,16 @@ static void draw_menu(struct desktop *d, const struct sh_menu *m, struct desk_bo
             check_mark(&c,x0+6+(m->icon-7)/2,y+(h-7)/2,it->flags & SH_ITEM_DISABLED ? DU_GRAY : hot ? SH_HOT_INK : SH_INK);
         int32_t tx = x0 + 6 + m->icon + 10, ty = y + (h - text_h()) / 2;
         if (it->flags & SH_ITEM_DISABLED) {
-            if (platinum) du_text(&c, tx, ty, it->label, DU_GRAY); else du_text_disabled(&c, tx, ty, it->label);
+            if (platinum) du_text(&c, tx, ty, label, DU_GRAY); else du_text_disabled(&c, tx, ty, label);
+            if (key) { if (platinum) du_text(&c, kx, ty, key, DU_GRAY); else du_text_disabled(&c, kx, ty, key); }
             mark_line(&c, tx, ty, it, 0, DU_GRAY);
         } else if (it->flags & SH_ITEM_DEFAULT) {
-            bold(&c, tx, ty, it->label, hot ? SH_HOT_INK : SH_INK);
+            bold(&c, tx, ty, label, hot ? SH_HOT_INK : SH_INK);
+            if (key) bold(&c, kx, ty, key, hot ? SH_HOT_INK : SH_INK);
             mark_line(&c, tx, ty, it, 1, hot ? SH_HOT_INK : SH_INK);
         } else {
-            du_text(&c, tx, ty, it->label, hot ? SH_HOT_INK : SH_INK);
+            du_text(&c, tx, ty, label, hot ? SH_HOT_INK : SH_INK);
+            if (key) du_text(&c, kx, ty, key, hot ? SH_HOT_INK : SH_INK);
             mark_line(&c, tx, ty, it, 0, hot ? SH_HOT_INK : SH_INK);
         }
         if (it->action == SH_ACT_SUBMENU) du_triangle(&c, x0 + w - 10, y + h / 2, 3, 4, hot ? SH_HOT_INK : SH_INK);
@@ -2274,7 +2315,11 @@ static void tooltip_text(const struct desktop *d, char *text, size_t size)
 /* fx-w98audit: the text of the shown tooltip (d->sh.tooltip) for host checks and accessibility. */
 void desk_shell_tooltip_text(const struct desktop *d, char *text, size_t size) { if (size) { text[0]=0; tooltip_text(d,text,size); } }
 static struct desk_box volume_popup(const struct desktop *d)
-{ return tray_popup(d, volume_icon_box(d), 92, 168); }
+{
+    /* fx-area-shell: as wide as the Mute check box label needs ("Disattiva audio" was clipped at 92 px). */
+    int32_t w = 10 + 19 + du_text_width(_("Mute")) + 10;
+    return tray_popup(d, volume_icon_box(d), w > 92 ? w : 92, 168);
+}
 void desk_shell_volume_damage(struct desktop *d)
 {
     damage(d, tray_box(d));
@@ -2404,7 +2449,7 @@ static void draw_taskbar(struct desktop *d, struct desk_box clip)
             struct du_canvas pc=canvas(d,part);
             struct desk_paint pp=painter(&pc);
             desk_paint_task(&pp,pager.x,pager.y,pager.w,pager.h,0,0);
-            du_text(&pc,pager.x+4,pager.y+2,direction<0 ? "^" : "v",SH_INK);
+            du_triangle(&pc,pager.x+pager.w/2,pager.y+pager.h/2,direction<0 ? 0 : 1,4,SH_INK);   /* fx-area-shell: arrows, not "^"/"v" */
         }
     }
     /* Both themes align tasks from the left; the whole bar belongs to windows. */
@@ -2913,6 +2958,7 @@ static void check_mark(struct du_canvas *c, int x, int y, uint32_t ink)
     for (int r = 0; r < 7; r++) for (int col = 0; col < 7; col++)
         if (rows[r] & (1u << (6 - col))) du_fill(c, (struct du_rect){x + col, y + r, 1, 1}, ink);
 }
+static void multiline(struct du_canvas *, int32_t, int32_t, const char *, uint32_t);
 static void draw_volume(struct desktop *d, struct desk_box clip)
 {
     struct desk_box p = volume_popup(d), b;
@@ -2922,8 +2968,7 @@ static void draw_volume(struct desktop *d, struct desk_box clip)
     bold(&c, p.x + (p.w - bold_width(_("Volume"))) / 2, p.y + 10, _("Volume"), SH_INK);
     struct desk_box t = volume_track(d);
     if (d->sh.mixer_state < 0) {
-        du_text(&c, p.x + 10, p.y + 60, _("No audio"), SH_INK);
-        du_text(&c, p.x + 10, p.y + 60 + line_h(), "device", SH_INK);
+        multiline(&c, p.x + 10, p.y + 60, _("No audio\ndevice"), SH_INK);   /* fx-area-shell: one translated text, not "device" in English */
         return;
     }
     du_well(&c, (struct du_rect){t.x + 3, t.y - 1, 6, t.h + 2}, SH_WINDOW);
@@ -5855,7 +5900,8 @@ void desk_internal_paint(struct desktop *d, int index, struct desk_box content, 
         du_label(&c, content.x + 12, content.y + 52 + (22 - DU_GLYPH_H) / 2, C_("dialog:run","&Open:"), SH_INK, 1);
         struct du_rect field = {content.x + 56, content.y + 52, content.w - 88, 22};
         shell_edit_draw(d,1,&c,field,d->focus==index && (!r || !r->focus));
-        push_button(&c,(struct desk_box){content.x+content.w-32,content.y+52,20,22},"v",0);
+        push_button(&c,(struct desk_box){content.x+content.w-32,content.y+52,20,22},"",0);
+        du_triangle(&c,content.x+content.w-32+10,content.y+52+11,1,4,SH_INK);   /* fx-area-shell: the combo box arrow, not a "v" */
         if (r && r->dropdown) {
             struct du_rect list={content.x+56,content.y+76,content.w-68,run_rows(r)*18+4}; du_well(&c,list,SH_WINDOW);
             for (int row=0;row<run_rows(r);row++) {

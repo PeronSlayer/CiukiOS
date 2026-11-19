@@ -248,7 +248,7 @@ static void broker_apply(struct desktop *d)
         pthread_mutex_unlock(&broker.lock);
         for (unsigned k=0;k<count;k++) restart_notice(NULL,kinds[k],pids[k],flags[k]);
         if (stale) restart_notice(NULL,3,0,0);
-        if (failed || stale) desk_shell_notice(d,_("Restart CiukiOS"),_("The Windows session broker could not complete the request. Try again."),1);
+        if (failed || stale) desk_shell_notice(d,_("Restart CiukiOS"),_("CiukiOS could not complete the request for the Windows programs. Try again."),1);
     }
 }
 static void broker_reset_epoch(void)

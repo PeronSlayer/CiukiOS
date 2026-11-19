@@ -307,6 +307,33 @@ static void time_text(char *out, size_t n, int64_t when)
     if (when <= 0 || !desk_localtime(&t, &tm)) { snprintf(out, n, "%s", ""); return; }   /* G1: local */
     if (!strftime(out, n, "%x %X", &tm) && n) out[0]=0;
 }
+/* fx-area-shell: list columns (Details "Modified", Date Deleted, the Web view
+ * panel) show the Regional Settings short date and the time without seconds,
+ * as Windows 98 Explorer does (GetTimeFormat TIME_NOSECONDS: the seconds field
+ * and the separator before it are dropped from the user's time picture).
+ * The seconds field is found by formatting the same time with two different
+ * seconds and dropping the characters that differ, so any picture works. */
+static void list_time_text(char *out, size_t n, int64_t when)
+{
+    time_t t = (time_t)when; struct tm tm;
+    if (!n) return;
+    out[0] = 0;
+    if (when <= 0 || !desk_localtime(&t, &tm)) return;
+    char date[48], a[48], b[48], real[48], time[48];
+    if (!strftime(date, sizeof(date), "%x", &tm)) return;
+    struct tm ta = tm, tb = tm; ta.tm_sec = 10; tb.tm_sec = 21;
+    size_t la = strftime(a, sizeof(a), "%X", &ta), lb = strftime(b, sizeof(b), "%X", &tb), lr = strftime(real, sizeof(real), "%X", &tm);
+    if (!la || la != lb || lr != la) { snprintf(out, n, "%s", date); return; }
+    size_t first = la, last = 0;
+    for (size_t i = 0; i < la; i++) if (a[i] != b[i]) { if (first == la) first = i; last = i; }
+    if (first == la) { snprintf(out, n, "%s %s", date, real); return; }   /* the picture has no seconds */
+    while (first > 0 && (a[first - 1] < '0' || a[first - 1] > '9')) first--;   /* the separator before the seconds */
+    size_t k = 0;
+    for (size_t i = 0; i < first; i++) time[k++] = real[i];
+    for (size_t i = last + 1; i < lr; i++) time[k++] = real[i];
+    time[k] = 0;
+    snprintf(out, n, "%s %s", date, time);
+}
 
 static const char *reason(int error) { return fm_error_reason(error); }
 
@@ -1450,7 +1477,7 @@ void files_update(struct files_app *a)
         int optical=optical_drive(a,drive);
         const char *drive_icon=floppy ? "place:floppy" : optical ? "place:optical" : removable ? "place:removable" : "place:volume";
         char buffer[256]; snprintf(t->type, sizeof(t->type), "%s", computer ? (floppy ? _("3.5-Inch Floppy Disk") : optical ? _("CD-ROM Drive") : removable ? _("Removable Drive") : _("Disk Drive")) : fm_type_name(e, buffer, sizeof(buffer)));
-        time_text(t->modified, sizeof(t->modified), computer ? 0 : e->meta.modified);
+        list_time_text(t->modified, sizeof(t->modified), computer ? 0 : e->meta.modified);
         t->location[0] = 0;
         if (m->searching && e->result) { char parent[FM_PATH]; if (!fm_parent(parent, m->result_paths[e->result-1])) fm_display_path(t->location, parent); }
         /* fx-claude-fluid: the label row covers C: too (Windows 98 My Computer
@@ -1487,7 +1514,7 @@ void files_update(struct files_app *a)
             struct files_bin_row *br = &a->bin_rows[i]; const struct rb_item *item = rb_entry_item(m, e);
             rb_item_name(item, br->name); rb_item_location(item, br->where);
             if (!br->where[0]) snprintf(br->where, sizeof(br->where), _("(unknown)"));
-            time_text(br->deleted, sizeof(br->deleted), item->deleted);
+            list_time_text(br->deleted, sizeof(br->deleted), item->deleted);
             kb_text(t->size, sizeof(t->size), e->meta.size);
             a->rows[i] = (struct du_item){{br->name, br->where, br->deleted, t->type, t->size, t->modified},
                                           icon16(a, e), icon32(a, e), (uint8_t)e->selected, 0, 0, 0, 0};
@@ -1586,7 +1613,7 @@ void files_update(struct files_app *a)
     if (selected==1) for (unsigned i=0;i<count;i++) if (m->entries[i].selected) { info=&m->entries[i]; break; }
     du_set_text(W(a,W_WEB_NAME),info?info->name:_("Folder contents"));
     if (info) {
-        char type[80], modified[64]; fm_type_name(info,type,sizeof(type)); time_text(modified,sizeof(modified),info->meta.modified);
+        char type[80], modified[64]; fm_type_name(info,type,sizeof(type)); list_time_text(modified,sizeof(modified),info->meta.modified);
         du_set_text(W(a,W_WEB_TYPE),type); du_set_text(W(a,W_WEB_SIZE),size); du_set_text(W(a,W_WEB_DATE),modified);
     } else {
         du_set_text(W(a,W_WEB_TYPE),left); du_set_text(W(a,W_WEB_SIZE),_("Select an item to see its details.")); du_set_text(W(a,W_WEB_DATE),"");
@@ -1912,7 +1939,7 @@ static int metadata_apply(struct files_app *a, struct files_scan *s)
         e->meta=n->entries[i].meta;
         if (i<a->capacity) {
             if (e->meta.type==FM_DIR) a->texts[i].size[0]=0; else kb_text(a->texts[i].size,sizeof(a->texts[i].size),e->meta.size);
-            time_text(a->texts[i].modified,sizeof(a->texts[i].modified),e->meta.modified);
+            list_time_text(a->texts[i].modified,sizeof(a->texts[i].modified),e->meta.modified);
             if (W(a,W_LIST)->view==DU_DETAILS) du_invalidate(a->ui,du_list_row(W(a,W_LIST),i));
         }
     }
@@ -2847,7 +2874,7 @@ static int job_begin(struct files_app *a)
 {
     if (a->job_active || a->loading || a->job.kept_pending) return -EBUSY;
     int r=transfer_start(a);
-    if (r) { fm_operation_result("start-worker",a->model.path,r); error_box(a,_("Files"),_("Cannot start the file worker:"),r); return r; }
+    if (r) { fm_operation_result("start-worker",a->model.path,r); error_box(a,_("Files"),_("Cannot start the file operation:"),r); return r; }
     a->transfer->prepare=NULL; a->transfer->ctx=NULL;
     fm_job_destroy(&a->job);
     return 0;

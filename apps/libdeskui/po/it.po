@@ -328,7 +328,7 @@ msgstr "Vietnamita"
 
 #: apps/libdeskui/commdlg.c
 msgid "Thai"
-msgstr "Thai"
+msgstr "Tailandese"
 
 #: apps/libdeskui/commdlg.c
 msgid "Japanese"

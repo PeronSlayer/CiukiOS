@@ -253,7 +253,7 @@ class IconStoreTests(unittest.TestCase):
                    "Add/Remove Programs": "settings:installer", "Display": "settings:display", "Mouse": "settings:mouse", "Keyboard": "settings:keyboard",
                    "System Sounds": "settings:sound", "Accessibility Options": "settings:accessibility", "Date and Time": "settings:date-time", "Task Manager": "program:tasks",
                    "Keyboard Shortcuts": "settings:shortcuts", "Refresh": "action:refresh", "Properties": "action:properties",
-                   "Close    Alt+F4": "action:stop", "About CiukiOS": "menu:about"}
+                   "Close\\tAlt+F4": "action:stop", "About CiukiOS": "menu:about"}
         for label, obj in objects.items():
             self.assertEqual(rows[label], table[obj], label)
         for label in ("System Tools", "Accessories", "Games", "Developer"):   # program groups use the folder icon (Windows 98)

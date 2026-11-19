@@ -894,7 +894,8 @@ static void test_shell(void)
     desk_child_exited(&d,42,0);
     desk_about(&d); int about=d.about; assert(about>=0 && d.clients[about].internal);
     desk_about(&d); assert(d.about==about);
-    desk_minimize(&d,about); assert(d.clients[about].minimized);
+    desk_minimize(&d,about); assert(!d.clients[about].minimized);   /* fx-area-shell: About is a dialog box, it has no minimise */
+    assert(desk_close_box(&d.clients[about]).w && !desk_min_box(&d.clients[about]).w && !desk_minimizable(&d,about));
     desk_about(&d); assert(!d.clients[about].minimized && d.focus==about);
     desk_request_close(&d,about); assert(d.about<0);
     cleanup();

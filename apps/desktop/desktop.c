@@ -31,6 +31,12 @@
 #ifdef __i386__
 #include <ciuki/devices.h>
 #include <ciuki/recovery.h>
+#else
+/* fx-area-shell: host harnesses that compile this file (shell launch, replay,
+ * gate) have no device inventory unless they provide ciuki_devices; About
+ * (fx-aboutui) then shows no device facts. Since fx-aboutui the call was an
+ * implicit declaration there and those harnesses no longer compiled. */
+int ciuki_devices(struct ciuki_devices_info *info);
 #endif
 #include "catalog.h"
 #include "gate.h"
@@ -1055,6 +1061,24 @@ static int desk_browser_fixture_begin(struct desktop *d,const char *url)
     desk_v3_fixture_report(line);
     return pid<0 ? -error : pid;
 }
+/* fx-area-shell: the kernel record's name of a live process (desktop.h process_name). */
+static int process_name(struct desktop *d, uint32_t pid, char *out, size_t size)
+{
+    (void)d;
+    static uint8_t buffer[CIUKI_PROC_LIST_MIN+CIUKI_PROCESS_MAX*sizeof(struct ciuki_proc_record)];
+    int n=ciuki_proc_list(buffer,sizeof(buffer));
+    if (n<=0) return n<0 ? -(errno ? errno : EIO) : -ESRCH;
+    const struct ciuki_proc_system *sys=(const struct ciuki_proc_system *)buffer;
+    if (sys->version!=CIUKI_PROC_VERSION || sys->records!=(uint32_t)n) return -EIO;
+    for (int i=0; i<n; i++) {
+        struct ciuki_proc_record r;
+        memcpy(&r,buffer+sizeof(*sys)+(size_t)i*sizeof(r),sizeof(r));
+        if (r.pid!=pid || !r.name[0]) continue;
+        snprintf(out,size,"%.*s",(int)strnlen(r.name,sizeof(r.name)),r.name);
+        return 0;
+    }
+    return -ESRCH;
+}
 /* f2-33 scenario: the ended PID has no kernel record any more (reaped, not
  * just exited), while the Task Manager and this desktop are still live. */
 static int tasks_verify(const struct desktop *d)
@@ -1797,7 +1821,7 @@ static void wallpaper_worker_prepare(struct desktop *d)
 {
     if (!d->shell || d->sh.gate || wallpaper_worker_started || wallpaper_worker_failed) return;
     int e=desk_wall_worker_start(&wallpaper_worker,DESK_WALL_CACHE,startup_stage);
-    if (e) { wallpaper_worker_failed=1; desk_shell_notify_error(d,_("Wallpaper worker unavailable"),e); return; }
+    if (e) { wallpaper_worker_failed=1; desk_shell_notify_error(d,_("The wallpaper cannot be shown"),e); return; }
     wallpaper_worker.notify=d->wake; wallpaper_worker.notify_ctx=d->wake_ctx;
     wallpaper_worker_started=1;
 }
@@ -1810,7 +1834,7 @@ static void wallpaper_poll(struct desktop *d)
         int e=desk_wall_worker_start(&wallpaper_worker,DESK_WALL_CACHE,startup_stage);
         if (e) {
             wallpaper_worker_failed=1; d->sh.wallpaper_pending=0;
-            desk_shell_notify_error(d,_("Wallpaper worker unavailable"),e); return;
+            desk_shell_notify_error(d,_("The wallpaper cannot be shown"),e); return;
         }
         wallpaper_worker.notify=d->wake; wallpaper_worker.notify_ctx=d->wake_ctx;
         wallpaper_worker_started=1;
@@ -2024,7 +2048,7 @@ static int media_read(struct desktop *d)
         media_worker.initial_fd=d->wake ? d->media_fd : -1;
         int error=pthread_create(&media_worker.thread,NULL,media_run,d);
         if (error==EAGAIN) media_retry_ns=monotonic()+1000000000ull;   /* d->media_fd stays the desktop's */
-        else if (error) { media_worker.failed=1; desk_shell_notify_error(d,_("Media worker unavailable"),error); }
+        else if (error) { media_worker.failed=1; desk_shell_notify_error(d,_("Disc and removable media changes are not shown"),error); }
         else {
             media_worker.started=1;
             if (d->wake) d->media_fd=-1;
@@ -2147,7 +2171,7 @@ static void media_remove(struct desktop *d)
     removal.optical=removal.request.drive<26 && d->sh.media.type[removal.request.drive]==CIUKI_MEDIA_OPTICAL;
     if (d->wake) {
         int e=cp_job_start(&removal.job,media_remove_work,NULL,d->wake,d->wake_ctx);
-        if (e) desk_shell_notify_error(d,_("Media worker unavailable"),e);
+        if (e) desk_shell_notify_error(d,_("The device cannot be stopped"),e);
         d->sh.want_remove=0; return;
     }
     /* Synchronous adapter for isolated host models without an event loop. */
@@ -2345,6 +2369,9 @@ static char *about_hwids(void)
     fclose(f);
     return db;
 }
+#ifndef __i386__
+__attribute__((weak)) int ciuki_devices(struct ciuki_devices_info *info) { (void)info; errno=ENODEV; return -1; }
+#endif
 static void about_read(struct desktop *d)
 {
     struct about_facts *f=&d->sh.about;
@@ -3062,7 +3089,7 @@ static void user_service(struct desktop *d)
     d->v3_links_force|=DESK_LINKS_SCAN;
     desk_logon_done(d); user_switch_saving=user_default_ready=user_initial=0;
     if (error) desk_shell_notify_error(d,_("Desktop folder unavailable"),error);
-    if (!settings_writer_started) desk_shell_notify_error(d,_("Profile settings worker unavailable"),EIO);
+    if (!settings_writer_started) desk_shell_notify_error(d,_("Your settings cannot be saved"),EIO);
     desk_sound(d,SOUND_LOGON);
 }
 /* Serves the requests that shell.c raised while handling input. */
@@ -3214,7 +3241,7 @@ static void shell_service(struct desktop *d)
     }
     if (settings_reload_pending && !settings_writer_started) {
         settings_reload_pending=settings_reload_request=settings_reload_wallpaper=0;
-        desk_shell_notify_error(d,_("Settings worker unavailable"),ENOSYS);
+        desk_shell_notify_error(d,_("Your settings cannot be reloaded"),ENOSYS);
     }
     desktop_wait("settings-read-submit");
     if (settings_reload_request && settings_writer_started && !cfg_writer_read(&settings_writer))
@@ -4174,7 +4201,7 @@ static void shell_discovery_start(struct desktop *d, int gate)
 static void shell_setup(struct desktop *d, int gate)
 {
     shell_discovery_start(d,gate);
-    d->launch=launch_program; d->first_frame=first_frame_record; d->terminate=terminate_child; d->icon=store_icon; d->mixer_set=mixer_apply; d->mixer_line=mixer_line_apply;
+    d->launch=launch_program; d->first_frame=first_frame_record; d->terminate=terminate_child; d->process_name=process_name; d->icon=store_icon; d->mixer_set=mixer_apply; d->mixer_line=mixer_line_apply;
     d->autoplay_fs=fm_native_vfs(); d->autoplay_preference=autoplay_preference; d->media_sound=media_sound;
     d->self_pid=(uint32_t)getpid();
     const char *authority=getenv(CIUKI_TASKS_ENV);
@@ -4242,10 +4269,10 @@ static void shell_setup(struct desktop *d, int gate)
         /* The native bootstrap owns file-worker lifetime. Host models attach
          * storage adapters separately and never write the guest's root paths. */
         int custom_error=custom_prepare(d);
-        if (custom_error) desk_shell_notify_error(d,_("Shell worker unavailable"),custom_error);
+        if (custom_error) desk_shell_notify_error(d,_("Start menu and taskbar changes cannot be saved"),custom_error);
 #endif
         int autoplay_error=desk_autoplay_prepare(d);
-        if (autoplay_error) desk_shell_notify_error(d,_("AutoPlay worker unavailable"),autoplay_error);
+        if (autoplay_error) desk_shell_notify_error(d,_("AutoPlay is not available"),autoplay_error);
         int schedule_error=desk_schedsvc_start(d);
         if (schedule_error) desk_shell_notify_error(d,_("Task Scheduler unavailable"),schedule_error);
         audio_shutdown_wait=d->sound_shutdown; d->sound_shutdown=shutdown_wait;

@@ -898,6 +898,10 @@ struct desktop {
      * no window: the power sequence closes and, after its deadline, ends
      * them with the programs it launched. Fills pids, returns the count. */
     int (*power_w32_pids)(struct desktop *, uint32_t *pids, unsigned cap);   /* count, or -errno (review P2-4) */
+    /* fx-area-shell: a process's module name (the kernel process list) for a
+     * windowless program in the shutdown list, as Windows 98's Close Program
+     * names it; 0 or -errno. NULL: the generic name. */
+    int (*process_name)(struct desktop *, uint32_t pid, char *out, size_t size);
     /* Review P1-1: the forced end of a shutdown that cannot finish
      * (CIUKI_POWER_FORCE_REBOOT / FORCE_OFF), after the user's second Force;
      * NULL on hosts without it. Returns like power_request. */
@@ -1076,6 +1080,7 @@ void desk_minimize(struct desktop *, int index);
  * (cascade and tile), inside the work area between the two bars; the result
  * is the number of windows moved. desk_arrange_undo reverses the last one. */
 int desk_arrangeable(const struct desktop *, int index);
+int desk_dialog_window(const struct desk_client *);   /* fx-area-shell: a shell dialog box: Close only, never minimised */
 int desk_minimizable(const struct desktop *, int index);   /* has a task button, is shown and not owned */
 int desk_arrange(struct desktop *, int kind);   /* DESK_ARRANGE_CASCADE, _TILE_H, _TILE_V */
 int desk_minimize_all(struct desktop *);        /* Win+M, Minimize All Windows */
