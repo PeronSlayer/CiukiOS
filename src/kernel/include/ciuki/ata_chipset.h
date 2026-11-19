@@ -36,6 +36,10 @@ const struct pci_func *ata_chip_bridge(const struct ata_chipset *, uint16_t, uin
 unsigned ata_chip_read(const struct ata_chipset *, unsigned, unsigned);
 bool ata_plan_add(struct ata_timing_plan *, unsigned, unsigned, unsigned);
 int ata_chipset_plan(struct ata_chipset *, unsigned, const uint8_t[512], struct ata_timing_plan *);
+/* fx-dosvideo: the same UDMA negotiation for an IDENTIFY PACKET DEVICE
+ * block (word 0 bits 15:14 = 10b); only the Intel PIIX/ICH family is
+ * qualified for ATAPI DMA, every other family returns -1 with a reason. */
+int ata_chipset_plan_packet(struct ata_chipset *, unsigned, const uint8_t[512], struct ata_timing_plan *);
 int ata_chipset_program(struct ata_channel *, const struct ata_timing_plan *);
 extern const struct ata_config_ops ata_native_config;
 /* Offsets are relative to BAR4 I/O or BAR5 MMIO, with donor access widths. */

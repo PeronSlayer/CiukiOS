@@ -117,13 +117,19 @@ bool ata_plan_add(struct ata_timing_plan *p, unsigned reg, unsigned mask, unsign
     p->writes[p->count++] = (struct ata_timing_write){ (uint8_t)reg, (uint8_t)mask, (uint8_t)v };
     return true;
 }
-int ata_chipset_plan(struct ata_chipset *s, unsigned unit, const uint8_t id[512], struct ata_timing_plan *p)
+static int chipset_plan(struct ata_chipset *s, unsigned unit, const uint8_t id[512], struct ata_timing_plan *p,
+                        bool packet)
 {
     if (!s || !id || !p || unit >= 2) return -1;
     p->count = 0;
     if (s->maximum < 0 || s->maximum > 6) return -1;
+    if (packet && s->family != ATA_CHIP_PIIX) { s->reason = "atapi_dma_unqualified"; return -1; }
     s->reason = "identify_no_udma";
-    if (!(fs_rd16(id + 98) & 0x100) || !(fs_rd16(id + 106) & 4) || (fs_rd16(id) & 0x8000)) return -1;
+    /* Word 0: ATA devices clear bit 15; PACKET devices report 10b in bits
+     * 15:14 (ATA/ATAPI-6 8.15 IDENTIFY DEVICE, 8.16 IDENTIFY PACKET
+     * DEVICE); words 49/53/88/93 have the same meaning in both blocks. */
+    bool kind = packet ? (fs_rd16(id) & 0xc000) == 0x8000 : !(fs_rd16(id) & 0x8000);
+    if (!(fs_rd16(id + 98) & 0x100) || !(fs_rd16(id + 106) & 4) || !kind) return -1;
     unsigned supported = fs_rd16(id + 176) & 0x7f;
     int mode = s->maximum;
     unsigned cable = fs_rd16(id + 186);
@@ -165,6 +171,10 @@ int ata_chipset_plan(struct ata_chipset *s, unsigned unit, const uint8_t id[512]
     s->reason = ok ? "negotiated" : "timing_plan_refused";
     return ok ? mode : -1;
 }
+int ata_chipset_plan(struct ata_chipset *s, unsigned unit, const uint8_t id[512], struct ata_timing_plan *p)
+{ return chipset_plan(s, unit, id, p, false); }
+int ata_chipset_plan_packet(struct ata_chipset *s, unsigned unit, const uint8_t id[512], struct ata_timing_plan *p)
+{ return chipset_plan(s, unit, id, p, true); }
 int ata_chipset_program(struct ata_channel *c, const struct ata_timing_plan *p)
 {
     /* Promise MMIO timing is repaired after hardware SET FEATURES autotiming. */

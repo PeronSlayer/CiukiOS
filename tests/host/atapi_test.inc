@@ -5,7 +5,7 @@ struct packet_fake {
     void (*eject_check)(void);
     uint8_t status, reason, command, bytes[65536], cdb[16], sense_key, asc, ascq;
     unsigned phase_bytes, remaining, pos, packet_words, packet_length, packets, polls;
-    unsigned phases[4], phase_index, phase_count;
+    unsigned phases[40], phase_index, phase_count;
     unsigned packet_unit, attentions;
     bool no_medium, zero_status, bad_iso, needs_start;
     FILE *image;
@@ -30,6 +30,16 @@ struct packet_fake {
     /* ... or answers the next becoming_ready medium-access packets with
      * CHECK CONDITION, NOT READY 04/01 (becoming ready) instead. */
     unsigned becoming_ready, becoming_answers;
+    /* fx-dosvideo: SFF-8038i bus master for packet DMA (atapi_dma_test.inc),
+     * IDENTIFY PACKET words, SET FEATURES and a media gap between DRQ
+     * phases (the drive holds BSY phase_busy_ms after each PIO phase). */
+    uint8_t features, sector_count, bm_command, bm_status, set_mode;
+    uint32_t bm_table, dma_bytes, dma_direct_phys, count_register;
+    uint8_t *dma_direct_buffer;
+    bool dma_cmd, dma_ready, dma_live, dma_defer, dma_direct, dma_bm_error, dma_stuck_master;
+    bool use_packet_id, set_features_abort, set_features_keep_mode;
+    uint16_t packet_id[256];
+    unsigned dma_starts, dma_transfers, data_words, set_features, phase_busy_ms, cdb_complete_at_start;
 };
 static void packet_be32_put(uint8_t *p, uint32_t v) { p[0]=(uint8_t)(v>>24); p[1]=(uint8_t)(v>>16); p[2]=(uint8_t)(v>>8); p[3]=(uint8_t)v; }
 static uint8_t packet_data_byte(unsigned offset) { return (uint8_t)(offset*13+offset/2048); }
@@ -43,12 +53,14 @@ static uint8_t packet_in8(void *ctx, uint16_t port)
     unsigned r=port-f->disk.channel.base;
     if (port==f->disk.channel.control || r==7) {
         f->polls++;
+        if (r==7) f->disk.pending=false; /* Status read acknowledges INTRQ */
         if (f->busy_until && g_ticks<f->busy_until) return 0x80;
         return f->timeout && f->command ? 0x80 : f->status;
     }
     if (r==2) return f->reason;
     if (r==4) return (uint8_t)(f->zero_count ? 0 : f->over_count ? 4000 : f->phase_bytes);
     if (r==5) return (uint8_t)((f->over_count ? 4000 : f->phase_bytes)>>8);
+    if (r==1 && f->command==0xef && f->set_features_abort) return 0x04;
     return r==1 ? 0x20 : 0;
 }
 static void packet_out8(void *ctx, uint16_t port, uint8_t value)
@@ -61,11 +73,28 @@ static void packet_out8(void *ctx, uint16_t port, uint8_t value)
         f->status=f->zero_status ? 0 : 0x40; f->reason=3; f->command=0; return;
     }
     if (!f->packet_selected || port==f->disk.channel.control) { fake_out8(&f->disk,port,value); return; }
+    if (r==1) f->features=value;
+    if (r==2) f->sector_count=value;
     if (r==4) f->host_limit=(f->host_limit&0xff00u)|value;
     if (r==5) f->host_limit=(f->host_limit&0xffu)|(unsigned)value<<8;
+    if (r==7 && value==0xef) {
+        /* SET FEATURES 03h: transfer mode in Sector Count (ATA-6 8.46). */
+        f->command=value; f->set_features++; f->reason=3;
+        if (f->set_features_abort) f->status=0x41;
+        else {
+            CHECK(f->features==3 && (f->sector_count&0xf8)==0x40);
+            f->set_mode=f->sector_count&7; f->status=0x40;
+            if (!f->set_features_keep_mode) {
+                f->packet_id[88]=(uint16_t)((f->packet_id[88]&0xff)|(1u<<(8+f->set_mode)));
+                f->packet_id[63]&=0xf8ff;
+            }
+        }
+        interrupt(&f->disk); return;
+    }
     if (r==7) {
         f->command=value; f->pos=0; f->packet_words=0;
         f->status=0x48; f->reason=1;
+        f->count_register=f->host_limit;
     }
 }
 static void packet_next(struct packet_fake *f)
@@ -81,20 +110,23 @@ static void packet_next(struct packet_fake *f)
         }
     }
     if (f->phase_index==f->phase_count) { f->status=f->zero_status ? 0 : 0x40; f->reason=3; return; }
+    if (f->phase_busy_ms && f->phase_index) f->busy_until=g_ticks+f->phase_busy_ms;
     f->phase_bytes=f->phases[f->phase_index++]; f->remaining=f->phase_bytes;
     f->status=0x48; f->reason=f->bad_direction ? 0 : 2;
 }
+static void packet_cdb(struct packet_fake *f);
+static void packet_dma_after_cdb(struct packet_fake *f);
 static uint16_t packet_in16(void *ctx, uint16_t port)
 {
     struct packet_fake *f=ctx;
     if (!f->packet_selected) return fake_in16(&f->disk,port);
     CHECK(flags&0x200);
     if (f->command==0xa1) {
-        uint16_t v=f->pos==0 ? (uint16_t)(0x8500|(f->packet_length==16)) : 0;
+        uint16_t v=f->use_packet_id ? f->packet_id[f->pos] : f->pos==0 ? (uint16_t)(0x8500|(f->packet_length==16)) : 0;
         if (++f->pos==256) { f->status=0x40; f->reason=3; }
         return v;
     }
-    CHECK(f->remaining);
+    CHECK(f->remaining); f->data_words++;
     unsigned i=f->pos; f->pos+=2;
     uint16_t v=f->bytes[i]|(uint16_t)f->bytes[i+1]<<8;
     if (f->remaining<=2) { f->remaining=0; packet_next(f); } else f->remaining-=2;
@@ -107,6 +139,12 @@ static void packet_out16(void *ctx, uint16_t port, uint16_t value)
     CHECK(flags&0x200); CHECK(f->packet_words<f->packet_length/2);
     fs_wr16(f->cdb+f->packet_words*2,value);
     if (++f->packet_words!=f->packet_length/2) return;
+    f->dma_cmd=f->features&1;
+    packet_cdb(f);
+    if (f->dma_cmd) packet_dma_after_cdb(f);
+}
+static void packet_cdb(struct packet_fake *f)
+{
     f->packets++; f->phase_index=0; f->pos=0;
     /* Media access per MMC (independent of the driver's deadline table). */
     if (f->spinup_ms && (f->cdb[0]==0x28 || f->cdb[0]==0xbe || f->cdb[0]==0x43 || f->cdb[0]==0x25 ||
@@ -220,13 +258,13 @@ static void packet_out16(void *ctx, uint16_t port, uint16_t value)
             unsigned per=f->host_limit/2048*2048; CHECK(per);
             if (f->read_phase_bytes) { CHECK(f->read_phase_bytes<=f->host_limit); per=f->read_phase_bytes; }
             f->phase_count=0;
-            for (unsigned left=blocks*2048;left;) { unsigned n=left<per ? left : per; CHECK(f->phase_count<4); f->phases[f->phase_count++]=n; left-=n; }
+            for (unsigned left=blocks*2048;left;) { unsigned n=left<per ? left : per; CHECK(f->phase_count<40); f->phases[f->phase_count++]=n; left-=n; }
             break;
         }
         default: CHECK(false);
         }
     }
-    packet_next(f);
+    if (!f->dma_cmd) packet_next(f);
 }
 static uint64_t packet_now(void *ctx) { (void)ctx; return g_ticks; }
 static uint64_t packet_deadline(void *ctx, uint64_t deadline) { (void)ctx; return deadline; }

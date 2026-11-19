@@ -516,6 +516,10 @@ static void perf_live(struct dosvm *v, const struct dosvm_perf_sample *s, unsign
             v->info.key.id, v->info.key.generation, s->ms,
             s->control_fast[0], s->control_fast[1], s->control_fast[2],
             s->control_fast[3], s->control_fast[4], s->control_fast[5]);
+    if (s->control_fast[6] || s->control_fast[7] || s->control_fast[8])
+        klog_periodic("[dosvm] control_refused vm=%u gen=%u window_ms=%u hooked=%u form=%u frame=%u",
+            v->info.key.id, v->info.key.generation, s->ms,
+            s->control_fast[6], s->control_fast[7], s->control_fast[8]);
     rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_disk vm=%u gen=%u n=%u reads=%u bytes=%llu writes=%u hm=%u/%u regions=%u",
         v->info.key.id, v->info.key.generation, n, disk->reads, disk->bytes, disk->writes,
         disk->hits, disk->misses, disk->regions);

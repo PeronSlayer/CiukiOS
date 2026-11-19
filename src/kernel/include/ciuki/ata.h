@@ -91,6 +91,13 @@ struct ata_device {
      * requests repeated once through PIO. Records are bounded per unit. */
     uint32_t early_irqs, interrupted_inflight, dma_retries;
     uint8_t packet_bytes, packet_type, sense_key, asc, ascq;
+    /* fx-dosvideo: ATAPI bus-master DMA for READ(10)/READ CD. packet_dmadir
+     * is IDENTIFY PACKET word 62 bit 15 on an ATA/ATAPI-7 device (Features
+     * bit 2 then names the device-to-host direction, libata
+     * atapi_id_dmadir); packet_dma_reason is why a packet unit stays PIO. */
+    bool packet_dmadir;
+    const char *packet_dma_reason;
+    uint64_t packet_dma_commands, packet_pio_commands;
     const char *ready_stage;
     int ready_error;
     enum atapi_media media;

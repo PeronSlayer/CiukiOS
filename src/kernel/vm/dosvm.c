@@ -569,17 +569,23 @@ static bool fast_finish(struct dosvm *v, struct v86_frame *f, uint16_t port)
 static bool fast_control(struct dosvm *v, struct v86_frame *f, const struct dpmi_seg *cs,
                          uint8_t op, unsigned len)
 {
-    if (!cs || len != 1) return false;
     bool call = f->tf.err != 0;
     uint8_t vector = (uint8_t)(f->tf.err >> 3);
     if (call) {
         uint8_t imm;
         struct dpmi_vec h = v->dpmi.vec[vector];
         uint8_t ah = (uint8_t)(f->tf.eax >> 8);
-        if (op != 0xCD || (vector == 0x21 ? ah != 0x2C : vector == 0x1A ? ah != 0 : (uint16_t)f->tf.eax != 3) ||
-            h.sel != DPMI_HOST_CS || h.off != DPMI_PM_INT + vector ||
-            !lean_fetch(v, f, cs, 1, &imm) || imm != vector) return false;
+        /* fx-dosvideo: Warcraft II's intro and menu (T23 5aa45cc4) still
+         * showed control_fast time=0 with ~6400 calls/s on the 31 us
+         * ordinary route and no lean refusal: count the silent gates of a
+         * candidate service call so the record names the one in effect. */
+        if (vector == 0x21 ? ah != 0x2C : vector == 0x1A ? ah != 0 : (uint16_t)f->tf.eax != 3) return false;
+        if (!cs || len != 1 || op != 0xCD || !lean_fetch(v, f, cs, 1, &imm) || imm != vector) {
+            v->perf.control_fast[7]++; return false;
+        }
+        if (h.sel != DPMI_HOST_CS || h.off != DPMI_PM_INT + vector) { v->perf.control_fast[6]++; return false; }
     } else {
+        if (!cs || len != 1) return false;
         if (op != 0xFA && op != 0xFB) return false;
         /* Same retirement of the preceding STI shadow as lean_io's
          * #GP(0) entry. Live TF/restore obligations still refuse below. */
@@ -711,13 +717,20 @@ bool dosvm_trap_fast(struct trap_frame *tf)
     if (tf->vector != 13 || (tf->err && tf->err != (0x21u << 3 | 2) && tf->err != (0x33u << 3 | 2) &&
                              tf->err != (0x1Au << 3 | 2))) return false;
     struct dosvm *v = owner(g_current);
-    if (!v || !v->continuation || v->fast_retired) return false;
+    if (!v || !v->continuation) return false;
+    if (v->fast_retired) {
+        if (tf->err && !(tf->eflags & V86_VM)) v->perf.control_fast[8]++;
+        return false;
+    }
     vme_import(v, (const struct v86_frame *)tf);
     bool pm = !(tf->eflags & V86_VM);
     if (tf->err && !pm) return false;
     /* trap_dispatch hands a ring-3 frame to the monitor only for a running
      * DPMI client (dosvm_client); anything else keeps its ordinary route. */
-    if (pm != v->frame_pm || (pm && !v->dpmi.active)) return false;
+    if (pm != v->frame_pm || (pm && !v->dpmi.active)) {
+        if (tf->err && pm) v->perf.control_fast[8]++;
+        return false;
+    }
     /* V86 decodes only a likely hot port access. PM additionally offers
      * CLI/STI and the selected IDT faults for register-only services. */
     uint16_t dx = (uint16_t)tf->edx;

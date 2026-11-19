@@ -16,6 +16,11 @@ devices independently of DMA. Slot is `channel * 2 + unit`, so the T23
 secondary master is slot 2; this is not the C: drive index. ATAPI bypasses the
 512-byte MBR/blkpart path and mounts its 2048-byte data session as ISO 9660.
 The f1-44 DMA admission applies only to ATA IDENTIFY, so ATAPI stays on PIO.
+fx-dosvideo (2026-11-19) amends this: on an Intel PIIX/ICH controller the
+packet unit's UDMA mode is negotiated from IDENTIFY PACKET DEVICE, set with
+SET FEATURES 03h and verified, and READ(10)/READ CD move by bus-master DMA;
+other families and every failure stay PIO (`docs/validation/fx-dosvideo.md`,
+section "Intro stutter").
 
 The supplied T23 record reaches the optical readiness/mount sequence and fails
 before a drive letter is published. A failure in initial `atapi_ready`, an ISO
