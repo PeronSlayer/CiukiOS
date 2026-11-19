@@ -256,6 +256,14 @@ static int exercise(const char *name, void *m, const struct w32_upper_env *e, ui
         STEP(RELEASE(bytes) == 0);
         return 1;
     }
+    if (same(name, "oledlg.dll")) {
+        /* fx-inst-engines round 3 (qualified for Setup Factory 5's Builder): Wine 10.0 oledlg_main.c
+         * OleUIBusyA is a stub answering OLEUI_FALSE (0) without a dialog. */
+        PROC(OleUIBusyA, UINT, W32API, (void *));
+        STEP(OleUIBusyA);
+        STEP(OleUIBusyA(0) == 0);
+        return 1;
+    }
     if (same(name, "oleaut32.dll")) {
         PROC(SysAllocString, WCHAR *, W32API, (const WCHAR *));
         PROC(SysStringLen, UINT, W32API, (const WCHAR *));

@@ -122,9 +122,18 @@ int W32API GetWindowRgn(HWND h, HANDLE out) {
   U32_GUARD;
   u32_gdi_ensure(); /* fx-bc-w32q: app GDI handles before any DC */
   struct u32_window *w = u32_window(h);
-  if (!w || !w->rgn || !out || !u32_gdi || !u32_gdi->region_rects ||
-      !u32_gdi->region_set)
+  if (!w || !w->rgn || !out)
     return 0; /* ERROR: no region set */
+  /* fx-inst-engines round 3: a copy of the whole region and its type, as Wine 10.0 win32u/window.c
+   * NtUserGetWindowRgnEx does (NtGdiCombineRgn(hrgn, win_rgn, 0, RGN_COPY)). The rectangle copy below
+   * stopped at U32_RECTS (64) and answered ERROR for a larger region: a skin's mask region (Ghost
+   * Installer's GSkinner shapes its wizard and its buttons with ExtCreateRegion) has hundreds. */
+  HANDLE gdi = GetModuleHandleA("gdi32.dll");
+  int(W32API *combine)(HANDLE, HANDLE, HANDLE, int) = gdi ? GetProcAddress(gdi, "CombineRgn") : 0;
+  if (combine)
+    return combine(out, w->rgn, 0, 5 /* RGN_COPY */);
+  if (!u32_gdi || !u32_gdi->region_rects || !u32_gdi->region_set)
+    return 0;
   RECT r[U32_RECTS];
   UINT n = u32_gdi->region_rects(w->rgn, r, U32_RECTS);
   if (n > U32_RECTS || !u32_gdi->region_set(out, r, n))

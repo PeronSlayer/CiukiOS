@@ -429,6 +429,8 @@ void u32_client_insets(struct u32_window *, RECT *);
 void u32_nc_result(struct u32_window *, const RECT *window, const RECT *client);
 POINT u32_surface_origin(struct u32_window *);
 void u32_surface_size(struct u32_window *, UINT *, UINT *);
+/* fx-inst-engines: the surface extent before the 1-pixel minimum (0 or less: an empty client area). */
+void u32_surface_extent(struct u32_window *, int *, int *);
 void u32_destroy_paint(struct u32_window *);
 void u32_paint_frame(HWND);
 void u32_paint_frame_region(HWND, HRGN);

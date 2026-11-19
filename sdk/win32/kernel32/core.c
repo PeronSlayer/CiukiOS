@@ -387,6 +387,34 @@ HANDLE W32API CreateFileMappingA(HANDLE file, SECURITY_ATTRIBUTES *sa,
     SetLastError(223);
     return 0;
   }
+  /* fx-inst-engines round 3: flProtect carries the section attributes beside the page protection (Microsoft Learn,
+   * CreateFileMappingA: "an application can specify one or more of the following attributes for the file mapping
+   * object by combining them with one of the preceding page protection values"; SEC_COMMIT is the default).
+   * Wine 10.0 dlls/kernelbase/sync.c CreateFileMappingW splits them off before checking the protection (a
+   * protection of 0 is PAGE_READONLY for Windows 9x) and server/mapping.c get_mapping_flags accepts exactly one of
+   * SEC_COMMIT, SEC_RESERVE and SEC_IMAGE (SEC_RESERVE on a file is a file section). The kernel's W32_SECTION
+   * record takes the page protection alone and answered 87: Wine's DPLAYX creates its shared block with
+   * PAGE_READWRITE | SEC_COMMIT, its DllMain failed, and with it every game that loads DirectPlay (RollerCoaster
+   * Tycoon). SEC_COMMIT and SEC_RESERVE (a section is committed whole), SEC_NOCACHE (PAGE_NOCACHE) and
+   * SEC_WRITECOMBINE (a caching hint) are served; SEC_IMAGE (no image sections through this call),
+   * SEC_LARGE_PAGES and SEC_COMMIT | SEC_RESERVE are ERROR_INVALID_PARAMETER. */
+  {
+    const DWORD file_type = 0x00800000u, image = 0x01000000u, reserve = 0x04000000u, commit = 0x08000000u,
+                nocache = 0x10000000u, combine = 0x40000000u, large = 0x80000000u;
+    DWORD type = protect & (file_type | image | reserve | commit | nocache | combine | large);
+    protect &= ~(file_type | image | reserve | commit | nocache | combine | large);
+    if (!(type & (file_type | image | reserve | commit)))
+      type |= commit;
+    DWORD kind = type & (file_type | image | reserve | commit);
+    if ((kind != commit && kind != reserve) || (type & large)) {
+      SetLastError(87);
+      return 0;
+    }
+    if (!protect)
+      protect = W32_PAGE_READONLY;
+    if (type & nocache)
+      protect |= W32_PAGE_NOCACHE;
+  }
   WCHAR w[261];
   if (name && !MultiByteToWideChar(1252, 0, name, -1, w, 261))
     return 0;

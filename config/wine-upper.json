@@ -27873,7 +27873,7 @@
         "shared_seed_pages": 48,
         "startup_committed_pages_model": 50
       },
-      "qualified": false,
+      "qualified": true,
       "resource_entries": 199,
       "sha256": "55cc29b409d71f1524418e4c88e7925070df4df2641c2a7207990513cfce6ff0",
       "size_of_image": 196608
@@ -31409,7 +31409,6 @@
     "imm32.dll": "fx-beta-imm: the authored IMM32 facade forwards bounded context association and no-active-IME calls to USER32 and its lifetime cleanup. The measured Wine candidate remains unqualified and needs twelve WIN32U system-call exports unavailable in CiukiOS."
   },
   "pending_qualification": {
-    "oledlg.dll": "fx-hlutils: import closure and H0/H1 qualification required",
     "wininet.dll": "fx-hlutils: import closure and H0/H1 qualification required"
   },
   "programs": {
@@ -31548,7 +31547,7 @@
     "wine-private": "Wine-private helper with no Windows 98 meaning; a Wine-side source patch removes the call path. No Wine-private export enters the core."
   },
   "schema": 2,
-  "status": "built twice identically with the recorded patches; re-audited against the core; 25 reused PEs qualified by the recorded H0 binding and H1 DllMain evidence and staged in the image builtin store (f5-20D); the guest case w32-upper-dlls-qemu-t23 is the gate for their use; the others are rejected by T1",
+  "status": "built twice identically with the recorded patches; re-audited against the core; 26 reused PEs qualified by the recorded H0 binding and H1 DllMain evidence and staged in the image builtin store (f5-20D); the guest case w32-upper-dlls-qemu-t23 is the gate for their use; the others are rejected by T1",
   "typelibs": {
     "stdole2.tlb": {
       "file_bytes": 24576,

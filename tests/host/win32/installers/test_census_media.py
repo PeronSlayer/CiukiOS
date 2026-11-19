@@ -159,12 +159,14 @@ class EngineCompletionTests(unittest.TestCase):
 
     def test_winzip_se_rollercoaster_setup_installs_and_uninstalls(self):
         """Needs SHFileOperationA with more than 64 FO_COPY pairs and missing destination folders created. The setup
-        then starts the game, whose reused Wine DPLAYX maps its shared block with MapViewOfFileEx(FILE_MAP_WRITE) at
-        0x50000000; H1 serves pagefile views read-only, so that DllMain fails (an H1 gap, recorded in the report)."""
+        then starts the game, whose reused Wine DPLAYX creates its shared block with CreateFileMappingA(PAGE_READWRITE
+        | SEC_COMMIT) and maps it with MapViewOfFileEx(FILE_MAP_WRITE) at 0x50000000 (fx-inst-engines round 3: KERNEL32
+        splits the SEC_* attributes off, H1 serves pagefile sections as the kernel does): its DllMain must attach."""
         result = run(self, 'winzipse-rct', 300)
         self.assertEqual(result['stage'], 'completed', result)
-        self.assertFalse([r for r in result.get('records', []) if r.startswith(('REFUSE', 'FAULT')) and 'DPLAYX' not in r],
-                         result)
+        self.assertFalse([r for r in result.get('records', []) if r.startswith(('REFUSE', 'FAULT'))], result)
+        self.assertFalse([r for r in result.get('records', []) if 'dllmain-attach-failed' in r], result)
+        self.assertTrue(result.get('product', {}).get('ran'), result)   # the game it starts runs (census.PRODUCTS)
         u = result.get('uninstall', {})
         self.assertTrue(u.get('ran') and not u.get('timeout') and u.get('key_removed'), result)
         self.assertEqual(u['program_files_after'], 0, result)
@@ -185,17 +187,22 @@ class EngineCompletionTests(unittest.TestCase):
         result = run(self, 'gentee', 240)
         self.assertEqual(result['stage'], 'completed', result)
         u = result.get('uninstall', {})
-        self.assertTrue(u.get('ran') and u.get('key_removed'), result)
-        self.assertEqual(u['program_files_after'], 0, result)
+        # fx-inst-engines round 3: its last window closes (the "Close" button; EnableWindow no longer leaves the
+        # focus on the disabled "Delete All"). It then deletes itself through a .BAT, which CiukiOS runs in the
+        # DOS agent and H1 cannot run: at most that one file stays, and only when the batch was started.
+        self.assertTrue(u.get('ran') and u.get('key_removed') and not u.get('timeout'), result)
+        self.assertLessEqual(u['program_files_after'], 1 if u.get('dos_launches') else 0, result)
 
     def test_setup_factory_5_installs_and_uninstalls(self):
         """Needs WideCharToMultiByte WC_COMPOSITECHECK (the static CRT's case tables; before, every session variable
         lost its first two characters) and a native program for the readme association. The product's Builder,
-        started from the last page, needs OLEDLG (not yet qualified: config/wine-upper.json)."""
+        started from the last page, needs OLEDLG (qualified in fx-inst-engines round 3) and its own VIC32.DLL, whose
+        .bss has PointerToRawData 0 (zero-filled since round 3; it held the MZ header and its DllMain failed). The
+        Builder runs and the census closes it as the user would (census.PRODUCTS)."""
         result = run(self, 'setupfactory-5', 300)
         self.assertEqual(result['stage'], 'completed', result)
-        self.assertFalse([r for r in result.get('records', []) if r.startswith(('REFUSE', 'FAULT')) and 'oledlg' not in r],
-                         result)
+        self.assertFalse([r for r in result.get('records', []) if r.startswith(('REFUSE', 'FAULT'))], result)
+        self.assertTrue(result.get('product', {}).get('ran'), result)
         u = result.get('uninstall', {})
         self.assertTrue(u.get('ran') and not u.get('timeout') and u.get('key_removed'), result)
         self.assertEqual(u['program_files_after'], 0, result)

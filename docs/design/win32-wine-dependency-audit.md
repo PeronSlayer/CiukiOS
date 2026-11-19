@@ -281,7 +281,7 @@ Wine `b073859675060c9211fcbccfd90e4e87520dc2c2`, archive SHA-256 `c5e0b3f5f7efaf
 | dplayx.dll | `0x749d0000` | 204,800 | 204,800 | 50 | 2 | 6 | `74f7823ad8812309` | reused, qualified (staged builtin) |
 | dplay.dll | `0x74a10000` | 24,576 | 24,576 | 6 | 1 | 3 | `ac6e6ce0d49511de` | reused, qualified (staged builtin) |
 | dpwsockx.dll | `0x74a20000` | 57,344 | 57,344 | 14 | 2 | 6 | `fbced0de59bf76fe` | reused, qualified (staged builtin) |
-| oledlg.dll | `0x74a30000` | 196,608 | 196,608 | 48 | 2 | 199 | `55cc29b409d71f15` | build candidate, pending H1 |
+| oledlg.dll | `0x74a30000` | 196,608 | 196,608 | 48 | 2 | 199 | `55cc29b409d71f15` | reused, qualified (staged builtin) |
 | wininet.dll | `0x74a60000` | 430,080 | 430,080 | 105 | 2 | 201 | `b0e239b592369461` | build candidate, pending H1 |
 | actxprxy.dll | `0x74ad0000` | 188,416 | 188,416 | 46 | 3 | 25 | `749b32a19e02cae8` | reused, qualified (staged builtin) |
 | msi.dll | `0x74b00000` | 1,036,288 | 1,036,288 | 253 | 2 | 422 | `c3981260846bab12` | reused, qualified (staged builtin) |
@@ -289,8 +289,6 @@ Wine `b073859675060c9211fcbccfd90e4e87520dc2c2`, archive SHA-256 `c5e0b3f5f7efaf
 | odbccp32.dll | `0x74c10000` | 53,248 | 53,248 | 13 | 2 | 0 | `42c537cb1d59da9f` | reused, qualified (staged builtin) |
 | msimsg.dll | `0x74c20000` | 24,576 | 24,576 | 6 | 1 | 6 | `bc9a2eacc592dfa0` | reused, qualified (staged builtin) |
 | msisip.dll | `0x74c30000` | 36,864 | 36,864 | 9 | 2 | 3 | `e5817ec44ed0c609` | reused, qualified (staged builtin) |
-
-`oledlg.dll`: fx-hlutils: import closure and H0/H1 qualification required.
 
 `wininet.dll`: fx-hlutils: import closure and H0/H1 qualification required.
 

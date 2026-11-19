@@ -1101,7 +1101,7 @@ void h1_game_options(const char *text) {
         host_print("GAME secret loaded="); host_number(secret[0] != 0); host_print("\n");
     }
     for (unsigned i = 0; a && i < sizeof(answers) - 1 && ((a[i] >= 'a' && a[i] <= 'z') || (a[i] >= 'A' && a[i] <= 'Z') || a[i] == '.' || a[i] == '!' || a[i] == '*' ||
-                a[i] == '_' || a[i] == '~' || a[i] == '#'); i++)
+                a[i] == '_' || a[i] == '~' || a[i] == '#' || a[i] == '^' || a[i] == '='); i++)
         answers[i] = a[i];
     host_print("GAME defaults idle_ms="); host_number(idle); host_print(" max="); host_number(max);
     host_print(" answers="); host_print(answers); host_print("\n");
@@ -1207,6 +1207,15 @@ static void default_key(void) {
             key_event(CIUKI_INPUT_TEXT, (uint8_t)lower, 0, t - start_ms);
         key_event(CIUKI_INPUT_KEY, letter, 0, t - start_ms + 40);
         key_event(CIUKI_INPUT_KEY, 0x38, 0, t - start_ms + 50);
+        return;
+    }
+    /* fx-inst-engines round 3: '^' is Up and '=' Down (CIUKI_KEY_UP/DOWN, extended scancodes, no character):
+     * the arrow keys move the selection inside a radio group, as a keyboard user accepts a licence ("I agree")
+     * whose group starts on the checked "I do not agree" (Setup Factory 6). */
+    if (c == '^' || c == '=') {
+        uint32_t arrow = c == '^' ? 0x148u : 0x150u;
+        key_event(CIUKI_INPUT_KEY, arrow, 1, t - start_ms);
+        key_event(CIUKI_INPUT_KEY, arrow, 0, t - start_ms + 40);
         return;
     }
     /* fx-hlrun: '!' is Escape (IDCANCEL of a dialog). */
@@ -1528,8 +1537,23 @@ static int32_t desktop_send(const struct ciuki_message *m) {
                 windows[i].id = 0;
                 surface_release(windows[i].fd);
             }
-        if (installer_idle_ms && focus_id == id && focus_generation == generation)
-            focus_id = focus_generation = 0; /* the next window created takes the focus */
+        /* The next window created takes the focus. fx-inst-engines round 3: in every mode, not only the VISE
+         * installer driver's: a program that replaces its window (RollerCoaster Tycoon closes its first
+         * 1024 x 768 window and creates its 640 x 480 one) kept the operator on the closed window, so no answer
+         * or click ever reached it (the desktop activates another window when the active one closes). */
+        if (focus_id == id && focus_generation == generation) {
+            focus_id = focus_generation = 0;
+            /* As the desktop activates the next window when the active one closes (apps/desktop: the top-level
+             * window below it): the most recent remaining window that has presented frames (it was shown).
+             * RollerCoaster Tycoon's game window is left when its message box closes. */
+            unsigned next = H1_WINDOWS;
+            for (unsigned i = 0; i < H1_WINDOWS; i++)
+                if (windows[i].id && windows[i].gdi_frames &&
+                    (next == H1_WINDOWS || windows[i].generation > windows[next].generation))
+                    next = i;
+            if (next < H1_WINDOWS)
+                activate(windows[next].id, windows[next].generation);
+        }
     }
     if (op == DESK_V3_ACTIVATE && m->length >= DESK_V3_HEADER + 8 && get32(m->data + 16))
         activate(id, generation);
@@ -1606,7 +1630,12 @@ static int32_t desktop_send(const struct ciuki_message *m) {
         struct ciuki_message *r = event(DESK_V3_RESULT, 8, token, id, generation);
         if (r) { put32(r->data + 16, op); put32(r->data + 20, (uint32_t)result); }
     }
-    if (op == DESK_CREATE_WINDOW && !focus_id)
+    /* fx-inst-engines round 3: also when the focused window is gone (a window re-created under its id with a new
+     * generation and no close in between: RollerCoaster Tycoon's 1024 x 768 window becoming its 640 x 480 one). */
+    int focus_open = 0;
+    for (unsigned i = 0; focus_id && i < H1_WINDOWS; i++)
+        focus_open |= windows[i].id == focus_id && windows[i].generation == focus_generation;
+    if (op == DESK_CREATE_WINDOW && (!focus_id || !focus_open))
         activate(id, generation);
     return 0;
 }

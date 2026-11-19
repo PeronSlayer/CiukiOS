@@ -180,6 +180,7 @@ GH CreatePen(int, int, DWORD);
 GH CreateRectRgn(int, int, int, int);
 int GetRgnBox(GH, RECT *);
 BOOL PtInRegion(GH, int, int);
+int CombineRgn(GH, GH, GH, int);
 GH CreateRoundRectRgn(int, int, int, int, int, int);
 GH ExtCreatePen(DWORD, DWORD, const void *, DWORD, const DWORD *);
 BOOL PolyPolyline(GH, const POINT *, const DWORD *, DWORD);
@@ -764,6 +765,16 @@ static void upper_windows(void) {
   CHECK(SetWindowRgn(top, (HANDLE)(uintptr_t)CreateRoundRectRgn(0, 0, 40, 40, 10, 10), 1));
   CHECK(GetWindowRgn(top, (HANDLE)(uintptr_t)region) == 3 &&
         GetRgnBox(region, &r) && r.right == 40 && !PtInRegion(region, 0, 0));
+  /* fx-inst-engines round 3: a region of 100 bands (a skin mask) is copied whole, not refused. */
+  GH comb = CreateRectRgn(0, 0, 0, 0);
+  for (int k = 0; k < 100; k++) {
+    GH bar = CreateRectRgn(0, 2 * k, 30 + k % 5, 2 * k + 1);
+    CHECK(CombineRgn(comb, comb, bar, 2 /* RGN_OR */) == 3 || k == 0);
+    DeleteObject(bar);
+  }
+  CHECK(SetWindowRgn(top, (HANDLE)(uintptr_t)comb, 0));
+  CHECK(GetWindowRgn(top, (HANDLE)(uintptr_t)region) == 3 && GetRgnBox(region, &r) && r.bottom == 199 &&
+        r.right == 34 && PtInRegion(region, 33, 198) && !PtInRegion(region, 0, 1) && PtInRegion(region, 0, 0));
   CHECK(SetWindowRgn(top, 0, 0) && !GetWindowRgn(top, (HANDLE)(uintptr_t)region));
   DeleteObject(region);
   /* Monitors and DPI: one 96-DPI monitor. */
