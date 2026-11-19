@@ -31,6 +31,15 @@ struct lease_prof_window {
     struct { uint32_t id,user,kernel; char name[9]; char group; } tasks[LEASE_TASK_SLOTS];
     struct { uint32_t key,count,ms; } ops[LEASE_OP_SLOTS];
     uint32_t samples,user,kernel,replaced,tasks_other,ops_other;
+    /* fx-hlplay round 2: the game's W32_VM_ALLOC/W32_VM_FREE by class.
+     * runtime: MEM_RESERVE|MEM_COMMIT|MEM_TOP_DOWN at no address, the Win32
+     * runtime's page allocator (services map: gdi32, kernel32 temporaries,
+     * heap segments and large blocks); commit: MEM_COMMIT alone into a
+     * reservation (a C runtime's own heap, e.g. the MSVC 6 small-block heap
+     * on Windows 9x); reserve: MEM_RESERVE alone; app: any other reserve and
+     * commit (the program's VirtualAlloc). upd12a showed 100-550 allocations
+     * a second with no way to tell their caller. */
+    struct { uint32_t runtime,commit,reserve,app,release,decommit,failed,page,small,large,kib; } vm;
 };
 static struct lease_prof_window lease_prof;
 static void lease_prof_page(uint32_t eip)
@@ -126,6 +135,25 @@ void lease_perf_syscall(uint32_t pid,uint64_t elapsed,uint32_t operation,uint32_
     }
     irq_restore(f);
 }
+void lease_perf_vm(uint32_t pid,uint32_t operation,uint32_t flags,uint32_t address,uint32_t bytes,int32_t status)
+{
+    uint32_t f=irq_save();
+    if (lease_cpu.active && lease_cpu.pid==pid) {
+        if (status) lease_prof.vm.failed++;
+        else if (operation==W32_VM_FREE) {
+            if (flags==W32_MEM_DECOMMIT) lease_prof.vm.decommit++; else lease_prof.vm.release++;
+        } else if (operation==W32_VM_ALLOC) {
+            uint32_t kind=flags&(W32_MEM_RESERVE|W32_MEM_COMMIT);
+            if (kind==W32_MEM_COMMIT) lease_prof.vm.commit++;
+            else if (kind==W32_MEM_RESERVE) lease_prof.vm.reserve++;
+            else if (!address && flags&W32_MEM_TOP_DOWN) lease_prof.vm.runtime++;
+            else lease_prof.vm.app++;
+            if (bytes<=4096u) lease_prof.vm.page++; else if (bytes<=65536u) lease_prof.vm.small++; else lease_prof.vm.large++;
+            lease_prof.vm.kib+=(bytes+1023u)/1024u;
+        }
+    }
+    irq_restore(f);
+}
 void lease_perf_fault(uint32_t pid)
 {
     uint32_t f=irq_save();
@@ -200,6 +228,10 @@ static void lease_prof_report(uint32_t pid,struct lease_prof_window *p)
         n+=(unsigned)r; p->ops[best].count=0;
     }
     klog_periodic("[3d] ops pid=%u other=%u top=%s",pid,p->ops_other,n ? text : "-");
+    if (p->vm.runtime || p->vm.commit || p->vm.reserve || p->vm.app || p->vm.release || p->vm.decommit || p->vm.failed)
+        klog_periodic("[3d] vm pid=%u runtime=%u commit=%u reserve=%u app=%u release=%u decommit=%u failed=%u "
+            "page=%u small=%u large=%u alloc_kib=%u",pid,p->vm.runtime,p->vm.commit,p->vm.reserve,p->vm.app,
+            p->vm.release,p->vm.decommit,p->vm.failed,p->vm.page,p->vm.small,p->vm.large,p->vm.kib);
 }
 static void lease_perf_poll(void)
 {

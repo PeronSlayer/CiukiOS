@@ -15,7 +15,7 @@ static BOOL display(struct dd_display *out) {
   *out=(struct dd_display){.width=1024,.height=768,.bpp=32,.vram=4*1024*1024,.count=1,.modes={{640,480,16}}};return 1;
 }
 static DDRESULT lease(uintptr_t h,DWORD w,DWORD y,DWORD b,struct dd_lease *out) {
-  (void)h; current=(struct dd_lease){1,current.token+1,current.generation+1,w,y,b,w};*out=current;return 0;
+  (void)h; current=(struct dd_lease){1,current.token+1,current.generation+1,w,y,b,w,0};*out=current;return 0;
 }
 static void revoke(uintptr_t h) { (void)h;current.active=0; }
 static void poll(uintptr_t h,struct dd_lease *out) { (void)h;*out=current; }

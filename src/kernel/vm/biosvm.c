@@ -1399,6 +1399,7 @@ static int claim_video(void)
  * whose begin stopped the bound accelerator, for every accelerated family:
  * the video BIOS polls registers that driver had programmed. */
 extern bool fbdev_firmware_ready(void) __attribute__((weak));
+extern bool fbdev_flip_firmware_ready(void) __attribute__((weak));
 static int video_owner(const char *call)
 {
     if (!fbdev_firmware_ready || fbdev_firmware_ready()) return 0;
@@ -2046,6 +2047,36 @@ int biosvm_video_window_sync(const void *surface, uint32_t bytes, uint32_t *writ
     ddx_leave();
     e=video_finish(e ? -V86_EIO : 0,false);
 done_sync:
+    kmutex_unlock(&request_mutex);
+    return e;
+}
+
+/* fx-hlplay round 4: the page flip of a present lease on an adapter with
+ * no accelerator (fbdev_flip_show): the VESA driver's AdjustFrame, upstream
+ * VBESetDisplayStart(.., TRUE), VBE 4F07h BL=80h. fbdev calls it without
+ * its presenter. Only while the VESA driver's screen is active and no
+ * accelerator, full-screen session, recovery or other video claim owns the
+ * adapter (fbdev_flip_firmware_ready); otherwise -EBUSY and the lease keeps
+ * the page it shows. */
+int biosvm_video_display_start(uint32_t x, uint32_t y)
+{
+    if (!g_current || g_current==vm_thread || !(read_eflags()&V86_IF) || x>0xffff || y>0xffff) return -EINVAL;
+    int e=biosvm_video_prepare();
+    if (e) return e;
+    kmutex_lock(&request_mutex);
+    struct vesa_ddx_status st;
+    vesa_ddx_status(&st);
+    if (fullscreen_video || video_claimed || video_recovering || family_disabled(BIOS_VIDEO) ||
+        !ddx_opened || st.state!=VESA_DDX_ACTIVE || !fbdev_flip_firmware_ready || !fbdev_flip_firmware_ready()) {
+        e=-EBUSY; goto done_start;
+    }
+    if ((e=claim_video())) goto done_start;
+    ddx_enter(false,false);
+    e=vesa_ddx_adjust_frame((int)x,(int)y);
+    if (ddx_transport_failed) vesa_ddx_forget();
+    ddx_leave();
+    e=video_finish(e ? -V86_EIO : 0,false);
+done_start:
     kmutex_unlock(&request_mutex);
     return e;
 }

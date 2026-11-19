@@ -286,6 +286,10 @@ uint32_t pmm_alloc_contig(uint32_t pages) { uint32_t p=alloc_page; alloc_page+=p
 int kvsnprintf(char *buf,size_t size,const char *fmt,va_list ap) { return vsnprintf(buf,size,fmt,ap); }
 static bool fake_accel_live;
 bool fbdev_firmware_ready(void) { return !fake_accel_live; }
+/* fx-hlplay round 4: a present lease on a linear mode without an accelerator. */
+static bool flip_ready;
+bool fbdev_flip_firmware_ready(void) { return flip_ready && !fake_accel_live; }
+static unsigned video_start_bx, video_start_cx, video_start_dx;
 #include "../../src/kernel/core/apm_ports.c"
 #include "../../src/kernel/vm/fwinput.c"
 
@@ -467,7 +471,10 @@ void v86_enter(const struct v86_frame *initial, uint32_t *saved)
                 if (!v->windowed) putword(m + 40, 4, 0xE0000000);
             }
         } else if (ax==0x4F06) { live.tf.ebx=640;live.tf.ecx=640;live.tf.edx=1024; }
-        else if (ax==0x4F07) { if (initial->tf.ebx==0x80) g_ticks+=17; }
+        else if (ax==0x4F07) {
+            if (initial->tf.ebx==0x80) g_ticks+=17;
+            video_start_bx=initial->tf.ebx&0xFFFF; video_start_cx=initial->tf.ecx&0xFFFF; video_start_dx=initial->tf.edx&0xFFFF;
+        }
         else if (ax==0x4F08) {
             if (!bl) video_dac_bits=video_dac8 && bh>=8 ? 8 : 6;
             live.tf.ebx=video_dac_bits<<8;
@@ -1752,6 +1759,31 @@ static void test_dpms(void)
     CHECK(biosvm_video_dpms(4)==-EIO && !video_active && !video_claimed);
     printf("PASS G10 real BIOS VM DPMS through the VESA driver: screen initialized once, on/standby/off registers, unsupported and failed set, VGA lease and aperture cleanup\n");
 }
+/* fx-hlplay round 4: the page flip of a present lease without an
+ * accelerator is the VESA driver's AdjustFrame through the BIOS VM: one
+ * 4F07h with BL=80h, CX=0, DX=the page's first scan line; refused while an
+ * accelerator runs, before the screen is active, or for a bad start. */
+static void test_display_start(void)
+{
+    video_fixture();
+    flip_ready=true;
+    unsigned before=video_calls_of(0x4f07);
+    CHECK(biosvm_video_display_start(0,480)==-EBUSY && video_calls_of(0x4f07)==before); /* no active screen yet */
+    CHECK(!biosvm_video_dpms(0)); /* VESAScreenInit on the loader's mode */
+    before=video_calls_of(0x4f07);
+    CHECK(!biosvm_video_display_start(0,480) && video_calls_of(0x4f07)==before+1);
+    CHECK(video_start_bx==0x80 && video_start_cx==0 && video_start_dx==480 && ddx_ran(VESA_DDX_ADJUSTFRAME));
+    CHECK(!video_active && !video_claimed && !firmware.io && !firmware.max_call_ms);
+    CHECK(!biosvm_video_display_start(0,0) && video_start_dx==0 && video_calls_of(0x4f07)==before+2);
+    fake_accel_live=true;
+    CHECK(biosvm_video_display_start(0,480)==-EBUSY && video_calls_of(0x4f07)==before+2);
+    fake_accel_live=false; flip_ready=false;
+    CHECK(biosvm_video_display_start(0,480)==-EBUSY && video_calls_of(0x4f07)==before+2);
+    flip_ready=true;
+    CHECK(biosvm_video_display_start(0,0x10000)==-EINVAL);
+    flip_ready=false;
+    printf("PASS fx-hlplay real BIOS VM display start through VESAAdjustFrame: one 4F07h BL=80h CX=0 DX=row, refused with an accelerator, without the lease admission or an active screen\n");
+}
 static void test_video_calls(void)
 {
     for (unsigned native = 0; native < 2; native++) {
@@ -2978,6 +3010,7 @@ int main(int argc,char **argv)
     test_pm_timer();
     test_port61_refresh();
     test_dpms();
+    test_display_start();
     test_video_calls();
     test_video_timing_limits();test_video_indexed();test_dos_banked_granularity();
     test_video_power_transactions();

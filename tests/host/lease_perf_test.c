@@ -8,14 +8,14 @@
 #include "../../src/kernel/drivers/video/drm/frame_perf.h"
 volatile uint64_t g_ticks;
 static unsigned records;
-static char lines[24][256];
+static char lines[32][256];
 static uint32_t irq_save(void) { return 0; }
 static void irq_restore(uint32_t f) { (void)f; }
 static uint64_t per_ms(void) { return 1000; }
 void cpu_account(void) { }
 void klog_periodic(const char *format,...)
 {
-    assert(records<24);
+    assert(records<32);
     va_list args; va_start(args,format);
     int n=vsnprintf(lines[records++],256,format,args);
     va_end(args); assert(n>0 && n<256);
@@ -90,5 +90,21 @@ int main(void)
     lease_perf_begin(54,9,78,43);assert(!lease_cpu.calls && !lease_cpu.faults);
     lease_perf_path(54,W32_F_OPEN,0,"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789");
     assert(strlen(lease_cpu.leaf)==47);
+    /* fx-hlplay round 2: the game's page allocations by class, so a T23 log
+     * names their source (upd12a: 100-550 a second, caller unknown). */
+    const uint32_t rc=W32_MEM_RESERVE|W32_MEM_COMMIT;
+    for (unsigned i=0;i<3;i++) lease_perf_vm(54,W32_VM_ALLOC,rc|W32_MEM_TOP_DOWN,0,4096,0); /* Win32 runtime pages */
+    for (unsigned i=0;i<2;i++) lease_perf_vm(54,W32_VM_ALLOC,W32_MEM_COMMIT,0x00510000u+i*4096,4096,0); /* CRT heap commit */
+    lease_perf_vm(54,W32_VM_ALLOC,W32_MEM_RESERVE,0,0x100000,0);
+    lease_perf_vm(54,W32_VM_ALLOC,rc,0,0x10000,0);
+    lease_perf_vm(54,W32_VM_ALLOC,rc|W32_MEM_TOP_DOWN,0x00700000u,4096,0); /* placed: the program's */
+    for (unsigned i=0;i<2;i++) lease_perf_vm(54,W32_VM_FREE,W32_MEM_DECOMMIT,0x00510000u,4096,0);
+    for (unsigned i=0;i<3;i++) lease_perf_vm(54,W32_VM_FREE,W32_MEM_RELEASE,0x00700000u,0,0);
+    lease_perf_vm(54,W32_VM_ALLOC,rc,0,4096,(int32_t)0xc0000017u);
+    lease_perf_vm(7,W32_VM_ALLOC,rc|W32_MEM_TOP_DOWN,0,4096,0); /* another process */
+    g_ticks=3200;lease_perf_poll();assert(records==23);
+    assert(!strcmp(lines[22],"[3d] vm pid=54 runtime=3 commit=2 reserve=1 app=2 release=3 decommit=2 failed=1 "
+                              "page=6 small=1 large=1 alloc_kib=1112"));
+    g_ticks=4300;lease_perf_poll();assert(records==28 && strstr(lines[27],"[3d] ops pid=54")); /* no VM call: no vm record */
     puts("Exclusive 3D: frame windows, zero-frame/stall intervals, CPU groups, syscall/PF/barrier attribution, revocation, page/task/operation profile and bounded records PASS");
 }

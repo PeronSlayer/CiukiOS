@@ -4,7 +4,7 @@
 #include <w32/shims.h>
 static struct dd_device *exclusive;
 static void describe_mode(const struct dd_mode *m, DDDESC2 *out,
-                          DWORD generation) {
+                          DWORD generation, BOOL x555) {
   w32_fill(out, 0, sizeof(*out));
   out->old.size = generation >= 4 ? sizeof(*out) : sizeof(out->old);
   out->old.flags = DDSD_WIDTH | DDSD_HEIGHT | DDSD_PITCH | DDSD_PIXELFORMAT |
@@ -15,6 +15,7 @@ static void describe_mode(const struct dd_mode *m, DDDESC2 *out,
   out->old.refresh = 60;
   struct w32_dib dib = {0};
   dd_set_format(&dib, m->bpp);
+  dd_lease_masks(&dib, x555);
   dd_pixel_format(&dib, &out->old.pixel);
 }
 static BOOL mode_supported(struct dd_device *d, DWORD w, DWORD h, DWORD bpp) {
@@ -140,7 +141,7 @@ static DDRESULT API enum_modes(DD *c, DWORD flags, const DDDESC *filter,
           filter->refresh != 60)))
       continue;
     DDDESC2 desc;
-    describe_mode(m, &desc, c->generation);
+    describe_mode(m, &desc, c->generation, 0);
     if (!(flags & DDEDM_REFRESHRATES))
       desc.old.flags &= ~DDSD_REFRESHRATE;
     given++;
@@ -262,7 +263,10 @@ static DDRESULT API get_mode(DD *c, DDDESC *out) {
       out->size != (c->generation >= 4 ? sizeof(DDDESC2) : sizeof(DDDESC)))
     return DDERR_INVALIDPARAMS;
   DDDESC2 desc;
-  describe_mode(&((struct dd_device *)c->owner)->mode, &desc, c->generation);
+  /* fx-hlplay round 4: the current mode in its leased layout (5:5:5 on an
+   * x1r5g5b5 mode), the format the primary surface has. */
+  struct dd_device *d = (struct dd_device *)c->owner;
+  describe_mode(&d->mode, &desc, c->generation, d->lease.active && dd_lease_555(&d->lease));
   w32_copy(out, &desc, desc.old.size);
   return 0;
 }
@@ -404,7 +408,7 @@ static DDRESULT API set_mode(DD *c, DWORD w, DWORD h, DWORD bpp, DWORD refresh,
   if (d->surfaces)
     dd_lose(d);
   if (d->windowed_shim)
-    lease = (struct dd_lease){1, 0, 0, w, h, bpp, (w * (bpp / 8) + 3) & ~3u};
+    lease = (struct dd_lease){1, 0, 0, w, h, bpp, (w * (bpp / 8) + 3) & ~3u, 0};
   d->mode = (struct dd_mode){w, h, bpp};
   d->lease = lease;
   d->mode_set = 1;

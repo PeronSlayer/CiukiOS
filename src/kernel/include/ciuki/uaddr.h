@@ -50,7 +50,23 @@ struct uaddr {
     uint32_t peak_backing;
     void *identity;
     bool win32, closing;
+    /* fx-hlplay round 3: frames of recently decommitted private Win32 pages
+     * (struct ua_frame, uaddr.c), each still holding its commit charge, that
+     * the next commit in this space reuses (UA_SPARE_PAGES at most). */
+    void *spare;
+    uint32_t spares, spares_kept, spares_reused;
+    /* fx-hlplay round 4: spaces holding spares (ua_spare_trim's list) and
+     * the spares given back to the memory manager under pressure. */
+    struct uaddr *spare_space_next;
+    bool spare_listed;
+    uint32_t spares_trimmed;
 };
+#define UA_SPARE_PAGES 64u
+/* fx-hlplay round 4: the memory manager's low-water notification (the
+ * ledger's pressure crossing wakes the reclaim worker, which calls this
+ * first): every space's kept pages go back to the free frame list with their
+ * commit charge. Task context, may be preempted; returns the pages freed. */
+uint32_t ua_spare_trim(void);
 /* Internal Win32 transactions: page-aligned ranges, one allocation. */
 int ua_w32_change(struct uaddr *u, uint32_t base, uint32_t bytes,
                   uint32_t operation, uint32_t protect, uint32_t native, bool internal);
@@ -86,6 +102,11 @@ bool ua_extent_private(const struct ua_extent *extent);
 bool ua_range(const struct uaddr *u, uint32_t address, uint32_t bytes, uint32_t prot);
 int ua_pin(struct uaddr *u, struct ua_pin *pin, uint32_t base, uint32_t bytes, bool write);
 void ua_unpin(struct uaddr *u, struct ua_pin *pin);
+/* fx-hlplay round 2: the direct-map address of the pinned user byte at VA
+ * and the number of bytes contiguous from it (to its page end or the pin
+ * end); NULL when VA is outside PIN or its page is not resident. The pin
+ * keeps the frame; the caller reads only while it holds the pin. */
+const void *ua_pinned_view(struct uaddr *u, const struct ua_pin *pin, uint32_t va, uint32_t *bytes);
 void ua_cancel_pins(struct uaddr *u, const struct task *task);
 /* Supervisor transfer via direct-map backing, including original RX loads. */
 int ua_read(const struct uaddr *u, void *dst, uint32_t src, uint32_t bytes);

@@ -622,6 +622,29 @@ static void test_dpms_and_blank(void)
     stop();
     puts("PASS vesa ddx: VESADisplayPowerManagementSet states 0/1/2/4, unsupported BIOS, VESASaveScreen sequencer writes");
 }
+/* fx-hlplay round 4: VESAAdjustFrame for a present lease's page flip:
+ * one 4F07h with BL=80h (during vertical retrace), CX the first pixel, DX
+ * the first scan line (VBE 3.0 function 07h); no screen, no call. */
+static void test_adjust_frame(void)
+{
+    struct vesa_ddx_result out;
+    start(0x030000, true);
+    CHECK(vesa_ddx_adjust_frame(0, 480) == -ENODEV);
+    CHECK(!set(0x111, &out));
+    mark();
+    CHECK(!vesa_ddx_adjust_frame(0, 480));
+    expect_int(0x4f07, 0x0080); expect_end();
+    CHECK(bios.start_x == 0 && bios.start_y == 480);
+    mark();
+    CHECK(!vesa_ddx_adjust_frame(0, 0));
+    expect_int(0x4f07, 0x0080); expect_end();
+    CHECK(bios.start_y == 0);
+    CHECK(vesa_ddx_adjust_frame(-1, 0) == -EINVAL && vesa_ddx_adjust_frame(0, 0x10000) == -EINVAL);
+    struct vesa_ddx_status st; vesa_ddx_status(&st);
+    CHECK(st.state == VESA_DDX_ACTIVE && st.calls[VESA_DDX_ADJUSTFRAME] >= 2);
+    stop();
+    puts("PASS vesa ddx: VESAAdjustFrame page flip, 4F07h BL=80h with CX/DX, refused without a screen");
+}
 static void test_banked(void)
 {
     struct vesa_ddx_result out;
@@ -906,6 +929,7 @@ int main(int argc,char **argv)
     test_palette_and_dac();
     test_refresh();
     test_dpms_and_blank();
+    test_adjust_frame();
     test_banked();
     test_text_fonts();
     test_adapters();

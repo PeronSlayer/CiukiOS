@@ -109,6 +109,10 @@ int biosvm_video_window_sync(const void *surface, uint32_t bytes, uint32_t *writ
  * aperture for panic (IF clear, no scheduling, locks or firmware calls). */
 int biosvm_video_fullscreen_write(uint32_t offset, const void *data, uint32_t bytes);
 void *biosvm_video_window_panic(uint32_t *bytes) __attribute__((weak));
+/* fx-hlplay round 4: VESAAdjustFrame (VBE 4F07h BL=80h) for the page flip
+ * of a present lease without an accelerator; thread context, no display
+ * lock held. -EBUSY when the adapter belongs to another owner. */
+int biosvm_video_display_start(uint32_t x, uint32_t y);
 /* Palette precision the driver last programmed (6, or 8 after a successful
  * 4F08h in an indexed mode); the VBE/FP PanelID size it read, if any. */
 unsigned biosvm_video_dac_bits(void) __attribute__((weak));

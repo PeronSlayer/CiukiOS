@@ -54,16 +54,21 @@ static void release_descriptor(struct u32_surface *s) {
 static DWORD current_tid(void) { return GetCurrentThreadId(); }
 static DWORD current_pid(void) { return GetCurrentProcessId(); }
 static DWORD ticks(void) { return GetTickCount(); }
+static void yield_processor(void) {
+  struct ciuki_w32_system_args a = {.action = W32_S_YIELD};
+  a.header = (struct ciuki_w32_header){1, sizeof(a), W32_SYSTEM, 0};
+  w32_ciuki_call(&a, sizeof(a));
+}
 struct u32_backend u32_backend = {w32_ciuki_call, w32r_gate,    w32r_exchange,
                                   current_tid,    current_pid,  ticks,
                                   surface,        drop_surface, pause_ms,
-                                  release_descriptor};
+                                  release_descriptor, yield_processor};
 void u32_set_backend(const struct u32_backend *b) {
   if (b)
     u32_backend = *b;
 }
 void u32_set_gdi(const struct u32_gdi *g) {
-  u32_gdi = g && g->version >= 1 && g->version <= 4 ? g : 0; /* q3exec4: v3 adds visible; fx-wormsauto: v4 retarget */
+  u32_gdi = g && g->version >= 1 && g->version <= 7 ? g : 0; /* q3exec4: v3 adds visible; fx-wormsauto: v4 retarget; fx-hlplay: v5 touched, v6 move, v7 copy */
 }
 static volatile DWORD owner;
 static UINT depth;
@@ -94,6 +99,25 @@ void u32_unlock(int *unused) {
   (void)unused;
   if (!--depth)
     __atomic_store_n(&owner, 0, __ATOMIC_RELEASE);
+}
+/* fx-hlplay: the rest of this thread's quantum goes to another ready thread
+ * (kernel task_yield through W32_S_YIELD, as SwitchToThread); USER stays
+ * free meanwhile. */
+void u32_yield(void) {
+  if (!u32_backend.yield)
+    return;
+  UINT saved = u32_suspend();
+  u32_backend.yield();
+  u32_resume(saved);
+}
+/* fx-hlplay: the USER lock only when no thread (this one included) holds
+ * it; released with u32_unlock. */
+BOOL u32_try_lock(void) {
+  DWORD tid = u32_tid();
+  if (!__sync_bool_compare_and_swap(&owner, 0, tid))
+    return 0;
+  depth = 1;
+  return 1;
 }
 UINT u32_suspend(void) {
   if (__atomic_load_n(&owner, __ATOMIC_ACQUIRE) != u32_tid())

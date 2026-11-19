@@ -309,12 +309,20 @@ BOOL w32_dib_blt(struct w32_dib *, int, int, int, int, const struct w32_dib *,
 HDC W32API w32_gdi_surface_dc(const struct w32_dib *, POINT,
                               void (*)(void *, const RECT *), void *);
 BOOL W32API w32_gdi_bind_surface(HDC, const struct w32_dib *);
+/* fx-hlplay round 2: convert FROM into TO and move FROM's window DCs to TO. */
+BOOL W32API w32_gdi_move_surface(const struct w32_dib *, const struct w32_dib *);
+/* fx-hlplay round 3: convert the area of the first surface into the second
+ * (same size) under the GDI lock; no DC changes surface. */
+BOOL W32API w32_gdi_copy_surface(const struct w32_dib *, const struct w32_dib *, const RECT *);
 /* Absolute screen origin is separate from the buffer offset. */
 BOOL W32API w32_gdi_set_screen_origin(HDC, POINT);
 BOOL W32API w32_gdi_set_visible_region(HDC, HRGN);
 BOOL W32API w32_gdi_set_desktop(const struct w32_dib *);
 BOOL W32API w32_gdi_window_shape(HDC, HRGN);
 void W32API w32_gdi_palette_hook(void (*)(void *, HDC, unsigned), void *);
+/* fx-hlplay: USER's hook, run after a thread's outermost GDI call released
+ * the GDI lock (a window DC's drawing reaches the screen from there). */
+void W32API w32_gdi_unlock_hook(void(W32API *)(void));
 void W32API w32_gdi_process_exit(void);
 DWORD W32API w32_gdi_live_objects(void);
 DWORD W32API w32_gdi_surface_bytes(void);

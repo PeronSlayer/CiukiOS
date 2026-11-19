@@ -65,7 +65,7 @@ class VesaDdxTests(unittest.TestCase):
             done = subprocess.run([str(binary)], capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             out = done.stdout
-            self.assertEqual(out.count('PASS vesa ddx:'), 10, out)
+            self.assertEqual(out.count('PASS vesa ddx:'), 11, out)
 
     def test_windowed_frame_buffer_in_fbdev(self):
         # An adapter without a linear frame buffer: production fbdev on a

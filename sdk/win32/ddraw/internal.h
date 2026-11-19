@@ -85,6 +85,7 @@ void dd_lose(struct dd_device *);
 void dd_device_finalized(struct dd_device *);
 void dd_native_start(void);
 void dd_native_stop(void);
+void dd_native_frame_release(void); /* fx-hlplay round 2 */
 DDRESULT dd_native_window_mode(uintptr_t, DWORD, DWORD);
 DDRESULT dd_native_exclusive_window(uintptr_t, BOOL);
 BOOL dd_native_window_live(uintptr_t);
@@ -101,6 +102,15 @@ BOOL dd_rect_valid(RECT, const struct w32_dib *);
 DDRESULT dd_clip_rects(struct dd_clipper *, RECT *, DWORD *);
 void dd_set_format(struct w32_dib *, DWORD);
 void dd_pixel_format(const struct w32_dib *, DDPF *);
+/* fx-hlplay round 4: a 16-bit layout of an x1r5g5b5 lease (X555: the lease
+ * is 5:5:5); nothing for other depths or a 5:6:5 lease. */
+static inline void dd_lease_masks(struct w32_dib *dib, BOOL x555) {
+  if (dib->bpp == 16 && x555) {
+    dib->masks[0] = 0x7c00;
+    dib->masks[1] = 0x3e0;
+    dib->masks[2] = 31;
+  }
+}
 
 /* fx-hlfix: XRGB1555 to RGB565 exactly as the DIB engine converts through
  * 24-bit RGB (gdi32/dib.c expand, then w32_dib_encode): red and blue keep
@@ -108,6 +118,20 @@ void dd_pixel_format(const struct w32_dib *, DDPF *);
 static inline uint16_t dd_555_to_565(uint16_t v) {
   unsigned g = (v >> 5) & 31u;
   return (uint16_t)(((v >> 10) & 31u) << 11 | ((g << 1) | (g >> 4)) << 5 | (v & 31u));
+}
+/* fx-hlplay round 4: RGB565 to XRGB1555 (an RGB565 surface presented on a
+ * 5:5:5 lease) as the DIB engine converts through 24-bit RGB: green
+ * 6->8->5 bits keeps its five high bits (g >> 1); the X bit is 0. */
+static inline uint16_t dd_565_to_555(uint16_t v) {
+  return (uint16_t)(((v >> 11) & 31u) << 10 | ((v >> 6) & 31u) << 5 | (v & 31u));
+}
+static inline void dd_565_to_555_row(uint8_t *dst, const uint8_t *src, DWORD width) {
+  for (DWORD x = 0; x < width; x++) {
+    uint16_t v;
+    __builtin_memcpy(&v, src + x * 2, 2);
+    v = dd_565_to_555(v);
+    __builtin_memcpy(dst + x * 2, &v, 2);
+  }
 }
 static inline void dd_555_to_565_row(uint8_t *dst, const uint8_t *src, DWORD width) {
   for (DWORD x = 0; x < width; x++) {

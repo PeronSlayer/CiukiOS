@@ -24,14 +24,88 @@ static int initialized;
 static volatile DWORD lock_owner;
 static unsigned lock_depth;
 static struct w32_dib desktop;
+/* fx-hlplay round 2: GDI's own memory (objects, region bands, saved DC
+ * states, clip intersections, blit snapshots, font data, render3d requests)
+ * comes from a private growable heap of gdi32's own, created once per
+ * process. Windows 98 GDI keeps its objects in GDI's own heaps, not in the
+ * application's (Windows 98 Resource Kit ch. 26, "Understanding System
+ * Performance": regions, physical and logical objects and DCs "formerly
+ * stored in the 16-bit graphics device interface (GDI) and User heaps are
+ * now stored in 32-bit heaps"); Wine
+ * 10.0 win32u allocates objects and region rectangles with malloc (gdiobj.c,
+ * region.c). It used to come straight from the services page allocator:
+ * every CreateRectRgn, CombineRgn, GetClipBox (4), SaveDC, IntersectClipRect
+ * (3) or visible-region update (12) was a W32_VM_ALLOC/W32_VM_FREE pair
+ * with a demand-zero fault (upd12a, Half-Life pid 23: 100-550 of each per
+ * second during play, 430-735 faults per second). The heap keeps freed
+ * blocks and segments (ntdll/heap.c RETAINED_FREE) and maps blocks at or
+ * above its VirtualAlloc threshold privately. A private heap also keeps
+ * GDI's blocks out of the program's HeapWalk/HeapValidate and accounting.
+ * The choice is made once per process, so a block is always freed by the
+ * allocator that made it; a process without HeapCreate (host fixtures)
+ * keeps the services allocator. DIB-section bits stay whole pages
+ * (gdi_alloc_pages). */
+#if defined(_WIN32) && !defined(W32_HOST_MODEL)
+G23_IMPORT void *W32API HeapCreate(DWORD, DWORD, DWORD);
+G23_IMPORT BOOL W32API HeapDestroy(void *);
+G23_IMPORT void *W32API HeapAlloc(void *, DWORD, DWORD);
+G23_IMPORT BOOL W32API HeapFree(void *, DWORD, void *);
+#define GDI_HEAP_LINKED 1
+#else
+extern void *W32API HeapCreate(DWORD, DWORD, DWORD) __attribute__((weak));
+extern BOOL W32API HeapDestroy(void *) __attribute__((weak));
+extern void *W32API HeapAlloc(void *, DWORD, DWORD) __attribute__((weak));
+extern BOOL W32API HeapFree(void *, DWORD, void *) __attribute__((weak));
+#define GDI_HEAP_LINKED (HeapCreate && HeapDestroy && HeapAlloc && HeapFree)
+#endif
+static void *volatile gdi_heap_handle;
+static volatile LONG gdi_heap_mode; /* 0 undecided, 1 GDI heap, 2 services */
+static void *gdi_heap(void) {
+  LONG mode = __atomic_load_n(&gdi_heap_mode, __ATOMIC_ACQUIRE);
+  if (!mode) {
+    void *heap = GDI_HEAP_LINKED ? HeapCreate(0, 0, 0) : 0, *none = 0;
+    if (heap && !__atomic_compare_exchange_n(&gdi_heap_handle, &none, heap, 0,
+                                             __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+      HeapDestroy(heap); /* another thread's heap won */
+    LONG expected = 0;
+    __atomic_compare_exchange_n(&gdi_heap_mode, &expected,
+                                __atomic_load_n(&gdi_heap_handle, __ATOMIC_ACQUIRE) ? 1 : 2, 0,
+                                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    mode = __atomic_load_n(&gdi_heap_mode, __ATOMIC_ACQUIRE);
+  }
+  return mode == 1 ? gdi_heap_handle : 0;
+}
 void *gdi_alloc(DWORD n) {
+  if (!n)
+    return 0;
+  void *heap = gdi_heap();
+  if (heap)
+    return HeapAlloc(heap, 8 /* HEAP_ZERO_MEMORY */, n);
+  const struct w32_services *s = w32_get_services();
+  void *p = s->alloc(s->opaque, n);
+  if (p)
+    w32_fill(p, 0, n);
+  return p;
+}
+void gdi_free(void *p, DWORD n) {
+  if (!p)
+    return;
+  void *heap = gdi_heap();
+  if (heap) {
+    HeapFree(heap, 0, p);
+    return;
+  }
+  const struct w32_services *s = w32_get_services();
+  s->free(s->opaque, p, n);
+}
+void *gdi_alloc_pages(DWORD n) {
   const struct w32_services *s = w32_get_services();
   void *p = n ? s->alloc(s->opaque, n) : 0;
   if (p)
     w32_fill(p, 0, n);
   return p;
 }
-void gdi_free(void *p, DWORD n) {
+void gdi_free_pages(void *p, DWORD n) {
   if (p) {
     const struct w32_services *s = w32_get_services();
     s->free(s->opaque, p, n);
@@ -70,6 +144,15 @@ void gdi_lock(void) {
   __atomic_sub_fetch(&lock_waiters, 1, __ATOMIC_SEQ_CST);
   lock_depth = 1;
 }
+/* fx-hlplay: Wine 10.0 dlls/win32u/dibdrv/dc.c unlock_surface flushes a
+ * window surface from the drawing thread once the GDI call is done ("gdi_lock
+ * should not be locked"). USER registers HOOK; it runs after the outermost
+ * GDI call of a thread has released the GDI lock, so it may take USER's lock
+ * without inverting the USER -> GDI order. */
+static void(W32API *volatile unlock_hook)(void);
+void W32API w32_gdi_unlock_hook(void(W32API *hook)(void)) {
+  __atomic_store_n(&unlock_hook, hook, __ATOMIC_SEQ_CST);
+}
 void gdi_unlock(int *unused) {
   (void)unused;
   if (--lock_depth)
@@ -78,6 +161,9 @@ void gdi_unlock(int *unused) {
   const struct w32_services *s = w32_get_services();
   if (s->wake_word && __atomic_load_n(&lock_waiters, __ATOMIC_SEQ_CST))
     s->wake_word(s->opaque, &lock_owner);
+  void(W32API *hook)(void) = __atomic_load_n(&unlock_hook, __ATOMIC_SEQ_CST);
+  if (hook)
+    hook();
 }
 static void init(void) {
   if (initialized)
@@ -303,6 +389,57 @@ BOOL W32API w32_gdi_bind_surface(HDC h, const struct w32_dib *s) {
   d->surface = layout;
   return 1;
 }
+/* fx-hlplay round 2: USER moves a window's drawing between its XRGB8888
+ * window surface and the leased screen's RGB565 surface (the primary
+ * surface of a 16-bit full-screen mode, where Windows 98 GDI draws window
+ * DCs directly). The pixels are converted once, FROM to TO, by the SRCCOPY
+ * row path, and every window DC that draws on FROM draws on TO from then on.
+ * Both happen under the GDI lock, so a drawing thread's blit lands wholly
+ * before the move (and is converted) or wholly after it (on TO). */
+BOOL W32API w32_gdi_move_surface(const struct w32_dib *from, const struct w32_dib *to) {
+  GDI_GUARD;
+  init();
+  struct w32_dib a, b;
+  if (!surface_layout(&a, from) || !surface_layout(&b, to) || a.width != b.width ||
+      a.height != b.height || a.bits == b.bits)
+    return 0;
+  struct gdi_dib_copy copy;
+  if (!gdi_dib_copy_prepare(&copy, &b, 0, 0, (int)b.width, (int)b.height, &a, 0, 0,
+                            (int)a.width, (int)a.height, 3 /* COLORONCOLOR */))
+    return 0;
+  gdi_dib_copy_rect(&copy, &(RECT){0, 0, (LONG)b.width, (LONG)b.height});
+  for (unsigned i = 21; i < SLOTS; i++) {
+    struct object *o = slots[i].object;
+    if (o && o->type == GDI_DC && !o->u.dc.memory && o->u.dc.surface.bits == a.bits)
+      o->u.dc.surface = b;
+  }
+  return 1;
+}
+/* fx-hlplay round 3: the back-to-front copy of a double-buffered primary
+ * surface. AREA of FROM is converted into TO (same size) under the GDI lock,
+ * so a drawing thread's blit into FROM is wholly before or wholly after the
+ * copy; no DC changes surface. A same-format area is a row copy (Wine 10.0
+ * dibdrv primitives.c copy_rect_16/copy_rect_32: memmove per row). */
+BOOL W32API w32_gdi_copy_surface(const struct w32_dib *from, const struct w32_dib *to,
+                                 const RECT *area) {
+  GDI_GUARD;
+  init();
+  struct w32_dib a, b;
+  if (!area || !surface_layout(&a, from) || !surface_layout(&b, to) || a.width != b.width ||
+      a.height != b.height || a.bits == b.bits)
+    return 0;
+  RECT r = {area->left < 0 ? 0 : area->left, area->top < 0 ? 0 : area->top,
+            area->right > (LONG)b.width ? (LONG)b.width : area->right,
+            area->bottom > (LONG)b.height ? (LONG)b.height : area->bottom};
+  if (r.left >= r.right || r.top >= r.bottom)
+    return 1;
+  struct gdi_dib_copy copy;
+  if (!gdi_dib_copy_prepare(&copy, &b, 0, 0, (int)b.width, (int)b.height, &a, 0, 0,
+                            (int)a.width, (int)a.height, 3 /* COLORONCOLOR */))
+    return 0;
+  gdi_dib_copy_rect(&copy, &r);
+  return 1;
+}
 BOOL W32API w32_gdi_set_desktop(const struct w32_dib *s) {
   GDI_GUARD;
   struct w32_dib layout;
@@ -486,6 +623,8 @@ BOOL W32API DeleteObject(HGDIOBJ h) {
   if (o->type == GDI_BITMAP) {
     if (o->u.bitmap.section)
       UnmapViewOfFile(o->u.bitmap.allocation);
+    else if (o->u.bitmap.dib_section)
+      gdi_free_pages(o->u.bitmap.allocation, o->u.bitmap.alloc_size);
     else
       gdi_free(o->u.bitmap.allocation, o->u.bitmap.alloc_size);
   }

@@ -74,6 +74,11 @@ void vesa_ddx_forget(void);
  * -ENODEV unless a screen is active; -EOPNOTSUPP when the BIOS lacks 4F10. */
 int vesa_ddx_dpms(unsigned level);
 int vesa_ddx_blank(bool blank); /* VESASaveScreen */
+/* fx-hlplay round 4: VESAAdjustFrame (VBE 4F07h BL=80h, during the vertical
+ * retrace) on the active screen: x,y is the first displayed pixel of the
+ * video memory (a second page below the visible one). -ENODEV without an
+ * active screen; only a failed BIOS transport is an error. */
+int vesa_ddx_adjust_frame(int x, int y);
 /* VESALoadPalette for an indexed screen: count B,G,R,0 entries of
  * source_bits (6 or 8) precision, converted to the screen's colormap size. */
 int vesa_ddx_palette(unsigned first, unsigned count, const uint8_t *bgr0, unsigned source_bits);

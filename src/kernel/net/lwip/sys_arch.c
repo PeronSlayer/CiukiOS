@@ -332,6 +332,25 @@ void cu_host_shutdown(void)
     for (unsigned i = 0; i < 7; i++) if (threads[i].used) cu_host_join((uintptr_t)&threads[i]);
 }
 #endif
+#ifndef LWIP_HOST
+/* fx-hlplay: the scheduler band of a stack thread. The lwIP core, its socket
+ * server and its control worker are the kernel's socket transport: in
+ * Windows 98 that work is kernel-mode VxD code (Resource Kit ch. 29:
+ * Vtcp.vxd, Wsock2.vxd and Afvxd.vxd "kernel mode support for Windows
+ * Sockets ... transport service providers"), never an application thread a
+ * foreground program outranks. upd12a: with Half-Life's threads at the
+ * foreground base 9, net-sockets and net-control (base 7) ran only on the
+ * 100 ms starvation dispatch and an scp transfer fell to 1-2 KB/s. The
+ * device band is budgeted and demotes an overrunning thread (task.c
+ * device_demote), so a bulk transfer cannot monopolise the CPU either. */
+static enum task_prio stack_thread_class(const char *name)
+{
+    static const char *const transport[] = {"tcpip_thread", "net-sockets", "net-control"};
+    for (unsigned i = 0; i < sizeof(transport) / sizeof(transport[0]); i++)
+        if (!strcmp(name, transport[i])) return P_DEVICE;
+    return P_NORMAL;
+}
+#endif
 sys_thread_t sys_thread_new(const char *name, lwip_thread_fn fn, void *arg, int stack, int priority)
 {
     (void)stack; (void)priority;
@@ -344,8 +363,7 @@ sys_thread_t sys_thread_new(const char *name, lwip_thread_fn fn, void *arg, int 
     if (pthread_create(&t->thread, NULL, host_entry, t)) { t->used = false; return 0; }
     return (uintptr_t)t;
 #else
-    struct task *task = task_create_kernel(name, thread_entry, t,
-        !strncmp(name, "tcpip_thread", 13) ? P_DEVICE : P_NORMAL);
+    struct task *task = task_create_kernel(name, thread_entry, t, stack_thread_class(name));
     if (!task) { t->used = false; return 0; }
     task_start(task); return (uintptr_t)task;
 #endif
