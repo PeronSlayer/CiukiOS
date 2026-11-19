@@ -25,6 +25,8 @@ unsigned desk_dos_run_show(uint32_t show);
 struct desktop;
 int desk_dos_run_launch(struct desktop *,uint32_t flags,int pipe,const char *program,const char *arguments,const char *directory);
 int ciuki_win32_uninstall_list(struct desk_uninstall_entry *, unsigned);
+/* cpaudit: the same enumeration, ended between keys once *cancel is set (-ECANCELED). */
+int ciuki_win32_uninstall_list_cancel(struct desk_uninstall_entry *, unsigned, const volatile int *cancel);
 int ciuki_win32_uninstall_page(struct desk_uninstall_entry *, unsigned,const struct desk_uninstall_entry *after);
 int ciuki_win32_uninstall_registered(const char *); /* exact key: 1 present, 0 absent, -errno */
 int ciuki_win32_uninstall_run(const char *);

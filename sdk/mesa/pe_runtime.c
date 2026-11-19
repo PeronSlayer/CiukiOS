@@ -16,6 +16,8 @@ void *_mesa_dlopen(const char *name,int flags) { (void)name; (void)flags; return
 GenericFunc _mesa_dlsym(void *handle,const char *name) { (void)handle; (void)name; return 0; }
 void _mesa_dlclose(void *handle) { (void)handle; }
 int sched_yield(void) { Sleep(0); return 0; }
+/* fx-gap61: radeon_bo_legacy.c rounds buffer objects to the page size (i386: 4 KiB). */
+int getpagesize(void) { return 4096; }
 
 /* Wine's installed headers also describe newer CRT exports. Keep the ABI
  * of the existing msvcrt.dll: these small C99/platform adapters supply the

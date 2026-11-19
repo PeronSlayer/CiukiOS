@@ -13612,6 +13612,13 @@ extern const struct du_icon_map du_icon_map[];
 extern const unsigned du_icon_map_count;
 const char *du_icon_name(const char *object);
 const char *du_icon_file(const char *filename, int directory, int executable);
+```
+
+fx-iconaudit: the icon object ("tool:defrag") of a /Programs/files shortcut
+whose arguments name a disk tool (--disk-tool=<name>[:C]), else NULL.
+
+```c
+const char *du_icon_disk_tool(const char *arguments, char *object, size_t size);
 const struct du_icon *du_icon_for(const char *object, unsigned size);
 ```
 

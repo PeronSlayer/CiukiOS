@@ -162,6 +162,9 @@ int cp_program_page(struct cp_program_store *store,struct desk_uninstall_entry *
     if(!after){strcpy(out[0].name,"Alpha");strcpy(out[0].key,"alpha");out[0].inventory_more=1;strcpy(out[1].name,"Beta");strcpy(out[1].key,"beta");return 2;}
     assert(!strcmp(after->key,"beta"));strcpy(out[0].name,"Zulu renamed");strcpy(out[0].key,"selected");return 1;
 }
+/* cpaudit: no complete inventory here; the scan keeps the paged path above. */
+int cp_program_inventory_load(struct cp_program_store *store) { (void)store; return 0; }
+void cp_program_inventory_release(struct cp_program_store *store) { (void)store; }
 int cp_program_import(struct cp_program_store *store,const char *path)
 { (void)store;(void)path;return -ENOSYS; }
 int cp_program_shortcuts(struct cp_program_store *store,const char *path)

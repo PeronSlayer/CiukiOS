@@ -1,0 +1,24 @@
+{
+  "linux": "v4.4 (the last release with the DRI1/UMS radeon paths; removed in v4.5)",
+  "repository": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git",
+  "fetched_from": "https://raw.githubusercontent.com/torvalds/linux/v4.4/<path>",
+  "paths": [
+    "drivers/gpu/drm/radeon/radeon_cp.c",
+    "drivers/gpu/drm/radeon/radeon_state.c",
+    "drivers/gpu/drm/radeon/radeon_mem.c",
+    "drivers/gpu/drm/radeon/radeon_irq.c",
+    "drivers/gpu/drm/radeon/radeon_drv.c",
+    "drivers/gpu/drm/radeon/radeon_drv.h",
+    "include/uapi/drm/radeon_drm.h",
+    "drivers/gpu/drm/radeon/radeon_family.h",
+    "drivers/gpu/drm/radeon/r300_reg.h",
+    "drivers/gpu/drm/radeon/drm_buffer.c",
+    "drivers/gpu/drm/radeon/drm_buffer.h",
+    "drivers/gpu/drm/ati_pcigart.c",
+    "include/drm/ati_pcigart.h",
+    "include/drm/drm_pciids.h"
+  ],
+  "excluded": "r300_cmdbuf.c, r600_cp.c, r600_blit.c, radeon_ioc32.c and the KMS driver: R300+ families, 64-bit compat and the kernel memory manager are not part of this port",
+  "hashes": "SHA256SUMS records the original upstream bytes; every file is compiled unchanged",
+  "admission": "Forced PCI GART and the original CP lifecycle behind the existing Radeon owner (src/kernel/drivers/video/radeon2d/mesa); no Linux fd, mapping, AGP or interrupt line. Hardware qualification remains lead-owned."
+}

@@ -67,6 +67,7 @@ extern const struct render3d_backend *radeon3d_backend(void) __attribute__((weak
 extern void radeon3d_boot_diagnostic(struct radeon_engine *, const struct fb_device *) __attribute__((weak));
 extern void radeon3d_bind_vfs(struct vfs *) __attribute__((weak));
 extern int radeon3d_owner_stop(struct radeon_engine *) __attribute__((weak));
+extern int radeon_mesa_owner_stop(void) __attribute__((weak));
 static const struct render3d_family render_family = {
     .status=R3D_UNQUALIFIED, .potential_units=6, .potential_texture_size=2048,
     .backend=radeon3d_backend
@@ -267,6 +268,7 @@ static int runtime_stop(void *ctx)
         s->cpu_safe=false; radeon_engine_quarantine(s,"stop_unproved");
         return e ? e : hidden;
     }
+    if (radeon_mesa_owner_stop) { int e=radeon_mesa_owner_stop(); if (e) return e; }
     if (radeon3d_owner_stop) { int e=radeon3d_owner_stop(s); if (e) return e; }
     s->active=false;
     return release_resources();
@@ -468,3 +470,13 @@ const struct display_driver radeon2d_driver={
     .attempt_failed=attempt_failed, .quarantine=quarantine, .recoverable=recoverable,.recover=recover,.summary=summary,
     .snapshot=snapshot, .desktop_presented=radeon3d_desktop_presented,.record=record, .cursor_test=cursor_test
 };
+
+/* fx-gap61: byte register access for the Linux DRI1 radeon port
+ * (RADEON_WRITE8 of CLOCK_CNTL_INDEX in radeon_do_engine_reset); the
+ * existing owner's register mapping, never a second claim. */
+int radeon_mesa_display_write_byte(unsigned reg, uint8_t value)
+{
+    if (!registers || !engine.active || engine.quarantined || reg >= RADEON_REGSIZE) return -ENODEV;
+    ((volatile uint8_t *)registers)[reg]=value;
+    return 0;
+}
