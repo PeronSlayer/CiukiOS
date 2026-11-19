@@ -85,6 +85,11 @@ int savage_ddx_pattern(struct savage_ddx *, int x, int y, int w, int h,
                        uint32_t low, uint32_t high, uint32_t foreground, int background);
 int savage_ddx_mono(struct savage_ddx *, int x, int y, int w, int h,
                     const void *, size_t bytes, unsigned pitch, uint32_t foreground, int background);
+/* fx-deskaccel round 5: XAA ScanlineCPUToScreenColorExpandFill. Rows of
+ * `pitch` bytes, MSB-first bits from bit `bit` of each row (CIUKI_CMD_MONO);
+ * background -1 is transparent. */
+int savage_ddx_color_expand(struct savage_ddx *, int x, int y, int w, int h, const void *, size_t bytes,
+                            unsigned pitch, unsigned bit, uint32_t foreground, int background);
 int savage_ddx_upload(struct savage_ddx *, int x, int y, int w, int h,
                       const void *, size_t bytes, unsigned pitch);
 int savage_ddx_set_rows(struct savage_ddx *, unsigned);

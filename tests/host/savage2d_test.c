@@ -264,6 +264,13 @@ struct model {
     unsigned vram_rows, images, image_words;
     bool image_active;
     uint32_t image_left, image_right, image_x, image_y, image_w, image_h, image_row, image_word, image_row_words;
+    /* fx-deskaccel round 5: XAA scanline colour expansion (SRC_MONO): one
+     * DWORD-padded row per X_Y/W_H, later rows as bare X_Y/W_H pairs
+     * (SavageSubsequentColorExpandScanline). Their 12-bit fields
+     * (BCI_X_Y/BCI_W_H mask 0x0FFF0FFF) never look like a command header. */
+    bool mono_active, mono_cont, mono_transparent;
+    uint32_t mono_fg, mono_bg, mono_xy, mono_words, mono_rows;
+    unsigned mono_cont_words;
 };
 static struct model m;
 static struct savage2d test_engine;
@@ -323,6 +330,27 @@ static __attribute__((unused)) void image_word(struct model *p, uint32_t value)
     p->image_words++;
     if (++p->image_word==p->image_row_words) { p->image_word=0; p->image_row++; }
     if (p->image_row==p->image_h) { p->image_active=false; p->packets++; p->busy=3; p->images++; }
+}
+/* fx-deskaccel round 5: one DWORD of a SRC_MONO scanline: bytes in memory
+ * order, MSB first in each byte (savage_xaa.c 293-312), clipped by CLIP_LR. */
+static void mono_word(struct model *p, uint32_t value)
+{
+    unsigned bytes=device.bpp/8, rows=p->vram_rows ? p->vram_rows : device.height;
+    for (unsigned bit=0;bit<32;bit++) {
+        uint32_t column=p->image_word*32u+bit, x=p->image_x+column, y=p->image_y;
+        if (column>=p->image_w || x<p->image_left || x>p->image_right) continue;
+        int on=((uint8_t)(value>>(bit/8*8))&(0x80u>>(bit%8)))!=0;
+        if (!on && p->mono_transparent) continue;
+        CHECK(x<device.width && y<rows);
+        uint32_t c=on ? p->mono_fg : p->mono_bg;
+        uint8_t *dst=device.mapped+y*device.pitch+x*bytes;
+        for (unsigned k=0;k<bytes;k++) dst[k]=(uint8_t)(c>>(8*k));
+    }
+    p->image_words++;
+    if (++p->image_word==p->image_w/32u) {
+        p->image_word=0; p->mono_active=false; p->mono_cont=true; p->mono_cont_words=0;
+        p->packets++; p->busy=3; p->mono_rows++;
+    }
 }
 static __attribute__((unused)) void model_progress(struct model *p)
 {
@@ -407,6 +435,16 @@ static __attribute__((unused)) void model_write(void *ctx,uint32_t offset,uint32
             if (p->fifo_used>p->fifo_peak) p->fifo_peak=p->fifo_used;
         }
         if (p->image_active) { image_word(p,value); return; }
+        if (p->mono_active) { mono_word(p,value); return; }
+        if (p->mono_cont && !p->words) {
+            if (!(value&0xf000f000u)) {
+                if (!p->mono_cont_words++) { p->mono_xy=value; return; }
+                CHECK(((value>>16)&4095u)==1 && (value&4095u) && !((value&4095u)%32u));
+                p->image_x=p->mono_xy&4095u; p->image_y=(p->mono_xy>>16)&4095u; p->image_w=value&4095u;
+                p->image_word=0; p->mono_active=true; p->mono_cont=false; return;
+            }
+            CHECK(!p->mono_cont_words); p->mono_cont=false;
+        }
         if (p->async_parser && !p->replaying) {
             CHECK(p->deferred_count<ARRAY_SIZE(p->deferred));
             if (!p->deferred_count) p->parser_due_us=p->us+10;
@@ -434,6 +472,10 @@ static __attribute__((unused)) void model_write(void *ctx,uint32_t offset,uint32
             } else if ((value&0x1e0u)==0x40u) {
                 /* RECT|XP|YP, ROP CC, CLIP_LR, SRC_COLOR, DEST_GBD only. */
                 p->expected=4+(((value&0x1c00u)==0xc00)?2:0);
+            } else if ((value&0x1e0u)==0x60u) {
+                /* fx-deskaccel round 5: SRC_MONO: [PBD lo/hi], CLIP_LR, [fg], [bg], X_Y, W_H. */
+                CHECK(value&0x4000u);
+                p->expected=1+(((value&0x1c00u)==0xc00)?2:0)+1+((value&0x8000u)?1:0)+((value&0x200u)?0:1)+2;
             } else {
                 unsigned dest=(value&0x1c00u)==0xc00?2:0;
                 bool copy=(value&0x1e0u)==0x20 || (value&0x1e0u)==0x100;
@@ -453,6 +495,17 @@ static __attribute__((unused)) void model_write(void *ctx,uint32_t offset,uint32
                 p->register_packets++;
                 p->busy=p->gbd_busy ? 3 : 0;
                 if (p->fail_after_gbd && p->register_packets>=p->fail_after_gbd) p->stuck=true;
+            } else if ((p->packet[0]&0x1e0u)==0x60u) {
+                unsigned at=1+(((p->packet[0]&0x1c00u)==0xc00)?2:0);
+                CHECK(((p->packet[0]>>16)&255u)==0xccu);   /* SavageGetCopyROP(GXcopy) */
+                p->image_left=p->packet[at]&4095u; p->image_right=(p->packet[at]>>16)&4095u; at++;
+                p->mono_fg=(p->packet[0]&0x8000u) ? p->packet[at++] : 0;
+                p->mono_transparent=(p->packet[0]&0x200u)!=0;
+                p->mono_bg=p->mono_transparent ? 0 : p->packet[at++];
+                p->image_x=p->packet[at]&4095u; p->image_y=(p->packet[at]>>16)&4095u; at++;
+                p->image_w=p->packet[at]&4095u; CHECK(((p->packet[at]>>16)&4095u)==1 && p->image_w && !(p->image_w%32u));
+                CHECK(p->image_left<=p->image_right);
+                p->image_word=0; p->mono_active=true;
             } else if ((p->packet[0]&0x1e0u)==0x40u) {
                 if (p->draw_logged<ARRAY_SIZE(p->draw_log))
                     memcpy(p->draw_log[p->draw_logged++],p->packet,sizeof(p->draw_log[0]));
@@ -784,6 +837,36 @@ int main(void)
         CHECK(pixel==(0x12345678u&(bpp==16?65535u:UINT32_MAX)));
         CHECK(!acceleration->copy_rect(acceleration->ctx,&r,10,12));
         uint32_t copied=0;memcpy(&copied,device.mapped+12*device.pitch+10*bytes,bytes);CHECK(copied==pixel);
+        {
+            /* fx-deskaccel round 5: CIUKI_CMD_MONO is native (XAA scanline colour
+             * expansion) and leaves the scanout equal to swdib_execute of the record;
+             * a record reaching past its source bits stays with the software executor. */
+            CHECK(acceleration->command_bits(acceleration->ctx)&(1u<<CIUKI_CMD_MONO));
+            static uint8_t bits[6*5];
+            for (unsigned i=0;i<sizeof(bits);i++) bits[i]=(uint8_t)(i*73u+0x35u);
+            struct swdib_target dst={.device=device,.identity=&device,.offset=0,.rights=3,.kind=CIUKI_TARGET_SCANOUT};
+            for (unsigned variant=0;variant<2;variant++) {
+                struct ciuki_batch_record mono={.opcode=CIUKI_CMD_MONO,.record_bytes=128,.dx=7,.dy=20+(int32_t)variant*8,.dw=33,.dh=5,
+                    .sx=variant ? 9 : 3,.sy=0,.sw=46,.sh=5,.stride=6,.data_bytes=4*6+6,.foreground=0x00c08040,
+                    .background=0x00102030,.flags=variant ? CIUKI_CMD_TRANSPARENT_BG : 0};
+                uint8_t *reference=malloc(device.size); CHECK(reference!=NULL);
+                memcpy(reference,device.mapped,device.size);
+                struct swdib_target ref=dst; ref.device.mapped=reference; ref.identity=reference;
+                struct swdib_command expect={.record=&mono,.dst=&ref,.data=bits};
+                CHECK(!swdib_validate(&expect)); swdib_execute(&expect,NULL,NULL);
+                struct swdib_command native={.record=&mono,.dst=&dst,.data=bits};
+                unsigned rows_before=m.mono_rows;
+                CHECK(!acceleration->command(acceleration->ctx,&native));
+                CHECK(m.mono_rows==rows_before+5 && !m.mono_active);
+                CHECK(!memcmp(reference,device.mapped,device.size));
+                free(reference);
+            }
+            struct ciuki_batch_record past={.opcode=CIUKI_CMD_MONO,.record_bytes=128,.dx=0,.dy=0,.dw=40,.dh=1,.sx=10,.sw=46,.sh=1,
+                .stride=6,.data_bytes=6,.foreground=1};
+            struct swdib_command refused={.record=&past,.dst=&dst,.data=bits};
+            CHECK(acceleration->command(acceleration->ctx,&refused)==-EOPNOTSUPP);
+            printf("fx-deskaccel Savage native MONO at %u bpp: XAA scanline colour expansion equals swdib PASS\n",bpp);
+        }
         struct accel_cursor cursor={.mask={0x80000000},.image={0x80000000},.foreground=0xffffff};
         CHECK(!acceleration->cursor_set(acceleration->ctx,&cursor));
         CHECK(!acceleration->cursor_show(acceleration->ctx,true));CHECK(m.cr[0x45]&1);

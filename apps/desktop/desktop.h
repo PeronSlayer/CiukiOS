@@ -109,6 +109,10 @@ struct desk_frame_stats {
     uint64_t direct_px; /* fx-doswin3 round 3: presented straight from a DOS window's surface */
     uint64_t cache_check_px; /* fx-t23desk: client pixels the offscreen-cache check converted/compared */
     uint64_t scroll_hinted; /* fx-deskaccel: frames whose scroll copy came from a DESK_SCROLL hint */
+    /* fx-deskaccel round 4: flip-frame boxes the batched MONO/INVERT/KEYED
+     * path composed, and those it left to the plain path (page 1 without
+     * the native opcodes it needs). */
+    uint64_t flip_batch, flip_batch_refused;
 };
 /* f2-92: an unchanged surface kept in engine-only video memory below the
  * scanout (CIUKI_ACCEL_OFFSCREEN rows): the wallpaper/icon background, or a

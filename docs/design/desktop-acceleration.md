@@ -70,6 +70,23 @@ Directive: `docs/directives/fx-deskaccel.md` (owner 2026-11-18). Report:
   and returns the update rectangle through DPtoLP; CiukiOS follows the
   Microsoft documentation for dx, dy and lprcUpdate (lead decision
   2026-11-19) and Wine for the rectangles.
+- Round 5 (2026-11-19), T23 evidence and sources: the T23 record of test
+  build 5aa45cc4 (private log `legacy/local/physical/5aa45cc4/drag-0918.txt`,
+  read in place): `[desktop] interact kind=drag frames=63 ms=3824 fps=16
+  composite_us=2226000 lfb_bytes=56439424` with `deskaccel moves=0 areas=0
+  flips=0` while the About window was dragged; `[accel] savage offscreen
+  first=768 end=2048`, `[3d] probe phase=armed heap_first=3145728
+  heap_bytes=12382208`, firmware VRAM 15,532,032 bytes, COB at 0xfe0000,
+  cursor at 15,527,936. xf86-video-savage 2.3.9 `src/savage_accel.c` 271-276
+  (`cyMemory` capped at 2048 lines, commented `/* ??????????? */`) and
+  1497-1530 (EXAendfb: the DRI back buffer offset, or the VRAM end minus the
+  cursor, the COB and 2 MiB), `src/savage_exa.c` 120-154 (EXA memoryBase,
+  memorySize = EXAendfb, offScreenBase, pixmap pitch/offset alignment) and
+  204-234/300-373 (SavageSetBD: each pixmap's own offset and pitch in the
+  bitmap descriptor), `src/savage_xaa.c` 293-312, 590-680 (scanline colour
+  expansion); xorg-server 1.7.7 (`build/downloads/batch2/xorg-server-1.7.7.tar.bz2`,
+  SHA-256 `54c4d32b…26ff`) `hw/xfree86/xaa/xaaBitmap.c` 380-470
+  (XAAWriteBitmapScanlineColorExpand).
 
 ## Model
 
@@ -159,8 +176,8 @@ Directive: `docs/directives/fx-deskaccel.md` (owner 2026-11-18). Report:
    copies the window from its old place on the shown page to its new place
    on the other page (no overlap), then presents its other damage there
    (every write offset by `flip_rows`; CPU presents and legacy fills of
-   page 1 become engine WRITEs of the RAM rows; the command-batch present
-   path is not used in flip frames), and flips. While page 1 is shown every
+   page 1 become engine WRITEs of the RAM rows; since round 4 the
+   command-batch present path composes flip frames too, item 15), and flips. While page 1 is shown every
    frame is a flip frame; 150 ms after the last flip an idle turn copies
    `flip_behind` back and shows page 0; page 1's area is released after
    3 s. The decision (`desk_accel_flip_wanted`): one timed 64-row engine
@@ -197,6 +214,56 @@ Directive: `docs/directives/fx-deskaccel.md` (owner 2026-11-18). Report:
    BitBlt gets the same rectangles mapped back (DPtoLP). Under MM_TEXT
    nothing changes; under a scaling mapping the scroll moves dx, dy pixels
    and the DESK_SCROLL hint is always sent.
+15. **Batched presents in flip frames (round 4).** When the driver
+   advertises MONO, INVERT or KEYED (`fbdev_command_info` sets those
+   capabilities only for native opcodes), a flip frame's damage goes
+   through `present_box_commands` like any other frame: the queued engine
+   stream (page sync, window copy) is flushed first, the box is noted in
+   `flip_written`, and the records name the page not shown. Page 0 is the
+   scanout target as usual. Page 1 lies in the engine-only rows, i.e. the
+   video target (rows from `vram_first`): every record is moved there
+   (`dst` 2, `dy` + page row - `vram_first`; scanout sources likewise), the
+   KEYED staging row and cache sources stay where they are. The kernel's
+   video target has no CPU mapping (`fbdev.c` video_target_snapshot), so a
+   record the driver does not execute natively has no software replay
+   there: page 1 takes the batch only when FILL and WRITE are native (MONO,
+   INVERT, KEYED are advertised only when native; span COPY records need
+   native COPY, STRETCH rows are not used on page 1). Otherwise the box
+   takes the plain path (engine WRITE of the RAM rows), counted as
+   `fbref=` in the `[desktop] deskaccel` record; `fbatch=` counts boxes the
+   batch composed in flip frames.
+16. **Built-in windows move by copy (round 5).** `desk_move` (client.c)
+   no longer excludes built-in windows (About, Run, messages, Shut Down,
+   AutoPlay, ...) from the move copy. `desk_internal_paint` fills their
+   content opaque and paints it, like the frame, relative to the frame only,
+   and every state change damages them (desktop-rendering-architecture.md
+   row 17), so the pixels on the screen are what a repaint at the new place
+   draws (Windows 98 SetWindowPos BitBlts a window's bits unless
+   SWP_NOCOPYBITS). The T23 drag of About (`moves=0`, 896 KB uploaded and
+   35 ms of composition per frame) was this exclusion, not video memory:
+   the dragged window itself never needs an off-screen cache.
+17. **About's up time (round 5).** The General page paints the up time only
+   from a read summary, at the second `desk_shell_reconcile` last damaged
+   the window for (`d->about_windows`); before the read it shows "Unknown".
+   It used to tick with the desktop clock without damage until the summary
+   was read, so a partial repaint showed a newer second than the rest of the
+   row (the fx-15 window-model failure at 224-225,369 after the aboutui
+   merge). A new second damages the value cell only
+   (`about_uptime_cell`), not the whole 540x393 content: a whole-content
+   damage every second recomposed the window and, during a drag, made that
+   motion's damage cover more than half the carried window, which cancels
+   the copy.
+18. **Native MONO on the Savage (round 5, lead decision).** The kernel owner
+   advertises and executes `CIUKI_CMD_MONO` with upstream's XAA scanline
+   colour expansion (`ddx.c` `savage_ddx_color_expand`, PATCHES.md item 13),
+   so `fbdev_command_info` reports `CIUKI_CAP_MONO` and the desktop's
+   batched present path (items 12, 15) sends two-colour rows as MONO
+   records. A record whose destination reaches past its source bits, or a
+   clipped record, stays with the software executor. Rows of three or more
+   colours remain WRITE records, which the Savage does not do natively: on
+   the scanout the kernel replays them with swdib (CPU stores, as the plain
+   path's CPU present), and page 1 is still left to the plain path (WRITE is
+   not native, item 15).
 
 ## Limits
 
@@ -215,6 +282,40 @@ Directive: `docs/directives/fx-deskaccel.md` (owner 2026-11-18). Report:
   23-25 ms without the wait, 58-59 instead of 60 frames per second).
 - A hinted scroll still compares every copied pixel once (memcmp); only the
   search and the per-pixel XRGB proof are gone.
+- Round 5: the Savage now advertises MONO (item 18); INVERT and KEYED
+  stay software. Antialiased text (the Platinum and Ciuki Blue themes,
+  `text_aa`) has rows of more than two colours, which are WRITE records,
+  not colour expansion; Classic 98 text and two-colour rows are expanded.
+- T23 video memory (round 5 analysis): 15,532,032 bytes reported, 3,792
+  rows of 4,096 bytes; rows 0-767 are the scanout, the 2D owner offers
+  rows 768-2047 (1,280 rows, 5 MiB) because the port keeps upstream's XAA
+  2048-line cap (`savage_accel.c` 273-276, `owner.c` OFFSCREEN_ROWS_MAX);
+  rows 2048-3791 (about 6.8 MiB) are used only by the 3D heap, which spans
+  3 MiB to the end and takes the 2D rows when a 3D client enters
+  (`fbdev_render3d_enter`). The wallpaper (768 rows) leaves 512 rows for
+  window caches, staging and page 1, so a window cache taller than 512 rows
+  (Files at 800x560) does not fit (`nofit`), and page 1 displaces the
+  wallpaper. Upstream EXA has no line cap: each pixmap has its own offset
+  and pitch in the bitmap descriptor (SavageSetBD), and EXA manages
+  everything up to EXAendfb. Giving the desktop the rows above 2048 is that
+  change: copies, fills and uploads naming rows past the cap through a
+  pixmap whose offset is the area's start (the port's `screen_pixmap` is
+  always offset 0 today), not raising the cap (decision needed).
+- Before round 5 no CiukiOS display driver advertised MONO, INVERT or KEYED
+  natively (Savage `owner.c` command_bits: FILL and COPY; 3dfx: SCALED), so
+  the batched present path of item 15, like the non-flip batch path before
+  it, runs only on a driver that adds them; on the T23 a flip frame's text
+  rows are engine WRITEs (EXA UploadToScreen), which is what the Savage EXA
+  driver itself does: xf86-video-savage 2.3.9 `src/savage_exa.c` registers
+  Solid, Copy and UploadToScreen (165-180, "Composite not implemented
+  yet"), so EXA glyphs on a Savage go through upload or software. The
+  upstream source for a native MONO on the Savage is the XAA path,
+  `src/savage_xaa.c` ScanlineCPUToScreenColorExpandFill (registration
+  293-312; SavageSetupForCPUToScreenColorExpandFill 590,
+  SavageSubsequentScanlineCPUToScreenColorExpandFill 624,
+  SavageSubsequentColorExpandScanline 661: BCI `CMD_SRC_MONO` rectangle,
+  one scanline per BCI image transfer, MSB-first bits, dword padding),
+  not ported (lead decision).
 - Batched command presents match spans only for photographic rows; one-
   and two-colour rows keep FILL/MONO (cheaper than a copy), and rows the
   INVERT path takes keep it.

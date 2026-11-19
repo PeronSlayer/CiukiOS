@@ -46,7 +46,12 @@ FUNCTIONS = {
         'SavageSetupForSolidFill', 'SavageSubsequentSolidFillRect',
         'SavageSetupForScreenToScreenCopy', 'SavageSubsequentScreenToScreenCopy',
         'SavageSetupForMono8x8PatternFill', 'SavageSubsequentMono8x8PatternFillRect',
-        'SavageWriteBitmapCPUToScreenColorExpand'],
+        'SavageWriteBitmapCPUToScreenColorExpand',
+        # fx-deskaccel round 5: XAA ScanlineCPUToScreenColorExpandFill (the
+        # registration at savage_xaa.c 293-312: MSB-first bits, DWORD padded
+        # scanlines, left-edge clipping) for native CIUKI_CMD_MONO text.
+        'SavageHelpPatternROP', 'SavageSetupForCPUToScreenColorExpandFill',
+        'SavageSubsequentScanlineCPUToScreenColorExpandFill', 'SavageSubsequentColorExpandScanline'],
     # fx-deskaccel: the whole EXA hook set SavageEXAInit registers (Solid,
     # Copy, UploadToScreen, WaitMarker) and the initialiser itself.
     # SavageDownloadFromScreen stays out: SavageEXAInit leaves it unregistered

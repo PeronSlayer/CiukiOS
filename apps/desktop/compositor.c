@@ -3244,16 +3244,44 @@ static unsigned command_spans(struct desktop *d, const struct desk_span *s, int 
     }
     return n;
 }
+/* fx-deskaccel round 4: the batched path in a flip frame. Its rows go to
+ * the page not shown: page 0 is the scanout target as in any frame; page 1
+ * lies in the engine-only rows, the video target (rows from vram_first).
+ * The kernel's video target has no CPU mapping (fbdev.c
+ * video_target_snapshot), so a record there that the driver refuses has no
+ * software replay: a page-1 batch is used only when every opcode it can
+ * emit there is native (MONO/INVERT/KEYED are advertised only when native,
+ * fbdev_command_info; FILL and WRITE checked here, COPY for the spans).
+ * Returns 1 when the batch may compose this flip frame's box, and sets the
+ * target and row offset of its screen records. */
+static int flip_batch_target(const struct desktop *d, uint32_t *target, int32_t *offset)
+{
+    *target=1; *offset=0;
+    if (!d->flip_frame || d->flip_raw || !d->flip_rows) return 1;
+    uint32_t need=(1u<<CIUKI_CMD_FILL)|(1u<<CIUKI_CMD_WRITE);
+    if ((d->command_native&need)!=need || d->vram_end<=d->vram_first || d->flip_rows<(int32_t)d->vram_first ||
+        (uint64_t)(uint32_t)d->flip_rows+d->height>d->vram_end) return 0;
+    *target=2; *offset=d->flip_rows-(int32_t)d->vram_first;
+    return 1;
+}
 static int present_box_commands(struct desktop *d, struct desk_box b)
 {
+    uint32_t page_target; int32_t page_dy;
+    if (!flip_batch_target(d,&page_target,&page_dy)) return 1;
+    /* fx-deskaccel round 4: queued engine operations (the flip frame's page
+     * sync, a move's copy) complete before this batch writes over them. */
+    if (frame_flush(d)) return -EIO;
+    flip_note(d,b.x,b.y,(uint32_t)b.w,(uint32_t)b.h);
     unsigned row_bytes=(((unsigned)b.w*4+7)&~7u), capacity=(row_bytes>256 ? row_bytes : 256)*32;
     uint8_t *payload=calloc(1,capacity);
     struct ciuki_batch_record *records=calloc(64,sizeof(*records));
     if (!payload || !records) { free(payload); free(records); return -ENOMEM; }
     /* fx-deskaccel round 3: partial-row cache matches, as present_box_raw's
-     * spans; a batch keeps room for one row of them. */
+     * spans; a batch keeps room for one row of them. Round 4: on page 1 the
+     * span copies are video-to-video records, native COPY only. */
     int spans_ok=!desk_span_match_disabled && (d->accel_caps&1u) && d->accel && d->vram_end>d->vram_first &&
-                 b.w>=DESK_VRAM_MIN_W && b.w>=DESK_SPAN_MIN;
+                 b.w>=DESK_VRAM_MIN_W && b.w>=DESK_SPAN_MIN &&
+                 (page_target==1 || (d->command_native&(1u<<CIUKI_CMD_COPY)));
     for (int y=b.y;y<b.y+b.h;) {
         memset(payload,0,capacity);
         unsigned n=0, bytes=0; int video=0;
@@ -3263,7 +3291,7 @@ static int present_box_commands(struct desktop *d, struct desk_box b)
             /* A preceding WRITE/MONO in this batch completes before STRETCH.
              * Keep this selection when a driver also advertises other DM2
              * commands; clipping/composition already produced these rows. */
-            if ((d->command_caps&CIUKI_CAP_STRETCH) &&
+            if (page_target==1 && (d->command_caps&CIUKI_CAP_STRETCH) &&
                 (d->command_native&(1u<<CIUKI_CMD_SCALED)) && b.w>=64 && y>b.y &&
                 !memcmp(row,row-d->width,(size_t)b.w*4)) {
                 int bottom=y+1;
@@ -3320,8 +3348,15 @@ static int present_box_commands(struct desktop *d, struct desk_box b)
             }
             bytes+=(r->data_bytes+7)&~7u;
         }
+        /* fx-deskaccel round 4: a flip frame's page 1 is the video target;
+         * the KEYED staging row (already dst 2) and cache sources stay. */
+        if (page_target==2) for (unsigned i=0;i<n;i++) {
+            if (records[i].dst==2) continue;
+            records[i].dst=2; records[i].dy+=page_dy; video=1;
+            if (records[i].src==1) records[i].sy+=page_dy, records[i].src=2;
+        }
         int e=n ? command_submit_targets(d,records,n,payload,bytes,video) : 0;
-        if (e) { free(payload); free(records); return e; }
+        if (e) { free(payload); free(records); return e<0 ? e : -EIO; }
         if (n) { d->presents++; d->frame_stats.presents++; }
     }
     free(payload); free(records); return 0;
@@ -3456,10 +3491,15 @@ static int present_spans(struct desktop *d, int x0, int w, int y0, int y1)
 }
 static int present_box_raw(struct desktop *d, struct desk_box b)
 {
-    /* fx-deskaccel round 3: a flip frame's records would name the shown
-     * page (scanout target); it takes the plain path, whose writes map. */
-    if (!d->restore_cpu_frame && !d->flip_frame && d->batch && (d->command_caps&(CIUKI_CAP_MONO|CIUKI_CAP_INVERT|CIUKI_CAP_KEYED)))
-        return present_box_commands(d,b) ? engine_failed(d) : 0;
+    /* fx-deskaccel round 4: flip frames too; their records name the page
+     * not shown (present_box_commands). 1: page 1 without the native
+     * opcodes it needs: the plain path below, whose writes map. */
+    if (!d->restore_cpu_frame && d->batch && (d->command_caps&(CIUKI_CAP_MONO|CIUKI_CAP_INVERT|CIUKI_CAP_KEYED))) {
+        int e=present_box_commands(d,b);
+        if (e<0) return engine_failed(d);
+        if (!e) { if (d->flip_frame) d->frame_stats.flip_batch++; return 0; }
+        d->frame_stats.flip_batch_refused++;
+    }
 
     int engine=(d->accel_caps&1u) && d->accel;
     /* 101-b: fills need no old pixels. Duplicate rows copy only a source
@@ -4210,6 +4250,7 @@ static int redraw_frame(struct desktop *d)
     d->stats.accel_fills+=s->accel_fills; d->stats.accel_copies+=s->accel_copies;
     d->stats.accel_writes+=s->accel_writes; d->stats.accel_fallback+=s->accel_fallback;
     d->stats.cache_rows+=s->cache_rows; d->stats.scroll_hinted+=s->scroll_hinted;
+    d->stats.flip_batch+=s->flip_batch; d->stats.flip_batch_refused+=s->flip_batch_refused;
     d->stats.copy_bytes+=s->copy_bytes;d->stats.compare_px+=s->compare_px;d->stats.direct_px+=s->direct_px;
     d->stats.composite_ns+=s->composite_ns; d->stats.present_ns+=s->present_ns;
     uint64_t slot=frame_begin;

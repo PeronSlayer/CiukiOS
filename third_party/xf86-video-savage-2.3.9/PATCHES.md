@@ -115,6 +115,25 @@ is the full patch list; none is an unrecorded edit to the vendor tree.
     upstream `VerticalRetraceWait()` macro of `savage_regs.h` (CR17 bit 7,
     then input status 1 bit 3 out of and into retrace, 0x10000 reads each)
     for the kernel's `CIUKI_ACCEL_VBLANK` request; no register is added.
+13. **XAA scanline colour expansion (fx-deskaccel round 5, 2026-11-19).** The
+    view also compiles `savage_xaa.c` SavageHelpPatternROP,
+    SavageSetupForCPUToScreenColorExpandFill (590),
+    SavageSubsequentScanlineCPUToScreenColorExpandFill (624) and
+    SavageSubsequentColorExpandScanline (661), unchanged: the routines
+    SavageXAAInit registers as ScanlineCPUToScreenColorExpandFill (293-312:
+    NO_PLANEMASK, CPU_TRANSFER_PAD_DWORD, SCANLINE_PAD_DWORD,
+    BIT_ORDER_IN_BYTE_MSBFIRST, LEFT_EDGE_CLIPPING, ROP_NEEDS_SOURCE;
+    ColorExpandBase = BciMem). `savage_ddx_color_expand` drives them as
+    xorg-server 1.7.7's `hw/xfree86/xaa/xaaBitmap.c` XAAWriteBitmapScanlineColorExpand
+    (380-470: the shifted path 419-433, `x -= skipleft` 439, `dwords` 445, the
+    per-scanline loop 455-462; release SHA-256 `54c4d32b…26ff`)
+    does: with LEFT_EDGE_CLIPPING a row starts skipleft pixels early and
+    CLIP_LR discards them; when skipleft exceeds x (no
+    LEFT_EDGE_CLIPPING_NEGATIVE_X) the bits are shifted in software and
+    skipleft is 0; each DWORD-padded scanline is written to the BCI window
+    through `port_bci_bulk`, then SubsequentColorExpandScanline. The kernel
+    owner executes `CIUKI_CMD_MONO` batch records with it (MSB-first bits,
+    the same order the flags declare). No register sequence is added.
 
 All other adaptations are platform glue: checked registry/VMM aliases,
 standard VGA/font lifetime, the borrowed canonical biosvm service, options,

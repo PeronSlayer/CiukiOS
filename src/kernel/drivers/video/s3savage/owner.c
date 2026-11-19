@@ -1051,7 +1051,9 @@ static int pattern_rect(void *ctx,const struct fb_rect *r,const uint8_t pattern[
 static uint32_t command_bits(void *ctx)
 {
     struct savage2d *s=ctx;
-    return s->active && !s->quarantined ? (1u<<CIUKI_CMD_FILL)|(1u<<CIUKI_CMD_COPY) : 0;
+    /* fx-deskaccel round 5: MONO is the DDX's XAA scanline colour expansion
+     * (ddx.c savage_ddx_color_expand), so text rows are drawn by the engine. */
+    return s->active && !s->quarantined ? (1u<<CIUKI_CMD_FILL)|(1u<<CIUKI_CMD_COPY)|(1u<<CIUKI_CMD_MONO) : 0;
 }
 /* The batch resolver retains exactly this scanout or its offscreen lease.
  * Do not accept arbitrary system surfaces, aliases, formats or descriptors. */
@@ -1071,11 +1073,37 @@ static bool command_target(struct savage2d *s, const struct swdib_target *t, uin
     return s->offscreen_ok && s->write_state>0 && *row>=s->offscreen_first &&
         (uint64_t)*row+t->device.height<=s->rows;
 }
+/* fx-deskaccel round 5: one validated CIUKI_CMD_MONO record (swdib_validate:
+ * data_bytes == (sh-1)*stride + (sw+7)/8, flags TRANSPARENT_BG only) whose
+ * destination lies wholly over its source bits (swdib writes nothing for
+ * pixels outside sw x sh: such a record stays with the software executor). */
+static int mono_rect(struct savage2d *s,const struct fb_rect *dst,const struct ciuki_batch_record *r,const uint8_t *data)
+{
+    if (!data || r->sx<0 || r->sy<0 || (uint64_t)(uint32_t)r->sx+r->dw>r->sw ||
+        (uint64_t)(uint32_t)r->sy+r->dh>r->sh || !r->stride) return -EOPNOTSUPP;
+    size_t skip=(size_t)(uint32_t)r->sy*r->stride;
+    if (skip>=r->data_bytes) return -EOPNOTSUPP;
+    int bg=r->flags&CIUKI_CMD_TRANSPARENT_BG ? -1 : (int)swdib_pack(s->fb,r->background);
+    int e=savage_ddx_color_expand(s->ddx,dst->x,dst->y,dst->width,dst->height,data+skip,r->data_bytes-skip,
+                                  r->stride,(unsigned)r->sx,swdib_pack(s->fb,r->foreground),bg);
+    if (e==-22) return -EOPNOTSUPP;
+    if (!e) e=savage_ddx_sync(s->ddx);
+    if (e) return fail(s,"upstream_mono");
+    s->submitted=true;s->cpu_safe=true;s->operations++;note_used();return 0;
+}
 static int command(void *ctx, const struct swdib_command *c)
 {
     struct savage2d *s=ctx;
     const struct ciuki_batch_record *r=c->record;
     uint32_t dst_row,src_row=0;
+    if (r && r->opcode==CIUKI_CMD_MONO) {
+        if (r->clip_count || !command_target(s,c->dst,&dst_row) || r->dx<0 || r->dy<0 || !r->dw || !r->dh ||
+            (uint64_t)(uint32_t)r->dx+r->dw>c->dst->device.width ||
+            (uint64_t)(uint32_t)r->dy+r->dh>c->dst->device.height) return -EOPNOTSUPP;
+        struct fb_rect dst={r->dx,r->dy+(int32_t)dst_row,(int32_t)r->dw,(int32_t)r->dh};
+        if (!s->active || s->quarantined || !valid_rect(s,&dst)) return -EOPNOTSUPP;
+        return mono_rect(s,&dst,r,c->data);
+    }
     if (!r || (r->opcode!=CIUKI_CMD_FILL && r->opcode!=CIUKI_CMD_COPY) ||
         r->clip_count || !command_target(s,c->dst,&dst_row) ||
         (r->opcode==CIUKI_CMD_COPY && !command_target(s,c->src,&src_row))) return -EOPNOTSUPP;

@@ -26,8 +26,12 @@ DESKUI = ["draw.c", "widgets.c", "list.c", "menu.c", "dialog.c", "controls.c", "
 
 
 def sources(test):
+    # Round 4: deskaccel_test.c runs batches through the kernel's validator and
+    # software DIB executor (as commands_test.c does).
+    kernel = ([ROOT / "src/kernel/drivers/video/swdib.c", ROOT / "src/kernel/drivers/video/batch.c"]
+              if test == "deskaccel_test.c" else [])
     return ([ROOT / "apps/desktop" / n for n in DESKTOP] + [ROOT / "apps/libdeskui" / n for n in DESKUI] +
-            [ROOT / "tests/host/desktop/fake.c", ROOT / "tests/host/desktop" / test])
+            [ROOT / "tests/host/desktop/fake.c", ROOT / "tests/host/desktop" / test] + kernel)
 
 
 class DeskAccelTests(unittest.TestCase):
@@ -79,7 +83,8 @@ class DeskAccelTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
             for marker in ("PASS fx-deskaccel EXA model", "PASS fx-deskaccel EXA off-screen manager", "PASS fx-deskaccel cache slots",
                            "PASS fx-deskaccel fallback: no engine", "PASS fx-deskaccel fallback: an engine fault",
-                           "PASS fx-deskaccel fallback: a driver without", "PASS fx-deskaccel drags",
+                           "PASS fx-deskaccel fallback: a driver without", "PASS fx-deskaccel flip text",
+                           "PASS fx-deskaccel drags", "PASS fx-deskaccel about drag", "PASS fx-deskaccel text repaint",
                            "PASS fx-deskaccel scroll hints", "PASS fx-deskaccel measurements"):
                 self.assertIn(marker, result.stdout)
 

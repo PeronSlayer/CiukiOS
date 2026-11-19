@@ -191,6 +191,27 @@ SavageWriteBitmapCPUToScreenColorExpand (
     int rop,
     unsigned int planemask
 );
+static int
+SavageHelpPatternROP(ScrnInfoPtr pScrn, int *fg, int *bg, unsigned int pm, int *rop);
+static void
+SavageSetupForCPUToScreenColorExpandFill(
+    ScrnInfoPtr pScrn,
+    int fg,
+    int bg,
+    int rop,
+    unsigned int planemask);
+static void
+SavageSubsequentScanlineCPUToScreenColorExpandFill(
+    ScrnInfoPtr pScrn,
+    int x,
+    int y,
+    int w,
+    int h,
+    int skipleft);
+static void
+SavageSubsequentColorExpandScanline(
+    ScrnInfoPtr pScrn,
+    int buffer_no);
 static Bool 
 SavageEXAInit(ScreenPtr pScreen);
 static void
@@ -5310,6 +5331,134 @@ SavageWriteBitmapCPUToScreenColorExpand (
 	    BCI_RESET;
             reset = 65536 / count;
         }
+    }
+}
+
+#line 371 "xf86-video-savage-2.3.9/src/savage_xaa.c"
+static int
+SavageHelpPatternROP(ScrnInfoPtr pScrn, int *fg, int *bg, unsigned int pm, int *rop)
+{
+    XAAInfoRecPtr infoRec = GET_XAAINFORECPTR_FROM_SCRNINFOPTR(pScrn);
+    int ret = 0;
+    
+    pm &= infoRec->FullPlanemask;
+
+    if(pm == infoRec->FullPlanemask) {
+	if(!NO_SRC_ROP(*rop)) 
+	   ret |= ROP_PAT;
+	*rop = XAAGetCopyROP(*rop);
+    } else {	
+	switch(*rop) {
+	case GXnoop:
+	    break;
+	case GXset:
+	case GXclear:
+	case GXinvert:
+	    ret |= ROP_PAT;
+	    *fg = pm;
+	    if(*bg != -1)
+		*bg = pm;
+	    break;
+	default:
+	    ret |= ROP_PAT | ROP_SRC;
+	    break;
+	}
+	*rop = XAAGetCopyROP_PM(*rop);
+    }
+
+    return ret;
+}
+
+#line 589 "xf86-video-savage-2.3.9/src/savage_xaa.c"
+static void
+SavageSetupForCPUToScreenColorExpandFill(
+    ScrnInfoPtr pScrn,
+    int fg,
+    int bg,
+    int rop,
+    unsigned int planemask)
+{
+    SavagePtr psav = SAVPTR(pScrn);
+    int cmd;
+    int mix;
+
+    cmd = BCI_CMD_RECT | BCI_CMD_RECT_XP | BCI_CMD_RECT_YP
+	| BCI_CMD_CLIP_LR
+        | BCI_CMD_DEST_PBD_NEW | BCI_CMD_SRC_MONO;
+
+    mix = SavageHelpPatternROP( pScrn, &fg, &bg, planemask, &rop );
+
+    if( mix & ROP_PAT )
+        cmd |= BCI_CMD_SEND_COLOR;
+
+    BCI_CMD_SET_ROP( cmd, rop );
+
+    if (bg != -1)
+        cmd |= BCI_CMD_SEND_COLOR;
+    else 
+	cmd |= BCI_CMD_SRC_TRANSPARENT;
+
+    psav->SavedBciCmd = cmd;
+    psav->SavedFgColor = fg;
+    psav->SavedBgColor = bg;
+}
+
+#line 623 "xf86-video-savage-2.3.9/src/savage_xaa.c"
+static void
+SavageSubsequentScanlineCPUToScreenColorExpandFill(
+    ScrnInfoPtr pScrn,
+    int x,
+    int y,
+    int w,
+    int h,
+    int skipleft)
+{
+    SavagePtr psav = SAVPTR(pScrn);
+    BCI_GET_PTR;
+
+    /* XAA will be sending bitmap data next.  */
+    /* We should probably wait for empty/idle here. */
+
+    psav->WaitQueue(psav,22);
+
+    BCI_SEND(psav->SavedBciCmd);
+
+    BCI_SEND(psav->GlobalBD.bd2.LoPart);
+    BCI_SEND(psav->GlobalBD.bd2.HiPart);
+
+    BCI_SEND(BCI_CLIP_LR(x+skipleft, x+w-1));
+    w = (w + 31) & ~31;
+    if( psav->SavedBciCmd & BCI_CMD_SEND_COLOR )
+	BCI_SEND(psav->SavedFgColor);
+    if( psav->SavedBgColor != 0xffffffff )
+	BCI_SEND(psav->SavedBgColor);
+    BCI_SEND(BCI_X_Y(x, y));
+    BCI_SEND(BCI_W_H(w, 1));
+    
+    psav->Rect.x = x;
+    psav->Rect.y = y + 1;
+    psav->Rect.width = w;
+    psav->Rect.height = h - 1;
+}
+
+#line 660 "xf86-video-savage-2.3.9/src/savage_xaa.c"
+static void
+SavageSubsequentColorExpandScanline(
+    ScrnInfoPtr pScrn,
+    int buffer_no)
+{
+    /* This gets call after each scanline's image data has been sent. */
+    SavagePtr psav = SAVPTR(pScrn);
+    xRectangle xr = psav->Rect;
+    BCI_GET_PTR;
+
+    if( xr.height )
+    {
+	psav->WaitQueue(psav,20);
+	BCI_SEND(BCI_X_Y( xr.x, xr.y));
+	BCI_SEND(BCI_W_H( xr.width, 1 ));
+        psav->Rect.height--;
+	psav->Rect.y++;
     }
 }
 

@@ -252,6 +252,20 @@ static void about_size_value(char *out, size_t cap, uint64_t bytes)
     else if (unit == ABOUT_UNIT_MB) snprintf(out, cap, _("%u MB"), whole);
     else snprintf(out, cap, _("%u KB"), whole);
 }
+/* fx-deskaccel round 5: the Up time value cell of the General page (the last fact row, laid out
+ * as about_general_page does), the only pixels the per-second repaint changes; empty when a
+ * clamped window drops that row. Damaging the whole content every second recomposed 540x393
+ * pixels a second and, during a drag, cancelled that motion's engine copy (more than half of
+ * the carried window damaged, client.c desk_move). */
+static struct desk_box about_uptime_cell(struct desk_box content)
+{
+    struct about_layout g; about_layout(content, &g);
+    int L = line_h();
+    int32_t lx = g.group.x + 14, vx = lx + g.label_w + 10, vw = g.group.x + g.group.w - 12 - vx;
+    int32_t ry = g.group.y + L / 2 + 10 + (ABOUT_FACT_ROWS - 1) * (L + 3);
+    if (vw <= 0 || ry + L > g.group.y + g.group.h - 4) return (struct desk_box){0, 0, 0, 0};
+    return (struct desk_box){vx, ry - 2, vw, L + 5};
+}
 static void about_general_page(struct desktop *d, struct du_canvas *c, const struct about_layout *g)
 {
     const struct desk_theme *t = desk_theme;
@@ -350,7 +364,14 @@ static void about_general_page(struct desktop *d, struct du_canvas *c, const str
             else { text = _("Unknown"); ink = DU_GRAY; }
             break;
         default:
-            about_uptime_text(up, sizeof(up), about_uptime(f, d->now_ns)); text = up; break;
+            /* fx-deskaccel round 5 (window-model gate, engine run 2 step 142): the up time is
+             * painted only from a read summary and at the second desk_shell_reconcile last
+             * damaged the window for (d->about_windows); before the read it ticked with the
+             * desktop clock without any damage, so a partial repaint (pointer, hover) showed
+             * a newer second than the rest of the row. */
+            if (!f->uptime_ns) { text = _("Unknown"); ink = DU_GRAY; break; }
+            about_uptime_text(up, sizeof(up), d->about_windows >= 0 ? (uint32_t)d->about_windows : about_uptime(f, d->now_ns));
+            text = up; break;
         }
         if (text == none) ink = DU_GRAY;
         du_text(c, lx, ry, _(labels[k]), t->dark);
