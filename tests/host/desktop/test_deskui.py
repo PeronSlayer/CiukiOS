@@ -67,7 +67,7 @@ HELP_TOOLKIT_FRAMES = {
 # fx-bc-fm1: every Files frame re-pinned after review for the Tools menu, the Windows 98 View/Edit order and named Undo.
 # fx-explorer3 (2026-11-16): reviewed Files/menu/tree frames for cascades,
 # horizontal tree scrolling, complete expansion and focused-object commands.
-FILES_FRAMES = {'files-about.xrgb': 'd4024bb1ed5dd6c0e665180d06cde619180f203dee1c0877544c6700c5c49398',
+FILES_FRAMES = {'files-about.xrgb': 'ff7ac92c1a44bb3fea224018a7223508daeb28c9e25349dee8ffc7486fb792f4',
  'files-band-details.xrgb': '5ac7ddbbeec82f1f88606adb5e4c1cd596358c17bc59720c5c08082b62ba4b52',
  'files-band-icons.xrgb': 'c0cce78d6805d8d00867de099973048abd425c52064af5bb3957e252de88c06c',
  'files-band-list.xrgb': 'd63b2c0d39440132f2f16f2b0dd12dd697e94289ec4d7abf820ac47188f96836',
@@ -89,7 +89,7 @@ FILES_FRAMES = {'files-about.xrgb': 'd4024bb1ed5dd6c0e665180d06cde619180f203dee1
  'files-menu-file.xrgb': '5eb8560923f149a5e38f40cd319b4c9d8a090a08a99f0860ef8d2399dacc3472',
  'files-menu-view.xrgb': '51dcfec4df687542087ab2626cd092d1d8e0adc1ca36cca8492a50ccdfe850da',
  'files-multi-select.xrgb': '315f96ef38a3bdaa9919cd6398b46a14047e23347d0fd38b331be9339287ae42',
- 'files-programs-icons.xrgb': '7dda9af2783e5b41b949bb9f20eca888bd3021c0f66fea1f91395c9f883faf2c',
+ 'files-programs-icons.xrgb': 'b883a25663ce76a85d9583888a1dc67de0f8b72c1a729f380ef06bf812ca9156',
  'files-properties.xrgb': '2f58c9f6282aa92244f5592de8b485c9149da912701238d3f58b741341527841',
  'files-rename-error.xrgb': '95ddb195e66ac67c750b20ff5be3f7aafa7acc26e965b6572876fc6342e2a911',
  'files-replace-prompt.xrgb': '90f86ccb57a3b8935a49336eacdd3b2929d22ddcf9c0794a3d09adf50bcf2fb4',
@@ -133,7 +133,7 @@ G6_FRAMES = {'fx-props-duke.xrgb': 'f75f7dbe207e84552f0a152abf39ce16256c468dbe81
 # fx-files-nav: keyboard/mouse popup and warning frames, inspected before pinning.
 # fx-pins46: reviewed against dd6a10f74; fx-accountsui fits Details data columns.
 NAVIGATION_FRAMES = {'navigation-arrange.xrgb': '5ff43d4964533869145b754a4e6acb7fb0e32c086038f51683e6d1a75f4515f0',
- 'navigation-back-history.xrgb': '0a57ff1441e43e91a6a929269e725e49b2492b2e7c82414c15c9f38db57d8b82',
+ 'navigation-back-history.xrgb': 'd0423c01a83be03953743f879ba3d09eddc0abf3910068e9f9037f33665974db',
  'navigation-completion.xrgb': '180f68e0c889fa9e73fbbb8acfd64f4dc03297ef1164f69c00aea1b044631ac2',
  'navigation-extension-warning.xrgb': 'e2cd4175787933b270800df56be50ea84a65c4a006542e04cff481856f73f67c',
  'navigation-manual-icons.xrgb': 'b1a83ddb4446d3067169c4ca329c30319d142a1587d769f6e56f82859fec4298',

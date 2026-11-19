@@ -222,7 +222,7 @@ class IconStoreTests(unittest.TestCase):
         # fx-iconaudit: every programs[] row, its sixth field the seeded Start Menu group (NULL: no shortcut).
         programs = re.findall(r'\{"(\w+)", (?:N_\()?"[^"]+"\)?, "([a-z-]+)", "(?:programs|accessories|communications|entertainment|developer|system-tools|games|hidden)", (?:NULL|"[^"]*"), (?:NULL|"[^"]*")\}', shell)
         accessories = re.findall(r'\{"(\w+)", "[^"]+", "([a-z-]+)", [01], "[^"]*"\}', catalog)
-        self.assertEqual(len(set(programs)), 54)  # fx-iconaudit: every row (entertainment and hidden ones too, Sound Recorder and Network Neighborhood and Sharing added); fx-bc-ux1 Welcome; fx-bc-net7 Mail and News and Telnet; integration Programs, G27/G30 tools, Disk Management, Briefcase, Phone Dialer (fx-tapi) and Direct Cable Connection (fx-net-scope)
+        self.assertEqual(len(set(programs)), 55)  # fx-area-selftest: hidden Area Self-Test row (one icon, program:areatest in icon_map.c); fx-iconaudit: every row (entertainment and hidden ones too, Sound Recorder and Network Neighborhood and Sharing added); fx-bc-ux1 Welcome; fx-bc-net7 Mail and News and Telnet; integration Programs, G27/G30 tools, Disk Management, Briefcase, Phone Dialer (fx-tapi) and Direct Cable Connection (fx-net-scope)
         self.assertEqual(len(accessories), 37)  # fx-hosttriage: Mail and News and Telnet (fx-bc-net7); fx-bc-ux1 Update and Welcome; integration accessories, G27/G30 tools, Media Player, Quick View, Disk Management, Briefcase, Network Neighborhood and Direct Cable Connection
         for name, tango in programs + accessories:
             self.assertEqual(tango, table[f"program:{name}"], name)
