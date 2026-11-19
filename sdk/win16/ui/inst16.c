@@ -626,8 +626,14 @@ static int spi(struct w16ui *c,const uint32_t *a,struct w16ui_scope *s,uintptr_t
 static int user(struct w16ui *c,const struct w16ui_export *e,const uint32_t *a,struct w16ui_scope *s,uintptr_t *out) {
     uintptr_t window=0;
     switch(e->ordinal) {
-    case 7: case 246: { /* ExitWindows16, ExitWindowsExec16: ExitWindowsEx(EWX_LOGOFF, 0xffffffff) */
-        NATIVE("user32.dll","ExitWindowsEx",int,(unsigned,uint32_t));*out=call(0,0xffffffffu)!=0;return 1;
+    case 7: case 246: { /* ExitWindows16, ExitWindowsExec16 (Wine 10.0 user.exe16/user.c: ExitWindowsEx(EWX_LOGOFF, 0xffffffff)).
+         * fx-inst-win16: EW_REBOOTSYSTEM (0x43, Windows 3.1 SDK ExitWindows) is the restart request of a
+         * Windows installer (InstallShield 3 SdFinishReboot BootOption 3): it becomes EWX_REBOOT, which the
+         * desktop serves as the virtual restart of the personality with RunOnce, as for a Win32 installer
+         * (docs/design/desktop-shell.md); EW_RESTARTWINDOWS (0x42) and 0 keep EWX_LOGOFF. A request that was
+         * accepted does not return: the host ends the calling task (run.c). */
+        NATIVE("user32.dll","ExitWindowsEx",int,(unsigned,uint32_t));
+        *out=call(e->ordinal==7 && (a[0]&0xffffu)==0x43u?2u:0u,0xffffffffu)!=0;return 1;
     }
     case 54: { /* EnumWindows16 (window.c) */
         if(!a[0] || !c->ops.invoke_words)return w16ui_fail(c,487,"win16-enumwindows-procedure");

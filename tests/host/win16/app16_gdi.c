@@ -5,9 +5,13 @@
 #include <w32/printing.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <assert.h>
 void app16_gdi_init(void) {
-    assert(w32_gdi_font_store("C:\\WINDOWS\\FONTS","assets/fonts/liberation","C:\\WINDOWS\\FONTS","assets/fonts/liberation"));
+    /* fx-inst-win16: the fonts a program installs (AddFontResource of a TrueType file: TipTap, Letris, Pop!) go to
+     * a scratch folder of the build, never into the tracked assets/fonts/liberation of the tree. */
+    mkdir("build/host/win16/app-production/fonts-installed",0755);
+    assert(w32_gdi_font_store("C:\\WINDOWS\\FONTS","assets/fonts/liberation","C:\\WINDOWS\\FONTS","build/host/win16/app-production/fonts-installed"));
     assert(w32_gdi_set_face_backend(w32_gdi_native_backend()));
 }
 DWORD W32API CreateMetaFileA(const char *),CloseMetaFile(DWORD),CopyMetaFileA(DWORD,const char *);

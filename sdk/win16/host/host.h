@@ -55,6 +55,7 @@ struct w16_host_state {
     struct w16_local_heap local;
     struct w16_thunk_segment thunks;
     uint16_t tdb, psp_block, env_block;
+    uint32_t task_vectors[7];          /* fx-inst-win16: the protected-mode vectors a task owns (TDB), see run.c task_vector */
     uint32_t slot, tid, exit_code;
     volatile uint32_t events;
     volatile uint32_t start;
@@ -101,6 +102,7 @@ struct w16_host {
     void *lz[16];
     volatile uint32_t token, epoch, dying;
     uint32_t recursion, directed, locked;
+    volatile uint32_t session_end;     /* fx-inst-win16: an accepted ExitWindows ended the session (run.c) */
     uint32_t polling;
     uint8_t initialized[W16_MODULES_MAX];
     struct w16_local_heap *library_local[W16_MODULES_MAX];

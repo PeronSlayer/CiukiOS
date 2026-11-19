@@ -335,7 +335,7 @@ int PASCAL WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     WNDCLASS wc;
     HWND hwnd;
     int failed;
-    (void)prev; (void)show; (void)cmd;
+    (void)prev; (void)show;
     instance = inst;
     memset(&wc, 0, sizeof wc);
     wc.lpfnWndProc = InstProc;
@@ -346,6 +346,12 @@ int PASCAL WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     hwnd = CreateWindow("Inst16Class", "inst16", WS_OVERLAPPEDWINDOW, 0, 0, 240, 120, 0, 0, inst, 0);
     if (!hwnd) return 101;
     if (GetNumTasks() < 1) return 102;
+    /* "restart": ExitWindows(EW_REBOOTSYSTEM, 0) of an installer's last step. An accepted request does not return
+     * (Windows 3.1 SDK); reaching the next line means the host let the task go on. */
+    if (cmd && cmd[0] == 'r') {
+        ExitWindows(EW_REBOOTSYSTEM, 0);
+        return 120;
+    }
     step = 0;  if ((failed = heap_checks()) != 0) return 10 + failed;
     step = 0;  if ((failed = handle_checks()) != 0) return 20 + failed;
     step = 0;  if ((failed = fpu_checks()) != 0) return 30 + failed;

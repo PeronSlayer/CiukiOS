@@ -26,7 +26,7 @@ static unsigned script_step;
 static uint32_t screen_crc;
 void app16_lz_checks(struct w16_host *,unsigned);
 void app16_files_init(void),app16_files_done(void),app16_gdi_init(void);
-void app16_files_put(const char *,const void *,size_t);
+void app16_files_put(const char *,const void *,size_t),app16_files_thread(void),app16_files_snapshot(const char *);
 unsigned app16_dos_path(unsigned,const char *);
 unsigned app16_dos_kind(const char *);
 int app16_dos_find(const char *,unsigned,unsigned,char [13],unsigned *,uint32_t *);
@@ -48,30 +48,68 @@ struct app16 {
 };
 static uint32_t fnv(uint32_t h, const char *s) { while (*s) { h ^= (uint8_t)*s++; h *= 16777619u; } return h; }
 static void *alloc(uint32_t n) { return calloc(1, n); }
-/* fx-bc-w16c round 4: a second task. The USER model has two threads in
- * the host process (kernel_bridge.c ui_threads[0] and [1]); the first task
- * runs on thread 0 and a WinExec'd child on thread 1. The harness is one
- * native thread, so the child runs when the parent gives up the Win16 lock
- * (KERNEL.Yield and every other pause of w16_host_yield): it runs to its
- * exit there, as a SETUP.EXE bootstrapper waiting on GetModuleUsage sees
- * it. A child that waits for its parent is not modelled (it would only
- * spin); the deterministic order is the evidence. */
+/* fx-bc-w16c round 4, fx-inst-win16: more tasks. The USER model has five
+ * threads in the host process (kernel_bridge.c ui_threads: 0, 1, 3 and 4 are
+ * threads of the Win16 host's process). The first task runs on thread 0; a
+ * WinExec'd task is a fiber: a native thread that runs only while it holds
+ * the baton, on the USER thread given to its task, so the harness stays one
+ * deterministic logical thread of control. A task gives the baton to the
+ * next runnable one whenever it yields (KERNEL.Yield, GetMessage,
+ * PeekMessage, WaitMessage: w16_host_yield leaves the Win16 token and calls
+ * pause_cpu) or waits inside the USER server (the kernel's schedule hook,
+ * app16_schedule, leaves and retakes the token around the switch); a task
+ * that ends hands the baton on. A SETUP.EXE bootstrapper that waits on
+ * GetModuleUsage, an installer engine that starts its own decompression
+ * server (InstallShield 3 `_INz0433._MP`, a message-driven task that
+ * outlives the call that started it) and the SendMessage between them are
+ * served as on Windows 3.x/9x, one task at a time. */
 void ui_kernel_switch(unsigned);
 unsigned ui_kernel_current(void);
-static int child_pending=-1;
-static unsigned task_count;
-static int parent_task=-1;
-static uint32_t child_exit,child_status,children;
+#define FIBERS 5
+struct fiber {int state;unsigned task;int started;};
+void gcpu_fpu_save(void *),gcpu_fpu_load(const void *),gcpu_fpu_reset(void);
+int app16_fiber_create(unsigned,void (*)(unsigned)),app16_fiber_adopt(unsigned);
+void app16_fiber_post(unsigned),app16_fiber_wait(unsigned),app16_fiber_reap(unsigned);
+enum {FIBER_FREE,FIBER_READY,FIBER_DONE};
+static struct fiber fibers[FIBERS];
+static char last_api[FIBERS][40];   /* the last API call of each task, for CIUKI_APP16_FIBERS diagnosis */
+static const unsigned fiber_threads[]={1,3,4};   /* USER threads of the process that are free for tasks */
+static unsigned task_count,phys_fiber;   /* phys_fiber: the native thread holding the baton (a task's window procedure
+                                          * served for another task runs on it with that task's logical thread) */
+static uint32_t children;
+/* CIUKI_APP16_FIBERS[=:N] prints the task switches and the task table, from the Nth ended task on (the tail of a long run). */
+static int fib_on(void) {
+    const char *e=getenv("CIUKI_APP16_FIBERS"),*colon;
+    if(!e)return 0;
+    colon=strchr(e,':');
+    return children>=(colon?(uint32_t)strtoul(colon+1,0,10):0u);
+}
 static uint32_t tid(void *p) { (void)p; return ui_kernel_tid(); }
 static void wait_word(void *p, volatile uint32_t *v, uint32_t expected) { (void)p; (void)v; (void)expected; }
 static void wake_word(void *p, volatile uint32_t *v) { (void)p; (void)v; }
 static void pause_cpu(void *p);
+static void fiber_main(unsigned);
+static unsigned runnable_others(void) {
+    unsigned n=0,me=phys_fiber;
+    for(unsigned k=0;k<FIBERS;k++)if(k!=me && fibers[k].state==FIBER_READY)n++;
+    return n;
+}
 static uint32_t harness_worker(void *p,struct w16_host *h,unsigned i,uint32_t *thread) {
     (void)p;(void)h;
-    if(!task_count++){parent_task=(int)i;*thread=ui_kernel_tid();return 0;}
-    if(child_pending>=0 || ui_kernel_current())return 8;   /* one child at a time */
-    ui_kernel_switch(1);*thread=ui_kernel_tid();ui_kernel_switch(0);
-    child_pending=(int)i;return 0;
+    if(!task_count++){
+        if(app16_fiber_adopt(0))return 8;
+        fibers[0].state=FIBER_READY;fibers[0].task=i;fibers[0].started=1;*thread=ui_kernel_tid();return 0;
+    }
+    unsigned k=0;
+    for(unsigned n=0;n<sizeof fiber_threads/sizeof *fiber_threads;n++)
+        if(fibers[fiber_threads[n]].state!=FIBER_READY){k=fiber_threads[n];break;}
+    if(!k)return 8;                                      /* more concurrent tasks than USER threads */
+    unsigned me=ui_kernel_current();
+    ui_kernel_switch(k);*thread=ui_kernel_tid();ui_kernel_switch(me);
+    if(fibers[k].state==FIBER_DONE)app16_fiber_reap(k);   /* the slot's previous task has ended */
+    memset(&fibers[k],0,sizeof fibers[k]);fibers[k].task=i;
+    if(app16_fiber_create(k,fiber_main))return 8;
+    fibers[k].state=FIBER_READY;return 0;
 }
 HANDLE W32API GlobalAlloc(DWORD,DWORD);
 void *W32API GlobalLock(HANDLE);
@@ -102,6 +140,16 @@ static void fault(void *p, const struct ciuki_w32_win16_args *r, const char *nam
     fprintf(stderr, "app16 fault registers eax=%08x ebx=%08x ecx=%08x edx=%08x esi=%08x edi=%08x ebp=%08x ss:esp=%04x:%08x ds=%04x es=%04x fs=%04x gs=%04x\n",
             r->eax, r->ebx, r->ecx, r->edx, r->esi, r->edi, r->ebp, r->ss, r->esp, r->ds, r->es, r->fs, r->gs);
     if (active) {
+        /* fx-inst-win16: the bytes at the faulting instruction name what the guest tried to execute. */
+        uint32_t at;
+        if (!w16_linear32(&active->selectors,(struct w16_address32){(uint16_t)r->eip,r->cs,0},16,0,&at)) {
+            const uint8_t *code=w16_mock_memory_ops.pointer(&a->mock,at,16);
+            if (code) {
+                fprintf(stderr, "app16 fault code");
+                for (unsigned n = 0; n < 16; n++) fprintf(stderr, " %02x", code[n]);
+                fprintf(stderr, "\n");
+            }
+        }
         const uint16_t sels[] = {r->cs, r->ss, r->ds, r->es};
         for (unsigned n = 0; n < 4; n++) {
             uint32_t lo = 0, hi = 0;
@@ -125,21 +173,58 @@ static void capture(void) {
     }
 }
 void ui_kernel_pause(uint32_t);
-static unsigned defaults_idle,defaults_waits,defaults_sent,idle_polls;
+/* The operator's Enter: counted per task (a task's own waits and idle polls; another task's calls are not its
+ * activity), see app16_schedule for the machine-wide busy test. */
+static unsigned defaults_idle,defaults_sent,defaults_waits_t[5],idle_polls_t[5];
 static void defaults_fire(void);
 static void trace(void *p, const char *module, unsigned ordinal, const char *name)
 {
     struct app16 *a = p;
     /* fx-inst-win16: CIUKI_APP16_LIVETRACE prints each call as it happens. */
-    static int live=-1;if(live<0)live=getenv("CIUKI_APP16_LIVETRACE")!=0;
-    if(live)fprintf(stderr,"API %s.%u %s @%llu\n",module,ordinal,name?name:"",(unsigned long long)a->cpu.executed);
-    defaults_waits=0;
+    static int live=-1;static uint32_t live_children;
+    if(live<0){live=getenv("CIUKI_APP16_LIVETRACE")!=0;if(live && strchr(getenv("CIUKI_APP16_LIVETRACE"),':'))live_children=(uint32_t)strtoul(strchr(getenv("CIUKI_APP16_LIVETRACE"),':')+1,0,10);}
+    /* CIUKI_APP16_LIVETRACE=1:N prints only once N started tasks have ended (the tail of a long run). */
+    if(live && children>=live_children)fprintf(stderr,"API%u %s.%u %s @%llu\n",ui_kernel_current(),module,ordinal,name?name:"",(unsigned long long)a->cpu.executed);
+    defaults_waits_t[ui_kernel_current()]=0;
+    snprintf(last_api[ui_kernel_current()%FIBERS],sizeof last_api[0],"%s.%u",module,ordinal);
+    /* CIUKI_APP16_FIBERS: the task table once in a while while a task polls GetModuleHandle (what a task waits for). */
+    if(active && !strcmp(module,"KERNEL") && ordinal==47 && fib_on()) {
+        static unsigned polls;
+        if(!(++polls%4000)) {
+            fprintf(stderr,"TASKS");
+            for(unsigned k=0;k<W16_TASKS_MAX;k++)
+                if(active->tasks[k].flags&W16_TASK_LIVE)
+                    fprintf(stderr," [%u handle=%04x exiting=%u waiting=%u ready=%u]",k,active->tasks[k].handle,active->state[k].exiting,active->state[k].waiting,active->state[k].ready);
+            fprintf(stderr,"\n");
+        }
+    }
     /* An installer that polls PeekMessage for its timer never waits; after enough polls with nothing
      * else going on (only the message-loop and window-state calls below) it counts as idle too. */
-    if(defaults_idle && defaults_sent<256) {
+    if(defaults_idle && defaults_sent<256 && runnable_others()) {
+        /* Several tasks: the machine is idle when the guest has run almost nothing between many consecutive calls
+         * of any task (every task polling or waiting); a task's busy stretch (decompression, copying) keeps the machine
+         * busy for the next 3 M guest instructions, since the operator answers a dialog, not a progress bar whose default button is Cancel. */
+        static unsigned long long last_executed,busy_until;static unsigned quiet;
+        unsigned long long now=a->cpu.executed;
+        if(now-last_executed>5000)busy_until=now+3000000;   /* busy stays busy while the polling tasks run in between */
+        /* The machine waits when its tasks go round the same few calls (a message loop, a module or file poll); a task
+         * that works (an engine laying out a dialog, an MS Setup Toolkit `_MSSETUP.EXE` expanding files with native code that
+         * runs no guest instruction between its calls) makes just as close calls, but of many kinds, and the Enter would
+         * land on the progress dialog whose default button is Cancel. */
+        static unsigned recent[32],filled;
+        unsigned id=ordinal;for(const char *c=module;*c;c++)id=id*31+(unsigned char)*c;
+        recent[filled++%32]=id;
+        unsigned distinct=0;
+        for(unsigned i=0;i<32 && i<filled;i++){unsigned j=0;while(j<i && recent[j]!=recent[i])j++;if(j==i)distinct++;}
+        int repetitive=filled>=32 && distinct<=8;
+        if(now<busy_until || !repetitive)quiet=0;
+        else if(++quiet>=defaults_idle*10){quiet=0;defaults_fire();}
+        last_executed=now;
+    } else if(defaults_idle && defaults_sent<256) {
         static const unsigned idle_user[]={109,47,110,12,135,13,90,178,113,114,107,15,111,108,200};
         int idle=0;if(!strcmp(module,"USER"))for(unsigned k=0;k<sizeof idle_user/sizeof *idle_user;k++)if(ordinal==idle_user[k])idle=1;
-        if(!idle)idle_polls=0;else if(++idle_polls>=defaults_idle*50){idle_polls=0;defaults_fire();}
+        unsigned cur=ui_kernel_current();
+        if(!idle)idle_polls_t[cur]=0;else if(++idle_polls_t[cur]>=defaults_idle*50){idle_polls_t[cur]=0;defaults_fire();}
     }
     /* The fixture clock moves only when a thread blocks; an original
      * installer that polls PeekMessage for its timer would wait forever.
@@ -152,7 +237,7 @@ static void trace(void *p, const char *module, unsigned ordinal, const char *nam
      * (Windows 3.1 SDK); this single-threaded fixture runs a task that
      * WinExec started there, as a parent that waits in its message loop
      * for the child (setup stubs) lets it run on Windows. */
-    if(child_pending>=0 && active && !strcmp(module,"USER") && (ordinal==108 || ordinal==109 || ordinal==112))
+    if(runnable_others() && active && !strcmp(module,"USER") && (ordinal==108 || ordinal==109 || ordinal==112))
         w16_host_yield(active,0);
     if(!strcmp(module,"USER") && ordinal==108 && primary) {
         const char *image=getenv("CIUKI_APP16_IMAGE");
@@ -173,9 +258,13 @@ static void trace(void *p, const char *module, unsigned ordinal, const char *nam
     char key[32], line[96];
     snprintf(key, sizeof key, "%s.%u;", module, ordinal);          /* names differ by table: hash ordinals */
     snprintf(line, sizeof line, "%s.%u %s", module, ordinal, name ? name : "");
-    if (getenv("CIUKI_APP16_LIVE")) {   /* diagnosis: the full call stream with 16 bytes of arguments */
-        fprintf(stderr, "LIVE %s", line);
-        unsigned task=ui_kernel_current();
+    /* diagnosis: the full call stream with 16 bytes of arguments; CIUKI_APP16_LIVE=winexec only the programs
+     * the tasks start (KERNEL.WinExec and LoadModule) */
+    const char *live_mode=getenv("CIUKI_APP16_LIVE");
+    if (live_mode && (strcmp(live_mode,"winexec") || (!strcmp(module,"KERNEL") && (ordinal==166 || ordinal==45))) &&
+        (strcmp(live_mode,"profile") || (!strcmp(module,"KERNEL") && (ordinal==128 || ordinal==129 || ordinal==127 || ordinal==59)))) {
+        fprintf(stderr, "LIVE%u %s", ui_kernel_current(), line);
+        unsigned task=fibers[ui_kernel_current()].task;
         if(active && task<W16_TASKS_MAX) {
             const struct ciuki_w32_win16_args *f=&active->state[task].frame;uint32_t linear;
             if(!w16_linear32(&active->selectors,(struct w16_address32){f->esp&0xffffu,f->ss,0},20,false,&linear)) {
@@ -184,7 +273,7 @@ static void trace(void *p, const char *module, unsigned ordinal, const char *nam
                 if(b){fprintf(stderr," [");for(unsigned n=0;n<16;n+=2)fprintf(stderr,"%s%02x%02x",n?" ":"",b[n+1],b[n]);fprintf(stderr,"]");}
                 /* OpenFile/_lopen/LoadLibrary/WinExec name: the far pointer named by the import's argument layout. */
                 unsigned at=!strcmp(line,"KERNEL.74 OpenFile")?6:!strcmp(line,"KERNEL.85 _lopen")?2:!strcmp(line,"KERNEL.95 LoadLibrary")?0:
-                    !strcmp(line,"KERNEL.166 WinExec")?2:99;
+                    !strcmp(line,"KERNEL.166 WinExec")?2:!strcmp(line,"KERNEL.47 GetModuleHandle")?0:99;
                 /* RegisterClass: the WNDCLASS16 (hInstance at 10, lpszClassName at 22); GetClassInfo: its class name argument. */
                 if(b && (!strcmp(line,"USER.57 RegisterClass") || !strcmp(line,"USER.404 GetClassInfo"))) {
                     uint16_t woff=(uint16_t)(b[0]|b[1]<<8),wsel=(uint16_t)(b[2]|b[3]<<8);
@@ -197,6 +286,18 @@ static void trace(void *p, const char *module, unsigned ordinal, const char *nam
                     if((name>>16) && !w16_linear32(&active->selectors,(struct w16_address32){(uint16_t)name,(uint16_t)(name>>16),0},1,false,&linear)) {
                         const char *text=(const char *)w16_mock_memory_ops.pointer(&a->mock,linear,1);
                         if(text)fprintf(stderr," class=\"%.40s\" hInstance=%04x style=%04x",text,instance,style);
+                    }
+                }
+                if(b && (ordinal==129 || ordinal==128 || ordinal==127) && !strcmp(module,"KERNEL")) {
+                    /* Get/WritePrivateProfileString: the far strings of the Pascal frame (last argument lowest). */
+                    static const unsigned write_at[]={12,8,4,0},read_at[]={14,10,0},int_at[]={10,6,0};
+                    const unsigned *list=ordinal==129?write_at:ordinal==127?int_at:read_at;unsigned count=ordinal==129?4:3;
+                    for(unsigned n=0;n<count;n++) {
+                        uint16_t off=(uint16_t)(b[list[n]]|b[list[n]+1]<<8),sel=(uint16_t)(b[list[n]+2]|b[list[n]+3]<<8);
+                        if(list[n]+3<16 && sel && !w16_linear32(&active->selectors,(struct w16_address32){off,sel,0},1,false,&linear)) {
+                            const char *text=(const char *)w16_mock_memory_ops.pointer(&a->mock,linear,1);
+                            if(text)fprintf(stderr," \"%.60s\"",text);
+                        }
                     }
                 }
                 if(b && at<16) {
@@ -213,6 +314,23 @@ static void trace(void *p, const char *module, unsigned ordinal, const char *nam
     a->trace_hash = fnv(a->trace_hash, key); a->calls++;
     if (!strcmp(module, "GDI")) { a->gdi_hash = fnv(a->gdi_hash, key); a->gdi_calls++; }
     size_t length = strlen(line);
+    /* The record is the evidence of the closure check (every module.ordinal a run called). A long run (the InstallShield 3
+     * extractor makes 1.4 million calls) fills it with the first calls, so past three quarters of the buffer only a call
+     * not recorded yet is added: the last calls of a run (ExitWindows, the end of a chain) are never lost. */
+    static char seen[8192][24];
+    if (a->trace_used > sizeof a->trace/4*3) {
+        unsigned hash=0;for(const char *c=key;*c;c++)hash=hash*131+(unsigned char)*c;
+        unsigned slot=hash&8191u;
+        while(seen[slot][0] && strcmp(seen[slot],key))slot=(slot+1)&8191u;
+        if(!seen[slot][0]) {
+            snprintf(seen[slot],sizeof seen[slot],"%s",key);
+            if(a->trace_used + length + 2 < sizeof a->trace) {
+                memcpy(a->trace + a->trace_used, line, length); a->trace_used += length;
+                a->trace[a->trace_used++] = '\n'; a->trace[a->trace_used] = 0;
+            }
+        }
+        return;
+    }
     if (a->trace_used + length + 2 < sizeof a->trace) {
         memcpy(a->trace + a->trace_used, line, length); a->trace_used += length;
         a->trace[a->trace_used++] = '\n'; a->trace[a->trace_used] = 0;
@@ -282,7 +400,11 @@ HICON W32API CreateIconFromResourceEx(const uint8_t *,DWORD,BOOL,DWORD,int,int,U
 static BOOL W32API IsDBCSLeadByte(uint8_t ch){(void)ch;return 0;}
 static DWORD W32API GetOEMCP(void){return 437;}
 static int W32API message_box(HWND owner,const char *text,const char *caption,unsigned style) {
-    (void)owner;(void)style;printf("APP16_MESSAGEBOX %s: %s\n",caption?caption:"",text?text:"");return 1;
+    (void)owner;printf("APP16_MESSAGEBOX %s: %s\n",caption?caption:"",text?text:"");
+    /* The operator takes the first button (the box's default): MB_YESNO and MB_YESNOCANCEL answer IDYES (6), MB_RETRYCANCEL
+     * IDRETRY (4), MB_ABORTRETRYIGNORE IDABORT (3), the others IDOK (1). An answer of 1 to a Yes/No question is
+     * neither (InstallShield 3's "Do you wish to resume installing?" took it as "no" and ended the setup). */
+    switch(style&15u){case 3:case 4:return 6;case 5:return 4;case 2:return 3;default:return 1;}
 }
 static int W32API save_dialog(struct open_dialog *d) {assert(d->max_file>13);strcpy(d->file,"C:\\CIUKI.TXT");return 1;}
 struct print_dialog {uint32_t size;HWND owner;HANDLE mode,names;HDC dc;uint32_t flags;uint16_t from,to,min,max,copies;HINSTANCE instance;intptr_t data;uintptr_t hook,setup;const char *print_name,*setup_name;HANDLE print_template,setup_template;};
@@ -464,7 +586,11 @@ BOOL W32API GetWindowPlacement(HWND,void *),SetWindowPlacement(HWND,const void *
 HWND W32API GetDesktopWindow(void),GetAncestor(HWND,UINT);BOOL W32API InvertRect(HDC,const RECT *),OpenIcon(HWND);
 DWORD W32API GetProfileStringA(const char *,const char *,const char *,char *,DWORD);
 static uint32_t launch_pe(void *p,const char *command,uint16_t show) {
-    (void)p;launches++;printf("APP16_LAUNCH_PE show=%u %s\n",show,command);return 33;
+    (void)p;launches++;printf("APP16_LAUNCH_PE show=%u %s\n",show,command);
+    {char file[300];size_t n=0;const char *c=command;int quoted=*c=='"';c+=quoted;
+     while(*c && n<sizeof file-1 && (quoted?*c!='"':*c!=' '))file[n++]=*c++;
+     file[n]=0;app16_files_snapshot(file);}
+    return 33;
 }
 /* fx-inst-win16: the natives of inst16.c (DDEML, menus, help, SPI). */
 UINT W32API DdeInitializeA(DWORD *,void *,DWORD,DWORD);BOOL W32API DdeUninitialize(DWORD);UINT W32API DdeGetLastError(DWORD);
@@ -738,7 +864,7 @@ void ui_fixture_input(HWND,unsigned,unsigned);
 void u32_pump(void);
 void ui_kernel_schedule(void (*)(void));
 static void defaults_fire(void) {
-    defaults_waits=0;defaults_sent++;
+    memset(defaults_waits_t,0,sizeof defaults_waits_t);defaults_sent++;
     /* CIUKI_APP16_SCRIPT="Name|TAB|Company|ENTER|...": what the operator types at each idle dialog, one item
      * per trigger (text is typed character by character; ENTER, TAB and ESC are keys); Enter once it is spent. */
     static const char *script;static int script_read;
@@ -753,45 +879,94 @@ static void defaults_fire(void) {
         fprintf(stderr,"APP16_DEFAULTS script %s\n",item);
     } else {ui_fixture_enter(0);fprintf(stderr,"APP16_DEFAULTS enter %u\n",defaults_sent);}
 }
-static int child_running;
 /* fx-inst-win16: a dynamic lookup (GetProcAddress, LoadLibrary of a builtin export) with its name and result. */
 static void demand_trace(void *p,const char *module,unsigned ordinal,const char *name,int ok) {
     (void)p;if(getenv("CIUKI_APP16_LIVETRACE"))fprintf(stderr,"LOOKUP %s %s %u %s\n",ok?"hit":"MISS",module,ordinal,name);
 }
-/* fx-inst-win16: Windows 3.x SendMessage between tasks calls the window
- * procedure of the other task at once. The fixture runs a WinExec'd child
- * nested in its parent's wait, on the same native thread; a message the
- * child sends to a window of the parent (an installer's registered
- * broadcast) is therefore served here, while the child waits for its
- * reply: the parent's logical thread takes its sent messages, as
- * schedule_peer does in user32_test.c, then the child goes on. */
-static void app16_schedule(void) {
-    static unsigned calls,nesting;
-    if(getenv("CIUKI_APP16_DEFAULTS_DEBUG") && !(++calls%1000))fprintf(stderr,"APP16_DEFAULTS waits %u\n",calls);
-    if(child_running && ui_kernel_current()==1 && !nesting) {
-        /* The parent's window procedure runs as the parent's task: the callback needs that task
-         * current and holding the cooperative token, as when the parent's thread takes its turn. */
-        MSG message;struct w16_task *current=active->binding.current;uint32_t token=active->token;
-        nesting++;
-        if(parent_task>=0){active->binding.current=&active->tasks[parent_task];active->token=active->state[parent_task].tid;}
-        ui_kernel_switch(0);
-        PeekMessageA(&message,0,0,0,0x40u<<16);   /* QS_SENDMESSAGE */
-        ui_kernel_switch(1);
-        active->binding.current=current;active->token=token;nesting--;
+/* The next runnable fiber after this one, round robin; -1 when none. */
+static int next_fiber(void) {
+    unsigned me=phys_fiber;
+    for(unsigned n=1;n<=FIBERS;n++){unsigned k=(me+n)%FIBERS;if(k!=me && fibers[k].state==FIBER_READY)return (int)k;}
+    return -1;
+}
+/* Give the baton to fiber `next` and wait until it comes back (the Win16 token is already left by the caller). */
+static void fiber_switch(unsigned next) {
+    unsigned me=phys_fiber;
+    if(fib_on())fprintf(stderr,"FIBER switch %u -> %u (last %s)\n",me,next,last_api[me]);
+    uint8_t fpu[112];gcpu_fpu_save(fpu);               /* the x87 state is the task's (WIN87EM saves it per task) */
+    phys_fiber=next;ui_kernel_switch(next);app16_fiber_post(next);
+    app16_fiber_wait(me);
+    gcpu_fpu_load(fpu);ui_kernel_switch(me);
+}
+void W32API w32_user_thread_exit(void);
+static void fiber_main(unsigned k) {
+    app16_files_thread();gcpu_fpu_reset();
+    fibers[k].started=1;
+    if(fib_on())fprintf(stderr,"FIBER start %u task %u\n",k,fibers[k].task);
+    uint32_t status=w16_host_execute(active,fibers[k].task),code=active->state[fibers[k].task].exit_code;
+    children++;printf("APP16_CHILD status=%u exit=%u\n",status,code);
+    /* The task's thread ends: ExitThread runs w32_user_thread_exit (kernel32 core.c, "the exiting thread's USER state
+     * is released ... as the Windows window manager cleans a thread up at its termination"), which destroys the
+     * windows the task left. A fiber is no kernel thread, so the harness does it here; a window left behind made a
+     * later HWND_BROADCAST SendMessage wait for a receiver that no longer exists (InstallShield 3 SETUP.EXE after
+     * its engine and _ISDEL.EXE ended). */
+    w32_user_thread_exit();
+    fibers[k].state=FIBER_DONE;
+    if(fib_on())fprintf(stderr,"FIBER done %u status %u\n",k,status);
+    int next=next_fiber();assert(next>=0);               /* the first task stays until the others have ended */
+    phys_fiber=(unsigned)next;ui_kernel_switch((unsigned)next);app16_fiber_post((unsigned)next);
+}
+/* A wait inside the USER server (an empty GetMessage queue, a SendMessage whose receiver has not run): the
+ * other tasks run, then this one retakes the token and looks again. */
+static void fiber_wait(void) {
+    static unsigned running[FIBERS];                    /* per task: a wait inside a wait is not switched again */
+    unsigned me=ui_kernel_current();
+    if(me!=phys_fiber)return;                           /* a window procedure served for another task: no switch */
+    int next=next_fiber();if(next<0 || running[me])return;
+    uint32_t depth;running[me]++;
+    w16_host_before_wait(active,&depth);fiber_switch((unsigned)next);w16_host_after_wait(active,depth);
+    running[me]--;
+}
+/* Windows 3.x SendMessage between tasks calls the window procedure of the receiving task at once, wherever that
+ * task is (Win16 tasks are one thread of control); Windows 9x does the same for the 16-bit tasks of one VM. The
+ * USER server queues the message for the receiver's thread and holds the sender in its wait, so while a task waits
+ * here the sent messages of every other suspended task are taken with that task current (its window procedure
+ * runs as it, on this stack: the callback needs its context and the token), as the production host's threads do
+ * when each reaches its next message call. */
+static void serve_sent_messages(void) {
+    unsigned me=ui_kernel_current();
+    for(unsigned k=0;k<FIBERS;k++) {
+        if(k==me || k==phys_fiber || fibers[k].state!=FIBER_READY || !fibers[k].started)continue;
+        unsigned task=fibers[k].task;
+        struct w16_task *current=active->binding.current;uint32_t token=active->token;
+        active->binding.current=&active->tasks[task];active->token=active->state[task].tid;
+        ui_kernel_switch(k);
+        MSG message;BOOL got=PeekMessageA(&message,0,0,0,0x40u<<16);   /* QS_SENDMESSAGE */
+        if(fib_on())fprintf(stderr,"SERVE for %u (task %u) by %u: peek=%d\n",k,task,me,got);
+        ui_kernel_switch(me);
+        active->binding.current=current;active->token=token;
     }
-    if(!defaults_idle || ++defaults_waits<defaults_idle || defaults_sent>=256)return;
+}
+/* The kernel's schedule hook: the USER server is about to wait or poll. */
+static void app16_schedule(void) {
+    static unsigned calls,nesting[FIBERS];
+    unsigned me=ui_kernel_current();
+    if(getenv("CIUKI_APP16_DEFAULTS_DEBUG") && !(++calls%1000))fprintf(stderr,"APP16_DEFAULTS waits %u\n",calls);
+    if(fib_on())fprintf(stderr,"SCHED me=%u phys=%u nesting=%u others=%u\n",me,phys_fiber,nesting[me],runnable_others());
+    if(active && !nesting[me]){nesting[me]++;serve_sent_messages();fiber_wait();nesting[me]--;}
+    /* The operator's Enter with several tasks is the quiet test of the trace hook; one task: every 40th wait. */
+    if(runnable_others())return;
+    if(!defaults_idle || ++defaults_waits_t[me]<defaults_idle || defaults_sent>=256)return;
     defaults_fire();
-    if(!nesting){nesting++;u32_pump();nesting--;}   /* a modal dialog's wait receives the Enter just queued */
+    if(!nesting[me]){nesting[me]++;u32_pump();nesting[me]--;}   /* a modal dialog's wait receives the Enter just queued */
 }
 static void pause_cpu(void *p) {
     (void)p;
-    if(child_pending<0 || ui_kernel_current() || !active)return;
-    unsigned child=(unsigned)child_pending;child_pending=-1;
-    ui_kernel_switch(1);child_running=1;
-    child_status=w16_host_execute(active,child);child_exit=active->state[child].exit_code;children++;
-    child_running=0;ui_kernel_switch(0);
-    printf("APP16_CHILD status=%u exit=%u\n",child_status,child_exit);
+    if(ui_kernel_current()!=phys_fiber)return;
+    int next=next_fiber();if(next<0 || !active)return;
+    fiber_switch((unsigned)next);
 }
+void W32API w32_gdi_process_exit(void);
 int app16_main(int,char **);
 void test_w16apps(void) {
     const char *image=getenv("CIUKI_APP16_IMAGE");assert(image);char *args[]={"app16",(char *)image,getenv("CIUKI_APP16_COMMAND")};
@@ -809,14 +984,14 @@ int app16_main(int argc, char **argv)
     struct w16_host *h = calloc(1, sizeof *h);
     uint8_t *space = calloc(1, W16_MOCK_LINEAR_BYTES);
     app16_files_init();app16_gdi_init();primary=0;script_step=0;screen_crc=0;
-    defaults_idle=getenv("CIUKI_APP16_DEFAULTS")?(unsigned)atoi(getenv("CIUKI_APP16_DEFAULTS")):0;defaults_waits=defaults_sent=0;
-    ui_kernel_schedule(app16_schedule);child_running=0;
+    defaults_idle=getenv("CIUKI_APP16_DEFAULTS")?(unsigned)atoi(getenv("CIUKI_APP16_DEFAULTS")):0;memset(defaults_waits_t,0,sizeof defaults_waits_t);memset(idle_polls_t,0,sizeof idle_polls_t);defaults_sent=0;
+    ui_kernel_schedule(app16_schedule);
     a->tid = ui_kernel_tid(); a->trace_hash = a->gdi_hash = 2166136261u;
     w16_mock_init(&a->mock, space, alloc, free);
     x86run_init(&a->cpu, &a->mock);
     struct w16_host_ops ops = { .tid = tid, .wait = wait_word, .wake = wake_word, .pause = pause_cpu,
                                 .resolve = resolve, .probe = probe, .fault = fault, .trace = trace };
-    ops.demand = demand_trace; ops.dos = dos; ops.queue_count = queue_count; ops.worker = harness_worker; task_count = 0; child_pending = -1; children = 0;
+    ops.demand = demand_trace; ops.dos = dos; ops.queue_count = queue_count; ops.worker = harness_worker; task_count = 0; phys_fiber = 0; children = 0; memset(fibers,0,sizeof fibers);
     ops.load32 = load32; ops.free32 = free32; ops.proc32 = proc32; ops.call32 = call32; ops.call_sl = call_sl; thunk32_uses = 0; flat32 = 0;
     ops.launch_pe = launch_pe; launches = 0;
     uint32_t e = w16_host_init(h, &ops, a, &w16_mock_memory_ops, &a->mock, &w16_ldt_mock_ops, &a->mock,
@@ -833,6 +1008,14 @@ int app16_main(int argc, char **argv)
     if (!e) e = w16_host_task(h, image, (uint32_t)n, guest ? guest : argv[1], argv[2], "PATH=C:\\WINDOWS\0\0", 1, &task);
     if (!e) app16_lz_checks(h,task);
     if (!e) e = w16_host_execute(h, task);
+    /* Tasks the first one started that are still alive (an engine's decompression server ends once its client
+     * is gone) run until they end (the instruction limit of the run still applies); one that stops executing is left. */
+    for(unsigned long long seen=a->cpu.executed,idle=0;!e && idle<20000;) {
+        int next=next_fiber();if(next<0)break;
+        fiber_switch((unsigned)next);
+        if(a->cpu.executed!=seen){seen=a->cpu.executed;idle=0;}else idle++;   /* turns without a guest instruction */
+    }
+    for(unsigned k=1;k<FIBERS;k++)if(fibers[k].state==FIBER_READY)printf("APP16_CHILD_LEFT task=%u\n",fibers[k].task);
     printf("app16 %s: status=%u exit=%u faults=%u calls=%u trace=%08x gdi=%u/%08x instructions=%llu\n",
            argv[1], e, e ? 0 : h->state[task].exit_code, a->faults, a->calls, a->trace_hash, a->gdi_calls,
            a->gdi_hash, a->cpu.executed);
@@ -842,6 +1025,9 @@ int app16_main(int argc, char **argv)
     if(launches)printf("APP16_LAUNCHES %u\n",launches);
     assert(!e && !a->faults);
     assert(w16_host_destroy(h, 0));
+    /* The process is ending: gdi32's FreeLibrary detach releases the objects and the font faces every task left
+     * (the kernel does it when the Win16 host process exits; a child task's fonts have no other owner here). */
+    w32_gdi_process_exit();
     x86run_done();
     free(h); free(space); free(a);
     app16_files_done();

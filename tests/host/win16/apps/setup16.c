@@ -101,7 +101,10 @@ int PASCAL WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     strcat(run, source);
     engine = (HINSTANCE)WinExec(run, SW_SHOWNORMAL);
     if ((UINT)engine > 32) passed |= 8;
-    while ((UINT)engine > 32 && GetModuleUsage(engine) && polls < 1000) { polls++; Yield(); }
+    /* fx-inst-win16: WinExec lets the started task run first (a short engine can be gone when it returns), so the
+     * bootstrapper yields before it looks at the module, as the Setup Toolkit loop does between its polls. */
+    if ((UINT)engine > 32)
+        do { polls++; Yield(); } while (GetModuleUsage(engine) && polls < 1000);
     if (polls && polls < 1000 && OpenFile("C:\\CIUKIAPP\\SETUP.LOG", &of, OF_EXIST) != HFILE_ERROR) passed |= 16;
     for (i = 0; i < (unsigned)files; i++) {
         path(to, tmpdir, names[i][1]);
