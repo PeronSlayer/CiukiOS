@@ -149,6 +149,7 @@ static void setup_issue(struct cp_app *,int,const char *);
 #include "dialup.inc"
 #include "ratings_ui.inc"
 #include "internet.inc"
+#include "default_programs.inc"   /* cpaudit: Programs > Default Programs */
 #include "game_properties.inc"
 #include "setup_ui.inc"
 #include "joystick.inc"
@@ -511,7 +512,7 @@ int cp_close(struct cp_app *a)
     np_clear(a);a->np_active=0;a->mm_active=0;a->codec_open=0;
     provider_secrets_clear(a);
     memset(a->dun_password,0,sizeof(a->dun_password));
-    if(a->menu_busy || a->sf_busy || a->dun_busy || a->np_busy || a->mm_busy || (a->codec_busy && (a->codec_action==CPC_INSTALL || a->codec_action==CPC_REMOVE)) || a->provider_busy || a->cert_busy) {a->close_pending=1;text(a,C_STATUS,_("Waiting for Control Panel operations to finish..."));return 0;}
+    if(a->menu_busy || a->sf_busy || a->dun_busy || a->np_busy || a->mm_busy || (a->codec_busy && (a->codec_action==CPC_INSTALL || a->codec_action==CPC_REMOVE)) || a->provider_busy || a->cert_busy || a->defaults_busy==2) {a->close_pending=1;text(a,C_STATUS,_("Waiting for Control Panel operations to finish..."));return 0;}
     if (a->remove_busy) { a->close_pending=1; text(a,C_STATUS,_("Waiting for the program removal to finish...")); return 0; }   /* fx-accuninst G9 */
     if (a->setup_busy) { a->close_pending=1; text(a,C_STATUS,_("Waiting for component changes to finish...")); return 0; }
     if (a->regional_saving) { a->close_pending=1; text(a,C_STATUS,_("Waiting for regional settings to finish saving...")); return 0; }
@@ -982,6 +983,7 @@ void cp_jobs_poll(struct cp_app *a)
     dun_poll(a);
     np_poll(a);
     mm_poll(a);
+    dp_poll(a);   /* cpaudit */
     sf_poll(a);
     dun_tick(a);
     game_poll(a);
@@ -1600,6 +1602,7 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
     if (a->display_write && e->type != DU_EV_TICK) return;
     if(ratings_event(a,e))return;
     if (internet_event(a,e)) return;
+    if (dp_event(a,e)) return;   /* cpaudit */
     if (network_event(a, e)) return;
     if (game_event(a,e)) return;
     if (cp_display_event(a, e)) return;
@@ -1744,7 +1747,12 @@ static void event_dispatch(struct du_ui *u, const struct du_event *e, void *user
             if(!error)build(a);
         }
         break;
-    case 984: if (e->type==DU_EV_ACTIVATE) build(a); break;
+    case 984:   /* cpaudit: Refresh reads the inventory again, off the UI thread */
+        if (e->type==DU_EV_ACTIVATE && !a->remove_busy) {
+            if (a->host.programs_refresh && a->host.programs_refresh(a->host.ctx)) { text(a,C_STATUS,_("The list is already being read.")); break; }
+            build(a);
+        }
+        break;
     case 986:
         if(e->type==DU_EV_ACTIVATE)du_file_dialog(u,988,0,_("Install a program from removable media or CD-ROM"),"/", "",NULL,NULL);
         break;
@@ -3019,6 +3027,8 @@ static void build(struct cp_app *a)
     } else if (a->page == CP_PRINTERS_PAGE) {
         add(a,DU_LABEL,CP_HOME_DESCRIPTION,24,64,508,36,_("Manage printers, print jobs and the default printer."));
         add(a,DU_BUTTON,CP_PRINTERS_OPEN,24,116,240,24,_("Open Printers"))->disabled=!a->host.open_applet;
+    } else if (a->page == CP_DEFAULT_PROGRAMS) {
+        dp_build(a);
     } else if (a->page == CP_INTERNET) {
         internet_build(a);
     } else if(a->page==CP_FONTS) {
@@ -3235,6 +3245,8 @@ static void build(struct cp_app *a)
         int had_selected=selected && a->uninstall_selected<a->uninstall_count;
         if(had_selected)*selected=a->uninstall[a->uninstall_selected];
         int count=a->host.uninstall_list ? a->host.uninstall_list(a->host.ctx,a->uninstall,CP_PROGRAM_MAX) : -ENOSYS;
+        int loading=count==-EINPROGRESS;   /* cpaudit: the inventory is read off the UI thread */
+        int scanning=loading || (a->host.programs_scanning && a->host.programs_scanning(a->host.ctx));
         a->uninstall_count=count>=0 && count<=(int)CP_PROGRAM_MAX ? (unsigned)count : 0;
         a->uninstall_selected=0;
         for(unsigned k=0;had_selected && k<a->uninstall_count;k++)
@@ -3262,16 +3274,18 @@ static void build(struct cp_app *a)
         w->columns[2]=(struct du_column){_("Publisher"),130,0};
         w->columns[3]=(struct du_column){_("Size on disk"),140,0};
         w->anchors=DU_ANCHOR_GROW_X|DU_ANCHOR_GROW_Y;
-        du_set_text(w,count<0 ? _("Program inventory unavailable. Refresh to try again.") : _("No programs are registered."));
+        du_set_text(w,loading ? _("Please wait while the list is being created...") :
+            count<0 ? _("Program inventory unavailable. Refresh to try again.") : _("No programs are registered."));
         add(a,DU_BUTTON,983,24,316,100,24,_("Remove"))->disabled=!a->uninstall_count || a->remove_busy ||
             (!a->host.program_remove && !a->host.uninstall_run) || a->uninstall[a->uninstall_selected].no_remove || a->uninstall[a->uninstall_selected].system_component ||
             uninstall_locked(a,&a->uninstall[a->uninstall_selected]);   /* sec-user-04 */
-        add(a,DU_BUTTON,984,136,316,96,24,_("Refresh"))->disabled=a->remove_busy;
+        add(a,DU_BUTTON,984,136,316,96,24,_("Refresh"))->disabled=a->remove_busy || scanning;
         add(a,DU_BUTTON,986,244,316,100,24,_("Install"))->disabled=!a->host.program_install || a->remove_busy;
-        add(a,DU_BUTTON,989,356,316,76,24,_("First"))->disabled=!a->host.programs_page || a->remove_busy;
-        add(a,DU_BUTTON,990,444,316,76,24,_("Next"))->disabled=!a->host.programs_page || a->remove_busy || !a->uninstall_count || !a->uninstall[0].inventory_more;
+        add(a,DU_BUTTON,989,356,316,76,24,_("First"))->disabled=!a->host.programs_page || a->remove_busy || scanning;
+        add(a,DU_BUTTON,990,444,316,76,24,_("Next"))->disabled=!a->host.programs_page || a->remove_busy || scanning || !a->uninstall_count || !a->uninstall[0].inventory_more;
         int dos_busy=a->host.dos_programs_state && a->host.dos_programs_state(a->host.ctx)==-EBUSY;
         add(a,DU_LABEL,985,24,350,508,16,a->remove_busy ? _("A program is being removed. The list refreshes when it is done.") :
+            scanning ? _("Reading the installed programs...") :
             a->uninstall_count && a->uninstall[0].inventory_more ? _("More programs exist. Select Next to continue.") :
             dos_busy ? _("Close every DOS window to list the programs installed in your DOS Box.") :
             a->uninstall_count && uninstall_locked(a,&a->uninstall[0]) ? _("You must be an administrator to change this setting.") :
@@ -3353,7 +3367,6 @@ void cp_open(struct cp_app *a, int page)
 {
     int entry=page;
     if(page==CP_PERFORMANCE) page=CP_SYSTEM;
-    if(page==CP_DEFAULT_PROGRAMS) page=CP_INTERNET;
     if(page==CP_ACCESS_WIZARD) page=CP_ACCESS;
     if(a->menu_busy && a->menu_edit.operation==SH_EDIT_CLEAR) { text(a,C_STATUS,_("Updating Start menu...")); return; }
     if(a->network_saving) { text(a,C_STATUS,_("Waiting for network settings to finish saving...")); return; }
@@ -3414,7 +3427,8 @@ void cp_open(struct cp_app *a, int page)
         a->display_original_refresh=a->host.active_refresh_request;
         for (unsigned i=0;i<a->display.mode_count;i++) if (a->display.modes[i].current) a->display_original_mode=a->display.modes[i].id;
     }
-    if(page==CP_INTERNET) { a->internet_loaded=0;a->internet_tab=entry==CP_DEFAULT_PROGRAMS ? 4 : 0; }
+    if(page==CP_INTERNET) { a->internet_loaded=0;a->internet_tab=0; }
+    if(page==CP_DEFAULT_PROGRAMS && !a->defaults_busy) a->defaults_loaded=0;   /* cpaudit: read the defaults on every visit */
     if(page==CP_NETWORK && a->page!=CP_NETWORK) { a->network_loaded=0; a->network_tab=0; a->network_message[0]=0; }
     if(page==CP_MOUSE && a->page!=CP_MOUSE) { a->mouse_tab=0; a->pointer_role=0; }
     a->pointer_generation++;

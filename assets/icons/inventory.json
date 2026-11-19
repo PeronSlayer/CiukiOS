@@ -750,10 +750,10 @@
     "status": "retained"
   },
   {
-    "icon": "application-x-executable",
+    "icon": "applications-other",
     "label": "Default Programs",
     "object": "applet:default-programs",
-    "previous": "application-x-executable",
+    "previous": "applications-other",
     "previous_derived_sizes": [
       48
     ],
@@ -1666,9 +1666,9 @@
     "status": "retained"
   },
   {
-    "icon": "application-x-executable",
-    "object": "apps/desktop/settings_catalog.h:application-x-executable",
-    "previous": "application-x-executable",
+    "icon": "applications-graphics",
+    "object": "apps/desktop/settings_catalog.h:applications-graphics",
+    "previous": "applications-graphics",
     "previous_derived_sizes": [
       48
     ],
@@ -1677,9 +1677,9 @@
     "status": "retained"
   },
   {
-    "icon": "applications-graphics",
-    "object": "apps/desktop/settings_catalog.h:applications-graphics",
-    "previous": "applications-graphics",
+    "icon": "applications-other",
+    "object": "apps/desktop/settings_catalog.h:applications-other",
+    "previous": "applications-other",
     "previous_derived_sizes": [
       48
     ],

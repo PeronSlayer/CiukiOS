@@ -948,6 +948,8 @@ static int op_registry_root_enum(uint32_t root,const char *key,unsigned index,ch
 }
 int fm_registry_enum(const char *key,unsigned index,char *out,unsigned cap)
 {return op_registry_root_enum(W32R_HKCR,key,index,out,cap);}
+int fm_registry_root_enum(uint32_t root,const char *key,unsigned index,char *out,unsigned cap)
+{return op_registry_root_enum(root,key,index,out,cap);}
 static int op_compat_contains(const char *name,const char *part)
 {
     for(;*name;name++){unsigned i=0;while(part[i] && name[i] && fold((uint8_t)part[i])==fold((uint8_t)name[i]))i++;if(!part[i])return 1;}return 0;
