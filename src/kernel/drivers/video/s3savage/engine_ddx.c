@@ -115,5 +115,8 @@ int savage_engine_ddx_start(struct savage2d *s)
     }
     e=savage_ddx_open(s->ddx_storage,sizeof(s->ddx_storage),&c,&svc,&s->ddx);
     if (!e) e=savage_ddx_attach(s->ddx,&m,s->fb->bpp,s->fb->pitch);
+    /* fx-deskaccel: register the EXA hooks (SavageEXAInit). Its record only
+     * describes memory; a refusal keeps the XAA entry points. */
+    if (!e) (void)savage_ddx_exa_init(s->ddx,usable);
     return e;
 }

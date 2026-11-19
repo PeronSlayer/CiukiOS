@@ -148,7 +148,7 @@ static void begin(unsigned m, int shell)
     mode=m; fake_reset(); struct desk_ops ops=fake_ops; ops.present=m>=MODE_BATCH32 ? packed_upload : upload;
     desk_init(&d,&ops,640,480); d.display=7; d.mouse_x=600; d.mouse_y=12;
     pixel_bpp=m==MODE_BATCH16 ? 16 : 32;
-    d.pixels=calloc((size_t)d.width*d.height,4); scanout=calloc((size_t)d.width*(d.height+2),4);
+    d.pixels=calloc((size_t)d.width*d.height,4); display_row=0;scanout=calloc((size_t)d.width*(d.height+2),4);
     assert(d.pixels && scanout);
     caps=0; shown=fail_copy=fail_cursor=fail_fill=fail_write=0; vram_first=vram_end=0;
     if (m==MODE_ENGINE) { caps=3; d.accel=service; desk_accel_reset(&d,55); assert(d.hw_cursor); }

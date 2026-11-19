@@ -5411,6 +5411,88 @@ static void test_machine_font_change(void)
     ui_kernel_switch(0);CHECK(UnregisterClassA("MachineFonts",0));
     puts("TRACE Fonts machine notification: two processes, three owning UI threads, top-level only, zero parameters, coalesced");
 }
+/* fx-deskaccel round 2: DESK_SCROLL from ScrollWindowEx and ScrollDC. */
+BOOL W32API ScrollDC(HDC, int, int, const RECT *, const RECT *, HRGN, RECT *);
+static unsigned scroll_packets(unsigned from,struct u32_window *w,struct desk_packet *last,unsigned *damage_rows)
+{
+  struct ciuki_surface_info info={sizeof(info),w->surface.width,w->surface.height,w->surface.width*4,
+    CIUKI_SURFACE_XRGB8888,(w->surface.width*4*w->surface.height+4095u)&~4095u};
+  unsigned n=0;*damage_rows=0;
+  for (unsigned i=from;i<outgoing_count;i++) {
+    if (outgoing[i].data[1]==DESK_SCROLL) { CHECK(desk_parse(&outgoing[i],1,&info,last)); n++; }
+    if (outgoing[i].data[1]==DESK_DAMAGE) *damage_rows+=desk_get32(outgoing[i].data+28);
+  }
+  return n;
+}
+static void test_scroll_hint(void)
+{
+  /* The production gdi32 (ScrollDC's GetClipBox, BitBlt, LPtoDP, GetDCOrgEx). */
+  host_modules=real_gdi=1;u32_gdi=0;u32_gdi_ensure();
+  HWND top=CreateWindowExA(0,"USER fixture","scroll hint",WS_VISIBLE|WS_CAPTION,40,60,300,200,0,0,0,0);
+  CHECK(top);u32_pump();ui_kernel_pause(20);u32_flush_now();
+  struct u32_window *w=u32_window(top);
+  POINT co=u32_origin(w),so=u32_surface_origin(w);
+  RECT client;GetClientRect(top,&client);
+  int cx=co.x-so.x,cy=co.y-so.y,cw=client.right,ch=client.bottom;
+  uint8_t *px=w->surface.pixels;UINT pitch=w->surface.pitch;
+  for (int y=0;y<ch;y++) w32_put32(px+(size_t)(cy+y)*pitch+(size_t)cx*4,0x10000u+(DWORD)y);
+  ui_kernel_pause(20);u32_flush_now();
+  /* 1. ScrollWindowEx: one SCROLL for the moved rows, no DAMAGE for them. */
+  struct desk_packet p;unsigned rows,from=outgoing_count;
+  CHECK(ScrollWindowEx(top,0,-10,0,0,0,0,0));
+  CHECK(w->scroll_pending);
+  ui_kernel_pause(20);u32_flush_now();
+  CHECK(scroll_packets(from,w,&p,&rows)==1 && !w->scroll_pending);
+  CHECK(p.x==cx && p.y==cy && (int)p.width==cw && (int)p.height==ch-10 && p.scroll_dx==0 && p.scroll_dy==-10);
+  CHECK(p.window_id==w->wire && rows==0);
+  CHECK(w32_u32(px+(size_t)cy*pitch+(size_t)cx*4)==0x10000u+10u);
+  /* 2. Two scrolls of the same rectangle before a flush: one SCROLL, summed. */
+  from=outgoing_count;
+  CHECK(ScrollWindowEx(top,0,-4,0,0,0,0,0));CHECK(ScrollWindowEx(top,0,-4,0,0,0,0,0));
+  ui_kernel_pause(20);u32_flush_now();
+  CHECK(scroll_packets(from,w,&p,&rows)==1 && p.scroll_dy==-8 && (int)p.height==ch-8 && p.y==cy && rows>=4);
+  /* 3. ScrollDC on the window's DC: a SCROLL in surface pixels when released. */
+  from=outgoing_count;
+  HDC dc=GetDC(top);CHECK(dc);RECT update;
+  CHECK(ScrollDC(dc,0,6,0,0,0,&update));
+  CHECK(update.top==0 && update.bottom==6);
+  u32_flush_now();CHECK(!scroll_packets(from,w,&p,&rows));   /* held while the DC is out */
+  CHECK(ReleaseDC(top,dc));ui_kernel_pause(20);u32_flush_now();
+  CHECK(scroll_packets(from,w,&p,&rows)==1 && p.scroll_dy==6 && p.scroll_dx==0 &&
+        p.x==cx && p.y==cy+6 && (int)p.height==ch-6 && (int)p.width==cw);
+  /* 4. A horizontal and a vertical scroll do not combine: the first becomes damage. */
+  from=outgoing_count;
+  CHECK(ScrollWindowEx(top,3,0,0,0,0,0,0));CHECK(ScrollWindowEx(top,0,2,0,0,0,0,0));
+  ui_kernel_pause(20);u32_flush_now();
+  CHECK(scroll_packets(from,w,&p,&rows)==1 && p.scroll_dy==2 && p.scroll_dx==0 && rows>=(unsigned)ch);
+  /* 5. fx-deskaccel round 3, Microsoft ScrollDC units under a 2x mapping
+   * (MM_ANISOTROPIC, window extent 1, viewport extent 2): dx and dy are
+   * device units, lprcScroll/lprcClip logical, lprcUpdate client (device)
+   * coordinates. The logical-unit reading scrolled 12 device rows here. */
+  for (int y=0;y<ch;y++) w32_put32(px+(size_t)(cy+y)*pitch+(size_t)cx*4,0x20000u+(DWORD)y);
+  ui_kernel_pause(20);u32_flush_now();
+  HANDLE gdi=GetModuleHandleA("gdi32.dll");
+  int (W32API *map_mode)(HDC,int)=gdi ? (void *)GetProcAddress(gdi,"SetMapMode") : 0;
+  BOOL (W32API *window_ext)(HDC,int,int,void *)=gdi ? (void *)GetProcAddress(gdi,"SetWindowExtEx") : 0;
+  BOOL (W32API *viewport_ext)(HDC,int,int,void *)=gdi ? (void *)GetProcAddress(gdi,"SetViewportExtEx") : 0;
+  CHECK(map_mode && window_ext && viewport_ext);
+  from=outgoing_count;
+  dc=GetDC(top);CHECK(dc);
+  CHECK(map_mode(dc,8 /* MM_ANISOTROPIC */) && window_ext(dc,1,1,0) && viewport_ext(dc,2,2,0));
+  RECT logical={0,0,50,40};   /* device 0,0 - 100,80 */
+  CHECK(ScrollDC(dc,0,6,&logical,&logical,0,&update));
+  CHECK(update.left==0 && update.top==0 && update.right==100 && update.bottom==6);
+  CHECK(w32_u32(px+(size_t)(cy+6)*pitch+(size_t)cx*4)==0x20000u);        /* device row 6 = old row 0 */
+  CHECK(w32_u32(px+(size_t)(cy+79)*pitch+(size_t)cx*4)==0x20000u+73u);
+  CHECK(w32_u32(px+(size_t)(cy+80)*pitch+(size_t)cx*4)==0x20000u+80u);    /* outside the clip */
+  CHECK(w32_u32(px+(size_t)(cy+12)*pitch+(size_t)cx*4)==0x20000u+6u);
+  CHECK(ReleaseDC(top,dc));ui_kernel_pause(20);u32_flush_now();
+  CHECK(scroll_packets(from,w,&p,&rows)==1 && p.scroll_dy==6 && p.scroll_dx==0 &&
+        p.x==cx && p.y==cy+6 && (int)p.width==100 && (int)p.height==74);
+  CHECK(DestroyWindow(top));
+  host_modules=real_gdi=0;u32_set_gdi(&test_gdi);
+  puts("TRACE fx-deskaccel scroll hint: ScrollWindowEx and ScrollDC send DESK_SCROLL instead of damage; same-rectangle scrolls add up, others fall back to damage; ScrollDC dx/dy in device units under a scaling mapping mode");
+}
 static unsigned caret_packets(unsigned from,struct desk_packet *last)
 {
   unsigned n=0;
@@ -5828,6 +5910,7 @@ static void run(void) {
   test_w98func2();
   test_machine_font_change();
   test_caret_channel();
+  test_scroll_hint();
   traces = 0;
   CHECK(DestroyWindow(windows[0]));
   UINT child_destroy = 999, parent_destroy = 999, child_nc = 999, parent_nc = 999;

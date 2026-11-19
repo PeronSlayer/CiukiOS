@@ -32,6 +32,9 @@ static int fail_copy, fail_cursor, fail_cursor_set, fail_fill, shown, cursor_x, 
 /* f2-92: engine-only rows below the scanout ([vram_first, vram_end), the
  * scanout buffer extends over them) and host-to-screen writes. */
 static uint32_t vram_first, vram_end, cache_epoch;
+/* fx-deskaccel round 3: the page CIUKI_ACCEL_FLIP shows (fbdev.c rules). */
+static uint32_t display_row;
+static unsigned flips;
 static unsigned writes, cache_copies, fail_write;
 static uint64_t written_pixels, engine_copied_pixels;
 static struct ciuki_accel_request cursor;
@@ -97,16 +100,43 @@ static int upload(int display,int surface,const struct ciuki_rect *r)
     if (!r->dst_x && !r->dst_y && r->width==d.width && r->height==d.height) full_uploads++;
     return 0;
 }
+/* fx-deskaccel: linked with apps/desktop/accel_backend.c, an engine move
+ * leaves the RAM frame older than the scanout in its stale boxes; RAM must
+ * match the scene everywhere else (the scanout check stays exact). */
+extern unsigned desk_accel_stale_boxes(const struct desktop *, struct desk_box *, unsigned) __attribute__((weak));
+/* fx-deskaccel: idle turns recompose the stale rows (the drag has ended);
+ * a no-op without accel_backend.c. A scroll compares RAM with the scanout,
+ * so it is accelerated again once they agree. */
+static void accel_idle_settle(void)
+{
+    if (!desk_accel_stale_boxes) return;
+    struct desk_box b[64]; uint64_t now=d.now_ns;
+    for (unsigned k=0;k<100000 && desk_accel_stale_boxes(&d,b,64);k++) {
+        now+=300000000ull; (void)desk_accel_cache_step(&d,now);
+    }
+    assert(!desk_accel_stale_boxes(&d,b,64));
+}
 static void completed_ram_frame(void)
 {
     uint32_t *expected=calloc((size_t)d.width*d.height,4); assert(expected);
     struct desktop *oracle=malloc(sizeof(d)); assert(oracle); *oracle=d;
-    oracle->pixels=expected;
+    oracle->pixels=expected; oracle->accel_state=NULL;
     desk_composite(oracle,(struct desk_box){0,0,(int)d.width,(int)d.height});
+    if (desk_accel_stale_boxes) {
+        struct desk_box stale[64]; unsigned n=desk_accel_stale_boxes(&d,stale,64);
+        assert(n<=64);
+        for (unsigned i=0;i<n;i++) for (int y=stale[i].y;y<stale[i].y+stale[i].h;y++)
+            memcpy(expected+(size_t)y*d.width+stale[i].x,d.pixels+(size_t)y*d.width+stale[i].x,(size_t)stale[i].w*4);
+    }
     if (memcmp(d.pixels,expected,(size_t)d.width*d.height*4))
         for (unsigned p=0;p<d.width*d.height;p++) if (d.pixels[p]!=expected[p]) {
             fprintf(stderr,"RAM mismatch at %u,%u got=%x expected=%x copy=%d client=%d\n",
-                p%d.width,p/d.width,d.pixels[p],expected[p],d.copy_pending,d.copy_client);break;
+                p%d.width,p/d.width,d.pixels[p],expected[p],d.copy_pending,d.copy_client);
+            if (desk_accel_stale_boxes) {
+                struct desk_box stale[64]; unsigned n=desk_accel_stale_boxes(&d,stale,64);
+                for (unsigned i=0;i<n;i++) fprintf(stderr,"  stale %d,%d %dx%d\n",stale[i].x,stale[i].y,stale[i].w,stale[i].h);
+            }
+            break;
         }
     assert(!memcmp(d.pixels,expected,(size_t)d.width*d.height*4));
     free(oracle); free(expected);
@@ -122,12 +152,21 @@ static int service(int display,const struct ciuki_accel_request *q)
         return caps;
     }
     if (q->operation==CIUKI_ACCEL_OFFSCREEN) return (caps&1u) && vram_end ? (int)(vram_end<<16|vram_first) : 0;
+    if (q->operation==CIUKI_ACCEL_FLIP) {
+        if (!(caps&1u)) return -EOPNOTSUPP;
+        int32_t row=q->rect.dst_y;
+        if (q->rect.dst_x || q->rect.width!=d.width || q->rect.height!=d.height || row<0 ||
+            (row && ((row&31) || row<(int32_t)vram_first || row+(int64_t)d.height>(int64_t)vram_end || q->background!=cache_epoch)))
+            return -EINVAL;
+        display_row=(uint32_t)row; flips++;
+        return 0;
+    }
     if (q->operation==CIUKI_ACCEL_WRITE) {
         /* Uploads target engine-only rows only, never the visible frame. */
         assert(caps&1u && vram_end && q->rect.dst_y>=(int32_t)vram_first &&
                q->rect.dst_y+(int64_t)q->rect.height<=(int64_t)vram_end && q->rect.dst_x>=0 &&
                q->rect.dst_x+(int64_t)q->rect.width<=(int64_t)d.width && !q->write.clip_width);
-        if (fail_write) { fail_write=0; caps=0; shown=0; return -EIO; }
+        if (fail_write) { fail_write=0; caps=0; shown=0; display_row=0; return -EIO; }
         const uint32_t *src=(const uint32_t *)(uintptr_t)((uint64_t)q->write.pixels_hi<<32|q->write.pixels_lo);
         assert(q->rect.src_y>=0 && q->rect.src_y+(int64_t)q->rect.height<=(int64_t)q->write.source_height &&
                q->rect.width<=q->write.source_width && q->write.stride>=q->write.source_width*4);
@@ -147,13 +186,13 @@ static int service(int display,const struct ciuki_accel_request *q)
             uint32_t y=q->rect.dst_y>q->rect.src_y ? q->rect.height-1-n : n;
             memmove(scanout+((uint32_t)q->rect.dst_y+y)*d.width+(uint32_t)q->rect.dst_x,
                     scanout+((uint32_t)q->rect.src_y+y)*d.width+(uint32_t)q->rect.src_x,q->rect.width*4);
-            if (fail_copy) { fail_copy=0; caps=0; shown=0; return -EIO; }
+            if (fail_copy) { fail_copy=0; caps=0; shown=0; display_row=0; return -EIO; }
         }
     } else if (q->operation==CIUKI_ACCEL_FILL) {
         fills++;
         for (uint32_t y=0;y<q->rect.height;y++) for (uint32_t x=0;x<q->rect.width;x++)
             scanout[((uint32_t)q->rect.dst_y+y)*d.width+(uint32_t)q->rect.dst_x+x]=q->colour;
-        if (fail_fill) { fail_fill=0; caps=0; shown=0; return -EIO; }
+        if (fail_fill) { fail_fill=0; caps=0; shown=0; display_row=0; return -EIO; }
     } else if (q->operation==CIUKI_ACCEL_CURSOR_SET) {
         if (fail_cursor_set) { caps=0; shown=0; fail_cursor_set=0; return -EIO; }
         cursor=*q;
@@ -179,6 +218,9 @@ static int queued_batch(int fd,const void *wire,uint32_t bytes,struct ciuki_batc
             .operation=r[i].opcode==CIUKI_CMD_COPY ? CIUKI_ACCEL_COPY : CIUKI_ACCEL_FILL,
             .colour=r[i].foreground,.rect={r[i].sx,r[i].sy,r[i].dx,r[i].dy,r[i].dw,r[i].dh}};
         if (r[i].src==2) q.rect.src_y+=(int)vram_first;
+        /* fx-deskaccel round 2: a banded move stashes rows in video memory
+         * (target 2 as destination, as the KEYED path writes it). */
+        if (r[i].dst==2) q.rect.dst_y+=(int)vram_first;
         e=service(fd,&q); if (e) break;
         batch_operations++;
     }
@@ -191,7 +233,7 @@ static void identical_frame(void)
     uint32_t *expected=calloc((size_t)d.width*d.height,4), *visible=malloc((size_t)d.width*d.height*4);
     assert(expected && visible);
     struct desktop *oracle=malloc(sizeof(d)); assert(oracle); *oracle=d;
-    oracle->pixels=expected; oracle->hw_cursor=shown;
+    oracle->pixels=expected; oracle->hw_cursor=shown; oracle->accel_state=NULL;
     desk_composite(oracle,(struct desk_box){0,0,(int32_t)d.width,(int32_t)d.height});
     /* Derive expected pixels from the pinned source artwork, independently
      * of the mask submitted to the presenter. Mono hardware has no shadow. */
@@ -228,7 +270,7 @@ static void identical_frame(void)
             expected[(unsigned)py*d.width+(unsigned)px]=white ? 0xffffffu : 0;
         }
     }
-    memcpy(visible,scanout,(size_t)d.width*d.height*4);
+    memcpy(visible,scanout+(size_t)display_row*d.width,(size_t)d.width*d.height*4);   /* the page shown */
     if (shown) for (unsigned y=0;y<32;y++) for (unsigned x=0;x<32;x++) {
         int px=cursor_x+(int)x,py=cursor_y+(int)y;
         if (px<0 || py<0 || (unsigned)px>=d.width || (unsigned)py>=d.height) continue;
@@ -270,7 +312,7 @@ static void scenario(unsigned available)
     batch_requests=batch_operations=0;
     fake_reset();struct desk_ops ops=fake_ops;ops.present=upload;
     desk_init(&d,&ops,640,480);d.display=7;
-    d.pixels=calloc((size_t)d.width*d.height,4);scanout=calloc((size_t)d.width*d.height,4);assert(d.pixels && scanout);
+    d.pixels=calloc((size_t)d.width*d.height,4);display_row=0;scanout=calloc((size_t)d.width*d.height,4);assert(d.pixels && scanout);
     caps=available;copies=window_copies=fills=uploads=cursor_moves=0;uploaded_pixels=0;shown=fail_copy=fail_cursor=fail_fill=0;
     if (available) { d.accel=service;desk_accel_reset(&d,55); }
     int i=window_new(10,20,120,80,50,80);redraw();
@@ -430,7 +472,7 @@ static void cache_scenario(void)
     fake_reset();struct desk_ops ops=fake_ops;ops.present=upload;
     desk_init(&d,&ops,640,480);d.display=7;
     vram_first=480; vram_end=1300;
-    d.pixels=calloc((size_t)d.width*d.height,4);scanout=calloc((size_t)d.width*vram_end,4);assert(d.pixels && scanout);
+    d.pixels=calloc((size_t)d.width*d.height,4);display_row=0;scanout=calloc((size_t)d.width*vram_end,4);assert(d.pixels && scanout);
     caps=3;copies=window_copies=fills=uploads=cursor_moves=writes=cache_copies=0;uploaded_pixels=written_pixels=0;
     shown=fail_copy=fail_cursor=fail_fill=fail_write=0;
     d.accel=service;desk_accel_reset(&d,55);
@@ -484,12 +526,13 @@ static void cache_scenario(void)
     /* An upload failure: quarantined engine, software frames, no cache. */
     pixels[0]^=0x10101; dirty_client(a); redraw();
     now+=600000000ull; desk_accel_cache_step(&d,now); now+=600000000ull;
+    accel_idle_settle();   /* fx-deskaccel: idle recomposition precedes cache uploads */
     fail_write=1; for (unsigned k=0;k<4 && fail_write;k++) { now+=600000000ull; desk_accel_cache_step(&d,now); }
     desk_move(&d,a,200,200); redraw(); redraw();
     assert(!d.accel_caps && !d.vram_end && d.accel_lost);
-    printf("f2-92 desktop caches: frames identical, uploads=%u written_pixels=%llu cache_copies=%u->%u->%u cache_rows=%llu window_copies=%u fills=%u cpu_pixels=%llu\n",
+    printf("f2-92 desktop caches: frames identical, uploads=%u written_pixels=%llu cache_copies=%u->%u->%u cache_rows=%llu window_copies=%u fills=%u cpu_pixels=%llu flips=%u\n",
         writes,(unsigned long long)written_pixels,before,during,after,(unsigned long long)d.stats.cache_rows,
-        window_copies,fills,(unsigned long long)uploaded_pixels);
+        window_copies,fills,(unsigned long long)uploaded_pixels,flips);
     for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
     desk_render_release(&d);free(d.pixels);free(scanout);vram_first=vram_end=0;assert(!fake_live());
 }
@@ -503,7 +546,7 @@ static void move_measurement(unsigned available)
     fake_reset();struct desk_ops ops=fake_ops;ops.present=upload;
     desk_init(&d,&ops,1024,768);d.display=7;
     vram_first=available ? 768 : 0; vram_end=available ? 2048 : 0;
-    d.pixels=calloc((size_t)d.width*d.height,4);scanout=calloc((size_t)d.width*(available ? vram_end : 768),4);assert(d.pixels && scanout);
+    d.pixels=calloc((size_t)d.width*d.height,4);display_row=0;scanout=calloc((size_t)d.width*(available ? vram_end : 768),4);assert(d.pixels && scanout);
     caps=available;copies=window_copies=fills=uploads=cursor_moves=writes=cache_copies=0;
     uploaded_pixels=written_pixels=engine_copied_pixels=0;shown=fail_copy=fail_cursor=fail_fill=fail_write=0;
     if (available) { d.accel=service;desk_accel_reset(&d,55); }
@@ -535,7 +578,7 @@ static void late_cursor_ready(void)
     fake_reset();struct desk_ops ops=fake_ops;ops.present=upload;
     desk_init(&d,&ops,640,480);d.display=7;
     vram_first=480; vram_end=900;
-    d.pixels=calloc((size_t)d.width*d.height,4);scanout=calloc((size_t)d.width*vram_end,4);assert(d.pixels && scanout);
+    d.pixels=calloc((size_t)d.width*d.height,4);display_row=0;scanout=calloc((size_t)d.width*vram_end,4);assert(d.pixels && scanout);
     caps=0;copies=window_copies=fills=uploads=cursor_moves=writes=cache_copies=0;uploaded_pixels=0;
     shown=fail_copy=fail_cursor=fail_fill=fail_write=0;
     d.accel=service;desk_accel_reset(&d,55);
@@ -554,7 +597,7 @@ static void foreign_regions(void)
 {
     fake_reset();struct desk_ops ops=fake_ops;ops.present=upload;
     desk_init(&d,&ops,640,480);d.display=7;
-    d.pixels=calloc((size_t)d.width*d.height,4);scanout=calloc((size_t)d.width*d.height,4);
+    d.pixels=calloc((size_t)d.width*d.height,4);display_row=0;scanout=calloc((size_t)d.width*d.height,4);
     assert(d.pixels && scanout);caps=3;shown=0;fail_copy=fail_fill=fail_cursor=fail_cursor_set=0;
     copies=window_copies=fills=uploads=0;d.accel=service;desk_accel_reset(&d,55);
     int low=window_new(10,20,400,260,40,70);
@@ -577,6 +620,7 @@ static void foreign_regions(void)
         desk_move(&d,low,moves[k][0],moves[k][1]);assert(d.copy_pending);redraw();
     }
     assert(window_copies>before);
+    accel_idle_settle();
     /* Scroll beneath the covering window, both directions. */
     content=desk_content(&d.clients[low]);before=window_copies;
     memmove(p,p+7*400,(260-7)*400*4);
@@ -627,7 +671,7 @@ static void dos_video_frame(unsigned available,unsigned zoom)
 {
     fake_reset(); struct desk_ops ops=fake_ops; ops.present=upload;
     desk_init(&d,&ops,800,600); d.display=7;
-    d.pixels=calloc((size_t)d.width*d.height,4); scanout=calloc((size_t)d.width*d.height,4);
+    d.pixels=calloc((size_t)d.width*d.height,4); display_row=0;scanout=calloc((size_t)d.width*d.height,4);
     assert(d.pixels && scanout);
     caps=!!available; copies=window_copies=fills=uploads=cursor_moves=stretches=0;
     uploaded_pixels=0; shown=fail_copy=fail_cursor=fail_fill=0;
@@ -673,7 +717,7 @@ int main(void)
     /* Actual mode reactivation is deferred. A completed CPU-presented frame
      * permits later screen blits when rectangle capability becomes ready. */
     fake_reset();struct desk_ops ops=fake_ops;ops.present=upload;desk_init(&d,&ops,640,480);d.display=7;
-    d.pixels=calloc((size_t)d.width*d.height,4);scanout=calloc((size_t)d.width*d.height,4);assert(d.pixels && scanout);
+    d.pixels=calloc((size_t)d.width*d.height,4);display_row=0;scanout=calloc((size_t)d.width*d.height,4);assert(d.pixels && scanout);
     caps=0;copies=window_copies=fills=uploads=cursor_moves=0;uploaded_pixels=0;shown=fail_copy=fail_cursor=fail_fill=0;
     d.accel=service;desk_accel_reset(&d,55);
     int i=window_new(10,20,120,80,50,80);redraw();assert(d.scanout_valid && !d.accel_caps && !copies && !fills);

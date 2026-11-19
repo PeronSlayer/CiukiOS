@@ -1451,6 +1451,9 @@ void du_scroll(struct du_ui *u, struct du_rect r, int dx, int dy)
                 u->canvas.pixels+(size_t)(y-dy)*u->canvas.width+dest.x-dx,(size_t)dest.w*4);
     }
     du_region_add(u->copied,&u->copied_count,dest);
+    if (u->scroll_note_count<DU_SCROLLS && !u->scroll_note_lost)
+        u->scroll_notes[u->scroll_note_count++]=(struct du_scroll_note){dest,dx,dy};
+    else u->scroll_note_lost=1;
     if (dy) du_invalidate(u,(struct du_rect){r.x,dy>0?r.y:r.y+r.h+dy,r.w,dy>0?dy:-dy});
     if (dx) du_invalidate(u,(struct du_rect){dx>0?r.x:r.x+r.w+dx,dest.y,dx>0?dx:-dx,dest.h});
 }

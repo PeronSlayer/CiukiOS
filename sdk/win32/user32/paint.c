@@ -664,6 +664,105 @@ void u32_damage(struct u32_window *w, RECT r) {
   if (IntersectRect(&cut, &r, &bounds))
     u32_region_add(&root->damage, cut);
 }
+/* fx-deskaccel round 2: a scroll within window w's root surface. dest is in
+ * w's client coordinates and now holds what was at dest - (dx, dy). The
+ * desktop gets it as DESK_SCROLL (protocol.h) at the next flush, before the
+ * window's DAMAGE batch, so it can move the pixels it already shows with a
+ * screen-to-screen copy (Windows 98 ScrollWindowEx and ScrollDC are a
+ * screen-to-screen BitBlt in the display driver) instead of composing the
+ * whole rectangle again. One pending scroll per root: a second one of the
+ * same rectangle adds up, any other turns the pending one into ordinary
+ * damage. A scroll the protocol cannot express is ordinary damage. */
+static void scroll_surface(struct u32_window *root, RECT dest, int dx, int dy);
+void u32_scroll_damage(struct u32_window *w, RECT dest, int dx, int dy) {
+  struct u32_window *root = u32_root(w);
+  if (!root)
+    return;
+  POINT a = u32_origin(w), b = u32_surface_origin(root);
+  OffsetRect(&dest, a.x - b.x, a.y - b.y);
+  scroll_surface(root, dest, dx, dy);
+}
+/* dest in root-surface coordinates. */
+static void scroll_surface(struct u32_window *root, RECT dest, int dx, int dy) {
+  RECT bounds = {0, 0, (LONG)root->surface.width, (LONG)root->surface.height}, source = dest;
+  if (dx < -DESK_SCROLL_MAX || dx > DESK_SCROLL_MAX || dy < -DESK_SCROLL_MAX || dy > DESK_SCROLL_MAX) {
+    /* Beyond any surface: nothing moved inside it; whatever changed is damage. */
+    if (IntersectRect(&dest, &dest, &bounds))
+      u32_region_add(&root->damage, dest);
+    return;
+  }
+  OffsetRect(&source, -dx, -dy);
+  /* Only pixels whose source lies in the surface were moved. */
+  if (!IntersectRect(&dest, &dest, &bounds) || !IntersectRect(&source, &source, &bounds))
+    return;
+  OffsetRect(&source, dx, dy);
+  RECT moved;
+  if (!IntersectRect(&moved, &dest, &source))
+    return;
+  if (root->scroll_pending && EqualRect(&root->scroll_dest, &moved)) {
+    /* The second scroll keeps old pixels only where its own source lies in
+     * the first one's rectangle: moved & (moved + (dx, dy)), which now
+     * holds what was at itself - the summed translation. The rest of the
+     * rectangle is damage. */
+    int sx = root->scroll_dx + dx, sy = root->scroll_dy + dy;
+    RECT shifted = moved, keep;
+    OffsetRect(&shifted, dx, dy);
+    if ((sx || sy) && sx >= -DESK_SCROLL_MAX && sx <= DESK_SCROLL_MAX && sy >= -DESK_SCROLL_MAX &&
+        sy <= DESK_SCROLL_MAX && IntersectRect(&keep, &moved, &shifted)) {
+      struct u32_region rest = {.r = {moved}, .n = 1};
+      u32_region_sub(&rest, keep);
+      for (UINT i = 0; i < rest.n; i++)
+        u32_region_add(&root->damage, rest.r[i]);
+      root->scroll_dest = keep;
+      root->scroll_dx = sx;
+      root->scroll_dy = sy;
+      return;
+    }
+  }
+  if (root->scroll_pending)
+    u32_region_add(&root->damage, root->scroll_dest);
+  root->scroll_pending = 0;
+  if (!dx && !dy) {
+    u32_region_add(&root->damage, moved);
+    return;
+  }
+  root->scroll_pending = 1;
+  root->scroll_dest = moved;
+  root->scroll_dx = dx;
+  root->scroll_dy = dy;
+}
+/* The pending scroll of root w as DESK_SCROLL; FALSE leaves it as damage.
+ * The desktop clips a combined scroll to the part whose source is still in
+ * the surface; the message itself must name a source inside it. */
+static BOOL send_scroll(struct u32_window *w) {
+  RECT dest = w->scroll_dest, source = dest, bounds = {0, 0, (LONG)w->surface.width, (LONG)w->surface.height};
+  w->scroll_pending = 0;
+  OffsetRect(&source, -w->scroll_dx, -w->scroll_dy);
+  if (IntersectRect(&source, &source, &bounds)) {
+    OffsetRect(&source, w->scroll_dx, w->scroll_dy);
+    RECT moved;
+    if (IntersectRect(&moved, &dest, &source)) {
+      uint8_t data[DESK_SCROLL_BYTES];
+      desk_put32(data, (uint32_t)moved.left);
+      desk_put32(data + 4, (uint32_t)moved.top);
+      desk_put32(data + 8, (uint32_t)(moved.right - moved.left));
+      desk_put32(data + 12, (uint32_t)(moved.bottom - moved.top));
+      desk_put32(data + 16, (uint32_t)w->scroll_dx);
+      desk_put32(data + 20, (uint32_t)w->scroll_dy);
+      if (u32_wire(w, DESK_SCROLL, data, sizeof(data), -1)) {
+        /* The rest of the rectangle (no source in the surface) is damage. */
+        struct u32_region rest = {.r = {dest}, .n = 1};
+        u32_region_sub(&rest, moved);
+        for (UINT i = 0; i < rest.n; i++)
+          u32_region_add(&w->damage, rest.r[i]);
+        u32_display_gdi_damage(w, moved);
+        return 1;
+      }
+    }
+  }
+  u32_region_add(&w->damage, dest);
+  return 0;
+}
 /* fx-claude-w32ui: the pacing (one DESK_DAMAGE batch per 17 ms) only
  * coalesces frames while the thread keeps drawing. Windows 98 USER/GDI puts
  * the bits of a released DC on screen at once; here the desktop composes
@@ -687,6 +786,8 @@ static void flush(BOOL force) {
         !IsWindowVisible(w->handle) || IsIconic(w->handle))
       continue;
     UINT sent = 0;
+    if (w->scroll_pending && send_scroll(w))
+      any = 1;
     /* fx-hlvideo: while this process holds the full-screen lease, the same
      * GDI updates also reach the leased screen (display.c). */
     for (UINT k = 0; k < w->damage.n; k++)
@@ -1159,7 +1260,7 @@ int W32API ScrollWindowEx(HWND h, int dx, int dy, const RECT *scroll,
     *update = box;
   if (region && u32_gdi && u32_gdi->region_set)
     u32_gdi->region_set(region, exposed.r, exposed.n);
-  u32_damage(w, dest);
+  u32_scroll_damage(w, dest, dx, dy); /* fx-deskaccel: DESK_SCROLL, not whole damage */
   if (flags & 1)
     for (UINT i = 0; i < U32_WINDOWS; i++)
       if (u32_windows[i].handle && u32_windows[i].parent == h) {
@@ -1169,15 +1270,55 @@ int W32API ScrollWindowEx(HWND h, int dx, int dy, const RECT *scroll,
       }
   return exposed.n > 1 ? 3 : exposed.n ? 2 : 1;
 }
+/* fx-deskaccel round 3: logical <-> device coordinates of a DC through
+ * gdi32 (LPtoDP / DPtoLP), normalised; without gdi32's entry points the DC
+ * is MM_TEXT (identity). */
+static BOOL dc_rect(HDC dc, RECT *r, BOOL to_device) {
+  HANDLE gdi = GetModuleHandleA("gdi32.dll");
+  BOOL(W32API * map)(HDC, POINT *, int) = gdi ? GetProcAddress(gdi, to_device ? "LPtoDP" : "DPtoLP") : 0;
+  POINT p[2] = {{r->left, r->top}, {r->right, r->bottom}};
+  if (map && !map(dc, p, 2))
+    return 0;
+  *r = (RECT){p[0].x < p[1].x ? p[0].x : p[1].x, p[0].y < p[1].y ? p[0].y : p[1].y,
+              p[0].x < p[1].x ? p[1].x : p[0].x, p[0].y < p[1].y ? p[1].y : p[0].y};
+  return 1;
+}
+/* fx-deskaccel round 2/3: ScrollDC on a DC of a window (GetDC, BeginPaint,
+ * GetWindowDC, GetDCEx) is a scroll of its root surface too: `dest` and
+ * (dx, dy) are device units, the DC's device origin in the surface
+ * (GetDCOrgEx) places them. The bitblt's own damage still reaches the
+ * desktop at ReleaseDC; the desktop proves the rows it copies either way.
+ * Other DCs only draw. */
+static void scroll_dc_hint(HDC dc, RECT dest, int dx, int dy) {
+  struct u32_window *root = 0;
+  for (UINT i = 0; i < 64 && !root; i++)
+    if (dcs[i].dc == dc && dcs[i].hwnd && dcs[i].root)
+      root = u32_window(dcs[i].root);
+  HANDLE gdi = GetModuleHandleA("gdi32.dll");
+  BOOL(W32API * dc_origin)(HDC, POINT *) = gdi ? GetProcAddress(gdi, "GetDCOrgEx") : 0;
+  POINT origin;
+  if (!root || !dc_origin || !dc_origin(dc, &origin))
+    return;
+  OffsetRect(&dest, origin.x, origin.y);
+  scroll_surface(root, dest, dx, dy);
+}
 /* fx-hlrun (MFC's CDC::ScrollDC imports it): scroll the bits of a rectangle
- * of a DC (logical units) by (dx, dy). The source is lprcScroll, or the DC's
- * visible clip box; only what lies inside the clip rectangle (lprcClip, or
- * the clip box) and inside the visible area is written. The part of the
- * clipped area the scroll did not refill is reported as the update rectangle
- * and region (Microsoft ScrollDC; Wine 10.0 dlls/win32u/dce.c
- * NtUserScrollDC: source limited to the visible region, update = clipped
- * area minus the scrolled destination). The copy is an SRCCOPY BitBlt within
- * the DC; GDI snapshots overlapping source bits. */
+ * of a DC by (dx, dy). The source is lprcScroll, or the DC's visible clip
+ * box; only what lies inside the clip rectangle (lprcClip, or the clip box)
+ * and inside the visible area is written. The part of the clipped area the
+ * scroll did not refill is reported as the update rectangle and region
+ * (Wine 10.0 dlls/win32u/painting.c NtUserScrollDC: source limited to the
+ * visible region, update = clipped area minus the scrolled destination).
+ * fx-deskaccel round 3, units as Microsoft documents ScrollDC
+ * (learn.microsoft.com .../nf-winuser-scrolldc): dx and dy are "in device
+ * units"; lprcUpdate is returned "in client coordinates, regardless of the
+ * mapping mode" (device units of the DC). lprcScroll and lprcClip are the
+ * DC's logical coordinates (Wine converts them with LPtoDP too). So the
+ * geometry is computed in device units and the copy is an SRCCOPY BitBlt of
+ * the same rectangles mapped back to logical units (DPtoLP); GDI snapshots
+ * overlapping source bits. (Wine instead maps dx and dy through LPtoDP as
+ * logical offsets; the documented device units are followed here. Under
+ * MM_TEXT both are the same.) */
 BOOL W32API ScrollDC(HDC dc, int dx, int dy, const RECT *scroll,
                      const RECT *clip, HRGN region, RECT *update) {
   U32_GUARD;
@@ -1190,8 +1331,8 @@ BOOL W32API ScrollDC(HDC dc, int dx, int dy, const RECT *scroll,
     return u32_fail(6);
   RECT source = scroll ? *scroll : visible, bound = clip ? *clip : visible,
        area, moved, dest;
-  if (source.left > source.right) { LONG t = source.left; source.left = source.right; source.right = t; }
-  if (source.top > source.bottom) { LONG t = source.top; source.top = source.bottom; source.bottom = t; }
+  if (!dc_rect(dc, &visible, 1) || !dc_rect(dc, &source, 1) || !dc_rect(dc, &bound, 1))
+    return u32_fail(87);
   if (!IntersectRect(&bound, &bound, &visible))
     SetRectEmpty(&bound);
   if (!IntersectRect(&area, &source, &bound))
@@ -1201,10 +1342,15 @@ BOOL W32API ScrollDC(HDC dc, int dx, int dy, const RECT *scroll,
   OffsetRect(&moved, dx, dy);
   if (!IntersectRect(&dest, &moved, &bound))
     SetRectEmpty(&dest);
-  if (!IsRectEmpty(&dest) &&
-      !g->bitblt(U32_PTR(dc), dest.left, dest.top, dest.right - dest.left, dest.bottom - dest.top, U32_PTR(dc),
-                 dest.left - dx, dest.top - dy, 0x00cc0020u /* SRCCOPY */))
-    return 0;
+  if (!IsRectEmpty(&dest)) {
+    RECT to = dest, from = dest;
+    OffsetRect(&from, -dx, -dy);
+    if (!dc_rect(dc, &to, 0) || !dc_rect(dc, &from, 0) ||
+        !g->bitblt(U32_PTR(dc), to.left, to.top, to.right - to.left, to.bottom - to.top, U32_PTR(dc),
+                   from.left, from.top, 0x00cc0020u /* SRCCOPY */))
+      return 0;
+    scroll_dc_hint(dc, dest, dx, dy);
+  }
   struct u32_region exposed = {.r = {area}, .n = IsRectEmpty(&area) ? 0 : 1};
   if (!IsRectEmpty(&dest))
     u32_region_sub(&exposed, dest);

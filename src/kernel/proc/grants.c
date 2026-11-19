@@ -311,12 +311,18 @@ void grant_release(struct desktop_description *d)
     if (!d->owner) return;
     desktop_objects.grants--;
     /* sec-k07: each domain forgets its owner with its last description. */
+    bool domain_closed = false;
     if (d->grant_trusted) {
-        if (!--trusted_descriptions) trusted_owner = 0;
+        if (!--trusted_descriptions) { trusted_owner = 0; domain_closed = true; }
     } else if (!--grant_descriptions) {
         grant_owner = 0;
         user_session = 0;
+        domain_closed = true;
     }
+    /* fx-deskaccel round 3: a desktop that flipped to an off-screen page
+     * (CIUKI_ACCEL_FLIP) left; whoever draws next (the other domain's
+     * desktop, the console) draws row 0. */
+    if (domain_closed) fbdev_scanout_home();
     /* The last grant description closes: the screen console draws again. */
     if (!grant_descriptions && !trusted_descriptions) {
         fbdev_cursor_hide();

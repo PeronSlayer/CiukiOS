@@ -1151,7 +1151,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         (!c->hello && p.opcode != DESK_HELLO) ||
         (c->hello && p.opcode == DESK_HELLO) ||
         (p.opcode == DESK_CREATE_WINDOW && c->window) ||
-        ((p.opcode == DESK_DAMAGE || p.opcode == DESK_MOVE || p.opcode == DESK_CLOSE || p.opcode == DESK_SET_TITLE || p.opcode==DESK_SET_CURSOR || p.opcode==DESK_SET_WINDOW_FLAGS) && !c->window) ||
+        ((p.opcode == DESK_DAMAGE || p.opcode == DESK_MOVE || p.opcode == DESK_CLOSE || p.opcode == DESK_SET_TITLE || p.opcode==DESK_SET_CURSOR || p.opcode==DESK_SET_WINDOW_FLAGS || p.opcode==DESK_SCROLL) && !c->window) ||
         ((p.opcode == DESK_DAMAGE || p.opcode==DESK_GFX_FRAME) && swap && (!c->resizable || swap > c->resize_serial ||
             swap <= c->applied_serial || s.width < c->min_width || s.height < c->min_height ||
             s.width > c->max_width || s.height > c->max_height ||
@@ -1374,6 +1374,12 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         client_frame_ready(d,c);
         break;
     }
+    case DESK_SCROLL:
+        /* fx-deskaccel round 2: the rectangle's damage plus the translation
+         * the compositor may copy on screen (compositor.c scroll_plan). */
+        desk_client_scroll_hint(d,i,(struct desk_box){p.x,p.y,(int32_t)p.width,(int32_t)p.height},p.scroll_dx,p.scroll_dy);
+        (void)desk_client_damage(d,i,surface_damage(c,(uint32_t)p.x,(uint32_t)p.y,p.width,p.height));
+        break;
     case DESK_FILE_DROP:
         if (d->shell && !d->sh.gate && !d->power.state && c->window && c->program==DESK_APP_FILES) {
             struct desk_box content=desk_content(c);
@@ -5115,6 +5121,13 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         break;
     }
     case DESK_TEXT_CARET: text_caret(d,i,&p); return 0;
+    case DESK_SCROLL:
+        /* fx-deskaccel round 2: ScrollWindowEx/ScrollDC (user32), no reply. */
+        if (c->window) {
+            desk_client_scroll_hint(d,i,(struct desk_box){p.x,p.y,(int32_t)p.width,(int32_t)p.height},p.scroll_dx,p.scroll_dy);
+            (void)desk_client_damage(d,i,surface_damage(c,(uint32_t)p.x,(uint32_t)p.y,p.width,p.height));
+        }
+        return 0;
     case DESK_NOTIFY: (void)desk_shell_notify_native(d,i,&p); return 0;   /* fx-notify: NetSurf and Win32 hosts */
     case DESK_V3_SOUND: {
         if (d->sound_event) d->sound_event(d,p.flags);

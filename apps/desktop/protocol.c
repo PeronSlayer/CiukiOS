@@ -330,6 +330,21 @@ static int notify_parse(const uint8_t *b, unsigned len, int client, struct desk_
         }
         return 1;
 }
+/* fx-deskaccel SCROLL: rectangle and translation, both inside the surface. */
+static int scroll_parse(const uint8_t *b, const struct ciuki_surface_info *s, struct desk_packet *p)
+{
+    if (!desk_surface_valid(s)) return 0;
+    p->x=(int32_t)desk_get32(b); p->y=(int32_t)desk_get32(b+4);
+    p->width=desk_get32(b+8); p->height=desk_get32(b+12);
+    p->scroll_dx=(int32_t)desk_get32(b+16); p->scroll_dy=(int32_t)desk_get32(b+20);
+    int32_t dx=p->scroll_dx, dy=p->scroll_dy;
+    if (p->x<0 || p->y<0 || !p->width || !p->height || p->width>s->width || p->height>s->height ||
+        (uint32_t)p->x>s->width-p->width || (uint32_t)p->y>s->height-p->height ||
+        dx<-DESK_SCROLL_MAX || dx>DESK_SCROLL_MAX || dy<-DESK_SCROLL_MAX || dy>DESK_SCROLL_MAX || (!dx && !dy)) return 0;
+    /* The source rectangle (x - dx, y - dy, w, h) lies inside the surface. */
+    int64_t sx=(int64_t)p->x-dx, sy=(int64_t)p->y-dy;
+    return sx>=0 && sy>=0 && sx+p->width<=s->width && sy+p->height<=s->height;
+}
 static int v3_parse(const struct ciuki_message *m, int client,
                     const struct ciuki_surface_info *s, struct desk_packet *p)
 {
@@ -548,6 +563,9 @@ static int v3_parse(const struct ciuki_message *m, int client,
         p->width=desk_get32(b); p->height=desk_get32(b+4); p->serial=desk_get32(b+8);
         if (!p->serial) return 0;
         expected=12; fd=1; break;
+    case DESK_SCROLL:
+        if (!client || n!=DESK_SCROLL_BYTES || !scroll_parse(b,s,p)) return 0;
+        expected=DESK_SCROLL_BYTES; break;
     case DESK_DAMAGE: case DESK_V3_PRESENT:
         if (!client || n!=16 || !desk_surface_valid(s)) return 0;
         p->x=(int32_t)desk_get32(b); p->y=(int32_t)desk_get32(b+4);
@@ -683,7 +701,7 @@ static int owned_opcode(const struct ciuki_message *m, int client)
     if (m->data[0]!=DESK_SHELL_VERSION || m->data[3]>DESK_OWNED_MAX) return 0;
     switch (m->data[1]) {
     case DESK_OWNED_WINDOW: case DESK_CREATE_WINDOW: case DESK_DAMAGE: case DESK_MOVE: case DESK_SET_TITLE:
-    case DESK_SET_CURSOR: case DESK_TEXT_CARET: case DESK_CLOSE: case DESK_PONG:
+    case DESK_SET_CURSOR: case DESK_TEXT_CARET: case DESK_CLOSE: case DESK_PONG: case DESK_SCROLL:
         return client;
     case DESK_CONFIGURE: case DESK_FOCUS: case DESK_KEY: case DESK_MOTION: case DESK_BUTTON:
     case DESK_CLOSE_REQUEST: case DESK_CLOSED: case DESK_PING: case DESK_V3_HELP: case DESK_OWNED_CAPTION:
@@ -733,6 +751,10 @@ int desk_parse(const struct ciuki_message *m, int client,
                (!hotkey || (!(hotkey&0xfffff000u) && (hotkey&255u) && (hotkey&0x600u)));
     }
     switch (p->opcode) {
+    case DESK_SCROLL:
+        if (!client || m->length!=4+DESK_SCROLL_BYTES || m->fd_count ||
+            !scroll_parse(m->data+4,s,p)) return 0;
+        n=4+DESK_SCROLL_BYTES; break;
     case DESK_TEXT_CARET:
         if (!client || m->data[0]!=DESK_SHELL_VERSION || m->length!=20 || m->fd_count) return 0;
         p->x=(int32_t)desk_get32(m->data+4);p->y=(int32_t)desk_get32(m->data+8);

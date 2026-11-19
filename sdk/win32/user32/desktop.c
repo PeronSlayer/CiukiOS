@@ -88,7 +88,8 @@ retry:
       du3_request(&u32_desktop, op, w ? w->wire : 0, w ? w->generation : 0, data, n, fd);
   if (!token)
     return u32_fail(1062);
-  if (op == DESK_ACCESS_PUBLISH || op == DESK_DAMAGE || op == DESK_V3_SOUND || op == DESK_TEXT_CARET)
+  if (op == DESK_ACCESS_PUBLISH || op == DESK_DAMAGE || op == DESK_V3_SOUND || op == DESK_TEXT_CARET ||
+      op == DESK_SCROLL)
     return 1;
   struct request request = {requests, token, w ? w->wire : 0, w ? w->generation : 0, u32_tid(), 0, 0};
   requests = &request;
@@ -317,6 +318,7 @@ BOOL u32_resize(struct u32_window *w) {
   u32_backend.drop_surface(&w->surface);
   w->surface = replacement;
   w->damage.n = 0;
+  w->scroll_pending = 0; /* fx-deskaccel: the old surface's scroll */
   if (w->dcs)
     u32_dcs_retarget(w);
   u32_invalidate_frame(w->handle); /* fx-bc-w32q round 6: the menu bar is in the surface too */

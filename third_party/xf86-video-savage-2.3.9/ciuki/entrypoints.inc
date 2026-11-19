@@ -191,14 +191,26 @@ SavageWriteBitmapCPUToScreenColorExpand (
     int rop,
     unsigned int planemask
 );
+static Bool 
+SavageEXAInit(ScreenPtr pScreen);
+static void
+SavageEXASync(ScreenPtr pScreen, int marker);
 static int SavageGetSolidROP(int rop);
 static unsigned int
 SavageSetBD(SavagePtr psav, PixmapPtr pPixmap);
+static Bool
+SavagePrepareSolid(PixmapPtr pPixmap, int alu, Pixel planemask, Pixel fg);
+static void
+SavageSolid(PixmapPtr pPixmap, int x1, int y1, int x2, int y2);
+static void
+SavageDoneSolid(PixmapPtr pPixmap);
 static Bool
 SavagePrepareCopy(PixmapPtr pSrcPixmap, PixmapPtr pDstPixmap, int xdir, int ydir,
 					int alu, Pixel planemask);
 static void
 SavageCopy(PixmapPtr pDstPixmap, int srcX, int srcY, int dstX, int dstY, int width, int height);
+static void
+SavageDoneCopy(PixmapPtr pDstPixmap);
 static Bool
 SavageUploadToScreen(PixmapPtr pDst, int x, int y, int w, int h, char *src, int src_pitch);
 
@@ -5301,6 +5313,110 @@ SavageWriteBitmapCPUToScreenColorExpand (
     }
 }
 
+#line 102 "xf86-video-savage-2.3.9/src/savage_exa.c"
+static Bool 
+SavageEXAInit(ScreenPtr pScreen)
+{
+    ScrnInfoPtr pScrn = xf86ScreenToScrn(pScreen);
+    SavagePtr psav = SAVPTR(pScrn);
+
+    if (!(psav->EXADriverPtr = exaDriverAlloc())) {
+	    xf86DrvMsg(pScrn->scrnIndex, X_ERROR,
+		"Failed to allocate EXADriverRec.\n");
+	return FALSE;
+    }
+
+    /*ErrorF("in SavageEXAinit\n");*/
+
+    psav->EXADriverPtr->exa_major = 2;
+    psav->EXADriverPtr->exa_minor = 0;
+    
+    /* use the linear aperture */
+    psav->EXADriverPtr->memoryBase = psav->FBBase + pScrn->fbOffset;
+
+    psav->EXADriverPtr->memorySize = psav->EXAendfb;
+
+
+    if (psav->bTiled) {
+        if (pScrn->bitsPerPixel == 16) {
+            psav->EXADriverPtr->offScreenBase = 
+		((pScrn->virtualX+63)/64)*((pScrn->virtualY+15)/16) * 2048;
+        } else {
+            psav->EXADriverPtr->offScreenBase = 
+		((pScrn->virtualX+31)/32)*((pScrn->virtualY+15)/16) * 2048;
+	}
+    } else {
+        psav->EXADriverPtr->offScreenBase = pScrn->virtualY * psav->lDelta;
+    }
+
+    if (psav->EXADriverPtr->memorySize > psav->EXADriverPtr->offScreenBase) {
+        psav->EXADriverPtr->flags = EXA_OFFSCREEN_PIXMAPS;
+    } else {
+	xf86DrvMsg(pScrn->scrnIndex, X_ERROR,
+		"Not enough video RAM for EXA offscreen memory manager.\n");
+    }
+
+    if (psav->bTiled) {
+	psav->EXADriverPtr->pixmapPitchAlign = 128; /* ~127 */
+    } else {
+	psav->EXADriverPtr->pixmapPitchAlign = 32; /* ~31 */
+    }
+
+    if (psav->Chipset == S3_SAVAGE2000 ||
+	psav->Chipset == S3_SUPERSAVAGE) {
+	psav->EXADriverPtr->pixmapOffsetAlign = 16; /* octword */
+    } else {
+	psav->EXADriverPtr->pixmapOffsetAlign = 8; /* quadword */
+    }
+
+    /* engine has 12 bit coordinates */
+    psav->EXADriverPtr->maxX = 4096;
+    psav->EXADriverPtr->maxY = 4096;
+
+    /* Sync */
+    psav->EXADriverPtr->WaitMarker = SavageEXASync;
+#if 1
+    /* Solid fill */
+    psav->EXADriverPtr->PrepareSolid = SavagePrepareSolid;
+    psav->EXADriverPtr->Solid = SavageSolid;
+    psav->EXADriverPtr->DoneSolid = SavageDoneSolid;
+
+    /* Copy */
+    psav->EXADriverPtr->PrepareCopy = SavagePrepareCopy;
+    psav->EXADriverPtr->Copy = SavageCopy;
+    psav->EXADriverPtr->DoneCopy = SavageDoneCopy;
+#endif
+    /* Composite not implemented yet */
+    /* savage3d series only have one tmu */
+
+#if 1
+    /* host data blit */
+    psav->EXADriverPtr->UploadToScreen = SavageUploadToScreen;
+#endif
+#if 0
+    psav->EXADriverPtr->DownloadFromScreen = SavageDownloadFromScreen;
+#endif
+
+    if(!exaDriverInit(pScreen, psav->EXADriverPtr)) {
+        xf86DrvMsg(pScrn->scrnIndex, X_ERROR,
+                   "exaDriverinit failed.\n");
+	return FALSE;
+    } else {
+        xf86DrvMsg(pScrn->scrnIndex, X_INFO,
+                   "Savage EXA Acceleration enabled.\n");
+	return TRUE;
+    }
+
+}
+
+#line 196 "xf86-video-savage-2.3.9/src/savage_exa.c"
+static void
+SavageEXASync(ScreenPtr pScreen, int marker)
+{
+    SavagePtr psav = SAVPTR(xf86ScreenToScrn(pScreen));
+    psav->WaitIdleEmpty(psav);
+}
+
 #line 75 "xf86-video-savage-2.3.9/src/savage_exa.c"
 static int SavageGetSolidROP(int rop) {
 
@@ -5373,6 +5489,112 @@ SavageSetBD(SavagePtr psav, PixmapPtr pPixmap)
 
     return bd;
 
+}
+
+#line 248 "xf86-video-savage-2.3.9/src/savage_exa.c"
+static Bool
+SavagePrepareSolid(PixmapPtr pPixmap, int alu, Pixel planemask, Pixel fg)
+{
+    ScrnInfoPtr pScrn = xf86ScreenToScrn(pPixmap->drawable.pScreen);
+    SavagePtr psav = SAVPTR(pScrn);
+    int cmd, rop;
+    BCI_GET_PTR;
+
+    /* HW seems to ignore alpha */
+    if (pPixmap->drawable.bitsPerPixel == 32)
+	return FALSE;
+
+    cmd = BCI_CMD_RECT
+        | BCI_CMD_RECT_XP | BCI_CMD_RECT_YP
+        | BCI_CMD_DEST_PBD /*BCI_CMD_DEST_PBD_NEW*/
+	| BCI_CMD_SRC_SOLID;
+
+#if 0
+    if (alu == 3 /*GXcopy*/) {
+	if (fg == 0)
+	    alu = 0 /*GXclear*/;
+	else if (fg == planemask)
+	    alu = 15 /*GXset*/;
+    }
+
+    if (EXA_PM_IS_SOLID(&pPixmap->drawable, planemask)) {
+	if (!((alu == 5 /*GXnoop*/) || (alu == 15 /*GXset*/) || (alu == 0 /*GXclear*/) || (alu == 10 /*GXinvert*/))) 
+	   cmd |= BCI_CMD_SEND_COLOR;
+	rop = SavageGetCopyROP(alu);
+    } else {	
+	switch(alu) {
+	case 5  /*GXnoop*/:
+	    break;
+	case 15 /*GXset*/:
+	case 0  /*GXclear*/:
+	case 10 /*GXinvert*/:
+	    cmd |= BCI_CMD_SEND_COLOR;
+	    fg = planemask;
+	    break;
+	default:
+	    cmd |= BCI_CMD_SEND_COLOR;
+	    break;
+	}
+	rop = SavageGetSolidROP(alu);
+    }
+#else
+    cmd |= BCI_CMD_SEND_COLOR;
+    rop = SavageGetSolidROP(alu);
+#endif
+
+    BCI_CMD_SET_ROP( cmd, rop );
+
+    psav->pbd_offset = exaGetPixmapOffset(pPixmap);
+    psav->pbd_high = SavageSetBD(psav, pPixmap);
+
+    psav->SavedBciCmd = cmd;
+    psav->SavedFgColor = fg;
+
+    psav->WaitQueue(psav,5);
+
+    BCI_SEND(BCI_SET_REGISTER
+	     | BCI_SET_REGISTER_COUNT(1)
+	     | BCI_BITPLANE_WRITE_MASK);
+    BCI_SEND(planemask);
+
+    BCI_SEND(BCI_SET_REGISTER
+	     | BCI_SET_REGISTER_COUNT(2)
+	     | BCI_PBD_1);
+    BCI_SEND(psav->pbd_offset);
+    BCI_SEND(psav->pbd_high);
+
+    return TRUE;
+}
+
+#line 322 "xf86-video-savage-2.3.9/src/savage_exa.c"
+static void
+SavageSolid(PixmapPtr pPixmap, int x1, int y1, int x2, int y2)
+{
+    ScrnInfoPtr pScrn = xf86ScreenToScrn(pPixmap->drawable.pScreen);
+    SavagePtr psav = SAVPTR(pScrn);
+    int w = x2 - x1;
+    int h = y2 - y1;
+    BCI_GET_PTR;
+
+    /* yes, it has to be done this way... */
+    psav->WaitQueue(psav,4);
+    BCI_SEND(psav->SavedBciCmd);
+    /*BCI_SEND(psav->pbd_offset);
+    BCI_SEND(psav->pbd_high);*/
+#if 0
+    if ( psav->SavedBciCmd & BCI_CMD_SEND_COLOR )
+	BCI_SEND(psav->SavedFgColor);
+#endif
+    BCI_SEND(psav->SavedFgColor);
+    BCI_SEND(BCI_X_Y(x1, y1));
+    BCI_SEND(BCI_W_H(w, h));
+
+}
+
+#line 346 "xf86-video-savage-2.3.9/src/savage_exa.c"
+static void
+SavageDoneSolid(PixmapPtr pPixmap)
+{
 }
 
 #line 351 "xf86-video-savage-2.3.9/src/savage_exa.c"
@@ -5454,6 +5676,12 @@ SavageCopy(PixmapPtr pDstPixmap, int srcX, int srcY, int dstX, int dstY, int wid
     BCI_SEND(BCI_X_Y(dstX, dstY));
     BCI_SEND(BCI_W_H(width, height));
 
+}
+
+#line 430 "xf86-video-savage-2.3.9/src/savage_exa.c"
+static void
+SavageDoneCopy(PixmapPtr pDstPixmap)
+{
 }
 
 #line 435 "xf86-video-savage-2.3.9/src/savage_exa.c"

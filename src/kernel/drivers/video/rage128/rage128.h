@@ -5,6 +5,11 @@
 #define R128_MMIO_BYTES 0x4000u
 #define R128_WAIT_US 20000u
 #define R128_POLL_LIMIT 65536u
+/* fx-deskaccel: xf86-video-r128 6.12.1 r128.h R128_TIMEOUT, the spin bound
+ * of R128WaitForVerticalSync; CiukiOS also ends the wait after two refreshes
+ * of a 25 Hz mode, so the presenter lock is never held longer. */
+#define R128_TIMEOUT 2000000u
+#define R128_VBLANK_US 80000u
 struct r128_io {
     void *ctx;
     uint32_t (*read)(void *, unsigned);

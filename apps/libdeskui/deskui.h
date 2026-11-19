@@ -80,6 +80,16 @@ enum {
 
 struct du_ui;
 struct du_rect { int x, y, w, h; };
+/* fx-deskaccel round 3: one du_scroll since the last present: `dest` now
+ * holds what was at dest - (dx, dy). The window glue replays it on the
+ * shared surface and sends it as DESK_SCROLL (the ScrollWindowEx hint), so
+ * the desktop moves the pixels with a screen-to-screen copy. */
+#define DU_SCROLLS 4
+struct du_scroll_note {
+    struct du_rect dest;
+    int dx;
+    int dy;
+};
 struct du_canvas { uint32_t *pixels; int width, height; struct du_rect clip; };
 /* Local XRGB command batches for client-owned canvases. These never submit
  * arbitrary user pointers to the display service. MONO, INVERT and KEYED
@@ -657,6 +667,12 @@ struct du_ui {
     unsigned dialog_depth, dialog_calling;
     int dialog_nest, popup_windows, popup_dirty;
     struct du_popup_place popup_placed[DU_POPUPS];
+    /* fx-deskaccel round 3: du_scroll's translations for the window glue
+     * (oldest first); scroll_note_lost: more than DU_SCROLLS, or a scroll
+     * the glue cannot replay; the present then sends plain damage. */
+    struct du_scroll_note scroll_notes[DU_SCROLLS];
+    unsigned scroll_note_count;
+    int scroll_note_lost;
 };
 static inline void du_wake(struct du_ui *u)
 { if (u && u->wake) u->wake(u->wake_ctx); }
@@ -708,7 +724,9 @@ int du_edit_undo(struct du_ui *, struct du_widget *);
 void du_invalidate(struct du_ui *, struct du_rect);
 void du_invalidate_widget(struct du_ui *, int id);
 /* Retain unchanged pixels; repaint only exposed strips. Pending paint or
- * overlays cause a bounded repaint instead of copying stale pixels. */
+ * overlays cause a bounded repaint instead of copying stale pixels.
+ * fx-deskaccel round 3: the translation is kept (scroll_notes) for the
+ * window glue's DESK_SCROLL. */
 void du_scroll(struct du_ui *, struct du_rect, int dx, int dy);
 void du_input(struct du_ui *, const struct ciuki_input_event *);
 void du_window_focus(struct du_ui *, int focused);

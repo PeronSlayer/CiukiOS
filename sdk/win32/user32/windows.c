@@ -797,6 +797,7 @@ BOOL u32_destroy(struct u32_window *w, UINT mode) {
    * every window of the connection in one step. Pending frame updates of a
    * closing window are discarded (u32_flush skips destroying windows). */
   w->damage.n = 0;
+  w->scroll_pending = 0;
   w->ping = 0;
   if (w->wire && !u32_exiting) {
     w->closing = 1;
@@ -1771,6 +1772,7 @@ HWND W32API SetParent(HWND h, HWND parent) {
     /* q3exec3: as in u32_destroy, nothing names the old wire id after its
      * DESK_CLOSE (no queued frame update, no PING answer). */
     w->damage.n = 0;
+    w->scroll_pending = 0;
     w->ping = 0;
     w->closing = 1;
     u32_wire(w, DESK_CLOSE, 0, 0, -1);

@@ -1577,6 +1577,7 @@ static int gfx_benchmark(struct desktop *d, unsigned index, uint64_t values[3])
  * and CPU-uploaded bytes. Every window with engine activity; otherwise at
  * most once a minute while frames are drawn (a seconds clock alone would
  * add a record every 2 s), silent when idle. */
+extern int desk_accel_record_line(struct desktop *, char *, size_t) __attribute__((weak));   /* fx-deskaccel */
 static int accel_record_line(const struct desktop *d, char *line, size_t size, uint64_t now, uint64_t *quiet_ns)
 {
     const struct desk_frame_stats *s=&d->sample;
@@ -4659,6 +4660,9 @@ int main(int argc, char **argv)
             /* fx-t23desk: one record per finished drag or menu session. */
             char line[400]; int n=desk_interaction_line(d,line,sizeof(line));
             if (n) (void)write(STDERR_FILENO,line,(size_t)n);
+            /* fx-deskaccel: what the drag cost the 2D backend (accel_backend.c). */
+            if (n && desk_accel_record_line && (n=desk_accel_record_line(d,line,sizeof(line)))>0)
+                (void)write(STDERR_FILENO,line,(size_t)n);
         }
         /* The controller hashes the framebuffer during this report: send it
          * only after the checkpoint frame has been presented completely. */

@@ -134,7 +134,7 @@ static void fake_index_write(void *ctx,bool cr,uint8_t index,uint8_t value)
 static uint64_t fake_now(void *ctx)
 { (void)ctx; if (!model.frozen) model.now+=10; return model.now; }
 static void fake_drain(void *ctx) { (void)ctx; model.drains++; }
-static const struct sis_io fake_io={0,fake_read,fake_write,fake_index_read,fake_index_write,fake_now,fake_drain};
+static const struct sis_io fake_io={0,fake_read,fake_write,fake_index_read,fake_index_write,fake_now,fake_drain,0};
 static int pause_wait(void *ctx)
 { (void)ctx; CHECK(presenter==1); yields++; return 0; }
 static int cancel_wait(void *ctx) { (void)ctx; return -EINTR; }
@@ -464,13 +464,37 @@ static void charged_loss(void)
     CHECK(!runtime_stop(&engine)); presenter=0;
     puts("PASS SiS charged loss: access leases kept, idle stop, cursor off, production reactivation; busy stop guarded");
 }
+/* fx-deskaccel: SISWaitRetraceCRT1 (xf86-video-sis 0.12.0) as accel_ops.wait_vblank. */
+static unsigned status_reads, status_flip;
+static uint8_t fake_status(void *ctx)
+{ (void)ctx; status_reads++; return status_flip && status_reads>=status_flip && status_reads<status_flip*2 ? 0 : 0x08; }
+static void vblank(void)
+{
+    setup(SIS_315,32);
+    const struct accel_ops *a=activate();
+    CHECK(a->wait_vblank==sis_wait_vblank);
+    CHECK(a->wait_vblank(&engine)==-EOPNOTSUPP);        /* transport without SISINPSTAT */
+    engine.io.input_status=fake_status;
+    model.cr[0x17]=0;                                   /* CRTC stopped: nothing to wait for */
+    status_reads=0; CHECK(!a->wait_vblank(&engine) && !status_reads);
+    model.cr[0x17]=0x80; model.seq[0x1f]=0x40;          /* display powered down */
+    CHECK(!a->wait_vblank(&engine) && !status_reads);
+    model.seq[0x1f]=0; status_flip=3; status_reads=0;   /* in retrace for 2 reads, out for 3, then retrace */
+    unsigned writes=model.count, fires=model.fires;
+    CHECK(!a->wait_vblank(&engine) && status_reads==6 && model.count==writes && model.fires==fires);
+    status_flip=0; status_reads=0; model.frozen=true;   /* always in retrace: upstream watchdog */
+    CHECK(!a->wait_vblank(&engine) && status_reads==65536+1 && engine.active && !engine.quarantined);
+    model.frozen=false; status_reads=0;                 /* the clock bound ends it first */
+    CHECK(!a->wait_vblank(&engine) && status_reads<65535);
+    engine.io.input_status=0;
+}
 int main(void)
 {
     CHECK(sis300_driver.render3d->status==R3D_UNQUALIFIED && sis300_driver.render3d->backend);
     CHECK(sis315_driver.render3d->status==R3D_SOFTWARE_ONLY && !sis315_driver.render3d->backend);
     for (unsigned gen=0;gen<2;gen++) for (unsigned bpp=16;bpp<=32;bpp+=16) { commands(gen,bpp); cursors(gen,bpp); }
     for (unsigned gen=0;gen<2;gen++) lifecycle_and_identity(gen);
-    failures_and_probe(); charged_loss();
+    failures_and_probe(); charged_loss(); vblank();
     printf("SiS 300 / 315 / 330: %u checks, %u failures (register sequences, pixels, ownership, markers, cursor, quarantine)\n",checks,failures);
     return failures ? 1 : 0;
 }

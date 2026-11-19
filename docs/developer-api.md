@@ -6861,6 +6861,34 @@ target reserved[0] must equal this value; other reserved words stay zero.
 
 ```c
 #define CIUKI_ACCEL_CACHE_EPOCH 14u
+```
+
+fx-deskaccel: wait for the start of the next vertical blank as the
+display's DDX does (xf86-video-savage savage_regs.h VerticalRetraceWait),
+so a following engine copy starts at the top of the refresh. Returns the
+microseconds waited (>= 0); -EOPNOTSUPP when the driver has no such wait.
+No rectangle or colour; generation as for every DISPLAY_ACCEL request.
+
+```c
+#define CIUKI_ACCEL_VBLANK 15u
+```
+
+fx-deskaccel round 3: page flip. rect.dst_y is the first row of the page
+the display shows next: 0 (the visible frame) or a page wholly inside the
+engine-only rows (CIUKI_ACCEL_OFFSCREEN), aligned as the driver requires
+(Savage: 32 rows); rect.dst_x 0, rect.width and rect.height the screen's;
+background the cache epoch for an engine-only page. The driver finishes
+the engine's queued work, programs the display start address as its DDX's
+AdjustFrame does (xf86-video-savage 2.3.9 SavageDoAdjustFrame) and waits
+for the start of the next vertical retrace (the DGA flip order of
+xf86-video-i810 1.7.4 I810_SetViewport): on return the page is shown and
+the previous one is no longer scanned. Returns the microseconds waited;
+-EOPNOTSUPP without a flip-capable driver; -EINVAL for another row. The
+kernel shows row 0 again when the desktop's grant closes, a 3D client
+takes the engine or the off-screen rows, and on an engine fault or stop.
+
+```c
+#define CIUKI_ACCEL_FLIP 16u
 #define CIUKI_BATCH_VERSION 1u
 #define CIUKI_BATCH_MAGIC 826426435u
 #define CIUKI_BATCH_MAX_BYTES 1048576u
@@ -10545,8 +10573,27 @@ DOS_RUN, pid or -errno), then TASK_RESULT(serial, DOS_PIPE_EXIT, status)
 when that DOS Box ends (the INT 21h/4Dh word, or -errno).
 
 ```c
-DESK_DOS_RUN = 112
+DESK_DOS_RUN = 112,
+```
+
+fx-deskaccel round 2 SCROLL (client to desktop, v2 and v3, no fds, no
+reply; DESK_SCROLL_BYTES after the header): the ScrollWindowEx/ScrollDC
+hint, X11 CopyArea within one window. i32 x, y, w, h: a rectangle of
+the sender's surface whose pixels now hold what the surface had at
+(x - dx, y - dy); i32 dx, dy. The rectangle and its source lie inside
+the surface, w and h are at least 1, |dx| and |dy| at most
+DESK_SCROLL_MAX, (dx, dy) is not (0, 0); the desktop drops a client
+that sends anything else. It is the damage of that rectangle (send no
+DAMAGE for it) and tells the desktop to move the pixels it already
+shows: rows the desktop proves equal to the surface are a screen-to-
+screen copy, others are composed, so a stale or wrong hint costs time,
+never pixels. Exposed parts outside the rectangle come with DAMAGE.
+
+```c
+DESK_SCROLL = 118
 };
+#define DESK_SCROLL_BYTES 24u
+#define DESK_SCROLL_MAX 32767
 #define DESK_DOS_RUN_STDIO 1u
 ```
 
@@ -10931,6 +10978,12 @@ fx-owned-dialogs: v2 header byte 3, the owned window (0 the main window)
 
 ```c
 uint32_t access_event[7];
+    int32_t scroll_dx, scroll_dy;
+```
+
+fx-deskaccel SCROLL: x, y, width, height carry its rectangle
+
+```c
 };
 int desk_utf8_valid(const uint8_t *, unsigned);
 ```
@@ -12976,6 +13029,20 @@ enum {
 
 struct du_ui;
 struct du_rect { int x, y, w, h; };
+```
+
+fx-deskaccel round 3: one du_scroll since the last present: `dest` now
+holds what was at dest - (dx, dy). The window glue replays it on the
+shared surface and sends it as DESK_SCROLL (the ScrollWindowEx hint), so
+the desktop moves the pixels with a screen-to-screen copy.
+
+```c
+#define DU_SCROLLS 4
+struct du_scroll_note {
+    struct du_rect dest;
+    int dx;
+    int dy;
+};
 struct du_canvas { uint32_t *pixels; int width, height; struct du_rect clip; };
 ```
 
@@ -14112,6 +14179,16 @@ struct du_dialog_level *dialog_stack[DU_DIALOG_DEPTH];
     unsigned dialog_depth, dialog_calling;
     int dialog_nest, popup_windows, popup_dirty;
     struct du_popup_place popup_placed[DU_POPUPS];
+```
+
+fx-deskaccel round 3: du_scroll's translations for the window glue
+(oldest first); scroll_note_lost: more than DU_SCROLLS, or a scroll
+the glue cannot replay; the present then sends plain damage.
+
+```c
+struct du_scroll_note scroll_notes[DU_SCROLLS];
+    unsigned scroll_note_count;
+    int scroll_note_lost;
 };
 static inline void du_wake(struct du_ui *u)
 { if (u && u->wake) u->wake(u->wake_ctx); }
@@ -14197,6 +14274,8 @@ void du_invalidate_widget(struct du_ui *, int id);
 
 Retain unchanged pixels; repaint only exposed strips. Pending paint or
 overlays cause a bounded repaint instead of copying stale pixels.
+fx-deskaccel round 3: the translation is kept (scroll_notes) for the
+window glue's DESK_SCROLL.
 
 ```c
 void du_scroll(struct du_ui *, struct du_rect, int dx, int dy);

@@ -788,7 +788,24 @@ int main(void)
         CHECK(!acceleration->cursor_set(acceleration->ctx,&cursor));
         CHECK(!acceleration->cursor_show(acceleration->ctx,true));CHECK(m.cr[0x45]&1);
         CHECK(!acceleration->cursor_show(acceleration->ctx,false));
-        CHECK(!acceleration->stop(acceleration->ctx));finish();
+        /* fx-deskaccel round 3: accel_ops.flip is the DDX's AdjustFrame
+         * (MM81C0/MM81C4); rows outside the engine-only rows or not a
+         * multiple of 32 are refused; a stop shows row 0 again. */
+        CHECK(acceleration->flip!=NULL);
+        struct savage2d *se=acceleration->ctx;
+        uint32_t page=(device.height+31u)&~31u, pitch=savage_ddx_pitch(se->ddx);
+        uint32_t rows=se->rows,first=se->offscreen_first; bool ok=se->offscreen_ok;
+        se->rows=device.height; se->offscreen_ok=false;
+        CHECK(acceleration->flip(acceleration->ctx,page,false)==-EINVAL);   /* no engine-only rows */
+        se->rows=page+device.height+64; se->offscreen_first=device.height; se->offscreen_ok=true;
+        CHECK(acceleration->flip(acceleration->ctx,page+8,false)==-EINVAL);  /* upstream would round it */
+        CHECK(acceleration->flip(acceleration->ctx,page+96,false)==-EINVAL); /* past the rows */
+        CHECK(!acceleration->flip(acceleration->ctx,page,false) && se->scanout_row==page);
+        CHECK((m.reg[0x81c4/4]&0x7ffffff8u)==page*pitch || (m.reg[0x81c0/4]&0x7ffffff8u)==page*pitch);
+        se->rows=rows; se->offscreen_first=first; se->offscreen_ok=ok;
+        CHECK(!acceleration->stop(acceleration->ctx) && !se->scanout_row);
+        CHECK(!(m.reg[0x81c4/4]&0x7ffffff8u) || !(m.reg[0x81c0/4]&0x7ffffff8u));
+        finish();
     }
     boot_fixture_accel(false);g_boot.display.tag=CBI_DISPLAY_TAG;
     fbdev_accel_schedule(&settings_vfs);run_accel_init();
@@ -801,6 +818,35 @@ int main(void)
     CHECK(binding_resources[5].start==device.phys+0x7e0000 && binding_resources[5].state==RS_ACTIVE);
     CHECK(m.reg[0x48c14/4]==((0x7e0000u>>11)|(2u<<29)) && (m.reg[BCI_CONTROL/4]&0xcu)==0xcu);
     CHECK(log_matches("savage cob offset=007e0000 entries=32768 index=2 installed=2097152 firmware=8388608")==1);
+    {
+        /* fx-deskaccel round 3: CIUKI_ACCEL_FLIP through fbdev: row 0, or a
+         * 32-row aligned page wholly in the engine-only rows of the current
+         * epoch; the grant's close shows row 0 again (fbdev_scanout_home). */
+        struct ciuki_accel_request q=request(CIUKI_ACCEL_FLIP);
+        q.rect=(struct ciuki_rect){0,0,0,0,device.width,device.height};
+        CHECK(fbdev_accel_request(&q)>=0 && !engine.scanout_row);
+        uint32_t saved_rows=engine.rows,saved_first=engine.offscreen_first; bool saved_ok=engine.offscreen_ok;
+        int saved_write=engine.write_state;
+        if (!acceleration->offscreen(acceleration->ctx,NULL)) {
+            /* This fixture leases no engine-only rows: give the owner some. */
+            engine.offscreen_first=device.height; engine.rows=((device.height+31u)&~31u)+device.height+32u;
+            engine.offscreen_ok=true; if (engine.write_state<=0) engine.write_state=1;
+        }
+        uint32_t first=0,end=acceleration->offscreen(acceleration->ctx,&first),page=(first+31u)&~31u;
+        q.rect.dst_y=(int32_t)device.height+1; CHECK(fbdev_accel_request(&q)==-EINVAL);
+        q.rect.dst_y=0; q.rect.height=device.height-1; CHECK(fbdev_accel_request(&q)==-EINVAL);
+        q.rect.height=device.height;
+        if (end>=page+device.height) {
+            q.rect.dst_y=(int32_t)page; q.background=video_cache_epoch+1; CHECK(fbdev_accel_request(&q)==-EAGAIN);
+            q.background=video_cache_epoch; CHECK(fbdev_accel_request(&q)>=0 && engine.scanout_row==page && scanout_row==page);
+            fbdev_scanout_home(); CHECK(!engine.scanout_row && !scanout_row);
+            CHECK(fbdev_accel_request(&q)>=0 && engine.scanout_row==page);
+            CHECK(!fbdev_render3d_enter(device.generation)); CHECK(!engine.scanout_row && !scanout_row);
+            fbdev_render3d_leave();
+            printf("fx-deskaccel fbdev flip: page %u of rows %u-%u shown and homed PASS\n",page,first,end);
+        } else CHECK(!"no engine-only page");
+        engine.rows=saved_rows; engine.offscreen_first=saved_first; engine.offscreen_ok=saved_ok; engine.write_state=saved_write;
+    }
     CHECK(!acceleration->stop(acceleration->ctx));
     for(unsigned i=1;i<=5;i++)CHECK(binding_resources[i].state==RS_RELEASED);
     CHECK(!engine.active && !engine.ddx);finish();

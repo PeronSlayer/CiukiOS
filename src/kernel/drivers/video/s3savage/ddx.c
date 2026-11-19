@@ -165,6 +165,29 @@ static void port_hsync(ScrnInfoPtr s, unsigned count)
         if (i==65536) failed(d,-110);
     }
 }
+/* fx-deskaccel: the server side of EXA registration (xorg-server 1.7.7
+ * exa/exa.c exaDriverAlloc/exaDriverInit). The record lives in the port
+ * context; Init applies the server's own acceptance checks (version, base
+ * address, offscreen bounds, the mandatory Solid and Copy hooks) and marks
+ * the record live. No pixmap migration or offscreen manager runs here: the
+ * kernel offers the engine-only rows to the desktop (CIUKI_ACCEL_OFFSCREEN),
+ * whose EXA manager (apps/desktop/accel_backend.c) places its caches. */
+static ExaDriverPtr exaDriverAlloc(void)
+{
+    if (!gpScrn) return NULL;
+    struct savage_ddx *d=PORT(SAVPTR(gpScrn));
+    memset(&d->exa,0,sizeof(d->exa)); d->exa_ready=false;
+    return &d->exa;
+}
+static Bool exaDriverInit(ScreenPtr screen, ExaDriverPtr info)
+{
+    struct savage_ddx *d=PORT(SAVPTR(xf86ScreenToScrn(screen)));
+    if (!info || info!=&d->exa || info->exa_major!=2 || info->exa_minor>5 || !info->memoryBase ||
+        info->offScreenBase>info->memorySize || !info->PrepareSolid || !info->Solid || !info->DoneSolid ||
+        !info->PrepareCopy || !info->Copy || !info->DoneCopy || !info->WaitMarker) return FALSE;
+    d->exa_ready=true;
+    return TRUE;
+}
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
 #pragma GCC diagnostic ignored "-Wunused-parameter"
@@ -540,8 +563,73 @@ static bool rectangle(const struct savage_ddx *d,int x,int y,int w,int h)
 int savage_ddx_sync(struct savage_ddx *d)
 {
     int e=active(d);if (e) return e;
-    SavageAccelSync(&d->screen);
+    if (d->exa_ready) d->exa.WaitMarker(&d->xscreen,0);   /* SavageEXASync */
+    else SavageAccelSync(&d->screen);
     return operation_done(d);
+}
+/* fx-deskaccel: SavageInitAccel's EXA branch, after the engine is attached:
+ * EXAendfb as upstream computes it is the end of the memory EXA may use
+ * (here the owner's usable framebuffer end); SavageEXAInit then fills and
+ * registers the hook record. A record the server checks refuse leaves the
+ * XAA entry points in use, as before. */
+static PixmapRec screen_pixmap(struct savage_ddx *d)
+{ return (PixmapRec){{&d->xscreen,(unsigned)d->screen.bitsPerPixel},0,(unsigned)d->sav.lDelta}; }
+int savage_ddx_exa_init(struct savage_ddx *d, uint32_t endfb)
+{
+    int e=active(d);if (e) return e;
+    if (d->sav.NoAccel || !endfb) return -95;
+    d->sav.useEXA=TRUE; d->sav.EXAendfb=endfb;
+    if (!SavageEXAInit(&d->xscreen)) { d->exa_ready=false; d->sav.useEXA=FALSE; return d->error ? d->error : -95; }
+    return operation_done(d);
+}
+bool savage_ddx_exa(const struct savage_ddx *d, struct savage_ddx_exa_info *out)
+{
+    if (!d || !d->exa_ready) return false;
+    if (out) *out=(struct savage_ddx_exa_info){.offscreen_base=(uint32_t)d->exa.offScreenBase,
+        .memory_size=(uint32_t)d->exa.memorySize,.flags=(unsigned)d->exa.flags,
+        .pitch_align=(unsigned)d->exa.pixmapPitchAlign,.offset_align=(unsigned)d->exa.pixmapOffsetAlign,
+        .max_x=(unsigned)d->exa.maxX,.max_y=(unsigned)d->exa.maxY,
+        .download=d->exa.DownloadFromScreen!=NULL,.upload=d->exa.UploadToScreen!=NULL};
+    return true;
+}
+/* fx-deskaccel: the DDX's vertical-blank wait (savage_regs.h
+ * VerticalRetraceWait, as SavageSetGBD and the streams code use it): when
+ * CR17 bit 7 shows the CRTC running, wait out a retrace in progress, then
+ * for the next one to begin, each loop bounded by upstream's 0x10000 reads. */
+int savage_ddx_wait_vblank(struct savage_ddx *d)
+{
+    int e=active(d);if (e) return e;
+    SavagePtr psav=&d->sav;
+    VerticalRetraceWait();
+    return operation_done(d);
+}
+/* fx-deskaccel round 3: page flip. Upstream's display start is
+ * SavageAdjustFrame/SavageDoAdjustFrame (savage_driver.c: primary stream
+ * frame buffer address MM81C0/MM81C4 per chip family, tiled modes rounded
+ * down to a tile row of 16, Savage2000 32), the same entry the DGA viewport
+ * flip uses (savage_dga.c Savage_SetViewport, DGA_FLIP_RETRACE). Upstream's
+ * Savage_SetViewport does not wait; the retrace order is the one of
+ * xf86-video-i810 1.7.4 i810_dga.c I810_SetViewport (AdjustFrame, then
+ * out of and into retrace), with the Savage's own VerticalRetraceWait. A
+ * row that is not a multiple of 32 would be rounded by upstream and show
+ * other rows: refused. The engine is idle first (SavageEXASync or
+ * SavageAccelSync), so the page shown is the one drawn. */
+int savage_ddx_flip(struct savage_ddx *d, uint32_t row, bool wait)
+{
+    int e=active(d);if (e) return e;
+    if ((row&31u) || row>(uint32_t)INT32_MAX) return -22;
+    if (d->exa_ready) d->exa.WaitMarker(&d->xscreen,0);
+    else SavageAccelSync(&d->screen);
+    if (d->error) return operation_done(d);
+    SavageAdjustFrame(ADJUST_FRAME_ARGS(&d->screen,0,(int)row));
+    if (wait) { SavagePtr psav=&d->sav; VerticalRetraceWait(); }
+    return operation_done(d);
+}
+void savage_ddx_scanout_home(struct savage_ddx *d)
+{
+    if (!d || !d->mapped) return;
+    gpScrn=&d->screen;
+    SavageAdjustFrame(ADJUST_FRAME_ARGS(&d->screen,0,0));
 }
 int savage_ddx_reset(struct savage_ddx *d)
 {
@@ -556,6 +644,18 @@ int savage_ddx_fill(struct savage_ddx *d,int x,int y,int w,int h,uint32_t color,
     int e=drawing(d);if (e) return e;
     if (!rectangle(d,x,y,w,h)) return -22;
     if (!w || !h) return 0;
+    if (d->exa_ready) {
+        /* fx-deskaccel: EXA PrepareSolid/Solid/DoneSolid. Savage's PrepareSolid
+         * declines 32 bpp ("HW seems to ignore alpha"); the X server then
+         * fills without the engine, the port with the same driver's XAA fill. */
+        PixmapRec pixmap=screen_pixmap(d);
+        if (d->exa.PrepareSolid(&pixmap,invert ? GXinvert : GXcopy,d->xaa.FullPlanemask,color)) {
+            d->exa.Solid(&pixmap,x,y,x+w,y+h);
+            d->exa.DoneSolid(&pixmap);
+            return operation_done(d);
+        }
+        if (d->error) return operation_done(d);
+    }
     SavageSetupForSolidFill(&d->screen,(int)color,invert ? GXinvert : GXcopy,d->xaa.FullPlanemask);
     SavageSubsequentSolidFillRect(&d->screen,x,y,w,h);
     return operation_done(d);
@@ -566,9 +666,14 @@ int savage_ddx_copy(struct savage_ddx *d,int sx,int sy,int dx,int dy,int w,int h
     if (!rectangle(d,sx,sy,w,h) || !rectangle(d,dx,dy,w,h)) return -22;
     if (!w || !h) return 0;
     if (key==-1) {
-        PixmapRec pixmap={{&d->xscreen,(unsigned)d->screen.bitsPerPixel},0,(unsigned)d->sav.lDelta};
-        if (!SavagePrepareCopy(&pixmap,&pixmap,dx>sx ? -1 : 1,dy>sy ? -1 : 1,GXcopy,d->xaa.FullPlanemask)) failed(d,-95);
-        SavageCopy(&pixmap,sx,sy,dx,dy,w,h);
+        PixmapRec pixmap=screen_pixmap(d);
+        /* EXA's exaCopyNtoN: directions from the overlap, then Prepare/Copy/
+         * Done through the registered record (fx-deskaccel), or the same
+         * upstream routines directly before registration. */
+        Bool (*prepare)(PixmapPtr,PixmapPtr,int,int,int,Pixel)=d->exa_ready ? d->exa.PrepareCopy : SavagePrepareCopy;
+        if (!prepare(&pixmap,&pixmap,dx>sx ? -1 : 1,dy>sy ? -1 : 1,GXcopy,d->xaa.FullPlanemask)) failed(d,-95);
+        else if (d->exa_ready) { d->exa.Copy(&pixmap,sx,sy,dx,dy,w,h); d->exa.DoneCopy(&pixmap); }
+        else SavageCopy(&pixmap,sx,sy,dx,dy,w,h);
     } else {
         SavageSetupForScreenToScreenCopy(&d->screen,dx>sx ? -1 : 1,dy>sy ? -1 : 1,
                                          GXcopy,d->xaa.FullPlanemask,key);
@@ -613,12 +718,14 @@ int savage_ddx_upload(struct savage_ddx *d,int x,int y,int w,int h,
     if (!w || !h) return 0;
     unsigned row=(unsigned)w*(unsigned)d->screen.bitsPerPixel/8;
     if (!source || pitch<row || (uint64_t)(h-1)*pitch+row>bytes) return -22;
-    PixmapRec pixmap={{&d->xscreen,(unsigned)d->screen.bitsPerPixel},0,(unsigned)d->sav.lDelta};
+    PixmapRec pixmap=screen_pixmap(d);
+    Bool (*upload)(PixmapPtr,int,int,int,int,char *,int)=d->exa_ready && d->exa.UploadToScreen ?
+        d->exa.UploadToScreen : SavageUploadToScreen;
     /* EXA uploads read whole DWORDs. Keep their padding in private storage. */
     for (int line=0;line<h && !d->error;line++) {
         memset(d->upload_row,0,(row+3)&~3u);
         memcpy(d->upload_row,(const uint8_t *)source+(size_t)line*pitch,row);
-        if (!SavageUploadToScreen(&pixmap,x,y+line,w,1,(void *)d->upload_row,(int)((row+3)&~3u))) failed(d,-5);
+        if (!upload(&pixmap,x,y+line,w,1,(void *)d->upload_row,(int)((row+3)&~3u))) failed(d,-5);
     }
     return operation_done(d);
 }

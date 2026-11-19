@@ -3999,6 +3999,26 @@ enum { CIUKI_ACCEL_QUERY, CIUKI_ACCEL_COPY, CIUKI_ACCEL_FILL,
 /* Revocable offscreen cache epoch. Offscreen COPY/WRITE background and VIDEO
  * target reserved[0] must equal this value; other reserved words stay zero. */
 #define CIUKI_ACCEL_CACHE_EPOCH 14u
+/* fx-deskaccel: wait for the start of the next vertical blank as the
+ * display's DDX does (xf86-video-savage savage_regs.h VerticalRetraceWait),
+ * so a following engine copy starts at the top of the refresh. Returns the
+ * microseconds waited (>= 0); -EOPNOTSUPP when the driver has no such wait.
+ * No rectangle or colour; generation as for every DISPLAY_ACCEL request. */
+#define CIUKI_ACCEL_VBLANK 15u
+/* fx-deskaccel round 3: page flip. rect.dst_y is the first row of the page
+ * the display shows next: 0 (the visible frame) or a page wholly inside the
+ * engine-only rows (CIUKI_ACCEL_OFFSCREEN), aligned as the driver requires
+ * (Savage: 32 rows); rect.dst_x 0, rect.width and rect.height the screen's;
+ * background the cache epoch for an engine-only page. The driver finishes
+ * the engine's queued work, programs the display start address as its DDX's
+ * AdjustFrame does (xf86-video-savage 2.3.9 SavageDoAdjustFrame) and waits
+ * for the start of the next vertical retrace (the DGA flip order of
+ * xf86-video-i810 1.7.4 I810_SetViewport): on return the page is shown and
+ * the previous one is no longer scanned. Returns the microseconds waited;
+ * -EOPNOTSUPP without a flip-capable driver; -EINVAL for another row. The
+ * kernel shows row 0 again when the desktop's grant closes, a 3D client
+ * takes the engine or the off-screen rows, and on an engine fault or stop. */
+#define CIUKI_ACCEL_FLIP 16u
 #define CIUKI_BATCH_VERSION 1u
 #define CIUKI_BATCH_MAGIC 826426435u
 #define CIUKI_BATCH_MAX_BYTES 1048576u

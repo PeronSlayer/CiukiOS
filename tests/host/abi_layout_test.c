@@ -908,6 +908,13 @@ _Static_assert(W32_SVC_LISTEN == 10u, "fx-acceptwake W32 listening descriptor");
 _Static_assert(W32_SVC_RECONNECT == 11u, "authenticated desktop reconnect");
 _Static_assert(DESK_V3_SESSION_MINOR == 1u, "v3 session minor");
 _Static_assert(DESK_V3_SHELL_READY == 112u, "native shell-ready event");
+/* fx-deskaccel round 2: DESK_SCROLL, the ScrollWindowEx/ScrollDC hint. */
+_Static_assert(DESK_SCROLL == 118u, "fx-deskaccel scroll hint opcode, next after DESK_V3_TRACK_OUTLINE 117");
+_Static_assert((unsigned)DESK_SCROLL > (unsigned)DESK_V3_TRACK_OUTLINE, "scroll hint in the shared v2/v3 opcode space");
+_Static_assert(DESK_SCROLL_BYTES == 24u, "scroll hint payload: i32 x, y, w, h, dx, dy");
+_Static_assert(DESK_SCROLL_MAX == 32767, "scroll hint translation bound");
+_Static_assert(sizeof(((struct desk_packet *)0)->scroll_dx) == 4 && sizeof(((struct desk_packet *)0)->scroll_dy) == 4, "decoded scroll translation");
+_Static_assert(__builtin_offsetof(struct desk_packet, scroll_dy) == __builtin_offsetof(struct desk_packet, scroll_dx) + 4, "decoded scroll translation order");
 _Static_assert(DESK_CLOSE_USER == 0u && DESK_CLOSE_RESTART == 1u &&
     DESK_CLOSE_SHUTDOWN == 2u && DESK_CLOSE_LOGOFF == 3u && DESK_CLOSE_DOSMODE == 4u, "close reasons");
 /* sec-k06: additive token kind; transport reuses the existing object record. */
@@ -1114,8 +1121,16 @@ _Static_assert(__builtin_offsetof(struct du_ui,cascade)==270712,"fx-bc-fm1 du_ui
 _Static_assert(sizeof(struct du_cascade)==16 && __builtin_offsetof(struct du_cascade,items)==0 && __builtin_offsetof(struct du_cascade,count)==4 &&
                __builtin_offsetof(struct du_cascade,parent)==8 && __builtin_offsetof(struct du_cascade,item)==12,"fx-bc-fm1 du_cascade layout");
 _Static_assert(__builtin_offsetof(struct du_ui,cascades)==270968,"fx-bc-fm1 du_ui.cascades offset");
-_Static_assert(sizeof(struct du_ui)==271292,"fx-bc-fm1 du_ui size (fx-owned-dialogs: owned dialog window state; round 2: dialog stack, pop-ups)");
+_Static_assert(sizeof(struct du_ui)==271396,"fx-bc-fm1 du_ui size (fx-owned-dialogs: owned dialog window state; round 2: dialog stack, pop-ups; fx-deskaccel round 3: scroll notes)");
+/* fx-deskaccel round 3: du_scroll's translations, appended last. */
+_Static_assert(__builtin_offsetof(struct du_ui,scroll_notes)==271292,"fx-deskaccel du_ui.scroll_notes offset");
+_Static_assert(__builtin_offsetof(struct du_ui,scroll_note_count)==271388,"fx-deskaccel du_ui.scroll_note_count offset");
+_Static_assert(__builtin_offsetof(struct du_ui,scroll_note_lost)==271392,"fx-deskaccel du_ui.scroll_note_lost offset");
 #endif
+_Static_assert(DU_SCROLLS==4,"fx-deskaccel round 3 scroll notes per present");
+_Static_assert(sizeof(struct du_scroll_note)==24 && __builtin_offsetof(struct du_scroll_note,dest)==0 &&
+               __builtin_offsetof(struct du_scroll_note,dx)==16 && __builtin_offsetof(struct du_scroll_note,dy)==20,"fx-deskaccel du_scroll_note layout");
+_Static_assert(sizeof(((struct du_ui *)0)->scroll_notes)==DU_SCROLLS*sizeof(struct du_scroll_note),"fx-deskaccel scroll note array extent");
 _Static_assert(DU_ITEM_SUBMENU==32u && !(DU_ITEM_SUBMENU&(DU_ITEM_DISABLED|DU_ITEM_CHECKED|DU_ITEM_RADIO|DU_ITEM_SEPARATOR|DU_ITEM_DEFAULT)),"fx-bc-fm1 cascade flag distinct");
 _Static_assert(DU_SUBMENU_DEPTH==16 && DU_SUBMENU_PROBE==~0u,"fx-bc-fm1 round 2 cascade depth and probe level");
 #include "../../apps/libdeskui/textarea.h"
@@ -1130,7 +1145,7 @@ _Static_assert(__builtin_types_compatible_p(__typeof__(((struct du_ui *)0)->text
 _Static_assert(__builtin_offsetof(struct du_ui,text_caret)==__builtin_offsetof(struct du_ui,undo)+sizeof(((struct du_ui *)0)->undo),"canvas caret callback appended offset");
 _Static_assert(sizeof(((struct du_ui *)0)->text_caret)==sizeof(void *),"canvas caret callback extent");
 #if defined(__i386__)
-_Static_assert(sizeof(struct du_ui)==271292,"UI with canvas caret callback size (fx-bc-fm1 cascade stack appended after key_wait; fx-owned-dialogs owned dialog state)");
+_Static_assert(sizeof(struct du_ui)==271396,"UI with canvas caret callback size (fx-bc-fm1 cascade stack appended after key_wait; fx-owned-dialogs owned dialog state; fx-deskaccel scroll notes)");
 _Static_assert(_Alignof(struct du_ui)==4,"UI with canvas caret callback alignment");
 _Static_assert(__builtin_offsetof(struct du_ui,text_caret)==270696,"canvas caret callback target offset");
 _Static_assert(sizeof(struct du_ta_font)==24,"text font adapter size");
@@ -3022,6 +3037,8 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_ACCEL_BATCH", CIUKI_ACCEL_BATCH, 10u},
     {"constant.CIUKI_ACCEL_FENCE", CIUKI_ACCEL_FENCE, 11u},
     {"constant.CIUKI_ACCEL_CACHE_EPOCH", CIUKI_ACCEL_CACHE_EPOCH, 14u},
+    {"constant.CIUKI_ACCEL_VBLANK", CIUKI_ACCEL_VBLANK, 15u},
+    {"constant.CIUKI_ACCEL_FLIP", CIUKI_ACCEL_FLIP, 16u},   /* fx-deskaccel round 3: page flip */
     {"constant.CIUKI_ACCEL_QUERY_COMMANDS", CIUKI_ACCEL_QUERY_COMMANDS, 12u},
     {"constant.CIUKI_BATCH_VERSION", CIUKI_BATCH_VERSION, 1u},
     {"constant.CIUKI_BATCH_MAGIC", CIUKI_BATCH_MAGIC, 826426435u},

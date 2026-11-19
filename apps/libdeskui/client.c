@@ -278,12 +278,44 @@ static void add_damage(struct du_window *w, struct du_rect r)
     w->damage = (struct du_rect){x, y, right - x, bottom - y};
 }
 
+/* fx-deskaccel round 3: the du_scroll calls since the last present, as
+ * DESK_SCROLL (apps/desktop/protocol.h), the ScrollWindowEx hint (Windows 98:
+ * a screen-to-screen BitBlt in the display driver). Each is replayed on the
+ * shared surface first, exactly as du_scroll moved the back buffer, so the
+ * moved rows compare equal below and are not damaged; then queued, before
+ * this present's DAMAGE. The desktop proves every row it copies against the
+ * surface; a refused queue leaves the moved rows as damage. Scaled (DPI)
+ * surfaces and replacements present whole and send none. */
+static void present_scrolls(struct du_window *w, int width, int height)
+{
+    struct du_ui *u = w->ui;
+    unsigned count = u->scroll_note_lost ? 0 : u->scroll_note_count;
+    u->scroll_note_count = 0; u->scroll_note_lost = 0;
+    if (w->replacement || (w->dpi && w->dpi != 96) || u->canvas.width != width || u->canvas.height != height) return;
+    for (unsigned i = 0; i < count; i++) {
+        struct du_scroll_note n = u->scroll_notes[i];
+        struct du_rect d = n.dest;
+        if (d.w <= 0 || d.h <= 0 || d.x < 0 || d.y < 0 || d.x + d.w > width || d.y + d.h > height ||
+            d.x - n.dx < 0 || d.y - n.dy < 0 || d.x - n.dx + d.w > width || d.y - n.dy + d.h > height) continue;
+        for (int k = 0; k < d.h; k++) {
+            int y = n.dy > 0 ? d.y + d.h - 1 - k : d.y + k;
+            memmove(w->pixels + (size_t)y * width + d.x, w->pixels + (size_t)(y - n.dy) * width + d.x - n.dx,
+                    (size_t)d.w * 4);
+        }
+        struct ciuki_message m; desk_message(&m, DESK_SCROLL, 4 + DESK_SCROLL_BYTES);
+        desk_put32(m.data + 4, (uint32_t)d.x); desk_put32(m.data + 8, (uint32_t)d.y);
+        desk_put32(m.data + 12, (uint32_t)d.w); desk_put32(m.data + 16, (uint32_t)d.h);
+        desk_put32(m.data + 20, (uint32_t)n.dx); desk_put32(m.data + 24, (uint32_t)n.dy);
+        if (queue(w, &m)) add_damage(w, d);
+    }
+}
 /* Copy only changed pixels from the back buffer and damage their bounds:
  * the compositor never sees a half-rendered frame and repaints little. */
 void du_window_present(struct du_window *w)
 {
     if (w->closed || w->swap_sent || w->present_pending) return;
     int width = (int)w->info.width, height = (int)w->info.height;
+    present_scrolls(w, width, height);
     if(w->dpi && w->dpi!=96) {
         int lw=w->ui->canvas.width, lh=w->ui->canvas.height;
         int x0=width,y0=height,x1=-1,y1=-1;
