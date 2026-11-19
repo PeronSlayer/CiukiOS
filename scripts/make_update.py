@@ -81,6 +81,8 @@ INCLUDE = ("/programs/", "/system/vmm.elf", "/system/fonts/", "/system/icons/", 
            "/system/hwids/", "/system/rescue/", "/system/cursors/", "/system/sounds/", "/system/win32/", "/system/netsurf/",
            "/system/wallpapers/", "/system/firmware/", "/windows/system/", "/windows/fonts/", "/windows/cdplayer.exe",
            "/windows/dialer.exe", "/system/services/", "/windows/command/", "/system/locale/", "/system/dos/bases/",
+           "/system/areatest/", "/system/win16/", "/windows/hh.exe", "/windows/winhlp32.exe", "/windows/wscript.exe",
+           "/windows/twain_32.dll", "/system/dos4gw.exe", "/system/licenses/",   # 2026-11-19: system payloads updates never refreshed (area self-test manifest missing on the trial machine)
            "/system/soundfonts/fluidr3_ciuki.sf2")
 UPDATE_ONLY = ("/system/dos/", "/system/web/", "/system/build.txt", "/system/sfc.lst")
 UPDATE_INCLUDE = INCLUDE + UPDATE_ONLY

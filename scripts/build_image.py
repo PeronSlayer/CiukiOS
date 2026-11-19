@@ -34,6 +34,8 @@ SFC_INCLUDE = ("/programs/", "/system/vmm.elf", "/system/fonts/", "/system/icons
                "/system/services/", "/windows/command/",   # img34: command tools; fx-ota M4: accounts, logon, logon-ui, registry follow the kernel ABI; in the identity
                "/system/locale/",   # fx-l10n: compiled message catalogs (docs/design/localization.md)
                "/system/dos/bases/",  # fx-dosrebase: immutable journal bases
+               "/system/areatest/", "/system/win16/", "/windows/hh.exe", "/windows/winhlp32.exe", "/windows/wscript.exe",
+               "/windows/twain_32.dll", "/system/dos4gw.exe", "/system/licenses/",   # 2026-11-19: system payloads updates never refreshed (area self-test manifest missing on the trial machine)
                "/system/soundfonts/fluidr3_ciuki.sf2")   # optional/user banks are outside the mandatory baseline
 IMAGE_BYTES = 512 * 1024 * 1024
 HEADER = struct.Struct("<4sHHIHH")
