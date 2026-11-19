@@ -16,7 +16,7 @@ FLAGS=['--target=i686-pc-windows-msvc','-march=pentiumpro','-std=c17','-O2',
        '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),'-I'+str(ROOT/'sdk/win16/rt')]
 USER={'GetClassInfoA','GetWindowLongA','SendMessageA','PostMessageA','CallWindowProcA',
       'DispatchMessageA','PeekMessageA','GetMessageA','PostThreadMessageA'}
-NTDLL={'w32_ciuki_call','w32_diag','memcpy','memmove','memset','memcmp'}
+NTDLL={'w32_ciuki_call','w32_diag','memcpy','memmove','memset','memcmp','SetUnhandledExceptionFilter'}
 
 def build(out=None):
     out=Path(out or ROOT/'build/apps/win16');out.mkdir(parents=True,exist_ok=True)

@@ -47,6 +47,17 @@ class Review1436(unittest.TestCase):
         subprocess.run([*self.flags,'-ffunction-sections','-fdata-sections',str(ROOT/'tests/host/win16/native_open_test.c'),
             str(ROOT/'sdk/win32/kernel32/paths.c'),str(ROOT/'sdk/win16/host/search.c'),'-Wl,--gc-sections','-o',str(OUT/'native-open')],check=True)
         subprocess.run(['nice','-n','19',str(OUT/'native-open')],check=True)
+    def test_trace_names_obey_the_kernel_demand_grammar(self):
+        """fx-wormsinst: every literal name the host passes to ops.trace/demand
+        must be a token of the kernel's demand grammar (sdk/win32/services/
+        ciuki.c: letters, digits, . _ - @ ? $ : #). The undefined-dynalink
+        trace used "(undefined dynalink)", which the grammar rejects: the
+        trial log showed only `demand op=overflow` and the import stayed
+        unnamed."""
+        import re
+        text=(ROOT/'sdk/win16/host/run.c').read_text()
+        for call in re.finditer(r'ops\.(?:trace|demand)\([^;]*?"([^"]*)"',text):
+            self.assertRegex(call[1],r'^[A-Za-z0-9._@?$:#-]*$',call[0])
     def test_host_stop_records(self):
         """fx-wormsw16: every stop of the PE host (main.c host_stop) writes
         the win16-stop record with its step and error, for every program;

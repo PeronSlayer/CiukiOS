@@ -352,7 +352,7 @@ def generate(spec, directory, index=0, media_name=None):
                 '--set_all_file_dates', DATE, '-uid', '0', '-gid', '0']
         if spec.get('joliet'):
             args += ['-J']
-        args += ['-o', str(image), str(source)]
+        args += ['-o', str(image), str(local or source)]
         command(args)
         extracted.mkdir()
         result = command(['xorriso', '-osirrox', 'on', '-indev', str(image), '-extract', '/', str(extracted)])

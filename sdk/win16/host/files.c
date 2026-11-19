@@ -21,6 +21,10 @@ static int32_t dos(struct w16_host *h,unsigned i,uint16_t ax,uint16_t bx,uint16_
     struct ciuki_w32_win16_args r={.eax=ax,.ebx=bx,.ecx=cx,.edx=dx,.ds=ds};
     uint32_t e=h->ops.dos(h->cookie,&h->tasks[i],&r);
     if(e || (r.eflags&1))return -1;
+    /* fx-wormsinst: a read or write never transfers more than was asked.
+     * A backend that reports a larger count (a failing device, a transport
+     * fault) is an error here, never a length the callers trust. */
+    if(((ax>>8)==0x3f || (ax>>8)==0x40) && (r.eax&65535)>cx)return -1;
     return (ax>>8)==0x42?(int32_t)((r.edx&65535)<<16|(r.eax&65535)):(int32_t)(r.eax&65535);
 }
 static int32_t seek(struct w16_host *h,unsigned i,uint16_t fd,int32_t off,unsigned origin) {
@@ -89,6 +93,7 @@ int32_t w16_host_openfile(struct w16_host *h,unsigned i,uint32_t name,uint32_t o
     if(!transfer(h,of,record,sizeof(record),1))return -1;
     uint16_t buffer;if(w16_global_alloc(&h->globals,0,4096,0,&buffer))return -1;
     uint32_t size;uint8_t *bytes=w16_global_pointer(&h->globals,buffer,&size);
+    if(!bytes || size<512){w16_global_free(&h->globals,buffer);return -1;}
     struct dos_probe probe={h,i,buffer,bytes,2};
     int32_t fd=-1;uint32_t error=2;found[0]=0;
     unsigned directory=0,base=0;for(unsigned n=0;path[n];n++)if(path[n]=='\\' || path[n]=='/' || path[n]==':'){directory=1;base=n+1;}
@@ -132,6 +137,7 @@ static int32_t init(struct w16_host *h,unsigned task,uint16_t fd) {
     uint16_t buffer;if(w16_global_alloc(&h->globals,0,8192,0,&buffer))return -5;
     uint32_t bytes;uint8_t *in=w16_global_pointer(&h->globals,buffer,&bytes);
     int32_t result=-1;
+    if(!in || bytes<8192){w16_global_free(&h->globals,buffer);return -5;}
     if(seek(h,task,fd,0,0)<0)goto done;
     int32_t n=dos(h,task,0x3f00,fd,14,0,buffer);
     if(n<0 || seek(h,task,fd,0,0)<0)goto done;
@@ -232,7 +238,9 @@ uint32_t w16_host_lz(struct w16_host *h,unsigned task,unsigned op,const uint32_t
         char path[128];unsigned n;for(n=0;n<128;n++) {if(!transfer(h,a[0]+n,path+n,1,0))return (uint32_t)-7;if(!path[n])break;}
         if(n==128)return (uint32_t)-7;
         uint16_t buffer;if(w16_global_alloc(&h->globals,0,4096,0,&buffer))return (uint32_t)-5;
-        uint32_t bytes;uint8_t *data=w16_global_pointer(&h->globals,buffer,&bytes);w16_copy(data,path,n+1);
+        uint32_t bytes;uint8_t *data=w16_global_pointer(&h->globals,buffer,&bytes);
+        if(!data || bytes<512){w16_global_free(&h->globals,buffer);return (uint32_t)-5;}
+        w16_copy(data,path,n+1);
         int32_t raw=dos(h,task,0x3d00,0,0,0,buffer),got=-1;
         if(raw>=0){got=dos(h,task,0x3f00,(uint16_t)raw,14,256,buffer);dos(h,task,0x3e00,(uint16_t)raw,0,0,0);}
         if(got==14 && is_szdd(data+256,14) && n && path[n-1]=='_' && data[265])path[n-1]=(char)data[265];
