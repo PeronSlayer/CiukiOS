@@ -47,7 +47,8 @@ unsigned ui_kernel_current(void);
 uint32_t ui_kernel_tid(void), ui_kernel_pid(void), ui_kernel_ticks(void);
 int32_t ui_kernel_call(void *, uint32_t);
 uint32_t ui_kernel_child_handle(uint32_t);
-void ui_kernel_close_handle(uint32_t), ui_kernel_child_wait(uint32_t, uint32_t);
+void ui_kernel_close_handle(uint32_t), ui_kernel_child_wait(uint32_t, uint32_t),
+    ui_kernel_child_alive(uint32_t);
 void ui_kernel_session_notify(uint32_t,uint32_t);
 void ui_kernel_fonts_changed(void);
 void ui_kernel_idle_begin(uint32_t);
@@ -3249,15 +3250,47 @@ static void child_becomes_idle(void) {
     ui_kernel_child_wait(0, 1);
   }
 }
+static DWORD child_exit_at;
+static void child_exits(void) {
+  if ((int32_t)(GetTickCount() - child_exit_at) >= 0) {
+    ui_kernel_schedule(0);
+    ui_kernel_child_alive(0);
+  }
+}
 static void test_input_idle(void) {
   extern uint32_t ui_kernel_child_feedback(uint32_t);
   HANDLE h = (HANDLE)(uintptr_t)ui_kernel_child_handle(1);
   DWORD start = GetTickCount();
-  /* GUI PE metadata is not a runtime queue. INFINITE must not enter the
-   * parent's sleep/pump loop until a child thread has created a queue. */
-  CHECK(WaitForInputIdle(h, 25) == W32_WAIT_FAILED && GetLastError() == 1471);
-  CHECK(GetTickCount() == start);
-  CHECK(WaitForInputIdle(h, W32_INFINITE) == W32_WAIT_FAILED && GetTickCount() == start);
+  /* fx-inst-acceptance (Windows 95/98 WinExec semantics): a GUI-subsystem
+   * child that has not created its message queue yet is not idle, so the
+   * caller waits; only the timeout, the child's idle point or its exit end
+   * the wait. (The previous rule answered ERROR_NOT_GUI_PROCESS at once.) */
+  CHECK(WaitForInputIdle(h, 0) == W32_WAIT_TIMEOUT);
+  CHECK(WaitForInputIdle(h, 25) == W32_WAIT_TIMEOUT && GetTickCount() - start == 25);
+  /* The child creates its queue and reaches its first GetMessage while the
+   * parent waits without a limit. */
+  start = GetTickCount();
+  child_idle_at = start + 40;
+  ui_kernel_schedule(child_becomes_idle);
+  CHECK(WaitForInputIdle(h, W32_INFINITE) == 0);
+  CHECK(GetTickCount() - start >= 40 && GetTickCount() - start < 100);
+  ui_kernel_schedule(0);
+  CHECK(WaitForInputIdle(h, 0) == 0); /* the latch is a process fact */
+  ui_kernel_close_handle(U32_PTR(h));
+  /* A child that exits before its first idle point ends the wait with a
+   * failure instead of the whole timeout; closing the handle does the same. */
+  h = (HANDLE)(uintptr_t)ui_kernel_child_handle(1);
+  ui_kernel_child_wait(0, 0);
+  start = GetTickCount();
+  ui_kernel_schedule(child_exits);
+  child_exit_at = start + 30;
+  CHECK(WaitForInputIdle(h, 5000) == W32_WAIT_FAILED && GetLastError() == 6);
+  CHECK(GetTickCount() - start >= 30 && GetTickCount() - start < 100);
+  ui_kernel_schedule(0);
+  ui_kernel_child_alive(1);
+  ui_kernel_close_handle(U32_PTR(h));
+  h = (HANDLE)(uintptr_t)ui_kernel_child_handle(1);
+  start = GetTickCount();
   ui_kernel_child_wait(0, 0); /* create a runtime queue without becoming idle */
   CHECK(WaitForInputIdle(h, 0) == W32_WAIT_TIMEOUT);
   CHECK(WaitForInputIdle(h, 25) == W32_WAIT_TIMEOUT && GetTickCount() - start == 25);
@@ -3295,7 +3328,7 @@ static void test_input_idle(void) {
   CHECK(GetTickCount() == start);
   ui_kernel_close_handle(U32_PTR(h));
   ui_kernel_child_wait(0, 0);
-  puts("TRACE fx-q3hang input idle: no-queue GUI fails immediately, busy timeout, pending input, first idle latch, invalid/console, USER lock released");
+  puts("TRACE fx-q3hang input idle: no-queue GUI child makes the caller wait (timeout, idle, exit), busy timeout, pending input, first idle latch, invalid/console, USER lock released");
 }
 extern BOOL W32API EnumDisplayMonitors(HDC, const RECT *,
                                       BOOL (W32API *)(HANDLE, HDC, RECT *, LPARAM), LPARAM);

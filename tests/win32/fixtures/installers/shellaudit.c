@@ -5,9 +5,27 @@
  * reference count, RunOnce and RunOnceEx entries and a WININIT.INI [rename]
  * section with 8.3 names. The host test (test_shellreboot.py) compares the
  * answers with the Windows 98 SE values and drives the processed restart.
+ *
+ * fx-inst-acceptance: the program is also in the image
+ * (C:\System\Win32\Fixtures\shellaudit.exe) for the QEMU cases
+ * acc-installer-restart and acc-installer-progman. It copies the authored
+ * child.exe (same folder) to the RunOnce/RunOnceEx targets ONCE.EXE and EX.EXE,
+ * so that the restart really runs them (each writes child.done beside itself),
+ * and with the command-line word "progman" it also holds the Program Manager
+ * DDEML conversation of an installer: CreateGroup, AddItem, the `Groups`
+ * request (Platform SDK "Command-String Interface"; KB Q138800).
  * No commercial bytes. SPDX-License-Identifier: MIT */
 #include <w32/kernel32.h>
+typedef unsigned int UINT;
 extern void W32API ExitProcess(DWORD);
+extern char *W32API GetCommandLineA(void);
+extern BOOL W32API CopyFileA(const char *, const char *, BOOL);
+extern UINT W32API DdeInitializeA(DWORD *, void *(W32API *)(UINT, UINT, void *, uintptr_t, uintptr_t, void *, uintptr_t, uintptr_t), DWORD, DWORD);
+extern uintptr_t W32API DdeCreateStringHandleA(DWORD, const char *, int);
+extern uintptr_t W32API DdeConnect(DWORD, uintptr_t, uintptr_t, void *);
+extern uintptr_t W32API DdeClientTransaction(void *, DWORD, uintptr_t, uintptr_t, UINT, UINT, DWORD, DWORD *);
+extern BOOL W32API DdeDisconnect(uintptr_t), DdeUninitialize(DWORD), DdeFreeStringHandle(DWORD, uintptr_t), DdeFreeDataHandle(uintptr_t);
+extern DWORD W32API DdeGetData(uintptr_t, void *, DWORD, DWORD);
 extern DWORD W32API GetTempPathA(DWORD, char *);
 extern DWORD W32API GetFileAttributesA(const char *);
 extern DWORD W32API GetDriveTypeA(const char *);
@@ -43,6 +61,36 @@ static DWORD key(const char *path) {
 }
 static void set_string(DWORD k, const char *name, const char *value) {
   RegSetValueExA(k, name, 0, 1, value, length(value) + 1);
+}
+static void *W32API dde_callback(UINT a, UINT b, void *c, uintptr_t d, uintptr_t e, void *f, uintptr_t g, uintptr_t h) {
+  (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g; (void)h; return 0;
+}
+static int contains(const char *text, const char *part) {
+  for (; *text; text++) { unsigned i = 0; while (part[i] && text[i] == part[i]) i++; if (!part[i]) return 1; }
+  return 0;
+}
+/* An installer's Program Manager conversation over DDEML (XTYP_EXECUTE 0x4050, XTYP_REQUEST 0x20b0, DDE_FACK 0x8000). */
+static void progman(void) {
+  DWORD id = 0, status = 0; char groups[2048]; groups[0] = 0;
+  number("progman_init", DdeInitializeA(&id, dde_callback, 0x10, 0) == 0);
+  if (!id) return;
+  uintptr_t app = DdeCreateStringHandleA(id, "PROGMAN", 1004), topic = DdeCreateStringHandleA(id, "PROGMAN", 1004);
+  uintptr_t conv = DdeConnect(id, app, topic, 0);
+  number("progman_connect", conv != 0);
+  if (conv) {
+    static const char create[] = "[CreateGroup(Ciuki Audit)]";
+    static const char add[] = "[AddItem(C:\\WINDOWS\\TEMP\\ONCE.EXE,Audit Item)]";
+    number("progman_create", DdeClientTransaction((void *)create, sizeof(create), conv, 0, 0, 0x4050, 10000, &status) != 0 && status == 0x8000);
+    number("progman_additem", DdeClientTransaction((void *)add, sizeof(add), conv, 0, 0, 0x4050, 10000, &status) != 0 && status == 0x8000);
+    uintptr_t item = DdeCreateStringHandleA(id, "Groups", 1004), data = DdeClientTransaction(0, 0, conv, item, 1, 0x20b0, 10000, &status);
+    DWORD n = data ? DdeGetData(data, groups, sizeof(groups) - 1, 0) : 0;
+    groups[n < sizeof(groups) ? n : sizeof(groups) - 1] = 0;
+    number("progman_groups_listed", contains(groups, "Ciuki Audit"));
+    if (data) DdeFreeDataHandle(data);
+    DdeFreeStringHandle(id, item);
+    DdeDisconnect(conv);
+  }
+  DdeFreeStringHandle(id, app); DdeFreeStringHandle(id, topic); DdeUninitialize(id);
 }
 int W32API entry(void) {
   static const char base[] = "Software\\Microsoft\\Windows\\CurrentVersion\\";
@@ -87,6 +135,17 @@ int W32API entry(void) {
   k = key(path); set_string(k, "Cleanup", "C:\\WINDOWS\\TEMP\\ONCE.EXE"); RegCloseKey(k);
   { unsigned i = 0; for (; base[i]; i++) path[i] = base[i]; for (const char *s = "RunOnceEx\\0001"; (path[i] = *s); i++, s++); }
   k = key(path); set_string(k, "Line1", "||C:\\WINDOWS\\TEMP\\EX.EXE /S"); set_string(k, "Line2", "shdocvw.dll|DllRegisterServer"); RegCloseKey(k);
+  /* The RunOnce targets the restart runs: the authored child.exe beside this program. */
+  { char self[260]; DWORD n = GetModuleFileNameA(0, self, sizeof(self)); unsigned end = n < sizeof(self) ? n : 0, i;
+    while (end && self[end - 1] != '\\') end--;
+    if (end && end + 10 < sizeof(self)) {
+      for (i = 0; i < 9; i++) self[end + i] = "child.exe"[i];
+      self[end + 9] = 0;
+      number("copy_once", CopyFileA(self, "C:\\WINDOWS\\TEMP\\ONCE.EXE", 0));
+      number("copy_ex", CopyFileA(self, "C:\\WINDOWS\\TEMP\\EX.EXE", 0));
+    } }
+  { const char *line = GetCommandLineA(); unsigned i;
+    for (i = 0; line && line[i]; i++) if (line[i] == ' ' && contains(line + i + 1, "progman")) { progman(); break; } }
   CloseHandle(log_file);
   ExitProcess(0);
   return 0;

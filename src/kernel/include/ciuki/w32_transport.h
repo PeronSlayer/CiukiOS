@@ -149,7 +149,9 @@ struct ciuki_w32_message_args {
 #define W32_MSG_QUIT 11u
 #define W32_MSG_START 12u /* start synchronous send, return token without blocking */
 /* INPUT_IDLE: token is a process handle. Query the initial GUI idle latch;
- * result is WAIT_OBJECT_0 or WAIT_TIMEOUT; invalid/non-GUI processes fail.
+ * result is WAIT_OBJECT_0 or WAIT_TIMEOUT (a GUI-subsystem process that has
+ * no queue yet is not idle: the caller keeps waiting); a console process or
+ * an invalid or exited process fails.
  * With tid=this thread and token=0, publish a yielding empty PeekMessage;
  * the kernel rechecks that this thread's entire input queue is empty. */
 #define W32_MSG_INPUT_IDLE 13u

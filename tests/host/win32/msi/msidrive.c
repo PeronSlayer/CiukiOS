@@ -18,6 +18,13 @@
  *                      files, registry values and entry are gone and that the
  *                      uninstall-time custom action ran.
  *
+ *   msidrive all [dll] fx-inst-acceptance (acc-installer-msi): run from a CD that
+ *                      carries SRC\MSIMARK.EXE, MSICA.DLL and PAYLOAD.CAB next
+ *                      to it, copies them into C:\MSITEST\SRC and then runs
+ *                      author, install and remove in one process, so that a
+ *                      QEMU case needs no staging tool; the checks of the three
+ *                      steps go to C:\MSITEST\all.txt.
+ *
  * Each step writes "OK <check>" / "FAIL <check> <detail>" lines and a final
  * "DONE <failures>" to C:\MSITEST\<step>.txt. No commercial bytes: every
  * table, file and binary is authored here or by the test.
@@ -47,6 +54,9 @@ IMPORT int W GetExitCodeProcess(HANDLE, DWORD *);
 IMPORT void W ExitProcess(unsigned);
 IMPORT DWORD W GetFileAttributesA(const char *);
 IMPORT int W CreateDirectoryA(const char *, void *);
+IMPORT int W CopyFileA(const char *, const char *, int);
+IMPORT int W SetFileAttributesA(const char *, DWORD);
+IMPORT DWORD W GetModuleFileNameA(HANDLE, char *, DWORD);
 IMPORT DWORD W GetLastError(void);
 IMPORT char *W GetCommandLineA(void);
 IMPORT long W RegOpenKeyExA(HANDLE, const char *, DWORD, DWORD, HANDLE *);
@@ -309,6 +319,54 @@ static void removed(void)
     check("uninstall-action", file_is(MARK "remove.txt", "removed"), "remove.txt", 0);
 }
 
+static void do_install(int dll)
+{
+    CreateDirectoryA("C:\\MSIMARK", 0);
+    unsigned code = run("C:\\WINDOWS\\SYSTEM\\msiexec.exe /i " SRC "FIXTURE.MSI /qn /l*v C:\\MSITEST\\install.log");
+    check("msiexec-install", code == 0, "exit", code);
+    installed(dll);
+}
+static void do_remove(void)
+{
+    /* Add/Remove Programs removes a Windows Installer entry
+     * (WindowsInstaller=1) with "MsiExec.exe /X<entry key>", the
+     * ProductCode (apps/desktop/win32_registry.c), here quiet as an
+     * administrator's scripted removal (/qn). */
+    char value[256], command[320]; DWORD type = 0; unsigned k = 0;
+    long e = query(UNINSTALL, "WindowsInstaller", value, sizeof(value), &type);
+    check("arp-command", !e && type == 4 && *(DWORD *)value == 1, "WindowsInstaller", (unsigned)e);
+    static const char removal[] = "MsiExec.exe /X" PRODUCT;
+    const char *parts[] = {"C:\\WINDOWS\\SYSTEM\\", removal, " /qn /l*v C:\\MSITEST\\remove.log"};
+    for (unsigned j = 0; j < 3; j++) for (const char *q = parts[j]; *q && k + 1 < sizeof(command); q++) command[k++] = *q;
+    command[k] = 0;
+    unsigned code = run(command);
+    check("msiexec-remove", code == 0, "exit", code);
+    removed();
+}
+/* "all": the files the CD carries next to this program (SRC\...) into SRC. */
+static void stage(void)
+{
+    static const char *const names[][2] = {{"MSIMARK.EXE", "msimark.exe"}, {"MSICA.DLL", "msica.dll"}, {"PAYLOAD.CAB", "payload.cab"}};
+    char from[260], to[64]; DWORD n = GetModuleFileNameA(0, from, 200), last = 0;
+    for (DWORD i = 0; i < n; i++) if (from[i] == '\\') last = i;
+    int ok = n && n < 200;
+    CreateDirectoryA("C:\\MSITEST", 0);
+    CreateDirectoryA("C:\\MSITEST\\SRC", 0);
+    for (unsigned f = 0; ok && f < 3; f++) {
+        unsigned k = last + 1;
+        for (const char *p = "SRC\\"; *p; p++) from[k++] = *p;
+        for (const char *p = names[f][0]; *p; p++) from[k++] = *p;
+        from[k] = 0;
+        unsigned t = 0;
+        for (const char *p = SRC; *p; p++) to[t++] = *p;
+        for (const char *p = names[f][1]; *p; p++) to[t++] = *p;
+        to[t] = 0;
+        /* A file copied from a CD keeps its read-only attribute: the staged copy is ordinary. */
+        ok = CopyFileA(from, to, 0) != 0 && SetFileAttributesA(to, 0x80 /* FILE_ATTRIBUTE_NORMAL */) != 0;
+    }
+    check("stage-source", ok, "CopyFile", ok ? 0 : GetLastError());
+}
+
 void W entry(void)
 {
     /* "msidrive.exe STEP [dll]" */
@@ -321,32 +379,17 @@ void W entry(void)
     step[n] = 0;
     while (*p == ' ') p++;
     int dll = same(p, "dll");
-    const char *name = same(step, "author") ? "C:\\MSITEST\\author.txt" : same(step, "install") ?
-        "C:\\MSITEST\\install.txt" : "C:\\MSITEST\\remove.txt";
+    int all = same(step, "all");
+    if (all) { CreateDirectoryA("C:\\MSITEST", 0); }
+    const char *name = all ? "C:\\MSITEST\\all.txt" : same(step, "author") ? "C:\\MSITEST\\author.txt" :
+        same(step, "install") ? "C:\\MSITEST\\install.txt" : "C:\\MSITEST\\remove.txt";
     report = CreateFileA(name, 0x40000000u, 0, 0, 2, 0, 0);
     if (report == INVALID) ExitProcess(2);
-    if (same(step, "author")) author(dll);
-    else if (same(step, "install")) {
-        CreateDirectoryA("C:\\MSIMARK", 0);
-        unsigned code = run("C:\\WINDOWS\\SYSTEM\\msiexec.exe /i " SRC "FIXTURE.MSI /qn /l*v C:\\MSITEST\\install.log");
-        check("msiexec-install", code == 0, "exit", code);
-        installed(dll);
-    } else if (same(step, "remove")) {
-        /* Add/Remove Programs removes a Windows Installer entry
-         * (WindowsInstaller=1) with "MsiExec.exe /X<entry key>", the
-         * ProductCode (apps/desktop/win32_registry.c), here quiet as an
-         * administrator's scripted removal (/qn). */
-        char value[256], command[320]; DWORD type = 0; unsigned k = 0;
-        long e = query(UNINSTALL, "WindowsInstaller", value, sizeof(value), &type);
-        check("arp-command", !e && type == 4 && *(DWORD *)value == 1, "WindowsInstaller", (unsigned)e);
-        static const char removal[] = "MsiExec.exe /X" PRODUCT;
-        const char *parts[] = {"C:\\WINDOWS\\SYSTEM\\", removal, " /qn /l*v C:\\MSITEST\\remove.log"};
-        for (unsigned j = 0; j < 3; j++) for (const char *q = parts[j]; *q && k + 1 < sizeof(command); q++) command[k++] = *q;
-        command[k] = 0;
-        unsigned code = run(command);
-        check("msiexec-remove", code == 0, "exit", code);
-        removed();
-    } else check("step", 0, step, 0);
+    if (all) { stage(); author(dll); do_install(dll); do_remove(); }
+    else if (same(step, "author")) author(dll);
+    else if (same(step, "install")) do_install(dll);
+    else if (same(step, "remove")) do_remove();
+    else check("step", 0, step, 0);
     out("DONE "); number(failures); out("\r\n");
     CloseHandle(report);
     ExitProcess(failures ? 1 : 0);
