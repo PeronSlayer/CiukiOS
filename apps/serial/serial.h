@@ -4,7 +4,7 @@
  * with port, speed, data bits, parity and stop bits; an 80x24 TTY/ANSI screen
  * with scroll-back; local echo and line-end options; DTR and RTS; capturing
  * the session to a text file; sending a text file; XMODEM, XMODEM-CRC and
- * XMODEM-1K, YMODEM, CRC16 ZMODEM and basic Kermit transfers.
+ * XMODEM-1K, YMODEM, YMODEM-G, CRC16 ZMODEM and basic Kermit transfers.
  * Native v1-v3 profiles retain direct COM, AT modem and automatic-receive settings. */
 #ifndef CIUKI_SERIAL_H
 #define CIUKI_SERIAL_H
@@ -95,7 +95,7 @@ void serial_profile_new(struct serial_term *);
 #define SERIAL_H 436
 struct serial_app {
     struct du_ui *ui; struct serial_term term;
-    struct du_menu menus[5]; struct du_menu_item file_items[4], call_items[7], transfer_items[14], view_items[9], help_items[1];
+    struct du_menu menus[5]; struct du_menu_item file_items[4], call_items[7], transfer_items[16], view_items[9], help_items[1];
     void (*quit)(void *host); void *host;
     const char *folder;
     char profile_path[512];
@@ -108,7 +108,7 @@ enum { SV_CANVAS = 1, SV_STATUS, SV_SCROLL, SV_TIMER = 1,
        SV_ECHO, SV_ANSI, SV_SEND_LF, SV_RECEIVE_LF, SV_CLEAR, SV_DTR, SV_RTS, SV_ABOUT,
        SV_NEW = 70, SV_OPEN, SV_SAVE, SV_SAVE_AS, SV_FLOW, SV_D_OPEN, SV_D_SAVE,
        SV_DIAL = 80, SV_ANSWER, SV_D_PHONE, SV_D_RECEIVE_FOLDER, SV_AUTO_ZMODEM, SV_D_AUTO_FOLDER,
-       SV_YM_SEND = 60, SV_YM_RECEIVE, SV_ZM_SEND, SV_ZM_RECEIVE, SV_KERMIT_SEND, SV_KERMIT_RECEIVE,
+       SV_YM_SEND = 60, SV_YM_RECEIVE, SV_ZM_SEND, SV_ZM_RECEIVE, SV_KERMIT_SEND, SV_KERMIT_RECEIVE, SV_YG_SEND, SV_YG_RECEIVE,
        SV_D_TEXT = 40, SV_D_CAPTURE, SV_D_SEND, SV_D_RECEIVE, SV_D_PROPS, SV_D_INFO };
 int serial_open_profile(struct serial_app *, const char *);
 void serial_attach(struct serial_app *, struct du_ui *);

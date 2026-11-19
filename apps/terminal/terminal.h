@@ -78,7 +78,7 @@ struct terminal {
     char *capture; size_t captured; int capture_error;
     int selecting, output_focus; size_t selection_a, selection_b;
     unsigned pending_power;
-    struct du_menu_item menu_items[3]; struct du_menu menu;
+    struct du_menu_item menu_items[5]; struct du_menu menu;
     /* G27: pipes, redirection, environment and batch files (script.c). */
     const char *in_data; size_t in_length;   /* standard input of the command being run */
     int in_finite;                          /* also distinguishes an empty redirected input */

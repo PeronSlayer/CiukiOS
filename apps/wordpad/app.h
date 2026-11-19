@@ -38,7 +38,9 @@ enum { M_NEW = 1, M_OPEN, M_SAVE, M_SAVEAS, M_PRINT, M_PREVIEW, M_PAGESETUP, M_E
        M_FONT, M_BULLET, M_PARAGRAPH, M_TABS, M_BOLD, M_ITALIC, M_UNDERLINE, M_STRIKE, M_LEFT, M_CENTER, M_RIGHT,
        M_HELP, M_ABOUT, M_COLORMENU, M_FONTMENU, M_SIZEMENU,
        M_PV_NEXT, M_PV_PREV, M_PV_ZOOMIN, M_PV_ZOOMOUT, M_PV_CLOSE,
-       M_INSERTOBJ, M_INSERTPIC, M_OPTIONS, M_JUSTIFY, M_PV_PRINT, M_CONTEXTHELP, M_OBJECT_EDIT, M_OBJECT_UPDATE, M_LINKS };
+       M_INSERTOBJ, M_INSERTPIC, M_OPTIONS, M_JUSTIFY, M_PV_PRINT, M_CONTEXTHELP, M_OBJECT_EDIT, M_OBJECT_UPDATE, M_LINKS,
+       M_RECENT1, M_RECENT2, M_RECENT3, M_RECENT4 /* fx-gap61 G3 (AX-2): the File menu's recent files */ };
+#define WP_MRU 4
 enum { W_DOC = 100, W_SCROLL, W_STATUS, W_TOOLBAR, W_FORMATBAR, W_FLABEL, W_FIND, W_FNEXT, W_FDIR, W_FCASE, W_FCLOSE,
        W_RLABEL, W_REPL, W_RONE, W_RALL, W_FONTBTN, W_SIZEBTN, W_COLORBTN, W_SEP1, W_SEP2, W_SEP3, W_SEP4,
        W_PVBAR, W_RULER, W_HSCROLL, W_TBGRIP, W_FBGRIP, W_FWORD /* fx-w98audit: Match whole word only */ };
@@ -157,7 +159,8 @@ struct wp_app {
     struct du_item sheet_page;
     /* menus */
     struct du_menu menus[6];
-    struct du_menu_item file_items[9], edit_items[16], view_items[6], insert_items[3], format_items[5], help_items[4];
+    char mru[WP_MRU][CN_PATH]; unsigned mru_count; char mru_label[WP_MRU][64]; struct du_menu_item file_base[9];
+    struct du_menu_item file_items[9 + WP_MRU + 2], edit_items[16], view_items[6], insert_items[3], format_items[5], help_items[4];
     struct du_menu_item popup[8], list_popup[WP_COLORS + 1];
 };
 

@@ -15,7 +15,9 @@ enum paint_command {
     M_Z4, M_Z6, M_Z8, M_GRID, M_FONT, M_FLIP, M_INVERT, M_ATTR, M_CLEARIMG, M_OPAQUE,
     M_HELP, M_ABOUT, M_PAGESETUP, M_PRINT,
     /* G27: Image > Stretch/Skew, Edit Colours, Set As Wallpaper. */
-    M_STRETCH, M_COLOURS, M_WALL_TILE, M_WALL_CENTER
+    M_STRETCH, M_COLOURS, M_WALL_TILE, M_WALL_CENTER,
+    /* fx-gap61 G3 (AX-3): Windows 98 Edit > Copy To and Paste From. */
+    M_COPYTO, M_PASTEFROM
 };
 enum { P_CANVAS = 100, P_HSCROLL, P_VSCROLL, P_STATUS, P_TOOL = 200, P_SWATCH = 300, P_OPTIONS = 400 };
 struct paint_state {

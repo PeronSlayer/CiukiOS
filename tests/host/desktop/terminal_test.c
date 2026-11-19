@@ -326,6 +326,16 @@ static void lua_and_ui(void)
     at_tap(&ui,DU_KEY_DELETE); assert(output_has("alpha beta"));
     at_chord(&ui,DU_KEY_LSHIFT,DU_KEY_UP); assert(app.selection_b==0);
     app.selection_a=app.selection_b=0; app.output_focus=0; app.follow=1;
+    /* fx-gap61 G3 (AX-17): the context menu's Paste and Select All (the MS-DOS Prompt's Paste and Select All). */
+    assert(app.menu_items[1].id==6 && app.menu_items[2].id==7 && app.menu_items[3].id==4 && app.menu_items[4].id==5);
+    app.input[0]=0; app.cursor=app.anchor=0; du_clipboard_set("ECHO from menu");
+    term_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=6},&app); assert(!strcmp(app.input,"ECHO from menu") && app.cursor==14);
+    at_tap(&ui,DU_KEY_ESC);
+    term_execute(&app,"CLS"); term_write(&app,"all of it\n");
+    term_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=7},&app);
+    assert(app.output_focus && app.selection_a==0 && app.selection_b>=app.columns);
+    at_chord(&ui,DU_KEY_LCTRL,0x2d); assert(strstr(du_clipboard_get(),"all of it"));
+    app.selection_a=app.selection_b=0; app.output_focus=0; app.follow=1;
     puts("terminal selection: PASS command Shift/Home/End, select-all, cut/copy/paste, replacement; output word/line clicks, keyboard extension and read-only cut/delete");
     for(unsigned i=0;i<1100;i++)term_printf(&app,"row %u\n",i);
     assert(app.count==TERM_SCROLLBACK); char row[TERM_LINE+1]; term_row(&app,0,row,sizeof(row)); assert(!strcmp(row,"row 100"));

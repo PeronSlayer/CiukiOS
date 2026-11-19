@@ -33,7 +33,7 @@ static void sync_menu(struct serial_app *a)
     a->transfer_items[3].flags = t->connected && !t->xm_active && !t->text ? 0 : DU_ITEM_DISABLED;
     a->transfer_items[4].flags = a->transfer_items[5].flags = a->transfer_items[3].flags;
     a->transfer_items[3].flags = (a->transfer_items[3].flags & DU_ITEM_DISABLED) | (t->capture ? DU_ITEM_CHECKED : 0);
-    for (int i=8;i<14;i++) a->transfer_items[i].flags=t->connected && !busy ? 0 : DU_ITEM_DISABLED;
+    for (int i=8;i<16;i++) a->transfer_items[i].flags=t->connected && !busy ? 0 : DU_ITEM_DISABLED;
     a->transfer_items[7].flags = t->xm_active ? 0 : DU_ITEM_DISABLED;
     a->view_items[0].flags = t->local_echo ? DU_ITEM_CHECKED : 0; a->view_items[1].flags = t->ansi ? DU_ITEM_CHECKED : 0;
     a->view_items[2].flags = t->send_lf ? DU_ITEM_CHECKED : 0; a->view_items[3].flags = t->receive_lf ? DU_ITEM_CHECKED : 0;
@@ -90,6 +90,7 @@ static const struct du_menu_item transfer_template[] = {
     {NC_("menu:serial-transfer", "&Receive File (XMODEM)..."), SV_XM_RECEIVE, 0, 0, DU_ITEM_DISABLED}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
     {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:serial-transfer", "Cancel &Transfer"), SV_XM_CANCEL, 0, 0, DU_ITEM_DISABLED},
     {NC_("menu:serial-transfer", "Send File (YMODEM)..."), SV_YM_SEND, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-transfer", "Receive File (YMODEM)..."), SV_YM_RECEIVE, 0, 0, DU_ITEM_DISABLED},
+    {NC_("menu:serial-transfer", "Send File (YMODEM-G)..."), SV_YG_SEND, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-transfer", "Receive File (YMODEM-G)..."), SV_YG_RECEIVE, 0, 0, DU_ITEM_DISABLED},
     {NC_("menu:serial-transfer", "Send File (ZMODEM)..."), SV_ZM_SEND, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-transfer", "Receive File (ZMODEM)..."), SV_ZM_RECEIVE, 0, 0, DU_ITEM_DISABLED},
     {NC_("menu:serial-transfer", "Send File (Kermit)..."), SV_KERMIT_SEND, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-transfer", "Receive File (Kermit)..."), SV_KERMIT_RECEIVE, 0, 0, DU_ITEM_DISABLED} };
 static const struct du_menu_item view_template[] = {
@@ -111,9 +112,9 @@ void serial_attach(struct serial_app *a, struct du_ui *u)
     memcpy(a->call_items, call_template, sizeof(call_template)); memcpy(a->transfer_items, transfer_template, sizeof(transfer_template));
     memcpy(a->view_items, view_template, sizeof(view_template)); memcpy(a->help_items, help_template, sizeof(help_template));
     translate_items(a->file_items, 4, "menu:serial-file"); translate_items(a->call_items, 7, "menu:serial-call");
-    translate_items(a->transfer_items, 14, "menu:serial-transfer"); translate_items(a->view_items, 9, "menu:serial-view");
+    translate_items(a->transfer_items, 16, "menu:serial-transfer"); translate_items(a->view_items, 9, "menu:serial-view");
     translate_items(a->help_items, 1, "menu:serial-help");
-    a->menus[0] = (struct du_menu){C_("menu:serial-bar", "&Call"), a->call_items, 7}; a->menus[1] = (struct du_menu){C_("menu:serial-bar", "&Transfer"), a->transfer_items, 14};
+    a->menus[0] = (struct du_menu){C_("menu:serial-bar", "&Call"), a->call_items, 7}; a->menus[1] = (struct du_menu){C_("menu:serial-bar", "&Transfer"), a->transfer_items, 16};
     a->menus[2] = (struct du_menu){C_("menu:serial-bar", "&View"), a->view_items, 9}; a->menus[3] = (struct du_menu){C_("menu:serial-bar", "&Help"), a->help_items, 1};
     memmove(a->menus + 1, a->menus, 4 * sizeof(*a->menus));
     a->menus[0] = (struct du_menu){C_("menu:serial-bar", "&File"), a->file_items, 4};
@@ -250,9 +251,11 @@ void serial_event(struct du_ui *u, const struct du_event *e, void *user)
             }
             break;
         case SV_CAPTURE: if (t->capture) serial_capture_stop(t); else file_dialog(a, SV_D_CAPTURE, 1, "Capture Text", "capture.txt"); break;
-        case SV_YM_SEND: case SV_YM_RECEIVE: case SV_ZM_SEND: case SV_ZM_RECEIVE: case SV_KERMIT_SEND: case SV_KERMIT_RECEIVE: {
-            int sending=(e->id-SV_YM_SEND)%2==0;
-            int protocol=(e->id-SV_YM_SEND)/2+1;a->xm_kind=10+protocol;
+        case SV_YM_SEND: case SV_YM_RECEIVE: case SV_ZM_SEND: case SV_ZM_RECEIVE: case SV_KERMIT_SEND: case SV_KERMIT_RECEIVE:
+        case SV_YG_SEND: case SV_YG_RECEIVE: {
+            int ymodem_g=e->id==SV_YG_SEND || e->id==SV_YG_RECEIVE;
+            int sending=ymodem_g ? e->id==SV_YG_SEND : (e->id-SV_YM_SEND)%2==0;
+            int protocol=ymodem_g ? TRANSFER_YMODEMG : (e->id-SV_YM_SEND)/2+1;a->xm_kind=10+protocol;
             if (sending) {
                 a->selection=(struct du_file_result){.files=a->selected_files,.capacity=sizeof(a->selected_files)};
                 struct du_file_options o={.flags=DU_FILE_ALLOW_MULTIPLE|DU_FILE_FILE_MUST_EXIST,.title=_("Send Files"),.folder=a->folder,.name="",.lister=du_posix_lister,.result=&a->selection};
