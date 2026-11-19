@@ -360,7 +360,13 @@ class StagingTests(unittest.TestCase):
             self.assertTrue(RECORD['dlls'][name]['qualified'], name)
             self.assertTrue(wu.qualified_by_evidence(RECORD, name), name)
             self.assertEqual(RECORD['load']['h1']['pe_sha256'][name], RECORD['dlls'][name]['sha256'])
-        self.assertEqual(set(wu.PENDING_QUALIFICATION), {'oledlg.dll', 'wininet.dll'})
+        # fx-inst-engines round 3: OLEDLG qualified on its exact-hash H0/H1 evidence (Setup Factory 5's Builder).
+        self.assertIn('oledlg.dll', wu.QUALIFIED)
+        self.assertTrue(RECORD['dlls']['oledlg.dll']['qualified'])
+        self.assertTrue(wu.qualified_by_evidence(RECORD, 'oledlg.dll'))
+        self.assertEqual(RECORD['imports']['oledlg.dll']['eager_missing'], 0)
+        self.assertFalse(any(v['missing'] for v in RECORD['imports']['oledlg.dll']['imports'].values()))
+        self.assertEqual(set(wu.PENDING_QUALIFICATION), {'wininet.dll'})
         self.assertEqual(RECORD['pending_qualification'], wu.PENDING_QUALIFICATION)
         for name in wu.PENDING_QUALIFICATION:
             self.assertIn(name, RECORD['dlls'])

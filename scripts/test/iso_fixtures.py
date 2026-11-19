@@ -224,10 +224,12 @@ def installer_files(scratch):
                             SUB\*.EXE, CHILD2.EXE; EXIT3.EXE, SETUPB.BAT)
       WIN16\WINEXEC.EXE    authored Win16 setup (Open Watcom 1.9) that WinExecs
                             CHILD16.EXE (a PE)
+      WIZARD\DLGTHREAD.EXE authored wizard whose worker thread ends it with cross-thread
+                            SendMessage (the NSIS 2.x / Wise shape, fx-gap61 G7)
     """
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
-    from scripts.win32 import compat_fixture, installer_fixture, msi_fixture, nsis3_fixture
+    from scripts.win32 import compat_fixture, dlgthread_fixture, installer_fixture, msi_fixture, nsis3_fixture
     built = Path(scratch) / 'installers'
     installer_fixture.build(built)
     files = {'README.TXT': b'CiukiOS authored installer families (fx-inst-acceptance): NSIS 2.51 and 3.11, CAB SFX, '
@@ -242,6 +244,7 @@ def installer_files(scratch):
     files['INFCHAIN/CHAIN.INF'] = (built / 'chain.inf').read_bytes()
     files.update(msi_fixture.medium_files(Path(scratch) / 'msi'))
     files.update(compat_fixture.medium_files(Path(scratch) / 'compat'))
+    files.update(dlgthread_fixture.medium_files(Path(scratch) / 'dlgthread'))
     return files
 
 def command(args):

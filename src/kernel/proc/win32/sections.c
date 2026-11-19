@@ -910,8 +910,12 @@ static int image_section_map_inner(
         s->image_base = im->base;
         memcpy(s->digest, digest, 32);
         err = image_seed(s, f, 0, 0, im->headers);
+        /* fx-inst-engines round 3: PointerToRawData 0 is a section without file data (zero-filled), as in
+         * Wine 10.0 ntdll/unix/virtual.c map_image_into_view and sdk/pe/pe.c pe_copy_image; seeding its
+         * SizeOfRawData from offset 0 copied the MZ header into a DLL's .bss. */
         for (unsigned i = 0; !err && i < im->count; i++)
-            err = image_seed(s, f, im->section[i].rva, im->section[i].offset, im->section[i].raw);
+            err = image_seed(s, f, im->section[i].rva, im->section[i].offset,
+                             im->section[i].offset ? im->section[i].raw : 0);
         for (uint32_t page = 0; !err && page < PAGE_ALIGN_UP(im->bytes); page += PAGE_SIZE) {
             uint32_t prot = page < im->headers ? PROT_READ : 0;
             for (unsigned i = 0; i < im->count; i++) {

@@ -859,12 +859,17 @@ POINT u32_surface_origin(struct u32_window *root) {
   p.y -= top;
   return p;
 }
-void u32_surface_size(struct u32_window *w, UINT *width, UINT *height) {
+void u32_surface_extent(struct u32_window *w, int *x, int *y) {
   RECT r;
   GetClientRect(w->handle, &r);
   int top, right, bottom;
   u32_nonclient(w, &top, &right, &bottom);
-  int x = r.right + right, y = r.bottom + top + bottom;
+  *x = r.right + right;
+  *y = r.bottom + top + bottom;
+}
+void u32_surface_size(struct u32_window *w, UINT *width, UINT *height) {
+  int x, y;
+  u32_surface_extent(w, &x, &y);
   *width = x > 0 ? (UINT)x : 1;
   *height = y > 0 ? (UINT)y : 1;
 }

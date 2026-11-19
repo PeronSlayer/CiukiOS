@@ -656,11 +656,27 @@ BOOL W32API EnableWindow(HWND h, BOOL enabled) {
   if (!w)
     return u32_fail(1400);
   BOOL disabled = !!(w->style & WS_DISABLED);
+  /* fx-inst-engines round 3: as Wine 10.0 win32u/window.c enable_window: a window being disabled gets
+   * WM_CANCELMODE first (Microsoft Learn, EnableWindow: "If the window is being disabled, the system sends a
+   * WM_CANCELMODE message") and loses the keyboard focus ("A disabled window can't have the focus":
+   * NtUserSetFocus(0)). Gentee's uninstaller disables its focused "Delete All" button once nothing is left
+   * to delete; the focus stayed on it and Enter never reached the default "Close" button. */
+  if (!enabled && !disabled) {
+    u32_invoke(h, 0x001F /* WM_CANCELMODE */, 0, 0);
+    if (!(w = u32_window(h)))
+      return 0;
+    disabled = !!(w->style & WS_DISABLED);
+  }
   if (disabled == !!enabled) {
     if (enabled)
       w->style &= ~WS_DISABLED;
-    else
+    else {
       w->style |= WS_DISABLED;
+      if (h == GetFocus())
+        SetFocus(0);
+      if (!(w = u32_window(h)))
+        return 0;
+    }
     u32_invoke(h, WM_ENABLE, !!enabled, 0);
   }
   return disabled;
@@ -1690,6 +1706,21 @@ void u32_configure(struct u32_window *w, const struct desk_packet *p) {
   int bx, by;
   u32_frame(w->style, w->exstyle, &bx, &by);
   RECT r = {p->x - bx, p->y - by, p->x + (LONG)p->width + bx, p->y + (LONG)p->height + bx};
+  /* fx-inst-engines round 3: a top-level window whose client area is empty (a window smaller than its frame,
+   * Setup Factory 6's CreateWindowEx(WS_POPUP | WS_CAPTION, 0 x 0) main frame) travels as the desktop's 1-pixel
+   * minimum surface (u32_surface_size). That pixel is not a client area: the window keeps its own outer size, so
+   * GetClientRect stays empty and no WM_PAINT is generated for it, as on Windows (the update region is clipped
+   * to the client area; Wine 10.0 server/window.c crop_region_to_win_rect / get_update_region). Rebuilt from the
+   * surface, the frame became 7 x 28 pixels with a 1 x 1 client whose WM_PAINT the program's empty OnPaint never
+   * validated: its PeekMessage loop never ended and the wizard never appeared. */
+  {
+    int ex, ey;
+    u32_surface_extent(w, &ex, &ey);
+    if (p->width == 1 && ex <= 0)
+      r.right = r.left + (w->rect.right - w->rect.left);
+    if (p->height == 1 && ey <= 0)
+      r.bottom = r.top + (w->rect.bottom - w->rect.top);
+  }
   DWORD old = w->style, style = old;
   /* 3: maximised by the desktop (title button, double click). Minimising or
    * hiding keeps the maximised state, only the normal state clears it. */

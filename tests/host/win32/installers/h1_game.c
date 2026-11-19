@@ -1101,7 +1101,7 @@ void h1_game_options(const char *text) {
         host_print("GAME secret loaded="); host_number(secret[0] != 0); host_print("\n");
     }
     for (unsigned i = 0; a && i < sizeof(answers) - 1 && ((a[i] >= 'a' && a[i] <= 'z') || (a[i] >= 'A' && a[i] <= 'Z') || a[i] == '.' || a[i] == '!' || a[i] == '*' ||
-                a[i] == '_' || a[i] == '~' || a[i] == '#'); i++)
+                a[i] == '_' || a[i] == '~' || a[i] == '#' || a[i] == '^' || a[i] == '='); i++)
         answers[i] = a[i];
     host_print("GAME defaults idle_ms="); host_number(idle); host_print(" max="); host_number(max);
     host_print(" answers="); host_print(answers); host_print("\n");
@@ -1207,6 +1207,15 @@ static void default_key(void) {
             key_event(CIUKI_INPUT_TEXT, (uint8_t)lower, 0, t - start_ms);
         key_event(CIUKI_INPUT_KEY, letter, 0, t - start_ms + 40);
         key_event(CIUKI_INPUT_KEY, 0x38, 0, t - start_ms + 50);
+        return;
+    }
+    /* fx-inst-engines round 3: '^' is Up and '=' Down (CIUKI_KEY_UP/DOWN, extended scancodes, no character):
+     * the arrow keys move the selection inside a radio group, as a keyboard user accepts a licence ("I agree")
+     * whose group starts on the checked "I do not agree" (Setup Factory 6). */
+    if (c == '^' || c == '=') {
+        uint32_t arrow = c == '^' ? 0x148u : 0x150u;
+        key_event(CIUKI_INPUT_KEY, arrow, 1, t - start_ms);
+        key_event(CIUKI_INPUT_KEY, arrow, 0, t - start_ms + 40);
         return;
     }
     /* fx-hlrun: '!' is Escape (IDCANCEL of a dialog). */
@@ -1528,8 +1537,23 @@ static int32_t desktop_send(const struct ciuki_message *m) {
                 windows[i].id = 0;
                 surface_release(windows[i].fd);
             }
-        if (installer_idle_ms && focus_id == id && focus_generation == generation)
-            focus_id = focus_generation = 0; /* the next window created takes the focus */
+        /* The next window created takes the focus. fx-inst-engines round 3: in every mode, not only the VISE
+         * installer driver's: a program that replaces its window (RollerCoaster Tycoon closes its first
+         * 1024 x 768 window and creates its 640 x 480 one) kept the operator on the closed window, so no answer
+         * or click ever reached it (the desktop activates another window when the active one closes). */
+        if (focus_id == id && focus_generation == generation) {
+            focus_id = focus_generation = 0;
+            /* As the desktop activates the next window when the active one closes (apps/desktop: the top-level
+             * window below it): the most recent remaining window that has presented frames (it was shown).
+             * RollerCoaster Tycoon's game window is left when its message box closes. */
+            unsigned next = H1_WINDOWS;
+            for (unsigned i = 0; i < H1_WINDOWS; i++)
+                if (windows[i].id && windows[i].gdi_frames &&
+                    (next == H1_WINDOWS || windows[i].generation > windows[next].generation))
+                    next = i;
+            if (next < H1_WINDOWS)
+                activate(windows[next].id, windows[next].generation);
+        }
     }
     if (op == DESK_V3_ACTIVATE && m->length >= DESK_V3_HEADER + 8 && get32(m->data + 16))
         activate(id, generation);
@@ -1606,7 +1630,12 @@ static int32_t desktop_send(const struct ciuki_message *m) {
         struct ciuki_message *r = event(DESK_V3_RESULT, 8, token, id, generation);
         if (r) { put32(r->data + 16, op); put32(r->data + 20, (uint32_t)result); }
     }
-    if (op == DESK_CREATE_WINDOW && !focus_id)
+    /* fx-inst-engines round 3: also when the focused window is gone (a window re-created under its id with a new
+     * generation and no close in between: RollerCoaster Tycoon's 1024 x 768 window becoming its 640 x 480 one). */
+    int focus_open = 0;
+    for (unsigned i = 0; focus_id && i < H1_WINDOWS; i++)
+        focus_open |= windows[i].id == focus_id && windows[i].generation == focus_generation;
+    if (op == DESK_CREATE_WINDOW && (!focus_id || !focus_open))
         activate(id, generation);
     return 0;
 }
@@ -1629,6 +1658,113 @@ static int matches(const struct ciuki_w32_message_args *a, uint32_t k) {
             return 0;
     }
     return (!lo && !hi) || (m->message >= lo && m->message <= hi);
+}
+/* fx-gap61 G7 (W32-5): cross-thread SendMessage. NSIS 2.x, Wise and Setup
+ * Factory run the installation in a worker thread that sends progress and the
+ * final WM_NOTIFY_INSTPROC_DONE to the wizard's window; this host answered
+ * every send with error 1400 ("no other thread exists here"), USER's SendMessage
+ * returned at once, the wizard never saw the message and never ended (the
+ * wizard of NSIS 2.46 sat on "Installing" for ever). The model follows the
+ * kernel (src/kernel/proc/win32/message.c): START queues the send for the
+ * receiving thread, which takes it with GET (a short buffer is told its size,
+ * error 122) and answers with REPLY; the sender polls POLL_REPLY, which
+ * finishes with the reply value and error. Only the main thread owns a queue
+ * on this host, so a send to any other thread is refused with 1444 as the
+ * kernel refuses an unknown thread. */
+#define H1_SENDS 16
+#define H1_SEND_BYTES 8192
+struct h1_send {
+    uint32_t used, token, sender, notify, delivered, replied, output, value, error, bytes;
+    struct ciuki_w32_message message;
+    uint8_t data[H1_SEND_BYTES];
+};
+static struct h1_send h1_sends[H1_SENDS];
+static uint32_t h1_next_send = 1;
+static uint32_t main_tid(void);
+static struct h1_send *h1_find_send(uint32_t token) {
+    for (unsigned i = 0; token && i < H1_SENDS; i++)
+        if (h1_sends[i].used && h1_sends[i].token == token)
+            return &h1_sends[i];
+    return 0;
+}
+static int h1_sends_pending(void) {
+    for (unsigned i = 0; i < H1_SENDS; i++)
+        if (h1_sends[i].used && !h1_sends[i].delivered)
+            return 1;
+    return 0;
+}
+static int32_t h1_get_sent(struct ciuki_w32_message_args *a) {
+    struct h1_send *first = 0;
+    for (unsigned i = 0; i < H1_SENDS; i++)
+        if (h1_sends[i].used && !h1_sends[i].delivered && (!first || h1_sends[i].token < first->token))
+            first = &h1_sends[i];
+    if (!first) { a->token = 0; a->result = 0; return 0; }
+    if (a->bytes < first->bytes) { a->bytes = first->bytes; a->error = 122; return 0; }
+    if (first->bytes)
+        w32_copy((void *)(uintptr_t)a->buffer, first->data, first->bytes);
+    first->delivered = 1;
+    a->token = first->token;
+    a->bytes = first->bytes;
+    a->message = first->message;
+    if (first->bytes)
+        a->message.lparam = a->buffer;
+    a->result = 1;
+    return 0;
+}
+static int32_t h1_send_message(struct ciuki_w32_message_args *a) {
+    uint32_t self = current_tid();
+    struct h1_send *s = a->token ? h1_find_send(a->token) : 0;
+    if (a->action == W32_MSG_REPLY) {
+        if (!s || self != main_tid() || !s->delivered || s->replied) { a->error = 6; return 0; }
+        if (s->output) {
+            if (a->bytes > s->bytes) { a->error = 87; return 0; }
+            if (a->bytes)
+                w32_copy(s->data, (const void *)(uintptr_t)a->buffer, a->bytes);
+        }
+        s->value = a->message.lparam;
+        s->replied = 1;
+        if (s->notify)
+            s->used = 0;
+        a->result = 1;
+        return 0;
+    }
+    if (a->action == W32_MSG_CANCEL) {
+        if (!s || s->sender != self) { a->error = 6; return 0; }
+        s->used = 0;
+        a->token = 0; a->result = 1;
+        return 0;
+    }
+    if (a->token && (!s || s->sender != self)) { a->error = 6; return 0; }
+    if (!s) {
+        if (a->action == W32_MSG_POLL_REPLY) { a->error = 6; return 0; }
+        if (a->tid != main_tid()) { a->error = 1444; return 0; }
+        if (a->bytes > H1_SEND_BYTES) { a->error = 87; return 0; }
+        for (unsigned i = 0; !s && i < H1_SENDS; i++)
+            if (!h1_sends[i].used)
+                s = &h1_sends[i];
+        if (!s) { a->error = 8; return 0; }
+        s->used = 1;
+        s->token = h1_next_send++;
+        s->sender = self;
+        s->notify = a->action == W32_MSG_NOTIFY;
+        s->delivered = s->replied = s->value = s->error = 0;
+        s->output = a->message.message == 0xd; /* WM_GETTEXT: the receiver fills the buffer */
+        s->bytes = a->bytes;
+        s->message = a->message;
+        if (a->bytes && !s->output)
+            w32_copy(s->data, (const void *)(uintptr_t)a->buffer, a->bytes);
+        a->token = s->token;
+        changed |= W32_QS_SENDMESSAGE;
+    }
+    if (s->notify) { a->token = 0; a->result = 1; return 0; }
+    if (a->action == W32_MSG_START || !s->replied) { a->result = W32_WAIT_PENDING; return 0; }
+    a->error = s->error;
+    a->result = s->value;
+    if (s->output && !a->error && s->bytes && a->bytes >= s->bytes)
+        w32_copy((void *)(uintptr_t)a->buffer, s->data, s->bytes);
+    s->used = 0;
+    a->token = 0;
+    return 0;
 }
 static int other_thread(void);
 static int32_t message(struct ciuki_w32_message_args *a) {
@@ -1689,10 +1825,13 @@ static int32_t message(struct ciuki_w32_message_args *a) {
             a->result = 1;
         }
         return 0;
-    case W32_MSG_GET: /* sent messages: no other thread sends here */
-        return 0;
+    case W32_MSG_GET: /* the sent messages of the other threads (h1_send_message) */
+        return h1_get_sent(a);
+    case W32_MSG_START: case W32_MSG_SEND: case W32_MSG_NOTIFY: case W32_MSG_POLL_REPLY:
+    case W32_MSG_REPLY: case W32_MSG_CANCEL:
+        return h1_send_message(a);
     case W32_MSG_STATUS: {
-        uint32_t now = (queue_count ? W32_QS_POSTMESSAGE : 0) | marked;
+        uint32_t now = (queue_count ? W32_QS_POSTMESSAGE : 0) | marked | (h1_sends_pending() ? W32_QS_SENDMESSAGE : 0);
         for (uint32_t k = 0; k < queue_count; k++) now |= queue_bits[k];
         a->result = now;
         a->message.wparam = changed & a->bits;
@@ -1783,6 +1922,7 @@ static struct game_thread *thread_self(void) {
     return 0;
 }
 static int other_thread(void) { return threads_on && thread_self() != &threads[0]; }
+static uint32_t main_tid(void) { return threads[0].tid; }
 static void __attribute__((noreturn)) thread_end(struct game_thread *t, uint32_t code) {
     t->exit_code = code;
     __atomic_store_n(&t->state, 3, __ATOMIC_RELEASE);
@@ -2024,10 +2164,10 @@ static int thread_wait(struct ciuki_w32_wait_args *a, int32_t *status) {
          * (kernel wait_ready: w32_queue_changed); input a peek left in the
          * queue does not, or CoWaitForMultipleHandles, which dispatches only
          * COM calls, would spin on a pending paint forever. */
-        uint32_t input = (queue_count || quit_pending ? W32_QS_POSTMESSAGE : 0) | marked;
+        uint32_t input = (queue_count || quit_pending ? W32_QS_POSTMESSAGE : 0) | marked | (h1_sends_pending() ? W32_QS_SENDMESSAGE : 0);
         for (uint32_t k = 0; k < queue_count; k++) input |= queue_bits[k];
         if (messages && (a->reserved & W32_WAIT_NEW_INPUT ? input & changed & a->wake_mask
-                                                          : queue_count || quit_pending || (marked & a->wake_mask))) {
+                                                          : queue_count || quit_pending || h1_sends_pending() || (marked & a->wake_mask))) {
             a->result = a->count; a->error = 0; *status = 0;   /* WAIT_OBJECT_0 + count: input */
             return 1;
         }
@@ -2170,7 +2310,7 @@ int h1_game_kernel(void *record, uint32_t size, int32_t *status) {
             a->result = W32_WAIT_TIMEOUT; *status = 0;
             return 1;
         }
-        if (queue_count || quit_pending || (marked & a->wake_mask)) { a->result = 0; *status = 0; return 1; }
+        if (queue_count || quit_pending || h1_sends_pending() || (marked & a->wake_mask)) { a->result = 0; *status = 0; return 1; }
         /* A fatal renderer error in id's Win32 implementation runs the
          * console's GetMessage loop. Act as the user closing that window;
          * never synthesize success or bypass the production window proc. */

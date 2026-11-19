@@ -2243,6 +2243,200 @@
    "expected": {
     "evidence_kind": "acceptance"
    },
+   "id": "acc-installer-wizard-thread",
+   "item": 9,
+   "timeout": 2400,
+   "blocking": true,
+   "title": "A wizard whose worker thread ends it: cross-thread SendMessage to a page, the page handler moves the wizard on, EndDialog",
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 15
+    },
+    {
+     "name": "media-insert",
+     "check": "media",
+     "settle": 3,
+     "actions": [
+      {
+       "media": {
+        "insert": "inst"
+       }
+      }
+     ],
+     "note": "QMP blockdev-change-medium of the generated installer CD"
+    },
+    {
+     "name": "media-mount",
+     "check": "media",
+     "timeout": 240,
+     "wait": "^\\[storage\\] optical slot=\\d+ drive=(?P<cd>D) mode=ro generation=\\d+ result=\\d+ reason=mounted$"
+    },
+    {
+     "name": "media-autoplay",
+     "check": "media",
+     "required": false,
+     "timeout": 60,
+     "settle": 3,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "actions": [
+      {
+       "keys": "esc"
+      }
+     ],
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+    },
+    {
+     "name": "run-open",
+     "check": "started",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30
+     },
+     "note": "Win+R opens Run"
+    },
+    {
+     "name": "run-type",
+     "check": "started",
+     "actions": [
+      {
+       "text": "D:\\WIZARD\\DLGTHREAD.EXE"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "installer-start",
+     "check": "started",
+     "timeout": 300,
+     "wait": "^\\[win32\\] start pid=(?P<inst>\\d+) exe=[^\\n]*?(?i:DLGTHREAD\\.EXE) ",
+     "fail": [
+      "^\\[user \\d+\\] \\[desktop\\] message icon=error ",
+      "^\\[user \\d+\\] \\[launch\\] name="
+     ],
+     "note": "the first process of the installer; the check `started` of the census"
+    },
+    {
+     "name": "installer-exit",
+     "check": "completed",
+     "timeout": 600,
+     "wait": "^\\[win32\\] exit pid=<<inst>> code=00000000 reason=normal ",
+     "fail": [
+      "^\\[win32\\] exit pid=<<inst>> code=(?!00000000 )",
+      "^\\[win32\\] crash pid=<<inst>> "
+     ],
+     "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)"
+    },
+    {
+     "name": "sd-shutdown",
+     "check": "shutdown",
+     "arm": "shutdown",
+     "settle": 5,
+     "actions": [
+      {
+       "keys": [
+        "esc",
+        "esc",
+        "ctrl+esc",
+        "u"
+       ],
+       "pause": 1.0
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": "s",
+       "pause": 1.0
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "Start > Shut Down... > Shut down (S) > Enter: everything reaches the disk before the overlay is read"
+    },
+    {
+     "name": "sd-power",
+     "check": "shutdown",
+     "timeout": 240,
+     "wait": [
+      "^\\[power\\] power off requested by pid \\d+ attempt=\\d+ progress=\\d+ storage=\\w+$",
+      "^\\[storage\\] completion drive=C kind=durable result=0 ",
+      "^\\[power\\] stage=(?:(?:acpi|apm)-off state=quiescent$|acpi-s5-off )"
+     ],
+     "fail": [
+      "^\\[power\\] no qualified soft-off provider",
+      "^\\[power\\] native quiesce failed"
+     ]
+    },
+    {
+     "name": "sd-off",
+     "check": "shutdown",
+     "wait_event": "SHUTDOWN",
+     "timeout": 120
+    }
+   ],
+   "assertions": [
+    {
+     "name": "no-refusal",
+     "check": "started",
+     "from": "installer-start",
+     "to": "end",
+     "max": 0,
+     "pattern": "^\\[win32\\] refuse (?:missing-dll|missing-export|invalid-image) pid=\\d+ "
+    }
+   ],
+   "note": "fx-inst-acceptance (authored, reproducible, no commercial bytes; host twin test_dlgthread.WizardThreadTests.test_the_wizard_ends_from_the_last_message_of_its_worker_thread). dlgthread.exe (tests/win32/fixtures/installers/dlgthread.c) is the NSIS 2.x / Wise shape: DialogBox(wizard), a page created in WM_INITDIALOG, a worker thread that SendMessage()s progress and WM_USER+4 to the page, whose handler SendMessage()s the wizard (WM_USER+8) and the wizard DestroyWindow()s the page and EndDialog(7)s; DLGTHREAD.TXT holds \"OK 7 1\" and the process exits 0.",
+   "devices": {
+    "optical": "empty"
+   },
+   "media": {
+    "inst": {
+     "generator": "xorriso",
+     "level": 3,
+     "label": "CIUKI_INST",
+     "content": "installers"
+    }
+   },
+   "disk": {
+    "check": "copied",
+    "files": [
+     {
+      "path": "C:\\WINDOWS\\TEMP\\DLGTHREAD.TXT",
+      "size": 8,
+      "sha256": "7fd33b38354f80ac31f187f02b418efd2db038627efaab8c534a52fe2544f27d"
+     }
+    ],
+    "menu_links": false
+   },
+   "items": {
+    "9": [
+     "boot",
+     "media",
+     "started",
+     "completed",
+     "shutdown",
+     "copied"
+    ]
+   }
+  },
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
    "id": "acc-installer-win16-winexec-pe",
    "item": 9,
    "timeout": 2400,
@@ -2685,7 +2879,7 @@
      "copied"
     ]
    },
-   "title": "Inno Setup 4.2 from a read-only CD (local-only media): census floor ui, upd12 gate completed; advanced by fx-inst-engines, fx-inst-shellreboot",
+   "title": "Inno Setup 4.2 from a read-only CD (local-only media): census floor completed, upd12 gate completed; advanced by fx-inst-engines, fx-inst-shellreboot",
    "devices": {
     "optical": "empty"
    },
@@ -2802,10 +2996,6 @@
       "^\\[win32\\] crash pid=<<inst>> "
      ],
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
-     "required": false,
-     "known_failure": {
-      "directive": "fx-inst-engines"
-     },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
@@ -2888,8 +3078,7 @@
     "menu_links": false,
     "installed": {
      "min_files": 1
-    },
-    "required": false
+    }
    },
    "note": "fx-inst-acceptance, census id inno-4: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
@@ -2915,7 +3104,7 @@
      "copied"
     ]
    },
-   "title": "Inno Setup 5.2 from a read-only CD (local-only media): census floor ui, upd12 gate completed; advanced by fx-inst-engines, fx-inst-shellreboot",
+   "title": "Inno Setup 5.2 from a read-only CD (local-only media): census floor completed, upd12 gate completed; advanced by fx-inst-engines, fx-inst-shellreboot",
    "devices": {
     "optical": "empty"
    },
@@ -3032,10 +3221,6 @@
       "^\\[win32\\] crash pid=<<inst>> "
      ],
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
-     "required": false,
-     "known_failure": {
-      "directive": "fx-inst-engines"
-     },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
@@ -3118,8 +3303,7 @@
     "menu_links": false,
     "installed": {
      "min_files": 1
-    },
-    "required": false
+    }
    },
    "note": "fx-inst-acceptance, census id inno-5: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
@@ -3145,7 +3329,7 @@
      "copied"
     ]
    },
-   "title": "NSIS 2.46 from a read-only CD (local-only media): census floor copied, upd12 gate completed; advanced by fx-inst-engines, fx-inst-shellreboot",
+   "title": "NSIS 2.46 from a read-only CD (local-only media): census floor completed, upd12 gate completed; advanced by fx-inst-engines, fx-inst-shellreboot",
    "devices": {
     "optical": "empty"
    },
@@ -3262,10 +3446,6 @@
       "^\\[win32\\] crash pid=<<inst>> "
      ],
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
-     "required": false,
-     "known_failure": {
-      "directive": "fx-inst-engines"
-     },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
@@ -3374,7 +3554,7 @@
      "copied"
     ]
    },
-   "title": "Wise Installation System 32-bit from a read-only CD (local-only media): census floor ui, upd12 gate completed; advanced by fx-inst-engines",
+   "title": "Wise Installation System 32-bit from a read-only CD (local-only media): census floor completed, upd12 gate completed; advanced by fx-inst-engines",
    "devices": {
     "optical": "empty"
    },
@@ -3491,10 +3671,6 @@
       "^\\[win32\\] crash pid=<<inst>> "
      ],
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
-     "required": false,
-     "known_failure": {
-      "directive": "fx-inst-engines"
-     },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
@@ -3577,8 +3753,7 @@
     "menu_links": false,
     "installed": {
      "min_files": 1
-    },
-    "required": false
+    }
    },
    "note": "fx-inst-acceptance, census id wise-32: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
@@ -3834,7 +4009,7 @@
      "copied"
     ]
    },
-   "title": "Windows Installer 2.0 redistributable (IExpress + MSI) from a read-only CD (local-only media): census floor ui, upd12 gate completed; advanced by fx-inst-engines",
+   "title": "Windows Installer 2.0 redistributable (IExpress + MSI) from a read-only CD (local-only media): census floor completed, upd12 gate completed; advanced by fx-inst-engines",
    "devices": {
     "optical": "empty"
    },
@@ -3951,10 +4126,6 @@
       "^\\[win32\\] crash pid=<<inst>> "
      ],
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
-     "required": false,
-     "known_failure": {
-      "directive": "fx-inst-engines"
-     },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
@@ -4037,8 +4208,7 @@
     "menu_links": false,
     "installed": {
      "min_files": 1
-    },
-    "required": false
+    }
    },
    "note": "fx-inst-acceptance, census id msi-20: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },
@@ -4294,7 +4464,7 @@
      "copied"
     ]
    },
-   "title": "IExpress (VB6 SP6 runtime, advpack INF) from a read-only CD (local-only media): census floor started, upd12 gate completed; advanced by fx-inst-engines",
+   "title": "IExpress (VB6 SP6 runtime, advpack INF) from a read-only CD (local-only media): census floor completed, upd12 gate completed; advanced by fx-inst-engines",
    "devices": {
     "optical": "empty"
    },
@@ -4399,11 +4569,7 @@
      "check": "ui",
      "timeout": 180,
      "wait": "^\\[user \\d+\\] \\[desktop\\] window pid=[1-9]\\d* window=\\d+ owner=\\d+ modal=\\d state=shown ",
-     "note": "a window of the installer is shown (the check `ui`)",
-     "required": false,
-     "known_failure": {
-      "directive": "fx-inst-engines"
-     }
+     "note": "a window of the installer is shown (the check `ui`)"
     },
     {
      "name": "installer-exit",
@@ -4415,10 +4581,6 @@
       "^\\[win32\\] crash pid=<<inst>> "
      ],
      "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
-     "required": false,
-     "known_failure": {
-      "directive": "fx-inst-engines"
-     },
      "wizard": {
       "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
       "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
@@ -4493,11 +4655,7 @@
      "to": "end",
      "max": 0,
      "pattern": "^\\[win32\\] refuse (?:missing-dll|missing-export|invalid-image) pid=\\d+ ",
-     "note": "no missing DLL, missing export or invalid image during the install (the system surface the lanes added)",
-     "required": false,
-     "known_failure": {
-      "directive": "fx-inst-engines"
-     }
+     "note": "no missing DLL, missing export or invalid image during the install (the system surface the lanes added)"
     }
    ],
    "disk": {
@@ -4505,8 +4663,7 @@
     "menu_links": false,
     "installed": {
      "min_files": 1
-    },
-    "required": false
+    }
    },
    "note": "fx-inst-acceptance, census id vb6-runtime: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   },

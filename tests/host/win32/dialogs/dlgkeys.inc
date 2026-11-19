@@ -81,8 +81,51 @@ static void test_dlgkeys_one(BOOL rich, BOOL dialog_loop) {
   /* A focused push button keeps its own Enter: it is the default there. */
   DestroyWindow(dlg);
 }
+/* fx-gap61 G7: a wizard page that is a DS_CONTROL child dialog (the NSIS InstallOptions
+ * pages, whose own message loop calls IsDialogMessage(page) first and the wizard second).
+ * Wine 10.0 dlls/user32/dialog.c IsDialogMessageW: DIALOG_FindMsgDestination sends the
+ * commands and the focus changes of a DS_CONTROL child dialog to the first ancestor that
+ * is not DS_CONTROL ("undocumented behaviour"): Enter presses the wizard's default button,
+ * Escape its Cancel, Tab walks the page and then the wizard's buttons. The page has no
+ * default button of its own, so before the fix Enter went to the page as IDOK and nothing
+ * happened (the Finish page of NSIS 2.46 never ended). */
+static void test_dlgkeys_control_page(void) {
+  HWND wizard, edit;
+  wizard = dk_dialog(0, &edit);
+  DestroyWindow(edit);
+#pragma pack(push, 2)
+  static const struct { DWORD style, ex; uint16_t cdit; int16_t x, y, cx, cy; uint16_t menu, cls, title; } page_template =
+      {WS_CHILD | DS_CONTROL | WS_VISIBLE, 0, 0, 0, 0, 240, 70, 0, 0, 0};
+#pragma pack(pop)
+  HWND page = CreateDialogIndirectParamA(FIXTURE, (const DLGTEMPLATE *)&page_template, wizard, 0, 0);
+  CHECK(page);
+  HWND box = CreateWindowExA(0, "BUTTON", "&Run", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+                             8, 8, 120, 20, page, (HANDLE)(uintptr_t)300, FIXTURE, 0);
+  CHECK(box);
+  SetFocus(box);
+  CHECK(GetFocus() == box);
+  drain(0);
+  MSG enter = {.hwnd = box, .message = WM_KEYDOWN, .wParam = VK_RETURN};
+  dk_count = 0;
+  CHECK(IsDialogMessageA(page, &enter));
+  drain(0);
+  CHECK(dk_count == 1 && dk_last() == IDYES);          /* the wizard's default button, not IDOK to the page */
+  CHECK(SendMessageA(box, BM_GETCHECK, 0, 0) == BST_UNCHECKED);
+  MSG escape = {.hwnd = box, .message = WM_KEYDOWN, .wParam = VK_ESCAPE};
+  dk_count = 0;
+  CHECK(IsDialogMessageA(page, &escape));
+  drain(0);
+  CHECK(dk_count == 1 && dk_last() == IDCANCEL);
+  MSG tab = {.hwnd = box, .message = WM_KEYDOWN, .wParam = VK_TAB};
+  CHECK(IsDialogMessageA(page, &tab));
+  drain(0);
+  CHECK(GetDlgCtrlID(GetFocus()) == IDRETRY);          /* the page's last stop, then the wizard's first button */
+  DestroyWindow(wizard);
+  drain(0);
+}
 static void test_dlgkeys(void) {
   CHECK(CiukiRichEditRegister());
+  test_dlgkeys_control_page();
   for (UINT rich = 0; rich < 2; rich++)
     for (UINT loop = 0; loop < 2; loop++)
       test_dlgkeys_one(rich, loop);

@@ -1819,9 +1819,88 @@ static void load_keyboard_layouts(void) {
   u32_input_snapshot(shared_input);u32_keyboard_reset();discard();
   puts("PASS fx-inst-engines USER: LoadKeyboardLayoutA/W by KLID, system default otherwise, KLF_ACTIVATE");
 }
+/* fx-inst-engines round 3: a shown top-level window whose client area is empty gets no WM_PAINT. Setup Factory 6's
+ * engine (MFC) shows its 1x1 WS_OVERLAPPED main frame and then empties its queue with PeekMessage(PM_REMOVE) until
+ * it returns FALSE; its frame procedure ignores WM_PAINT (no BeginPaint). Windows clips the update region to the
+ * client rectangle (Microsoft Learn, InvalidateRect/WM_PAINT: "the update region ... of the client area"), and
+ * Wine 10.0 server/window.c get_update_region (UPDATE_NONCLIENT: the region left after WM_NCPAINT is cropped to the
+ * client area, set_update_region(win, NULL) when empty) and win32u/message.c dispatch_message do the same, so the
+ * loop ends; CiukiOS generated the same WM_PAINT 2.4 million times. */
+static int empty_paints, empty_ncpaints;
+static int cancel_modes;
+static LRESULT W32API empty_client_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == 0x001F /* WM_CANCELMODE */) cancel_modes++;
+  if (m == WM_PAINT) { empty_paints++; return 0; }   /* the MFC frame's default: no BeginPaint */
+  if (m == 0x0085 /* WM_NCPAINT */) empty_ncpaints++;
+  return DefWindowProcA(h, m, wp, lp);
+}
+static void empty_client_paint(void) {
+  WNDCLASSA cls = {.lpfnWndProc = empty_client_proc, .lpszClassName = "fx-inst-engines empty client"};
+  CHECK(RegisterClassA(&cls));
+  /* Setup Factory 6: CreateWindowExA(WS_EX_CLIENTEDGE, ..., WS_POPUP | WS_CAPTION | WS_SYSMENU, 512, 384, 0, 0). */
+  static const DWORD styles[] = {WS_POPUP | WS_CAPTION | WS_SYSMENU, WS_POPUP | WS_CAPTION | WS_SYSMENU, WS_POPUP};
+  static const DWORD exstyles[] = {WS_EX_CLIENTEDGE, 0, 0};
+  static const int sizes[][2] = {{0, 0}, {1, 1}, {0, 0}};
+  for (UINT k = 0; k < 3; k++) {
+    HWND h = CreateWindowExA(exstyles[k], cls.lpszClassName, "", styles[k], 512, 384, sizes[k][0], sizes[k][1],
+                             0, 0, 0, 0);
+    CHECK(h);
+    RECT client, outer;
+    CHECK(GetClientRect(h, &client) && IsRectEmpty(&client));
+    CHECK(GetWindowRect(h, &outer) && outer.left == 512 && outer.top == 384 &&
+          outer.right - outer.left == sizes[k][0] && outer.bottom - outer.top == sizes[k][1]);
+    empty_paints = empty_ncpaints = 0;
+    ShowWindow(h, 5 /* SW_SHOW */);
+    /* The desktop places the shown window: its surface is at least one pixel (u32_surface_size), at the client
+     * origin (DESK_CONFIGURE: width, height, scale, serial, x, y, state, style). */
+    struct u32_window *w = u32_window(h);
+    CHECK(w && w->wire);
+    int bx, by;
+    u32_frame(w->style, w->exstyle, &bx, &by);
+    UINT placed[] = {1, 1, 1, w->serial + 1, 512u + (UINT)bx, 384u + (UINT)by, 0, 1};
+    event(w, DESK_CONFIGURE, placed, 8);
+    u32_pump();
+    MSG m;
+    UINT n = 0;
+    while (n < 1000 && PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) {
+      TranslateMessage(&m);
+      DispatchMessageA(&m);
+      n++;
+    }
+    CHECK(n < 1000);              /* the queue empties */
+    /* the desktop's answer (its 1-pixel minimum surface) leaves the window's own size and empty client */
+    CHECK(GetWindowRect(h, &outer) && outer.right - outer.left == sizes[k][0] && outer.bottom - outer.top == sizes[k][1]);
+    CHECK(GetClientRect(h, &client) && IsRectEmpty(&client));
+    CHECK(empty_paints == 0);     /* nothing of the client area to paint */
+    CHECK(!GetUpdateRect(h, 0, 0));
+    /* An explicit invalidation of an empty client area adds nothing either. */
+    CHECK(InvalidateRect(h, 0, 1));
+    CHECK(!PeekMessageA(&m, h, WM_PAINT, WM_PAINT, PM_NOREMOVE));
+    CHECK(DestroyWindow(h));
+  }
+  /* fx-inst-engines round 3: a focused window being disabled gets WM_CANCELMODE and loses the keyboard focus
+   * (Wine 10.0 win32u/window.c enable_window; Gentee's uninstaller disables its focused "Delete All"). */
+  HWND top = CreateWindowExA(0, cls.lpszClassName, "", WS_POPUP | WS_VISIBLE, 10, 10, 80, 60, 0, 0, 0, 0);
+  HWND child = CreateWindowExA(0, cls.lpszClassName, "", WS_CHILD | WS_VISIBLE, 5, 5, 20, 20, top, 0, 0, 0);
+  CHECK(top && child);
+  SetFocus(child);
+  CHECK(GetFocus() == child);
+  cancel_modes = 0;
+  CHECK(!EnableWindow(child, 0) && cancel_modes == 1 && GetFocus() == 0 && !IsWindowEnabled(child));
+  CHECK(EnableWindow(child, 0) && cancel_modes == 1);            /* already disabled: nothing sent */
+  CHECK(EnableWindow(child, 1) && cancel_modes == 1 && IsWindowEnabled(child));
+  SetFocus(top);
+  CHECK(!EnableWindow(child, 0) && GetFocus() == top);           /* another window keeps its focus */
+  CHECK(DestroyWindow(top));
+  CHECK(UnregisterClassA(cls.lpszClassName, 0));
+  discard();
+  puts("TRACE fx-inst-engines empty client area: shown, invalidated, no WM_PAINT; the PeekMessage loop ends");
+  puts("TRACE fx-inst-engines EnableWindow(FALSE): WM_CANCELMODE, the disabled window loses the focus");
+}
 static void test_input(void) {
   thread_input_locales();
   load_keyboard_layouts();
+  empty_client_paint();
   MSG msg;
   struct u32_window *w = u32_window(windows[0]);
   for (UINT layout = 0; layout < 2; layout++) {
@@ -6180,6 +6259,9 @@ static void test_scroll_hint(void)
    * coordinates. The logical-unit reading scrolled 12 device rows here. */
   for (int y=0;y<ch;y++) w32_put32(px+(size_t)(cy+y)*pitch+(size_t)cx*4,0x20000u+(DWORD)y);
   ui_kernel_pause(20);u32_flush_now();
+  /* block-scope prototypes: the dialogs harness includes this file before it declares them */
+  extern HANDLE W32API GetModuleHandleA(const char *);
+  extern void *W32API GetProcAddress(HANDLE, const char *);
   HANDLE gdi=GetModuleHandleA("gdi32.dll");
   int (W32API *map_mode)(HDC,int)=gdi ? (void *)GetProcAddress(gdi,"SetMapMode") : 0;
   BOOL (W32API *window_ext)(HDC,int,int,void *)=gdi ? (void *)GetProcAddress(gdi,"SetWindowExtEx") : 0;

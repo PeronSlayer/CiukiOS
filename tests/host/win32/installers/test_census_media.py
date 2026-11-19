@@ -120,12 +120,24 @@ class EngineCompletionTests(unittest.TestCase):
     def test_inno_setup_4_installs_creates_shortcuts_and_uninstalls(self):
         """Needs: the window class table beyond 64 classes (Delphi), RegCreateKeyEx under a parent handle opened
         without KEY_CREATE_SUB_KEY, and IsBadWritePtr of a stack buffer (SHFOLDER's SHGetFolderPathA)."""
-        result = self.completed('inno-4', 240, leftovers=1)
+        result = self.completed('inno-4', None, leftovers=1)   # its last page starts the compiler: the census ends it (`product`)
         self.assertGreaterEqual(result['written']['links'], 1, result)
 
     def test_inno_setup_5_installs_creates_shortcuts_and_uninstalls(self):
-        result = self.completed('inno-5', 240)
+        result = self.completed('inno-5', None)   # same: the finish page launches the installed program
         self.assertGreaterEqual(result['written']['links'], 1, result)
+
+    def test_nsis_2_installs_through_its_wizard_and_uninstalls(self):
+        """fx-gap61 G7 (W32-5): NSIS 2.x runs the sections in a thread that reports with cross-thread SendMessage and
+        ends the wizard with WM_NOTIFY_INSTPROC_DONE (H1 answered every cross-thread send with error 1400, so the
+        wizard sat on "Installing" for ever), and its InstallOptions Finish page is a DS_CONTROL child dialog whose
+        own message loop needs IsDialogMessage to hand Enter to the wizard's Finish button (Wine 10.0
+        DIALOG_FindMsgDestination). The Finish page starts the installed program ("Run NSIS"), which the census
+        counts and ends once the setup exited 0 and nothing moves."""
+        result = self.completed('nsis-2', None)
+        self.assertEqual(result['written']['links'], 2, result)
+        self.assertEqual(result['product'], {'running': 1}, result)
+        self.assertEqual(result['processes'][0]['exit'], 0, result)
 
     def test_wise_32_installs_and_uninstalls(self):
         result = self.completed('wise-32', 300)
@@ -147,12 +159,14 @@ class EngineCompletionTests(unittest.TestCase):
 
     def test_winzip_se_rollercoaster_setup_installs_and_uninstalls(self):
         """Needs SHFileOperationA with more than 64 FO_COPY pairs and missing destination folders created. The setup
-        then starts the game, whose reused Wine DPLAYX maps its shared block with MapViewOfFileEx(FILE_MAP_WRITE) at
-        0x50000000; H1 serves pagefile views read-only, so that DllMain fails (an H1 gap, recorded in the report)."""
+        then starts the game, whose reused Wine DPLAYX creates its shared block with CreateFileMappingA(PAGE_READWRITE
+        | SEC_COMMIT) and maps it with MapViewOfFileEx(FILE_MAP_WRITE) at 0x50000000 (fx-inst-engines round 3: KERNEL32
+        splits the SEC_* attributes off, H1 serves pagefile sections as the kernel does): its DllMain must attach."""
         result = run(self, 'winzipse-rct', 300)
         self.assertEqual(result['stage'], 'completed', result)
-        self.assertFalse([r for r in result.get('records', []) if r.startswith(('REFUSE', 'FAULT')) and 'DPLAYX' not in r],
-                         result)
+        self.assertFalse([r for r in result.get('records', []) if r.startswith(('REFUSE', 'FAULT'))], result)
+        self.assertFalse([r for r in result.get('records', []) if 'dllmain-attach-failed' in r], result)
+        self.assertTrue(result.get('product', {}).get('ran'), result)   # the game it starts runs (census.PRODUCTS)
         u = result.get('uninstall', {})
         self.assertTrue(u.get('ran') and not u.get('timeout') and u.get('key_removed'), result)
         self.assertEqual(u['program_files_after'], 0, result)
@@ -173,17 +187,22 @@ class EngineCompletionTests(unittest.TestCase):
         result = run(self, 'gentee', 240)
         self.assertEqual(result['stage'], 'completed', result)
         u = result.get('uninstall', {})
-        self.assertTrue(u.get('ran') and u.get('key_removed'), result)
-        self.assertEqual(u['program_files_after'], 0, result)
+        # fx-inst-engines round 3: its last window closes (the "Close" button; EnableWindow no longer leaves the
+        # focus on the disabled "Delete All"). It then deletes itself through a .BAT, which CiukiOS runs in the
+        # DOS agent and H1 cannot run: at most that one file stays, and only when the batch was started.
+        self.assertTrue(u.get('ran') and u.get('key_removed') and not u.get('timeout'), result)
+        self.assertLessEqual(u['program_files_after'], 1 if u.get('dos_launches') else 0, result)
 
     def test_setup_factory_5_installs_and_uninstalls(self):
         """Needs WideCharToMultiByte WC_COMPOSITECHECK (the static CRT's case tables; before, every session variable
         lost its first two characters) and a native program for the readme association. The product's Builder,
-        started from the last page, needs OLEDLG (not yet qualified: config/wine-upper.json)."""
+        started from the last page, needs OLEDLG (qualified in fx-inst-engines round 3) and its own VIC32.DLL, whose
+        .bss has PointerToRawData 0 (zero-filled since round 3; it held the MZ header and its DllMain failed). The
+        Builder runs and the census closes it as the user would (census.PRODUCTS)."""
         result = run(self, 'setupfactory-5', 300)
         self.assertEqual(result['stage'], 'completed', result)
-        self.assertFalse([r for r in result.get('records', []) if r.startswith(('REFUSE', 'FAULT')) and 'oledlg' not in r],
-                         result)
+        self.assertFalse([r for r in result.get('records', []) if r.startswith(('REFUSE', 'FAULT'))], result)
+        self.assertTrue(result.get('product', {}).get('ran'), result)
         u = result.get('uninstall', {})
         self.assertTrue(u.get('ran') and not u.get('timeout') and u.get('key_removed'), result)
         self.assertEqual(u['program_files_after'], 0, result)
@@ -201,6 +220,15 @@ class EngineCompletionTests(unittest.TestCase):
         test_instengines.py for the loader convention)."""
         result = self.completed('vb6-runtime', 120, uninstall=False)
         self.assertGreaterEqual(result['written']['system_files'], 1, result)
+
+    def test_iexpress_windows_installer_20_redistributable_completes(self):
+        """fx-gap61 G7: instmsia.exe is an IExpress package (wextract) that extracts its cabinet and runs the Windows
+        Installer 2.0 engine setup; wextract's worker thread reports with cross-thread SendMessage, which H1 refused
+        (error 1400): the package stopped at its first box with exit 87. It completes: both processes exit 0 and the
+        engine files land in the system folder."""
+        result = self.completed('msi-20', 120, uninstall=False)
+        self.assertGreaterEqual(result['written']['system_files'], 1, result)
+        self.assertEqual([p['exit'] for p in result['processes']], [0, 0], result)
 
 
 if __name__ == '__main__':

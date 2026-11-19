@@ -104,6 +104,16 @@ class CrtdllTests(unittest.TestCase):
             exports = pe_exports(store.parent / rows[dll]['path'])
             self.assertEqual([n for n in names if n not in exports], [], dll)
 
+    def test_urlmon_stub_keeps_every_media_entry(self):
+        """fx-inst-engines round 3: the generated URLMON stub exports Ghost Installer's factories and the Flash
+        control's entries together (a merge left two 'urlmon.dll' keys in upper_dlls.MEDIA_STUBS and the later one
+        silently dropped the factories; GIShell.exe failed to load again)."""
+        from scripts.win32 import upper_dlls
+        _, definition, _, _ = upper_dlls.absent_stub_sources('urlmon.dll')
+        for name in ('CoInternetCreateSecurityManager', 'CoInternetCreateZoneManager',
+                     'HlinkSimpleNavigateToMoniker', 'RegisterBindStatusCallback'):
+            self.assertIn('    ' + name + '=', definition)
+
     def test_own_entries_on_the_host(self):
         OUT.mkdir(parents=True, exist_ok=True)
         program = OUT / 'own'

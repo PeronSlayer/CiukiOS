@@ -317,8 +317,9 @@ class Kernel32Files(unittest.TestCase):
                      'Beep pipes completion ticks work items timers once delay-load atoms time zones',
                      'W21 activation context WOW64 description'):
             self.assertIn('PASS kernel32 upper '+part,out)
-        self._host('kernel32-core-upper',['tests/host/win32/kernel32_core_upper.c',k32+'core.c',k32+'wide.c',k32+'text.c'],
+        core=self._host('kernel32-core-upper',['tests/host/win32/kernel32_core_upper.c',k32+'core.c',k32+'wide.c',k32+'text.c'],
             'PASS kernel32 core f5-20A named semaphore event mapping records',extra=('-pthread',))
+        self.assertIn('PASS fx-inst-engines CreateFileMapping: SEC_COMMIT/RESERVE/NOCACHE/WRITECOMBINE split off', core)
 
     def test_fx_bc_w16c_thunk_connect32(self):
         """fx-bc-w16c round 2: ThunkConnect32 reaches the process's Win16

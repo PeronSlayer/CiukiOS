@@ -48,12 +48,15 @@ static void copy(WCHAR *d, const WCHAR *s) {
   d[i] = 0;
 }
 static WCHAR section_name[261];
+static DWORD section_protect, section_kind;
 int32_t w32_ciuki_call(void *record, uint32_t n) {
   struct ciuki_w32_header *h = record;
   if (h->operation == W32_SECTION) {
     struct ciuki_w32_section_args *a = record;
     CHECK(n == sizeof(*a) && a->name);
     copy(section_name, (const WCHAR *)(uintptr_t)a->name);
+    section_protect = a->protect;
+    section_kind = a->kind;
     a->result = 0x40 + 4 * sections++;
     for (unsigned i = 0; i < 8; i++) /* fx-hlrun: OpenFileMapping finds it */
       if (!objects[i].type) {
@@ -154,6 +157,22 @@ static void *run(void *unused) {
   CHECK(!OpenFileMappingW(4, 0, 0) && GetLastError() == 87);
   CHECK(!OpenFileMappingA(4, 0, "nothing") && GetLastError() == 2);
   CHECK(!OpenFileMappingA(4, 0, "evt\xe9") && GetLastError() == 6);
+  /* fx-inst-engines round 3: the section attributes are split off flProtect before the record (Wine 10.0
+   * kernelbase CreateFileMappingW, server get_mapping_flags); Wine's DPLAYX passes PAGE_READWRITE | SEC_COMMIT. */
+  const WCHAR dplayx[] = {'W', 'I', 'N', 'E', '_', 'D', 'P', 'L', 'A', 'Y', 'X', '_', 'F', 'M', 0};
+  CHECK(CreateFileMappingW(K32_INVALID, 0, 4 | 0x08000000u, 0, 0x24000, dplayx) && GetLastError() == 0 &&
+        section_protect == 4 && section_kind == W32_SEC_PAGEFILE);
+  CHECK(CreateFileMappingW(K32_INVALID, 0, 4 | 0x04000000u, 0, 4096, dplayx) && section_protect == 4);   /* SEC_RESERVE */
+  CHECK(CreateFileMappingW(K32_INVALID, 0, 2 | 0x10000000u, 0, 4096, dplayx) && section_protect == (2 | 0x200u));
+  CHECK(CreateFileMappingW(K32_INVALID, 0, 4 | 0x40000000u, 0, 4096, dplayx) && section_protect == 4);   /* write-combine */
+  CHECK(CreateFileMappingW(K32_INVALID, 0, 0, 0, 4096, dplayx) && section_protect == 2);   /* 9x: PAGE_READONLY */
+  unsigned before = sections;
+  CHECK(!CreateFileMappingW(K32_INVALID, 0, 2 | 0x01000000u, 0, 4096, dplayx) && GetLastError() == 87);  /* SEC_IMAGE */
+  CHECK(!CreateFileMappingW(K32_INVALID, 0, 4 | 0x0c000000u, 0, 4096, dplayx) && GetLastError() == 87);  /* both */
+  CHECK(!CreateFileMappingW(K32_INVALID, 0, 4 | 0x88000000u, 0, 4096, dplayx) && GetLastError() == 87);  /* large */
+  CHECK(!CreateFileMappingW(K32_INVALID, 0, 4 | 0x00800000u, 0, 4096, dplayx) && GetLastError() == 87);  /* SEC_FILE */
+  CHECK(sections == before);
+  puts("PASS fx-inst-engines CreateFileMapping: SEC_COMMIT/RESERVE/NOCACHE/WRITECOMBINE split off, SEC_IMAGE/LARGE_PAGES refused");
   return 0;
 }
 int main(void) {
