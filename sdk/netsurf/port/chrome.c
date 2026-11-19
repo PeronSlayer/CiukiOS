@@ -2733,3 +2733,15 @@ bool ciuki_chrome_forms(const char *host)
 }
 
 const struct cp_internet_options *ciuki_chrome_internet(void) { return &browser_internet; }
+
+/* fx-browser2-js round 5: the language list whose first tag selects the default encoding of a document that names none
+ * (HTML "determining the character encoding" step 9): the Internet Options language list the browser also sends as
+ * Accept-Language; the host build lets a test choose it with CIUKI_NETSURF_LANGUAGES. "" means windows-1252. */
+const char *ciuki_charset_language(void)
+{
+#ifdef CIUKI_HOST
+    const char *test=getenv("CIUKI_NETSURF_LANGUAGES");
+    if(test) return test;
+#endif
+    return browser_internet.languages[0] ? browser_internet.languages : "";
+}

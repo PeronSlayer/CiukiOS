@@ -1,0 +1,1325 @@
+fx-browser2-js round 5 (CiukiOS, 2026-11-19): structured clone, getComputedStyle with custom properties and pseudo-elements,
+XMLHttpRequest, WebSocket and the full scope of a dedicated Worker, and the DOM string length of the generated bindings.
+
+Applied after 0061. Sources: HTML structured clone (https://html.spec.whatwg.org/multipage/structured-data.html), CSSOM
+getComputedStyle (https://drafts.csswg.org/cssom/#dom-window-getcomputedstyle), CSS Variables 1 (https://www.w3.org/TR/css-variables-1/),
+XHR Standard (https://xhr.spec.whatwg.org/), HTML workers and web sockets, Console Standard (https://console.spec.whatwg.org/).
+
+* web.js: the structured clone (sdk/netsurf/worker/structured_clone.js, embedded verbatim) replaces the page's structuredClone and the
+  Worker.postMessage serialisation (Error objects, sparse arrays, transfer lists); XMLHttpRequest (sdk/netsurf/worker/xhr.js, embedded
+  verbatim) over fetch(); getComputedStyle takes the pseudo-element argument and answers custom properties; window.self; the page side of
+  a worker's WebSocket (the page owns the socket) and the worker's structured-clone messages.
+* web.inc: computed(node, name, pseudo) for ::before and ::after, customGet and customList over libcss's node data.
+* libcss: src/select/custom.c and include/libcss/select.h gain css_ciuki_custom_get and css_ciuki_custom_list (the computed value of the
+  custom properties of a node and pseudo-element, serialised from the stored tokens).
+* The generated bindings pushed DOM strings with dom_string_length (a character count) where duk_push_lstring needs the byte count, so
+  every non-ASCII text, attribute or class value was truncated when a script read it: nsgenbind/src/duk-libdom-generated.c, the
+  hand-written bodies in the .bnd files and dukky.c use dom_string_byte_length.
+
+--- a/netsurf/content/handlers/javascript/duktape/web.js
++++ b/netsurf/content/handlers/javascript/duktape/web.js
+@@ -515,44 +515,65 @@
+     SHORT["grid-gap"] = SHORT.gap;
+     var LEGACY = { "float": "float", "css-float": "float", "cssFloat": "float" };
+     function dashed(k) { return LEGACY[k] || k.replace(/[A-Z]/g, function (m) { return "-" + m.toLowerCase(); }).replace(/^(webkit|moz|ms)-/, "-$1-"); }
+-    return function getComputedStyle(el) {
++    /* CSSOM 7.2: getComputedStyle(elt, pseudoElt). ::before and ::after (also the legacy single-colon forms) answer for the pseudo-element
++     * of the element; any other pseudo-element string gives an empty declaration (the spec's null object), as does ::first-line and
++     * ::first-letter, which this engine computes but does not generate boxes for. Custom properties (CSS Variables 1: the computed
++     * value with var() substituted, case-sensitive names, inherited, guaranteed-invalid ones absent) come after the standard names. */
++    return function getComputedStyle(el, pseudo) {
+       if (el === null || typeof el !== "object" || typeof el.nodeType !== "number")
+         throw new TypeError("getComputedStyle: argument 1 is not an Element");
++      var p = 0, none = false, ps;
++      if (pseudo !== undefined && pseudo !== null && (ps = String(pseudo)) !== "" && ps.charAt(0) === ":") {
++        var pm = /^::?(before|after)$/i.exec(ps);
++        if (pm) p = pm[1].toLowerCase() === "before" ? 3 : 4; else none = true;
++      }
++      var std = none ? [] : names, customs = [];
++      if (!none) {
++        try { customs = web.customList(el, p).map(function (c) { return c[0]; }).sort(); } catch (e) { customs = []; }
++      }
++      var all = customs.length ? std.concat(customs) : std;
+       function longhand(name) {
+-        var v = web.computed(el, name);
++        if (none) return "";
++        var v = web.computed(el, name, p);
+         if (v === undefined && name === "display") v = "none";
++        if (p !== 0 && name === "content" && v === "normal") v = "none";	/* CSS Content 3: normal computes to none on ::before and ::after */
+         return v === undefined ? "" : v;
+       }
++      function custom(name) { var v = none ? undefined : web.customGet(el, p, name); return v === undefined ? "" : v; }
+       function read(name) {
+-        name = String(name).toLowerCase();
++        name = String(name);
++        if (name.charAt(0) === "-" && name.charAt(1) === "-") return custom(name);
++        name = name.toLowerCase();
+         return SHORT.hasOwnProperty(name) ? SHORT[name](longhand) : longhand(name);
+       }
+       var api = { getPropertyValue: read, getPropertyPriority: function () { return ""; },
+-        item: function (i) { i = i >>> 0; return i < names.length ? names[i] : ""; },
++        item: function (i) { i = i >>> 0; return i < all.length ? all[i] : ""; },
+         setProperty: function () { throw new DOMException("These styles are computed, and therefore read-only.", "NoModificationAllowedError"); },
+         removeProperty: function () { throw new DOMException("These styles are computed, and therefore read-only.", "NoModificationAllowedError"); },
+         parentRule: null };
+-      Object.defineProperty(api, "length", { value: names.length, configurable: true });
++      Object.defineProperty(api, "length", { value: all.length, configurable: true });
+       Object.defineProperty(api, "cssText", { value: "", configurable: true });
+       return new Proxy(api, {
+         get: function (t, k) {
+           if (typeof k !== "string") return undefined;
+           if (k in t) return t[k];
+-          if (/^\d+$/.test(k)) { var i = +k; return i < names.length ? names[i] : undefined; }
++          if (/^\d+$/.test(k)) { var i = +k; return i < all.length ? all[i] : undefined; }
++          if (k.charAt(0) === "-" && k.charAt(1) === "-") return custom(k);
+           return read(dashed(k));
+         },
+         has: function (t, k) {
+           if (typeof k !== "string") return false;
+           if (k in t) return true;
+-          if (/^\d+$/.test(k)) return +k < names.length;
++          if (/^\d+$/.test(k)) return +k < all.length;
++          if (k.charAt(0) === "-" && k.charAt(1) === "-") return customs.indexOf(k) >= 0;
+           var d = dashed(k);
+-          return names.indexOf(d) >= 0 || SHORT.hasOwnProperty(d);
++          return std.indexOf(d) >= 0 || (!none && SHORT.hasOwnProperty(d));
+         },
+-        ownKeys: function () { var r = []; for (var i = 0; i < names.length; i++) r.push(String(i)); return r.concat(names); },
++        ownKeys: function () { var r = []; for (var i = 0; i < all.length; i++) r.push(String(i)); return r.concat(std); },
+         getOwnPropertyDescriptor: function (t, k) {
+           if (typeof k !== "string") return undefined;
+-          if (/^\d+$/.test(k) && +k < names.length) return { value: names[+k], enumerable: true, configurable: true, writable: false };
+-          if (names.indexOf(k) >= 0) return { value: read(k), enumerable: true, configurable: true, writable: false };
++          if (/^\d+$/.test(k) && +k < all.length) return { value: all[+k], enumerable: true, configurable: true, writable: false };
++          if (std.indexOf(k) >= 0) return { value: read(k), enumerable: true, configurable: true, writable: false };
+           return Object.getOwnPropertyDescriptor(t, k);
+         },
+         set: function () { throw new DOMException("These styles are computed, and therefore read-only.", "NoModificationAllowedError"); }
+@@ -611,6 +632,9 @@
+   /* the WebIDL snapshot declares interfaces (WebSocket, Worker, FormData, ...) without a constructor: a global defined here replaces them */
+   function claim(k, v) { Object.defineProperty(g, k, { value: v, writable: true, configurable: true, enumerable: false }); }
+ 
++  /* HTML 7.3.3: window.self is the window (workers have it; the snapshot's Window interface does not) */
++  if (typeof g.self === "undefined") claim("self", g);
++
+   /* ---- DOMException (WebIDL section 3.14.1: the legacy error names and codes) ---------------------------------------- */
+   var DOM_CODES = { IndexSizeError: 1, HierarchyRequestError: 3, WrongDocumentError: 4, InvalidCharacterError: 5, NoModificationAllowedError: 7,
+     NotFoundError: 8, NotSupportedError: 9, InUseAttributeError: 10, InvalidStateError: 11, SyntaxError: 12, InvalidModificationError: 13,
+@@ -638,23 +662,216 @@
+   }
+ 
+   /* ---- language-level web utilities ------------------------------------------------ */
+-  def(g, "structuredClone", function (v) {
+-    var seen = new Map();
+-    function c(x) {
+-      if (x === null || typeof x !== "object") { if (typeof x === "function" || typeof x === "symbol") throw new Error("DataCloneError"); return x; }
+-      if (seen.has(x)) return seen.get(x);
+-      var r;
+-      if (x instanceof Date) r = new Date(x.getTime());
+-      else if (x instanceof RegExp) r = new RegExp(x.source, x.flags);
+-      else if (x instanceof Map) { r = new Map(); seen.set(x, r); x.forEach(function (v2, k) { r.set(c(k), c(v2)); }); return r; }
+-      else if (x instanceof Set) { r = new Set(); seen.set(x, r); x.forEach(function (v2) { r.add(c(v2)); }); return r; }
+-      else if (Array.isArray(x)) { r = []; seen.set(x, r); for (var i = 0; i < x.length; i++) r[i] = c(x[i]); return r; }
+-      else if (ArrayBuffer.isView(x)) r = new x.constructor(x);
+-      else { r = {}; seen.set(x, r); Object.keys(x).forEach(function (k) { r[k] = c(x[k]); }); return r; }
+-      seen.set(x, r);
+-      return r;
++  /* ==== structured clone begin ==== */
++  /* fx-browser2-js round 5: HTML "StructuredSerializeInternal" / "StructuredDeserialize"
++   * (https://html.spec.whatwg.org/multipage/structured-data.html#structuredserializeinternal), written in JavaScript so the page and
++   * a worker run the same code. The engine's own serialiser (QuickJS-ng JS_WriteObject) refuses Error objects and turns the holes of
++   * a sparse array into undefined, so the value graph is walked here into a flat table of records that only holds primitives, bytes
++   * and references ({i: index}); that table is plain data the engine can carry between a page and a worker. This block is embedded
++   * verbatim in web.js and worker_prelude.js (a host test compares the three copies). makeStructuredClone(g) returns
++   * {serialize(value, transferList) -> {__sc: 1, t: records, v: root}, deserialize(tree), clone(value, transferList)}.
++   * Records: ["o", props] object, ["a", length, props] array (props = [[key, value], ...] of the own enumerable string keys, so holes
++   * stay holes), ["d", time], ["r", source, flags], ["w", kind, primitive] Boolean/Number/String/BigInt object, ["ab", bytes, max],
++   * ["v", ctor, buffer, byteOffset, length] typed array or DataView, ["m", entries], ["s", values], ["e", name, message, stack,
++   * hasCause, cause] Error, ["x", name, message, stack] DOMException, ["bl", bytes, type], ["f", bytes, type, name, lastModified]. */
++  function makeStructuredClone(g) {
++    var tagOf = Object.prototype.toString, hasOwn = Object.prototype.hasOwnProperty;
++    var ERROR_NAMES = { Error: 1, EvalError: 1, RangeError: 1, ReferenceError: 1, SyntaxError: 1, TypeError: 1, URIError: 1 };
++    var TA = Object.getPrototypeOf(Uint8Array.prototype);
++    var taTag = Object.getOwnPropertyDescriptor(TA, Symbol.toStringTag).get;
++    function getter(proto, name) { var d = proto && Object.getOwnPropertyDescriptor(proto, name); return d && d.get; }
++    var abLength = getter(ArrayBuffer.prototype, "byteLength"), dvLength = getter(DataView.prototype, "byteLength");
++    var mapSize = getter(Map.prototype, "size"), setSize = getter(Set.prototype, "size"), reSource = getter(RegExp.prototype, "source");
++    var sabLength = typeof SharedArrayBuffer === "function" ? getter(SharedArrayBuffer.prototype, "byteLength") : null;
++    var isError = typeof Error.isError === "function" ? Error.isError : function (v) { return tagOf.call(v) === "[object Error]"; };
++    var NOT_CLONEABLE = { "[object Promise]": 1, "[object WeakMap]": 1, "[object WeakSet]": 1, "[object WeakRef]": 1, "[object FinalizationRegistry]": 1,
++      "[object Symbol]": 1, "[object Generator]": 1, "[object AsyncGenerator]": 1, "[object Map Iterator]": 1, "[object Set Iterator]": 1,
++      "[object Array Iterator]": 1, "[object String Iterator]": 1, "[object RegExp String Iterator]": 1 };
++    var PLATFORM = ["Node", "Event", "EventTarget", "NodeList", "HTMLCollection", "NamedNodeMap", "DOMTokenList", "CSSStyleDeclaration",
++      "CSSStyleSheet", "CSSRule", "Location", "Navigator", "Storage", "Headers", "Request", "Response", "URL", "URLSearchParams", "AbortController",
++      "AbortSignal", "WebSocket", "Worker", "XMLHttpRequest", "FormData", "FileReader", "MediaQueryList", "IntersectionObserver", "ResizeObserver",
++      "MutationObserver", "CanvasRenderingContext2D", "TextEncoder", "TextDecoder", "Window"];
++    function brand(fn, v) { if (!fn) return false; try { fn.call(v); return true; } catch (e) { return false; } }
++    function dce(what) {
++      var m = what + " could not be cloned.";
++      return typeof g.DOMException === "function" ? new g.DOMException(m, "DataCloneError") : Object.assign(new Error(m), { name: "DataCloneError", code: 25 });
++    }
++    function describe(v) { try { return typeof v === "function" ? String(v) : typeof v === "symbol" ? String(v) : tagOf.call(v); } catch (e) { return "#<Object>"; } }
++    function isPlatform(v) {
++      var proto = Object.getPrototypeOf(v);
++      if (proto === Object.prototype || proto === null) return false;
++      if (v === g || typeof v.nodeType === "number") return true;
++      for (var i = 0; i < PLATFORM.length; i++) {
++        var C = g[PLATFORM[i]];
++        try { if (typeof C === "function" && v instanceof C) return true; } catch (e) { }
++      }
++      return false;
++    }
++    function isInstance(name, v) { var C = g[name]; try { return typeof C === "function" && v instanceof C; } catch (e) { return false; } }
++    function bytesOf(buf) { return new Uint8Array(buf.slice(0)); }
++
++    function serialize(value, transfer) {
++      var memory = new Map(), table = [], moved = new Map();
++      if (transfer !== undefined && transfer !== null) {
++        var list = Array.prototype.slice.call(transfer);
++        list.forEach(function (b) {
++          if (!brand(abLength, b)) throw dce(describe(b));
++          if (moved.has(b)) throw dce("ArrayBuffer at index " + moved.size);
++          moved.set(b, null);
++        });
++      }
++      function enc(v) {
++        if (v === null || (typeof v !== "object" && typeof v !== "function")) {
++          if (typeof v === "symbol") throw dce(String(v));
++          return v;
++        }
++        if (typeof v === "function") throw dce(describe(v));
++        if (memory.has(v)) return { i: memory.get(v) };
++        var idx = table.length;
++        table.push(null);
++        memory.set(v, idx);
++        table[idx] = record(v);
++        return { i: idx };
++      }
++      function props(v, keys) {
++        var out = [];
++        for (var i = 0; i < keys.length; i++) if (hasOwn.call(v, keys[i])) out.push([keys[i], enc(v[keys[i]])]);
++        return out;
++      }
++      function record(v) {
++        var tag = tagOf.call(v), p;
++        if (tag === "[object Boolean]" && brand(Boolean.prototype.valueOf, v)) return ["w", "Boolean", Boolean.prototype.valueOf.call(v)];
++        if (tag === "[object Number]" && brand(Number.prototype.valueOf, v)) return ["w", "Number", Number.prototype.valueOf.call(v)];
++        if (tag === "[object String]" && brand(String.prototype.valueOf, v)) return ["w", "String", String.prototype.valueOf.call(v)];
++        if (typeof BigInt === "function" && tag === "[object BigInt]" && brand(BigInt.prototype.valueOf, v)) return ["w", "BigInt", BigInt.prototype.valueOf.call(v)];
++        if (tag === "[object Date]" && brand(Date.prototype.getTime, v)) return ["d", Date.prototype.getTime.call(v)];
++        if (tag === "[object RegExp]" && brand(reSource, v)) return ["r", reSource.call(v), v.flags];
++        if (brand(sabLength, v)) throw dce("SharedArrayBuffer");
++        if (brand(abLength, v)) {
++          if (v.detached === true) throw dce("ArrayBuffer (detached)");
++          var bytes;
++          if (moved.has(v)) { var nb = v.transfer(); bytes = new Uint8Array(nb); } else bytes = bytesOf(v);
++          return ["ab", bytes, v.resizable ? v.maxByteLength : null];
++        }
++        if (taTag.call(v) !== undefined) {
++          var tn = taTag.call(v), to = v.byteOffset, tl = v.length;	/* read before the buffer may be detached by a transfer */
++          return ["v", tn, enc(v.buffer), to, tl];
++        }
++        if (brand(dvLength, v)) { var dof = v.byteOffset, dln = v.byteLength; return ["v", "DataView", enc(v.buffer), dof, dln]; }
++        if (brand(mapSize, v)) {
++          var entries = [];
++          Map.prototype.forEach.call(v, function (val, k) { entries.push([k, val]); });
++          return ["m", entries.map(function (e) { return [enc(e[0]), enc(e[1])]; })];
++        }
++        if (brand(setSize, v)) {
++          var values = [];
++          Set.prototype.forEach.call(v, function (val) { values.push(val); });
++          return ["s", values.map(enc)];
++        }
++        if (isInstance("DOMException", v)) {
++          var xs = hasOwn.call(v, "stack") ? v.stack : undefined;
++          return ["x", String(v.name), String(v.message), typeof xs === "string" ? xs : undefined];
++        }
++        if (isInstance("Blob", v) && v._b) {
++          if (isInstance("File", v)) return ["f", new Uint8Array(v._b), v.type, v.name, v.lastModified];
++          return ["bl", new Uint8Array(v._b), v.type];
++        }
++        if (isError(v) && !isPlatform(v)) {
++          var name = v.name;
++          if (!ERROR_NAMES[name]) name = "Error";
++          var md = Object.getOwnPropertyDescriptor(v, "message"), message = md && hasOwn.call(md, "value") ? String(md.value) : undefined;
++          var sd = Object.getOwnPropertyDescriptor(v, "stack"), stack = sd && hasOwn.call(sd, "value") && typeof sd.value === "string" ? sd.value : undefined;
++          var cd = Object.getOwnPropertyDescriptor(v, "cause"), hasCause = !!(cd && hasOwn.call(cd, "value"));
++          var rec = ["e", name, message, stack, hasCause, null];
++          if (hasCause) rec[5] = enc(cd.value);
++          return rec;
++        }
++        if (Array.isArray(v)) return ["a", v.length, props(v, Object.keys(v))];
++        if (isPlatform(v)) throw dce(describe(v));
++        if (NOT_CLONEABLE[tag]) throw dce(describe(v));
++        return ["o", props(v, Object.keys(v))];
++      }
++      var root = enc(value);
++      moved.forEach(function (x, b) { /* the sender's buffers were detached by record() when reached; unreached ones are detached too */
++        if (b.detached !== true) { try { b.transfer(); } catch (e) { } }
++      });
++      return { __sc: 1, t: table, v: root };
+     }
+-    return c(v);
++
++    function deserialize(tree) {
++      var t = tree.t, objs = new Array(t.length), i, r;
++      function dec(x) { return x !== null && typeof x === "object" ? objs[x.i] : x; }
++      function ctor(name) {
++        var C = g[name];
++        if (typeof C !== "function") throw dce(name);
++        return C;
++      }
++      for (i = 0; i < t.length; i++) {
++        r = t[i];
++        switch (r[0]) {
++          case "o": objs[i] = {}; break;
++          case "a": objs[i] = new Array(r[1]); break;
++          case "d": objs[i] = new Date(r[1]); break;
++          case "r": objs[i] = new RegExp(r[1], r[2]); break;
++          case "w": objs[i] = Object(r[2]); break;
++          case "m": objs[i] = new Map(); break;
++          case "s": objs[i] = new Set(); break;
++          case "ab":
++            var b = r[2] !== null && r[2] !== undefined ? new ArrayBuffer(r[1].length, { maxByteLength: r[2] }) : new ArrayBuffer(r[1].length);
++            new Uint8Array(b).set(r[1]);
++            objs[i] = b;
++            break;
++          case "e":
++            var E = ERROR_NAMES[r[1]] && typeof g[r[1]] === "function" ? g[r[1]] : Error, e = r[2] === undefined ? new E() : new E(r[2]);
++            if (r[3] !== undefined) Object.defineProperty(e, "stack", { value: r[3], writable: true, configurable: true, enumerable: false });
++            objs[i] = e;
++            break;
++          case "x":
++            var X = ctor("DOMException"), x = new X(r[2], r[1]);
++            if (r[3] !== undefined) Object.defineProperty(x, "stack", { value: r[3], writable: true, configurable: true, enumerable: false });
++            objs[i] = x;
++            break;
++          case "bl": objs[i] = new (ctor("Blob"))([r[1]], { type: r[2] }); break;
++          case "f": objs[i] = new (ctor("File"))([r[1]], r[3], { type: r[2], lastModified: r[4] }); break;
++          case "v": break;
++          default: throw dce("record " + r[0]);
++        }
++      }
++      for (i = 0; i < t.length; i++) {
++        r = t[i];
++        if (r[0] !== "v") continue;
++        var buf = dec(r[2]), V = ctor(r[1]);
++        objs[i] = new V(buf, r[3], r[4]);
++      }
++      for (i = 0; i < t.length; i++) {
++        r = t[i];
++        var o = objs[i], list, j;
++        if (r[0] === "o") list = r[1];
++        else if (r[0] === "a") list = r[2];
++        else if (r[0] === "m") {
++          for (j = 0; j < r[1].length; j++) o.set(dec(r[1][j][0]), dec(r[1][j][1]));
++          continue;
++        } else if (r[0] === "s") {
++          for (j = 0; j < r[1].length; j++) o.add(dec(r[1][j]));
++          continue;
++        } else if (r[0] === "e") {
++          if (r[4]) Object.defineProperty(o, "cause", { value: dec(r[5]), writable: true, configurable: true, enumerable: false });
++          continue;
++        } else continue;
++        for (j = 0; j < list.length; j++)
++          Object.defineProperty(o, list[j][0], { value: dec(list[j][1]), writable: true, configurable: true, enumerable: true });
++      }
++      return dec(tree.v);
++    }
++
++    return { serialize: serialize, deserialize: deserialize, clone: function (value, transfer) { return deserialize(serialize(value, transfer)); } };
++  }
++  /* ==== structured clone end ==== */
++  var SC = makeStructuredClone(g);
++  /* HTML "structuredClone(value, { transfer })": the real structured clone (Error objects, sparse arrays, transfer) */
++  def(g, "structuredClone", function structuredClone(v, options) {
++    if (arguments.length < 1) throw new TypeError("Failed to execute 'structuredClone' on 'Window': 1 argument required, but only 0 present.");
++    return SC.clone(v, options !== null && typeof options === "object" ? options.transfer : undefined);
+   });
+   function TextEncoder() {}
+   TextEncoder.prototype.encoding = "utf-8";
+@@ -2144,12 +2361,40 @@
+       });
+     }).catch(function (e) { workerReply(wk, { __ciuki: "reply", id: q.id, ok: false, error: String(e && e.message || e) }); });
+   }
++  /* WebSocket in a worker: the page owns the socket (js_ws.c) and relays opens, messages, errors and closes */
++  function workerSocket(wk, q) {
++    var sockets = wk._w.ws || (wk._w.ws = Object.create(null)), s = sockets[q.id];
++    function relay(o) { o.__ciuki = "ws"; o.id = q.id; workerReply(wk, o); }
++    if (q.op === "open") {
++      if (s) return;
++      try { s = new WebSocket(String(q.url), q.protocols ? String(q.protocols).split(/,\s*/) : []); }
++      catch (e) { relay({ ev: "error" }); relay({ ev: "close", code: 1006, reason: "", wasClean: false }); return; }
++      s.binaryType = "arraybuffer";
++      sockets[q.id] = s;
++      s.onopen = function () { relay({ ev: "open", protocol: s.protocol }); };
++      s.onmessage = function (e) { relay({ ev: "message", binary: typeof e.data !== "string", data: e.data }); };
++      s.onerror = function () { relay({ ev: "error" }); };
++      s.onclose = function (e) { delete sockets[q.id]; relay({ ev: "close", code: e.code, reason: e.reason, wasClean: e.wasClean }); };
++    } else if (s && q.op === "send") { try { s.send(q.data); } catch (e) { } }
++    else if (s && q.op === "close") { try { s.close(q.code || undefined, q.code ? q.reason : undefined); } catch (e) { } }
++  }
++  function workerSocketsClose(wk) {
++    var sockets = wk._w.ws;
++    if (!sockets) return;
++    wk._w.ws = null;
++    Object.keys(sockets).forEach(function (k) { var s = sockets[k]; s.onopen = s.onmessage = s.onerror = s.onclose = null; try { s.close(); } catch (e) { } });
++  }
+   web.workerHandler(function (id, kind, a, b, c) {
+     var wk = workers[id];
+     if (!wk) return;
+     if (kind === "message") {
+-      if (a !== null && typeof a === "object" && a.__ciuki === "fetch") { workerFetch(wk, a); return; }
+-      wk.dispatchEvent(mkEvent("MessageEvent", "message", { data: a, origin: "" }));
++      if (a !== null && typeof a === "object" && a.__ciuki !== undefined) {
++        if (a.__ciuki === "fetch") workerFetch(wk, a); else if (a.__ciuki === "ws") workerSocket(wk, a);
++        return;
++      }
++      var data;
++      try { data = SC.deserialize(a); } catch (e) { wk.dispatchEvent(mkEvent("MessageEvent", "messageerror", {})); return; }
++      wk.dispatchEvent(mkEvent("MessageEvent", "message", { data: data, origin: "" }));
+     } else if (kind === "messageerror") wk.dispatchEvent(mkEvent("MessageEvent", "messageerror", {}));
+     else if (kind === "error") {
+       var ev = mkEvent("ErrorEvent", "error", { message: a, filename: b, lineno: 0, colno: 0, error: null, cancelable: true });
+@@ -2163,20 +2408,8 @@
+       if (blobObj) { web.workerReply(id, seq, new TextDecoder().decode(blobObj._b)); return; }
+       if (abs.origin !== (g.location && g.location.origin)) { web.workerReply(id, seq, null); return; }
+       fetch(abs.href).then(function (r) { return r.ok ? r.text() : null; }).then(function (t) { web.workerReply(id, seq, t); }, function () { web.workerReply(id, seq, null); });
+-    } else if (kind === "exit") { delete workers[id]; wk._w.dead = true; }
++    } else if (kind === "exit") { workerSocketsClose(wk); delete workers[id]; wk._w.dead = true; }
+   });
+-  /* a symbol, a DOM node or the window among the first three levels of plain objects and arrays (at most 200 members each) */
+-  function hostValue(v, depth) {
+-    if (typeof v === "symbol") return true;
+-    if (v === null || typeof v !== "object") return false;
+-    if (v === g || typeof v.nodeType === "number") return true;
+-    if (depth >= 3) return false;
+-    var proto = Object.getPrototypeOf(v);
+-    if (!Array.isArray(v) && proto !== Object.prototype && proto !== null) return false;
+-    var keys = Object.keys(v);
+-    for (var i = 0; i < keys.length && i < 200; i++) if (hostValue(v[keys[i]], depth + 1)) return true;
+-    return false;
+-  }
+   function Worker(url, options) {
+     if (!new.target) throw new TypeError("Failed to construct 'Worker': Please use the 'new' operator");
+     if (arguments.length < 1) throw new TypeError("Failed to construct 'Worker': 1 argument required, but only 0 present.");
+@@ -2206,24 +2439,296 @@
+   }
+   var WKP = Worker.prototype;
+   targetMixin(WKP);
+-  WKP.postMessage = function (message) {
++  WKP.postMessage = function (message, transfer) {
+     if (arguments.length < 1) throw new TypeError("Failed to execute 'postMessage' on 'Worker': 1 argument required, but only 0 present.");
+     if (this._w.terminated || this._w.dead) return;
+-    /* HTML "StructuredSerializeInternal": symbols, functions and platform objects (nodes, the window) are not cloneable; the
+-     * engine's own serializer covers the nested cases it knows (functions) but would copy a host object as a plain one */
+-    if (hostValue(message, 0))
+-      throw new DOMException("Failed to execute 'postMessage' on 'Worker': The object could not be cloned.", "DataCloneError");
+-    var rc = web.workerPost(this._w.id, message);
++    if (transfer !== null && transfer !== undefined && !Array.isArray(transfer) && typeof transfer === "object") transfer = transfer.transfer;
++    /* HTML "StructuredSerializeInternal": the clone runs here (symbols, functions and platform objects throw DataCloneError); the
++     * records it makes are plain data the engine carries to the worker's runtime */
++    var tree = SC.serialize(message, transfer);
++    var rc = web.workerPost(this._w.id, tree);
+     if (rc === -1) throw new DOMException("Failed to execute 'postMessage' on 'Worker': The object could not be cloned.", "DataCloneError");
+   };
+   WKP.terminate = function () {
+     if (this._w.terminated) return;
+-    this._w.terminated = true; web.workerTerminate(this._w.id); delete workers[this._w.id];
++    this._w.terminated = true; web.workerTerminate(this._w.id); workerSocketsClose(this); delete workers[this._w.id];
+   };
+   Object.keys(WKP).forEach(function (k) { if (typeof Object.getOwnPropertyDescriptor(WKP, k).value === "function") Object.defineProperty(WKP, k, { enumerable: false }); });
+   Object.defineProperty(WKP, Symbol.toStringTag, { value: "Worker", configurable: true });
+   claim("Worker", Worker);
+ 
++  /* ==== xhr begin ==== */
++  /* fx-browser2-js round 5: XMLHttpRequest (XHR Standard, https://xhr.spec.whatwg.org/) over fetch(), for the page and for dedicated
++   * workers (the worker's fetch is answered by the page). This block is embedded verbatim in web.js and worker_prelude.js (a host test
++   * compares the copies). makeXhr(g, env) returns the constructor; env supplies what differs between the two scopes:
++   *   mixin(proto)           adds addEventListener/removeEventListener/dispatchEvent (the scope's own EventTarget implementation)
++   *   event(name, type, init) a new Event / ProgressEvent of the scope
++   *   fetch(url, init)       fetch(): a promise of {status, statusText, url, headers (iterable of pairs), arrayBuffer()}
++   *   base()                 the URL relative URLs resolve against
++   *   inWorker               true in a worker (synchronous requests allowed, responseType "document" ignored)
++   *   syncGet(url)           worker only: a blocking GET answered by the page, the text or null
++   *   encode(body)           optional: {bytes|string, type} for bodies the block does not know (FormData)
++   * Responses arrive whole (fetch gives no stream): readyState goes 1, 2, 3 (with one progress event) and 4. */
++  function makeXhr(g, env) {
++    var UNSENT = 0, OPENED = 1, HEADERS_RECEIVED = 2, LOADING = 3, DONE = 4;
++    var TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/, FORBIDDEN = /^(accept-charset|accept-encoding|access-control-request-headers|access-control-request-method|connection|content-length|cookie|cookie2|date|dnt|expect|host|keep-alive|origin|referer|set-cookie|set-cookie2|te|trailer|transfer-encoding|upgrade|via)$/i;
++    var TYPES = { "": 1, text: 1, arraybuffer: 1, blob: 1, json: 1, document: 1 };
++    function invalid(m, n) { return new g.DOMException(m, n); }
++    function XMLHttpRequestUpload() { }
++    env.mixin(XMLHttpRequestUpload.prototype);
++    function XMLHttpRequest() {
++      if (!new.target) throw new TypeError("Failed to construct 'XMLHttpRequest': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
++      Object.defineProperty(this, "_x", { value: { state: UNSENT, method: "GET", url: "", async: true, send: false, headers: [], done: false, token: 0, timer: 0,
++        responseType: "", timeout: 0, withCredentials: false, status: 0, statusText: "", responseURL: "", rheaders: [], body: null, mime: null, text: null, upload: new XMLHttpRequestUpload() }, enumerable: false });
++      this.onreadystatechange = this.onloadstart = this.onprogress = this.onabort = this.onerror = this.onload = this.ontimeout = this.onloadend = null;
++    }
++    var P = XMLHttpRequest.prototype;
++    env.mixin(P);
++    [["UNSENT", 0], ["OPENED", 1], ["HEADERS_RECEIVED", 2], ["LOADING", 3], ["DONE", 4]].forEach(function (a) {
++      Object.defineProperty(XMLHttpRequest, a[0], { value: a[1], enumerable: true }); Object.defineProperty(P, a[0], { value: a[1], enumerable: true });
++    });
++    function fire(self, type, loaded, total) {
++      var ev = type === "readystatechange" ? env.event("Event", type, {}) :
++        env.event("ProgressEvent", type, { lengthComputable: total > 0, loaded: loaded || 0, total: total || 0 });
++      self.dispatchEvent(ev);
++    }
++    function setState(self, s) { self._x.state = s; fire(self, "readystatechange"); }
++    function get(name, f) { Object.defineProperty(P, name, { get: f, enumerable: true, configurable: true }); }
++    get("readyState", function () { return this._x.state; });
++    get("status", function () { return this._x.status; });
++    get("statusText", function () { return this._x.statusText; });
++    get("responseURL", function () { return this._x.responseURL; });
++    get("upload", function () { return this._x.upload; });
++    Object.defineProperty(P, "timeout", { get: function () { return this._x.timeout; }, set: function (v) {
++      if (!env.inWorker && !this._x.async && this._x.state !== UNSENT) throw invalid("Failed to set the 'timeout' property on 'XMLHttpRequest': Timeouts cannot be set for synchronous requests made from a document.", "InvalidAccessError");
++      this._x.timeout = Math.max(0, Math.floor(+v) || 0);
++    }, enumerable: true, configurable: true });
++    Object.defineProperty(P, "withCredentials", { get: function () { return this._x.withCredentials; }, set: function (v) {
++      var x = this._x;
++      if (x.state !== UNSENT && x.state !== OPENED) throw invalid("Failed to set the 'withCredentials' property on 'XMLHttpRequest': The value may only be set if the object's state is UNSENT or OPENED.", "InvalidStateError");
++      if (x.send) throw invalid("Failed to set the 'withCredentials' property on 'XMLHttpRequest': The value may only be set if the object's state is UNSENT or OPENED.", "InvalidStateError");
++      x.withCredentials = !!v;
++    }, enumerable: true, configurable: true });
++    Object.defineProperty(P, "responseType", { get: function () { return this._x.responseType; }, set: function (v) {
++      var x = this._x;
++      v = String(v);
++      if (env.inWorker && v === "document") return;
++      if (!TYPES[v]) return;
++      if (x.state === LOADING || x.state === DONE) throw invalid("Failed to set the 'responseType' property on 'XMLHttpRequest': The response type cannot be set if the object's state is LOADING or DONE.", "InvalidStateError");
++      if (!env.inWorker && !x.async && x.state !== UNSENT) throw invalid("Failed to set the 'responseType' property on 'XMLHttpRequest': The response type cannot be changed for synchronous requests made from a document.", "InvalidAccessError");
++      x.responseType = v;
++    }, enumerable: true, configurable: true });
++    P.open = function (method, url, async, user, password) {
++      if (arguments.length < 2) throw new TypeError("Failed to execute 'open' on 'XMLHttpRequest': 2 arguments required, but only " + arguments.length + " present.");
++      var x = this._x;
++      method = String(method);
++      if (!TOKEN.test(method)) throw invalid("Failed to execute 'open' on 'XMLHttpRequest': '" + method + "' is not a valid HTTP method.", "SyntaxError");
++      if (/^(connect|trace|track)$/i.test(method)) throw invalid("Failed to execute 'open' on 'XMLHttpRequest': '" + method + "' HTTP method is unsupported.", "SecurityError");
++      if (/^(delete|get|head|options|post|put)$/i.test(method)) method = method.toUpperCase();
++      var abs;
++      try { abs = new g.URL(String(url), env.base()).href; } catch (e) { throw invalid("Failed to execute 'open' on 'XMLHttpRequest': Invalid URL", "SyntaxError"); }
++      var isAsync = arguments.length < 3 ? true : !!async;
++      if (!env.inWorker && !isAsync && (x.timeout !== 0 || x.withCredentials || x.responseType !== ""))
++        throw invalid("Failed to execute 'open' on 'XMLHttpRequest': Synchronous requests must not set timeout, withCredentials or responseType.", "InvalidAccessError");
++      x.token++; if (x.timer) { g.clearTimeout(x.timer); x.timer = 0; }
++      x.method = method; x.url = abs; x.async = isAsync; x.send = false; x.headers = []; x.done = false; x.status = 0; x.statusText = ""; x.responseURL = "";
++      x.rheaders = []; x.body = null; x.text = null; x.mime = null;
++      if (x.state !== OPENED) setState(this, OPENED); else x.state = OPENED;
++    };
++    P.setRequestHeader = function (name, value) {
++      if (arguments.length < 2) throw new TypeError("Failed to execute 'setRequestHeader' on 'XMLHttpRequest': 2 arguments required, but only " + arguments.length + " present.");
++      var x = this._x;
++      if (x.state !== OPENED || x.send) throw invalid("Failed to execute 'setRequestHeader' on 'XMLHttpRequest': The object's state must be OPENED.", "InvalidStateError");
++      name = String(name); value = String(value).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, "");
++      if (!TOKEN.test(name)) throw invalid("Failed to execute 'setRequestHeader' on 'XMLHttpRequest': '" + name + "' is not a valid HTTP header field name.", "SyntaxError");
++      if (/[\0\r\n]/.test(value)) throw invalid("Failed to execute 'setRequestHeader' on 'XMLHttpRequest': '" + value + "' is not a valid HTTP header field value.", "SyntaxError");
++      if (FORBIDDEN.test(name) || /^(proxy-|sec-)/i.test(name)) return;
++      for (var i = 0; i < x.headers.length; i++) if (x.headers[i][0].toLowerCase() === name.toLowerCase()) { x.headers[i][1] += ", " + value; return; }
++      x.headers.push([name, value]);
++    };
++    function charsetOf(type) { var m = /;\s*charset\s*=\s*("?)([^";\s]+)\1/i.exec(type || ""); return m ? m[2].toLowerCase() : null; }
++    /* Encoding standard "decode": the bytes of a response as text. UTF-8 with the standard's replacement of ill-formed sequences, the
++     * windows-1252 family (iso-8859-1, latin1 and ascii are labels of it) and UTF-16; any other label decodes as UTF-8. */
++    var W1252 = [0x20ac, 0x81, 0x201a, 0x192, 0x201e, 0x2026, 0x2020, 0x2021, 0x2c6, 0x2030, 0x160, 0x2039, 0x152, 0x8d, 0x17d, 0x8f,
++      0x90, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x2dc, 0x2122, 0x161, 0x203a, 0x153, 0x9d, 0x17e, 0x178];
++    function fromCodes(codes) {
++      var out = "";
++      for (var i = 0; i < codes.length; i += 4096) out += String.fromCharCode.apply(null, codes.slice(i, i + 4096));
++      return out;
++    }
++    function decodeUtf8(b) {
++      var codes = [], i = 0, n = b.length;
++      while (i < n) {
++        var c = b[i++], cp, need, lo = 0x80, hi = 0xbf;
++        if (c < 0x80) { codes.push(c); continue; }
++        if (c >= 0xc2 && c <= 0xdf) { need = 1; cp = c & 0x1f; }
++        else if (c >= 0xe0 && c <= 0xef) { if (c === 0xe0) lo = 0xa0; if (c === 0xed) hi = 0x9f; need = 2; cp = c & 0xf; }
++        else if (c >= 0xf0 && c <= 0xf4) { if (c === 0xf0) lo = 0x90; if (c === 0xf4) hi = 0x8f; need = 3; cp = c & 7; }
++        else { codes.push(0xfffd); continue; }
++        var bad = false;
++        while (need > 0) {
++          if (i >= n || b[i] < lo || b[i] > hi) { bad = true; break; }
++          lo = 0x80; hi = 0xbf; cp = (cp << 6) | (b[i++] & 0x3f); need--;
++        }
++        if (bad) { codes.push(0xfffd); continue; }
++        if (cp > 0xffff) { cp -= 0x10000; codes.push(0xd800 + (cp >> 10), 0xdc00 + (cp & 0x3ff)); } else codes.push(cp);
++      }
++      return fromCodes(codes);
++    }
++    function decodeBytes(label, b) {
++      label = (label || "utf-8").toLowerCase();
++      var codes = [], i;
++      if (/^(windows-1252|cp1252|x-cp1252|iso-8859-1|iso8859-1|iso_8859-1|latin1|l1|ascii|us-ascii|ansi_x3\.4-1968)$/.test(label)) {
++        for (i = 0; i < b.length; i++) codes.push(b[i] >= 0x80 && b[i] < 0xa0 ? W1252[b[i] - 0x80] : b[i]);
++        return fromCodes(codes);
++      }
++      if (/^(utf-16|utf-16le|ucs-2|unicode)$/.test(label) || label === "utf-16be") {
++        var be = label === "utf-16be";
++        if (b.length >= 2 && b[0] === 0xfe && b[1] === 0xff) { be = true; b = b.subarray(2); } else if (b.length >= 2 && b[0] === 0xff && b[1] === 0xfe) { be = false; b = b.subarray(2); }
++        for (i = 0; i + 1 < b.length; i += 2) codes.push(be ? (b[i] << 8) | b[i + 1] : b[i] | (b[i + 1] << 8));
++        if (i < b.length) codes.push(0xfffd);
++        return fromCodes(codes);
++      }
++      if (b.length >= 3 && b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf) b = b.subarray(3);
++      return decodeUtf8(b);
++    }
++    function decodeText(x) {
++      if (x.text !== null) return x.text;
++      var bytes = new Uint8Array(x.body || new ArrayBuffer(0)), cs = charsetOf(x.mime || header(x, "content-type"));
++      x.text = decodeBytes(cs, bytes);
++      return x.text;
++    }
++    function header(x, name) {
++      var out = [];
++      for (var i = 0; i < x.rheaders.length; i++) if (x.rheaders[i][0].toLowerCase() === name) out.push(x.rheaders[i][1]);
++      return out.length ? out.join(", ") : null;
++    }
++    P.getResponseHeader = function (name) {
++      var x = this._x;
++      name = String(name);
++      if (x.state < HEADERS_RECEIVED || x.error || FORBIDDEN_RESPONSE.test(name)) return null;
++      return header(x, name.toLowerCase());
++    };
++    var FORBIDDEN_RESPONSE = /^(set-cookie|set-cookie2)$/i;
++    P.getAllResponseHeaders = function () {
++      var x = this._x;
++      if (x.state < HEADERS_RECEIVED || x.error) return "";
++      var names = [], seen = {};
++      x.rheaders.forEach(function (h) { var n = h[0].toLowerCase(); if (!seen[n] && !FORBIDDEN_RESPONSE.test(n)) { seen[n] = true; names.push(n); } });
++      names.sort();
++      return names.map(function (n) { return n + ": " + header(x, n) + "\r\n"; }).join("");
++    };
++    P.overrideMimeType = function (mime) {
++      var x = this._x;
++      if (x.state === LOADING || x.state === DONE) throw invalid("Failed to execute 'overrideMimeType' on 'XMLHttpRequest': MimeType cannot be overridden when the state is LOADING or DONE.", "InvalidStateError");
++      x.mime = String(mime);
++    };
++    Object.defineProperty(P, "responseText", { get: function () {
++      var x = this._x;
++      if (x.responseType !== "" && x.responseType !== "text") throw invalid("Failed to read the 'responseText' property from 'XMLHttpRequest': The value is only accessible if the object's 'responseType' is '' or 'text' (was '" + x.responseType + "').", "InvalidStateError");
++      if ((x.state !== LOADING && x.state !== DONE) || x.error || x.body === null) return "";
++      return decodeText(x);
++    }, enumerable: true, configurable: true });
++    Object.defineProperty(P, "response", { get: function () {
++      var x = this._x;
++      if (x.responseType === "" || x.responseType === "text") return (x.state !== LOADING && x.state !== DONE) || x.error || x.body === null ? "" : decodeText(x);
++      if (x.state !== DONE || x.error || x.body === null) return null;
++      if (x.responseType === "arraybuffer") return x.body.slice(0);
++      if (x.responseType === "blob") return new g.Blob([new Uint8Array(x.body)], { type: x.mime || header(x, "content-type") || "" });
++      if (x.responseType === "json") { try { return JSON.parse(decodeText(x)); } catch (e) { return null; } }
++      return null;
++    }, enumerable: true, configurable: true });
++    Object.defineProperty(P, "responseXML", { get: function () {
++      var x = this._x;
++      if (x.responseType !== "" && x.responseType !== "document") throw invalid("Failed to read the 'responseXML' property from 'XMLHttpRequest': The value is only accessible if the object's 'responseType' is '' or 'document' (was '" + x.responseType + "').", "InvalidStateError");
++      return null;
++    }, enumerable: true, configurable: true });
++
++    function failure(self, token, type) {
++      var x = self._x;
++      if (x.token !== token || x.done) return;
++      x.done = true;
++      if (x.timer) { g.clearTimeout(x.timer); x.timer = 0; }
++      x.error = true; x.status = 0; x.statusText = ""; x.rheaders = []; x.body = null; x.text = null;
++      x.send = false;
++      setState(self, DONE);
++      fire(self, type, 0, 0);
++      fire(self, "loadend", 0, 0);
++    }
++    function finish(self, token, r, body) {
++      var x = self._x;
++      if (x.token !== token || x.done) return;
++      x.status = r.status; x.statusText = r.statusText || ""; x.responseURL = r.url || x.url; x.rheaders = Array.from(r.headers); x.body = body; x.text = null; x.error = false;
++      var total = +header(x, "content-length") || 0;
++      setState(self, HEADERS_RECEIVED);
++      if (x.token !== token || x.done) return;
++      setState(self, LOADING);
++      fire(self, "progress", body.byteLength, total || body.byteLength);
++      if (x.token !== token || x.done) return;
++      x.done = true;
++      if (x.timer) { g.clearTimeout(x.timer); x.timer = 0; }
++      x.send = false;
++      setState(self, DONE);
++      fire(self, "load", body.byteLength, body.byteLength);
++      fire(self, "loadend", body.byteLength, body.byteLength);
++    }
++    function bodyOf(self, data) {
++      var out = { value: undefined, type: null };
++      if (data === undefined || data === null) return out;
++      if (typeof data === "string") { out.value = data; out.type = "text/plain;charset=UTF-8"; return out; }
++      if (data instanceof g.ArrayBuffer || g.ArrayBuffer.isView(data)) { out.value = data; return out; }
++      if (g.Blob && data instanceof g.Blob) { out.value = new Uint8Array(data._b); out.type = data.type || null; return out; }
++      if (g.URLSearchParams && data instanceof g.URLSearchParams) { out.value = data.toString(); out.type = "application/x-www-form-urlencoded;charset=UTF-8"; return out; }
++      if (env.encode) { var e = env.encode(data); if (e) { out.value = e.bytes !== undefined ? e.bytes : e.string; out.type = e.type; return out; } }
++      out.value = String(data); out.type = "text/plain;charset=UTF-8";
++      return out;
++    }
++    P.send = function (data) {
++      var self = this, x = this._x;
++      if (x.state !== OPENED || x.send) throw invalid("Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.", "InvalidStateError");
++      var body = x.method === "GET" || x.method === "HEAD" ? { value: undefined, type: null } : bodyOf(self, data);
++      var headers = x.headers.map(function (h) { return [h[0], h[1]]; });
++      if (body.type && !headers.some(function (h) { return h[0].toLowerCase() === "content-type"; })) headers.push(["Content-Type", body.type]);
++      x.send = true; x.done = false; x.error = false;
++      var token = ++x.token;
++      if (!x.async) {
++        if (!env.inWorker || !env.syncGet || x.method !== "GET") { x.send = false; throw invalid("Failed to execute 'send' on 'XMLHttpRequest': Synchronous requests are only supported as GET from a worker.", "NotSupportedError"); }
++        var text = env.syncGet(x.url);
++        x.done = true; x.send = false;
++        fire(self, "loadstart", 0, 0);
++        if (text === null || text === undefined) { x.error = true; setState(self, DONE); throw invalid("Failed to execute 'send' on 'XMLHttpRequest': Failed to load '" + x.url + "'.", "NetworkError"); }
++        x.status = 200; x.statusText = "OK"; x.responseURL = x.url; x.rheaders = [["content-type", "text/plain"]]; x.body = new g.TextEncoder().encode(text).buffer; x.text = text;
++        x.state = HEADERS_RECEIVED; fire(self, "readystatechange"); x.state = LOADING; fire(self, "readystatechange");
++        setState(self, DONE); fire(self, "load", 1, 1); fire(self, "loadend", 1, 1);
++        return;
++      }
++      fire(self, "loadstart", 0, 0);
++      if (x.timeout > 0) x.timer = g.setTimeout(function () { x.timer = 0; failure(self, token, "timeout"); }, x.timeout);
++      var init = { method: x.method, headers: headers, credentials: x.withCredentials ? "include" : "same-origin", redirect: "follow" };
++      if (body.value !== undefined) init.body = body.value;
++      env.fetch(x.url, init).then(function (r) {
++        return r.arrayBuffer().then(function (b) { finish(self, token, r, b); });
++      }).catch(function () { failure(self, token, "error"); });
++    };
++    P.abort = function () {
++      var x = this._x;
++      if (x.state === OPENED && x.send || x.state === HEADERS_RECEIVED || x.state === LOADING) {
++        var token = x.token;
++        failure(this, token, "abort");
++      }
++      if (x.state === DONE) x.state = UNSENT;
++      x.token++;
++    };
++    Object.keys(P).forEach(function (k) { if (typeof Object.getOwnPropertyDescriptor(P, k).value === "function") Object.defineProperty(P, k, { enumerable: false }); });
++    Object.defineProperty(P, Symbol.toStringTag, { value: "XMLHttpRequest", configurable: true });
++    return XMLHttpRequest;
++  }
++  /* ==== xhr end ==== */
++  /* XMLHttpRequest on the page: the block above over fetch(); FormData bodies go through the multipart encoder */
++  claim("XMLHttpRequest", makeXhr(g, { mixin: targetMixin, event: mkEvent, fetch: function (u, o) { return g.fetch(u, o); },
++    base: function () { return g.location.href; }, inWorker: false,
++    encode: function (d) { if (d instanceof FormData) { var mp = multipart(d); return { bytes: mp.blob._b, type: mp.type }; } return null; } }));
++
+   /* ---- ES module graphs (HTML, "fetch a module script graph") ------------------------------------------
+    * The browser runs a module script; QuickJS links it through a synchronous loader that only knows the
+    * sources registered with moduleDefine. When the run fails for lack of an imported module, the entry comes
+--- a/netsurf/content/handlers/javascript/duktape/web.inc
++++ b/netsurf/content/handlers/javascript/duktape/web.inc
+@@ -21,6 +21,8 @@
+ #include "html/box_inspect.h"
+ #include "html/box_construct.h"
+ #include "html/private.h"
++#include "css/select.h"
++#include "utils/corestrings.h"
+ #include "duktape/private.h"
+ #include <stdlib.h>
+ #include <unistd.h>
+@@ -280,17 +282,116 @@
+ 	return 1;
+ }
+ 
++/* The generated box of a ::before or ::after style: a descendant box (the first levels only) that carries exactly that computed style. */
++static struct box *web_pseudo_box(struct box *box, const css_computed_style *style)
++{
++	struct box *c;
++	static unsigned budget;
++
++	if (style == NULL)
++		return NULL;
++	budget = 256;
++	for (c = box->children; c != NULL && budget > 0; c = c->next) {
++		budget--;
++		if (c->style == style)
++			return c;
++		if (c->children != NULL && (c->type == BOX_INLINE_CONTAINER || c->type == BOX_BLOCK || c->type == BOX_INLINE)) {
++			struct box *d;
++			for (d = c->children; d != NULL && budget > 0; d = d->next) {
++				budget--;
++				if (d->style == style)
++					return d;
++			}
++		}
++	}
++	return NULL;
++}
++
++static bool web_computed_value(const html_content *html, struct box *box, struct box *gbox, const css_computed_style *style,
++		const char *name, char *text, size_t textsize);
++
++/* The node data libcss keeps for a node's selection (the custom properties live there). */
++static void *web_node_data(duk_context *ctx)
++{
++	node_private_t *np;
++	void *data = NULL;
++
++	duk_get_prop_string(ctx, 0, PRIVATE_MAGIC);
++	np = duk_get_pointer(ctx, -1);
++	duk_pop(ctx);
++	if (np == NULL || np->node == NULL)
++		return NULL;
++	if (dom_node_get_user_data(np->node, corestring_dom___ns_key_libcss_node_data, &data) != DOM_NO_ERR)
++		return NULL;
++	return data;
++}
++
++/* customGet(node, pseudo, name) -> the computed value of a custom property ("--x", case-sensitive), undefined when the
++ * property is not defined or its value is the guaranteed-invalid value (CSS Variables 1 section 2.2). pseudo is a
++ * css_pseudo_element (0 the element itself, 3 ::before, 4 ::after). */
++static duk_ret_t web_custom_get(duk_context *ctx)
++{
++	void *data = web_node_data(ctx);
++	const char *name = duk_get_string(ctx, 2);
++	unsigned pseudo = duk_is_number(ctx, 1) ? duk_get_uint(ctx, 1) : 0;
++	lwc_string *key = NULL;
++	char *text = NULL;
++
++	if (data == NULL || name == NULL || name[0] != '-' || name[1] != '-')
++		return 0;
++	if (lwc_intern_string(name, strlen(name), &key) != lwc_error_ok)
++		return 0;
++	(void) css_ciuki_custom_get(data, pseudo, key, &text);
++	lwc_string_unref(key);
++	if (text == NULL)
++		return 0;
++	duk_push_string(ctx, text);
++	free(text);
++	return 1;
++}
++
++static void web_custom_visit(void *pw, lwc_string *name, const char *text, size_t length)
++{
++	duk_context *ctx = pw;
++	duk_idx_t at = duk_get_top(ctx) - 1;
++	duk_size_t n = duk_get_length(ctx, at);
++
++	(void) length;
++	duk_push_array(ctx);
++	duk_push_lstring(ctx, lwc_string_data(name), lwc_string_length(name));
++	duk_put_prop_index(ctx, -2, 0);
++	duk_push_string(ctx, text);
++	duk_put_prop_index(ctx, -2, 1);
++	duk_put_prop_index(ctx, at, (duk_uarridx_t) n);
++}
++
++/* customList(node, pseudo) -> [[name, value], ...] (own properties first, then inherited ones, each name once) */
++static duk_ret_t web_custom_list(duk_context *ctx)
++{
++	void *data = web_node_data(ctx);
++	unsigned pseudo = duk_is_number(ctx, 1) ? duk_get_uint(ctx, 1) : 0;
++
++	duk_push_array(ctx);
++	if (data != NULL)
++		(void) css_ciuki_custom_list(data, pseudo, web_custom_visit, ctx);
++	return 1;
++}
++
++/* computed(node, name [, pseudo]): pseudo 3 and 4 answer for ::before and ::after of the element: their own computed style
++ * (libcss keeps one when a rule matched; otherwise a blank style inheriting from the element, as CSS gives a pseudo-element
++ * that generates nothing) and the geometry of the generated box when there is one (otherwise auto and zero). */
+ static duk_ret_t web_computed(duk_context *ctx)
+ {
+ 	window_private_t *w = web_window(ctx);
+ 	node_private_t *np;
+-	struct box *box;
++	struct box *box, *gbox;
+ 	const css_computed_style *style;
++	css_computed_style *blank = NULL;
+ 	const char *name = duk_get_string(ctx, 1);
++	unsigned pseudo = duk_is_number(ctx, 2) ? duk_get_uint(ctx, 2) : 0;
+ 	char text[640];
+-	css_fixed len = 0;
+-	css_unit unit = CSS_UNIT_PX;
+-	const html_content *html;
++	static struct box nobox;
++	bool ok;
+ 
+ 	duk_get_prop_string(ctx, 0, PRIVATE_MAGIC);
+ 	np = duk_get_pointer(ctx, -1);
+@@ -298,24 +399,66 @@
+ 	if (w == NULL || w->htmlc == NULL || name == NULL || np == NULL || np->node == NULL ||
+ 			(box = box_for_node(np->node)) == NULL)
+ 		return 0;
+-	html = w->htmlc;
+ 	style = box->style;
++	gbox = box;
+ 	text[0] = 0;
+-	if (!strcmp(name, "width")) web_px(text, sizeof(text), box->width);
+-	else if (!strcmp(name, "height")) web_px(text, sizeof(text), box->height);
+-	else if (!strcmp(name, "padding-top")) web_px(text, sizeof(text), box->padding[TOP]);
+-	else if (!strcmp(name, "padding-right")) web_px(text, sizeof(text), box->padding[RIGHT]);
+-	else if (!strcmp(name, "padding-bottom")) web_px(text, sizeof(text), box->padding[BOTTOM]);
+-	else if (!strcmp(name, "padding-left")) web_px(text, sizeof(text), box->padding[LEFT]);
+-	else if (!strcmp(name, "margin-top")) web_px(text, sizeof(text), box->margin[TOP] == INT_MIN ? 0 : box->margin[TOP]);
+-	else if (!strcmp(name, "margin-right")) web_px(text, sizeof(text), box->margin[RIGHT] == INT_MIN ? 0 : box->margin[RIGHT]);
+-	else if (!strcmp(name, "margin-bottom")) web_px(text, sizeof(text), box->margin[BOTTOM] == INT_MIN ? 0 : box->margin[BOTTOM]);
+-	else if (!strcmp(name, "margin-left")) web_px(text, sizeof(text), box->margin[LEFT] == INT_MIN ? 0 : box->margin[LEFT]);
+-	else if (!strcmp(name, "border-top-width")) web_px(text, sizeof(text), box->border[TOP].width);
+-	else if (!strcmp(name, "border-right-width")) web_px(text, sizeof(text), box->border[RIGHT].width);
+-	else if (!strcmp(name, "border-bottom-width")) web_px(text, sizeof(text), box->border[BOTTOM].width);
+-	else if (!strcmp(name, "border-left-width")) web_px(text, sizeof(text), box->border[LEFT].width);
+-	else if (style == NULL) return 0;
++	if (pseudo != 0) {
++		nscss_select_ctx sctx;
++
++		if (pseudo != CSS_PSEUDO_ELEMENT_BEFORE && pseudo != CSS_PSEUDO_ELEMENT_AFTER)
++			return 0;
++		style = box->styles != NULL ? box->styles->styles[pseudo] : NULL;
++		gbox = web_pseudo_box(box, style);
++		if (gbox == NULL) {
++			memset(&nobox, 0, sizeof(nobox));
++			gbox = &nobox;
++		}
++		if (style == NULL) {
++			sctx.ctx = w->htmlc->select_ctx;
++			sctx.quirks = (w->htmlc->quirks == DOM_DOCUMENT_QUIRKS_MODE_FULL);
++			sctx.base_url = w->htmlc->base_url;
++			sctx.universal = w->htmlc->universal;
++			sctx.root_style = NULL;
++			sctx.parent_style = NULL;
++			blank = nscss_get_blank_style(&sctx, &w->htmlc->unit_len_ctx, box->style);
++			if (blank == NULL)
++				return 0;
++			style = blank;
++		}
++	}
++	ok = web_computed_value(w->htmlc, box, gbox, style, name, text, sizeof(text));
++	if (blank != NULL)
++		css_computed_style_destroy(blank);
++	if (!ok)
++		return 0;
++	duk_push_string(ctx, text);
++	return 1;
++}
++
++static bool web_computed_value(const html_content *html, struct box *box, struct box *gbox, const css_computed_style *style,
++		const char *name, char *out, size_t outsize)
++{
++	char text[640];
++	css_fixed len = 0;
++	css_unit unit = CSS_UNIT_PX;
++
++	text[0] = 0;
++	if (gbox != box && gbox->style == NULL && (!strcmp(name, "width") || !strcmp(name, "height"))) snprintf(text, sizeof(text), "auto");
++	else if (!strcmp(name, "width")) web_px(text, sizeof(text), gbox->width);
++	else if (!strcmp(name, "height")) web_px(text, sizeof(text), gbox->height);
++	else if (!strcmp(name, "padding-top")) web_px(text, sizeof(text), gbox->padding[TOP]);
++	else if (!strcmp(name, "padding-right")) web_px(text, sizeof(text), gbox->padding[RIGHT]);
++	else if (!strcmp(name, "padding-bottom")) web_px(text, sizeof(text), gbox->padding[BOTTOM]);
++	else if (!strcmp(name, "padding-left")) web_px(text, sizeof(text), gbox->padding[LEFT]);
++	else if (!strcmp(name, "margin-top")) web_px(text, sizeof(text), gbox->margin[TOP] == INT_MIN ? 0 : gbox->margin[TOP]);
++	else if (!strcmp(name, "margin-right")) web_px(text, sizeof(text), gbox->margin[RIGHT] == INT_MIN ? 0 : gbox->margin[RIGHT]);
++	else if (!strcmp(name, "margin-bottom")) web_px(text, sizeof(text), gbox->margin[BOTTOM] == INT_MIN ? 0 : gbox->margin[BOTTOM]);
++	else if (!strcmp(name, "margin-left")) web_px(text, sizeof(text), gbox->margin[LEFT] == INT_MIN ? 0 : gbox->margin[LEFT]);
++	else if (!strcmp(name, "border-top-width")) web_px(text, sizeof(text), gbox->border[TOP].width);
++	else if (!strcmp(name, "border-right-width")) web_px(text, sizeof(text), gbox->border[RIGHT].width);
++	else if (!strcmp(name, "border-bottom-width")) web_px(text, sizeof(text), gbox->border[BOTTOM].width);
++	else if (!strcmp(name, "border-left-width")) web_px(text, sizeof(text), gbox->border[LEFT].width);
++	else if (style == NULL) return false;
+ 	else if (!strcmp(name, "display")) snprintf(text, sizeof(text), "%s", web_display_name(css_computed_display(style, box->parent == NULL)));
+ 	else if (!strcmp(name, "position")) {
+ 		switch (css_computed_position(style)) {
+@@ -383,10 +526,10 @@
+ 		default: snprintf(text, sizeof(text), "left"); break;
+ 		}
+ 	} else if (cs_generic(style, &html->unit_len_ctx, name, text, sizeof(text))) {
+-	} else if (cs_special(style, &html->unit_len_ctx, box, name, text, sizeof(text))) {
+-	} else return 0;
+-	duk_push_string(ctx, text);
+-	return 1;
++	} else if (cs_special(style, &html->unit_len_ctx, gbox, name, text, sizeof(text))) {
++	} else return false;
++	snprintf(out, outsize, "%s", text);
++	return true;
+ }
+ 
+ /* moduleDefine(url, text): register the source of a module for the loader (duk_qjs.c). */
+@@ -816,7 +959,9 @@
+ 	web_def(ctx, "clipboard", web_clipboard, 1);
+ 	web_def(ctx, "elementFromPoint", web_element_from_point, 2);
+ 	web_def(ctx, "box", web_box, 3);
+-	web_def(ctx, "computed", web_computed, 2);
++	web_def(ctx, "computed", web_computed, 3);
++	web_def(ctx, "customGet", web_custom_get, 3);
++	web_def(ctx, "customList", web_custom_list, 2);
+ 	web_def(ctx, "computedNames", web_computed_names, 0);
+ 	web_def(ctx, "moduleDefine", web_module_define, 2);
+ 	web_def(ctx, "moduleRun", web_module_run, 2);
+--- a/netsurf/content/handlers/javascript/duktape/dukky.c
++++ b/netsurf/content/handlers/javascript/duktape/dukky.c
+@@ -1361,7 +1361,7 @@
+ 	}
+ 
+ 	dom_string_unref(onname);
+-	duk_push_lstring(ctx, dom_string_data(val), dom_string_length(val));
++	duk_push_lstring(ctx, dom_string_data(val), dom_string_byte_length(val));
+ 	dom_string_unref(val);
+ }
+ 
+@@ -1374,7 +1374,7 @@
+ 	 */
+ 	duk_get_prop_string(ctx, -1, HANDLER_MAGIC);
+ 	/* ... node handlers */
+-	duk_push_lstring(ctx, dom_string_data(name), dom_string_length(name));
++	duk_push_lstring(ctx, dom_string_data(name), dom_string_byte_length(name));
+ 	/* ... node handlers name */
+ 	duk_get_prop(ctx, -2);
+ 	/* ... node handlers handler? */
+@@ -1434,7 +1434,7 @@
+ 		NSLOG(dukky, DEBUG, "Unable to find the event name");
+ 		return;
+ 	}
+-	NSLOG(dukky, DEBUG, "Event's name is %*s", (int)dom_string_length(name),
++	NSLOG(dukky, DEBUG, "Event's name is %*s", (int)dom_string_byte_length(name),
+ 	      dom_string_data(name));
+ 	exc = dom_event_get_event_phase(evt, &phase);
+ 	if (exc != DOM_NO_ERR) {
+@@ -1512,7 +1512,7 @@
+ 	duk_pop(ctx);
+ handle_extras:
+ 	/* ... */
+-	duk_push_lstring(ctx, dom_string_data(name), dom_string_length(name));
++	duk_push_lstring(ctx, dom_string_data(name), dom_string_byte_length(name));
+ 	dukky_push_node(ctx, (dom_node *)targ);
+ 	/* ... type node */
+ 	if (dukky_event_target_push_listeners(ctx, true)) {
+@@ -1639,7 +1639,7 @@
+ 	/* ... node */
+ 	duk_get_prop_string(ctx, -1, HANDLER_LISTENER_MAGIC);
+ 	/* ... node handlers */
+-	duk_push_lstring(ctx, dom_string_data(name), dom_string_length(name));
++	duk_push_lstring(ctx, dom_string_data(name), dom_string_byte_length(name));
+ 	/* ... node handlers name */
+ 	if (duk_has_prop(ctx, -2)) {
+ 		/* ... node handlers */
+@@ -1648,7 +1648,7 @@
+ 		return;
+ 	}
+ 	/* ... node handlers */
+-	duk_push_lstring(ctx, dom_string_data(name), dom_string_length(name));
++	duk_push_lstring(ctx, dom_string_data(name), dom_string_byte_length(name));
+ 	/* ... node handlers name */
+ 	duk_push_boolean(ctx, true);
+ 	/* ... node handlers name true */
+@@ -1672,10 +1672,10 @@
+ 	if (exc != DOM_NO_ERR) {
+ 		NSLOG(dukky, DEBUG,
+ 		      "Unable to register listener for %p.%*s", ele,
+-		      (int)dom_string_length(name), dom_string_data(name));
++		      (int)dom_string_byte_length(name), dom_string_data(name));
+ 	} else {
+ 		NSLOG(dukky, DEBUG, "have registered listener for %p.%*s",
+-		      ele, (int)dom_string_length(name), dom_string_data(name));
++		      ele, (int)dom_string_byte_length(name), dom_string_data(name));
+ 	}
+ 	dom_event_listener_unref(listen);
+ }
+@@ -1797,7 +1797,7 @@
+ 			 */
+ 			goto skip_register;
+ 		}
+-		if (dom_string_length(key) > 2) {
++		if (dom_string_byte_length(key) > 2) {
+ 			/* Can be on* */
+ 			const uint8_t *data = (const uint8_t *)dom_string_data(key);
+ 			if (data[0] == 'o' && data[1] == 'n') {
+--- a/netsurf/content/handlers/javascript/duktape/Node.bnd
++++ b/netsurf/content/handlers/javascript/duktape/Node.bnd
+@@ -43,7 +43,7 @@
+ 	dom_string *str = NULL;
+ 	exc = dom_node_get_node_name(priv->node, &str);
+ 	if (exc != DOM_NO_ERR) return 0;
+-	duk_push_lstring(ctx, dom_string_data(str), dom_string_length(str));
++	duk_push_lstring(ctx, dom_string_data(str), dom_string_byte_length(str));
+ 	dom_string_unref(str);
+ 	return 1;
+ %}
+@@ -55,7 +55,7 @@
+ 	exc = dom_node_get_base(priv->node, &base);
+ 	if (exc != DOM_NO_ERR) return 0;
+ 	assert(base != NULL);
+-	duk_push_lstring(ctx, dom_string_data(base), dom_string_length(base));
++	duk_push_lstring(ctx, dom_string_data(base), dom_string_byte_length(base));
+ 	dom_string_unref(base);
+ 	return 1;
+ %}
+@@ -204,7 +204,7 @@
+ 	}
+ 
+ 	if (content != NULL) {
+-		duk_push_lstring(ctx, dom_string_data(content), dom_string_length(content));
++		duk_push_lstring(ctx, dom_string_data(content), dom_string_byte_length(content));
+ 		dom_string_unref(content);
+ 		return 1;
+ 	}
+@@ -236,7 +236,7 @@
+ 	}
+ 
+ 	if (content != NULL) {
+-		duk_push_lstring(ctx, dom_string_data(content), dom_string_length(content));
++		duk_push_lstring(ctx, dom_string_data(content), dom_string_byte_length(content));
+ 		dom_string_unref(content);
+ 		return 1;
+ 	}
+@@ -357,7 +357,7 @@
+ 	dom_string_unref(ns);
+ 	if (exc != DOM_NO_ERR) return 0;
+ 	if (pfx == NULL) return 0;
+-	duk_push_lstring(ctx, dom_string_data(pfx), dom_string_length(pfx));
++	duk_push_lstring(ctx, dom_string_data(pfx), dom_string_byte_length(pfx));
+ 	dom_string_unref(pfx);
+ 	return 0;
+ %}
+@@ -374,7 +374,7 @@
+ 	dom_string_unref(pfx);
+ 	if (exc != DOM_NO_ERR) return 0;
+ 	if (ns == NULL) return 0;
+-	duk_push_lstring(ctx, dom_string_data(ns), dom_string_length(ns));
++	duk_push_lstring(ctx, dom_string_data(ns), dom_string_byte_length(ns));
+ 	dom_string_unref(ns);
+ 	return 0;
+ %}
+--- a/netsurf/content/handlers/javascript/duktape/Element.bnd
++++ b/netsurf/content/handlers/javascript/duktape/Element.bnd
+@@ -233,7 +233,7 @@
+ 		duk_push_lstring(ctx, "", 0);
+ 	} else {
+ 		duk_push_lstring(ctx, dom_string_data(idstr),
+-				 dom_string_length(idstr));
++				 dom_string_byte_length(idstr));
+ 		dom_string_unref(idstr);
+ 	}
+ 	return 1;
+@@ -299,7 +299,7 @@
+ 		duk_push_null(ctx);
+ 	} else {
+ 		duk_push_lstring(ctx, dom_string_data(attr_value),
+-				 dom_string_length(attr_value));
++				 dom_string_byte_length(attr_value));
+ 		dom_string_unref(attr_value);
+ 	}
+ 	return 1;
+@@ -368,7 +368,7 @@
+ 		duk_push_lstring(ctx, "", 0);
+ 	} else {
+ 		duk_push_lstring(ctx, dom_string_data(classstr),
+-				 dom_string_length(classstr));
++				 dom_string_byte_length(classstr));
+ 		dom_string_unref(classstr);
+ 	}
+ 	return 1;
+--- a/netsurf/content/handlers/javascript/duktape/Event.bnd
++++ b/netsurf/content/handlers/javascript/duktape/Event.bnd
+@@ -37,7 +37,7 @@
+ 		duk_push_lstring(ctx, "", 0);
+ 	} else {
+ 		duk_push_lstring(ctx, dom_string_data(ret),
+-				dom_string_length(ret));
++				dom_string_byte_length(ret));
+ 		dom_string_unref(ret);
+ 	}
+ 
+--- a/netsurf/content/handlers/javascript/duktape/KeyboardEvent.bnd
++++ b/netsurf/content/handlers/javascript/duktape/KeyboardEvent.bnd
+@@ -20,7 +20,7 @@
+ 		return 0;
+ 	}
+ 
+-	duk_push_lstring(ctx, dom_string_data(key), dom_string_length(key));
++	duk_push_lstring(ctx, dom_string_data(key), dom_string_byte_length(key));
+ 	dom_string_unref(key);
+ 	return 1;
+ %}
+@@ -35,7 +35,7 @@
+ 		return 0;
+ 	}
+ 
+-	duk_push_lstring(ctx, dom_string_data(code), dom_string_length(code));
++	duk_push_lstring(ctx, dom_string_data(code), dom_string_byte_length(code));
+ 	dom_string_unref(code);
+ 	return 1;
+ %}
+--- a/netsurf/content/handlers/javascript/duktape/DOMTokenList.bnd
++++ b/netsurf/content/handlers/javascript/duktape/DOMTokenList.bnd
+@@ -52,7 +52,7 @@
+         return 1;
+     }
+ 
+-    duk_push_lstring(ctx, dom_string_data(value), dom_string_length(value));
++    duk_push_lstring(ctx, dom_string_data(value), dom_string_byte_length(value));
+ 	dom_string_unref(value);
+ 
+ 	return 1;
+--- a/netsurf/content/handlers/javascript/duktape/DOMSettableTokenList.bnd
++++ b/netsurf/content/handlers/javascript/duktape/DOMSettableTokenList.bnd
+@@ -21,7 +21,7 @@
+ 	exc = dom_tokenlist_get_value(priv->parent.tokens, &value);
+ 	if (exc != DOM_NO_ERR) return 0; /* coerced to undefined */
+ 
+-	duk_push_lstring(ctx, dom_string_data(value), dom_string_length(value));
++	duk_push_lstring(ctx, dom_string_data(value), dom_string_byte_length(value));
+ 	dom_string_unref(value);
+ 
+ 	return 1;
+--- a/netsurf/content/handlers/javascript/duktape/CanvasRenderingContext2D.bnd
++++ b/netsurf/content/handlers/javascript/duktape/CanvasRenderingContext2D.bnd
+@@ -142,7 +142,7 @@
+ 					&width_s);
+ 	if (exc == DOM_NO_ERR && width_s != NULL) {
+ 		const char *ptr = (const char *)dom_string_data(width_s);
+-		const char *endptr = ptr + dom_string_length(width_s);
++		const char *endptr = ptr + dom_string_byte_length(width_s);
+ 		char * ended;
+ 		unsigned long width_n = strtoul(ptr, &ended, 10);
+ 
+@@ -159,7 +159,7 @@
+ 					&height_s);
+ 	if (exc == DOM_NO_ERR && height_s != NULL) {
+ 		const char *ptr = (const char *)dom_string_data(height_s);
+-		const char *endptr = ptr + dom_string_length(height_s);
++		const char *endptr = ptr + dom_string_byte_length(height_s);
+ 		char * ended;
+ 		unsigned long height_n = strtoul(ptr, &ended, 10);
+ 
+--- a/nsgenbind/src/duk-libdom-generated.c
++++ b/nsgenbind/src/duk-libdom-generated.c
+@@ -109,7 +109,7 @@
+                         "\tif (str != NULL) {\n"
+                         "\t\tduk_push_lstring(ctx,\n"
+                         "\t\t\tdom_string_data(str),\n"
+-                        "\t\t\tdom_string_length(str));\n"
++                        "\t\t\tdom_string_byte_length(str));\n"
+                         "\t\tdom_string_unref(str);\n"
+                         "\t} else {\n");
+                 if (atributee->typev[0].nullable) {
+--- a/libcss/src/select/custom.c
++++ b/libcss/src/select/custom.c
+@@ -723,3 +723,106 @@
+ 	css__propstrings_unref();
+ 	return error;
+ }
++
++/* ---- CiukiOS fx-browser2-js round 5: the computed custom properties of a node, for getComputedStyle ---- */
++static custom_entry *peek_entry(struct css_custom_env *e, lwc_string *name)
++{
++	if (e == NULL || e->count == 0) return NULL;
++	unsigned mask = e->capacity * 2 - 1;
++	unsigned at = lwc_string_hash_value(name) & mask;
++	for (unsigned probe = 0; probe <= mask; probe++) {
++		bool equal;
++		if (e->index[at] == 0) return NULL;
++		custom_entry *found = &e->entries[e->index[at] - 1];
++		if (lwc_string_isequal(found->name, name, &equal) == lwc_error_ok && equal) return found;
++		at = (at + 1) & mask;
++	}
++	return NULL;
++}
++
++/* The tokens of a value as CSS text: the lexer's text for every token (strings and urls quoted again), whitespace
++ * collapsed to one space, no leading or trailing space. */
++static char *tokens_text(const css_custom_tokens *v, size_t *length)
++{
++	size_t cap = 64, n = 0;
++	char *out = malloc(cap);
++	if (out == NULL) return NULL;
++	for (unsigned i = 0; i < v->count; i++) {
++		const css_token *t = parserutils_vector_peek(v->vector, i);
++		const char *prefix = "", *suffix = "";
++		const char *data = t->idata != NULL ? lwc_string_data(t->idata) : " ";
++		size_t len = t->idata != NULL ? lwc_string_length(t->idata) : 1;
++		switch (t->type) {
++		case CSS_TOKEN_S: data = " "; len = 1; break;
++		case CSS_TOKEN_STRING: prefix = "\""; suffix = "\""; break;
++		case CSS_TOKEN_URI: prefix = "url("; suffix = ")"; break;
++		case CSS_TOKEN_FUNCTION: suffix = "("; break;
++		case CSS_TOKEN_ATKEYWORD: prefix = "@"; break;
++		case CSS_TOKEN_HASH: prefix = "#"; break;
++		case CSS_TOKEN_PERCENTAGE: suffix = "%"; break;
++		default: break;
++		}
++		size_t need = strlen(prefix) + len + strlen(suffix) + 1;
++		if (t->type == CSS_TOKEN_S && (n == 0 || out[n - 1] == ' ')) continue;
++		if (n + need >= cap) {
++			while (n + need >= cap) cap *= 2;
++			char *grown = realloc(out, cap);
++			if (grown == NULL) { free(out); return NULL; }
++			out = grown;
++		}
++		memcpy(out + n, prefix, strlen(prefix)); n += strlen(prefix);
++		memcpy(out + n, data, len); n += len;
++		memcpy(out + n, suffix, strlen(suffix)); n += strlen(suffix);
++	}
++	while (n > 0 && out[n - 1] == ' ') n--;
++	out[n] = 0;
++	*length = n;
++	return out;
++}
++
++css_error css_ciuki_custom_get(void *node_data, uint32_t pseudo, lwc_string *name, char **text)
++{
++	struct css_node_data *data = node_data;
++	size_t length;
++	*text = NULL;
++	if (data == NULL || pseudo >= CSS_PSEUDO_ELEMENT_COUNT || name == NULL) return CSS_OK;
++	for (struct css_custom_env *e = data->custom[pseudo]; e != NULL; e = e->parent) {
++		custom_entry *entry = peek_entry(e, name);
++		if (entry == NULL) continue;
++		if (entry->value == NULL) return CSS_OK;
++		*text = tokens_text(entry->value, &length);
++		return *text != NULL ? CSS_OK : CSS_NOMEM;
++	}
++	return CSS_OK;
++}
++
++css_error css_ciuki_custom_list(void *node_data, uint32_t pseudo, css_custom_property_visit visit, void *pw)
++{
++	struct css_node_data *data = node_data;
++	enum { SEEN_LIMIT = 1024 };
++	lwc_string **seen;
++	unsigned count = 0;
++	css_error result = CSS_OK;
++	if (data == NULL || pseudo >= CSS_PSEUDO_ELEMENT_COUNT || visit == NULL) return CSS_OK;
++	/* on the heap: 1024 pointers are the whole 4 KiB frame budget of the i686 target */
++	seen = malloc(SEEN_LIMIT * sizeof(*seen));
++	if (seen == NULL) return CSS_NOMEM;
++	for (struct css_custom_env *e = data->custom[pseudo]; e != NULL && result == CSS_OK; e = e->parent) {
++		for (unsigned i = 0; i < e->count; i++) {
++			custom_entry *entry = &e->entries[i];
++			bool dup = false;
++			for (unsigned j = 0; j < count && !dup; j++) dup = seen[j] == entry->name;
++			if (dup) continue;
++			if (count == SEEN_LIMIT) { free(seen); return CSS_OK; }
++			seen[count++] = entry->name;
++			if (entry->value == NULL) continue;
++			size_t length;
++			char *text = tokens_text(entry->value, &length);
++			if (text == NULL) { result = CSS_NOMEM; break; }
++			visit(pw, entry->name, text, length);
++			free(text);
++		}
++	}
++	free(seen);
++	return result;
++}
+--- a/libcss/include/libcss/select.h
++++ b/libcss/include/libcss/select.h
+@@ -225,6 +225,16 @@
+ 		css_select_results **result);
+ css_error css_select_results_destroy(css_select_results *results);
+ 
++/* CiukiOS fx-browser2-js round 5 (CSSOM getComputedStyle, CSS Variables 1 "computed value"): the custom properties the
++ * selection computed for a node, from the node data the select handler keeps (set_libcss_node_data). The pseudo element
++ * is a css_pseudo_element. A text is the computed value (var() substituted) written back as tokens, leading and trailing
++ * whitespace removed; a guaranteed-invalid value has no text. */
++typedef void (*css_custom_property_visit)(void *pw, lwc_string *name, const char *text, size_t length);
++/* *text is malloc()ed (the caller frees it), or NULL when the property is not defined or its value is guaranteed-invalid. */
++css_error css_ciuki_custom_get(void *node_data, uint32_t pseudo_element, lwc_string *name, char **text);
++/* The defined properties with a value, the node's own before inherited ones, each name once (at most 1024). */
++css_error css_ciuki_custom_list(void *node_data, uint32_t pseudo_element, css_custom_property_visit visit, void *pw);
++
+ css_error css_select_font_faces(css_select_ctx *ctx,
+ 		const css_media *media,
+ 		const css_unit_ctx *unit_ctx,
