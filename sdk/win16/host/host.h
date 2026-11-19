@@ -107,6 +107,9 @@ struct w16_host {
     uint8_t initialized[W16_MODULES_MAX];
     struct w16_local_heap *library_local[W16_MODULES_MAX];
     struct w16_local_grow library_grow[W16_MODULES_MAX];
+    /* fx-inst-win16 round 3: local heaps another DLL makes in a GlobalAlloc block it owns (the OLE 2 libraries
+     * call LocalInit on one); keyed by the block's selector, dropped when the block is gone. */
+    struct {uint16_t selector;struct w16_local_heap *heap;struct w16_local_grow grow;} block_local[16];
     const char *failure;
     uint16_t return32;
     uint16_t bios_ivt,bios_bda,bios_rom,bios_zero;
@@ -173,6 +176,7 @@ void w16_host_before_wait(struct w16_host *, uint32_t *);
 void w16_host_after_wait(struct w16_host *, uint32_t);
 int w16_host_native_enter(struct w16_host *);
 void w16_host_native_leave(struct w16_host *,int);
+uint32_t w16_host_compat_flags(struct w16_host *, const char *);
 int w16_host_callback(void *, struct w16_task *, const struct w16_callback_frame *, uint32_t *);
 /* Used by USE32 extenders: full-width code/stack, independent CS.D and SS.B. */
 uint32_t w16_host_call32(struct w16_host *, unsigned, struct w16_address32,

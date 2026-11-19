@@ -257,7 +257,7 @@ class ExecutionTests(unittest.TestCase):
 
     def test_real_watcom_program_runs_through_the_run_contract(self):
         """A real Open Watcom Win16 CRT program: loader, stubs and RUN events on libx86emu."""
-        # GetVersion's low byte is 3 (Windows 3.95 to 16-bit callers); WinMain returns it + 4.
+        # GetVersion's low byte is 3 (Windows 3.98 to 16-bit callers); WinMain returns it + 4.
         result = subprocess.run([str(self.runner), str(self.apps['hello16']), '7'], capture_output=True, text=True,
                                 env=env(), timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

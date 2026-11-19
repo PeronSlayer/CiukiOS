@@ -155,6 +155,16 @@ static void lfn_amendment_tests(struct dfv2_backend *b) {
     k=lfn_call(b,0x71a1,search,0,0,0); CHECK(!(k.flags&1));
     k=lfn_call(b,0x714e,0,0x0808,0,1); CHECK((k.flags&1) && k.ax==18);
     ifs->view[3]=saved; OK(vfs_detach(&space,4));
+    /* fx-inst-win16 round 3: Windows 98 names a FAT32 volume "FAT32" in 71A0h (the native dos_file personality
+     * answers the same). 71A0h reads only the volume's FAT type, so the mounted test volume stands in with
+     * type 32 (the type is a cluster-count result in fat_mount; a real 32 MiB image adds nothing here). */
+    static struct fat_volume fat32; fat32=volume; fat32.type=32; fat32.start=volume.start+volume.sectors; fat32.sectors=1; /* a disjoint extent for vfs_attach */
+    OK(vfs_attach(&space,5,&fat32));
+    ifs->view[3]=(struct dfv2_ifs_view){.table=&table,.drive=5,.generation=space.generation[5]};
+    strcpy((char *)input,"D:\\"); k=lfn_call(b,0x71a0,0,6,0,0); CHECK(!(k.flags&1) && k.cx==255 && k.dx==260);
+    CHECK(!strcmp((char *)output,"FAT32") && k.bx==0x4006);
+    k=lfn_call(b,0x71a0,0,5,0,0); CHECK((k.flags&1) && k.ax==24);               /* "FAT32" needs 6 bytes */
+    ifs->view[3]=saved; space.volumes[5]=0; space.generation[5]++;      /* not fat_unmount: the volume object is a copy of C: */
     /* #14: actual CP1252 and CP437 output for U+0192, not Latin-1. */
     fs_wr16(input,0x192); fs_wr16(input+2,0);
     k=lfn_call(b,0x71a8,0,0,0x102,0); CHECK(!(k.flags&1) && output[0]==0x83 && !output[1]);

@@ -110,16 +110,23 @@ enum w16_catchbuf_word { W16_CATCH_IP, W16_CATCH_CS, W16_CATCH_SP, W16_CATCH_BP,
 
 /* GetWinFlags / __WINFLAGS (P4): WF_PMODE | WF_CPU486 | WF_ENHANCED | WF_80x87 | WF_PAGING. */
 #define W16_WINFLAGS 0x0c29u
-/* D-VER identity (P8), corrected 2026-11-06 before any consumer: Windows
- * 9x reports Windows 3.95 to 16-bit GetVersion callers (Wine kernel.c
- * GetVersion16: every version above 3 is MAKEWORD(3, 95); Raymond Chen,
- * devblogs.microsoft.com/oldnewthing/20040213-00/?p=40633), with
- * the DOS version in the high word (Windows 3.1 SDK GetVersion: major in the
- * high byte); Windows 98's DOS is 7.10 (Wine reports 7.0 for 95 and 98: a
- * recorded departure). INT 2Fh 1600h returns AL = 4, AH = 10 on Windows 98. */
-#define W16_VERSION_WINDOWS 0x5f03u  /* AL major 3, AH minor 95 */
+/* D-VER identity (P8). fx-inst-win16 round 3 (2026-11-19): Windows 98 reports
+ * Windows 3.98 to 16-bit GetVersion callers (Windows 98 Resource Kit, ch. 25
+ * "Fixing Version-Checking Errors": "Windows 98 tries to accommodate this possible
+ * version-checking error by reporting 3.98 as the version"; Windows 95 reports
+ * 3.95: Microsoft KB Q131371, Raymond Chen, devblogs.microsoft.com/oldnewthing/
+ * 20040213-00/?p=40633). Earlier rounds answered 3.95 (Wine 10.0 krnl386.exe16
+ * GetVersion16 answers MAKEWORD(3,95) for every 9x version: a recorded departure).
+ * The DOS version is in the high word (Windows 3.1 SDK GetVersion: major in the
+ * high byte); Windows 98's DOS is 7.10 (Wine reports 7.0). INT 2Fh 1600h returns
+ * AL = 4, AH = 10 on Windows 98. */
+#define W16_VERSION_WINDOWS 0x6203u  /* AL major 3, AH minor 98 */
 #define W16_VERSION_DOS 0x070au      /* major 7 (high byte), minor 10 */
-#define W16_VERSION_GETVERSION 0x070a5f03u
+#define W16_VERSION_GETVERSION 0x070a6203u
+/* WIN.INI [Compatibility] <module>=0x00200000 (Windows 98 Resource Kit, ch. 25): the
+ * task sees Windows 3.10 from GetVersion; the DOS version in the high word is kept. */
+#define W16_COMPAT_WINVER31 0x00200000u
+#define W16_VERSION_WIN31 0x0a03u    /* AL major 3, AH minor 10 */
 #define W16_VERSION_INT2F_1600 0x0a04u /* AX: AL major 4, AH minor 10 */
 
 /* Self-loading header in segment 1 (P4; Wine ne_segment.c:70-84). */
@@ -256,6 +263,7 @@ struct w16_task {
     uint16_t depth;                     /* callback levels in use */
     uint16_t flags;
     uint32_t virtual_if;                /* INT 31h 0900h/CLI/STI */
+    uint32_t compat;                    /* WIN.INI [Compatibility] flags of the module, read when the task was made */
     struct w16_regs regs;
     struct w16_dos_state dos;
     struct w16_callback_level levels[W16_CALLBACK_DEPTH];

@@ -63,6 +63,9 @@ def installer(name, entry):
     return None
 
 
+COMPAT_SETUP = '[Compatibility]\r\nACMSETUP=0x00200000\r\n'
+
+
 class Inst16(unittest.TestCase):
     def test_installer_engine_api(self):
         tools = app_fixtures.watcom()
@@ -89,6 +92,31 @@ class Inst16(unittest.TestCase):
         finally:
             if disk:
                 shutil.rmtree(disk, ignore_errors=True)
+
+    def test_getversion_windows98_and_compatibility_flags(self):
+        """Windows 98 Resource Kit, ch. 25: KERNEL.GetVersion answers 3.98 (DOS 7.10); WIN.INI [Compatibility]
+        <module>=0x00200000 gives the named module Windows 3.10. The module name is the NE module name (the
+        compiled name QuickView shows), the key match is case-insensitive, the flag is the 0x00200000 bit
+        (another flag value changes nothing) and decimal values are read as decimal."""
+        tools = app_fixtures.watcom()
+        self.assertIsNotNone(tools, 'pinned Open Watcom installer required')
+        exe = app_fixtures.build_app(tools, 'inst16', ('ddeml.lib', 'shell.lib', 'ver.lib'))
+        for log, command, winini in (
+                ('inst16-ver98.log', '', ''),
+                ('inst16-ver98-other-module.log', '', '[Compatibility]\r\nOTHERAPP=0x00200000\r\n'),
+                ('inst16-ver98-other-flag.log', '', '[Compatibility]\r\nInst16=0x00000002\r\n'),
+                ('inst16-ver31.log', 'compat', '[Compatibility]\r\nINST16=0x00200000\r\n'),
+                ('inst16-ver31-lower.log', 'compat', '[compatibility]\r\ninst16=0X00200002\r\n'),
+                ('inst16-ver31-decimal.log', 'compat', '[Compatibility]\r\nInst16=2097152\r\n')):
+            with self.subTest(log=log):
+                r, text = run_host(exe, 'C:\\CIUKI\\INST16.EXE', OUT / log, 300, command=command, CIUKI_APP16_WININI=winini)
+                disk = disk_of(text)
+                try:
+                    self.assertEqual(r, 0, text[-3000:])
+                    self.assertIn('status=0 exit=77 faults=0', text, text[-3000:])
+                finally:
+                    if disk:
+                        shutil.rmtree(disk, ignore_errors=True)
 
     def test_acme_engine_api(self):
         """The calls of the ACME setup engine and the WinZip SE stub (apps/acme16.c): window properties, the
@@ -298,6 +326,43 @@ class Inst16(unittest.TestCase):
                 shutil.rmtree(disk, ignore_errors=True)
             shutil.rmtree(cd, ignore_errors=True)
 
+    def test_vb4_setup_toolkit_real_second_stage(self):
+        """Microsoft Visual Basic 4.0 Setup Toolkit, a real installer: MeggieSoft Rummy 500 (SETUP.EXE bootstrap + the
+        VB4-16-built SETUP1.EXE, SETUP.LST, STKIT416.DLL) with the Microsoft VB4 16-bit runtime installed on the
+        host's C:\\WINDOWS\\SYSTEM (VB40016.DLL, OC25.DLL, TYPELIB.DLL and the OLE 2 DLLs of the redistributable
+        vb40016a.EXE). The bootstrap runs SETUP1.EXE /REGSERVER (the $(EXESelfRegister) File1 entry: the VB runtime
+        loads OC25/OLE 2, registers its window classes and exits 0), then SETUP1.EXE "D:\\" itself. Known stop: the
+        VB runtime of the full start refuses TYPELIB.DLL as out of date and ends (docs/validation/fx-inst-win16.md,
+        Round 3); the run is checked for what is proven: both second-stage launches complete without a fault."""
+        source = installer('vb-runtime16', 'x-mrummy/setup.exe')
+        if not source or not installer('vb-runtime16', 'x-vb4rt16/OC25.DLL'):
+            self.skipTest('no local original vb-runtime16 (Rummy 500 and the vb40016a.EXE files)')
+        library = OUT / 'vb4-runtime'
+        shutil.rmtree(library, ignore_errors=True)
+        library.mkdir(parents=True)
+        for name in ('VB40016.DLL', 'OC25.DLL', 'TYPELIB.DLL', 'OLE2.DLL', 'COMPOBJ.DLL', 'STORAGE.DLL', 'OLE2DISP.DLL',
+                     'OLE2NLS.DLL', 'OLE2PROX.DLL', 'STKIT416.DLL', 'VAEN2.DLL', 'SCP.DLL', 'CTL3DV2.DLL', 'COMDLG16.OCX'):
+            shutil.copy(source / 'x-vb4rt16' / name, library / name)
+        cd = source / 'x-mrummy'
+        r, text = run_host(cd / 'setup.exe', 'D:\\setup.exe', OUT / 'vb4-rummy.log', 900, CIUKI_APP16_CDROM=str(cd),
+                           CIUKI_APP16_LIBDIR=str(library), CIUKI_APP16_DESKTOP='640x480x32',
+                           CIUKI_APP16_INSTRUCTIONS='40000000000', CIUKI_APP16_DEFAULTS='40', CIUKI_APP16_POLL_TICK='1')
+        disk = disk_of(text)
+        try:
+            self.assertEqual(r, 0, text[-3000:])
+            self.assertIn('faults=0', text)
+            self.assertIn('APP16_CHILDREN 2', text, 'SETUP1.EXE /REGSERVER and SETUP1.EXE "D:\\"')
+            self.assertEqual(text.count('APP16_CHILD status=0 exit=0'), 2)
+            self.assertNotIn('undefined dynalink', text)
+            def present(folder, name):
+                return any(p.name.lower() == name.lower() for p in (disk / folder).iterdir())
+            for name in ('VB40016.DLL', 'OC25.DLL', 'TYPELIB.DLL', 'COMPOBJ.DLL'):
+                self.assertTrue(present('C/WINDOWS/SYSTEM', name), name + ' loaded from the system directory')
+        finally:
+            if disk:
+                shutil.rmtree(disk, ignore_errors=True)
+            shutil.rmtree(library, ignore_errors=True)
+
     # ---- 16-bit self-extractors and the Microsoft ACME setup -------------------------------------
     @staticmethod
     def zip_matches(archive, root):
@@ -380,9 +445,9 @@ class Inst16(unittest.TestCase):
         """Microsoft ACME Setup 16-bit (SETUP.EXE bootstrap, ACMSETUP.EXE, MSSETUP.DLL, MSCPYDIS.DLL, TRANS16.DLL,
         TRANS16.STF): PowerPoint Viewer 97 for Windows 3.x copied, its OLE2 files and registrations done through
         ShellExecute(regedit), the Program Manager group made, ending in the restart ExitWindowsExec. The run uses
-        the Windows 3.1 GetVersion (CIUKI_APP16_GETVERSION=0a03): the product itself refuses a 32-bit Windows."""
+        the Windows 3.1 GetVersion (WIN.INI [Compatibility] ACMSETUP=0x00200000, the NE module name of the engine): the product itself refuses a 32-bit Windows."""
         cd = self.acme_cd('acme-ppview16', 'PPVIEW16.EXE')
-        r, text, disk = self.acme_run(cd, 'acme-ppview97.log', 'Setup.exe', CIUKI_APP16_GETVERSION='0a03')
+        r, text, disk = self.acme_run(cd, 'acme-ppview97.log', 'Setup.exe', CIUKI_APP16_WININI=COMPAT_SETUP)
         try:
             self.finish(r, text, disk)
             self.assertIn('APP16_CHILD status=0 exit=0', text)

@@ -206,6 +206,15 @@ static void win16_lfn_tests(void) {
     strcpy((char *)guest+W16LFN_PATH,"E:\\"); f=w16lfn(0x71a0,0,32,0); CHECK(!(f.flags&1) && f.bx==0x4006);
     CHECK(!strcmp((const char *)guest+W16LFN_REC,"CDFS"));
     bridge.view[4]=(struct dos_file_view){0}; OK(vfs_detach(&space,4));
+    /* Windows 98 names a FAT32 volume "FAT32" (the V86 IFS answers the same since round 3). 71A0h reads only the
+     * FAT type, so the mounted test volume stands in with type 32 (fat_mount derives it from the cluster count). */
+    static struct fat_volume fat32; fat32=volume; fat32.type=32; fat32.start=volume.start+volume.sectors; fat32.sectors=1; /* a disjoint extent for vfs_attach */
+    OK(vfs_attach(&space,5,&fat32)); OK(dos_file_map(&bridge,5,&table,5,true));
+    strcpy((char *)guest+W16LFN_PATH,"F:\\"); memset(guest+W16LFN_REC,0xa7,32);
+    f=w16lfn(0x71a0,0,32,0); CHECK(!(f.flags&1) && f.bx==0x4006 && f.cx==255 && f.dx==260);
+    CHECK(!strcmp((const char *)guest+W16LFN_REC,"FAT32") && guest[W16LFN_REC+6]==0xa7);
+    f=w16lfn(0x71a0,0,5,0); CHECK((f.flags&1) && f.ax==24);                 /* "FAT32" needs 6 bytes */
+    bridge.view[5]=(struct dos_file_view){0}; space.volumes[5]=0; space.generation[5]++;      /* not fat_unmount: the volume object is a copy of C: */
     teardown();
 
     /* The Win16 frontend addresses guest memory by protected selector: the
