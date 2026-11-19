@@ -52,3 +52,5 @@ class ShimTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS all 13',result.stdout)
         self.assertIn('PASS fx-d3dinteg SHIMS.INI',result.stdout)
+        self.assertIn('PASS fx-hlplay-gl registry-once syntax',result.stdout)
+        self.assertIn('PASS fx-hlplay-gl SHIMS.INI',result.stdout)

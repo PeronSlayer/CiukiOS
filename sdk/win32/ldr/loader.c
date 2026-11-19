@@ -176,11 +176,16 @@ static int locate(struct w32_loader *l, const char *name, char *path, struct w32
     }
     if(!fullpath(name)&&w32_shim_native(base)&&open_join(l,l->exe_directory,base,path,file))return 1;
     const char *store = w32_ldr_store_name(l, base);
+    /* fx-hlplay-gl: with an importer list the module named ddraw.dll is
+     * the authored DirectDraw by design (Half-Life's own launcher and
+     * software renderer); the importers' binding is recorded by
+     * bind_descriptor. "wined3d-unavailable" means the builtin is missing. */
     if (store != base)
         w32_diag("load", "ddraw.dll", "wineddraw.dll");
     else if (!w32_stricmp(base, "ddraw.dll") &&
              (w32_shim_current()->mask & W32_SHIM_BIT(W32_SH_DDRAW_WINED3D)))
-        w32_diag("load", "ddraw.dll", "wined3d-unavailable");
+        w32_diag("load", "ddraw.dll", w32_shim_current()->ddraw_importers[0] ? "authored-ddraw-scoped"
+                                                                            : "wined3d-unavailable");
     for (ULONG i = 0; i < l->builtin_count; i++)
         if (!w32_stricmp(l->builtins[i].name, store)) {
             *builtin = &l->builtins[i];
@@ -360,6 +365,7 @@ struct import_binding {
     struct w32_loader *loader;
     struct w32_module *module, *dependency;
     ULONG depth;
+    const char *delayed; /* fx-hlplay-gl: the redirected module, not loaded yet */
 };
 /* fx-d3dinteg: the module a static import of IMPORTER binds to. */
 const char *w32_ldr_import_name(const struct w32_loader *l, const char *importer, const char *module) {
@@ -370,15 +376,52 @@ const char *w32_ldr_import_name(const struct w32_loader *l, const char *importer
             return "wineddraw.dll";
     return module;
 }
+/* fx-hlplay-gl: a shim-redirected static import (ddraw.dll -> wineddraw.dll
+ * for a ddraw-wined3d importer such as Half-Life's hw.dll) is bound to
+ * ntdll's delay-load thunks: wineddraw.dll, wined3d.dll and their imports
+ * (opengl32.dll) are loaded and initialized only when the program first
+ * calls one of these entry points, i.e. when it really creates a DirectDraw
+ * object or enumerates DirectDraw devices. An OpenGL session of the same
+ * module never maps or initializes the Direct3D stack. This is the
+ * delay-load model of the Microsoft linker (/DELAYLOAD: the import is bound
+ * at the first call by a helper that calls LoadLibrary and GetProcAddress);
+ * an import with no thunk (by ordinal, unknown name) binds at load time. */
+static int bind_redirected_now(struct import_binding *b) {
+    const char *name=b->delayed;
+    b->delayed=0;
+    w32_diag("load",b->module->name,"ddraw.dll:wineddraw.dll");
+    b->dependency=load_one(b->loader,name,0,b->depth+1);
+    return b->dependency && dependency(b->loader,b->module,b->dependency);
+}
 static int bind_descriptor(void *opaque,const struct pe_import *i) {
     struct import_binding *b=opaque;
     const char *name=w32_ldr_import_name(b->loader,b->module->name,i->module);
-    if(name!=i->module)w32_diag("load",b->module->name,"ddraw.dll=wineddraw.dll");
+    b->delayed=0;
+    if(name!=i->module && b->loader->delay_import) {
+        /* ':' because the kernel's record filter refuses '='. */
+        w32_diag("load",b->module->name,"ddraw.dll:wineddraw.dll-delayed");
+        b->delayed=name;
+        b->dependency=0;
+        return 1;
+    }
+    /* fx-hlplay-gl: ':' because the kernel's record filter refuses '='. */
+    if(name!=i->module)w32_diag("load",b->module->name,"ddraw.dll:wineddraw.dll");
+    else if(!w32_stricmp(i->module,"ddraw.dll")&&w32_shim_ddraw_importer(b->module->name))
+        w32_diag("load",b->module->name,"ddraw.dll:wined3d-unavailable");
     b->dependency=load_one(b->loader,name,0,b->depth+1);
     return b->dependency && dependency(b->loader,b->module,b->dependency);
 }
 static int bind_symbol(void *opaque,const struct pe_import *i) {
     struct import_binding *b=opaque;
+    if(b->delayed) {
+        void *thunk=i->name ? b->loader->delay_import(b->loader,b->delayed,i->name) : 0;
+        if(thunk) {
+            if(!w32_pe_write(&b->module->pe,i->iat,4)) return 0;
+            w32_put32(b->module->pe.image+i->iat,(ULONG)(uintptr_t)thunk);
+            return 1;
+        }
+        if(!bind_redirected_now(b)) return 0;
+    }
     void *address=resolve(b->loader,b->dependency,i->name,i->ordinal,
                          i->name?i->hint:0xffffffffu,0);
     if(!address || !w32_pe_write(&b->module->pe,i->iat,4)) return 0;
@@ -386,7 +429,7 @@ static int bind_symbol(void *opaque,const struct pe_import *i) {
     return 1;
 }
 static int bind_imports(struct w32_loader *l,struct w32_module *m,ULONG depth) {
-    struct import_binding b={l,m,0,depth};
+    struct import_binding b={l,m,0,depth,0};
     return pe_walk_imports(&m->pe,&b,bind_descriptor,bind_symbol);
 }
 static int prepare_tls(struct w32_loader *l, struct w32_module *m) {

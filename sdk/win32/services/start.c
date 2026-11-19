@@ -432,6 +432,27 @@ W32_NORETURN void W32API CiukiProcessStart(struct w32_peb *peb) {
             }
         }
     }
+    /* fx-hlplay-gl: the compatibility database's registry-once values,
+     * written before the program reads its settings (shims.c). */
+    if (w32_shim_registry[0]) {
+        struct w32_module *advapi;
+        struct w32_shim_registry_api api = {0};
+        if (w32_ldr_load(&process_loader, "advapi32.dll", 0, &advapi)) {
+            api.create = (LONG (W32API *)(uint32_t, const char *, uint32_t, char *, uint32_t, uint32_t, void *, uint32_t *, uint32_t *))
+                w32_ldr_proc(&process_loader, advapi, "RegCreateKeyExA", 0, 0xffffffffu);
+            api.query = (LONG (W32API *)(uint32_t, const char *, void *, uint32_t *, uint8_t *, uint32_t *))
+                w32_ldr_proc(&process_loader, advapi, "RegQueryValueExA", 0, 0xffffffffu);
+            api.set = (LONG (W32API *)(uint32_t, const char *, uint32_t, uint32_t, const uint8_t *, uint32_t))
+                w32_ldr_proc(&process_loader, advapi, "RegSetValueExA", 0, 0xffffffffu);
+            api.close = (LONG (W32API *)(uint32_t))
+                w32_ldr_proc(&process_loader, advapi, "RegCloseKey", 0, 0xffffffffu);
+        }
+        /* The kernel keeps "load" records: [win32] load check=registry-once-* */
+        static const char *const outcome[] = {"registry-once-failed", "registry-once-applied",
+                                              "registry-once-present", "registry-once-none"};
+        int r = w32_shim_registry_apply(w32_shim_registry, w32_shim_registry_marker, &api);
+        w32_diag("load", main->name, outcome[r & 3]);
+    }
     w32_diag("play","loader","entry");
     ULONG result = ((ULONG(W32API *)(void))(main->pe.image + main->pe.entry))();
     /* fx-exitproc: an entry point that returns exits the process as

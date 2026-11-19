@@ -7,6 +7,7 @@
 static struct w32_loader *loader;
 void w32_ldr_bind(struct w32_loader *l) {
     loader = l;
+    if (l) l->delay_import = w32_delay_import; /* fx-hlplay-gl */
     if (l) w32_diag("demand-begin", "ntdll.dll", "v1");
 }
 /* Version comparisons must describe the protected provider actually selected

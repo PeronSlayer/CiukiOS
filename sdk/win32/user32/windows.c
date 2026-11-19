@@ -1145,6 +1145,30 @@ static void minmax_offer(struct u32_window *w, MINMAXINFO *out) {
  * activation; the erase; and WM_WINDOWPOSCHANGED with the final rectangle
  * and SWP_NOCLIENTSIZE/SWP_NOCLIENTMOVE when the client area kept its size
  * or place, which DefWindowProc turns into WM_MOVE and WM_SIZE. */
+/* fx-hlplay-gl round 2: a top-level SetWindowPos/ShowWindow the desktop
+ * refused (placement or stacking) leaves the window as it was and returns
+ * FALSE; programs rarely check (Half-Life's engine window is shown with
+ * ShowWindow and then drawn through OpenGL), so the refusal is recorded:
+ * at most 32 lines per process, never on a successful call. */
+static void pos_refused(const struct u32_window *w, UINT flags, const char *stage) {
+#ifndef W32_HOST_MODEL
+  static UINT records;
+  if (records >= 32)
+    return;
+  records++;
+  extern int wsprintfA(char *, const char *, ...);
+  DWORD saved = GetLastError();
+  char line[200];
+  wsprintfA(line, "[user32] position refused stage=%s pid=%u tid=%u hwnd=%u flags=%04x visible=%u error=%u", stage,
+            w->pid, w->tid, U32_PTR(w->handle), flags, !!(w->style & WS_VISIBLE), saved);
+  u32_backend.gate(CIUKI_SYS_DEBUG_WRITE, U32_PTR(line), w32_strlen(line), 0);
+  SetLastError(saved);
+#else
+  (void)w;
+  (void)flags;
+  (void)stage;
+#endif
+}
 #define POS_NOCHANGE (SWP_NOSIZE | SWP_NOMOVE | SWP_NOCLIENTSIZE | SWP_NOCLIENTMOVE | SWP_NOZORDER)
 #define POS_STATUS (POS_NOCHANGE | SWP_FRAMECHANGED | SWP_HIDEWINDOW | SWP_SHOWWINDOW)
 static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
@@ -1250,6 +1274,7 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
         w->style = old_style;
         w->exstyle = old_exstyle;
         w->z = old_z;
+        pos_refused(w, flags, "place");
         return 0;
       }
       rect = w->rect; /* the desktop's answer */
@@ -1261,6 +1286,7 @@ static BOOL set_pos(WINDOWPOS *pos, UINT mode) {
       w->style = old_style;
       w->exstyle = old_exstyle;
       u32_place(w);
+      pos_refused(w, flags, "order");
       return 0;
     }
     u32_restack(w, after);

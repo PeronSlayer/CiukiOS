@@ -258,6 +258,19 @@ static void abi(void) {
       assert(buffer[k] == 0xa5);
     RELEASE(view);
   }
+  /* fx-hlplay-gl: the authored DirectDraw has no Direct3D. Half-Life 1.0's
+   * launcher offers "&Direct3D" in Video modes only when QueryInterface for
+   * IID_IDirect3D3 succeeds on its own DirectDraw (hl.exe), so the dialog
+   * refuses Direct3D cleanly; hw.dll's D3D renderer gets Wine's DirectDraw
+   * through the ddraw-wined3d@1(hw.dll) shim instead. */
+  static const DDGUID d3d_iids[] = {
+      {0x3bba0080, 0x2421, 0x11cf, {0xa3, 0x1a, 0x00, 0xaa, 0x00, 0xb9, 0x33, 0x56}},
+      {0x6aae1ec1, 0x662a, 0x11d0, {0x88, 0x9d, 0x00, 0xaa, 0x00, 0xbb, 0xb7, 0x6a}},
+      {0xbb223240, 0xe72b, 0x11d0, {0xa9, 0xb4, 0x00, 0xaa, 0x00, 0xc0, 0x99, 0x3e}}};
+  for (unsigned i = 0; i < 3; i++) {
+    DD *view = (DD *)1;
+    assert(Q(d, &d3d_iids[i], &view) == (DDRESULT)0x80004002u && view == 0);
+  }
   const DWORD sizes[] = {172, 316, 364, 380};
   for (unsigned i = 0; i < 4; i++) {
     uint8_t caps[400];
@@ -293,7 +306,7 @@ static void abi(void) {
   assert(RELEASE(s) == 1);
   RELEASE(s);
   clean(d);
-  puts("PASS abi");
+  puts("PASS abi (IDirect3D/2/3 refused: E_NOINTERFACE)");
 }
 static void state(const char *path) {
   FILE *recording = fopen(path, "rb");
