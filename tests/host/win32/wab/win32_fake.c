@@ -230,3 +230,166 @@ int fake_lock_exists(const char *book)
     return !stat(path, &st);
 }
 long fake_pid(void) { return (long)getpid(); }
+
+/* ---- fx-gap61 round 3: USER dialogs, the comctl32 property sheet and the
+ * comdlg32 Open dialog as the Address Book dialogs (sdk/win32/wab32/dialogs.c)
+ * call them. Each dialog is built from its in-memory DLGTEMPLATE (controls,
+ * ids, captions), its procedure gets WM_INITDIALOG, then the test's script
+ * acts as the user (types, selects, clicks) and the result is what the
+ * procedure passed to EndDialog; a property sheet sends PSN_APPLY to every
+ * page when the script presses OK. */
+typedef intptr_t (*FAKE_DLGPROC)(void *, unsigned, uintptr_t, intptr_t);
+struct fake_item { char *text; uintptr_t data; };
+struct fake_control { unsigned id, klass; int enabled, readonly; char text[1024]; struct fake_item *items; int count, cursel; void *dialog; };
+struct fake_dialog { char caption[256]; FAKE_DLGPROC proc; struct fake_control control[96]; unsigned controls; const char *prop_name; void *prop; int ended; intptr_t result; };
+int (*fake_ui_script)(void *dialog, const char *caption);
+char fake_ui_open_path[260];
+static unsigned rd16(const uint8_t *p) { return (unsigned)p[0] | (unsigned)p[1] << 8; }
+static size_t wide_text(const uint8_t *p, char *out, size_t cap)
+{
+    size_t i = 0, o = 0;
+    for (;; i += 2) { unsigned c = rd16(p + i); if (!c) break; if (o + 1 < cap) out[o++] = (char)c; }
+    out[o] = 0; return i + 2;
+}
+static struct fake_dialog *fake_build(const void *template_bytes, FAKE_DLGPROC proc)
+{
+    const uint8_t *t = template_bytes;
+    struct fake_dialog *d = calloc(1, sizeof(*d));
+    if (!d) abort();
+    d->proc = proc;
+    unsigned count = rd16(t + 8);
+    size_t at = 22 + wide_text(t + 22, d->caption, sizeof(d->caption));
+    for (unsigned i = 0; i < count && d->controls < 96; i++) {
+        at = (at + 3) & ~(size_t)3;
+        struct fake_control *c = &d->control[d->controls++];
+        c->id = rd16(t + at + 16); c->klass = rd16(t + at + 20); c->enabled = 1; c->cursel = -1; c->dialog = d;
+        at += 22; at += wide_text(t + at, c->text, sizeof(c->text)); at += 2;
+    }
+    return d;
+}
+static struct fake_control *fake_control(void *h, int id)
+{
+    struct fake_dialog *d = h;
+    for (unsigned i = 0; d && i < d->controls; i++) if (d->control[i].id == (unsigned)id) return &d->control[i];
+    return 0;
+}
+static void fake_free(struct fake_dialog *d)
+{
+    for (unsigned i = 0; i < d->controls; i++) { for (int k = 0; k < d->control[i].count; k++) free(d->control[i].items[k].text); free(d->control[i].items); }
+    free(d);
+}
+intptr_t W32API DialogBoxIndirectParamA(HANDLE instance, const void *template_bytes, void *owner, FAKE_DLGPROC proc, intptr_t param)
+{
+    (void)instance; (void)owner;
+    struct fake_dialog *d = fake_build(template_bytes, proc);
+    proc(d, 0x110, 0, param);
+    if (fake_ui_script) fake_ui_script(d, d->caption);
+    intptr_t r = d->ended ? d->result : 0;
+    if (!d->ended) { proc(d, 16 /* WM_CLOSE */, 0, 0); r = d->ended ? d->result : -1; }
+    proc(d, 2 /* WM_DESTROY */, 0, 0);
+    fake_free(d);
+    return r;
+}
+BOOL W32API EndDialog(void *h, intptr_t result) { struct fake_dialog *d = h; d->ended = 1; d->result = result; return 1; }
+BOOL W32API SetPropA(void *h, const char *name, HANDLE value) { struct fake_dialog *d = h; d->prop_name = name; d->prop = value; return 1; }
+HANDLE W32API GetPropA(void *h, const char *name) { struct fake_dialog *d = h; return d && d->prop_name && !strcmp(d->prop_name, name) ? d->prop : 0; }
+HANDLE W32API RemovePropA(void *h, const char *name) { HANDLE p = GetPropA(h, name); if (p) ((struct fake_dialog *)h)->prop = 0; return p; }
+BOOL W32API SetDlgItemTextA(void *h, int id, const char *s)
+{ struct fake_control *c = fake_control(h, id); if (!c) return 0; snprintf(c->text, sizeof(c->text), "%s", s); return 1; }
+unsigned W32API GetDlgItemTextA(void *h, int id, char *out, int cap)
+{
+    struct fake_control *c = fake_control(h, id);
+    if (!c || cap <= 0) return 0;
+    snprintf(out, (size_t)cap, "%s", c->text);
+    return (unsigned)strlen(out);
+}
+void *W32API GetDlgItem(void *h, int id) { return fake_control(h, id); }
+BOOL W32API EnableWindow(void *control, BOOL enable) { struct fake_control *c = control; if (c) c->enabled = enable; return 1; }
+void *W32API SetFocus(void *control) { (void)control; return 0; }
+intptr_t W32API SendDlgItemMessageA(void *h, int id, unsigned m, uintptr_t w, intptr_t l)
+{
+    struct fake_control *c = fake_control(h, id);
+    if (!c) return -1;
+    switch (m) {
+    case 0xcf: c->readonly = (int)w; return 1;                                  /* EM_SETREADONLY */
+    case 0x180: case 0x181: {                                                   /* LB_ADDSTRING, LB_INSERTSTRING */
+        int at = m == 0x180 ? c->count : (int)w;
+        if (at < 0 || at > c->count) at = c->count;
+        c->items = realloc(c->items, (size_t)(c->count + 1) * sizeof(*c->items));
+        memmove(c->items + at + 1, c->items + at, (size_t)(c->count - at) * sizeof(*c->items));
+        c->items[at].text = strdup((const char *)l); c->items[at].data = 0; c->count++;
+        return at;
+    }
+    case 0x182: if ((int)w < 0 || (int)w >= c->count) return -1;                 /* LB_DELETESTRING */
+        free(c->items[w].text); memmove(c->items + w, c->items + w + 1, (size_t)(c->count - (int)w - 1) * sizeof(*c->items));
+        c->count--; if (c->cursel >= c->count) c->cursel = -1; return c->count;
+    case 0x184: for (int k = 0; k < c->count; k++) free(c->items[k].text); c->count = 0; c->cursel = -1; return 0;   /* LB_RESETCONTENT */
+    case 0x186: c->cursel = (int)w < c->count ? (int)w : -1; return c->cursel;  /* LB_SETCURSEL */
+    case 0x188: return c->cursel;                                                /* LB_GETCURSEL */
+    case 0x189: if ((int)w < 0 || (int)w >= c->count) return -1; strcpy((char *)l, c->items[w].text); return (intptr_t)strlen(c->items[w].text);
+    case 0x18a: if ((int)w < 0 || (int)w >= c->count) return -1; return (intptr_t)strlen(c->items[w].text);
+    case 0x18b: return c->count;                                                 /* LB_GETCOUNT */
+    case 0x199: if ((int)w < 0 || (int)w >= c->count) return -1; return (intptr_t)c->items[w].data;
+    case 0x19a: if ((int)w < 0 || (int)w >= c->count) return -1; c->items[w].data = (uintptr_t)l; return 0;
+    default: return 0;
+    }
+}
+/* PROPSHEETPAGEA / PROPSHEETHEADERA as sdk/win32/include/w32/propsheet.h lays them out. */
+struct fake_page { DWORD size, flags; HANDLE instance; const void *resource; HANDLE icon; const char *title; FAKE_DLGPROC proc; intptr_t param;
+                   void *callback; unsigned *ref; const char *header, *subheader; };
+struct fake_sheet { DWORD size, flags; void *parent; HANDLE instance; HANDLE icon; const char *caption; unsigned pages; const void *start;
+                    const struct fake_page *page; void *callback; HANDLE watermark, palette, header; };
+static struct fake_dialog *sheet_pages[8]; static unsigned sheet_count;
+void *fake_ui_page(unsigned i) { return i < sheet_count ? sheet_pages[i] : 0; }
+intptr_t W32API PropertySheetA(const struct fake_sheet *h)
+{
+    struct fake_dialog *saved[8]; unsigned saved_count = sheet_count;
+    memcpy(saved, sheet_pages, sizeof(saved));
+    sheet_count = h->pages > 8 ? 8 : h->pages;
+    for (unsigned i = 0; i < sheet_count; i++) { sheet_pages[i] = fake_build(h->page[i].resource, h->page[i].proc); sheet_pages[i]->proc(sheet_pages[i], 0x110, 0, (intptr_t)&h->page[i]); }
+    int ok = fake_ui_script ? fake_ui_script(sheet_pages[0], h->caption) : 0;
+    struct { void *from; uintptr_t id; unsigned code; } apply = {0, 0, 0u - 202u};   /* PSN_APPLY */
+    if (ok == 1) for (unsigned i = 0; i < sheet_count; i++) sheet_pages[i]->proc(sheet_pages[i], 0x4e, 0, (intptr_t)&apply);
+    for (unsigned i = 0; i < sheet_count; i++) { sheet_pages[i]->proc(sheet_pages[i], 2, 0, 0); fake_free(sheet_pages[i]); }
+    sheet_count = saved_count; memcpy(sheet_pages, saved, sizeof(saved));
+    return ok == 1 ? 1 : 0;
+}
+/* The script's hands. */
+void fake_ui_type(void *h, int id, const char *s)
+{
+    struct fake_control *c = fake_control(h, id);
+    if (!c) { printf("FAIL no control %d in %s\n", id, ((struct fake_dialog *)h)->caption); exit(1); }
+    snprintf(c->text, sizeof(c->text), "%s", s);
+    ((struct fake_dialog *)h)->proc(h, 0x111, (uintptr_t)id | (uintptr_t)0x300 << 16, 0);   /* EN_CHANGE */
+}
+void fake_ui_click(void *h, int id)
+{
+    struct fake_control *c = fake_control(h, id);
+    if (!c || !c->enabled) { printf("FAIL control %d of %s missing or disabled\n", id, ((struct fake_dialog *)h)->caption); exit(1); }
+    ((struct fake_dialog *)h)->proc(h, 0x111, (uintptr_t)id, 0);
+}
+void fake_ui_double_click(void *h, int id) { ((struct fake_dialog *)h)->proc(h, 0x111, (uintptr_t)id | (uintptr_t)2 << 16, 0); }
+int fake_ui_select(void *h, int id, const char *prefix)
+{
+    struct fake_control *c = fake_control(h, id);
+    for (int i = 0; c && i < c->count; i++) if (!strncmp(c->items[i].text, prefix, strlen(prefix))) { c->cursel = i; return i; }
+    return -1;
+}
+int fake_ui_count(void *h, int id) { struct fake_control *c = fake_control(h, id); return c ? c->count : -1; }
+const char *fake_ui_text(void *h, int id) { struct fake_control *c = fake_control(h, id); return c ? c->text : 0; }
+int fake_ui_enabled(void *h, int id) { struct fake_control *c = fake_control(h, id); return c && c->enabled; }
+int fake_ui_readonly(void *h, int id) { struct fake_control *c = fake_control(h, id); return c && c->readonly; }
+/* comdlg32 through LoadLibraryA/GetProcAddress, and the UI language. */
+struct fake_open { DWORD size; void *owner; HANDLE instance; const char *filter; char *custom; DWORD max_custom, index; char *file; DWORD max_file;
+                   char *title; DWORD max_title; const char *directory, *caption; DWORD flags; uint16_t offset, extension; const char *def;
+                   intptr_t user; void *hook; const char *template_name; };
+static BOOL W32API fake_open_file(struct fake_open *o)
+{
+    if (!fake_ui_open_path[0] || o->size != sizeof(*o) || !strstr(o->filter, "*.wab")) return 0;
+    snprintf(o->file, o->max_file, "%s", fake_ui_open_path);
+    return 1;
+}
+HANDLE W32API LoadLibraryA(const char *name) { return !strcmp(name, "comdlg32.dll") ? (HANDLE)(intptr_t)0x7000 : 0; }
+void *W32API GetProcAddress(HANDLE module, const char *name)
+{ return module == (HANDLE)(intptr_t)0x7000 && !strcmp(name, "GetOpenFileNameA") ? (void *)fake_open_file : 0; }
+uint16_t W32API GetUserDefaultUILanguage(void) { return 0x409; }

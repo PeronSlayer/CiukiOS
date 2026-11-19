@@ -430,14 +430,17 @@ def account_picture_payloads(folder=None):
 
 def area_selftest_payloads(folder):
     """fx-area-selftest (docs/design/area-selftest.md): the check manifest read by
-    /Programs/areatest and ciuki-areatest, and the DOS program of check
-    dos.video_sb (AREADOS.COM, opened through the shell like any .COM)."""
+    /Programs/areatest and ciuki-areatest, the DOS program of check
+    dos.video_sb (AREADOS.COM, opened through the shell like any .COM) and the
+    local page of check browser.local_page (BROWSER.HTM)."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / "AREADOS.COM"
     run("nasm", "-f", "bin", str(ROOT / "src/probes/dos/area_dos.asm"), "-o", target)
     return {"/System/AreaTest/AREATEST.LST": ROOT / "config/area-selftest.lst",
-            "/System/AreaTest/AREADOS.COM": target}, {"/System/AreaTest"}
+            "/System/AreaTest/AREADOS.COM": target,
+            # fx-gap61 round 3 (NW-8): the local page of check browser.local_page
+            "/System/AreaTest/BROWSER.HTM": ROOT / "src/probes/areatest/browser.html"}, {"/System/AreaTest"}
 
 
 def desktop_payloads():

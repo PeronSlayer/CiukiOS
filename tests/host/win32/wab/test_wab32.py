@@ -48,7 +48,7 @@ class AddressBookApiTests(unittest.TestCase):
                         '-include', str(ROOT / 'tests/host/desktop/replay_base.h'), '-I', str(ROOT / 'apps/libdeskui'),
                         '-I', str(ROOT / 'apps/desktop'), '-I', str(ROOT / 'src/kernel/include'), '-I', str(include),
                         '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'), str(HERE / 'native_peer.c'),
-                        *(str(ROOT / s) for s in ('apps/files/people.c', 'apps/mail/wab.c', 'apps/mail/groups.c', 'apps/mail/mime.c')),
+                        *(str(ROOT / s) for s in ('apps/files/people.c', 'apps/mail/wab.c', 'apps/mail/wab_format.c', 'apps/mail/groups.c', 'apps/mail/mime.c')),
                         '-o', str(peer)], check=True)
         return model, peer
 
@@ -97,11 +97,45 @@ class AddressBookApiTests(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in book.iterdir()), ['contacts.tsv', 'groups.tsv'])
             print('\n'.join(l for l in out.splitlines() if l.startswith('PASS')))
 
+    def test_methods_and_dialogs(self):
+        """fx-gap61 round 3 (NW-9): VCardCreate/VCardRetrieve, Import of a
+        binary .wab, Backup, named properties and the Address Book dialogs
+        (NewEntry, Details, Address, Find, VCardDisplay, Import's Open)
+        through the scripted USER model; the store they leave is read back
+        with the native Address Book code."""
+        with work() as temp:
+            model, peer = self.build(temp)
+            (Path(temp) / 'root/c/Users/Ann').mkdir(parents=True)
+            book = Path(temp) / 'root' / BOOK
+            out = self.run_tool(temp, model, 'dialogs')
+            for line in ('PASS named properties', 'PASS NewEntry and Details property sheets', 'PASS VCardCreate and VCardRetrieve',
+                         'PASS VCardDisplay', 'PASS Address (Select Recipients', 'PASS Find People', 'PASS Import (.wab by name',
+                         'PASS WAB_PARAM .wab file seeds the program\'s store once', 'PASS wab32 dialogs'):
+                self.assertIn(line, out)
+            contacts = (book / 'contacts.tsv').read_text(encoding='utf-8')
+            # the named values are stored with the contact, the id map beside the book
+            self.assertIn('\tx8000=Volpino\tl8001=-7', contacts)
+            names = (book / 'names.tsv').read_text(encoding='utf-8').splitlines()
+            self.assertEqual(names, ['CiukiOS Address Book Names 1', '8000\t78563412bc9af0de0102030405060708\ts\tCiukiBreed',
+                                     '8001\t78563412bc9af0de0102030405060708\ti\t4660'])
+            native = self.run_tool(temp, peer, 'read', book)
+            for entry in ('C|Dlg Tester|dlg.alt@example.org||first=Dlg|last=Tester|company=Kennel|emails=dlg@example.com|notes=Edited\nTwice\n',
+                          'C|Inner|inner@example.com||first=Inner\n', 'C|Stream Person|stream@example.com|+39 333 1|first=Stream|last=Person|mobile=+39 333 1\n',
+                          'C|Card Person|card@example.com||first=Card|last=Person\n', 'C|Wab Import One|one@import.example|\n',
+                          'C|Wab Import Two|two@import.example|\n'):
+                self.assertIn(entry, native)
+            self.assertEqual(native.count('C|Card Person|'), 1)
+            self.assertEqual(native.count('C|Wab Import One|'), 1)
+            self.assertNotIn('Imported List', native)
+            self.assertFalse((book / '.profile-lock').exists())
+            print('\n'.join(l for l in out.splitlines() if l.startswith('PASS')))
+
     def test_pe_exports_and_client_binding(self):
         """wab32.dll exports mingw-w64's wab32.def names (stdcall bodies),
-        imports only kernel32 and advapi32, fits the 4 KiB frame limit (the
-        build passes -Wframe-larger-than=4096), and WABCLIENT.EXE binds only
-        wab32 exports that exist."""
+        imports kernel32, advapi32, user32 (the dialogs) and comctl32
+        (PropertySheetA, as tapi32), fits the 4 KiB frame limit (the build
+        passes -Wframe-larger-than=4096), and WABCLIENT.EXE binds only wab32
+        exports that exist."""
         from scripts.win32 import census, wab32
         with work() as temp:
             record = wab32.build(temp, 0x7f000000, PE_FLAGS)
@@ -110,15 +144,19 @@ class AddressBookApiTests(unittest.TestCase):
             self.assertEqual(exports, {'WABOpen', 'WABOpenEx', 'WABCreateIProp', 'DllRegisterServer', 'DllUnregisterServer'})
             self.assertEqual(record['version'], [0, 0, 0, 0])
             imported = {row['dll'].lower() for row in census.inspect(image)['imports']}
-            self.assertEqual(imported, {'kernel32.dll', 'advapi32.dll'})
+            self.assertEqual(imported, {'kernel32.dll', 'advapi32.dll', 'user32.dll', 'comctl32.dll'})
             program = wab32.build_programs(temp)[0]
             rows = census.inspect(program.read_bytes())['imports']
             bound = [s for r in rows if r['dll'].lower() == 'wab32.dll' for s in r['symbols']]
             self.assertEqual(bound, ['WABOpen'])
             self.assertLessEqual({r['dll'].lower() for r in rows}, {'kernel32.dll', 'wab32.dll'})
-            # every kernel32/advapi32 import is a function the builtins define
+            # every kernel32/advapi32/user32 import is a function the builtins
+            # define; comctl32 is Wine's (PropertySheetA only, as tapi32)
             for row in census.inspect(image)['imports']:
-                folder = 'kernel32' if row['dll'].lower() == 'kernel32.dll' else 'advapi32'
+                if row['dll'].lower() == 'comctl32.dll':
+                    self.assertEqual(row['symbols'], ['PropertySheetA'])
+                    continue
+                folder = row['dll'].lower()[:-4]
                 text = ''.join(p.read_text(errors='replace') for p in (ROOT / 'sdk/win32' / folder).glob('*.c'))
                 for symbol in row['symbols']:
                     self.assertRegex(text, r'W32API\s*\*?\s*' + re.escape(symbol) + r'\(', symbol)

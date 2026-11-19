@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<!-- fx-gap61 round 3 (NW-8): the page the area self-test opens in the
+     browser (check browser.local_page): CSS layout, a table, an inline SVG
+     image, a form and links, all local, so the check proves the browser
+     fetches, parses, lays out and paints a real document without a network.
+     SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CiukiOS Area Self-Test - Browser</title>
+<style>
+body { font-family: sans-serif; margin: 12px; background: #fdfcf7; color: #222; }
+h1 { font-size: 20px; border-bottom: 2px solid #3a6ea5; }
+.cols { display: table; width: 100%; }
+.cols > div { display: table-cell; padding: 6px; vertical-align: top; }
+table { border-collapse: collapse; }
+td, th { border: 1px solid #888; padding: 2px 6px; }
+</style>
+</head>
+<body>
+<h1>Browser check</h1>
+<div class="cols">
+<div>
+<p>Classic computing, one woof at a time.</p>
+<table>
+<tr><th>Item</th><th>Value</th></tr>
+<tr><td>Layout</td><td>table cells</td></tr>
+<tr><td>Image</td><td>inline SVG</td></tr>
+</table>
+</div>
+<div>
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="64" viewBox="0 0 96 64">
+<rect x="2" y="2" width="92" height="60" fill="#3a6ea5"/>
+<circle cx="48" cy="32" r="20" fill="#f2c94c"/>
+</svg>
+</div>
+</div>
+<form action="about:blank"><label>Search <input type="text" name="q" value="ciuki"></label> <input type="submit" value="Go"></form>
+<p><a href="about:blank">Same window</a> &middot; <a href="about:blank" target="_blank">New window</a></p>
+</body>
+</html>

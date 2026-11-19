@@ -10,10 +10,14 @@
  * CREATE_CHECK_DUP_LOOSE and CREATE_REPLACE checked at SaveChanges, which
  * returns MAPI_E_COLLISION; IMAPIProp::SetProps problem arrays) and the WAB
  * documentation of WABOpen/WABOpenEx (the caller's allocators). The store
- * is the user's CiukiOS Address Book (store.c). Methods that show Windows
- * dialogs (Address, Details, NewEntry, Find, VCardDisplay) are not provided
- * and return MAPI_E_NO_SUPPORT. */
+ * is the user's CiukiOS Address Book (store.c). The dialogs of Address,
+ * Details, NewEntry, Find and VCardDisplay are in dialogs.c (fx-gap61 round
+ * 3); RecipOptions, Advise and LDAPUrl remain MAPI_E_NO_SUPPORT. */
 #include "internal.h"
+#define WAB_FORMAT_FREESTANDING 1
+#include "../../../apps/mail/wab_format.h"
+#include <w32/ui_language.h>
+#define W32_TEXT_WAB(english, italian) W32_TEXT(english, italian)
 
 #define IPROP_READWRITE_VALUE 2u
 #define MAPI_E_COMPUTED_VALUE ((HRESULT)0x8004011a)          /* MAPI_E_COMPUTED */
@@ -349,10 +353,21 @@ static HRESULT W32API e_copy_to(E *e, ULONG n, const void *ex, const SPropTagArr
 { (void)e; (void)n; (void)ex; (void)exclude; (void)ui; (void)progress; (void)iid; (void)dest; (void)flags; if (out) *out = 0; return MAPI_E_NO_SUPPORT; }
 static HRESULT W32API e_copy_props(E *e, const SPropTagArray *include, ULONG ui, void *progress, const WAB_GUID *iid, void *dest, ULONG flags, SPropProblemArray **out)
 { (void)e; (void)include; (void)ui; (void)progress; (void)iid; (void)dest; (void)flags; if (out) *out = 0; return MAPI_E_NO_SUPPORT; }
-static HRESULT W32API e_names_from_ids(E *e, SPropTagArray **tags, WAB_GUID *set, ULONG flags, ULONG *count, void ***names)
-{ (void)e; (void)tags; (void)set; (void)flags; if (count) *count = 0; if (names) *names = 0; return MAPI_E_NO_SUPPORT; }
-static HRESULT W32API e_ids_from_names(E *e, ULONG count, void **names, ULONG flags, SPropTagArray **tags)
-{ (void)e; (void)count; (void)names; (void)flags; if (tags) *tags = 0; return MAPI_E_NO_SUPPORT; }
+/* Named properties of the Address Book's objects: one id map per store
+ * (vcard.c, <book>\names.tsv); WABCreateIProp objects have none. */
+static int has_names(const E *e) { return e->kind != E_PROPDATA && e->kind != E_WABOBJ && e->s->dir[0]; }
+static HRESULT W32API e_names_from_ids(E *e, SPropTagArray **tags, WAB_GUID *set, ULONG flags, ULONG *count, MAPINAMEID ***names)
+{
+    (void)flags;
+    if (count) *count = 0;
+    if (names) *names = 0;
+    return has_names(e) ? wab_ids_to_names(e->s->dir, tags, set, count, names, &e->mem) : MAPI_E_NO_SUPPORT;
+}
+static HRESULT W32API e_ids_from_names(E *e, ULONG count, MAPINAMEID **names, ULONG flags, SPropTagArray **tags)
+{
+    if (tags) *tags = 0;
+    return has_names(e) ? wab_names_to_ids(e->s->dir, count, names, flags, tags, &e->mem) : MAPI_E_NO_SUPPORT;
+}
 
 /* ---- IMAPIContainer / IABContainer / IDistList ---- */
 static const ULONG default_columns[] = {PR_INSTANCE_KEY, PR_ENTRYID, PR_DISPLAY_NAME, PR_OBJECT_TYPE, PR_DISPLAY_TYPE, PR_ADDRTYPE, PR_EMAIL_ADDRESS, PR_RECORD_KEY};
@@ -673,8 +688,6 @@ static HRESULT W32API ab_one_off(E *e, const void *name, const void *type, const
     *out = copy; *cb = n;
     return S_OK;
 }
-static HRESULT W32API ab_new_entry(E *e, ULONG ui, ULONG flags, ULONG cbc, const uint8_t *container, ULONG cbt, const uint8_t *tpl, ULONG *cb, uint8_t **out)
-{ (void)e; (void)ui; (void)flags; (void)cbc; (void)container; (void)cbt; (void)tpl; if (cb) *cb = 0; if (out) *out = 0; return MAPI_E_NO_SUPPORT; }
 static HRESULT W32API ab_resolve(E *e, uintptr_t ui, ULONG flags, const void *title, ADRLIST *list)
 {
     (void)ui; (void)title;
@@ -711,9 +724,229 @@ static HRESULT W32API ab_resolve(E *e, uintptr_t ui, ULONG flags, const void *ti
     wab_store_free(&st);
     return hr ? hr : ambiguous ? MAPI_E_AMBIGUOUS_RECIP : missing ? MAPI_E_NOT_FOUND : S_OK;
 }
-static HRESULT W32API ab_address(E *e, ULONG *ui, void *params, ADRLIST **list) { (void)e; (void)ui; (void)params; (void)list; return MAPI_E_NO_SUPPORT; }
+static struct wab_session *book_session(E *e, void *ab);
+/* ---- the Address Book dialogs (dialogs.c) over the store ---- */
+static HANDLE owner_of(const ULONG *ui) { return ui ? (HANDLE)(uintptr_t)*ui : 0; }
+/* Edits a contact entry in the Properties sheet; a changed contact is saved. */
+static HRESULT contact_dialog(E *u, HANDLE owner, int read_only)
+{
+    struct wab_rec *rec = wab_heap(sizeof(*rec));
+    struct wab_contact *c = wab_heap(sizeof(*c));
+    HRESULT hr = rec && c ? S_OK : MAPI_E_NOT_ENOUGH_MEMORY;
+    if (!hr && !u->is_new && (hr = wab_bag_to_rec(&u->bag, rec)) == MAPI_E_INVALID_PARAMETER) hr = S_OK;   /* a one-off may lack a name */
+    if (!hr) {
+        wab_contact_from_rec(rec, c);
+        int r = wab_ui_properties(owner, c, read_only, 0);
+        if (r < 0) hr = MAPI_E_CALL_FAILED;
+        else if (r == 0) hr = MAPI_E_USER_CANCEL;
+        else if (!read_only) {
+            struct wab_bag fresh = {0};
+            hr = wab_contact_to_rec(c, rec);
+            if (!hr) hr = wab_rec_to_bag(rec, &fresh);
+            if (!hr) { wab_bag_clear(&u->bag); u->bag = fresh; hr = save_contact(u); } else wab_bag_clear(&fresh);
+        }
+    }
+    wab_heap_free(c); wab_heap_free(rec);
+    return hr;
+}
+/* Every contact and group of the store as the pickers show them. */
+static HRESULT book_of(const struct wab_store *st, struct wab_ui_book *b)
+{
+    b->count = st->contacts + st->groups; b->contacts = st->contacts;
+    b->label = wab_heap((b->count + 1) * 256u); b->member = wab_heap((b->count + 1) * 256u);
+    if (!b->label || !b->member) { wab_heap_free(b->label); wab_heap_free(b->member); b->label = b->member = 0; return MAPI_E_NOT_ENOUGH_MEMORY; }
+    for (unsigned i = 0; i < b->count; i++) {
+        const char *name = i < st->contacts ? st->rec[i].name : st->grp[i - st->contacts].name;
+        const char *mail = i < st->contacts ? st->rec[i].email : "";
+        uint32_t o = 0;
+        for (const char *p = name; *p && o + 1 < 256; p++) b->label[i][o++] = *p;
+        if (mail[0] && o + 4 < 256) { b->label[i][o++] = ' '; b->label[i][o++] = '<'; for (const char *p = mail; *p && o + 2 < 256; p++) b->label[i][o++] = *p; b->label[i][o++] = '>'; }
+        b->label[i][o] = 0;
+        wab_bytes_copy(b->member[i], i < st->contacts && mail[0] ? b->label[i] : name, 256);
+        b->member[i][255] = 0;
+    }
+    return S_OK;
+}
+static void book_free(struct wab_ui_book *b) { wab_heap_free(b->label); wab_heap_free(b->member); b->label = b->member = 0; b->count = 0; }
+/* Opens the book entry at index (a contact or a group) for editing. */
+static HRESULT entry_at(struct wab_session *s, const struct wab_store *st, unsigned index, E **out)
+{
+    uint8_t eid[WAB_EID_SIZE]; ULONG type; void *o = 0;
+    if (index < st->contacts) wab_eid_make(eid, WAB_EID_CONTACT, st, index);
+    else wab_eid_make(eid, WAB_EID_GROUP, st, index - st->contacts);
+    HRESULT hr = open_entry(s, WAB_EID_SIZE, eid, 0, MAPI_MODIFY, &type, &o);
+    *out = o;
+    return hr;
+}
+static HRESULT group_dialog(E *g, HANDLE owner)
+{
+    struct wab_store st; struct wab_ui_book book = {0};
+    if (!wab_store_load(g->s->dir, &st)) { book_of(&st, &book); book.count = book.contacts; wab_store_free(&st); }   /* members are contacts */
+    char name[96]; wab_bytes_copy(name, g->group, sizeof(name));
+    unsigned count = g->members;
+    char (*member)[256] = wab_heap(WAB_MEMBERS * 256);
+    HRESULT hr = member ? S_OK : MAPI_E_NOT_ENOUGH_MEMORY;
+    if (!hr) {
+        wab_bytes_copy(member, g->member, count * 256);
+        int r = wab_ui_group(owner, name, member, &count, book.label ? &book : 0);
+        if (r < 0) hr = MAPI_E_CALL_FAILED;
+        else if (!r) hr = MAPI_E_USER_CANCEL;
+        else {
+            wab_bytes_copy(g->member, member, count * 256); g->members = count;
+            hr = wab_bag_set_utf8(&g->bag, PR_DISPLAY_NAME, name);
+            if (!hr) hr = save_group(g);
+        }
+    }
+    wab_heap_free(member); book_free(&book);
+    return hr;
+}
+static HRESULT entry_dialog(E *x, HANDLE owner)
+{
+    if (x->kind == E_MAILUSER) return contact_dialog(x, owner, x->oneoff || !x->writable);
+    if (x->kind == E_DISTLIST) return group_dialog(x, owner);
+    return MAPI_E_NO_SUPPORT;
+}
+/* New Contact / New Group: an unsaved entry filled in the dialog, then saved. */
+static HRESULT new_entry(struct wab_session *s, HANDLE owner, int group, uint8_t eid_out[WAB_EID_SIZE])
+{
+    E *n = entry_new(s, group ? E_DISTLIST : E_MAILUSER);
+    if (!n) return MAPI_E_NOT_ENOUGH_MEMORY;
+    n->is_new = 1; n->writable = 1;
+    HRESULT hr = group && !(n->member = wab_heap(WAB_MEMBERS * 256)) ? MAPI_E_NOT_ENOUGH_MEMORY : S_OK;
+    if (!hr) hr = entry_dialog(n, owner);
+    if (!hr) {
+        const struct wab_prop *id = wab_bag_find(&n->bag, PR_ENTRYID);
+        if (id && id->size == WAB_EID_SIZE) wab_bytes_copy(eid_out, id->data, WAB_EID_SIZE); else hr = MAPI_E_CALL_FAILED;
+    }
+    entry_free(n);
+    return hr;
+}
+static HRESULT W32API ab_new_entry(E *e, ULONG ui, ULONG flags, ULONG cbc, const uint8_t *container, ULONG cbt, const uint8_t *tpl, ULONG *cb, uint8_t **out)
+{
+    (void)flags;
+    if (cb) *cb = 0;
+    if (out) *out = 0;
+    if (cbc && wab_eid_kind(container, cbc) != WAB_EID_ROOT) return MAPI_E_INVALID_ENTRYID;
+    int kind = cbt ? wab_eid_kind(tpl, cbt) : WAB_EID_TEMPLATE_USER;
+    if (kind != WAB_EID_TEMPLATE_USER && kind != WAB_EID_TEMPLATE_DL) return MAPI_E_INVALID_ENTRYID;
+    uint8_t eid[WAB_EID_SIZE];
+    HRESULT hr = new_entry(e->s, (HANDLE)(uintptr_t)ui, kind == WAB_EID_TEMPLATE_DL, eid);
+    if (hr || !cb || !out) return hr;
+    if (e->mem.alloc(WAB_EID_SIZE, (void **)out) || !*out) return MAPI_E_NOT_ENOUGH_MEMORY;
+    wab_bytes_copy(*out, eid, WAB_EID_SIZE); *cb = WAB_EID_SIZE;
+    return S_OK;
+}
+struct picker { struct wab_session *s; struct wab_store st; struct wab_ui_book *book; };
+static HRESULT picker_reload(struct picker *k)
+{
+    wab_store_free(&k->st); book_free(k->book);
+    HRESULT hr = wab_store_load(k->s->dir, &k->st);
+    return hr ? hr : book_of(&k->st, k->book);
+}
+static int picker_new(void *ctx, HANDLE owner)
+{
+    struct picker *k = ctx; uint8_t eid[WAB_EID_SIZE];
+    return !new_entry(k->s, owner, 0, eid) && !picker_reload(k);
+}
+static int picker_properties(void *ctx, HANDLE owner, unsigned index)
+{
+    struct picker *k = ctx; E *x = 0;
+    if (entry_at(k->s, &k->st, index, &x)) return 0;
+    HRESULT hr = entry_dialog(x, owner);
+    entry_free(x);
+    return !hr && !picker_reload(k);
+}
+/* The recipient bag of a book entry for ADRLIST rows. */
+static HRESULT recipient_bag(const struct wab_store *st, unsigned index, ULONG type, struct wab_bag *b)
+{
+    HRESULT hr = index < st->contacts ? contact_bag(st, index, b) : group_bag(st, index - st->contacts, b);
+    if (!hr && index < st->contacts && !wab_bag_find(b, PR_ADDRTYPE)) hr = wab_bag_set_utf8(b, PR_ADDRTYPE, "SMTP");
+    if (!hr) hr = wab_bag_set_long(b, PR_RECIPIENT_TYPE, (int32_t)type);
+    return hr;
+}
+static HRESULT W32API ab_address(E *e, ULONG *ui, ADRPARM *params, ADRLIST **list)
+{
+    if (!params || (params->cDestFields && !list)) return MAPI_E_INVALID_PARAMETER;
+    struct wab_ui_book book = {0};
+    struct picker k = {e->s, {0}, &book};
+    HRESULT hr = picker_reload(&k);
+    if (hr) { wab_store_free(&k.st); return hr; }
+    int unicode = (params->ulFlags & MAPI_UNICODE) != 0;
+    struct wab_ui_pick p = {0};
+    const char *titles[3] = {W32_TEXT_WAB("To", "A"), "Cc", W32_TEXT_WAB("Bcc", "Ccn")};
+    char owned[3][64];
+    ULONG comps[3] = {MAPI_TO, MAPI_CC, MAPI_BCC};
+    p.wells = params->cDestFields > 3 ? 3 : params->cDestFields;
+    for (unsigned i = 0; i < p.wells; i++) {
+        if (params->lpulDestComps) comps[i] = params->lpulDestComps[i];
+        if (params->lppszDestTitles && params->lppszDestTitles[i]) {
+            if (unicode) { if (wab_w_to_utf8((const WCHAR *)(const void *)params->lppszDestTitles[i], owned[i], sizeof(owned[i]))) owned[i][0] = 0; }
+            else { uint32_t n = text_len(params->lppszDestTitles[i]); if (n > 63) n = 63; wab_bytes_copy(owned[i], params->lppszDestTitles[i], n); owned[i][n] = 0; }
+            if (owned[i][0]) titles[i] = owned[i];
+        }
+    }
+    char caption[96]; caption[0] = 0;
+    if (params->lpszCaption && !unicode) { uint32_t n = text_len(params->lpszCaption); if (n > 95) n = 95; wab_bytes_copy(caption, params->lpszCaption, n); caption[n] = 0; }
+    else if (params->lpszCaption && wab_w_to_utf8((const WCHAR *)(const void *)params->lpszCaption, caption, sizeof(caption))) caption[0] = 0;
+    p.book = &book; p.titles = titles; p.caption = caption[0] ? caption : 0;
+    p.focus = params->nDestFieldFocus < p.wells ? params->nDestFieldFocus : 0;
+    p.ctx = &k; p.new_contact = picker_new; p.properties = picker_properties;
+    /* recipients already in the list go to their well when they are book entries */
+    for (unsigned w = 0; w < p.wells; w++) if (!(p.chosen[w] = wab_heap((book.count + 1) * (uint32_t)sizeof(unsigned)))) hr = MAPI_E_NOT_ENOUGH_MEMORY;
+    if (!hr && p.wells && *list)
+        for (ULONG i = 0; i < (*list)->cEntries; i++) {
+            const ADRENTRY *a = &(*list)->aEntries[i]; const SBinary *id = 0; ULONG type = MAPI_TO;
+            for (ULONG j = 0; j < a->cValues; j++) {
+                if (a->rgPropVals[j].ulPropTag == PR_ENTRYID) id = &a->rgPropVals[j].Value.bin;
+                if (a->rgPropVals[j].ulPropTag == PR_RECIPIENT_TYPE) type = (ULONG)a->rgPropVals[j].Value.l;
+            }
+            int kind = id ? wab_eid_kind(id->lpb, id->cb) : WAB_EID_NONE, at = kind == WAB_EID_CONTACT || kind == WAB_EID_GROUP ? wab_eid_find(id->lpb, id->cb, &k.st) : -1;
+            if (at < 0) continue;
+            unsigned index = kind == WAB_EID_CONTACT ? (unsigned)at : k.st.contacts + (unsigned)at;
+            for (unsigned w = 0; w < p.wells; w++) if (comps[w] == type && p.chosen_count[w] < book.count) { p.chosen[w][p.chosen_count[w]++] = index; break; }
+        }
+    int r = hr ? -1 : wab_ui_pick(owner_of(ui), &p);
+    if (!hr && r < 0) hr = MAPI_E_CALL_FAILED;
+    else if (!hr && r == 0 && p.wells) hr = MAPI_E_USER_CANCEL;
+    if (!hr && p.wells) {                                  /* the new recipient list replaces the caller's */
+        ULONG n = 0;
+        for (unsigned w = 0; w < p.wells; w++) n += p.chosen_count[w];
+        ADRLIST *fresh = 0;
+        if (e->mem.alloc((ULONG)(sizeof(ADRLIST) + (n ? n - 1 : 0) * sizeof(ADRENTRY)), (void **)&fresh) || !fresh) hr = MAPI_E_NOT_ENOUGH_MEMORY;
+        else {
+            static const ULONG tags[] = {PR_DISPLAY_NAME, PR_ADDRTYPE, PR_EMAIL_ADDRESS, PR_ENTRYID, PR_OBJECT_TYPE, PR_DISPLAY_TYPE, PR_SEARCH_KEY, PR_RECIPIENT_TYPE};
+            fresh->cEntries = 0;
+            for (unsigned w = 0; w < p.wells && !hr; w++)
+                for (unsigned i = 0; i < p.chosen_count[w] && !hr; i++) {
+                    ADRENTRY *a = &fresh->aEntries[fresh->cEntries];
+                    a->ulReserved1 = 0; a->cValues = 0; a->rgPropVals = 0;
+                    struct wab_bag b = {0};
+                    hr = recipient_bag(&k.st, p.chosen[w][i], comps[w], &b);
+                    if (!hr) hr = rewrite(&e->mem, a, &b, tags, sizeof(tags) / sizeof(tags[0]), unicode);
+                    wab_bag_clear(&b);
+                    if (!hr) fresh->cEntries++;
+                }
+            if (hr) { for (ULONG i = 0; i < fresh->cEntries; i++) e->mem.free(fresh->aEntries[i].rgPropVals); e->mem.free(fresh); }
+            else {
+                if (*list) { for (ULONG i = 0; i < (*list)->cEntries; i++) e->mem.free((*list)->aEntries[i].rgPropVals); e->mem.free(*list); }
+                *list = fresh;
+            }
+        }
+    }
+    wab_ui_pick_free(&p); book_free(&book); wab_store_free(&k.st);
+    return hr;
+}
 static HRESULT W32API ab_details(E *e, ULONG *ui, void *dismiss, void *context, ULONG cb, const uint8_t *eid, void *button, void *bcontext, const void *text, ULONG flags)
-{ (void)e; (void)ui; (void)dismiss; (void)context; (void)cb; (void)eid; (void)button; (void)bcontext; (void)text; (void)flags; return MAPI_E_NO_SUPPORT; }
+{
+    (void)dismiss; (void)context; (void)button; (void)bcontext; (void)text; (void)flags;   /* "Not supported ... must be NULL" (WAB reference) */
+    if (!cb || !eid) return MAPI_E_INVALID_PARAMETER;
+    ULONG type; void *o = 0;
+    HRESULT hr = open_entry(e->s, cb, eid, 0, MAPI_MODIFY, &type, &o);
+    if (hr) return hr;
+    hr = entry_dialog(o, owner_of(ui));
+    entry_free(o);
+    return hr;
+}
 static HRESULT W32API ab_recip_options(E *e, ULONG ui, ULONG flags, ADRENTRY *recip) { (void)e; (void)ui; (void)flags; (void)recip; return MAPI_E_NO_SUPPORT; }
 static HRESULT W32API ab_default_recip_opt(E *e, const void *type, ULONG flags, ULONG *n, SPropValue **out)
 { (void)e; (void)type; (void)flags; if (n) *n = 0; if (out) *out = 0; return MAPI_E_NO_SUPPORT; }
@@ -772,13 +1005,159 @@ static HRESULT W32API ab_prepare_recips(E *e, ULONG flags, const SPropTagArray *
 static HRESULT W32API w_allocate(E *e, ULONG n, void **out) { return e->mem.alloc(n, out); }
 static HRESULT W32API w_more(E *e, ULONG n, void *parent, void **out) { return e->mem.more(n, parent, out); }
 static HRESULT W32API w_free(E *e, void *p) { e->mem.free(p); return S_OK; }
+/* IWABObject::Backup: "This method is not implemented" (WAB reference). */
 static HRESULT W32API w_backup(E *e, char *file) { (void)e; (void)file; return MAPI_E_NO_SUPPORT; }
-static HRESULT W32API w_import(E *e, char *param) { (void)e; (void)param; return MAPI_E_NO_SUPPORT; }
-static HRESULT W32API w_find(E *e, void *ab, HANDLE hwnd) { (void)e; (void)ab; (void)hwnd; return MAPI_E_NO_SUPPORT; }
-static HRESULT W32API w_vcard_display(E *e, void *ab, HANDLE hwnd, char *file) { (void)e; (void)ab; (void)hwnd; (void)file; return MAPI_E_NO_SUPPORT; }
+/* The session of an address book argument: the caller's IAddrBook when it is
+ * one of ours, else the IWABObject's own. */
+static struct wab_session *book_session(E *e, void *ab)
+{
+    E *a = ab;
+    return a && a->vt == adrbook_vtbl ? a->s : e->s;
+}
+/* IWABObject::Import: a .wab file into the address book (WABIMPORTPARAM;
+ * the pointer arrives as LPSTR for older WAB versions). */
+static HRESULT W32API w_import(E *e, char *param)
+{
+    WABIMPORTPARAM *p = (WABIMPORTPARAM *)(void *)param;
+    if (!p || p->cbSize < sizeof(*p)) return MAPI_E_INVALID_PARAMETER;
+    char *file = p->lpszFileName, chosen[260];
+    if (!file || !file[0]) {                            /* NULL: the FileOpen dialog (dialogs.c) */
+        HRESULT hr = wab_open_dialog(p->hWnd, chosen, sizeof(chosen));
+        if (hr) return hr;
+        file = chosen;
+    }
+    char *data; uint32_t n;
+    HRESULT hr = wab_read_file(file, &data, &n, 32u << 20);
+    if (hr) return hr;
+    if (!data) return MAPI_E_NOT_FOUND;
+    unsigned added, skipped;
+    hr = wab_import_binary(book_session(e, p->lpAdrBook)->dir, data, n, &added, &skipped);
+    wab_heap_free(data);
+    (void)added; (void)skipped;                         /* MAPI_DIALOG asks for a progress bar only; the import is not shown */
+    return hr;
+}
+/* Find People: every filled criterion must occur (case-insensitive) in its fields. */
+static int contains_fold(const char *hay, const char *needle)
+{
+    if (!needle[0]) return 1;
+    for (; *hay; hay++) {
+        unsigned i = 0;
+        while (needle[i] && hay[i] && ((hay[i] | 32) == (needle[i] | 32) || hay[i] == needle[i])) i++;
+        if (!needle[i]) return 1;
+    }
+    return 0;
+}
+static unsigned find_search(void *ctx, struct wab_ui_find *f)
+{
+    struct picker *k = ctx;
+    struct wab_contact *c = wab_heap(sizeof(*c));
+    if (!c) return 0;
+    static const int address[] = {WAB_HOME_STREET, WAB_HOME_CITY, WAB_HOME_REGION, WAB_HOME_POSTAL, WAB_HOME_COUNTRY,
+                                  WAB_WORK_STREET, WAB_WORK_CITY, WAB_WORK_REGION, WAB_WORK_POSTAL, WAB_WORK_COUNTRY};
+    static const int phone[] = {WAB_BUSINESS_PHONE, WAB_HOME_PHONE, WAB_MOBILE, WAB_FAX, WAB_PAGER};
+    static const int other[] = {WAB_NOTES, WAB_COMPANY, WAB_TITLE, WAB_DEPARTMENT, WAB_HOME_PAGE, WAB_WORK_PAGE};
+    unsigned found = 0;
+    for (unsigned i = 0; i < k->st.contacts; i++) {
+        wab_contact_from_rec(&k->st.rec[i], c);
+        int ok = contains_fold(c->display, f->criteria[0]) || contains_fold(c->field[WAB_FIRST], f->criteria[0]) ||
+                 contains_fold(c->field[WAB_LAST], f->criteria[0]) || contains_fold(c->field[WAB_NICKNAME], f->criteria[0]);
+        ok = ok && (contains_fold(c->email, f->criteria[1]) || contains_fold(c->field[WAB_EMAILS], f->criteria[1]));
+        int any = !f->criteria[2][0]; for (unsigned j = 0; j < sizeof(address) / sizeof(address[0]) && !any; j++) any = contains_fold(c->field[address[j]], f->criteria[2]);
+        ok = ok && any;
+        any = !f->criteria[3][0]; for (unsigned j = 0; j < sizeof(phone) / sizeof(phone[0]) && !any; j++) any = contains_fold(c->field[phone[j]], f->criteria[3]);
+        ok = ok && any;
+        any = !f->criteria[4][0]; for (unsigned j = 0; j < sizeof(other) / sizeof(other[0]) && !any; j++) any = contains_fold(c->field[other[j]], f->criteria[4]);
+        if (ok && any) f->result[found++] = i;
+    }
+    wab_heap_free(c);
+    return found;
+}
+static int find_properties(void *ctx, HANDLE owner, unsigned index) { return picker_properties(ctx, owner, index); }
+static HRESULT W32API w_find(E *e, void *ab, HANDLE hwnd)
+{
+    struct wab_ui_book book = {0};
+    struct picker k = {book_session(e, ab), {0}, &book};
+    HRESULT hr = picker_reload(&k);
+    struct wab_ui_find f;
+    for (uint32_t i = 0; i < sizeof(f); i++) ((uint8_t *)&f)[i] = 0;
+    if (!hr && !(f.result = wab_heap((book.count + 1) * (uint32_t)sizeof(unsigned)))) hr = MAPI_E_NOT_ENOUGH_MEMORY;
+    if (!hr) {
+        f.book = &book; f.ctx = &k; f.search = find_search; f.properties = find_properties;
+        if (wab_ui_find(hwnd, &f) < 0) hr = MAPI_E_CALL_FAILED;
+    }
+    wab_heap_free(f.result); book_free(&book); wab_store_free(&k.st);
+    return hr;
+}
+/* VCardDisplay: the card's Properties, read-only, with "Add to Address Book". */
+static HRESULT W32API w_vcard_display(E *e, void *ab, HANDLE hwnd, char *file)
+{
+    if (!file || !file[0]) return MAPI_E_INVALID_PARAMETER;
+    char *data; uint32_t n;
+    HRESULT hr = wab_read_file(file, &data, &n, 1u << 20);
+    if (hr) return hr;
+    if (!data) return MAPI_E_NOT_FOUND;
+    struct wab_contact *c = wab_heap(sizeof(*c));
+    hr = c ? wab_vcard_contact(data, n, c) : MAPI_E_NOT_ENOUGH_MEMORY;
+    wab_heap_free(data);
+    int r = hr ? 0 : wab_ui_properties(hwnd, c, 1, 1);
+    if (!hr && r < 0) hr = MAPI_E_CALL_FAILED;
+    if (!hr && r == 2) {                                   /* Add to Address Book: a new contact unless it is already there */
+        struct wab_rec *rec = wab_heap(sizeof(*rec));
+        E *u = entry_new(book_session(e, ab), E_MAILUSER);
+        hr = rec && u ? wab_contact_to_rec(c, rec) : MAPI_E_NOT_ENOUGH_MEMORY;
+        if (!hr) { u->is_new = 1; u->writable = 1; u->create_flags = CREATE_CHECK_DUP_STRICT; hr = wab_rec_to_bag(rec, &u->bag); }
+        if (!hr) hr = save_contact(u);
+        if (hr == MAPI_E_COLLISION) hr = S_OK;
+        if (u) entry_free(u);
+        wab_heap_free(rec);
+    }
+    wab_heap_free(c);
+    return hr;
+}
 static HRESULT W32API w_ldap_url(E *e, void *ab, HANDLE hwnd, ULONG flags, char *url, void **user) { (void)e; (void)ab; (void)hwnd; (void)flags; (void)url; if (user) *user = 0; return MAPI_E_NO_SUPPORT; }
-static HRESULT W32API w_vcard_create(E *e, void *ab, ULONG flags, char *vcard, void *user) { (void)e; (void)ab; (void)flags; (void)vcard; (void)user; return MAPI_E_NO_SUPPORT; }
-static HRESULT W32API w_vcard_retrieve(E *e, void *ab, ULONG flags, char *vcard, void **user) { (void)e; (void)ab; (void)flags; (void)vcard; if (user) *user = 0; return MAPI_E_NO_SUPPORT; }
+/* Every property of an IMailUser, ours or another provider's, through its
+ * IMAPIProp::GetProps (vtable slot 5), freed with the session's allocator. */
+typedef HRESULT (W32API *GET_PROPS)(void *, const SPropTagArray *, ULONG, ULONG *, SPropValue **);
+static HRESULT mailuser_bag(E *e, void *user, struct wab_bag *b)
+{
+    E *m = user;
+    if (m->vt == mailuser_vtbl) return wab_bag_copy(b, &m->bag);
+    ULONG count = 0; SPropValue *v = 0;
+    HRESULT hr = ((GET_PROPS)(*(const void *const *const *)user)[5])(user, 0, 0x80000000u /* MAPI_UNICODE */, &count, &v);
+    if (hr < 0) return hr;
+    hr = S_OK;
+    for (ULONG i = 0; i < count && !hr; i++) if (PROP_TYPE(v[i].ulPropTag) != PT_ERROR) hr = wab_bag_set(b, &v[i]);
+    if (v) e->mem.free(v);
+    return hr;
+}
+static HRESULT W32API w_vcard_create(E *e, void *ab, ULONG flags, char *vcard, void *user)
+{
+    (void)ab; (void)flags;
+    if (!vcard || !vcard[0] || !user) return MAPI_E_INVALID_PARAMETER;
+    struct wab_bag b = {0};
+    HRESULT hr = mailuser_bag(e, user, &b);
+    if (!hr) hr = wab_vcard_write(&b, vcard);
+    wab_bag_clear(&b);
+    return hr;
+}
+/* A new MailUser holding the card; SaveChanges adds it to the address book. */
+static HRESULT W32API w_vcard_retrieve(E *e, void *ab, ULONG flags, char *vcard, void **user)
+{
+    if (!user) return MAPI_E_INVALID_PARAMETER;
+    *user = 0;
+    if (!vcard || (flags & ~WAB_VCARD_STREAM)) return MAPI_E_INVALID_PARAMETER;
+    char *data = 0; uint32_t n = 0; HRESULT hr = S_OK;
+    if (flags & WAB_VCARD_STREAM) { while (vcard[n]) n++; }
+    else if (!(hr = wab_read_file(vcard, &data, &n, 1u << 20)) && !data) hr = MAPI_E_NOT_FOUND;
+    if (hr) return hr;
+    E *u = entry_new(book_session(e, ab), E_MAILUSER);
+    if (!u) hr = MAPI_E_NOT_ENOUGH_MEMORY;
+    else { u->is_new = 1; u->writable = 1; hr = wab_vcard_read(data ? data : vcard, n, &u->bag); }
+    wab_heap_free(data);
+    if (hr) { if (u) entry_free(u); return hr; }
+    *user = u;
+    return S_OK;
+}
 static HRESULT W32API w_get_me(E *e, void *ab, ULONG flags, DWORD *action, SBinary *eid, ULONG param)
 { (void)e; (void)ab; (void)param; if (action) *action = 0; if (eid) { eid->cb = 0; eid->lpb = 0; } return flags & WABOBJECT_ME_NOCREATE ? MAPI_E_NOT_FOUND : MAPI_E_NO_SUPPORT; }
 static HRESULT W32API w_set_me(E *e, void *ab, ULONG flags, SBinary eid, ULONG param) { (void)e; (void)ab; (void)flags; (void)eid; (void)param; return MAPI_E_NO_SUPPORT; }
@@ -832,6 +1211,20 @@ static int private_store(const char *file, char dir[260])
     wab_make_dirs(dir);
     return GetFileAttributesA(dir) == 0xffffffffu ? -1 : 0;
 }
+/* fx-gap61 round 3: a program's own Windows .wab file seeds its private
+ * store the first time it is opened (the contacts of the binary file; the
+ * .wab itself is read, never written). */
+static void seed_private_store(const char *file, const char *dir)
+{
+    char probe[300]; uint32_t k = 0;
+    while (dir[k] && k + 14 < sizeof(probe)) { probe[k] = dir[k]; k++; }
+    wab_bytes_copy(probe + k, "\\contacts.tsv", 14);
+    if (GetFileAttributesA(probe) != 0xffffffffu) return;
+    char *data; uint32_t n; unsigned added, skipped;
+    if (wab_read_file(file, &data, &n, 32u << 20) || !data) return;
+    (void)wab_import_binary(dir, data, n, &added, &skipped);
+    wab_heap_free(data);
+}
 HRESULT W32API WABOpenEx(void **adrbook, void **wabobject, WAB_PARAM *param, DWORD reserved, WAB_ALLOCATEBUFFER a, WAB_ALLOCATEMORE m, WAB_FREEBUFFER f)
 {
     (void)reserved;
@@ -839,8 +1232,10 @@ HRESULT W32API WABOpenEx(void **adrbook, void **wabobject, WAB_PARAM *param, DWO
     *adrbook = 0; *wabobject = 0;
     struct wab_session *s = session_new(a, m, f);
     if (!s) return MAPI_E_NOT_ENOUGH_MEMORY;
-    int located = param && param->szFileName && param->szFileName[0] ? private_store(param->szFileName, s->dir) : wab_store_path(s->dir);
+    int named = param && param->szFileName && param->szFileName[0];
+    int located = named ? private_store(param->szFileName, s->dir) : wab_store_path(s->dir);
     if (located) { wab_session_unref(s); return MAPI_E_NO_ACCESS; }
+    if (named) seed_private_store(param->szFileName, s->dir);
     E *ab = entry_new(s, E_ADRBOOK), *wo = entry_new(s, E_WABOBJ);
     wab_session_unref(s);
     if (!ab || !wo) { if (ab) entry_free(ab); if (wo) entry_free(wo); return MAPI_E_NOT_ENOUGH_MEMORY; }

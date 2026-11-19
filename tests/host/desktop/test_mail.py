@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[3]
 _spec = importlib.util.spec_from_file_location("games_harness", ROOT / "tests/host/desktop/test_games.py")
 GAMES = importlib.util.module_from_spec(_spec); _spec.loader.exec_module(GAMES)
 MAIL = ["apps/mail/mime.c", "apps/mail/store.c", "apps/mail/conn.c", "apps/mail/secure.c", "apps/mail/session.c", "apps/mail/imap.c",
-        "apps/mail/wab.c", "apps/mail/groups.c", "apps/mail/ldap.c", "apps/files/people.c", "sdk/netsurf/port/tls.c"]
+        "apps/mail/wab.c", "apps/mail/wab_format.c", "apps/mail/groups.c", "apps/mail/ldap.c", "apps/files/people.c", "sdk/netsurf/port/tls.c"]
 
 
 def tls_inputs():

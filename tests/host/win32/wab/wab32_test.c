@@ -2,6 +2,8 @@
  * over the host Win32 model, driven through their vtables.
  *   wab32_test client <keep>   run the authored client fixture
  *   wab32_test api             the API scenarios below
+ *   wab32_test dialogs         vCard, Import, named properties and the
+ *                              Address Book dialogs through a scripted USER
  * The Python driver (test_wab32.py) seeds and checks the store with the
  * native Address Book code (native_peer.c).
  * SPDX-License-Identifier: LGPL-2.1-or-later */
@@ -410,6 +412,274 @@ static void locking(const char *book)
     printf("PASS profile lock shared with the native Address Book (live wait, stale reclaim)\n");
 }
 
+/* ---- fx-gap61 round 3: vCard, Import, named properties and the dialogs ---- */
+extern int (*fake_ui_script)(void *dialog, const char *caption);
+extern char fake_ui_open_path[260];
+void *fake_ui_page(unsigned);
+void fake_ui_type(void *, int, const char *);
+void fake_ui_click(void *, int);
+void fake_ui_double_click(void *, int);
+int fake_ui_select(void *, int, const char *);
+int fake_ui_count(void *, int);
+const char *fake_ui_text(void *, int);
+int fake_ui_readonly(void *, int);
+typedef HRESULT (*new_entry_fn)(void *, ULONG, ULONG, ULONG, const uint8_t *, ULONG, const uint8_t *, ULONG *, uint8_t **);
+typedef HRESULT (*address_fn)(void *, ULONG *, ADRPARM *, ADRLIST **);
+typedef HRESULT (*details_fn)(void *, ULONG *, void *, void *, ULONG, const uint8_t *, void *, void *, const void *, ULONG);
+typedef HRESULT (*ids_fn)(void *, ULONG, MAPINAMEID **, ULONG, SPropTagArray **);
+typedef HRESULT (*names_fn)(void *, SPropTagArray **, WAB_GUID *, ULONG, ULONG *, MAPINAMEID ***);
+typedef HRESULT (*backup_fn)(void *, char *);
+typedef HRESULT (*import_fn)(void *, char *);
+typedef HRESULT (*find_dialog_fn)(void *, void *, HANDLE);
+typedef HRESULT (*vcard_display_fn)(void *, void *, HANDLE, char *);
+typedef HRESULT (*vcard_create_fn)(void *, void *, ULONG, char *, void *);
+typedef HRESULT (*vcard_retrieve_fn)(void *, void *, ULONG, char *, void **);
+/* dialogs.c control ids */
+enum { F_FIRST = 1000, F_LAST = 1001, F_COMPANY = 1004, F_TITLE = 1005, F_NOTES = 1025, P_DISPLAY = 1100, P_NEWMAIL, P_ADDMAIL, P_MAILS, P_REMOVEMAIL, P_DEFAULTMAIL, P_ADDBOOK,
+       A_TYPED = 1300, A_LIST, A_WELL_BUTTON = 1310, A_WELL = 1320, A_NEW = 1330, N_NAME = 1400, N_MAIL, N_FIND = 1410, N_RESULTS = 1412 };
+static int step;   /* which scripted interaction the next dialog belongs to */
+static int seen_found = -1, seen_readonly = -1;
+static int script(void *d, const char *caption)
+{
+    switch (step) {
+    case 1:   /* New Contact: Personal and Business pages */
+        CHECK(!strcmp(caption, "New Contact Properties"));
+        fake_ui_type(fake_ui_page(0), F_FIRST, "Dlg"); fake_ui_type(fake_ui_page(0), F_LAST, "Tester");
+        fake_ui_type(fake_ui_page(0), P_DISPLAY, "Dlg Tester");
+        fake_ui_type(fake_ui_page(0), P_NEWMAIL, "dlg@example.com"); fake_ui_click(fake_ui_page(0), P_ADDMAIL);
+        fake_ui_type(fake_ui_page(0), P_NEWMAIL, "dlg.alt@example.org"); fake_ui_click(fake_ui_page(0), P_ADDMAIL);
+        CHECK(fake_ui_count(fake_ui_page(0), P_MAILS) == 2);
+        fake_ui_type(fake_ui_page(2), F_COMPANY, "Kennel");
+        return 1;
+    case 2:   /* Details: the stored values are shown, Notes edited, the second address made the default */
+        CHECK(!strcmp(caption, "Dlg Tester Properties"));
+        CHECK(!strcmp(fake_ui_text(fake_ui_page(0), F_FIRST), "Dlg") && !strcmp(fake_ui_text(fake_ui_page(2), F_COMPANY), "Kennel"));
+        fake_ui_type(fake_ui_page(3), F_NOTES, "Edited\nTwice");
+        CHECK(fake_ui_select(fake_ui_page(0), P_MAILS, "dlg.alt") == 1); fake_ui_click(fake_ui_page(0), P_DEFAULTMAIL);
+        return 1;
+    case 3: fake_ui_type(fake_ui_page(2), F_TITLE, "Not saved"); return 0;   /* Cancel */
+    case 4:   /* Select Recipients: type, pick to To; a New Contact from inside, picked to Cc */
+        if (!strcmp(caption, "New Contact Properties")) {
+            fake_ui_type(fake_ui_page(0), F_FIRST, "Inner"); fake_ui_type(fake_ui_page(0), P_NEWMAIL, "inner@example.com");
+            fake_ui_click(fake_ui_page(0), P_ADDMAIL); return 1;
+        }
+        CHECK(!strcmp(caption, "Choose People"));
+        fake_ui_type(d, A_TYPED, "dlg");
+        CHECK(fake_ui_count(d, A_LIST) == 1 && fake_ui_select(d, A_LIST, "Dlg Tester") == 0);
+        fake_ui_click(d, A_WELL_BUTTON);
+        fake_ui_click(d, A_NEW);
+        fake_ui_type(d, A_TYPED, "inner");
+        CHECK(fake_ui_select(d, A_LIST, "Inner") == 0); fake_ui_click(d, A_WELL_BUTTON + 1);
+        CHECK(fake_ui_count(d, A_WELL) == 1 && fake_ui_count(d, A_WELL + 1) == 1);
+        fake_ui_click(d, 1 /* IDOK */);
+        return 0;
+    case 5:   /* Find People by e-mail */
+        CHECK(!strcmp(caption, "Find People"));
+        fake_ui_type(d, N_MAIL, "dlg.alt@");
+        fake_ui_click(d, N_FIND);
+        seen_found = fake_ui_count(d, N_RESULTS);
+        CHECK(fake_ui_select(d, N_RESULTS, "Dlg Tester") == 0);
+        fake_ui_click(d, 2 /* Close */);
+        return 0;
+    case 6:   /* VCardDisplay: read-only, Add to Address Book */
+        seen_readonly = fake_ui_readonly(fake_ui_page(0), F_FIRST);
+        CHECK(!strcmp(fake_ui_text(fake_ui_page(0), P_DISPLAY), "Card Person"));
+        fake_ui_click(fake_ui_page(0), P_ADDBOOK);
+        return 1;
+    default: printf("FAIL unexpected dialog %s at step %d\n", caption, step); exit(1);
+    }
+}
+static const WCHAR *wtext(const char *s, WCHAR *buffer) { unsigned i = 0; for (; s[i]; i++) buffer[i] = (uint8_t)s[i]; buffer[i] = 0; return buffer; }
+static char *read_host(const char *windows_path)
+{
+    char path[1024]; snprintf(path, sizeof(path), "%s/c%s", getenv("WAB_TEST_DIR"), windows_path + 2);
+    for (char *p = path + strlen(getenv("WAB_TEST_DIR")); *p; p++) if (*p == '\\') *p = '/';
+    FILE *f = fopen(path, "rb"); if (!f) return 0;
+    char *data = calloc(1, 65536); size_t n = fread(data, 1, 65535, f); fclose(f); data[n] = 0;
+    return data;
+}
+static void write_host(const char *windows_path, const void *data, size_t n)
+{
+    char path[1024]; snprintf(path, sizeof(path), "%s/c%s", getenv("WAB_TEST_DIR"), windows_path + 2);
+    for (char *p = path + strlen(getenv("WAB_TEST_DIR")); *p; p++) if (*p == '\\') *p = '/';
+    FILE *f = fopen(path, "wb"); CHECK(f && fwrite(data, 1, n, f) == n && !fclose(f));
+}
+/* A binary .wab file (libwab layout): two contacts and a distribution list. */
+static size_t put_le(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); return 4; }
+static size_t wab_record_bytes(uint8_t *out, const char *name, const char *mail, int object)
+{
+    uint32_t tags[3] = {0x0ffe0003, 0x3001001f, 0x3003001e}; uint8_t heap[512]; size_t h = 0;
+    h += put_le(heap + h, tags[0]); h += put_le(heap + h, 4); h += put_le(heap + h, (uint32_t)object);
+    h += put_le(heap + h, tags[1]); size_t at = h; h += 4; size_t w = 0;
+    for (const char *p = name; *p; p++) { heap[h++] = (uint8_t)*p; heap[h++] = 0; w += 2; }
+    heap[h++] = 0; heap[h++] = 0; w += 2; put_le(heap + at, (uint32_t)w);
+    h += put_le(heap + h, tags[2]); h += put_le(heap + h, (uint32_t)strlen(mail) + 1); memcpy(heap + h, mail, strlen(mail) + 1); h += strlen(mail) + 1;
+    memset(out, 0, 32); put_le(out, 1); put_le(out + 12, 3); put_le(out + 16, 0x20); put_le(out + 28, (uint32_t)h);
+    for (unsigned i = 0; i < 3; i++) put_le(out + 32 + 4 * i, tags[i]);
+    memcpy(out + 44, heap, h);
+    return 44 + h;
+}
+static size_t wab_file(uint8_t *d)
+{
+    static const uint8_t sig[16] = {0x9c, 0xcb, 0xcb, 0x8d, 0x13, 0x75, 0xd2, 0x11, 0x91, 0x58, 0x00, 0xc0, 0x4f, 0x79, 0x56, 0xa4};
+    memset(d, 0, 4096); memcpy(d, sig, 16);
+    size_t index = 128, at = 160, offsets[3];
+    offsets[0] = at; at += wab_record_bytes(d + at, "Wab Import One", "one@import.example", 6);
+    offsets[1] = at; at += wab_record_bytes(d + at, "Wab Import Two", "two@import.example", 6);
+    offsets[2] = at; at += wab_record_bytes(d + at, "Imported List", "", 8);
+    put_le(d + 24, 4000); put_le(d + 24 + 8, (uint32_t)index); put_le(d + 24 + 12, 3);
+    for (unsigned i = 0; i < 3; i++) { put_le(d + index + 8 * i, i + 1); put_le(d + index + 8 * i + 4, (uint32_t)offsets[i]); }
+    return at;
+}
+static const SPropValue *prop_of(SPropValue *v, ULONG n, ULONG tag) { for (ULONG i = 0; i < n; i++) if (v[i].ulPropTag == tag) return &v[i]; return 0; }
+/* A contact's current entry id from the contents table (the store derives
+ * ids from name and address, so an edit of either gives a new one). */
+static SBinary eid_named(const char *name)
+{
+    void *c = container(); static const ULONG cols[] = {PR_DISPLAY_NAME, PR_ENTRYID};
+    SRowSet *rows = all_rows(c, 0, cols, 2); SBinary out = {0, 0};
+    for (ULONG i = 0; i < rows->cRows; i++) if (!strcmp(find(&rows->aRow[i], PR_DISPLAY_NAME)->Value.lpszA, name)) out = copy_bin(find(&rows->aRow[i], PR_ENTRYID)->Value.bin);
+    free_rows(rows); release(c);
+    CHECK(out.cb);
+    return out;
+}
+static void dialogs(void)
+{
+    open_book();
+    fake_ui_script = script;
+    /* NewEntry */
+    ULONG cb = 0, type; uint8_t *eid = 0;
+    step = 1; CHECK(!((new_entry_fn)SLOT(ab, 19))(ab, 0, 0, 0, 0, 0, 0, &cb, &eid) && cb && eid);
+    void *u = open_eid((SBinary){cb, eid}, MAPI_MODIFY, &type);
+    ULONG n; SPropValue *v;
+    CHECK(type == MAPI_MAILUSER && !((get_props_fn)SLOT(u, 5))(u, 0, 0, &n, &v));
+    CHECK(!strcmp(prop_of(v, n, PR_DISPLAY_NAME)->Value.lpszA, "Dlg Tester") && !strcmp(prop_of(v, n, PR_EMAIL_ADDRESS)->Value.lpszA, "dlg@example.com"));
+    CHECK(!strcmp(prop_of(v, n, PR_COMPANY_NAME)->Value.lpszA, "Kennel"));
+    wfree(v);
+    /* Named properties: created ids, values saved with the contact */
+    static WAB_GUID set = {0x12345678, 0x9abc, 0xdef0, {1, 2, 3, 4, 5, 6, 7, 8}};
+    WCHAR wname[32]; MAPINAMEID breed = {&set, MNID_STRING, {0}}, number = {&set, MNID_ID, {0}}, missing = {&set, MNID_ID, {0}};
+    breed.Kind.lpwstrName = (WCHAR *)wtext("CiukiBreed", wname); number.Kind.lID = 0x1234; missing.Kind.lID = 0x999;
+    MAPINAMEID *ask[2] = {&breed, &number}; SPropTagArray *ids = 0;
+    CHECK(!((ids_fn)SLOT(u, 13))(u, 2, ask, MAPI_CREATE, &ids) && ids->cValues == 2 && ids->aulPropTag[0] == PROP_TAG(PT_UNSPECIFIED, 0x8000) && ids->aulPropTag[1] == PROP_TAG(PT_UNSPECIFIED, 0x8001));
+    wfree(ids);
+    MAPINAMEID *ask2[2] = {&missing, &breed};
+    CHECK(((ids_fn)SLOT(u, 13))(u, 2, ask2, 0, &ids) == MAPI_W_ERRORS_RETURNED && ids->aulPropTag[0] == PROP_TAG(PT_ERROR, 0) && ids->aulPropTag[1] == PROP_TAG(PT_UNSPECIFIED, 0x8000));
+    wfree(ids);
+    SPropValue named[2] = {{PROP_TAG(PT_STRING8, 0x8000), 0, {.lpszA = "Volpino"}}, {PROP_TAG(PT_LONG, 0x8001), 0, {.l = -7}}};
+    CHECK(!((set_props_fn)SLOT(u, 8))(u, 2, named, 0) && !((save_fn)SLOT(u, 4))(u, 0));
+    release(u);
+    u = open_eid((SBinary){cb, eid}, MAPI_MODIFY, &type);
+    CHECK(!((get_props_fn)SLOT(u, 5))(u, 0, 0, &n, &v));
+    CHECK(prop_of(v, n, PROP_TAG(PT_STRING8, 0x8000)) && !strcmp(prop_of(v, n, PROP_TAG(PT_STRING8, 0x8000))->Value.lpszA, "Volpino"));
+    CHECK(prop_of(v, n, PROP_TAG(PT_LONG, 0x8001)) && prop_of(v, n, PROP_TAG(PT_LONG, 0x8001))->Value.l == -7);
+    wfree(v);
+    SPropTagArray *tags = 0; MAPINAMEID **names = 0; ULONG count = 0;
+    CHECK(!((names_fn)SLOT(u, 12))(u, &tags, &set, 0, &count, &names) && count == 2 && tags->cValues == 2);
+    CHECK(names[0]->ulKind == MNID_STRING && names[0]->Kind.lpwstrName[0] == 'C' && names[1]->ulKind == MNID_ID && names[1]->Kind.lID == 0x1234);
+    wfree(names); wfree(tags);
+    release(u);
+    print("PASS named properties (MAPI_CREATE ids from 0x8000, PT_ERROR without it, values saved, GetNamesFromIDs)");
+    /* Details: edit and cancel; named values survive the dialog */
+    ULONG ui = 0;
+    step = 2; CHECK(!((details_fn)SLOT(ab, 22))(ab, &ui, 0, 0, cb, eid, 0, 0, 0, 0));
+    wfree(eid);
+    SBinary edited = eid_named("Dlg Tester"); cb = edited.cb; eid = edited.lpb;
+    step = 3; HRESULT cancelled = ((details_fn)SLOT(ab, 22))(ab, &ui, 0, 0, cb, eid, 0, 0, 0, 0);
+    if (cancelled != MAPI_E_USER_CANCEL) printf("details cancel returned %08x\n", (unsigned)cancelled);
+    CHECK(cancelled == MAPI_E_USER_CANCEL);
+    u = open_eid((SBinary){cb, eid}, 0, &type);
+    CHECK(!((get_props_fn)SLOT(u, 5))(u, 0, 0, &n, &v));
+    CHECK(!strcmp(prop_of(v, n, PR_COMMENT)->Value.lpszA, "Edited\nTwice") && !strcmp(prop_of(v, n, PR_EMAIL_ADDRESS)->Value.lpszA, "dlg.alt@example.org"));
+    CHECK(!prop_of(v, n, PR_TITLE) && !strcmp(prop_of(v, n, PROP_TAG(PT_STRING8, 0x8000))->Value.lpszA, "Volpino"));
+    wfree(v);
+    print("PASS NewEntry and Details property sheets (Personal/Home/Business/Other, default address, cancel)");
+    /* VCardCreate, VCardRetrieve (file and stream) */
+    char card_path[] = "C:\\Users\\Ann\\dlg.vcf";
+    CHECK(!((vcard_create_fn)SLOT(wab, 12))(wab, ab, 0, card_path, u));
+    release(u);
+    char *card = read_host(card_path);
+    CHECK(card && strstr(card, "BEGIN:VCARD\r\nVERSION:2.1\r\n") && strstr(card, "FN:Dlg Tester\r\n") && strstr(card, "ORG:Kennel\r\n"));
+    CHECK(strstr(card, "EMAIL;PREF;INTERNET:dlg.alt@example.org\r\n") && strstr(card, "NOTE;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:Edited=0D=0ATwice"));
+    free(card);
+    void *r = 0;
+    CHECK(!((vcard_retrieve_fn)SLOT(wab, 13))(wab, ab, WAB_VCARD_FILE, card_path, &r) && r);
+    CHECK(!((get_props_fn)SLOT(r, 5))(r, 0, 0, &n, &v) && !strcmp(prop_of(v, n, PR_DISPLAY_NAME)->Value.lpszA, "Dlg Tester") && !strcmp(prop_of(v, n, PR_COMPANY_NAME)->Value.lpszA, "Kennel"));
+    wfree(v); release(r);
+    char stream[] = "BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Stream Person\r\nN:Person;Stream\r\nEMAIL;TYPE=INTERNET:stream@example.com\r\nTEL;TYPE=CELL:+39 333 1\r\nEND:VCARD\r\n";
+    CHECK(!((vcard_retrieve_fn)SLOT(wab, 13))(wab, ab, WAB_VCARD_STREAM, stream, &r) && r);
+    CHECK(!((save_fn)SLOT(r, 4))(r, 0));
+    release(r);
+    char bad[] = "not a card";
+    CHECK(((vcard_retrieve_fn)SLOT(wab, 13))(wab, ab, WAB_VCARD_STREAM, bad, &r) == MAPI_E_INVALID_PARAMETER && !r);
+    char nofile[] = "C:\\Users\\Ann\\missing.vcf";
+    CHECK(((vcard_retrieve_fn)SLOT(wab, 13))(wab, ab, WAB_VCARD_FILE, nofile, &r) == MAPI_E_NOT_FOUND);
+    print("PASS VCardCreate and VCardRetrieve (file, stream, not a card, missing file)");
+    /* VCardDisplay: read-only sheet, Add to Address Book */
+    char other_card[] = "C:\\Users\\Ann\\other.vcf";
+    static const char other_text[] = "BEGIN:VCARD\r\nVERSION:2.1\r\nN:Person;Card\r\nFN:Card Person\r\nEMAIL;PREF;INTERNET:card@example.com\r\nEND:VCARD\r\n";
+    write_host(other_card, other_text, sizeof(other_text) - 1);
+    step = 6; CHECK(!((vcard_display_fn)SLOT(wab, 10))(wab, ab, 0, other_card) && seen_readonly == 1);
+    step = 6; CHECK(!((vcard_display_fn)SLOT(wab, 10))(wab, ab, 0, other_card));   /* already there: not added twice */
+    print("PASS VCardDisplay (read-only, Add to Address Book once)");
+    /* Address (Select Recipients) */
+    char *titles[2] = {"To", "Cc"}; ULONG comps[2] = {MAPI_TO, MAPI_CC};
+    ADRPARM p; memset(&p, 0, sizeof(p)); p.cDestFields = 2; p.lppszDestTitles = titles; p.lpulDestComps = comps; p.lpszCaption = "Choose People";
+    ADRLIST *list = 0;
+    step = 4; CHECK(!((address_fn)SLOT(ab, 21))(ab, &ui, &p, &list) && list && list->cEntries == 2);
+    CHECK(entry_prop(&list->aEntries[0], PR_RECIPIENT_TYPE)->Value.l == MAPI_TO && !strcmp(entry_prop(&list->aEntries[0], PR_EMAIL_ADDRESS)->Value.lpszA, "dlg.alt@example.org"));
+    CHECK(entry_prop(&list->aEntries[1], PR_RECIPIENT_TYPE)->Value.l == MAPI_CC && !strcmp(entry_prop(&list->aEntries[1], PR_EMAIL_ADDRESS)->Value.lpszA, "inner@example.com"));
+    CHECK(entry_prop(&list->aEntries[0], PR_ENTRYID)->Value.bin.cb == cb);
+    free_adrlist(list);
+    print("PASS Address (Select Recipients wells, typed filter, New Contact inside, ADRLIST with recipient types)");
+    /* Find */
+    step = 5; CHECK(!((find_dialog_fn)SLOT(wab, 9))(wab, ab, 0) && seen_found == 1);
+    print("PASS Find People (e-mail criterion, Find Now, results)");
+    /* Import: a .wab file by name, again (duplicates skipped), through the Open dialog; Backup is not implemented */
+    uint8_t *file = calloc(1, 4096); size_t size = wab_file(file);
+    char wab_path[] = "C:\\Users\\Ann\\old.wab";
+    write_host(wab_path, file, size); free(file);
+    WABIMPORTPARAM import = {sizeof(import), ab, 0, 0, wab_path};
+    CHECK(!((import_fn)SLOT(wab, 8))(wab, (char *)&import));
+    CHECK(!((import_fn)SLOT(wab, 8))(wab, (char *)&import));
+    snprintf(fake_ui_open_path, sizeof(fake_ui_open_path), "%s", wab_path);
+    WABIMPORTPARAM chosen = {sizeof(chosen), ab, 0, MAPI_DIALOG, 0};
+    CHECK(!((import_fn)SLOT(wab, 8))(wab, (char *)&chosen));
+    fake_ui_open_path[0] = 0;
+    CHECK(((import_fn)SLOT(wab, 8))(wab, (char *)&chosen) == MAPI_E_USER_CANCEL);
+    WABIMPORTPARAM small = {8, ab, 0, 0, wab_path};
+    CHECK(((import_fn)SLOT(wab, 8))(wab, (char *)&small) == MAPI_E_INVALID_PARAMETER);
+    CHECK(((backup_fn)SLOT(wab, 7))(wab, wab_path) == MAPI_E_NO_SUPPORT);
+    print("PASS Import (.wab by name, duplicates skipped, Open dialog, cancel) and Backup not implemented");
+    free(eid);
+    fake_ui_script = 0;
+    close_book();
+    /* WAB_PARAM naming a Windows .wab file: its contacts seed the program's store once */
+    uint8_t *seed = calloc(1, 4096); size_t seed_size = wab_file(seed);
+    char seed_path[] = "C:\\Users\\Ann\\seed.wab";
+    write_host(seed_path, seed, seed_size); free(seed);
+    for (int round = 0; round < 2; round++) {
+        WAB_PARAM param = {sizeof(WAB_PARAM), 0, seed_path, 0, {0, 0, 0, {0}}};
+        CHECK(!WABOpen(&ab, &wab, &param, 0));
+        void *c = container(); static const ULONG cols[] = {PR_DISPLAY_NAME};
+        SRowSet *rows = all_rows(c, 0, cols, 1);
+        CHECK(rows->cRows == 2 && row_named(rows, "Wab Import One") >= 0 && row_named(rows, "Wab Import Two") >= 0);
+        free_rows(rows); release(c);
+        if (!round) {                                    /* a contact deleted by the program stays deleted */
+            c = container(); SBinary one = eid_named("Wab Import One"); SBinary list[1] = {one}; ENTRYLIST el = {1, list};
+            CHECK(!((delete_fn)SLOT(c, 21))(c, &el, 0)); free(one.lpb); release(c);
+        }
+        close_book();
+        if (!round) {
+            CHECK(!WABOpen(&ab, &wab, &param, 0));
+            c = container(); rows = all_rows(c, 0, cols, 1); CHECK(rows->cRows == 1); free_rows(rows); release(c); close_book();
+            break;
+        }
+    }
+    print("PASS WAB_PARAM .wab file seeds the program's store once");
+    print("PASS wab32 dialogs");
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 2 && !strcmp(argv[1], "client")) return wab_client_run(argc > 2 && argv[2][0] == 'k', print);
@@ -423,6 +693,7 @@ int main(int argc, char **argv)
         printf("PASS wab32 api\n");
         return 0;
     }
-    fprintf(stderr, "usage: wab32_test client [keep] | api <book directory>\n");
+    if (argc >= 2 && !strcmp(argv[1], "dialogs")) { dialogs(); return 0; }
+    fprintf(stderr, "usage: wab32_test client [keep] | api <book directory> | dialogs\n");
     return 2;
 }

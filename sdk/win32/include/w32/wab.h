@@ -50,6 +50,47 @@ struct SRestriction {
     } res;
 };
 typedef struct { ULONG cbSize; HANDLE hwnd; char *szFileName; ULONG ulFlags; WAB_GUID guidPSExt; } WAB_PARAM;
+/* Named properties (Wine mapidefs.h MAPINAMEID, MNID_ID/MNID_STRING). */
+#define MNID_ID 0u
+#define MNID_STRING 1u
+typedef struct {
+    WAB_GUID *lpguid;
+    ULONG ulKind;
+    union { LONG lID; WCHAR *lpwstrName; } Kind;
+} MAPINAMEID;
+/* IWABObject::Import (wabapi.h WABIMPORTPARAM; MAPI_DIALOG from Wine mapi.h). */
+typedef struct {
+    ULONG cbSize;
+    void *lpAdrBook;
+    HANDLE hWnd;
+    ULONG ulFlags;
+    char *lpszFileName;
+} WABIMPORTPARAM;
+/* IAddrBook::Address (mingw-w64 wabdefs.h ADRPARM; strings are TCHAR, wide with MAPI_UNICODE). */
+typedef struct {
+    ULONG cbABContEntryID;
+    uint8_t *lpABContEntryID;
+    ULONG ulFlags;
+    void *lpReserved;
+    ULONG ulHelpContext;
+    char *lpszHelpFileName;
+    void *lpfnABSDI;
+    void *lpfnDismiss;
+    void *lpvDismissContext;
+    char *lpszCaption;
+    char *lpszNewEntryTitle;
+    char *lpszDestWellsTitle;
+    ULONG cDestFields;
+    ULONG nDestFieldFocus;
+    char **lppszDestTitles;
+    ULONG *lpulDestComps;
+    SRestriction *lpContRestriction;
+    SRestriction *lpHierRestriction;
+} ADRPARM;
+#define MAPI_TO 1u
+#define MAPI_CC 2u
+#define MAPI_BCC 3u
+#define DIALOG_MODAL 0x00000001u
 typedef SCODE (W32API *WAB_ALLOCATEBUFFER)(ULONG, void **);
 typedef SCODE (W32API *WAB_ALLOCATEMORE)(ULONG, void *, void **);
 typedef ULONG (W32API *WAB_FREEBUFFER)(void *);
@@ -58,6 +99,9 @@ _Static_assert(sizeof(SPropValue) == 16, "SPropValue is 16 bytes on i386");
 _Static_assert(sizeof(SRestriction) == 16, "SRestriction is 16 bytes on i386");
 _Static_assert(sizeof(SRow) == 12 && sizeof(ADRENTRY) == 12, "SRow/ADRENTRY are 12 bytes on i386");
 _Static_assert(sizeof(WAB_PARAM) == 32, "WAB_PARAM is 32 bytes on i386");
+_Static_assert(sizeof(MAPINAMEID) == 12, "MAPINAMEID is 12 bytes on i386");
+_Static_assert(sizeof(WABIMPORTPARAM) == 20, "WABIMPORTPARAM is 20 bytes on i386");
+_Static_assert(sizeof(ADRPARM) == 72, "ADRPARM is 72 bytes on i386");
 #endif
 
 /* Property types and tags (wabdefs.h, wabtags.h, Wine mapitags.h). */
@@ -181,6 +225,10 @@ _Static_assert(sizeof(WAB_PARAM) == 32, "WAB_PARAM is 32 bytes on i386");
 #define WAB_RESOLVE_NO_ONE_OFFS 0x20000000u
 #define WAB_RESOLVE_FIRST_MATCH 0x02000000u
 #define WABOBJECT_ME_NOCREATE 0x00000002u
+#define MAPI_CREATE 0x00000002u
+#define MAPI_DIALOG 0x00000008u
+#define WAB_VCARD_FILE 0x00000000u
+#define WAB_VCARD_STREAM 0x00000001u
 
 /* Result codes (wabcode.h, Wine mapicode.h). */
 #define S_OK ((HRESULT)0)
@@ -203,6 +251,7 @@ _Static_assert(sizeof(WAB_PARAM) == 32, "WAB_PARAM is 32 bytes on i386");
 #define MAPI_E_UNEXPECTED_TYPE ((HRESULT)0x80040304)
 #define MAPI_E_INVALID_BOOKMARK ((HRESULT)0x80040405)
 #define MAPI_E_COLLISION ((HRESULT)0x80040604)
+#define MAPI_E_USER_CANCEL ((HRESULT)0x80040113)
 #define MAPI_E_AMBIGUOUS_RECIP ((HRESULT)0x80040700)
 #define MAPI_W_ERRORS_RETURNED ((HRESULT)0x00040380)
 

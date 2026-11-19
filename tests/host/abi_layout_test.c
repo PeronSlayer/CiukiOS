@@ -545,6 +545,37 @@ _Static_assert(ABI_SHELL_EXPORT_DragQueryFileW==1,"DragQueryFileW platform forwa
 _Static_assert(ABI_SHELL_EXPORT_DragQueryPoint==1,"DragQueryPoint platform forwarding");
 _Static_assert(ABI_SHELL_EXPORT_SHGetKnownFolderPath==1,"SHGetKnownFolderPath platform export");
 _Static_assert(ABI_SHELL_EXPORT_ShellAboutA==1 && ABI_SHELL_EXPORT_ShellAboutW==1,"fx-aboutui ShellAboutA/W platform exports (no wire record or constant)");
+/* fx-gap61 round 3 (NW-9): wab32.dll named properties (MAPINAMEID), Import
+ * (WABIMPORTPARAM), Address (ADRPARM) and their constants (Wine mapidefs.h,
+ * mingw-w64 wabapi.h/wabdefs.h). Pointer-sized members follow the target. */
+#include "../../sdk/win32/include/w32/wab.h"
+_Static_assert(MNID_ID==0u && MNID_STRING==1u,"MNID_ID/MNID_STRING");
+_Static_assert(MAPI_CREATE==2u,"MAPI_CREATE");
+_Static_assert(MAPI_DIALOG==8u,"MAPI_DIALOG");
+_Static_assert(WAB_VCARD_FILE==0u && WAB_VCARD_STREAM==1u,"WAB_VCARD_FILE/WAB_VCARD_STREAM");
+_Static_assert(MAPI_TO==1u && MAPI_CC==2u && MAPI_BCC==3u,"MAPI_TO/MAPI_CC/MAPI_BCC");
+_Static_assert(DIALOG_MODAL==1u,"DIALOG_MODAL");
+_Static_assert(MAPI_E_USER_CANCEL==(HRESULT)0x80040113,"MAPI_E_USER_CANCEL");
+_Static_assert(sizeof(MAPINAMEID)==3*sizeof(void *),"MAPINAMEID size");
+_Static_assert(__builtin_offsetof(MAPINAMEID,lpguid)==0,"MAPINAMEID.lpguid");
+_Static_assert(__builtin_offsetof(MAPINAMEID,ulKind)==sizeof(void *),"MAPINAMEID.ulKind");
+_Static_assert(__builtin_offsetof(MAPINAMEID,Kind)==2*sizeof(void *),"MAPINAMEID.Kind");
+_Static_assert(sizeof(WABIMPORTPARAM)==5*sizeof(void *),"WABIMPORTPARAM size");
+_Static_assert(__builtin_offsetof(WABIMPORTPARAM,cbSize)==0,"WABIMPORTPARAM.cbSize");
+_Static_assert(__builtin_offsetof(WABIMPORTPARAM,lpAdrBook)==sizeof(void *),"WABIMPORTPARAM.lpAdrBook");
+_Static_assert(__builtin_offsetof(WABIMPORTPARAM,hWnd)==2*sizeof(void *),"WABIMPORTPARAM.hWnd");
+_Static_assert(__builtin_offsetof(WABIMPORTPARAM,ulFlags)==3*sizeof(void *),"WABIMPORTPARAM.ulFlags");
+_Static_assert(__builtin_offsetof(WABIMPORTPARAM,lpszFileName)==4*sizeof(void *),"WABIMPORTPARAM.lpszFileName");
+#if UINTPTR_MAX == 0xffffffffu
+_Static_assert(sizeof(ADRPARM)==72,"ADRPARM size");
+_Static_assert(__builtin_offsetof(ADRPARM,ulFlags)==8,"ADRPARM.ulFlags");
+_Static_assert(__builtin_offsetof(ADRPARM,lpszCaption)==36,"ADRPARM.lpszCaption");
+_Static_assert(__builtin_offsetof(ADRPARM,cDestFields)==48,"ADRPARM.cDestFields");
+_Static_assert(__builtin_offsetof(ADRPARM,nDestFieldFocus)==52,"ADRPARM.nDestFieldFocus");
+_Static_assert(__builtin_offsetof(ADRPARM,lppszDestTitles)==56,"ADRPARM.lppszDestTitles");
+_Static_assert(__builtin_offsetof(ADRPARM,lpulDestComps)==60,"ADRPARM.lpulDestComps");
+_Static_assert(__builtin_offsetof(ADRPARM,lpHierRestriction)==68,"ADRPARM.lpHierRestriction");
+#endif
 #include "../../sdk/win32/include/w32/mpr.h"
 _Static_assert(RESOURCE_CONNECTED==1u,"RESOURCE_CONNECTED");
 _Static_assert(RESOURCE_GLOBALNET==2u,"RESOURCE_GLOBALNET");

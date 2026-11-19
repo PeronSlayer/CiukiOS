@@ -195,6 +195,8 @@ class Wiring(unittest.TestCase):
         self.assertIn('"/Programs/areatest": DESKTOP / "areatest"', image)
         self.assertIn('"/System/AreaTest/AREATEST.LST": ROOT / "config/area-selftest.lst"', image)
         self.assertIn('"/System/AreaTest/AREADOS.COM"', image)
+        self.assertIn('"/System/AreaTest/BROWSER.HTM": ROOT / "src/probes/areatest/browser.html"', image)   # fx-gap61 NW-8
+        self.assertTrue((ROOT / "src/probes/areatest/browser.html").is_file())
         sshd = (ROOT / "apps/sshd/build_sshd.py").read_text()
         self.assertIn('"areatest"]', sshd)
         self.assertIn('apps/areatest/model.c", objdir / "shell_areatest_model.o"', sshd)

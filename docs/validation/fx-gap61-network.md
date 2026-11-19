@@ -326,3 +326,67 @@ after 12 minutes as segment master. NW-6 can then drop `gap=no_runtime_check_yet
   named properties on the existing bag; the dialogs (Address, Details, NewEntry, Find, VCardDisplay) are a separate
   step on the Win32 dialog templates. Not started this round, to keep the round's changes reviewable.
 - **NW-1**, **NW-8**, **NW-11**: as in the table.
+
+## Round 4 (2026-11-19, `date -Is` returned `2026-11-19T19:27:48+01:00`; lane g61netr3, the lead's network round 3; base `4af545e25`)
+
+| Row | Before (round 3) | After (round 4) | Status |
+| --- | --- | --- | --- |
+| NW-9 | wab32.dll without dialogs, vCard methods, Import, named properties; formats only inside Mail and News | formats split into the libc-free `apps/mail/wab_format.c` (Mail and wab32.dll build the same code); VCardCreate, VCardRetrieve (file and stream), Import of a binary .wab (by name or through the Open dialog), Backup as documented; GetIDsFromNames/GetNamesFromIDs with a stored id map and named values saved with the contact; a WAB_PARAM .wab file seeds the program's store; Details, NewEntry, VCardDisplay, Address and Find dialogs | partial: .wab distribution lists, vCard X- named properties, NetMeeting/Digital IDs tabs, RecipOptions/LDAPUrl, Import progress window, stable entry ids |
+| NW-1 | runtime check `kernel.network.nic` only | `kernel.network.dhcp`, `cp.network`, `cp.devices` also name NW-1 | partial: NDIS by ND13 (exact-hash evidence) |
+| NW-8 | runtime check on `about:blank` only | `browser.local_page` (authored local document) and `cp.internet` | partial: runtime evidence pending |
+| NW-11 | runtime check `acc.dcc` only | `net.dialup` (Dial-Up Networking folder) and `cp.modems` | partial: peer qualification |
+| NW-6, NW-12 | decision A, other-server DFS, no runtime check | not changed (no domain controller on the trial segment; see "Runtime checks proposed" of round 3) | partial |
+
+### Sources (round 4)
+
+- Microsoft Learn, WAB reference (legacy): IWABObject::VCardCreate ("The complete file name must be specified. If
+  the file already exists, it will be overwritten."), VCardRetrieve (WAB_VCARD_FILE: path; WAB_VCARD_STREAM: "the full
+  contents of the Vcard"), Import ("Imports a .wab file into the user's Address Book"; WABIMPORTPARAM; NULL file name
+  "to cause a FileOpen dialog box to open"; MAPI_DIALOG "a dialog box with a progress bar"), Backup ("This method is not
+  implemented."), VCardDisplay, Find, IAddrBook::Address/Details/NewEntry ("Not supported ... must be NULL" for the
+  Details button callback), "Importing and Exporting Named Properties Through vCards" (PT_TSTRING only, registry
+  `HKLM\Software\Microsoft\WAB\WAB4\NamedVCardProps`).
+  https://learn.microsoft.com/en-us/windows/win32/api/wabapi/nf-wabapi-iwabobject-vcardcreate (and the sibling pages),
+  https://learn.microsoft.com/en-us/previous-versions/windows/desktop/wab/-wab-vcardprops
+- mingw-w64 `wabapi.h` (WAB_VCARD_FILE 0, WAB_VCARD_STREAM 1, WABIMPORTPARAM members, IWABObject vtable order),
+  `wabdefs.h` (ADRPARM members); Wine 10.0 `include/mapidefs.h` (MAPINAMEID, MNID_ID/MNID_STRING, MAPI_CREATE 2),
+  `include/mapi.h` (MAPI_DIALOG 8). Upstream code: Wine 10.0 has no wab32 (checked `dlls/`), so there is no upstream
+  WAB dialog or method code to port; the formats are Mail and News's own (fx-bc-net7), now shared.
+
+### Decisions and implementation (round 4)
+
+22. **Format split.** `apps/mail/wab_format.[ch]`: binary .wab reader, vCard/LDIF/CSV readers and writers, field table
+    and MAPI ids, over three link-time port functions (`wab_port_alloc/free/charset`); Mail maps them to libc and
+    `mime_charset_utf8`, wab32.dll (`sdk/win32/wab32/format.c`) to its heap and `wab_charset_builtin` (the same
+    conversion). `struct wab_contact` gains `other`: stored keys the format does not interpret (named properties) are
+    carried through native edits. The QP decoder now terminates the line before its soft-break scan (the old code
+    could read the previous line's bytes).
+23. **IWABObject methods** (`sdk/win32/wab32/vcard.c`, `wab32.c`): VCardCreate writes the IMailUser's properties
+    (ours or another provider's, through GetProps) as vCard 2.1; VCardRetrieve returns a new unsaved MailUser
+    (SaveChanges adds it), MAPI_E_INVALID_PARAMETER for text without a card; Import reads only the binary .wab format,
+    adds under the profile lock and skips same name+address; MAPI_DIALOG is accepted and shows no progress window;
+    Backup stays MAPI_E_NO_SUPPORT as documented.
+24. **Named properties**: `<book>\names.tsv` ("CiukiOS Address Book Names 1", id, GUID bytes, i|s, number or UTF-8
+    name; at most 512, ids 0x8000-0xFFFE, string names case-sensitive as in MAPI); values of named PT_UNICODE/PT_LONG
+    properties are stored as `x8000=`/`l8001=` keys in the contact record. WABCreateIProp objects have no names
+    (MAPI_E_NO_SUPPORT).
+25. **Dialogs** (`sdk/win32/wab32/dialogs.c`): in-memory templates on USER's DialogBoxIndirectParamA and comctl32
+    PropertySheetA (as tapi32), comdlg32 GetOpenFileNameA loaded on use (as gdi32's Print to File); English/Italian
+    through `W32_TEXT`. Imports grow to user32 and comctl32 (`scripts/win32/wab32.py` route table).
+26. **WAB_PARAM .wab file**: the program's private store (`<file>.ciukiwab`) is seeded once from the file's contacts;
+    the .wab itself is never written.
+27. **Self-test** (`config/area-selftest.lst`): `browser.local_page`, `net.dialup`, `net.wab32` (WABCLIENT.EXE, no
+    crash), NW-1 added to `kernel.network.dhcp`, `cp.network`, `cp.devices`; NW-8 to `cp.internet`; NW-11 to
+    `cp.modems`. No kernel self-test check was added: the check table is pinned by the fx-selftest fixtures and the
+    acceptance list.
+
+### Host evidence (round 4)
+
+- `tests/host/win32/wab/test_wab32.py` `test_methods_and_dialogs` (new): NewEntry, Details (edit, default address,
+  cancel), named properties (MAPI_CREATE, PT_ERROR + MAPI_W_ERRORS_RETURNED, GetNamesFromIDs, values after reopen and
+  after the dialog), VCardCreate/VCardRetrieve (file, stream, not a card, missing file), VCardDisplay (read-only, Add
+  once), Address (typed filter, To/Cc wells, New Contact from inside, ADRLIST with PR_RECIPIENT_TYPE and entry ids),
+  Find People, Import (by name, again, through the Open dialog, cancel, short cbSize), Backup, WAB_PARAM .wab seeding;
+  the store is then read with the native Address Book code. ASan/UBSan with leak detection. The PE test checks the
+  user32/comctl32 imports against the builtins.
+- `tests/host/net/mail_news_test.c`: named values survive `wab_from_people`/`wab_to_people`.
