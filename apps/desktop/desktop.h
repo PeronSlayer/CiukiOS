@@ -91,6 +91,7 @@ struct desk_dirty_row { int32_t left, right; };   /* visible-span painter (compo
 #define DESK_APP_CHECKPOINT(kind) ((kind)==DESK_APP_NOTE ? DESK_NOTE_CHECKPOINT : DESK_FILES_CHECKPOINT)
 #define DESK_APP_CHECKPOINTS(kind) ((kind)==DESK_APP_NOTE ? DESK_NOTE_CHECKPOINTS : DESK_FILES_CHECKPOINTS)
 struct desk_box { int32_t x, y, w, h; };
+#define DESK_OUTLINE_W 3
 #include "shell.h"
 #include "sounds.h"
 #define DESK_SOUND_PENDING 1
@@ -1149,6 +1150,7 @@ void desk_route_text(struct desktop *, unsigned);
 void desk_route_key(struct desktop *, int code, int value);
 void desk_shell_draw(struct desktop *, struct desk_box);
 void desk_damage_add(struct desk_damage *, struct desk_box, uint32_t, uint32_t);
+void desk_damage_outline(struct desk_damage *, struct desk_box, uint32_t, uint32_t);   /* fx-deskurgent: the 3 px ring of an outline */
 /* fx-bc-ux1 (WM-22): a desktop-launched native window before its first
  * DAMAGE: the compositor erases its client area instead of showing the
  * surface (kernel-fed Win32 windows keep their own feedback). */

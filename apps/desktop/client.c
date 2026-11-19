@@ -272,7 +272,7 @@ void desk_drop_client(struct desktop *d, int i)
     }
     if (d->v3_lease_window==c->window_id && c->window_id) desk_v3_revoke(d);
     if(d->v3_outline_window==i+1) {
-        desk_damage_add(&d->damage,d->v3_outline,d->width,d->height);d->v3_outline_window=0;
+        desk_damage_outline(&d->damage,d->v3_outline,d->width,d->height);d->v3_outline_window=0;
     }
     if (d->v3_reactivate_pending==i+1)d->v3_reactivate_pending=0;
     if (d->v3_pointer_window==i+1) desk_v3_pointer_release(d);
@@ -1038,23 +1038,33 @@ void desk_move(struct desktop *d, int i, int32_t x, int32_t y)
         struct desk_box touched;
         if (desk_intersect(d->damage.boxes[k],carried,&touched)) continuing=0;
     }
-    /* A new copy is useful only when its source is clean: damage inside
-     * the window's own carried area (its update, a cancelled move's boxes)
-     * is recomposed there anyway. */
+    /* fx-deskurgent: a new copy no longer needs a clean source. Damage inside
+     * the carried rectangle at the position this move starts from (a picture
+     * or thumbnail being decoded, a spinner, an animated GIF) is exact for
+     * this copy: the compositor cuts it, and the same box shifted by the move
+     * (region_cut in desk_redraw), out of the copy and composes those pixels
+     * from the clients, as Windows 98 BitBlts the window and repaints only
+     * the invalid part (SetWindowPos without SWP_NOCOPYBITS). Requiring a
+     * clean source made every motion of a window that keeps repainting
+     * (Files thumbnails, a picture viewer) a software recomposition of both
+     * outer boxes: 1.62 Mpx instead of 0.25 Mpx for ten motions of a
+     * 460x320 window (docs/validation/fx-deskurgent.md). A move that
+     * continues a copy planned earlier in the frame keeps the old rule
+     * above: damage at an intermediate position cannot be mapped back to
+     * the original source. */
+    /* ... as long as the copy still saves work: when the damage covers more than half of
+     * the carried rectangle (a playing video, a full repaint) the copy plus the cut pieces cost
+     * more than composing the window, and the old rule applies (the DOS video window of
+     * accel_test uploads twice the pixels otherwise). The damage list is disjoint boxes. */
     int clean=1;
-    for (unsigned k=0;!continuing && clean && k<d->damage.count;k++) {
-        struct desk_box touched;
-        if (desk_intersect(d->damage.boxes[k],carried,&touched)) clean=0;
+    if (!continuing) {
+        uint64_t dirty_px=0;
+        for (unsigned k=0;k<d->damage.count;k++) {
+            struct desk_box touched;
+            if (desk_intersect(d->damage.boxes[k],carried,&touched)) dirty_px+=(uint64_t)touched.w*(uint64_t)touched.h;
+        }
+        clean=dirty_px*2<=(uint64_t)carried.w*(uint64_t)carried.h;
     }
-    /* fx-26: a new move copies even while other damage is pending (a clock,
-     * a playing DOS window, a notification sliding in), as long as none is
-     * inside its own source: the compositor cuts every damage box, and its
-     * image at the source, out of the copy
-     * (copy_region/region_cut in desk_redraw), as Windows 98 copies the
-     * window bits with BitBlt and repaints only the invalid parts
-     * (SetWindowPos without SWP_NOCOPYBITS). Requiring no damage at all made
-     * every drag frame a software recomposition of both outer boxes while
-     * anything else on screen changed (T23 f441c5bd). */
     int copy = d->frame_valid && !d->present_damage.count && (continuing || (!d->copy_pending && clean)) && !d->power.state && !d->geometry_outline && !d->animation.active &&
         !c->internal && !c->collapsed && desk_scene_visible(d,c) && c->order>0;
 
@@ -5213,10 +5223,10 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         break;
     case DESK_V3_TRACK_OUTLINE:
         if(d->v3_outline_window && d->v3_outline_window!=i+1) {error=-EBUSY;break;}
-        if(d->v3_outline_window)desk_damage_add(&d->damage,d->v3_outline,d->width,d->height);
+        if(d->v3_outline_window)desk_damage_outline(&d->damage,d->v3_outline,d->width,d->height);
         d->v3_outline_window=p.flags ? i+1 : 0;
         d->v3_outline=(struct desk_box){p.x,p.y,(int)p.width,(int)p.height};
-        if(p.flags)desk_damage_add(&d->damage,d->v3_outline,d->width,d->height);
+        if(p.flags)desk_damage_outline(&d->damage,d->v3_outline,d->width,d->height);
         break;
     case DESK_V3_PLACE:
         if ((p.style&(DESK_V3_MODAL|DESK_OWNED_NOACTIVATE)) && !c->owner_id) { error=-EINVAL; break; }

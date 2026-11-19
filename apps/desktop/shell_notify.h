@@ -451,8 +451,12 @@ static const char *nv_category_icon(const char *category)
 static const char *nv_icon_name(const struct nc_note *n)
 {
     if (n->s.icon[0] && desk_shell_icon(n->s.icon,32)) return n->s.icon;
-    if (n->s.category[0] && nv_category_icon(n->s.category)[0]) return nv_category_icon(n->s.category);
     int dlg=n->s.dlg_icon;
+    /* fx-deskurgent: a shell kind that has its own icon (volume, network, power...) uses it before the
+     * freedesktop category: "device" is the removable-media icon and had replaced the speaker. */
+    if (n->s.source==NC_SRC_SHELL && nv_kind_icon(n->s.kind)[0] && dlg!=DU_DLG_ICON_WARNING && dlg!=DU_DLG_ICON_ERROR && dlg!=DU_DLG_ICON_QUESTION)
+        return nv_kind_icon(n->s.kind);
+    if (n->s.category[0] && nv_category_icon(n->s.category)[0]) return nv_category_icon(n->s.category);
     if (dlg==DU_DLG_ICON_WARNING || dlg==DU_DLG_ICON_ERROR || dlg==DU_DLG_ICON_QUESTION) return du_message_icon_name(dlg);
     if (n->s.source==NC_SRC_SHELL && nv_kind_icon(n->s.kind)[0]) return nv_kind_icon(n->s.kind);
     if (dlg==DU_DLG_ICON_INFO) return "dialog-information";
@@ -493,7 +497,9 @@ void desk_shell_notify(struct desktop *d,const char *title,const char *text,int 
     switch (action) {
     case SH_NOTIFY_VOLUME:
         /* Key repeats update one notification in place (the volume level). */
-        s.token=s.replaces=NC_TAG_VOLUME; s.flags|=NC_F_TRANSIENT; nc_copy(s.category,sizeof(s.category),"device"); break;
+        s.token=s.replaces=NC_TAG_VOLUME; s.flags|=NC_F_TRANSIENT; nc_copy(s.category,sizeof(s.category),"device");
+        /* fx-deskurgent: the speaker at the current level, never the "device" category's removable-media icon */
+        nc_copy(s.icon,sizeof(s.icon),desk_volume_icon_name(d->sh.volume,d->sh.muted)); break;
     case SH_NOTIFY_NETWORK:
         s.token=s.replaces=NC_TAG_NETWORK; nc_copy(s.category,sizeof(s.category),"network");
         s.action_count=1; nc_copy(s.actions[0].key,NC_KEY_MAX,"settings"); nc_copy(s.actions[0].label,NC_LABEL_MAX,DESK_TR(N_("Network Settings")));

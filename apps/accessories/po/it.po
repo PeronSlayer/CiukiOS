@@ -4418,10 +4418,22 @@ msgid "Select an update to see its details."
 msgstr "Selezionare un aggiornamento per visualizzarne i dettagli."
 
 #: apps/accessories/update_view.c
-msgid "No update packages were found. Copy a CiukiOS update package (.cup) to the Updates folder of Documents, insert the disk that holds it and click Check Removable Disks, or click Browse."
-msgstr "Nessun pacchetto di aggiornamento trovato. Copiare un pacchetto di aggiornamento di CiukiOS (.cup) nella cartella Updates di Documenti, inserire il disco che lo contiene e fare clic su Controlla dischi rimovibili, oppure fare clic su Sfoglia."
+msgid "No updates are available to install. Copy a CiukiOS update package (.cup) to the Updates folder of Documents, insert the disk that holds it and click Check Removable Disks, or click Browse."
+msgstr "Nessun aggiornamento disponibile da installare. Copiare un pacchetto di aggiornamento di CiukiOS (.cup) nella cartella Updates di Documenti, inserire il disco che lo contiene e fare clic su Controlla dischi rimovibili, oppure fare clic su Sfoglia."
 
-#: apps/accessories/update_view.c
+#: apps/accessories/update_centre.c
+msgid "This update is already installed on this computer."
+msgstr "Questo aggiornamento è già installato in questo computer."
+
+#: apps/accessories/update_centre.c
+msgid "This update was built for another version of CiukiOS and cannot be installed here."
+msgstr "Questo aggiornamento è stato creato per un'altra versione di CiukiOS e non può essere installato qui."
+
+#: apps/accessories/update_centre.c
+msgid "This update needs a newer CiukiOS Update program than this one."
+msgstr "Questo aggiornamento richiede una versione più recente del programma Aggiornamenti di CiukiOS."
+
+#: apps/accessories/update_centre.c
 #, c-format
 msgid "%.200s is not a valid CiukiOS update package."
 msgstr "%.200s non è un pacchetto di aggiornamento di CiukiOS valido."
