@@ -94,7 +94,7 @@ class DisplayDriverTests(unittest.TestCase):
         # are intentionally private to those recipes).
         recipe_paths = {node.value for node in ast.walk(builder)
                         if isinstance(node, ast.Constant) and isinstance(node.value, str)
-                        and re.fullmatch(r'drivers/video/[^/]+/build\.py', node.value)}
+                        and re.fullmatch(r'drivers/video(/[^/]+)+/build\.py', node.value)}
         self.assertTrue({'drivers/video/vesa/build.py', 'drivers/video/s3virge/build.py'} <= recipe_paths)
         for path in sorted(recipe_paths):
             recipe = runpy.run_path(str(ROOT/'src/kernel'/path))
@@ -165,8 +165,15 @@ class DisplayDriverTests(unittest.TestCase):
         declared, groups = {}, {}
         for source in sorted(video.rglob('*.c')):
             if 'xddx' in source.parts: continue  # shared X server services: no display_driver, own include path
+            # A source of a nested recipe (radeon2d/mesa) is built with that
+            # recipe's own include path, exactly as the kernel build does.
+            extra = []
+            if source.parent.parent != video and source.parent != video:
+                nested = source.parent / 'build.py'
+                if nested.is_file():
+                    extra = runpy.run_path(str(nested))['includes']()
             text = subprocess.check_output(['clang', '--target=i686-unknown-elf', '-ffreestanding',
-                '-I', str(ROOT/'src/kernel/include'), '-E', '-P', str(source)], text=True)
+                '-I', str(ROOT/'src/kernel/include'), *extra, '-E', '-P', str(source)], text=True)
             for name, body in re.findall(r'const struct display_driver\s+(\w+)\s*=\s*\{(.*?)\};', text, re.S):
                 if name not in order: continue
                 files = re.search(r'\.attempt_files\s*=\s*\{([^}]*)\}', body)
