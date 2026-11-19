@@ -69,6 +69,15 @@ const struct w16_export w16_host_kernel_exports[]={
     K(110,"PatchCodeHandle",W16_CC_PASCAL,2,W16_RET_LONG),
     K(64,"AccessResource",W16_CC_PASCAL,4,W16_RET_WORD),
     K(152,"GetNumTasks",W16_CC_PASCAL,0,W16_RET_WORD),
+    /* fx-inst-win16 round 3: what the Visual Basic 4.0 (16-bit) runtime, OC25.DLL and the OLE 2 DLLs import
+     * from KERNEL (Wine 10.0 krnl386.exe16.spec: 320 IsTask, 334-337 IsBad*Ptr, 346/347 IsBadHuge*Ptr). */
+    K(320,"IsTask",W16_CC_PASCAL,2,W16_RET_WORD),
+    K(334,"IsBadReadPtr",W16_CC_PASCAL,6,W16_RET_WORD),
+    K(335,"IsBadWritePtr",W16_CC_PASCAL,6,W16_RET_WORD),
+    K(336,"IsBadCodePtr",W16_CC_PASCAL,4,W16_RET_WORD),
+    K(337,"IsBadStringPtr",W16_CC_PASCAL,6,W16_RET_WORD),
+    K(346,"IsBadHugeReadPtr",W16_CC_PASCAL,8,W16_RET_WORD),
+    K(347,"IsBadHugeWritePtr",W16_CC_PASCAL,8,W16_RET_WORD),
     /* fx-bc-w16c round 2: Windows 95 generic thunks (KERNEL.513-518, the
      * ordinals of Windows 95/98 and NT WOW; Wine 10.0 krnl386.exe16.spec).
      * CallProc32W pops its variable frame itself; _CallProcEx32W is cdecl. */
@@ -262,12 +271,19 @@ static uint32_t module_call(struct w16_host *h,unsigned i,unsigned slot,int wep,
     if(wep)error=push(h,&s->frame,reason,2);
     unsigned depth=h->tasks[i].depth++;
     if(depth==W16_CALLBACK_DEPTH){h->tasks[i].depth--;s->frame=saved;unpin_frame(h,pins);return 8;}
-    s->boundary[depth].ss=saved.ss;s->boundary[depth].sp=stack_offset(h,&saved);
+    /* The WEP argument (nExitType) is the caller's to drop: a library whose WEP is not a RETF 2 (VB40016.DLL's
+     * returns with a plain RETF) leaves it on the stack, which Windows ignores (KERNEL resets SS:SP after the call;
+     * Wine CallTo16 does too), so the boundary tolerates those two bytes. */
+    s->boundary[depth].ss=saved.ss;s->boundary[depth].sp=stack_offset(h,&saved);s->boundary[depth].slack=wep?2:0;
     if(!error)error=push(h,&s->frame,h->stubs.selector,2);
     if(!error)error=push(h,&s->frame,0,2);
+    /* A WEP runs while its task is ending (`exiting`), and its API calls are ordinary ones: the "task ends at the
+     * next API return" rule of w16_host_event belongs to the program body (VB40016.DLL's WEP calls GetCurrentTask). */
+    uint8_t was_exiting=s->exiting;if(wep)s->exiting=0;
     if(!error)error=drive(h,i,1);
+    if(wep && !s->exiting)s->exiting=was_exiting;
     if(!wep && !(s->frame.eax&65535) && !error)error=11;
-    h->tasks[i].depth--;if(!s->escaped)s->frame=saved;view(&h->tasks[i],&s->frame);unpin_frame(h,pins);
+    h->tasks[i].depth--;s->boundary[depth].slack=0;if(!s->escaped)s->frame=saved;view(&h->tasks[i],&s->frame);unpin_frame(h,pins);
     return error;
 }
 /* fx-inst-win16: NE_OpenFile (Wine 10.0 ne_segment.c): the module file
@@ -428,6 +444,7 @@ uint32_t w16_host_release_module(struct w16_host *h,unsigned task,unsigned slot)
      * drops its own reference and leaves the module initialized. */
     if(m->usage>1){h->initialized[slot]=initialized;w16_ldr_release(&h->loader,slot);return 0;}
     retire_callbacks(h,0,m);
+    if(m->library){w16ui_classes_release(&h->ui,m->handle);for(unsigned j=0;j<W16_TASKS_MAX;j++)w16ui_classes_release(&h->ui,m->instance[j]);}
     for(unsigned j=0;j<m->image->module_count;j++) {
         uint16_t binding=m->bindings[j];
         if(!binding || (binding&0xc000u))continue; /* builtin or weak cycle */
@@ -463,6 +480,7 @@ void w16_host_retire_module(void *p,uint32_t slot) {
         }
     }
     retire_callbacks(h,0,m);
+    if(m->library){w16ui_classes_release(&h->ui,m->handle);for(unsigned j=0;j<W16_TASKS_MAX;j++)w16ui_classes_release(&h->ui,m->instance[j]);}
     if(h->library_local[slot]) {
         if(h->binding.local==h->library_local[slot])h->binding.local=0;
         h->memory->meta_free(h->memory_cookie,h->library_local[slot]);h->library_local[slot]=0;
@@ -488,6 +506,26 @@ static uint32_t local_grow(void *p,uint32_t bytes,uint8_t **segment) {
     *segment=w16_global_pointer(&h->globals,result,&n);
     return *segment && n>=bytes?0:8;
 }
+/* The local heap of a GlobalAlloc block that is not a module's DGROUP (Wine 10.0 krnl386.exe16/local.c LocalInit16
+ * accepts any selector). An entry whose block was freed is dropped; `create` makes one for a live block. */
+static struct w16_local_heap *block_heap(struct w16_host *h,uint16_t selector,int create) {
+    struct w16_global_block *block=w16_global_block_of(&h->globals,selector);
+    int live=block && block->selector==selector,free_slot=-1;
+    for(unsigned n=0;n<16;n++) {
+        if(h->block_local[n].heap && (!w16_global_block_of(&h->globals,h->block_local[n].selector) ||
+           w16_global_block_of(&h->globals,h->block_local[n].selector)->selector!=h->block_local[n].selector)) {
+            if(h->binding.local==h->block_local[n].heap)h->binding.local=0;
+            h->memory->meta_free(h->memory_cookie,h->block_local[n].heap);h->block_local[n].heap=0;
+        }
+        if(h->block_local[n].heap && h->block_local[n].selector==selector)return live?h->block_local[n].heap:0;
+        if(!h->block_local[n].heap && free_slot<0)free_slot=(int)n;
+    }
+    if(!create || !live || free_slot<0)return 0;
+    struct w16_local_heap *heap=h->memory->meta_alloc(h->memory_cookie,sizeof(*heap));if(!heap)return 0;
+    w16_zero(heap,sizeof(*heap));
+    h->block_local[free_slot].selector=selector;h->block_local[free_slot].heap=heap;
+    return heap;
+}
 static struct w16_local_heap *local_for(struct w16_host *h,unsigned i,uint16_t ds) {
     if(ds==h->state[i].local.selector || ds==h->tasks[i].dgroup)return &h->state[i].local;
     for(unsigned j=0;j<W16_MODULES_MAX;j++) {
@@ -504,7 +542,7 @@ static struct w16_local_heap *local_for(struct w16_host *h,unsigned i,uint16_t d
         }
         return h->library_local[j];
     }
-    return 0;
+    return block_heap(h,ds,0);
 }
 static uint32_t initialize(struct w16_host *h,unsigned i) {
     struct w16_host_state *s=&h->state[i];struct w16_task *t=&h->tasks[i];
@@ -1244,12 +1282,15 @@ static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e)
             (error=w16_sel_get_limit(&h->selectors,sel,&bytes)))return error;
         uint8_t *segment=h->memory->pointer(h->memory_cookie,base,bytes+1);
         if(!segment)return 487;
-        struct w16_local_heap *heap=local_for(h,i,sel);if(!heap)return 8;
+        struct w16_local_heap *heap=local_for(h,i,sel);if(!heap)heap=block_heap(h,sel,1);if(!heap)return 8;
         error=w16_local_init(heap,segment,bytes+1,sel,start,end);value=!error;
         /* fx-inst-win16: the reinitialized heap keeps its growth (LOCAL_GrowHeap). */
         if(!error && heap==&s->local){s->grow=(struct w16_local_grow){h,heap};heap->grow=local_grow;heap->grow_cookie=&s->grow;}
         else if(!error)for(unsigned j=0;j<W16_MODULES_MAX;j++)if(h->library_local[j]==heap) {
             h->library_grow[j]=(struct w16_local_grow){h,heap};heap->grow=local_grow;heap->grow_cookie=&h->library_grow[j];
+        }
+        if(!error)for(unsigned j=0;j<16;j++)if(h->block_local[j].heap==heap) {
+            h->block_local[j].grow=(struct w16_local_grow){h,heap};heap->grow=local_grow;heap->grow_cookie=&h->block_local[j].grow;
         }
         break;
     }
@@ -1504,6 +1545,41 @@ static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e)
                 w16_ldr_patch_prologs(&h->loader,slot,segno);break;
             }
             break;
+        }
+        break;
+    }
+    /* KERNEL.320 IsTask (Wine 10.0 krnl386.exe16/task.c IsTask16: true for a task database): a live task handle. */
+    case 320: {
+        for(unsigned j=0;j<W16_TASKS_MAX;j++)
+            if((h->tasks[j].flags&W16_TASK_LIVE) && !h->state[j].exiting && h->tasks[j].handle==word){value=1;break;}
+        break;
+    }
+    /* KERNEL.334-337, 346, 347 IsBad*Ptr (Wine 10.0 krnl386.exe16/selector.c, which probes MapSL(ptr) with the
+     * Win32 IsBadReadPtr/IsBadWritePtr/IsBadCodePtr/IsBadStringPtrA): TRUE when the range is not accessible through
+     * its selector (limit, rights) or its page. A zero length is accessible. The huge forms advance the selector by
+     * __AHINCR per 64 KiB tile. IsBadCodePtr probes one byte; IsBadStringPtr stops at the NUL or the length. */
+    case 334:case 335:case 336:case 337:case 346:case 347: {
+        uint32_t ptr=0,length=0,probe;int write=e->ordinal==335 || e->ordinal==347;
+        if(e->ordinal==336){if((error=args(h,f,0,&ptr,4)))return error;length=1;}
+        else if(e->ordinal==346 || e->ordinal==347){
+            if((error=args(h,f,0,&length,4)) || (error=args(h,f,4,&ptr,4)))return error;
+        } else if((error=args(h,f,2,&ptr,4)))return error;
+        if(e->ordinal==334 || e->ordinal==335 || e->ordinal==337)length=word;
+        uint16_t selector=(uint16_t)(ptr>>16);uint32_t offset=ptr&0xffffu,tile;value=0;
+        if(e->ordinal==337) {
+            for(uint32_t at=0;at<length;at++) {
+                uint8_t c;if(offset+at>0xffffu || memory(h,selector,offset+at,&c,1,0)){value=1;break;}
+                if(!c)break;
+            }
+            break;
+        }
+        for(tile=0;length && !value;) {
+            probe=(e->ordinal==346 || e->ordinal==347) && length>0x10000u-offset?0x10000u-offset:length;
+            uint32_t linear;
+            if(w16_linear32(&h->selectors,(struct w16_address32){offset,(uint16_t)(selector+tile*W16_HUGE_INCREMENT),0},probe,write,&linear) ||
+               !h->ops.probe(h->cookie,linear,probe,write))value=1;
+            length-=probe;offset=0;tile++;
+            if(e->ordinal!=346 && e->ordinal!=347)break;
         }
         break;
     }

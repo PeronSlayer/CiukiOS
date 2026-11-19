@@ -117,7 +117,7 @@ static int lfn_find(struct dos_file *d,struct dos_file_process *p,struct dos_fil
 /* 71A0h: file-system name, flags 4006h (case preserved, Unicode names, LFN
  * functions: RBIL #01783), longest component 255 and path 260. Windows 98
  * names a FAT32 volume "FAT32" (Wine returns the host name the same way);
- * the V86 IFS keeps answering "FAT" for every FAT type. */
+ * the V86 IFS (dos_unified_lfn.inc) gives the same answer since round 3. */
 static int lfn_volume(struct dos_file *d,struct dos_file_frame *f) {
     char path[FS_PATH_BYTES],native[FS_PATH_BYTES]; struct vfs_table *t; unsigned g;
     int e=guest_string(d,f->ds,f->dx,path); if (e) return e;

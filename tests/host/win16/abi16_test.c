@@ -54,9 +54,11 @@ _Static_assert(W16_CATCH_IP == 0 && W16_CATCH_CS == 1 && W16_CATCH_SP == 2 && W1
 /* GetWinFlags: WF_PMODE 1 | WF_CPU486 8 | WF_ENHANCED 20h | WF_80x87 400h | WF_PAGING 800h. */
 _Static_assert(W16_WINFLAGS == (0x0001 | 0x0008 | 0x0020 | 0x0400 | 0x0800), "P4 GetWinFlags");
 _Static_assert(W16_VERSION_GETVERSION == ((uint32_t)W16_VERSION_DOS << 16 | W16_VERSION_WINDOWS) &&
-               (W16_VERSION_WINDOWS & 0xff) == 3 && (W16_VERSION_WINDOWS >> 8) == 95 &&
+               (W16_VERSION_WINDOWS & 0xff) == 3 && (W16_VERSION_WINDOWS >> 8) == 98 &&
                (W16_VERSION_DOS >> 8) == 7 && (W16_VERSION_DOS & 0xff) == 10 &&
                (W16_VERSION_INT2F_1600 & 0xff) == 4 && (W16_VERSION_INT2F_1600 >> 8) == 10, "D-VER");
+/* Windows 98 Resource Kit ch. 25: [Compatibility] flag 0x00200000 gives the task Windows 3.10. */
+_Static_assert(W16_COMPAT_WINVER31 == 0x00200000u && W16_VERSION_WIN31 == 0x0a03u, "D-VER compat");
 /* Self-loading table (40 bytes): 00h "A0", 04h BootApp, 08h LoadAppSeg, 10h MyAlloc,
  * 14h EntryAddrProc, 18h ExitProc, 24h SetOwner; stack FF00h. */
 _Static_assert(W16_SELFLOAD_BOOT_APP == 4 && W16_SELFLOAD_LOAD_APP_SEG == 8 && W16_SELFLOAD_MY_ALLOC == 0x10 &&

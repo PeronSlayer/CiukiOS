@@ -6,9 +6,21 @@
 #include <stdio.h>
 #include <string.h>
 #include <assert.h>
+#include <stdlib.h>
 void app16_gdi_init(void) {
     assert(w32_gdi_font_store("C:\\WINDOWS\\FONTS","assets/fonts/liberation","C:\\WINDOWS\\FONTS","assets/fonts/liberation"));
     assert(w32_gdi_set_face_backend(w32_gdi_native_backend()));
+    /* CIUKI_APP16_DESKTOP=WxHxBPP (16, 24 or 32): the screen the display DC (CreateDC/CreateIC "DISPLAY") and the
+     * screen device caps describe, as the production display server sets it with w32_gdi_set_desktop. A Visual
+     * Basic 4.0 program's runtime opens an information context on "DISPLAY" at start and refuses to run without. */
+    const char *screen=getenv("CIUKI_APP16_DESKTOP");unsigned w=0,h=0,bpp=0;
+    if(screen && sscanf(screen,"%ux%ux%u",&w,&h,&bpp)==3) {
+        static uint8_t *pixels;pixels=calloc((size_t)w*h,bpp/8);assert(pixels && bpp>=16);
+        struct w32_dib dib={.bits=pixels,.width=w,.height=h,.pitch=w*bpp/8,.bpp=bpp,.top_down=1,
+            .masks={bpp==16?0xf800:0xff0000,bpp==16?0x7e0:0xff00,bpp==16?0x1f:0xff}};
+        dib.size=dib.pitch*h;
+        assert(w32_gdi_set_desktop(&dib));
+    }
 }
 DWORD W32API CreateMetaFileA(const char *),CloseMetaFile(DWORD),CopyMetaFileA(DWORD,const char *);
 BOOL W32API PlayMetaFile(DWORD,DWORD),PlayMetaFileRecord(DWORD,DWORD *,const void *,unsigned);

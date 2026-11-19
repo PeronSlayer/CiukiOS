@@ -586,6 +586,17 @@ uint32_t W32API RegOpenKeyA(uint32_t,const char *,uint32_t *),RegCreateKeyA(uint
     RegDeleteKeyA(uint32_t,const char *),RegSetValueA(uint32_t,const char *,uint32_t,const char *,uint32_t),
     RegQueryValueA(uint32_t,const char *,char *,uint32_t *),RegEnumKeyA(uint32_t,uint32_t,char *,uint32_t);
 #define EXPORT(n) {#n,(uintptr_t)n}
+/* COMDLG32.GetFileTitleA as Wine 10.0 dlls/comdlg32/filedlg.c GetFileTitleW (the production image binds the real
+ * COMDLG32; this fixture has none): -1 for no/empty name, a wildcard or a name ending in a separator, the needed
+ * size when the buffer is too small, else 0 with the part after the last '/', '\\' or ':'. */
+static int16_t W32API file_title(const char *file,char *title,unsigned size) {
+    if(!file || !title || !file[0] || strpbrk(file,"*[]"))return -1;
+    size_t length=strlen(file);char last=file[length-1];
+    if(last=='/' || last=='\\' || last==':')return -1;
+    size_t at=length;while(at && file[at-1]!='/' && file[at-1]!='\\' && file[at-1]!=':')at--;
+    size_t need=length-at+1;if((uint16_t)size<need)return (int16_t)need;
+    memcpy(title,file+at,need);return 0;
+}
 static uintptr_t resolve(void *p,const char *module,const char *name) {
     (void)p;
     /* fx-wormsw16: the natives a run binds, for the production export closure */
@@ -597,7 +608,7 @@ static uintptr_t resolve(void *p,const char *module,const char *name) {
         return (uintptr_t)proc;
     }
     static const struct {const char *name;uintptr_t address;} functions[]={
-        {"ShellExecuteA",(uintptr_t)shell_execute},{"GetSaveFileNameA",(uintptr_t)save_dialog},{"MessageBoxA",(uintptr_t)message_box},EXPORT(IsDBCSLeadByte),EXPORT(GetOEMCP),EXPORT(CharToOemBuffA),EXPORT(OemToCharBuffA),EXPORT(OemKeyScan),EXPORT(VkKeyScanA),
+        {"ShellExecuteA",(uintptr_t)shell_execute},{"GetFileTitleA",(uintptr_t)file_title},{"GetSaveFileNameA",(uintptr_t)save_dialog},{"MessageBoxA",(uintptr_t)message_box},EXPORT(IsDBCSLeadByte),EXPORT(GetOEMCP),EXPORT(CharToOemBuffA),EXPORT(OemToCharBuffA),EXPORT(OemKeyScan),EXPORT(VkKeyScanA),
         EXPORT(GetKeyboardType),EXPORT(MapVirtualKeyA),EXPORT(GetKeyNameTextA),EXPORT(ToAscii),EXPORT(MessageBeep),EXPORT(CreateIconFromResourceEx),EXPORT(DestroyIcon),EXPORT(SetWindowLongA),EXPORT(GetWindowLongA),{"PrintDlgA",(uintptr_t)print_dialog},
         EXPORT(GetWindowsDirectoryA),EXPORT(GetSystemDirectoryA),EXPORT(GetTickCount),
         EXPORT(GetProfileIntA),EXPORT(WriteProfileStringA),EXPORT(WritePrivateProfileStringA),
@@ -931,8 +942,6 @@ int app16_main(int argc, char **argv)
                                &x86run_ops, &a->cpu, open_library, a);
     unsigned task = 0;
     active=h;
-    /* CIUKI_APP16_GETVERSION (hex): KERNEL.GetVersion answer, for an installer whose own gate refuses Windows 9x. */
-    if (getenv("CIUKI_APP16_GETVERSION")) h->binding.get_version = (uint32_t)strtoul(getenv("CIUKI_APP16_GETVERSION"), 0, 16);
     if (!e) {h->ui.ops.callback=callback;h->ui.ops.callback_typed=callback_typed;h->ui.ops.revoke=revoke_callback;}
     /* CIUKI_APP16_GUEST names the module's guest path (C:\\...): the image
      * is placed there and the task gets that module file name. */

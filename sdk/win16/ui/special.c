@@ -100,6 +100,12 @@ int w16ui_special(struct w16ui *c, const struct w16ui_export *e, const uint32_t 
         }
         *result = call(&native);
         if(*result && slot<64)c->class_menus[slot].atom=(uint16_t)*result;
+        if(*result && (uintptr_t)native.lpszClassName>65535)for(unsigned k=0;k<64;k++) if(!c->owned_classes[k].used) {
+            unsigned n=0;while(native.lpszClassName[n] && n<63){c->owned_classes[k].name[n]=native.lpszClassName[n];n++;}
+            if(native.lpszClassName[n])break;           /* too long to track: it stays registered */
+            c->owned_classes[k].name[n]=0;c->owned_classes[k].instance=guest.instance;
+            c->owned_classes[k].native=(uintptr_t)native.hInstance;c->owned_classes[k].used=1;break;
+        }
         return 1;
     }
     case 41: case 452: {
@@ -232,5 +238,18 @@ int w16ui_special(struct w16ui *c, const struct w16ui_export *e, const uint32_t 
         *result=1;return 1;
     }
     default: return w16ui_fail(c,50,"win16-special-export-unimplemented");
+    }
+}
+
+/* A freed module takes its window classes with it (Windows frees the classes an application or library
+ * registered when its module goes; the string-named ones are tracked at RegisterClass). */
+void w16ui_classes_release(struct w16ui *c,uint16_t instance) {
+    if(!instance || c->dying || !c->ops.resolve)return;
+    uintptr_t address=0;
+    for(unsigned k=0;k<64;k++) {
+        if(!c->owned_classes[k].used || c->owned_classes[k].instance!=instance)continue;
+        if(!address)address=c->ops.resolve(c->opaque,"user32.dll","UnregisterClassA");
+        if(address)((BOOL (W32API *)(const char *,void *))address)(c->owned_classes[k].name,(void *)c->owned_classes[k].native);
+        c->owned_classes[k].used=0;
     }
 }

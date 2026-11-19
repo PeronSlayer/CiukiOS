@@ -330,3 +330,90 @@ override therefore reproduces a documented Windows 98 mechanism for exactly this
 the production-correct form and a possible follow-up. The same chapter says Windows 98 itself reports version 3.98, whereas the host's
 `W16_VERSION_GETVERSION` is `0x070a5f03` (3.95, DOS 7.10, Wine 10.0 `krnl386.exe16/kernel.c` `GetVersion16` answers `MAKEWORD(3,95)`):
 a one-line difference the lead may want to decide.
+
+## Round 3 (2026-11-19): Windows 98 `GetVersion` and `WIN.INI [Compatibility]`, FAT32 in 71A0h everywhere, the real VB4-16 runtime
+
+### `GetVersion` of 16-bit programs: 3.98, and the per-module `[Compatibility]` flag
+
+Sources checked (all read, none contradicts another):
+
+| Source | What it says |
+| --- | --- |
+| Windows 98 Resource Kit, chapter 25 "Running Applications", "Fixing Version-Checking Errors" (`wrkc25_5.htm` of the extracted book) | "Windows 98 tries to accommodate this possible version-checking error by reporting 3.98 as the version." An application that wants an exact 3.10 "may not run": add `compiled_module_name=0x00200000` to the `[Compatibility]` section of Win.ini (example `CCMAIL=0x00200000`; "the Module Name line" of QuickView gives the name; for a setup that mis-detects the version, `SETUP=0x00200000`, then remove the entry after the install). |
+| Microsoft KB Q131371 "Determining System Version from a Windows-Based Application" (jeffpar.github.io/kbarchive/kb/131/Q131371) | the table of `GetVersion` returns: Windows 3.x / WFW 3.1 / WOW 3.1 with MS-DOS 5.0 / **Windows 95: Windows version 3.95, MS-DOS 7.0**. Windows 98 is not in the table (article of the Windows 3.1 SDK era). |
+| Raymond Chen, "Bad version number checks" (devblogs.microsoft.com/oldnewthing/20040213-00) | the reason of the number: code that splits the DWORD into bytes and tests the minor first; Windows 95 therefore said 3.95. |
+| Wine 10.0 `dlls/krnl386.exe16/kernel.c` `GetVersion16` | `MAKEWORD(3,95)` for every Windows 9x, DOS 7.0 (8.0 on ME): Wine has one value for the whole family. |
+| Windows 98 SDK/DDK, other KB articles | **not found**: no second Microsoft source names the Windows 98 value; the searches (KB archive, MSDN mirrors, web) returned only the Windows 95 value above. |
+
+Decision implemented (lead decision 2): the documented Windows 98 value, **3.98**, `W16_VERSION_GETVERSION` = `0x070a6203` (DOS 7.10
+in the high word, Resource Kit "reports 7.1"). The honest limit: the only primary source that names the Windows 98 number is the Resource
+Kit; the 3.95 of the earlier rounds was the Windows 95 value (KB Q131371) and Wine's. Changing it back is one line in `sdk/win16/rt/abi16.h`.
+`docs/design/win16-subsystem-contract.md` D-VER (frozen 2026-11-06 with the note "the Windows 98 value is confirmed from the Resource Kit or SDK
+before the freeze") has an amendment. Tried with the real VB4 runtime: 3.95 or 3.98 makes no difference to its checks.
+
+The `[Compatibility]` flags replace the fixture-only environment variable `CIUKI_APP16_GETVERSION` (removed with `w16ui_binding.get_version`):
+
+- `w16_host_compat_flags()` (`sdk/win16/host/tasks.c`) reads `[Compatibility] <module name>` of WIN.INI through the native KERNEL32
+  `GetProfileStringA` (the file the guest edits; key match case-insensitive as the profile service does it) when the task is made
+  (`w16_host_task`), keeps the value in the new `w16_task.compat`. The module name is the NE module name (resident name table:
+  `ACMSETUP` for the ACME engine, `BOOTSTRP` for its `SETUP.EXE`), what QuickView shows. The value is hexadecimal with `0x` or
+  decimal, as the book writes it. Read at task creation like Windows (the book: "install the application, then remove the entry"): a
+  later edit changes the next task, not a running one.
+- `KERNEL.GetVersion` (`runtime_kernel.c`): with bit `0x00200000` (`W16_COMPAT_WINVER31`) the task sees Windows **3.10** (`0x0a03`); the DOS
+  version in the high word stays 7.10 (the book says nothing about it; the ACME product reads only the Windows word). Other bits change
+  nothing (the book documents only this flag for this API; no other `[Compatibility]` flag is interpreted: stated gap).
+- Tests: `test_getversion_windows98_and_compatibility_flags` (the same fixture program five times: no entry, another module, another bit,
+  upper/lower-case section and key with `0X00200002`, decimal `2097152`; fails on the old code: it answered 3.95 and had no flags),
+  `ui_runtime_binding_test` (the runtime service itself), `abi16_test` (constants), and `test_acme16_ppview97_installs` now runs on a
+  WIN.INI written like the book says (`ACMSETUP=0x00200000`; before: the environment variable), `test_acme16_ppview97_refuses_win9x` on none.
+  Fixture seed: `CIUKI_APP16_WININI` (text of `C:\WINDOWS\WIN.INI` before the run).
+
+### 71A0h returns FAT32 for FAT32 volumes everywhere
+
+`dos_unified_lfn.inc` (the V86 IFS) now answers `"FAT32"` for a FAT32 volume and `"FAT"` for FAT12/16, as the native `dos_file`
+personality did since round 2 (lead decision 3). Source: Microsoft's Win32 SDK page "Interrupt 21h Function 71A0h" (techshelps MSDN mirror
+`win95/95func_67hk.htm`): the buffer receives "the name of the file system", flags/CX/DX as before; the page does not print the string for FAT32;
+"FAT32" is the Windows 95 OSR2/98 file-system name (also what `GetVolumeInformation` gives). The FAT type of a volume object comes from
+`fat_mount` (cluster count); both unit tests (`dos_file_lfn_test.inc` IFS, `dos_file_lfn_win16_test.inc` native) attach a copy of the
+mounted test volume with `type=32` (a 32 MiB image adds nothing: 71A0h reads only the type), check the name, flags `4006h`, CX 255, DX 260
+and DOS error 24 for a 5-byte buffer ("FAT32" needs 6).
+
+### The VB4-16 runtime and a real second stage: what runs now
+
+Found (lead decision 1): `vb40016a.EXE` ("Visual Basic 4 (16 Bit) Runtime Modules", a Wise archive of Microsoft's redistributable files; its
+README: "created by Microsoft Corporation and freely distributable for use in Visual Basic applications") on the PC Hemma 2002 January
+cover CD (`discmaster.textfiles.com/file/40128/PCH_0102.iso/program/paket/runtime/vb4_16/vb40016a.EXE`, SHA-256 `e044b7bc…a415de`;
+copies also on PCH_0102.BIN, PCH_0502, PCH_0401 and DMZ-CD 7-2001). It carries `VB40016.DLL` (935632 B, identical to the Microsoft mirror's), **`OC25.DLL`**
+(536048 B, 1995-08-15), **`TYPELIB.DLL`** (177824 B, version 2.3.3025.1), the OLE 2 DLLs, `COMDLG16.OCX` and `STKIT416.DLL`. Local only
+(`legacy/local/installers/vb-runtime16/dl4`, extracted in `x-vb4rt16`, receipt beside it). No VB3-built SETUP1.EXE was found, so the 23 VB3
+exports stay unimplemented (nothing to test them against).
+
+With them, MeggieSoft Rummy 500's SETUP.EXE + VB4-built SETUP1.EXE (SETUP.LST: `$(EXESelfRegister)` on SETUP1.EXE, a DLLSelfRegister of
+STKIT416.DLL) now go through the original toolkit flow on the host: `SETUP1.EXE /REGSERVER` (the VB runtime loads OC25/OLE 2/TYPELIB, registers
+its classes, exits 0) and then `SETUP1.EXE "D:\"` itself (VB40016.DLL runs its start-up: OLE initialisation, window classes, the Setup form
+code path); both launches end `status=0`, `faults=0`. Host work that the run needed, each found with the real media:
+
+1. **KERNEL.IsTask (320), IsBadReadPtr/WritePtr/CodePtr/StringPtr (334-337), IsBadHugeRead/WritePtr (346, 347)**: Wine 10.0 `krnl386.exe16.spec`
+   and `task.c`/`selector.c` semantics (selector limit and rights through `w16_linear32`, the page probe, 64 KiB tiles by `__AHINCR` for the
+   huge forms; a zero length is accessible); `test_installer_engine_api` (`kernel_checks` in `apps/inst16.c`).
+2. **LocalInit on a GlobalAlloc block that is not a DGROUP** (`block_heap`): Wine's `LocalInit16` accepts any selector; COMPOBJ/OLE2 make a local
+   heap in their own global block. Before: `win16-kernel-service` error 8. Entries are dropped when the block is freed; same test.
+3. **A WEP ends the task's "exiting" rule**: `module_call` ran the WEP of a library while `s->exiting` was set, and the first API call of the WEP
+   (VB40016.DLL's WEP calls `GetCurrentTask`) finished the task at its return, failing the nested callback with `callback-stack-imbalance`;
+   the WEP now runs with `exiting` clear (restored after) and its pushed argument (a WEP that is a plain `RETF`, VB40016's) is tolerated as
+   Windows resets SS:SP (`boundary.slack` 2).
+4. **A library's window classes are unregistered when the library is freed** (`w16ui_classes_release`): OC25.DLL's `LibMain` registers `AfxWnd` &c.
+   with class instance 0 (library classes are global in this host); the second load in the same host failed `RegisterClass`, so its `LibMain`
+   returned 0 and `InitTask` error 11. Windows frees a module's classes with it.
+5. Fixture only: COMDLG32 `GetFileTitleA` stand-in (Wine 10.0 `filedlg.c` `GetFileTitleW` semantics; production binds the real COMDLG32) and
+   `CIUKI_APP16_DESKTOP=WxHxB` (a desktop DIB for `CreateDC("DISPLAY")`, which the VB runtime opens at start and refuses to run without).
+
+Covered by `test_vb4_setup_toolkit_real_second_stage` (skips without the private media). Items 3 and 4 are exercised only by it (no authored Win16 DLL
+fixture exists that registers classes or has a WEP with calls): stated gap.
+
+**Known stop (not closed).** `SETUP1.EXE "D:\"` reaches the VB runtime's full start and shows `The file 'TYPELIB.DLL' is out of date.  This
+program requires a newer version.` (the string is VB40016.DLL's, `|1` = file name), then ends; the DOS trace shows no payload file opened after it. Not caused by
+the Windows version (3.95 and 3.98 identical), by an unresolved import (`faults=0`, no undefined dynalink), nor by TYPELIB's own
+`OaBuildVersion` (ordinal 15, read from the DLL: DX:AX = 0003:0BD1). The check inside VB40016.DLL is not identified; it needs analysis of the VB runtime
+code (p-code interpreter start-up) or a trace of the guest's inputs. The Windows loader would also have a say: the 32-bit side is absent (W32SYS probe
+`LoadLibrary` answers 2, as on Windows 98).

@@ -2437,6 +2437,11 @@ host; wave 2 (`int`) remains. Sources and decisions are recorded in
   to 16-bit callers, DOS 7.10) and INT 2Fh 1600h AX = 0A04h. The Resource
   Kit has no 16-bit version table; the 3.95 value follows Wine's
   GetVersion16 and the article cited in P8.
+  *Amendment 2026-11-19 (fx-inst-win16 round 3):* the same Resource Kit, chapter 25
+  ("Fixing Version-Checking Errors"), does say it: Windows 98 reports **3.98**.
+  `abi16.h` now answers `GetVersion` 0x070A6203 (DOS 7.10 unchanged) and honours
+  `WIN.INI [Compatibility] <module>=0x00200000` per NE module name with 3.10, as
+  that chapter describes (`docs/validation/fx-inst-win16.md`, Round 3).
 - **P6 selector discipline** is implemented by pins: a pinned run freed by
   the program becomes not present at once and returns to the kernel at the
   last unpin; aliases of freed backing become not-present placeholders.

@@ -233,6 +233,9 @@ void app16_files_init(void) {
             put_file(guest,bytes,n);
         }
     }
+    /* CIUKI_APP16_WININI: the text of C:\\WINDOWS\\WIN.INI before the run (what the user of Windows 98 edits, e.g. the
+     * [Compatibility] section of the Resource Kit, ch. 25); the behaviour under test stays in the host. */
+    const char *winini=getenv("CIUKI_APP16_WININI");if(winini && *winini)put_file("C:\\WINDOWS\\WIN.INI",winini,strlen(winini));
     struct cp_config config={.magic=CP_CONFIG_MAGIC,.version=1};struct cp_printer *p=&config.printers[0];
     p->present=1;p->driver=CP_POSTSCRIPT;strcpy(p->name,"Fixture printer");strcpy(p->port,"C:\\PRINT.PS");
     p->page=(struct cp_page){.width=612,.height=792,.left=18,.top=18,.right=18,.bottom=18,.copies=1};
