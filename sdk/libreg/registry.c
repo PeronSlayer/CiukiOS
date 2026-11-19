@@ -631,7 +631,7 @@ int reg_import(struct reg_root *r, const char *path)
  * (a native bool exports as a DWORD), everything else is kept as binary bytes.
  * Limits are the native ones; a file beyond them is refused whole. */
 static const char exchange_prefix[] = "HKEY_LOCAL_MACHINE\\SOFTWARE\\CiukiOS\\";
-struct wimport { struct reg_root *r; const char *base; int creg; };
+struct wimport { struct reg_root *r; const char *base; int creg; char *path; /* REG_PATH_MAX + 1, caller-owned (heap) */ };
 static int native_path(const struct wimport *w, const char *wkey, char *out, size_t cap)
 {
     const char *root = w->r->name; int n;
@@ -664,8 +664,8 @@ static int tree_delete_branch(struct rt *t, const char *key)
 }
 static int import_event(void *ctx, const struct winreg_event *e)
 {
-    struct wimport *w = ctx; char path[REG_PATH_MAX + 1];
-    if (native_path(w, e->key, path, sizeof(path))) return -1;
+    struct wimport *w = ctx; char *path = w->path;
+    if (native_path(w, e->key, path, REG_PATH_MAX + 1)) return -1;
     struct rt *t = w->r->tree;
     switch (e->op) {
     case WINREG_KEY: return reg_ensure(t, path) ? 0 : -1;
@@ -712,9 +712,10 @@ static int import_windows(struct reg_root *r, const char *key, const char *path,
     uint8_t *bytes; size_t n;
     if (read_all(path, &bytes, &n)) return -1;
     uint64_t g = r->tree->generation; free(r->snapshot); r->snapshot = NULL;
-    struct wimport w = {r, creg ? key : NULL, creg};
+    struct wimport w = {r, creg ? key : NULL, creg, malloc(REG_PATH_MAX + 1)};
+    if (!w.path) { free(bytes); return -1; }
     int result = creg ? creg_parse(bytes, n, import_event, &w) : winreg_text_parse(bytes, n, import_event, &w);
-    int e = errno; free(bytes);
+    int e = errno; free(bytes); free(w.path);
     if (!result) result = reg_commit(r, r->tree, g), e = errno;
     if (result) { reg_tree_free(r->tree); r->tree = NULL; errno = e; return -1; }  /* next access reloads the disk state */
     return 0;
@@ -745,14 +746,22 @@ static const char *windows_path(const struct wexport *w, const char *native, cha
     else snprintf(out, cap, "%s%s", exchange_prefix, native);
     return out;
 }
+static int export_branch(struct wexport *, struct rt *, char *, size_t, winreg_emit, void *);
 static int export_walk(void *ctx, winreg_emit emit, void *out)
 {
-    struct wexport *w = ctx; struct rt *t = w->r->tree; char path[REG_PATH_MAX + sizeof(exchange_prefix) + 1];
+    struct wexport *w = ctx; struct rt *t = w->r->tree;
+    size_t cap = REG_PATH_MAX + sizeof(exchange_prefix) + 1; char *path = malloc(cap);
+    if (!path) return -1;
+    int result = export_branch(w, t, path, cap, emit, out);
+    free(path); return result;
+}
+static int export_branch(struct wexport *w, struct rt *t, char *path, size_t cap, winreg_emit emit, void *out)
+{
     struct rk *base = reg_key(t, w->key); if (!base) return reg_fail(ENOENT);
     struct wexport local = *w; local.key = base->path;
     for (struct rk *k = t->keys; k; k = k->next) {
         int in = descendant(base->path, k->path); if (in < 0) return -1; if (!in) continue;
-        windows_path(&local, k->path, path, sizeof(path));
+        windows_path(&local, k->path, path, cap);
         struct winreg_event ke = {WINREG_KEY, path, "", 0, NULL, 0};
         if (emit(out, &ke)) return -1;
         for (struct rv *v = k->values; v; v = v->next) {
