@@ -418,6 +418,18 @@ def account_picture_payloads(folder=None):
     return sources, {ACCOUNT_PICTURES}
 
 
+def area_selftest_payloads(folder):
+    """fx-area-selftest (docs/design/area-selftest.md): the check manifest read by
+    /Programs/areatest and ciuki-areatest, and the DOS program of check
+    dos.video_sb (AREADOS.COM, opened through the shell like any .COM)."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / "AREADOS.COM"
+    run("nasm", "-f", "bin", str(ROOT / "src/probes/dos/area_dos.asm"), "-o", target)
+    return {"/System/AreaTest/AREATEST.LST": ROOT / "config/area-selftest.lst",
+            "/System/AreaTest/AREADOS.COM": target}, {"/System/AreaTest"}
+
+
 def desktop_payloads():
     """Validate desktop/demo ELFs and the exact converted portrait independently."""
     spec = importlib.util.spec_from_file_location("build_desktop", ROOT / "apps/desktop/build_desktop.py")
@@ -436,6 +448,7 @@ def desktop_payloads():
                "/Programs/diskmgmt": DESKTOP / "diskmgmt",
                "/Programs/sysinfo": DESKTOP / "sysinfo", "/Programs/sysmon": DESKTOP / "sysmon",
                "/Programs/sectest": DESKTOP / "sectest",   # sec-user-06: runtime security probe
+               "/Programs/areatest": DESKTOP / "areatest",   # fx-area-selftest: trial self-test driver
                "/WINDOWS/COMMAND/ciuki-update": DESKTOP / "ciuki-update",   # fx-ota: CiukiOS Update command (Win98 model: command tools in C:\\WINDOWS\\COMMAND, not on the Start menu)
                "/Programs/control": DESKTOP / "control", "/Programs/ciukide": DESKTOP / "ciukide",
                "/Programs/briefcase": DESKTOP / "briefcase", "/Programs/clipbrd": DESKTOP / "clipbrd", "/Programs/dcc": DESKTOP / "dcc", "/Programs/calc": DESKTOP / "calc", "/Programs/charmap": DESKTOP / "charmap", "/Programs/clock": DESKTOP / "clock",
@@ -837,6 +850,11 @@ def dos_realmode_payloads(dos_image, out, conformance):
         target = folder / name
         run("nasm", "-f", "bin", *defines, str(ROOT / "src/com/realmode.asm"), "-o", target)
         sources["/system/dos/" + name] = target
+    # fx-gap61 DOS-9: the block driver that serves the user's CiukiDOS drive
+    # (the DOS Box C:, exported before the restart) in CiukiDOS mode.
+    target = folder / "CIUKIDSK.SYS"
+    run("nasm", "-f", "bin", str(ROOT / "src/com/ciukidsk.asm"), "-o", target)
+    sources["/system/dos/CIUKIDSK.SYS"] = target
     return sources
 
 
@@ -1453,6 +1471,8 @@ def build_with_stage(kernel, out, boot_cfg, stage):
     directories.update(registry_directories)
     dos_sources, dos_directories, dos_metadata, free = dos_payloads(out)
     sources.update(dos_sources); directories.update(dos_directories); metadata.update(dos_metadata)
+    area_sources, area_directories = area_selftest_payloads(out.parent / "areatest")   # fx-area-selftest
+    sources.update(area_sources); directories.update(area_directories)
     # Owner request 2026-10-25: the Quake III Arena demo installer, unmodified, with its Games shortcut.
     q3a_spec = importlib.util.spec_from_file_location("q3a_demo", ROOT / "scripts/q3a_demo.py")
     q3a = importlib.util.module_from_spec(q3a_spec); q3a_spec.loader.exec_module(q3a)

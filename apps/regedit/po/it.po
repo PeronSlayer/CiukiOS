@@ -97,6 +97,10 @@ msgid "Search"
 msgstr "Ricerca"
 
 #: apps/regedit/app.c
+msgid "Copy Key Name"
+msgstr "Copia nome chiave"
+
+#: apps/regedit/app.c
 msgid "Readable text registry.\nCode: MIT."
 msgstr "Registro in formato testo leggibile.\nCodice: MIT."
 
@@ -125,6 +129,30 @@ msgid "Value name (empty for default):"
 msgstr "Nome valore (vuoto per il valore predefinito):"
 
 #: apps/regedit/app.c
+msgid "Cannot rename (Default)"
+msgstr "Impossibile rinominare (Predefinito)"
+
+#: apps/regedit/app.c
+msgid "Rename value"
+msgstr "Rinomina valore"
+
+#: apps/regedit/app.c
+msgid "New value name:"
+msgstr "Nuovo nome del valore:"
+
+#: apps/regedit/app.c
+msgid "Cannot rename a root"
+msgstr "Impossibile rinominare una radice"
+
+#: apps/regedit/app.c
+msgid "Rename key"
+msgstr "Rinomina chiave"
+
+#: apps/regedit/app.c
+msgid "New key name:"
+msgstr "Nuovo nome della chiave:"
+
+#: apps/regedit/app.c
 msgid "Value exceeds the edit field; use export/import"
 msgstr "Il valore supera la casella di modifica; usare Esporta/Importa"
 
@@ -145,6 +173,18 @@ msgid "Registration Files (*.reg)"
 msgstr "File di registrazione (*.reg)"
 
 #: apps/regedit/app.c
+msgid "Windows 98 Registration Files, REGEDIT4 (*.reg)"
+msgstr "File di registrazione Windows 98, REGEDIT4 (*.reg)"
+
+#: apps/regedit/app.c
+msgid "Registry Editor 5.00 Registration Files (*.reg)"
+msgstr "File di registrazione Editor del Registro 5.00 (*.reg)"
+
+#: apps/regedit/app.c
+msgid "Windows 9x Registry Hive (*.dat)"
+msgstr "Hive del Registro di Windows 9x (*.dat)"
+
+#: apps/regedit/app.c
 msgid "All Files (*.*)"
 msgstr "Tutti i file (*.*)"
 
@@ -163,6 +203,33 @@ msgstr "Finestra di dialogo dei file"
 #: apps/regedit/app.c
 msgid "Change failed"
 msgstr "Modifica non riuscita"
+
+#: apps/regedit/app.c
+#, c-format
+msgid "Information in %.200s has been successfully entered into the registry."
+msgstr "Le informazioni contenute in %.200s sono state inserite correttamente nel Registro di sistema."
+
+#: apps/regedit/app.c
+msgid "Read values"
+msgstr "Lettura dei valori"
+
+#: apps/regedit/app.c
+msgctxt "menu:regedit popup"
+msgid "Collapse"
+msgstr "Comprimi"
+
+#: apps/regedit/app.c
+msgctxt "menu:regedit popup"
+msgid "Expand"
+msgstr "Espandi"
+
+#: apps/regedit/app.c
+msgid "Cannot rename value"
+msgstr "Impossibile rinominare il valore"
+
+#: apps/regedit/app.c
+msgid "Cannot rename key"
+msgstr "Impossibile rinominare la chiave"
 
 #: apps/regedit/app.c
 msgid "Name too long"
@@ -197,27 +264,23 @@ msgid "Save this value?"
 msgstr "Salvare il valore?"
 
 #: apps/regedit/app.c
-msgid "Read values"
-msgstr "Lettura dei valori"
-
-#: apps/regedit/app.c
 msgid "Registry changed"
 msgstr "Registro modificato"
 
 #: apps/regedit/app.c
 msgctxt "menu:regedit file"
-msgid "&Import..."
-msgstr "&Importa..."
+msgid "&Import Registry File..."
+msgstr "&Importa file del Registro di sistema..."
 
 #: apps/regedit/app.c
 msgctxt "menu:regedit file"
-msgid "&Export branch..."
-msgstr "&Esporta ramo..."
+msgid "&Export Registry File..."
+msgstr "Espor&ta file del Registro di sistema..."
 
 #: apps/regedit/app.c
 msgctxt "menu:regedit file"
-msgid "&Refresh"
-msgstr "A&ggiorna"
+msgid "E&xit"
+msgstr "&Esci"
 
 #: apps/regedit/app.c
 msgctxt "menu:regedit edit"
@@ -246,13 +309,23 @@ msgstr "Nuovo valore bi&nario..."
 
 #: apps/regedit/app.c
 msgctxt "menu:regedit edit"
-msgid "&Edit value..."
-msgstr "&Modifica valore..."
+msgid "&Modify..."
+msgstr "&Modifica..."
 
 #: apps/regedit/app.c
 msgctxt "menu:regedit edit"
 msgid "&Delete..."
 msgstr "&Elimina..."
+
+#: apps/regedit/app.c
+msgctxt "menu:regedit edit"
+msgid "&Rename"
+msgstr "&Rinomina"
+
+#: apps/regedit/app.c
+msgctxt "menu:regedit edit"
+msgid "&Copy Key Name"
+msgstr "Copia nome c&hiave"
 
 #: apps/regedit/app.c
 msgctxt "menu:regedit edit"
@@ -265,19 +338,34 @@ msgid "Find ne&xt"
 msgstr "Trova s&uccessivo"
 
 #: apps/regedit/app.c
+msgctxt "menu:regedit view"
+msgid "&Status Bar"
+msgstr "Barra di &stato"
+
+#: apps/regedit/app.c
+msgctxt "menu:regedit view"
+msgid "&Refresh"
+msgstr "A&ggiorna"
+
+#: apps/regedit/app.c
 msgctxt "menu:regedit help"
 msgid "&About Registry Editor"
 msgstr "&Informazioni sull'Editor del Registro di sistema"
 
 #: apps/regedit/app.c
 msgctxt "menu:regedit"
-msgid "&File"
-msgstr "&File"
+msgid "&Registry"
+msgstr "&Registro di sistema"
 
 #: apps/regedit/app.c
 msgctxt "menu:regedit"
 msgid "&Edit"
 msgstr "&Modifica"
+
+#: apps/regedit/app.c
+msgctxt "menu:regedit"
+msgid "&View"
+msgstr "&Visualizza"
 
 #: apps/regedit/app.c
 msgctxt "menu:regedit"

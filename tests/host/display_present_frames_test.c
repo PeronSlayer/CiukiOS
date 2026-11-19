@@ -738,6 +738,58 @@ static void flip_timing(void)
 #endif
 }
 
+#ifndef FLIP_VBE_FIXTURE
+/* fx-deskaccel round 6: CIUKI_ACCEL_REFRESH (fbdev.c refresh_query). The
+ * period without a wait after the first query of a generation: the CRTC
+ * rate set with the mode, else two retrace starts of the engine's wait
+ * (timed once); the CRTC lines from accel_ops.crtc_lines when they describe
+ * the mode; -EOPNOTSUPP with nothing known, -EINVAL for another selector. */
+static uint32_t lines_total, lines_sync, lines_display;
+static unsigned lines_calls;
+static int fake_lines(void *c, uint32_t *total, uint32_t *sync, uint32_t *shown)
+{ (void)c; lines_calls++; *total=lines_total; *sync=lines_sync; *shown=lines_display; return 0; }
+static const struct accel_ops fake_engine_lines={.sync=fake_sync,.capabilities=fake_caps,.cpu_ready=fake_ready,
+    .stop=fake_stop,.write_rect=fake_write,.offscreen=fake_offscreen,.wait_vblank=fake_vblank,.flip=fake_flip,
+    .panic_home=fake_panic_home,.crtc_lines=fake_lines};
+static int refresh_request(uint32_t colour)
+{
+    struct ciuki_accel_request q={.size=sizeof(q),.operation=CIUKI_ACCEL_REFRESH,.generation=fbdev_get()->generation,
+        .colour=colour};
+    return fbdev_accel_request(&q);
+}
+static void refresh_query_test(void)
+{
+    struct ciuki_present_surface s={640,480,1280,640*480*2,CIUKI_PRESENT_RGB565};
+    uint64_t tsc=g_tsc_per_ms;
+    lease_mode(0x111,s,1);
+    flip_vram=calloc(1,(size_t)fbdev_get()->pitch*(fbdev_get()->height+32)); assert(flip_vram);
+    g_tsc_per_ms=100000; retrace_cycles=16667u*100u; current_refresh=0;
+    /* Retrace measured once, the lines of a 640x480 CRTC used. */
+    acceleration=&fake_engine_lines; refresh.known=false;
+    lines_total=525; lines_sync=490; lines_display=fbdev_get()->height; lines_calls=0;
+    unsigned waits=vblank_waits;
+    int us=refresh_request(CIUKI_REFRESH_PERIOD);
+    assert(us>=16000 && us<=17400 && vblank_waits==waits+2u && lines_calls==1);
+    assert(refresh_request(CIUKI_REFRESH_LINES)==(int)(525u<<16|490u));
+    assert(refresh_request(CIUKI_REFRESH_PERIOD)==us && vblank_waits==waits+2u && lines_calls==1);   /* no second wait */
+    assert(refresh_request(7)==-EINVAL);
+    /* Lines that do not describe the mode are not passed on. */
+    refresh.known=false; lines_display=fbdev_get()->height+1;
+    assert(refresh_request(CIUKI_REFRESH_PERIOD)>=16000 && refresh_request(CIUKI_REFRESH_LINES)==0);
+    refresh.known=false; lines_display=fbdev_get()->height; lines_sync=lines_total;
+    assert(refresh_request(CIUKI_REFRESH_LINES)==0);
+    /* The CRTC rate set with the mode: no wait at all. */
+    refresh.known=false; current_refresh=75000; waits=vblank_waits;
+    assert(refresh_request(CIUKI_REFRESH_PERIOD)==13334 && vblank_waits==waits);
+    /* A driver without a retrace wait or lines, no programmed rate: nothing known. */
+    refresh.known=false; current_refresh=0; acceleration=0;
+    assert(refresh_request(CIUKI_REFRESH_PERIOD)==-EOPNOTSUPP && refresh_request(CIUKI_REFRESH_LINES)==-EOPNOTSUPP);
+    acceleration=&fake_engine;
+    g_tsc_per_ms=tsc; retrace_cycles=0; refresh.known=false;
+    unlease(); free(flip_vram); flip_vram=0;
+    puts("PASS fx-deskaccel refresh query: period from the CRTC rate or two timed retraces (once per generation), CRTC lines when they describe the mode");
+}
+#endif
 /* First frame and the frame after a PALETTE change are whole even with damage. */
 static void forced_full(void)
 {
@@ -822,6 +874,9 @@ int main(int argc, char **argv)
     native16();
     flip_frames();
     flip_timing();
+#ifndef FLIP_VBE_FIXTURE
+    refresh_query_test();
+#endif
     forced_full();
     costs(false);
     free(expected); free(aperture); free(window); free(firmware_window);

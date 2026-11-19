@@ -10,7 +10,8 @@
 #include <ciuki/devices.h>
 #include "acc_test.h"
 #include "device_fixture.h"
-static unsigned device_calls;
+static unsigned device_calls, quits;
+static void host_quit(void *host) { ++*(unsigned *)host; }
 int ciuki_devices(struct ciuki_devices_info *s) { device_calls++;device_fixture(s);return 0; }
 static void action(struct re_app *a, int id)
 {
@@ -26,6 +27,11 @@ static void approve(struct re_app *a, int yes)
 {
     assert(du_dialog_id(a->ui) == RE_CONFIRM);
     struct du_rect box = du_dialog_button(a->ui, yes ? 0 : 1); at_click(a->ui, box.x + box.w / 2, box.y + box.h / 2);
+}
+static void pick_value(struct re_app *a, const char *name)
+{
+    for (unsigned i = 0; i < a->value_count; i++) if (!strcmp(a->values[i].info.name, name)) { a->value_selected = i; du_get(a->ui, RE_VALUES)->active = i; du_focus(a->ui, RE_VALUES); return; }
+    assert(!"value not listed");
 }
 static void dismiss(struct re_app *a) { at_tap(a->ui, DU_KEY_ESC); assert(!du_dialog_id(a->ui)); }
 int main(int argc, char **argv)
@@ -68,6 +74,66 @@ int main(int argc, char **argv)
     action(a, RE_DELETE); approve(a, 1); assert(a->value_count == 3);
     action(a, RE_IMPORT); assert(du_dialog_id(u) == RE_FILE); du_dialog_close(u); re_event(u, &event, a); approve(a, 0); assert(a->value_count == 3);
     action(a, RE_IMPORT); assert(du_dialog_id(u) == RE_FILE); du_dialog_close(u); re_event(u, &event, a); approve(a, 1); assert(a->value_count == 4);
+    assert(du_dialog_id(u) == RE_DONE); dismiss(a);   /* Windows 98: "Information in <file> has been successfully entered into the registry." */
+    /* fx-area-accessories: Rename, Copy Key Name, View > Status Bar, context menus, Registry > Exit, Find Next. */
+    struct reg_root *r0 = a->roots[0]; char exact[REG_NAME_BYTES + 1];
+    assert(!reg_create_key(r0, "System\\Test\\Sub") && !reg_set_string(r0, "System\\Test\\Sub", "inner", "x") && !re_refresh(a));
+    assert(!reg_create_key(r0, "System\\Other") && !re_refresh(a));
+    assert(!re_select(a, "System\\Test")); du_focus(u, RE_TREE);
+    action(a, RE_COPY_KEY); assert(!strcmp(du_clipboard_get(), "System\\Test"));
+    action(a, RE_RENAME); input(a, RE_NAME, "Renamed");
+    assert(re_select(a, "System\\Test") && errno == ENOENT && !re_select(a, "System\\Renamed") && a->value_count == 4);
+    n = sizeof(text); assert(!reg_get_string(r0, "System\\Renamed\\Sub", "inner", text, &n) && !strcmp(text, "x"));
+    n = sizeof(text); assert(!reg_get_string(r0, "System\\Renamed", "message", text, &n) && !strcmp(text, "changed"));
+    action(a, RE_RENAME); input(a, RE_NAME, "RENAMED");   /* a change of case only */
+    for (unsigned i = 0; !reg_enum_keys(r0, "System", i, exact, sizeof(exact)); i++) if (reg_name_equal(exact, "renamed")) break;
+    assert(!strcmp(exact, "RENAMED") && !re_select(a, "System\\Renamed\\Sub"));
+    assert(!re_select(a, "System\\RENAMED")); du_focus(u, RE_TREE);
+    action(a, RE_RENAME); input(a, RE_NAME, "Other");   /* the name is taken: nothing changes */
+    assert(du_dialog_id(u) == RE_ERROR); dismiss(a);
+    assert(!re_select(a, "System\\RENAMED\\Sub") && !re_select(a, "System\\Other") && !re_select(a, "System\\RENAMED"));
+    action(a, RE_RENAME); input(a, RE_NAME, "bad\\name"); assert(du_dialog_id(u) == RE_ERROR); dismiss(a);
+    action(a, RE_RENAME); input(a, RE_NAME, "Test"); assert(!re_select(a, "System\\Test\\Sub"));
+    /* Values: Rename keeps the type and data; an existing name and the (Default) value are refused. */
+    assert(!re_select(a, "System\\Test")); pick_value(a, "count");
+    assert(!(a->edit_menu[7].flags & DU_ITEM_DISABLED));
+    action(a, RE_RENAME); input(a, RE_NAME, "total");
+    int32_t count = 0; assert(!reg_get_int32(r0, "System\\Test", "total", &count) && count == -12);
+    assert(reg_get_int32(r0, "System\\Test", "count", &count) && errno == ENOENT && a->value_count == 4);
+    assert(a->value_selected < a->value_count && !strcmp(a->values[a->value_selected].info.name, "total"));
+    action(a, RE_RENAME); input(a, RE_NAME, "message"); assert(du_dialog_id(u) == RE_ERROR); dismiss(a);
+    assert(!reg_get_int32(r0, "System\\Test", "total", &count));
+    action(a, RE_RENAME); input(a, RE_NAME, "TOTAL");
+    for (unsigned i = 0; i < a->value_count; i++) if (reg_name_equal(a->values[i].info.name, "total")) assert(!strcmp(a->values[i].info.name, "TOTAL"));
+    assert(!reg_get_int32(r0, "System\\Test", "total", &count) && count == -12 && a->value_count == 4);
+    action(a, RE_RENAME); input(a, RE_NAME, "count");
+    assert(!reg_create_key(r0, "System\\DefTest") && !reg_set_text(r0, "System\\DefTest", "", "\"d\"") && !re_refresh(a));
+    assert(!re_select(a, "System\\DefTest")); a->value_selected = 0; du_focus(u, RE_VALUES);
+    assert(a->edit_menu[7].flags & DU_ITEM_DISABLED);
+    action(a, RE_RENAME); assert(du_dialog_id(u) == RE_ERROR); dismiss(a);
+    assert(!reg_delete(r0, "System\\DefTest", NULL) && !reg_delete(r0, "System\\Other", NULL) && !re_refresh(a));
+    /* Rename a root is refused (menu item disabled, command reports it). */
+    assert(!re_select(a, "System")); du_focus(u, RE_TREE); du_render(u);
+    action(a, RE_RENAME); assert(du_dialog_id(u) == RE_ERROR); dismiss(a);
+    /* View > Status Bar hides the bar and gives its row to the lists. */
+    assert(!re_select(a, "System\\Test")); struct du_widget *status = du_get(u, RE_STATUS), *list = du_get(u, RE_VALUES); int h0 = list->box.h;
+    assert(a->status_visible && (a->view_menu[0].flags & DU_ITEM_CHECKED));
+    action(a, RE_STATUS_BAR); assert(!a->status_visible && status->hidden && list->box.h == h0 + 22 && !(a->view_menu[0].flags & DU_ITEM_CHECKED));
+    du_render(u); action(a, RE_STATUS_BAR); assert(a->status_visible && !status->hidden && list->box.h == h0);
+    /* Context menus: a key (7 entries), a value (3), the empty list (4). */
+    event = (struct du_event){.type = DU_EV_CONTEXT, .id = RE_TREE, .index = 0, .x = 20, .y = 60}; re_event(u, &event, a);
+    assert(u->popup_count == 7 && u->popup[0].id == RE_TOGGLE && u->popup[5].id == RE_RENAME && (u->popup[5].flags & DU_ITEM_DISABLED));
+    du_popups_close(u);
+    assert(!re_select(a, "System\\Test"));
+    event = (struct du_event){.type = DU_EV_CONTEXT, .id = RE_VALUES, .index = 0, .x = 200, .y = 80}; re_event(u, &event, a);
+    assert(u->popup_count == 3 && u->popup[0].id == RE_EDIT && u->popup[2].id == RE_RENAME && !(u->popup[2].flags & DU_ITEM_DISABLED)); du_popups_close(u);
+    event = (struct du_event){.type = DU_EV_CONTEXT, .id = RE_VALUES, .index = -1, .x = 200, .y = 300}; re_event(u, &event, a);
+    assert(u->popup_count == 4 && u->popup[0].id == RE_NEW_STRING && u->popup[3].id == RE_NEW_BINARY); du_popups_close(u);
+    /* Find Next with nothing to find opens Find; Exit asks the host to close the window. */
+    a->search[0] = 0; action(a, RE_NEXT); assert(du_dialog_id(u) == RE_SEARCH); dismiss(a);
+    a->quit = host_quit; a->host = &quits; action(a, RE_EXIT); assert(quits == 1);
+    assert(!reg_delete(r0, "System\\Test\\Sub", NULL) && !re_refresh(a));   /* the later checks expect the pre-rename tree shape */
+    assert(!re_select(a, "System\\Test")); event = (struct du_event){.type = DU_EV_DIALOG, .id = RE_FILE, .index = 0, .text = file};
     /* Poll follows writes from an owning app, and preserves tree selection. */
     struct reg_root *other = reg_open_root_at("System", argv[1]); assert(other);
     assert(!reg_set_bool(other, "System\\Test", "external", 1)); reg_close_root(other);

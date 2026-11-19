@@ -1012,6 +1012,7 @@ static void fullscreen_changed(struct dosvm *v,bool set_mode)
         fullscreen_guest_cycles=dosvm_guest_clock(v);
         fullscreen_frame_seen=mode<=3; fullscreen_palette_frame=false;
         fullscreen_sample_tick=g_ticks; fullscreen_sample_frame=false;
+        dosvm_cad_frame_reset(v);
         fullscreen_frame_deadline=deadline_after_ms(FS_FIRST_FRAME_MAX_MS);
         if (set_mode) klog("[dosvm] fullscreen_mode vm=%u generation=%u mode=%u result=0",
             v->info.key.id,v->info.key.generation,mode);
@@ -1147,6 +1148,7 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
     fullscreen_sample_tick=g_ticks; fullscreen_sample_frame=false;
     fullscreen_frame_seen=mode<=3; /* a static text prompt need not store again */
     fullscreen_palette_frame=false;
+    dosvm_cad_frame_reset(v);
     /* Arm before resuming: the native worker observes hardware PTE D bits,
      * independent of guest instruction progress and idle hints. */
     e=display_fullscreen_checkpoint("watchdog-armed",0);
@@ -1419,6 +1421,8 @@ void dosvm_fullscreen_poll(void)
             int frame=v->fullscreen_error ? v->fullscreen_error : dosvm_vbe_flush(v,false);
             if (frame<0) { v->fullscreen_error=frame; fullscreen_return=true; return_cause(DOSVM_FS_PRESENT_ERROR); }
             if (frame>0) fullscreen_sample_frame=true;
+            /* fx-dosvideo r2 (vm_perf_frames): this flush is the LFB sample. */
+            if (frame>=0 && fullscreen_frame_seen) dosvm_cad_frame_sample(v,frame>0);
             if (frame>=0) linear_grant(v);
             if ((frame>0 || (frame==0 && palette)) && !fullscreen_frame_seen) {
                 fullscreen_frame_seen=true;
@@ -1444,6 +1448,25 @@ void dosvm_fullscreen_poll(void)
                 display_fullscreen_record("first-guest-frame",0);
                 if (fullscreen_mode_vm==v || v->vbe_direct.copying) goto release;
             }
+        }
+        /* fx-dosvideo r2 (vm_perf_frames): the planar/chain-4 aperture is
+         * sampled at the watchdog's own cadence (10 ms in full screen), the
+         * D bits moving into fullscreen_dirty exactly as the f3-61 sample
+         * below moves them, so every model synchronisation still sees them. */
+        if (!fullscreen_linear && fullscreen_frame_seen && !fullscreen_return && v->as.pd_phys) {
+            bool dirty=false;
+            uint32_t flags=irq_save();
+            uint32_t *pd=P2V(v->as.pd_phys);
+            if (fullscreen_owner==v && v->fullscreen && (pd[0]&PTE_P)) {
+                volatile uint32_t *pt=P2V(pd[0]&~0xFFFu);
+                for (unsigned i=0xA0;i<0xC0;i++) if (pt[i]&0x40u) {
+                    dirty=true; fullscreen_dirty|=1u<<(i-0xA0); pt[i]&=~0x40u;
+                    if (read_cr3()==v->as.pd_phys) invlpg(i<<12);
+                }
+            }
+            irq_restore(flags);
+            if (dirty) fullscreen_sample_frame=true;
+            dosvm_cad_frame_sample(v,dirty);
         }
         /* f3-61: once a first frame was seen, one sample per second of the
          * aperture dirty bits (cleared here; the VM's CR3 reload flushes its

@@ -97,7 +97,8 @@ int iconx_kind(struct iconx *x)
 struct dib {
     uint32_t bits, mask;
     unsigned w, h, bpp, pitch, mask_pitch;
-    int topdown, has_mask, alpha, icon;
+    int topdown, has_mask, alpha, icon, bitfields;
+    uint32_t m[4];                 /* R, G, B, A masks of BI_BITFIELDS */
 };
 
 static int dib_open(struct iconx *x, uint32_t at, uint32_t bytes, int icon, uint32_t bits_at, struct dib *d)
@@ -107,7 +108,7 @@ static int dib_open(struct iconx *x, uint32_t at, uint32_t bytes, int icon, uint
     uint8_t h[40];
     if (bytes < 12 || get(x, at, h, 12)) return ICONX_EFORMAT;
     if (h[0] == 0x89 && h[1] == 'P' && h[2] == 'N' && h[3] == 'G') return ICONX_EFORMAT;   /* Vista PNG image */
-    uint32_t hs = le32(h), colors, palsize = 4, planes;
+    uint32_t hs = le32(h), colors, palsize = 4, planes, palsize_extra = 0;
     int32_t width, height;
     zero(d, sizeof(*d));
     d->icon = icon;
@@ -119,7 +120,15 @@ static int dib_open(struct iconx *x, uint32_t at, uint32_t bytes, int icon, uint
         if (bytes < 40 || get(x, at, h, 40)) return ICONX_EFORMAT;
         width = (int32_t)le32(h + 4); height = (int32_t)le32(h + 8); planes = le16(h + 12); d->bpp = le16(h + 14);
         uint32_t compression = le32(h + 16), used = le32(h + 32);
-        if (compression) return ICONX_EFORMAT;            /* BI_RGB only */
+        if (compression != 0 && compression != 3) return ICONX_EFORMAT;   /* BI_RGB, BI_BITFIELDS */
+        if (compression == 3) {                           /* masks: inside V2+ headers, else after the 40-byte one */
+            uint8_t q[16];
+            unsigned count = hs >= 56 ? 4 : 3;
+            if (hs == 40) { if (bytes < 52) return ICONX_EFORMAT; palsize_extra = 12; }
+            if (bytes < 40 + count * 4 || get(x, at + 40, q, count * 4)) return ICONX_EFORMAT;
+            for (unsigned k = 0; k < count; k++) d->m[k] = le32(q + k * 4);
+            d->bitfields = 1;
+        }
         if (used > 256) return ICONX_EFORMAT;
         colors = d->bpp <= 8 ? (used ? used : 1u << d->bpp) : used;
     } else return ICONX_EFORMAT;
@@ -136,8 +145,19 @@ static int dib_open(struct iconx *x, uint32_t at, uint32_t bytes, int icon, uint
     d->w = (unsigned)width; d->h = (unsigned)height;
     d->pitch = ((d->w * d->bpp + 31) / 32) * 4;
     d->mask_pitch = ((d->w + 31) / 32) * 4;
-    uint32_t table = at + hs, end = at + bytes;
-    if (hs > bytes || colors * palsize > bytes - hs) return ICONX_EFORMAT;
+    if (d->bitfields) {
+        if (d->bpp != 16 && d->bpp != 32) return ICONX_EFORMAT;
+        uint32_t used = 0;
+        for (unsigned k = 0; k < 3; k++) {
+            uint32_t m = d->m[k];
+            if (!m || (m & used) || (d->bpp == 16 && m > 0xffffu)) return ICONX_EFORMAT;
+            used |= m;
+        }
+        if (d->m[3] && ((d->m[3] & used) || (d->bpp == 16 && d->m[3] > 0xffffu))) return ICONX_EFORMAT;
+        d->alpha = d->m[3] != 0;
+    }
+    uint32_t table = at + hs + palsize_extra, end = at + bytes;
+    if (hs + palsize_extra > bytes || colors * palsize > bytes - hs - palsize_extra) return ICONX_EFORMAT;
     d->bits = bits_at ? bits_at : table + colors * palsize;
     if (d->bits < table || d->bits > end || (uint32_t)d->pitch * d->h > end - d->bits) return ICONX_EFORMAT;
     if (icon) {
@@ -152,12 +172,28 @@ static int dib_open(struct iconx *x, uint32_t at, uint32_t bytes, int icon, uint
         if (get(x, table + k * palsize, q, palsize)) return ICONX_EFORMAT;
         x->palette[k] = (uint32_t)q[2] << 16 | (uint32_t)q[1] << 8 | q[0];
     }
-    if (d->bpp == 32)   /* XP rule: any alpha byte means a real alpha channel */
+    if (d->bpp == 32 && !d->bitfields)   /* XP rule: any alpha byte means a real alpha channel */
         for (unsigned y = 0; y < d->h && !d->alpha; y++) {
             if (get(x, d->bits + y * d->pitch, x->raw, d->pitch)) return ICONX_EFORMAT;
             for (unsigned k = 0; k < d->w; k++) if (x->raw[k * 4 + 3]) { d->alpha = 1; break; }
         }
     return ICONX_OK;
+}
+
+/* One channel of a BI_BITFIELDS pixel scaled to 0..255 (Microsoft "Bitmap
+ * compression"; Wine dibdrv bitmasks): shift to the mask's low bit and
+ * replicate the top bits, so a full mask is exactly 255. */
+static unsigned field(uint32_t v, uint32_t m)
+{
+    unsigned shift = 0;
+    while (!(m & 1)) { m >>= 1; shift++; }
+    v = (v >> shift) & m;
+    if (m > 255) {                        /* wider than 8 bits: keep the top 8 */
+        unsigned width = 0;
+        for (uint32_t t = m; t; t >>= 1) width++;
+        return (unsigned)(v >> (width - 8));
+    }
+    return (unsigned)((v * 255 + m / 2) / m);   /* 32-bit arithmetic only */
 }
 
 /* Source row sy (0 = top) as straight-alpha ARGB in x->row. */
@@ -173,13 +209,25 @@ static int dib_row(struct iconx *x, const struct dib *d, unsigned sy)
         case 1: c = x->palette[(r[sx >> 3] >> (7 - (sx & 7))) & 1]; break;
         case 4: c = x->palette[(r[sx >> 1] >> (sx & 1 ? 0 : 4)) & 15]; break;
         case 8: c = x->palette[r[sx]]; break;
-        case 16: {
+        case 16: if (d->bitfields) {
+            uint32_t v = le16(r + sx * 2);
+            c = field(v, d->m[0]) << 16 | field(v, d->m[1]) << 8 | field(v, d->m[2]);
+            if (d->alpha) a = field(v, d->m[3]);
+            break;
+        } else {
             uint32_t v = le16(r + sx * 2), r5 = v >> 10 & 31, g5 = v >> 5 & 31, b5 = v & 31;
             c = (r5 << 3 | r5 >> 2) << 16 | (g5 << 3 | g5 >> 2) << 8 | (b5 << 3 | b5 >> 2);
             break;
         }
         case 24: c = (uint32_t)r[sx * 3 + 2] << 16 | (uint32_t)r[sx * 3 + 1] << 8 | r[sx * 3]; break;
-        default: c = le32(r + sx * 4) & 0xffffffu; if (d->alpha) a = r[sx * 4 + 3]; break;
+        default:
+            if (d->bitfields) {
+                uint32_t v = le32(r + sx * 4);
+                c = field(v, d->m[0]) << 16 | field(v, d->m[1]) << 8 | field(v, d->m[2]);
+                if (d->alpha) a = field(v, d->m[3]);
+                break;
+            }
+            c = le32(r + sx * 4) & 0xffffffu; if (d->alpha) a = r[sx * 4 + 3]; break;
         }
         if (!d->alpha && d->has_mask && (x->mask[sx >> 3] >> (7 - (sx & 7)) & 1)) {
             if (!c) a = 0;               /* transparent */

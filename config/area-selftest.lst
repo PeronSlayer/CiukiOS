@@ -1,0 +1,501 @@
+# CiukiOS area self-test manifest (docs/directives/fx-area-selftest.md, docs/design/area-selftest.md).
+# Read by /Programs/areatest and ciuki-areatest (apps/areatest/model.c) and checked against
+# docs/design/os-feature-inventory.md by scripts/test/area_selftest.py (every inventory row exactly once).
+# Area lanes add their runtime checks here (fx-areas.md); a row without a check stays UNCHECKED.
+# check <id> kind=<program|menu|frames|scroll|gl|win32|dos|installer|standby|keys|kernel|input> area=<0-8>
+#       bound=<ms> [program=<name|/path>] [arg="..."] [kernel=<SELFTEST.LOG id>]
+#       (input: arg="<code>+<code> ..." key chords, program= the window it must open)
+#       [expect="<log substring, * wildcard, %PID%>"]... [reject="..."]... rows=<ID,...>
+# row <ID> area=<0-8> [gap=<why no runtime check exists>]
+format 1
+area 0 core "Boot, sessions and core system (outside the eight fx-areas lanes)"
+area 1 shell "Desktop and shell"
+area 2 control "Control Panel"
+area 3 accessories "Accessories and system programs"
+area 4 browser "Browser"
+area 5 graphics "3D games and graphics"
+area 6 dos "DOS"
+area 7 installers "Installers and uninstall"
+area 8 hardware "Hardware"
+
+check shell.menu kind=menu area=1 bound=30000 rows=SM-1,SM-2,SM-5,SM-6,SM-7,SM-9
+check shell.frames kind=frames area=1 bound=30000 program=ciuknote rows=WM-1,WM-2,WM-6,DS-6,WM-22
+check shell.scroll kind=scroll area=1 bound=15000 rows=WM-2
+check shell.files kind=program area=1 bound=20000 program=files rows=FM-1,FM-2,FM-5,FM-6,FM-7,FM-8,FM-9,FM-10,DT-2
+check shell.files_documents kind=program area=1 bound=20000 program=files arg=/Documents rows=FM-4,FM-27,FM-28
+check shell.tasks kind=program area=1 bound=15000 program=tasks rows=SY-4,SD-5,WM-16
+check shell.help kind=program area=1 bound=20000 program=help rows=HP-1,HP-2,SM-7
+check shell.find kind=program area=1 bound=20000 program=files arg=find:/Documents rows=FM-30,SM-6
+check shell.run_terminal kind=program area=1 bound=15000 program=terminal rows=SM-8
+check shell.win_e kind=input area=1 bound=15000 program=files arg=347+18 rows=KB-12
+check cp.home kind=program area=2 bound=20000 program=control rows=CP-5
+check cp.display kind=program area=2 bound=20000 program=control arg=--panel=display rows=CP-5,DS-1,DS-2,DS-3,DS-4,DS-5,DS-7,DS-8,DS-9
+check cp.mouse kind=program area=2 bound=20000 program=control arg=--panel=mouse rows=CP-11,IN-6,WM-20,WM-21
+check cp.keyboard kind=program area=2 bound=20000 program=control arg=--panel=keyboard rows=CP-9,IN-2,IN-3,IN-4,TB-11
+check cp.sounds kind=program area=2 bound=20000 program=control arg=--panel=sounds rows=CP-18,MM-1,MM-2
+check cp.datetime kind=program area=2 bound=20000 program=control arg=--panel=datetime rows=CP-4,TM-1,TM-2,TB-6
+check cp.system kind=program area=2 bound=20000 program=control arg=--panel=system rows=CP-19
+check cp.devices kind=program area=2 bound=20000 program=control arg=--panel=devices rows=CP-19,SY-5
+check cp.drivers kind=program area=2 bound=20000 program=control arg=--panel=drivers rows=CP-2
+check cp.network kind=program area=2 bound=20000 program=control arg=--panel=network rows=CP-13,NW-3,NW-12
+check cp.power kind=program area=2 bound=20000 program=control arg=--panel=power rows=CP-15,PW-3,PW-4,PW-5,PW-8
+check cp.adapter kind=program area=2 bound=20000 program=control arg=--panel=adapter rows=DS-9,DS-11
+check cp.fonts kind=program area=2 bound=20000 program=control arg=--panel=fonts rows=CP-6,FT-3
+check cp.autoplay kind=program area=2 bound=20000 program=control arg=--panel=autoplay rows=KB-15
+check cp.programs kind=program area=2 bound=20000 program=control arg=--panel=programs rows=CP-3,W32-5
+check cp.joystick kind=program area=2 bound=20000 program=control arg=--panel=joystick rows=CP-7,IN-7
+check cp.multimedia kind=program area=2 bound=20000 program=control arg=--panel=multimedia rows=CP-12,MM-4
+check cp.users kind=program area=2 bound=20000 program=control arg=--panel=users rows=CP-21,SS-4
+check cp.passwords kind=program area=2 bound=20000 program=control arg=--panel=passwords rows=CP-14,SS-2
+check cp.regional kind=program area=2 bound=20000 program=control arg=--panel=regional rows=CP-17,TM-4
+check cp.internet kind=program area=2 bound=20000 program=control arg=--panel=internet rows=CP-8
+check cp.addhw kind=program area=2 bound=20000 program=control arg=--panel=addhw rows=CP-2
+check cp.access kind=program area=2 bound=20000 program=control arg=--panel=access rows=CP-1,AC-1,AC-2,AC-3,AC-4,AC-5,AC-8
+check cp.taskbar kind=program area=2 bound=20000 program=control arg=--panel=taskbar rows=TB-2,TB-3,TB-4,SM-3,SM-4
+check cp.modems kind=program area=2 bound=20000 program=control arg=--panel=modems rows=CP-10
+check cp.telephony kind=program area=2 bound=20000 program=control arg=--panel=telephony rows=CP-20
+check cp.notifications kind=program area=2 bound=20000 program=control arg=--panel=notifications rows=TB-10
+check cp.themes kind=program area=2 bound=20000 program=control arg=--panel=themes rows=DS-10
+check cp.effects kind=program area=2 bound=20000 program=control arg=--panel=effects rows=DS-6,FT-4,WM-14
+check cp.desktop-web kind=program area=2 bound=20000 program=control arg=--panel=desktop-web
+check cp.printers kind=program area=2 bound=20000 program=control arg=--panel=printers rows=CP-16,PR-1
+check cp.performance kind=program area=2 bound=20000 program=control arg=--panel=performance rows=ST-15
+check cp.default-programs kind=program area=2 bound=20000 program=control arg=--panel=default-programs rows=FM-25,FM-26
+check cp.accwiz kind=program area=2 bound=20000 program=control arg=--panel=accwiz rows=AC-7
+check cp.printers_folder kind=program area=2 bound=15000 program=printers rows=PR-1,PR-3
+check acc.ciuknote kind=program area=3 bound=20000 program=ciuknote rows=AX-1,CD-2,CD-6
+check acc.wordpad kind=program area=3 bound=20000 program=wordpad rows=AX-2,CD-4
+check acc.paint kind=program area=3 bound=20000 program=paint rows=AX-3,CD-5,CB-6
+check acc.calc kind=program area=3 bound=20000 program=calc rows=AX-4
+check acc.charmap kind=program area=3 bound=20000 program=charmap rows=AX-5,FT-7
+check acc.viewer kind=program area=3 bound=20000 program=viewer rows=AX-6
+check acc.serial kind=program area=3 bound=20000 program=serial rows=AX-8,NW-10
+check acc.recorder kind=program area=3 bound=20000 program=recorder rows=MM-7,AX-9
+check acc.mplayer kind=program area=3 bound=20000 program=mplayer rows=MM-6,AX-9
+check acc.mixer kind=program area=3 bound=20000 program=mixer rows=MM-3,AX-9
+check acc.music kind=program area=3 bound=20000 program=music rows=AX-9
+check acc.clipbrd kind=program area=3 bound=20000 program=clipbrd rows=AX-10,CB-8
+check acc.mines kind=program area=3 bound=20000 program=mines rows=AX-11
+check acc.solitaire kind=program area=3 bound=20000 program=solitaire rows=AX-11
+check acc.freecell kind=program area=3 bound=20000 program=freecell rows=AX-11
+check acc.hearts kind=program area=3 bound=20000 program=hearts rows=AX-11
+check acc.briefcase kind=program area=3 bound=20000 program=briefcase rows=AX-12
+check acc.clock kind=program area=3 bound=20000 program=clock rows=AX-15
+check acc.terminal kind=program area=3 bound=20000 program=terminal rows=AX-17,NW-5
+check acc.sysinfo kind=program area=3 bound=20000 program=sysinfo rows=SY-1
+check acc.sysmon kind=program area=3 bound=20000 program=sysmon rows=SY-2
+check acc.resmeter kind=program area=3 bound=20000 program=resmeter rows=SY-3
+check acc.regedit kind=program area=3 bound=20000 program=regedit rows=SY-6
+check acc.schedtask kind=program area=3 bound=20000 program=schedtask rows=SY-7
+check acc.msconfig kind=program area=3 bound=20000 program=msconfig rows=SY-11,BT-11,BT-12,SY-9
+check acc.hwreport kind=program area=3 bound=20000 program=hwreport rows=SY-12
+check acc.scandisk kind=program area=3 bound=20000 program=scandisk rows=SY-13,ST-9
+check acc.diskmgmt kind=program area=3 bound=20000 program=diskmgmt rows=ST-8,SY-13
+check acc.logview kind=program area=3 bound=20000 program=logview rows=ER-5,ER-4
+check acc.welcome kind=program area=3 bound=20000 program=welcome rows=BT-14
+check acc.update kind=program area=3 bound=20000 program=update rows=SY-14
+check acc.ciukide kind=program area=3 bound=20000 program=ciukide rows=SY-15
+check acc.mail kind=program area=3 bound=20000 program=mail rows=NW-9
+check acc.telnet kind=program area=3 bound=20000 program=telnet rows=NW-10
+check acc.dcc kind=program area=3 bound=20000 program=dcc rows=NW-11
+check acc.demo kind=program area=3 bound=20000 program=demo
+check acc.lua kind=program area=3 bound=20000 program=lua
+check acc.tcc kind=program area=3 bound=20000 program=tcc rows=SY-15
+check acc.cdplayer kind=win32 area=3 bound=20000 program=/WINDOWS/CDPLAYER.EXE rows=MM-5,AX-9
+check acc.dialer kind=win32 area=3 bound=20000 program=/WINDOWS/DIALER.EXE rows=AX-7
+check browser.netsurf kind=program area=4 bound=30000 program=netsurf arg=about:blank rows=NW-8
+check gfx.gl_fullscreen kind=gl area=5 bound=45000 program=gfxdemo arg="--benchmark 5 --fullscreen" expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[input] lease route=armed holder=%PID% " reject="[display] present_lease=refused pid=%PID% " rows=MM-10,DS-11,WM-18
+check gfx.gl_window kind=program area=5 bound=30000 program=gfxdemo arg="--benchmark 3" rows=DS-11
+check gfx.ddraw_fullscreen kind=win32 area=5 bound=60000 program=/System/Win32/Fixtures/ddraw-exercise.exe expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[input] lease route=armed holder=%PID% " reject="[win32] exit pid=%PID% *reason=crash" reject="[display] present_lease=refused pid=%PID% " rows=MM-10,W32-4,WM-18
+check gfx.gl_win32 kind=win32 area=5 bound=60000 program=/System/Win32/Fixtures/gl-exercise.exe reject="[win32] exit pid=%PID% *reason=crash" rows=W32-4,W32-2
+check dos.window kind=program area=6 bound=30000 program=dosbox rows=DOS-1,DOS-2,AX-16
+check dos.video_sb kind=dos area=6 bound=60000 program=/System/AreaTest/AREADOS.COM expect="[vm-audio] vm=* play_dma=" expect="[vm-audio] vm=* cadence blocks=" reject="[dosvm] create refused" rows=DOS-6,DOS-1,MM-9
+check inst.fixture kind=installer area=7 bound=120000 program=/System/Win32/Fixtures/ciuki-installer-fixture.exe rows=W32-5,CP-3
+check hw.keys kind=keys area=8 bound=15000 rows=TB-7,MM-3,PW-8
+check hw.standby kind=standby area=8 bound=180000 rows=PW-6,SD-1,PW-9
+check kernel.serial.uart kind=kernel area=8 bound=1000 kernel=serial.uart rows=DOS-12
+check kernel.display.info kind=kernel area=5 bound=1000 kernel=display.info rows=DS-11
+check kernel.display.mode_640x480x8 kind=kernel area=5 bound=1000 kernel=display.mode_640x480x8 rows=DS-7
+check kernel.desktop.start kind=kernel area=0 bound=1000 kernel=desktop.start rows=BT-1,BT-4
+check kernel.power.apm kind=kernel area=8 bound=1000 kernel=power.apm rows=PW-1
+check kernel.power.acpi_s5 kind=kernel area=8 bound=1000 kernel=power.acpi_s5 rows=PW-2,PW-10,SD-3
+check kernel.power.thinkpad_ec kind=kernel area=8 bound=1000 kernel=power.thinkpad_ec rows=TB-7
+check kernel.display.3d_qualification kind=kernel area=5 bound=1000 kernel=display.3d_qualification rows=MM-10
+check kernel.display.gl_draw kind=kernel area=5 bound=1000 kernel=display.gl_draw rows=MM-10
+check kernel.display.2d_engine kind=kernel area=5 bound=1000 kernel=display.2d_engine rows=DS-11
+check kernel.display.fs_640x480x8 kind=kernel area=6 bound=1000 kernel=display.fs_640x480x8 rows=DOS-1,WM-18
+check kernel.display.fs_320x200x8 kind=kernel area=6 bound=1000 kernel=display.fs_320x200x8 rows=DOS-1
+check kernel.dos.window kind=kernel area=6 bound=1000 kernel=dos.window rows=DOS-1
+check kernel.dos.fullscreen_13h kind=kernel area=6 bound=1000 kernel=dos.fullscreen_13h rows=DOS-1,KB-6
+check kernel.dos.fullscreen_101h kind=kernel area=6 bound=1000 kernel=dos.fullscreen_101h rows=DOS-1
+check kernel.display.win32_mode kind=kernel area=5 bound=1000 kernel=display.win32_mode rows=WM-18,DS-7
+check kernel.display.accel_after kind=kernel area=5 bound=1000 kernel=display.accel_after rows=DS-11
+check kernel.display.pointer kind=kernel area=1 bound=1000 kernel=display.pointer rows=WM-20
+check kernel.desktop.frame_time kind=kernel area=1 bound=1000 kernel=desktop.frame_time rows=WM-6,WM-22
+check kernel.dos.return kind=kernel area=6 bound=1000 kernel=dos.return rows=DOS-5
+check kernel.security.registry_backup kind=kernel area=3 bound=1000 kernel=security.registry_backup rows=BT-7,SY-10
+check kernel.security.lock_latency kind=kernel area=0 bound=1000 kernel=security.lock_latency rows=SS-3,SD-5
+check kernel.optical.drive kind=kernel area=8 bound=1000 kernel=optical.drive rows=ST-2,ST-7
+check kernel.optical.disc kind=kernel area=8 bound=1000 kernel=optical.disc rows=ST-4
+check kernel.audio.device kind=kernel area=8 bound=1000 kernel=audio.device rows=MM-2
+check kernel.audio.silent_stream kind=kernel area=8 bound=1000 kernel=audio.silent_stream rows=MM-3
+check kernel.audio.midi kind=kernel area=8 bound=1000 kernel=audio.midi rows=MM-9
+check kernel.network.nic kind=kernel area=8 bound=1000 kernel=network.nic rows=NW-1
+check kernel.network.dhcp kind=kernel area=8 bound=1000 kernel=network.dhcp rows=NW-2
+check kernel.usb.controllers kind=kernel area=8 bound=1000 kernel=usb.controllers rows=IN-1,ST-6
+check kernel.usb.devices kind=kernel area=8 bound=1000 kernel=usb.devices rows=IN-1,ST-6
+check kernel.storage.ata kind=kernel area=8 bound=1000 kernel=storage.ata rows=ST-2
+check kernel.storage.large_read kind=kernel area=0 bound=1000 kernel=storage.large_read rows=ST-1,ST-3
+check kernel.system.idle kind=kernel area=0 bound=1000 kernel=system.idle
+check kernel.memory.end kind=kernel area=0 bound=1000 kernel=memory.end
+
+row BT-1 area=0
+row BT-2 area=0 gap=no_runtime_check_yet
+row BT-3 area=0 gap=no_runtime_check_yet
+row BT-4 area=0
+row BT-5 area=0 gap=no_runtime_check_yet
+row BT-6 area=0 gap=no_runtime_check_yet
+row BT-7 area=3
+row BT-8 area=0 gap=no_runtime_check_yet
+row BT-9 area=7 gap=no_runtime_check_yet
+row BT-10 area=0 gap=no_runtime_check_yet
+row BT-11 area=3
+row BT-12 area=3
+row BT-13 area=7 gap=no_runtime_check_yet
+row BT-14 area=3
+row BT-15 area=7 gap=missing_feature
+row SD-1 area=8
+row SD-2 area=8 gap=no_runtime_check_yet
+row SD-3 area=8
+row SD-4 area=8 gap=no_runtime_check_yet
+row SD-5 area=1
+row SD-6 area=0 gap=no_runtime_check_yet
+row SD-7 area=8 gap=no_runtime_check_yet
+row SS-1 area=0 gap=no_runtime_check_yet
+row SS-2 area=2
+row SS-3 area=0
+row SS-4 area=2
+row SS-5 area=0 gap=no_runtime_check_yet
+row SS-6 area=0 gap=no_runtime_check_yet
+row WM-1 area=1
+row WM-2 area=1
+row WM-3 area=1 gap=no_runtime_check_yet
+row WM-4 area=1 gap=no_runtime_check_yet
+row WM-5 area=1 gap=no_runtime_check_yet
+row WM-6 area=1
+row WM-7 area=1 gap=no_runtime_check_yet
+row WM-8 area=1 gap=no_runtime_check_yet
+row WM-9 area=1 gap=no_runtime_check_yet
+row WM-10 area=1 gap=no_runtime_check_yet
+row WM-11 area=1 gap=no_runtime_check_yet
+row WM-12 area=1 gap=no_runtime_check_yet
+row WM-13 area=1 gap=no_runtime_check_yet
+row WM-14 area=1
+row WM-15 area=1 gap=no_runtime_check_yet
+row WM-16 area=1
+row WM-17 area=1 gap=no_runtime_check_yet
+row WM-18 area=5
+row WM-19 area=1 gap=no_second_display
+row WM-20 area=1
+row WM-21 area=1
+row WM-22 area=1
+row KB-1 area=1 gap=no_runtime_check_yet
+row KB-2 area=1 gap=no_runtime_check_yet
+row KB-3 area=1 gap=no_runtime_check_yet
+row KB-4 area=1 gap=no_runtime_check_yet
+row KB-5 area=1 gap=no_runtime_check_yet
+row KB-6 area=1
+row KB-7 area=1 gap=no_runtime_check_yet
+row KB-8 area=1 gap=no_runtime_check_yet
+row KB-9 area=1 gap=no_runtime_check_yet
+row KB-10 area=1 gap=no_runtime_check_yet
+row KB-11 area=1 gap=no_runtime_check_yet
+row KB-12 area=1
+row KB-13 area=1 gap=no_runtime_check_yet
+row KB-14 area=1 gap=no_runtime_check_yet
+row KB-15 area=1
+row KB-16 area=1 gap=no_runtime_check_yet
+row KB-17 area=1 gap=no_runtime_check_yet
+row DT-1 area=1 gap=no_runtime_check_yet
+row DT-2 area=1
+row DT-3 area=1 gap=no_runtime_check_yet
+row DT-4 area=1 gap=no_runtime_check_yet
+row DT-5 area=1 gap=no_runtime_check_yet
+row DT-6 area=1 gap=no_runtime_check_yet
+row DT-7 area=1 gap=no_runtime_check_yet
+row DT-8 area=1 gap=no_runtime_check_yet
+row DT-9 area=1 gap=no_runtime_check_yet
+row DT-10 area=1 gap=missing_feature
+row DT-11 area=1 gap=no_runtime_check_yet
+row SM-1 area=1
+row SM-2 area=1
+row SM-3 area=1
+row SM-4 area=1
+row SM-5 area=1
+row SM-6 area=1
+row SM-7 area=1
+row SM-8 area=1
+row SM-9 area=1
+row TB-1 area=1 gap=no_runtime_check_yet
+row TB-2 area=1
+row TB-3 area=1
+row TB-4 area=1
+row TB-5 area=1 gap=no_runtime_check_yet
+row TB-6 area=1
+row TB-7 area=8
+row TB-8 area=8 gap=no_runtime_check_yet
+row TB-9 area=8 gap=no_runtime_check_yet
+row TB-10 area=1
+row TB-11 area=1
+row FM-1 area=1
+row FM-2 area=1
+row FM-3 area=1 gap=no_runtime_check_yet
+row FM-4 area=1
+row FM-5 area=1
+row FM-6 area=1
+row FM-7 area=1
+row FM-8 area=1
+row FM-9 area=1
+row FM-10 area=1
+row FM-11 area=1 gap=no_runtime_check_yet
+row FM-12 area=1 gap=no_runtime_check_yet
+row FM-13 area=1 gap=no_runtime_check_yet
+row FM-14 area=1 gap=no_runtime_check_yet
+row FM-15 area=1 gap=no_runtime_check_yet
+row FM-16 area=1 gap=no_runtime_check_yet
+row FM-17 area=1 gap=no_runtime_check_yet
+row FM-18 area=1 gap=no_runtime_check_yet
+row FM-19 area=1 gap=no_runtime_check_yet
+row FM-20 area=1 gap=no_runtime_check_yet
+row FM-21 area=1 gap=no_runtime_check_yet
+row FM-22 area=1 gap=no_runtime_check_yet
+row FM-23 area=1 gap=no_runtime_check_yet
+row FM-24 area=1 gap=no_runtime_check_yet
+row FM-25 area=1
+row FM-26 area=1
+row FM-27 area=1
+row FM-28 area=1
+row FM-29 area=1 gap=no_runtime_check_yet
+row FM-30 area=1
+row FM-31 area=1 gap=no_runtime_check_yet
+row FM-32 area=1 gap=no_runtime_check_yet
+row FM-33 area=1 gap=no_runtime_check_yet
+row FM-34 area=1 gap=no_runtime_check_yet
+row FM-35 area=1 gap=no_runtime_check_yet
+row FM-36 area=1 gap=no_runtime_check_yet
+row FM-37 area=1 gap=no_runtime_check_yet
+row FM-38 area=1 gap=no_runtime_check_yet
+row DD-1 area=1 gap=no_runtime_check_yet
+row DD-2 area=1 gap=no_runtime_check_yet
+row DD-3 area=1 gap=no_runtime_check_yet
+row DD-4 area=1 gap=no_runtime_check_yet
+row DD-5 area=1 gap=no_runtime_check_yet
+row DD-6 area=1 gap=no_runtime_check_yet
+row DD-7 area=1 gap=no_runtime_check_yet
+row CB-1 area=1 gap=no_runtime_check_yet
+row CB-2 area=1 gap=no_runtime_check_yet
+row CB-3 area=1 gap=no_runtime_check_yet
+row CB-4 area=1 gap=no_runtime_check_yet
+row CB-5 area=1 gap=no_runtime_check_yet
+row CB-6 area=1
+row CB-7 area=1 gap=no_runtime_check_yet
+row CB-8 area=1
+row CD-1 area=1 gap=no_runtime_check_yet
+row CD-2 area=1
+row CD-3 area=1 gap=no_runtime_check_yet
+row CD-4 area=1
+row CD-5 area=1
+row CD-6 area=1
+row CD-7 area=1 gap=no_runtime_check_yet
+row CD-8 area=1 gap=no_runtime_check_yet
+row CD-9 area=1 gap=no_runtime_check_yet
+row CD-10 area=1 gap=no_runtime_check_yet
+row FT-1 area=1 gap=no_runtime_check_yet
+row FT-2 area=1 gap=no_runtime_check_yet
+row FT-3 area=2
+row FT-4 area=2
+row FT-5 area=1 gap=no_runtime_check_yet
+row FT-6 area=1 gap=no_runtime_check_yet
+row FT-7 area=3
+row PR-1 area=2
+row PR-2 area=2 gap=no_runtime_check_yet
+row PR-3 area=2
+row PR-4 area=2 gap=no_runtime_check_yet
+row PR-5 area=2 gap=no_runtime_check_yet
+row PR-6 area=6 gap=no_runtime_check_yet
+row IN-1 area=8
+row IN-2 area=2
+row IN-3 area=2
+row IN-4 area=8
+row IN-5 area=8 gap=no_runtime_check_yet
+row IN-6 area=2
+row IN-7 area=2
+row IN-8 area=8 gap=no_runtime_check_yet
+row AC-1 area=2
+row AC-2 area=2
+row AC-3 area=2
+row AC-4 area=2
+row AC-5 area=2
+row AC-6 area=8 gap=no_runtime_check_yet
+row AC-7 area=2
+row AC-8 area=2
+row DS-1 area=2
+row DS-2 area=2
+row DS-3 area=2
+row DS-4 area=2
+row DS-5 area=2
+row DS-6 area=2
+row DS-7 area=2
+row DS-8 area=2
+row DS-9 area=2
+row DS-10 area=2
+row DS-11 area=5
+row MM-1 area=2
+row MM-2 area=1
+row MM-3 area=3
+row MM-4 area=2
+row MM-5 area=3
+row MM-6 area=3
+row MM-7 area=3
+row MM-8 area=5 gap=no_runtime_check_yet
+row MM-9 area=8
+row MM-10 area=5
+row PW-1 area=8
+row PW-2 area=8
+row PW-3 area=2
+row PW-4 area=1
+row PW-5 area=8
+row PW-6 area=8
+row PW-7 area=8 gap=no_runtime_check_yet
+row PW-8 area=8
+row PW-9 area=8
+row PW-10 area=8
+row TM-1 area=2
+row TM-2 area=2
+row TM-3 area=2 gap=no_runtime_check_yet
+row TM-4 area=2
+row ST-1 area=0
+row ST-2 area=8
+row ST-3 area=0
+row ST-4 area=8
+row ST-5 area=8 gap=no_runtime_check_yet
+row ST-6 area=8
+row ST-7 area=8
+row ST-8 area=3
+row ST-9 area=3
+row ST-10 area=3 gap=no_runtime_check_yet
+row ST-11 area=3 gap=no_runtime_check_yet
+row ST-12 area=3 gap=no_runtime_check_yet
+row ST-13 area=3 gap=missing_feature
+row ST-14 area=3 gap=no_runtime_check_yet
+row ST-15 area=0
+row ST-16 area=0 gap=no_runtime_check_yet
+row NW-1 area=8
+row NW-2 area=8
+row NW-3 area=2
+row NW-4 area=4 gap=no_runtime_check_yet
+row NW-5 area=4
+row NW-6 area=4 gap=no_runtime_check_yet
+row NW-7 area=4 gap=no_runtime_check_yet
+row NW-8 area=4
+row NW-9 area=4
+row NW-10 area=4
+row NW-11 area=4
+row NW-12 area=4
+row NW-13 area=6 gap=no_runtime_check_yet
+row NW-14 area=4 gap=missing_feature
+row NW-15 area=4 gap=no_runtime_check_yet
+row DOS-1 area=6
+row DOS-2 area=6
+row DOS-3 area=6 gap=no_runtime_check_yet
+row DOS-4 area=6 gap=no_runtime_check_yet
+row DOS-5 area=6
+row DOS-6 area=6
+row DOS-7 area=6 gap=no_runtime_check_yet
+row DOS-8 area=6 gap=no_runtime_check_yet
+row DOS-9 area=6 gap=no_runtime_check_yet
+row DOS-10 area=6 gap=no_runtime_check_yet
+row DOS-11 area=6 gap=no_runtime_check_yet
+row DOS-12 area=6
+row W32-1 area=5 gap=no_runtime_check_yet
+row W32-2 area=5
+row W32-3 area=5 gap=no_runtime_check_yet
+row W32-4 area=5
+row W32-5 area=7
+row W32-6 area=3 gap=no_runtime_check_yet
+row W32-7 area=0 gap=no_runtime_check_yet
+row W32-8 area=3 gap=no_runtime_check_yet
+row W32-9 area=1 gap=no_runtime_check_yet
+row W32-10 area=1 gap=no_runtime_check_yet
+row W32-11 area=5 gap=no_runtime_check_yet
+row CP-1 area=2
+row CP-2 area=2
+row CP-3 area=7
+row CP-4 area=2
+row CP-5 area=2
+row CP-6 area=2
+row CP-7 area=2
+row CP-8 area=2
+row CP-9 area=2
+row CP-10 area=2
+row CP-11 area=2
+row CP-12 area=2
+row CP-13 area=2
+row CP-14 area=2
+row CP-15 area=2
+row CP-16 area=2
+row CP-17 area=2
+row CP-18 area=2
+row CP-19 area=2
+row CP-20 area=2
+row CP-21 area=2
+row CP-22 area=2 gap=missing_feature
+row AX-1 area=3
+row AX-2 area=3
+row AX-3 area=3
+row AX-4 area=3
+row AX-5 area=3
+row AX-6 area=3
+row AX-7 area=3
+row AX-8 area=3
+row AX-9 area=3
+row AX-10 area=3
+row AX-11 area=3
+row AX-12 area=3
+row AX-13 area=3 gap=missing_feature
+row AX-14 area=3 gap=no_runtime_check_yet
+row AX-15 area=3
+row AX-16 area=6
+row AX-17 area=3
+row SY-1 area=3
+row SY-2 area=3
+row SY-3 area=3
+row SY-4 area=1
+row SY-5 area=3
+row SY-6 area=3
+row SY-7 area=3
+row SY-8 area=3 gap=no_runtime_check_yet
+row SY-9 area=3
+row SY-10 area=3
+row SY-11 area=3
+row SY-12 area=3
+row SY-13 area=3
+row SY-14 area=3
+row SY-15 area=3
+row HP-1 area=1
+row HP-2 area=1
+row HP-3 area=1 gap=no_runtime_check_yet
+row HP-4 area=1 gap=no_runtime_check_yet
+row HP-5 area=1 gap=no_runtime_check_yet
+row ER-1 area=0 gap=no_runtime_check_yet
+row ER-2 area=0 gap=no_runtime_check_yet
+row ER-3 area=0 gap=no_runtime_check_yet
+row ER-4 area=0
+row ER-5 area=3
+row ER-6 area=3 gap=no_runtime_check_yet
+row XF-1 area=0 gap=no_runtime_check_yet
+row XF-2 area=0 gap=no_runtime_check_yet
+row XF-3 area=0 gap=no_runtime_check_yet
+row XF-4 area=0 gap=no_runtime_check_yet
+row XF-5 area=0 gap=no_runtime_check_yet
+row XF-6 area=0 gap=no_runtime_check_yet

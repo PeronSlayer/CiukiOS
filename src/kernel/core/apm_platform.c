@@ -137,8 +137,14 @@ static int request_standby(void *ctx)
      * sleep can last arbitrarily long. The contained BIOS call is bounded
      * while executing; only its worker publishes completion. */
     while (!sleep_done) task_sleep_ms(1);
-    e = power_devices_resume();
-    return sleep_error(e ? e : sleep_result);
+    /* standby: devices are restored whatever the firmware answered (Linux
+     * v6.12 apm_32.c suspend(): dpm_resume_end after an APM error). The
+     * firmware's refusal is the cause when it refused; a device that stays
+     * lost after its own reset is the outcome otherwise. Both are named. */
+    int devices = power_devices_resume();
+    int result = sleep_error(sleep_result ? sleep_result : devices);
+    klog("[power] standby firmware=%d devices=%d result=%d", sleep_result, devices, result);
+    return result;
 }
 static bool sleep_ready(void *ctx) { (void)ctx; return power_devices_resume_ready(); }
 static int request_cancel_standby(void *ctx)
@@ -360,8 +366,12 @@ static void service_once(void)
         if (r!=-EAGAIN) {uint32_t f=irq_save();cancel_result=r;cancel_pending=false;cancel_done=true;irq_restore(f);}
     }
     if (sleep_pending) {
+        backend.sleep_state = 0; backend.sleep_carry = false; backend.sleep_ah = 0;
         int r = deadline_passed(sleep_deadline) ? -ETIMEDOUT : apm_backend_standby(&backend);
         if (r != -EAGAIN) {
+            /* standby: the BIOS's own answer (CF, AH; 53h = no return code). */
+            klog("[apm] set_power_state state=%u cf=%u ah=%02x result=%d",
+                 backend.sleep_state, backend.sleep_carry, backend.sleep_ah, r);
             uint32_t f = irq_save(); sleep_result = r; sleep_pending = false; sleep_done = true; irq_restore(f);
         }
     }

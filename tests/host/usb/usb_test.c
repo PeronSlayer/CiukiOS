@@ -410,6 +410,7 @@ static int transaction(struct model *m,unsigned address,unsigned ep,unsigned pid
     if(pid==USB_PID_IN) {
         uint8_t data[USB_CONFIG_MAX];unsigned n=0;
         if(req==6)n=descriptor(m,d,data);
+        else if(req==0 && type==0x80){data[0]=0;data[1]=0;n=2;} /* standby: GET_STATUS, device */
         else if(req==0 && type==0xa3){assert(d->kind==HUB && index>=1 && index<=USB_PORT_MAX);if(m->hub_status_error)return -USB_EPIPE;unsigned s=m->hub_status[index-1],c=m->hub_change[index-1];data[0]=s;data[1]=s>>8;data[2]=c;data[3]=c>>8;n=4;}
         else assert(!"unexpected control IN");
         unsigned requested=m->setup[6]|m->setup[7]<<8;if(n>requested)n=requested;
@@ -946,8 +947,16 @@ static void hotplug(bool ohci)
     setup(ohci,true);m.dev[2].kind=HUB;assert(!attach());model_step();
     assert(m.host.devices[1].quarantined && m.host.devices[0].hub_blocked[0]);
     setup(ohci,false);assert(!attach());m.host.device_count=USB_DEVICE_MAX;
+    for(unsigned i=0;i<USB_DEVICE_MAX;i++) {m.host.devices[i].present=true;m.host.devices[i].address=(uint8_t)(i+1);}
     assert(usb_enumerate(&m.host,0,0,0,false)==-ENOSPC);
-    printf("PASS USB %s hotplug/duplicate keys/descriptor bounds/nested hub/capacity\n",ohci?"OHCI":"UHCI");
+    /* standby: once records and addresses are exhausted, a released record
+     * and the lowest free address are reused (re-enumeration after resume). */
+    m.host.devices[5].present=false;m.host.next_address=128;
+    usb_host_take(&m.host);assert(!m.host.ops->port_reset(&m.host,0));
+    int slot=usb_enumerate(&m.host,0,0,0,false);usb_host_drop(&m.host);
+    assert(slot==6 && m.host.device_count==USB_DEVICE_MAX && m.host.devices[5].present && m.host.devices[5].address==6);
+    usb_detach(&m.host.devices[5],"test");
+    printf("PASS USB %s hotplug/duplicate keys/descriptor bounds/nested hub/capacity/record reuse\n",ohci?"OHCI":"UHCI");
 }
 static void qemu_hub(bool ohci)
 {
@@ -1759,7 +1768,12 @@ static void root_port_isolation(bool ohci)
         struct usb_hc_ops ops=*h->ops;
         reset_controller_failure=fault==2;port_isolations=0;
         real_port_disable=ops.port_disable;ops.port_disable=isolate_root_port;h->ops=&ops;
-        if (capacity) h->device_count=USB_DEVICE_MAX;
+        if (capacity) {
+            /* standby: released records are reused; capacity means every
+             * other record is still held (a quarantined device keeps its). */
+            h->device_count=USB_DEVICE_MAX;
+            for (unsigned i=0;i<USB_DEVICE_MAX;i++) if (i!=1) h->devices[i].quarantined=true;
+        }
         else ops.port_reset=fail_root_reset;
         unsigned detached=usb_detaches;failed_port_resets=0;isolated_port_record[0]=0;
         record_hook=isolation_record;
@@ -1908,22 +1922,118 @@ static void legacy_rearm(void)
     record_hook=NULL;
     puts("PASS fx-rclick UHCI legacy re-armed by firmware: cleared after an APM call and at the scan, recorded, schedule kept, right button delivered");
 }
+static char resume_record[256];
+static unsigned resume_reset_records;
+static void resume_hook(const char *r)
+{
+    if(strstr(r,"[usb] resume controller=")) snprintf(resume_record,sizeof(resume_record),"%s",r);
+    if(strstr(r,"[usb] resume reset controller=")) resume_reset_records++;
+}
 static void power_sleep(bool ohci)
 {
-    setup(ohci,false); assert(!attach());
-    unsigned leases=lease_count; gen_t generation=m.host.generation;
+    setup(ohci,false); assert(!attach()); model_step();
+    assert(m.host.device_count==2 && usb_devices==2);
+    unsigned leases=lease_count,devices=m.host.device_count; gen_t generation=m.host.generation;
+    /* The periodic schedule (frame list, interrupt queues) is retained; the
+     * general control TD and buffer carry the resume's GET_STATUS checks. */
     static uint8_t schedule[USB_DMA_BYTES]; memcpy(schedule,m.dma,sizeof(schedule));
+    record_hook=resume_hook; resume_reset_records=0;
     for (unsigned cycle=0;cycle<2;cycle++) {
         assert(!usb_host_suspend(&m.host) && m.host.suspended && !m.host.ready);
         assert(!usb_host_irq(&m.host));
+        resume_record[0]=0;
         assert(!usb_host_resume(&m.host) && !m.host.suspended && m.host.ready);
-        assert(lease_count==leases && generation==m.host.generation && !memcmp(schedule,m.dma,sizeof(schedule)));
+        assert(strstr(resume_record,"action=kept reason=none devices=2 result=0") && !resume_reset_records);
+        assert(lease_count==leases && generation==m.host.generation && m.host.device_count==devices);
+        assert(!memcmp(schedule,m.dma,USB_ED) && !memcmp(schedule+USB_HID_BASE,m.dma+USB_HID_BASE,USB_DMA_BYTES-USB_HID_BASE));
     }
-    printf("PASS G11B %s: two suspend/resume cycles, retained schedules/claims, no reset\n",ohci?"OHCI":"UHCI");
+    record_hook=NULL;
+    usb_detach(&m.host.devices[0],"test");usb_detach(&m.host.devices[1],"test");
+    printf("PASS G11B %s: two suspend/resume cycles, retained schedules/claims, devices verified, no reset\n",ohci?"OHCI":"UHCI");
+}
+/* standby (docs/validation/standby.md): the APM BIOS's standby left the bus in its own
+ * state: UHCI stopped/reprogrammed with SMI legacy support armed again (OHCI:
+ * firmware ownership), and the devices reset or re-addressed by the BIOS's
+ * own USB stack. The old resume restored the saved registers, found the
+ * ports connected and enabled, and returned success; the first HID transfer
+ * then failed and the device was quarantined while connected, so USB stayed
+ * dead. Linux v6.12
+ * (uhci_check_and_reset_hc, ohci_rh_resume, usb_root_hub_lost_power,
+ * finish_port_resume) resets the controller and re-enumerates. Modes: 0 the
+ * controller lost its state, 1 only the mouse lost its address, 2 the mouse
+ * answers GET_STATUS but its first interrupt transfer fails after resume.
+ * Many cycles: records and addresses are reused, never exhausted. */
+static void power_sleep_lost(bool ohci,unsigned mode,unsigned cycles)
+{
+    setup(ohci,false); assert(!attach()); model_step();
+    assert(m.host.device_count==2 && usb_devices==2 && usb_input_ready());
+    record_hook=resume_hook; resume_reset_records=0;
+    unsigned resets=0;
+    for (unsigned cycle=0;cycle<cycles;cycle++) {
+        m.now+=1000;
+        m.dev[0].descriptor_attempts=m.dev[1].descriptor_attempts=0; /* the model keeps six timestamps per device */
+        assert(!usb_host_suspend(&m.host) && m.host.suspended);
+        if(!mode) {
+            if(!ohci) {
+                m.regs[0]&=~0xffffu;              /* USBCMD: stopped, CF and EGSM clear */
+                m.regs[8/4]=0x00300000;           /* the BIOS's own frame list */
+                m.config[0xc0/4]|=0x0010|0x000f;  /* SMI on USB IRQ, 60h/64h traps */
+            } else {
+                m.regs[1]=(m.regs[1]&~0xc0u)|0x100u; /* InterruptRouting, HCFS reset */
+                m.regs[0x18/4]=0x00300000;
+            }
+            m.dev[0].addr=m.dev[1].addr=0;        /* bus reset by the firmware */
+        } else if(mode==1) m.dev[1].addr=0;
+        resume_record[0]=0;
+        assert(!usb_host_resume(&m.host) && !m.host.quarantined && m.host.ready);
+        if(mode==2) {
+            assert(strstr(resume_record,"action=kept reason=none"));
+            m.dev[1].hid_errors=1;m.dev[1].crc=true;
+            for(unsigned turn=0;turn<6 && resume_reset_records==resets;turn++) {m.now+=20;model_step();}
+            m.dev[1].crc=false;
+        } else assert(strstr(resume_record,mode ? "action=reset reason=device_status" : "action=reset reason="));
+        assert(resume_reset_records==++resets && m.host.resume_resets==resets);
+        if(!ohci && !mode) assert(!(m.config[0xc0/4]&0x00bf));
+        for(unsigned turn=0;turn<8 && usb_devices<2;turn++) {m.now+=250;model_step();}
+        assert(usb_devices==2 && usb_input_ready() && !m.host.quarantined && m.host.device_count<=USB_DEVICE_MAX);
+        /* Keyboard and mouse deliver input again. */
+        m.dev[0].report[2]=4;m.dev[0].report_len=8;
+        m.dev[1].report[0]=1;m.dev[1].report[1]=3;m.dev[1].report_len=4;
+        m.now+=20;model_step();
+        assert(held[INPUT_KEY_A]==1 && buttons[0]==1);
+        memset(m.dev[0].report,0,8);m.dev[0].report_len=8;memset(m.dev[1].report,0,4);m.dev[1].report_len=4;
+        m.now+=20;model_step();
+        assert(!held[INPUT_KEY_A] && !buttons[0]);
+    }
+    record_hook=NULL;
+    for(unsigned i=0;i<m.host.device_count;i++) if(m.host.devices[i].present) usb_detach(&m.host.devices[i],"test");
+    printf("PASS standby %s mode=%u: %u resumes with %s, controller reset and re-enumerated, keyboard and mouse back, %u records\n",
+           ohci?"OHCI":"UHCI",mode,cycles,!mode ? "the controller state lost" : mode==1 ? "the mouse's address lost" : "the mouse failing after resume",
+           m.host.device_count);
+}
+/* standby/fx-rclick: the running driver's own PIRQ enable (Linux
+ * uhci-pci.c USBLEGSUP_DEFAULT 0x2000) is not a firmware re-arm: with the
+ * IRQ attached it stays set; SMI/trap enables are still cleared. */
+static void legacy_pirq(void)
+{
+    setup(false,false); route_ready=true; assert(!attach()); model_step();
+    assert(m.host.irq_attached && (m.config[0xc0/4]&0x20bf)==0x2000);
+    unsigned before=usb_legacy_rearms();
+    usb_host_legacy_check(&m.host,"apm"); m.now+=250; model_step();
+    assert(usb_legacy_rearms()==before && (m.config[0xc0/4]&0x20bf)==0x2000);
+    m.config[0xc0/4]|=0x0010|0x000f; usb_host_legacy_check(&m.host,"apm");
+    assert(usb_legacy_rearms()==before+1 && (m.config[0xc0/4]&0x20bf)==0x2000);
+    /* Suspend turns PIRQ off (uhci_pci_suspend); a kept resume reopens it. */
+    assert(!usb_host_suspend(&m.host) && !(m.config[0xc0/4]&0x20bf));
+    assert(!usb_host_resume(&m.host) && (m.config[0xc0/4]&0x20bf)==0x2000 && m.host.resume_resets==0);
+    usb_detach(&m.host.devices[0],"test");usb_detach(&m.host.devices[1],"test");
+    puts("PASS standby UHCI PIRQ: the driver's own 0x2000 kept with the IRQ attached, SMI enables cleared, off across suspend, back after resume");
 }
 int main(void)
 {
-    power_sleep(false); power_sleep(true); legacy_rearm();
+    power_sleep(false); power_sleep(true); legacy_rearm(); legacy_pirq();
+    power_sleep_lost(false,0,70); power_sleep_lost(true,0,20);
+    power_sleep_lost(false,1,4); power_sleep_lost(true,1,4); power_sleep_lost(false,2,3);
     scan_option(); unsupported_hid_peer(false); unsupported_hid_peer(true); hid_packet_capacity(false); hid_packet_capacity(true);
     if(getenv("USB_TEST_F1_60_ONLY")) {binding_eighth_packet();return 0;}
     receiver_wheel();wide_mouse();chained_bulk();binding_eighth_packet();

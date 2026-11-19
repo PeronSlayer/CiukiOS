@@ -35,6 +35,7 @@ static bool base_size_valid(uint32_t size)
  * same layouts (fx-relbeta2 H57 regression), never a private copy of it. */
 _Static_assert(DOSVM_MAX_SECTORS==DOS_SAVE_MAX_SECTORS,"one managed C: limit");
 static int backing_io(struct dosvm *, int, uint32_t, void *, unsigned, bool);
+extern int dosvm_drive_absorb_pending(const struct dos_identity *,unsigned,bool) __attribute__((weak));
 static int base_layout_read(void *ctx,uint32_t lba,uint32_t count,void *out)
 {
     struct dosvm *v=ctx;
@@ -485,6 +486,14 @@ int dosvm_disk_open_step(struct dosvm *v, const char *base, const char **step)
         /* sec-k05: this user's title data under PROFILE(uid) (contract 8.4);
          * the machine namespace only for internal VMs and the interim
          * bootstrap session. No other user's store is ever opened. */
+        /* fx-gap61 DOS-9: a CiukiDOS mode session's changes to this drive
+         * come back before the VM reads it (one stat when there are none).
+         * Creation already holds this namespace against removal. */
+        if (dosvm_drive_absorb_pending) {
+            int absorbed=dosvm_drive_absorb_pending(&v->identity,v->game,false);
+            if (absorbed) klog("[dosvm] desktop-c vm=%u game=%u action=dos-mode-absorb error=%d",
+                               v->info.key.id,v->game,absorbed);
+        }
         char root[DOS_IDENTITY_PATH];
         e=dos_identity_root(&v->identity,DOS_ROOT_STORE,root,sizeof(root));
         disk_gate_take(v);

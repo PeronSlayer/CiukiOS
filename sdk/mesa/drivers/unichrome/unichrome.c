@@ -332,4 +332,5 @@ static int share(void *a,void *b) {
     return _mesa_share_state(dst,src);
 }
 extern int cm_unichrome_wire_control(void *,cm_exchange,unsigned,void *,size_t);
-const struct cm_driver cm_unichrome_driver={5,create,destroy,make_current,swap,finish,cost,cm_unichrome_wire_control,share,65536};
+/* q3vid: no rebound (sdk/mesa/device.c cm_device_follow): Unichrome texture memory is allocated by the kernel DRM (DRM_VIA_ALLOCMEM): its allocator state does not move to a new lease; a context keeps its lease, as before. */
+const struct cm_driver cm_unichrome_driver={5,create,destroy,make_current,swap,finish,cost,cm_unichrome_wire_control,share,65536,0};

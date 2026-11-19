@@ -40,9 +40,11 @@ static void select_format(struct recorder_app *a)
     du_combo_set(du_get(a->ui,REC_BITS),bit_items,FORMAT_ITEMS,format_index(&a->save_format));
     for (int id=REC_RATE_CHOICE;id<=REC_BITS;id++) du_invalidate(a->ui,du_get(a->ui,id)->box);
 }
+#define REC_REVERT_SLOT 4
 static void show(struct recorder_app *a)
 {
-    for (unsigned i=0;i<5;i++) a->file_menu[i].flags=a->recording || a->playing ? DU_ITEM_DISABLED : 0;
+    for (unsigned i=0;i<7;i++) a->file_menu[i].flags=a->recording || a->playing ? DU_ITEM_DISABLED : 0;
+    if (!a->path[0] || !a->dirty) a->file_menu[REC_REVERT_SLOT].flags|=DU_ITEM_DISABLED;   /* Revert needs an edited file */
     for (unsigned i=0;i<5;i++) a->edit_menu[i].flags=a->recording || a->playing ? DU_ITEM_DISABLED : 0;
     for (unsigned i=0;i<6;i++) a->effects_menu[i].flags=a->recording || a->playing || !a->frames ? DU_ITEM_DISABLED : 0;
     struct du_widget *w=du_get(a->ui,REC_STATUS);
@@ -226,6 +228,23 @@ int recorder_close(struct recorder_app *a)
     du_message(a->ui,REC_D_CLOSE,_("Sound Recorder"),_("Save changes to the recording?"),DU_DLG_ICON_QUESTION,buttons,3,0,2);
     return 0;
 }
+/* New and Open on an edited recording ask "Save changes?" as Windows 98's Sound Recorder (Save / Discard / Cancel);
+ * Save on an unnamed recording goes through Save As and the action follows its success. */
+static void run_pending(struct recorder_app *a,int action)
+{
+    if (action==REC_NEW) {
+        a->frames=a->position=a->file_frames=0; a->path[0]=0; a->dirty=0;
+        a->file_format=(struct rec_wav_format){0};
+        a->save_format=(struct rec_wav_format){REC_RATE,2,16,1}; select_format(a);
+    } else if (action==REC_OPEN)
+        du_file_dialog(a->ui,REC_D_OPEN,0,_("Open WAV (PCM or ADPCM, up to 60 seconds)"),profile_home(),"",NULL,NULL);
+}
+static void ask_save(struct recorder_app *a,int action)
+{
+    const char *buttons[]={_("Save"),_("Discard"),_("Cancel")};
+    a->pending_action=action;
+    du_message(a->ui,REC_D_PROMPT,_("Sound Recorder"),_("Save changes to the recording?"),DU_DLG_ICON_QUESTION,buttons,3,0,2);
+}
 static void finish_close(struct recorder_app *a,int accept)
 {
     a->closing=0;
@@ -259,7 +278,17 @@ void recorder_event(struct du_ui *u,const struct du_event *e,void *ctx)
         if (e->id==REC_GAIN && v<=100) a->gain=v;
     }
     if (e->type==DU_EV_DIALOG) {
-        if (e->id==REC_D_CLOSE) {
+        if (e->id==REC_D_PROMPT) {
+            int action=a->pending_action; a->pending_action=0;
+            if (e->index==1) { a->dirty=0; run_pending(a,action); }
+            else if (e->index==0) {
+                if (a->path[0]) {
+                    int error=recorder_save(a,a->path);
+                    snprintf(a->status,sizeof(a->status),error ? _("File operation failed (error %d)") : _("Ready"),error);
+                    if (!error) run_pending(a,action);
+                } else { a->after_save=action; du_file_dialog(u,REC_D_SAVE,1,_("Save WAV"),profile_home(),"Recording.wav",NULL,NULL); }
+            }
+        } else if (e->id==REC_D_CLOSE) {
             if (e->index==1) { a->dirty=0; finish_close(a,1); }
             else if (e->index==0) du_file_dialog(u,REC_D_SAVE,1,_("Save WAV"),profile_home(),"Recording.wav",NULL,NULL);
             else finish_close(a,0);
@@ -269,6 +298,7 @@ void recorder_event(struct du_ui *u,const struct du_event *e,void *ctx)
                 e->id==REC_D_OPEN ? recorder_open(a,e->text) : recorder_splice(a,e->text,e->id==REC_D_MIX);
             if (error==-EFBIG) strcpy(a->status,_("Cannot open: recording exceeds the 60 second limit or file is too large."));
             else snprintf(a->status,sizeof(a->status),error ? _("File operation failed (error %d)") : _("Ready"),error);
+            if (e->id==REC_D_SAVE && a->after_save) { int action=a->after_save; a->after_save=0; if (!error && !e->index && e->text) run_pending(a,action); }
             if (a->closing) finish_close(a,!error && !e->index && e->text);
         }
     }
@@ -310,18 +340,18 @@ void recorder_event(struct du_ui *u,const struct du_event *e,void *ctx)
             int err=recorder_copy_object(a);snprintf(a->status,sizeof(a->status),err?_("Copy Object failed (error %d)"):_("Sound object copied"),err);break;
         }
         case REC_SAVE: du_file_dialog(u,REC_D_SAVE,1,_("Save WAV"),profile_home(),"Recording.wav",NULL,NULL); break;
-        case REC_OPEN:
-            if (a->dirty) strcpy(a->status,_("Save the current recording before opening another."));
-            else du_file_dialog(u,REC_D_OPEN,0,_("Open WAV (PCM or ADPCM, up to 60 seconds)"),profile_home(),"",NULL,NULL);
+        case REC_SAVE_FILE:   /* File > Save: back into the open file; an unnamed recording asks for a name */
+            if (!a->path[0]) { du_file_dialog(u,REC_D_SAVE,1,_("Save WAV"),profile_home(),"Recording.wav",NULL,NULL); break; }
+            { int error=recorder_save(a,a->path); snprintf(a->status,sizeof(a->status),error ? _("File operation failed (error %d)") : _("Ready"),error); }
             break;
-        case REC_NEW:
-            if (a->dirty) strcpy(a->status,_("Save the current recording before starting a new one."));
-            else {
-                a->frames=a->position=a->file_frames=0; a->path[0]=0;
-                a->file_format=(struct rec_wav_format){0};
-                a->save_format=(struct rec_wav_format){REC_RATE,2,16,1}; select_format(a);
+        case REC_REVERT:      /* File > Revert: reload the saved version of the file */
+            if (a->path[0] && a->dirty) {
+                char path[sizeof(a->path)]; memcpy(path,a->path,sizeof(path));
+                int error=recorder_open(a,path); snprintf(a->status,sizeof(a->status),error ? _("File operation failed (error %d)") : _("Reverted to the saved file"),error);
             }
             break;
+        case REC_OPEN: if (a->dirty) ask_save(a,REC_OPEN); else run_pending(a,REC_OPEN); break;
+        case REC_NEW: if (a->dirty) ask_save(a,REC_NEW); else run_pending(a,REC_NEW); break;
         case REC_PROPERTIES: {
             char text[512];
             if (a->path[0]) snprintf(text,sizeof(text),
@@ -391,7 +421,8 @@ void recorder_attach(struct recorder_app *a,struct du_ui *u,struct du_window *w,
     u->event=recorder_event; u->user=a;
     const struct du_menu_item file[]={
         {C_("menu:recorder-file", "&New"),REC_NEW,CIUKI_KEY_N,DU_CTRL,0},{C_("menu:recorder-file", "&Open..."),REC_OPEN,CIUKI_KEY_O,DU_CTRL,0},
-        {C_("menu:recorder-file", "Save &As..."),REC_SAVE,CIUKI_KEY_S,DU_CTRL,0},{C_("menu:recorder-file", "&Properties"),REC_PROPERTIES,0,0,0},{C_("menu:recorder-file", "E&xit"),REC_EXIT,0,0,0}};
+        {C_("menu:recorder-file", "&Save"),REC_SAVE_FILE,CIUKI_KEY_S,DU_CTRL,0},{C_("menu:recorder-file", "Save &As..."),REC_SAVE,0,0,0},
+        {C_("menu:recorder-file", "&Revert"),REC_REVERT,0,0,DU_ITEM_DISABLED},{C_("menu:recorder-file", "&Properties"),REC_PROPERTIES,0,0,0},{C_("menu:recorder-file", "E&xit"),REC_EXIT,0,0,0}};
     const struct du_menu_item edit[]={
         {C_("menu:recorder-edit", "Delete &before current position"),REC_TRIM_BEFORE,0,0,0},{C_("menu:recorder-edit", "Delete &after current position"),REC_TRIM_AFTER,0,0,0},
         {C_("menu:recorder-edit", "&Insert File..."),REC_INSERT,0,0,0},{C_("menu:recorder-edit", "&Mix with File..."),REC_MIX,0,0,0},
@@ -401,7 +432,7 @@ void recorder_attach(struct recorder_app *a,struct du_ui *u,struct du_window *w,
         {C_("menu:recorder-effects", "Increase &speed (100%)"),REC_FASTER,0,0,0},{C_("menu:recorder-effects", "&Decrease speed (100%)"),REC_SLOWER,0,0,0},
         {C_("menu:recorder-effects", "Add &echo"),REC_ECHO,0,0,0},{C_("menu:recorder-effects", "&Reverse"),REC_REVERSE,0,0,0}};
     memcpy(a->file_menu,file,sizeof(file)); memcpy(a->edit_menu,edit,sizeof(edit)); memcpy(a->effects_menu,effects,sizeof(effects));
-    a->menus[0]=(struct du_menu){C_("menu:recorder-bar","&File"),a->file_menu,5};
+    a->menus[0]=(struct du_menu){C_("menu:recorder-bar","&File"),a->file_menu,7};
     a->menus[1]=(struct du_menu){C_("menu:recorder-bar","&Edit"),a->edit_menu,5};
     a->menus[2]=(struct du_menu){C_("menu:recorder-bar","Effe&cts"),a->effects_menu,6};
     u->menus=a->menus; u->menu_count=3;

@@ -1544,6 +1544,7 @@ const struct selftest_check selftest_phase2[] = {
     { "display.pointer", 6000, check_pointer },
     { "desktop.frame_time", 15000, check_frames },          /* the DOS box is the window it moves */
     { "dos.return", 30000, selftest_dos_return },
+    { "dos.mode", 5000, selftest_dos_mode },               /* fx-gap61 DOS-9 */
     { "security.registry_backup", 12000, check_registry_backup },
     { "security.lock_latency", 10000, check_lock_latency },
     { "optical.drive", 25000, check_optical_drive },

@@ -209,15 +209,58 @@ static int present_area(struct ciuki_browser_surface *s,nsfb_bbox_t bounds,int *
  * damaged again; the desktop proves every row it copies against the map.
  * A refused send leaves the moved rows to the retried DAMAGE; scrolls the
  * turn cannot hold (more than CIUKI_BROWSER_SCROLLS) are only damage. */
+/* fx-nsresponsive round 2: the moved rows are not damage. The map will be
+ * moved exactly as back was (present_scrolls), so after the move back and
+ * the map differ only where they differed at the source: the pending
+ * damage inside the source moves with the pixels; the pending damage the
+ * move overwrote is gone. The desktop damages the scrolled rectangle itself
+ * (client.c DESK_SCROLL) and proves the copy. Before, every pan compared
+ * the whole moved area (about 340,000 pixels of an 800x526 view, 4 ms on
+ * the T23 model per frame, twelve frames per smooth wheel detent). A pan
+ * that cannot be sent (overflow, out of bounds) damages every unsent
+ * rectangle, as before. */
+static void scroll_damage_move(struct ciuki_browser_surface *s,nsfb_bbox_t dest,nsfb_bbox_t source,int dx,int dy)
+{
+    if(!s->dirty)return;
+    if(!s->damage_region) { ciuki_browser_damage(s,dest);return; }
+    pixman_region32_t moved;
+    pixman_region32_init_rect(&moved,source.x0,source.y0,(unsigned)(source.x1-source.x0),(unsigned)(source.y1-source.y0));
+    bool ok=pixman_region32_intersect(&moved,&moved,s->damage_region);
+    if(ok) {
+        pixman_region32_translate(&moved,dx,dy);
+        pixman_region32_t gone;
+        pixman_region32_init_rect(&gone,dest.x0,dest.y0,(unsigned)(dest.x1-dest.x0),(unsigned)(dest.y1-dest.y0));
+        ok=pixman_region32_subtract(s->damage_region,s->damage_region,&gone) &&
+           pixman_region32_union(s->damage_region,s->damage_region,&moved);
+        pixman_region32_fini(&gone);
+    }
+    pixman_region32_fini(&moved);
+    /* On allocation failure: the bounds (old behaviour) plus the moved rows. */
+    if(!ok) { damage_release(s);ciuki_browser_damage(s,dest); }
+}
+static void scroll_unsent(struct ciuki_browser_surface *s)
+{
+    for(unsigned i=0;i<s->scroll_count;i++)ciuki_browser_damage(s,s->scrolls[i].dest);
+    s->scroll_count=0;
+}
 void ciuki_browser_scroll(struct ciuki_browser_surface *s,nsfb_bbox_t dest,int dx,int dy)
 {
     if(!s || (!dx && !dy))return;
     int w=s->current.info.width,h=s->current.info.height;
     nsfb_bbox_t source={dest.x0-dx,dest.y0-dy,dest.x1-dx,dest.y1-dy};
-    ciuki_browser_damage(s,dest);
     if(s->scroll_overflow || s->scroll_count==CIUKI_BROWSER_SCROLLS || dest.x0<0 || dest.y0<0 ||
        dest.x1>w || dest.y1>h || dest.x1<=dest.x0 || dest.y1<=dest.y0 ||
-       source.x0<0 || source.y0<0 || source.x1>w || source.y1>h) { s->scroll_overflow=true;return; }
+       source.x0<0 || source.y0<0 || source.x1>w || source.y1>h) {
+        scroll_unsent(s);ciuki_browser_damage(s,dest);s->scroll_overflow=true;return;
+    }
+    scroll_damage_move(s,dest,source,dx,dy);
+    if(!s->dirty) {
+        /* Nothing else to present: an empty region carries the scroll. */
+        damage_release(s);s->damage=(nsfb_bbox_t){0,0,0,0};
+        s->damage_region=malloc(sizeof(pixman_region32_t));
+        if(s->damage_region)pixman_region32_init(s->damage_region);
+        s->dirty=true;
+    }
     s->scrolls[s->scroll_count++]=(struct ciuki_browser_scroll){dest,dx,dy};
 }
 static int present_scrolls(struct ciuki_browser_surface *s)
@@ -238,10 +281,13 @@ static int present_scrolls(struct ciuki_browser_surface *s)
         desk_put32(wire+8,(uint32_t)width); desk_put32(wire+12,(uint32_t)(c.dest.y1-c.dest.y0));
         desk_put32(wire+16,(uint32_t)c.dx); desk_put32(wire+20,(uint32_t)c.dy);
         if(!du3_request(&s->connection,DESK_SCROLL,s->window,s->generation,wire,sizeof(wire),-1)) {
-            /* The map moved without its message: the moved rows are damage. */
-            s->retry_damage=c.dest;s->retry_present=true;s->stats.refused++;return -1;
+            /* The map moved without its message: the moved rows are damage.
+             * fx-nsresponsive round 2: the scrolls after it are not replayed
+             * on the map at all now; their rectangles are damage too. */
+            s->retry_damage=c.dest;s->retry_present=true;s->stats.refused++;
+            scroll_unsent(s);s->scroll_overflow=false;return -1;
         }
-        s->stats.scrolls++;s->stats.messages++;
+        s->stats.scrolls++;s->stats.messages++;s->stats.scroll_px+=(uint64_t)width*(uint64_t)(c.dest.y1-c.dest.y0);
     }
     s->scroll_count=0;s->scroll_overflow=false;
     return 0;
@@ -286,7 +332,12 @@ int ciuki_browser_present(struct ciuki_browser_surface *s)
  * presented once per UI turn (nsfb_surface.c input), as a Windows 98
  * application accumulates its update region until WM_PAINT. */
 int ciuki_browser_update(struct ciuki_browser_surface *s,nsfb_bbox_t b)
-{ ciuki_browser_damage(s,b);return 0; }
+{
+    /* fx-nsresponsive round 2: libnsfb's copy updates its destination; the
+     * Ciuki copy (nsfb_surface.c) reports the move with ciuki_browser_scroll. */
+    if(s->in_copy)return 0;
+    ciuki_browser_damage(s,b);return 0;
+}
 static void resize_request(struct ciuki_browser_surface *s)
 {
     if(s->swap_request || !s->configure || !s->ready)return;

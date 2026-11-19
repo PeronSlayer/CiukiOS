@@ -18,16 +18,16 @@ msgid "Credits"
 msgstr "Riconoscimenti"
 
 #: apps/desktop/about_ui.inc
+msgid "Licences"
+msgstr "Licenze"
+
+#: apps/desktop/about_ui.inc
 msgid "this release"
 msgstr "questa versione"
 
 #: apps/desktop/about_ui.inc
 msgid "see fonts"
 msgstr "vedi i caratteri"
-
-#: apps/desktop/about_ui.inc
-msgid "Licences"
-msgstr "Licenze"
 
 #: apps/desktop/about_ui.inc
 msgid "Processor:"
@@ -539,6 +539,23 @@ msgstr "Il riavvio non è ancora disponibile: il kernel non ha\nun'interfaccia d
 #, c-format
 msgid "Shut down is not available yet: this kernel has no\npower interface (call 73). Turn the computer off\nwith its power button once the disk is idle.\n%s (error %d)."
 msgstr "L'arresto non è ancora disponibile: il kernel non ha\nun'interfaccia di alimentazione (chiamata 73). Spegnere il computer\ncon il pulsante di accensione quando il disco è inattivo.\n%s (errore %d)."
+
+#: apps/desktop/client.c
+msgid "There is not enough free space on drive C: to take your CiukiDOS drive into CiukiDOS mode.\nFree some space and try again."
+msgstr "Spazio libero insufficiente sull'unità C: per portare l'unità CiukiDOS in modalità CiukiDOS.\nLiberare spazio e riprovare."
+
+#: apps/desktop/client.c
+msgid "This program is on a removable disk, which CiukiDOS mode cannot use.\nCopy it to drive C: in a DOS window first."
+msgstr "Il programma si trova su un disco rimovibile, che la modalità CiukiDOS non può utilizzare.\nCopiarlo prima sull'unità C: in una finestra DOS."
+
+#: apps/desktop/client.c
+msgid "Drive C: is too fragmented to take your CiukiDOS drive into CiukiDOS mode.\nRun Disk Defragmenter and try again."
+msgstr "L'unità C: è troppo frammentata per portare l'unità CiukiDOS in modalità CiukiDOS.\nEseguire l'Utilità di deframmentazione dischi e riprovare."
+
+#: apps/desktop/client.c
+#, c-format
+msgid "CiukiDOS mode could not be prepared (error %d): %s."
+msgstr "Impossibile preparare la modalità CiukiDOS (errore %d): %s."
 
 #: apps/desktop/client.c
 #, c-format
@@ -2519,6 +2536,10 @@ msgstr "Composizione numeri"
 #: apps/desktop/shell.c
 msgid "Security Test"
 msgstr "Test di sicurezza"
+
+#: apps/desktop/shell.c
+msgid "Area Self-Test"
+msgstr "Autotest per aree"
 
 #: apps/desktop/shell.c
 msgid "Disk Maintenance"

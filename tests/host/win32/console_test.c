@@ -483,6 +483,162 @@ static void screen_tests(void) {
          after.srWindow.Right == 79 && after.dwCursorPosition.X == 79);
   puts("PASS console colours cursor clipping fill scrollback buffer bounds");
 }
+/* fx-gap61 G1: ReadConsoleOutput*, ScrollConsoleScreenBuffer* and screen
+ * buffers, checked against Wine 10.0 conhost read_output/scroll_output and the
+ * kernel32 console tests' expectations (dlls/kernel32/tests/console.c). */
+BOOL k32_console_close(HANDLE);
+int k32_console_handle(HANDLE);
+static void output_reader_tests(void) {
+  HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+  DWORD n;
+  assert(SetConsoleScreenBufferSize(out, (COORD){80, 300}));
+  assert(FillConsoleOutputCharacterW(out, ' ', 80 * 300, (COORD){0, 0}, &n) && n == 80 * 300);
+  assert(FillConsoleOutputAttribute(out, 7, 80 * 300, (COORD){0, 0}, &n) && n == 80 * 300);
+  /* Characters and attributes, linear across a row end. */
+  WCHAR text[6] = {'W', 'o', 'o', 'f', '!', 0x00e9};
+  uint16_t colours[6] = {0x1e, 0x2f, 0x3a, 0x4c, 0x5d, 0x6e};
+  assert(WriteConsoleOutputCharacterW(out, text, 6, (COORD){77, 3}, &n) && n == 6);
+  assert(WriteConsoleOutputAttribute(out, colours, 6, (COORD){77, 3}, &n) && n == 6);
+  WCHAR got[8] = {0};
+  uint16_t got_attr[8] = {0};
+  assert(ReadConsoleOutputCharacterW(out, got, 6, (COORD){77, 3}, &n) && n == 6 &&
+         !memcmp(got, text, sizeof(text)));
+  assert(ReadConsoleOutputAttribute(out, got_attr, 6, (COORD){77, 3}, &n) && n == 6 &&
+         !memcmp(got_attr, colours, sizeof(colours)));
+  char ansi[8] = {0};
+  assert(ReadConsoleOutputCharacterA(out, ansi, 5, (COORD){77, 3}, &n) && n == 5 &&
+         !memcmp(ansi, "Woof!", 5));
+  /* Wine read_output: a start outside the buffer reads nothing and succeeds;
+   * a read is clamped at the end of the buffer; a NULL count is refused. */
+  assert(ReadConsoleOutputCharacterW(out, got, 4, (COORD){80, 0}, &n) && n == 0);
+  assert(ReadConsoleOutputCharacterW(out, got, 8, (COORD){78, 299}, &n) && n == 2);
+  assert(!ReadConsoleOutputCharacterW(out, got, 4, (COORD){0, 0}, NULL) && GetLastError() == 12);
+  /* A read longer than one reply: the whole 160x2000 buffer, linearly. */
+  assert(SetConsoleScreenBufferSize(out, (COORD){160, 2000}));
+  assert(FillConsoleOutputCharacterW(out, 'q', 160 * 2000, (COORD){0, 0}, &n) && n == 160 * 2000);
+  assert(WriteConsoleOutputCharacterW(out, text, 4, (COORD){0, 1999}, &n) && n == 4);
+  WCHAR *all = calloc(160 * 2000, sizeof(WCHAR));
+  assert(all && ReadConsoleOutputCharacterW(out, all, 160 * 2000, (COORD){0, 0}, &n) &&
+         n == 160 * 2000 && all[0] == 'q' && all[160 * 1999 - 1] == 'q' &&
+         !memcmp(all + 160 * 1999, text, 4 * sizeof(WCHAR)));
+  free(all);
+  /* Rectangles wider than one reply (160 x 200 cells = 128000 bytes). */
+  CHAR_INFO *block = calloc(160 * 200, sizeof(CHAR_INFO));
+  SMALL_RECT region = {0, 1800, 159, 1999};
+  assert(block && ReadConsoleOutputW(out, block, (COORD){160, 200}, (COORD){0, 0}, &region) &&
+         region.Left == 0 && region.Top == 1800 && region.Right == 159 && region.Bottom == 1999 &&
+         block[0].Char.UnicodeChar == 'q' && block[160 * 199].Char.UnicodeChar == 'W' &&
+         block[160 * 199 + 3].Char.UnicodeChar == 'f');
+  free(block);
+  assert(SetConsoleScreenBufferSize(out, (COORD){80, 300}));
+  assert(FillConsoleOutputCharacterW(out, ' ', 80 * 300, (COORD){0, 0}, &n) && n == 80 * 300);
+  assert(WriteConsoleOutputCharacterW(out, text, 6, (COORD){77, 3}, &n) && n == 6);
+  CHAR_INFO cells[4 * 3];
+  memset(cells, 0, sizeof(cells));
+  /* Wine ReadConsoleOutputW: the region is clipped to the buffer and to the
+   * destination size beyond the origin; the read region is returned. */
+  region = (SMALL_RECT){76, 2, 79, 4};
+  assert(ReadConsoleOutputW(out, cells, (COORD){4, 3}, (COORD){1, 1}, &region) &&
+         region.Left == 76 && region.Top == 2 && region.Right == 78 && region.Bottom == 3);
+  assert(cells[1 * 4 + 1 + 1].Char.UnicodeChar == ' ' &&
+         cells[2 * 4 + 1 + 1].Char.UnicodeChar == 'W' &&
+         cells[2 * 4 + 1 + 1].Attributes == 0x1e &&
+         cells[2 * 4 + 1 + 2].Char.UnicodeChar == 'o');
+  region = (SMALL_RECT){77, 3, 79, 3};
+  assert(ReadConsoleOutputA(out, cells, (COORD){4, 3}, (COORD){0, 0}, &region) &&
+         region.Right == 79 && cells[0].Char.AsciiChar == 'W' && cells[2].Char.AsciiChar == 'o');
+  region = (SMALL_RECT){5, 5, 4, 5};
+  assert(!ReadConsoleOutputW(out, cells, (COORD){4, 3}, (COORD){0, 0}, &region) &&
+         GetLastError() == 8);
+  region = (SMALL_RECT){0, 0, 3, 2};
+  assert(!ReadConsoleOutputW(out, cells, (COORD){4, 3}, (COORD){4, 0}, &region) &&
+         GetLastError() == 1 && region.Right == -1 && region.Bottom == -1);
+  /* Scrolling: a 3x3 pattern moved one row up inside a clip rectangle; the
+   * uncovered source cells take the fill (Wine scroll_output). */
+  for (unsigned y = 0; y < 3; y++) {
+    WCHAR row[3] = {(WCHAR)('a' + y * 3), (WCHAR)('b' + y * 3), (WCHAR)('c' + y * 3)};
+    assert(WriteConsoleOutputCharacterW(out, row, 3, (COORD){10, (int16_t)(20 + y)}, &n) && n == 3);
+  }
+  SMALL_RECT scroll = {10, 20, 12, 22};
+  CHAR_INFO fill = {{'.'}, 0x17};
+  assert(ScrollConsoleScreenBufferW(out, &scroll, NULL, (COORD){10, 19}, &fill));
+  assert(ReadConsoleOutputCharacterW(out, got, 3, (COORD){10, 19}, &n) && n == 3 &&
+         got[0] == 'a' && got[2] == 'c');
+  assert(ReadConsoleOutputCharacterW(out, got, 3, (COORD){10, 21}, &n) && got[0] == 'g' &&
+         got[2] == 'i');
+  assert(ReadConsoleOutputCharacterW(out, got, 3, (COORD){10, 22}, &n) && got[0] == '.' &&
+         got[2] == '.');
+  assert(ReadConsoleOutputAttribute(out, got_attr, 1, (COORD){11, 22}, &n) && got_attr[0] == 0x17);
+  /* The clip rectangle protects everything outside it; source cells outside
+   * it still move in (row 21 -> 20), and no source cell inside it is left
+   * uncovered, so no fill appears. */
+  SMALL_RECT clip = {10, 19, 12, 20};
+  scroll = (SMALL_RECT){10, 19, 12, 21};
+  CHAR_INFO ansi_fill = {.Attributes = 0x20};
+  ansi_fill.Char.AsciiChar = '#';
+  assert(ScrollConsoleScreenBufferA(out, &scroll, &clip, (COORD){10, 18}, &ansi_fill));
+  assert(ReadConsoleOutputCharacterW(out, got, 3, (COORD){10, 18}, &n) && got[0] == ' ');
+  assert(ReadConsoleOutputCharacterW(out, got, 3, (COORD){10, 19}, &n) && got[0] == 'd');
+  assert(ReadConsoleOutputCharacterW(out, got, 3, (COORD){10, 20}, &n) && got[0] == 'g' &&
+         got[2] == 'i');
+  assert(ReadConsoleOutputCharacterW(out, got, 3, (COORD){10, 21}, &n) && got[0] == 'g');
+  scroll = (SMALL_RECT){-1, 0, 3, 3};
+  assert(!ScrollConsoleScreenBufferW(out, &scroll, NULL, (COORD){0, 0}, &fill) &&
+         GetLastError() == 87);
+  puts("PASS ReadConsoleOutput/Character/Attribute and ScrollConsoleScreenBuffer (Wine conhost semantics)");
+
+  /* Screen buffers: CreateConsoleScreenBuffer, writes to an inactive buffer,
+   * SetConsoleActiveScreenBuffer, the desktop snapshot and handle closing. */
+  assert(CreateConsoleScreenBuffer(0xc0000000u, 3, NULL, 2, NULL) == (HANDLE)(intptr_t)-1 &&
+         GetLastError() == 87);
+  HANDLE second = CreateConsoleScreenBuffer(0xc0000000u, 3, NULL, 1, NULL);
+  assert(second != (HANDLE)(intptr_t)-1 && second != out && k32_console_handle(second));
+  CONSOLE_SCREEN_BUFFER_INFO info;
+  assert(GetConsoleScreenBufferInfo(second, &info) && info.dwSize.X == 80 &&
+         info.dwSize.Y == 300 && info.dwCursorPosition.X == 0 && info.dwCursorPosition.Y == 0);
+  DWORD mode = 0;
+  assert(GetConsoleMode(second, &mode) && mode == 3);
+  assert(WriteConsoleA(second, "second\r\n", 8, &n, 0) && n == 8);
+  assert(ReadConsoleOutputCharacterW(out, got, 6, (COORD){0, 0}, &n) && got[0] != 's');
+  assert(ReadConsoleOutputCharacterW(second, got, 6, (COORD){0, 0}, &n) && n == 6 &&
+         got[0] == 's' && got[5] == 'd');
+  struct {
+    struct w32c_state state;
+    CHAR_INFO cells[80 * 25];
+  } shot;
+  struct w32r_reply r;
+  assert(SetConsoleActiveScreenBuffer(second));
+  assert(!rpc(1, W32C_SNAPSHOT, console_id, 0, ~0u, NULL, 0, &shot, sizeof(shot), &r) &&
+         shot.cells[0].Char.UnicodeChar == 's' && shot.state.info.dwCursorPosition.Y == 1);
+  /* The original buffer stays addressable through its handle while hidden. */
+  assert(WriteConsoleOutputCharacterW(out, text, 4, (COORD){0, 0}, &n) && n == 4);
+  assert(ReadConsoleOutputCharacterW(second, got, 1, (COORD){0, 0}, &n) && got[0] == 's');
+  assert(SetConsoleActiveScreenBuffer(out));
+  assert(!rpc(1, W32C_SNAPSHOT, console_id, 0, ~0u, NULL, 0, &shot, sizeof(shot), &r) &&
+         shot.cells[0].Char.UnicodeChar == 'W');
+  /* Closing an inactive buffer destroys it. */
+  assert(k32_console_close(second));
+  assert(!GetConsoleScreenBufferInfo(second, &info) && GetLastError() == 6);
+  /* Closing the active buffer defers its destruction to the next activation. */
+  HANDLE third = CreateConsoleScreenBuffer(0xc0000000u, 3, NULL, 1, NULL);
+  assert(third != (HANDLE)(intptr_t)-1 && SetConsoleActiveScreenBuffer(third));
+  assert(k32_console_close(third));
+  assert(!GetConsoleScreenBufferInfo(third, &info) && GetLastError() == 6);
+  assert(SetConsoleActiveScreenBuffer(out));
+  assert(!rpc(1, W32C_SNAPSHOT, console_id, 0, ~0u, NULL, 0, &shot, sizeof(shot), &r) &&
+         shot.cells[0].Char.UnicodeChar == 'W');
+  /* Fifteen extra buffers at most; a slot is reused after a close. */
+  HANDLE many[15];
+  for (unsigned i = 0; i < 15; i++) {
+    many[i] = CreateConsoleScreenBuffer(0xc0000000u, 3, NULL, 1, NULL);
+    assert(many[i] != (HANDLE)(intptr_t)-1);
+  }
+  assert(CreateConsoleScreenBuffer(0xc0000000u, 3, NULL, 1, NULL) == (HANDLE)(intptr_t)-1 &&
+         GetLastError() == 8);
+  for (unsigned i = 0; i < 15; i++)
+    assert(k32_console_close(many[i]));
+  puts("PASS CreateConsoleScreenBuffer/SetConsoleActiveScreenBuffer: inactive writes, snapshot, close rules");
+}
 static void input_tests(void) {
   HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
   DWORD n;
@@ -742,6 +898,7 @@ int main(int argc, char **argv) {
   control_on_sleep = 1;
   assert(console_probe() == 0);
   screen_tests();
+  output_reader_tests();
   input_tests();
   sharing_security_tests();
   select_process(0);

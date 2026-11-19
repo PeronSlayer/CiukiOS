@@ -49,10 +49,11 @@ RENDERS = {
     "serial-disconnected.xrgb": "PIN-FROM-FIRST-RUN",
     "serial-connected.xrgb": "PIN-FROM-FIRST-RUN",
     "serial-scrollback.xrgb": "PIN-FROM-FIRST-RUN",
+    "serial-selection.xrgb": "beb07f2743677087040e3a9b4bc12b34d383215b69b2f05b6d2c943723cab6ee",
     "serial-properties.xrgb": "PIN-FROM-FIRST-RUN",
     "serial-transfer.xrgb": "PIN-FROM-FIRST-RUN",
-    "serial-modem-dialling.xrgb": "66451de4a6d18e326c2b61c3d08f6d9c545c41527759e81a7922eebfda69cb0b",  # fx-bc-net7: TAPI Initializing, reviewed
-    "serial-modem-phone.xrgb": "914ff9d4395b7e10525abc732cc704052ae4451e103d8f0a4e3dd1c4098d6226",  # fx-bc-net7: canonical numbers, reviewed
+    "serial-modem-dialling.xrgb": "b4c16b8ac4e0104035b93387f1cd880bf4431a263bd6e156ae84e016b7615466",  # fx-bc-net7: TAPI Initializing, reviewed; fx-area-accessories: the Edit menu joined the bar, re-reviewed
+    "serial-modem-phone.xrgb": "3906cf2496d20658b908c46dfc439a9aa4b6ccd88229a789bc933f959c98d49f",  # fx-bc-net7: canonical numbers, reviewed; fx-area-accessories: the Edit menu joined the bar, re-reviewed
     "hearts-pass.xrgb": "PIN-FROM-FIRST-RUN",
     "hearts-marked.xrgb": "PIN-FROM-FIRST-RUN",
     "hearts-playing.xrgb": "PIN-FROM-FIRST-RUN",

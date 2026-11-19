@@ -886,6 +886,26 @@ int main(void)
         CHECK(!acceleration->flip(acceleration->ctx,page,false) && se->scanout_row==page);
         CHECK((m.reg[0x81c4/4]&0x7ffffff8u)==page*pitch || (m.reg[0x81c0/4]&0x7ffffff8u)==page*pitch);
         se->rows=rows; se->offscreen_first=first; se->offscreen_ok=ok;
+        /* fx-deskaccel round 6: accel_ops.crtc_lines decodes the vertical
+         * timing as vgaHWInit (CR06/CR07/CR10/CR12) and SavageModeInit (CR5E
+         * bit 10s) program it: VESA DMT 1024x768 at 60 Hz, then a CRTC whose
+         * counts need bit 10. */
+        CHECK(acceleration->crtc_lines!=NULL);
+        {
+            uint8_t saved[256]; memcpy(saved,m.cr,sizeof(saved));
+            static const uint32_t timing[2][3]={{806,771,768},{1250,1201,1200}};
+            for (unsigned i=0;i<2;i++) {
+                uint32_t vt=timing[i][0]-2u, vrs=timing[i][1], vde=timing[i][2]-1u, total=0, sync=0, shown=0;
+                m.cr[0x06]=(uint8_t)vt; m.cr[0x10]=(uint8_t)vrs; m.cr[0x12]=(uint8_t)vde;
+                m.cr[0x07]=(uint8_t)((vt&0x100u)>>8|(vde&0x100u)>>7|(vrs&0x100u)>>6|(vrs&0x100u)>>5|0x10u|
+                                     (vt&0x200u)>>4|(vde&0x200u)>>3|(vrs&0x200u)>>2);
+                m.cr[0x5e]=(uint8_t)((vt&0x400u)>>10|(vde&0x400u)>>9|(vrs&0x400u)>>8|(vrs&0x400u)>>6|0x40u);
+                CHECK(!acceleration->crtc_lines(acceleration->ctx,&total,&sync,&shown));
+                CHECK(total==timing[i][0] && sync==timing[i][1] && shown==timing[i][2]);
+            }
+            memcpy(m.cr,saved,sizeof(saved));
+            printf("fx-deskaccel Savage CRTC lines: total/sync start/display from CR06/CR07/CR10/CR12/CR5E PASS\n");
+        }
         CHECK(!acceleration->stop(acceleration->ctx) && !se->scanout_row);
         CHECK(!(m.reg[0x81c4/4]&0x7ffffff8u) || !(m.reg[0x81c0/4]&0x7ffffff8u));
         finish();

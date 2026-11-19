@@ -18,7 +18,7 @@ CHECKS = (
     'display.2d_engine', 'display.fs_640x480x8', 'display.fs_320x200x8',
     'display.vbe_state', 'dos.window', 'dos.fullscreen_13h', 'dos.fullscreen_101h',
     'display.win32_mode', 'display.accel_after', 'display.pointer',
-    'desktop.frame_time', 'dos.return', 'security.registry_backup',
+    'desktop.frame_time', 'dos.return', 'dos.mode', 'security.registry_backup',
     'security.lock_latency', 'optical.drive', 'optical.disc', 'audio.device',
     'audio.silent_stream', 'audio.midi', 'network.nic', 'network.dhcp',
     'usb.controllers', 'usb.devices', 'storage.ata', 'storage.large_read',

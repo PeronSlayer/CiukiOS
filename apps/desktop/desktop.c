@@ -41,6 +41,7 @@
 #ifdef __i386__
 #include "../sysrecovery/recovery.h"   /* sec-user-06: rc_backup for the self-test */
 #include "selftest_frames.h"            /* fx-selftest2: the display figures of the self-test */
+#include "areatest_desk.h"               /* fx-area-selftest */
 #endif
 #include "l10n.h"                       /* fx-l10n: the session UI language for children */
 #include "welcome_policy.h"               /* fx-bc-ux1: launch arguments of Welcome's buttons */
@@ -794,6 +795,7 @@ static void launch_bind(struct desktop *d, int index, const struct desk_program 
     c->program=kind;
     c->taskman=!strcmp(program->name,"tasks");
     c->sysapp=!strcmp(program->name,"sysinfo") || !strcmp(program->name,"sysmon") || !strcmp(program->name,"schedtask") || !strcmp(program->name,"resmeter");
+    c->selftest=desk_areatest_claim && desk_areatest_claim(program->name);   /* fx-area-selftest */
     c->gfxdemo=!strcmp(program->name,"gfxdemo");
     c->dosbox=!strcmp(program->name,"dosbox");
     c->mixer=!strcmp(program->name,"mixer") || !strcmp(program->name,"music") || !strcmp(program->name,"terminal");
@@ -2590,7 +2592,8 @@ static void selftest_registry_backup(struct desktop *d)
 static int selftest_frames_running(void)
 {
 #ifdef __i386__
-    return selftest_view.boot && desk_selftest_kind();
+    /* fx-area-selftest: a script the trial self-test driver started runs too. */
+    return (selftest_view.boot || (desk_areatest_frames_pending && desk_areatest_frames_pending())) && desk_selftest_kind();
 #else
     return 0;
 #endif
@@ -2601,7 +2604,8 @@ static void selftest_frames_turn(struct desktop *d)
     if (!selftest_frames_running()) return;
     char line[240];
     int n=desk_selftest_turn(d,monotonic(),line,sizeof(line));
-    if (n>0) (void)ciuki_raw_debug_write((uint32_t)(uintptr_t)line,(uint32_t)n,0,0,0,0);
+    if (n>0 && desk_areatest_frames_pending && desk_areatest_frames_pending()) desk_areatest_frames_answer(d,line,(size_t)n);
+    else if (n>0) (void)ciuki_raw_debug_write((uint32_t)(uintptr_t)line,(uint32_t)n,0,0,0,0);
 #else
     (void)d;
 #endif
@@ -2781,12 +2785,28 @@ static void logon_end(struct desktop *d, unsigned notice);
  * worker (desk_worker_spill) instead of failing the restart with EAGAIN. */
 static struct cp_job dosmode_boot_job;
 static char dosmode_boot_command[97],dosmode_boot_key[97],dosmode_boot_directory[97];
-static int dosmode_boot_result, dosmode_boot_errno;
+static int dosmode_boot_result, dosmode_boot_errno, dosmode_boot_guest, dosmode_boot_exported;
+static unsigned dosmode_boot_game;
+/* fx-gap61 DOS-9: the user's CiukiDOS drive goes with the session: a
+ * program kept on it needs it; Restart in CiukiDOS mode and a program on
+ * this computer's C: get it when it can be written (free space). */
 static void dosmode_boot_work(void *arg)
 {
     (void)arg;
-    dosmode_boot_result=dosbox_real_prepare_startup(dosmode_boot_command,dosmode_boot_key,dosmode_boot_directory);
+    struct dosbox_real_drive drive;
+    dosmode_boot_exported=!dosbox_real_drive_export(dosmode_boot_game,&drive);
+    if(!dosmode_boot_exported){
+        int e=errno;
+        fprintf(stderr,"[desktop] ciukidos drive export game=%u error=%d guest=%d\n",dosmode_boot_game,e,dosmode_boot_guest);
+        memset(&drive,0,sizeof(drive));errno=e;
+    }else fprintf(stderr,"[desktop] ciukidos drive exported game=%u lba=%u\n",dosmode_boot_game,(unsigned)drive.lba);
+    int export_errno=errno;
+    dosmode_boot_result=dosbox_real_prepare_request(dosmode_boot_command,dosmode_boot_key,dosmode_boot_directory,
+                                                    dosmode_boot_guest,&drive);
     dosmode_boot_errno=errno;
+    /* A program on the CiukiDOS drive cannot start without it: name why. */
+    if(dosmode_boot_result && dosmode_boot_guest && !dosmode_boot_exported && dosmode_boot_errno==ENXIO)dosmode_boot_errno=export_errno;
+    if(dosmode_boot_result && dosmode_boot_exported){(void)dosbox_real_drive_discard(dosmode_boot_game);dosmode_boot_exported=0;}
 }
 static int dosmode_boot_prepare(struct desktop *d)
 {
@@ -2795,6 +2815,8 @@ static int dosmode_boot_prepare(struct desktop *d)
         snprintf(dosmode_boot_command,sizeof(dosmode_boot_command),"%s",d->dosmode.command);
         snprintf(dosmode_boot_key,sizeof(dosmode_boot_key),"%s",d->dosmode.profile_key);
         snprintf(dosmode_boot_directory,sizeof(dosmode_boot_directory),"%s",d->dosmode.directory);
+        dosmode_boot_guest=d->dosmode.guest;
+        dosmode_boot_game=d->dosmode.guest ? dosbox_game(d->dosmode.command) : 0;
         int e=cp_job_start(&dosmode_boot_job,dosmode_boot_work,NULL,d->wake,d->wake_ctx);
         if(e){errno=-e;return -1;}
     }
@@ -2808,6 +2830,7 @@ static int dosmode_boot_cancel(struct desktop *d)
     if(dosmode_boot_job.started)return -EBUSY;
     if(!d->dosmode.prepared)return 0;
     if(dosbox_real_selection(0))return -errno;
+    if(dosmode_boot_exported){(void)dosbox_real_drive_discard(dosmode_boot_game);dosmode_boot_exported=0;}
     d->dosmode.prepared=0;return 0;
 }
 static int power_request(struct desktop *d, int action)
@@ -4696,6 +4719,7 @@ int main(int argc, char **argv)
         if (!gate && d->shell && d->presents && !startup_sound) { startup_sound=1; desk_sound(d,SOUND_STARTUP); desk_sound(d,SOUND_LOGON); }
         if (!gate && d->shell && d->presents && !accel_noticed && (accel_noticed=accel_notice(d))) d->accel_lost=0;
         if (!gate && d->shell && d->presents) selftest_poll(d);
+        if (!gate && d->shell && desk_areatest_poll) desk_areatest_poll(d);   /* fx-area-selftest (trial machines only) */
         if (d->accel_lost && accel_noticed) {
             /* f2-92: the engine was quarantined after the notice: say so. */
             d->accel_lost=0; accel_noticed=0;

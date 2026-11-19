@@ -25,6 +25,12 @@ extern int dosvm_private_entry(const struct dos_identity *,struct ciuki_dosvm_pr
 /* fx-bc-dos2: PRIVATE_FILE reads one file of the caller's private C: (dosvm_titles.c). */
 extern int dosvm_private_file(const struct dos_identity *,const char *path,uint32_t user_buffer,uint32_t cap,
                               uint32_t *bytes,uint32_t *journal) __attribute__((weak));
+/* fx-gap61 DOS-9 (dosvm_saves.c): the private DOS drive in CiukiDOS mode.
+ * Every own-store reader first brings back a pending CiukiDOS mode image. */
+extern int dosvm_drive_image(unsigned,struct ciuki_dosvm_drive_image *,const struct dos_identity *) __attribute__((weak));
+extern int dosvm_drive_absorb_pending(const struct dos_identity *,unsigned game,bool reserve) __attribute__((weak));
+static void drive_pending(const struct dos_identity *owner,unsigned game)
+{ if (dosvm_drive_absorb_pending) (void)dosvm_drive_absorb_pending(owner,game,true); }
 extern uint32_t joystick_session(void) __attribute__((weak));
 extern int joystick_route_validate(const struct joystick_route *) __attribute__((weak));
 extern bool joystick_settings_game(unsigned, struct joystick_route *) __attribute__((weak));
@@ -463,6 +469,30 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         if (dosvm_image_query) dosvm_image_query(&c.state,&c.changed,&c.reason);
         return copy_to_user(tf->ecx,&c,sizeof(c));
     }
+    /* fx-gap61 DOS-9: the caller's own DOS drive for CiukiDOS mode
+     * (dosvm_saves.c), own-session like the title data. The record carries
+     * the physical sectors back to the desktop's boot staging. */
+    if (op==CIUKI_DOSVM_DRIVE_EXPORT || op==CIUKI_DOSVM_DRIVE_ABSORB) {
+        if (!dos_process_interactive(p)) return -EPERM;
+        if (tf->edx!=sizeof(struct ciuki_dosvm_command)) return -EINVAL;
+        struct ciuki_dosvm_command c,valid={0};
+        int e=copy_from_user(&c,tf->ecx,sizeof(c)); if (e) return e;
+        if (c.version!=CIUKI_DOSVM_VERSION) return -EOPNOTSUPP;
+        valid.version=CIUKI_DOSVM_VERSION; valid.size=sizeof(valid);
+        valid.text.buffer=c.text.buffer; valid.text.capacity=sizeof(struct ciuki_dosvm_drive_image);
+        if (!c.text.buffer || memcmp(&c,&valid,sizeof(c))) return -EINVAL;
+        if (!dosvm_drive_image) return -ENOSYS;
+        struct ua_pin pin; e=ua_pin(p->memory,&pin,c.text.buffer,c.text.capacity,true); if (e) return e;
+        struct ciuki_dosvm_drive_image r;
+        e=copy_from_user(&r,c.text.buffer,sizeof(r));
+        struct dos_identity owner;
+        if (!e) {
+            e=dos_identity_capture(&owner,p);
+            if (!e) { e=dosvm_drive_image(op,&r,&owner); dos_identity_release(&owner); }
+        }
+        if (!e) e=copy_to_user(c.text.buffer,&r,sizeof(r));
+        ua_unpin(p->memory,&pin); return e;
+    }
     if (op==CIUKI_DOSVM_SAVE_VERSIONS || op==CIUKI_DOSVM_SAVE_RESTORE) {
         extern int dosvm_save_versions(unsigned,struct ciuki_dosvm_save_version *,const struct dos_identity *) __attribute__((weak));
         if (!dos_process_interactive(p)) return -EPERM;
@@ -480,7 +510,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         struct dos_identity owner;
         if (!e) {
             e=dos_identity_capture(&owner,p);
-            if (!e) { e=dosvm_save_versions(op,&v,&owner); dos_identity_release(&owner); }
+            if (!e) { if (v.game<=CIUKI_DOSVM_GAME_COUNT) drive_pending(&owner,v.game); e=dosvm_save_versions(op,&v,&owner); dos_identity_release(&owner); }
         }
         if (!e) e=copy_to_user(c.text.buffer,&v,sizeof(v));
         ua_unpin(p->memory,&pin); return e;
@@ -499,7 +529,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         struct ua_pin pin; e=ua_pin(p->memory,&pin,tf->ecx,sizeof(c),true); if (e) return e;
         struct dos_identity owner;
         e=dos_identity_capture(&owner,p);
-        if (!e) { e=dosvm_game_data(c.launch.game,op,&c,&owner); dos_identity_release(&owner); }
+        if (!e) { drive_pending(&owner,c.launch.game); e=dosvm_game_data(c.launch.game,op,&c,&owner); dos_identity_release(&owner); }
         if (!e) e=copy_to_user(tf->ecx,&c,sizeof(c));
         ua_unpin(p->memory,&pin); return e;
     }
@@ -524,6 +554,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         struct dos_identity owner;
         e=dos_identity_capture(&owner,p);
         if (!e) {
+            drive_pending(&owner,0);
             if (op==CIUKI_DOSVM_TITLE_LIST) {
                 if(paged)e=dosvm_titles_page ? dosvm_titles_page(&owner,c.text.buffer,c.text.capacity,&c.changed,&c.reason,&c.state,c.name,&c.focused) : -EOPNOTSUPP;
                 else e=dosvm_titles_list(&owner,c.text.buffer,c.text.capacity,&c.changed,&c.reason,&c.state);
@@ -554,7 +585,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         struct ua_pin pin; e=ua_pin(p->memory,&pin,tf->ecx,sizeof(c),true); if (e) return e;
         struct dos_identity owner;
         e=dos_identity_capture(&owner,p);
-        if (!e) { e=dosvm_private_file(&owner,path,c.text.buffer,c.text.capacity,&c.changed,&c.state); dos_identity_release(&owner); }
+        if (!e) { drive_pending(&owner,0); e=dosvm_private_file(&owner,path,c.text.buffer,c.text.capacity,&c.changed,&c.state); dos_identity_release(&owner); }
         if (!e) e=copy_to_user(tf->ecx,&c,sizeof(c));
         ua_unpin(p->memory,&pin); return e;
     }
@@ -575,7 +606,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         if (memcmp(&r,&check,sizeof(r)) || r.path[sizeof(r.path)-1]) return -EINVAL;
         struct dos_identity owner;
         e=dos_identity_capture(&owner,p);
-        if (!e) { e=dosvm_private_entry(&owner,&r); dos_identity_release(&owner); }
+        if (!e) { if (!r.cursor || r.cursor==CIUKI_DOSVM_PRIVATE_STAT) drive_pending(&owner,0); e=dosvm_private_entry(&owner,&r); dos_identity_release(&owner); }
         if (!e) e=copy_to_user(c.text.buffer,&r,sizeof(r));
         return e;
     }

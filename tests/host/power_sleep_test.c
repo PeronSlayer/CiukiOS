@@ -55,6 +55,12 @@ void power_shutdown_stage(const char *name)
 { size_t n=strlen(stages); snprintf(stages+n,sizeof(stages)-n,"%s%s",n ? "," : "",name); }
 void power_shutdown_display(void) __attribute__((weak));
 void power_shutdown_display(void) { display_stops++; power_shutdown_stage("display"); }
+/* standby: the per-owner restore record. */
+static int record_ata=99, record_usb=99, record_audio=99, record_net=99, record_result=99;
+static unsigned resume_records;
+void power_resume_record(int ata, int usb, int audio, int net, int result) __attribute__((weak));
+void power_resume_record(int ata, int usb, int audio, int net, int result)
+{ resume_records++; record_ata=ata; record_usb=usb; record_audio=audio; record_net=net; record_result=result; }
 #include "../../src/kernel/core/power_quiesce.c"
 int dosvm_fullscreen_prepare_power(void) {
     display_returns++;
@@ -104,7 +110,9 @@ int main(void)
     assert(power_devices_suspend()==-EBUSY);
     assert(!power_devices_resume() && !strcmp(order,"NAUDduan"));
     used=0; assert(!power_devices_suspend()); resume_fail=3;
+    unsigned records=resume_records;
     assert(power_devices_resume()==-EIO && !strcmp(order,"NAUDduan"));
+    assert(resume_records==records+1 && !record_ata && record_usb==-EIO && !record_audio && !record_net && record_result==-EIO);
     assert(!power_devices_resume_ready() && power_devices_suspend()==-ENOTSUP);
     puts("PASS G11B device transaction: all owners required, reverse rollback at every boundary, no double suspend, failed resume disables sleep");
     /* fx-hlautorun: the terminal barrier names its refusing step; the ATA

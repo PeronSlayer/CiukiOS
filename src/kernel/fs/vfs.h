@@ -616,6 +616,13 @@ int vfs_pagefile_trim(struct vfs_table *, int, uint32_t size);
 int vfs_pagefile_map(struct vfs_table *, int, struct vfs_pagefile_cursor *, uint32_t index,
                      uint32_t count, struct vfs_pagefile_run *, unsigned max, unsigned *used,
                      uint32_t *mapped, uint32_t *cluster_bytes);
+/* fx-gap61 DOS-9: the same runs in whole-disk (BIOS) sectors, for a read
+ * handle that denies writes (VFS_DENY_WRITE or VFS_DENY_ALL). */
+int vfs_physical_map(struct vfs_table *, int, struct vfs_pagefile_cursor *, uint32_t index,
+                     uint32_t count, struct vfs_pagefile_run *, unsigned max, unsigned *used,
+                     uint32_t *mapped, uint32_t *cluster_bytes);
+/* One whole-disk sector of that volume, from its device (self-test proof). */
+int vfs_physical_read(struct vfs_table *, int, uint64_t lba, void *sector);
 int vfs_stat(struct vfs_table *, const char *, struct fat_entry *);
 int vfs_attrib(struct vfs_table *, const char *, uint8_t attr);
 int vfs_times(struct vfs_table *, const char *, const struct fat_times *);

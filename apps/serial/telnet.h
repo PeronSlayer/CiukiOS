@@ -60,7 +60,8 @@ unsigned telnet_port_number(const char *text);                /* "telnet", "dayt
 struct telnet_app {
     uint64_t text_blink_phase;
     struct du_ui *ui; struct telnet_session s;
-    struct du_menu menus[4]; struct du_menu_item connect_items[8], edit_items[2], terminal_items[3], help_items[1];
+    struct du_menu menus[4]; struct du_menu_item connect_items[8], edit_items[3], terminal_items[3], help_items[1];
+    struct screen_selection sel;   /* fx-area-accessories: mouse selection (Edit > Copy, Select All) */
     char recent_labels[TELNET_RECENT][180];
     char prefs_path[512]; const char *documents;
     void (*quit)(void *host); void *host;
@@ -69,7 +70,7 @@ struct telnet_app {
 };
 enum { TV_CANVAS = 1, TV_STATUS, TV_TIMER = 1,
        TV_CONNECT = 10, TV_DISCONNECT, TV_EXIT, TV_RECENT0, TV_RECENT1, TV_RECENT2, TV_RECENT3,
-       TV_COPY = 20, TV_PASTE, TV_LOG_START, TV_LOG_STOP, TV_PREFERENCES, TV_ABOUT,
+       TV_COPY = 20, TV_PASTE, TV_LOG_START, TV_LOG_STOP, TV_PREFERENCES, TV_ABOUT, TV_SELECT_ALL,
        TV_D_CONNECT = 40, TV_D_PREFS, TV_D_LOG, TV_D_INFO };
 void telnet_attach(struct telnet_app *, struct du_ui *);
 void telnet_event(struct du_ui *, const struct du_event *, void *);

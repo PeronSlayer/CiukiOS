@@ -891,10 +891,11 @@ void fbdev_scanout_home(void)
     scanout_home_locked();
     presenter_unlock();
 }
+static int refresh_query(uint32_t which);   /* fx-deskaccel round 6: CIUKI_ACCEL_REFRESH */
 int fbdev_accel_request(const struct ciuki_accel_request *q)
 {
     if (!q || q->size != sizeof(*q) || (q->operation > CIUKI_ACCEL_OFFSCREEN && q->operation!=CIUKI_ACCEL_CACHE_EPOCH &&
-        q->operation!=CIUKI_ACCEL_VBLANK && q->operation!=CIUKI_ACCEL_FLIP) ||
+        q->operation!=CIUKI_ACCEL_VBLANK && q->operation!=CIUKI_ACCEL_FLIP && q->operation!=CIUKI_ACCEL_REFRESH) ||
         q->operation == CIUKI_ACCEL_WRITE) return -EINVAL;
     if (changing) return -EBUSY;
     kmutex_lock(&presenter);
@@ -903,6 +904,7 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
     if ((accel_inflight || accel_initializing) && q->operation != CIUKI_ACCEL_QUERY) { err = -EBUSY; goto done; }
     if (q->generation != device.generation) { err = -EAGAIN; goto done; }
     if (q->operation==CIUKI_ACCEL_CACHE_EPOCH) { err=(int)video_cache_epoch; goto done; }
+    if (q->operation==CIUKI_ACCEL_REFRESH) { err=refresh_query(q->colour); goto done; }
     if (q->operation==CIUKI_ACCEL_VBLANK) {
         /* fx-deskaccel: the DDX's own retrace wait, under the presenter lock
          * so no engine request or CPU present interleaves. */
@@ -2233,6 +2235,44 @@ static uint32_t flip_retrace_period_us(const struct accel_ops *ops)
     if (e || second<=first) return 0;
     uint64_t us=(second-first)*1000u/g_tsc_per_ms;
     return us>=FLIP_PERIOD_MIN_US && us<=FLIP_PERIOD_MAX_US ? (uint32_t)us : 0;
+}
+/* fx-deskaccel round 6: CIUKI_ACCEL_REFRESH (abi.h). Presenter held. The
+ * timing of the current generation is learned once, at its first query:
+ * the CRTC rate set with the mode (display.c), or else two retrace starts
+ * of the running CRTC timed with the engine's own wait (at most two
+ * refreshes); the line counts from the driver's CRTC registers when it
+ * reads them and they describe this mode (display lines = height, sync
+ * start inside the blank). */
+static struct {
+    uint32_t generation, period_us, total, sync_start;
+    bool known;
+} refresh;
+static int refresh_query(uint32_t which)
+{
+    if (which!=CIUKI_REFRESH_PERIOD && which!=CIUKI_REFRESH_LINES) return -EINVAL;
+    if (!refresh.known || refresh.generation!=device.generation) {
+        const struct accel_ops *ops=acceleration && (acceleration->capabilities(acceleration->ctx)&1u) ? acceleration : 0;
+        uint32_t millihz=display_refresh_millihz ? display_refresh_millihz() : 0, us=0, total=0, sync=0, shown=0;
+        const char *source="none";
+        if (millihz>=1000000000u/FLIP_PERIOD_MAX_US && millihz<=1000000000u/FLIP_PERIOD_MIN_US) {
+            us=(uint32_t)((1000000000ull+millihz-1)/millihz); source="crtc";
+        } else if (ops) {
+            /* As CIUKI_ACCEL_VBLANK: no engine request or CPU present interleaves. */
+            struct fb_rect busy = {0,0,(int32_t)device.width,(int32_t)device.height};
+            if (!present_begin(&device,&busy)) return -EBUSY;
+            if ((us=flip_retrace_period_us(ops))) source="retrace";
+            (void)present_end(&device,&busy,false);
+        }
+        if (ops && ops->crtc_lines && ops->crtc_lines(ops->ctx,&total,&sync,&shown)) total=sync=shown=0;
+        bool lines=total && shown==device.height && sync>=shown && sync<total && total<65536u;
+        klog("[display] refresh period_us=%u source=%s vtotal=%u vsync=%u vdisplay=%u lines=%s generation=%u",
+             us,source,total,sync,shown,lines ? "used" : "ignored",device.generation);
+        refresh.generation=device.generation; refresh.period_us=us; refresh.known=true;
+        refresh.total=lines ? total : 0; refresh.sync_start=lines ? sync : 0;
+    }
+    if (!refresh.period_us) return -EOPNOTSUPP;
+    if (which==CIUKI_REFRESH_PERIOD) return (int)refresh.period_us;
+    return (int)(refresh.total<<16|refresh.sync_start);
 }
 /* Presenter held, a new flip: its refresh period and source. */
 static void flip_timing_init(bool engine)

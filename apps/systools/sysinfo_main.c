@@ -3,6 +3,7 @@
 #include "sysinfo_view.h"
 #include "sysreq.h"
 #include "../accessories/acc.h"
+#include "../libprint/dialog.h"
 #include <ciuki/devices.h>
 #include <ciuki/proc.h>
 #include <errno.h>
@@ -16,6 +17,7 @@ struct app {
     struct ciuki_devices_info *devices; struct si_tree *tree;
     uint32_t serial, query_serial;
     unsigned windows, windows_known;        /* desktop windows from the last DESK_WINDOWS_QUERY */
+    struct cp_ui printing;                  /* fx-area-accessories: File > Print */
 };
 /* RAM from the hardware inventory (usable bytes of the boot memory map), free pages and process
  * count from call 70, User resources from the desktop's window count (cap SYSREQ_CLIENTS). */
@@ -58,6 +60,12 @@ static int write_file(void *ctx, const char *path, const char *text, size_t leng
     if (fclose(f) && !e) e = errno ? -errno : -EIO;
     return e;
 }
+static int print_text(void *ctx, const char *title, const char *text, size_t length)
+{ struct app *a = ctx; cp_ui_text(&a->printing, &a->ui, title, text, length); return 0; }
+/* The print dialog is a toolkit dialog of this window: its events come first. */
+static void print_event(struct du_ui *u, const struct du_event *e, void *ctx)
+{ struct app *a = ctx; if (!cp_ui_event(&a->printing, u, e)) siv_event(u, e, &a->view); }
+static void idle(void *ctx) { struct app *a = ctx; cp_ui_poll(&a->printing, &a->ui); }
 static void quit(void *ctx) { du_window_close(&((struct app *)ctx)->window); }
 static void query(struct app *a)
 { int s = sysreq_windows(&a->window, &a->serial); a->query_serial = s > 0 ? (uint32_t)s : 0; }
@@ -85,12 +93,14 @@ int main(int argc, char **argv)
         free(a->devices); free(a->tree); free(a); return 1;
     }
     a->window.user = a; a->window.message = on_message;
-    struct sysinfo_host host = { a, collect, launch, write_file, quit };
+    struct sysinfo_host host = { a, collect, launch, write_file, quit, print_text };
     if (siv_init(&a->view, &a->ui, &host, a->devices, a->tree)) {
         du_window_destroy(&a->window); free(a->devices); free(a->tree); free(a); return 1;
     }
+    a->ui.event = print_event; a->ui.user = a;
     query(a);
-    int r = du_run(&a->window, NULL, NULL);
+    int r = du_run(&a->window, idle, a);
+    cp_ui_destroy(&a->printing);
     du_window_destroy(&a->window);
     free(a->devices); free(a->tree); free(a);
     return r < 0 ? 1 : 0;

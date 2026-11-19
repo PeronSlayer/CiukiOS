@@ -529,12 +529,21 @@ int usb_ehci_suspend(struct usb_host *h)
     wr(h, 0, h->sleep_regs[0] & ~(ASE | PSE | 1u));
     return wait(h, 4, ASS | PSS | 0x1000, 0x1000);
 }
+/* standby: Linux v6.12 drivers/usb/host/ehci-hcd.c ehci_resume: a CONFIGFLAG
+ * that is no longer set means the controller lost power ("lost power,
+ * restarting"): usb_root_hub_lost_power and a full restart. */
 int usb_ehci_resume(struct usb_host *h)
 {
+    unsigned configured = rd(h, 0x40);
+    const char *lost = configured == UINT32_MAX ? "removed" : !(configured & 1) ? "configure_flag" : NULL;
+    klog("[usb] ehci resume controller=%s configflag=%08x state=%s", h->owner, configured, lost ? lost : "kept");
+    if (lost) { h->resume_reason = lost; return 1; }
     wr(h, 8, 0); wr(h, 0x14, h->sleep_regs[2]); wr(h, 0x18, h->sleep_regs[3]);
     wr(h, 0x40, h->sleep_regs[4]); wr(h, 0x0c, h->sleep_regs[5]);
+    int e = usb_resume_bus_master(h);
+    if (e) return e;
     wr(h, 0, h->sleep_regs[0]);
-    int e = wait(h, 4, ASS | PSS | 0x1000, h->sleep_regs[0] & 1 ?
+    e = wait(h, 4, ASS | PSS | 0x1000, h->sleep_regs[0] & 1 ?
         ((h->sleep_regs[0] & ASE ? ASS : 0) | (h->sleep_regs[0] & PSE ? PSS : 0)) : 0x1000);
     if (e) return e;
     for (unsigned p = 0; p < h->ports; p++)

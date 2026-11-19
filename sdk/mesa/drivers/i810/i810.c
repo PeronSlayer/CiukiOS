@@ -230,4 +230,16 @@ static int share(void *a,void *b) {
     return 1;
 }
 extern int cm_i810_wire_control(void *,cm_exchange,unsigned,void *,size_t);
-const struct cm_driver cm_i810_driver={4,create,destroy,make_current,swap,finish,cost,cm_i810_wire_control,share,65536};
+/* q3vid: reopened on the program's next lease (sdk/mesa/device.c
+ * cm_device_follow). Textures reach the device through display.upload
+ * (cm_i810_texture) and were written again from the RAM image; the SAREA
+ * dispatch ages are copied from each kernel answer, so they follow the new
+ * device. The next submission's contended lock re-emits the state. */
+static void rebound(void *device) {
+    for(unsigned i=0;i<16;i++) {
+        struct loader *c=slots[i];
+        if(!c || c->display.opaque!=device || c->display.read_only) continue;
+        c->cost.error=0; c->area->common.lock.lock=0;
+    }
+}
+const struct cm_driver cm_i810_driver={4,create,destroy,make_current,swap,finish,cost,cm_i810_wire_control,share,65536,rebound};

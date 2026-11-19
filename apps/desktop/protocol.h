@@ -429,8 +429,12 @@ enum desk_opcode {
      * profile identity is independent of the actual executable's FAT alias.
      * It may then append u32 explicit physical working-directory length +
      * ASCII bytes (1..96). The command and directory are physical DOS paths,
-     * never DFV2 guest drive aliases. Earlier packet extents remain valid;
-     * older peers reject the longer extent instead of discarding Start in. */
+     * never DFV2 guest drive aliases, unless flags has DESK_DOS_MODE_GUEST
+     * (fx-gap61 DOS-9): then they are the DOS window's own paths (C: the
+     * user's CiukiDOS drive, D: this computer's C:), a program kept on the
+     * CiukiDOS drive, which CiukiDOS mode serves as its own drive letter.
+     * Earlier packet extents remain valid; older peers reject the longer
+     * extent (and the new flag) instead of discarding them. */
     DESK_DOS_MODE = 100,
     /* Native v2, own window only, 8 bytes/no fds: DESK_NATIVE_* flags. */
     DESK_SET_WINDOW_FLAGS = 101,
@@ -554,8 +558,45 @@ enum desk_opcode {
      * shows: rows the desktop proves equal to the surface are a screen-to-
      * screen copy, others are composed, so a stale or wrong hint costs time,
      * never pixels. Exposed parts outside the rectangle come with DAMAGE. */
-    DESK_SCROLL = 118
+    DESK_SCROLL = 118,
+    /* fx-area-selftest AREATEST (v2 client to desktop, 24 bytes, no fds):
+     * only the /Programs/areatest the desktop started for a trial request
+     * (areatest_desk.c, docs/design/area-selftest.md); others get
+     * AREATEST_RESULT -EPERM. u32 serial (nonzero), op (DESK_AT_*), a, b, c.
+     * AREATEST_RESULT (desktop to that client, 20 + n bytes, no fds): serial,
+     * op, signed result, byte count n (0..DESK_AT_PAYLOAD_MAX), n payload bytes
+     * (u32 words or text, per op). 119 is DESK_V3_ABOUT_CLOSED (shared space). */
+    DESK_AREATEST = 120, DESK_AREATEST_RESULT = 121
 };
+/* AREATEST operations (areatest_desk.c):
+ * STATS: payload the compositor's cumulative counters as u64 pairs (low,
+ *   high): frames, composite_ns, present_ns, accel_copies, lfb_bytes,
+ *   damage_px, copy_bytes; result 0.
+ * MENU: a = menu kind (0 the Start menu, else the SH_MENU_* kind a SUBMENU
+ *   entry names), b = entry index; result = entries in that menu; payload
+ *   "label\ticon\taction\targ\tflags\thash16\thash32" (hashes: FNV-1a of
+ *   the pixels the menu draws, 0 without an icon).
+ * FRAMES: starts the frame-test script (selftest_frames.h); result 0, then
+ *   one unsolicited AREATEST_RESULT (serial of the request, op FRAMES) with
+ *   the "desktop_frames ..." figure text.
+ * WINDOW: a = window id; payload u32 pid, first-frame ms after launch
+ *   (UINT32_MAX none), ms since the last frame, frames received, flags
+ *   (1 unresponsive, 2 minimized, 4 closing, 8 focused).
+ * KEY: a = CIUKI_CONSUMER_* volume/brightness action, pressed and released
+ *   through the desktop's own handler; payload u32 volume, muted,
+ *   brightness index before, the same after, mixer state; result 0 or -errno.
+ * STANDBY: the Shut Down dialog's Stand by (want_standby 1); -ENOTSUP when
+ *   the machine cannot stand by.
+ * INPUT: a = CIUKI_INPUT_KEY (keys only), b = key code (1..767, the
+ *   kernel's input codes), c = 1 press, 0 release, 2 repeat; the event goes
+ *   through desk_input as a keyboard's would (the kernel's trusted secure
+ *   attention is not reachable this way). */
+enum { DESK_AT_STATS = 1, DESK_AT_MENU, DESK_AT_FRAMES, DESK_AT_WINDOW, DESK_AT_KEY, DESK_AT_STANDBY, DESK_AT_INPUT, DESK_AT_LAST = DESK_AT_INPUT };
+#define DESK_AT_PAYLOAD_MAX DESK_ARG_MAX
+#define DESK_AT_WINDOW_UNRESPONSIVE 1u
+#define DESK_AT_WINDOW_MINIMIZED 2u
+#define DESK_AT_WINDOW_CLOSING 4u
+#define DESK_AT_WINDOW_FOCUSED 8u
 #define DESK_SCROLL_BYTES 24u
 #define DESK_SCROLL_MAX 32767
 #define DESK_DOS_RUN_STDIO 1u   /* three descriptors: the caller's redirected standard handles */
@@ -596,6 +637,7 @@ _Static_assert((DESK_OWNED_STYLES&(DESK_V3_POPUP_BITS|DESK_V3_DESKTOP|DESK_V3_TO
 #define DESK_DOS_EXCLUSIVE 2u
 #define DESK_DOS_FLAGS 3u
 #define DESK_DOS_MODE_WARN 1u
+#define DESK_DOS_MODE_GUEST 2u /* fx-gap61 DOS-9: DOS-window paths */
 enum desk_clip_op { DESK_CLIP_QUERY = 1, DESK_CLIP_EMPTY, DESK_CLIP_PUT, DESK_CLIP_CLOSE,
                     DESK_CLIP_GET, DESK_CLIP_WATCH, DESK_CLIP_REGISTER, DESK_CLIP_NAME, DESK_CLIP_OPEN, DESK_CLIP_RELEASE, DESK_CLIP_DISPLAY, DESK_CLIP_DISPLAY_REPLY };
 enum desk_clip_kind { DESK_CLIP_REPLY = 1, DESK_CLIP_RENDER, DESK_CLIP_CHANGED, DESK_CLIP_DESTROY, DESK_CLIP_DISPLAY_EVENT };

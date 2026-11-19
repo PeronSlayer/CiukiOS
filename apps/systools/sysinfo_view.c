@@ -176,6 +176,23 @@ void siv_launch_result(struct sysinfo_app *a, uint32_t serial, int result)
     }
 }
 
+/* File > Print: the same text as Save As Text File, through the host's print dialog. */
+static void print_report(struct sysinfo_app *a)
+{
+    if (!a->host.print) return;
+    size_t cap = (size_t)a->tree->count * 200 + 64;
+    char *text = malloc(cap);
+    int e = text ? 0 : ENOMEM;
+    if (text) {
+        size_t n = si_export(a->tree, text, cap);
+        e = n ? a->host.print(a->host.ctx, _("System Information"), text, n) : -ENOSPC;
+        free(text);
+    }
+    if (e) {
+        char box[120]; snprintf(box, sizeof(box), _("The information could not be printed (error %d)."), e < 0 ? -e : e);
+        sysui_box(a->ui, SID_MESSAGE, _("Print"), box, DU_DLG_ICON_ERROR);
+    }
+}
 static void save_text(struct sysinfo_app *a, const char *path)
 {
     size_t cap = (size_t)a->tree->count * 200 + 64;
@@ -240,6 +257,7 @@ void siv_event(struct du_ui *u, const struct du_event *e, void *user)
         if (du_file_dialog(u, SID_SAVE, 1, _("Save As Text File"), a->folder, "sysinfo.txt", NULL, NULL))
             sysui_box(u, SID_MESSAGE, _("Save As Text File"), _("The file dialog could not be opened."), DU_DLG_ICON_ERROR);
         break;
+    case SIM_PRINT: print_report(a); break;
     case SIM_EXIT: if (a->host.quit) a->host.quit(a->host.ctx); break;
     case SIM_REFRESH: siv_refresh(a); break;
     case SIM_HWREPORT: case SIM_SYSMON: case SIM_RESMETER: case SIM_TASKS: case SIM_CONTROL: launch(a, e->id); break;
@@ -272,15 +290,16 @@ int siv_init(struct sysinfo_app *a, struct du_ui *u, const struct sysinfo_host *
     a->error_icon = du_icon_argb(du_icon_name("status:error"), 16);
     a->info_icon = du_icon_argb(du_icon_name("status:info"), 16);
     a->file_items[0] = (struct du_menu_item){ C_("menu:sysinfo file", "&Save As Text File..."), SIM_SAVE, 0, 0, 0 };
-    a->file_items[1] = (struct du_menu_item){ NULL, 0, 0, 0, DU_ITEM_SEPARATOR };
-    a->file_items[2] = (struct du_menu_item){ C_("menu:sysinfo file", "E&xit"), SIM_EXIT, 0, 0, 0 };
+    a->file_items[1] = (struct du_menu_item){ C_("menu:sysinfo file", "&Print..."), SIM_PRINT, CIUKI_KEY_P, DU_CTRL, host->print ? 0 : DU_ITEM_DISABLED };
+    a->file_items[2] = (struct du_menu_item){ NULL, 0, 0, 0, DU_ITEM_SEPARATOR };
+    a->file_items[3] = (struct du_menu_item){ C_("menu:sysinfo file", "E&xit"), SIM_EXIT, 0, 0, 0 };
     a->view_items[0] = (struct du_menu_item){ C_("menu:sysinfo view", "&Refresh"), SIM_REFRESH, DU_KEY_F5, 0, 0 };
     for (unsigned i = 0; i < 5; i++) {
         static char labels[5][32];
         snprintf(labels[i], sizeof(labels[i]), "&%s", _(tools[i].label));
         a->tools_items[i] = (struct du_menu_item){ labels[i], tools[i].id, 0, 0, 0 };
     }
-    a->menus[0] = (struct du_menu){ C_("menu:sysinfo", "&File"), a->file_items, 3 };
+    a->menus[0] = (struct du_menu){ C_("menu:sysinfo", "&File"), a->file_items, 4 };
     a->menus[1] = (struct du_menu){ C_("menu:sysinfo", "&View"), a->view_items, 1 };
     a->menus[2] = (struct du_menu){ C_("menu:sysinfo", "&Tools"), a->tools_items, 5 };
     u->menus = a->menus; u->menu_count = 3;

@@ -583,7 +583,8 @@ class AccessoriesTests(unittest.TestCase):
         # Catalogue order selects defaults: Viewer precedes its Paint alternative.
         self.assertEqual(sorted(names), ["briefcase", "calc", "charmap", "clipbrd", "clock", "dcc", "diskmgmt", "freecell", "gfxdemo", "hearts", "help", "hwreport", "logview", "mail", "mines", "mixer", "mplayer", "msconfig", "music", "netshare", "paint", "printers", "quickview", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "serial", "solitaire", "sysinfo", "sysmon", "telnet", "update", "viewer", "welcome", "wordpad"])
         build = load("acc_build", ROOT / "apps/desktop/build_desktop.py")
-        self.assertEqual(set(build.ACCESSORIES) | set(build.SYSTOOLS) | {"regedit", "gfxdemo", "hwreport", "printers", "netshare"}, set(names))
+        # areatest (fx-area-selftest) is built and installed but has no catalogue row: the desktop starts it for a trial request only.
+        self.assertEqual((set(build.ACCESSORIES) | set(build.SYSTOOLS) | {"regedit", "gfxdemo", "hwreport", "printers", "netshare"}) - {"areatest"}, set(names))
         self.assertIn("regedit", build.PROGRAMS)
         image = (ROOT / "scripts/build_image.py").read_text()
         for name in names:

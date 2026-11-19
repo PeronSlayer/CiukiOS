@@ -22,9 +22,12 @@ uint64_t gl_test_now_ms(void) { return mesa_clock_ms; }
 static unsigned mesa_open_records;
 static char mesa_open_last[128];
 static unsigned provider_records; /* fx-hlplay-gl round 2 */
+static void q3vid_record(const char *line); /* mesa_q3vid.inc */
+static void q3vid_after_open(void);
 static char provider_last[256];
 void test_gl_diagnostic(const char *line)
 {
+    q3vid_record(line);
     if (!strncmp(line,"[gl] provider=software reason=",30)) {
         assert(strlen(line)<sizeof(provider_last) && strstr(line," c=") && strstr(line," width=640 height=480"));
         strcpy(provider_last,line); provider_records++;
@@ -51,6 +54,7 @@ static struct {
     unsigned uploads,uploaded,reads,presents,opens,closes,events,waits;
     unsigned token,generation;
     int qualified,no_lease;
+    int layout_change; /* q3vid: the next DRM_OPEN answers another layout */
     unsigned open_busy,pauses; /* fx-q3native */
     unsigned open_format,open_levels; /* q3gl16: the DRM drawable opened */
     HDC dc;
@@ -104,6 +108,7 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
         .width=640,.height=480,.color_bits=c.color_bits,.depth_bits=c.depth_bits,.heap_first=c.heap_first,.heap_bytes=c.heap_bytes,
         .front=c.front,.back=c.back,.depth=c.depth,.color_pitch=c.color_pitch,.depth_pitch=c.depth_pitch,
         .texture=c.texture,.texture_bytes=c.texture_bytes,.aperture_pitch=8192};
+    if(model.layout_change) i->texture_bytes-=65536;
     model.opens++; *p=&model.gpu;return 0;
 }
 static int close_device(void *p) { struct mock *m=p;mesa_drm_destroy(m->drm);m->drm=0;model.closes++;return 0; }
@@ -127,8 +132,10 @@ int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a,void *data) {
     /* fx-q3native: img55 trial log, the game's DRM_OPEN during the lease's
      * 2D activation answered EBUSY (w32_render3d_call native prepare). */
     if(a->kind==CIUKI_DRM_OPEN && model.open_busy) { model.open_busy--; return -16; }
-    int lease=a->token==model.token && a->generation==model.generation;
-    return drm_dispatch(model.service,10,a,data,a->bytes,&fb,lease);
+    int lease=!model.no_lease && a->token==model.token && a->generation==model.generation;
+    int e=drm_dispatch(model.service,10,a,data,a->bytes,&fb,lease);
+    if(!e && a->kind==CIUKI_DRM_OPEN) q3vid_after_open();
+    return e;
 }
 static void triangle(void) {
     w32_glBegin(GL_TRIANGLES); w32_glColor4f(1,.5f,.25f,.5f);
@@ -419,6 +426,8 @@ static void q3_world(void) {
 #include "mesa_q3perf.inc"
 #include "mesa_hlgl.inc" /* fx-hlplay-gl */
 #include "mesa_q3gl16.inc" /* q3gl16 */
+#include "mesa_q3vid.inc" /* q3vid */
+static void q3vid_after_open(void) { if(q3vid_revoke_after_open) { q3vid_revoke_after_open=0; q3vid_revoke(); } }
 int main(int argc,char **argv) {
     (void)argv;
     setbuf(stdout,NULL);
@@ -546,6 +555,7 @@ int main(int argc,char **argv) {
     hl_gl(32);
     hl_gl(16); /* fx-hlplay-gl round 2: hl.exe's default 640x480x16 mode */
     q3_gl16(); /* q3gl16: the trial crash at the first wglMakeCurrent of a 16 bpp Quake III */
+    q3vid(); /* q3vid: vid_restart with the lease revoked and granted again */
     assert(DeleteDC(model.dc));test_reset();free(model.texture);free(model.service);
     puts("WGL -> shared Mesa -> copied DRM verifier: Q3 states, 10 GPU frames, zero software spans, initial texture upload only, shared contexts, single/front flush with no back copy, permanent fallback provider/state across leases and rebinds PASS");
 }

@@ -207,6 +207,9 @@ static int startup_bin_session_start(const struct fm_vfs *);
 #define fm_undo_session_start startup_undo_session_start
 #define rb_session_start startup_bin_session_start
 #endif
+/* desktop.c declares the device inventory only for i686 (<ciuki/devices.h>);
+ * fake.c supplies the replay's empty one. */
+int ciuki_devices(struct ciuki_devices_info *);
 #include "../../../apps/desktop/desktop.c"
 #ifndef DESK_FOOTPRINT_TEST
 #undef fm_undo_session_start
