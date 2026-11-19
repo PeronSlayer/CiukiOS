@@ -282,7 +282,7 @@ int term_network_command(struct terminal *t,int argc,char **argv)
 {
     if(!strcasecmp(argv[0],"FTP") || !strcasecmp(argv[0],"TELNET") || !strcasecmp(argv[0],"POP3") || !strcasecmp(argv[0],"SMTP") || !strcasecmp(argv[0],"NEWS"))
         return term_internet_command(t,argc,argv);
-    if(!strcasecmp(argv[0],"NET"))return argc>1 && !strcasecmp(argv[1],"TIME") ? net_time(t,argc,argv) : net_use(t,argc,argv);
+    if(!strcasecmp(argv[0],"NET"))return argc>1 && !strcasecmp(argv[1],"TIME") ? net_time(t,argc,argv) : argc>1 && !strcasecmp(argv[1],"LOGON") ? net_logon(t,argc,argv) : net_use(t,argc,argv);
     if(!strcasecmp(argv[0],"IPCONFIG"))return config(t,argc,argv,0);
     if(!strcasecmp(argv[0],"NETSTAT"))return netstat(t,argc,argv);
     if(!strcasecmp(argv[0],"NBTSTAT"))return nbtstat(t,argc,argv);

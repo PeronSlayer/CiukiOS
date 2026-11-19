@@ -534,11 +534,12 @@ class DeskuiTests(unittest.TestCase):
             lambda folder: folder, frames=True, cflags=("-pthread",))
         self.assertIn("PASS Files network objects", stdout)
         # fx-w98ui: dialup-connected, dialup-folder and find-computer re-pinned after review (list gutter).
+        # fx-gap61 NW-11: dialup-server-types re-pinned after review (Enable software compression, on by default).
         self.assertEqual(digests, {
             "dialup-connected.xrgb": "1985d0c1bc5edf6c8b9bf669ca9268055f299a3caab811c9b9f1bc61b570a892",
             "dialup-folder.xrgb": "4b4a11426281643dc001611a0086a0bfe75e80411655c221f86fab09c77ef3c1",
             "dialup-properties.xrgb": "cd560076e59c0f4701a0cd74e7d256054a6a806d45c38bc692e3d99961c512da",
-            "dialup-server-types.xrgb": "a5d79820a84182c8d36f42f40abfec2528cdd5cb54e9ca09550618a1b476e4f0",
+            "dialup-server-types.xrgb": "6ed08a395cb4a42a432eecc1973dfaf52309971978b58051dc6aefdf7d91df12",
             "dialup-tcpip.xrgb": "a8c335c2f62ccb688c47116438d6b7d3b44f8d8d4f479868445b58f2dfede4e0",
             "dialup-vpn.xrgb": "ed094932cd809c38e595e11949d5ad99412a150542d6de47530336a7f5c54a33",   # fx-net-scope: Microsoft VPN Adapter
             "find-computer.xrgb": "d161aa1edb57d6f21c48ac498f48c41105de8d1bdaac88f0d920e25cf3e6c781",

@@ -1,6 +1,7 @@
 # fx-gap61 G2 network: NW-1, NW-6, NW-9, NW-10, NW-11, NW-12, NW-13, SS-2
 
-Lane `g61network` of `docs/directives/fx-gap61.md`, method `docs/directives/fx-areas.md`.
+Lane `g61network` of `docs/directives/fx-gap61.md`, method `docs/directives/fx-areas.md`. Round 1 (sections below up to
+"Runtime checks") and round 2 (the last section).
 Recorded after `date -Is` returned `2026-11-19T13:51:20+01:00`; base `efe73e7d0`. Host evidence only;
 QEMU and hardware checks are listed at the end and in `build/codex/fx-gap61-network-report.md`.
 
@@ -157,3 +158,81 @@ check cp.passwords kind=program area=2 bound=20000 program=control arg=--panel=p
 
 The IPX routing and remote-administration paths need a peer: a two-guest QEMU segment with a RIP router
 (see the report) and a second machine connecting to `\\CIUKIOS\ADMIN$`.
+
+## Round 2 (2026-11-19, `date -Is` returned `2026-11-19T15:12:44+01:00`; base: round 1 merged)
+
+| Row | Before | After (round 2) | Status |
+| --- | --- | --- | --- |
+| NW-11 | no "Enable software compression" (MPPC) anywhere | MPPC (RFC 2118) alone or with MPPE in the lwIP PPP engine (patch 0014 + FreeBSD `mppcc.c`/`mppcd.c`), `CIUKI_DUN_COMPRESS`/`CIUKI_PPP_COMPRESS`, checkbox in Explorer Dial-Up > Server Types and in Control Panel Dial-Up (default on, as Windows 98), always offered by the Dial-Up Server, VPN adapter too | done (host); the qualification against original servers remains |
+| NW-6 | `#DOM` Browser/Logon service missing | `NET LOGON` validates against `<domain><1C>`; the logon-screen step is a decision for review (`docs/design/domain-logon-and-dfs.md`) | partial |
+| NW-12 | DFS missing, domain logon missing | DFS referral client (flags, full-path names, `-EXDEV`, TRANS2_GET_DFS_REFERRAL v1-v3) and `NET LOGON`; redirector follow-through and automatic logon validation are decisions A and B of the design note | partial |
+| NW-9 | untouched | untouched: see "Not done" | partial |
+| NW-1 | untouched | not changed: the NDIS contract forbids a generic admission (see "Not done") | partial |
+
+### Sources
+
+- RFC 2118 (MPPC: packet format, bits A/B/C/D, coherency count, synchronisation, literal and copy-tuple encoding with
+  the worked examples) and RFC 3078 sec. 3-4, 7-8 (MPPE option bits, stateless/stateful, MPPC before MPPE).
+- FreeBSD release/14.1.0 `sys/net/mppcc.c`, `mppcd.c`, `mppc.h`, `sys/netgraph/ng_mppc.c` (2-clause BSD; SHA-256 in
+  `docs/licenses/mppc-freebsd-14.1.0-NOTICES.txt`).
+- Windows 98 Resource Kit `wrkc19_2.htm`/`wrkc19_6.htm`/`wrkc19_11.htm`: "Software compression on the client is enabled
+  by default and is available for PPP connections"; Server Type: "Check that Enable software compression is
+  selected. Compression will occur only if the dial-up client and server have enabled it"; the Dial-Up Server
+  "supports software compression" (no option: always offered).
+- [MS-DFSC] and the Windows 98 `wrkc18_2.htm`/`wrkc16_4.htm` as listed in `docs/design/domain-logon-and-dfs.md`.
+
+### Decisions and implementation
+
+15. **MPPC in lwIP.** The upstream CCP carries MPPC only as an unsupported bit. Patch `0014-ppp-mppc.patch` adds
+    `ppp_set_mppc()`, `ccp_options.mppc`, the C bit in `MPPE_OPTS_TO_CI`, and rewrites `mppe_compress`/
+    `mppe_decompress` to the `ng_mppc` order (compress, then encrypt; decrypt, then decompress). MPPC alone is stateful
+    (H clear); with MPPE the existing stateless/stateful negotiation decides. Compression is optional: a Nak without C or
+    a Reject of an MPPC-only request just drops it; MPPE required stays fatal as before. Only the protocols a sender
+    passes through `ppp_netif_output` are compressed, in PFC form (RFC 2118 3.1). An expanded frame is sent as it came
+    and the history flushed; a frame the decompressor cannot decode, a coherency jump or a CCP Reset-Request makes the
+    receiver discard until the FLUSHED frame (RFC 2118 4.3).
+16. **`mppc.c` is the FreeBSD code with three safety changes**, listed at its top: unsigned multiply in `HASH()`
+    (signed overflow reported by UBSan), memcpy loads in the four-byte match loop, and a signed bit counter in the
+    decompressor (upstream wraps the unsigned counter on a truncated code and reads beyond the packet; the caller
+    keeps `MPPC_INPUT_PAD` zero bytes after the input). The 8192-byte histories are allocated from the lwIP heap
+    when CCP negotiates MPPC and freed on CCP down, PPP restart and PCB free.
+17. **Defaults.** New Explorer and Control Panel connections have software compression on (Windows 98); existing
+    saved entries keep what they stored (no compress bit). `fn_connection.ppp_flags` bit 16 is the private
+    `FN_PPP_COMPRESS`; the kernel carries `CIUKI_PPP_COMPRESS` (8) on `COM_PPP_START` and `CIUKI_DUN_COMPRESS` (512) on
+    syscall 90; the Dial-Up Server always sets it. The null-modem cable (DCC) refuses it.
+18. **Domain logon and DFS**: see `docs/design/domain-logon-and-dfs.md` (implemented parts, decisions A and B).
+
+### Host evidence (round 2)
+
+- `tests/host/lwip/mppc_test.c`: the RFC 2118 examples (literal, offset and length encodings, the "for whom the bell
+  tolls" string both ways), PFC expansion, the FreeBSD codec against the independent codec of `mppc_ref.h` in both
+  directions over 2,400+ packets with history, restarts (bit B), flushes and expansion, stateless mode, and 4,000
+  hostile inputs, under ASan/UBSan.
+- `dialup_test.c`: an independent RFC 1661/1334/2118 peer negotiates option 18 with only the C bit, decodes the
+  client's frames with the reference decoder and answers with reference-encoded frames; an incompressible datagram
+  expands (sent uncompressed, next frame carries A), a peer Reset-Request is answered and flushes, a skipped
+  coherency count makes the client send a Reset-Request and traffic resumes.
+- `pptp_test.c`: MPPE-128 + MPPC (H, S, L, C offered; stateless) both directions against the reference codec.
+- `dunserver_test.c`: two production stacks over the virtual line, `compress` (both sides on, 3,000 bytes of text each
+  way) and `compress-declined` (the server does not offer it; the call still works).
+- `apps/files` and `apps/control` toolkit tests with reviewed frames (`dialup-server-types`, `cp-dialup-*`), the
+  Dial-Up Server model, the ABI rows (`CIUKI_DUN_COMPRESS`, `CIUKI_PPP_COMPRESS`).
+- `smb_client_test.c` (`dfs_tests`) and `terminal_commands_test.c` (NET LOGON) for the DFS client and the domain
+  validation.
+
+### Not done in round 2
+
+- **NW-9 WAB.** The wab32.dll is a freestanding PE image with its own heap and string helpers: the vCard, LDIF and
+  binary `.wab` code of `apps/mail/wab.c` needs libc (`snprintf`, `malloc`, the MIME decoders) and the people store, so
+  sharing it means splitting that file into a libc-free format module first; the dialogs (Address, Details,
+  NewEntry, RecipOptions, VCardDisplay, Find) need Win32 dialog templates in a DLL that the host harness
+  (`tests/host/win32/wab`) cannot render. No partial change was made: a vCard method without the dialog family
+  would leave `IWABObject` half populated.
+- **NW-1 NDIS.** The documented contract refuses what the round 1 handover proposed. `ndis-miniport-host-contract.md`:
+  "resolve the entire required import set ... of that qualification profile; never provide success-returning
+  catch-all stubs" (line 103), "If a profile cannot meet that requirement, leave it disabled" (line 421), and
+  [ND13] "Acceptance is tied to the exact locally measured driver/INF hashes and the image SHA-256, not to a
+  filename or family", with a first-profile table that needs QEMU and T23 runs. A generic PCI 2.3 admission would
+  execute unqualified vendor code in ring 0 with bus-master DMA, which is exactly what the profile gate exists to
+  prevent. `profiles.c` stays empty until the lead has measured e1000/rtl8139/pcnet/e100 evidence; no code was
+  changed.

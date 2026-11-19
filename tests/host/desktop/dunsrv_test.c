@@ -44,8 +44,8 @@ int main(int argc, char **argv)
     assert(dunsrv_settings_parse("allow=1\nport=7\n", &back) == -EINVAL);
     struct ciuki_dialup r;
     assert(dunsrv_record(&s, "", 5, &r) == -EINVAL);
-    assert(!dunsrv_record(&s, "letmein", 5, &r) && r.flags == (CIUKI_DUN_ANSWER | CIUKI_DUN_ENCRYPTED_PASSWORD) && !strcmp(r.password, "letmein") && r.generation == 5);
-    s.encrypted = 0; s.password_on = 0; assert(!dunsrv_record(&s, "ignored", 5, &r) && r.flags == CIUKI_DUN_ANSWER && !r.password[0]);
+    assert(!dunsrv_record(&s, "letmein", 5, &r) && r.flags == (CIUKI_DUN_ANSWER | CIUKI_DUN_COMPRESS | CIUKI_DUN_ENCRYPTED_PASSWORD) && !strcmp(r.password, "letmein") && r.generation == 5);
+    s.encrypted = 0; s.password_on = 0; assert(!dunsrv_record(&s, "ignored", 5, &r) && r.flags == (CIUKI_DUN_ANSWER | CIUKI_DUN_COMPRESS) && !r.password[0]);
     s.type = DUNSRV_TYPE_RAS; assert(dunsrv_record(&s, "", 5, &r) == -EOPNOTSUPP);
     struct ciuki_dialup d = { .flags = CIUKI_DUN_ANSWER, .state = CIUKI_DUN_DIALING };
     assert(!strcmp(dunsrv_status(&d, text, sizeof(text)), "Monitoring"));
@@ -76,7 +76,7 @@ int main(int argc, char **argv)
     /* Apply on COM2: the kernel answers; the password never reaches the settings file. */
     du_get(&ui, DUNSRV_PORT)->value = 1; type(&ui, du_get(&ui, DUNSRV_COMMENT), "Ciuki");
     at_click_widget(&ui, DUNSRV_APPLY);
-    assert(connects == 1 && last_connect.port == 1 && last_connect.flags == (CIUKI_DUN_ANSWER | CIUKI_DUN_ENCRYPTED_PASSWORD) && !strcmp(last_connect.password, "letmein"));
+    assert(connects == 1 && last_connect.port == 1 && last_connect.flags == (CIUKI_DUN_ANSWER | CIUKI_DUN_COMPRESS | CIUKI_DUN_ENCRYPTED_PASSWORD) && !strcmp(last_connect.password, "letmein"));
     assert(strstr(stored, "allow=1\nport=1\n") && strstr(stored, "type=1\n") && strstr(stored, "comment=Ciuki\n") && !strstr(stored, "letmein"));
     assert(!strcmp(du_get(&ui, DUNSRV_STATUS)->text, "Monitoring"));
     /* A caller connects: Disconnect User ends only that call. */

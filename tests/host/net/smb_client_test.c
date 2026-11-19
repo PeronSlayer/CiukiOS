@@ -47,9 +47,95 @@ static int emit_alias(void *ctx,const char *name,const struct smb_info *i)
 { (void)ctx;assert(!strcmp(name,"Long File.txt")&&!strcmp(i->alias,"LONGFI~1.TXT"));emitted++;return 0; }
 static int emit_share(void *ctx,const char *name,const struct smb_info *i)
 { unsigned *count=ctx;assert(!strcmp(name,*count?"Laser":"Data"));assert(i->attributes==(*count?0:16));(*count)++;return 0; }
+/* ---- fx-gap61 NW-12: Distributed File System client (MS-DFSC) ---- */
+static unsigned put_unicode(unsigned char *out,const char *text)
+{ unsigned n=0;for(;*text;text++,n+=2) {out[n]=(unsigned char)*text;out[n+1]=0;}out[n]=out[n+1]=0;return n+2; }
+/* One RESP_GET_DFS_REFERRAL built field by field from MS-DFSC 2.2.4-2.2.5. entries[i] = network address; flags[i] =
+ * ReferralEntryFlags; strings follow the last entry, in order (dfs path, alternate path, network address). */
+static unsigned build_referral(unsigned char *out,unsigned version,unsigned consumed,const char *dfs_path,const char *const *address,const unsigned *flags,unsigned count)
+{
+    unsigned fixed=version==2?22:34,strings=8+fixed*count,at=8;
+    w16(out,consumed);w16(out+2,count);w32(out+4,2); /* StorageServers */
+    for(unsigned i=0;i<count;i++,at+=fixed) {
+        unsigned char *e=out+at;memset(e,0,fixed);
+        unsigned path_at=strings,alt_at=strings;
+        if(version>1) {path_at=strings;strings+=put_unicode(out+strings,dfs_path);alt_at=path_at;}
+        unsigned net_at=strings;strings+=put_unicode(out+strings,address[i]);
+        w16(e,version);w16(e+4,0);w16(e+6,flags?flags[i]:0);
+        if(version==2) {w16(e+2,22);w32(e+12,300);w16(e+16,path_at-at);w16(e+18,alt_at-at);w16(e+20,net_at-at);}
+        else {w16(e+2,34);w32(e+8,300);if(!(flags&&(flags[i]&2))) {w16(e+12,path_at-at);w16(e+14,alt_at-at);w16(e+16,net_at-at);}}
+    }
+    return strings;
+}
+static void dfs_connect(unsigned dfs)
+{
+    memset(&server,0,sizeof(server));server.security=3;server.caps=4|8|16|64|512|(dfs?0x1000u:0);server.dfs_tree=dfs;
+    assert(!smb_parse_unc("\\\\Fs1\\Root",&path));
+    assert(!smb_session(&client,(struct smb_io){&server,send_bytes,recv_bytes},&path,"User","Password","Domain"));
+}
+static void request_text(char *out,size_t cap)
+{ size_t n=0;unsigned bytes=server.dfs_request_len;for(unsigned i=2;i+1<bytes&&n+1<cap;i+=2)out[n++]=(char)server.dfs_request[i];out[n]=0; }
+static void dfs_tests(void)
+{
+    struct smb_dfs *dfs=malloc(sizeof(*dfs));assert(dfs);
+    /* A tree that is not in DFS: no DFS flag, plain share-relative paths. */
+    dfs_connect(0);assert(!client.dfs && !(client.flags2&0x1000));struct smb_info info;assert(!smb_stat(&client,"file",&info)&&!(server.flags2_seen&0x1000));assert(!smb_disconnect(&client));
+    /* CAP_DFS server, SMB_SHARE_IS_IN_DFS tree: SMB_FLAGS2_DFS and \server\share\path names (MS-DFSC 3.1.4.1 step 8). */
+    dfs_connect(1);assert(client.dfs && (client.flags2&0x1000) && !strcmp(client.dfs_prefix,"\\Fs1\\Root"));
+    assert(!smb_stat(&client,"dir\\file",&info) && (server.flags2_seen&0x1000));
+    {   /* the TRANS2_QUERY_PATH_INFORMATION name on the wire */
+        const unsigned char *q=server.tx+4;unsigned po=le16(q+53);char name[64]={0};
+        for(unsigned i=0;i<40&&q[po+6+2*i];i++)name[i]=(char)q[po+6+2*i];
+        assert(!strcmp(name,"\\Fs1\\Root\\dir\\file"));
+    }
+    /* PATH_NOT_COVERED on the I/O of a DFS link is -EXDEV; any other error stays itself. */
+    uint16_t fid;server.error=0xc0000257u;assert(smb_open(&client,"link\\file",O_RDONLY,&fid,&info)==-EXDEV);server.error=0;
+    /* The referral: request, then each entry version. The unconsumed rest of the path joins the target. */
+    const char *one[]={"\\target\\data"};const unsigned f0[]={0};
+    server.dfs_response_len=build_referral(server.dfs_response,3,28,"\\Fs1\\Root\\link",one,f0,1);
+    assert(!smb_dfs_referral(&client,"\\\\Fs1\\Root\\link\\dir\\file",dfs));
+    char text[128];request_text(text,sizeof(text));assert(!strcmp(text,"\\Fs1\\Root\\link\\dir\\file") && le16(server.dfs_request)==3 && server.dfs_calls==1);
+    assert(dfs->version==3 && dfs->count==1 && dfs->ttl==300 && !dfs->root && !strcmp(dfs->target[0].unc,"\\\\target\\data\\dir\\file"));
+    assert((dfs->flags&2)); /* StorageServers: no further referral needed */
+    server.dfs_response_len=build_referral(server.dfs_response,2,28,"\\Fs1\\Root\\link",one,NULL,1);
+    assert(!smb_dfs_referral(&client,"//Fs1/Root/link/dir",dfs) && dfs->version==2 && !strcmp(dfs->target[0].unc,"\\\\target\\data\\dir"));
+    request_text(text,sizeof(text));assert(!strcmp(text,"\\Fs1\\Root\\link\\dir"));   /* slashes are backslashes on the wire */
+    {   /* version 1: VersionNumber, Size, ServerType (root), flags, then the ShareName itself */
+        unsigned char *r=server.dfs_response;memset(r,0,64);w16(r,28);w16(r+2,1);w32(r+4,1);
+        unsigned n=put_unicode(r+16,"\\old\\share");w16(r+8,1);w16(r+10,8+n);w16(r+12,1);server.dfs_response_len=16+n;
+        assert(!smb_dfs_referral(&client,"\\\\Fs1\\Root\\link\\a",dfs) && dfs->version==1 && dfs->root && !strcmp(dfs->target[0].unc,"\\\\old\\share\\a"));
+    }
+    /* Two targets with an interleaved NameListReferral entry (a domain list, not a target); the target count is bounded. */
+    const char *three[]={"\\target\\data","\\domain\\x","\\mirror\\data"};const unsigned f3[]={0,2,0};
+    server.dfs_response_len=build_referral(server.dfs_response,3,28,"\\Fs1\\Root\\link",three,f3,3);
+    assert(!smb_dfs_referral(&client,"\\\\Fs1\\Root\\link\\x",dfs) && dfs->count==2 && !strcmp(dfs->target[1].unc,"\\\\mirror\\data\\x"));
+    /* Hostile or damaged responses are refused and never produce a target outside \\server\share form. */
+    const char *bad[]={"\\onlyserver"};
+    server.dfs_response_len=build_referral(server.dfs_response,3,28,"\\Fs1\\Root\\link",bad,f0,1);assert(smb_dfs_referral(&client,"\\\\Fs1\\Root\\link",dfs)==-EPROTO);
+    for(unsigned damage=0;damage<7;damage++) {
+        dfs_connect(1);
+        server.dfs_response_len=build_referral(server.dfs_response,3,28,"\\Fs1\\Root\\link",one,f0,1);
+        switch(damage) {
+        case 0:w16(server.dfs_response,27);break;                              /* odd PathConsumed */
+        case 1:w16(server.dfs_response,400);break;                             /* beyond the request */
+        case 2:w16(server.dfs_response+2,0);break;                             /* no entries */
+        case 3:w16(server.dfs_response+8+16,60000);break;                      /* network address offset outside the data */
+        case 4:w16(server.dfs_response+8+2,4);break;                           /* entry Size below its header */
+        case 5:w16(server.dfs_response+8,9);break;                             /* unknown version */
+        case 6:server.dfs_response_len-=2;break;                               /* string without its terminator */
+        }
+        assert(smb_dfs_referral(&client,"\\\\Fs1\\Root\\link\\x",dfs)<0 && !dfs->count);
+        server.dfs_response_len=0;assert(smb_dfs_referral(&client,"\\\\Fs1\\Root\\link\\x",dfs)<0);
+    }
+    dfs_connect(1);assert(smb_dfs_referral(&client,"x",dfs)==-EINVAL && smb_dfs_referral(&client,"\\\\a",dfs)==-ENAMETOOLONG);
+    assert(!smb_disconnect(&client));free(dfs);
+    puts("PASS SMB1 DFS client: CAP_DFS/SMB_SHARE_IS_IN_DFS negotiation, SMB_FLAGS2_DFS and full-path names, STATUS_PATH_NOT_COVERED as -EXDEV, TRANS2_GET_DFS_REFERRAL v1/v2/v3 parsing with PathConsumed in bytes, name-list entries skipped, hostile responses refused");
+}
+
 int main(void)
 {
     ntlmv2_vectors();
+    dfs_tests();
     memset(&server,0,sizeof(server));server.security=3;server.caps=4|16;
     assert(!smb_parse_unc("\\\\SERVER\\IPC$",&path));
     assert(!smb_session(&client,(struct smb_io){&server,send_bytes,recv_bytes},&path,"User","Password","Domain"));

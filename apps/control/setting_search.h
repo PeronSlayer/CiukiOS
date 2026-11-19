@@ -902,6 +902,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_INTERNET, "Downloads | Download"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Enable RSACi content ratings | Attiva le classificazioni del contenuto RSACi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Enable an action for each zone. Restricted sites take precedence. | Attivare un'azione per ciascuna area. I siti con restrizioni hanno la precedenza."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_INTERNET, "Enable software compression | Abilita compressione software"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Enter a COM number, baud and idle timeout. | Immettere numero COM, baud e timeout di inattività."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Enter an allowed minimum and maximum within the service scale. | Immettere un minimo e un massimo consentiti all'interno della scala del servizio."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_INTERNET, "Enter colors as #rrggbb, for example #0000ff. | Immettere i colori nel formato #rrggbb, ad esempio #0000ff."}, /* l10n-ignore: bilingual index from marked source text; never displayed */

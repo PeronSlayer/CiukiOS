@@ -29,7 +29,7 @@ includes = recipe['includes'](source) + ['-I', str(ROOT / 'src/kernel/include')]
 if args.kernel:
     includes += ['-I', str(PORT / 'libc')]
 files = [source / 'src' / n for n in recipe['SOURCES']] + [PORT / n for n in (
-    'sys_arch.c', 'workspace.c', 'stack.c', 'sockets.c', 'syscalls.c', 'control.c', 'ppp_port.c', 'ppp_libc.c', 'netlog_udp.c')]
+    'sys_arch.c', 'workspace.c', 'stack.c', 'sockets.c', 'syscalls.c', 'control.c', 'ppp_port.c', 'ppp_libc.c', 'mppc.c', 'netlog_udp.c')]
 if args.kernel or args.case == 'fx-sntp':
     files += [PORT / 'sntp.c', ROOT / 'src/kernel/lib/sntp_config.c']
 # fx-ota netlog: the core queue/format (kernel BSS, not the network budget).

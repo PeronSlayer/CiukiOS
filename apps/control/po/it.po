@@ -4211,6 +4211,10 @@ msgid "Require data encryption"
 msgstr "Richiedi crittografia dei dati"
 
 #: apps/control/dialup.inc
+msgid "Enable software compression"
+msgstr "Abilita compressione software"
+
+#: apps/control/dialup.inc
 msgid "Use default gateway"
 msgstr "Usa gateway predefinito"
 

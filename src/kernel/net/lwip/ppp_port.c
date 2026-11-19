@@ -136,7 +136,7 @@ static void control_core(void *arg)
     if (r->operation==COM_PPP_START) {
         struct ciuki_ppp_config *q=r->record;
         if (r->bytes!=sizeof(*q) || q->version!=CIUKI_PPP_VERSION || q->size!=sizeof(*q) || q->token ||
-            (q->flags&~7u) || (q->authentication&~15u) || q->reserved[0] || q->reserved[1] ||
+            (q->flags&~15u) || (q->authentication&~15u) || q->reserved[0] || q->reserved[1] ||
             !terminated(q->username,sizeof(q->username)) || !terminated(q->password,sizeof(q->password)) ||
             !address_valid(q->address) || !address_valid(q->dns[0]) || !address_valid(q->dns[1])) { r->error=-EINVAL;return; }
         if (link.pcb) { r->error=-EBUSY;return; }
@@ -151,6 +151,7 @@ static void control_core(void *arg)
         ppp_set_notify_phase_callback(link.pcb,phase_changed);
         ppp_set_auth(link.pcb,(u8_t)q->authentication,link.config.username,link.config.password);
         ppp_set_usepeerdns(link.pcb,!!(q->flags&CIUKI_PPP_PEER_DNS));
+        ppp_set_mppc(link.pcb,!!(q->flags&CIUKI_PPP_COMPRESS));
         if (q->address) { ip4_addr_t address={q->address};ppp_set_ipcp_ouraddr(link.pcb,&address); }
         if (!(q->flags&CIUKI_PPP_VJ)) { link.pcb->ipcp_wantoptions.neg_vj=0;link.pcb->ipcp_allowoptions.neg_vj=0; }
         link.pcb->settings.fsm_timeout_time=1;link.pcb->settings.fsm_max_term_transmits=2;

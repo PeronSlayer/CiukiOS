@@ -179,7 +179,7 @@ class NetworkTests(unittest.TestCase):
             "-ffunction-sections","-fdata-sections",*build["includes"](source),"-I"+str(ROOT / "src/kernel/include")]
         # The host file list of tests/host/lwip/run.py (f2-100 added control.c
         # and the settings/bridge units the stack links against).
-        files=[source / "src" / name for name in build["SOURCES"]]+[port / name for name in ("sys_arch.c","workspace.c","stack.c","sockets.c","syscalls.c","control.c","ppp_port.c","ppp_libc.c","netlog_udp.c")]
+        files=[source / "src" / name for name in build["SOURCES"]]+[port / name for name in ("sys_arch.c","workspace.c","stack.c","sockets.c","syscalls.c","control.c","ppp_port.c","ppp_libc.c","mppc.c","netlog_udp.c")]
         # fx-ota netlog (integration img34): as tests/host/lwip/run.py, the
         # stack's core pass runs the collector's sender; queue in host model.
         files += [ROOT / "src/kernel/core/netlog.c"]

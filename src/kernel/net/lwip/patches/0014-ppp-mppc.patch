@@ -1,0 +1,913 @@
+--- a/src/include/netif/ppp/ccp.h
++++ b/src/include/netif/ppp/ccp.h
+@@ -142,6 +142,7 @@
+ 
+ #if MPPE_SUPPORT
+     u8_t mppe;			/* MPPE bitfield */
++    u8_t mppc;			/* MPPC (RFC 2118): bit 0 = compression, bit 1 = stateless (H) */
+ #endif /* MPPE_SUPPORT */
+ #if BSDCOMPRESS_SUPPORT
+     u_short bsd_bits;		/* # bits/code for BSD Compress */
+--- a/src/include/netif/ppp/mppe.h
++++ b/src/include/netif/ppp/mppe.h
+@@ -56,7 +56,8 @@
+ #define MPPE_OPT_56		0x08	/* 56 bit */
+ #define MPPE_OPT_MPPC		0x10	/* MPPC compression */
+ #define MPPE_OPT_D		0x20	/* Unknown */
+-#define MPPE_OPT_UNSUPPORTED (MPPE_OPT_56|MPPE_OPT_MPPC|MPPE_OPT_D)
++/* MPPC (RFC 2118) is supported since patch 0014-ppp-mppc */
++#define MPPE_OPT_UNSUPPORTED (MPPE_OPT_56|MPPE_OPT_D)
+ #define MPPE_OPT_UNKNOWN	0x40	/* Bits !defined in RFC 3078 were set */
+ 
+ /*
+@@ -95,7 +96,10 @@
+ 	    *ptr |= MPPE_S_BIT;			\
+ 	if (opts & MPPE_OPT_40)			\
+ 	    *ptr |= MPPE_L_BIT;			\
+-	/* M,D,C bits not supported */		\
++	/* C bit: MPPC compression (RFC 2118) */	\
++	if (opts & MPPE_OPT_MPPC)		\
++	    *ptr |= MPPE_C_BIT;			\
++	/* M,D bits not supported */		\
+     } while (/* CONSTCOND */ 0)
+ 
+ /* The reverse of the above */
+@@ -164,6 +168,11 @@
+ 	u16_t sanity_errors;        /* take down LCP if too many */
+ 	unsigned int stateful  :1;  /* stateful mode flag */
+ 	unsigned int discard   :1;  /* stateful mode packet loss flag */
++	unsigned int encrypt   :1;  /* MPPE encryption negotiated (keylen != 0) */
++	unsigned int compress  :1;  /* MPPC compression negotiated (RFC 2118) */
++	unsigned int hflushed  :1;  /* MPPC compressor: history flushed, tell the peer */
++	void *history;              /* MPPC history (lwIP heap), only with compress */
++	u16_t history_bytes;        /* its size, wiped on release */
+ } ppp_mppe_state;
+ 
+ void mppe_set_key(ppp_pcb *pcb, ppp_mppe_state *state, u8_t *key);
+@@ -171,6 +180,7 @@
+ void mppe_comp_reset(ppp_pcb *pcb, ppp_mppe_state *state);
+ err_t mppe_compress(ppp_pcb *pcb, ppp_mppe_state *state, struct pbuf **pb, u16_t protocol);
+ void mppe_decomp_reset(ppp_pcb *pcb, ppp_mppe_state *state);
++void mppe_free(ppp_mppe_state *state);
+ err_t mppe_decompress(ppp_pcb *pcb, ppp_mppe_state *state, struct pbuf **pb);
+ 
+ #ifdef __cplusplus
+--- a/src/include/netif/ppp/ppp.h
++++ b/src/include/netif/ppp/ppp.h
+@@ -238,6 +238,7 @@
+   unsigned int refuse_mppe_40       :1;      /* Allow MPPE 40-bit mode? */
+   unsigned int refuse_mppe_128      :1;      /* Allow MPPE 128-bit mode? */
+   unsigned int refuse_mppe_stateful :1;      /* Allow MPPE stateful mode? */
++  unsigned int mppc                 :1;      /* Offer/accept MPPC compression (RFC 2118) */
+ #endif /* MPPE_SUPPORT */
+ 
+   u16_t  listen_time;                 /* time to listen first (ms), waiting for peer to send LCP packet */
+@@ -519,6 +520,8 @@
+  * Default is disabled.
+  */
+ void ppp_set_mppe(ppp_pcb *pcb, u8_t flags);
++/* Enable MPPC software compression (RFC 2118), alone or together with MPPE. */
++void ppp_set_mppc(ppp_pcb *pcb, u8_t enable);
+ #endif /* MPPE_SUPPORT */
+ 
+ /*
+--- a/src/netif/ppp/ccp.c
++++ b/src/netif/ppp/ccp.c
+@@ -242,6 +242,24 @@
+     "CCP"
+ };
+ 
++#if MPPE_SUPPORT
++/*
++ * The option bits of the one CI_MPPE option: MPPE encryption (opt->mppe) and
++ * MPPC compression (opt->mppc, RFC 2118: the C bit). MPPC alone is stateful
++ * (H bit clear) unless the peer asked for the stateless variant (mppc bit 1).
++ */
++static u8_t ccp_mppe_opts(u8_t mppe, u8_t mppc) {
++    u8_t opts = mppe;
++
++    if (mppc & 1) {
++	opts |= MPPE_OPT_MPPC;
++	if (!(mppe & (MPPE_OPT_40 | MPPE_OPT_128)) && !(mppc & 2))
++	    opts |= MPPE_OPT_STATEFUL;
++    }
++    return opts;
++}
++#endif /* MPPE_SUPPORT */
++
+ /*
+  * Do we want / did we get any compression?
+  */
+@@ -257,7 +275,7 @@
+ 	|| (opt)->predictor_1 || (opt)->predictor_2
+ #endif /* PREDICTOR_SUPPORT */
+ #if MPPE_SUPPORT
+-	|| (opt)->mppe
++	|| (opt)->mppe || (opt)->mppc
+ #endif /* MPPE_SUPPORT */
+ 	);
+ }
+@@ -553,6 +571,8 @@
+ #endif /* DEFLATE_SUPPORT || BSDCOMPRESS_SUPPORT */
+ 
+ #if MPPE_SUPPORT
++    /* MPPC software compression (RFC 2118) is optional, never required. */
++    wo->mppc = ao->mppc = pcb->settings.mppc ? 1 : 0;
+     if (pcb->settings.require_mppe) {
+ 	wo->mppe = ao->mppe =
+ 		    (pcb->settings.refuse_mppe_40 ? 0 : MPPE_OPT_40)
+@@ -757,7 +777,7 @@
+ 	+ (go->predictor_2? CILEN_PREDICTOR_2: 0)
+ #endif /* PREDICTOR_SUPPORT */
+ #if MPPE_SUPPORT
+-	+ (go->mppe? CILEN_MPPE: 0)
++	+ ((go->mppe || go->mppc)? CILEN_MPPE: 0)
+ #endif /* MPPE_SUPPORT */
+ 	;
+ }
+@@ -775,11 +795,13 @@
+      * preference order.
+      */
+ #if MPPE_SUPPORT
+-    if (go->mppe) {
++    if (go->mppe || go->mppc) {
++	u8_t mopts = ccp_mppe_opts(go->mppe, go->mppc);
++
+ 	p[0] = CI_MPPE;
+ 	p[1] = CILEN_MPPE;
+-	MPPE_OPTS_TO_CI(go->mppe, &p[2]);
+-	mppe_init(pcb, &pcb->mppe_decomp, go->mppe);
++	MPPE_OPTS_TO_CI(mopts, &p[2]);
++	mppe_init(pcb, &pcb->mppe_decomp, mopts);
+ 	p += CILEN_MPPE;
+     }
+ #endif /* MPPE_SUPPORT */
+@@ -840,12 +862,12 @@
+ #endif /* BSDCOMPRESS_SUPPORT || PREDICTOR_SUPPORT */
+ 
+ #if MPPE_SUPPORT
+-    if (go->mppe) {
++    if (go->mppe || go->mppc) {
+ 	u_char opt_buf[CILEN_MPPE];
+ 
+ 	opt_buf[0] = CI_MPPE;
+ 	opt_buf[1] = CILEN_MPPE;
+-	MPPE_OPTS_TO_CI(go->mppe, &opt_buf[2]);
++	MPPE_OPTS_TO_CI(ccp_mppe_opts(go->mppe, go->mppc), &opt_buf[2]);
+ 	if (len < CILEN_MPPE || memcmp(opt_buf, p, CILEN_MPPE))
+ 	    return 0;
+ 	p += CILEN_MPPE;
+@@ -940,25 +962,41 @@
+     try_ = *go;
+ 
+ #if MPPE_SUPPORT
+-    if (go->mppe && len >= CILEN_MPPE
++    if ((go->mppe || go->mppc) && len >= CILEN_MPPE
+ 	&& p[0] == CI_MPPE && p[1] == CILEN_MPPE) {
++	u8_t peer;
++
+ 	no.mppe = 1;
++	MPPE_CI_TO_OPTS(&p[2], peer);
+ 	/*
+-	 * Peer wants us to use a different strength or other setting.
+-	 * Fail if we aren't willing to use his suggestion.
++	 * Compression (C bit) is optional: keep it only if the peer suggests
++	 * it and we asked for it; nothing else about it can be refused.
+ 	 */
+-	MPPE_CI_TO_OPTS(&p[2], try_.mppe);
+-	if ((try_.mppe & MPPE_OPT_STATEFUL) && pcb->settings.refuse_mppe_stateful) {
+-	    ppp_error(("Refusing MPPE stateful mode offered by peer"));
+-	    try_.mppe = 0;
+-	} else if (((go->mppe | MPPE_OPT_STATEFUL) & try_.mppe) != try_.mppe) {
+-	    /* Peer must have set options we didn't request (suggest) */
+-	    try_.mppe = 0;
+-	}
++	try_.mppc = 0;
++	if ((peer & MPPE_OPT_MPPC) && go->mppc)
++	    try_.mppc = go->mppe ? 1 : (u8_t)(1 | ((peer & MPPE_OPT_STATEFUL) ? 0 : 2));
++	peer &= ~MPPE_OPT_MPPC;
++	if (go->mppe) {
++	    /*
++	     * Peer wants us to use a different strength or other setting.
++	     * Fail if we aren't willing to use his suggestion.
++	     */
++	    try_.mppe = peer;
++	    if ((try_.mppe & MPPE_OPT_STATEFUL) && pcb->settings.refuse_mppe_stateful) {
++		ppp_error(("Refusing MPPE stateful mode offered by peer"));
++		try_.mppe = 0;
++	    } else if (((go->mppe | MPPE_OPT_STATEFUL) & try_.mppe) != try_.mppe) {
++		/* Peer must have set options we didn't request (suggest) */
++		try_.mppe = 0;
++	    }
+ 
+-	if (!try_.mppe) {
+-	    ppp_error(("MPPE required but peer negotiation failed"));
+-	    lcp_close(pcb, "MPPE required but peer negotiation failed");
++	    if (!try_.mppe) {
++		ppp_error(("MPPE required but peer negotiation failed"));
++		lcp_close(pcb, "MPPE required but peer negotiation failed");
++	    }
++	} else if (peer & (MPPE_OPT_40 | MPPE_OPT_128 | MPPE_OPT_56 | MPPE_OPT_D)) {
++	    /* MPPC alone was asked: the peer insists on encryption. */
++	    try_.mppc = 0;
+ 	}
+     }
+ #endif /* MPPE_SUPPORT */
+@@ -1033,10 +1071,15 @@
+ 	return -1;
+ 
+ #if MPPE_SUPPORT
+-    if (go->mppe && len >= CILEN_MPPE
++    if ((go->mppe || go->mppc) && len >= CILEN_MPPE
+ 	&& p[0] == CI_MPPE && p[1] == CILEN_MPPE) {
+-	ppp_error(("MPPE required but peer refused"));
+-	lcp_close(pcb, "MPPE required but peer refused");
++	if (go->mppe) {
++	    ppp_error(("MPPE required but peer refused"));
++	    lcp_close(pcb, "MPPE required but peer refused");
++	} else {
++	    /* MPPC alone is optional: continue without compression. */
++	    try_.mppc = 0;
++	}
+ 	p += CILEN_MPPE;
+ 	len -= CILEN_MPPE;
+     }
+@@ -1139,12 +1182,21 @@
+ 	    switch (type) {
+ #if MPPE_SUPPORT
+ 	    case CI_MPPE:
+-		if (!ao->mppe || clen != CILEN_MPPE) {
++		if ((!ao->mppe && !ao->mppc) || clen != CILEN_MPPE) {
+ 		    newret = CONFREJ;
+ 		    break;
+ 		}
+ 		MPPE_CI_TO_OPTS(&p[2], ho->mppe);
+ 
++		/* MPPC (C bit, RFC 2118) is separate from the encryption bits. */
++		if (ho->mppe & MPPE_OPT_MPPC) {
++		    ho->mppe &= ~MPPE_OPT_MPPC;
++		    if (ao->mppc)
++			ho->mppc = 1;
++		    else
++			newret = CONFNAK;	/* we do not compress: take C out */
++		}
++
+ 		/* Nak if anything unsupported or unknown are set. */
+ 		if (ho->mppe & MPPE_OPT_UNSUPPORTED) {
+ 		    newret = CONFNAK;
+@@ -1155,59 +1207,78 @@
+ 		    ho->mppe &= ~MPPE_OPT_UNKNOWN;
+ 		}
+ 
+-		/* Check state opt */
+-		if (ho->mppe & MPPE_OPT_STATEFUL) {
+-		    /*
+-		     * We can Nak and request stateless, but it's a
+-		     * lot easier to just assume the peer will request
+-		     * it if he can do it; stateful mode is bad over
+-		     * the Internet -- which is where we expect MPPE.
+-		     */
+-		   if (pcb->settings.refuse_mppe_stateful) {
+-			ppp_error(("Refusing MPPE stateful mode offered by peer"));
+-			newret = CONFREJ;
+-			break;
+-		    }
++		/* We do no encryption: keep only the compression request. */
++		if (!ao->mppe && (ho->mppe & (MPPE_OPT_40 | MPPE_OPT_128))) {
++		    newret = CONFNAK;
++		    ho->mppe &= ~(MPPE_OPT_40 | MPPE_OPT_128);
+ 		}
+ 
+-		/* Find out which of {S,L} are set. */
+-		if ((ho->mppe & MPPE_OPT_128)
+-		     && (ho->mppe & MPPE_OPT_40)) {
+-		    /* Both are set, negotiate the strongest. */
+-		    newret = CONFNAK;
+-		    if (ao->mppe & MPPE_OPT_128)
+-			ho->mppe &= ~MPPE_OPT_40;
+-		    else if (ao->mppe & MPPE_OPT_40)
+-			ho->mppe &= ~MPPE_OPT_128;
+-		    else {
+-			newret = CONFREJ;
+-			break;
++		if (!(ho->mppe & (MPPE_OPT_40 | MPPE_OPT_128))) {
++		    /* Neither are set. */
++		    if (ao->mppe) {
++			/* We cannot accept this.  */
++			newret = CONFNAK;
++			/* Give the peer our idea of what can be used,
++			   so it can choose and confirm */
++			ho->mppe = ao->mppe;
++			ho->mppc = ao->mppc;
++		    } else if (ho->mppc) {
++			/* MPPC alone; H set means the stateless variant. */
++			ho->mppc = (u8_t)(1 | ((ho->mppe & MPPE_OPT_STATEFUL) ? 0 : 2));
++			ho->mppe = 0;
++		    } else {
++			newret = CONFNAK;
++			ho->mppc = 1;
++			ho->mppe = 0;
+ 		    }
+-		} else if (ho->mppe & MPPE_OPT_128) {
+-		    if (!(ao->mppe & MPPE_OPT_128)) {
+-			newret = CONFREJ;
+-			break;
++		} else {
++		    /* Check state opt */
++		    if (ho->mppe & MPPE_OPT_STATEFUL) {
++			/*
++			 * We can Nak and request stateless, but it's a
++			 * lot easier to just assume the peer will request
++			 * it if he can do it; stateful mode is bad over
++			 * the Internet -- which is where we expect MPPE.
++			 */
++		       if (pcb->settings.refuse_mppe_stateful) {
++			    ppp_error(("Refusing MPPE stateful mode offered by peer"));
++			    newret = CONFREJ;
++			    break;
++			}
+ 		    }
+-		} else if (ho->mppe & MPPE_OPT_40) {
+-		    if (!(ao->mppe & MPPE_OPT_40)) {
+-			newret = CONFREJ;
+-			break;
++
++		    /* Find out which of {S,L} are set. */
++		    if ((ho->mppe & MPPE_OPT_128)
++			 && (ho->mppe & MPPE_OPT_40)) {
++			/* Both are set, negotiate the strongest. */
++			newret = CONFNAK;
++			if (ao->mppe & MPPE_OPT_128)
++			    ho->mppe &= ~MPPE_OPT_40;
++			else if (ao->mppe & MPPE_OPT_40)
++			    ho->mppe &= ~MPPE_OPT_128;
++			else {
++			    newret = CONFREJ;
++			    break;
++			}
++		    } else if (ho->mppe & MPPE_OPT_128) {
++			if (!(ao->mppe & MPPE_OPT_128)) {
++			    newret = CONFREJ;
++			    break;
++			}
++		    } else if (ho->mppe & MPPE_OPT_40) {
++			if (!(ao->mppe & MPPE_OPT_40)) {
++			    newret = CONFREJ;
++			    break;
++			}
+ 		    }
+-		} else {
+-		    /* Neither are set. */
+-		    /* We cannot accept this.  */
+-		    newret = CONFNAK;
+-		    /* Give the peer our idea of what can be used,
+-		       so it can choose and confirm */
+-		    ho->mppe = ao->mppe;
+ 		}
+ 
+ 		/* rebuild the opts */
+-		MPPE_OPTS_TO_CI(ho->mppe, &p[2]);
++		MPPE_OPTS_TO_CI(ccp_mppe_opts(ho->mppe, ho->mppc), &p[2]);
+ 		if (newret == CONFACK) {
+ 		    int mtu;
+ 
+-		    mppe_init(pcb, &pcb->mppe_comp, ho->mppe);
++		    mppe_init(pcb, &pcb->mppe_comp, ccp_mppe_opts(ho->mppe, ho->mppc));
+ 		    /*
+ 		     * We need to decrease the interface MTU by MPPE_PAD
+ 		     * because MPPE frames **grow**.  The kernel [must]
+@@ -1400,6 +1471,10 @@
+ 	char *p = result;
+ 	char *q = result + sizeof(result); /* 1 past result */
+ 
++	if (!opt->mppe) {
++	    ppp_slprintf(result, sizeof(result), (opt->mppc & 2) ? "MPPC stateless" : "MPPC");
++	    break;
++	}
+ 	ppp_slprintf(p, q - p, "MPPE ");
+ 	p += 5;
+ 	if (opt->mppe & MPPE_OPT_128) {
+@@ -1414,6 +1489,10 @@
+ 	    ppp_slprintf(p, q - p, "stateful");
+ 	else
+ 	    ppp_slprintf(p, q - p, "stateless");
++	if (opt->mppc & 1) {
++	    size_t used = strlen(result);
++	    ppp_slprintf(result + used, (int)(sizeof(result) - used), " +MPPC");
++	}
+ 
+ 	break;
+     }
+@@ -1497,6 +1576,9 @@
+     pcb->ccp_localstate = 0;
+     ccp_set(pcb, 1, 0, 0, 0);
+ #if MPPE_SUPPORT
++    /* The MPPC histories belong to this negotiation. */
++    mppe_free(&pcb->mppe_comp);
++    mppe_free(&pcb->mppe_decomp);
+     if (go->mppe) {
+ 	go->mppe = 0;
+ 	if (pcb->lcp_fsm.state == PPP_FSM_OPENED) {
+--- a/src/netif/ppp/mppe.c
++++ b/src/netif/ppp/mppe.c
+@@ -29,19 +29,22 @@
+ #include <string.h>
+ 
+ #include "lwip/err.h"
++#include "lwip/mem.h"
++#include "lwip/pbuf.h"
+ 
+ #include "netif/ppp/ppp_impl.h"
+ #include "netif/ppp/ccp.h"
+ #include "netif/ppp/mppe.h"
+ #include "netif/ppp/pppdebug.h"
+ #include "netif/ppp/pppcrypt.h"
++#include "mppc.h"	/* MPPC (RFC 2118), ported from FreeBSD: patch 0014 */
+ 
+ #define SHA1_SIGNATURE_SIZE 20
+ 
+ /* ppp_mppe_state.bits definitions */
+ #define MPPE_BIT_A	0x80	/* Encryption table were (re)inititalized */
+-#define MPPE_BIT_B	0x40	/* MPPC only (not implemented) */
+-#define MPPE_BIT_C	0x20	/* MPPC only (not implemented) */
++#define MPPE_BIT_B	0x40	/* MPPC: history restarted (compressor moved its window) */
++#define MPPE_BIT_C	0x20	/* MPPC: this frame is compressed */
+ #define MPPE_BIT_D	0x10	/* This is an encrypted frame */
+ 
+ #define MPPE_BIT_FLUSHED	MPPE_BIT_A
+@@ -118,21 +121,49 @@
+ 	/* Save keys. */
+ 	MEMCPY(state->session_key, state->master_key, sizeof(state->master_key));
+ 
++	state->encrypt = 0;
++	state->stateful = 0;
++	state->discard = 0;
++	state->hflushed = 0;
++	state->sanity_errors = 0;
+ 	if (options & MPPE_OPT_128)
+ 		state->keylen = 16;
+ 	else if (options & MPPE_OPT_40)
+ 		state->keylen = 8;
++	else if (options & MPPE_OPT_MPPC)
++		state->keylen = 0;	/* MPPC without encryption */
+ 	else {
+ 		PPPDEBUG(LOG_DEBUG, ("%s[%d]: unknown key length\n", debugstr,
+ 			pcb->netif->num));
+ 		lcp_close(pcb, "MPPE required but peer negotiation failed");
+ 		return;
+ 	}
++	state->encrypt = state->keylen != 0;
+ 	if (options & MPPE_OPT_STATEFUL)
+ 		state->stateful = 1;
+ 
++	/* MPPC: one history per direction, in the lwIP heap, freed by mppe_free(). */
++	state->compress = !!(options & MPPE_OPT_MPPC);
++	if (state->compress) {
++		size_t bytes = (&pcb->mppe_decomp == state) ? MPPC_SizeOfDecompressionHistory() : MPPC_SizeOfCompressionHistory();
++		if (!state->history) {
++			state->history = mem_malloc((mem_size_t)bytes);
++			state->history_bytes = (u16_t)bytes;
++		}
++		if (!state->history) {
++			state->compress = 0;
++			lcp_close(pcb, "MPPC history allocation failed");
++			return;
++		}
++		if (&pcb->mppe_decomp == state)
++			MPPC_InitDecompressionHistory((char *)state->history);
++		else
++			MPPC_InitCompressionHistory((char *)state->history);
++	}
++
+ 	/* Generate the initial session key. */
+-	mppe_rekey(state, 1);
++	if (state->encrypt)
++		mppe_rekey(state, 1);
+ 
+ #if PPP_DEBUG
+ 	{
+@@ -166,7 +197,22 @@
+ 	 * Note that even though we have initialized the key table, we don't
+ 	 * set the FLUSHED bit.  This is contrary to RFC 3078, sec. 3.1.
+ 	 */
+-	state->bits = MPPE_BIT_ENCRYPTED;
++	state->bits = state->encrypt ? MPPE_BIT_ENCRYPTED : 0;
++}
++
++/* Release the MPPC history (PPP restart, PCB free, CCP down). */
++void mppe_free(ppp_mppe_state *state)
++{
++	if (state->history) {
++		volatile u8_t *wipe = (volatile u8_t *)state->history;
++		u16_t i;
++		for (i = 0; i < state->history_bytes; i++)
++			wipe[i] = 0;
++		mem_free(state->history);
++		state->history = NULL;
++		state->history_bytes = 0;
++	}
++	state->compress = 0;
+ }
+ 
+ /*
+@@ -185,74 +231,160 @@
+ }
+ 
+ /*
+- * Compress (encrypt) a packet.
+- * It's strange to call this a compressor, since the output is always
+- * MPPE_OVHD + 2 bytes larger than the input.
++ * Compress (compress, then encrypt) a packet: the order of RFC 3078 sec. 4
++ * (MPPE after MPPC) and of FreeBSD ng_mppc_compress(). Without MPPC the
++ * output is always MPPE_OVHD + 2 bytes larger than the input.
+  */
+ err_t
+ mppe_compress(ppp_pcb *pcb, ppp_mppe_state *state, struct pbuf **pb, u16_t protocol)
+ {
+ 	struct pbuf *n, *np;
+ 	u8_t *pl;
++	u8_t chdr = 0;		/* MPPC header bits: B (restart), C (compressed) */
++	u8_t *in = NULL, *out = NULL;
++	u8_t *payload = NULL;
++	u16_t paylen, protolen;
++	u8_t flush;
+ 	err_t err;
+ 
+ 	LWIP_UNUSED_ARG(pcb);
+ 
+-	/* TCP stack requires that we don't change the packet payload, therefore we copy
+-	 * the whole packet before encryption.
+-	 */
+-	np = pbuf_alloc(PBUF_RAW, MPPE_OVHD + sizeof(protocol) + (*pb)->tot_len, PBUF_RAM);
+-	if (!np) {
+-		return ERR_MEM;
+-	}
++	state->ccount = (state->ccount + 1) % MPPE_CCOUNT_SPACE;
++	PPPDEBUG(LOG_DEBUG, ("mppe_compress[%d]: ccount %d\n", pcb->netif->num, state->ccount));
+ 
+-	/* Hide MPPE header + protocol */
+-	pbuf_remove_header(np, MPPE_OVHD + sizeof(protocol));
++	/* Every reason to start from fresh state: stateless mode, a "flag"
++	 * packet (MPPE only), a CCP Reset-Request or an MPPC expansion. */
++	flush = !state->stateful ||
++	    (state->encrypt && (state->ccount & 0xff) == 0xff) ||
++	    (state->bits & MPPE_BIT_FLUSHED) || state->hflushed;
++
++	if (state->compress) {
++		unsigned long srcCnt, dstCnt;
++		unsigned char *source, *dest;
++		int rtn;
++
++		/* RFC 2118: only the protocols 0x0021..0x00FA go through MPPC,
++		 * with the protocol field compressed to one octet when possible. */
++		protolen = (protocol < 0x100 && (protocol & 1)) ? 1 : 2;
++		paylen = (u16_t)(protolen + (*pb)->tot_len);
++		in = (u8_t *)mem_malloc((mem_size_t)(paylen + MPPC_INPUT_PAD));
++		if (!in) {
++			MPPC_InitCompressionHistory((char *)state->history);
++			state->hflushed = 1;
++			return ERR_MEM;
++		}
++		if (protolen == 1) {
++			in[0] = (u8_t)protocol;
++		} else {
++			in[0] = (u8_t)(protocol >> 8);
++			in[1] = (u8_t)protocol;
++		}
++		if (pbuf_copy_partial(*pb, in + protolen, (*pb)->tot_len, 0) != (*pb)->tot_len) {
++			mem_free(in);
++			return ERR_BUF;
++		}
++		payload = in;
++		if (flush)
++			MPPC_InitCompressionHistory((char *)state->history);
++		if (paylen >= 3 && paylen <= MPPC_HISTORY_LEN) {
++			out = (u8_t *)mem_malloc((mem_size_t)MPPC_MAX_BLOWUP((unsigned)paylen));
++			if (!out) {
++				mem_free(in);
++				MPPC_InitCompressionHistory((char *)state->history);
++				state->hflushed = 1;
++				return ERR_MEM;
++			}
++			source = in;
++			srcCnt = paylen;
++			dest = out;
++			dstCnt = MPPC_MAX_BLOWUP((unsigned)paylen);
++			rtn = MPPC_Compress(&source, &dest, &srcCnt, &dstCnt, (char *)state->history,
++			    state->stateful ? MPPC_SAVE_HISTORY : 0, 0);
++			if (!(rtn & MPPC_EXPANDED) && (rtn & MPPC_OK) == MPPC_OK) {
++				payload = out;
++				paylen = (u16_t)(MPPC_MAX_BLOWUP((unsigned)paylen) - dstCnt);
++				chdr |= MPPE_BIT_C;
++				if (rtn & MPPC_RESTART_HISTORY)
++					chdr |= MPPE_BIT_B;
++			}
++			/* An expanded packet is sent as it came and the compressor
++			 * flushed its history: say so in the next header. */
++			state->hflushed = (rtn & MPPC_EXPANDED) || !state->stateful;
++		} else {
++			/* Too short or too long for the 8192-byte history: sent as is. */
++			MPPC_InitCompressionHistory((char *)state->history);
++			state->hflushed = 1;
++		}
++		np = pbuf_alloc(PBUF_RAW, (u16_t)(MPPE_OVHD + paylen), PBUF_RAM);
++		if (!np) {
++			if (out)
++				mem_free(out);
++			mem_free(in);
++			MPPC_InitCompressionHistory((char *)state->history);
++			state->hflushed = 1;
++			return ERR_MEM;
++		}
++		MEMCPY((u8_t *)np->payload + MPPE_OVHD, payload, paylen);
++		if (out)
++			mem_free(out);
++		mem_free(in);
++	} else {
++		/* TCP stack requires that we don't change the packet payload, therefore we copy
++		 * the whole packet before encryption.
++		 */
++		np = pbuf_alloc(PBUF_RAW, MPPE_OVHD + sizeof(protocol) + (*pb)->tot_len, PBUF_RAM);
++		if (!np) {
++			return ERR_MEM;
++		}
+ 
+-	if ((err = pbuf_copy(np, *pb)) != ERR_OK) {
+-		pbuf_free(np);
+-		return err;
+-	}
++		/* Hide MPPE header + protocol */
++		pbuf_remove_header(np, MPPE_OVHD + sizeof(protocol));
++
++		if ((err = pbuf_copy(np, *pb)) != ERR_OK) {
++			pbuf_free(np);
++			return err;
++		}
++
++		/* Reveal MPPE header + protocol */
++		pbuf_add_header(np, MPPE_OVHD + sizeof(protocol));
+ 
+-	/* Reveal MPPE header + protocol */
+-	pbuf_add_header(np, MPPE_OVHD + sizeof(protocol));
++		pl = (u8_t*)np->payload + MPPE_OVHD;
++		/* Add protocol */
++		/* FIXME: add PFC support */
++		pl[0] = protocol >> 8;
++		pl[1] = protocol;
++	}
+ 
+ 	*pb = np;
+ 	pl = (u8_t*)np->payload;
+ 
+-	state->ccount = (state->ccount + 1) % MPPE_CCOUNT_SPACE;
+-	PPPDEBUG(LOG_DEBUG, ("mppe_compress[%d]: ccount %d\n", pcb->netif->num, state->ccount));
+ 	/* FIXME: use PUT* macros */
+ 	pl[0] = state->ccount>>8;
+ 	pl[1] = state->ccount;
+ 
+-	if (!state->stateful ||	/* stateless mode     */
+-	    ((state->ccount & 0xff) == 0xff) ||	/* "flag" packet      */
+-	    (state->bits & MPPE_BIT_FLUSHED)) {	/* CCP Reset-Request  */
++	if (flush) {
+ 		/* We must rekey */
+-		if (state->stateful) {
+-			PPPDEBUG(LOG_DEBUG, ("mppe_compress[%d]: rekeying\n", pcb->netif->num));
++		if (state->encrypt) {
++			if (state->stateful) {
++				PPPDEBUG(LOG_DEBUG, ("mppe_compress[%d]: rekeying\n", pcb->netif->num));
++			}
++			mppe_rekey(state, 0);
+ 		}
+-		mppe_rekey(state, 0);
+ 		state->bits |= MPPE_BIT_FLUSHED;
+ 	}
+-	pl[0] |= state->bits;
++	pl[0] |= state->bits | chdr;
+ 	state->bits &= ~MPPE_BIT_FLUSHED;	/* reset for next xmit */
+-	pl += MPPE_OVHD;
+-
+-	/* Add protocol */
+-	/* FIXME: add PFC support */
+-	pl[0] = protocol >> 8;
+-	pl[1] = protocol;
+ 
+ 	/* Hide MPPE header */
+ 	pbuf_remove_header(np, MPPE_OVHD);
+ 
+ 	/* Encrypt packet */
+-	for (n = np; n != NULL; n = n->next) {
+-		lwip_arc4_crypt(&state->arc4, (u8_t*)n->payload, n->len);
+-		if (n->tot_len == n->len) {
+-			break;
++	if (state->encrypt) {
++		for (n = np; n != NULL; n = n->next) {
++			lwip_arc4_crypt(&state->arc4, (u8_t*)n->payload, n->len);
++			if (n->tot_len == n->len) {
++				break;
++			}
+ 		}
+ 	}
+ 
+@@ -273,7 +405,7 @@
+ }
+ 
+ /*
+- * Decompress (decrypt) an MPPE packet.
++ * Decompress (decrypt, then decompress) an MPPE/MPPC packet.
+  */
+ err_t
+ mppe_decompress(ppp_pcb *pcb, ppp_mppe_state *state, struct pbuf **pb)
+@@ -282,6 +414,7 @@
+ 	u8_t *pl;
+ 	u16_t ccount;
+ 	u8_t flushed;
++	u8_t bits;
+ 
+ 	/* MPPE Header */
+ 	if (n0->len < MPPE_OVHD) {
+@@ -293,26 +426,41 @@
+ 	}
+ 
+ 	pl = (u8_t*)n0->payload;
+-	flushed = MPPE_BITS(pl) & MPPE_BIT_FLUSHED;
++	bits = MPPE_BITS(pl);
++	flushed = bits & MPPE_BIT_FLUSHED;
+ 	ccount = MPPE_CCOUNT(pl);
+ 	PPPDEBUG(LOG_DEBUG, ("mppe_decompress[%d]: ccount %d\n",
+ 	       pcb->netif->num, ccount));
+ 
+ 	/* sanity checks -- terminate with extreme prejudice */
+-	if (!(MPPE_BITS(pl) & MPPE_BIT_ENCRYPTED)) {
++	if (state->encrypt && !(bits & MPPE_BIT_ENCRYPTED)) {
+ 		PPPDEBUG(LOG_DEBUG,
+ 		       ("mppe_decompress[%d]: ENCRYPTED bit not set!\n",
+ 		       pcb->netif->num));
+ 		state->sanity_errors += 100;
+ 		goto sanity_error;
+ 	}
++	if (!state->encrypt && (bits & MPPE_BIT_ENCRYPTED)) {
++		PPPDEBUG(LOG_DEBUG,
++		       ("mppe_decompress[%d]: unexpected ENCRYPTED bit!\n",
++		       pcb->netif->num));
++		state->sanity_errors += 100;
++		goto sanity_error;
++	}
++	if ((bits & MPPE_BIT_C) && !state->compress) {
++		PPPDEBUG(LOG_DEBUG,
++		       ("mppe_decompress[%d]: unexpected COMPRESSED bit!\n",
++		       pcb->netif->num));
++		state->sanity_errors += 100;
++		goto sanity_error;
++	}
+ 	if (!state->stateful && !flushed) {
+ 		PPPDEBUG(LOG_DEBUG, ("mppe_decompress[%d]: FLUSHED bit not set in "
+ 		       "stateless mode!\n", pcb->netif->num));
+ 		state->sanity_errors += 100;
+ 		goto sanity_error;
+ 	}
+-	if (state->stateful && ((ccount & 0xff) == 0xff) && !flushed) {
++	if (state->stateful && state->encrypt && ((ccount & 0xff) == 0xff) && !flushed) {
+ 		PPPDEBUG(LOG_DEBUG, ("mppe_decompress[%d]: FLUSHED bit not set on "
+ 		       "flag packet!\n", pcb->netif->num));
+ 		state->sanity_errors += 100;
+@@ -332,7 +480,8 @@
+ 
+ 		/* RFC 3078, sec 8.1.  Rekey for every packet. */
+ 		while (state->ccount != ccount) {
+-			mppe_rekey(state, 0);
++			if (state->encrypt)
++				mppe_rekey(state, 0);
+ 			state->ccount = (state->ccount + 1) % MPPE_CCOUNT_SPACE;
+ 		}
+ 	} else {
+@@ -357,7 +506,7 @@
+ 				return ERR_BUF;
+ 			} else {
+ 				/* Rekey for every missed "flag" packet. */
+-				while ((ccount & ~0xff) !=
++				while (state->encrypt && (ccount & ~0xff) !=
+ 				       (state->ccount & ~0xff)) {
+ 					mppe_rekey(state, 0);
+ 					state->ccount =
+@@ -377,19 +526,81 @@
+ 				 */
+ 			}
+ 		}
+-		if (flushed)
++		if (flushed && state->encrypt)
+ 			mppe_rekey(state, 0);
+ 	}
+ 
++	/* A flushed frame restarts the MPPC history (RFC 2118: the receiver
++	 * flushes its history before decompressing a FLUSHED packet). */
++	if (flushed && state->compress)
++		MPPC_InitDecompressionHistory((char *)state->history);
++
+ 	/* Hide MPPE header */
+ 	pbuf_remove_header(n0, MPPE_OVHD);
+ 
+ 	/* Decrypt the packet. */
+-	for (n = n0; n != NULL; n = n->next) {
+-		lwip_arc4_crypt(&state->arc4, (u8_t*)n->payload, n->len);
+-		if (n->tot_len == n->len) {
+-			break;
++	if (state->encrypt) {
++		for (n = n0; n != NULL; n = n->next) {
++			lwip_arc4_crypt(&state->arc4, (u8_t*)n->payload, n->len);
++			if (n->tot_len == n->len) {
++				break;
++			}
++		}
++	}
++
++	if (bits & MPPE_BIT_C) {
++		u8_t *in, *out;
++		struct pbuf *np;
++		unsigned long srcCnt, dstCnt;
++		unsigned char *source, *dest;
++		u16_t inlen = n0->tot_len;
++		int rtn;
++
++		/* The compressed data of one frame can never exceed the history. */
++		in = (u8_t *)mem_malloc((mem_size_t)(inlen + MPPC_INPUT_PAD));
++		out = (u8_t *)mem_malloc((mem_size_t)(MPPC_DECOMP_MAX + 1 + MPPC_INPUT_PAD));
++		if (!in || !out) {
++			if (in)
++				mem_free(in);
++			if (out)
++				mem_free(out);
++			state->discard = 1;
++			ccp_resetrequest(pcb);
++			return ERR_BUF;
++		}
++		if (pbuf_copy_partial(n0, in, inlen, 0) != inlen) {
++			mem_free(in);
++			mem_free(out);
++			return ERR_BUF;
++		}
++		memset(in + inlen, 0, MPPC_INPUT_PAD);
++		source = in;
++		srcCnt = inlen;
++		dest = out;
++		dstCnt = MPPC_DECOMP_MAX + 1;
++		rtn = MPPC_Decompress(&source, &dest, &srcCnt, &dstCnt, (char *)state->history,
++		    (bits & MPPE_BIT_B) ? MPPC_RESTART_HISTORY : 0);
++		mem_free(in);
++		if ((rtn & MPPC_DEST_EXHAUSTED) || (rtn & MPPC_OK) != MPPC_OK) {
++			PPPDEBUG(LOG_DEBUG, ("mppe_decompress[%d]: MPPC failed 0x%x\n",
++			       pcb->netif->num, rtn));
++			mem_free(out);
++			/* The history is no longer in step with the peer's: wait for
++			 * its Reset-Ack and the next FLUSHED frame (RFC 2118 sec. 5). */
++			state->discard = 1;
++			state->sanity_errors++;
++			ccp_resetrequest(pcb);
++			return ERR_BUF;
++		}
++		np = pbuf_alloc(PBUF_RAW, (u16_t)((MPPC_DECOMP_MAX + 1) - dstCnt), PBUF_RAM);
++		if (!np) {
++			mem_free(out);
++			return ERR_MEM;
+ 		}
++		MEMCPY(np->payload, out, np->tot_len);
++		mem_free(out);
++		pbuf_free(n0);
++		*pb = np;
+ 	}
+ 
+ 	/* good packet credit */
+--- a/src/netif/ppp/ppp.c
++++ b/src/netif/ppp/ppp.c
+@@ -251,6 +251,12 @@
+   pcb->settings.refuse_mppe_40 = !!(flags & PPP_MPPE_REFUSE_40);
+   pcb->settings.refuse_mppe_128 = !!(flags & PPP_MPPE_REFUSE_128);
+ }
++
++/* Set MPPC (Microsoft Point to Point Compression, RFC 2118) */
++void ppp_set_mppc(ppp_pcb *pcb, u8_t enable) {
++  LWIP_ASSERT("pcb->phase == PPP_PHASE_DEAD", pcb->phase == PPP_PHASE_DEAD);
++  pcb->settings.mppc = !!enable;
++}
+ #endif /* MPPE_SUPPORT */
+ 
+ #if PPP_NOTIFY_PHASE
+@@ -405,6 +411,10 @@
+ 
+   netif_remove(pcb->netif);
+ 
++#if MPPE_SUPPORT
++  mppe_free(&pcb->mppe_comp);
++  mppe_free(&pcb->mppe_decomp);
++#endif /* MPPE_SUPPORT */
+   err = pcb->link_cb->free(pcb, pcb->link_ctx_cb);
+ 
+   LWIP_MEMPOOL_FREE(PPP_PCB, pcb);
+@@ -740,6 +750,8 @@
+ #endif /* PPP_STATS_SUPPORT */
+ #if MPPE_SUPPORT
+   pcb->mppe_keys_set = 0;
++  mppe_free(&pcb->mppe_comp);
++  mppe_free(&pcb->mppe_decomp);
+   memset(&pcb->mppe_comp, 0, sizeof(pcb->mppe_comp));
+   memset(&pcb->mppe_decomp, 0, sizeof(pcb->mppe_decomp));
+ #endif /* MPPE_SUPPORT */

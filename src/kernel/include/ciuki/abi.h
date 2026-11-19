@@ -164,6 +164,8 @@ _Static_assert(sizeof(struct ciuki_joystick_identity)==56, "joystick identity AB
 #define CIUKI_PPP_DEFAULT_ROUTE 1u
 #define CIUKI_PPP_PEER_DNS 2u
 #define CIUKI_PPP_VJ 4u
+/* fx-gap61 NW-11: offer and accept MPPC software compression (RFC 2118) in CCP. */
+#define CIUKI_PPP_COMPRESS 8u
 #define CIUKI_PPP_AUTH_PAP 1u
 #define CIUKI_PPP_AUTH_CHAP 2u
 #define CIUKI_PPP_AUTH_MSCHAP 4u
@@ -1680,6 +1682,18 @@ _Static_assert(sizeof(struct ciuki_net_state) == 96, "network state ABI");
  * User") and keeps the server answering. */
 #define CIUKI_DUN_ANSWER 128u
 #define CIUKI_DUN_CALLER 256u
+/* fx-gap61 NW-11: "Enable software compression" of the Windows 98 Server Types
+ * dialog and of the Dial-Up Server: MPPC (RFC 2118) is offered and accepted in
+ * CCP option 18 (C bit) alone or together with MPPE; one 8192-byte history per
+ * direction, CCP Reset-Request/Ack resynchronisation. Valid on dial-up, the
+ * Dial-Up Server and the VPN adapter; refused on a null-modem cable (CABLE_*). */
+#define CIUKI_DUN_COMPRESS 512u
+/* fx-gap61 NW-11: "Enable software compression" of the Windows 98 Server Types
+ * dialog and of the Dial-Up Server: MPPC (RFC 2118) is offered and accepted in
+ * CCP option 18 (C bit) alone or together with MPPE; one 8192-byte history per
+ * direction, CCP Reset-Request/Ack resynchronisation. Valid on dial-up, the
+ * Dial-Up Server and the VPN adapter; refused on a null-modem cable (CABLE_*). */
+#define CIUKI_DUN_COMPRESS 512u
 struct ciuki_dialup {
     uint32_t version;
     uint32_t size;

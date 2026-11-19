@@ -223,6 +223,12 @@ that token and the same retained COM description. No password in STATUS.
 #define CIUKI_PPP_DEFAULT_ROUTE 1u
 #define CIUKI_PPP_PEER_DNS 2u
 #define CIUKI_PPP_VJ 4u
+```
+
+fx-gap61 NW-11: offer and accept MPPC software compression (RFC 2118) in CCP.
+
+```c
+#define CIUKI_PPP_COMPRESS 8u
 #define CIUKI_PPP_AUTH_PAP 1u
 #define CIUKI_PPP_AUTH_CHAP 2u
 #define CIUKI_PPP_AUTH_MSCHAP 4u
@@ -2057,6 +2063,26 @@ User") and keeps the server answering.
 ```c
 #define CIUKI_DUN_ANSWER 128u
 #define CIUKI_DUN_CALLER 256u
+```
+
+fx-gap61 NW-11: "Enable software compression" of the Windows 98 Server Types
+dialog and of the Dial-Up Server: MPPC (RFC 2118) is offered and accepted in
+CCP option 18 (C bit) alone or together with MPPE; one 8192-byte history per
+direction, CCP Reset-Request/Ack resynchronisation. Valid on dial-up, the
+Dial-Up Server and the VPN adapter; refused on a null-modem cable (CABLE_*).
+
+```c
+#define CIUKI_DUN_COMPRESS 512u
+```
+
+fx-gap61 NW-11: "Enable software compression" of the Windows 98 Server Types
+dialog and of the Dial-Up Server: MPPC (RFC 2118) is offered and accepted in
+CCP option 18 (C bit) alone or together with MPPE; one 8192-byte history per
+direction, CCP Reset-Request/Ack resynchronisation. Valid on dial-up, the
+Dial-Up Server and the VPN adapter; refused on a null-modem cable (CABLE_*).
+
+```c
+#define CIUKI_DUN_COMPRESS 512u
 struct ciuki_dialup {
     uint32_t version;
     uint32_t size;
@@ -9451,6 +9477,13 @@ F6 approved extension, 2026-10-20; public integers are SDK-owned.
 #define IPPROTO_UDP 17
 #define NSPROTO_IPX 1000
 #define NSPROTO_SPX 1256
+```
+
+fx-gap61 (NW-13): SPX II sockets fall back to SPX on the wire (an SPX II
+endpoint talks SPX to a peer that does not set the SPX II bit).
+
+```c
+#define NSPROTO_SPXII 1257
 #define IPX_PTYPE 0x4000
 #define IPX_FILTERPTYPE 0x4001
 #define IPX_DSTYPE 0x4002

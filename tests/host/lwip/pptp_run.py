@@ -14,7 +14,7 @@ flags = ['clang', '-std=c17', '-D_DEFAULT_SOURCE', '-DLWIP_HOST', '-O1', '-g', '
          *r['includes'](source), '-I' + str(ROOT / 'src/kernel/include')]
 port = ROOT / 'src/kernel/net/lwip'
 files = [source / 'src' / n for n in r['SOURCES']] + [port / 'sys_arch.c', port / 'workspace.c', port / 'dialup.c', port / 'pptp.c',
-         port / 'ppp_libc.c', ROOT / 'tests/host/lwip/pptp_test.c']
+         port / 'ppp_libc.c', port / 'mppc.c', ROOT / 'tests/host/lwip/pptp_test.c']
 objects = []
 for i, p in enumerate(files):
     obj = out / f'{i}.o'

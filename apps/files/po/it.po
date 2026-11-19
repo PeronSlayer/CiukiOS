@@ -3317,6 +3317,10 @@ msgid "Require data &encryption (VPN)"
 msgstr "Richiedi &crittografia dei dati (VPN)"
 
 #: apps/files/network_objects.inc
+msgid "Enable software &compression"
+msgstr "Abilita &compressione software"
+
+#: apps/files/network_objects.inc
 msgid "IP address (blank: server):"
 msgstr "Indirizzo IP (vuoto: server):"
 

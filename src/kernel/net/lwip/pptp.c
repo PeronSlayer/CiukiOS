@@ -360,6 +360,7 @@ static void start_ppp(void)
     uint32_t f=vpn.status.flags;
     ppp_set_auth(p,(f&CIUKI_DUN_ENCRYPT_DATA) ? PPPAUTHTYPE_MSCHAP|PPPAUTHTYPE_MSCHAP_V2 : (f&CIUKI_DUN_ENCRYPTED_PASSWORD) ? PPPAUTHTYPE_CHAP|PPPAUTHTYPE_MSCHAP|PPPAUTHTYPE_MSCHAP_V2 : PPPAUTHTYPE_ANY,vpn.status.user,vpn.status.password);
     if(f&CIUKI_DUN_ENCRYPT_DATA)ppp_set_mppe(p,PPP_MPPE_ENABLE|PPP_MPPE_ALLOW_STATEFUL);
+    ppp_set_mppc(p,(f&CIUKI_DUN_COMPRESS) ? 1 : 0);
     /* Server-assigned name servers (the Windows 98 default). */
     ppp_set_usepeerdns(p,1);
     for(unsigned i=0;i<DNS_MAX_SERVERS;i++)vpn.previous_dns[i]=*dns_getserver((u8_t)i);
@@ -590,7 +591,7 @@ static void control_core(void *arg)
     if(vpn.active && (!owner || owner->uid!=c->uid || owner->session_id!=c->session_id)) {q->error=-EACCES;return;}
     if(q->op!=CIUKI_DUN_GET && r->generation!=vpn.status.generation) {q->error=-EAGAIN;return;}
     if(q->op==CIUKI_DUN_CONNECT) {
-        const uint32_t allowed=CIUKI_DUN_VPN|CIUKI_DUN_ENCRYPTED_PASSWORD|CIUKI_DUN_ENCRYPT_DATA|CIUKI_DUN_DEFAULT_ROUTE;
+        const uint32_t allowed=CIUKI_DUN_VPN|CIUKI_DUN_ENCRYPTED_PASSWORD|CIUKI_DUN_ENCRYPT_DATA|CIUKI_DUN_DEFAULT_ROUTE|CIUKI_DUN_COMPRESS;
         if(vpn.active) {q->error=-EBUSY;return;}
         if(!(r->flags&CIUKI_DUN_VPN) || (r->flags&~allowed) || r->idle_seconds>86400 ||
             !memchr(r->phone,0,sizeof(r->phone)) || !memchr(r->user,0,sizeof(r->user)) || !memchr(r->password,0,sizeof(r->password)) ||

@@ -84,7 +84,7 @@ static void dp_tunnel(struct dp_call *c)
         unsigned auth=n->authentication;
         r=(struct ciuki_dialup){.version=CIUKI_DUN_VERSION,.size=sizeof(r),.generation=generation,.flags=CIUKI_DUN_VPN|
             (n->ppp_flags&CIUKI_PPP_DEFAULT_ROUTE?CIUKI_DUN_DEFAULT_ROUTE:0u)|(auth && !(auth&CIUKI_PPP_AUTH_PAP)?CIUKI_DUN_ENCRYPTED_PASSWORD:0u)|
-            (n->ppp_flags&FN_PPP_ENCRYPT?CIUKI_DUN_ENCRYPT_DATA:0u)};
+            (n->ppp_flags&FN_PPP_ENCRYPT?CIUKI_DUN_ENCRYPT_DATA:0u)|(n->ppp_flags&FN_PPP_COMPRESS?CIUKI_DUN_COMPRESS:0u)};
         snprintf(r.phone,sizeof(r.phone),"%s",n->phone);
         if(n->domain[0])snprintf(r.user,sizeof(r.user),"%s\\%s",n->domain,n->username);else snprintf(r.user,sizeof(r.user),"%s",n->username);
         snprintf(r.password,sizeof(r.password),"%s",n->password);
@@ -115,7 +115,7 @@ static void dp_worker(void *v)
 {
     struct dp_call *c=v;struct dp_ops *o=&c->ops;int fd=-1,error=0,started=0,stopping=0;uint64_t stop_at=0;
     if(c->connection.port==FN_VPN_PORT) { dp_tunnel(c);return; }
-    struct ciuki_ppp_config config={.version=CIUKI_PPP_VERSION,.size=sizeof(config),.flags=c->connection.ppp_flags&7u,.authentication=c->connection.authentication,.address=c->connection.address,.dns={c->connection.dns[0],c->connection.dns[1]}};
+    struct ciuki_ppp_config config={.version=CIUKI_PPP_VERSION,.size=sizeof(config),.flags=(c->connection.ppp_flags&7u)|(c->connection.ppp_flags&FN_PPP_COMPRESS?CIUKI_PPP_COMPRESS:0u),.authentication=c->connection.authentication,.address=c->connection.address,.dns={c->connection.dns[0],c->connection.dns[1]}};
     if(c->connection.domain[0])snprintf(config.username,sizeof(config.username),"%s\\%s",c->connection.domain,c->connection.username);else snprintf(config.username,sizeof(config.username),"%s",c->connection.username);
     snprintf(config.password,sizeof(config.password),"%s",c->connection.password);
     dp_progress(c,_("Opening the modem..."),0,NULL);fd=(o->open)(o->context,c->connection.port);if(fd<0) { error=-errno;goto done; }

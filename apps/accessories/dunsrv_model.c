@@ -64,7 +64,8 @@ int dunsrv_record(const struct dunsrv_settings *s, const char *password, uint32_
     r->version = CIUKI_DUN_VERSION; r->size = sizeof(*r); r->generation = generation;
     /* COM1..COM4 are kernel ports 0..3, as the DCC window uses them. */
     r->port = s->port; r->baud = s->baud;
-    r->flags = CIUKI_DUN_ANSWER | (s->encrypted ? CIUKI_DUN_ENCRYPTED_PASSWORD : 0);
+    /* The Windows 98 Dial-Up Server supports software compression (Resource Kit ch. 19): MPPC is always offered. */
+    r->flags = CIUKI_DUN_ANSWER | CIUKI_DUN_COMPRESS | (s->encrypted ? CIUKI_DUN_ENCRYPTED_PASSWORD : 0);
     if (s->password_on) memcpy(r->password, password, n);
     return 0;
 }

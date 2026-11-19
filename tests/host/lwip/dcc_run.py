@@ -15,7 +15,7 @@ flags = ['clang', '-std=c17', '-D_DEFAULT_SOURCE', '-DLWIP_HOST', '-O1', '-g', '
          *r['includes'](source), '-I' + str(ROOT / 'src/kernel/include'),
          '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include')]
 port = ROOT / 'src/kernel/net/lwip'
-files = [source / 'src' / n for n in r['SOURCES']] + [port / 'sys_arch.c', port / 'workspace.c', port / 'dialup.c', port / 'pptp.c', port / 'ppp_libc.c']
+files = [source / 'src' / n for n in r['SOURCES']] + [port / 'sys_arch.c', port / 'workspace.c', port / 'dialup.c', port / 'pptp.c', port / 'ppp_libc.c', port / 'mppc.c']
 # Only the responder (browser.c) and its name helpers (config.c) are reached;
 # section GC drops config.c's unused secret-store paths.
 apps = [ROOT / 'apps/netshare' / n for n in ('browser.c', 'config.c', 'secrets.c')] + [ROOT / 'apps/accessories/dcc_model.c', ROOT / 'tests/host/lwip/dcc_cable.c']

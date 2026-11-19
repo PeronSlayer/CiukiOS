@@ -165,12 +165,13 @@ struct modem_fixture {
 };
 static int modem_open(void *v,unsigned port)
 { struct modem_fixture *m=v;assert(port==3);m->opened++;return 93; }
+static unsigned modem_ppp_flags=7;   /* fx-gap61 NW-11: 15 adds CIUKI_PPP_COMPRESS */
 static int modem_control(void *v,int fd,uint32_t op,void *record,size_t bytes)
 {
     struct modem_fixture *m=v;assert(fd==93);m->controls++;
     if(op==COM_SET_LINE) { const struct ciuki_com_line *q=record;assert(bytes==sizeof(*q) && q->baud==57600 && q->data_bits==8 && q->stop_bits==1);return 0; }
     if(op==COM_SET_MODEM) { const struct ciuki_com_modem *q=record;assert(bytes==sizeof(*q));if(!q->outputs)m->hangup++;return 0; }
-    if(op==COM_PPP_START) { struct ciuki_ppp_config *q=record;assert(bytes==sizeof(*q) && !q->token && q->flags==7 && q->authentication==15 && !strcmp(q->username,"OFFICE\\tester") && !strcmp(q->password,"secret"));m->ppp++;q->token=99;return 0; }
+    if(op==COM_PPP_START) { struct ciuki_ppp_config *q=record;assert(bytes==sizeof(*q) && !q->token && q->flags==modem_ppp_flags && q->authentication==15 && !strcmp(q->username,"OFFICE\\tester") && !strcmp(q->password,"secret"));m->ppp++;q->token=99;return 0; }
     if(op==COM_PPP_INPUT) { struct ciuki_ppp_data *q=record;assert(bytes==sizeof(*q) && q->token==99 && ((q->length==4 && q->data[0]==0x7e) || (q->length==1 && q->data[0]==10)));if(q->length==4)m->input++;return 0; }
     if(op==COM_PPP_OUTPUT) { struct ciuki_ppp_data *q=record;assert(bytes==sizeof(*q) && q->token==99 && q->length==CIUKI_PPP_CHUNK);q->length=m->output++?0:5;if(q->length)memcpy(q->data,"PPP!!",5);return 0; }
     struct ciuki_ppp_status *q=record;assert(bytes==sizeof(*q) && q->token==99);
@@ -244,6 +245,13 @@ static void tunnel_tests(void)
         else assert(!call.error && t.connected && t.disconnects==1 && !strcmp(call.progress,"Disconnected"));
         pthread_mutex_destroy(&call.lock);
     }
+    {   /* fx-gap61 NW-11: the tunnel carries "Enable software compression" as CIUKI_DUN_COMPRESS. */
+        struct tunnel_fixture t={.slot={.version=1,.size=sizeof(struct ciuki_dialup),.generation=21,.flags=CIUKI_DUN_VPN}};
+        struct fn_connection vpn={.name="Office VPN",.phone="vpn.example.test",.port=FN_VPN_PORT,.baud=57600,.data=8,.stop=1,.outputs=3,.authentication=8,
+            .ppp_flags=FN_PPP_ENCRYPT|FN_PPP_COMPRESS,.username="alice",.password="vpnpass"};
+        struct dp_call call={.connection=vpn};call.ops=(struct dp_ops){.now=tunnel_now,.sleep=tunnel_sleep,.context=&t,.tunnel=tunnel_call};t.call=&call;assert(!pthread_mutex_init(&call.lock,NULL));
+        dp_worker(&call);assert(t.connects==1 && t.connect.flags==(CIUKI_DUN_VPN|CIUKI_DUN_ENCRYPTED_PASSWORD|CIUKI_DUN_ENCRYPT_DATA|CIUKI_DUN_COMPRESS));pthread_mutex_destroy(&call.lock);
+    }
     struct fn_connection bad={.name="Bad",.phone="vpn example",.port=FN_VPN_PORT,.baud=57600,.data=8,.stop=1,.outputs=3,.authentication=15,.ppp_flags=7};
     assert(!fn_connection_valid(&bad));strcpy(bad.phone,"vpn.example.test");bad.legacy=1;assert(!fn_connection_valid(&bad));
     bad.legacy=0;assert(fn_connection_valid(&bad));strcpy(bad.phone,"5551234");bad.port=9;assert(!fn_connection_valid(&bad));
@@ -265,6 +273,11 @@ static void modem_tests(void)
         else assert(fixture.ppp==1 && fixture.input==1 && fixture.stop==1 && !call.error && !strcmp(call.progress,"Disconnected"));
         assert(!call.connection.password[0]);pthread_mutex_destroy(&call.lock);
     }
+    /* fx-gap61 NW-11: "Enable software compression" reaches the kernel PPP start (CIUKI_PPP_COMPRESS); off sends nothing. */
+    {   modem_ppp_flags=7|CIUKI_PPP_COMPRESS;
+        struct modem_fixture fixture={.failure=0};struct dp_call call={.connection=modem_connection()};call.connection.ppp_flags=7|FN_PPP_COMPRESS;fixture.call=&call;call.ops=modem_ops(&fixture);
+        assert(!pthread_mutex_init(&call.lock,NULL));dp_worker(&call);assert(fixture.ppp==1 && !call.error);pthread_mutex_destroy(&call.lock);modem_ppp_flags=7;
+        assert(fn_connection_valid(&call.connection) && !fn_connection_valid(&(struct fn_connection){.name="Bad",.phone="5551234",.port=3,.baud=57600,.data=8,.stop=1,.outputs=11,.authentication=15,.ppp_flags=32}));   }
     /* Exercise the actual owned pthread wrapper and its destructor as well
      * as the deterministic worker state machine above. */
     struct modem_fixture background={.failure=2};struct dp_ops operations=modem_ops(&background);struct fn_connection connection=modem_connection();
@@ -290,7 +303,7 @@ static void connection_tests(const char *frames,const char *directory)
     struct fn_connection migrated=readback;migrated.legacy=0;assert(!fn_connection_change(directory,&readback,&migrated));assert(access(stored,F_OK) && errno==ENOENT);assert(!fn_connection_change(directory,&migrated,NULL));
     assert(!fn_name_valid("../oops") && !fn_name_valid("NUL.") && !fn_phone_valid("555\rATH") && !fn_baud_valid(99999));
     memset(&app,0,sizeof(app));du_init(&ui,pixels,600,430);app.launch=launch;fn_attach(&app,&ui,1,directory);wait_job();assert(!app.count);
-    click(FN_NEW);du_set_text(du_get(&ui,FN_NAME),"Modem");du_set_text(du_get(&ui,FN_PHONE),"5551234");du_set_text(du_get(&ui,FN_PORT),"3");frame(frames,"dialup-properties");click(FN_SAVE);wait_job();assert(app.count==1 && !app.editing);
+    click(FN_NEW);du_set_text(du_get(&ui,FN_NAME),"Modem");du_set_text(du_get(&ui,FN_PHONE),"5551234");du_set_text(du_get(&ui,FN_PORT),"3");frame(frames,"dialup-properties");click(FN_SAVE);wait_job();assert(app.count==1 && !app.editing && app.connections[0].ppp_flags==FN_PPP_DEFAULT);   /* software compression is on by default, as in Windows 98 */
     frame(frames,"dialup-folder");
     /* fx-bc-nw5: Connections > Dial-Up Server opens the server window. */
     click(FN_SERVER);assert(!strcmp(launched_program,"dcc") && !strcmp(launched_path,"--dial-up-server") && desk_files_network_launch(launched_program,launched_path));
@@ -299,6 +312,8 @@ static void connection_tests(const char *frames,const char *directory)
     du_set_text(du_get(&ui,FN_USER),"tester");du_set_text(du_get(&ui,FN_DOMAIN),"OFFICE");
     struct du_event key={.type=DU_EV_KEY,.id=FN_PASSWORD};for(const char *ch="secret";*ch;ch++) { key.ch=(unsigned char)*ch;fn_event(&ui,&key,&app); }
     assert(!strcmp(app.desired.password,"secret") && !du_get(&ui,FN_PASSWORD)->text[0]);frame(frames,"dialup-server-types");
+    assert(du_get(&ui,FN_COMPRESS)->value);click(FN_COMPRESS);assert(!du_get(&ui,FN_COMPRESS)->value && fn_capture(&app) && !(app.desired.ppp_flags&FN_PPP_COMPRESS));
+    app.config_page=1;fn_build(&app);click(FN_COMPRESS);assert(du_get(&ui,FN_COMPRESS)->value && fn_capture(&app) && (app.desired.ppp_flags&FN_PPP_COMPRESS));app.config_page=1;fn_build(&app);
     assert(fn_capture(&app));app.config_page=2;fn_build(&app);du_set_text(du_get(&ui,FN_IP),"172.16.1.2");assert(fn_capture(&app) && app.desired.address==htonl(0xac100102));frame(frames,"dialup-tcpip");
     app.config_page=1;fn_build(&app);click(FN_SAVE);wait_job();assert(!app.editing && app.count==1 && !app.connections[0].password[0]);
     struct dp_call live={.connection=modem_connection(),.job={.started=1},.status={.state=CIUKI_PPP_CONNECTED,.address=htonl(0xac100102)}};assert(!pthread_mutex_init(&live.lock,NULL));strcpy(live.progress,"Connected");app.call=&live;fn_build(&app);fn_idle(&app);assert(du_get(&ui,FN_OPEN)->disabled && !du_get(&ui,FN_DISCONNECT)->disabled);frame(frames,"dialup-connected");click(FN_DISCONNECT);assert(dp_stopping(&live));fn_idle(&app);live.job.started=0;live.stop=0;live.error=-EIO;strcpy(live.progress,"Connection failed: I/O error");fn_idle(&app);assert(strstr(app.status,"failed") && !strstr(app.status,"Connected:"));app.call=NULL;pthread_mutex_destroy(&live.lock);fn_build(&app);

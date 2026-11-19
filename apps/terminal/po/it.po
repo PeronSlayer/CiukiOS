@@ -553,6 +553,23 @@ msgstr "Proto Indirizzo locale            Indirizzo remoto        Stato         
 msgid "%s  %llu ms (destination unreachable)"
 msgstr "%s  %llu ms (destinazione non raggiungibile)"
 
+#: apps/terminal/network_use.inc
+msgid "The syntax of this command is:\n\nNET LOGON user [password] /DOMAIN:name [/YES] [/SAVEPW:NO]\n"
+msgstr "La sintassi del comando è:\n\nNET LOGON utente [password] /DOMAIN:nome [/YES] [/SAVEPW:NO]\n"
+
+#: apps/terminal/network_use.inc
+msgid "No domain server was available to validate your password.\n"
+msgstr "Nessun server di dominio era disponibile per convalidare la password.\n"
+
+#: apps/terminal/network_use.inc
+#, c-format
+msgid "The domain controller %s has validated the logon of %s in the domain %s.\n"
+msgstr "Il controller di dominio %s ha convalidato l'accesso di %s nel dominio %s.\n"
+
+#: apps/terminal/network_use.inc
+msgid "The domain password you supplied is not correct.\n"
+msgstr "La password di dominio fornita non è corretta.\n"
+
 #: apps/terminal/network.c
 msgid "Type NET TIME \\\\computer [/SET] [/YES]; CiukiOS reads the time of an SMB server.\n"
 msgstr "Digitare NET TIME \\\\computer [/SET] [/YES]; CiukiOS legge l'ora di un server SMB.\n"

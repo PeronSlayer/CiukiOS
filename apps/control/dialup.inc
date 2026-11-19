@@ -16,7 +16,7 @@ static void dun_start(struct cp_app *a,unsigned operation)
         q.entry.connection.port=values[0]-1;q.entry.connection.baud=values[1];q.entry.connection.idle_seconds=values[2];
         int vpn=du_get(a->ui,CP_DUN_VPN)->value==1;
         q.entry.connection.flags=(du_get(a->ui,CP_DUN_AUTH)->value ? 1u : 0u)|(du_get(a->ui,CP_DUN_ENCRYPT)->value ? 2u : 0u)|(du_get(a->ui,CP_DUN_ROUTE)->value ? 4u : 0u)|
-            (!vpn && du_get(a->ui,CP_DUN_DIRECT)->value ? 8u : 0u)|(vpn ? CIUKI_DUN_VPN : 0u);
+            (!vpn && du_get(a->ui,CP_DUN_DIRECT)->value ? 8u : 0u)|(vpn ? CIUKI_DUN_VPN : 0u)|(du_get(a->ui,CP_DUN_COMPRESS)->value ? CIUKI_DUN_COMPRESS : 0u);
     }
     a->dun_operation=operation;a->dun_next=a->ui->now+1000000000ull;
     int e=a->host.dun_begin(a->host.ctx,&q);
@@ -55,7 +55,7 @@ static void dun_poll(struct cp_app *a)
 static void dun_build(struct cp_app *a)
 {
     struct cp_dun_entry *entry=&a->dun.entries[a->dun_selected];
-    if(!entry->name[0] && !entry->connection.baud) {entry->connection.baud=57600;entry->connection.flags=CIUKI_DUN_DEFAULT_ROUTE;}
+    if(!entry->name[0] && !entry->connection.baud) {entry->connection.baud=57600;entry->connection.flags=CIUKI_DUN_DEFAULT_ROUTE|CIUKI_DUN_COMPRESS;}   /* Windows 98 defaults: default gateway, software compression */
     add(a,DU_BUTTON,CP_DUN_BACK,24,40,120,24,_("Connections"));
     add(a,DU_BUTTON,CP_DUN_REFRESH,390,40,142,24,_("Refresh status"));
     for(unsigned i=0;i<CP_DUN_ENTRIES;i++)a->dun_items[i]=(struct du_item){.text={a->dun.entries[i].name[0] ? a->dun.entries[i].name : _("(New connection)")}};
@@ -77,15 +77,17 @@ static void dun_build(struct cp_app *a)
     for(unsigned i=0;i<3;i++) {snprintf(value,sizeof(value),"%u",ns[i]);add(a,DU_EDIT,nums[i],24+(int)i*174,250,160,24,value);}
     const int bits[]={CP_DUN_AUTH,CP_DUN_ENCRYPT,CP_DUN_ROUTE,CP_DUN_DIRECT};
     const char *names[]={_("Require encrypted password"),_("Require data encryption"),_("Use default gateway"),_("Direct serial cable (no dial)")};
-    for(unsigned i=0;i<4;i++)add(a,DU_CHECKBOX,bits[i],24+(int)(i%2)*260,282+(int)(i/2)*24,254,22,names[i])->value=!!(entry->connection.flags&(1u<<i));
+    for(unsigned i=0;i<4;i++)add(a,DU_CHECKBOX,bits[i],24+(int)(i%2)*260,274+(int)(i/2)*22,254,22,names[i])->value=!!(entry->connection.flags&(1u<<i));
+    /* Windows 98 Server Types > Enable software compression (MPPC, RFC 2118). */
+    add(a,DU_CHECKBOX,CP_DUN_COMPRESS,24,318,254,22,_("Enable software compression"))->value=!!(entry->connection.flags&CIUKI_DUN_COMPRESS);
     if(vpn) {
         /* The tunnel has no serial line: port, speed and cable do not apply. */
         static const int serial[]={CP_DUN_PORT,CP_DUN_BAUD,CP_DUN_DIRECT};
         for(unsigned i=0;i<3;i++)du_get(a->ui,serial[i])->disabled=1;
         du_get(a->ui,CP_DUN_DIRECT)->value=0;
     }
-    add(a,DU_BUTTON,CP_DUN_STORE,24,338,118,24,_("Save"));add(a,DU_BUTTON,CP_DUN_DELETE,150,338,118,24,_("Remove"));
-    add(a,DU_BUTTON,CP_DUN_DIAL,276,338,122,24,_("Connect"));add(a,DU_BUTTON,CP_DUN_HANGUP,406,338,126,24,_("Disconnect"));
+    add(a,DU_BUTTON,CP_DUN_STORE,24,346,118,24,_("Save"));add(a,DU_BUTTON,CP_DUN_DELETE,150,346,118,24,_("Remove"));
+    add(a,DU_BUTTON,CP_DUN_DIAL,276,346,122,24,_("Connect"));add(a,DU_BUTTON,CP_DUN_HANGUP,406,346,126,24,_("Disconnect"));
     dun_note(a);
     if(a->dun_busy)for(unsigned i=0;i<a->ui->count;i++)if(a->ui->widgets[i].id>=CP_DUN_BACK && a->ui->widgets[i].id<=CP_DUN_VPN)a->ui->widgets[i].disabled=1;
 }
@@ -108,7 +110,7 @@ static int dun_event(struct cp_app *a,const struct du_event *e)
         size_t caps[]={sizeof(entry->name),sizeof(entry->connection.phone),sizeof(entry->connection.user)};
         for(unsigned i=0;i<3;i++)snprintf(dest[i],caps[i],"%s",du_get(a->ui,ids[i])->text);
         entry->connection.flags=(du_get(a->ui,CP_DUN_AUTH)->value ? CIUKI_DUN_ENCRYPTED_PASSWORD : 0u)|(du_get(a->ui,CP_DUN_ENCRYPT)->value ? CIUKI_DUN_ENCRYPT_DATA : 0u)|
-            (du_get(a->ui,CP_DUN_ROUTE)->value ? CIUKI_DUN_DEFAULT_ROUTE : 0u)|(e->index ? CIUKI_DUN_VPN : du_get(a->ui,CP_DUN_DIRECT)->value ? CIUKI_DUN_DIRECT : 0u);
+            (du_get(a->ui,CP_DUN_ROUTE)->value ? CIUKI_DUN_DEFAULT_ROUTE : 0u)|(du_get(a->ui,CP_DUN_COMPRESS)->value ? CIUKI_DUN_COMPRESS : 0u)|(e->index ? CIUKI_DUN_VPN : du_get(a->ui,CP_DUN_DIRECT)->value ? CIUKI_DUN_DIRECT : 0u);
         if(!entry->connection.baud)entry->connection.baud=57600;
         build(a);return 1;
     }
