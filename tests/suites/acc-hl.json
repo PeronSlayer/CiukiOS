@@ -1,0 +1,1602 @@
+{
+ "schema_version": 1,
+ "image": "full",
+ "acceptance": true,
+ "directive": "fx-hlplay evidence (lead glue, 2026-11-19): Half-Life CD install and OpenGL launch on qemu-t23, local-only. Run: scripts/test/acceptance.sh --suite acc-hl",
+ "cases": [
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "id": "acc-hl-install",
+   "item": 9,
+   "timeout": 7200,
+   "items": {
+    "9": [
+     "boot",
+     "launch",
+     "engine",
+     "shutdown",
+     "disk"
+    ]
+   },
+   "title": "Half-Life installs from the owner's CD image (D:\\SETUP.EXE, default answers): hl.exe and hw.dll, Start-menu link",
+   "devices": {
+    "optical": "empty"
+   },
+   "media": {
+    "hl": {
+     "generator": "xorriso",
+     "label": "HALFLIFE",
+     "image": "build/lead-scratch/private-hl/hl.iso"
+    }
+   },
+   "pending": {
+    "directive": "fx-hlplay",
+    "requires": [
+     "build/lead-scratch/private-hl/hl.iso"
+    ],
+    "reason": "local-only: the owner's Half-Life CD image (build/lead-scratch/private-hl/hl.iso, never tracked)"
+   },
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 15
+    },
+    {
+     "name": "hl-insert",
+     "check": "launch",
+     "settle": 3,
+     "actions": [
+      {
+       "media": {
+        "insert": "hl"
+       }
+      }
+     ],
+     "note": "QMP blockdev-change-medium with the owner's Half-Life CD image attached in place (media image, never copied or tracked)"
+    },
+    {
+     "name": "hl-mount",
+     "check": "launch",
+     "timeout": 180,
+     "wait": "^\\[storage\\] optical slot=\\d+ drive=(?P<hl_cd>D) mode=ro generation=\\d+ result=\\d+ reason=mounted$"
+    },
+    {
+     "name": "hl-autoplay",
+     "check": "launch",
+     "timeout": 120,
+     "settle": 3,
+     "required": false,
+     "wait": [
+      "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ run_kind=\\d+ music=\\d+ pictures=\\d+ result=0$",
+      "^\\[user \\d+\\] \\[desktop\\] autoplay prompt drive=D default=\\d+$"
+     ],
+     "actions": [
+      {
+       "screendump": "hl-autoplay"
+      },
+      {
+       "keys": "esc"
+      }
+     ],
+     "note": "AUTORUN.INF starts the disc menu; the AutoPlay prompt is closed with Esc and the setup is started by hand (D:\\SETUP.EXE, the IS5 setup of setup.ins)"
+    },
+    {
+     "name": "hl-run-open",
+     "check": "launch",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30
+     },
+     "note": "Win+R opens Run"
+    },
+    {
+     "name": "hl-run-setup",
+     "check": "launch",
+     "actions": [
+      {
+       "text": "D:\\SETUP.EXE"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "setup-start",
+     "check": "launch",
+     "timeout": 300,
+     "wait": "^\\[win32\\] start pid=(?P<setup>\\d+) exe=\\S*[Ss][Ee][Tt][Uu][Pp]\\.[Ee][Xx][Ee] ",
+     "fail": [
+      "^\\[user \\d+\\] \\[desktop\\] message icon=error "
+     ]
+    },
+    {
+     "name": "engine-start",
+     "check": "engine",
+     "timeout": 300,
+     "wait": "^\\[win32\\] start pid=(?P<engine>\\d+) exe=\\S*_INS\\d+\\._MP ",
+     "fail": [
+      "^\\[user \\d+\\] \\[desktop\\] message icon=error "
+     ],
+     "note": "the InstallShield engine (real run: pid 13, _INS<n>._MP) started by SETUP.EXE (pid 12 exits normally)"
+    },
+    {
+     "name": "test-wav",
+     "check": "engine",
+     "timeout": 600,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=\\w+ title=\"Test di sistema\" .*result=pending$",
+     "settle": 3,
+     "actions": [
+      {
+       "screendump": "hl-test-wav"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 60
+     },
+     "note": "MessageBox 'Avete sentito il file audio?' (Yes/No): Enter = Yes"
+    },
+    {
+     "name": "welcome",
+     "check": "engine",
+     "timeout": 300,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=\\w+ title=\"Benvenuti\" .*result=pending$",
+     "settle": 3,
+     "actions": [
+      {
+       "screendump": "hl-welcome"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 60
+     },
+     "note": "Benvenuti: Enter = Avanti"
+    },
+    {
+     "name": "licence",
+     "check": "engine",
+     "timeout": 300,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=\\w+ title=\"Contratto di licenza d'uso del s\" .*result=pending$",
+     "settle": 3,
+     "actions": [
+      {
+       "screendump": "hl-licence"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 60
+     },
+     "note": "licence page: Enter = Si"
+    },
+    {
+     "name": "destination",
+     "check": "engine",
+     "timeout": 300,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=\\w+ title=\" Scelta della cartella di destin\" .*result=pending$",
+     "settle": 3,
+     "actions": [
+      {
+       "screendump": "hl-destination"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 60
+     },
+     "note": "destination page (default C:\\SIERRA\\Half-Life): Enter = Avanti"
+    },
+    {
+     "name": "copy-start",
+     "check": "engine",
+     "timeout": 600,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=(?P<copy_hwnd>[0-9a-f]+) api=CreateDialog title=\"\" text=\"Sto copiando i file di pro",
+     "actions": [
+      {
+       "screendump": "hl-copy-start"
+      }
+     ],
+     "note": "copy progress dialog has a Cancel button: NO key is sent from here until it closes (the earlier blind Enter cancelled the install)"
+    },
+    {
+     "name": "copy-end",
+     "check": "engine",
+     "timeout": 2700,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=(?!<<copy_hwnd>>)[0-9a-f]+ api=\\w+ .*result=pending$",
+     "fail": [
+      "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=DialogBox title=\"Esci dall'installazione\"",
+      "^\\[win32\\] (?:crash|exit) pid=<<engine>> "
+     ],
+     "note": "no keys while copying; the first engine dialog after the copy (the Sierra Utilities notice) gets Enter",
+     "settle": 3,
+     "actions": [
+      {
+       "screendump": "hl-after-copy"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "post-1",
+     "check": "engine",
+     "required": false,
+     "timeout": 240,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=\\w+ title=\"[^\"]*\" text=\"[^\"]*\" buttons=\\S+ result=pending$",
+     "settle": 3,
+     "actions": [
+      {
+       "screendump": "hl-post-1"
+      },
+      {
+       "keys": "n"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 60
+     },
+     "note": "next engine dialog after the copy (DirectX offer, restart, finish); N = No for the DirectX/Yes-No questions and the restart-later radio; the screen shows which page it was"
+    },
+    {
+     "name": "post-2",
+     "check": "engine",
+     "required": false,
+     "timeout": 240,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=\\w+ title=\"[^\"]*\" text=\"[^\"]*\" buttons=\\S+ result=pending$",
+     "settle": 3,
+     "actions": [
+      {
+       "screendump": "hl-post-2"
+      },
+      {
+       "keys": "n"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 60
+     },
+     "note": "next engine dialog after the copy (DirectX offer, restart, finish); N = No for the DirectX/Yes-No questions and the restart-later radio; the screen shows which page it was"
+    },
+    {
+     "name": "post-3",
+     "check": "engine",
+     "required": false,
+     "timeout": 240,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=\\w+ title=\"[^\"]*\" text=\"[^\"]*\" buttons=\\S+ result=pending$",
+     "settle": 3,
+     "actions": [
+      {
+       "screendump": "hl-post-3"
+      },
+      {
+       "keys": "n"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 60
+     },
+     "note": "next engine dialog after the copy (DirectX offer, restart, finish); N = No for the DirectX/Yes-No questions and the restart-later radio; the screen shows which page it was"
+    },
+    {
+     "name": "post-finish",
+     "check": "engine",
+     "required": false,
+     "settle": 3,
+     "actions": [
+      {
+       "screendump": "hl-post-finish"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 5,
+      "timeout": 60
+     },
+     "note": "Enter = Fine / Finish (restart-later already chosen with N)"
+    },
+    {
+     "name": "engine-exit",
+     "check": "engine",
+     "timeout": 300,
+     "required": false,
+     "wait": "^\\[win32\\] exit pid=<<engine>> code=(?P<engine_code>[0-9a-f]{8}) "
+    },
+    {
+     "name": "w-shutdown",
+     "check": "shutdown",
+     "arm": "shutdown",
+     "settle": 5,
+     "actions": [
+      {
+       "keys": [
+        "esc",
+        "esc",
+        "ctrl+esc",
+        "u"
+       ],
+       "pause": 1.0
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": "s",
+       "pause": 1.0
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "Start > Shut Down... > Shut down (S) > Enter: the installed files reach the disk before the overlay is read"
+    },
+    {
+     "name": "w-power",
+     "check": "shutdown",
+     "timeout": 240,
+     "wait": [
+      "^\\[power\\] power off requested by pid \\d+ attempt=\\d+ progress=\\d+ storage=\\w+$",
+      "^\\[storage\\] completion drive=C kind=durable result=0 ",
+      "^\\[power\\] stage=(?:(?:acpi|apm)-off state=quiescent$|acpi-s5-off )"
+     ],
+     "fail": [
+      "^\\[power\\] no qualified soft-off provider",
+      "^\\[power\\] native quiesce failed"
+     ]
+    },
+    {
+     "name": "w-off",
+     "check": "shutdown",
+     "wait_event": "SHUTDOWN",
+     "timeout": 120
+    }
+   ],
+   "disk": {
+    "check": "disk",
+    "required": true,
+    "menu_link_target": "hl.exe",
+    "files": [
+     {
+      "path": "C:\\SIERRA\\Half-Life\\hl.exe"
+     },
+     {
+      "path": "C:\\SIERRA\\Half-Life\\hw.dll"
+     }
+    ]
+   },
+   "note": "fx-hlacc: LOCAL ONLY. Run: scripts/test/acceptance.sh --suite acc-hl --case acc-hl-install. Installer pages are optional steps so the run always yields screens and records; the setup start is required. Sizes and hashes of commercial files are never stored."
+  },
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "id": "acc-hl-gl",
+   "item": 9,
+   "timeout": 7200,
+   "items": {
+    "9": [
+     "boot",
+     "launch",
+     "engine",
+     "shutdown",
+     "disk",
+     "game"
+    ]
+   },
+   "title": "Half-Life installs, then plays from its Start-menu shortcut: registry-once OpenGL default, delayed wined3d, lease, window show, New Game",
+   "devices": {
+    "optical": "empty"
+   },
+   "media": {
+    "hl": {
+     "generator": "xorriso",
+     "label": "HALFLIFE",
+     "image": "build/lead-scratch/private-hl/hl.iso"
+    }
+   },
+   "pending": {
+    "directive": "fx-hlplay",
+    "requires": [
+     "build/lead-scratch/private-hl/hl.iso"
+    ],
+    "reason": "local-only: the owner's Half-Life CD image (build/lead-scratch/private-hl/hl.iso, never tracked)"
+   },
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 15
+    },
+    {
+     "name": "hl-insert",
+     "check": "launch",
+     "settle": 3,
+     "actions": [
+      {
+       "media": {
+        "insert": "hl"
+       }
+      }
+     ],
+     "note": "QMP blockdev-change-medium with the owner's Half-Life CD image attached in place (media image, never copied or tracked)"
+    },
+    {
+     "name": "hl-mount",
+     "check": "launch",
+     "timeout": 180,
+     "wait": "^\\[storage\\] optical slot=\\d+ drive=(?P<hl_cd>D) mode=ro generation=\\d+ result=\\d+ reason=mounted$"
+    },
+    {
+     "name": "hl-autoplay",
+     "check": "launch",
+     "timeout": 120,
+     "settle": 3,
+     "required": false,
+     "wait": [
+      "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ run_kind=\\d+ music=\\d+ pictures=\\d+ result=0$",
+      "^\\[user \\d+\\] \\[desktop\\] autoplay prompt drive=D default=\\d+$"
+     ],
+     "actions": [
+      {
+       "screendump": "hl-autoplay"
+      },
+      {
+       "keys": "esc"
+      }
+     ],
+     "note": "AUTORUN.INF starts the disc menu; the AutoPlay prompt is closed with Esc and the setup is started by hand (D:\\SETUP.EXE, the IS5 setup of setup.ins)"
+    },
+    {
+     "name": "hl-run-open",
+     "check": "launch",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30
+     },
+     "note": "Win+R opens Run"
+    },
+    {
+     "name": "hl-run-setup",
+     "check": "launch",
+     "actions": [
+      {
+       "text": "D:\\SETUP.EXE"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "setup-start",
+     "check": "launch",
+     "timeout": 300,
+     "wait": "^\\[win32\\] start pid=(?P<setup>\\d+) exe=\\S*[Ss][Ee][Tt][Uu][Pp]\\.[Ee][Xx][Ee] ",
+     "fail": [
+      "^\\[user \\d+\\] \\[desktop\\] message icon=error "
+     ]
+    },
+    {
+     "name": "engine-start",
+     "check": "engine",
+     "timeout": 300,
+     "wait": "^\\[win32\\] start pid=(?P<engine>\\d+) exe=\\S*_INS\\d+\\._MP ",
+     "fail": [
+      "^\\[user \\d+\\] \\[desktop\\] message icon=error "
+     ],
+     "note": "the InstallShield engine (real run: pid 13, _INS<n>._MP) started by SETUP.EXE (pid 12 exits normally)"
+    },
+    {
+     "name": "test-wav",
+     "check": "engine",
+     "timeout": 600,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=\\w+ title=\"Test di sistema\" .*result=pending$",
+     "settle": 3,
+     "actions": [
+      {
+       "screendump": "hl-test-wav"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 60
+     },
+     "note": "MessageBox 'Avete sentito il file audio?' (Yes/No): Enter = Yes"
+    },
+    {
+     "name": "welcome",
+     "check": "engine",
+     "timeout": 300,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=\\w+ title=\"Benvenuti\" .*result=pending$",
+     "settle": 3,
+     "actions": [
+      {
+       "screendump": "hl-welcome"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 60
+     },
+     "note": "Benvenuti: Enter = Avanti"
+    },
+    {
+     "name": "licence",
+     "check": "engine",
+     "timeout": 300,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=\\w+ title=\"Contratto di licenza d'uso del s\" .*result=pending$",
+     "settle": 3,
+     "actions": [
+      {
+       "screendump": "hl-licence"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 60
+     },
+     "note": "licence page: Enter = Si"
+    },
+    {
+     "name": "destination",
+     "check": "engine",
+     "timeout": 300,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=\\w+ title=\" Scelta della cartella di destin\" .*result=pending$",
+     "settle": 3,
+     "actions": [
+      {
+       "screendump": "hl-destination"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 60
+     },
+     "note": "destination page (default C:\\SIERRA\\Half-Life): Enter = Avanti"
+    },
+    {
+     "name": "copy-start",
+     "check": "engine",
+     "timeout": 600,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=(?P<copy_hwnd>[0-9a-f]+) api=CreateDialog title=\"\" text=\"Sto copiando i file di pro",
+     "actions": [
+      {
+       "screendump": "hl-copy-start"
+      }
+     ],
+     "note": "copy progress dialog has a Cancel button: NO key is sent from here until it closes (the earlier blind Enter cancelled the install)"
+    },
+    {
+     "name": "copy-end",
+     "check": "engine",
+     "timeout": 3600,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=(?!<<copy_hwnd>>)[0-9a-f]+ api=\\w+ .*result=pending$",
+     "fail": [
+      "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=DialogBox title=\"Esci dall'installazione\"",
+      "^\\[win32\\] (?:crash|exit) pid=<<engine>> "
+     ],
+     "note": "no keys while copying; the first engine dialog after the copy (the Sierra Utilities notice) gets Enter",
+     "settle": 3,
+     "actions": [
+      {
+       "screendump": "hl-after-copy"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "post-1",
+     "check": "engine",
+     "required": false,
+     "timeout": 240,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=\\w+ title=\"[^\"]*\" text=\"[^\"]*\" buttons=\\S+ result=pending$",
+     "settle": 3,
+     "actions": [
+      {
+       "screendump": "hl-post-1"
+      },
+      {
+       "keys": "n"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 60
+     },
+     "note": "next engine dialog after the copy (DirectX offer, restart, finish); N = No for the DirectX/Yes-No questions and the restart-later radio; the screen shows which page it was"
+    },
+    {
+     "name": "post-2",
+     "check": "engine",
+     "required": false,
+     "timeout": 240,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=\\w+ title=\"[^\"]*\" text=\"[^\"]*\" buttons=\\S+ result=pending$",
+     "settle": 3,
+     "actions": [
+      {
+       "screendump": "hl-post-2"
+      },
+      {
+       "keys": "n"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 60
+     },
+     "note": "next engine dialog after the copy (DirectX offer, restart, finish); N = No for the DirectX/Yes-No questions and the restart-later radio; the screen shows which page it was"
+    },
+    {
+     "name": "post-3",
+     "check": "engine",
+     "required": false,
+     "timeout": 240,
+     "wait": "^\\[win32\\] ui pid=<<engine>> hwnd=[0-9a-f]+ api=\\w+ title=\"[^\"]*\" text=\"[^\"]*\" buttons=\\S+ result=pending$",
+     "settle": 3,
+     "actions": [
+      {
+       "screendump": "hl-post-3"
+      },
+      {
+       "keys": "n"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 60
+     },
+     "note": "next engine dialog after the copy (DirectX offer, restart, finish); N = No for the DirectX/Yes-No questions and the restart-later radio; the screen shows which page it was"
+    },
+    {
+     "name": "post-finish",
+     "check": "engine",
+     "required": false,
+     "settle": 3,
+     "actions": [
+      {
+       "screendump": "hl-post-finish"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 5,
+      "timeout": 60
+     },
+     "note": "Enter = Fine / Finish (restart-later already chosen with N)"
+    },
+    {
+     "name": "engine-exit",
+     "check": "engine",
+     "timeout": 300,
+     "required": false,
+     "wait": "^\\[win32\\] exit pid=<<engine>> code=(?P<engine_code>[0-9a-f]{8}) "
+    },
+    {
+     "name": "menu-refresh",
+     "check": "game",
+     "settle": 5,
+     "actions": [
+      {
+       "keys": [
+        "esc",
+        "esc",
+        "ctrl+esc",
+        "p"
+       ],
+       "pause": 0.8
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "screendump": "hl-start-programs"
+      },
+      {
+       "keys": [
+        "esc",
+        "esc"
+       ],
+       "pause": 0.8
+      }
+     ],
+     "note": "opening Programs asks for a fresh scan of the Start Menu folder; the screendump shows the installed group name"
+    },
+    {
+     "name": "hl-menu",
+     "check": "game",
+     "settle": 2,
+     "actions": [
+      {
+       "keys": [
+        "ctrl+esc",
+        "p",
+        "s",
+        "ret",
+        "h",
+        "ret"
+       ],
+       "pause": 0.8
+      }
+     ],
+     "note": "Start > Programs > first letters of the Sierra group and its Half-Life shortcut (a guess; the screendump above names the real group); no switches"
+    },
+    {
+     "name": "hl-start",
+     "check": "game",
+     "timeout": 180,
+     "on_fail": "continue",
+     "wait": "^\\[win32\\] start pid=(?P<hl>\\d+) exe=\\S*[Hh][Ll]\\.[Ee][Xx][Ee] "
+    },
+    {
+     "name": "hl-run-fallback",
+     "check": "game-fallback",
+     "unless": [
+      "hl-start"
+     ],
+     "required": false,
+     "timeout": 300,
+     "actions": [
+      {
+       "keys": [
+        "esc",
+        "esc",
+        "esc"
+       ],
+       "pause": 0.5
+      },
+      {
+       "keys": "meta_l+r"
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "text": "C:\\SIERRA\\Half-Life\\hl.exe"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "diagnostic only: started through Run when the Start menu did not start it (the Start-menu launch still fails)"
+    },
+    {
+     "name": "hl-run-start",
+     "check": "game-fallback",
+     "unless": [
+      "hl-start"
+     ],
+     "required": false,
+     "timeout": 300,
+     "wait": "^\\[win32\\] start pid=(?P<hl>\\d+) exe=\\S*[Hh][Ll]\\.[Ee][Xx][Ee] "
+    },
+    {
+     "name": "hl-window",
+     "check": "game",
+     "timeout": 180,
+     "wait": "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=show title=\"Half-Life\" class=\"Half-Life\"$",
+     "fail": [
+      "^\\[win32\\] crash pid=<<hl>> ",
+      "^\\[win32\\] exit pid=<<hl>> "
+     ]
+    },
+    {
+     "name": "hl-launcher-menu",
+     "check": "game",
+     "settle": 15,
+     "actions": [
+      {
+       "screendump": "hl-launcher-menu"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 5,
+      "timeout": 60
+     },
+     "note": "the launcher menu (owner-drawn buttons, no resource labels to key on): screen at the menu"
+    },
+    {
+     "name": "hl-newgame",
+     "check": "game",
+     "settle": 5,
+     "actions": [
+      {
+       "keys": "ret"
+      },
+      {
+       "sleep": 10
+      },
+      {
+       "screendump": "hl-after-new-game-10s"
+      }
+     ],
+     "note": "Enter: New Game is the launcher's default/first button (layout from the launcher dialog resources RT_DIALOG 144/221 is not documented; the 10 s screen confirms or names the focused button)"
+    },
+    {
+     "name": "hl-records",
+     "check": "game",
+     "timeout": 60,
+     "required": false,
+     "settle": 30,
+     "wait": "^\\[3d\\] cpu pid=<<hl>> ",
+     "actions": [
+      {
+       "screendump": "hl-after-new-game-40s"
+      }
+     ],
+     "note": "60 s window after New Game for the [3d] cpu record; the other records are asserted over the whole launch"
+    },
+    {
+     "name": "hl-quit",
+     "check": "game",
+     "settle": 5,
+     "required": false,
+     "actions": [
+      {
+       "keys": "alt+f4"
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": "y"
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "Alt+F4 and confirm; diagnostic cleanup only"
+    },
+    {
+     "name": "hl-exit",
+     "check": "game",
+     "timeout": 120,
+     "required": false,
+     "wait": "^\\[win32\\] exit pid=<<hl>> "
+    },
+    {
+     "name": "w-shutdown",
+     "check": "shutdown",
+     "arm": "shutdown",
+     "settle": 5,
+     "actions": [
+      {
+       "keys": [
+        "esc",
+        "esc",
+        "ctrl+esc",
+        "u"
+       ],
+       "pause": 1.0
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": "s",
+       "pause": 1.0
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "Start > Shut Down... > Shut down (S) > Enter: the installed files reach the disk before the overlay is read"
+    },
+    {
+     "name": "w-power",
+     "check": "shutdown",
+     "timeout": 240,
+     "wait": [
+      "^\\[power\\] power off requested by pid \\d+ attempt=\\d+ progress=\\d+ storage=\\w+$",
+      "^\\[storage\\] completion drive=C kind=durable result=0 ",
+      "^\\[power\\] stage=(?:(?:acpi|apm)-off state=quiescent$|acpi-s5-off )"
+     ],
+     "fail": [
+      "^\\[power\\] no qualified soft-off provider",
+      "^\\[power\\] native quiesce failed"
+     ]
+    },
+    {
+     "name": "w-off",
+     "check": "shutdown",
+     "wait_event": "SHUTDOWN",
+     "timeout": 120
+    }
+   ],
+   "assertions": [
+    {
+     "name": "registry-once",
+     "check": "game",
+     "from": "hl-start",
+     "to": "hl-records",
+     "pattern": "^\\[win32\\] load check=registry-once-applied\\b",
+     "min": 1
+    },
+    {
+     "name": "wined3d-delayed",
+     "check": "game",
+     "from": "hl-start",
+     "to": "hl-records",
+     "pattern": "^\\[win32\\] load .*wineddraw\\.dll-delayed",
+     "min": 1
+    },
+    {
+     "name": "cds-ready",
+     "check": "game",
+     "from": "hl-start",
+     "to": "hl-records",
+     "pattern": "^\\[user32\\] display phase=cds-ready ",
+     "min": 1
+    },
+    {
+     "name": "present-lease-grant",
+     "check": "game",
+     "from": "hl-start",
+     "to": "hl-records",
+     "pattern": "^\\[display\\] present_lease=grant pid=<<hl>> ",
+     "min": 1
+    },
+    {
+     "name": "gl-provider",
+     "check": "game",
+     "from": "hl-start",
+     "to": "hl-records",
+     "pattern": "^\\[gl\\] (?:mesa phase=|provider=software reason=)",
+     "min": 1,
+     "note": "QEMU has no Savage: software GL is expected; the point is window show, lease and presents"
+    },
+    {
+     "name": "window-shown",
+     "check": "game",
+     "from": "hl-start",
+     "to": "hl-records",
+     "pattern": "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=show title=\"Half-Life\" class=\"Half-Life\"$",
+     "min": 1
+    },
+    {
+     "name": "desktop-focus",
+     "check": "game",
+     "from": "hl-start",
+     "to": "hl-records",
+     "pattern": "^\\[user \\d+\\] \\[desktop\\] focus pid=<<hl>> ",
+     "min": 1
+    },
+    {
+     "name": "cpu-record",
+     "check": "game",
+     "from": "hl-start",
+     "to": "hl-records",
+     "pattern": "^\\[3d\\] cpu pid=<<hl>> ",
+     "min": 1,
+     "required": false
+    },
+    {
+     "name": "no-position-refused",
+     "check": "game",
+     "from": "hl-start",
+     "to": "hl-records",
+     "pattern": "^\\[user32\\] position refused ",
+     "max": 0
+    },
+    {
+     "name": "launcher-not-minimized",
+     "check": "game",
+     "from": "hl-start",
+     "to": "hl-records",
+     "pattern": "^\\[user \\d+\\] \\[desktop\\] window pid=<<hl>> window=\\d+ owner=\\d+ modal=\\d state=minimized ",
+     "max": 0
+    },
+    {
+     "name": "no-crash",
+     "check": "game",
+     "from": "hl-start",
+     "to": "hl-records",
+     "pattern": "^\\[win32\\] (?:crash|win16 crash) pid=<<hl>> ",
+     "max": 0
+    }
+   ],
+   "figures": [
+    {
+     "name": "hl-start",
+     "check": "game",
+     "pattern": "^\\[win32\\] start pid=<<hl>> ",
+     "reducer": "first"
+    },
+    {
+     "name": "hl-load-records",
+     "check": "game",
+     "pattern": "^\\[win32\\] load ",
+     "reducer": "lines",
+     "from": "hl-start"
+    },
+    {
+     "name": "hl-display",
+     "check": "game",
+     "pattern": "^\\[(?:user32\\] display phase=|display\\] (?:present_lease|mode_path|mode_failure))",
+     "reducer": "lines",
+     "from": "hl-start"
+    },
+    {
+     "name": "hl-gl",
+     "check": "game",
+     "pattern": "^\\[gl\\] ",
+     "reducer": "lines",
+     "from": "hl-start"
+    },
+    {
+     "name": "hl-3d",
+     "check": "game",
+     "pattern": "^\\[3d\\] ",
+     "reducer": "lines",
+     "from": "hl-start"
+    },
+    {
+     "name": "hl-windows",
+     "check": "game",
+     "pattern": "^\\[user \\d+\\] \\[desktop\\] window pid=<<hl>> ",
+     "reducer": "lines",
+     "from": "hl-start"
+    }
+   ],
+   "disk": {
+    "check": "disk",
+    "required": false,
+    "menu_link_target": "hl.exe",
+    "files": [
+     {
+      "path": "C:\\SIERRA\\Half-Life\\hl.exe"
+     },
+     {
+      "path": "C:\\SIERRA\\Half-Life\\hw.dll"
+     }
+    ]
+   },
+   "note": "fx-hlacc: LOCAL ONLY. Run: scripts/test/acceptance.sh --suite acc-hl --case acc-hl-gl (install then play in one case; the overlay of acc-hl-install is not reusable by the runner). QEMU has no Savage: software GL expected."
+  },
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "id": "acc-hl-play",
+   "item": 9,
+   "timeout": 7200,
+   "items": {
+    "9": [
+     "boot",
+     "launch",
+     "shutdown",
+     "disk",
+     "game"
+    ]
+   },
+   "title": "Half-Life already installed (overlay of acc-hl-install), plays from its Start-menu shortcut: OpenGL default, lease, window show, New Game",
+   "devices": {
+    "optical": "empty"
+   },
+   "media": {
+    "hl": {
+     "generator": "xorriso",
+     "label": "HALFLIFE",
+     "image": "build/lead-scratch/private-hl/hl.iso"
+    }
+   },
+   "pending": {
+    "directive": "fx-hlplay",
+    "requires": [
+     "build/lead-scratch/private-hl/hl.iso"
+    ],
+    "reason": "local-only: the owner's Half-Life CD image (build/lead-scratch/private-hl/hl.iso, never tracked)"
+   },
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 15
+    },
+    {
+     "name": "hl-insert",
+     "check": "launch",
+     "settle": 3,
+     "actions": [
+      {
+       "media": {
+        "insert": "hl"
+       }
+      }
+     ],
+     "note": "QMP blockdev-change-medium with the owner's Half-Life CD image attached in place (media image, never copied or tracked)"
+    },
+    {
+     "name": "hl-mount",
+     "check": "launch",
+     "timeout": 180,
+     "wait": "^\\[storage\\] optical slot=\\d+ drive=(?P<hl_cd>D) mode=ro generation=\\d+ result=\\d+ reason=mounted$"
+    },
+    {
+     "name": "hl-autoplay",
+     "check": "launch",
+     "timeout": 120,
+     "settle": 3,
+     "required": false,
+     "wait": [
+      "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ run_kind=\\d+ music=\\d+ pictures=\\d+ result=0$",
+      "^\\[user \\d+\\] \\[desktop\\] autoplay prompt drive=D default=\\d+$"
+     ],
+     "actions": [
+      {
+       "screendump": "hl-autoplay"
+      },
+      {
+       "keys": "esc"
+      }
+     ],
+     "note": "AUTORUN.INF starts the disc menu; the AutoPlay prompt is closed with Esc and the setup is started by hand (D:\\SETUP.EXE, the IS5 setup of setup.ins)"
+    },
+    {
+     "name": "menu-refresh",
+     "check": "game",
+     "settle": 5,
+     "actions": [
+      {
+       "keys": [
+        "esc",
+        "esc",
+        "ctrl+esc",
+        "p"
+       ],
+       "pause": 0.8
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "screendump": "hl-start-programs"
+      },
+      {
+       "keys": [
+        "esc",
+        "esc"
+       ],
+       "pause": 0.8
+      }
+     ],
+     "note": "opening Programs asks for a fresh scan of the Start Menu folder; the screendump shows the installed group name"
+    },
+    {
+     "name": "hl-menu",
+     "check": "game",
+     "settle": 2,
+     "actions": [
+      {
+       "keys": [
+        "ctrl+esc",
+        "p",
+        "s",
+        "ret",
+        "h",
+        "ret"
+       ],
+       "pause": 0.8
+      }
+     ],
+     "note": "Start > Programs > first letters of the Sierra group and its Half-Life shortcut (a guess; the screendump above names the real group); no switches"
+    },
+    {
+     "name": "hl-start",
+     "check": "game",
+     "timeout": 180,
+     "on_fail": "continue",
+     "wait": "^\\[win32\\] start pid=(?P<hl>\\d+) exe=\\S*[Hh][Ll]\\.[Ee][Xx][Ee] "
+    },
+    {
+     "name": "hl-run-fallback",
+     "check": "game-fallback",
+     "unless": [
+      "hl-start"
+     ],
+     "required": false,
+     "timeout": 300,
+     "actions": [
+      {
+       "keys": [
+        "esc",
+        "esc",
+        "esc"
+       ],
+       "pause": 0.5
+      },
+      {
+       "keys": "meta_l+r"
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "text": "C:\\SIERRA\\Half-Life\\hl.exe"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "diagnostic only: started through Run when the Start menu did not start it (the Start-menu launch still fails)"
+    },
+    {
+     "name": "hl-run-start",
+     "check": "game-fallback",
+     "unless": [
+      "hl-start"
+     ],
+     "required": false,
+     "timeout": 300,
+     "wait": "^\\[win32\\] start pid=(?P<hl>\\d+) exe=\\S*[Hh][Ll]\\.[Ee][Xx][Ee] "
+    },
+    {
+     "name": "hl-window",
+     "check": "game",
+     "timeout": 180,
+     "wait": "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=show title=\"Half-Life\" class=\"Half-Life\"$",
+     "fail": [
+      "^\\[win32\\] crash pid=<<hl>> ",
+      "^\\[win32\\] exit pid=<<hl>> "
+     ]
+    },
+    {
+     "name": "hl-launcher-menu",
+     "check": "game",
+     "settle": 15,
+     "actions": [
+      {
+       "screendump": "hl-launcher-menu"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 5,
+      "timeout": 60
+     },
+     "note": "the launcher menu (owner-drawn buttons, no resource labels to key on): screen at the menu"
+    },
+    {
+     "name": "hl-newgame",
+     "check": "game",
+     "settle": 5,
+     "actions": [
+      {
+       "keys": "ret"
+      },
+      {
+       "sleep": 10
+      },
+      {
+       "screendump": "hl-after-new-game-10s"
+      }
+     ],
+     "note": "Enter: New Game is the launcher's default/first button (layout from the launcher dialog resources RT_DIALOG 144/221 is not documented; the 10 s screen confirms or names the focused button)"
+    },
+    {
+     "name": "hl-records",
+     "check": "game",
+     "timeout": 60,
+     "required": false,
+     "settle": 30,
+     "wait": "^\\[3d\\] cpu pid=<<hl>> ",
+     "actions": [
+      {
+       "screendump": "hl-after-new-game-40s"
+      }
+     ],
+     "note": "60 s window after New Game for the [3d] cpu record; the other records are asserted over the whole launch"
+    },
+    {
+     "name": "hl-quit",
+     "check": "game",
+     "settle": 5,
+     "required": false,
+     "actions": [
+      {
+       "keys": "alt+f4"
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": "y"
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "Alt+F4 and confirm; diagnostic cleanup only"
+    },
+    {
+     "name": "hl-exit",
+     "check": "game",
+     "timeout": 120,
+     "required": false,
+     "wait": "^\\[win32\\] exit pid=<<hl>> "
+    },
+    {
+     "name": "w-shutdown",
+     "check": "shutdown",
+     "arm": "shutdown",
+     "settle": 5,
+     "actions": [
+      {
+       "keys": [
+        "esc",
+        "esc",
+        "ctrl+esc",
+        "u"
+       ],
+       "pause": 1.0
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": "s",
+       "pause": 1.0
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "Start > Shut Down... > Shut down (S) > Enter: the installed files reach the disk before the overlay is read"
+    },
+    {
+     "name": "w-power",
+     "check": "shutdown",
+     "timeout": 240,
+     "wait": [
+      "^\\[power\\] power off requested by pid \\d+ attempt=\\d+ progress=\\d+ storage=\\w+$",
+      "^\\[storage\\] completion drive=C kind=durable result=0 ",
+      "^\\[power\\] stage=(?:(?:acpi|apm)-off state=quiescent$|acpi-s5-off )"
+     ],
+     "fail": [
+      "^\\[power\\] no qualified soft-off provider",
+      "^\\[power\\] native quiesce failed"
+     ]
+    },
+    {
+     "name": "w-off",
+     "check": "shutdown",
+     "wait_event": "SHUTDOWN",
+     "timeout": 120
+    }
+   ],
+   "assertions": [
+    {
+     "name": "registry-once",
+     "check": "game",
+     "from": "hl-start",
+     "to": "hl-records",
+     "pattern": "^\\[win32\\] load check=registry-once-applied\\b",
+     "min": 1
+    },
+    {
+     "name": "wined3d-delayed",
+     "check": "game",
+     "from": "hl-start",
+     "to": "hl-records",
+     "pattern": "^\\[win32\\] load .*wineddraw\\.dll-delayed",
+     "min": 1
+    },
+    {
+     "name": "cds-ready",
+     "check": "game",
+     "from": "hl-start",
+     "to": "hl-records",
+     "pattern": "^\\[user32\\] display phase=cds-ready ",
+     "min": 1
+    },
+    {
+     "name": "present-lease-grant",
+     "check": "game",
+     "from": "hl-start",
+     "to": "hl-records",
+     "pattern": "^\\[display\\] present_lease=grant pid=<<hl>> ",
+     "min": 1
+    },
+    {
+     "name": "gl-provider",
+     "check": "game",
+     "from": "hl-start",
+     "to": "hl-records",
+     "pattern": "^\\[gl\\] (?:mesa phase=|provider=software reason=)",
+     "min": 1,
+     "note": "QEMU has no Savage: software GL is expected; the point is window show, lease and presents"
+    },
+    {
+     "name": "window-shown",
+     "check": "game",
+     "from": "hl-start",
+     "to": "hl-records",
+     "pattern": "^\\[win32\\] window pid=<<hl>> hwnd=[0-9a-f]+ event=show title=\"Half-Life\" class=\"Half-Life\"$",
+     "min": 1
+    },
+    {
+     "name": "desktop-focus",
+     "check": "game",
+     "from": "hl-start",
+     "to": "hl-records",
+     "pattern": "^\\[user \\d+\\] \\[desktop\\] focus pid=<<hl>> ",
+     "min": 1
+    },
+    {
+     "name": "cpu-record",
+     "check": "game",
+     "from": "hl-start",
+     "to": "hl-records",
+     "pattern": "^\\[3d\\] cpu pid=<<hl>> ",
+     "min": 1,
+     "required": false
+    },
+    {
+     "name": "no-position-refused",
+     "check": "game",
+     "from": "hl-start",
+     "to": "hl-records",
+     "pattern": "^\\[user32\\] position refused ",
+     "max": 0
+    },
+    {
+     "name": "launcher-not-minimized",
+     "check": "game",
+     "from": "hl-start",
+     "to": "hl-records",
+     "pattern": "^\\[user \\d+\\] \\[desktop\\] window pid=<<hl>> window=\\d+ owner=\\d+ modal=\\d state=minimized ",
+     "max": 0
+    },
+    {
+     "name": "no-crash",
+     "check": "game",
+     "from": "hl-start",
+     "to": "hl-records",
+     "pattern": "^\\[win32\\] (?:crash|win16 crash) pid=<<hl>> ",
+     "max": 0
+    }
+   ],
+   "figures": [
+    {
+     "name": "hl-start",
+     "check": "game",
+     "pattern": "^\\[win32\\] start pid=<<hl>> ",
+     "reducer": "first"
+    },
+    {
+     "name": "hl-load-records",
+     "check": "game",
+     "pattern": "^\\[win32\\] load ",
+     "reducer": "lines",
+     "from": "hl-start"
+    },
+    {
+     "name": "hl-display",
+     "check": "game",
+     "pattern": "^\\[(?:user32\\] display phase=|display\\] (?:present_lease|mode_path|mode_failure))",
+     "reducer": "lines",
+     "from": "hl-start"
+    },
+    {
+     "name": "hl-gl",
+     "check": "game",
+     "pattern": "^\\[gl\\] ",
+     "reducer": "lines",
+     "from": "hl-start"
+    },
+    {
+     "name": "hl-3d",
+     "check": "game",
+     "pattern": "^\\[3d\\] ",
+     "reducer": "lines",
+     "from": "hl-start"
+    },
+    {
+     "name": "hl-windows",
+     "check": "game",
+     "pattern": "^\\[user \\d+\\] \\[desktop\\] window pid=<<hl>> ",
+     "reducer": "lines",
+     "from": "hl-start"
+    }
+   ],
+   "disk": {
+    "check": "disk",
+    "required": false,
+    "menu_link_target": "hl.exe",
+    "files": [
+     {
+      "path": "C:\\SIERRA\\Half-Life\\hl.exe"
+     },
+     {
+      "path": "C:\\SIERRA\\Half-Life\\hw.dll"
+     }
+    ]
+   },
+   "note": "fx-hlacc: LOCAL ONLY. Run: scripts/test/acceptance.sh --suite acc-hl --case acc-hl-gl (install then play in one case; the overlay of acc-hl-install is not reusable by the runner). QEMU has no Savage: software GL expected."
+  }
+ ]
+}

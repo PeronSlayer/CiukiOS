@@ -294,8 +294,36 @@ def root_entries(entries):
     return sorted(e['path'] for e in entries if e['path'].count('/') == 1)
 
 
+def attach_image(spec, directory, media_name):
+    # fx-hlacc: the owner's own disc image is attached in place (no copy, never
+    # tracked): only an existing .iso under legacy/local/ or build/lead-scratch/.
+    name = spec['image']
+    if not isinstance(name, str) or '..' in name.split('/') or not name.endswith('.iso') or \
+            not (name.startswith('legacy/local/') or name.startswith('build/lead-scratch/')) or \
+            not all(c.isalnum() or c in '._-/' for c in name):
+        raise ValueError('local ISO image must be legacy/local/ or build/lead-scratch/ <path>.iso')
+    root = Path(__file__).resolve().parents[2]
+    # a linked worktree has no copy of the private tree: fall back to the main checkout
+    main = Path(command(['git', '-C', str(root), 'rev-parse', '--path-format=absolute', '--git-common-dir']).stdout.strip()).parent
+    image = next((c for c in (root / name, main / name) if c.is_file()), root / name)
+    if not image.is_file():
+        raise ValueError('local ISO image absent: ' + name)
+    listing = command(['xorriso', '-indev', str(image), '-ls', '/']).stdout
+    root = sorted('/' + l.strip().strip("'") for l in listing.splitlines() if l.startswith("'") and l.strip() not in ("'/':",))
+    manifest = {'generator': 'xorriso', 'level': spec.get('level', 3), 'joliet': bool(spec.get('joliet')),
+                'content': 'local-image', 'seed': 1, 'path': str(image), 'size': image.stat().st_size,
+                'declared_files': {}, 'entries': [], 'label': spec.get('label', 'LOCAL'), 'root_entries': root,
+                'sha256': sha(image)}
+    (Path(directory) / f'media-{media_name}-manifest.json').write_text(json.dumps(
+        {k: v for k, v in manifest.items() if k != 'path'}, indent=2) + '\n')
+    return manifest
+
+
 def generate(spec, directory, index=0, media_name=None):
     directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    if spec.get('image') is not None:
+        return attach_image(spec, directory, media_name or str(index))
     directory.mkdir(parents=True, exist_ok=True)
     level = spec.get('level', 3)
     if level not in (1, 2, 3) or spec.get('seed', 1) != 1:
