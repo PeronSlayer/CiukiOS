@@ -106,6 +106,9 @@ void power_source_handoff_cancel(void);
  * tables, or once ACPI settled with clean firmware ownership. */
 void power_source_acpi_settled(uint32_t ownership);
 bool power_source_acpi_decided(void);
+/* fx-brightset: the settled decision (CIUKI_POWER_FIRMWARE/OWNED/
+ * QUARANTINED), CIUKI_POWER_PENDING before it. */
+uint32_t power_source_acpi_ownership(void);
 bool power_source_apm_admitted(bool acpi_tables);
 int power_source_activate(enum power_source_kind);
 void power_source_release(enum power_source_kind, bool uncertain, int error);

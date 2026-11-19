@@ -304,6 +304,14 @@ int main(void)
     CHECK(parse(&r, &why) == 0 && !strcmp(why, "ok"));
     CHECK(r.pm1a_cnt == 0x604 && r.pm1b_cnt == 0 && r.slp_typa == 0 && r.slp_typb == 0);
     CHECK(r.smi_cmd == 0xB2 && r.acpi_enable == 0xF1 && r.fadt_revision == 1);
+    /* fx-brightset: the checked DSDT alone, header included. */
+    { const uint8_t *d = 0; uint32_t n = 0;
+      CHECK(acpi_dsdt_locate(map, 0, RSDP, &d, &n, &why) == 0 && !strcmp(why, "ok") && d == mem + DSDT &&
+            n == 36 + sizeof(qemu) && !memcmp(d + 36, qemu, sizeof(qemu)));
+      mem[DSDT + 40]++;   /* checksum broken */
+      CHECK(acpi_dsdt_locate(map, 0, RSDP, &d, &n, &why) == -ENOTSUP && !strcmp(why, "dsdt") && !d && !n);
+      mem[DSDT + 40]--;
+      CHECK(acpi_dsdt_locate(map, 0, 0, &d, &n, &why) == -ENOTSUP && !strcmp(why, "rsdp") && !d); }
 
     /* ICH style: Name(\_S5, Package(4){0x07, 0x07, Zero, Zero}), after a
      * method that only references \_S5_ (no NameOp: skipped). */

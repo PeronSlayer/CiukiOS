@@ -486,6 +486,11 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/backlight_test.c" \
     "$root/src/kernel/core/backlight_model.c" -o "$out/backlight_test"
 "$out/backlight_test"
+# fx-brightset: ThinkPad \CMOS brightness (T23 DSDT AML signature, SMI mailbox, read-back proof, UCMS steps).
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/thinkpad_cmos_test.c" \
+    "$root/src/kernel/drivers/thinkpad_cmos.c" -o "$out/thinkpad_cmos_test"
+"$out/thinkpad_cmos_test"
 # APM suspend-service owner: call-73 stop path as quiesce_dma, PIC/PIT/RTC resume.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/power_platform_test.c" \

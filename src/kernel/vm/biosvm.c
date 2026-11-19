@@ -1044,6 +1044,25 @@ int biosvm_apm_call(struct biosvm_regs *regs, uint32_t ms)
     return e;
 }
 
+/* fx-brightset: a native firmware trigger (the ThinkPad \CMOS SMI through
+ * port 0B2h) with no BIOS VM request in flight. Every V86 firmware call
+ * (APM, which issues its own 0B2h SMIs through the admitted port window,
+ * video, input) runs whole under request_mutex, so holding it means no
+ * firmware code is between its own port writes. Before the first
+ * initialization no V86 code can have run: interrupts off for fn instead. */
+int biosvm_firmware_exclusive(int (*fn)(void *), void *arg, uint32_t ms)
+{
+    if (!fn || !ms || ms > 2000) return -EINVAL;
+    if (vm_thread && g_current == vm_thread) return -EBUSY;
+    uint32_t f = irq_save();
+    if (!initialized) { int r = fn(arg); irq_restore(f); return r; }
+    irq_restore(f);
+    if (!kmutex_lock_until(&request_mutex, deadline_after_ms(ms))) return -EAGAIN;
+    int r = fn(arg);
+    kmutex_unlock(&request_mutex);
+    return r;
+}
+
 int biosvm_apm_probe(struct biosvm_regs *out)
 {
     if (!out) return -EINVAL;
