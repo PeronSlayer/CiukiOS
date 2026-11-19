@@ -173,6 +173,18 @@ msgid "Registration Files (*.reg)"
 msgstr "File di registrazione (*.reg)"
 
 #: apps/regedit/app.c
+msgid "Windows 98 Registration Files, REGEDIT4 (*.reg)"
+msgstr "File di registrazione Windows 98, REGEDIT4 (*.reg)"
+
+#: apps/regedit/app.c
+msgid "Registry Editor 5.00 Registration Files (*.reg)"
+msgstr "File di registrazione Editor del Registro 5.00 (*.reg)"
+
+#: apps/regedit/app.c
+msgid "Windows 9x Registry Hive (*.dat)"
+msgstr "Hive del Registro di Windows 9x (*.dat)"
+
+#: apps/regedit/app.c
 msgid "All Files (*.*)"
 msgstr "Tutti i file (*.*)"
 
