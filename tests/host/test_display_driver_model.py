@@ -94,7 +94,7 @@ class DisplayDriverTests(unittest.TestCase):
         # are intentionally private to those recipes).
         recipe_paths = {node.value for node in ast.walk(builder)
                         if isinstance(node, ast.Constant) and isinstance(node.value, str)
-                        and re.fullmatch(r'drivers/video/[^/]+/build\.py', node.value)}
+                        and re.fullmatch(r'drivers/video/[^/]+(/mesa)?/build\.py', node.value)}
         self.assertTrue({'drivers/video/vesa/build.py', 'drivers/video/s3virge/build.py'} <= recipe_paths)
         for path in sorted(recipe_paths):
             recipe = runpy.run_path(str(ROOT/'src/kernel'/path))
@@ -110,7 +110,10 @@ class DisplayDriverTests(unittest.TestCase):
         self.assertIn('drivers/video/s3virge/build.py', (ROOT/'scripts'/'build_kernel.py').read_text())
         self.assertEqual(set(sources), expected)
         self.assertEqual(len(sources), len(set(sources)))
-        objects = [Path(p).parent.name+'_'+Path(p).stem for p in sources]
+        # Recipe units are linked into their recipe's own combined object
+        # (radeon_dri1.o, mach64_dri1.o, ...) under its own prefix.
+        direct = [p for p in sources if not re.search(r'/mesa/[^/]+\.c$', p)]
+        objects = [Path(p).parent.name+'_'+Path(p).stem for p in direct]
         self.assertEqual(len(objects), len(set(objects)))
         registry = (ROOT/'src/kernel/drivers/video/registry.c').read_text()
         body = re.search(r'const drivers\[\]\s*=\s*\{(.*?)\};', registry, re.S)[1]
@@ -165,6 +168,7 @@ class DisplayDriverTests(unittest.TestCase):
         declared, groups = {}, {}
         for source in sorted(video.rglob('*.c')):
             if 'xddx' in source.parts: continue  # shared X server services: no display_driver, own include path
+            if 'mesa' in source.parts: continue  # DRI1 module ports (radeon2d/mesa, mach64/mesa): own include path
             text = subprocess.check_output(['clang', '--target=i686-unknown-elf', '-ffreestanding',
                 '-I', str(ROOT/'src/kernel/include'), '-E', '-P', str(source)], text=True)
             for name, body in re.findall(r'const struct display_driver\s+(\w+)\s*=\s*\{(.*?)\};', text, re.S):

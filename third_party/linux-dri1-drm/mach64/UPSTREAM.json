@@ -1,0 +1,21 @@
+{
+  "project": "drm.git (Direct Rendering Manager kernel modules), now gitlab.freedesktop.org/mesa/libdrm",
+  "repository": "https://gitlab.freedesktop.org/mesa/libdrm",
+  "tag": "libdrm-2.4.14",
+  "commit": "ac71f0849928f4b2fbb69c01304ac6f9df8916a1",
+  "last_change_to_files": "6f2479c67432f764bfc4e248689f1737c1935237 (2008-09-06); the kernel trees were dropped in 9dd3613073aa2491cef440725fdfa0cf1e8f1a42 (2009-11-17), libdrm-2.4.14 is the last tag that ships them",
+  "mainline": "The mach64 DRM was never merged into Linux mainline; this is the complete module as drm.git built it for Linux (linux-core) from shared-core.",
+  "paths": {
+    "shared-core/mach64_dma.c": "3f2367ba7fd4020b234efeab5a18cab129623588",
+    "shared-core/mach64_drm.h": "1f5fd84288e95f1914d1bc33bb868c016fb786df",
+    "shared-core/mach64_drv.h": "6b0020ef3e6760fb206e6a143e4628f0b1449442",
+    "shared-core/mach64_irq.c": "149d970a32679665f6f1f7462b81ee645201b16b",
+    "shared-core/mach64_state.c": "c82f38bb2a5b492a057119898f772c025b4055d4",
+    "linux-core/mach64_drv.c": "16bc9ff3428264a9494a9cc6d9b02d7797a8d266"
+  },
+  "path_values": "git blob SHA-1 of each file at the tag (verified with git hash-object after download, 2026-11-19)",
+  "hashes": "SHA256SUMS records the downloaded upstream bytes; every file is compiled unchanged",
+  "fetched": "2026-11-19",
+  "cross_check": "FreeBSD 8.4.0 sys/dev/drm/mach64_* (lead's f7-sources cache) is the same code with BSD glue",
+  "admission": "mach64_dma.c, mach64_state.c and mach64_irq.c are compiled unmodified over src/kernel/drivers/video/mach64/mesa (MACH64_MODE_MMIO, is_pci); mach64_drv.c (Linux PCI/module registration) is vendored, not compiled. No interrupt is installed."
+}

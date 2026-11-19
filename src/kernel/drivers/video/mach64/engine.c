@@ -286,7 +286,7 @@ int m64_configure(struct m64_engine *s)
         {DST_CNTL,DST_X_LEFT_TO_RIGHT|DST_Y_TOP_TO_BOTTOM|DST_LAST_PEL},
         {SRC_OFF_PITCH,pitch},{SRC_Y_X,0},{SRC_HEIGHT1_WIDTH1,0x10001},
         {SRC_Y_X_START,0},{SRC_HEIGHT2_WIDTH2,0x10001},{SRC_CNTL,SRC_LINE_X_LEFT_TO_RIGHT},
-        {HOST_CNTL,rd(s,HOST_CNTL)&~HOST_BYTE_ALIGN},{PAT_REG0,0},{PAT_REG1,0},{PAT_CNTL,0},
+        {HOST_CNTL,s->host_cntl=rd(s,HOST_CNTL)&~HOST_BYTE_ALIGN},{PAT_REG0,0},{PAT_REG1,0},{PAT_CNTL,0},
         {SC_LEFT_RIGHT,(s->fb.width-1)<<16},{SC_TOP_BOTTOM,(s->fb.height-1)<<16},
         {DP_BKGD_CLR,0},{DP_FRGD_CLR,UINT32_MAX},{DP_WRITE_MASK,UINT32_MAX},
         {DP_MIX,(MIX_SRC<<16)|MIX_DST},{DP_SRC,FRGD_SRC_FRGD_CLR},
@@ -303,13 +303,71 @@ int m64_configure(struct m64_engine *s)
     return 0;
 }
 
+#include "registers3d.h"
+int m64_dri_restore(struct m64_engine *s,uint32_t bus_cntl)
+{
+    if (!s || !s->touched || s->quarantined) return -EIO;
+    uint32_t width=s->fb.bpp==16 ? 4 : 6;
+    uint32_t pitch=(s->fb.pitch/(s->fb.bpp/8u)/8u)<<22;
+    /* ATIMach64Sync: ATIDRIWaitForIdle has run (the module's
+     * DRM_MACH64_IDLE); BUS_CNTL is written directly, the rest through the
+     * FIFO in the X driver's order and groups. */
+    int e=wait_ready(s,16,true);
+    if (e) return fault(s,e);
+    wr(s,M64_BUS_CNTL,bus_cntl);
+    const uint32_t restore[][2]={
+        {SRC_CNTL,SRC_LINE_X_LEFT_TO_RIGHT},{DST_CNTL,DST_X_LEFT_TO_RIGHT|DST_Y_TOP_TO_BOTTOM|DST_LAST_PEL},
+        {PAT_CNTL,0},{HOST_CNTL,s->host_cntl},{DST_OFF_PITCH,pitch},{SRC_OFF_PITCH,pitch},
+        {DP_SRC,FRGD_SRC_FRGD_CLR},{DP_MIX,(MIX_SRC<<16)|MIX_DST},{DP_FRGD_CLR,UINT32_MAX},
+        {DP_WRITE_MASK,UINT32_MAX},{DP_PIX_WIDTH,(width<<16)|(width<<8)|width|BYTE_ORDER_LSB_TO_MSB},
+        {CLR_CMP_CNTL,0},
+        {M64_ALPHA_TST_CNTL,0},{M64_Z_CNTL,0},{M64_SCALE_3D_CNTL,0},{M64_TEX_0_OFF,0},
+        {M64_TEX_SIZE_PITCH,0},{M64_TEX_CNTL,0},
+        {SC_LEFT_RIGHT,(s->fb.width-1)<<16},{SC_TOP_BOTTOM,(s->fb.height-1)<<16}
+    };
+    /* ATIMach64WaitForFIFO before the 12 data-path writes, 6 for the 3D and
+     * texture controls and 2 for the scissor (atimach64accel.c). */
+    static const unsigned groups[]={12,6,2};
+    for (unsigned g=0,at=0;g<ARRAY_SIZE(groups);at+=groups[g++]) {
+        e=wait_ready(s,groups[g],false);
+        if (e) return fault(s,e);
+        for (unsigned i=0;i<groups[g];i++) wr(s,restore[at+i][0],restore[at+i][1]);
+    }
+    s->dri_restores++;
+    return sync_engine(s);
+}
+int m64_present_offscreen(struct m64_engine *s,uint32_t offset,uint32_t pitch,uint32_t width,uint32_t height)
+{
+    if (admission(s)) return -EIO;
+    struct fb_rect r={0,0,(int32_t)width,(int32_t)height};
+    if (!rect(s,&r) || !pitch || (pitch&7u) || pitch<width || (offset&7u) || pitch/8u>1023) return -EOPNOTSUPP;
+    uint32_t scanout=(s->fb.pitch/(s->fb.bpp/8u)/8u)<<22;
+    drain(s);
+    int e=wait_ready(s,9,false);
+    if (e) return fault(s,e);
+    wr(s,SRC_OFF_PITCH,((pitch/8u)<<22)|(offset>>3));
+    wr(s,DP_SRC,FRGD_SRC_BLIT);
+    wr(s,DP_MIX,MIX_SRC<<16);
+    wr(s,DST_CNTL,DST_X_LEFT_TO_RIGHT|DST_Y_TOP_TO_BOTTOM|DST_LAST_PEL);
+    wr(s,SRC_Y_X,0);
+    wr(s,SRC_HEIGHT1_WIDTH1,(width<<16)|height);
+    wr(s,DST_Y_X,0);
+    s->cpu_safe=false;
+    wr(s,DST_HEIGHT_WIDTH,(width<<16)|height);
+    e=complete(s);
+    if (e) return e;
+    e=wait_ready(s,1,false);
+    if (e) return fault(s,e);
+    wr(s,SRC_OFF_PITCH,scanout);
+    return sync_engine(s);
+}
+
 /* f7-27 3D transport. Register writes go through the same GUI FIFO as the
  * 2D path (X.Org atimach64render.c:724-741 and :775-790 program the setup
  * engine with outf after ATIMach64WaitForFIFO). The DRM's MMIO pseudo-DMA
  * path waits for FIFO room before each group of at most 16 writes
  * (FreeBSD 8.4 mach64_dma.c:1324-1341). No sliced pause: the presenter is
  * retained across a 3D window, and one deadline/read budget covers it. */
-#include "registers3d.h"
 static const uint16_t writable3d[]={
     M64_DST_OFF_PITCH,M64_DST_Y_X,M64_DST_HEIGHT_WIDTH,M64_DST_CNTL,
     M64_Z_OFF_PITCH,M64_Z_CNTL,M64_ALPHA_TST_CNTL,
