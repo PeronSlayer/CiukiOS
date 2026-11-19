@@ -28,6 +28,7 @@ FILES = {
     'multimedia.inc': ['CP_MULTIMEDIA'], 'codecs_ui.inc': ['CP_MULTIMEDIA'],
     'fonts.c': ['CP_FONTS'], 'setup_ui.inc': ['CP_UNINSTALL'],
     'programs_owned.inc': ['CP_UNINSTALL'],
+    'default_programs.inc': ['CP_DEFAULT_PROGRAMS'],
     'driver_pack_ui.c': ['CP_DEVICES', 'CP_DRIVERS', 'CP_ADDHW'],
 }
 
@@ -47,12 +48,8 @@ def generate():
                 rows.add((page, names))
     for name, pages in FILES.items():
         source = (ROOT / 'apps/control' / name).read_text()
-        if name == 'internet.inc':
-            # Programs is a category spoke backed by the existing Programs tab.
-            start = source.index('    case 4:', source.index('static void internet_build'))
-            end = source.index('    case 5:', start)
-            add(['CP_DEFAULT_PROGRAMS'], source[start:end])
-            source = source[:start] + source[end:]
+        # cpaudit: Default Programs is its own page (default_programs.inc);
+        # Internet Options keeps its Programs tab.
         add(pages, source)
     settings = (ROOT / 'apps/desktop/settings.c').read_text()
     add(['CP_DISPLAY'], settings[settings.index('desk_wallpaper_pattern_labels'):settings.index('cfg_theme_names')])

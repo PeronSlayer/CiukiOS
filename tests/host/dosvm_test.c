@@ -766,6 +766,7 @@ static unsigned if_row_count;
 static char pvi_rows[DOSVM_PVI_REFUSALS + 1][256];
 static unsigned pvi_row_count;
 static unsigned phase_row_count;
+static void cad_capture(const char *wire); /* fx-dosvideo r2 (dosvm_dosvideo2_test.inc) */
 void rec_diag_disk_bootlog(const char *probe,const char *fmt,...)
 {
     char extra[240],wire[256]; va_list ap; va_start(ap,fmt);
@@ -787,6 +788,7 @@ void rec_diag_disk_bootlog(const char *probe,const char *fmt,...)
     if (strstr(extra, "group=vm_perf_pm_flags ")) strcpy(pm_flags_row, wire);
     if (strstr(extra, "group=vm_perf_if ")) strcpy(if_rows[if_row_count++ % ARRAY_SIZE(if_rows)], wire);
     if (strstr(extra, "group=vm_perf_pvi ")) strcpy(pvi_rows[pvi_row_count++ % ARRAY_SIZE(pvi_rows)], wire);
+    cad_capture(wire);
     if ((unsigned)n > max_record) max_record = n;
 }
 void rec_emit(const char *probe, const char *event, const char *fmt, ...)
@@ -1503,6 +1505,12 @@ static void test_t23dosperf(void) {}
 #include "dosvm_duke3daudio_test.inc"
 #include "dosvm_doswinlag_test.inc"
 #include "dosvm_dosvideo_test.inc"
+#ifndef OPLPOLL_HEAD_BASELINE
+#include "dosvm_dosvideo2_test.inc" /* fx-dosvideo r2: trap-entry PIT runs, stutter records */
+#else
+static void cad_capture(const char *wire) { (void)wire; }
+static void test_dosvideo_r2(void) {}
+#endif
 int main(void)
 {
     ram = aligned_alloc(PAGE_SIZE, HOST_PAGES * PAGE_SIZE); CHECK(ram);
@@ -1517,7 +1525,7 @@ int main(void)
         free(ram); fflush(stdout); return 0;
     }
     if (getenv("CIUKI_VM_DOSVIDEO")) {
-        test_dosvideo();printf("fx-dosvideo checks=%u PASS\n",checks);free(ram);fflush(stdout);return 0;
+        test_dosvideo();test_dosvideo_r2();printf("fx-dosvideo checks=%u PASS\n",checks);free(ram);fflush(stdout);return 0;
     }
     if (getenv("CIUKI_VM_DUKE3DSVGA")) {
         test_duke_svga_mapping();test_duke_svga_lease();test_duke_audio_lifetime();
@@ -1745,6 +1753,7 @@ int main(void)
     test_exitcost();
 #ifndef OPLPOLL_HEAD_BASELINE
     test_oplpoll();
+    test_dosvideo_r2(); /* fx-dosvideo r2: trap-entry PIT runs, stutter records */
 #endif
     test_101_video();
     test_exit_cost();

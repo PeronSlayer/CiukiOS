@@ -235,8 +235,81 @@ uint64_t dosvm_foreground_clock(struct dosvm *v)
     return cycles;
 }
 static struct dosvm *perf_current;
-static void perf_switch(struct dosvm *next)
+static uint64_t perf_us(uint64_t cycles)
+{ return g_tsc_per_ms ? cycles * 1000u / g_tsc_per_ms : 0; }
+/* ---- fx-dosvideo round 2: stutter records ----
+ * T23 5aa45cc4 (Warcraft II intro, full screen): the CPU had no idle time
+ * (cpu idle_pm=0, dosvm 80 %), the guest ran 14 % and the monitor 70 %, and
+ * no record could show whether frames came late, when the VM stood off the
+ * CPU, or how late IRQ 0 and the Sound Blaster IRQ reached the guest. These
+ * window counters answer that on the next run; none changes behaviour. */
+/* With IF clear (scheduler, exit return): no division. bound_us in us. */
+static void cad_hist(struct dosvm_cad_hist *h, uint64_t cycles, const uint32_t bound_us[DOSVM_CAD_BINS - 1])
 {
+    unsigned bin = 0;
+    while (bin < DOSVM_CAD_BINS - 1 && cycles * 1000u >= (uint64_t)bound_us[bin] * g_tsc_per_ms) bin++;
+    h->count++; h->bins[bin]++; h->sum += cycles;
+    if (cycles > h->max) h->max = cycles;
+}
+/* One on-CPU bucket closes at the first switch boundary a second or more
+ * after it opened. Its share is kept as run/length (TSC/1024) and compared
+ * by cross products: the reporter divides, with IF set. */
+static void cad_bucket(struct dosvm *v, uint64_t now)
+{
+    struct dosvm_cadence *c = &v->cad;
+    uint64_t run = c->run_cycles + (c->running && now >= c->run_at ? now - c->run_at : 0);
+    if (!c->bucket_at || now < c->bucket_at) { c->bucket_at = now; c->bucket_run = run; return; }
+    uint64_t length = now - c->bucket_at;
+    if (length < g_tsc_per_ms * 1000u) return;
+    struct dosvm_cad_window *w = &c->w[c->bank];
+    uint64_t r = (run - c->bucket_run) >> 10, l = length >> 10;
+    if (!w->buckets || r * w->min_len < w->min_run * l) { w->min_run = r; w->min_len = l; }
+    if (!w->buckets || r * w->max_len > w->max_run * l) { w->max_run = r; w->max_len = l; }
+    w->sum_run += r; w->sum_len += l; w->buckets++;
+    c->bucket_at = now; c->bucket_run = run;
+}
+static const uint32_t cad_ready_us[DOSVM_CAD_BINS - 1] = {1000, 5000, 20000, 50000};
+/* by: the incoming task when the VM's worker leaves the CPU. A ready
+ * (preempted) worker's wait ends when it runs again; a blocked one's
+ * (HLT/idle sleep, I/O wait) is a voluntary block. */
+static void cad_switch(struct dosvm *out, struct dosvm *in, const struct task *by, uint64_t now)
+{
+    if (!g_tsc_per_ms || !now) return;
+    if (out) {
+        struct dosvm_cadence *c = &out->cad;
+        if (c->running && now >= c->run_at) c->run_cycles += now - c->run_at;
+        c->running = false;
+        c->out_at = now;
+        c->out_ready = out->task && out->task->state == T_READY;
+        c->out_by = by ? (uint16_t)by->id : 0;
+        for (unsigned i = 0; i < sizeof(c->out_name); i++)
+            c->out_name[i] = by && i + 1 < sizeof(c->out_name) ? by->name[i] : 0;
+        cad_bucket(out, now);
+    }
+    if (in) {
+        struct dosvm_cadence *c = &in->cad;
+        struct dosvm_cad_window *w = &c->w[c->bank];
+        if (c->out_at && now >= c->out_at) {
+            uint64_t gap = now - c->out_at;
+            if (c->out_ready) {
+                if (gap >= w->ready.max) {
+                    for (unsigned i = 0; i < sizeof(w->by_name); i++) w->by_name[i] = c->out_name[i];
+                    w->by_id = c->out_by;
+                }
+                cad_hist(&w->ready, gap, cad_ready_us);
+            } else {
+                w->blocks++;
+                if (gap > w->block_max) w->block_max = gap;
+            }
+        }
+        c->out_at = 0;
+        c->running = true; c->run_at = now;
+        cad_bucket(in, now);
+    }
+}
+static void perf_switch_by(struct dosvm *next, const struct task *t)
+{
+    cad_switch(perf_current != next ? perf_current : 0, perf_current != next ? next : 0, t, dosvm_perf_stamp());
     if (perf_current) {
         perf_current->perf.resume_phase = perf_current->perf.phase;
         perf_phase(perf_current, 0);
@@ -245,8 +318,81 @@ static void perf_switch(struct dosvm *next)
     perf_current = next;
     if (next) perf_phase(next, next->perf.resume_phase ? next->perf.resume_phase : 1);
 }
-static uint64_t perf_us(uint64_t cycles)
-{ return g_tsc_per_ms ? cycles * 1000u / g_tsc_per_ms : 0; }
+static inline void perf_switch(struct dosvm *next) { perf_switch_by(next, 0); }
+/* A request for line irq at TSC at (IRQ 0: its 8254 edge). The oldest
+ * outstanding request is kept until the guest accepts the line. */
+void dosvm_cad_irq_request(struct dosvm *v, unsigned irq, uint64_t at)
+{
+    if (irq < 16 && at && !v->cad.irq_request[irq]) v->cad.irq_request[irq] = at;
+}
+/* At the IF-clear return of an exit: an acceptance of IRQ 0 or the Sound
+ * Blaster line since the previous check (every delivery route counts it in
+ * monitor.stats.delivered) closes the line's oldest request. */
+static const uint32_t cad_irq_us[DOSVM_CAD_BINS - 1] = {500, 2000, 5000, 20000};
+void dosvm_cad_irq_check(struct dosvm *v)
+{
+    if (!g_tsc_per_ms) return;
+    unsigned lines[2] = {0, v->audio.sb.irq};
+    for (unsigned i = 0; i < 2; i++) {
+        unsigned irq = lines[i];
+        if (irq >= 16 || (i && !irq)) continue;
+        uint32_t delivered = v->monitor.stats.delivered[irq];
+        if (delivered == v->cad.irq_seen[irq]) continue;
+        v->cad.irq_seen[irq] = delivered;
+        uint64_t at = v->cad.irq_request[irq], now = dosvm_perf_stamp();
+        v->cad.irq_request[irq] = 0;
+        if (at && now >= at) cad_hist(&v->cad.w[v->cad.bank].irq[i], now - at, cad_irq_us);
+    }
+}
+/* dosvm_file_fast21's service time for an INT 21h 3Fh, served or declined. */
+static const uint32_t cad_ifs_us[DOSVM_CAD_BINS - 1] = {100, 1000, 5000, 20000};
+void dosvm_cad_ifs(struct dosvm *v, uint64_t cycles, uint32_t bytes, bool served)
+{
+    if (!g_tsc_per_ms) return;
+    uint32_t flags = irq_save();
+    struct dosvm_cad_window *w = &v->cad.w[v->cad.bank];
+    if (served) { cad_hist(&w->ifs, cycles, cad_ifs_us); w->ifs_bytes += bytes; }
+    else { w->ifs_declined++; w->ifs_declined_cycles += cycles; }
+    irq_restore(flags);
+}
+/* One display sample of the full-screen owner (dosvm_fullscreen_poll):
+ * dirty when the guest wrote the visible aperture or LFB since the last. */
+void dosvm_cad_frame_sample(struct dosvm *v, bool dirty)
+{
+    if (!g_tsc_per_ms) return;
+    static const uint32_t bound_ms[DOSVM_CAD_FRAME_BINS - 1] = {50, 84, 134, 250, 500};
+    uint32_t flags = irq_save();
+    struct dosvm_cadence *c = &v->cad;
+    struct dosvm_cad_window *w = &c->w[c->bank];
+    uint64_t now = dosvm_perf_stamp();
+    if (c->frame_sample_at && now > c->frame_sample_at && now - c->frame_sample_at > w->frame_gap_max)
+        w->frame_gap_max = now - c->frame_sample_at;
+    c->frame_sample_at = now; w->frame_samples++;
+    if (dirty) {
+        w->frame_updates++;
+        if (!c->frame_dirty) {
+            w->frames++;
+            if (c->frame_start_at && now > c->frame_start_at) {
+                uint64_t interval = now - c->frame_start_at;
+                unsigned bin = 0;
+                while (bin < DOSVM_CAD_FRAME_BINS - 1 && interval >= (uint64_t)bound_ms[bin] * g_tsc_per_ms) bin++;
+                w->frame_bins[bin]++; w->frame_intervals++; w->frame_int_sum += interval;
+                if (interval > w->frame_int_max) w->frame_int_max = interval;
+            }
+            c->frame_start_at = now;
+        }
+    }
+    c->frame_dirty = dirty;
+    irq_restore(flags);
+}
+static void perf_cadence_live(struct dosvm *, unsigned n, bool fullscreen);
+/* Leaving full screen ends the cadence: the next entry starts afresh. */
+void dosvm_cad_frame_reset(struct dosvm *v)
+{
+    uint32_t flags = irq_save();
+    v->cad.frame_sample_at = v->cad.frame_start_at = 0; v->cad.frame_dirty = false;
+    irq_restore(flags);
+}
 static uint64_t perf_monitor_stamp(struct dosvm *v)
 {
     if (!g_tsc_per_ms) return 0;
@@ -579,18 +725,24 @@ static void perf_live(struct dosvm *v, const struct dosvm_perf_sample *s, unsign
     rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_chain vm=%u gen=%u n=%u cumulative=1 bios=%u iret=%u cache=%u/%u",
                   id, gen, n, v->dpmi.chain.bios, v->dpmi.chain.iret,
                   v->dpmi.chain.cache_hits, v->dpmi.chain.cache_misses);
-    rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_video vm=%u gen=%u n=%u frames=%u flips=%u harvests=%u pages=%u present_rate=%u",
+    /* fx-dosvideo r2: a full-screen window's windowed-presenter rows are
+     * all zero (T23 5aa45cc4); they give their slots to its stutter rows. */
+    bool fs = (s->vga_mode >> 16) & 1u;
+    if (!fs || s->frames || s->flips || s->harvests || s->pages || s->present_rate)
+        rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_video vm=%u gen=%u n=%u frames=%u flips=%u harvests=%u pages=%u present_rate=%u",
                   id, gen, n, s->frames, s->flips, s->harvests, s->pages, s->present_rate);
     /* Compare steady-state windows before/after a port policy change.
      * These are measured exits, never an invented count of direct cycles. */
     rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_vga vm=%u gen=%u n=%u fullscreen=%u vbe=%u exits=%u us=%llu",
                   id, gen, n, (s->vga_mode>>16)&1u, s->vga_mode&0xFFFFu,
                   s->cost_count[DOSVM_COST_VGA_IO], s->cost_us[DOSVM_COST_VGA_IO]);
-    rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_present vm=%u gen=%u n=%u present_us=%llu harvest_us=%llu rows=%u",
+    if (!fs || s->present_us || s->harvest_us || s->rows)
+        rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_present vm=%u gen=%u n=%u present_us=%llu harvest_us=%llu rows=%u",
                   id, gen, n, s->present_us, s->harvest_us, s->rows);
     /* t23-dosperf: presenter samples (PRESENT calls that sampled), VIDEO
      * wakes of WAIT_PRESENT and their dispatch delay (avg/max us). */
-    rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_presenter vm=%u gen=%u n=%u samples=%u waits=%u wait_avg_us=%llu wait_max_us=%llu",
+    if (!fs || s->present_samples || s->present_waits)
+        rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_presenter vm=%u gen=%u n=%u samples=%u waits=%u wait_avg_us=%llu wait_max_us=%llu",
                   id, gen, n, s->present_samples, s->present_waits,
                   s->present_waits ? s->present_wait_us / s->present_waits : 0, s->present_wait_max_us);
     rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_remap vm=%u gen=%u n=%u remaps=%u remap_us=%llu batched=%u lean=%u dac=%u linear=%u",
@@ -612,7 +764,9 @@ static void perf_live(struct dosvm *v, const struct dosvm_perf_sample *s, unsign
     rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_checkpoint vm=%u gen=%u n=%u hits=%u segmented=%u fallback=%u dac_counted=%u fast=%u",
                          id, gen, n, s->return_hits, s->return_segmented, s->return_fallbacks, s->dac_counted,
                          s->fast_exits);
-    rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_tracker vm=%u gen=%u n=%u armed=%u hits=%u expired=%u fallback=%u reacquired=%u segmented=%u",
+    if (!fs || s->return_armed || s->return_hits || s->return_expired || s->return_fallbacks ||
+        s->return_reacquired || s->return_segmented)
+        rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_tracker vm=%u gen=%u n=%u armed=%u hits=%u expired=%u fallback=%u reacquired=%u segmented=%u",
                          id, gen, n, s->return_armed, s->return_hits, s->return_expired,
                          s->return_fallbacks, s->return_reacquired, s->return_segmented);
     perf_if_live(v, n);
@@ -628,8 +782,65 @@ static void perf_live(struct dosvm *v, const struct dosvm_perf_sample *s, unsign
                       q->id & 255, q->ax, q->count, perf_us(q->cycles));
     }
     perf_sb_wait_live(v, s, n);
+    perf_cadence_live(v, n, fs);
 }
 
+/* fx-dosvideo round 2: the window's stutter rows. Every producer reads
+ * cad.bank and writes that bank in one IF-clear section, so on this
+ * uniprocessor one store detaches the bank: no IF-clear work is added to
+ * the report (f3-31). The detached bank is read, formatted and cleared
+ * with IF set; buckets close at switches only. */
+static uint32_t cad_permille(uint64_t run, uint64_t length)
+{ return length ? (uint32_t)(run * 1000u / length) : 0; }
+static void perf_cadence_live(struct dosvm *v, unsigned n, bool fullscreen)
+{
+    unsigned bank = v->cad.bank;
+    __atomic_store_n(&v->cad.bank, bank ^ 1u, __ATOMIC_SEQ_CST);
+    struct dosvm_cad_window *c = &v->cad.w[bank];
+    /* Only a VM that held the full screen in this window reports: one VM
+     * at a time, within the f1-86 stalled-drain slot budget together with
+     * the zero windowed-presenter rows it skips (perf_disk_live). */
+    if (fullscreen || c->frame_samples) {
+        unsigned id = v->info.key.id, gen = v->info.key.generation;
+        const struct dosvm_cad_hist *r = &c->ready;
+        rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_sched vm=%u gen=%u n=%u run=%u/%u/%u/%u pre=%u wait_ms=%llu/%llu hist=%u,%u,%u,%u,%u by=%s#%u blk=%u/%llu",
+            id, gen, n, c->buckets ? cad_permille(c->min_run, c->min_len) : 0, cad_permille(c->sum_run, c->sum_len),
+            c->buckets ? cad_permille(c->max_run, c->max_len) : 0, c->buckets,
+            r->count, perf_us(r->sum) / 1000, perf_us(r->max) / 1000, r->bins[0], r->bins[1], r->bins[2], r->bins[3], r->bins[4],
+            c->by_name[0] ? c->by_name : "none", c->by_id, c->blocks, perf_us(c->block_max) / 1000);
+        if (c->irq[0].count || c->irq[1].count) {
+            const struct dosvm_cad_hist *a = &c->irq[0], *b = &c->irq[1];
+            rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_irqlat vm=%u gen=%u n=%u irq0=%u/%llu/%llu h0=%u,%u,%u,%u,%u sb=%u:%u/%llu/%llu hsb=%u,%u,%u,%u,%u",
+                id, gen, n, a->count, a->count ? perf_us(a->sum) / a->count : 0, perf_us(a->max),
+                a->bins[0], a->bins[1], a->bins[2], a->bins[3], a->bins[4],
+                v->audio.sb.irq, b->count, b->count ? perf_us(b->sum) / b->count : 0, perf_us(b->max),
+                b->bins[0], b->bins[1], b->bins[2], b->bins[3], b->bins[4]);
+        }
+        if (c->ifs.count || c->ifs_declined) {
+            const struct dosvm_cad_hist *f = &c->ifs;
+            rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_ifs vm=%u gen=%u n=%u reads=%u bytes=%llu us=%llu max_us=%llu hist=%u,%u,%u,%u,%u declined=%u declined_us=%llu",
+                id, gen, n, f->count, (unsigned long long)c->ifs_bytes, perf_us(f->sum), perf_us(f->max),
+                f->bins[0], f->bins[1], f->bins[2], f->bins[3], f->bins[4], c->ifs_declined, perf_us(c->ifs_declined_cycles));
+        }
+        if (c->frame_samples)
+            rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_frames vm=%u gen=%u n=%u samples=%u gap_max_ms=%llu updates=%u frames=%u int_ms=%llu/%llu hist=%u,%u,%u,%u,%u,%u",
+                id, gen, n, c->frame_samples, perf_us(c->frame_gap_max) / 1000, c->frame_updates, c->frames,
+                c->frame_intervals ? perf_us(c->frame_int_sum) / 1000 / c->frame_intervals : 0, perf_us(c->frame_int_max) / 1000,
+                c->frame_bins[0], c->frame_bins[1], c->frame_bins[2], c->frame_bins[3], c->frame_bins[4], c->frame_bins[5]);
+        if (c->site_len || c->pit_run) {
+            char hex[2 * sizeof(c->site_bytes) + 1];
+            static const char digits[] = "0123456789abcdef";
+            unsigned len = c->site_len < sizeof(c->site_bytes) ? c->site_len : sizeof(c->site_bytes);
+            for (unsigned i = 0; i < len; i++) {
+                hex[2 * i] = digits[c->site_bytes[i] >> 4]; hex[2 * i + 1] = digits[c->site_bytes[i] & 15];
+            }
+            hex[2 * len] = 0;
+            rec_diag_disk_bootlog(dosvm_probe(v), "group=vm_perf_site vm=%u gen=%u n=%u port=%02x hits=%u run=%u %s=%04x:%08x bytes=%s",
+                id, gen, n, c->site_port, c->site_hits, c->pit_run, c->site_pm ? "pm" : "rm", c->site_cs, c->site_eip, hex);
+        }
+    }
+    memset(c, 0, sizeof(*c));
+}
 static void perf_periodic(struct dosvm *v, const struct dosvm_perf_sample *s)
 {
     uint32_t id = v->info.key.id, gen = v->info.key.generation;

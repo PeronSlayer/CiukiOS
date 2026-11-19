@@ -546,6 +546,45 @@ static void window_tests(const char *scratch, const char *folder)
     at_tap(&ui, DU_KEY_PGDN); assert(t->scroll_back < (int)t->screen.history_count); for (int i = 0; i < 10; i++) at_tap(&ui, DU_KEY_PGDN); assert(t->scroll_back == 0);
     at_tap(&ui, DU_KEY_PGUP); at_tap(&ui, 0x1e); assert(t->scroll_back == 0);                         /* typing returns to the live screen */
     serial_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = SV_CLEAR}, &app); { char row[81]; screen_row_text(&t->screen, 0, row); assert(!row[0]); }
+    /* fx-area-accessories: Edit menu. Copy needs a mouse selection; Select All takes the buffer; Paste is typed to the port. */
+    assert(ui.menu_count == 6 && app.edit_items[2].id == SV_SELECT_ALL);
+    push(&f, "alpha beta\r\ngamma\r\n"); serial_tick(&app, 20); du_render(&ui);
+    assert(!app.sel.active && (app.edit_items[0].flags & DU_ITEM_DISABLED) && !(app.edit_items[1].flags & DU_ITEM_DISABLED));
+    {
+        struct ciuki_input_event down = {.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 1}, up = {.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 0};
+        at_move(&ui, 4 + 6 * 7 + 2, 24 + 2); du_input(&ui, &down); at_move(&ui, 4 + 2 * 7 + 2, 24 + 16 + 2); du_input(&ui, &up);
+        assert(app.sel.active && !(app.edit_items[0].flags & DU_ITEM_DISABLED));
+        serial_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = SV_COPY}, &app);
+        assert(!strcmp(du_clipboard_get(), "beta\r\ngam"));
+        du_render(&ui); at_save(folder, "serial-selection", &ui);
+        at_click(&ui, 4 + 40 * 7, 24 + 12 * 16); assert(!app.sel.active);
+        serial_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = SV_SELECT_ALL}, &app); assert(app.sel.active);
+        serial_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = SV_COPY}, &app);
+        assert(strstr(du_clipboard_get(), "alpha beta\r\ngamma"));
+        push(&f, "more"); serial_tick(&app, 20); assert(!app.sel.active);          /* new output clears the selection */
+        du_clipboard_set("one\ntwo\r\nthree"); size_t before = f.tx_len;
+        serial_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = SV_PASTE}, &app); serial_tick(&app, 20);
+        assert(f.tx_len - before == 13 && !memcmp(f.tx + before, "one\rtwo\rthree", 13));
+    }
+    {   /* the selection model: scrolled-off lines, a backward drag and the measure-then-write contract */
+        static struct screen sc; static char out[4096]; struct screen_selection sel;
+        screen_init(&sc, SCREEN_VT100);
+        for (int i = 0; i < 30; i++) { char line[32]; snprintf(line, sizeof(line), "row %02d  \r\n", i); screen_feed(&sc, (const uint8_t *)line, strlen(line)); }
+        assert(sc.history_count >= 7 && screen_line_count(&sc) == sc.history_count + SCREEN_ROWS);
+        assert(screen_line(&sc, 0) == screen_history_row(&sc, sc.history_count - 1) && !screen_line(&sc, screen_line_count(&sc)));
+        assert(screen_view_line(&sc, 0, 0) == sc.history_count && screen_view_line(&sc, 3, 0) == sc.history_count - 3);
+        screen_select_begin(&sel, 1, 4); assert(!sel.active); screen_select_extend(&sel, 1, 4); assert(!sel.active);   /* no drag, no selection */
+        screen_select_extend(&sel, 0, 1);                                                                             /* backward, across two lines */
+        assert(sel.active && screen_selected(&sel, 0, 1) && screen_selected(&sel, 1, 4) && !screen_selected(&sel, 0, 0) && !screen_selected(&sel, 1, 5));
+        size_t need = screen_selection_text(&sc, &sel, NULL, 0);
+        assert(need == strlen("ow 00\r\nrow 0") && need < sizeof(out));   /* line 0 from column 1, trailing blanks dropped */
+        assert(screen_selection_text(&sc, &sel, out, sizeof(out)) == need && !strcmp(out, "ow 00\r\nrow 0"));
+        memset(out, 'x', sizeof(out)); assert(screen_selection_text(&sc, &sel, out, need) == need && out[need] == 'x');   /* too small: no terminator written */
+        screen_select_all(&sel, &sc);
+        need = screen_selection_text(&sc, &sel, NULL, 0); assert(need > 0 && need < 40000);
+        { char *all = malloc(need + 1); assert(all && screen_selection_text(&sc, &sel, all, need + 1) == need && !strncmp(all, "row 00\r\nrow 01", 14)); free(all); }
+        screen_select_clear(&sel); assert(!screen_selection_text(&sc, &sel, out, sizeof(out)) && !out[0]);
+    }
     /* Properties: port, speed and format; invalid input keeps the old values and says so. */
     serial_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = SV_PROPERTIES}, &app);
     assert(ui.dialog.kind && !strcmp(ui.dialog.items[3].text, "1") && !strcmp(ui.dialog.items[5].text, "9600") && !strcmp(ui.dialog.items[7].text, "8N1"));

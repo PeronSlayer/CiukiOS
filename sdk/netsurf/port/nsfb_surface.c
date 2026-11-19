@@ -19,6 +19,7 @@
 #include "ciuki_port/surface.h"
 #include "ciuki_port/budget.h"
 #include "ciuki_port/responsive.h"
+#include "ciuki_port/logline.h"
 #include "apps/libdeskui/clipboard.h"
 
 extern void ciuki_chrome_caret_packet(const struct desk_packet *) __attribute__((weak));
@@ -26,6 +27,35 @@ extern int ciuki_chrome_caret_timeout(int) __attribute__((weak));
 /* fx-nsresponsive: the blocking wait is not part of a turn (responsive.c);
  * weak, so the surface library links into host tests without the frontend. */
 extern void ciuki_turn_mark(enum ciuki_turn_phase) __attribute__((weak));
+/* fx-nsresponsive round 2: the front end's pans (gui.c fb_pan, patch 0061). */
+extern void ciuki_pan_stats(uint64_t *pans,uint64_t *sticky_pans,uint64_t *sticky_px,uint64_t *repaints) __attribute__((weak));
+/* fx-nsresponsive round 2: what reached the desktop while the browser was in
+ * use, at most every 5 s and 120 times: "[netsurf] present", for the T23
+ * record (scrolling sends DESK_SCROLL plus the exposed strip; a page pan is
+ * never a full view of DAMAGE unless repaints= counts it). */
+static void present_record(const struct ciuki_browser_surface *s)
+{
+    static struct ciuki_present_stats last;
+    static uint64_t last_ms,pans0,sticky0,sticky_px0,repaints0;
+    static unsigned records;
+    struct timespec t;
+    if(records>=120 || s->stats.presents==last.presents || clock_gettime(CLOCK_MONOTONIC,&t))return;
+    uint64_t ms=(uint64_t)t.tv_sec*1000u+(uint64_t)t.tv_nsec/1000000u;
+    if(!last_ms) { last_ms=ms;last=s->stats;return; }
+    if(ms-last_ms<5000)return;
+    uint64_t pans=0,sticky=0,sticky_px=0,repaints=0;
+    if(ciuki_pan_stats)ciuki_pan_stats(&pans,&sticky,&sticky_px,&repaints);
+    const struct ciuki_present_stats *n=&s->stats;
+    ciuki_log_line("[netsurf] present window_ms=%llu presents=%llu scrolls=%llu scroll_px=%llu damage_messages=%llu damage_px=%llu "
+        "compared_px=%llu copied_px=%llu refused=%llu pans=%llu sticky_pans=%llu sticky_px=%llu full_repaints=%llu view=%ux%u",
+        (unsigned long long)(ms-last_ms),(unsigned long long)(n->presents-last.presents),(unsigned long long)(n->scrolls-last.scrolls),
+        (unsigned long long)(n->scroll_px-last.scroll_px),(unsigned long long)(n->messages-n->scrolls-(last.messages-last.scrolls)),
+        (unsigned long long)(n->damage_px-last.damage_px),(unsigned long long)(n->compared_px-last.compared_px),
+        (unsigned long long)(n->copied_px-last.copied_px),(unsigned long long)(n->refused-last.refused),
+        (unsigned long long)(pans-pans0),(unsigned long long)(sticky-sticky0),(unsigned long long)(sticky_px-sticky_px0),
+        (unsigned long long)(repaints-repaints0),s->current.info.width,s->current.info.height);
+    last=*n;last_ms=ms;pans0=pans;sticky0=sticky;sticky_px0=sticky_px;repaints0=repaints;records++;
+}
 static bool clip_waiting;
 static uint64_t clip_now(void)
 {
@@ -153,8 +183,13 @@ static int defaults(nsfb_t *fb)
 static nsfb_plotfn_copy_t *generic_copy;
 static bool ciuki_copy(nsfb_t *fb,nsfb_bbox_t *src,nsfb_bbox_t *dst)
 {
-    if(!generic_copy || !generic_copy(fb,src,dst))return false;
     struct ciuki_browser_surface *s=fb->surface_priv;
+    /* fx-nsresponsive round 2: the generic copy's update of the destination
+     * is not damage; the move is (ciuki_browser_scroll). */
+    if(s && src && dst)s->in_copy=true;
+    bool copied=generic_copy && generic_copy(fb,src,dst);
+    if(s)s->in_copy=false;
+    if(!copied) { if(s && dst)ciuki_browser_update(s,(nsfb_bbox_t){dst->x0,dst->y0+CIUKI_BROWSER_TOP,dst->x1,dst->y1+CIUKI_BROWSER_TOP});return false; }
     if(s && src && dst) {
         nsfb_bbox_t d={dst->x0,dst->y0+CIUKI_BROWSER_TOP,dst->x1,dst->y1+CIUKI_BROWSER_TOP};
         ciuki_browser_scroll(s,d,dst->x0-src->x0,dst->y0-src->y0);
@@ -234,7 +269,7 @@ static bool input(nsfb_t *fb,nsfb_event_t *event,int timeout)
         bind_surface(fb,s);s->resized=false;ciuki_chrome_resize();
         event->type=NSFB_EVENT_RESIZE;event->value.resize.w=fb->width;event->value.resize.h=fb->height;return true;
     }
-    ciuki_chrome_render();ciuki_browser_present(s);
+    ciuki_chrome_render();ciuki_browser_present(s);present_record(s);
     /* Only this UI turn can acknowledge liveness. */
     if(s->ping && !du3_ui_progress(&s->connection,s->window,s->generation,s->ping))s->ping=0;
     if(s->closed) { event->type=NSFB_EVENT_CONTROL;event->value.controlcode=NSFB_CONTROL_QUIT;return true; }

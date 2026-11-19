@@ -14,6 +14,30 @@ static void dm_setup(void)
     d->launch=dm_launch;d->session_flush=dm_flush;d->dosmode_cancel=dm_cancel;
     dm_spawns=dm_flushes=dm_cancels=0;dm_flush_error=dm_cancel_error=0;
 }
+/* fx-gap61 DOS-9: the kernel's DRIVE_EXPORT/ABSORB as the staging sees them. */
+static unsigned dm_exports,dm_discards,dm_export_game;
+static int dm_export_error;
+int dosbox_real_drive_host(uint32_t op,struct ciuki_dosvm_drive_image *r)
+{
+    assert(r->version==1 && r->size==sizeof(*r));
+    if(op==CIUKI_DOSVM_DRIVE_EXPORT){
+        dm_exports++;dm_export_game=r->game;
+        if(dm_export_error){errno=dm_export_error;return -1;}
+        r->header_lba=0x1234;r->nonce[0]=1;r->nonce[1]=2;r->disk_sectors=262144;r->runs=1;return 0;
+    }
+    assert(op==CIUKI_DOSVM_DRIVE_ABSORB && r->flags==CIUKI_DOSVM_DRIVE_DISCARD);
+    dm_discards++;return 0;
+}
+static void dm_stage(struct desktop *d)
+{
+    int r=-1,e=EINPROGRESS;
+    for(unsigned w=0;w<5000;w++){
+        errno=0;r=dosmode_boot_prepare(d);e=errno;
+        if(r==0 || e!=EINPROGRESS)break;
+        struct timespec t={0,1000000};nanosleep(&t,NULL);
+    }
+    assert(r<0 && e!=EINPROGRESS);errno=e;
+}
 static void test_dos_mode_session(void)
 {
     struct desktop *d=&shutdown_desktop;
@@ -57,5 +81,21 @@ static void test_dos_mode_session(void)
     assert(!power_request(d,DESK_ACTION_DOSMODE));
     assert(last_power_action==CIUKI_POWER_REBOOT && __atomic_load_n(&power_kernel_reboots,__ATOMIC_RELAXED)==before+1);
     power_kernel_success=0;shutdown_cleanup();
+    /* fx-gap61 DOS-9: the packet's GUEST flag reaches the staging, which
+     * exports that namespace's drive first; a staging failure (this host
+     * has no /system/dos payload) drops the image again. */
+    dm_setup();
+    assert(!desk_dosmode_request_guest(d,"C:\\GAMES\\KEEN\\KEEN1.EXE",0,NULL,NULL,1) && d->dosmode.guest==1);
+    d->dosmode.prepared=0;dm_exports=dm_discards=0;dm_export_error=0;
+    dm_stage(d);
+    assert(dm_exports==1 && !dm_export_game && dm_discards==1 && !d->dosmode.prepared);
+    shutdown_cleanup();
+    dm_setup();
+    assert(!desk_dosmode_request_guest(d,"",0,NULL,NULL,1) && !d->dosmode.guest);   /* the prompt names no path */
+    d->dosmode.prepared=0;dm_exports=dm_discards=0;dm_export_error=ENOSPC;
+    dm_stage(d);
+    assert(dm_exports==1 && !dm_discards);   /* nothing exported, nothing to drop */
+    dm_export_error=0;shutdown_cleanup();
+    puts("PASS fx-gap61 CiukiDOS drive staging: GUEST flag kept, namespace exported before the startup files, image dropped when staging fails");
     puts("PASS fx-bc physical DOS shutdown: G3 veto/warning, close before session flush, descriptor preparation then orderly power, failed flush blocks restart, cancel disarms, Guest restriction, no resident VM spawn");
 }

@@ -1097,6 +1097,7 @@ static void search_and_legacy_files(void) {
   puts("PASS kernel32 upper SearchPath GetBinaryType ExpandEnvironmentStrings Win16 file API");
 }
 #include "regional_test.h"
+#include "nls_enum_test.h"
 static BOOL W32API enum_locale(WCHAR *name, DWORD flags, intptr_t param) {
   int *count = (int *)param;
   (*count)++;
@@ -1284,6 +1285,7 @@ static void locale_tests(void) {
   CHECK(GetCurrencyFormatW(0x409, 0, W("0.5"), 0, w, 300) == 6 && wide_equal(w, "$0.50"));
   CHECK(!GetCurrencyFormatW(0x409, 0, W("x"), 0, w, 300) && last_error == 87);
   regional_nls_tests();
+  nls_enum_tests();
   puts("PASS kernel32 upper NLS LCID names locale info code pages types dates times numbers");
 }
 static void message_tests(void) {

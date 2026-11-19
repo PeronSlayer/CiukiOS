@@ -3,6 +3,7 @@
  * the Properties dialog and the status bar. */
 #include "serial.h"
 #include "l10n.h"
+#include "terminal_select.h"
 #include "../libdeskui/internal.h"
 #include "../desktop/profile.h" /* sec-user-04: My Documents is per user */
 #include <errno.h>
@@ -35,6 +36,8 @@ static void sync_menu(struct serial_app *a)
     a->transfer_items[3].flags = (a->transfer_items[3].flags & DU_ITEM_DISABLED) | (t->capture ? DU_ITEM_CHECKED : 0);
     for (int i=8;i<16;i++) a->transfer_items[i].flags=t->connected && !busy ? 0 : DU_ITEM_DISABLED;
     a->transfer_items[7].flags = t->xm_active ? 0 : DU_ITEM_DISABLED;
+    a->edit_items[0].flags = a->sel.active ? 0 : DU_ITEM_DISABLED;   /* Copy needs a selection */
+    a->edit_items[1].flags = t->connected ? 0 : DU_ITEM_DISABLED;     /* Paste sends to the port */
     a->view_items[0].flags = t->local_echo ? DU_ITEM_CHECKED : 0; a->view_items[1].flags = t->ansi ? DU_ITEM_CHECKED : 0;
     a->view_items[2].flags = t->send_lf ? DU_ITEM_CHECKED : 0; a->view_items[3].flags = t->receive_lf ? DU_ITEM_CHECKED : 0;
     a->view_items[5].flags = t->connected ? (t->outputs & SERIAL_DTR ? DU_ITEM_CHECKED : 0) : DU_ITEM_DISABLED;
@@ -63,6 +66,7 @@ void serial_paint(struct du_ui *u, void *user)
             uint8_t ch = cells[x].ch, attr = cells[x].attr;
             uint32_t ink, paper;
             screen_cell_colors(&cells[x], attr & SCREEN_BOLD ? 0xffffffu : 0xc0c0c0u, 0, &ink, &paper);
+            if (a->sel.active && screen_selected(&a->sel, screen_view_line(s, back, y), (unsigned)x)) { paper = 0x000080u; ink = 0xffffffu; }
             if (ch == ' ' && !paper && !(attr & SCREEN_UNDERLINE)) continue;
             struct du_rect cell = {box.x + x * CELL_W, box.y + y * CELL_H, CELL_W, CELL_H};
             if (paper) du_fill(&c, cell, paper);
@@ -80,6 +84,9 @@ static void translate_items(struct du_menu_item *items, unsigned count, const ch
 static const struct du_menu_item file_template[] = {
     {NC_("menu:serial-file", "&New"), SV_NEW, 0, 0, 0}, {NC_("menu:serial-file", "&Open..."), SV_OPEN, 0, 0, 0},
     {NC_("menu:serial-file", "&Save"), SV_SAVE, 0, 0, 0}, {NC_("menu:serial-file", "Save &As..."), SV_SAVE_AS, 0, 0, 0} };
+static const struct du_menu_item edit_template[] = {
+    {NC_("menu:serial-edit", "&Copy"), SV_COPY, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-edit", "&Paste"), SV_PASTE, 0, 0, DU_ITEM_DISABLED},
+    {NC_("menu:serial-edit", "Select &All"), SV_SELECT_ALL, 0, 0, 0} };
 static const struct du_menu_item call_template[] = {
     {NC_("menu:serial-call", "&Connect"), SV_CONNECT, 0, 0, 0}, {NC_("menu:serial-call", "&Disconnect"), SV_DISCONNECT, 0, 0, DU_ITEM_DISABLED}, {NC_("menu:serial-call", "&Properties..."), SV_PROPERTIES, 0, 0, 0},
     {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:serial-call", "E&xit"), SV_EXIT, DU_KEY_F4, DU_ALT, 0},
@@ -109,16 +116,18 @@ void serial_attach(struct serial_app *a, struct du_ui *u)
 {
     a->ui = u; u->event = serial_event; u->user = a; u->paint = serial_paint; u->text_caret=serial_caret;
     memcpy(a->file_items, file_template, sizeof(file_template));
+    memcpy(a->edit_items, edit_template, sizeof(edit_template));
     memcpy(a->call_items, call_template, sizeof(call_template)); memcpy(a->transfer_items, transfer_template, sizeof(transfer_template));
     memcpy(a->view_items, view_template, sizeof(view_template)); memcpy(a->help_items, help_template, sizeof(help_template));
-    translate_items(a->file_items, 4, "menu:serial-file"); translate_items(a->call_items, 7, "menu:serial-call");
+    translate_items(a->file_items, 4, "menu:serial-file"); translate_items(a->edit_items, 3, "menu:serial-edit"); translate_items(a->call_items, 7, "menu:serial-call");
     translate_items(a->transfer_items, 16, "menu:serial-transfer"); translate_items(a->view_items, 9, "menu:serial-view");
     translate_items(a->help_items, 1, "menu:serial-help");
     a->menus[0] = (struct du_menu){C_("menu:serial-bar", "&Call"), a->call_items, 7}; a->menus[1] = (struct du_menu){C_("menu:serial-bar", "&Transfer"), a->transfer_items, 16};
     a->menus[2] = (struct du_menu){C_("menu:serial-bar", "&View"), a->view_items, 9}; a->menus[3] = (struct du_menu){C_("menu:serial-bar", "&Help"), a->help_items, 1};
-    memmove(a->menus + 1, a->menus, 4 * sizeof(*a->menus));
+    memmove(a->menus + 2, a->menus, 4 * sizeof(*a->menus));
     a->menus[0] = (struct du_menu){C_("menu:serial-bar", "&File"), a->file_items, 4};
-    u->menus = a->menus; u->menu_count = 5;
+    a->menus[1] = (struct du_menu){C_("menu:serial-bar", "&Edit"), a->edit_items, 3};
+    u->menus = a->menus; u->menu_count = 6;
     du_add(u, DU_CANVAS, SV_CANVAS, grid_box(), "")->accepts_tab = 1;
     du_add(u, DU_STATUS, SV_STATUS, (struct du_rect){0, u->canvas.height - 20, u->canvas.width, 20}, "");
     if (!a->folder) a->folder = profile_home();
@@ -126,13 +135,16 @@ void serial_attach(struct serial_app *a, struct du_ui *u)
 }
 void serial_tick(struct serial_app *a, unsigned elapsed_ms)
 {
-    struct serial_term *t = &a->term; uint64_t before = t->received + t->transmitted; unsigned bells = t->screen.bells;
+    struct serial_term *t = &a->term; uint64_t before = t->received + t->transmitted, rx = t->received; unsigned bells = t->screen.bells;
     int had_transfer = t->xm_active || t->text != NULL;
     int old_col=t->screen.col,old_row=t->screen.row;
     serial_pump(t, elapsed_ms);
     if(old_col!=t->screen.col || old_row!=t->screen.row)du_caret_restart(a->ui);
     if (bells != t->screen.bells && a->ui->sound) a->ui->sound(a->ui->sound_ctx, du_message_sound(DU_DLG_ICON_INFO));
-    if (t->received + t->transmitted != before || had_transfer || bells != t->screen.bells) du_invalidate(a->ui, grid_box());
+    if (t->received + t->transmitted != before || had_transfer || bells != t->screen.bells) {
+        if (a->sel.active && t->received != rx) screen_select_clear(&a->sel);   /* new output moves the lines under the selection */
+        du_invalidate(a->ui, grid_box());
+    }
     sync_menu(a);
     status(a);
 }
@@ -182,6 +194,9 @@ void serial_event(struct du_ui *u, const struct du_event *e, void *user)
     struct serial_app *a = user; struct serial_term *t = &a->term;
     switch (e->type) {
     case DU_EV_TICK: if (e->id == SV_TIMER) serial_tick(a, 20); return;
+    case DU_EV_POINTER:
+        if (e->id == SV_CANVAS && terminal_select_pointer(&a->sel, &t->screen, t->scroll_back, grid_box(), CELL_W, CELL_H, e)) { sync_menu(a); du_invalidate(u, grid_box()); }
+        return;
     case DU_EV_KEY:
         if (e->key == DU_KEY_PGUP || e->key == DU_KEY_PGDN) {
             t->scroll_back += e->key == DU_KEY_PGUP ? SCREEN_ROWS / 2 : -SCREEN_ROWS / 2;
@@ -269,6 +284,16 @@ void serial_event(struct du_ui *u, const struct du_event *e, void *user)
         case SV_XM_SEND: case SV_XM_SEND_1K: a->xm_kind = e->id == SV_XM_SEND ? 1 : 2; file_dialog(a, SV_D_SEND, 0, _("Send File"), ""); break;
         case SV_XM_RECEIVE: a->xm_kind = 3; file_dialog(a, SV_D_RECEIVE, 1, _("Receive File"), "received.bin"); break;
         case SV_XM_CANCEL: serial_xmodem_cancel(t); break;
+        case SV_COPY: if (terminal_select_copy(&t->screen, &a->sel)) snprintf(t->message, sizeof(t->message), "%s", _("Select the text to copy first.")); break;
+        case SV_SELECT_ALL: screen_select_all(&a->sel, &t->screen); break;
+        case SV_PASTE: {   /* typed, one carriage return per line break, as HyperTerminal's Edit > Paste */
+            const char *text = du_clipboard_get(); size_t len = text ? strlen(text) : 0; uint8_t *bytes = len ? malloc(len) : NULL; size_t n = 0;
+            if (!bytes) break;
+            for (size_t i = 0; i < len; i++) { if (text[i] == '\n' && i && text[i - 1] == '\r') continue; bytes[n++] = (uint8_t)(text[i] == '\n' ? '\r' : text[i]); }
+            size_t sent = serial_send(t, bytes, n); free(bytes);
+            if (sent < n) snprintf(t->message, sizeof(t->message), _("Only %zu of %zu characters could be sent."), sent, n);
+            break;
+        }
         case SV_ECHO: t->local_echo = !t->local_echo; break;
         case SV_ANSI: t->ansi = !t->ansi; t->screen.ansi = t->ansi; break;
         case SV_SEND_LF: t->send_lf = !t->send_lf; break;

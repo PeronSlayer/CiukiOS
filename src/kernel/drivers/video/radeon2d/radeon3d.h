@@ -45,6 +45,9 @@ struct radeon3d_device {
     uint32_t oracle_mismatches;
     uint64_t fullsize_us;
     struct render3d_service *consumer;
+    /* fx-gap61: the Linux DRI1 radeon port (mesa_owner.h), absent until the
+     * CP firmware and chip identity are prepared for this generation. */
+    struct radeon_mesa_owner *mesa_owner;
     void (*lost_notify)(void *);
     uint64_t writes, triangles, copies, fifo_waits;
     uint64_t slice_started;
@@ -86,4 +89,8 @@ void radeon3d_bind_vfs(struct vfs *);
 void radeon3d_boot_diagnostic(struct radeon_engine *, const struct fb_device *);
 int radeon3d_owner_stop(struct radeon_engine *);
 int radeon3d_owner_attach(struct render3d_service *, const struct render3d_host *, uint32_t);
+/* fx-gap61: the Mesa DRM port shares this owner's qualified heap mapping. */
+struct vfs;
+volatile uint8_t *radeon3d_owner_heap(uint32_t, struct render3d_extent *, struct radeon_engine **, struct vfs **);
+void radeon3d_owner_bind_mesa(struct radeon_mesa_owner *);
 #endif

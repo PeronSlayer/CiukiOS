@@ -709,7 +709,8 @@ static void drop_selection(void)
     img_free(&selection_mask); lasso_count=0;
 }
 /* Copy the selection (or the floating pixels) to the clipboard. */
-static int copy_selection(void)
+/* The selected pixels as an image of their own (unselected pixels of a free-form selection MASKED_PIXEL). */
+static int selection_image(struct paint_image *dst)
 {
     int y;
     struct paint_image *src = floating ? &flt : &cv;
@@ -717,11 +718,16 @@ static int copy_selection(void)
     if (!sel_on) return 0;
     struct paint_image next;
     if (!img_alloc(&next, selw, selh)) { no_memory(); return 0; }
-    img_free(&clip); clip=next;
+    img_free(dst); *dst=next;
     for (y = 0; y < selh; y++)
-        memcpy(rowp(&clip, y), rowp(src, y0 + y) + x0, (size_t)selw * sizeof(u32));
+        memcpy(rowp(dst, y), rowp(src, y0 + y) + x0, (size_t)selw * sizeof(u32));
     if (!floating && selection_mask.pixels) for (y=0;y<selh;y++) for (int x=0;x<selw;x++)
-        if (!selection_mask.pixels[y*selw+x])rowp(&clip,y)[x]=MASKED_PIXEL;
+        if (!selection_mask.pixels[y*selw+x])rowp(dst,y)[x]=MASKED_PIXEL;
+    return 1;
+}
+static int copy_selection(void)
+{
+    if (!selection_image(&clip)) return 0;
 #ifdef SYSTEM_CLIPBOARD
     uint32_t *rgb=malloc((size_t)clip.w*clip.h*4);
     void *dib=NULL; uint32_t bytes=0; int error=-ENOMEM;
@@ -1276,26 +1282,7 @@ static int bitmap_paste_available(void)
     return !!clip.pixels;
 #endif
 }
-/* The picture becomes a floating selection at the top left of the visible
- * part of the canvas: Edit > Paste and Edit > Paste From. */
-static void paste_image(struct paint_image *source)
-{
-    int y;
-    if (!source->pixels) return;
-    struct paint_image next;
-    if (!img_alloc(&next, source->w, source->h)) { no_memory(); return; }
-    for (y = 0; y < source->h; y++) memcpy(rowp(&next, y), rowp(source, y), (size_t)source->w * sizeof(u32));
-    finish_pending();
-    drop_selection();
-    flt=next;
-    begin_op(1);
-
-    floating = 1; hole = 0;
-    sel_on = 1; selx = scx; sely = scy; selw = source->w; selh = source->h;
-    if (tool != T_SELECT) { prev_tool = tool; tool = T_SELECT; }
-    float_render();
-    sel_damage();
-}
+static void paste_clip(void);
 static void paste(void)
 {
 #ifdef SYSTEM_CLIPBOARD
@@ -1308,7 +1295,27 @@ static void paste(void)
     struct paint_image image={(int)width,(int)height,rgb};
     img_free(&clip); clip=image;
 #endif
-    paste_image(&clip);
+    paste_clip();
+}
+/* The floating selection made of `clip` at the top left of the view (Edit > Paste and Paste From). */
+static void paste_clip(void)
+{
+    int y;
+    if (!clip.pixels) return;
+    struct paint_image next;
+    if (!img_alloc(&next, clip.w, clip.h)) { no_memory(); return; }
+    for (y = 0; y < clip.h; y++) memcpy(rowp(&next, y), rowp(&clip, y), (size_t)clip.w * sizeof(u32));
+    finish_pending();
+    drop_selection();
+    flt=next;
+    begin_op(1);
+
+    floating = 1; hole = 0;
+    sel_on = 1; selx = scx; sely = scy; selw = clip.w; selh = clip.h;
+    if (tool != T_SELECT) { prev_tool = tool; tool = T_SELECT; }
+    float_render();
+    sel_damage();
+
 }
 
 /* Pointer on the picture                                              */
@@ -1631,9 +1638,9 @@ static void update_menus(void)
     flag(&edit_items[1], DU_ITEM_DISABLED, !(undo_kind && undone && !op_open));
     for (int i = 3; i <= 6; i++) flag(&edit_items[i], DU_ITEM_DISABLED,
         i == 5 ? (text_on ? !text_paste_available() : !bitmap_paste_available()) : (text_on ? !du_ta_has_selection(&text_edit) : !sel_on));
-    for (int i = 0; i < 5; i++) context_items[i].flags = edit_items[i + 3].flags;
-    flag(&edit_items[9], DU_ITEM_DISABLED, text_on || !sel_on);     /* Copy To needs a selection; Paste From does not */
+    flag(&edit_items[9], DU_ITEM_DISABLED, text_on || !sel_on);   /* Copy To needs a selection */
     flag(&edit_items[10], DU_ITEM_DISABLED, text_on);
+    for (int i = 0; i < 5; i++) context_items[i].flags = edit_items[i + 3].flags;
     flag(&view_items[0], DU_ITEM_CHECKED, show_tools); flag(&view_items[1], DU_ITEM_CHECKED, show_colors);
     flag(&view_items[2], DU_ITEM_CHECKED, show_status);
     for (int i = 0; i < 5; i++) flag(&view_items[6 + i], DU_ITEM_CHECKED, zoom == zooms[i]);
@@ -2077,6 +2084,7 @@ static int format_of(const char *ext, enum paint_format *f)
     return 1;
 }
 static void file_dialog(int save);
+static void picture_dialog(int id, int save);   /* the picture dialogs of Copy To / Paste From */
 static void run_pending(void);
 static void error_message(int r)
 {
@@ -2226,13 +2234,13 @@ static void font_dialog(void)
     control(5,DU_CHECKBOX,_("&Bold"),196,180,110,22)->value=text_bold;
     ui->dialog.accept=accept_controls;
 }
-static struct paint_image copyto_image;   /* Edit > Copy To: the selection while the Save As dialog is open */
-static void file_dialog_id(unsigned id, int save, const char *suggested)
+static void file_dialog(int save) { picture_dialog(save ? D_SAVE : D_OPEN, save); }
+static void picture_dialog(int id, int save)
 {
     char folder[DU_TEXT_MAX]; snprintf(folder,sizeof(folder),"%s",path[0]?path:"/Documents/");
     char *slash=strrchr(folder,'/'); if (slash==folder) folder[1]=0; else if (slash) *slash=0;
     const char *base=strrchr(path,'/'); base=base?base+1:path;
-    char name[DU_TEXT_MAX]; snprintf(name,sizeof(name),"%s",suggested?suggested:path[0]?base:"untitled");
+    char name[DU_TEXT_MAX]; snprintf(name,sizeof(name),"%s",path[0]?base:"untitled");
     if (save) {
         char *dot=strrchr(name,'.'); if (dot) *dot=0;
         size_t len=strlen(name);
@@ -2248,52 +2256,15 @@ static void file_dialog_id(unsigned id, int save, const char *suggested)
     static struct du_file_filter open_types[COUNT_OF(open_en)], save_types[COUNT_OF(save_en)];
     for (unsigned i=0;i<COUNT_OF(open_en);i++) open_types[i]=(struct du_file_filter){_(open_en[i].label),open_en[i].pattern};
     for (unsigned i=0;i<COUNT_OF(save_en);i++) save_types[i]=(struct du_file_filter){_(save_en[i].label),save_en[i].pattern};
+    const char *title=id==D_COPYTO ? _("Copy To (BMP, PNG, GIF or JPEG)") : id==D_PASTEFROM ? _("Paste From (BMP, PNG, GIF or JPEG)") :
+        save?_("Save As (BMP, PNG, GIF or JPEG)"):_("Open (BMP, PNG, GIF or JPEG)");
+    if (id==D_COPYTO) snprintf(name,sizeof(name),"selection%s",format_ext(save_format));
     struct du_file_options o={.flags=save?DU_FILE_SAVE|DU_FILE_OVERWRITE_PROMPT:DU_FILE_FILE_MUST_EXIST,
-        .title=id==D_COPYTO?_("Copy To (BMP, PNG, GIF or JPEG)"):id==D_PASTEFROM?_("Paste From (BMP, PNG, GIF or JPEG)"):
-               save?_("Save As (BMP, PNG, GIF or JPEG)"):_("Open (BMP, PNG, GIF or JPEG)"),.folder=folder,.name=save?name:"",
+        .title=title,.folder=folder,.name=save?name:"",
         .filters=save?save_types:open_types,.filter_count=save?5:6,
         .filter_index=save?(save_format==PAINT_PNG?1:save_format==PAINT_GIF?2:save_format==PAINT_JPEG?3:0):0,
         .default_ext=format_ext(save_format)+1};
     if (du_file_open(ui,id,&o)) no_memory();
-}
-static void file_dialog(int save) { file_dialog_id(save?D_SAVE:D_OPEN,save,NULL); }
-/* Windows 98 Paint, Edit > Copy To: the selection is written to a picture file
- * of the user's choice; the document, its name and its saved state do not change. */
-static void copy_to_begin(void)
-{
-    if (!sel_on || text_on) return;
-    struct paint_image *src=floating?&flt:&cv;
-    int x0=floating?0:selx, y0=floating?0:sely;
-    img_free(&copyto_image);
-    if (!img_alloc(&copyto_image,selw,selh)) { no_memory(); return; }
-    for (int y=0;y<selh;y++) {
-        memcpy(rowp(&copyto_image,y),rowp(src,y0+y)+x0,(size_t)selw*sizeof(u32));
-        for (int x=0;x<selw;x++) {
-            u32 c=rowp(&copyto_image,y)[x];
-            if ((!floating && selection_mask.pixels && !selection_mask.pixels[y*selw+x]) || c==MASKED_PIXEL) rowp(&copyto_image,y)[x]=bg;
-        }
-    }
-    file_dialog_id(D_COPYTO,1,"selection");
-}
-static void copy_to_finish(const struct du_event *e)
-{
-    if (!e->index && copyto_image.pixels) {
-        enum paint_format format=save_format;
-        const char *ext=strrchr(e->text,'.');
-        if (!ext || !format_of(ext,&format)) message(_("Use the .bmp, .png, .gif or .jpg extension."));
-        else { int r=paint_write_image_quality(e->text,format,&copyto_image,jpeg_quality); if (r) error_message(r); }
-    }
-    img_free(&copyto_image);
-}
-/* Edit > Paste From: a picture file becomes a floating selection; the clipboard is not touched. */
-static void paste_from_finish(const struct du_event *e)
-{
-    if (e->index) return;
-    struct paint_image next={0};
-    int r=paint_read_image(e->text,&next);
-    if (r) { error_message(r); return; }
-    paste_image(&next);
-    img_free(&next);
 }
 static void run_pending(void)
 {
@@ -2364,6 +2335,25 @@ static void do_save(const char *p)
     int r=paint_save(p,save_format);
     if (r) { abandon(); error_message(r); } else if (pending) run_pending();
 }
+/* Edit > Copy To: the selection, exactly as Copy takes it (unselected pixels of a free-form selection in the background colour). */
+static struct paint_image copyto_image;   /* taken when the command starts; Copy To never touches the clipboard */
+static void copy_to(const char *file)
+{
+    enum paint_format format; const char *ext=strrchr(file,'.');
+    if (!ext || !format_of(ext,&format)) { message(_("Use the .bmp, .png, .gif or .jpg extension.")); return; }
+    if (!copyto_image.pixels) return;
+    for (int y=0;y<copyto_image.h;y++) for (int x=0;x<copyto_image.w;x++) if (rowp(&copyto_image,y)[x]==MASKED_PIXEL) rowp(&copyto_image,y)[x]=bg;
+    int r=paint_write_image_quality(file,format,&copyto_image,jpeg_quality);
+    if (r) error_message(r);
+}
+/* Edit > Paste From: a picture file becomes the floating selection, as Paste does with the clipboard. */
+static void paste_from(const char *file)
+{
+    struct paint_image image={0}; int r=paint_read_image(file,&image);
+    if (r) { error_message(r); return; }
+    if (image.w>PAINT_MAX_AXIS || image.h>PAINT_MAX_AXIS || (uint64_t)image.w*(uint64_t)image.h>PAINT_MAX_PIXELS) { img_free(&image); error_message(-EFBIG); return; }
+    img_free(&clip); clip=image; paste_clip();
+}
 static void dialog_result(const struct du_event *e)
 {
     if (e->id==D_CHANGES) {
@@ -2371,8 +2361,8 @@ static void dialog_result(const struct du_event *e)
         else if (e->index==1) run_pending();
         else if (!path[0]) file_dialog(1); else do_save(path);
     } else if (e->id==D_OPEN) { if (!e->index) error_message(paint_open(e->text)); }
-    else if (e->id==D_COPYTO) copy_to_finish(e);
-    else if (e->id==D_PASTEFROM) paste_from_finish(e);
+    else if (e->id==D_COPYTO) { if (!e->index) copy_to(e->text); img_free(&copyto_image); }
+    else if (e->id==D_PASTEFROM) { if (!e->index) paste_from(e->text); }
     else if (e->id==D_SAVE) {
         if (e->index) { abandon(); return; }
         /* The dialog already added the default extension and asked before replacing a file. */
@@ -2420,9 +2410,9 @@ void paint_command(int id)
     case M_UNDO: undo(0); break; case M_REDO: undo(1); break;
     case M_CUT: if (sel_on && copy_selection()) clear_selection(); break;
     case M_COPY: if (sel_on) copy_selection(); break; case M_PASTE: paste(); break;
+    case M_COPYTO: if (sel_on && !text_on && selection_image(&copyto_image)) picture_dialog(D_COPYTO,1); break;
+    case M_PASTEFROM: if (!text_on) picture_dialog(D_PASTEFROM,0); break;
     case M_CLEARSEL: clear_selection(); break;
-    case M_COPYTO: copy_to_begin(); break;
-    case M_PASTEFROM: if (!text_on) { finish_pending(); file_dialog_id(D_PASTEFROM,0,NULL); } break;
     case M_SELALL: finish_pending(); drop_selection(); select_tool(T_SELECT); sel_on=1; selx=sely=0; selw=cv.w; selh=cv.h; break;
     case M_TOOLBOX: show_tools=!show_tools; break; case M_COLORBOX: show_colors=!show_colors; break;
     case M_STATUS: show_status=!show_status; break;

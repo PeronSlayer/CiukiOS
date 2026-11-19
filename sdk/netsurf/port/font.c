@@ -63,16 +63,44 @@ void ciuki_font_work_report(struct ciuki_font_work before,uint64_t elapsed,bool 
         (unsigned long long)(work.bytes-before.bytes));
 }
 /* Exact whole-string SDK advances; fixed storage, no new font/glyph budget.
- * Hash collisions compare all bytes. Longer strings bypass the cache. */
-#define WIDTH_SLOTS 128
+ * Hash collisions compare all bytes. Longer strings bypass the cache.
+ *
+ * fx-nsresponsive round 2: 4,096 slots (open addressing, up to 8 probes)
+ * with the strings in a 192 KiB arena, instead of 128 direct-mapped slots of
+ * 256 bytes each. A Wikipedia main page measures about 2,200 different runs;
+ * the old cache kept fewer than 128 of them, so every later layout pass of
+ * the same page (images arriving, the window resized) measured the same
+ * 1,043 strings again: 23-31 ms of each 110-160 ms pass on the T23
+ * (a92b2aa0 ns-wiki-1251: font_measures=1043 width_hits=937 every pass).
+ * Measured runs average 10-45 bytes (line pieces and the prefixes of the
+ * hit tests). The cache empties itself when three quarters full or out of
+ * arena: 288 KiB of static storage in all (it was 34 KiB). */
+#define WIDTH_SLOTS 4096u
+#define WIDTH_PROBES 8u
 #define WIDTH_BYTES 256
-static struct {
+#define WIDTH_ARENA (192u * 1024u)
+static struct width_entry {
+    uint32_t hash,key,size,offset;
+    uint16_t length;
     bool valid;
-    unsigned key,size;
-    size_t length;
-    int width;
-    char text[WIDTH_BYTES];
+    int32_t width;
 } widths[WIDTH_SLOTS];
+static char width_text[WIDTH_ARENA];
+static uint32_t width_used,width_count;
+static void widths_clear(void) { memset(widths,0,sizeof(widths));width_used=width_count=0; }
+/* Host negative control (CIUKI_NETSURF_WIDTH_CACHE=128): 128 direct-mapped
+ * slots, the capacity before fx-nsresponsive round 2. */
+static unsigned width_mask=WIDTH_SLOTS-1u,width_probes=WIDTH_PROBES;
+static void widths_mode(void)
+{
+    static bool known;
+    if(known)return;
+    known=true;
+#ifdef CIUKI_HOST
+    const char *mode=getenv("CIUKI_NETSURF_WIDTH_CACHE");
+    if(mode && !strcmp(mode,"128")) { width_mask=127u;width_probes=1u; }
+#endif
+}
 
 /* Live faces, each with a glyph cache capped at CIUKI_FONT_CACHE_BYTES; no web
  * fonts. fx-11: six faces, the least recently used replaced. Four slots with
@@ -177,7 +205,7 @@ int ciuki_webfont_add(const char *family, int weight, bool italic, const uint32_
     }
     webfont_hashes[webfont_faces++] = h;
     webfont_bytes += length;
-    memset(widths, 0, sizeof(widths)); /* family keys now resolve differently */
+    widths_clear(); /* family keys now resolve differently */
     return 0;
 }
 /* CSS Fonts 4 section 5.2 (font matching), reduced to the registered
@@ -251,7 +279,7 @@ bool fb_font_finalise(void)
 {
     prefetch_adopt();
     for(unsigned i=0;i<CIUKI_FONT_FACES;i++) { ciuki_font_close(faces[i].face); faces[i].face=NULL; faces[i].used=0; }
-    memset(widths,0,sizeof(widths));face_clock=0;
+    widths_clear();face_clock=0;
     return true;
 }
 static unsigned codepoints(const char *s,size_t n)
@@ -290,12 +318,16 @@ static nserror font_width_plain(const plot_font_style_t *style,const char *s,siz
     /* fx-14: no run-length cap (it was 8192 bytes); one measurement is
      * linear in n and long layouts stay bounded by the layout deadline. */
     if(ciuki_layout_expired())return NSERROR_BAD_SIZE;
-    unsigned key=face_key(style),size=em(style),slot=key*33u+size;
-    for(size_t i=0;i<n;i++)slot=slot*33u+(unsigned char)s[i];
-    slot%=WIDTH_SLOTS;
-    if(n<=WIDTH_BYTES && widths[slot].valid && widths[slot].key==key && widths[slot].size==size &&
-       widths[slot].length==n && !memcmp(widths[slot].text,s,n)) {
-        *width=widths[slot].width;work.hits++;return NSERROR_OK;
+    unsigned key=face_key(style),size=em(style),hash=key*33u+size;
+    for(size_t i=0;i<n;i++)hash=hash*33u+(unsigned char)s[i];
+    widths_mode();
+    unsigned slot=hash&width_mask;
+    if(n<=WIDTH_BYTES) for(unsigned probe=0;probe<width_probes;probe++) {
+        const struct width_entry *e=&widths[(slot+probe)&width_mask];
+        if(!e->valid)break;
+        if(e->hash==hash && e->key==key && e->size==size && e->length==n && !memcmp(width_text+e->offset,s,n)) {
+            *width=e->width;work.hits++;return NSERROR_OK;
+        }
     }
     struct ciuki_font_face *face=face_for(style); int32_t advance;
     if(!face)return NSERROR_NOMEM;
@@ -306,8 +338,15 @@ static nserror font_width_plain(const plot_font_style_t *style,const char *s,siz
     if(ciuki_layout_expired())return NSERROR_STOPPED;
     *width=advance;
     if(n<=WIDTH_BYTES) {
-        widths[slot].valid=true;widths[slot].key=key;widths[slot].size=size;
-        widths[slot].length=n;widths[slot].width=*width;memcpy(widths[slot].text,s,n);
+        if(width_count>=(width_mask+1u)/4u*3u || width_used+n>WIDTH_ARENA)widths_clear();
+        for(unsigned probe=0;probe<width_probes;probe++) {
+            struct width_entry *e=&widths[(slot+probe)&width_mask];
+            if(e->valid && width_probes>1u)continue;
+            if(e->valid) { width_count--; }   /* direct-mapped: replace */
+            *e=(struct width_entry){hash,key,size,width_used,(uint16_t)n,true,*width};
+            memcpy(width_text+width_used,s,n);width_used+=(uint32_t)n;width_count++;
+            break;
+        }
     }
     return NSERROR_OK;
 }

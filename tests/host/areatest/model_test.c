@@ -1,0 +1,211 @@
+/* fx-area-selftest: host tests of apps/areatest/model.c (manifest, rows,
+ * report round trip, request gate, log slices, T-boot merge).
+ * Run by tests/host/test_area_selftest.py with ASan/UBSan.
+ * SPDX-License-Identifier: MIT */
+#include "../../../apps/areatest/model.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int failures;
+#define CHECK(c) do { if (!(c)) { failures++; fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c); } } while (0)
+
+static struct at_manifest m;
+static const char manifest[] =
+    "# comment\n"
+    "format 1\n"
+    "area 0 core \"Core\"\n"
+    "area 1 shell \"Desktop and shell\"\n"
+    "area 5 graphics \"3D\"\n"
+    "check shell.menu kind=menu area=1 bound=20000 rows=SM-1,SM-2\n"
+    "check shell.files kind=program area=1 program=files arg=\"find:/Documents now\" rows=FM-1\n"
+    "check gfx.ddraw kind=win32 area=5 bound=60000 program=/System/Win32/Fixtures/ddraw-exercise.exe "
+    "expect=\"[display] present_lease=grant pid=%PID% *result=0 \" reject=\"[win32] exit pid=%PID% *reason=crash\" rows=W32-4,SM-1\n"
+    "check kernel.display_info kind=kernel area=5 bound=1000 kernel=display.info rows=DS-11\n"
+    "row SM-1 area=1\n"
+    "row SM-2 area=1\n"
+    "row FM-1 area=1\n"
+    "row W32-4 area=5\n"
+    "row DS-11 area=5\n"
+    "row BT-15 area=0 gap=missing_feature\n";
+
+static void test_parse(void)
+{
+    char error[128];
+    CHECK(at_manifest_parse(&m, manifest, strlen(manifest), error, sizeof(error)) == 0);
+    CHECK(m.check_count == 4 && m.row_count == 6 && m.area_count == 6);
+    CHECK(!strcmp(m.area_name[1], "Desktop and shell"));
+    int f = at_manifest_check_index(&m, "shell.files");
+    CHECK(f == 1 && !strcmp(m.checks[f].arg, "find:/Documents now") && m.checks[f].bound_ms == 10000);
+    int d = at_manifest_check_index(&m, "gfx.ddraw");
+    CHECK(d == 2 && m.checks[d].kind == AT_KIND_WIN32 && m.checks[d].row_count == 2);
+    CHECK(!strcmp(m.checks[d].expect[0], "[display] present_lease=grant pid=%PID% *result=0 "));
+    CHECK(!strcmp(m.rows[5].gap, "missing_feature"));
+    /* refusals with a line number */
+    static const char *const bad[] = {
+        "check x kind=menu area=1\n",                               /* no format first */
+        "format 2\n",
+        "format 1\narea 1 shell \"S\"\ncheck x kind=nope area=1\n",
+        "format 1\narea 1 shell \"S\"\ncheck x kind=program area=1\n",   /* program= missing */
+        "format 1\narea 1 shell \"S\"\ncheck x kind=menu area=1 rows=ZZ-9\n", /* unknown row */
+        "format 1\narea 1 shell \"S\"\nrow A-1 area=1\nrow A-1 area=1\n",
+        "format 1\narea 1 shell \"S\"\ncheck x kind=win32 area=1 program=rel.exe\n",
+        "format 1\narea 1 shell \"S\"\ncheck x kind=menu area=1 bound=5\n",
+        "format 1\narea 1 shell \"S\"\nrow A-1 area=3\n",               /* undeclared area */
+        "format 1\narea 1 shell \"S\"\ncheck X! kind=menu area=1\n",
+        "format 1\narea 1 shell \"S\"\ncheck x kind=input area=1 arg=347+18\n",        /* input needs program= */
+        "format 1\narea 1 shell \"S\"\ncheck x kind=input area=1 program=files\n",     /* and arg= */
+    };
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
+        static struct at_manifest scratch;
+        error[0] = 0;
+        CHECK(at_manifest_parse(&scratch, bad[i], strlen(bad[i]), error, sizeof(error)) == -1);
+        CHECK(!strncmp(error, "line ", 5));
+    }
+}
+
+static void test_rows_and_report(void)
+{
+    char error[128];
+    CHECK(at_manifest_parse(&m, manifest, strlen(manifest), error, sizeof(error)) == 0);
+    at_rows_aggregate(&m);
+    for (unsigned i = 0; i < m.row_count; i++) CHECK(m.rows[i].status == AT_UNCHECKED);
+    m.checks[0].status = AT_PASS;
+    m.checks[1].status = AT_SKIP; at_set_reason(&m.checks[1], "no window");
+    at_figure_u(m.checks[0].figures, sizeof(m.checks[0].figures), "entries", 42);
+    at_figure(m.checks[0].figures, sizeof(m.checks[0].figures), "duplicates", "a b");
+    m.checks[2].status = AT_FAIL; at_set_reason(&m.checks[2], "log_expect_missing"); m.checks[2].pid = 37;
+    m.checks[3].status = AT_KERNEL;
+    at_rows_aggregate(&m);
+    CHECK(m.rows[at_manifest_row_index(&m, "SM-1")].status == AT_FAIL);      /* one FAIL wins */
+    CHECK(m.rows[at_manifest_row_index(&m, "SM-2")].status == AT_PASS);
+    CHECK(m.rows[at_manifest_row_index(&m, "FM-1")].status == AT_SKIP);
+    CHECK(m.rows[at_manifest_row_index(&m, "DS-11")].status == AT_KERNEL);
+    CHECK(m.rows[at_manifest_row_index(&m, "BT-15")].status == AT_UNCHECKED);
+    char text[4096]; size_t n = 0;
+    n += at_report_header(text + n, sizeof(text) - n, "0badc0de", "1234abcd", "93d4ce76", 1700000000ull);
+    for (unsigned i = 0; i < m.check_count; i++) n += at_report_check(text + n, sizeof(text) - n, &m.checks[i]);
+    for (unsigned i = 0; i < m.row_count; i++) n += at_report_row(text + n, sizeof(text) - n, &m, i);
+    n += at_report_summary(text + n, sizeof(text) - n, &m, 4321);
+    CHECK(strstr(text, "CHECK PASS shell.menu kind=menu area=1 ms=0 pid=0 rows=SM-1,SM-2 entries=42 duplicates=a_b\n"));
+    CHECK(strstr(text, "CHECK SKIP shell.files kind=program area=1 ms=0 pid=0 rows=FM-1 reason=no_window\n"));
+    CHECK(strstr(text, "ROW UNCHECKED BT-15 area=0 checks=- gap=missing_feature\n"));
+    CHECK(strstr(text, "ROW FAIL SM-1 area=1 checks=shell.menu,gfx.ddraw\n"));
+    CHECK(strstr(text, "SUMMARY checks=4 passed=1 failed=1 skipped=1 unchecked=0 kernel=1 rows=6 rows_pass=1 rows_fail=2 rows_skip=1 rows_unchecked=1 rows_kernel=1 ms=4321\n"));
+    /* round trip into a fresh manifest */
+    static struct at_manifest back;
+    CHECK(at_manifest_parse(&back, manifest, strlen(manifest), error, sizeof(error)) == 0);
+    char run[16]; int complete = 0;
+    CHECK(at_report_load(&back, text, n, run, sizeof(run), &complete) == 4);
+    CHECK(complete && !strcmp(run, "0badc0de"));
+    CHECK(back.checks[2].status == AT_FAIL && back.checks[2].pid == 37 && !strcmp(back.checks[2].reason, "log_expect_missing"));
+    CHECK(!strcmp(back.checks[0].figures, "entries=42 duplicates=a_b"));
+    CHECK(at_report_load(&back, "garbage\n", 8, run, sizeof(run), &complete) == -1);
+}
+
+static void test_deadline(void)
+{
+    struct at_check c; memset(&c, 0, sizeof(c)); c.bound_ms = 1000;
+    at_check_finish(&c, AT_PASS, 999); CHECK(c.status == AT_PASS);
+    at_check_finish(&c, AT_PASS, 1001);
+    CHECK(c.status == AT_FAIL && strstr(c.figures, "deadline_exceeded=1 limit_ms=1000") && !strcmp(c.reason, "deadline_exceeded"));
+    memset(&c, 0, sizeof(c));
+    at_check_finish(&c, AT_SKIP, 0); CHECK(!strcmp(c.reason, "unspecified"));
+}
+
+static void test_request(void)
+{
+    struct at_request r = {.time = 1000}, p;
+    strcpy(r.id, "00c0ffee"); strcpy(r.only, "cp.,gfx."); r.standby = 1;
+    char text[256]; size_t n = at_request_format(text, sizeof(text), &r);
+    CHECK(n && !strcmp(text, "areatest-request format=1 id=00c0ffee time=1000 only=cp.,gfx. standby=1\n"));
+    CHECK(at_request_parse(&p, text, n) == 0 && !strcmp(p.id, "00c0ffee") && p.time == 1000 && p.standby && !strcmp(p.only, "cp.,gfx."));
+    CHECK(at_request_fresh(&p, 1000) && at_request_fresh(&p, 1000 + AT_REQUEST_MAX_AGE_S) && !at_request_fresh(&p, 1001 + AT_REQUEST_MAX_AGE_S));
+    CHECK(at_request_fresh(&p, 941) && !at_request_fresh(&p, 939));   /* at most 60 s in the future */
+    static const char *const bad[] = {
+        "areatest-request format=2 id=00c0ffee time=1\n", "areatest-request format=1 id=XYZ time=1\n",
+        "areatest-request format=1 id=00c0ffee time=x\n", "areatest-request format=1 id=00c0ffee time=1 only=a/b\n",
+        "areatest-request format=1 id=00c0ffee time=1 standby=2\n", "something else\n"};
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); i++) CHECK(at_request_parse(&p, bad[i], strlen(bad[i])) == -1);
+    const char *trial_on = "trial=1\r\n ssh=1 \n", *trial_off = "trial=1\nssh=0\n";
+    CHECK(at_trial_ssh_enabled(trial_on, strlen(trial_on)) && !at_trial_ssh_enabled(trial_off, strlen(trial_off)));
+    struct at_request got;
+    CHECK(at_request_should_launch(trial_on, strlen(trial_on), text, n, 1010, "", &got) && !strcmp(got.id, "00c0ffee"));
+    CHECK(!at_request_should_launch(trial_on, strlen(trial_on), text, n, 1010, "00c0ffee", &got));   /* already honoured */
+    CHECK(!at_request_should_launch(trial_off, strlen(trial_off), text, n, 1010, "", &got));        /* SSH not enabled */
+    CHECK(!at_request_should_launch(trial_on, strlen(trial_on), text, n, 5000, "", &got));          /* stale */
+    CHECK(!at_request_should_launch(NULL, 0, text, n, 1010, "", &got));                              /* no trial.cfg */
+}
+
+static void feed(struct at_slice *s, const char *line) { at_slice_line(s, &m, line, strlen(line)); }
+static void test_slice(void)
+{
+    char error[128];
+    CHECK(at_manifest_parse(&m, manifest, strlen(manifest), error, sizeof(error)) == 0);
+    CHECK(at_match("a*c", "xxabbbcxx", 9, 0) && !at_match("a*d", "abc", 3, 0));
+    CHECK(at_match("pid=%PID% ", "x pid=37 y", 10, 37) && !at_match("pid=%PID% ", "x pid=371 y", 11, 37));
+    CHECK(!at_match("pid=%PID%", "pid=37", 6, 0));
+    int d = at_manifest_check_index(&m, "gfx.ddraw");
+    m.checks[d].status = AT_PASS;
+    struct at_slice s;
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[display] present_lease=grant pid=37 token=1 generation=1 scale=1 result=0 stage=done");   /* outside: ignored */
+    feed(&s, "[user 12] [areatest] begin gfx.ddraw run=0badc0de");
+    feed(&s, "[user 12] [areatest] pid gfx.ddraw 37");
+    feed(&s, "[display] present_lease=grant pid=37 token=4 generation=2 scale=1 result=0 stage=done mode=273");
+    feed(&s, "[user 12] [areatest] end gfx.ddraw run=0badc0de");
+    feed(&s, "[win32] exit pid=37 code=00000001 reason=crash peak_commit=0");   /* after the end mark: ignored */
+    CHECK(at_slice_apply(&s, &m) == 0 && m.checks[d].status == AT_PASS && strstr(m.checks[d].figures, "log=ok"));
+    /* a crash inside the slice, and a missing grant */
+    m.checks[d].status = AT_PASS; m.checks[d].figures[0] = 0; m.checks[d].reason[0] = 0;
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 12] [areatest] begin gfx.ddraw run=0badc0de");
+    feed(&s, "[user 12] [areatest] pid gfx.ddraw 37");
+    feed(&s, "[win32] exit pid=37 code=c0000005 reason=crash peak_commit=1");
+    feed(&s, "[user 12] [areatest] end gfx.ddraw run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 2 && m.checks[d].status == AT_FAIL && !strcmp(m.checks[d].reason, "log_reject_seen"));
+    /* marks of another run do not count */
+    m.checks[d].status = AT_PASS; m.checks[d].figures[0] = 0; m.checks[d].reason[0] = 0;
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 12] [areatest] begin gfx.ddraw run=11111111");
+    feed(&s, "[user 12] [areatest] end gfx.ddraw run=11111111");
+    CHECK(at_slice_apply(&s, &m) == 1 && m.checks[d].status == AT_FAIL && !strcmp(m.checks[d].reason, "log_marks_missing"));
+}
+
+static void test_kernel(void)
+{
+    char error[128];
+    CHECK(at_manifest_parse(&m, manifest, strlen(manifest), error, sizeof(error)) == 0);
+    const char *log = "CiukiOS self-test format=1 run=4c1d9a07 build=93d4ce76 os=1.0.1_alpha\n"
+                      "SKIP display.info ms=0 reason=no_framebuffer\n"
+                      "Self-test complete: 0 passed, 0 failed, 1 skipped\n"
+                      "Details:\nPASS display.info ignored\n";
+    CHECK(at_kernel_apply(&m, log, strlen(log)) == 1);
+    int k = at_manifest_check_index(&m, "kernel.display_info");
+    CHECK(m.checks[k].status == AT_SKIP && !strcmp(m.checks[k].reason, "no_framebuffer"));
+}
+
+static void test_filter(void)
+{
+    char error[128];
+    CHECK(at_manifest_parse(&m, manifest, strlen(manifest), error, sizeof(error)) == 0);
+    at_manifest_filter(&m, "gfx.,shell.menu");
+    CHECK(m.checks[0].status == AT_PENDING && m.checks[2].status == AT_PENDING);
+    CHECK(m.checks[1].status == AT_SKIP && !strcmp(m.checks[1].reason, "filtered"));
+    CHECK(m.checks[3].status == AT_PENDING);   /* kernel checks are never filtered */
+    CHECK(at_fnv1a("a", 1, AT_FNV_SEED) == 0xe40c292cu);
+}
+
+int main(void)
+{
+    test_parse();
+    test_rows_and_report();
+    test_deadline();
+    test_request();
+    test_slice();
+    test_kernel();
+    test_filter();
+    if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
+    printf("PASS areatest model\n");
+    return 0;
+}

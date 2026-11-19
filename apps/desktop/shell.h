@@ -430,6 +430,11 @@ void desk_shell_motion(struct desktop *);
 unsigned desk_shell_cursor(const struct desktop *);
 int desk_shell_key(struct desktop *, int code, int value);
 int desk_shell_consumer(struct desktop *, unsigned action, int value);
+/* fx-area-selftest: the Start menu census, the consumer keys and Stand by for
+ * the trial self-test driver (areatest_desk.c, protocol.h DESK_AREATEST). */
+int desk_shell_areatest_menu(struct desktop *, int kind, unsigned index, char *out, size_t cap);
+int desk_shell_areatest_key(struct desktop *, unsigned action, uint32_t out[7]);
+int desk_shell_areatest_standby(struct desktop *);
 int desk_shell_wheel(struct desktop *, int detents);   /* wheel over the focused built-in window; 1 when consumed */
 int desk_internal_click(struct desktop *, int index, int32_t x, int32_t y);
 void desk_shell_scale_motion(struct desktop *, int32_t *dx, int32_t *dy);

@@ -111,7 +111,15 @@ KERNEL32 = _table([
         K32RtlLargeIntegerArithmeticShift K32RtlLargeIntegerNegate K32RtlLargeIntegerSubtract
         K32RtlConvertLongToLargeInteger K32RtlConvertUlongToLargeInteger
         k32CharToOemA k32CharToOemBuffA k32OemToCharA k32OemToCharBuffA
-        OpenWaitableTimerA OpenWaitableTimerW InterlockedExchangeAdd SetCriticalSectionSpinCount'''),
+        OpenWaitableTimerA OpenWaitableTimerW InterlockedExchangeAdd SetCriticalSectionSpinCount
+        CreateConsoleScreenBuffer ReadConsoleOutputA ReadConsoleOutputAttribute ReadConsoleOutputCharacterW
+        ReadConsoleOutputW ScrollConsoleScreenBufferA ScrollConsoleScreenBufferW SetConsoleActiveScreenBuffer
+        EnumCalendarInfoA EnumCalendarInfoExA EnumCalendarInfoExW EnumCalendarInfoW EnumDateFormatsA
+        EnumDateFormatsExA EnumDateFormatsExW EnumDateFormatsW EnumSystemCodePagesA EnumSystemCodePagesW
+        EnumSystemLocalesW EnumTimeFormatsA EnumTimeFormatsW GetCPInfoExA GetCalendarInfoA GetCalendarInfoW
+        BuildCommDCBA BuildCommDCBAndTimeoutsA BuildCommDCBAndTimeoutsW BuildCommDCBW CommConfigDialogA
+        CommConfigDialogW GetCommConfig GetDefaultCommConfigA GetDefaultCommConfigW SetCommConfig
+        SetDefaultCommConfigA SetDefaultCommConfigW'''),
     # Windows 95/98/Me export these but do not support them (Microsoft Learn:
     # "Windows 95/98/Me: Unsupported"); same Windows 98 result.
     (0, '''CopyFileExA CopyFileExW GetProcessPriorityBoost GetThreadPriorityBoost ReadFileScatter
@@ -120,38 +128,29 @@ KERNEL32 = _table([
     # Windows 98 exports these, but implements them as ERROR_CALL_NOT_IMPLEMENTED
     # stubs (NT-only features) or CiukiOS lacks the backing service: FALSE/NULL/0.
     (0, '''BackupRead BackupSeek BackupWrite BeginUpdateResourceA BeginUpdateResourceW
-        BuildCommDCBA BuildCommDCBAndTimeoutsA BuildCommDCBAndTimeoutsW BuildCommDCBW
-        CommConfigDialogA CommConfigDialogW ContinueDebugEvent CreateIoCompletionPort
-        CreateRemoteThread DebugActiveProcess DefineDosDeviceA DefineDosDeviceW
-        EndUpdateResourceA EndUpdateResourceW EnumCalendarInfoA EnumCalendarInfoExA
-        EnumCalendarInfoExW EnumCalendarInfoW EnumDateFormatsA EnumDateFormatsExA EnumDateFormatsExW
-        EnumDateFormatsW EnumSystemCodePagesA EnumSystemCodePagesW EnumSystemLocalesW
-        EnumTimeFormatsA EnumTimeFormatsW FindCloseChangeNotification FindNextChangeNotification
-        FoldStringA FoldStringW GenerateConsoleCtrlEvent GetCPInfoExA GetCalendarInfoA
-        GetCalendarInfoW GetCommConfig GetDefaultCommConfigA GetDefaultCommConfigW
-        GetDevicePowerState GetMailslotInfo GetNumberOfConsoleMouseButtons GetProcessTimes
-        GetProcessWorkingSetSize GetQueuedCompletionStatus GetThreadSelectorEntry GetThreadTimes
-        Heap32First Heap32ListFirst Heap32ListNext Heap32Next PurgeComm QueryDosDeviceA
-        QueryDosDeviceW ReadConsoleOutputA ReadConsoleOutputAttribute ReadConsoleOutputCharacterW
-        ReadConsoleOutputW ReadDirectoryChangesW RequestDeviceWakeup RequestWakeupLatency
-        CancelDeviceWakeupRequest ScrollConsoleScreenBufferA ScrollConsoleScreenBufferW
-        SetCalendarInfoA SetCalendarInfoW SetCommConfig SetComputerNameA SetComputerNameW
-        SetConsoleActiveScreenBuffer SetConsoleCP SetConsoleOutputCP SetDefaultCommConfigA
-        SetDefaultCommConfigW SetLocaleInfoA SetLocaleInfoW SetMailslotInfo SetVolumeLabelW
-        SetProcessWorkingSetSize SetSystemPowerState SetSystemTimeAdjustment
-        SetThreadAffinityMask SetThreadLocale SetTimeZoneInformation Toolhelp32ReadProcessMemory
-        TransmitCommChar UpdateResourceA UpdateResourceW WaitCommEvent WaitForDebugEvent WriteConsoleInputW InvalidateNLSCache
-        GetHandleContext SetHandleContext CreateSocketHandle GetProcessDword
-        GlobalAlloc16 GlobalLock16 GlobalUnlock16 GlobalFix16 GlobalWire16 GlobalUnWire16
-        GlobalSize16 LoadLibrary16 GetProcAddress16 GetThunkBuff GetThunkStuff GetPK16SysVar
-        GetWin16DOSEnv ThunkInitLSF ThunkInitLS SSOnBigStack
+        ContinueDebugEvent CreateIoCompletionPort CreateRemoteThread DebugActiveProcess
+        DefineDosDeviceA DefineDosDeviceW EndUpdateResourceA EndUpdateResourceW
+        FindCloseChangeNotification FindNextChangeNotification FoldStringA FoldStringW
+        GenerateConsoleCtrlEvent GetDevicePowerState GetMailslotInfo GetNumberOfConsoleMouseButtons
+        GetProcessTimes GetProcessWorkingSetSize GetQueuedCompletionStatus GetThreadSelectorEntry
+        GetThreadTimes Heap32First Heap32ListFirst Heap32ListNext Heap32Next PurgeComm
+        QueryDosDeviceA QueryDosDeviceW ReadDirectoryChangesW RequestDeviceWakeup
+        RequestWakeupLatency CancelDeviceWakeupRequest SetCalendarInfoA SetCalendarInfoW
+        SetComputerNameA SetComputerNameW SetConsoleCP SetConsoleOutputCP SetLocaleInfoA
+        SetLocaleInfoW SetMailslotInfo SetVolumeLabelW SetProcessWorkingSetSize SetSystemPowerState
+        SetSystemTimeAdjustment SetThreadAffinityMask SetThreadLocale SetTimeZoneInformation
+        Toolhelp32ReadProcessMemory TransmitCommChar UpdateResourceA UpdateResourceW WaitCommEvent
+        WaitForDebugEvent WriteConsoleInputW InvalidateNLSCache GetHandleContext SetHandleContext
+        CreateSocketHandle GetProcessDword GlobalAlloc16 GlobalLock16 GlobalUnlock16 GlobalFix16
+        GlobalWire16 GlobalUnWire16 GlobalSize16 LoadLibrary16 GetProcAddress16 GetThunkBuff
+        GetThunkStuff GetPK16SysVar GetWin16DOSEnv ThunkInitLSF ThunkInitLS SSOnBigStack
         K32WOWGetVDMPointer K32WOWGetVDMPointerFix K32WOWGlobalAlloc16 K32WOWGlobalLock16
         K32WOWGlobalAllocLock16 K32WOWGlobalLockSize16 K32WOWHandle16 K32WOWHandle32
         K32WOWGlobalUnlock16 MapHModuleLS MapHModuleSL'''),
     (3, '''CreateTapePartition EraseTape GetTapeParameters GetTapePosition GetTapeStatus PrepareTape
         SetTapeParameters SetTapePosition WriteTapemark GetWriteWatch ResetWriteWatch'''),
-    (4, '''CreateConsoleScreenBuffer CreateMailslotA CreateMailslotW FindFirstChangeNotificationA
-        FindFirstChangeNotificationW GetCompressedFileSizeA GetCompressedFileSizeW'''),
+    (4, '''CreateMailslotA CreateMailslotW FindFirstChangeNotificationA FindFirstChangeNotificationW
+        GetCompressedFileSizeA GetCompressedFileSizeW'''),
     # Windows 95/98 internals (VxD, 16-bit thunks, Win32s, private string and
     # callback helpers) without a failure value: exported so that an importer
     # loads; a call stops with STATUS_NOT_IMPLEMENTED and one diagnostic.

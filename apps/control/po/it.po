@@ -123,7 +123,7 @@ msgstr "Annulla"
 msgid "Load the accessibility settings saved in %s?"
 msgstr "Caricare le impostazioni di accesso facilitato salvate in %s?"
 
-#: apps/control/access.inc apps/control/app.c apps/control/internet.inc
+#: apps/control/access.inc apps/control/app.c apps/control/default_programs.inc apps/control/internet.inc
 msgid "Changes are pending. Choose Apply to save."
 msgstr "Modifiche in sospeso. Scegliere Applica per salvarle."
 
@@ -1338,7 +1338,7 @@ msgstr "Nessuna periferica audio disponibile. Controllare Sistema > Gestione per
 msgid "Apply the sound changes before previewing them."
 msgstr "Applicare le modifiche ai suoni prima di ascoltarli."
 
-#: apps/control/app.c
+#: apps/control/app.c apps/control/default_programs.inc
 msgid "(None)"
 msgstr "(Nessuno)"
 
@@ -1970,6 +1970,10 @@ msgstr "Rimuovi programma"
 #, c-format
 msgid "Removing %s..."
 msgstr "Rimozione di %s in corso..."
+
+#: apps/control/app.c
+msgid "The list is already being read."
+msgstr "L'elenco è già in fase di lettura."
 
 #: apps/control/app.c
 msgid "Install a program from removable media or CD-ROM"
@@ -3342,6 +3346,10 @@ msgid "Size on disk"
 msgstr "Dimensione su disco"
 
 #: apps/control/app.c
+msgid "Please wait while the list is being created..."
+msgstr "Attendere. Creazione dell'elenco in corso..."
+
+#: apps/control/app.c
 msgid "Program inventory unavailable. Refresh to try again."
 msgstr "Inventario programmi non disponibile. Aggiornare per riprovare."
 
@@ -3360,6 +3368,10 @@ msgstr "Inizio"
 #: apps/control/app.c
 msgid "A program is being removed. The list refreshes when it is done."
 msgstr "Rimozione di un programma in corso. L'elenco verrà aggiornato al termine."
+
+#: apps/control/app.c
+msgid "Reading the installed programs..."
+msgstr "Lettura dei programmi installati in corso..."
 
 #: apps/control/app.c
 msgid "More programs exist. Select Next to continue."
@@ -4095,6 +4107,87 @@ msgstr "Impossibile avviare la sincronizzazione; verifica la rete e riprova più
 #: apps/control/datetime.inc
 msgid "Choose Apply to use this time zone."
 msgstr "Scegliere Applica per usare questo fuso orario."
+
+#: apps/control/default_programs.inc
+msgid "&Web browser:"
+msgstr "&Browser Web:"
+
+#: apps/control/default_programs.inc
+msgid "&E-mail program:"
+msgstr "Programma di posta &elettronica:"
+
+#: apps/control/default_programs.inc
+msgid "&Music player:"
+msgstr "Lettore &musicale:"
+
+#: apps/control/default_programs.inc
+msgid "Some default programs could not be changed. Try again."
+msgstr "Impossibile modificare alcuni programmi predefiniti. Riprovare."
+
+#: apps/control/default_programs.inc
+msgid "Only an administrator can change which program opens these files and links."
+msgstr "Solo un amministratore può modificare il programma che apre questi file e collegamenti."
+
+#: apps/control/default_programs.inc
+msgid "Your default programs were saved."
+msgstr "I programmi predefiniti sono stati salvati."
+
+#: apps/control/default_programs.inc
+msgid "No changes to save."
+msgstr "Nessuna modifica da salvare."
+
+#: apps/control/default_programs.inc
+msgid "The current default programs could not be read completely."
+msgstr "Impossibile leggere completamente i programmi predefiniti correnti."
+
+#: apps/control/default_programs.inc
+msgid "Choose the programs CiukiOS uses to browse the Web, send e-mail and play music."
+msgstr "Scegliere i programmi che CiukiOS utilizza per esplorare il Web, inviare posta elettronica e riprodurre musica."
+
+#: apps/control/default_programs.inc
+msgid "(No e-mail program is registered)"
+msgstr "(Nessun programma di posta registrato)"
+
+#: apps/control/default_programs.inc
+msgid "(No program of this kind is installed)"
+msgstr "(Nessun programma di questo tipo installato)"
+
+#: apps/control/default_programs.inc
+#, c-format
+msgid "%s (current)"
+msgstr "%s (corrente)"
+
+#: apps/control/default_programs.inc
+msgid "Your choice also sets which program opens Web pages, links and music files."
+msgstr "La scelta determina anche il programma che apre pagine Web, collegamenti e file musicali."
+
+#: apps/control/default_programs.inc
+msgid "File &Types..."
+msgstr "&Tipi di file..."
+
+#: apps/control/default_programs.inc
+msgid "Reading the current default programs..."
+msgstr "Lettura dei programmi predefiniti correnti in corso..."
+
+#: apps/control/default_programs.inc
+msgid "Saving your choices..."
+msgstr "Salvataggio delle scelte in corso..."
+
+#: apps/control/default_programs.inc apps/control/internet.inc
+msgid "File Types opened in Files."
+msgstr "Tipi di file aperto in File."
+
+#: apps/control/default_programs.inc apps/control/internet.inc
+msgid "File Types could not be opened."
+msgstr "Impossibile aprire Tipi di file."
+
+#: apps/control/default_programs.inc
+msgid "Please wait..."
+msgstr "Attendere..."
+
+#: apps/control/default_programs.inc
+msgid "Your choices could not be saved."
+msgstr "Impossibile salvare le scelte."
 
 #: apps/control/dialup.inc
 msgid "A connection field is too long."
@@ -6367,20 +6460,16 @@ msgid "LAN &Settings..."
 msgstr "Impostazioni &LAN..."
 
 #: apps/control/internet.inc
-msgid "Web browser: NetSurf"
-msgstr "Browser Web: NetSurf"
+msgid "Choose the Web browser, e-mail program and music player CiukiOS uses by default."
+msgstr "Scegliere il browser Web, il programma di posta elettronica e il lettore musicale che CiukiOS utilizza per impostazione predefinita."
 
 #: apps/control/internet.inc
-msgid "Make NetSurf the default"
-msgstr "Imposta NetSurf come predefinito"
+msgid "&Default Programs..."
+msgstr "&Programmi predefiniti..."
 
 #: apps/control/internet.inc
 msgid "Web and HTML file associations are shared with Files."
 msgstr "Le associazioni dei file Web e HTML sono condivise con File."
-
-#: apps/control/internet.inc
-msgid "Default program settings are not available."
-msgstr "Le impostazioni dei programmi predefiniti non sono disponibili."
 
 #: apps/control/internet.inc
 msgid "File Types / Open With..."
@@ -6483,20 +6572,8 @@ msgid "Browsing history cleared in all windows."
 msgstr "Cronologia di esplorazione cancellata in tutte le finestre."
 
 #: apps/control/internet.inc
-msgid "NetSurf is the default browser."
-msgstr "NetSurf è il browser predefinito."
-
-#: apps/control/internet.inc
-msgid "Default browser could not be changed."
-msgstr "Impossibile cambiare il browser predefinito."
-
-#: apps/control/internet.inc
-msgid "File Types opened in Files."
-msgstr "Tipi di file aperto in File."
-
-#: apps/control/internet.inc
-msgid "File Types could not be opened."
-msgstr "Impossibile aprire Tipi di file."
+msgid "Apply or cancel your Internet changes before opening Default Programs."
+msgstr "Applicare o annullare le modifiche alle impostazioni Internet prima di aprire Programmi predefiniti."
 
 #: apps/control/internet.inc
 msgid "Enter valid home, search, proxy, history and security settings."
@@ -8554,8 +8631,8 @@ msgid "Memory, file system and graphics."
 msgstr "Memoria, file system e grafica."
 
 #: apps/control/taxonomy.inc
-msgid "Default browser and file types."
-msgstr "Browser predefinito e tipi di file."
+msgid "Web, e-mail and music programs."
+msgstr "Programmi per Web, posta e musica."
 
 #: apps/control/taxonomy.inc
 msgid "Guided accessibility setup."

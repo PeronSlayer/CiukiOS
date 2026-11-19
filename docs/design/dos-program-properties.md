@@ -809,3 +809,42 @@ completes Protected; the dos2 INT 21h checks and structural re-checks stay.
   kernel=...` at arming (or `protected_pages refused`), and
   `[dosvm] protected_pages_stats ... opens=... closes=... system_faults=...
   violations=...` before the VM's stop record.
+
+## The CiukiDOS drive in CiukiDOS mode (fx-gap61 G4, DOS-9)
+
+Windows 98 ends every task, loads real-mode MS-DOS with the program's
+CONFIG.SYS/AUTOEXEC.BAT and runs the program on the same disks its MS-DOS
+Prompts used (Resource Kit `wrkc25_3.htm`, "Changing Memory Settings").
+Until this lane the physical session saw only this computer's C:, while a
+CiukiOS DOS Box C: (the unified base plus the user's journal) lives only in
+the VMM: a program kept in a DOS window, the bundled Games titles and the
+Suggest proposal for them started nothing in CiukiDOS mode.
+
+- Before the restart the desktop's staging asks the kernel for
+  `CIUKI_DOSVM_DRIVE_EXPORT` of the namespace (0, the DOS Box drive; a
+  Games title's own namespace for its command). The merged drive is written
+  to `DOSM<n>.IMG` in the owner's DOS store (read-only, hidden, system),
+  behind an 8-sector header that lists the file's whole-disk sector runs.
+- The generated CONFIG.SYS loads `C:\SYSTEM\DOS\CIUKIDSK.SYS <lba> <nonce>`
+  before every custom driver. The block driver finds the header by LBA and
+  nonce on the BIOS fixed disks (EDD 41h/42h) and serves the drive's FAT16
+  volume as a DOS block device (next letter after the computer's own disks).
+- REALDOS.COM finds the driver in the device chain and passes its letter as
+  AUTOEXEC.BAT's `%1` (`CIUKIDRV`). A DOS-window path maps C: to that drive
+  and D: to this computer's C:; removable E: is refused before the restart.
+  Restart in CiukiDOS mode opens its prompt on the drive with a two-line
+  hint. C: stays the computer's disk, the one the machine's own drivers and
+  DOSSTART.BAT name.
+- On the way back the first reader of the namespace (DOS VM open, the
+  PRIVATE_FILE/PRIVATE_ENTRY/TITLE/SAVE operations) runs `DRIVE_ABSORB`:
+  every changed sector goes into the same journal as one commit, then the
+  image is deleted. A journal changed since the export (a cancelled restart
+  followed by a DOS window) keeps its data; the image stays as `DOSM<n>.OLD`.
+  A cancelled or failed staging drops the image unread.
+
+Differences from Windows 98, recorded: the drive letter in CiukiDOS mode is
+not the window's C:, so a program that stores absolute `C:\` paths of its own
+files on the CiukiDOS drive finds them only under the new letter; a custom
+AUTOEXEC.BAT runs on this computer's C:. The export needs the drive's size
+(128 MB for the Base image) free on C: and at most 326 file fragments.
+Evidence and sources: [fx-gap61-dosmode](../validation/fx-gap61-dosmode.md).

@@ -1,0 +1,601 @@
+/* fx-area-selftest: manifest, report, request and log-slice model (model.h).
+ * SPDX-License-Identifier: MIT */
+#include "model.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const char *const kind_names[AT_KIND_COUNT] = {
+    "none", "program", "menu", "frames", "scroll", "gl", "win32", "dos", "installer", "standby", "keys", "kernel", "input"
+};
+static const char *const status_names[AT_STATUS_COUNT] = {"PENDING", "PASS", "FAIL", "SKIP", "UNCHECKED", "KERNEL"};
+
+const char *at_kind_name(unsigned kind) { return kind < AT_KIND_COUNT ? kind_names[kind] : "none"; }
+unsigned at_kind_parse(const char *name)
+{
+    for (unsigned i = 1; i < AT_KIND_COUNT; i++) if (name && !strcmp(name, kind_names[i])) return i;
+    return AT_KIND_NONE;
+}
+const char *at_status_name(unsigned status) { return status < AT_STATUS_COUNT ? status_names[status] : "PENDING"; }
+unsigned at_status_parse(const char *name)
+{
+    for (unsigned i = 0; i < AT_STATUS_COUNT; i++) if (name && !strcmp(name, status_names[i])) return i;
+    return AT_STATUS_COUNT;
+}
+
+uint32_t at_fnv1a(const void *data, size_t length, uint32_t seed)
+{
+    const uint8_t *p = data; uint32_t h = seed;
+    for (size_t i = 0; i < length; i++) { h ^= p[i]; h *= 16777619u; }
+    return h;
+}
+
+/* ---- tokens ------------------------------------------------------------ */
+/* Splits one line into words; a value may be "quoted" (no escapes). Words are
+ * written NUL-terminated into the line buffer. Returns the word count. */
+static unsigned split(char *line, char *words[], unsigned cap)
+{
+    unsigned n = 0; char *p = line;
+    while (*p && n < cap) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p || *p == '#') break;
+        words[n++] = p;
+        char *w = p; int quoted = 0;
+        while (*p && (quoted || (*p != ' ' && *p != '\t'))) {
+            if (*p == '"') { quoted = !quoted; p++; continue; }
+            *w++ = *p++;
+        }
+        if (*p) p++;
+        *w = 0;
+    }
+    return n;
+}
+static int copy_field(char *dst, size_t cap, const char *src)
+{
+    size_t n = strlen(src);
+    if (n >= cap) return -1;
+    memcpy(dst, src, n + 1);
+    return 0;
+}
+static int row_id_valid(const char *s)
+{
+    size_t n = strlen(s), i = 0;
+    if (n < 3 || n >= AT_ROW_ID_MAX || s[0] < 'A' || s[0] > 'Z') return 0;
+    while ((s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= '0' && s[i] <= '9')) i++;
+    if (s[i] != '-') return 0;
+    i++;
+    if (s[i] < '0' || s[i] > '9') return 0;
+    while (s[i] >= '0' && s[i] <= '9') i++;
+    if (s[i] >= 'a' && s[i] <= 'z') i++;
+    return !s[i];
+}
+static int id_valid(const char *s)
+{
+    size_t n = strlen(s);
+    if (!n || n >= AT_ID_MAX) return 0;
+    for (size_t i = 0; i < n; i++)
+        if (!((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '.' || s[i] == '_' || s[i] == '-')) return 0;
+    return 1;
+}
+static int fail(char *error, size_t cap, unsigned line, const char *what, const char *detail)
+{
+    if (error && cap) snprintf(error, cap, "line %u: %s%s%s", line, what, detail ? " " : "", detail ? detail : "");
+    return -1;
+}
+
+int at_manifest_check_index(const struct at_manifest *m, const char *id)
+{
+    for (unsigned i = 0; i < m->check_count; i++) if (!strcmp(m->checks[i].id, id)) return (int)i;
+    return -1;
+}
+int at_manifest_row_index(const struct at_manifest *m, const char *id)
+{
+    for (unsigned i = 0; i < m->row_count; i++) if (!strcmp(m->rows[i].id, id)) return (int)i;
+    return -1;
+}
+
+static int parse_check(struct at_manifest *m, char *words[], unsigned n, unsigned line, char *error, size_t cap)
+{
+    if (n < 2 || !id_valid(words[1])) return fail(error, cap, line, "bad check id", n > 1 ? words[1] : NULL);
+    if (at_manifest_check_index(m, words[1]) >= 0) return fail(error, cap, line, "duplicate check", words[1]);
+    if (m->check_count >= AT_CHECKS_MAX) return fail(error, cap, line, "too many checks", NULL);
+    struct at_check *c = &m->checks[m->check_count];
+    memset(c, 0, sizeof(*c));
+    strcpy(c->id, words[1]);
+    c->area = AT_AREAS; c->bound_ms = 10000;
+    unsigned expects = 0, rejects = 0;
+    for (unsigned k = 2; k < n; k++) {
+        char *eq = strchr(words[k], '=');
+        if (!eq) return fail(error, cap, line, "expected key=value:", words[k]);
+        *eq = 0; const char *key = words[k], *value = eq + 1;
+        if (!strcmp(key, "kind")) { if (!(c->kind = at_kind_parse(value))) return fail(error, cap, line, "unknown kind", value); }
+        else if (!strcmp(key, "area")) {
+            char *end; unsigned long a = strtoul(value, &end, 10);
+            if (*end || !*value || a >= AT_AREAS) return fail(error, cap, line, "bad area", value);
+            c->area = (unsigned)a;
+        } else if (!strcmp(key, "bound")) {
+            char *end; unsigned long b = strtoul(value, &end, 10);
+            if (*end || !*value || b < 100 || b > 900000) return fail(error, cap, line, "bad bound", value);
+            c->bound_ms = (unsigned)b;
+        } else if (!strcmp(key, "program")) { if (copy_field(c->program, sizeof(c->program), value)) return fail(error, cap, line, "program too long", NULL); }
+        else if (!strcmp(key, "arg")) { if (copy_field(c->arg, sizeof(c->arg), value)) return fail(error, cap, line, "arg too long", NULL); }
+        else if (!strcmp(key, "kernel")) { if (!id_valid(value) || copy_field(c->kernel, sizeof(c->kernel), value)) return fail(error, cap, line, "bad kernel id", value); }
+        else if (!strcmp(key, "expect")) {
+            if (expects >= AT_PREDICATES || !*value || copy_field(c->expect[expects], sizeof(c->expect[0]), value)) return fail(error, cap, line, "bad expect", value);
+            expects++;
+        } else if (!strcmp(key, "reject")) {
+            if (rejects >= AT_PREDICATES || !*value || copy_field(c->reject[rejects], sizeof(c->reject[0]), value)) return fail(error, cap, line, "bad reject", value);
+            rejects++;
+        } else if (!strcmp(key, "rows")) {
+            char *p = (char *)value;
+            while (*p) {
+                char *comma = strchr(p, ',');
+                if (comma) *comma = 0;
+                if (!row_id_valid(p)) return fail(error, cap, line, "bad row id", p);
+                if (c->row_count >= AT_CHECK_ROWS) return fail(error, cap, line, "too many rows", NULL);
+                for (unsigned r = 0; r < c->row_count; r++) if (!strcmp(c->rows[r], p)) return fail(error, cap, line, "duplicate row", p);
+                strcpy(c->rows[c->row_count++], p);
+                if (!comma) break;
+                p = comma + 1;
+            }
+        } else return fail(error, cap, line, "unknown key", key);
+    }
+    if (!c->kind) return fail(error, cap, line, "check without kind", c->id);
+    if (c->area >= AT_AREAS) return fail(error, cap, line, "check without area", c->id);
+    if ((c->kind == AT_KIND_PROGRAM || c->kind == AT_KIND_GL || c->kind == AT_KIND_DOS) && !c->program[0])
+        return fail(error, cap, line, "check needs program=", c->id);
+    if (c->kind == AT_KIND_WIN32 && c->program[0] != '/') return fail(error, cap, line, "win32 check needs an absolute program=", c->id);
+    if (c->kind == AT_KIND_KERNEL && !c->kernel[0]) return fail(error, cap, line, "kernel check needs kernel=", c->id);
+    if (c->kind == AT_KIND_INPUT && (!c->arg[0] || !c->program[0])) return fail(error, cap, line, "input check needs arg=<chords> and program=", c->id);
+    m->check_count++;
+    return 0;
+}
+
+int at_manifest_parse(struct at_manifest *m, const char *text, size_t length, char *error, size_t cap)
+{
+    memset(m, 0, sizeof(*m));
+    if (error && cap) error[0] = 0;
+    unsigned line_no = 0;
+    size_t at = 0;
+    char line[AT_LINE_MAX];
+    char *words[40];
+    while (at < length) {
+        size_t start = at;
+        while (at < length && text[at] != '\n') at++;
+        size_t n = at - start;
+        if (at < length) at++;
+        line_no++;
+        while (n && (text[start + n - 1] == '\r' || text[start + n - 1] == ' ')) n--;
+        if (n >= sizeof(line)) return fail(error, cap, line_no, "line too long", NULL);
+        memcpy(line, text + start, n); line[n] = 0;
+        unsigned w = split(line, words, sizeof(words) / sizeof(words[0]));
+        if (!w) continue;
+        if (!strcmp(words[0], "format")) {
+            if (w != 2 || strcmp(words[1], "1")) return fail(error, cap, line_no, "unsupported format", w > 1 ? words[1] : NULL);
+            m->format = AT_FORMAT;
+        } else if (!m->format) return fail(error, cap, line_no, "format line must come first", NULL);
+        else if (!strcmp(words[0], "area")) {
+            char *end; unsigned long a = w >= 4 ? strtoul(words[1], &end, 10) : AT_AREAS;
+            if (w != 4 || a >= AT_AREAS || *end || m->area_key[a][0]) return fail(error, cap, line_no, "bad area line", NULL);
+            if (copy_field(m->area_key[a], sizeof(m->area_key[a]), words[2]) || copy_field(m->area_name[a], sizeof(m->area_name[a]), words[3]))
+                return fail(error, cap, line_no, "area text too long", NULL);
+            if (a + 1 > m->area_count) m->area_count = (unsigned)a + 1;
+        } else if (!strcmp(words[0], "check")) {
+            if (parse_check(m, words, w, line_no, error, cap)) return -1;
+        } else if (!strcmp(words[0], "row")) {
+            if (w < 3 || !row_id_valid(words[1])) return fail(error, cap, line_no, "bad row", w > 1 ? words[1] : NULL);
+            if (at_manifest_row_index(m, words[1]) >= 0) return fail(error, cap, line_no, "duplicate row", words[1]);
+            if (m->row_count >= AT_ROWS_MAX) return fail(error, cap, line_no, "too many rows", NULL);
+            struct at_row *r = &m->rows[m->row_count];
+            memset(r, 0, sizeof(*r)); strcpy(r->id, words[1]); r->area = AT_AREAS;
+            for (unsigned k = 2; k < w; k++) {
+                if (!strncmp(words[k], "area=", 5)) {
+                    char *end; unsigned long a = strtoul(words[k] + 5, &end, 10);
+                    if (*end || !words[k][5] || a >= AT_AREAS) return fail(error, cap, line_no, "bad row area", words[k]);
+                    r->area = (unsigned)a;
+                } else if (!strncmp(words[k], "gap=", 4)) {
+                    if (!words[k][4] || copy_field(r->gap, sizeof(r->gap), words[k] + 4)) return fail(error, cap, line_no, "bad gap", words[k]);
+                } else return fail(error, cap, line_no, "unknown row key", words[k]);
+            }
+            if (r->area >= AT_AREAS) return fail(error, cap, line_no, "row without area", r->id);
+            m->row_count++;
+        } else return fail(error, cap, line_no, "unknown directive", words[0]);
+    }
+    if (!m->format) return fail(error, cap, line_no, "empty manifest", NULL);
+    for (unsigned i = 0; i < m->check_count; i++) {
+        const struct at_check *c = &m->checks[i];
+        if (!m->area_key[c->area][0]) return fail(error, cap, 0, "check names an undeclared area:", c->id);
+        for (unsigned r = 0; r < c->row_count; r++)
+            if (at_manifest_row_index(m, c->rows[r]) < 0) return fail(error, cap, 0, "check names an unknown row:", c->rows[r]);
+    }
+    for (unsigned i = 0; i < m->row_count; i++)
+        if (!m->area_key[m->rows[i].area][0]) return fail(error, cap, 0, "row names an undeclared area:", m->rows[i].id);
+    return 0;
+}
+
+void at_manifest_filter(struct at_manifest *m, const char *prefixes)
+{
+    if (!prefixes || !*prefixes) return;
+    for (unsigned i = 0; i < m->check_count; i++) {
+        struct at_check *c = &m->checks[i];
+        int keep = 0;
+        const char *p = prefixes;
+        while (*p && !keep) {
+            const char *comma = strchr(p, ',');
+            size_t n = comma ? (size_t)(comma - p) : strlen(p);
+            if (n && !strncmp(c->id, p, n)) keep = 1;
+            p = comma ? comma + 1 : p + n;
+        }
+        if (!keep && c->kind != AT_KIND_KERNEL) { c->status = AT_SKIP; at_set_reason(c, "filtered"); }
+    }
+}
+
+void at_rows_aggregate(struct at_manifest *m)
+{
+    for (unsigned r = 0; r < m->row_count; r++) {
+        unsigned n = 0, pass = 0, failed = 0, kernel = 0, pending = 0;
+        for (unsigned i = 0; i < m->check_count; i++) {
+            const struct at_check *c = &m->checks[i];
+            for (unsigned k = 0; k < c->row_count; k++) {
+                if (strcmp(c->rows[k], m->rows[r].id)) continue;
+                n++;
+                switch (c->status) {
+                case AT_PASS: pass++; break;
+                case AT_FAIL: failed++; break;
+                case AT_SKIP: break;
+                case AT_KERNEL: kernel++; break;
+                default: pending++; break;
+                }
+            }
+        }
+        unsigned s;
+        if (!n) s = AT_UNCHECKED;
+        else if (failed) s = AT_FAIL;
+        else if (pending) s = AT_UNCHECKED;
+        else if (kernel) s = AT_KERNEL;
+        else if (pass) s = AT_PASS;
+        else s = AT_SKIP;
+        m->rows[r].status = s;
+    }
+}
+void at_counts(const struct at_manifest *m, struct at_counts *out)
+{
+    memset(out, 0, sizeof(*out));
+    for (unsigned i = 0; i < m->check_count; i++) if (m->checks[i].status < AT_STATUS_COUNT) out->checks[m->checks[i].status]++;
+    for (unsigned i = 0; i < m->row_count; i++) if (m->rows[i].status < AT_STATUS_COUNT) out->rows[m->rows[i].status]++;
+}
+
+/* ---- figures ----------------------------------------------------------- */
+static int value_byte(char c)
+{
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+           c == '_' || c == ':' || c == '.' || c == ',' || c == '/' || c == '+' || c == '-' || c == '%';
+}
+void at_figure(char *f, size_t cap, const char *key, const char *value)
+{
+    size_t n = strlen(f), k = strlen(key), v = value ? strlen(value) : 0;
+    if (!v) { value = "-"; v = 1; }
+    if (v > 96) v = 96;
+    if (n + (n ? 1 : 0) + k + 1 + v + 1 > cap) return;
+    if (n) f[n++] = ' ';
+    memcpy(f + n, key, k); n += k; f[n++] = '=';
+    for (size_t i = 0; i < v; i++) f[n++] = value_byte(value[i]) ? value[i] : '_';
+    f[n] = 0;
+}
+void at_figure_u(char *f, size_t cap, const char *key, unsigned long long value)
+{
+    char text[24]; snprintf(text, sizeof(text), "%llu", value);
+    at_figure(f, cap, key, text);
+}
+void at_set_reason(struct at_check *c, const char *reason)
+{
+    size_t n = 0;
+    for (; reason && reason[n] && n + 1 < sizeof(c->reason); n++) c->reason[n] = value_byte(reason[n]) ? reason[n] : '_';
+    c->reason[n] = 0;
+}
+void at_check_finish(struct at_check *c, unsigned status, unsigned ms)
+{
+    c->ms = ms;
+    c->status = status;
+    if (status == AT_PASS && ms > c->bound_ms) {
+        c->status = AT_FAIL;
+        at_figure(c->figures, sizeof(c->figures), "deadline_exceeded", "1");
+        at_figure_u(c->figures, sizeof(c->figures), "limit_ms", c->bound_ms);
+        if (!c->reason[0]) at_set_reason(c, "deadline_exceeded");
+    }
+    if ((c->status == AT_FAIL || c->status == AT_SKIP) && !c->reason[0]) at_set_reason(c, "unspecified");
+}
+
+/* ---- report ------------------------------------------------------------ */
+static size_t fit(char *out, size_t cap, int n) { return n > 0 && (size_t)n < cap ? (size_t)n : (cap ? (out[0] = 0, 0) : 0); }
+size_t at_report_header(char *out, size_t cap, const char *run, const char *request, const char *build, uint64_t started)
+{
+    return fit(out, cap, snprintf(out, cap, "CiukiOS area self-test format=%u run=%s request=%s build=%s started=%llu\n",
+                                  AT_FORMAT, run, request && *request ? request : "-", build && *build ? build : "-",
+                                  (unsigned long long)started));
+}
+size_t at_report_check(char *out, size_t cap, const struct at_check *c)
+{
+    char rows[AT_CHECK_ROWS * AT_ROW_ID_MAX + 1]; size_t r = 0;
+    rows[0] = 0;
+    for (unsigned k = 0; k < c->row_count; k++) {
+        size_t n = strlen(c->rows[k]);
+        if (r + n + 2 > sizeof(rows)) break;
+        if (r) rows[r++] = ',';
+        memcpy(rows + r, c->rows[k], n); r += n; rows[r] = 0;
+    }
+    return fit(out, cap, snprintf(out, cap, "CHECK %s %s kind=%s area=%u ms=%u pid=%u rows=%s%s%s%s%s\n",
+                                  at_status_name(c->status), c->id, at_kind_name(c->kind), c->area, c->ms, (unsigned)c->pid,
+                                  r ? rows : "-", c->reason[0] ? " reason=" : "", c->reason,
+                                  c->figures[0] ? " " : "", c->figures));
+}
+size_t at_report_row(char *out, size_t cap, const struct at_manifest *m, unsigned row)
+{
+    const struct at_row *r = &m->rows[row];
+    char checks[200]; size_t n = 0; checks[0] = 0;
+    for (unsigned i = 0; i < m->check_count; i++)
+        for (unsigned k = 0; k < m->checks[i].row_count; k++)
+            if (!strcmp(m->checks[i].rows[k], r->id)) {
+                size_t l = strlen(m->checks[i].id);
+                if (n + l + 2 > sizeof(checks)) { if (n + 4 < sizeof(checks)) { memcpy(checks + n, ",..", 4); n += 3; } goto done; }
+                if (n) checks[n++] = ',';
+                memcpy(checks + n, m->checks[i].id, l + 1); n += l;
+            }
+done:
+    return fit(out, cap, snprintf(out, cap, "ROW %s %s area=%u checks=%s%s%s\n", at_status_name(r->status), r->id, r->area,
+                                  n ? checks : "-", r->gap[0] && !n ? " gap=" : "", r->gap[0] && !n ? r->gap : ""));
+}
+size_t at_report_summary(char *out, size_t cap, const struct at_manifest *m, uint64_t ms)
+{
+    struct at_counts k; at_counts(m, &k);
+    return fit(out, cap, snprintf(out, cap,
+        "SUMMARY checks=%u passed=%u failed=%u skipped=%u unchecked=%u kernel=%u rows=%u rows_pass=%u rows_fail=%u rows_skip=%u rows_unchecked=%u rows_kernel=%u ms=%llu\n",
+        m->check_count, k.checks[AT_PASS], k.checks[AT_FAIL], k.checks[AT_SKIP], k.checks[AT_UNCHECKED] + k.checks[AT_PENDING],
+        k.checks[AT_KERNEL], m->row_count, k.rows[AT_PASS], k.rows[AT_FAIL], k.rows[AT_SKIP], k.rows[AT_UNCHECKED] + k.rows[AT_PENDING],
+        k.rows[AT_KERNEL], (unsigned long long)ms));
+}
+static const char *token_value(const char *line, const char *key, char *out, size_t cap)
+{
+    size_t k = strlen(key);
+    for (const char *p = line; (p = strstr(p, key)); p += k) {
+        if ((p == line || p[-1] == ' ') && p[k] == '=') {
+            const char *v = p + k + 1; size_t n = strcspn(v, " \n");
+            if (n >= cap) n = cap - 1;
+            memcpy(out, v, n); out[n] = 0; return out;
+        }
+    }
+    return NULL;
+}
+int at_report_load(struct at_manifest *m, const char *text, size_t length, char *run, size_t run_size, int *complete)
+{
+    if (complete) *complete = 0;
+    size_t at = 0; int updated = 0, header = 0;
+    char line[AT_LINE_MAX];
+    while (at < length) {
+        size_t start = at;
+        while (at < length && text[at] != '\n') at++;
+        size_t n = at - start; if (at < length) at++;
+        if (n >= sizeof(line)) continue;
+        memcpy(line, text + start, n); line[n] = 0;
+        if (!strncmp(line, "CiukiOS area self-test ", 23)) {
+            char v[16];
+            if (!token_value(line, "format", v, sizeof(v)) || strcmp(v, "1")) return -1;
+            if (run && run_size && !token_value(line, "run", run, run_size)) run[0] = 0;
+            header = 1; continue;
+        }
+        if (!header) continue;
+        if (!strncmp(line, "SUMMARY ", 8)) { if (complete) *complete = 1; continue; }
+        if (strncmp(line, "CHECK ", 6)) continue;
+        char status[16], id[AT_ID_MAX];
+        if (sscanf(line + 6, "%15s %31s", status, id) != 2) continue;
+        int i = at_manifest_check_index(m, id);
+        unsigned s = at_status_parse(status);
+        if (i < 0 || s >= AT_STATUS_COUNT) continue;
+        struct at_check *c = &m->checks[i];
+        c->status = s;
+        char v[AT_FIGURES_MAX];
+        if (token_value(line, "ms", v, sizeof(v))) c->ms = (unsigned)strtoul(v, NULL, 10);
+        if (token_value(line, "pid", v, sizeof(v))) c->pid = (uint32_t)strtoul(v, NULL, 10);
+        c->reason[0] = 0;
+        if (token_value(line, "reason", v, sizeof(v))) at_set_reason(c, v);
+        /* figures: everything after rows=... and reason=... */
+        const char *f = strstr(line, " rows=");
+        c->figures[0] = 0;
+        if (f) {
+            f = strchr(f + 1, ' ');
+            if (f && !strncmp(f, " reason=", 8)) f = strchr(f + 1, ' ');
+            if (f) { snprintf(c->figures, sizeof(c->figures), "%s", f + 1); }
+        }
+        updated++;
+    }
+    return header ? updated : -1;
+}
+
+/* ---- request ----------------------------------------------------------- */
+size_t at_request_format(char *out, size_t cap, const struct at_request *r)
+{
+    return fit(out, cap, snprintf(out, cap, "areatest-request format=1 id=%s time=%llu only=%s standby=%d\n",
+                                  r->id, (unsigned long long)r->time, r->only[0] ? r->only : "-", r->standby ? 1 : 0));
+}
+int at_request_parse(struct at_request *r, const char *text, size_t length)
+{
+    memset(r, 0, sizeof(*r));
+    char line[AT_LINE_MAX];
+    size_t n = 0;
+    while (n < length && n + 1 < sizeof(line) && text[n] != '\n') { line[n] = text[n]; n++; }
+    line[n] = 0;
+    if (strncmp(line, "areatest-request ", 17)) return -1;
+    char v[AT_TEXT_MAX];
+    if (!token_value(line, "format", v, sizeof(v)) || strcmp(v, "1")) return -1;
+    if (!token_value(line, "id", v, sizeof(v)) || strlen(v) != 8 || strspn(v, "0123456789abcdef") != 8) return -1;
+    strcpy(r->id, v);
+    if (!token_value(line, "time", v, sizeof(v)) || !*v || strspn(v, "0123456789") != strlen(v)) return -1;
+    r->time = strtoull(v, NULL, 10);
+    if (token_value(line, "only", v, sizeof(v)) && strcmp(v, "-")) {
+        for (const char *p = v; *p; p++)
+            if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '.' || *p == '_' || *p == '-' || *p == ',')) return -1;
+        strcpy(r->only, v);
+    }
+    if (token_value(line, "standby", v, sizeof(v))) {
+        if (strcmp(v, "0") && strcmp(v, "1")) return -1;
+        r->standby = v[0] == '1';
+    }
+    return 0;
+}
+int at_request_fresh(const struct at_request *r, uint64_t now)
+{
+    if (!r->id[0]) return 0;
+    if (r->time > now + 60) return 0;
+    return now - (r->time > now ? now : r->time) <= AT_REQUEST_MAX_AGE_S;
+}
+int at_trial_ssh_enabled(const char *input, size_t size)
+{
+    for (size_t at = 0; at < size;) {
+        size_t first = at; while (at < size && input[at] != '\n') at++;
+        size_t n = at - first; if (at < size) at++;
+        const char *p = input + first;
+        while (n && (p[n - 1] == '\r' || p[n - 1] == ' ' || p[n - 1] == '\t')) n--;
+        while (n && (p[0] == ' ' || p[0] == '\t')) { p++; n--; }
+        if (n == 5 && !memcmp(p, "ssh=1", 5)) return 1;
+    }
+    return 0;
+}
+
+int at_request_should_launch(const char *trial, size_t trial_length, const char *request, size_t request_length,
+                             uint64_t now, const char *last_id, struct at_request *out)
+{
+    struct at_request r;
+    if (!trial || !request || !at_trial_ssh_enabled(trial, trial_length)) return 0;
+    if (at_request_parse(&r, request, request_length) || !at_request_fresh(&r, now)) return 0;
+    if (last_id && !strcmp(last_id, r.id)) return 0;
+    if (out) *out = r;
+    return 1;
+}
+
+/* ---- log slices -------------------------------------------------------- */
+static int match_at(const char *pat, const char *s, size_t n, const char *pid, size_t pidn)
+{
+    while (*pat) {
+        if (*pat == '*') {
+            while (*pat == '*') pat++;
+            if (!*pat) return 1;
+            for (size_t k = 0; k <= n; k++) if (match_at(pat, s + k, n - k, pid, pidn)) return 1;
+            return 0;
+        }
+        if (!strncmp(pat, "%PID%", 5)) {
+            if (n < pidn || memcmp(s, pid, pidn)) return 0;
+            s += pidn; n -= pidn; pat += 5;
+            /* a pid must end at a non-digit */
+            if (n && s[0] >= '0' && s[0] <= '9') return 0;
+            continue;
+        }
+        if (!n || *s != *pat) return 0;
+        s++; n--; pat++;
+    }
+    return 1;
+}
+int at_match(const char *pattern, const char *line, size_t length, uint32_t pid)
+{
+    char p[16]; int pn = snprintf(p, sizeof(p), "%u", (unsigned)pid);
+    if (!pattern || !*pattern) return 0;
+    if (strstr(pattern, "%PID%") && !pid) return 0;
+    for (size_t k = 0; k < length; k++)
+        if (match_at(pattern, line + k, length - k, p, (size_t)pn)) return 1;
+    return 0;
+}
+void at_slice_begin(struct at_slice *s, const char *run)
+{
+    memset(s, 0, sizeof(*s));
+    snprintf(s->run, sizeof(s->run), "%s", run ? run : "");
+    s->current = -1;
+}
+static const char *find_bytes(const char *line, size_t n, const char *needle)
+{
+    size_t k = strlen(needle);
+    for (size_t i = 0; i + k <= n; i++) if (!memcmp(line + i, needle, k)) return line + i;
+    return NULL;
+}
+void at_slice_line(struct at_slice *s, const struct at_manifest *m, const char *line, size_t n)
+{
+    const char *mark = find_bytes(line, n, AT_MARK_PREFIX);
+    if (mark) {
+        char text[160]; size_t len = n - (size_t)(mark - line);
+        if (len >= sizeof(text)) len = sizeof(text) - 1;
+        memcpy(text, mark, len); text[len] = 0;
+        char verb[16], id[AT_ID_MAX], extra[40];
+        if (sscanf(text + strlen(AT_MARK_PREFIX), "%15s %31s %39s", verb, id, extra) == 3) {
+            int i = at_manifest_check_index(m, id);
+            char want[24]; snprintf(want, sizeof(want), "run=%s", s->run);
+            if (i >= 0 && !strcmp(verb, "begin") && !strcmp(extra, want)) { s->current = i; s->marked[i] |= 1; s->seen_begin++; return; }
+            if (i >= 0 && !strcmp(verb, "end") && !strcmp(extra, want)) { if (s->current == i) s->current = -1; s->marked[i] |= 2; s->seen_end++; return; }
+            if (i >= 0 && !strcmp(verb, "pid") && s->current == i) { s->pid[i] = (uint32_t)strtoul(extra, NULL, 10); return; }
+        }
+    }
+    if (s->current < 0) return;
+    const struct at_check *c = &m->checks[s->current];
+    uint32_t pid = s->pid[s->current] ? s->pid[s->current] : c->pid;
+    for (unsigned k = 0; k < AT_PREDICATES; k++) {
+        if (c->expect[k][0] && at_match(c->expect[k], line, n, pid)) s->expect_hit[s->current] |= (uint8_t)(1u << k);
+        if (c->reject[k][0] && at_match(c->reject[k], line, n, pid)) s->reject_hit[s->current] |= (uint8_t)(1u << k);
+    }
+}
+int at_slice_apply(const struct at_slice *s, struct at_manifest *m)
+{
+    int changed = 0;
+    for (unsigned i = 0; i < m->check_count; i++) {
+        struct at_check *c = &m->checks[i];
+        unsigned want = 0, have = s->expect_hit[i], rejected = s->reject_hit[i], predicates = 0;
+        for (unsigned k = 0; k < AT_PREDICATES; k++) {
+            if (c->expect[k][0]) { want |= 1u << k; predicates = 1; }
+            if (c->reject[k][0]) predicates = 1;
+        }
+        if (!predicates || c->status != AT_PASS) continue;
+        char mask[8];
+        if ((s->marked[i] & 3) != 3) {
+            c->status = AT_FAIL; at_figure(c->figures, sizeof(c->figures), "log_marks", "0");
+            at_set_reason(c, "log_marks_missing"); changed++; continue;
+        }
+        if ((have & want) != want) {
+            c->status = AT_FAIL; at_set_reason(c, "log_expect_missing");
+            snprintf(mask, sizeof(mask), "%u", have & want); at_figure(c->figures, sizeof(c->figures), "log_expect", mask);
+            changed++;
+        }
+        if (rejected) {
+            c->status = AT_FAIL; at_set_reason(c, "log_reject_seen");
+            snprintf(mask, sizeof(mask), "%u", rejected); at_figure(c->figures, sizeof(c->figures), "log_reject", mask);
+            changed++;
+        }
+        if (c->status == AT_PASS) at_figure(c->figures, sizeof(c->figures), "log", "ok");
+    }
+    return changed;
+}
+
+int at_kernel_apply(struct at_manifest *m, const char *text, size_t length)
+{
+    int resolved = 0;
+    size_t at = 0;
+    char line[AT_LINE_MAX];
+    while (at < length) {
+        size_t start = at;
+        while (at < length && text[at] != '\n') at++;
+        size_t n = at - start; if (at < length) at++;
+        if (n >= sizeof(line)) n = sizeof(line) - 1;
+        memcpy(line, text + start, n); line[n] = 0;
+        if (!strncmp(line, "Details:", 8)) break;
+        char status[8], id[AT_ID_MAX];
+        if (sscanf(line, "%7s %31s", status, id) != 2) continue;
+        unsigned s = !strcmp(status, "PASS") ? AT_PASS : !strcmp(status, "FAIL") ? AT_FAIL : !strcmp(status, "SKIP") ? AT_SKIP : 0;
+        if (!s) continue;
+        for (unsigned i = 0; i < m->check_count; i++) {
+            struct at_check *c = &m->checks[i];
+            if (c->kind != AT_KIND_KERNEL || strcmp(c->kernel, id)) continue;
+            c->status = s; c->figures[0] = 0; c->reason[0] = 0;
+            at_figure(c->figures, sizeof(c->figures), "source", "SELFTEST.LOG");
+            char v[AT_REASON_MAX];
+            if (s != AT_PASS && token_value(line, "reason", v, sizeof(v))) at_set_reason(c, v);
+            if (s != AT_PASS && !c->reason[0]) at_set_reason(c, s == AT_FAIL ? "kernel_check_failed" : "kernel_check_skipped");
+            resolved++;
+        }
+    }
+    return resolved;
+}

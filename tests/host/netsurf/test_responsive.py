@@ -189,6 +189,193 @@ class TurnTests(unittest.TestCase):
                 self.assertGreaterEqual(int(fields["lowered"]), int(fields["count"]))
 
 
+def wiki_page(folder):
+    """A deterministic page in the shape of a Wikipedia (Vector 2022) article:
+    header, a left column whose pinned menu is position: sticky (top: 24px,
+    as .vector-sticky-pinned-container), about 70 KB of article text with
+    headings, tables, lists and pictures without a given size, and a footer
+    (Wikipedia's main page: about 2,200 measured runs per layout pass). The
+    frame bench lays it out a second time at the end (framebench.c)."""
+    words = ("encyclopedia article history culture science river empire language region century "
+             "population government music theory energy island museum").split()
+    state = [11]
+
+    def rnd(n):
+        state[0] = (state[0] * 1103515245 + 12345) & 0x7fffffff
+        return state[0] % n
+    css = ("body{margin:0;font-family:sans-serif;font-size:14px;color:#202122}"
+           ".header{height:56px;border-bottom:1px solid #a2a9b1;padding:8px 16px}"
+           ".page{display:flex}.column{width:176px;flex:none}"
+           ".pinned{position:sticky;top:24px;max-height:400px;overflow:hidden;background:#f8f9fa;"
+           "border:1px solid #c8ccd1;padding:8px}"
+           ".pinned a{display:block;padding:3px 0;color:#36c}"
+           ".content{flex:1;padding:0 24px}h2{font-family:serif;border-bottom:1px solid #a2a9b1}"
+           "table{border-collapse:collapse}td{border:1px solid #c8ccd1;padding:3px}"
+           ".footer{border-top:1px solid #a2a9b1;padding:16px}")
+    menu = "".join(f'<a href="#s{i}">{words[rnd(len(words))].title()} {i}</a>' for i in range(14))
+    body = []
+    for s in range(30):
+        body.append(f'<h2 id="s{s}">{words[rnd(len(words))].title()} {s}</h2>')
+        if s % 10 == 1:
+            body.append('<img src="disc.png" alt="picture">')
+        for _ in range(6):
+            body.append("<p>" + " ".join(
+                (f'<a href="#s{rnd(30)}">{words[rnd(len(words))]}</a>' if rnd(9) == 0 else words[rnd(len(words))])
+                for _ in range(50)) + "</p>")
+        if s % 3 == 0:
+            body.append("<table>" + "".join("<tr>" + "".join(f"<td>{words[rnd(len(words))]} {rnd(1000)}</td>"
+                                                           for _ in range(5)) + "</tr>" for _ in range(6)) + "</table>")
+        if s % 4 == 0:
+            body.append("<ul>" + "".join(f"<li>{words[rnd(len(words))]} {words[rnd(len(words))]}</li>"
+                                         for _ in range(8)) + "</ul>")
+    (folder / "disc.png").write_bytes((HERE / "fixtures/fx24/disc.png").read_bytes())
+    page = folder / "wiki.html"
+    page.write_text('<!doctype html><html><head><title>Article - Wikipedia shape</title><style>' + css +
+                    '</style></head><body><div class="header">Header</div><div class="page"><div class="column">'
+                    '<nav class="pinned">' + menu + '</nav></div><div class="content">' + "\n".join(body) +
+                    '</div></div><div class="footer">Footer</div></body></html>')
+    return page
+
+
+def capture_page(folder):
+    """The optional, ignored Wikipedia capture (test_nswiki.py, build/codex/wiki), prepared the same way."""
+    import html as html_module
+    capture = ROOT / "build/codex/wiki"
+    if not all((capture / n).is_file() for n in ("Main_Page.html", "load-1.css", "load-2.css", "sources.txt")):
+        return None
+    text = (capture / "Main_Page.html").read_text()
+    for source in (capture / "sources.txt").read_text().splitlines():
+        filename, url = source.split(" ", 1)
+        css = re.sub(r'url\((?![\s\"\x27]*data:)[^)]+\)', 'url(missing-image.png)', (capture / filename).read_text())
+        (folder / filename).write_text(css)
+        text = text.replace(html_module.escape(url, quote=True), filename)
+    text = re.sub(r'(<img\b[^>]*?)\s(?:src|srcset)="[^"]*"', r'\1', text)
+    text = re.sub(r'(<img\b[^>]*?)\s(?:src|srcset)="[^"]*"', r'\1', text)
+    text = re.sub(r'(<script\b[^>]*?)src="[^"]*"', r'\1src="missing-startup.js"', text)
+    page = folder / "Main_Page.html"
+    page.write_text(text)
+    return page
+
+
+class ScrollFrameTests(unittest.TestCase):
+    """fx-nsresponsive round 2 (T23 a92b2aa0, "NetSurf does not use hardware
+    acceleration and even Wikipedia lags terribly"). The host frame bench
+    (framebench.c) runs the real front end and mirrors every frame into the
+    production Ciuki surface (surface.c) over the desktop channel model; the
+    pan copy reaches it as DESK_SCROLL as on CiukiOS (nsfb_surface.c). Each
+    frame is charged on the T23 model on both sides: the browser (plot,
+    compare, copies to the shared surface) and the desktop (damage
+    bookkeeping, composition and upload of DAMAGE, the proof, RAM move and
+    engine copy of DESK_SCROLL). Bounds per 100 px scroll frame on an
+    800x526 view:
+
+    * the browser repaints at most half the view (a page with position:
+      sticky was a full repaint every frame: CIUKI_NETSURF_STICKY_REPAINT=1
+      is that code, and fails);
+    * the moved rows are never compared or copied again (CIUKI_FRAME_BENCH_COPY=0,
+      the copy as damage, examines the whole view and fails);
+    * one DESK_SCROLL per frame; the desktop's modelled cost at most 18 ms
+      (the frame a sticky box gets stuck), median 13.5 ms (before, at the
+      integration head on the Wikipedia capture: 17 ms, the whole view
+      composed and uploaded), and the browser's median at most 35 ms
+      (before: 30-70 ms of plotting on Wikipedia);
+    * an unchanged repaint rasterises no glyph (the 128-entry libfont cache
+      re-rendered about 330 glyphs a frame on Wikipedia);
+    * a second layout pass measures under a tenth of the first pass's
+      strings (CIUKI_NETSURF_WIDTH_CACHE=128, the old capacity, measures
+      most of them again and fails).
+    """
+    VIEW = 800 * 526
+
+    @classmethod
+    def setUpClass(cls):
+        load("netsurf_recipe_scroll", ROOT / "sdk/netsurf/build.py").build(host=True)
+        cls.base = ROOT / "build/external/netsurf-host"
+        cls.out = ROOT / "build/host/netsurf-responsive"
+        cls.out.mkdir(parents=True, exist_ok=True)
+
+    def bench(self, page, **env):
+        result = subprocess.run([
+            "nice", "-n", "19", self.base / "stage/Programs/netsurf", "-w", "800", "-h", "542", "-f", "ram",
+            "--ciuki-resources=" + str(self.base / "stage/system/netsurf"), "--ciuki-frame-bench", page.as_uri()],
+            capture_output=True, text=True, timeout=300,
+            env=dict(os.environ, ASAN_OPTIONS="detect_leaks=1", UBSAN_OPTIONS="halt_on_error=1", **env))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-3000:])
+        frames = [dict(f.split("=", 1) for f in line.split()[2:])
+                  for line in result.stderr.splitlines() if line.startswith("[netsurf] frame-bench kind=")]
+        layouts = [dict((k, int(v)) for k, v in re.findall(r"(\w+)=(\d+)", line))
+                   for line in result.stderr.splitlines() if line.startswith("[netsurf] layout work ")]
+        kinds = {}
+        for frame in frames:
+            kinds.setdefault(frame["kind"], []).append(frame)
+        self.assertEqual(len(kinds.get("scroll", [])), 12, result.stderr[-3000:])
+        return kinds, layouts
+
+    @staticmethod
+    def report(label, kinds):
+        scroll = kinds["scroll"]
+        med = lambda key: sorted(float(f[key]) for f in scroll)[len(scroll) // 2]
+        print(f"{label}: scroll frame median browser_us={med('plot_us') + med('present_us'):.0f} "
+              f"desktop_us={med('desktop_us'):.0f} update_px={med('update_px'):.0f} compared_px={med('compared_px'):.0f} "
+              f"scroll_px={med('scroll_px'):.0f} client_bytes={med('client_bytes'):.0f} "
+              f"desktop_bytes={med('desktop_bytes'):.0f} repaint_glyph_misses={kinds['repaint'][-1]['glyph_misses']}",
+              flush=True)
+
+    def check(self, label, kinds, layouts):
+        self.report(label, kinds)
+        scroll = kinds["scroll"]
+        for frame in scroll:
+            self.assertEqual(int(frame["scrolls"]), 1, frame)
+            self.assertLessEqual(int(frame["update_px"]), self.VIEW // 2, frame)
+            # examined pixels (compared or copied to the shared surface):
+            # the repainted ones (and one per changed row), never the moved rows
+            self.assertLessEqual(int(frame["compared_px"]) + int(frame["copied_px"]), int(frame["update_px"]) + 1024, frame)
+            self.assertLessEqual(float(frame["desktop_us"]), 18000, frame)
+            self.assertEqual(int(frame["ui_waits"]), 0, frame)
+        browser = sorted(float(f["plot_us"]) + float(f["present_us"]) for f in scroll)
+        self.assertLessEqual(browser[len(browser) // 2], 35000, scroll)
+        desktop = sorted(float(f["desktop_us"]) for f in scroll)
+        self.assertLessEqual(desktop[len(desktop) // 2], 13500, scroll)
+        self.assertEqual(int(kinds["repaint"][-1]["glyph_misses"]), 0, kinds["repaint"])
+        # the pans (copies, strips, sticky boxes) left exactly what a full
+        # repaint draws: it publishes nothing
+        self.assertEqual(int(kinds["verify"][0]["damage_px"]), 0, kinds["verify"])
+        if len(layouts) >= 2 and layouts[0]["font_measures"] >= 500:
+            self.assertLessEqual(layouts[1]["font_measures"] * 10, layouts[0]["font_measures"], layouts)
+
+    def test_wiki_shaped_page(self):
+        with tempfile.TemporaryDirectory(prefix="wiki-", dir=self.out) as name:
+            page = wiki_page(Path(name))
+            kinds, layouts = self.bench(page)
+            self.check("wiki-shaped page", kinds, layouts)
+            self.assertGreaterEqual(len(layouts), 2, layouts)
+            # Negative controls, the same binary: the full repaint of sticky
+            # pages, the copy as damage, the old width cache capacity.
+            old, _ = self.bench(page, CIUKI_NETSURF_STICKY_REPAINT="1")
+            self.report("wiki-shaped page, sticky full repaint (before)", old)
+            self.assertTrue(all(int(f["update_px"]) == self.VIEW for f in old["scroll"]))
+            with self.assertRaises(AssertionError):
+                self.assertLessEqual(int(old["scroll"][0]["update_px"]), self.VIEW // 2)
+            old, _ = self.bench(page, CIUKI_FRAME_BENCH_COPY="0")
+            self.report("wiki-shaped page, copy as damage (before)", old)
+            self.assertTrue(all(int(f["scrolls"]) == 0 for f in old["scroll"]))
+            self.assertTrue(all(int(f["compared_px"]) + int(f["copied_px"]) > int(f["update_px"]) + 100000
+                                for f in old["scroll"]), old["scroll"])
+            _, old_layouts = self.bench(page, CIUKI_NETSURF_WIDTH_CACHE="128")
+            print("wiki-shaped page, 128-slot width cache (before):",
+                  [(l["pass"], l["font_measures"], l["width_hits"]) for l in old_layouts], flush=True)
+            # the bound of check() fails: the second pass measures again
+            self.assertGreater(old_layouts[1]["font_measures"] * 10, old_layouts[0]["font_measures"])
+
+    def test_wikipedia_capture(self):
+        with tempfile.TemporaryDirectory(prefix="wikicap-", dir=self.out) as name:
+            page = capture_page(Path(name))
+            if page is None:
+                self.skipTest("ignored Wikipedia capture unavailable (build/codex/wiki)")
+            kinds, layouts = self.bench(page)
+            self.check("Wikipedia capture", kinds, layouts)
+
+
 class ContextMenuTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

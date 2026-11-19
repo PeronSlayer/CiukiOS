@@ -28,6 +28,8 @@ static const char help_text[] =
     "  ciuki-run --list          the tools and programs; ciuki-ps lists the running processes\n"
     "  ciuki-stop <pid|name>     end a process\n"
     "  ciuki-screenshot <file>   save the panel as a 24-bit BMP\n"
+    "  ciuki-areatest run|start|wait|report|status   the area self-test (trial machines;\n"
+    "                            report in /Documents/SelfTest/AREAREPORT.TXT)\n"
     "  reboot (ciuki-reboot)     restart the machine        shutdown   power off\n"
     "  <program> [args]          any other /WINDOWS/COMMAND or /Programs name runs as a program\n"
     "The session runs under your administrator account: the kernel refuses SECRET system paths and\n"
@@ -158,6 +160,7 @@ int shell_execute(struct shell *s, int argc, char *argv[])
         return shell_stop(s, argv[1]);
     }
     if (IS("ciuki-ps") || IS("ps")) return shell_list_processes(s);
+    if (IS("ciuki-areatest")) return shell_areatest(s, argc, argv);   /* fx-area-selftest */
     if (IS("ciuki-run")) {
         if (argc < 2) { shell_write(s, _("usage: ciuki-run <program> [args] | ciuki-run --list\n")); return 2; }
         if (!strcmp(argv[1], "--list")) { int e = cmd_dir(s, SHELL_COMMAND_DIR); return cmd_dir(s, "/Programs") | e; }

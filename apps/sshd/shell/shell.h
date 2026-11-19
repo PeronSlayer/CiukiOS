@@ -54,6 +54,8 @@ int shell_stop(struct shell *s, const char *what);
 int shell_list_processes(struct shell *s);
 /* screenshot.c */
 int shell_screenshot(struct shell *s, const char *path);
+/* areatest.c: ciuki-areatest (fx-area-selftest) */
+int shell_areatest(struct shell *s, int argc, char *argv[]);
 /* logs.c */
 int shell_status(struct shell *s);
 int shell_logs(struct shell *s, const char *name);

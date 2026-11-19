@@ -216,27 +216,31 @@ static void unit_suggest(void)
 
 static void unit_smooth(void)
 {
-	/* 3/8 of the rest, at least a pixel, never past the target, both ways */
-	for (int rest = -5000; rest <= 5000; rest++) {
-		int left = rest, frames = 0;
-		while (left) {
-			int step = ciuki_smooth_step(left);
-			assert(step != 0);
-			assert((left > 0 && step > 0 && step <= left) || (left < 0 && step < 0 && step >= left));
-			left -= step;
-			frames++;
-			assert(frames < 64);
+	/* fx-nsresponsive round 2: eased by time (ScrollWindowEx SW_SMOOTHSCROLL
+	 * semantics). Every distance: the first frame moves at least a pixel,
+	 * the offset never goes back or past the target, and it arrives
+	 * CIUKI_SMOOTH_MS in, whatever the frame rate. */
+	for (int distance = -5000; distance <= 5000; distance++) {
+		int last = 0;
+		for (unsigned t = 0; t <= CIUKI_SMOOTH_MS; t++) {
+			int offset = ciuki_smooth_offset(distance, t);
+			assert(distance > 0 ? offset >= last && offset <= distance :
+			       distance < 0 ? offset <= last && offset >= distance : offset == 0);
+			if (t == 0) assert(distance == 0 || offset != 0);
+			last = offset;
 		}
+		assert(last == distance && ciuki_smooth_offset(distance, 60000) == distance);
 	}
-	assert(ciuki_smooth_step(0) == 0 && ciuki_smooth_step(1) == 1 && ciuki_smooth_step(-1) == -1);
-	assert(ciuki_smooth_step(8) == 3 && ciuki_smooth_step(-8) == -3);
-	/* a 1000 px scroll ends in about 2.5 ln(n) + 2 = 19 frames: well under 0.4 s */
-	int left = 1000, frames = 0;
-	while (left) {
-		left -= ciuki_smooth_step(left);
+	/* a step at 30 frames a second is four frames (47, 80, 97, 100 %: 142, 239, 290, 300 of 300 px), so
+	 * four view copies instead of the 12-16 of the 16 ms, 3/8 easing */
+	assert(CIUKI_SMOOTH_FRAME_MS >= 33 && CIUKI_SMOOTH_MS <= 150);
+	assert(ciuki_smooth_offset(300, 0) == 142 && ciuki_smooth_offset(300, 33) == 239 &&
+	       ciuki_smooth_offset(300, 66) == 290 && ciuki_smooth_offset(300, 99) == 300);
+	assert(ciuki_smooth_offset(-300, 0) == -142);
+	unsigned frames = 0;
+	for (unsigned t = 0; ciuki_smooth_offset(1000, t) != 1000; t += CIUKI_SMOOTH_FRAME_MS)
 		frames++;
-	}
-	assert(frames <= 20 && frames * CIUKI_SMOOTH_FRAME_MS < 400);
+	assert(frames + 1 <= 4);
 }
 
 #define NOW 1795003200ull	/* 2026-11-18 12:00:00 UTC */

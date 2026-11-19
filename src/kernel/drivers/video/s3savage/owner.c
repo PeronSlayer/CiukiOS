@@ -1096,6 +1096,23 @@ static void panic_home(void *ctx)
     if (s->ddx) savage_ddx_scanout_home(s->ddx);
     s->scanout_row=0;
 }
+/* fx-deskaccel round 6: accel_ops.crtc_lines. The vertical timing as the
+ * DDX programs it: VGA CR06 (total - 2), CR12 (display end - 1) and CR10
+ * (sync start) with their overflow bits 8/9 in CR07 (xorg-server 1.7.7
+ * vgaHW.c vgaHWInit, CRTC[6]/[7]/[16]/[18]) and bit 10 in the Savage's CR5E
+ * (xf86-video-savage 2.3.9 SavageModeInit: bit 0 total, bit 1 display end,
+ * bit 4 sync start). Read only; port reads as the rest of this file. */
+static int crtc_lines(void *ctx, uint32_t *total, uint32_t *sync_start, uint32_t *display)
+{
+    struct savage2d *s=ctx;
+    if (!s->active || s->quarantined || !total || !sync_start || !display) return -ENODEV;
+    uint32_t cr06=port_cr_read(s,0x06), cr07=port_cr_read(s,0x07), cr10=port_cr_read(s,0x10),
+             cr12=port_cr_read(s,0x12), cr5e=port_cr_read(s,0x5e);
+    *total=(cr06|(cr07&0x01u)<<8|(cr07&0x20u)<<4|(cr5e&0x01u)<<10)+2u;
+    *display=(cr12|(cr07&0x02u)<<7|(cr07&0x40u)<<3|(cr5e&0x02u)<<9)+1u;
+    *sync_start=cr10|(cr07&0x04u)<<6|(cr07&0x80u)<<2|(cr5e&0x10u)<<6;
+    return 0;
+}
 static int pattern_rect(void *ctx,const struct fb_rect *r,const uint8_t pattern[8],uint32_t fg,uint32_t bg)
 {
     struct savage2d *s=ctx;uint32_t low=0,high=0;
@@ -1307,7 +1324,8 @@ static int start_engine(struct savage2d *s,const struct savage_io *io,const stru
     s->ops=(struct accel_ops){s,sync_engine,copy_rect,fill_rect,pattern_rect,
         cursor_set,cursor_move,cursor_show,stop_engine,capabilities,cpu_ready,
         write_rect,offscreen_rows,set_pause,.verify_write=verify_write,.cursor_off=cursor_off,
-        .command_bits=command_bits,.command=command,.queued_commands=false,.wait_vblank=wait_vblank,.flip=display_flip,.panic_home=panic_home};
+        .command_bits=command_bits,.command=command,.queued_commands=false,.wait_vblank=wait_vblank,.flip=display_flip,.panic_home=panic_home,
+        .crtc_lines=crtc_lines};
     s->drm_head=s->drm_count=0;s->drm_observed=0;gpu_ring_reset(s);
     s->scanout_row=0;   /* fx-deskaccel round 3: the mode set showed row 0 */
     s->event_pending=s->fault_owed=false;

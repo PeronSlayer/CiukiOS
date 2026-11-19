@@ -24,6 +24,7 @@
 extern unsigned desk_access_overlay(const struct desktop *, struct desk_box *) __attribute__((weak));
 
 int desk_accel_lazy_disabled, desk_accel_band_disabled, desk_accel_flip_mode;
+void (*desk_accel_spin_hook)(struct desktop *, uint64_t until);
 
 /* ---------------------------------------------------------------------
  * EXA off-screen manager glue. The view is upstream text; these are the
@@ -76,6 +77,13 @@ static void exa_xfree(void *);
 #define DESK_ACCEL_IDLE_NS 250000000ull  /* stale untouched this long: settle when idle */
 #define DESK_ACCEL_IDLE_PX 65536u        /* pixels composed per idle turn (~0.8 ms on the T23) */
 #define DESK_ACCEL_LATE_NS 2000000ull    /* a blank this recent counts as reached */
+/* fx-deskaccel round 6: the phase is re-anchored with the kernel's retrace
+ * wait when the last retrace seen is older than this and the next is this
+ * near; the engine rate assumed before the first timed copy (ns per 1,024
+ * pixels: 16 ns/pixel, above the T23's measured 12.6-14.5). */
+#define DESK_ACCEL_ANCHOR_AGE_NS 250000000ull
+#define DESK_ACCEL_ANCHOR_WAIT_NS 1500000ull
+#define DESK_ACCEL_RATE_GUESS 16384ull
 struct desk_accel_state {
     /* fx-deskaccel round 4: d->stats.flip_batch/_refused at the last record. */
     uint64_t flip_batch_reported, flip_refused_reported;
@@ -98,6 +106,12 @@ struct desk_accel_state {
      * offset into its frame, and the measured refresh period. */
     uint64_t blank_ns, blank_prev_ns, call_ns, period_ns;
     int blank_frame;
+    /* fx-deskaccel round 6: the refresh the kernel measured for this display
+     * generation (CIUKI_ACCEL_REFRESH): period, vertical total and sync
+     * start lines (0: not read); timing_generation + 1 once asked. */
+    uint32_t vtotal, vsync, timing_generation;
+    uint64_t enter_ns;   /* when the last scheduled copy asked (call_ns: when it started) */
+    int timing_source;   /* 0 none, 1 kernel, 2 consecutive blanks */
     struct desktop *desktop;
     struct desk_accel_stats stats, reported;
 };
@@ -349,7 +363,7 @@ int desk_accel_record_line(struct desktop *d, char *line, size_t size)
     int n=snprintf(line,size,"[desktop] deskaccel be=%s moves=%llu saved_kib=%llu settled_px=%llu idle_px=%llu stale=%u "
         "vbl=%s waits=%llu late=%llu wait_us=%llu verr=%llu refresh_us=%llu areas=%llu evicted=%llu nofit=%llu "
         "bands=%llu band_steps=%llu band_nofit=%llu flips=%llu fwait_us=%llu fsync_kpx=%llu ferr=%llu page=%u rate_ns_kpx=%llu "
-        "fbatch=%llu fbref=%llu\n",
+        "fbatch=%llu fbref=%llu timing=%s vtotal=%u vsync=%u now=%llu spin_us=%llu anchor=%llu single=%llu split=%llu\n",
         desk_accel_select(d)->name,(unsigned long long)(a->lazy_moves-b->lazy_moves),
         (unsigned long long)((a->lazy_bytes-b->lazy_bytes)/1024),(unsigned long long)(a->settled_px-b->settled_px),
         (unsigned long long)(a->idle_px-b->idle_px),s->stale_count,s->vblank_off ? "off" : "on",
@@ -362,7 +376,11 @@ int desk_accel_record_line(struct desktop *d, char *line, size_t size)
         (unsigned long long)(a->flip_wait_us-b->flip_wait_us),(unsigned long long)((a->flip_sync_px-b->flip_sync_px)/1024),
         (unsigned long long)(a->flip_errors-b->flip_errors),s->page ? (unsigned)(s->page->offset/s->row_bytes) : 0u,
         (unsigned long long)s->rate_ns_kpx,(unsigned long long)(d->stats.flip_batch-s->flip_batch_reported),
-        (unsigned long long)(d->stats.flip_batch_refused-s->flip_refused_reported));
+        (unsigned long long)(d->stats.flip_batch_refused-s->flip_refused_reported),
+        s->timing_source==1 ? "kernel" : s->timing_source==2 ? "blanks" : "none",s->vtotal,s->vsync,
+        (unsigned long long)(a->beam_now-b->beam_now),(unsigned long long)((a->beam_spin_ns-b->beam_spin_ns)/1000),
+        (unsigned long long)(a->anchor_waits-b->anchor_waits),(unsigned long long)(a->beam_single-b->beam_single),
+        (unsigned long long)(a->band_split-b->band_split));
     s->reported=s->stats;
     s->flip_batch_reported=d->stats.flip_batch; s->flip_refused_reported=d->stats.flip_batch_refused;
     return n>0 && (size_t)n<size ? n : 0;
@@ -451,6 +469,87 @@ static uint64_t clock_ns(const struct desktop *d) { return d->time_ns ? d->time_
 static void blank_seen(struct desk_accel_state *, uint64_t call, uint64_t now);
 static void offscreen_sync(struct desktop *, struct desk_accel_state *);
 static uint32_t band_area(struct desktop *, struct desk_accel_state *, uint32_t rows);
+/* fx-deskaccel round 6: the refresh, asked once per display generation
+ * (CIUKI_ACCEL_REFRESH: the kernel times two retrace starts of the running
+ * CRTC at the first query and reads the vertical total and sync start from
+ * the CRTC registers). T23 a92b2aa0 cp-1249: refresh_us=0 on every drag
+ * record, because the period was learned only from two consecutive retrace
+ * waits 11.7-18.2 ms apart and 30 fps frames never waited twice in a row: the
+ * phase lock never engaged and every move waited a random part of a refresh. */
+static void timing_ensure(struct desktop *d, struct desk_accel_state *s)
+{
+    if (s->timing_generation==d->accel_generation+1u) return;
+    s->timing_generation=d->accel_generation+1u;
+    /* A new mode: its own refresh and phase (the next retrace wait anchors it). */
+    s->vtotal=s->vsync=0; s->period_ns=0; s->blank_ns=s->blank_prev_ns=0; s->timing_source=0;
+    struct ciuki_accel_request q={.operation=CIUKI_ACCEL_REFRESH,.colour=CIUKI_REFRESH_PERIOD};
+    int us=engine_call(d,&q);
+    if (us==-EBUSY || us==-EAGAIN || us==-EINTR) { s->timing_generation=0; return; }   /* asked again next move */
+    if (us<5000 || us>50000) return;   /* 200-20 Hz, as fbdev.c FLIP_PERIOD_MIN/MAX_US */
+    s->period_ns=(uint64_t)us*1000u; s->stats.refresh_ns=s->period_ns; s->timing_source=1;
+    q.operation=CIUKI_ACCEL_REFRESH; q.colour=CIUKI_REFRESH_LINES;
+    int lines=engine_call(d,&q);
+    uint32_t total=lines>0 ? (uint32_t)lines>>16 : 0, sync=lines>0 ? (uint32_t)lines&0xffffu : 0;
+    if (total>d->height && sync>=d->height && sync<total) { s->vtotal=total; s->vsync=sync; }
+}
+/* The beam (VESA/VGA CRTC model): a vertical retrace starts at the sync
+ * start line, scan line 0 follows (total - sync start) lines later, line r
+ * r lines after that. Without the CRTC lines: the round-2 model (blank 5 %
+ * of the period, ending at line 0). */
+struct beam { uint64_t period, anchor, first; uint32_t total; };
+static int beam_model(const struct desktop *d, const struct desk_accel_state *s, struct beam *b)
+{
+    if (!s->period_ns || !s->blank_ns || !d->height) return 0;
+    uint32_t total=s->vtotal, sync=s->vsync;
+    if (!total) { total=d->height*20u/19u+1u; sync=d->height; }
+    b->period=s->period_ns; b->anchor=s->blank_ns; b->total=total;
+    b->first=(uint64_t)(total-sync)*b->period/total;
+    return 1;
+}
+static uint64_t beam_phase(const struct beam *b, uint64_t t)
+{ return t>=b->anchor ? (t-b->anchor)%b->period : b->period-1-(b->anchor-t-1)%b->period; }
+/* The next time >= t the beam scans visible row r. */
+static uint64_t beam_scan(const struct beam *b, uint64_t t, int r)
+{
+    uint64_t o=b->first+(uint64_t)(r>0 ? r : 0)*b->period/b->total, phase=beam_phase(b,t);
+    return phase<=o ? t+(o-phase) : t+(b->period-phase)+o;
+}
+/* The next retrace start at or after t. */
+static uint64_t beam_retrace(const struct beam *b, uint64_t t)
+{ uint64_t phase=beam_phase(b,t); return phase ? t+b->period-phase : t; }
+#define DESK_ACCEL_BEAM_MARGIN_NS 300000ull   /* issue latency, engine start, an SMI */
+/* The earliest time >= now at which a copy of rows [top, bottom) whose front
+ * first reaches row `top` after `need` ns keeps ahead of the beam: the beam
+ * is not inside the rows (it scans `top` before `bottom - 1`) and reaches
+ * `top` only after the front. A copy written bottom-up reaches `top` last
+ * (need: the whole copy); a top-down copy faster than the beam, with its
+ * first row (the front then stays ahead). Tried now and once the beam has
+ * left the rows; UINT64_MAX when even that window is too short. */
+static uint64_t beam_start(const struct beam *b, uint64_t now, int top, int bottom, uint64_t need)
+{
+    uint64_t c=now;
+    for (int i=0;i<2;i++) {
+        uint64_t t_top=beam_scan(b,c,top), t_bottom=beam_scan(b,c,bottom-1);
+        if (t_top<=t_bottom && c+need+DESK_ACCEL_BEAM_MARGIN_NS<=t_top) return c;
+        c=t_bottom+b->period/b->total;   /* the beam has just left the rows */
+    }
+    return UINT64_MAX;
+}
+static uint64_t engine_ns(const struct desk_accel_state *s, uint64_t px)
+{ return (s->rate_ns_kpx ? s->rate_ns_kpx : DESK_ACCEL_RATE_GUESS)*px/1024u; }
+static void kernel_vblank(struct desktop *d, struct desk_accel_state *s)
+{
+    uint64_t call=clock_ns(d);
+    int e=desk_accel_engine.vblank(d);
+    if (e>=0) {
+        s->stats.vblank_waits++; s->stats.vblank_wait_us+=(uint64_t)e;
+        blank_seen(s,call,clock_ns(d));
+        return;
+    }
+    /* Not offered by this driver/kernel: never asked again for this display. */
+    if (e==-EOPNOTSUPP || e==-ENOSYS || e==-EINVAL) s->vblank_off=1;
+    else s->stats.vblank_errors++;
+}
 void desk_accel_vblank(struct desktop *d, int top)
 {
     struct desk_accel_state *s=state(d);
@@ -468,25 +567,60 @@ void desk_accel_vblank(struct desktop *d, int top)
             s->stats.vblank_late++; s->call_ns=call; s->blank_frame=2; return;
         }
     }
-    int e=desk_accel_engine.vblank(d);
-    if (e>=0) {
-        uint64_t now=clock_ns(d);
-        s->stats.vblank_waits++; s->stats.vblank_wait_us+=(uint64_t)e;
-        /* Two blanks one refresh apart give the period (55-85 Hz panels and
-         * CRTs; anything else is a skipped blank and is ignored). */
-        blank_seen(s,call,now);
-        return;
-    }
-    /* Not offered by this driver/kernel: never asked again for this display. */
-    if (e==-EOPNOTSUPP || e==-ENOSYS || e==-EINVAL) s->vblank_off=1;
-    else s->stats.vblank_errors++;
+    kernel_vblank(d,s);
 }
-/* fx-deskaccel round 3: page flipping (accel_backend.h). */
+/* fx-deskaccel round 6 (accel_backend.h): the move copy's wait, scheduled
+ * against the beam instead of always waiting for the next retrace. */
+void desk_accel_copy_wait(struct desktop *d, int top, int bottom, uint64_t lead_px)
+{
+    struct desk_accel_state *s=state(d);
+    if (!s || s->vblank_off || desk_accel_select(d)!=&desk_accel_engine || !desk_accel_engine.vblank) return;
+    timing_ensure(d,s);
+    struct beam b;
+    if (bottom<=top || !beam_model(d,s,&b)) { desk_accel_vblank(d,top); return; }   /* the round-2 wait */
+    uint64_t now=clock_ns(d), entered=now, need=engine_ns(s,lead_px), start=beam_start(&b,now,top,bottom,need);
+    if (start==UINT64_MAX) { desk_accel_vblank(d,top); return; }   /* no window: at the retrace, as before */
+    uint64_t retrace=beam_retrace(&b,now);
+    /* The kernel's retrace wait re-anchors the phase: taken when a retrace
+     * comes before the planned start anyway, or when the anchor is old, the
+     * retrace is near and the copy still fits when started right at it (the
+     * clock and the dot clock drift apart). */
+    if (retrace<=start || (now-s->blank_ns>DESK_ACCEL_ANCHOR_AGE_NS && retrace-now<=DESK_ACCEL_ANCHOR_WAIT_NS &&
+                           beam_start(&b,retrace,top,bottom,need)==retrace)) {
+        if (retrace>start) s->stats.anchor_waits++;
+        kernel_vblank(d,s);
+        if (s->vblank_off || !beam_model(d,s,&b)) return;
+        now=clock_ns(d); start=beam_start(&b,now,top,bottom,need);
+        if (start==UINT64_MAX) start=now;   /* just after the retrace: as the round-2 wait */
+    }
+    if (start<=now) s->stats.beam_now++;
+    else {
+        /* At most the time the beam takes to cross the rows: never a whole
+         * refresh. The desktop's input was read before the frame started. */
+        uint64_t from=now;
+        if (desk_accel_spin_hook) desk_accel_spin_hook(d,start);
+        else if (d->time_ns) while ((now=clock_ns(d))<start) {}
+        s->stats.beam_spin_ns+=clock_ns(d)-from;
+    }
+    s->call_ns=clock_ns(d); s->enter_ns=entered; s->blank_frame=4;
+}
 static void blank_seen(struct desk_accel_state *s, uint64_t call, uint64_t now)
 {
     if (s->blank_ns && now>s->blank_ns) {
         uint64_t gap=now-s->blank_ns;
-        if (gap>=11700000ull && gap<=18200000ull) s->period_ns=s->period_ns ? (s->period_ns*7+gap)/8 : gap;
+        if (s->period_ns && s->timing_source==1) {
+            /* fx-deskaccel round 6: any later retrace refines the kernel's
+             * period: n refreshes since the anchor, accepted within 1/8 of
+             * one (a skipped retrace or an SMI otherwise). */
+            uint64_t n=(gap+s->period_ns/2)/s->period_ns;
+            if (n>=1 && n<=600) {
+                uint64_t expect=n*s->period_ns, off=gap>expect ? gap-expect : expect-gap;
+                if (off<s->period_ns/8) s->period_ns=(s->period_ns*7+gap/n)/8;
+            }
+        } else if (gap>=11700000ull && gap<=18200000ull) {
+            s->period_ns=s->period_ns ? (s->period_ns*7+gap)/8 : gap;
+            s->timing_source=2;
+        }
     }
     s->blank_prev_ns=s->blank_ns; s->blank_ns=now; s->call_ns=call; s->blank_frame=1;
     s->stats.refresh_ns=s->period_ns;
@@ -498,7 +632,7 @@ void desk_accel_engine_rate(struct desktop *d, uint64_t ns, uint64_t px)
     uint64_t sample=ns*1024u/px;
     s->rate_ns_kpx=s->rate_ns_kpx ? (s->rate_ns_kpx*3+sample)/4 : sample;
 }
-int desk_accel_flip_wanted(struct desktop *d, int width)
+int desk_accel_flip_wanted(struct desktop *d, int width, int height)
 {
     struct desk_accel_state *s=state(d);
     if (!s || s->flip_off || desk_accel_flip_mode<0 || desk_accel_select(d)!=&desk_accel_engine || width<=0) return 0;
@@ -528,7 +662,12 @@ int desk_accel_flip_wanted(struct desktop *d, int width)
      * torn at 20 ns/pixel for a 1000-pixel row against 20.7 us lines). */
     uint64_t period=s->period_ns ? s->period_ns : DESK_FRAME_NS;
     uint64_t row_ns=s->rate_ns_kpx*(uint64_t)width/1024u, line_ns=period*95u/100u/d->height;
-    return row_ns*10u>=line_ns*9u ? 2 : 0;
+    if (row_ns*10u>=line_ns*9u) return 2;
+    /* fx-deskaccel round 6: a window three quarters of the screen tall or
+     * more cannot be copied whole ahead of the beam, and its bands copy the
+     * stashed rows twice: it flips when page 1 fits as it is (1: never in
+     * place of the wallpaper's area). */
+    return height>0 && (uint64_t)height*4u>=(uint64_t)d->height*3u ? 1 : 0;
 }
 static void page_save(ScreenPtr screen, ExaOffscreenArea *area)
 {
@@ -595,7 +734,24 @@ uint64_t desk_accel_frame_deadline(struct desktop *d, uint64_t frame_begin, uint
 {
     struct desk_accel_state *s=d->accel_state;
     if (!s || !s->blank_frame) return deadline;
-    int late=s->blank_frame==2, flipped=s->blank_frame==3; s->blank_frame=0;
+    int late=s->blank_frame==2, flipped=s->blank_frame==3, beam=s->blank_frame==4; s->blank_frame=0;
+    struct beam b;
+    if (beam && s->call_ns>=frame_begin && beam_model(d,s,&b)) {
+        /* fx-deskaccel round 6: the copy started at call_ns, without a wait
+         * or after a short one. The next frame's copy goes to just before
+         * the retrace that follows at least half a refresh later (one copy a
+         * refresh, the beam then in the blank: the most time before it scans
+         * any window row), its start that much earlier than the copy
+         * (this frame's start-to-copy time plus 1 ms). */
+        uint64_t lead=(s->enter_ns>=frame_begin ? s->enter_ns-frame_begin : 0)+1000000ull;   /* the wait excluded */
+        if (lead>=b.period) return deadline;
+        uint64_t retrace=beam_retrace(&b,s->call_ns+b.period/2);
+        uint64_t next=retrace-lead;
+        if (next<frame_end) next=frame_end;
+        if (next>deadline+b.period) return deadline;
+        return next;
+    }
+    if (beam) return deadline;
     if (s->call_ns<frame_begin || (!late && s->blank_ns<s->call_ns)) return deadline;
     uint64_t period=s->period_ns ? s->period_ns : DESK_FRAME_NS;
     /* fx-deskaccel round 3: a flip frame's wait ends it, so the whole frame
@@ -643,7 +799,11 @@ static void offscreen_sync(struct desktop *d, struct desk_accel_state *s)
 void desk_accel_offscreen_reset(struct desktop *d)
 {
     struct desk_accel_state *s=state(d);
-    if (s) offscreen_sync(d,s);
+    if (!s) return;
+    offscreen_sync(d,s);
+    /* fx-deskaccel round 6: the refresh is learned with the mode (the first
+     * frame of a display generation), not at the first drag. */
+    if (desk_accel_select(d)==&desk_accel_engine && !s->vblank_off) timing_ensure(d,s);
 }
 /* EXA calls an area's save procedure when it kicks the area out: the cache
  * entry of that slot is dropped (the compositor re-creates it later). */
@@ -738,9 +898,39 @@ int desk_accel_band_plan(struct desktop *d, const struct desk_box *boxes, int n,
     if (top>=bottom || bottom-top<=(int)DESK_ACCEL_BAND_ROWS) return 0;
     struct desk_accel_state *s=state(d);
     if (!s) return 0;
+    /* fx-deskaccel round 6: only the rows the beam would cross are banded.
+     * A plain copy of a downward move is written bottom-up, reaching the top
+     * row last: when the beam leaves it time for the whole copy soon (within
+     * DESK_ACCEL_SINGLE_WAIT_NS), there are no bands at all (desk_accel_
+     * copy_wait schedules it). Otherwise the rows from `split` down are
+     * copied whole first, bottom-up, while the beam is still above the
+     * region, and only [top, split) is banded; the bands start right after
+     * that copy, so the lower rows take the time the beam needs to reach
+     * the region's top minus the first band. Without the timing: all bands. */
+    int split=bottom;
+    struct beam bm;
+    timing_ensure(d,s);
+    if (desk_accel_select(d)==&desk_accel_engine && !s->vblank_off && beam_model(d,s,&bm)) {
+        uint64_t px=0;
+        for (int i=0;i<n;i++) if (boxes[i].w>0 && boxes[i].h>0) px+=(uint64_t)boxes[i].w*(uint64_t)boxes[i].h;
+        uint64_t now=clock_ns(d), single=beam_start(&bm,now,top,bottom,engine_ns(s,px));
+        if (single!=UINT64_MAX && single-now<=DESK_ACCEL_SINGLE_WAIT_NS) { s->stats.beam_single++; return 0; }
+        uint64_t row_ns=engine_ns(s,px)/(uint64_t)(bottom-top), band0=row_ns*(DESK_ACCEL_BAND_ROWS+2u*(uint64_t)k);
+        uint64_t at=beam_start(&bm,now,top,bottom,band0);
+        if (at!=UINT64_MAX && row_ns) {
+            uint64_t budget=beam_scan(&bm,at,top)-at;
+            budget=budget>band0+DESK_ACCEL_BEAM_MARGIN_NS ? budget-band0-DESK_ACCEL_BEAM_MARGIN_NS : 0;
+            uint64_t lower=budget/row_ns;
+            if (lower>=(uint64_t)DESK_ACCEL_BAND_ROWS) {
+                split=lower>=(uint64_t)(bottom-top-(int)DESK_ACCEL_BAND_ROWS) ? top+(int)DESK_ACCEL_BAND_ROWS : bottom-(int)lower;
+                if (split-top<k) split=top+k<bottom ? top+k : bottom;
+            }
+        }
+    }
     uint32_t stage=band_area(d,s,2u*(uint32_t)k);
     if (stage==UINT32_MAX) { s->stats.band_nofit++; return 0; }
-    int count=0, visible=-1;
+    int count=0, visible=-1, whole=split<bottom;
+    int band_bottom=bottom; bottom=split;
     for (int y=top, i=0; y<bottom; i++) {
         int size=(int)DESK_ACCEL_BAND_ROWS+(y-top)/2;
         if (size<k) size=k;
@@ -750,7 +940,22 @@ int desk_accel_band_plan(struct desktop *d, const struct desk_box *boxes, int n,
          *    band destroys it (scanout rows [y1-k, y1)). */
         if (y1<bottom)
             for (int b=0;b<n;b++) if (band_step(steps,&count,max,boxes[b],y1,y1+k,dx,k,-1,save)) return 0;
-        if (visible<0) visible=count;
+        if (visible<0) {
+            visible=count;
+            /* Round 6: the lower rows [split, bottom), one plain copy in
+             * copy_each's order (pixman bands bottom-up, x against the move):
+             * their sources lie above `split` only up to split - k, rows no
+             * band has written yet. */
+            if (whole) for (int last=n-1;last>=0;) {
+                int first=last;
+                while (first>0 && boxes[first-1].y==boxes[last].y) first--;
+                for (int j=first;j<=last;j++) {
+                    int b=dx>0 ? last-(j-first) : j;
+                    if (band_step(steps,&count,max,boxes[b],split,band_bottom,dx,k,-1,-1)) return 0;
+                }
+                last=first-1;
+            }
+        }
         /* 2. The band below its first k rows, straight from the scanout: its
          *    source rows are intact. Same order as copy_each (pixman bands
          *    bottom-up, x against the move), so no box overwrites another's
@@ -771,7 +976,7 @@ int desk_accel_band_plan(struct desktop *d, const struct desk_box *boxes, int n,
     }
     if (visible<0 || !count) return 0;
     *first_visible=visible;
-    s->stats.band_moves++; s->stats.band_steps+=(uint64_t)count;
+    s->stats.band_moves++; s->stats.band_steps+=(uint64_t)count; s->stats.band_split+=(uint64_t)whole;
     return count;
 }
 void desk_accel_release(struct desktop *d)

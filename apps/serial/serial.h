@@ -95,8 +95,9 @@ void serial_profile_new(struct serial_term *);
 #define SERIAL_H 436
 struct serial_app {
     struct du_ui *ui; struct serial_term term;
-    struct du_menu menus[5]; struct du_menu_item file_items[4], call_items[7], transfer_items[16], view_items[9], help_items[1];
+    struct du_menu menus[6]; struct du_menu_item file_items[4], edit_items[3], call_items[7], transfer_items[16], view_items[9], help_items[1];
     void (*quit)(void *host); void *host;
+    struct screen_selection sel;       /* fx-area-accessories: mouse selection (Edit > Copy, Select All) */
     const char *folder;
     char profile_path[512];
     int xm_kind;                       /* 1 send, 2 send 1K, 3 receive: waiting for the file dialog */
@@ -109,6 +110,7 @@ enum { SV_CANVAS = 1, SV_STATUS, SV_SCROLL, SV_TIMER = 1,
        SV_NEW = 70, SV_OPEN, SV_SAVE, SV_SAVE_AS, SV_FLOW, SV_D_OPEN, SV_D_SAVE,
        SV_DIAL = 80, SV_ANSWER, SV_D_PHONE, SV_D_RECEIVE_FOLDER, SV_AUTO_ZMODEM, SV_D_AUTO_FOLDER,
        SV_YM_SEND = 60, SV_YM_RECEIVE, SV_ZM_SEND, SV_ZM_RECEIVE, SV_KERMIT_SEND, SV_KERMIT_RECEIVE, SV_YG_SEND, SV_YG_RECEIVE,
+       SV_COPY = 90, SV_PASTE, SV_SELECT_ALL,   /* fx-area-accessories: Edit menu */
        SV_D_TEXT = 40, SV_D_CAPTURE, SV_D_SEND, SV_D_RECEIVE, SV_D_PROPS, SV_D_INFO };
 int serial_open_profile(struct serial_app *, const char *);
 void serial_attach(struct serial_app *, struct du_ui *);

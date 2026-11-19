@@ -223,6 +223,21 @@ msgid "Save &As..."
 msgstr "Salva &con nome..."
 
 #: apps/serial/serial_view.c
+msgctxt "menu:serial-edit"
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-edit"
+msgid "&Paste"
+msgstr "I&ncolla"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-edit"
+msgid "Select &All"
+msgstr "Seleziona tutt&o"
+
+#: apps/serial/serial_view.c
 msgctxt "menu:serial-call"
 msgid "&Connect"
 msgstr "&Connetti"
@@ -397,6 +412,11 @@ msgctxt "menu:serial-bar"
 msgid "&File"
 msgstr "&File"
 
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-bar"
+msgid "&Edit"
+msgstr "&Modifica"
+
 #: apps/serial/serial_view.c apps/serial/telnet_view.c
 msgid "Cancel"
 msgstr "Annulla"
@@ -464,6 +484,15 @@ msgstr "Invia file"
 #: apps/serial/serial_view.c
 msgid "Receive File"
 msgstr "Ricevi file"
+
+#: apps/serial/serial_view.c apps/serial/telnet_view.c
+msgid "Select the text to copy first."
+msgstr "Selezionare prima il testo da copiare."
+
+#: apps/serial/serial_view.c
+#, c-format
+msgid "Only %zu of %zu characters could be sent."
+msgstr "Inviati solo %zu caratteri su %zu."
 
 #: apps/serial/serial_view.c
 msgid "Native COM ports, modem calls, TTY/ANSI, X/Y/ZMODEM\nand Kermit. Code: MIT."
@@ -541,6 +570,11 @@ msgstr "&Copia"
 msgctxt "menu:telnet-edit"
 msgid "&Paste"
 msgstr "&Incolla"
+
+#: apps/serial/telnet_view.c
+msgctxt "menu:telnet-edit"
+msgid "Select &All"
+msgstr "Seleziona tutt&o"
 
 #: apps/serial/telnet_view.c
 msgctxt "menu:telnet-terminal"

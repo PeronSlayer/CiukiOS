@@ -5,6 +5,7 @@
 #pragma weak desk_schedsvc_exited
 /* SPDX-License-Identifier: MIT */
 #include "desktop.h"
+#include "areatest_desk.h"   /* fx-area-selftest */
 #include "caption.h"
 #include "../libdeskui/deskui.h"
 #include "gate.h"
@@ -1168,6 +1169,7 @@ static void client_frame_ready(struct desktop *d,struct desk_client *c)
         if (d->launch_mark) d->launch_mark(CIUKI_LAUNCH_DAMAGE,c->pid,0);
     }
     c->awaiting_frame=0;
+    c->last_damage_ns=client_clock(d); c->damages++;   /* fx-area-selftest: AREATEST WINDOW */
 }
 void desk_gfx_complete(struct desktop *d, int i, int result, uint64_t completed, uint64_t next)
 {
@@ -1356,6 +1358,9 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         }
         desk_queue(d,i,&reply); break;
     }
+    case DESK_AREATEST:   /* fx-area-selftest */
+        if (desk_areatest_request) desk_areatest_request(d, i, &p);
+        break;
     case DESK_SYSTEM_QUERY: {
         if (!c->taskman && !c->gfxdemo) {
             desk_message(&reply,DESK_TASK_RESULT,16); desk_put32(reply.data+4,p.serial);
@@ -1626,7 +1631,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             d->tasks_stage >= 5) d->tasks_checkpoint = 1;
         break;
     case DESK_WINDOWS_QUERY:
-        if (c->taskman || c->sysapp) desk_task_windows(d, i, p.serial);
+        if (c->taskman || c->sysapp || c->selftest) desk_task_windows(d, i, p.serial);
         else {
             desk_message(&reply, DESK_TASK_RESULT, 16); desk_put32(reply.data + 4, p.serial);
             desk_put32(reply.data + 8, DESK_WINDOWS_QUERY); desk_put32(reply.data + 12, (uint32_t)-EPERM);
@@ -1700,6 +1705,11 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         int sysapp_launch = c->sysapp && p.opcode == DESK_LAUNCH && desk_program_graphical(p.title) && !p.argument[0];
         /* G14: WIN at a Command prompt only start opens the normal desktop. */
         int terminal_win = terminal && p.opcode == DESK_LAUNCH && !strcmp(p.title, "win") && !p.argument[0];
+        /* fx-area-selftest: the trial self-test driver holds Task Manager's
+         * requests and launches catalogue programs with their arguments or
+         * opens an absolute path through the shell (areatest_desk.c). */
+        int selftest_request = c->selftest && !c->taskman && (p.opcode == DESK_END_TASK || p.opcode == DESK_SWITCH_TO ||
+            (p.opcode == DESK_LAUNCH && (desk_program_graphical(p.title) || (!strcmp(p.title, "shell-open") && p.argument[0] == '/'))));
         /* fx-8: a queued launch owes this TASK_RESULT; it is sent when the
          * launcher worker completes, to this requester only. */
         d->launch_deferred = 0;
@@ -1711,11 +1721,12 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             snprintf(r->argument, sizeof(r->argument), "%s", p.argument);
         }
         int32_t result = terminal_win ? (desk_recovery_win ? desk_recovery_win(d) : -ENOSYS) :
-            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !share_settings && !network_open && !note_wordpad && !wordpad_media && !music_midi && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !about_open && !sysapp_launch && !scheduled_run && !browser_wallpaper && !welcome_launch && !update_restart ? -EPERM :
+            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !share_settings && !network_open && !note_wordpad && !wordpad_media && !music_midi && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !about_open && !sysapp_launch && !scheduled_run && !browser_wallpaper && !welcome_launch && !update_restart && !selftest_request ? -EPERM :
             update_restart ? (d->shell && !d->sh.gate && !d->power.state ? (d->sh.want_power = 1, 0) : -EBUSY) :
             about_open ? (d->shell && !d->sh.gate && !d->power.state ? desk_about_program(d, i, p.argument) : -EBUSY) :
             p.opcode == DESK_END_TASK ? (terminal_end && p.pid == 1 ? -EPERM : desk_task_end(d, p.window_id, p.pid)) :
             p.opcode == DESK_SWITCH_TO ? desk_task_switch(d, p.window_id) :
+            selftest_request && p.opcode == DESK_LAUNCH ? (desk_areatest_launch ? desk_areatest_launch(d, p.title, p.argument) : -ENOSYS) :
             shell_open ? (d->power.state ? -EBUSY : d->open_path ? d->open_path(d,p.argument) : -ENOSYS) :
             install ? (d->power.state ? -EBUSY : d->install_program ? d->install_program(d,p.argument) : -ENOSYS) :
             scheduled_run ? (desk_schedsvc_run ? desk_schedsvc_run(d, p.argument + 4) : -ENOSYS) :
@@ -1821,7 +1832,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
     case DESK_DOS_MODE: {
         /* fx-dosmode: only a DOS Box this desktop launched hands over its
          * program; the request starts nothing by itself (warning, G3). */
-        int result = !c->dosbox || !d->shell || d->sh.gate ? -EPERM : desk_dosmode_request_startup(d,p.argument,(int)(p.flags & DESK_DOS_MODE_WARN),p.profile_key,p.startup_directory);
+        int result = !c->dosbox || !d->shell || d->sh.gate ? -EPERM : desk_dosmode_request_guest(d,p.argument,(int)(p.flags & DESK_DOS_MODE_WARN),p.profile_key,p.startup_directory,(p.flags & DESK_DOS_MODE_GUEST)!=0);
         desk_message(&reply, DESK_TASK_RESULT, 16); desk_put32(reply.data + 4, p.serial);
         desk_put32(reply.data + 8, DESK_DOS_MODE); desk_put32(reply.data + 12, (uint32_t)result);
         desk_queue(d, i, &reply);
@@ -3695,6 +3706,14 @@ void desk_power_tick(struct desktop *d)
                                _("Restart is not available yet: this kernel has no\npower interface (call 73). Turn the computer off\nwith its power button once the disk is idle.\n%s (error %d).") :
                                _("Shut down is not available yet: this kernel has no\npower interface (call 73). Turn the computer off\nwith its power button once the disk is idle.\n%s (error %d)."),
                                ciuki_strerror(error),error);
+    /* fx-gap61 DOS-9: CiukiDOS mode staging names its own causes (it is
+     * neither a restart nor a shut down that failed). */
+    else if (action==DESK_ACTION_DOSMODE) {
+        if (error==ENOSPC) snprintf(text,sizeof(text),"%s",_("There is not enough free space on drive C: to take your CiukiDOS drive into CiukiDOS mode.\nFree some space and try again."));
+        else if (error==EXDEV) snprintf(text,sizeof(text),"%s",_("This program is on a removable disk, which CiukiDOS mode cannot use.\nCopy it to drive C: in a DOS window first."));
+        else if (error==EFBIG) snprintf(text,sizeof(text),"%s",_("Drive C: is too fragmented to take your CiukiDOS drive into CiukiDOS mode.\nRun Disk Defragmenter and try again."));
+        else snprintf(text,sizeof(text),_("CiukiDOS mode could not be prepared (error %d): %s."),error,ciuki_strerror(error));
+    }
     else snprintf(text,sizeof(text),action==1 ? _("Restart failed (error %d): %s.") : _("Shut down failed (error %d): %s."),error,ciuki_strerror(error));
     desk_shell_message(d,_("Shut Down CiukiOS"),text,1);
 }
@@ -4037,6 +4056,8 @@ int desk_dosmode_request(struct desktop *d,const char *command,int warn)
 int desk_dosmode_request_profile(struct desktop *d, const char *command, int warn,const char *key)
 { return desk_dosmode_request_startup(d,command,warn,key,NULL); }
 int desk_dosmode_request_startup(struct desktop *d, const char *command, int warn,const char *key,const char *directory)
+{ return desk_dosmode_request_guest(d,command,warn,key,directory,0); }
+int desk_dosmode_request_guest(struct desktop *d, const char *command, int warn,const char *key,const char *directory,int guest)
 {
     struct desk_dosmode *m=&d->dosmode;
     if (!d->shell || d->sh.gate) return -EPERM;
@@ -4059,6 +4080,7 @@ int desk_dosmode_request_startup(struct desktop *d, const char *command, int war
     snprintf(m->profile_key,sizeof(m->profile_key),"%s",key ? key : "");
     snprintf(m->directory,sizeof(m->directory),"%s",directory ? directory : "");
     memcpy(m->command,command,n+1);
+    m->guest=n && guest;
     m->client=m->failed=m->prepared=0; m->pid=0;
     if (warn) {
         /* "Warn before entering MS-DOS mode" (Windows 95/98 text in substance). */
@@ -4481,7 +4503,8 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
             d->v3_lease_started=d->now_ns; d->v3_lease_state=1; d->v3_lease_window=c->window_id; d->v3_lease_pid=c->pid;
             exclusive_liveness(d);
             d->v3_lease_carrier=p->flags==DESK_V3_LEASE_CARRIER ? c->window_id : 0;
-            d->v3_lease_w=p->width; d->v3_lease_h=p->height; d->v3_lease_bpp=p->bpp; c->v3_lease_mode=d->v3_lease_tuple.mode; v3_lease_event(d,i,1); }
+            d->v3_lease_w=p->width; d->v3_lease_h=p->height; d->v3_lease_bpp=p->bpp; c->v3_lease_mode=d->v3_lease_tuple.mode; v3_lease_event(d,i,1);
+            desk_lease_pointer_confine(d); }   /* q3vid: the pointer is on the leased screen */
     }
     if (error) fprintf(stderr,"[win32] display request=refused pid=%u window=%u flags=%u size=%ux%ux%u error=%d style=%u owner=%u focus=%d requester=%d power=%d gate=%d menus=%d lease=%u holder=%u\n",
         c->pid,c->window_id,p->flags,p->width,p->height,p->bpp,error,c->v3_style,c->owner_id,d->focus,i,
@@ -5413,6 +5436,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         } else {
             struct desk_box b=desk_content(c); int64_t x=(int64_t)b.x+(int64_t)p.x*c->v3_scale, y=(int64_t)b.y+(int64_t)p.y*c->v3_scale;
             struct desk_box clip={0,0,(int)d->width,(int)d->height};
+            (void)desk_lease_screen(d,&clip);   /* q3vid: SetCursorPos stays on the leased screen */
             if (d->v3_pointer_window && (d->clients[d->v3_pointer_window-1].v3_pointer&DESK_V3_CLIP)) clip=d->clients[d->v3_pointer_window-1].v3_clip;
             if (x<clip.x) x=clip.x;
             if (x>=clip.x+clip.w) x=clip.x+clip.w-1;
@@ -5526,4 +5550,5 @@ void desk_v3_reactivate(struct desktop *d, int i)
     d->v3_lease_carrier=0;
     d->v3_lease_w=c->v3_lease_w; d->v3_lease_h=c->v3_lease_h; d->v3_lease_bpp=c->v3_lease_bpp;
     v3_lease_event(d,j,1);
+    desk_lease_pointer_confine(d);   /* q3vid */
 }

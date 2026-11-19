@@ -1,0 +1,204 @@
+/* fx-area-selftest: the desktop's part of the area self-test
+ * (areatest_desk.h, docs/design/area-selftest.md).
+ *
+ * Why a request file: the SSH session runs under the administrator's
+ * sessionless remote credential (ciukios-update.md D2) and the kernel only
+ * connects the console session's own processes to its desktop
+ * (proc/win32/service.c reconnect_desktop), so a remote command cannot drive
+ * the desktop. The lead's ciuki-areatest writes /System/Settings/areatest.req
+ * (PROGRAM class: administrators write, everyone reads); this desktop, only
+ * when trial.cfg enables the SSH service, starts /Programs/areatest for each
+ * fresh request, and that one client (`selftest`) gets Task Manager's window
+ * requests plus the AREATEST queries below. Nothing here runs on a machine
+ * without `ssh=1`.
+ * SPDX-License-Identifier: MIT */
+#include "desktop.h"
+#include "areatest_desk.h"
+#include "selftest_frames.h"
+#include "../areatest/model.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+/* The MENU rows carry shell.h's action and flag numbers; the driver
+ * (apps/areatest/areatest_main.c MENU_*) relies on these. */
+_Static_assert(SH_ACT_SUBMENU == 1 && SH_ITEM_SEPARATOR == 1u && SH_ITEM_DISABLED == 2u && SH_MENU_DOCUMENTS == 4, "AREATEST MENU numbers");
+#define POLL_NS 2000000000ull
+static struct {
+    int checked, enabled, claim;
+    uint64_t next_ns;
+    long long mtime; long long size;
+    char last_id[16];
+    int frames_client;
+    uint32_t frames_serial, frames_pid;
+} watch = {.frames_client = -1};
+
+static ssize_t read_small(const char *path, char *buffer, size_t cap)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    size_t done = 0;
+    while (done + 1 < cap) {
+        ssize_t n = read(fd, buffer + done, cap - 1 - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        done += (size_t)n;
+    }
+    close(fd);
+    buffer[done] = 0;
+    return (ssize_t)done;
+}
+
+void desk_areatest_poll(struct desktop *d)
+{
+    if (!watch.checked) {
+        char trial[1024];
+        ssize_t n = read_small("/System/Settings/trial.cfg", trial, sizeof(trial));
+        watch.checked = 1;
+        watch.enabled = n > 0 && at_trial_ssh_enabled(trial, (size_t)n);
+        if (watch.enabled) fprintf(stderr, "[desktop] areatest watcher armed (trial.cfg ssh=1)\n");
+    }
+    if (!watch.enabled || d->now_ns < watch.next_ns) return;
+    watch.next_ns = d->now_ns + POLL_NS;
+    struct stat st;
+    if (stat(AT_REQUEST_PATH, &st)) return;
+    if ((long long)st.st_mtime == watch.mtime && (long long)st.st_size == watch.size) return;
+    watch.mtime = (long long)st.st_mtime; watch.size = (long long)st.st_size;
+    char request[AT_LINE_MAX], trial[1024];
+    ssize_t r = read_small(AT_REQUEST_PATH, request, sizeof(request));
+    ssize_t t = read_small("/System/Settings/trial.cfg", trial, sizeof(trial));
+    struct at_request q;
+    if (r <= 0 || t <= 0 || !at_request_should_launch(trial, (size_t)t, request, (size_t)r, (uint64_t)time(NULL), watch.last_id, &q)) return;
+    snprintf(watch.last_id, sizeof(watch.last_id), "%s", q.id);
+    char argument[32];
+    snprintf(argument, sizeof(argument), "--request=%s", q.id);
+    watch.claim = 1;
+    int pid = desk_task_launch(d, "areatest", argument);
+    fprintf(stderr, "[desktop] areatest request id=%s only=%s standby=%d launch=%d\n", q.id, q.only[0] ? q.only : "-", q.standby, pid);
+    if (pid < 0) watch.claim = 0;
+}
+
+int desk_areatest_claim(const char *program)
+{
+    if (!program || strcmp(program, "areatest") || !watch.claim) return 0;
+    watch.claim = 0;
+    return 1;
+}
+
+int desk_areatest_launch(struct desktop *d, const char *program, const char *argument)
+{
+    if (d->power.state) return -EBUSY;
+    if (!strcmp(program, "shell-open")) return d->open_path ? d->open_path(d, argument) : -ENOSYS;
+    if (!argument || !argument[0]) return desk_task_launch(d, program, NULL);
+    if (!strchr(argument, ' ')) return desk_task_launch(d, program, argument);
+    static char words[DESK_ARG_MAX + 1];
+    const char *args[CIUKI_ARGV_MAX];
+    unsigned count = 0;
+    snprintf(words, sizeof(words), "%s", argument);
+    for (char *p = words; *p && count < CIUKI_ARGV_MAX;) {
+        while (*p == ' ') *p++ = 0;
+        if (!*p) break;
+        args[count++] = p;
+        while (*p && *p != ' ') p++;
+    }
+    return count ? desk_task_launch_args(d, program, (const char *const *)args, count) : desk_task_launch(d, program, NULL);
+}
+
+static void reply(struct desktop *d, int i, uint32_t serial, uint32_t op, int32_t result, const void *payload, size_t n)
+{
+    struct ciuki_message m;
+    if (n > DESK_AT_PAYLOAD_MAX) n = DESK_AT_PAYLOAD_MAX;
+    desk_message(&m, DESK_AREATEST_RESULT, (unsigned)(20 + n));
+    m.data[0] = DESK_SHELL_VERSION;
+    desk_put32(m.data + 4, serial); desk_put32(m.data + 8, op);
+    desk_put32(m.data + 12, (uint32_t)result); desk_put32(m.data + 16, (uint32_t)n);
+    if (n) memcpy(m.data + 20, payload, n);
+    desk_queue(d, i, &m);
+}
+static void put64(uint8_t *p, uint64_t v) { desk_put32(p, (uint32_t)v); desk_put32(p + 4, (uint32_t)(v >> 32)); }
+
+void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p)
+{
+    const struct desk_client *c = &d->clients[i];
+    uint8_t payload[DESK_AT_PAYLOAD_MAX];
+    if (!c->selftest) { reply(d, i, p->serial, p->request, -EPERM, NULL, 0); return; }
+    switch (p->request) {
+    case DESK_AT_STATS: {
+        const struct desk_frame_stats *s = &d->stats;
+        uint64_t v[7] = {s->frames, s->composite_ns, s->present_ns, s->accel_copies, s->lfb_bytes, s->damage_px, s->copy_bytes};
+        for (unsigned k = 0; k < 7; k++) put64(payload + k * 8, v[k]);
+        reply(d, i, p->serial, p->request, 0, payload, sizeof(v));
+        return;
+    }
+    case DESK_AT_MENU: {
+        char row[DESK_AT_PAYLOAD_MAX];
+        int r = desk_shell_areatest_menu(d, (int)p->values[0], p->values[1], row, sizeof(row));
+        reply(d, i, p->serial, p->request, r, row, r >= 0 ? strlen(row) : 0);
+        return;
+    }
+    case DESK_AT_FRAMES:
+        if (desk_selftest_kind()) { reply(d, i, p->serial, p->request, -EBUSY, NULL, 0); return; }
+        watch.frames_client = i; watch.frames_serial = p->serial; watch.frames_pid = c->pid;
+        desk_selftest_begin(d, DESK_SELFTEST_FRAMES, d->now_ns);
+        reply(d, i, p->serial, p->request, 0, NULL, 0);
+        return;
+    case DESK_AT_WINDOW: {
+        for (int k = 0; k < DESK_CLIENTS; k++) {
+            const struct desk_client *w = &d->clients[k];
+            if (!w->window || w->window_id != p->values[0]) continue;
+            uint32_t first = w->damage_ns && w->launched_ns && w->damage_ns >= w->launched_ns ?
+                (uint32_t)((w->damage_ns - w->launched_ns) / 1000000ull) : UINT32_MAX;
+            uint32_t idle = w->last_damage_ns && d->now_ns >= w->last_damage_ns ? (uint32_t)((d->now_ns - w->last_damage_ns) / 1000000ull) : UINT32_MAX;
+            uint32_t flags = (w->unresponsive ? DESK_AT_WINDOW_UNRESPONSIVE : 0) | (w->minimized ? DESK_AT_WINDOW_MINIMIZED : 0) |
+                             (w->closing ? DESK_AT_WINDOW_CLOSING : 0) | (d->focus == k ? DESK_AT_WINDOW_FOCUSED : 0);
+            uint32_t v[5] = {w->internal ? d->self_pid : w->pid, first, idle, w->damages, flags};
+            for (unsigned n = 0; n < 5; n++) desk_put32(payload + n * 4, v[n]);
+            reply(d, i, p->serial, p->request, 0, payload, sizeof(v));
+            return;
+        }
+        reply(d, i, p->serial, p->request, -ESRCH, NULL, 0);
+        return;
+    }
+    case DESK_AT_KEY: {
+        uint32_t v[7] = {0};
+        int r = desk_shell_areatest_key(d, p->values[0], v);
+        for (unsigned n = 0; n < 7; n++) desk_put32(payload + n * 4, v[n]);
+        reply(d, i, p->serial, p->request, r, payload, sizeof(v));
+        return;
+    }
+    case DESK_AT_STANDBY:
+        reply(d, i, p->serial, p->request, desk_shell_areatest_standby(d), NULL, 0);
+        return;
+    case DESK_AT_INPUT: {
+        if (p->values[0] != CIUKI_INPUT_KEY || !p->values[1] || p->values[1] > 767 || p->values[2] > 2) {
+            reply(d, i, p->serial, p->request, -EINVAL, NULL, 0); return;
+        }
+        struct ciuki_input_event e;
+        memset(&e, 0, sizeof(e));
+        e.type = CIUKI_INPUT_KEY; e.code = (int32_t)p->values[1]; e.value = (int32_t)p->values[2];
+        e.monotonic_ns = d->now_ns;
+        desk_input(d, &e);
+        reply(d, i, p->serial, p->request, 0, NULL, 0);
+        return;
+    }
+    default:
+        reply(d, i, p->serial, p->request, -EINVAL, NULL, 0);
+    }
+}
+
+int desk_areatest_frames_pending(void) { return watch.frames_client >= 0; }
+
+void desk_areatest_frames_answer(struct desktop *d, const char *line, size_t length)
+{
+    int i = watch.frames_client;
+    watch.frames_client = -1;
+    if (i < 0 || i >= DESK_CLIENTS) return;
+    const struct desk_client *c = &d->clients[i];
+    if (c->channel < 0 || !c->selftest || c->pid != watch.frames_pid) return;   /* the driver has gone */
+    if (length > 11 && !memcmp(line, "[selftest] ", 11)) { line += 11; length -= 11; }
+    reply(d, i, watch.frames_serial, DESK_AT_FRAMES, 0, line, length);
+}

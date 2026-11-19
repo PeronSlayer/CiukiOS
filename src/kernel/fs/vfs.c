@@ -3460,9 +3460,12 @@ static bool pagefile_end(const struct fat_volume *v, uint32_t n) {
     uint32_t mask=v->type==12 ? 0xfffu : v->type==16 ? 0xffffu : 0x0fffffffu;
     return (n&mask)>=mask-7;
 }
+/* origin: the volume's first sector in the units the caller addresses
+ * (v->start on its own device for the pager; fat_layout_base(v), the whole
+ * physical disk, for vfs_physical_map). */
 static int pagefile_walk(struct fat_volume *v, const struct fat_entry *entry, struct vfs_pagefile_cursor *c,
                          uint32_t index, uint32_t count, struct vfs_pagefile_run *runs, unsigned max,
-                         unsigned *used, uint32_t *mapped) {
+                         unsigned *used, uint32_t *mapped, uint64_t origin) {
     /* f0-49b: same rules as the f3-51c file cursors. A pair taken under an
      * older chain generation may name a cluster a trim released (and another
      * file then took): restart from the first cluster instead. */
@@ -3478,7 +3481,7 @@ static int pagefile_walk(struct fat_volume *v, const struct fat_entry *entry, st
     }
     while (*mapped<count && work++<PAGEFILE_MAP_WORK) {
         if (c->cluster<2 || c->cluster>=v->clusters+2) return -FS_EIO;
-        uint64_t lba=v->start+v->data_sector+(uint64_t)(c->cluster-2)*v->spc;
+        uint64_t lba=origin+v->data_sector+(uint64_t)(c->cluster-2)*v->spc;
         struct vfs_pagefile_run *r=*used ? &runs[*used-1] : 0;
         if (r && r->lba+r->sectors==lba && r->sectors<=UINT32_MAX-v->spc) r->sectors+=v->spc;
         else {
@@ -3507,9 +3510,58 @@ int vfs_pagefile_map(struct vfs_table *t, int h, struct vfs_pagefile_cursor *c, 
          * The caller clips returned physical runs to the logical byte limit. */
         uint32_t clusters=d->node->entry.size/cb+(d->node->entry.size%cb!=0);
         if (!d->node->entry.first || index>clusters || count>clusters-index) e=-FS_EINVAL;
-        else e=VFS_IO(t->vfs,pagefile_walk(v,&d->node->entry,c,index,count,runs,max,used,mapped));
+        else e=VFS_IO(t->vfs,pagefile_walk(v,&d->node->entry,c,index,count,runs,max,used,mapped,v->start));
     }
     if (e) *c=(struct vfs_pagefile_cursor){0}; /* I/O, corruption or a lost handle */
+    vfs_unlock(t->vfs); return e;
+}
+/* fx-gap61 DOS-9: whole-disk (BIOS INT 13h) sector runs of a regular file
+ * this table holds open for reading while denying writes, so its chain
+ * cannot change: the CiukiDOS mode image that the real-mode CIUKIDSK.SYS
+ * driver addresses after the native system has shut down. Bounded and
+ * resumable like vfs_pagefile_map; any subject-bound table may map its
+ * own handle (reading the sectors needs no more than the open granted). */
+int vfs_physical_map(struct vfs_table *t, int h, struct vfs_pagefile_cursor *c, uint32_t index,
+                     uint32_t count, struct vfs_pagefile_run *runs, unsigned max, unsigned *used,
+                     uint32_t *mapped, uint32_t *cluster_bytes) {
+    if (!c || !runs || !max || !used || !mapped || *used>max) return -FS_EINVAL;
+    *mapped=0;
+    int admission=handle_lock(t,h); if (admission) return admission;
+    struct vfs_description *d=get(t,h); int e=0;
+    if (!d) e=-FS_EBADF;
+    else if (d->node->ro || !d->node->volume) e=-FS_EROFS;
+    else if (!(d->access&VFS_READ) || (d->deny!=VFS_DENY_WRITE && d->deny!=VFS_DENY_ALL) || d->node->log_capacity) e=-FS_EACCES;
+    else if (d->node->generation!=t->vfs->generation[d->node->drive] || !vfs_identity_live(t->vfs,d->node->identity)) e=-FS_EIO;
+    if (!e) {
+        struct fat_volume *v=d->node->volume;
+        uint32_t cb=(uint32_t)v->spc*512;
+        if (cluster_bytes) *cluster_bytes=cb;
+        uint32_t clusters=d->node->entry.size/cb+(d->node->entry.size%cb!=0);
+        uint64_t origin=fat_layout_base(v);
+        if (origin==UINT64_MAX) e=-FS_EIO;
+        else if (!d->node->entry.first || index>clusters || count>clusters-index) e=-FS_EINVAL;
+        else e=VFS_IO(t->vfs,pagefile_walk(v,&d->node->entry,c,index,count,runs,max,used,mapped,origin));
+    }
+    if (e) *c=(struct vfs_pagefile_cursor){0};
+    vfs_unlock(t->vfs); return e;
+}
+/* fx-gap61 self-test: one whole-disk sector of the handle's own volume, read
+ * from its device below every cache: what a real-mode reader of that LBA
+ * gets. The same handle rule as vfs_physical_map. */
+int vfs_physical_read(struct vfs_table *t, int h, uint64_t lba, void *sector) {
+    if (!sector) return -FS_EINVAL;
+    int admission=handle_lock(t,h); if (admission) return admission;
+    struct vfs_description *d=get(t,h); int e=0;
+    if (!d) e=-FS_EBADF;
+    else if (d->node->ro || !d->node->volume) e=-FS_EROFS;
+    else if (!(d->access&VFS_READ) || (d->deny!=VFS_DENY_WRITE && d->deny!=VFS_DENY_ALL)) e=-FS_EACCES;
+    if (!e) {
+        struct fat_volume *v=d->node->volume;
+        uint64_t origin=fat_layout_base(v);
+        if (origin==UINT64_MAX) e=-FS_EIO;
+        else if (lba<origin || lba-origin>=v->sectors) e=-FS_EINVAL;
+        else e=VFS_IO(t->vfs,blkdev_read(v->dev,lba-origin+v->start,1,sector));
+    }
     vfs_unlock(t->vfs); return e;
 }
 int vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *out) {

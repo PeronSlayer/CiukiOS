@@ -16,7 +16,7 @@ enum paint_command {
     M_HELP, M_ABOUT, M_PAGESETUP, M_PRINT,
     /* G27: Image > Stretch/Skew, Edit Colours, Set As Wallpaper. */
     M_STRETCH, M_COLOURS, M_WALL_TILE, M_WALL_CENTER,
-    /* fx-gap61 G3 (AX-3): Windows 98 Edit > Copy To and Paste From. */
+    /* fx-area-accessories: Edit > Copy To / Paste From (the selection to and from a picture file). */
     M_COPYTO, M_PASTEFROM
 };
 enum { P_CANVAS = 100, P_HSCROLL, P_VSCROLL, P_STATUS, P_TOOL = 200, P_SWATCH = 300, P_OPTIONS = 400 };

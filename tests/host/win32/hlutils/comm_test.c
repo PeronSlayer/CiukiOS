@@ -33,7 +33,118 @@ int k32_file(struct ciuki_w32_file_args *a) {
   }
   a->high=outputs;return 1;
 }
+/* fx-gap61 G1: the SERIALUI provider and the kernel32 helpers the device
+ * control string paths use; ASCII conversion is enough for these strings. */
+#include <stdlib.h>
+#include <string.h>
+static int serialui_present;
+static unsigned provider_calls, libraries_open;
+static DWORD W32API fake_dialog(const WCHAR *device, HANDLE window, void *config) {
+  (void)window; (void)config; provider_calls++;
+  return device && device[0] == 'C' ? 0 : 1168;
+}
+static DWORD W32API fake_get_default(const WCHAR *device, void *config, DWORD *size) {
+  provider_calls++;
+  if (!device || !size) return 87;
+  if (*size < 52) { *size = 52; return 122; }
+  w32_put32(config, 52); *size = 52; return 0;
+}
+static BOOL W32API fake_set_default(const WCHAR *device, void *config, DWORD size) {
+  provider_calls++; return device && config && size >= 52;
+}
+HANDLE W32API LoadLibraryA(const char *name) {
+  if (!serialui_present || strcmp(name, "serialui.dll")) { error = 126; return 0; }
+  libraries_open++; return (HANDLE)0x5000;
+}
+BOOL W32API FreeLibrary(HANDLE h) { assert(h == (HANDLE)0x5000 && libraries_open); libraries_open--; return 1; }
+void *W32API GetProcAddress(HANDLE h, const char *name) {
+  assert(h == (HANDLE)0x5000);
+  if (!strcmp(name, "drvCommConfigDialogW")) return (void *)fake_dialog;
+  if (!strcmp(name, "drvGetDefaultCommConfigW")) return (void *)fake_get_default;
+  if (!strcmp(name, "drvSetDefaultCommConfigW")) return (void *)fake_set_default;
+  return 0;
+}
+int W32API MultiByteToWideChar(DWORD cp, DWORD flags, const char *s, int n, WCHAR *out, int cap) {
+  (void)cp; (void)flags;
+  int len = n < 0 ? (int)strlen(s) + 1 : n;
+  if (!cap) return len;
+  for (int i = 0; i < len && i < cap; i++) out[i] = (uint8_t)s[i];
+  return len <= cap ? len : 0;
+}
+static long live_blocks;
+void *k32_alloc(DWORD n) { live_blocks++; return calloc(1, n ? n : 1); }
+void k32_free(void *p, DWORD n) { (void)n; if (p) live_blocks--; free(p); }
+DWORD k32_wlen(const WCHAR *s) { DWORD n = 0; while (s[n]) n++; return n; }
+static WCHAR *wide(const char *s) {
+  static WCHAR buffer[128]; unsigned i = 0;
+  for (; s[i] && i < 127; i++) buffer[i] = (uint8_t)s[i];
+  buffer[i] = 0; return buffer;
+}
+static void build_tests(void) {
+  uint8_t d[28];
+  memset(d, 0xa5, sizeof(d));
+  /* MODE form: baud abbreviations, parity, size, stop; Windows 9x leaves the
+   * flow-control members alone (Wine COMM_BuildOldCommDCB). */
+  assert(BuildCommDCBA("COM1:96,e,7,2", d) && w32_u32(d) == 28 && w32_u32(d + 4) == 9600 &&
+         d[18] == 7 && d[19] == 2 && d[20] == 2 && w32_u32(d + 8) == 0xa5a5a5a5u);
+  assert(BuildCommDCBA("19,n,8,1,x", d) && w32_u32(d + 4) == 19200 && d[19] == 0 && d[20] == 0 &&
+         w32_u32(d + 8) == 0xa5a5a5a5u);
+  assert(BuildCommDCBA("COM12 : 11 , m , 5 , 1.5", d) && w32_u32(d + 4) == 110 && d[19] == 3 &&
+         d[18] == 5 && d[20] == 1);
+  /* Keyword form; 110 baud without stop= gets two stop bits. */
+  memset(d, 0, sizeof(d));
+  assert(BuildCommDCBW(wide("baud=110 parity=o data=6"), d) && w32_u32(d + 4) == 110 &&
+         d[19] == 1 && d[18] == 6 && d[20] == 2);
+  assert(BuildCommDCBW(wide("COM2: baud=19200 parity=S data=8 stop=1 xon=on odsr=off octs=on "
+                            "dtr=on rts=off idsr=on"), d));
+  assert(w32_u32(d + 4) == 19200 && d[19] == 4 && d[20] == 0 &&
+         w32_u32(d + 8) == (DCB_OUTX | DCB_INX | DCB_OUTX_CTS | DCB_OUTX_DSR | 0x10u));
+  uint32_t t[5] = {1, 2, 3, 4, 5};
+  assert(BuildCommDCBAndTimeoutsA("baud=1200 to=on", d, t) && w32_u32(d + 4) == 1200 &&
+         d[20] == 0 && !t[0] && !t[1] && !t[2] && !t[3] && t[4] == 60000);
+  assert(BuildCommDCBAndTimeoutsA("to=off", d, t) && t[4] == 0);
+  /* Malformed strings fail with ERROR_INVALID_PARAMETER and change nothing
+   * but DCBlength. */
+  static const char *const bad[] = {"COM0:9600,n,8,1", " 9600,n,8,1", "9600,n,9,1",
+                                    "9600,q,8,1", "9600,n,8,3", "9600,n,8,1,z", "9600,n,8,1 junk",
+                                    "baud=9600,parity=n", "speed=9600", "baud=9600parity=n",
+                                    "xon=maybe", "COM1"};
+  for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
+    memset(d, 0x3c, sizeof(d)); t[4] = 77; error = 0;
+    assert(!BuildCommDCBAndTimeoutsA(bad[i], d, t) && error == 87);
+    assert(w32_u32(d) == 28 && d[4] == 0x3c && d[18] == 0x3c && d[27] == 0x3c && t[4] == 77);
+  }
+  error = 0; assert(!BuildCommDCBA(NULL, d) && error == 87);
+  assert(!live_blocks);
+  puts("PASS BuildCommDCB/BuildCommDCBAndTimeouts A/W: MODE and keyword strings, Windows 9x members, refusals");
+}
+static void config_tests(HANDLE h) {
+  uint8_t c[52]; DWORD size = 10;
+  assert(!GetCommConfig(h, c, &size) && size == 52);
+  memset(c, 0, sizeof(c)); size = 52;
+  assert(GetCommConfig(h, c, &size) && size == 52 && w32_u32(c) == 52 && c[4] == 1 &&
+         w32_u32(c + 8) == 28 && w32_u32(c + 12) == line.baud && w32_u32(c + 36) == 1);
+  w32_put32(c + 12, 38400);
+  assert(SetCommConfig(h, c, 52) && line.baud == 38400);
+  /* Without the port's configuration provider (SERIALUI.DLL) the default
+   * configuration calls fail as Wine's: ERROR_INVALID_PARAMETER. */
+  size = 52; error = 0;
+  assert(!GetDefaultCommConfigA("COM1", c, &size) && error == 87);
+  assert(!CommConfigDialogA("COM1", 0, c) && error == 87);
+  assert(!SetDefaultCommConfigA("COM1", c, 52));
+  serialui_present = 1;
+  size = 8;
+  assert(!GetDefaultCommConfigA("COM1", c, &size) && error == 122 && size == 52);
+  assert(GetDefaultCommConfigW(wide("COM1"), c, &size) && w32_u32(c) == 52);
+  assert(CommConfigDialogW(wide("COM1"), 0, c));
+  assert(!CommConfigDialogA("LPT1", 0, c) && error == 1168);
+  assert(SetDefaultCommConfigA("COM1", c, 52) && !SetDefaultCommConfigW(wide("COM1"), c, 4));
+  assert(provider_calls == 6 && !libraries_open && !live_blocks);
+  serialui_present = 0;
+  puts("PASS GetCommConfig/SetCommConfig and the SERIALUI provider entry points (Get/SetDefaultCommConfig, CommConfigDialog)");
+}
 int main(void) {
+  build_tests();
   HANDLE h=(void *)0x1234;uint8_t dcb[28]={0};w32_put32(dcb,28);
   assert(GetCommState(h,dcb) && w32_u32(dcb+4)==9600 && dcb[18]==8 && dcb[21]==17);
   w32_put32(dcb+4,19200);dcb[19]=2;w32_put32(dcb+8,0x1013);
@@ -49,6 +160,7 @@ int main(void) {
   assert(SetupComm(h,4096,4096));uint32_t errors,stat[3];
   assert(ClearCommError(h,&errors,stat) && errors==14 && stat[1]==7 && stat[2]==9);
   uint32_t modem;assert(GetCommModemStatus(h,&modem) && modem==0xb0);
+  config_tests(h);
   fail=1;assert(!GetCommState(h,dcb) && error==170);
   puts("PASS UART state, framing, modem, timeouts, masks, queues, invalid and busy paths");
 }

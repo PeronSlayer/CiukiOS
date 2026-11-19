@@ -1,0 +1,221 @@
+/* fx-area-selftest: `ciuki-areatest`, the lead's entry to the area self-test
+ * (docs/directives/fx-area-selftest.md, docs/design/area-selftest.md).
+ *
+ *   ciuki-areatest start [only=<id prefixes>] [standby]
+ *       writes /System/Settings/areatest.req; the desktop (trial machines
+ *       only) starts /Programs/areatest, which drives every check
+ *   ciuki-areatest wait [seconds]     follows AREATEST.LOG until its SUMMARY
+ *   ciuki-areatest report             evaluates the run: the driver's results,
+ *       each check's log predicates over its BOOT.LOG slice, the T-boot
+ *       SELFTEST.LOG for the kernel checks; writes and prints
+ *       /Documents/SelfTest/AREAREPORT.TXT (one ROW line per inventory row)
+ *   ciuki-areatest run [only=...] [standby]   start, wait, report
+ *   ciuki-areatest status             the driver's last line
+ * The logs are read through the administrator log service (call 99
+ * CIUKI_RECOVERY_LOG, as ciuki-logs); the report files are under /Documents
+ * so `scp` fetches them.
+ * SPDX-License-Identifier: MIT */
+#include "shell.h"
+#include "l10n.h"
+#include "../../areatest/model.h"
+#include <ciuki/abi.h>
+#include <ciuki/recovery.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+static struct at_manifest manifest;
+
+static int read_file(const char *path, char **out, size_t *length)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    struct stat st;
+    if (fstat(fd, &st) || st.st_size < 0 || st.st_size > 2 * 1024 * 1024) { close(fd); return -EFBIG; }
+    char *b = malloc((size_t)st.st_size + 1);
+    if (!b) { close(fd); return -ENOMEM; }
+    size_t done = 0;
+    while (done < (size_t)st.st_size) { ssize_t n = read(fd, b + done, (size_t)st.st_size - done); if (n <= 0) break; done += (size_t)n; }
+    close(fd);
+    b[done] = 0; *out = b; *length = done;
+    return 0;
+}
+static int write_file(const char *path, const char *text, size_t n)
+{
+    char temp[160];
+    snprintf(temp, sizeof(temp), "%s.tmp", path);
+    int fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    if (fd < 0) return -errno;
+    size_t done = 0; int e = 0;
+    while (done < n) { ssize_t w = write(fd, text + done, n - done); if (w <= 0) { e = -EIO; break; } done += (size_t)w; }
+    if (!e && fsync(fd)) e = -errno;
+    close(fd);
+    if (!e && rename(temp, path)) { e = -errno; if (!unlink(path) && !rename(temp, path)) e = 0; }
+    if (e) unlink(temp);
+    return e;
+}
+/* A whole system log (C:\SYSTEM\LOGS\<name>) through the log service. */
+static int read_system_log(const char *name, char **out, size_t *length)
+{
+    uint32_t offset = 0, total = 0;
+    size_t cap = 0, n = 0; char *b = NULL;
+    static char chunk[4096];
+    for (;;) {
+        size_t got = 0;
+        if (ciuki_system_log_read(CIUKI_SYSTEM_LOG_MACHINE, name, offset, chunk, sizeof(chunk), &got, &total) < 0) { int e = -errno; free(b); return e; }
+        if (n + got + 1 > cap) {
+            size_t want = (n + got + 1) * 2;
+            char *grown = realloc(b, want);
+            if (!grown) { free(b); return -ENOMEM; }
+            b = grown; cap = want;
+        }
+        memcpy(b + n, chunk, got); n += got; offset += (uint32_t)got;
+        if (!got || offset >= total) break;
+    }
+    if (!b) { b = malloc(1); if (!b) return -ENOMEM; }
+    b[n] = 0; *out = b; *length = n;
+    return 0;
+}
+static int load_manifest(struct shell *s)
+{
+    char *text = NULL; size_t n = 0; char error[96];
+    int e = read_file(AT_MANIFEST_PATH, &text, &n);
+    if (e) { shell_printf(s, _("ciuki-areatest: %s: %s\n"), AT_MANIFEST_PATH, strerror(-e)); return 1; }
+    e = at_manifest_parse(&manifest, text, n, error, sizeof(error));
+    free(text);
+    if (e) { shell_printf(s, _("ciuki-areatest: manifest: %s\n"), error); return 1; }
+    return 0;
+}
+
+static int start(struct shell *s, int argc, char *argv[], char id_out[16])
+{
+    struct at_request r;
+    memset(&r, 0, sizeof(r));
+    for (int i = 0; i < argc; i++) {
+        if (!strncmp(argv[i], "only=", 5)) snprintf(r.only, sizeof(r.only), "%s", argv[i] + 5);
+        else if (!strcmp(argv[i], "standby")) r.standby = 1;
+        else { shell_printf(s, _("ciuki-areatest: unknown option %s\n"), argv[i]); return 2; }
+    }
+    uint32_t random = 0;
+    if (getentropy(&random, sizeof(random))) random = (uint32_t)time(NULL) * 2654435761u;
+    snprintf(r.id, sizeof(r.id), "%08x", (unsigned)random);
+    r.time = (uint64_t)time(NULL);
+    char text[AT_LINE_MAX];
+    size_t n = at_request_format(text, sizeof(text), &r);
+    struct at_request check;
+    if (!n || at_request_parse(&check, text, n)) { shell_write(s, _("ciuki-areatest: invalid only= list (letters, digits, . _ - and commas)\n")); return 2; }
+    int e = write_file(AT_REQUEST_PATH, text, n);
+    if (e) { shell_printf(s, _("ciuki-areatest: %s: %s\n"), AT_REQUEST_PATH, strerror(-e)); return 1; }
+    shell_audit(s, "areatest request id=%s only=%s standby=%d", r.id, r.only[0] ? r.only : "-", r.standby);  /* l10n-ignore */
+    shell_printf(s, _("Self-test requested (id %s). The desktop starts it within a few seconds if trial.cfg has ssh=1.\n"), r.id);
+    if (id_out) snprintf(id_out, 16, "%s", r.id);
+    return 0;
+}
+
+/* The report's request id and its last line. */
+static int report_state(char *request, size_t request_size, char *last, size_t last_size, int *complete)
+{
+    char *text = NULL; size_t n = 0;
+    if (read_file(AT_REPORT_PATH, &text, &n)) return -1;
+    *complete = strstr(text, "\nSUMMARY ") != NULL;
+    request[0] = 0; last[0] = 0;
+    const char *r = strstr(text, " request=");
+    if (r) { size_t k = strcspn(r + 9, " \n"); if (k >= request_size) k = request_size - 1; memcpy(request, r + 9, k); request[k] = 0; }
+    size_t end = n; while (end && (text[end - 1] == '\n')) end--;
+    size_t begin = end; while (begin && text[begin - 1] != '\n') begin--;
+    size_t k = end - begin; if (k >= last_size) k = last_size - 1;
+    memcpy(last, text + begin, k); last[k] = 0;
+    free(text);
+    return 0;
+}
+static int wait_run(struct shell *s, const char *id, unsigned seconds)
+{
+    char request[16], last[AT_LINE_MAX], shown[AT_LINE_MAX] = "";
+    for (unsigned t = 0; t < seconds; t++) {
+        int complete = 0;
+        if (!report_state(request, sizeof(request), last, sizeof(last), &complete) && (!id || !strcmp(request, id))) {
+            if (strcmp(last, shown)) { shell_printf(s, "%s\n", last); snprintf(shown, sizeof(shown), "%s", last); }
+            if (complete) return 0;
+        }
+        sleep(1);
+    }
+    shell_printf(s, _("ciuki-areatest: no complete report after %u s\n"), seconds);
+    return 1;
+}
+
+static int report(struct shell *s)
+{
+    if (load_manifest(s)) return 1;
+    char *text = NULL; size_t n = 0; char run[16] = ""; int complete = 0;
+    int e = read_file(AT_REPORT_PATH, &text, &n);
+    if (e) { shell_printf(s, _("ciuki-areatest: %s: %s\n"), AT_REPORT_PATH, strerror(-e)); return 1; }
+    int loaded = at_report_load(&manifest, text, n, run, sizeof(run), &complete);
+    char header[AT_LINE_MAX]; size_t h = strcspn(text, "\n"); if (h >= sizeof(header)) h = sizeof(header) - 1;
+    memcpy(header, text, h); header[h] = 0;
+    free(text);
+    if (loaded < 0) { shell_write(s, _("ciuki-areatest: the report has no valid header\n")); return 1; }
+    /* the kernel-log slices of this run */
+    char *log = NULL; size_t log_n = 0;
+    int slices = 0;
+    if (!read_system_log("BOOT.LOG", &log, &log_n)) {
+        static struct at_slice slice;
+        at_slice_begin(&slice, run);
+        for (size_t at = 0; at < log_n;) {
+            size_t first = at; while (at < log_n && log[at] != '\n') at++;
+            at_slice_line(&slice, &manifest, log + first, at - first);
+            if (at < log_n) at++;
+        }
+        at_slice_apply(&slice, &manifest);
+        slices = (int)slice.seen_end;
+        free(log);
+    } else shell_printf(s, _("ciuki-areatest: BOOT.LOG unreadable (%s); log predicates not evaluated\n"), strerror(errno));
+    /* the T-boot self-test, when one ran on this disk */
+    int kernel = 0;
+    if (!read_system_log("SELFTEST.LOG", &log, &log_n)) { kernel = at_kernel_apply(&manifest, log, log_n); free(log); }
+    at_rows_aggregate(&manifest);
+    static char out[AT_CHECKS_MAX * AT_LINE_MAX + AT_ROWS_MAX * 160 + 1024];
+    size_t w = (size_t)snprintf(out, sizeof(out), "%s\n", header);
+    w += (size_t)snprintf(out + w, sizeof(out) - w, "EVALUATED driver_complete=%d log_slices=%d kernel_checks=%d\n", complete, slices, kernel);  /* l10n-ignore: report grammar */
+    for (unsigned i = 0; i < manifest.check_count; i++) w += at_report_check(out + w, sizeof(out) - w, &manifest.checks[i]);
+    for (unsigned i = 0; i < manifest.row_count; i++) w += at_report_row(out + w, sizeof(out) - w, &manifest, i);
+    w += at_report_summary(out + w, sizeof(out) - w, &manifest, 0);
+    e = write_file(AT_FINAL_PATH, out, w);
+    if (e) shell_printf(s, _("ciuki-areatest: %s: %s\n"), AT_FINAL_PATH, strerror(-e));
+    struct at_counts k; at_counts(&manifest, &k);
+    for (unsigned i = 0; i < manifest.check_count; i++)
+        if (manifest.checks[i].status == AT_FAIL)
+            shell_printf(s, "FAIL %s reason=%s\n", manifest.checks[i].id, manifest.checks[i].reason);  /* l10n-ignore: report grammar */
+    shell_printf(s, "checks pass=%u fail=%u skip=%u kernel=%u pending=%u | rows pass=%u fail=%u skip=%u kernel=%u unchecked=%u\n",  /* l10n-ignore */
+                 k.checks[AT_PASS], k.checks[AT_FAIL], k.checks[AT_SKIP], k.checks[AT_KERNEL], k.checks[AT_PENDING] + k.checks[AT_UNCHECKED],
+                 k.rows[AT_PASS], k.rows[AT_FAIL], k.rows[AT_SKIP], k.rows[AT_KERNEL], k.rows[AT_UNCHECKED] + k.rows[AT_PENDING]);
+    shell_printf(s, _("Report: %s (scp it from %s)\n"), AT_FINAL_PATH, AT_REPORT_DIR);
+    return complete && !k.checks[AT_FAIL] && !k.rows[AT_FAIL] ? 0 : 1;
+}
+
+int shell_areatest(struct shell *s, int argc, char *argv[])
+{
+    const char *sub = argc > 1 ? argv[1] : "";
+    if (!strcmp(sub, "start")) return start(s, argc - 2, argv + 2, NULL);
+    if (!strcmp(sub, "wait")) return wait_run(s, NULL, argc > 2 ? (unsigned)strtoul(argv[2], NULL, 10) : 1800u);
+    if (!strcmp(sub, "report")) return report(s);
+    if (!strcmp(sub, "status")) {
+        char request[16], last[AT_LINE_MAX]; int complete = 0;
+        if (report_state(request, sizeof(request), last, sizeof(last), &complete)) { shell_write(s, _("ciuki-areatest: no report yet\n")); return 1; }
+        shell_printf(s, "request=%s complete=%d\n%s\n", request, complete, last);  /* l10n-ignore */
+        return 0;
+    }
+    if (!strcmp(sub, "run")) {
+        char id[16];
+        int e = start(s, argc - 2, argv + 2, id);
+        if (e) return e;
+        if (wait_run(s, id, 1800)) return 1;
+        return report(s);
+    }
+    shell_write(s, _("usage: ciuki-areatest start [only=<prefixes>] [standby] | wait [seconds] | report | run [...] | status\n"));
+    return 2;
+}

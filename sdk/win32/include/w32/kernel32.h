@@ -240,6 +240,16 @@ BOOL W32API WriteConsoleOutputCharacterW(HANDLE,const WCHAR *,DWORD,COORD,DWORD 
 BOOL W32API WriteConsoleOutputAttribute(HANDLE,const uint16_t *,DWORD,COORD,DWORD *);
 BOOL W32API WriteConsoleOutputA(HANDLE,const CHAR_INFO *,COORD,COORD,SMALL_RECT *);
 BOOL W32API WriteConsoleOutputW(HANDLE,const CHAR_INFO *,COORD,COORD,SMALL_RECT *);
+/* fx-gap61 G1: console output readers, scrolling and screen buffers. */
+BOOL W32API ReadConsoleOutputCharacterA(HANDLE,char *,DWORD,COORD,DWORD *);
+BOOL W32API ReadConsoleOutputCharacterW(HANDLE,WCHAR *,DWORD,COORD,DWORD *);
+BOOL W32API ReadConsoleOutputAttribute(HANDLE,uint16_t *,DWORD,COORD,DWORD *);
+BOOL W32API ReadConsoleOutputA(HANDLE,CHAR_INFO *,COORD,COORD,SMALL_RECT *);
+BOOL W32API ReadConsoleOutputW(HANDLE,CHAR_INFO *,COORD,COORD,SMALL_RECT *);
+BOOL W32API ScrollConsoleScreenBufferA(HANDLE,const SMALL_RECT *,const SMALL_RECT *,COORD,const CHAR_INFO *);
+BOOL W32API ScrollConsoleScreenBufferW(HANDLE,const SMALL_RECT *,const SMALL_RECT *,COORD,const CHAR_INFO *);
+HANDLE W32API CreateConsoleScreenBuffer(DWORD,DWORD,const SECURITY_ATTRIBUTES *,DWORD,void *);
+BOOL W32API SetConsoleActiveScreenBuffer(HANDLE);
 BOOL W32API SetConsoleTitleA(const char *);
 BOOL W32API SetConsoleTitleW(const WCHAR *);
 DWORD W32API GetConsoleTitleA(char *,DWORD);

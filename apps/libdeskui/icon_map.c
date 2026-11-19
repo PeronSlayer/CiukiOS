@@ -43,6 +43,7 @@ const struct du_icon_map du_icon_map[] = {
     {"program:lua", "weather-clear-night"},                  /* Lua interpreter (runs scripts; the Developer folder is applications-development) */
     {"program:libc_smoke", "package-x-generic"},     /* C library self-test */
     {"program:sectest", "emblem-readonly"},          /* sec-user-06: runtime security probe (Developer) */
+    {"program:areatest", "applications-system"},     /* fx-area-selftest: trial self-test driver (hidden; started by the desktop) */
     {"program:desktop", "user-desktop"},
     {"program:setup", "system-installer"},
     {"program:netsurf", "internet-web-browser"},       /* NetSurf, the browser application (apps/desktop/catalog.h) */
