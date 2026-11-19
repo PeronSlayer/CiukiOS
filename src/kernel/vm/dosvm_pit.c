@@ -205,8 +205,24 @@ static bool pit_foreground_ready(const struct dosvm *v, uint32_t half)
     if (!budget) budget = 1;
     return v->pit.foreground_cycles - v->pit.irq0_guest >= budget;
 }
+/* fx-dosvideo r2 (vm_perf_irqlat): the TSC of the oldest of this advance's
+ * channel 0 edges. The oscillator follows wall time (dosvm_pit_sync), so
+ * an edge `phase` CLKs back on the counter is that long ago. */
+static uint64_t pit_edge_at(const struct dosvm *v, uint64_t edges)
+{
+    if (!g_tsc_per_ms || !edges) return 0;
+    const struct dosvm_pit_channel *c = &v->pit.channel[0];
+    uint64_t age = (edges - 1) * (uint64_t)c->reload + c->phase, limit = 10ull * DOSVM_PIT_HZ;
+    if (age > limit) age = limit;
+    uint64_t now = dosvm_perf_stamp(), cycles = age * g_tsc_per_ms * 1000u / DOSVM_PIT_HZ;
+    return now > cycles ? now - cycles : now;
+}
 static void pit_irq0(struct dosvm *v, uint64_t edges)
 {
+    /* irq0_owed_at: the oldest edge not yet raised (zero with nothing owed;
+     * a reprogrammed counter clears pit.owed directly). */
+    if (!v->pit.owed) v->cad.irq0_owed_at = 0;
+    if (edges && !v->cad.irq0_owed_at) v->cad.irq0_owed_at = pit_edge_at(v, edges);
     uint32_t flags = irq_save();
     bool masked = v->monitor.pic[0].imr & 1u;
     bool requested = v->monitor.pic[0].irr & 1u;
@@ -239,17 +255,21 @@ static void pit_irq0(struct dosvm *v, uint64_t edges)
     if (!v->fullscreen_parked && !masked && !held && !requested && paced && pit_foreground_ready(v, half)) {
         /* PIT requests never enter generic irq.owed, including masked
          * edges and early EOI. This is their only route into PIC IRR. */
+        dosvm_cad_irq_request(v, 0, v->cad.irq0_owed_at);
         v86_irq_raise(&v->monitor, 0);
         dosvm_idle_wake(v);
         dosvm_pit_complete(v); /* consume the allowance even across timeout */
         v->pit.halt_edges = v->pit.edges;
         if (!edges) v->pit.reinjected++;
         owed--;
+        /* What stays owed is no older than this advance's latest edge. */
+        if (owed && edges) v->cad.irq0_owed_at = pit_edge_at(v, 1);
     }
     uint32_t limit = DOSVM_PIT_OWED_MAX - !!(v->monitor.pic[0].irr & 1u);
     if (owed > limit) { v->pit_coalesced += owed - limit; owed = limit; }
     if (owed > v->pit.owed_max) v->pit.owed_max = owed;
     v->pit.owed = owed;
+    if (!owed) v->cad.irq0_owed_at = 0;
 }
 static void pit_advance_clock(struct dosvm *v, uint64_t us, uint64_t exec_us)
 {
