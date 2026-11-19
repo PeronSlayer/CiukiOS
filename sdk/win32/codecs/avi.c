@@ -31,13 +31,6 @@ IMPORT int32_t ICDecompress(uintptr_t, uint32_t, struct cc_bitmap *,
 struct frame {
   uint32_t offset, size, id, sample;
 };
-/* Explicit bounds (XF-4): streams kept in the table (further 'strl' lists
- * are skipped, their numbered chunks ignored), chunks per stream, 'movi'
- * lists over all RIFF segments and RIFF AVIX segments. */
-#define AVI_STREAMS 32u
-#define AVI_FRAMES 262144u
-#define AVI_MOVIS 4096u
-#define AVI_SEGMENTS 4096u
 struct stream {
   uint8_t header[56], format[2048];
   uint32_t format_len, count, capacity, samples, header_seen;
@@ -45,8 +38,8 @@ struct stream {
 };
 struct file {
   void *handle;
-  uint32_t refs, length, streams, strls, movis, movi, movi_end, index, index_bytes;
-  struct stream stream[AVI_STREAMS];
+  uint32_t refs, length, streams, movi, movi_end, index, index_bytes;
+  struct stream stream[4];
   struct am_movie *movie;
   struct am_info movie_info;
 };
@@ -84,7 +77,7 @@ static int append(struct stream *s, uint32_t p, uint32_t n, uint32_t id) {
   uint32_t unit = le32(s->header + 44), samples = unit ? n / unit : 1;
   if ((unit && n % unit) || samples > 0x7fffffffu - s->samples)
     return 0;
-  if (s->count == AVI_FRAMES)
+  if (s->count == 65536)
     return 0;
   if (s->count == s->capacity) {
     uint32_t cap = s->capacity ? s->capacity * 2 : 64;
@@ -101,10 +94,6 @@ static int append(struct stream *s, uint32_t p, uint32_t n, uint32_t id) {
   s->samples += samples;
   return 1;
 }
-static int is_digit(uint8_t c) { return c >= '0' && c <= '9'; }
-/* Walks the chunks of a list. Only hdrl, strl, movi and 'rec ' lists are
- * descended into; every other list and chunk (JUNK, INFO, odml, indx, ix##,
- * 00pc, text streams, duplicates) is skipped by its declared size. */
 static int scan(struct file *f, uint32_t p, uint32_t end, int index, int movi,
                 uint32_t depth, uint32_t *budget) {
   if (depth > 8)
@@ -120,66 +109,51 @@ static int scan(struct file *f, uint32_t p, uint32_t end, int index, int movi,
     if (n > end - p - 8)
       return 0;
     next = p + 8 + n;
-    if ((n & 1) && next < end) /* a final odd chunk may lack its pad byte */
-      next++;
+    if ((n & 1) && next == end)
+      return 0;
+    next += n & 1;
     if (id == CC_FOUR('L', 'I', 'S', 'T')) {
       uint32_t type;
-      int child = index, descend = 0;
+      int child = index;
       if (n < 4 || !readat(f, p + 8, header, 4))
         return 0;
       type = le32(header);
       if (type == CC_FOUR('m', 'o', 'v', 'i')) {
-        if (!movi && index < 0 && !depth) {
-          if (f->movis == AVI_MOVIS)
-            return 0;
-          if (!f->movis++) {
-            f->movi = p + 8; /* idx1 offsets normally start at the movi FOURCC */
-            f->movi_end = p + 8 + n;
-          }
-          descend = 1;
-        }
-      } else if (type == CC_FOUR('h', 'd', 'r', 'l'))
-        descend = !movi && index < 0;
-      else if (type == CC_FOUR('s', 't', 'r', 'l')) {
-        if (!movi && index < 0) {
-          child = f->strls < AVI_STREAMS ? (int)f->strls : -1;
-          if (child >= 0) {
-            f->streams = f->strls + 1;
-            descend = 1;
-          }
-          f->strls++;
-        }
-      } else if (type == CC_FOUR('r', 'e', 'c', ' '))
-        descend = movi;
-      if (descend &&
-          !scan(f, p + 12, p + 8 + n, child,
+        if (f->movi || depth || index >= 0)
+          return 0;
+        f->movi = p + 8; /* idx1 offsets normally start at the movi FOURCC */
+        f->movi_end = p + 8 + n;
+      }
+      if (type == CC_FOUR('s', 't', 'r', 'l')) {
+        if (movi || f->streams == 4)
+          return 0;
+        child = (int)f->streams++;
+      }
+      if (!scan(f, p + 12, p + 8 + n, child,
                 movi || type == CC_FOUR('m', 'o', 'v', 'i'), depth + 1, budget))
         return 0;
-    } else if (index >= 0 && !movi && id == CC_FOUR('s', 't', 'r', 'h')) {
-      struct stream *st = &f->stream[index];
-      if (!st->header_seen && n >= 48) { /* first header wins; 48-byte old form */
-        cc_zero(st->header, sizeof(st->header));
-        if (!readat(f, p + 8, st->header, n < 56 ? n : 56))
-          return 0;
-        st->header_seen = 1;
-      }
-    } else if (index >= 0 && !movi && id == CC_FOUR('s', 't', 'r', 'f')) {
-      struct stream *st = &f->stream[index];
-      if (!st->format_len && n && n <= 2048) {
-        if (!readat(f, p + 8, st->format, n))
-          return 0;
-        st->format_len = n;
-      }
+    } else if (index >= 0 && id == CC_FOUR('s', 't', 'r', 'h')) {
+      if (movi || f->stream[index].header_seen || n < 56 ||
+          !readat(f, p + 8, f->stream[index].header, 56))
+        return 0;
+      f->stream[index].header_seen = 1;
+    } else if (index >= 0 && id == CC_FOUR('s', 't', 'r', 'f')) {
+      if (movi || f->stream[index].format_len || !n || n > 2048 ||
+          !readat(f, p + 8, f->stream[index].format, n))
+        return 0;
+      f->stream[index].format_len = n;
     } else if (!depth && id == CC_FOUR('i', 'd', 'x', '1')) {
       if (f->index || !f->movi || n % 16 || n / 16 > 1000000)
         return 0;
       f->index = p + 8;
       f->index_bytes = n;
-    } else if (movi && is_digit(header[0]) && is_digit(header[1])) {
+    } else if (movi && header[0] >= '0' && header[0] <= '9' &&
+               header[1] >= '0' && header[1] <= '9') {
       uint32_t si = (header[0] - '0') * 10 + header[1] - '0';
-      if (si < f->streams &&
-          ((header[2] == 'd' && (header[3] == 'c' || header[3] == 'b')) ||
-           (header[2] == 'w' && header[3] == 'b')))
+      if (si >= f->streams)
+        return 0;
+      if ((header[2] == 'd' && (header[3] == 'c' || header[3] == 'b')) ||
+          (header[2] == 'w' && header[3] == 'b'))
         if (!append(&f->stream[si], p + 8, n, id))
           return 0;
     }
@@ -210,16 +184,8 @@ static int index_entry(struct file *f, const uint8_t *entry, uint32_t base,
   if (entry[0] < '0' || entry[0] > '9' || entry[1] < '0' || entry[1] > '9')
     return 0;
   uint32_t si = (entry[0] - '0') * 10 + entry[1] - '0';
-  if (si >= f->strls)
+  if (si >= f->streams)
     return 0;
-  /* Entries that are not samples of a kept stream (palette changes, ix##
-   * and skipped streams' data) only have to name a real chunk. */
-  if (si >= f->streams || !((entry[2] == 'd' && (entry[3] == 'c' || entry[3] == 'b')) ||
-                            (entry[2] == 'w' && entry[3] == 'b'))) {
-    uint8_t header[8];
-    return readat(f, offset, header, 8) && le32(header) == id &&
-           le32(header + 4) == size;
-  }
   struct stream *s = &f->stream[si];
   uint32_t lo = next[si], hi = s->count;
   while (lo < hi) {
@@ -236,7 +202,7 @@ static int index_entry(struct file *f, const uint8_t *entry, uint32_t base,
   return 1;
 }
 static int validate_index(struct file *f) {
-  uint32_t base = f->movi, next[AVI_STREAMS] = {0};
+  uint32_t base = f->movi, next[4] = {0};
   for (uint32_t at = 0; at < f->index_bytes; at += 16) {
     uint8_t entry[16];
     if (!readat(f, f->index + at, entry, sizeof(entry)))
@@ -283,7 +249,7 @@ uint32_t W32API AVIFileRelease(void *h) {
     return 0;
   if (--f->refs)
     return f->refs;
-  for (i = 0; i < AVI_STREAMS; i++)
+  for (i = 0; i < 4; i++)
     release(f->stream[i].frames);
   am_movie_close(f->movie);
   CloseHandle(f->handle);
@@ -293,7 +259,6 @@ uint32_t W32API AVIFileRelease(void *h) {
   release(f);
   return 0;
 }
-#define AVIERR_FAIL(f) (AVIFileRelease(f), AVIERR + 102)
 static int32_t open_file(void **out, const void *name, uint32_t mode, void *cls,
                          int unicode) {
   uint8_t header[12];
@@ -368,52 +333,20 @@ static int32_t open_file(void **out, const void *name, uint32_t mode, void *cls,
     AVIFileRelease(f);
     return AVIERR + 102;
   }
-  /* RIFF AVI, then any number of RIFF AVIX segments (OpenDML). Bytes after
-   * the last whole segment are ignored; a first segment longer than the
-   * file is refused; a later segment that overruns the file ends the walk. */
   n = le32(header + 4);
-  if (n < 4 || n > f->length - 8)
-    return AVIERR_FAIL(f);
-  {
-    uint32_t at = 8 + n, segments = 0;
-    if (!scan(f, 12, at, -1, 0, 0, &budget))
-      return AVIERR_FAIL(f);
-    at += n & 1;
-    while (at < f->length && f->length - at >= 12 && segments < AVI_SEGMENTS) {
-      uint32_t size;
-      if (!readat(f, at, header, 12) ||
-          le32(header) != CC_FOUR('R', 'I', 'F', 'F') ||
-          le32(header + 8) != CC_FOUR('A', 'V', 'I', 'X'))
-        break;
-      size = le32(header + 4);
-      if (size < 4 || size > f->length - at - 8)
-        break;
-      if (!scan(f, at + 12, at + 8 + size, -1, 0, 0, &budget))
-        return AVIERR_FAIL(f);
-      at += 8 + size;
-      at += size & 1;
-      segments++;
-    }
+  if (n < 4 || n != f->length - 8 ||
+      !scan(f, 12, f->length, -1, 0, 0, &budget) || !f->streams ||
+      !f->movi || !validate_index(f)) {
+    AVIFileRelease(f);
+    return AVIERR + 102;
   }
-  if (!f->streams || !f->movi)
-    return AVIERR_FAIL(f);
-  if (!validate_index(f))
-    return AVIERR_FAIL(f);
-  {
-    uint32_t good = 0;
-    for (uint32_t i = 0; i < f->streams; i++) {
-      struct stream *s = &f->stream[i];
-      uint32_t type = le32(s->header);
-      if (type != VIDE && type != CC_FOUR('a', 'u', 'd', 's'))
-        continue; /* text, midi and other streams are carried, not validated */
-      if (!s->header_seen || !s->format_len || !le32(s->header + 20) ||
-          !le32(s->header + 24) ||
-          le32(s->header + 28) > 0x7fffffffu - s->samples)
-        return AVIERR_FAIL(f);
-      good++;
+  for (uint32_t i = 0; i < f->streams; i++) {
+    struct stream *s = &f->stream[i];
+    if (!s->header_seen || !s->format_len || !le32(s->header + 20) || !le32(s->header + 24) ||
+        le32(s->header + 28) > 0x7fffffffu - s->samples) {
+      AVIFileRelease(f);
+      return AVIERR + 102;
     }
-    if (!good)
-      return AVIERR_FAIL(f);
   }
   *out = f;
   return 0;

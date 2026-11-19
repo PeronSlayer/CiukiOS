@@ -5,7 +5,6 @@
 #include "unicode.h"
 #include <w32/services.h>
 #include "../../../apps/libdeskui/dibparse.h"
-#include "bmpfile.h"
 extern HANDLE W32API FindResourceA(HANDLE, const void *, const void *);
 extern HANDLE W32API LoadResource(HANDLE, HANDLE);
 extern DWORD W32API SizeofResource(HANDLE, HANDLE);
@@ -186,28 +185,19 @@ int W32API LoadStringW(HINSTANCE instance, UINT id, WCHAR *out, int cap) {
  * (Microsoft "BITMAPV4HEADER", "BITMAPV5HEADER"; Wine 10.0 COMCTL32's
  * toolbar/image-list bitmaps are 32-bit BITMAPV4HEADER BI_BITFIELDS DIBs
  * that LoadImage(LR_CREATEDIBSECTION) and LoadBitmap must accept). */
-static HANDLE dib_to_bitmap(const uint8_t *dib, DWORD size, DWORD bits_off) {
+static HANDLE dib_to_bitmap(const uint8_t *dib, DWORD size) {
   struct dib_layout d;
-  uint32_t at, rle;
-  if (!bmp_dib_admit(dib, size, bits_off, &d, &at, &rle))
+  if (!dib || !dib_layout_read(dib, size, 0, &d) ||
+      (d.compression != 0 && d.compression != 3) || d.width > 4096 ||
+      d.height > 4096 || d.offset > size || d.size > size - d.offset)
     return (HANDLE)(uintptr_t)u32_fail(13);
   const struct u32_graphics *g = u32_graphics();
   if (!g || !g->dib_bitmap || !g->memory_dc)
     return (HANDLE)(uintptr_t)u32_fail(120);
-  uint8_t *patched = 0;
-  if (rle && !d.image_bytes) {
-    /* GDI wants biSizeImage for RLE; some encoders leave it zero. */
-    patched = u32_alloc(size);
-    if (!patched) return (HANDLE)(uintptr_t)u32_fail(8);
-    w32_copy(patched, dib, size);
-    w32_put32(patched + 20, rle);
-    dib = patched;
-  }
   DWORD dc = g->memory_dc(0);
   /* A display-compatible bitmap, as LoadBitmap returns. */
-  DWORD bitmap = g->dib_bitmap(dc, dib, 4, dib + at, dib, 0);
+  DWORD bitmap = g->dib_bitmap(dc, dib, 4, dib + d.offset, dib, 0);
   g->delete_dc(dc);
-  if (patched) u32_free(patched);
   return (HANDLE)(uintptr_t)bitmap;
 }
 HANDLE W32API LoadBitmapA(HINSTANCE instance, const char *name) {
@@ -218,7 +208,7 @@ HANDLE W32API LoadBitmapA(HINSTANCE instance, const char *name) {
   const uint8_t *dib = u32_resource(instance, name, 2, &size);
   if (!dib)
     return (HANDLE)(uintptr_t)u32_fail(1814);
-  return dib_to_bitmap(dib, size, 0);
+  return dib_to_bitmap(dib, size);
 }
 static HANDLE bitmap_file(const char *path) {
   HANDLE file = CreateFileA(path, 0x80000000u, 1, 0, 3, 0, 0);
@@ -245,13 +235,12 @@ static HANDLE bitmap_file(const char *path) {
   }
   CloseHandle(file);
   HANDLE h = 0;
-  /* BITMAPFILEHEADER: 'BM', size, reserved, bfOffBits; then the DIB. */
-  DWORD dib_bytes, bits_off;
-  if (data && bmp_file_frame(data, n, &dib_bytes, &bits_off)) {
+  /* BITMAPFILEHEADER: 'BM', size, reserved, bits offset; then the DIB. */
+  if (data && n > 54 && data[0] == 'B' && data[1] == 'M') {
     /* Realign the DIB that follows the 14-byte file header. */
-    for (DWORD i = BMP_FILE_HEADER; i < n; i++)
-      data[i - BMP_FILE_HEADER] = data[i];
-    h = dib_to_bitmap(data, dib_bytes, bits_off);
+    for (DWORD i = 14; i < n; i++)
+      data[i - 14] = data[i];
+    h = dib_to_bitmap(data, n - 14);
   }
   else
     u32_fail(13);

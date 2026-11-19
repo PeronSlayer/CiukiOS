@@ -264,12 +264,8 @@ BOOL W32API DestroyIcon(HICON h) {
     w32_fill(i, 0, sizeof(*i));
   return 1;
 }
-int u32_icon_png(struct iconx *, uint32_t, uint32_t, unsigned, uint32_t *);
-static struct icon *from_png(const uint8_t *b, DWORD n, UINT hotx, UINT hoty, BOOL cursor);
-/* RT_ICON/RT_CURSOR images: CORE/INFO-family XOR and AND images (each
- * rectangular dimension resampled independently), 32-bit images with an alpha
- * channel (XP rule: any alpha byte set, or a V3+ alpha mask), and PNG
- * images (Vista extension; Wine 10.0 cursoricon.c). */
+/* Classic CORE/INFO-family RT_ICON/RT_CURSOR XOR and AND images. Each
+ * rectangular dimension is resampled independently. No Vista PNG images. */
 static struct icon *from_bits(const uint8_t *b, DWORD n, BOOL cursor) {
   UINT hotx = 0, hoty = 0;
   if (!b)
@@ -282,8 +278,6 @@ static struct icon *from_bits(const uint8_t *b, DWORD n, BOOL cursor) {
     b += 4;
     n -= 4;
   }
-  if (n >= 8 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G')
-    return from_png(b, n, hotx, hoty, cursor);
   struct dib_layout d;
   if (!dib_layout_read(b,n,0,&d) || d.top_down ||
       (d.compression!=0 && d.compression!=3) || d.width>256 || d.height>512 || (d.height&1))
@@ -297,26 +291,11 @@ static struct icon *from_bits(const uint8_t *b, DWORD n, BOOL cursor) {
   struct icon *i=allocate(cursor);
   if (!i) return 0;
   i->hotx=hotx*32/d.width; i->hoty=hoty*32/d.height;
-  /* Alpha channel: a V3+ alpha mask, or any nonzero fourth byte of a 32-bit
-   * BI_RGB image (Windows XP rule). It replaces the AND mask. */
-  uint32_t amask=0;
-  if (d.bpp==32) {
-    if (d.compression==3 && d.header>=56) amask=dib_u32(b+52);
-    else if (d.compression==0)
-      for (UINT y=0;y<d.height && !amask;y++) for (UINT x=0;x<d.width;x++)
-        if (b[d.offset+y*d.pitch+x*4+3]) { amask=0xff000000u; break; }
-  }
   for (UINT y=0;y<32;y++) for (UINT x=0;x<32;x++) {
     UINT sx=x*d.width/32, sy=y*d.height/32, p=y*32+x;
     const uint8_t *row=b+d.offset+(d.height-1-sy)*d.pitch;
-    if (amask) {
-      uint32_t a=dib_component(dib_u32(row+sx*4),amask);
-      i->mask[p]=a<128;
-      i->pixels[p]=i->mask[p] ? 0 : (dib_rgb(b,&d,row,sx)&0xffffffu)|0xff000000u;
-    } else {
-      i->mask[p]=!!(b[d.offset+d.size+(d.height-1-sy)*mask_pitch+sx/8] & (128>>(sx&7)));
-      i->pixels[p]=dib_rgb(b,&d,row,sx)|0xff000000u;
-    }
+    i->mask[p]=!!(b[d.offset+d.size+(d.height-1-sy)*mask_pitch+sx/8] & (128>>(sx&7)));
+    i->pixels[p]=dib_rgb(b,&d,row,sx)|0xff000000u;
   }
   return i;
 }
@@ -328,28 +307,6 @@ static void icon_set_argb(struct icon *i, const uint32_t *argb) {
     i->mask[p] = m;
     i->pixels[p] = m ? 0 : argb[p] | 0xff000000u;
   }
-}
-static struct icon *from_png(const uint8_t *b, DWORD n, UINT hotx, UINT hoty, BOOL cursor) {
-  struct iconx *x = u32_alloc(sizeof(*x));
-  uint32_t *argb = u32_alloc(32 * 32 * 4);
-  struct icon *i = 0;
-  BOOL bad = 0;
-  if (x && argb) {
-    struct iconx_memory m = {b, n};
-    iconx_init(x, iconx_memory_read, &m, n);
-    x->png = u32_icon_png;
-    bad = iconx_decode(x, 0, n, 32, argb) || (cursor && (hotx >= x->chosen.width || hoty >= x->chosen.height));
-    if (!bad) {
-      i = allocate(cursor);
-      if (i) {
-        icon_set_argb(i, argb);
-        if (cursor) { i->hotx = hotx * 32 / x->chosen.width; i->hoty = hoty * 32 / x->chosen.height; }
-      }
-    }
-  }
-  u32_free(argb); u32_free(x);
-  if (bad) u32_fail(13);
-  return i;
 }
 /* The images of an in-memory RT_GROUP_ICON ranked for a size (iconx: the
  * closest size, then the deepest colour), decoded through the module's
@@ -367,7 +324,6 @@ static BOOL group_image(HANDLE module, const uint8_t *g, DWORD gn, UINT size, ui
       continue;
     struct iconx_memory m = {b, SizeofResource(module, r)};
     iconx_init(x, iconx_memory_read, &m, m.size);
-    x->png = u32_icon_png;
     ok = !iconx_decode(x, 0, m.size, size, out);
   }
   if (x)
@@ -861,7 +817,7 @@ static int file_icons(const char *path, int index, HICON *icons, UINT *ids, UINT
         }
         if (whole) {
           m = (struct iconx_memory){whole, size};
-          iconx_init(x, iconx_memory_read, &m, size); x->png = u32_icon_png;
+          iconx_init(x, iconx_memory_read, &m, size);
           int count = iconx_count(x);
           handled = 1;
           *result = 0;
@@ -1166,7 +1122,7 @@ static HCURSOR cursor_memory(uint8_t *data,DWORD bytes,int cx,int cy,UINT flags)
   struct cursorx a;
   struct icon *i=0;
   if (x && pixels) {
-    struct iconx_memory memory={data,bytes}; iconx_init(x,iconx_memory_read,&memory,bytes); x->png=u32_icon_png;
+    struct iconx_memory memory={data,bytes}; iconx_init(x,iconx_memory_read,&memory,bytes);
     if (!cursorx_parse(x,&a)) {
       unsigned size=cx ? (unsigned)cx : cy ? (unsigned)cy : flags&0x40 ? 32 :
           (a.offset[0]+6<bytes && data[a.offset[0]+6] ? data[a.offset[0]+6] : 256);

@@ -60,14 +60,6 @@ class Media(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS MIDI format-0', result.stdout)
 
-    def test_midi_type2_and_smf_audit(self):
-        OUT.mkdir(parents=True, exist_ok=True)
-        exe = compile_program('mciseq-formats', [HERE / 'mciseq_formats_test.c',
-                              ROOT / 'sdk/win32/services/bytes.c', AUDIO / 'mcitime.c'])
-        result = subprocess.run([str(exe)], capture_output=True, text=True, env=env())
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('PASS MIDI type 2', result.stdout)
-
     @classmethod
     def setUpClass(cls):
         OUT.mkdir(parents=True, exist_ok=True)

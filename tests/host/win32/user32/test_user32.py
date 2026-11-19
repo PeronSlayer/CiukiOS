@@ -119,7 +119,6 @@ class User32Tests(unittest.TestCase):
                         '-fsanitize=address,undefined','-fno-sanitize-recover=all',
                         '-I'+str(ROOT/'src/kernel/include'),'-I'+str(ROOT/'sdk/win32/include'),'-I'+str(out),
                         str(HERE/'classaudit_icon.c'),str(ROOT/'sdk/win32/services/bytes.c'),
-                        str(ROOT/'apps/libdeskui/iconx.c'),str(ROOT/'sdk/win32/user32/iconpng.c'),
                         '-o',str(binary)],check=True)
         result=subprocess.run([str(binary)],capture_output=True,text=True)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
