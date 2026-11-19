@@ -150,3 +150,19 @@ The stage record (`census_stages.json`, the table of `fx-instcensus.md`) and the
 - Original InstallShield 5 media (the Half-Life CD), Wise and IExpress game media are absent (inventory W32-5 note).
 - No original game, installer or application has run in the guest from these fixes; QEMU evidence is the lead's
   (`acc-installers`, including `acc-installer-wizard-thread`).
+
+## Merge with fx-inst-engines round 3 (census product handling)
+
+Two product rules exist after the merge and both stay, because they answer different cases:
+
+- the generic `product` rule (`census.wait_for`, `PRODUCT_IDLE`): the setup exited with a success code and what still
+  runs made no progress for 20 s (the NSIS "Run NSIS" page); the signature includes frames, log lines and whole CPU seconds;
+- `census.PRODUCTS` (RollerCoaster Tycoon `rct.exe`, Setup Factory 5 `builder.exe`, Inno Setup 4/5 `compil32.exe`):
+  the program animates or spins, so its signature never stops changing and the idle rule can never end the run
+  (`test_a_product_that_keeps_working_is_not_cut_off`, `ProductTests` in `test_census_wait.py`); the census closes
+  it after it ran `run_for` seconds once every setup process ended, and records `product.ran`.
+
+The generic rule therefore does not cover the table. `wait_for` takes `ok` (exit codes of the setup) and the table
+entry; the result's `product` dict carries `running` (generic) and `ran/frames/closed_by_census` (table).
+A census run needs `build/apps/win32` rebuilt after the merge (`python3 -m scripts.win32.builtins`): a stale
+KERNEL32 left RCT's DPLAYX DllMain failing on SEC_COMMIT.

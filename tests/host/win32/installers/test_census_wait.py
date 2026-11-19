@@ -233,3 +233,53 @@ class FamilyTableTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class ProductTests(WaitTests):
+    """fx-inst-engines round 3 (census.PRODUCTS) beside the generic product rule: a product that animates
+    (frames and CPU never stop) never lets the generic idle rule end the run; the table closes it after it ran
+    `run_for` seconds once every setup process has ended."""
+
+    def products(self, name, run_for=20):
+        class Session:
+            terminating = False
+
+            def __init__(self, image):
+                self.image = image
+
+        def kill():
+            game.process.finish(-9)
+        setup, game = self.service.children[0], Child()
+        setup.session, game.session = Session('C:\\TEMP\\setup.exe'), Session('C:\\Game\\' + name)
+        game.process.kill = kill
+        game.process.wait = lambda: None
+        self.service.children.append(game)
+        setup.process.finish(0)
+        return game, {}
+
+    def test_an_animated_product_is_closed_by_the_table_and_not_by_the_idle_rule(self):
+        game, state = self.products('game.exe')
+        began = self.clock.monotonic()
+
+        def hook(seconds):
+            game.log += 'GAME frame n=%d kind=gdi x\n' % int(seconds)   # animated: progress never stops
+        patcher = patch.object(census.time, 'sleep', lambda s: (self.clock.sleep(s), hook(self.clock.now - began)))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        why = census.wait_for(self.service, FakeIs5boot, began, 240, None, None, (0,), ('game.exe', 20), state)
+        self.assertEqual(why, 'exit')
+        self.assertGreaterEqual(self.clock.now - began, 20)
+        self.assertLess(self.clock.now - began, 60)
+        self.assertGreater(state['frames'], 0)
+        self.assertEqual(state['closed'], 1)
+
+    def test_the_table_waits_while_a_setup_process_still_runs(self):
+        game, state = self.products('game.exe')
+        other = Child()
+        other.session = game.session
+        other.session = type('S', (), {'image': 'C:\\TEMP\\engine.exe', 'terminating': False})()
+        self.service.children.append(other)
+        began = self.clock.monotonic()
+        why = census.wait_for(self.service, FakeIs5boot, began, 60, None, 30, (0,), ('game.exe', 20), state)
+        self.assertEqual(why, 'deadline')
+        self.assertNotIn('closed', state)
