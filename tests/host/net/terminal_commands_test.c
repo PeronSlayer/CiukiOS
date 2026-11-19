@@ -72,15 +72,14 @@ int ciuki_devctl(int fd,uint32_t op,void *record,uint32_t size)
         if(q->index||!use_mapped) { errno=ENOENT;return -1; }
         q->letter='Z';q->connected=1;q->flags=CIUKI_NETWORK_REMEMBER;strcpy(q->target,"\\\\server\\share");return 0;
     }
-    if(!q->letter) {   /* the device-less IPC$ connection of NET LOGON */
-        assert(!strcmp(q->target,"\\\\192.0.2.5\\IPC$"));
-        if(q->operation==CIUKI_NETWORK_MAP) {
-            assert(!strcmp(q->user,"alice")&&!strcmp(q->domain,"OFFICE")&&!strcmp(q->password,"secret")&&!(q->flags&CIUKI_NETWORK_REMEMBER));
-            memset(q->password,0,sizeof(q->password));
-            if(dc_error) { errno=dc_error;return -1; }
-            dc_logons++;return 0;
-        }
-        assert(q->operation==CIUKI_NETWORK_DISCONNECT&&!q->password[0]&&!(q->flags&CIUKI_NETWORK_REMEMBER));dc_disconnects++;return 0;
+    if(!q->letter) {   /* NET LOGON: one kernel domain logon request, no connection left behind */
+        assert(q->operation==CIUKI_NETWORK_DOMAIN_LOGON&&!strcmp(q->target,"\\\\192.0.2.5")&&!strcmp(q->target+12,"RETROBOX"));
+        assert(!strcmp(q->user,"alice")&&!strcmp(q->domain,"OFFICE")&&!strcmp(q->password,"secret")&&!q->flags);
+        memset(q->password,0,sizeof(q->password));
+        if(dc_error) { errno=dc_error;return -1; }
+        dc_logons++;dc_disconnects++;memset(q->target,0,sizeof(q->target));
+        if(dc_logons==1)strcpy(q->target,"\\\\192.0.2.5\\NETLOGON\\alice.bat");
+        q->index=1;return 0;
     }
     assert(q->letter=='Z');
     if(q->operation==CIUKI_NETWORK_MAP) {
@@ -177,8 +176,10 @@ int main(void)
     assert(command(&t,4,remove)==-EBUSY&&use_mapped);assert(!command(&t,5,remove)&&!use_mapped);
     /* NET LOGON: validation, wrong password, no controller, syntax. */
     {   char *logon[]={"net","logon","alice","secret","/DOMAIN:OFFICE","/YES","/SAVEPW:NO"};
+        setenv("COMPUTERNAME","RETROBOX",1);
         used=0;output[0]=0;assert(!command(&t,7,logon)&&dc_logons==1&&dc_disconnects==1&&strstr(output,"validated the logon of alice in the domain OFFICE"));
-        char *qualified[]={"net","logon","OFFICE\\alice","secret"};assert(!command(&t,4,qualified)&&dc_logons==2&&dc_disconnects==2);
+        assert(strstr(output,"Logon script: \\\\192.0.2.5\\NETLOGON\\alice.bat"));
+        used=0;output[0]=0;char *qualified[]={"net","logon","OFFICE\\alice","secret"};assert(!command(&t,4,qualified)&&dc_logons==2&&dc_disconnects==2&&!strstr(output,"Logon script"));
         dc_error=EACCES;used=0;output[0]=0;assert(command(&t,5,logon)==-EACCES&&dc_logons==2&&strstr(output,"password you supplied is not correct"));
         dc_error=ECONNREFUSED;used=0;output[0]=0;assert(command(&t,5,logon)==-ECONNREFUSED&&strstr(output,"No domain server was available"));dc_error=0;
         dc_down=1;used=0;output[0]=0;assert(command(&t,5,logon)==-ENETUNREACH&&dc_logons==2&&strstr(output,"No domain server was available"));dc_down=0;

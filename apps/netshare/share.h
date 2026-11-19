@@ -143,6 +143,25 @@ size_t ns_announce(const struct ns_config *, uint32_t, uint16_t, uint8_t *, size
 int ns_browser_expire(struct ns_browser *, uint64_t);
 int ns_browser_data(const struct ns_config *,const uint8_t *,size_t,uint32_t,const uint8_t **,size_t *,char [17]);
 size_t ns_browser_emit(const struct ns_config *,uint32_t,uint16_t,const char *,unsigned,const uint8_t *,size_t,uint8_t *,size_t,int);
+/* fx-gap61 round 3 NW-6/NW-12: the domain master browser, <domain>[0x1B] (MS-BRWS 2.1.1.1, KB Q150800; found
+ * through WINS or an LMHOSTS "domain         \0x1b" #PRE entry, the Browser half of #DOM). Windows 98 uses it
+ * (1) as a segment master browser, which sends MasterAnnouncement to the PDC and merges the domain-wide list
+ * (MS-BRWS 3.3.6, 12-minute timers) and (2) to browse a domain no local master announces (MS-BRWS 3.1.6). */
+enum { NS_DMB_NONE, NS_DMB_SEGMENT, NS_DMB_REMOTE };
+#define NS_DMB_PERIOD 720000u           /* MasterAnnouncement and NetServerEnum2 timers: 12 minutes */
+#define NS_DMB_RETRY 30000u             /* remote browse: GetBackupListRequest again after 30 s */
+/* Which domain to ask, from the selected Network Neighborhood group: NS_DMB_REMOTE when it is not this
+ * workgroup and no local master announced it with an address; NS_DMB_SEGMENT for this workgroup while this
+ * computer is its local master; else NS_DMB_NONE. group receives the domain name. */
+int ns_dmb_target(const struct ns_browser *,const struct ns_config *,const char *selected,int local_master,char group[16]);
+/* GetBackupListRequest (MS-BRWS 2.2.4): opcode 9, RequestedCount, Token; directed (unique) datagram to group[0x1B]. */
+size_t ns_backup_request(const struct ns_config *,uint32_t address,uint16_t id,const char *group,uint32_t token,uint8_t *out,size_t cap);
+/* GetBackupListResponse (MS-BRWS 2.2.5): 1 and the server to ask in chosen when the frame is well formed and carries
+ * token: the responder itself when listed (the domain master browser holds the domain-wide list), else the first
+ * listed name; 0 otherwise. */
+int ns_backup_response(const uint8_t *payload,size_t bytes,uint32_t token,const char *source,char chosen[16]);
+/* MasterAnnouncement (MS-BRWS 2.2.8): opcode 0x0D and this computer's name, to <PDCName>[0x00]. */
+size_t ns_master_announcement(const struct ns_config *,uint32_t address,uint16_t id,const char *pdc,uint8_t *out,size_t cap);
 void ns_election_init(struct ns_election *,uint64_t);
 int ns_election_receive(struct ns_election *,const struct ns_config *,const uint8_t *,size_t,uint64_t);
 size_t ns_election_tick(struct ns_election *,const struct ns_config *,uint64_t,uint8_t [80]);

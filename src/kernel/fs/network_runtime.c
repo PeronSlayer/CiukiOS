@@ -247,6 +247,24 @@ int network_mapping_control(struct vfs *v,const struct security_subject *s,struc
                 terminated(q->target,sizeof(q->target))?np_cancel_name(v->network,id,q->target,q->flags):-EINVAL;
             break;
         case CIUKI_NETWORK_RECONNECT: e=np_reconnect_ex(v->network,id,q->letter,q->password,q->flags&CIUKI_NETWORK_SAVE_PASSWORD); break;
+        case CIUKI_NETWORK_DOMAIN_LOGON: {
+            /* target: "\\\\controller", NUL, workstation name (1-15 characters). */
+            unsigned n=0,w=0;
+            if(q->target[0]!='\\' || q->target[1]!='\\' || q->letter || q->flags) { e=-EINVAL; break; }
+            while(n<sizeof(q->target)-2 && q->target[2+n]) n++;
+            const char *workstation=q->target+3+n;
+            while(3+n+w<sizeof(q->target) && workstation[w]) w++;
+            if(!n || n>255 || !w || w>15 || 3+n+w>=sizeof(q->target) || !terminated(q->user,sizeof(q->user)) || !terminated(q->domain,sizeof(q->domain))) { e=-EINVAL; break; }
+            char *script=fs_contig_alloc(sizeof(q->target)); if(!script) { e=-ENOMEM; break; }
+            char *names=fs_contig_alloc(2*256); if(!names) { fs_contig_free(script,sizeof(q->target)); e=-ENOMEM; break; }
+            memcpy(names,q->target+2,n); names[n]=0; memcpy(names+256,workstation,w); names[256+w]=0;
+            unsigned privilege=0;
+            struct np_domain_logon d={.server=names,.user=q->user,.domain=q->domain,.password=q->password,.workstation=names+256,
+                .script=script,.script_bytes=(unsigned)sizeof(q->target),.privilege=&privilege};
+            e=np_domain_logon(v->network,id,&d);
+            if(!e) { memset(q->target,0,sizeof(q->target)); memcpy(q->target,script,sizeof(q->target)); q->index=privilege; }
+            fs_contig_free(names,2*256); fs_contig_free(script,sizeof(q->target)); break;
+        }
         case CIUKI_NETWORK_CACHE_SET: case CIUKI_NETWORK_CACHE_GET: case CIUKI_NETWORK_CACHE_REMOVE: {
             if(!terminated(q->target,260) || q->index>(q->operation==CIUKI_NETWORK_CACHE_REMOVE ? 256u : 255u)) { e=-EINVAL; break; }
             if(q->operation==CIUKI_NETWORK_CACHE_SET) e=np_cache_set(v->network,id,q->target,q->index,m->user,m->domain,q->password);

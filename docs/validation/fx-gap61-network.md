@@ -236,3 +236,93 @@ The IPX routing and remote-administration paths need a peer: a two-guest QEMU se
   execute unqualified vendor code in ring 0 with bus-master DMA, which is exactly what the profile gate exists to
   prevent. `profiles.c` stays empty until the lead has measured e1000/rtl8139/pcnet/e100 evidence; no code was
   changed.
+
+## Round 3 (2026-11-19, `date -Is` returned `2026-11-19T18:27:57+01:00`; lane g61netr2, base: round 2 merged)
+
+| Row | Before (round 2) | After (round 3) | Status |
+| --- | --- | --- | --- |
+| NW-12 | DFS referral client only; links failed with `-EXDEV`; no logon script | the redirector follows DFS links on the same server as further trees of the authenticated session (no credential reused; replica failover, nested links, link handles, cross-link rename `-EXDEV`, other-server links `-EACCES`); RAP NetWkstaUserLogon and the NETLOGON script path (`CIUKI_NETWORK_DOMAIN_LOGON` 13), shown by `NET LOGON` | partial: decision A (automatic validation and script at logon), other-server DFS links (decision B options 1/2) |
+| NW-6 | `#DOM` Logon as `NET LOGON`; `<domain><1B>` not used | the Browser half of `#DOM`: segment master announces to and merges from `<workgroup><1B>`, remote domains browsed through `<domain><1B>`; `"domain         \0x1b"` LMHOSTS lines checked | partial: the logon-screen step is decision A |
+| NW-9 | wab32.dll without dialogs, vCard methods, Backup/Import, named properties | not changed (see "Not done in round 3") | partial |
+| NW-1 | NDIS profile table empty by contract | not changed: ND13 needs exact-hash qualification evidence | partial |
+| NW-8 | runtime evidence only | not changed: the row's remainder is native integration/hardware evidence of the browser lanes | partial |
+| NW-11 | runtime qualification only | not changed: the host work is complete; original Windows/PPTP/null-modem/modem qualification remains | partial |
+
+### Sources (round 3)
+
+- [MS-DFSC] 3.1.4.1 (referral to the DFS root's IPC$), 3.1.5.1 (STATUS_PATH_NOT_COVERED), 2.2.4 (PathConsumed);
+  [MS-CIFS] 2.2.4.55.1 (TREE_CONNECT_ANDX; user-level security sends no share password).
+- [MS-BRWS] (Protocol Revision 27.0, 2024-09-16): 2.1.1.1 (`<domain>[0x1B]` unique, domain master browser),
+  2.2.4 GetBackupListRequest, 2.2.5 GetBackupListResponse, 2.2.8 MasterAnnouncement (to `<PDCName>[0x00]`), 3.1.6
+  (a client sends GetBackupListRequest to `<domain>[0x1B]`), 3.3.2 (MasterAnnouncement and NetServerEnum2 timers
+  12 minutes), 3.3.6 (the local master asks the domain master for the domain-wide list with NetServerEnum2),
+  3.4.5.1 (the DMB pulls the announcing master's list). https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-brws/
+- KB Q150800 "Domain Browsing with TCP/IP and LMHOSTS Files" (Windows 95 and WfW segment master browsers "do not
+  perform the NetGetDcName API, so they need entries in the LMHOSTS file that indicate who the PDC is"; the `#DOM`
+  line serves logon, the `"domain         \0x1b" #PRE` line lets "the client browser service ... explicitly find
+  the PDC"; the SegMB forwards its list to the DomMB and requests the domain list),
+  https://techshelps.github.io/MSDN/KB/Source/crossnet/q150800.htm; KB Q246494 (Windows 95/WfW masters that do not
+  share their list), https://www.infania.net/misc/kbarchive/kb/246/Q246494/index.html; Resource Kit `wrkappf_2.htm`
+  (`#DOM` "affects how the Browser and Logon services behave in routed TCP/IP environments").
+- RAP NetWkstaUserLogon: Samba `source3/smbd/lanman.c` `api_WWkstaUserLogon` and `source3/libsmb/clirap.c`
+  `cli_NetWkstaUserLogon` (branch `v4-0-stable`, GPLv3: wire layout only, no code), `librpc/idl/rap.idl`
+  (`RAP_WWkstaUserLogon = 132`); Resource Kit `wrkc18_2.htm` (logon script at network logon).
+
+### Decisions and implementation (round 3)
+
+19. **DFS follow-through = decision B option 3**, the option the design note recommended first and the only one that
+    needs no credential. Details in `docs/design/domain-logon-and-dfs.md` "Round 3". `smb_tree_connect/swap/
+    disconnect` (`apps/files/smb_client.[ch]`) add trees to the authenticated session; `struct np_dfs_state` is
+    allocated only for a connection that meets a DFS link.
+20. **Logon record.** `smb_wksta_user_logon` + `smb_logon_script_unc` (client) and `CIUKI_NETWORK_DOMAIN_LOGON` = 13
+    (next free `ciuki_network_mapping` operation after `CIUKI_NETWORK_CACHE_ENUM` = 12; no struct change; target
+    carries `\\controller`, NUL, the workstation name). `NET LOGON` now makes one kernel request instead of map +
+    disconnect and passes `COMPUTERNAME` (default `CIUKIOS`, as NetSurf's NTLM workstation). A controller that
+    validates the session but lacks the call still logs the user on (privilege 0xFFFFFFFF, no script).
+21. **Domain master browser** in `apps/netshare/browser.c` (`ns_dmb_target`, `ns_backup_request`,
+    `ns_backup_response`, `ns_master_announcement`) and `daemon.c` (`dmb_tick`, `dmb_response`): the 1B lookup runs on a
+    detached worker thread through `ciuki_netbios_resolve`; one lookup at a time; retry 30 s for an unanswered remote
+    domain, 12 minutes after an answer and for the segment master.
+
+### Host evidence (round 3)
+
+- `tests/host/net/network_dfs_test.c` (new, in `test_smb.py` `test_provider`): the production router, SMB provider and
+  client against an independent multi-tree byte peer: first use of a link (PATH_NOT_COVERED, referral on IPC$,
+  other-server target skipped with nothing sent, missing replica, case-insensitive same server), read and close on
+  the link tree, busy disconnect, direct routing of later names, component boundary (`\linkage`), listing, mkdir,
+  rename across/inside a link, other-server-only link `-EACCES`, two hostile referrals retiring the connection with
+  the trees disconnected in order, reconnect, nested link through a DFS link tree; the domain logon record over its
+  own IPC$ session (script UNC, upper-case name/workstation, no connection kept, `..` script refused, unknown user,
+  controller without the call, bad server name). ASan/UBSan with leak detection, allocation balance.
+- `smb_client_test.c` `logon_tests`: request bytes (no password in the block), converter-relative strings, NULL script,
+  ten escaping script paths, refused users (2221, 86), argument limits, five hostile records (each poisons its own
+  session, the non-ASCII one does not), IPC$ only.
+- `netshare_browse_test.c`: target selection, the three frames decoded independently (NetBIOS first-level name
+  encoding, mailslot, opcodes, token byte order) and hostile GetBackupListResponse frames.
+- `netshare_dmb_test.c` (new, `test_netshare.py` `test_domain_master_browser`): the real daemon loop on a simulated
+  clock: the election winner resolves `WORKGROUP<1B>`, sends the request, announces to `PDC<00>` and replicates from
+  the PDC; selecting `FARDOM` asks `FARDOM<1B>`, gets a list naming only `FARBDC`, resolves `FARBDC<20>` and
+  replicates from it; no MasterAnnouncement for a remote domain.
+- `netbios_resolver_test.c`: an LMHOSTS `"OFFICE         \0x1b"` line answers `<OFFICE><1B>` and not `<1C>`.
+- `terminal_commands_test.c`: `NET LOGON` sends `CIUKI_NETWORK_DOMAIN_LOGON` with the workstation and prints the
+  logon script.
+
+### Runtime checks proposed for fx-area-selftest (not added to `config/area-selftest.lst`)
+
+The manifest belongs to fx-area-selftest and a check without a domain controller would prove nothing. With a
+Samba controller on the test segment (`domain logons = yes`, `logon script = %U.bat`, `domain master = yes`,
+`msdfs root = yes` on a share with a link to another share of the same server):
+`net logon <user> <password> /DOMAIN:<dom>` must print "Logon script: \\<pdc>\NETLOGON\<user>.bat"; `dir
+\\<pdc>\<dfsroot>\<link>` must list the target share; the browse cache must contain the PDC's domain-wide list
+after 12 minutes as segment master. NW-6 can then drop `gap=no_runtime_check_yet`.
+
+### Not done in round 3
+
+- **NW-9 WAB** (unchanged reason): `IWABObject::VCardCreate/VCardRetrieve/Import/Backup` need the vCard and binary
+  `.wab` code of `apps/mail/wab.c` inside the freestanding wab32.dll (no libc: `snprintf`, `malloc`, `strcasecmp`,
+  `mime_qp_decode`, the people store). Plan: move the format half of `wab.c` (readers, writers, field table, about
+  420 lines) into `apps/mail/wab_format.c` over a small `wab_port.h` (string, allocation and output hooks that the
+  app maps to libc and wab32 to `wab_heap`/`wab_bytes_*`), have both build it, then implement the four methods and
+  named properties on the existing bag; the dialogs (Address, Details, NewEntry, Find, VCardDisplay) are a separate
+  step on the Win32 dialog templates. Not started this round, to keep the round's changes reviewable.
+- **NW-1**, **NW-8**, **NW-11**: as in the table.

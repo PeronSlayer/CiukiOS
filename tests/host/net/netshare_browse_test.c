@@ -48,6 +48,40 @@ int main(void)
     uint8_t header[4]={0,0,0,104};
     for (unsigned i=0;i<108;i++) { uint8_t byte=i<4 ? header[i] : p[i-4];assert(write(pair[1],&byte,1)==1);int result=ns_sync_step(&syncer,&browser,2200+i);assert(result==(i==107 ? 1 : 0)); }
     assert(syncer.state==6);ns_sync_close(&syncer);close(pair[1]);ns_browser_expire(&browser,901001);assert(!browser.groups[0].name[0]);
+    {   /* fx-gap61 round 3: domain master browser <domain>[0x1B] (MS-BRWS 2.2.4, 2.2.5, 2.2.8; KB Q150800). */
+        char group[16],chosen[16],name[17];
+        assert(ns_dmb_target(&browser,&config,config.workgroup,0,group)==NS_DMB_NONE && !group[0]);
+        assert(ns_dmb_target(&browser,&config,config.workgroup,1,group)==NS_DMB_SEGMENT && ns_equal(group,config.workgroup));
+        assert(ns_dmb_target(&browser,&config,"FARDOM",0,group)==NS_DMB_REMOTE && !strcmp(group,"FARDOM"));
+        assert(ns_dmb_target(&browser,&config,"BAD NAME*",0,group)==NS_DMB_NONE);
+        n=ns_browser_emit(&config,3,1,"\1\2__MSBROWSE__\2",1,payload,39,p,sizeof(p),0);assert(n && ns_announcement(&browser,&config,p,n,3,950000));
+        assert(ns_dmb_target(&browser,&config,"othergroup",0,group)==NS_DMB_NONE);  /* a local master announces it */
+        /* Request: direct unique datagram (0x10) to FARDOM<1B>, mailslot payload 09 RequestedCount Token(LE). */
+        n=ns_backup_request(&config,0x0300000a,77,"FARDOM",0x11223344u,p,sizeof(p));assert(n==82+86+6 && p[0]==0x10);
+        for (unsigned i=0;i<16;i++) name[i]=(char)(((p[49+2*i]-'A')<<4)|(p[50+2*i]-'A'));name[16]=0;
+        assert(p[48]==32 && !memcmp(name,"FARDOM         \x1b",16));
+        assert(!memcmp(p+82+69,"\\MAILSLOT\\BROWSE",17));
+        const uint8_t *frame=p+82+86;assert(frame[0]==9 && frame[1]>=1 && frame[2]==0x44 && frame[3]==0x33 && frame[4]==0x22 && frame[5]==0x11);
+        assert(!ns_backup_request(&config,3,1,"BAD*NAME",1,p,sizeof(p)));
+        /* Response: the responder (the PDC) listed -> ask it; otherwise the first listed backup browser. */
+        uint8_t answer[64]={0x0a,2,0x44,0x33,0x22,0x11};memcpy(answer+6,"BDC1\0PDC\0",9);
+        assert(ns_backup_response(answer,15,0x11223344u,"PDC",chosen)==1 && !strcmp(chosen,"PDC"));
+        assert(ns_backup_response(answer,15,0x11223344u,"OTHER",chosen)==1 && !strcmp(chosen,"BDC1"));
+        assert(!ns_backup_response(answer,15,0x11223345u,"PDC",chosen) && !chosen[0]);          /* stale token */
+        assert(!ns_backup_response(answer,14,0x11223344u,"PDC",chosen));                         /* name without terminator */
+        assert(!ns_backup_response(answer,16,0x11223344u,"PDC",chosen));                         /* trailing byte */
+        answer[1]=3;assert(!ns_backup_response(answer,15,0x11223344u,"PDC",chosen));answer[1]=0; /* count beyond the list */
+        assert(!ns_backup_response(answer,6,0x11223344u,"PDC",chosen));                          /* empty list */
+        uint8_t long_name[40]={0x0a,1,0x44,0x33,0x22,0x11};memset(long_name+6,'A',16);
+        assert(!ns_backup_response(long_name,23,0x11223344u,"PDC",chosen));                     /* 16-byte name */
+        answer[0]=0x09;answer[1]=2;assert(!ns_backup_response(answer,15,0x11223344u,"PDC",chosen));
+        /* MasterAnnouncement: unique datagram to PDC<00>, 0D + this computer's name. */
+        n=ns_master_announcement(&config,3,9,"PDC",p,sizeof(p));assert(n && p[0]==0x10);
+        for (unsigned i=0;i<16;i++) name[i]=(char)(((p[49+2*i]-'A')<<4)|(p[50+2*i]-'A'));
+        assert(!memcmp(name,"PDC            \0",16));
+        frame=p+82+86;assert(frame[0]==0x0d && !strcmp((const char *)frame+1,config.computer));
+        puts("PASS domain master browser: <domain><1B> target selection, GetBackupListRequest/Response and MasterAnnouncement frames, hostile responses refused");
+    }
     puts("PASS H/B-node: WINS failover, positive binding, TTL half-life refresh, release, conflict validation and broadcast silence");
     puts("PASS browse replication: MSBROWSE groups, foreign RAP converter offsets, atomic list validation, periodic server/group requests and expiry");return 0;
 }

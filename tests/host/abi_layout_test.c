@@ -4553,6 +4553,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_NETWORK_CACHE_GET", CIUKI_NETWORK_CACHE_GET, 10u},
     {"constant.CIUKI_NETWORK_CACHE_REMOVE", CIUKI_NETWORK_CACHE_REMOVE, 11u},
     {"constant.CIUKI_NETWORK_CACHE_ENUM", CIUKI_NETWORK_CACHE_ENUM, 12u},
+    {"constant.CIUKI_NETWORK_DOMAIN_LOGON", CIUKI_NETWORK_DOMAIN_LOGON, 13u},
     {"constant.CIUKI_NETWORK_CACHE_SHARE", CIUKI_NETWORK_CACHE_SHARE, 6u},
     {"constant.CIUKI_NETWORK_CACHE_ANY", CIUKI_NETWORK_CACHE_ANY, 256u},
     {"sizeof.ciuki_network_mapping", sizeof(struct ciuki_network_mapping), 1452u},

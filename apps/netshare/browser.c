@@ -143,3 +143,43 @@ void ns_publish_done(struct ns_publish *p,int error,uint64_t now)
     if (error) { p->due=now+NS_PUBLISH_RETRY_MS;return; }
     memcpy(&p->shown,&p->view,sizeof(p->shown));p->valid=1;p->pending=0;p->writes++;
 }
+/* ---- fx-gap61 round 3: domain master browser (MS-BRWS 2.2.4, 2.2.5, 2.2.8, 3.1.6, 3.3.6; KB Q150800) ---- */
+int ns_dmb_target(const struct ns_browser *b,const struct ns_config *c,const char *selected,int local_master,char group[16])
+{
+    group[0]=0;
+    if (!selected || !ns_name_valid(selected,15)) return NS_DMB_NONE;
+    if (ns_equal(selected,c->workgroup)) {
+        if (!local_master) return NS_DMB_NONE;
+        strcpy(group,c->workgroup);return NS_DMB_SEGMENT;
+    }
+    for (unsigned g=0;g<NS_PEERS;g++) if (ns_equal(b->groups[g].name,selected) && b->groups[g].address) return NS_DMB_NONE;
+    strcpy(group,selected);return NS_DMB_REMOTE;
+}
+size_t ns_backup_request(const struct ns_config *c,uint32_t address,uint16_t id,const char *group,uint32_t token,uint8_t *out,size_t cap)
+{
+    if (!ns_name_valid(group,15)) return 0;
+    uint8_t ask[6]={9,4};wl32(ask+2,token);
+    return ns_browser_emit(c,address,id,group,0x1b,ask,sizeof(ask),out,cap,1);
+}
+int ns_backup_response(const uint8_t *p,size_t bytes,uint32_t token,const char *source,char chosen[16])
+{
+    chosen[0]=0;
+    if (bytes<6 || p[0]!=0x0a || le32(p+2)!=token || !ns_name_valid(source,15)) return 0;
+    size_t offset=6;char first[16]="";int listed=0;
+    for (unsigned i=0;i<p[1];i++) {
+        if (offset>=bytes) return 0;
+        const uint8_t *end=memchr(p+offset,0,bytes-offset);
+        if (!end || (size_t)(end-(p+offset))>15 || !ns_name_valid((const char *)p+offset,15)) return 0;
+        if (!first[0]) strcpy(first,(const char *)p+offset);
+        if (ns_equal((const char *)p+offset,source)) listed=1;
+        offset=(size_t)(end-p)+1;
+    }
+    if (offset!=bytes || !first[0]) return 0;
+    strcpy(chosen,listed ? source : first);return 1;
+}
+size_t ns_master_announcement(const struct ns_config *c,uint32_t address,uint16_t id,const char *pdc,uint8_t *out,size_t cap)
+{
+    if (!ns_name_valid(pdc,15)) return 0;
+    uint8_t frame[17]={0x0d};size_t n=strlen(c->computer);memcpy(frame+1,c->computer,n+1);
+    return ns_browser_emit(c,address,id,pdc,0,frame,n+2,out,cap,1);
+}

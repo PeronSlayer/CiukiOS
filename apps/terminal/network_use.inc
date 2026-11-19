@@ -19,8 +19,10 @@ static int use_letter(const char *s)
  * Windows NT domain, the check Client for Microsoft Networks makes at logon with "Log on to Windows NT domain"
  * (Resource Kit ch. 16, 18). The domain controllers are found as <domain><1C> (WINS, broadcast, LMHOSTS #DOM), then the
  * user's NTLMv2 session setup to the controller's IPC$ share is the validation, over the same kernel SMB client as
- * NET USE (a device-less connection); it is closed at once and nothing is saved. A wrong password is refused with
- * the server's answer; no reachable controller is reported separately, as the Windows 98 logon dialog does. */
+ * NET USE; it is closed at once and nothing is saved. A wrong password is refused with the server's answer; no
+ * reachable controller is reported separately, as the Windows 98 logon dialog does. fx-gap61 round 3: the same
+ * kernel request (CIUKI_NETWORK_DOMAIN_LOGON) asks the controller for the Windows 9x logon record (RAP
+ * NetWkstaUserLogon) and reports the logon script on its NETLOGON share. */
 static int net_logon(struct terminal *t,int argc,char **argv)
 {
     if(argc<2||strcasecmp(argv[1],"LOGON"))return -EINVAL;
@@ -46,15 +48,17 @@ static int net_logon(struct terminal *t,int argc,char **argv)
     if(ciuki_netbios_resolve(domain,0x1c,&address)||!address) { term_write(t,_("No domain server was available to validate your password.\n"));return -ENETUNREACH; }
     struct ciuki_network_mapping *q=calloc(1,sizeof(*q));if(!q)return -ENOMEM;
     char ip[16];ip_text(ip,address);
-    int n=snprintf(q->target,sizeof(q->target),"\\\\%s\\IPC$",ip);
+    const char *station=getenv("COMPUTERNAME");if(!station||!*station||strlen(station)>15)station="CIUKIOS";
+    int n=snprintf(q->target,sizeof(q->target),"\\\\%s",ip);
+    if(n>=0&&(size_t)n+2+strlen(station)<sizeof(q->target))memcpy(q->target+n+1,station,strlen(station)+1);else n=-1;
     if(n<0||(size_t)n>=sizeof(q->target)||strlen(user)>=sizeof(q->user)||strlen(domain)>=sizeof(q->domain)||(password&&strlen(password)>=sizeof(q->password))) { use_erase(q,sizeof(*q));free(q);return -ENAMETOOLONG; }
     strcpy(q->user,user);strcpy(q->domain,domain);if(password)strcpy(q->password,password);
-    q->operation=CIUKI_NETWORK_MAP;q->letter=0;q->flags=0;
+    q->operation=CIUKI_NETWORK_DOMAIN_LOGON;q->letter=0;q->flags=0;
     e=use_call(q);use_erase(q->password,sizeof(q->password));
-    if(!e) {   /* the validation is the session setup; do not keep a connection the user did not ask for */
-        struct ciuki_network_mapping *d=q;memset(d->user,0,sizeof(d->user));memset(d->domain,0,sizeof(d->domain));
-        d->operation=CIUKI_NETWORK_DISCONNECT;d->letter=0;d->flags=CIUKI_NETWORK_FORCE;(void)use_call(d);
+    if(!e) {   /* the kernel kept no connection: the validation and the logon record used a session of their own */
         term_printf(t,_("The domain controller %s has validated the logon of %s in the domain %s.\n"),ip,user,domain);
+        q->target[sizeof(q->target)-1]=0;
+        if(q->target[0])term_printf(t,_("Logon script: %s\n"),q->target);
     } else if(e==-EACCES) term_write(t,_("The domain password you supplied is not correct.\n"));
     else term_write(t,_("No domain server was available to validate your password.\n"));
     use_erase(q,sizeof(*q));free(q);return e;

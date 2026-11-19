@@ -20,7 +20,9 @@ static uint8_t last_callname[16];
 static struct ciuki_netbios_preload preload_seen[CIUKI_NETBIOS_PRELOAD_MAX]; static unsigned preloaded;
 /* fx-bc-net7: a #PRE line is in the name cache from startup and answers first (round 1);
  * GAMEHOST without #PRE keeps the WINS-before-LMHOSTS order of nw3. */
-static const char lmhosts[] = "10.1.1.7 GAMEHOST\n10.1.1.8 LMONLY\n10.1.1.9 preloaded #PRE\n10.1.1.10 DC1 #PRE #DOM:workgrp\n\"PRINTER        \\0x20\" 10.1.1.11\n10.1.1.12 \"FAX            \\0x03\" #PRE\n";
+static const char lmhosts[] = "10.1.1.7 GAMEHOST\n10.1.1.8 LMONLY\n10.1.1.9 preloaded #PRE\n10.1.1.10 DC1 #PRE #DOM:workgrp\n\"PRINTER        \\0x20\" 10.1.1.11\n10.1.1.12 \"FAX            \\0x03\" #PRE\n"
+    /* fx-gap61 round 3: the KB Q150800 domain master browser line (the Browser half of #DOM). */
+    "10.1.1.13 \"OFFICE         \\0x1b\"\n";
 int fake_open(const char *path, int flags, ...) { (void)flags; CHECK(!strcmp(path, "/dev/net")); return 42; }
 int fake_close(int fd) { CHECK(fd == 42); return 0; }
 int ciuki_devctl(int fd, uint32_t op, void *record, uint32_t size)
@@ -79,6 +81,8 @@ int main(void)
     engine_mode = 1;
     CHECK(!ciuki_netbios_resolve("LMONLY", 0x20, &a) && a == inet_addr("10.1.1.8"));
     CHECK(ciuki_netbios_resolve("NOWHERE", 0x20, &a) == -1 && errno == EHOSTUNREACH);
+    CHECK(!ciuki_netbios_resolve("office", 0x1b, &a) && a == inet_addr("10.1.1.13"));        /* <domain><1B> */
+    CHECK(ciuki_netbios_resolve("OFFICE", 0x1c, &a) == -1 && errno == EHOSTUNREACH);         /* only the explicit suffix */
     /* Without the kernel control: direct broadcast, then LMHOSTS. */
     engine_mode = 2;
     CHECK(!ciuki_netbios_resolve("GAMEHOST", 0x20, &a) && a == inet_addr("10.1.1.7") && broadcasts == 1);

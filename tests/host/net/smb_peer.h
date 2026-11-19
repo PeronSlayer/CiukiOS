@@ -30,6 +30,8 @@ struct peer {
     unsigned dfs_tree,flags2_seen,dfs_request_len,dfs_response_len,dfs_calls;
     unsigned char dfs_request[2200],dfs_response[4096];
     char last_path[1100];
+    /* fx-gap61 round 3: RAP NetWkstaUserLogon (opcode 132) answer: parameters and data the test authors. */
+    unsigned logon_calls,logon_param_len,logon_data_len;unsigned char logon_param[8],logon_data[512];char logon_user[32],logon_station[32];
     void (*verify)(struct peer *,const unsigned char *,size_t);
     void (*seal)(struct peer *,unsigned char *,size_t);
 };
@@ -100,6 +102,16 @@ static void reply(struct peer *s)
         for(unsigned i=26;i<34;i++)assert(!rap[i]);for(unsigned i=38;i<50;i++)assert(!rap[i]);assert(le16(rap+50)==0 && le16(rap+52)==4);
         if(!s->rap_status)s->rap_changes++;
         w16(p+33,4);w16(p+39,4);w16(p+41,s->rap_bad_offset ? 65535 : (unsigned)at);w16(p+at,s->rap_status);data=4;
+    } else if(cmd==0x25 && le16(q+53)+2<=s->sent-4 && le16(q+le16(q+53))==132) {
+        /* RAP NetWkstaUserLogon: descriptors, level 1, user_logon_req_1 (54 bytes), two buffer sizes. */
+        unsigned count=le16(q+51),offset=le16(q+53);assert(count==94 && offset+count<=s->sent-4);
+        const unsigned char *rap=q+offset;assert(!memcmp(rap+2,"OOWb54WrLh\0WB21BWDWWDDDDDDDzzzD\0",32) && le16(rap+34)==1);
+        memcpy(s->logon_user,rap+36,21);s->logon_user[21]=0;memcpy(s->logon_station,rap+74,16);s->logon_station[16]=0;
+        for(unsigned i=57;i<74;i++)assert(!rap[i]);                                /* no password travels in the request */
+        assert(le16(rap+90)>=78 && le16(rap+92)==le16(rap+90));s->logon_calls++;
+        memcpy(p+at,s->logon_param,s->logon_param_len);memcpy(p+at+s->logon_param_len,s->logon_data,s->logon_data_len);
+        w16(p+33,s->logon_param_len);w16(p+35,s->logon_data_len);w16(p+39,s->logon_param_len);w16(p+41,(unsigned)at);
+        w16(p+45,s->logon_data_len);w16(p+47,(unsigned)at+s->logon_param_len);data=s->logon_param_len+s->logon_data_len;
     } else if(cmd==0x25) {
         assert(q[32]==14&&q[59]==0);unsigned po=le16(q+53);assert(po+19<=s->sent-4);
         assert(!memcmp(q+po,"\0\0WrLeh\0B13BWz\0\1\0",17));assert(le16(q+po+17)>8192);
