@@ -140,3 +140,140 @@ functions never count.
 - `[dosvm] control_refused` during the intro and the menu: which of
   `hooked`/`form`/`frame` carries the ~6 400 AH=2Ch calls per second.
 - `[vm-audio] cadence` and `vm_perf_share` as above, for comparison.
+
+## Round 2 (2026-11-19 13:00–14:00): full-screen stutter records and the timer-read exit
+
+Owner correction (lead notes 09:36–09:39): Warcraft II is installed and runs
+from C: through the IFS, not from the CD, so the ATAPI DMA of Fix 1 does not
+touch this case. Audio and video stutter together when the game's sound is
+on; both T23 logs above were taken with the sound off (`[dos-output]
+path=pcm energy=0,0` throughout).
+
+### What the logs say about each suspected delay (5aa45cc4, gen 101098)
+
+The clip itself is a mode 13h full screen: `fullscreen_exec fn=0013`
+(lines 2027 and 2142 of `wc2-intro-0936.txt`) starts 22 windows
+(n=10..31, 110 s, the length of the intro) with the same pattern, and the
+VBE 101h menu follows (`fn=4f02`, n=32..53); after the menu's idle time
+the game returns to 13h and the pattern repeats (n=55..). Per 5 s window
+of the clip:
+
+| Question | Records | Finding |
+| --- | --- | --- |
+| IFS reads and declines | `[dosvm] ifs_fast` | 4–5 reads/s, 3–16 KB/s during the clip; 10 declines in the whole session against 7 505 served reads. The ordinary INT 21h 3Fh route (vm_perf_vector `path=int ax=3f00`) costs ~140 µs a call, but only at load time (1 584 calls in the first window). Not a clip-time delay. |
+| Timer interrupt delivery | `vm_perf_service pit=1000/5966`, `[vm-audio] cadence_clock`, `irq_delivery`, `[dosvm] clock` | Channel 0 at divisor 5966 (200 Hz): exactly 1 000 periods per window, `irq0_coalesced` constant (2 737) through the clip, `cadence_clock gap_max_ms` 3–9, `irq0_owed_max=2`; the VM clock ran inline in the worker for ~1 100 ticks/s and was signalled to vm-clock ~45 times/s. IRQ 0 reaches the guest at its rate. |
+| VM time slices | `[cpu] top`, `[cpu] window_ms`, `vm_perf_share` | `idle_pm=0`: the host was not idle. dosvm 801–823 ‰, audio-refill 50 ‰ (mixing a silent VM source), device-work 33 ‰, desktop 30–40 ‰; `boosts_starvation` 227–243 per 2 s (each at most one tick), `desktop_share` lent turns ≤ 1 ms. Off-CPU 0.75–0.85 s per 5 s; how it is spread (many 1 ms turns or a few long gaps) is not in any record: `vm_perf_sched` below adds it. |
+| Sound Blaster refill | `vm_perf_service audio_us`, `irq_delivery` | 34 ms of VM-clock audio work per 5 s; SB IRQ deliveries 11/s (silence keeps DMA running), 46–50 of 54 under 1 ms, at most 1–2 in 5–20 ms per window. No log with the sound on exists yet. |
+| Monitor cost | `vm_perf_cost`, `vm_perf_port`, `vm_perf_phase` | 70 % of the CPU: `pit_pic` 1.15 s (port 40h 35 571 exits at 24.1 µs on the lean burst, port 43h 34 877 exits at 8.1 µs at trap entry), `pm_int` 1.02 s (INT 21h AH=2Ch from PM, 34 295 calls on the ordinary route), `pm_flags` 0.97 s (139 266 CLI/STI at 7 µs, already at trap entry). Guest code: 142–145 ‰. |
+
+Common cause of the joint audio/video stutter: with no idle time left, the
+guest gets 14 % of the CPU while the monitor spends 70 % on the player's
+timer polling (about 7 000 timer reads a second, each an 8254 latch command
+and two counter reads, plus an INT 21h AH=2Ch and CLI/STI). The polling
+runs at a constant rate, so these records cannot show whether frames come
+late; the new records below measure it on the next run. Windows 98 gives a
+DOS game foreground and exclusive priority without PIF settings (Resource
+Kit ch. 25, wrkc25_3: "foreground and background priorities, exclusive
+priority, video memory usage, and video port monitoring" are managed
+automatically); whether the off-CPU 15 % here comes as short turns or as
+gaps long enough to drop a frame is what `vm_perf_sched` reports.
+
+### Fix 3: the 8254 timer read retires in one trap-entry exit
+
+Before: the latch command `OUT 43h,AL` retired alone at trap entry
+(dosvm_trap_fast; 8.1 µs) whenever the next instruction was not a burst
+candidate, and the two `IN AL,40h` reads took the ordinary exit and its
+lean burst (24.1 µs): two exits and 32.2 µs per timer read.
+
+Now (dosvm.c `pit_run_plan`, `fast_pit_run`): after a PIT access at trap
+entry, the run continues at trap entry through further PIT accesses (40h
+reads, 43h counter-latch commands: `dosvm_io_hot`'s own admission; a
+programming write still takes the ordinary route) and through the
+register-only instructions of timer-read code: MOV AL,imm8; MOV AH,AL
+(88 C4 / 8A E0); XCHG AH,AL (86 C4 / 86 E0); XOR AL,AL and XOR (E)AX,(E)AX
+(OF=CF=SF=0, ZF=PF=1, AF kept: undefined per the Intel SDM vol. 2B XOR
+entry); MOV (E)DX,imm; NOP; and the AT I/O-recovery `JMP $+2` (EB 00).
+Setup instructions retire only together with a following port cycle, as in
+the io_burst rule. Before every further instruction the burst's stop
+conditions apply (TF, DR7, return steps, a shadow, a reschedule, the VM
+stopping, an IRQ pending with virtual IF set). A run whose first stop is an
+instruction the lean burst could continue (another hot port, string I/O)
+keeps the previous route. The latched count is frozen until both bytes are
+read (Intel 8254 datasheet 231164-005, Counter Latch Command), so the whole
+read is device-model work, as a VxD port trap handler serves a trapped
+timer port in Windows 98 (Windows 98 Resource Kit ch. 28, "The
+Virtualization Driver", wrkc28_3: the VTD virtualizes the timer, and a DOS game's
+direct port access is trapped and served by the VxD ("Legacy
+Virtualization Drivers", wrkc28_3); each MS-DOS application runs in its own
+VM, ch. 28 "Application Support", wrkc28_10).
+
+Host evidence (`tests/host/dosvm_dosvideo2_test.inc`, production monitor
+with libcvx as the CPU, 20 timer reads per shape, registers, flags, EIP,
+PIT state and V86 instruction counts identical on the reference, lean and
+trap-entry routes):
+
+| Shape | Exits ref/lean/entry | Entry route | T23 cost model per read |
+| --- | --- | --- | --- |
+| PM32 latch, JMP $+2, IN, MOV AH,AL, IN, XCHG | 60/40/20 | 20 trap-entry exits, 40 run cycles | 8.1 µs (before: 40 exits, 32.2 µs) |
+| PM32 latch, XOR EAX,EAX, IN, 8A MOV, IN, XCHG | 60/60/20 | 20 | 8.1 µs |
+| PM32 latch, IN, 8A MOV AH,AL, IN | 60/40/20 | 20 | 8.1 µs |
+| V86 DX forms (MOV DX / OUT DX / IN DX) | 60/20/20 | 20 (before: lean) | 8.1 µs |
+| V86 latch, JMP $+2, read pair | 60/40/20 | 20 | 8.1 µs |
+| V86 IRQ 0 pending with IF set at the latch | 61/41/22 | the run stops at the latch; same delivery boundary | — |
+| PM32 pair followed by IN AL,21h | lean 20, entry 20 | 0 trap-entry exits (lean burst kept) | — |
+
+The cost model takes the T23's measured per-exit costs (window n=15:
+43h at trap entry 283 594 µs / 34 877, 40h on the lean burst
+856 358 µs / 35 571). Negative control: the same suite on the previous
+`dosvm.c` gives entry=40 and 32.2 µs per read and fails. At the clip's
+7 000 reads/s the model saves about 0.17 s of every second of CPU, more
+than the guest's whole 0.145 s share; the measured gain is for the T23 run.
+
+### New records (full screen only)
+
+Emitted in the 5 s disk window of a VM that held the full screen in that
+window, beside the existing `vm_perf_*` rows; that window skips its
+all-zero windowed-presenter rows (`vm_perf_video`, `vm_perf_present`,
+`vm_perf_presenter`, `vm_perf_tracker`), so the f1-86 four-VM stalled-drain
+slot budget (255) is unchanged for windowed VMs and lower in full screen.
+Counters are written by IF-clear producers into an active bank; the
+reporter detaches it with one store and formats and clears it with IF set
+(f3-31: no IF-clear division, clear or copy is added to the report).
+
+- `vm_perf_sched run=min/avg/max/seconds pre=N wait_ms=sum/max
+  hist=<1,1-5,5-20,20-50,>=50 ms by=task#id blk=N/max_ms`: the VM worker's
+  on-CPU share of each closed one-second bucket (permille), its preemptions
+  with the time until it ran again and the task that ran during the longest
+  one, and its voluntary blocks (HLT/idle sleep, I/O waits).
+- `vm_perf_irqlat irq0=n/avg_us/max_us h0=<0.5,0.5-2,2-5,5-20,>=20 ms
+  sb=line:n/avg/max hsb=...`: from the request to the guest's acceptance;
+  IRQ 0's request is its 8254 edge (dosvm_pit.c `pit_edge_at`), coalesced
+  and held time included; the SB line from its raise.
+- `vm_perf_ifs reads= bytes= us= max_us= hist=<0.1,0.1-1,1-5,5-20,>=20 ms
+  declined= declined_us=`: the service time of each monitor-served INT 21h
+  3Fh and of the declined ones.
+- `vm_perf_frames samples= gap_max_ms= updates= frames= int_ms=avg/max
+  hist=<50,50-84,84-134,134-250,250-500,>=500 ms`: the display watchdog's
+  samples of the aperture (planar/13h: PTE D bits moved into the existing
+  full-screen dirty record, as the f3-61 one-second sample does) or of the
+  LFB (`dosvm_vbe_flush`'s own result) about every 10 ms; a frame starts at
+  a dirty sample after a clean one. A 15 fps Smacker clip shows its
+  intervals in 50–84 ms; a stutter shows as 134+ ms intervals; `gap_max_ms`
+  shows whether the sampler itself was held off.
+- `vm_perf_site port= hits= run= pm|rm=cs:eip bytes=`: the code bytes at the
+  window's first PIT access offered to trap entry, the window's such
+  accesses, and the PIT cycles the runs retired: the real instruction shape
+  of the game's timer read.
+
+### T23 records to check (round 2)
+
+- During the intro (mode 13h): `vm_perf_site run=` about twice `hits=`
+  (both reads joined the latch), `vm_perf_port` 0040h near zero and 0043h
+  carrying the reads; `vm_perf_share guest_permille` above 145.
+- `vm_perf_frames int_ms` near 66 (15 fps) and `hist` empty from 134 ms up;
+  otherwise `vm_perf_sched` (long `wait_ms`, its `by=`) and
+  `vm_perf_irqlat` (IRQ 0 or SB above 5 ms) for the same window.
+- `[dosvm] control_refused` (Fix 2): the gate that keeps AH=2Ch off the
+  entry route.
+- With the sound on: `vm_perf_irqlat hsb=` and `[vm-audio] cadence` for the
+  SB refill, and `vm_perf_frames` in the same windows.

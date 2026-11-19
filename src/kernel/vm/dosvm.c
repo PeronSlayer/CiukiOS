@@ -640,6 +640,139 @@ static bool fast_control(struct dosvm *v, struct v86_frame *f, const struct dpmi
     } else dpmi_entry_flags(v, f, cs, op);
     return fast_finish(v, f, 0);
 }
+/* ---- fx-dosvideo round 2: trap-entry PIT runs ----
+ * T23 5aa45cc4, Warcraft II intro (full screen, 110 s): about 7000 timer
+ * reads a second, each an OUT 43h latch command and two IN 40h reads.
+ * The latch retired alone at trap entry (8 us, vm_perf_port 0043h) and the
+ * reads took the ordinary exit and its lean burst (24 us, 0040h): 1.1-1.2 s
+ * of monitor time in every 5 s window, with the guest at 14 % of the CPU.
+ * The 8254 latch command freezes the count until both bytes are read
+ * (Intel 231164-005, "Counter Latch Command"), so the whole read is pure
+ * device-model work. A run continues at trap entry through PIT accesses
+ * (40h reads, 43h latch commands: dosvm_io_hot's own admission) and the
+ * register-only instructions that join them in timer-read code: MOV AL,imm8,
+ * MOV AH,AL, XCHG AH,AL, XOR AL,AL / XOR (E)AX,(E)AX, MOV (E)DX,imm, NOP and
+ * the AT I/O-recovery JMP $+2. Setup retires only together with a following
+ * port cycle (the io_burst rule). The burst's stop conditions are checked
+ * before every further instruction; a run whose successor the lean burst
+ * could continue (another hot port, string I/O) keeps that route. */
+enum { PIT_STEP_STOP, PIT_STEP_SETUP, PIT_STEP_IO };
+#define PIT_RUN_MAX 12u
+struct pit_step {
+    uint8_t kind, len, op, modrm;
+    uint16_t port;
+    uint32_t imm;
+};
+static void pit_step_decode(struct dosvm *v, const struct v86_frame *f, const struct dpmi_seg *cs,
+                            unsigned at, uint16_t dx, struct pit_step *s)
+{
+    uint8_t b[5] = {0};
+    bool big = cs && cs->big;
+    *s = (struct pit_step){PIT_STEP_STOP, 0, 0, 0, 0, 0};
+    if (!lean_fetch(v, f, cs, at, &b[0])) return;
+    s->op = b[0];
+    switch (b[0]) {
+    case 0x90: s->kind = PIT_STEP_SETUP; s->len = 1; return;
+    case 0xEB: case 0xB0:
+        if (!lean_fetch(v, f, cs, at + 1, &b[1]) || (b[0] == 0xEB && b[1])) return;
+        s->imm = b[1]; s->kind = PIT_STEP_SETUP; s->len = 2; return;
+    case 0x88: case 0x8A: case 0x86: case 0x30: case 0x31: case 0x32: case 0x33:
+        if (!lean_fetch(v, f, cs, at + 1, &b[1])) return;
+        if (((b[0] == 0x88 || b[0] == 0x86) && b[1] == 0xC4) || ((b[0] == 0x8A || b[0] == 0x86) && b[1] == 0xE0) ||
+            (b[0] >= 0x30 && b[0] <= 0x33 && b[1] == 0xC0)) {
+            s->modrm = b[1]; s->kind = PIT_STEP_SETUP; s->len = 2;
+        }
+        return;
+    case 0xBA: {
+        unsigned bytes = big ? 4 : 2;
+        for (unsigned i = 0; i < bytes; i++) {
+            if (!lean_fetch(v, f, cs, at + 1 + i, &b[1 + i])) return;
+            s->imm |= (uint32_t)b[1 + i] << (8 * i);
+        }
+        s->kind = PIT_STEP_SETUP; s->len = (uint8_t)(1 + bytes); return;
+    }
+    case 0xE4: case 0xE6:
+        if (!lean_fetch(v, f, cs, at + 1, &b[1])) return;
+        s->port = b[1]; s->len = 2; break;
+    case 0xEC: case 0xEE: s->port = dx; s->len = 1; break;
+    default: return;
+    }
+    if (s->port == 0x40 || s->port == 0x43) s->kind = PIT_STEP_IO;
+    else s->len = 0;
+}
+/* The run after a first PIT access of length len: true when the trap-entry
+ * route keeps it (its first stop is not an instruction the lean burst
+ * could continue with). */
+static bool pit_run_plan(struct dosvm *v, const struct v86_frame *f, const struct dpmi_seg *cs, unsigned len)
+{
+    uint16_t dx = (uint16_t)f->tf.edx;
+    unsigned at = len;
+    for (unsigned n = 0; n < PIT_RUN_MAX; n++) {
+        struct pit_step s;
+        pit_step_decode(v, f, cs, at, dx, &s);
+        if (s.kind == PIT_STEP_STOP) {
+            uint8_t next;
+            return lean_fetch(v, f, cs, at, &next) && !io_burst_candidate(next);
+        }
+        if (s.op == 0xBA) dx = (uint16_t)s.imm;
+        at += s.len;
+    }
+    return true; /* the budget ends the run; the rest traps again */
+}
+static bool pit_run_blocked(const struct dosvm *v, const struct v86_frame *f)
+{
+    return v->info.state >= DOSVM_STOPPING || g_need_resched || (f->tf.eflags & V86_TF) ||
+        v->dpmi.dr7 || v->dpmi.return_steps || v->monitor.shadow || v->dpmi.shadow ||
+        (v86_vif(&v->monitor) && v86_irq_pending(&v->monitor) >= 0);
+}
+static void pit_run_setup(struct v86_frame *n, const struct pit_step *s, bool big)
+{
+    uint32_t a = n->tf.eax;
+    switch (s->op) {
+    case 0xB0: a = (a & ~0xFFu) | s->imm; break;
+    case 0x88: case 0x8A: a = (a & ~0xFF00u) | ((a & 0xFFu) << 8); break;  /* MOV AH,AL */
+    case 0x86: a = (a & ~0xFFFFu) | ((a & 0xFFu) << 8) | ((a >> 8) & 0xFFu); break; /* XCHG AH,AL */
+    case 0x30: case 0x32: case 0x31: case 0x33:
+        if (s->op == 0x30 || s->op == 0x32) a &= ~0xFFu;      /* XOR AL,AL */
+        else a = big ? 0 : a & ~0xFFFFu;                       /* XOR (E)AX,(E)AX */
+        /* XOR r,r: OF=CF=SF=0, ZF=PF=1; AF undefined (Intel SDM 2B XOR), kept. */
+        n->tf.eflags = (n->tf.eflags & ~0x8C5u) | 0x44u;
+        break;
+    case 0xBA:
+        n->tf.edx = big ? s->imm : (n->tf.edx & ~0xFFFFu) | (uint16_t)s->imm; break;
+    default: break; /* NOP, JMP $+2 */
+    }
+    n->tf.eax = a;
+}
+/* Retire the run that follows the first, already retired PIT access. */
+static void fast_pit_run(struct dosvm *v, struct v86_frame *f, const struct dpmi_seg *cs)
+{
+    bool big = cs && cs->big, pm = !(f->tf.eflags & V86_VM);
+    struct v86_frame n = *f;
+    unsigned at = 0;
+    for (unsigned steps = 0; steps < PIT_RUN_MAX && !pit_run_blocked(v, f); steps++) {
+        struct pit_step s;
+        pit_step_decode(v, f, cs, at, (uint16_t)n.tf.edx, &s);
+        if (s.kind == PIT_STEP_STOP) return;
+        if (s.kind == PIT_STEP_SETUP) {
+            pit_run_setup(&n, &s, big);
+            at += s.len;
+            continue;
+        }
+        bool write = s.op == 0xE6 || s.op == 0xEE;
+        uint32_t value = n.tf.eax;
+        int e = 0;
+        /* Refused before any device state changed (a programming write):
+         * the setup and this cycle stay for the next exit. */
+        if (!dosvm_io_hot(v, s.port, 1, write, &value, &e) || e) return;
+        if (!write) n.tf.eax = (n.tf.eax & ~0xFFu) | (value & 0xFFu);
+        n.tf.eip += at + s.len;
+        if (!big) n.tf.eip &= 0xFFFF;
+        *f = n; at = 0;
+        if (!pm) v->monitor.stats.insn[write ? V86_OUT : V86_IN]++;
+        v->perf.batched++; v->cad.w[v->cad.bank].pit_run++;
+    }
+}
 /* The IRQ-off part of dosvm_trap_fast; its I/O time on the phase clock. */
 static bool fast_retire(struct dosvm *v, struct trap_frame *tf, const struct dpmi_seg *cs,
                         uint8_t op, unsigned len, uint16_t port, bool select)
@@ -690,6 +823,7 @@ static bool fast_retire(struct dosvm *v, struct trap_frame *tf, const struct dpm
     }
     tf->eip += len;
     if (!cs || !cs->big) tf->eip &= 0xFFFF;
+    if (!select && (port == 0x40 || port == 0x43)) fast_pit_run(v, f, cs); /* fx-dosvideo r2 */
     /* fx-oplpoll: a status read retires the delay that follows with it;
      * fx-wc2-pmflags: an index or data write too (the register write's
      * delays and its second OUT, dosvm_opl_poll.inc). */
@@ -778,9 +912,19 @@ bool dosvm_trap_fast(struct trap_frame *tf)
             port = imm;
         }
         if (!fast_port(v, port)) return false;
-        if (port >= 0x40 && port <= 0x43) {
-            uint8_t next;
-            if (!lean_fetch(v, f, cs, len, &next) || io_burst_candidate(next)) return false;
+        if (port >= 0x40 && port <= 0x43 && !pit_run_plan(v, f, cs, len)) return false;
+    }
+    /* fx-dosvideo r2 (vm_perf_site): the code at a PIT access that retires
+     * alone, once per window (T23 5aa45cc4: 7000 latch/read pairs a second
+     * took two exits each in the Warcraft II intro). */
+    if (!select && port >= 0x40 && port <= 0x43) {
+        struct dosvm_cad_window *cw = &v->cad.w[v->cad.bank];
+        cw->site_hits++;
+        if (!cw->site_len) {
+            unsigned n = 0;
+            while (n < sizeof(cw->site_bytes) && lean_fetch(v, f, cs, n, &cw->site_bytes[n])) n++;
+            cw->site_len = (uint8_t)n; cw->site_port = port; cw->site_pm = pm;
+            cw->site_cs = (uint16_t)tf->cs; cw->site_eip = tf->eip;
         }
     }
     crit_begin();
@@ -1354,7 +1498,7 @@ void dosvm_task_switch(const struct task *t)
     struct dosvm *v = owner(t);
     arch_vme_install(v && v->vme_live ? v->int_redirection : 0, v && v->vme_live);
     if (v && v->pvi_live) arch_pvi_install(true);
-    perf_switch(v);
+    perf_switch_by(v, t);
     /* fx-kfix-r7: Protected's return breakpoint (v->wp.bp_dr7) also lives
      * in a VM without a DPMI client; both sets load with the worker. */
     uint32_t dr7 = v ? v->dpmi.dr7 | v->wp.bp_dr7 : 0;
@@ -2213,6 +2357,7 @@ stop_return:
      * With physical IF clear there is no new gap between this and IRET. */
     dosvm_pit_sync(v);
     e = v86_vif(&v->monitor) && dosvm_pic_pending(&v->monitor) >= 0 ? dosvm_deliver_irq(v, f) : 0;
+    dosvm_cad_irq_check(v); /* fx-dosvideo r2: any acceptance during this exit */
     if (e < 0) {
         sti();
         v->info.fault_vector = tf->vector;
@@ -2962,6 +3107,7 @@ bool dosvm_irq_raise(struct dosvm_key key, unsigned irq)
     struct dosvm *v = dosvm_lookup(key);
     if (!v || !dosvm_valid(key) || irq >= 16) return false;
     uint32_t flags = irq_save();
+    dosvm_cad_irq_request(v, irq, dosvm_perf_stamp()); /* fx-dosvideo r2: held time included */
     if (dosvm_irq_held(v, irq)) v->irq.owed |= 1u << irq;
     else v86_irq_raise(&v->monitor, irq);
     irq_restore(flags);
