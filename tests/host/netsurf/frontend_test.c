@@ -101,9 +101,33 @@ static void click_at(int x,int y)
 static void shortcut(int code)
 { input(CIUKI_INPUT_KEY,DU_KEY_LCTRL,1,0);press_key(code);input(CIUKI_INPUT_KEY,DU_KEY_LCTRL,0,0); }
 static void drain(void);
+/* nsband (2026-11-19): after the tab strip is invalidated and the whole chrome marked dirty (tab_show),
+ * the first frame must still paint the toolbar; real-data frame check at this window's size. */
+static int painted_pixels(struct du_rect r)
+{
+    int n=0;
+    for(int y=r.y;y<r.y+r.h;y++)for(int x=r.x;x<r.x+r.w;x++)n+=(ui.canvas.pixels[(size_t)y*ui.canvas.width+x]&0xffffff)!=0;
+    return n;
+}
+static void toolbar_first_frame_checks(void)
+{
+    struct du_rect toolbar={0,CIUKI_CHROME_TABS_H,ui.canvas.width,CIUKI_CHROME_TOOLBAR_H};
+    for(int pass=0;pass<2;pass++) {
+        memset(ui.canvas.pixels,0,(size_t)ui.canvas.width*CIUKI_BROWSER_TOP*4);
+        ciuki_chrome_ui_set_tabs(&ui,&tabs);ui.dirty=1;      /* what tab_show does, with a stale region left */
+        if(pass)du_invalidate(&ui,du_get(&ui,TABS)->box);
+        ciuki_chrome_render();
+        assert(painted_pixels(toolbar)==toolbar.w*toolbar.h);
+        assert(painted_pixels(du_get(&ui,URL)->box)==du_get(&ui,URL)->box.w*du_get(&ui,URL)->box.h);
+        assert(painted_pixels(du_get(&ui,BACK)->box)>0);
+        assert(painted_pixels(du_get(&ui,WALLPAPER)->box)>0);
+        assert(painted_pixels((struct du_rect){0,0,ui.canvas.width,CIUKI_CHROME_TABS_H})==ui.canvas.width*CIUKI_CHROME_TABS_H);
+    }
+}
 static void chrome_checks(void)
 {
     struct ciuki_browser_surface *s=&test_surface;
+    toolbar_first_frame_checks();
     intercept_actions=true;
     struct du_widget *url=du_get(&ui,URL);
     du_set_text(url,"http://old.example/");
