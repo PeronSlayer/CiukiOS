@@ -229,11 +229,16 @@ static void command(struct re_app *a, int id)
         } else if (!a->nodes[a->selected].depth) { error(a, _("Cannot delete a root"), EACCES); clear_pending(a); return; }
         confirm(a, a->deleting_value ? _("Delete this value?") : _("Delete this key and all its subkeys and values?"));
     } else if (id == RE_IMPORT || id == RE_EXPORT) {
-        static struct du_file_filter types[2];   /* the dialog keeps the pointer */
-        types[0] = (struct du_file_filter){_("Registration Files (*.reg)"), "*.reg"}; types[1] = (struct du_file_filter){_("All Files (*.*)"), "*.*"};
+        /* The dialog keeps the pointer. Filter index = reg_file_format for export (XF-5). */
+        static struct du_file_filter types[5];
+        types[0] = (struct du_file_filter){_("Registration Files (*.reg)"), "*.reg"};
+        types[1] = (struct du_file_filter){_("Windows 98 Registration Files, REGEDIT4 (*.reg)"), "*.reg"};
+        types[2] = (struct du_file_filter){_("Registry Editor 5.00 Registration Files (*.reg)"), "*.reg"};
+        types[3] = (struct du_file_filter){_("Windows 9x Registry Hive (*.dat)"), "*.dat"};
+        types[4] = (struct du_file_filter){_("All Files (*.*)"), "*.*"};
         struct du_file_options o = {.flags = id == RE_EXPORT ? DU_FILE_SAVE | DU_FILE_OVERWRITE_PROMPT : DU_FILE_FILE_MUST_EXIST,
             .title = id == RE_EXPORT ? _("Export branch") : _("Import registry file"), .folder = profile_home(), .name = "registry.reg",
-            .filters = types, .filter_count = 2, .default_ext = "reg"};
+            .filters = types, .filter_count = 5, .default_ext = "reg"};
         if (du_file_open(a->ui, RE_FILE, &o)) error(a, _("File dialog"), errno);
     }
 }
@@ -242,7 +247,11 @@ static void apply(struct re_app *a)
     struct reg_root *r = a->roots[a->pending_root]; int result;
     if (a->operation == RE_NEW_KEY) result = reg_create_key(r, a->pending_text);
     else if (a->operation == RE_DELETE) result = reg_delete(r, a->pending_key, a->deleting_value ? a->pending_name : NULL);
-    else if (a->operation == RE_IMPORT) result = reg_import(r, a->pending_text);
+    else if (a->operation == RE_IMPORT) {
+        /* Native text, REGEDIT4/5 and CREG hives are told apart by content; a hive merges at the selected key. */
+        result = reg_file_kind(a->pending_text) == REG_FILE_CREG ? reg_import_creg(r, a->pending_key, a->pending_text)
+                                                                 : reg_import(r, a->pending_text);
+    }
     else result = reg_set_text(r, a->pending_key, a->pending_name, a->pending_text);
     if (result) { int e = errno; clear_pending(a); error(a, _("Change failed"), e); return; }
     clear_pending(a); if (re_refresh(a)) error(a, _("Refresh failed"), errno);
@@ -270,7 +279,8 @@ void re_event(struct du_ui *u, const struct du_event *e, void *user)
                 free(a->pending_text); a->pending_text = strdup(e->text);
                 if (!a->pending_text) { error(a, _("Input"), ENOMEM); clear_pending(a); return; }
                 if (e->id == RE_FILE && a->operation == RE_EXPORT) {
-                    int result = reg_export(a->roots[a->pending_root], a->pending_key, a->pending_text), err = errno;
+                    int result = reg_export_as(a->roots[a->pending_root], a->pending_key, a->pending_text,
+                                               e->key <= REG_FILE_CREG ? (enum reg_file_format)e->key : REG_FILE_NATIVE), err = errno;
                     clear_pending(a); if (result) error(a, _("Export failed"), err); else du_set_text(du_get(u, RE_STATUS), _("Branch exported"));
                 } else confirm(a, a->operation == RE_IMPORT ? _("Merge this file into the selected root?") : _("Save this value?"));
             }

@@ -1,0 +1,14 @@
+CiukiOS ZIP reader (sdk/libzip, directive fx-gap61 row XF-6)
+
+zlib 1.3.1, inflate side: https://github.com/madler/zlib/tree/v1.3.1
+Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler. zlib licence (sdk/libzip/LICENSE).
+
+minizip 1.1 / zip64 (contrib/minizip of the same tag): unzip.c, unzip.h, ioapi.c, ioapi.h, crypt.h.
+Copyright (C) 1998-2010 Gilles Vollant, Even Rouault, Mathias Svensson; crypt.h
+Copyright (C) 1998-2005 Gilles Vollant (crypt.h is a modified version of the encryption code of the
+Info-ZIP distribution, see its file header). Distributed under the zlib licence terms, see
+sdk/libzip/unzip.h.
+
+The files are copied unmodified except unzip.c, from which three lines that unconditionally define
+NOUNCRYPT are removed (sdk/libzip/UPSTREAM.md lists every change and the sha256 of each file).
+sdk/libzip/ciukizip.c and ciukizip.h are CiukiOS glue under the repository licence.
