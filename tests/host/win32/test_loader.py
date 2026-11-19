@@ -140,6 +140,22 @@ class LoaderTests(unittest.TestCase):
                 self.assertIn('PASS fx-d3dinteg ddraw-wined3d(hw.dll)',result)
                 self.assertIn('PASS fx-hlplay-gl ddraw-wined3d(hw.dll) delay load',result)
 
+    def test_section_without_file_data_is_zero_filled(self):
+        """fx-inst-engines round 3: PointerToRawData 0 means no file data (Wine 10.0 map_image_into_view); the
+        shared PE mechanism copied SizeOfRawData bytes from offset 0 (the MZ header) into a DLL's .bss."""
+        out = ROOT / 'build/host/win32/loader'
+        out.mkdir(parents=True, exist_ok=True)
+        program = out / 'pe-bss'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+                        '-fno-sanitize-recover=all', str(ROOT / 'tests/host/win32/pe_bss_test.c'),
+                        str(ROOT / 'sdk/pe/pe.c'), '-o', str(program)], check=True)
+        result = subprocess.run([str(program)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS fx-inst-engines PE section without file data (PointerToRawData 0) zero-filled', result.stdout)
+        # the kernel's image seeding follows the same rule
+        self.assertIn('im->section[i].offset ? im->section[i].raw : 0',
+                      (ROOT / 'src/kernel/proc/win32/sections.c').read_text())
+
     def test_failed_load_keeps_a_bound_builtin_loadable(self):
         """fx-inst-engines: CONSUMER imports a name KNOWN (a builtin) lacks; the failed load must not forget the
         builtin whose view the production services keep mapped. Before, the next LoadLibrary("known.dll") was

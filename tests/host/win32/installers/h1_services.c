@@ -149,8 +149,76 @@ static int32_t file_io(uint32_t handle,uint32_t action,void *data,uint32_t at,ui
     int32_t e=record(&f,sizeof(f));*done=f.result;
     return e?e:(int32_t)f.error;
 }
+/* fx-inst-engines round 3: pagefile-backed sections (CreateFileMapping(INVALID_HANDLE_VALUE, ...)), served as the
+ * kernel serves them (src/kernel/proc/win32/sections.c w32_section_call/map_view): zero-filled and committed whole,
+ * a named one found again by its name (ERROR_ALREADY_EXISTS, 183, with a new handle to the same memory), every
+ * view of one section the same pages (shared memory: one memfd mapped MAP_SHARED; FILE_MAP_COPY a private copy of
+ * it), FILE_MAP_WRITE only on a read-write section, a busy preferred address ERROR_INVALID_ADDRESS (487) so the
+ * caller can retry without one. The reused Wine 10.0 DPLAYX (dlls/dplayx/dplayx_global.c DPLAYX_ConstructData)
+ * keeps its lobby data in such a section mapped at 0x50000000; H1 refused it (120) and its DllMain failed.
+ * Names are this process's: H1 runs each Win32 process in its own adapter, so two processes do not share one
+ * (the kernel's named sections are system-wide). */
+#define SHM_MAX 32u
+static struct {int fd;uint32_t bytes,refs,protect;uint16_t name[261];} shm[SHM_MAX];
+static int shm_section[128]; /* sections[i] is shm[shm_section[i]-1]; 0: a file section */
+static int shm_view[128];    /* views[v] maps a pagefile section (no file write-back) */
+static int pagefile_name(uint32_t at,uint16_t name[261]){
+    const uint16_t *p=(const uint16_t *)(uintptr_t)at;
+    for(unsigned i=0;i<=260;i++){name[i]=p[i];if(!p[i])return 0;}
+    return 206;
+}
+static int same_name(const uint16_t *x,const uint16_t *y){
+    for(unsigned i=0;i<261;i++){if(x[i]!=y[i])return 0;if(!x[i])return 1;}
+    return 1;
+}
+static void shm_release(unsigned k){
+    if(--shm[k].refs)return;
+    host_syscall(6,(ULONG)shm[k].fd,0,0,0,0,0);
+    shm[k].fd=0;shm[k].bytes=0;shm[k].name[0]=0;
+}
+static int32_t pagefile_section(struct ciuki_w32_section_args *a){
+    uint32_t declared=a->protect&~W32_PAGE_NOCACHE;
+    if((declared!=W32_PAGE_READONLY && declared!=W32_PAGE_READWRITE && declared!=W32_PAGE_WRITECOPY &&
+        declared!=W32_PAGE_EXECUTE_READ && declared!=W32_PAGE_EXECUTE_READWRITE && declared!=W32_PAGE_EXECUTE_WRITECOPY) ||
+       (a->flags&~1u) || !a->bytes){a->error=87;return 0;}
+    if(a->bytes>SECTION_MAX){a->error=8;return 0;}
+    uint16_t name[261]={0};
+    if(a->name){uint32_t e=(uint32_t)pagefile_name(a->name,name);if(e){a->error=e;return 0;}}
+    int found=-1;
+    for(unsigned k=0;name[0] && k<SHM_MAX;k++)if(shm[k].refs && same_name(shm[k].name,name)){found=(int)k;break;}
+    unsigned slot=128;
+    for(unsigned i=0;i<128;i++)if(!sections[i].data){slot=i;break;}
+    if(slot==128){a->error=8;return 0;}
+    if(found<0){
+        for(unsigned k=0;k<SHM_MAX;k++)if(!shm[k].refs){found=(int)k;break;}
+        if(found<0){a->error=8;return 0;}
+        static const char label[]="h1-section";
+        LONG fd=host_syscall(356,PTR(label),1 /* MFD_CLOEXEC */,0,0,0,0);
+        if(fd<0){a->error=8;return 0;}
+        uint32_t n=(a->bytes+4095u)&~4095u;
+        if(host_syscall(93,(ULONG)fd,n,0,0,0,0)<0){host_syscall(6,(ULONG)fd,0,0,0,0,0);a->error=8;return 0;}
+        shm[found].fd=(int)fd;shm[found].bytes=a->bytes;shm[found].refs=0;shm[found].protect=a->protect;
+        w32_copy(shm[found].name,name,sizeof(name));
+    }else a->error=183;
+    shm[found].refs++;
+    /* The section entry keeps no snapshot of its own: data marks the slot in use. */
+    sections[slot].data=(uint8_t *)&shm[found];sections[slot].bytes=shm[found].bytes;sections[slot].file=0;
+    sections[slot].protect=shm[found].protect;shm_section[slot]=found+1;
+    sections[slot].handle=0x50000000u+(++section_generation)*4u;a->result=sections[slot].handle;return 0;
+}
+/* A view of a pagefile section: its pages, at the preferred address when one is given. */
+static void *shm_map(unsigned k,uint32_t address,uint32_t n,uint32_t offset,int prot,int copy){
+    ULONG flags=(copy?2u /* MAP_PRIVATE */:1u /* MAP_SHARED */)|0x100000u /* MAP_FIXED_NOREPLACE */;
+    for(uint32_t at=address?address:0x01000000u;at<0x70000000u && n<=0x70000000u-at;at+=65536u){
+        LONG r=host_syscall(192,at,(n+4095u)&~4095u,(ULONG)prot,flags,(ULONG)shm[k].fd,offset/4096u);
+        if((ULONG)r<0xfffff001u)return (void *)(uintptr_t)(ULONG)r;
+        if(address)return 0;
+    }
+    return 0;
+}
 static int32_t readonly_section(struct ciuki_w32_section_args *a){
     a->error=0;a->result=0;
+    if(a->kind==W32_SEC_PAGEFILE)return pagefile_section(a);
     int writable=a->protect==W32_PAGE_READWRITE;
     if(a->kind!=W32_SEC_FILE || a->name ||
        (a->protect!=W32_PAGE_READONLY && !writable && a->protect!=W32_PAGE_WRITECOPY)){a->error=120;return 0;}
@@ -198,6 +266,10 @@ static int32_t readonly_section(struct ciuki_w32_section_args *a){
 static void section_release(unsigned s){
     if(sections[s].handle)return;
     for(unsigned v=0;v<128;v++)if(views[v].data && views[v].section==(int)s)return;
+    if(shm_section[s]){
+        shm_release((unsigned)shm_section[s]-1u);
+        shm_section[s]=0;sections[s].data=0;return;
+    }
     if(sections[s].file){
         struct ciuki_w32_object_args close={.header={1,sizeof(close),W32_OBJECT,0},.action=W32_OBJ_CLOSE,.handle=sections[s].file};
         record(&close,sizeof(close));
@@ -225,8 +297,22 @@ static int32_t readonly_view(struct ciuki_w32_view_args *a){
     if(a->action==W32_VIEW_MAP){
         for(unsigned i=0;i<128;i++)if(sections[i].data && sections[i].handle==a->section){
             uint32_t offset=a->offset_lo,n=a->bytes,access=a->access;
-            if(a->offset_hi || (offset&65535u) || offset>=sections[i].bytes){a->error=87;return 0;}
+            if(a->offset_hi || (offset&65535u) || offset>=sections[i].bytes || (a->address&65535u)){a->error=87;return 0;}
             if(!n)n=sections[i].bytes-offset;
+            if(shm_section[i]){   /* a pagefile section: its own pages (kernel map_view) */
+                uint32_t declared=sections[i].protect&~W32_PAGE_NOCACHE;
+                int write=(access&W32_FILE_MAP_WRITE)!=0,copy=(access&W32_FILE_MAP_COPY)!=0;
+                if(n>sections[i].bytes-offset || !access || (access&~(W32_FILE_MAP_READ|W32_FILE_MAP_WRITE|W32_FILE_MAP_COPY))){a->error=87;return 0;}
+                if(write && !copy && declared!=W32_PAGE_READWRITE && declared!=W32_PAGE_EXECUTE_READWRITE){a->error=5;return 0;}
+                for(unsigned v=0;v<128;v++)if(!views[v].data){
+                    void *p=shm_map((unsigned)shm_section[i]-1u,a->address,n,offset,write||copy?3:1,copy);
+                    if(!p){a->error=a->address?487:8;return 0;}
+                    views[v].data=p;views[v].bytes=n;views[v].offset=offset;views[v].section=(int)i;
+                    views[v].shared_write=0;shm_view[v]=1;
+                    a->result=PTR(p);return 0;
+                }
+                a->error=8;return 0;
+            }
             int write=(access&W32_FILE_MAP_WRITE)!=0,copy=(access&W32_FILE_MAP_COPY)!=0;
             /* MapViewOfFile: write access needs a read-write section, a
              * copy-on-write view a read-write or write-copy one. */
@@ -250,7 +336,9 @@ static int32_t readonly_view(struct ciuki_w32_view_args *a){
         if(a->action!=W32_VIEW_UNMAP && a->action!=W32_VIEW_FLUSH){a->error=87;return 0;}
         uint32_t error=view_sync(v);
         if(a->action==W32_VIEW_UNMAP){
-            host.services.unmap(&host,views[v].data,views[v].bytes);views[v].data=0;
+            if(shm_view[v]){host_syscall(91,PTR(views[v].data),(views[v].bytes+4095u)&~4095u,0,0,0,0);shm_view[v]=0;}
+            else host.services.unmap(&host,views[v].data,views[v].bytes);
+            views[v].data=0;
             if(views[v].section>=0 && views[v].section<128 && sections[views[v].section].data)section_release((unsigned)views[v].section);
         }
         if(error){a->error=error;return 0;}

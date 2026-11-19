@@ -129,7 +129,13 @@ int pe_copy_image(struct pe_image *p, void *image) {
     for (uint32_t i = 0; i < p->section_count; i++) {
         struct pe_section *s = &p->sections[i];
         uint32_t n = s->raw;
-        if (s->offset >= p->file_size)
+        /* fx-inst-engines round 3: a section without file data (PointerToRawData 0, an uninitialized-data
+         * section whose SizeOfRawData some linkers still fill in) stays zero-filled, as Wine 10.0
+         * dlls/ntdll/unix/virtual.c map_image_into_view ("if (!sec->PointerToRawData || !file_size)
+         * continue") and the Windows loader map it. Copying SizeOfRawData bytes from offset 0 put the MZ
+         * header and the DOS stub's text into the .bss of Setup Factory 5's VIC32.DLL (Visual C++ 4): its
+         * runtime read heap-region descriptors from that text and its DllMain failed. */
+        if (!s->offset || s->offset >= p->file_size)
             n = 0;
         else if (n > p->file_size - s->offset)
             n = p->file_size - s->offset;

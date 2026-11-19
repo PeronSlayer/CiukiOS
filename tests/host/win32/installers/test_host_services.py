@@ -523,6 +523,7 @@ class HostServiceTests(unittest.TestCase):
         code, output = self.service.run('C:\\WINDOWS\\TEMP\\endpoint.inf')
         self.assertEqual(code, 0, output)
         self.assertIn('PASS native H1 VM records and INF read-only view', output)
+        self.assertIn('PASS fx-inst-engines native H1 pagefile sections: named, shared views, copy-on-write, 183/487/5/87', output)
         print(output, end='')
 
 

@@ -97,12 +97,16 @@ FAMILIES = {
 
 # fx-inst-engines: scripted answers per family. The H1 operator takes the default action once a
 # window is idle: Enter, or with "answers=" the Nth character instead ('.' keeps Enter, a letter is a
-# dialog mnemonic, '!' is Escape). A family whose wizard has a non-default page (a licence to accept,
+# dialog mnemonic, '!' is Escape, '~' Tab, '_' Space, '^'/'=' Up/Down). A family whose wizard has a
+# non-default page (a licence to accept,
 # a Cancel default) lists its sequence here; the others run on Enter alone.
 ANSWERS = {'inno-4': '.NA_NNNNIIFFF', 'inno-5': '.NA_NNNNIIFFF', 'winzipse-ut': 'NNNIFF', 'blizzard-sc': 'A.N!!!',
            # Ghost Installer's skinned wizard: language, welcome, readme; on the licence page Tab to "Yes, I agree"
            # and Space; then destination, setup type, program group, ready, finish (Enter each).
-           'ghost-studio': '...~_..........'}
+           'ghost-studio': '...~_..........',
+           # Setup Factory 6: Welcome (Enter); on the licence page Tab four times (text, Cancel, Back, text) into the radio
+           # group, which starts on the checked "I do not agree", and Up to "I agree" (enables Next); Enter afterwards.
+           'setupfactory-6': '.~~~~^'}
 # Exit codes that mean success for a family. Total Annihilation's Cavedog setup is an MFC dialog program whose
 # WinMain returns CWinApp::m_msgCur.wParam, the last message the dialog loop pumped: after the operator's Enter
 # that is the key-up of VK_RETURN, 13 (0x0d); a mouse click on OK would leave another value. The census
@@ -119,6 +123,15 @@ NO_DEFAULTS = {'vise-q3'}
 # Extra H1 options per family: "click=X,Y,W,H" clicks once at (X,Y) of the focused W x H window when idle (a
 # Blizzard Storm menu has no default item for Enter).
 EXTRA_OPTIONS = {'blizzard-sc': 'click=260,230,600,440', 'blizzard-diablo': 'click=180,42,640,480'}
+# The product a setup starts when it ends (image base name, seconds it runs before the census closes it as the user
+# would quit it). RollerCoaster Tycoon's setup starts the game, whose reused Wine DPLAYX attaches since fx-inst-engines
+# round 3 (it failed in H1 before) and whose animated title menu never lets the idle operator answer: once every setup
+# process has ended and the game has run that long, the census ends it and records that it ran ('product').
+# Setup Factory 5's last page starts its Builder (OLEDLG qualified and VIC32.DLL's .bss zero-filled in round 3).
+# Inno Setup's Finish page ("Launch Inno Setup", checked) starts its IDE, Compil32.exe (round 3: it now stays up; the
+# setup's own earlier Compil32 run, which registers the file association, ends by itself).
+PRODUCTS = {'winzipse-rct': ('rct.exe', 20), 'setupfactory-5': ('builder.exe', 20),
+            'inno-4': ('compil32.exe', 20), 'inno-5': ('compil32.exe', 20)}
 UNINSTALL_KEY = 'hklm\\software\\microsoft\\windows\\currentversion\\uninstall\\'
 
 
@@ -136,8 +149,17 @@ UNINSTALL_ANSWERS = {'inno-4': 'Y.', 'inno-5': 'Y.', 'blizzard-sc': 'U.', 'winzi
 
 
 # Gentee's uninstaller ends on a custom window ("Uninstallation was successful", the files that were created after the
-# install, Delete / Delete All / Close) that takes no keyboard accelerator: one click on "Delete All" (the surface is 458x325).
-UNINSTALL_OPTIONS = {'gentee': 'click=150,299,458,325'}
+# install, Delete / Delete All / Close) that takes no keyboard accelerator. fx-inst-engines round 3: nothing is created
+# after the install here, so the list is empty and Delete / Delete All are disabled; the user clicks "Close" (the surface
+# is 458x325). (Round 2 clicked "Delete All", which then disabled itself while focused and kept the window open.)
+UNINSTALL_OPTIONS = {'gentee': 'click=409,299,458,325'}
+
+
+# Evaluation builds that ask for the password the vendor e-mailed with the download (Setup Factory 6.0.0.2: "Setup
+# requires that you enter your evaluation version password"). The password is the owner's private material: when the
+# file exists beside the sample, the operator types it ('*', h1_game.c "secret=", never printed) and presses Enter;
+# without it the setup stops on that page.
+SECRETS = {'setupfactory-6': ('setupfactory6/password.txt', '.~~~~^.*')}
 
 
 def options_for(name, base='defaults=4000,60', uninstall=False):
@@ -145,6 +167,9 @@ def options_for(name, base='defaults=4000,60', uninstall=False):
         return ''
     answers = (UNINSTALL_ANSWERS if uninstall else ANSWERS).get(name)
     extra = UNINSTALL_OPTIONS.get(name) if uninstall else EXTRA_OPTIONS.get(name)
+    if not uninstall and name in SECRETS and (PRIVATE / SECRETS[name][0]).is_file():
+        answers = SECRETS[name][1]
+        extra = ((extra + ' ') if extra else '') + 'secret=' + str(PRIVATE / SECRETS[name][0])
     return base + (' answers=' + answers if answers else '') + (' ' + extra if extra else '')
 
 
@@ -375,7 +400,28 @@ def live_stage(service, test_is5boot):
     return stage, (len(children), lines, files, cpu)
 
 
-def wait_for(service, test_is5boot, began, limit, until=None, seconds=None):
+def close_product(service, test_is5boot, product, state):
+    """End the launched product (PRODUCTS) once the setup's own processes are gone and it ran long enough."""
+    image, run_for = product
+    children = list(service.children)
+    mine = [c for c in children if c.session.image.rsplit('\\', 1)[-1].lower() == image]
+    others = [c for c in children if c not in mine]
+    if not mine or any(c.process.poll() is None for c in others):
+        return
+    now = time.monotonic()
+    state.setdefault('since', now)
+    if now - state['since'] < run_for:
+        return
+    state['frames'] = sum(len(re.findall(r'^GAME frame n=\d+ kind=gdi ', test_is5boot.records(c), re.M)) for c in mine)
+    state['closed'] = sum(1 for c in mine if c.process.poll() is None)
+    for c in mine:
+        if c.process.poll() is None:
+            c.session.terminating = True
+            c.process.kill()
+            c.process.wait()
+
+
+def wait_for(service, test_is5boot, began, limit, until=None, seconds=None, product=None, state=None):
     """Wait for the installer; return why it stopped: `exit` (every process ended),
     `marker` (stage `until` reached), `stall` (no progress for `limit` seconds) or `cap`.
 
@@ -387,6 +433,8 @@ def wait_for(service, test_is5boot, began, limit, until=None, seconds=None):
     cap = began + (seconds or limit * CAP_FACTOR)
     while True:
         now = time.monotonic()
+        if product:
+            close_product(service, test_is5boot, product, state)
         if all(c.process.poll() is not None for c in list(service.children)):
             return 'exit'
         if now >= cap:
@@ -464,7 +512,11 @@ def run_one(name, seconds=None, options=None, until=None):
                                       'C:\\WINDOWS\\SYSTEM\\msiexec.exe /i "D:\\' + entry + '"', 'D:\\')
             else:
                 child = service.start('D:\\' + entry, '"D:\\' + entry + '"' + COMMAND_SUFFIX.get(name, ''), 'D:\\')
-            result['wait'] = wait_for(service, test_is5boot, began, limit, until, seconds)
+            product = {}
+            result['wait'] = wait_for(service, test_is5boot, began, limit, until, seconds, PRODUCTS.get(name), product)
+            if name in PRODUCTS:
+                result['product'] = {'ran': bool(product.get('frames')), 'frames': product.get('frames', 0),
+                                     'closed_by_census': product.get('closed', 0)}
             result['seconds'] = round(time.monotonic() - began, 1)
             trace_file = os.environ.get('CIUKI_CENSUS_TRACE')
             if trace_file:
@@ -622,6 +674,10 @@ def run_uninstaller(service, test_is5boot, entries, seconds, options):
         outcome.update(ran=True, timeout=any(c.process.poll() is None for c in list(service.children)),
                        exit=child.process.poll(), spawned=len({c.process.pid for c in list(service.children)} - before))
         outcome['key_removed'] = key not in uninstall_entries(service.registry) if key != '-' else None  # '-': no registered key
+        # DOS-named children (a self-deleting uninstaller's .BAT): CiukiOS runs them in the DOS agent
+        # (src/kernel/proc/win32/process.c, fx-dosfromwin); H1 has no DOS agent, so what they delete stays.
+        outcome['dos_launches'] = sum(1 for c in list(service.children) if c.process.pid not in before and
+                                      c.session.image.lower().endswith(('.bat', '.com', '.pif')))
         # what the operator did in the uninstaller's processes (counts only)
         logs = [test_is5boot.records(c) for c in list(service.children) if c.process.pid not in before]
         outcome['presses'] = sum(len(re.findall(r'^GAME default n=', log, re.M)) for log in logs)

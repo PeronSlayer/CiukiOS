@@ -163,6 +163,9 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS USER windows messages input paint clipboard',output)
         # fx-inst-engines: more than 64 registered classes (the Unreal setup asserted on the 65th).
         self.assertIn('TRACE fx-inst-engines class table: 300 classes registered, windowed and unregistered',output)
+        # fx-inst-engines round 3: Setup Factory 6's 0 x 0 captioned frame; Gentee's disabled focused button.
+        self.assertIn('TRACE fx-inst-engines empty client area: shown, invalidated, no WM_PAINT; the PeekMessage loop ends',output)
+        self.assertIn('TRACE fx-inst-engines EnableWindow(FALSE): WM_CANCELMODE, the disabled window loses the focus',output)
         # fx-t31-ddraw: hidden windows are never painted synchronously (hl.exe video options).
         self.assertIn('TRACE fx-t31-ddraw hidden windows:',output)
         # fx-deskaccel round 2: ScrollWindowEx/ScrollDC hints (DESK_SCROLL).

@@ -362,8 +362,11 @@ NOT_REUSED = {'imm32.dll': 'fx-beta-imm: the authored IMM32 facade forwards boun
 # DllMains and qualify the runtime paths. H0 binding is insufficient.
 # A rebuilt candidate (fx-dplay2, fx-dplay3) returns here until the lead
 # reruns exact-hash H1; the DirectPlay trio was requalified on 2026-11-04.
+# fx-inst-engines round 3: OLEDLG qualified on its recorded evidence (import closure complete: 79 imports from
+# advapi32, comdlg32, kernel32, msvcrt, ole32 and user32, none missing; H0 bound; H1 loaded with 13 clean
+# attach/detach DllMains on the recorded PE hash 55cc29b4...). Setup Factory 5's product imports it (OleUIBusyA).
 PENDING_QUALIFICATION = {name + '.dll': 'fx-hlutils: import closure and H0/H1 qualification required'
-                         for name in ('oledlg', 'wininet')}
+                         for name in ('wininet',)}
 # Reused PEs that join the image's builtin store once their recorded host
 # evidence passes (record 'load': H0 binding and H1 DllMain attach/detach on
 # the PE with this exact hash; qualified_by_evidence). f5-20D (the cached
