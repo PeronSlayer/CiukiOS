@@ -442,6 +442,42 @@ int at_request_parse(struct at_request *r, const char *text, size_t length)
     }
     return 0;
 }
+/* The request the desktop honoured, handed over on the child's argv: the
+ * desktop starts /Programs/areatest through the argument vector (the single
+ * `argument` of desk_task_launch reaches only programs that take a file or a
+ * page, desktop.c launch_prepare), and the program reads no settings file. */
+int at_request_args(const struct at_request *r, char *out, size_t stride, unsigned count)
+{
+    if (!r || !out || count < AT_REQUEST_ARGC || stride < AT_TEXT_MAX + 16 || !r->id[0]) return -1;
+    snprintf(out, stride, "--request=%s", r->id);
+    snprintf(out + stride, stride, "--time=%llu", (unsigned long long)r->time);
+    snprintf(out + 2 * stride, stride, "--only=%s", r->only[0] ? r->only : "-");
+    snprintf(out + 3 * stride, stride, "--standby=%d", r->standby ? 1 : 0);
+    return (int)AT_REQUEST_ARGC;
+}
+int at_request_from_args(struct at_request *r, int argc, char *const *argv, char **rest, int *rest_count)
+{
+    memset(r, 0, sizeof(*r));
+    char line[AT_LINE_MAX];
+    int have_id = 0, have_time = 0, n = 0;
+    for (int i = 0; i < argc; i++) {
+        const char *a = argv[i];
+        if (i && !strncmp(a, "--request=", 10)) { if (have_id) return -1; snprintf(r->id, sizeof(r->id), "%s", a + 10); have_id = 1; }
+        else if (i && !strncmp(a, "--time=", 7)) { if (have_time) return -1; snprintf(line, sizeof(line), "%s", a + 7); have_time = 1;
+            if (!*line || strspn(line, "0123456789") != strlen(line)) return -1; r->time = strtoull(line, NULL, 10); }
+        else if (i && !strncmp(a, "--only=", 7)) snprintf(r->only, sizeof(r->only), "%s", strcmp(a + 7, "-") ? a + 7 : "");
+        else if (i && !strncmp(a, "--standby=", 10)) { if (strcmp(a + 10, "0") && strcmp(a + 10, "1")) return -1; r->standby = a[10] == '1'; }
+        else if (rest) rest[n++] = argv[i];
+    }
+    if (rest_count) *rest_count = n;
+    /* the same validation the request file gets */
+    snprintf(line, sizeof(line), "areatest-request format=1 id=%s time=%llu only=%s standby=%d\n", r->id,
+             (unsigned long long)r->time, r->only[0] ? r->only : "-", r->standby);
+    struct at_request check;
+    if (!have_id || !have_time || at_request_parse(&check, line, strlen(line))) { memset(r, 0, sizeof(*r)); return -1; }
+    *r = check;
+    return 0;
+}
 int at_request_fresh(const struct at_request *r, uint64_t now)
 {
     if (!r->id[0]) return 0;

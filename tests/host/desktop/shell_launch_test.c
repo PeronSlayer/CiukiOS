@@ -515,6 +515,9 @@ static void spawn_hold(void)
     pthread_mutex_unlock(&spawn_hold_lock);
 }
 static int real_spawn_mode;
+static unsigned areatest_spawns;
+static int areatest_argc;
+static char areatest_argv[8][256];
 static const char *icon_spawn_path;
 ciuki_pid_t ciuki_spawn_cwd(const char *path,char *const argv[],char *const env[],
                           const struct ciuki_spawn_fd *maps,uint32_t count,uint32_t flags,const char *cwd);
@@ -590,6 +593,11 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
     }
     else if (!strcmp(path,"/Programs/diskmgmt")) {
         assert(!strcmp(argv[0],"diskmgmt") && !strcmp(argv[1],"--channel-fd=3") && !argv[2] && count==1);
+    }
+    else if (!strcmp(path,"/Programs/areatest")) {
+        /* atfix: record the child's argv exactly as execve would receive it */
+        areatest_spawns++; areatest_argc=0;
+        for (unsigned i=0;argv[i] && i<8;i++) { snprintf(areatest_argv[i],sizeof(areatest_argv[i]),"%s",argv[i]); areatest_argc++; }
     }
     else assert(!strcmp(path,"/Programs/demo") && !strcmp(argv[0],"demo") && !strcmp(argv[1],"--channel-fd=3") && !argv[2] && count==1);
     if (fail_spawn) { errno=fail_spawn==1 ? ENOEXEC : fail_spawn; return -1; }
@@ -1183,6 +1191,7 @@ static void key(struct desktop *d,int code) { desk_shell_key(d,code,1); desk_she
 #include "../../../apps/dosbox/autorun.h"
 #include "launch_input_test.h"
 #include "launch_async_test.h"
+#include "areatest_launch_test.h"
 #endif
 static unsigned cd_player_launches;
 static int cd_player_error;
@@ -2687,6 +2696,7 @@ int main(int argc,char **argv)
     if (argc==2 && !strcmp(argv[1],"--slow-stick-folder")) { test_slow_stick_folder(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--launch-input")) { test_launch_input(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--launch-async")) { test_launch_async(); return 0; }
+    if (argc==2 && !strcmp(argv[1],"--areatest-launch")) { test_areatest_launch(); return 0; }
 #endif
     test_network_service();
     test_clock_double_click();
