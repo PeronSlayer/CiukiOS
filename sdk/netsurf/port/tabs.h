@@ -16,6 +16,7 @@ struct nsurl;
 #define CIUKI_TAB_URL 512
 #define CIUKI_TAB_TITLE 64
 #define CIUKI_TAB_NAME 128	/* window_names.h CIUKI_WINDOW_NAME */
+#define CIUKI_TAB_ICON 16	/* the page icon of a tab: 16x16 pixels */
 #define CIUKI_TAB_ID 17		/* 16 hex digits and NUL (window_names.h) */
 
 struct ciuki_tab {
@@ -36,6 +37,9 @@ struct ciuki_tab {
 	uint64_t restore_by_ms;		/* ... or at the latest at this time (monotonic ms), whatever its height */
 	char owner[CIUKI_TAB_ID];	/* the tab (its id) this one was opened from; closing returns to it */
 	char name[CIUKI_TAB_NAME];	/* the window name kept while the tab is unloaded (target="name") */
+	/* fx-browser2-ui round 5 */
+	unsigned char has_icon;		/* the page's icon (favicon) is in \a icon */
+	uint32_t icon[CIUKI_TAB_ICON * CIUKI_TAB_ICON];	/* 16x16 ARGB, not premultiplied; kept while the tab is unloaded (shown dimmed) */
 };
 
 struct ciuki_tabs {
@@ -59,6 +63,13 @@ unsigned ciuki_tabs_previous(struct ciuki_tabs *t);
 /** Record what the tab shows now. NULL arguments keep the value. */
 void ciuki_tabs_update(struct ciuki_tabs *t, unsigned i, const char *url,
 		const char *title, const int *scroll_y);
+/** Keep \a rgba (width \a w, height \a h, rows \a stride bytes apart; bytes R, G, B, A as the framebuffer bitmaps hold them,
+ *  alpha taken as 255 when \a opaque) as the icon of tab \a t, reduced to 16x16 by averaging the source pixels each icon pixel
+ *  covers (weighted by alpha, so a transparent edge does not darken the colour). Returns 0, or -1 for a bitmap that is empty
+ *  or over 1024 pixels on a side (the tab is left without an icon). */
+int ciuki_tab_icon_set(struct ciuki_tab *t, const uint8_t *rgba, int w, int h, size_t stride, int opaque);
+/** The tab has no icon. */
+void ciuki_tab_icon_clear(struct ciuki_tab *t);
 /** Text for the tab strip: the title, else the host of the address, else
  *  \a blank. Truncated at a character boundary to fit \a n bytes. */
 void ciuki_tab_label(const struct ciuki_tab *tab, const char *blank,

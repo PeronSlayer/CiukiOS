@@ -183,6 +183,10 @@ msgid "Unable to keep the download list; it stays in memory."
 msgstr "Impossibile salvare l'elenco dei download; resta in memoria."
 
 #: sdk/netsurf/port/chrome.c
+msgid "Another file operation is in progress. Try again in a moment."
+msgstr "Un'altra operazione sui file è in corso. Riprovare tra un momento."
+
+#: sdk/netsurf/port/chrome.c
 msgid "The file is too large for the Recycle Bin. Hold Shift while you delete to remove it permanently."
 msgstr "Il file è troppo grande per il Cestino. Tenere premuto Maiusc durante l'eliminazione per rimuoverlo definitivamente."
 

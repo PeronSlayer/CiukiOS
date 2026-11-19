@@ -160,3 +160,46 @@ void ciuki_tabs_unloaded(struct ciuki_tabs *t, unsigned i)
 	t->tab[i].loading = 0;
 	t->tab[i].bytes = 0;
 }
+
+void ciuki_tab_icon_clear(struct ciuki_tab *t)
+{
+	t->has_icon = 0;
+	memset(t->icon, 0, sizeof(t->icon));
+}
+
+int ciuki_tab_icon_set(struct ciuki_tab *t, const uint8_t *rgba, int w, int h, size_t stride, int opaque)
+{
+	ciuki_tab_icon_clear(t);
+	if (!rgba || w <= 0 || h <= 0 || w > 1024 || h > 1024 || stride < (size_t) w * 4)
+		return -1;
+	for (int dy = 0; dy < CIUKI_TAB_ICON; dy++) {
+		int y0 = dy * h / CIUKI_TAB_ICON, y1 = ((dy + 1) * h + CIUKI_TAB_ICON - 1) / CIUKI_TAB_ICON;
+		if (y1 <= y0)
+			y1 = y0 + 1;
+		if (y1 > h)
+			y1 = h;
+		for (int dx = 0; dx < CIUKI_TAB_ICON; dx++) {
+			int x0 = dx * w / CIUKI_TAB_ICON, x1 = ((dx + 1) * w + CIUKI_TAB_ICON - 1) / CIUKI_TAB_ICON;
+			uint64_t alpha = 0, red = 0, green = 0, blue = 0, count;
+			if (x1 <= x0)
+				x1 = x0 + 1;
+			if (x1 > w)
+				x1 = w;
+			count = (uint64_t) (x1 - x0) * (uint64_t) (y1 - y0);
+			for (int y = y0; y < y1; y++)
+				for (int x = x0; x < x1; x++) {
+					const uint8_t *p = rgba + (size_t) y * stride + (size_t) x * 4;
+					unsigned a = opaque ? 255u : p[3];
+					alpha += a;
+					red += (uint64_t) p[0] * a;
+					green += (uint64_t) p[1] * a;
+					blue += (uint64_t) p[2] * a;
+				}
+			if (alpha)
+				t->icon[dy * CIUKI_TAB_ICON + dx] = (uint32_t) ((alpha + count / 2) / count) << 24 | (uint32_t) ((red + alpha / 2) / alpha) << 16 |
+					(uint32_t) ((green + alpha / 2) / alpha) << 8 | (uint32_t) ((blue + alpha / 2) / alpha);
+		}
+	}
+	t->has_icon = 1;
+	return 0;
+}

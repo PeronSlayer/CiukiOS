@@ -1444,6 +1444,10 @@ CHROME_UI_FRAMES = {
     'tabs-en-800': 'bb11afa6e4648f01cb8a986e1ad69469dd4ef3d61daedc2cef12d9f6f8b42dab',
     'tabs-it-1024': '7d977a28c164bf87e41c0e706adb9185ec675c9c76866bc976c8ba277e431d7e',
     'tabs-it-800': 'f6e10d5628b957a69e0e347776d8d23b518ac6ea306d449476cb242d865beef9',
+    'icons-en-1024': 'd2a95f148d296ded344dc81f2f673d26dea282dd8bf23a38a18405dff27b01ea',
+    'icons-en-800': '7160d935b4a69bc864147be390fbfef3d9380a66350f4f231adf7e1213667808',
+    'icons-it-1024': 'fd7cc4182fe5d367e85c4130bfd9fbff08cb0f655868f5327a6f2de5bbf7dda5',
+    'icons-it-800': 'ecb847885d6ca90f00678a5ce4aa0958d5e33b4bcaecf0ba4d645bdc25b6e780',
     'unloaded-en-1024': '97cf49d1427122afbf286dfda8555c0f761b1b1b24c7b51eb82a6b159d0b5a60',
     'unloaded-en-800': '0f2d1bab4f6c7762d012a208567411de112d8732a26d03662c4089309eb30ade',
     'unloaded-it-1024': 'e4b189109dd6dae8f82b219f6c00f6117cc357368d2bb397e86d54da08e17a29',
@@ -1512,7 +1516,7 @@ class ChromeUiTests(unittest.TestCase):
                          "it": {"LC_MESSAGES": "it_IT.UTF-8", "CIUKI_LOCALE_DIR": str(folder / "locale")}}
             digests = {}
             for size in ((800, 600), (1024, 768)):
-                for scenario in ("single", "tabs", "suggest", "many", "unloaded", "lib-bookmarks", "lib-move", "lib-history", "lib-downloads", "lib-empty"):
+                for scenario in ("single", "tabs", "suggest", "many", "unloaded", "icons", "lib-bookmarks", "lib-move", "lib-history", "lib-downloads", "lib-empty"):
                     pair = {}
                     for language, env in languages.items():
                         target = folder / f"{scenario}-{language}-{size[0]}.xrgb"
