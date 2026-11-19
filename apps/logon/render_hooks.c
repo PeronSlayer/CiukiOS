@@ -49,3 +49,23 @@ void access_mag_paint(uint32_t *dst, size_t dst_stride, struct access_mag_box pa
  * part of LOGON_UI, which paints its own session-end screens. */
 void desk_sescreen_reconcile(struct desktop *d)
 { (void)d; }
+/* fx-deskaccel: LOGON_UI presents through the software path only (no 2D
+ * engine ownership, no off-screen cache, no page flipping). */
+#include "../desktop/accel_backend.h"
+int desk_accel_lazy_move(struct desktop *d) { (void)d; return 0; }
+void desk_accel_stale_add(struct desktop *d, struct desk_box b) { (void)d; (void)b; }
+void desk_accel_fresh(struct desktop *d, struct desk_box b) { (void)d; (void)b; }
+void desk_accel_settle(struct desktop *d) { (void)d; }
+void desk_accel_vblank(struct desktop *d, int top) { (void)d; (void)top; }
+uint64_t desk_accel_frame_deadline(struct desktop *d, uint64_t frame_begin, uint64_t frame_end, uint64_t deadline)
+{ (void)d; (void)frame_begin; (void)frame_end; return deadline; }
+int desk_accel_band_plan(struct desktop *d, const struct desk_box *boxes, int n, const struct ciuki_rect *copy,
+                         struct ciuki_rect *steps, int max, int *first_visible)
+{ (void)d; (void)boxes; (void)n; (void)copy; (void)steps; (void)max; (void)first_visible; return 0; }
+uint32_t desk_accel_page(struct desktop *d, int want) { (void)d; (void)want; return 0; }
+int desk_accel_flip_wanted(struct desktop *d, int width) { (void)d; (void)width; return 0; }
+void desk_accel_engine_rate(struct desktop *d, uint64_t ns, uint64_t px) { (void)d; (void)ns; (void)px; }
+int desk_accel_flip(struct desktop *d, uint32_t row, uint64_t sync_px) { (void)d; (void)row; (void)sync_px; return -1; }
+int desk_accel_flip_probe(struct desktop *d) { (void)d; return 0; }
+void desk_accel_offscreen_reset(struct desktop *d) { (void)d; }
+void desk_accel_release(struct desktop *d) { (void)d; }
