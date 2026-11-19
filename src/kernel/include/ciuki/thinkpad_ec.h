@@ -44,6 +44,7 @@ struct thinkpad_ec {
     uint8_t nvram_byte;
     uint64_t next_watch, next_fast, next_active, active_until;
     uint32_t window_nvram_polls, window_nvram_changes, window_triggered, window_active_reads, window_missed;
+    uint32_t window_mirrors, window_mirror_changes, window_mirror_errors; /* volkeys: poll liveness */
 };
 /* f1-100: on the T23 every EC transaction raises the EC event line (GPI12,
  * routed to SMI# while SCI_EN is clear) and costs about two 2.1 ms SMIs.
@@ -106,6 +107,10 @@ int thinkpad_ec_volume_poll(struct thinkpad_ec *, struct ciuki_mixer_master *);
 /* f1-100: one mirror read for an explicit user action, independent of the
  * poll, at most once per THINKPAD_EC_REFRESH_MS; same results as the poll. */
 int thinkpad_ec_volume_refresh(struct thinkpad_ec *, struct ciuki_mixer_master *);
+/* volkeys: "[ec] thinkpad poll mirrors=N changes=N errors=N ...": emitted every window
+ * while the monitor runs, even when nothing changed, so a log proves the worker
+ * reads the register and shows the last raw values. */
+bool thinkpad_ec_poll_window(struct thinkpad_ec *, char *out, size_t size, const struct ciuki_mixer_master *);
 /* f1-100: the window record "[ec] thinkpad io=... transactions=..." and a
  * counter reset; false (no text) for a window without EC traffic. */
 bool thinkpad_ec_window(struct thinkpad_ec *, char *out, size_t size);

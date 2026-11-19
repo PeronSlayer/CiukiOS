@@ -427,8 +427,21 @@ static int ec_mirror(struct thinkpad_ec *e, struct ciuki_mixer_master *m)
     struct ec_budget b = ec_budget_begin(e);
     uint8_t status = e->status;
     /* Restore the saved/current preference before delegating master again. */
-    int err = disabled ? ec_discover(e, m, &b) : recovering ? ec_set(e, m, &b) : ec_read(e, &status, &b);
     int changed = 0;
+    int err;
+    if (disabled) err = ec_discover(e, m, &b);
+    else if (recovering) {
+        /* volkeys: after a failed transaction the register may hold presses
+         * the firmware applied meanwhile; they are the user's newest intent
+         * and are adopted (never overwritten with the stale shared master). */
+        err = ec_read(e, &status, &b);
+        if (!err && (status & EC_MASK) != (e->status & EC_MASK) && e->status != 0xff) {
+            uint8_t previous = e->status;
+            e->status = status; ec_master(status, previous, m); ec_log(status); changed = 1;
+            if (e->level_sync) { e->sync_pending = ec_desired(e, status, m) != status; e->sync_due = e->io.now(e->io.ctx) + EC_SYNC_MS; }
+            e->active_until = e->io.now(e->io.ctx) + EC_ACTIVE_HOLD_MS;
+        } else if (!err) err = ec_set(e, m, &b);
+    } else err = ec_read(e, &status, &b);
     if (!err && !disabled && !recovering) {
         uint64_t now = e->io.now(e->io.ctx);
         if ((status & EC_MASK) != (e->status & EC_MASK)) {
@@ -489,6 +502,9 @@ int thinkpad_ec_volume_poll(struct thinkpad_ec *e, struct ciuki_mixer_master *m)
     }
     bool hinted = e->nvram_since;
     int changed = ec_mirror(e, m);
+    __atomic_fetch_add(&e->window_mirrors, 1u, __ATOMIC_RELAXED);
+    if (changed > 0) __atomic_fetch_add(&e->window_mirror_changes, 1u, __ATOMIC_RELAXED);
+    else if (changed < 0) __atomic_fetch_add(&e->window_mirror_errors, 1u, __ATOMIC_RELAXED);
     if (changed > 0) {
         /* Keys are active: follow the next presses at EC_ACTIVE_MS. A change
          * the NVRAM did not show first is counted (the trigger missed it). */
@@ -523,6 +539,16 @@ bool thinkpad_ec_keys_window(struct thinkpad_ec *e, char *out, size_t size)
     if (!changes && !triggered && !active && !missed) return false;
     ksnprintf(out, size, "[ec] thinkpad keys nvram_polls=%u nvram_changes=%u triggered=%u active_reads=%u missed=%u nvram=%02x ec=%02x",
               polls, changes, triggered, active, missed, e->nvram_byte, e->status);
+    return true;
+}
+bool thinkpad_ec_poll_window(struct thinkpad_ec *e, char *out, size_t size, const struct ciuki_mixer_master *m)
+{
+    if (!e->io.now) return false;
+    uint32_t mirrors = __atomic_exchange_n(&e->window_mirrors, 0u, __ATOMIC_RELAXED);
+    uint32_t changes = __atomic_exchange_n(&e->window_mirror_changes, 0u, __ATOMIC_RELAXED);
+    uint32_t errors = __atomic_exchange_n(&e->window_mirror_errors, 0u, __ATOMIC_RELAXED);
+    ksnprintf(out, size, "[ec] thinkpad poll mirrors=%u changes=%u errors=%u active=%u available=%u status=%02x nvram=%02x master=%u/%u mute=%u sync=%u",
+              mirrors, changes, errors, e->active, e->available, e->status, e->nvram_byte, m->left, m->right, m->mute, e->sync_pending);
     return true;
 }
 int thinkpad_ec_volume_refresh(struct thinkpad_ec *e, struct ciuki_mixer_master *m)
@@ -773,6 +799,7 @@ void thinkpad_ec_window_emit(void)
     char line[192];
     if (native_ec.io.now && thinkpad_ec_window(&native_ec, line, sizeof(line))) klog_periodic("%s", line);
     if (native_ec.io.now && thinkpad_ec_keys_window(&native_ec, line, sizeof(line))) klog_periodic("%s", line);
+    if (native_ec.io.now && thinkpad_ec_poll_window(&native_ec, line, sizeof(line), &audio.master)) klog_periodic("%s", line);
 }
 int thinkpad_ec_poll_state(void)
 { return native_ec.io.now ? (int)native_ec.poll_ms : -1; }
