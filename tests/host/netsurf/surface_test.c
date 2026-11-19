@@ -216,6 +216,59 @@ int main(void)
         while(s->dirty)assert(!ciuki_browser_present(s));
         for(unsigned i=first;i<sends;i++)assert(sent[i%256].data[1]!=DESK_SCROLL);
         puts("PASS fx-deskaccel NetSurf pan: DESK_SCROLL before the exposed strip's DAMAGE, map moved alike, refused scroll retried as damage");
+        /* fx-nsresponsive round 2: the moved rows are not compared. Before,
+         * ciuki_browser_scroll damaged its whole destination and the present
+         * compared it row by row (the T23 bench: 334,000 pixels a frame). */
+        {
+            unsigned rows=view-40;
+            nsfb_bbox_t moved={0,(int)top,(int)W-16,(int)(top+rows)};
+            /* pending damage inside the source: a changed run, not yet presented */
+            for(unsigned x=100;x<160;x++)s->current.back[(size_t)(top+200)*W+x]^=0x00ff00u;
+            ciuki_browser_damage(s,(nsfb_bbox_t){100,(int)top+200,160,(int)top+201});
+            /* pending damage the move overwrites (destination row whose source is unchanged) */
+            ciuki_browser_damage(s,(nsfb_bbox_t){0,(int)top+5,(int)W-16,(int)top+6});
+            uint64_t compared=s->stats.compared_px;first=sends;
+            s->in_copy=true;   /* libnsfb's copy updates its destination: not damage (nsfb_surface.c) */
+            for(unsigned y=0;y<rows;y++)
+                memmove(s->current.back+(size_t)(top+y)*W,s->current.back+(size_t)(top+40+y)*W,(size_t)(W-16)*4);
+            assert(!ciuki_browser_update(s,moved));
+            s->in_copy=false;
+            ciuki_browser_scroll(s,moved,0,-40);
+            for(unsigned y=rows;y<view;y++)for(unsigned x=0;x<W-16;x++)s->current.back[(size_t)(top+y)*W+x]=0x808080u+(x*y)%9;
+            ciuki_browser_update(s,(nsfb_bbox_t){0,(int)(top+rows),(int)W-16,(int)(top+view)});
+            while(s->dirty)assert(!ciuki_browser_present(s));
+            assert(sent[first%256].data[1]==DESK_SCROLL && s->stats.scrolls==2);
+            /* compared: the 40-row strip and the moved pending run only */
+            printf("fx-nsresponsive pan: compared %llu px (view %u px)\n",(unsigned long long)(s->stats.compared_px-compared),rows*(W-16));
+            assert(s->stats.compared_px-compared<=(uint64_t)40*(W-16)+64);
+            assert(!memcmp(s->current.map,s->current.back,(size_t)H*W*4));
+            /* nothing pending: a pan alone compares nothing and still sends its scroll */
+            compared=s->stats.compared_px;first=sends;
+            for(unsigned y=0;y<rows;y++)
+                memmove(s->current.back+(size_t)(top+y)*W,s->current.back+(size_t)(top+40+y)*W,(size_t)(W-16)*4);
+            for(unsigned y=rows;y<view;y++)
+                memcpy(s->current.back+(size_t)(top+y)*W,s->current.map+(size_t)(top+y)*W,(size_t)(W-16)*4);
+            ciuki_browser_scroll(s,moved,0,-40);
+            assert(s->dirty);
+            while(s->dirty)assert(!ciuki_browser_present(s));
+            assert(s->stats.compared_px==compared && sends==first+1 && sent[first%256].data[1]==DESK_SCROLL);
+            assert(!memcmp(s->current.map,s->current.back,(size_t)H*W*4));
+            /* two pans in one turn, the first SCROLL refused: the second is
+             * not replayed on the map; both rectangles become damage */
+            for(int k=0;k<2;k++) {
+                for(unsigned y=0;y<rows;y++)
+                    memmove(s->current.back+(size_t)(top+y)*W,s->current.back+(size_t)(top+40+y)*W,(size_t)(W-16)*4);
+                ciuki_browser_scroll(s,moved,0,-40);
+                for(unsigned y=rows;y<view;y++)for(unsigned x=0;x<W-16;x++)s->current.back[(size_t)(top+y)*W+x]=0x404040u+(x+y+(unsigned)k)%11;
+                ciuki_browser_update(s,(nsfb_bbox_t){0,(int)(top+rows),(int)W-16,(int)(top+view)});
+            }
+            fail_after=sends;
+            assert(ciuki_browser_present(s)==-1 && s->retry_present && !s->scroll_count);
+            fail_after=0;
+            while(s->dirty)assert(!ciuki_browser_present(s));
+            assert(!memcmp(s->current.map,s->current.back,(size_t)H*W*4));
+            puts("PASS fx-nsresponsive NetSurf pan: moved rows not compared, pending damage moves with them, refused scroll damages the unsent ones");
+        }
     }
     int old=s->current.fd;
     p=configure(800,600,10);ciuki_browser_packet(s,&p);assert(s->pending.fd>=0 && s->current.fd==old && fds[old].live);
