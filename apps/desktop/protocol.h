@@ -541,8 +541,23 @@ enum desk_opcode {
      * pipe mode, as for DOS_PIPE. Replies as for DOS_PIPE: TASK_RESULT(serial,
      * DOS_RUN, pid or -errno), then TASK_RESULT(serial, DOS_PIPE_EXIT, status)
      * when that DOS Box ends (the INT 21h/4Dh word, or -errno). */
-    DESK_DOS_RUN = 112
+    DESK_DOS_RUN = 112,
+    /* fx-deskaccel round 2 SCROLL (client to desktop, v2 and v3, no fds, no
+     * reply; DESK_SCROLL_BYTES after the header): the ScrollWindowEx/ScrollDC
+     * hint, X11 CopyArea within one window. i32 x, y, w, h: a rectangle of
+     * the sender's surface whose pixels now hold what the surface had at
+     * (x - dx, y - dy); i32 dx, dy. The rectangle and its source lie inside
+     * the surface, w and h are at least 1, |dx| and |dy| at most
+     * DESK_SCROLL_MAX, (dx, dy) is not (0, 0); the desktop drops a client
+     * that sends anything else. It is the damage of that rectangle (send no
+     * DAMAGE for it) and tells the desktop to move the pixels it already
+     * shows: rows the desktop proves equal to the surface are a screen-to-
+     * screen copy, others are composed, so a stale or wrong hint costs time,
+     * never pixels. Exposed parts outside the rectangle come with DAMAGE. */
+    DESK_SCROLL = 118
 };
+#define DESK_SCROLL_BYTES 24u
+#define DESK_SCROLL_MAX 32767
 #define DESK_DOS_RUN_STDIO 1u   /* three descriptors: the caller's redirected standard handles */
 #define DESK_DOS_RUN_SHELL 2u   /* the program is the command interpreter: run the DOS session's own */
 #define DESK_DOS_RUN_FLAGS 3u
@@ -714,6 +729,7 @@ struct desk_packet {
     uint32_t placement_version;
     uint32_t owned; /* fx-owned-dialogs: v2 header byte 3, the owned window (0 the main window) */
     uint32_t access_event[7];
+    int32_t scroll_dx, scroll_dy; /* fx-deskaccel SCROLL: x, y, width, height carry its rectangle */
 };
 int desk_utf8_valid(const uint8_t *, unsigned);
 /* fx-notify: one native notification as DESK_NOTIFY messages (HEAD,

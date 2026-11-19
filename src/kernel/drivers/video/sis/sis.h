@@ -8,6 +8,8 @@
 #define SIS_CURSOR_BYTES 4096u
 #define SIS_POLL_LIMIT 100000u
 #define SIS_WAIT_US 20000u
+/* fx-deskaccel: SISWaitRetraceCRT1 also ends after two refreshes of a 25 Hz mode. */
+#define SIS_VBLANK_US 80000u
 enum sis_generation { SIS_300, SIS_315 };
 struct sis_io {
     void *ctx;
@@ -17,6 +19,8 @@ struct sis_io {
     void (*indexed_write)(void *, bool, uint8_t, uint8_t);
     uint64_t (*now)(void *);
     void (*drain)(void *);
+    /* fx-deskaccel, optional: Input Status 1 (RelIO+0x5A, SISINPSTAT). */
+    uint8_t (*input_status)(void *);
 };
 struct sis_engine {
     struct sis_io io;
@@ -39,6 +43,8 @@ int sis_engine_start(struct sis_engine *);
 int sis_sync(void *);
 int sis_fill(void *, const struct fb_rect *, uint32_t);
 int sis_copy(void *, const struct fb_rect *, int32_t, int32_t);
+/* fx-deskaccel: accel_ops.wait_vblank (xf86-video-sis SISWaitRetraceCRT1). */
+int sis_wait_vblank(void *);
 /* Private future part C hook: RGB bits only, reserved bits preserved. */
 int sis_invert(void *, const struct fb_rect *);
 int sis_pattern(void *, const struct fb_rect *, const uint8_t[8], uint32_t, uint32_t);

@@ -80,6 +80,19 @@ static void scrolling(void)
         du_render(&u);
         unsigned expected=retained ? W*H-(W-abs(dx))*(H-abs(dy)) : W*H;
         assert(painted==expected); du_window_present(&w); assert(!memcmp(front,pixels,sizeof(front)));
+        /* fx-deskaccel round 3: a retained scroll is one DESK_SCROLL (the
+         * surface moved alike before it); only the exposed strips are damage. */
+        if (retained) {
+            assert(w.count==1);
+            const struct ciuki_message *m=&w.tx[w.head];
+            assert(m->data[1]==DESK_SCROLL && (int)desk_get32(m->data+20)==dx && (int)desk_get32(m->data+24)==dy);
+            assert((int)desk_get32(m->data+12)==W-abs(dx) && (int)desk_get32(m->data+16)==H-abs(dy));
+            assert((int)desk_get32(m->data+4)==(dx>0 ? dx : 0) && (int)desk_get32(m->data+8)==(dy>0 ? dy : 0));
+            unsigned damaged=0;
+            for (unsigned k=0;k<w.damage_count;k++) damaged+=(unsigned)(w.damages[k].w*w.damages[k].h);
+            assert(damaged<=expected);
+        } else assert(!w.count);
+        assert(!u.scroll_note_count && !u.scroll_note_lost);
         equivalent("scroll");
     }
     init(); du_invalidate(&u,(struct du_rect){10,10,20,20}); ox=3;du_scroll(&u,(struct du_rect){0,0,W,H},-3,0);
@@ -98,7 +111,8 @@ static void list_scrolling(void)
         du_focus(&u,1);du_render(&u);
         struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=40,.value2=80};du_input(&u,&e);
         e=(struct ciuki_input_event){.type=CIUKI_INPUT_WHEEL,.value=-1};du_input(&u,&e);
-        assert(list->scroll || list->hscroll);du_render(&u);equivalent("list scroll forward");
+        assert(list->scroll || list->hscroll);assert(u.scroll_note_count==1);   /* fx-deskaccel round 3 */
+        du_render(&u);equivalent("list scroll forward");
         e.value=1;du_input(&u,&e);du_render(&u);equivalent("list scroll backward");
     }
     printf("PATH toolkit list details/icons/columns scroll host_us=%.3f\n",(now()-start)/1000.0);
@@ -130,7 +144,10 @@ static void caret(void)
     for(unsigned i=0;i<25;i++)n+=(size_t)snprintf(lines+n,sizeof(lines)-n,"Line %u with text\n",i);
     assert(!du_ta_set_text(&ta,lines,n));du_invalidate(&u,text->box);du_render(&u);
     e=(struct ciuki_input_event){.type=CIUKI_INPUT_MOTION,.value=30,.value2=60};du_input(&u,&e);
-    e=(struct ciuki_input_event){.type=CIUKI_INPUT_WHEEL,.value=-1};du_input(&u,&e);assert(ta.top>0);du_render(&u);equivalent("textarea scroll");
+    u.scroll_note_count=0;u.scroll_note_lost=0;
+    e=(struct ciuki_input_event){.type=CIUKI_INPUT_WHEEL,.value=-1};du_input(&u,&e);assert(ta.top>0);
+    assert(u.scroll_note_count==1 && u.scroll_notes[0].dy<0);   /* fx-deskaccel round 3: Notepad's text */
+    du_render(&u);equivalent("textarea scroll");
     e.value=1;du_input(&u,&e);du_render(&u);equivalent("textarea scroll back");
     ta.line_numbers=1;u.dirty=1;du_render(&u);e.value=-1;du_input(&u,&e);du_render(&u);equivalent("textarea gutter scroll");
     du_ta_free(&ta);u.count=0;printf("PATH toolkit textarea caret host_us=%.3f\n",(now()-start)/1000.0);

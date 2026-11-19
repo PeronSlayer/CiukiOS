@@ -96,6 +96,26 @@ is the full patch list; none is an unrecorded edit to the vendor tree.
     suppress service errors. Host tests suppress upstream unused-parameter,
     unused-function and sign warnings locally; production flags stay intact.
 
+12. **EXA registration (fx-deskaccel, 2026-11-18).** The view also compiles
+    SavageEXAInit, SavageEXASync, SavagePrepareSolid, SavageSolid,
+    SavageDoneSolid and SavageDoneCopy unchanged. `exaDriverAlloc` returns the
+    record kept in the port context; `exaDriverInit` applies the acceptance
+    checks of xorg-server 1.7.7 `exa/exa.c` (EXA 2.x, non-NULL memory base,
+    offscreen base inside memory, the Solid/Copy hooks and WaitMarker) and
+    marks it live. `savage_ddx_exa_init` sets `useEXA` and `EXAendfb` (the
+    end of the owner's usable framebuffer, the role of SavageInitAccel's EXA
+    branch) and runs SavageEXAInit after attach; fill, copy, upload and sync
+    then call the registered hooks (PrepareSolid/Solid/DoneSolid,
+    PrepareCopy/Copy/DoneCopy, UploadToScreen, WaitMarker). SavagePrepareSolid
+    returns FALSE at 32 bpp upstream ("HW seems to ignore alpha"); X then
+    fills with fb, the port with the same driver's XAA solid fill (no new
+    register sequence). SavageDownloadFromScreen is not compiled: upstream
+    leaves it unregistered (`#if 0`) and it dereferences `FBBase`, an
+    address token in this port. `savage_ddx_wait_vblank` expands the
+    upstream `VerticalRetraceWait()` macro of `savage_regs.h` (CR17 bit 7,
+    then input status 1 bit 3 out of and into retrace, 0x10000 reads each)
+    for the kernel's `CIUKI_ACCEL_VBLANK` request; no register is added.
+
 All other adaptations are platform glue: checked registry/VMM aliases,
 standard VGA/font lifetime, the borrowed canonical biosvm service, options,
 monitor timing input, screen lifecycle and the existing Mesa/DRM ownership

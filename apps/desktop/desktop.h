@@ -108,6 +108,7 @@ struct desk_frame_stats {
     uint64_t copy_bytes, compare_px; /* clipped RAM copies and pixel equality proofs */
     uint64_t direct_px; /* fx-doswin3 round 3: presented straight from a DOS window's surface */
     uint64_t cache_check_px; /* fx-t23desk: client pixels the offscreen-cache check converted/compared */
+    uint64_t scroll_hinted; /* fx-deskaccel: frames whose scroll copy came from a DESK_SCROLL hint */
 };
 /* f2-92: an unchanged surface kept in engine-only video memory below the
  * scanout (CIUKI_ACCEL_OFFSCREEN rows): the wallpaper/icon background, or a
@@ -115,7 +116,9 @@ struct desk_frame_stats {
  * at `serial`) once every row is uploaded; a scanout row is copied from it
  * only after an exact comparison with the composed RAM frame. */
 enum { DESK_VRAM_NONE, DESK_VRAM_BACKGROUND, DESK_VRAM_WINDOW };
-#define DESK_VRAM_ENTRIES 3
+/* fx-deskaccel round 2 (lead decision 2026-11-19): the wallpaper plus three
+ * window caches; the EXA off-screen manager places and evicts them. */
+#define DESK_VRAM_ENTRIES 4
 struct desk_vram_entry {
     int kind, client, valid;
     uint32_t row, width, height, uploaded, serial;
@@ -163,6 +166,11 @@ struct desk_client {
     unsigned access_events; /* authenticated connection subscription */
     uint32_t gl_present_request; /* result waits for completed compositor frame */
     unsigned play_dirty,play_drawn; /* selected observer only, no per-frame output */
+    /* fx-deskaccel round 2: a DESK_SCROLL since the last frame (1), several
+     * that do not combine (-1), none (0); rectangle in surface coordinates. */
+    int scroll_hint;
+    struct desk_box scroll_dest;
+    int32_t scroll_dx, scroll_dy;
     uint32_t v3_win32_tid; /* copied WIN32_HWND identity; activation counterpart */
     unsigned input_layout; /* session locale + 1; zero inherits the user default */
     uint32_t v3_win32_hwnd; /* f5-07B: copied identity for session z-order */
@@ -954,6 +962,22 @@ struct desktop {
     struct desk_vram_entry vram[DESK_VRAM_ENTRIES];
     uint64_t vram_check_ns, vram_query_ns;
     int accel_lost;
+    /* fx-deskaccel: accel_backend.c state (lazy RAM frame, EXA off-screen
+     * manager); NULL when that file is not linked. */
+    struct desk_accel_state *accel_state;
+    /* fx-deskaccel round 3: page flipping (compositor.c flip_*). flip_page:
+     * first row of page 1, an off-screen area (0: none); flip_front: page 1
+     * is shown; flip_frame: the frame being composed goes to the page not
+     * shown; flip_rows: the row offset its screen writes take (page 1 as
+     * that page, 0 for page 0); flip_raw: a copy whose rows are absolute;
+     * flip_written: what this flip frame wrote; flip_behind: where the page
+     * not shown differs from the shown one (the whole screen when unknown);
+     * flip_land_ns/flip_release_ns: idle return to page 0 / page release. */
+    uint32_t flip_page;
+    int32_t flip_rows;
+    int flip_front, flip_frame, flip_raw;
+    struct desk_damage flip_written, flip_behind;
+    uint64_t flip_land_ns, flip_release_ns;
 };
 /* fx-fsload/fx-t26: the display has refused DESK_REFUSED_FRAMES frames in a
  * row (a full-screen VM owns the adapter). Windows 98 draws nothing then;
@@ -1167,6 +1191,7 @@ void desk_damage_outline(struct desk_damage *, struct desk_box, uint32_t, uint32
 static inline int desk_client_erased(const struct desk_client *c)
 { return c->window && c->awaiting_frame && !c->launch_feedback_remote && !c->internal; }
 int desk_client_damage(struct desktop *, int, struct desk_box);
+void desk_client_scroll_hint(struct desktop *, int, struct desk_box, int32_t, int32_t); /* fx-deskaccel */
 void desk_stack_damage(struct desktop *);
 void desk_scene_reconcile(struct desktop *); /* fx-15: before every frame decision and in desk_redraw */
 void desk_caption_damage(struct desktop *, int);

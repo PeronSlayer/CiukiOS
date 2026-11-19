@@ -19,6 +19,10 @@ if [[ ${1:-} == --updateux ]]; then
     nice -n 19 python3 -B "$root/tests/host/test_updateux.py" --group ui
     exit 0
 fi
+if [[ ${1:-} == --deskaccel ]]; then
+    nice -n 19 python3 -B "$root/tests/host/desktop/test_deskaccel.py"
+    exit 0
+fi
 if [[ ${1:-} == --abi ]]; then
     bash "$root/scripts/test/host_abi_tests.sh"
     exit 0
@@ -566,6 +570,9 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 
 # X.Org DDX through the production resource owner and framebuffer renderer.
 python3 -B "$root/tests/host/test_savage_owner.py"
+# fx-deskaccel: desktop composited through the EXA hooks (engine model, banded
+# moves, scroll hints, cache slots, fallbacks); also alone with --deskaccel.
+nice -n 19 python3 -B "$root/tests/host/desktop/test_deskaccel.py"
 
 # f2-125: per-game controller/COM/LPT panel, persistence and launch services.
 python3 -B "$root/tests/host/desktop/test_game_properties.py"

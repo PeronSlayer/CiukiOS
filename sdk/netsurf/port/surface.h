@@ -35,7 +35,12 @@ struct ciuki_browser_storage {
  * frame bench (framebench.c). Pixels, not bytes; messages are DAMAGE sends. */
 struct ciuki_present_stats {
     uint64_t presents, messages, damage_px, compared_px, copied_px, refused;
+    uint64_t scrolls;   /* fx-deskaccel round 3: DESK_SCROLL sends */
 };
+/* fx-deskaccel round 3: libnsfb pan copies (fb_pan's nsfb_plot_copy) of
+ * one UI turn, replayed on the shared surface and sent as DESK_SCROLL. */
+#define CIUKI_BROWSER_SCROLLS 4
+struct ciuki_browser_scroll { nsfb_bbox_t dest; int dx, dy; };
 struct ciuki_browser_ops {
     struct du3_transport transport;
     int (*create)(uint32_t,uint32_t,uint32_t);
@@ -70,6 +75,9 @@ struct ciuki_browser_surface {
     bool in_input;
     bool held_resync; /* fx-11: held input was dropped; release keys after the layout */
     struct ciuki_present_stats stats;
+    struct ciuki_browser_scroll scrolls[CIUKI_BROWSER_SCROLLS];
+    unsigned scroll_count;
+    bool scroll_overflow;
 };
 int ciuki_browser_open(struct ciuki_browser_surface *,const struct ciuki_browser_ops *,int,int,int);
 void ciuki_browser_close(struct ciuki_browser_surface *);
@@ -77,6 +85,9 @@ void ciuki_browser_damage(struct ciuki_browser_surface *,nsfb_bbox_t);
 int ciuki_browser_present(struct ciuki_browser_surface *);
 /* libnsfb's update routine for the Ciuki surface (nsfb_surface.c). */
 int ciuki_browser_update(struct ciuki_browser_surface *,nsfb_bbox_t);
+/* fx-deskaccel round 3: back's `dest` (surface coordinates) now holds what
+ * was at dest - (dx, dy) (a libnsfb copy within back). */
+void ciuki_browser_scroll(struct ciuki_browser_surface *,nsfb_bbox_t dest,int dx,int dy);
 int ciuki_browser_cursor(struct ciuki_browser_surface *,unsigned shape);
 int ciuki_browser_packet(struct ciuki_browser_surface *,const struct desk_packet *);
 bool ciuki_browser_event(struct ciuki_browser_surface *,nsfb_event_t *);

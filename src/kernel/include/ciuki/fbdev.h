@@ -144,6 +144,8 @@ int fbdev_capture_rows(uint32_t generation, unsigned first, unsigned rows, void 
 int fbdev_fill(const struct fb_rect *rect, uint32_t colour);
 struct ciuki_accel_request;
 int fbdev_accel_request(const struct ciuki_accel_request *);
+/* fx-deskaccel round 3: show row 0 again after CIUKI_ACCEL_FLIP (grant close). */
+void fbdev_scanout_home(void);
 int fbdev_cursor_track(uint32_t generation, int32_t x, int32_t y); /* fx-t31-ui */
 /* f2-92 CIUKI_ACCEL_WRITE band (see fbdev.c): 0 engine, 1 CPU, <0 error. */
 int fbdev_accel_write_epoch(uint32_t, const struct fb_rect *, const struct fb_rect *, void *, uint32_t, uint32_t);

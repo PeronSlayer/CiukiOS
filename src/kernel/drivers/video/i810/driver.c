@@ -209,6 +209,38 @@ static int copy(void *ctx, const struct fb_rect *r, int32_t x, int32_t y)
         pitch,s->fb.phys+sy*s->fb.pitch+sx};
     return emit(e,packet);
 }
+/* fx-deskaccel: accel_ops.wait_vblank, the i810 DDX's retrace wait
+ * (xf86-video-intel 2.21.15 src/legacy/i810/i810_dga.c I810_SetViewport,
+ * unchanged from xf86-video-i810 1.7.4 i810_dga.c): wait out a retrace in
+ * progress, then for the next one (Input Status 1 bit 3). The DDX reads ST01
+ * through the MMIO VGA window (vgaHWSetMmioFuncs(hwp, MMIOBase, 0)) at the
+ * base vgaHWGetIOBase chose from Miscellaneous Output bit 0. Upstream spins
+ * without bound; here the wait ends after I810_VBLANK_US and continues, as
+ * other DDXs do after their watchdog. All-ones Miscellaneous Output (bit 4
+ * is reserved zero) is a lost register window and quarantines. */
+#define I810_VBLANK_US 80000u
+static int wait_vblank(void *ctx)
+{
+    struct video_native *s=ctx;
+    if (!s->ready || s->quarantined) return -EOPNOTSUPP;
+    uint32_t misc=video_read(s,8,MSR_READ);
+    if (misc==255u) return video_fault(s,"vblank_read_failed",-EIO);
+    uint32_t st01=(misc&1u) ? ST01_CGA : ST01_MDA;
+    uint64_t start=s->io.now(s->io.ctx), slice=start;
+    for (int phase=0;phase<2;phase++)
+        for (;;) {
+            uint32_t v=video_read(s,8,st01);
+            if (((v&0x08u)!=0)!=(phase==0)) break;
+            uint64_t now=s->io.now(s->io.ctx);
+            if (now-start>=I810_VBLANK_US) return 0;
+            if (s->pause && now-slice>=1000) {
+                int e=s->pause(s->pause_arg);
+                if (e) return e;
+                slice=s->io.now(s->io.ctx);
+            }
+        }
+    return 0;
+}
 static int cursor_show(void *ctx, bool show)
 {
     struct i810_engine *e=ctx; struct video_native *s=&e->native;
@@ -293,7 +325,8 @@ int i810_engine_prepare(struct i810_engine *e)
     s->cursor_available=e->cursor_saved_valid;
     s->ops=(struct accel_ops){.ctx=s,.sync=video_sync,.copy_rect=copy,.fill_rect=fill,
         .cursor_set=cursor_set,.cursor_move=cursor_move,.cursor_show=cursor_show,
-        .stop=video_stop,.capabilities=video_capabilities,.cpu_ready=video_cpu_ready,.set_pause=video_pause};
+        .stop=video_stop,.capabilities=video_capabilities,.cpu_ready=video_cpu_ready,.set_pause=video_pause,
+        .wait_vblank=wait_vblank};
     if (e->dma_phys) {
         /* Revalidate every firmware mapping under the drawing claim before
          * exposing any kernel page. Valid firmware entries are never replaced. */

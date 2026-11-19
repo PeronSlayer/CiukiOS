@@ -87,6 +87,13 @@ struct u32_window {
   uint32_t limits[4]; /* G4: WM_GETMINMAXINFO track sizes the desktop was told (client pixels) */
   struct u32_surface surface;
   struct u32_region update, damage;
+  /* fx-deskaccel round 2: a scroll of the root surface not yet published
+   * (DESK_SCROLL, sent by the flush before this window's DAMAGE batch):
+   * scroll_dest (root-surface coordinates) holds what was at
+   * scroll_dest - (scroll_dx, scroll_dy). */
+  BOOL scroll_pending;
+  RECT scroll_dest;
+  int scroll_dx, scroll_dy;
   struct u32_prop *props;
   BOOL destroying, creating, redraw, internal_paint;
   UINT erase; /* fx-hlrun: U32_ERASE_PENDING or U32_ERASE_DELAYED */
@@ -379,6 +386,7 @@ BOOL u32_dialog_modal(struct u32_window *);
 void u32_region_add(struct u32_region *, RECT);
 void u32_region_sub(struct u32_region *, RECT);
 void u32_damage(struct u32_window *, RECT);
+void u32_scroll_damage(struct u32_window *, RECT, int, int); /* fx-deskaccel: DESK_SCROLL */
 void u32_mark(void);
 BOOL u32_modal_peek(MSG *,UINT);
 BOOL u32_rect_intersect(RECT *, RECT, RECT);

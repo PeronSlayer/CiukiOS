@@ -65,6 +65,10 @@ struct savage_ddx {
     int error;
     bool mapped, saved, save_started, away;
     struct { void *address; uint32_t bytes; } maps[3];
+    /* fx-deskaccel: the record SavageEXAInit fills (exaDriverAlloc returns
+     * it) and the pixmap describing the framebuffer for its hooks. */
+    ExaDriverRec exa;
+    bool exa_ready;
 };
 #define PORT(p) ((struct savage_ddx *)((char *)(p) - offsetof(struct savage_ddx, sav)))
 static uint32_t port_read(struct savage_ddx *, uint32_t, unsigned);
@@ -110,6 +114,9 @@ typedef struct { uint16_t *VideoModePtr; } VbeInfoBlock;
 static void *xf86Int10AllocPages(xf86Int10InfoPtr, unsigned, int *);
 static void xf86Int10FreePages(xf86Int10InfoPtr, void *, unsigned);
 static void port_panel_monitor(struct savage_ddx *);
+/* fx-deskaccel: EXA server entry points used by SavageEXAInit (exa.c). */
+static ExaDriverPtr exaDriverAlloc(void);
+static Bool exaDriverInit(ScreenPtr, ExaDriverPtr);
 static void SavageUpdateKey(ScrnInfoPtr,int,int,int);
 #define DRIGetSAREAPrivate(s) (&PORT(SAVPTR(xf86ScreenToScrn(s)))->sarea)
 #define DRIGetContext(s) (PORT(SAVPTR(xf86ScreenToScrn(s)))->dri_context)

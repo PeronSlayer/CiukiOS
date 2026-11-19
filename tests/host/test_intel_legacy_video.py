@@ -41,7 +41,7 @@ class IntelLegacyTests(unittest.TestCase):
                    'cancel','dead','submitted','cursor-fault','slow','legacy-marker','own-marker',
                    'read-marker','commit-marker','close-marker','short-marker','readonly-marker']
             for chip in ['i810','i740']:
-                for case in cases+(['reservation','ring-refusal','gtt-visible-refusal','gtt-alias-refusal','fence-refusal','master-refusal','full-gtt-refusal','beyond-aperture-refusal','alloc-refusal','pin-refusal','aperture-refusal','aperture32','firmware-ring-free','restore-refusal','lease-loss'] if chip=='i810' else []):
+                for case in cases+(['reservation','ring-refusal','gtt-visible-refusal','gtt-alias-refusal','fence-refusal','master-refusal','full-gtt-refusal','beyond-aperture-refusal','alloc-refusal','pin-refusal','aperture-refusal','aperture32','firmware-ring-free','restore-refusal','lease-loss','vblank'] if chip=='i810' else []):
                     with self.subTest(chip=chip,case=case):
                         subprocess.run([str(binary),chip,case],check=True)
 

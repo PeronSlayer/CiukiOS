@@ -199,6 +199,53 @@ static int present_area(struct ciuki_browser_surface *s,nsfb_bbox_t bounds,int *
     *done_y=bounds.y1;
     return 0;
 }
+/* fx-deskaccel round 3: a pan copy as DESK_SCROLL (apps/desktop/protocol.h),
+ * the ScrollWindowEx hint: the desktop moves the pixels it already shows
+ * with a screen-to-screen copy instead of composing the whole viewport
+ * again (Windows 98: ScrollWindowEx is a screen-to-screen BitBlt in the
+ * display driver; X11 CopyArea). back already holds the moved pixels
+ * (libnsfb's generic copy). The same copy is replayed on the shared map
+ * before the message, so the rows compare equal below and are not
+ * damaged again; the desktop proves every row it copies against the map.
+ * A refused send leaves the moved rows to the retried DAMAGE; scrolls the
+ * turn cannot hold (more than CIUKI_BROWSER_SCROLLS) are only damage. */
+void ciuki_browser_scroll(struct ciuki_browser_surface *s,nsfb_bbox_t dest,int dx,int dy)
+{
+    if(!s || (!dx && !dy))return;
+    int w=s->current.info.width,h=s->current.info.height;
+    nsfb_bbox_t source={dest.x0-dx,dest.y0-dy,dest.x1-dx,dest.y1-dy};
+    ciuki_browser_damage(s,dest);
+    if(s->scroll_overflow || s->scroll_count==CIUKI_BROWSER_SCROLLS || dest.x0<0 || dest.y0<0 ||
+       dest.x1>w || dest.y1>h || dest.x1<=dest.x0 || dest.y1<=dest.y0 ||
+       source.x0<0 || source.y0<0 || source.x1>w || source.y1>h) { s->scroll_overflow=true;return; }
+    s->scrolls[s->scroll_count++]=(struct ciuki_browser_scroll){dest,dx,dy};
+}
+static int present_scrolls(struct ciuki_browser_surface *s)
+{
+    unsigned stride=s->current.info.stride/4;
+    while(s->scroll_count && !s->scroll_overflow) {
+        struct ciuki_browser_scroll c=s->scrolls[0];
+        size_t width=(size_t)(c.dest.x1-c.dest.x0);
+        for(int n=0;n<c.dest.y1-c.dest.y0;n++) {
+            int y=c.dy>0 ? c.dest.y1-1-n : c.dest.y0+n;
+            memmove(s->current.map+(size_t)y*stride+c.dest.x0,
+                    s->current.map+(size_t)(y-c.dy)*stride+c.dest.x0-c.dx,width*4);
+        }
+        s->scroll_count--;
+        memmove(s->scrolls,s->scrolls+1,s->scroll_count*sizeof(*s->scrolls));
+        uint8_t wire[DESK_SCROLL_BYTES];
+        desk_put32(wire,(uint32_t)c.dest.x0); desk_put32(wire+4,(uint32_t)c.dest.y0);
+        desk_put32(wire+8,(uint32_t)width); desk_put32(wire+12,(uint32_t)(c.dest.y1-c.dest.y0));
+        desk_put32(wire+16,(uint32_t)c.dx); desk_put32(wire+20,(uint32_t)c.dy);
+        if(!du3_request(&s->connection,DESK_SCROLL,s->window,s->generation,wire,sizeof(wire),-1)) {
+            /* The map moved without its message: the moved rows are damage. */
+            s->retry_damage=c.dest;s->retry_present=true;s->stats.refused++;return -1;
+        }
+        s->stats.scrolls++;s->stats.messages++;
+    }
+    s->scroll_count=0;s->scroll_overflow=false;
+    return 0;
+}
 static void present_resume(struct ciuki_browser_surface *s,const struct present_done *done)
 {
     if(!s->damage_region)return;
@@ -215,6 +262,7 @@ int ciuki_browser_present(struct ciuki_browser_surface *s)
     if(!s->ready || !s->dirty || s->swap_request)return 0;
     s->stats.presents++;
     if(s->retry_present && send_damage(s,s->retry_damage))return -1;
+    if(present_scrolls(s) && send_damage(s,s->retry_damage))return -1;   /* fx-deskaccel round 3 */
     struct present_done done={.count=0};int done_y;
     if(s->damage_region) {
         int count;const pixman_box32_t *boxes=pixman_region32_rectangles(s->damage_region,&count);

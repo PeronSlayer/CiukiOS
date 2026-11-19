@@ -458,7 +458,39 @@ typedef struct _vgaHW {
     void (*writeCrtc)(struct _vgaHW *, unsigned, unsigned);
     void (*writeSeq)(struct _vgaHW *, unsigned, unsigned);
 } vgaHWRec, *vgaHWPtr;
-typedef void *I2CBusPtr, *ExaDriverPtr, *XF86VideoAdaptorPtr, *XF86OffscreenImagePtr;
+typedef void *I2CBusPtr, *XF86VideoAdaptorPtr, *XF86OffscreenImagePtr;
+/* fx-deskaccel: the EXA driver record (xorg-server 1.7.7 exa/exa.h, struct
+ * _ExaDriver, EXA 2.x), upstream field names and order. A DDX fills it in
+ * its EXAInit; the port reads the hooks back. Render/composite and
+ * migration hooks are not a CiukiOS service and keep untyped slots. */
+#define EXA_OFFSCREEN_PIXMAPS (1 << 0)
+typedef struct _ExaDriver {
+    int exa_major, exa_minor;
+    CARD8 *memoryBase;
+    unsigned long offScreenBase;
+    unsigned long memorySize;
+    int pixmapOffsetAlign;
+    int pixmapPitchAlign;
+    int flags;
+    int maxX;
+    int maxY;
+    void *offScreenAreas;
+    Bool needsSync;
+    int lastMarker;
+    Bool (*PrepareSolid)(PixmapPtr pPixmap, int alu, Pixel planemask, Pixel fg);
+    void (*Solid)(PixmapPtr pPixmap, int x1, int y1, int x2, int y2);
+    void (*DoneSolid)(PixmapPtr pPixmap);
+    Bool (*PrepareCopy)(PixmapPtr pSrcPixmap, PixmapPtr pDstPixmap, int dx, int dy, int alu, Pixel planemask);
+    void (*Copy)(PixmapPtr pDstPixmap, int srcX, int srcY, int dstX, int dstY, int width, int height);
+    void (*DoneCopy)(PixmapPtr pDstPixmap);
+    void *CheckComposite, *PrepareComposite, *Composite, *DoneComposite;
+    Bool (*UploadToScreen)(PixmapPtr pDst, int x, int y, int w, int h, char *src, int src_pitch);
+    void *UploadToScratch;
+    Bool (*DownloadFromScreen)(PixmapPtr pSrc, int x, int y, int w, int h, char *dst, int dst_pitch);
+    int (*MarkSync)(ScreenPtr pScreen);
+    void (*WaitMarker)(ScreenPtr pScreen, int marker);
+    void *PrepareAccess, *FinishAccess, *PixmapIsOffscreen;
+} ExaDriverRec, *ExaDriverPtr;
 typedef struct {int16_t x,y;uint16_t width,height;} xRectangle;
 
 #ifdef XDDX_SAVAGE_PORT

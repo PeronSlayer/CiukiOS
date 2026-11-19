@@ -159,6 +159,8 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS USER windows messages input paint clipboard',output)
         # fx-t31-ddraw: hidden windows are never painted synchronously (hl.exe video options).
         self.assertIn('TRACE fx-t31-ddraw hidden windows:',output)
+        # fx-deskaccel round 2: ScrollWindowEx/ScrollDC hints (DESK_SCROLL).
+        self.assertIn('TRACE fx-deskaccel scroll hint:',output)
         self.assertIn('TRACE fx-t31-ddraw review: shown window repaints its children',output)
         self.assertIn('TRACE fx-exitproc process detach: USER, GDI, DirectDraw locks of terminated threads never waited for, no state freed, no dead stack read',output)
         self.assertIn('TRACE fx-exitq3b victim cleanup: send frame of a thread terminated in its window procedure released',output)

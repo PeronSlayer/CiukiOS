@@ -73,7 +73,8 @@ static const struct accel_ops ops={
     .ctx=&engine,.sync=sis_sync,.copy_rect=sis_copy,.fill_rect=sis_fill,
     .pattern_rect=sis_pattern,.cursor_set=sis_cursor_set,.cursor_move=sis_cursor_move,
     .cursor_show=sis_cursor_show,.stop=runtime_stop,.capabilities=sis_capabilities,
-    .cpu_ready=sis_cpu_ready,.set_pause=sis_pause,.cursor_off=cursor_off
+    .cpu_ready=sis_cpu_ready,.set_pause=sis_pause,.cursor_off=cursor_off,
+    .wait_vblank=sis_wait_vblank
 };
 static bool safe_extent(uint32_t base,uint32_t size)
 {
@@ -152,6 +153,8 @@ static uint64_t hw_now(void *ctx)
     return c/g_tsc_per_ms*1000+c%g_tsc_per_ms*1000/g_tsc_per_ms;
 }
 static void hw_drain(void *ctx) { (void)ctx; framebuffer_write_drain(); }
+/* fx-deskaccel: SISINPSTAT = RelIO + INPUTSTATOFFSET (0x5A), sis_regs.h. */
+static uint8_t hw_input_status(void *ctx) { (void)ctx; return inb(io_base+0x5a); }
 static bool release_proof(int handle,gen_t gen)
 {
     (void)gen;
@@ -290,7 +293,7 @@ static const struct accel_ops *start(const struct fb_device *d,struct vfs *vfs)
     if (!authorized || !eligible(d)) return 0;
     cleanup();
     if (!map_resources()) { authorized=false; blocked=true; return 0; }
-    const struct sis_io io={0,hw_read,hw_write,hw_index_read,hw_index_write,hw_now,hw_drain};
+    const struct sis_io io={0,hw_read,hw_write,hw_index_read,hw_index_write,hw_now,hw_drain,hw_input_status};
     return start_with_io(d,&io);
 }
 static const char *marker_path(void)

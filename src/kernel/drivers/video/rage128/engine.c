@@ -312,6 +312,32 @@ static int cursor_move(void *ctx, int32_t x, int32_t y)
         return fault(s,-EIO,"cursor_move_failed");
     return 0;
 }
+/* fx-deskaccel: accel_ops.wait_vblank, xf86-video-r128 6.12.1 r128_driver.c
+ * R128WaitForVerticalSync: acknowledge GEN_INT_STATUS VSYNC, then poll until
+ * the CRTC sets it again (the start of the next vertical sync). Upstream falls
+ * out silently after R128_TIMEOUT reads; so does this wait, also after
+ * R128_VBLANK_US. A lost register file quarantines as every engine access. */
+static int wait_vblank(void *ctx)
+{
+    struct r128_engine *s=ctx;
+    if (!s->active || s->quarantined) return -EOPNOTSUPP;
+    if (!valid(s)) return fault(s,-EIO,"stale_mode");
+    wr(s,R128_GEN_INT_STATUS,R128_VSYNC_INT_AK);
+    uint64_t start=s->io.now(s->io.ctx), slice=start;
+    for (unsigned i=0;i<R128_TIMEOUT;i++) {
+        uint32_t v=rd(s,R128_GEN_INT_STATUS);
+        if (v==UINT32_MAX || !valid(s)) return fault(s,-EIO,"vblank_read_failed");
+        if (v&R128_VSYNC_INT) return 0;
+        uint64_t now=s->io.now(s->io.ctx);
+        if (now-start>=R128_VBLANK_US) break;
+        if (s->pause && now-slice>=1000) {
+            int e=s->pause(s->pause_arg);
+            if (e) return e;
+            slice=s->io.now(s->io.ctx);
+        }
+    }
+    return 0;
+}
 static int stop(void *ctx)
 {
     struct r128_engine *s=ctx;
@@ -341,7 +367,8 @@ int r128_engine_init(struct r128_engine *s, const struct fb_device *d, struct r1
     s->io=io; s->fb=*d; s->cursor=cursor; s->cursor_offset=cursor_offset;
     s->ops=(struct accel_ops){.ctx=s,.sync=sync_engine,.copy_rect=copy,.fill_rect=fill,
         .cursor_set=cursor_set,.cursor_move=cursor_move,.cursor_show=cursor_show,
-        .stop=stop,.capabilities=caps,.cpu_ready=cpu_ready,.set_pause=set_pause};
+        .stop=stop,.capabilities=caps,.cpu_ready=cpu_ready,.set_pause=set_pause,
+        .wait_vblank=wait_vblank};
     s->reason="unsupported_scanout";
     /* Read-only scanout proof. Nonzero offsets/tiling and CRTC2 ownership
      * require a separate mode-provider contract. VBE mode setting stays intact. */
