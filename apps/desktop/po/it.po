@@ -2607,6 +2607,20 @@ msgid "Address"
 msgstr "Indirizzo"
 
 #: apps/desktop/shell.c
+msgid "Send To"
+msgstr "Invia a"
+
+#: apps/desktop/shell.c
+msgctxt "menu:icon"
+msgid "Cu&t"
+msgstr "&Taglia"
+
+#: apps/desktop/shell.c
+msgctxt "menu:icon"
+msgid "&Copy"
+msgstr "C&opia"
+
+#: apps/desktop/shell.c
 msgctxt "menu:start"
 msgid "CiukiOS Update"
 msgstr "CiukiOS Update"
@@ -2927,16 +2941,6 @@ msgid "Open &With"
 msgstr "Apri &con"
 
 #: apps/desktop/shell.c
-msgctxt "menu:icon"
-msgid "Cu&t"
-msgstr "&Taglia"
-
-#: apps/desktop/shell.c
-msgctxt "menu:icon"
-msgid "&Copy"
-msgstr "C&opia"
-
-#: apps/desktop/shell.c
 msgid "Send To..."
 msgstr "Invia a..."
 
@@ -3180,8 +3184,16 @@ msgid "&Adjust Audio Properties"
 msgstr "Regola &proprietà audio"
 
 #: apps/desktop/shell.c
+msgid "Sort by Name"
+msgstr "Ordina per nome"
+
+#: apps/desktop/shell.c
 msgid "Delete"
 msgstr "Elimina"
+
+#: apps/desktop/shell.c
+msgid "Desktop (create shortcut)"
+msgstr "Desktop (crea collegamento)"
 
 #: apps/desktop/shell.c
 msgid "Cannot open shortcut or item"
@@ -3247,6 +3259,14 @@ msgstr "Operazione in corso..."
 #: apps/desktop/shell.c
 msgid "Internet search could not be opened"
 msgstr "Impossibile aprire la ricerca in Internet"
+
+#: apps/desktop/shell.c
+msgid "Cannot move"
+msgstr "Impossibile spostare"
+
+#: apps/desktop/shell.c
+msgid "Cannot copy"
+msgstr "Impossibile copiare"
 
 #: apps/desktop/shell.c
 msgid "Log Off CiukiOS"

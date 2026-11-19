@@ -820,6 +820,27 @@ static int check_entry(const char *name, const struct fm_meta *meta, void *arg)
 }
 static void folder_activity(struct folder_worker *w,const char *name)
 { __atomic_store_n(&w->activity,name,__ATOMIC_RELEASE); }
+/* deskicons: warm the shell icon cache for the items of a listing (worker thread). The entry predicate and the
+ * key (path, modification time) are those the shell draws with (shell.c entry_file_icon). Bounded: the rest
+ * is extracted by the icon worker when drawn. Returns the number of icons made ready. */
+#define FOLDER_WARM_ENTRIES 96u
+#define FOLDER_WARM_NS 300000000ull
+static unsigned folder_warm_icons(const struct fm_model *m)
+{
+    struct timespec t0; clock_gettime(CLOCK_MONOTONIC,&t0);
+    unsigned done=0;
+    for (unsigned i=0;i<m->count && i<FOLDER_WARM_ENTRIES;i++) {
+        const struct fm_entry *e=&m->entries[i];
+        int dir=e->meta.type==FM_DIR;
+        if (dir ? !(e->meta.attributes & (CIUKI_ATTR_READONLY | CIUKI_ATTR_SYSTEM)) : !e->meta.exec && !du_file_icon_candidate(e->name,0)) continue;
+        struct timespec now; clock_gettime(CLOCK_MONOTONIC,&now);
+        if ((uint64_t)(now.tv_sec-t0.tv_sec)*1000000000ull+(uint64_t)(now.tv_nsec-t0.tv_nsec)>=FOLDER_WARM_NS) break;
+        char path[FM_PATH];
+        if (fm_entry_path(m,i,path)) continue;
+        done+=du_file_icon_warm(path,e->meta.modified,(1u<<0)|(1u<<2)|(1u<<3))!=0;   /* 16, 32 and the desktop's 48 */
+    }
+    return done;
+}
 static void *folder_poll_worker(void *arg)
 {
     desk_worker_role("folder");
@@ -869,6 +890,10 @@ static void *folder_poll_worker(void *arg)
             w->result.sort=w->snapshot.sort; w->result.descending=w->snapshot.descending;
             w->error=folder_refresh(&w->result);
             if (!w->error) container_snapshot(w->desktop->sh.folder,&w->result,&w->container);
+            /* deskicons: the icons of the new and changed items are extracted here, before the listing is
+             * handed to the shell: it adopts rows that already have their icons (an atomic swap), as the
+             * Windows 98 shell refreshes a folder; the icons already cached are untouched. */
+            if (!w->error) folder_warm_icons(&w->result);
         }
         pthread_mutex_lock(&w->lock);
         w->busy=0; w->ready=1;

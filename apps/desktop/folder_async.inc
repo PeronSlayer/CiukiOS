@@ -2,7 +2,7 @@
  * Explicit file actions use an owned model, just like the folder poll and
  * transfer workers. The UI adopts the result only after publication. */
 #include "l10n.h"   /* fx-l10n: also when a test includes this file directly */
-enum { FA_DELETE=-1, FA_EMPTY=-2, FA_PICKER=-3, FA_CHECK=-4, FA_DRAG_LOAD=-5, FA_DRAG_SAVE=-6, FA_LINK_DROP=-7, FA_LEGACY_DROP=-8, FA_HANDOFF=-9 };
+enum { FA_DELETE=-1, FA_EMPTY=-2, FA_PICKER=-3, FA_CHECK=-4, FA_DRAG_LOAD=-5, FA_DRAG_SAVE=-6, FA_LINK_DROP=-7, FA_LEGACY_DROP=-8, FA_HANDOFF=-9, FA_CLIP_PATH=-10 };
 struct folder_action {
     struct cp_job job;
     struct fm_model model;
@@ -71,6 +71,17 @@ static void folder_async_work(void *ctx)
         r=item_validate(a->folder,&m->fs,&a->destination); if (r) goto done;
     }
     if (command==FA_HANDOFF) r=fm_shell_selection_write(&m->fs,a->paths,a->count,a->path);
+    else if (command==FA_CLIP_PATH) {
+        /* The Start menu's Cut and Copy: the item's path goes to the same clipboard Files and the desktop use. */
+        fm_clipboard_clear(m);
+        m->clipboard=calloc(a->count,sizeof(*m->clipboard));
+        if (!m->clipboard) r=-ENOMEM;
+        else {
+            for (unsigned i=0;i<a->count && !r;i++) { m->clipboard[i]=strdup(a->paths[i]); if (m->clipboard[i]) m->clipboard_count++; else r=-ENOMEM; }
+            m->cut=a->multi;
+            if (!r) r=fm_clipboard_save(m);
+        }
+    }
     else if (command==FA_LEGACY_DROP) {
         fm_select(m,(unsigned)a->index,0);
         r=fm_clipboard(m,!a->multi); if (!r) r=fm_clipboard_save(m);
@@ -138,7 +149,7 @@ static void folder_async_work(void *ctx)
             if (!r) { strcpy(a->target,scratch->shortcut_target); strcpy(a->arguments,scratch->shortcut_args); }
             free(scratch);
         }
-    } else if (command==DF_REFRESH) r=folder_refresh(m);
+    } else if (command==DF_REFRESH) { r=folder_refresh(m); if (!r) folder_warm_icons(m); }   /* deskicons: the listing arrives with its icons */
     else if (command==DF_FOLDER || command==DF_TEXT || command==DF_BITMAP) {
         r=fm_unique(m,command==DF_FOLDER ? _("New Folder") : command==DF_TEXT ? _("New Text Document") : _("New Bitmap Image"),
                     command==DF_FOLDER ? "" : command==DF_TEXT ? ".txt" : ".bmp",a->name);
@@ -324,6 +335,18 @@ int desk_folder_drag_save_async(struct desktop *d,unsigned button)
     if (e) { action_free(a); return e; }
     return action_start(d,a);
 }
+/* Start menu Cut/Copy of a file outside the desktop folder: cut!=0 moves on paste. */
+int desk_folder_clip_path(struct desktop *d,const char *path,int cut)
+{
+    if (!d->sh.folder) return -ENODEV;
+    struct desk_file_item item; memset(&item,0,sizeof(item));
+    int e=desk_folder_capture_path(d,path,&item); if (e) return e;
+    struct folder_action *a=action_new(d,FA_CLIP_PATH); if (!a) return -EBUSY;
+    e=action_items(a,&item,1);
+    if (e) { action_free(a); return e; }
+    a->multi=cut!=0;
+    return action_start(d,a);
+}
 static int folder_async_legacy_drop(struct desktop *d,int copy)
 {
     struct desk_folder *f=d->sh.folder; int index=d->sh.icon_selected-3;
@@ -394,6 +417,18 @@ static int folder_async_service(struct desktop *d)
             int n=snprintf(argument,sizeof(argument),"--file-action=%u:@%s",a->flags,a->path);
             if (n<0 || (unsigned)n>=sizeof(argument)) error(d,-ENAMETOOLONG);
             else if (desk_task_launch(d,"files",argument)<0) error(d,errno ? -errno : -EIO);
+        }
+        action_free(a); return 0;
+    }
+    if (command==FA_CLIP_PATH) {
+        if (a->error) file_error_named(d,a->multi ? DF_CUT : DF_COPY,a->count ? fm_basename(a->paths[0]) : NULL,a->error,0);
+        else {
+            free(f->clipboard_items); f->clipboard_items=a->items; f->clipboard_count=a->item_count;
+            a->items=NULL; a->item_count=0;
+            char **old=f->model.clipboard; unsigned count=f->model.clipboard_count;
+            f->model.clipboard=a->model.clipboard; f->model.clipboard_count=a->model.clipboard_count;
+            f->model.cut=a->model.cut; f->model.clipboard_sequence=a->model.clipboard_sequence;
+            a->model.clipboard=old; a->model.clipboard_count=count;
         }
         action_free(a); return 0;
     }
