@@ -1895,7 +1895,7 @@ w1.addEventListener("message", function (e) { if (e.data && e.data.plain !== und
 w1.postMessage(1); w1.postMessage("two"); w1.postMessage({cmd: "count"}); w1.postMessage(null);
 setTimeout(function () { if (early.join() === "1,two,") pass(2); else fail(2, early.join()); }, 1500);
 // 1: structured clone round trip, both ways
-var cyc = {name: "c"}; cyc.self = cyc;
+var cyc = {name: "c", re: /x/g}; cyc.self = cyc;
 var big = {s: "hé€", n: -0.5, b: true, u: undefined, nl: null, d: new Date(86400000), r: /a+b/gi, m: new Map([[1, {x: 1}], ["k", [2]]]), st: new Set([1, "a"]),
   ab: new Uint8Array([1, 2, 3]).buffer, ta: new Float64Array([1.5, 2.5]), bi: 12345678901234567890n, arr: [1, , 3]};
 viaWorker(w1, {cmd: "echo", value: big}, function (d) { return d && d.echo !== undefined; }).then(function (d) {
@@ -1906,8 +1906,8 @@ viaWorker(w1, {cmd: "echo", value: big}, function (d) { return d && d.echo !== u
     d.doc === "undefined" && d.win === "undefined" && v !== big;
   if (ok) pass(1); else fail(1, JSON.stringify(Object.keys(v)));
 }, function (e) { fail(1, e); });
-// 18: a cyclic object keeps its cycle (object references; QuickJS-ng cannot serialise a RegExp in the same message as a cycle)
-viaWorker(w1, {cmd: "echo", value: cyc}, function (d) { return d && d.echo !== undefined && d.echo.name === "c"; }).then(function (d) { if (d.echo.self === d.echo && d.echo !== cyc) pass(18); else fail(18, "cycle"); });
+// 18: a cyclic object keeps its cycle, also with a RegExp in the same message (the structured clone of round 5 does not use the engine's serialiser)
+viaWorker(w1, {cmd: "echo", value: cyc}, function (d) { return d && d.echo !== undefined && d.echo.name === "c"; }).then(function (d) { if (d.echo.self === d.echo && d.echo !== cyc && d.echo.re instanceof RegExp && d.echo.re.source === "x") pass(18); else fail(18, "cycle"); });
 // 3: timers and microtasks in the worker
 viaWorker(w1, {cmd: "timers"}, function (d) { return d && d.timers !== undefined; }).then(function (d) {
   if (d.timers === "sync,m,q,t,i1,i2,i3" && d.since) pass(3); else fail(3, d.timers);
