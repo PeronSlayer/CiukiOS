@@ -1587,22 +1587,29 @@ static int accel_record_line(const struct desktop *d, char *line, size_t size, u
     /* f2-96: who draws the pointer (hw, sw, or hiding: a hardware cursor
      * still to be hidden), busy retries and software fallbacks since boot. */
     const char *pointer=d->hw_cursor ? "hw" : d->hw_cursor_shown ? "hiding" : "sw";
+    /* fx-nsresponsive: whether the kernel's motion-time tracker moves the
+     * pointer (drivers/pointer_track.c) or only the desktop's frames do, and
+     * why: no T23 log up to 5aa45cc4 has a "[pointer] track" record. */
+    uint32_t published=d->pointer_published[2];   /* struct ciuki_pointer_track: size, generation, flags */
+    const char *track=!d->pointer_track ? "none" : (published&1u) ? "armed" :
+        !d->hw_cursor ? "sw" : d->hw_colour_cursor ? "colour" : (d->v3_cursor_id||d->v3_cursor_hidden) ? "app" :
+        !d->input_sequence ? "noinput" : "off";
     /* fx-doswin3: the window's composition and present time and request
      * count, so a trial prices each stage of a DOS window frame; direct_px:
      * pixels presented straight from an unobscured DOS window's surface. */
-    int n=snprintf(line,size,"[desktop] accel fills=%llu copies=%llu writes=%llu fallback=%llu cache_rows=%llu frames=%llu lfb_bytes=%llu caps=%u vram_rows=%u pointer=%s pointer_retries=%u pointer_fallbacks=%u composite_us=%llu present_us=%llu presents=%llu scene_px=%llu direct_px=%llu\n",
+    int n=snprintf(line,size,"[desktop] accel fills=%llu copies=%llu writes=%llu fallback=%llu cache_rows=%llu frames=%llu lfb_bytes=%llu caps=%u vram_rows=%u pointer=%s pointer_retries=%u pointer_fallbacks=%u composite_us=%llu present_us=%llu presents=%llu scene_px=%llu direct_px=%llu ptrack=%s ptrack_errors=%u\n",
         (unsigned long long)s->accel_fills,(unsigned long long)s->accel_copies,(unsigned long long)s->accel_writes,
         (unsigned long long)s->accel_fallback,(unsigned long long)s->cache_rows,(unsigned long long)s->frames,
         (unsigned long long)s->lfb_bytes,d->accel_caps,d->vram_end>d->vram_first ? d->vram_end-d->vram_first : 0u,
         pointer,d->hw_cursor_retries,d->hw_cursor_fallbacks,(unsigned long long)(s->composite_ns/1000),
         (unsigned long long)(s->present_ns/1000),(unsigned long long)s->presents,(unsigned long long)s->scene_px,
-        (unsigned long long)s->direct_px);
+        (unsigned long long)s->direct_px,track,d->pointer_track_errors);
     return n>0 && (size_t)n<size ? n : 0;
 }
 static void accel_record(struct desktop *d, uint64_t now)
 {
     static uint64_t quiet_ns;
-    char line[320]; int n=accel_record_line(d,line,sizeof(line),now,&quiet_ns);
+    char line[384]; int n=accel_record_line(d,line,sizeof(line),now,&quiet_ns);
     if (n) (void)write(STDERR_FILENO,line,(size_t)n);
 }
 static void performance_sample(struct desktop *d, uint64_t now)

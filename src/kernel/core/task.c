@@ -58,6 +58,7 @@ static const struct task *audio_irq_turn;
 #define PRESENT_SLICE 4u
 static struct task *ui_focus;
 static struct task *input_proxy;
+static struct task *raw_reader;   /* fx-nsresponsive: DESKTOP_INPUT reader */
 static uint32_t focus_ticks, ordinary_ticks;
 #define FOCUS_PERIOD 10u
 #define FOCUS_BUDGET 8u
@@ -619,6 +620,8 @@ static void priority_update(struct task *t)
     t->device_demoted = device_demote(t);
     if (t->input_priority) {
         unsigned input = t->base_priority + 2;
+        /* fx-nsresponsive: the raw-input level is a floor, not +2. */
+        if (t->input_raw && input < SCHED_RAW_INPUT) input = SCHED_RAW_INPUT;
         t->input_priority = input > SCHED_BOOST_CAP ? SCHED_BOOST_CAP : input;
     }
     if (t->io_priority) {
@@ -698,7 +701,7 @@ static void task_timer_event(void *owner, uint32_t generation, unsigned kind)
     uint32_t f = irq_save();
     if (kind == 1 && t->input_priority) {
         t->input_priority = 0; t->input_expiry = 0;
-        t->input_forwarded=false;
+        t->input_forwarded=false; t->input_raw=false;
         if (input_proxy==t) input_proxy=0;
         scheduler_stats.input_expired++; priority_update(t);
     } else if (kind == 2 && t->state == T_READY && starvation_eligible(t) && !t->boosted) {
@@ -728,7 +731,7 @@ void task_focus(struct task *t)
         if (old) {
             old->focused = false;
             if (old->input_priority) scheduler_stats.input_expired++;
-            old->input_priority = 0; old->input_expiry = 0;
+            old->input_priority = 0; old->input_expiry = 0; old->input_raw = false;
             ktimer_cancel(&old->input_timer);
             priority_update(old);
         }
@@ -781,6 +784,37 @@ void task_input_delivered(struct task *t)
         t->input_expiry = g_ticks + 20;
         ktimer_arm(&t->input_timer, t->input_expiry, 1, t, &t->generation, task_timer_event);
         scheduler_stats.input_granted++;
+        priority_update(t);
+    }
+    irq_restore(f);
+}
+/* fx-nsresponsive: Windows moves the pointer outside every application
+ * thread (Win95 DDK: VMOUSE calls the display driver's MoveCursor at mouse
+ * interrupt time; NT/ReactOS: the raw input thread at LOW_REALTIME_PRIORITY
+ * + 3). The CiukiOS desktop reads the merged queue and draws the pointer
+ * when the hardware tracker is not armed (drivers/pointer_track.c), so its
+ * reader is woken above every focused client's +2 input boost: a T23 page
+ * load held the focused NetSurf at 11 against the compositor's 9 on every
+ * forwarded motion (5aa45cc4: interact input_lag_max_us=244000,
+ * interval_max_us=1010000). Bounded like the input boost: 20 ticks after
+ * the last queued event, refreshed, never additive. */
+void task_input_reader(struct task *t)
+{
+    uint32_t f = irq_save();
+    if (t && t->state < T_ZOMBIE && t->prio != P_DEVICE && t->prio != P_IDLE) raw_reader = t;
+    irq_restore(f);
+}
+void task_input_raw(void)
+{
+    uint32_t f = irq_save();
+    struct task *t = raw_reader;
+    if (t && t->state < T_ZOMBIE) {
+        priority_init(t);
+        if (!t->input_raw) scheduler_stats.raw_input_granted++;
+        t->input_raw = true;
+        t->input_priority = SCHED_RAW_INPUT;
+        t->input_expiry = g_ticks + 20;
+        ktimer_arm(&t->input_timer, t->input_expiry, 1, t, &t->generation, task_timer_event);
         priority_update(t);
     }
     irq_restore(f);
@@ -1339,6 +1373,7 @@ void task_exit(int code)
     bool native = proc_task_exiting(t, code);
     t->exit_code = code;
     task_input_withdraw(t);
+    if (raw_reader == t) raw_reader = 0;
     if (ui_focus == t) task_focus(0);
     ksync_task_exit(t);
     if (!native)
@@ -1364,6 +1399,7 @@ void task_kill(struct task *t, int code)
         bool native = proc_task_exiting(t, code);
         t->exit_code = code;
         task_input_withdraw(t);
+        if (raw_reader == t) raw_reader = 0;
         if (ui_focus == t) task_focus(0);
         ksync_task_exit(t);
         if (t->state == T_READY) rq_remove(t);

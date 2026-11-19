@@ -862,6 +862,8 @@ int grant_input_read(struct process *p, int32_t fd, uint32_t events, uint32_t ca
     struct desktop_description *d = desktop_fd(p, fd);
     d->object.retain(&d->object);
     struct input_operation op = { p, d, &pin };
+    /* fx-nsresponsive: this thread is the raw-input reader (core/task.c). */
+    if (task_input_reader) task_input_reader(g_current);
     struct proc_thread *t = proc_thread_for(g_current);
     if (t) { t->operation = &op; t->cleanup = input_cleanup; }
     unsigned count = 0;

@@ -34,6 +34,7 @@ struct sched_stats {
     uint32_t input_granted, input_expired, io_granted, io_expired;
     uint32_t starvation_granted, starvation_expired, budget_exhausted, audio_urgent;
     uint32_t wakeups;
+    uint32_t raw_input_granted;   /* fx-nsresponsive: desktop raw-input reader boosts */
 };
 void task_stack_init(void *base);  /* unused stack only, before its first frame */
 /* Bytes touched since creation, excluding the reserved canary word. A damaged
@@ -57,6 +58,7 @@ struct task {
     uint8_t base_priority, effective_priority, inherited_priority, configured_priority;
     uint8_t input_priority, io_priority, io_ticks;
     bool priority_valid, focused, input_forwarded;
+    bool input_raw;   /* fx-nsresponsive: input_priority is the raw-input level */
     /* fx-fgproc: the native process this thread belongs to (null for
      * kernel tasks and DOS VM workers). Every thread of the process that
      * owns the focused thread receives the foreground base (+2, task.c
@@ -188,6 +190,16 @@ void task_set_base(struct task *t, enum task_prio prio, unsigned level);
 void task_set_inherited(struct task *t, unsigned priority);
 void task_focus(struct task *t);  /* NULL withdraws foreground promotion */
 void task_input_delivered(struct task *t);
+/* fx-nsresponsive: the desktop thread that reads the merged input queue is
+ * the system's raw-input reader (ReactOS RawInputThreadMain runs at
+ * LOW_REALTIME_PRIORITY + 3, above every dynamic level). Input enqueue
+ * raises it to SCHED_RAW_INPUT for INPUT_BOOST ticks even while another
+ * process has the focus, so a busy focused client (+2 input boost) cannot
+ * hold the pointer and every frame behind its own work. IRQ-safe. */
+#define SCHED_RAW_INPUT SCHED_HIGH
+/* Weak: drivers and grants link without the scheduler in host models. */
+void task_input_reader(struct task *t) __attribute__((weak));   /* the DESKTOP_INPUT reader */
+void task_input_raw(void) __attribute__((weak));                /* an input event was queued */
 /* Native focused endpoint -> its bound VM; no permanent focus/base change. */
 void task_input_forward(struct task *source, struct task *target);
 void task_input_withdraw(struct task *target);

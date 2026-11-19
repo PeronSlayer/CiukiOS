@@ -358,6 +358,9 @@ static void enqueue(struct controller *c, uint16_t type, uint16_t code, int32_t 
     if (c==&native && lease_input_divert && !secure_trusted && lease_input_divert(type,code,value,tick)) return;
     if (c->queue.stats.pending == INPUT_CAPACITY) queue_resync(c, tick);
     queue_event(c, type, code, value, tick, 0);
+    /* fx-nsresponsive: wake the desktop's input reader above a busy focused
+     * client (core/task.c task_input_raw; ReactOS RIT, Win95 VMOUSE). */
+    if (c==&native && task_input_raw) task_input_raw();
     /* fx-t31-ui: the hardware pointer follows the motion now, not at the
      * desktop's next frame (Windows 3.1 DDK MoveCursor: mouse-interrupt
      * time); drivers/pointer_track.c. */

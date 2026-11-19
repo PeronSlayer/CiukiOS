@@ -700,6 +700,68 @@ static void lowered_worker_test(void)
     CHECK(level==SCHED_FOREGROUND && frame>3);
     puts("fx-threadprio lowered worker: BELOW_NORMAL/LOWEST/IDLE workers of the focused process never delay the compositor (dispatch 0 ms, frame <= 3 ms); a NORMAL worker shares its level PASS");
 }
+/* fx-nsresponsive: T23 5aa45cc4 page-load replay. The focused NetSurf UI
+ * thread is CPU bound (layout passes of 49-231 ms) and receives every
+ * motion the compositor forwards (+2: 11). PS/2 motion every 8 ms; the
+ * compositor (P_INTERACTIVE, base 9) reads the queue, forwards the motion
+ * and draws the pointer in 2 ms. Before: each motion woke the compositor at
+ * 9 behind the boosted client, so the pointer waited for the boost to
+ * expire and for the client's quantum. After: enqueue raises the input
+ * reader to SCHED_RAW_INPUT (13) and it is dispatched at once. */
+static void raw_input_frames(bool raw, unsigned *worst_wait, unsigned *worst_frame, unsigned *level)
+{
+    foreground_reset(); ui.process=&desk_process; priority_update(&ui);
+    task_focus(&middle); raw_reader=0;
+    if (raw) task_input_reader(&ui);
+    running(&middle); ui.state=T_BLOCKED; *worst_wait=*worst_frame=*level=0;
+    for (unsigned motion=0;motion<60;motion++) {
+        while (g_ticks%8) { run_tick(0); kpreempt_point(); }
+        uint64_t start=g_ticks;
+        task_input_raw();                 /* i8042.c enqueue */
+        task_start(&ui); kpreempt_point(); /* the reader's poll wakes */
+        while (g_current!=&ui && g_ticks-start<300) { run_tick(0); kpreempt_point(); }
+        CHECK(g_current==&ui);
+        if (ui.effective_priority>*level) *level=ui.effective_priority;
+        unsigned wait=(unsigned)(g_ticks-start), work=2;
+        task_input_delivered(&middle);    /* channel.c: CIUKI_CHANNEL_INPUT */
+        while (work && g_ticks-start<600) { if (g_current==&ui) work--; run_tick(0); kpreempt_point(); }
+        CHECK(!work);
+        unsigned done=(unsigned)(g_ticks-start);
+        if (wait>*worst_wait) *worst_wait=wait;
+        if (done>*worst_frame) *worst_frame=done;
+        if (g_current==&ui) park();
+        else { ui.state=T_BLOCKED; if (rq_linked(&ui)) rq_remove(&ui); }
+        CHECK(g_current==&middle);
+    }
+    CHECK(scheduler_stats.raw_input_granted==(raw ? scheduler_stats.raw_input_granted : 0));
+    raw_reader=0; task_focus(0); ui.process=0; ui.input_raw=false; ui.input_priority=0; priority_update(&ui);
+}
+static void raw_input_test(void)
+{
+    unsigned wait,frame,level;
+    raw_input_frames(false,&wait,&frame,&level);
+    printf("fx-nsresponsive before (no raw-input reader): compositor at %u beside a focused client at 11, worst motion dispatch %u ms, worst 2 ms pointer frame %u ms\n",
+           level,wait,frame);
+    CHECK(level==SCHED_FOREGROUND && wait>=10 && frame>=12);
+    raw_input_frames(true,&wait,&frame,&level);
+    printf("fx-nsresponsive after (raw-input reader): compositor at %u, worst motion dispatch %u ms, worst 2 ms pointer frame %u ms\n",
+           level,wait,frame);
+    CHECK(level==SCHED_RAW_INPUT && wait==0 && frame<=2);
+    /* Expiry: 20 ticks after the last event the reader is back at its base. */
+    foreground_reset(); ui.process=&desk_process; priority_update(&ui); raw_reader=0;
+    task_input_reader(&ui); task_input_raw();
+    CHECK(ui.input_raw && ui.effective_priority==SCHED_RAW_INPUT && scheduler_stats.raw_input_granted==1);
+    task_input_raw(); CHECK(scheduler_stats.raw_input_granted==1); /* refresh, not a new episode */
+    running(&normal);
+    for (unsigned i=0;i<19;i++) run_tick(0);
+    CHECK(ui.effective_priority==SCHED_RAW_INPUT); run_tick(0);
+    CHECK(!ui.input_raw && !ui.input_priority && ui.effective_priority==ui.base_priority);
+    /* A dead reader is forgotten; device/idle tasks never become readers. */
+    task_input_reader(&hog); CHECK(raw_reader==&ui);
+    ui.state=T_ZOMBIE; task_input_raw(); CHECK(!ui.input_raw);
+    raw_reader=0; ui.process=0; ui.state=T_BLOCKED; priority_update(&ui);
+    puts("fx-nsresponsive raw input: the desktop input reader runs at 13 for 20 ms after each queued event, ahead of a focused client's +2 boost (motion dispatch 0 ms, was >= 10 ms) PASS");
+}
 #ifndef SCHED_PRIORITIES_TEST_MAIN
 #define SCHED_PRIORITIES_TEST_MAIN main
 #endif
@@ -712,5 +774,6 @@ int SCHED_PRIORITIES_TEST_MAIN(int argc,char **argv)
     input_forwarding();dosvm_wait_dependency_test();dosvm_wait_combined_load();
     reservation_inheritance_test();holder_dispatch_test();idle_reader_inheritance_test();foreground_process_test();compositor_class_test();channel_request_lifetime();
     lowered_worker_test();
+    raw_input_test();
     return 0;
 }

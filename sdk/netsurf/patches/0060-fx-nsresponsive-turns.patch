@@ -1,0 +1,36 @@
+CiukiOS fx-nsresponsive: UI turn phases (input latency bound) and the background priority step.
+
+--- a/netsurf/frontends/framebuffer/gui.c
++++ b/netsurf/frontends/framebuffer/gui.c
+@@ -50,6 +50,7 @@
+ #include "framebuffer/ciuki/chrome.h"
+ #include "framebuffer/ciuki/smooth.h"
+ #include "framebuffer/ciuki/fetch_ciuki.h"
++#include "framebuffer/ciuki/responsive.h"
+ #include "content/content.h"
+ #include "content/hlcache.h"
+ #include "content/handlers/html/redraw_fx.h"
+@@ -756,8 +757,13 @@
+ 		/* run the scheduler and discover how long to wait for
+ 		 * the next event.
+ 		 */
++		/* fx-nsresponsive: background work below normal, timed per phase */
++		ciuki_turn_mark(CIUKI_TURN_PUMP);
+ 		ciuki_fetch_pump();
++		ciuki_turn_mark(CIUKI_TURN_SCHEDULE);
+ 		timeout = schedule_run();
++		/* the input read: the turn ends (responsive.h) */
++		ciuki_turn_input_read();
+         /* Native surface waits on input, fetch completions and this deadline. */
+ 
+ 		/* if redraws are pending do not wait for event,
+@@ -784,7 +790,9 @@
+ 			}
+ 		}
+ 
++		ciuki_turn_mark(CIUKI_TURN_REDRAW);
+ 		if (!ciuki_chrome_modal()) fbtk_redraw(fbtk);
++		ciuki_turn_mark(CIUKI_TURN_PRESENT);
+         ciuki_chrome_render();
+         /* fx-nsperf: present this turn's frame before the scheduler can
+          * start a long layout (unless input is queued: one present then
