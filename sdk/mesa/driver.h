@@ -15,6 +15,11 @@ struct cm_driver {
     /* Largest CIUKI_DRM_UPLOAD/READ record this family's kernel transfer
      * accepts (render3d_wire_valid allows at most 262144). */
     uint32_t transfer_bytes;
+    /* q3vid: the device (the display.opaque of its contexts) was reopened on
+     * a new lease (cm_device_follow): drop any fence or sequence numbers of
+     * the old kernel device and make the next submission reload the
+     * complete hardware state. Null when the family keeps none. */
+    void (*rebound)(void *device);
 };
 extern const struct cm_driver *const cm_drivers[];
 int cm_option_set(void *,const char *,int);

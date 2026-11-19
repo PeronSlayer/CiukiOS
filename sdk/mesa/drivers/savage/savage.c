@@ -268,4 +268,21 @@ static int share(void *a,void *b) {
     return _mesa_share_state(dst,src);
 }
 extern int cm_savage_wire_control(void *,cm_exchange,unsigned,void *,size_t);
-const struct cm_driver cm_savage_driver={1,create,destroy,make_current,swap,finish,cost,cm_savage_wire_control,share,262144};
+/* q3vid: the device was reopened on the program's next lease
+ * (sdk/mesa/device.c cm_device_follow). The new kernel DRM numbers its
+ * events from its own counter: savageSwapBuffers would wait for the last
+ * swap event of the old device (savageWaitEvent: count beyond the issued
+ * ones, EINVAL, exit(1)), so it starts again from "no swap pending", as
+ * after savageCreateContext. The engine's register state belongs to the new
+ * client: the next LOCK_HARDWARE is contended and re-emits all of it
+ * (savageGetLock, ctxOwner != me). */
+static void rebound(void *device) {
+    for(unsigned i=0;i<16;i++) {
+        struct savage_loader_context *c=slots[i];
+        if(!c || c->display.opaque!=device || c->display.read_only) continue;
+        c->cost.error=0;
+        if(c->context_live) ((savageContextPtr)c->context.driverPrivate)->lastSwap=0;
+        c->area->driver.ctxOwner=0; c->area->common.lock.lock=0;
+    }
+}
+const struct cm_driver cm_savage_driver={1,create,destroy,make_current,swap,finish,cost,cm_savage_wire_control,share,262144,rebound};

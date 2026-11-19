@@ -302,4 +302,5 @@ static int share(void *a,void *b) {
     return _mesa_share_state(dst,src);
 }
 extern int cm_r128_wire_control(void *,cm_exchange,unsigned,void *,size_t);
-const struct cm_driver cm_r128_driver={CM_R128_DRIVER_ID,create,destroy,make_current,swap,finish,cost,cm_r128_wire_control,share,65536};
+/* q3vid: no rebound (sdk/mesa/device.c cm_device_follow): Rage 128 texture images reach the card by the kernel blit (DRM_R128_TEXTURE), not through display.upload: the device cannot write them again on a new lease; a context keeps its lease, as before. */
+const struct cm_driver cm_r128_driver={CM_R128_DRIVER_ID,create,destroy,make_current,swap,finish,cost,cm_r128_wire_control,share,65536,0};

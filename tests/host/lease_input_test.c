@@ -19,6 +19,12 @@ struct process *proc_find(uint32_t pid)
            pid == other_proc.pid ? &other_proc : NULL;
 }
 bool display_present_holder(uint32_t pid) { return lease_held && pid == game_proc.pid; }
+/* q3vid: display.c's two predicates. A Win32 lease whose mode a native
+ * driver set (Savage, T23 a92b2aa0) makes display_fullscreen_active() true
+ * (present_provider); only a DOS full screen owns the mouse. */
+static bool native_provider_lease, dos_fullscreen;
+bool display_fullscreen_active(void) { return native_provider_lease || dos_fullscreen; }
+bool display_dos_fullscreen_active(void) { return dos_fullscreen; }
 int ua_pin(struct uaddr *u, struct ua_pin *pin, uint32_t base, uint32_t bytes, bool write)
 { (void)u; (void)pin; (void)base; (void)bytes; (void)write; return 0; }
 void ua_unpin(struct uaddr *u, struct ua_pin *pin) { (void)u; (void)pin; }
@@ -390,6 +396,29 @@ static void test_merge(void)
     printf("lease input: PASS fx-phantomclick merge (USB release with a quiet stick, sync loss under a USB hold)\n");
 }
 
+/* q3vid (trial log a92b2aa0, Quake III on the Savage): the route was refused
+ * with EBUSY for the whole game ("[desktop] lease ... route=refused:-16")
+ * because the native driver's present lease counted as a full screen. */
+static void test_native_provider_lease(void)
+{
+    reset_native(); lease_input_disarm("reset");
+    desktop_proc = (struct process){ .pid = 7, .state = PROC_LIVE, .personality = PROC_NATIVE };
+    game_proc = (struct process){ .pid = 22, .state = PROC_LIVE, .personality = PROC_WIN32 };
+    lease_held = true; native_provider_lease = true; dos_fullscreen = false;
+    struct ciuki_input_lease s = arm_state(CIUKI_INPUT_LEASE_RELATIVE | CIUKI_INPUT_LEASE_CLIP);
+    s.width = s.clip_w = 512; s.height = s.clip_h = 384; s.x = 256; s.y = 192;
+    CHECK(!lease_input_route(&desktop_proc, &s) && (s.flags & CIUKI_INPUT_LEASE_ARM));
+    packet(4, 0, false);
+    CHECK(read_lease(&game_proc) == 2 && user_events[1].value == 260);
+    struct ciuki_input_lease off = { .size = sizeof(off), .width = 512, .height = 384 };
+    CHECK(!lease_input_route(&desktop_proc, &off) && !(off.flags & CIUKI_INPUT_LEASE_ARM));
+    /* A DOS full screen still refuses: the VM owns the mouse. */
+    dos_fullscreen = true;
+    s = arm_state(CIUKI_INPUT_LEASE_RELATIVE); CHECK(lease_input_route(&desktop_proc, &s) == -EBUSY);
+    dos_fullscreen = false; native_provider_lease = false; drain_native();
+    printf("lease input: PASS q3vid native-driver lease arms the route, DOS full screen refuses\n");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -397,6 +426,7 @@ int main(void)
     test_phantomclick();
     test_arm_race();
     test_merge();
+    test_native_provider_lease();
     printf("lease input: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;
 }

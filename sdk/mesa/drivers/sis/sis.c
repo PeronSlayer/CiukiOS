@@ -243,4 +243,5 @@ static int wire(void *p,cm_exchange call,unsigned cmd,void *data,size_t bytes) {
 static int share(void *a,void *b) {
     struct loader *x=a,*y=b;return _mesa_share_state(((sisContextPtr)x->context.driverPrivate)->glCtx,((sisContextPtr)y->context.driverPrivate)->glCtx);
 }
-const struct cm_driver cm_sis_driver={CM_SIS_DRIVER,create,destroy,make_current,swap,finish,cost,wire,share,65536};
+/* q3vid: no rebound (sdk/mesa/device.c cm_device_follow): SiS texture memory is allocated by the kernel DRM (SIS_FB_ALLOC): its allocator state does not move to a new lease; a context keeps its lease, as before. */
+const struct cm_driver cm_sis_driver={CM_SIS_DRIVER,create,destroy,make_current,swap,finish,cost,wire,share,65536,0};

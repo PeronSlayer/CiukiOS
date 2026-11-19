@@ -4481,7 +4481,8 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
             d->v3_lease_started=d->now_ns; d->v3_lease_state=1; d->v3_lease_window=c->window_id; d->v3_lease_pid=c->pid;
             exclusive_liveness(d);
             d->v3_lease_carrier=p->flags==DESK_V3_LEASE_CARRIER ? c->window_id : 0;
-            d->v3_lease_w=p->width; d->v3_lease_h=p->height; d->v3_lease_bpp=p->bpp; c->v3_lease_mode=d->v3_lease_tuple.mode; v3_lease_event(d,i,1); }
+            d->v3_lease_w=p->width; d->v3_lease_h=p->height; d->v3_lease_bpp=p->bpp; c->v3_lease_mode=d->v3_lease_tuple.mode; v3_lease_event(d,i,1);
+            desk_lease_pointer_confine(d); }   /* q3vid: the pointer is on the leased screen */
     }
     if (error) fprintf(stderr,"[win32] display request=refused pid=%u window=%u flags=%u size=%ux%ux%u error=%d style=%u owner=%u focus=%d requester=%d power=%d gate=%d menus=%d lease=%u holder=%u\n",
         c->pid,c->window_id,p->flags,p->width,p->height,p->bpp,error,c->v3_style,c->owner_id,d->focus,i,
@@ -5413,6 +5414,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         } else {
             struct desk_box b=desk_content(c); int64_t x=(int64_t)b.x+(int64_t)p.x*c->v3_scale, y=(int64_t)b.y+(int64_t)p.y*c->v3_scale;
             struct desk_box clip={0,0,(int)d->width,(int)d->height};
+            (void)desk_lease_screen(d,&clip);   /* q3vid: SetCursorPos stays on the leased screen */
             if (d->v3_pointer_window && (d->clients[d->v3_pointer_window-1].v3_pointer&DESK_V3_CLIP)) clip=d->clients[d->v3_pointer_window-1].v3_clip;
             if (x<clip.x) x=clip.x;
             if (x>=clip.x+clip.w) x=clip.x+clip.w-1;
@@ -5526,4 +5528,5 @@ void desk_v3_reactivate(struct desktop *d, int i)
     d->v3_lease_carrier=0;
     d->v3_lease_w=c->v3_lease_w; d->v3_lease_h=c->v3_lease_h; d->v3_lease_bpp=c->v3_lease_bpp;
     v3_lease_event(d,j,1);
+    desk_lease_pointer_confine(d);   /* q3vid */
 }
