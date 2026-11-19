@@ -435,6 +435,12 @@ MAP['devctl'] = {
     'COM_GET_LINE': ('own-session port owner (COM fd, generation)', 'tests/host/dosvm_uart_seams.inc::COM_GET_LINE'),
     'COM_CLEAR_ERRORS': ('own-session port owner (COM fd, generation)', 'tests/host/win32/hlutils/comm_test.c::COM_CLEAR_ERRORS::ClearCommError'),
     'COM_SET_MOUSE': (ADMIN + ' (machine input binding, k04)', 'tests/host/com_test.c::COM_SET_MOUSE'),
+    # fx-gap61 w32r2: PurgeComm, TransmitCommChar (writer only), SetCommMask and WaitCommEvent on the
+    # caller's own port lease; the wait is cancelled by thread/process termination.
+    **{n: ('own-session port owner (COM fd, generation)', 'tests/host/com_test.c::' + n) for n in (
+        'COM_PURGE', 'COM_SET_EVENTS', 'COM_WAIT_EVENT')},
+    'COM_IMMEDIATE': ('own-session port owner with write access (COM fd, generation)',
+                      'tests/host/com_test.c::COM_IMMEDIATE::-EACCES'),
     'DISK_GET_INFO': (ANY + ' (copied geometry)', 'tests/host/libdisk_test.c::DISK_GET_INFO'),
     'DISK_LEASE_STATE': (ANY + ' (bounded lease state)', 'tests/host/proc/disk_test.c::DISK_LEASE_STATE'),
     'DISK_LEASE_ACQUIRE': (SETUP, DEV + '::DISK_LEASE_ACQUIRE'),

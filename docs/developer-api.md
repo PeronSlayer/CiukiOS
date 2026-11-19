@@ -293,7 +293,56 @@ f1-111: independent COM v1 records, all fields fixed-width.
 
 returns COM status, acknowledges sticky errors
 
+fx-gap61 w32r2: the communications operations of Windows PurgeComm,
+TransmitCommChar, SetCommMask and WaitCommEvent (Microsoft serial.sys
+IOCTL_SERIAL_PURGE, _IMMEDIATE_CHAR, _SET_WAIT_MASK, _WAIT_ON_MASK).
+
 ```c
+#define COM_PURGE      0x434f0108u
+```
+
+struct ciuki_com_purge
+
+```c
+#define COM_IMMEDIATE  0x434f0109u
+```
+
+struct ciuki_com_immediate: one byte ahead of the output queue
+
+```c
+#define COM_SET_EVENTS 0x434f010au
+```
+
+struct ciuki_com_event: mask; clears history, ends a wait with 0
+
+```c
+#define COM_WAIT_EVENT 0x434f010bu
+```
+
+struct ciuki_com_event: waits for a masked event, returns events and epoch
+
+```c
+#define CIUKI_COM_PURGE_TXABORT 1u
+#define CIUKI_COM_PURGE_RXABORT 2u
+#define CIUKI_COM_PURGE_TXCLEAR 4u
+#define CIUKI_COM_PURGE_RXCLEAR 8u
+```
+
+Event bits are the Win32 EV_* values.
+
+```c
+#define CIUKI_COM_EV_RXCHAR 0x1u
+#define CIUKI_COM_EV_RXFLAG 0x2u
+#define CIUKI_COM_EV_TXEMPTY 0x4u
+#define CIUKI_COM_EV_CTS 0x8u
+#define CIUKI_COM_EV_DSR 0x10u
+#define CIUKI_COM_EV_RLSD 0x20u
+#define CIUKI_COM_EV_BREAK 0x40u
+#define CIUKI_COM_EV_ERR 0x80u
+#define CIUKI_COM_EV_RING 0x100u
+#define CIUKI_COM_EV_RX80FULL 0x400u
+#define CIUKI_COM_EV_ALL 0x1fffu
+#define CIUKI_COM_WAIT_FOREVER 0xffffffffu
 #define CIUKI_COM_OWNER_NONE 0u
 #define CIUKI_COM_OWNER_NATIVE 1u
 #define CIUKI_COM_OWNER_VM 2u
@@ -381,6 +430,36 @@ struct ciuki_com_status {
     uint32_t transmitted;
     uint32_t dropped;
     uint32_t reserved;
+};
+
+
+
+struct ciuki_com_purge {
+    uint32_t version;
+    uint32_t size;
+    uint32_t flags;
+    uint32_t reserved;
+};
+struct ciuki_com_immediate {
+    uint32_t version;
+    uint32_t size;
+    uint32_t character;
+    uint32_t reserved;
+};
+```
+
+COM_WAIT_EVENT: epoch 0 waits from the current mask; a nonzero epoch (the
+one a previous bounded wait returned) ends at once with events 0 when
+SetCommMask changed the mask since. COM_SET_EVENTS: epoch must be 0.
+
+```c
+struct ciuki_com_event {
+    uint32_t version;
+    uint32_t size;
+    uint32_t mask;
+    uint32_t events;
+    uint32_t timeout_ms;
+    uint32_t epoch;
 };
 ```
 

@@ -119,7 +119,8 @@ KERNEL32 = _table([
         EnumSystemLocalesW EnumTimeFormatsA EnumTimeFormatsW GetCPInfoExA GetCalendarInfoA GetCalendarInfoW
         BuildCommDCBA BuildCommDCBAndTimeoutsA BuildCommDCBAndTimeoutsW BuildCommDCBW CommConfigDialogA
         CommConfigDialogW GetCommConfig GetDefaultCommConfigA GetDefaultCommConfigW SetCommConfig
-        SetDefaultCommConfigA SetDefaultCommConfigW'''),
+        SetDefaultCommConfigA SetDefaultCommConfigW PurgeComm TransmitCommChar WaitCommEvent
+        SetTimeZoneInformation'''),
     # Windows 95/98/Me export these but do not support them (Microsoft Learn:
     # "Windows 95/98/Me: Unsupported"); same Windows 98 result.
     (0, '''CopyFileExA CopyFileExW GetProcessPriorityBoost GetThreadPriorityBoost ReadFileScatter
@@ -127,19 +128,21 @@ KERNEL32 = _table([
     (4, 'FindFirstFileExA FindFirstFileExW SetThreadIdealProcessor'),
     # Windows 98 exports these, but implements them as ERROR_CALL_NOT_IMPLEMENTED
     # stubs (NT-only features) or CiukiOS lacks the backing service: FALSE/NULL/0.
+    # FoldStringA/W: Windows 98 does not implement them (Platform SDK, January
+    # 1999, FoldString QuickInfo: "Windows: Unsupported"; fx-gap61 w32r2).
     (0, '''BackupRead BackupSeek BackupWrite BeginUpdateResourceA BeginUpdateResourceW
         ContinueDebugEvent CreateIoCompletionPort CreateRemoteThread DebugActiveProcess
         DefineDosDeviceA DefineDosDeviceW EndUpdateResourceA EndUpdateResourceW
         FindCloseChangeNotification FindNextChangeNotification FoldStringA FoldStringW
         GenerateConsoleCtrlEvent GetDevicePowerState GetMailslotInfo GetNumberOfConsoleMouseButtons
         GetProcessTimes GetProcessWorkingSetSize GetQueuedCompletionStatus GetThreadSelectorEntry
-        GetThreadTimes Heap32First Heap32ListFirst Heap32ListNext Heap32Next PurgeComm
+        GetThreadTimes Heap32First Heap32ListFirst Heap32ListNext Heap32Next
         QueryDosDeviceA QueryDosDeviceW ReadDirectoryChangesW RequestDeviceWakeup
         RequestWakeupLatency CancelDeviceWakeupRequest SetCalendarInfoA SetCalendarInfoW
         SetComputerNameA SetComputerNameW SetConsoleCP SetConsoleOutputCP SetLocaleInfoA
         SetLocaleInfoW SetMailslotInfo SetVolumeLabelW SetProcessWorkingSetSize SetSystemPowerState
-        SetSystemTimeAdjustment SetThreadAffinityMask SetThreadLocale SetTimeZoneInformation
-        Toolhelp32ReadProcessMemory TransmitCommChar UpdateResourceA UpdateResourceW WaitCommEvent
+        SetSystemTimeAdjustment SetThreadAffinityMask SetThreadLocale
+        Toolhelp32ReadProcessMemory UpdateResourceA UpdateResourceW
         WaitForDebugEvent WriteConsoleInputW InvalidateNLSCache GetHandleContext SetHandleContext
         CreateSocketHandle GetProcessDword GlobalAlloc16 GlobalLock16 GlobalUnlock16 GlobalFix16
         GlobalWire16 GlobalUnWire16 GlobalSize16 LoadLibrary16 GetProcAddress16 GetThunkBuff

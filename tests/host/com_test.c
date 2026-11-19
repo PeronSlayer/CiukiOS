@@ -782,4 +782,105 @@ static void peripheral_leases(void)
     r.flags=0; assert(!com_open(0,&g)); assert(com_firmware_assigned(&r)==-EBUSY); com_close(0,g);
     printf("COM peripheral leases, firmware routes and input: PASS\n");
 }
-int main(void) { security_fixture_identity(&user_process,1000,1,true,0); setvbuf(stdout,0,_IONBF,0); generations(); arbitration(); faults_and_abi(); aggregate_budget(); flow_control(); discovery(); native(); ppp_native(); peripheral_leases(); reset(); return 0; }
+/* fx-gap61 w32r2: WaitCommEvent history, SetCommMask, PurgeComm and
+ * TransmitCommChar on the production driver (serial.sys semantics). */
+static uint32_t event_generation;
+static unsigned purge_flags;
+static void event_receive(void) { receive(&models[0],0x41); interrupt(3); }
+static void event_mask_change(void)
+{
+    struct ciuki_com_event m={1,sizeof(m),CIUKI_COM_EV_TXEMPTY,0,0,0};
+    assert(!com_control(1,event_generation,COM_SET_EVENTS,&m,sizeof(m),true));
+}
+static void event_purge(void)
+{
+    struct ciuki_com_purge q={1,sizeof(q),purge_flags,0};
+    assert(!com_control(1,event_generation,COM_PURGE,&q,sizeof(q),true));
+}
+static struct ciuki_com_event *fresh(struct ciuki_com_event *e) { e->epoch=0; return e; }
+static void win32_comm_events(void)
+{
+    reset(); make_model(0,0x2f8,CIUKI_COM_16550A); assert(admit(0,2,3,CIUKI_COM_PNP)==1);
+    uint32_t g; assert(!com_open(1,&g)); event_generation=g;
+    struct ciuki_com_event e={1,sizeof(e),0,0,0,0};
+    assert(com_wait_event(1,g,fresh(&e),0)==-EINVAL);                 /* no mask: nothing to wait for */
+    struct ciuki_com_event m={1,sizeof(m),0x2000,0,0,0};
+    assert(com_control(1,g,COM_SET_EVENTS,&m,sizeof(m),true)==-EINVAL);
+    m.mask=CIUKI_COM_EV_RXCHAR|CIUKI_COM_EV_TXEMPTY|CIUKI_COM_EV_CTS|CIUKI_COM_EV_ERR|CIUKI_COM_EV_BREAK;
+    assert(!com_control(1,g,COM_SET_EVENTS,&m,sizeof(m),true));
+    assert(com_wait_event(1,g,fresh(&e),0)==-EAGAIN);
+    e.timeout_ms=5; assert(com_control(1,g,COM_WAIT_EVENT,&e,sizeof(e),false)==-EINVAL); /* never blocks */
+    e.timeout_ms=0; assert(com_control(1,g,COM_WAIT_EVENT,&e,sizeof(e),false)==-EAGAIN);
+    receive(&models[0],0x41); interrupt(3);
+    assert(!com_wait_event(1,g,fresh(&e),0) && e.events==CIUKI_COM_EV_RXCHAR);
+    assert(com_wait_event(1,g,fresh(&e),0)==-EAGAIN);                 /* the history was consumed */
+    e.timeout_ms=CIUKI_COM_WAIT_FOREVER; wait_hook=event_receive;
+    assert(!com_wait_event(1,g,fresh(&e),cancelled) && e.events==CIUKI_COM_EV_RXCHAR);
+    e.timeout_ms=30; wait_hook=0; assert(com_wait_event(1,g,fresh(&e),cancelled)==-ETIMEDOUT);
+    cancel_wait=true; assert(com_wait_event(1,g,fresh(&e),cancelled)==-EINTR); cancel_wait=false;
+    /* A bounded wait that timed out carries its epoch: a SetCommMask before
+     * the re-issued wait ends that one at once with no events. */
+    e.epoch=0; e.timeout_ms=30; assert(com_wait_event(1,g,&e,cancelled)==-ETIMEDOUT && e.epoch==ports[1].event_epoch);
+    { uint32_t carried=e.epoch; struct ciuki_com_event again=m; again.events=again.timeout_ms=0;
+      assert(!com_control(1,g,COM_SET_EVENTS,&again,sizeof(again),true));
+      e.timeout_ms=CIUKI_COM_WAIT_FOREVER; e.epoch=carried;
+      assert(!com_wait_event(1,g,&e,cancelled) && !e.events && e.epoch==carried); }
+    /* SetCommMask during a wait ends it with no events. */
+    e.timeout_ms=CIUKI_COM_WAIT_FOREVER; wait_hook=event_mask_change;
+    assert(!com_wait_event(1,g,fresh(&e),0) && !e.events); wait_hook=0;
+    receive(&models[0],0x42); interrupt(3);                    /* EV_RXCHAR is outside the new mask */
+    e.timeout_ms=0; assert(com_wait_event(1,g,fresh(&e),0)==-EAGAIN);
+    uint8_t data[8]="abcdefg"; unsigned start=models[0].tx_used;
+    assert(com_transfer(1,g,data,7,true)==7);
+    for (unsigned i=0;i<8 && ports[1].status.tx_queued;i++) interrupt(3);
+    assert(!com_wait_event(1,g,fresh(&e),0) && e.events==CIUKI_COM_EV_TXEMPTY);
+    /* Modem deltas and line status. */
+    m.mask=CIUKI_COM_EV_CTS|CIUKI_COM_EV_DSR|CIUKI_COM_EV_RING|CIUKI_COM_EV_RLSD|CIUKI_COM_EV_ERR|CIUKI_COM_EV_BREAK;
+    assert(!com_control(1,g,COM_SET_EVENTS,&m,sizeof(m),true));
+    models[0].modem=0x11|0x22|0x08; interrupt(3);
+    assert(!com_wait_event(1,g,fresh(&e),0) && e.events==(CIUKI_COM_EV_CTS|CIUKI_COM_EV_DSR|CIUKI_COM_EV_RLSD));
+    models[0].modem=0x04; interrupt(3);
+    assert(!com_wait_event(1,g,fresh(&e),0) && e.events==CIUKI_COM_EV_RING);
+    models[0].error=0x10|0x04; receive(&models[0],0x43); interrupt(3);
+    assert(!com_wait_event(1,g,fresh(&e),0) && e.events==(CIUKI_COM_EV_ERR|CIUKI_COM_EV_BREAK));
+    /* PurgeComm: clear both queues and FIFOs; abort a pending read. */
+    struct ciuki_com_purge q={1,sizeof(q),16,0};
+    assert(com_control(1,g,COM_PURGE,&q,sizeof(q),true)==-EINVAL);
+    for (unsigned i=0;i<5;i++) receive(&models[0],(uint8_t)('0'+i));
+    interrupt(3); assert(ports[1].status.rx_queued>=5);
+    m.mask=0; assert(!com_control(1,g,COM_SET_EVENTS,&m,sizeof(m),true));
+    struct ciuki_com_modem flow={1,sizeof(flow),CIUKI_COM_DTR|CIUKI_COM_RTS_CTS,0};
+    models[0].modem=0; assert(!com_control(1,g,COM_SET_MODEM,&flow,sizeof(flow),true)); /* CTS low holds output */
+    assert(com_transfer(1,g,data,7,true)==7); interrupt(3); assert(ports[1].status.tx_queued==7);
+    unsigned resets=fifo_reset_writes;
+    q.flags=CIUKI_COM_PURGE_TXCLEAR|CIUKI_COM_PURGE_RXCLEAR;
+    assert(!com_control(1,g,COM_PURGE,&q,sizeof(q),true));
+    assert(!ports[1].status.tx_queued && !ports[1].status.rx_queued && fifo_reset_writes==resets+1);
+    purge_flags=CIUKI_COM_PURGE_RXABORT; wait_hook=event_purge;
+    assert(com_wait(1,g,false,30,cancelled)==-EINTR);          /* ERROR_OPERATION_ABORTED */
+    purge_flags=CIUKI_COM_PURGE_TXABORT;
+    assert(com_wait(1,g,false,30,cancelled)==-ETIMEDOUT);      /* a write abort leaves reads alone */
+    wait_hook=0;
+    /* TransmitCommChar: ahead of queued output, one at a time, writers only. */
+    flow.outputs=CIUKI_COM_DTR|CIUKI_COM_RTS; assert(!com_control(1,g,COM_SET_MODEM,&flow,sizeof(flow),true));
+    struct ciuki_com_immediate c={1,sizeof(c),'Z',0};
+    assert(com_control(1,g,COM_IMMEDIATE,&c,sizeof(c),false)==-EACCES);
+    c.character=256; assert(com_control(1,g,COM_IMMEDIATE,&c,sizeof(c),true)==-EINVAL); c.character='Z';
+    start=models[0].tx_used; ports[1].ier&=~2u; wr(&ports[1],1,ports[1].ier);
+    ports[1].status.tx_queued=0;
+    for (unsigned k=0;k<7;k++) ports[1].queues[CIUKI_COM_QUEUE+(ports[1].tx_head+k)%CIUKI_COM_QUEUE]=data[k];
+    ports[1].status.tx_queued=7;                               /* queued, THRE not yet enabled */
+    assert(!com_control(1,g,COM_IMMEDIATE,&c,sizeof(c),true));
+    assert(com_control(1,g,COM_IMMEDIATE,&c,sizeof(c),true)==-EBUSY);
+    assert(!com_transmitter_idle(1,g));
+    m.mask=CIUKI_COM_EV_TXEMPTY; assert(!com_control(1,g,COM_SET_EVENTS,&m,sizeof(m),true));
+    for (unsigned i=0;i<8 && (ports[1].status.tx_queued || ports[1].immediate);i++) interrupt(3);
+    assert(models[0].tx_used-start==8 && models[0].tx[start]=='Z' && !memcmp(models[0].tx+start+1,data,7));
+    assert(!com_wait_event(1,g,fresh(&e),0) && e.events==CIUKI_COM_EV_TXEMPTY);
+    /* A new lease starts with no mask, history or pending character. */
+    com_close(1,g); assert(!com_open(1,&g));
+    assert(com_wait_event(1,g,fresh(&e),0)==-EINVAL && !ports[1].immediate && !ports[1].events);
+    com_close(1,g);
+    puts("PASS COM WaitCommEvent history/mask/cancel, PurgeComm clear+abort, TransmitCommChar ahead of the queue");
+}
+int main(void) { security_fixture_identity(&user_process,1000,1,true,0); setvbuf(stdout,0,_IONBF,0); generations(); arbitration(); faults_and_abi(); aggregate_budget(); flow_control(); discovery(); native(); ppp_native(); peripheral_leases(); win32_comm_events(); reset(); return 0; }

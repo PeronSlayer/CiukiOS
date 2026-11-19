@@ -431,6 +431,126 @@ static int k32_set(const SYSTEMTIME *s, uint32_t op) {
  * the new date, so the documented second SetLocalTime call is harmless. */
 BOOL W32API SetLocalTime(const SYSTEMTIME *s) { return k32_set(s, CIUKI_TIME_SET_LOCAL); }
 BOOL W32API SetSystemTime(const SYSTEMTIME *s) { return k32_set(s, CIUKI_TIME_SET_UTC); }
+/* fx-gap61 w32r2: SetTimeZoneInformation. Windows 98 stores the record in
+ * the registry (the TimeZoneInformation key of the current control set) and converts
+ * with it at once (Microsoft Learn SetTimeZoneInformation; Wine 10.0
+ * kernelbase SetTimeZoneInformation -> RtlSetTimeZoneInformation, which
+ * writes the same registry values). Here the system time-zone record is the
+ * kernel's (CIUKI_TIME_SET_ZONE, the Date/Time control panel path): UTC is
+ * kept and local time follows the new rule, as on Windows. A record equal
+ * to a zone of the Date/Time list (same standard name, bias and
+ * transitions) selects that zone; the same zone without transition dates is
+ * that zone with automatic daylight-saving adjustment off (what the Windows
+ * 98 Date/Time applet writes when the box is cleared). Any other record
+ * becomes an unnamed POSIX rule with numeric abbreviations; its Windows
+ * names are not stored (the kernel record keeps POSIX abbreviations only).
+ * An absolute transition (wYear set) becomes the POSIX Jn day of that date,
+ * recurring every year. */
+static int k32_tz_copy(char *out, const char *in, unsigned cap) {
+  for (unsigned i = 0; i < cap; i++)
+    if (!(out[i] = in[i])) return 1;
+  return 0;
+}
+static int k32_wide_equal(const WCHAR *w, const char *a) {
+  unsigned i = 0;
+  for (; i < 32 && a[i]; i++)
+    if (w[i] != (uint8_t)a[i]) return 0;
+  return i < 32 && !w[i];
+}
+static int k32_time_equal(const SYSTEMTIME *a, const SYSTEMTIME *b) {
+  return a->year == b->year && a->month == b->month && a->weekday == b->weekday && a->day == b->day &&
+         a->hour == b->hour && a->minute == b->minute && a->second == b->second &&
+         a->milliseconds == b->milliseconds;
+}
+struct k32_text { char *p; unsigned n, cap; int bad; };
+static void k32_text_put(struct k32_text *t, const char *s) {
+  for (; *s; s++) {
+    if (t->n + 1 >= t->cap) { t->bad = 1; return; }
+    t->p[t->n++] = *s;
+  }
+  t->p[t->n] = 0;
+}
+static void k32_text_num(struct k32_text *t, uint32_t v, unsigned width) {
+  char d[12]; unsigned n = 0;
+  do { d[n++] = (char)('0' + v % 10); v /= 10; } while (v);
+  while (n < width) d[n++] = '0';
+  char out[13]; unsigned k = 0;
+  while (n) out[k++] = d[--n];
+  out[k] = 0; k32_text_put(t, out);
+}
+/* POSIX offset: positive west of UTC, h[:mm]. */
+static void k32_text_offset(struct k32_text *t, int32_t minutes_west) {
+  if (minutes_west < 0) { k32_text_put(t, "-"); minutes_west = -minutes_west; }
+  k32_text_num(t, (uint32_t)minutes_west / 60, 1);
+  if (minutes_west % 60) { k32_text_put(t, ":"); k32_text_num(t, (uint32_t)minutes_west % 60, 2); }
+}
+/* Numeric abbreviation "<+hhmm>" of an offset east of UTC (IANA style). */
+static void k32_text_abbr(struct k32_text *t, int32_t minutes_east) {
+  k32_text_put(t, minutes_east < 0 ? "<-" : "<+");
+  if (minutes_east < 0) minutes_east = -minutes_east;
+  k32_text_num(t, (uint32_t)minutes_east / 60, 2);
+  if (minutes_east % 60) k32_text_num(t, (uint32_t)minutes_east % 60, 2);
+  k32_text_put(t, ">");
+}
+static int k32_text_when(struct k32_text *t, const SYSTEMTIME *s) {
+  if (!s->month || s->month > 12 || s->hour > 23 || s->minute > 59 || s->second > 59) return 0;
+  k32_text_put(t, ",");
+  if (!s->year) {
+    if (s->day < 1 || s->day > 5 || s->weekday > 6) return 0;
+    k32_text_put(t, "M"); k32_text_num(t, s->month, 1); k32_text_put(t, ".");
+    k32_text_num(t, s->day, 1); k32_text_put(t, "."); k32_text_num(t, s->weekday, 1);
+  } else {
+    if (s->day < 1 || s->day > tzr_month_days(s->year, s->month)) return 0;
+    int64_t n = tzr_days_from_civil(s->year, s->month, s->day) - tzr_days_from_civil(s->year, 1, 1) + 1;
+    if (tzr_leap(s->year) && s->month > 2) n--;   /* Jn never counts 29 February */
+    k32_text_put(t, "J"); k32_text_num(t, (uint32_t)n, 1);
+  }
+  k32_text_put(t, "/"); k32_text_num(t, s->hour, 1);
+  if (s->minute || s->second) { k32_text_put(t, ":"); k32_text_num(t, s->minute, 2); }
+  if (s->second) { k32_text_put(t, ":"); k32_text_num(t, s->second, 2); }
+  return 1;
+}
+static int k32_zone_rule(const TIME_ZONE_INFORMATION *z, char *out, unsigned cap) {
+  struct k32_text t = {out, 0, cap, 0};
+  int32_t standard = z->bias + z->standard_bias, daylight = z->bias + z->daylight_bias;
+  out[0] = 0;
+  k32_text_abbr(&t, -standard); k32_text_offset(&t, standard);
+  if (z->daylight_date.month && z->standard_date.month) {
+    k32_text_abbr(&t, -daylight); k32_text_offset(&t, daylight);
+    if (!k32_text_when(&t, &z->daylight_date) || !k32_text_when(&t, &z->standard_date)) return 0;
+  }
+  return !t.bad;
+}
+BOOL W32API SetTimeZoneInformation(const TIME_ZONE_INFORMATION *z) {
+  if (!z) { SetLastError(87); return 0; }
+  struct ciuki_time_zone q;
+  w32_fill(&q, 0, sizeof(q));
+  int has_dst = z->daylight_date.month && z->standard_date.month;
+  for (unsigned i = 0; i < CIUKI_TZ_ZONE_COUNT; i++) {
+    const struct ciuki_tz_zone *row = &ciuki_tz_zones[i];
+    struct tzr r;
+    if (!k32_wide_equal(z->standard_name, row->standard) || !tzr_parse(row->tz, &r) ||
+        z->bias + z->standard_bias != -r.std_offset / 60)
+      continue;
+    if (has_dst) {
+      SYSTEMTIME start = k32_when(&r.start), end = k32_when(&r.end);
+      if (!r.has_dst || z->daylight_bias + z->bias != -r.dst_offset / 60 ||
+          !k32_time_equal(&z->daylight_date, &start) || !k32_time_equal(&z->standard_date, &end))
+        continue;
+    }
+    if (!k32_tz_copy(q.zone, row->id, sizeof(q.zone)) || !k32_tz_copy(q.rule, row->tz, sizeof(q.rule)))
+      continue;
+    q.flags = has_dst ? CIUKI_TIME_AUTO_DST : 0;
+    return k32_zone(&q, CIUKI_TIME_SET_ZONE);
+  }
+  struct tzr check;
+  if (!k32_zone_rule(z, q.rule, sizeof(q.rule)) || !tzr_parse(q.rule, &check)) {
+    SetLastError(87);
+    return 0;
+  }
+  q.flags = has_dst ? CIUKI_TIME_AUTO_DST : 0;
+  return k32_zone(&q, CIUKI_TIME_SET_ZONE);
+}
 BOOL W32API FileTimeToLocalFileTime(const FILETIME *s, FILETIME *d) {
   if (!s || !d) {
     SetLastError(87);
