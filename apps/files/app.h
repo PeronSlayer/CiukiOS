@@ -40,7 +40,9 @@ struct ns_browser;
  * (lane nw1) installs it; the commands are disabled meanwhile. */
 enum { FILES_NET_MAP = 1, FILES_NET_DISCONNECT, FILES_NET_FIND_COMPUTER };
 
-struct files_row { char label[FM_PATH+8], size[32], type[260], modified[32], attributes[8], location[FM_PATH]; };
+#define FILES_ROW_WIDTHS 5   /* name, size, type, modified, attributes: the default Details columns */
+struct files_row { char label[FM_PATH+8], size[32], type[260], modified[32], attributes[8], location[FM_PATH];
+                   uint64_t key; int width[FILES_ROW_WIDTHS]; };   /* filesperf: cached texts are current while key matches */
 /* G2: the Recycle Bin view's extra columns. */
 struct files_bin_row { char name[FM_NAME], where[RB_PATH], deleted[24]; };
 struct files_place { char name[64], path[FM_PATH]; };
@@ -70,6 +72,24 @@ struct files_drive_label {
      * verb starts (My Computer: bold AutoPlay item and double-click). */
     int autoplay;
     struct desk_launch_record autoplay_record;
+};
+/* filesperf: the shell icon cache by type (Windows 98 keeps one image-list
+ * entry per registered type, not per file). One slot per extension; the
+ * pixels of the Tango store live for the process, so the pointers stay valid. */
+#define FILES_TYPE_ICONS 128
+struct files_type_icon {
+    char ext[16]; uint8_t used, candidate, shortcut;
+    const uint32_t *pixels[2];   /* 16 and 32 px; NULL until the store has produced them */
+    uint64_t type_epoch; char type_text[48];   /* the translated type name ("Text Document"), valid for one display epoch */
+};
+/* filesperf: the folder cache. A folder the window leaves keeps its listing (the model's
+ * own array, no copy); visiting it again shows that listing at once and the worker
+ * re-reads it in the background (stale-while-revalidate: a change is merged by name,
+ * an unchanged folder repaints nothing). */
+#define FILES_FOLDER_CACHE 6
+#define FILES_FOLDER_CACHE_ENTRIES 2400
+struct files_cached_folder {
+    char path[FM_PATH]; struct fm_entry *entries; unsigned count, sort; int descending, show_hidden, hide_system; uint64_t used;
 };
 struct files_app {
     char infotip[256],summary_path[FM_PATH],summary_text[256];
@@ -125,6 +145,15 @@ struct files_app {
     char rename_pending[FM_NAME];
     unsigned job_publication;
     unsigned icon_generation;   /* fx-exeicons: du_file_icons_generation() the rows show */
+    struct files_type_icon type_icons[FILES_TYPE_ICONS];   /* filesperf: by extension */
+    uint64_t folder_type_epoch, exec_type_epoch; char folder_type_text[48], exec_type_text[48];   /* filesperf: "File Folder" in the epoch's language */
+    const uint32_t *folder_icons[2];                         /* filesperf: the plain folder, 16 and 32 px */
+    int column_text_width[FILES_ROW_WIDTHS], widths_valid;           /* filesperf: widest text per default column */
+    int navigation_lazy, undo_known, labels_loaded;           /* filesperf: deferred-save and first-scan flags */
+    struct du_widget *shadow; unsigned shadow_count, update_depth; uint64_t layout_sig, tree_sig;   /* filesperf: targeted damage */
+    struct files_cached_folder folder_cache[FILES_FOLDER_CACHE]; uint64_t folder_cache_clock; int folder_cache_on;
+    uint64_t icon_refresh_ns;                                    /* filesperf: when the icon pointers were last refreshed */
+    uint64_t navigation_dirty_ns;                            /* filesperf: when the unsaved history/view record first changed */
     uint64_t job_ui_ns;
     struct files_worker *worker;
     struct files_thumbnails *thumbnails;

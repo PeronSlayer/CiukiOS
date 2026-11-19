@@ -576,6 +576,11 @@ python3 -B "$root/tests/host/test_savage_owner.py"
 # moves, scroll hints, cache slots, fallbacks); also alone with --deskaccel.
 nice -n 19 python3 -B "$root/tests/host/desktop/test_deskaccel.py"
 
+# fx-area-shell filesperf: Files folder-change/animation T23 twin (budgets and guards), and the equivalence
+# tests of its fast paths (ASCII text, extension lookup, folder-cache adoption).
+nice -n 19 python3 -B "$root/tests/host/desktop/test_files_perf.py"
+nice -n 19 python3 -B "$root/tests/host/desktop/test_files_perf_units.py"
+
 # f2-125: per-game controller/COM/LPT panel, persistence and launch services.
 python3 -B "$root/tests/host/desktop/test_game_properties.py"
 
