@@ -132,6 +132,26 @@ BOOL W32API w32_gl_caps_format(HDC dc,int format) {
 void *gl_mesa_context(struct gl_context *c) {
     struct mesa_state *m=c->mesa_private; return m?m->context:0;
 }
+static void text(char *line,unsigned *at,const char *s);
+static void number(char *line,unsigned *at,const char *key,uint64_t n);
+/* fx-hlplay-gl round 2: the provider choice is permanent for the HGLRC; a
+ * context left on the software provider because its window had no
+ * full-screen lease at its first wglMakeCurrent says so once, with USER's
+ * reason (window: not a top-level captionless popup, or hidden and not
+ * sized to the full-screen mode; refused: the lease request failed, with
+ * its error; size: the lease does not match the drawable; target: no USER
+ * window). Not on the frame path: one bounded line per context. */
+static void provider_record(struct gl_context *c) {
+    char line[256]; unsigned at=0;
+    text(line,&at,"[gl] provider=software reason=");
+    text(line,&at,gl_mesa_lease_refusal?gl_mesa_lease_refusal:"unknown");
+    number(line,&at," error=",(unsigned)(gl_mesa_lease_error<0?-gl_mesa_lease_error:gl_mesa_lease_error));
+    number(line,&at," c=",(uintptr_t)c->handle);
+    number(line,&at," width=",c->sw.width);
+    number(line,&at," height=",c->sw.height);
+    number(line,&at," bpp=",c->sw.rgb565?16:32);
+    text(line,&at,"\n"); line[at]=0; gl_debug_write(line,at);
+}
 int gl_mesa_bind(struct gl_context *c) {
     struct ciuki_w32_render3d_args a={0};
     struct mesa_state *m=c->mesa_private;
@@ -151,7 +171,10 @@ int gl_mesa_bind(struct gl_context *c) {
         if(!m->context) { cm_device_close(device);gl_dealloc(local);gl_dealloc(m);return -1; }
         c->mesa_private=m;return 1;
     }
-    if(!gl_mesa_lease(c,&a)) return m?-1:0;
+    if(!gl_mesa_lease(c,&a)) {
+        if(!m) provider_record(c);
+        return m?-1:0;
+    }
     if(m) return cm_device_matches(m->shared->device,&a) && cm_make_current(m->context)?1:-1;
     if(shared && !cm_device_matches(shared->device,&a)) return 0;
     int fresh=!shared;

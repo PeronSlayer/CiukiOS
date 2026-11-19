@@ -192,6 +192,38 @@ int32_t W32API w32_user_display_clip(uintptr_t hwnd, RECT *out, DWORD *count) {
   w32_copy(out, r, n * sizeof(*r));
   return 0;
 }
+/* fx-hlplay-gl: whether the GL drawable W (client CW x CH) presents through
+ * the full-screen lease. A top-level captionless popup qualifies when it is
+ * visible, and also while still hidden when it is the window of the
+ * full-screen mode: sized to the mode this process set with
+ * ChangeDisplaySettings, or, with no such mode, to the whole display.
+ * Full-screen engines create their window hidden, bind the GL context to it
+ * and show it afterwards (Half-Life's hl.exe: ChangeDisplaySettings, then
+ * hw.dll's ChoosePixelFormat/SetPixelFormat/wglCreateContext/
+ * wglMakeCurrent on the hidden main window, then SetWindowPos with
+ * SWP_SHOWWINDOW and SetForegroundWindow). On Windows 98 the ICD binds the
+ * hardware context to the window whatever its visibility (Microsoft,
+ * wglMakeCurrent and SetPixelFormat place no visibility condition on the
+ * window). CiukiOS's hardware GL provider is chosen once, at the first
+ * wglMakeCurrent, from this answer (opengl32 gl_mesa_bind): a hidden window
+ * refused here kept the context on the CPU provider for its whole life, at
+ * full CPU and with no frame on the screen. A small hidden window (a helper
+ * window that probes extensions) never qualifies, so it never changes the
+ * display mode. */
+static BOOL display_query(struct ciuki_display_info *d);
+BOOL u32_gl_lease_eligible(struct u32_window *w, LONG cw, LONG ch) {
+  if (!w || w->lease_failed || w->parent || w->destroying || (w->style & WS_CAPTION) ||
+      !(w->style & WS_POPUP))
+    return 0;
+  if (IsWindowVisible(w->handle))
+    return 1;
+  if (cw <= 0 || ch <= 0)
+    return 0;
+  if (cds_mode.active)
+    return (DWORD)cw == cds_mode.width && (DWORD)ch == cds_mode.height;
+  struct ciuki_display_info d;
+  return display_query(&d) && (DWORD)cw == d.width && (DWORD)ch == d.height;
+}
 int32_t W32API w32_user_display_lease(uintptr_t hwnd, DWORD width, DWORD height,
                                     DWORD bpp, struct dd_lease *out) {
   U32_GUARD;

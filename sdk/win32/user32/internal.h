@@ -329,6 +329,8 @@ int u32_startup_show(const struct u32_window *,int);
 void u32_startup_reset(void);
 void u32_display_event(struct u32_window *, const struct desk_packet *);
 void u32_display_cache(void);
+/* fx-hlplay-gl: a GL window may take the full-screen lease (display.c). */
+BOOL u32_gl_lease_eligible(struct u32_window *, LONG client_width, LONG client_height);
 void u32_display_gdi_damage(struct u32_window *, RECT); /* fx-hlvideo */
 void u32_display_gdi_present(void);
 DWORD u32_display_gdi_due(void); /* fx-hlfix: ms until due presenter work, or 0xffffffff */

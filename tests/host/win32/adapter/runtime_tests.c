@@ -667,6 +667,101 @@ static int graphs(const char *directory) {
     host_print("PASS cyclic-imports-forwarders\n");
     return 0;
 }
+/* fx-hlplay-gl: the loader's ddraw.dll records under the shim. */
+static char ddraw_record[64];
+static void capture_ddraw_record(void *o, const char *event, const char *module, const char *detail) {
+    (void)o;
+    /* The first one: locate()'s choice precedes the missing-file error. */
+    if (!ddraw_record[0] && !w32_strcmp(event, "load") && !w32_stricmp(module, "ddraw.dll"))
+        w32_copy_string(ddraw_record, sizeof(ddraw_record), detail);
+}
+/* fx-hlplay-gl round 2: every load record of the importer and of wineddraw.dll. */
+static char delay_records[512];
+static void capture_delay_records(void *o, const char *event, const char *module, const char *detail) {
+    (void)o;
+    if (w32_strcmp(event, "load") || (w32_stricmp(module, "hw.dll") && w32_stricmp(module, "wineddraw.dll")))
+        return;
+    ULONG n = w32_strlen(delay_records);
+    if (n + w32_strlen(module) + w32_strlen(detail) + 3 < sizeof(delay_records)) {
+        w32_copy_string(delay_records + n, sizeof(delay_records) - n, module);
+        n = w32_strlen(delay_records);
+        delay_records[n++] = '/';
+        w32_copy_string(delay_records + n, sizeof(delay_records) - n, detail);
+        n = w32_strlen(delay_records);
+        delay_records[n++] = ';';
+        delay_records[n] = 0;
+    }
+}
+static int delay_contains(const char *text) {
+    for (const char *p = delay_records; *p; p++) {
+        ULONG i = 0;
+        while (text[i] && p[i] == text[i]) i++;
+        if (!text[i]) return 1;
+    }
+    return 0;
+}
+/* fx-hlplay-gl round 2: the ddraw-wined3d importer's DirectDraw binding is a
+ * delay load. Loading the importer (hw.dll; DIRECTORY/exe/hw.dll imports
+ * ddraw.dll!DirectDrawCreate) maps no Wine module; its IAT holds ntdll's
+ * thunk; the thunk's first resolution loads wineddraw.dll (an exports image
+ * whose one export is named DirectDrawCreate) once and returns the export;
+ * without the hook (or for an import with no thunk) the binding is eager. */
+static int delayed_ddraw(const char *directory, const char *absent, const char *hash) {
+    char wine[W32_PATH_MAX];
+    ULONG n = w32_strlen(directory);
+    w32_copy(wine, directory, n);
+    w32_copy_string(wine + n, sizeof(wine) - n, "/wine-ddraw.dll");
+    struct w32_builtin set[2] = {{"ddraw.dll", absent, hash, 0x70020000, 0x4000, {4, 10, 0, 1}},
+                                 {"wineddraw.dll", wine, hash, 0x70040000, 0x4000, {9, 0, 0, 2}}};
+    loader.builtins = set;
+    loader.builtin_count = 2;
+    REQUIRE(w32_builtin_validate(set, 2, &loader.error));
+    REQUIRE(loader.delay_import == w32_delay_import);
+    const struct w32_services *saved = w32_get_services();
+    struct w32_services capture = *saved;
+    capture.diagnostic = capture_delay_records;
+    w32_set_services(&capture);
+    REQUIRE(w32_shim_list("ddraw-wined3d@1(hw.dll)", &w32_shims));
+    delay_records[0] = 0;
+    struct w32_module *m, *again;
+    REQUIRE(w32_ldr_load(&loader, "hw.dll", 0, &m));
+
+    /* (The module DDRAW.DLL of the alias case above is a resident builtin.) */
+    REQUIRE(!w32_ldr_module(&loader, "wineddraw.dll"));
+    REQUIRE(m->dependency_count == 0);
+    unsigned index = w32_delay_index("wineddraw.dll", "DirectDrawCreate");
+    void *thunk = w32_delay_import(&loader, "WINEDDRAW.DLL", "DirectDrawCreate");
+    REQUIRE(thunk && index < 16 && w32_u32(m->pe.image + 0x2120) == (ULONG)(uintptr_t)thunk);
+    REQUIRE(!w32_delay_import(&loader, "wineddraw.dll", "FixtureValue"));
+    REQUIRE(!w32_delay_import(&loader, "ddraw.dll", "DirectDrawCreate"));
+    REQUIRE(delay_contains("hw.dll/ddraw.dll:wineddraw.dll-delayed;"));
+    REQUIRE(!delay_contains("hw.dll/ddraw.dll:wineddraw.dll;"));
+    /* The first call: one load of wineddraw.dll, the export's address. */
+    void *target = w32_delay_target(&loader, index);
+    struct w32_module *wine_module = w32_ldr_module(&loader, "wineddraw.dll");
+    REQUIRE(target && wine_module && wine_module->pe.base == 0x70040000 &&
+            target == wine_module->pe.image + 0x1000 && wine_module->references == 1);
+    REQUIRE(delay_contains("wineddraw.dll/delay-load:DirectDrawCreate;"));
+    REQUIRE(w32_delay_target(&loader, index) == target && wine_module->references == 1);
+    REQUIRE(!w32_delay_target(&loader, 99));
+    /* A second importer session reuses the thunk; the loaded module stays. */
+    REQUIRE(w32_ldr_free(&loader, m));
+    REQUIRE(w32_ldr_module(&loader, "wineddraw.dll") == wine_module);
+    /* Without the hook the importer binds wineddraw.dll at load time. */
+    loader.delay_import = 0;
+    delay_records[0] = 0;
+    REQUIRE(w32_ldr_load(&loader, "hw.dll", 0, &again));
+    REQUIRE(again->dependency_count == 1 && again->dependencies[0] == wine_module);
+    REQUIRE(w32_u32(again->pe.image + 0x2120) == (ULONG)(uintptr_t)target);
+    REQUIRE(delay_contains("hw.dll/ddraw.dll:wineddraw.dll;"));
+    REQUIRE(w32_ldr_free(&loader, again));
+    loader.delay_import = w32_delay_import;
+    w32_fill(&w32_shims, 0, sizeof(w32_shims));
+    w32_set_services(saved);
+    host_print("PASS fx-hlplay-gl ddraw-wined3d(hw.dll) delay load: no Wine module until the first DirectDraw call, "
+               "one load, cached target, eager without the hook\n");
+    return 0;
+}
 static int search_order(const char *directory, const char *expected) {
     host.services.invoke = quiet_invoke;
     w32_ldr_init(&loader, &host.services, &host.peb);
@@ -734,6 +829,31 @@ static int search_order(const char *directory, const char *expected) {
     REQUIRE(w32_builtin_version("C:\\WINDOWS\\SYSTEM\\DDRAW.DLL", version) && version[0] == 4);
     REQUIRE(!w32_ldr_load(&loader, "ddraw.dll", 0, &m) && loader.error.code == 126);
     w32_fill(&loader.error, 0, sizeof(loader.error));
+    {
+        /* fx-hlplay-gl: with an importer list the module ddraw.dll is the
+         * authored one by design (upd12a read "wined3d-unavailable" for
+         * hl.exe's own import); without the Wine builtin the whole-process
+         * form is really unavailable. The authored record's file is absent,
+         * so both loads fail after locate() has recorded its choice. */
+        const struct w32_services *saved = w32_get_services();
+        struct w32_services capture = *saved;
+        capture.diagnostic = capture_ddraw_record;
+        w32_set_services(&capture);
+        REQUIRE(w32_shim_list("ddraw-wined3d@1(hw.dll)", &w32_shims));
+        ddraw_record[0] = 0;
+        REQUIRE(!w32_ldr_load(&loader, "ddraw.dll", 0, &m));
+        REQUIRE(!w32_strcmp(ddraw_record, "authored-ddraw-scoped"));
+        w32_fill(&loader.error, 0, sizeof(loader.error));
+        REQUIRE(w32_shim_list("ddraw-wined3d@1", &w32_shims));
+        loader.builtin_count = 1;
+        ddraw_record[0] = 0;
+        REQUIRE(!w32_ldr_load(&loader, "ddraw.dll", 0, &m));
+        REQUIRE(!w32_strcmp(ddraw_record, "wined3d-unavailable"));
+        w32_fill(&loader.error, 0, sizeof(loader.error));
+        loader.builtin_count = 2;
+        w32_fill(&w32_shims, 0, sizeof(w32_shims));
+        w32_set_services(saved);
+    }
     w32_shims.mask = W32_SHIM_BIT(W32_SH_DDRAW_WINED3D);
     REQUIRE(!w32_strcmp(w32_ldr_store_name(&loader, "DDRAW.DLL"), "wineddraw.dll"));
     REQUIRE(!w32_strcmp(w32_ldr_store_name(&loader, "d3d8.dll"), "d3d8.dll"));
@@ -756,6 +876,7 @@ static int search_order(const char *directory, const char *expected) {
     w32_shims.mask = W32_SHIM_BIT(W32_SH_DDRAW_WINED3D);
     REQUIRE(!w32_strcmp(w32_ldr_store_name(&loader, "ddraw.dll"), "ddraw.dll"));
     w32_shims.mask = 0;
+    REQUIRE(!delayed_ddraw(directory, absent, hash));
     w32_ldr_shutdown(&loader);
     REQUIRE(!host.allocations && !host.mappings);
     host_print("PASS search-order-builtin\n");

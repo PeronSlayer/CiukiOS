@@ -127,11 +127,18 @@ class LoaderTests(unittest.TestCase):
                     directory=store/name;directory.mkdir()
                     if i>=chosen: (directory/'ordinary.dll').write_bytes(raw)
                 (store/'known.dll').write_bytes(known);wine=bytearray(raw);struct.pack_into('<I',wine,fixtures.O+28,0x70030000);(store/'wine-known.dll').write_bytes(wine)
+                # fx-hlplay-gl round 2: an importer named hw.dll (ddraw.dll!DirectDrawCreate)
+                # and Wine's DirectDraw stand-in (the exports image, its export renamed).
+                ddraw=bytearray(raw);struct.pack_into('<I',ddraw,fixtures.O+28,0x70040000);name=0x2290-0x2000+0x400
+                ddraw[name:name+17]=b'DirectDrawCreate\0';(store/'wine-ddraw.dll').write_bytes(ddraw)
+                (store/'exe'/'hw.dll').write_bytes(fixtures.synthetic({'id':'hw','features':['import-name','dll'],
+                                                                      'dll':'ddraw.dll','symbol':'DirectDrawCreate'}))
                 expected=('exe','current','system','windows','path')[chosen]+'\\ordinary.dll'
                 result=self.command(self.units,'search',store,expected)
                 self.assertIn('PASS search-order-builtin',result)
                 self.assertIn('PASS fx-d3dinteg ddraw-wined3d alias',result)
                 self.assertIn('PASS fx-d3dinteg ddraw-wined3d(hw.dll)',result)
+                self.assertIn('PASS fx-hlplay-gl ddraw-wined3d(hw.dll) delay load',result)
 
     def test_altered_search_uses_top_dll_folder_and_restores_normal_order(self):
         import shutil
