@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: MIT
- * Bounded, polled YMODEM, CRC16 ZMODEM and basic Kermit. No UART or UI calls. */
+ * Bounded, polled YMODEM, YMODEM-G, CRC16 ZMODEM and basic Kermit. No UART or UI calls. */
 #ifndef CIUKI_SERIAL_TRANSFER_H
 #define CIUKI_SERIAL_TRANSFER_H
 #include <stddef.h>
 #include <stdint.h>
-enum transfer_protocol { TRANSFER_YMODEM=1, TRANSFER_ZMODEM, TRANSFER_KERMIT };
+/* TRANSFER_YMODEMG (fx-gap61 G3, AX-8): Windows 98 HyperTerminal's Ymodem-G, the streaming YMODEM: the receiver asks with 'G',
+ * the sender sends every block without waiting for an ACK and the receiver cancels on the first bad block. */
+enum transfer_protocol { TRANSFER_YMODEM=1, TRANSFER_ZMODEM, TRANSFER_KERMIT, TRANSFER_YMODEMG };
 struct transfer_io {
     int (*read)(void *,uint8_t *,size_t);
     int (*write)(void *,const uint8_t *,size_t);

@@ -39,6 +39,16 @@ msgstr "&Copia"
 
 #: apps/terminal/app.c
 msgctxt "menu:terminal"
+msgid "&Paste"
+msgstr "&Incolla"
+
+#: apps/terminal/app.c
+msgctxt "menu:terminal"
+msgid "Select &All"
+msgstr "Seleziona tutt&o"
+
+#: apps/terminal/app.c
+msgctxt "menu:terminal"
 msgid "C&lear"
 msgstr "C&ancella"
 

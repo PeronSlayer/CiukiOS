@@ -131,6 +131,8 @@ static DWORD GetFullPathNameW(const WCHAR *in,DWORD cap,WCHAR *out,WCHAR **part)
 #include "../../../sdk/win32/wsh_settings.inc"
 #define CIUKI_WSH_WSF_HOST
 #include "../../../sdk/win32/wsh_wsf.inc"
+#define CIUKI_WSH_ARGS_HOST
+#include "../../../sdk/win32/wsh_arguments.inc"
 
 static void set_name(const char *s){size_t i=0;for(;s[i];i++)scriptFullName[i]=(WCHAR)s[i];scriptFullName[i]=0;}
 static int wide_is(const WCHAR *w,const char *s){return same_name(w,s);}
@@ -318,8 +320,92 @@ static void wsf_files(void)
     puts("PASS Windows Script Files: package, jobs, //Job selection, script blocks, objects, resources, references");
 }
 
+/* fx-gap61 G3 (AX-14): <runtime> and the text ShowUsage displays, against the documented outputs. */
+static void wsf_usage(void)
+{
+    struct ciuki_wsf *w=calloc(1,sizeof(*w));WCHAR text[1024];assert(w);
+    static const WCHAR named[]=
+        L"<job><runtime>\r\n"
+        L"<named name=\"server\" helpstring=\"Server to access\" type=\"string\" required=\"true\"/>\r\n"
+        L"<named name=\"user\" helpstring=\"User account to use on server. Default is current account.\" type=\"string\" required=\"false\"/>\r\n"
+        L"<named name=\"enable\" helpstring=\"If true (+), enables the action. A minus(-) disables.\" type=\"boolean\" required=\"true\"/>\r\n"
+        L"<named name=\"verbose\" helpstring=\"If specified, output will be verbose.\" type=\"boolean\" required=\"false\"/>\r\n"
+        L"</runtime><script language=\"JScript\">WScript.Arguments.ShowUsage();</script></job>";
+    assert(!ciuki_wsf_parse(named,w)&&w->items==5&&ciuki_wsf_has_runtime(w,0));
+    assert(ciuki_wsf_usage(w,0,L"C:\\scripts\\example.wsf",text,1024));
+    /* Microsoft's <named> sample output, exactly (the third argument is a required boolean). */
+    assert(wide_is(text,"Usage: example.wsf /server:value [/user:value] /enable[+|-] [/verbose]\r\n\r\nOptions:\r\n\r\n"
+        "server    : Server to access\r\n"
+        "user      : User account to use on server. Default is current account.\r\n"
+        "enable    : If true (+), enables the action. A minus(-) disables.\r\n"
+        "verbose   : If specified, output will be verbose.\r\n"));
+    /* A "simple" named argument (the default type) is a bare switch. */
+    static const WCHAR simple[]=L"<job><runtime><named name=\"verbose\" helpstring=\"v\"/><named name=\"all\" helpstring=\"a\" required=\"true\"></named></runtime></job>";
+    assert(!ciuki_wsf_parse(simple,w)&&w->items==2&&wide_is(w->item[0].language,"simple")&&w->item[1].required==1);
+    assert(ciuki_wsf_usage(w,0,L"s.wsf",text,1024)&&wide_is(text,"Usage: s.wsf [/verbose] /all\r\n\r\nOptions:\r\n\r\nverbose   : v\r\nall       : a\r\n"));
+    /* <unnamed>: the three documented outputs. */
+    static const WCHAR one[]=L"<job><runtime><unnamed name=\"filename\" many=\"false\" required=\"true\" helpstring=\"The file to process\"/></runtime></job>";
+    assert(!ciuki_wsf_parse(one,w)&&ciuki_wsf_usage(w,0,L"example.wsf",text,1024));
+    assert(wide_is(text,"Usage: example.wsf filename\r\n\r\nOptions:\r\n\r\nfilename : The file to process\r\n"));
+    static const WCHAR three[]=L"<job><runtime><unnamed name=\"filename\" required=\"3\" helpstring=\"The files to process\"/></runtime></job>";
+    assert(!ciuki_wsf_parse(three,w)&&ciuki_wsf_usage(w,0,L"example.wsf",text,1024));
+    assert(wide_is(text,"Usage: example.wsf filename1 filename2 filename3\r\n\r\nOptions:\r\n\r\nfilename : The files to process\r\n"));
+    static const WCHAR many[]=L"<job><runtime><unnamed name=\"filename\" many=\"true\" required=\"1\" helpstring=\"The file(s) to process\"/></runtime></job>";
+    assert(!ciuki_wsf_parse(many,w)&&ciuki_wsf_usage(w,0,L"example.wsf",text,1024));
+    assert(wide_is(text,"Usage: example.wsf filename1 [filename2...]\r\n\r\nOptions:\r\n\r\nfilename : The file(s) to process\r\n"));
+    static const WCHAR optional[]=L"<job><runtime><unnamed name=\"file\" many=\"true\" required=\"false\" helpstring=\"f\"/></runtime></job>";
+    assert(!ciuki_wsf_parse(optional,w)&&ciuki_wsf_usage(w,0,L"x.wsf",text,1024)&&wide_is(text,"Usage: x.wsf [file1...]\r\n\r\nOptions:\r\n\r\nfile : f\r\n"));
+    /* <description> opens the text, <example> closes it (their surrounding white space is trimmed). */
+    static const WCHAR described[]=L"<job><runtime>\r\n<description>\r\n  Copies things.\r\n</description>\r\n"
+        L"<named name=\"to\" helpstring=\"Target\" type=\"string\" required=\"true\"/>\r\n<example>\r\nExample: copy.wsf /to:C:\\x\r\n</example></runtime></job>";
+    assert(!ciuki_wsf_parse(described,w)&&w->items==3&&ciuki_wsf_usage(w,0,L"copy.wsf",text,1024));
+    assert(wide_is(text,"Copies things.\r\n\r\nUsage: copy.wsf /to:value\r\n\r\nOptions:\r\n\r\nto        : Target\r\n\r\nExample: copy.wsf /to:C:\\x\r\n"));
+    /* <usage> replaces everything else. */
+    static const WCHAR override[]=L"<job><runtime><named name=\"arg1\" helpstring=\"the first arg\"/><usage>\r\nYour usage text goes here.\r\n</usage></runtime></job>";
+    assert(!ciuki_wsf_parse(override,w)&&ciuki_wsf_usage(w,0,L"u.wsf",text,1024)&&wide_is(text,"Your usage text goes here."));
+    /* Jobs have their own runtime; a job without one has no usage; a small buffer is refused. */
+    static const WCHAR jobs[]=L"<package><job id=\"a\"><runtime><named name=\"x\" helpstring=\"h\"/></runtime></job><job id=\"b\"><script>1</script></job></package>";
+    assert(!ciuki_wsf_parse(jobs,w)&&ciuki_wsf_has_runtime(w,0)&&!ciuki_wsf_has_runtime(w,1)&&!ciuki_wsf_usage(w,1,L"j.wsf",text,1024));
+    assert(!ciuki_wsf_usage(w,0,L"j.wsf",text,12));
+    /* A malformed runtime element names its line. */
+    assert(ciuki_wsf_parse(L"<job>\r\n<runtime>\r\n<named helpstring=\"x\"/></runtime></job>",w)==3);
+    /* <object events="true"> */
+    static const WCHAR events[]=L"<job><object id=\"o\" progid=\"A.B\" events=\"true\"/><object id=\"p\" progid=\"C.D\"/></job>";
+    assert(!ciuki_wsf_parse(events,w)&&w->items==2&&w->item[0].events==1&&w->item[1].events==0);
+    free(w);
+    puts("PASS WSF runtime: ShowUsage text for named, unnamed, description, example and usage elements; object events attribute");
+}
+
+/* fx-gap61 G3 (AX-14): the named/unnamed split of WScript.Arguments (WSH 5.6). */
+static BOOL native_path(const WCHAR *arg){return wide_is(arg,"/Documents/a.txt");}
+static void arguments_named_unnamed(void)
+{
+    const WCHAR *name,*value;size_t nl,vl;
+    assert(ciuki_arg_split(L"/server:atl-dc-01",FALSE,&name,&nl,&value,&vl)==CIUKI_ARG_NAMED&&nl==6&&!memcmp(name,L"server",12)&&vl==9&&!memcmp(value,L"atl-dc-01",18));
+    assert(ciuki_arg_split(L"/ab:cd",FALSE,&name,&nl,&value,&vl)==CIUKI_ARG_NAMED&&nl==2&&vl==2);
+    assert(ciuki_arg_split(L"/c:",FALSE,&name,&nl,&value,&vl)==CIUKI_ARG_NAMED&&nl==1&&vl==0);                       /* an empty value */
+    assert(ciuki_arg_split(L"/verbose",FALSE,&name,&nl,&value,&vl)==CIUKI_ARG_NAMED&&nl==7&&vl==0);               /* a simple switch */
+    assert(ciuki_arg_split(L"/enable+",FALSE,&name,&nl,&value,&vl)==CIUKI_ARG_NAMED&&nl==6&&vl==1&&value[0]=='+'); /* booleans */
+    assert(ciuki_arg_split(L"/enable-",FALSE,&name,&nl,&value,&vl)==CIUKI_ARG_NAMED&&nl==6&&value[0]=='-');
+    assert(ciuki_arg_split(L"/a:b:c",FALSE,&name,&nl,&value,&vl)==CIUKI_ARG_NAMED&&nl==1&&vl==3);               /* the first colon splits */
+    assert(ciuki_arg_split(L"-Server:atl-dc-01",FALSE,&name,&nl,&value,&vl)==CIUKI_ARG_UNNAMED);                  /* a hyphen does not start a named argument */
+    assert(ciuki_arg_split(L"123",FALSE,&name,&nl,&value,&vl)==CIUKI_ARG_UNNAMED);
+    assert(ciuki_arg_split(L"/",FALSE,&name,&nl,&value,&vl)==CIUKI_ARG_UNNAMED&&ciuki_arg_split(L"/:x",FALSE,&name,&nl,&value,&vl)==CIUKI_ARG_UNNAMED);
+    assert(ciuki_arg_split(L"/Documents/a.txt",TRUE,&name,&nl,&value,&vl)==CIUKI_ARG_UNNAMED);                    /* an existing native path */
+    /* Microsoft's WshNamed sample: ShowArgs /ab:cd 123 "scripts are wonderful" => 3 arguments, 2 unnamed, 1 named. */
+    WCHAR *sample[]={(WCHAR*)L"/ab:cd",(WCHAR*)L"123",(WCHAR*)L"scripts are wonderful"};
+    assert(ciuki_arg_count(sample,3,CIUKI_ARG_UNNAMED,NULL)==2&&ciuki_arg_count(sample,3,CIUKI_ARG_NAMED,NULL)==1);
+    assert(ciuki_arg_nth(sample,3,CIUKI_ARG_UNNAMED,0,NULL)==1&&ciuki_arg_nth(sample,3,CIUKI_ARG_UNNAMED,1,NULL)==2&&ciuki_arg_nth(sample,3,CIUKI_ARG_UNNAMED,2,NULL)<0);
+    assert(ciuki_arg_find(sample,3,L"ab",NULL)==0&&ciuki_arg_find(sample,3,L"AB",NULL)==0&&ciuki_arg_find(sample,3,L"a",NULL)<0&&ciuki_arg_find(sample,3,L"abc",NULL)<0);
+    /* the last of two equal names wins; a native path is unnamed only when it exists */
+    WCHAR *twice[]={(WCHAR*)L"/x:1",(WCHAR*)L"/X:2",(WCHAR*)L"/Documents/a.txt",(WCHAR*)L"/Other/b.txt"};
+    assert(ciuki_arg_find(twice,4,L"x",NULL)==1&&ciuki_arg_count(twice,4,CIUKI_ARG_UNNAMED,native_path)==1&&ciuki_arg_count(twice,4,CIUKI_ARG_NAMED,native_path)==3);
+    assert(ciuki_arg_nth(twice,4,CIUKI_ARG_UNNAMED,0,native_path)==2);
+    puts("PASS WSH arguments: /name:value, /name+, /name-, /name, unnamed, native paths, case-insensitive lookup, counts");
+}
+
 int main(void)
 {
-    ini();switches();wsh_files();dialog();wsf_files();
+    ini();switches();wsh_files();dialog();wsf_files();wsf_usage();arguments_named_unnamed();
     return 0;
 }

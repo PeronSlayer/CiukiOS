@@ -80,6 +80,43 @@ static int begin(void *ctx,const char *name,uint32_t size,int known)
     if (known)assert(size==(b->at==0 ? 0u : b->at==1 ? 17u : 320u));return 0;
 }
 static int finish(void *ctx) { struct batch *b=ctx;b->finished++;return 0; }
+/* fx-gap61 G3 (AX-8): YMODEM-G, the streaming YMODEM of Windows 98 HyperTerminal (Forsberg, YMODEM.TXT). */
+static void ymodem_g(void)
+{
+    struct file f={0};struct transfer_io io={get,put,seek,&f};uint8_t bytes[2400];
+    /* the receiver polls with 'G'; the sender answers only to 'G' (a 'C' is not its polling character) */
+    assert(!transfer_init(&receiver,TRANSFER_YMODEMG,0,&io,"a",0));
+    assert(transfer_take(&receiver,bytes,sizeof(bytes))==1 && bytes[0]=='G');
+    assert(!transfer_init(&sender,TRANSFER_YMODEMG,1,&io,"a",0));
+    assert(transfer_input(&sender,(const uint8_t *)"C",1)==1 && !transfer_take(&sender,bytes,sizeof(bytes)));
+    assert(transfer_input(&sender,(const uint8_t *)"G",1)==1);
+    size_t n=transfer_take(&sender,bytes,sizeof(bytes));
+    assert(n==133 && bytes[0]==1 && bytes[1]==0 && bytes[2]==255 && bytes[3]=='a');
+    /* streaming: after ACK and 'G' every data block follows with no further acknowledgement */
+    memset(&source,0,sizeof(source));source.n=5000;for(size_t i=0;i<source.n;i++)source.data[i]=(uint8_t)(i*31);
+    struct transfer_io sio={get,put,seek,&source};
+    assert(!transfer_init(&sender,TRANSFER_YMODEMG,1,&sio,"s.bin",5000));
+    transfer_input(&sender,(const uint8_t *)"G",1);transfer_take(&sender,bytes,sizeof(bytes));
+    transfer_input(&sender,(const uint8_t *)"\006G",2);
+    size_t total=0;unsigned blocks=0;
+    for(unsigned i=0;i<20 && !sender.state;i++) {
+        while((n=transfer_take(&sender,bytes,sizeof(bytes)))) { total+=n;for(size_t at=0;at<n;at+=1029)blocks+=bytes[at]==2 || bytes[at]==1; }
+        if(sender.phase==9)continue;       /* Y_STREAM */
+        break;
+    }
+    assert(blocks>=5 && total>=5*1029);      /* five 1 KiB blocks of the 5000 bytes were queued without one ACK */
+    /* a bad block cancels the receiver (CAN x8), as there is no retransmission */
+    memset(&dest,0,sizeof(dest));struct transfer_io dio={get,put,seek,&dest};
+    assert(!transfer_init(&receiver,TRANSFER_YMODEMG,0,&dio,"d.bin",0));transfer_take(&receiver,bytes,sizeof(bytes));
+    assert(!transfer_init(&sender,TRANSFER_YMODEMG,1,&sio,"s.bin",5000));source.at=0;
+    transfer_input(&sender,(const uint8_t *)"G",1);n=transfer_take(&sender,bytes,sizeof(bytes));assert(transfer_input(&receiver,bytes,n)==n);
+    n=transfer_take(&receiver,bytes,sizeof(bytes));assert(n==2 && bytes[0]==6 && bytes[1]=='G');transfer_input(&sender,bytes,n);
+    n=transfer_take(&sender,bytes,sizeof(bytes));assert(n>=1029);bytes[100]^=0x55;
+    transfer_input(&receiver,bytes,1029);
+    assert(receiver.state==-1);
+    n=transfer_take(&receiver,bytes,sizeof(bytes));assert(n==8);for(size_t i=0;i<n;i++)assert(bytes[i]==24);
+    transfer_input(&sender,bytes,n);assert(sender.state==-2);
+}
 static void batches(int protocol)
 {
     struct batch *a=calloc(1,sizeof(*a)),*b=calloc(1,sizeof(*b));assert(a && b);
@@ -154,5 +191,7 @@ int main(void)
         run(protocol,0,0);run(protocol,1,0);run(protocol,128,0);run(protocol,1024,0);
         for(int damage=0;damage<=2;damage++)run(protocol,11011,damage);
     }
+    ymodem_g();batches(TRANSFER_YMODEMG);
+    for(size_t size=0;size<=11011;size=size?size*3+1:1)run(TRANSFER_YMODEMG,size,0);run(TRANSFER_YMODEMG,1024,0);run(TRANSFER_YMODEMG,11011,0);
     puts("transfer: PASS (all byte values, exact lengths, empty files, fragmentation, CRC/checksum recovery, lost ACK, cancellation, timeout)");
 }

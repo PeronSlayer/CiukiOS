@@ -599,6 +599,10 @@ msgid "Open (BMP, PNG, GIF or JPEG)"
 msgstr "Apri (BMP, PNG, GIF o JPEG)"
 
 #: apps/paint/paint.c
+msgid "Use the .bmp, .png, .gif or .jpg extension."
+msgstr "Usare l'estensione .bmp, .png, .gif o .jpg."
+
+#: apps/paint/paint.c
 msgid "Yes"
 msgstr "Sì"
 
@@ -625,10 +629,6 @@ msgstr "L'immagine è ora lo sfondo (affiancato)."
 #: apps/paint/paint.c
 msgid "The picture is now the wallpaper (centered)."
 msgstr "L'immagine è ora lo sfondo (centrato)."
-
-#: apps/paint/paint.c
-msgid "Use the .bmp, .png, .gif or .jpg extension."
-msgstr "Usare l'estensione .bmp, .png, .gif o .jpg."
 
 #: apps/paint/paint.c
 msgid "Program settings could not be saved.\nYou can still save the picture."

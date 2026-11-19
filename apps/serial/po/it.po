@@ -309,6 +309,16 @@ msgstr "Ricevi file (YMODEM)..."
 
 #: apps/serial/serial_view.c
 msgctxt "menu:serial-transfer"
+msgid "Send File (YMODEM-G)..."
+msgstr "Invia file (YMODEM-G)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Receive File (YMODEM-G)..."
+msgstr "Ricevi file (YMODEM-G)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
 msgid "Send File (ZMODEM)..."
 msgstr "Invia file (ZMODEM)..."
 
@@ -760,12 +770,20 @@ msgid "Premature end of file"
 msgstr "Fine del file prematura"
 
 #: apps/serial/transfer.c
+msgid "Corrupt block"
+msgstr "Blocco danneggiato"
+
+#: apps/serial/transfer.c
 msgid "Too many corrupt blocks"
 msgstr "Troppi blocchi danneggiati"
 
 #: apps/serial/transfer.c
 msgid "Select a new local destination for the next file"
 msgstr "Selezionare una nuova destinazione locale per il file successivo"
+
+#: apps/serial/transfer.c
+msgid "Block out of sequence"
+msgstr "Blocco fuori sequenza"
 
 #: apps/serial/transfer.c
 msgid "Kermit packet too long"

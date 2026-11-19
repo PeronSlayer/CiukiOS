@@ -8,7 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-enum { GRID=1, SCROLL=2, COPY=3, CLEAR=4, HELP=5 };
+enum { GRID=1, SCROLL=2, COPY=3, CLEAR=4, HELP=5, PASTE=6, SELECTALL=7 };   /* fx-gap61 G3 (AX-17): the Windows 98 MS-DOS Prompt's Paste and Select All */
 static char *duplicate(const char *s) { char *p=malloc(strlen(s)+1); if(p)strcpy(p,s); return p; }
 static unsigned wrapped(const struct terminal *t,const char *s)
 { size_t n=strlen(s); return n ? (unsigned)((n+t->columns-1)/t->columns) : 1; }
@@ -392,6 +392,16 @@ static void child_submit(struct terminal *t)
     t->capture=capture; memset(t->input,0,sizeof(t->input)); t->cursor=t->anchor=0;
     t->child_eof_pending=0; t->follow=1; update(t);
 }
+/* A clipboard key (Ctrl+A, Ctrl+X, Ctrl+V scancodes) applied to the input line. */
+static void edit_input_key(struct terminal *t,unsigned key)
+{
+    struct du_widget edit={.kind=DU_EDIT,.id=GRID,.cursor=t->cursor,.anchor=t->anchor,.secret=t->input_secret};
+    unsigned saved=t->ui->modifiers; t->ui->modifiers=(saved&~(unsigned)DU_ALT)|DU_CTRL;   /* the toolkit reads the chord from the modifier state */
+    strcpy(edit.text,t->input); du_edit_key(t->ui,&edit,key);
+    t->ui->modifiers=saved;
+    strcpy(t->input,edit.text); t->cursor=edit.cursor; t->anchor=edit.anchor;
+    t->selection_a=t->selection_b=0; t->output_focus=0; t->follow=1; update(t);
+}
 void term_event(struct du_ui *u,const struct du_event *e,void *ctx)
 {
     struct terminal *t=ctx;
@@ -402,7 +412,15 @@ void term_event(struct du_ui *u,const struct du_event *e,void *ctx)
         return;
     }
     if(e->type==DU_EV_CHANGE && e->id==SCROLL) { t->top=(unsigned)du_get(u,SCROLL)->value; t->follow=0; update(t); return; }
-    if(e->type==DU_EV_CONTEXT && e->id==GRID) { du_popup(u,t->menu_items,3,e->x,e->y,GRID); return; }
+    if(e->type==DU_EV_CONTEXT && e->id==GRID) { du_popup(u,t->menu_items,5,e->x,e->y,GRID); return; }
+    if(e->type==DU_EV_ACTIVATE && e->id==PASTE) {   /* the same as Ctrl+V: into the input line, or the line a running program reads */
+        int child=t->foreground==TERM_FOREGROUND_CHILD;
+        if(t->foreground!=TERM_FOREGROUND_PAUSE && (!t->busy || (child && !t->child_eof))) edit_input_key(t,0x2f);
+        return;
+    }
+    if(e->type==DU_EV_ACTIVATE && e->id==SELECTALL) {   /* marks the whole screen buffer, as Ctrl+A on the output */
+        t->output_focus=1; t->selection_a=0; t->selection_b=(size_t)total(t)*t->columns; du_invalidate_widget(u,GRID); return;
+    }
     if(e->type==DU_EV_ACTIVATE) { if(e->id==COPY)copy_selection(t); else if(!t->busy && e->id==CLEAR)term_execute(t,"CLS"); else if(!t->busy && e->id==HELP)term_execute(t,"HELP"); return; }
     if(e->type==DU_EV_POINTER && e->id==GRID) {
         struct du_rect b=du_get(u,GRID)->box; int x=(e->x-b.x)/TERM_CELL_W,y=(e->y-b.y)/TERM_CELL_H;
@@ -472,10 +490,7 @@ void term_event(struct du_ui *u,const struct du_event *e,void *ctx)
         else if(t->output_focus && e->key==0x1e) { t->selection_a=0; t->selection_b=(size_t)total(t)*t->columns; du_invalidate_widget(u,GRID); }
         else if(t->output_focus && e->key==0x2d)copy_selection(t);
         else if((!t->busy || (child && !t->child_eof)) && (e->key==0x1e || e->key==0x2d || e->key==0x2f)) {
-            struct du_widget edit={.kind=DU_EDIT,.id=GRID,.cursor=t->cursor,.anchor=t->anchor,.secret=t->input_secret};
-            strcpy(edit.text,t->input); du_edit_key(u,&edit,e->key);
-            strcpy(t->input,edit.text); t->cursor=edit.cursor; t->anchor=edit.anchor;
-            t->selection_a=t->selection_b=0; t->output_focus=0; t->follow=1; update(t);
+            edit_input_key(t,e->key);
         }
         return;
     }
@@ -512,7 +527,9 @@ int term_attach(struct terminal *t,struct du_ui *u,const struct term_host *h)
     struct du_widget *s=du_add(u,DU_SCROLLBAR,SCROLL,(struct du_rect){0},""); if(!s)return -ENOMEM; s->vertical=1;
     /* Keep the grid at 80x25: actions are available from the context menu. */
     t->menu_items[0]=(struct du_menu_item){C_("menu:terminal","&Copy"),COPY,0,0,0};
-    t->menu_items[1]=(struct du_menu_item){C_("menu:terminal","C&lear"),CLEAR,0,0,0}; t->menu_items[2]=(struct du_menu_item){C_("menu:terminal","&Help"),HELP,0,0,0};
+    t->menu_items[1]=(struct du_menu_item){C_("menu:terminal","&Paste"),PASTE,0,0,0};
+    t->menu_items[2]=(struct du_menu_item){C_("menu:terminal","Select &All"),SELECTALL,0,0,0};
+    t->menu_items[3]=(struct du_menu_item){C_("menu:terminal","C&lear"),CLEAR,0,0,0}; t->menu_items[4]=(struct du_menu_item){C_("menu:terminal","&Help"),HELP,0,0,0};
     layout(u,t); du_focus(u,GRID); t->history_error=term_history_load(t);
     term_write(t,_("CiukiOS Terminal. Type HELP for commands.\n"));
     if(t->history_error)term_printf(t,_("History: %s (error %d)\n"),term_strerror(-t->history_error),-t->history_error);

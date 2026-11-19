@@ -350,7 +350,7 @@ static void cable_tests(const char *scratch)
     assert(!a.xm_active && !b.xm_active && strstr(a.message, "cancelled") && strstr(b.message, "cancelled"));
     serial_xmodem_cancel(&a);                                                                      /* nothing running: no effect */
     /* G27B protocols use the same UART pump, staged destinations and partial writes. */
-    for(int protocol=TRANSFER_YMODEM;protocol<=TRANSFER_KERMIT;protocol++) {
+    for(int protocol=TRANSFER_YMODEM;protocol<=TRANSFER_YMODEMG;protocol++) {
         data[6999]=0x1a;memset(data+20,24,8);write_file(src,data,sizeof(data));
         write_file(dst,"old destination",15);fa.accept_limit=7;fb.accept_limit=3;
         assert(!serial_transfer_start(&b,dst,protocol,0) && !serial_transfer_start(&a,src,protocol,1));
@@ -386,7 +386,7 @@ static void status_cancel_tests(const char *scratch)
     static struct serial_term t;
     char path[512], staging[512]; uint8_t got[64];
     snprintf(path, sizeof(path), "%s/status-cancel.bin", scratch);
-    for (int protocol = 0; protocol <= TRANSFER_KERMIT; protocol++) {
+    for (int protocol = 0; protocol <= TRANSFER_YMODEMG; protocol++) {
         for (int sending = 0; sending <= 1; sending++) {
             for (int full = 0; full <= 1; full++) {
                 memset(&f, 0, sizeof(f)); struct serial_ops o = ops_for(&f);

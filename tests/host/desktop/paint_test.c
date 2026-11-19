@@ -744,6 +744,44 @@ static void shared_clipboard(void)
     du_clip_bind(transport,&paint_client); paint_command(M_PASTE); assert(!state().floating);
     puts("paint clipboard: PASS cross-client CF_DIB copy/paste, replacement and empty store");
 }
+/* fx-gap61 G3 (AX-3): Windows 98 Edit > Copy To and Paste From, with real files. */
+static void copy_to_paste_from_dialogs(const char *scratch)
+{
+    char file[1100]; snprintf(file,sizeof(file),"%s/copy-to-selection.png",scratch);
+    paint_command(M_NEW); ui.dialog.kind=0; dialog_button(1); ui.dialog.kind=0;
+    paint_command(M_CLEARIMG); paint_command(M_Z1);
+    /* Copy To needs a selection; Paste From does not. */
+    assert(ui.menus[1].items[9].id==M_COPYTO && ui.menus[1].items[10].id==M_PASTEFROM);
+    paint_command(M_COPYTO); assert(!ui.dialog.kind);
+    foreground(2); at_click_widget(&ui,P_TOOL+T_RECT); opt(1,51); stroke(T_RECT,10,10,40,30,1);
+    foreground(24); stroke(T_ELLIPSE,50,10,80,40,1);
+    at_click_widget(&ui,P_TOOL+T_SELECT); opt(1,2); assert(!state().free_select);
+    stroke(T_SELECT,8,8,38,28,1); assert(state().selection && state().selection_w>=20 && state().selection_h>=12);
+    int sw=state().selection_w, sh=state().selection_h, sx=state().selection_x, sy=state().selection_y;
+    uint32_t inside=paint_pixel(sx+5,sy+5);
+    struct paint_state before=state(); char kept_path[1100]; snprintf(kept_path,sizeof(kept_path),"%s",paint_path());
+    paint_command(M_COPYTO); assert(ui.dialog.kind==DU_DLG_SAVE && strstr(ui.dialog.title,"Copy To"));
+    du_set_text(&ui.dialog.items[5],file); dialog_button(0); assert(!ui.dialog.kind);
+    /* The document, its name and its saved state are unchanged. */
+    assert(state().dirty==before.dirty && !strcmp(paint_path(),kept_path) && state().width==before.width && state().selection);
+    struct paint_image back={0}; assert(!paint_read_image(file,&back) && back.w==sw && back.h==sh);
+    assert(paint_rgb(back.pixels[5*back.w+5])==paint_rgb(inside)); free(back.pixels);
+    /* A refused extension writes nothing. */
+    char bad[1100]; snprintf(bad,sizeof(bad),"%s/copy-to-selection.txt",scratch);
+    paint_command(M_COPYTO); du_set_text(&ui.dialog.items[5],bad); dialog_button(0);
+    FILE *none=fopen(bad,"rb"); assert(!none); if (none) fclose(none);
+    ui.dialog.kind=0;
+    /* Paste From: the file becomes a floating selection at the top left of the view; the clipboard is untouched. */
+    paint_command(M_CLEARIMG); assert(!state().selection);
+    paint_command(M_PASTEFROM); assert(ui.dialog.kind==DU_DLG_OPEN && strstr(ui.dialog.title,"Paste From"));
+    du_set_text(&ui.dialog.items[5],file); dialog_button(0); assert(!ui.dialog.kind);
+    assert(state().floating && state().selection && state().selection_w==sw && state().selection_h==sh);
+    assert(state().selection_x==state().scroll_x && state().selection_y==state().scroll_y);
+    paint_command(M_PASTEFROM); du_set_text(&ui.dialog.items[5],bad); dialog_button(0);   /* not a picture: a message, no selection change */
+    ui.dialog.kind=0;
+    remove(file);
+    puts("PASS fx-gap61 Paint Copy To and Paste From: real files, selection only, unchanged document");
+}
 static void deliver(int id,int index,const char *text)
 { struct du_event e={.type=DU_EV_DIALOG,.id=id,.index=index,.text=text}; ui.event(&ui,&e,ui.user); }
 static void copy_to_paste_from(const char *folder)
@@ -806,7 +844,7 @@ int main(int argc,char **argv)
     render(argv[2],"paint-resized"); du_resize(&ui,pixels,PAINT_W,PAINT_H); free(large);
     paint_command(M_HELP); render(argv[2],"paint-help"); dialog_button(0);
     paint_command(M_ABOUT); render(argv[2],"paint-about"); dialog_button(0);
-    cursors(argv[2]); footprint_matches_stamp(); freeform_and_text(argv[2]); g27(argv[1]); wallpaper_tests(argv[1]);
+    cursors(argv[2]); footprint_matches_stamp(); freeform_and_text(argv[2]); g27(argv[1]); wallpaper_tests(argv[1]); copy_to_paste_from_dialogs(argv[1]);
     settings_and_quality(argv[1],argv[2]); shared_clipboard(); copy_to_paste_from(argv[1]);
     paint_detach(); assert(!ui.count); du_clip_bind(NULL,NULL); clip_destroy(&shared); puts("paint: PASS"); return 0;
 }
