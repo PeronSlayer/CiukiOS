@@ -35,9 +35,9 @@ check cp.keyboard kind=program area=2 bound=20000 program=control arg=--panel=ke
 check cp.sounds kind=program area=2 bound=20000 program=control arg=--panel=sounds rows=CP-18,MM-1,MM-2
 check cp.datetime kind=program area=2 bound=20000 program=control arg=--panel=datetime rows=CP-4,TM-1,TM-2,TB-6
 check cp.system kind=program area=2 bound=20000 program=control arg=--panel=system rows=CP-19
-check cp.devices kind=program area=2 bound=20000 program=control arg=--panel=devices rows=CP-19,SY-5
+check cp.devices kind=program area=2 bound=20000 program=control arg=--panel=devices rows=CP-19,SY-5,NW-1
 check cp.drivers kind=program area=2 bound=20000 program=control arg=--panel=drivers rows=CP-2
-check cp.network kind=program area=2 bound=20000 program=control arg=--panel=network rows=CP-13,NW-3,NW-12
+check cp.network kind=program area=2 bound=20000 program=control arg=--panel=network rows=CP-13,NW-3,NW-12,NW-1
 check cp.power kind=program area=2 bound=20000 program=control arg=--panel=power rows=CP-15,PW-3,PW-4,PW-5,PW-8
 check cp.adapter kind=program area=2 bound=20000 program=control arg=--panel=adapter rows=DS-9,DS-11
 check cp.fonts kind=program area=2 bound=20000 program=control arg=--panel=fonts rows=CP-6,FT-3
@@ -48,11 +48,11 @@ check cp.multimedia kind=program area=2 bound=20000 program=control arg=--panel=
 check cp.users kind=program area=2 bound=20000 program=control arg=--panel=users rows=CP-21,SS-4
 check cp.passwords kind=program area=2 bound=20000 program=control arg=--panel=passwords rows=CP-14,SS-2
 check cp.regional kind=program area=2 bound=20000 program=control arg=--panel=regional rows=CP-17,TM-4
-check cp.internet kind=program area=2 bound=20000 program=control arg=--panel=internet rows=CP-8
+check cp.internet kind=program area=2 bound=20000 program=control arg=--panel=internet rows=CP-8,NW-8
 check cp.addhw kind=program area=2 bound=20000 program=control arg=--panel=addhw rows=CP-2
 check cp.access kind=program area=2 bound=20000 program=control arg=--panel=access rows=CP-1,AC-1,AC-2,AC-3,AC-4,AC-5,AC-8
 check cp.taskbar kind=program area=2 bound=20000 program=control arg=--panel=taskbar rows=TB-2,TB-3,TB-4,SM-3,SM-4
-check cp.modems kind=program area=2 bound=20000 program=control arg=--panel=modems rows=CP-10
+check cp.modems kind=program area=2 bound=20000 program=control arg=--panel=modems rows=CP-10,NW-11
 check cp.telephony kind=program area=2 bound=20000 program=control arg=--panel=telephony rows=CP-20
 check cp.notifications kind=program area=2 bound=20000 program=control arg=--panel=notifications rows=TB-10
 check cp.themes kind=program area=2 bound=20000 program=control arg=--panel=themes rows=DS-10
@@ -104,6 +104,11 @@ check acc.tcc kind=program area=3 bound=20000 program=tcc rows=SY-15
 check acc.cdplayer kind=win32 area=3 bound=20000 program=/WINDOWS/CDPLAYER.EXE rows=MM-5,AX-9
 check acc.dialer kind=win32 area=3 bound=20000 program=/WINDOWS/DIALER.EXE rows=AX-7
 check browser.netsurf kind=program area=4 bound=30000 program=netsurf arg=about:blank rows=NW-8
+# fx-gap61 round 3: NW-8 a real local document (CSS table layout, inline SVG, form, links) fetched, laid out and painted;
+# NW-11 the Dial-Up Networking folder (Make New Connection, Dial-Up Server, VPN entries); NW-9 the Win32 Address Book API.
+check browser.local_page kind=program area=4 bound=30000 program=netsurf arg=file:///System/AreaTest/BROWSER.HTM reject="[netsurf] navigate error=" rows=NW-8
+check net.dialup kind=program area=4 bound=20000 program=files arg=dialup: rows=NW-11
+check net.wab32 kind=win32 area=4 bound=30000 program=/System/Win32/Fixtures/wabclient.exe reject="[win32] exit pid=%PID% *reason=crash" rows=NW-9
 check gfx.gl_fullscreen kind=gl area=5 bound=45000 program=gfxdemo arg="--benchmark 5 --fullscreen" expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[input] lease route=armed holder=%PID% " reject="[display] present_lease=refused pid=%PID% " rows=MM-10,DS-11,WM-18
 check gfx.gl_window kind=program area=5 bound=30000 program=gfxdemo arg="--benchmark 3" rows=DS-11
 check gfx.ddraw_fullscreen kind=win32 area=5 bound=60000 program=/System/Win32/Fixtures/ddraw-exercise.exe expect="[display] present_lease=grant pid=%PID% *result=0 " expect="[input] lease route=armed holder=%PID% " reject="[win32] exit pid=%PID% *reason=crash" reject="[display] present_lease=refused pid=%PID% " rows=MM-10,W32-4,WM-18
@@ -141,7 +146,7 @@ check kernel.audio.device kind=kernel area=8 bound=1000 kernel=audio.device rows
 check kernel.audio.silent_stream kind=kernel area=8 bound=1000 kernel=audio.silent_stream rows=MM-3
 check kernel.audio.midi kind=kernel area=8 bound=1000 kernel=audio.midi rows=MM-9
 check kernel.network.nic kind=kernel area=8 bound=1000 kernel=network.nic rows=NW-1
-check kernel.network.dhcp kind=kernel area=8 bound=1000 kernel=network.dhcp rows=NW-2
+check kernel.network.dhcp kind=kernel area=8 bound=1000 kernel=network.dhcp rows=NW-2,NW-1
 check kernel.usb.controllers kind=kernel area=8 bound=1000 kernel=usb.controllers rows=IN-1,ST-6
 check kernel.usb.devices kind=kernel area=8 bound=1000 kernel=usb.devices rows=IN-1,ST-6
 check kernel.storage.ata kind=kernel area=8 bound=1000 kernel=storage.ata rows=ST-2

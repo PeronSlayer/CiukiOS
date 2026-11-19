@@ -433,6 +433,10 @@ static void test_wab(void)
     strcpy(w.field[WAB_NOTES], "two\nlines \\ slash"); strcpy(w.field[WAB_HOME_CITY], "Roma");
     CHECK(!wab_to_people(&w, &pc) && !strchr(pc.extra, '\n') && !strcmp(pc.name, "Doe, Jane")); wab_from_people(&pc, &w2);
     CHECK(!strcmp(w2.field[WAB_NOTES], "two\nlines \\ slash") && !strcmp(w2.field[WAB_HOME_CITY], "Roma") && !strcmp(w2.email, w.email));
+    /* fx-gap61 round 3: a named property stored by wab32.dll survives an edit in the native Address Book. */
+    strcat(pc.extra, "\tx8001=Ciuki\\nrocks\tl8002=42"); wab_from_people(&pc, &w2);
+    CHECK(!strcmp(w2.other, "x8001=Ciuki\\nrocks\tl8002=42"));
+    strcpy(w2.field[WAB_TITLE], "Editor"); CHECK(!wab_to_people(&w2, &pc) && strstr(pc.extra, "title=Editor") && strstr(pc.extra, "\tx8001=Ciuki\\nrocks\tl8002=42"));
     /* Import into the shared address book (Find People's store), duplicates skipped, then export and import again. */
     char book_dir[600], path[700]; snprintf(book_dir, sizeof(book_dir), "%s/book", root); CHECK(!mkdir(book_dir, 0700));
     snprintf(path, sizeof(path), "%s/old.wab", root); FILE *f = fopen(path, "wb"); CHECK(f && fwrite(b.d, 1, b.n, f) == b.n && !fclose(f));

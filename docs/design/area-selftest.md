@@ -13,6 +13,7 @@
   (request watcher, the driver's client class, the AREATEST queries), `apps/desktop/shell.c`
   (`desk_shell_areatest_menu/key/standby`), `apps/sshd/shell/areatest.c` (`ciuki-areatest`),
   `config/area-selftest.lst` (the manifest), `src/probes/dos/area_dos.asm` (`AREADOS.COM`),
+  `src/probes/areatest/browser.html` (`BROWSER.HTM`, the local page of `browser.local_page`, fx-gap61 NW-8),
   `scripts/test/area_selftest.py` (host tool), `tests/host/test_area_selftest.py`.
 
 ## 1. Lead procedure

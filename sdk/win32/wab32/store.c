@@ -86,7 +86,7 @@ int wab_store_path(char out[260])
 }
 
 /* ---- files ---- */
-static HRESULT read_file(const char *path, char **data, uint32_t *size, uint32_t limit)
+HRESULT wab_read_file(const char *path, char **data, uint32_t *size, uint32_t limit)
 {
     *data = 0; *size = 0;
     HANDLE h = CreateFileA(path, 0x80000000u, 3, 0, 3, 0x80, 0);
@@ -99,6 +99,16 @@ static HRESULT read_file(const char *path, char **data, uint32_t *size, uint32_t
     CloseHandle(h);
     if (!ok) { wab_heap_free(p); return MAPI_E_CALL_FAILED; }
     p[n] = 0; *data = p; *size = n;
+    return S_OK;
+}
+HRESULT wab_write_file(const char *path, const void *data, uint32_t n)
+{
+    HANDLE h = CreateFileA(path, 0x40000000u, 0, 0, 2, 0x80, 0);   /* CREATE_ALWAYS: an existing file is overwritten */
+    if (h == INVALID) return MAPI_E_NO_ACCESS;
+    DWORD done = 0;
+    BOOL ok = (!n || (WriteFile(h, data, n, &done, 0) && done == n)) && FlushFileBuffers(h);
+    CloseHandle(h);
+    if (!ok) { DeleteFileA(path); return MAPI_E_CALL_FAILED; }
     return S_OK;
 }
 static int text_clean(const char *s) { for (; *s; s++) if ((unsigned char)*s < 32 || *s == 127) return 0; return 1; }
@@ -184,12 +194,12 @@ HRESULT wab_store_load(const char *dir, struct wab_store *s)
     s->contacts = s->groups = 0; s->rec = 0; s->grp = 0;
     char path[300]; char *data; uint32_t n;
     if (sjoin(path, sizeof(path), dir, "contacts.tsv")) return MAPI_E_INVALID_PARAMETER;
-    HRESULT hr = read_file(path, &data, &n, (WAB_CONTACTS + 1) * (324 + WAB_EXTRA));
+    HRESULT hr = wab_read_file(path, &data, &n, (WAB_CONTACTS + 1) * (324 + WAB_EXTRA));
     if (!hr && data) { hr = parse_contacts(data, n, s); wab_heap_free(data); }
     if (!hr && !s->rec && !(s->rec = wab_heap(sizeof(struct wab_rec)))) hr = MAPI_E_NOT_ENOUGH_MEMORY;
     if (!hr) {
         if (sjoin(path, sizeof(path), dir, "groups.tsv")) hr = MAPI_E_INVALID_PARAMETER;
-        else if (!(hr = read_file(path, &data, &n, WAB_GROUPS * (WAB_MEMBERS * 257 + 100) + 64)) && data) { hr = parse_groups(data, n, s); wab_heap_free(data); }
+        else if (!(hr = wab_read_file(path, &data, &n, WAB_GROUPS * (WAB_MEMBERS * 257 + 100) + 64)) && data) { hr = parse_groups(data, n, s); wab_heap_free(data); }
     }
     if (!hr && !s->grp && !(s->grp = wab_heap(WAB_GROUPS * (uint32_t)sizeof(struct wab_grp)))) hr = MAPI_E_NOT_ENOUGH_MEMORY;
     if (hr) wab_store_free(s);
@@ -224,7 +234,7 @@ static void reclaim_stale(const char *lock)
     do {
         if (sjoin(path, sizeof(path), lock, f.name)) continue;
         char *data; uint32_t n; DWORD pid = 0;
-        if (read_file(path, &data, &n, 64) || !data) continue;
+        if (wab_read_file(path, &data, &n, 64) || !data) continue;
         for (char *p = data; *p >= '0' && *p <= '9'; p++) pid = pid * 10 + (DWORD)(*p - '0');
         wab_heap_free(data);
         if (!pid) continue;
@@ -341,6 +351,19 @@ static int field_of(const char *key, uint32_t n)
     for (unsigned f = 0; f < FIELDS; f++) if (slen(fields[f].key) == n && wab_bytes_equal(fields[f].key, key, n)) return (int)f;
     return -1;
 }
+/* "x8000" (a string) or "l8000" (a long): the stored key of a named
+ * property value; the id, or -1 for any other key. */
+static int named_key(const char *k, uint32_t n)
+{
+    if (n != 5 || (k[0] != 'x' && k[0] != 'l')) return -1;
+    uint32_t id = 0;
+    for (uint32_t i = 1; i < 5; i++) {
+        char c = k[i]; int v = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+        if (v < 0) return -1;
+        id = id << 4 | (uint32_t)v;
+    }
+    return id >= WAB_NAMED_FIRST && id <= WAB_NAMED_LAST ? (int)id : -1;
+}
 static void search_key(struct wab_bag *b, const char *email)
 {
     uint8_t key[180]; uint32_t o = 0;
@@ -369,6 +392,11 @@ HRESULT wab_rec_to_bag(const struct wab_rec *r, struct wab_bag *b)
             int f = field_of(s, (uint32_t)(eq - s));
             if (f >= 0) { hr = wab_bag_set_utf8(b, PROP_TAG(PT_UNICODE, fields[f].id), value); phones |= fields[f].id == 0x3a08 || fields[f].id == 0x3a09 || fields[f].id == 0x3a1c; }
             else if (eq - s == 6 && wab_bytes_equal(s, "emails", 6)) scopy(emails, sizeof(emails), value);
+            else if (named_key(s, (uint32_t)(eq - s)) >= 0) {                /* a named property (vcard.c names.tsv) */
+                uint32_t id = (uint32_t)named_key(s, (uint32_t)(eq - s));
+                if (*s == 'x') hr = wab_bag_set_utf8(b, PROP_TAG(PT_UNICODE, id), value);
+                else { int32_t v = 0; int neg = value[0] == '-'; for (const char *d = value + neg; *d >= '0' && *d <= '9'; d++) v = v * 10 + (*d - '0'); hr = wab_bag_set_long(b, PROP_TAG(PT_LONG, id), neg ? -v : v); }
+            }
         }
         s = *end ? end + 1 : end;
     }
@@ -485,6 +513,33 @@ HRESULT wab_bag_to_rec(const struct wab_bag *b, struct wab_rec *r)
         if (o) r->extra[o++] = '\t';
         for (const char *p = key; *p; p++) r->extra[o++] = *p;
         r->extra[o++] = '=';
+        wab_bytes_copy(r->extra + o, escaped, e + 1); o += e;
+    }
+    /* Named property values (strings and longs) follow the fields: "x8000=text", "l8001=-5". */
+    for (unsigned i = 0; !hr && i < b->n; i++) {
+        ULONG tag = b->p[i].tag, id = PROP_ID(tag), type = PROP_TYPE(tag);
+        if (id < WAB_NAMED_FIRST || id > WAB_NAMED_LAST || (type != PT_UNICODE && type != PT_LONG)) continue;
+        static const char HEX[] = "0123456789abcdef";
+        char key[6] = {type == PT_UNICODE ? 'x' : 'l', HEX[id >> 12 & 15], HEX[id >> 8 & 15], HEX[id >> 4 & 15], HEX[id & 15], 0};
+        char escaped[VALUE * 2]; uint32_t e = 0;
+        if (type == PT_LONG) {
+            int32_t v = wab_bag_long(b, tag, 0); uint32_t u = v < 0 ? 0u - (uint32_t)v : (uint32_t)v; char t[12]; int k = 0;
+            do { t[k++] = (char)('0' + u % 10); u /= 10; } while (u);
+            if (v < 0) escaped[e++] = '-';
+            while (k) escaped[e++] = t[--k];
+        } else {
+            text_of(b, tag, value[0], VALUE, 1);
+            for (const unsigned char *s = (const void *)value[0]; *s && e + 2 < sizeof(escaped); s++) {
+                if (*s == '\\') { escaped[e++] = '\\'; escaped[e++] = '\\'; }
+                else if (*s == '\n') { escaped[e++] = '\\'; escaped[e++] = 'n'; }
+                else escaped[e++] = (char)(*s < 32 || *s == 127 ? ' ' : *s);
+            }
+        }
+        escaped[e] = 0;
+        if (!e) continue;
+        if (o + (o ? 1 : 0) + 5 + 1 + e + 1 > WAB_EXTRA) { hr = MAPI_E_TOO_BIG; break; }
+        if (o) r->extra[o++] = '\t';
+        wab_bytes_copy(r->extra + o, key, 5); o += 5; r->extra[o++] = '=';
         wab_bytes_copy(r->extra + o, escaped, e + 1); o += e;
     }
     wab_heap_free(value);

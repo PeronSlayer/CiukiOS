@@ -88,6 +88,58 @@ int wab_eid_find(const uint8_t *, ULONG cb, const struct wab_store *);   /* inde
 HRESULT wab_oneoff_make(const WCHAR *name, const WCHAR *type, const WCHAR *address, int unicode, int no_rich, uint8_t **out, uint32_t *n);
 int wab_oneoff_parse(const uint8_t *, ULONG cb, WCHAR **name, WCHAR **type, WCHAR **address);
 
+/* ---- files (store.c) ---- */
+HRESULT wab_read_file(const char *path, char **data, uint32_t *size, uint32_t limit);  /* S_OK and *data NULL when missing */
+HRESULT wab_write_file(const char *path, const void *, uint32_t);                   /* created or overwritten */
+
+/* ---- interchange (vcard.c over apps/mail/wab_format.c) ---- */
+struct wab_contact;
+void wab_contact_from_rec(const struct wab_rec *, struct wab_contact *);
+HRESULT wab_contact_to_rec(const struct wab_contact *, struct wab_rec *);
+HRESULT wab_vcard_contact(const char *text, uint32_t n, struct wab_contact *);   /* the first card */
+HRESULT wab_vcard_write(const struct wab_bag *, const char *path);
+HRESULT wab_vcard_read(const char *text, uint32_t n, struct wab_bag *);      /* the first card; MAPI_E_INVALID_PARAMETER without one */
+/* Adds the contacts of a binary .wab file to the store at dir (under its
+ * lock); a contact with the same name and e-mail is skipped. */
+HRESULT wab_import_binary(const char *dir, const char *data, uint32_t n, unsigned *added, unsigned *skipped);
+
+/* ---- named properties (vcard.c): <book>\names.tsv maps ids 0x8000.. to names ---- */
+#define WAB_NAMED_FIRST 0x8000u
+#define WAB_NAMED_LAST 0xfffeu
+HRESULT wab_names_to_ids(const char *dir, ULONG count, MAPINAMEID **names, ULONG flags, SPropTagArray **out, const struct wab_mem *);
+HRESULT wab_ids_to_names(const char *dir, SPropTagArray **tags, const WAB_GUID *set, ULONG *count, MAPINAMEID ***out, const struct wab_mem *);
+
+/* ---- dialogs (dialogs.c): USER modal dialogs and property sheets ---- */
+struct wab_contact;
+/* The entries a picker shows: contacts first, then groups; label is
+ * "Name <address>" (or the group name), member the form a group stores. */
+struct wab_ui_book { unsigned count, contacts; char (*label)[256]; char (*member)[256]; };
+struct wab_ui_pick {
+    const struct wab_ui_book *book;
+    unsigned wells, focus;                    /* 0 wells: the browse-only Address Book window */
+    const char **titles;                      /* one per well ("To", "Cc", "Bcc") */
+    const char *caption;
+    unsigned *chosen[3], chosen_count[3];     /* book indices per well (allocated by wab_ui_pick) */
+    void *ctx;
+    int (*new_contact)(void *ctx, HANDLE owner);                   /* 1 when the book changed */
+    int (*properties)(void *ctx, HANDLE owner, unsigned index);    /* 1 when the entry changed */
+};
+struct wab_ui_find {
+    const struct wab_ui_book *book;
+    char criteria[5][96];                     /* Name, E-mail, Address, Phone, Other */
+    unsigned found, *result;                  /* result: book indices, capacity book->count */
+    void *ctx;
+    unsigned (*search)(void *ctx, struct wab_ui_find *);
+    int (*properties)(void *ctx, HANDLE owner, unsigned index);
+};
+/* 1 OK, 0 Cancel, 2 "Add to Address Book" (add_button), -1 failure. */
+int wab_ui_properties(HANDLE owner, struct wab_contact *, int read_only, int add_button);
+int wab_ui_group(HANDLE owner, char name[96], char (*member)[256], unsigned *count, const struct wab_ui_book *);
+int wab_ui_pick(HANDLE owner, struct wab_ui_pick *);                  /* 1 OK, 0 Cancel/Close */
+void wab_ui_pick_free(struct wab_ui_pick *);
+int wab_ui_find(HANDLE owner, struct wab_ui_find *);
+HRESULT wab_open_dialog(HANDLE owner, char *out, uint32_t capacity);   /* MAPI_E_USER_CANCEL when cancelled */
+
 /* ---- objects (wab32.c) ---- */
 struct wab_session {
     LONG refs;

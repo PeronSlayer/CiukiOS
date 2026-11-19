@@ -1,5 +1,6 @@
 """Build wab32.dll (the Windows Address Book COM API over the CiukiOS Address
-Book store, fx-bc-net7 round 4) and the authored WAB client fixture
+Book store, fx-bc-net7 round 4; vCard, Import, named properties and the
+Address Book dialogs, fx-gap61 round 3) and the authored WAB client fixture
 WABCLIENT.EXE. Exports follow mingw-w64's wab32.def (WABOpen, WABOpenEx,
 WABCreateIProp, DllRegisterServer, DllUnregisterServer); no census
 placeholder exists for wab32.dll, and every import of these images must
@@ -16,11 +17,22 @@ EXPORTS = ('WABOpen', 'WABOpenEx', 'WABCreateIProp', 'DllRegisterServer', 'DllUn
 UNDEFINED = re.compile(r'\bU _([A-Za-z][A-Za-z0-9_]*)@(\d+)\s*$', re.M)
 
 
+# fx-gap61 round 3: the Address Book dialogs (dialogs.c) use USER's modal
+# dialogs and the comctl32 property sheet, as tapi32's dialogs do.
+USER32 = {'DialogBoxIndirectParamA', 'EndDialog', 'EnableWindow', 'GetDlgItem', 'GetDlgItemTextA', 'GetPropA', 'RemovePropA',
+          'SendDlgItemMessageA', 'SetDlgItemTextA', 'SetFocus', 'SetPropA'}
+COMCTL32 = {'PropertySheetA'}
+
+
 def route(symbol):
     if symbol.startswith('WAB'):
         return 'wab32'
     if symbol.startswith('Reg'):
         return 'advapi32'
+    if symbol in USER32:
+        return 'user32'
+    if symbol in COMCTL32:
+        return 'comctl32'
     return 'kernel32'
 
 
