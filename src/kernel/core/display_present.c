@@ -40,6 +40,22 @@ static bool restore_transient(int error)
     return error==-ETIMEDOUT || error==-EAGAIN || error==-EINTR || error==-EBUSY;
 }
 static uint64_t restore_retry_after;
+/* fx-sessionr2 (fx-shutdownfix gap 3): a restore whose desktop has exited
+ * (reaped: proc_find fails, or no longer the supervisor's desktop) used to
+ * answer -ESRCH/-EPERM and retry every second for ever. restore_pending
+ * kept display_present_active() true, grants.c user_draining() never
+ * cleared, and a closing session's console fence never completed: Log Off
+ * stayed on "Logging off". Windows 98 ends a DirectDraw exclusive mode with
+ * its owner (the display returns to the registry mode when the owning
+ * process or its desktop goes away). The kernel now returns the saved mode
+ * itself (display_return_orphaned) and releases the lease after
+ * ORPHAN_ATTEMPTS failed attempts or ORPHAN_RELEASE_MS, whichever comes
+ * first; the next display owner programs its own frame. */
+#pragma weak display_return_orphaned /* host lease harnesses link no display.c */
+#define ORPHAN_ATTEMPTS 3u
+#define ORPHAN_RELEASE_MS 5000u
+static uint64_t orphan_since;
+static unsigned orphan_attempts;
 static uint32_t retired_holder;
 static uint32_t holder, desktop_pid, token, fb_generation, scale;
 static uint16_t saved_mode;
@@ -343,23 +359,47 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
     if (summary.frames && retiring) present_log(&summary,"revoke",false);
     flip_stop("revoke"); /* fx-hlplay round 4: row 0 before the desktop's mode */
     struct process *d=proc_find(pid);
-    int e=d ? display_return_for_present(d,mode,fallback) : -ESRCH;
-    /* Admission did not program a mode. Keep its retry outside the budget
-     * reserved for failed hardware transactions. */
-    if (!fallback && restore_transient(e)) restore_attempts--;
-    if (e && !fallback && restore_attempts>=3 && d) e=display_return_for_present(d,mode,true);
+    bool orphan=!d || d->pid!=supervisor_desktop_pid();
+    int e;
+    if (orphan) {
+        e=display_return_orphaned ? display_return_orphaned(mode) : -ENODEV;
+    } else {
+        e=display_return_for_present(d,mode,fallback);
+        /* Admission did not program a mode. Keep its retry outside the budget
+         * reserved for failed hardware transactions. */
+        if (!fallback && restore_transient(e)) restore_attempts--;
+        if (e && !fallback && restore_attempts>=3) e=display_return_for_present(d,mode,true);
+    }
     if (!e) e=grants_display_suspend(false);
-    if (!e) {
+    if (!e && !orphan) {
         struct ciuki_display_recovery q={.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(q)};
         if (display_recovery_query(&q) || q.state!=CIUKI_DISPLAY_RECOVERY_TEXT) display_present_returned();
     }
+    bool released=false;
+    unsigned attempts=0; uint64_t orphan_ms=0;
     kmutex_lock(&lease_lock);
-    if (!e) { retired_holder=holder; holder=desktop_pid=0; restore_pending=false; }
-    else { restore_retry_after=deadline_after_ms(restore_attempts>=3 ? 1000u : 50u*(restore_attempts ? restore_attempts : 1u)); }
+    if (orphan) {
+        if (!orphan_since) orphan_since=g_ticks ? g_ticks : 1;
+        attempts=++orphan_attempts; orphan_ms=g_ticks-orphan_since;
+        released=e && (attempts>=ORPHAN_ATTEMPTS || orphan_ms>=ORPHAN_RELEASE_MS);
+    }
+    if (!e || released) {
+        retired_holder=holder; holder=desktop_pid=0; restore_pending=false;
+        orphan_since=0; orphan_attempts=0;
+    } else {
+        restore_retry_after=deadline_after_ms(orphan ? 1000u : restore_attempts>=3 ? 1000u :
+                                              50u*(restore_attempts ? restore_attempts : 1u));
+    }
     transfer=false;
     kmutex_unlock(&lease_lock);
-    klog("[display] present_lease=revoke token=%u result=%d",key,e);
-    return e ? e : 1;
+    /* A released orphan leaves no user pixel source: the suspended grant
+     * gate (grants.c display_suspended) must not hold the fence either. */
+    if (released) (void)grants_display_suspend(false);
+    if (orphan)
+        klog("[display] present_lease=revoke-orphan token=%u desktop=%u result=%d attempts=%u ms=%llu released=%d",
+             key,pid,e,attempts,(unsigned long long)orphan_ms,(int)(released || !e));
+    klog("[display] present_lease=revoke token=%u result=%d",key,released ? 0 : e);
+    return e && !released ? e : 1;
 }
 int display_present_revoke_kernel(void) { return revoke(0,0,0); }
 void display_present_process_exit(struct process *p)

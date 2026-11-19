@@ -1109,10 +1109,16 @@ static void scenario_end_order(unsigned notice, unsigned order)
     if (notice == LGN_NOTICE_LOGOFF) {
         if (order == 3) {
             /* Log Off is no power request: LOGON shows "Logging off" until the
-             * kernel's drain lets the session go (a retained Win32 object is
-             * the kernel's to release, w32_session_revoke), then Welcome. */
-            for (unsigned i = 0; i < 6000; i++) world();
+             * kernel lets the session go. fx-sessionr2: the Win32 object is
+             * never released here; the kernel's end deadline (security.c
+             * session_overdue: 20 s kill + 5 s hung) forces the end, as
+             * Windows 98 ends programs that do not end. Old code: "Logging
+             * off" for ever. */
+            uint64_t closing_from = g_ticks;
+            for (unsigned i = 0; i < 4000; i++) world();
             CHECK(logon.session.phase == LGN_ENDING && logon.mode == LGN_MODE_ENDING && !power_calls);
+            RUN_UNTIL(!logon.session.phase && logon.mode == LGN_MODE_WELCOME, 12000);
+            CHECK(w32_retained == 1 && g_ticks - closing_from >= 25000 && g_ticks - closing_from < 27000);
             w32_retained = 0;
         }
         RUN_UNTIL(!logon.session.phase && logon.mode == LGN_MODE_WELCOME, 12000);

@@ -503,3 +503,43 @@ its configuration saves still `fsync` (`apps/netshare/server.c`,
 `/System/Security/machine.sid` and makes two ACCOUNTS lookups on every
 non-SYSTEM request (`apps/registry/accounts.c`), so any long C: commit
 still lengthens registry calls.
+
+## Share closes, sharing settings and registry identity without volume commits (fx-sessionr2, 2026-11-20)
+
+The two items left open above are closed.
+
+- **netshare.** An SMB close (`SMB_COM_CLOSE`, the print-file close,
+  tree disconnect and connection teardown) no longer calls `fsync`; only an
+  explicit `SMB_COM_FLUSH` does. Windows 98 serves shares through VCACHE's
+  write-behind cache, which is on unless "Disable write-behind caching for
+  all drives" is chosen (Resource Kit ch. 10, `wrkc10_9.htm`; the lazy
+  writer, ch. 26, `wrkc26_4.htm`). Samba's defaults make the same split
+  ([smb.conf(5)](https://www.samba.org/samba/docs/current/man-html/smb.conf.5.html):
+  `sync always = no`, writes are not followed by `fsync()`; `strict sync =
+  yes`, client flush requests are honoured). The sharing record
+  (`config.c ns_save`) and the password list (`secrets.c ns_secrets`) are
+  still written to a temporary file and renamed, without `fsync`: the
+  storage writer publishes a new file's data before its directory entry and
+  orders the rename (`vfs-storage-contract.md`, "Publication groups"; C2 in
+  `win98-class-resource-management.md`), so a crash leaves the old or the
+  new record, never a torn one, and a record whose password list did not
+  reach the disk is refused (EACCES): a protected share is then not served,
+  never served unprotected. `ns_durable` is removed. Host evidence:
+  `tests/host/net/netshare_test.c` counts `fsync` calls (none for a save or
+  a close, one for `SMB_COM_FLUSH`).
+- **Registry.** `apps/registry/accounts.c` verifies
+  `/System/Security/machine.sid` once and keeps it for the life of the
+  service (it is written once by the OWNER store's first boot; a failed read
+  is not kept). The profile reply (ACCOUNTS op 8) depends only on the uid and
+  the account generation and is kept per (uid, generation). Op 1 (enabled,
+  groups, generation) still runs on every non-SYSTEM request, so disabling an
+  account or changing its groups applies at the next call. A request now
+  makes one ACCOUNTS round trip instead of two (first-logon startup scan:
+  102 -> 52 lookups) and no file read. Host evidence:
+  `tests/host/security/registry_accounts_cache_test.c` and
+  `runtime_protocol_test.c` (`machine_reads=1 profile_calls=1`).
+
+Not changed: op 1 per request remains a synchronous round trip (a cache of
+it would delay an account disable; decision recorded in the fx-sessionr2
+report), and a long FAT commit still freezes write admission for all
+writers.

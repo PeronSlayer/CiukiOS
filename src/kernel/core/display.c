@@ -790,9 +790,21 @@ static int recovery_reset(bool *admitted)
     klog("[display] recovery step=hardware-reset result=%d",e);
     return e;
 }
+static int recover_mode(uint16_t mode);
 int display_recover_for_present(struct process *p,uint16_t mode)
 {
     if (!p || p->pid!=supervisor_desktop_pid() || !display_owner_or_return(p)) return -EPERM;
+    return recover_mode(mode);
+}
+/* fx-sessionr2: a present lease whose desktop has exited (reaped, or no
+ * longer the supervisor's desktop) has no process to return the display
+ * to. The kernel revoke task restores the saved desktop mode with the same
+ * qualified recovery ladder (provider stop, firmware mode, safe mode, VGA
+ * text), then the next display owner (LOGON_UI's trusted console or the
+ * next desktop) programs its own frame. Only the lease revoke calls it. */
+int display_return_orphaned(uint16_t mode) { return recover_mode(mode); }
+static int recover_mode(uint16_t mode)
+{
     if (switching || fullscreen_display || check_display || grants_display_busy()) return -EBUSY;
     switching=true;
     /* Admission waits for initialization, then stops and proves the writer

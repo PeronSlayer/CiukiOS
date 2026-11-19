@@ -338,6 +338,10 @@ int main(int argc,char **argv)
          * it (+4 registry requests, 11 -> 15; +16 account re-reads, 86 -> 102). The bound keeps the
          * streaming regression (152) out with a margin of six. */
         assert(account_calls-before_accounts<108);
+        /* fx-sessionr2: the profile reply is kept per (uid, account
+         * generation), so each request makes one ACCOUNTS round trip (op 1)
+         * instead of two: 102 -> 51 on this scan (+1 first profile). */
+        assert(account_calls-before_accounts<=54);
         desktop_matrix(p);assert(!desk_w32_flush());
         /* fx-q3ping: every request above re-read the caller's account, over
          * one ACCOUNTS link. A new link per check waited for the service's
@@ -345,6 +349,11 @@ int main(int argc,char **argv)
         struct rb_account_stats st;rb_account_stats(&st);
         printf("fx-q3ping registry ACCOUNTS link: connects=%u lookups=%llu\n",registry_account_connects,(unsigned long long)st.calls);
         assert(st.calls>=4&&registry_account_connects==1&&st.connects==1);
+        /* fx-sessionr2: machine.sid verified once for the service's life;
+         * one profile round trip per (uid, generation), not per request. */
+        printf("fx-sessionr2 registry caches: machine_reads=%u profile_calls=%u lookups=%llu\n",
+               st.machine_reads,st.profile_calls,(unsigned long long)st.calls);
+        assert(st.machine_reads==1&&st.profile_calls>=1&&st.profile_calls<=4&&st.profile_calls*8<st.calls);
         /* Foreground HL -> REGISTRY -> ACCOUNTS: an unavailable reply waits
          * on its real descriptor rather than periodically sleeping. EINTR
          * retries the readiness wait with the same RPC deadline. */

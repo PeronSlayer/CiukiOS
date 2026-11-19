@@ -41,9 +41,13 @@ int ns_secrets(const struct ns_config *in,struct ns_config *out,int write_record
         snprintf(temp,sizeof(temp),"%s.tmp",path);int fd=open(temp,O_WRONLY|O_CREAT|O_TRUNC,0600);if (fd<0) return -1;
         size_t at=0;int error=0;
         while (at<sizeof(*in)) { ssize_t n=write(fd,(const uint8_t *)in+at,sizeof(*in)-at);if (n<0 && errno==EINTR) continue;if (n<=0) { error=n<0 ? errno : EIO;break; }at+=(size_t)n; }
-        if (!error && fsync(fd)) error=errno;if (close(fd) && !error) error=errno;
+        /* fx-sessionr2: write-behind like the record (config.c ns_save).
+         * The password list is published before the record that names its
+         * generation (C2 publication order), so a crash leaves a matching
+         * pair or an older record whose list is refused (EACCES): a
+         * protected share is then not served, never served unprotected. */
+        if (close(fd) && !error) error=errno;
         if (!error && rename(temp,path)) error=errno;
-        if (!error && ns_durable(path)) error=errno;
         if (error) { unlink(temp);errno=error;return -1; }return 0;
     }
     struct ns_config *secret=malloc(sizeof(*secret)),*public=malloc(sizeof(*public));
@@ -65,16 +69,6 @@ int ns_secrets(const struct ns_config *in,struct ns_config *out,int write_record
 const char *ns_cache_path(void)
 { static char path[NS_PATH];return ns_view_path(getenv("USERPROFILE"),path); }
 
-int ns_durable(const char *path)
-{
-    int fd=open(path,O_RDONLY);if (fd<0) return -1;int error=fsync(fd) ? errno : 0;if (close(fd) && !error) error=errno;
-#if !defined(__CIUKIOS__) || defined(__linux__)
-    char parent[NS_PATH];if (strlen(path)>=sizeof(parent)) { errno=ENAMETOOLONG;return -1; }strcpy(parent,path);char *slash=strrchr(parent,'/');if (!slash) strcpy(parent,".");else if (slash==parent) slash[1]=0;else *slash=0;
-    if (!error) { fd=open(parent,O_RDONLY);if (fd<0) error=errno;else { if (fsync(fd)) error=errno;if (close(fd) && !error) error=errno; } }
-#endif
-    /* Native FSYNC also flushes the volume's namespace metadata. */
-    if (error) { errno=error;return -1; }return 0;
-}
 void ns_secrets_prune(const struct ns_config *c)
 {
     for (unsigned i=0;i<NS_SHARES;i++) if (c->shares[i].present && (c->shares[i].read_set || c->shares[i].full_set)) return;
