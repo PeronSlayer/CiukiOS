@@ -2689,6 +2689,21 @@ to the calling process. Stub diagnostics additionally have a process-wide
 64-record kernel budget, preserving fatal load/crash diagnostics after that
 budget is exhausted. Raw Wine debug text is not emitted into W21 records.
 
+Amendment w32crash (2026-11-19, `docs/validation/w32crash.md`): W32_CONTINUE,
+W32_RAISE and W32_CTX_SET no longer refuse a CONTEXT. As Windows' NtContinue,
+NtRaiseException and NtSetContextThread (Wine 10.0
+`dlls/ntdll/unix/signal_i386.c` `NtSetContextThread`), the kernel applies only
+the parts `ContextFlags` names (each needs the CONTEXT_i386 bit) over the live
+thread state, never loads debug registers, and forces what it owns: the flat
+user selectors, EFLAGS (user bits = arithmetic, TF, DF, AC, ID; IF on), the
+x87/SSE reserved fields (`context.c` `w32_context_merge`/`w32_context_sanitize`).
+EIP and ESP are the program's: a bad one faults in ring 3 and is delivered as
+an access violation. The earlier refusal ("invalid privilege state remains
+fatal") killed programs whose RtlCaptureContext left stack bytes in the debug
+fields (trial upd12f, `code=c000000d`). A 16-bit selector still never reaches
+a PE continuation: it is replaced by the flat one (win16-subsystem-contract
+option 3 stays rejected).
+
 ## f5-06 — kernel32 transport amendment (2026-10-19)
 
 Global call 96 and every existing record retain their numbers and layouts.

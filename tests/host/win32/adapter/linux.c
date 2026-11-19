@@ -153,9 +153,11 @@ static void diagnostic(void *opaque, const char *event, const char *module, cons
 }
 static void continue_context(void *opaque, struct w32_context *c) {
     (void)opaque;
-    /* Host stand-in for the kernel's continuation check: user-modifiable
-     * EFLAGS bits only (arithmetic, TF, DF, AC); IF stays set. */
-    c->EFlags = (c->EFlags & 0x40dd5u) | 0x202u;
+    /* Host stand-in for the kernel's continuation (context.c
+     * w32_context_sanitize, w32crash): user-modifiable EFLAGS bits only
+     * (arithmetic, TF, DF, AC, ID); IF stays set. Like the kernel it never
+     * refuses: debug-register fields are ignored, selectors are the host's. */
+    c->EFlags = (c->EFlags & 0x240dd5u) | 0x202u;
     host_resume(c);
 }
 static void terminate(void *opaque, ULONG code) {

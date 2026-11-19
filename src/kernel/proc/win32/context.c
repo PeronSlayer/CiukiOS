@@ -3,8 +3,10 @@
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/win32.h>
-/* Arithmetic flags, TF, DF, AC; IF and bit 1 are fixed. */
-#define W32_FLAGS 0x00040dd5u
+/* User-modifiable EFLAGS: arithmetic flags, TF, DF, AC and ID (Windows
+ * EFLAGS_USER_SANITIZE 0x3f4dd7 without the bits this kernel owns: IOPL,
+ * NT, RF, VM, VIF and VIP). IF and bit 1 are forced on. */
+#define W32_FLAGS 0x00240dd5u
 void w32_context_capture(struct ciuki_w32_context *c, const struct trap_frame *tf)
 {
     memset(c, 0, sizeof(*c));
@@ -22,17 +24,47 @@ void w32_context_restore(struct trap_frame *tf, const struct ciuki_w32_context *
     tf->ecx = c->ecx; tf->eax = c->eax; tf->ebp = c->ebp; tf->eip = c->eip;
     tf->cs = c->cs; tf->eflags = c->eflags; tf->user_esp = c->esp; tf->user_ss = c->ss;
 }
-bool w32_context_validate(struct ciuki_w32_context *c, const struct uaddr *u, bool extended, uint32_t mask)
+/* w32crash: NtContinue / NtRaiseException / NtSetContextThread semantics
+ * (Wine 10.0 dlls/ntdll/unix/signal_i386.c NtSetContextThread): only the
+ * parts ContextFlags names are taken from the caller's CONTEXT, each part
+ * needs the CONTEXT_i386 bit, and the debug registers are loaded only with
+ * CONTEXT_DEBUG_REGISTERS, which this kernel does not support for Win32
+ * threads (they stay zero). RtlCaptureContext fills only the parts its
+ * flags name, so the other fields of a CONTEXT are whatever the stack held:
+ * reading them made every continue after a deep call fail (trial upd12f,
+ * code c000000d at ntdll's continue call). DST holds the current state. */
+void w32_context_merge(struct ciuki_w32_context *dst, const struct ciuki_w32_context *src, uint32_t f)
 {
-    uint32_t required = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT;
-    if ((c->flags & required) != required || (c->flags & ~(required | W32_CONTEXT_EXTENDED)) ||
-        (!extended && (c->flags & 0x20)) || c->cs != SEL_UCODE || c->ss != SEL_UDATA ||
-        c->ds != SEL_UDATA || c->es != SEL_UDATA || c->gs != SEL_UDATA || c->fs != CIUKI_W32_FS_SELECTOR ||
-        (c->eflags & ~W32_FLAGS) != 0x202 || c->eip < CIUKI_W32_LOW || c->eip >= CIUKI_W32_BUILTIN_LIMIT ||
-        c->esp < CIUKI_W32_LOW || c->esp >= CIUKI_W32_APP_LIMIT ||
-        !ua_range(u, c->eip, 1, PROT_READ | PROT_EXEC) || !ua_range(u, c->esp, 1, PROT_READ | PROT_WRITE))
-        return false;
-    for (unsigned i = 0; i < 6; i++) if (c->debug[i]) return false;
+    if (!(f & 0x10000u)) f = 0;
+    if (f & 1) {
+        dst->ebp = src->ebp; dst->eip = src->eip; dst->cs = src->cs;
+        dst->eflags = src->eflags; dst->esp = src->esp; dst->ss = src->ss;
+    }
+    if (f & 2) {
+        dst->edi = src->edi; dst->esi = src->esi; dst->ebx = src->ebx;
+        dst->edx = src->edx; dst->ecx = src->ecx; dst->eax = src->eax;
+    }
+    if (f & 4) { dst->gs = src->gs; dst->fs = src->fs; dst->es = src->es; dst->ds = src->ds; }
+    if (f & 8) {
+        dst->floating = src->floating;
+        /* A legacy (FNSAVE) image without the FXSAVE one is the state to load. */
+        if (!(f & 0x20)) dst->flags &= ~0x20u;
+    }
+    if ((f & 0x20) && (dst->flags & 0x20)) memcpy(dst->extended, src->extended, 512);
+    memset(dst->debug, 0, sizeof(dst->debug));
+}
+/* The kernel owns the selectors (flat Win32 model), the system EFLAGS bits
+ * and the reserved x87/SSE fields: it forces them, as Windows sanitizes a
+ * user CONTEXT (SANITIZE_FLAGS / segment RPL) instead of refusing it. EIP
+ * and ESP are not checked: a bad address faults in ring 3 when the thread
+ * runs and is delivered as an access violation, as on Windows (Windows 98
+ * has no no-execute bit, so heap code is a valid continuation). */
+void w32_context_sanitize(struct ciuki_w32_context *c, bool extended, uint32_t mask)
+{
+    c->flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT | (extended && (c->flags & 0x20) ? W32_CONTEXT_EXTENDED : 0);
+    c->cs = SEL_UCODE; c->ss = c->ds = c->es = c->gs = SEL_UDATA; c->fs = CIUKI_W32_FS_SELECTOR;
+    c->eflags = (c->eflags & W32_FLAGS) | 0x202;
+    memset(c->debug, 0, sizeof(c->debug));
     /* Sanitize x87 control/reserved fields; no CR0/segment/debug authority. */
     c->floating.control = (c->floating.control & 0x1f3f) | 0x40;
     c->floating.status &= 0xffff; c->floating.tag &= 0xffff;
@@ -48,7 +80,14 @@ bool w32_context_validate(struct ciuki_w32_context *c, const struct uaddr *u, bo
         for (unsigned i = 0; i < 8; i++) memset(a + 32 + i * 16 + 10, 0, 6);
         memset(a + 288, 0, 224);
     } else memset(c->extended, 0, 512);
-    return true;
+}
+/* The thread's state after a continue/raise/set: CURRENT (the live state)
+ * with the parts of USER that its flags name, sanitized. */
+void w32_context_apply(struct ciuki_w32_context *current, const struct ciuki_w32_context *user,
+                       bool extended, uint32_t mask)
+{
+    w32_context_merge(current, user, user->flags);
+    w32_context_sanitize(current, extended, mask);
 }
 
 static unsigned skip_prefix(const uint8_t *code, unsigned bytes)
