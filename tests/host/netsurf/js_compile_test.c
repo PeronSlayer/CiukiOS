@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include "duktape.h"
+#include "sdk/netsurf/port/duk_qjs.h"
 #include "sdk/netsurf/port/js_memory.h"
 
 static size_t peak;
@@ -41,12 +41,12 @@ int main(int argc, char **argv)
     duk_context *ctx = duk_create_heap(allocate, resize, release, NULL, NULL);
     assert(ctx != NULL);
     clock_t start = clock();
-    int status = duk_pcompile_lstring(ctx, DUK_COMPILE_EVAL, source, (size_t)size);
+    /* fx-browser2-js: the bundle is an ES module (QuickJS-ng compiles it; Duktape, ES5.1, could not) */
+    int status = duk_qjs_compile_module(ctx, source, (size_t)size, "bundle.js");
     double microseconds = (double)(clock() - start) * 1000000.0 / CLOCKS_PER_SEC;
-    assert(status != 0);
-    const char *error = duk_safe_to_string(ctx, -1);
-    assert(strstr(error, "SyntaxError"));
-    printf("PASS supplied bundle compile-only: bytes=%ld peak_charged=%zu compile_us=%.0f %s\n",
+    const char *error = status ? duk_safe_to_string(ctx, -1) : "compiled";
+    assert(status == 0);
+    printf("PASS supplied bundle compile-only (module): bytes=%ld peak_charged=%zu compile_us=%.0f %s\n",
            size, peak, microseconds, error);
     duk_destroy_heap(ctx);
     free(source);

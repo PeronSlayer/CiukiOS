@@ -48,6 +48,7 @@
     "apps/desktop/selftest_frames.c", "apps/desktop/convert_fonts.py",
     "apps/desktop/emoji_data.inc", "apps/desktop/classic_schemes_data.h", "apps/desktop/credits.inc",
     "apps/desktop/ui_fonts.h", "apps/desktop/fault_text.h", "apps/desktop/win32_crash.c",
-    "apps/desktop/cdplayer.c", "apps/desktop/cdplayer_model.h"
+    "apps/desktop/cdplayer.c", "apps/desktop/cdplayer_model.h",
+    "sdk/netsurf/port/duk_qjs.c"
   ]
 }

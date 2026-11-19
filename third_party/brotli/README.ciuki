@@ -1,0 +1,18 @@
+Google Brotli 1.2.1 decoder (MIT, see LICENSE), vendored by fx-browser2-webfonts.
+
+Source: https://github.com/google/brotli/archive/refs/tags/v1.2.1.tar.gz
+SHA-256 of the archive: 98d35d11a78dc453aebb7d10c3748f3f73ff78c8267c0dc697b8631f67bf7e8f
+Retained unchanged: c/common/*, c/dec/*, c/include/brotli/{decode,port,shared_dictionary,types}.h.
+Not retained: the encoder (c/enc), tools, bindings and tests.
+
+Use: FreeType's WOFF2 support (FT_CONFIG_OPTION_USE_BROTLI, src/sfnt/sfwoff2.c)
+calls BrotliDecoderDecompress(); sdk/freetype/build.py compiles these files into
+libfreetype.a. Plain C, no SIMD: suitable for i686 without SSE2.
+
+Frame limit: Brotli's one-shot BrotliDecoderDecompress() keeps its decoder
+state on the stack (a 5072-byte frame, above the 4 KiB limit of CiukiOS user
+code). The vendored files stay unchanged: sdk/freetype/build.py compiles
+dec/decode.c with -DBrotliDecoderDecompress=BrotliDecoderDecompressStackState
+(the upstream function is unused and dropped by the linker) and
+sdk/freetype/ciuki_brotli.c provides BrotliDecoderDecompress() with the same
+behaviour on a heap instance (BrotliDecoderCreateInstance).

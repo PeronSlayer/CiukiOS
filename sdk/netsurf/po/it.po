@@ -131,6 +131,10 @@ msgid "Bookmark saved. Ctrl+B opens Bookmarks; Ctrl+H opens History."
 msgstr "Segnalibro salvato. CTRL+B apre i segnalibri, CTRL+H la cronologia."
 
 #: sdk/netsurf/port/chrome.c
+msgid "Too many tabs. Close one first."
+msgstr "Troppe schede. Chiuderne una."
+
+#: sdk/netsurf/port/chrome.c
 msgid "Proxy password:"
 msgstr "Password per il proxy:"
 
@@ -161,46 +165,6 @@ msgstr "Impossibile avviare il salvataggio del download. Scegliere un altro perc
 #: sdk/netsurf/port/chrome.c
 msgid "Saving download..."
 msgstr "Salvataggio del download in corso..."
-
-#: sdk/netsurf/port/chrome.c
-msgid "Back"
-msgstr "Indietro"
-
-#: sdk/netsurf/port/chrome.c
-msgid "Forward"
-msgstr "Avanti"
-
-#: sdk/netsurf/port/chrome.c
-msgid "Reload"
-msgstr "Aggiorna"
-
-#: sdk/netsurf/port/chrome.c
-msgid "Stop"
-msgstr "Interrompi"
-
-#: sdk/netsurf/port/chrome.c
-msgid "Home"
-msgstr "Pagina iniziale"
-
-#: sdk/netsurf/port/chrome.c
-msgid "Bookmark"
-msgstr "Aggiungi ai segnalibri"
-
-#: sdk/netsurf/port/chrome.c
-msgid "New window"
-msgstr "Nuova finestra"
-
-#: sdk/netsurf/port/chrome.c
-msgid "Wallpaper"
-msgstr "Imposta come sfondo"
-
-#: sdk/netsurf/port/chrome.c
-msgid "Ready"
-msgstr "Pronto"
-
-#: sdk/netsurf/port/chrome.c
-msgid "Allow pop-up"
-msgstr "Consenti popup"
 
 #: sdk/netsurf/port/chrome.c
 msgid "Unable to reload this address."
@@ -315,6 +279,50 @@ msgstr "Salva download"
 #: sdk/netsurf/port/chrome.c sdk/netsurf/port/fetch_ciuki.c
 msgid "Form submission is disabled for this security zone."
 msgstr "L'invio di moduli è disattivato per questa area di protezione."
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Back"
+msgstr "Indietro"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Forward"
+msgstr "Avanti"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Reload"
+msgstr "Aggiorna"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Stop"
+msgstr "Interrompi"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Home"
+msgstr "Pagina iniziale"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Bookmark"
+msgstr "Aggiungi ai segnalibri"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "New window"
+msgstr "Nuova finestra"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Wallpaper"
+msgstr "Imposta come sfondo"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Ready"
+msgstr "Pronto"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Allow pop-up"
+msgstr "Consenti popup"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "New tab"
+msgstr "Nuova scheda"
 
 #: sdk/netsurf/port/fetch_ciuki.c
 msgid "Content Advisor refused this page's rating."

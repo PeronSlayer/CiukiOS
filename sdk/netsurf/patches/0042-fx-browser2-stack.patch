@@ -1,0 +1,73 @@
+fx-browser2-stack (CiukiOS, 2026-11-18): css__computed_style_initialise keeps
+its select state on the heap.
+
+css_select_state holds a prop_state per property and pseudo element; with the
+grid, replaced and visual fields of fx-browser2 it is about 8 KiB, which the
+CiukiOS target's -Wframe-larger-than=4096 reports for the function (6700 bytes
+after fx-browser2-grid, 7500 after fx-browser2-visual). The state is now
+calloc'ed and freed on every path; the function's result is unchanged.
+
+--- a/libcss/src/select/computed.c
++++ b/libcss/src/select/computed.c
+@@ -5,6 +5,7 @@
+  * Copyright 2009 John-Mark Bell <jmb@netsurf-browser.org>
+  */
+ 
++#include <stdlib.h>
+ #include <string.h>
+ 
+ #include "select/arena.h"
+@@ -205,31 +206,39 @@
+ css_error css__computed_style_initialise(css_computed_style *style,
+ 		css_select_handler *handler, void *pw)
+ {
+-	css_select_state state;
++	css_select_state *state;
+ 	uint32_t i;
+-	css_error error;
++	css_error error = CSS_OK;
+ 
+ 	if (style == NULL)
+ 		return CSS_BADPARM;
+ 
+-	state.node = NULL;
+-	state.media = NULL;
+-	state.results = NULL;
+-	state.computed = style;
+-	state.handler = handler;
+-	state.pw = pw;
++	/* fx-browser2-stack: the select state holds a record per property and
++	 * pseudo element (with the grid, replaced and visual fields it is about
++	 * 8 KiB), too much for the 4 KiB frames of the CiukiOS target. */
++	state = calloc(1, sizeof(*state));
++	if (state == NULL)
++		return CSS_NOMEM;
++
++	state->node = NULL;
++	state->media = NULL;
++	state->results = NULL;
++	state->computed = style;
++	state->handler = handler;
++	state->pw = pw;
+ 
+ 	for (i = 0; i < CSS_N_PROPERTIES; i++) {
+ 		/* No need to initialise anything other than the normal
+ 		 * properties -- the others are handled by the accessors */
+ 		if (prop_dispatch[i].inherited == false) {
+-			error = prop_dispatch[i].initial(&state);
++			error = prop_dispatch[i].initial(state);
+ 			if (error != CSS_OK)
+-				return error;
+-		}
+-	}
+-
+-	return CSS_OK;
++				break;
++		}
++	}
++
++	free(state);
++	return error;
+ }
+ 
+ /**

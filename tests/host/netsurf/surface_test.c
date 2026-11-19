@@ -126,7 +126,7 @@ int main(void)
      * (7,700-24,000 per frame on the frame bench's article). Text-like rows:
      * glyph-sized dark runs on white, 21-row lines with 5 blank rows. */
     {
-        unsigned W=640,H=480,top=36,view=H-36-22;
+        unsigned W=640,H=480,top=58,view=H-58-22;   /* fx-browser2-ui: the tab strip adds 22 rows */
         uint32_t *page=malloc((size_t)W*2000*4);assert(page);
         /* Start from a presented surface (earlier cases left unreported
          * private pixels on purpose). */
@@ -194,7 +194,7 @@ int main(void)
     p=configure(640,480,13);p.generation=2;ciuki_browser_packet(s,&p);assert(s->last_configure==12);
     s->configure=0;
     struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=50,.value2=100};ciuki_browser_input(s,&e);
-    nsfb_event_t out;assert(ciuki_browser_event(s,&out) && out.value.vector.x==50 && out.value.vector.y==64);
+    nsfb_event_t out;assert(ciuki_browser_event(s,&out) && out.value.vector.x==50 && out.value.vector.y==42);
     e=(struct ciuki_input_event){.type=CIUKI_INPUT_KEY,.code=0x1d,.value=1};ciuki_browser_input(s,&e);
     assert(ciuki_browser_event(s,&out) && out.value.keycode==NSFB_KEY_LCTRL);
     e.code=0x2e;e.value=2;ciuki_browser_input(s,&e);assert(ciuki_browser_event(s,&out) && out.value.keycode==NSFB_KEY_c);

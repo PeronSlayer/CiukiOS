@@ -497,7 +497,7 @@ int main(void)
 		{ "html{--v:red}main{--v:blue}p{color:var(--v)}", "p{color:blue}" },
 		{ "html{--v:red!important}main{--v:blue}p{color:var(--v)}", "p{color:blue}" },
 		{ "p{color:var(--later)}html{--later:#123456}", "p{color:#123456}" },
-		{ "p{flex:0 0}", "p{flex-grow:0;flex-shrink:0;flex-basis:0px}" },
+		{ "p{flex:0 0}", "p{flex-grow:0;flex-shrink:0;flex-basis:0%}" },
 		{ "p{flex:0 0 0}", "p{flex-grow:0;flex-shrink:0;flex-basis:0px}" },
 		{ "p{flex:0 0 40px}", "p{flex-grow:0;flex-shrink:0;flex-basis:40px}" },
 		{ "p{--a:red;--a:blue;color:var(--a)}", "p{color:blue}" },

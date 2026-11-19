@@ -1,0 +1,108 @@
+fx-browser2-js round 3 (CiukiOS, 2026-11-19): the page's own scroll event and an injected wheel for host tests.
+
+fb_pan (frontends/framebuffer/gui.c) tells the page when the window scrolled (html_fx_window_scrolled, redraw_fx.c): the
+"scroll" event fires at the document and bubbles to the window (CSSOM View, "run the scroll steps"); the smooth scrolling of
+fx-browser2-ui reaches it too, one event per applied pan. CIUKI_CAPTURE_WHEEL="x,y,dy" (host harness only) delivers one wheel
+turn at page coordinates the way the wheel button does: the page's wheel listeners first, the window scroll unless they
+cancelled it.
+--- a/netsurf/content/handlers/html/redraw_fx.c
++++ b/netsurf/content/handlers/html/redraw_fx.c
+@@ -53,6 +53,7 @@
+ #include "html/private.h"
+ #include "html/redraw_fx.h"
+ #include "html/html.h"
++#include "javascript/js.h"
+ 
+ #define FX_STICKY_MAX 8
+ 
+@@ -543,6 +544,21 @@
+ 	return c != NULL && ((const html_content *) c)->ciuki_has_sticky;
+ }
+ 
++/** The window was scrolled (the front end applied a pan): the page's scroll listeners run (CSSOM View, "run the
++ *  scroll steps": a scroll event at the document, bubbling to the window).  x and y are the new offsets. */
++void html_fx_window_scrolled(struct hlcache_handle *h, int x, int y)
++{
++	struct content *c;
++	html_content *html;
++
++	if (h == NULL || content_get_type(h) != CONTENT_HTML)
++		return;
++	c = hlcache_handle_get_content(h);
++	html = (html_content *) c;
++	if (c != NULL && html->jsthread != NULL)
++		(void) js_fire_ui_event(html->jsthread, "winscroll", NULL, x, y, 0, 0);
++}
++
+ /** Called by html_redraw() with the y origin of the content. */
+ void html_redraw_fx_begin(int origin_y, int *saved_origin, unsigned *mark)
+ {
+--- a/netsurf/content/handlers/html/redraw_fx.h
++++ b/netsurf/content/handlers/html/redraw_fx.h
+@@ -63,6 +63,9 @@
+ /** Does the HTML content have a position: sticky box? */
+ bool html_fx_has_sticky(struct hlcache_handle *h);
+ 
++/** The window scrolled to (x, y): run the page's scroll listeners (fx-browser2-js). */
++void html_fx_window_scrolled(struct hlcache_handle *h, int x, int y);
++
+ /** Downward shift of a sticky box; y_parent is the parent's padding box. */
+ int html_fx_sticky_shift(const html_content *html, const struct box *box,
+ 		int y_parent, bool use_origin);
+--- a/netsurf/frontends/framebuffer/gui.c
++++ b/netsurf/frontends/framebuffer/gui.c
+@@ -23,6 +23,7 @@
+ #include <assert.h>
+ #include <string.h>
+ #include <stdbool.h>
++#include <stdio.h>
+ #include <stdlib.h>
+ #include <nsutils/time.h>
+ 
+@@ -328,6 +329,14 @@
+ 	widget_scroll_y_now(gw, dy, false);
+ }
+ 
++/* fx-browser2-js: host tests inject a wheel turn (CIUKI_CAPTURE_WHEEL="x,y,dy", page coordinates) the way the
++ * wheel button's handler delivers it: the page's wheel listeners first, then the window scroll. */
++static void ciuki_capture_wheel(struct gui_window *gw, int x, int y, int dy)
++{
++	if (browser_window_scroll_at_point(gw->bw, x, y, 0, dy) == false)
++		widget_scroll_y(gw, dy, false);
++}
++
+ void ciuki_frame_bench_queue(struct gui_window *gw, int x0, int y0, int x1, int y1)
+ {
+ 	fb_queue_redraw(gw->browser, x0, y0, x1, y1);
+@@ -338,6 +347,7 @@
+        struct browser_widget_s *bwidget,
+        struct browser_window *bw)
+ {
++	int fx_old_x = bwidget->scrollx, fx_old_y = bwidget->scrolly;
+ 	int x;
+ 	int y;
+ 	int width;
+@@ -457,6 +467,11 @@
+ 	bwidget->pan_required = false;
+ 	bwidget->panx = 0;
+ 	bwidget->pany = 0;
++
++	/* fx-browser2-js: the page's scroll listeners (window scroll event) */
++	if (bwidget->scrollx != fx_old_x || bwidget->scrolly != fx_old_y)
++		html_fx_window_scrolled(browser_window_get_content(bw),
++				bwidget->scrollx, bwidget->scrolly);
+ }
+ 
+ static void
+@@ -782,6 +797,11 @@
+                 /* fx-browser2-visual: host tests capture a scrolled page */
+                 ciuki_frame_bench_scroll(window_list, ciuki_capture_scroll);
+             }
++            if (ciuki_capture_turns==1 && getenv("CIUKI_CAPTURE_WHEEL") != NULL) {
++                int wx = 0, wy = 0, wdy = 0;
++                if (sscanf(getenv("CIUKI_CAPTURE_WHEEL"), "%d,%d,%d", &wx, &wy, &wdy) == 3)
++                    ciuki_capture_wheel(window_list, wx, wy, wdy);
++            }
+             if (ciuki_capture_turns==1 && ciuki_capture_wait_ms > 0) {
+                 struct timespec ts;
+                 clock_gettime(CLOCK_MONOTONIC, &ts);

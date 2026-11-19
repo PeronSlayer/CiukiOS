@@ -11241,6 +11241,30 @@ int ciuki_font_open(const char *path, struct ciuki_font_face **out);
 void ciuki_font_close(struct ciuki_font_face *);
 ```
 
+fx-browser2-webfonts: a face from memory (TrueType/OpenType, WOFF or
+WOFF2; the bytes are copied). set_next chains a face, not owned, whose
+glyphs serve code points the face lacks, before the system fallback list;
+cycles are refused.
+
+```c
+int ciuki_font_open_memory(const void *data, size_t length, struct ciuki_font_face **out);
+int ciuki_font_set_next(struct ciuki_font_face *, struct ciuki_font_face *next);
+```
+
+Path of the glyph fallback face (the DejaVu Sans list head) of a face from
+memory; the default is /System/fonts/DejaVuSans.ttf.
+
+```c
+int ciuki_font_set_fallback_path(struct ciuki_font_face *, const char *path);
+```
+
+unicode-range (CSS Fonts 4 section 4.5): at most 64 inclusive code point
+pairs; the face serves only those, 0 pairs means all.
+
+```c
+int ciuki_font_set_ranges(struct ciuki_font_face *, const uint32_t *pairs, unsigned count);
+```
+
 Declared OS/2 code-page ranges; missing/version-0 table returns ENOENT.
 
 ```c
@@ -11274,6 +11298,13 @@ A nonzero callback return aborts painting and is propagated.
 typedef int (*ciuki_font_painter)(void *, int x, int y, const struct ciuki_font_bitmap *);
 int ciuki_font_paint(struct ciuki_font_face *, unsigned em_size, const char *, size_t length,
                      int x, int baseline, ciuki_font_painter, void *, int32_t *advance);
+```
+
+Measure and paint with the unhinted linear advances (fractional 26.6 pixels) instead of the hinted advances rounded to
+whole pixels; fallback and chained faces follow the face the text is run on. Off by default.
+
+```c
+int ciuki_font_set_linear_advance(struct ciuki_font_face *, int on);
 int ciuki_font_cache_info(struct ciuki_font_face *, struct ciuki_font_cache_stats *);
 void ciuki_font_cache_clear(struct ciuki_font_face *);
 #endif

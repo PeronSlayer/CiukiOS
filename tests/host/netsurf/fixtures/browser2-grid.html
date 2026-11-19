@@ -1,0 +1,55 @@
+<!doctype html>
+<title>fx-browser2 grid</title>
+<!-- fx-browser2-grid fixture: CSS Grid Layout 1.  Each item has one colour;
+     the test measures position and size.  Items are empty blocks with a
+     height, so geometry comes from the grid algorithm alone. -->
+<style>
+html, body { margin: 0; padding: 0; background: #ffffff; }
+section { display: grid; margin-bottom: 4px; }
+section > div { height: 10px; }
+:root { --cols: 100px 1fr 2fr; }
+/* 1: fixed + fr, column gap */
+#s1 { grid-template-columns: var(--cols); column-gap: 10px; width: 420px; }
+#s1 :nth-child(1) { background: #ff0000; } #s1 :nth-child(2) { background: #00ff00; } #s1 :nth-child(3) { background: #0000ff; }
+/* 2: repeat(n, minmax(0, 1fr)) and gap shorthand */
+#s2 { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 12px; width: 336px; }
+#s2 :nth-child(1) { background: #ffff00; } #s2 :nth-child(4) { background: #ff00ff; }
+/* 3: auto-fit with min() in minmax */
+#s3 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 100px), 1fr)); column-gap: 10px; width: 330px; }
+#s3 :nth-child(1) { background: #00ffff; } #s3 :nth-child(3) { background: #800000; }
+/* 4: full-width span */
+#s4 { grid-template-columns: 1fr 1fr; width: 200px; }
+#s4 :nth-child(1) { background: #008000; } #s4 :nth-child(2) { background: #000080; grid-column: 1 / -1; }
+/* 5: template areas */
+#s5 { grid-template-columns: 50px 70px; grid-template-areas: "a b" "c c"; }
+#s5 :nth-child(1) { background: #808000; grid-area: c; }
+#s5 :nth-child(2) { background: #800080; grid-area: b; }
+#s5 :nth-child(3) { background: #008080; grid-area: a; }
+/* 6: column flow, implicit columns from calc() */
+#s6 { grid-auto-flow: column; grid-auto-columns: calc((100% - 20px) / 3); column-gap: 10px; width: 320px; }
+#s6 :nth-child(1) { background: #c00000; } #s6 :nth-child(3) { background: #00c000; }
+/* 7: auto rows and stretch */
+#s7 { grid-template-columns: 40px 40px; }
+#s7 :nth-child(1) { background: #0000c0; height: 30px; }
+#s7 :nth-child(2) { background: #c0c000; height: auto; }
+/* 8: alignment */
+#s8 { grid-template-columns: 100px; place-items: center; height: 40px; background: #e0e0e0; }
+#s8 > div { background: #c000c0; width: 20px; }
+/* 9: explicit placement */
+#s9 { grid-template-columns: 30px 30px 30px; }
+#s9 :nth-child(1) { background: #00c0c0; grid-column: 3; grid-row: 2; }
+#s9 :nth-child(2) { background: #400000; }
+/* 10: inline-grid width from tracks */
+#s10 { display: inline-grid; grid-template-columns: 25px 35px; column-gap: 5px; }
+#s10 :nth-child(2) { background: #004000; }
+</style>
+<section id="s1"><div></div><div></div><div></div></section>
+<section id="s2"><div></div><div></div><div></div><div></div></section>
+<section id="s3"><div></div><div></div><div></div></section>
+<section id="s4"><div></div><div></div></section>
+<section id="s5"><div></div><div></div><div></div></section>
+<section id="s6"><div></div><div></div><div></div></section>
+<section id="s7"><div></div><div></div></section>
+<section id="s8"><div></div></section>
+<section id="s9"><div></div><div></div></section>
+<div><section id="s10"><div></div><div></div></section></div>

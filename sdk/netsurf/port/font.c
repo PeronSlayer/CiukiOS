@@ -20,6 +20,11 @@
 #include "budget.h"
 #include "font_work.h"
 #include "logline.h"
+#include "webfont.h"
+#include <strings.h>
+/* declared in <ciuki/font.h> of an SDK built after fx-browser2-js round 3; repeated so that an older sysroot header still compiles (the
+ * function itself needs the rebuilt libfont.a) */
+int ciuki_font_set_linear_advance(struct ciuki_font_face *, int on);
 
 static struct ciuki_font_work work;
 static uint64_t clock_ns(void)
@@ -104,6 +109,7 @@ static void *prefetch_run(void *unused)
     for(unsigned key=0;key<PREFETCH_FACES;key++) {
         char path[512]; face_path(path,sizeof(path),key);
         if(ciuki_font_open(path,&prefetch.face[key]))prefetch.face[key]=NULL;
+        else (void)ciuki_font_set_linear_advance(prefetch.face[key],1);
     }
     return NULL;
 }
@@ -122,14 +128,91 @@ static void prefetch_adopt(void)
         faces[slot].face=prefetch.face[key];faces[slot].key=key;faces[slot].used=++face_clock;prefetch.face[key]=NULL;
     }
 }
+/* fx-browser2-webfonts: registered downloadable faces (webfont.h). */
+static struct {
+    char family[128];
+    int weight;
+    bool italic;
+    struct ciuki_font_face *head, *tail;
+} webfonts[CIUKI_WEBFONT_FACES];
+static unsigned webfont_entries, webfont_faces;
+static size_t webfont_bytes;
+static uint32_t webfont_hashes[CIUKI_WEBFONT_FACES];
+static uint32_t webfont_hash(const uint8_t *data, size_t length)
+{
+    uint32_t h = 2166136261u ^ (uint32_t)length;
+    for (size_t i = 0; i < length; i++) { h ^= data[i]; h *= 16777619u; }
+    return h;
+}
+unsigned ciuki_webfont_count(void) { return webfont_faces; }
+int ciuki_webfont_add(const char *family, int weight, bool italic, const uint32_t *ranges, unsigned n_ranges,
+                      const uint8_t *data, size_t length)
+{
+    if (!family || !*family || !data) return -1;
+    uint32_t h = webfont_hash(data, length);
+    /* the same bytes under another unicode-range are a distinct face */
+    for (unsigned i = 0; i < n_ranges * 2; i++) h = (h ^ ranges[i]) * 16777619u;
+    for (unsigned i = 0; i < webfont_faces; i++) if (webfont_hashes[i] == h) return 0; /* same face again */
+    if (webfont_faces >= CIUKI_WEBFONT_FACES || webfont_bytes + length > CIUKI_WEBFONT_BYTES) return -1;
+    struct ciuki_font_face *face;
+    if (ciuki_font_open_memory(data, length, &face)) return -1;
+    if (ciuki_font_set_ranges(face, ranges, n_ranges)) { ciuki_font_close(face); return -1; }
+    (void) ciuki_font_set_linear_advance(face, 1);	/* fractional advances, as the reference browser measures */
+#ifdef CIUKI_HOST
+    ciuki_font_set_fallback_path(face, CIUKI_ROOT "/assets/fonts/fallback/DejaVuSans.ttf");
+#endif
+    unsigned e = 0;
+    while (e < webfont_entries && !(webfonts[e].weight == weight && webfonts[e].italic == italic &&
+           !strcasecmp(webfonts[e].family, family))) e++;
+    if (e == webfont_entries) {
+        snprintf(webfonts[e].family, sizeof(webfonts[e].family), "%s", family);
+        webfonts[e].weight = weight; webfonts[e].italic = italic;
+        webfonts[e].head = webfonts[e].tail = face;
+        webfont_entries++;
+    } else if (ciuki_font_set_next(webfonts[e].tail, face)) {
+        ciuki_font_close(face); return -1;
+    } else {
+        webfonts[e].tail = face;
+    }
+    webfont_hashes[webfont_faces++] = h;
+    webfont_bytes += length;
+    memset(widths, 0, sizeof(widths)); /* family keys now resolve differently */
+    return 0;
+}
+/* CSS Fonts 4 section 5.2 (font matching), reduced to the registered
+ * faces: the first family of the list with a face; italic before weight;
+ * the nearest weight, heavier first for weights above 500. */
+static int webfont_for(const plot_font_style_t *style)
+{
+    if (!webfont_entries || !style->families) return -1;
+    bool italic = (style->flags & (FONTF_ITALIC | FONTF_OBLIQUE)) != 0;
+    for (lwc_string * const *f = style->families; *f; f++) {
+        const char *name = lwc_string_data(*f);
+        size_t len = lwc_string_length(*f);
+        int best = -1; long best_score = 0;
+        for (unsigned e = 0; e < webfont_entries; e++) {
+            if (strlen(webfonts[e].family) != len || strncasecmp(webfonts[e].family, name, len)) continue;
+            long d = webfonts[e].weight - style->weight;
+            long score = (webfonts[e].italic != italic ? 100000 : 0) + (d < 0 ? -d : d) * 2 +
+                         ((style->weight > 500) == (d < 0) ? 1 : 0);
+            if (best < 0 || score < best_score) { best = (int)e; best_score = score; }
+        }
+        if (best >= 0) return best;
+    }
+    return -1;
+}
 static unsigned face_key(const plot_font_style_t *style)
 {
+    int web = webfont_for(style);
+    if (web >= 0) return 16u + (unsigned)web;
     unsigned family=style->family==PLOT_FONT_FAMILY_SERIF?1:style->family==PLOT_FONT_FAMILY_MONOSPACE?2:0;
     return family*4+(style->weight>=600?1:0)+((style->flags&(FONTF_ITALIC|FONTF_OBLIQUE))?2:0);
 }
 static struct ciuki_font_face *face_for(const plot_font_style_t *style)
 {
     prefetch_adopt();
+    int web = webfont_for(style);
+    if (web >= 0) return webfonts[web].head;
     unsigned key=face_key(style),i=CIUKI_FONT_FACES;
     for (unsigned n=0;n<CIUKI_FONT_FACES;n++) {
         if (faces[n].face && faces[n].key==key) { faces[n].used=++face_clock; return faces[n].face; }
@@ -140,6 +223,7 @@ static struct ciuki_font_face *face_for(const plot_font_style_t *style)
     char path[512]; face_path(path,sizeof(path),key);
     uint64_t start=clock_ns();
     int error=ciuki_font_open(path,&faces[i].face);
+    if(!error)(void)ciuki_font_set_linear_advance(faces[i].face,1);
     uint64_t end=clock_ns();
     work.opens++;if(end>=start)work.open_ns+=end-start;
     if(error)return NULL;
@@ -169,7 +253,27 @@ bool fb_font_finalise(void)
     memset(widths,0,sizeof(widths));face_clock=0;
     return true;
 }
+static unsigned codepoints(const char *s,size_t n)
+{
+    unsigned count=0;
+    for(size_t i=0;i<n;i++)if(((unsigned char)s[i]&0xc0)!=0x80)count++;
+    return count;
+}
+static nserror font_width_plain(const plot_font_style_t *style,const char *s,size_t n,int *width);
+/* fx-browser2: CSS Text 3 section 8.2: letter-spacing adds its length after
+ * every character (the last one included, as Firefox and Chrome do). The
+ * measured width is cached without it. */
 nserror fb_font_width(const plot_font_style_t *style,const char *s,size_t n,int *width)
+{
+    nserror e=font_width_plain(style,s,n,width);
+    if(!e && style->letter_spacing) {
+        int64_t extra=(int64_t)style->letter_spacing*codepoints(s,n);
+        *width+=(int)(extra>=0?(extra+32)/64:-((-extra+32)/64));
+        if(*width<0)*width=0;
+    }
+    return e;
+}
+static nserror font_width_plain(const plot_font_style_t *style,const char *s,size_t n,int *width)
 {
     *width=0;
     /* fx-14: no run-length cap (it was 8192 bytes); one measurement is
@@ -260,6 +364,22 @@ static nserror split(const plot_font_style_t *style,const char *s,size_t n,int x
     }
     *offset=candidate;return NSERROR_OK;
 }
+/* fx-browser2-flexfix: the baseline of a line box of the given height. CSS 2.1
+ * section 10.8.1: the glyphs' content area (ascent + descent of the face, whole
+ * pixels as Gecko rounds them) is centred in the line box, so the baseline is
+ * half-leading + ascent below its top. Core NetSurf assumed 0.75 of the line
+ * height, which sits 5-10 px high for IBM Plex at the site's tight line-heights. */
+int ciuki_font_baseline(const plot_font_style_t *style,int height)
+{
+    struct ciuki_font_face *face=face_for(style);
+    struct ciuki_font_size_metrics m;
+    if(!face || ciuki_font_get_size_metrics(face,em(style),&m)) return height*3/4;
+    int ascent=(m.ascent+32)>>6, descent=(-m.descent+32)>>6;
+    if(descent<0) descent=m.descent>0?(m.descent+32)>>6:0;
+    int leading=height-(ascent+descent);
+    int base=ascent+((leading+1)>>1);
+    return base<0?0:base;
+}
 struct paint_context { nsfb_t *surface; nsfb_colour_t colour; };
 static int paint(void *context,int x,int y,const struct ciuki_font_bitmap *bitmap)
 {
@@ -274,7 +394,23 @@ nserror ciuki_font_plot(nsfb_t *surface,const plot_font_style_t *style,int x,int
     struct ciuki_font_face *face=face_for(style);
     struct paint_context p={surface,style->foreground};
     int32_t advance;
-    return face && !ciuki_font_paint(face,em(style),s,n,x,y,paint,&p,&advance)?NSERROR_OK:NSERROR_NOMEM;
+    if(!style->letter_spacing)
+        return face && !ciuki_font_paint(face,em(style),s,n,x,y,paint,&p,&advance)?NSERROR_OK:NSERROR_NOMEM;
+    /* letter-spacing: each character at its kerned position plus the spacing */
+    if(!face)return NSERROR_NOMEM;
+    unsigned size=em(style);
+    size_t at=0;
+    unsigned index=0;
+    while(at<n) {
+        size_t next=utf8_next(s,n,at);
+        int32_t before=0;
+        if(at && ciuki_font_measure(face,size,s,at,&before))return NSERROR_NOMEM;
+        int64_t spacing=(int64_t)style->letter_spacing*index;
+        int px=x+(int)((before+spacing+(spacing<0?-32:32))/64);
+        if(ciuki_font_paint(face,size,s+at,next-at,px,y,paint,&p,&advance))return NSERROR_NOMEM;
+        at=next;index++;
+    }
+    return NSERROR_OK;
 }
 static nserror local(const char *s,size_t n,char **out)
 {

@@ -96,15 +96,16 @@ class LocalTests(unittest.TestCase):
         revision of 2026-10-24 has neither in the markup: one paragraph and a
         script (spread, arrow functions, insertAdjacentHTML, prepend,
         navigator.languages) that adds translations and a "Learn more" link.
-        Duktape 2.7 does not parse that script and NetSurf 3.11 binds none of
-        those calls, so NetSurf shows the paragraph, as a browser does
-        without JavaScript. Authored pages of both shapes
-        (fixtures/example-domain), JavaScript on: the earlier shape draws its
-        heading and link; the current one draws its paragraph centred on the
-        light colour of light-dark(#eee,#222) (patch 0015; white before) and
-        its external script is fetched and refused as a SyntaxError (patch
+        Duktape 2.7 did not parse that script, so NetSurf showed the paragraph
+        alone, as a browser does without JavaScript; since fx-browser2-js
+        (QuickJS-ng, navigator.languages, insertAdjacentHTML) the script runs:
+        the Italian paragraph and the "Learn more" link are inserted before the
+        first layout. Authored pages of
+        both shapes (fixtures/example-domain), JavaScript on: the earlier
+        shape draws its heading and link; the current one draws its text
+        centred on the light colour of light-dark(#eee,#222) (patch 0015;
+        white before), and its external script is fetched and run (patch
         0016; a local .js was typed text/html and never ran). Nested
-        light-dark() keeps the light colour; a malformed or more than eight
         levels deep one is dropped with its declaration."""
         import struct
         def render(name,page=None):
@@ -142,14 +143,17 @@ class LocalTests(unittest.TestCase):
         classic_link=link[4]
         completed,rows,text,link=render("index.html")
         for x,y in ((5,5),(700,100),(400,540)):self.assertEqual(rows[y][x]&0xffffff,0xeeeeee,(x,y))
-        self.assertIsNone(link)
+        # fx-browser2-js: the script runs (navigator.languages, Element.insertAdjacentHTML and
+        # Node.insertBefore(node, null) exist now) and the page shows what example.com shows with
+        # JavaScript: the paragraph, the inserted Italian paragraph and the Learn more link.
+        self.assertIsNotNone(link,"the script's Learn more link is drawn")
         self.assertIsNotNone(text)
         x0,y0,x1,y1,count=text
         self.assertGreater(count,500)
         self.assertLess(abs((x0+x1)/2-391),20,text)  # centred in the 782 px viewport
         self.assertGreater(y0,120,text)  # padding-top 25vh
         self.assertLess(x1-x0,26*16+10,text)  # max-width 26em
-        self.assertIn("Uncaught error in JS: SyntaxError",completed.stderr)
+        self.assertNotIn("Uncaught error in JS",completed.stderr)
         deep="light-dark("*9+"#eee"+",#222)"*9
         for background,colour in (("light-dark(light-dark(#eee,#000),#222)",0xeeeeee),("light-dark(#eee)",0xcccccc),
                                   ("light-dark(#eee,#222",0xcccccc),("light-dark(#eee,#222,#333)",0xcccccc),(deep,0xcccccc),
