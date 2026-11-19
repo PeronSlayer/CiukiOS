@@ -201,5 +201,46 @@ static int linux_main(void)
     CHECK(!big.hid[0].assembly);
     (void)drain(p, grants[1], e, 16);
     puts("PASS fx-usbhid e2e 11-byte reports over 8-byte packets: assembled at the short packet and at a zero-length packet");
+
+    /* fx-phantomclick: the interrupt transfer that failed halfway is not the
+     * start of the next report (usbhid resubmits its URB with a fresh
+     * buffer): the fragment of a report with a button held, then a STALL and
+     * its recovery, must not join the next packet into a report. */
+    struct usb_device wide2 = { .host = &host, .address = 6, .generation = 77, .vendor = 0x1234, .product = 0x9999,
+        .hid = {{ .protocol = 2, .endpoint = 1, .packet = 8, .interval = 1, .boot_capable = true }} };
+    CHECK(!usb_hid_attach(&wide2, &wide2.hid[0], sizeof(wide)) && wide2.hid[0].assembly);
+    host.ready = true;
+    poll_report(&wide2, first, 8);
+    CHECK(wide2.hid[0].assembled == 8 && grant_input_read(p, grants[1], BUFFER, 16) == -EAGAIN);
+    packet_error = -USB_EPIPE; input_tick += 20;
+    usb_hid_poll(&wide2, &wide2.hid[0]);
+    packet_error = 0;
+    CHECK(wide2.hid[0].recovery_pending && !wide2.hid[0].assembled && !wide2.quarantined);
+    wide2.hid[0].port_retry = true;                  /* the recovery that needs no control transfer */
+    usb_hid_recover(&wide2);
+    CHECK(!wide2.hid[0].recovery_pending);
+    poll_report(&wide2, second, 3);                  /* the old tail: a short report, never the old head */
+    CHECK(grant_input_read(p, grants[1], BUFFER, 16) == -EAGAIN);
+    /* The same held report, delivered again and again (a retried poll, a
+     * duplicate), is one press and one release. */
+    for (unsigned again = 0; again < 3; again++) {
+        poll_report(&wide2, first, 8); poll_report(&wide2, second, 3);
+    }
+    n = drain(p, grants[1], e, 16);
+    rights = 0;
+    for (unsigned i = 0; i < n; i++)
+        if (e[i].type == CIUKI_INPUT_BUTTON && e[i].code == CIUKI_BUTTON_RIGHT) { CHECK(e[i].value == 1); rights++; }
+    CHECK(rights == 1);
+    static const uint8_t released[8] = {1, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+    poll_report(&wide2, released, 8); poll_report(&wide2, released, 0);
+    n = drain(p, grants[1], e, 16);
+    unsigned ups = 0;
+    for (unsigned i = 0; i < n; i++)
+        if (e[i].type == CIUKI_INPUT_BUTTON && e[i].code == CIUKI_BUTTON_RIGHT) { CHECK(!e[i].value); ups++; }
+    CHECK(ups == 1);
+    host.ready = false;
+    usb_hid_release(&wide2, &wide2.hid[0]);
+    (void)drain(p, grants[1], e, 16);
+    puts("PASS fx-phantomclick e2e: a failed transfer drops its fragment, a duplicate held report is one press");
     return 0;
 }

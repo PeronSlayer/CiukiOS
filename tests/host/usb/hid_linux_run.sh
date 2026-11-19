@@ -29,3 +29,12 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sa
     -I "$root/src/kernel/include" -I "$root/tests/host/usb" -I "$out" \
     "$root/tests/host/usb/hid_linux_test.c" "${objs[@]}" -o "$out/hid_linux_test"
 ASAN_OPTIONS=detect_leaks=1 "$out/hid_linux_test"
+# fx-phantomclick: the production platform allocator (hid_platform.c, only its
+# physical-to-host pointer line patched) under the same core objects.
+sed 's/P2V(/host_p2v(/g' "$root/src/kernel/usb/hid_platform.c" > "$out/hid_platform_patched.c"
+grep -q 'host_p2v(phys)' "$out/hid_platform_patched.c"
+clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -I "$root/src/kernel/include" -I "$root/tests/host/usb" -I "$out" \
+    "$root/tests/host/usb/hid_platform_test.c" "$out"/hid-core.o "$out"/hid-input.o "$out"/hid-generic.o \
+    "$out"/hid-quirks.o "$out"/linux_port.o -o "$out/hid_platform_test"
+ASAN_OPTIONS=detect_leaks=1 "$out/hid_platform_test"

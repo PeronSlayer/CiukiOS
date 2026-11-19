@@ -710,37 +710,94 @@ static void restore_shell(void) {
  * wheel), so they enter the same dispatch as the desktop's
  * RELATIVE_EVENT/MOTION/BUTTON packets, for the window that holds the
  * pointer (exclusive DirectInput window, capture, foreground). */
-static void lease_input_drain(void) {
+/* fx-phantomclick: the program never reads a transition out of order or
+ * loses one the kernel already handed over.
+ * - Order: the desktop forwards a transition that was queued before it armed
+ *   the route on its channel, and the kernel routes every later one here.
+ *   The ring is read first and the channel is drained after that, so a
+ *   channel message older than any record read is always delivered before
+ *   it (the desktop writes the channel before it arms; a record exists only
+ *   after the arm). A channel still not empty after its turn's budget holds
+ *   the records back for the next pump.
+ * - Loss: records already read from the kernel (its read state includes
+ *   them, nothing hands them back) wait in lease_stash while the target
+ *   window has no wire yet (creation, desktop reconnection) and go out in
+ *   order once it has; they are dropped only when no target window exists
+ *   any more. */
 #ifdef CIUKI_INPUT_LEASE_FD
+static struct ciuki_input_event lease_stash[16];
+static int lease_stash_n, lease_stash_k;
+#endif
+static int u32_drain_channel(struct u32_thread *t) {
+  struct desk_packet p;
+  for (UINT i = 0; i < 256; i++) {
+    int r = du3_next(&u32_desktop, &p);
+    if (r != 1)
+      return 1;
+    u32_event(&p);
+    /* A window procedure run by that event releases the USER lock; another
+     * thread may have deferred a key down to this thread meanwhile. It is
+     * older than the next packet: take it first (Codex review P2). */
+    deferred_drain(t);
+  }
+  return 0;
+}
+static void lease_input_drain(int channel_empty) {
+#ifndef CIUKI_INPUT_LEASE_FD
+  (void)channel_empty;
+#else
+  struct u32_thread *t = u32_thread();
   if (!u32_input_exclusive && !u32_capture)
-    return;
-  BOOL leased = 0;
-  for (UINT i = 0; i < U32_WINDOWS && !leased; i++)
-    if (u32_windows[i].handle && u32_windows[i].lease.active)
-      leased = 1;
-  if (!leased)
-    return;
-  struct ciuki_input_event e[16];
+    lease_stash_n = lease_stash_k = 0;   /* the pointer was released: the program's device state is cleared */
+  if (lease_stash_n && !channel_empty)
+    return;   /* older channel messages first */
   for (UINT round = 0; round < 64; round++) {
-    int n = (int)u32_backend.gate(CIUKI_SYS_INPUT_READ, (DWORD)CIUKI_INPUT_LEASE_FD, U32_PTR(e), 16);
-    if (n <= 0 || n > 16)
-      return;
+    if (!lease_stash_n) {
+      if (!u32_input_exclusive && !u32_capture)
+        return;
+      BOOL leased = 0;
+      for (UINT i = 0; i < U32_WINDOWS && !leased; i++)
+        if (u32_windows[i].handle && u32_windows[i].lease.active)
+          leased = 1;
+      if (!leased)
+        return;
+      int n = (int)u32_backend.gate(CIUKI_SYS_INPUT_READ, (DWORD)CIUKI_INPUT_LEASE_FD, U32_PTR(lease_stash), 16);
+      if (n <= 0 || n > 16)
+        return;
+      lease_stash_n = n; lease_stash_k = 0;
+      if (!u32_drain_channel(t))
+        return;   /* the channel is not empty yet: the records wait for the next pump */
+    }
     HWND target = u32_input_exclusive ? u32_input_exclusive : u32_capture ? u32_capture : u32_foreground;
     struct u32_window *w = u32_root(u32_window(target));
-    for (int k = 0; w && w->wire && w->generation && k < n; k++) {
+    if (!w) {
+      lease_stash_n = lease_stash_k = 0;   /* nothing left to deliver to */
+      return;
+    }
+    while (lease_stash_k < lease_stash_n) {
+      if (!w->wire || !w->generation)
+        return;   /* the window is being (re)created: keep the rest in order */
+      struct ciuki_input_event e = lease_stash[lease_stash_k++];   /* consumed before the dispatch: another thread must not repeat it */
       struct desk_packet p;
       w32_fill(&p, 0, sizeof(p));
       p.window_id = w->wire;
       p.generation = w->generation;
-      p.event = e[k];
-      if (e[k].type == CIUKI_INPUT_MOTION) {
-        p.opcode = e[k].code == 1 ? DESK_V3_RELATIVE_EVENT : DESK_MOTION;
+      p.event = e;
+      if (e.type == CIUKI_INPUT_MOTION) {
+        p.opcode = e.code == 1 ? DESK_V3_RELATIVE_EVENT : DESK_MOTION;
         p.event.code = 0;
       } else
-        p.opcode = e[k].type == CIUKI_INPUT_BUTTON ? DESK_BUTTON : DESK_MOTION;
+        p.opcode = e.type == CIUKI_INPUT_BUTTON ? DESK_BUTTON : DESK_MOTION;
       u32_event(&p);
+      w = u32_root(u32_window(target));   /* the procedure may have destroyed it */
+      if (!w) {
+        lease_stash_n = lease_stash_k = 0;
+        return;
+      }
     }
-    if (n < 16)
+    int full = lease_stash_n == 16;
+    lease_stash_n = lease_stash_k = 0;
+    if (!full)
       return;
   }
 #endif
@@ -760,18 +817,7 @@ void u32_pump(void) {
    * keystroke lost in the console, QEMU 2026-10-26). */
   struct u32_thread *t = u32_thread();
   deferred_drain(t);
-  struct desk_packet p;
-  for (UINT i = 0; i < 256; i++) {
-    int r = du3_next(&u32_desktop, &p);
-    if (r != 1)
-      break;
-    u32_event(&p);
-    /* A window procedure run by that event releases the USER lock; another
-     * thread may have deferred a key down to this thread meanwhile. It is
-     * older than the next packet: take it first (Codex review P2). */
-    deferred_drain(t);
-  }
-  lease_input_drain();
+  lease_input_drain(u32_drain_channel(t));
   /* q3exec2: every window of the program is gone with the connection and
    * no new one can be shown; record it once on the serial log. */
   static BOOL lost;

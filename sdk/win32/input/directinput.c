@@ -54,6 +54,7 @@ struct device {
   HWND window;
   DWORD coop, bytes, mode, requested, capacity, head, count;
   BOOL acquired, lost, overflow, formatted;
+  UINT noted;   /* fx-phantomclick: overflow records already written (bit 0 buffer, bit 1 kept transition) */
   HANDLE event;
   DWORD offsets[MAX_OBJECTS];
   uint8_t keys[256], buttons[8];
@@ -352,16 +353,72 @@ static void play_input_notify(const struct device *d, const char *action, DWORD 
     detail[at]=0;
     play_notify("dinput.dll",detail);
 }
+/* fx-phantomclick: a mouse axis record (X, Y, wheel) of the buffered data. */
+static BOOL axis_record(const struct device *d, DWORD ofs) {
+  if (d->keyboard || d->joystick)
+    return 0;
+  for (UINT i = 0; i < 3; i++)
+    if (d->offsets[i] == ofs)
+      return 1;
+  return 0;
+}
+/* The buffer is full and a button transition arrives. A motion
+ * sample that is only a delta may be lost at an overflow (DI_BUFFEROVERFLOW);
+ * a transition may not: a dropped release left the program's button held
+ * (Quake III: continuous fire after one click while a slow frame let 16
+ * records pile up), a dropped press delivered a release alone. The oldest
+ * axis record goes, its relative delta folded into the next record of the
+ * same axis so that the sum the program reads stays exact. */
+static void evict_axis(struct device *d) {
+  for (DWORD i = 0; i < d->count; i++) {
+    DIDEVICEOBJECTDATA *victim = &d->buffer[(d->head + i) % d->capacity];
+    if (!axis_record(d, victim->dwOfs))
+      continue;
+    if (d->mode == DIPROPAXISMODE_REL)
+      for (DWORD j = i + 1; j < d->count; j++) {
+        DIDEVICEOBJECTDATA *next = &d->buffer[(d->head + j) % d->capacity];
+        if (next->dwOfs == victim->dwOfs) {
+          next->dwData = (DWORD)sum((LONG)next->dwData, (LONG)victim->dwData);
+          break;
+        }
+      }
+    for (DWORD k = i; k > 0; k--)
+      d->buffer[(d->head + k) % d->capacity] =
+          d->buffer[(d->head + k - 1) % d->capacity];
+    d->head = (d->head + 1) % d->capacity;
+    d->count--;
+    return;
+  }
+}
+/* One serial record per device and kind, so that a trial log shows whether
+ * (and how often the first time) the program's buffer overflowed. */
+static void overflow_note(struct device *d, UINT bit, const char *what) {
+  if (d->noted & bit)
+    return;
+  d->noted |= bit;
+#ifdef W32_HOST_MODEL
+  if (w32_diag)
+#endif
+    w32_diag("warning", "dinput.dll", what);
+}
 static void data(struct device *d, UINT id, DWORD value, DWORD time,
                  DWORD serial) {
   if (d->offsets[id] == DI_INFINITE)
     return;
   play_input_notify(d,"queue",play_family(d)+(value!=0),d->offsets[id],time);
   if (d->capacity) {
-    /* Keep the oldest records; discard incoming records once full. */
-    if (d->count == d->capacity)
+    /* Keep the oldest records; discard incoming motion once full, but never
+     * let motion displace a button or key transition. */
+    if (d->count == d->capacity) {
       d->overflow = 1;
-    else {
+      overflow_note(d, 1, "buffer-overflow");
+      if (!d->keyboard && !d->joystick && id >= 3) {
+        evict_axis(d);
+        if (d->count < d->capacity)
+          overflow_note(d, 2, "buffer-overflow-kept-transition");
+      }
+    }
+    if (d->count < d->capacity) {
       UINT at = (d->head + d->count) % d->capacity;
       d->buffer[at] =
           (DIDEVICEOBJECTDATA){d->offsets[id], value, time, serial, 0};

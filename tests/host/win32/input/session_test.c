@@ -644,6 +644,42 @@ static void stream(HWND h) {
   count = 1;
   CHECK(vt->GetDeviceData(mouse, 20, data, &count, 0) == DI_OK && count == 0);
   puts("PASS fx-q3mesa DirectInput buffered reads pump only when the buffer is short");
+  /* fx-phantomclick: a full buffer gives up motion, never a button
+   * transition (Quake III reads a 16-record buffer once a frame; a slow frame
+   * let motion fill it and the release of a click was discarded, so the
+   * program kept the button held). The relative sum stays exact. */
+  count = DI_INFINITE;
+  CHECK(vt->GetDeviceData(mouse, 20, 0, &count, 0) == DI_OK);
+  di_event(h, DESK_V3_RELATIVE_EVENT, CIUKI_INPUT_MOTION, 0, 1, 0, 1030);
+  di_event(h, DESK_V3_RELATIVE_EVENT, CIUKI_INPUT_MOTION, 0, 2, 0, 1031);
+  di_event(h, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 1, 0, 1032);   /* the buffer is full: X, X */
+  count = 8;
+  CHECK(vt->GetDeviceData(mouse, 20, data, &count, DIGDD_PEEK) ==
+            DI_BUFFEROVERFLOW &&
+        count == 2);
+  CHECK(data[0].dwOfs == 0 && data[0].dwData == 3 && data[1].dwOfs == 12 &&
+        data[1].dwData == 128);
+  di_event(h, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 0, 0, 1033);   /* full again */
+  count = 8;
+  CHECK(vt->GetDeviceData(mouse, 20, data, &count, 0) == DI_BUFFEROVERFLOW &&
+        count == 2);
+  CHECK(data[0].dwOfs == 12 && data[0].dwData == 128 && data[1].dwOfs == 12 &&
+        data[1].dwData == 0 && data[0].dwTimeStamp == 1032 &&
+        data[1].dwTimeStamp == 1033);
+  CHECK(vt->GetDeviceState(mouse, 20, &state) == DI_OK && !state.rgbButtons[0]);
+  /* Full of transitions: the newest transition is the one given up (the
+   * program's immediate state, GetDeviceState, stays exact). */
+  di_event(h, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 1, 0, 1034);
+  di_event(h, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 0, 0, 1035);
+  di_event(h, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 1, 0, 1036);
+  count = 8;
+  CHECK(vt->GetDeviceData(mouse, 20, data, &count, 0) == DI_BUFFEROVERFLOW &&
+        count == 2 && data[0].dwData == 128 && data[1].dwData == 0);
+  CHECK(vt->GetDeviceState(mouse, 20, &state) == DI_OK && state.rgbButtons[0] == 128);
+  di_event(h, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 0, 0, 1037);
+  count = 8;
+  (void)vt->GetDeviceData(mouse, 20, data, &count, 0);
+  puts("PASS fx-phantomclick DirectInput buffer overflow keeps every button transition");
   CHECK(vt->Unacquire(mouse) == DI_OK && GetClipCursor(&actual) &&
         !memcmp(&actual, &ordinary, sizeof(actual)));
   CHECK(GetCapture() == h);

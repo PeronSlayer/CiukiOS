@@ -537,10 +537,12 @@ static struct ciuki_screen_control saver_policy={.version=1,.size=sizeof(saver_p
 static struct ciuki_input_event lease_queue[16];
 static UINT lease_queued, lease_reads;
 static UINT lease_relative;
+static void (*lease_read_hook)(void);
 static void W32API lease_sink(void *context, HWND h, const struct ciuki_input_event *e, UINT kind) {
   (void)context; (void)h;
   if (kind == 1 && e && e->type == CIUKI_INPUT_MOTION && e->value == 3) lease_relative++;
 }
+static void lease_race_press(void);
 DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
   if (call == CIUKI_SYS_INPUT_READ && (int32_t)a == CIUKI_INPUT_LEASE_FD) {
     lease_reads++;
@@ -549,6 +551,7 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
     memcpy((void *)(uintptr_t)b, lease_queue, n * sizeof(*lease_queue));
     memmove(lease_queue, lease_queue + n, (lease_queued - n) * sizeof(*lease_queue));
     lease_queued -= n;
+    if (lease_read_hook) { void (*hook)(void) = lease_read_hook; lease_read_hook = 0; hook(); }   /* fx-phantomclick: the desktop writes while the kernel reads */
     return n;
   }
   if (call==CIUKI_SYS_SURFACE_REOPEN) {
@@ -999,6 +1002,10 @@ static void event(struct u32_window *w, UINT op, const UINT *values,
   desk_v3_message(m, op, count * 4, 0, w->wire, w->generation);
   for (UINT i = 0; i < count; i++)
     desk_put32(m->data + 16 + i * 4, values[i]);
+}
+static void lease_race_press(void) {
+  UINT data[10] = {0, 0, 0, CIUKI_INPUT_BUTTON, 0, 0, 1, 1, 0, 0};
+  event(u32_window(u32_capture), DESK_BUTTON, data, 10);
 }
 static void input_event(struct u32_window *w, UINT type, UINT code,
                         UINT value) {
@@ -1847,6 +1854,68 @@ static void test_input(void) {
     CHECK(CiukiUserInputSubscribe(lease_sink, 0, 0));
     discard();
     puts("PASS fx-dinputdirect USER: routed raw delta to DirectInput, WM_MOUSEMOVE and buttons from the kernel, no desktop message");
+  }
+  /* fx-phantomclick: order and loss of the routed button transitions. A second
+   * press at the same place within the double-click time is a double click. */
+#define LEASE_DOWN(msg) ((msg) == WM_LBUTTONDOWN || (msg) == WM_LBUTTONDBLCLK || (msg) == WM_NCLBUTTONDOWN || (msg) == WM_NCLBUTTONDBLCLK)
+#define LEASE_UP(msg) ((msg) == WM_LBUTTONUP || (msg) == WM_NCLBUTTONUP)
+  {
+    struct u32_window *lw = u32_window(windows[0]);
+    HWND saved_exclusive = u32_input_exclusive, saved_capture = u32_capture;
+    discard();
+    u32_capture = windows[0];
+    lw->lease.active = 1; u32_input_exclusive = windows[0];
+    /* 1. Order: the desktop forwarded a press on its channel and armed the
+     * route; the release is the kernel's first record. The press reaches the
+     * channel while USER is already reading the ring: it must still be
+     * dispatched before the release. */
+    lease_queue[0] = (struct ciuki_input_event){.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 0, .source = CIUKI_INPUT_SOURCE_LEASE};
+    lease_queued = 1;
+    lease_read_hook = lease_race_press;
+    u32_pump();
+    CHECK(!lease_queued && !lease_read_hook);
+    MSG m; UINT order[4], seen = 0;
+    while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE))
+      if (LEASE_DOWN(m.message)) order[seen < 4 ? seen++ : 3] = 1;
+      else if (LEASE_UP(m.message)) order[seen < 4 ? seen++ : 3] = 0;
+    if (!(seen == 2 && order[0] == 1 && order[1] == 0)) printf("DBG fx-phantomclick order seen=%u first=%u second=%u\n", seen, order[0], order[1]);
+    CHECK(seen == 2 && order[0] == 1 && order[1] == 0);
+    /* 2. Loss: the target window has no wire yet (creation, desktop
+     * reconnection). The records the kernel handed over wait, in order. */
+    DWORD wire = lw->wire;
+    lease_queue[0] = (struct ciuki_input_event){.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 1, .source = CIUKI_INPUT_SOURCE_LEASE};
+    lease_queue[1] = (struct ciuki_input_event){.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 0, .source = CIUKI_INPUT_SOURCE_LEASE};
+    lease_queued = 2;
+    lw->wire = 0;
+    u32_pump(); u32_pump();
+    CHECK(!lease_queued);   /* read once; the stash keeps it */
+    seen = 0;
+    while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE))
+      if (LEASE_DOWN(m.message) || LEASE_UP(m.message)) seen++;
+    CHECK(seen == 0);
+    lw->wire = wire;
+    u32_pump();
+    seen = 0;
+    while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) {
+      if (LEASE_DOWN(m.message)) { CHECK(seen == 0); seen++; }
+      else if (LEASE_UP(m.message)) { CHECK(seen == 1); seen++; }
+    }
+    CHECK(seen == 2);
+    u32_pump(); CHECK(!PeekMessageA(&m, 0, 0, 0, PM_REMOVE) || (!LEASE_DOWN(m.message) && !LEASE_UP(m.message)));   /* never twice */
+    /* 3. The pointer is released while the records wait: they are not
+     * delivered to whatever window comes next. */
+    lease_queue[0] = (struct ciuki_input_event){.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 1, .source = CIUKI_INPUT_SOURCE_LEASE};
+    lease_queued = 1; lw->wire = 0;
+    u32_pump();
+    u32_input_exclusive = 0; u32_capture = 0; lw->wire = wire;
+    u32_pump();
+    seen = 0;
+    while (PeekMessageA(&m, 0, 0, 0, PM_REMOVE)) if (LEASE_DOWN(m.message)) seen++;
+    CHECK(!seen);
+    lw->lease.active = 0;
+    u32_input_exclusive = saved_exclusive; u32_capture = saved_capture;
+    discard();
+    puts("PASS fx-phantomclick USER: a channel message older than a routed record goes first, records wait for a window without a wire, none is repeated or delivered after the pointer was released");
   }
   printf("TRACE capture focus loss/resync cursor clip warp\n");
 }

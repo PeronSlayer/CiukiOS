@@ -1016,8 +1016,13 @@ void desk_lease_route_tick(struct desktop *d)
         was.width==s.width && was.height==s.height &&
         was.speed==s.speed && was.origin_x==s.origin_x && was.origin_y==s.origin_y && was.scale==s.scale &&
         was.clip_x==s.clip_x && was.clip_y==s.clip_y && was.clip_w==s.clip_w && was.clip_h==s.clip_h) return;
+    /* fx-phantomclick: arming while a button transition is still on its way
+     * over the desktop's own channel would let the kernel's next transition
+     * overtake it. Wait a turn; nothing is remembered. */
+    if (!routed && desk_client_button_pending(d,i)) return;
     struct ciuki_input_lease sent=s;
     int e=d->lease_route(d,&s);
+    if (e==-EAGAIN) return;   /* the kernel still holds an unread button record: ask again next turn */
     if (e || !(s.flags&CIUKI_INPUT_LEASE_ARM)) {
         d->lease_route_errors++;
         if (e==-ENOTTY || e==-ENOSYS || e==-EOPNOTSUPP) d->lease_route=NULL;

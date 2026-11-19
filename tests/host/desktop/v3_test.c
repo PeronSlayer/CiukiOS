@@ -2,6 +2,7 @@
  * Production protocol/server with fake kernel surfaces. No guest evidence. */
 #include "fake.h"
 #include "../../../apps/desktop/help_request.h"
+#include "../../../apps/desktop/pointer_position.h"   /* fx-phantomclick: desk_lease_route_session */
 #include "../../../apps/libdeskui/v3.h"
 #include "../../../assets/cursors/hourglass.h"
 #include <assert.h>
@@ -916,6 +917,58 @@ static void slow_client_storm(void)
     cleanup();
     puts("PASS v3 slow client: merged motion, ordered keys/buttons, busy mark, drop only after the deadline");
 }
+
+/* fx-phantomclick: a slow client (Quake III on the trial laptop stalls for
+ * hundreds of milliseconds at a time) must neither miss a button edge nor see
+ * its raw mouse deltas pile up in the transport. */
+static void phantom_slow_client(void)
+{
+    struct ciuki_message m; unsigned sent0;
+    setup(); int root=peer(10,42); int a=create(root,20,1,1,0,0); flush(); d.focus=a;
+    d.now_ns=1000000000ull; sent0=fake_sent; fake_block=1;
+    /* The ring and the overflow behind it are full of messages that cannot merge (wheel steps). */
+    for (unsigned k=0;k<DESK_TX_MAX+DESK_V3_OVER_MAX;k++) {
+        struct ciuki_input_event e={.type=CIUKI_INPUT_WHEEL,.value=1}; desk_event_message(&m,DESK_MOTION,&e); desk_queue(&d,a,&m);
+    }
+    struct desk_client *r=&d.clients[root];
+    assert(r->tx_count==DESK_TX_MAX && r->v3_over_count==DESK_V3_OVER_MAX && !r->v3_over_lost);
+    /* A click arrives behind the full queue: both edges survive, two waiting wheel steps give way. */
+    struct ciuki_input_event press={.type=CIUKI_INPUT_BUTTON,.code=1,.value=1}, release={.type=CIUKI_INPUT_BUTTON,.code=1,.value=0};
+    desk_event_message(&m,DESK_BUTTON,&press); desk_queue(&d,a,&m);
+    desk_event_message(&m,DESK_BUTTON,&release); desk_queue(&d,a,&m);
+    assert(r->v3_over_count==DESK_V3_OVER_MAX && r->v3_over_lost==2);
+    fake_block=0; for (int n=0;n<8;n++) flush();
+    unsigned downs=0, ups=0, wheels=0;
+    for (unsigned k=sent0;k<fake_sent;k++) {
+        const struct ciuki_message *q=&fake_messages[k]; if (q->data[0]!=DESK_V3_VERSION) continue;
+        if (q->data[1]==DESK_BUTTON) { if (desk_get32(q->data+44)) { assert(!downs && !ups); downs++; } else { assert(downs==1 && !ups); ups++; } }
+        if (q->data[1]==DESK_MOTION && desk_get32(q->data+28)==CIUKI_INPUT_WHEEL) wheels++;
+    }
+    assert(downs==1 && ups==1 && wheels==DESK_TX_MAX+DESK_V3_OVER_MAX-2);
+    cleanup();
+    /* Raw deltas that wait for the client are one delta with the exact sum. */
+    setup(); root=peer(10,42); a=create(root,20,1,1,0,0); flush(); d.focus=a; d.now_ns=1000000000ull; sent0=fake_sent; fake_block=1;
+    for (unsigned k=0;k<DESK_TX_MAX;k++) {
+        struct ciuki_input_event e={.type=CIUKI_INPUT_WHEEL,.value=1}; desk_event_message(&m,DESK_MOTION,&e); desk_queue(&d,a,&m);
+    }
+    int64_t sum=0;
+    for (int k=1;k<=300;k++) {
+        struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=k,.value2=-k}; desk_event_message(&m,DESK_V3_RELATIVE_EVENT,&e); desk_queue(&d,a,&m);
+        sum+=k;
+    }
+    r=&d.clients[root]; assert(r->v3_over_count==1 && !r->v3_over_lost);
+    fake_block=0; for (int n=0;n<8;n++) flush();
+    unsigned deltas=0;
+    for (unsigned k=sent0;k<fake_sent;k++) {
+        const struct ciuki_message *q=&fake_messages[k];
+        if (q->data[0]==DESK_V3_VERSION && q->data[1]==DESK_V3_RELATIVE_EVENT) {
+            assert((int32_t)desk_get32(q->data+44)==sum && (int32_t)desk_get32(q->data+48)==-sum); deltas++;
+        }
+    }
+    assert(deltas==1);
+    cleanup();
+    puts("PASS fx-phantomclick v3 slow client: button/key edges survive a full transport, raw deltas merge with an exact sum");
+}
 static void exclusive_liveness_test(void)
 {
     setup();
@@ -1234,6 +1287,59 @@ static void lease_route_tick_test(void)
     assert(route_count==1 && d.lease_route_errors==1);
     route_error=0; cleanup();
     puts("PASS fx-dinputdirect desktop: route armed for the captured lease holder only, once; revoke takes the kernel's pointer back; refusals not retried");
+}
+/* fx-phantomclick: the route is not armed while a button message of the
+ * holder is still on its way over the desktop's channel (the kernel's next
+ * transition would overtake it), and a kernel refusal for an unread button
+ * record (-EAGAIN) is retried on the next turn instead of being remembered as
+ * a refusal. Every interactive session desktop binds the route. */
+static void lease_route_race_test(void)
+{
+    struct ciuki_message m;
+    setup(); int root=peer(10,42), a=create(root,20,1,1,0,0); desk_focus(&d,a); flush();
+    d.lease_route=fake_lease_route; route_count=0; route_error=0;
+    d.v3_lease=lease; request_lease(root,1); assert(d.v3_lease_state==1);
+    msg(&m,DESK_V3_POINTER,20,1,1); desk_put32(m.data+16,DESK_V3_CAPTURE|DESK_V3_RELATIVE);
+    assert(!desk_v3_receive(&d,root,&m));
+    /* A press waits in the transmit slots (the channel is full or not flushed yet). */
+    fake_block=1;
+    struct ciuki_input_event press={.type=CIUKI_INPUT_BUTTON,.code=1,.value=1};
+    desk_event_message(&m,DESK_BUTTON,&press); desk_queue(&d,a,&m);
+    assert(desk_client_button_pending(&d,a));
+    for (int k=0;k<5;k++) desk_lease_route_tick(&d);
+    assert(!route_count && !d.lease_route_arms);                      /* no arm while the press is queued */
+    fake_block=0; for (int n=0;n<4;n++) flush();
+    assert(!desk_client_button_pending(&d,a));
+    desk_lease_route_tick(&d);
+    assert(route_count==1 && (route_calls[0].flags&CIUKI_INPUT_LEASE_ARM) && d.lease_route_arms==1);
+    cleanup();
+    /* The same wait behind a slow client's overflow. */
+    setup(); root=peer(10,42); a=create(root,20,1,1,0,0); desk_focus(&d,a); flush();
+    d.lease_route=fake_lease_route; route_count=0; route_error=0;
+    d.v3_lease=lease; request_lease(root,1);
+    msg(&m,DESK_V3_POINTER,20,1,1); desk_put32(m.data+16,DESK_V3_CAPTURE|DESK_V3_RELATIVE); assert(!desk_v3_receive(&d,root,&m));
+    flush(); fake_block=1; d.now_ns=1000000000ull;
+    for (unsigned k=0;k<DESK_TX_MAX;k++) { struct ciuki_input_event w={.type=CIUKI_INPUT_WHEEL,.value=1}; desk_event_message(&m,DESK_MOTION,&w); desk_queue(&d,a,&m); }
+    desk_event_message(&m,DESK_BUTTON,&press); desk_queue(&d,a,&m);
+    assert(d.clients[root].v3_over_count==1 && desk_client_button_pending(&d,a));
+    desk_lease_route_tick(&d); assert(!route_count);
+    fake_block=0; for (int n=0;n<8;n++) flush();
+    desk_lease_route_tick(&d); assert(route_count==1);
+    cleanup();
+    /* The kernel still holds an unread button record: asked again next turn, no refusal remembered. */
+    setup(); root=peer(10,42); a=create(root,20,1,1,0,0); desk_focus(&d,a); flush();
+    d.lease_route=fake_lease_route; route_count=0; route_error=-EAGAIN;
+    d.v3_lease=lease; request_lease(root,1);
+    msg(&m,DESK_V3_POINTER,20,1,1); desk_put32(m.data+16,DESK_V3_CAPTURE|DESK_V3_RELATIVE); assert(!desk_v3_receive(&d,root,&m));
+    for (int k=0;k<3;k++) desk_lease_route_tick(&d);
+    assert(route_count==3 && !d.lease_route_errors && d.lease_route && !d.lease_route_arms);
+    route_error=0; desk_lease_route_tick(&d);
+    assert(route_count==4 && (route_calls[3].flags&CIUKI_INPUT_LEASE_ARM) && d.lease_route_arms==1 && !d.lease_route_errors);
+    cleanup();
+    /* The binding: the logon session and the interim desktop alike; never the test modes. */
+    assert(desk_lease_route_session(0,0,0));
+    assert(!desk_lease_route_session(1,0,0) && !desk_lease_route_session(0,1,0) && !desk_lease_route_session(0,0,2));
+    puts("PASS fx-phantomclick desktop route: no arm while a button message waits, kernel EAGAIN retried, route bound for every interactive session");
 }
 static void input_and_lease(void)
 {
@@ -2046,6 +2152,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); stale_updates(); window_order(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
+    native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); stale_updates(); window_order(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }
