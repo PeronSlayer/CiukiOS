@@ -69,3 +69,9 @@ int desk_accel_flip(struct desktop *d, uint32_t row, uint64_t sync_px) { (void)d
 int desk_accel_flip_probe(struct desktop *d) { (void)d; return 0; }
 void desk_accel_offscreen_reset(struct desktop *d) { (void)d; }
 void desk_accel_release(struct desktop *d) { (void)d; }
+void desk_accel_copy_wait(struct desktop *d, int top, int bottom, uint64_t lead_px)
+{ (void)d; (void)top; (void)bottom; (void)lead_px; }
+int desk_accel_idle(struct desktop *d, uint64_t now, struct desk_box *slice) { (void)d; (void)now; (void)slice; return 0; }
+uint32_t desk_accel_place(struct desktop *d, int slot, uint32_t rows, int keep) { (void)d; (void)slot; (void)rows; (void)keep; return 0; }
+void desk_accel_settle_all(struct desktop *d) { (void)d; }
+int desk_accel_stale_hit(const struct desktop *d, struct desk_box b) { (void)d; (void)b; return 0; }
