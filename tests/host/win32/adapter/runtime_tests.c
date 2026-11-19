@@ -884,6 +884,50 @@ static int search_order(const char *directory, const char *expected) {
     host_print("PASS fx-d3dinteg ddraw-wined3d(hw.dll): only the named importer binds wineddraw.dll\n");
     return 0;
 }
+/* fx-inst-engines: a builtin first mapped by a load that then fails stays registered. The production services
+ * never release a builtin view (services/ciuki.c unmap); with the rollback forgetting the module, the next load of
+ * that builtin found its own view in the way (relocation-base-collision). */
+static void (*plain_unmap)(void *, void *, ULONG);
+static void production_unmap(void *opaque, void *p, ULONG n) {
+    if ((uintptr_t)p >= 0x70000000u && (uintptr_t)p < 0x7ffe0000u)
+        return;
+    plain_unmap(opaque, p, n);
+}
+static int builtin_rollback(const char *directory) {
+    host.services.invoke = quiet_invoke;
+    plain_unmap = host.services.unmap;
+    host.services.unmap = production_unmap;
+    w32_ldr_init(&loader, &host.services, &host.peb);
+    w32_ldr_bind(&loader);
+    char known[W32_PATH_MAX], consumer[W32_PATH_MAX];
+    ULONG n = w32_strlen(directory);
+    w32_copy(known, directory, n);
+    known[n] = '/';
+    w32_copy(consumer, known, n + 1);
+    w32_copy_string(known + n + 1, sizeof(known) - n - 1, "known.dll");
+    w32_copy_string(consumer + n + 1, sizeof(consumer) - n - 1, "consumer.exe");
+    static const char hash[] = "0000000000000000000000000000000000000000000000000000000000000000";
+    struct w32_builtin builtin = {"known.dll", known, hash, 0x70010000, 0x4000, {4, 10, 0, 0}};
+    loader.builtins = &builtin;
+    loader.builtin_count = 1;
+    struct w32_module *m;
+    REQUIRE(!w32_ldr_load(&loader, consumer, 0, &m));
+    REQUIRE(!w32_strcmp(loader.error.reason, "missing-export"));
+    if (!w32_ldr_load(&loader, "known.dll", 0, &m)) {
+        host_print("FAIL reload ");
+        host_print(loader.error.reason ? loader.error.reason : "-");
+        host_print("\n");
+        return 1;
+    }
+    REQUIRE(m->builtin && m->pe.base == 0x70010000);
+    REQUIRE(w32_ldr_free(&loader, m));
+    w32_ldr_shutdown(&loader);
+    host.services.unmap = plain_unmap;
+    plain_unmap(&host, (void *)(uintptr_t)0x70010000u, 0x4000);   /* the view production keeps */
+    REQUIRE(!host.allocations && !host.mappings);
+    host_print("PASS builtin-rollback-retained\n");
+    return 0;
+}
 static int altered_search(const char *directory) {
     host.services.invoke=quiet_invoke;
     w32_ldr_init(&loader,&host.services,&host.peb);w32_ldr_bind(&loader);
@@ -1068,6 +1112,44 @@ static int ciuki_stub(const char *directory) {
     host_print("PASS ciuki-stub-fail-closed\n");
     return 0;
 }
+/* fx-inst-engines: the builtin ADVPACK's DoInfInstall follows the Windows 9x
+ * BOOL convention (TRUE on success) although the Wine PE returns an HRESULT;
+ * a copy that is not the builtin keeps its own result. Needs real i386
+ * execution: the fixture's export is a stdcall function returning EXPECTED. */
+static int win9x_convention(const char *directory, const char *mode, const char *expected) {
+    host.services.invoke = quiet_invoke;
+    w32_ldr_init(&loader, &host.services, &host.peb);
+    w32_ldr_bind(&loader);
+    char path[W32_PATH_MAX];
+    ULONG n = w32_strlen(directory);
+    w32_copy(path, directory, n);
+    path[n++] = '/';
+    w32_copy_string(path + n, sizeof(path) - n, "advpack.dll");
+    static const char hash[] = "0000000000000000000000000000000000000000000000000000000000000000";
+    struct w32_builtin builtin = {"advpack.dll", path, hash, 0x70010000, 0x4000, {4, 10, 0, 0}};
+    int as_builtin = !w32_strcmp(mode, "builtin");
+    if (as_builtin) {
+        loader.builtins = &builtin;
+        loader.builtin_count = 1;
+    }
+    struct w32_module *m;
+    REQUIRE(w32_ldr_load(&loader, path, 0, &m));
+    REQUIRE(m->builtin == as_builtin);
+    LONG (W32API *call)(void *) = (LONG (W32API *)(void *))w32_ldr_proc(&loader, m, "DoInfInstall", 0, 0xffffffffu);
+    REQUIRE(call);
+    LONG result = call(0);
+    LONG want = 0;
+    for (const char *c = expected; *c; c++)
+        want = want * 10 + (*c - '0');
+    host_print("RESULT ");
+    host_number((ULONG)result);
+    host_print("\n");
+    REQUIRE(result == want);
+    REQUIRE(w32_ldr_free(&loader, m));
+    w32_ldr_shutdown(&loader);
+    host_print("PASS win9x-convention\n");
+    return 0;
+}
 #endif
 int host_main(int argc, char **argv) {
     if (argc < 2)
@@ -1096,11 +1178,15 @@ int host_main(int argc, char **argv) {
         return search_order(argv[2], argv[3]);
     if (!w32_strcmp(argv[1], "altered-search") && argc >= 3)
         return altered_search(argv[2]);
+    if (!w32_strcmp(argv[1], "builtin-rollback") && argc >= 3)
+        return builtin_rollback(argv[2]);
     if (!w32_strcmp(argv[1], "reserved-base") && argc >= 3)
         return reserved_base(argv[2]);
 #ifndef W32_HOST_MODEL
     if (!w32_strcmp(argv[1], "ciuki-stub") && argc >= 3)
         return ciuki_stub(argv[2]);
+    if (!w32_strcmp(argv[1], "win9x-convention") && argc >= 5)
+        return win9x_convention(argv[2], argv[3], argv[4]);
 #endif
 #ifdef W32_HOST_MODEL
     if (!w32_strcmp(argv[1], "stubs"))

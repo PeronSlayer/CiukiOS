@@ -368,6 +368,9 @@ BOOL u32_resize(struct u32_window *w) {
     return 0;
   }
   u32_surface_shared(&replacement);
+  /* fx-hlplay round 2: the DCs leave the screen copy before the surface
+   * they return to is replaced (the wire above may have dropped USER). */
+  u32_display_primary_release(w);
   u32_backend.drop_surface(&w->surface);
   w->surface = replacement;
   w->damage.n = 0;
@@ -858,8 +861,9 @@ static void lease_input_drain(int channel_empty) {
   }
 #endif
 }
-void u32_pump(void) {
-  u32_session_pump();
+static void pump(BOOL session) {
+  if (session)
+    u32_session_pump();
   restore_shell();
   u32_palette_deliver();
   if (!connected)
@@ -900,3 +904,6 @@ void u32_pump(void) {
     }
   }
 }
+void u32_pump(void) { pump(1); }
+/* fx-hlplay: PeekMessage polls the session notifications itself, once. */
+void u32_pump_without_session(void) { pump(0); }

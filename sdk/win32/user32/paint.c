@@ -415,8 +415,10 @@ static HDC acquire(HWND h, DWORD flags, const struct u32_region *paint) {
       exclude[n++] = r;
     }
   }
+  /* fx-hlplay round 2: the leased screen's RGB565 surface while ROOT is
+   * the primary window (same size and origin as its own surface). */
   HDC dc =
-      u32_gdi->acquire(&root->surface, o, include.r, include.n, exclude, n);
+      u32_gdi->acquire(u32_display_target(root), o, include.r, include.n, exclude, n);
   if (!dc)
     return 0;
   if (u32_gdi->version >= 2 && u32_gdi->window_pixel_format && !u32_gdi->window_pixel_format(dc, &w->pixel_format)) {
@@ -771,6 +773,41 @@ static BOOL send_scroll(struct u32_window *w) {
  * wait, or finding its queue empty, publishes what it has (u32_flush_now):
  * before, the controls of a dialog painted within 17 ms of its first frame
  * stayed invisible until the next event (a pointer move) woke the thread. */
+/* fx-hlplay: what the DCs a program still holds on ROOT have drawn joins
+ * its damage. Windows 98 GDI writes a window DC's output to the screen at
+ * once; Wine 10.0 publishes a window surface while its DC stays held
+ * (dibdrv/dc.c unlock_surface after FLUSH_PERIOD, dce.c
+ * flush_window_surfaces when the thread is idle). Quake-lineage engines
+ * (Half-Life's software renderer through SciTech MGL's windowed DC) and
+ * CS_OWNDC windows keep one DC for the whole session: without this their
+ * frames never reached the screen except through unrelated repaints.
+ * FALSE when a DC of ROOT holds drawing that could not be taken. */
+static BOOL painting(const struct u32_window *root) {
+  for (UINT i = 0; i < 64; i++)
+    if (dcs[i].dc && dcs[i].root == root->handle && dcs[i].paint)
+      return 1;
+  return 0;
+}
+static BOOL harvest_held(struct u32_window *root) {
+  if (!root->dcs)
+    return 1;
+  if (!u32_gdi || u32_gdi->version < 5 || !u32_gdi->touched)
+    return 0;
+  BOOL all = 1;
+  for (UINT i = 0; i < 64; i++) {
+    if (!dcs[i].dc || dcs[i].root != root->handle || dcs[i].paint)
+      continue; /* BeginPaint's DC publishes at EndPaint, as before */
+    RECT r[U32_RECTS];
+    UINT n = u32_gdi->touched(dcs[i].dc, r, U32_RECTS, 0);
+    if (n > U32_RECTS) {
+      all = 0;
+      continue;
+    }
+    for (UINT k = 0; k < n; k++)
+      u32_region_add(&root->damage, r[k]);
+  }
+  return all;
+}
 static void flush(BOOL force) {
   DWORD now = u32_ticks();
   if (!force && (int32_t)(now - next_frame) < 0)
@@ -782,8 +819,12 @@ static void flush(BOOL force) {
      * waits for the desktop's DESK_CLOSE answer while pumping, and a frame
      * update flushed during that wait reached the desktop after the window
      * was gone: the desktop then dropped the program's whole connection. */
-    if (!w->handle || !w->wire || w->destroying || w->dcs || !w->redraw ||
+    if (!w->handle || !w->wire || w->destroying || !w->redraw ||
         !IsWindowVisible(w->handle) || IsIconic(w->handle))
+      continue;
+    /* fx-hlplay: a held DC no longer hides the window's updates; a DC in
+     * BeginPaint still does, until EndPaint. */
+    if (w->dcs && (!harvest_held(w) || painting(w)))
       continue;
     UINT sent = 0;
     if (w->scroll_pending && send_scroll(w))
@@ -792,6 +833,15 @@ static void flush(BOOL force) {
      * GDI updates also reach the leased screen (display.c). */
     for (UINT k = 0; k < w->damage.n; k++)
       u32_display_gdi_damage(w, w->damage.r[k]);
+    /* fx-hlplay round 2: a primary window draws on the screen copy, not on
+     * its window surface; the desktop gets the whole surface when it stops
+     * (display.c primary_leave). */
+    if (u32_display_primary(w)) {
+      if (w->damage.n)
+        any = 1; /* the same 17 ms pacing as a published frame */
+      w->damage.n = 0;
+      continue;
+    }
     for (; sent < w->damage.n; sent++) {
       RECT r = w->damage.r[sent];
       uint8_t data[16];
@@ -815,6 +865,22 @@ static void flush(BOOL force) {
 }
 void u32_flush(void) { flush(0); }
 void u32_flush_now(void) { flush(1); }
+/* fx-hlplay: GDI drew on a window DC (gdi_bridge.c drawn, run after the GDI
+ * call released its lock). The drawing thread publishes it at the paced
+ * frame interval, as Wine's windrv unlock_surface does after FLUSH_PERIOD;
+ * never from inside USER (USER's own GDI calls publish at ReleaseDC and
+ * EndPaint). FALSE: nothing was published, keep the request. */
+BOOL u32_held_drawn(void) {
+  /* Any GDI caller runs this (a DllMain under the loader lock, a thread
+   * another USER call waits for): take USER only if it is free. */
+  if (!u32_try_lock())
+    return 0;
+  BOOL due = (int32_t)(u32_ticks() - next_frame) >= 0;
+  if (due)
+    flush(0);
+  u32_unlock(0);
+  return due;
+}
 /* fx-hlrun: erasing before painting. Windows sends WM_ERASEBKGND outside
  * WM_PAINT when a window is shown, resized or uncovered (SetWindowPos
  * without SWP_DEFERERASE, RDW_ERASENOW, WM_SYNCPAINT): the DC is clipped to
@@ -1194,6 +1260,8 @@ int W32API ScrollWindowEx(HWND h, int dx, int dy, const RECT *scroll,
   struct u32_window *w = u32_window(h), *root = u32_root(w);
   if (!w || !root || !root->surface.pixels)
     return u32_fail(1400);
+  /* fx-hlplay round 2: the pixel move below works on the window surface. */
+  u32_display_primary_release(root);
   RECT client, area;
   GetClientRect(h, &client);
   if (!IntersectRect(&area, scroll ? scroll : &client, clip ? clip : &client)) {

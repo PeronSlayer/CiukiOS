@@ -153,6 +153,8 @@ static void mode_info(uint16_t id, uint8_t m[256])
     wr32(m + 40, id == 0x118 ? 0xE0000000 : 0xE1000003);
     if (m[25] == 32) { m[54] = m[56] = m[58] = m[60] = 8; m[55] = 16; m[57] = 8; m[61] = 24; }
     else { m[54] = 5; m[55] = 11; m[56] = 6; m[57] = 5; m[58] = 5; }
+    /* fx-hlplay round 3: a 640x480 RGB555 mode (5:10 5:5 5:0, 16 bpp). */
+    if (id==0x110) { m[55] = 10; m[56] = 5; }
     if (id==0x105) {
         m[25]=8;m[27]=4;wr16(m+50,640);memset(m+54,0,8);
     }
@@ -270,13 +272,18 @@ static unsigned drain_calls;
 void framebuffer_write_drain(void) { drain_calls++; }
 uint64_t framebuffer_cycles(void) { return 0; }
 void *vmm_map_framebuffer(uint32_t phys, uint32_t bytes) { return vmm_map_mmio(phys, bytes, true); }
+/* fx-hlplay round 4: a flip fixture's own window (the second page's alias). */
+static void *(*reserve_hook)(uint32_t cap);
+static void *(*replace_hook)(void *p, uint32_t cap, uint32_t phys, uint32_t bytes);
 void *vmm_reserve_mmio(uint32_t cap) {
     if (fail_window) return 0;
+    if (reserve_hook) { void *r=reserve_hook(cap); if (r) return r; }
     if (cap==DOS_VBE_BYTES) { assert(!firmware_window); firmware_window=calloc(1,cap); assert(firmware_window); return firmware_window; }
     window_size = cap; window = calloc(1, cap); assert(window); return window;
 }
 void vmm_revoke_mmio(void *p, uint32_t bytes) { assert(p && bytes); event(3); }
 void *vmm_replace_framebuffer(void *p, uint32_t cap, uint32_t phys, uint32_t bytes) {
+    if (replace_hook) { void *r=replace_hook(p,cap,phys,bytes); if (r) return r; }
     if (p==firmware_window) { assert(cap==DOS_VBE_BYTES && bytes==g_boot.display.vram_bytes && phys==0xE0000000); event(7); return p; }
     assert(p == window && cap == window_size && (uint64_t)bytes + (phys & 4095) <= cap); event(7); return window + (phys & 4095);
 }

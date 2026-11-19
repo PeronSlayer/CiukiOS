@@ -14,6 +14,7 @@
 #include <ciuki/win32.h>
 #include <ciuki/present_abi.h>
 #include <ciuki/selftest.h>
+#include <ciuki/accel.h>
 
 /* Host pages for the kernel's pmm tokens; P2V is redefined for the
  * included production file only. */
@@ -34,9 +35,21 @@ int ua_pin(struct uaddr *u,struct ua_pin *pin,uint32_t base,uint32_t n,bool writ
     (void)u;(void)pin;(void)write;
     if (base<USER_BASE ? base>sizeof(user) || n>sizeof(user)-base :
         base-USER_BASE>sizeof(user_frame) || n>sizeof(user_frame)-(base-USER_BASE)) return -EFAULT;
-    pins_live++; return 0;
+    pins_live++; *pin=(struct ua_pin){.base=base,.end=base+n,.prepared_end=(base+n+4095)&~4095u}; return 0;
 }
 void ua_unpin(struct uaddr *u,struct ua_pin *pin) { (void)u;(void)pin; assert(pins_live); pins_live--; }
+/* fx-hlplay round 2: direct-map views of pinned frame bytes, contiguous to
+ * the next 4 KiB page of the user address, as the production uaddr gives. */
+static unsigned views, view_bytes;
+const void *ua_pinned_view(struct uaddr *u,const struct ua_pin *pin,uint32_t va,uint32_t *bytes)
+{
+    (void)u;
+    assert(pins_live && va>=USER_BASE && va>=pin->base && va<pin->end);
+    uint32_t n=4096-(va&4095u);
+    if (n>pin->end-va) n=pin->end-va;
+    views++; *bytes=n;
+    return user_frame+(va-USER_BASE);
+}
 int ua_read(const struct uaddr *u,void *out,uint32_t base,uint32_t n)
 {
     (void)u;
@@ -62,13 +75,21 @@ static struct ciuki_w32_display_args held;
 static uint8_t *expected;
 static size_t expected_size;
 
+static uint16_t lease_extra; /* fx-hlplay round 3: 0x110, the RGB555 mode */
+static uint32_t lease_first; /* fx-hlplay round 4: W32_DISPLAY_GRANT_NATIVE16 */
 static void lease_mode(uint16_t mode, struct ciuki_present_surface s, unsigned scale)
 {
     fixture();
     g_boot.display.mode_count=3;
     g_boot.display.modes[2]=(struct ciuki_boot_display_mode){0x112,640,480,32,2576,1,0};
+    if (lease_extra) {
+        g_boot.display.modes[3]=(struct ciuki_boot_display_mode){lease_extra,640,480,16,1296,1,0};
+        g_boot.display.mode_count=4;
+    }
     desktop.state=other.state=PROC_LIVE; other.personality=PROC_WIN32;
-    held=(struct ciuki_w32_display_args){.action=W32_DISPLAY_GRANT,.pid=other.pid,.mode=mode,.scale=scale,.surface=s};
+    held=(struct ciuki_w32_display_args){.action=W32_DISPLAY_GRANT,.pid=other.pid,.mode=mode,.scale=scale,.surface=s,
+        .first=lease_first};
+    assert(ciuki_w32_display_record_valid(&held));
     assert(!w32_display_call(&desk_thread,&held) && !held.error && held.result);
     const struct fb_device *f=fbdev_get();
     assert(f->present && f->mapped);
@@ -106,18 +127,22 @@ static void reference(const cvp_rect *clip)
     cvp_format f=target();
     assert(!cvp_surface_blit(&held.surface,user_frame,palette,&gamma,&f,held.scale,clip,expected,expected_size));
 }
+/* fx-hlplay round 3: a scanout's reserved bits (VBE RsvdFieldPosition: byte 3
+ * of x8r8g8b8, bit 15 of x1r5g5b5) are not part of the picture; the direct
+ * copy leaves the program's spare bits there, the conversion clears them. */
+static uint8_t reserved_bits(const struct fb_device *f, unsigned x)
+{ return f->bpp==32 && x%4==3 ? 0xff : f->bpp==16 && f->red_pos==10 && x%2==1 ? 0x80 : 0; }
 static void same(const char *what)
 {
     const struct fb_device *f=fbdev_get();
     for (unsigned y=0;y<f->height;y++)
         if (memcmp(f->mapped+(size_t)y*f->pitch,expected+(size_t)y*f->pitch,(size_t)f->width*(f->bpp/8))) {
             for (unsigned x=0;x<f->width*(f->bpp/8);x++)
-                if (f->mapped[(size_t)y*f->pitch+x]!=expected[(size_t)y*f->pitch+x]) {
+                if ((f->mapped[(size_t)y*f->pitch+x]^expected[(size_t)y*f->pitch+x])&~reserved_bits(f,x)) {
                     printf("FAIL %s: row %u byte %u got %02x expected %02x (%ux%ux%u pitch %u)\n",what,y,x,
                            f->mapped[(size_t)y*f->pitch+x],expected[(size_t)y*f->pitch+x],f->width,f->height,f->bpp,f->pitch);
-                    break;
+                    exit(1);
                 }
-            exit(1);
         }
 }
 static uint32_t seed=0x12345678;
@@ -135,7 +160,8 @@ static void formats(void)
 {
     static const uint16_t modes[]={0x112,0x111,0x118};
     static const unsigned widths[]={333,217,640,1};
-    unsigned cases=0;
+    unsigned cases=0, scaled=0;
+    reads=0;
     for (unsigned m=0;m<3;m++) for (unsigned format=1;format<=4;format++) for (unsigned n=1;n<=3;n++)
     for (unsigned wi=0;wi<4;wi++) {
         unsigned bytes=cvp_surface_bytes(format), w=widths[wi], h=wi==3 ? 1 : 151+wi*40;
@@ -157,6 +183,9 @@ static void formats(void)
             gamma.red[i]=(uint16_t)((255-i)*257); gamma.green[i]=(uint16_t)(i*200); gamma.blue[i]=(uint16_t)((i*i)&0xffff);
         }
         assert(!present(0,0)); reference(NULL); same("full frame");
+        /* fx-hlplay round 4: scales 2-3 and odd pitches from the pinned pages. */
+        assert(!reads && record.path && strncmp(record.path,"copy",4));
+        if (n>1) { assert(!strcmp(record.path,"convert")); scaled++; }
         /* Partial damage: only the rectangle changes on the scanout. */
         if (w>=3 && h>=3) {
             unsigned dx=w/3, dy=h/3, dw=w/2, dh=h/2;
@@ -171,11 +200,382 @@ static void formats(void)
             assert(present(pack(0,0),pack(0,1))==EINVAL);
             same("refused damage");
         }
+        assert(!reads);
         unlease(); cases++;
         for (unsigned i=0;i<256;i++) gamma.red[i]=gamma.green[i]=gamma.blue[i]=(uint16_t)(i*257);
     }
+    assert(scaled && !reads);
     printf("PASS fx-swpresent pixels: %u leases (1024x768x32 pitch 4112, 640x480x32 pitch 2576, 640x480x16 pitch 1296; "
-           "4 formats, scales 1-3, odd widths, pitch padding, gamma, palette) equal cvp_surface_blit, full and damaged\n",cases);
+           "4 formats, scales 1-3, odd widths, pitch padding, gamma, palette) equal cvp_surface_blit, full and damaged; "
+           "no user read (%u scaled leases convert from the pinned pages)\n",cases,scaled);
+}
+
+/* fx-hlplay round 2: an RGB565 surface on the RGB565 mode at scale 1 with
+ * identity gamma is written from the pinned pages: no ua_read, no band
+ * conversion, and the scanout equals the reference. Any other case keeps the
+ * band path: gamma, scaling, an odd address or pitch, a border. */
+static void direct_frames(void)
+{
+    struct ciuki_present_surface s={640,480,1280,640*480*2,CIUKI_PRESENT_RGB565};
+    lease_mode(0x111,s,1); fill_source();
+    reads=views=0;
+    assert(!present(0,0)); reference(NULL); same("direct whole frame");
+    assert(!reads && views>=480 && !strcmp(record.path,"direct"));
+    fill_source(); reads=views=0;
+    assert(!present(pack(37,101),pack(203,333)));
+    cvp_rect r=damage_rect(101,37,333,203); reference(&r); same("direct damage");
+    assert(!reads && views>=203 && !strcmp(record.path,"direct-damage"));
+    /* Damage that crosses user pages mid-row (pitch 1280: every third row). */
+    fill_source(); reads=views=0;
+    assert(!present(pack(0,1),pack(480,639)));
+    r=damage_rect(1,0,639,480); reference(&r); same("direct page-crossing rows");
+    assert(!reads && views>480);
+    for (unsigned i=0;i<256;i++) { gamma.red[i]=(uint16_t)((255-i)*257); gamma.green[i]=gamma.blue[i]=(uint16_t)(i*257); }
+    fill_source(); reads=views=0;
+    assert(!present(0,0)); reference(NULL); same("gamma converts from the pinned pages");
+    assert(!reads && views>=480 && !strcmp(record.path,"convert"));
+    fill_source(); reads=views=0;
+    assert(!present(pack(0,1),pack(480,639))); r=damage_rect(1,0,639,480); reference(&r); same("gamma damage");
+    assert(!reads && views>480 && !strcmp(record.path,"convert-damage"));
+    for (unsigned i=0;i<256;i++) gamma.red[i]=gamma.green[i]=gamma.blue[i]=(uint16_t)(i*257);
+    unlease();
+    /* Odd pitch (an unaligned row start) and a centred border: fx-hlplay
+     * round 4 reads it from the pinned pages too; a row crossing a page is
+     * gathered, a pixel split by the page boundary is assembled. */
+    struct ciuki_present_surface odd={320,200,641,641*199+640,CIUKI_PRESENT_RGB565};
+    lease_mode(0x111,odd,1); fill_source(); reads=views=0;
+    assert(!present(0,0)); reference(NULL); same("odd pitch with border");
+    assert(!reads && views>=200 && !strcmp(record.path,"convert"));
+    fill_source(); reads=views=0;
+    assert(!present(pack(10,10),pack(20,30))); r=damage_rect(10,10,30,20); reference(&r); same("odd pitch damage");
+    assert(!reads && views>=20 && !strcmp(record.path,"direct-damage"));
+    unlease();
+    /* The whole screen at an odd pitch goes direct: pieces end on whole
+     * pixels and the split pixels come from two pages. */
+    struct ciuki_present_surface odd_full={640,480,1283,1283*479+1280,CIUKI_PRESENT_RGB565};
+    lease_mode(0x111,odd_full,1); fill_source(); reads=views=0;
+    assert(!present(0,0)); reference(NULL); same("odd pitch direct");
+    assert(!reads && views>480 && !strcmp(record.path,"direct"));
+    fill_source(); reads=views=0;
+    assert(!present(pack(1,3),pack(470,600))); r=damage_rect(3,1,600,470); reference(&r); same("odd pitch direct damage");
+    assert(!reads && !strcmp(record.path,"direct-damage"));
+    unlease();
+    struct ciuki_present_surface odd32={640,480,2563,2563*479+2560,CIUKI_PRESENT_XRGB8888};
+    lease_mode(0x112,odd32,1); fill_source(); reads=views=0;
+    assert(!present(0,0)); reference(NULL); same("odd pitch direct 32");
+    assert(!reads && !strcmp(record.path,"direct"));
+    unlease();
+    struct ciuki_present_surface small={320,200,640,640*200,CIUKI_PRESENT_RGB565};
+    lease_mode(0x111,small,1); fill_source(); reads=views=0;
+    assert(!present(0,0)); reference(NULL); same("border frame");
+    assert(!reads && views>=200 && !strcmp(record.path,"convert")); /* the border is cleared in the band */
+    fill_source(); reads=views=0;
+    assert(!present(pack(10,10),pack(20,30))); r=damage_rect(10,10,30,20); reference(&r); same("inner damage");
+    assert(!reads && views==20); /* damage inside the surface: direct */
+    unlease();
+    /* fx-hlplay round 3: every layout. Mode 0x110 is 640x480 RGB555. */
+    static const struct { uint16_t mode; unsigned format; bool gamma; const char *path; } cases[]={
+        {0x112,CIUKI_PRESENT_XRGB8888,false,"direct"},   /* 32-bit lease */
+        {0x112,CIUKI_PRESENT_XRGB8888,true,"convert"},
+        {0x112,CIUKI_PRESENT_RGB565,false,"convert"},
+        {0x110,CIUKI_PRESENT_XRGB1555,false,"direct"},   /* RGB555 mode */
+        {0x110,CIUKI_PRESENT_RGB565,false,"convert"},
+        {0x110,CIUKI_PRESENT_XRGB1555,true,"convert"},
+        {0x111,CIUKI_PRESENT_XRGB1555,false,"convert"},
+        {0x111,CIUKI_PRESENT_INDEX8,false,"convert"},
+        {0x111,CIUKI_PRESENT_XRGB8888,false,"convert"},
+    };
+    for (unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
+        unsigned sb=cvp_surface_bytes(cases[i].format);
+        struct ciuki_present_surface t={640,480,640*sb,640*480*sb,cases[i].format};
+        lease_extra=0x110;
+        lease_mode(cases[i].mode,t,1);
+        lease_extra=0;
+        const struct fb_device *f=fbdev_get();
+        assert(f->mode_id==cases[i].mode);
+        if (cases[i].mode==0x110) assert(f->red_pos==10 && f->green_size==5);
+        if (cases[i].format==CIUKI_PRESENT_INDEX8) {
+            for (unsigned k=0;k<256;k++) { uint32_t c=rnd(); memcpy(user+k*4,&c,4); }
+            struct ciuki_w32_display_args q={.action=W32_DISPLAY_PALETTE,.pid=other.pid,.token=held.token,
+                .generation=held.generation,.address=0,.first=0,.count=256};
+            w32_display_call(&game_thread,&q); assert(!q.error);
+        }
+        if (cases[i].gamma) for (unsigned k=0;k<256;k++) {
+            gamma.red[k]=(uint16_t)((255-k)*257); gamma.green[k]=(uint16_t)(k*200); gamma.blue[k]=(uint16_t)((k*k)&0xffff);
+        }
+        fill_source(); reads=views=0;
+        assert(!present(0,0)); reference(NULL); same(cases[i].path);
+        assert(!reads && views>=480 && !strcmp(record.path,cases[i].path));
+        fill_source(); reads=views=0;
+        assert(!present(pack(37,101),pack(203,333)));
+        r=damage_rect(101,37,333,203); reference(&r); same("damage");
+        char damaged[32]; snprintf(damaged,sizeof(damaged),"%s-damage",cases[i].path);
+        assert(!reads && views>=203 && !strcmp(record.path,damaged));
+        unlease();
+        for (unsigned k=0;k<256;k++) gamma.red[k]=gamma.green[k]=gamma.blue[k]=(uint16_t)(k*257);
+    }
+    puts("PASS fx-hlplay direct present: RGB565/XRGB1555/XRGB8888 on their own mode layout at scale 1 go from the pinned pages "
+         "at any pitch (no user read, no band conversion); gamma, RGB565 on the RGB555 mode, palettes, borders and scales 2-3 "
+         "convert from the pinned pages (no user read); pixels equal cvp_surface_blit");
+}
+
+/* fx-hlplay round 4: GRANT with W32_DISPLAY_GRANT_NATIVE16 leases the
+ * mode's own 16-bit layout: XRGB1555 on the 5:5:5 mode 0x110 (direct, no
+ * conversion), RGB565 on 0x111, whatever 16-bit format was asked; 8- and
+ * 32-bit sources and grants without the flag keep their format. */
+static void native16(void)
+{
+    static const struct { uint16_t mode; unsigned asked, first, granted; const char *path; } cases[]={
+        {0x110,CIUKI_PRESENT_RGB565,W32_DISPLAY_GRANT_NATIVE16,CIUKI_PRESENT_XRGB1555,"direct"},
+        {0x110,CIUKI_PRESENT_XRGB1555,W32_DISPLAY_GRANT_NATIVE16,CIUKI_PRESENT_XRGB1555,"direct"},
+        {0x111,CIUKI_PRESENT_XRGB1555,W32_DISPLAY_GRANT_NATIVE16,CIUKI_PRESENT_RGB565,"direct"},
+        {0x111,CIUKI_PRESENT_RGB565,W32_DISPLAY_GRANT_NATIVE16,CIUKI_PRESENT_RGB565,"direct"},
+        {0x110,CIUKI_PRESENT_RGB565,0,CIUKI_PRESENT_RGB565,"convert"},          /* old desktops */
+        {0x112,CIUKI_PRESENT_XRGB8888,W32_DISPLAY_GRANT_NATIVE16,CIUKI_PRESENT_XRGB8888,"direct"},
+        {0x110,CIUKI_PRESENT_INDEX8,W32_DISPLAY_GRANT_NATIVE16,CIUKI_PRESENT_INDEX8,"convert"},
+    };
+    for (unsigned i=0;i<sizeof(cases)/sizeof(cases[0]);i++) {
+        unsigned sb=cvp_surface_bytes(cases[i].asked);
+        struct ciuki_present_surface t={640,480,640*sb,640*480*sb,cases[i].asked};
+        lease_extra=0x110; lease_first=cases[i].first;
+        lease_mode(cases[i].mode,t,1);
+        lease_extra=0; lease_first=0;
+        assert(held.surface.format==cases[i].granted && held.surface.pitch==t.pitch && held.surface.size==t.size);
+        assert(layout.format==cases[i].granted);
+        fill_source(); reads=views=0;
+        assert(!present(0,0)); reference(NULL); same(cases[i].path);
+        assert(!reads && !strcmp(record.path,cases[i].path));
+        unlease();
+    }
+    /* Any other GRANT first is refused before dispatch. */
+    struct ciuki_w32_display_args bad={.action=W32_DISPLAY_GRANT,.first=2};
+    assert(!ciuki_w32_display_record_valid(&bad));
+    puts("PASS fx-hlplay native 16-bit lease: NATIVE16 grants XRGB1555 on the 5:5:5 mode and RGB565 on 5:6:5 (direct), "
+         "no flag or another depth keeps the asked format, other first values refused");
+}
+
+/* fx-hlplay round 4: page flip. The leased program's frame goes into the
+ * page the scanout does not show, then the display start moves there; the
+ * shown page always equals every frame presented so far (cvp_surface_blit
+ * reference, accumulated over the damage) and is never written while shown.
+ * Default build: an accelerator that implements accel_ops.flip and
+ * wait_vblank (the fx-deskaccel Savage glue's contract) and writes its
+ * offscreen rows with write_rect. -DFLIP_VBE_FIXTURE: no accelerator, the
+ * second page through fbdev's write-combined alias and the display start
+ * through biosvm_video_display_start (VESAAdjustFrame, VBE 4F07h BL=80h). */
+static uint8_t *flip_vram;              /* rows [480, 960) of the fixture's VRAM */
+static uint32_t flip_row_shown, flip_calls, flip_writes, flip_writes_shown, vblank_waits;
+static int flip_fail; /* the family refuses the next display start */
+static uint8_t *page_at(uint32_t row)
+{
+    const struct fb_device *f=fbdev_get();
+    return row ? flip_vram+(size_t)(row-f->height)*f->pitch : f->mapped;
+}
+static void same_page(uint32_t row, const char *what)
+{
+    const struct fb_device *f=fbdev_get();
+    const uint8_t *page=page_at(row);
+    for (unsigned y=0;y<f->height;y++)
+        for (unsigned x=0;x<f->width*(f->bpp/8);x++)
+            if ((page[(size_t)y*f->pitch+x]^expected[(size_t)y*f->pitch+x])&~reserved_bits(f,x)) {
+                printf("FAIL %s: page %u row %u byte %u got %02x expected %02x\n",what,row,y,x,
+                       page[(size_t)y*f->pitch+x],expected[(size_t)y*f->pitch+x]);
+                exit(1);
+            }
+}
+#ifdef FLIP_VBE_FIXTURE
+static uint8_t *alias;
+static uint32_t alias_cap;
+static void *alias_reserve(uint32_t cap)
+{
+    if (!window || cap!=((2u*window_size+4096u+4095u)&~4095u)) return 0;
+    if (!alias) { alias=calloc(1,cap); assert(alias); alias_cap=cap; }
+    return alias;
+}
+static void *alias_replace(void *p, uint32_t cap, uint32_t phys, uint32_t bytes)
+{
+    if (!alias || p!=alias) return 0;
+    const struct fb_device *f=fbdev_get();
+    assert(cap==alias_cap && phys==f->phys && bytes==2u*f->pitch*f->height && bytes+(phys&4095)<=cap);
+    flip_vram=alias+(phys&4095)+(size_t)f->pitch*f->height; /* the second page */
+    return alias+(phys&4095);
+}
+int biosvm_video_display_start(uint32_t x, uint32_t y)
+{
+    /* Entered without the presenter (fbdev_flip_show) and only for row 0
+     * or the second page. */
+    assert(!presenter.owner && !x && (y==0 || y==fbdev_get()->height));
+    if (flip_fail && y) { int e=flip_fail; flip_fail=0; return e; }
+    flip_row_shown=y; flip_calls++;
+    return 0;
+}
+#else
+static int fake_sync(void *c) { (void)c; return 0; }
+static bool fake_ready(void *c) { (void)c; return true; }
+static unsigned fake_caps(void *c) { (void)c; return 1; }
+static int fake_stop(void *c) { (void)c; return 0; }
+static bool fake_small; /* offscreen rows short of a second page */
+static uint32_t fake_offscreen(void *c, uint32_t *first)
+{ (void)c; const struct fb_device *f=fbdev_get(); if (first) *first=f->height; return fake_small ? 2*f->height-1 : 2*f->height+32; }
+static int fake_write(void *c, const struct fb_rect *dst, const struct fb_rect *clip, const void *rows, uint32_t stride)
+{
+    (void)c;
+    const struct fb_device *f=fbdev_get();
+    unsigned b=f->bpp/8;
+    assert(clip->x==dst->x && clip->y==dst->y && dst->y>=(int32_t)f->height && dst->y+dst->height<=(int32_t)(2*f->height));
+    if (flip_row_shown && dst->y>=(int32_t)flip_row_shown && dst->y<(int32_t)(flip_row_shown+f->height)) flip_writes_shown++;
+    for (int32_t i=0;i<dst->height;i++)
+        memcpy(flip_vram+(size_t)(dst->y-f->height+i)*f->pitch+(size_t)dst->x*b,(const uint8_t *)rows+(size_t)i*stride,
+               (size_t)dst->width*b);
+    flip_writes++;
+    return 0;
+}
+static int fake_flip(void *c, uint32_t row, bool wait)
+{
+    (void)c; assert(!wait); assert(row==0 || row==fbdev_get()->height);
+    if (flip_fail && row) { int e=flip_fail; flip_fail=0; return e; }
+    flip_row_shown=row; flip_calls++; return 0;
+}
+static int fake_vblank(void *c) { (void)c; vblank_waits++; return 0; }
+static const struct accel_ops fake_engine={.sync=fake_sync,.capabilities=fake_caps,.cpu_ready=fake_ready,
+    .stop=fake_stop,.write_rect=fake_write,.offscreen=fake_offscreen,.wait_vblank=fake_vblank,.flip=fake_flip};
+#endif
+/* Only the damaged source pixels change (the FRAME damage contract), so
+ * the accumulated reference equals the whole surface after every frame. */
+static void fill_damage(unsigned x, unsigned y, unsigned w, unsigned h)
+{
+    unsigned sb=cvp_surface_bytes(held.surface.format);
+    for (unsigned j=y;j<y+h;j++)
+        for (unsigned i=x*sb;i<(x+w)*sb;i++) user_frame[(size_t)j*held.surface.pitch+i]=(uint8_t)rnd();
+}
+static int present_damage(unsigned x, unsigned y, unsigned w, unsigned h)
+{
+    fill_damage(x,y,w,h);
+    int e=present(pack(y,x),pack(h,w));
+    reference(NULL);
+    return e;
+}
+static void flip_frames(void)
+{
+    struct ciuki_present_surface s={640,480,1280,640*480*2,CIUKI_PRESENT_RGB565};
+#ifdef FLIP_VBE_FIXTURE
+    reserve_hook=alias_reserve; replace_hook=alias_replace;
+    const char *method="vbe";
+#else
+    const char *method="engine";
+#endif
+    lease_mode(0x111,s,1);
+    const struct fb_device *f=fbdev_get();
+#ifndef FLIP_VBE_FIXTURE
+    flip_vram=calloc(1,(size_t)f->pitch*(f->height+32)); assert(flip_vram);
+    acceleration=&fake_engine;
+#endif
+    flip_row_shown=flip_calls=flip_writes=flip_writes_shown=vblank_waits=0;
+    /* Video memory short of a second page: the copy into the visible page. */
+#ifdef FLIP_VBE_FIXTURE
+    uint32_t vram=g_boot.display.vram_bytes;
+    g_boot.display.vram_bytes=f->pitch*f->height*2-4096;
+#else
+    fake_small=true;
+#endif
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    assert(!strcmp(record.path,"direct") && !flip_calls && !flip.row);
+    same_page(0,"one page only");
+#ifdef FLIP_VBE_FIXTURE
+    g_boot.display.vram_bytes=vram;
+#else
+    fake_small=false;
+#endif
+    memset(f->mapped,0xa5,(size_t)f->pitch*f->height);
+    whole_frame=true;
+    /* 1: whole, into the second page, then shown. Row 0 keeps the stale
+     * desktop bytes: it was never written while shown. */
+    fill_source(); reads=0;
+    assert(!present(0,0)); reference(NULL);
+    assert(!reads && !strcmp(record.path,"flip") && flip_row_shown==480 && flip_calls==1);
+    same_page(480,"first flipped frame");
+    assert(f->mapped[0]==0xa5 && f->mapped[(size_t)f->pitch*479]==0xa5);
+    /* 2: damaged, but row 0 has never been written: whole into row 0. */
+    assert(!present_damage(101,37,333,203));
+    assert(flip_row_shown==0 && flip_calls==2 && !strcmp(record.path,"flip"));
+    same_page(0,"second page flip");
+    /* 3-12: damage only; each page gets its own and the other page's last
+     * change, never while shown. */
+    static const unsigned rects[][4]={{10,10,50,40},{300,200,60,50},{0,0,640,1},{639,479,1,1},{100,400,200,80},
+                                      {5,5,5,5},{320,0,320,480},{0,240,640,240},{77,77,1,300},{400,100,100,100}};
+    for (unsigned i=0;i<10;i++) {
+        assert(!present_damage(rects[i][0],rects[i][1],rects[i][2],rects[i][3]));
+        assert(flip_calls==3+i && flip_row_shown==(i%2 ? 0u : 480u) && !strcmp(record.path,"flip-damage"));
+        same_page(flip_row_shown,"flipped damage");
+    }
+    assert(!flip_writes_shown && !reads);
+#ifndef FLIP_VBE_FIXTURE
+    assert(flip_writes);
+#endif
+    /* A frame faster than the retrace period waits for the last flip first:
+     * the engine's own vertical-blank wait, or one refresh of sleep. */
+    unsigned waits=vblank_waits, sleeps=present_sleeps;
+    present_wait=true; g_ticks+=1;
+    fill_damage(1,1,2,2);
+    struct ciuki_w32_display_args q={.action=W32_DISPLAY_FRAME,.pid=other.pid,.token=held.token,
+        .generation=held.generation,.address=USER_BASE,.first=pack(1,1),.count=pack(2,2)};
+    w32_display_call(&game_thread,&q); assert(!q.error);
+    reference(NULL);
+    same_page(flip_row_shown,"paced flip");
+#ifdef FLIP_VBE_FIXTURE
+    assert(present_sleeps>sleeps); (void)waits;
+#else
+    assert(vblank_waits==waits+1); (void)sleeps;
+#endif
+    present_wait=false;
+    /* GAMMA (set as the call does) makes the next frame whole on the hidden
+     * page and the one after whole on the other. */
+    for (unsigned k=0;k<256;k++) gamma.red[k]=(uint16_t)((255-k)*257);
+    whole_frame=true;
+    assert(!present_damage(10,10,5,5)); same_page(flip_row_shown,"gamma whole");
+    assert(!present_damage(20,20,5,5)); same_page(flip_row_shown,"after gamma");
+    for (unsigned k=0;k<256;k++) gamma.red[k]=gamma.green[k]=gamma.blue[k]=(uint16_t)(k*257);
+    whole_frame=true;
+    assert(!present_damage(0,0,1,1)); same_page(flip_row_shown,"identity gamma");
+    /* The lease turns to the 3D path: row 0 again, written whole. */
+    lease_render3d=true;
+    assert(!present_damage(30,30,5,5));
+    assert(flip_row_shown==0 && strncmp(record.path,"flip",4) && !strcmp(record.path,"direct"));
+    same_page(0,"3d lease back at row 0");
+    lease_render3d=false;
+    /* The lease ends at row 0 whatever it showed. */
+    assert(!present_damage(40,40,5,5) && flip_row_shown==480);
+    unlease();
+    assert(flip_row_shown==0 && !flip.row);
+    /* A display start the family refuses: that frame fails, the lease goes
+     * back to row 0 for good and the next frame is written whole there. */
+    lease_mode(0x111,s,1);
+#ifndef FLIP_VBE_FIXTURE
+    acceleration=&fake_engine;
+#endif
+    fill_source(); assert(!present(0,0)); reference(NULL);
+    assert(flip_row_shown==480);
+    assert(!present_damage(50,50,5,5) && flip_row_shown==0);
+    flip_fail=-EIO;
+    fill_damage(60,60,5,5);
+    assert(present(pack(60,60),pack(5,5))!=0 && !flip_fail);
+    reference(NULL);
+    assert(flip_row_shown==0 && flip_refused);
+    assert(!present_damage(70,70,5,5) && !strcmp(record.path,"direct"));
+    same_page(0,"after a refused flip, whole at row 0");
+    assert(!present_damage(80,80,5,5) && !strcmp(record.path,"direct-damage") && flip_row_shown==0);
+    same_page(0,"no flip after a refusal");
+    unlease();
+    assert(!flip_refused || !display_present_active());
+#ifndef FLIP_VBE_FIXTURE
+    free(flip_vram); flip_vram=0;
+#else
+    reserve_hook=0; replace_hook=0;
+#endif
+    printf("PASS fx-hlplay page flip (%s): 13 frames into the hidden page, each shown page equals every frame so far, "
+           "no write to the shown page, retrace wait before a fast frame, gamma whole on both pages, one-page video memory "
+           "keeps the copy, a refused display start ends the flip, 3D lease and "
+           "revoke back at row 0\n",method);
 }
 
 /* First frame and the frame after a PALETTE change are whole even with damage. */
@@ -215,24 +615,35 @@ static struct cost measure(unsigned frames)
 }
 static void costs(bool bench)
 {
-    static const struct { uint16_t mode; const char *name; } targets[]={{0x112,"640x480x32"},{0x111,"640x480x16"}};
-    for (unsigned i=0;i<2;i++) {
-        struct ciuki_present_surface s={640,480,2560,640*480*4,CIUKI_PRESENT_XRGB8888};
-        lease_mode(targets[i].mode,s,1); fill_source();
+    static const struct { uint16_t mode; const char *name; unsigned format; bool gamma; } targets[]={
+        {0x112,"640x480x32",CIUKI_PRESENT_XRGB8888,false},{0x111,"640x480x16",CIUKI_PRESENT_XRGB8888,false},
+        {0x111,"640x480x16",CIUKI_PRESENT_RGB565,false},
+        /* fx-hlplay round 3: a gamma ramp and the RGB555 mode convert. */
+        {0x111,"640x480x16 gamma",CIUKI_PRESENT_RGB565,true},{0x110,"640x480x15",CIUKI_PRESENT_RGB565,false}};
+    for (unsigned i=0;i<5;i++) {
+        unsigned sb=cvp_surface_bytes(targets[i].format);
+        struct ciuki_present_surface s={640,480,640*sb,640*480*sb,targets[i].format};
+        lease_extra=0x110; lease_mode(targets[i].mode,s,1); lease_extra=0; fill_source();
+        if (targets[i].gamma) for (unsigned k=0;k<256;k++) gamma.red[k]=gamma.green[k]=gamma.blue[k]=(uint16_t)((255-k)*257);
         assert(!present(0,0)); reference(NULL); same("bench frame");
+        views=view_bytes=0;
         struct cost c=measure(bench ? 50 : 3);
         const struct fb_device *f=fbdev_get();
         unsigned scanout=f->width*f->height*(f->bpp/8);
-        printf("cost 640x480 XRGB8888 -> %s: lease_locks=%u presenter_locks=%u ua_read=%u read_bytes=%u "
+        printf("cost 640x480 %s -> %s (%s): lease_locks=%u presenter_locks=%u ua_read=%u read_bytes=%u "
                "lfb_bytes=%u drains=%u preempt_points=%u host_ns=%.0f host_cycles=%.0f\n",
-               targets[i].name,c.lease,c.presenter,c.reads,c.read_bytes,scanout,c.drains,c.preempts,c.ns,c.cycles);
+               sb==4 ? "XRGB8888" : "RGB565",targets[i].name,record.path,c.lease,c.presenter,c.reads,c.read_bytes,
+               scanout,c.drains,c.preempts,c.ns,c.cycles);
         /* fx-swpresent bound: one user read per contiguous run and one lease
          * and one presenter hold per band, never per 256-pixel tile. */
         if (!bench) {
-            assert(c.reads<=64 && c.presenter<=64 && c.lease<=72 && c.drains<=64);
-            assert(c.read_bytes==640*480*4);
+            assert(c.presenter<=64 && c.lease<=72 && c.drains<=64);
+            assert(!c.reads && !c.read_bytes);
+            assert(!strcmp(record.path,(targets[i].mode==0x111 && sb==4) || targets[i].gamma ||
+                           targets[i].mode==0x110 ? "convert" : "direct"));
         }
         unlease();
+        for (unsigned k=0;k<256;k++) gamma.red[k]=gamma.green[k]=gamma.blue[k]=(uint16_t)(k*257);
     }
     if (!bench) puts("PASS fx-swpresent per-frame bounds: <=64 user reads, presenter and lease holds per 640x480 frame");
 }
@@ -240,7 +651,15 @@ int main(int argc, char **argv)
 {
     bool bench=argc>1 && !strcmp(argv[1],"--bench");
     if (bench) { costs(true); return 0; }
+#ifdef FLIP_VBE_FIXTURE
+    flip_frames(); /* only the page flip runs with the firmware display start */
+    free(expected); free(aperture); free(window); free(firmware_window);
+    return 0;
+#endif
     formats();
+    direct_frames();
+    native16();
+    flip_frames();
     forced_full();
     costs(false);
     free(expected); free(aperture); free(window); free(firmware_window);

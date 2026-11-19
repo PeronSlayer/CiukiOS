@@ -340,7 +340,7 @@ Missing eager imports, delayed imports and unresolved export forwarders of the c
 | dplayx.dll | 0 | 0 | 0 | 0 |
 | dpwsockx.dll | 0 | 0 | 0 | 1 |
 | imm32.dll | 37 | 0 | 0 | 0 |
-| msi.dll | 0 | 0 | 0 | 16 |
+| msi.dll | 0 | 0 | 0 | 15 |
 | msimsg.dll | 0 | 0 | 0 | 0 |
 | msisip.dll | 0 | 0 | 0 | 2 |
 | mspatcha.dll | 0 | 0 | 0 | 0 |
@@ -370,7 +370,7 @@ Missing eager imports, delayed imports and unresolved export forwarders of the c
 | f5-14b | `wine-retarget` | 197 |
 | f5-20b | `core-implement` | 252 |
 | f5-20c | `core-implement` | 10 |
-| f5-20c | `core-w21-stub` | 42 |
+| f5-20c | `core-w21-stub` | 41 |
 | f5-20c | `not-reused` | 37 |
 | f5-20c | `w21-unresolved-forwarder` | 2 |
 | fx-bc | `w21-stub-dll` | 4 |
@@ -465,7 +465,6 @@ Unique names per audit, rule and owning DLL:
 - f5-20c `core-census-w21` → crypt32.dll (8): CertCreateCertificateContext, CertDuplicateCertificateChain, CertDuplicateCertificateContext, CertFreeCertificateChain, CertFreeCertificateContext, CertNameToStrA, CryptSIPAddProvider, CryptSIPRemoveProvider
 - f5-20c `core-census-w21` → cryptui.dll (1): CryptUIDlgViewCertificateW
 - f5-20c `core-census-w21` → dhcpcsvc.dll (1): DhcpRequestParams
-- f5-20c `core-census-w21` → imagehlp.dll (1): BindImage
 - f5-20c `core-census-w21` → iphlpapi.dll (1): GetAdaptersAddresses
 - f5-20c `core-census-w21` → kernel32.dll (4): GetSystemWow64DirectoryW, SetThreadDescription, Wow64DisableWow64FsRedirection, Wow64RevertWow64FsRedirection
 - f5-20c `core-census-w21` → secur32.dll (9): AcquireCredentialsHandleW, DecryptMessage, DeleteSecurityContext, EncryptMessage, FreeContextBuffer, FreeCredentialsHandle, InitializeSecurityContextW, QueryContextAttributesW, QuerySecurityPackageInfoW

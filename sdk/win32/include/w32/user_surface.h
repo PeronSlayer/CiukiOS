@@ -9,6 +9,13 @@ struct u32_surface {
   DWORD width, height, pitch, format;
   int fd;
 };
+/* u32_surface.format. Window surfaces are XRGB8888; fx-hlplay round 2: the
+ * screen surface of a 16-bit full-screen lease is RGB565 (5:6:5, no fd); a
+ * 32-bit lease's is XRGB8888 with the lease pitch (round 3). */
+#define U32_SURFACE_XRGB8888 1u
+#define U32_SURFACE_RGB565 2u
+/* fx-hlplay round 4: a 16-bit lease of a 5:5:5 mode (x1r5g5b5). */
+#define U32_SURFACE_XRGB1555 3u
 /* USER retains the surface until every DC is released. Origin is client (0,0)
  * in root-surface coordinates. Include/exclude rectangles are in that surface.
  * GDI must intersect its own clipping with this immutable visible clip.
@@ -43,6 +50,20 @@ struct u32_gdi {
    * surface after a resize (its visible region is set again with visible).
    * Never read for a v1 to v3 table. */
   BOOL (*retarget)(HDC, const struct u32_surface *);
+  /* v5 tail (fx-hlplay): take what a DC USER still holds has drawn (root
+   * surface rectangles, up to capacity) once the oldest of it is at least
+   * the given number of ms old; the DC stays acquired. Returns the count
+   * (above capacity: nothing taken). Never read for a v1 to v4 table. */
+  UINT (*touched)(HDC, RECT *, UINT, DWORD);
+  /* v6 tail (fx-hlplay round 2): convert the first surface's pixels into
+   * the second (same size) and move every window DC drawing on the first to
+   * the second, atomically against drawing threads (w32_gdi_move_surface).
+   * Never read for a v1 to v5 table. */
+  BOOL (*move)(const struct u32_surface *, const struct u32_surface *);
+  /* v7 tail (fx-hlplay round 3): convert the rectangle of the first surface
+   * into the second (same size), atomically against drawing threads; no DC
+   * moves (w32_gdi_copy_surface). Never read for a v1 to v6 table. */
+  BOOL (*copy)(const struct u32_surface *, const struct u32_surface *, const RECT *);
 };
 /* Install before USER use; the table and callbacks outlive the process. Host
  * adapters replace transport only; public USER APIs execute the same code. */

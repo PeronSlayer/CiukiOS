@@ -29,7 +29,9 @@ void u32_clip_render_all(HWND, BOOL);
  * many children. Each entry is about 3 KiB (1.5 MiB per process). */
 #define U32_WINDOWS 512
 #define U32_MESSAGE ((HWND)(intptr_t)-3) /* HWND_MESSAGE, no desktop surface */
-#define U32_CLASSES 64
+/* fx-inst-engines: the Windows class table holds thousands of classes (atoms 0xC000-0xFFFF); the
+ * Unreal Tournament setup alone registers one per WWindow subclass and asserted when a 65th failed. */
+#define U32_CLASSES 512
 #define U32_THREADS 64
 #define U32_TIMERS 128
 #define U32_RECTS 64
@@ -231,6 +233,9 @@ struct u32_backend {
    * mapping keeps its own reference (kernel surface.c), so a process's
    * windows do not hold one descriptor each (CIUKI_OPEN_MAX is 128). */
   void (*release_descriptor)(struct u32_surface *);
+  /* fx-hlplay (optional): give the rest of the quantum to another ready
+   * thread (W32_S_YIELD, as SwitchToThread). */
+  void (*yield)(void);
 };
 extern struct u32_backend u32_backend;
 extern struct u32_window u32_windows[U32_WINDOWS];
@@ -295,6 +300,11 @@ void u32_caret_sync(void);
 void u32_caret_input(void);
 void u32_flush(void);
 void u32_flush_now(void); /* fx-claude-w32ui: publish paced damage before blocking */
+BOOL u32_held_drawn(void); /* fx-hlplay: a held window DC drew (gdi_bridge.c) */
+BOOL u32_try_lock(void); /* fx-hlplay: USER lock only if free; u32_unlock releases */
+void u32_pump_without_session(void); /* fx-hlplay: u32_pump minus the session poll */
+void u32_yield(void); /* fx-hlplay: give up the processor, USER lock released */
+BOOL u32_peek(MSG *, HWND, UINT, UINT, UINT); /* fx-hlplay: PeekMessage without its yield (USER loops) */
 BOOL u32_connect(void);
 void u32_input_snapshot(const uint32_t *);
 UINT u32_input_value(UINT);
@@ -347,6 +357,12 @@ BOOL u32_gl_lease_eligible(struct u32_window *, LONG client_width, LONG client_h
 void u32_display_gdi_damage(struct u32_window *, RECT); /* fx-hlvideo */
 void u32_display_gdi_present(void);
 DWORD u32_display_gdi_due(void); /* fx-hlfix: ms until due presenter work, or 0xffffffff */
+/* fx-hlplay round 2: the RGB565 primary surface of a 16-bit lease
+ * (display.c). target: the surface ROOT's DCs draw on; primary: ROOT draws
+ * on the screen copy; release: before writing or replacing ROOT's surface. */
+const struct u32_surface *u32_display_target(struct u32_window *root);
+BOOL u32_display_primary(const struct u32_window *root);
+void u32_display_primary_release(struct u32_window *root);
 BOOL u32_resize(struct u32_window *);
 void u32_clipboard_owned_clear(void);
 void u32_clipboard_changed(DWORD);

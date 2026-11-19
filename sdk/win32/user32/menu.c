@@ -1495,7 +1495,7 @@ static UINT run(void) {
   for (UINT guard = 0; !T.done && guard < 1000000; guard++) {
     if (!T.depth || !IsWindow(T.owner) || !menu(T.levels[0].menu))
       break;
-    BOOL queued = PeekMessageA(&msg, 0, 0, 0, 0);
+    BOOL queued = u32_peek(&msg, 0, 0, 0, 0);
     if (T.done)
       break; /* PeekMessage can dispatch a synchronous WM_CANCELMODE. */
     if (!queued && T.owner) {

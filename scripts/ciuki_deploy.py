@@ -171,7 +171,7 @@ class Deploy:
         self.step("scp", remote=remote)
         before = self.parse_status(self.ssh("ciuki-update status").stdout)
         self.step("status-before", **{k: before.get(k, "?") for k in ("identity", "state", "rollback_set")})
-        staged = self.ssh(f"ciuki-update stage {remote}", check=False)
+        staged = self.ssh(f"ciuki-update stage {remote}", timeout=a.timeout, check=False)  # a large package stages for minutes on the trial machine
         st = self.parse_status(staged.stdout)
         self.step("stage", disposition=st.get("disposition", "waiting-user"), result=st.get("result", staged.returncode), reason=st.get("reason", staged.stderr.strip()[:120]))
         if staged.returncode != 0:

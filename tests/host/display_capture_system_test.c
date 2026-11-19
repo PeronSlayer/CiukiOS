@@ -106,6 +106,7 @@ static unsigned widen(uint32_t v, unsigned bits)
     if (bits == 6) return (v << 2) | (v >> 4);
     return v;
 }
+static bool x555;
 /* Program a direct-colour scanout on the mapped boot framebuffer and fill it. */
 static void scanout(unsigned width, unsigned height, unsigned bpp, unsigned pitch)
 {
@@ -113,6 +114,8 @@ static void scanout(unsigned width, unsigned height, unsigned bpp, unsigned pitc
     assert((uint64_t)pitch * height <= device.size && pitch >= width * (bpp / 8));
     device.width = width; device.height = height; device.bpp = bpp; device.pitch = pitch;
     if (bpp == 16) { device.red_size = 5; device.red_pos = 11; device.green_size = 6; device.green_pos = 5; device.blue_size = 5; device.blue_pos = 0; }
+    /* fx-hlplay round 4: x1r5g5b5 with bit 15 reserved (VBE mode 110h). */
+    if (bpp == 16 && x555) { device.red_pos = 10; device.green_size = 5; device.rsvd_size = 1; device.rsvd_pos = 15; }
     if (bpp == 8) { device.red_size = 3; device.red_pos = 5; device.green_size = 3; device.green_pos = 2; device.blue_size = 2; device.blue_pos = 0; }
     memset(device.mapped, 0xa5, device.size);
     for (unsigned y = 0; y < height; y++)
@@ -141,12 +144,17 @@ static void check_capture(unsigned width, unsigned height, unsigned bpp, unsigne
     for (unsigned y = 0; y < height; y++)
         for (unsigned x = 0; x < width; x++) {
             uint32_t v = pattern(x, y), want;
-            if (bpp == 16) {
+            if (bpp == 16 && x555) {
+                /* The reserved bit (set in half of the pattern) never shows. */
+                v &= 0xffff;
+                want = widen((v >> 10) & 31, 5) << 16 | widen((v >> 5) & 31, 5) << 8 | widen(v & 31, 5);
+            } else if (bpp == 16) {
                 v &= 0xffff;
                 want = widen((v >> 11) & 31, 5) << 16 | widen((v >> 5) & 63, 6) << 8 | widen(v & 31, 5);
             } else if (bpp==8) want=widen((v>>5)&7,3)<<16 | widen((v>>2)&7,3)<<8 | widen(v&3,2);
             else want = v & 0xffffff;
             uint32_t got; memcpy(&got, user_pixels + ((size_t)y * width + x) * 4, 4);
+            if (got >> 24) { printf("FAIL %ux%ux%u pixel %u,%u: X byte %02x\n", width, height, bpp, x, y, got >> 24); exit(1); }
             if (got != want) { printf("FAIL %ux%ux%u pixel %u,%u: %08x expected %08x\n", width, height, bpp, x, y, got, want); exit(1); }
         }
     free(user_pixels); user_pixels = 0; user_bytes = 0; contig_calls = contig_pages_max = 0;
@@ -159,7 +167,8 @@ int main(void)
     check_capture(1024, 768, 32, 4112);   /* the fixture's own 32 bpp boot mode */
     check_capture(640, 480, 32, 4112);
     check_capture(640,480,8,640);
+    x555 = true; check_capture(640, 480, 16, 1280); x555 = false;
     check_capture(1000,37,8,1024);
-    puts("fx-ota ssh capture: banded XRGB8888 output at 8, 16 and 32 bpp inside exact band and user buffers PASS");
+    puts("fx-ota ssh capture: banded XRGB8888 output at 8, 16 (565 and x1r5g5b5) and 32 bpp inside exact band and user buffers, reserved bits masked (X byte 0) PASS");
     return 0;
 }

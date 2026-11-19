@@ -12,6 +12,7 @@
 
 extern struct process *proc_current(void) __attribute__((weak));
 extern int w32_view_access(struct uaddr *,uint32_t,bool) __attribute__((weak));
+#pragma weak ledger_pressure
 
 #define PTE_OWN 0x200u
 #define PTE_NEW 0x400u
@@ -67,6 +68,7 @@ struct ua_frame {
     struct reclaim_page reclaim;
     struct memory_object *object;
     uint32_t swap;
+    struct ua_frame *spare_next; /* fx-hlplay round 3: uaddr.spare list */
 };
 struct ua_slot {
     struct ua_frame *frame;
@@ -467,6 +469,162 @@ static bool ua_page_finish(struct reclaim_page *p,const struct reclaim_io *io,bo
 static const struct reclaim_backing ua_backing={ua_page_valid,ua_page_retain,ua_page_release,
     ua_page_finish,ua_page_prepare,ua_page_prewrite};
 
+/* fx-hlplay round 3: spare frames of decommitted Win32 pages.
+ *
+ * A C runtime heap commits and decommits pages inside its reservation
+ * (VirtualAlloc MEM_COMMIT / VirtualFree MEM_DECOMMIT); on the trial log the
+ * pairs ran at 100-550 a second each, every one followed by a demand fault
+ * per page. Under Windows 95/98 a decommitted page's physical frame goes back
+ * to the VMM's list of free physical pages, which "the VMM can assign to
+ * committed pages when they are paged in", and a zero-initialised page is
+ * regenerated "by zero-initialization" (Windows 95 DDK, "About Free Physical
+ * Page Management" and "About Pagers",
+ * techshelps.github.io/MSDN/WIN95DDK/HTML/S31FC.HTM and S3235.HTM). Here the
+ * frame of a decommitted private page, while it has a sole owner, stays with
+ * the process, with its commit charge, on a list of at most UA_SPARE_PAGES;
+ * the next commit in the process takes it back zero-filled and already
+ * mapped. The pair then costs no frame allocation, no commit admission and no
+ * demand fault per page; VirtualAlloc's zero-filled contract and the
+ * no-access state of a decommitted page are unchanged. The list is changed
+ * only under ua_w32_change's whole-space mutation pin and by ua_destroy; the
+ * pager never sees a spare (untracked while listed). */
+static bool spare_area(const struct uaddr *u, const struct ua_extent *e)
+{
+    if (!object_area(e) || e->kind!=UA_W32 || e->shared.object || e->backing->kind!=MM_BACKING_PRIVATE)
+        return false;
+    /* The extents of one reservation share its object; no other space maps
+     * a Win32 object (ua_alias refuses Win32 spaces), checked anyway. */
+    for (const struct ua_extent *a=e->backing->areas;a;a=a->object_next)
+        if (a->space!=u) return false;
+    return true;
+}
+/* Before slot_clear of a decommitted page whose PTE free_pages cleared. */
+/* fx-hlplay round 4: the spare list of each space and the list of spaces
+ * holding spares change only with interrupts excluded, so ua_spare_trim (the
+ * reclaim worker, another task) can take a whole list while a transaction of
+ * the owning process is preempted between two pages. Frames are freed after
+ * the exclusion. */
+static struct uaddr *spare_spaces;
+static void spare_push(struct uaddr *u, struct ua_frame *f)
+{
+    uint32_t flags=irq_save();
+    f->spare_next=u->spare; u->spare=f; u->spares++; u->spares_kept++;
+    if (!u->spare_listed) { u->spare_listed=true; u->spare_space_next=spare_spaces; spare_spaces=u; }
+    irq_restore(flags);
+}
+static void spare_unlist(struct uaddr *u)
+{
+    if (!u->spare_listed) return;
+    for (struct uaddr **at=&spare_spaces;*at;at=&(*at)->spare_space_next)
+        if (*at==u) { *at=u->spare_space_next; break; }
+    u->spare_listed=false; u->spare_space_next=0;
+}
+static struct ua_frame *spare_pop(struct uaddr *u)
+{
+    uint32_t flags=irq_save();
+    struct ua_frame *f=u->spare;
+    if (f) { u->spare=f->spare_next; f->spare_next=0; u->spares--; u->spares_reused++; }
+    if (!u->spare) spare_unlist(u);
+    irq_restore(flags);
+    return f;
+}
+/* Detach the whole list (IF excluded), then free it outside the exclusion. */
+static uint32_t spare_free_list(struct uaddr *u, bool trimmed)
+{
+    uint32_t flags=irq_save();
+    struct ua_frame *f=u->spare;
+    uint32_t n=u->spares;
+    u->spare=0; u->spares=0;
+    if (trimmed) u->spares_trimmed+=n;
+    spare_unlist(u);
+    irq_restore(flags);
+    while (f) {
+        struct ua_frame *next=f->spare_next;
+        mm_free(f->phys,MM_USER_PRIVATE); kfree(f);
+        if (ledger_promise) ledger_promise(MM_USER_PRIVATE,0,-1);
+        f=next;
+    }
+    return n;
+}
+uint32_t ua_spare_trim(void)
+{
+    uint32_t total=0;
+    for (;;) {
+        uint32_t flags=irq_save();
+        struct uaddr *u=spare_spaces;
+        struct ua_frame *f=0;
+        uint32_t n=0;
+        if (u) {
+            f=u->spare; n=u->spares;
+            u->spare=0; u->spares=0; u->spares_trimmed+=n;
+            spare_unlist(u);
+        }
+        irq_restore(flags);
+        if (!u) break;
+        /* The frames are this task's now; U itself is not touched again. */
+        while (f) {
+            struct ua_frame *next=f->spare_next;
+            mm_free(f->phys,MM_USER_PRIVATE); kfree(f);
+            if (ledger_promise) ledger_promise(MM_USER_PRIVATE,0,-1);
+            f=next;
+        }
+        total+=n;
+        kpreempt_point();
+    }
+    return total;
+}
+static void spare_keep(struct uaddr *u, struct ua_extent *e, uint32_t va)
+{
+    if (u->spares>=UA_SPARE_PAGES || u->closing || !spare_area(u,e)) return;
+    /* fx-hlplay round 4: below the low-water mark the frame goes back to
+     * the memory manager at once, as before round 3. */
+    if (ledger_pressure && ledger_pressure()) return;
+    struct memory_object *o=e->backing;
+    struct ua_slot *s=area_slot(e,va);
+    struct ua_frame *f=s ? s->frame : 0;
+    if (!f || !(s->flags&SLOT_COMMIT) || (s->flags&SLOT_SWAPPED) || f->zero || f->refs!=1 ||
+        f->holds || f->object!=o) return;
+    struct mm_page_descriptor *d=frame_descriptor(f);
+    if (d && (d->io_in_flight || d->pins || d->waiters)) return;
+    slot_unlink(o,s,false); s->frame=0;
+    uint32_t flags=irq_save();
+    if (reclaim_untrack) reclaim_untrack(&f->reclaim);
+    uint32_t swap=f->swap; f->swap=0; f->object=0;
+    irq_restore(flags);
+    if (swap && pager_slot_free) pager_slot_free(swap);
+    s->flags&=~SLOT_COMMIT; /* the commit charge moves to the spare */
+    spare_push(u,f);
+}
+/* Commit of an uncommitted page of E: a spare, zero-filled, linked and
+ * mapped with no access (protect_pages publishes the commit protection).
+ * The spare's charge is the page's charge. */
+static bool spare_take(struct uaddr *u, struct ua_extent *e, uint32_t va, struct ua_slot *slot)
+{
+    if (!u->spare || !spare_area(u,e) || slot->frame || (slot->flags&SLOT_SWAPPED)) return false;
+    uint32_t *p=pte(u,va,true);
+    if (!p || (*p&PTE_OWN)) return false;
+    struct ua_frame *f=spare_pop(u);
+    if (!f) return false; /* trimmed meanwhile: the caller admits the page */
+    struct mm_page_descriptor *d=frame_descriptor(f);
+    if (d) d->io_in_flight=1;
+    memset(P2V(f->phys),0,PAGE_SIZE);
+    if (d) {
+        d->io_in_flight=0; d->refs=f->refs;
+        d->accessed_epoch=++fault_epoch; d->reserved|=MM_PAGE_TOUCHED;
+        d->dirty_epoch=d->dirty_epoch==UINT32_MAX?1:d->dirty_epoch+1; /* no clean copy exists */
+        d->backing_slot=slot->index; d->backing_kind=MM_BACKING_PRIVATE;
+    }
+    f->reclaim=(struct reclaim_page){.phys=f->phys,.generation=++fault_epoch,
+        .owner=MM_USER_PRIVATE,.owner_id=u->as.pd_phys,.backing=&ua_backing};
+    if (reclaim_track) reclaim_track(&f->reclaim);
+    slot_link(e->backing,slot->index,f);
+    set_pte(u,va,p,f->phys|PTE_OWN);
+    u->backing++;
+    if (u->backing>u->peak_backing) u->peak_backing=u->backing;
+    return true;
+}
+static void spare_drain(struct uaddr *u) { (void)spare_free_list(u,false); }
+
 static void free_pages(struct uaddr *u, uint32_t base, uint32_t end, bool only_new)
 {
     for (uint32_t va = base; va < end; va += PAGE_SIZE) {
@@ -477,7 +635,12 @@ static void free_pages(struct uaddr *u, uint32_t base, uint32_t end, bool only_n
         if (object_area(e)) {
             struct ua_slot *slot=area_slot(e,va);
             if (only_new) {
-                if (slot->flags&SLOT_NEW) slot_clear(e->backing,slot->index);
+                if (slot->flags&SLOT_NEW) {
+                    /* A spare taken by this transaction is mapped already. */
+                    uint32_t *entry=pte(u,va,false);
+                    if (entry && (*entry&PTE_OWN)) { u->backing--; set_pte(u,va,entry,0); }
+                    slot_clear(e->backing,slot->index);
+                }
                 continue;
             }
             uint32_t *entry=pte(u,va,false);
@@ -554,13 +717,17 @@ static bool commit_admit(uint32_t pages)
 static int reserve_pages(struct uaddr *u, uint32_t base, uint32_t end)
 {
     uint32_t granted=uncommitted_pages(u,base,end);
+    /* fx-hlplay round 3: spares bring their own charge; a page that cannot
+     * take one below falls back to the grant or to one admission. */
+    granted-=granted<u->spares ? granted : u->spares;
     if (granted && !commit_admit(granted)) return -ENOMEM;
     for (uint32_t va = base; va < end; va += PAGE_SIZE) {
         struct ua_extent *e=ua_find(u,va);
         if (object_area(e)) {
             struct ua_slot *slot=area_slot(e,va);
             if (!(slot->flags&SLOT_COMMIT)) {
-                if (granted) granted--;
+                if (spare_take(u,e,va,slot)) {}
+                else if (granted) granted--;
                 else if (!commit_admit(1)) goto fail;
                 slot->flags|=SLOT_COMMIT|SLOT_NEW;
             }
@@ -1343,6 +1510,20 @@ void ua_unpin(struct uaddr *u, struct ua_pin *pin)
     memset(pin,0,sizeof(*pin));
 }
 
+const void *ua_pinned_view(struct uaddr *u, const struct ua_pin *pin, uint32_t va, uint32_t *bytes)
+{
+    if (!u || !pin || !bytes || va < pin->base || va >= pin->end || va >= pin->prepared_end)
+        return 0;
+    uint32_t *p = pte(u, va, false);
+    if (!p || (*p & (PTE_P | PTE_OWN)) != (PTE_P | PTE_OWN))
+        return 0;
+    uint32_t off = va & (PAGE_SIZE - 1), n = PAGE_SIZE - off;
+    if (n > pin->end - va)
+        n = pin->end - va;
+    *bytes = n;
+    return P2V((*p & ~(PAGE_SIZE - 1)) + off);
+}
+
 void ua_cancel_pins(struct uaddr *u, const struct task *task)
 {
     struct ua_pin **at = &u->pins;
@@ -1499,6 +1680,7 @@ void ua_destroy(struct uaddr *u)
     if (read_cr3() == u->as.pd_phys)
         panic("uaddr: destroy active process");
     remove_range(u, u->win32 ? CIUKI_W32_LOW : CIUKI_IMAGE_BASE, CIUKI_MAIN_STACK_LIMIT);
+    spare_drain(u);
     as_destroy(&u->as);
 }
 
@@ -1637,6 +1819,7 @@ int ua_w32_change(struct uaddr *u, uint32_t base, uint32_t bytes,
             ww_cancel(u->identity, e->generation, e->base, e->end);
             free_pages(u, e->base, e->end, false);
             if (object_area(e)) for (uint32_t va=e->base;va<e->end;va+=PAGE_SIZE) {
+                spare_keep(u,e,va);
                 slot_clear(e->backing,e->page_index+(va-e->base)/PAGE_SIZE);
                 if (!(((va-e->base)/PAGE_SIZE+1)&15u)) kpreempt_point();
             }
@@ -1670,6 +1853,28 @@ int ua_w32_release(struct uaddr *u, uint32_t base, bool internal)
     }
     walk_drop(u,&walk);
     if (pinned(u, base, end)) return -EBUSY;
+    /* fx-hlplay round 4: MEM_RELEASE of a private reservation feeds the
+     * kept-page list as MEM_DECOMMIT does (a C runtime or the program
+     * releasing and reallocating a block each frame). Each committed page's
+     * translation goes first, then its frame and charge move to the list;
+     * remove_range frees the rest. The mutation pin keeps other pins and
+     * Win32 transactions of the space out while this walk yields. */
+    if (u->spares<UA_SPARE_PAGES && !u->closing && !(ledger_pressure && ledger_pressure())) {
+        struct ua_pin transaction = { .base = 0, .end = CIUKI_MAIN_STACK_LIMIT,
+            .mutation = true, .next = u->pins };
+        u->pins = &transaction;
+        for (struct ua_extent *it = e; it && it->base < end && u->spares < UA_SPARE_PAGES; it = it->next) {
+            walk_step();
+            if (!object_area(it) || it->w32_state != W32_MEM_COMMIT || !spare_area(u,it)) continue;
+            for (uint32_t va = it->base; va < it->end && u->spares < UA_SPARE_PAGES; va += PAGE_SIZE) {
+                uint32_t *entry = pte(u, va, false);
+                if (entry && (*entry & PTE_OWN)) { u->backing--; set_pte(u, va, entry, 0); }
+                spare_keep(u, it, va);
+                if (!(((va - it->base) / PAGE_SIZE + 1) & 15u)) kpreempt_point();
+            }
+        }
+        ua_unpin(u, &transaction);
+    }
     remove_range(u, base, end);
     return 0;
 }

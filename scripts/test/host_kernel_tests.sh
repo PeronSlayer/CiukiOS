@@ -1062,6 +1062,15 @@ clang -std=c17 -O2 -g -Wall -Wextra -Werror \
     -I "$root/src/kernel/include" "$root/tests/host/proc/uaddr_bench.c" \
     "$root/tests/host/proc/signal_legacy.c" "$root/tests/host/proc/desktop_legacy.c" -o "$out/uaddr_bench"
 "$out/uaddr_bench"
+# fx-hlplay round 3: spares of decommitted Win32 pages (checks, then -O2 costs).
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/proc/w32_spare_test.c" \
+    "$root/tests/host/proc/signal_legacy.c" "$root/tests/host/proc/desktop_legacy.c" -o "$out/w32_spare_test"
+"$out/w32_spare_test"
+clang -std=c17 -O2 -g -Wall -Wextra -Werror \
+    -I "$root/src/kernel/include" "$root/tests/host/proc/w32_spare_test.c" \
+    "$root/tests/host/proc/signal_legacy.c" "$root/tests/host/proc/desktop_legacy.c" -o "$out/w32_spare_bench"
+"$out/w32_spare_bench"
 
 # f2-39: production launch markers and ELF batches, fake monotonic clock/I/O.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \

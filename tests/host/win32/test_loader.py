@@ -140,6 +140,20 @@ class LoaderTests(unittest.TestCase):
                 self.assertIn('PASS fx-d3dinteg ddraw-wined3d(hw.dll)',result)
                 self.assertIn('PASS fx-hlplay-gl ddraw-wined3d(hw.dll) delay load',result)
 
+    def test_failed_load_keeps_a_bound_builtin_loadable(self):
+        """fx-inst-engines: CONSUMER imports a name KNOWN (a builtin) lacks; the failed load must not forget the
+        builtin whose view the production services keep mapped. Before, the next LoadLibrary("known.dll") was
+        refused with relocation-base-collision (Ghost Installer's tools after FileMan.dll's missing IMAGEHLP)."""
+        specs={s['id']:s for s in fixtures.manifests()}
+        known=bytearray(fixtures.synthetic(specs['exports']));struct.pack_into('<I',known,fixtures.O+28,0x70010000)
+        consumer=bytearray(fixtures.synthetic(specs['missing-export']))
+        at=consumer.find(b'provider.dll\0')
+        self.assertGreater(at,0)
+        consumer[at:at+13]=b'known.dll\0\0\0\0'
+        store=self.out/'builtin-rollback';store.mkdir(exist_ok=True)
+        (store/'known.dll').write_bytes(known);(store/'consumer.exe').write_bytes(consumer)
+        self.assertIn('PASS builtin-rollback-retained',self.command(self.units,'builtin-rollback',store))
+
     def test_altered_search_uses_top_dll_folder_and_restores_normal_order(self):
         import shutil
         store=self.out/'altered-search'

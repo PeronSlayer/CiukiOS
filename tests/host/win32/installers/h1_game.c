@@ -415,6 +415,30 @@ uint32_t __attribute__((cdecl, used)) h1_api_enter(uint32_t slot, uint32_t *ret_
             t[k] = 0;
             host_print(" text="); host_print(t);
         }
+        if (api_text && (!w32_strcmp(n, "KERNEL32!lstrcmpiA") || !w32_strcmp(n, "KERNEL32!lstrcmpA") || !w32_strcmp(n, "KERNEL32!lstrlenA"))) {
+            /* "apitext=1" (transient diagnosis only): both operands (lstrlenA: the one), cut to 40 bytes (local only) */
+            for (unsigned which = 1; which <= (w32_strcmp(n, "KERNEL32!lstrlenA") ? 2u : 1u); which++) {
+                const char *f = (const char *)(uintptr_t)ret_slot[which];
+                host_print(which == 1 ? " a=" : " b=");
+                if ((uintptr_t)f > 0xffff && (uintptr_t)f < 0x7ffe0000u)
+                    for (unsigned k = 0; k < 40 && f[k]; k++) { char c[2] = {f[k] >= ' ' && f[k] < 127 ? f[k] : '?', 0}; host_print(c); }
+            }
+        }
+        if (api_text && !w32_strcmp(n, "SHELL32!SHFileOperationA") && ret_slot[1] > 0xffff && ret_slot[1] < 0x7ffe0000u) {
+            /* "apitext=1" (transient diagnosis only): SHFILEOPSTRUCT wFunc and fFlags, and the first 100 bytes of
+             * the pFrom and pTo lists with the NULs shown as '|' (names are the program's text: local only). */
+            const uint32_t *op = (const uint32_t *)(uintptr_t)ret_slot[1];
+            host_print(" wfunc="); hex(op[1]); host_print(" fflags="); hex(op[4]);
+            for (unsigned which = 2; which <= 3; which++) {
+                const char *f = (const char *)(uintptr_t)op[which];
+                host_print(which == 2 ? " from=" : " to=");
+                if ((uintptr_t)f > 0xffff && (uintptr_t)f < 0x7ffe0000u)
+                    for (unsigned k = 0; k < 100 && (f[k] || (k && f[k - 1])); k++) {
+                        char c[2] = {f[k] ? (f[k] >= ' ' && f[k] < 127 ? f[k] : '?') : '|', 0};
+                        host_print(c);
+                    }
+            }
+        }
         if (!w32_strcmp(n, "GDI32!CreateFontA") && ret_slot[14] && ret_slot[14] < 0x7ffe0000u) {
             char face[32]; const char *f = (const char *)(uintptr_t)ret_slot[14]; unsigned k = 0;
             for (; k < 31 && f[k]; k++) face[k] = f[k];
@@ -1076,7 +1100,8 @@ void h1_game_options(const char *text) {
         }
         host_print("GAME secret loaded="); host_number(secret[0] != 0); host_print("\n");
     }
-    for (unsigned i = 0; a && i < sizeof(answers) - 1 && ((a[i] >= 'a' && a[i] <= 'z') || a[i] == '.' || a[i] == '!' || a[i] == '*'); i++)
+    for (unsigned i = 0; a && i < sizeof(answers) - 1 && ((a[i] >= 'a' && a[i] <= 'z') || (a[i] >= 'A' && a[i] <= 'Z') || a[i] == '.' || a[i] == '!' || a[i] == '*' ||
+                a[i] == '_' || a[i] == '~' || a[i] == '#'); i++)
         answers[i] = a[i];
     host_print("GAME defaults idle_ms="); host_number(idle); host_print(" max="); host_number(max);
     host_print(" answers="); host_print(answers); host_print("\n");
@@ -1130,7 +1155,7 @@ static void click_tick(void) {
     }
 }
 static void default_key(void) {
-    if (defaults_sent >= defaults_max || !focus_id || INBOX - (in_tail - in_head) < 3)
+    if (defaults_sent >= defaults_max || !focus_id || INBOX - (in_tail - in_head) < 6)
         return;
     uint32_t t = now_ms();
     if (t - last_activity < defaults_idle)
@@ -1170,10 +1195,25 @@ static void default_key(void) {
         host_print("GAME secret typed characters="); host_number(n); host_print("\n");
         c = '.';
     }
+    /* fx-inst-engines: an upper-case letter is Alt+letter (the access key of a wizard button or radio,
+     * delivered as the guest keyboard does: Alt down, key and text, key up, Alt up); '_' is Space
+     * (checks a box, presses the focused button), '~' is Tab and '#' Alt+F4 (closes the window). */
+    if ((c >= 'A' && c <= 'Z') || c == '#') {
+        char lower = c == '#' ? 0 : (char)(c + 32);
+        uint8_t letter = c == '#' ? 0x3e : key_scan[(uint8_t)lower];
+        key_event(CIUKI_INPUT_KEY, 0x38, 1, t - start_ms);
+        key_event(CIUKI_INPUT_KEY, letter, 1, t - start_ms);
+        if (lower)
+            key_event(CIUKI_INPUT_TEXT, (uint8_t)lower, 0, t - start_ms);
+        key_event(CIUKI_INPUT_KEY, letter, 0, t - start_ms + 40);
+        key_event(CIUKI_INPUT_KEY, 0x38, 0, t - start_ms + 50);
+        return;
+    }
     /* fx-hlrun: '!' is Escape (IDCANCEL of a dialog). */
-    uint8_t scan = c == '!' ? 0x01 : c && c != '.' ? key_scan[(uint8_t)c] : 0x1c;
+    uint8_t scan = c == '!' ? 0x01 : c == '_' ? 0x39 : c == '~' ? 0x0f : c && c != '.' ? key_scan[(uint8_t)c] : 0x1c;
+    uint32_t text = c == '!' ? 0x1b : c == '_' ? ' ' : c == '~' ? '\t' : c && c != '.' ? (uint8_t)c : '\r';
     key_event(CIUKI_INPUT_KEY, scan, 1, t - start_ms);
-    key_event(CIUKI_INPUT_TEXT, c == '!' ? 0x1b : c && c != '.' ? (uint8_t)c : '\r', 0, t - start_ms);
+    key_event(CIUKI_INPUT_TEXT, text, 0, t - start_ms);
     key_event(CIUKI_INPUT_KEY, scan, 0, t - start_ms + 40);
 }
 /* ---- fake desktop ------------------------------------------------------ */
@@ -1848,6 +1888,8 @@ static int create_thread(struct ciuki_w32_thread *a) {
     uint32_t bytes = a->stack_bytes > (1u << 20) ? (a->stack_bytes + 65535) & ~65535u : 1u << 20;
     w32_fill(t, 0, sizeof(*t));
     t->stack = host.services.alloc(&host, bytes);
+    /* fx-inst-engines: a whole CiukiOS TEB (CIUKI_W32_TEB_SIZE, as the kernel maps it). The private extension
+     * of struct w32_teb lies past 0x1000 (after the NT TEB); 4096 bytes left it outside the allocation. */
     t->teb = host.services.alloc(&host, H1_TEB_BYTES);
     if (!t->stack || !t->teb) return (int)0xC0000017u; /* STATUS_NO_MEMORY */
     t->stack_bytes = bytes; t->entry = a->entry; t->argument = a->argument; t->suspend = 1; t->state = 1;

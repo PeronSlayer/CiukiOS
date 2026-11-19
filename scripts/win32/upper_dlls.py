@@ -334,10 +334,10 @@ ABSENT_DELAYED = {
                                             'URLDownloadToCacheFileW')},
     # fx-inst-msi: delay imports of the reused MSI that Windows 98 has no DLL
     # for. Win32 side-by-side assemblies are Windows XP's (MsiAssembly rows:
-    # assembly.c fails its cache and installs nothing into it); BindImage is
-    # an optimisation whose failure MSI only logs (action.c).
+    # assembly.c fails its cache and installs nothing into it). BindImage (an
+    # optimisation whose failure MSI only logs, action.c) is a typed failure of
+    # the real IMAGEHLP.DLL (scripts/win32/imagehlp.py), not an absent-DLL stub.
     'sxs.dll': {'CreateAssemblyCache': 'E_NOTIMPL'},
-    'imagehlp.dll': {'BindImage': 'FALSE'},
     'uxtheme.dll': {**{n: 'E_HANDLE' for n in (
         'CloseThemeData', 'DrawThemeBackground', 'DrawThemeEdge', 'DrawThemeText', 'DrawThemeTextEx',
         'GetThemeBackgroundContentRect', 'GetThemeBackgroundExtent', 'GetThemeColor',
@@ -383,6 +383,9 @@ STUB_GENERATOR = Path(__file__).resolve()
 # Internet Explorer 4/5 WININET.DLL that game CDs ship delay-loads the
 # CRYPT32 certificate store for HTTPS: no store, no certificate.
 MEDIA_STUBS = {
+    # fx-inst-engines: Ghost Installer 3.x's GIShell.exe (run by its setup) imports the IE4+ URLMON
+    # security and zone manager factories statically; the stub's E_NOTIMPL as for its other entries.
+    'urlmon.dll': {n: 'E_NOTIMPL' for n in ('CoInternetCreateSecurityManager', 'CoInternetCreateZoneManager')},
     'crypt32.dll': {**{n: 'NULL' for n in ('CertDuplicateCertificateContext', 'CertFindCertificateInStore',
                                            'CertFindRDNAttr', 'CertOpenSystemStoreA', 'CertRDNValueToStrA')},
                     **{n: 'FALSE' for n in ('CertCloseStore', 'CertControlStore',

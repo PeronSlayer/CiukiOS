@@ -17,6 +17,10 @@ int ciuki_win32_presenter_lease(struct desktop *d,uint32_t pid,int acquire,int m
         a.mode=(uint32_t)mode;
         a.surface=(struct ciuki_present_surface){w,h,w*(bpp/8),w*h*(bpp/8),
             bpp==8 ? CIUKI_PRESENT_INDEX8 : bpp==16 ? CIUKI_PRESENT_RGB565 : CIUKI_PRESENT_XRGB8888};
+        /* fx-hlplay round 4: a 16-bit lease takes the mode's own layout
+         * (XRGB1555 on a 5:5:5 mode); the granted surface, format included,
+         * goes to the client in the lease event. */
+        if (bpp==16) a.first=W32_DISPLAY_GRANT_NATIVE16;
     } else {
         a.token=d->v3_lease_tuple.token; a.generation=d->v3_lease_tuple.generation;
         if (!a.token || !a.generation) return -EACCES;

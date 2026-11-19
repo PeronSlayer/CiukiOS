@@ -158,6 +158,37 @@ class Gdi32Tests(unittest.TestCase):
                 self.assertIn('PASS instpaint', p.stdout)
                 print(p.stdout, end='')
 
+    def test_srccopy_row_path_equals_per_pixel_engine_and_costs(self):
+        # fx-hlplay: Half-Life's software frames are GDI SRCCOPY blits.
+        sources = [s for s in self.sources if s != HERE/'engine_test.c'] + [HERE/'copyrows_test.c']
+        binary = self.out/'copyrows-tests'
+        subprocess.run(['clang', *self.flags, '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-Wl,--wrap=gdi_visible', *map(str, sources), str(self.fontlib), '-pthread',
+                        '-o', str(binary)], check=True, env=self.env)
+        p = subprocess.run([str(binary)], capture_output=True, text=True, env=self.env, timeout=300)
+        self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+        self.assertIn('PASS copyrows equivalence', p.stdout)
+        print(p.stdout, end='')
+        scalar = self.out/'copyrows-costs'
+        subprocess.run(['clang', *self.flags, '-mno-sse', '-mno-sse2', '-mno-mmx', '-fno-vectorize',
+                        '-fno-slp-vectorize', '-Wl,--wrap=gdi_visible', *map(str, sources),
+                        str(self.fontlib), '-pthread', '-o', str(scalar)], check=True, env=self.env)
+        p = subprocess.run([str(scalar), 'costs'], capture_output=True, text=True, env=self.env, timeout=300)
+        self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+        self.assertIn('PASS copyrows costs', p.stdout)
+        print(p.stdout, end='')
+
+    def test_gdi_memory_from_the_process_heap(self):
+        # fx-hlplay round 2: no services page allocation per GDI object.
+        sources = [s for s in self.sources if s != HERE/'engine_test.c'] + [HERE/'heap_test.c']
+        binary = self.out/'heap-tests'
+        subprocess.run(['clang', *self.flags, '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        *map(str, sources), str(self.fontlib), '-pthread', '-o', str(binary)], check=True, env=self.env)
+        p = subprocess.run([str(binary)], capture_output=True, text=True, env=self.env, timeout=300)
+        self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+        self.assertIn('PASS gdi heap', p.stdout)
+        print(p.stdout, end='')
+
     def test_legacy_dib(self): self.execute("legacy-dib")
 
     def test_sierra_utility_paths_and_metafiles(self): self.execute('utility-paths')

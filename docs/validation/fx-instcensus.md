@@ -306,6 +306,7 @@ authored rows have no census measurement: their evidence is the host twin and th
 | is-ar505 | InstallShield 5.5/6 self-extracting (Acrobat Reader 5) | ui | ui (300.0 s) | completed | fx-inst-ikernel | `acc-installer-is6` |
 | is-ar30-32 | InstallShield 3 32-bit self-extracting (Acrobat Reader 3) | ui | ui (11.1 s) | completed | fx-inst-win16, fx-inst-ikernel | `acc-installer-is3-32` |
 | isx2 | InstallShield Express 2 product setup | ui | ui (240.1 s) | completed | fx-inst-ikernel | `acc-installer-isx2` |
+| is6-mdk2 | InstallShield 6 IKernel (game demo) | ui | - | completed | fx-inst-ikernel | `acc-installer-is6-mdk2` |
 | iexpress-aoe | IExpress + Microsoft game setup (setupenu.dll) | ui | ui (2.3 s) | completed | fx-inst-engines | `acc-installer-iexpress-aoe` |
 | winzipse-ut | WinZip SE + vendor Setup.exe | ui | ui (31.4 s) | completed | fx-inst-engines | `acc-installer-winzipse-ut` |
 | winzipse-rct | WinZip SE + vendor Setup.exe | ui | ui (300.2 s) | completed | fx-inst-engines | `acc-installer-winzipse-rct` |
@@ -314,6 +315,10 @@ authored rows have no census measurement: their evidence is the host twin and th
 | vise-q3 | MindVision VISE | ui | ui (300.2 s) | completed | fx-inst-engines | `acc-installer-vise-q3` |
 | blizzard-diablo | Blizzard CD setup | ui | ui (240.2 s) | completed | fx-inst-engines | `acc-installer-blizzard-diablo` |
 | blizzard-sc | Blizzard CD setup | ui | ui (240.0 s) | completed | fx-inst-engines | `acc-installer-blizzard-sc` |
+| setupfactory-5 | Setup Factory 5 (irsetup) | completed | - | completed | fx-inst-engines | `acc-installer-setupfactory-5` |
+| setupfactory-6 | Setup Factory 6 (irsetup) | ui | - | completed | fx-inst-engines | `acc-installer-setupfactory-6` |
+| ghost-studio | Ghost Installer Studio demo setup | completed | - | completed | fx-inst-engines | `acc-installer-ghost-studio` |
+| gentee | Gentee installer | completed | - | completed | fx-inst-engines | `acc-installer-gentee` |
 | is5-ne-worms | InstallShield 5 NE stub (Worms CD, fx-wormsauto) | not-run | not-run | completed | fx-inst-win16, fx-wormsauto | `acc-installer-is5-worms` |
 | is3-16 | InstallShield 3 16-bit self-extracting | not-run | not-run | completed | fx-inst-win16 | `acc-installer-is3` |
 | nsis2-authored (authored) | NSIS 2.51 (config/nsis.json) compiling tests/win32/fixtures/nsis/fixture.nsi | completed | host twin | completed | - | `acc-installer-nsis2-authored` |

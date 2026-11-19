@@ -247,6 +247,31 @@ static int shell_override(struct w32_loader *l,struct w32_module *m,const char *
 #undef SHELL_MATCH
     return 0;
 }
+/* fx-inst-engines: Windows 9x export conventions the reused Wine PEs do not
+ * follow. The real ADVPACK.DLL (IE 4/5) exports DoInfInstall as a BOOL
+ * function: IExpress' wextract.exe, which runs every IExpress/advpack INF
+ * package (the VB6 runtime, DirectX redistributables), tests "eax != 0" for
+ * success (disassembly of vbrun60sp6.exe: test eax,eax / je -> exit
+ * 0x8007042b). Wine 10.0 dlls/advpack/install.c documents and returns an
+ * HRESULT (S_OK = 0), so every package ended with exit 43 after a complete
+ * install. The loader hands out this adapter for the builtin's DoInfInstall
+ * (both GetProcAddress and import binding resolve here): TRUE when the Wine
+ * function succeeds, FALSE otherwise. A genuine ADVPACK.DLL a package
+ * carries is not a builtin and keeps its own function. */
+static LONG (W32API *advpack_real_do_inf_install)(void *);
+static LONG W32API advpack_do_inf_install(void *setup) {
+    return advpack_real_do_inf_install(setup) >= 0;
+}
+static void *win9x_convention(struct w32_module *m, const char *name, void *address) {
+    if (address && name && m->builtin && !(m->load_flags & W32_LOAD_DATAFILE) &&
+        !w32_stricmp(m->name, "advpack.dll") && !w32_strcmp(name, "DoInfInstall") &&
+        address != (void *)advpack_do_inf_install) {
+        advpack_real_do_inf_install = (LONG (W32API *)(void *))address;
+        w32_diag("load", m->name, "win9x-convention:DoInfInstall");
+        return (void *)advpack_do_inf_install;
+    }
+    return address;
+}
 static void *resolve(struct w32_loader *l, struct w32_module *m, const char *name, ULONG ordinal,
                      ULONG hint, ULONG depth) {
     int reused=0;
@@ -359,7 +384,7 @@ static void *resolve(struct w32_loader *l, struct w32_module *m, const char *nam
         }
         return resolve(l, target, symbol, 0, 0xffffffffu, depth + 1);
     }
-    return w32_pe_span(p, rva, 1);
+    return win9x_convention(m, name, w32_pe_span(p, rva, 1));
 }
 struct import_binding {
     struct w32_loader *loader;
@@ -855,11 +880,19 @@ int w32_ldr_load(struct w32_loader *l, const char *name, ULONG flags, struct w32
         struct w32_error saved = l->error;
         for (ULONG i = 0; i < count; i++)
             old[i].m->dependency_count = old[i].deps;
-        /* Roll back just this transaction, including builtins first mapped
-         * during it; retain successful recursive loads with external refs. */
+        /* Roll back just this transaction; retain successful recursive loads
+         * with external refs. fx-inst-engines: a builtin first mapped during
+         * it stays registered once bound. The services never release a
+         * builtin view (services/ciuki.c unmap, f5-20C), so a forgotten one
+         * left its image mapped and every later load of that DLL failed with
+         * relocation-base-collision (Ghost Installer: FileMan.dll's missing
+         * IMAGEHLP rolled back WINMM, MPR, WINSPOOL and COMDLG32, then every
+         * tool DLL importing them was refused). A bound builtin is
+         * initialized by the next load that needs it, as Windows 98 keeps its
+         * shared-arena system DLLs loaded. */
         for (struct w32_module *n = l->modules; n; n = n->next) {
             n->mark = n->load_order <= cutoff || n->references;
-            n->builtin = n->builtin && n->mark;
+            n->builtin = n->builtin && (n->mark || n->state >= M_BOUND);
         }
         collect(l, 0);
         l->error = saved;
@@ -886,8 +919,8 @@ void *w32_ldr_proc(struct w32_loader *l, struct w32_module *m, const char *name,
     if (!p) {
         m->dependency_count = olddeps;
         for (struct w32_module *n = l->modules; n; n = n->next)
-            if (n->load_order > cutoff && !n->references && !n->busy)
-                n->builtin = 0;
+            if (n->load_order > cutoff && !n->references && !n->busy && n->state < M_BOUND)
+                n->builtin = 0;   /* a bound builtin stays (see w32_ldr_load's rollback) */
     }
     m->references--;
     if (!p && !l->transaction_depth) {

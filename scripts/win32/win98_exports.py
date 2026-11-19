@@ -260,7 +260,25 @@ DDRAW = _table([(IMPL, '''DDHAL32_VidMemAlloc DDHAL32_VidMemFree DDInternalLock 
     VidMemLargestFree AcquireDDThreadLock ReleaseDDThreadLock D3DParseUnknownCommand
     GetAliasedVidMem''')])
 
-GDI32 = _table([(IMPL, 'SetObjectOwner')])
+# fx-inst-engines: Windows 95/98 GDI32 exports the CiukiOS DLL lacked and a census installer imported
+# statically: Inno Setup 5's Compil32.exe (a Delphi 7 program launched by the finish page) was refused with
+# `missing-export gdi32.dll GetEnhMetaFilePaletteEntries` after GetFontLanguageInfo. They are the enhanced-
+# metafile, ICM, colour-space, kerning/glyph-outline and world-transform entry points of the Windows 95/98
+# GDI32 (Platform SDK "Requirements: Windows 95/98 ... Gdi32.lib", or stubs that fail on 9x), taken from
+# the pinned Wine 10.0 gdi32.spec minus the Windows XP/Vista-only additions (font resources EX, OpenType
+# Script* API, font-file data, *I glyph-index functions, ICM registry updates). A name without a CiukiOS
+# implementation is the W21 stub of this module: FALSE/NULL with ERROR_CALL_NOT_IMPLEMENTED, as Windows 9x
+# answers the NT-only world transforms. Loading never fails on them.
+GDI32 = _table([
+    (IMPL, 'SetObjectOwner'),
+    (0, '''CancelDC CreateColorSpaceA CreateDIBPatternBrush EnumEnhMetaFile EnumICMProfilesA
+        EnumICMProfilesW FixBrushOrgEx GetCharacterPlacementA GetColorSpace GetEnhMetaFileA GetEnhMetaFileW
+        GetEnhMetaFileDescriptionA GetEnhMetaFileDescriptionW GetEnhMetaFilePaletteEntries GetGraphicsMode
+        GetICMProfileA GetICMProfileW GetKerningPairs GetKerningPairsW GetLogColorSpaceA GetLogColorSpaceW
+        GetMetaFileA GetMetaFileW GetMetaRgn GetRasterizerCaps GetRelAbs GetWorldTransform
+        ModifyWorldTransform PlayEnhMetaFileRecord PolyTextOutA PolyTextOutW SetColorSpace
+        SetGraphicsMode SetICMMode SetICMProfileA SetICMProfileW SetMetaRgn SetRelAbs
+        SetVirtualResolution SetWorldTransform GetOutlineTextMetricsW GetGlyphOutline''')])
 
 # USER32: the Windows 95/98 DDEML and input/shell exports that the Visual
 # Basic 5 runtime (MSVBVM50.DLL, shipped on game CDs next to VB setup

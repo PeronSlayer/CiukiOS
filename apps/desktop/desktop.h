@@ -639,6 +639,7 @@ struct desktop {
     int (*lease_route)(struct desktop *, struct ciuki_input_lease *);
     uint32_t lease_route_published[20];
     unsigned lease_route_errors, lease_route_arms;
+    int lease_route_last_error; /* fx-hlplay: the kernel's last refusal (negative errno) */
     const uint32_t *portrait;
     uint64_t saver_idle, saver_frame, saver_poll;
     unsigned saver_active, saver_kind, saver_sequence, saver_reported;
@@ -1244,7 +1245,7 @@ void desk_receive(struct desktop *, int index, const struct ciuki_message *);
  * the shell is idle). Messages from the lease holder by opcode, from other
  * clients, and input events, per 2 s sample; zero when no lease was held. */
 void desk_lease_input(const struct desktop *) __attribute__((weak));
-int desk_lease_record_line(char *, size_t, uint64_t window_ns) __attribute__((weak));
+int desk_lease_record_line(char *, size_t, uint64_t window_ns, const char *route) __attribute__((weak));
 void desk_receive_turn(struct desktop *, int index,
     int (*receive)(int, struct ciuki_message *, uint32_t));
 void desk_queue(struct desktop *, int index, const struct ciuki_message *);
@@ -1328,6 +1329,7 @@ void desk_pointer_reload(struct desktop *);
 int desk_pointer_pending(struct desktop *); /* 1 queued/completed, 2 decoding */
 void desk_pointer_tick(struct desktop *);
 void desk_lease_route_tick(struct desktop *); /* fx-dinputdirect, input.c */
+const char *desk_lease_route_state(const struct desktop *); /* fx-hlplay: "armed" or why not (input.c) */
 int desk_pointer_install(struct desktop *, int slot, unsigned id, const void *, unsigned bytes, unsigned size);
 void desk_cursor_motion(struct desktop *);
 int desk_pointer_sync(struct desktop *);

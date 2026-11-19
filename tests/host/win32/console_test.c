@@ -114,7 +114,7 @@ BOOL W32API FreeEnvironmentStringsA(char *p) {
 #ifndef CONSOLE_ASAN
 #define CONSOLE_ASAN 0
 #endif
-static int record_spawn;
+static int record_spawn, split_spawn, split_misses;
 static DWORD spawn_command_address;
 static char spawn_image[300], spawn_command[600];
 static unsigned spawn_show, idle_waits;
@@ -154,8 +154,21 @@ static void launch_tests(void) {
   assert((CONSOLE_ASAN || !strcmp(spawn_command, "\"C:\\Game Setup\\SETUP.EXE\"  -sms")) && spawn_show == 7);
   assert(idle_waits == 2 && idle_timeout == 30000);
   assert(LoadModule("missing", &block) == 2 && idle_waits == 2);
+  /* fx-inst-engines: WinExec of an unquoted line with spaces (Gentee's UninstallString) runs through CreateProcess's
+   * split search (Microsoft Learn, CreateProcessA lpApplicationName NULL): "C:\Program", "C:\Program Files\Setup"
+   * (the kernel appends .exe) are missing, the full name is found and reaches the child quoted with the rest of the
+   * line unchanged (Wine 10.0 dlls/kernelbase/process.c get_file_name). */
+  char spaced[] = "C:\\Program Files\\Setup Generator\\uninstall.exe /log  x.log";
+  split_spawn = 1;
+  assert(WinExec(spaced, 1) == 33 && split_misses == 2 && idle_waits == 3);
+  assert(!strcmp(spawn_image, "C:\\Program Files\\Setup Generator\\uninstall.exe") && spawn_show == 1);
+  assert(spawn_command_address != (DWORD)(uintptr_t)spaced);
+  assert(!strcmp(spawn_command, "\"C:\\Program Files\\Setup Generator\\uninstall.exe\" /log  x.log"));
+  assert(!strcmp(spaced, "C:\\Program Files\\Setup Generator\\uninstall.exe /log  x.log"));
+  split_spawn = 0;
   record_spawn = 0;
   puts("PASS fx-installcompat WinExec/LoadModule: searched module, Pascal tail, show block, 30 s input-idle wait");
+  puts("PASS fx-inst-engines WinExec: unquoted spaced command line, split search, found image quoted for the child");
 }
 extern int k32_console_poll(void);
 extern void k32_console_note_thread_exit(DWORD);
@@ -165,7 +178,8 @@ extern DWORD W32API console_probe(void);
 extern DWORD W32API gui_console_probe(void);
 DWORD W32API GetLastError(void) { return error; }
 void W32API SetLastError(DWORD e) { error = e; }
-void *k32_alloc(DWORD n) { return calloc(1, n ? n : 1); }
+static void *last_alloc;   /* fx-inst-engines: CreateProcessA's quoted command line is a k32_alloc block */
+void *k32_alloc(DWORD n) { return last_alloc = calloc(1, n ? n : 1); }
 void k32_free(void *p, DWORD n) {
   (void)n;
   free(p);
@@ -279,9 +293,18 @@ int32_t w32_ciuki_call(void *args, uint32_t size) {
       snprintf(spawn_image, sizeof(spawn_image), "%s", (const char *)(high | a->image));
       spawn_show = ((const struct ciuki_w32_startup *)(high | a->startup))->show;
       spawn_command_address = a->command;
+      if (last_alloc && (DWORD)(uintptr_t)last_alloc == a->command)   /* heap, not the caller's frame */
+        snprintf(spawn_command, sizeof(spawn_command), "%s", (const char *)last_alloc);
 #if !CONSOLE_ASAN
-      snprintf(spawn_command, sizeof(spawn_command), "%s", (const char *)(high | a->command));
+      else
+        snprintf(spawn_command, sizeof(spawn_command), "%s", (const char *)(high | a->command));
 #endif
+      /* fx-inst-engines: only the full name exists; shorter splits are ERROR_FILE_NOT_FOUND. */
+      if (split_spawn && strcmp(spawn_image, "C:\\Program Files\\Setup Generator\\uninstall.exe")) {
+        split_misses++;
+        a->error = 2;
+        return 0;
+      }
     }
     spawn_flags = a->flags;
     spawn_handle_flags = a->handle_flags;

@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 static struct wr_server server;
 static unsigned calls, launches, kind, malformed, unavailable;
 static struct desk_launch_record launched;
@@ -164,8 +166,28 @@ static void registry(const char *dir)
     for(size_t i=0;i<=wn;i++){wide[2*i]=(uint8_t)expanded[i];wide[2*i+1]=0;}
     assert(!wr_put(&server,fixture_key,"UninstallString",2,wide,(uint32_t)(wn+1)*2));
     assert(ciuki_win32_uninstall_run("fixture")==-EOVERFLOW);
+    /* fx-inst-engines: an unquoted UninstallString with spaces runs as
+     * CreateProcess(NULL, line) runs it: the documented split search, first
+     * existing file (".exe" appended to a name without one), rest = arguments. */
     value(fixture_key,"UninstallString","C:\\Program Files\\unsafe.exe /x");
-    assert(ciuki_win32_uninstall_run("fixture")==-EINVAL); /* reread, reject ambiguous path */
+    assert(ciuki_win32_uninstall_run("fixture")==-ENOENT); /* reread; no candidate exists */
+    char spaced[260],spaced_file[300],first[300];
+    snprintf(spaced,sizeof(spaced),"%s/Program Files",dir);assert(!mkdir(spaced,0700));
+    snprintf(spaced,sizeof(spaced),"%s/Program Files/Setup Generator",dir);assert(!mkdir(spaced,0700));
+    snprintf(spaced_file,sizeof(spaced_file),"%s/uninstall.exe",spaced);file(spaced_file,pe,sizeof(pe));
+    snprintf(command,sizeof(command),"%s",spaced_file);value(fixture_key,"UninstallString",command);
+    launches=0;assert(ciuki_win32_uninstall_run("fixture")==123 && launches==1);
+    assert(kind==DESK_W32_PE && !strcmp(launched.target,spaced_file) && !launched.arguments[0]);
+    snprintf(command,sizeof(command),"%s/Program Files/Setup Generator/uninstall  /log x.log",dir);
+    value(fixture_key,"UninstallString",command);
+    assert(ciuki_win32_uninstall_run("fixture")==123);  /* ".exe" appended to the extensionless word */
+    assert(!strcmp(launched.target,spaced_file) && !strcmp(launched.arguments,"/log x.log"));
+    snprintf(first,sizeof(first),"%s/Program.exe",dir);file(first,pe,sizeof(pe));
+    assert(ciuki_win32_uninstall_run("fixture")==123);  /* Windows' order: the shortest existing name wins */
+    assert(!strcmp(launched.target,first) && !strncmp(launched.arguments,"Files/Setup Generator/uninstall",31));
+    assert(!unlink(first) && !unlink(spaced_file) && !rmdir(spaced));
+    snprintf(spaced,sizeof(spaced),"%s/Program Files",dir);assert(!rmdir(spaced));
+    puts("PASS unquoted UninstallString: CreateProcess split search, .exe appended, first existing name");
     /* fx-inst-msi: a Windows Installer product's entry (Wine 10.0 MSI
      * ACTION_RegisterProduct): UninstallString REG_EXPAND_SZ stored without
      * a terminator stays listed; Remove runs MSIEXEC.EXE /X{ProductCode}. */

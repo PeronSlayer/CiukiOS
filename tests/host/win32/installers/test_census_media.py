@@ -102,6 +102,105 @@ def _make(name):
 for _name in census.FAMILIES:
     setattr(CensusStageTests, 'test_%s' % _name.replace('-', '_'), _make(_name))
 del _name
+class EngineCompletionTests(unittest.TestCase):
+    """fx-inst-engines: families that reach `completed` in the census (files outside TEMP, exit code of the
+    family, the Uninstall key of those that register one) and whose uninstaller then removes the key and the
+    files. Each takes 30-150 s; absent installers skip."""
+
+    def completed(self, name, seconds, uninstall=True, leftovers=0):
+        result = run(self, name, seconds)
+        self.assertEqual(result['stage'], 'completed', result)
+        self.assertFalse([r for r in result.get('records', []) if r.startswith(('REFUSE', 'FAULT'))], result)
+        if uninstall:
+            u = result.get('uninstall', {})
+            self.assertTrue(u.get('ran') and not u.get('timeout') and u.get('key_removed'), result)
+            self.assertLessEqual(u['program_files_after'], leftovers, result)
+        return result
+
+    def test_inno_setup_4_installs_creates_shortcuts_and_uninstalls(self):
+        """Needs: the window class table beyond 64 classes (Delphi), RegCreateKeyEx under a parent handle opened
+        without KEY_CREATE_SUB_KEY, and IsBadWritePtr of a stack buffer (SHFOLDER's SHGetFolderPathA)."""
+        result = self.completed('inno-4', 240, leftovers=1)
+        self.assertGreaterEqual(result['written']['links'], 1, result)
+
+    def test_inno_setup_5_installs_creates_shortcuts_and_uninstalls(self):
+        result = self.completed('inno-5', 240)
+        self.assertGreaterEqual(result['written']['links'], 1, result)
+
+    def test_wise_32_installs_and_uninstalls(self):
+        result = self.completed('wise-32', 300)
+        self.assertGreaterEqual(result['written']['links'], 1, result)
+
+    def test_winzip_se_unreal_setup_installs_and_uninstalls(self):
+        self.completed('winzipse-ut', 300)
+
+    def test_vise_installs_and_uninstalls(self):
+        result = self.completed('vise-q3', 300)
+        self.assertGreaterEqual(result['written']['links'], 1, result)
+
+    def test_blizzard_starcraft_shareware_installs_and_uninstalls(self):
+        self.completed('blizzard-sc', 300)
+
+    def test_vendor_installers_complete(self):
+        self.completed('vendor-ta', 240, uninstall=False)   # no uninstaller: three files, MFC exit value 13 (census.EXIT_OK)
+        self.completed('vendor-jazz2', 240)                  # its uninstaller re-launches a CREATE_SUSPENDED copy
+
+    def test_winzip_se_rollercoaster_setup_installs_and_uninstalls(self):
+        """Needs SHFileOperationA with more than 64 FO_COPY pairs and missing destination folders created. The setup
+        then starts the game, whose reused Wine DPLAYX maps its shared block with MapViewOfFileEx(FILE_MAP_WRITE) at
+        0x50000000; H1 serves pagefile views read-only, so that DllMain fails (an H1 gap, recorded in the report)."""
+        result = run(self, 'winzipse-rct', 300)
+        self.assertEqual(result['stage'], 'completed', result)
+        self.assertFalse([r for r in result.get('records', []) if r.startswith(('REFUSE', 'FAULT')) and 'DPLAYX' not in r],
+                         result)
+        u = result.get('uninstall', {})
+        self.assertTrue(u.get('ran') and not u.get('timeout') and u.get('key_removed'), result)
+        self.assertEqual(u['program_files_after'], 0, result)
+
+    def test_blizzard_diablo_installs_and_uninstalls_from_its_start_menu_link(self):
+        """The Storm setup opens the CD root as a probe (ERROR_ACCESS_DENIED without backup semantics); it registers
+        no Uninstall key, so the uninstaller is the Start menu shortcut's target."""
+        result = run(self, 'blizzard-diablo', 240)
+        self.assertEqual(result['stage'], 'completed', result)
+        self.assertTrue(result.get('start_menu_uninstaller'), result)
+        u = result.get('uninstall', {})
+        self.assertTrue(u.get('ran') and not u.get('timeout'), result)
+        self.assertEqual(u['program_files_after'], 0, result)
+
+    def test_gentee_installs_and_uninstalls_as_registered(self):
+        """Its UninstallString is an unquoted path with spaces: CreateProcess's split search, the image quoted for
+        the uninstaller (argv[0]), which re-launches a copy of itself with bInheritHandles."""
+        result = run(self, 'gentee', 240)
+        self.assertEqual(result['stage'], 'completed', result)
+        u = result.get('uninstall', {})
+        self.assertTrue(u.get('ran') and u.get('key_removed'), result)
+        self.assertEqual(u['program_files_after'], 0, result)
+
+    def test_setup_factory_5_installs_and_uninstalls(self):
+        """Needs WideCharToMultiByte WC_COMPOSITECHECK (the static CRT's case tables; before, every session variable
+        lost its first two characters) and a native program for the readme association. The product's Builder,
+        started from the last page, needs OLEDLG (not yet qualified: config/wine-upper.json)."""
+        result = run(self, 'setupfactory-5', 300)
+        self.assertEqual(result['stage'], 'completed', result)
+        self.assertFalse([r for r in result.get('records', []) if r.startswith(('REFUSE', 'FAULT')) and 'oledlg' not in r],
+                         result)
+        u = result.get('uninstall', {})
+        self.assertTrue(u.get('ran') and not u.get('timeout') and u.get('key_removed'), result)
+        self.assertEqual(u['program_files_after'], 0, result)
+
+    def test_ghost_installer_installs(self):
+        """Needs CRTDLL (its unpacker DLL), the private TEB block after the NT TEB (rpcrt4's thread data),
+        USER32 LoadKeyboardLayoutA, IMAGEHLP and a failed load that keeps its bound builtins."""
+        result = run(self, 'ghost-studio', 300)
+        self.assertEqual(result['stage'], 'completed', result)
+        self.assertGreaterEqual(result['written']['links'], 1, result)
+        self.assertEqual(result['uninstall_keys'], 1, result)
+
+    def test_iexpress_vb6_runtime_package_exits_zero(self):
+        """wextract.exe treats a zero DoInfInstall result as failure; the real ADVPACK returns TRUE (see
+        test_instengines.py for the loader convention)."""
+        result = self.completed('vb6-runtime', 120, uninstall=False)
+        self.assertGreaterEqual(result['written']['system_files'], 1, result)
 
 
 if __name__ == '__main__':

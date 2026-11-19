@@ -189,9 +189,9 @@ Visual Basic Setup Toolkit: Microsoft KB Q89572, "The Microsoft Setup Toolkit fo
 - **9x LFN interface of DOS3Call** (`host/run.c`, before the INT 21h backend): the functions whose registers equal
   their short form are forwarded (7139/713A/713B/7141/7147/7156 -> 39/3A/3B/41/47/56, 7143 BL=0/1 -> 43, 7160 CL=0..2 ->
   60, 716C -> 6C); every other 71h subfunction answers CF=1 AX=7100h. WinZip SE 2.x calls 7160h then 716Ch on its own
-  image because `GetVersion` reports DOS 7; without it the stub shows "header corrupt". LFN find/volume functions are
-  not served (the shared DOS file personality has one name space); an application that needs them falls back to
-  the 8.3 functions, as on a system without LFN.
+  image because `GetVersion` reports DOS 7; without it the stub shows "header corrupt". The find/volume functions
+  (714E/714F/71A0/71A1) are served by the kernel's DOS file personality since round 2 (below); they were first
+  answered "not supported".
 - **`ShellExecute16` result**: low word of the native value, 33 if that is 32 or less; before, the adapter tried to turn
   it into a registered Win16 instance and failed the call.
 - **`lstrcpy`/`lstrcat`/`lstrcpyn` with a null source or destination** answer 0 (Wine); before, the bridge failed the task.
@@ -241,6 +241,92 @@ Watcom fixture: the properties, GDI/USER additions, null-safe string calls and t
 2. **ACME 16-bit completion on Windows 9x**: the two lawful ACME 16-bit samples found (PowerPoint Viewer 97 for 3.x,
    PowerPoint 97 Translator) refuse a 32-bit OS or need PowerPoint 4.0; the full install above uses the Windows 3.1
    `GetVersion`. A 16-bit ACME product that installs on Windows 95/98 (Office 4.x/95 era) would close it.
-3. **LFN find/volume functions** (714E/714F/71A0/71A1) answer "not supported"; Wine serves them. Needs the shared DOS
-   file personality to know long names (kernel, not this lane).
+3. ~~LFN find/volume functions answer "not supported"~~ closed in round 2 (kernel `dos_file_lfn.inc`, below).
 4. The production kernel path (QEMU, `acc-installer-*`) is not run; host fixture only.
+
+## Round 2 (2026-11-19): LFN find/volume functions, VB runtime research, ACME `GetVersion` source
+
+### Windows 9x LFN find and volume information for Win16 programs (kernel)
+
+`src/kernel/vm/dos_file_lfn.inc` (new, included by `dos_file.c`) serves INT 21h `714Eh` FindFirst, `714Fh` FindNext, `71A1h`
+FindClose and `71A0h` volume information to the Win16 host origin only (`DOS_FILE_HOST`, `src/kernel/proc/win32/win16_dos.c`;
+`dos_file_dispatch` stops chaining them for that origin; a V86/DPMI guest still reaches them through the IFS,
+`dos_unified_lfn.inc`, which the new file mirrors register for register). `sdk/win16/host/run.c` forwards the four functions
+unchanged; every other 71h subfunction still answers CF=1 AX=7100h. The packed-date/FILETIME conversion moved out of
+`dos_unified_lfn.inc` into `dos_lfn_time.inc`, shared by both personalities (no behaviour change; the fx-lfn IFS tests pass).
+
+Sources (read 2026-11-19):
+
+- Ralf Brown's Interrupt List 61, INT 21/AX=714Eh, 714Fh, 71A0h, 71A1h (https://fd.lod.bz/rbil/interrup/dos_kernel/21714e.html
+  and the sibling pages): registers; "CF set on call"; the 318-byte FindData record (tables 01778-01780: attributes at 00h,
+  creation/access/write FILETIME at 04h/0Ch/14h or DOS date-time words when SI=1, size high/low at 1Ch/20h, ASCIZ long name at
+  2Ch (260 bytes) and short name at 130h (14 bytes)); the Unicode-conversion flags returned in CX; volume flags (table 01783:
+  case-preserved 0002h, Unicode names 0004h, LFN functions 4000h); the note that Windows 95B leaves the short name empty
+  when the name has no long entry.
+- Microsoft Long Filename Specification 0.5, section 6 (explicit search handles; allowable and required attribute masks in CL
+  and CH).
+- DOSBox-X `src/dos/dos.cpp` `DOS_Int21_714e`/`714f`/`71a0`/`71a1`: explicit search handle, AX=4F00h|handle after FindNext,
+  "FAT" with CX=255, DX=260, BX=4006h.
+- FreeDOS kernel `kernel/inthndlr.c` case 0x71 (`WITHLFNAPI`): 714Eh/714Fh/71A0h/71A1h are reserved and answered "unsupported"
+  (AX=7100h). FreeDOS therefore has no implementation to follow; only that error convention is shared (for any other subfunction).
+- Wine 10.0 `dlls/krnl386.exe16/int21.c` `INT21_LongFilename` cases 4Eh/4Fh/A0h/A1h: the 16-bit-side behaviour (OEM names,
+  search handle in AX, volume information plus 4000h).
+
+Decisions: one name space (the native VFS with long-name matching, `VFS_FIND_LFN`; the 8.3 alias of 4Eh/4Fh is the same
+directory entry); FindData text fields are CP437 (the pinned page), an unrepresentable character becomes `_` and sets the
+Unicode-conversion flag; explicit handles are issued from a non-repeating counter (never 0 or FFFFh) and owned by the PSP,
+a live handle is never evicted, a closed or foreign handle is DOS 6; end of directory is DOS 18 for both calls and a missing
+ancestor DOS 3; `71A0h` names a FAT32 volume "FAT32" (Windows 98; the V86 IFS keeps answering "FAT"), "FAT", "NTFS" or "CDFS", and a buffer
+smaller than the name is DOS 24 (new error `LFN_BAD_LENGTH` mapped in `dos_file_error_from_fs`). The DTA-bound 4Eh/4Fh searches
+never match an LFN cursor (`!lfn` guards in `search`).
+
+Tests: `tests/host/dos_file_lfn_win16_test.inc` (run by `dos_file_api_test --win16`: long names and aliases, the three FILETIMEs
+against an independent days-from-civil oracle, SI=1 DOS times, attribute masks, handle lifecycle and exhaustion, PSP reclaim,
+volume information on FAT/FAT32/NTFS/CD, protected-selector limits), `tests/host/win16/apps/acme16.c` `find_checks` through
+`run.c` with the fixture's 71h handler (`app16_host_test.c`).
+
+### Visual Basic runtime and a VB-built `SETUP1.EXE` (not completed; evidence)
+
+Downloaded to `legacy/local/installers/vb-runtime16/` (local, untrusted, receipts beside each file; the Microsoft readmes declare
+the runtimes freely redistributable): `VB3RUN.EXE` (`VBRUN300.DLL`, 398416 bytes) and `VB4RUN.EXE` (`VB40016.DLL` 935632,
+`VB40032.DLL`) from the Microsoft Software Library mirror `https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/Softlib/MSLFILES/`
+(SHA-256 in the receipts), `VBDIST.EXE` (the VB3 distribution files: 16-bit OLE 2 `COMPOBJ`/`OLE2`/`STORAGE`/`OLE2DISP`/`OLE2NLS`/
+`OLE2PROX`, `COMMDLG`, `THREED.VBX`), the Setup Toolkit `TOOLKIT.EXE` and `MeggieSoft Rummy 500 v7.3 (16-bit)` (`MRUMMY.zip`), a **real VB4-16
+Setup Toolkit installer**: `SETUP.EXE` bootstrap, `SETUP1.EX_` (the VB4-built second stage, 161616 bytes, NE, imports only `VB40016`),
+`SETUP.LST`, `STKIT416.DL_`.
+
+Results on the host (`CIUKI_APP16_LIBDIR` supplies the DLLs):
+
+1. The original bootstrap `SETUP.EXE` runs, expands and copies `SETUP1.EXE`, and calls `WinExec`, which returned 11. The cause was in the
+   host, not the media: the NE plan refused `VB40016.DLL` with `parser-work-limit` because the entry table has 2010 slots and
+   `NE_MAX_ENTRIES` was 1024. **Fixed**: `NE_MAX_ENTRIES` 4096 (`sdk/win16/ne/ne.h`, and its ctypes mirror in
+   `scripts/win16/native.py`); `test_parser.test_entry_table_of_visual_basic_runtime_size` (fails with 1024).
+2. Next, `VB40016.DLL` imports `STORAGE`, `OLE2`, `COMPOBJ`, `OLE2DISP`, `OLE2NLS`, `OC25`, `TYPELIB` as real DLLs. With the VBDIST OLE 2 DLLs
+   the first five resolve; the load then stops at `OC25.DLL` (the Visual C++ 1.5 OLE control library) and would stop at `TYPELIB.DLL`: neither is in
+   any lawful free download found (the Microsoft mirror's `OC25.EXE` is only a patch, the OLE automation redistributables are samples and
+   documents). Closure of `VB40016.DLL` against the host: KERNEL 3, GDI 3, USER 24 exports missing, plus the OLE DLLs' own KERNEL/USER/GDI
+   needs (OLE2.DLL: KERNEL 4, GDI 1, USER 3; COMPOBJ: KERNEL 4, USER 2; STORAGE: KERNEL 3).
+3. VB3 (`VBRUN300.DLL`, imports `USER`, `KERNEL`, `GDI`, `KEYBOARD`, `WIN87EM` only) needs 23 exports the host lacks: USER 30 `WindowFromPoint`, 112
+   `WaitMessage`, 165 `SetCaretPos`, 183 `GetCaretPos`, 187 `EndMenu`, 196 `TabbedTextOut`, 197 `GetTabbedTextExtent`, 222/223
+   `Get/SetKeyboardState`, 237 `GetUpdateRgn`, 250 `GetMenuState`, 259-261 `Begin/Defer/EndDeferWindowPos`, 272 `IsZoomed`, 407 `CreateIcon`, 416
+   `TrackPopupMenu`, 445 `DefFrameProc`, 447 `DefMDIChildProc`, 451 `TranslateMDISysAccel`; GDI 92 `GetTextFace`; KERNEL 46 `FreeModule`, 93
+   `GetCodeHandle` (names from Wine 10.0 `user.exe16.spec`, `gdi.exe16.spec`, `krnl386.exe16.spec`). No lawful VB3-built `SETUP1.EXE` exists to
+   test them against: the Microsoft `SETUPK.EXE` ships the Setup1 sources (`SETUP1.FRM/BAS`) and `SETUPWIZ.EXE`, not a built setup.
+
+So the real VB4 second stage cannot start without `OC25.DLL`/`TYPELIB.DLL`, and the VB3 export set is untestable without a built VB3 setup.
+Needed to close it: either a lawful 16-bit `OC25.DLL` + `TYPELIB.DLL` (VB4 Pro/VC++ 1.53 redistributable media) or a VB3-Setup-Wizard-built
+setup of a 1994-1996 program; then the 23 exports above (plus whatever the run shows).
+
+### ACME `GetVersion` override: source
+
+`CIUKI_APP16_GETVERSION=0a03` makes `KERNEL.GetVersion` answer Windows 3.10, which is what Windows 98 gives a 16-bit application that
+the user marks as version-sensitive: Windows 98 Resource Kit, "Technical Notes", chapter 25 (`wrkc25_5.htm` in the extracted book):
+"If the application looks for an exact match for the version number, such as Windows version 3.10, it may not run under Windows 98. To
+resolve this problem, add the following line to the [Compatibility] section of Win.ini: compiled_module_name=0x00200000 ... If a setup
+application incorrectly detects the version of Windows 98 ... add an entry to the [Compatibility] section of Win.ini for the setup application
+(for example, SETUP=0x00200000). Install the application, and then immediately remove the section that you added." The
+override therefore reproduces a documented Windows 98 mechanism for exactly this case (an ACME `WarnOn32BitOS` product refusing a
+32-bit Windows), not an invented behaviour. The host reads no `WIN.INI [Compatibility]` yet; honouring flag `0x00200000` per module is
+the production-correct form and a possible follow-up. The same chapter says Windows 98 itself reports version 3.98, whereas the host's
+`W16_VERSION_GETVERSION` is `0x070a5f03` (3.95, DOS 7.10, Wine 10.0 `krnl386.exe16/kernel.c` `GetVersion16` answers `MAKEWORD(3,95)`):
+a one-line difference the lead may want to decide.

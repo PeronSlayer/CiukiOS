@@ -1934,6 +1934,25 @@ int W32API GetTextCharsetInfo(HDC h, FONTSIGNATURE *sig, DWORD flags) {
   }
   return r->charset;
 }
+/* fx-inst-engines: GetFontLanguageInfo, a Windows 95/98 GDI32 export (Platform SDK; Inno Setup 5's
+ * Compil32.exe imports it statically and was refused at load). The flags are derived from the selected
+ * font's code page ranges exactly as Wine 10.0 dlls/gdi32/font.c GetFontLanguageInfo does (a Latin face
+ * reports 0); an invalid device context reports GCP_ERROR (0x8000). */
+DWORD W32API GetFontLanguageInfo(HDC h) {
+  GDI_GUARD;
+  if (!gdi_dc(h))
+    return 0x8000;
+  FONTSIGNATURE sig;
+  GetTextCharsetInfo(h, &sig, 0);
+  DWORD result = 0, csb = sig.fsCsb[0];
+  if (csb & 0x003f0000)
+    result |= 1;      /* GCP_DBCS */
+  if (csb & 0x00000040)
+    result |= 0x10;   /* GCP_GLYPHSHAPE */
+  if (csb & 0x00000060)
+    result |= 2;      /* GCP_REORDER */
+  return result;
+}
 DWORD W32API SetMapperFlags(HDC h, DWORD flags) {
   GDI_GUARD;
   if (!gdi_dc(h))

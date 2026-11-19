@@ -708,10 +708,23 @@ int cvp_surface_lut_init(struct cvp_surface_lut *l, const struct ciuki_present_s
     int identity = s->format == CIUKI_PRESENT_XRGB8888 && f->bytes == 4 &&
         f->red_size == 8 && f->red_pos == 16 && f->green_size == 8 && f->green_pos == 8 &&
         f->blue_size == 8 && !f->blue_pos;
+    /* fx-hlplay round 3: the source layout is the target layout (RGB565 on
+     * r5:11 g6:5 b5:0, XRGB1555 on r5:10 g5:5 b5:0, XRGB8888 on x8r8g8b8).
+     * The XRGB8888 spare byte then lands in the target's reserved byte,
+     * which the scanout ignores (VBE 3.0 mode info: RsvdMaskSize/
+     * RsvdFieldPosition describe a reserved field), as Wine 10.0's
+     * copy_rect_32 copies whole 32-bit words for matching formats. */
+    int exact = identity ||
+        (s->format == CIUKI_PRESENT_RGB565 && f->bytes == 2 &&
+         f->red_size == 5 && f->red_pos == 11 && f->green_size == 6 && f->green_pos == 5 &&
+         f->blue_size == 5 && !f->blue_pos) ||
+        (s->format == CIUKI_PRESENT_XRGB1555 && f->bytes == 2 &&
+         f->red_size == 5 && f->red_pos == 10 && f->green_size == 5 && f->green_pos == 5 &&
+         f->blue_size == 5 && !f->blue_pos);
     for (unsigned i = 0; i < 256; ++i) {
         unsigned r = gamma ? gamma->red[i] >> 8 : i, g = gamma ? gamma->green[i] >> 8 : i;
         unsigned b = gamma ? gamma->blue[i] >> 8 : i;
-        if (r != i || g != i || b != i) identity = 0;
+        if (r != i || g != i || b != i) identity = exact = 0;
         l->red[i] = (uint32_t)(r >> (8 - f->red_size)) << f->red_pos;
         l->green[i] = (uint32_t)(g >> (8 - f->green_size)) << f->green_pos;
         l->blue[i] = (uint32_t)(b >> (8 - f->blue_size)) << f->blue_pos;
@@ -720,9 +733,18 @@ int cvp_surface_lut_init(struct cvp_surface_lut *l, const struct ciuki_present_s
         uint32_t v = s->format == CIUKI_PRESENT_INDEX8 ? palette[i] : 0;
         l->index[i] = l->red[(v >> 16) & 255] | l->green[(v >> 8) & 255] | l->blue[v & 255];
     }
+    for (unsigned i = 0; i < 64; ++i) {
+        if (i < 32) {
+            l->r5[i] = l->red[(i << 3) | (i >> 2)];
+            l->g5[i] = l->green[(i << 3) | (i >> 2)];
+            l->b5[i] = l->blue[(i << 3) | (i >> 2)];
+        }
+        l->g6[i] = l->green[(i << 2) | (i >> 4)];
+    }
     l->width = s->width; l->format = (uint8_t)s->format;
     l->source_bytes = (uint8_t)cvp_surface_bytes(s->format); l->bytes = f->bytes;
     l->identity = (uint8_t)identity;
+    l->exact = (uint8_t)exact;
     return CVP_OK;
 }
 static inline uint32_t lut_pixel(const struct cvp_surface_lut *l, const uint8_t *p)
@@ -750,6 +772,34 @@ int cvp_surface_convert(const struct cvp_surface_lut *l, const uint8_t *src, uns
     unsigned sb = l->source_bytes;
     if (scale == 1) {
         src += (size_t)first * sb;
+        if (sb == 2 && l->bytes != 1) {
+            /* fx-hlplay round 3: RGB565/XRGB1555 sources (an RGB555 mode, a
+             * gamma ramp, a 32 bpp mode): one lookup per field, the values
+             * lut_pixel gives. */
+            const cvp_half *in = (const cvp_half *)src;
+            int rgb565 = l->format == CIUKI_PRESENT_RGB565;
+            if (l->bytes == 2 && rgb565)
+                for (unsigned x = 0; x < count; ++x) {
+                    unsigned v = in[x];
+                    ((cvp_half *)dest)[x] = (uint16_t)(l->r5[v >> 11] | l->g6[(v >> 5) & 63] | l->b5[v & 31]);
+                }
+            else if (l->bytes == 2)
+                for (unsigned x = 0; x < count; ++x) {
+                    unsigned v = in[x];
+                    ((cvp_half *)dest)[x] = (uint16_t)(l->r5[(v >> 10) & 31] | l->g5[(v >> 5) & 31] | l->b5[v & 31]);
+                }
+            else if (rgb565)
+                for (unsigned x = 0; x < count; ++x) {
+                    unsigned v = in[x];
+                    ((cvp_word *)dest)[x] = l->r5[v >> 11] | l->g6[(v >> 5) & 63] | l->b5[v & 31];
+                }
+            else
+                for (unsigned x = 0; x < count; ++x) {
+                    unsigned v = in[x];
+                    ((cvp_word *)dest)[x] = l->r5[(v >> 10) & 31] | l->g5[(v >> 5) & 31] | l->b5[v & 31];
+                }
+            return CVP_OK;
+        }
         if (l->identity) {
             for (unsigned x = 0; x < count; ++x)
                 ((cvp_word *)dest)[x] = ((const cvp_word *)src)[x] & 0xffffffu;

@@ -6,6 +6,7 @@ void lease_perf_begin(uint32_t,uint32_t,uint32_t,uint32_t) __attribute__((weak))
 void lease_perf_end(uint32_t) __attribute__((weak));
 void lease_perf_syscall(uint32_t,uint64_t,uint32_t,uint32_t) __attribute__((weak));
 void lease_perf_fault(uint32_t) __attribute__((weak));
+void lease_perf_vm(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,int32_t) __attribute__((weak)); /* fx-hlplay round 2 */
 void lease_perf_file(uint32_t,uint32_t,uint32_t,uint64_t) __attribute__((weak));
 void lease_perf_path(uint32_t,uint32_t,uint32_t,const char *) __attribute__((weak));
 #endif

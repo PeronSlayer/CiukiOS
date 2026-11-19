@@ -388,12 +388,12 @@ BOOL W32API DragDetect(HWND h, POINT start) {
     MSG m;
     if (GetCapture() != h)
       break;
-    if (PeekMessageA(&m, 0, 0x100, 0x109, 1)) { /* keyboard */
+    if (u32_peek(&m, 0, 0x100, 0x109, 1)) { /* keyboard */
       if (m.message == WM_KEYDOWN && m.wParam == 0x1b)
         break;
       continue;
     }
-    if (PeekMessageA(&m, 0, 0x200, 0x20d, 1)) { /* mouse */
+    if (u32_peek(&m, 0, 0x200, 0x20d, 1)) { /* mouse */
       if (m.message == WM_LBUTTONUP || m.message == WM_RBUTTONUP)
         break;
       if (m.message == WM_MOUSEMOVE && !PtInRect(&r, m.pt)) {

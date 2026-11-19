@@ -88,7 +88,9 @@ struct dos_file_description {
 };
 struct dos_file_device { char name[9]; struct dos_file_far header; uint16_t info; bool used; };
 /* FCB cursors own mutable positions; handle authorities admit copied DTAs. */
-struct dos_file_cursor { bool used,fcb; uint32_t id,nonce; uint16_t psp; uint8_t drive;
+/* lfn: a Windows 9x 714Eh/714Fh/71A1h search owned by an explicit handle
+ * (never a DTA); required is its CH attribute mask. Host (Win16) origin only. */
+struct dos_file_cursor { bool used,fcb,lfn; uint32_t id,nonce; uint16_t psp,handle; uint8_t drive,required;
     struct vfs_find find; struct vfs_table *table; };
 struct dos_file_trace {
     struct dos_file_frame frame;
@@ -111,6 +113,7 @@ struct dos_file {
     uint64_t sequence,request_sequence,deadline,token,request_wall,request_monitor;
     enum dos_file_origin origin; uint8_t vector,request_indos;
     uint32_t transferred,search_sequence,temp_sequence;
+    uint16_t lfn_next; /* last 714Eh search handle issued (never 0 or FFFFh) */
     struct dos_file_frame pending,callback;
     struct vfs_request request;
     struct vfs_wait_info wait;

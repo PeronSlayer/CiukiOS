@@ -108,8 +108,14 @@ LRESULT u32_invoke(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   u32_hooks(4, 0, 0, (LPARAM)&call);
   return u32_call_proc(proc, w->unicode, 0, h, m, wp, lp);
 }
-BOOL u32_sent(void) {
-  u32_session_pump();
+/* fx-hlplay: SESSION polls the session notifications first (one W32_SERVICE
+ * call). PeekMessage polls them once per call through u32_pump and asks for
+ * sent messages without it: an empty PeekMessage made three of these calls
+ * (upd12a: Service 512.9 was 8083 of 28082 calls a second of Half-Life's
+ * launcher loop). */
+static BOOL sent_message(BOOL session) {
+  if (session)
+    u32_session_pump();
   struct u32_thread *t = u32_thread();
   if (!t)
     return 0;
@@ -172,6 +178,7 @@ done:
   u32_free(frame);
   return 1;
 }
+BOOL u32_sent(void) { return sent_message(1); }
 BOOL W32API InSendMessage(void) {
   U32_GUARD;
   struct u32_thread *t = u32_thread();
@@ -388,7 +395,7 @@ static void msg_from(MSG *m, const struct ciuki_w32_message *n) {
   *m = (MSG){(HWND)(uintptr_t)n->window, n->message, n->wparam,
              (int32_t)n->lparam,         n->time,    {n->x, n->y}};
 }
-static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own_windows) {
+static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own_windows,BOOL yield) {
   U32_GUARD;
   if (!out || lo > hi || (h && h != (HWND)(intptr_t)-1 && !IsWindow(h)))
     return u32_fail(1400);
@@ -398,10 +405,12 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
   UINT mask = flags >> 16;
   if (!mask)
     mask = QS_ALLINPUT;
+  /* fx-hlplay: the session notifications are polled once, by u32_pump. */
+  u32_session_pump();
   if (mask & QS_SENDMESSAGE)
-    while (u32_sent()) {
+    while (sent_message(0)) {
     }
-  u32_pump();
+  u32_pump_without_session();
   u32_winevent_dispatch();
   u32_mark();
   DWORD windows[U32_WINDOWS], count = 0;
@@ -431,7 +440,7 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
     }
   }
   if (mask & QS_SENDMESSAGE)
-    while (u32_sent()) {
+    while (sent_message(0)) {
     }
   struct u32_window *paint = 0;
   for (UINT i = 0; (mask & QS_PAINT) && i < U32_WINDOWS; i++) {
@@ -492,6 +501,18 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
    * since the last paced batch go to the desktop now, whether the thread
    * blocks next or keeps polling (a PeekMessage loop). */
   u32_flush_now();
+  /* fx-hlplay: an empty queue yields the processor, unless PM_NOYIELD
+   * (ReactOS win32ss/user/ntuser/message.c co_IntGetPeekMessage: IdlePing,
+   * then ZwYieldExecution when !(RemoveMsg & PM_NOYIELD); Wine 10.0
+   * win32u/message.c NtUserPeekMessage: flush_window_surfaces(TRUE), then
+   * NtYieldExecution). A game whose launcher thread polls PeekMessage
+   * (Half-Life, upd12a: thread #93 at 300-650 ms/s beside the engine thread)
+   * no longer competes for whole quanta with the thread doing the work.
+   * Only the public PeekMessage yields: USER's own loops (GetMessage,
+   * modal loops) block right after an empty peek, as Wine's internal
+   * peek_message does not yield. */
+  if (yield)
+    u32_yield();
   return 0;
 found:
   t->last = *out;
@@ -512,9 +533,11 @@ found:
   return 1;
 }
 BOOL W32API PeekMessageA(MSG *out, HWND h, UINT lo, UINT hi, UINT flags)
-{return peek_message(out,h,lo,hi,flags,0);}
+{return peek_message(out,h,lo,hi,flags,0,!(flags & 2u /* PM_NOYIELD */));}
+BOOL u32_peek(MSG *out, HWND h, UINT lo, UINT hi, UINT flags)
+{return peek_message(out,h,lo,hi,flags,0,0);}
 BOOL u32_modal_peek(MSG *out,UINT flags)
-{return peek_message(out,0,0,0,flags,1);}
+{return peek_message(out,0,0,0,flags,1,0);}
 BOOL W32API GetMessageA(MSG *out, HWND h, UINT lo, UINT hi) {
   U32_GUARD;
   if (!out || lo > hi || (h && h != (HWND)(intptr_t)-1 && !IsWindow(h))) {
@@ -524,7 +547,7 @@ BOOL W32API GetMessageA(MSG *out, HWND h, UINT lo, UINT hi) {
   struct ciuki_w32_system_args idle = {.action = W32_S_LAUNCH_IDLE};
   idle.header = (struct ciuki_w32_header){1, sizeof(idle), W32_SYSTEM, 0};
   u32_backend.call(&idle, sizeof(idle));
-  while (!PeekMessageA(out, h, lo, hi, 1)) {
+  while (!u32_peek(out, h, lo, hi, 1)) {
     DWORD r = MsgWaitForMultipleObjectsEx(0, 0, W32_INFINITE, QS_ALLINPUT,
                                           MWMO_INPUTAVAILABLE);
     if (r == W32_WAIT_FAILED)

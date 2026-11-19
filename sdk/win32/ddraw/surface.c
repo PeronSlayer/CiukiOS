@@ -122,6 +122,11 @@ DDRESULT dd_create_surface(DD *c, const DDDESC *desc, DD **out, void *outer) {
     return DDERR_OUTOFMEMORY;
   init_surface(s, d, caps);
   dd_set_format(&s->dib, depth);
+  /* fx-hlplay round 4: the primary (and its flip chain) has the leased
+   * mode's own 16-bit layout, as on Windows 98 (DDPIXELFORMAT of a 5:5:5
+   * mode: 7C00h/3E0h/1Fh); its frames then reach the screen unconverted. */
+  if (primary)
+    dd_lease_masks(&s->dib, d->lease.active && dd_lease_555(&d->lease));
   const struct ciuki_w32_compat *compat = w32_shim_current();
   if (depth == 16 && compat &&
       (compat->mask & W32_SHIM_BIT(W32_SH_DDRAW_555))) {

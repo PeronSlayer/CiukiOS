@@ -1,5 +1,6 @@
 /* CreateProcess image search and private preparation/publication transaction.
- * The command line is copied as one string, never parsed by the kernel.
+ * The command line is copied as one string for a Win32 child; a native
+ * (ELF) child gets it split into argv (native_arguments).
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/files.h>
 #include <ciuki/kernel.h>
@@ -30,7 +31,7 @@ static int joined(struct process *p, const char *dir, unsigned n,
 }
 /* PATH is part of the ACP environment; image/loader path records are UTF-8.
  * Mapping: Microsoft CP1252 table, Unicode vendor mapping dated 1998-04-15. */
-static int environment_directory(const char *text,unsigned n,char out[FS_PATH_BYTES]) {
+static int ansi_utf8(const char *text,unsigned n,char *out,unsigned cap) {
   static const uint16_t specials[32]={
     0x20ac,0x81,0x201a,0x192,0x201e,0x2026,0x2020,0x2021,
     0x2c6,0x2030,0x160,0x2039,0x152,0x8d,0x17d,0x8f,
@@ -40,7 +41,7 @@ static int environment_directory(const char *text,unsigned n,char out[FS_PATH_BY
   for (unsigned i=0;i<n;i++) {
     unsigned c=(uint8_t)text[i];if(c>=128&&c<160)c=specials[c-128];
     unsigned take=c<128 ? 1 : c<2048 ? 2 : 3;
-    if(at+take>=FS_PATH_BYTES)return -ENAMETOOLONG;
+    if(at+take>=cap)return -ENAMETOOLONG;
     if(take==3)out[at++]=(char)(0xe0|(c>>12));
     if(take>=2)out[at++]=(char)((take==2 ? 0xc0 : 0x80)|((c>>6)&(take==2 ? 31 : 63)));
     out[at++]=(char)(take==1 ? c : 0x80|(c&63));
@@ -95,6 +96,18 @@ static int executable(struct process *p, const char *image, const char *env,
     if (name[i] == '.')
       ext = true;
   }
+  /* fx-inst-engines: a CiukiOS native program ("/Programs/ciuknote", the
+   * builtin namespace of qualified_image, a single leading slash) has no
+   * extension. The file associations name them (apps/w32srv/defaults.c:
+   * txtfile "/Programs/ciuknote" "%1"), so ShellExecute of a readme from a
+   * Win32 setup reaches here; the name as given is tried before the Windows
+   * rule's ".exe", which would name a file that does not exist. */
+  if (!ext && name[0] == '/' && name[1] != '/' && name[1] != '\\') {
+    memcpy(resolved, name, n + 1);
+    int e = w32_loader_open(p, name, file);
+    if (e != -ENOENT && e != -ENOTDIR)
+      return e;
+  }
   if (!ext) {
     if (n + 4 >= sizeof(name))
       return -ENAMETOOLONG;
@@ -132,7 +145,7 @@ static int executable(struct process *p, const char *image, const char *env,
         while (*q && *q != ';')
           q++;
         char directory[FS_PATH_BYTES];
-        e=environment_directory(start,(unsigned)(q-start),directory);
+        e=ansi_utf8(start,(unsigned)(q-start),directory,FS_PATH_BYTES);
         if (!e) e=joined(p,directory,(unsigned)strlen(directory),name,resolved,file);
         if (e != -ENOENT && e != -ENOTDIR)
           return e;
@@ -142,6 +155,90 @@ static int executable(struct process *p, const char *image, const char *env,
       break;
     }
   return e;
+}
+/* fx-inst-engines: the arguments of a native (ELF) child started through
+ * CreateProcess. A Win32 caller passes one command line; a native program
+ * reads argv. The first token (the image as the caller spelled it) is
+ * skipped, the rest is split by the Microsoft C runtime rules that
+ * CommandLineToArgvW documents (Microsoft Learn, "Parsing C command-line
+ * arguments": white space separates, double quotes group, 2n backslashes
+ * before a quote give n and open/close the group, 2n+1 give n and a literal
+ * quote, other backslashes are literal). Each argument is converted from the
+ * ANSI code page (CP1252, ansi_utf8 as for PATH) to UTF-8, and one that is a drive
+ * path ("C:\\...") becomes the native path the program opens, as the
+ * desktop's own launcher passes native paths. Before, the child got only its
+ * image name: "/Programs/ciuknote" "C:\\...\\readme.txt" opened no file. */
+static int native_arguments(struct process *p, const char *command,
+                            struct proc_strings *strings) {
+  char *buffer = w32_alloc(32768 * 4 + FS_PATH_BYTES + CIUKI_PATH_MAX);
+  if (!buffer)
+    return -ENOMEM;
+  char *arg = buffer, *utf8 = buffer + 32768, *full = utf8 + 32768 * 3,
+       *native = full + FS_PATH_BYTES;
+  const char *q = command;
+  while (*q == ' ' || *q == '\t')
+    q++;
+  if (*q == '"') {
+    q++;
+    while (*q && *q != '"')
+      q++;
+    if (*q)
+      q++;
+  } else
+    while (*q && *q != ' ' && *q != '\t')
+      q++;
+  int err = 0;
+  for (;;) {
+    while (*q == ' ' || *q == '\t')
+      q++;
+    if (!*q)
+      break;
+    unsigned at = 0;
+    bool quoted = false;
+    while (*q && (quoted || (*q != ' ' && *q != '\t'))) {
+      unsigned slashes = 0;
+      while (*q == '\\') {
+        slashes++;
+        q++;
+      }
+      if (*q == '"') {
+        for (unsigned i = 0; i < slashes / 2 && at < 32767; i++)
+          arg[at++] = '\\';
+        if (slashes & 1) {
+          if (at < 32767)
+            arg[at++] = '"';
+        } else if (quoted && q[1] == '"') {
+          if (at < 32767)
+            arg[at++] = '"';
+          q++;
+        } else
+          quoted = !quoted;
+        q++;
+        continue;
+      }
+      for (unsigned i = 0; i < slashes && at < 32767; i++)
+        arg[at++] = '\\';
+      if (*q && (quoted || (*q != ' ' && *q != '\t'))) {
+        if (at < 32767)
+          arg[at++] = *q;
+        q++;
+      }
+    }
+    arg[at] = 0;
+    err = ansi_utf8(arg, at, utf8, 32768 * 3);
+    if (err)
+      break;
+    const char *text = utf8;
+    if (((utf8[0] | 0x20) >= 'a' && (utf8[0] | 0x20) <= 'z') && utf8[1] == ':' &&
+        (utf8[2] == '\\' || utf8[2] == '/') && strlen(utf8) < FS_PATH_BYTES &&
+        !w32_native_path(p, utf8, native, full))
+      text = native;
+    err = proc_strings_add(strings, text, (uint32_t)strlen(text) + 1, false);
+    if (err)
+      break;
+  }
+  w32_free(buffer, 32768 * 4 + FS_PATH_BYTES + CIUKI_PATH_MAX);
+  return err;
 }
 /* fx-dosfromwin: the command interpreter. Windows 98 programs run batch
  * steps as "command.com /c ..." or through COMSPEC (the C runtime's
@@ -286,6 +383,8 @@ uint32_t w32_process_call(struct proc_thread *t,
     err = proc_strings_add(strings, shell ? shell_command : command,
                            (uint32_t)strlen(shell ? shell_command : command) + 1,
                            false);
+  else if (!err)
+    err = native_arguments(t->process, command, strings);
   if (!err)
     for (unsigned at = 0; at < a->environment_bytes && env[at];) {
       unsigned n = (unsigned)strlen(env + at) + 1;

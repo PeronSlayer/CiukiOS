@@ -150,6 +150,10 @@ class User32Tests(unittest.TestCase):
         for mode in ('640x480x16','800x600x16','800x600x32'):
             self.assertIn('TRACE fx-hlfix GDI presenter '+mode+':',output)
             self.assertIn('TRACE fx-hlfix DirectDraw software renderer '+mode+':',output)
+        self.assertIn('TRACE fx-hlplay round 3: a full-screen window on a 16- or 32-bit lease draws into a back buffer',output)
+        self.assertIn('TRACE fx-hlplay round 4: a 16-bit lease of a 5:5:5 mode',output)
+        self.assertIn('TRACE fx-hlplay round 2 DirectDraw RGB555 primary: 10 flips converted to RGB565 with no allocation per frame',output)
+        self.assertIn('TRACE fx-hlplay round 4 DirectDraw on a 5:5:5 lease: primary and GetDisplayMode report 7C00/3E0/1F',output)
         self.assertIn('PASS IMM production USER:',output)
         self.assertNotIn('imm32.dll!',output)
         self.assertIn('[win32] exit pid=',output)
@@ -157,6 +161,8 @@ class User32Tests(unittest.TestCase):
                      'TRACE CF_BITMAP','TRACE DrawIconEx','TRACE palette callbacks','TRACE ddraw on USER seam'):
             self.assertIn(line,output)
         self.assertIn('PASS USER windows messages input paint clipboard',output)
+        # fx-inst-engines: more than 64 registered classes (the Unreal setup asserted on the 65th).
+        self.assertIn('TRACE fx-inst-engines class table: 300 classes registered, windowed and unregistered',output)
         # fx-t31-ddraw: hidden windows are never painted synchronously (hl.exe video options).
         self.assertIn('TRACE fx-t31-ddraw hidden windows:',output)
         # fx-deskaccel round 2: ScrollWindowEx/ScrollDC hints (DESK_SCROLL).
