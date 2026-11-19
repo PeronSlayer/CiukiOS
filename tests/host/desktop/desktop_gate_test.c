@@ -558,8 +558,10 @@ static void idle_policy_test(void)
     d->damage.count=1; d->next_frame_ns=now+2000000ull;
     assert(desktop_pause_ns(d,now,0,UINT64_MAX)==2000000ull);
     d->next_frame_ns=now; assert(desktop_pause_ns(d,now,0,UINT64_MAX)==1000000ull); d->damage.count=0;
+    /* fx-deskmotion: the next outline position is one refresh after the last
+     * on the animation's clock (started 22 ms ago: the second at 33.3 ms). */
     d->animation.active=1; d->animation.started=now-22000000ull;
-    assert(desktop_pause_ns(d,now,0,UINT64_MAX)==3000000ull); d->animation.active=0;
+    assert(desktop_pause_ns(d,now,0,UINT64_MAX)==2*DESK_FRAME_NS-22000000ull); d->animation.active=0;
     struct desk_client *c=&d->clients[0]; c->channel=3; c->hello=1; c->next_ping_ns=now+4000000ull;
     assert(desktop_pause_ns(d,now,0,UINT64_MAX)==4000000ull);
     c->ping_pending=1; c->ping_sent_ns=now-4995000000ull;

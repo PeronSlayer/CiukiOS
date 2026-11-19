@@ -2123,7 +2123,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_USERS, "You cannot delete, change the type of or turn off the account you are using. | Impossibile eliminare, cambiare tipo o disattivare l'account in uso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Your Windows password was changed. | La password di Windows è stata modificata."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Your account: | Account personale:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_VISUAL_EFFECTS, "Animate menus | Anima i menu"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_VISUAL_EFFECTS, "Animate windows, menus and lists | Anima finestre, menu ed elenchi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_VISUAL_EFFECTS, "Computer and About use the approved Ciuki portrait. | Computer e Informazioni usano il ritratto ufficiale di Ciuki."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_VISUAL_EFFECTS, "Delete sign | Simbolo Elimina"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_VISUAL_EFFECTS, "Desktop icons | Icone del desktop"}, /* l10n-ignore: bilingual index from marked source text; never displayed */

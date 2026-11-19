@@ -5149,15 +5149,28 @@ static void test_g23_appearance(void) {
   CHECK(SystemParametersInfoA(38,0,&enabled,0) && enabled);
   CHECK(SystemParametersInfoA(74,0,&enabled,0) && enabled);
   CHECK(SystemParametersInfoA(0x1002,0,&enabled,0) && enabled);
+  /* fx-deskmotion: SPI_GETANIMATION reads Effects' window animation (on by
+   * default, AP_NO_WINDOW_ANIMATION off); cbSize must be 8. */
+  uint8_t anim[8]={0}; w32_put32(anim,8);
+  CHECK(SystemParametersInfoA(72,8,anim,0) && w32_u32(anim+4)==1);
+  w32_put32(anim,12); CHECK(!SystemParametersInfoA(72,12,anim,0) && GetLastError()==87);
   /* The fixture refuses disk writes: failed shared setters retain the value. */
   CHECK(!SystemParametersInfoA(37,0,0,1));
   CHECK(SystemParametersInfoA(38,0,&enabled,0) && enabled);
+  w32_put32(anim,8); w32_put32(anim+4,0); CHECK(!SystemParametersInfoA(73,8,anim,1));
+  CHECK(SystemParametersInfoA(72,8,anim,0) && w32_u32(anim+4)==1);
   w32_put32(ncm,339); CHECK(!SystemParametersInfoA(42,339,ncm,0) && GetLastError()==87);
 #ifndef U32_TEST_EXTERNAL_MODULES
   g23_files_enabled=1; strcpy(g23_config,"keyboard=it\nfuture_key=kept\n");
   CHECK(SystemParametersInfoA(37,0,0,1));
   CHECK(strstr(g23_config,"future_key=kept\n") && strstr(g23_config,"appearance="));
   CHECK(SystemParametersInfoA(38,0,&enabled,0) && !enabled);
+  /* fx-deskmotion: SPI_SETANIMATION writes the same appearance record. */
+  w32_put32(anim,8); w32_put32(anim+4,0); CHECK(SystemParametersInfoA(73,8,anim,1));
+  CHECK(strstr(g23_config,"appearance=") && SystemParametersInfoA(72,8,anim,0) && w32_u32(anim+4)==0);
+  CHECK(SystemParametersInfoA(0x1002,0,&enabled,0) && enabled);   /* menus keep their own bit */
+  w32_put32(anim+4,1); CHECK(SystemParametersInfoA(73,8,anim,1));
+  CHECK(SystemParametersInfoA(72,8,anim,0) && w32_u32(anim+4)==1);
   /* A long profile containing saved cursor paths survives a Win32
    * appearance write; the former 32 KiB ceiling refused this profile. */
   memset(g23_config,'#',36000); g23_config[36000]='\n';

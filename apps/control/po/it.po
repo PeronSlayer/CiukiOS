@@ -2946,8 +2946,8 @@ msgid "&Smooth edges of screen fonts"
 msgstr "&Smussa i bordi dei caratteri dello schermo"
 
 #: apps/control/app.c
-msgid "&Animate menus"
-msgstr "&Anima i menu"
+msgid "&Animate windows, menus and lists"
+msgstr "&Anima finestre, menu ed elenchi"
 
 #: apps/control/app.c
 msgid "Visual effects"

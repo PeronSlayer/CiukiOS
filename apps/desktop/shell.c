@@ -6832,7 +6832,21 @@ void desk_shell_tick(struct desktop *d)
         if(m->opened && d->now_ns>=m->opened) {
             unsigned step=(unsigned)((d->now_ns-m->opened)/20000000ull+1);
             if(step>6) step=6;
-            if(step!=m->animation_step) { damage(d,outer(m->box)); m->animation_step=step; }
+            if(step!=m->animation_step) {
+                /* fx-deskmotion: the roll (Windows 98 menu animation) damages only the rows
+                 * this step reveals, so each menu pixel is composed once while it unrolls,
+                 * not six times; the last step adds the shadow draw_menu clipped meanwhile. */
+                struct desk_box o=outer(m->box);
+                int from=m->box.y+(int)m->animation_step*m->box.h/6, to=m->box.y+(int)step*m->box.h/6;
+                if(step==6) {
+                    damage(d,(struct desk_box){o.x,o.y,o.w,m->box.y-o.y});
+                    damage(d,(struct desk_box){o.x,o.y,m->box.x-o.x,o.h});
+                    damage(d,(struct desk_box){m->box.x+m->box.w,o.y,o.x+o.w-m->box.x-m->box.w,o.h});
+                    to=o.y+o.h;
+                }
+                if(to>from) damage(d,(struct desk_box){m->box.x,from,m->box.w,to-from});
+                m->animation_step=step;
+            }
             if(step==6) m->opened=0;
         }
     }

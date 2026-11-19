@@ -1052,6 +1052,7 @@ struct du_widget *du_dialog_item_at(struct du_ui *, int x, int y);
 int du_timer_start(struct du_ui *, int id, uint64_t interval_ns, int repeat);
 void du_timer_stop(struct du_ui *, int id);
 void du_tick(struct du_ui *, uint64_t now);
+int du_menu_reveal_box(const struct du_ui *, struct du_rect *box);   /* fx-deskmotion */
 uint64_t du_next_deadline(const struct du_ui *);
 void du_clipboard_set(const char *);
 const char *du_clipboard_get(void);

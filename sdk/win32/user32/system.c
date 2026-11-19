@@ -961,6 +961,23 @@ BOOL W32API SystemParametersInfoA(UINT action, UINT param, void *out,
     return global;
   }
   u32_settings();
+  /* fx-deskmotion: ANIMATIONINFO.iMinAnimate is the desktop's window
+   * animation setting (Display Properties > Effects, AP_NO_WINDOW_ANIMATION). */
+  if(appearance_set && action==72) {
+    if(!out || w32_u32(out)!=8) return u32_fail(87);
+    w32_put32((uint8_t *)out+4,!(appearance.effects&AP_NO_WINDOW_ANIMATION)); return 1;
+  }
+  if(action==73) {   /* like SPI_SETDRAGFULLWINDOWS below: the desktop's record is the setting */
+    if(!out || w32_u32(out)!=8) return u32_fail(87);
+    struct appearance next=appearance;
+    if(!appearance_set) ap_default(&next,5);
+    next.effects=(uint16_t)(w32_u32((const uint8_t *)out+4) ? next.effects&~AP_NO_WINDOW_ANIMATION : next.effects|AP_NO_WINDOW_ANIMATION);
+    if(!u32_appearance_commit(&next)) return 0;
+    appearance=next; appearance_set=1; spi.min_animate=!(next.effects&AP_NO_WINDOW_ANIMATION);
+    if(flags&2) for(UINT i=0;i<U32_WINDOWS;i++)
+      if(u32_windows[i].handle && !u32_windows[i].parent) SendNotifyMessageA(u32_windows[i].handle,0x1a,action,0);
+    return 1;
+  }
   if(appearance_set && (action==38 || action==74 || action==0x1002)) {
     if(!out) return u32_fail(87);
     *(BOOL *)out=!!(appearance.effects&(action==38 ? AP_FULL_DRAG : action==74 ? AP_SMOOTH : AP_MENU_ANIMATION)); return 1;

@@ -27,6 +27,9 @@ bool swdib_footprint(const struct swdib_command *);
 /* Validated/staged command only. pause is at completed CPU tile boundaries;
  * cancellation is observed by the executor after this record completes. */
 void swdib_execute(const struct swdib_command *, void (*pause)(void *), void *);
+/* fx-deskmotion: WRITE/FILL replays by rows (default); host tests clear it
+ * to compare with the per-pixel loop. */
+extern bool swdib_row_paths;
 uint32_t swdib_cursor_argb(const struct fb_device *, uint32_t, uint32_t);
 uint32_t swdib_cursor_mono(const struct fb_device *, uint32_t, unsigned, unsigned, uint32_t, uint32_t);
 uint32_t swdib_pack(const struct fb_device *, uint32_t);
