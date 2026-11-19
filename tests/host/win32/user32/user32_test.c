@@ -56,7 +56,7 @@ unsigned ui_kernel_idle_end(uint64_t *);
 DWORD W32API WaitForInputIdle(HANDLE, DWORD);
 static DWORD errors[3];
 DWORD W32API GetLastError(void) { return errors[ui_kernel_current()]; }
-void W32API SetLastError(DWORD n) { errors[ui_kernel_current()] = n; }
+void W32API SetLastError(DWORD n) { errors[ui_kernel_current()] = n; if (n && getenv("CIUKI_USER_ERRTRACE")) fprintf(stderr, "LASTERROR %u\n", n); }
 DWORD W32API GetCurrentThreadId(void) { return ui_kernel_tid(); }
 DWORD W32API GetCurrentProcessId(void) { return ui_kernel_pid(); }
 /* fx-bc-pr gdi32 spool records stamp submission times; this fixture has no kernel32 clock. */
@@ -624,6 +624,13 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       }
       return 0;
     }
+    /* fx-inst-win16: an original installer on the Win16 harness paints for
+     * minutes; CIUKI_USER_OUTGOING_RING keeps the newest half instead of
+     * stopping (the assertions of every other fixture keep the full log). */
+    if (outgoing_count == sizeof(outgoing) / sizeof(outgoing[0]) && getenv("CIUKI_USER_OUTGOING_RING")) {
+      memmove(outgoing, outgoing + outgoing_count / 2, (outgoing_count - outgoing_count / 2) * sizeof(outgoing[0]));
+      outgoing_count -= outgoing_count / 2;
+    }
     CHECK(outgoing_count < sizeof(outgoing) / sizeof(outgoing[0]));
     struct ciuki_message *sent = (void *)(uintptr_t)b;
     outgoing[outgoing_count++] = *sent;
@@ -1051,6 +1058,26 @@ static void input_event(struct u32_window *w, UINT type, UINT code,
                         UINT value) {
   UINT data[10] = {0, 0, 0, type, 0, 0, code, value, 0, 0};
   event(w, DESK_KEY, data, 10);
+}
+/* fx-inst-win16: the operator's "defaults" action (h1_game.c
+ * "defaults=IDLE_MS,MAX"): Enter (key down, TEXT CR, key up) for a window,
+ * so a dialog of an original installer takes its default button. */
+void ui_fixture_input(HWND window, UINT scancode, UINT ch);
+void ui_fixture_enter(HWND window) { ui_fixture_input(window, 28, '\r'); }
+/* A key (SET 1 scancode, 0 for none) and its character (0 for none) for the
+ * topmost enabled window: a typed letter is a character alone. */
+void ui_fixture_input(HWND window, UINT scancode, UINT ch) {
+  struct u32_window *w = window ? u32_window(window) : 0;
+  /* No window named: the topmost visible enabled top-level window. */
+  for (UINT i = 0; !window && i < U32_WINDOWS; i++) {
+    struct u32_window *c = &u32_windows[i];
+    if (c->handle && !c->parent && (c->style & 0x10000000u) && !(c->style & 0x08000000u) && (!w || c->z > w->z))
+      w = c;
+  }
+  if (!w || in_tail - in_head > 250) return;
+  if (scancode) input_event(w, CIUKI_INPUT_KEY, scancode, 1);
+  if (ch) input_event(w, CIUKI_INPUT_TEXT, ch, 0);
+  if (scancode) input_event(w, CIUKI_INPUT_KEY, scancode, 0);
 }
 static void g12_input_event(struct u32_window *w,UINT type,UINT code,UINT value)
 {

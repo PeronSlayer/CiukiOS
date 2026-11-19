@@ -101,7 +101,10 @@ int PASCAL WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     strcat(run, source);
     engine = (HINSTANCE)WinExec(run, SW_SHOWNORMAL);
     if ((UINT)engine > 32) passed |= 8;
-    while ((UINT)engine > 32 && GetModuleUsage(engine) && polls < 1000) { polls++; Yield(); }
+    /* fx-inst-win16: WinExec yields to the new task (Wine 10.0 ne_module.c NE_CreateThread) and a task that never
+     * yields itself may have ended before the parent runs again, so the wait yields once before it tests the
+     * module usage (the Windows 3.1 setup idiom: Yield, then GetModuleUsage). */
+    while ((UINT)engine > 32 && polls < 1000) { polls++; Yield(); if (!GetModuleUsage(engine)) break; }
     if (polls && polls < 1000 && OpenFile("C:\\CIUKIAPP\\SETUP.LOG", &of, OF_EXIST) != HFILE_ERROR) passed |= 16;
     for (i = 0; i < (unsigned)files; i++) {
         path(to, tmpdir, names[i][1]);

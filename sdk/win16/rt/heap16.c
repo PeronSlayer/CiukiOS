@@ -333,7 +333,8 @@ uint32_t w16_global_compact(struct w16_global_heap *g, uint32_t wanted)
     }
 }
 
-static uint32_t resize(struct w16_global_heap *g, uint16_t h, uint32_t bytes, uint16_t flags, uint16_t *result)
+static uint32_t resize(struct w16_global_heap *g, uint16_t h, uint32_t bytes, uint16_t flags, uint16_t *result,
+                       bool wine_move)
 {
     struct w16_global_block *b = lookup(g, h);
     uint32_t size, e, base;
@@ -384,7 +385,16 @@ static uint32_t resize(struct w16_global_heap *g, uint16_t h, uint32_t bytes, ui
     if (!discarded && w16_pages(size) == w16_pages(b->bytes)) {
         base = b->base;              /* same pages: resize in place */
     } else {
-        if (!discarded && (!can_move(g, b) || (!(b->flags & W16_GMEM_MOVEABLE) && !(flags & W16_GMEM_MOVEABLE)))) {
+        /* fx-inst-win16: in protected mode a block moves in linear memory
+         * while its selector stays, so a GlobalLock count or a selector held
+         * in a frame does not keep it in place: Wine 10.0 GlobalReAlloc16
+         * reallocates in place only for a page lock (HeapReAlloc with
+         * HEAP_REALLOC_IN_PLACE_ONLY). A fixed block still needs
+         * GMEM_MOVEABLE to move (Windows 3.1 SDK, GlobalReAlloc), except for
+         * a local heap's DS segment (wine_move: LOCAL_GrowHeap). */
+        bool stuck = b->page_lock || (b->kind & W16_GBLOCK_ARENA);
+        if (!discarded && (wine_move ? stuck :
+                           (stuck || (!(b->flags & W16_GMEM_MOVEABLE) && !(flags & W16_GMEM_MOVEABLE))))) {
             if (size > w16_pages(b->bytes)) return W16_ERROR_NOT_ENOUGH_MEMORY;
         }
         if (!discarded && size <= w16_pages(b->bytes)) base = b->base;  /* shrink in place */
@@ -429,7 +439,22 @@ uint32_t w16_global_realloc(struct w16_global_heap *g, uint16_t h, uint32_t byte
     if (b->kind & W16_GBLOCK_BUSY) { if (result) *result = 0; return W16_ERROR_BUSY; }
     uint32_t index = (uint32_t)(b - g->blocks);
     b->kind |= W16_GBLOCK_BUSY;
-    uint32_t e = resize(g, h, bytes, flags, result);
+    uint32_t e = resize(g, h, bytes, flags, result, false);
+    g->blocks[index].kind &= (uint8_t)~W16_GBLOCK_BUSY;
+    return e;
+}
+/* fx-inst-win16: a local heap's DS segment grows as Wine 10.0
+ * krnl386.exe16/local.c LOCAL_GrowHeap does it (GlobalReAlloc16 of the
+ * segment): the block may move while its selector is in a frame or locked;
+ * only a page lock keeps it in place. The selector stays. */
+uint32_t w16_global_grow_segment(struct w16_global_heap *g, uint16_t h, uint32_t bytes, uint16_t *result)
+{
+    struct w16_global_block *b = lookup(g, h);
+    if (!b) { if (result) *result = 0; return W16_ERROR_INVALID_HANDLE; }
+    if (b->kind & W16_GBLOCK_BUSY) { if (result) *result = 0; return W16_ERROR_BUSY; }
+    uint32_t index = (uint32_t)(b - g->blocks);
+    b->kind |= W16_GBLOCK_BUSY;
+    uint32_t e = resize(g, h, bytes, 0, result, true);
     g->blocks[index].kind &= (uint8_t)~W16_GBLOCK_BUSY;
     return e;
 }

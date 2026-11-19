@@ -248,7 +248,7 @@ static void test_run(struct proc_thread *host, struct proc_thread *other)
     /* selector rules, one at a time */
     struct { const char *why; void (*mutate)(struct ciuki_w32_win16_args *); } bad[] = {
         { "CS is a data selector", 0 }, { "EIP beyond the CS limit", 0 }, { "SS is a code selector", 0 },
-        { "SP beyond the SS limit", 0 }, { "DS unallocated", 0 }, { "ES RPL 0", 0 }, { "FS GDT selector", 0 }, { "GS not present", 0 },
+        { "SP beyond the SS limit", 0 }, { "DS unallocated", 0 }, { "ES unallocated, RPL 2", 0 }, { "FS GDT selector", 0 }, { "GS not present", 0 },
     };
     for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; i++) {
         tf = flat; in = good;
@@ -258,7 +258,7 @@ static void test_run(struct proc_thread *host, struct proc_thread *other)
         case 2: in.ss = cs16; break;
         case 3: in.esp = 0x2000; break;
         case 4: in.ds = 63u << 3 | 7u; break;
-        case 5: in.es = ds16 & ~3u; break;
+        case 5: in.es = (uint16_t)((62u << 3) | 6u); break;
         case 6: in.fs = 0x23; break;
         case 7: { CHECK(ldt(host, W32_LDT_ALLOC, 0, 1, 0, 0, &a) == 0); in.gs = (uint16_t)a.selector; break; }
         }
@@ -268,7 +268,13 @@ static void test_run(struct proc_thread *host, struct proc_thread *other)
         if (i == 7) CHECK(ldt(host, W32_LDT_FREE, a.selector, 1, 0, 0, 0) == 0);
     }
     CHECK(tf.cs == 0x1b && tf.eax == 0x55);
-    /* a good frame: installed, flags masked, flat frame saved with the record address */
+    /* fx-inst-win16: a data register of any RPL names its LDT entry (a
+     * moveable handle is the selector minus one, RPL 2; a DPL 3 data load
+     * passes max(CPL, RPL) <= DPL for every RPL, Intel SDM Vol. 3A 5.7). */
+    tf = flat; in = good; in.es = (uint16_t)(ds16 & ~1u); in.ds = (uint16_t)(ds16 & ~3u);
+    CHECK(run(host, &in, &tf, &replaced) == 0 && replaced && tf.es == (uint16_t)(ds16 & ~1u));
+    host->task->w16_run = false; tf = flat;
+        /* a good frame: installed, flags masked, flat frame saved with the record address */
     tf = flat; in = good;
     CHECK(run(host, &in, &tf, &replaced) == 0 && replaced && host->task->w16_run);
     CHECK(tf.cs == cs16 && tf.eip == 0x100 && tf.user_ss == ss16 && tf.user_esp == 0x1ffe && tf.ds == ds16 && tf.es == ds16 && tf.fs == 0 && tf.gs == 3);

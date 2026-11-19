@@ -1,7 +1,7 @@
 /* Palette, point-array and enumeration adapters. SPDX-License-Identifier: MIT */
 #include "gdi_types.h"
 struct enumeration {struct w16ui *ui;uint32_t procedure,data;unsigned object;int failed;};
-static int callback(struct enumeration *e,const void *data,unsigned bytes,int font,unsigned type) {
+static int callback(struct enumeration *e,const void *data,unsigned bytes,unsigned font,unsigned type) {
     struct w16ui *c=e->ui;uint32_t far=0,result=0;
     if(c->dying || !c->ops.invoke_words || !c->ops.temporary || !c->ops.free_temporary) {
         e->failed=1;w16ui_fail(c,50,"win16-gdi-enumeration-runtime-unbound");return 0;
@@ -12,7 +12,7 @@ static int callback(struct enumeration *e,const void *data,unsigned bytes,int fo
     uint16_t words[7]={(uint16_t)(far>>16),(uint16_t)far,(uint16_t)(e->data>>16),(uint16_t)e->data};
     unsigned count=4;
     if(font) {
-        uint32_t metric=far+sizeof(struct w16_logfont);
+        uint32_t metric=far+font; /* font: offset of the TEXTMETRIC16 after the LOGFONT16 record */
         words[2]=(uint16_t)(metric>>16);words[3]=(uint16_t)metric;words[4]=(uint16_t)type;
         words[5]=(uint16_t)(e->data>>16);words[6]=(uint16_t)e->data;count=7;
     }
@@ -27,7 +27,23 @@ static int W32API enum_font(const struct ui_logfont *font,const struct ui_textme
     uint8_t bytes[sizeof(struct w16_logfont)+sizeof(struct w16_textmetric)];
     w16ui_font16(font,(struct w16_logfont *)bytes);
     w16ui_metric16(metric,(struct w16_textmetric *)(bytes+sizeof(struct w16_logfont)));
-    return callback(e,bytes,sizeof(bytes),1,type);
+    return callback(e,bytes,sizeof(bytes),sizeof(struct w16_logfont),type);
+}
+/* fx-inst-win16: GDI.330 EnumFontFamilies16 (Wine 10.0 gdi.exe16/gdi.c
+ * EnumFontFamilies16 -> EnumFontFamiliesEx16 -> enum_font_callback): the
+ * procedure gets an ENUMLOGFONTEX16 (LOGFONT16, elfFullName[64],
+ * elfStyle[32], elfScript[32]) and a NEWTEXTMETRICEX16 (TEXTMETRIC16,
+ * ntmFlags, ntmSizeEM, ntmCellHeight, ntmAvgWidth, FONTSIGNATURE). The
+ * native enumeration gives LOGFONTA/TEXTMETRICA: the full name is the face
+ * name and the style and script stay empty. */
+#define ENUMLOGFONTEX16_BYTES (sizeof(struct w16_logfont)+64u+32u+32u)
+static int W32API enum_family(const struct ui_logfont *font,const struct ui_textmetric *metric,unsigned type,intptr_t parameter) {
+    struct enumeration *e=(void *)parameter;
+    uint8_t bytes[ENUMLOGFONTEX16_BYTES+sizeof(struct w16_textmetric)+10u+24u]={0};
+    w16ui_font16(font,(struct w16_logfont *)bytes);
+    for(unsigned n=0;n<32 && font->face[n];n++)bytes[sizeof(struct w16_logfont)+n]=(uint8_t)font->face[n];
+    w16ui_metric16(metric,(struct w16_textmetric *)(bytes+ENUMLOGFONTEX16_BYTES));
+    return callback(e,bytes,sizeof(bytes),ENUMLOGFONTEX16_BYTES,type);
 }
 static int W32API enum_object(const void *object,intptr_t parameter) {
     struct enumeration *e=(void *)parameter;
@@ -53,6 +69,18 @@ int w16ui_gdi_extra(struct w16ui *c,const struct w16ui_export *e,const uint32_t 
         if(!address)return w16ui_fail(c,127,"win16-gdi-native-export-missing");
         typedef int (W32API *fn)(uint32_t,int(W32API *)(uint32_t,int));
         *out=(uint16_t)((fn)address)((uint32_t)native,(void *)procedure);return 1;
+    }
+    if(e->ordinal==330) {
+        if(!w16ui_handle32(c,W16UI_DC,(uint16_t)a[0],&native))return 0;
+        if(!a[2] || !c->ops.invoke_words)return w16ui_fail(c,487,"win16-gdi-enumeration-procedure");
+        const char *family=a[1]?w16ui_scope_string(c,s,a[1],0):0;if(a[1] && !family)return 0;
+        if(family && !family[0]){*out=1;return 1;}       /* Wine: an empty family enumerates nothing */
+        struct enumeration state={c,a[2],a[3],0,0};
+        uintptr_t address=c->ops.resolve(c->opaque,"gdi32.dll","EnumFontFamiliesA");
+        if(!address)return w16ui_fail(c,127,"win16-gdi-native-export-missing");
+        typedef int (W32API *fn)(uint32_t,const char *,int(W32API *)(const struct ui_logfont *,const struct ui_textmetric *,unsigned,intptr_t),intptr_t);
+        *out=(uint16_t)((fn)address)((uint32_t)native,family,enum_family,(intptr_t)&state);
+        return !state.failed;
     }
     if(e->ordinal==70 || e->ordinal==71) {
         if(!w16ui_handle32(c,W16UI_DC,(uint16_t)a[0],&native))return 0;

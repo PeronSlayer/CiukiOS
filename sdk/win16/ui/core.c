@@ -78,8 +78,38 @@ int w16ui_handle16(struct w16ui *c, unsigned kind, uintptr_t native, uint16_t *g
      * a newly created window/object after destruction. */
     /* Low brush values are COLOR_*+1 in a WNDCLASS background field. */
     for (unsigned i = kind == W16UI_GDI || kind == W16UI_WINDOW ? 32u : 1u; i < W16UI_HANDLES; i++) if (!c->handles[i].used) {
-        c->handles[i] = (struct w16ui_handle){native, c->owner, (uint16_t)kind, 1, 0};
+        c->handles[i] = (struct w16ui_handle){native, c->owner, (uint16_t)kind, 1, 0, 0};
         *guest = (uint16_t)i;
+        return 1;
+    }
+    /* fx-inst-win16: destroying a dialog or a window natively destroys its children, whose guest handles the
+     * bridge was never told about (the guest destroyed one window). Native window ids are never reused, so a
+     * window handle whose native window no longer exists is dead for good: retire those entries first. */
+    if (c->ops.resolve) {
+        uintptr_t exists = c->ops.resolve(c->opaque, "user32.dll", "IsWindow");
+        for (unsigned i = 32; exists && i < W16UI_HANDLES; i++)
+            if (c->handles[i].used == 1 && c->handles[i].kind == W16UI_WINDOW && c->handles[i].native &&
+                !((int (W32API *)(uintptr_t))exists)(c->handles[i].native)) {
+                c->handles[i].used = 2;
+                c->handles[i].native = 0;
+                c->handles[i].forgotten = ++c->forgotten_next;
+            }
+        for (unsigned i = kind == W16UI_GDI || kind == W16UI_WINDOW ? 32u : 1u; i < W16UI_HANDLES; i++) if (!c->handles[i].used) {
+            c->handles[i] = (struct w16ui_handle){native, c->owner, (uint16_t)kind, 1, 0, 0};
+            *guest = (uint16_t)i;
+            return 1;
+        }
+    }
+    /* fx-inst-win16: the table is full and no entry was never used. A long installer (ACME creates and destroys
+     * hundreds of dialogs, each with dozens of controls) retires more handles than the table holds, so the
+     * entry retired the longest ago is reused: that keeps a stale guest handle from aliasing a new object for
+     * as many creations as the table has slots, instead of failing every later USER call. */
+    unsigned oldest = 0;
+    for (unsigned i = kind == W16UI_GDI || kind == W16UI_WINDOW ? 32u : 1u; i < W16UI_HANDLES; i++)
+        if (c->handles[i].used == 2 && (!oldest || c->handles[i].forgotten < c->handles[oldest].forgotten)) oldest = i;
+    if (oldest) {
+        c->handles[oldest] = (struct w16ui_handle){native, c->owner, (uint16_t)kind, 1, 0, 0};
+        *guest = (uint16_t)oldest;
         return 1;
     }
     return w16ui_fail(c, W16UI_NO_MEMORY, "win16-handle-table-full");
@@ -90,6 +120,7 @@ int w16ui_forget(struct w16ui *c, unsigned kind, uint16_t guest) {
     if (guest >= W16UI_HANDLES) return w16ui_fail(c, W16UI_INVALID_HANDLE, "win16-pseudo-handle");
     c->handles[guest].used = 2;
     c->handles[guest].native = 0;
+    c->handles[guest].forgotten = ++c->forgotten_next;
     return 1;
 }
 int w16ui_callback32(struct w16ui *c, uint32_t farproc, uint16_t instance, uintptr_t *native) {
@@ -140,10 +171,14 @@ int w16ui_callback16(struct w16ui *c, uintptr_t native, uint32_t *farproc) {
     }
     return w16ui_fail(c, W16UI_UNSUPPORTED, "win16-native-procedure-stub-unbound");
 }
+/* fx-inst-win16: inst16.c (DDEML callbacks, hooks) registers its per-bridge cleanup here when it first
+ * holds state, so the small unit builds of core.c need not link it. */
+void (*w16ui_inst16_shutdown_hook)(struct w16ui *);
 void w16ui_shutdown(struct w16ui *c) {
     if (c->dying) return;
     c->dying = 1;
     w16ui_dde_shutdown(c);
+    if (w16ui_inst16_shutdown_hook) w16ui_inst16_shutdown_hook(c);
     /* Revoke entry before cancellation/removal of windows by the runtime.
      * No guest callback, WEP or destructor runs on forced teardown. */
     for (unsigned i = 0; i < W16UI_CALLBACKS; i++) if (c->callbacks[i].used) {

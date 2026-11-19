@@ -110,7 +110,9 @@ static int queue_count(void *p,uint16_t task,uint32_t *count) {
 }
 extern const struct w16_export w16_host_kernel_exports[];
 extern const uint32_t w16_host_kernel_count;
-static const char *const modules[]={"KERNEL","USER","GDI","SHELL","COMMDLG","MMSYSTEM","VER","TOOLHELP","WINMEM32","LZEXPAND","SOUND","KEYBOARD"};
+/* fx-inst-win16: DDEML and WIN87EM are builtins too (Windows 3.1/9x SYSTEM
+ * modules; Wine 10.0 ddeml.dll16, win87em.dll16). */
+static const char *const modules[]={"KERNEL","USER","GDI","SHELL","COMMDLG","MMSYSTEM","VER","TOOLHELP","WINMEM32","LZEXPAND","SOUND","KEYBOARD","DDEML","WIN87EM"};
 static int equal(const char *a,const char *b){while(*a && *a==*b){a++;b++;}return !*a && !*b;}
 static uint32_t bios(struct w16_host *h) {
     uint32_t error=w16_global_alloc_ex(&h->globals,0,0x500,0,W16_GBLOCK_READONLY,&h->bios_ivt);
@@ -177,6 +179,9 @@ uint32_t w16_host_init(struct w16_host *h,const struct w16_host_ops *ops,void *c
     if((e=w16_ldr_init(&h->loader,&h->globals,&h->stubs,h->builtins,h->builtin_count,open,open_cookie)))goto failed;
     h->loader.retire=w16_host_retire_module;h->loader.retire_cookie=h;
     h->loader.dynalink=W16_LDR_UNDEFINED_DYNALINK; /* Windows 3.x/9x import binding (fx-bc-w16c) */
+    /* fx-inst-win16: self-loading modules run their own loader (Wine 10.0
+     * ne_segment.c NE_LoadAllSegments), as Windows 3.x/9x KERNEL does. */
+    h->load_policy|=W16_LDR_ALLOW_SELFLOAD|W16_LDR_ALLOW_OSFIXUP;
     struct w16ui_ops uiops={.resolve=resolve,.yield=yield,.wake16=wake,.escaping=escaping,.poll=poll_events};
     w16ui_init(&h->ui,&uiops,&h->binding,0);
     h->ui.group_handles=1; /* Windows 9x USER/GDI identities span cooperative tasks. */
@@ -187,6 +192,14 @@ uint32_t w16_host_init(struct w16_host *h,const struct w16_host_ops *ops,void *c
     if(!w16ui_runtime_bind(&h->binding,&h->ui)){e=87;goto failed;}
     return 0;
 failed:w16_host_destroy(h,1);return e;
+}
+/* The program entry of task i (P4): its instance, if none yet, and the
+ * entry registers, DGROUP and initial stack. */
+uint32_t w16_host_task_entry(struct w16_host *h,unsigned i) {
+    struct w16_host_state *s=&h->state[i];struct w16_task *t=&h->tasks[i];uint32_t e;
+    if(!t->instance && (e=w16_ldr_new_instance(&h->loader,s->slot,&t->instance)))return e;
+    if((e=w16_entry_regs(&h->loader,s->slot,W16_ENTRY_PROGRAM,t->instance,0,t->psp,&t->regs)))return e;
+    t->dgroup=t->regs.ds;t->stack_ss=t->regs.ss;t->stack_sp=(uint16_t)t->regs.esp;return 0;
 }
 uint32_t w16_host_task(struct w16_host *h,const uint8_t *bytes,uint32_t size,const char *path,
                        const char *tail,const char *environment,uint16_t show,unsigned *index) {
@@ -199,7 +212,10 @@ uint32_t w16_host_task(struct w16_host *h,const uint8_t *bytes,uint32_t size,con
     if(e)return e;
     struct w16_module *m=&h->loader.modules[s->slot];
     if(m->library){e=11;goto failed;}
-    if((e=w16_ldr_new_instance(&h->loader,s->slot,&t->instance)))goto failed;
+    /* fx-inst-win16: a self-loading program gets its instance and entry
+     * registers after its self-loader ran (w16_host_execute). */
+    int selfload=m->state==W16_MOD_SELFLOAD;
+    if(!selfload && (e=w16_ldr_new_instance(&h->loader,s->slot,&t->instance)))goto failed;
     if((e=w16_global_alloc(&h->globals,0,512,0,&s->tdb)))goto failed;
     t->handle=W16_GLOBAL_SELECTOR_OF(s->tdb);t->module=m->handle;t->show=show;
     uint32_t dos;
@@ -227,13 +243,12 @@ uint32_t w16_host_task(struct w16_host *h,const uint8_t *bytes,uint32_t size,con
     w16_put16(psp+0x32,20);w16_put16(psp+0x34,0x18);w16_put16(psp+0x36,t->psp);
     unsigned len=0;if(tail)while(tail[len] && len<126){psp[0x81+len]=(uint8_t)tail[len];len++;}
     psp[0x80]=(uint8_t)len;psp[0x81+len]=13;
-    if((e=w16_entry_regs(&h->loader,s->slot,W16_ENTRY_PROGRAM,t->instance,0,t->psp,&t->regs)))goto failed;
-    t->dgroup=t->regs.ds;t->dos.psp=t->psp;t->dos.environment=s->env_block;
+    if(!selfload && (e=w16_host_task_entry(h,i)))goto failed;
+    t->dos.psp=t->psp;t->dos.environment=s->env_block;
     t->dos.dta_seg=t->psp;t->dos.dta_off=0x80;t->dos.drive=2;t->dos.handles=20;t->virtual_if=1;
     for(unsigned j=0;j<20;j++)t->dos.jft[j]=(uint16_t)(j<5?j:0xffffu);
     if((e=w16_thunks_init(&s->thunks,&h->globals,t->handle)))goto failed;
     t->thunk_segment=s->thunks.selector;t->flags=W16_TASK_LIVE;s->events=1;
-    t->stack_ss=t->regs.ss;t->stack_sp=(uint16_t)t->regs.esp;
     if(h->ops.worker) {e=h->ops.worker(h->cookie,h,i,&s->tid);if(e)goto failed;}
     else s->tid=h->ops.tid(h->cookie);
     t->thread=(uint16_t)s->tid;h->binding.native_threads[i]=s->tid;
