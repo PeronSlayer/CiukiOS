@@ -122,6 +122,19 @@ class LogonServiceTests(unittest.TestCase):
                 with self.subTest(progress=progress, action=action):
                     self.run_scenario(f'power-{progress}-{action}', ('H10 terminal power:',))
 
+    def test_end_session_orders(self):   # fx-shutdownfix
+        markers = {'standby': 'H10 end order Stand by:'}
+        for notice in ('logoff', 'shutdown', 'restart', 'standby'):
+            for order in ((0,) if notice == 'standby' else (0, 1, 2, 3)):
+                with self.subTest(notice=notice, order=order):
+                    marker = markers.get(notice, 'H10 end order ')
+                    self.run_scenario(f'end-order-{notice}-{order}', (marker,))
+
+    def test_pid1_fence_yields(self):   # fx-shutdownfix: the T23 upd12f freeze
+        for notice in ('shutdown', 'restart', 'logoff'):
+            with self.subTest(notice=notice):
+                self.run_scenario(f'pid1-fence-{notice}', ('H10 PID 1 fence:', 'H10 PID 1 fence '))
+
     def test_setup_install(self):
         self.run_scenario('setup', ('H10 lock:', 'H10 LOGON_UI restart:', 'H10 shutdown:'))
 

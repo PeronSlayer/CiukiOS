@@ -37,6 +37,9 @@ void supervisor_capture_tail(const struct supervisor_capture *c, uint8_t *out);
 /* Called after drivers and executable VFS/console services are ready. */
 void supervisor_bootstrap(void);
 void supervisor_poll(void);
+/* fx-shutdownfix: one PID 1 iteration (proc/process.c supervisor_main):
+ * supervisor_poll, proc_collect, then always a scheduling point. */
+void supervisor_step(void);
 uint32_t supervisor_desktop_deaths(void);
 /* G13: restarts of the crashed desktop in the current window; a desktop is
  * running or being restarted. */
