@@ -3,7 +3,10 @@
  * completed, through the real system DLL, and reports one line per check
  * ("W32CORE PASS <id>" or "W32CORE FAIL <id> step=<n> error=<GetLastError>")
  * followed by "W32CORE SUMMARY pass=<p> fail=<f>". Exit code = failures.
- * Inventory rows: W32-2 (KERNEL32 console, NLS, communications).
+ * Inventory rows: W32-2 (KERNEL32 console, NLS, communications, time zone).
+ * fx-gap61 w32r2 adds w32.timezone_set and w32.comm_events; a check that
+ * needs what the machine lacks (the time authority, a COM1 port) prints
+ * "W32CORE SKIP <id> reason=<text>" and counts neither way.
  * No CRT: entry point w32core_probe@0, imports KERNEL32 only.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
@@ -13,6 +16,12 @@ extern int W32API GetCalendarInfoA(DWORD, DWORD, DWORD, char *, int, DWORD *);
 extern BOOL W32API EnumSystemCodePagesA(void *, DWORD);
 extern BOOL W32API BuildCommDCBA(const char *, void *);
 extern DWORD W32API GetLastError(void);
+extern BOOL W32API SetTimeZoneInformation(const TIME_ZONE_INFORMATION *);
+extern BOOL W32API SetCommMask(HANDLE, DWORD);
+extern BOOL W32API PurgeComm(HANDLE, DWORD);
+extern BOOL W32API WaitCommEvent(HANDLE, DWORD *, OVERLAPPED *);
+extern BOOL W32API GetOverlappedResult(HANDLE, OVERLAPPED *, DWORD *, BOOL);
+extern HANDLE W32API CreateEventA(SECURITY_ATTRIBUTES *, BOOL, BOOL, const char *);
 extern W32_NORETURN void W32API ExitProcess(DWORD);
 static HANDLE out;
 static unsigned passed, failed;
@@ -108,6 +117,54 @@ static unsigned comm_check(void) {
     return 2;
   return 0;
 }
+static const char *skip_reason;
+/* SetTimeZoneInformation with the record in force: accepted and read back
+ * unchanged (non-destructive; the zone the user chose stays). */
+static unsigned timezone_check(void) {
+  TIME_ZONE_INFORMATION z, back;
+  DWORD kind = GetTimeZoneInformation(&z);
+  if (kind == ~0u)
+    return 1;
+  if (!SetTimeZoneInformation(&z)) {
+    if (GetLastError() == 1314) { skip_reason = "no-time-authority"; return 0; }
+    return 2;
+  }
+  if (GetTimeZoneInformation(&back) != kind)
+    return 3;
+  const uint8_t *a = (const uint8_t *)&z, *b = (const uint8_t *)&back;
+  for (unsigned i = 0; i < sizeof(z); i++)
+    if (a[i] != b[i])
+      return 4;
+  return 0;
+}
+/* COM1: PurgeComm, SetCommMask and an overlapped WaitCommEvent that a mask
+ * change completes with no events. Nothing is transmitted. */
+static unsigned comm_events_check(void) {
+  HANDLE port = CreateFileA("COM1", 0xc0000000u, 0, 0, 3, 0x40000000u, 0);
+  if (port == K32_INVALID) { skip_reason = "no-COM1"; return 0; }
+  unsigned step = 0;
+  HANDLE event = CreateEventA(0, 1, 0, 0);
+  OVERLAPPED ov = {0, 0, 0, 0, event};
+  DWORD mask = 0xdead, bytes = 0;
+  if (!event) step = 1;
+  else if (!PurgeComm(port, 15)) step = 2;
+  else if (!SetCommMask(port, 0x1)) step = 3;           /* EV_RXCHAR */
+  else if (WaitCommEvent(port, &mask, &ov)) step = mask & 0x1 ? 0 : 4;   /* a byte was already there */
+  else if (GetLastError() != 997) step = 5;
+  else if (!SetCommMask(port, 0x1)) step = 6;           /* ends the wait with no events */
+  else if (WaitForSingleObject(event, 2000) != 0) step = 7;
+  else if (!GetOverlappedResult(port, &ov, &bytes, 0) || mask != 0) step = 8;
+  CloseHandle(port);
+  if (event) CloseHandle(event);
+  return step;
+}
+static void outcome(const char *id, unsigned step) {
+  if (skip_reason && !step) {
+    say("W32CORE SKIP "); say(id); say(" reason="); say(skip_reason); say("\r\n");
+  } else
+    report(id, step);
+  skip_reason = 0;
+}
 DWORD W32API w32core_probe(void) {
   if (!GetStdHandle(STD_OUTPUT_HANDLE) && !AllocConsole())
     ExitProcess(100);
@@ -115,6 +172,8 @@ DWORD W32API w32core_probe(void) {
   report("w32.console_buffers", console_check());
   report("w32.nls_enum", nls_check());
   report("w32.comm_dcb", comm_check());
+  outcome("w32.timezone_set", timezone_check());
+  outcome("w32.comm_events", comm_events_check());
   say("W32CORE SUMMARY pass=");
   number(passed);
   say(" fail=");

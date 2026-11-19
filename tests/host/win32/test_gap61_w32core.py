@@ -33,7 +33,8 @@ class W32CoreProbe(unittest.TestCase):
         imports.update({n: int(b) for n, b in re.findall(r'U _([A-Za-z_][A-Za-z0-9_]*)@(\d+)', nm)})
         self.assertTrue({'ReadConsoleOutputW', 'ScrollConsoleScreenBufferW', 'CreateConsoleScreenBuffer',
                          'SetConsoleActiveScreenBuffer', 'EnumDateFormatsA', 'GetCalendarInfoA',
-                         'EnumSystemCodePagesA', 'BuildCommDCBA'} <= imports.keys(), imports)
+                         'EnumSystemCodePagesA', 'BuildCommDCBA', 'SetTimeZoneInformation',
+                         'PurgeComm', 'WaitCommEvent', 'SetCommMask'} <= imports.keys(), imports)
         for name, width in imports.items():
             self.assertEqual(exported.get(name), width, name)
         definition = out / 'w32core-kernel32.def'

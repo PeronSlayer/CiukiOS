@@ -27,6 +27,7 @@ void w32_file_observer(uint32_t action,uint32_t ms,uint32_t bytes,uint32_t hits,
  * records, credentials and file descriptions for the COM transport check. */
 int com_control(unsigned,uint32_t,uint32_t,void *,unsigned,bool) __attribute__((weak));
 static unsigned comm_calls;
+static uint32_t comm_mask_seen,comm_purge_seen;
 int com_control(unsigned port,uint32_t generation,uint32_t op,void *record,unsigned bytes,bool writable) {
   CHECK(port==2 && generation==7);comm_calls++;
   uint32_t *header=record;
@@ -35,8 +36,19 @@ int com_control(unsigned port,uint32_t generation,uint32_t op,void *record,unsig
     CHECK(bytes==sizeof(struct ciuki_com_line));
     *(struct ciuki_com_line *)record=(struct ciuki_com_line){1,40,38400,8,1,0,0,0,0,0};
   } else if(op==COM_SET_LINE) return writable ? 0 : -EACCES;
+  else if(op==COM_SET_EVENTS) { /* fx-gap61 w32r2: SetCommMask reaches the driver */
+    CHECK(bytes==sizeof(struct ciuki_com_event));comm_mask_seen=((struct ciuki_com_event *)record)->mask;
+  } else if(op==COM_PURGE) { CHECK(bytes==sizeof(struct ciuki_com_purge));comm_purge_seen=((struct ciuki_com_purge *)record)->flags; }
+  else if(op==COM_IMMEDIATE) { CHECK(bytes==sizeof(struct ciuki_com_immediate));return writable ? 0 : -EACCES; }
   else return -ENOTTY;
   return 0;
+}
+/* WaitCommEvent's blocking driver call (files.c holds no lock across it). */
+int com_wait_event(unsigned,uint32_t,struct ciuki_com_event *,bool (*)(void)) __attribute__((weak));
+int com_wait_event(unsigned port,uint32_t generation,struct ciuki_com_event *e,bool (*cancelled)(void)) {
+  CHECK(port==2 && generation==7 && cancelled && !cancelled());comm_calls++;
+  if(e->timeout_ms!=CIUKI_COM_WAIT_FOREVER) return -EAGAIN;
+  e->events=CIUKI_COM_EV_RXCHAR|CIUKI_COM_EV_CTS;return 0;
 }
 /* fx-q3kernel: allocations the kernel serves with a contiguous PMM run
  * (objects.c: anything above KHEAP_MAX_REQUEST). */
@@ -252,10 +264,23 @@ static void comm_transport(void) {
   CHECK(!w32_file_call(client_thread,&a) && !a.error);
   mask=0;CHECK(!ua_write(client->memory,USER,&mask,4));a.flags=3;
   CHECK(!w32_file_call(client_thread,&a) && !a.error);
-  CHECK(!ua_read(client->memory,&mask,USER,4) && mask==0x19);
+  CHECK(!ua_read(client->memory,&mask,USER,4) && mask==0x19 && comm_mask_seen==0x19);
+  struct ciuki_com_purge purge={1,sizeof(purge),CIUKI_COM_PURGE_RXCLEAR,0};
+  CHECK(!ua_write(client->memory,USER,&purge,sizeof(purge)));
+  a=(struct ciuki_w32_file_args){.action=W32_F_COMM,.handle=h,.flags=COM_PURGE,.buffer=USER,.bytes=sizeof(purge)};
+  CHECK(!w32_file_call(client_thread,&a) && !a.error && comm_purge_seen==CIUKI_COM_PURGE_RXCLEAR);
+  struct ciuki_com_event ev={1,sizeof(ev),0,0,CIUKI_COM_WAIT_FOREVER,0};
+  CHECK(!ua_write(client->memory,USER,&ev,sizeof(ev)));
+  a=(struct ciuki_w32_file_args){.action=W32_F_COMM,.handle=h,.flags=COM_WAIT_EVENT,.buffer=USER,.bytes=sizeof(ev)};
+  CHECK(!w32_file_call(client_thread,&a) && !a.error);
+  CHECK(!ua_read(client->memory,&ev,USER,sizeof(ev)) && ev.events==(CIUKI_COM_EV_RXCHAR|CIUKI_COM_EV_CTS));
+  ev.timeout_ms=0;CHECK(!ua_write(client->memory,USER,&ev,sizeof(ev)));
+  a.error=0;CHECK(!w32_file_call(client_thread,&a) && a.error==33);   /* nothing recorded: polled */
+  a.bytes--;a.error=0;CHECK(!w32_file_call(client_thread,&a) && a.error==87);
   d->node->kind=kind;d->com_generation=0;close_handle(h);
   CHECK(!path_request("C:\\comm-wire.tmp",W32_F_DELETE));
   puts("PASS fx-hlutils COM namespace, retained handles, copied native records, size validation and masks");
+  puts("PASS fx-gap61 w32r2 SetCommMask driver mask, PurgeComm and the blocking WaitCommEvent record");
 }
 static struct ciuki_w32_file_info handle_info(uint32_t h) {
   struct ciuki_w32_file_args a = {.action = W32_F_STAT, .handle = h,

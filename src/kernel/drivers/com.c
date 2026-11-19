@@ -33,6 +33,11 @@ struct com_port {
     const char *reason;
     uint32_t owner, owner_id;
     struct serial_mouse_decoder mouse;
+    /* fx-gap61 w32r2: serial.sys-style event history (IOCTL_SERIAL_SET_WAIT_MASK
+     * clears it, events outside the mask are not recorded), purge abort
+     * counters and the TransmitCommChar byte (0x100|byte while pending). */
+    uint32_t event_mask, events, event_epoch, rx_abort, tx_abort;
+    unsigned immediate;
 };
 static struct com_port ports[CIUKI_COM_MAX];
 static const char *const names[CIUKI_COM_MAX] = {
@@ -154,6 +159,14 @@ static void mouse_release(struct com_port *p)
         input_serial_event(INPUT_BTN,i,0,p->status.generation,g_ticks);
     memset(&p->mouse,0,sizeof(p->mouse));
 }
+static void com_event(struct com_port *p, uint32_t ev) { p->events|=ev&p->event_mask; }
+/* LSR bits 1..3 (overrun, parity, framing) are EV_ERR, bit 4 is EV_BREAK. */
+static void line_status(struct com_port *p, uint8_t lsr)
+{
+    p->status.errors|=lsr&0x1e;
+    if (lsr&0x0e) com_event(p,CIUKI_COM_EV_ERR);
+    if (lsr&0x10) com_event(p,CIUKI_COM_EV_BREAK);
+}
 static void receive_flow(struct com_port *p)
 {
     if (!p->rts_cts) return;
@@ -164,8 +177,12 @@ static void receive_flow(struct com_port *p)
 }
 static void output_flow(struct com_port *p)
 {
-    p->status.modem=(p->status.modem&15)|rd(p,6);
-    if (p->status.tx_queued && (!p->rts_cts || (p->status.modem&0x10))) p->ier|=2;
+    uint8_t msr=rd(p,6);
+    p->status.modem=(p->status.modem&15)|msr;
+    /* MSR deltas: DCTS, DDSR, TERI (ring ended), DDCD. */
+    if (msr!=0xff) com_event(p,((msr&1) ? CIUKI_COM_EV_CTS : 0)|((msr&2) ? CIUKI_COM_EV_DSR : 0)|
+                              ((msr&4) ? CIUKI_COM_EV_RING : 0)|((msr&8) ? CIUKI_COM_EV_RLSD : 0));
+    if ((p->status.tx_queued || p->immediate) && (!p->rts_cts || (p->status.modem&0x10))) p->ier|=2;
     else p->ier&=~2u;
 }
 static void receive_byte(struct com_port *p, uint8_t c, uint8_t lsr)
@@ -177,23 +194,31 @@ static void receive_byte(struct com_port *p, uint8_t c, uint8_t lsr)
                 input_serial_event(INPUT_BTN,i,!!(packet.buttons&(1u<<i)),p->status.generation,g_ticks);
             mouse_packet(p,&packet);
         }
-    } else if (p->status.rx_queued==CIUKI_COM_QUEUE) p->status.dropped++;
-    else { p->queues[(p->rx_head+p->status.rx_queued)%CIUKI_COM_QUEUE]=c; p->status.rx_queued++; }
+    } else if (p->status.rx_queued==CIUKI_COM_QUEUE) { p->status.dropped++; com_event(p,CIUKI_COM_EV_ERR); }
+    else {
+        p->queues[(p->rx_head+p->status.rx_queued)%CIUKI_COM_QUEUE]=c; p->status.rx_queued++;
+        com_event(p,CIUKI_COM_EV_RXCHAR|(p->status.rx_queued>=CIUKI_COM_QUEUE*8/10 ? CIUKI_COM_EV_RX80FULL : 0));
+    }
     receive_flow(p);
 }
 static void transmit(struct com_port *p)
 {
     output_flow(p);
     if (!(p->ier&2)) return;
-    unsigned n=p->status.tx_queued;
-    if (n>p->status.fifo_depth) n=p->status.fifo_depth;
-    if (n>8) n=8;
+    unsigned room=p->status.fifo_depth, n=p->status.tx_queued;
+    if (room>8) room=8;
+    bool sent=false;
+    if (p->immediate && room) { /* TransmitCommChar: ahead of the queue */
+        wr(p,0,(uint8_t)p->immediate); p->immediate=0; p->status.transmitted++; room--; sent=true;
+    }
+    if (n>room) n=room;
+    sent|=n!=0;
     while (n--) {
         wr(p,0,p->queues[CIUKI_COM_QUEUE+p->tx_head]);
         p->tx_head=(p->tx_head+1)%CIUKI_COM_QUEUE;
         p->status.tx_queued--; p->status.transmitted++;
     }
-    if (!p->status.tx_queued) p->ier&=~2u;
+    if (!p->status.tx_queued && !p->immediate) { p->ier&=~2u; if (sent) com_event(p,CIUKI_COM_EV_TXEMPTY); }
 }
 static bool service(struct com_port *p)
 {
@@ -208,7 +233,7 @@ static bool service(struct com_port *p)
     if (cause==4 || cause==12 || cause==6) {
         unsigned n=0; uint8_t lsr=0;
         for (;n<8;n++) {
-            lsr=rd(p,5); p->status.errors|=lsr&0x1e;
+            lsr=rd(p,5); line_status(p,lsr);
             if (!(lsr&1)) break;
             uint8_t c=rd(p,0); p->status.received++;
             receive_byte(p,c,lsr);
@@ -235,8 +260,9 @@ static void service_deferred(void *arg)
         /* IIR suppresses causes with IER=0. Drain RX from LSR instead. */
         unsigned n=0;
         for (;n<16;n++) {
-            uint8_t lsr=rd(p,5); p->status.errors|=lsr&0x1e;
+            uint8_t lsr=rd(p,5);
             if (lsr==0xff) { quarantine(p,"UART stopped responding; resources retained."); break; }
+            line_status(p,lsr);
             if (!(lsr&1)) break;
             uint8_t c=rd(p,0); p->status.received++;
             receive_byte(p,c,lsr);
@@ -487,7 +513,7 @@ bool com_transmitter_idle(unsigned i, uint32_t g)
 {
     if (i>=CIUKI_COM_MAX) return false;
     uint32_t f=irq_save(); struct com_port *p=&ports[i];
-    bool idle=live(p,g) && !p->status.tx_queued;
+    bool idle=live(p,g) && !p->status.tx_queued && !p->immediate;
     if (idle) { uint8_t s=rd(p,5); idle=s!=0xff && (s&0x40); }
     irq_restore(f); return idle;
 }
@@ -546,6 +572,7 @@ int com_lease_open(unsigned i, unsigned owner, uint32_t id, uint32_t *generation
     p->status.errors=p->status.received=p->status.transmitted=p->status.dropped=0;
     p->status.generation=++open_generation; p->status.flags|=CIUKI_COM_OPEN;
     p->owner=owner; p->owner_id=id;
+    p->immediate=0; p->event_mask=p->events=0; if (!++p->event_epoch) p->event_epoch=1;
     p->rts_cts=false; p->line=default_line(); p->lcr=0; p->ier=13; p->mcr=0x0b;
     if (!program(p,true)) {
         p->queues=0; p->status.generation=0; p->status.flags&=~CIUKI_COM_OPEN; p->owner=p->owner_id=0;
@@ -607,35 +634,116 @@ int com_transfer(unsigned i, uint32_t g, void *data, unsigned bytes, bool write)
     if (write && n) { output_flow(p); if (!p->deferred) wr(p,1,p->ier); }
     irq_restore(f); return n || !bytes ? (int)n : -EAGAIN;
 }
-struct com_waiter { struct com_port *port; uint32_t generation; bool write; bool (*cancelled)(void); };
+struct com_waiter { struct com_port *port; uint32_t generation; bool write; bool (*cancelled)(void); uint32_t abort; };
+static uint32_t abort_count(const struct com_port *p, bool write) { return write ? p->tx_abort : p->rx_abort; }
 static bool wait_ready(void *arg)
 {
     struct com_waiter *w=arg;
-    return !live(w->port,w->generation) || (w->cancelled && w->cancelled()) ||
+    return !live(w->port,w->generation) || (w->cancelled && w->cancelled()) || abort_count(w->port,w->write)!=w->abort ||
         (w->write ? w->port->status.tx_queued<CIUKI_COM_QUEUE : w->port->status.rx_queued!=0);
 }
 int com_wait(unsigned i, uint32_t g, bool write, unsigned timeout, bool (*cancelled)(void))
 {
     if (i>=CIUKI_COM_MAX || timeout>60000) return -EINVAL;
-    struct com_waiter w={&ports[i],g,write,cancelled};
+    struct com_waiter w={&ports[i],g,write,cancelled,0};
     if (!timeout) return -EAGAIN;
+    uint32_t f=irq_save(); w.abort=abort_count(w.port,write); irq_restore(f);
     bool ready=kwait_wait_until(&w.port->wait,wait_ready,&w,deadline_after_ms(timeout));
     if (!live(w.port,g)) return -ENODEV;
     if (cancelled && cancelled()) return -EINTR;
+    /* PurgeComm PURGE_TXABORT/PURGE_RXABORT: ERROR_OPERATION_ABORTED. */
+    if (abort_count(w.port,write)!=w.abort) return -EINTR;
     return ready ? 0 : -ETIMEDOUT;
+}
+/* WaitCommEvent (IOCTL_SERIAL_WAIT_ON_MASK): the recorded masked events, or
+ * a wait until one occurs. A mask change (SetCommMask) during the wait ends
+ * it with no events, as Microsoft documents for WaitCommEvent. */
+struct com_event_waiter { struct com_port *port; uint32_t generation, epoch; bool (*cancelled)(void); };
+static bool event_ready(void *arg)
+{
+    struct com_event_waiter *w=arg;
+    return !live(w->port,w->generation) || (w->cancelled && w->cancelled()) ||
+        w->port->events || w->port->event_epoch!=w->epoch;
+}
+static int event_take(struct com_port *p, struct ciuki_com_event *e)
+{
+    output_flow(p); /* samples the MSR deltas now */
+    if (!p->deferred) wr(p,1,p->ier);
+    if (!p->events) return -EAGAIN;
+    e->events=p->events; p->events=0; return 0;
+}
+int com_wait_event(unsigned i, uint32_t g, struct ciuki_com_event *e, bool (*cancelled)(void))
+{
+    if (i>=CIUKI_COM_MAX || !e || e->version!=CIUKI_COM_VERSION || e->size!=sizeof(*e) || e->mask) return -EINVAL;
+    struct com_port *p=&ports[i]; uint32_t f=irq_save(); int r;
+    uint32_t epoch=e->epoch ? e->epoch : p->event_epoch;
+    if (!live(p,g)) r=-ENODEV;
+    else if (p->mouse.protocol) r=-EBUSY;
+    else if (epoch!=p->event_epoch) { e->events=0; r=0; }  /* SetCommMask since the last bounded wait */
+    else if (!p->event_mask) r=-EINVAL;
+    else r=event_take(p,e);
+    e->epoch=epoch;
+    struct com_event_waiter w={p,g,epoch,cancelled};
+    irq_restore(f);
+    if (r!=-EAGAIN || !e->timeout_ms) return r;
+    uint64_t deadline=e->timeout_ms==CIUKI_COM_WAIT_FOREVER ? UINT64_MAX :
+        deadline_after_ms(e->timeout_ms>60000 ? 60000 : e->timeout_ms);
+    (void)kwait_wait_until(&p->wait,event_ready,&w,deadline);
+    f=irq_save();
+    if (!live(p,g)) r=-ENODEV;
+    else if (cancelled && cancelled()) r=-EINTR;
+    else if (p->event_epoch!=w.epoch) { e->events=0; r=0; }
+    else { r=event_take(p,e); if (r==-EAGAIN) r=-ETIMEDOUT; }
+    irq_restore(f); return r;
 }
 int com_control(unsigned i, uint32_t g, uint32_t op, void *record, unsigned bytes, bool writable)
 {
     unsigned size=op==COM_GET_LINE || op==COM_SET_LINE ? sizeof(struct ciuki_com_line) :
         op==COM_GET_STATUS || op==COM_CLEAR_ERRORS ? sizeof(struct ciuki_com_status) : op==COM_SET_MODEM ? sizeof(struct ciuki_com_modem) :
-        op==COM_GET_OWNER ? sizeof(struct ciuki_com_owner) : op==COM_SET_MOUSE ? sizeof(struct ciuki_com_mouse) : 0;
+        op==COM_GET_OWNER ? sizeof(struct ciuki_com_owner) : op==COM_SET_MOUSE ? sizeof(struct ciuki_com_mouse) :
+        op==COM_PURGE ? sizeof(struct ciuki_com_purge) : op==COM_IMMEDIATE ? sizeof(struct ciuki_com_immediate) :
+        op==COM_SET_EVENTS || op==COM_WAIT_EVENT ? sizeof(struct ciuki_com_event) : 0;
     if (!size) return -ENOTTY;
     if (!record || size!=bytes) return -EINVAL;
+    /* com_control never blocks: COM_WAIT_EVENT here only polls. */
+    if (op==COM_WAIT_EVENT) {
+        struct ciuki_com_event *e=record;
+        if (e->timeout_ms) return -EINVAL;
+        return com_wait_event(i,g,e,0);
+    }
     uint32_t *header=record;
     if (header[0]!=1 || header[1]!=size || i>=CIUKI_COM_MAX) return -EINVAL;
     struct com_port *p=&ports[i]; uint32_t f=irq_save(); int e=0;
     if (!live(p,g)) e=-ENODEV;
-    else if ((op==COM_SET_LINE || op==COM_SET_MODEM || op==COM_SET_MOUSE) && !writable) e=-EACCES;
+    else if ((op==COM_SET_LINE || op==COM_SET_MODEM || op==COM_SET_MOUSE || op==COM_IMMEDIATE) && !writable) e=-EACCES;
+    else if (p->mouse.protocol && (op==COM_PURGE || op==COM_IMMEDIATE || op==COM_SET_EVENTS)) e=-EBUSY;
+    else if (op==COM_PURGE) {
+        /* PurgeComm: aborts end pending reads/writes with ERROR_OPERATION_ABORTED,
+         * clears empty the driver queue and the UART FIFO (FCR bits 1 and 2). */
+        struct ciuki_com_purge *q=record;
+        if (q->reserved || (q->flags&~15u)) e=-EINVAL;
+        else {
+            if (q->flags&CIUKI_COM_PURGE_TXABORT) p->tx_abort++;
+            if (q->flags&CIUKI_COM_PURGE_RXABORT) p->rx_abort++;
+            if (q->flags&CIUKI_COM_PURGE_TXCLEAR) { p->status.tx_queued=0; p->tx_head=0; }
+            if (q->flags&CIUKI_COM_PURGE_RXCLEAR) { p->status.rx_queued=0; p->rx_head=0; receive_flow(p); }
+            uint8_t reset=(uint8_t)(((q->flags&CIUKI_COM_PURGE_RXCLEAR) ? 2 : 0)|((q->flags&CIUKI_COM_PURGE_TXCLEAR) ? 4 : 0));
+            if (reset && p->status.fifo_depth>1) wr(p,2,p->fcr|reset);
+            else if ((reset&2) && p->status.fifo_depth==1) for (unsigned n=0;n<64 && (rd(p,5)&1);n++) (void)rd(p,0);
+            output_flow(p);
+            if (!p->deferred) wr(p,1,p->ier);
+            kwait_wake_irq(&p->wait,false);
+        }
+    } else if (op==COM_IMMEDIATE) {
+        struct ciuki_com_immediate *q=record;
+        if (q->reserved || q->character>255) e=-EINVAL;
+        else if (p->immediate) e=-EBUSY; /* the previous one is still waiting */
+        else { p->immediate=0x100u|q->character; output_flow(p); if (!p->deferred) wr(p,1,p->ier); }
+    } else if (op==COM_SET_EVENTS) {
+        struct ciuki_com_event *q=record;
+        if (q->epoch || q->events || q->timeout_ms || (q->mask&~CIUKI_COM_EV_ALL)) e=-EINVAL;
+        else { p->event_mask=q->mask; p->events=0; if (!++p->event_epoch) p->event_epoch=1; kwait_wake_irq(&p->wait,false); }
+    }
     else if (op==COM_GET_OWNER) {
         if (((struct ciuki_com_owner *)record)->reserved) e=-EINVAL;
         else (void)com_owner_snapshot(i,record);

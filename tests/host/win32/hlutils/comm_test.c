@@ -3,8 +3,10 @@
 #include <w32/kernel32.h>
 #include <assert.h>
 #include <stdio.h>
-static const void *pointers[128];static unsigned np;
-static DWORD pointer(const void *p) {assert(np<128);pointers[++np]=p;return np;}
+#include <pthread.h>
+static const void *pointers[1024];static unsigned np;
+static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
+static DWORD pointer(const void *p) {pthread_mutex_lock(&lock);assert(np<1023);pointers[++np]=p;DWORD n=np;pthread_mutex_unlock(&lock);return n;}
 #undef K32_PTR
 #define K32_PTR(p) pointer(p)
 #include "../../../../sdk/win32/kernel32/comm.c"
@@ -12,10 +14,49 @@ static DWORD error,outputs=3,mask,timeout[5];
 static struct ciuki_com_line line={.version=1,.size=40,.baud=9600,.data_bits=8,.stop_bits=1};
 static int fail;
 void W32API SetLastError(DWORD e) {error=e;}
+DWORD W32API GetLastError(void) {return error;}
+/* fx-gap61 w32r2: the driver side of PurgeComm, TransmitCommChar and
+ * WaitCommEvent (COM_WAIT_EVENT blocks until the test posts events). */
+static pthread_cond_t posted=PTHREAD_COND_INITIALIZER;
+static uint32_t purge_seen,immediate_char,pending_events,wait_error;
+static int immediate_pending,waiting,slice_timeouts;
+static uint32_t epoch_seen;
+static int wait_event(struct ciuki_com_event *e) {
+  pthread_mutex_lock(&lock);
+  if(e->timeout_ms==1000) {   /* KERNEL32 waits in one-second slices */
+    if(slice_timeouts) {      /* this slice times out and returns its epoch */
+      slice_timeouts--;e->epoch=42;error=121;pthread_mutex_unlock(&lock);return 0;
+    }
+    epoch_seen=e->epoch;
+    waiting=1;pthread_cond_broadcast(&posted);
+    while(!pending_events && !wait_error) pthread_cond_wait(&posted,&lock);
+    waiting=0;
+  } else assert(!e->timeout_ms);
+  int ok=pending_events!=0;
+  if(ok) {e->events=pending_events;pending_events=0;}
+  else if(wait_error) {error=wait_error;wait_error=0;}
+  else error=33;   /* -EAGAIN: nothing recorded */
+  pthread_mutex_unlock(&lock);
+  return ok;
+}
 int k32_file(struct ciuki_w32_file_args *a) {
   assert(a->action==W32_F_COMM);assert(pointers[a->handle]==(void *)0x1234);
   if(fail) {error=170;return 0;}
   void *p=(void *)pointers[a->buffer];
+  if(a->flags==COM_PURGE) {
+    struct ciuki_com_purge *q=p;assert(a->bytes==16 && q->version==1 && q->size==16 && !q->reserved);
+    purge_seen=q->flags;a->high=outputs;return 1;
+  }
+  if(a->flags==COM_IMMEDIATE) {
+    struct ciuki_com_immediate *q=p;assert(a->bytes==16 && q->size==16 && q->character<256);
+    if(immediate_pending) {error=170;return 0;}
+    immediate_pending=1;immediate_char=q->character;a->high=outputs;return 1;
+  }
+  if(a->flags==COM_WAIT_EVENT) {
+    struct ciuki_com_event *q=p;assert(a->bytes==24 && q->size==24 && !q->mask);
+    if(!wait_event(q)) return 0;
+    a->high=outputs;return 1;
+  }
   switch(a->flags) {
   case COM_GET_LINE:assert(a->bytes==40);w32_copy(p,&line,40);break;
   case COM_SET_LINE:assert(a->bytes==40);w32_copy(&line,p,40);break;
@@ -118,6 +159,46 @@ static void build_tests(void) {
   assert(!live_blocks);
   puts("PASS BuildCommDCB/BuildCommDCBAndTimeouts A/W: MODE and keyword strings, Windows 9x members, refusals");
 }
+static unsigned events_set,threads;
+static pthread_t worker;
+BOOL W32API SetEvent(HANDLE e) {assert(e==(HANDLE)0x78);events_set++;return 1;}
+BOOL W32API ResetEvent(HANDLE e) {assert(e==(HANDLE)0x78);return 1;}
+BOOL W32API CloseHandle(HANDLE h) {assert(h==(HANDLE)0x99);return 1;}
+struct start { DWORD(W32API *fn)(void *); void *arg; };
+static void *thread_main(void *p) {struct start s=*(struct start *)p;free(p);s.fn(s.arg);return 0;}
+HANDLE W32API CreateThread(SECURITY_ATTRIBUTES *sa,DWORD stack,DWORD(W32API *fn)(void *),void *arg,DWORD flags,DWORD *tid) {
+  (void)sa;(void)stack;assert(!flags && tid);
+  struct start *s=malloc(sizeof(*s));s->fn=fn;s->arg=arg;
+  assert(!pthread_create(&worker,0,thread_main,s));threads++;*tid=1;return (HANDLE)0x99;
+}
+static void await_waiter(void) {
+  pthread_mutex_lock(&lock);while(!waiting) pthread_cond_wait(&posted,&lock);pthread_mutex_unlock(&lock);
+}
+static void post(uint32_t events,uint32_t failure) {
+  pthread_mutex_lock(&lock);pending_events=events;wait_error=failure;pthread_cond_broadcast(&posted);pthread_mutex_unlock(&lock);
+}
+static void event_tests(HANDLE h) {
+  error=0;assert(!PurgeComm(h,16) && error==87 && !purge_seen);
+  assert(PurgeComm(h,1|8) && purge_seen==9);   /* PURGE_TXABORT|PURGE_RXCLEAR */
+  assert(TransmitCommChar(h,(char)0xe9) && immediate_char==0xe9);
+  assert(!TransmitCommChar(h,'x') && error==170 && immediate_char==0xe9);
+  DWORD ev=0;error=0;
+  assert(!WaitCommEvent(h,NULL,NULL) && error==87);
+  post(1,0);assert(WaitCommEvent(h,&ev,NULL) && ev==1);           /* EV_RXCHAR, synchronous */
+  slice_timeouts=2;post(0x10,0);assert(WaitCommEvent(h,&ev,NULL) && ev==0x10 && epoch_seen==42);  /* epoch carried */
+  OVERLAPPED ov={0};ov.event=(HANDLE)0x78;ev=0;post(4,0);
+  assert(WaitCommEvent(h,&ev,&ov) && ev==4 && !ov.internal && events_set==1);   /* recorded: at once */
+  ev=0xdead;error=0;
+  assert(!WaitCommEvent(h,&ev,&ov) && error==997 && ov.internal==0x103 && threads==1);
+  await_waiter();assert(ev==0xdead);              /* lpEvtMask is written on completion */
+  post(8,0);pthread_join(worker,0);
+  assert(ev==8 && !ov.internal && ov.internal_high==4 && events_set==2);
+  ev=0xbeef;assert(!WaitCommEvent(h,&ev,&ov) && error==997);
+  await_waiter();post(0,6);pthread_join(worker,0);   /* the handle closed during the wait */
+  assert(ev==0xbeef && ov.internal==0xc00703e3u && events_set==3 && threads==2);  /* ERROR_OPERATION_ABORTED */
+  assert(!live_blocks);
+  puts("PASS PurgeComm, TransmitCommChar and WaitCommEvent (synchronous, overlapped completion and failure)");
+}
 static void config_tests(HANDLE h) {
   uint8_t c[52]; DWORD size = 10;
   assert(!GetCommConfig(h, c, &size) && size == 52);
@@ -161,6 +242,7 @@ int main(void) {
   assert(ClearCommError(h,&errors,stat) && errors==14 && stat[1]==7 && stat[2]==9);
   uint32_t modem;assert(GetCommModemStatus(h,&modem) && modem==0xb0);
   config_tests(h);
+  event_tests(h);
   fail=1;assert(!GetCommState(h,dcb) && error==170);
   puts("PASS UART state, framing, modem, timeouts, masks, queues, invalid and busy paths");
 }

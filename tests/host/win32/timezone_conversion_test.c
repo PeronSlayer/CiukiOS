@@ -19,10 +19,38 @@ void W32API SetLastError(DWORD n) { last = n; }
 int k32_status(int32_t s) { return s == 0; }
 void *w32_fill(void *p, uint8_t c, ULONG n) { return memset(p, c, n); }
 void w32_diag(const char *a, const char *b, const char *c) { (void)a; (void)b; (void)c; }
+/* fx-gap61 w32r2: CIUKI_TIME_SET_ZONE as the kernel's tz_set_zone checks
+ * it (terminated names, AUTO_DST only, a parsable rule, -12:00..+14:00);
+ * an unnamed rule becomes the active custom zone. */
+static struct ciuki_tz_zone custom_zone;
+static char custom_rule[TZR_TEXT];
+static unsigned zone_sets;
 int32_t k32_zone_host(struct ciuki_w32_system_args *a, struct ciuki_time_zone *z) {
   requests++;
-  CHECK(a->action == W32_S_TIME_ZONE && z->operation == CIUKI_TIME_GET);
+  CHECK(a->action == W32_S_TIME_ZONE);
   CHECK(z->version == CIUKI_TIME_VERSION && z->size == sizeof(*z));
+  if (z->operation == CIUKI_TIME_SET_ZONE) {
+    struct tzr r;
+    zone_sets++;
+    CHECK(memchr(z->zone, 0, sizeof(z->zone)) && memchr(z->rule, 0, sizeof(z->rule)));
+    if ((z->flags & ~CIUKI_TIME_AUTO_DST) || !tzr_parse(z->rule, &r) ||
+        r.std_offset < -720 * 60 || r.std_offset > 840 * 60) {
+      a->error = 87;   /* src/kernel/proc/win32/system.c: -EINVAL -> ERROR_INVALID_PARAMETER */
+      return 0;
+    }
+    automatic = !!(z->flags & CIUKI_TIME_AUTO_DST);
+    if (z->zone[0]) {
+      int i = ciuki_tz_find(z->zone);
+      CHECK(i >= 0 && !strcmp(ciuki_tz_zones[i].tz, z->rule));
+      active = &ciuki_tz_zones[i];
+    } else {
+      strcpy(custom_rule, z->rule);
+      custom_zone = (struct ciuki_tz_zone){(int16_t)(r.std_offset / 60), "", "", custom_rule, "", ""};
+      active = &custom_zone;
+    }
+    return 0;
+  }
+  CHECK(z->operation == CIUKI_TIME_GET);
   if (!available) return -38;
   struct tzr r;
   CHECK(active && tzr_parse(active->tz, &r));
@@ -31,6 +59,8 @@ int32_t k32_zone_host(struct ciuki_w32_system_args *a, struct ciuki_time_zone *z
   z->standard_minutes = r.std_offset / 60;
   strcpy(z->zone, active->id);
   strcpy(z->rule, active->tz);
+  strcpy(z->standard_name, r.std);
+  strcpy(z->daylight_name, r.dst);
   return 0;
 }
 static SYSTEMTIME stamp(unsigned y, unsigned m, unsigned d, unsigned h, unsigned mi,
@@ -271,8 +301,68 @@ static void system_zones(void) {
     CHECK(requests == before_requests + null_requests);
   }
 }
+BOOL W32API SetTimeZoneInformation(const TIME_ZONE_INFORMATION *);
+static int same_record(const TIME_ZONE_INFORMATION *a, const TIME_ZONE_INFORMATION *b) {
+  return !memcmp(a, b, sizeof(*a));
+}
+static void set_time_zone(void) {
+  /* Every zone of the Date/Time list: the record GetTimeZoneInformation
+   * returns, given back, selects a zone that reads back identically. */
+  const struct ciuki_tz_zone *utc = &ciuki_tz_zones[ciuki_tz_find(CIUKI_TZ_UTC)];
+  for (unsigned i = 0; i < CIUKI_TZ_ZONE_COUNT; i++) {
+    TIME_ZONE_INFORMATION z, back;
+    active = &ciuki_tz_zones[i]; automatic = 1;
+    DWORD kind = GetTimeZoneInformation(&z);
+    active = utc;
+    last = 0;
+    CHECK(SetTimeZoneInformation(&z) && active != &custom_zone);
+    CHECK(GetTimeZoneInformation(&back) == kind && same_record(&z, &back));
+    CHECK(automatic == (kind != 0) || !z.daylight_date.month);
+  }
+  /* The Rome record without transitions: Rome with automatic DST off. */
+  TIME_ZONE_INFORMATION z;
+  active = &ciuki_tz_zones[ciuki_tz_find("Europe/Rome")]; automatic = 1;
+  CHECK(GetTimeZoneInformation(&z) == 1 || GetTimeZoneInformation(&z) == 2);
+  memset(&z.daylight_date, 0, sizeof(z.daylight_date)); memset(&z.standard_date, 0, sizeof(z.standard_date));
+  z.daylight_bias = 0; active = utc;
+  CHECK(SetTimeZoneInformation(&z) && !strcmp(active->id, "Europe/Rome") && !automatic);
+  TIME_ZONE_INFORMATION back;
+  CHECK(GetTimeZoneInformation(&back) == 0 && back.bias == -60 && !back.daylight_date.month);
+  /* A record of no listed zone: an unnamed POSIX rule, conversions follow it. */
+  memset(&z, 0, sizeof(z));
+  z.bias = -345;
+  const char *name = "Private Standard Time";
+  for (unsigned k = 0; name[k]; k++) z.standard_name[k] = (WCHAR)name[k];
+  CHECK(SetTimeZoneInformation(&z) && active == &custom_zone && !strcmp(custom_rule, "<+0545>-5:45"));
+  CHECK(GetTimeZoneInformation(&back) == 0 && back.bias == -345);
+  z.bias = -60; z.daylight_bias = -60;
+  z.daylight_date = (SYSTEMTIME){0, 3, 0, 5, 2, 0, 0, 0};
+  z.standard_date = (SYSTEMTIME){0, 10, 0, 5, 3, 0, 0, 0};
+  CHECK(SetTimeZoneInformation(&z) && active == &custom_zone && automatic);
+  CHECK(!strcmp(custom_rule, "<+01>-1<+02>-2,M3.5.0/2,M10.5.0/3"));
+  CHECK(GetTimeZoneInformation(&back) != 0 && back.bias == -60 && back.daylight_bias == -60);
+  CHECK(!memcmp(&back.daylight_date, &z.daylight_date, sizeof(SYSTEMTIME)) &&
+        !memcmp(&back.standard_date, &z.standard_date, sizeof(SYSTEMTIME)));
+  forward(0, stamp(2026,7,1,12,0,0,0), stamp(2026,7,1,14,0,0,0));
+  forward(0, stamp(2026,1,1,12,0,0,0), stamp(2026,1,1,13,0,0,0));
+  /* An absolute transition becomes the POSIX Jn day (29 February not counted). */
+  z.daylight_date = (SYSTEMTIME){2028, 4, 0, 2, 2, 30, 0, 0};
+  z.standard_date = (SYSTEMTIME){2028, 9, 0, 30, 3, 0, 0, 0};
+  CHECK(SetTimeZoneInformation(&z) && !strcmp(custom_rule, "<+01>-1<+02>-2,J92/2:30,J273/3"));
+  /* Refusals: no record, impossible dates, offsets beyond +14:00. */
+  last = 0; CHECK(!SetTimeZoneInformation(0) && last == 87);
+  z.daylight_date.month = 13; last = 0;
+  CHECK(!SetTimeZoneInformation(&z) && last == 87);
+  z.daylight_date = (SYSTEMTIME){0, 3, 0, 6, 2, 0, 0, 0}; last = 0;
+  CHECK(!SetTimeZoneInformation(&z) && last == 87);
+  memset(&z, 0, sizeof(z)); z.bias = -900; last = 0;
+  CHECK(!SetTimeZoneInformation(&z) && last == 87 && active == &custom_zone);
+  active = utc; automatic = 1;
+  printf("PASS SetTimeZoneInformation: %u zones round trip, auto-DST off, unnamed rules, refusals (%u sets)\n",
+         (unsigned)CIUKI_TZ_ZONE_COUNT, zone_sets);
+}
 int main(void) {
-  boundaries(); invalid_and_limits(); extended_system_transitions(); system_zones();
+  boundaries(); invalid_and_limits(); extended_system_transitions(); system_zones(); set_time_zone();
   printf("PASS timezone conversions: %u checks, %u zones\n", checks, (unsigned)CIUKI_TZ_ZONE_COUNT);
   fflush(stdout); /* Preserve assertion evidence if host LeakSanitizer is blocked. */
   return 0;

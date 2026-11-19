@@ -21,6 +21,13 @@
 #include "../../core/lease_perf.h"
 #pragma weak com_control
 #pragma weak com_rw_user
+#pragma weak com_wait_event
+/* fx-gap61 w32r2: a blocking WaitCommEvent ends when its thread is being
+ * terminated or its process stops (the cancellation rule of the lock wait). */
+static bool w32_comm_cancelled(void) {
+  struct proc_thread *t=proc_thread_for(g_current);
+  return !t || t->process->state!=PROC_LIVE || (t->w32 && t->w32->terminate_requested);
+}
 /* fx-w32write: largest WriteFile relayed as one native write (32 pages). */
 #define W32_WRITE_RUN 131072u
 /* fs/spool_ring.c; absent from host fixtures that include this file. */
@@ -658,10 +665,22 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       unsigned size=a->flags==COM_GET_LINE || a->flags==COM_SET_LINE ? sizeof(struct ciuki_com_line) :
           a->flags==COM_GET_STATUS || a->flags==COM_CLEAR_ERRORS ? sizeof(struct ciuki_com_status) :
           a->flags==COM_SET_MODEM ? sizeof(struct ciuki_com_modem) :
+          a->flags==COM_PURGE ? sizeof(struct ciuki_com_purge) : a->flags==COM_IMMEDIATE ? sizeof(struct ciuki_com_immediate) :
+          a->flags==COM_WAIT_EVENT ? sizeof(struct ciuki_com_event) :
           a->flags==1 || a->flags==2 ? 20 : a->flags==3 || a->flags==4 ? 4 : a->flags==5 ? 0 : UINT32_MAX;
       if(size==UINT32_MAX || a->bytes!=size || (size && !a->buffer)) {error=87;goto release;}
       _Alignas(4) uint8_t record[sizeof(struct ciuki_com_status)]={0};
       int e=size ? copy_from_user(record,a->buffer,size) : 0;
+      if(!e && a->flags==COM_WAIT_EVENT) {
+        /* fx-gap61 w32r2: WaitCommEvent blocks here, like a COM ReadFile
+         * (com_rw_user); thread termination or process stop cancels it. */
+        struct ciuki_com_event ev; memcpy(&ev,record,sizeof(ev));
+        e=com_wait_event ? com_wait_event(d->node->drive,d->com_generation,&ev,w32_comm_cancelled) : -ENODEV;
+        /* A timed-out bounded wait returns its epoch too (the next wait carries it). */
+        if(!e || e==-ETIMEDOUT) { memcpy(record,&ev,sizeof(ev)); int c=copy_to_user(a->buffer,record,size); if(c) e=c; }
+        a->high=o->u.file.comm_outputs;error=dos_error(e);
+        goto release;
+      }
       struct ua_pin pin;bool pinned=false;
       if(!e && a->flags==COM_CLEAR_ERRORS) {
         e=ua_pin(p->memory,&pin,a->buffer,size,true);pinned=!e;
@@ -669,7 +688,14 @@ static uint32_t file_call(struct proc_thread *t, struct ciuki_w32_file_args *a) 
       if(!e && a->flags==1) memcpy(record,o->u.file.comm_timeouts,20);
       else if(!e && a->flags==2) memcpy(o->u.file.comm_timeouts,record,20);
       else if(!e && a->flags==3) memcpy(record,&o->u.file.comm_mask,4);
-      else if(!e && a->flags==4) memcpy(&o->u.file.comm_mask,record,4);
+      else if(!e && a->flags==4) {
+        /* SetCommMask: the driver records only these events from now on and
+         * ends a pending WaitCommEvent (fx-gap61 w32r2). */
+        struct ciuki_com_event ev={.version=CIUKI_COM_VERSION,.size=sizeof(ev)};
+        memcpy(&ev.mask,record,4); ev.mask&=CIUKI_COM_EV_ALL;
+        e=com_control ? com_control(d->node->drive,d->com_generation,COM_SET_EVENTS,&ev,sizeof(ev),true) : -ENODEV;
+        if(!e) memcpy(&o->u.file.comm_mask,record,4);
+      }
       else if(!e && a->flags>5) {
         e=com_control ? com_control(d->node->drive,d->com_generation,a->flags,record,size,
               !!(o->u.file.access&0x40000000u)) : -ENODEV;

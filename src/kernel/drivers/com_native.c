@@ -120,14 +120,23 @@ int com_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, uin
     if (op>=COM_PPP_START && op<=COM_PPP_STOP) return ppp_devctl(p,d,op,address,bytes);
     if (op==COM_SET_MOUSE && !security_device_admin(p)) return -EPERM;
     union { struct ciuki_com_status status; struct ciuki_com_line line; struct ciuki_com_modem modem;
-        struct ciuki_com_owner owner; struct ciuki_com_mouse mouse; } record;
+        struct ciuki_com_owner owner; struct ciuki_com_mouse mouse; struct ciuki_com_purge purge;
+        struct ciuki_com_immediate immediate; struct ciuki_com_event event; } record;
     unsigned size=op==COM_GET_LINE || op==COM_SET_LINE ? sizeof(record.line) :
         op==COM_GET_STATUS || op==COM_CLEAR_ERRORS ? sizeof(record.status) : op==COM_SET_MODEM ? sizeof(record.modem) :
-        op==COM_GET_OWNER ? sizeof(record.owner) : op==COM_SET_MOUSE ? sizeof(record.mouse) : 0;
+        op==COM_GET_OWNER ? sizeof(record.owner) : op==COM_SET_MOUSE ? sizeof(record.mouse) :
+        op==COM_PURGE ? sizeof(record.purge) : op==COM_IMMEDIATE ? sizeof(record.immediate) :
+        op==COM_SET_EVENTS || op==COM_WAIT_EVENT ? sizeof(record.event) : 0;
     if (!size) return -ENOTTY;
     if (bytes!=size) return -EINVAL;
     int e=copy_from_user(&record,address,bytes); if (e) return e;
     if (!security_process_live(p) || (op==COM_SET_MOUSE && !security_device_admin(p))) return -EPERM;
+    if (op==COM_WAIT_EVENT) { /* fx-gap61 w32r2: may block; no namespace lock is held */
+        e=com_wait_event(d->node->drive,d->com_generation,&record.event,interrupted);
+        if (e && e!=-ETIMEDOUT) return e;
+        int c=copy_to_user(address,&record,bytes); /* a timed-out wait returns its epoch too */
+        return c ? c : e;
+    }
     struct ua_pin pin;bool pinned=false;
     if(op==COM_CLEAR_ERRORS) {
         e=ua_pin(p->memory,&pin,address,bytes,true);if(e) return e;pinned=true;

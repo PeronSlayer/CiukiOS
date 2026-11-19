@@ -420,3 +420,90 @@ BOOL W32API SetDefaultCommConfigA(const char *device, void *config, DWORD size) 
   comm_free(w);
   return ok;
 }
+/* fx-gap61 w32r2: PurgeComm, TransmitCommChar and WaitCommEvent. Wine 10.0
+ * dlls/kernelbase/file.c maps them to IOCTL_SERIAL_PURGE,
+ * IOCTL_SERIAL_IMMEDIATE_CHAR and IOCTL_SERIAL_WAIT_ON_MASK; here the same
+ * requests are the COM driver operations COM_PURGE, COM_IMMEDIATE and
+ * COM_WAIT_EVENT, which keep the serial.sys event history (SetCommMask
+ * clears it and ends a pending wait with no events). Microsoft Learn:
+ * PurgeComm ("PURGE_TXABORT ... Terminates all outstanding overlapped write
+ * operations"), TransmitCommChar ("transmits a specified character ahead of
+ * any pending data in the output buffer"), WaitCommEvent. */
+#define K32_COMM_PENDING 0x103u
+#define K32_COMM_STATUS_ERROR(e) (0xc0070000u | ((e) & 0xffffu))
+extern BOOL W32API SetEvent(HANDLE);
+extern BOOL W32API ResetEvent(HANDLE);
+extern BOOL W32API CloseHandle(HANDLE);
+extern HANDLE W32API CreateThread(SECURITY_ATTRIBUTES *, DWORD, DWORD(W32API *)(void *), void *, DWORD, DWORD *);
+BOOL W32API PurgeComm(HANDLE h, DWORD flags) {
+  if (flags & ~15u) return parameter();
+  struct ciuki_com_purge q = {.version = CIUKI_COM_VERSION, .size = sizeof(q), .flags = flags};
+  return control(h, COM_PURGE, &q, sizeof(q), 0);
+}
+BOOL W32API TransmitCommChar(HANDLE h, char c) {
+  struct ciuki_com_immediate q = {.version = CIUKI_COM_VERSION, .size = sizeof(q), .character = (uint8_t)c};
+  return control(h, COM_IMMEDIATE, &q, sizeof(q), 0);
+}
+/* One WaitCommEvent as bounded driver waits of a second each that carry the
+ * mask epoch (a SetCommMask between them still ends the call with no
+ * events). A handle closed meanwhile fails the next wait, so a pending
+ * overlapped wait ends within a second, as Windows ends I/O on a closed
+ * handle (ERROR_OPERATION_ABORTED), and the port lease is released. */
+#define K32_COMM_SLICE_MS 1000u
+static BOOL comm_wait(HANDLE h, int block, DWORD *events) {
+  struct ciuki_com_event q = {.version = CIUKI_COM_VERSION, .size = sizeof(q),
+                              .timeout_ms = block ? K32_COMM_SLICE_MS : 0};
+  for (;;) {
+    if (control(h, COM_WAIT_EVENT, &q, sizeof(q), 0)) {
+      *events = q.events;
+      return 1;
+    }
+    if (!block || GetLastError() != 121) return 0;   /* 121: this slice timed out */
+    q.events = 0;
+  }
+}
+struct comm_wait_job { HANDLE handle; DWORD *events; OVERLAPPED *ov; };
+static void comm_complete(OVERLAPPED *ov, BOOL ok, DWORD error) {
+  HANDLE event = (HANDLE)((uintptr_t)ov->event & ~(uintptr_t)1);
+  ov->internal_high = ok ? sizeof(DWORD) : 0;
+  __atomic_store_n(&ov->internal, ok ? 0u : K32_COMM_STATUS_ERROR(error), __ATOMIC_RELEASE);
+  if (event) SetEvent(event);
+}
+static DWORD W32API comm_wait_worker(void *p) {
+  struct comm_wait_job j = *(struct comm_wait_job *)p;
+  k32_free(p, sizeof(j));
+  DWORD events = 0;
+  BOOL ok = comm_wait(j.handle, 1, &events);
+  DWORD error = ok ? 0 : GetLastError();
+  if (error == 6) error = 995;   /* the handle was closed: ERROR_OPERATION_ABORTED */
+  if (ok) *j.events = events;   /* lpEvtMask is written when the operation completes */
+  comm_complete(j.ov, ok, error);
+  return 0;
+}
+/* Without an OVERLAPPED the call returns when an event occurs. With one, a
+ * recorded event completes it at once; otherwise a worker thread waits and
+ * completes the OVERLAPPED (ERROR_IO_PENDING), as for overlapped pipe I/O. */
+BOOL W32API WaitCommEvent(HANDLE h, DWORD *events, OVERLAPPED *ov) {
+  if (!events) return parameter();
+  if (!ov) return comm_wait(h, 1, events);
+  HANDLE event = (HANDLE)((uintptr_t)ov->event & ~(uintptr_t)1);
+  DWORD got = 0;
+  if (comm_wait(h, 0, &got)) {
+    *events = got;
+    comm_complete(ov, 1, 0);
+    return 1;
+  }
+  if (GetLastError() != 33) return 0;   /* -EAGAIN: nothing recorded yet */
+  ov->internal = K32_COMM_PENDING;
+  ov->internal_high = 0;
+  if (event) ResetEvent(event);
+  struct comm_wait_job *j = k32_alloc(sizeof(*j));
+  if (!j) { SetLastError(8); return 0; }
+  *j = (struct comm_wait_job){h, events, ov};
+  DWORD tid;
+  HANDLE thread = CreateThread(0, 0, comm_wait_worker, j, 0, &tid);
+  if (!thread) { k32_free(j, sizeof(*j)); SetLastError(8); return 0; }
+  CloseHandle(thread);
+  SetLastError(997);   /* ERROR_IO_PENDING */
+  return 0;
+}

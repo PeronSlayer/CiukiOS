@@ -43,6 +43,9 @@ bool com_transmitter_idle(unsigned index, uint32_t generation);
 int com_vm_line_errors(unsigned index, uint32_t generation);
 int com_wait(unsigned index, uint32_t generation, bool write, unsigned timeout_ms,
              bool (*cancelled)(void));
+/* fx-gap61 w32r2: WaitCommEvent; timeout_ms 0 polls, CIUKI_COM_WAIT_FOREVER
+ * waits until an event, a mask change (events 0), close or cancellation. */
+int com_wait_event(unsigned index, uint32_t generation, struct ciuki_com_event *, bool (*cancelled)(void));
 int com_control(unsigned index, uint32_t generation, uint32_t op, void *record, unsigned size, bool writable);
 int com_device_open(struct file_description *, uint32_t flags);
 void com_device_close(struct file_description *);
