@@ -80,7 +80,7 @@ int dunsrv_apply(struct dunsrv_app *a)
             error_box(a, _("Another Dial-Up Networking connection is using the modem port. Disconnect it first.")); ok = 0;
         } else if (serving(a)) {
             /* New settings apply to future calls: restart once idle. */
-            unsigned want = CIUKI_DUN_ANSWER | (a->settings.encrypted ? CIUKI_DUN_ENCRYPTED_PASSWORD : 0);
+            unsigned want = CIUKI_DUN_ANSWER | CIUKI_DUN_COMPRESS | (a->settings.encrypted ? CIUKI_DUN_ENCRYPTED_PASSWORD : 0);
             if (a->live.port != a->settings.port || a->live.baud != a->settings.baud || (a->live.flags & ~CIUKI_DUN_CALLER) != want || a->password_changed) {
                 if (a->settings.password_on && !a->password[0]) { start(a); ok = 0; }
                 else { a->restart = 1; stop(a, 0); }

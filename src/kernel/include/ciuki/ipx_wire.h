@@ -33,6 +33,14 @@ static inline void ipx_put16(uint8_t *p, unsigned v) { p[0] = v >> 8; p[1] = v; 
 static inline bool ipx_all(const uint8_t *p)
 { return !memcmp(p, "\xff\xff\xff\xff\xff\xff", 6); }
 /* Returns the IPX offset; padding is never part of the declared datagram. */
+/* fx-gap61 (NW-13): a packet between two different (nonzero) networks
+ * travels through a router, so its MAC addresses name the router hop and
+ * not the IPX end nodes (Novell IPX routing: the destination network is
+ * not the local one, the frame goes to the router's node). */
+static inline bool ipx_routed(const uint8_t *h)
+{
+    return memcmp(h + 6, "\0\0\0\0", 4) && memcmp(h + 18, "\0\0\0\0", 4) && memcmp(h + 6, h + 18, 4);
+}
 static inline unsigned ipx_decode(const uint8_t *p, unsigned n, unsigned *framing)
 {
     if (!p || n < 44 || n > 1514) return 0;
@@ -51,10 +59,13 @@ static inline unsigned ipx_decode(const uint8_t *p, unsigned n, unsigned *framin
         (type <= 1500 && ipx_be16(p + off + 2) != end - off) ||
         p[off + 4] > 15 || (p[6] & 1) ||
         !memcmp(p + 6, "\0\0\0\0\0\0", 6) ||
-        memcmp(p, p + off + 10, 6) || memcmp(p + 6, p + off + 22, 6)) return 0;
+        ((memcmp(p, p + off + 10, 6) || memcmp(p + 6, p + off + 22, 6)) && !ipx_routed(p + off))) return 0;
     if (framing) *framing = f;
     return off;
 }
+/* A frame's origin is the link's own node: local senders never forward. */
+static inline bool ipx_link_origin(const uint8_t *p, unsigned n)
+{ unsigned off = ipx_decode(p, n, NULL); return off && !memcmp(p + 6, p + off + 22, 6); }
 static inline int ipx_encode(uint8_t out[1514], const uint8_t *p, unsigned n, unsigned f)
 {
     unsigned off = ipx_decode(p, n, NULL); if (!off || f >= IPX_FRAMINGS) return -EINVAL;

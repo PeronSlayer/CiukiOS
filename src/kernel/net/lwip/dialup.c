@@ -109,6 +109,9 @@ static void configure(void *unused)
     (void)unused;
     ciuki_ppp_seed(dun.entropy,sizeof(dun.entropy));erase(dun.entropy,sizeof(dun.entropy));
     dun.ip_output=dun.interface.output;dun.interface.output=observed_ip_output;
+    /* "Enable software compression": MPPC (RFC 2118), set on every dial so a
+     * previous call's choice never carries over. */
+    ppp_set_mppc(dun.pcb,(dun.status.flags&CIUKI_DUN_COMPRESS) ? 1 : 0);
     if(dun.status.flags&SERVER) {
         /* DCC host and Dial-Up Server: PPP server. Any guest user name; the
          * optional host password is the CHAP/MS-CHAP secret (patch 0011).
@@ -367,8 +370,8 @@ int net_dialup_control(unsigned op,struct ciuki_dialup *r,struct security_subjec
     else if(op!=CIUKI_DUN_GET && r->generation!=dun.status.generation)e=-EAGAIN;
     else if(op==CIUKI_DUN_CONNECT) {
         if(dun.active)e=-EBUSY;
-        else if(r->port>=CIUKI_COM_MAX || !r->baud || r->baud>115200 || r->flags&~(15u|CABLE|CIUKI_DUN_ANSWER) || r->idle_seconds>86400 ||
-            (r->flags&CABLE)==CABLE || ((r->flags&CABLE) && (r->flags&(CIUKI_DUN_DIRECT|CIUKI_DUN_DEFAULT_ROUTE|CIUKI_DUN_ENCRYPT_DATA))) ||
+        else if(r->port>=CIUKI_COM_MAX || !r->baud || r->baud>115200 || r->flags&~(15u|CABLE|CIUKI_DUN_ANSWER|CIUKI_DUN_COMPRESS) || r->idle_seconds>86400 ||
+            (r->flags&CABLE)==CABLE || ((r->flags&CABLE) && (r->flags&(CIUKI_DUN_DIRECT|CIUKI_DUN_DEFAULT_ROUTE|CIUKI_DUN_ENCRYPT_DATA|CIUKI_DUN_COMPRESS))) ||
             ((r->flags&CIUKI_DUN_ANSWER) && (r->flags&(CABLE|CIUKI_DUN_DIRECT|CIUKI_DUN_DEFAULT_ROUTE|CIUKI_DUN_ENCRYPT_DATA))) ||
             !memchr(r->phone,0,sizeof(r->phone)) || !memchr(r->user,0,sizeof(r->user)) || !memchr(r->password,0,sizeof(r->password)))e=-EINVAL;
         else {

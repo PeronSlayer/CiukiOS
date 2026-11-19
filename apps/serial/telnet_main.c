@@ -64,11 +64,16 @@ int main(int argc, char **argv)
         else if (!host) host = argv[i]; else port = argv[i];
     }
     struct telnet_main *m = calloc(1, sizeof(*m)); if (!m) return 1;
-    if (du_window_open(&m->window, &m->ui, channel, TELNET_W, TELNET_H, _("Telnet - (None)"))) { fprintf(stderr, "telnet: desktop connection failed: %s\n", strerror(errno)); free(m); return 1; }
     telnet_init(&m->app.s);
-    m->app.s.connect = native_connect; m->app.s.connect_ctx = (void *)&m->app.s.cancel;
     char dir[256]; const char *data = profile_data(dir, sizeof(dir), "CiukiOS/Telnet", 1);   /* l10n-ignore */
     if (data) { snprintf(m->app.prefs_path, sizeof(m->app.prefs_path), "%s/telnet.cfg", data); (void)telnet_prefs_load(&m->app.s.prefs, m->app.prefs_path); }
+    /* fx-gap61 (NW-10): the fixed-pitch faces of the font store; the window fits the chosen face. */
+    telnet_font_init(&m->app.font); (void)telnet_font_scan(&m->app.font, "/System/fonts");   /* l10n-ignore: path */
+    telnet_use_font(&m->app);
+    struct du_rect grid = telnet_grid_box(&m->app);
+    int width = grid.x + grid.w + 4 > TELNET_W ? grid.x + grid.w + 4 : TELNET_W, height = grid.y + grid.h + 28 > TELNET_H ? grid.y + grid.h + 28 : TELNET_H;
+    if (du_window_open_resizable(&m->window, &m->ui, channel, width, height, _("Telnet - (None)"), 320, 200)) { fprintf(stderr, "telnet: desktop connection failed: %s\n", strerror(errno)); telnet_font_close(&m->app.font); free(m); return 1; }
+    m->app.s.connect = native_connect; m->app.s.connect_ctx = (void *)&m->app.s.cancel;
     m->app.quit = quit; m->app.host = m; m->app.title = title; m->app.documents = profile_home();
     telnet_attach(&m->app, &m->ui);
     du_help_topic(&m->ui, "telnet");
@@ -81,6 +86,6 @@ int main(int argc, char **argv)
     if (test) du_window_move(&m->window, 24, 48);
     int r = du_run(&m->window, NULL, NULL);
     telnet_disconnect(&m->app.s); telnet_log_stop(&m->app.s);
-    du_window_destroy(&m->window); free(m);
+    du_window_destroy(&m->window); telnet_font_close(&m->app.font); free(m);
     return r < 0 ? 1 : 0;
 }

@@ -34,7 +34,7 @@ class ProviderTests(unittest.TestCase):
                  # entered by this baseline Network/Passwords fixture.
                  *(['-Dmin_mb=min_kib','-Dmax_mb=max_kib'] if baseline else []),
                  '-I'+str(SERVICE/'apps/netshare'),'-I'+str(ROOT/'third_party/bearssl/src'),'-I'+str(ROOT/'third_party/bearssl/inc')],
-                baseline_marker='du_get(&ui,CP_PROVIDER_OPEN)',
+                baseline_marker='du_get(&ui,CP_PROVIDER_',
                 baseline_files=('accounts.inc','users.inc','network.inc','internet.inc'))
     def test_real_password_list(self):
         parent=ROOT/'build/host';parent.mkdir(parents=True,exist_ok=True)

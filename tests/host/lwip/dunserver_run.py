@@ -15,7 +15,7 @@ flags = ['clang', '-std=c17', '-D_DEFAULT_SOURCE', '-DLWIP_HOST', '-O1', '-g', '
          *r['includes'](source), '-I' + str(ROOT / 'src/kernel/include'),
          '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include')]
 port = ROOT / 'src/kernel/net/lwip'
-files = [source / 'src' / n for n in r['SOURCES']] + [port / 'sys_arch.c', port / 'workspace.c', port / 'dialup.c', port / 'pptp.c', port / 'ppp_libc.c']
+files = [source / 'src' / n for n in r['SOURCES']] + [port / 'sys_arch.c', port / 'workspace.c', port / 'dialup.c', port / 'pptp.c', port / 'ppp_libc.c', port / 'mppc.c']
 objects = []
 for i, p in enumerate(files + [ROOT / 'tests/host/lwip/dcc_cable.c', ROOT / 'tests/host/lwip/dunserver_test.c']):
     obj = out / f'{i}.o'
@@ -23,5 +23,5 @@ for i, p in enumerate(files + [ROOT / 'tests/host/lwip/dcc_cable.c', ROOT / 'tes
     subprocess.run([*flags, *extra, '-c', str(p), '-o', str(obj)], check=True)
     objects.append(obj)
 subprocess.run([*flags, *map(str, objects), '-Wl,--gc-sections', '-lcrypto', '-o', str(out / 'test')], check=True)
-for scenario in ('good', 'encrypted', 'refused'):
+for scenario in ('good', 'encrypted', 'refused', 'compress', 'compress-declined'):
     subprocess.run([out / 'test', scenario], check=True, timeout=180, env=os.environ)

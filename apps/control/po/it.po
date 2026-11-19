@@ -4304,6 +4304,10 @@ msgid "Require data encryption"
 msgstr "Richiedi crittografia dei dati"
 
 #: apps/control/dialup.inc
+msgid "Enable software compression"
+msgstr "Abilita compressione software"
+
+#: apps/control/dialup.inc
 msgid "Use default gateway"
 msgstr "Usa gateway predefinito"
 
@@ -8829,3 +8833,47 @@ msgstr "Elimina utente"
 #: apps/control/users.inc
 msgid "Remove this user from the logon list?\nThe profile's files will be kept."
 msgstr "Rimuovere l'utente dall'elenco di accesso?\nI file del profilo verranno conservati."
+
+#: apps/control/accounts.inc
+msgid "Remote Administration..."
+msgstr "Amministrazione remota..."
+
+#: apps/control/accounts.inc
+msgid "User profiles: every user has their own preferences, desktop icons, Network Neighborhood, Start menu and program groups."
+msgstr "Profili utente: ogni utente ha preferenze, icone del desktop, Risorse di rete, menu Avvio e gruppi di programmi propri."
+
+#: apps/control/provider.inc
+msgid "Remote administration is on: ADMIN$ and C$ accept the remote administration password."
+msgstr "Amministrazione remota attivata: ADMIN$ e C$ accettano la password di amministrazione remota."
+
+#: apps/control/provider.inc
+msgid "Remote administration is off."
+msgstr "Amministrazione remota disattivata."
+
+#: apps/control/provider.inc
+msgid "Turn on file sharing first (Network, File and Print Sharing)."
+msgstr "Attivare prima la condivisione dei file (Rete, Condivisione di file e stampanti)."
+
+#: apps/control/provider.inc
+msgid "Remove a shared folder first: the remote administration shares need two free share slots."
+msgstr "Rimuovere prima una cartella condivisa: le condivisioni di amministrazione remota richiedono due posizioni libere."
+
+#: apps/control/provider.inc
+msgid "Type the same password in both boxes (1 to 14 characters)."
+msgstr "Digitare la stessa password in entrambe le caselle (da 1 a 14 caratteri)."
+
+#: apps/control/provider.inc
+msgid "Remote Administration"
+msgstr "Amministrazione remota"
+
+#: apps/control/provider.inc
+msgid "&Enable Remote Administration of this server"
+msgstr "&Attiva amministrazione remota del server"
+
+#: apps/control/provider.inc
+msgid "Administrators on other computers connect to the hidden ADMIN$ and C$ shares with this password and manage this computer's files."
+msgstr "Gli amministratori di altri computer si connettono alle condivisioni nascoste ADMIN$ e C$ con questa password e gestiscono i file di questo computer."
+
+#: apps/control/provider.inc
+msgid "Use 1 to 14 characters. Network passwords ignore letter case. File sharing must be on."
+msgstr "Usare da 1 a 14 caratteri. Le password di rete non distinguono maiuscole e minuscole. La condivisione dei file deve essere attiva."

@@ -940,3 +940,19 @@ msgstr "Il mittente non ha risposto"
 #: apps/serial/xmodem.c
 msgid "Cancelled"
 msgstr "Annullato"
+
+#: apps/serial/telnet_view.c
+msgid "&Fonts..."
+msgstr "&Tipi di carattere..."
+
+#: apps/serial/telnet_view.c
+msgid "Back&ground Color..."
+msgstr "Colore &sfondo..."
+
+#: apps/serial/telnet_view.c
+msgid "Style unavailable"
+msgstr "Stile non disponibile"
+
+#: apps/serial/telnet_view.c
+msgid "Enlarge the window to show the whole terminal."
+msgstr "Ingrandire la finestra per visualizzare l'intero terminale."

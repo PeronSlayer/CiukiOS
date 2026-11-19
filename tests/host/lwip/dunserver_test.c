@@ -105,6 +105,8 @@ static void answer_call(void)
 }
 
 /* ---- server: Dial-Up Server with a listening TCP service */
+static uint32_t caller_flags=CIUKI_DUN_DIRECT;static int bulk;
+static char bulk_byte(unsigned i) {return (char)("the quick brown fox jumps over the lazy dog "[i%43]);}
 static int server(const char *password,uint32_t flags,int scenario)
 {
     start_stack();
@@ -136,6 +138,12 @@ static int server(const char *password,uint32_t flags,int scenario)
         struct netbuf *in;assert(netconn_recv(client,&in)==ERR_OK);
         char hello[16]={0};netbuf_copy(in,hello,sizeof(hello)-1);netbuf_delete(in);assert(!strcmp(hello,"woof"));
         assert(netconn_write(client,"ciuki",5,NETCONN_COPY)==ERR_OK);
+        if(bulk) {   /* compressible text both ways through the MPPC history */
+            char blob[3000];for(unsigned i=0;i<sizeof(blob);i++)blob[i]=bulk_byte(i);
+            assert(netconn_write(client,blob,sizeof(blob),NETCONN_COPY)==ERR_OK);
+            unsigned got=0;while(got<sizeof(blob)) {struct netbuf *m;assert(netconn_recv(client,&m)==ERR_OK);unsigned l=netbuf_len(m);assert(got+l<=sizeof(blob));netbuf_copy(m,blob+got,(u16_t)l);netbuf_delete(m);got+=l;}
+            for(unsigned i=0;i<sizeof(blob);i++)assert(blob[i]==bulk_byte(i+7));
+        }
         if(call==0) {
             /* The caller hangs up: monitoring again (DIALING, no address). */
             netconn_close(client);netconn_delete(client);
@@ -170,13 +178,19 @@ static int caller(const char *password,int scenario)
     }
     for(unsigned call=0;call<2;call++) {
         answer_call();
-        control(CIUKI_DUN_CONNECT,CIUKI_DUN_DIRECT,call?"another":"remote",password,0);
+        control(CIUKI_DUN_CONNECT,caller_flags,call?"another":"remote",password,0);
         struct ciuki_dialup r=wait_for(CIUKI_DUN_CONNECTED,1,30000);
         assert(r.address==PP_HTONL(0xa9fe3702u) && r.peer==PP_HTONL(0xa9fe3701u));
         struct netconn *t=netconn_new(NETCONN_TCP);ip_addr_t peer;ip_addr_set_ip4_u32(&peer,r.peer);
         assert(t && netconn_connect(t,&peer,139)==ERR_OK && netconn_write(t,"woof",4,NETCONN_COPY)==ERR_OK);
         struct netbuf *in;assert(netconn_recv(t,&in)==ERR_OK);
         char reply[8]={0};netbuf_copy(in,reply,5);netbuf_delete(in);assert(!strcmp(reply,"ciuki"));
+        if(bulk) {
+            char blob[3000];unsigned got=0;while(got<sizeof(blob)) {struct netbuf *m;assert(netconn_recv(t,&m)==ERR_OK);unsigned l=netbuf_len(m);assert(got+l<=sizeof(blob));netbuf_copy(m,blob+got,(u16_t)l);netbuf_delete(m);got+=l;}
+            for(unsigned i=0;i<sizeof(blob);i++)assert(blob[i]==bulk_byte(i));
+            for(unsigned i=0;i<sizeof(blob);i++)blob[i]=bulk_byte(i+7);
+            assert(netconn_write(t,blob,sizeof(blob),NETCONN_COPY)==ERR_OK);
+        }
         netconn_close(t);netconn_delete(t);
         if(call==0) {
             struct ciuki_dialup live=get();
@@ -211,5 +225,8 @@ int main(int argc,char **argv)
     if(argc==2 && !strcmp(argv[1],"good")) {run_pair("letmein","letmein",0,0);cu_host_shutdown();return 0;}
     if(argc==2 && !strcmp(argv[1],"encrypted")) {run_pair("letmein","letmein",CIUKI_DUN_ENCRYPTED_PASSWORD,0);cu_host_shutdown();return 0;}
     if(argc==2 && !strcmp(argv[1],"refused")) {run_pair("letmein","wrong",0,1);cu_host_shutdown();return 0;}
-    fprintf(stderr,"usage: dunserver-test good|encrypted|refused\n");return 2;
+    /* NW-11: "Enable software compression" on both ends (MPPC, RFC 2118), and the caller offering it to a server that does not. */
+    if(argc==2 && !strcmp(argv[1],"compress")) {caller_flags=CIUKI_DUN_DIRECT|CIUKI_DUN_COMPRESS;bulk=1;run_pair("letmein","letmein",CIUKI_DUN_COMPRESS,0);cu_host_shutdown();return 0;}
+    if(argc==2 && !strcmp(argv[1],"compress-declined")) {caller_flags=CIUKI_DUN_DIRECT|CIUKI_DUN_COMPRESS;bulk=1;run_pair("letmein","letmein",0,0);cu_host_shutdown();return 0;}
+    fprintf(stderr,"usage: dunserver-test good|encrypted|refused|compress|compress-declined\n");return 2;
 }

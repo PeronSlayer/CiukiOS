@@ -19,6 +19,21 @@ struct ipx_endpoint {
     int error, connect_error;
     bool used, bound, connected, broadcast, receive_broadcast, filtering;
     bool eof, shut_read, shut_write, detached, abortive;
+    bool route_wait;                  /* fx-gap61: an SPX connect or a datagram send waiting for a RIP route */
+    uint8_t peer_route[4];            /* the network a datagram send waits for */
+};
+/* fx-gap61 (NW-13): the client's route cache. A remote network is reached
+ * through the router that answered a RIP request for it with the fewest
+ * ticks, then hops (Novell RIP; Windows 98 NWLink is a client, not a router). */
+#define IPX_ROUTES 16
+#define IPX_ROUTE_MS 180000u          /* a learned route ages out after three minutes */
+#define IPX_RIP_RETRY_MS 500u
+#define IPX_RIP_TRIES 3
+struct ipx_route {
+    uint8_t network[4], router[6];
+    uint16_t hops, ticks;
+    uint64_t expires;
+    bool used;
 };
 struct ipx_stack {
     struct ipx_endpoint endpoint[IPX_ENDPOINTS];
@@ -30,6 +45,11 @@ struct ipx_stack {
     uint8_t router_node[16][6], router_framing[16];
     uint64_t now, discovery_end;
     bool link, probed;
+    struct ipx_route routes[IPX_ROUTES];
+    uint8_t rip_network[4];             /* the network a route request is pending for */
+    uint64_t rip_due, rip_deadline;
+    unsigned rip_tries;
+    bool rip_pending;
     void *arg;
     /* Encapsulated frame; copy before return. Must not reenter this hub. */
     int (*send)(void *, const uint8_t *, unsigned);

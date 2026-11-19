@@ -33,7 +33,12 @@ static void provider_poll(struct cp_app *a)
         v.error==-EACCES ? _("Access denied: check the password and signed-in user.") :
         v.error ? _("The provider operation failed. Refresh before retrying.") :
         a->provider_request.operation==CP_PROVIDER_READ ? _("Network provider settings are current.") :
-        a->provider_request.operation==CP_PROVIDER_PASSWORD ? _("The network resource password was changed.") : _("Network services saved."));
+        a->provider_request.operation==CP_PROVIDER_PASSWORD ? _("The network resource password was changed.") :
+        a->provider_request.operation==CP_PROVIDER_REMOTE_ADMIN ? (v.remote_admin ? _("Remote administration is on: ADMIN$ and C$ accept the remote administration password.") : _("Remote administration is off.")) :
+        _("Network services saved."));
+    if(v.error==-ENOTCONN)provider_note(a,_("Turn on file sharing first (Network, File and Print Sharing)."));
+    else if(v.error==-ENOSPC)provider_note(a,_("Remove a shared folder first: the remote administration shares need two free share slots."));
+    else if(v.error==-EINVAL && a->provider_request.operation==CP_PROVIDER_REMOTE_ADMIN)provider_note(a,_("Type the same password in both boxes (1 to 14 characters)."));
     if(a->provider_active && (a->page==CP_NETWORK || a->page==CP_PASSWORDS || a->page==CP_USERS))build(a);
 }
 static void provider_build(struct cp_app *a)
@@ -42,6 +47,24 @@ static void provider_build(struct cp_app *a)
     int passwords=a->page!=CP_NETWORK;
     add(a,DU_BUTTON,CP_PROVIDER_BACK,24,40,128,24,_("Back"));
     add(a,DU_BUTTON,CP_PROVIDER_REFRESH,408,40,124,24,_("Refresh"))->disabled=a->provider_busy;
+    if(passwords && a->provider_remote) {
+        /* fx-gap61 (SS-2): Windows 98 Passwords > Remote Administration with share-level access control. */
+        add(a,DU_LABEL,8780,24,90,508,18,_("Remote Administration"));
+        add(a,DU_CHECKBOX,CP_PROVIDER_REMOTE_ENABLE,24,116,508,22,_("&Enable Remote Administration of this server"))->value=(int)v->remote_admin;
+        add(a,DU_LABEL,8781,24,146,508,36,_("Administrators on other computers connect to the hidden ADMIN$ and C$ shares with this password and manage this computer's files."));
+        const char *const labels[]={_("Password:"),_("Confirm password:")};
+        for(unsigned i=0;i<2;i++) {
+            add(a,DU_LABEL,8782+(int)i,24,198+(int)i*32,170,18,labels[i]);
+            add(a,DU_CANVAS,CP_PROVIDER_NEW+(int)i,200,192+(int)i*32,332,24,"")->disabled=a->provider_busy;
+        }
+        add(a,DU_LABEL,8785,24,262,508,36,_("Use 1 to 14 characters. Network passwords ignore letter case. File sharing must be on."));
+        add(a,DU_BUTTON,CP_PROVIDER_APPLY,344,338,188,24,_("Apply"))->disabled=a->provider_busy || !a->provider.generation;
+        text(a,C_STATUS,a->provider_note);
+        if(a->provider_busy)for(unsigned i=0;i<a->ui->count;i++) {
+            struct du_widget *w=&a->ui->widgets[i];if((w->id>=CP_PROVIDER_LIST && w->id<=CP_PROVIDER_REFRESH) || w->id==CP_PROVIDER_REMOTE_ENABLE)w->disabled=1;
+        }
+        return;
+    }
     if(passwords) {
         add(a,DU_LABEL,8780,24,90,508,18,_("Change Other Passwords - File and Printer Sharing"));
         for(unsigned i=0;i<a->provider.count;i++)a->provider_items[i]=(struct du_item){.text={a->provider.resources[i].label}};
@@ -87,9 +110,9 @@ static void provider_paint(struct cp_app *a)
 }
 static int provider_event(struct cp_app *a,const struct du_event *e)
 {
-    if(e->id==CP_PROVIDER_OPEN && e->type==DU_EV_ACTIVATE && a->host.provider_begin &&
+    if((e->id==CP_PROVIDER_OPEN || e->id==CP_PROVIDER_REMOTE_OPEN) && e->type==DU_EV_ACTIVATE && a->host.provider_begin &&
        (a->page==CP_NETWORK || a->page==CP_PASSWORDS || a->page==CP_USERS)) {
-        a->provider_active=1;provider_secrets_clear(a);provider_begin(a,CP_PROVIDER_READ);build(a);return 1;
+        a->provider_active=1;a->provider_remote=e->id==CP_PROVIDER_REMOTE_OPEN;provider_secrets_clear(a);provider_begin(a,CP_PROVIDER_READ);build(a);return 1;
     }
     if(!a->provider_active)return 0;
     if(e->type==DU_EV_KEY && e->id>=CP_PROVIDER_OLD && e->id<=CP_PROVIDER_CONFIRM) {
@@ -98,17 +121,25 @@ static int provider_event(struct cp_app *a,const struct du_event *e)
         size_t n=strlen(s);
         if(e->key==DU_KEY_BACKSPACE && n)s[n-1]=0;
         else if(e->ch>=32 && e->ch<=126 && n<14) { s[n]=(char)e->ch;s[n+1]=0; }
-        else if(e->key==DU_KEY_ESC) { provider_secrets_clear(a);a->provider_active=0;build(a);return 1; }
+        else if(e->key==DU_KEY_ESC) { provider_secrets_clear(a);a->provider_active=0;a->provider_remote=0;build(a);return 1; }
         du_invalidate_widget(a->ui,e->id);return 1;
     }
     if(e->id==CP_PROVIDER_LIST && e->type==DU_EV_SELECT && !a->provider_busy && e->index>=0 && (unsigned)e->index<a->provider.count) {
         a->provider_selected=(unsigned)e->index;provider_secrets_clear(a);build(a);return 1;
     }
     if(e->type!=DU_EV_ACTIVATE)return 0;
-    if(e->id==CP_PROVIDER_BACK) { provider_secrets_clear(a);a->provider_active=0;build(a);return 1; }
+    if(e->id==CP_PROVIDER_BACK) { provider_secrets_clear(a);a->provider_active=0;a->provider_remote=0;build(a);return 1; }
     if(a->provider_busy)return 0;
     if(e->id==CP_PROVIDER_REFRESH) { provider_secrets_clear(a);provider_begin(a,CP_PROVIDER_READ);build(a);return 1; }
     if(e->id!=CP_PROVIDER_APPLY)return 0;
+    if(a->provider_remote && a->page!=CP_NETWORK) {
+        struct du_widget *w=du_get(a->ui,CP_PROVIDER_REMOTE_ENABLE);
+        a->provider_request.view.remote_admin=w && w->value;
+        if(a->provider_request.view.remote_admin && (!a->provider_request.password[0] || strcmp(a->provider_request.password,a->provider_request.confirm))) {
+            provider_secrets_clear(a);provider_note(a,_("Type the same password in both boxes (1 to 14 characters)."));build(a);return 1;
+        }
+        provider_begin(a,CP_PROVIDER_REMOTE_ADMIN);build(a);return 1;
+    }
     if(a->page==CP_NETWORK) {
         struct cp_provider_view *v=&a->provider_request.view;
         const char *computer=du_get(a->ui,CP_PROVIDER_COMPUTER)->text,*group=du_get(a->ui,CP_PROVIDER_GROUP)->text;
