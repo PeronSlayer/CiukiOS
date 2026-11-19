@@ -31,6 +31,7 @@ class BrowserPrinting(unittest.TestCase):
                         "-include",str(ROOT / "tests/host/desktop/replay_base.h"),
                         str(ROOT / "tests/host/netsurf/printing_test.c"),
                         str(ROOT / "sdk/netsurf/port/navigation.c"),
+                        str(ROOT / "sdk/netsurf/port/library.c"),str(ROOT / "sdk/netsurf/port/suggest.c"),
                         str(ROOT / "sdk/netsurf/port/download_store.c"),str(ROOT / "apps/desktop/protocol.c"),
                         str(ROOT / "apps/libdeskui/widgets.c"),str(ROOT / "apps/libdeskui/draw.c"),"-o",str(binary)],check=True)
         subprocess.run([str(binary)],check=True)

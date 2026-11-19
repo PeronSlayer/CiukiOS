@@ -35,4 +35,18 @@ int ciuki_window_find(const char *profile,const char *name,const char *handle,st
 int ciuki_window_send(const char *profile,long pid,const char *kind,const char *argument);
 /* Takes one queued command for this process: 1 taken, 0 none, -1 error. */
 int ciuki_window_receive(const char *profile,char kind[16],char argument[32]);
+/* fx-browser2-ui: whether window.open(url, target, features) asks for a pop-up
+ * window (a window of its own) rather than a tab. HTML Living Standard, "window
+ * open steps": the features string is tokenized (separators: ASCII whitespace,
+ * '=' and ','; names lowercased; screenx, screeny, innerwidth, innerheight are
+ * left, top, width, height), noopener and noreferrer are removed, then "check
+ * if a popup window is requested": no features, no pop-up; "popup" decides when
+ * given; else location and toolbar both off, or menubar, resizable, scrollbars
+ * or status off, asks for one. Firefox (browser.link.open_newwindow=3,
+ * open_newwindow.restriction=2) opens a tab for every window.open() without
+ * such features and every link to a new window. */
+bool ciuki_window_popup_requested(const char *features);
+/* Whether the features make window.open() return null for the window it opened (HTML "window open steps":
+ * noreferrer true, or noopener parsed as a boolean feature). The window opens all the same. */
+bool ciuki_window_noopener(const char *features);
 #endif

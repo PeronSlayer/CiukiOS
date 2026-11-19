@@ -319,9 +319,25 @@ static void callback_checks(void)
     assert(!unlink(path));
     submit_download(path);drain_workers();assert(!downloads[0] && ui.dialog.id==SAVED_DOWNLOAD);
     struct du_event close={.type=DU_EV_DIALOG,.id=SAVED_DOWNLOAD,.index=2};event(&ui,&close,NULL);
-    d=ciuki_download_table.create(fake,NULL);assert(d);downloads_poll();assert(ui.dialog.id==DOWNLOAD_PROGRESS);
-    download_key(DU_KEY_ESC);
+    /* fx-browser2-ui: a download that is still arriving has no modal dialog; the Downloads page of
+     * the Library lists it with its progress and cancels it */
+    d=ciuki_download_table.create(fake,NULL);assert(d);downloads_poll();
+    assert(!ui.dialog.kind && !progress_download);
+    assert(ciuki_download_table.data(d,data,5)==NSERROR_OK);
+    library_open(CIUKI_LIB_DOWNLOADS);
+    assert(library && ui.dialog.id==LIBRARY_DIALOG && library->page==CIUKI_LIB_DOWNLOADS);
+    assert(library->count>=1 && library->row[0].state==CIUKI_DL_RUNNING && library->row[0].bytes==5 && library->row[0].total==1024);
+    assert(!strcmp(library->row[0].title,"safe.txt") && library->row[0].key==0);
+    assert(ciuki_chrome_ui_library_row(&ui)==0 && !ui.dialog.items[10].disabled && !strcmp(ui.dialog.items[10].text,"&Cancel download"));
+    assert(ui.dialog.items[8].disabled);              /* Open needs a saved file */
+    assert(ciuki_download_table.data(d,data,5)==NSERROR_OK);downloads_changed(true);
+    assert(library->row[0].bytes==10 && !strcmp(ui.dialog.items[7].items[0].text[1],"Downloading 0%"));
+    unsigned finished=download_log.count;
+    library_act(LIB_REMOVE);
     assert(aborted==1 && destroyed==2 && !downloads[0]);
+    assert(download_log.count==finished+1 && download_log.row[0].state==CIUKI_DL_CANCELLED && !strcmp(download_log.row[0].title,"safe.txt"));
+    assert(library && library->count>=1 && library->row[0].state==CIUKI_DL_CANCELLED);     /* the row left the live part, kept as Cancelled */
+    library_close();assert(!library && !ui.dialog.kind);
     d=ciuki_download_table.create(fake,NULL);assert(d);ciuki_download_table.done(d);drain_workers();downloads_poll();
     download_key(DU_KEY_ESC);assert(destroyed==3 && !downloads[0]);
     d=ciuki_download_table.create(fake,NULL);assert(d);ciuki_download_table.error(d,"Disconnected");
@@ -400,8 +416,10 @@ bool __wrap_nsfb_event(nsfb_t *fb,nsfb_event_t *e,int timeout)
     if(initialised && !checked) {
         if(!strcmp(mode,"callbacks")) { callback_checks();no_temporary();checked=true;puts("PASS production callback table, Save retry/duplicate, progress and completed Cancel, disconnect, quota failure and temporary cleanup"); }
         downloads_poll();
-        if(progress_download && !strcmp(mode,"cancel")) {
-            download_key(DU_KEY_ESC);checked=true;
+        if(!checked && !strcmp(mode,"cancel") && downloads[0] && downloads[0]->context) {
+            assert(!progress_download && !ui.dialog.kind);
+            library_open(CIUKI_LIB_DOWNLOADS);assert(library && library->count>=1 && ciuki_download_live(library->row[0].state));
+            library_act(LIB_REMOVE);library_close();checked=true;
         } else if(!checked && saving_download && ui.dialog.id==SAVE_DOWNLOAD) {
             assert(ui.dialog.kind==DU_DLG_SAVE && saving_download->store.complete);
             if(!strncmp(mode,"fixture-small",13)) {

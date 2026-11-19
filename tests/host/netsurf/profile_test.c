@@ -39,5 +39,44 @@ int main(int argc,char **argv)
     ciuki_profile_fini();assert(!ciuki_profile_init(argv[1]));
     assert(!writer(ciuki_profile_path("History.html"),"<p><a href=\"broken\n"));
     ciuki_profile_fini();assert(ciuki_profile_init(argv[1])==-1 && errno==EINVAL);
+    /* fx-browser2-ui: the Library reads the remembered pages and forgets one */
+    ciuki_profile_fini();assert(!unlink(ciuki_profile_path("History.html")));assert(!ciuki_profile_init(argv[1]));
+    assert(!ciuki_profile_visit("https://a.test/?x=1&y=2") && !ciuki_profile_visit("https://b.test/") && !ciuki_profile_visit("https://c.test/"));
+    assert(ciuki_profile_history_count()==3);
+    {
+        uint64_t when=0;const char *url=ciuki_profile_history_at(2,&when);
+        assert(url && !strcmp(url,"https://c.test/") && when>0);
+        assert(!ciuki_profile_history_at(3,&when) && !ciuki_profile_history_at(1000,NULL));
+    }
+    assert(!ciuki_profile_history_forget("https://b.test/"));
+    assert(ciuki_profile_history_count()==2 && !strcmp(ciuki_profile_history_at(0,NULL),"https://a.test/?x=1&y=2") && !strcmp(ciuki_profile_history_at(1,NULL),"https://c.test/"));
+    {
+        FILE *h=fopen(ciuki_profile_path("History.html"),"r");assert(h);char all[2048]={0};size_t n=fread(all,1,sizeof(all)-1,h);fclose(h);all[n]=0;
+        assert(!strstr(all,"b.test") && strstr(all,"c.test") && strstr(all,"&amp;y=2"));
+    }
+    /* a visit not yet saved is forgotten too; an unknown address is not an error */
+    assert(!ciuki_profile_visit("https://d.test/") && !ciuki_profile_history_forget("https://d.test/") && !ciuki_profile_history_forget("https://never.test/"));
+    assert(ciuki_profile_history_count()==2);
+    ciuki_profile_fini();assert(!ciuki_profile_init(argv[1]));assert(!ciuki_profile_history_reload());
+    assert(ciuki_profile_history_count()==2 && !strcmp(ciuki_profile_history_at(1,NULL),"https://c.test/"));
+    assert(ciuki_profile_history_forget(NULL)==-1);
+    /* fx-browser2-ui: the download list is a small text file of the profile, replaced atomically
+     * and bounded in size (64 KiB), the previous file kept when the new one is refused */
+    {
+        const char *path=ciuki_profile_path("Downloads.lst");
+        assert(path && strstr(path,"Downloads.lst") && access(path,F_OK)==-1);
+        assert(!ciuki_profile_replace("Downloads.lst",writer,"CiukiDownloads 1\n0\t1\t2\ta.txt\t/Documents/a.txt\n"));
+        struct stat st;assert(!stat(path,&st) && st.st_size==strlen("CiukiDownloads 1\n0\t1\t2\ta.txt\t/Documents/a.txt\n"));
+        char *big=malloc(64*1024+2);assert(big);memset(big,'x',64*1024+1);big[64*1024+1]=0;
+        off_t before=st.st_size;
+        assert(ciuki_profile_replace("Downloads.lst",writer,big)==-1 && errno==EFBIG);
+        assert(!stat(path,&st) && st.st_size==before);
+        big[64*1024]=0;assert(!ciuki_profile_replace("Downloads.lst",writer,big));
+        assert(!stat(path,&st) && st.st_size==64*1024);
+        free(big);
+        /* no temporary file is left behind by a refusal */
+        char command[700];snprintf(command,sizeof(command),"ls '%s' | grep -c 'Downloads.lst.' >/dev/null",argv[1]);
+        assert(system(command)!=0);
+    }
     ciuki_profile_fini();puts("NetSurf profile: retention, restart, escaping, corrupt input and atomic ENOSPC/rename failure passed");fflush(stdout);return 0;
 }

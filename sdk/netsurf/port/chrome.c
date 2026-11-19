@@ -32,6 +32,7 @@
 #include "netsurf/download.h"
 #include "desktop/download.h"
 #include "download_store.h"
+#include "recycle.h"
 #include "apps/control/internet_storage.h"
 #include "apps/control/profile_lock.h"
 #include "netsurf/content.h"
@@ -66,6 +67,8 @@ static int download_confirm_on_worker(const char *path)
 void ciuki_font_prefetch(void); /* font.c (fx-15) */
 #include "profile.h"
 #include "js_memory.h"
+#include "docmem_query.h"
+#include "content/handlers/html/html.h"
 #include "chrome.h"
 #include "budget.h"
 #include "logline.h"
@@ -164,7 +167,7 @@ static void download_tick(void *);
 static void download_release(struct gui_download_window *);
 static void layout(void);
 static void focus_address(void);
-static nsurl *shown_url;
+static void chrome_cursor(void);
 void ciuki_chrome_proxy_prompt(const char *host,unsigned port)
 {
     if(!proxy_prompt && !strcmp(host,browser_internet.proxy) && port==browser_internet.port)proxy_prompt_pending=true;
@@ -380,17 +383,71 @@ static void window_register(void)
     if(!own_window.handle[0] && ciuki_window_handle(own_window.handle))return;
     window_registered=!ciuki_window_register(profile_path,&own_window);
 }
-/* Targets the named window of another process when one exists (HTML's
- * rules for choosing a navigable search every top-level window), else
- * launches a new window carrying the name. Popup blocking applies only to
- * new windows. 2: handled by another window (handle set), 0: blocked or
- * failed, 1 is never returned here. */
+/* ---- fx-browser2-ui round 3: a window the page asks for opens as a tab ----
+ * Firefox opens every link to a new window (target="_blank" or a name nothing has) and every
+ * window.open() without pop-up features as a tab, in the foreground, and keeps the pop-up window
+ * for window.open() with features (browser.link.open_newwindow=3, .restriction=2, firefox.js;
+ * HTML "window open steps" for the features). A name is looked up among this browser window's
+ * tabs, then among the other browser windows, before anything opens. */
+static int tab_create(nsurl *,nsurl *,const char *,bool);
+static void tab_switch(unsigned);
+static void tab_leave(void);
+static void tab_enter(void);
+static void tab_close(unsigned);
+static int tab_by_id(const char *);
+static void tab_id_make(struct ciuki_tab *);
+static int tab_find_named(const char *name)
+{
+    for(unsigned i=0;name && *name && i<tabs.count;i++) {
+        const struct ciuki_tab *t=&tabs.tab[i];
+        const char *own=NULL;
+        if(t->handle)(void)browser_window_get_name(t->handle,&own);
+        else if(t->unloaded)own=t->name;
+        if(own && !strcmp(own,name))return (int)i;
+    }
+    return -1;
+}
+/* Opens \a n in a new tab (a POST or a form with files goes through navigate once the tab exists). */
+static bool open_tab(const struct ciuki_navigation *n,const char *name,bool script,const char *id)
+{
+    bool plain=!n->post && !n->multipart;
+    nsurl *blank=NULL;
+    if(!plain && nsurl_create("about:blank",&blank)!=NSERROR_OK)return false;
+    int at=tab_create(plain?n->url:blank,plain?n->referrer:NULL,name,script);
+    if(blank)nsurl_unref(blank);
+    if(at<0)return false;
+    struct ciuki_tab *t=&tabs.tab[at];
+    if(id && id[0] && ciuki_window_handle_valid(id))snprintf(t->id,sizeof(t->id),"%s",id);
+    if(!plain)(void)browser_window_navigate(t->handle,n->url,n->referrer,BW_NAVIGATE_HISTORY,n->post,n->multipart,NULL);
+    return true;
+}
+/* Navigates the tab \a at with \a n and shows it. */
+static bool tab_navigate(unsigned at,const struct ciuki_navigation *n)
+{
+    struct ciuki_tab *t=&tabs.tab[at];
+    if(at!=tabs.active)tab_switch(at);
+    if(!t->handle)return false;
+    return browser_window_navigate(t->handle,n->url,n->referrer,BW_NAVIGATE_HISTORY,n->post,n->multipart,NULL)==NSERROR_OK;
+}
+/* Targets the named window when one exists (HTML's rules for choosing a navigable search every
+ * top-level window: a tab of this window, then the other windows), else a new tab (\a popup false)
+ * or a new window of its own (\a popup true, and the window the user pressed New window for).
+ * Popup blocking applies to new tabs and windows. 2: handled (handle set), 0: blocked or failed,
+ * 1 is never returned here. */
 static int target_named(struct nsurl *url,struct nsurl *ref,const char *post,const struct fetch_multipart_data *multi,
-                        const char *name,bool script,char handle[CIUKI_WINDOW_HANDLE])
+                        const char *name,bool script,bool popup,char handle[CIUKI_WINDOW_HANDLE])
 {
     struct ciuki_navigation n;
     if(!ciuki_navigation_copy(&n,url,ref,post,multi))return 0;
     bool named=name && *name && name[0]!='_' && ciuki_window_name_valid(name);
+    int at=named?tab_find_named(name):-1;
+    if(at>=0 && !popup) {
+        bool ok=tab_navigate((unsigned)at,&n);
+        if(handle) { tab_id_make(&tabs.tab[at]);strcpy(handle,tabs.tab[at].id); }
+        ciuki_navigation_free(&n);
+        if(!ok)ciuki_chrome_status(_("The named tab could not be reached."));
+        return ok?2:0;
+    }
     struct ciuki_window_entry e;
     if(named && profile_ready && !ciuki_window_find(profile_path,name,NULL,&e)) {
         char token[32];
@@ -404,23 +461,24 @@ static int target_named(struct nsurl *url,struct nsurl *ref,const char *post,con
     }
     if(named)snprintf(n.name,sizeof(n.name),"%s",name);
     if(ciuki_window_handle(n.handle)) { ciuki_navigation_free(&n);return 0; }
-    n.script=script;
+    n.script=script;n.tab=!popup;
     if(handle)strcpy(handle,n.handle);
     if(!user_activation) {
         ciuki_navigation_free(&blocked_window);blocked_window=n;
         if(active) { du_get(&ui,POPUP_ALLOW)->hidden=0;layout();ui.dirty=1; }
-        ciuki_chrome_status(_("Pop-up blocked. Choose Allow pop-up to open it."));return 0;
+        ciuki_chrome_status(popup?_("Pop-up blocked. Choose Allow pop-up to open it."):_("New tab blocked. Choose Allow pop-up to open it."));return 0;
     }
-    bool ok=launch_navigation(&n);ciuki_navigation_free(&n);return ok?2:0;
+    bool ok=popup?launch_navigation(&n):open_tab(&n,n.name,script,n.handle);
+    ciuki_navigation_free(&n);return ok?2:0;
 }
 bool ciuki_chrome_target(struct nsurl *url,struct nsurl *ref,const char *post,const struct fetch_multipart_data *multi)
 {
     char name[CIUKI_WINDOW_NAME];strcpy(name,pending_target);pending_target[0]=0;
-    int r=target_named(url,ref,post,multi,name,false,NULL);
-    /* A blocked new window is retained for Allow pop-up: still handled. */
+    int r=target_named(url,ref,post,multi,name,false,false,NULL);
+    /* A blocked new tab is retained for Allow pop-up: still handled. */
     return r==2 || (r==0 && blocked_window.url && !user_activation);
 }
-int ciuki_chrome_script_open_named(struct nsurl *base,const char *relative,const char *name,char handle[CIUKI_WINDOW_HANDLE])
+int ciuki_chrome_script_open_features(struct nsurl *base,const char *relative,const char *name,const char *features,char handle[CIUKI_WINDOW_HANDLE])
 {
     if(!name)name="_blank";
     bool empty=!relative || !*relative;
@@ -434,21 +492,49 @@ int ciuki_chrome_script_open_named(struct nsurl *base,const char *relative,const
     if(!strcasecmp(name,"_blank"))name="";
     struct ciuki_window_entry e;
     /* window.open("", name) of an existing window returns it unchanged. */
+    int at=*name && empty?tab_find_named(name):-1;
+    if(at>=0) { tab_id_make(&tabs.tab[at]);strcpy(handle,tabs.tab[at].id);return 2; }
     if(*name && empty && profile_ready && !ciuki_window_find(profile_path,name,NULL,&e)) { strcpy(handle,e.handle);return 2; }
     nsurl *url=NULL;
     if(nsurl_join(base,empty?"about:blank":relative,&url)!=NSERROR_OK)return 0;
-    int r=target_named(url,base,NULL,NULL,name,true,handle);nsurl_unref(url);return r;
+    int r=target_named(url,base,NULL,NULL,name,true,ciuki_window_popup_requested(features),handle);nsurl_unref(url);
+    /* noopener: the window opens and the script gets null (3 reads as "no proxy" to the binding) */
+    return r==2 && ciuki_window_noopener(features)?3:r;
 }
+int ciuki_chrome_script_open_named(struct nsurl *base,const char *relative,const char *name,char handle[CIUKI_WINDOW_HANDLE])
+{ return ciuki_chrome_script_open_features(base,relative,name,"",handle); }
+/* The handle of a window.open() result is that of a tab of this window or of another browser
+ * window; a tab answers from the tab list, the rest through the window registry. */
 bool ciuki_chrome_window_closed(const char *handle)
-{ struct ciuki_window_entry e;return !profile_ready || !ciuki_window_handle_valid(handle) || ciuki_window_find(profile_path,NULL,handle,&e); }
+{
+    if(tab_by_id(handle)>=0)return false;
+    struct ciuki_window_entry e;return !profile_ready || !ciuki_window_handle_valid(handle) || ciuki_window_find(profile_path,NULL,handle,&e);
+}
 bool ciuki_chrome_window_name(const char *handle,char out[CIUKI_WINDOW_NAME])
 {
-    struct ciuki_window_entry e;out[0]=0;
+    int at=tab_by_id(handle);
+    out[0]=0;
+    if(at>=0) {
+        const char *own=NULL;const struct ciuki_tab *t=&tabs.tab[at];
+        if(t->handle)(void)browser_window_get_name(t->handle,&own);else own=t->name;
+        snprintf(out,CIUKI_WINDOW_NAME,"%s",own?own:"");return true;
+    }
+    struct ciuki_window_entry e;
     if(!profile_ready || !ciuki_window_handle_valid(handle) || ciuki_window_find(profile_path,NULL,handle,&e))return false;
     strcpy(out,e.name);return true;
 }
 bool ciuki_chrome_window_command(const char *handle,const char *kind)
 {
+    int at=tab_by_id(handle);
+    if(at>=0) {
+        /* HTML: only a window that a script opened may be closed by script. */
+        if(!strcmp(kind,"close")) {
+            if(!tabs.tab[at].script)return false;
+            tab_close((unsigned)at);return true;
+        }
+        if(!strcmp(kind,"focus")) { tab_switch((unsigned)at);return true; }
+        return false;
+    }
     struct ciuki_window_entry e;
     if(!profile_ready || !ciuki_window_handle_valid(handle) || ciuki_window_find(profile_path,NULL,handle,&e))return false;
     /* HTML: only a window that a script opened may be closed by script. */
@@ -457,7 +543,19 @@ bool ciuki_chrome_window_command(const char *handle,const char *kind)
 }
 bool ciuki_chrome_window_navigate(const char *handle,struct nsurl *base,const char *relative)
 {
-    struct ciuki_window_entry e;nsurl *url=NULL;
+    int at=tab_by_id(handle);
+    nsurl *url=NULL;
+    if(at>=0) {
+        if(nsurl_join(base,relative && *relative?relative:"about:blank",&url)!=NSERROR_OK)return false;
+        struct ciuki_tab *t=&tabs.tab[at];bool ok=false;
+        if(t->handle)ok=browser_window_navigate(t->handle,url,base,BW_NAVIGATE_HISTORY,NULL,NULL,NULL)==NSERROR_OK;
+        else if(t->unloaded) {
+            /* an unloaded tab goes to the new address when it is loaded again */
+            snprintf(t->url,sizeof(t->url),"%s",nsurl_access(url));t->title[0]=0;t->scroll_y=0;ok=true;
+        }
+        nsurl_unref(url);return ok;
+    }
+    struct ciuki_window_entry e;
     if(!profile_ready || !ciuki_window_handle_valid(handle) || ciuki_window_find(profile_path,NULL,handle,&e) ||
        nsurl_join(base,relative && *relative?relative:"about:blank",&url)!=NSERROR_OK)return false;
     struct ciuki_navigation n;bool ok=ciuki_navigation_copy(&n,url,base,NULL,NULL);nsurl_unref(url);
@@ -647,7 +745,7 @@ static void action(int id)
     struct browser_window *bw=browser();if(!bw)return;
     switch(id) {
     case POPUP_ALLOW:
-        if(!blocked_window.url || launch_navigation(&blocked_window)) {
+        if(!blocked_window.url || (blocked_window.tab?open_tab(&blocked_window,blocked_window.name,blocked_window.script,blocked_window.handle):launch_navigation(&blocked_window))) {
             ciuki_navigation_free(&blocked_window);
             du_get(&ui,POPUP_ALLOW)->hidden=1;layout();ui.dirty=1;
         }
@@ -655,7 +753,7 @@ static void action(int id)
     case BACK: if(browser_window_back_available(bw))browser_window_history_back(bw,false);break;
     case FORWARD:if(browser_window_forward_available(bw))browser_window_history_forward(bw,false);break;
     case RELOAD:ciuki_chrome_reload();break;
-    case STOP:browser_window_stop(bw);ciuki_chrome_loading(false);break;
+    case STOP:browser_window_stop(bw);ciuki_chrome_loading(window_list,false);break;
     case HOME:navigate(nsoption_charp(homepage_url)?nsoption_charp(homepage_url):"about:welcome");break;
     case NEW_WINDOW:ciuki_chrome_new_window(browser_window_access_url(bw));break;
     case BOOKMARK: {
@@ -697,62 +795,295 @@ static int file_dialog_path(const char *text,char *out,size_t capacity)
     return 0;
 }
 /* ---- fx-browser2-ui: tabs and address suggestions ------------------------------
- * A tab is an address, a title and a scroll offset (tabs.h). The window shows
- * one page: leaving a tab saves its scroll offset, entering one navigates to
- * its address and, once the page is shown, restores the offset. */
-int ciuki_window_scroll_get(void);          /* gui.c (patch 0041) */
+ * A tab is a browser window of its own (tabs.h; the front end gives each one a
+ * gui window and shows one, patch 0044): it keeps its page, form fields,
+ * history and script state while another tab is shown. This list holds what the
+ * strip and the address box need. Switching shows the window of the tab;
+ * closing destroys it; a new tab creates one. */
+bool ciuki_window_activate(struct browser_window *);   /* gui.c (patch 0044) */
+int ciuki_window_scroll_get(void);                      /* gui.c (patch 0041): the shown window's offset */
 void ciuki_window_scroll_set(int);
-static int tab_scroll_pending=-1;
+void ciuki_window_allow_new(bool);
+static bool blank_address(const char *address)
+{ return !address || !address[0] || !strncmp(address,"about:blank",11); }
 static void tab_show(void)
 {
     ciuki_chrome_ui_set_tabs(&ui,&tabs);ui.dirty=1;
 }
-static void tab_save_current(void)
+/* The tab that owns a window. The first window adopts the first tab (and a window
+ * being created adopts the tab that was just opened for it), no other. */
+static int tab_of(const struct gui_window *window)
 {
-    int y=ciuki_window_scroll_get();
-    ciuki_tabs_update(&tabs,tabs.active,shown_url?nsurl_access(shown_url):NULL,NULL,&y);
+    if(!window)return -1;
+    if(!tabs.count)ciuki_tabs_init(&tabs,NULL);
+    for(unsigned i=0;i<tabs.count;i++)if(tabs.tab[i].handle==window->bw)return (int)i;
+    if(!tabs.tab[tabs.active].handle) { tabs.tab[tabs.active].handle=window->bw;return (int)tabs.active; }
+    return -1;
 }
+static void tab_free(struct ciuki_tab *t)
+{
+    if(t->shown) { nsurl_unref(t->shown);t->shown=NULL; }
+}
+static nsurl *shown_url(void)
+{ return tabs.count?tabs.tab[tabs.active].shown:NULL; }
+static void window_title(const char *title)
+{
+    if(!active || !surface->ready)return;
+    unsigned n=title?strlen(title):0;if(n>DESK_TITLE_MAX)n=DESK_TITLE_MAX;
+    while(n && !desk_utf8_valid((const uint8_t *)title,n))n--;
+    uint8_t b[4+DESK_TITLE_MAX];desk_put32(b,n);if(n)memcpy(b+4,title,n);
+    du3_request(&surface->connection,DESK_SET_TITLE,surface->window,surface->generation,b,n+4,-1);
+}
+/* ---- fx-browser2-ui round 3: what a tab remembers, its memory, its window handle ----
+ * Leaving a tab saves what the window cannot keep for itself: where the focus was (the
+ * address box, or the page: the page's own caret comes back with its window, gui.c),
+ * the scroll offset (a tab that is unloaded loses its window and gets it back), and an
+ * estimate of the page's memory. */
+static unsigned long tab_clock;
+static struct browser_window *shown_window;   /* the window the last tab_enter showed */
+static unsigned tab_unloads;            /* tabs unloaded for memory since the start */
+static uint64_t low_unload_ms;
+static uint64_t clock_ms(void)
+{
+    struct timespec t;
+    return clock_gettime(CLOCK_MONOTONIC,&t)?0:(uint64_t)t.tv_sec*1000u+(uint64_t)t.tv_nsec/1000000u;
+}
+static void tab_id_make(struct ciuki_tab *t)
+{
+    if(!t->id[0] && ciuki_window_handle(t->id))t->id[0]=0;
+}
+static int tab_by_id(const char *id)
+{
+    if(!id || !ciuki_window_handle_valid(id))return -1;
+    for(unsigned i=0;i<tabs.count;i++)if(!strcmp(tabs.tab[i].id,id))return (int)i;
+    return -1;
+}
+/* The memory of the page a window shows, from what the core says (tabs.h, ciuki_tab_bytes) */
+static size_t tab_estimate(struct browser_window *bw)
+{
+    struct hlcache_handle *c=bw?browser_window_get_content(bw):NULL;
+    size_t html=0,other=0;uint64_t pixels=0;
+    if(!c)return 0;
+    (void)content_get_source_data(c,&html);
+    if(content_get_type(c)==CONTENT_HTML) {
+        unsigned count=0;
+        for(struct content_html_object *o=html_get_objects(c,&count);o;o=o->next) {
+            if(!o->content)continue;
+            if(content_get_type(o->content)==CONTENT_IMAGE) {
+                int w=content_get_width(o->content),h=content_get_height(o->content);
+                if(w>0 && h>0)pixels+=(uint64_t)w*(uint64_t)h;
+            } else {
+                size_t bytes=0;(void)content_get_source_data(o->content,&bytes);other+=bytes;
+            }
+        }
+    } else if(content_get_type(c)==CONTENT_IMAGE) {
+        int w=content_get_width(c),h=content_get_height(c);
+        html=0;if(w>0 && h>0)pixels=(uint64_t)w*(uint64_t)h;
+    }
+    return ciuki_tab_bytes(html,other,pixels);
+}
+/* the active tab is about to be left */
+static void tab_leave(void)
+{
+    if(!tabs.count)return;
+    struct ciuki_tab *t=&tabs.tab[tabs.active];
+    t->focus_address=active && du_focused(&ui)==URL && toolbar_keys;
+    if(t->handle && !t->unloaded) {
+        t->scroll_y=ciuki_window_scroll_get();
+        t->bytes=tab_estimate(t->handle);
+    }
+}
+/* Unload a background tab: its window (and with it the document, its images and the
+ * script heap) goes; its address, title, name, scroll offset and place in the strip stay. */
+static void tab_unload(unsigned index)
+{
+    if(index>=tabs.count || index==tabs.active)return;
+    struct ciuki_tab *t=&tabs.tab[index];
+    struct browser_window *bw=t->handle;
+    if(!bw || t->unloaded)return;
+    const char *name=NULL;
+    (void)browser_window_get_name(bw,&name);
+    snprintf(t->name,sizeof(t->name),"%s",name?name:"");
+    tab_free(t);
+    unsigned long bytes=t->bytes;
+    ciuki_tabs_unloaded(&tabs,index);
+    if(shown_window==bw)shown_window=NULL;
+    browser_window_destroy(bw);
+    tab_unloads++;
+    ciuki_log_line("[netsurf] tab event=unload tab=%u bytes=%lu unloads=%u",index,bytes,tab_unloads);
+    if(active)tab_show();
+}
+/* One pass of the memory policy (tabs.h): at most one background tab goes. */
+static void tabs_trim(void)
+{
+    if(!tabs.count)return;
+    size_t held=0;
+    for(unsigned i=0;i<tabs.count;i++) {
+        struct ciuki_tab *t=&tabs.tab[i];
+        if(!t->handle || t->unloaded)continue;
+        t->bytes=tab_estimate(t->handle);
+        held+=t->bytes;
+    }
+    size_t free_bytes=ciuki_docmem_query(),budget=ciuki_tab_budget(free_bytes,held);
+    int pick=ciuki_tabs_pick_unload(&tabs,free_bytes,budget);
+    if(pick<0)return;
+    bool over=tabs.tab[pick].bytes>budget;
+    uint64_t now=clock_ms();
+    /* Memory the browser frees need not return to the system at once: after a
+     * low-memory unload wait before the next, or every background tab would go. */
+    if(!over && low_unload_ms && now-low_unload_ms<CIUKI_TAB_LOW_WAIT_MS)return;
+    if(!over)low_unload_ms=now?now:1;
+    tab_unload((unsigned)pick);
+}
+static void tabs_tick(void *unused)
+{
+    (void)unused;
+    tabs_trim();
+    (void)framebuffer_schedule(1000,tabs_tick,NULL);
+}
+/* A page loaded again goes back to where it was scrolled to: when its layout is tall enough for the old
+ * offset, or when CIUKI_TAB_RESTORE_MS have passed since it finished loading (then as far as it goes). Called
+ * on every turn of the event loop while the shown tab waits for it. */
+static void tab_restore_scroll(void)
+{
+    if(!tabs.count)return;
+    struct ciuki_tab *t=&tabs.tab[tabs.active];
+    if(!t->restore_scroll || !t->handle || t->loading)return;
+    int width=0,height=0,view=surface?(int)surface->current.info.height-CIUKI_BROWSER_TOP-CIUKI_BROWSER_STATUS:0;
+    (void)browser_window_get_extents(t->handle,true,&width,&height);
+    if(height-view>=t->scroll_y || (t->restore_by_ms && clock_ms()>=t->restore_by_ms)) {
+        ciuki_window_scroll_set(t->scroll_y);t->restore_scroll=0;t->restore_by_ms=0;
+    }
+}
+/* A tab whose window was unloaded gets a window again and loads its page. */
+static bool tab_load(struct ciuki_tab *t)
+{
+    nsurl *url=NULL;struct browser_window *bw=NULL;
+    if(nsurl_create(t->url[0]?t->url:"about:blank",&url)!=NSERROR_OK) { ciuki_chrome_status(_("Unable to open this address."));return false; }
+    ciuki_window_allow_new(true);
+    nserror err=browser_window_create(BW_CREATE_HISTORY,url,NULL,NULL,&bw);
+    ciuki_window_allow_new(false);
+    nsurl_unref(url);
+    if(err!=NSERROR_OK || !bw) {
+        ciuki_chrome_status(err==NSERROR_NOMEM?_("Insufficient memory to open a tab."):_("Unable to open a tab."));
+        return false;
+    }
+    t->handle=bw;t->unloaded=0;t->loading=1;t->restore_scroll=t->scroll_y>0;
+    if(t->name[0])(void)browser_window_set_name(bw,t->name);
+    ciuki_log_line("[netsurf] tab event=reload");
+    return true;
+}
+/* The active tab's window is shown, its address, title and loading state with it. */
 static void tab_enter(void)
 {
-    const struct ciuki_tab *t=&tabs.tab[tabs.active];
-    tab_scroll_pending=t->scroll_y;
+    struct ciuki_tab *t=&tabs.tab[tabs.active];
+    struct ciuki_suggestion none[1];
+    t->shown_at=++tab_clock;
+    if(t->unloaded) {
+        if(tab_load(t))ciuki_chrome_status(_("Loading the tab again..."));
+        else {
+            /* No window for it (the status line says why): stay on the tab whose window is shown, so the
+             * address, the strip and the keys keep agreeing with what is on screen. */
+            for(unsigned i=0;i<tabs.count;i++)if(tabs.tab[i].handle && tabs.tab[i].handle==shown_window) { ciuki_tabs_select(&tabs,i);break; }
+            if(tabs.tab[tabs.active].unloaded) {
+                /* the window shown is gone too: the tab stays unloaded and blank until it can be loaded */
+                du_set_text(du_get(&ui,URL),t->url);window_title(t->title);tab_show();fbtk_request_redraw(fbtk);return;
+            }
+            t=&tabs.tab[tabs.active];
+        }
+    }
+    if(t->handle)(void)ciuki_window_activate(t->handle);
+    loading=t->loading;
     du_set_text(du_get(&ui,URL),t->url);
-    if(t->url[0])navigate(t->url);
-    else if(browser()) { nsurl *blank=NULL;if(nsurl_create("about:blank",&blank)==NSERROR_OK) { browser_window_navigate(browser(),blank,NULL,BW_NAVIGATE_HISTORY,NULL,NULL,NULL);nsurl_unref(blank); } }
-    tab_show();
+    ciuki_chrome_ui_set_suggestions(&ui,none,0);
+    window_title(t->title);
+    /* the focus the tab had: the address box, else the page (the caret came back with its window) */
+    if(t->focus_address)focus_address();
+    else { toolbar_keys=false;ui.focus=-1;if(content_caret_redraw)content_caret_redraw(content_caret_ctx); }
+    tab_restore_scroll();
+    chrome_cursor();
+    tab_show();fbtk_request_redraw(fbtk);
+    /* No tabs_trim() here: a tab can be opened (or shown) from inside a callback of the core for the tab that is
+     * being left, and unloading destroys that tab's window. The once-a-second tick does it from the scheduler. */
+    shown_window=t->handle;
 }
 static void tab_switch(unsigned index)
 {
     if(index>=tabs.count || index==tabs.active) { tab_show();return; }
-    tab_save_current();ciuki_tabs_select(&tabs,index);tab_enter();
+    tab_leave();
+    ciuki_tabs_select(&tabs,index);tab_enter();
 }
-static void tab_new(const char *url)
+/* A tab beside the active one showing \a url (with \a referrer); it is shown. Returns its index,
+ * or -1 and the status line says why. \a script: opened by window.open(). */
+static int tab_create(nsurl *url,nsurl *referrer,const char *name,bool script)
 {
-    tab_save_current();
-    if(ciuki_tabs_open(&tabs,url)<0) { ciuki_chrome_status(_("Too many tabs. Close one first."));return; }
+    if(!tabs.count)ciuki_tabs_init(&tabs,NULL);
+    if(tabs.count>=CIUKI_TABS_MAX) { ciuki_chrome_status(_("Too many tabs. Close one first."));return -1; }
+    tab_leave();
+    unsigned previous=tabs.active;
+    tab_id_make(&tabs.tab[previous]);
+    char owner[CIUKI_TAB_ID];snprintf(owner,sizeof(owner),"%s",tabs.tab[previous].id);
+    int at=ciuki_tabs_open(&tabs,"");
+    struct browser_window *bw=NULL;
+    ciuki_window_allow_new(true);
+    nserror err=browser_window_create(BW_CREATE_HISTORY,url,referrer,NULL,&bw);
+    ciuki_window_allow_new(false);
+    if(err!=NSERROR_OK || !bw) {
+        /* no window: forget the tab and show the one that was there */
+        tab_free(&tabs.tab[at]);ciuki_tabs_close(&tabs,(unsigned)at);ciuki_tabs_select(&tabs,previous);
+        tab_enter();
+        ciuki_chrome_status(err==NSERROR_NOMEM?_("Insufficient memory to open a tab."):_("Unable to open a tab."));
+        return -1;
+    }
+    struct ciuki_tab *t=&tabs.tab[at];
+    t->handle=bw;t->script=script;
+    tab_id_make(t);snprintf(t->owner,sizeof(t->owner),"%s",owner);
+    if(name && name[0])(void)browser_window_set_name(bw,name);
     tab_enter();
-    if(!url || !url[0])focus_address();
+    return at;
+}
+static void tab_new(const char *address)
+{
+    nsurl *url=NULL;
+    if(nsurl_create(blank_address(address)?"about:blank":address,&url)!=NSERROR_OK) { ciuki_chrome_status(_("Unable to open this address."));return; }
+    int at=tab_create(url,NULL,NULL,false);
+    nsurl_unref(url);
+    if(at>=0 && blank_address(address))focus_address();
 }
 static void tab_close(unsigned index)
 {
+    if(index>=tabs.count)return;
+    if(tabs.count==1) {
+        /* the last tab stays, blank */
+        struct ciuki_tab *t=&tabs.tab[0];nsurl *blank=NULL;
+        if(t->handle && nsurl_create("about:blank",&blank)==NSERROR_OK) {
+            browser_window_navigate(t->handle,blank,NULL,BW_NAVIGATE_HISTORY,NULL,NULL,NULL);nsurl_unref(blank);
+        }
+        tab_free(t);t->url[0]=t->title[0]=0;t->loading=0;t->unloaded=0;t->bytes=0;t->restore_scroll=0;t->name[0]=0;
+        tab_enter();return;
+    }
     bool was_active=index==tabs.active;
-    if(!was_active)tab_save_current();
+    struct browser_window *bw=tabs.tab[index].handle;
+    char owner[CIUKI_TAB_ID];snprintf(owner,sizeof(owner),"%s",tabs.tab[index].owner);
+    tab_free(&tabs.tab[index]);
     ciuki_tabs_close(&tabs,index);
+    /* a tab opened from another returns to it when closed (Firefox: browser.tabs.selectOwnerOnClose) */
+    int back=was_active?tab_by_id(owner):-1;
+    if(back>=0)ciuki_tabs_select(&tabs,(unsigned)back);
+    if(shown_window==bw)shown_window=NULL;
+    if(bw)browser_window_destroy(bw);
     if(was_active)tab_enter();else tab_show();
-}
-/* The page of the tab entered is shown again: put it where it was. */
-static void tab_restore_scroll(void)
-{
-    if(tab_scroll_pending>=0) { ciuki_window_scroll_set(tab_scroll_pending);tab_scroll_pending=-1; }
 }
 static struct ciuki_suggest_entry suggest_pool[256];
 static unsigned suggest_count;
+static const char *suggest_query;
 static bool suggest_visit(struct nsurl *url,const struct url_data *data)
 {
     if(suggest_count>=sizeof(suggest_pool)/sizeof(*suggest_pool))return false;
     struct ciuki_suggest_entry *e=&suggest_pool[suggest_count];
     const char *address=nsurl_access(url);
     if(!strncmp(address,"about:",6) || !strncmp(address,"data:",5))return true;
+    if(!ciuki_text_matches(suggest_query,address,data->title))return true;
     memset(e,0,sizeof(*e));
     snprintf(e->url,sizeof(e->url),"%s",address);
     snprintf(e->title,sizeof(e->title),"%s",data->title?data->title:"");
@@ -762,7 +1093,7 @@ static bool suggest_visit(struct nsurl *url,const struct url_data *data)
 static nserror suggest_bookmark(void *context,nsurl *url,const char *title)
 {
     (void)context;
-    if(suggest_count>=sizeof(suggest_pool)/sizeof(*suggest_pool))return NSERROR_OK;
+    if(suggest_count>=sizeof(suggest_pool)/sizeof(*suggest_pool) || !ciuki_text_matches(suggest_query,nsurl_access(url),title))return NSERROR_OK;
     struct ciuki_suggest_entry *e=&suggest_pool[suggest_count++];
     memset(e,0,sizeof(*e));
     snprintf(e->url,sizeof(e->url),"%s",nsurl_access(url));
@@ -773,17 +1104,525 @@ static void address_changed(void)
 {
     struct ciuki_suggestion found[CIUKI_SUGGEST_MAX];
     const char *typed=du_get(&ui,URL)->text;
-    suggest_count=0;
+    if(!typed[0]) { ciuki_chrome_ui_set_suggestions(&ui,found,0);return; }
+    suggest_count=0;suggest_query=typed;
     if(hotlist_ready)(void)hotlist_iterate(NULL,NULL,suggest_bookmark,NULL);
     urldb_iterate_entries(suggest_visit);
+    /* the pages remembered from earlier sessions (the urldb only knows this one) */
+    for(unsigned i=ciuki_profile_history_count();i-->0 && suggest_count<sizeof(suggest_pool)/sizeof(*suggest_pool);) {
+        uint64_t when=0;const char *address=ciuki_profile_history_at(i,&when);
+        if(!ciuki_text_matches(typed,address,NULL))continue;
+        struct ciuki_suggest_entry *e=&suggest_pool[suggest_count++];
+        memset(e,0,sizeof(*e));snprintf(e->url,sizeof(e->url),"%s",address);e->visits=1;e->last_visit=when;
+    }
     unsigned n=ciuki_suggest(suggest_pool,suggest_count,typed,found,CIUKI_SUGGEST_MAX);
     ciuki_chrome_ui_set_suggestions(&ui,found,n);
+}
+/* ---- fx-browser2-ui: the Library panel (bookmarks, history, downloads) -----------
+ * A form dialog built by chrome_ui.c; the rows come from the hotlist, the
+ * saved history and this session's download log, filtered by the search text
+ * (library.c). Removing a bookmark or a remembered page changes the profile
+ * under the same lock and replacement the other windows use. */
+static struct ciuki_library *library;
+static struct ciuki_download_log download_log;
+/* round 3: what the user chose in the panel. A new bookmark or folder goes into the row the user selected
+ * (a folder: inside it; an address: beside it); with nothing selected by the user (the panel selects its
+ * first row on its own) it goes to the top level. */
+static bool library_chosen;
+static bool library_cut_set;                        /* a bookmark was cut and waits for Paste */
+static struct ciuki_library_row library_cut;
+static int library_sort_field=-1;                   /* the last sort (0 name, 1 address) and its direction */
+static bool library_sort_descending;
+static int library_drag_row=-1;                     /* the row being dragged, -1 none */
+static struct ciuki_library_row library_delete;      /* the saved download a Delete file asks about */
+static unsigned library_delete_flags;                /* CIUKI_RECYCLE_PERMANENT for Shift+Delete */
+static bool library_permanent;                       /* library_act: this Delete file is Shift+Delete */
+static int library_zone(void)
+{
+    time_t now=time(NULL);
+    struct tm *l=localtime(&now);if(!l)return 0;
+    struct tm local=*l;
+    struct tm *g=gmtime(&now);if(!g)return 0;
+    struct tm utc=*g;utc.tm_isdst=local.tm_isdst;
+    time_t shifted=mktime(&utc);
+    return shifted==(time_t)-1?0:(int)(now-shifted);
+}
+/* ---- the bookmarks: the hotlist as a tree, edited by node index (patch 0045) ---- */
+struct library_scan { struct ciuki_library *lib;int folder_at[16]; };
+static nserror library_node(void *context,unsigned index,unsigned depth,bool folder,nsurl *url,const char *title)
+{
+    struct library_scan *scan=context;
+    int parent=depth && depth<=16?scan->folder_at[depth-1]:-1;
+    if(folder && depth<16)scan->folder_at[depth]=(int)index;
+    return ciuki_library_add_node(scan->lib,url?nsurl_access(url):"",title,(int)index,parent,depth,folder)<0?NSERROR_BAD_SIZE:NSERROR_OK;
+}
+/* ---- the downloads: running ones from memory, finished ones from Downloads.lst ---- */
+static int save_downloads(const char *path,void *unused)
+{
+    (void)unused;
+    FILE *f=fopen(path,"w");if(!f)return -1;
+    int error=ciuki_download_log_write(&download_log,f);
+    if(fclose(f))error=-1;
+    return error;
+}
+/* The finished downloads as the profile file has them (another window may have added some);
+ * without a file the list in memory stays. */
+static void downloads_load(void)
+{
+    const char *path=profile_ready?ciuki_profile_path("Downloads.lst"):NULL;
+    struct stat st;
+    if(!path || stat(path,&st) || st.st_size<0 || st.st_size>64*1024)return;
+    FILE *f=fopen(path,"r");if(!f)return;
+    struct ciuki_download_log *fresh=malloc(sizeof(*fresh));
+    if(fresh && ciuki_download_log_read(fresh,f)>=0)download_log=*fresh;
+    free(fresh);fclose(f);
+}
+/* Change the finished downloads under the profile lock: reload, edit, replace. */
+static bool downloads_edit(void (*edit)(struct ciuki_download_log *,const void *),const void *context)
+{
+    struct internet_profile_lock lock;
+    bool locked=profile_ready && !ciuki_profile_transaction_begin(&lock),ok=true;
+    if(locked)downloads_load();
+    edit(&download_log,context);
+    if(locked) {
+        ok=!ciuki_profile_replace("Downloads.lst",save_downloads,NULL);
+        internet_profile_unlock(&lock);
+    }
+    return ok;
+}
+static void downloads_live(struct ciuki_library *lib)
+{
+    for(unsigned i=0;i<4;i++) {
+        const struct gui_download_window *d=downloads[i];
+        if(!d)continue;
+        int state=d->task?CIUKI_DL_FLUSHING:d->store.complete?CIUKI_DL_READY:CIUKI_DL_RUNNING;
+        if(ciuki_library_add_live(lib,d->store.name,d->store.bytes,d->task?0:d->total,state,(int)i)<0)break;
+    }
+}
+/* the rows of the page, newest history first; \a fresh re-reads the saved stores */
+static void library_scan(struct ciuki_library *lib,bool fresh)
+{
+    if(lib->page==CIUKI_LIB_BOOKMARKS) {
+        struct library_scan scan={.lib=lib};
+        memset(scan.folder_at,-1,sizeof(scan.folder_at));
+        if(hotlist_ready)(void)hotlist_nodes(&scan,library_node);
+    } else if(lib->page==CIUKI_LIB_HISTORY) {
+        if(fresh && profile_ready)(void)ciuki_profile_history_reload();
+        for(unsigned i=ciuki_profile_history_count();i-->0;) {
+            uint64_t when=0;const char *address=ciuki_profile_history_at(i,&when);
+            const struct url_data *data=NULL;nsurl *url=NULL;
+            if(nsurl_create(address,&url)==NSERROR_OK) { data=urldb_get_url_data(url);nsurl_unref(url); }
+            if(ciuki_library_add(lib,address,data && data->title?data->title:"",when,0,0)<0)break;
+        }
+    } else {
+        if(fresh)downloads_load();
+        downloads_live(lib);
+        for(unsigned i=0;i<download_log.count;i++) {
+            const struct ciuki_library_row *r=&download_log.row[i];
+            if(ciuki_library_add(lib,r->url,r->title,r->when,r->bytes,r->state)<0)break;
+        }
+    }
+}
+/* \a select: the row to select; the row of \a keep_key (a running download's slot) wins when >=0 */
+static void library_reload(unsigned select,bool fresh)
+{
+    if(!library || ui.dialog.id!=LIBRARY_DIALOG)return;    /* a dialog above the panel owns the items */
+    ciuki_library_reset(library,library->page,ciuki_chrome_ui_library_query(&ui));
+    library_scan(library,fresh);
+    ciuki_chrome_ui_library_fill(&ui,library,(uint64_t)time(NULL),library_zone(),select);
+    ui.dirty=1;
+}
+static void library_close(void)
+{
+    while(ui.dialog.id==LIB_NAME_DIALOG || ui.dialog.id==LIB_CONFIRM_DIALOG || ui.dialog.id==LIB_DELETE_DIALOG || ui.dialog.id==LIBRARY_DIALOG)du_dialog_close(&ui);
+    free(library);library=NULL;fbtk_request_redraw(fbtk);
+}
+static void library_changed(struct du_ui *,const struct du_event *,void *);
+static int library_key(struct du_ui *,unsigned);
+static void library_open(enum ciuki_library_page page)
+{
+    if(!active || ui.dialog.kind || library)return;
+    library=ciuki_library_new(page,NULL);
+    if(!library) { ciuki_chrome_status(_("Insufficient memory to open the Library."));return; }
+    library_chosen=false;library_cut_set=false;library_sort_field=-1;library_sort_descending=false;library_drag_row=-1;
+    ciuki_chrome_ui_library_set_cut(&ui,library,0);
+    library_scan(library,true);
+    if(ciuki_chrome_ui_library_open(&ui,library,(uint64_t)time(NULL),library_zone())) { free(library);library=NULL;return; }
+    ui.dialog.changed=library_changed;ui.dialog.on_key=library_key;ui.dialog.sheet_ctx=NULL;
+    fbtk_request_redraw(fbtk);
+}
+/* Edit the bookmarks: reload them under the profile lock (another window may have changed them),
+ * let \a edit change the tree, write it back. \a edit returns an nserror. */
+static bool bookmarks_edit(nserror (*edit)(const void *),const void *context,nserror *result)
+{
+    if(!profile_ready) { ciuki_chrome_status(_("Profile unavailable."));return false; }
+    struct internet_profile_lock lock;
+    if(ciuki_profile_transaction_begin(&lock)) { ciuki_chrome_status(_("Bookmarks are busy. Try again."));return false; }
+    if(hotlist_ready)hotlist_fini();
+    hotlist_ready=hotlist_init(ciuki_profile_path("Bookmarks.html"),NULL)==NSERROR_OK;
+    bookmarks=0;
+    bool error=!hotlist_ready || hotlist_iterate(NULL,NULL,count_bookmark,NULL)!=NSERROR_OK;
+    nserror outcome=error?NSERROR_NOT_FOUND:edit(context);
+    if(result)*result=outcome;
+    if(!error && outcome==NSERROR_OK)error=ciuki_profile_replace("Bookmarks.html",save_hotlist,NULL);
+    internet_profile_unlock(&lock);
+    if(error)ciuki_chrome_status(_("Unable to finish saving bookmarks. Reload before retrying."));
+    return !error;
+}
+/* the node the panel row stands for must still be the node at that index */
+struct bookmark_probe { unsigned index;bool found,folder;char url[CIUKI_LIBRARY_URL],title[CIUKI_LIBRARY_TITLE]; };
+static nserror bookmark_probe_node(void *context,unsigned index,unsigned depth,bool folder,nsurl *url,const char *title)
+{
+    struct bookmark_probe *p=context;(void)depth;
+    if(index!=p->index)return NSERROR_OK;
+    p->found=true;p->folder=folder;
+    snprintf(p->url,sizeof(p->url),"%s",url?nsurl_access(url):"");
+    snprintf(p->title,sizeof(p->title),"%s",title?title:"");
+    return NSERROR_OK;
+}
+static bool bookmark_is(const struct ciuki_library_row *row)
+{
+    struct bookmark_probe p={.index=(unsigned)row->key};
+    (void)hotlist_nodes(&p,bookmark_probe_node);
+    return p.found && p.folder==(row->folder!=0) && !strcmp(p.url,row->url) && !strcmp(p.title,row->title);
+}
+struct bookmark_op {
+    struct ciuki_library_row row;
+    int parent,rename;
+    char text[DU_TEXT_MAX];
+    /* round 3: a move (where: HOTLIST_MOVE_*; target: the row it is relative to, which must still be the node at
+     * its index; none for the top level) and a sort (field and direction, parent is the folder, -1 the top level) */
+    int where,has_target,sort_field,sort_descending;
+    struct ciuki_library_row target;
+    const char *refused;      /* what NSERROR_BAD_PARAMETER means for this operation */
+};
+static struct bookmark_op library_op;   /* what the dialog the panel opened will do */
+static nserror bookmark_op_delete(const void *context)
+{
+    const struct bookmark_op *op=context;
+    return bookmark_is(&op->row)?hotlist_node_delete((unsigned)op->row.key):NSERROR_NOT_FOUND;
+}
+static nserror bookmark_op_rename(const void *context)
+{
+    const struct bookmark_op *op=context;
+    return bookmark_is(&op->row)?hotlist_node_rename((unsigned)op->row.key,op->text):NSERROR_NOT_FOUND;
+}
+static nserror bookmark_op_move(const void *context)
+{
+    const struct bookmark_op *op=context;
+    if(!bookmark_is(&op->row))return NSERROR_NOT_FOUND;
+    if(op->has_target && !bookmark_is(&op->target))return NSERROR_NOT_FOUND;
+    return hotlist_node_move((unsigned)op->row.key,op->has_target?op->target.key:-1,(enum hotlist_move)op->where);
+}
+static nserror bookmark_op_sort(const void *context)
+{
+    const struct bookmark_op *op=context;
+    if(op->parent>=0) {
+        struct bookmark_probe p={.index=(unsigned)op->parent};
+        (void)hotlist_nodes(&p,bookmark_probe_node);
+        if(!p.found || !p.folder)return NSERROR_NOT_FOUND;
+    }
+    return hotlist_node_sort(op->parent,(enum hotlist_sort)op->sort_field,op->sort_descending!=0);
+}
+static nserror bookmark_op_folder(const void *context)
+{
+    const struct bookmark_op *op=context;
+    if(op->has_target)return bookmark_is(&op->target)?hotlist_node_add_folder_after((unsigned)op->target.key,op->text):NSERROR_NOT_FOUND;
+    if(op->parent>=0) {
+        struct bookmark_probe p={.index=(unsigned)op->parent};
+        (void)hotlist_nodes(&p,bookmark_probe_node);
+        if(!p.found || !p.folder)return NSERROR_NOT_FOUND;
+    }
+    return hotlist_node_add_folder(op->parent,op->text);
+}
+static nserror bookmark_op_add(const void *context)
+{
+    const struct bookmark_op *op=context;
+    nsurl *url=NULL;
+    nserror err=nsurl_create(op->row.url,&url);
+    if(err!=NSERROR_OK)return err;
+    if(hotlist_has_url(url))err=NSERROR_BAD_PARAMETER;       /* already there */
+    else if(bookmarks>=500)err=NSERROR_BAD_SIZE;
+    else if(op->has_target && !bookmark_is(&op->target))err=NSERROR_NOT_FOUND;
+    else if(op->has_target)err=hotlist_node_add_entry_after((unsigned)op->target.key,url,op->row.title);   /* right after the selected page */
+    else err=hotlist_node_add_entry(op->parent,url,op->row.title);
+    nsurl_unref(url);
+    return err;
+}
+/* run a bookmark operation and tell the user; the panel shows the result */
+static void bookmark_run(nserror (*edit)(const void *),const struct bookmark_op *op,const char *done,unsigned select)
+{
+    nserror result=NSERROR_OK;
+    if(bookmarks_edit(edit,op,&result)) {
+        if(result==NSERROR_OK)ciuki_chrome_status(done);
+        else if(result==NSERROR_NOT_FOUND)ciuki_chrome_status(_("The bookmarks changed in another window. Select the item again."));
+        else if(result==NSERROR_BAD_PARAMETER)ciuki_chrome_status(op->refused?op->refused:_("This page is already in your bookmarks."));
+        else if(result==NSERROR_BAD_SIZE)ciuki_chrome_status(_("There are too many bookmarks. Remove some first."));
+        else ciuki_chrome_status(_("Unable to change the bookmarks."));
+    }
+    library_reload(select,false);
+}
+static void show_folder(const char *path)
+{
+    char folder[161];
+    ciuki_library_folder(path,folder,sizeof(folder));
+    unsigned n=strlen(folder);uint8_t payload[240];
+    if(!surface || !surface->window || launch_request || n>sizeof(payload)-13-1) { ciuki_chrome_status(_("A new window is still opening. Try again."));return; }
+    desk_put32(payload,5);memcpy(payload+4,"files",5);desk_put32(payload+9,n);memcpy(payload+13,folder,n);
+    launch_request=du3_request(&surface->connection,DESK_V3_LAUNCH,surface->window,surface->generation,payload,13+n,-1);
+    ciuki_chrome_status(launch_request?_("Opening the folder in Files..."):_("Unable to request Files."));
+}
+/* a download ends: keep it in the list (shared with the other windows through the profile file) */
+struct download_entry { char name[CIUKI_LIBRARY_TITLE],path[CIUKI_LIBRARY_URL];uint64_t bytes,when;int state; };
+static void download_add(struct ciuki_download_log *log,const void *context)
+{
+    const struct download_entry *e=context;
+    ciuki_download_log_add(log,e->name,e->path,e->bytes,e->when,e->state);
+}
+static void download_record(const char *name,const char *path,size_t bytes,int state)
+{
+    struct download_entry e={.bytes=bytes,.state=state};
+    time_t now=time(NULL);
+    e.when=now>0?(uint64_t)now:0;
+    snprintf(e.name,sizeof(e.name),"%s",name?name:"");snprintf(e.path,sizeof(e.path),"%s",path?path:"");
+    if(!downloads_edit(download_add,&e))ciuki_chrome_status(_("Unable to keep the download list; it stays in memory."));
+    if(library && library->page==CIUKI_LIB_DOWNLOADS)library_reload(0,false);
+}
+static void download_forget(struct ciuki_download_log *log,const void *context)
+{
+    const struct ciuki_library_row *row=context;
+    for(unsigned i=0;i<log->count;i++) {
+        const struct ciuki_library_row *r=&log->row[i];
+        if(r->when==row->when && r->state==row->state && !strcmp(r->title,row->title) && !strcmp(r->url,row->url)) { ciuki_download_log_remove(log,i);break; }
+    }
+}
+static void download_clear(struct ciuki_download_log *log,const void *context)
+{ (void)context;ciuki_download_log_clear(log); }
+static void download_cancel(struct gui_download_window *d);
+/* Delete the saved file of a download (after the user confirmed, or the policy did not ask) and take it off the
+ * list. The file goes to the Recycle Bin like Explorer's Delete (recycle.h: the system service, its policy and its
+ * records), or is deleted for good (\a flags CIUKI_RECYCLE_PERMANENT, Shift+Delete; also a removable drive or a bin
+ * switched off). A file that is already gone only leaves the list; anything that is not a regular file is not
+ * touched; a file the bin may not hold stays with its entry. */
+static void download_delete_file(const struct ciuki_library_row *row,unsigned select,unsigned flags)
+{
+    int recycled=0;
+    int error=-ciuki_recycle_delete(row->url,flags,&recycled);
+    if(error) {
+        ciuki_log_line("[netsurf] download event=delete-error errno=%d",error);
+        ciuki_chrome_status(error==EFBIG?_("The file is too large for the Recycle Bin. Hold Shift while you delete to remove it permanently."):
+                            error==ENAMETOOLONG?_("The path is too long for the Recycle Bin. Hold Shift while you delete to remove it permanently."):
+                            _("Unable to delete the file."));
+    } else {
+        ciuki_log_line("[netsurf] download event=delete recycled=%d",recycled);
+        if(!downloads_edit(download_forget,row))ciuki_chrome_status(_("Unable to keep the download list; it stays in memory."));
+        else ciuki_chrome_status(recycled?_("File sent to the Recycle Bin."):_("File deleted."));
+    }
+    library_reload(select,false);
+}
+/* Live rows refresh while the Downloads page is open (at most four times a second). */
+static void downloads_changed(bool force)
+{
+    static uint64_t last;
+    struct timespec clock;uint64_t now=0;
+    if(!library || library->page!=CIUKI_LIB_DOWNLOADS)return;
+    if(!clock_gettime(CLOCK_MONOTONIC,&clock))now=(uint64_t)clock.tv_sec*1000u+clock.tv_nsec/1000000u;
+    if(!force && now-last<250u)return;
+    last=now;
+    int key=-1;
+    int row=ciuki_chrome_ui_library_row(&ui);
+    if(row>=0 && (unsigned)row<library->count && ciuki_download_live(library->row[row].state))key=library->row[row].key;
+    library_reload((unsigned)(row<0?0:row),false);
+    if(key>=0)for(unsigned i=0;i<library->count;i++)if(ciuki_download_live(library->row[i].state) && library->row[i].key==key) { library_reload(i,false);break; }
+}
+/* Move a bookmark (\a from, a row of the panel) beside or into \a to (a folder: inside it, last; an address:
+ * just before it; NULL: the top level, last). Used by Paste and by a drop. */
+static void bookmark_move_to(const struct ciuki_library_row *from,const struct ciuki_library_row *to)
+{
+    struct bookmark_op *op=&library_op;
+    memset(op,0,sizeof(*op));
+    op->row=*from;
+    if(to) {
+        if(to->key==from->key) { ciuki_chrome_status(_("The bookmark is already there."));return; }
+        op->has_target=1;op->target=*to;op->where=to->folder?HOTLIST_MOVE_INTO:HOTLIST_MOVE_BEFORE;
+    } else op->where=HOTLIST_MOVE_INTO;
+    op->refused=_("A folder cannot be moved into itself.");
+    library_cut_set=false;library_chosen=false;
+    ciuki_chrome_ui_library_set_cut(&ui,library,0);
+    bookmark_run(bookmark_op_move,op,_("Bookmark moved."),0);
+}
+static void library_act(int id)
+{
+    if(!library)return;
+    int index=ciuki_chrome_ui_library_row(&ui);
+    struct ciuki_library_row row;
+    memset(&row,0,sizeof(row));
+    if(id==LIB_CLEAR) { (void)downloads_edit(download_clear,NULL);library_reload(0,false);return; }
+    if(index>=0 && (unsigned)index<library->count)row=library->row[index];
+    else if(id!=LIB_ADD && id!=LIB_NEW_FOLDER && id!=LIB_PASTE && id!=LIB_SORT_NAME && id!=LIB_SORT_ADDRESS)return;
+    enum ciuki_library_page page=library->page;
+    bool chosen=library_chosen && index>=0;   /* the user selected that row */
+    struct bookmark_op *op=&library_op;
+    if(id==LIB_OPEN && page==CIUKI_LIB_DOWNLOADS) {
+        if(row.state!=CIUKI_DL_SAVED || !row.url[0] || strlen(row.url)>=sizeof(saved_download)) { ciuki_chrome_status(_("That download was not saved, or its path cannot be opened."));return; }
+        library_close();
+        strcpy(saved_download,row.url);
+        if(open_download(0))saved_download[0]=0;
+    } else if(id==LIB_OPEN) {
+        if(row.folder || !row.url[0])return;
+        library_close();navigate(row.url);
+    } else if(id==LIB_OPEN_TAB && page!=CIUKI_LIB_DOWNLOADS) {
+        if(row.folder || !row.url[0])return;
+        library_close();tab_new(row.url);
+    } else if(id==LIB_FOLDER && page==CIUKI_LIB_DOWNLOADS) {
+        if(!row.url[0]) { ciuki_chrome_status(_("That download was not saved."));return; }
+        library_close();show_folder(row.url);
+    } else if(id==LIB_ADD && page==CIUKI_LIB_BOOKMARKS) {
+        /* the page of the active tab goes into the folder of the selected row (the selected folder itself) */
+        struct ciuki_tab *t=&tabs.tab[tabs.active];
+        nsurl *shown=shown_url();
+        const char *address=shown?nsurl_access(shown):t->url;
+        if(blank_address(address)) { ciuki_chrome_status(_("There is no page to bookmark in this tab."));return; }
+        memset(op,0,sizeof(*op));
+        snprintf(op->row.url,sizeof(op->row.url),"%s",address);snprintf(op->row.title,sizeof(op->row.title),"%s",t->title);
+        /* a selected page: the new one goes right after it; a selected folder: inside it; nothing selected: the top level */
+        op->parent=chosen?(row.folder?row.key:row.parent):-1;
+        if(chosen && !row.folder) { op->has_target=1;op->target=row; }
+        library_chosen=false;
+        bookmark_run(bookmark_op_add,op,_("Bookmark saved."),op->has_target?(unsigned)index+1:0);   /* the new row is the next one */
+    } else if(id==LIB_NEW_FOLDER && page==CIUKI_LIB_BOOKMARKS) {
+        memset(op,0,sizeof(*op));
+        op->parent=chosen?(row.folder?row.key:row.parent):-1;
+        if(chosen && !row.folder) { op->has_target=1;op->target=row; }     /* right after the selected page */
+        du_input_box(&ui,LIB_NAME_DIALOG,_("New folder"),_("Folder name:"),_("New folder"));
+    } else if(id==LIB_CUT && page==CIUKI_LIB_BOOKMARKS) {
+        library_cut=row;library_cut_set=true;
+        ciuki_chrome_ui_library_set_cut(&ui,library,1);
+        char message[CIUKI_LIBRARY_TITLE+96];
+        snprintf(message,sizeof(message),_("\"%s\" is cut. Select where it goes and press Paste."),row.title);
+        ciuki_chrome_status(message);
+    } else if(id==LIB_PASTE && page==CIUKI_LIB_BOOKMARKS) {
+        if(!library_cut_set)return;
+        bookmark_move_to(&library_cut,chosen?&row:NULL);
+    } else if((id==LIB_SORT_NAME || id==LIB_SORT_ADDRESS) && page==CIUKI_LIB_BOOKMARKS) {
+        /* the folder the selected row is, or is in; the top level when the user selected nothing */
+        int field=id==LIB_SORT_ADDRESS;
+        library_sort_descending=field==library_sort_field?!library_sort_descending:false;library_sort_field=field;
+        memset(op,0,sizeof(*op));
+        if(chosen) { op->row=row;op->parent=row.folder?row.key:row.parent; }
+        else op->parent=-1;
+        op->sort_field=field;op->sort_descending=library_sort_descending;
+        library_chosen=false;
+        bookmark_run(bookmark_op_sort,op,field?(library_sort_descending?_("Sorted by address, Z to A."):_("Sorted by address.")):
+                                                (library_sort_descending?_("Sorted by name, Z to A."):_("Sorted by name.")),0);
+    } else if(id==LIB_DELETE_FILE && page==CIUKI_LIB_DOWNLOADS) {
+        if(row.state!=CIUKI_DL_SAVED || !row.url[0]) { ciuki_chrome_status(_("That download was not saved."));return; }
+        library_delete=row;library_delete_flags=library_permanent?CIUKI_RECYCLE_PERMANENT:0;
+        int recycle=0,confirm=1;
+        if(ciuki_recycle_plan(row.url,library_delete_flags,&recycle,&confirm))ciuki_chrome_status(_("Unable to delete the file."));
+        else if(!confirm)download_delete_file(&row,(unsigned)index,library_delete_flags);   /* the policy does not ask (Recycle Bin Properties) */
+        else {
+            /* the bin is reversible: Delete is the default answer, as Explorer's Yes; a delete for good defaults to Cancel */
+            const char *const choices[]={_("Delete"),_("Cancel")};
+            char message[CIUKI_LIBRARY_URL+CIUKI_LIBRARY_TITLE+120];
+            snprintf(message,sizeof(message),recycle?_("Send the file \"%s\" to the Recycle Bin?"):_("Delete the file \"%s\"? It cannot be restored."),row.url);
+            du_message(&ui,LIB_DELETE_DIALOG,recycle?_("Delete file"):_("Delete file permanently"),message,DU_DLG_ICON_QUESTION,choices,2,recycle?0:1,1);
+        }
+    } else if(id==LIB_RENAME && page==CIUKI_LIB_BOOKMARKS) {
+        memset(op,0,sizeof(*op));op->row=row;op->rename=1;
+        du_input_box(&ui,LIB_NAME_DIALOG,row.folder?_("Rename folder"):_("Rename bookmark"),_("Name:"),row.title);
+    } else if(id==LIB_REMOVE) {
+        if(page==CIUKI_LIB_BOOKMARKS) {
+            memset(op,0,sizeof(*op));op->row=row;
+            if(row.folder) {
+                const char *const choices[]={_("Remove"),_("Cancel")};
+                char message[CIUKI_LIBRARY_TITLE+160];
+                snprintf(message,sizeof(message),_("Remove the folder \"%s\" and every bookmark in it?"),row.title);
+                du_message(&ui,LIB_CONFIRM_DIALOG,_("Remove folder"),message,DU_DLG_ICON_QUESTION,choices,2,1,1);
+                return;
+            }
+            library_chosen=false;     /* the row that is selected next is the panel's choice */
+            bookmark_run(bookmark_op_delete,op,_("Bookmark removed."),(unsigned)index);
+            return;
+        } else if(page==CIUKI_LIB_HISTORY) {
+            if(!profile_ready || ciuki_profile_history_forget(row.url))ciuki_chrome_status(_("Unable to save history; the previous file was kept."));
+            else ciuki_chrome_status(_("Page forgotten."));
+        } else if(ciuki_download_live(row.state)) {
+            struct gui_download_window *d=row.key>=0 && row.key<4?downloads[row.key]:NULL;
+            if(d)download_cancel(d);
+        } else if(!downloads_edit(download_forget,&row))ciuki_chrome_status(_("Unable to keep the download list; it stays in memory."));
+        library_reload((unsigned)index,false);
+    }
+}
+/* the answers of the dialogs the panel opens (the panel is the current dialog again when they arrive) */
+static void library_dialog_result(const struct du_event *e)
+{
+    struct bookmark_op *op=&library_op;
+    const char *text=e->text?e->text:"";
+    unsigned select=library?(unsigned)(ciuki_chrome_ui_library_row(&ui)<0?0:ciuki_chrome_ui_library_row(&ui)):0;
+    if(!library)return;
+    if(e->id==LIB_NAME_DIALOG && e->index==0 && text[0]) {
+        snprintf(op->text,sizeof(op->text),"%s",text);
+        if(op->rename)bookmark_run(bookmark_op_rename,op,_("Bookmark renamed."),select);
+        else { library_chosen=false;bookmark_run(bookmark_op_folder,op,_("Folder created."),op->has_target?select+1:0); }
+    } else if(e->id==LIB_CONFIRM_DIALOG && e->index==0) { library_chosen=false;bookmark_run(bookmark_op_delete,op,_("Folder removed."),select); }
+    else if(e->id==LIB_DELETE_DIALOG && e->index==0)download_delete_file(&library_delete,select,library_delete_flags);
+    else library_reload(select,false);
+}
+/* A bookmark row dragged onto another: onto a folder it goes inside, onto an address it goes just before it,
+ * onto empty space it goes to the top level. */
+static void library_drag(const struct du_event *e)
+{
+    if(!library || library->page!=CIUKI_LIB_BOOKMARKS)return;
+    if(e->key==DU_DRAG_DROP) {
+        int from=library_drag_row;library_drag_row=-1;
+        if(from<0 || (unsigned)from>=library->count)return;
+        if(e->index>=0 && (unsigned)e->index>=library->count)return;
+        if(e->index==from)return;                       /* dropped where it was picked up */
+        struct ciuki_library_row source=library->row[from];
+        if(e->index<0)bookmark_move_to(&source,NULL);
+        else { struct ciuki_library_row target=library->row[e->index];bookmark_move_to(&source,&target); }
+    } else if(e->key==1 && e->index>=0 && (unsigned)e->index<library->count)library_drag_row=e->index;
+}
+static void library_changed(struct du_ui *u,const struct du_event *e,void *unused)
+{
+    (void)u;(void)unused;
+    if(!library)return;
+    if(e->id==LIB_TABS && e->type==DU_EV_SELECT && e->index>=0 && e->index<CIUKI_LIB_PAGES) {
+        library->page=(enum ciuki_library_page)e->index;library_chosen=false;library_reload(0,true);
+    } else if(e->id==LIB_SEARCH && e->type==DU_EV_CHANGE) { library_chosen=false;library_reload(0,false); }
+    else if(e->id==LIB_LIST && e->type==DU_EV_OPEN)library_act(LIB_OPEN);
+    else if(e->id==LIB_LIST && e->type==DU_EV_SELECT) { library_chosen=true;ciuki_chrome_ui_library_sync(&ui,library); }
+    else if(e->id==LIB_LIST && e->type==DU_EV_CHANGE)ciuki_chrome_ui_library_sync(&ui,library);
+    else if(e->id==LIB_LIST && e->type==DU_EV_SORT && library->page==CIUKI_LIB_BOOKMARKS)library_act(e->index==1?LIB_SORT_ADDRESS:LIB_SORT_NAME);
+    else if(e->id==LIB_LIST && e->type==DU_EV_DRAG)library_drag(e);
+    else if(e->type==DU_EV_ACTIVATE && ((e->id>=LIB_OPEN && e->id<=LIB_FOLDER) || (e->id>=LIB_ADD && e->id<=LIB_RENAME) ||
+            (e->id>=LIB_CUT && e->id<=LIB_DELETE_FILE)))library_act(e->id);
+}
+static int library_key(struct du_ui *u,unsigned code)
+{
+    int focus=ciuki_chrome_ui_library_focus(u);
+    if(library && focus==LIB_LIST && (u->modifiers&DU_CTRL) && !(u->modifiers&(DU_ALT|DU_SHIFT)) && library->page==CIUKI_LIB_BOOKMARKS) {
+        if(code==0x2d) { library_act(LIB_CUT);return 1; }    /* Ctrl+X (scan code) */
+        if(code==0x2f) { library_act(LIB_PASTE);return 1; }  /* Ctrl+V */
+    }
+    if(!library || (u->modifiers&(DU_ALT|DU_CTRL)))return 0;
+    if(code==DU_KEY_DELETE && focus==LIB_LIST && (u->modifiers&DU_SHIFT) && library->page==CIUKI_LIB_DOWNLOADS) { library_permanent=true;library_act(LIB_DELETE_FILE);library_permanent=false;return 1; }
+    if(code==DU_KEY_ENTER && (focus==LIB_SEARCH || focus==LIB_LIST)) { library_act(LIB_OPEN);return 1; }
+    if(code==DU_KEY_DELETE && focus==LIB_LIST) { library_act(LIB_REMOVE);return 1; }
+    if(code==DU_KEY_F2 && focus==LIB_LIST && library->page==CIUKI_LIB_BOOKMARKS) { library_act(LIB_RENAME);return 1; }
+    if(code==DU_KEY_DOWN && focus==LIB_SEARCH && ciuki_chrome_ui_library_row(u)>=0) { ciuki_chrome_ui_library_focus_list(u);return 1; }
+    return 0;
 }
 static void event(struct du_ui *u,const struct du_event *e,void *unused)
 {
     (void)unused;
     /* fx-browser2-ui: tab strip, address suggestions */
     if(e->id==TABS && e->type==DU_EV_SELECT) { tab_switch((unsigned)e->index);return; }
+    if(e->id==TABS && e->type==DU_EV_CANCEL && e->index>=0) { tab_close((unsigned)e->index);return; }
+    if(e->id==LIBRARY && e->type==DU_EV_ACTIVATE) { library_open(CIUKI_LIB_BOOKMARKS);return; }
+    if(e->type==DU_EV_DIALOG && e->id==LIBRARY_DIALOG) { library_close();return; }
+    if(e->type==DU_EV_DIALOG && (e->id==LIB_NAME_DIALOG || e->id==LIB_CONFIRM_DIALOG || e->id==LIB_DELETE_DIALOG)) { library_dialog_result(e);return; }
     if(e->id==NEW_TAB && e->type==DU_EV_ACTIVATE) { tab_new(NULL);return; }
     if(e->id==URL && e->type==DU_EV_CHANGE && e->index!=1) { address_changed();return; }
     if(e->id==URL && e->type==DU_EV_SELECT) {
@@ -825,12 +1664,7 @@ static void event(struct du_ui *u,const struct du_event *e,void *unused)
     } else if(e->type==DU_EV_DIALOG && e->id==DOWNLOAD_PROGRESS) {
         struct gui_download_window *d=progress_download;progress_download=NULL;
         du_dialog_close(u);
-        bool pending=d && d->task;
-        if(pending) {
-            ciuki_download_task_cancel(d->task);d->cancelling=true;
-        } else if(d) { if(d->context)download_context_abort(d->context);download_release(d); }
-        ciuki_log_line("[netsurf] download event=cancel phase=progress");
-        ciuki_chrome_status(pending ? _("Cancelling download...") : _("Download cancelled."));fbtk_request_redraw(fbtk);
+        if(d)download_cancel(d);
     } else if(e->type==DU_EV_DIALOG && e->id==SAVE_DOWNLOAD) {
         struct gui_download_window *d=saving_download;saving_download=NULL;
         /* deskui closes and clears the dialog before emitting its result. */
@@ -846,7 +1680,7 @@ static void event(struct du_ui *u,const struct du_event *e,void *unused)
                 ciuki_chrome_status(_("Saving download..."));
                 (void)framebuffer_schedule(10,download_tick,NULL);
             }
-        } else if(d) { ciuki_log_line("[netsurf] download event=cancel phase=save");ciuki_chrome_status(_("Download cancelled."));download_release(d); }
+        } else if(d) { ciuki_log_line("[netsurf] download event=cancel phase=save");ciuki_chrome_status(_("Download cancelled."));download_record(d->store.name,"",d->store.bytes,CIUKI_DL_CANCELLED);download_release(d); }
         du_dialog_close(u);fbtk_request_redraw(fbtk);
     } else if(e->type==DU_EV_DIALOG && e->id==SAVED_DOWNLOAD) {
         if(e->index==0 || e->index==1)open_download(e->index==1);
@@ -881,6 +1715,7 @@ void ciuki_chrome_init(struct ciuki_browser_surface *s)
     if(!tabs.count)ciuki_tabs_init(&tabs,NULL);
     ciuki_chrome_ui_set_tabs(&ui,&tabs);
     layout();
+    (void)framebuffer_schedule(1000,tabs_tick,NULL);   /* fx-browser2-ui: the memory of the tabs */
 }
 void ciuki_chrome_resize(void)
 {
@@ -977,6 +1812,7 @@ static void chrome_caret_tick(void)
 void ciuki_chrome_render(void)
 {
     chrome_caret_tick();
+    tab_restore_scroll();
     profile_poll();
     if(ciuki_browser_chromeless()) {
         if(ciuki_browser_embedded() && active) {
@@ -1028,14 +1864,22 @@ void ciuki_chrome_status(const char *text)
 { if(active) { du_set_text(du_get(&ui,STATUS),text?text:"");status_dirty=true; } }
 /* The URL the core last displayed: for its internal query pages this is the
  * site being loaded (the core's loading parameters), not the about: page. */
-void ciuki_chrome_url(nsurl *url)
+void ciuki_chrome_url(struct gui_window *window,nsurl *url)
 {
-    ciuki_help_location(url);
-    if(url) { if(shown_url)nsurl_unref(shown_url);shown_url=nsurl_ref(url); }
-    if(url && tabs.count) { ciuki_tabs_update(&tabs,tabs.active,nsurl_access(url),NULL,NULL);if(active)tab_show(); }
-    /* A late loading notification must not overwrite an address being edited. */
-    if(active && url && !(toolbar_keys && du_focused(&ui)==URL)) {
-        du_set_text(du_get(&ui,URL),nsurl_access(url));ui.dirty=1;
+    int at=tab_of(window);
+    if(at>=0 && (unsigned)at==tabs.active)ciuki_help_location(url);
+    if(url && at>=0) {
+        struct ciuki_tab *t=&tabs.tab[at];
+        if(t->shown)nsurl_unref(t->shown);
+        t->shown=nsurl_ref(url);
+        /* a blank tab shows no address */
+        ciuki_tabs_update(&tabs,(unsigned)at,blank_address(nsurl_access(url))?"":nsurl_access(url),NULL,NULL);
+        if(active)tab_show();
+    }
+    /* A late loading notification must not overwrite an address being edited;
+     * a tab that is not shown does not own the address box. */
+    if(active && url && at>=0 && (unsigned)at==tabs.active && !(toolbar_keys && du_focused(&ui)==URL)) {
+        du_set_text(du_get(&ui,URL),blank_address(nsurl_access(url))?"":nsurl_access(url));ui.dirty=1;
     }
 }
 /* browser_window_reload re-fetches the content URL. On the core's internal
@@ -1048,15 +1892,16 @@ void ciuki_chrome_reload(void)
 {
     struct browser_window *bw=browser();if(!bw)return;
     nsurl *current=browser_window_access_url(bw);
-    if(current && shown_url && !strncmp(nsurl_access(current),"about:query/",12) && strncmp(nsurl_access(shown_url),"about:query/",12)) {
-        if(browser_window_navigate(bw,shown_url,NULL,BW_NAVIGATE_NONE,NULL,NULL,NULL)!=NSERROR_OK)ciuki_chrome_status(_("Unable to reload this address."));
+    nsurl *shown=shown_url();
+    if(current && shown && !strncmp(nsurl_access(current),"about:query/",12) && strncmp(nsurl_access(shown),"about:query/",12)) {
+        if(browser_window_navigate(bw,shown,NULL,BW_NAVIGATE_NONE,NULL,NULL,NULL)!=NSERROR_OK)ciuki_chrome_status(_("Unable to reload this address."));
         return;
     }
     browser_window_reload(bw,true);
 }
 void ciuki_chrome_complete(struct gui_window *window)
 {
-    if(!profile_ready || !window || window!=window_list)return;
+    if(!profile_ready || !window)return;
     struct hlcache_handle *content=browser_window_get_content(window->bw);
     /* READY may have scheduled a layout error that has not broadcast yet. */
     if(!content || content_is_layout_rejected(content))return;
@@ -1069,23 +1914,24 @@ void ciuki_chrome_complete(struct gui_window *window)
 }
 /* f6-18 test profile: gate, fixture anchors and the one-shot page report. */
 #include "testmode.inc"
-void ciuki_chrome_loading(bool value)
+void ciuki_chrome_loading(struct gui_window *window,bool value)
 {
-    loading=value;if(active)ui.dirty=1;
-    if(!value && active)tab_restore_scroll();
-    chrome_cursor();
+    int at=tab_of(window);
+    if(at>=0)tabs.tab[at].loading=value;
+    if(at<0 || (unsigned)at==tabs.active) { loading=value;if(active)ui.dirty=1;chrome_cursor(); }
+    /* a tab loaded again after it was unloaded goes back to where it was scrolled to, once its layout is tall enough */
+    if(!value && at>=0 && tabs.tab[at].restore_scroll)tabs.tab[at].restore_by_ms=clock_ms()+CIUKI_TAB_RESTORE_MS;
     if(!value)ciuki_test_page_done();
 }
 bool ciuki_chrome_busy(void) { return loading; }
 void ciuki_chrome_title(struct gui_window *window,const char *title)
 {
-    (void)window;
-    if(active && title && tabs.count) { ciuki_tabs_update(&tabs,tabs.active,NULL,title,NULL);tab_show(); }
-    if(!active || !surface->ready)return;
-    unsigned n=title?strlen(title):0;if(n>DESK_TITLE_MAX)n=DESK_TITLE_MAX;
-    while(n && !desk_utf8_valid((const uint8_t *)title,n))n--;
-    uint8_t b[4+DESK_TITLE_MAX];desk_put32(b,n);if(n)memcpy(b+4,title,n);
-    du3_request(&surface->connection,DESK_SET_TITLE,surface->window,surface->generation,b,n+4,-1);
+    int at=tab_of(window);
+    /* the core titles an untitled page with its address: a blank tab keeps no title */
+    if(at>=0 && title) { ciuki_tabs_update(&tabs,(unsigned)at,NULL,blank_address(title)?"":title,NULL);if(active)tab_show(); }
+    /* the desktop window carries the title of the tab shown */
+    if(at>=0 && (unsigned)at!=tabs.active)return;
+    window_title(title);
 }
 void ciuki_chrome_release(void)
 { if(active)du_release(&ui); }
@@ -1149,7 +1995,7 @@ bool ciuki_chrome_input(const struct ciuki_input_event *input)
             if(ctrl && e.code==0x14) { tab_new(NULL);return true; }
             if(ctrl && e.code==0x11) { tab_close(tabs.active);return true; }
             if(ctrl && e.code==DU_KEY_TAB) {
-                tab_save_current();
+                tab_leave();
                 if(ui.modifiers&DU_SHIFT)ciuki_tabs_previous(&tabs);else ciuki_tabs_next(&tabs);
                 tab_enter();return true;
             }
@@ -1158,8 +2004,10 @@ bool ciuki_chrome_input(const struct ciuki_input_event *input)
             if(alt && e.code==DU_KEY_LEFT) { action(BACK);return true; }
             if(alt && e.code==DU_KEY_RIGHT) { action(FORWARD);return true; }
             if(ctrl && e.code==0x18) { du_file_dialog(&ui,OPEN,0,_("Open local page"),"/Documents","",NULL,NULL);return true; }
-            if(ctrl && e.code==0x30) { open_profile_page("Bookmarks.html");return true; }
-            if(ctrl && e.code==0x23) { open_profile_page("History.html");return true; }
+            /* fx-browser2-ui: the Library panel; with Shift the full profile pages */
+            if(ctrl && e.code==0x30) { if(ui.modifiers&DU_SHIFT)open_profile_page("Bookmarks.html");else library_open(CIUKI_LIB_BOOKMARKS);return true; }
+            if(ctrl && e.code==0x23) { if(ui.modifiers&DU_SHIFT)open_profile_page("History.html");else library_open(CIUKI_LIB_HISTORY);return true; }
+            if(ctrl && e.code==0x24) { library_open(CIUKI_LIB_DOWNLOADS);return true; }
         }
         if(!ui.dialog.kind && !toolbar_keys)return false;
     }
@@ -1269,6 +2117,19 @@ static void download_release(struct gui_download_window *d)
     ciuki_download_discard(&d->store);
     if(d->context)download_context_destroy(d->context);
     free(d);
+    downloads_changed(true);   /* a row of the Downloads page goes (the record comes first) */
+}
+/* End a download from the Downloads page or the progress dialog. A copy in progress is cancelled
+ * and ends through downloads_poll; one still receiving or waiting for its Save dialog is dropped. */
+static void download_cancel(struct gui_download_window *d)
+{
+    bool pending=d->task!=NULL;
+    if(pending) {
+        ciuki_download_task_cancel(d->task);d->cancelling=true;
+    } else { if(d->context)download_context_abort(d->context);download_record(d->store.name,"",d->store.bytes,CIUKI_DL_CANCELLED);download_release(d); }
+    ciuki_log_line("[netsurf] download event=cancel phase=progress");
+    ciuki_chrome_status(pending ? _("Cancelling download...") : _("Download cancelled."));
+    if(active)fbtk_request_redraw(fbtk);
 }
 static const char *download_directory(void)
 {
@@ -1292,7 +2153,7 @@ static struct gui_download_window *download_create(struct download_context *cont
         free(d);ciuki_chrome_status(_("Unable to create the download file."));return NULL;
     }
     ciuki_log_line("[netsurf] download event=create quota=%zu",d->store.quota);
-    d->context=context;d->total=download_context_get_total_length(context);downloads[slot]=d;ciuki_chrome_status(_("Downloading... A Save dialog will open when the file is ready."));return d;
+    d->context=context;d->total=download_context_get_total_length(context);downloads[slot]=d;ciuki_chrome_status(_("Downloading... Ctrl+J shows its progress; a Save dialog opens when the file is ready."));return d;
 }
 static void download_progress(struct gui_download_window *d,unsigned phase,size_t bytes)
 {
@@ -1312,15 +2173,16 @@ static nserror download_data(struct gui_download_window *d,const char *data,unsi
         d->failed=true;ciuki_chrome_status(_("Download failed: storage full or file too large."));return NSERROR_SAVE_FAILED;
     }
     download_progress(d,0,d->store.bytes);
+    downloads_changed(false);
     return NSERROR_OK;
 }
 static void download_error(struct gui_download_window *d,const char *message)
-{ ciuki_log_line("[netsurf] download event=transport-error");ciuki_chrome_status(message);download_release(d); }
+{ ciuki_log_line("[netsurf] download event=transport-error");ciuki_chrome_status(message);download_record(d->store.name,"",d->store.bytes,CIUKI_DL_FAILED);download_release(d); }
 static void download_done(struct gui_download_window *d)
 {
     download_context_destroy(d->context);d->context=NULL;
     if(d->failed || !(d->task=ciuki_download_task_start(&d->store,NULL))) {
-        ciuki_chrome_status(_("The download could not be completed."));download_release(d);return;
+        ciuki_chrome_status(_("The download could not be completed."));download_record(d->store.name,"",d->store.bytes,CIUKI_DL_FAILED);download_release(d);return;
     }
     (void)framebuffer_schedule(10,download_tick,NULL);
     if(progress_download==d) { progress_download=NULL;if(ui.dialog.id==DOWNLOAD_PROGRESS)du_dialog_close(&ui);fbtk_request_redraw(fbtk); }
@@ -1332,6 +2194,7 @@ static void downloads_poll(void)
 {
     for(unsigned i=0;i<4;i++)if(downloads[i] && downloads[i]->failed) {
         if(downloads[i]->context)download_context_abort(downloads[i]->context);
+        download_record(downloads[i]->store.name,"",downloads[i]->store.bytes,CIUKI_DL_FAILED);
         download_release(downloads[i]);
     }
     bool busy=false;
@@ -1347,17 +2210,19 @@ static void downloads_poll(void)
             fbtk_request_redraw(fbtk);
         }
         if(error==ECANCELED) {
-            ciuki_chrome_status(_("Download cancelled."));download_release(d);
+            ciuki_chrome_status(_("Download cancelled."));download_record(d->store.name,"",d->store.bytes,CIUKI_DL_CANCELLED);download_release(d);
         } else if(error) {
             ciuki_log_line("[netsurf] download event=save-error errno=%d",error);
             ciuki_chrome_status(error==EEXIST ? _("That file already exists. Choose another name.") : _("Unable to save the download. Choose another location."));
-            if(!d->save_task)download_release(d);
+            if(!d->save_task) { download_record(d->store.name,"",d->store.bytes,CIUKI_DL_FAILED);download_release(d); }
         } else if(d->save_task) {
             bool saved=strlen(d->destination)<sizeof(saved_download);
             int confirm=d->store.confirm_open || d->cancelling;
             if(saved)strcpy(saved_download,d->destination);
             ciuki_log_line("[netsurf] download event=saved bytes=%zu",d->store.bytes);
-            ciuki_chrome_status(_("Download saved."));download_release(d);
+            ciuki_chrome_status(_("Download saved."));
+            download_record(d->store.name,strlen(d->destination)<CIUKI_LIBRARY_URL?d->destination:"",d->store.bytes,CIUKI_DL_SAVED);
+            download_release(d);
             if(saved && active && !ui.dialog.kind && !confirm) {
                 if(open_download(0))saved_download[0]=0;
             } else if(saved && active && !ui.dialog.kind) {
@@ -1371,6 +2236,7 @@ static void downloads_poll(void)
     }
     if(busy)(void)framebuffer_schedule(10,download_tick,NULL);
     if(!active)return;
+    downloads_changed(false);
     if(progress_download && ui.dialog.id==DOWNLOAD_PROGRESS) {
         struct gui_download_window *d=progress_download;char message[256];
         if(d->task) {
@@ -1392,7 +2258,9 @@ static void downloads_poll(void)
         if(!du_file_open(&ui,SAVE_DOWNLOAD,&options))saving_download=d;
         return;
     }
-    for(unsigned i=0;i<4;i++)if(downloads[i] && (downloads[i]->context || downloads[i]->task)) {
+    /* a download that is still arriving shows in the Downloads page (Ctrl+J), not in a modal
+     * dialog; the dialog is for the copy to disk, which ends by itself */
+    for(unsigned i=0;i<4;i++)if(downloads[i] && downloads[i]->task) {
         progress_download=downloads[i];du_progress(&ui,DOWNLOAD_PROGRESS,_("File Download"),progress_download->store.name,0,0);return;
     }
 }
@@ -1610,10 +2478,12 @@ void ciuki_chrome_finish(void)
     wallpaper_menu_end();wallpaper_release();
     (void)framebuffer_schedule(-1,profile_tick,NULL);
     (void)framebuffer_schedule(-1,window_tick,NULL);
+    (void)framebuffer_schedule(-1,tabs_tick,NULL);
     if(window_registered)ciuki_window_unregister(profile_path);
     window_registered=false;
     ciuki_navigation_free(&blocked_window);
     cp_ui_destroy(&printing);
+    free(library);library=NULL;   /* fx-browser2-ui */
     downloads_finish();
     if(profile_ready) {
         int error=ciuki_profile_history_save();
@@ -1627,7 +2497,7 @@ void ciuki_chrome_finish(void)
             fprintf(stderr,"NetSurf: unable to finish saving the profile.\n");
     }
     if(hotlist_ready)hotlist_fini();
-    if(shown_url) { nsurl_unref(shown_url);shown_url=NULL; }
+    for(unsigned i=0;i<tabs.count;i++)tab_free(&tabs.tab[i]);
     ciuki_profile_fini();active=profile_ready=hotlist_ready=false;
 }
 void ciuki_chrome_exit_reason(const char *reason)

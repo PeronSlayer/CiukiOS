@@ -65,14 +65,25 @@ bool __wrap_nsfb_event(nsfb_t *fb,nsfb_event_t *e,int timeout)
         assert(html->forms);
         assert(form_submit(url,bw,html->forms,NULL)==NSERROR_OK);
         ciuki_chrome_activation(false);
-        assert(sent==2 && browser_window_get_content(bw)==opener);
-        check_record("https://target.example/submit","dog=Ciuki&value=one+two");
+        /* fx-browser2-ui round 3: a form targeting _blank opens a tab of this window, not a browser window of its own */
+        assert(sent==1 && browser_window_get_content(bw)==opener && tabs.count==2 && tabs.tab[1].handle && tabs.tab[1].handle!=bw);
+        tab_close(1);assert(tabs.count==1 && window_list->bw==bw && browser_window_get_content(bw)==opener);
+        /* the browser-window handoff (pop-up windows, New window): a record carrying the POST body */
+        {
+            struct ciuki_navigation hand;
+            assert(ciuki_navigation_copy(&hand,url,NULL,"dog=Ciuki&value=one+two",NULL) && launch_navigation(&hand));
+            ciuki_navigation_free(&hand);
+        }
+        assert(sent==2);check_record("https://target.example/submit","dog=Ciuki&value=one+two");
         /* Multipart form handoff and binary upload use the same bounded path. */
         char upload_path[600];snprintf(upload_path,sizeof(upload_path),"%s/upload.bin",profile_path);
         FILE *upload=fopen(upload_path,"wb");assert(upload && fwrite("a\0b",1,3,upload)==3 && !fclose(upload));
         struct fetch_multipart_data file={.name="file",.value="upload.bin",.rawfile=upload_path,.file=true};
         struct fetch_multipart_data field={.name="dog",.value="Ciuki\r\nwoof",.next=&file};
-        ciuki_chrome_activation(true);assert(ciuki_chrome_target(url,url,NULL,&field));ciuki_chrome_activation(false);
+        {
+            struct ciuki_navigation hand;
+            assert(ciuki_navigation_copy(&hand,url,url,NULL,&field) && launch_navigation(&hand));ciuki_navigation_free(&hand);
+        }
         struct ciuki_navigation form;
         assert(!ciuki_navigation_read(profile_path,sent_address+19,&form) && form.multipart && form.multipart->next);
         assert(!strcmp(form.multipart->value,field.value) && form.multipart->next->file);
@@ -96,7 +107,18 @@ bool __wrap_nsfb_event(nsfb_t *fb,nsfb_event_t *e,int timeout)
         assert(html_mouse_action(hlcache_handle_get_content(page),bw,BROWSER_MOUSE_CLICK_1,click_x+10,click_y+10)==NSERROR_OK);
         assert(!user_activation);
         assert(sent==before_click+1);check_record("https://target.example/clicked",NULL);
-        assert(ciuki_chrome_script_open(url,"/timer") && sent==before_click+1 && blocked_window.url);
+        {
+            char popup_handle[17];
+            assert(ciuki_chrome_script_open_features(url,"/timer","","width=400,height=300",popup_handle)==0 && sent==before_click+1 && blocked_window.url && !blocked_window.tab);
+        }
+        /* the same request without pop-up features is held as a tab, and "Allow pop-up" opens it as one */
+        ciuki_navigation_free(&blocked_window);
+        assert(ciuki_chrome_script_open(url,"/timer") && sent==before_click+1 && blocked_window.url && blocked_window.tab);
+        ciuki_navigation_free(&blocked_window);
+        {
+            char popup_handle[17];
+            assert(ciuki_chrome_script_open_features(url,"/timer","","width=400,height=300",popup_handle)==0 && blocked_window.url);
+        }
         /* A busy launcher leaves the blocked request available for retry. */
         launch_request=999;action(POPUP_ALLOW);
         assert(blocked_window.url && !du_get(&ui,POPUP_ALLOW)->hidden && sent==before_click+1);

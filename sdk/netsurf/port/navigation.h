@@ -13,6 +13,8 @@ struct ciuki_navigation {
      * and whether window.open() created it (script-closable). */
     char name[128],handle[17];
     bool script;
+    /* fx-browser2-ui: a request held for "Allow pop-up" that opens as a tab of this window (not serialized) */
+    bool tab;
 };
 bool ciuki_navigation_copy(struct ciuki_navigation *, struct nsurl *, struct nsurl *,
                            const char *, const struct fetch_multipart_data *);
@@ -27,6 +29,10 @@ bool ciuki_chrome_script_open(struct nsurl *, const char *);
 /* fx-bc-nw5: window.open(url, name). 0: no window (blocked or failed);
  * 1: this window was the target; 2: another window process, handle set. */
 int ciuki_chrome_script_open_named(struct nsurl *, const char *, const char *, char [17]);
+/* fx-browser2-ui: the same with window.open's features string; a request that does not ask for a
+ * pop-up window opens as a tab of this window, whose handle the result carries (2). 3: opened, but the
+ * features said noopener or noreferrer, so the script gets no WindowProxy (null). */
+int ciuki_chrome_script_open_features(struct nsurl *, const char *, const char *, const char *, char [17]);
 /* A link or form target name not found in this process (browser_window.c). */
 void ciuki_chrome_pending_target(const char *);
 /* The cross-process WindowProxy subset (window_proxy.c calls these). */

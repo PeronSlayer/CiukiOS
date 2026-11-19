@@ -943,6 +943,16 @@ void du_list_motion(struct du_ui *u, struct du_widget *w, int x, int y)
                                     .x=w->file_drag_x,.y=w->file_drag_y});
         return;
     }
+    /* fx-browser2-ui: an internal drag (file_drag == DU_FILE_DRAG_INTERNAL, a drag of rows within this list)
+     * marks the row under the pointer as the drop target; the release reports it (DU_DRAG_DROP). */
+    if (w->drag == 51 && w->file_drag == DU_FILE_DRAG_INTERNAL) {
+        int hit, hot;
+        du_list_autoscroll(u, w, x, y);
+        hit = du_list_hit(w, x, y);
+        hot = hit >= 0 ? hit + 1 : 0;
+        if (w->drop_hot != hot) { w->drop_hot = hot; du_invalidate(u, w->box); }
+        return;
+    }
     if (w->drag == 60) { du_list_autoscroll(u, w, x, y); band_update(u, w, x, y); return; }
     if (w->drag == 13 && l.has_v) { l.v.value = w->scroll; w->scroll = du_sb_drag(&l.v, x, y, w->drag_offset); du_list_scrolled(u,w,old_v,old_h); }
     else if (w->drag == 23 && l.has_h) { l.h.value = w->hscroll; w->hscroll = du_sb_drag(&l.h, x, y, w->drag_offset); du_list_scrolled(u,w,old_v,old_h); }
@@ -962,6 +972,11 @@ void du_list_release(struct du_ui *u, struct du_widget *w)
     if (drag>=30 && drag<30+DU_COLUMNS) {
         if (w->columns[drag-30].width!=u->last_click_x-w->drag_offset) u->last_click_widget=-1;
         du_emit(u,(struct du_event){.type=DU_EV_CHANGE,.id=w->id,.index=drag-30});
+    }
+    if (drag==51 && w->file_drag==DU_FILE_DRAG_INTERNAL) {
+        int target=du_list_hit(w,u->mouse_x,u->mouse_y);
+        w->drop_hot=0; du_invalidate(u,w->box);
+        du_emit(u,(struct du_event){.type=DU_EV_DRAG,.id=w->id,.index=target,.key=DU_DRAG_DROP,.x=u->mouse_x,.y=u->mouse_y});
     }
     if (drag==50 && pending && w->active<w->count) select_event(u,w,(int)w->active,0,DU_SELECT_RELEASE);
     if (drag==50 && (w->list_options & DU_LIST_SINGLE_CLICK) && !(u->modifiers & (DU_CTRL|DU_SHIFT|DU_ALT)) &&

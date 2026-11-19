@@ -10,8 +10,9 @@
 #include "profile.h"
 #include "apps/control/profile_lock.h"
 #define HISTORY_MAX 2000
-static char directory[512], paths[4][560];
-static const char *names[]={"Choices","Bookmarks.html","History.html","Bookmarks.tmp"};
+#define PROFILE_FILES 5
+static char directory[512], paths[PROFILE_FILES][560];
+static const char *names[PROFILE_FILES]={"Choices","Bookmarks.html","History.html","Bookmarks.tmp","Downloads.lst"};
 static char *history[HISTORY_MAX];
 static uint64_t visits[HISTORY_MAX],pending_visits[HISTORY_MAX],import_time;
 static unsigned history_days=20;
@@ -47,7 +48,7 @@ static size_t serial_cost(const char *s)
 }
 const char *ciuki_profile_path(const char *name)
 {
-    for(unsigned i=0;i<4;i++)if(!strcmp(name,names[i]))return paths[i];
+    for(unsigned i=0;i<PROFILE_FILES;i++)if(!strcmp(name,names[i]))return paths[i];
     return NULL;
 }
 static int history_import(void);
@@ -56,7 +57,7 @@ int ciuki_profile_init(const char *path)
     if(!path || strlen(path)>=sizeof(directory)) { errno=ENAMETOOLONG;return -1; }
     strcpy(directory,path);
     if(mkdir(path,0700) && errno!=EEXIST)return -1;
-    for(unsigned i=0;i<4;i++)snprintf(paths[i],sizeof(paths[i]),"%s/%s",path,names[i]);
+    for(unsigned i=0;i<PROFILE_FILES;i++)snprintf(paths[i],sizeof(paths[i]),"%s/%s",path,names[i]);
     struct internet_profile_lock lock;
     if(internet_profile_lock(directory,&lock))return -1;
     marker_read();strcpy(clear_marker,current_marker);
@@ -119,6 +120,9 @@ int ciuki_profile_replace(const char *name,int (*write_file)(const char *,void *
     int reservation=mkstemp(temp);if(reservation<0)return -1;
     if(close(reservation)) { int e=errno;unlink(temp);errno=e;return -1; }
     if(write_file(temp,context)) { unlink(temp);return -1; }
+    /* the download list is small text: a bound on its size, no more (fx-browser2-ui) */
+    struct stat listed;
+    if(!strcmp(name,"Downloads.lst") && (stat(temp,&listed) || listed.st_size<0 || listed.st_size>64*1024)) { unlink(temp);errno=EFBIG;return -1; }
     if((!strcmp(name,"Bookmarks.html") && ciuki_profile_admit(temp,512*1024,500)) ||
        (!strcmp(name,"History.html") && ciuki_profile_admit(temp,1024*1024,HISTORY_MAX))) { unlink(temp);return -1; }
     int fd=open(temp,O_RDWR);
@@ -224,6 +228,41 @@ int ciuki_profile_history_save(void)
     if(!result)for(unsigned i=0;i<pending_count;i++){ import_time=pending_visits[i];if(ciuki_profile_visit(pending[i])) { result=-1;break; } }
     importing=0;
     if(!result)result=ciuki_profile_replace("History.html",save,NULL);
+    if(!result) { while(pending_count)free(pending[--pending_count]);pending_bytes=0; }
+    int error=errno;internet_profile_unlock(&lock);errno=error;return result;
+}
+/* fx-browser2-ui: the Library's History page reads the remembered pages and
+ * forgets one. Index 0 is the oldest, count-1 the newest, as stored. */
+unsigned ciuki_profile_history_count(void) { return count; }
+const char *ciuki_profile_history_at(unsigned index,uint64_t *visited)
+{
+    if(index>=count)return NULL;
+    if(visited)*visited=visits[index];
+    return history[index];
+}
+static void history_drop(const char *url)
+{
+    for(unsigned i=0;i<count;i++)if(!strcmp(history[i],url)) {
+        history_bytes-=strlen(history[i])+1;history_serial_bytes-=serial_cost(history[i]);free(history[i]);
+        memmove(history+i,history+i+1,(count-i-1)*sizeof(*history));memmove(visits+i,visits+i+1,(count-i-1)*sizeof(*visits));count--;break;
+    }
+}
+int ciuki_profile_history_forget(const char *url)
+{
+    struct internet_profile_lock lock;if(!url || internet_profile_lock(directory,&lock))return -1;
+    marker_sync();
+    /* A visit not yet saved must not come back when the pending list is replayed. */
+    for(unsigned i=0;i<pending_count;) {
+        if(strcmp(pending[i],url)) { i++;continue; }
+        pending_bytes-=strlen(pending[i])+1;free(pending[i]);
+        memmove(pending+i,pending+i+1,(pending_count-i-1)*sizeof(*pending));
+        memmove(pending_visits+i,pending_visits+i+1,(pending_count-i-1)*sizeof(*pending_visits));pending_count--;
+    }
+    while(count)free(history[--count]);history_bytes=history_serial_bytes=0;
+    importing=1;int result=history_import();
+    if(!result)for(unsigned i=0;i<pending_count;i++){ import_time=pending_visits[i];if(ciuki_profile_visit(pending[i])) { result=-1;break; } }
+    importing=0;
+    if(!result) { history_drop(url);result=ciuki_profile_replace("History.html",save,NULL); }
     if(!result) { while(pending_count)free(pending[--pending_count]);pending_bytes=0; }
     int error=errno;internet_profile_unlock(&lock);errno=error;return result;
 }

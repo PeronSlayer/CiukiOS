@@ -1,0 +1,194 @@
+fx-browser2-ui (CiukiOS, 2026-11-18): one gui window per tab.
+
+The framebuffer front end shows one window; the chrome's tabs now each own a
+browser window with its own gui window (the model of NetSurf's GTK front end),
+so a tab keeps its page, form fields, history and script state while another
+tab is shown. window_list still starts with the window shown, which keeps every
+reader of window_list correct; the other windows are unmapped.
+
+* ciuki_window_allow_new(): gui_window_create refused a second window; the
+  chrome now allows exactly the windows it creates for new tabs. Links and
+  scripts asking for a window keep being refused here (they use the chrome's
+  window hand-off).
+* ciuki_window_activate(bw): moves the window of bw to the head of the list,
+  gives it the focus while the old one is still mapped (it must hear that it
+  lost the focus), hides the others (and their caret), applies a scroll that
+  was queued while it was hidden without the pixel copy (the screen holds
+  another page) and queues a whole redraw.
+* Status, pointer and caret requests from a window that is not shown are
+  dropped; the address and loading notifications now name their window.
+* At exit every window is destroyed, not only the first.
+* The scroll offset save/restore of 0041 is kept (head window) and no longer
+  used by the chrome.
+
+--- a/netsurf/frontends/framebuffer/gui.c
++++ b/netsurf/frontends/framebuffer/gui.c
+@@ -2009,6 +2009,71 @@
+ }
+ 
+ 
++/*
++ * fx-browser2-ui: tabs. Each tab is a browser window with its own gui window
++ * (the GTK front end's model): the page, its form fields and its script state
++ * live in the tab's browser window, so leaving a tab keeps them. window_list
++ * still starts with the window shown, so code that reads window_list sees the
++ * active tab; the others are unmapped. A window is created beside the first
++ * only while the chrome allows it (links and scripts still ask for a window
++ * of their own, as before).
++ */
++static bool ciuki_new_tab_allowed;
++
++void ciuki_window_allow_new(bool allow)
++{
++	ciuki_new_tab_allowed = allow;
++}
++
++/* The other tabs are hidden and give up the caret. */
++static void ciuki_window_hide_others(struct gui_window *keep)
++{
++	struct gui_window *o;
++	int cx, cy, ch;
++
++	for (o = window_list; o != NULL; o = o->next) {
++		if (o == keep)
++			continue;
++		ciuki_chrome_caret_clear(o->browser);
++		if (fbtk_get_caret(o->browser, &cx, &cy, &ch))
++			fbtk_set_caret(o->browser, false, 0, 0, 0, NULL);
++		fbtk_set_mapping(o->window, false);
++	}
++}
++
++/* Show the window of \a bw: first in the list, mapped, and redrawn whole. */
++bool ciuki_window_activate(struct browser_window *bw)
++{
++	struct gui_window *gw;
++	struct browser_widget_s *bwidget;
++
++	for (gw = window_list; gw != NULL; gw = gw->next)
++		if (gw->bw == bw)
++			break;
++	if (gw == NULL)
++		return false;
++	if (gw != window_list) {
++		gui_window_remove_from_window_list(gw);
++		gui_window_add_to_window_list(gw);
++	}
++	/* a window that was hidden while scrolled only moves its offsets */
++	bwidget = fbtk_get_userpw(gw->browser);
++	if (bwidget->pan_required) {
++		bwidget->scrollx += bwidget->panx;
++		bwidget->scrolly += bwidget->pany;
++		bwidget->panx = bwidget->pany = 0;
++		bwidget->pan_required = false;
++	}
++	/* the focus moves while the old window is still mapped: it must hear that it lost it */
++	fbtk_set_focus(gw->browser);
++	ciuki_window_hide_others(gw);
++	fbtk_set_mapping(gw->window, true);
++	fb_queue_redraw(gw->browser, 0, 0, fbtk_get_width(gw->browser),
++			fbtk_get_height(gw->browser));
++	fbtk_request_redraw(gw->window);
++	return true;
++}
++
+ static struct gui_window *
+ gui_window_create(struct browser_window *bw,
+ 		struct gui_window *existing,
+@@ -2016,7 +2081,7 @@
+ {
+ 	struct gui_window *gw;
+ 
+-	if (window_list) return NULL;
++	if (window_list && !ciuki_new_tab_allowed) return NULL;
+ 	gw = calloc(1, sizeof(struct gui_window));
+ 
+ 	if (gw == NULL)
+@@ -2028,12 +2093,15 @@
+ 
+ 	create_normal_browser_window(gw, nsoption_int(fb_furniture_size));
+ 
++	/* Add it to the window list (first: it is the one shown) */
++	gui_window_add_to_window_list(gw);
++
++	/* fx-browser2-ui: a tab beside the others hides them */
++	ciuki_window_hide_others(gw);
++
+ 	/* map and request redraw of gui window */
+ 	fbtk_set_mapping(gw->window, true);
+ 
+-	/* Add it to the window list */
+-	gui_window_add_to_window_list(gw);
+-
+ 	return gw;
+ }
+ 
+@@ -2148,14 +2216,17 @@
+ static void
+ gui_window_set_status(struct gui_window *g, const char *text)
+ {
+-	ciuki_chrome_status(text);
++	/* fx-browser2-ui: only the tab shown owns the status line */
++	if (g == window_list)
++		ciuki_chrome_status(text);
+ }
+ 
+ static void
+ gui_window_set_pointer(struct gui_window *g, gui_pointer_shape shape)
+ {
+ 	/* CiukiOS owns the pointer; send its semantic shape through v3. */
+-	ciuki_chrome_pointer(shape);
++	if (g == window_list)
++		ciuki_chrome_pointer(shape);
+ 	return;
+ 	switch (shape) {
+ 	case GUI_POINTER_POINT:
+@@ -2187,7 +2258,7 @@
+ static nserror
+ gui_window_set_url(struct gui_window *g, nsurl *url)
+ {
+-	ciuki_chrome_url(url);
++	ciuki_chrome_url(g, url);
+ 	return NSERROR_OK;
+ }
+ 
+@@ -2251,7 +2322,7 @@
+ static void
+ gui_window_start_throbber(struct gui_window *g)
+ {
+-    ciuki_chrome_loading(true); return;
++    ciuki_chrome_loading(g, true); return;
+ 	g->throbber_index = 0;
+ 	framebuffer_schedule(100, throbber_advance, g);
+ }
+@@ -2259,7 +2330,7 @@
+ static void
+ gui_window_stop_throbber(struct gui_window *gw)
+ {
+-    ciuki_chrome_loading(false); return;
++    ciuki_chrome_loading(gw, false); return;
+ 	gw->throbber_index = -1;
+ 	fbtk_set_bitmap(gw->throbber, &throbber0);
+ 
+@@ -2302,6 +2373,10 @@
+ {
+ 	struct browser_widget_s *bwidget = fbtk_get_userpw(g->browser);
+ 
++	/* fx-browser2-ui: a tab that is not shown takes no caret */
++	if (g != window_list)
++		return;
++
+ 	/* set new pos */
+ 	fbtk_set_caret(g->browser, true, x, y, height,
+ 			gui_window_remove_caret_cb);
+@@ -2492,7 +2567,9 @@
+ 	} else {
+ 		framebuffer_run();
+ 
+-		browser_window_destroy(bw);
++		/* fx-browser2-ui: every tab's window goes, not only the first */
++		while (window_list != NULL)
++			browser_window_destroy(window_list->bw);
+ 	}
+ 
+ 	/* f6-20: one line on stderr, before the core's lwc leak report. */

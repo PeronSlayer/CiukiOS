@@ -19,6 +19,22 @@ int ciuki_download_begin(struct ciuki_download_store *s,const char *d,const char
 int ciuki_download_write(struct ciuki_download_store *s,const void *b,size_t n) { (void)s;(void)b;(void)n;abort(); }
 int ciuki_download_complete(struct ciuki_download_store *s) { (void)s;abort(); }
 void ciuki_download_discard(struct ciuki_download_store *s) { (void)s;abort(); }
+/* fx-browser2-ui: the Library refresh a download record can trigger (library.c is linked, the rest is not reached) */
+const char *ciuki_chrome_ui_library_query(const struct du_ui *u) { (void)u;abort(); }
+void ciuki_chrome_ui_library_fill(struct du_ui *u,struct ciuki_library *l,uint64_t n,int z,unsigned s) { (void)u;(void)l;(void)n;(void)z;(void)s;abort(); }
+int ciuki_profile_history_reload(void) { abort(); }
+unsigned ciuki_profile_history_count(void) { abort(); }
+const char *ciuki_profile_history_at(unsigned i,uint64_t *v) { (void)i;(void)v;abort(); }
+nserror nsurl_create(const char *s,nsurl **u) { (void)s;(void)u;abort(); }
+void nsurl_unref(nsurl *u) { (void)u;abort(); }
+const char *nsurl_access(const nsurl *u) { (void)u;abort(); }
+const struct url_data *urldb_get_url_data(nsurl *u) { (void)u;abort(); }
+nserror hotlist_iterate(void *c,hotlist_folder_enter_cb e,hotlist_address_cb a,hotlist_folder_leave_cb l) { (void)c;(void)e;(void)a;(void)l;abort(); }
+int ciuki_profile_transaction_begin(struct internet_profile_lock *l) { (void)l;abort(); }
+int ciuki_profile_replace(const char *n,int (*w)(const char *,void *),void *c) { (void)n;(void)w;(void)c;abort(); }
+const char *ciuki_profile_path(const char *n) { (void)n;return NULL; }
+void ciuki_chrome_ui_library_sync(struct du_ui *u,const struct ciuki_library *l) { (void)u;(void)l;abort(); }
+nserror hotlist_nodes(void *c,hotlist_node_cb cb) { (void)c;(void)cb;abort(); }
 void ciuki_download_task_abandon(struct ciuki_download_task *t) { (void)t;abort(); }
 int ciuki_browser_cursor(struct ciuki_browser_surface *s,unsigned shape)
 { assert(s==surface);selected=shape;selections++;return 0; }
