@@ -172,6 +172,12 @@ BOOL W32API GdiAlphaBlend(HDC dst, int x, int y, int w, int h, HDC src, int sx,
     return 0;
   }
   RECT touched = {dp[0].x, dp[0].y, dp[1].x, dp[1].y};
+  /* area3d round 2: unstretched requests through Wine 10.0 blend_rects
+   * (dibdrv_AlphaBlend: Windows' rounding, (s*a + d*(255-a) + 127) / 255). */
+  if (dw == swd && dh == shd && gdi_wine_alpha(d, touched, source, sp[0].x, sp[0].y, blend)) {
+    gdi_damage(d, touched);
+    return 1;
+  }
   for (int j = 0; j < dh; j++)
     for (int i = 0; i < dw; i++) {
       int px = dp[0].x + i, py = dp[0].y + j;

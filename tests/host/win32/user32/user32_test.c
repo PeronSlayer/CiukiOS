@@ -4561,6 +4561,7 @@ static void hl_menu_run(BOOL x555) {
   discard();
   lease_555 = hl_x555 = 0;
 }
+#include "ownerdraw_menu_test.inc"
 static void test_hl_primary_surface(void) {
   if (!host_gdi_proc)
     return; /* tests/host/win32/input reuses this harness without gdi32 */
@@ -4574,6 +4575,7 @@ static void test_hl_primary_surface(void) {
   hl_primary_run(16, 1); /* fx-hlplay round 4: a 5:5:5 mode leases XRGB1555 */
   hl_menu_run(0); /* fx-hlmenu: child windows of the primary window */
   hl_menu_run(1);
+  test_ownerdraw_menu(); /* area3d round 2 */
   puts("TRACE fx-hlmenu: the launcher's child windows (an owner-drawn button blitted from an 8-bit "
        "bitmap, a SetDIBitsToDevice title animation) reach the leased screen at their own offsets");
   /* The fx-hlfix presenter sequence (grace frame, logo frames, dialog,

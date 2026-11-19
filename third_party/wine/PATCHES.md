@@ -439,3 +439,54 @@ module and the authored ADVAPI32 forwards the 39 Windows 98 `Crypt*` exports to 
   CRYPT32 is not imported.
 - `0046-serialui-msvcrt.patch`: SERIALUI.DLL (the provider KERNEL32's CommConfigDialog and
   Get/SetDefaultCommConfig load) links the system msvcrt.dll.
+
+## area3d round 2: Wine 10.0 DIB engine in gdi32
+
+`dibdrv/primitives.c`, `dc.c`, `objects.c`, `bitblt.c` and `dibdrv.h` are
+the Wine 10.0 `dlls/win32u/dibdrv` files from the pinned archive
+(`config/wine-pin.json`); `dibdrv.h` is unmodified, the other four are upstream
+plus `dibdrv/0001-dibdrv-ciukios.patch` (reproduced with `patch -p1
+--fuzz=0`; hashes in `dibdrv-sources.json`, checked by
+`tests/host/win32/test_gdi32.py` `test_dibdrv_sources_are_wine_10_plus_recorded_patch`).
+`dib_default_color_table.c` is `dlls/win32u/dib.c` lines 1067-1156
+(`get_default_color_table`) and `bitblt_free_heap_bits.c` is
+`dlls/win32u/bitblt.c` lines 166-169 (`free_heap_bits`), both verbatim.
+`dibdrv_ciukios.h` is CiukiOS-authored: the win32u types and constants the
+engine names (copied from Wine `include/windef.h`, `wingdi.h`,
+`wine/gdi_driver.h`, `dlls/win32u/ntgdi_private.h`), gdi32's allocator as
+malloc/free, freestanding memmove/memset/memcmp, no-op debug channels and a
+`wine_dibdrv_` prefix on the engine's global names. `sdk/win32/gdi32/wine_dibdrv.c`
+compiles all of it as one unit and holds the glue (`wine_dib.h`).
+
+Patch 0001, every change:
+
+- each file includes `dibdrv_ciukios.h` instead of `<assert.h>`,
+  `"ntgdi_private.h"`, `"dibdrv.h"` and `"wine/*.h"`;
+- `primitives.c`: the eight `halftone_*` functions and their helpers (float
+  bilinear filtering) are `#if 0`, their table entries point at
+  `halftone_null`: gdi32 is built without the FPU (`-mno-80387`), and HALFTONE
+  stretching stays with the per-pixel engine;
+- `primitives.c`: six `<< 24` of a `BYTE`-valued `int` in the alpha-blend and
+  gradient helpers become `(DWORD)... << 24` (signed overflow, UBSan in the
+  equivalence test; same bits on every compiler that defined it);
+- `dc.c`: `init_dib_info_from_bitmapobj`, `convert_bitmapinfo` and everything
+  from `get_clipped_rects` on (win32u regions, DC driver, window surfaces,
+  OpenGL) are `#if 0`;
+- `objects.c`: the DC colour helpers, pens and lines, `solid_brush`, hatch and
+  dither brush creation, `select_pattern_brush` and brush/pen selection are
+  `#if 0`; in `pattern_brush` the `select_pattern_brush` call becomes a plain
+  failure (gdi32 always hands over the pattern already in the destination
+  format) and the `BS_SOLID`/`BS_HATCHED` cases are `#if 0` (gdi32 renders
+  those brushes as 8x8 patterns too);
+- `bitblt.c`: `blend_rect`, the gradient helpers and everything from
+  `set_color_info` on (image driver entry points, stretching, gradients) are
+  `#if 0`;
+- `bitblt.c` `execute_rop`, `OP_ARGS(PAT,SRC)`: the brush origin moves by
+  `SRC - DST` instead of `DST - SRC`. A source pixel (u, v) lands on
+  (u - SRC.left + DST.left, ...), so the pattern index of the destination
+  pixel x, (x - origin) as in `OP_ARGS(PAT,DST)`, needs origin + SRC - DST on
+  the source. Upstream misplaces the brush by twice the offset whenever the
+  two rectangles differ (Wine 11.20 on the build host shows it: ROP 0x0C at
+  x = 3 takes pattern column x - 6, PATCOPY column x; area3d validation
+  record). Found by `tests/host/win32/gdi32/wineblt_test.c`, which compares
+  every ROP3 with gdi32's per-pixel engine.
