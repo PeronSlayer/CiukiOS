@@ -1250,6 +1250,19 @@ BOOL W32API IsDialogMessageA(HWND dlg, MSG *msg) {
           return 1;
         }
         LRESULT def = SendMessageA(dlg, DM_GETDEFID, 0, 0);
+        /* fx-inst-engines: a nested dialog (DS_CONTROL, WS_CHILD: an NSIS nsDialogs page, a property sheet
+         * page run by its own loop) has no default button or OK of its own; the dialog manager then takes
+         * the default of the dialog it sits in and the WM_COMMAND goes to that dialog, as Windows does for
+         * nested dialogs ("the invoke goes to the top-level dialog", Raymond Chen, The Old New Thing,
+         * 2012-06-21). nsDialogs::Show pumps `IsDialogMessage(page)` before `IsDialogMessage(parent)`; the
+         * Enter key on a Finish page's check box beeped forever and the wizard never finished. */
+        while ((def >> 16) != DC_HASDEFID && !GetDlgItem(dlg, IDOK) && (u32_window(dlg)->style & WS_CHILD)) {
+          HWND outer = GetParent(dlg);
+          if (!outer || !u32_window(outer))
+            break;
+          dlg = outer;
+          def = SendMessageA(dlg, DM_GETDEFID, 0, 0);
+        }
         press(dlg, (def >> 16) == DC_HASDEFID ? (UINT)(def & 0xffff) : IDOK);
         return 1;
       }

@@ -1094,6 +1094,41 @@ static LRESULT W32API tray_restart_proc(HWND h, UINT message, WPARAM wp, LPARAM 
 }
 /* fx-inst-engines: an application may register far more than 64 window classes (the Unreal
  * Tournament setup registers one per WWindow subclass and asserted at the 65th). */
+/* fx-inst-engines: Enter in a nested dialog (DS_CONTROL, WS_CHILD: an NSIS nsDialogs page) that has neither a default
+ * button nor an OK takes the default button of the dialog it sits in, and the WM_COMMAND goes to that dialog; a nested
+ * dialog with a default of its own keeps it. NSIS's Finish page beeped forever on Enter before. */
+static HWND nested_enter_target;
+static UINT nested_enter_id, nested_enter_count;
+static intptr_t W32API nested_enter_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  (void)lp;
+  if (m == WM_COMMAND) {
+    nested_enter_target = h;
+    nested_enter_id = (UINT)(wp & 0xffff);
+    nested_enter_count++;
+    return 1;
+  }
+  return 0;
+}
+static void test_nested_dialog_enter(void) {
+  static const struct { DLGTEMPLATE t; uint16_t menu, klass, title; } outer_template = {
+      .t = {.style = WS_POPUP | WS_CAPTION | WS_VISIBLE, .cdit = 0, .x = 10, .y = 10, .cx = 140, .cy = 80}};
+  static const struct { DLGTEMPLATE t; uint16_t menu, klass, title; } inner_template = {
+      .t = {.style = WS_CHILD | WS_VISIBLE | DS_CONTROL, .cdit = 0, .x = 2, .y = 2, .cx = 100, .cy = 40}};
+  HWND outer = CreateDialogIndirectParamA(0, &outer_template.t, 0, nested_enter_proc, 0);
+  CHECK(outer);
+  CHECK(SendMessageA(outer, DM_SETDEFID, 1234, 0));
+  HWND inner = CreateDialogIndirectParamA(0, &inner_template.t, outer, nested_enter_proc, 0);
+  CHECK(inner && (u32_window(inner)->style & WS_CHILD));
+  MSG msg = {.hwnd = inner, .message = WM_KEYDOWN, .wParam = VK_RETURN};
+  nested_enter_count = 0;
+  CHECK(IsDialogMessageA(inner, &msg));
+  CHECK(nested_enter_count == 1 && nested_enter_target == outer && nested_enter_id == 1234);
+  CHECK(SendMessageA(inner, DM_SETDEFID, 77, 0));
+  nested_enter_count = 0;
+  CHECK(IsDialogMessageA(inner, &msg));
+  CHECK(nested_enter_count == 1 && nested_enter_target == inner && nested_enter_id == 77);
+  CHECK(DestroyWindow(outer));
+}
 static void test_class_table(void) {
   enum { MANY = 300 };
   static ATOM atoms[MANY];
@@ -5780,6 +5815,7 @@ static void run(void) {
   test_lifecycle();
   test_victim_send_frame();
   test_class_table();
+  test_nested_dialog_enter();
   CHECK(UnregisterClassA("USER fixture", 0));
   #ifndef U32_TEST_EXTERNAL_MODULES
   shell_clients(dir);

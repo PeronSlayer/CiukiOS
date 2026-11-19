@@ -15,9 +15,12 @@ registered `UninstallString` was then run in the same tree, with the family's an
 | --- | --- | --- | --- |
 | Inno Setup 4.2.7 | refused at load (MPR), then black windows, then registry error 5 | completed: 56 files, 4 links, Uninstall key | key removed, 1 file left (`unins000.exe`: Inno's self-delete) |
 | Inno Setup 5.2.3 | as above | completed: 68 files, 4 links, key | key removed, 0 files left |
-| NSIS 2.46 | 379 files, 2 links, no Finish page within 120 s | still not completed: 379 files, 2 links, Uninstall key, window never repainted (gap 1) | not run |
+| NSIS 2.46 | 379 files, 2 links, no Finish page within 120 s | completed in 63 s: 379 files, 2 links, Uninstall key | key removed, 0 files left |
+| NSIS 2.0 (`nsis20.exe`) | not sourced | completed in 63 s: 553 files, 36 links, key | key removed, 0 files left (the launcher exits 39: NSIS 2.0's own uninitialised `ret`, below) |
+| NSIS 3.08 | not sourced | completed: 440 files, 1 link, key | key removed, 0 files left |
+| Inno Setup 2.0.19 / 3.0.7 | not sourced | completed: 29 / 27 files, 5 links, key | key removed, 1 file left (`unins000.exe`, see gap 4) |
 | Wise 32 (Python 2.2) | one frame, no wizard page | completed: 2182 files, 5 links, key | key removed, 0 files left |
-| Wise 32 (Half-Life Uplink) | one frame | installs 69 files (93 MB), 5 links, key, reaches "Installation Completed", the process does not exit after Finish (gap 2) | not run |
+| Wise 32 (Half-Life Uplink) | one frame | completed: 69 files (93 MB), 5 links, key; the process ends after Finish | key removed, 0 files left |
 | IExpress (VB6 SP6 runtime) | exit 43 after a complete install | completed: exit 0, 6 system files | no Uninstall key (a runtime) |
 | WinZip SE + vendor (Unreal Tournament demo) | `Transient.dll` "missing" | completed: 326 files, 8 links, key | key removed, 0 files left |
 | WinZip SE + vendor (RollerCoaster Tycoon demo) | setup UI, 76 temp files | setup reaches "Copying files", copies the four root files, then "a file or files could not be copied" (gap 3) | not run |
@@ -98,18 +101,38 @@ H1 host (test harness only) defects found on the way, each affecting every run o
 
 ## Remaining gaps
 
-1. **NSIS 2.46** copies all 379 files, writes the registry and the Uninstall key, then the dialog never repaints and
-   the install thread never writes the uninstaller: the trace ends after the last `MementoSection_*` value and Enter
-   beeps. Suspect: the install thread's cross-thread `SendMessage` to the UI thread (NSIS runs the sections in a
-   worker thread). Not isolated.
-2. **Half-Life Uplink (Wise)** reaches its last page; the process does not end after Finish.
-3. **RollerCoaster Tycoon demo (WinZip SE + vendor setup):** the vendor copy loop stops after the four files of the
-   target root before its first sub-folder (`Data`, `Tracks`, `Scenarios`) and reports the failure box.
-4. **Diablo shareware (Blizzard):** `AUTORUN.EXE` reads `D:\title.bmp` (absent in the extracted tree), opens the CD
-   root and `ReadFile` on that handle fails with 31 -> `SFile read error`.
+1. (closed) NSIS and Half-Life Uplink: see "Round 2" below.
+2. **Windows Installer 2.0 redistributable (`instmsia.exe`)**: no longer exit 87; the IExpress stage runs, probes `msi.dll`
+   and exits 127 because CiukiOS refuses `msi.dll` by name until `fx-inst-msi` is merged.
+3. RollerCoaster Tycoon (WinZip SE), Diablo (Blizzard): not in this lane (WinZip/VISE/Blizzard families).
+4. **Inno Setup uninstaller exit 1 and one file left** (4.2, 5.2 exit 1; 2.0/3.0 leave `unins000.exe`): the second phase
+   sends `SendNotifyMessage(WM_KillFirstPhase)` to the first phase's window in another process and then deletes
+   `unins000.exe` (Inno `Uninstall.pas`, `DeleteUninstallDataFiles`: error 32 until the first phase exits). The H1 host has
+   one GUI queue per game process (`h1_game.c`: "cross-process GUI waits belong to the kernel fixture"), so the message
+   is not delivered. Key and files are removed. Harness limit; the production kernel routes cross-process messages.
 5. **Alt+accelerator on a Delphi radio button** only moves the focus (the Inno licence page needed Space after Alt+A);
    not compared with Windows 98.
-6. New families (Setup Factory 5/6, Ghost Installer, Gentee, Inno 2/3, NSIS 1/3.0): not sourced.
+6. Setup Factory 5/6, Ghost Installer, Gentee: other lane (`wt/instengines2`).
+
+## Round 2 (2026-11-19)
+
+* `RtlLeaveCriticalSection` (`sdk/win32/ntdll/critical.c`) no longer checks the owner thread: Windows retail and Wine 10.0
+  `dlls/ntdll/sync.c` do not. NSIS 2.0's threaded LZMA decoder enters a section in one thread and the extractor leaves it
+  from another, as a binary semaphore; every NSIS install waited for ever on the next Enter. Test: `critical` in
+  `tests/host/win32/adapter/runtime_tests.c` (fails on the old code, `FAIL line 207`).
+* `IsDialogMessageA` (`sdk/win32/user32/dialog.c`): Enter in a nested dialog (`WS_CHILD`/`DS_CONTROL`) without default
+  button or OK takes the default of the dialog it sits in (Raymond Chen, The Old New Thing, 2012-06-21): NSIS's nsDialogs
+  Finish page beeped on Enter. Test: `test_nested_dialog_enter` in `user32_test.c` (fails on the old code).
+* H1 host: GUI worker threads (cross-thread SendMessage, USER wake bits of a worker, PostQuitMessage of a worker),
+  fixtures `tests/win32/fixtures/h1-threads` and `nsis-gui`, tests `test_h1_threads.py`, `test_nsis_gui.py`. Wise 32
+  (Half-Life Uplink) runs its progress window in a worker thread, driven by a timer.
+* `census.py`: families `nsis-20`, `nsis-3`, `inno-2`, `inno-3`; samples sourced into `legacy/local/installers/`
+  with receipts (SourceForge nsis project installers, Inno Setup 2.0.19/3.0.7 from the project's releases); the tool
+  also looks in the worktree's own `legacy/local/installers` when the main tree lacks a sample.
+* NSIS 2.0 uninstaller launcher exit 39: `Source/exehead/Main.c` at tag v20 declares `int ret;` without a value and
+  `goto end`s before assigning it (the 2.46 line initialises it): the exit code is stack garbage. Not a CiukiOS defect.
+* COMCAT.DLL (vbrun60sp6): loads relocated (`relocated-from-reserved-base`, fx-inst-sysfacts rule in `sdk/win32/ldr`,
+  test `test_fx_inst_sysfacts_reserved_preferred_base_is_relocated`); the package completes with exit 0.
 
 ## Sources
 

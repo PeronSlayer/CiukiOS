@@ -72,8 +72,11 @@ static uint32_t trace_ring[64], trace_count, start_ms, opcode_log, watchdog_ms =
  * frames as PPM files (q3-frames/gNNNNN.ppm, local only); "stacks=1" prints
  * the image addresses on the stack at long waits (as ciuki_installer_stacks). */
 static int gdi_frame_files, stacks_every;
+static int thread_state_on;                   /* "threadstate=1" */
+static void thread_state_report(void);
 static void trace(uint32_t v);
 static void watchdog(void);
+static uint32_t thread_last_record[32], thread_records[32];
 
 static void put32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); }
 static uint32_t get32(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -952,6 +955,7 @@ void h1_game_options(const char *text) {
         for (; *w >= '0' && *w <= '9'; w++) watchdog_ms = watchdog_ms * 10 + (uint32_t)(*w - '0');
     }
     gdi_frame_files = after(text, "gdiframes=1") != 0;
+    thread_state_on = after(text, "threadstate=1") != 0;
     api_count = after(text, "apicount=1") || after(text, "apicount=2");
     h1_api_track = after(text, "apicount=2") != 0;
     api_text = after(text, "apitext=1") != 0;
@@ -1068,6 +1072,7 @@ static void default_key(void) {
     last_activity = t;
     host_print("GAME default n="); host_number(defaults_sent); host_print(" window="); host_number(focus_id);
     host_print(" generation="); host_number(focus_generation); host_print("\n");
+    thread_state_report();
     /* fx-hlrun: with "gdiframes=1", every open window as it stood before
      * the press (q3-frames/eNNWW: press NN, window slot WW). */
     for (unsigned i = 0; gdi_frame_files && i < H1_WINDOWS; i++)
@@ -1527,14 +1532,180 @@ static int matches(const struct ciuki_w32_message_args *a, uint32_t k) {
     return (!lo && !hi) || (m->message >= lo && m->message <= hi);
 }
 static int other_thread(void);
+static uint32_t main_thread_id(void);
+/* fx-inst-engines: messages between threads, as the kernel (proc/win32/message.c). The adapter has one posted
+ * queue, the main thread's; a worker thread that owns windows (NSIS runs its sections in one, a Wise installer
+ * creates a progress window in another) gets its own small queue of posted messages, and SendMessage between any
+ * two threads goes through a send record: START queues it (token, pending), the receiver's GET takes it
+ * (W32_QS_SENDMESSAGE), REPLY stores the result, the sender's POLL_REPLY collects it. Without it NSIS' install
+ * finished and its UI never knew, and a Wise installer waited for ever for its window thread, which never
+ * received the destruction of its window. A copied buffer (WM_SETTEXT, WM_GETTEXT, WM_COPYDATA) travels as in
+ * the kernel. */
+#define SENDS 8
+#define SEND_BYTES 65536
+#define WQ 16
+static struct h1_send {
+    uint32_t used, token, sender, receiver, delivered, replied, notify, output, bytes, value, error;
+    struct ciuki_w32_message message;
+    uint8_t buffer[SEND_BYTES];
+} sends[SENDS];
+static uint32_t next_send_token = 1;
+static int thread_slot(uint32_t tid);        /* index of a live thread by its tid, -1 */
+static struct ciuki_w32_message worker_queue[32][WQ];
+static uint32_t worker_bits[32][WQ], worker_count[32], worker_marked[32], worker_quit[32], worker_quit_code[32];
+static struct h1_send *find_h1_send(uint32_t token) {
+    for (unsigned i = 0; token && i < SENDS; i++)
+        if (sends[i].used && sends[i].token == token)
+            return &sends[i];
+    return 0;
+}
+static int sends_waiting_for(uint32_t tid) {
+    for (unsigned i = 0; i < SENDS; i++)
+        if (sends[i].used && !sends[i].delivered && sends[i].receiver == tid)
+            return 1;
+    return 0;
+}
+static int sends_waiting(void) { return sends_waiting_for(current_tid()); }
+/* a worker's posted message, or a wake bit its USER published (MARK: QS_TIMER, QS_PAINT) in the wait's mask */
+static int worker_pending(uint32_t wake_mask) {
+    int slot = thread_slot(current_tid());
+    return slot > 0 && (worker_count[slot] != 0 || worker_quit[slot] || (worker_marked[slot] & wake_mask));
+}
+static int32_t sent_message(struct ciuki_w32_message_args *a) {
+    uint32_t me = current_tid();
+    if (a->action == W32_MSG_GET) {
+        if (a->bits && !(a->bits & W32_QS_SENDMESSAGE))
+            return 0;
+        for (unsigned i = 0; i < SENDS; i++) {
+            struct h1_send *s = &sends[i];
+            if (!s->used || s->delivered || s->receiver != me)
+                continue;
+            if (a->bytes < s->bytes) { a->bytes = s->bytes; a->error = 122; return 0; }
+            if (s->bytes)
+                w32_copy((void *)(uintptr_t)a->buffer, s->buffer, s->bytes);
+            s->delivered = 1;
+            a->token = s->token; a->bytes = s->bytes; a->message = s->message;
+            if (s->bytes)
+                a->message.lparam = a->buffer;
+            a->result = 1;
+            return 0;
+        }
+        a->token = 0;
+        return 0;
+    }
+    if (a->action == W32_MSG_REPLY) {
+        struct h1_send *s = find_h1_send(a->token);
+        if (!s || s->receiver != me || !s->delivered || s->replied) { a->error = 6; return 0; }
+        if (s->output) {
+            if (a->bytes > s->bytes) { a->error = 87; return 0; }
+            if (a->bytes)
+                w32_copy(s->buffer, (const void *)(uintptr_t)a->buffer, a->bytes);
+        }
+        s->value = a->message.lparam;
+        s->replied = 1;
+        if (s->notify)
+            s->used = 0;
+        a->result = 1;
+        return 0;
+    }
+    /* a send, notify or poll by this thread */
+    struct h1_send *s = find_h1_send(a->token);
+    if (s && s->sender != me) { a->error = 6; return 0; }
+    if (!s) {
+        if (a->action == W32_MSG_POLL_REPLY) { a->error = 6; return 0; }
+        if (a->tid == me || (a->tid != main_thread_id() && thread_slot(a->tid) < 0)) { a->error = 1444; return 0; }
+        if (a->bytes > SEND_BYTES) { a->error = 87; return 0; }
+        for (unsigned i = 0; i < SENDS && !s; i++)
+            if (!sends[i].used)
+                s = &sends[i];
+        if (!s) { a->error = 8; return 0; }
+        *s = (struct h1_send){.used = 1, .token = next_send_token++, .sender = me, .receiver = a->tid,
+                              .notify = a->action == W32_MSG_NOTIFY,
+                              .output = a->message.message == 0xd /* WM_GETTEXT */, .bytes = a->bytes,
+                              .message = a->message};
+        if (a->bytes && !s->output)
+            w32_copy(s->buffer, (const void *)(uintptr_t)a->buffer, a->bytes);
+        changed |= W32_QS_SENDMESSAGE;
+        a->token = s->token;
+    }
+    if (s->notify) { a->token = 0; a->result = 1; return 0; }
+    if (a->action == W32_MSG_START) { a->result = W32_WAIT_PENDING; return 0; }
+    while (!s->replied) {
+        if (a->action == W32_MSG_POLL_REPLY) { a->result = W32_WAIT_PENDING; return 0; }
+        sleep_ms(1); /* the receiver runs while this thread waits (the lock is free in sleep_ms) */
+    }
+    a->error = s->error;
+    a->result = s->value;
+    if (s->output && s->bytes)
+        w32_copy((void *)(uintptr_t)a->buffer, s->buffer, s->bytes);
+    s->used = 0;
+    a->token = 0;
+    return 0;
+}
+/* A worker thread's posted messages (windows it owns, PostThreadMessage to it). */
+static int32_t worker_message(struct ciuki_w32_message_args *a, int slot) {
+    uint32_t n = worker_count[slot];
+    switch (a->action) {
+    case W32_MSG_SELECT:
+        for (uint32_t k = 0; k < n; k++) {
+            const struct ciuki_w32_message *m = &worker_queue[slot][k];
+            uint32_t lo = a->message.message, hi = a->message.wparam;
+            if ((a->message.window && a->message.window != 0xffffffffu && m->window != a->message.window) ||
+                (a->message.window == 0xffffffffu && m->window) || ((lo || hi) && (m->message < lo || m->message > hi)))
+                continue;
+            a->message = *m;
+            a->bits = worker_bits[slot][k];
+            if (a->token & W32_SELECT_REMOVE) {
+                for (uint32_t j = k + 1; j < n; j++) { worker_queue[slot][j - 1] = worker_queue[slot][j]; worker_bits[slot][j - 1] = worker_bits[slot][j]; }
+                worker_count[slot]--;
+            }
+            a->result = 1;
+            return 0;
+        }
+        if (worker_quit[slot] && !(a->token & W32_SELECT_SENT_ONLY)) {
+            a->message = (struct ciuki_w32_message){0, 0x12 /* WM_QUIT */, worker_quit_code[slot], 0, now_ms(), 0, 0};
+            if (a->token & W32_SELECT_REMOVE)
+                worker_quit[slot] = 0;
+            a->result = 1;
+        }
+        return 0;
+    case W32_MSG_QUIT: /* PostQuitMessage of this worker thread */
+        worker_quit[slot] = 1; worker_quit_code[slot] = a->message.wparam; a->result = 1;
+        return 0;
+    case W32_MSG_STATUS:
+        a->result = (n || worker_quit[slot] ? W32_QS_POSTMESSAGE : 0) | worker_marked[slot] | (sends_waiting() ? W32_QS_SENDMESSAGE : 0);
+        a->message.wparam = 0;
+        return 0;
+    case W32_MSG_MARK:
+        worker_marked[slot] = (worker_marked[slot] & ~a->message.wparam) | (a->bits & a->message.wparam);
+        a->result = 1;
+        return 0;
+    case W32_MSG_INPUT_IDLE:
+        a->result = !n && !worker_marked[slot] && !sends_waiting();
+        return 0;
+    default:
+        return 0;
+    }
+}
 static int32_t message(struct ciuki_w32_message_args *a) {
     a->result = a->error = 0;
-    /* fx-hlrun: the one GUI queue belongs to the main thread; a worker
-     * thread's queue stays empty (it never owns the game's windows). */
+    if (a->action == W32_MSG_START || a->action == W32_MSG_SEND || a->action == W32_MSG_NOTIFY ||
+        a->action == W32_MSG_POLL_REPLY || a->action == W32_MSG_GET || a->action == W32_MSG_REPLY)
+        return sent_message(a);
+    /* fx-hlrun: the one GUI queue belongs to the main thread; a worker thread has its own posted queue
+     * (worker_message), never the game's windows' input. */
     if (other_thread() && (a->action == W32_MSG_SELECT || a->action == W32_MSG_STATUS || a->action == W32_MSG_MARK ||
-                           a->action == W32_MSG_GET || a->action == W32_MSG_INPUT_IDLE)) {
-        if (a->action == W32_MSG_INPUT_IDLE) a->result = 1;
-        return 0;
+                           a->action == W32_MSG_INPUT_IDLE || a->action == W32_MSG_QUIT))
+        return worker_message(a, thread_slot(current_tid()));
+    if (a->action == W32_MSG_POST && a->tid && a->tid != main_thread_id()) {
+        int slot = thread_slot(a->tid);
+        if (slot > 0) {
+            if (worker_count[slot] == WQ) { a->error = 1816; return 0; }
+            worker_queue[slot][worker_count[slot]] = a->message;
+            worker_bits[slot][worker_count[slot]++] = W32_QS_POSTMESSAGE;
+            a->result = 1;
+            return 0;
+        }
     }
     if (a->action == W32_MSG_SELECT)
         yield_turn();
@@ -1586,7 +1757,7 @@ static int32_t message(struct ciuki_w32_message_args *a) {
     case W32_MSG_GET: /* sent messages: no other thread sends here */
         return 0;
     case W32_MSG_STATUS: {
-        uint32_t now = (queue_count ? W32_QS_POSTMESSAGE : 0) | marked;
+        uint32_t now = (queue_count ? W32_QS_POSTMESSAGE : 0) | marked | (sends_waiting() ? W32_QS_SENDMESSAGE : 0);
         for (uint32_t k = 0; k < queue_count; k++) now |= queue_bits[k];
         a->result = now;
         a->message.wparam = changed & a->bits;
@@ -1669,6 +1840,26 @@ static struct game_thread *thread_self(void) {
     return 0;
 }
 static int other_thread(void) { return threads_on && thread_self() != &threads[0]; }
+static uint32_t main_thread_id(void) { return threads[0].tid; }
+/* fx-inst-engines diagnosis ("threadstate=1", census CIUKI_CENSUS_OPTIONS): at every default press, each live
+ * thread's tid, the last kernel record it made (operation << 16 | action) and how many it made. A thread whose
+ * count does not move between two presses is blocked or spinning in user mode. */
+static void thread_state_report(void) {
+    if (!thread_state_on)
+        return;
+    for (unsigned i = 0; i < THREADS && i < 32; i++)
+        if (threads[i].state == 1 || threads[i].state == 2) {
+            host_print("GAME threadstate slot="); host_number(i); host_print(" tid="); host_number(threads[i].tid);
+            host_print(" last="); hex(thread_last_record[i]); host_print(" records="); host_number(thread_records[i]);
+            host_print("\n");
+        }
+}
+static int thread_slot(uint32_t tid) {
+    for (unsigned i = 0; i < THREADS; i++)
+        if ((threads[i].state == 1 || threads[i].state == 2) && threads[i].tid == tid)
+            return (int)i;
+    return -1;
+}
 static void __attribute__((noreturn)) thread_end(struct game_thread *t, uint32_t code) {
     t->exit_code = code;
     __atomic_store_n(&t->state, 3, __ATOMIC_RELEASE);
@@ -1762,12 +1953,24 @@ static int apc(struct ciuki_w32_apc_args *a) {
     return 0;
 }
 static int create_thread(struct ciuki_w32_thread *a) {
+    /* fx-inst-engines: a free slot, or an exited thread's slot no handle names any more. An exited thread whose
+     * handle the program keeps (NSIS never closes its LZMA decoder thread's) must not be taken, and must not stop
+     * the search: the NSIS 2.0 uninstaller's install thread was refused with the decoder's slot, and its
+     * wizard waited for ever on a Close button that stays disabled until the thread has run. */
     unsigned i = 1;
-    while (i < THREADS && threads[i].state && (threads[i].state != 3 || __atomic_load_n(&threads[i].alive, __ATOMIC_ACQUIRE))) i++;
+    for (; i < THREADS; i++) {
+        if (!threads[i].state)
+            break;
+        if (threads[i].state != 3 || __atomic_load_n(&threads[i].alive, __ATOMIC_ACQUIRE))
+            continue;
+        unsigned named = 0;
+        for (unsigned h = 0; h < 256 && !named; h++) named = thread_handles[h] == i + 1;
+        if (!named)
+            break;
+    }
     if (i == THREADS) return (int)0xC000009Au; /* STATUS_INSUFFICIENT_RESOURCES */
     struct game_thread *t = &threads[i];
     if (t->state == 3) { /* reuse an exited thread's slot */
-        for (unsigned h = 0; h < 256; h++) if (thread_handles[h] == i + 1) return (int)0xC000009Au;
         host.services.free(&host, t->stack, t->stack_bytes);
         host.services.free(&host, t->teb, 4096);
     }
@@ -1777,6 +1980,7 @@ static int create_thread(struct ciuki_w32_thread *a) {
     t->teb = host.services.alloc(&host, 4096);
     if (!t->stack || !t->teb) return (int)0xC0000017u; /* STATUS_NO_MEMORY */
     t->stack_bytes = bytes; t->entry = a->entry; t->argument = a->argument; t->suspend = 1; t->state = 1;
+    worker_count[t - threads] = 0; worker_marked[t - threads] = 0; worker_quit[t - threads] = 0; /* a reused slot starts with an empty queue */
     struct w32_teb *teb = t->teb;
     w32_fill(teb, 0, 4096);
     teb->Tib.ExceptionList = (void *)~(uintptr_t)0;
@@ -1948,6 +2152,13 @@ int h1_game_kernel(void *record, uint32_t size, int32_t *status) {
     if (!enabled || size < sizeof(*h))
         return 0;
     trace(h->operation << 16 | (size >= 20 ? ((const uint32_t *)record)[4] & 0xffff : 0));
+    if (thread_state_on) {
+        int slot = thread_slot(current_tid());
+        if (slot >= 0 && slot < 32) {
+            thread_last_record[slot] = h->operation << 16 | (size >= 20 ? ((const uint32_t *)record)[4] & 0xffff : 0);
+            thread_records[slot]++;
+        }
+    }
     static uint32_t sampled;
     if (installer_stacks && !stacks_every && !(++sampled % 100000u))
         installer_stack("record", h->operation, size >= 20 ? ((const uint32_t *)record)[4] : 0);
@@ -2000,13 +2211,15 @@ int h1_game_kernel(void *record, uint32_t size, int32_t *status) {
             if (!a->timeout)
                 yield_turn();
             for (uint32_t began = now_ms(); a->timeout && (a->timeout == 0xffffffffu || now_ms() - began < a->timeout);) {
+                /* fx-inst-engines: a message for this thread ends its WaitMessage / MsgWaitForMultipleObjects */
+                if (a->wake_mask && (sends_waiting() || worker_pending(a->wake_mask))) { yield_turn(); a->result = 0; *status = 0; return 1; }
                 uint32_t left = a->timeout == 0xffffffffu ? 50 : a->timeout - (now_ms() - began);
                 sleep_ms(left > 50 ? 50 : left);
             }
             a->result = W32_WAIT_TIMEOUT; *status = 0;
             return 1;
         }
-        if (queue_count || quit_pending || (marked & a->wake_mask)) { a->result = 0; *status = 0; return 1; }
+        if (queue_count || quit_pending || (marked & a->wake_mask) || sends_waiting()) { a->result = 0; *status = 0; return 1; }
         /* A fatal renderer error in id's Win32 implementation runs the
          * console's GetMessage loop. Act as the user closing that window;
          * never synthesize success or bypass the production window proc. */
