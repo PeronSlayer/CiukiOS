@@ -12,7 +12,7 @@ class PresenterTests(unittest.TestCase):
         print(result.stdout,end='')
     def build(self,source,flags=()):
         out=ROOT/'build/host/presenter';out.mkdir(parents=True,exist_ok=True)
-        program=out/(Path(source).stem+('-bench' if '-O2' in flags else ''))
+        program=out/(Path(source).stem+('-bench' if '-O2' in flags else '')+('-vbe' if '-DFLIP_VBE_FIXTURE' in flags else ''))
         env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0',TMPDIR=str(out))
         subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
                         '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
@@ -41,6 +41,15 @@ class PresenterTests(unittest.TestCase):
         program,env=self.build('tests/host/display_present_frames_test.c',['-fsanitize=address,undefined'])
         result=subprocess.run([program],capture_output=True,text=True,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS fx-hlplay page flip (engine)',result.stdout)
+        print(result.stdout,end='')
+    def test_flip_vbe(self):
+        # fx-hlplay round 4: the page flip without an accelerator (second page
+        # through fbdev's WC alias, display start by VESAAdjustFrame/4F07h).
+        program,env=self.build('tests/host/display_present_frames_test.c',['-fsanitize=address,undefined','-DFLIP_VBE_FIXTURE'])
+        result=subprocess.run([program],capture_output=True,text=True,env=env)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS fx-hlplay page flip (vbe)',result.stdout)
         print(result.stdout,end='')
     def test_ssh_capture_bands(self):
         # fx-ota ssh review A: display_capture_system at 16/32/8 bpp inside

@@ -92,8 +92,13 @@ static int32_t w32_dispatch_record(struct trap_frame *tf, struct proc_thread *se
             a->value_lo = (uint32_t)count; a->value_hi = (uint32_t)(count >> 32);
             a->frequency_lo = W32_PIT_HZ; a->frequency_hi = 0; break;
         }
-        case W32_VM_ALLOC: status = w32_vm_alloc(u, (void *)record); break;
-        case W32_VM_FREE: status = w32_vm_free(u, (void *)record); break;
+        case W32_VM_ALLOC: case W32_VM_FREE: {
+            struct ciuki_w32_vm *a = (void *)record;
+            uint32_t flags = a->flags, address = a->address, bytes = a->bytes; /* as asked */
+            status = h->operation == W32_VM_ALLOC ? w32_vm_alloc(u, a) : w32_vm_free(u, a);
+            if (lease_perf_vm) lease_perf_vm(self->process->pid, h->operation, flags, address, bytes, (int32_t)status);
+            break;
+        }
         case W32_VM_PROTECT: status = w32_vm_protect(u, (void *)record); break;
         case W32_VM_QUERY: {
             struct ciuki_w32_query *a = (void *)record;

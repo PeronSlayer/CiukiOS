@@ -82,6 +82,73 @@ static void fit_after_cache(void)
     for (unsigned i=0;i<cache.count;i++) if (cache.phys[i]) mm_free(cache.phys[i],MM_CACHE_DATA);
     ua_destroy(&interactive); CHECK(!resident_head && pmm_free_count()==baseline && ledger_reconcile());
 }
+/* fx-hlplay round 4: the low-water notification gives back the frames a
+ * Win32 space keeps for its next commit (uaddr.c spares), on the production
+ * PMM, ledger and uaddr: decommit and release keep them, the pressure round
+ * of the reclaim worker frees them with their commit charge, and nothing is
+ * kept while the pressure lasts. */
+static void w32_region(struct uaddr *u,uint32_t base,uint32_t bytes)
+{
+    CHECK(!ua_map_at(u,base,bytes,0,PROT_READ|PROT_WRITE|PROT_EXEC,UA_W32,0));
+    struct ua_extent *e=ua_find(u,base);
+    e->w32_allocation=base; e->w32_allocation_protect=W32_PAGE_READWRITE;
+    e->w32_state=W32_MEM_RESERVE; e->w32_type=W32_MEM_PRIVATE;
+}
+static void w32_commit(struct uaddr *u,uint32_t base,uint32_t pages,uint32_t value)
+{
+    CHECK(!ua_w32_change(u,base,pages*PAGE_SIZE,W32_VM_ALLOC,W32_PAGE_READWRITE,PROT_READ|PROT_WRITE,false));
+    for (uint32_t i=0;i<pages;i++) memory_store(u,base+i*PAGE_SIZE,value+i);
+}
+static void spare_low_water(void)
+{
+    fresh(128);
+    struct task task={0}; g_current=&task;
+    uint32_t baseline=pmm_free_count();
+    struct uaddr u; CHECK(!ua_init(&u,&u)); u.win32=true; cr3=u.as.pd_phys;
+    struct uaddr v; CHECK(!ua_init(&v,&v)); v.win32=true;
+    uint32_t a=0x400000u, b=0x800000u;
+    w32_region(&u,a,64*PAGE_SIZE); w32_region(&u,b,64*PAGE_SIZE); w32_region(&v,a,64*PAGE_SIZE);
+    w32_commit(&u,a,12,0x100); w32_commit(&u,b,8,0x200); w32_commit(&v,a,5,0x300);
+    struct mm_ledger before=snapshot();
+    /* MEM_DECOMMIT and MEM_RELEASE keep the frames and their charge. */
+    CHECK(!ua_w32_change(&u,a,12*PAGE_SIZE,W32_VM_FREE,0,0,false));
+    CHECK(!ua_w32_release(&u,b,false));
+    CHECK(!ua_w32_change(&v,a,5*PAGE_SIZE,W32_VM_FREE,0,0,false));
+    CHECK(u.spares==20 && v.spares==5);
+    struct mm_ledger kept=snapshot();
+    CHECK(kept.commit_ram[MM_USER_PRIVATE]==before.commit_ram[MM_USER_PRIVATE]);
+    /* A commit after the release reuses one of them: no new frame. */
+    w32_region(&u,b,64*PAGE_SIZE);
+    uint32_t free_before=pmm_free_count();
+    w32_commit(&u,b,1,0x400);
+    /* (the decommits freed the emptied page tables: one comes back) */
+    CHECK(u.spares==19 && pmm_free_count()==free_before-u.as.tables && memory_word(&u,b)==0x400);
+    /* Below the low-water mark the worker's round frees all 24. */
+    uint32_t held=pressure_hold();
+    free_before=pmm_free_count();
+    reclaim_pressure_round();
+    CHECK(!u.spares && !v.spares && u.spares_trimmed==19 && v.spares_trimmed==5 && !spare_spaces);
+    CHECK(pmm_free_count()>=free_before+24);
+    struct mm_ledger trimmed=snapshot();
+    CHECK(trimmed.commit_ram[MM_USER_PRIVATE]+24==kept.commit_ram[MM_USER_PRIVATE]);
+    /* While the pressure lasts nothing is kept: decommit frees at once. */
+    w32_commit(&v,a,3,0x500);
+    free_before=pmm_free_count();
+    CHECK(!ua_w32_change(&v,a,3*PAGE_SIZE,W32_VM_FREE,0,0,false));
+    CHECK(!v.spares && pmm_free_count()>=free_before+3);
+    CHECK(!ua_w32_release(&u,b,false) && !u.spares);
+    CHECK(!ua_spare_trim());
+    release_pressure(held);
+    /* After it, decommit keeps again; destroy frees them. */
+    w32_commit(&v,a,2,0x600);
+    CHECK(!ua_w32_change(&v,a,2*PAGE_SIZE,W32_VM_FREE,0,0,false) && v.spares==2 && spare_spaces==&v);
+    ua_destroy(&v); CHECK(!spare_spaces);
+    cr3=0; ua_destroy(&u);
+    CHECK(pmm_free_count()==baseline && ledger_reconcile());
+    printf("TRACE fx-hlplay spares: decommit/release kept 25, low-water round trimmed 24 (u=%u v=%u), none kept under pressure, destroy balanced\n",
+        u.spares_trimmed,v.spares_trimmed);
+    g_current=0;
+}
 struct test_page {
     struct reclaim_page page;
     struct uaddr *space;
@@ -283,6 +350,7 @@ int main(void)
     ram=calloc(1,64u<<20); CHECK(ram);
     fit_after_cache(); owner_traces(); aliases_and_budget(); eager_alias_reuse(); sampler_owner_policy(); CHECK(!wakes);
     memory_objects(); CHECK(snapshot().reclaim_stalls>=2 && !resident_head && !sample_spaces);
+    spare_low_water();
     printf("PASS M3 max_scans=%u modeled_max_us=%u host_ASan_cpu_max_us=%llu\n",max_pages,max_model_us,(unsigned long long)max_cpu_us);
     free(ram); return 0;
 }

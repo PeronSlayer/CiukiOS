@@ -1174,19 +1174,20 @@ static void lease_cost_trace(void)
 {
     setup(); int root=peer(10,42), a=create(root,20,1,1,0,0); d.v3_lease=lease; desk_focus(&d,a);
     char line[200];
-    (void)desk_lease_record_line(line,sizeof(line),2000000000ull);           /* forget the setup */
+    (void)desk_lease_record_line(line,sizeof(line),2000000000ull,desk_lease_route_state(&d));           /* forget the setup */
     key(0x1e,1); key(0x1e,0);
-    assert(!desk_lease_record_line(line,sizeof(line),2000000000ull));         /* no lease: nothing */
+    assert(!desk_lease_record_line(line,sizeof(line),2000000000ull,desk_lease_route_state(&d)));         /* no lease: nothing */
     request_lease(root,1); assert(d.v3_lease_state==1);
-    (void)desk_lease_record_line(line,sizeof(line),2000000000ull);
+    (void)desk_lease_record_line(line,sizeof(line),2000000000ull,desk_lease_route_state(&d));
     key(0x1e,1); key(0x1e,0); key(0x1e,1); key(0x1e,0);
     struct ciuki_message m; msg(&m,DESK_V3_LEASE,16,1,1); m.sender_pid=d.clients[root].pid;
     desk_put32(m.data+16,1); desk_put32(m.data+20,320); desk_put32(m.data+24,200); desk_put32(m.data+28,8);
     (void)desk_v3_receive(&d,root,&m);   /* a repeated request from the holder (it may revoke) */
-    int n=desk_lease_record_line(line,sizeof(line),2000000000ull);
+    int n=desk_lease_record_line(line,sizeof(line),2000000000ull,desk_lease_route_state(&d));
     char want[64]; snprintf(want,sizeof(want),"top=%u:1,",(unsigned)DESK_V3_LEASE);
-    if(!n || !strstr(line,"[desktop] lease window_ms=2000 holder_msgs=1 others=0 inputs=4 ") || !strstr(line,want)){printf("%s",line);abort();}
-    assert(!desk_lease_record_line(line,sizeof(line),2000000000ull));         /* counters reset */
+    if(!n || !strstr(line,"[desktop] lease window_ms=2000 holder_msgs=1 others=0 inputs=4 ") || !strstr(line,want) ||
+       !strstr(line," route=")){printf("%s",line);abort();}
+    assert(!desk_lease_record_line(line,sizeof(line),2000000000ull,desk_lease_route_state(&d)));         /* counters reset */
     cleanup();
     puts("PASS fx-q3perf4 desktop: the lease record counts the holder's messages by opcode, other clients and input per sample");
 }
@@ -1211,6 +1212,8 @@ static void lease_route_tick_test(void)
     desk_lease_route_tick(&d); assert(!route_count);                  /* no lease, no capture */
     d.v3_lease=lease; request_lease(root,1); assert(d.v3_lease_state==1);
     desk_lease_route_tick(&d); assert(!route_count);                  /* no captured pointer yet */
+    /* fx-hlplay: the lease record names why the route is off. */
+    assert(!strcmp(desk_lease_route_state(&d),"no-pointer-window") || !strcmp(desk_lease_route_state(&d),"no-capture"));
     struct ciuki_message m; msg(&m,DESK_V3_POINTER,20,1,1);
     desk_put32(m.data+16,DESK_V3_CAPTURE|DESK_V3_CLIP|DESK_V3_RELATIVE|DESK_V3_HIDDEN);
     desk_put32(m.data+28,30); desk_put32(m.data+32,20); assert(!desk_v3_receive(&d,root,&m));
@@ -1218,6 +1221,7 @@ static void lease_route_tick_test(void)
     assert(route_count==1 && (route_calls[0].flags&CIUKI_INPUT_LEASE_ARM) && (route_calls[0].flags&CIUKI_INPUT_LEASE_RELATIVE) &&
            (route_calls[0].flags&CIUKI_INPUT_LEASE_CLIP) && route_calls[0].holder==42 && route_calls[0].width==800 &&
            route_calls[0].speed>=1 && route_calls[0].scale>=1 && d.lease_route_arms==1);
+    assert(!strcmp(desk_lease_route_state(&d),"armed"));
     desk_lease_route_tick(&d); desk_lease_route_tick(&d); assert(route_count==1);   /* armed: no call per turn */
     /* A revoke (Alt+Tab) ends the route; the kernel's final state is the desktop's. */
     key(0x38,1); key(0x0f,1); key(0x0f,0); key(0x38,0); assert(d.v3_lease_state!=1);
@@ -1232,6 +1236,7 @@ static void lease_route_tick_test(void)
     assert(!desk_v3_receive(&d,root,&m));
     desk_lease_route_tick(&d); desk_lease_route_tick(&d); desk_lease_route_tick(&d);
     assert(route_count==1 && d.lease_route_errors==1);
+    assert(!strcmp(desk_lease_route_state(&d),"refused:-1"));          /* -EPERM */
     route_error=0; cleanup();
     puts("PASS fx-dinputdirect desktop: route armed for the captured lease holder only, once; revoke takes the kernel's pointer back; refusals not retried");
 }

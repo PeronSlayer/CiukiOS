@@ -958,19 +958,51 @@ void desk_input(struct desktop *d, const struct ciuki_input_event *in)
 int cfg_mouse_numerator(int speed);
 /* A refused arm is remembered with this bit, so it is not retried every turn. */
 #define LEASE_ROUTE_REFUSED 0x100u
-static int lease_route_target(const struct desktop *d)
+/* fx-hlplay: why the route is not armed, for the [desktop] lease record
+ * (upd12a had no "[input] lease route" record at all, for Quake III or
+ * Half-Life, and nothing said which condition held it back). */
+static const char *lease_route_why(const struct desktop *d, int *target)
 {
-    if (d->v3_lease_state!=1 || !d->v3_lease_pid || d->focus<0 || d->focus>=DESK_CLIENTS) return -1;
-    if (d->v3_pointer_window<1 || d->v3_pointer_window>DESK_CLIENTS) return -1;
+    *target=-1;
+    if (d->v3_lease_state!=1 || !d->v3_lease_pid) return "no-lease";
+    if (d->focus<0 || d->focus>=DESK_CLIENTS) return "no-focus";
+    if (d->v3_pointer_window<1 || d->v3_pointer_window>DESK_CLIENTS) return "no-pointer-window";
     int i=d->v3_pointer_window-1;
     const struct desk_client *c=&d->clients[i], *f=&d->clients[d->focus];
-    if (c->pid!=d->v3_lease_pid || f->pid!=d->v3_lease_pid || c->version!=DESK_V3_VERSION ||
-        !(c->v3_pointer&DESK_V3_CAPTURE) || c->minimized || f->minimized || desk_modal_target(d,i)!=i) return -1;
-    if (d->power.state || d->drag>=0 || d->keyboard_geometry || d->routed_buttons || d->saver_active) return -1;
-    if (desk_console_pointer && desk_console_pointer((struct desktop *)d)) return -1;
-    if (d->shell && (d->sh.user_gate || d->sh.levels || d->sh.switcher || d->sh.want_power ||
-                     d->sh.dnd.active || d->sh.cfg.mouse_trails>1)) return -1;
-    return i;
+    if (f->pid!=d->v3_lease_pid) return "focus-other";
+    if (c->pid!=d->v3_lease_pid) return "pointer-other";
+    if (c->version!=DESK_V3_VERSION) return "not-v3";
+    if (!(c->v3_pointer&DESK_V3_CAPTURE)) return "no-capture";
+    if (c->minimized || f->minimized) return "minimized";
+    if (desk_modal_target(d,i)!=i) return "modal";
+    if (d->power.state) return "power";
+    if (d->drag>=0) return "drag";
+    if (d->keyboard_geometry) return "keyboard-geometry";
+    if (d->routed_buttons) return "buttons-held";
+    if (d->saver_active) return "saver";
+    if (desk_console_pointer && desk_console_pointer((struct desktop *)d)) return "console-pointer";
+    if (d->shell && (d->sh.user_gate || d->sh.levels || d->sh.switcher || d->sh.want_power || d->sh.dnd.active))
+        return "shell-overlay";
+    if (d->shell && d->sh.cfg.mouse_trails>1) return "pointer-trails";
+    *target=i;
+    return 0;
+}
+static int lease_route_target(const struct desktop *d)
+{
+    int i; (void)lease_route_why(d,&i); return i;
+}
+const char *desk_lease_route_state(const struct desktop *d)
+{
+    static char refused[24];
+    if (!d->lease_route) return "unavailable";
+    struct ciuki_input_lease was; memcpy(&was,d->lease_route_published,sizeof(was));
+    int target; const char *why=lease_route_why(d,&target);
+    if (why) return why;
+    if (was.size && (was.flags&LEASE_ROUTE_REFUSED)) {
+        snprintf(refused,sizeof(refused),"refused:%d",d->lease_route_last_error);
+        return refused;
+    }
+    return was.size && (was.flags&CIUKI_INPUT_LEASE_ARM) ? "armed" : "pending";
 }
 static void lease_route_apply(struct desktop *d, const struct ciuki_input_lease *s)
 {
@@ -1020,6 +1052,7 @@ void desk_lease_route_tick(struct desktop *d)
     int e=d->lease_route(d,&s);
     if (e || !(s.flags&CIUKI_INPUT_LEASE_ARM)) {
         d->lease_route_errors++;
+        d->lease_route_last_error=e;
         if (e==-ENOTTY || e==-ENOSYS || e==-EOPNOTSUPP) d->lease_route=NULL;
         if (routed && !e) lease_route_apply(d,&s);
         sent.flags|=LEASE_ROUTE_REFUSED;
@@ -1033,4 +1066,5 @@ void desk_lease_route_tick(struct desktop *d)
 }
 #else
 void desk_lease_route_tick(struct desktop *d) { (void)d; }
+const char *desk_lease_route_state(const struct desktop *d) { (void)d; return "not-built"; }
 #endif

@@ -102,14 +102,39 @@ static DDRESULT submit(DWORD action, const struct dd_lease *lease,
     user.presented(lease->token, lease->generation);
   return 0;
 }
+/* fx-hlplay round 2: the conversion frame (an RGB555 primary on the RGB565
+ * lease, round 4 an RGB565 one on an XRGB1555 lease, or a pitch the lease
+ * does not have) is kept between frames. It was
+ * allocated and released for every Flip/Blt to the primary: a W32_VM_ALLOC,
+ * 150 demand-zero faults and a W32_VM_FREE per 640x480x16 frame. A second
+ * presenting thread meanwhile uses a buffer of its own. */
+static uint8_t *frame_copy;
+static DWORD frame_copy_bytes;
+static volatile LONG frame_copy_busy;
 static DDRESULT frame(const struct dd_lease *lease, const struct w32_dib *dib) {
-  BOOL convert555 = dib->bpp == 16 && dib->masks[0] == 0x7c00;
-  if (dib->pitch == lease->pitch && !convert555)
+  /* fx-hlplay round 4: a 16-bit frame converts only when its layout differs
+   * from the lease's (5:5:5 on a 5:6:5 lease, or 5:6:5 on a 5:5:5 one). */
+  BOOL dib555 = dib->bpp == 16 && dib->masks[0] == 0x7c00, lease555 = dd_lease_555(lease);
+  BOOL convert555 = dib555 && !lease555, convert565 = dib->bpp == 16 && !dib555 && lease555;
+  if (dib->pitch == lease->pitch && !convert555 && !convert565)
     return submit(W32_DISPLAY_FRAME, lease, dib->bits, 0, 0);
   if (lease->pitch < dib->width * (dib->bpp / 8) ||
       (uint64_t)lease->pitch * dib->height > 0x7fffffff)
     return DDERR_INVALIDPARAMS;
-  uint8_t *copy = dd_alloc(lease->pitch * dib->height);
+  DWORD need = lease->pitch * dib->height;
+  BOOL cached = !__atomic_exchange_n(&frame_copy_busy, 1, __ATOMIC_ACQUIRE);
+  uint8_t *copy;
+  if (cached) {
+    if (frame_copy_bytes < need) {
+      dd_free(frame_copy);
+      frame_copy = dd_alloc(need);
+      frame_copy_bytes = frame_copy ? need : 0;
+    }
+    copy = frame_copy;
+    if (!copy)
+      __atomic_store_n(&frame_copy_busy, 0, __ATOMIC_RELEASE);
+  } else
+    copy = dd_alloc(need);
   if (!copy)
     return DDERR_OUTOFMEMORY;
   if (convert555) {
@@ -118,14 +143,30 @@ static DDRESULT frame(const struct dd_lease *lease, const struct w32_dib *dib) {
      * the same values (dd_555_to_565, checked over all 65536 inputs). */
     for (DWORD y = 0; y < dib->height; y++)
       dd_555_to_565_row(copy + y * lease->pitch, dib->bits + y * dib->pitch, dib->width);
+  } else if (convert565) {
+    for (DWORD y = 0; y < dib->height; y++)
+      dd_565_to_555_row(copy + y * lease->pitch, dib->bits + y * dib->pitch, dib->width);
   } else {
     for (DWORD y = 0; y < dib->height; y++)
       w32_copy(copy + y * lease->pitch, dib->bits + y * dib->pitch,
                dib->width * (dib->bpp / 8));
   }
   DDRESULT r = submit(W32_DISPLAY_FRAME, lease, copy, 0, 0);
-  dd_free(copy);
+  if (cached)
+    __atomic_store_n(&frame_copy_busy, 0, __ATOMIC_RELEASE);
+  else
+    dd_free(copy);
   return r;
+}
+/* The cached conversion frame, once no frame uses it (process detach,
+ * FreeLibrary, or the host fixtures' leak check). */
+void dd_native_frame_release(void) {
+  if (__atomic_exchange_n(&frame_copy_busy, 1, __ATOMIC_ACQUIRE))
+    return;
+  dd_free(frame_copy);
+  frame_copy = 0;
+  frame_copy_bytes = 0;
+  __atomic_store_n(&frame_copy_busy, 0, __ATOMIC_RELEASE);
 }
 static DDRESULT palette(const struct dd_lease *lease, DWORD first, DWORD count,
                         const DWORD *colors) {
@@ -215,8 +256,10 @@ void dd_native_start(void) {
   worker = CreateThread(0, 65536, pacing_worker, 0, 0, 0);
 }
 void dd_native_stop(void) {
-  if (!worker)
+  if (!worker) {
+    dd_native_frame_release();
     return;
+  }
   __atomic_store_n(&stopping, 1, __ATOMIC_RELEASE);
   /* fx-exitproc: at process exit ExitProcess already terminated the pacing
    * worker (Microsoft, ExitProcess remarks, steps 1-2); a process detach
@@ -227,6 +270,7 @@ void dd_native_stop(void) {
     WaitForSingleObject(worker, 0xffffffffu);
   CloseHandle(worker);
   worker = 0;
+  dd_native_frame_release();
 }
 
 DDRESULT dd_native_window_mode(uintptr_t hwnd, DWORD width, DWORD height) {

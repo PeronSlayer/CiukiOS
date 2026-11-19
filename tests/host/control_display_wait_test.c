@@ -354,6 +354,10 @@ int channel_fixture_main(void)
 int main(void)
 #endif
 {
+    /* fx-hlplay: the socket transport threads run in the device band. */
+    CHECK(stack_thread_class("tcpip_thread")==P_DEVICE && stack_thread_class("net-sockets")==P_DEVICE &&
+          stack_thread_class("net-control")==P_DEVICE && stack_thread_class("tcpip_threadX")==P_NORMAL &&
+          stack_thread_class("ppp")==P_NORMAL);
     CHECK(cp_display_wait_ms(0,UINT64_MAX)==-1);
     CHECK(cp_display_wait_ms(1000,1000)==1);
     CHECK(cp_display_wait_ms(0,20000000)==20);

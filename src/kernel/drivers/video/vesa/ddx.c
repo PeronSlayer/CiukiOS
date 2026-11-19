@@ -424,6 +424,24 @@ int vesa_ddx_blank(bool blank)
     (void)s->screen.SaveScreen(&s->screen, blank ? SCREEN_SAVER_ON : SCREEN_SAVER_OFF);
     return xddx.error;
 }
+/* fx-hlplay round 4: the page flip of a present lease. Upstream
+ * VESAAdjustFrame (xf86-video-vesa 2.3.0 vesa.c) is
+ * VBESetDisplayStart(pVesa->pVbe, x, y, TRUE): VBE 4F07h with BL=80h, "Set
+ * Display Start during Vertical Retrace" (VBE 3.0, function 07h). Like
+ * upstream, a BIOS that answers other than 004Fh is not reported; only a
+ * failed transport is. */
+int vesa_ddx_adjust_frame(int x, int y)
+{
+    struct xddx_screen *s = xddx_active();
+    if (x < 0 || y < 0 || x > 0xffff || y > 0xffff) return -XDDX_EINVAL;
+    if (!s || !s->scrn.AdjustFrame || !xddx.open || xddx.current < 0) return -XDDX_ENODEV;
+    xddx.error = 0;
+    xddx.owner = xddx.current;
+    xddx_trace(VESA_DDX_ADJUSTFRAME);
+    s->scrn.AdjustFrame(xddx.current, x, y, 0);
+    xddx.owner = -1;
+    return xddx.error;
+}
 int vesa_ddx_palette(unsigned first, unsigned count, const uint8_t *bgr0, unsigned source_bits)
 {
     struct xddx_screen *s = xddx_active();

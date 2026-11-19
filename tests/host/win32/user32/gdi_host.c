@@ -23,8 +23,12 @@ extern LONG W32API GetBitmapBits(HBITMAP,LONG,void *);
 #include <sys/syscall.h>
 #include <unistd.h>
 /* Below 4 GiB: DirectDraw's native adapter passes 32-bit record addresses. */
+/* fx-hlplay round 2: services page allocations (each is a W32_VM_ALLOC on
+ * CiukiOS), counted for the per-frame allocation checks. */
+unsigned long host_service_allocations;
 static void *allocate(void *opaque, uint32_t bytes) {
   (void)opaque;
+  __atomic_add_fetch(&host_service_allocations, 1, __ATOMIC_RELAXED);
   uint32_t size = (bytes + 16 + 4095) & ~4095u;
   uint32_t *p = mmap(0, size, PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
@@ -168,7 +172,10 @@ static const struct {
                EXPORT(GetWinMetaFileBits), EXPORT(SetWinMetaFileBits),
                EXPORT(ExcludeClipRect), EXPORT(GetClipBox), /* fx-hlrun: ExcludeUpdateRgn */
                EXPORT(GetDCOrgEx), EXPORT(DPtoLP),
-               EXPORT(w32_gdi_bind_surface) /* fx-wormsauto: held DCs follow a resize */};
+               EXPORT(w32_gdi_bind_surface) /* fx-wormsauto: held DCs follow a resize */,
+               EXPORT(w32_gdi_unlock_hook) /* fx-hlplay: held DCs publish their drawing */,
+               EXPORT(w32_gdi_move_surface) /* fx-hlplay round 2: the 16-bit primary surface */,
+               EXPORT(w32_gdi_copy_surface) /* fx-hlplay round 3: its back-to-front copy */};
 extern void *host_app_gdi_proc(const char *) __attribute__((weak));
 void *host_gdi_proc(const char *name) {
   for (unsigned i = 0; i < sizeof(exports) / sizeof(*exports); i++)

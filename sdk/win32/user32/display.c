@@ -29,7 +29,7 @@ static void display_record(const char *phase, HWND hwnd, DWORD width, DWORD heig
  * A reader gives up after bounded retries, never waits for the GUI thread. */
 struct cached {
   uintptr_t handle;
-  DWORD seq, lease[7], count, rects[U32_RECTS * 4];
+  DWORD seq, lease[DD_LEASE_WORDS], count, rects[U32_RECTS * 4];
 };
 static struct cached cached[U32_WINDOWS];
 static struct {
@@ -107,6 +107,7 @@ static void visible_area(struct u32_window *w, struct u32_region *visible) {
 /* fx-hlvideo: set by u32_display_cache when a top-level window of this
  * process holds an active full-screen lease (the GDI presenter's gate). */
 static BOOL gdi_leased;
+static void primary_check(void); /* fx-hlplay round 2 */
 void u32_display_cache(void) {
   gdi_leased = 0;
   for (UINT i = 0; i < U32_WINDOWS; i++)
@@ -117,11 +118,11 @@ void u32_display_cache(void) {
     struct cached *c = &cached[i];
     struct u32_region visible = {0};
     visible_area(w, &visible);
-    DWORD values[7];
+    DWORD values[DD_LEASE_WORDS];
     w32_copy(values, &w->lease, sizeof(values));
     __atomic_add_fetch(&c->seq, 1, __ATOMIC_SEQ_CST);
     __atomic_store_n(&c->handle, (uintptr_t)w->handle, __ATOMIC_SEQ_CST);
-    for (UINT k = 0; k < 7; k++)
+    for (UINT k = 0; k < DD_LEASE_WORDS; k++)
       __atomic_store_n(&c->lease[k], w->parent ? 0 : values[k], __ATOMIC_SEQ_CST);
     __atomic_store_n(&c->count, visible.n, __ATOMIC_SEQ_CST);
     for (UINT k = 0; k < visible.n * 4; k++) {
@@ -131,6 +132,7 @@ void u32_display_cache(void) {
     }
     __atomic_add_fetch(&c->seq, 1, __ATOMIC_SEQ_CST);
   }
+  primary_check();
 }
 /* 1 copied, 0 no such window, -1 a writer kept the slot busy. */
 static int snapshot(uintptr_t hwnd, struct dd_lease *lease, RECT *r,
@@ -143,10 +145,10 @@ static int snapshot(uintptr_t hwnd, struct dd_lease *lease, RECT *r,
       DWORD seq = __atomic_load_n(&c->seq, __ATOMIC_SEQ_CST);
       if (seq & 1)
         continue;
-      DWORD words[7], n = __atomic_load_n(&c->count, __ATOMIC_SEQ_CST);
+      DWORD words[DD_LEASE_WORDS], n = __atomic_load_n(&c->count, __ATOMIC_SEQ_CST);
       if (n > U32_RECTS)
         continue;
-      for (UINT k = 0; k < 7; k++)
+      for (UINT k = 0; k < DD_LEASE_WORDS; k++)
         words[k] = __atomic_load_n(&c->lease[k], __ATOMIC_SEQ_CST);
       if (r)
         for (UINT k = 0; k < n * 4; k++) {
@@ -282,7 +284,7 @@ void u32_display_event(struct u32_window *w, const struct desk_packet *p) {
         p->width == w->lease_w && p->height == w->lease_h && p->bpp == w->lease_bpp &&
         p->lease.surface.width == p->width && p->lease.surface.height == p->height)
       w->lease = (struct dd_lease){1, p->lease.token, p->lease.generation,
-          p->width, p->height, p->bpp, p->lease.surface.pitch};
+          p->width, p->height, p->bpp, p->lease.surface.pitch, p->lease.surface.format};
   }
   /* A CDS carrier's aliases have no independent grant. Clear them before a
    * deactivation callback or a pacing worker can reuse a revoked token. */
@@ -329,7 +331,10 @@ void u32_display_event(struct u32_window *w, const struct desk_packet *p) {
 #define GDI_FAIL_LIMIT 8
 static struct {
   DWORD token, generation, width, height, bpp, pitch, bytes, granted, retry_at;
+  BOOL x555; /* fx-hlplay round 4: the 16-bit lease is XRGB1555 (a 5:5:5 mode) */
   uint8_t *pixels;
+  uint8_t *back; /* fx-hlplay round 3: the primary window's drawing buffer */
+  DWORD back_bytes;
   BOOL full, busy, damaged, retry, halted, reported;
   UINT n, failures;
   RECT dirty[GDI_RECTS];
@@ -355,6 +360,151 @@ static BOOL gdi_lease(struct dd_lease *out) {
 }
 static uint64_t gdi_area(const RECT *r) {
   return (uint64_t)(r->right - r->left) * (uint64_t)(r->bottom - r->top);
+}
+/* fx-hlplay round 2-3: the primary surface of a 16- or 32-bit lease.
+ *
+ * On a Windows 98 16-bit full-screen mode GDI draws window DCs into the
+ * primary surface, in the mode's own format (Microsoft Learn,
+ * IDirectDraw7::GetGDISurface: "the surface memory that GDI is treating as
+ * the primary surface"); a same-format SRCCOPY is a row copy (Wine 10.0
+ * dibdrv primitives.c copy_rect_16: memmove per row). Here a buffer in the
+ * lease's own layout (RGB565, or XRGB1555 on a 5:5:5 mode since round 4;
+ * the lease pitch) is that surface while one
+ * window of this process covers the whole leased screen with nothing of this
+ * process above it (Half-Life's engine window, 640x480x16): its DCs draw
+ * straight into it and its damage goes to FRAME without composition.
+ * Before, every frame was drawn into the XRGB8888 window surface (16->32),
+ * composed back to RGB565 here (32->16) and copied once more by the kernel.
+ * The move between the two surfaces converts the pixels once and rebinds
+ * the window's DCs under the GDI lock (w32_gdi_move_surface), so a drawing
+ * thread never loses a blit. The window surface is brought up to date when
+ * the window stops qualifying: another window of the process above it, a
+ * move, resize or hide, ScrollWindowEx's pixel move, the end of the lease.
+ *
+ * Round 3: the same for a 32-bit lease (XRGB8888 at the lease pitch), and
+ * the primary surface is double-buffered. The window's DCs draw into a back
+ * buffer in the lease's layout (gdi.back); before each FRAME the presenter
+ * copies the rectangles it submits from the back buffer into the screen copy
+ * (gdi.pixels) under the GDI lock (u32_gdi->copy, w32_gdi_copy_surface).
+ * FRAME therefore reads complete blits only while the game draws its next
+ * frame into the back buffer: no frame is torn between two game frames. The
+ * copy runs where the presenter runs: on the drawing thread itself right
+ * after its outermost GDI call (the unlock hook, Wine 10.0 dibdrv/dc.c
+ * unlock_surface's flush point), or on another GUI thread's flush, between
+ * two blits. fbdev offers no generic vertical-blank wait, so the swap is at
+ * the end of the game's frame; FRAME keeps its 60 Hz pacing. A frame takes
+ * three passes (the game's blit, this copy, the kernel's write), one fewer
+ * than the four of composing XRGB8888 window surfaces. */
+static struct u32_surface primary;
+static HWND primary_root;
+static BOOL primary_qualifies(struct u32_window *w) {
+  struct dd_lease l;
+  if (!w || !w->handle || w->parent || w->destroying || !w->surface.pixels ||
+      w->surface.format != U32_SURFACE_XRGB8888 || !IsWindowVisible(w->handle) ||
+      IsIconic(w->handle) || !gdi_leased || !gdi.token || !gdi.pixels || gdi.halted ||
+      (gdi.bpp != 16 && gdi.bpp != 32) || !u32_gdi || u32_gdi->version < 7 || !u32_gdi->move ||
+      !u32_gdi->copy ||
+      !gdi_lease(&l) || l.token != gdi.token || l.generation != gdi.generation)
+    return 0;
+  POINT o = u32_surface_origin(w);
+  if (o.x || o.y || w->surface.width != gdi.width || w->surface.height != gdi.height)
+    return 0;
+  RECT screen = {0, 0, (LONG)gdi.width, (LONG)gdi.height};
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    struct u32_window *q = &u32_windows[i];
+    RECT r, hit;
+    if (q == w || !q->handle || q->parent || q->destroying || q->z <= w->z ||
+        !IsWindowVisible(q->handle) || IsIconic(q->handle) || !GetWindowRect(q->handle, &r))
+      continue;
+    if (IntersectRect(&hit, &r, &screen))
+      return 0;
+  }
+  return 1;
+}
+/* The window surface takes the screen's pixels back and its DCs draw there
+ * again. Nothing is published: the screen already shows these pixels, and
+ * the desktop, suspended by the lease, composes every surface again when it
+ * gets the screen back. */
+static void primary_leave(void) {
+  if (!primary_root)
+    return;
+  struct u32_window *w = u32_window(primary_root);
+  primary_root = 0;
+  if (!w || !w->surface.pixels)
+    return; /* destroyed: its DCs were released with it */
+  if (!u32_gdi->move(&primary, &w->surface))
+    u32_dcs_retarget(w); /* the DCs must not keep the screen copy */
+  display_record("gdi-primary-leave", w->handle, gdi.width, gdi.height, gdi.bpp, 0, 0);
+}
+static struct u32_surface screen_surface(uint8_t *pixels) {
+  return (struct u32_surface){pixels, gdi.width, gdi.height, gdi.pitch,
+                              gdi.bpp == 32 ? U32_SURFACE_XRGB8888 :
+                              gdi.x555 ? U32_SURFACE_XRGB1555 : U32_SURFACE_RGB565, -1};
+}
+static void primary_enter(struct u32_window *w) {
+  DWORD bytes = gdi.pitch * gdi.height;
+  if (bytes > gdi.back_bytes) {
+    u32_free(gdi.back);
+    gdi.back = u32_alloc(bytes);
+    gdi.back_bytes = gdi.back ? bytes : 0;
+    if (!gdi.back)
+      return; /* the window keeps composing its own surface */
+  }
+  primary = screen_surface(gdi.back);
+  if (!u32_gdi->move(&w->surface, &primary))
+    return;
+  /* The screen copy starts equal to the back buffer; what the screen does
+   * not show yet is still in the pending damage. */
+  struct u32_surface front = screen_surface(gdi.pixels);
+  RECT all = {0, 0, (LONG)gdi.width, (LONG)gdi.height};
+  if (!u32_gdi->copy(&primary, &front, &all)) {
+    if (!u32_gdi->move(&primary, &w->surface))
+      u32_dcs_retarget(w);
+    return;
+  }
+  primary_root = w->handle;
+  display_record("gdi-primary", w->handle, gdi.width, gdi.height, gdi.bpp, 1, 0);
+}
+/* Before FRAME takes AREA of the screen copy: the back buffer's complete
+ * blits, under the GDI lock. */
+static BOOL primary_swap(const RECT *area) {
+  if (!primary_root)
+    return 1;
+  struct u32_surface front = screen_surface(gdi.pixels);
+  return u32_gdi->copy(&primary, &front, area);
+}
+static void back_free(void) {
+  u32_free(gdi.back);
+  gdi.back = 0;
+  gdi.back_bytes = 0;
+}
+/* The surface ROOT's DCs draw on. */
+const struct u32_surface *u32_display_target(struct u32_window *root) {
+  return root && primary_root && root->handle == primary_root ? &primary : &root->surface;
+}
+BOOL u32_display_primary(const struct u32_window *root) {
+  return root && primary_root && root->handle == primary_root;
+}
+/* Before anything writes ROOT's window surface itself or replaces it. */
+void u32_display_primary_release(struct u32_window *root) {
+  if (u32_display_primary(root))
+    primary_leave();
+}
+/* A window above, a move, a hide: stop drawing on the screen copy at once
+ * (u32_display_cache runs after every z-order, placement and lease change). */
+static void primary_check(void) {
+  if (primary_root && !primary_qualifies(u32_window(primary_root)))
+    primary_leave();
+}
+static void primary_update(void) {
+  primary_check();
+  if (primary_root || !gdi_leased || !gdi.pixels || (gdi.bpp != 16 && gdi.bpp != 32))
+    return;
+  for (UINT i = 0; i < U32_WINDOWS; i++)
+    if (primary_qualifies(&u32_windows[i])) {
+      primary_enter(&u32_windows[i]);
+      return;
+    }
 }
 /* ROOT's damage R (root-surface coordinates) as screen pixels of the lease. */
 void u32_display_gdi_damage(struct u32_window *root, RECT r) {
@@ -436,6 +586,13 @@ static void gdi_compose(RECT area, BOOL black) {
           __builtin_memcpy(&p, src + x * 4, 4);
           p &= 0xffffffu;
           __builtin_memcpy(dst + x * 4, &p, 4);
+        }
+      else if (gdi.x555) /* fx-hlplay round 4: a 5:5:5 lease */
+        for (LONG x = 0; x < count; x++) {
+          uint32_t p;
+          __builtin_memcpy(&p, src + x * 4, 4);
+          uint16_t v = (uint16_t)(((p >> 9) & 0x7c00u) | ((p >> 6) & 0x3e0u) | ((p >> 3) & 0x1fu));
+          __builtin_memcpy(dst + x * 2, &v, 2);
         }
       else
         for (LONG x = 0; x < count; x++) {
@@ -527,18 +684,22 @@ void u32_display_gdi_present(void) {
     return;
   if (!gdi_lease(&l) || (l.bpp != 16 && l.bpp != 32) || l.width > 2048 || l.height > 2048 ||
       l.pitch < l.width * (l.bpp / 8)) {
+    primary_leave(); /* before the screen copy goes */
     gdi.token = gdi.generation = 0;
     gdi_drop();
     if (gdi.pixels && !gdi_leased) { /* the lease ended: give the shadow back */
       u32_free(gdi.pixels);
       gdi.pixels = 0;
       gdi.bytes = 0;
+      back_free();
     }
     return;
   }
   if (l.token != gdi.token || l.generation != gdi.generation) {
+    primary_leave(); /* the screen copy may move or change its layout */
     DWORD bytes = l.pitch * l.height;
     if (bytes > gdi.bytes) {
+      back_free(); /* primary_leave above took the pixels back */
       u32_free(gdi.pixels);
       gdi.pixels = u32_alloc(bytes);
       gdi.bytes = gdi.pixels ? bytes : 0;
@@ -547,6 +708,7 @@ void u32_display_gdi_present(void) {
     }
     gdi.token = l.token; gdi.generation = l.generation;
     gdi.width = l.width; gdi.height = l.height; gdi.bpp = l.bpp; gdi.pitch = l.pitch;
+    gdi.x555 = dd_lease_555(&l);
     gdi.granted = u32_ticks();
     gdi.failures = 0;
     gdi.retry = gdi.halted = gdi.reported = 0;
@@ -557,9 +719,11 @@ void u32_display_gdi_present(void) {
     gdi.damaged = 1;
   }
   if (gdi.halted) {
+    primary_leave();
     gdi_drop();
     return;
   }
+  primary_update();
   if (gdi.retry && (int32_t)(u32_ticks() - gdi.retry_at) < 0)
     return; /* nothing is composed before the retry is due */
   BOOL app = __atomic_load_n(&app_token, __ATOMIC_SEQ_CST) == l.token &&
@@ -570,7 +734,10 @@ void u32_display_gdi_present(void) {
      * keeps the screen for its first frame. */
     if (!gdi.damaged || (int32_t)(u32_ticks() - gdi.granted) < GDI_GRACE_MS)
       return;
-    gdi_compose(screen, 1);
+    if (primary_root && !primary_swap(&screen))
+      primary_leave(); /* compose from the window surface instead */
+    if (!primary_root)
+      gdi_compose(screen, 1);
     DWORD e = gdi_submit(0);
     if (e) {
       gdi_refused(e, 0, 0);
@@ -602,7 +769,12 @@ void u32_display_gdi_present(void) {
     gdi.dirty[0] = gdi.dirty[--gdi.n];
     if (!IntersectRect(&r, &d, &screen))
       continue;
-    gdi_compose(r, 0);
+    if (!primary_root)
+      gdi_compose(r, 0);
+    else if (!primary_swap(&r)) {
+      primary_leave();
+      gdi_compose(r, 0);
+    }
     DWORD e = gdi_submit(&r);
     if (gdi.token != l.token || gdi.generation != l.generation)
       break; /* regranted during the call: the new generation starts over */

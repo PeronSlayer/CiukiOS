@@ -937,7 +937,7 @@ HDC u32_band_dc(struct u32_window *w, RECT band, struct u32_window **root_out) {
     }
   } else
     u32_region_add(&include, clip);
-  HDC dc = u32_gdi->acquire(&root->surface, (POINT){whole.left, whole.top},
+  HDC dc = u32_gdi->acquire(u32_display_target(root), (POINT){whole.left, whole.top},
                             include.r, include.n, exclude, n);
   if (dc)
     root->dcs++;

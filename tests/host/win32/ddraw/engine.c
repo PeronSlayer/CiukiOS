@@ -100,7 +100,7 @@ static DDRESULT lease(uintptr_t hwnd, DWORD w, DWORD h, DWORD b,
   if(mode_refused) {current.active=0;return DDERR_UNSUPPORTED;}
   current =
       (struct dd_lease){1, current.token + 1,      current.generation + 1, w, h,
-                        b, (w * (b / 8) + 3) & ~3u};
+                        b, (w * (b / 8) + 3) & ~3u, 0};
   *out = current;
   return 0;
 }

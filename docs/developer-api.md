@@ -11822,6 +11822,16 @@ Delegated-present transport. SPDX-License-Identifier: MIT
 #define W32_DISPLAY_CAPTURE 6u
 ```
 
+fx-hlplay round 4: GRANT with first=W32_DISPLAY_GRANT_NATIVE16 and a 16-bit
+source (RGB565 or XRGB1555) leases the mode's own 16-bit layout: the
+returned surface.format is CIUKI_PRESENT_XRGB1555 on an x1r5g5b5 mode and
+CIUKI_PRESENT_RGB565 on an r5g6b5 mode, so every 16-bit mode presents
+without conversion. first=0 keeps the requested format.
+
+```c
+#define W32_DISPLAY_GRANT_NATIVE16 1u
+```
+
 CAPTURE: desktop only, exact holder pid/token/generation. address=0 queries
 the visible XRGB8888 layout in surface; otherwise count is destination byte
 capacity at address. Copies one completed visible frame, including borders.
@@ -11836,7 +11846,9 @@ presents the whole surface; otherwise first=y<<16|x and count=height<<16|width
 name one damaged rectangle in surface pixels (EINVAL outside the surface)
 and only its native pixels are written. The first frame of a lease and the
 frame after PALETTE or GAMMA are whole whatever their damage.
-GRANT returns token/generation/scale. Other operations return result=1.
+GRANT returns token/generation/scale and the leased surface (its format
+may change only with W32_DISPLAY_GRANT_NATIVE16). Other operations return
+result=1.
 error is native positive errno. No framebuffer mapping or display grant.
 
 ```c
@@ -11863,7 +11875,9 @@ Returns 1 for a well-formed record, 0 otherwise.
 static inline int ciuki_w32_display_record_valid(const struct ciuki_w32_display_args *a)
 {
     if (a->result || a->error || a->action<W32_DISPLAY_GRANT || a->action>W32_DISPLAY_CAPTURE) return 0;
-    if (a->action==W32_DISPLAY_GRANT) return !(a->token || a->generation || a->address || a->first || a->count);
+    if (a->action==W32_DISPLAY_GRANT)
+        return !(a->token || a->generation || a->address || a->count ||
+                 (a->first && a->first!=W32_DISPLAY_GRANT_NATIVE16));
     if (a->mode || a->scale) return 0;
     const unsigned char *surface=(const unsigned char *)&a->surface;
     for (unsigned i=0;i<sizeof(a->surface);i++) if (surface[i]) return 0;

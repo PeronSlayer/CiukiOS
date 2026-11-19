@@ -220,3 +220,90 @@ void host_ddraw_hl(uintptr_t hwnd, const struct seam_hooks *h, DWORD width, DWOR
          "10 frames with the lease token, no refusal\n",
          (unsigned)width, (unsigned)height, (unsigned)bpp);
 }
+/* fx-hlplay round 2: with the ddraw-555 shim the 16-bit primary is RGB555
+ * and every Flip converts it into an RGB565 frame for the lease. That frame
+ * was allocated and released per Flip (a W32_VM_ALLOC, its demand-zero
+ * faults and a W32_VM_FREE on CiukiOS); it is now kept between frames. */
+void host_ddraw_hl555(uintptr_t hwnd, const struct seam_hooks *h) {
+  extern void host_shim_mask(uint32_t);           /* tests/host/win32/ddraw/shim.c */
+  extern unsigned long host_service_allocations; /* gdi_host.c */
+  host_shim_mask(1u << 1); /* W32_SHIM_BIT(W32_SH_DDRAW_555): ciuki/w32_diagnostics.h clashes with unistd.h here */
+  DWORD token = 0, generation = 0, refused = 0, refused_before = 0;
+  DD *d = 0;
+  CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
+  CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+  CHECK(SETMODE(d, 640, 480, 16) == 0);
+  DD *p = primary(d, 1), *back = 0;
+  DWORD caps = DDSCAPS_BACKBUFFER;
+  CHECK(ATTACHED(p, &caps, &back) == 0);
+  DWORD frames = h->frames(&token, &generation, &refused_before);
+  paint(back, 0x7c00, 2);
+  CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0); /* the first conversion frame */
+  unsigned long allocations = host_service_allocations;
+  for (unsigned i = 0; i < 10; i++) {
+    paint(back, 0x0400u + i, 2);
+    CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0);
+  }
+  CHECK(host_service_allocations == allocations);
+  CHECK(h->frames(&token, &generation, &refused) == frames + 11 &&
+        token == h->lease_token() && refused == refused_before);
+  RELEASE(back);
+  RELEASE(p);
+  CHECK(COOP(d, hwnd, DDSCL_NORMAL) == 0);
+  CHECK(!RELEASE(d));
+  w32_ddraw_process_exit();
+  host_shim_mask(0);
+  printf("TRACE fx-hlplay round 2 DirectDraw RGB555 primary: 10 flips converted to RGB565 with "
+         "no allocation per frame\n");
+}
+/* fx-hlplay round 4: a 640x480x16 mode leased in its own 5:5:5 layout (the
+ * desktop's lease event says XRGB1555). The primary and its flip chain have
+ * the mode's masks (7C00h/3E0h/1Fh), as on a Windows 98 5:5:5 mode, and
+ * GetDisplayMode reports them; every Flip submits the front buffer itself:
+ * no conversion frame, no allocation. FRAME_ADDRESS is the fixture's last
+ * FRAME record address. */
+void host_ddraw_native555(uintptr_t hwnd, const struct seam_hooks *h, DWORD (*frame_address)(void)) {
+  extern unsigned long host_service_allocations; /* gdi_host.c */
+  DWORD token = 0, generation = 0, refused = 0, refused_before = 0;
+  DD *d = 0;
+  CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
+  CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+  CHECK(SETMODE(d, 640, 480, 16) == 0);
+  DDDESC2 mode = {0};
+  mode.old.size = sizeof(mode);
+  CHECK(METHOD(d, 12, DDRESULT (*)(DD *, DDDESC *))(d, &mode.old) == 0);
+  CHECK(mode.old.pixel.bits == 16 && mode.old.pixel.red == 0x7c00 && mode.old.pixel.green == 0x3e0 &&
+        mode.old.pixel.blue == 0x1f);
+  DD *p = primary(d, 1), *back = 0;
+  DWORD caps = DDSCAPS_BACKBUFFER;
+  CHECK(ATTACHED(p, &caps, &back) == 0);
+  DDDESC2 lock = {0};
+  lock.old.size = sizeof(lock);
+  CHECK(LOCK(p, 0, &lock.old, DDLOCK_WAIT) == 0);
+  uintptr_t front_bits = (uintptr_t)lock.old.pixels;
+  CHECK(lock.old.pixel.red == 0x7c00 && lock.old.pixel.green == 0x3e0 && lock.old.pixel.blue == 0x1f);
+  CHECK(UNLOCK(p, 0) == 0);
+  CHECK(LOCK(back, 0, &lock.old, DDLOCK_WAIT) == 0);
+  uintptr_t back_bits = (uintptr_t)lock.old.pixels;
+  CHECK(lock.old.pixel.red == 0x7c00 && UNLOCK(back, 0) == 0);
+  DWORD frames = h->frames(&token, &generation, &refused_before);
+  paint(back, 0x7c00, 2);
+  CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0);
+  unsigned long allocations = host_service_allocations;
+  for (unsigned i = 0; i < 10; i++) {
+    paint(back, 0x0400u + i, 2);
+    CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0);
+    DWORD at = frame_address();
+    CHECK(at == (DWORD)front_bits || at == (DWORD)back_bits); /* the surface itself */
+  }
+  CHECK(host_service_allocations == allocations);
+  CHECK(h->frames(&token, &generation, &refused) == frames + 11 &&
+        token == h->lease_token() && refused == refused_before);
+  RELEASE(back);
+  RELEASE(p);
+  CHECK(COOP(d, hwnd, DDSCL_NORMAL) == 0);
+  CHECK(!RELEASE(d));
+  w32_ddraw_process_exit();
+  printf("TRACE fx-hlplay round 4 DirectDraw on a 5:5:5 lease: primary and GetDisplayMode report "
+         "7C00/3E0/1F, 10 flips submit the surface itself (no conversion, no allocation)\n");
+}

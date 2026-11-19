@@ -75,6 +75,9 @@ void fbdev_change_end(void);
  * bound accelerator, or without a framebuffer. Every firmware video call
  * (biosvm) requires it, for every accelerated family. */
 bool fbdev_firmware_ready(void);
+/* fx-hlplay round 4: the firmware may move the display start of the present
+ * lease: a linear mode, no accelerator running or starting, no change. */
+bool fbdev_flip_firmware_ready(void);
 /* fx-q3vbe: black the committed mode (firmware preserved memory, VBE D15). */
 void fbdev_change_clear(void);
 /* fx-accellost: stop a quarantined accelerator its driver calls recoverable
@@ -136,6 +139,38 @@ int fbdev_present_native(uint32_t generation, unsigned x, unsigned y,
 #define FBDEV_NATIVE_BAND_BYTES 32768u
 int fbdev_present_native_rows(uint32_t generation, unsigned x, unsigned y, unsigned width,
                               unsigned rows, const void *pixels, uint32_t stride);
+/* fx-hlplay round 2: the same band, from rows that are already in the
+ * native format where they lie (a leased program's pinned pages): span
+ * returns the bytes of band row ROW from byte AT on and how many of them are
+ * contiguous (at least one pixel), or NULL. No intermediate copy. */
+typedef const void *(*fbdev_span_fn)(void *ctx, unsigned row, uint32_t at, uint32_t *bytes);
+int fbdev_present_native_spans(uint32_t generation, unsigned x, unsigned y, unsigned width,
+                               unsigned rows, fbdev_span_fn span, void *ctx);
+/* fx-hlplay round 4: page flip of a present lease (display_present.c).
+ * The leased mode has two pages, rows [0, height) and [row, row+height);
+ * the program's frame is written into the hidden one, which is then shown
+ * from the next vertical retrace: the scanout never shows a frame being
+ * written. The family implements the display start: the active accelerator's
+ * accel_ops.flip/wait_vblank (Savage: xf86-video-savage 2.3.9
+ * SavageDoAdjustFrame, written by its write_rect into its offscreen rows),
+ * or, with no accelerator, the VESA driver's VESAAdjustFrame (VBE 4F07h
+ * BL=80h, "Set Display Start during Vertical Retrace") with the second page
+ * written by the CPU. fbdev_flip_page returns the second page's first row
+ * (and the hidden page in *hidden, 0 or that row) or 0 when the mode's video
+ * memory cannot hold it or no family can show it: the caller then copies
+ * into the visible page as before. */
+uint32_t fbdev_flip_page(uint32_t generation, const char **method, uint32_t *hidden);
+/* A band of native rows (fbdev_present_native_rows' contract) into rows
+ * [page+y, page+y+rows) of PAGE (0 or the second page's row). */
+int fbdev_flip_rows(uint32_t generation, uint32_t page, unsigned x, unsigned y, unsigned width,
+                    unsigned rows, const void *pixels, uint32_t stride);
+/* Before writing the page the scanout showed until the last flip: returns
+ * once that flip is on screen (a retrace began since; at most one frame). */
+int fbdev_flip_settle(uint32_t generation);
+/* Show PAGE (0 or the second page) from the next vertical retrace. */
+int fbdev_flip_show(uint32_t generation, uint32_t page);
+/* Row 0 shown again and the second page released (lease end); idempotent. */
+void fbdev_flip_home(void);
 /* Snapshot packed native bytes (row padding removed) into a buffer with
  * width*height*4 capacity. Caller retains the mode description for conversion. */
 int fbdev_capture(uint32_t generation, uint32_t *pixels, uint32_t capacity);

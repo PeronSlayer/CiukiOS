@@ -129,6 +129,11 @@ struct object {
 };
 void *gdi_alloc(DWORD);
 void gdi_free(void *, DWORD);
+/* fx-hlplay round 2: DIB-section bits keep whole zeroed pages of their own
+ * (Wine 10.0 win32u/dib.c NtGdiCreateDIBSection: NtAllocateVirtualMemory),
+ * while GDI's own objects come from the process heap (gdi_alloc). */
+void *gdi_alloc_pages(DWORD);
+void gdi_free_pages(void *, DWORD);
 void gdi_lock(void);
 void gdi_unlock(int *);
 #define GDI_GUARD                                                              \
@@ -164,6 +169,22 @@ int gdi_fill(struct dc *, RECT, HBRUSH, int);
 int gdi_brush_pixel(struct dc *, HBRUSH, int, int, DWORD *);
 BOOL gdi_blt(struct dc *, int, int, int, int, const struct w32_dib *, int, int,
              int, int, DWORD, int64_t);
+/* fx-hlplay: SRCCOPY row path (dib.c). prepare refuses (0) every request
+ * the per-pixel engine must keep: reflections, averaging stretch modes, a
+ * source rectangle not wholly inside the source, an overlapping source, a
+ * destination below 8 bits per pixel. copy_rect is a gdi_clip_rects visitor
+ * and writes exactly the values gdi_dib_blt_covered would. */
+struct gdi_dib_copy {
+  struct w32_dib *d;
+  const struct w32_dib *s;
+  int dx, dy, dw, dh, sx, sy, sw, sh;
+  unsigned kind; /* 1 palette table, 2 same 5/6/8-bit layout, 3 convert */
+  DWORD mask, table[256];
+};
+int gdi_dib_copy_prepare(struct gdi_dib_copy *, struct w32_dib *, int, int,
+                         int, int, const struct w32_dib *, int, int, int, int,
+                         unsigned);
+void gdi_dib_copy_rect(void *, const RECT *);
 /* Private source coverage: set bits mark pixels written by RLE runs. */
 BOOL gdi_dib_blt_covered(struct w32_dib *, int, int, int, int,
     const struct w32_dib *, int, int, int, int, unsigned, unsigned,

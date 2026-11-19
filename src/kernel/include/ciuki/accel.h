@@ -56,8 +56,19 @@ struct accel_ops {
     /* fx-s3virge, optional, presenter held: the driver's own monitor power
      * entry point (a ported DDX's DPMS function). mode is the VESA DPMS
      * state 0 on, 1 standby, 2 suspend, 3 off. -EOPNOTSUPP: use the firmware.
-     * Last member: positional initialisers of this structure stay valid. */
+     * Positional initialisers of this structure stay valid. */
     int (*dpms)(void *, int mode);
+    /* fx-deskaccel, optional, presenter held: wait for the start of the next
+     * vertical blank the way the chip's DDX does (Savage: savage_regs.h
+     * VerticalRetraceWait). 0 or a negative errno; the wait is the driver's
+     * own bounded poll. */
+    int (*wait_vblank)(void *);
+    /* fx-deskaccel round 3, optional, presenter held: show the page starting
+     * at `row` (0 or an aligned page inside the offscreen rows) as the DDX's
+     * AdjustFrame does, after the engine's queued work completed; `wait`
+     * then waits for the next vertical retrace to start (the new address is
+     * latched there). -EINVAL for a row the driver cannot show. Last member. */
+    int (*flip)(void *, uint32_t row, bool wait);
 };
 struct vfs;
 /* -EOPNOTSUPP guarantees no submission and no modified pixels. Legacy

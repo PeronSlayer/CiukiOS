@@ -357,6 +357,9 @@ unsigned reclaim_prewrite_slice(unsigned limit)
     }
     return queued;
 }
+/* uaddr.c; weak for the paging models that link no address spaces. */
+#pragma weak ua_spare_trim
+extern uint32_t ua_spare_trim(void);
 static bool pressure_ready(void *arg) { (void)arg; return ledger_pressure(); }
 /* f0-49: a task waiting for a frame (committed memory) asks for slices
  * back to back for 100 ms instead of one per 10 ms; each slice is still
@@ -368,13 +371,26 @@ void reclaim_hurry(void)
     if (until>hurry_until) hurry_until=until;
     if (worker_online) kwait_wake_irq(&pressure_wait,false);
 }
+/* One round of the worker under pressure. fx-hlplay round 4: the
+ * low-water crossing first takes back the frames processes keep for their
+ * next commit (uaddr.c spares): free memory that costs no write-back. Under
+ * Windows 95/98 a decommitted page's frame is on the VMM's free list at once
+ * (Windows 95 DDK, "About Free Physical Page Management"). */
+static uint32_t spare_trims;
+static void reclaim_pressure_round(void)
+{
+    uint32_t (*trim)(void)=ua_spare_trim;
+    uint32_t trimmed=trim ? trim() : 0;
+    if (trimmed && !(spare_trims++&63u)) klog("[mem] spare-trim pages=%u rounds=%u",trimmed,spare_trims);
+    if (ledger_pressure()) reclaim_slice();
+}
 static void reclaim_worker(void *arg)
 {
     (void)arg;
     for (;;) {
         kwait_wait_until(&pressure_wait,pressure_ready,0,deadline_after_ms(1000));
         if (ledger_pressure()) {
-            reclaim_slice();
+            reclaim_pressure_round();
             if (g_ticks<hurry_until) kpreempt_point(); else task_sleep_ms(10);
         }
     }

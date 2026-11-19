@@ -108,6 +108,9 @@ struct band_plan {
     struct uaddr *memory;
     uint32_t address;
     const uint8_t *pixels;
+    /* fx-hlplay round 3: the frame's pinned rows, read in place (scale 1,
+     * pixel-aligned address and pitch); NULL reads them with ua_read. */
+    const struct ua_pin *pin;
 };
 static cvp_format band_format(const struct fb_device *f)
 {
@@ -137,6 +140,25 @@ static int band_read(struct band_plan *b, uint8_t *dst, uint32_t offset, uint32_
     b->reads++;
     return ua_read(b->memory,dst,b->address+offset,bytes);
 }
+/* fx-hlplay round 4: BYTES pinned user bytes from VA: in place when they
+ * lie in one page, else gathered into BOUNCE (which holds a row). NULL when
+ * a page is outside the pin. Never yields. Weak: see frame_direct below. */
+#pragma weak ua_pinned_view
+static const uint8_t *pinned_run(const struct band_plan *b, uint32_t va, uint32_t bytes, uint8_t *bounce)
+{
+    uint32_t got=0;
+    const uint8_t *p=ua_pinned_view(b->memory,b->pin,va,&got);
+    if (!p) return 0;
+    if (got>=bytes) return p;
+    for (uint32_t at=0;at<bytes;) {
+        if (at) p=ua_pinned_view(b->memory,b->pin,va+at,&got);
+        if (!p || !got) return 0;
+        if (got>bytes-at) got=bytes-at;
+        memcpy(bounce+at,p,got);
+        at+=got;
+    }
+    return bounce;
+}
 /* Native rows [y, y+rows) x [x0, x1) into band_native; may yield in ua_read. */
 static int band_fill(struct band_plan *b, unsigned y, unsigned rows)
 {
@@ -156,6 +178,29 @@ static int band_fill(struct band_plan *b, unsigned y, unsigned rows)
     unsigned n=b->n, sb=cvp_surface_bytes(b->s.format), first=(l-b->ox)/n, count=(r-b->ox+n-1)/n-first;
     unsigned s0=(ya-b->oy)/n, s1=(yb-1-b->oy)/n+1, run=count*sb, pitch=b->s.pitch;
     int e=0;
+    if (b->pin) {
+        /* fx-hlplay round 3-4: convert straight from the pinned pages: no
+         * ua_read into band_source. A source row that lies in one page is
+         * converted where it is; one that crosses a page boundary (any
+         * pitch, odd ones included) is gathered first into band_source,
+         * a cached copy of one row. At scale 2-3 the n native rows of one
+         * source row are converted once and copied. */
+        uint32_t last_source=UINT32_MAX;
+        uint8_t *last_row=0;
+        unsigned out=(b->x1-l)*fb;
+        for (unsigned yy=ya;yy<yb && !e;yy++) {
+            uint8_t *row=band_native+(yy-y)*b->stride+(l-b->x0)*fb;
+            uint32_t sy=(yy-b->oy)/n;
+            if (sy==last_source && last_row) { memcpy(row,last_row,(r-l)*fb); continue; }
+            const uint8_t *src=pinned_run(b,b->address+sy*pitch+first*sb,run,band_source);
+            if (!src) { e=-EFAULT; break; }
+            /* Same layout (exact): the bytes as they are (a flipped frame). */
+            if (band_lut.exact && n==1) memcpy(row,src,run);
+            else if (cvp_surface_convert(&band_lut,src,n,(l-b->ox)%n,r-l,row,out)) e=-EINVAL;
+            last_source=sy; last_row=row;
+        }
+        return e;
+    }
     if (!b->pixels && band_lut.identity && n==1) {
         /* Same format: the user rows land at their native place; the only
          * pass left is clearing X, in place. */
@@ -215,6 +260,43 @@ static int present_account(const char *path, const struct band_plan *b, uint32_t
     return 0;
 }
 
+/* fx-hlplay round 4: page flip (fbdev.h fbdev_flip_page). Each page keeps
+ * the source rectangle changed since it was last written; a frame writes
+ * its own damage plus the hidden page's pending one, then shows that page
+ * from the next retrace. The first flipped frame, and the first after the
+ * flip stopped, write both pages whole. A lease that used the 3D path
+ * (display_present_render3d) never flips: its scanout is row 0. */
+#pragma weak fbdev_flip_page
+#pragma weak fbdev_flip_rows
+#pragma weak fbdev_flip_settle
+#pragma weak fbdev_flip_show
+#pragma weak fbdev_flip_home
+struct flip_damage { bool whole, any; unsigned x0, y0, x1, y1; };
+static struct flip_damage flip_pending[2]; /* lease lock; [0] row 0, [1] the second page */
+static bool flip_on, lease_render3d;
+/* A display start the family refused: this lease copies into row 0 from
+ * the next frame on (written whole), never flips again. */
+static bool flip_refused;
+static void flip_add(struct flip_damage *p, bool whole, const unsigned d[4])
+{
+    if (whole || p->whole) { *p=(struct flip_damage){.whole=true}; return; }
+    unsigned x1=d[0]+d[2], y1=d[1]+d[3];
+    if (!p->any) { *p=(struct flip_damage){.any=true,.x0=d[0],.y0=d[1],.x1=x1,.y1=y1}; return; }
+    if (d[0]<p->x0) p->x0=d[0];
+    if (d[1]<p->y0) p->y0=d[1];
+    if (x1>p->x1) p->x1=x1;
+    if (y1>p->y1) p->y1=y1;
+}
+/* Lease lock not held: the scanout back at row 0 (lease end, 3D frames). */
+static void flip_stop(const char *why)
+{
+    kmutex_lock(&lease_lock);
+    bool was=flip_on;
+    flip_on=false; flip_pending[0]=flip_pending[1]=(struct flip_damage){0};
+    kmutex_unlock(&lease_lock);
+    if (fbdev_flip_home) fbdev_flip_home();
+    if (was) klog("[display] present flip=stop reason=%s",why);
+}
 bool display_present_active(void) { return active || transfer || restore_pending; }
 /* fx-dinputdirect: the routed mouse input (proc/lease_input.c) belongs to the
  * holder of the active lease only; a single-word read of the current tuple. */
@@ -258,6 +340,7 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
     struct present_record summary=record;
     kmutex_unlock(&lease_lock);
     if (summary.frames && retiring) present_log(&summary,"revoke",false);
+    flip_stop("revoke"); /* fx-hlplay round 4: row 0 before the desktop's mode */
     struct process *d=proc_find(pid);
     int e=d ? display_return_for_present(d,mode,fallback) : -ESRCH;
     /* Admission did not program a mode. Keep its retry outside the budget
@@ -314,6 +397,18 @@ void display_present_poll(void)
     if (attention) klog("[display] present_lease=attention holder=%u active=%d restore_pending=%d",pid,(int)was_active,(int)was_pending);
     if (needed) (void)revoke(key,generation,pid);
 }
+/* fx-hlplay round 4: a 16-bit source leases the mode's own layout, as a
+ * Windows 98 primary surface has the mode's pixel format (DDPIXELFORMAT
+ * masks 7C00h/3E0h/1Fh on a 5:5:5 mode, F800h/7E0h/1Fh on 5:6:5): the
+ * program then draws what the scanout shows and FRAME goes direct. */
+static unsigned native16_format(const struct fb_device *f, unsigned format)
+{
+    if (f->bpp!=16 || (format!=CIUKI_PRESENT_RGB565 && format!=CIUKI_PRESENT_XRGB1555) ||
+        f->blue_pos!=0 || f->blue_size!=5) return format;
+    if (f->red_pos==10 && f->red_size==5 && f->green_pos==5 && f->green_size==5) return CIUKI_PRESENT_XRGB1555;
+    if (f->red_pos==11 && f->red_size==5 && f->green_pos==5 && f->green_size==6) return CIUKI_PRESENT_RGB565;
+    return format;
+}
 extern int render3d_native_prepare(void) __attribute__((weak));
 static int grant(struct process *d, struct ciuki_w32_display_args *a)
 {
@@ -347,6 +442,9 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
     const struct fb_device *f=fbdev_get();
     unsigned chosen=cvp_surface_scale(&a->surface,f->width,f->height,a->scale);
     if (!e && (!chosen || (f->bpp!=8 && f->bpp!=16 && f->bpp!=32))) { stage="layout"; e=-EOPNOTSUPP; }
+    /* fx-hlplay round 4: the mode's own 16-bit layout (present_abi.h). */
+    struct ciuki_present_surface leased=a->surface;
+    if (!e && a->first==W32_DISPLAY_GRANT_NATIVE16) leased.format=native16_format(f,leased.format);
     /* Qualification belongs to its background worker. GL QUERY/OPEN can
      * wait for admission and rebind retained evidence after this lease is
      * published; the desktop must not wait for CPU probes while suspended. */
@@ -367,22 +465,23 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
     kmutex_lock(&lease_lock);
     if (!e) {
         holder=a->pid; desktop_pid=d->pid; token=fresh; fb_generation=f->generation;
-        scale=chosen; layout=a->surface; next_frame=0;
+        scale=chosen; layout=leased; next_frame=0;
         awaiting_first_frame=true; first_frame_deadline=deadline_after_ms(10000); granted_ticks=g_ticks;
         method_recorded=false;
         whole_frame=true; record=(struct present_record){0};
+        flip_on=lease_render3d=flip_refused=false; flip_pending[0]=flip_pending[1]=(struct flip_damage){0};
         for (unsigned i=0;i<256;++i) {
             palette[i]=0;
             gamma.red[i]=gamma.green[i]=gamma.blue[i]=(uint16_t)(i*257);
         }
         active=true;
         if (lease_perf_begin) lease_perf_begin(holder,desktop_pid,token,fb_generation);
-        a->token=token; a->generation=fb_generation; a->scale=scale;
+        a->token=token; a->generation=fb_generation; a->scale=scale; a->surface=leased;
     }
     transfer=false;
     kmutex_unlock(&lease_lock);
-    klog("[display] present_lease=grant pid=%u token=%u generation=%u scale=%u result=%d stage=%s mode=%u desktop_mode=%u",
-        a->pid,fresh,fb_generation,chosen,e,e ? stage : "published",a->mode,saved_mode);
+    klog("[display] present_lease=grant pid=%u token=%u generation=%u scale=%u result=%d stage=%s mode=%u desktop_mode=%u format=%u",
+        a->pid,fresh,fb_generation,chosen,e,e ? stage : "published",a->mode,saved_mode,leased.format);
     return e;
 }
 /* fx-selftest2: the display half of a Win32 lease without a client (the
@@ -447,10 +546,56 @@ static int frame_damage(const struct ciuki_present_surface *s, const struct ciuk
     if (!d[2] || !d[3] || d[0]>=s->width || d[2]>s->width-d[0] || d[1]>=s->height || d[3]>s->height-d[1]) return -EINVAL;
     return 1;
 }
+/* fx-hlplay round 2-4: when the program's pixels are already the native
+ * pixels (RGB565, XRGB1555 or XRGB8888 on the same mode layout, identity
+ * gamma, no scaling) and the band lies wholly inside the surface, the band is
+ * written from the pinned user pages straight to the screen: one copy per
+ * frame, at any pitch. Any other frame (a gamma ramp, a format conversion,
+ * a palette, a border, scale 2-3) is converted from the pinned pages into
+ * the band (frame_pinned, "convert"), without the ua_read pass into
+ * band_source.
+ * Wine 10.0 does the same for a DIB whose format matches the destination
+ * (dlls/win32u/dibdrv/bitblt.c dibdrv_PutImage: matching_color_info, then
+ * copy_rect; primitives.c copy_rect_16: one memmove per row for
+ * R2_COPYPEN). The band path read the rows into band_source and converted
+ * them into band_native first. */
+/* Weak so the presenter fixtures that model uaddr and fbdev without them
+ * keep the band path; the kernel always links both (uaddr.c, fbdev.c). */
+#pragma weak fbdev_present_native_spans
+struct direct_rows {
+    struct uaddr *memory; const struct ua_pin *pin; uint32_t address, pitch, column, first, sb;
+    uint8_t straddle[4]; /* one pixel split by a page boundary (odd pitch) */
+};
+/* Whole pixels only: a piece ending inside a pixel is cut at the pixel
+ * before it, and a pixel split by the page boundary is assembled from both
+ * pages in straddle (fx-hlplay round 4: any pitch goes direct). */
+static const void *direct_span(void *ctx, unsigned row, uint32_t at, uint32_t *bytes)
+{
+    struct direct_rows *d=ctx;
+    uint32_t va=d->address+(d->first+row)*d->pitch+d->column+at, got=0;
+    const uint8_t *p=ua_pinned_view(d->memory,d->pin,va,&got);
+    if (!p) return 0;
+    if (got>=d->sb) { *bytes=got-got%d->sb; return p; }
+    uint32_t more=0;
+    const uint8_t *q=ua_pinned_view(d->memory,d->pin,va+got,&more);
+    if (!q || more<d->sb-got) return 0;
+    memcpy(d->straddle,p,got); memcpy(d->straddle+got,q,d->sb-got);
+    *bytes=d->sb;
+    return d->straddle;
+}
+static bool frame_pinned(const struct band_plan *b)
+{
+    return ua_pinned_view && b->n>=1 && b->n<=3 && b->s.width*cvp_surface_bytes(b->s.format)<=sizeof band_source;
+}
+static bool frame_direct(const struct band_plan *b)
+{
+    return frame_pinned(b) && b->n==1 && fbdev_present_native_spans && band_lut.exact &&
+        b->x0>=b->ox && b->x1<=b->ox+b->w && b->y0>=b->oy && b->y1<=b->oy+b->h;
+}
 static int frame(struct proc_thread *t, struct ciuki_w32_display_args *a)
 {
     struct process *p=t->process;
-    unsigned damage[4];
+    unsigned damage[4]={0};
     kmutex_lock(&lease_lock);
     if (!valid(p,a)) { kmutex_unlock(&lease_lock); return -EACCES; }
     if (frame_running) { kmutex_unlock(&lease_lock); return -EBUSY; }
@@ -467,6 +612,8 @@ static int frame(struct proc_thread *t, struct ciuki_w32_display_args *a)
     /* PALETTE/GAMMA are refused while frame_running: the tables stay exact. */
     int e=cvp_surface_lut_init(&band_lut,&s,palette,&gamma,&fmt) ? -EINVAL : 0;
     if (!e) frame_running=true;
+    bool flip_was=flip_on, render3d=lease_render3d || flip_refused;
+    struct flip_damage pending[2]={flip_pending[0],flip_pending[1]};
     kmutex_unlock(&lease_lock);
     if (e) return e;
     struct frame_operation op={.memory=p->memory,.running=true};
@@ -477,6 +624,30 @@ static int frame(struct proc_thread *t, struct ciuki_w32_display_args *a)
         bool ok=valid(p,a);
         kmutex_unlock(&lease_lock);
         if (!ok) { e=-EACCES; break; }
+    }
+    /* fx-hlplay round 4: two pages when the mode and its family allow. */
+    uint32_t page_row=0, hidden=0;
+    const char *method=0;
+    if (!e && !render3d && fbdev_flip_page) page_row=fbdev_flip_page(a->generation,&method,&hidden);
+    bool flipping=page_row!=0;
+    unsigned slot=hidden ? 1u : 0u, own[4]={damage[0],damage[1],damage[2],damage[3]};
+    int own_partial=partial;
+    if (flipping) {
+        struct flip_damage want=flip_was ? pending[slot] : (struct flip_damage){.whole=true};
+        if (want.whole) partial=0;
+        else if (partial && want.any) {
+            unsigned x1=damage[0]+damage[2], y1=damage[1]+damage[3];
+            if (want.x0<damage[0]) damage[0]=want.x0;
+            if (want.y0<damage[1]) damage[1]=want.y0;
+            if (want.x1>x1) x1=want.x1;
+            if (want.y1>y1) y1=want.y1;
+            damage[2]=x1-damage[0]; damage[3]=y1-damage[1];
+        }
+    } else if (flip_was) {
+        /* The flip stopped (another family, a 3D pin): row 0 is shown again
+         * and may be a frame old, so this frame is written whole. */
+        flip_stop("unavailable");
+        partial=0;
     }
     unsigned sb=cvp_surface_bytes(s.format);
     if (!e) {
@@ -489,35 +660,79 @@ static int frame(struct proc_thread *t, struct ciuki_w32_display_args *a)
     struct band_plan plan;
     band_plan_init(&plan,&s,&f,n,partial ? damage : NULL);
     plan.memory=p->memory; plan.address=a->address;
+    bool direct=!e && op.pinned && !flipping && frame_direct(&plan);
+    if (!e && op.pinned && !direct && frame_pinned(&plan)) plan.pin=&op.pin;
+    struct direct_rows rows_at={.memory=p->memory,.pin=&op.pin,.address=a->address,.pitch=s.pitch,
+        .column=(plan.x0-plan.ox)*sb,.sb=sb};
     uint64_t start_cycles=present_cycles(), start_ticks=g_ticks;
+    /* The hidden page was on screen until the last flip: wait until that
+     * flip is latched (at most one refresh) before writing it. */
+    if (!e && flipping) e=fbdev_flip_settle(a->generation);
     for (unsigned y=plan.y0;y<plan.y1 && !e;) {
         unsigned rows=plan.y1-y<plan.band_rows ? plan.y1-y : plan.band_rows;
-        e=band_fill(&plan,y,rows);
+        if (!direct) e=band_fill(&plan,y,rows);
         /* Pin and reads may yield. The final proof is under the same lock
          * as revocation and spans the complete bounded native write. */
         kmutex_lock(&lease_lock);
         if (!e && !valid(p,a)) e=-EACCES;
-        if (!e) e=fbdev_present_native_rows(a->generation,plan.x0,y,plan.x1-plan.x0,rows,band_native,plan.stride);
+        if (!e && flipping)
+            e=fbdev_flip_rows(a->generation,hidden,plan.x0,y,plan.x1-plan.x0,rows,band_native,plan.stride);
+        else if (!e && direct) {
+            rows_at.first=y-plan.oy;
+            e=fbdev_present_native_spans(a->generation,plan.x0,y,plan.x1-plan.x0,rows,direct_span,&rows_at);
+        } else if (!e) e=fbdev_present_native_rows(a->generation,plan.x0,y,plan.x1-plan.x0,rows,band_native,plan.stride);
         kmutex_unlock(&lease_lock);
         if (!e) { plan.bands++; plan.bytes+=rows*(plan.x1-plan.x0)*plan.fmt.bytes; }
         y+=rows;
         kpreempt_point();
     }
+    if (flipping) {
+        kmutex_lock(&lease_lock);
+        if (!e && !valid(p,a)) e=-EACCES;
+        kmutex_unlock(&lease_lock);
+        /* Outside the lease lock: without an accelerator the display start
+         * is a BIOS call (VBE 4F07h BL=80h). */
+        if (!e) {
+            e=fbdev_flip_show(a->generation,hidden);
+            if (e) {
+                kmutex_lock(&lease_lock);
+                flip_refused=true; whole_frame=true;
+                kmutex_unlock(&lease_lock);
+                klog("[display] present flip=refused method=%s error=%d",method,e);
+                flip_stop("refused");
+                flipping=false; /* the pending pages are gone with the flip */
+            }
+        }
+    }
     uint32_t us=present_us(start_cycles,start_ticks);
     kmutex_lock(&lease_lock);
     if (!e && !valid(p,a)) e=-EACCES;
-    bool first=false;
+    bool first=false, started=false;
     int log=0;
     struct present_record snapshot;
+    if (flipping) {
+        /* The other page lacks this frame's own change; a page whose write
+         * failed is rewritten whole. */
+        started=!flip_was;
+        flip_on=true;
+        if (!flip_was) flip_pending[0]=flip_pending[1]=(struct flip_damage){.whole=true};
+        if (e) flip_pending[slot]=(struct flip_damage){.whole=true};
+        else flip_pending[slot]=(struct flip_damage){0};
+        flip_add(&flip_pending[slot^1u],!flip_was || !own_partial,own);
+    }
     if (!e) {
         next_frame=cvp_present_deadline(g_ticks*UINT64_C(1000000));
         first=awaiting_first_frame;
         awaiting_first_frame=false;
         if (!partial) whole_frame=false;
-        log=present_account(partial ? "copy-damage" : "copy",&plan,us,&snapshot);
+        log=present_account(flipping ? partial ? "flip-damage" : "flip" :
+                            direct ? partial ? "direct-damage" : "direct" :
+                            plan.pin ? partial ? "convert-damage" : "convert" :
+                            partial ? "copy-damage" : "copy",&plan,us,&snapshot);
     }
     kmutex_unlock(&lease_lock);
-    if (first) first_frame_record(p->pid,a->token,"copy");
+    if (started) klog("[display] present flip=start method=%s row=%u pid=%u token=%u",method,page_row,p->pid,a->token);
+    if (first) first_frame_record(p->pid,a->token,flipping ? "flip" : direct ? "direct" : plan.pin ? "convert" : "copy");
     if (log) present_log(&snapshot,log==1 ? "first" : "periodic",log==2);
     t->cleanup=0; t->operation=0; frame_cleanup(&op);
     return e;
@@ -536,6 +751,15 @@ int display_present_render3d(void *service, uint32_t pid,
      * may run, -EOPNOTSUPP asks the caller for the read-back CPU copy. */
     kmutex_lock(&lease_lock);
     int e=!valid(p,&a) ? -EACCES : frame_running ? -EBUSY : 0;
+    /* fx-hlplay round 4: a lease that presents through the 3D path keeps
+     * its scanout at row 0 (the engine's buffers live in the offscreen
+     * rows); a flip in progress ends first. */
+    bool stop_flip=!e && flip_on;
+    if (!e) lease_render3d=true;
+    kmutex_unlock(&lease_lock);
+    if (stop_flip) flip_stop("3d");
+    kmutex_lock(&lease_lock);
+    if (!e) e=!valid(p,&a) ? -EACCES : frame_running ? -EBUSY : 0;
     struct ciuki_present_surface s=layout;
     struct fb_device f=*fbdev_get();
     unsigned n=scale;
@@ -671,6 +895,26 @@ static unsigned capture_component(uint32_t value, unsigned bits)
     if (bits==6) return (value<<2)|(value>>4);
     return value*255/((1u<<bits)-1);
 }
+/* fx-hlplay round 4: every screen read-back (the desktop's CAPTURE and the
+ * SSH snapshot) expands native pixels through the mode's colour masks only:
+ * the reserved bits (VBE RsvdFieldPosition: byte 3 of x8r8g8b8, bit 15 of
+ * x1r5g5b5), where the direct present leaves a program's spare bits, never
+ * reach the XRGB8888 result, whose X byte is 0. In place, backwards (the
+ * output is never smaller than the native pixels). */
+static void capture_expand(const struct fb_device *f, uint8_t *raw, unsigned pixels, bool preempt)
+{
+    uint32_t *rgb=(void *)raw;
+    unsigned bytes=f->bpp/8;
+    for (unsigned i=pixels;i--;) {
+        uint32_t v=0;
+        for (unsigned b=0;b<bytes;b++) v|=(uint32_t)raw[i*bytes+b]<<(b*8);
+        unsigned r=capture_component((v>>f->red_pos)&((1u<<f->red_size)-1),f->red_size);
+        unsigned g=capture_component((v>>f->green_pos)&((1u<<f->green_size)-1),f->green_size);
+        unsigned bl=capture_component((v>>f->blue_pos)&((1u<<f->blue_size)-1),f->blue_size);
+        rgb[i]=(r<<16)|(g<<8)|bl;
+        if (preempt && !(i&4095)) kpreempt_point();
+    }
+}
 static int capture(struct proc_thread *t, struct ciuki_w32_display_args *a)
 {
     kmutex_lock(&lease_lock);
@@ -699,19 +943,7 @@ static int capture(struct proc_thread *t, struct ciuki_w32_display_args *a)
     kmutex_unlock(&lease_lock);
     /* Expand the immutable native snapshot outside both display locks.
      * Backwards traversal lets RGB565 expand in place without a second copy. */
-    if (!e) {
-        uint8_t *raw=P2V(op.base); uint32_t *rgb=(void *)raw;
-        for (unsigned i=f.width*f.height;i--;) {
-            uint32_t v=0;
-            for (unsigned b=0;b<f.bpp/8;b++) v|=(uint32_t)raw[i*(f.bpp/8)+b]<<(b*8);
-            unsigned r=(v>>f.red_pos)&((1u<<f.red_size)-1);
-            unsigned g=(v>>f.green_pos)&((1u<<f.green_size)-1);
-            unsigned b=(v>>f.blue_pos)&((1u<<f.blue_size)-1);
-            r=capture_component(r,f.red_size);g=capture_component(g,f.green_size);b=capture_component(b,f.blue_size);
-            rgb[i]=(r<<16)|(g<<8)|b;
-            if (!(i&4095)) kpreempt_point();
-        }
-    }
+    if (!e) capture_expand(&f,P2V(op.base),f.width*f.height,true);
     /* User copies may fault/yield: all display locks have been released. */
     if (!e) e=ua_write(op.memory,a->address,P2V(op.base),bytes);
     t->cleanup=0; t->operation=0; capture_cleanup(&op);
@@ -744,7 +976,6 @@ int display_capture_system(struct process *p, uint32_t record)
      * rows are captured into the same buffer first (8, 16 or 32 bits a pixel:
      * never larger than the output), then expanded in place backwards. The
      * user buffer is pinned for the whole copy. */
-    unsigned bytes_per_pixel=f.bpp/8;
     unsigned band_rows=65536u/(f.width*4);
     if (!band_rows) band_rows=1;
     unsigned band_bytes=band_rows*f.width*4;
@@ -763,16 +994,7 @@ int display_capture_system(struct process *p, uint32_t record)
         e=fbdev_capture_rows(f.generation,y,rows,raw,band_bytes);
         if (e) break;
         /* Expand the native rows in place, backwards (RGB565 grows). */
-        uint32_t *rgb=(void *)raw;
-        for (unsigned i=f.width*rows;i--;) {
-            uint32_t v=0;
-            for (unsigned b=0;b<bytes_per_pixel;b++) v|=(uint32_t)raw[i*bytes_per_pixel+b]<<(b*8);
-            unsigned r=(v>>f.red_pos)&((1u<<f.red_size)-1);
-            unsigned g=(v>>f.green_pos)&((1u<<f.green_size)-1);
-            unsigned bl=(v>>f.blue_pos)&((1u<<f.blue_size)-1);
-            r=capture_component(r,f.red_size);g=capture_component(g,f.green_size);bl=capture_component(bl,f.blue_size);
-            rgb[i]=(r<<16)|(g<<8)|bl;
-        }
+        capture_expand(&f,raw,f.width*rows,false);
         kpreempt_point();
         e=ua_write(op.memory,q.address+y*f.width*4,raw,f.width*rows*4);
     }

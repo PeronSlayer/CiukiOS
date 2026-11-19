@@ -1117,16 +1117,19 @@ static void lease_message(const struct desktop *d, int i, const struct ciuki_mes
     } else lease_cost.others++;
 }
 void desk_lease_input(const struct desktop *d) { if (d->v3_lease_state) lease_cost.inputs++; }
-int desk_lease_record_line(char *line, size_t size, uint64_t window_ns)
+int desk_lease_record_line(char *line, size_t size, uint64_t window_ns, const char *route)
 {
     int n=0;
     if (lease_cost.holder || lease_cost.others || lease_cost.inputs) {
         unsigned top[3]={0,0,0};
         for (unsigned op=1;op<256;op++) for (unsigned k=0;k<3;k++)
             if (lease_cost.ops[op]>lease_cost.ops[top[k]]) { for (unsigned j=2;j>k;j--) top[j]=top[j-1]; top[k]=op; break; }
-        n=snprintf(line,size,"[desktop] lease window_ms=%llu holder_msgs=%u others=%u inputs=%u top=%u:%u,%u:%u,%u:%u\n",
+        /* fx-hlplay: route= the fx-dinputdirect mouse route's state ("armed",
+         * or the first condition that keeps it off, or the kernel's refusal). */
+        n=snprintf(line,size,"[desktop] lease window_ms=%llu holder_msgs=%u others=%u inputs=%u top=%u:%u,%u:%u,%u:%u route=%s\n",
             (unsigned long long)(window_ns/1000000ull),lease_cost.holder,lease_cost.others,lease_cost.inputs,
-            top[0],lease_cost.ops[top[0]],top[1],lease_cost.ops[top[1]],top[2],lease_cost.ops[top[2]]);
+            top[0],lease_cost.ops[top[0]],top[1],lease_cost.ops[top[1]],top[2],lease_cost.ops[top[2]],
+            route ? route : "-");
     }
     memset(&lease_cost,0,sizeof(lease_cost));
     return n>0 && (size_t)n<size ? n : 0;

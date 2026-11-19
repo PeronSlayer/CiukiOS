@@ -66,7 +66,8 @@ def build(out, base=0x72000000, flags=None):
                                            ' SetFilePointer@16\n CloseHandle@4\n FlushFileBuffers@4\n CopyFileA@12\n DeleteFileA@4\n'
                                            ' CreateDirectoryA@8\n RemoveDirectoryA@4\n MoveFileA@8\n GetLastError@0\n GetCurrentProcessId@0\n GetFullPathNameA@16\n GetModuleHandleA@4\n LoadLibraryA@4\n FreeLibrary@4\n GetProcAddress@8\n SetLastError@4\n WriteFile@20\n'
                                            ' GetTickCount@0\n GetVersion@0\n GetSystemTime@4\n GetEnvironmentVariableA@12\n'
-                                           ' GetUserDefaultUILanguage@0\n')]:  # fx-l10n: printer properties (w32/ui_language.h)   # G31's file/path imports, G23's GetTickCount, sec-user-05's USERPROFILE queue
+                                           ' GetUserDefaultUILanguage@0\n'
+                                           ' HeapCreate@12\n HeapDestroy@4\n HeapAlloc@12\n HeapFree@12\n')]:  # fx-hlplay round 2: gdi_alloc's private heap; fx-l10n: printer properties (w32/ui_language.h)   # G31's file/path imports, G23's GetTickCount, sec-user-05's USERPROFILE queue
         definition = out/f'gdi32-{dll}.def'
         definition.write_text(f'LIBRARY {dll}.dll\nEXPORTS\n'+declarations)
         subprocess.run(['llvm-dlltool', '-m', 'i386', '-k', '-d', str(definition), '-l', str(out/f'gdi32-{dll}.lib')], check=True)

@@ -863,7 +863,7 @@ intptr_t u32_dialog_run(HWND h, HWND owner) {
       result = d->result;
       break;
     }
-    if (!PeekMessageA(&msg, 0, 0, 0, 0)) {
+    if (!u32_peek(&msg, 0, 0, 0, 0)) {
       struct u32_window *w = u32_window(h);
       if (w && !(w->style & DS_NOIDLEMSG) && owner)
         SendMessageA(owner, WM_ENTERIDLE, MSGF_DIALOGBOX, (LPARAM)h);

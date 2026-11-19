@@ -1616,7 +1616,7 @@ static void performance_sample(struct desktop *d, uint64_t now)
     /* Reset the loop counters every sample even when its record is quiet. */
     { char line[160]; int n=loop_record_line(line,sizeof(line),now,d->sample_ns); if (n && publish) (void)write(STDERR_FILENO,line,(size_t)n); }
     /* fx-q3perf4: every sample with a lease held, not once a minute. */
-    { char line[200]; int n=desk_lease_record_line ? desk_lease_record_line(line,sizeof(line),d->sample_ns) : 0; if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
+    { char line[240]; int n=desk_lease_record_line ? desk_lease_record_line(line,sizeof(line),d->sample_ns,desk_lease_route_state(d)) : 0; if (n) (void)write(STDERR_FILENO,line,(size_t)n); }
     if (verbose_boot) {
         const struct desk_frame_stats *s=&d->sample;
         char line[CFG_LOG_MAX];

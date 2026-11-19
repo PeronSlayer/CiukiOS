@@ -160,6 +160,13 @@ struct cvp_surface_lut {
     uint32_t red[256], green[256], blue[256], index[256];
     uint32_t width;
     uint8_t format, source_bytes, bytes, identity;
+    /* fx-hlplay round 2-3: the source bytes are the native bytes (RGB565,
+     * XRGB1555 or XRGB8888 on the same target layout, identity gamma): no
+     * conversion pass. */
+    uint8_t exact;
+    /* fx-hlplay round 3: the same tables indexed by a 16-bit source's 5/6-bit
+     * fields (red[(r<<3)|(r>>2)] and so on), one lookup per field. */
+    uint32_t r5[32], g5[32], g6[64], b5[32];
 };
 int cvp_surface_lut_init(struct cvp_surface_lut *, const struct ciuki_present_surface *,
                          const uint32_t palette[256], const struct ciuki_present_gamma *,
