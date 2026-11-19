@@ -35,6 +35,11 @@ struct ciuki_suggestion {
 unsigned ciuki_suggest(const struct ciuki_suggest_entry *entries, unsigned count,
 		const char *query, struct ciuki_suggestion *out, unsigned max);
 
+/** Whether every word of \a query (at most four, case-folded ASCII) occurs in
+ *  \a first or \a second (either may be NULL). An empty query matches. The
+ *  address bar and the Library search share this rule. */
+int ciuki_text_matches(const char *query, const char *first, const char *second);
+
 /** The row text: the title and the address, or the address alone. */
 void ciuki_suggestion_label(const struct ciuki_suggestion *s, char *out, size_t n);
 #endif

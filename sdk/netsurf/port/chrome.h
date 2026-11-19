@@ -9,8 +9,8 @@ struct desk_packet;
 void ciuki_chrome_launch_result(const struct desk_packet *);
 void ciuki_chrome_notify_event(const struct desk_packet *);   /* fx-notify */
 void ciuki_chrome_status(const char *);
-void ciuki_chrome_url(struct nsurl *);
-void ciuki_chrome_loading(bool);
+void ciuki_chrome_url(struct gui_window *,struct nsurl *);
+void ciuki_chrome_loading(struct gui_window *,bool);
 void ciuki_chrome_pointer(unsigned);
 void ciuki_chrome_reload(void);
 bool ciuki_chrome_new_window(struct nsurl *);

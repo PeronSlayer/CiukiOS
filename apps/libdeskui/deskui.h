@@ -398,6 +398,10 @@ struct du_widget {
     /* Appended: existing field offsets stay stable. No allocations or retained widget pointers. */
     struct du_edit_undo edit_undo;
     int hotkey_capture; /* DU_EDIT: capture a Shell Link virtual-key/modifier word in value */
+    /* fx-browser2-ui: DU_TABS only. Zero: the ordinary tab control. Above zero: a browser tab strip whose tabs are at most
+     * this many pixels wide, each with a close box (pressing it emits DU_EV_CANCEL with the tab index; see widgets.c).
+     * A tab whose items[i].ghost is set is drawn with a dimmed label (the browser's unloaded tabs). */
+    int closable_tab_width;
 };
 
 #define DU_ANCHOR_LEFT   1u
@@ -435,6 +439,13 @@ enum du_event_type {
      * (x/y client position; du_drop_file reads the paths). */
     DU_EV_MARQUEE, DU_EV_DROPFILES, DU_EV_HELP = 20
 };
+/* fx-browser2-ui: file_drag == DU_FILE_DRAG_INTERNAL (any non-zero value starts drags as before) makes a list or
+ * tree a source and a target of drags of its own rows: DU_EV_DRAG (key = the button, index = the dragged row)
+ * when the pointer leaves the press square, drop_hot follows the row under the pointer (the list scrolls at
+ * its edges), and the release of the left button emits DU_EV_DRAG with key DU_DRAG_DROP and index = the row
+ * dropped on (-1: no row). The application starts no shell drag in this mode: the toolkit does the rest. */
+#define DU_FILE_DRAG_INTERNAL 2
+#define DU_DRAG_DROP 0x100u
 /* fx-19 DU_EV_SELECT .key from a file_drag list press: PENDING on an
  * already selected item without Shift (keep the selection so it can be
  * dragged), RELEASE when that press ends without a drag (apply it now). */
@@ -757,6 +768,7 @@ int du_list_autoscroll(struct du_ui *, struct du_widget *, int x, int y);
 int du_header_hit(const struct du_widget *, int x, int y);
 int du_tree_toggle_hit(const struct du_widget *, int x, int y);
 int du_tabs_hit(const struct du_widget *, int x, int y);          /* f2-33: tab index or -1 */
+int du_tabs_close_hit(const struct du_widget *, int x, int y);    /* fx-browser2-ui: tab whose close box is at x,y or -1 (DU_TABS with closable_tab_width set) */
 
 /* Menus */
 void du_menu_open(struct du_ui *, int menu, int keyboard);

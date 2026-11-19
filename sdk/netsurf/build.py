@@ -573,10 +573,10 @@ def build(host=False, clean=False, directory=None):
     env["PATH"]=str(hp / "bin")+os.pathsep+env.get("PATH",os.defpath)
     browser = tree / "netsurf"
     with (browser / "frontends/framebuffer/Makefile").open("a") as stream:
-        stream.write("\nS_FRONTEND += ciuki/effects.c ciuki/duk_qjs.c ciuki/tabs.c ciuki/suggest.c ciuki/chrome_ui.c ciuki/js_memory.c ciuki/js_fetch.c ciuki/js_storage.c ciuki/printing.c ciuki/print_layout.c ciuki/navigation.c ciuki/multipart.c ciuki/framebench.c ciuki/window_names.c ciuki/window_proxy.c\n")
+        stream.write("\nS_FRONTEND += ciuki/effects.c ciuki/duk_qjs.c ciuki/tabs.c ciuki/suggest.c ciuki/chrome_ui.c ciuki/js_memory.c ciuki/js_fetch.c ciuki/js_storage.c ciuki/printing.c ciuki/print_layout.c ciuki/navigation.c ciuki/multipart.c ciuki/framebench.c ciuki/window_names.c ciuki/window_proxy.c ciuki/library.c ciuki/recycle.c\n")
     # Build only the desktop toolkit, without its v1/v2 client transport.
     desk_objects=[]
-    for source in [p for p in sorted((ROOT / "apps/libdeskui").glob("*.c")) if p.name!="client.c"] + [ROOT / "src/kernel/lib/sha256.c"] + sorted((ROOT / "apps/libprint").glob("*.c")) + [ROOT / "apps/desktop" / n for n in ("protocol.c", "compositor.c", "theme.c")] + ([] if host else [ROOT / "apps/files/registry_transport.c"]):
+    for source in [p for p in sorted((ROOT / "apps/libdeskui").glob("*.c")) if p.name!="client.c"] + [ROOT / "src/kernel/lib/sha256.c"] + sorted((ROOT / "apps/libprint").glob("*.c")) + [ROOT / "apps/desktop" / n for n in ("protocol.c", "compositor.c", "theme.c")] + [ROOT / "apps/files" / n for n in ("model.c", "vfs.c")] + ([ROOT / "apps/files/smb_client.c"] if host else []) + ([] if host else [ROOT / "apps/files/registry_transport.c"]):
         # The folder is part of the name: libdeskui/dialog.c and libprint/dialog.c (G31)
         # must not replace each other in the archive.
         obj=folder / ("desk-" + source.parent.name + "-" + source.stem + ".o")

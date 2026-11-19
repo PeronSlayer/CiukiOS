@@ -1097,24 +1097,24 @@ _Static_assert(sizeof(((struct du_ui *)0)->tip.text)==256,"object infotip text e
 _Static_assert(__builtin_offsetof(struct desk_packet,access_event)==1856u,"fx-gaps-a decoded event tuple offset");
 _Static_assert(sizeof(((struct du_ui *)0)->tip)==308u,"fx-gaps-a infotip state extent");
 _Static_assert(__builtin_offsetof(struct du_widget,text_limit)==1580u,"fx-gaps-a du_widget.text_limit");
-_Static_assert(__builtin_offsetof(struct du_ui,item_tip)==269308u,"fx-gaps-a du_ui.item_tip");
-_Static_assert(__builtin_offsetof(struct du_ui,tip.row)==269344u,"fx-gaps-a du_ui.tip.row");
-_Static_assert(__builtin_offsetof(struct du_ui,tip.text)==269364u,"fx-gaps-a du_ui.tip.text");
+_Static_assert(__builtin_offsetof(struct du_ui,item_tip)==269708u,"fx-gaps-a du_ui.item_tip");
+_Static_assert(__builtin_offsetof(struct du_ui,tip.row)==269744u,"fx-gaps-a du_ui.tip.row");
+_Static_assert(__builtin_offsetof(struct du_ui,tip.text)==269764u,"fx-gaps-a du_ui.tip.text");
 #endif
 /* fx-os-terminal2: temporary key wait is native toolkit state only. */
 _Static_assert(sizeof(((struct du_ui *)0)->key_wait)==4,"fx-os-terminal2 du_ui.key_wait width");
 #if defined(__i386__)
-_Static_assert(__builtin_offsetof(struct du_ui,key_wait)==270700,"fx-os-terminal2 du_ui.key_wait offset");
+_Static_assert(__builtin_offsetof(struct du_ui,key_wait)==271100,"fx-os-terminal2 du_ui.key_wait offset");
 _Static_assert(_Alignof(struct du_ui)==4,"fx-os-terminal2 du_ui alignment");
 /* fx-bc-fm1: cascading submenu state appended after key_wait (native toolkit
  * only); round 2: a stack of DU_SUBMENU_DEPTH cascades of 16-byte records. */
-_Static_assert(__builtin_offsetof(struct du_ui,submenu)==270704,"fx-bc-fm1 du_ui.submenu offset");
-_Static_assert(__builtin_offsetof(struct du_ui,submenu_ctx)==270708,"fx-bc-fm1 du_ui.submenu_ctx offset");
-_Static_assert(__builtin_offsetof(struct du_ui,cascade)==270712,"fx-bc-fm1 du_ui.cascade offset");
+_Static_assert(__builtin_offsetof(struct du_ui,submenu)==271104,"fx-bc-fm1 du_ui.submenu offset");
+_Static_assert(__builtin_offsetof(struct du_ui,submenu_ctx)==271108,"fx-bc-fm1 du_ui.submenu_ctx offset");
+_Static_assert(__builtin_offsetof(struct du_ui,cascade)==271112,"fx-bc-fm1 du_ui.cascade offset");
 _Static_assert(sizeof(struct du_cascade)==16 && __builtin_offsetof(struct du_cascade,items)==0 && __builtin_offsetof(struct du_cascade,count)==4 &&
                __builtin_offsetof(struct du_cascade,parent)==8 && __builtin_offsetof(struct du_cascade,item)==12,"fx-bc-fm1 du_cascade layout");
-_Static_assert(__builtin_offsetof(struct du_ui,cascades)==270968,"fx-bc-fm1 du_ui.cascades offset");
-_Static_assert(sizeof(struct du_ui)==271292,"fx-bc-fm1 du_ui size (fx-owned-dialogs: owned dialog window state; round 2: dialog stack, pop-ups)");
+_Static_assert(__builtin_offsetof(struct du_ui,cascades)==271368,"fx-bc-fm1 du_ui.cascades offset");
+_Static_assert(sizeof(struct du_ui)==271692,"fx-bc-fm1 du_ui size (fx-owned-dialogs: owned dialog window state; round 2: dialog stack, pop-ups)");
 #endif
 _Static_assert(DU_ITEM_SUBMENU==32u && !(DU_ITEM_SUBMENU&(DU_ITEM_DISABLED|DU_ITEM_CHECKED|DU_ITEM_RADIO|DU_ITEM_SEPARATOR|DU_ITEM_DEFAULT)),"fx-bc-fm1 cascade flag distinct");
 _Static_assert(DU_SUBMENU_DEPTH==16 && DU_SUBMENU_PROBE==~0u,"fx-bc-fm1 round 2 cascade depth and probe level");
@@ -1130,9 +1130,9 @@ _Static_assert(__builtin_types_compatible_p(__typeof__(((struct du_ui *)0)->text
 _Static_assert(__builtin_offsetof(struct du_ui,text_caret)==__builtin_offsetof(struct du_ui,undo)+sizeof(((struct du_ui *)0)->undo),"canvas caret callback appended offset");
 _Static_assert(sizeof(((struct du_ui *)0)->text_caret)==sizeof(void *),"canvas caret callback extent");
 #if defined(__i386__)
-_Static_assert(sizeof(struct du_ui)==271292,"UI with canvas caret callback size (fx-bc-fm1 cascade stack appended after key_wait; fx-owned-dialogs owned dialog state)");
+_Static_assert(sizeof(struct du_ui)==271692,"UI with canvas caret callback size (fx-bc-fm1 cascade stack appended after key_wait; fx-owned-dialogs owned dialog state)");
 _Static_assert(_Alignof(struct du_ui)==4,"UI with canvas caret callback alignment");
-_Static_assert(__builtin_offsetof(struct du_ui,text_caret)==270696,"canvas caret callback target offset");
+_Static_assert(__builtin_offsetof(struct du_ui,text_caret)==271096,"canvas caret callback target offset");
 _Static_assert(sizeof(struct du_ta_font)==24,"text font adapter size");
 _Static_assert(_Alignof(struct du_ta_font)==4,"text font adapter alignment");
 _Static_assert(__builtin_offsetof(struct du_ta_font,ctx)==0,"text font ctx");
@@ -1212,7 +1212,17 @@ _Static_assert(_Alignof(struct du_icon_position)==4,"fx-files-nav du_icon_positi
 _Static_assert(__builtin_offsetof(struct du_icon_position,x)==0,"fx-files-nav du_icon_position.x");
 _Static_assert(__builtin_offsetof(struct du_icon_position,y)==4,"fx-files-nav du_icon_position.y");
 #if defined(__i386__)
-_Static_assert(sizeof(struct du_widget)==2640,"fx-files-nav du_widget size");
+_Static_assert(sizeof(struct du_widget)==2644,"fx-files-nav du_widget size (fx-browser2-ui: closable_tab_width appended)");
+/* fx-browser2-ui: dedicated closable browser tab strip field, appended after hotkey_capture. */
+_Static_assert(sizeof(((struct du_widget *)0)->closable_tab_width)==4,"closable tab width field width");
+_Static_assert(__builtin_offsetof(struct du_widget,closable_tab_width)==__builtin_offsetof(struct du_widget,hotkey_capture)+4,"closable tab width follows hotkey_capture");
+#if defined(__i386__)
+_Static_assert(__builtin_offsetof(struct du_widget,closable_tab_width)==2640,"closable tab width i686 offset");
+#endif
+/* fx-browser2-ui round 3: internal drag of rows (list.c): the mode value of du_widget.file_drag and the DU_EV_DRAG key of the drop. */
+_Static_assert(DU_FILE_DRAG_INTERNAL==2,"internal list drag mode value");
+_Static_assert(DU_DRAG_DROP==0x100u,"internal list drag drop key value");
+_Static_assert(!(DU_DRAG_DROP&(DU_SELECT_PENDING|DU_SELECT_RELEASE)) && DU_DRAG_DROP>2,"drop key distinct from buttons and select flags");
 _Static_assert(__builtin_offsetof(struct du_widget,no_tabstop)==1530,"fx-tabnav i686 no_tabstop offset");
 _Static_assert(__builtin_offsetof(struct du_widget,help)==1532,"fx-tabnav existing help offset preserved");
 _Static_assert(__builtin_offsetof(struct du_widget,secret)==1176,"fx-bc nw1 password mask offset");

@@ -46,6 +46,10 @@ msgid "Unable to prepare the new window."
 msgstr "Impossibile preparare la nuova finestra."
 
 #: sdk/netsurf/port/chrome.c
+msgid "The named tab could not be reached."
+msgstr "Impossibile raggiungere la scheda indicata."
+
+#: sdk/netsurf/port/chrome.c
 msgid "The named browser window could not be reached."
 msgstr "Impossibile raggiungere la finestra del browser indicata."
 
@@ -56,6 +60,10 @@ msgstr "La pagina è stata aperta in un'altra finestra del browser."
 #: sdk/netsurf/port/chrome.c
 msgid "Pop-up blocked. Choose Allow pop-up to open it."
 msgstr "Popup bloccato. Scegliere Consenti popup per aprirlo."
+
+#: sdk/netsurf/port/chrome.c
+msgid "New tab blocked. Choose Allow pop-up to open it."
+msgstr "Nuova scheda bloccata. Scegliere Consenti popup per aprirla."
 
 #: sdk/netsurf/port/chrome.c
 msgid "The desktop could not open the requested window."
@@ -131,8 +139,200 @@ msgid "Bookmark saved. Ctrl+B opens Bookmarks; Ctrl+H opens History."
 msgstr "Segnalibro salvato. CTRL+B apre i segnalibri, CTRL+H la cronologia."
 
 #: sdk/netsurf/port/chrome.c
+msgid "Insufficient memory to open a tab."
+msgstr "Memoria insufficiente per aprire una scheda."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Unable to open a tab."
+msgstr "Impossibile aprire una scheda."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Loading the tab again..."
+msgstr "Caricamento della scheda in corso..."
+
+#: sdk/netsurf/port/chrome.c
 msgid "Too many tabs. Close one first."
 msgstr "Troppe schede. Chiuderne una."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Insufficient memory to open the Library."
+msgstr "Memoria insufficiente per aprire la Libreria."
+
+#: sdk/netsurf/port/chrome.c
+msgid "The bookmarks changed in another window. Select the item again."
+msgstr "I segnalibri sono stati modificati in un'altra finestra. Selezionare di nuovo la voce."
+
+#: sdk/netsurf/port/chrome.c
+msgid "This page is already in your bookmarks."
+msgstr "Questa pagina è già nei segnalibri."
+
+#: sdk/netsurf/port/chrome.c
+msgid "There are too many bookmarks. Remove some first."
+msgstr "Ci sono troppi segnalibri. Rimuoverne alcuni."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Unable to change the bookmarks."
+msgstr "Impossibile modificare i segnalibri."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Opening the folder in Files..."
+msgstr "Apertura della cartella in Files in corso..."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Unable to keep the download list; it stays in memory."
+msgstr "Impossibile salvare l'elenco dei download; resta in memoria."
+
+#: sdk/netsurf/port/chrome.c
+msgid "The file is too large for the Recycle Bin. Hold Shift while you delete to remove it permanently."
+msgstr "Il file è troppo grande per il Cestino. Tenere premuto Maiusc durante l'eliminazione per rimuoverlo definitivamente."
+
+#: sdk/netsurf/port/chrome.c
+msgid "The path is too long for the Recycle Bin. Hold Shift while you delete to remove it permanently."
+msgstr "Il percorso è troppo lungo per il Cestino. Tenere premuto Maiusc durante l'eliminazione per rimuoverlo definitivamente."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Unable to delete the file."
+msgstr "Impossibile eliminare il file."
+
+#: sdk/netsurf/port/chrome.c
+msgid "File sent to the Recycle Bin."
+msgstr "File spostato nel Cestino."
+
+#: sdk/netsurf/port/chrome.c
+msgid "File deleted."
+msgstr "File eliminato."
+
+#: sdk/netsurf/port/chrome.c
+msgid "The bookmark is already there."
+msgstr "Il segnalibro è già lì."
+
+#: sdk/netsurf/port/chrome.c
+msgid "A folder cannot be moved into itself."
+msgstr "Una cartella non può essere spostata dentro se stessa."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Bookmark moved."
+msgstr "Segnalibro spostato."
+
+#: sdk/netsurf/port/chrome.c
+msgid "That download was not saved, or its path cannot be opened."
+msgstr "Questo download non è stato salvato oppure il suo percorso non può essere aperto."
+
+#: sdk/netsurf/port/chrome.c
+msgid "That download was not saved."
+msgstr "Questo download non è stato salvato."
+
+#: sdk/netsurf/port/chrome.c
+msgid "There is no page to bookmark in this tab."
+msgstr "In questa scheda non c'è nessuna pagina da aggiungere ai segnalibri."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Bookmark saved."
+msgstr "Segnalibro salvato."
+
+#: sdk/netsurf/port/chrome.c
+msgid "New folder"
+msgstr "Nuova cartella"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Folder name:"
+msgstr "Nome della cartella:"
+
+#: sdk/netsurf/port/chrome.c
+#, c-format
+msgid "\"%s\" is cut. Select where it goes and press Paste."
+msgstr "\"%s\" è stato tagliato. Seleziona dove va e premi Incolla."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Sorted by address, Z to A."
+msgstr "Ordinati per indirizzo, dalla Z alla A."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Sorted by address."
+msgstr "Ordinati per indirizzo."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Sorted by name, Z to A."
+msgstr "Ordinati per nome, dalla Z alla A."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Sorted by name."
+msgstr "Ordinati per nome."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Delete"
+msgstr "Elimina"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Cancel"
+msgstr "Annulla"
+
+#: sdk/netsurf/port/chrome.c
+#, c-format
+msgid "Send the file \"%s\" to the Recycle Bin?"
+msgstr "Spostare il file \"%s\" nel Cestino?"
+
+#: sdk/netsurf/port/chrome.c
+#, c-format
+msgid "Delete the file \"%s\"? It cannot be restored."
+msgstr "Eliminare il file \"%s\"? Non può essere ripristinato."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Delete file"
+msgstr "Elimina file"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Delete file permanently"
+msgstr "Elimina file definitivamente"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Rename folder"
+msgstr "Rinomina cartella"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Rename bookmark"
+msgstr "Rinomina segnalibro"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Name:"
+msgstr "Nome:"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Remove"
+msgstr "Rimuovi"
+
+#: sdk/netsurf/port/chrome.c
+#, c-format
+msgid "Remove the folder \"%s\" and every bookmark in it?"
+msgstr "Rimuovere la cartella \"%s\" e tutti i segnalibri che contiene?"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Remove folder"
+msgstr "Rimuovi cartella"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Bookmark removed."
+msgstr "Segnalibro rimosso."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Unable to save history; the previous file was kept."
+msgstr "Impossibile salvare la cronologia. È stato mantenuto il file precedente."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Page forgotten."
+msgstr "Pagina dimenticata."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Bookmark renamed."
+msgstr "Segnalibro rinominato."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Folder created."
+msgstr "Cartella creata."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Folder removed."
+msgstr "Cartella rimossa."
 
 #: sdk/netsurf/port/chrome.c
 msgid "Proxy password:"
@@ -151,14 +351,6 @@ msgid "Unable to save proxy credentials."
 msgstr "Impossibile salvare le credenziali del proxy."
 
 #: sdk/netsurf/port/chrome.c
-msgid "Cancelling download..."
-msgstr "Annullamento del download in corso..."
-
-#: sdk/netsurf/port/chrome.c
-msgid "Download cancelled."
-msgstr "Download annullato."
-
-#: sdk/netsurf/port/chrome.c
 msgid "Unable to start saving the download. Choose another location."
 msgstr "Impossibile avviare il salvataggio del download. Scegliere un altro percorso."
 
@@ -167,16 +359,16 @@ msgid "Saving download..."
 msgstr "Salvataggio del download in corso..."
 
 #: sdk/netsurf/port/chrome.c
+msgid "Download cancelled."
+msgstr "Download annullato."
+
+#: sdk/netsurf/port/chrome.c
 msgid "Unable to reload this address."
 msgstr "Impossibile ricaricare questo indirizzo."
 
 #: sdk/netsurf/port/chrome.c
 msgid "Unable to record this page in history."
 msgstr "Impossibile registrare questa pagina nella cronologia."
-
-#: sdk/netsurf/port/chrome.c
-msgid "Unable to save history; the previous file was kept."
-msgstr "Impossibile salvare la cronologia. È stato mantenuto il file precedente."
 
 #: sdk/netsurf/port/chrome.c
 msgid "Open local page"
@@ -191,6 +383,10 @@ msgid "File picker unavailable."
 msgstr "Selezione dei file non disponibile."
 
 #: sdk/netsurf/port/chrome.c
+msgid "Cancelling download..."
+msgstr "Annullamento del download in corso..."
+
+#: sdk/netsurf/port/chrome.c
 msgid "File downloads are disabled for this security zone."
 msgstr "Il download di file è disattivato per questa area di protezione."
 
@@ -203,8 +399,8 @@ msgid "Unable to create the download file."
 msgstr "Impossibile creare il file del download."
 
 #: sdk/netsurf/port/chrome.c
-msgid "Downloading... A Save dialog will open when the file is ready."
-msgstr "Download in corso... Quando il file sarà pronto si aprirà la finestra Salva."
+msgid "Downloading... Ctrl+J shows its progress; a Save dialog opens when the file is ready."
+msgstr "Download in corso... CTRL+J ne mostra l'avanzamento; alla fine si apre la finestra Salva."
 
 #: sdk/netsurf/port/chrome.c
 msgid "Download failed: storage full or file too large."
@@ -234,7 +430,7 @@ msgstr "Download salvato."
 msgid "Open With..."
 msgstr "Apri con..."
 
-#: sdk/netsurf/port/chrome.c
+#: sdk/netsurf/port/chrome.c sdk/netsurf/port/chrome_ui.c
 msgid "Close"
 msgstr "Chiudi"
 
@@ -305,6 +501,14 @@ msgid "Bookmark"
 msgstr "Aggiungi ai segnalibri"
 
 #: sdk/netsurf/port/chrome_ui.c
+msgid "Library"
+msgstr "Libreria"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "New tab"
+msgstr "Nuova scheda"
+
+#: sdk/netsurf/port/chrome_ui.c
 msgid "New window"
 msgstr "Nuova finestra"
 
@@ -321,8 +525,166 @@ msgid "Allow pop-up"
 msgstr "Consenti popup"
 
 #: sdk/netsurf/port/chrome_ui.c
-msgid "New tab"
-msgstr "Nuova scheda"
+msgid "&Open"
+msgstr "&Apri"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Open in new &tab"
+msgstr "Apri in &nuova scheda"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "&Add this page"
+msgstr "A&ggiungi pagina"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "New &folder"
+msgstr "Nuova &cartella"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Re&name"
+msgstr "Rino&mina"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "C&ut"
+msgstr "&Taglia"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "&Paste"
+msgstr "&Incolla"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Sort by na&me"
+msgstr "Or&dina per nome"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Sort by a&ddress"
+msgstr "Ordina per indiri&zzo"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "&Delete file"
+msgstr "Elimina &file"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "&Remove folder"
+msgstr "&Rimuovi cartella"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "&Remove bookmark"
+msgstr "&Rimuovi segnalibro"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "&Forget page"
+msgstr "&Dimentica pagina"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "&Cancel download"
+msgstr "Annulla &download"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "&Remove from list"
+msgstr "&Rimuovi dall'elenco"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "&Clear list"
+msgstr "Svuota &elenco"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Show in &folder"
+msgstr "Mostra nella car&tella"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Name"
+msgstr "Nome"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Address"
+msgstr "Indirizzo"
+
+#: sdk/netsurf/port/chrome_ui.c sdk/netsurf/port/library.c
+msgid "Yesterday"
+msgstr "Ieri"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Last visited"
+msgstr "Ultima visita"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Status"
+msgstr "Stato"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Size"
+msgstr "Dimensione"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Saved to"
+msgstr "Salvato in"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "No bookmark matches your search."
+msgstr "Nessun segnalibro corrisponde alla ricerca."
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "No bookmarks yet. Press the Bookmark button to add this page."
+msgstr "Nessun segnalibro. Premere il pulsante Segnalibro per aggiungere questa pagina."
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "No page in your history matches your search."
+msgstr "Nessuna pagina della cronologia corrisponde alla ricerca."
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "No history yet. The pages you visit appear here."
+msgstr "Cronologia vuota. Le pagine visitate compaiono qui."
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "No download matches your search."
+msgstr "Nessun download corrisponde alla ricerca."
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "No downloads yet."
+msgstr "Nessun download."
+
+#: sdk/netsurf/port/chrome_ui.c
+#, c-format
+msgid "%u bookmark"
+msgid_plural "%u bookmarks"
+msgstr[0] "%u segnalibro"
+msgstr[1] "%u segnalibri"
+
+#: sdk/netsurf/port/chrome_ui.c
+#, c-format
+msgid "%u page"
+msgid_plural "%u pages"
+msgstr[0] "%u pagina"
+msgstr[1] "%u pagine"
+
+#: sdk/netsurf/port/chrome_ui.c
+#, c-format
+msgid "%u download"
+msgid_plural "%u downloads"
+msgstr[0] "%u download"
+msgstr[1] "%u download"
+
+#: sdk/netsurf/port/chrome_ui.c
+#, c-format
+msgid " (the first %u are shown; type to narrow)"
+msgstr " (sono mostrati i primi %u; digitare per restringere)"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Bookmarks"
+msgstr "Segnalibri"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "History"
+msgstr "Cronologia"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Downloads"
+msgstr "Download"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "&Search:"
+msgstr "&Cerca:"
 
 #: sdk/netsurf/port/fetch_ciuki.c
 msgid "Content Advisor refused this page's rating."
@@ -551,6 +913,34 @@ msgstr "Il blocco di dati HTTP supera il limite dell'analizzatore."
 #: sdk/netsurf/port/http.c
 msgid "Truncated HTTP response."
 msgstr "Risposta HTTP troncata."
+
+#: sdk/netsurf/port/library.c
+msgid "Today"
+msgstr "Oggi"
+
+#: sdk/netsurf/port/library.c
+msgid "Saved"
+msgstr "Salvato"
+
+#: sdk/netsurf/port/library.c
+msgid "Failed"
+msgstr "Non riuscito"
+
+#: sdk/netsurf/port/library.c
+msgid "Downloading"
+msgstr "Scaricamento"
+
+#: sdk/netsurf/port/library.c
+msgid "Ready to save"
+msgstr "Pronto da salvare"
+
+#: sdk/netsurf/port/library.c
+msgid "Saving"
+msgstr "Salvataggio"
+
+#: sdk/netsurf/port/library.c
+msgid "Cancelled"
+msgstr "Annullato"
 
 #: sdk/netsurf/port/net.c
 #, c-format

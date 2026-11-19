@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT
  * fx-browser2-ui: see tabs.h. */
+#include <stdint.h>
 #include <string.h>
 #include "tabs.h"
 
@@ -110,4 +111,52 @@ void ciuki_tab_label(const struct ciuki_tab *tab, const char *blank,
 	if (!s[0])
 		s = blank;
 	copy(out, n, s);
+}
+
+size_t ciuki_tab_bytes(size_t html_source, size_t other_source, uint64_t image_pixels)
+{
+	uint64_t total = (uint64_t) html_source * 8u + (uint64_t) other_source * 2u;
+
+	if (image_pixels > (UINT64_MAX - total) / 4u)
+		return SIZE_MAX;
+	total += image_pixels * 4u;
+	return total > SIZE_MAX ? SIZE_MAX : (size_t) total;
+}
+
+size_t ciuki_tab_budget(size_t free_bytes, size_t held)
+{
+	size_t all = free_bytes > SIZE_MAX - held ? SIZE_MAX : free_bytes + held;
+	size_t each = all / CIUKI_TABS_MAX;
+
+	return each < CIUKI_TAB_BUDGET_MIN ? CIUKI_TAB_BUDGET_MIN :
+		each > CIUKI_TAB_BUDGET_MAX ? CIUKI_TAB_BUDGET_MAX : each;
+}
+
+int ciuki_tabs_pick_unload(const struct ciuki_tabs *t, size_t free_bytes, size_t budget)
+{
+	int over = -1, oldest = -1;
+
+	for (unsigned i = 0; i < t->count; i++) {
+		const struct ciuki_tab *tab = &t->tab[i];
+
+		if (i == t->active || tab->unloaded || tab->loading || !tab->handle || !tab->url[0])
+			continue;
+		if (tab->bytes > budget && (over < 0 || tab->bytes > t->tab[over].bytes))
+			over = (int) i;
+		if (oldest < 0 || tab->shown_at < t->tab[oldest].shown_at)
+			oldest = (int) i;
+	}
+	if (over >= 0)
+		return over;
+	return free_bytes < CIUKI_TAB_LOW_FREE ? oldest : -1;
+}
+
+void ciuki_tabs_unloaded(struct ciuki_tabs *t, unsigned i)
+{
+	if (i >= t->count)
+		return;
+	t->tab[i].handle = NULL;
+	t->tab[i].unloaded = 1;
+	t->tab[i].loading = 0;
+	t->tab[i].bytes = 0;
 }

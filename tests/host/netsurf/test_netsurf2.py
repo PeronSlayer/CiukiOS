@@ -51,13 +51,13 @@ class BrowserGaps(unittest.TestCase):
         page = OUT / 'windows.html'
         page.write_text('<!doctype html><title>Window fixture</title>'
                         '<button id="open-window" type="button" style="display:block;width:200px;height:40px" '
-                        'onclick="window.open(\'https://target.example/clicked\')">Open window</button>'
+                        'onclick="window.open(\'https://target.example/clicked\',\'\',\'width=400,height=300\')">Open window</button>'
                         '<p>Opener retained</p>'
                         '<form method="post" target="_blank" action="https://target.example/submit">'
                         '<input name="dog" value="Ciuki"><input name="value" value="one two"></form>'
-                        '<script>window.open("https://popup.example/onload");'
+                        '<script>window.open("https://popup.example/onload","","width=400,height=300");'
                         'document.getElementById("open-window").onclick=function(){'
-                        'window.open("https://target.example/clicked");};</script>')
+                        'window.open("https://target.example/clicked","","width=400,height=300");};</script>')
         with tempfile.TemporaryDirectory(dir=OUT) as profile:
             result = self.browser(page.as_uri(), '--ciuki-profile=' + profile, binary=binary)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -90,20 +90,23 @@ class BrowserGaps(unittest.TestCase):
         button = '<button id="{0}" type="button" style="display:block;width:200px;height:24px">{0}</button>'
         page.write_text('<!doctype html><title>Named windows</title>'
             '<form method="post" action="https://target.example/form"><input name="dog" value="Ciuki"></form>'
-            + ''.join(button.format(n) for n in ('use_reports', 'peek_reports', 'check_closed', 'open_script', 'rename', 'counter')) +
+            + ''.join(button.format(n) for n in ('use_reports', 'peek_reports', 'check_closed', 'open_script', 'open_tab', 'open_quiet', 'rename', 'counter')) +
             '<script>var keep=null;'
             'function use_reports(){var w=window.open("https://target.example/x","reports");'
             'var s=(w&&!w.closed)?"proxy":"null";s+=" "+w.name;w.location="https://target.example/y";w.focus();w.close();'
             'keep=w;window.name=s+(w.closed?" closed":" open");}'
             'function peek_reports(){var w=window.open("","reports");window.name="peek "+w.name;}'
             'function check_closed(){window.name="closed "+keep.closed;}'
-            'function open_script(){var t=window.open("/tool.html","tool");window.name=t?"script window":"null";}'
+            'function open_script(){var t=window.open("/tool.html","tool","width=300,height=200");window.name=t?"script window":"null";}'
+            'function open_tab(){var t=window.open("about:blank","jstab");window.name=t?("tab "+t.name+(t.closed?" closed":" open")):"null";}'
+            'function open_quiet(){var t=window.open("about:blank","quiet","noopener");window.name=t===null?"quiet null":"quiet proxy";}'
             'function rename(){window.name="renamed";}'
             'var clicks=0;function counter(){clicks++;window.name="clicks "+clicks;}'
-            'var ids=["use_reports","peek_reports","check_closed","open_script","rename","counter"];'
+            'var ids=["use_reports","peek_reports","check_closed","open_script","open_tab","open_quiet","rename","counter"];'
             'for(var i=0;i<ids.length;i++)document.getElementById(ids[i].replace("_","-")).onclick=window[ids[i]];</script>')
         html = page.read_text().replace('id="use_reports"', 'id="use-reports"').replace('id="peek_reports"', 'id="peek-reports"')
         html = html.replace('id="check_closed"', 'id="check-closed"').replace('id="open_script"', 'id="open-script"')
+        html = html.replace('id="open_tab"', 'id="open-tab"').replace('id="open_quiet"', 'id="open-quiet"')
         page.write_text(html)
         with tempfile.TemporaryDirectory(dir=OUT) as profile:
             result = self.browser(page.as_uri(), '--ciuki-profile=' + profile, binary=binary)

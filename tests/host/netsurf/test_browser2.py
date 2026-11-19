@@ -1408,18 +1408,46 @@ Promise.all([import("/m/a.js"), import("/m/a.js")]).then(function (r) { console.
 # address box, suggestions, status bar) in English and Italian, XRGB8888 SHA-256 of the toolkit
 # render. CIUKI_B7_SHOTS=<dir> keeps PNG review copies. An unpinned frame prints its digest.
 CHROME_UI_FRAMES = {
-    'single-en-1024': '89d2ab7ebdbd7da8f584661d4b01fd8d9598ff9f226c40a904fc6cbc374b3952',
-    'single-en-800': '9404a19cfb6c73fe8eafd14f8f91472a4218acf6d5f3879ef198a22408fee6e9',
-    'single-it-1024': 'fbd170d4d1e582daf9b2f7d408586ef446d8618f13400e95aefa67cf61fb23f5',
-    'single-it-800': 'd2d63104de600b4edebb0837a4bdbf54e58aa6a1ce22844010e98fdd783e8be0',
-    'suggest-en-1024': '623ca875907ee06bb05354c09fdf6a3fe1fb9a6101790e684e9e996cf6e6daf2',
-    'suggest-en-800': '9c364326edee638681ce4602d1edc4f3f2e52c6304d419b85bdb41a1a70ffa8f',
-    'suggest-it-1024': '4fd0397b263a6cd431042f013a402290ee8eba039991c079962df1b2344e5b3d',
-    'suggest-it-800': 'f182db63caedfe1272160f63d210dfb77c8aeaa4b9dcef0c782da693dc6d6bc6',
-    'tabs-en-1024': 'b519a97730be1186db274c6992ecf6d597a79e1d21742f2132ef6619d5a56930',
-    'tabs-en-800': '637cd2e045b7f7efea0c5b173a34fc26ddf625ef09d5fd5f05df31768ed1c3e2',
-    'tabs-it-1024': '2e5eb4fc2df396e95068b0e5c779438e96622b04b451ae442f3d404ed34e0018',
-    'tabs-it-800': '1111c7b80f5c563e9256feef7102c548744b78e60ebf5337790373d4a81b573d',
+    'lib-bookmarks-en-1024': '59192f43a094c7aa9565a0cd76a8fa419ba4f555f9326829edf83c708e9dabb1',
+    'lib-bookmarks-en-800': '0e4095f119f7b34aca12fb18567c6725f0f3c59e797108370c3d35c8a9c36584',
+    'lib-bookmarks-it-1024': '6effcd7b0888af8a9fcc9f4f0c63816099a41b8c1c69c402d13216f65a93d24b',
+    'lib-bookmarks-it-800': '68e71fd753046fa499b10954a12d489f38ce7045886d5fec9ec792a494ce4191',
+    'lib-downloads-en-1024': '97cf99b8919591e9724f690d53d76c82742af62bd7e124a1b381398c79169ce5',
+    'lib-downloads-en-800': '36738fa0402c6b815a4f57d8cd5f776fe28c0ad2e73237a1cb20da90ff19a2ca',
+    'lib-downloads-it-1024': '63a4078e8c0266b336b54408a83d58d33ce850325629d90799fc282372bc60db',
+    'lib-downloads-it-800': '4f029bc91c81bc5c74072e55df38319e4cf2089a4e470e5b34754c8aad5adf22',
+    'lib-empty-en-1024': '3fa2b2915b459c4579e96f2a9f6fa76d9e6cff32f306fd7175f59651d28a0650',
+    'lib-empty-en-800': '189554a26701b530d6892e4451d059d05018011cf8e556364255b413b727adcb',
+    'lib-empty-it-1024': 'c564bc916c5d90e66103b83a6098291285c9874912e3c7071d5b2377ef1a6a97',
+    'lib-empty-it-800': 'cc9023aef4327d7582d9024c6da3e626746bc3656114c644b4e67f41abbf1c17',
+    'lib-history-en-1024': '25eae14a20932b95043d395a55d32a7c69eb38de49d0d3c6b59bb7c4800fc758',
+    'lib-history-en-800': '1b66d912e1a6fac031a2a2f228577bd1444efdbe843a32aaeb57ca3c382fe3d4',
+    'lib-history-it-1024': '6e1e601deb59b4ec61508742a5ab7fd4263668481b0cf77b4ff430dab64ca65f',
+    'lib-history-it-800': '23620001b392f0c176bfd7eae56d53b2d204be75719db41beab53e790d5b8426',
+    'lib-move-en-1024': '4242c5f235d02a9606b1769010d146714dcc5b160cb69af55e4c841ff6c1142b',
+    'lib-move-en-800': '7a52226a92dab736053a9a97ad037827e44fb05ffb1098e3a318c48e4b0e071b',
+    'lib-move-it-1024': '8d9ea6bee0af6293acbf1d2782b1ee045562fe11dedc4fb06ab2d3445c7f89ed',
+    'lib-move-it-800': '4ba5c8139f8d1e75c9d8bf638b0a55d28d9f7f42b7b4826a56e431f3f6863b97',
+    'many-en-1024': '36af476ca5ed2c154d2f3a6aab80c7caad7a066ef7c9263e6bc6d1e3b133b787',
+    'many-en-800': '12fa39483967e374240bdb286e04506c64ea584005232be23d3d281524f87e36',
+    'many-it-1024': 'd9a5f77051453d9a612e0e03a94c6064b05ee38efae77ec66db56f6850474cc7',
+    'many-it-800': '1811c2e33bac7a9c2a749ec59b747fd55498c7aa02aee76b057f9c28bb7dd2b7',
+    'single-en-1024': 'a6eb5c2bed8fb57708184b1da8f77097e16598fe017c1e71acbfb534f286be63',
+    'single-en-800': '00b2d4323e9502787dd5a025cb46650fd90e27e3e38254480aecdaaa926f361f',
+    'single-it-1024': 'de4795afa3cb179ea30b00f462b2fbf122f47492389fe4ca6302394d6d965903',
+    'single-it-800': '210e35919b850ef8973a810a1ebf1b6a10cc9117e788a385dc6f4971aab14bf1',
+    'suggest-en-1024': 'e49d231a7d4f3e51d266b41d5d2ebc9e9a3f4f72699075aa0325e7c3210c6f05',
+    'suggest-en-800': 'c438c06f3c9185c279581c920211ca6124bd90c9a974ae2b3afaaf064bcd5f19',
+    'suggest-it-1024': 'f4ec09f70e701ffb570b6c6e3a4ff37c513f2a9d23c980f53ebef8dff9a82176',
+    'suggest-it-800': '9d523c7c2f443548ae6f08fb693b3b3a78ee303fec1c001e74dc2be18fe117f4',
+    'tabs-en-1024': '8cc8e4ef5ca79b5a4ec9841ea2273987ffaee2d413f3b66d521d6f3408b45d38',
+    'tabs-en-800': 'bb11afa6e4648f01cb8a986e1ad69469dd4ef3d61daedc2cef12d9f6f8b42dab',
+    'tabs-it-1024': '7d977a28c164bf87e41c0e706adb9185ec675c9c76866bc976c8ba277e431d7e',
+    'tabs-it-800': 'f6e10d5628b957a69e0e347776d8d23b518ac6ea306d449476cb242d865beef9',
+    'unloaded-en-1024': '97cf49d1427122afbf286dfda8555c0f761b1b1b24c7b51eb82a6b159d0b5a60',
+    'unloaded-en-800': '0f2d1bab4f6c7762d012a208567411de112d8732a26d03662c4089309eb30ade',
+    'unloaded-it-1024': 'e4b189109dd6dae8f82b219f6c00f6117cc357368d2bb397e86d54da08e17a29',
+    'unloaded-it-800': '616c29c620708d5d85e7d95915c831243ac5a2d18f939fb4e9f7aaea6a806612',
 }
 CHROME_UI_PIN = "PIN-FROM-FIRST-RUN"
 
@@ -1454,6 +1482,7 @@ class ChromeUiTests(unittest.TestCase):
             "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT), "-I", str(ROOT / "sdk/netsurf/port"),
             *icons.defines(), str(HERE / "chrome_ui_test.c"), str(ROOT / "sdk/netsurf/port/chrome_ui.c"),
             str(ROOT / "sdk/netsurf/port/tabs.c"), str(ROOT / "sdk/netsurf/port/suggest.c"),
+            str(ROOT / "sdk/netsurf/port/library.c"),
             *(str(ROOT / t) for t in toolkit), "-o", str(cls.binary)], check=True, cwd=ROOT)
 
     def run_binary(self, *args, env=None):
@@ -1468,6 +1497,12 @@ class ChromeUiTests(unittest.TestCase):
     def test_units(self):
         self.assertIn("chrome_ui unit ok", self.run_binary("unit"))
 
+    def test_library_model(self):
+        self.assertIn("chrome_ui library ok", self.run_binary("library"))
+
+    def test_interaction(self):
+        self.assertIn("chrome_ui interact ok", self.run_binary("interact"))
+
     def test_frames_english_and_italian(self):
         shots = os.environ.get("CIUKI_B7_SHOTS")
         with tempfile.TemporaryDirectory(prefix="b7ui-", dir=self.out) as temp:
@@ -1477,7 +1512,7 @@ class ChromeUiTests(unittest.TestCase):
                          "it": {"LC_MESSAGES": "it_IT.UTF-8", "CIUKI_LOCALE_DIR": str(folder / "locale")}}
             digests = {}
             for size in ((800, 600), (1024, 768)):
-                for scenario in ("single", "tabs", "suggest"):
+                for scenario in ("single", "tabs", "suggest", "many", "unloaded", "lib-bookmarks", "lib-move", "lib-history", "lib-downloads", "lib-empty"):
                     pair = {}
                     for language, env in languages.items():
                         target = folder / f"{scenario}-{language}-{size[0]}.xrgb"
@@ -1491,6 +1526,9 @@ class ChromeUiTests(unittest.TestCase):
                             Path(shots).mkdir(parents=True, exist_ok=True)
                             Image.frombytes("RGB", size, raw, "raw", "BGRX").save(Path(shots) / f"{scenario}-{language}-{size[0]}.png")
                     self.assertNotEqual(pair["en"], pair["it"], f"{scenario} {size}")
+            if os.environ.get("CIUKI_B7_PRINT"):
+                import json
+                print("B7-DIGESTS", json.dumps(digests, indent=1, sort_keys=True))
             fresh = {k: v for k, v in digests.items() if CHROME_UI_FRAMES.get(k, CHROME_UI_PIN) == CHROME_UI_PIN}
             if fresh:
                 import json

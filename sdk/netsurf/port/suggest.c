@@ -62,15 +62,11 @@ static int score(const struct ciuki_suggest_entry *e, char words[][64], unsigned
 	return total;
 }
 
-unsigned ciuki_suggest(const struct ciuki_suggest_entry *entries, unsigned count,
-		const char *query, struct ciuki_suggestion *out, unsigned max)
+static unsigned split_words(const char *query, char words[][64])
 {
-	char words[4][64];
-	unsigned nwords = 0, n = 0;
+	unsigned nwords = 0;
 	const char *p = query;
 
-	if (max > CIUKI_SUGGEST_MAX)
-		max = CIUKI_SUGGEST_MAX;
 	while (p && *p && nwords < 4) {
 		size_t len;
 		while (*p == ' ')
@@ -85,6 +81,28 @@ unsigned ciuki_suggest(const struct ciuki_suggest_entry *entries, unsigned count
 		nwords++;
 		p += strcspn(p, " ");
 	}
+	return nwords;
+}
+
+int ciuki_text_matches(const char *query, const char *first, const char *second)
+{
+	char words[4][64];
+	unsigned nwords = split_words(query, words);
+
+	for (unsigned i = 0; i < nwords; i++)
+		if ((!first || find(first, words[i]) < 0) && (!second || find(second, words[i]) < 0))
+			return 0;
+	return 1;
+}
+
+unsigned ciuki_suggest(const struct ciuki_suggest_entry *entries, unsigned count,
+		const char *query, struct ciuki_suggestion *out, unsigned max)
+{
+	char words[4][64];
+	unsigned nwords = split_words(query, words), n = 0;
+
+	if (max > CIUKI_SUGGEST_MAX)
+		max = CIUKI_SUGGEST_MAX;
 	if (!nwords || !max)
 		return 0;
 	for (unsigned i = 0; i < count; i++) {
