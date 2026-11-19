@@ -178,6 +178,17 @@ class Gdi32Tests(unittest.TestCase):
         self.assertIn('PASS copyrows costs', p.stdout)
         print(p.stdout, end='')
 
+    def test_colour_to_mono_key_in_source_encoding(self):
+        # fx-hlmenu: transparency masks of 16-bit window-compatible bitmaps.
+        sources = [s for s in self.sources if s != HERE/'engine_test.c'] + [HERE/'monomask_test.c']
+        binary = self.out/'monomask-tests'
+        subprocess.run(['clang', *self.flags, '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        *map(str, sources), str(self.fontlib), '-pthread', '-o', str(binary)], check=True, env=self.env)
+        p = subprocess.run([str(binary)], capture_output=True, text=True, env=self.env, timeout=300)
+        self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+        self.assertIn('PASS monomask', p.stdout)
+        print(p.stdout, end='')
+
     def test_gdi_memory_from_the_process_heap(self):
         # fx-hlplay round 2: no services page allocation per GDI object.
         sources = [s for s in self.sources if s != HERE/'engine_test.c'] + [HERE/'heap_test.c']

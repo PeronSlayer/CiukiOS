@@ -431,10 +431,17 @@ static int file_dispatch(struct process *p, struct trap_frame *tf)
             if(!e) e=display_refresh_query ? display_refresh_query(&q) : -ENOTTY;
             return e ? e : copy_to_user(tf->edx,&q,sizeof(q));
         }
-        /* sec-k04 device dispatch: merge this block together. */
+        /* sec-k04 device dispatch: merge this block together.
+         * fx-hlmenu: every command grant_input_devctl handles is listed here
+         * (tests/host/abi_devctl_unique.py checks it). INPUT_LEASE_ROUTE was
+         * missing since fx-dinputdirect: the desktop's first arm got
+         * -ENOTTY from the fallthrough and turned the route off for the
+         * session ("[desktop] lease ... route=unavailable"), so every
+         * full-screen game's mouse input kept going through the desktop. */
         if (tf->ecx==INPUT_POINTER_GET || tf->ecx==INPUT_POINTER_SET || tf->ecx==INPUT_POINTER_TRACK ||
             tf->ecx==INPUT_TOUCHPAD_GET || tf->ecx==INPUT_TOUCHPAD_SET || tf->ecx==INPUT_KEYBOARD_SET || tf->ecx==INPUT_HID_GET_CAPS || tf->ecx==INPUT_HID_GET_STATE ||
-            tf->ecx==INPUT_HID_CALIBRATE || tf->ecx==INPUT_JOY_CONTROL || tf->ecx==INPUT_FORCE_CONTROL) {
+            tf->ecx==INPUT_HID_CALIBRATE || tf->ecx==INPUT_JOY_CONTROL || tf->ecx==INPUT_FORCE_CONTROL ||
+            tf->ecx==INPUT_LEASE_ROUTE) {
             if (tf->edi || tf->ebp) return -EINVAL;
             return grant_input_devctl ? grant_input_devctl(p,(int32_t)tf->ebx,tf->ecx,tf->edx,tf->esi) : -ENOTTY;
         }

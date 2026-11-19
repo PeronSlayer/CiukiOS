@@ -57,6 +57,13 @@ DWORD W32API GetCurrentProcessId(void) { return 1; }
 DWORD W32API GetTickCount(void) { return 1; }
 /* The standalone PE's boundary reports the same Win9x convention as the
  * default personality; production GetRandomRgn now queries it explicitly. */
+/* fx-hlmenu: gdi32 imports the process heap functions since fx-hlplay
+ * round 2 (its private object heap); this replay has no kernel32. No heap:
+ * gdi32 keeps the services allocator, whose allocations the replay counts. */
+void *W32API HeapCreate(DWORD f,DWORD i,DWORD m) { (void)f;(void)i;(void)m;return 0; }
+BOOL W32API HeapDestroy(void *h) { (void)h;return 0; }
+void *W32API HeapAlloc(void *h,DWORD f,DWORD n) { (void)h;(void)f;(void)n;return 0; }
+BOOL W32API HeapFree(void *h,DWORD f,void *p) { (void)h;(void)f;(void)p;return 0; }
 DWORD W32API GetVersion(void) { return 0xc0000000u | (2222u << 16) | 0x0a04u; }
 BOOL W32API CreateDirectoryA(const char *p,void *s) { (void)p;(void)s;return 0; }
 BOOL W32API RemoveDirectoryA(const char *p) { (void)p;return 0; }

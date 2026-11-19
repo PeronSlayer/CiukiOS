@@ -4370,6 +4370,118 @@ static void hl_primary_run(DWORD bpp, BOOL x555) {
   discard();
   lease_555 = hl_x555 = 0;
 }
+/* fx-hlmenu: Half-Life's launcher menu (hl.exe 1.0, 640x480x16 lease, the
+ * HalfLifeLauncher window with child Button, Static and SysAnimate32
+ * windows). Its window covers the leased screen, so it is the primary
+ * window and its children draw into the 16-bit back buffer through their
+ * own DCs. On the trial machine (build 5aa45cc4) the owner-drawn buttons on
+ * the left never appeared and the animated title band showed misplaced
+ * rows. Each child here draws as the launcher does: the button with a
+ * SRCCOPY BitBlt from an 8-bit bitmap selected in a memory DC, the title
+ * animation with SetDIBitsToDevice of bottom-up 8-bit frames, both from the
+ * child's own DC at its own offset in the screen. */
+static uint16_t hl_menu_pack(BOOL x555, uint32_t rgb) {
+  return (uint16_t)(x555 ? ((rgb >> 9) & 0x7c00u) | ((rgb >> 6) & 0x3e0u) | ((rgb >> 3) & 0x1fu)
+                         : ((rgb >> 8) & 0xf800u) | ((rgb >> 5) & 0x7e0u) | ((rgb >> 3) & 0x1fu));
+}
+static void hl_menu_run(BOOL x555) {
+  lease_555 = hl_x555 = x555;
+  DWORD(W32API *compatible)(DWORD) = host_gdi_proc("CreateCompatibleDC");
+  DWORD(W32API *section)(DWORD, const void *, UINT, void **, HANDLE, DWORD) =
+      host_gdi_proc("CreateDIBSection");
+  DWORD(W32API *select)(DWORD, DWORD) = host_gdi_proc("SelectObject");
+  BOOL(W32API *blit)(DWORD, int, int, int, int, DWORD, int, int, DWORD) = host_gdi_proc("BitBlt");
+  int(W32API *to_device)(DWORD, int, int, DWORD, DWORD, int, int, UINT, UINT, const void *,
+                         const void *, UINT) = host_gdi_proc("SetDIBitsToDevice");
+  BOOL(W32API *delete_object)(DWORD) = host_gdi_proc("DeleteObject");
+  BOOL(W32API *delete_dc)(DWORD) = host_gdi_proc("DeleteDC");
+  CHECK(compatible && section && select && blit && to_device && delete_object && delete_dc);
+  HWND g = CreateWindowExA(0, "USER fixture", "Half-Life", WS_VISIBLE | WS_POPUP | WS_CLIPCHILDREN,
+                           0, 0, 640, 480, 0, 0, 0, 0);
+  CHECK(g);
+  ValidateRect(g, 0);
+  u32_pump();
+  struct u32_window *w = u32_window(g);
+  CHECK(w && w->surface.pixels);
+  w->redraw = 1;
+  struct dd_lease l;
+  CHECK(w32_user_display_lease((uintptr_t)g, 640, 480, 16, &l) == 0 && l.active && l.bpp == 16);
+  CHECK(MsgWaitForMultipleObjects(0, 0, 0, 1000, QS_ALLINPUT) == W32_WAIT_TIMEOUT);
+  CHECK(u32_display_primary(w));
+  const uint8_t *front = (const uint8_t *)(uintptr_t)frame_address;
+  CHECK(front);
+  /* The menu background, as the launcher's WM_ERASEBKGND paints it. */
+  HDC root = GetDC(g);
+  CHECK(root);
+  CHECK(FillRect(root, &(RECT){0, 0, 640, 480}, (HBRUSH)(uintptr_t)(1 + 1) /* COLOR_ACTIVECAPTION */));
+  CHECK(ReleaseDC(g, root));
+  ui_kernel_pause(20);
+  u32_flush_now();
+  /* An 8-bit bottom-up bitmap: index 1 yellow on index 0 dark grey; the
+   * top row (y 0) is index 2 red so orientation and offsets are visible. */
+  struct { DWORD size; LONG width, height; uint16_t planes, bpp; DWORD compression, bytes;
+           LONG xppm, yppm; DWORD used, important; uint32_t colors[256]; } info = {
+      40, 200, 30, 1, 8, 0, 0, 0, 0, 3, 3, {0x202020, 0xffcc00, 0xff0000}};
+  DWORD memory = compatible(0);
+  CHECK(memory);
+  void *bits = 0;
+  DWORD bitmap = section(memory, &info, 0, &bits, 0, 0);
+  CHECK(bitmap && bits);
+  for (UINT y = 0; y < 30; y++)
+    memset((uint8_t *)bits + (29 - y) * 200, y == 0 ? 2 : y < 15 ? 1 : 0, 200);
+  DWORD old = select(memory, bitmap);
+  CHECK(old);
+  /* The owner-drawn button, as WM_DRAWITEM paints it in its own DC. */
+  HWND button = CreateWindowExA(0, "USER fixture", "&New Game", WS_CHILD | WS_VISIBLE, 40, 150, 200, 30, g,
+                                0, 0, 0);
+  CHECK(button);
+  ValidateRect(button, 0);
+  u32_pump();
+  HDC dc = GetDC(button);
+  CHECK(dc);
+  CHECK(blit(U32_PTR(dc), 0, 0, 200, 30, memory, 0, 0, 0x00cc0020 /* SRCCOPY */));
+  CHECK(ReleaseDC(button, dc));
+  const struct u32_surface *back = u32_display_target(w);
+  CHECK(u32_display_primary(w) && back != &w->surface);
+  CHECK(w32_u16((const uint8_t *)back->pixels + 150 * back->pitch + 50 * 2) == hl_menu_pack(x555, 0xff0000));
+  CHECK(w32_u16((const uint8_t *)back->pixels + 160 * back->pitch + 50 * 2) == hl_menu_pack(x555, 0xffcc00));
+  ui_kernel_pause(20);
+  u32_flush_now();
+  CHECK(w32_u16(front + 150 * l.pitch + 50 * 2) == hl_menu_pack(x555, 0xff0000));
+  CHECK(w32_u16(front + 160 * l.pitch + 50 * 2) == hl_menu_pack(x555, 0xffcc00));
+  CHECK(w32_u16(front + 175 * l.pitch + 230 * 2) == hl_menu_pack(x555, 0x202020));
+  /* The title animation: 640x100 frames at (0, 60), bottom-up rows. */
+  HWND title = CreateWindowExA(0, "USER fixture", "", WS_CHILD | WS_VISIBLE, 0, 60, 640, 100, g, 0, 0, 0);
+  CHECK(title);
+  ValidateRect(title, 0);
+  u32_pump();
+  static uint8_t frame_rows[640 * 100];
+  info.width = 640;
+  info.height = 100;
+  for (UINT y = 0; y < 100; y++)
+    memset(frame_rows + (99 - y) * 640, y < 10 ? 2 : 1, 640);
+  for (UINT k = 0; k < 3; k++) {
+    dc = GetDC(title);
+    CHECK(dc);
+    CHECK(to_device(U32_PTR(dc), 0, 0, 640, 100, 0, 0, 0, 100, frame_rows, &info, 0) == 100);
+    CHECK(ReleaseDC(title, dc));
+    ui_kernel_pause(20);
+    u32_flush_now();
+  }
+  CHECK(w32_u16(front + 60 * l.pitch + 320 * 2) == hl_menu_pack(x555, 0xff0000));
+  CHECK(w32_u16(front + 69 * l.pitch + 320 * 2) == hl_menu_pack(x555, 0xff0000));
+  CHECK(w32_u16(front + 70 * l.pitch + 320 * 2) == hl_menu_pack(x555, 0xffcc00));
+  CHECK(w32_u16(front + 159 * l.pitch + 320 * 2) == hl_menu_pack(x555, 0xffcc00));
+  /* The button survived the animation. */
+  CHECK(w32_u16(front + 160 * l.pitch + 50 * 2) == hl_menu_pack(x555, 0xffcc00));
+  select(memory, old);
+  CHECK(delete_object(bitmap) && delete_dc(memory));
+  w32_user_display_release((uintptr_t)g);
+  u32_flush_now();
+  CHECK(DestroyWindow(g));
+  discard();
+  lease_555 = hl_x555 = 0;
+}
 static void test_hl_primary_surface(void) {
   if (!host_gdi_proc)
     return; /* tests/host/win32/input reuses this harness without gdi32 */
@@ -4381,6 +4493,10 @@ static void test_hl_primary_surface(void) {
   hl_primary_run(16, 0);
   hl_primary_run(32, 0);
   hl_primary_run(16, 1); /* fx-hlplay round 4: a 5:5:5 mode leases XRGB1555 */
+  hl_menu_run(0); /* fx-hlmenu: child windows of the primary window */
+  hl_menu_run(1);
+  puts("TRACE fx-hlmenu: the launcher's child windows (an owner-drawn button blitted from an 8-bit "
+       "bitmap, a SetDIBitsToDevice title animation) reach the leased screen at their own offsets");
   /* The fx-hlfix presenter sequence (grace frame, logo frames, dialog,
    * EBUSY retry, bounded EINVAL, regrant, EACCES, program frames) on the
    * production adapter, where its window is the primary window whenever
@@ -6045,7 +6161,11 @@ static void test_scroll_hint(void)
   HDC dc=GetDC(top);CHECK(dc);RECT update;
   CHECK(ScrollDC(dc,0,6,0,0,0,&update));
   CHECK(update.top==0 && update.bottom==6);
-  u32_flush_now();CHECK(!scroll_packets(from,w,&p,&rows));   /* held while the DC is out */
+  /* fx-hlmenu: since fx-hlplay a held DC's drawing is published while the
+   * DC stays out (Wine 10.0 win32u/dce.c flush_window_surfaces), its scroll
+   * with it; fx-deskaccel's test predates that and expected nothing before
+   * ReleaseDC. Either way the desktop gets exactly one SCROLL. */
+  u32_flush_now();CHECK(scroll_packets(from,w,&p,&rows)<=1);
   CHECK(ReleaseDC(top,dc));ui_kernel_pause(20);u32_flush_now();
   CHECK(scroll_packets(from,w,&p,&rows)==1 && p.scroll_dy==6 && p.scroll_dx==0 &&
         p.x==cx && p.y==cy+6 && (int)p.height==ch-6 && (int)p.width==cw);

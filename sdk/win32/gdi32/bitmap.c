@@ -585,11 +585,28 @@ BOOL W32API StretchBlt(HDC dst, int x, int y, int w, int height, HDC source,
     if (!mono_bits)
       return 0;
     mono.bits = mono_bits;
-    DWORD background = gdi_resolve_color(s, s->s.bk);
+    /* fx-hlmenu: a source pixel is the background when it equals the
+     * source's own encoding of the background colour, as on Windows (the
+     * colour is first mapped to the source device's physical colour) and
+     * Wine 10.0 dlls/win32u/dibdrv/bitblt.c (get_pixel_color(...,
+     * mono_fixup) then primitives.c convert_to_mono compares pixel values).
+     * Comparing the expanded RGB with the exact COLORREF never matched a
+     * colour that 5/6-bit channels or a palette cannot hold: a 16-bit
+     * compatible bitmap (a window DC on a 16-bit full-screen mode) or an
+     * 8-bit one got an all-foreground mask and lost its transparency. */
+    DWORD rgb = gdi_resolve_color(s, s->s.bk);
+    /* Every target layout has a palette or three channel masks
+     * (surface_layout, CreateBitmap, DIB sections); without them the
+     * expanded colour is compared as before. */
+    BOOL encoded = src.bpp <= 8 || (src.masks[0] && src.masks[1] && src.masks[2]);
+    DWORD background = encoded ? w32_dib_encode(&src, rgb) : rgb;
+    DWORD mask = src.bpp <= 8 ? (1u << src.bpp) - 1u
+                              : src.masks[0] | src.masks[1] | src.masks[2];
     for (unsigned yy = 0; yy < src.height; yy++)
       for (unsigned xx = 0; xx < src.width; xx++)
         w32_dib_put(&mono, (int)xx, (int)yy,
-                    w32_dib_rgb(&src, (int)xx, (int)yy) == background);
+                    encoded ? (w32_dib_raw(&src, (int)xx, (int)yy) & mask) == (background & mask)
+                            : w32_dib_rgb(&src, (int)xx, (int)yy) == background);
     src = mono;
   }
   BOOL result = gdi_blt(d, x, y, w, height, &src, p[0].x, p[0].y,
