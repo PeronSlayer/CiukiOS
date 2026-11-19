@@ -1523,7 +1523,12 @@ uint32_t w16_host_event(struct w16_host *h,unsigned i,int *done) {
             uint16_t binding=h->stubs.entries[stub].module_index;
             const char *module=(binding&0x8000u) && (binding&0x3fffu)<h->builtin_count?h->builtins[binding&0x3fffu].name:
                 (binding&0x3fffu) && (binding&0x3fffu)<=W16_MODULES_MAX?h->loader.modules[(binding&0x3fffu)-1].name:"?";
-            if(h->ops.trace)h->ops.trace(h->cookie,module,h->stubs.entries[stub].ordinal,"(undefined dynalink)");
+            /* fx-wormsinst: the record grammar of the kernel's demand log is
+             * token characters only; the old text "(undefined dynalink)" was
+             * rejected there (the trial log showed only `demand op=overflow`)
+             * and the import was never named. The name is now "#ordinal" and
+             * the miss is a lookup-miss record of the module. */
+            if(h->ops.demand)h->ops.demand(h->cookie,module[0]?module:"?",h->stubs.entries[stub].ordinal,0,0);
             return fail(h,i,"win16-undefined-dynalink",127);
         }
         if(e->kind!=W16_EXPORT_STUB)return fail(h,i,"win16-refused-export",127);

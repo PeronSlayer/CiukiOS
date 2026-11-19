@@ -233,8 +233,21 @@ def generate(spec, directory, index=0, media_name=None):
     if source.exists() or extracted.exists():
         raise ValueError('ISO scratch directory already exists')
     content = spec.get('content')
-    if content not in (None, 'is5'):
-        raise ValueError('ISO content: is5 or the default fixture tree')
+    if content not in (None, 'is5', 'local'):
+        raise ValueError('ISO content: is5, local or the default fixture tree')
+    local = None
+    if content == 'local':
+        # fx-wormsinst: the owner's own disc, read in place from legacy/local
+        # (never copied, never tracked): the image is mastered straight from
+        # that directory, Joliet names so 'Setup.now.exe' keeps its spelling.
+        root = Path(__file__).resolve().parents[2]
+        name = spec.get('source', '')
+        if not isinstance(name, str) or '..' in name.split('/') or not name.startswith('legacy/local/') or \
+                not all(c.isalnum() or c in '._-/' for c in name):
+            raise ValueError('local ISO source must be legacy/local/<path>')
+        local = root / name
+        if not local.is_dir():
+            raise ValueError('local ISO source absent: ' + name)
     files = {'README.TXT': b'Ciuki F4 optical fixture seed=1\n',
              'DATA/ODD.BIN': bytes((i * 17 + 3) & 255 for i in range(4099)),
              'DATA/EMPTY.BIN': b''}
@@ -245,19 +258,20 @@ def generate(spec, directory, index=0, media_name=None):
     if spec.get('joliet') and content is None:
         files['Caf\u00e9/Gr\u00fc\u00dfe.txt'] = 'Ciuki: caff\u00e8, Gr\u00fc\u00dfe.\n'.encode()
     try:
-        source.mkdir()
-        for path, data in sorted(files.items()):
-            p = source / path
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(data)
-        for p in [*source.rglob('*'), source]:
-            os.utime(p, (EPOCH, EPOCH))
+        if local is None:
+            source.mkdir()
+            for path, data in sorted(files.items()):
+                p = source / path
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(data)
+            for p in [*source.rglob('*'), source]:
+                os.utime(p, (EPOCH, EPOCH))
         args = ['xorriso', '-as', 'mkisofs', '-iso-level', str(level),
                 '--norock', '-V', label, '--modification-date=' + DATE,
                 '--set_all_file_dates', DATE, '-uid', '0', '-gid', '0']
         if spec.get('joliet'):
             args += ['-J']
-        args += ['-o', str(image), str(source)]
+        args += ['-o', str(image), str(local or source)]
         command(args)
         extracted.mkdir()
         result = command(['xorriso', '-osirrox', 'on', '-indev', str(image), '-extract', '/', str(extracted)])
@@ -270,7 +284,7 @@ def generate(spec, directory, index=0, media_name=None):
         manifest = {'generator': 'xorriso', 'level': level, 'joliet': bool(spec.get('joliet')),
                     **({'content': content} if content else {}),
                     'seed': 1, 'path': str(image.resolve()), 'size': image.stat().st_size,
-                    'declared_files': {p: hashlib.sha256(b).hexdigest() for p, b in sorted(files.items())},
+                    'declared_files': {} if local else {p: hashlib.sha256(b).hexdigest() for p, b in sorted(files.items())},
                     'entries': entries, 'independent_tool': 'xorriso -osirrox on -extract /',
                     'tool_version': command(['xorriso', '-version']).stdout,
                     'extract_output': (result.stdout + result.stderr)[-3000:]}

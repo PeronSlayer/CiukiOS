@@ -25,6 +25,7 @@ static HWND primary;
 static unsigned script_step;
 static uint32_t screen_crc;
 void app16_lz_checks(struct w16_host *,unsigned);
+void app16_lz_fault_checks(struct w16_host *,unsigned);
 void app16_files_init(void),app16_files_done(void),app16_gdi_init(void);
 void app16_files_put(const char *,const void *,size_t);
 unsigned app16_dos_path(unsigned,const char *);
@@ -235,10 +236,32 @@ static int W32API message_box(HWND owner,const char *text,const char *caption,un
 static int W32API save_dialog(struct open_dialog *d) {assert(d->max_file>13);strcpy(d->file,"C:\\CIUKI.TXT");return 1;}
 struct print_dialog {uint32_t size;HWND owner;HANDLE mode,names;HDC dc;uint32_t flags;uint16_t from,to,min,max,copies;HINSTANCE instance;intptr_t data;uintptr_t hook,setup;const char *print_name,*setup_name;HANDLE print_template,setup_template;};
 static int W32API print_dialog(struct print_dialog *d) {d->dc=(HDC)(uintptr_t)app16_printer_dc();assert(d->dc);return 1;}
+/* fx-wormsinst: a physical CD returns short reads, read errors and slow or
+ * retried completions; the kernel DOS backend can also report a count that
+ * is not the one asked for. Modes (app16_dos_fault.mode):
+ *  1 CF=1 AX=1Eh (read fault) at the AT-th DOS call; 2 every 3Fh asks for
+ *  KEEP bytes only; 3 every 3Fh reports COUNT+0x7000 bytes in AX; 4 the
+ *  AT-th call fails at the transport (ops.dos returns 5). */
+struct app16_dos_fault {unsigned mode,at,keep,calls;} app16_dos_fault;
+static uint32_t dos_real(void *opaque,struct w16_task *task,struct ciuki_w32_win16_args *r);
 static uint32_t dos(void *opaque,struct w16_task *task,struct ciuki_w32_win16_args *r) {
+    if(!r || !app16_dos_fault.mode)return dos_real(opaque,task,r);
+    unsigned op=r->eax>>8&255;unsigned k=++app16_dos_fault.calls;
+    if(app16_dos_fault.mode==1 && k==app16_dos_fault.at){r->eflags|=1;r->eax=(r->eax&~0xffffu)|0x1e;return 0;}
+    if(app16_dos_fault.mode==4 && k==app16_dos_fault.at)return 5;
+    if(app16_dos_fault.mode==2 && op==0x3f && (r->ecx&65535)>app16_dos_fault.keep)r->ecx=(r->ecx&~0xffffu)|app16_dos_fault.keep;
+    uint32_t asked=r->ecx&65535;
+    uint32_t e=dos_real(opaque,task,r);
+    if(app16_dos_fault.mode==3 && op==0x3f && !e && !(r->eflags&1))r->eax=(r->eax&~0xffffu)|((asked+0x7000u)&65535);
+    return e;
+}
+static uint32_t dos_real(void *opaque,struct w16_task *task,struct ciuki_w32_win16_args *r) {
     struct app16 *a=opaque;if(!r)return 0;
     unsigned op=r->eax>>8&255;uintptr_t result=0;DWORD count=0;
     uint32_t address=0;void *data=0;
+    if(getenv("CIUKI_APP16_DOSLOG"))   /* fx-wormsinst: the INT 21h registers the program uses */
+        fprintf(stderr,"DOSLOG ax=%04x bx=%04x cx=%04x dx=%04x si=%04x di=%04x ds=%04x es=%04x\n",r->eax&65535,r->ebx&65535,
+                r->ecx&65535,r->edx&65535,r->esi&65535,r->edi&65535,r->ds,r->es);
     if(op==0x3c || op==0x3d || op==0x3f || op==0x40) {
         uint32_t n=op==0x3c || op==0x3d?128:r->ecx&65535;
         if(w16_linear32(&active->selectors,(struct w16_address32){r->edx&65535,r->ds,0},n,op==0x3f,&address))return 487;
@@ -613,7 +636,7 @@ int app16_main(int argc, char **argv)
     const char *guest=getenv("CIUKI_APP16_GUEST");
     if (guest) app16_files_put(guest, image, n);
     if (!e) e = w16_host_task(h, image, (uint32_t)n, guest ? guest : argv[1], argv[2], "PATH=C:\\WINDOWS\0\0", 1, &task);
-    if (!e) app16_lz_checks(h,task);
+    if (!e) {app16_lz_checks(h,task);app16_lz_fault_checks(h,task);}
     if (!e) e = w16_host_execute(h, task);
     printf("app16 %s: status=%u exit=%u faults=%u calls=%u trace=%08x gdi=%u/%08x instructions=%llu\n",
            argv[1], e, e ? 0 : h->state[task].exit_code, a->faults, a->calls, a->trace_hash, a->gdi_calls,
