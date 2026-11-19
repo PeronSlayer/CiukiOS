@@ -862,6 +862,14 @@ msgctxt "dialog:clock"
 msgid "&Today"
 msgstr "&Oggi"
 
+#: apps/accessories/clock_view.c apps/accessories/help_topics.c
+msgid "Clock"
+msgstr "Orologio"
+
+#: apps/accessories/clock_view.c
+msgid "Shows the local time of the system time zone.\nCode: MIT."
+msgstr "Mostra l'ora locale del fuso orario del sistema.\nCodice: MIT."
+
 #: apps/accessories/clock_view.c
 msgid "About Clock"
 msgstr "Informazioni su Orologio"
@@ -1273,12 +1281,12 @@ msgid "Dialing Properties could not be opened."
 msgstr "Impossibile aprire Proprietà di composizione."
 
 #: apps/accessories/dialer.c
-msgid "Phone Dialer\r\n\r\nDials voice calls through your modem, using the location and calling card information in Dialing Properties."
-msgstr "Composizione numeri\r\n\r\nEffettua chiamate vocali tramite il modem, usando le informazioni su località e carta telefonica contenute in Proprietà di composizione."
-
-#: apps/accessories/dialer.c
 msgid "Dials voice calls through your modem, using Dialing Properties."
 msgstr "Effettua chiamate vocali tramite il modem, usando Proprietà di composizione."
+
+#: apps/accessories/dialer.c
+msgid "Phone Dialer\r\n\r\nDials voice calls through your modem, using the location and calling card information in Dialing Properties."
+msgstr "Composizione numeri\r\n\r\nEffettua chiamate vocali tramite il modem, usando le informazioni su località e carta telefonica contenute in Proprietà di composizione."
 
 #: apps/accessories/dialer.c
 msgid "About Phone Dialer"
@@ -1883,14 +1891,6 @@ msgstr "Calcolatrice;calcolo;memoria;percentuale;radice quadrata;aritmetica"
 #: apps/accessories/help_topics.c
 msgid "Calculator\n\nCalculator does standard arithmetic. Click the buttons or type\non the keyboard.\n\n  + - * /     Operators; Enter or = gives the result.\n  %           Percentage; @ square root; r reciprocal (1/x).\n  F9          Change sign.\n  Esc         Clear (C); Del clears the entry (CE).\n  Ctrl+L      Clear memory; Ctrl+R recall; Ctrl+M store;\n              Ctrl+P add to memory.\n\nCopy (Ctrl+C) puts the display on the clipboard and Paste\n(Ctrl+V) enters a number from it.\n"
 msgstr "Calcolatrice\n\nLa Calcolatrice esegue le operazioni aritmetiche standard. Fare\nclic sui pulsanti oppure digitare sulla tastiera.\n\n  + - * /     Operatori; Invio o = dà il risultato.\n  %           Percentuale; @ radice quadrata; r\n              reciproco (1/x).\n  F9          Cambia segno.\n  Esc         Cancella (C); Canc cancella la voce\n              (CE).\n  Ctrl+L      Cancella la memoria; Ctrl+R richiama;\n              Ctrl+M memorizza; Ctrl+P aggiunge alla\n              memoria.\n\nCopia (Ctrl+C) mette il display negli Appunti e Incolla (Ctrl+V)\ninserisce un numero dagli Appunti.\n"
-
-#: apps/accessories/clock_view.c apps/accessories/help_topics.c
-msgid "Clock"
-msgstr "Orologio"
-
-#: apps/accessories/clock_view.c
-msgid "Shows the local time of the system time zone.\nCode: MIT."
-msgstr "Mostra l'ora locale del fuso orario del sistema.\nCodice: MIT."
 
 #: apps/accessories/help_topics.c
 msgid "Clock;calendar;time;date;analog;digital;month"
@@ -3030,6 +3030,11 @@ msgid "&Refresh"
 msgstr "&Aggiorna"
 
 #: apps/accessories/mixer_view.c
+msgctxt "menu:mixer-options"
+msgid "E&xit"
+msgstr "&Esci"
+
+#: apps/accessories/mixer_view.c
 msgctxt "menu:mixer-help"
 msgid "&About Volume Control"
 msgstr "&Informazioni su Controllo volume"
@@ -3918,12 +3923,12 @@ msgid "Save changes to the recording?"
 msgstr "Salvare le modifiche alla registrazione?"
 
 #: apps/accessories/recorder.c
-msgid "Save WAV"
-msgstr "Salva WAV"
+msgid "Open WAV (PCM or ADPCM, up to 60 seconds)"
+msgstr "Apri WAV (PCM o ADPCM, fino a 60 secondi)"
 
 #: apps/accessories/recorder.c
-msgid "Cannot open: recording exceeds the 60 second limit or file is too large."
-msgstr "Impossibile aprire: la registrazione supera il limite di 60 secondi o il file è troppo grande."
+msgid "Save"
+msgstr "Salva"
 
 #: apps/accessories/recorder.c
 #, c-format
@@ -3933,6 +3938,14 @@ msgstr "Operazione sul file non riuscita (errore %d)"
 #: apps/accessories/recorder.c apps/accessories/scandisk_view.c apps/accessories/update_view.c
 msgid "Ready"
 msgstr "Pronto"
+
+#: apps/accessories/recorder.c
+msgid "Save WAV"
+msgstr "Salva WAV"
+
+#: apps/accessories/recorder.c
+msgid "Cannot open: recording exceeds the 60 second limit or file is too large."
+msgstr "Impossibile aprire: la registrazione supera il limite di 60 secondi o il file è troppo grande."
 
 #: apps/accessories/recorder.c
 msgid "Recording GSM 6.10 (60 second limit)"
@@ -3964,16 +3977,8 @@ msgid "Sound object copied"
 msgstr "Oggetto audio copiato"
 
 #: apps/accessories/recorder.c
-msgid "Save the current recording before opening another."
-msgstr "Salvare la registrazione corrente prima di aprirne un'altra."
-
-#: apps/accessories/recorder.c
-msgid "Open WAV (PCM or ADPCM, up to 60 seconds)"
-msgstr "Apri WAV (PCM o ADPCM, fino a 60 secondi)"
-
-#: apps/accessories/recorder.c
-msgid "Save the current recording before starting a new one."
-msgstr "Salvare la registrazione corrente prima di iniziarne una nuova."
+msgid "Reverted to the saved file"
+msgstr "Ripristinata la versione salvata del file"
 
 #: apps/accessories/recorder.c
 #, c-format
@@ -4032,8 +4037,18 @@ msgstr "&Apri..."
 
 #: apps/accessories/recorder.c
 msgctxt "menu:recorder-file"
+msgid "&Save"
+msgstr "&Salva"
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-file"
 msgid "Save &As..."
 msgstr "Salva &con nome..."
+
+#: apps/accessories/recorder.c
+msgctxt "menu:recorder-file"
+msgid "&Revert"
+msgstr "&Ripristina"
 
 #: apps/accessories/recorder.c
 msgctxt "menu:recorder-file"
@@ -4327,6 +4342,23 @@ msgid "Not a valid update package"
 msgstr "Pacchetto di aggiornamento non valido"
 
 #: apps/accessories/update_centre.c
+msgid "This update is already installed on this computer."
+msgstr "Questo aggiornamento è già installato in questo computer."
+
+#: apps/accessories/update_centre.c
+msgid "This update was built for another version of CiukiOS and cannot be installed here."
+msgstr "Questo aggiornamento è stato creato per un'altra versione di CiukiOS e non può essere installato qui."
+
+#: apps/accessories/update_centre.c
+msgid "This update needs a newer CiukiOS Update program than this one."
+msgstr "Questo aggiornamento richiede una versione più recente del programma Aggiornamenti di CiukiOS."
+
+#: apps/accessories/update_centre.c
+#, c-format
+msgid "%.200s is not a valid CiukiOS update package."
+msgstr "%.200s non è un pacchetto di aggiornamento di CiukiOS valido."
+
+#: apps/accessories/update_centre.c
 #, c-format
 msgid "This computer runs CiukiOS identity %s; updates applied: %u."
 msgstr "Questo computer esegue CiukiOS con identità %s; aggiornamenti applicati: %u."
@@ -4456,23 +4488,6 @@ msgstr "Selezionare un aggiornamento per visualizzarne i dettagli."
 #: apps/accessories/update_view.c
 msgid "No updates are available to install. Copy a CiukiOS update package (.cup) to the Updates folder of Documents, insert the disk that holds it and click Check Removable Disks, or click Browse."
 msgstr "Nessun aggiornamento disponibile da installare. Copiare un pacchetto di aggiornamento di CiukiOS (.cup) nella cartella Updates di Documenti, inserire il disco che lo contiene e fare clic su Controlla dischi rimovibili, oppure fare clic su Sfoglia."
-
-#: apps/accessories/update_centre.c
-msgid "This update is already installed on this computer."
-msgstr "Questo aggiornamento è già installato in questo computer."
-
-#: apps/accessories/update_centre.c
-msgid "This update was built for another version of CiukiOS and cannot be installed here."
-msgstr "Questo aggiornamento è stato creato per un'altra versione di CiukiOS e non può essere installato qui."
-
-#: apps/accessories/update_centre.c
-msgid "This update needs a newer CiukiOS Update program than this one."
-msgstr "Questo aggiornamento richiede una versione più recente del programma Aggiornamenti di CiukiOS."
-
-#: apps/accessories/update_centre.c
-#, c-format
-msgid "%.200s is not a valid CiukiOS update package."
-msgstr "%.200s non è un pacchetto di aggiornamento di CiukiOS valido."
 
 #: apps/accessories/update_view.c
 #, c-format

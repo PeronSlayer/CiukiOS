@@ -242,6 +242,16 @@ msgid "Select &All"
 msgstr "Seleziona tutt&o"
 
 #: apps/paint/paint.c
+msgctxt "menu:paint-edit"
+msgid "Copy &To..."
+msgstr "Copia &in..."
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-edit"
+msgid "Paste &From..."
+msgstr "Incolla &da..."
+
+#: apps/paint/paint.c
 msgctxt "menu:paint-view"
 msgid "&Tool Box"
 msgstr "&Casella degli strumenti"
@@ -571,6 +581,14 @@ msgstr "Immagini JPEG (*.jpg)"
 #: apps/paint/paint.c
 msgid "All Files (*.*)"
 msgstr "Tutti i file (*.*)"
+
+#: apps/paint/paint.c
+msgid "Copy To (BMP, PNG, GIF or JPEG)"
+msgstr "Copia in (BMP, PNG, GIF o JPEG)"
+
+#: apps/paint/paint.c
+msgid "Paste From (BMP, PNG, GIF or JPEG)"
+msgstr "Incolla da (BMP, PNG, GIF o JPEG)"
 
 #: apps/paint/paint.c
 msgid "Save As (BMP, PNG, GIF or JPEG)"

@@ -145,7 +145,8 @@ void mixer_result(struct mixer_app *a, int result)
     mixer_refresh(a);
 }
 
-static const struct du_menu_item options_template[] = { {NC_("menu:mixer-options", "&Refresh"), MX_M_REFRESH, DU_KEY_F5, 0, 0} };
+static const struct du_menu_item options_template[] = { {NC_("menu:mixer-options", "&Refresh"), MX_M_REFRESH, DU_KEY_F5, 0, 0},
+    {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:mixer-options", "E&xit"), MX_M_EXIT, 0, 0, 0} };
 static const struct du_menu_item help_template[] = { {NC_("menu:mixer-help", "&About Volume Control"), MX_M_ABOUT, 0, 0, 0} };
 
 void mixer_attach(struct mixer_app *a, struct du_ui *u, const struct mixer_backend *backend)
@@ -154,8 +155,9 @@ void mixer_attach(struct mixer_app *a, struct du_ui *u, const struct mixer_backe
     memcpy(a->options_items, options_template, sizeof(options_template));
     memcpy(a->help_items, help_template, sizeof(help_template));
     a->options_items[0].label = C_("menu:mixer-options", a->options_items[0].label);
+    a->options_items[2].label = C_("menu:mixer-options", a->options_items[2].label);
     a->help_items[0].label = C_("menu:mixer-help", a->help_items[0].label);
-    a->menus[0] = (struct du_menu){C_("menu:mixer-bar", "&Options"), a->options_items, 1};
+    a->menus[0] = (struct du_menu){C_("menu:mixer-bar", "&Options"), a->options_items, 3};
     a->menus[1] = (struct du_menu){C_("menu:mixer-bar", "&Help"), a->help_items, 1};
     u->menus = a->menus; u->menu_count = 2;
     du_add(u, DU_GROUP, MX_GROUP, (struct du_rect){8, 28, 96, 230}, _("Master"));
@@ -233,6 +235,7 @@ void mixer_event(struct du_ui *u, const struct du_event *e, void *user)
         }
         else if (e->id == MX_MUTE) { a->mute = !a->mute; apply(a); }
         else if (e->id == MX_M_REFRESH) mixer_refresh(a);
+        else if (e->id == MX_M_EXIT) { if (a->quit) a->quit(a->host); }
         else if (e->id == MX_M_ABOUT) {
             if (du_about(u, _("Volume Control"), _("Playback and recording lines of the audio device.\nCode: MIT.")))
             du_message(u, 1, _("About Volume Control"), _("CiukiOS Volume Control - Classic computing, one woof at a time.\n"
