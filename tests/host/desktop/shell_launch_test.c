@@ -2022,6 +2022,15 @@ static void test_custom_launch_result(void)
     customize_launch_result=-ENOENT;assert(custom_open_path(path)==-ENOENT);
     assert(custom_open_path("/no-such-shortcut.lnk")==-ENOENT);
     assert(!customize_stream);shortcut_edit_fs=NULL;
+    {   /* fx-deskurgent: the Start menu lists a shortcut without ".lnk" (and not a plain file), as Windows 98 does. */
+        static struct sh_folder_snapshot snapshot; memset(&snapshot,0,sizeof(snapshot));
+        char plain[512]; snprintf(plain,sizeof(plain),"%s/readme.txt",directory);
+        FILE *f=fopen(plain,"wb");assert(f && !fclose(f));
+        snprintf(snapshot.folders[SH_ROOT_PROGRAMS],sizeof(snapshot.folders[0]),"%s",directory);
+        sh_folder_scan(&snapshot,SH_ROOT_PROGRAMS);
+        assert(snapshot.count==1 && !strcmp(snapshot.entries[0].label,"Game") && snapshot.entries[0].folder<0);
+        assert(!unlink(plain));
+    }
     customize_launch_result=15;assert(!unlink(path));assert(!rmdir(directory));
     puts("PASS fx-accfix5 customize: positive PID and zero succeed, negative launch and shortcut errors survive");
 }

@@ -669,6 +669,20 @@ void desk_damage_add(struct desk_damage *d, struct desk_box b, uint32_t w, uint3
     } else damage_reduce(d,rects,(unsigned)n); /* rects belong to the region */
     pixman_region32_fini(&region);
 }
+/* fx-deskurgent: an outline (drag or size frame) paints only a 3 px ring
+ * (DESK_OUTLINE_W, see the outline loop in scene()); damaging its whole box
+ * recomposed the window interior it merely surrounds. */
+void desk_damage_outline(struct desk_damage *d, struct desk_box b, uint32_t w, uint32_t h)
+{
+    if (b.w<=0 || b.h<=0) return;
+    int t=DESK_OUTLINE_W<b.h ? DESK_OUTLINE_W : b.h, side=DESK_OUTLINE_W<b.w ? DESK_OUTLINE_W : b.w;
+    desk_damage_add(d,(struct desk_box){b.x,b.y,b.w,t},w,h);
+    if (b.h>t) desk_damage_add(d,(struct desk_box){b.x,b.y+b.h-t,b.w,t},w,h);
+    if (b.h>2*t) {
+        desk_damage_add(d,(struct desk_box){b.x,b.y+t,side,b.h-2*t},w,h);
+        desk_damage_add(d,(struct desk_box){b.x+b.w-side,b.y+t,side,b.h-2*t},w,h);
+    }
+}
 static void fill(struct desktop *d, struct desk_box b, struct desk_box clip, uint32_t colour)
 {
     if (!desk_intersect(b,clip,&b)) return;
@@ -1776,7 +1790,7 @@ static void scene(struct desktop *d, struct desk_box clip)
         if(outline ? !d->v3_outline_window : !d->geometry_outline)continue;
         struct desk_box b=outline ? d->v3_outline : d->geometry_preview;
         struct desk_paint p=paint_of(d,clip);
-        for(int k=0;k<3;k++) {
+        for(int k=0;k<DESK_OUTLINE_W;k++) {
             uint32_t ink=k==1 ? 0xffffffu : 0x101010u;
             desk_paint_fill(&p,b.x+k,b.y+k,b.w-2*k,1,ink);
             desk_paint_fill(&p,b.x+k,b.y+b.h-1-k,b.w-2*k,1,ink);

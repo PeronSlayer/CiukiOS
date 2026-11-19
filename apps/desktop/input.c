@@ -451,7 +451,7 @@ void desk_geometry_end(struct desktop *d, int cancel)
 {
     int i=d->drag;
     if(d->geometry_outline) {
-        desk_damage_add(&d->damage,d->geometry_preview,d->width,d->height);
+        desk_damage_outline(&d->damage,d->geometry_preview,d->width,d->height);
         d->geometry_outline=0;
         if(i>=0 && !cancel) desk_move(d,i,d->geometry_preview.x,d->geometry_preview.y);
     }
@@ -756,11 +756,11 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
                 if (d->resize_edges & DESK_EDGE_BOTTOM) f.h += dy;
                 desk_resize(d, d->drag, f);
             } else if(desk_appearance_active && !(desk_appearance.effects&AP_FULL_DRAG)) {
-                if(d->geometry_outline) desk_damage_add(&d->damage,d->geometry_preview,d->width,d->height);
+                if(d->geometry_outline) desk_damage_outline(&d->damage,d->geometry_preview,d->width,d->height);
                 d->geometry_preview=d->clients[d->drag].frame;
                 d->geometry_preview.x=d->mouse_x-d->drag_x; d->geometry_preview.y=d->mouse_y-d->drag_y;
                 d->geometry_outline=1;
-                desk_damage_add(&d->damage,d->geometry_preview,d->width,d->height);
+                desk_damage_outline(&d->damage,d->geometry_preview,d->width,d->height);
             } else desk_move(d, d->drag, d->mouse_x - d->drag_x, d->mouse_y - d->drag_y);
         } else title_track(d);
         int target=d->v3_pointer_window && (d->clients[d->v3_pointer_window-1].v3_pointer&DESK_V3_CAPTURE) ?

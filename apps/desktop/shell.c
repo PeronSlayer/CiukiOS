@@ -213,6 +213,8 @@ static const struct icon_map icon_table[] = {
     {"input-keyboard", desk_icon_generic, NULL, desk_icon_generic32},
     {"audio-card", desk_icon_audio, NULL, desk_icon_audio32},
     {"audio-volume-high", desk_icon_audio, NULL, desk_icon_audio32},
+    {"audio-volume-medium", desk_icon_audio, NULL, desk_icon_audio32},
+    {"audio-volume-low", desk_icon_audio, NULL, desk_icon_audio32},
     {"audio-volume-muted", desk_icon_audio, NULL, desk_icon_audio32},
     {"network-wired", desk_icon_network_wired, NULL, NULL},
     {"network-offline", desk_icon_network_offline, NULL, NULL},
@@ -321,6 +323,14 @@ static const uint32_t *large_icon(const char *name,int size)
     else if(!strcmp(name,"ciuki-computer")) portrait_badge(pixels,size,size*5/8,size-size*5/8,size-size*5/8);
     strcpy(cache[count].name,name); cache[count].size=size; cache[count].generation=generation; cache[count].pixels=pixels;
     count++; bytes+=needed; return pixels;
+}
+/* fx-deskurgent: the speaker of the tray and of the volume notification:
+ * Tango's four states (status/audio-volume-*), muted first, then by level in
+ * thirds as the GNOME and Windows 98 volume icons change. */
+const char *desk_volume_icon_name(int volume, int muted)
+{
+    if (muted || volume <= 0) return "audio-volume-muted";
+    return volume < 34 ? "audio-volume-low" : volume < 67 ? "audio-volume-medium" : "audio-volume-high";
 }
 const uint32_t *desk_shell_icon(const char *name, int size)
 {
@@ -642,6 +652,23 @@ static void link_delete(struct desktop *d, int link, unsigned flags)
     int r=desk_folder_delete_request(d,paths,1,flags);
     if (r==-EBUSY) desk_shell_message(d,_("Desktop"),_("Another file operation is in progress.\nTry again when it has finished."),1);
     else if (r) desk_shell_notify_error(d,_("Cannot delete the shortcut"),r);
+}
+/* fx-deskurgent: Windows 98 never shows the extension of a shortcut (the
+ * lnkfile class carries NeverShowExt), whatever "Hide file extensions" says.
+ * The desktop keeps the file name in label (it keys the saved position and
+ * the rename) and draws this display form. */
+int desk_shortcut_hides_extension(const char *name)
+{
+    size_t n=name ? strlen(name) : 0;
+    return n>4 && !strcasecmp(name+n-4,".lnk");
+}
+static const char *icon_shown(const struct sh_icon *ic, char *buffer, size_t size)
+{
+    if ((!ic->icon || strcmp(ic->icon,"folder")) && desk_shortcut_hides_extension(ic->label)) {
+        snprintf(buffer,size,"%.*s",(int)(strlen(ic->label)-4),ic->label);
+        return buffer;
+    }
+    return ic->label;
 }
 static const char *icon_position_name(const struct desktop *d, int index)
 {
@@ -2176,8 +2203,8 @@ static void tooltip_text(const struct desktop *d, char *text, size_t size)
                 e->meta.ino==d->sh.folder->summary_meta.ino && e->meta.modified==d->sh.folder->summary_meta.modified &&
                 e->meta.size==d->sh.folder->summary_meta.size)
                 snprintf(text,size,"%s",d->sh.folder->summary_text);
-            else snprintf(text,size,"%s — %s",e->name,fm_type_name(e,type,sizeof(type)));
-        } else snprintf(text,size,"%s",d->sh.icons[k].label);
+            else { char shown[FM_NAME]; snprintf(text,size,"%s — %s",icon_shown(&d->sh.icons[k],shown,sizeof(shown)),fm_type_name(e,type,sizeof(type))); }
+        } else { char shown[FM_NAME]; snprintf(text,size,"%s",icon_shown(&d->sh.icons[k],shown,sizeof(shown))); }
         return;
     }
     if (d->sh.tooltip>=256 && d->sh.tooltip<256+SH_PROGRAM_TRAY) {
@@ -2835,7 +2862,7 @@ static void draw_tray(struct desktop *d, struct du_canvas *canvas)
     struct desk_box ni = network_icon_box(d);
     du_icon_blit(&c, ni.x, ni.y, desk_shell_icon(net_icon, SH_TRAY_ICON_SIZE), SH_TRAY_ICON_SIZE,
                  d->sh.network.present && !net_disabled ? DU_ICON_NORMAL : DU_ICON_DISABLED);
-    const uint32_t *speaker = desk_shell_icon(d->sh.muted ? "audio-volume-muted" : "audio-volume-high", SH_TRAY_ICON_SIZE);
+    const uint32_t *speaker = desk_shell_icon(desk_volume_icon_name(d->sh.volume, d->sh.muted), SH_TRAY_ICON_SIZE);
     struct desk_box vi = volume_icon_box(d);
     du_icon_blit(&c, vi.x, vi.y, speaker, SH_TRAY_ICON_SIZE, d->sh.mixer_state < 0 ? DU_ICON_DISABLED : DU_ICON_NORMAL);   /* muted: Tango's red cross */
     if (d->sh.media.removable_mask & ~7u) {
@@ -3583,7 +3610,8 @@ static int label_pitch(const struct desktop *d) { return !SH_LABEL_NATIVE ? desk
 static int icon_lines_full(const struct desktop *d, int k)
 {
     char lines[LABEL_MAX_LINES][32];
-    return label_lines(d, d->sh.icons[k].label, lines, d->sh.icons[k].box.w-LABEL_INSET, LABEL_MAX_LINES);
+    char shown[FM_NAME];
+    return label_lines(d, icon_shown(&d->sh.icons[k],shown,sizeof(shown)), lines, d->sh.icons[k].box.w-LABEL_INSET, LABEL_MAX_LINES);
 }
 /* Windows 98 large-icon rule: a marked (selected or focused) icon shows its
  * full label, the others two lines. Not while the label is being renamed. */
@@ -3704,7 +3732,9 @@ static void draw_icons(struct desktop *d, struct desk_box clip)
         if (strcmp(ic->icon,"emblem-symbolic-link") && (ic->action==SH_ACT_WIN32_LINK || (extension && !strcasecmp(extension,".lnk"))))
             du_icon_blit(&c,ix+icon_size-16,iy+icon_size-16,desk_shell_icon("emblem-symbolic-link",16),16,DU_ICON_NORMAL);   /* G19: the link arrow */
         char lines[LABEL_MAX_LINES][32];
-        int count = label_lines(d,ic->label, lines,ic->box.w-LABEL_INSET,full ? LABEL_MAX_LINES : 2), widest = 0;
+        char shown_label[FM_NAME];
+        const char *shown=icon_shown(ic,shown_label,sizeof(shown_label));
+        int count = label_lines(d,shown, lines,ic->box.w-LABEL_INSET,full ? LABEL_MAX_LINES : 2), widest = 0;
         int hh = LABEL_H + (full ? (count - 2) * LABEL_PITCH : 0);
         for (int l = 0; l < count; l++) { int w = desk_text_measure(SH_LABEL_FONT, lines[l]); if (w > widest) widest = w; }
         int cell_width=ic->box.w;
@@ -3717,7 +3747,7 @@ static void draw_icons(struct desktop *d, struct desk_box clip)
             desk_paint_round_blend(&p, sel.x, sel.y, sel.w, sel.h, 4, desk_mix(0xffffffu, SH_HOT, 80), 130,
                                    desk_mix(0xffffffu, SH_HOT, 170), 235);
         /* The cached halo, then white text over it. */
-        const uint8_t *halo = !native ? empty_halo : label_halo_of(d,k, ic->label, lines, count, hh);
+        const uint8_t *halo = !native ? empty_halo : label_halo_of(d,k, shown, lines, count, hh);
         struct desk_box area;
         if (native && desk_intersect((struct desk_box){ic->box.x, top, ICON_CELL_W, hh}, b, &area))
             for (int32_t y = area.y; y < area.y + area.h; y++) {
@@ -7893,7 +7923,8 @@ int desk_shell_key(struct desktop *d, int code, int value)
                 size_t need=ciuki_match_repeated(d->sh.icon_typeahead,d->sh.icon_typeahead_length);
                 for (int off=1;off<=d->sh.icon_count;off++) {
                     int k=(s+off+d->sh.icon_count)%d->sh.icon_count;
-                    if (ciuki_match_prefix(d->sh.icons[k].label,d->sh.icon_typeahead,need)) { select_only(d,k); break; }
+                    char shown[FM_NAME];
+                    if (ciuki_match_prefix(icon_shown(&d->sh.icons[k],shown,sizeof(shown)),d->sh.icon_typeahead,need)) { select_only(d,k); break; }
                 }
                 return 1;
             }

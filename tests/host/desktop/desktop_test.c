@@ -2146,6 +2146,18 @@ static void test_powerdisp_case(unsigned w, unsigned h, const char *theme, const
         /* Keys while the flyout is open. */
         assert(desk_shell_key(&d,DU_KEY_RIGHT,1) && d.sh.want_backlight==2);
         d.sh.want_backlight=0; b.current=1; desk_shell_backlight_update(&d,&b);
+        /* fx-deskurgent: the slider's whole keyboard; the writes are the Fn keys' (want_backlight = level + 1). */
+        d.sh.want_backlight=0; b.current=3; desk_shell_backlight_update(&d,&b);
+        assert(desk_shell_key(&d,DU_KEY_UP,1) && d.sh.want_backlight==5);
+        assert(desk_shell_key(&d,DU_KEY_DOWN,1) && d.sh.want_backlight==4);
+        assert(desk_shell_key(&d,DU_KEY_HOME,1) && d.sh.want_backlight==1);
+        assert(desk_shell_key(&d,DU_KEY_LEFT,1) && d.sh.want_backlight==1 && d.sh.brightness_pick==1);   /* clamped at the bottom */
+        assert(desk_shell_key(&d,DU_KEY_END,1) && d.sh.want_backlight==8);
+        assert(desk_shell_key(&d,DU_KEY_RIGHT,1) && d.sh.want_backlight==8);                              /* clamped at the top */
+        assert(desk_shell_key(&d,DU_KEY_PGDN,1) && d.sh.want_backlight==7 && desk_shell_key(&d,DU_KEY_PGUP,1) && d.sh.want_backlight==8);
+        assert(desk_shell_key(&d,DU_KEY_UP,0) && d.sh.want_backlight==8);                                 /* a release changes nothing */
+        assert(desk_shell_key(&d,DU_KEY_HOME,1) && d.sh.want_backlight==1 && desk_shell_key(&d,DU_KEY_RIGHT,1) && d.sh.want_backlight==2);   /* the stored battery level the next checks expect */
+        d.sh.want_backlight=0; b.current=1; desk_shell_backlight_update(&d,&b);
         /* Unplugged -> AC: the AC level is none, so nothing; back on battery: the stored battery level. */
         d.sh.power_cfg.brightness[PP_AC]=100; power_poll(t23(62,1),3); desk_shell_backlight_update(&d,&b); assert(d.sh.want_backlight==8);
         d.sh.want_backlight=0; b.current=7; power_poll(t23(62,0),3); desk_shell_backlight_update(&d,&b); assert(d.sh.want_backlight==2);

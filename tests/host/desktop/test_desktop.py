@@ -47,14 +47,14 @@ RUN_GOLDEN = "0ce482466c858c0539240e9447b1f730d9300594cc28c5b4f50deabbcb3589b1" 
 SHUTDOWN_GOLDEN = "3598a4d1907f566728308886566090422bcb48077f8a91e7a416bd106be8bae0"   # fx-startbar: 24 px top bar, reviewed
 # fx-w98audit: the two dialogs frames show the Start menu with "&Log Off..." (access key L), reviewed.
 LOOK_GOLDENS = {
-    "ciuki-blue-desktop.ppm": "d6dee6a2bf9a406cace6dfa0d2a0bf6d874929ad6aef2b97501ff6e4dbd946ad",
-    "ciuki-blue-dialogs.ppm": "65ce87d41a519e77c1ce650ff373e477ecc8a350a1b35ff1ef56e8a26a00b3a3",
+    "ciuki-blue-desktop.ppm": "ecef7ae60a8e069d2f3c883f8b539dfccbadde347a98b0c435e0a55ef14f0290",
+    "ciuki-blue-dialogs.ppm": "569a0a84edec256d611d10cd5f094540f4c462b5b5ed5097fd07b234acf32281",
     "ciuki-blue-tray-disabled.ppm": "838ea4e3a5a9b89cc61a757668b320dd9f6f88b7c39b6281e81620d2dbf1d66c",
-    "ciuki-blue-tray-media.ppm": "d2aa20f38d3758a7ac846ceb275b7db75ac4a8f5d4cf9dc478436a4b3123f623",
-    "platinum-desktop.ppm": "7d80461922eeda584a6235f4fe61fd8555b03b673f26985c635bb4a497e4390d",
-    "platinum-dialogs.ppm": "fa685e0e7e5019a35b2967a19f018d816e0df9bd093a6372de0468cc5345c4e4",
+    "ciuki-blue-tray-media.ppm": "f1a01ca03a3c1a592971d848a6b161f3c5a1e2ad04d2eec3316789554ae80197",
+    "platinum-desktop.ppm": "3715935376bd370fdef2cf5695d32fe5dbd7f8cb9c15f90550eb302640feeced",
+    "platinum-dialogs.ppm": "9d4d8bc24017d2e9ecf624c2f1131d2495fa759a0496549d922d69b19850c32d",
     "platinum-tray-disabled.ppm": "b8f885338368fb28ae51c439a8b72ed862ab4216092fc7787aa870fd60ce9be7",
-    "platinum-tray-media.ppm": "4b27ac3be0a711e36a04f16c2de4951185cfd079e82f159f0010692c023e8ec1"
+    "platinum-tray-media.ppm": "4ba942672b46ec57501ef97258f7d2991f1fe7baba5c0c5ee45730e0d61ca152"
 }
 
 # Public set-1 codes the kernel reports for the QMP qcodes of the desktop cases (E0 keys | 0x100).

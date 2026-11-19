@@ -45,6 +45,16 @@ void upd_classify(struct upd_package *, const struct ciuki_update_job *status);
  * folder adds nothing. */
 unsigned upd_scan(const char *folder, struct upd_package *list, unsigned count, unsigned cap);
 const char *upd_state_text(enum upd_state);
+/* fx-deskurgent: Available updates lists only what can be installed (Windows
+ * Update offers what applies): ready packages and the one already staged.
+ * Applied, emptied, foreign and unreadable packages are not offered. */
+int upd_listed(enum upd_state);
+/* The sentence a Browse of an unlisted package answers with (path for an invalid one). */
+const char *upd_unlisted_text(enum upd_state, const char *path, char *out, size_t cap);
+/* The headline of the activity panel: the phase, then the package; a phase
+ * that already ends a sentence is not followed by a colon, and the version
+ * shows without its build metadata (everything from '+'). */
+void upd_activity_text(uint32_t phase, const char *phase_name, const char *title, const char *version, char *out, size_t cap);
 /* The status line of the installation, translated. */
 void upd_status_text(const struct ciuki_update_job *, char *out, size_t cap);
 /* The error of a refused action, translated. */
@@ -74,6 +84,8 @@ struct upd_app {
     char status_text[320], details[400];
     char labels[UPD_PACKAGES][96];
     struct du_item items[UPD_PACKAGES];
+    int visible[UPD_PACKAGES];   /* package index of each listed row */
+    unsigned visible_count;
 };
 /* The desktop refused the restart request (result is -errno). */
 void upd_restart_refused(struct upd_app *, int result);

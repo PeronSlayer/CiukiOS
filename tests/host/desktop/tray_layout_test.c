@@ -259,7 +259,7 @@ int main(void)
         language_indicator(); power_indicator();
         printf("TRAY_GEOMETRY %s %u width=%d clock=%d\n", desk_theme->name, d.width,
                desk_shell_tray_box(&d).w, du_text_width("12:00"));
-        icon(SH_TRAY_VOLUME, "audio-volume-high", 0); icon(SH_TRAY_NETWORK, "network-error", 1);
+        icon(SH_TRAY_VOLUME, desk_volume_icon_name(d.sh.volume, d.sh.muted), 0);   /* fx-deskurgent: the speaker follows the level */ icon(SH_TRAY_NETWORK, "network-error", 1);
         d.sh.media.removable_mask = 1u << 4; d.sh.mixer_state = -1; d.sh.muted = 1;
         geometry("12:00", 1);
         icon(SH_TRAY_VOLUME, "audio-volume-muted", 1); icon(SH_TRAY_MEDIA, "drive-removable-media", 0);

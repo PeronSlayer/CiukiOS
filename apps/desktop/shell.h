@@ -443,6 +443,8 @@ int desk_date_picture(const char *picture, int year, int month, int day, int wee
 extern const char *const desk_weekday_names[7];
 extern const char *const desk_month_names[12];
 void desk_shell_tray_damage(struct desktop *, int previous_width);
+int desk_shortcut_hides_extension(const char *name);   /* fx-deskurgent: ".lnk" is never shown (NeverShowExt) */
+const char *desk_volume_icon_name(int volume, int muted);   /* fx-deskurgent: Tango audio-volume-muted/low/medium/high */
 int desk_shell_power_update(struct desktop *, const struct ciuki_power_status *);
 /* G11: the power meter icon is shown (a valid record and "Show power meter
  * on taskbar"). */

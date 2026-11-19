@@ -352,6 +352,8 @@ void desk_folder_rename(struct desktop *d, int index)
     if(d->sh.text_editors[2]) {du_popups_close(d->sh.text_editors[2]);d->sh.text_editors[2]->count=0;}
     f->editing = index-3; f->select_all = 1; f->extension_pending = 0;
     snprintf(f->edit, sizeof(f->edit), "%s", f->model.entries[f->editing].name);
+    /* fx-deskurgent: a shortcut is edited without its hidden ".lnk" (Explorer's DefView label edit). */
+    if (desk_shortcut_hides_extension(f->edit) && f->model.entries[f->editing].meta.type!=FM_DIR) f->edit[strlen(f->edit)-4]=0;
     f->cursor = (unsigned)strlen(f->edit);
     desk_focus(d,-1); desk_damage_add(&d->damage,desk_shell_icon_extent(d,index),d->width,d->height);
 }
@@ -379,6 +381,9 @@ void desk_folder_rename_commit(struct desktop *d)
         desk_shell_message(d,_("Rename"),_("You must type a filename."),1);
         return;   /* the edit stays open, as in Explorer */
     }
+    /* The extension a shortcut hides comes back with the typed name. */
+    if (f->model.entries[f->editing].meta.type!=FM_DIR && desk_shortcut_hides_extension(f->model.entries[f->editing].name) &&
+        !desk_shortcut_hides_extension(typed) && strlen(typed)+4<sizeof(typed)) strcat(typed,".lnk");
     if (!strcmp(typed,f->model.entries[f->editing].name)) { rename_close(d); return; }
     snprintf(f->edit,sizeof(f->edit),"%s",typed);
     /* Preserve the caret's position in the trimmed text, including when

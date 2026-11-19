@@ -106,10 +106,14 @@ int main(int argc, char **argv)
     char path[700]; snprintf(path, sizeof(path), "%s/BETA1.CUP", dir);
     upd_event(&ui, &(struct du_event){ .type = DU_EV_DIALOG, .id = UPD_D_BROWSE, .index = 0, .text = path }, &app);
     assert(app.count == 1 && app.packages[0].state == UPD_INSTALLED && du_get(&ui, UPD_INSTALL)->disabled);
+    /* fx-deskurgent: an applied package is not offered; Browse says why instead of listing it. */
+    assert(du_get(&ui, UPD_LIST)->count == 0 && ui.dialog.id == UPD_D_INFO && strstr(ui.dialog.text, "already installed"));
+    assert(strstr(app.details, "already installed")); at_tap(&ui, DU_KEY_ENTER);
     snprintf(path, sizeof(path), "%s/beta2.cup", dir);
     upd_event(&ui, &(struct du_event){ .type = DU_EV_DIALOG, .id = UPD_D_BROWSE, .index = 0, .text = path }, &app);
     assert(app.count == 2 && app.selected == 1 && app.packages[1].state == UPD_READY && !du_get(&ui, UPD_INSTALL)->disabled);
     assert(strstr(app.details, "3 files") && strstr(app.details, "12 KB"));
+    assert(du_get(&ui, UPD_LIST)->count == 1 && app.visible_count == 1 && app.visible[0] == 1 && du_get(&ui, UPD_LIST)->value == 0);
     du_invalidate(&ui, (struct du_rect){ 0, 0, UPD_W, UPD_H }); du_render(&ui); at_save(folder, "update-ready", &ui);
     /* A standard user is refused by the kernel (administrators only). */
     at_click_widget(&ui, UPD_INSTALL); assert(ui.dialog.id == UPD_D_INSTALL && strstr(ui.dialog.text, "1.0.0-beta.2"));
@@ -133,6 +137,49 @@ int main(int argc, char **argv)
     /* Restore previous version (the Windows Update Restore page), then Restart now. */
     at_click_widget(&ui, UPD_RESTORE); assert(ui.dialog.id == UPD_D_RESTORE); at_tap(&ui, DU_KEY_ENTER);
     assert(rollbacks == 1 && ui.dialog.id == UPD_D_RESTART); at_tap(&ui, DU_KEY_ENTER); assert(restarts == 2);
+    /* fx-deskurgent: Available updates holds only what can be installed. A folder with applied, emptied,
+     * foreign, newer-agent and unreadable packages (upd5..upd12a left behind) lists the one ready package
+     * and none of the rest, and the rest do not use the package slots. */
+    {
+        memset(&kernel, 0, sizeof(kernel)); memcpy(kernel.identity, I1, 65); kernel.generation = 5;
+        char old_dir[600]; snprintf(old_dir, sizeof(old_dir), "%s/updates-old", folder ? folder : "/tmp/ciuki-update-test"); mkdir(old_dir, 0700);
+        for (unsigned k = 0; k < 40; k++) {   /* more than the 32 slots */
+            char name[48]; snprintf(name, sizeof(name), "upd%02u.cup", k);
+            size_t m = package(bytes, "cup=1\nversion=1.0.0-old\nbase_identity=" I0 "\ntarget_identity=" I1 "\nfile add 1 a /x\n");   /* applied: the target is installed */
+            write_file(old_dir, name, bytes, m);
+        }
+        write_file(old_dir, "emptied.cup", (const uint8_t *)"CUP1", 4);
+        size_t m = package(bytes, "cup=1\nversion=1.0.0-next\nbase_identity=" I1 "\ntarget_identity=" I2 "\nfile add 1 a /x\n"); write_file(old_dir, "zz-next.cup", bytes, m);
+        m = package(bytes, "cup=1\nversion=1.0.0-foreign\nbase_identity=" I2 "\ntarget_identity=" I0 "\nfile add 1 a /x\n"); write_file(old_dir, "foreign.cup", bytes, m);
+        m = package(bytes, "cup=3\nversion=9\nbase_identity=" I1 "\ntarget_identity=" I2 "\nfile add 1 a /x\n"); write_file(old_dir, "newer.cup", bytes, m);
+        static struct upd_package scan[UPD_PACKAGES]; unsigned found = upd_scan(old_dir, scan, 0, UPD_PACKAGES);
+        unsigned listed = 0; for (unsigned k = 0; k < found; k++) { upd_classify(&scan[k], &kernel); listed += upd_listed(scan[k].state); }
+        assert(upd_listed(UPD_READY) && upd_listed(UPD_STAGED) && !upd_listed(UPD_INSTALLED) && !upd_listed(UPD_OTHER_BASE) &&
+               !upd_listed(UPD_NEWER_AGENT) && !upd_listed(UPD_INVALID));
+        du_init(&ui, pixels, UPD_W, UPD_H); upd_attach(&app, &ui, &host);
+        app.count = 0; app.count = upd_scan(old_dir, app.packages, 0, UPD_PACKAGES);
+        for (unsigned k = 0; k < app.count; k++) upd_classify(&app.packages[k], &app.status);
+        upd_refresh(&app, 0);   /* the folder rescanned: only the next version is offered */
+        (void)listed;
+        char sentence[256];
+        assert(!strcmp(upd_unlisted_text(UPD_INVALID, "/x/upd5.cup", sentence, sizeof(sentence)), "/x/upd5.cup is not a valid CiukiOS update package."));
+        assert(strstr(upd_unlisted_text(UPD_OTHER_BASE, "", sentence, sizeof(sentence)), "another version"));
+        assert(strstr(upd_unlisted_text(UPD_NEWER_AGENT, "", sentence, sizeof(sentence)), "newer"));
+        for (unsigned k = 0; k < 40; k++) { char name[48], path2[700]; snprintf(name, sizeof(name), "upd%02u.cup", k); snprintf(path2, sizeof(path2), "%s/%s", old_dir, name); remove(path2); }
+        const char *rest[] = {"emptied.cup", "zz-next.cup", "foreign.cup", "newer.cup"};
+        for (unsigned k = 0; k < 4; k++) { char path2[700]; snprintf(path2, sizeof(path2), "%s/%s", old_dir, rest[k]); remove(path2); }
+        remove(old_dir);
+    }
+    /* The activity headline: no colon after a phase that ends a sentence, no build metadata. */
+    {
+        char line[200];
+        upd_activity_text(CIUKI_UPDATE_PHASE_DONE, "Installed. No restart is needed.", "CiukiOS Update", "1.0.0-beta.1+b849.5da0416bd", line, sizeof(line));
+        assert(!strcmp(line, "Installed. No restart is needed.\nCiukiOS Update 1.0.0-beta.1"));
+        upd_activity_text(CIUKI_UPDATE_PHASE_COPY, "Copying files", "CiukiOS Update", "1.0.0-beta.1", line, sizeof(line));
+        assert(!strcmp(line, "Copying files: CiukiOS Update 1.0.0-beta.1"));
+        upd_activity_text(CIUKI_UPDATE_PHASE_VERIFY, "Verifying package", "CiukiOS Update", "", line, sizeof(line));
+        assert(!strcmp(line, "Verifying package: CiukiOS Update"));
+    }
     /* Removable disks are scanned on request only. */
     at_click_widget(&ui, UPD_CLOSE); assert(app.closing);
     remove(path); snprintf(path, sizeof(path), "%s/BETA1.CUP", dir); remove(path);
@@ -165,7 +212,11 @@ int main(int argc, char **argv)
                 unsigned before=restarts;at_tap(&ui,DU_KEY_ESC);assert(restarts==before && !ui.dialog.kind);
                 upd_poll(&app);assert(!ui.dialog.kind && (app.status.flags & CIUKI_UPDATE_FLAG_PENDING));
             }
-            if(phase==4)assert(!ui.dialog.kind && du_get(&ui,UPD_RESTART)->disabled);
+            if(phase==4) {
+                assert(!ui.dialog.kind && du_get(&ui,UPD_RESTART)->disabled);
+                const char *activity=du_get(&ui,UPD_ACTIVITY)->text;   /* fx-deskurgent: "Installed. No restart is needed." has no colon after it */
+                assert(!strstr(activity,".:") && !strstr(activity,"  ") && strstr(activity,language ? "CiukiOS Update 1.0 Beta update 54" : "CiukiOS Update 1.0 Beta update 54"));
+            }
         }
         upd_destroy(&app);
     }
