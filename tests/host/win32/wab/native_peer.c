@@ -44,6 +44,25 @@ int main(int argc, char **argv)
         printf("PASS native write\n");
         return 0;
     }
+    if (!strcmp(argv[1], "rename")) {            /* fx-gap61 round 4: Find People / Mail edits keep the entry ids */
+        struct people_book *book = malloc(sizeof(*book));
+        if (people_load(dir, book)) return 1;
+        for (unsigned i = 0; i < book->count; i++) {
+            if (strcmp(book->contact[i].name, "Ann New")) continue;
+            struct people_contact before = book->contact[i], after = before;
+            strcpy(after.name, "Ann Native"); strcpy(after.email, "ann.native@example.com"); after.id = 999;   /* ignored: an edit keeps the id */
+            if (people_change(dir, &before, &after)) return 1;
+        }
+        free(book);
+        struct wab_group *g = calloc(WAB_GROUPS, sizeof(*g));
+        int n = wab_groups_load(dir, g, WAB_GROUPS);
+        if (n != 1) return 1;
+        strcpy(g[0].name, "Native Renamed Group");
+        if (wab_groups_save(dir, g, 1)) return 1;
+        free(g);
+        printf("PASS native rename\n");
+        return 0;
+    }
     if (!strcmp(argv[1], "read")) {
         struct people_book *book = malloc(sizeof(*book));
         if (people_load(dir, book)) { printf("FAIL people_load\n"); return 1; }

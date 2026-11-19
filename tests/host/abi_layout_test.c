@@ -556,6 +556,9 @@ _Static_assert(WAB_VCARD_FILE==0u && WAB_VCARD_STREAM==1u,"WAB_VCARD_FILE/WAB_VC
 _Static_assert(MAPI_TO==1u && MAPI_CC==2u && MAPI_BCC==3u,"MAPI_TO/MAPI_CC/MAPI_BCC");
 _Static_assert(DIALOG_MODAL==1u,"DIALOG_MODAL");
 _Static_assert(MAPI_E_USER_CANCEL==(HRESULT)0x80040113,"MAPI_E_USER_CANCEL");
+/* fx-gap61 round 4 (NW-9): IWABObject::LDAPUrl. */
+_Static_assert(WABOBJECT_LDAPURL_RETURN_MAILUSER==1u,"WABOBJECT_LDAPURL_RETURN_MAILUSER");
+_Static_assert(MAPI_E_NETWORK_ERROR==(HRESULT)0x80040115,"MAPI_E_NETWORK_ERROR");
 _Static_assert(sizeof(MAPINAMEID)==3*sizeof(void *),"MAPINAMEID size");
 _Static_assert(__builtin_offsetof(MAPINAMEID,lpguid)==0,"MAPINAMEID.lpguid");
 _Static_assert(__builtin_offsetof(MAPINAMEID,ulKind)==sizeof(void *),"MAPINAMEID.ulKind");

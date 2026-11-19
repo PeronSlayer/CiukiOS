@@ -146,6 +146,7 @@ check kernel.audio.device kind=kernel area=8 bound=1000 kernel=audio.device rows
 check kernel.audio.silent_stream kind=kernel area=8 bound=1000 kernel=audio.silent_stream rows=MM-3
 check kernel.audio.midi kind=kernel area=8 bound=1000 kernel=audio.midi rows=MM-9
 check kernel.network.nic kind=kernel area=8 bound=1000 kernel=network.nic rows=NW-1
+check kernel.network.adapters kind=kernel area=8 bound=1000 kernel=network.adapters rows=NW-1
 check kernel.network.dhcp kind=kernel area=8 bound=1000 kernel=network.dhcp rows=NW-2,NW-1
 check kernel.usb.controllers kind=kernel area=8 bound=1000 kernel=usb.controllers rows=IN-1,ST-6
 check kernel.usb.devices kind=kernel area=8 bound=1000 kernel=usb.devices rows=IN-1,ST-6

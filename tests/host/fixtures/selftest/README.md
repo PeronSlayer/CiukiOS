@@ -14,7 +14,9 @@ allowed absence, unexpected SKIP, exact known-failure and FAIL mappings;
 the original PASS figures and continuation/detail records remain recorded
 production output. None of these fixtures qualifies a QEMU deviation.
 
-Regenerated for the 40-check table of fx-selftest2 (39 PASS, 1 SKIP) by
+Regenerated for the 42-check table of fx-gap61 round 4 (41 PASS, 1 SKIP:
+`dos.mode` and `network.adapters` added since the 40-check table of
+fx-selftest2) by
 running `SelftestTests.setUpClass` and keeping `T23.LOG` and
 `t23-serial.txt`; the authored controller envelope is the final
 `LOG writes=1 error=0` line and the post-END `selftest.log` record whose

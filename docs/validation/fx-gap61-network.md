@@ -390,3 +390,113 @@ after 12 minutes as segment master. NW-6 can then drop `gap=no_runtime_check_yet
   the store is then read with the native Address Book code. ASan/UBSan with leak detection. The PE test checks the
   user32/comctl32 imports against the builtins.
 - `tests/host/net/mail_news_test.c`: named values survive `wab_from_people`/`wab_to_people`.
+
+## Round 5 (2026-11-19, `date -Is` returned `2026-11-19T20:36:31+01:00`; lane g61netr4, the lead's network round 4; base `ae00630c2`)
+
+Lead decisions on the round 4 questions: (1) add the kernel self-test check recording each network card's PCI IDs;
+(2) stable entry ids as Windows, with a one-time migration of the shared store; (3) a program's own .wab file is read
+and written back; (4) Import shows its progress window when MAPI_DIALOG asks for it; (5) no domain controller is
+available, so the NW-6/NW-12 domain checks stay out of the manifest (recorded here; round 3's proposal stands for the
+day one exists).
+
+| Row | Before (round 4) | After (round 5) | Status |
+| --- | --- | --- | --- |
+| NW-1 | runtime checks name NW-1, no record of the adapters' PCI identity | kernel self-test `network.adapters` (manifest `kernel.network.adapters`): location, vendor:device, subsystem, revision, class and binding driver of every PCI network controller, bound or not | partial: NDIS by ND13 (exact-hash evidence) |
+| NW-9 | .wab lists, vCard X- names, NetMeeting/Digital IDs, RecipOptions/LDAPUrl, Import progress, entry ids that change on edit, a .wab file only seeded once | all six done; the program's .wab file read and written back | done (host) |
+| NW-6, NW-12 | domain checks proposed, not in the manifest | unchanged by decision 5 (no domain controller) | partial |
+
+### Sources (round 5)
+
+- Microsoft Learn WAB reference: IWABObject::LDAPUrl (URL "must begin with ldap://"; server only: Find with the server
+  filled in; one result: details; several: Find with the results; WABOBJECT_LDAPURL_RETURN_MAILUSER returns the single
+  result, MAPI_E_AMBIGUOUS_RECIPIENT for several; anonymous bind by default; LDAP_AUTH_NEGOTIATE; MAPI_UNICODE),
+  IAddrBook::RecipOptions and IAddrBook::QueryDefaultRecipOpt ("This method is not implemented."), IWABObject::Import
+  and WABIMPORTPARAM (MAPI_DIALOG "a dialog box with a progress bar"), "Importing and Exporting Named Properties Through
+  vCards" (`HKLM\Software\Microsoft\WAB\WAB4\NamedVCardProps\{GUID}`, "X-..." types, DWORD for a numeric name, string
+  for a string name, PT_TSTRING only; the page's text says subkeys, its .reg example values: both are read).
+  https://learn.microsoft.com/en-us/windows/win32/api/wabapi/nf-wabapi-iwabobject-ldapurl,
+  https://learn.microsoft.com/en-us/windows/win32/api/wabiab/nf-wabiab-iaddrbook-recipoptions,
+  https://learn.microsoft.com/en-us/windows/win32/api/wabiab/nf-wabiab-iaddrbook-querydefaultrecipopt,
+  https://learn.microsoft.com/en-us/windows/win32/api/wabapi/ns-wabapi-wabimportparam,
+  https://learn.microsoft.com/en-us/previous-versions/windows/desktop/wab/-wab-vcardprops
+- mingw-w64 headers (Public Domain): `wabapi.h` (IWABObject::LDAPUrl signature, WABOBJECT_LDAPURL_RETURN_MAILUSER 1),
+  `wabiab.h` (IAddrBook RecipOptions slot), `wabtags.h` (PR_USER_X509_CERTIFICATE 0x3A70 PT_MV_BINARY,
+  PR_USER_CERTIFICATE 0x3A22). Neither mingw-w64 nor Wine 10.0 defines PR_WAB_DL_ENTRIES; Wine 10.0 still has no wab32.
+- .wab layout: libwab (pboettch/libwab, `libwab.h`, `libwab.c`, `pstwabids.h`; GPL, read as a format description, no
+  code copied): record header {live, 1, record id, property count, 0x20, two dwords, data length}, index table type
+  4000 {record id, offset}, text table type 34000 (0x40 bytes of UTF-16 and the record id), PR_MAB_MEMBER 0x8009 whose
+  items are 24 bytes then UTF-16 name, "SMTP", address. Exodus Intelligence, "Analysis of a Heap Buffer-Overflow
+  Vulnerability in Microsoft Windows Address Book" (2021,
+  https://blog.exodusintel.com/2021/08/05/analysis-of-a-heap-buffer-overflow-vulnerability-in-microsoft-windows-address-book/):
+  wab32.dll's own check that a fixed-size multi-valued property's size equals count times the element size (2, 4, 8,
+  16 bytes by type). One-off entry id: [MS-OXCDATA] 2.2.5.1. Not documented by any source: the two header dwords, the
+  meaning of the descriptor size field and of the text tables, the form of a member that names a contact of the same
+  file (read here as a 4-byte record id), whether Windows accepts a file written by another program.
+- NW-1: `docs/design/ndis-miniport-host-contract.md` (ND13: profiles keyed on exact PCI identity; "Measure exact
+  PCI/revision/subsystem" for the T23), `docs/design/hardware-id-coverage.md` (T23 `8086:1031`).
+- LDAP: RFC 4516 (URL), RFC 4515 (string filters), RFC 4511 (messages, filter CHOICE tags), X.690 (BER). X.509: RFC 5280
+  4.1, PEM: RFC 7468. Progress bar: Wine 10.0 `dlls/comctl32/progress.c` (PBM_SETRANGE32, PBM_SETPOS).
+
+### Decisions and implementation (round 5)
+
+28. **`network.adapters`** (`src/kernel/core/selftest_checks.c`, after `network.nic`, 1 s): one detail line per PCI
+    class 02h function (`pci_count`/`pci_get`) with the binding netif (`net_count`/`net_get`, weak); PASS when at least
+    one is recorded, SKIP `no_adapter`. A recording check: an unbound controller does not fail it (`network.nic` judges
+    the driver). Table 42 checks, bounds 719 s; pinned counts in `tests/host/test_selftest.py`, the acceptance order
+    (`scripts/test/acceptance_selftest.py`), `tests/host/test_acceptance.py` and the fixtures
+    `tests/host/fixtures/selftest/t23.*` regenerated as their README describes (they still held the 40-check table, so
+    four acceptance tests failed before this round too).
+29. **Stable entry ids** (decision 2). `contacts.tsv` version 3 ("CiukiOS Address Book 3 next=<n>", each line starting
+    with its decimal id) in `apps/files/people.c` and `sdk/win32/wab32/store.c`; `groups.tsv` version 2 in
+    `apps/mail/groups.c` and `store.c`. Older files read as ids 1..n by position, the same in every reader, so ids
+    handed out before the first write stay valid (the one-time migration happens at that write). An add takes `next`;
+    an edit keeps the stored id whatever the caller passes; a deleted id is never given again. wab32 entry ids carry
+    the id (bytes 24..27): SaveChanges finds its record by id (MAPI_E_NOT_FOUND once deleted, MAPI_E_OBJECT_CHANGED when
+    another writer changed it).
+30. **.wab distribution lists**: `wab_read_binary_records` (contacts first, then lists; record ids from the index; the
+    fixed-size multi-valued check of wab32.dll); members as one-off entry ids or 4-byte record ids, others dropped and
+    counted. Mail's Import and IWABObject::Import add them as groups (a taken name is skipped).
+31. **The program's .wab file** (decision 3, `sdk/win32/wab32/wabfile.c`): `<file>.ciukiwab` stays the working store
+    (its lock and format); WABOpen reads the file into it when the store is new or the file's size/FNV-1a stamp
+    (`source.sum`) differs, with the file's record ids as entry ids; every store save writes the file
+    (`wab_write_binary`) and the stamp; a missing file is created; a file without the .wab signature is refused
+    (MAPI_E_INVALID_PARAMETER) and never overwritten. The writer keeps the old header dwords and descriptors, copies a
+    record whose modelled fields are unchanged byte for byte, keeps the properties it does not model on a changed one,
+    rebuilds each text index for the property its old entries show (a new file: record index, then display name,
+    surname, given name, e-mail, nickname), writes members as Unicode one-off entry ids, and empties tables of unknown
+    type.
+32. **Import progress** (decision 4): MAPI_DIALOG opens a modeless dialog with a `msctls_progress32` bar
+    (CreateDialogIndirectParamA, PBM_SETRANGE32/PBM_SETPOS, messages pumped after each step), closed at the end.
+33. **vCard named properties**: VCardCreate appends `X-...` lines for the registered names the contact holds
+    (quoted-printable when needed); VCardRetrieve stores registered `X-...` types of the first card, creating the name
+    in `names.tsv`.
+34. **NetMeeting and Digital IDs tabs**: two more pages of the Properties sheet; data under the entry id in
+    `<book>\entries\<id>\` (conf.tsv; ids.tsv and n.cer), saved on OK (a new entry once it has its id), removed with the
+    contact. Call Now stays disabled (no NetMeeting). Certificates: DER or PEM, X.509 fields read for the list and the
+    Properties dialog, duplicates and non-certificates refused.
+35. **LDAPUrl** (`sdk/win32/wab32/ldapurl.c`): wsock32 loaded on use; anonymous LDAPv3 bind, one search, unbind;
+    responses reassembled from partial reads; entries become contacts through `wab_attribute`. Find People takes a
+    "Look in" label and pre-filled results; against a directory each filled field becomes a substring filter (values
+    escaped). LDAP_AUTH_NEGOTIATE: MAPI_E_NO_SUPPORT. New SDK constants `WABOBJECT_LDAPURL_RETURN_MAILUSER` and
+    `MAPI_E_NETWORK_ERROR` in `sdk/win32/include/w32/wab.h` (in `tests/host/abi_layout_test.c`).
+36. **RecipOptions/QueryDefaultRecipOpt**: unchanged MAPI_E_NO_SUPPORT, now asserted by the host test (the reference
+    documents both as not implemented).
+
+### Host evidence (round 5)
+
+- `tests/host/win32/wab/test_wab32.py`: 5 tests (new `test_stable_entry_ids`: a version 2/1 book migrates, rename keeps
+  the entry id through wab32 and through the native code, a deleted id is not reused). `test_methods_and_dialogs` adds
+  the NamedVCardProps exchange (registry values and subkeys, QP, PT_LONG not exchanged, first card only), the
+  NetMeeting/Digital IDs pages (authored self-signed certificate, PEM and DER, duplicate and non-certificate refused,
+  Properties fields, Export bytes, files under the entry id, removal with the contact), LDAPUrl against a scripted
+  server (BER of base/scope/equality/substrings/not/>=/and/or checked, replies split into 7-byte reads, one/several/none,
+  server only, refusals, MAPI_UNICODE, bind refused) and RecipOptions; Import's progress window and lists; the
+  program-file cycle (record ids as entry ids, delete and edit written back, unchanged record bytes kept, reopen,
+  external change followed, new file created, a text file refused). ASan/UBSan with leak detection.
+- `tests/host/net/mail_news_test.c` (`test_mail.py test_model`): the writer (unchanged record byte for byte, a kept
+  PR_USER_CERTIFICATE on a changed record, header dwords followed, text index rebuilt for display names including the
+  list, a new file's six tables, refusals) and Mail's import of the list as a group.
+- `tests/host/desktop/find_people_test.c` (`test_findnet.py`): version 3 store, migration, id kept on edit, stale id
+  refused, no reuse, malformed version 3 files refused.
+- `tests/host/selftest_checks_test.c` (`test_selftest.py`): `network.adapters` on the T23 profile (detail line,
+  figures), unbound controller, bare machine SKIP; the three profiles and the trial with 42 checks.

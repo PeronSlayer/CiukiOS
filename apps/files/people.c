@@ -4,9 +4,18 @@
 #include "people.h"
 #include "l10n.h"
 
-#define PEOPLE_HEADER "CiukiOS Address Book 2\n"  /* l10n-ignore */
+#define PEOPLE_HEADER "CiukiOS Address Book 3 next="  /* l10n-ignore */
+#define PEOPLE_HEADER_V2 "CiukiOS Address Book 2\n"  /* l10n-ignore */
 #define PEOPLE_HEADER_V1 "CiukiOS Address Book 1\n"  /* l10n-ignore */
-#define PEOPLE_BYTES (sizeof(PEOPLE_HEADER) + PEOPLE_CONTACTS * (324 + PEOPLE_EXTRA))
+#define PEOPLE_BYTES (sizeof(PEOPLE_HEADER) + 12 + PEOPLE_CONTACTS * (336 + PEOPLE_EXTRA))
+/* A decimal entry id: 1..PEOPLE_ID_MAX, no sign, no leading zero; the end of the digits in *end. */
+static int people_number(const char *s,uint32_t *out,const char **end)
+{
+    uint64_t v=0;const char *p=s;
+    if(*p<'1' || *p>'9')return 0;
+    for(;*p>='0' && *p<='9';p++) { v=v*10+(uint64_t)(*p-'0');if(v>PEOPLE_ID_MAX)return 0; }
+    *out=(uint32_t)v;*end=p;return 1;
+}
 static int contact_field(const char *s,size_t capacity,int required)
 {
     if(!memchr(s,0,capacity) || (required && !*s))return 0;
@@ -34,7 +43,7 @@ static int people_path(char *out,size_t capacity,const char *directory,const cha
 }
 int people_load(const char *directory,struct people_book *book)
 {
-    book->count=0;
+    book->count=0;book->next_id=1;
     char path[300];if(people_path(path,sizeof(path),directory,"contacts.tsv"))return -1;
     FILE *f=fopen(path,"rb");if(!f)return errno==ENOENT?0:-1;
     char *data=malloc(PEOPLE_BYTES+1);
@@ -42,26 +51,43 @@ int people_load(const char *directory,struct people_book *book)
     size_t n=fread(data,1,PEOPLE_BYTES,f);int error=ferror(f)?EIO:0;
     if(n==PEOPLE_BYTES)error=EFBIG;
     if(fclose(f) && !error)error=errno;
-    int version=0;
-    if(!error && n>=sizeof(PEOPLE_HEADER)-1 && !memchr(data,0,n))
-        version=!memcmp(data,PEOPLE_HEADER,sizeof(PEOPLE_HEADER)-1)?2:!memcmp(data,PEOPLE_HEADER_V1,sizeof(PEOPLE_HEADER_V1)-1)?1:0;
+    int version=0;size_t start=0;
+    if(!error && !memchr(data,0,n)) {
+        data[n]=0;
+        const char *after=NULL;uint32_t next=0;
+        if(n>=sizeof(PEOPLE_HEADER)-1 && !memcmp(data,PEOPLE_HEADER,sizeof(PEOPLE_HEADER)-1) &&
+           people_number(data+sizeof(PEOPLE_HEADER)-1,&next,&after) && *after=='\n') { version=3;book->next_id=next;start=(size_t)(after+1-data); }
+        else if(n>=sizeof(PEOPLE_HEADER_V2)-1 && !memcmp(data,PEOPLE_HEADER_V2,sizeof(PEOPLE_HEADER_V2)-1)) { version=2;start=sizeof(PEOPLE_HEADER_V2)-1; }
+        else if(n>=sizeof(PEOPLE_HEADER_V1)-1 && !memcmp(data,PEOPLE_HEADER_V1,sizeof(PEOPLE_HEADER_V1)-1)) { version=1;start=sizeof(PEOPLE_HEADER_V1)-1; }
+    }
     if(!error && !version)error=EINVAL;
     data[n]=0;
-    for(char *p=data+sizeof(PEOPLE_HEADER)-1;!error && p<data+n;) {
+    for(char *p=data+start;!error && p<data+n;) {
         char *end=strchr(p,'\n');
         if(!end || book->count==PEOPLE_CONTACTS) { error=end?EFBIG:EINVAL;break; }
-        *end=0;char *email=strchr(p,'\t'),*phone=email?strchr(email+1,'\t'):NULL,*extra=NULL;
+        *end=0;
+        uint32_t id=book->count+1;                        /* versions 1 and 2: the position (the migration) */
+        if(version==3) {
+            const char *digits_end=NULL;
+            if(!people_number(p,&id,&digits_end) || *digits_end!='\t' || id>=book->next_id) { error=EINVAL;break; }
+            for(unsigned k=0;k<book->count;k++)if(book->contact[k].id==id)error=EINVAL;
+            if(error)break;
+            p=(char *)digits_end+1;
+        }
+        char *email=strchr(p,'\t'),*phone=email?strchr(email+1,'\t'):NULL,*extra=NULL;
         if(!email || !phone) { error=EINVAL;break; }
         *email++=0;*phone++=0;
-        if(version==2 && (extra=strchr(phone,'\t'))) { *extra++=0;if(!*extra) { error=EINVAL;break; } }
+        if(version>=2 && (extra=strchr(phone,'\t'))) { *extra++=0;if(!*extra) { error=EINVAL;break; } }
         struct people_contact *c=&book->contact[book->count];
+        c->id=id;
         if(strlen(p)>=sizeof(c->name) || strlen(email)>=sizeof(c->email) || strlen(phone)>=sizeof(c->phone) || (extra && strlen(extra)>=sizeof(c->extra))) { error=EINVAL;break; }
         strcpy(c->name,p);strcpy(c->email,email);strcpy(c->phone,phone);strcpy(c->extra,extra?extra:"");
         if(!contact_valid(c)) { error=EINVAL;break; }
         book->count++;p=end+1;
     }
     free(data);
-    if(error) { book->count=0;errno=error;return -1; }return 0;
+    if(!error && version<3)book->next_id=book->count+1;
+    if(error) { book->count=0;book->next_id=1;errno=error;return -1; }return 0;
 }
 static int people_write(int fd,const char *data,size_t n)
 {
@@ -77,10 +103,13 @@ static int people_save(const char *directory,const struct people_book *book)
     char path[300],temporary[320];
     if(people_path(path,sizeof(path),directory,"contacts.tsv") || people_path(temporary,sizeof(temporary),directory,"contacts-XXXXXX"))return -1;
     int fd=mkstemp(temporary);if(fd<0)return -1;
-    int error=people_write(fd,PEOPLE_HEADER,sizeof(PEOPLE_HEADER)-1)?errno:0;
+    char header[sizeof(PEOPLE_HEADER)+12];
+    snprintf(header,sizeof(header),"%s%u\n",PEOPLE_HEADER,(unsigned)book->next_id);
+    int error=people_write(fd,header,strlen(header))?errno:0;
     for(unsigned i=0;!error && i<book->count;i++) {
-        const struct people_contact *c=&book->contact[i];char line[324+PEOPLE_EXTRA];
-        int n=snprintf(line,sizeof(line),c->extra[0]?"%s\t%s\t%s\t%s\n":"%s\t%s\t%s\n",c->name,c->email,c->phone,c->extra);
+        const struct people_contact *c=&book->contact[i];char line[336+PEOPLE_EXTRA];
+        if(!c->id || c->id>=book->next_id) { error=EINVAL;break; }
+        int n=snprintf(line,sizeof(line),c->extra[0]?"%u\t%s\t%s\t%s\t%s\n":"%u\t%s\t%s\t%s\n",(unsigned)c->id,c->name,c->email,c->phone,c->extra);
         if(n<0 || (size_t)n>=sizeof(line))error=EFBIG;
         else if(people_write(fd,line,(size_t)n))error=errno;
     }
@@ -99,12 +128,12 @@ int people_change(const char *directory,const struct people_contact *before,cons
     unsigned at=book->count;
     if(!error && before) {
         unsigned found=0;
-        for(unsigned i=0;i<book->count;i++)if(contact_equal(before,&book->contact[i])) { at=i;found++; }
+        for(unsigned i=0;i<book->count;i++)if(contact_equal(before,&book->contact[i]) && (!before->id || before->id==book->contact[i].id)) { at=i;found++; }
         if(found!=1)error=EAGAIN;
     }
-    if(!error && after && !before && book->count==PEOPLE_CONTACTS)error=ENOSPC;
+    if(!error && after && !before && (book->count==PEOPLE_CONTACTS || book->next_id>PEOPLE_ID_MAX))error=ENOSPC;
     if(!error) {
-        if(after) { book->contact[at]=*after;if(!before)book->count++; }
+        if(after) { uint32_t id=before?book->contact[at].id:book->next_id++;book->contact[at]=*after;book->contact[at].id=id;if(!before)book->count++; }
         else { memmove(book->contact+at,book->contact+at+1,(book->count-at-1)*sizeof(book->contact[0]));book->count--; }
         if(people_save(directory,book))error=errno;
     }
@@ -123,8 +152,8 @@ int people_add_many(const char *directory,const struct people_contact *list,unsi
         int duplicate=!contact_valid(&list[i]);
         for(unsigned j=0;!duplicate && j<book->count;j++)
             duplicate=!strcmp(book->contact[j].name,list[i].name) && !strcmp(book->contact[j].email,list[i].email);
-        if(duplicate || book->count==PEOPLE_CONTACTS) { ++*skipped;continue; }
-        book->contact[book->count++]=list[i];++*added;
+        if(duplicate || book->count==PEOPLE_CONTACTS || book->next_id>PEOPLE_ID_MAX) { ++*skipped;continue; }
+        book->contact[book->count]=list[i];book->contact[book->count++].id=book->next_id++;++*added;
     }
     if(!error && *added && people_save(directory,book))error=errno;
     if(error)*added=0;

@@ -773,7 +773,7 @@ static int group_accept(struct du_ui *ui, int button, void *ctx)
     int e = !name[0] || strlen(name) >= sizeof(g->name) || strpbrk(name, ",;\t") ? -EINVAL : 0;
     for (unsigned i = 0; !e && i < a->group_total; i++) if (i != at && !strcasecmp(a->groups[i].name, name)) e = -EEXIST;
     if (e) du_set_text(&d->items[8], e == -EEXIST ? _("Another group already has this name.") : _("Type a group name without commas or semicolons."));
-    if (!e) { strcpy(g->name, name); e = wab_group_set_members(g, a->book, d->items[7].text, bad, sizeof(bad)); }
+    if (!e) { strcpy(g->name, name); g->id = at < a->group_total ? a->groups[at].id : 0; e = wab_group_set_members(g, a->book, d->items[7].text, bad, sizeof(bad)); }   /* an edit keeps the group's id */
     if (e == -ENOENT) { char text[300]; snprintf(text, sizeof(text), _("\"%s\" is not in the Address Book."), bad); du_set_text(&d->items[8], text); }
     else if (e == -E2BIG) du_set_text(&d->items[8], _("A group can have at most 64 members."));
     if (!e) {
@@ -1052,7 +1052,7 @@ static __attribute__((noinline)) void dialog_result(struct mail_app *a, const st
     case MD_IMPORT: if (e->text) {
         unsigned skipped = 0; int r = wab_import_file(a->book_dir, e->text, &skipped);
         if (r < 0) info(a, r == -EINVAL ? _("The file is not a Windows Address Book (.wab), vCard, LDIF or comma-separated file.") : error_text(a, r, text, sizeof(text)), DU_DLG_ICON_WARNING);
-        else { snprintf(text, sizeof(text), _("%d contacts imported, %u skipped (already present or not contacts)."), r, skipped); info(a, text, DU_DLG_ICON_INFO); }
+        else { snprintf(text, sizeof(text), _("%d contacts and groups imported, %u skipped (already present or not contacts)."), r, skipped); info(a, text, DU_DLG_ICON_INFO); }
         if (a->mode == MAIL_BOOK && !groups_mode) mail_show_book(a);
         break; }
     case MD_EXPORT: if (e->text) {
