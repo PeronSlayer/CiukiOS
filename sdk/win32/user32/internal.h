@@ -296,7 +296,13 @@ void u32_layout_publish(struct u32_thread *, BOOL process);
 void u32_input_refresh(void);
 void u32_caret_preferences(void);
 BOOL u32_wire(struct u32_window *, UINT, const void *, UINT, int);
+BOOL u32_wire_token(struct u32_window *, UINT, const void *, UINT, int, DWORD *token); /* also returns the request token */
+int u32_about_register(DWORD token);   /* fx-aboutui round 4: 1 already closed, 0 waiting, -1 no room */
+BOOL u32_about_closed(DWORD token);
+void u32_about_release(DWORD token);
+BOOL u32_about_wire(HICON icon, const void *payload, UINT n, DWORD *token); /* ShellAbout with hWnd NULL: the icon rides the request */
 BOOL u32_window_icon(struct u32_window *); /* fx-exeicons: DESK_V3_WINDOW_ICON */
+BOOL u32_about_icon(struct u32_window *,HICON); /* fx-aboutui: the hIcon of ShellAbout, one-shot */
 BOOL u32_create_wire(struct u32_window *);
 BOOL u32_place(struct u32_window *);
 BOOL u32_order_wire(struct u32_window *, HWND, HWND, UINT);

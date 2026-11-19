@@ -60,7 +60,58 @@ BOOL u32_connect(void) {
   connected = 1;
   return 1;
 }
+/* fx-aboutui round 4: ShellAbout waits for DESK_V3_ABOUT_CLOSED (token of its DESK_LAUNCH request). The desktop sends it
+ * after the request's RESULT, which can already be pumped inside u32_wire: a close seen before the caller has registered
+ * its wait is kept in a small ring and found by u32_about_register. A registered wait is marked closed and its thread
+ * woken (QS_POSTMESSAGE) so that MsgWaitForMultipleObjectsEx returns. */
+#define ABOUT_WAITS 8u
+static struct about_wait { DWORD token, tid; BOOL closed; } about_waits[ABOUT_WAITS];
+static DWORD about_early[ABOUT_WAITS];
+static UINT about_early_next;
+static void about_closed_event(DWORD token) {
+  for (UINT i = 0; i < ABOUT_WAITS; i++)
+    if (about_waits[i].token == token) {
+      about_waits[i].closed = 1;
+      struct ciuki_w32_message_args a = {.action = W32_MSG_MARK,
+                                         .tid = about_waits[i].tid,
+                                         .bits = QS_POSTMESSAGE,
+                                         .message = {.wparam = QS_POSTMESSAGE}};
+      u32_message(&a);
+      return;
+    }
+  about_early[about_early_next++ % ABOUT_WAITS] = token;
+}
+/* Starts waiting for `token`; 1 when its close was already seen (nothing to wait for), 0 registered, -1 no free entry. */
+int u32_about_register(DWORD token) {
+  for (UINT i = 0; i < ABOUT_WAITS; i++)
+    if (about_early[i] == token) {
+      about_early[i] = 0;
+      return 1;
+    }
+  for (UINT i = 0; i < ABOUT_WAITS; i++)
+    if (!about_waits[i].token) {
+      about_waits[i].token = token;
+      about_waits[i].tid = u32_tid();
+      about_waits[i].closed = 0;
+      return 0;
+    }
+  return -1;
+}
+BOOL u32_about_closed(DWORD token) {
+  for (UINT i = 0; i < ABOUT_WAITS; i++)
+    if (about_waits[i].token == token)
+      return about_waits[i].closed;
+  return 1;
+}
+void u32_about_release(DWORD token) {
+  for (UINT i = 0; i < ABOUT_WAITS; i++)
+    if (about_waits[i].token == token)
+      w32_fill(&about_waits[i], 0, sizeof(about_waits[i]));
+}
 BOOL u32_wire(struct u32_window *w, UINT op, const void *data, UINT n, int fd) {
+  return u32_wire_token(w, op, data, n, fd, 0);
+}
+BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int fd, DWORD *out_token) {
   /* q3exec3: every per-window message names a live wire id and generation.
    * Once DESK_CLOSE is sent the desktop no longer has the window, and the
    * DESK_CLOSED answer clears the id: nothing after the close may name it
@@ -88,6 +139,8 @@ retry:
       du3_request(&u32_desktop, op, w ? w->wire : 0, w ? w->generation : 0, data, n, fd);
   if (!token)
     return u32_fail(1062);
+  if (out_token)
+    *out_token = token;
   if (op == DESK_ACCESS_PUBLISH || op == DESK_DAMAGE || op == DESK_V3_SOUND || op == DESK_TEXT_CARET)
     return 1;
   struct request request = {requests, token, w ? w->wire : 0, w ? w->generation : 0, u32_tid(), 0, 0};
@@ -445,6 +498,7 @@ static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
   if (p->opcode==DESK_ACCESS_EVENT) { u32_winevent_receive(p->access_event); return; }
   if (p->opcode==DESK_V3_SHELL_READY) return; /* restore completes before TaskbarCreated */
   if(p->opcode==DESK_V3_CONTRAST) { u32_contrast_load(p->flags,p->index,1); return; }
+  if(p->opcode==DESK_V3_ABOUT_CLOSED) { about_closed_event(p->request); return; }
   if(p->opcode==DESK_INPUT_STATE) {
     BOOL changed=0;
     if(p->index<=DESK_INPUT_VALUES)for(UINT k=1;k<=DESK_INPUT_VALUES;k++)

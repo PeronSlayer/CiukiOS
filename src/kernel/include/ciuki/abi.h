@@ -1256,7 +1256,13 @@ struct ciuki_security_link {
 #pragma pack(push, 4)
 
 /* F2-41: read-only, fixed copied device inventory (device-manager.md). */
-#define CIUKI_DEVICES_VERSION 2u
+/* fx-aboutui: version 3 appends the processor's CPUID identity (signature, brand index, cache sizes) and the
+ * build number (the commit count of the built source, 0 when unknown) after leases[]; every earlier offset is
+ * unchanged. */
+#define CIUKI_DEVICES_VERSION 3u
+#define CIUKI_CPU_CACHE_NONE 0u      /* cpu_cache_source: the processor reported no cache size */
+#define CIUKI_CPU_CACHE_LEAF2 1u     /* Intel CPUID function 2 descriptors (AP-485 table 3-7) */
+#define CIUKI_CPU_CACHE_EXT 2u       /* extended functions 8000_0005h/8000_0006h (AMD pub. 20734) */
 #define CIUKI_DEVICE_ACCELERATOR_ID 0x30010u
 #define CIUKI_DEVICES_MAX 64u
 #define CIUKI_DEVICE_RESOURCES 8u
@@ -1356,6 +1362,15 @@ struct ciuki_devices_info {
     struct ciuki_device_record devices[64];
     struct ciuki_driver_record drivers[16];
     struct ciuki_device_lease leases[64];
+    uint32_t cpu_signature;
+    uint32_t cpu_brand_index;
+    uint32_t cpu_extended_max;
+    uint32_t cpu_cache_source;
+    uint32_t cpu_cache_l1d_kb;
+    uint32_t cpu_cache_l1i_kb;
+    uint32_t cpu_cache_l2_kb;
+    uint32_t cpu_cache_l3_kb;
+    uint32_t build_number;
 };
 
 /* fx-lowres: read-only call 76, exact size; header version/size on input.
@@ -5082,7 +5097,7 @@ _Static_assert(__builtin_offsetof(struct ciuki_device_lease, state) == 36, "ciuk
 _Static_assert(__builtin_offsetof(struct ciuki_device_lease, generation) == 40, "ciuki_device_lease.generation offset");
 _Static_assert(__builtin_offsetof(struct ciuki_device_lease, start) == 44, "ciuki_device_lease.start offset");
 _Static_assert(__builtin_offsetof(struct ciuki_device_lease, end) == 52, "ciuki_device_lease.end offset");
-_Static_assert(sizeof(struct ciuki_devices_info) == 38536, "ciuki_devices_info size");
+_Static_assert(sizeof(struct ciuki_devices_info) == 38572, "ciuki_devices_info size");
 _Static_assert(_Alignof(struct ciuki_devices_info) == 4, "ciuki_devices_info alignment");
 _Static_assert(__builtin_offsetof(struct ciuki_devices_info, version) == 0, "ciuki_devices_info.version offset");
 _Static_assert(__builtin_offsetof(struct ciuki_devices_info, size) == 4, "ciuki_devices_info.size offset");
@@ -5103,6 +5118,15 @@ _Static_assert(__builtin_offsetof(struct ciuki_devices_info, boot_options) == 13
 _Static_assert(__builtin_offsetof(struct ciuki_devices_info, devices) == 264, "ciuki_devices_info.devices offset");
 _Static_assert(__builtin_offsetof(struct ciuki_devices_info, drivers) == 32520, "ciuki_devices_info.drivers offset");
 _Static_assert(__builtin_offsetof(struct ciuki_devices_info, leases) == 34696, "ciuki_devices_info.leases offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, cpu_signature) == 38536, "ciuki_devices_info.cpu_signature offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, cpu_brand_index) == 38540, "ciuki_devices_info.cpu_brand_index offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, cpu_extended_max) == 38544, "ciuki_devices_info.cpu_extended_max offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, cpu_cache_source) == 38548, "ciuki_devices_info.cpu_cache_source offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, cpu_cache_l1d_kb) == 38552, "ciuki_devices_info.cpu_cache_l1d_kb offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, cpu_cache_l1i_kb) == 38556, "ciuki_devices_info.cpu_cache_l1i_kb offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, cpu_cache_l2_kb) == 38560, "ciuki_devices_info.cpu_cache_l2_kb offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, cpu_cache_l3_kb) == 38564, "ciuki_devices_info.cpu_cache_l3_kb offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, build_number) == 38568, "ciuki_devices_info.build_number offset");
 
 /* f5-03a: frozen i386 Win32 records (2026-10-14). */
 #define CIUKI_W32_VERSION 0x1u

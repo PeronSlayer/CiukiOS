@@ -44,6 +44,15 @@ void si_build(struct si_tree *t, const struct si_input *in)
     if (d) {
         add(t, sys, SI_ITEM, _("Processor"), "%s", d->cpu_brand[0] ? d->cpu_brand : d->cpu_vendor);
         add(t, sys, SI_ITEM, _("CPU family/model/stepping"), "%u/%u/%u", d->cpu_family, d->cpu_model, d->cpu_stepping);
+        /* fx-aboutui: the CPUID identity the kernel exports (call 76 version 3) and the build as users read it. */
+        if (d->cpu_signature) add(t, sys, SI_ITEM, _("CPU signature"), _("%08X, brand index %u"), (unsigned)d->cpu_signature, d->cpu_brand_index);
+        if (d->cpu_cache_source != CIUKI_CPU_CACHE_NONE) {
+            if (d->cpu_cache_l1d_kb || d->cpu_cache_l1i_kb)
+                add(t, sys, SI_ITEM, _("L1 cache"), _("%u KB data, %u KB instruction"), d->cpu_cache_l1d_kb, d->cpu_cache_l1i_kb);
+            if (d->cpu_cache_l2_kb) add(t, sys, SI_ITEM, _("L2 cache"), _("%u KB"), d->cpu_cache_l2_kb);
+            if (d->cpu_cache_l3_kb) add(t, sys, SI_ITEM, _("L3 cache"), _("%u KB"), d->cpu_cache_l3_kb);
+        }
+        if (d->build_number) add(t, sys, SI_ITEM, _("Build number"), "%u", d->build_number);
     }
     add(t, sys, SI_ITEM, _("Memory"), _("%llu KB RAM, %llu KB free"), (unsigned long long)in->memory_total_kib,
         (unsigned long long)in->memory_free_kib);

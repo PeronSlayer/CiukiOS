@@ -277,6 +277,14 @@ static DWORD W32API help_fullpath(const char *input,DWORD size,char *out,char **
 }
 static DWORD W32API help_attributes(const char *path)
 { if (strstr(path,"missing")) { SetLastError(2); return UINT32_MAX; } return 0x20; }
+static const char *host_module_file;   /* fx-aboutui: GetModuleFileNameA of the test program */
+static DWORD W32API help_module_file(HANDLE module,char *path,DWORD size)
+{
+    (void)module;
+    DWORD n=host_module_file ? (DWORD)strlen(host_module_file) : 0;
+    if(!n || n>=size)return 0;
+    memcpy(path,host_module_file,n+1);return n;
+}
 static DWORD W32API help_windows_directory(char *path,UINT size)
 {
     static const char value[]="C:\\WINDOWS";
@@ -299,7 +307,8 @@ HANDLE W32API GetModuleHandleA(const char *s) {
 #define USER_EXPORT(name) {#name, (void *)name}
 void *W32API GetProcAddress(HANDLE h, const char *s) {
   if (h==HOST_KERNEL) return !strcmp(s,"GetFullPathNameA") ? (void *)help_fullpath : !strcmp(s,"GetFileAttributesA") ? (void *)help_attributes :
-      !strcmp(s,"GetWindowsDirectoryA") ? (void *)help_windows_directory : 0;
+      !strcmp(s,"GetWindowsDirectoryA") ? (void *)help_windows_directory :
+      !strcmp(s,"GetModuleFileNameA") ? (void *)help_module_file : 0;
   static const struct {
     const char *name;
     void *proc;
@@ -509,6 +518,13 @@ static uint64_t fake_ns;
  * RESULT (a PING queued before the desktop read a DESK_CLOSE, the
  * DESK_CLOSED it sends after the RESULT). */
 static void (*desk_reply_hook)(const struct ciuki_message *sent, BOOL after_result);
+/* fx-aboutui round 4: the fake desktop's About window. A ShellAbout request it accepts is closed by the user at once
+ * (about_close_after 0: DESK_V3_ABOUT_CLOSED right after the RESULT) or after that many empty polls of the channel
+ * (the call must stay blocked until then); about_never leaves it open (the connection ends the wait). */
+static UINT about_close_after, about_polls_left, about_requests, about_closes;
+static DWORD about_token;
+static BOOL about_never;
+static UINT about_drop_after;   /* with about_never: the connection ends after this many empty polls */
 /* Fake desktop lease: GRANTED (state 1) carries the full 72-byte tuple. */
 static void lease_event(DWORD id, DWORD generation, DWORD state, DWORD w,
                         DWORD h, DWORD bpp) {
@@ -689,6 +705,18 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
                  sent->data[1] == reject_opcode ? (DWORD)-12 : 0);
       if (sent->data[1] == reject_opcode)
         reject_opcode = 0;
+      else if (sent->data[1] == DESK_LAUNCH && !strncmp((const char *)sent->data + 20, "ciukiabout:", 11)) {
+        about_requests++;
+        if (about_never) { about_drop_after = 4; about_token = 0; }
+        else if (!about_close_after) {
+          CHECK(in_tail - in_head < 256);
+          desk_v3_message(&incoming[in_tail++ % 256], DESK_V3_ABOUT_CLOSED, 0, desk_get32(sent->data + 4), 0, 0);
+          about_closes++;
+        } else {
+          about_token = desk_get32(sent->data + 4);
+          about_polls_left = about_close_after;
+        }
+      }
     }
     if (desk_reply_hook)
       desk_reply_hook(sent, 1);
@@ -697,6 +725,13 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
   if (call == CIUKI_SYS_CHANNEL_RECV) {
     if(lease_hold_until && (int32_t)(GetTickCount()-lease_hold_until)<0)return (DWORD)-11;
     lease_hold_until=0;
+    if (in_head == in_tail && about_drop_after && !--about_drop_after)
+      u32_desktop.disconnected = 1;
+    if (in_head == in_tail && about_token && !--about_polls_left) {
+      desk_v3_message(&incoming[in_tail++ % 256], DESK_V3_ABOUT_CLOSED, 0, about_token, 0, 0);
+      about_token = 0;
+      about_closes++;
+    }
     if (in_head == in_tail)
       return (DWORD)-11;
     *(struct ciuki_message *)(uintptr_t)b = incoming[in_head++ % 256];
@@ -900,7 +935,11 @@ static unsigned g5b_locale_value=0x409;
 static BOOL g5b_display;
 
 static void (*quake_hook)(HWND h, UINT m);
+/* fx-aboutui round 4: a message posted before ShellAbout is dispatched by its wait loop; the owner is disabled then. */
+#define ABOUT_PROBE (0x8000u + 0x2b)   /* WM_APP + 0x2b */
+static UINT about_probes, about_probe_disabled, about_probe_polls;
 static LRESULT W32API procedure(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m==ABOUT_PROBE) { about_probes++; about_probe_polls=about_polls_left; about_probe_disabled+=!IsWindowEnabled(h); return 0; }
   if (quake_hook && (m==WM_KEYDOWN || m==WM_KEYUP || m==WM_CHAR || m==WM_SIZE)) quake_hook(h,m);
   if (m==WM_RENDERFORMAT && wp==CF_LOCALE) {
     HANDLE locale=GlobalAlloc(2,4); CHECK(locale); w32_put32(GlobalLock(locale),g5b_locale_value);
@@ -5795,6 +5834,7 @@ static void run(void) {
 #ifndef U32_TEST_EXTERNAL_MODULES
   test_g18_shell();
   test_shell_folder();
+  test_shell_about();
 #endif
   test_association_dde();
   test_raw_association_dde();

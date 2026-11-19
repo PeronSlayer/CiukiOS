@@ -296,6 +296,10 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections 
     -fsanitize=address,undefined -fno-sanitize-recover=undefined -I "$root/src/kernel/include" \
     "$root/tests/host/devices_test.c" "$root/src/kernel/drivers/ac97_codec.c" \
     -Wl,--gc-sections -o "$out/devices_test"
+# fx-aboutui: CPUID cache descriptor decoding.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/cpuid_cache_test.c" -o "$out/cpuid_cache_test"
+"$out/cpuid_cache_test"
 python3 -B -m unittest discover -s "$root/tests/host" -p test_hwreport.py
 "$out/devices_test"
 

@@ -2,7 +2,7 @@
 
 CiukiOS is dedicated to Ciuki, the dog in the original boot splash. *Classic computing, one woof at a time.*
 
-This is the authoritative list of third-party components shipped in the CiukiOS image or used to build it. The system's **About CiukiOS** dialog (Credits tab) shows the same entries (`apps/desktop/credits.inc`); `tests/host/test_credits.py` checks this file against the dialog data, the pins in `config/` and the notice files, so the three cannot drift. Notices installed in the image live in `/system/licenses` (Licences entry of the Credits tab opens that folder in Files).
+This is the authoritative list of third-party components shipped in the CiukiOS image or used to build it. The system's **About CiukiOS** window (Credits and Licences tabs) shows the same entries (`apps/desktop/credits.inc`); `tests/host/test_credits.py` checks this file against the dialog data, the pins in `config/` and the notice files, so the three cannot drift. Notices installed in the image live in `/system/licenses` (the Licence files button of the Licences tab opens that folder in Files).
 
 Status: **image** is installed in the image, **build only** is used to build or test it, **source only** is kept in the repository but not installed, **integrating** is being integrated and its notice is added with the integration.
 
@@ -21,7 +21,7 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | ACPICA | 20260930 | GPL-2.0-only (elected) | `docs/licenses/acpica-20260930-NOTICE.txt` | image |
 | Linux Synaptics/ALPS protocols | v6.12 | GPL-2.0-only | `docs/licenses/linux-v6.12-touchpad-NOTICES.txt` | image |
 | Linux serial mouse wire equations | v6.12 | GPL-2.0-or-later | `docs/licenses/serial-mouse-NOTICE.txt` | image |
-| pixman, X11 regions (integrating) | f2-95 | MIT | `third_party/pixman` | integrating |
+| pixman, X11 regions | 0.46.4 | MIT | `third_party/pixman` | integrating |
 | Linux ata_piix.c algorithms | v6.12 | GPL-2.0-or-later | `docs/licenses/ata-chipset-NOTICES.txt` | image |
 | Linux pata_via.c algorithms | v6.12 | GPL-2.0-only | `docs/licenses/ata-chipset-NOTICES.txt` | image |
 | Linux pata_sis.c algorithms | v6.12 | GPL-2.0-only | `docs/licenses/ata-chipset-NOTICES.txt` | image |
@@ -39,8 +39,8 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | USB ID Repository (hwdata) | 2026.06.26 | GPL-2.0-or-later | `docs/licenses/hwids-NOTICES.txt` | image |
 | Radeon MMIO 2D register port | Linux 6.12, ATI 6.14.6 | GPL-2.0 and MIT | `docs/licenses/radeon2d-NOTICES.txt` | image |
 | Radeon CP firmware | linux-fw 505662b1 | MIT | `third_party/firmware/radeon/LICENSE` | image |
-| X.Org nv 2D engine (integrating) | 0b6619fe | MIT-style | `docs/licenses/nv2d-NOTICES.txt` | integrating |
-| NVIDIA PIO FIFO table (integrating) | Linux v6.12 | NVIDIA permissive | `docs/licenses/nv2d-NOTICES.txt` | integrating |
+| X.Org nv 2D engine | 0b6619fe | MIT-style | `docs/licenses/nv2d-NOTICES.txt` | integrating |
+| NVIDIA PIO FIFO table | Linux v6.12 | NVIDIA permissive | `docs/licenses/nv2d-NOTICES.txt` | integrating |
 | Intel 2D: Haiku and Intel | r1beta5 / Linux v6.7 | MIT | `docs/licenses/intel2d-NOTICES.txt` | image |
 | VIA UniChrome native 2D port | v6.12 / 947c2727 | GPL-2.0 + MIT | `docs/licenses/unichrome-NOTICES.txt` | image |
 | SiS 2D (Thomas Winischhofer) | Linux v6.12 / X.Org | GPL-2.0-or-later / BSD-3 | `docs/licenses/sis-2d-NOTICES.txt` | image |
@@ -57,6 +57,18 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | NeoMagic 2D engine and cursor | v6.12 / X 6661bdd | GPL-2.0 and X11 | `docs/licenses/neomagic-NOTICES.txt` | image |
 | X.Org Chips HiQV engine and cursor | 9187d76bd4f8 | X11/MIT; header unspecified | `docs/licenses/chipshiqv-NOTICES.txt` | image |
 | X.Org Riva 128 driver fragments | 0b6619fec39f | MIT | `docs/licenses/riva128-NOTICES.txt` | image |
+| Linux agpgart and DRM AGP layer | Linux v6.1.100 | GPL-2.0; MIT-style grants | `third_party/linux-agpgart/NOTICE.txt` | image |
+| Linux HID core | Linux v6.12 | GPL-2.0, BSD-3-Clause | `third_party/linux-hid/NOTICE.txt` | image |
+| Linux DRI1 DRM modules | Linux v6.1.100 | GPL-2.0; MIT-style grants | `third_party/linux-dri1-drm/NOTICE.txt` | image |
+| Linux Savage DRM | Linux v6.1.100 | GPL-2.0; MIT-style grants | `third_party/linux-savage-drm/NOTICE.txt` | image |
+| Matrox WARP microcode | linux-firmware | Matrox permissive | `third_party/linux-firmware/matrox/LICENSE.mga` | image |
+| ATI Rage 128 CCE microcode | linux-firmware | MIT | `third_party/linux-firmware/r128/COPYING.MIT` | image |
+| libdrm headers | 2.4.134 | MIT | `third_party/libdrm-headers/NOTICE.txt` | image |
+| Mesa DRI drivers and headers | 7.11.2 | MIT; GPL-3.0+ exception | `third_party/mesa-7.11.2/NOTICE.txt` | image |
+| X.Org xf86-video-s3virge | 1.10.4 | MIT | `third_party/xf86-video-s3virge-1.10.4/NOTICE.txt` | image |
+| X.Org xf86-video-savage | 2.3.9 | MIT | `third_party/xf86-video-savage-2.3.9/upstream/COPYING` | image |
+| X.Org xf86-video-vesa | 2.3.0 | MIT | `third_party/xf86-video-vesa-2.3.0/upstream/COPYING` | image |
+| X.Org server headers (xaa, vgaHW) | 1.7.7 | MIT/X11 | `third_party/xorg-server-headers/COPYING` | image |
 
 ACPICA's audited sources are retained under `third_party/acpica/`; the serial
 mouse adaptation's exact upstream file and authors are in its notice above.
@@ -79,8 +91,10 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 
 | Component | Version / pin | Licence | Notice | Status |
 | --- | --- | --- | --- | --- |
-| Wine reused DLLs (22 PEs) | 10.0 | LGPL-2.1-or-later | `third_party/wine/COPYING.LIB` | image |
+| Wine reused DLLs | 10.0 | LGPL-2.1-or-later | `third_party/wine/COPYING.LIB` | image |
+| Wine 9.0 Direct3D modules | 9.0 | LGPL-2.1-or-later | `third_party/wine9-d3d/COPYING.LIB` | image |
 | musl C library parts in Wine | see notice | MIT | `third_party/wine/musl-COPYRIGHT.txt` | image |
+| libmspack (CHM, LZX, SZDD readers) | 55d50197 | LGPL-2.1-only | `sdk/win32/lz32/mspack/COPYING.LIB` | image |
 | NSIS installer fixture | 2.51 | zlib/libpng | `third_party/nsis/COPYING` | build only |
 
 ## Network and browser
@@ -133,6 +147,7 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | Tiny C Compiler | 0.9.27 | LGPL-2.1-or-later | `third_party/tcc/COPYING` | image |
 | Lua | 5.4.8 | MIT | `sdk/LICENSE` | image |
 | Open Watcom C/C++ | 1.9 | Watcom-1.0 | `config/openwatcom.json` | build only |
+| GNU parted FAT resizer | 3.6 | GPL-3.0-or-later | `third_party/parted-fatresize/COPYING` | image |
 
 ## Icons
 
@@ -140,7 +155,7 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 | --- | --- | --- | --- | --- |
 | Tango Icon Theme | 0.8.90 | Public Domain | `assets/icons/README.md` | image |
 | Ciuki portrait | approved asset | Project asset, not PD | `assets/brand/ciuki-logo.png` | image |
-| Ciuki cursor artwork | f2-99 | GPL-2.0 | `assets/cursors/README.md` | image |
+| Ciuki cursor artwork | this release | GPL-2.0 | `assets/cursors/README.md` | image |
 | FreeDOS CPIDOS CP437 font | 3.0 | GPL-2.0-or-later | `assets/fonts/upstream/freedos/COPYING.TXT` | integrating |
 
 ## Notes
@@ -156,7 +171,7 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 - The Ciuki portrait is a separate project asset, not part of Tango's Public Domain release, and must not be redrawn or replaced. Tango authors and the source archive hash are in `assets/icons/README.md` and `assets/icons/CREDITS.TXT`.
 - The Ciuki cursor SVGs and generated rasters are original project artwork drawn by OpenAI Codex for CiukiOS (2026-10-22), GPL-2.0. No Apple artwork is included. The inactive DMZ-White (CC BY-SA 3.0, Novell) and Hackneyed (MIT, Richard Ferreira) notices remain in `assets/cursors/` with their retained material.
 - The Wine DLLs are LGPL-2.1-or-later; corresponding source and the written offer are `third_party/wine/SOURCE-OFFER.txt`. A release must carry them before publication resumes.
-- The 22 reused Wine 10.0 PEs pinned by `config/wine-upper.json` are `actxprxy.dll` (fx-bc-oleoop), `advpack.dll`, `cabinet.dll`, `combase.dll`, `comctl32.dll`, `comdlg32.dll`, `coml2.dll`, `dplay.dll`, `dplayx.dll`, `dpwsockx.dll`, `msvcrt.dll`, `ole32.dll`, `oleaut32.dll`, `oledlg.dll`, `riched20.dll`, `riched32.dll`, `rpcrt4.dll`, `setupapi.dll`, `shcore.dll`, `shell32.dll`, `shlwapi.dll` and `wininet.dll`. Their upstream source is the Wine 10.0 commit recorded in `config/wine-pin.json` (`https://github.com/wine-mirror/wine/blob/b073859675060c9211fcbccfd90e4e87520dc2c2/`).
+- The 27 reused Wine 10.0 PEs pinned by `config/wine-upper.json` are `actxprxy.dll`, `advpack.dll`, `cabinet.dll`, `combase.dll`, `comctl32.dll`, `comdlg32.dll`, `coml2.dll`, `dplay.dll`, `dplayx.dll`, `dpwsockx.dll`, `msi.dll`, `msimsg.dll`, `msisip.dll`, `mspatcha.dll`, `msvcrt.dll`, `odbccp32.dll`, `ole32.dll`, `oleaut32.dll`, `oledlg.dll`, `riched20.dll`, `riched32.dll`, `rpcrt4.dll`, `setupapi.dll`, `shcore.dll`, `shell32.dll`, `shlwapi.dll` and `wininet.dll`. Their upstream source is the Wine 10.0 commit recorded in `config/wine-pin.json` (`https://github.com/wine-mirror/wine/blob/b073859675060c9211fcbccfd90e4e87520dc2c2/`).
 - Radeon R100/R200 CP firmware files `R100_cp.bin` and `R200_cp.bin` come from linux-firmware commit `505662b1f08ba6b5ecdc46da61bf5b30c8592698` (`https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/tree/radeon`); `third_party/firmware/radeon/WHENCE` and `LICENSE` retain the upstream MIT notice and AMD copyright. The current driver does not load or execute this firmware.
 - The DOS CP437 font is FreeDOS CPIDOS v3.0, copyright Henrique Peron, GPL-2.0-or-later, from [`dosbox-staging`'s retained EGA.CPI](https://github.com/dosbox-staging/dosbox-staging/blob/a722af9d015dd3162c4ad95e0a469b7e77040bb9/resources/freedos-cpi/EGA.CPI); its pin and licence are recorded in `assets/fonts/upstream/freedos/UPSTREAM.json` and `COPYING.TXT`.
 - Game data are not part of the engines' licences: only public shareware packages are pre-installed, with their own terms (`third_party/games/*/UPSTREAM.json`).
@@ -166,7 +181,7 @@ mouse adaptation's exact upstream file and authors are in its notice above.
 - `third_party/yamaha/ds1_microcode.h` imports [ALSA firmware v1.2.4, `ymfpci/hwmcode.c`](https://github.com/alsa-project/alsa-firmware/blob/v1.2.4/ymfpci/hwmcode.c), copyright 1997–1999 Yamaha Corporation, All Rights Reserved. Only the array type/const qualification changed; its origin, complete notice and firmware hashes are in `third_party/yamaha/NOTICE.txt` and `UPSTREAM.json`.
 - `src/kernel/drivers/ymfpci.c` adapts Jaroslav Kysela's [Linux v6.12 `sound/pci/ymfpci/{ymfpci.c,ymfpci.h,ymfpci_main.c}`](https://github.com/torvalds/linux/tree/v6.12/sound/pci/ymfpci), GPL-2.0-or-later, into Ciuki's PCM transport. The same Yamaha notice file records each donor path and Git blob; the microcode retains its separate notice.
 - Reference material that is not shipped: the FreeDOS 1.3 packages of the conformance battery (`third_party/freedos/1.3`).
-- pixman and the X11 region algorithms (xorg `miregion.c`, pixman `pixman-region32.c`) are MIT; they enter with the compositor rebuild of directive f2-95 (dev diary 2026-10-22-08), which adds `third_party/pixman` and its notice.
+- pixman and the X11 region algorithms (xorg `miregion.c`, pixman `pixman-region32.c`) are MIT; they are vendored in `third_party/pixman` with their notice and used by the compositor for damage regions.
 
 ## EMU source origins
 

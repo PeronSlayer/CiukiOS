@@ -456,6 +456,10 @@ msgid "Receive File"
 msgstr "Ricevi file"
 
 #: apps/serial/serial_view.c
+msgid "Native COM ports, modem calls, TTY/ANSI, X/Y/ZMODEM\nand Kermit. Code: MIT."
+msgstr "Porte COM native, modem, TTY/ANSI, X/Y/ZMODEM\ne Kermit. Codice: MIT."
+
+#: apps/serial/serial_view.c
 msgid "About Serial Terminal"
 msgstr "Informazioni su Terminale seriale"
 
@@ -648,6 +652,10 @@ msgstr "Impossibile aprire il file di registro: %s"
 #: apps/serial/telnet_view.c
 msgid "Open Log File"
 msgstr "Apri file di registro"
+
+#: apps/serial/telnet_view.c
+msgid "VT100/ANSI and VT52 emulation, logging.\nPer-user preferences. Code: MIT."
+msgstr "Emulazione VT100/ANSI e VT52, registrazione.\nPreferenze per utente. Codice: MIT."
 
 #: apps/serial/telnet_view.c
 msgid "About Telnet"

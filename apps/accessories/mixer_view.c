@@ -233,9 +233,11 @@ void mixer_event(struct du_ui *u, const struct du_event *e, void *user)
         }
         else if (e->id == MX_MUTE) { a->mute = !a->mute; apply(a); }
         else if (e->id == MX_M_REFRESH) mixer_refresh(a);
-        else if (e->id == MX_M_ABOUT)
+        else if (e->id == MX_M_ABOUT) {
+            if (du_about(u, _("Volume Control"), _("Playback and recording lines of the audio device.\nCode: MIT.")))
             du_message(u, 1, _("About Volume Control"), _("CiukiOS Volume Control - Classic computing, one woof at a time.\n"
                        "Playback and recording lines supplied by the audio device.\nCode: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+        }
         u->focus = -1;
         break;
     case DU_EV_KEY: {

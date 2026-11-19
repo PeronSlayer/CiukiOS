@@ -1555,8 +1555,30 @@ pack(4) is scoped and restores the includer's previous setting.
 
 F2-41: read-only, fixed copied device inventory (device-manager.md).
 
+fx-aboutui: version 3 appends the processor's CPUID identity (signature, brand index, cache sizes) and the
+build number (the commit count of the built source, 0 when unknown) after leases[]; every earlier offset is
+unchanged.
+
 ```c
-#define CIUKI_DEVICES_VERSION 2u
+#define CIUKI_DEVICES_VERSION 3u
+#define CIUKI_CPU_CACHE_NONE 0u
+```
+
+cpu_cache_source: the processor reported no cache size
+
+```c
+#define CIUKI_CPU_CACHE_LEAF2 1u
+```
+
+Intel CPUID function 2 descriptors (AP-485 table 3-7)
+
+```c
+#define CIUKI_CPU_CACHE_EXT 2u
+```
+
+extended functions 8000_0005h/8000_0006h (AMD pub. 20734)
+
+```c
 #define CIUKI_DEVICE_ACCELERATOR_ID 0x30010u
 #define CIUKI_DEVICES_MAX 64u
 #define CIUKI_DEVICE_RESOURCES 8u
@@ -1656,6 +1678,15 @@ struct ciuki_devices_info {
     struct ciuki_device_record devices[64];
     struct ciuki_driver_record drivers[16];
     struct ciuki_device_lease leases[64];
+    uint32_t cpu_signature;
+    uint32_t cpu_brand_index;
+    uint32_t cpu_extended_max;
+    uint32_t cpu_cache_source;
+    uint32_t cpu_cache_l1d_kb;
+    uint32_t cpu_cache_l1i_kb;
+    uint32_t cpu_cache_l2_kb;
+    uint32_t cpu_cache_l3_kb;
+    uint32_t build_number;
 };
 ```
 
@@ -9840,6 +9871,12 @@ Legacy flags retain their original geometry for native clients.
 caption without WS_SYSMENU; task icon remains
 
 ```c
+#define DESK_V3_ICON_ABOUT 256u
+```
+
+DESK_V3_WINDOW_ICON: the icon is for the next About window (size field 32|256)
+
+```c
 #define DESK_V3_POPUP_BITS (DESK_V3_BORDER|DESK_V3_DLGFRAME|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING)
 #define DESK_V3_STYLES (3647u|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING|DESK_V3_NOICON)
 ```
@@ -9997,6 +10034,9 @@ with one size x size ARGB8888 surface (straight alpha in the high byte),
 or 0 without a surface to drop the window's icons. The icon the window
 shows in its caption, taskbar button and Alt+Tab: WM_SETICON, else its
 class icon, else its executable's first icon group.
+fx-aboutui: size 32 | DESK_V3_ICON_ABOUT (0x120) with a 32 x 32 surface is a one-shot icon for the sender's next
+ShellAbout request (the hIcon of ShellAboutA/W): it replaces nothing of the window's own icons and is dropped
+by the next About request of any window.
 
 ```c
 DESK_V3_WINDOW_ICON = 97,
@@ -10040,7 +10080,18 @@ Client to desktop: visible (0/1), signed screen x/y, outer w/h.
 Composited preview only; no window placement or surface change.
 
 ```c
-DESK_V3_TRACK_OUTLINE = 117
+DESK_V3_TRACK_OUTLINE = 117,
+```
+
+fx-aboutui round 4: ShellAbout returns when the user closes the About window, as on Windows (a modal dialog).
+Server to client, empty payload, window and generation zero (it concerns the connection, so it also serves a
+ShellAbout with hWnd NULL); the header request field is the token of the DESK_LAUNCH "ciukiabout:" request it
+answers. It follows that request's RESULT exactly once, when the About window that request opened or
+retargeted closes for any reason: the user's OK or close button, Esc, the owner window closing, or another
+program's About request taking the window over. 118 is DESK_SCROLL (v2/v3, another lane).
+
+```c
+DESK_V3_ABOUT_CLOSED = 119
 };
 ```
 
@@ -14112,6 +14163,12 @@ struct du_dialog_level *dialog_stack[DU_DIALOG_DEPTH];
     unsigned dialog_depth, dialog_calling;
     int dialog_nest, popup_windows, popup_dirty;
     struct du_popup_place popup_placed[DU_POPUPS];
+```
+
+fx-aboutui: du_about's launcher, appended last so every earlier offset is unchanged; help_ctx is its context.
+
+```c
+int (*about_open)(struct du_ui *, const char *name, const char *text, void *);
 };
 static inline void du_wake(struct du_ui *u)
 { if (u && u->wake) u->wake(u->wake_ctx); }
@@ -14217,6 +14274,16 @@ the contents): 0 or -errno (-ENOSYS without a launcher).
 void du_help_topic(struct du_ui *, const char *topic);
 int du_help(struct du_ui *, const char *topic);
 void du_context_help(struct du_ui *, int on);
+```
+
+fx-aboutui: a program's About box is the desktop's one About window with the program's own name and icon in its
+header (Windows 98 ShellAbout). `name` is the program's name ("CiukPaint"), `text` up to two lines of its own
+description (already translated, '\n' between them; may be NULL). The icon is the program's window icon. Returns 0,
+or -errno (-ENOSYS without a desktop, -EINVAL for a name that is empty or over 63 bytes): the program then shows
+its own message box.
+
+```c
+int du_about(struct du_ui *, const char *name, const char *text);
 ```
 
 Hides the tooltip or What's This? popup (every key and button press does).

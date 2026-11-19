@@ -81,6 +81,7 @@
 #define DESK_V3_FRAME_MASK 57344u
 #define DESK_V3_SIZING 65536u
 #define DESK_V3_NOICON 131072u /* caption without WS_SYSMENU; task icon remains */
+#define DESK_V3_ICON_ABOUT 256u /* DESK_V3_WINDOW_ICON: the icon is for the next About window (size field 32|256) */
 #define DESK_V3_POPUP_BITS (DESK_V3_BORDER|DESK_V3_DLGFRAME|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING)
 #define DESK_V3_STYLES (3647u|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING|DESK_V3_NOICON)
 /* The width of a POPUP's captionless frame on each side. */
@@ -183,7 +184,10 @@ enum desk_v3_opcode {
      * with one size x size ARGB8888 surface (straight alpha in the high byte),
      * or 0 without a surface to drop the window's icons. The icon the window
      * shows in its caption, taskbar button and Alt+Tab: WM_SETICON, else its
-     * class icon, else its executable's first icon group. */
+     * class icon, else its executable's first icon group.
+     * fx-aboutui: size 32 | DESK_V3_ICON_ABOUT (0x120) with a 32 x 32 surface is a one-shot icon for the sender's next
+     * ShellAbout request (the hIcon of ShellAboutA/W): it replaces nothing of the window's own icons and is dropped
+     * by the next About request of any window. */
     DESK_V3_WINDOW_ICON = 97,
     /* Server snapshot, window/generation/request zero, no descriptors.
      * 8-byte payload: HIGHCONTRAST flags, shared high_contrast.h scheme index. */
@@ -203,7 +207,14 @@ enum desk_v3_opcode {
     DESK_V3_SYSTEM_MENU = 116,
     /* Client to desktop: visible (0/1), signed screen x/y, outer w/h.
      * Composited preview only; no window placement or surface change. */
-    DESK_V3_TRACK_OUTLINE = 117
+    DESK_V3_TRACK_OUTLINE = 117,
+    /* fx-aboutui round 4: ShellAbout returns when the user closes the About window, as on Windows (a modal dialog).
+     * Server to client, empty payload, window and generation zero (it concerns the connection, so it also serves a
+     * ShellAbout with hWnd NULL); the header request field is the token of the DESK_LAUNCH "ciukiabout:" request it
+     * answers. It follows that request's RESULT exactly once, when the About window that request opened or
+     * retargeted closes for any reason: the user's OK or close button, Esc, the owner window closing, or another
+     * program's About request taking the window over. 118 is DESK_SCROLL (v2/v3, another lane). */
+    DESK_V3_ABOUT_CLOSED = 119
 };
 /* G12: shared settings, v2/v3; no fds. Request: key (0=query), value,
  * flags (SPIF_UPDATEINIFILE=1, SENDCHANGE=2). Snapshot: 21 legacy values or 34 with DESK_INPUT_ACCESS, then changed key and flags.

@@ -11,6 +11,11 @@ Research checked on 2026-10-12 before implementation:
   identify the baseline chips. A small UI naming table does not confer driver support.
 - [Linux x86 CPU identification](https://github.com/torvalds/linux/blob/master/arch/x86/kernel/cpu/common.c)
   checks supported CPUID leaves before reading extended brand strings.
+- fx-aboutui (2026-11-19): version 3 of the call 76 record also carries the CPUID signature, the Intel Brand ID, the
+  extended-function limit, the cache sizes (Intel function 2 descriptors, AMD `8000_0005h`/`8000_0006h`) and the build
+  number; sources, the processor-name tables and what is not decoded are in
+  [docs/validation/2026-11-19-aboutui-cpuid.md](../validation/2026-11-19-aboutui-cpuid.md), the layout in the
+  fx-aboutui amendment of [execution-abi.md](execution-abi.md).
 
 Repository comparison: registry.c retains read-only boot PCI configuration,
 resource leases and generations. core/init.c retains activation results and

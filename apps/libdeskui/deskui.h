@@ -657,6 +657,8 @@ struct du_ui {
     unsigned dialog_depth, dialog_calling;
     int dialog_nest, popup_windows, popup_dirty;
     struct du_popup_place popup_placed[DU_POPUPS];
+    /* fx-aboutui: du_about's launcher, appended last so every earlier offset is unchanged; help_ctx is its context. */
+    int (*about_open)(struct du_ui *, const char *name, const char *text, void *);
 };
 static inline void du_wake(struct du_ui *u)
 { if (u && u->wake) u->wake(u->wake_ctx); }
@@ -724,6 +726,12 @@ void du_post(struct du_ui *, enum du_event_type, int id, int index);
 void du_help_topic(struct du_ui *, const char *topic);
 int du_help(struct du_ui *, const char *topic);
 void du_context_help(struct du_ui *, int on);
+/* fx-aboutui: a program's About box is the desktop's one About window with the program's own name and icon in its
+ * header (Windows 98 ShellAbout). `name` is the program's name ("CiukPaint"), `text` up to two lines of its own
+ * description (already translated, '\n' between them; may be NULL). The icon is the program's window icon. Returns 0,
+ * or -errno (-ENOSYS without a desktop, -EINVAL for a name that is empty or over 63 bytes): the program then shows
+ * its own message box. */
+int du_about(struct du_ui *, const char *name, const char *text);
 /* Hides the tooltip or What's This? popup (every key and button press does). */
 void du_tip_hide(struct du_ui *);
 /* The tooltip of a widget by id; returns the widget or NULL. */

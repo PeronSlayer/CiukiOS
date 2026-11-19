@@ -237,6 +237,8 @@ static void location_restore(struct help_app *a,const struct help_location *b)
 void help_show_topic(struct help_app *a, int topic)
 {
     if (topic < 0 || (unsigned)topic >= help_topic_count) return;
+    /* fx-aboutui: the About CiukiOS topic is the desktop's About window, not a second About. */
+    if (a->about && topic==help_topic_find("about")) { a->about(a->host); return; }
     if (a->topic!=topic) help_remember(a);
     a->wizard=0;
     for (int id=H_WIZ_BACK;id<=H_WIZ_NO;id++) { struct du_widget *w=du_get(a->ui,id); if (!w->hidden) du_invalidate(a->ui,w->box); w->hidden=1; }
@@ -488,7 +490,7 @@ static const struct du_menu_item option_template[] = {
 static const struct du_menu_item edit_template[] = {
     {NC_("menu:help-edit", "&Copy"), H_M_COPY, 0x2e, DU_CTRL, 0}, {NC_("menu:help-edit", "Select &All"), H_M_SELALL, 0x1e, DU_CTRL, 0} };
 static const struct du_menu_item help_template[] = {
-    {NC_("menu:help-help", "&Using Help"), H_M_HELP, DU_KEY_F1, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:help-help", "&About CiukiOS Help"), H_M_ABOUT, 0, 0, 0} };
+    {NC_("menu:help-help", "&Using Help"), H_M_HELP, DU_KEY_F1, 0, 0}, {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:help-help", "&About CiukiOS"), H_M_ABOUT, 0, 0, 0} };
 
 static void translate_items(struct du_menu_item *items, unsigned count, const char *context)
 {
@@ -681,9 +683,7 @@ void help_event(struct du_ui *u, const struct du_event *e, void *user)
         }
         else if (e->id == H_M_HELP) help_show_topic(a, help_topic_find("help"));
         else if (e->id == H_SEARCH_GO) help_search_run(a);
-        else if (e->id == H_M_ABOUT)
-            du_message(u, H_D_INFO, _("About CiukiOS Help"), _("CiukiOS Help - Classic computing, one woof at a time.\nContents, Index, Search, troubleshooters and Windows help files.\nViewer: MIT. CHM/LZX decoder: libmspack, LGPL 2.1. See /system/licenses for notices."),
-                       DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+        else if (e->id == H_M_ABOUT) help_show_topic(a, help_topic_find("about"));   /* fx-aboutui: the shared About window */
         break;
     default: return;
     }

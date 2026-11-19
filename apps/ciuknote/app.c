@@ -526,10 +526,12 @@ static void menu_command(struct cn_app *a, int id)
               "In a file dialog a pattern such as *.* shows other files."), CN_LIMIT_TEXT);
         break;
     case M_ABOUT:
-        box(a, D_INFO, _("About CiukNote"), DU_DLG_ICON_INFO, NULL, 0, 0, 0,
-            _("CiukiOS CiukNote\nClassic computing, one woof at a time.\n---\nDedicated to Ciuki.\nTango 0.8.90 icons: Public Domain.\n"
-            "Ciuki portrait: separate project asset.\nlibdeskui and CiukNote: MIT licence."));
-        if (a->ciuki) du_dialog_icon(a->ui, a->ciuki32);
+        if (du_about(a->ui, "CiukNote", _("Plain text editor.\nlibdeskui and CiukNote: MIT licence."))) {
+            box(a, D_INFO, _("About CiukNote"), DU_DLG_ICON_INFO, NULL, 0, 0, 0,
+                _("CiukiOS CiukNote\nClassic computing, one woof at a time.\n---\nDedicated to Ciuki.\nTango 0.8.90 icons: Public Domain.\n"
+                "Ciuki portrait: separate project asset.\nlibdeskui and CiukNote: MIT licence."));
+            if (a->ciuki) du_dialog_icon(a->ui, a->ciuki32);
+        }
         break;
     default: break;
     }

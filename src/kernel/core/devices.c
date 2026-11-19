@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
+#include <ciuki/cpuid_cache.h>
 #include <ciuki/devices.h>
 #include <ciuki/registry.h>
 #include <ciuki/init.h>
@@ -42,6 +43,9 @@
 #pragma weak floppy_inventory
 #ifndef CIUKI_BUILD_ID
 #define CIUKI_BUILD_ID "unknown"
+#endif
+#ifndef CIUKI_BUILD_NUMBER
+#define CIUKI_BUILD_NUMBER 0   /* fx-aboutui: scripts/build_kernel.py passes the commit count of the source */
 #endif
 
 /* Like proc_list: UP, non-preemptible kernel, no waits between fill and copy.
@@ -218,9 +222,36 @@ static void cpu_info(struct ciuki_devices_info *out)
         out->cpu_model = (a >> 4) & 15;
         if (family == 6 || family == 15) out->cpu_model |= ((a >> 16) & 15) << 4;
         out->cpu_stepping = a & 15;
+        out->cpu_signature = a;                 /* fx-aboutui: the raw signature and the brand index (Intel AP-485 5.1) */
+        out->cpu_brand_index = b & 255u;
+    }
+    struct cpu_cache_kb cache = {0, 0, 0, 0};
+    unsigned source = CIUKI_CPU_CACHE_NONE;
+    bool intel = !memcmp(out->cpu_vendor, "GenuineIntel", 12), amd = !memcmp(out->cpu_vendor, "AuthenticAMD", 12);
+    if (intel && max >= 2) {   /* function 2: AL repeats of the descriptor registers, bounded */
+        for (unsigned pass = 0, again = 1; pass < again && pass < 4; pass++) {
+            uint32_t r[4];
+            cpuid(2, &r[0], &r[1], &r[2], &r[3]);
+            again = cpu_cache_leaf2(&cache, r, out->cpu_family, out->cpu_model);
+            if (!again) break;
+        }
+        source = CIUKI_CPU_CACHE_LEAF2;
     }
     cpuid(0x80000000u, &a, &b, &c, &d);
-    if (a >= 0x80000004u) for (unsigned k = 0; k < 3; k++) {
+    uint32_t ext = a;
+    if (ext >= 0x80000000u) out->cpu_extended_max = ext;
+    if (amd && ext >= 0x80000005u) {
+        cpuid(0x80000005u, &a, &b, &c, &d);
+        cpu_cache_amd_l1(&cache, c, d);
+        if (ext >= 0x80000006u) { cpuid(0x80000006u, &a, &b, &c, &d); cpu_cache_amd_l2(&cache, c); }
+        source = CIUKI_CPU_CACHE_EXT;
+    }
+    if (source != CIUKI_CPU_CACHE_NONE && (cache.l1d | cache.l1i | cache.l2 | cache.l3)) {
+        out->cpu_cache_source = source;
+        out->cpu_cache_l1d_kb = cache.l1d; out->cpu_cache_l1i_kb = cache.l1i;
+        out->cpu_cache_l2_kb = cache.l2; out->cpu_cache_l3_kb = cache.l3;
+    }
+    if (ext >= 0x80000004u) for (unsigned k = 0; k < 3; k++) {
         cpuid(0x80000002u + k, &a, &b, &c, &d);
         memcpy(out->cpu_brand + k * 16, &a, 4); memcpy(out->cpu_brand + k * 16 + 4, &b, 4);
         memcpy(out->cpu_brand + k * 16 + 8, &c, 4); memcpy(out->cpu_brand + k * 16 + 12, &d, 4);
@@ -374,6 +405,7 @@ void devices_snapshot(struct ciuki_devices_info *out)
 {
     memset(out, 0, sizeof(*out));
     out->version = CIUKI_DEVICES_VERSION; out->size = sizeof(*out);
+    out->build_number = CIUKI_BUILD_NUMBER;
     registry_inventory(&inventory);
     out->generation = inventory.generation;
     if (inventory.truncated) out->flags |= CIUKI_DEVICES_TRUNCATED;

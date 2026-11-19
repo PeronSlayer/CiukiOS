@@ -189,6 +189,10 @@ msgid "Select a Briefcase folder."
 msgstr "Selezionare una cartella Valigetta."
 
 #: apps/accessories/briefcase_view.c
+msgid "Track originals, update copies, resolve conflicts.\nCode: MIT; SHA-256: GPL-2.0-only."
+msgstr "Tiene aggiornate le copie e risolve i conflitti.\nCodice: MIT; SHA-256: GPL-2.0-only."
+
+#: apps/accessories/briefcase_view.c
 msgid "About Briefcase"
 msgstr "Informazioni su Valigetta"
 
@@ -234,7 +238,7 @@ msgstr "Dividi dall'originale"
 msgid "Keep this copy as an independent file?\nNeither file will be deleted. Future updates will stop."
 msgstr "Mantenere questa copia come file indipendente?\nNessun file verrà eliminato. Gli aggiornamenti futuri verranno interrotti."
 
-#: apps/accessories/calc_main.c apps/accessories/help_topics.c
+#: apps/accessories/calc_main.c apps/accessories/calc_view.c apps/accessories/help_topics.c
 msgid "Calculator"
 msgstr "Calcolatrice"
 
@@ -402,6 +406,10 @@ msgid "Type numbers and operators on the keyboard or click the keys.\nEnter or =
 msgstr "Digitare numeri e operatori sulla tastiera oppure fare clic sui tasti.\nInvio o = : risultato     Esc : C     Canc : CE     Backspace\n@ : radice quadrata     r : 1/x     % : percentuale     F9 : +/-\nCtrl+L MC   Ctrl+R MR   Ctrl+M MS   Ctrl+P M+"
 
 #: apps/accessories/calc_view.c
+msgid "Standard and Scientific views, double precision.\nCode: MIT."
+msgstr "Viste Standard e Scientifica, doppia precisione.\nCodice: MIT."
+
+#: apps/accessories/calc_view.c
 #, c-format
 msgid "CiukiOS Calculator - Classic computing, one woof at a time.\nStandard and Scientific views, double precision.\nCode: MIT.\nCtrl+L MC   Ctrl+R MR   Ctrl+M MS   Ctrl+P M+\nScientific: s sin  o cos  t tan  l log  n ln  q x^2  # x^3  y x^y  ! n!\np pi  x Exp  m dms  ; Int  i Inv  h Hyp  v F-E  ( )  %s\nF2 Degrees  F3 Radians  F4 Grads  F5 Hex  F6 Dec  F7 Oct  F8 Bin\nCtrl+A Ave  Ctrl+S Statistics Box  Ctrl+T s  Ctrl+D Dat"
 msgstr "CiukiOS Calcolatrice - Classic computing, one woof at a time.\nVisualizzazioni Standard e Scientifica, doppia precisione.\nCodice: MIT.\nCtrl+L MC   Ctrl+R MR   Ctrl+M MS   Ctrl+P M+\nScientifica: s sin  o cos  t tan  l log  n ln  q x^2  # x^3  y x^y  ! n!\np pi  x Exp  m dms  ; Int  i Inv  h Iper  v F-E  ( )  %s\nF2 Gradi  F3 Radianti  F4 Gradienti  F5 Esa  F6 Dec  F7 Ott  F8 Bin\nCtrl+A Ave  Ctrl+S Finestra statistica  Ctrl+T s  Ctrl+D Dat"
@@ -414,7 +422,7 @@ msgstr "Informazioni su Calcolatrice"
 msgid "CiukiOS Calculator - Classic computing, one woof at a time.\nStandard and Scientific views, double precision.\nCode: MIT."
 msgstr "CiukiOS Calcolatrice - Classic computing, one woof at a time.\nVisualizzazioni Standard e Scientifica, doppia precisione.\nCodice: MIT."
 
-#: apps/accessories/charmap_main.c apps/accessories/help_topics.c
+#: apps/accessories/charmap_main.c apps/accessories/charmap_view.c apps/accessories/help_topics.c
 msgid "Character Map"
 msgstr "Mappa caratteri"
 
@@ -552,6 +560,10 @@ msgstr "Impossibile leggere il file del tipo di carattere; viene usato il tipo d
 #: apps/accessories/charmap_view.c
 msgid "Not in a listed Unicode subset (hexadecimal code, for example 00E9)."
 msgstr "Non presente in un sottoinsieme Unicode elencato (codice esadecimale, ad esempio 00E9)."
+
+#: apps/accessories/charmap_view.c
+msgid "Any installed font, Unicode subsets, Go to Unicode.\nCode: MIT."
+msgstr "Ogni carattere, sottoinsiemi Unicode, Vai a Unicode.\nCodice: MIT."
 
 #: apps/accessories/charmap_view.c
 msgid "About Character Map"
@@ -1265,6 +1277,10 @@ msgid "Phone Dialer\r\n\r\nDials voice calls through your modem, using the locat
 msgstr "Composizione numeri\r\n\r\nEffettua chiamate vocali tramite il modem, usando le informazioni su località e carta telefonica contenute in Proprietà di composizione."
 
 #: apps/accessories/dialer.c
+msgid "Dials voice calls through your modem, using Dialing Properties."
+msgstr "Effettua chiamate vocali tramite il modem, usando Proprietà di composizione."
+
+#: apps/accessories/dialer.c
 msgid "About Phone Dialer"
 msgstr "Informazioni su Composizione numeri"
 
@@ -1535,6 +1551,10 @@ msgstr "Oggetto attivo HLP non supportato"
 #: apps/accessories/help_main.c apps/accessories/help_render.c apps/accessories/help_view.c
 msgid "CiukiOS Help"
 msgstr "Guida di CiukiOS"
+
+#: apps/accessories/help_main.c
+msgid "The About CiukiOS window could not be opened."
+msgstr "Impossibile aprire la finestra Informazioni su CiukiOS."
 
 #: apps/accessories/help_main.c
 msgid "This help command is not supported."
@@ -1864,9 +1884,13 @@ msgstr "Calcolatrice;calcolo;memoria;percentuale;radice quadrata;aritmetica"
 msgid "Calculator\n\nCalculator does standard arithmetic. Click the buttons or type\non the keyboard.\n\n  + - * /     Operators; Enter or = gives the result.\n  %           Percentage; @ square root; r reciprocal (1/x).\n  F9          Change sign.\n  Esc         Clear (C); Del clears the entry (CE).\n  Ctrl+L      Clear memory; Ctrl+R recall; Ctrl+M store;\n              Ctrl+P add to memory.\n\nCopy (Ctrl+C) puts the display on the clipboard and Paste\n(Ctrl+V) enters a number from it.\n"
 msgstr "Calcolatrice\n\nLa Calcolatrice esegue le operazioni aritmetiche standard. Fare\nclic sui pulsanti oppure digitare sulla tastiera.\n\n  + - * /     Operatori; Invio o = dà il risultato.\n  %           Percentuale; @ radice quadrata; r\n              reciproco (1/x).\n  F9          Cambia segno.\n  Esc         Cancella (C); Canc cancella la voce\n              (CE).\n  Ctrl+L      Cancella la memoria; Ctrl+R richiama;\n              Ctrl+M memorizza; Ctrl+P aggiunge alla\n              memoria.\n\nCopia (Ctrl+C) mette il display negli Appunti e Incolla (Ctrl+V)\ninserisce un numero dagli Appunti.\n"
 
-#: apps/accessories/help_topics.c
+#: apps/accessories/clock_view.c apps/accessories/help_topics.c
 msgid "Clock"
 msgstr "Orologio"
+
+#: apps/accessories/clock_view.c
+msgid "Shows the local time of the system time zone.\nCode: MIT."
+msgstr "Mostra l'ora locale del fuso orario del sistema.\nCodice: MIT."
 
 #: apps/accessories/help_topics.c
 msgid "Clock;calendar;time;date;analog;digital;month"
@@ -1944,7 +1968,7 @@ msgstr "Visualizzatore immagini;immagini;PNG;JPEG;BMP;GIF;TIFF;annotazioni;minia
 msgid "Image Viewer\n\nImage Viewer shows PNG, JPEG, BMP, GIF and TIFF pictures. Open a\npicture from File > Open or from Files; the other pictures in\nthe same folder follow.\n\n  PgUp, PgDn      Previous and next picture.\n  + and -         Zoom in and out.\n  F               Fit the picture to the window.\n  1               Actual size.\n  Arrow keys      Scroll a picture larger than the window.\n  Ctrl+PgUp/PgDn  Previous and next TIFF page.\n\nView > Page Thumbnails shows the document pages. Annotation\noffers Line, Rectangle, Highlight, Text, Color and Undo. Draw\non the picture after selecting a tool. Save As exports the\ncurrent page; Save All Pages as TIFF exports the document.\nAnnotations are flattened into saved pictures. Scanner\nacquisition is not available.\n"
 msgstr "Visualizzatore immagini\n\nIl Visualizzatore immagini mostra immagini PNG, JPEG, BMP, GIF e\nTIFF. Aprire un'immagine da File > Apri o da Files; seguono le\naltre immagini della stessa cartella.\n\n  Pag su, Pag giù  Immagine precedente e successiva.\n  + e -            Ingrandisce e riduce.\n  F                Adatta l'immagine alla finestra.\n  1                Dimensioni reali.\n  Tasti freccia    Scorrono un'immagine più grande\n                   della finestra.\n  Ctrl+Pag su/giù  Pagina TIFF precedente e\n                   successiva.\n\nVisualizza > Miniature pagina mostra le pagine del documento. Il\nmenu Annotazione offre Linea, Rettangolo, Evidenzia, Testo, Colore\ne Annulla. Disegnare sull'immagine dopo aver selezionato uno\nstrumento. Salva con nome esporta la pagina corrente; Salva tutte\nle pagine come TIFF esporta il documento. Le annotazioni vengono\nfuse nelle immagini salvate. L'acquisizione da scanner non è\ndisponibile.\n"
 
-#: apps/accessories/help_topics.c apps/accessories/mixer_main.c
+#: apps/accessories/help_topics.c apps/accessories/mixer_main.c apps/accessories/mixer_view.c
 msgid "Volume Control"
 msgstr "Controllo volume"
 
@@ -2255,8 +2279,8 @@ msgid "About;version;copyright;Ciuki;licence"
 msgstr "Informazioni su;versione;copyright;Ciuki;licenza"
 
 #: apps/accessories/help_topics.c
-msgid "About CiukiOS\n\nCiukiOS - Classic computing, one woof at a time.\nVersion 0.9.2 pre-alpha\n\nDedicated to Ciuki\n\nIn loving memory of Ciuk (Ciuki), the beloved dog behind\nCiukiOS. Though you are no longer here, your memory lives on\nevery time this system starts.\n\nCopyright Alcybercloud.it and the CiukiOS contributors.\nThe kernel is GPL-2.0-only; desktop programs and libdeskui\nare MIT.\n"
-msgstr "Informazioni su CiukiOS\n\nCiukiOS - Classic computing, one woof at a time.\nVersione 0.9.2 pre-alpha\n\nDedicato a Ciuki\n\nIn ricordo affettuoso di Ciuk (Ciuki), il cane amatissimo dietro\nCiukiOS. Anche se non sei più qui, il tuo ricordo vive ogni volta\nche questo sistema si avvia.\n\nCopyright Alcybercloud.it e i collaboratori di CiukiOS.\nIl kernel è GPL-2.0-only; i programmi del desktop e libdeskui\nsono MIT.\n"
+msgid "About CiukiOS\n\nCiukiOS - Classic computing, one woof at a time.\n\nThe About CiukiOS window shows the version, a summary of this\ncomputer, the credits and the licences. Choose Help > About\nCiukiOS in this window or Start > About CiukiOS to open it.\nSystem Information in that window gives the full hardware report.\n"
+msgstr "Informazioni su CiukiOS\n\nCiukiOS - Classic computing, one woof at a time.\n\nLa finestra Informazioni su CiukiOS mostra la versione, un riepilogo di\nquesto computer, i riconoscimenti e le licenze. Per aprirla scegliere\n? > Informazioni su CiukiOS in questa finestra oppure Avvio >\nInformazioni su CiukiOS.\nInformazioni di sistema, in quella finestra, apre il rapporto completo\nsull'hardware.\n"
 
 #: apps/accessories/help_topics.c
 msgid "Credits and licences"
@@ -2267,8 +2291,8 @@ msgid "credits;licences;licenses;Tango;stb_image;Lua;newlib;copyright"
 msgstr "riconoscimenti;licenze;Tango;stb_image;Lua;newlib;copyright"
 
 #: apps/accessories/help_topics.c
-msgid "Credits and licences\n\nTango Icon Theme 0.8.90         Public Domain (assets/icons)\nstb_image v2.30, Sean Barrett   MIT or Public Domain\n                                (/system/licenses/stb_image.txt)\nLua 5.4.8                       MIT (/system/licenses)\nnewlib                          BSD-style (/system/licenses)\nCiukiDOS                        FreeDOS components, GPL\n\nThe Ciuki portrait and photograph are project assets of\nCiukiOS; the code licences do not cover them.\n"
-msgstr "Riconoscimenti e licenze\n\nTango Icon Theme 0.8.90         Pubblico dominio (assets/icons)\nstb_image v2.30, Sean Barrett   MIT o pubblico dominio\n                                (/system/licenses/stb_image.txt)\nLua 5.4.8                       MIT (/system/licenses)\nnewlib                          Di tipo BSD (/system/licenses)\nCiukiDOS                        Componenti FreeDOS, GPL\n\nIl ritratto e la fotografia di Ciuki sono risorse del progetto\nCiukiOS; le licenze del codice non le riguardano.\n"
+msgid "Credits and licences\n\nTango Icon Theme 0.8.90         Public Domain (assets/icons)\nstb_image v2.30, Sean Barrett   MIT or Public Domain\n                                (/system/licenses/stb_image.txt)\nLua 5.4.8                       MIT (/system/licenses)\nnewlib                          BSD-style (/system/licenses)\nCiukiDOS                        FreeDOS components, GPL\n\nThe Ciuki portrait and photograph are project assets of\nCiukiOS; the code licences do not cover them.\n\nThe Credits and Licences pages of About CiukiOS list every\ncomponent with its version and licence.\n"
+msgstr "Riconoscimenti e licenze\n\nTango Icon Theme 0.8.90         Pubblico dominio (assets/icons)\nstb_image v2.30, Sean Barrett   MIT o pubblico dominio\n                                (/system/licenses/stb_image.txt)\nLua 5.4.8                       MIT (/system/licenses)\nnewlib                          Di tipo BSD (/system/licenses)\nCiukiDOS                        Componenti FreeDOS, GPL\n\nIl ritratto e la fotografia di Ciuki sono risorse del progetto\nCiukiOS; le licenze del codice non le riguardano.\n\nLe pagine Riconoscimenti e Licenze di Informazioni su CiukiOS\nelencano ogni componente con la sua versione e la sua licenza.\n"
 
 #: apps/accessories/help_view.c
 msgid "The help file or topic could not be reopened."
@@ -2372,8 +2396,8 @@ msgstr "&Uso della Guida"
 
 #: apps/accessories/help_view.c
 msgctxt "menu:help-help"
-msgid "&About CiukiOS Help"
-msgstr "&Informazioni sulla Guida di CiukiOS"
+msgid "&About CiukiOS"
+msgstr "&Informazioni su CiukiOS"
 
 #: apps/accessories/help_view.c
 msgctxt "menu:help-bar"
@@ -2514,14 +2538,6 @@ msgstr "Apri"
 #: apps/accessories/help_view.c
 msgid "The printing service is unavailable."
 msgstr "Il servizio di stampa non è disponibile."
-
-#: apps/accessories/help_view.c
-msgid "About CiukiOS Help"
-msgstr "Informazioni sulla Guida di CiukiOS"
-
-#: apps/accessories/help_view.c
-msgid "CiukiOS Help - Classic computing, one woof at a time.\nContents, Index, Search, troubleshooters and Windows help files.\nViewer: MIT. CHM/LZX decoder: libmspack, LGPL 2.1. See /system/licenses for notices."
-msgstr "Guida di CiukiOS - Classic computing, one woof at a time.\nSommario, Indice, Trova, procedure guidate di risoluzione dei problemi e file della Guida di Windows.\nVisualizzatore: MIT. Decodificatore CHM/LZX: libmspack, LGPL 2.1. Per le note legali vedere /system/licenses."
 
 #: apps/accessories/help_wizard.c
 msgid "Does the problem happen in another program?"
@@ -2725,7 +2741,7 @@ msgstr "Procedura guidata"
 msgid "&Finish"
 msgstr "&Fine"
 
-#: apps/accessories/logview_main.c
+#: apps/accessories/logview_main.c apps/accessories/logview_view.c
 msgid "Log Viewer"
 msgstr "Visualizzatore log"
 
@@ -2893,6 +2909,10 @@ msgid "Logs"
 msgstr "Log"
 
 #: apps/accessories/logview_view.c
+msgid "Boot, NetSurf, Setup and crash logs, read-only.\nCode: MIT."
+msgstr "Log di avvio, NetSurf, Setup e arresti, sola lettura.\nCodice: MIT."
+
+#: apps/accessories/logview_view.c
 msgid "About Log Viewer"
 msgstr "Informazioni sul Visualizzatore log"
 
@@ -3038,6 +3058,10 @@ msgstr "D"
 #, c-format
 msgid "Microphone boost failed (error %d)"
 msgstr "Amplificazione microfono non riuscita (errore %d)"
+
+#: apps/accessories/mixer_view.c
+msgid "Playback and recording lines of the audio device.\nCode: MIT."
+msgstr "Linee di riproduzione e registrazione audio.\nCodice: MIT."
 
 #: apps/accessories/mixer_view.c
 msgid "About Volume Control"
@@ -3513,6 +3537,10 @@ msgid "%s will be loaded again at the next start."
 msgstr "%s verrà caricato di nuovo al prossimo avvio."
 
 #: apps/accessories/msconfig_view.c
+msgid "Startup, BOOT.CFG options, Automatic Skip Driver,\nRegistry Checker, System File Checker. Code: MIT."
+msgstr "Avvio, opzioni BOOT.CFG, Salto automatico driver,\nControllo registro e file di sistema. Codice: MIT."
+
+#: apps/accessories/msconfig_view.c
 msgid "About System Configuration"
 msgstr "Informazioni su Configurazione di sistema"
 
@@ -3757,6 +3785,10 @@ msgstr "&?"
 #: apps/accessories/quickview_view.c
 msgid "The file could not be opened for editing."
 msgstr "Impossibile aprire il file per la modifica."
+
+#: apps/accessories/quickview_view.c
+msgid "Previews text, pictures and programs.\nPictures: stb_image v2.30. Code: MIT."
+msgstr "Anteprima di testo, immagini e programmi.\nImmagini: stb_image v2.30. Codice: MIT."
 
 #: apps/accessories/quickview_view.c
 msgid "About Quick View"
@@ -4259,6 +4291,10 @@ msgid "Checking drive %c:..."
 msgstr "Controllo dell'unità %c: in corso..."
 
 #: apps/accessories/scandisk_view.c
+msgid "Checks FAT drives: files, folders, disk surface.\nCode: MIT."
+msgstr "Controlla le unità FAT: file, cartelle, superficie.\nCodice: MIT."
+
+#: apps/accessories/scandisk_view.c
 msgid "About ScanDisk"
 msgstr "Informazioni su ScanDisk"
 
@@ -4452,12 +4488,12 @@ msgid "The update was installed. No restart is needed."
 msgstr "L'aggiornamento è stato installato. Non è necessario riavviare."
 
 #: apps/accessories/update_view.c
-msgid "CiukiOS cannot restart now because the desktop is busy. Try again in a moment, or restart from Start > Shut Down."
-msgstr "Impossibile riavviare CiukiOS ora perché il desktop è occupato. Riprovare tra un momento oppure riavviare da Avvio > Chiudi sessione."
-
-#: apps/accessories/update_view.c
 msgid "CiukiOS could not restart now. Restart from Start > Shut Down to install the update."
 msgstr "Impossibile riavviare CiukiOS ora. Riavviare da Avvio > Chiudi sessione per installare l'aggiornamento."
+
+#: apps/accessories/update_view.c
+msgid "CiukiOS cannot restart now because the desktop is busy. Try again in a moment, or restart from Start > Shut Down."
+msgstr "Impossibile riavviare CiukiOS ora perché il desktop è occupato. Riprovare tra un momento oppure riavviare da Avvio > Chiudi sessione."
 
 #: apps/accessories/update_view.c
 msgid "CiukiOS update packages (*.cup)"
@@ -4961,6 +4997,10 @@ msgstr "Formato di salvataggio dell'immagine"
 #: apps/accessories/viewer_view.c
 msgid "Save the displayed picture as:\nPNG and BMP keep exact colours. JPEG is smaller and lossy.\nUse File > Save All Pages as TIFF for a multipage document."
 msgstr "Salvare l'immagine visualizzata come:\nPNG e BMP mantengono i colori esatti. JPEG è più piccolo ma comporta una perdita di dati.\nUsare File > Salva tutte le pagine come TIFF per un documento a più pagine."
+
+#: apps/accessories/viewer_view.c
+msgid "Pictures: stb_image v2.30, stb_image_write v1.16\n(MIT or Public Domain). Viewer code: MIT."
+msgstr "Immagini: stb_image v2.30, stb_image_write v1.16\n(MIT o dominio pubblico). Codice visualizzatore: MIT."
 
 #: apps/accessories/viewer_view.c
 msgid "About Image Viewer"

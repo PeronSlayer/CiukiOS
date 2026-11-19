@@ -116,6 +116,16 @@ def build_id() -> tuple[str, str, int]:
         return "unknown", "00000000", 1
 
 
+def build_number() -> int:
+    """fx-aboutui: the build number users read (Windows' "build 2222"): the number of commits in the history of the
+    built source. Deterministic for a source state and increasing; not derived from the hash. 0 when unknown."""
+    try:
+        return int(subprocess.run(["git", "-C", str(ROOT), "rev-list", "--count", "HEAD"],
+                                  capture_output=True, text=True, check=True).stdout.strip())
+    except (subprocess.CalledProcessError, ValueError):
+        return 0
+
+
 FPU_SIMD_PREFIXES = ("f", "cvt", "ucomis", "comis", "sqrt", "rsqrt", "rcp", "shuf", "unpck",
                      "movap", "movup", "movhp", "movlp", "movhlp", "movlhp", "movmsk", "movnt",
                      "ldmxcsr", "stmxcsr", "emms", "movd", "movq", "maskmov", "pshuf", "clflush",
@@ -203,6 +213,7 @@ def main() -> int:
     OBJ.mkdir(parents=True, exist_ok=True)
     os.environ["TMPDIR"] = str(OUT)
     bid, bhex, bdirty = build_id()
+    number = build_number()
     version = read_version()["version"]
     spec = importlib.util.spec_from_file_location("ciuki_version", ROOT / "scripts/ciuki_version.py")
     identity = importlib.util.module_from_spec(spec)
@@ -373,7 +384,7 @@ def main() -> int:
              f'-DCIUKI_W32_CORE_RESULT_RVA={w32_core["CoreResult"]}u',
              f'-DCIUKI_W32_CORE_RELEASE_RVA={w32_core["CoreRelease"]}u',
              f'-DCIUKI_SPLASH_BIN="{splash}"',
-             f"-DCIUKI_BUILD_EPOCH={epoch}LL",
+             f"-DCIUKI_BUILD_EPOCH={epoch}LL", f"-DCIUKI_BUILD_NUMBER={number}",
              f"-DCIUKI_BUILD_DIRTY={bdirty}", "-I", str(SRC / "include"),
              "-c", str(c), "-o", str(o)])
         objs.append(o)
@@ -410,7 +421,8 @@ def main() -> int:
     audit_boot_memory(elf)
     audit(elf)
     clock_record = {"utc_epoch": epoch, "kernel_sha256": hashlib.sha256(elf.read_bytes()).hexdigest(),
-                    "version": version, "version_full": full_version, "version_display": read_version()["display"]}
+                    "version": version, "version_full": full_version, "version_display": read_version()["display"],
+                    "build_number": number}
     (OUT / "build-clock.json").write_text(json.dumps(clock_record, indent=2) + "\n")
     size = elf.stat().st_size
     print(f"[build-kernel] {elf.relative_to(ROOT)} ({size} bytes), CiukiOS {version}, build {bid}")

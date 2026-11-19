@@ -346,3 +346,31 @@ only the rectangles of the controls it changes (hover, focus, typing, caret)
 or the clock's rectangle (a new minute); a pointer motion that changes no
 hover state repaints nothing; the pointer itself belongs to the compositor.
 
+
+## 16. About CiukiOS (fx-aboutui, 2026-11-18)
+
+Owner request: a real, complete About that is nice to look at, with the internals trimmed. One window for
+the whole system (`apps/desktop/about_ui.inc`); every About entry that names CiukiOS opens it (section
+"About CiukiOS" of `docs/desktop.md`). It follows sections 4-9 and 11 (the 4 px grid, the 75 x 23 command
+button, the tab strip with the joined page, the etched group, mnemonics unique per page).
+
+| Element | Rule |
+| --- | --- |
+| Window | 540 px wide (scaled with the DPI setting); the height is the General page's need at the current font (393 px at 12 px Inter, which fits 640x480 unclamped), placed inside the work area; System Information, Copy and OK below the page |
+| Pages | General, Credits, Licences (tab strip, 20 px; Riconoscimenti is the widest label) |
+| Header band | 88 px (taller when a larger font needs it), the active title gradient across the page width, 16 px from the left edge to the approved portrait (72 px box filter of the 256 px asset, 1 px light ring), 16 px to the text column: `font_large` name, tagline, bold `Version 1.0.0 Beta 1 (build N)`, in `title_text`. A program's own About (ShellAbout) puts the program's icon (its 32 px window icon or its 48 px Tango icon, centred in the portrait box, no ring), its name in `font_large` and up to two lines of its text in the same column; CiukiOS's version line and the tagline move to the two lines under the band |
+| Dedication | two lines under the band in ink, `font_ui`; 10 px below the band |
+| Summary group | etched group "Your computer", 8 rows of `font_ui` + 3 px; labels in `dark`, values in ink, missing values in `gray` ("Not detected"); one label column measured from the translated labels; a value that does not fit ends in an ellipsis (the full name is in System Information) |
+| Lists | a sunken well, a column caption strip (18 px gradient), rows of one line height, group names bold in the selection colour, a 14 px scroll bar with a raised thumb; columns measured from the widest component text |
+| Buttons | System Information... and Copy at the left, OK at the right (75 px minimum, caption + 24 px); the focused button is the default button; the focus is a 2 px ring |
+| Units | Windows units: KB below 1 MB, whole MB below 1 GB, GB with one decimal; Italian uses the decimal comma through the translated format |
+| Copy | the support report is English whatever the UI language, one `Name: value` line each |
+
+Contrast: the band text is `title_text` on the title gradient (white on `#173f70` to `#3f719d`, at least
+5.2:1; Platinum uses its own title text); every other text is ink, `dark` or `gray` on the face or the well.
+
+Sources (checked 2026-11-18): Microsoft, "Windows Interface Guidelines for Software Design" (property sheets
+and tab controls, command buttons, default button, keyboard interface); Windows 98 Resource Kit, chapter 27
+"Troubleshooting Tools", Table 27.1 (Microsoft System Information, MSInfo: "hardware resources, devices
+installed, and the corresponding device drivers", reports for support: the detailed report is a surface of its
+own, the About page keeps the short summary); Intel AP-485 (241618-031) and AMD publication 20734 rev 3.13 for the processor names (docs/validation/2026-11-19-aboutui-cpuid.md); Microsoft ShellAboutW for the program's own About.

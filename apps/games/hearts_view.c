@@ -215,6 +215,7 @@ void hearts_event(struct du_ui *u, const struct du_event *e, void *user)
         else if (e->id == HV_HELP)
             du_message(u, 1, _("Hearts Help"), _("Avoid hearts (1 point each) and the queen of spades (13). The lowest score wins when someone reaches 100.\nPass three cards each round (left, right, across, then none); the two of clubs leads; follow suit; hearts cannot lead until broken.\nTake all 26 points (shoot the moon) and everyone else scores 26.\nClick a card to select it for passing or to play it."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
         else if (e->id == HV_ABOUT)
+            if (du_about(u, _("Hearts"), _("One player against three computer players.\nCode: MIT.")))
             du_message(u, 2, _("About Hearts"), _("CiukiOS Hearts - Classic computing, one woof at a time.\nOne player against three computer players.\nCode: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
         return;
     default: return;

@@ -11,5 +11,6 @@
  X(SHChangeNotify) X(DllGetClassObject) X(SHGetMalloc) X(SHGetFileInfoA) \
  X(ExtractIconA) X(ExtractIconW) X(ExtractIconExA) X(ExtractIconExW) \
  X(DragAcceptFiles) X(DragQueryFileA) X(DragQueryFileW) X(DragQueryPoint) X(DragFinish) \
- X(IsUserAnAdmin) /* sec-user-05 */
+ X(IsUserAnAdmin) /* sec-user-05 */ \
+ X(ShellAboutA) X(ShellAboutW) /* fx-aboutui */
 #endif

@@ -625,6 +625,10 @@ msgid "Choose a tool; its options appear below the tool box.\nLeft: foreground. 
 msgstr "Scegliere uno strumento; le sue opzioni appaiono sotto la casella degli strumenti.\nSinistro: primo piano. Destro: sfondo. Tavolozza: clic sinistro/destro.\nSelezione: scegliere Rett. o Libera, quindi trascinare la selezione.\nTrascinare all'interno per spostare (Ctrl: copia). Le frecce la spostano.\nFare clic con il pulsante destro su una selezione per il menu Modifica.\nTesto: fare clic, digitare, fare clic all'esterno per posizionare. Esc annulla.\nCurva: disegnare una linea, quindi trascinare due volte per curvarla.\nPoligono: trascinare il primo lato, fare clic sugli angoli, doppio clic per chiudere.\nGomma destra: cancella solo il colore di primo piano.\nCtrl+Z Annulla, Ctrl+Y Ripeti, Ctrl+X/C/V Taglia/Copia/Incolla.\nCtrl+A Seleziona tutto, Canc Cancella, Ctrl+I Inverti, Ctrl+R Ruota.\nCtrl+E Attributi, Ctrl+T/L Casella strumenti/Tavolozza, Ctrl+G Griglia.\nCtrl+PgGiù/PgSu Zoom. Le frecce scorrono; PgSu/PgGiù pagina."
 
 #: apps/paint/paint.c
+msgid "Original CiukiOS bitmap editor.\nBMP and PNG import; BMP and PNG save."
+msgstr "Editor bitmap originale di CiukiOS.\nImporta BMP e PNG; salva in BMP e PNG."
+
+#: apps/paint/paint.c
 msgid "About CiukPaint"
 msgstr "Informazioni su CiukPaint"
 

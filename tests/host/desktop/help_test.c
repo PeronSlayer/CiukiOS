@@ -30,9 +30,9 @@ static void topics(void)
     assert(help_topic_find("nonesuch") < 0 && help_topic_find(NULL) < 0 && help_topic_find("") < 0);
     assert(help_topic_argument("topic:files") == help_topic_find("files") && help_topic_argument("topic:zz") < 0 &&
            help_topic_argument("/tmp/x") < 0 && help_topic_argument(NULL) < 0);
-    int dedication = 0;
-    for (unsigned i = 0; i < help_topic_count; i++) dedication |= strstr(help_topics[i].text, "In loving memory of Ciuk (Ciuki)") != NULL;
-    assert(dedication);
+    /* fx-aboutui: the About CiukiOS topic points to the desktop's one About window (which carries the dedication to Ciuki). */
+    const char *about_text = help_topics[help_topic_find("about")].text;
+    assert(strstr(about_text, "The About CiukiOS window") && strstr(about_text, "Help > About") && !strstr(about_text, "pre-alpha"));
     /* The topics of one book are contiguous. */
     unsigned books = help_book_count(); assert(books >= 3 && books <= HELP_BOOKS_MAX);
     for (unsigned b = 0; b < books; b++) {
@@ -93,6 +93,8 @@ static void type(struct du_ui *u, const char *s)
 static unsigned printed;
 static void print_topic(void *ctx,const char *title,const char *text,size_t n)
 { (void)ctx; assert(title[0] && n==strlen(text) && strstr(text,"CiukiOS")); printed++; }
+static int about_calls;
+static void count_about(void *host) { assert(host==&about_calls); about_calls++; }
 static void help_options(struct help_app *a,struct du_ui *u)
 {
     int first=help_topic_find("help"),second=help_topic_find("keys");
@@ -114,6 +116,15 @@ static void help_options(struct help_app *a,struct du_ui *u)
     at_key(u,DU_KEY_LALT,1); at_tap(u,0x18); at_key(u,DU_KEY_LALT,0); at_tap(u,0x14);
     assert(a->pane_hidden); help_event(u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=H_M_PANE},a);
     a->printing=NULL;
+    /* fx-aboutui: Help > About CiukiOS and the About topic open the desktop's one About window, never a second About. */
+    int topic=a->topic; about_calls=0;
+    help_show_topic(a,help_topic_find("about")); assert(about_calls==0 && a->topic==help_topic_find("about"));   /* no host: the topic text */
+    help_show_topic(a,topic);
+    a->about=count_about; a->host=&about_calls;
+    help_event(u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=H_M_ABOUT},a); assert(about_calls==1 && a->topic==topic);
+    help_show_topic(a,help_topic_find("about")); assert(about_calls==2 && a->topic==topic);
+    help_show_topic(a,help_topic_find("keys")); assert(about_calls==2 && a->topic==help_topic_find("keys"));
+    a->about=NULL; a->host=NULL;
     puts("PASS fx-gaps-b Y01/Y02: printing callback, Options mnemonic, Forward, preserved selection, pane toggle, Locate and Refresh");
 }
 int main(int argc, char **argv)

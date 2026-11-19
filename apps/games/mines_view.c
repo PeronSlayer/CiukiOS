@@ -279,6 +279,7 @@ void mines_event(struct du_ui *u, const struct du_event *e, void *user)
         else if (e->id == MN_HELP)
             du_message(u, 1, _("Minesweeper Help"), _("Left click opens a square, right click flags it (twice for ? with Marks).\nBoth buttons, or the middle button, on a number opens its neighbours when the flags match.\nOpen every square without a mine to win. The first click is always safe.\nF2 starts a new game."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
         else if (e->id == MN_ABOUT)
+            if (du_about(u, _("Minesweeper"), _("Find every mine without stepping on one.\nCode: MIT.")))
             du_message(u, 2, _("About Minesweeper"), _("CiukiOS Minesweeper - Classic computing, one woof at a time.\nCode: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
         return;
     default: return;

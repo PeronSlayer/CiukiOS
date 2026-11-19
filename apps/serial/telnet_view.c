@@ -233,7 +233,7 @@ void telnet_event(struct du_ui *u, const struct du_event *e, void *user)
             break;
         case TV_LOG_STOP: telnet_log_stop(s); break;
         case TV_PREFERENCES: prefs_dialog(a); u->dialog.accept = prefs_accept; u->dialog.accept_ctx = a; break;
-        case TV_ABOUT: du_message(u, TV_D_INFO, _("About Telnet"), _("CiukiOS Telnet - Classic computing, one woof at a time.\nVT100/ANSI and VT52 emulation, logging and per-user preferences. Code: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0); break;
+        case TV_ABOUT: if (du_about(u, _("Telnet"), _("VT100/ANSI and VT52 emulation, logging.\nPer-user preferences. Code: MIT."))) du_message(u, TV_D_INFO, _("About Telnet"), _("CiukiOS Telnet - Classic computing, one woof at a time.\nVT100/ANSI and VT52 emulation, logging and per-user preferences. Code: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0); break;
         default: return;
         }
         sync_menu(a); status(a); du_invalidate(u, grid_box());

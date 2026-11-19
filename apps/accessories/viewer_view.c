@@ -929,6 +929,7 @@ void viewer_event(struct du_ui *u, const struct du_event *e, void *user)
         case V_M_EXIT: a->pending_exit=1;if(viewer_close(a) && a->quit)a->quit(a->host); break;
         case V_M_PAGESETUP: case V_M_PRINT: if (a->printing && (id==V_M_PAGESETUP || a->loaded)) a->printing(a->host,id==V_M_PAGESETUP); break;
         case V_M_ABOUT:
+            if (du_about(u, _("Image Viewer"), _("Pictures: stb_image v2.30, stb_image_write v1.16\n(MIT or Public Domain). Viewer code: MIT.")))
             du_message(u, V_D_INFO, _("About Image Viewer"), _("CiukiOS Image Viewer - Classic computing, one woof at a time.\n"
                        "Decoding: stb_image v2.30; export: stb_image_write v1.16\n(MIT or Public Domain). Viewer code: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
             break;

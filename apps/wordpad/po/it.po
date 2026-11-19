@@ -898,6 +898,10 @@ msgid "&Break Link"
 msgstr "&Interrompi collegamento"
 
 #: apps/wordpad/app.c
+msgid "Fonts: Liberation (SIL OFL 1.1).\nlibdeskui and WordPad: MIT licence."
+msgstr "Caratteri: Liberation (SIL OFL 1.1).\nlibdeskui e WordPad: licenza MIT."
+
+#: apps/wordpad/app.c
 msgid "About WordPad"
 msgstr "Informazioni su WordPad"
 

@@ -985,6 +985,7 @@ static void folder_event(struct stui *s, const struct du_event *e)
         break;
     }
     case C_ABOUT:
+        if (du_about(s->ui, _("Scheduled Tasks"), _("Tasks are stored in your user profile and run by\nthe desktop while you are logged on.")))
         sysui_box(s->ui, D_INFO, _("About Scheduled Tasks"), _("CiukiOS Scheduled Tasks - Classic computing, one woof at a time.\nYour tasks are stored in your user profile and run by the desktop while you are logged on."), DU_DLG_ICON_INFO);
         break;
     default: break;

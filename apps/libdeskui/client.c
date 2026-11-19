@@ -90,6 +90,32 @@ static int help_launch(struct du_ui *u, const char *topic, void *ctx)
     return queue(w, &m) ? -errno : 0;
 }
 
+/* fx-aboutui: the program's About is DESK_LAUNCH "about" with the argument "<name>[\n<text>]" (about_facts.h in the
+ * desktop); the desktop adds the requesting window's icon and opens or retargets its one About window. */
+#define ABOUT_LAUNCH_SERIAL 0x41424f55u
+static int about_launch(struct du_ui *u, const char *name, const char *text, void *ctx)
+{
+    struct du_window *w = ctx; struct ciuki_message m;
+    const char program[] = "about"; size_t n = sizeof(program) - 1;
+    char arg[DESK_ARG_MAX + 1];
+    (void)u;
+    if (!w) return -EINVAL;
+    size_t nl = name ? strlen(name) : 0;
+    if (!nl || nl > 63) return -EINVAL;
+    for (size_t i = 0; i < nl; i++) if ((unsigned char)name[i] < 32 || name[i] == 127) return -EINVAL;
+    size_t a = (size_t)snprintf(arg, sizeof(arg), "%s", name);
+    if (text && *text && a + 1 < DESK_ARG_MAX) {   /* the text is cut at a character boundary when it does not fit */
+        size_t room = DESK_ARG_MAX - a - 1, t = strlen(text);
+        if (t > room) { t = room; while (t && ((unsigned char)text[t] & 0xC0) == 0x80) t--; }
+        arg[a++] = '\n'; memcpy(arg + a, text, t); a += t; arg[a] = 0;
+    }
+    for (size_t i = 0; i < a; i++) if (((unsigned char)arg[i] < 32 && arg[i] != '\n') || arg[i] == 127) arg[i] = ' ';
+    desk_message(&m, DESK_LAUNCH, (unsigned)(12 + n + 4 + a));
+    desk_put32(m.data + 4, ABOUT_LAUNCH_SERIAL); desk_put32(m.data + 8, (uint32_t)n); memcpy(m.data + 12, program, n);
+    desk_put32(m.data + 12 + n, (uint32_t)a); memcpy(m.data + 16 + n, arg, a);
+    return queue(w, &m) ? -errno : 0;
+}
+
 /* A fatal return means this desktop connection is no longer usable. Popup
  * refusal/allocation and temporary backpressure use their local recovery. */
 static int temporary_io(int error)
@@ -178,7 +204,7 @@ static int window_open(struct du_window *w, struct du_ui *u, int channel, int wi
     du_init(u, w->back, width, height);
     u->dialog_owned = 1;   /* fx-owned-dialogs: dialogs in owned windows (DESK_OWNED_WINDOW) */
     u->popup_windows = 1;  /* fx-owned-dialogs-2: menus, lists and tips in pop-up windows */
-    u->help_open = help_launch; u->help_ctx = w;
+    u->help_open = help_launch; u->about_open = about_launch; u->help_ctx = w;
     w->completion=malloc(sizeof(*w->completion));
     if (!w->completion) goto fail;
     if (du_completion_init(w->completion)) { free(w->completion); w->completion=NULL; goto fail; }
@@ -954,7 +980,7 @@ int du_tool_open(struct du_window *w, unsigned slot, struct du_ui *tool, int wid
     struct du_ui *u = w->ui;
     tool->canvas = (struct du_canvas){o->back, width, height, {0, 0, width, height}};
     tool->sound = u->sound; tool->sound_ctx = u->sound_ctx;
-    tool->help_open = u->help_open; tool->help_ctx = u->help_ctx;
+    tool->help_open = u->help_open; tool->about_open = u->about_open; tool->help_ctx = u->help_ctx;
     tool->input_layout = u->input_layout; tool->input_blink_ms = u->input_blink_ms;
     tool->input_wheel_lines = u->input_wheel_lines; tool->input_double_ms = u->input_double_ms;
     tool->popup_windows = 1; tool->focused_window = 0; tool->dirty = 1;

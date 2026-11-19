@@ -97,6 +97,10 @@ msgid "Search"
 msgstr "Ricerca"
 
 #: apps/regedit/app.c
+msgid "Readable text registry.\nCode: MIT."
+msgstr "Registro in formato testo leggibile.\nCodice: MIT."
+
+#: apps/regedit/app.c
 msgid "About Registry Editor"
 msgstr "Informazioni sull'Editor del Registro di sistema"
 

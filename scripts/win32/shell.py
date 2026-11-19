@@ -42,6 +42,7 @@ def build(out, base, flags):
             'TranslateMessage':4,'DispatchMessageA':4,'DestroyWindow':4,
             'IsWindow':4,'CiukiShellOpenFolder':8,   # fx-q3vise: ShellExecute(Ex) of a folder
             'CiukiShellIcon':4,
+            'CiukiShellAboutA':16,'CiukiShellAboutW':16,   # fx-aboutui: ShellAboutA/W
             'DdeInitializeA':16,'DdeCreateStringHandleA':12,'DdeFreeStringHandle':8,
             'DdeConnect':16,'DdeClientTransaction':32,'DdeDisconnect':4,'DdeUninitialize':4}),                    # fx-exeicons: SHGetFileInfo's default icons
         codecs.import_library(objdir, 'advapi32', {'RegOpenKeyExA': 20,

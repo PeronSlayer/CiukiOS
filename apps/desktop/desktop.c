@@ -2319,6 +2319,53 @@ static void system_read(struct desktop *d)
     struct utsname u;
     if (!uname(&u)) snprintf(d->sh.cpu_name,sizeof(d->sh.cpu_name),"%.40s",u.machine);
 }
+/* fx-aboutui: the About window's machine summary. The inventory (call 76), the display adapter (call
+ * 71) with the hardware-id table that names PCI devices (as Control Panel does) and the space of C:
+ * (MEDIA_GET_SPACE, a cached count) are read once when the window opens; memory and uptime follow every
+ * refresh. The 40 KiB inventory and the 400 KiB table are heap storage, never a frame. */
+static char *about_hwids(void)
+{
+    FILE *f=fopen("/system/hwids/pci-ids.json","rb");
+    char *db=NULL;
+    if (!f) return NULL;
+    if (!fseek(f,0,SEEK_END)) {
+        long n=ftell(f);
+        if (n>0 && n<=400*1024 && !fseek(f,0,SEEK_SET) && (db=malloc((size_t)n+1))) {
+            if (fread(db,1,(size_t)n,f)==(size_t)n) db[n]=0; else { free(db); db=NULL; }
+        }
+    }
+    fclose(f);
+    return db;
+}
+static void about_read(struct desktop *d)
+{
+    struct about_facts *f=&d->sh.about;
+    f->memory_valid=d->sh.system_valid; f->memory_total_k=d->sh.mem_total_k; f->memory_free_k=d->sh.mem_free_k;
+    if (d->sh.system_valid) { f->uptime_s=d->sh.uptime_s; f->uptime_ns=d->now_ns; }
+    if (f->devices_read) return;
+    char *db=about_hwids();
+    struct ciuki_devices_info *info=calloc(1,sizeof(*info));
+    int ok=0;
+    if (info) { info->version=CIUKI_DEVICES_VERSION; info->size=sizeof(*info); ok=!ciuki_devices(info); }
+    about_facts_devices(f,ok ? info : NULL,d->sh.cpu_name,db);
+    free(info);
+    struct ciuki_display_info *display=calloc(1,sizeof(*display));
+    int shown=0;
+    if (display) { display->version=CIUKI_DISPLAY_VERSION; display->size=sizeof(*display); shown=!ciuki_display_query(display) && display->mode_count<=CIUKI_DISPLAY_MAX_MODES; }
+    about_facts_display(f,shown ? display : NULL,db);
+    free(display); free(db);
+    f->disk_state=ABOUT_DISK_UNKNOWN;
+    int fd=open("/dev/media",O_RDONLY|O_CLOEXEC);
+    if (fd>=0) {
+        struct ciuki_media_space sp={.version=CIUKI_MEDIA_VERSION,.size=sizeof(sp),.drive=2};
+        if (!ciuki_devctl(fd,MEDIA_GET_SPACE,&sp,sizeof(sp)) && sp.version==CIUKI_MEDIA_VERSION && sp.size==sizeof(sp) &&
+            sp.cluster_bytes && sp.free_clusters<=sp.total_clusters) {
+            f->disk_total=(uint64_t)sp.cluster_bytes*sp.total_clusters; f->disk_free=(uint64_t)sp.cluster_bytes*sp.free_clusters;
+            f->disk_state=sp.flags&CIUKI_MEDIA_SPACE_COUNTING ? ABOUT_DISK_COUNTING : ABOUT_DISK_KNOWN;
+        }
+        close(fd);
+    }
+}
 /* f1-97: one-line 2D acceleration answer at the first desktop frame, from the
  * kernel's `2D accelerator` device record (stable accelerator id; reason = the
  * quarantine token). A shell notice card, never a dialog: it expires after
@@ -3231,7 +3278,7 @@ static void shell_service(struct desktop *d)
             settings_reload_wallpaper=0;
         }
     }
-    if (sh->want_reload & 2) { desktop_wait("system-read"); system_read(d); if (d->about>=0) desk_damage_add(&d->damage,d->clients[d->about].frame,d->width,d->height); }
+    if (sh->want_reload & 2) { desktop_wait("system-read"); system_read(d); if (d->about>=0) { about_read(d); desk_damage_add(&d->damage,d->clients[d->about].frame,d->width,d->height); } }
     if (sh->want_reload & 4) { desktop_wait("mixer-read"); mixer_read(d); }
     if (sh->want_reload & 16) { desktop_wait("network-read"); network_read(d); }
     /* Once the native readiness watch is confirmed, only a media event or
