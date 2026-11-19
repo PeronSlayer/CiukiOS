@@ -69,6 +69,7 @@ struct ciuki_font_face {
     unsigned fallback_count, fallback_slot, fallback_absent;
     char fallback_files[16][128];
     int kerning;                                  /* FT_HAS_KERNING */
+    int linear;                                   /* fx-browser2-js: advances are the unhinted linear ones (fractional 26.6) */
     struct ciuki_font_face *next;                 /* fx-browser2: explicit chain, not owned */
     uint32_t ranges[CIUKI_FONT_RANGES_MAX * 2];   /* fx-browser2: unicode-range pairs, none = all */
     unsigned n_ranges;
@@ -354,6 +355,14 @@ static void evict(struct ciuki_font_face *f, struct cache_entry *e)
     f->stats.bytes -= (size_t)e->bitmap.width * e->bitmap.height; f->stats.glyphs--; f->stats.evictions++;
     free(e->bitmap.coverage); memset(e, 0, sizeof(*e)); e->next = -1;
 }
+/* The advance of the loaded glyph in 26.6 pixels: the hinted one (rounded to whole pixels by the TrueType interpreter),
+ * or with the linear option the unhinted linearHoriAdvance (16.16 pixels), which is what a layout engine with
+ * fractional positions (Gecko, Blink) measures; a face without a linear advance keeps the hinted one. */
+static FT_Pos glyph_advance(const struct ciuki_font_face *f, const FT_GlyphSlot slot)
+{
+    if (f->linear && slot->linearHoriAdvance > 0) return (FT_Pos)((slot->linearHoriAdvance + 512) >> 10);
+    return slot->advance.x;
+}
 static struct cache_entry *cached(struct ciuki_font_face *f, unsigned glyph, unsigned size)
 {
     for (int i = f->bucket[bucket_of(glyph, size)]; i >= 0; i = f->cache[i].next) {
@@ -369,7 +378,7 @@ static struct cache_entry *cached(struct ciuki_font_face *f, unsigned glyph, uns
     FT_GlyphSlot slot = f->ft->glyph;
     FT_Bitmap *b = &slot->bitmap;
     if (b->pixel_mode != FT_PIXEL_MODE_GRAY || b->width > 512 || b->rows > 512 ||
-        (size_t)b->width * b->rows > GLYPH_BYTES_MAX || slot->advance.x < INT32_MIN || slot->advance.x > INT32_MAX) { fail(EOVERFLOW); return NULL; }
+        (size_t)b->width * b->rows > GLYPH_BYTES_MAX || glyph_advance(f, slot) < INT32_MIN || glyph_advance(f, slot) > INT32_MAX) { fail(EOVERFLOW); return NULL; }
     size_t bytes = (size_t)b->width * b->rows;
     uint8_t *pixels = bytes ? malloc(bytes) : NULL;
     if (bytes && !pixels) { fail(ENOMEM); return NULL; }
@@ -382,7 +391,7 @@ static struct cache_entry *cached(struct ciuki_font_face *f, unsigned glyph, uns
     for (unsigned i = 0; i < CIUKI_FONT_CACHE_GLYPHS; i++) if (!f->cache[i].valid) { entry = &f->cache[i]; break; }
     entry->glyph = glyph; entry->size = size; entry->valid = 1; entry->used = ++f->clock;
     entry->lsb_delta = slot->lsb_delta; entry->rsb_delta = slot->rsb_delta;
-    entry->bitmap = (struct ciuki_font_bitmap){b->width, b->rows, b->width, slot->bitmap_left, -slot->bitmap_top, (int32_t)slot->advance.x, pixels};
+    entry->bitmap = (struct ciuki_font_bitmap){b->width, b->rows, b->width, slot->bitmap_left, -slot->bitmap_top, (int32_t)glyph_advance(f, slot), pixels};
     unsigned bucket = bucket_of(glyph, size);
     entry->next = f->bucket[bucket]; f->bucket[bucket] = (int)(entry - f->cache);
     f->stats.bytes += bytes; f->stats.glyphs++;
@@ -398,8 +407,8 @@ static int metrics(struct ciuki_font_face *f, unsigned glyph, unsigned size, int
         FT_Error error = FT_Load_Glyph(f->ft, glyph, FT_LOAD_NO_BITMAP | FT_LOAD_TARGET_NORMAL);
         if (error || f->allocation_failed) return face_error(f, error);
         FT_GlyphSlot slot = f->ft->glyph;
-        if (slot->advance.x < INT32_MIN || slot->advance.x > INT32_MAX) return fail(EOVERFLOW);
-        *m = (struct metric_entry){glyph, size, (int32_t)slot->advance.x, slot->lsb_delta, slot->rsb_delta};
+        if (glyph_advance(f, slot) < INT32_MIN || glyph_advance(f, slot) > INT32_MAX) return fail(EOVERFLOW);
+        *m = (struct metric_entry){glyph, size, (int32_t)glyph_advance(f, slot), slot->lsb_delta, slot->rsb_delta};
     }
     *advance = m->advance; *lsb = m->lsb_delta; *rsb = m->rsb_delta;
     return 0;
@@ -670,6 +679,7 @@ static int run(struct ciuki_font_face *f, unsigned size, const char *text, size_
             }
             if (linked) face = linked;
         }
+        if (face != f && face->linear != f->linear) { face->linear = f->linear; clear_locked(face); }
         if (face != f && set_size(face, size)) { pthread_mutex_unlock(&face->mutex); result = -1; break; }
         int source = face == f ? 0 : chain_index >= 0 ? 1000 + chain_index : (int)f->fallback_slot + 1;
         if (source != previous_source) { previous = -1; previous_rsb = 0; }
@@ -687,7 +697,8 @@ static int run(struct ciuki_font_face *f, unsigned size, const char *text, size_
             if (!entry) { result = -1; goto glyph_done; }
             b = &entry->bitmap; advance = b->advance; lsb_delta = entry->lsb_delta; rsb_delta = entry->rsb_delta;
         } else if (metrics(face, glyph, size, &advance, &lsb_delta, &rsb_delta)) { result = -1; goto glyph_done; }
-        FT_Pos delta = previous_rsb - lsb_delta;
+        /* the hinting deltas correct whole-pixel advances; the linear advances are not rounded */
+        FT_Pos delta = face->linear ? 0 : previous_rsb - lsb_delta;
         if (delta > 32) pen -= 64;
         else if (delta < -31) pen += 64;
         previous_rsb = rsb_delta;
@@ -705,6 +716,14 @@ static int run(struct ciuki_font_face *f, unsigned size, const char *text, size_
     if (!result && (pen < INT32_MIN || pen > INT32_MAX)) result = fail(EOVERFLOW);
     if (!result) *out = (int32_t)pen;
     pthread_mutex_unlock(&f->mutex); return result;
+}
+int ciuki_font_set_linear_advance(struct ciuki_font_face *f, int on)
+{
+    if (!f) return fail(EINVAL);
+    pthread_mutex_lock(&f->mutex);
+    if (f->linear != !!on) { f->linear = !!on; clear_locked(f); }
+    pthread_mutex_unlock(&f->mutex);
+    return 0;
 }
 int ciuki_font_measure(struct ciuki_font_face *f, unsigned size, const char *s, size_t n, int32_t *out)
 { return run(f, size, s, n, 0, 0, NULL, NULL, out); }

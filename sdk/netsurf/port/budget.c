@@ -2,6 +2,7 @@
  * One synchronous layout owner. All exits, including rejection, are measured.
  * f6-20: only remote content is charged against the time limit. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <strings.h>
 #include <time.h>
 #include "budget.h"
@@ -28,7 +29,16 @@ uint32_t ciuki_layout_clock_scale=1;
 static uint64_t now(void)
 {
     struct timespec t;
+#ifdef CIUKI_HOST
+    /* Host tests that measure how much work the browser does per slice (not how long the machine took) read this
+     * process's CPU time: a loaded workstation otherwise charges the other jobs' share to the page.  The target
+     * always uses the real-time clock. */
+    static int cpu_clock=-1;
+    if(cpu_clock<0) { const char *e=getenv("CIUKI_NETSURF_CPU_CLOCK");cpu_clock=e && *e=='1'; }
+    if(clock_gettime(cpu_clock?CLOCK_PROCESS_CPUTIME_ID:CLOCK_MONOTONIC,&t))return UINT64_MAX;
+#else
     if(clock_gettime(CLOCK_MONOTONIC,&t))return UINT64_MAX;
+#endif
     return (uint64_t)t.tv_sec*1000000000u+t.tv_nsec;
 }
 /* The scale applies to durations, never to the absolute clock: the limit in

@@ -22,6 +22,9 @@
 #include "logline.h"
 #include "webfont.h"
 #include <strings.h>
+/* declared in <ciuki/font.h> of an SDK built after fx-browser2-js round 3; repeated so that an older sysroot header still compiles (the
+ * function itself needs the rebuilt libfont.a) */
+int ciuki_font_set_linear_advance(struct ciuki_font_face *, int on);
 
 static struct ciuki_font_work work;
 static uint64_t clock_ns(void)
@@ -106,6 +109,7 @@ static void *prefetch_run(void *unused)
     for(unsigned key=0;key<PREFETCH_FACES;key++) {
         char path[512]; face_path(path,sizeof(path),key);
         if(ciuki_font_open(path,&prefetch.face[key]))prefetch.face[key]=NULL;
+        else (void)ciuki_font_set_linear_advance(prefetch.face[key],1);
     }
     return NULL;
 }
@@ -153,6 +157,7 @@ int ciuki_webfont_add(const char *family, int weight, bool italic, const uint32_
     struct ciuki_font_face *face;
     if (ciuki_font_open_memory(data, length, &face)) return -1;
     if (ciuki_font_set_ranges(face, ranges, n_ranges)) { ciuki_font_close(face); return -1; }
+    (void) ciuki_font_set_linear_advance(face, 1);	/* fractional advances, as the reference browser measures */
 #ifdef CIUKI_HOST
     ciuki_font_set_fallback_path(face, CIUKI_ROOT "/assets/fonts/fallback/DejaVuSans.ttf");
 #endif
@@ -218,6 +223,7 @@ static struct ciuki_font_face *face_for(const plot_font_style_t *style)
     char path[512]; face_path(path,sizeof(path),key);
     uint64_t start=clock_ns();
     int error=ciuki_font_open(path,&faces[i].face);
+    if(!error)(void)ciuki_font_set_linear_advance(faces[i].face,1);
     uint64_t end=clock_ns();
     work.opens++;if(end>=start)work.open_ns+=end-start;
     if(error)return NULL;
@@ -357,6 +363,22 @@ static nserror split(const plot_font_style_t *style,const char *s,size_t n,int x
         candidate=back;
     }
     *offset=candidate;return NSERROR_OK;
+}
+/* fx-browser2-flexfix: the baseline of a line box of the given height. CSS 2.1
+ * section 10.8.1: the glyphs' content area (ascent + descent of the face, whole
+ * pixels as Gecko rounds them) is centred in the line box, so the baseline is
+ * half-leading + ascent below its top. Core NetSurf assumed 0.75 of the line
+ * height, which sits 5-10 px high for IBM Plex at the site's tight line-heights. */
+int ciuki_font_baseline(const plot_font_style_t *style,int height)
+{
+    struct ciuki_font_face *face=face_for(style);
+    struct ciuki_font_size_metrics m;
+    if(!face || ciuki_font_get_size_metrics(face,em(style),&m)) return height*3/4;
+    int ascent=(m.ascent+32)>>6, descent=(-m.descent+32)>>6;
+    if(descent<0) descent=m.descent>0?(m.descent+32)>>6:0;
+    int leading=height-(ascent+descent);
+    int base=ascent+((leading+1)>>1);
+    return base<0?0:base;
 }
 struct paint_context { nsfb_t *surface; nsfb_colour_t colour; };
 static int paint(void *context,int x,int y,const struct ciuki_font_bitmap *bitmap)

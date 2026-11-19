@@ -273,7 +273,7 @@ static bool request(struct ciuki_job *j,const struct ciuki_request *r)
         for(const unsigned char *p=(const void *)r->post_type;*p;p++)if(*p<32 || *p>126)return false;
     }
     if(r->cookie && (strlen(r->cookie)>CIUKI_HTTP_LINE || strchr(r->cookie,'\r')||strchr(r->cookie,'\n')))return false;
-    char prefix[128];const char *method=r->post?"POST ":r->head?"HEAD ":"GET ";
+    char prefix[128];const char *method=r->post?"POST ":r->head?"HEAD ":r->options?"OPTIONS ":"GET ";
     if(!append(j,method,strlen(method)))return false;
     if(j->proxy_port && !r->tls) {
         char authority[280];int n=snprintf(authority,sizeof(authority),"http://%s:%u",j->host,j->port);

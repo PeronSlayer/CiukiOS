@@ -18,6 +18,8 @@ struct ciuki_request {
     const char **headers;
     unsigned port;
     bool tls,head;
+    /* fx-browser2-js: OPTIONS request (a CORS preflight, js_fetch.c) */
+    bool options;
     /* fx-bc-nw5: origin credentials "user:password" from NetSurf's urldb for
      * this URL (NULL: none). The job answers a 401 Basic, Digest or NTLM
      * challenge with them before the core sees the response. */

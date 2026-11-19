@@ -4,8 +4,12 @@ Each stage of docs/directives/fx-browser2-*.md adds one test class here.
 Fixtures are small derived pages (no site bytes); the frame is the real
 framebuffer capture of the host browser (NetSurf "ram" surface).
 """
+import http.server
+import json
 import os
 import re
+import threading
+import time
 from pathlib import Path
 import struct
 import subprocess
@@ -77,11 +81,11 @@ class Browser2Case(unittest.TestCase):
         cls.out = ROOT / "build/host/netsurf-browser2"
         cls.out.mkdir(parents=True, exist_ok=True)
 
-    def render(self, html, width=640, height=480, files=None, fragment="", scroll=0, wait=0):
+    def render(self, html, width=640, height=480, files=None, fragment="", scroll=0, wait=0, url=None, profile=None, env=None):
         with tempfile.TemporaryDirectory(dir=self.out) as directory:
             directory = Path(directory)
             page, capture = directory / "page.html", directory / "page.xrgb"
-            page.write_text(html)
+            page.write_text(html or "")
             for name, data in (files or {}).items():
                 target = directory / name
                 if isinstance(data, bytes):
@@ -91,10 +95,10 @@ class Browser2Case(unittest.TestCase):
             result = subprocess.run([
                 self.base / "stage/Programs/netsurf", "-w", str(width), "-h", str(height),
                 "-f", "ram", "--ciuki-resources=" + str(self.base / "stage/system/netsurf"),
-                "--ciuki-profile=" + str(directory / "profile"),
+                "--ciuki-profile=" + str(profile or directory / "profile"),
                 "--ciuki-capture=" + str(capture), "--ciuki-capture-scroll=%d" % scroll, "--ciuki-capture-wait=%d" % wait,
-                page.as_uri() + fragment
-            ], capture_output=True, text=True, timeout=60)
+                (url or page.as_uri()) + fragment
+            ], capture_output=True, text=True, timeout=60, env={**os.environ, **(env or {})})
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertNotIn("layout rejected", result.stderr)
             self.assertNotIn("NetSurf error page:", result.stderr)
@@ -140,7 +144,9 @@ class CssMathTests(Browser2Case):
         near(frame.size(0x800080)[1], 15, "padding-block: 2px 3px")
         # Upstream libcss cbbeaaf: vh is a hundredth of the height (it
         # used the width before).
-        near(frame.size(0x008080)[1], int(height / 100 + 0.5) * 10, "10vh")
+        # fx-browser2-js round 3: the visible height (the toolkit's 18 px horizontal bar is outside the viewport) and one rounding
+        # of the product, not ten times a unit rounded to whole pixels
+        near(frame.size(0x008080)[1], round((height - 18) / 10), "10vh")
         page = min(w - 2 * clamp(20, vw4, 64), 900)
         x0, _, x1, _ = frame.box(0xc00000)
         near(x1 - x0 + 1, page, "page container min(100% - var()*2, 900px)")
@@ -651,11 +657,202 @@ class QuickJsHostTests(unittest.TestCase):
         src.write_text("int main(void){return 0;}\n")
         if subprocess.run(["clang", "-m32", str(src), "-o", str(probe)], capture_output=True).returncode:
             self.skipTest("no 32-bit C library for clang -m32 on this host")
-        flags = ["-m32", "-O2", "-march=pentiumpro", "-mno-sse", "-mno-sse2", "-mno-mmx", "-fno-strict-aliasing", "-g"]
+        # The SDK's time_t is 64-bit (newlib 4.5, checked with ciuki-cc); glibc's -m32 default is 32-bit
+        # and makes Date's local-time offset wrong before 1901 (test262 Date subclassing), so match the target.
+        flags = ["-m32", "-O2", "-march=pentiumpro", "-mno-sse", "-mno-sse2", "-mno-mmx", "-fno-strict-aliasing",
+                 "-D_FILE_OFFSET_BITS=64", "-D_TIME_BITS=64", "-g"]
         binary = self.build("qjs-i686", flags)
         result = subprocess.run([binary], capture_output=True, text=True, timeout=120)
         print(result.stdout, end="")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+class FlexFixTests(Browser2Case):
+    """fx-browser2-js round 3 (patch 0046, 0048): the layout and paint rules that the SSIM replay against Firefox showed to
+    differ.  Every page reports its measurements through console.error("FXT:name=value")."""
+
+    UNITS = """<!doctype html><html><body style="margin:0"><div id=a style="width:7vw;height:10px"></div>
+<div id=b style="height:10vh"></div><div id=c style="padding-top:10.7px;margin-top:5.5px;height:20.6px"></div>
+<div id=d style="width:100.6px;height:7px"></div>
+<script>setTimeout(function () {
+  function r(i) { return document.getElementById(i).getBoundingClientRect(); }
+  console.error("FXT:vw=" + r("a").width + ":" + innerWidth + ":" + (innerWidth - document.documentElement.clientWidth));
+  console.error("FXT:vh=" + r("b").height + ":" + innerHeight);
+  console.error("FXT:round=" + r("c").top + ":" + r("c").height + ":" + r("d").width);
+  console.error("FXT:mq=" + matchMedia("(min-width:" + (innerWidth - 5) + "px)").matches + ":" + matchMedia("(min-width:" + (innerWidth - 17) + "px)").matches + ":" + matchMedia("(max-width:" + (innerWidth - 19) + "px)").matches);
+}, 300);</script></body></html>"""
+
+    def test_viewport_units_media_queries_and_rounding(self):
+        """vw and the width of media queries include the always-drawn vertical scroll bar (CSS Values 4: scroll bars are assumed
+        absent), vh is the visible height, a unit is not rounded to a whole pixel before it multiplies (7vw of 640 px is
+        45 px, not 7 x 6 = 42; 10vh of 462 px is 46, not 50), and a length is rounded to the nearest pixel once (10.7px is
+        11, not 10)."""
+        _, log = self.render(self.UNITS, 640, 480, wait=500)
+        self.assertNotIn("Uncaught error in JS", log)
+        vw = re.search(r"FXT:vw=([\d.]+):(\d+):(\d+)", log)
+        self.assertIsNotNone(vw, log)
+        self.assertEqual((int(vw[2]), int(vw[3])), (640, 18))
+        self.assertEqual(float(vw[1]), 45.0)	# 7 x 640 / 100 = 44.8, rounded once
+        vh = re.search(r"FXT:vh=([\d.]+):(\d+)", log)
+        self.assertEqual((float(vh[1]), int(vh[2])), (round(int(vh[2]) * 0.1), 462))
+        rd = re.search(r"FXT:round=([\d.]+):([\d.]+):([\d.]+)", log)
+        # the block follows a (10 px) and b (46 px): 56 + margin 5.5 -> 6; padding 10.7 -> 11 and height 20.6 -> 21; 100.6 -> 101
+        self.assertEqual((float(rd[1]), float(rd[2]), float(rd[3])), (62.0, 32.0, 101.0))
+        self.assertIn("FXT:mq=true:true:false", log)
+        print("PASS viewport units and media queries include the scroll bar, lengths round once", flush=True)
+
+    FLEX = """<!doctype html><html><head><style>body{margin:0;font:14px monospace}
+.f{display:inline-flex;gap:7px;background:#ccc}.d{width:8px;height:8px;background:#f00;flex:none}
+.col{display:flex;flex-direction:column;width:200px;background:#eee}.col>.grow{flex:1;background:#cfc}.fill{height:50px;background:#9c9}
+.t{display:inline-block}</style></head><body>
+<span class=f id=s><span class=d></span>in uso</span><br><span class=t id=t>in uso</span>
+<div class=col id=col><div class=grow id=grow><div class=fill></div></div></div>
+<script>setTimeout(function () {
+  function r(i) { return document.getElementById(i).getBoundingClientRect(); }
+  console.error("FXT:status=" + r("s").width + ":" + r("s").height + ":" + r("t").width + ":" + r("t").height);
+  console.error("FXT:col=" + r("col").height + ":" + r("grow").height);
+}, 300);</script></body></html>"""
+
+    def test_flex_item_width_and_percentage_basis(self):
+        """css-flexbox-1: an item with a definite width (flex: none) counts in the max-content width of an inline-flex container
+        (a dot of 8 px, a 7 px gap and the text: the container was 8 px too narrow and the text wrapped), and `flex: 1`
+        (basis 0%) in a column of indefinite height is its content, not zero."""
+        _, log = self.render(self.FLEX, 400, 300, wait=500)
+        self.assertNotIn("Uncaught error in JS", log)
+        st = re.search(r"FXT:status=([\d.]+):([\d.]+):([\d.]+):([\d.]+)", log)
+        self.assertIsNotNone(st, log)
+        self.assertEqual(float(st[1]), 8 + 7 + float(st[3]), log)
+        self.assertEqual(float(st[2]), float(st[4]), "one line, as the text alone")
+        col = re.search(r"FXT:col=([\d.]+):([\d.]+)", log)
+        self.assertEqual((float(col[1]), float(col[2])), (50.0, 50.0))
+        print("PASS inline-flex with a fixed-width item, flex: 1 in an auto-height column", flush=True)
+
+    def test_minimum_font_size_and_linear_advance(self):
+        """The default minimum font size is gone (8.5 pt turned the site's 11 px labels into 11.3 px), and the face is
+        measured with its unhinted linear advances: ten digits at 11 px are half of the same ten at 22 px within a pixel
+        (a hinted advance rounded to whole pixels gives 7/14 px per digit and 66 vs 154)."""
+        html = ('<body style="margin:0;font-family:monospace"><span id=a style="display:inline-block;font-size:11px">0000000000</span><br>'
+                '<span id=b style="display:inline-block;font-size:22px">0000000000</span><script>setTimeout(function(){'
+                'console.error("FXT:font=" + document.getElementById("a").getBoundingClientRect().width + ":" + '
+                'document.getElementById("b").getBoundingClientRect().width);}, 300);</script></body>')
+        _, log = self.render(html, 400, 200, wait=500)
+        m = re.search(r"FXT:font=([\d.]+):([\d.]+)", log)
+        self.assertIsNotNone(m, log)
+        a, b = float(m[1]), float(m[2])
+        self.assertLessEqual(abs(b - 2 * a), 1.0, (a, b))
+        self.assertLessEqual(a, 67.0, "11 px (6.6 px per digit), not clamped to 11.3 px (68): %s" % a)
+        print("PASS no minimum font size, linear advances (%g, %g)" % (a, b), flush=True)
+
+    def test_descenders_are_not_clipped_by_a_tight_line_height(self):
+        """CSS 2.1 10.8.1: glyphs hang out of a line box shorter than the font's content area; they were clipped at the bottom of
+        the block (the tail of g and p of the site's 1.05 headings)."""
+        html = ('<body style="margin:0;background:#fff"><div style="font:60px monospace;line-height:30px;color:#000;height:30px">gggg</div>'
+                '<div style="height:80px"></div></body>')
+        frame, _ = self.render(html, 400, 200, wait=200)
+        below = sum(1 for y in range(31, 50) for x in range(0, 380) if frame.at(x, y) != 0xffffff)
+        self.assertGreater(below, 150, "the descenders below the 30 px block must be drawn (%d dark pixels)" % below)
+        print("PASS descenders are drawn below a tight line box (%d pixels)" % below, flush=True)
+
+    def test_svg_image_is_drawn_once(self):
+        """An SVG image is parsed again for every size NetSurf reformats it to; the shapes of the earlier parse stayed and were drawn under
+        the new ones (the partner logos showed twice, at two scales).  A 10 x 10 red square of a 100 x 40 viewBox shown at height
+        20 is 5 x 5 pixels."""
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 40"><rect x="0" y="0" width="10" height="10" fill="#f00"/></svg>')
+        html = '<body style="margin:0;background:#fff"><img src="sq.svg" style="height:20px;width:auto"></body>'
+        frame, _ = self.render(html, 300, 100, files={"sq.svg": svg}, wait=200)
+        red = sum(1 for y in range(0, 60) for x in range(0, 280) if frame.at(x, y) in (0xff0000, 0xff0101, 0xff0202))
+        near = sum(1 for y in range(0, 60) for x in range(0, 280) if (frame.at(x, y) >> 16) > 200 and (frame.at(x, y) & 0xffff) < 0x6060)
+        self.assertGreater(near, 10, "the square is drawn")
+        self.assertLess(near, 45, "drawn once at 5 x 5 (about 25 pixels), not again at the other scale: %d" % near)
+        print("PASS svg shapes are not drawn twice (%d reddish pixels)" % near, flush=True)
+
+    def test_scaled_bitmap_is_smooth(self):
+        """A bitmap shown smaller than itself is averaged (area weights) instead of sampled by nearest neighbour: a 1-pixel black and white
+        checkerboard shown at half size is grey, where nearest stepping gives pure black and white."""
+        def checker(size):
+            rows = b"".join(b"\x00" + bytes(((255, 255, 255) if (x + y) % 2 else (0, 0, 0))[c] for x in range(size) for c in range(3)) for y in range(size))
+            def chunk(kind, data):
+                body = kind + data
+                return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xffffffff)
+            return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+                    + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+        html = '<body style="margin:0;background:#fff"><img src="c.png" width="32" height="32"></body>'
+        frame, _ = self.render(html, 200, 100, files={"c.png": checker(64)}, wait=200)
+        greys = sum(1 for y in range(4, 28) for x in range(4, 28) if 90 <= (frame.at(x, y) & 0xff) <= 165)
+        pure = sum(1 for y in range(4, 28) for x in range(4, 28) if (frame.at(x, y) & 0xff) in (0, 255))
+        self.assertGreater(greys, pure * 4, "grey %d, pure %d" % (greys, pure))
+        print("PASS a downscaled bitmap is averaged (%d grey, %d pure pixels)" % (greys, pure), flush=True)
+
+
+class JsStorageHostTests(unittest.TestCase):
+    """js_storage.c (the localStorage files) as a plain C program, with the address sanitizer."""
+
+    def test_files(self):
+        out = ROOT / "build/host/netsurf-browser2/js-storage"
+        out.mkdir(parents=True, exist_ok=True)
+        binary = out / "js_storage_test"
+        subprocess.run(["clang", "-std=gnu17", "-O1", "-g", "-fsanitize=address,undefined", "-Wall", "-Wextra", "-I" + str(ROOT),
+                        str(HERE / "js_storage_test.c"), str(ROOT / "sdk/netsurf/port/js_storage.c"), "-o", str(binary)], check=True)
+        with tempfile.TemporaryDirectory(dir=out) as profile:
+            result = subprocess.run([binary, profile], capture_output=True, text=True, timeout=60)
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(sorted(p.suffix for p in (Path(profile) / "LocalStorage").iterdir() if p.suffix == ".tmp"), [])
+
+
+class Test262Tests(unittest.TestCase):
+    """test262 slices on the vendored engine through test262_runner.c, on the host and with the i686 x87 flags.
+
+    The checkout is not tracked: `git clone --depth 1 --filter=blob:none --sparse https://github.com/tc39/test262
+    build/external/test262-src/t262` (commit recorded in docs/validation/fx-browser2-js.md) with the sparse paths
+    of test262-slices.txt plus `harness`. Skipped when absent. The expected failures are engine features
+    QuickJS-ng 0.18.0 does not implement (decorators, accessor keyword, proper tail calls, Promise.allKeyed)."""
+
+    T262 = ROOT / "build/external/test262-src/t262"
+    OUT = ROOT / "build/host/netsurf-browser2/t262"
+
+    def runner(self, name, flags):
+        out = self.OUT / name
+        out.mkdir(parents=True, exist_ok=True)
+        q = ROOT / "third_party/quickjs-ng"
+        objs = []
+        for src in QuickJsHostTests.SOURCES:
+            obj = out / (src[:-2] + ".o")
+            subprocess.run(["clang", "-std=gnu17", *flags, *QuickJsHostTests.DEFINES, "-I" + str(q), "-c", str(q / src), "-o", str(obj)], check=True)
+            objs.append(str(obj))
+        binary = out / "test262_runner"
+        subprocess.run(["clang", "-std=gnu17", *flags, "-Wall", "-Wextra", "-I" + str(q), str(HERE / "test262_runner.c"), *objs,
+                        "-lm", "-o", str(binary)], check=True)
+        return binary
+
+    def run_slices(self, binary, name):
+        slices = [l.strip() for l in (HERE / "test262-slices.txt").read_text().split() if l.strip()]
+        fails = self.OUT / (name + "-fails.tsv")
+        result = subprocess.run(["python3", "-I", str(HERE / "test262_driver.py"), "--runner", str(binary), "--test262", str(self.T262),
+                                 "--out", str(fails), *slices], capture_output=True, text=True, timeout=1800)
+        print(result.stdout, end="")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        got = sorted("\t".join(l.split("\t")[:2]) for l in fails.read_text().splitlines() if l)
+        want = sorted(l for l in (HERE / "test262-expected-failures.tsv").read_text().splitlines() if l and not l.startswith("#"))
+        self.assertEqual(sorted(set(got) - set(want)), [], "test262 regressions")
+        self.assertEqual(sorted(set(want) - set(got)), [], "expected failures that now pass: update test262-expected-failures.tsv")
+
+    def setUp(self):
+        if not (self.T262 / "harness/assert.js").exists():
+            self.skipTest("test262 is not checked out (see the class docstring)")
+
+    def test_host(self):
+        self.run_slices(self.runner("host", ["-O2", "-g"]), "host")
+
+    def test_i686_x87(self):
+        probe = self.OUT / "m32-probe"
+        self.OUT.mkdir(parents=True, exist_ok=True)
+        (self.OUT / "m32-probe.c").write_text("int main(void){return 0;}\n")
+        if subprocess.run(["clang", "-m32", str(self.OUT / "m32-probe.c"), "-o", str(probe)], capture_output=True).returncode:
+            self.skipTest("no 32-bit C library for clang -m32 on this host")
+        flags = ["-m32", "-O2", "-march=pentiumpro", "-mno-sse", "-mno-sse2", "-mno-mmx", "-fno-strict-aliasing",
+                 "-D_FILE_OFFSET_BITS=64", "-D_TIME_BITS=64", "-g"]
+        self.run_slices(self.runner("i686", flags), "i686")
 
 
 class JsTests(Browser2Case):
@@ -721,6 +918,94 @@ check(34, () => Array.isArray(navigator.languages) && navigator.language === nav
         self.assertEqual(missing, [], "checks that failed: %s" % missing)
         print(f"PASS QuickJS-ng behind the DOM bindings: {len(seen)} language and web API checks", flush=True)
 
+    EVENTS = """<!doctype html><html><body style="margin:0"><div id=s style="width:100px;height:50px;overflow:auto"><div style="width:400px;height:20px"></div></div>
+<button id=b>b</button>
+<script>
+function pass(i) { console.error("EVTEST:" + i); }
+function check(i, f) { try { if (f()) pass(i); else console.error("EVFAIL:" + i); } catch (e) { console.error("EVFAIL:" + i + ":" + e); } }
+var scrolled = 0, keys = [], clicks = [], wheels = [];
+document.getElementById("s").addEventListener("scroll", function () { scrolled++; });
+document.addEventListener("keydown", function (e) { keys.push(e.key + ":" + e.code + ":" + e.ctrlKey + ":" + (e instanceof KeyboardEvent) + ":" + (e instanceof Event)); });
+document.getElementById("b").addEventListener("click", function (e) { clicks.push(e.clientX + "," + e.clientY + "," + e.button + "," + e.bubbles + "," + (e instanceof MouseEvent)); });
+document.addEventListener("wheel", function (e) { wheels.push(e.deltaY + ":" + e.deltaMode + ":" + e.cancelable); e.preventDefault(); }, {passive: false});
+check(1, function () { document.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", code: "Escape", ctrlKey: true, bubbles: true})); return keys.join() === "Escape:Escape:true:true:true"; });
+check(2, function () { document.getElementById("b").dispatchEvent(new MouseEvent("click", {clientX: 7, clientY: 9, bubbles: true})); return clicks.join() === "7,9,0,true,true"; });
+check(3, function () { var e = new WheelEvent("wheel", {deltaY: 120, cancelable: true}); document.dispatchEvent(e); return wheels.join() === "120:0:true" && e.defaultPrevented; });
+check(4, function () { var e = new FocusEvent("focus", {relatedTarget: document.body}), i = new InputEvent("input", {data: "x", inputType: "insertText"}); return e.relatedTarget === document.body && i.data === "x" && i.inputType === "insertText"; });
+check(5, function () { return location.protocol === "http:" || location.protocol === "file:"; });
+check(6, function () { var u = new URL(location.href); return location.protocol === u.protocol && location.pathname === u.pathname && location.host === u.host && location.hostname === u.hostname && location.port === u.port && location.origin === u.origin && location.search === u.search; });
+check(7, function () { return new URL("../a b?x=1&y=2#h", "https://example.com:8443/p/q/r").href === "https://example.com:8443/p/a%20b?x=1&y=2#h" && new URLSearchParams("a=1&a=2&b=%C3%A9").getAll("a").length === 2; });
+check(14, function () { var n = 0, f = function () { n++; }; document.addEventListener("ping", f, {once: true, passive: true}); document.dispatchEvent(new Event("ping")); document.dispatchEvent(new Event("ping")); return n === 1; });
+check(15, function () { var n = 0, f = function () { n++; }, c = new AbortController(); document.addEventListener("pong", f, {signal: c.signal}); document.dispatchEvent(new Event("pong")); c.abort(); document.dispatchEvent(new Event("pong")); return n === 1; });
+check(16, function () { var n = 0, f = function () { n++; }; document.addEventListener("pang", f, {capture: true}); document.removeEventListener("pang", f, {capture: true}); document.dispatchEvent(new Event("pang")); var o = {handleEvent: function () { n += 10; }}; document.addEventListener("pang", o); document.dispatchEvent(new Event("pang")); return n === 10; });
+check(17, function () { var log = []; ["a", "b", "c"].forEach(function (n) { document.addEventListener("multi", function () { log.push(n); }); }); document.dispatchEvent(new Event("multi")); return log.join("") === "abc"; });
+check(18, function () { var n = 0, f = function () { n++; }, g2 = function () { n += 10; }; document.addEventListener("rm", f); document.addEventListener("rm", g2); document.removeEventListener("rm", g2); document.dispatchEvent(new Event("rm")); document.removeEventListener("rm", f); document.dispatchEvent(new Event("rm")); return n === 1; });
+setTimeout(function () {
+  var s = document.getElementById("s");
+  check(8, function () { return s.clientWidth === 100 && s.scrollWidth >= 400 && s.scrollLeft === 0 && s.scrollTop === 0; });
+  check(9, function () { s.scrollLeft = 50; return s.scrollLeft === 50; });
+  check(10, function () { s.scrollBy({left: 20, top: 0}); return s.scrollLeft === 70; });
+  check(11, function () { s.scrollTo({left: 10}); return s.scrollLeft === 10 && scrolled >= 3; });
+  check(12, function () { s.scrollLeft = 100000; return s.scrollLeft > 0 && s.scrollLeft <= s.scrollWidth - s.clientWidth + 20; });
+  check(13, function () { return innerWidth - document.documentElement.clientWidth === 18 && document.body.scrollTop === scrollY; });
+}, 0);
+</script></body></html>"""
+
+    def test_events_and_scroll_geometry(self):
+        frame, log = self.render(self.EVENTS, 640, 480, wait=400)
+        self.assertNotIn("Uncaught error in JS", log)
+        seen = {int(n) for n in re.findall(r"EVTEST:(\d+)", log)}
+        self.assertEqual(sorted(set(range(1, 19)) - seen), [], "failed: %s" % re.findall(r"EVFAIL:([^\n]*)", log))
+        print("PASS UI event constructors, Location, URL, element scroll geometry and scroll events (%d checks)" % len(seen), flush=True)
+
+    WHEEL = """<!doctype html><html><body style="margin:0"><div style="height:3000px;background:#ccc"><div id="a" style="height:200px;background:#8f8">A</div></div><script>
+var log = function (m) { console.error("WHTEST:" + m); };
+window.__block = %s;
+window.addEventListener("wheel", function (e) { log("window:" + e.deltaY + ":" + e.cancelable + ":" + (e.target && e.target.id) + ":" + (e instanceof WheelEvent)); if (window.__block) e.preventDefault(); }, {passive: false});
+document.addEventListener("wheel", function (e) { log("document:" + e.deltaY); });
+window.addEventListener("scroll", function () { log("scroll-window:" + Math.round(window.scrollY)); });
+document.addEventListener("scroll", function (e) { log("scroll-document:" + e.bubbles); });
+window.addEventListener("scroll", function () { log("scroll-window-once"); }, {once: true});
+</script></body></html>"""
+
+    def test_wheel_injection_and_page_scroll_event(self):
+        """fx-browser2-js: the wheel turn the host harness injects (CIUKI_CAPTURE_WHEEL=x,y,dy) reaches the page's wheel
+        listeners (document before window, as the event path orders them), and the scroll the default action performs
+        raises the page's own scroll event (CSSOM View "run the scroll steps": at the document, bubbling to the
+        window; fb_pan -> html_fx_window_scrolled -> js_fire_ui_event "winscroll"). preventDefault() on the wheel
+        event cancels the scroll and so the scroll event."""
+        frame, log = self.render(self.WHEEL % "false", 400, 300, wait=400, env={"CIUKI_CAPTURE_WHEEL": "100,50,120"})
+        self.assertNotIn("Uncaught error in JS", log)
+        lines = re.findall(r"WHTEST:([^\n]*)", log)
+        self.assertEqual(lines[:2], ["document:120", "window:120:true:a:true"], lines)
+        scrolls = [l for l in lines if l.startswith("scroll-")]
+        self.assertEqual(sorted(scrolls), ["scroll-document:true", "scroll-window-once", "scroll-window:120"], lines)
+        frame, log = self.render(self.WHEEL % "true", 400, 300, wait=400, env={"CIUKI_CAPTURE_WHEEL": "100,50,120"})
+        lines = re.findall(r"WHTEST:([^\n]*)", log)
+        self.assertEqual(lines, ["document:120", "window:120:true:a:true"], "a cancelled wheel must not scroll: %s" % lines)
+        print("PASS injected wheel: document and window listeners, default scroll raises scroll at the document and window, preventDefault cancels it", flush=True)
+
+    COMPUTED = """<!doctype html><html><head><style>.g{display:grid;column-gap:24px;row-gap:10px;color:#112233;background:rgba(255,0,0,0.5);
+font-size:13.5px;font-weight:600;padding:3px 4px;margin:1px 2px;width:300px;height:40px;opacity:.5;z-index:3;position:relative;
+overflow:hidden;text-align:center}</style></head><body><div class=g id=a>x</div><div id=n style="display:none">y</div>
+<script>setTimeout(function () {
+  var c = getComputedStyle(document.getElementById("a"));
+  console.error("CSTEST:" + [c.columnGap, c.rowGap, c.display, c.color, c.backgroundColor, c.fontSize, c.fontWeight, c.paddingTop,
+    c.marginLeft, c.width, c.height, c.opacity, c.zIndex, c.position, c.overflowX, c.textAlign, c.getPropertyValue("column-gap"),
+    c.unknownProperty === ""].join("|"));
+  console.error("CSTEST:" + getComputedStyle(document.getElementById("n")).display + "|" + (parseFloat(c.columnGap) || 0));
+}, 300);</script></body></html>"""
+
+    def test_get_computed_style(self):
+        """CSSOM getComputedStyle(): the generated binding had no body and returned undefined, so the site's carousel
+        (parseFloat(getComputedStyle(e).columnGap)) threw on its first click."""
+        _, log = self.render(self.COMPUTED, 400, 300, wait=500)
+        self.assertNotIn("Uncaught error in JS", log)
+        lines = re.findall(r"CSTEST:([^\n]*)", log)
+        self.assertEqual(lines, ["24px|10px|grid|rgb(17, 34, 51)|rgba(255, 0, 0, 0.5)|13.5px|600|3px|2px|300px|40px|0.5|3|relative|hidden|"
+                                 "center|24px|true", "none|24"], lines)
+        print("PASS getComputedStyle: gaps, display, colours, sizes, box widths", flush=True)
+
     def test_modules(self):
         effect = "document.write('<div style=\"height:40px;background:#ff0000\">module</div>');"
         # A module runs after the parse and sees the whole document; nomodule is skipped.
@@ -753,6 +1038,370 @@ check(34, () => Array.isArray(navigator.languages) && navigator.language === nav
         frame, log = self.render(html, 320, 240)
         self.assertIsNone(frame.box(0xff0000), "a module with an import must not run")
         print("PASS a module with an import fails to load (no loader), page survives", flush=True)
+
+
+class FetchTests(Browser2Case):
+    """fetch(), Headers, Request, Response and URL against a real local HTTP server (js_fetch.c through the
+    common fetcher: cookies, redirects, Content-Type of a script's POST, same-origin policy, bounds)."""
+
+    PAGE = r"""<!doctype html><html><body><script>
+function pass(i) { console.error("FETCHTEST:" + i); }
+function ok(i, p) { p.then(function (v) { if (v) pass(i); }, function (e) { console.error("FETCHFAIL:" + i + ":" + e); }); }
+function rej(i, p, kind) { p.then(function () { console.error("FETCHFAIL:" + i + ": resolved"); }, function (e) { if (!kind || e instanceof kind || e.name === kind) pass(i); else console.error("FETCHFAIL:" + i + ": " + e); }); }
+ok(1, fetch("/api/hello").then(function (r) { return r.json().then(function (o) { return o.hello === "world" && r.status === 200 && r.ok && r.statusText === "OK" && r.headers.get("x-test") === "1" && r.headers.get("set-cookie") === null && /\/api\/hello$/.test(r.url) && !r.redirected && r.type === "basic"; }); }));
+ok(3, fetch("/api/hello").then(function () { return fetch("/api/echo"); }).then(function (r) { return r.json(); }).then(function (o) { return /sid=abc/.test(o.cookie); }));
+ok(2, fetch("/api/echo", {method: "POST", headers: {"Content-Type": "application/json", "X-CSRF-TOKEN": "tok", "Accept": "application/json"}, body: JSON.stringify({a: 1, s: "\u00e9"})}).then(function (r) { return r.json(); }).then(function (o) {
+  return o.method === "POST" && o.type === "application/json" && o.body === '{"a":1,"s":"\u00e9"}' && o.csrf === "tok" && o.origin === location.origin && o.referer.indexOf("/page.html") > 0 && o.accept === "application/json" && o.length === String(new TextEncoder().encode(o.body).length); }));
+ok(4, fetch("/redirect").then(function (r) { return r.redirected && /\/api\/hello$/.test(r.url) && r.status === 200; }));
+ok(5, fetch("/missing").then(function (r) { return r.text().then(function (t) { return !r.ok && r.status === 404 && r.statusText === "Not Found" && t === "nope" && r.bodyUsed; }); }));
+rej(6, fetch(location.protocol + "//localhost:" + location.port + "/api/hello"), TypeError);
+rej(7, fetch("/big"), TypeError);
+var ac = new AbortController(); var slow = fetch("/slow", {signal: ac.signal}); ac.abort(); rej(8, slow);
+check9 = function () { var u = new URL("/x?y=1#z", location.href); return u.searchParams.get("y") === "1" && u.hash === "#z" && u.origin === location.origin; };
+try { if (check9()) pass(9); } catch (e) { console.error("FETCHFAIL:9:" + e); }
+ok(10, new Response("x", {status: 202}).text().then(function (t) { return t === "x"; }));
+ok(11, fetch("/bin").then(function (r) { return r.arrayBuffer(); }).then(function (b) { var u = new Uint8Array(b); return u.length === 4 && u[0] === 0 && u[1] === 255 && u[2] === 128 && u[3] === 10; }));
+rej(12, fetch("/api/echo", {method: "PUT"}), TypeError);
+rej(13, fetch("file:///etc/passwd"), TypeError);
+ok(14, fetch("/api/echo?x=1", {headers: new Headers({"X-Multi": "a"})}).then(function (r) { return r.json(); }).then(function (o) { return o.multi === "a" && o.method === "GET" && o.host.indexOf("127.0.0.1") === 0; }));
+ok(15, fetch(new Request("/api/hello", {method: "get"})).then(function (r) { return r.clone().text().then(function (t) { return t.length > 2 && !r.bodyUsed; }); }));
+</script></body></html>"""
+
+    # CORS (https://fetch.spec.whatwg.org/#http-cors-protocol): the page comes from server A, the API from server B (same
+    # host, another port: another origin). %(B)s is B's origin. The server records every request it gets (log of A).
+    CORS = r"""<!doctype html><html><body><script>
+var B = "%(B)s";
+function pass(i) { console.error("CORSTEST:" + i); }
+function ok(i, p) { return p.then(function (v) { if (v) pass(i); else console.error("CORSFAIL:" + i + ": false"); }, function (e) { console.error("CORSFAIL:" + i + ":" + e); }); }
+function rej(i, p, why) { return p.then(function () { console.error("CORSFAIL:" + i + ": resolved"); }, function (e) { if (e instanceof TypeError && (!why || String(e.message).indexOf(why) >= 0)) pass(i); else console.error("CORSFAIL:" + i + ": " + e); }); }
+ok(1, fetch(B + "/open").then(function (r) { return r.json().then(function (o) { return r.type === "cors" && r.status === 200 && o.origin === location.origin && r.headers.get("x-pub") === "1" && r.headers.get("x-priv") === null && r.url === B + "/open"; }); }))
+.then(function () { return rej(2, fetch(B + "/closed"), "Access-Control-Allow-Origin"); })
+.then(function () { return fetch("/api/hello"); })
+.then(function () { return ok(3, fetch(B + "/echo").then(function (r) { return r.json(); }).then(function (o) { return o.cookie === null && o.origin === location.origin; })); })
+.then(function () { return ok(4, fetch(B + "/echo", {credentials: "include"}).then(function (r) { return r.json(); }).then(function (o) { return /sid=abc/.test(o.cookie); })); })
+.then(function () { return rej(5, fetch(B + "/open", {credentials: "include"}), "Access-Control-Allow-Origin"); })
+.then(function () { return ok(6, fetch(B + "/echo", {method: "POST", headers: {"Content-Type": "application/json", "X-Custom": "1"}, body: '{"a":1}'}).then(function (r) { return r.json(); }).then(function (o) { return o.method === "POST" && o.body === '{"a":1}' && o.custom === "1" && o.type === "application/json" && o.cookie === null; })); })
+.then(function () { return ok(7, fetch(B + "/echo", {method: "POST", headers: {"Content-Type": "application/json", "X-Custom": "1"}, body: '{"a":2}'}).then(function (r) { return r.json(); }).then(function (o) { return o.body === '{"a":2}'; })); })
+.then(function () { return rej(8, fetch(B + "/nohdr", {method: "POST", headers: {"X-Custom": "1"}, body: "x"}), "preflight"); })
+.then(function () { return ok(9, fetch(B + "/closed", {mode: "no-cors"}).then(function (r) { return r.text().then(function (t) { return r.type === "opaque" && r.status === 0 && t === "" && r.url === "" && r.headers.get("content-type") === null; }); })); })
+.then(function () { return rej(10, fetch(B + "/open", {mode: "same-origin"}), "same-origin"); })
+.then(function () { return ok(11, fetch("/to-b").then(function (r) { return r.type === "cors" && r.redirected && r.status === 200; })); })
+.then(function () { return ok(12, fetch(B + "/echo", {headers: {"Accept": "application/json"}}).then(function (r) { return r.ok; })); })
+.then(function () { return rej(13, fetch(B + "/open", {method: "POST", headers: {"Authorization": "Basic eA=="}, body: "x"}), "preflight"); })
+.then(function () { return ok(14, fetch("/log").then(function (r) { return r.json(); }).then(function (log) {
+  var echoOptions = log.filter(function (e) { return e.m === "OPTIONS" && e.p === "/echo"; });
+  var nohdr = log.filter(function (e) { return e.p === "/nohdr"; });
+  var open = log.filter(function (e) { return e.m === "GET" && e.p === "/open"; });
+  return echoOptions.length === 1 && echoOptions[0].acrm === "POST" && echoOptions[0].acrh === "content-type,x-custom" && echoOptions[0].origin === location.origin && echoOptions[0].cookie === null
+    && nohdr.length === 1 && nohdr[0].m === "OPTIONS" && log.filter(function (e) { return e.m === "POST" && e.p === "/open"; }).length === 0
+    && open[0].origin === location.origin && open[0].cookie === null; })); });
+</script></body></html>"""
+
+    # localStorage (HTML, Web storage): ?w writes, ?r reads, ?c clears, ?f embeds a same-origin frame (?i) that polls.
+    STORAGE = r"""<!doctype html><html><body><script>
+var q = location.search.slice(1), log = function (m) { console.error("LSTEST:" + m); };
+function show() { var u = localStorage.getItem("u"); return [localStorage.getItem("k"), u === null ? null : encodeURIComponent(u), sessionStorage.getItem("s"), localStorage.length].join("|"); }
+if (q === "w") {
+  localStorage.setItem("k", "v"); localStorage.u = "\u00e9\u20ac"; sessionStorage.setItem("s", "x");
+  log("w:" + show());
+  localStorage.setItem("big", "x".repeat(1200000)); localStorage.setItem("big2", "y".repeat(1200000));
+  try { localStorage.setItem("big3", "z".repeat(300000)); log("quota:none"); } catch (e) { log("quota:" + e.name + ":" + e.code + ":" + (e instanceof Error)); }
+  log("big:" + localStorage.getItem("big").length + ":" + localStorage.getItem("big2").length + ":" + localStorage.getItem("big3"));
+  try { localStorage.setItem("k", "w".repeat(30000)); log("overwrite:ok"); } catch (e) { log("overwrite:" + e.name); }
+  log("k:" + localStorage.getItem("k").length);
+} else if (q === "r") { log("r:" + show() + ":" + (localStorage.getItem("big") || "").length + ":" + Object.keys(localStorage).join(",")); }
+else if (q === "c") { localStorage.removeItem("big"); localStorage.removeItem("big2"); localStorage.removeItem("k"); log("c:" + show()); }
+else if (q === "m") { var n = 0, r = ""; for (var i = 0; i < 6; i++) { try { localStorage.setItem("m" + i, "x".repeat(300000) + i); n++; } catch (e) { r = e.name + ":" + e.code; break; } } log("m:" + n + ":" + r + ":" + localStorage.length); }
+else if (q === "e") { log("e:" + show()); localStorage.clear(); log("e2:" + localStorage.length); }
+else if (q === "f") { document.write('<iframe src="/ls.html?i"></iframe>'); setTimeout(function () { localStorage.setItem("sync", "v2"); log("f:set"); }, 700); }
+else if (q === "i") { var last; setInterval(function () { var v = localStorage.getItem("sync"); if (v !== last) { last = v; log("i:" + v); } }, 100); }
+</script></body></html>"""
+
+    # import maps and import() (HTML, "import maps" and "HostLoadImportedModule")
+    IMPORTS = r"""<!doctype html><html><body>
+<script type="importmap">{"imports":{"lib":"/m/a.js","lib/":"/m/","k":"/b.js"},"scopes":{"/m/":{"alias":"/b.js"}}}</script>
+<script type="module">
+import {add} from "lib"; import {name} from "lib/a.js"; import {k} from "k";
+console.error("IMTEST:bare:" + add(1, 2) + ":" + name + ":" + k);
+</script>
+<script type="module" src="/m/scoped.js"></script>
+<script type="module">import("nothing").then(function () { console.error("IMTEST:nothing:resolved"); }, function (e) { console.error("IMTEST:nothing:" + (e instanceof TypeError)); });</script>
+<script>
+import("/m/a.js").then(function (m) { console.error("IMTEST:dyn:" + m.add(2, 2) + ":" + m.name + ":" + (typeof m)); });
+import("lib").then(function (m) { console.error("IMTEST:dynbare:" + m.add(5, 5)); });
+import("/m/missing.js").then(function () { console.error("IMTEST:dynmissing:resolved"); }, function (e) { console.error("IMTEST:dynmissing:rejected"); });
+Promise.all([import("/m/a.js"), import("/m/a.js")]).then(function (r) { console.error("IMTEST:same:" + (r[0] === r[1])); });
+</script>
+<script type="module" src="/m/dyn.js"></script>
+</body></html>"""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        case = cls
+        cls.log = []
+
+        class Other(http.server.BaseHTTPRequestHandler):
+            """Server B: another origin (same host, another port) with CORS endpoints; every request is logged."""
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def send(self, status, body, extra=(), ctype="application/json"):
+                body = body.encode() if isinstance(body, str) else body
+                self.send_response(status)
+                if status != 204:	# RFC 9110 15.3.5: a 204 response has no Content-Length and no body
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(body)))
+                for k, v in extra:
+                    self.send_header(k, v)
+                self.end_headers()
+                if status != 204:
+                    self.wfile.write(body)
+
+            def record(self):
+                h = self.headers
+                n = int(h.get("Content-Length") or 0)
+                body = self.rfile.read(n).decode() if n else ""
+                entry = {"m": self.command, "p": self.path.split("?")[0], "origin": h.get("Origin"), "cookie": h.get("Cookie"),
+                         "acrm": h.get("Access-Control-Request-Method"), "acrh": h.get("Access-Control-Request-Headers"),
+                         "custom": h.get("X-Custom"), "type": h.get("Content-Type"), "body": body}
+                case.log.append(entry)
+                return entry
+
+            def handle_any(self):
+                e = self.record()
+                path, origin = e["p"], self.headers.get("Origin")
+                echo = [("Access-Control-Allow-Origin", origin or "null"), ("Access-Control-Allow-Credentials", "true"), ("Vary", "Origin")]
+                payload = json.dumps({k: e[k] for k in ("origin", "cookie", "custom", "type", "body")} | {"method": e["m"]})
+                if self.command == "OPTIONS":
+                    if path == "/echo":
+                        self.send(204, "", echo + [("Access-Control-Allow-Headers", "x-custom, content-type"), ("Access-Control-Allow-Methods", "GET, POST"), ("Access-Control-Max-Age", "60")])
+                    elif path == "/nohdr":
+                        self.send(204, "", echo)
+                    else:
+                        self.send(204, "", [("Access-Control-Allow-Origin", "*"), ("Access-Control-Allow-Headers", "*")])
+                elif path == "/open":
+                    self.send(200, payload, [("Access-Control-Allow-Origin", "*"), ("Access-Control-Expose-Headers", "X-Pub"), ("X-Pub", "1"), ("X-Priv", "2")])
+                elif path in ("/echo", "/nohdr"):
+                    self.send(200, payload, echo)
+                elif path in case.pages:
+                    self.send(200, case.pages[path], ctype="text/html")
+                else:
+                    self.send(200, payload)
+
+            do_GET = do_POST = do_OPTIONS = handle_any
+
+        cls.pages = {"/ls.html": cls.STORAGE}
+        cls.other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Other)
+        cls.other.daemon_threads = True
+        threading.Thread(target=cls.other.serve_forever, daemon=True).start()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def send(self, status, body, ctype="text/plain", extra=()):
+                if isinstance(body, str):
+                    body = body.encode()
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                for k, v in extra:
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def echo(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(n).decode() if n else ""
+                h = self.headers
+                self.send(200, json.dumps({
+                    "method": self.command, "type": h.get("Content-Type"), "body": body, "csrf": h.get("X-CSRF-TOKEN"),
+                    "origin": h.get("Origin"), "referer": h.get("Referer"), "cookie": h.get("Cookie"), "accept": h.get("Accept"),
+                    "multi": h.get("X-Multi"), "host": h.get("Host"), "length": h.get("Content-Length")}), "application/json")
+
+            def do_POST(self):
+                self.echo()
+
+            def do_PUT(self):
+                self.echo()
+
+            def do_GET(self):
+                path = self.path.split("?")[0]
+                if path == "/page.html":
+                    self.send(200, case.PAGE, "text/html")
+                elif path == "/cors.html":
+                    self.send(200, case.CORS.replace("%(B)s", "http://127.0.0.1:%d" % case.other.server_address[1]), "text/html")
+                elif path == "/ls.html":
+                    self.send(200, case.STORAGE, "text/html")
+                elif path == "/imports.html":
+                    self.send(200, case.IMPORTS, "text/html")
+                elif path == "/log":
+                    self.send(200, json.dumps(case.log), "application/json")
+                elif path == "/to-b":
+                    self.send(302, "", "text/plain", [("Location", "http://127.0.0.1:%d/open" % case.other.server_address[1])])
+                elif path == "/m/scoped.js":
+                    self.send(200, 'import {k} from "alias"; console.error("IMTEST:scope:" + k);', "text/javascript")
+                elif path == "/m/dyn.js":
+                    self.send(200, 'import("./side.js").then(function () { console.error("IMTEST:dynrel:" + window.__side); });', "text/javascript")
+                elif path == "/modules.html":
+                    self.send(200, '<!doctype html><html><body><script type="module" src="/m/main.js"></script>'
+                              '<script type="module">import {add} from "/m/a.js"; console.error("MODTEST:inline:" + add(1, 2));</script>'
+                              '<script type="module" src="/m/bad.js"></script><script type="module">console.error("MODTEST:plain:ok");</script>'
+                              '</body></html>', "text/html")
+                elif path == "/m/main.js":
+                    self.send(200, 'import {add, name} from "./a.js"; import "./side.js"; '
+                              'console.error("MODTEST:main:" + add(2, 3) + ":" + name + ":" + window.__side);', "text/javascript")
+                elif path == "/m/a.js":
+                    self.send(200, 'import {k} from "../b.js"; /* import {z} from "./comment.js"; */ export function add(a, b) { return a + b + k; } export const name = "a";', "text/javascript")
+                elif path == "/b.js":
+                    self.send(200, "export const k = 0;", "text/javascript")
+                elif path == "/m/side.js":
+                    self.send(200, "window.__side = 'ran';", "text/javascript")
+                elif path == "/m/bad.js":
+                    self.send(200, 'import {x} from "./nope.js"; console.error("MODTEST:bad:ran");', "text/javascript")
+                elif path == "/api/hello":
+                    self.send(200, '{"hello":"world"}', "application/json", [("X-Test", "1"), ("Set-Cookie", "sid=abc; Path=/")])
+                elif path == "/api/echo":
+                    self.echo()
+                elif path == "/redirect":
+                    self.send(302, "", "text/plain", [("Location", "/api/hello")])
+                elif path == "/big":
+                    self.send(200, b"x" * (3 * 1024 * 1024), "application/octet-stream")
+                elif path == "/bin":
+                    self.send(200, bytes([0, 255, 128, 10]), "application/octet-stream")
+                elif path == "/slow":
+                    time.sleep(3)
+                    try:
+                        self.send(200, "late")
+                    except OSError:
+                        pass
+                else:
+                    self.send(404, "nope")
+
+        cls.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.server.daemon_threads = True
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.other.shutdown()
+        cls.other.server_close()
+
+    def origin(self, server=None):
+        return "http://127.0.0.1:%d" % (server or self.server).server_address[1]
+
+    def test_cors(self):
+        """fx-browser2-js: cross-origin fetch per the Fetch standard (CORS protocol). Server B is another origin. Cross-origin
+        responses need Access-Control-Allow-Origin (and -Allow-Credentials with credentials include), a non-safelisted
+        request header (Content-Type: application/json, X-Custom) is preflighted with OPTIONS and
+        Access-Control-Request-Method/-Headers, the preflight is cached (max-age), a refused preflight stops the request,
+        response headers are filtered to the safelisted and exposed ones, credentials default to same-origin (no cookie
+        to another origin), mode no-cors gives an opaque response and mode same-origin refuses. The previous port
+        refused every cross-origin request."""
+        self.log.clear()
+        frame, log = self.render(None, 320, 240, url=self.origin() + "/cors.html", wait=4000)
+        self.assertNotIn("Uncaught error in JS", log)
+        failed = re.findall(r"CORSFAIL:([^\n]*)", log)
+        seen = {int(n) for n in re.findall(r"CORSTEST:(\d+)", log)}
+        self.assertEqual(sorted(set(range(1, 15)) - seen), [], "failed checks: %s" % failed)
+        print("PASS cross-origin fetch: CORS check, preflight and its cache, credentials modes, opaque and same-origin modes (%d checks)" % len(seen), flush=True)
+
+    def test_local_storage_persistence(self):
+        """fx-browser2-js: localStorage is persisted per origin in the profile (<profile>/LocalStorage), shared with
+        the other windows of the origin, kept apart from other origins, limited to the 5 MiB quota of the HTML standard
+        (QuotaExceededError, code 22; the failed write changes nothing) and not shared with sessionStorage. It was
+        in memory per window."""
+        with tempfile.TemporaryDirectory(dir=self.out) as profile:
+            profile = Path(profile)
+            A, B = self.origin(), self.origin(self.other)
+            _, log = self.render(None, 320, 240, url=A + "/ls.html?w", profile=profile, wait=1500)
+            self.assertNotIn("Uncaught error in JS", log)
+            lines = dict(l.split(":", 1) for l in re.findall(r"LSTEST:([^\n]*)", log))
+            self.assertEqual(lines["w"], "v|%C3%A9%E2%82%AC|x|2", log)
+            self.assertEqual(lines["quota"], "QuotaExceededError:22:true", lines)
+            self.assertEqual(lines["big"], "1200000:1200000:null", lines)
+            self.assertEqual(lines["overwrite"], "ok", lines)
+            self.assertEqual(lines["k"], "30000", lines)
+            files = list((profile / "LocalStorage").iterdir())
+            self.assertEqual(len(files), 1, files)
+            self.assertTrue(files[0].read_text().startswith(A + "\n"))
+            # a new process of the same origin sees the data; sessionStorage is gone
+            _, log = self.render(None, 320, 240, url=A + "/ls.html?r", profile=profile, wait=1000)
+            m = re.search(r"LSTEST:r:(w+)\|([^|]*)\|\|(\d+):(\d+):([^\n]*)", log)
+            self.assertIsNotNone(m, log)
+            self.assertEqual((len(m[1]), m[2], m[3], m[4], m[5]), (30000, "%C3%A9%E2%82%AC", "4", "1200000", "k,u,big,big2"))
+            # another origin (same host, other port) sees nothing
+            _, log = self.render(None, 320, 240, url=B + "/ls.html?r", profile=profile, wait=1000)
+            self.assertIn("LSTEST:r:|||0:0:", log)
+            _, log = self.render(None, 320, 240, url=B + "/ls.html?e", profile=profile, wait=1000)
+            self.assertIn("LSTEST:e:|||0", log)
+            self.assertEqual(len(list((profile / "LocalStorage").iterdir())), 2)
+            # removal is persisted
+            _, log = self.render(None, 320, 240, url=A + "/ls.html?c", profile=profile, wait=1000)
+            self.assertIn("LSTEST:c:|%C3%A9%E2%82%AC||1", log)
+            _, log = self.render(None, 320, 240, url=A + "/ls.html?e", profile=profile, wait=1000)
+            self.assertIn("LSTEST:e:|%C3%A9%E2%82%AC||1", log)
+            self.assertIn("LSTEST:e2:0", log)
+            # the same-origin frame of a page picks up what its parent stores (another window of the origin)
+            _, log = self.render(None, 320, 240, url=A + "/ls.html?f", profile=profile, wait=2500)
+            self.assertIn("LSTEST:i:null", log)
+            self.assertIn("LSTEST:i:v2", log, "a second window of the origin must see the first window's write")
+        # on a machine whose JS memory ledger is smaller than the quota, setItem fails with the quota error (not an out-of-memory
+        # abort of the script) and what was stored stays
+        with tempfile.TemporaryDirectory(dir=self.out) as profile:
+            _, log = self.render(None, 320, 240, url=self.origin() + "/ls.html?m", profile=Path(profile), wait=1500,
+                                 env={"CIUKI_NETSURF_FREE_BYTES": "24000000"})
+            self.assertNotIn("Uncaught error in JS", log)
+            m = re.search(r"LSTEST:m:(\d+):([^:\n]*:\d+):(\d+)", log)
+            self.assertIsNotNone(m, log)
+            self.assertEqual((m[2], m[1], m[3]), ("QuotaExceededError:22", m[3], m[3]))
+            self.assertTrue(0 < int(m[1]) < 6, m[0])
+        # a file: document has an opaque origin: nothing is written to the profile
+        with tempfile.TemporaryDirectory(dir=self.out) as profile:
+            html = '<script>localStorage.setItem("a","b");console.error("LSTEST:file:"+localStorage.getItem("a"));</script>'
+            _, log = self.render(html, 320, 240, profile=Path(profile), wait=300)
+            self.assertIn("LSTEST:file:b", log)
+            self.assertFalse((Path(profile) / "LocalStorage").exists())
+        print("PASS localStorage: persisted per origin, 5 MiB quota, isolation, removal, second window sync, file: in memory", flush=True)
+
+    def test_import_maps_and_dynamic_import(self):
+        """fx-browser2-js: import maps (imports, trailing-slash prefixes, scopes) resolve bare specifiers of static
+        imports, and import() works from classic scripts and modules (graph fetched, rejected for a missing file and for an
+        unmapped bare specifier, one namespace per module). Both were unsupported."""
+        frame, log = self.render(None, 320, 240, url=self.origin() + "/imports.html", wait=3500)
+        self.assertNotIn("Uncaught error in JS", log)
+        lines = re.findall(r"IMTEST:([^\n]*)", log)
+        for want in ("bare:3:a:0", "scope:0", "nothing:true", "dyn:4:a:object", "dynbare:10", "dynmissing:rejected", "same:true", "dynrel:ran"):
+            self.assertIn(want, lines, "%s not in %s" % (want, lines))
+        print("PASS import maps and dynamic import() (%d checks)" % len(lines), flush=True)
+
+    def test_module_graph(self):
+        url = "http://127.0.0.1:%d/modules.html" % self.server.server_address[1]
+        frame, log = self.render(None, 320, 240, url=url, wait=2500)
+        self.assertNotIn("Uncaught error in JS", log)
+        lines = re.findall(r"MODTEST:([^\n]*)", log)
+        self.assertIn("main:5:a:ran", lines)
+        self.assertIn("inline:3", lines)
+        self.assertIn("plain:ok", lines, "a module after a failing one must still run")
+        self.assertNotIn("bad:ran", lines)
+        self.assertIn("nope.js", log, "the failed import is reported")
+        print("PASS module graph: imports across files, side-effect imports, ../ and absolute paths, a missing import", flush=True)
+
+    def test_fetch_and_url(self):
+        url = "http://127.0.0.1:%d/page.html" % self.server.server_address[1]
+        frame, log = self.render(None, 320, 240, url=url, wait=2500)
+        self.assertNotIn("Uncaught error in JS", log)
+        failed = re.findall(r"FETCHFAIL:([^\n]*)", log)
+        seen = {int(n) for n in re.findall(r"FETCHTEST:(\d+)", log)}
+        self.assertEqual(sorted(set(range(1, 16)) - seen), [], "failed checks: %s %s" % (sorted(set(range(1, 16)) - seen), failed))
+        print("PASS fetch: GET/POST/redirect/cookies/abort/same-origin/bounds against a local server (%d checks)" % len(seen), flush=True)
 
 
 # fx-browser2-ui (2026-11-18): reviewed frames of the new browser controls (tab strip, toolbar,

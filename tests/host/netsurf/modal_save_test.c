@@ -79,6 +79,8 @@ static bool ciuki_frame_bench,fb_complete,modal=true,redraw_pending=true;
 /* fx-browser2: the host capture hooks of framebuffer_run (scroll before the capture, wait for timers) */
 static int ciuki_capture_scroll,ciuki_capture_wait_ms;
 static void ciuki_frame_bench_scroll(struct gui_window *gw,int dy) { (void)gw;(void)dy; }
+/* fx-browser2-js: the host harness's injected wheel turn (gui.c) */
+static void ciuki_capture_wheel(struct gui_window *gw,int x,int y,int dy) { (void)gw;(void)x;(void)y;(void)dy; }
 static unsigned turns,zero_turns,modal_redraws,polls;
 static struct ciuki_download_task *task;
 static struct ciuki_download_store store;

@@ -240,6 +240,21 @@ duk_int_t duk_qjs_eval_module(duk_context *ctx, const char *src, duk_size_t len,
  *  (DUK_EXEC_SUCCESS) or the error (DUK_EXEC_ERROR). */
 duk_int_t duk_qjs_compile_module(duk_context *ctx, const char *src, duk_size_t len,
 		const char *filename);
+/** Register the source of module \a name (an absolute URL) for the module loader: a module run later may
+ *  import it. Bounded (128 modules, 8 MiB). Returns 0, or -1 when the bound or memory is exhausted. */
+int duk_qjs_module_define(duk_context *ctx, const char *name, const char *src, duk_size_t len);
+/** After duk_qjs_eval_module failed: the number of import specifiers (absolute URLs) the loader could not
+ *  serve, and the one at \a index. Define them and run the module again. */
+unsigned duk_qjs_module_missing(duk_context *ctx, unsigned index, const char **name);
+/** Import map (HTML "import maps"): one entry \a key -> \a target (an absolute URL) of the top-level imports
+ *  (\a scope NULL) or of the scope \a scope (an absolute URL). Bounded (256 entries, 256 KiB). 0 or -1. */
+int duk_qjs_importmap_add(duk_context *ctx, const char *scope, const char *key, const char *target);
+/** HTML "resolve a module specifier" with the page's import map: a malloc'ed absolute URL, or NULL when a bare
+ *  specifier has no mapping (or memory ran out). */
+char *duk_qjs_module_resolve(duk_context *ctx, const char *spec, const char *base);
+/** Answer dynamic import() request \a id (the handler in the global's hidden "ciukiDyn" property received it):
+ *  \a ok with the module graph defined, or an error \a message. */
+void duk_qjs_dynamic_finish(duk_context *ctx, int id, int ok, const char *message);
 /** Memory limit of the heap in bytes (0 = none), see JS_SetMemoryLimit. */
 void duk_qjs_set_memory_limit(duk_context *ctx, duk_size_t bytes);
 /** The C stack the interpreter may use, see JS_SetMaxStackSize. */

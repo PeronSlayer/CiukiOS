@@ -72,6 +72,19 @@ struct fin_job {
 	struct { char *key; double value; } kv[4];
 };
 
+#define DUK_QJS_MODULE_MISSING 16
+#define DUK_QJS_MODULE_BYTES (8u * 1024u * 1024u)
+#define DUK_QJS_MODULE_COUNT 128u
+struct mod_src { struct mod_src *next; char *name; char *src; size_t len; };
+
+/* fx-browser2-js: import maps (HTML, https://html.spec.whatwg.org/multipage/webappapis.html#import-maps) and the
+ * dynamic imports waiting for the page layer to fetch their module graph. Both are bounded. */
+#define DUK_QJS_IMPORTMAP_ENTRIES 256u
+#define DUK_QJS_IMPORTMAP_BYTES (256u * 1024u)
+#define DUK_QJS_DYN_PENDING 32u
+struct imap_entry { char *scope; char *key; char *target; };
+struct dyn_import { int id; JSContext *ctx; JSValue token, attrs; char *base, *name; };
+
 struct duk_heap {
 	JSRuntime *rt;
 	duk_alloc_function af;
@@ -83,6 +96,15 @@ struct duk_heap {
 	struct fin_job *fin_head, *fin_tail, *fin_all;
 	int in_fin, dying, closing;
 	struct duk_hthread *reap;	/* threads to free at a safe point */
+	struct mod_src *modsrc;		/* sources of the modules fetched for the page (duk_qjs_module_define) */
+	size_t modsrc_bytes;
+	struct imap_entry imap[DUK_QJS_IMPORTMAP_ENTRIES];
+	unsigned nimap;
+	size_t imap_bytes;
+	struct dyn_import dyn[DUK_QJS_DYN_PENDING];
+	int dyn_seq;
+	unsigned nmissing;		/* import specifiers the loader could not serve in the last run */
+	char *missing[DUK_QJS_MODULE_MISSING];
 	size_t mem_limit;
 	void *probe;		/* this value that makes tramp() report its function */
 	duk_c_function probe_fn;
@@ -304,6 +326,328 @@ static int interrupt_cb(JSContext *ctx, void *opaque)
 	return h->dying ? 0 : dukky_check_timeout(h->udata) ? 1 : 0;
 }
 
+static char *dup_cstr(const char *s)
+{
+	size_t n = strlen(s) + 1;
+	char *r = malloc(n);
+	if (r) memcpy(r, s, n);
+	return r;
+}
+
+static void missing_clear(struct duk_heap *h)
+{
+	while (h->nmissing) free(h->missing[--h->nmissing]);
+}
+
+/* ---- ES module loading -------------------------------------------------------------
+ * QuickJS calls the loader synchronously while it links a module. A page's module graph lives on the
+ * network, so the sources are fetched by the page layer (web.js, through fetch()) and handed over with
+ * duk_qjs_module_define() before the entry module is run; a specifier the loader cannot serve is
+ * recorded (duk_qjs_module_missing) and the link fails, so the page layer can fetch it and run again.
+ * Names are absolute URLs: a specifier is resolved against the importing module's URL (HTML, "resolve
+ * a module specifier": URLs, "/", "./" and "../" forms; bare specifiers are not supported). */
+static char *spec_join(const char *base, const char *spec)
+{
+	size_t bl = strlen(base), sl = strlen(spec), origin, i, o;
+	char *out = malloc(bl + sl + 8), *path;
+	const char *dir_end;
+	size_t base_len;
+
+	if (!out) return NULL;
+	if (strstr(spec, "://") && (spec[0] | 32) >= 'a' && (spec[0] | 32) <= 'z') { memcpy(out, spec, sl + 1); return out; }
+	if (spec[0] != '/' && !(spec[0] == '.' && (spec[1] == '/' || (spec[1] == '.' && spec[2] == '/')))) { memcpy(out, spec, sl + 1); return out; }
+	/* the origin of the base: "scheme://authority" */
+	origin = 0;
+	{
+		const char *sch = strstr(base, "://");
+		if (sch) {
+			const char *slash = strchr(sch + 3, '/');
+			origin = slash ? (size_t) (slash - base) : bl;
+		}
+	}
+	if (spec[0] == '/' && spec[1] == '/') {
+		const char *sch = strstr(base, "://");
+		size_t n = sch ? (size_t) (sch - base) + 1 : 0;
+		memcpy(out, base, n);
+		memcpy(out + n, spec, sl + 1);
+		return out;
+	}
+	if (spec[0] == '/') {
+		memcpy(out, base, origin);
+		memcpy(out + origin, spec, sl + 1);
+	} else {
+		/* the directory of the base, without query and fragment */
+		base_len = bl;
+		for (i = origin; i < bl; i++) if (base[i] == '?' || base[i] == '#') { base_len = i; break; }
+		dir_end = base + base_len;
+		while (dir_end > base + origin && dir_end[-1] != '/') dir_end--;
+		if (dir_end == base + origin) { memcpy(out, base, origin); out[origin] = '/'; o = origin + 1; }
+		else { o = (size_t) (dir_end - base); memcpy(out, base, o); }
+		memcpy(out + o, spec, sl + 1);
+	}
+	/* collapse "." and ".." segments of the path */
+	path = out + origin;
+	{
+		char *r = path, *w = path;
+		size_t keep = 0;	/* number of bytes of the path that ".." must not remove: the first "/" */
+		(void) keep;
+		while (*r) {
+			if (r[0] == '/' && r[1] == '.' && (r[2] == '/' || r[2] == 0)) { r += 2; if (!*r) *w++ = '/'; continue; }
+			if (r[0] == '/' && r[1] == '.' && r[2] == '.' && (r[3] == '/' || r[3] == 0)) {
+				while (w > path && w[-1] != '/') w--;
+				if (w > path) w--;
+				r += 3;
+				if (!*r) *w++ = '/';
+				continue;
+			}
+			*w++ = *r++;
+		}
+		*w = 0;
+	}
+	return out;
+}
+
+/* An import map "resolve an imports match" (https://html.spec.whatwg.org/multipage/webappapis.html#resolving-an-imports-match):
+ * the exact key, else the longest key ending in "/" that prefixes the specifier. */
+static char *imap_match(struct duk_heap *h, const char *scope, const char *spec)
+{
+	size_t sl = strlen(spec), best = 0;
+	const struct imap_entry *hit = NULL;
+	unsigned i;
+
+	for (i = 0; i < h->nimap; i++) {
+		const struct imap_entry *e = &h->imap[i];
+		size_t kl;
+		if ((scope == NULL) != (e->scope == NULL) || (scope && strcmp(scope, e->scope))) continue;
+		kl = strlen(e->key);
+		if (kl == sl && !strcmp(e->key, spec)) { hit = e; best = kl; break; }
+		if (kl > 0 && e->key[kl - 1] == '/' && kl < sl && !strncmp(e->key, spec, kl) && kl > best) { hit = e; best = kl; }
+	}
+	if (!hit) return NULL;
+	if (best == sl) return dup_cstr(hit->target);	/* exact */
+	{
+		size_t tl = strlen(hit->target);
+		char *out;
+		if (tl == 0 || hit->target[tl - 1] != '/') return NULL;
+		out = malloc(tl + sl - best + 1);
+		if (!out) return NULL;
+		memcpy(out, hit->target, tl);
+		memcpy(out + tl, spec + best, sl - best + 1);
+		return out;
+	}
+}
+
+static bool spec_is_url(const char *spec)
+{
+	size_t i;
+	if (spec[0] == '/' || (spec[0] == '.' && (spec[1] == '/' || (spec[1] == '.' && spec[2] == '/')))) return true;
+	if (!((spec[0] | 32) >= 'a' && (spec[0] | 32) <= 'z')) return false;
+	for (i = 1; spec[i] && spec[i] != ':'; i++)
+		if (!(((spec[i] | 32) >= 'a' && (spec[i] | 32) <= 'z') || (spec[i] >= '0' && spec[i] <= '9') || spec[i] == '+' || spec[i] == '-' || spec[i] == '.'))
+			return false;
+	return spec[i] == ':';
+}
+
+/* HTML "resolve a module specifier" with the import map of the page: returns a malloc'ed absolute URL, or NULL
+ * (*bare set) when a bare specifier has no mapping. */
+static char *spec_resolve(struct duk_heap *h, const char *base, const char *spec, bool *bare)
+{
+	char *as_url = spec_is_url(spec) ? spec_join(base ? base : "", spec) : NULL, *hit;
+	const char *key = as_url ? as_url : spec;
+	size_t best_len = (size_t) -1;
+	unsigned round;
+
+	*bare = false;
+	/* scopes, the longest matching prefix of the importing module first */
+	for (round = 0; round < h->nimap; round++) {
+		const char *pick = NULL;
+		size_t pick_len = 0;
+		unsigned i;
+		for (i = 0; i < h->nimap; i++) {
+			const char *sc = h->imap[i].scope;
+			size_t n;
+			if (!sc) continue;
+			n = strlen(sc);
+			if (n >= best_len || n <= pick_len) continue;
+			if (base && (!strcmp(base, sc) || (sc[n - 1] == '/' && !strncmp(base, sc, n)))) { pick = sc; pick_len = n; }
+		}
+		if (!pick) break;
+		best_len = pick_len;
+		hit = imap_match(h, pick, key);
+		if (hit) { free(as_url); return hit; }
+	}
+	hit = imap_match(h, NULL, key);
+	if (hit) { free(as_url); return hit; }
+	if (as_url) return as_url;
+	*bare = true;
+	return NULL;
+}
+
+int duk_qjs_importmap_add(duk_context *d, const char *scope, const char *key, const char *target)
+{
+	struct duk_heap *h = d->heap;
+	size_t bytes = (scope ? strlen(scope) : 0) + strlen(key) + strlen(target) + 3;
+	struct imap_entry *e;
+
+	if (h->nimap >= DUK_QJS_IMPORTMAP_ENTRIES || h->imap_bytes + bytes > DUK_QJS_IMPORTMAP_BYTES) return -1;
+	e = &h->imap[h->nimap];
+	e->scope = scope ? dup_cstr(scope) : NULL;
+	e->key = dup_cstr(key);
+	e->target = dup_cstr(target);
+	if ((scope && !e->scope) || !e->key || !e->target) { free(e->scope); free(e->key); free(e->target); return -1; }
+	h->nimap++;
+	h->imap_bytes += bytes;
+	return 0;
+}
+
+char *duk_qjs_module_resolve(duk_context *d, const char *spec, const char *base)
+{
+	bool bare;
+	return spec_resolve(d->heap, base, spec, &bare);
+}
+
+static char *qjs_module_normalize(JSContext *ctx, const char *base, const char *name, void *opaque)
+{
+	bool bare;
+	char *joined = spec_resolve(opaque, base, name, &bare), *r;
+	if (!joined) {
+		if (bare) JS_ThrowTypeError(ctx, "Failed to resolve module specifier '%s': a bare specifier needs an import map entry", name);
+		else JS_ThrowOutOfMemory(ctx);
+		return NULL;
+	}
+	r = js_strdup(ctx, joined);
+	free(joined);
+	return r;
+}
+
+static JSModuleDef *qjs_module_loader(JSContext *ctx, const char *name, void *opaque)
+{
+	struct duk_heap *h = opaque;
+	struct mod_src *m;
+	JSValue fn;
+	JSModuleDef *def;
+	unsigned i;
+
+	for (m = h->modsrc; m; m = m->next)
+		if (!strcmp(m->name, name)) break;
+	if (!m) {
+		for (i = 0; i < h->nmissing; i++) if (!strcmp(h->missing[i], name)) break;
+		if (i == h->nmissing && h->nmissing < DUK_QJS_MODULE_MISSING) {
+			size_t nl = strlen(name) + 1;
+			h->missing[h->nmissing] = malloc(nl);
+			if (h->missing[h->nmissing]) { memcpy(h->missing[h->nmissing], name, nl); h->nmissing++; }
+		}
+		JS_ThrowReferenceError(ctx, "could not load module '%s'", name);
+		return NULL;
+	}
+	fn = JS_Eval(ctx, m->src, m->len, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+	if (JS_IsException(fn)) return NULL;
+	def = JS_VALUE_GET_PTR(fn);
+	JS_FreeValue(ctx, fn);
+	return def;
+}
+
+/* import(): QuickJS hands the request over with the specifier as written and the importing module's name. The
+ * page layer fetches the module graph (web.js, "dynHandler") and answers with duk_qjs_dynamic_finish(). */
+static void dyn_reject(JSContext *ctx, JSValue token, const char *message)
+{
+	JSValue err = JS_NewError(ctx);
+	if (!JS_IsException(err)) (void) JS_SetPropertyStr(ctx, err, "message", JS_NewString(ctx, message));
+	JS_FinishDynamicImport(ctx, token, JS_EXCEPTION, err);
+}
+
+static void qjs_dynamic_import(JSContext *ctx, const char *basename, const char *filename, JSValue token,
+		JSValueConst attrs, void *opaque)
+{
+	struct duk_heap *h = opaque;
+	bool bare;
+	char *name = spec_resolve(h, basename, filename, &bare);
+	unsigned slot;
+	JSValue global, handler, args[2], ret;
+
+	if (!name) {
+		JSValue exc;
+		if (bare) JS_ThrowTypeError(ctx, "Failed to resolve module specifier '%s': a bare specifier needs an import map entry", filename);
+		else JS_ThrowOutOfMemory(ctx);
+		exc = JS_GetException(ctx);
+		JS_FinishDynamicImport(ctx, token, JS_EXCEPTION, exc);
+		return;
+	}
+	for (slot = 0; slot < DUK_QJS_DYN_PENDING && h->dyn[slot].id; slot++) ;
+	global = JS_GetGlobalObject(ctx);
+	handler = JS_GetPropertyStr(ctx, global, HIDDEN_PREFIX "ciukiDyn");
+	JS_FreeValue(ctx, global);
+	if (slot == DUK_QJS_DYN_PENDING || !JS_IsFunction(ctx, handler)) {
+		dyn_reject(ctx, token, slot == DUK_QJS_DYN_PENDING ? "Too many dynamic imports are pending." : "Dynamic import is not available in this document.");
+		JS_FreeValue(ctx, handler);
+		free(name);
+		return;
+	}
+	h->dyn[slot].id = ++h->dyn_seq;
+	h->dyn[slot].ctx = ctx;
+	h->dyn[slot].token = token;
+	h->dyn[slot].attrs = JS_DupValue(ctx, attrs);
+	h->dyn[slot].base = dup_cstr(basename);
+	h->dyn[slot].name = name;
+	if (!h->dyn[slot].base) {
+		JS_FreeValue(ctx, h->dyn[slot].attrs);
+		free(h->dyn[slot].name);
+		h->dyn[slot].id = 0;
+		dyn_reject(ctx, token, "Out of memory.");
+		JS_FreeValue(ctx, handler);
+		return;
+	}
+	args[0] = JS_NewInt32(ctx, h->dyn[slot].id);
+	args[1] = JS_NewString(ctx, name);
+	ret = JS_Call(ctx, handler, JS_UNDEFINED, 2, args);
+	JS_FreeValue(ctx, args[0]);
+	JS_FreeValue(ctx, args[1]);
+	JS_FreeValue(ctx, handler);
+	if (JS_IsException(ret)) {
+		/* the handler threw: answer the import with its error */
+		JSValue exc = JS_GetException(ctx);
+		JSValue tok = h->dyn[slot].token;
+		JS_FreeValue(ctx, h->dyn[slot].attrs);
+		free(h->dyn[slot].base);
+		free(h->dyn[slot].name);
+		memset(&h->dyn[slot], 0, sizeof(h->dyn[slot]));
+		JS_FinishDynamicImport(ctx, tok, JS_EXCEPTION, exc);
+		return;
+	}
+	JS_FreeValue(ctx, ret);
+}
+
+void duk_qjs_dynamic_finish(duk_context *d, int id, int ok, const char *message)
+{
+	struct duk_heap *h = d->heap;
+	unsigned i;
+
+	for (i = 0; i < DUK_QJS_DYN_PENDING; i++) {
+		struct dyn_import *p = &h->dyn[i];
+		JSContext *ctx;
+		JSValue token, attrs, promise;
+		char *base, *name;
+		if (!p->id || p->id != id) continue;
+		ctx = p->ctx; token = p->token; attrs = p->attrs; base = p->base; name = p->name;
+		memset(p, 0, sizeof(*p));
+		if (ok) {
+			promise = JS_LoadModule(ctx, base, name, attrs);
+			if (JS_IsException(promise)) {
+				JSValue exc = JS_GetException(ctx);
+				JS_FinishDynamicImport(ctx, token, JS_EXCEPTION, exc);
+			} else {
+				JS_FinishDynamicImport(ctx, token, promise, JS_UNDEFINED);
+			}
+		} else {
+			dyn_reject(ctx, token, message ? message : "Failed to fetch dynamically imported module.");
+		}
+		JS_FreeValue(ctx, attrs);
+		free(base);
+		free(name);
+		return;
+	}
+}
+
 static void thread_free(struct duk_hthread *d)
 {
 	struct duk_heap *h = d->heap;
@@ -408,6 +752,8 @@ duk_context *duk_create_heap(duk_alloc_function alloc_func,
 	/* the process stack is 1 MiB; leave the C code of the browser its share */
 	JS_SetMaxStackSize(h->rt, 320 * 1024);
 	JS_SetInterruptHandler(h->rt, interrupt_cb, h);
+	JS_SetModuleLoaderFunc(h->rt, qjs_module_normalize, qjs_module_loader, h);
+	JS_SetDynamicImportFunc(h->rt, qjs_dynamic_import, h);
 	JS_NewClassID(h->rt, &h->cls_thread);
 	JS_NewClassID(h->rt, &h->cls_fin);
 	memset(&cd, 0, sizeof(cd));
@@ -543,7 +889,21 @@ void duk_destroy_heap(duk_context *d0)
 		JS_FreeContext(d->js);
 		free(d);
 	}
+	for (unsigned i = 0; i < DUK_QJS_DYN_PENDING; i++) {	/* imports nobody answered */
+		if (!h->dyn[i].id) continue;
+		JS_FreeValueRT(h->rt, h->dyn[i].token);
+		JS_FreeValueRT(h->rt, h->dyn[i].attrs);
+		free(h->dyn[i].base);
+		free(h->dyn[i].name);
+	}
 	JS_FreeRuntime(h->rt);
+	missing_clear(h);
+	for (unsigned i = 0; i < h->nimap; i++) { free(h->imap[i].scope); free(h->imap[i].key); free(h->imap[i].target); }
+	while (h->modsrc) {
+		struct mod_src *m = h->modsrc;
+		h->modsrc = m->next;
+		free(m->name); free(m->src); free(m);
+	}
 	while (h->fin_head) {
 		struct fin_job *j = h->fin_head;
 		unsigned i;
@@ -1945,6 +2305,7 @@ duk_int_t duk_qjs_eval_module(duk_context *d, const char *src, duk_size_t len, c
 	memcpy(buf, src, len);
 	buf[len] = 0;
 	d->heap->cur = d;
+	missing_clear(d->heap);
 	r = JS_Eval(d->js, buf, len, filename, JS_EVAL_TYPE_MODULE);
 	free(buf);
 	if (JS_IsException(r)) {
@@ -1953,6 +2314,47 @@ duk_int_t duk_qjs_eval_module(duk_context *d, const char *src, duk_size_t len, c
 	}
 	push(d, r);
 	return DUK_EXEC_SUCCESS;
+}
+
+int duk_qjs_module_define(duk_context *d, const char *name, const char *src, duk_size_t len)
+{
+	struct duk_heap *h = d->heap;
+	struct mod_src *m, **p;
+	unsigned count = 0;
+	size_t nl = strlen(name);
+
+	for (p = &h->modsrc; *p; p = &(*p)->next) {
+		count++;
+		if (!strcmp((*p)->name, name)) break;
+	}
+	if (*p) {	/* replace: the new text is used by the next link; loaded copies stay */
+		m = *p;
+		h->modsrc_bytes -= m->len;
+		free(m->src);
+		m->src = malloc(len + 1);
+		if (!m->src) { m->len = 0; return -1; }
+		memcpy(m->src, src, len); m->src[len] = 0; m->len = len;
+		h->modsrc_bytes += len;
+		return 0;
+	}
+	if (count >= DUK_QJS_MODULE_COUNT || h->modsrc_bytes + len > DUK_QJS_MODULE_BYTES) return -1;
+	m = calloc(1, sizeof(*m));
+	if (!m) return -1;
+	m->name = malloc(nl + 1);
+	m->src = malloc(len + 1);
+	if (!m->name || !m->src) { free(m->name); free(m->src); free(m); return -1; }
+	memcpy(m->name, name, nl + 1);
+	memcpy(m->src, src, len); m->src[len] = 0; m->len = len;
+	*p = m;
+	h->modsrc_bytes += len;
+	return 0;
+}
+
+unsigned duk_qjs_module_missing(duk_context *d, unsigned index, const char **name)
+{
+	struct duk_heap *h = d->heap;
+	if (name) *name = index < h->nmissing ? h->missing[index] : NULL;
+	return h->nmissing;
 }
 
 duk_int_t duk_qjs_compile_module(duk_context *d, const char *src, duk_size_t len, const char *filename)

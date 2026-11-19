@@ -1,0 +1,172 @@
+fx-browser2-js round 3 (CiukiOS, 2026-11-19): smooth bitmap scaling in libnsfb.
+
+bitmap_scaled() stepped through the source by nearest neighbour; a screenshot or photograph shown at 0.7 shimmered with
+aliasing where the reference browser averages. For true-colour surfaces a destination pixel now averages the source pixels it
+covers with area weights when the image shrinks and interpolates linearly between the two nearest pixel centres when it grows
+(16.16 weights per axis, at most 24 source pixels per destination pixel; alpha is premultiplied); palette surfaces and larger
+ratios keep the nearest-neighbour path.
+--- a/libnsfb/src/plot/common.c
++++ b/libnsfb/src/plot/common.c
+@@ -16,6 +16,8 @@
+ #error PLOT_LINELEN must be a macro to increment a line length
+ #endif
+ 
++#include <stdlib.h>
++#include <stdint.h>
+ #include "palette.h"
+ 
+ #define SIGN(x)  ((x<0) ?  -1  :  ((x>0) ? 1 : 0))
+@@ -230,6 +232,102 @@
+         return true;
+ }
+ 
++/* fx-browser2-flexfix: smooth scaling.  The nearest-neighbour stepping below makes downscaled photographs and
++ * screenshots shimmer with aliasing, where the reference browser (Gecko, Skia/Cairo "good" filtering) averages: a
++ * destination pixel covers a source interval that is averaged with area weights when the image shrinks and
++ * interpolated linearly between the two nearest source pixel centres when it grows.  The weights are computed per
++ * axis (16.16, normalised to 65536); a ratio beyond SCALE_TAPS source pixels per destination pixel keeps the
++ * nearest-neighbour path. */
++#define SCALE_TAPS 24
++
++/** Taps of destination pixel i of dst for a source of size src along one axis. */
++static int scale_axis(int i, int dst, int src, int *idx, int *wt)
++{
++	int64_t a = (((int64_t)i * src) << 16) / dst;
++	int64_t b = (((int64_t)(i + 1) * src) << 16) / dst;
++	int64_t span = b - a;
++	int n = 0;
++
++	if (span <= 65536) {
++		/* growing: linear between the two nearest pixel centres (pixel k has its centre at k + 1/2) */
++		int64_t c = (a + b) / 2 - 32768;
++		int64_t k = c >= 0 ? c >> 16 : -(((-c) + 65535) >> 16);
++		int64_t frac = c - (k << 16);
++
++		if (frac == 0) {
++			idx[0] = k < 0 ? 0 : k >= src ? src - 1 : (int)k;
++			wt[0] = 65536;
++			return 1;
++		}
++		idx[0] = k < 0 ? 0 : k >= src ? src - 1 : (int)k;
++		wt[0] = (int)(65536 - frac);
++		idx[1] = k + 1 < 0 ? 0 : k + 1 >= src ? src - 1 : (int)(k + 1);
++		wt[1] = (int)frac;
++		if (idx[0] == idx[1]) {
++			wt[0] = 65536;
++			return 1;
++		}
++		return 2;
++	} else {
++		int64_t lo = a >> 16, hi = (b + 65535) >> 16;
++		int64_t k, total = 0;
++
++		if (hi - lo > SCALE_TAPS)
++			return 0;
++		for (k = lo; k < hi && k < src; k++) {
++			int64_t from = k << 16 > a ? k << 16 : a;
++			int64_t to = (k + 1) << 16 < b ? (k + 1) << 16 : b;
++			int64_t w = ((to - from) << 16) / span;
++
++			if (w <= 0)
++				continue;
++			idx[n] = (int)k;
++			wt[n] = (int)w;
++			total += w;
++			n++;
++		}
++		if (n == 0)
++			return 0;
++		wt[n - 1] += (int)(65536 - total);	/* the weights sum to exactly one */
++		return n;
++	}
++}
++
++/** One destination pixel: the weighted average of the source pixels the taps name. */
++static nsfb_colour_t scale_pixel(const nsfb_colour_t *pixel, int stride, const int *xi, const int *xw, int nx,
++		const int *yi, const int *yw, int ny, bool alpha)
++{
++	int64_t sa = 0, sr = 0, sg = 0, sb = 0;
++	int iy, ix;
++
++	for (iy = 0; iy < ny; iy++) {
++		const nsfb_colour_t *row = pixel + (size_t)yi[iy] * (size_t)stride;
++		for (ix = 0; ix < nx; ix++) {
++			nsfb_colour_t c = row[xi[ix]];
++			int64_t w = (int64_t)yw[iy] * xw[ix];
++			if (alpha) {
++				int64_t wa = w * (int)(c >> 24);
++				sa += wa;
++				sr += wa * (int)(c & 0xff);
++				sg += wa * (int)((c >> 8) & 0xff);
++				sb += wa * (int)((c >> 16) & 0xff);
++			} else {
++				sr += w * (int)(c & 0xff);
++				sg += w * (int)((c >> 8) & 0xff);
++				sb += w * (int)((c >> 16) & 0xff);
++			}
++		}
++	}
++	if (alpha) {
++		if (sa == 0)
++			return 0;
++		return (nsfb_colour_t)(((sa + (1LL << 31)) >> 32) << 24 |
++				((sb + sa / 2) / sa) << 16 | ((sg + sa / 2) / sa) << 8 | ((sr + sa / 2) / sa));
++	}
++	return (nsfb_colour_t)(0xff000000u | (unsigned)(((sb + (1LL << 31)) >> 32)) << 16 |
++			(unsigned)(((sg + (1LL << 31)) >> 32)) << 8 | (unsigned)(((sr + (1LL << 31)) >> 32)));
++}
++
+ static bool bitmap_scaled(nsfb_t *nsfb, const nsfb_bbox_t *loc,
+ 		const nsfb_colour_t *pixel, int bmp_width, int bmp_height,
+ 		int bmp_stride, bool alpha)
+@@ -279,6 +377,50 @@
+ 		set_dither = true;
+ 	}
+ 
++	/* fx-browser2-flexfix: smooth scaling for the true-colour formats (not for palettes, which dither) */
++	if (nsfb->palette == NULL && width > 0 && height > 0 && bmp_width > 0 && bmp_height > 0) {
++		int *xt = malloc((size_t)rwidth * (2 * SCALE_TAPS + 1) * sizeof(int) * 2 + sizeof(int));
++		if (xt != NULL) {
++			int *xi = xt, *xw = xt + (size_t)rwidth * SCALE_TAPS, *xn = xw + (size_t)rwidth * SCALE_TAPS;
++			int yi[SCALE_TAPS], yw[SCALE_TAPS];
++			bool ok = true;
++			int yloop, col;
++			PLOT_TYPE *row;
++
++			for (col = 0; col < rwidth && ok; col++) {
++				xn[col] = scale_axis(clipped.x0 - x + col, width, bmp_width, xi + (size_t)col * SCALE_TAPS,
++						xw + (size_t)col * SCALE_TAPS);
++				ok = xn[col] > 0;
++			}
++			for (yloop = 0; ok && yloop < rheight; yloop++) {
++				int ny = scale_axis(clipped.y0 - y + yloop, height, bmp_height, yi, yw);
++				if (ny == 0) {
++					ok = false;
++					break;
++				}
++				row = get_xy_loc(nsfb, clipped.x0, clipped.y0 + yloop);
++				for (col = 0; col < rwidth; col++) {
++					abpixel = scale_pixel(pixel, bmp_stride, xi + (size_t)col * SCALE_TAPS,
++							xw + (size_t)col * SCALE_TAPS, xn[col], yi, yw, ny, alpha);
++					if (alpha) {
++						if ((abpixel & 0xFF000000) == 0)
++							continue;
++						if ((abpixel & 0xFF000000) != 0xFF000000)
++							abpixel = nsfb_plot_ablend(abpixel, pixel_to_colour(nsfb, *(row + col)));
++					}
++					*(row + col) = colour_to_pixel(nsfb, abpixel);
++				}
++			}
++			free(xt);
++			if (ok) {
++				if (set_dither)
++					nsfb_palette_dither_fini(nsfb->palette);
++				return true;
++			}
++			/* a ratio beyond the taps: nearest neighbour below paints over what was drawn */
++		}
++	}
++
+ 	/* get veritcal (y) and horizontal (x) scale factors; both integer
+ 	 * part and remainder */
+ 	dx = bmp_width / width;

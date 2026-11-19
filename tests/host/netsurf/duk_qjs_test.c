@@ -204,6 +204,120 @@ int main(void)
 		assert(finalised == before + 3);
 		duk_pop(ctx);				/* the prototype itself: no private pointer, no finalizer call */
 	}
+	/* import maps (HTML "resolve a module specifier"): exact keys, trailing-slash prefixes (the longest wins), scopes (the longest
+	 * matching scope first, falling back to the top level), relative and absolute URLs, a bare specifier without a mapping */
+	{
+		char *r;
+		assert(duk_qjs_importmap_add(ctx, NULL, "lib", "http://h.example/m/a.js") == 0);
+		assert(duk_qjs_importmap_add(ctx, NULL, "pkg/", "http://h.example/m/") == 0);
+		assert(duk_qjs_importmap_add(ctx, NULL, "pkg/deep/", "http://h.example/n/") == 0);
+		assert(duk_qjs_importmap_add(ctx, "http://h.example/scoped/", "alias", "http://h.example/b.js") == 0);
+		assert(duk_qjs_importmap_add(ctx, "http://h.example/scoped/inner/", "alias", "http://h.example/c.js") == 0);
+		assert(duk_qjs_importmap_add(ctx, NULL, "http://h.example/orig.js", "http://h.example/mapped.js") == 0);
+		r = duk_qjs_module_resolve(ctx, "lib", "http://h.example/app/main.js");
+		assert(r && !strcmp(r, "http://h.example/m/a.js")); free(r);
+		r = duk_qjs_module_resolve(ctx, "pkg/x/y.js", "http://h.example/app/main.js");
+		assert(r && !strcmp(r, "http://h.example/m/x/y.js")); free(r);
+		r = duk_qjs_module_resolve(ctx, "pkg/deep/z.js", "http://h.example/app/main.js");
+		assert(r && !strcmp(r, "http://h.example/n/z.js")); free(r);
+		assert(duk_qjs_module_resolve(ctx, "alias", "http://h.example/app/main.js") == NULL);	/* outside the scope: bare, unmapped */
+		r = duk_qjs_module_resolve(ctx, "alias", "http://h.example/scoped/z.js");
+		assert(r && !strcmp(r, "http://h.example/b.js")); free(r);
+		r = duk_qjs_module_resolve(ctx, "alias", "http://h.example/scoped/inner/z.js");
+		assert(r && !strcmp(r, "http://h.example/c.js")); free(r);
+		r = duk_qjs_module_resolve(ctx, "lib", "http://h.example/scoped/z.js");	/* the scope has no "lib": top level applies */
+		assert(r && !strcmp(r, "http://h.example/m/a.js")); free(r);
+		r = duk_qjs_module_resolve(ctx, "./rel.js", "http://h.example/app/main.js");
+		assert(r && !strcmp(r, "http://h.example/app/rel.js")); free(r);
+		r = duk_qjs_module_resolve(ctx, "../up.js", "http://h.example/app/sub/main.js");
+		assert(r && !strcmp(r, "http://h.example/app/up.js")); free(r);
+		r = duk_qjs_module_resolve(ctx, "http://h.example/orig.js", "http://h.example/app/main.js");	/* a URL key maps too */
+		assert(r && !strcmp(r, "http://h.example/mapped.js")); free(r);
+		assert(duk_qjs_module_resolve(ctx, "nothing", "http://h.example/app/main.js") == NULL);
+		/* a bare static import is resolved through the map when the module graph is linked */
+		{
+			const char *top = "import {v} from 'lib'; globalThis.viaMap = v;", *mod = "export const v = 'mapped';";
+			assert(duk_qjs_module_define(ctx, "http://h.example/m/a.js", mod, strlen(mod)) == 0);
+			assert(duk_qjs_eval_module(ctx, top, strlen(top), "http://h.example/app/top.js") == DUK_EXEC_SUCCESS);
+			duk_pop(ctx);
+			expect_str(ctx, "globalThis.viaMap", "mapped");
+		}
+	}
+	/* import(): the engine hands the resolved name to the page layer's handler (the global's hidden "ciukiDyn" function), which
+	 * answers with duk_qjs_dynamic_finish after fetching the graph; the promise settles then */
+	{
+		const char *mod_dyn = "export const dyn = 'loaded';";
+		assert(eval(ctx, "globalThis.__ids = []; globalThis.dynDone = ''; (function (id, name) { __ids.push(id + ':' + name); })") == 0);
+		duk_push_global_object(ctx);			/* the handler is kept under the hidden key, as web.inc does */
+		duk_dup(ctx, -2);
+		duk_put_prop_string(ctx, -2, "\xff" "ciukiDyn");
+		duk_pop_2(ctx);
+		expect_str(ctx, "import('http://h.example/dyn.js').then(function (m) { dynDone = m.dyn; }, function (e) { dynDone = 'rejected:' + e.message; }); 0", "0");
+		expect_str(ctx, "__ids.length", "1");
+		expect_str(ctx, "__ids[0].replace(/^[0-9]+:/, '')", "http://h.example/dyn.js");
+		duk_push_global_object(ctx);
+		duk_get_prop_string(ctx, -1, "__ids");
+		duk_get_prop_index(ctx, -1, 0);
+		{
+			int id = atoi(duk_safe_to_string(ctx, -1));
+			assert(id > 0);
+			duk_pop_n(ctx, 3);
+			assert(duk_qjs_module_define(ctx, "http://h.example/dyn.js", mod_dyn, strlen(mod_dyn)) == 0);
+			duk_qjs_dynamic_finish(ctx, id, 1, NULL);
+		}
+		expect_str(ctx, "0", "0");			/* the promise jobs run when this entry returns */
+		expect_str(ctx, "dynDone", "loaded");
+		/* a failed fetch rejects the import() promise with the message */
+		expect_str(ctx, "__ids.length = 0; import('http://h.example/gone.js').then(function () { dynDone = 'resolved'; }, function (e) { dynDone = 'rejected:' + e.message; }); 0", "0");
+		expect_str(ctx, "__ids.length", "1");
+		duk_push_global_object(ctx);
+		duk_get_prop_string(ctx, -1, "__ids");
+		duk_get_prop_index(ctx, -1, 0);
+		{
+			int id = atoi(duk_safe_to_string(ctx, -1));
+			duk_pop_n(ctx, 3);
+			duk_qjs_dynamic_finish(ctx, id, 0, "no such module");
+		}
+		expect_str(ctx, "0", "0");			/* the promise jobs run when this entry returns */
+		expect_str(ctx, "dynDone", "rejected:no such module");
+		/* a bare specifier with no mapping rejects without asking the page layer */
+		expect_str(ctx, "__ids.length = 0; import('nothing').then(function () { dynDone = 'resolved'; }, function (e) { dynDone = e.name; }); 0", "0");
+		expect_str(ctx, "__ids.length", "0");
+		expect_str(ctx, "0", "0");			/* the promise jobs run when this entry returns */
+		expect_str(ctx, "dynDone", "TypeError");
+	}
+	/* module graph: the loader serves what duk_qjs_module_define registered, resolves "./", "../" and "/"
+	 * against the importing URL, and reports what it lacks so the page layer can fetch it */
+	{
+		const char *dep = NULL;
+		const char *mod_a = "import {b} from '../../b.js'; export const a = 40 + b;", *mod_b = "export const b = 2;", *mod_top = "globalThis.topRan = 1;";
+		const char *entry = "import {a} from './lib/a.js'; import '/top.js'; globalThis.modResult = a + globalThis.topRan;";
+		assert(duk_qjs_eval_module(ctx, entry, strlen(entry), "http://h.example/app/main.js") == DUK_EXEC_ERROR);
+		duk_pop(ctx);
+		assert(duk_qjs_module_missing(ctx, 0, &dep) >= 1);
+		assert(!strcmp(dep, "http://h.example/app/lib/a.js"));
+		assert(duk_qjs_module_define(ctx, "http://h.example/app/lib/a.js", mod_a, strlen(mod_a)) == 0);
+		assert(duk_qjs_eval_module(ctx, entry, strlen(entry), "http://h.example/app/main.js") == DUK_EXEC_ERROR);
+		duk_pop(ctx);
+		assert(duk_qjs_module_missing(ctx, 0, &dep) >= 1);
+		assert(!strcmp(dep, "http://h.example/b.js"));
+		assert(duk_qjs_module_define(ctx, "http://h.example/b.js", mod_b, strlen(mod_b)) == 0);
+		assert(duk_qjs_module_define(ctx, "http://h.example/top.js", mod_top, strlen(mod_top)) == 0);
+		assert(duk_qjs_eval_module(ctx, entry, strlen(entry), "http://h.example/app/main.js") == DUK_EXEC_SUCCESS);
+		duk_pop(ctx);
+		assert(duk_qjs_module_missing(ctx, 0, &dep) == 0);
+		expect_str(ctx, "globalThis.modResult", "43");
+		/* the registry is bounded */
+		{
+			unsigned i, refused = 0;
+			char name[64];
+			for (i = 0; i < 200; i++) {
+				snprintf(name, sizeof name, "http://h.example/m%u.js", i);
+				if (duk_qjs_module_define(ctx, name, "export {};", 10)) refused++;
+			}
+			assert(refused > 0);
+		}
+	}
 	/* Duktape finalises what is still alive when the heap is destroyed: an object held by a
 	 * window's global (a DOM wrapper) runs its finalizer then, so its private data is released */
 	{
@@ -234,6 +348,6 @@ int main(void)
 		duk_destroy_heap(ctx);
 		assert(finalised == before + 2);
 	}
-	printf("PASS duk_qjs: stack, native calls, errors, safe_call, hidden keys, threads, finalizers, ES2022 syntax\n");
+	printf("PASS duk_qjs: stack, native calls, errors, safe_call, hidden keys, threads, finalizers, ES2022 syntax, module graph, import maps, import()\n");
 	return 0;
 }

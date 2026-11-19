@@ -11239,6 +11239,13 @@ A nonzero callback return aborts painting and is propagated.
 typedef int (*ciuki_font_painter)(void *, int x, int y, const struct ciuki_font_bitmap *);
 int ciuki_font_paint(struct ciuki_font_face *, unsigned em_size, const char *, size_t length,
                      int x, int baseline, ciuki_font_painter, void *, int32_t *advance);
+```
+
+Measure and paint with the unhinted linear advances (fractional 26.6 pixels) instead of the hinted advances rounded to
+whole pixels; fallback and chained faces follow the face the text is run on. Off by default.
+
+```c
+int ciuki_font_set_linear_advance(struct ciuki_font_face *, int on);
 int ciuki_font_cache_info(struct ciuki_font_face *, struct ciuki_font_cache_stats *);
 void ciuki_font_cache_clear(struct ciuki_font_face *);
 #endif
