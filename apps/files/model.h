@@ -233,6 +233,9 @@ int fm_canonical(const struct fm_vfs *, const char *in, char *out);
 void fm_init(struct fm_model *, const struct fm_vfs *);
 void fm_destroy(struct fm_model *);
 int fm_navigate(struct fm_model *, const char *);
+/* filesperf, the folder cache: the model adopts a kept listing (see model.c). */
+int fm_navigate_adopt(struct fm_model *, const char *canonical, struct fm_entry *entries, unsigned count, int sorted);
+int fm_history_adopt(struct fm_model *, int delta, struct fm_entry *entries, unsigned count, int sorted);
 int fm_refresh(struct fm_model *);
 int fm_search(struct fm_model *, const struct fm_search_query *);
 int fm_search_name(const char *pattern, const char *name);
