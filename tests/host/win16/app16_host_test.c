@@ -488,6 +488,51 @@ static uint32_t dos_call(void *opaque,struct w16_task *task,struct ciuki_w32_win
         /* fx-is5win16: DOS3Call vectors (Windows' DOS3Call reaches the same
          * INT 21h; the fixture keeps no handler and answers a null vector). */
         if(op==0x35){r->es=0;r->ebx&=~0xffffu;}
+    } else if(op==0x71) {
+        /* fx-inst-win16 lane B round 2: the Windows 9x LFN search and volume calls (run.c forwards 714Eh/714Fh/71A0h/
+         * 71A1h unchanged). The fixture disk has 8.3 names only, so the long name is the found name and the short
+         * name is empty (RBIL 714Eh note). Handles are slot+1; the DOS errors are those of the kernel personality
+         * (src/kernel/vm/dos_file_lfn.inc): 18 no more files, 6 invalid handle, 24 buffer too small. */
+        static unsigned lfn_slot_index[16];static char lfn_slot_used[16];
+        unsigned al=r->eax&255;
+        uint8_t *record=0;
+        if(al==0x4e || al==0x4f || al==0xa0) {
+            uint32_t want=al==0xa0?32:318;
+            if(w16_linear32(&active->selectors,(struct w16_address32){r->edi&65535,r->es,0},want,1,&address))return 487;
+            record=w16_mock_memory_ops.pointer(&a->mock,address,want);if(!record)return 487;
+        }
+        if(al==0xa0) {
+            if((r->ecx&65535)<4){r->eflags|=1;r->eax=24;return 0;}
+            memcpy(record,"FAT",4);r->eax&=~0xffffu;r->ebx=(r->ebx&~0xffffu)|0x4006;r->ecx=(r->ecx&~0xffffu)|255;r->edx=(r->edx&~0xffffu)|260;
+        } else if(al==0x4e || al==0x4f) {
+            unsigned slot,attributes;char found[13];unsigned attribute;uint32_t bytes;
+            if(al==0x4e) {
+                char name[129]={0};
+                if(w16_linear32(&active->selectors,(struct w16_address32){r->edx&65535,r->ds,0},1,0,&address))return 487;
+                for(unsigned i=0;i<128;i++){uint8_t *b=w16_mock_memory_ops.pointer(&a->mock,address+i,1);if(!b)return 487;name[i]=(char)*b;if(!*b)break;}
+                for(slot=0;slot<16 && lfn_slot_used[slot];slot++);
+                if(slot==16){r->eflags|=1;r->eax=4;return 0;}
+                snprintf(find_patterns[slot],sizeof find_patterns[slot],"%s",name);lfn_slot_index[slot]=0;
+                attributes=r->ecx&0xff;
+            } else {
+                slot=(r->ebx&65535)-1;
+                if(slot>=16 || !lfn_slot_used[slot]){r->eflags|=1;r->eax=6;return 0;}
+                attributes=0x16;
+            }
+            if(!app16_dos_find(find_patterns[slot],attributes,lfn_slot_index[slot],found,&attribute,&bytes)){r->eflags|=1;r->eax=al==0x4e?2:18;return 0;}
+            lfn_slot_index[slot]++;
+            memset(record,0,318);
+            uint32_t attr=attribute;memcpy(record,&attr,4);
+            uint32_t low=(r->esi&65535)==1?0x26710000u:0;   /* date 1999-03-17 in the high word of DOS format */
+            for(unsigned t=0;t<3;t++){uint32_t at=4+8*t;if((r->esi&65535)==1)memcpy(record+at,&low,4);else {uint64_t ft=125912558440000000ULL;memcpy(record+at,&ft,8);}}
+            memcpy(record+0x20,&bytes,4);snprintf((char *)record+0x2c,260,"%s",found);
+            if(al==0x4e){lfn_slot_used[slot]=1;r->eax=slot+1;}else r->eax=0x4f00|((slot+1)&255);
+            r->ecx&=~0xffffu;
+        } else if(al==0xa1) {
+            unsigned slot=(r->ebx&65535)-1;
+            if(slot>=16 || !lfn_slot_used[slot]){r->eflags|=1;r->eax=6;return 0;}
+            lfn_slot_used[slot]=0;r->eax&=~0xffffu;
+        } else {r->eflags|=1;r->eax=0x7100;}
     } else {fprintf(stderr,"fixture DOS %x\n",op);r->eflags|=1;r->eax=1;}
     return 0;
 }

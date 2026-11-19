@@ -1943,15 +1943,19 @@ interrupt:
      * has one name space, so the functions whose registers match their
      * short forms are forwarded to that form (7139/713A/713B/7141/7147/7156
      * -> 39/3A/3B/41/47/56, 7143h BL=0/1 -> 43h, 7160h CL=0..2 -> 60h,
-     * 716Ch -> 6Ch); every other subfunction answers as Windows 95 does for
-     * a missing LFN function: CF=1, AX=7100h (Wine 10.0
-     * dlls/krnl386.exe16/int21.c INT21_LongFilename maps the same set). */
+     * 716Ch -> 6Ch); the search and volume functions have no short form and
+     * reach the personality unchanged (714Eh FindFirst, 714Fh FindNext,
+     * 71A1h FindClose, 71A0h volume information: src/kernel/vm/dos_file_lfn.inc,
+     * RBIL 714Eh/714Fh/71A0h/71A1h, Wine 10.0 INT21_LongFilename cases 4Eh/4Fh/
+     * A0h/A1h); every other subfunction answers as Windows 95 does for a
+     * missing LFN function: CF=1, AX=7100h (Wine maps the same set). */
     if(vector==0x21 && ((f->eax>>8)&255)==0x71) {
         unsigned al=f->eax&255,map=0;
         if(al==0x39 || al==0x3a || al==0x3b || al==0x41 || al==0x47 || al==0x56)map=al<<8;
         else if(al==0x43 && (f->ebx&255)<2)map=0x4300u|(f->ebx&255);
         else if(al==0x60 && (f->ecx&255)<3)map=0x6000;
         else if(al==0x6c)map=0x6c00;
+        else if(al==0x4e || al==0x4f || al==0xa0 || al==0xa1)map=0x7100u|al;
         if(!map || !h->ops.dos){f->eflags|=1;low(&f->eax,0x7100);if(!chained)f->eip+=2;return 0;}
         low(&f->eax,(uint16_t)map);
     }

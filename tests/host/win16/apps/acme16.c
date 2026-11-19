@@ -8,7 +8,8 @@
  *     CreateDiscardableBitmap, GetRasterizerCaps (TT_AVAILABLE | TT_ENABLED);
  *   - lstrcpy/lstrcat/lstrcpyn with a NULL source or destination answer 0 (kernel.c lstrcpy16 over lstrcpyA);
  *   - the Windows 9x long-file-name interface of DOS3Call as WinZip SE 2.x uses it on its own image: 7160h (truename)
- *     and 716Ch (extended open) reach the file system, every other 71xx subfunction answers CF=1 AX=7100h.
+ *     and 716Ch (extended open) reach the file system, 714Eh/714Fh/71A1h (find) and 71A0h (volume information) too
+ *     (lane B round 2), every other 71xx subfunction answers CF=1 AX=7100h.
  * Exit code 77 when every check passes, else the number of the first failing check. SPDX-License-Identifier: MIT */
 #include <windows.h>
 #include <string.h>
@@ -134,12 +135,62 @@ static int lfn_checks(void)
         CHECK(r.x.cflag == 0);
         _dos_close(r.x.ax);
     }
-    /* 71A0h (volume information) and 714Eh (find first) are not forwarded: CF=1 AX=7100h, as Windows 95 answers for a
-     * missing LFN function. */
-    ax = dos_lfn(0x71a0, 0, name, (char far *)dummy, &carry);
+    /* Every other 71xx subfunction (here 7142h, no assigned LFN service) answers as Windows 95 does for a missing
+     * LFN function: CF=1 AX=7100h. */
+    ax = dos_lfn(0x7142, 0, name, (char far *)dummy, &carry);
     CHECK(carry == 1 && ax == 0x7100);
-    ax = dos_lfn(0x714e, 0, name, (char far *)dummy, &carry);
-    CHECK(carry == 1 && ax == 0x7100);
+    return 0;
+}
+
+/* lane B round 2: 714Eh/714Fh/71A1h (FindFirst, FindNext, FindClose) and 71A0h (volume information) reach the file
+ * system with their registers unchanged (RBIL 714Eh: AX = handle, CX = Unicode flags, FindData at ES:DI with the
+ * attributes at 00h, the size at 20h and the full name at 2Ch; Wine 10.0 int21.c INT21_LongFilename). */
+static unsigned dos_find(unsigned ax, unsigned bx, unsigned cx, unsigned si, char far *ds_dx, char far *es_di,
+                         unsigned *carry, unsigned *out_cx, unsigned *out_bx, unsigned *out_dx)
+{
+    union REGS r;
+    struct SREGS s;
+    r.x.ax = ax; r.x.bx = bx; r.x.cx = cx; r.x.dx = FP_OFF(ds_dx); r.x.si = si; r.x.di = FP_OFF(es_di);
+    s.ds = FP_SEG(ds_dx); s.es = FP_SEG(es_di);
+    r.x.cflag = 1;                                                  /* RBIL: carry set on entry */
+    int86x(0x21, &r, &r, &s);
+    *carry = r.x.cflag; *out_cx = r.x.cx; *out_bx = r.x.bx; *out_dx = r.x.dx;
+    return r.x.ax;
+}
+
+static int find_checks(void)
+{
+    static char record[318], volume[32];
+    unsigned carry, ax, cx, bx, dx, handle, count;
+    char far *pattern = "C:\\CIUKI\\*.EXE";
+    char far *root = "C:\\";
+    handle = dos_find(0x714e, 0, 0x0016, 1, pattern, (char far *)record, &carry, &cx, &bx, &dx);
+    CHECK(carry == 0 && handle != 0 && handle != 0xffff);
+    CHECK(cx == 0);
+    CHECK(_fstrcmp((char far *)record + 0x2c, "ACME16.EXE") == 0);   /* the full name */
+    CHECK(record[0x130] == 0);                                       /* no long-name entry: empty short name */
+    CHECK(*(unsigned long far *)(record + 0x20) != 0);               /* file size, low dword */
+    count = 1;
+    for (;;) {
+        ax = dos_find(0x714f, handle, 0, 1, pattern, (char far *)record, &carry, &cx, &bx, &dx);
+        if (carry) { CHECK(ax == 18); break; }                       /* no more files */
+        CHECK(ax == (0x4f00 | (handle & 255)));
+        count++;
+    }
+    CHECK(count >= 1);
+    ax = dos_find(0x71a1, handle, 0, 0, pattern, (char far *)record, &carry, &cx, &bx, &dx);
+    CHECK(carry == 0);
+    ax = dos_find(0x71a1, handle, 0, 0, pattern, (char far *)record, &carry, &cx, &bx, &dx);
+    CHECK(carry == 1 && ax == 6);                                    /* closed: invalid handle */
+    ax = dos_find(0x714f, handle, 0, 1, pattern, (char far *)record, &carry, &cx, &bx, &dx);
+    CHECK(carry == 1 && ax == 6);
+    ax = dos_find(0x714e, 0, 0x0016, 1, (char far *)"C:\\CIUKI\\NOSUCH.*", (char far *)record, &carry, &cx, &bx, &dx);
+    CHECK(carry == 1 && ax == 2);                                    /* the fixture's file-not-found */
+    ax = dos_find(0x71a0, 0, 32, 0, root, (char far *)volume, &carry, &cx, &bx, &dx);
+    CHECK(carry == 0 && bx == 0x4006 && cx == 255 && dx == 260);     /* RBIL #01783: case preserved, Unicode, LFN API */
+    CHECK(_fstrcmp((char far *)volume, "FAT") == 0);
+    ax = dos_find(0x71a0, 0, 2, 0, root, (char far *)volume, &carry, &cx, &bx, &dx);
+    CHECK(carry == 1 && ax == 24);                                   /* buffer smaller than "FAT\0" */
     return 0;
 }
 
@@ -161,6 +212,7 @@ int PASCAL WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     step = 0; if ((failed = gdi_checks(hwnd)) != 0) return 40 + failed;
     step = 0; if ((failed = string_checks()) != 0) return 60 + failed;
     step = 0; if ((failed = lfn_checks()) != 0) return 70 + failed;
+    step = 0; if ((failed = find_checks()) != 0) return 80 + failed;
     DestroyWindow(hwnd);
     return 77;
 }

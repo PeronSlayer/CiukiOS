@@ -98,6 +98,19 @@ class ParserTests(unittest.TestCase):
         struct.pack_into('<H', data, h+36, resident)
         self.assertEqual(census.inspect(data)['resources'], [])
 
+    def test_entry_table_of_visual_basic_runtime_size(self):
+        """VB40016.DLL has 2010 entry slots; the plan limit of 1024 refused it (parser-work-limit) before
+        fx-inst-win16 lane B raised NE_MAX_ENTRIES to 4096 (no NE rule limits the table: a bundle byte
+        counts to 255 and the entry table is bounded by the 16-bit ordinal)."""
+        spec = dict(fixtures.manifests()[0])
+        entries = [{'kind': 'unused'}] * 2009 + [{'kind': 'fixed', 'segment': 1, 'offset': 0, 'flags': 1}]
+        spec['model'] = dict(spec.get('model', {}), entries=entries, resident=[['FIXTURE', 0], ['Main', 2010]])
+        actual = census.inspect(fixtures.synthetic(spec))
+        self.assertEqual(actual['exports'][0]['names'], ['Main'])
+        image = native.Parsed(fixtures.synthetic(spec)).image
+        self.assertEqual(image.entry_count, 2010)
+        self.assertEqual(image.entries[2009].kind, 1)  # NE_FIXED
+
     def test_native_layout_and_null_arguments(self):
         lib = native.library()
         image, error = native.Image(), native.Error()
