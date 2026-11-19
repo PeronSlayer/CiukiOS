@@ -154,6 +154,10 @@ msgid "Draws a rectangle with rounded corners."
 msgstr "Disegna un rettangolo con gli angoli arrotondati."
 
 #: apps/paint/paint.c
+msgid "Thumbnail"
+msgstr "Miniatura"
+
+#: apps/paint/paint.c
 msgid "Untitled"
 msgstr "Senza nome"
 
@@ -183,6 +187,11 @@ msgstr "Salva con n&ome..."
 
 #: apps/paint/paint.c
 msgctxt "menu:paint-file"
+msgid "Print Pre&view"
+msgstr "Anteprima di sta&mpa"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-file"
 msgid "Page Set&up..."
 msgstr "Imposta pa&gina..."
 
@@ -190,6 +199,11 @@ msgstr "Imposta pa&gina..."
 msgctxt "menu:paint-file"
 msgid "&Print..."
 msgstr "Stam&pa..."
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-file"
+msgid "Sen&d..."
+msgstr "In&via..."
 
 #: apps/paint/paint.c
 msgctxt "menu:paint-file"
@@ -283,8 +297,23 @@ msgstr "&1x (dimensioni reali)"
 
 #: apps/paint/paint.c
 msgctxt "menu:paint-view"
+msgid "&Custom Zoom..."
+msgstr "Zoom &personalizzato..."
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-view"
 msgid "Show &Grid"
 msgstr "Mostra &griglia"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-view"
+msgid "Show T&humbnail"
+msgstr "Mostra &miniatura"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-view"
+msgid "View &Bitmap"
+msgstr "Visualizza &bitmap"
 
 #: apps/paint/paint.c
 msgctxt "menu:paint-view"
@@ -422,6 +451,10 @@ msgid "Opaque"
 msgstr "Opaco"
 
 #: apps/paint/paint.c
+msgid "Page 1 of 1"
+msgstr "Pagina 1 di 1"
+
+#: apps/paint/paint.c
 msgid "This picture is too large. Maximum: 2048 x 1200 pixels (either orientation)."
 msgstr "L'immagine è troppo grande. Massimo: 2048 x 1200 pixel (in entrambi gli orientamenti)."
 
@@ -551,6 +584,15 @@ msgid "JPEG &quality (1-100):"
 msgstr "&Qualità JPEG (1-100):"
 
 #: apps/paint/paint.c
+msgid "Custom Zoom"
+msgstr "Zoom personalizzato"
+
+#: apps/paint/paint.c
+#, c-format
+msgid "Current zoom: %d%%"
+msgstr "Zoom corrente: %d%%"
+
+#: apps/paint/paint.c
 msgid "Text Font"
 msgstr "Carattere del testo"
 
@@ -599,10 +641,6 @@ msgid "Open (BMP, PNG, GIF or JPEG)"
 msgstr "Apri (BMP, PNG, GIF o JPEG)"
 
 #: apps/paint/paint.c
-msgid "Use the .bmp, .png, .gif or .jpg extension."
-msgstr "Usare l'estensione .bmp, .png, .gif o .jpg."
-
-#: apps/paint/paint.c
 msgid "Yes"
 msgstr "Sì"
 
@@ -631,6 +669,19 @@ msgid "The picture is now the wallpaper (centered)."
 msgstr "L'immagine è ora lo sfondo (centrato)."
 
 #: apps/paint/paint.c
+msgid "The picture cannot be sent from this session."
+msgstr "Impossibile inviare l'immagine da questa sessione."
+
+#: apps/paint/paint.c
+#, c-format
+msgid "The picture could not be sent: %s"
+msgstr "Impossibile inviare l'immagine: %s"
+
+#: apps/paint/paint.c
+msgid "Use the .bmp, .png, .gif or .jpg extension."
+msgstr "Usare l'estensione .bmp, .png, .gif o .jpg."
+
+#: apps/paint/paint.c
 msgid "Program settings could not be saved.\nYou can still save the picture."
 msgstr "Impossibile salvare le impostazioni del programma.\nÈ comunque possibile salvare l'immagine."
 
@@ -653,3 +704,18 @@ msgstr "Informazioni su CiukPaint"
 #: apps/paint/paint.c
 msgid "CiukPaint\nClassic computing, one woof at a time.\nOriginal CiukiOS bitmap editor, native desktop edition.\nBMP (1/4/8/24/32-bit) and PNG import.\nOriginal 8-bit BMP, 24-bit BMP and PNG save.\nOne undo/redo level. Maximum 2048 x 1200 pixels."
 msgstr "CiukPaint\nClassic computing, one woof at a time.\nEditor bitmap originale di CiukiOS, edizione desktop nativa.\nImportazione di BMP (1/4/8/24/32 bit) e PNG.\nSalvataggio in BMP originale a 8 bit, BMP a 24 bit e PNG.\nUn solo livello di annulla/ripeti. Massimo 2048 x 1200 pixel."
+
+#: apps/paint/paint.c
+msgctxt "button:paint-preview"
+msgid "&Print..."
+msgstr "&Stampa..."
+
+#: apps/paint/paint.c
+msgctxt "button:paint-preview"
+msgid "Page Set&up..."
+msgstr "Imposta pa&gina..."
+
+#: apps/paint/paint.c
+msgctxt "button:paint-preview"
+msgid "&Close"
+msgstr "&Chiudi"

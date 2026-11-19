@@ -108,6 +108,34 @@ struct cp_doc {
 void cp_doc_free(struct cp_doc *);
 /* page selects paper, margins and the page range as for the other submitters (NULL: the printer's page). */
 int cp_submit_doc(const char *root, unsigned printer, const char *title, const struct cp_doc *, const struct cp_page *, const char *target);
+/* fx-gap61 CD-3: what the Windows 98 Print and Page Setup dialogs add to a page (PRINTDLG PD_COLLATE, DEVMODE
+ * dmDefaultSource). They are properties of one submission, not of the stored page (struct cp_page and the job and
+ * config records are shared with the kernel DOS capture and the Win32 spooler bridge and keep their layout).
+ * uncollated: with copies > 1 the pages of the document are emitted page by page (1 1 2 2) instead of the whole
+ * document repeated (1 2 1 2); the job is then queued with one copy. It applies to paginated documents (text,
+ * cp_doc); a single page, a picture or an opaque raw stream is the same either way.
+ * source: enum cp_source, or CP_SOURCE_PRINTER (the printer's default from its extension record). Honoured by
+ * PostScript (setpagedevice ManualFeed/MediaPosition) and PCL (Esc & l # H); a text-only printer has no trays. */
+enum cp_source { CP_SOURCE_AUTO, CP_SOURCE_UPPER, CP_SOURCE_LOWER, CP_SOURCE_MANUAL, CP_SOURCES };
+#define CP_SOURCE_PRINTER 255u
+struct cp_submit_options { uint32_t uncollated, source; };
+int cp_submit_text_ex(const char *root, unsigned printer, const char *title, const void *text, size_t bytes, const struct cp_page *, const char *target, const struct cp_submit_options *);
+int cp_submit_image_ex(const char *root, unsigned printer, const char *title, const uint32_t *pixels, unsigned width, unsigned height, const struct cp_page *, const char *target, const struct cp_submit_options *);
+struct cp_doc;
+int cp_submit_doc_ex(const char *root, unsigned printer, const char *title, const struct cp_doc *, const struct cp_page *, const char *target, const struct cp_submit_options *);
+/* Printer extension record <config>/printers.ext: the Comment and the default paper source of each printer (Windows
+ * 98 printer Properties > General Comment, Paper/Setup source). A sidecar of the printer configuration, keyed by
+ * the printer's slot and name (an entry whose name differs from the configured printer's is stale and ignored), so
+ * the config and job records keep their layout. */
+#define CP_COMMENT 64
+#define CP_EXT_MAGIC 0x31585043u
+struct cp_ext_entry { char name[64]; char comment[CP_COMMENT]; uint32_t source; };
+struct cp_ext { uint32_t magic, version; struct cp_ext_entry printers[CP_PRINTERS]; };
+int cp_ext_load(const char *root, struct cp_ext *);   /* defaults when absent; -1/errno when damaged */
+/* The entry of the printer at `slot` of `config`, or NULL when it has none (absent or a different name). */
+const struct cp_ext_entry *cp_ext_for(const struct cp_ext *, const struct cp_config *config, unsigned slot);
+/* Stores name/comment/source for a slot (read-modify-write under the configuration lock). */
+int cp_ext_set(const char *root, unsigned slot, const char *name, const char *comment, unsigned source);
 /* Stream large raw jobs without loading them into memory. */
 int cp_submit_file(const char *root, unsigned printer, const char *title, const char *source, const struct cp_page *, const char *target);
 /* One bounded (1024 output bytes) background service step. EMF conversion

@@ -48,7 +48,7 @@ class PaintTests(unittest.TestCase):
             first = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in renders.glob("paint-*.png")}
             for p in renders.glob("paint-*.png"):
                 capture(p.stem, p.read_bytes())
-            self.assertEqual(len(first), 7 + 15 + 8 + 3 + 4)
+            self.assertEqual(len(first), 7 + 15 + 8 + 3 + 4 + 8)   # round 2: file and view menus, custom zoom, thumbnail, view bitmap, two previews, send failure
             self.assertEqual(first, json.loads((ROOT / "tests/host/desktop/paint-goldens.json").read_text()))
             result = subprocess.run([str(binary), str(two), str(renders)], capture_output=True, text=True, env=env)
             self.assertEqual(result.returncode, 0, result.stderr)

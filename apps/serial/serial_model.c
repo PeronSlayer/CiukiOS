@@ -17,6 +17,12 @@ int fsync(int);
 #include <string.h>
 #include <sys/stat.h>
 
+/* A transfer's staging file goes away unless it is a crash recovery partial file, which the next transfer resumes. */
+static void drop_temp(struct serial_term *t)
+{
+    if (t->transfer_temp[0] && !t->partial_keep) remove(t->transfer_temp);
+    t->transfer_temp[0]=0;t->partial_keep=0;
+}
 static void batch_clear(struct serial_term *t)
 {
     for (unsigned i=0;i<t->batch_count;i++) free(t->batch_paths[i]);
@@ -52,10 +58,11 @@ void serial_init(struct serial_term *t, const struct serial_ops *ops)
 }
 void serial_close_files(struct serial_term *t)
 {
-    if (t->transfer_temp[0]) { remove(t->transfer_temp);t->transfer_temp[0]=0; }
+    drop_temp(t);
     free(t->transfer);t->transfer=NULL;
     batch_clear(t);
     serial_capture_stop(t);
+    (void)serial_print_capture_stop(t);
     if (t->xm_file) { fclose(t->xm_file); t->xm_file = NULL; }
     free(t->text); t->text = NULL; t->text_length = t->text_at = 0;
     t->xm_active = 0;
@@ -88,7 +95,7 @@ void serial_disconnect(struct serial_term *t)
         if (!t->xm_sending && !t->transfer) remove(t->xm_path);
         snprintf(t->message, sizeof(t->message), _("Transfer cancelled: the port was closed"));
         t->xm_active = 0;
-        if (t->transfer_temp[0]) { remove(t->transfer_temp);t->transfer_temp[0]=0; }
+        drop_temp(t);
         free(t->transfer);t->transfer=NULL;
         batch_clear(t);
     }
@@ -238,6 +245,66 @@ void serial_capture_stop(struct serial_term *t)
     if (t->capture) { fclose(t->capture); t->capture = NULL; }
     t->capture_path[0] = 0;
 }
+/* ---- Capture to Printer and File > Print ---- */
+#define PRINT_CAPTURE_PAGE 65536u   /* text waiting for a form feed is spooled at this size */
+static int print_flush(struct serial_term *t)
+{
+    if (!t->print_length)return 0;
+    int id=cp_submit_text(t->print_root,CP_PRINTERS,_("Serial Terminal capture"),t->print_text,t->print_length,NULL,NULL);
+    int e=id<0 ? -errno : 0;
+    t->print_length=0;
+    if (e)snprintf(t->message,sizeof(t->message),_("The captured text could not be queued for printing: %s"),ciuki_strerror(-e));
+    return e;
+}
+int serial_print_capture_start(struct serial_term *t)
+{
+    if (t->print_capture)return 0;
+    struct cp_config *config=malloc(sizeof(*config));if (!config)return -ENOMEM;
+    int e=cp_config_load(t->print_root,config) ? -errno : 0;
+    if (!e && (config->default_printer>=CP_PRINTERS || !config->printers[config->default_printer].present))e=-ENODEV;
+    free(config);
+    if (e) { snprintf(t->message,sizeof(t->message),e==-ENODEV ? _("No printer is installed. Add one in Printers first.") : _("The printer settings could not be read. Open Printers to check them."));return e; }
+    t->print_text=malloc(PRINT_CAPTURE_PAGE+1024);if (!t->print_text)return -ENOMEM;
+    t->print_length=0;t->print_capture=1;return 0;
+}
+int serial_print_capture_stop(struct serial_term *t)
+{
+    if (!t->print_capture)return 0;
+    int e=print_flush(t);
+    free(t->print_text);t->print_text=NULL;t->print_capture=0;return e;
+}
+static void print_capture_text(struct serial_term *t,const uint8_t *data,size_t length)
+{
+    for (size_t i=0;i<length;i++) {
+        uint8_t c=data[i];
+        if (!(c=='\t' || c=='\n' || c=='\r' || c=='\f' || (c>=32 && c!=0x7f)))continue;
+        t->print_text[t->print_length++]=(char)c;
+        if (c=='\f' || t->print_length>=PRINT_CAPTURE_PAGE)(void)print_flush(t);
+    }
+}
+size_t serial_session_text(const struct serial_term *t,const struct screen_selection *sel,char **out,size_t *sel_start,size_t *sel_end)
+{
+    struct screen_selection all;screen_select_all(&all,&t->screen);
+    size_t n=screen_selection_text(&t->screen,&all,NULL,0);
+    char *text=malloc(n+1);*out=text;*sel_start=*sel_end=0;if (!text)return 0;
+    screen_selection_text(&t->screen,&all,text,n+1);
+    while (n>=2 && text[n-1]=='\n' && text[n-2]=='\r')n-=2;   /* the empty lines below the last output are not printed */
+    text[n]=0;
+    if (sel && sel->active) {
+        /* Where the selection starts in that text: every line before it, then its column on its own (blank-trimmed) line. */
+        int forward=sel->anchor_line<sel->line || (sel->anchor_line==sel->line && sel->anchor_col<=sel->col);
+        unsigned l0=forward ? sel->anchor_line : sel->line,c0=forward ? sel->anchor_col : sel->col;
+        size_t base=0;
+        if (l0) { struct screen_selection before={.active=1,.anchor_line=0,.anchor_col=0,.line=l0-1,.col=SCREEN_COLS-1};base=screen_selection_text(&t->screen,&before,NULL,0)+2; }
+        struct screen_selection row={.active=1,.anchor_line=l0,.anchor_col=0,.line=l0,.col=SCREEN_COLS-1};
+        size_t length=screen_selection_text(&t->screen,&row,NULL,0);
+        size_t start=base+(c0<length ? c0 : length),end=start+screen_selection_text(&t->screen,sel,NULL,0);
+        if (start>n)start=n;
+        if (end>n)end=n;
+        if (start<end) { *sel_start=start;*sel_end=end; }
+    }
+    return n;
+}
 int serial_send_text_file(struct serial_term *t, const char *path)
 {
     if (!t->connected) return -ENOTCONN;
@@ -300,10 +367,11 @@ int serial_transfer_start(struct serial_term *t,const char *path,int protocol,in
         struct transfer_io io={xm_read,xm_write,transfer_seek,t};
         const char *base=strrchr(path,'/');base=base ? base+1 : path;
         e=transfer_init(engine,protocol,sending,&io,base,(uint32_t)size);
+        struct stat st;if (!e && sending && !fstat(fileno(f),&st) && st.st_mtime>0)engine->mtime=(uint32_t)st.st_mtime;
     }
     if(e) {
         if(f)fclose(f);
-        if(t->transfer_temp[0]) { remove(t->transfer_temp);t->transfer_temp[0]=0; }
+        drop_temp(t);
         free(engine);return e;
     }
     t->xm_file=f;t->transfer=engine;t->xm_active=1;t->xm_sending=sending;t->xm_linger_ms=0;
@@ -319,6 +387,7 @@ static int batch_next(void *ctx,char *name,size_t cap,uint32_t *size)
     FILE *f=fopen(path,"rb");if (!f)return -errno;
     long bytes;int e=fseek(f,0,SEEK_END) || (bytes=ftell(f))<0 || fseek(f,0,SEEK_SET) ? -EIO : 0;
     if (e) { fclose(f);return e; }
+    struct stat st;if (t->transfer)t->transfer->mtime=!fstat(fileno(f),&st) && st.st_mtime>0 ? (uint32_t)st.st_mtime : 0;
     t->xm_file=f;*size=(uint32_t)bytes;strcpy(name,base);snprintf(t->xm_path,sizeof(t->xm_path),"%s",path);return 1;
 }
 static int batch_begin(void *ctx,const char *name,uint32_t size,int known)
@@ -332,12 +401,78 @@ static int batch_begin(void *ctx,const char *name,uint32_t size,int known)
     t->xm_file=fdopen(fd,"wb");if (!t->xm_file) { close(fd);remove(t->transfer_temp);t->transfer_temp[0]=0;return -EIO; }
     return 0;
 }
+/* Crash recovery (fx-gap61 axr2): "<name>.zpart" holds the verified part of the file received so far and "<name>.zrec" the
+ * length and modification time the sender announced for it, so a partial file is only resumed for the same file. */
+#define ZREC_MAGIC "ZREC1"
+static int zrec_path(const struct serial_term *t,char *out,size_t cap)
+{ return snprintf(out,cap,"%s.zrec",t->xm_path)>=(int)cap ? -ENAMETOOLONG : 0; }
+static int zrec_write(const struct serial_term *t,uint32_t size,uint32_t mtime)
+{
+    char path[sizeof(t->xm_path)+8];int e=zrec_path(t,path,sizeof(path));if (e)return e;
+    FILE *f=fopen(path,"wb");if (!f)return -errno;
+    if (fprintf(f,"%s %u %u\n",ZREC_MAGIC,size,mtime)<0 || fflush(f) || fsync(fileno(f)))e=-EIO;
+    if (fclose(f))e=-EIO;
+    if (e)remove(path);return e;
+}
+static int zrec_matches(const struct serial_term *t,uint32_t size,uint32_t mtime)
+{
+    char path[sizeof(t->xm_path)+8];if (zrec_path(t,path,sizeof(path)))return 0;
+    FILE *f=fopen(path,"rb");if (!f)return 0;
+    char magic[8];unsigned s=0,m=0;int ok=fscanf(f,"%7s %u %u",magic,&s,&m)==3 && !strcmp(magic,ZREC_MAGIC) && s==size && m==mtime;
+    fclose(f);return ok;
+}
+static int copy_file(const char *from,const char *to,uint32_t limit)
+{
+    FILE *in=fopen(from,"rb");if (!in)return -errno;
+    FILE *out=fopen(to,"wb");if (!out) { int e=-errno;fclose(in);return e; }
+    uint8_t chunk[2048];uint32_t left=limit;int e=0;
+    while (left) {
+        size_t want=left<sizeof(chunk) ? left : sizeof(chunk),n=fread(chunk,1,want,in);
+        if (!n) { if (ferror(in))e=-EIO;break; }
+        if (fwrite(chunk,1,n,out)!=n) { e=-EIO;break; }
+        left-=(uint32_t)n;
+    }
+    if (fflush(out) || fsync(fileno(out)))e=e?e:-EIO;
+    if (fclose(out))e=e?e:-EIO;fclose(in);
+    if (e)remove(to);return e;
+}
+/* ZCRESUM: continue the partial file of this name when the same file (length and date) was being received; else, when the
+ * destination exists and is no longer than the source, append to a copy of it (a growing file is updated without sending the old
+ * data again, ZMODEM reference); a longer destination is never overwritten. */
+static int batch_resume(void *ctx,const char *name,uint32_t size,uint32_t mtime,uint32_t *offset)
+{
+    struct serial_term *t=ctx;*offset=0;
+    if (t->xm_file || !*name || name[0]=='.' || strpbrk(name,"/\\:"))return -EINVAL;
+    if (snprintf(t->xm_path,sizeof(t->xm_path),"%s/%s",t->receive_folder,name)>=(int)sizeof(t->xm_path))return -ENAMETOOLONG;
+    if (snprintf(t->transfer_temp,sizeof(t->transfer_temp),"%s.zpart",t->xm_path)>=(int)sizeof(t->transfer_temp))return -ENAMETOOLONG;
+    struct stat part,whole;uint32_t have=0;int append=0,e=0;
+    int have_part=!stat(t->transfer_temp,&part);
+    if (have_part && S_ISREG(part.st_mode) && part.st_size>=0 && (uint64_t)part.st_size<=size && zrec_matches(t,size,mtime)) { have=(uint32_t)part.st_size;append=1; }
+    else {
+        if (have_part)remove(t->transfer_temp);
+        if (!stat(t->xm_path,&whole)) {
+            if (!S_ISREG(whole.st_mode) || whole.st_size<0 || (uint64_t)whole.st_size>size) { t->transfer_temp[0]=0;return -EEXIST; }
+            e=copy_file(t->xm_path,t->transfer_temp,(uint32_t)whole.st_size);if (e) { t->transfer_temp[0]=0;return e; }
+            have=(uint32_t)whole.st_size;append=1;
+        } else if (errno!=ENOENT) { t->transfer_temp[0]=0;return -errno; }
+        e=zrec_write(t,size,mtime);if (e) { remove(t->transfer_temp);t->transfer_temp[0]=0;return e; }
+    }
+    t->xm_file=fopen(t->transfer_temp,append ? "ab" : "wb");
+    if (!t->xm_file) { e=-errno;t->transfer_temp[0]=0;return e; }
+    t->partial_keep=1;*offset=have;return 0;
+}
 static int batch_finish(void *ctx)
 {
     struct serial_term *t=ctx;if (!t->xm_file)return -EINVAL;
     int e=fflush(t->xm_file) || fsync(fileno(t->xm_file)) ? -EIO : 0;
     if (fclose(t->xm_file))e=-EIO;t->xm_file=NULL;
-    struct stat st;if (!e && !stat(t->xm_path,&st))e=-EEXIST;
+    struct stat st;
+    if (t->partial_keep) {   /* the finished partial file replaces the destination it was appended to */
+        if (!e && rename(t->transfer_temp,t->xm_path))e=-errno;
+        if (!e) { char rec[sizeof(t->xm_path)+8];if (!zrec_path(t,rec,sizeof(rec)))remove(rec);t->partial_keep=0; }
+        t->transfer_temp[0]=0;return e;
+    }
+    if (!e && !stat(t->xm_path,&st))e=-EEXIST;
     if (!e && errno!=ENOENT)e=-errno;
     if (!e && rename(t->transfer_temp,t->xm_path))e=-errno;
     if (e)remove(t->transfer_temp);t->transfer_temp[0]=0;
@@ -366,7 +501,7 @@ int serial_receive_files(struct serial_term *t,const char *folder,int protocol)
     struct transfer *engine=calloc(1,sizeof(*engine));if (!engine)return -ENOMEM;
     struct transfer_io fio={xm_read,xm_write,transfer_seek,t};
     int e=transfer_init(engine,protocol,0,&fio,"batch",0);if (e) { free(engine);return e; }
-    struct transfer_batch_io bio={.begin=batch_begin,.finish=batch_finish,.ctx=t};transfer_set_batch(engine,&bio);
+    struct transfer_batch_io bio={.begin=batch_begin,.finish=batch_finish,.resume=batch_resume,.ctx=t};transfer_set_batch(engine,&bio);
     if (folder!=t->receive_folder)strcpy(t->receive_folder,folder);
     t->transfer=engine;t->xm_active=1;t->xm_sending=0;t->xm_linger_ms=0;return 0;
 }
@@ -386,7 +521,7 @@ static void transfer_finish(struct serial_term *t,unsigned elapsed_ms)
         t->xm_file=NULL;
         if(!t->xm_sending && x->state==1 && !bad && rename(t->transfer_temp,t->xm_path))bad=1;
         if(bad)x->state=-1;
-        if(t->transfer_temp[0]) { remove(t->transfer_temp);t->transfer_temp[0]=0; }
+        drop_temp(t);
         snprintf(t->message,sizeof(t->message),x->state==1 ? _("Transfer complete: %u bytes") : x->state==-2 ? _("Transfer cancelled: %u bytes") : _("Transfer failed: %u bytes"),x->position);
     }
     if(!t->xm_sending && x->state==1 && (t->xm_linger_ms+=elapsed_ms)<3000)return;
@@ -466,6 +601,7 @@ static void deliver(struct serial_term *t, const uint8_t *data, size_t length)
         for (size_t i = 0; i < length; i++) if (data[i] == '\t' || data[i] == '\n' || data[i] == '\r' || (data[i] >= 32 && data[i] != 0x7f)) fputc(data[i], t->capture);
         fflush(t->capture);
     }
+    if (t->print_capture)print_capture_text(t,data,length);
 }
 void serial_pump(struct serial_term *t, unsigned elapsed_ms)
 {
@@ -553,8 +689,8 @@ void serial_status_line(const struct serial_term *t, char *out, size_t size)
     }
     if (!t->connected) { snprintf(out, size, _("Disconnected   COM%u %u %s%s%s"), t->port, t->line.baud, fmt, t->message[0] ? "   " : "", t->message); return; }
     const char *state=_("Connected");
-    snprintf(out, size, "%s   COM%u %u %s   %s %s %s %s   RX %llu  TX %llu%s%s%s", state,t->port, t->line.baud, fmt, /* l10n-ignore: modem status line: technical signal names */
+    snprintf(out, size, "%s   COM%u %u %s   %s %s %s %s   RX %llu  TX %llu%s%s%s%s", state,t->port, t->line.baud, fmt, /* l10n-ignore: modem status line: technical signal names */
              t->outputs & SERIAL_DTR ? "DTR" : "dtr", t->outputs & SERIAL_RTS ? "RTS" : "rts", t->status.modem & 0x10 ? "CTS" : "cts", t->status.modem & 0x20 ? "DSR" : "dsr",
-             (unsigned long long)t->received, (unsigned long long)t->transmitted, t->capture ? "   CAPTURE" : "",
+             (unsigned long long)t->received, (unsigned long long)t->transmitted, t->capture ? "   CAPTURE" : "", t->print_capture ? "   PRINT" : "",
              t->xm_active ? "   " : t->message[0] ? "   " : "", t->xm_active ? (t->transfer ? t->transfer->message : t->xm.message) : t->message);
 }

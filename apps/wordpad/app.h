@@ -39,13 +39,14 @@ enum { M_NEW = 1, M_OPEN, M_SAVE, M_SAVEAS, M_PRINT, M_PREVIEW, M_PAGESETUP, M_E
        M_HELP, M_ABOUT, M_COLORMENU, M_FONTMENU, M_SIZEMENU,
        M_PV_NEXT, M_PV_PREV, M_PV_ZOOMIN, M_PV_ZOOMOUT, M_PV_CLOSE,
        M_INSERTOBJ, M_INSERTPIC, M_OPTIONS, M_JUSTIFY, M_PV_PRINT, M_CONTEXTHELP, M_OBJECT_EDIT, M_OBJECT_UPDATE, M_LINKS,
-       M_RECENT1, M_RECENT2, M_RECENT3, M_RECENT4 /* fx-gap61 G3 (AX-2): the File menu's recent files */ };
+       M_RECENT1, M_RECENT2, M_RECENT3, M_RECENT4 /* fx-gap61 G3 (AX-2): the File menu's recent files */,
+       M_SEND, M_PASTESPECIAL, M_OBJPROPS /* fx-gap61 G3 round 2: File > Send, Edit > Paste Special and Object Properties */ };
 #define WP_MRU 4
 enum { W_DOC = 100, W_SCROLL, W_STATUS, W_TOOLBAR, W_FORMATBAR, W_FLABEL, W_FIND, W_FNEXT, W_FDIR, W_FCASE, W_FCLOSE,
        W_RLABEL, W_REPL, W_RONE, W_RALL, W_FONTBTN, W_SIZEBTN, W_COLORBTN, W_SEP1, W_SEP2, W_SEP3, W_SEP4,
        W_PVBAR, W_RULER, W_HSCROLL, W_TBGRIP, W_FBGRIP, W_FWORD /* fx-w98audit: Match whole word only */ };
 enum { D_CHANGES = 200, D_REPLACE, D_INFO, D_FONT, D_PARAGRAPH, D_TABS, D_PAGESETUP, D_DATETIME, D_OPEN, D_SAVE,
-       D_TEXTWARN, D_NOTICE, D_INSERTOBJ, D_PICFILE, D_OPTIONS, D_SAVEIMPORT, D_LINKS, D_LINKSRC };
+       D_TEXTWARN, D_NOTICE, D_INSERTOBJ, D_PICFILE, D_OPTIONS, D_SAVEIMPORT, D_LINKS, D_LINKSRC, D_PASTESPECIAL, D_OBJPROPS };
 /* Links dialog controls (OleUIEditLinks: Update Now, Open Source, Change Source, Break Link, Automatic/Manual). */
 enum { L_LIST = 470, L_SOURCE, L_AUTO, L_MANUAL, L_UPDATE, L_OPEN, L_CHANGE, L_BREAK };
 #define WP_LINKS_MAX 32
@@ -89,10 +90,13 @@ struct wp_app {
     size_t (*format_time)(char *, size_t, const char *, const struct tm *);   /* strftime (the user's regional formats); NULL: strftime */
     int (*activate_media)(void *host,const void *,uint32_t); /* user activation only; owns no object bytes */
     void (*print)(void *host, const struct cp_page *initial);   /* opens the Print dialog for the document (G31); NULL: Print is unavailable */
+    int print_selection;                            /* set before `print` runs: the document has a selection, so the Print dialog offers Selection */
     time_t (*now)(void *);                          /* UTC seconds */
     void (*quit)(void *);
     void (*declined)(void *);
     void (*recent)(const char *path);
+    int (*send)(void *host, const char *file);       /* File > Send: mails one file (the host asks the desktop to start the mail client); NULL: Send is unavailable */
+    char send_folder[160];                           /* where the copy of a document that is not saved is written; empty: only a saved document can be sent */
     int (*object_from_file)(void *, const char *, struct wp_pic **);
     int (*object_operation)(void *, enum wp_object_op, const char *, const struct wp_pic *, struct wp_pic **);
     int (*object_catalog)(void *, struct wp_object_class *, unsigned);
@@ -159,9 +163,12 @@ struct wp_app {
     struct du_item sheet_page;
     /* menus */
     struct du_menu menus[6];
-    char mru[WP_MRU][CN_PATH]; unsigned mru_count; char mru_label[WP_MRU][64]; struct du_menu_item file_base[9];
-    struct du_menu_item file_items[9 + WP_MRU + 2], edit_items[16], view_items[6], insert_items[3], format_items[5], help_items[4];
+    char mru[WP_MRU][CN_PATH]; unsigned mru_count; char mru_label[WP_MRU][64]; struct du_menu_item file_base[11];
+    struct du_menu_item file_items[11 + WP_MRU + 2], edit_items[20], view_items[6], insert_items[3], format_items[5], help_items[4];
     struct du_menu_item popup[8], list_popup[WP_COLORS + 1];
+    /* Edit > Paste Special: the formats the Clipboard holds now, and Object Properties' page and edited values. */
+    struct { unsigned kind[8], count; struct du_item rows[8]; char result[8][96]; } paste_special;
+    struct { size_t at; int linked; struct du_item pages[3]; char text[4][160]; } objprops;
 };
 
 int wp_attach(struct wp_app *, struct du_ui *);
@@ -178,6 +185,9 @@ uint32_t wp_digest(const struct du_ui *);
 /* Printing: lays the document out for the paper and margins the user chose and describes every page (text, rules, pictures)
  * for the spooler (cp_prepare_fn of libprint/dialog.h, the application as ctx). */
 int wp_print_prepare(void *app, const struct cp_page *page, unsigned driver, struct cp_doc *out);
+/* The same for the Windows 98 Print dialog's choices (libprint cp_prepare2_fn): the Selection radio prints only the selected part. */
+struct cp_request;
+int wp_print_prepare2(void *app, const struct cp_request *request, struct cp_doc *out);
 /* Test hooks. */
 size_t wp_cursor(const struct wp_app *);
 int wp_activate_media(struct wp_app *,size_t);

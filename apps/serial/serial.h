@@ -4,7 +4,8 @@
  * with port, speed, data bits, parity and stop bits; an 80x24 TTY/ANSI screen
  * with scroll-back; local echo and line-end options; DTR and RTS; capturing
  * the session to a text file; sending a text file; XMODEM, XMODEM-CRC and
- * XMODEM-1K, YMODEM, YMODEM-G, CRC16 ZMODEM and basic Kermit transfers.
+ * XMODEM-1K, YMODEM, YMODEM-G, CRC16 ZMODEM (with Crash Recovery) and basic Kermit transfers; printing the session and
+ * capturing it to the printer.
  * Native v1-v3 profiles retain direct COM, AT modem and automatic-receive settings. */
 #ifndef CIUKI_SERIAL_H
 #define CIUKI_SERIAL_H
@@ -12,6 +13,7 @@
 #include "xmodem.h"
 #include "transfer.h"
 #include "../accessories/acc.h"
+#include "../libprint/dialog.h"
 #include <stdio.h>
 #define SERIAL_TX 4096
 #define SERIAL_PORTS 8
@@ -45,6 +47,9 @@ struct serial_term {
     struct xmodem xm; int xm_active, xm_sending; FILE *xm_file; char xm_path[512]; uint64_t xm_size;
     struct transfer *transfer;
     char transfer_temp[512];
+    int partial_keep;                                   /* transfer_temp is a persistent ZMODEM crash recovery partial file: never removed */
+    int print_capture; char *print_text; size_t print_length;   /* Transfer > Capture to Printer: text waiting for the next form feed or Stop */
+    const char *print_root;                             /* the spool root of libprint (NULL: the system spool) */
     char **batch_paths; unsigned batch_count,batch_at;
     char receive_folder[512];
     int auto_zmodem; uint8_t zdetect[7];unsigned zdetect_used;
@@ -76,6 +81,15 @@ size_t serial_send(struct serial_term *, const uint8_t *bytes, size_t length);  
 void serial_pump(struct serial_term *, unsigned elapsed_ms);
 int serial_capture_start(struct serial_term *, const char *path);   /* appends; 0 or -errno */
 void serial_capture_stop(struct serial_term *);
+/* Windows 98 HyperTerminal's Transfer > Capture to Printer: received text is spooled to the default printer, a page at a form
+ * feed and the rest when the capture stops (or the connection closes). 0 or -errno (-ENODEV: no printer installed). */
+int serial_print_capture_start(struct serial_term *);
+int serial_print_capture_stop(struct serial_term *);   /* 0, or -errno of the last job that could not be queued */
+/* The text of the session for File > Print: the scroll-back and the screen without the empty lines at the end, rows joined
+ * by CR LF. malloc'd, NUL terminated; returns its length. When a mouse selection is active [*sel_start, *sel_end) is the
+ * selected part of that text (Print's Selection range), else both are 0. */
+struct screen_selection;
+size_t serial_session_text(const struct serial_term *, const struct screen_selection *, char **out, size_t *sel_start, size_t *sel_end);
 int serial_send_text_file(struct serial_term *, const char *path);
 int serial_xmodem_send(struct serial_term *, const char *path, int one_k);
 int serial_xmodem_receive(struct serial_term *, const char *path, int crc);
@@ -95,7 +109,8 @@ void serial_profile_new(struct serial_term *);
 #define SERIAL_H 436
 struct serial_app {
     struct du_ui *ui; struct serial_term term;
-    struct du_menu menus[6]; struct du_menu_item file_items[4], edit_items[3], call_items[7], transfer_items[16], view_items[9], help_items[1];
+    struct du_menu menus[6]; struct du_menu_item file_items[7], edit_items[3], call_items[7], transfer_items[18], view_items[9], help_items[2];
+    struct cp_ui printing;             /* File > Page Setup and Print: libprint's dialogs and spool */
     void (*quit)(void *host); void *host;
     struct screen_selection sel;       /* fx-area-accessories: mouse selection (Edit > Copy, Select All) */
     const char *folder;
@@ -111,11 +126,13 @@ enum { SV_CANVAS = 1, SV_STATUS, SV_SCROLL, SV_TIMER = 1,
        SV_DIAL = 80, SV_ANSWER, SV_D_PHONE, SV_D_RECEIVE_FOLDER, SV_AUTO_ZMODEM, SV_D_AUTO_FOLDER,
        SV_YM_SEND = 60, SV_YM_RECEIVE, SV_ZM_SEND, SV_ZM_RECEIVE, SV_KERMIT_SEND, SV_KERMIT_RECEIVE, SV_YG_SEND, SV_YG_RECEIVE,
        SV_COPY = 90, SV_PASTE, SV_SELECT_ALL,   /* fx-area-accessories: Edit menu */
+       SV_PAGE_SETUP = 95, SV_PRINT, SV_CAPTURE_PRINTER, SV_ZC_SEND, SV_ZC_RECEIVE, SV_HELP,   /* fx-gap61 axr2: File > Page Setup, Print; Capture to Printer; ZMODEM with Crash Recovery; Help Topics */
        SV_D_TEXT = 40, SV_D_CAPTURE, SV_D_SEND, SV_D_RECEIVE, SV_D_PROPS, SV_D_INFO };
 int serial_open_profile(struct serial_app *, const char *);
 void serial_attach(struct serial_app *, struct du_ui *);
 void serial_event(struct du_ui *, const struct du_event *, void *);
 void serial_paint(struct du_ui *, void *);
 void serial_tick(struct serial_app *, unsigned elapsed_ms);
+void serial_destroy(struct serial_app *);               /* before the window goes: the print controller */
 const struct serial_ops *serial_native_ops(void);
 #endif

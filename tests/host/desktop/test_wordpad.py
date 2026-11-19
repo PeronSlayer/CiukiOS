@@ -55,6 +55,11 @@ APP_SCREENS = {
     'wp-insert-ole-object.xrgb': 'bebde3500911570d9e61e986b6248458cc4f9de9df16a1ff5398729589d0ef71',
     'wp-tabs-alignment.xrgb': 'b72ae5823d1d1e7262595bc7b97e510389701f1d6384069f8ab309e8cbd783d4',
     'wp-preview-1.xrgb': '8f7b08096501d7feb445019f4357a6be24ff8dafb3579b44dbcf4000c87dc184',
+    'wp-send-failed.xrgb': 'fc613bf8d89e6e405674baa6ddd9ea97d7cb7974b97043537fefde3af43a9ab1',  # fx-gap61 G3 round 2, reviewed as a screenshot 2026-11-19
+    'wp-paste-special.xrgb': '1d2b085f4976ea8ead281dba1cdbcfdb2afb2e59553b0fba3126e868d726cc42',  # fx-gap61 G3 round 2, reviewed as a screenshot 2026-11-19
+    'wp-object-properties.xrgb': '98154fb221a235f6330f39b3ceebb2fca677fead0311cf47d994aafc7d203356',  # fx-gap61 G3 round 2, reviewed as a screenshot 2026-11-19
+    'wp-object-view.xrgb': '97139efdf4b0d841fc030fc977784fc1b2a16869aec772bfd6a64305f5fbb855',  # fx-gap61 G3 round 2, reviewed as a screenshot 2026-11-19
+    'wp-object-link.xrgb': 'fa0c3d9908fc2a7993069a15afdff4134919539733fd76f4f8a691e2f280ef9f',  # fx-gap61 G3 round 2, reviewed as a screenshot 2026-11-19
     'wp-replace-bar.xrgb': 'd8021899eaa2413129f59f131827bf324a5fd0cc3c249e4c331b264ca8e02109',
     'wp-ruler-bullet.xrgb': '179484ec54f9fae48c9417b93360c9c2badbc1a91d114227cfec2b773e9a1cb8',
     'wp-ruler-drag.xrgb': 'c37b34c1e74d99b140587ed299e9a5a6068f9a989eb197be7aede9a2cf33f554',
@@ -154,7 +159,7 @@ class WordpadTests(unittest.TestCase):
                 actual[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
             self.assertEqual(sorted(actual), sorted(f"wp-{n}.xrgb" for n in (
                 "empty", "formatted", "paragraphs", "font-dialog", "find", "opened", "context", "preview-1", "ruler-bullet", "replace-bar",
-                "justified", "options-dialog", "ruler-units", "nowrap-hscroll", "ruler-drag", "pictures", "pictures-frame", "insert-object", "insert-ole-object", "registered-object", "docked-bars", "floating-bars", "word-opened", "word-picture", "tabs-alignment", "media-object", "links")))
+                "justified", "options-dialog", "ruler-units", "nowrap-hscroll", "ruler-drag", "pictures", "pictures-frame", "insert-object", "insert-ole-object", "registered-object", "docked-bars", "floating-bars", "word-opened", "word-picture", "tabs-alignment", "media-object", "links", "send-failed", "paste-special", "object-properties", "object-view", "object-link")))
             fresh = {k: v for k, v in actual.items() if APP_SCREENS[k] == PIN}
             if fresh:
                 print("APP_SCREENS", PIN, json.dumps(fresh, indent=1, sort_keys=True))

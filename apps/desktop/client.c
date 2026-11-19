@@ -31,6 +31,21 @@ extern int desk_recovery_win(struct desktop *) __attribute__((weak)); /* G14 */
 /* Only the authenticated WordPad launch may transfer an object stage.
  * Match this desktop's inherited temporary directory and mkstemp's complete
  * generated basename; a caller cannot request deletion of an arbitrary path. */
+/* "--attach=<file>" for CiukiOS Mail: an absolute path of at most DESK_ARG_MAX - 9 bytes, no control characters or quotes,
+ * no empty, "." or ".." component and no trailing slash (the same rule as acc_send_argument in accessories/send.c). */
+static int desk_mail_attach_argument(const char *argument)
+{
+    if (strncmp(argument, "--attach=/", 10)) return 0;
+    const char *p = argument + 9; size_t n = strlen(p);
+    if (n < 2 || n > 150) return 0;
+    for (size_t i = 0; i < n; i++) if ((unsigned char)p[i] < 32 || p[i] == 127 || p[i] == '"') return 0;
+    for (const char *c = p + 1;;) {
+        const char *e = strchr(c, '/'); size_t len = e ? (size_t)(e - c) : strlen(c);
+        if (!len || (len == 1 && c[0] == '.') || (len == 2 && c[0] == '.' && c[1] == '.')) return 0;
+        if (!e) return 1;
+        c = e + 1;
+    }
+}
 static int embedded_media_argument(const char *argument)
 {
     static const char option[]="--embedded=",stem[]="/ciuki-media-";
@@ -1670,6 +1685,10 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             !strcmp(p.title,"mplayer") && embedded_media_argument(p.argument);
         int note_wordpad = p.opcode == DESK_LAUNCH && c->program == DESK_APP_NOTE && !c->taskman &&
                            !strcmp(p.title, "wordpad") && p.argument[0] == '/';
+        /* fx-gap61 G3 round 2: File > Send of Paint and WordPad starts CiukiOS Mail with one attached file
+         * ("--attach=<absolute path>", accessories/send.h); nothing else may start Mail with an argument. */
+        int mail_send = p.opcode==DESK_LAUNCH && !c->taskman && (!strcmp(c->application,"paint") || !strcmp(c->application,"wordpad")) &&
+                        !strcmp(p.title,"mail") && desk_mail_attach_argument(p.argument);
         int music_midi = p.opcode==DESK_LAUNCH && !strcmp(c->application,"music") && !c->taskman &&
                          !strcmp(p.title,"mplayer") && p.argument[0]=='/' && strlen(p.argument)>4 &&
                          (!strcasecmp(p.argument+strlen(p.argument)-4,".mid") || !strcasecmp(p.argument+strlen(p.argument)-4,".rmi"));
@@ -1721,7 +1740,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             snprintf(r->argument, sizeof(r->argument), "%s", p.argument);
         }
         int32_t result = terminal_win ? (desk_recovery_win ? desk_recovery_win(d) : -ENOSYS) :
-            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !share_settings && !network_open && !note_wordpad && !wordpad_media && !music_midi && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !about_open && !sysapp_launch && !scheduled_run && !browser_wallpaper && !welcome_launch && !update_restart && !selftest_request ? -EPERM :
+            !c->taskman && !files_open && !files_system && !shell_open && !dos_settings && !share_settings && !network_open && !note_wordpad && !wordpad_media && !mail_send && !music_midi && !quickview_edit && !ide_run && !ide_guide && !terminal_launch && !terminal_end && !install && !panel_launch && !help_open && !about_open && !sysapp_launch && !scheduled_run && !browser_wallpaper && !welcome_launch && !update_restart && !selftest_request ? -EPERM :
             update_restart ? (d->shell && !d->sh.gate && !d->power.state ? (d->sh.want_power = 1, 0) : -EBUSY) :
             about_open ? (d->shell && !d->sh.gate && !d->power.state ? desk_about_program(d, i, p.argument) : -EBUSY) :
             p.opcode == DESK_END_TASK ? (terminal_end && p.pid == 1 ? -EPERM : desk_task_end(d, p.window_id, p.pid)) :

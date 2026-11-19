@@ -93,6 +93,8 @@ int mail_account_from_dialog(struct mail_app *, struct mail_account *);
 void mail_open_account_dialog(struct mail_app *, int kind);
 void mail_select_node(struct mail_app *, int index);
 void mail_compose(struct mail_app *, int reply_kind);   /* 0 new, 1 reply, 2 reply all, 3 forward, 4 reply group, 5 new post */
+/* File > Send of Paint and WordPad (MAPISendDocuments): a new message with `file` attached and its name as the subject. */
+void mail_compose_attach(struct mail_app *, const char *file);
 int mail_send_compose(struct mail_app *, int draft);
 void mail_show_book(struct mail_app *);
 void mail_start_job(struct mail_app *, enum mail_job);

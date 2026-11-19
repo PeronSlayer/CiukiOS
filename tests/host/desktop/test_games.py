@@ -32,7 +32,9 @@ TESTS = {
     "serial": ["apps/serial/screen.c", "apps/serial/xmodem.c", "apps/serial/transfer.c", "apps/serial/serial_model.c", "apps/serial/serial_profile.c", "apps/serial/serial_view.c",
                # fx-bc-net7 (AX-8): TAPI line calls, the registry RPC adapter, the simulated modem and hives
                "apps/serial/serial_tapi.c", "apps/serial/serial_registry.c", "sdk/win32/tapi32/core_modem.c", "sdk/win32/tapi32/core_store.c",
-               "sdk/win32/tapi32/core_text.c", "sdk/win32/tapi32/core_translate.c", "tests/host/win32/tapi/memreg.c", "tests/host/win32/tapi/modem_fixture.c"],
+               "sdk/win32/tapi32/core_text.c", "sdk/win32/tapi32/core_translate.c", "tests/host/win32/tapi/memreg.c", "tests/host/win32/tapi/modem_fixture.c",
+               # fx-gap61 axr2 (AX-8): File > Print / Page Setup and Capture to Printer through the production spool; SHA-256 of received files
+               "apps/libprint/print.c", "apps/libprint/render.c", "apps/libprint/dialog.c", "src/kernel/lib/sha256.c"],
     "hearts": [GAMES + "hearts_model.c", GAMES + "hearts_view.c", GAMES + "cards.c"],
     "solitaire": [GAMES + "solitaire_model.c", GAMES + "solitaire_view.c", GAMES + "cards.c"],
 }
@@ -54,6 +56,15 @@ RENDERS = {
     "serial-transfer.xrgb": "PIN-FROM-FIRST-RUN",
     "serial-modem-dialling.xrgb": "b4c16b8ac4e0104035b93387f1cd880bf4431a263bd6e156ae84e016b7615466",  # fx-bc-net7: TAPI Initializing, reviewed; fx-area-accessories: the Edit menu joined the bar, re-reviewed
     "serial-modem-phone.xrgb": "3906cf2496d20658b908c46dfc439a9aa4b6ccd88229a789bc933f959c98d49f",  # fx-bc-net7: canonical numbers, reviewed; fx-area-accessories: the Edit menu joined the bar, re-reviewed
+    # fx-gap61 axr2 (AX-8), reviewed: the menus and the capture frames are pinned. The libprint dialog frames (page-setup, print,
+    # print-selection, print-queued) belong to libprint's own design and the folder dialog shows a temporary path: not pinned.
+    "serial-file-menu.xrgb": "4a790f6c59fb2eab5ca9f5863215a3d18162ebed86b0bc2a565be715f894bdb1",
+    "serial-transfer-menu.xrgb": "6ca746825b1dc556b3bcc4072a526f188cc6e080de16ecb6c7d3e36fa025c4db",
+    "serial-help-menu.xrgb": "422d608ebafb70e226edc819f0074e922a5e3bb8985d5cd7637442e6fb2d5891",
+    "serial-capture-printer.xrgb": "f459bac9f1a53d137261fa525a7f576dacac17cd79a4424ca36f1ebfb30f39ce",
+    "serial-capture-no-printer.xrgb": "73c60be29f4f1e0e3527fa0f09eb10c63cb095420ccce9e1f6167fd0b28ef7bd",
+    "serial-page-setup.xrgb": "PIN-FROM-FIRST-RUN", "serial-print.xrgb": "PIN-FROM-FIRST-RUN", "serial-print-selection.xrgb": "PIN-FROM-FIRST-RUN",
+    "serial-print-queued.xrgb": "PIN-FROM-FIRST-RUN", "serial-zc-receive.xrgb": "PIN-FROM-FIRST-RUN",
     "hearts-pass.xrgb": "PIN-FROM-FIRST-RUN",
     "hearts-marked.xrgb": "PIN-FROM-FIRST-RUN",
     "hearts-playing.xrgb": "PIN-FROM-FIRST-RUN",
@@ -82,7 +93,7 @@ class GamesTests(unittest.TestCase):
             binary = folder / name
             sources = [*TESTS[name], *TOOLKIT, f"tests/host/desktop/{name}_test.c", "apps/accessories/acc.c"]
             icons = load("games_icon_assets", ROOT / "tests/host/desktop/icon_assets.py")
-            build = subprocess.run([*FLAGS, *icons.defines(), *INCLUDES, *(str(ROOT / s) for s in sources), "-lm", "-o", str(binary)],
+            build = subprocess.run([*FLAGS, *icons.defines(), *INCLUDES, *(str(ROOT / s) for s in sources), "-lm", "-pthread", "-o", str(binary)],
                                    env=env, capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stderr)
             scratch = folder / "scratch"; scratch.mkdir()

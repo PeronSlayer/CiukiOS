@@ -91,7 +91,7 @@ int main(int argc, char **argv)
     du_timer_start(&m->ui, SV_TIMER, 20000000ull, 1);   /* the port is polled every 20 ms */
     if (test) du_window_move(&m->window, 24, 48);
     int r = du_run(&m->window, NULL, NULL);
-    serial_disconnect(&m->app.term); serial_close_files(&m->app.term);
+    serial_disconnect(&m->app.term); serial_close_files(&m->app.term); serial_destroy(&m->app);
     du_window_destroy(&m->window); free(m);
     return r < 0 ? 1 : 0;
 }

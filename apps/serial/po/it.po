@@ -104,6 +104,23 @@ msgid "The modem port could not be used"
 msgstr "Impossibile usare la porta del modem"
 
 #: apps/serial/serial_model.c
+msgid "Serial Terminal capture"
+msgstr "Cattura del Terminale seriale"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "The captured text could not be queued for printing: %s"
+msgstr "Impossibile mettere in coda per la stampa il testo catturato: %s"
+
+#: apps/serial/serial_model.c
+msgid "No printer is installed. Add one in Printers first."
+msgstr "Non è installata alcuna stampante. Aggiungerne una in Stampanti."
+
+#: apps/serial/serial_model.c
+msgid "The printer settings could not be read. Open Printers to check them."
+msgstr "Impossibile leggere le impostazioni della stampante. Aprire Stampanti per controllarle."
+
+#: apps/serial/serial_model.c
 #, c-format
 msgid "Transfer complete: %u bytes"
 msgstr "Trasferimento completato: %u byte"
@@ -223,6 +240,16 @@ msgid "Save &As..."
 msgstr "Salva &con nome..."
 
 #: apps/serial/serial_view.c
+msgctxt "menu:serial-file"
+msgid "Page Set&up..."
+msgstr "Imposta pa&gina..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-file"
+msgid "&Print..."
+msgstr "Stam&pa..."
+
+#: apps/serial/serial_view.c
 msgctxt "menu:serial-edit"
 msgid "&Copy"
 msgstr "&Copia"
@@ -294,6 +321,11 @@ msgstr "&Ricevi file (XMODEM)..."
 
 #: apps/serial/serial_view.c
 msgctxt "menu:serial-transfer"
+msgid "Capture to &Printer"
+msgstr "Cattura su stam&pante"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
 msgid "Cancel &Transfer"
 msgstr "&Annulla trasferimento"
 
@@ -326,6 +358,16 @@ msgstr "Invia file (ZMODEM)..."
 msgctxt "menu:serial-transfer"
 msgid "Receive File (ZMODEM)..."
 msgstr "Ricevi file (ZMODEM)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Send File (ZMODEM with Crash Recovery)..."
+msgstr "Invia file (ZMODEM con ripristino dopo interruzione)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Receive File (ZMODEM with Crash Recovery)..."
+msgstr "Ricevi file (ZMODEM con ripristino dopo interruzione)..."
 
 #: apps/serial/serial_view.c
 msgctxt "menu:serial-transfer"
@@ -381,6 +423,11 @@ msgstr "Controllo di &flusso CTS/RTS"
 msgctxt "menu:serial-view"
 msgid "Automatic &ZMODEM Receive..."
 msgstr "Ricezione automatica &ZMODEM..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-help"
+msgid "&Help Topics"
+msgstr "&Argomenti della Guida"
 
 #: apps/serial/serial_view.c
 msgctxt "menu:serial-help"
@@ -454,6 +501,31 @@ msgid "Phone number: digits, * # comma (pause) and W (wait for dial tone),\nor +
 msgstr "Numero di telefono: cifre, * # virgola (pausa) e W (attesa del segnale di linea),\noppure +paese (prefisso) numero per usare le proprietà di composizione."
 
 #: apps/serial/serial_view.c
+msgid "There is nothing to print."
+msgstr "Non c'è nulla da stampare."
+
+#: apps/serial/serial_view.c
+#, c-format
+msgid "Serial Terminal - COM%u"
+msgstr "Terminale seriale - COM%u"
+
+#: apps/serial/serial_view.c apps/serial/telnet_view.c
+msgid "CiukiOS Help could not be opened."
+msgstr "Impossibile aprire la Guida di CiukiOS."
+
+#: apps/serial/serial_view.c
+msgid "Send Files"
+msgstr "Invia file"
+
+#: apps/serial/serial_view.c
+msgid "Receive Files"
+msgstr "Ricevi file"
+
+#: apps/serial/serial_view.c
+msgid "Choose the destination folder. A file that was only partly received is continued where it stopped."
+msgstr "Scegliere la cartella di destinazione. Un file ricevuto solo in parte riprende da dove si era interrotto."
+
+#: apps/serial/serial_view.c
 msgid "Send Text File"
 msgstr "Invia file di testo"
 
@@ -464,14 +536,6 @@ msgstr "Ricezione automatica ZMODEM"
 #: apps/serial/serial_view.c
 msgid "Choose where to save incoming files. Existing files will be kept."
 msgstr "Scegliere dove salvare i file in arrivo. I file esistenti verranno conservati."
-
-#: apps/serial/serial_view.c
-msgid "Send Files"
-msgstr "Invia file"
-
-#: apps/serial/serial_view.c
-msgid "Receive Files"
-msgstr "Ricevi file"
 
 #: apps/serial/serial_view.c
 msgid "Choose the destination folder. Existing files will be kept."
@@ -593,6 +657,11 @@ msgstr "&Preferenze..."
 
 #: apps/serial/telnet_view.c
 msgctxt "menu:telnet-help"
+msgid "&Help Topics"
+msgstr "&Argomenti della Guida"
+
+#: apps/serial/telnet_view.c
+msgctxt "menu:telnet-help"
 msgid "&About Telnet"
 msgstr "&Informazioni su Telnet"
 
@@ -673,8 +742,24 @@ msgid "VT-100/&ANSI"
 msgstr "VT-100/&ANSI"
 
 #: apps/serial/telnet_view.c
+msgid "&Fonts..."
+msgstr "&Tipi di carattere..."
+
+#: apps/serial/telnet_view.c
+msgid "Back&ground Color..."
+msgstr "Colore &sfondo..."
+
+#: apps/serial/telnet_view.c
+msgid "Style unavailable"
+msgstr "Stile non disponibile"
+
+#: apps/serial/telnet_view.c
 msgid "Buffer size must be between 25 and 399 lines."
 msgstr "Le dimensioni del buffer devono essere comprese tra 25 e 399 righe."
+
+#: apps/serial/telnet_view.c
+msgid "Enlarge the window to show the whole terminal."
+msgstr "Ingrandire la finestra per visualizzare l'intero terminale."
 
 #: apps/serial/telnet_view.c
 msgid "Telnet"
@@ -940,19 +1025,3 @@ msgstr "Il mittente non ha risposto"
 #: apps/serial/xmodem.c
 msgid "Cancelled"
 msgstr "Annullato"
-
-#: apps/serial/telnet_view.c
-msgid "&Fonts..."
-msgstr "&Tipi di carattere..."
-
-#: apps/serial/telnet_view.c
-msgid "Back&ground Color..."
-msgstr "Colore &sfondo..."
-
-#: apps/serial/telnet_view.c
-msgid "Style unavailable"
-msgstr "Stile non disponibile"
-
-#: apps/serial/telnet_view.c
-msgid "Enlarge the window to show the whole terminal."
-msgstr "Ingrandire la finestra per visualizzare l'intero terminale."

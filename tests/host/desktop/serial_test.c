@@ -7,6 +7,8 @@
 #include "../win32/tapi/modem_fixture.h"
 #include "../../../sdk/win32/include/w32/server.h"
 #include <time.h>
+#include <utime.h>
+#include "../../../src/kernel/include/ciuki/sha256.h"
 #include "acc_test.h"
 #include <errno.h>
 #include <sys/stat.h>
@@ -647,6 +649,169 @@ static void window_tests(const char *scratch, const char *folder)
     serial_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=SV_SAVE},&app);
     serial_disconnect(t); serial_close_files(t); remove(connection);
 }
+/* ---- fx-gap61 axr2 (AX-8): ZMODEM with Crash Recovery over files, File > Print / Page Setup and Capture to Printer ---- */
+static struct fake ca, cb; static struct serial_term cs, cr;
+static void make_source(const char *path, size_t n, time_t when)
+{
+    uint8_t *data = malloc(n); assert(data);
+    unsigned x = 12345; for (size_t i = 0; i < n; i++) { x = x * 1103515245u + 12345u; data[i] = (uint8_t)(x >> 16); }
+    write_file(path, data, n); free(data);
+    struct utimbuf times = {when, when}; assert(!utime(path, &times));
+}
+static void sha_of(const char *path, uint8_t out[32])
+{
+    static uint8_t buffer[1 << 17]; size_t n = read_file(path, buffer, sizeof(buffer)); assert(n != (size_t)-1); sha256(buffer, n, out);
+}
+static void pair_up(const char *folder, const char *source, int receive_protocol, int send_protocol)
+{
+    memset(&ca, 0, sizeof(ca)); memset(&cb, 0, sizeof(cb)); ca.peer = &cb; cb.peer = &ca; ca.accept_limit = 61; cb.accept_limit = 37;
+    struct serial_ops ao = ops_for(&ca), bo = ops_for(&cb); serial_init(&cs, &ao); serial_init(&cr, &bo);
+    assert(!serial_connect(&cs) && !serial_connect(&cr));
+    assert(!serial_receive_files(&cr, folder, receive_protocol));
+    const char *paths[] = {source}; assert(!serial_send_files(&cs, paths, 1, send_protocol));
+}
+static int pair_run(unsigned stop_at)   /* 1: the line was dropped at stop_at received bytes */
+{
+    for (unsigned loop = 0; loop < 400000 && (cs.xm_active || cr.xm_active); loop++) {
+        serial_pump(&cs, 20); serial_pump(&cr, 20);
+        if (stop_at && cr.transfer && cr.transfer->position >= stop_at) return 1;
+    }
+    assert(!cs.xm_active && !cr.xm_active); return 0;
+}
+static void pair_drop(void) { serial_disconnect(&cs); serial_disconnect(&cr); serial_close_files(&cs); serial_close_files(&cr); }
+static void crash_native(const char *root)
+{
+    char folder[512], source[512], dest[512], part[560], rec[560], text[600]; uint8_t want[32], got[32]; static uint8_t held[1 << 15], original[1 << 15];
+    const size_t size = 20000; const time_t when = 1700000000;
+    snprintf(source, sizeof(source), "%s/crash.bin", root); make_source(source, size, when); sha_of(source, want);
+    assert(read_file(source, original, sizeof(original)) == size);
+    /* 0. The wire cost of the whole file, the yardstick for the resumed transfers (the line carries every escaped byte). */
+    snprintf(folder, sizeof(folder), "%s/crash-0", root); assert(!mkdir(folder, 0700));
+    pair_up(folder, source, TRANSFER_ZMODEM_CR, TRANSFER_ZMODEM_CR); assert(!pair_run(0)); uint64_t full = cr.received; assert(full > size); pair_drop();
+    /* 1. Interrupted at about 6000 bytes, then resumed: the partial file and its record stay, the second transfer sends only the rest. */
+    snprintf(folder, sizeof(folder), "%s/crash-a", root); assert(!mkdir(folder, 0700));
+    snprintf(dest, sizeof(dest), "%s/crash.bin", folder); snprintf(part, sizeof(part), "%s.zpart", dest); snprintf(rec, sizeof(rec), "%s.zrec", dest);
+    pair_up(folder, source, TRANSFER_ZMODEM_CR, TRANSFER_ZMODEM_CR); assert(pair_run(6000)); pair_drop();
+    size_t have = read_file(part, held, sizeof(held)); assert(have >= 6000 && have < size && !memcmp(held, original, have));
+    { struct stat st; assert(!stat(rec, &st) && stat(dest, &st) == -1); }
+    pair_up(folder, source, TRANSFER_ZMODEM_CR, TRANSFER_ZMODEM_CR); assert(!pair_run(0));
+    sha_of(dest, got); assert(!memcmp(got, want, 32));
+    { struct stat st; assert(stat(part, &st) == -1 && stat(rec, &st) == -1); }
+    assert(cr.received < full * (size - have) / size * 125 / 100 + 800 && cr.received > full * (size - have) / size * 80 / 100);   /* only what was missing came over the line */   /* only what was missing came over the line */
+    snprintf(text, sizeof(text), "%s", cr.message); assert(strstr(text, "complete"));
+    pair_drop();
+    /* 2. The same name and length with another modification date is another file: the transfer starts again from zero. */
+    snprintf(folder, sizeof(folder), "%s/crash-b", root); assert(!mkdir(folder, 0700));
+    snprintf(dest, sizeof(dest), "%s/crash.bin", folder); snprintf(part, sizeof(part), "%s.zpart", dest); snprintf(rec, sizeof(rec), "%s.zrec", dest);
+    pair_up(folder, source, TRANSFER_ZMODEM_CR, TRANSFER_ZMODEM_CR); assert(pair_run(6000)); pair_drop();
+    { struct utimbuf times = {when + 99, when + 99}; assert(!utime(source, &times)); }
+    pair_up(folder, source, TRANSFER_ZMODEM_CR, TRANSFER_ZMODEM_CR); assert(!pair_run(0));
+    sha_of(dest, got); assert(!memcmp(got, want, 32) && cr.received >= size);
+    pair_drop();
+    /* 3. A destination that exists and is no longer than the source is appended to (a growing file): the old data is not sent again. */
+    snprintf(folder, sizeof(folder), "%s/crash-c", root); assert(!mkdir(folder, 0700));
+    snprintf(dest, sizeof(dest), "%s/crash.bin", folder); write_file(dest, original, 7000);
+    pair_up(folder, source, TRANSFER_ZMODEM_CR, TRANSFER_ZMODEM_CR); assert(!pair_run(0));
+    sha_of(dest, got); assert(!memcmp(got, want, 32) && cr.received < full * (size - 7000) / size * 125 / 100 + 800);
+    pair_drop();
+    /* 4. A longer destination is never overwritten, and nothing is left behind. */
+    snprintf(folder, sizeof(folder), "%s/crash-d", root); assert(!mkdir(folder, 0700));
+    snprintf(dest, sizeof(dest), "%s/crash.bin", folder); snprintf(part, sizeof(part), "%s.zpart", dest);
+    { static uint8_t junk[25000]; memset(junk, 0x5a, sizeof(junk)); write_file(dest, junk, sizeof(junk)); sha_of(dest, got); }
+    pair_up(folder, source, TRANSFER_ZMODEM_CR, TRANSFER_ZMODEM_CR); pair_run(0);
+    { uint8_t after[32]; sha_of(dest, after); assert(!memcmp(after, got, 32)); struct stat st; assert(stat(part, &st) == -1 && !stat(dest, &st) && st.st_size == 25000); }
+    assert(strstr(cr.message, "failed")); pair_drop();
+    /* 5. Plain ZMODEM keeps its rules: no partial file, the transfer completes from either side. */
+    snprintf(folder, sizeof(folder), "%s/crash-e", root); assert(!mkdir(folder, 0700));
+    snprintf(dest, sizeof(dest), "%s/crash.bin", folder); snprintf(part, sizeof(part), "%s.zpart", dest);
+    pair_up(folder, source, TRANSFER_ZMODEM_CR, TRANSFER_ZMODEM); assert(!pair_run(0)); sha_of(dest, got); assert(!memcmp(got, want, 32));
+ pair_drop();
+    snprintf(folder, sizeof(folder), "%s/crash-f", root); assert(!mkdir(folder, 0700)); snprintf(dest, sizeof(dest), "%s/crash.bin", folder);
+    pair_up(folder, source, TRANSFER_ZMODEM, TRANSFER_ZMODEM_CR); assert(!pair_run(0)); sha_of(dest, got); assert(!memcmp(got, want, 32));
+    { struct stat st; snprintf(part, sizeof(part), "%s.zpart", dest); assert(stat(part, &st) == -1); } pair_drop();
+    puts("serial crash recovery: PASS interrupted ZMODEM resumed from the partial file (SHA-256 identical), changed date restarts, growing file appended, longer file kept, plain ZMODEM unchanged");
+}
+static void open_menu(int menu, const char *folder, const char *name)
+{
+    du_menu_open(&ui, menu, 1); du_render(&ui); at_save(folder, name, &ui); at_tap(&ui, DU_KEY_ESC); assert(ui.menu < 0);
+}
+static int job_with(const char *spool, const char *needle, char *out, size_t cap)   /* the newest queued job whose data holds needle (-1: none); out has its text */
+{
+    static unsigned ids[CP_JOBS]; static char text[8192]; int n = cp_job_ids(spool, ids), best = -1;
+    for (int i = 0; i < n; i++) {
+        char path[640]; snprintf(path, sizeof(path), "%s/j%03u/data", spool, ids[i]); size_t k = read_file(path, (uint8_t *)text, sizeof(text) - 1);
+        if (k != (size_t)-1) { text[k] = 0; if (strstr(text, needle) && (int)ids[i] > best) { best = (int)ids[i]; snprintf(out, cap, "%s", text); } }
+    }
+    return best;
+}
+static void click_dialog_button(int index)
+{ struct du_widget *b = &ui.dialog.items[index]; at_click(&ui, b->box.x + b->box.w / 2, b->box.y + b->box.h / 2); }
+static void wait_print(struct serial_app *a)
+{
+    for (unsigned i = 0; i < 5000 && !du_job_ready(&a->printing.job); i++) { struct timespec pause = {0, 1000000}; nanosleep(&pause, NULL); }
+    assert(du_job_ready(&a->printing.job)); serial_tick(a, 20);
+}
+static void print_tests(const char *root, const char *folder)
+{
+    char spool[512]; snprintf(spool, sizeof(spool), "%s/spool", root); assert(!cp_init(spool));
+    static struct fake f; memset(&f, 0, sizeof(f));
+    du_init(&ui, pixels, SERIAL_W, SERIAL_H);
+    memset(&app, 0, sizeof(app)); struct serial_ops o = ops_for(&f); serial_init(&app.term, &o); app.folder = root; app.term.print_root = spool;
+    serial_attach(&app, &ui); du_render(&ui); struct serial_term *t = &app.term; static char big[4096];
+    open_menu(0, folder, "serial-file-menu");
+    assert(app.file_items[5].id == SV_PAGE_SETUP && app.file_items[6].id == SV_PRINT && !(app.file_items[6].flags & DU_ITEM_DISABLED));
+    /* Nothing on the screen: nothing to print, and no dialog opens. */
+    serial_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = SV_PRINT}, &app); assert(!ui.dialog.kind && strstr(t->message, "nothing to print"));
+    /* Page Setup is libprint's dialog; Cancel changes nothing. */
+    serial_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = SV_PAGE_SETUP}, &app); du_render(&ui);
+    assert(ui.dialog.kind && du_dialog_id(&ui) == 31001); at_save(folder, "serial-page-setup", &ui);
+    click_dialog_button(1); assert(!ui.dialog.kind);
+    assert(!serial_connect(t)); push(&f, "alpha beta\r\ngamma\r\ndelta\r\n"); serial_tick(&app, 20); du_render(&ui);
+    /* Print: with no selection the whole session, without the empty lines below it. */
+    serial_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = SV_PRINT}, &app); du_render(&ui);
+    assert(ui.dialog.kind && du_dialog_id(&ui) == 31000); at_save(folder, "serial-print", &ui);
+    click_dialog_button(0); wait_print(&app); du_render(&ui);
+    assert(ui.dialog.kind && du_dialog_id(&ui) == 31002); at_save(folder, "serial-print-queued", &ui); click_dialog_button(0);
+    assert(!ui.dialog.kind && job_with(spool, "gamma", big, sizeof(big)) > 0 && strstr(big, "alpha beta") && strstr(big, "delta"));
+    { struct cp_job job; int id = job_with(spool, "gamma", big, sizeof(big)); assert(!cp_job_read(spool, (unsigned)id, &job) && strstr(job.title, "COM1")); }
+    /* With a mouse selection: only the selected text. */
+    {
+        struct ciuki_input_event down = {.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 1}, up = {.type = CIUKI_INPUT_BUTTON, .code = 1, .value = 0};
+        at_move(&ui, 4 + 6 * 7 + 2, 24 + 2); du_input(&ui, &down); at_move(&ui, 4 + 2 * 7 + 2, 24 + 16 + 2); du_input(&ui, &up);
+        assert(app.sel.active);
+        serial_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = SV_PRINT}, &app); assert(du_dialog_id(&ui) == 31000);
+        du_render(&ui); at_save(folder, "serial-print-selection", &ui);
+        assert(app.printing.has_selection);   /* the Selection radio is offered; the job below proves it is chosen */
+        click_dialog_button(0); wait_print(&app); click_dialog_button(0);
+        int id = job_with(spool, "beta", big, sizeof(big)); assert(id > 0 && !strstr(big, "delta") && strstr(big, "gam"));
+    }
+    /* Capture to Printer: a page at each form feed, the rest when it stops. */
+    serial_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = SV_CAPTURE_PRINTER}, &app);
+    assert(t->print_capture && (app.transfer_items[5].flags & DU_ITEM_CHECKED) && !ui.dialog.kind);
+    push(&f, "first page\r\n\x0c" "second page\r\n"); serial_tick(&app, 20); du_render(&ui);
+    assert(strstr(du_get(&ui, SV_STATUS)->text, "PRINT") && job_with(spool, "first page", big, sizeof(big)) > 0 && !strstr(big, "second"));
+    assert(job_with(spool, "second page", big, sizeof(big)) < 0);
+    at_save(folder, "serial-capture-printer", &ui);
+    serial_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = SV_CAPTURE_PRINTER}, &app);
+    assert(!t->print_capture && !(app.transfer_items[5].flags & DU_ITEM_CHECKED) && job_with(spool, "second page", big, sizeof(big)) > 0);
+    open_menu(3, folder, "serial-transfer-menu");
+    /* Damaged printer settings: Capture to Printer says so and does not start. */
+    { static char broken[560]; snprintf(broken, sizeof(broken), "%s/spool-broken", root); assert(!cp_init(broken));
+      char file[600]; snprintf(file, sizeof(file), "%s/printers", broken); write_file(file, "damaged", 7); t->print_root = broken; }
+    serial_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = SV_CAPTURE_PRINTER}, &app);
+    assert(!t->print_capture && ui.dialog.kind && strstr(t->message, "Open Printers")); du_render(&ui); at_save(folder, "serial-capture-no-printer", &ui);
+    click_dialog_button(0); assert(!ui.dialog.kind);
+    open_menu(5, folder, "serial-help-menu");   /* the Help menu: Help Topics and About */
+    assert(app.help_items[0].id == SV_HELP && app.help_items[1].id == SV_ABOUT);
+    serial_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = SV_HELP}, &app);   /* Help Topics: CiukiOS Help, or a message saying it cannot open */
+    assert(ui.dialog.kind && !strcmp(ui.dialog.title, "Serial Terminal")); click_dialog_button(0); assert(!ui.dialog.kind);
+    /* ZMODEM with Crash Recovery asks for the destination folder and says what recovery does. */
+    serial_event(&ui, &(struct du_event){.type = DU_EV_ACTIVATE, .id = SV_ZC_RECEIVE}, &app); du_render(&ui);
+    assert(ui.dialog.kind && app.xm_kind == 10 + TRANSFER_ZMODEM_CR); at_save(folder, "serial-zc-receive", &ui);
+    at_tap(&ui, DU_KEY_ESC); assert(!ui.dialog.kind);
+    serial_disconnect(t); serial_close_files(t); serial_destroy(&app);
+    puts("serial print: PASS File > Page Setup and Print through libprint (whole session, selection, nothing to print), Capture to Printer (form feed, stop, damaged settings)");
+}
 static void keyboard_bell_tests(const char *scratch)
 {
     static struct fake f; memset(&f, 0, sizeof(f));
@@ -837,6 +1002,8 @@ int main(int argc, char **argv)
     keyboard_bell_tests(argv[1]);
     modem_tests(argv[1],argc > 2 ? argv[2] : NULL);
     native_batch(argv[1]);
+    crash_native(argv[1]);
+    print_tests(argv[1],argc > 2 ? argv[2] : NULL);
     puts("serial: PASS");
     return 0;
 }
