@@ -1070,8 +1070,15 @@ void desk_move(struct desktop *d, int i, int32_t x, int32_t y)
         }
         clean=dirty_px*2<=(uint64_t)carried.w*(uint64_t)carried.h;
     }
+    /* fx-deskaccel round 5 (T23 5aa45cc4: dragging About recomposed and uploaded the whole
+     * window every motion, 56 MB in 3.8 s, moves=0): a built-in window (About, Run, messages,
+     * Shut Down, ...) is carried like a program window. desk_internal_paint fills its content
+     * opaque and draws it, like its frame, relative to the frame only, and every state change
+     * damages it (docs/design/desktop-rendering-architecture.md row 17), so the pixels already
+     * on screen are exactly what a repaint at the new position would draw (Windows 98
+     * SetWindowPos BitBlts the window's own bits without SWP_NOCOPYBITS). */
     int copy = d->frame_valid && !d->present_damage.count && (continuing || (!d->copy_pending && clean)) && !d->power.state && !d->geometry_outline && !d->animation.active &&
-        !c->internal && !c->collapsed && desk_scene_visible(d,c) && c->order>0;
+        !c->collapsed && desk_scene_visible(d,c) && c->order>0;
 
     if (frame.x < 0 || frame.y < 0 || frame.x+frame.w > (int32_t)d->width ||
         frame.y+frame.h > (int32_t)d->height) copy=0;

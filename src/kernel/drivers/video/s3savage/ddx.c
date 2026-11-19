@@ -710,6 +710,50 @@ int savage_ddx_mono(struct savage_ddx *d,int x,int y,int w,int h,const void *sou
     }
     return operation_done(d);
 }
+/* fx-deskaccel round 5: CPU-to-screen colour expansion through upstream's XAA
+ * scanline hooks (savage_xaa.c 293-312: NO_PLANEMASK | CPU_TRANSFER_PAD_DWORD |
+ * SCANLINE_PAD_DWORD | BIT_ORDER_IN_BYTE_MSBFIRST | LEFT_EDGE_CLIPPING |
+ * ROP_NEEDS_SOURCE; SavageSetupForCPUToScreenColorExpandFill 590,
+ * SavageSubsequentScanlineCPUToScreenColorExpandFill 624,
+ * SavageSubsequentColorExpandScanline 661), driven as xorg-server 1.7.7
+ * hw/xfree86/xaa/xaaBitmap.c XAAWriteBitmapScanlineColorExpand (380-470,
+ * release SHA-256 54c4d32b...26ff) does: with
+ * LEFT_EDGE_CLIPPING and skipleft <= x it starts the rectangle skipleft pixels
+ * early (x -= skipleft, w += skipleft) and the engine clips them (CLIP_LR);
+ * otherwise (no LEFT_EDGE_CLIPPING_NEGATIVE_X) it shifts the bits itself and
+ * passes skipleft 0. Each scanline is DWORD padded and written to
+ * ColorExpandBase, the BCI window (psav->BciMem), then SubsequentColorExpandScanline
+ * sends the next row's X_Y/W_H. `bit` is the first source bit of every row
+ * (MSB first within each byte, the CIUKI_CMD_MONO order); bg -1 leaves the 0
+ * bits untouched (BCI_CMD_SRC_TRANSPARENT). */
+int savage_ddx_color_expand(struct savage_ddx *d,int x,int y,int w,int h,const void *source,
+                            size_t bytes,unsigned pitch,unsigned bit,uint32_t fg,int bg)
+{
+    int e=drawing(d);if (e) return e;
+    if (!rectangle(d,x,y,w,h)) return -22;
+    if (!w || !h) return 0;
+    uint64_t last=(uint64_t)bit+(unsigned)w-1;   /* the last source bit of a row */
+    if (!source || last/8>=pitch || pitch>INT32_MAX || (uint64_t)(h-1)*pitch+last/8+1>bytes) return -22;
+    unsigned skipleft=bit%8u, shift=0;
+    if (skipleft>(unsigned)x) { shift=skipleft; skipleft=0; }   /* XAA's BitmapScanline_Shifted */
+    unsigned span=((unsigned)w+skipleft+31u)/32u;            /* DWORDs per scanline */
+    if (span>sizeof(d->upload_row)/4) return -22;
+    const uint8_t *first=(const uint8_t *)source+bit/8u;
+    unsigned have=(unsigned)(last/8-bit/8)+1;               /* source bytes of a row */
+    SavageSetupForCPUToScreenColorExpandFill(&d->screen,(int)fg,bg,GXcopy,d->xaa.FullPlanemask);
+    SavageSubsequentScanlineCPUToScreenColorExpandFill(&d->screen,x-(int)skipleft,y,w+(int)skipleft,h,(int)skipleft);
+    for (int line=0;line<h && !d->error;line++) {
+        const uint8_t *row=first+(size_t)line*pitch;
+        uint8_t *out=(uint8_t *)d->upload_row;
+        memset(out,0,span*4u);
+        if (!shift) memcpy(out,row,have);
+        else for (unsigned k=0;k<have;k++)
+            out[k]=(uint8_t)(row[k]<<shift | (k+1<have ? row[k+1]>>(8u-shift) : 0u));
+        port_bci_bulk(d,(volatile CARD32 *)d->sav.BciMem,d->upload_row,span);
+        SavageSubsequentColorExpandScanline(&d->screen,0);
+    }
+    return operation_done(d);
+}
 int savage_ddx_upload(struct savage_ddx *d,int x,int y,int w,int h,
                        const void *source,size_t bytes,unsigned pitch)
 {

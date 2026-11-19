@@ -84,7 +84,7 @@ class DeskAccelTests(unittest.TestCase):
             for marker in ("PASS fx-deskaccel EXA model", "PASS fx-deskaccel EXA off-screen manager", "PASS fx-deskaccel cache slots",
                            "PASS fx-deskaccel fallback: no engine", "PASS fx-deskaccel fallback: an engine fault",
                            "PASS fx-deskaccel fallback: a driver without", "PASS fx-deskaccel flip text",
-                           "PASS fx-deskaccel drags",
+                           "PASS fx-deskaccel drags", "PASS fx-deskaccel about drag", "PASS fx-deskaccel text repaint",
                            "PASS fx-deskaccel scroll hints", "PASS fx-deskaccel measurements"):
                 self.assertIn(marker, result.stdout)
 

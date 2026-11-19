@@ -20,6 +20,7 @@ DECLARE_REF(int,savage_ddx_copy,(struct savage_ddx *,int,int,int,int,int,int,int
 DECLARE_REF(int,savage_ddx_pattern,(struct savage_ddx *,int,int,int,int,uint32_t,uint32_t,uint32_t,int));
 DECLARE_REF(int,savage_ddx_mono,(struct savage_ddx *,int,int,int,int,const void *,size_t,unsigned,uint32_t,int));
 DECLARE_REF(int,savage_ddx_upload,(struct savage_ddx *,int,int,int,int,const void *,size_t,unsigned));
+DECLARE_REF(int,savage_ddx_color_expand,(struct savage_ddx *,int,int,int,int,const void *,size_t,unsigned,unsigned,uint32_t,int));
 DECLARE_REF(int,savage_ddx_sync,(struct savage_ddx *));
 DECLARE_REF(int,savage_ddx_reset,(struct savage_ddx *));
 DECLARE_REF(int,savage_ddx_cursor_image,(struct savage_ddx *,const uint8_t *,uint32_t,uint32_t));
@@ -209,6 +210,80 @@ static void equal(const struct model *a,const struct model *b)
     }
 }
 static void clear_trace(struct model *m) { m->count=0;m->delay=0; }
+/* fx-deskaccel round 5: the BCI words of one colour expansion (writes to the
+ * BCI window, MapBase+0x10000, savage_driver.c 3052) drawn as upstream's
+ * registration declares the format (savage_xaa.c 293-312: DWORD padded
+ * scanlines, bytes in memory order, MSB first in each byte, left-edge clipping
+ * by CLIP_LR; savage_bci.h command bits), into a 1024x8 canvas. */
+#define CANVAS_W 1024u
+#define CANVAS_H 8u
+static void expand_decode(const struct model *m, uint32_t *canvas)
+{
+    static uint32_t w[8192]; unsigned n=0, k=0;
+    for (unsigned i=0;i<m->count;i++)
+        if (m->events[i].type==WRITE && m->events[i].offset>=0x10000 && m->events[i].offset<0x30000) {
+            assert(n<8192 && m->events[i].width==4); w[n++]=m->events[i].value;
+        }
+    assert(n>=7);
+    uint32_t cmd=w[k++];
+    assert((cmd&0x60u)==0x60u && (cmd&0x4000u));          /* BCI_CMD_SRC_MONO, BCI_CMD_CLIP_LR */
+    assert(((cmd>>16)&0xffu)==0xccu);                      /* SavageGetCopyROP(GXcopy) */
+    k+=2;                                                  /* GlobalBD bd2 Lo/Hi */
+    uint32_t clip=w[k++]; unsigned left=clip&0xfffu, right=(clip>>16)&0xfffu;
+    int transparent=(cmd&0x200u)!=0; uint32_t fg=0, bg=0;
+    if (cmd&0x8000u) fg=w[k++];
+    if (!transparent) bg=w[k++];
+    while (k<n) {
+        uint32_t xy=w[k++], wh=w[k++];
+        unsigned x0=xy&0xfffu, y=(xy>>16)&0xfffu, width=wh&0xfffu;
+        assert(((wh>>16)&0xfffu)==1 && width%32==0 && k+width/32<=n && y<CANVAS_H);
+        const uint32_t *data=&w[k]; k+=width/32;
+        for (unsigned p=0;p<width;p++) {
+            uint32_t word=data[p/32]; uint8_t byte=(uint8_t)(word>>((p/8%4)*8));
+            unsigned x=x0+p; int on=(byte&(0x80u>>(p%8)))!=0;
+            if (x<left || x>right || x>=CANVAS_W) continue;
+            if (on) canvas[y*CANVAS_W+x]=fg; else if (!transparent) canvas[y*CANVAS_W+x]=bg;
+        }
+    }
+}
+/* CIUKI_CMD_MONO as swdib.c executes it: bit u of row v is data[v*stride+u/8] & 128>>(u%8). */
+static void expand_expected(uint32_t *canvas,int x,int y,int w,int h,const uint8_t *data,unsigned pitch,unsigned bit,uint32_t fg,int bg)
+{
+    for (int j=0;j<h;j++) for (int i=0;i<w;i++) {
+        unsigned u=bit+(unsigned)i; int on=(data[(size_t)j*pitch+u/8]&(128u>>(u%8)))!=0;
+        if (on) canvas[(unsigned)(y+j)*CANVAS_W+(unsigned)(x+i)]=fg;
+        else if (bg!=-1) canvas[(unsigned)(y+j)*CANVAS_W+(unsigned)(x+i)]=(uint32_t)bg;
+    }
+}
+static void color_expansion(struct savage_ddx *d,struct savage_ddx *r,struct model *a,struct model *b)
+{
+    static const struct { int x, y, w, h; unsigned pitch, bit; uint32_t fg; int bg; } cases[]={
+        {40,1,45,3,9,3,0x00123456,0x00abcdef},   /* skipleft 3 <= x: LEFT_EDGE_CLIPPING */
+        {2,0,37,2,7,5,0x00ff0000,-1},            /* skipleft 5 > x: XAA's shifted scanline, transparent */
+        {100,4,64,2,8,0,0x0000ff00,0x00000080},  /* whole DWORDs */
+        {0,7,1,1,4,16,0x00ffffff,0},             /* one pixel, byte-aligned start */
+        {606,2,34,4,6,7,0x00102030,-1},          /* right edge of the 640-pixel mode, two DWORDs */
+    };
+    static uint8_t bits[64*8]; static uint32_t got[CANVAS_W*CANVAS_H], want[CANVAS_W*CANVAS_H];
+    for (unsigned i=0;i<sizeof(bits);i++) bits[i]=(uint8_t)(i*197u+i/7u*31u+0x5a);
+    for (unsigned c=0;c<sizeof(cases)/sizeof(*cases);c++) {
+        clear_trace(a);clear_trace(b);
+        size_t bytes=(size_t)(cases[c].h-1)*cases[c].pitch+(cases[c].bit+(unsigned)cases[c].w-1)/8+1;
+        int e=savage_ddx_color_expand(d,cases[c].x,cases[c].y,cases[c].w,cases[c].h,bits,bytes,cases[c].pitch,cases[c].bit,cases[c].fg,cases[c].bg);
+        if (e) { fprintf(stderr,"colour expansion case %u: %d\n",c,e); abort(); }
+        assert(!reference_savage_ddx_color_expand(r,cases[c].x,cases[c].y,cases[c].w,cases[c].h,bits,bytes,cases[c].pitch,cases[c].bit,cases[c].fg,cases[c].bg));
+        equal(a,b);
+        for (unsigned i=0;i<CANVAS_W*CANVAS_H;i++) got[i]=want[i]=0xdead00u+i%7u;
+        expand_decode(a,got);
+        expand_expected(want,cases[c].x,cases[c].y,cases[c].w,cases[c].h,bits,cases[c].pitch,cases[c].bit,cases[c].fg,cases[c].bg);
+        for (unsigned i=0;i<CANVAS_W*CANVAS_H;i++) if (got[i]!=want[i]) {
+            fprintf(stderr,"colour expansion case %u pixel %u,%u got %06x want %06x\n",c,i%CANVAS_W,i/CANVAS_W,got[i],want[i]); abort();
+        }
+    }
+    /* Source shorter than the rows it must describe, or a row wider than its pitch. */
+    assert(savage_ddx_color_expand(d,0,0,40,2,bits,9,8,0,1,-1)==-22);
+    assert(savage_ddx_color_expand(d,0,0,40,1,bits,64,4,0,1,-1)==-22);
+}
 static void primitives(struct savage_ddx *d,struct savage_ddx *r,struct model *a,struct model *b,unsigned bpp)
 {
 #define PAIR(name,...) do { clear_trace(a);clear_trace(b); \
@@ -227,6 +302,7 @@ static void primitives(struct savage_ddx *d,struct savage_ddx *r,struct model *a
     uint8_t mono[]={0,1,2,3,4,5,6,7,8};
     PAIR(mono,1,2,17,2,mono+1,8,4,0x1234,-1);
     assert(a->events[a->count-1].value==0x10e060a0); /* bits of bytes 5..8 reversed */
+    color_expansion(d,r,a,b);   /* fx-deskaccel round 5 */
     uint8_t image[129];for(unsigned i=0;i<sizeof(image);i++) image[i]=(uint8_t)i;
     unsigned row=7*bpp/8;
     PAIR(upload,1,2,7,2,image+1,sizeof(image)-1,row);

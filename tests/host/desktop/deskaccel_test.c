@@ -52,6 +52,7 @@ static uint32_t display_row, cache_epoch=1;
 static uint64_t front_writes;
 static struct {
     uint64_t entries, engine_ops, engine_px, write_px, vblank_ns, vblanks, flips;
+    uint64_t replay_bytes;   /* round 5: batch records swdib replays with the CPU (not native) */
 } k, t0;
 static uint64_t memcmp_bytes, cmp0;
 int __real_memcmp(const void *, const void *, size_t);
@@ -65,7 +66,8 @@ static double frame_cost_ns(void)
         (double)(f->lfb_bytes-f0.lfb_bytes)*LFB_NS_B+(double)(k.write_px-t0.write_px)*4.0*WRITE_NS_B+
         (double)(f->copy_bytes-f0.copy_bytes)*RAM_NS_B+(double)(memcmp_bytes-cmp0)*CMP_NS_B+
         (double)(k.engine_ops-t0.engine_ops)*ENGINE_US*1000.0+(double)(f->compare_px-f0.compare_px)*8.0*CMP_NS_B+
-        (double)(k.engine_px-t0.engine_px)*engine_ns_px+(double)(k.vblank_ns-t0.vblank_ns);
+        (double)(k.engine_px-t0.engine_px)*engine_ns_px+(double)(k.vblank_ns-t0.vblank_ns)+
+        (double)(k.replay_bytes-t0.replay_bytes)*LFB_NS_B;
 }
 static uint64_t vclock(void) { return timed_frame ? vnow+(uint64_t)frame_cost_ns() : vnow; }
 
@@ -179,8 +181,10 @@ static int display_info(int display, struct ciuki_framebuffer_info *out)
 static int commands_info(int fd, uint32_t generation, struct ciuki_command_info *out)
 {
     assert(fd==7 && generation==55); k.entries++;
+    /* fbdev_command_info: MONO/INVERT/KEYED are advertised only when native. */
     *out=(struct ciuki_command_info){.size=sizeof(*out),.version=1,.native_commands=batch_native,
-        .capabilities=CIUKI_CAP_BATCH|CIUKI_CAP_MONO|CIUKI_CAP_INVERT|CIUKI_CAP_KEYED};
+        .capabilities=CIUKI_CAP_BATCH|((batch_native>>CIUKI_CMD_MONO&1u) ? CIUKI_CAP_MONO : 0u)|
+            ((batch_native>>CIUKI_CMD_INVERT&1u) ? CIUKI_CAP_INVERT : 0u)|((batch_native>>CIUKI_CMD_KEYED&1u) ? CIUKI_CAP_KEYED : 0u)};
     return 0;
 }
 static int fence_service(int fd, uint64_t id, uint16_t action, uint32_t timeout, struct ciuki_batch_reply *reply)
@@ -217,7 +221,12 @@ static int batch_service(int fd, const void *wire, uint32_t bytes, struct ciuki_
         if (r->dst==2 && d.flip_page && row>=(int32_t)d.flip_page && row<(int32_t)d.flip_page+768) bk.page1_records[r->opcode&15]++;
         if (r->opcode==CIUKI_CMD_WRITE) text_upload(&(struct ciuki_rect){0,0,r->dx,row,r->dw,r->dh});
         swdib_execute(&c,NULL,NULL);
-        k.engine_ops++; k.engine_px+=(uint64_t)r->dw*r->dh; done++;
+        /* Round 5: a native record is an engine operation; any other is the
+         * kernel's swdib replay, CPU stores to the mapped scanout. Both end
+         * with the per-record sync of batch.c (ENGINE_US). */
+        k.engine_ops++; done++;
+        if (batch_native&(1u<<r->opcode)) k.engine_px+=(uint64_t)r->dw*r->dh;
+        else k.replay_bytes+=(uint64_t)r->dw*r->dh*4u;
     }
     bk.batches++;
     *reply=(struct ciuki_batch_reply){.size=64,.version=1,.state=2,.fence=bk.batches,.completed=done,
@@ -396,7 +405,7 @@ static double timed(void)    /* one frame on the virtual clock; returns its cost
 }
 struct result {
     double fps, frame_ms, ram_bytes, lfb_bytes, scene_px, engine_px, compare_bytes, proof_px, vblank_ms, input_max_ms;
-    uint64_t frames, vblanks, torn, torn_down, bands, flips, front_writes;
+    uint64_t frames, vblanks, torn, torn_down, bands, flips, front_writes, lazy_moves;
 };
 static void print(const char *name, const char *variant, const struct result *r)
 {
@@ -412,11 +421,27 @@ static void print(const char *name, const char *variant, const struct result *r)
 /* ---- 1/4. full-drag window movement ---- */
 /* flip: desk_accel_flip_mode (0 auto: flips when the measured engine row is
  * within 10 % of a scan line; 1 always; -1 never). */
+/* Round 5 (T23 5aa45cc4, drag-0918: moves=0, 56 MB uploaded in 3.8 s): drag the
+ * About window, a built-in window the desktop paints itself, with its summary
+ * read (the Up time row ticks every second). DESKACCEL_ABOUT_BEFORE=1 measures
+ * code that never copies built-in windows (the round-5 targets are not asserted). */
+static int drag_about;
+static int drag_window(unsigned w, unsigned h)
+{
+    if (!drag_about) return window_new(10,20,w,h,8,DESK_TOPBAR+4,1);
+    int win=desk_internal_open(&d,DESK_INTERNAL_ABOUT); assert(win>=0);
+    d.sh.want_reload&=~2;   /* the system read (desktop.c) is not linked: its result */
+    snprintf(d.sh.about.cpu,sizeof(d.sh.about.cpu),"Intel Pentium III-M 1133 MHz");
+    d.sh.about.uptime_s=3600; d.sh.about.uptime_ns=vnow;
+    desk_damage_add(&d.damage,desk_outer(&d.clients[win]),d.width,d.height);
+    desk_move(&d,win,8,DESK_TOPBAR+4);
+    return win;
+}
 static struct result drag(unsigned w, unsigned h, int lazy, int vblank, int checks, int banded, int flip)
 {
     setup(1); desk_accel_lazy_disabled=!lazy; vblank_supported=vblank; desk_accel_band_disabled=!banded;
     desk_accel_flip_mode=flip;
-    int win=window_new(10,20,w,h,8,DESK_TOPBAR+4,1);
+    int win=drag_window(w,h);
     torn_frames=tear_frames=torn_down=0; tear_count=0; tear_variant=lazy*4+vblank*2+banded;
     idle(3000000000ull);   /* wallpaper and window caches reach video memory */
     check("drag setup");
@@ -474,10 +499,12 @@ static struct result drag(unsigned w, unsigned h, int lazy, int vblank, int chec
     r.vblank_ms=frames ? vbl/1e6/frames : 0; r.input_max_ms=lag_max/1e6; r.vblanks=k.vblanks-vblanks;
     r.torn=torn_frames; r.torn_down=torn_down;
     struct desk_accel_stats st; desk_accel_stats(&d,&st); r.bands=st.band_moves;
-    if (banded && lazy && vblank && !r.flips) assert(st.band_moves>0 && !st.band_nofit);
-    if (lazy) assert(st.lazy_moves>0 && r.ram_bytes==0.0);
-    else assert(r.ram_bytes>(double)w*h);
-    if (vblank && lazy) assert((st.vblank_waits>0 || st.flips>0) && st.refresh_ns>16000000ull && st.refresh_ns<17400000ull);
+    int measure_only=drag_about && getenv("DESKACCEL_ABOUT_BEFORE");
+    if (banded && lazy && vblank && !r.flips && !measure_only) assert(st.band_moves>0 && !st.band_nofit);
+    if (lazy) assert(measure_only || (st.lazy_moves>0 && r.ram_bytes==0.0));
+    else assert(measure_only || r.ram_bytes>(double)w*h);
+    if (vblank && lazy && !measure_only) assert((st.vblank_waits>0 || st.flips>0) && st.refresh_ns>16000000ull && st.refresh_ns<17400000ull);
+    r.lazy_moves=st.lazy_moves;
     assert(st.flips==r.flips && !st.flip_errors);
     char line[512]; int n=desk_accel_record_line(&d,line,sizeof(line)); assert(n>0 && (size_t)n<400);
     if (lazy && vblank) printf("RECORD %s",line);
@@ -742,6 +769,35 @@ static void text_glyphs(uint32_t *p, unsigned w, unsigned h, unsigned seed)
     for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++)
         p[y*w+x]=((y%12)<9 && (x%8)<6 && ((x/8*7u+y/12*13u+seed)%5u)<2 && (((x*3u+y)^seed)&1u)) ? 0x000000u : 0xffffffu;
 }
+/* Round 5 item 2: a two-colour text window (600x400, non-antialiased glyphs)
+ * repainted whole every frame at the T23 engine rate: the plain path (before:
+ * the Savage advertised no MONO, rows went up as CPU/engine writes) against
+ * the Savage's round-5 native set FILL|COPY|MONO (rows as colour expansion). */
+static struct result text_repaint(int mono)
+{
+    uint32_t saved=batch_native;
+    batch_native=(1u<<CIUKI_CMD_FILL)|(1u<<CIUKI_CMD_COPY)|(1u<<CIUKI_CMD_MONO);
+    batch_on=mono; engine_ns_px=14.4; setup(1);
+    if (mono) assert(d.command_caps&CIUKI_CAP_MONO);
+    int txt=window_new(11,21,600,400,200,DESK_TOPBAR+60,0);
+    uint32_t *tp=(uint32_t *)d.clients[txt].pixels;
+    idle(3000000000ull); check("text setup");
+    struct result r={0}; double busy=0, lfb=0, eng=0, replay=0; uint64_t r0=k.replay_bytes;
+    for (unsigned s=1;s<=60;s++) {
+        text_glyphs(tp,600,400,s);
+        client_damage(txt,(struct desk_box){0,0,600,400});
+        uint64_t due=desk_frame_time(&d,vnow); if (due>vnow) vnow=due;
+        d.now_ns=vnow; uint64_t rb=k.replay_bytes;
+        busy+=timed(); lfb+=(double)d.frame_stats.lfb_bytes; eng+=(double)(k.engine_px-t0.engine_px);
+        replay+=(double)(k.replay_bytes-rb);
+        if (s%15==0) check("text frame");
+    }
+    (void)r0;
+    r.frames=60; r.frame_ms=busy/1e6/60.0; r.fps=r.frame_ms>16.7 ? 1000.0/r.frame_ms : 60.0;
+    r.lfb_bytes=lfb/60.0+replay/60.0; r.engine_px=eng/60.0; r.compare_bytes=replay/60.0;
+    teardown(); batch_on=0; batch_native=saved; engine_ns_px=10.0;
+    return r;
+}
 static void flip_text(int copy_native, int refuse)
 {
     uint32_t saved=batch_native;
@@ -937,6 +993,39 @@ int main(void)
         }
     }
     puts("PASS fx-deskaccel drags: no RAM window copy per frame, scanout equals the oracle, stale rows settle when idle");
+    {
+        /* Round 5: the About window at the engine rate the T23 measured (drag-0918
+         * rate_ns_kpx=14398), with and without the retrace wait. */
+        engine_ns_px=14.4; drag_about=1;
+        struct result about=drag(0,0,1,1,25,1,0), about_soft=drag(0,0,0,0,25,0,-1);
+        drag_about=0; engine_ns_px=10.0;
+        const char *tag=getenv("DESKACCEL_ABOUT_BEFORE") ? "before-round5" : "round5";
+        char variant[64];
+        snprintf(variant,sizeof(variant),"%s-t23-engine-14.4ns",tag); print("drag-about-546x420",variant,&about);
+        snprintf(variant,sizeof(variant),"%s-ram-copy-no-retrace",tag); print("drag-about-546x420",variant,&about_soft);
+        printf("TABLE drag-about-546x420 %s lazy_moves=%llu\n",tag,(unsigned long long)about.lazy_moves);
+        /* Round 5 item 2: the Savage's native set with MONO (XAA colour expansion):
+         * the batched present path composes the drag's damage. */
+        if (!getenv("DESKACCEL_ABOUT_BEFORE")) {
+            uint32_t saved=batch_native; batch_native=(1u<<CIUKI_CMD_FILL)|(1u<<CIUKI_CMD_COPY)|(1u<<CIUKI_CMD_MONO);
+            batch_on=1; engine_ns_px=14.4; drag_about=1;
+            struct result mono=drag(0,0,1,1,25,1,0);
+            drag_about=0; engine_ns_px=10.0; batch_on=0; batch_native=saved;
+            print("drag-about-546x420","round5-t23-savage-mono-batch",&mono);
+            assert(mono.lazy_moves>0 && !mono.torn && mono.fps>=55.0 && mono.frame_ms<about.frame_ms*1.5);
+        }
+        if (!getenv("DESKACCEL_ABOUT_BEFORE")) {
+            /* Engine copy plus exposure from the cached wallpaper: the window is not recomposed
+             * (before: 250,785 pixels and 975 KB uploaded per frame, lazy_moves=0); what is
+             * composed and uploaded is the 6-pixel shadow ring and the 5 rounded caption rows
+             * over what lies below, and the Up time cell once a second. The input bound is one
+             * refresh, the frame and the retrace wait (round 1: 39-41 ms worst in this model). */
+            assert(about.lazy_moves>0 && about.ram_bytes==0.0 && !about.torn && !about.flips);
+            assert(about.lfb_bytes<100.0*1024.0 && about.scene_px<40000.0);
+            assert(about.fps>=55.0 && about.input_max_ms<45.0);
+            puts("PASS fx-deskaccel about drag: a built-in window moves by engine copy, exposure from the off-screen wallpaper, 60 fps");
+        }
+    }
     struct result eb=exposure(0), ea=exposure(1);
     printf("TABLE wallpaper-exposure-minimise-800x600 whole-rows frames=%llu cost_ms=%.2f lfb_bytes=%.0f scene_px=%.0f engine_px=%.0f cache_rows=%.0f\n",
            (unsigned long long)eb.frames,eb.frame_ms,eb.lfb_bytes,eb.scene_px,eb.engine_px,eb.input_max_ms);
@@ -959,6 +1048,16 @@ int main(void)
     assert(hc.frame_ms<sc.frame_ms*0.8 && hd.frame_ms<sd.frame_ms*0.8 && hc.proof_px<sc.proof_px/10);
     scroll_hints();
     printf("oracle checks=%u\n",oracle_checks);
+    {
+        struct result plain=text_repaint(0), mono=text_repaint(1);
+        printf("TABLE text-repaint-600x400-two-colour before-round5-plain modeled_frame_ms=%.2f cpu_bytes_per_frame=%.0f engine_px_per_frame=%.0f\n",
+               plain.frame_ms,plain.lfb_bytes,plain.engine_px);
+        printf("TABLE text-repaint-600x400-two-colour round5-savage-mono modeled_frame_ms=%.2f cpu_bytes_per_frame=%.0f engine_px_per_frame=%.0f swdib_replay_bytes_per_frame=%.0f\n",
+               mono.frame_ms,mono.lfb_bytes,mono.engine_px,mono.compare_bytes);
+        /* Every row of the text is two-coloured: colour expansion, no pixel uploaded. */
+        assert(mono.lfb_bytes<plain.lfb_bytes/20.0);
+        puts("PASS fx-deskaccel text repaint: two-colour rows drawn by Savage colour expansion (CIUKI_CMD_MONO), scanout equals the oracle");
+    }
     puts("PASS fx-deskaccel measurements: drags, wallpaper exposure, Files thumbnails, scrolling");
     free(video);
     return 0;

@@ -1015,7 +1015,7 @@ static int wait_vblank(void *ctx)
 }
 /* fx-deskaccel round 3: accel_ops.flip, the DDX's AdjustFrame (ddx.c
  * savage_ddx_flip). Row 0 or a page wholly inside the engine-only rows. */
-static int flip(void *ctx, uint32_t row, bool wait)
+static int flip_page(void *ctx, uint32_t row, bool wait)   /* round 5: fbdev.c now has a file-scope `flip` (fx-hlplay-soft), included with this file by savage2d_test.c */
 {
     struct savage2d *s=ctx;
     if (!s->active || s->quarantined || !s->ddx) return -EOPNOTSUPP;
@@ -1040,7 +1040,9 @@ static int pattern_rect(void *ctx,const struct fb_rect *r,const uint8_t pattern[
 static uint32_t command_bits(void *ctx)
 {
     struct savage2d *s=ctx;
-    return s->active && !s->quarantined ? (1u<<CIUKI_CMD_FILL)|(1u<<CIUKI_CMD_COPY) : 0;
+    /* fx-deskaccel round 5: MONO is the DDX's XAA scanline colour expansion
+     * (ddx.c savage_ddx_color_expand), so text rows are drawn by the engine. */
+    return s->active && !s->quarantined ? (1u<<CIUKI_CMD_FILL)|(1u<<CIUKI_CMD_COPY)|(1u<<CIUKI_CMD_MONO) : 0;
 }
 /* The batch resolver retains exactly this scanout or its offscreen lease.
  * Do not accept arbitrary system surfaces, aliases, formats or descriptors. */
@@ -1060,11 +1062,37 @@ static bool command_target(struct savage2d *s, const struct swdib_target *t, uin
     return s->offscreen_ok && s->write_state>0 && *row>=s->offscreen_first &&
         (uint64_t)*row+t->device.height<=s->rows;
 }
+/* fx-deskaccel round 5: one validated CIUKI_CMD_MONO record (swdib_validate:
+ * data_bytes == (sh-1)*stride + (sw+7)/8, flags TRANSPARENT_BG only) whose
+ * destination lies wholly over its source bits (swdib writes nothing for
+ * pixels outside sw x sh: such a record stays with the software executor). */
+static int mono_rect(struct savage2d *s,const struct fb_rect *dst,const struct ciuki_batch_record *r,const uint8_t *data)
+{
+    if (!data || r->sx<0 || r->sy<0 || (uint64_t)(uint32_t)r->sx+r->dw>r->sw ||
+        (uint64_t)(uint32_t)r->sy+r->dh>r->sh || !r->stride) return -EOPNOTSUPP;
+    size_t skip=(size_t)(uint32_t)r->sy*r->stride;
+    if (skip>=r->data_bytes) return -EOPNOTSUPP;
+    int bg=r->flags&CIUKI_CMD_TRANSPARENT_BG ? -1 : (int)swdib_pack(s->fb,r->background);
+    int e=savage_ddx_color_expand(s->ddx,dst->x,dst->y,dst->width,dst->height,data+skip,r->data_bytes-skip,
+                                  r->stride,(unsigned)r->sx,swdib_pack(s->fb,r->foreground),bg);
+    if (e==-22) return -EOPNOTSUPP;
+    if (!e) e=savage_ddx_sync(s->ddx);
+    if (e) return fail(s,"upstream_mono");
+    s->submitted=true;s->cpu_safe=true;s->operations++;note_used();return 0;
+}
 static int command(void *ctx, const struct swdib_command *c)
 {
     struct savage2d *s=ctx;
     const struct ciuki_batch_record *r=c->record;
     uint32_t dst_row,src_row=0;
+    if (r && r->opcode==CIUKI_CMD_MONO) {
+        if (r->clip_count || !command_target(s,c->dst,&dst_row) || r->dx<0 || r->dy<0 || !r->dw || !r->dh ||
+            (uint64_t)(uint32_t)r->dx+r->dw>c->dst->device.width ||
+            (uint64_t)(uint32_t)r->dy+r->dh>c->dst->device.height) return -EOPNOTSUPP;
+        struct fb_rect dst={r->dx,r->dy+(int32_t)dst_row,(int32_t)r->dw,(int32_t)r->dh};
+        if (!s->active || s->quarantined || !valid_rect(s,&dst)) return -EOPNOTSUPP;
+        return mono_rect(s,&dst,r,c->data);
+    }
     if (!r || (r->opcode!=CIUKI_CMD_FILL && r->opcode!=CIUKI_CMD_COPY) ||
         r->clip_count || !command_target(s,c->dst,&dst_row) ||
         (r->opcode==CIUKI_CMD_COPY && !command_target(s,c->src,&src_row))) return -EOPNOTSUPP;
@@ -1205,7 +1233,7 @@ static int start_engine(struct savage2d *s,const struct savage_io *io,const stru
     s->ops=(struct accel_ops){s,sync_engine,copy_rect,fill_rect,pattern_rect,
         cursor_set,cursor_move,cursor_show,stop_engine,capabilities,cpu_ready,
         write_rect,offscreen_rows,set_pause,.verify_write=verify_write,.cursor_off=cursor_off,
-        .command_bits=command_bits,.command=command,.queued_commands=false,.wait_vblank=wait_vblank,.flip=flip};
+        .command_bits=command_bits,.command=command,.queued_commands=false,.wait_vblank=wait_vblank,.flip=flip_page};
     s->drm_head=s->drm_count=0;s->drm_observed=0;gpu_ring_reset(s);
     s->scanout_row=0;   /* fx-deskaccel round 3: the mode set showed row 0 */
     s->event_pending=s->fault_owed=false;

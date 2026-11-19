@@ -170,6 +170,7 @@ static void bold(struct du_canvas *c, int x, int y, const char *s, uint32_t colo
 static int bold_width(const char *s) { return du_text_width_font(desk_theme->font_bold, s); }
 static int text_h(void) { return DU_GLYPH_H; }
 static int line_h(void) { return desk_font_line(desk_theme->font_ui) + 1; }
+static struct desk_box about_uptime_cell(struct desk_box content);   /* about_ui.inc */
 /* Menus and popups cast the theme's soft shadow (du_shadow 4) when it has one. */
 #define SH_SHADOW 4
 static struct desk_box outer(struct desk_box b)
@@ -5178,7 +5179,13 @@ void desk_shell_reconcile(struct desktop *d)
     if (memcmp(&image,&d->sh.dnd.image,sizeof(image))) dnd_image_damage(d);
     /* About > General shows the up time: repaint when its second changes (the loop wakes at least once a second). */
     int uptime=d->about>=0 && d->clients[d->about].window && d->sh.about_tab==0 && d->sh.about.uptime_ns ? (int)about_uptime(&d->sh.about,d->now_ns) : -1;
-    if (uptime!=d->about_windows && uptime>=0) damage(d,desk_content(&d->clients[d->about]));
+    if (uptime!=d->about_windows && uptime>=0) {
+        /* fx-deskaccel round 5: while a painted value is shown, a new second changes the Up time
+         * value only; otherwise (first read, back to General, reopened) the content repaints. */
+        struct desk_box cell=about_uptime_cell(desk_content(&d->clients[d->about]));
+        int tick=d->about_windows>=0 && cell.w>0;
+        damage(d,tick ? cell : desk_content(&d->clients[d->about]));
+    }
     d->about_windows=uptime;
 }
 /* WM-11: a click on the caption icon opens the window menu under it; a second
