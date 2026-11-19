@@ -216,15 +216,6 @@ static bool send_ready(void *arg)
     struct proc_thread *t = thread_id(s->sender);
     return s->replied || !t || t->process->state != PROC_LIVE || (w32_queue_bits(t) & W32_QS_SENDMESSAGE);
 }
-static bool process_has_queue(struct process *p)
-{
-    for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
-        struct proc_thread *t = proc_thread_slot(i);
-        if (t && t->process == p && t->w32 && !t->w32->ending && t->w32->queue)
-            return true;
-    }
-    return false;
-}
 uint32_t w32_message_call(struct proc_thread *t, struct ciuki_w32_message_args *a)
 {
     if (a->action == W32_MSG_INPUT_IDLE) {
@@ -242,9 +233,14 @@ uint32_t w32_message_call(struct proc_thread *t, struct ciuki_w32_message_args *
         a->result = W32_WAIT_FAILED;
         if (!p || !p->w32 || p->w32->identity != o || o->signalled || p->state != PROC_LIVE)
             a->error = 6;
-        else if (!p->w32->gui || (!p->w32->input_idle && !process_has_queue(p)))
-            a->error = 1471; /* ERROR_NOT_GUI_PROCESS */
+        else if (!p->w32->gui)
+            a->error = 1471; /* console subsystem: it never gets a queue */
         else
+            /* fx-inst-acceptance: a GUI-subsystem child that has not created
+             * its message queue yet is not idle: the caller waits for it (a
+             * Windows 95/98 WinExec waits for the first GetMessage). The
+             * wait ends on the latch, the timeout or the child's exit
+             * (error 6 above on the next query). */
             a->result = p->w32->input_idle ? 0 : W32_WAIT_TIMEOUT;
         return 0;
     }

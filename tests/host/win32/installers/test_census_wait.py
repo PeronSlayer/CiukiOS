@@ -1,0 +1,196 @@
+"""fx-inst-acceptance: census stages are read from markers, not from a time-limited count.
+
+census.wait_for ends on the stage marker of the floor (a dialog or GDI frame, a file
+outside TEMP/WINDOWS, the exit 0 of the first process), on the exit of every process, on a
+stall (no new record, file, process or CPU second for the family's seconds) or on a cap of
+six times those seconds; with an explicit `seconds` it is the old fixed deadline. The tests
+drive it with a fake service and a fake clock, so a loaded host (a slow clock against the
+installer's progress) cannot lower the stage a family reaches.
+
+  nice -n 19 python3 -B -m unittest tests.host.win32.installers.test_census_wait
+"""
+# SPDX-License-Identifier: LGPL-2.1-or-later
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from . import census
+
+
+class Process:
+    def __init__(self):
+        self.running, self.returncode, self.pid = True, None, 0   # pid 0: no /proc entry, no CPU measure
+
+    def poll(self):
+        return None if self.running else self.returncode
+
+    def finish(self, code):
+        self.running, self.returncode = False, code
+
+
+class Child:
+    def __init__(self):
+        self.process = Process()
+        self.log = ''
+        self.dialog = False
+
+
+class Service:
+    def __init__(self, root):
+        self.root = Path(root)
+        (self.root / 'C').mkdir()
+        self.children = [Child()]
+        self.dialogs = set()
+
+    def install(self, relative='Program Files/Game/game.exe'):
+        path = self.root / 'C' / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'x')
+
+
+class FakeIs5boot:
+    @staticmethod
+    def records(child):
+        return child.log
+
+    @staticmethod
+    def dialog_shown(service, child):
+        return child.dialog
+
+
+class Clock:
+    """A fake monotonic clock that only moves when the code sleeps; `step` seconds per sleep."""
+
+    def __init__(self, step=1.0):
+        self.now, self.step = 1000.0, step
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += self.step
+
+
+class WaitTests(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.TemporaryDirectory()
+        self.addCleanup(self.root.cleanup)
+        self.service = Service(self.root.name)
+        self.clock = Clock()
+        for target, new in (('monotonic', self.clock.monotonic), ('sleep', self.clock.sleep)):
+            patcher = patch.object(census.time, target, new)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for name, value in (('POLL', 0.0), ('SCAN', 1.0)):
+            patcher = patch.object(census, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def wait(self, limit=240, until=None, seconds=None, hook=None):
+        began = self.clock.monotonic()
+        if hook:
+            original = self.clock.sleep
+
+            def sleep(seconds_):
+                original(seconds_)
+                hook(self.clock.now - began)
+            patcher = patch.object(census.time, 'sleep', sleep)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return census.wait_for(self.service, FakeIs5boot, began, limit, until, seconds), self.clock.now - began
+
+    def test_stage_ranks_follow_the_census_order(self):
+        self.assertEqual([census.rank(s) for s in ('started', 'ui', 'copied', 'completed', 'bogus')], [1, 2, 3, 4, 0])
+
+    def test_live_stage_reads_the_markers(self):
+        child = self.service.children[0]
+        self.assertEqual(census.live_stage(self.service, FakeIs5boot)[0], 'started')
+        child.dialog = True
+        self.assertEqual(census.live_stage(self.service, FakeIs5boot)[0], 'ui')
+        child.log = 'GAME frame n=1 kind=gdi window=3 generation=1 x'
+        child.dialog = False
+        self.assertEqual(census.live_stage(self.service, FakeIs5boot)[0], 'ui')   # a GDI frame is a window drawn
+        self.service.install('WINDOWS/TEMP/x.tmp')
+        self.service.install('WINDOWS/WIN.INI')
+        self.assertEqual(census.live_stage(self.service, FakeIs5boot)[0], 'ui')   # TEMP and WINDOWS do not count
+        self.service.install()
+        self.assertEqual(census.live_stage(self.service, FakeIs5boot)[0], 'copied')
+        child.process.finish(1)
+        self.assertEqual(census.live_stage(self.service, FakeIs5boot)[0], 'copied')   # exit != 0: not completed
+        child.process.returncode = 0
+        self.assertEqual(census.live_stage(self.service, FakeIs5boot)[0], 'completed')
+
+    def test_the_wait_ends_when_the_floor_marker_is_seen_however_late(self):
+        """The marker appears 700 s in (a loaded host, family limit 240 s): reached, not timed out."""
+        child = self.service.children[0]
+
+        def hook(seconds):
+            child.log += 'record\n'    # the installer works the whole time
+            if seconds >= 700:
+                child.dialog = True
+        why, seconds = self.wait(limit=240, until='ui', hook=hook)
+        self.assertEqual(why, 'marker')
+        self.assertGreaterEqual(seconds, 700)
+
+    def test_a_higher_stage_than_the_floor_is_not_waited_for(self):
+        self.service.install()
+        self.assertEqual(self.wait(until='copied')[0], 'marker')
+        self.assertEqual(self.wait(until='started')[0], 'marker')
+
+    def test_completed_waits_for_the_exit(self):
+        child = self.service.children[0]
+        self.service.install()
+
+        def hook(seconds):
+            child.log += 'record\n'
+            if seconds >= 50:
+                child.process.finish(0)
+        self.assertEqual(self.wait(until='completed', hook=hook)[0], 'exit')
+
+    def test_a_stalled_installer_stops_after_the_family_limit_without_progress(self):
+        why, seconds = self.wait(limit=240)
+        self.assertEqual(why, 'stall')
+        self.assertGreaterEqual(seconds, 240)
+        self.assertLess(seconds, 260)
+
+    def test_the_stall_limit_is_at_least_a_minute(self):
+        why, seconds = self.wait(limit=5)
+        self.assertEqual((why, seconds >= 60), ('stall', True))
+
+    def test_progress_postpones_the_stall_but_not_the_cap(self):
+        child = self.service.children[0]
+        why, seconds = self.wait(limit=100, hook=lambda s: setattr(child, 'log', child.log + 'record\n'))
+        self.assertEqual(why, 'cap')
+        self.assertGreaterEqual(seconds, 100 * census.CAP_FACTOR)
+
+    def test_new_files_count_as_progress(self):
+        count = [0]
+
+        def hook(seconds):
+            if int(seconds) % 30 == 0 and count[0] < 8:
+                count[0] += 1
+                self.service.install('Program Files/Game/f%d.dat' % count[0])
+        why, seconds = self.wait(limit=100, hook=hook)
+        self.assertEqual(why, 'stall')
+        self.assertGreater(seconds, 8 * 30)
+
+    def test_exit_of_every_process_ends_the_wait(self):
+        self.service.children[0].process.finish(0)
+        self.assertEqual(self.wait()[0], 'exit')
+
+    def test_an_explicit_seconds_value_is_a_fixed_deadline(self):
+        why, seconds = self.wait(seconds=30)
+        self.assertEqual(why, 'deadline')
+        self.assertTrue(30 <= seconds < 40)
+
+
+class FamilyTableTests(unittest.TestCase):
+    def test_every_family_wait_cap_is_bounded(self):
+        # The longest cap (a family of 300 s) is half an hour: a hung installer never holds the suite.
+        longest = max(limit for *_, limit in census.FAMILIES.values())
+        self.assertLessEqual(longest * census.CAP_FACTOR, 1800)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -12,7 +12,9 @@ import os
 import shutil
 import subprocess
 import argparse
+import re
 import struct
+import sys
 
 DATE = '2020010100000000'
 EPOCH = 1577836800
@@ -166,7 +168,81 @@ def is5_engine_pe(log_path=None, exit_code=None):
 
 
 def sha(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    h = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for block in iter(lambda: stream.read(1 << 20), b''):
+            h.update(block)
+    return h.hexdigest()
+
+
+# ---- fx-inst-acceptance: installer media ---------------------------------------
+# content "installers": the authored installer families on one CD (below), built
+# from the reproducible fixtures; content "local": a directory of lawfully
+# downloaded or owner-supplied installers mastered as a read-only CD at run
+# time, never stored in the repository (legacy/local/installers/<id>, the f5-17A
+# workloads in build/downloads/win32, the owner's media in legacy/local).
+LOCAL_SOURCE = re.compile(r'(?:legacy/local|build/downloads/win32)/[A-Za-z0-9][A-Za-z0-9._ /-]*')
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def main_tree(root=None):
+    """The main working tree: worktrees share its private legacy/local and downloads."""
+    root = ROOT if root is None else root
+    common = Path(root) / '.git'
+    if common.is_file():  # a worktree: "gitdir: <main>/.git/worktrees/<name>"
+        return Path(common.read_text().split(':', 1)[1].strip()).parents[2]
+    return Path(root)
+
+
+def local_source(source, root=None):
+    """The directory a content "local" medium is mastered from."""
+    root = ROOT if root is None else root
+    if not isinstance(source, str) or not LOCAL_SOURCE.fullmatch(source) or '..' in Path(source).parts:
+        raise ValueError('local ISO source: a directory below legacy/local or build/downloads/win32')
+    for tree in (Path(root), main_tree(root)):
+        if (tree / source).is_dir():
+            return tree / source
+    raise FileNotFoundError('local ISO source absent: ' + source)
+
+
+def installer_files(scratch):
+    r"""The authored installer CD: one folder per installer family whose engine
+    is free to build (no commercial bytes anywhere).
+
+      NSIS2\SETUP.EXE      NSIS 2.51 (config/nsis.json) compiling
+                            tests/win32/fixtures/nsis/fixture.nsi
+      NSIS3\SETUP.EXE      NSIS 3.11 ANSI (config/nsis3.json, built with the pinned
+                            SCons) compiling tests/win32/fixtures/nsis3/fixture.nsi
+      CABSFX\SETUP.EXE     authored self-extractor of FIXTURE.CAB (MSZIP): the
+                            IExpress/WinZip SE pattern without their engines
+      INFCHAIN\SETUP.EXE   authored setupapi/advpack INF chain over FIXTURE.CAB
+                            and CHAIN.INF: the IExpress "advpack INF" pattern
+      MSI\MSIDRIVE.EXE     authors, installs and removes an MSI (msidrive.c `all`)
+      COMPAT\COMPAT.EXE    process-creation probe (compat.c `win32` / `all`): bare-name
+                            lookup, lpCurrentDirectory, ShellExecute lpDirectory, WinExec
+                            input idle, DOS .EXE/.BAT/COMMAND.COM from Win32 (children
+                            SUB\*.EXE, CHILD2.EXE; EXIT3.EXE, SETUPB.BAT)
+      WIN16\WINEXEC.EXE    authored Win16 setup (Open Watcom 1.9) that WinExecs
+                            CHILD16.EXE (a PE)
+    """
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from scripts.win32 import compat_fixture, installer_fixture, msi_fixture, nsis3_fixture
+    built = Path(scratch) / 'installers'
+    installer_fixture.build(built)
+    files = {'README.TXT': b'CiukiOS authored installer families (fx-inst-acceptance): NSIS 2.51 and 3.11, CAB SFX, '
+                           b'advpack INF chain, Windows Installer. No commercial bytes.\r\n',
+             'NSIS2/SETUP.EXE': (built / installer_fixture.NAME).read_bytes()}
+    nsis3 = Path(scratch) / 'nsis3'
+    nsis3_fixture.build(nsis3)
+    files['NSIS3/SETUP.EXE'] = (nsis3 / nsis3_fixture.NAME).read_bytes()
+    for folder, name in (('CABSFX', 'selfextract.exe'), ('INFCHAIN', 'infchain.exe')):
+        files[folder + '/SETUP.EXE'] = (built / name).read_bytes()
+        files[folder + '/FIXTURE.CAB'] = (built / 'fixture.cab').read_bytes()
+    files['INFCHAIN/CHAIN.INF'] = (built / 'chain.inf').read_bytes()
+    files.update(msi_fixture.medium_files(Path(scratch) / 'msi'))
+    files.update(compat_fixture.medium_files(Path(scratch) / 'compat'))
+    return files
 
 def command(args):
     p = subprocess.run(args, capture_output=True, text=True, env=dict(os.environ, LC_ALL='C.UTF-8', TZ='UTC'))
@@ -233,13 +309,25 @@ def generate(spec, directory, index=0, media_name=None):
     if source.exists() or extracted.exists():
         raise ValueError('ISO scratch directory already exists')
     content = spec.get('content')
-    if content not in (None, 'is5'):
-        raise ValueError('ISO content: is5 or the default fixture tree')
+    if content not in (None, 'is5', 'installers', 'local'):
+        raise ValueError('ISO content: is5, installers, local or the default fixture tree')
+    if (content == 'local') != (spec.get('source') is not None):
+        raise ValueError('ISO source goes with content local, and only with it')
     files = {'README.TXT': b'Ciuki F4 optical fixture seed=1\n',
              'DATA/ODD.BIN': bytes((i * 17 + 3) & 255 for i in range(4099)),
              'DATA/EMPTY.BIN': b''}
     if content == 'is5':
         files = {'README.TXT': b'CiukiOS InstallShield 5 bootstrap test medium (authored bytes only)\n', **is5_files()}
+    if content == 'installers':
+        scratch = directory / ('installer-scratch-' + stem)
+        try:
+            files = installer_files(scratch)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+    local = None
+    if content == 'local':
+        local = local_source(spec['source'])
+        files = {}
     if level > 1 and content is None:
         files['Long directory/Long optical file.bin'] = bytes(range(256)) * 33
     if spec.get('joliet') and content is None:
@@ -250,6 +338,10 @@ def generate(spec, directory, index=0, media_name=None):
             p = source / path
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(data)
+        if local is not None:
+            # A byte copy of the tree (never a link): the guest sees an original medium.
+            shutil.copytree(local, source, symlinks=False, dirs_exist_ok=True, ignore=shutil.ignore_patterns('*.receipt.json'))
+            files = {p.relative_to(source).as_posix(): None for p in source.rglob('*') if p.is_file()}
         for p in [*source.rglob('*'), source]:
             os.utime(p, (EPOCH, EPOCH))
         args = ['xorriso', '-as', 'mkisofs', '-iso-level', str(level),
@@ -269,8 +361,10 @@ def generate(spec, directory, index=0, media_name=None):
                             **({} if p.is_dir() else {'size': p.stat().st_size, 'sha256': sha(p)})})
         manifest = {'generator': 'xorriso', 'level': level, 'joliet': bool(spec.get('joliet')),
                     **({'content': content} if content else {}),
+                    **({'source': spec['source']} if local is not None else {}),
                     'seed': 1, 'path': str(image.resolve()), 'size': image.stat().st_size,
-                    'declared_files': {p: hashlib.sha256(b).hexdigest() for p, b in sorted(files.items())},
+                    'declared_files': {p: sha(source / p) if b is None else hashlib.sha256(b).hexdigest()
+                                       for p, b in sorted(files.items())},
                     'entries': entries, 'independent_tool': 'xorriso -osirrox on -extract /',
                     'tool_version': command(['xorriso', '-version']).stdout,
                     'extract_output': (result.stdout + result.stderr)[-3000:]}

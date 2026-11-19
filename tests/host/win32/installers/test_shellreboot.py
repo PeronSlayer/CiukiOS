@@ -22,13 +22,13 @@ import tempfile
 import unittest
 
 from scripts.win32 import installer_fixture as fixture
+from scripts.win32 import shellaudit_fixture
 from . import host_services
 from . import test_flow_fixtures as flow
 
 ROOT = Path(__file__).resolve().parents[4]
 OUT = flow.OUT
 SOURCE = ROOT / 'tests/win32/fixtures/installers/shellaudit.c'
-ADVAPI = ('RegCreateKeyExA', 'RegSetValueExA', 'RegQueryValueExA', 'RegCloseKey')
 
 
 def utf16(text):
@@ -48,20 +48,25 @@ class ShellRebootTests(unittest.TestCase):
         except FileNotFoundError as error:
             raise unittest.SkipTest(str(error)) from error
         (OUT / 'shellreboot').mkdir(parents=True, exist_ok=True)
-        cls.probe = fixture.authored_pe(OUT / 'shellreboot', 'shellaudit.exe', SOURCE, {n: 'advapi32' for n in ADVAPI})
+        cls.probe = shellaudit_fixture.build(OUT / 'shellreboot')
 
     @classmethod
     def tearDownClass(cls):
         cls.upper.BUILD = cls.saved
 
-    def run_probe(self, action):
+    def run_probe(self, action, args='', desktop=False):
         program = flow.h1_program(self.fixtures, self)
         library, _, _ = host_services.build_bridge(OUT / 'services')
         with tempfile.TemporaryDirectory(dir=OUT) as root:
             service = host_services.Services(root, library, program)
             try:
                 shutil.copyfile(self.probe, service.root / 'C/System/Win32/Fixtures/shellaudit.exe')
-                code, output = service.run('C:\\System\\Win32\\Fixtures\\shellaudit.exe')
+                shutil.copyfile(self.fixtures / 'child.exe', service.root / 'C/System/Win32/Fixtures/child.exe')
+                image = 'C:\\System\\Win32\\Fixtures\\shellaudit.exe'
+                child = service.start(image, '"' + image + '"' + (' ' + args if args else ''), desktop=desktop)
+                code, output = child.finish(120)
+                if service.failures:
+                    raise RuntimeError(str(service.failures))
                 self.assertEqual(code, 0, output[-4000:])
                 log = (service.root / 'C/WINDOWS/TEMP/SHELLAUD.LOG').read_text().splitlines()
                 action(service, dict(line.split('=', 1) for line in log))
@@ -90,6 +95,30 @@ class ShellRebootTests(unittest.TestCase):
             # installers write WININIT.INI themselves (Microsoft KB Q140570).
             self.assertEqual((facts['delay_move'], facts['delay_move_error'], facts['wininit_absent']), ('0', '120', '1'))
         self.run_probe(check)
+
+    def test_the_image_probe_copies_its_own_restart_children(self):
+        """fx-inst-acceptance: in the image shellaudit.exe has no help from a test, it copies the
+        authored child.exe it sits beside to the RunOnce/RunOnceEx targets."""
+        def check(service, facts):
+            self.assertEqual((facts['copy_once'], facts['copy_ex']), ('1', '1'))
+            temp = service.root / 'C/WINDOWS/TEMP'
+            child = (self.fixtures / 'child.exe').read_bytes()
+            self.assertEqual(((temp / 'ONCE.EXE').read_bytes(), (temp / 'EX.EXE').read_bytes()), (child, child))
+            start = len(service.trace)
+            service.restart()
+            spawned = [row[1] for row in service.trace[start:] if row[0] == 'spawn']
+            self.assertEqual(spawned, ['C:\\WINDOWS\\TEMP\\ONCE.EXE', 'C:\\WINDOWS\\TEMP\\EX.EXE'])
+        self.run_probe(check)
+
+    def test_program_manager_conversation(self):
+        """`shellaudit progman`: DDEML CreateGroup + AddItem + the Groups request, as an installer does."""
+        def check(service, facts):
+            for name in ('progman_init', 'progman_connect', 'progman_create', 'progman_additem', 'progman_groups_listed'):
+                self.assertEqual(facts.get(name), '1', (name, facts))
+            links = sorted(p.relative_to(service.root).as_posix() for p in service.root.rglob('*.lnk'))
+            self.assertEqual(links, ['C/WINDOWS/Start Menu/Programs/Ciuki Audit/Audit Item.lnk'])
+        # DDEML needs a window for the client (the stand-in desktop of the game-exec adapter).
+        self.run_probe(check, 'progman', desktop=True)
 
     def test_registrations_survive_and_the_restart_processes_them(self):
         def check(service, facts):

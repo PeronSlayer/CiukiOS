@@ -37,43 +37,9 @@ PRODUCT = '{C10C1000-0029-4000-8000-000000000001}'
 
 
 def build_pes(out):
-    """msidrive.exe, msica.dll and msimark.exe: authored i386 PEs linked
-    against import libraries of the real exports they use."""
-    from scripts.win32 import gdi32
-    out = Path(out)
-    out.mkdir(parents=True, exist_ok=True)
-    images = {}
-    for name, kind in (('msidrive', 'exe'), ('msica', 'dll'), ('msimark', 'exe')):
-        obj = out / (name + '.obj')
-        subprocess.run(['clang', *gdi32.FLAGS, '-c', str(HERE / (name + '.c')), '-o', str(obj)], check=True)
-        text = subprocess.run(['llvm-nm', '-u', str(obj)], check=True, capture_output=True, text=True).stdout
-        imports = {}
-        for symbol in re.findall(r'\bU (\S+)', text):
-            match = re.fullmatch(r'__imp__([A-Za-z][A-Za-z0-9_]*)@(\d+)', symbol)
-            if not match:
-                raise ValueError('unexpected import: ' + symbol)
-            function = match.group(1)
-            dll = ('msi' if function.startswith('Msi') else
-                   'advapi32' if function.startswith('Reg') else 'kernel32')
-            imports.setdefault(dll, set()).add(f'{function}@{match.group(2)}')
-        libraries = []
-        for dll, names in sorted(imports.items()):
-            definition = out / f'{name}-{dll}.def'
-            definition.write_text(f'LIBRARY {dll}.dll\nEXPORTS\n' + ''.join(f' {n}\n' for n in sorted(names)))
-            library = definition.with_suffix('.lib')
-            subprocess.run(['llvm-dlltool', '-m', 'i386', '-k', '-d', str(definition), '-l', str(library)], check=True)
-            libraries.append(str(library))
-        image = out / f'{name}.{kind}'
-        common = ['lld-link', '/machine:x86', '/nodefaultlib', '/safeseh:no', '/timestamp:0', '/incremental:no',
-                  '/subsystem:windows,4.0', '/osversion:4.0', '/out:' + str(image), str(obj), *libraries]
-        if kind == 'dll':
-            exports = out / f'{name}.def'
-            exports.write_text('LIBRARY msica.dll\nEXPORTS\n CiukiAction=_CiukiAction@4\n CiukiMark=_CiukiMark@4\n')
-            subprocess.run([*common, '/dll', '/entry:DllMain@12', '/base:0x10000000', '/def:' + str(exports)], check=True)
-        else:
-            subprocess.run([*common, '/entry:entry@0', '/base:0x00400000'], check=True)
-        images[image.name] = image
-    return images
+    """msidrive.exe, msica.dll and msimark.exe (scripts/win32/msi_fixture.py)."""
+    from scripts.win32 import msi_fixture
+    return msi_fixture.build_pes(out, HERE)
 
 
 def results(path):

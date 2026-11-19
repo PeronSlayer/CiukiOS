@@ -195,7 +195,90 @@ class _Case(unittest.TestCase):
         pass
 
 
-def run_one(name, seconds=None, options='defaults=4000,60'):
+ORDER = ('not-run', 'started', 'ui', 'copied', 'completed')
+POLL, SCAN = 0.25, 2.0      # seconds between exit checks / between stage evaluations
+CAP_FACTOR = 6              # wall-clock cap of an unbounded wait = CAP_FACTOR x the family's seconds
+TICKS = os.sysconf('SC_CLK_TCK')
+
+
+def rank(stage):
+    return ORDER.index(stage) if stage in ORDER else 0
+
+
+def cpu_seconds(process):
+    """utime+stime of a host process from /proc (a load-independent measure of progress)."""
+    try:
+        fields = Path('/proc/%d/stat' % process.pid).read_text().rsplit(')', 1)[1].split()
+        return (int(fields[11]) + int(fields[12])) / TICKS
+    except (OSError, IndexError, ValueError):
+        return 0.0
+
+
+def program_file_count(service):
+    """Files an installer left outside TEMP and the WINDOWS tree (the census stage `copied`)."""
+    root = service.root / 'C'
+    return sum(1 for p in root.rglob('*') if p.is_file() and 'System' not in p.relative_to(root).parts[:1]
+               and 'TEMP' not in p.parts and 'WINDOWS' not in p.parts)
+
+
+def live_stage(service, test_is5boot):
+    """(stage reached so far, progress signature) of a run in flight.
+
+    The stage markers are the ones the final measurement uses (a dialog or GDI
+    frame: `ui`; a file outside TEMP/WINDOWS: `copied`; the first process
+    exited 0 with every process gone: `completed`), so that a wait can end the
+    moment a marker is seen instead of at a wall-clock limit. The signature
+    (children, record lines, files, whole CPU seconds) only changes while the
+    installer works: a stall is the absence of change, whatever the host load.
+    """
+    children = list(service.children)
+    shown = frames = lines = 0
+    for c in children:
+        log = test_is5boot.records(c)
+        lines += log.count('\n')
+        frames += len(re.findall(r'^GAME frame n=\d+ kind=gdi ', log, re.M))
+        shown += bool(test_is5boot.dialog_shown(service, c))
+    files = program_file_count(service)
+    stage = 'started'
+    if shown or frames:
+        stage = 'ui'
+    if files:
+        stage = 'copied'
+    if children and all(c.process.poll() is not None for c in children) and children[0].process.returncode == 0 and files:
+        stage = 'completed'
+    cpu = int(sum(cpu_seconds(c.process) for c in children))
+    return stage, (len(children), lines, files, cpu)
+
+
+def wait_for(service, test_is5boot, began, limit, until=None, seconds=None):
+    """Wait for the installer; return why it stopped: `exit` (every process ended),
+    `marker` (stage `until` reached), `stall` (no progress for `limit` seconds) or `cap`.
+
+    `seconds` is the old fixed deadline (local diagnosis, --seconds=N). Without it
+    the wait ends on stage markers: a loaded host only makes the run longer, it
+    cannot lower the stage the way a time-limited count did."""
+    limit = max(limit, 60)   # a stall needs a minute without progress at least
+    last, changed, scanned = None, time.monotonic(), 0.0
+    cap = began + (seconds or limit * CAP_FACTOR)
+    while True:
+        now = time.monotonic()
+        if all(c.process.poll() is not None for c in list(service.children)):
+            return 'exit'
+        if now >= cap:
+            return 'cap' if not seconds else 'deadline'
+        if seconds is None and now - scanned >= SCAN:
+            scanned = now
+            stage, signature = live_stage(service, test_is5boot)
+            if until and until != 'completed' and rank(stage) >= rank(until):
+                return 'marker'
+            if signature != last:
+                last, changed = signature, now
+            elif now - changed >= limit:
+                return 'stall'
+        time.sleep(POLL)
+
+
+def run_one(name, seconds=None, options='defaults=4000,60', until=None):
     # Local diagnosis only (CIUKI_CENSUS_OPTIONS): extra H1 game-exec settings.
     options = (options + ' ' + os.environ.get('CIUKI_CENSUS_OPTIONS', '')).strip()
     family, medium, entry, limit = FAMILIES[name]
@@ -253,11 +336,7 @@ def run_one(name, seconds=None, options='defaults=4000,60'):
                                       'C:\\WINDOWS\\SYSTEM\\msiexec.exe /i "D:\\' + entry + '"', 'D:\\')
             else:
                 child = service.start('D:\\' + entry, '"D:\\' + entry + '"', 'D:\\')
-            deadline = began + (seconds or limit)
-            while time.monotonic() < deadline:
-                if all(c.process.poll() is not None for c in list(service.children)):
-                    break
-                time.sleep(0.25)
+            result['wait'] = wait_for(service, test_is5boot, began, limit, until, seconds)
             result['seconds'] = round(time.monotonic() - began, 1)
             result['timeout'] = any(c.process.poll() is None for c in list(service.children))
             procs = []
@@ -314,6 +393,8 @@ def run_one(name, seconds=None, options='defaults=4000,60'):
                 stage = 'copied'
             if not result['timeout'] and procs and procs[0]['exit'] == 0 and result['written']['program_files']:
                 stage = 'completed'
+            if result['wait'] == 'marker' and rank(until) > rank(stage):
+                stage = until   # the marker was seen live (a file may be gone again by now)
             result['stage'] = stage
     except unittest.SkipTest as skip:
         result['stage'] = 'skipped: %s' % skip

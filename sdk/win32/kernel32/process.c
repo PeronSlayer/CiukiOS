@@ -255,8 +255,11 @@ void W32API GetStartupInfoW(struct startup_a *out) {
  * wait_input_idle) waits up to 30 seconds through USER's WaitForInputIdle
  * when user32 is loaded in the caller. Installers and autorun launchers
  * look for the child's window or start a DDE conversation right after
- * the call. A child without a message queue answers at once
- * (ERROR_NOT_GUI_PROCESS), as before. */
+ * the call. A console child answers at once (ERROR_NOT_GUI_PROCESS); a
+ * GUI-subsystem child that has not created its message queue yet is not idle:
+ * the wait goes on until its first GetMessage, PeekMessage or WaitMessage
+ * with nothing pending, its exit or the 30 seconds (fx-inst-acceptance;
+ * Windows 95/98 WinExec waits for the first GetMessage). */
 /* Weak for the hosted kernel32 harnesses that link only this unit's peers. */
 extern HANDLE W32API GetModuleHandleA(const char *) __attribute__((weak));
 extern void *W32API GetProcAddress(HANDLE, const char *) __attribute__((weak));

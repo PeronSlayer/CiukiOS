@@ -234,6 +234,12 @@ def build(out=None):
     from scripts.win32 import restart_fixture
     restart=restart_fixture.build(fixture_source,out)
     hashes[restart.name]=hashlib.sha256(restart.read_bytes()).hexdigest()
+    # fx-inst-acceptance: the authored shell/restart probe the QEMU cases
+    # acc-installer-restart and acc-installer-progman start from /System/Win32/Fixtures.
+    from scripts.win32 import shellaudit_fixture
+    audit=shellaudit_fixture.build(fixture_source/'shellaudit')
+    shutil.copyfile(audit,fixture_source/audit.name)
+    hashes[audit.name]=hashlib.sha256((fixture_source/audit.name).read_bytes()).hexdigest()
     # Same authored PE bytes under a separate, explicitly shimmed identity.
     shutil.copyfile(fixture_source/'console.exe',fixture_source/'shim-fixture.exe')
     hashes['shim-fixture.exe']=hashlib.sha256((fixture_source/'shim-fixture.exe').read_bytes()).hexdigest()
