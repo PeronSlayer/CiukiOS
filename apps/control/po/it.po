@@ -8296,6 +8296,38 @@ msgid "Measurement system:"
 msgstr "Sistema di misura:"
 
 #: apps/control/regional.inc
+msgid "List separator:"
+msgstr "Separatore di elenco:"
+
+#: apps/control/regional.inc
+msgid "Display leading zeroes:"
+msgstr "Zeri iniziali:"
+
+#: apps/control/regional.inc
+msgid "Negative sign symbol:"
+msgstr "Simbolo del segno negativo:"
+
+#: apps/control/regional.inc
+msgid "Positive sign symbol:"
+msgstr "Simbolo del segno positivo:"
+
+#: apps/control/regional.inc
+msgid "First day of week:"
+msgstr "Primo giorno della settimana:"
+
+#: apps/control/regional.inc
+msgid "First week of year:"
+msgstr "Prima settimana dell'anno:"
+
+#: apps/control/regional.inc
+msgid "Paper size:"
+msgstr "Formato carta:"
+
+#: apps/control/regional.inc
+msgid "Year and month:"
+msgstr "Anno e mese:"
+
+#: apps/control/regional.inc
 msgid "Invalid regional format. Check the field and its allowed values."
 msgstr "Formato internazionale non valido. Controllare il campo e i valori consentiti."
 
@@ -8342,10 +8374,6 @@ msgstr "Metrico"
 #: apps/control/regional.inc
 msgid "U.S."
 msgstr "Statunitense"
-
-#: apps/control/regional.inc
-msgid "Digit grouping uses the size selected on the Number tab."
-msgstr "Il raggruppamento usa il numero di cifre scelto nella scheda Numeri."
 
 #: apps/control/regional.inc
 msgid "Choose how the example date or time should appear."

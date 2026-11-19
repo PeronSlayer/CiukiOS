@@ -21,6 +21,7 @@ def build(out,base,flags):
         imported.setdefault(dll,set()).update(stubs.acceptance_imports(dll))
         # fx-w32exports: Windows 98 WINMM export obligations.
         imported[dll].update(win98_exports.names(dll))
+        imported[dll].update(f'#{n}' for n in win98_exports.unnamed(dll))  # ordinal-only slots
     # Actual i386 import decoration. These are original kernel32 endpoints.
     imports={'GetProcessHeap':0,'HeapAlloc':12,'HeapFree':12,'CreateThread':24,
              'CreateEventA':16,'ResetEvent':4,'WaitForSingleObject':8,
@@ -61,7 +62,12 @@ def build(out,base,flags):
         subprocess.run(['clang',*flags,'-c',str(ROOT/'sdk/win32/services/bytes.c'),'-o',str(obj)],check=True)
         objects.append(str(obj))
         if dll=='dsound.dll':objects.append(str(out/'audio-helpers.obj'))
-        missing=sorted(imported.get(dll,set())-public)
+        # fx-gap61 g61w32r3: Windows 98 exports that are another export under a second name.
+        for alias,target in win98_exports.ALIASES.get(dll,{}).items():
+            if target in exports and alias not in exports:exports[alias]=exports[target];public.add(alias)
+        # Ordinal imports of a Windows 98 ordinal that has a named export resolve by the pinned ordinal.
+        pinned=set(win98_exports.pins(dll).values())
+        missing=sorted(n for n in imported.get(dll,set())-public if not (n.startswith('#') and int(n[1:]) in pinned))
         lacking=win98_exports.implemented(dll)-public
         if lacking:raise ValueError(dll+' lacks Windows 98 implementations: '+', '.join(sorted(lacking)))
         # f5-15B: winmm ordinal 2 is PlaySound (Wine 10.0 dlls/winmm/winmm.spec
@@ -89,14 +95,14 @@ def build(out,base,flags):
             for i,name in enumerate(missing)))
         target=lambda i,name:typed[name][1] if name in typed else f'missing{i}'
         obj=out/(dll+'-remainder.obj');subprocess.run(['clang',*flags,'-c',str(remainder),'-o',str(obj)],check=True);objects.append(str(obj))
-        definition=out/(dll+'.def');definition.write_text('LIBRARY '+dll+'\nEXPORTS\n'+aliases+''.join(f' {name}={symbol}'+(f' @{DS_ORDINALS[name]}' if dll=='dsound.dll' and name in DS_ORDINALS else '')+'\n' for name,symbol in sorted(exports.items()) if name!='_fltused')+''.join((f' ordinal_{name[1:]}=missing{i} @{name[1:]} NONAME' if name.startswith('#') else f' {name}={target(i,name)}')+'\n' for i,name in enumerate(missing)))
+        definition=out/(dll+'.def');definition.write_text('LIBRARY '+dll+'\nEXPORTS\n'+aliases+''.join(f' {name}={symbol}'+(f' @{DS_ORDINALS[name]}' if dll=='dsound.dll' and name in DS_ORDINALS else '')+win98_exports.pin_suffix(dll,name)+'\n' for name,symbol in sorted(exports.items()) if name!='_fltused')+''.join((f' ordinal_{name[1:]}=missing{i} @{name[1:]} NONAME' if name.startswith('#') else f' {name}={target(i,name)}'+win98_exports.pin_suffix(dll,name))+'\n' for i,name in enumerate(missing)))
         image=out/dll
         subprocess.run(['lld-link','/machine:x86','/dll','/entry:AudioDllMain@12' if dll=='winmm.dll' else '/noentry','/nodefaultlib','/safeseh:no','/timestamp:0','/incremental:no','/fixed','/base:'+hex(base),'/def:'+str(definition),'/out:'+str(image),*objects,str(out/'generated'/(dll[:-4]+'.res')),str(out/'ntdll.lib'),str(out/'audio-kernel32.lib'),*([str(out/'audio-winmm.lib')] if dll=='dsound.dll' else [])],check=True)
         raw=image.read_bytes()
         from scripts.win32.census import PE
         size=PE(raw).size
         result.append({'name':dll,'path':dll,'base':base,'size':size,'sha256':hashlib.sha256(raw).hexdigest(),'version':stubs.image_version(raw)})
-        (out/(dll+'-coverage.json')).write_text(json.dumps({n:'implemented' if n in public or n in aliased else 'W21 stub' for n in sorted(imported.get(dll,set()))},indent=2)+'\n')
+        (out/(dll+'-coverage.json')).write_text(json.dumps({n:'implemented' if n in public or n in aliased else 'W21 stub' for n in sorted(imported.get(dll,set())) if not (dll=='winmm.dll' and n in {f'#{o}' for o in win98_exports.unnamed(dll)})},indent=2)+'\n')
         base+=(size+65535)&~65535
     return result
 

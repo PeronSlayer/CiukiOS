@@ -63,6 +63,8 @@ struct w16_group {
     bool dying, used;
 };
 
+struct vfs;
+struct vfs_watch;
 struct w32_apc_node {
     struct w32_apc_node *next;
     uint32_t routine, argument, low, high;
@@ -118,6 +120,7 @@ struct w32_object {
             uint32_t comm_timeouts[5], comm_mask, comm_outputs;
         } file;
         struct ciuki_credential token;
+        struct { struct vfs *vfs; struct vfs_watch *watch; } change; /* W32_OBJ_CHANGE */
         void *section;
     } u;
 };

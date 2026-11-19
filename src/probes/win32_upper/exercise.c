@@ -220,6 +220,66 @@ static int exercise(const char *name, void *m, const struct w32_upper_env *e, ui
         STEP(SQLInstallerError(1, &code, 0, 0, 0) == 100);
         return 1;
     }
+    if (same(name, "advcrypt.dll")) {
+        /* fx-gap61 (g61w32r3): the NTDLL message digests this module exports for BCRYPT:
+         * MD5 of "abc" is 900150983cd24fb0d6963f7d28e17f72 (RFC 1321, A.5). Pure. */
+        PROC(MD5Init, void, W32API, (void *));
+        PROC(MD5Update, void, W32API, (void *, const uint8_t *, uint32_t));
+        PROC(MD5Final, void, W32API, (void *));
+        STEP(MD5Init && MD5Update && MD5Final);
+        struct { uint32_t i[2]; uint32_t buf[4]; uint8_t in[64]; uint8_t digest[16]; } md5;
+        MD5Init(&md5);
+        MD5Update(&md5, (const uint8_t *)"abc", 3);
+        MD5Final(&md5);
+        STEP(md5.digest[0] == 0x90 && md5.digest[1] == 0x01 && md5.digest[15] == 0x72);
+        return 1;
+    }
+    if (same(name, "bcrypt.dll")) {
+        /* MD5 of "abc" through the algorithm provider (hash path only: no Unix library). */
+        PROC(BCryptOpenAlgorithmProvider, int32_t, W32API, (void **, const uint16_t *, const uint16_t *, DWORD));
+        PROC(BCryptCreateHash, int32_t, W32API, (void *, void **, uint8_t *, DWORD, uint8_t *, DWORD, DWORD));
+        PROC(BCryptHashData, int32_t, W32API, (void *, uint8_t *, DWORD, DWORD));
+        PROC(BCryptFinishHash, int32_t, W32API, (void *, uint8_t *, DWORD, DWORD));
+        PROC(BCryptDestroyHash, int32_t, W32API, (void *));
+        PROC(BCryptCloseAlgorithmProvider, int32_t, W32API, (void *, DWORD));
+        STEP(BCryptOpenAlgorithmProvider && BCryptCreateHash && BCryptHashData && BCryptFinishHash &&
+             BCryptDestroyHash && BCryptCloseAlgorithmProvider);
+        static const uint16_t md5_name[] = {'M', 'D', '5', 0};
+        void *algorithm = 0, *hash = 0;
+        uint8_t digest[16];
+        STEP(BCryptOpenAlgorithmProvider(&algorithm, md5_name, 0, 0) == 0);
+        STEP(BCryptCreateHash(algorithm, &hash, 0, 0, 0, 0, 0) == 0);
+        STEP(BCryptHashData(hash, (uint8_t *)"abc", 3, 0) == 0);
+        STEP(BCryptFinishHash(hash, digest, sizeof(digest), 0) == 0);
+        STEP(digest[0] == 0x90 && digest[15] == 0x72);
+        STEP(BCryptDestroyHash(hash) == 0 && BCryptCloseAlgorithmProvider(algorithm, 0) == 0);
+        return 1;
+    }
+    if (same(name, "rsaenh.dll")) {
+        /* The provider entry points CryptAcquireContext binds. Contradictory container flags
+         * (CRYPT_NEWKEYSET | CRYPT_DELETEKEYSET) are refused with NTE_BAD_FLAGS before any key
+         * container, registry or user name is read. */
+        PROC(CPAcquireContext, BOOL, W32API, (uintptr_t *, char *, DWORD, void *));
+        PROC(CPReleaseContext, BOOL, W32API, (uintptr_t, DWORD));
+        STEP(CPAcquireContext && CPReleaseContext);
+        uintptr_t provider = 0;
+        char container[] = "ciuki";
+        STEP(!CPAcquireContext(&provider, container, 0x18u, 0) && e->last_error() == 0x80090009u);
+        return 1;
+    }
+    if (same(name, "serialui.dll")) {
+        /* The provider KERNEL32's GetDefaultCommConfig calls: a buffer smaller than COMMCONFIG
+         * reports ERROR_INSUFFICIENT_BUFFER (122) with the size needed (52), a name that is not
+         * COM1..COM9 ERROR_BADKEY (1010); neither touches the registry. */
+        PROC(drvGetDefaultCommConfigA, DWORD, W32API, (const char *, void *, DWORD *));
+        STEP(drvGetDefaultCommConfigA);
+        uint8_t config[64];
+        DWORD size = 4;
+        STEP(drvGetDefaultCommConfigA("COM1", config, &size) == 122 && size == 52);
+        size = sizeof(config);
+        STEP(drvGetDefaultCommConfigA("LPT1", config, &size) == 1010);
+        return 1;
+    }
     if (same(name, "msvcrt.dll")) {
         PROC(malloc, void *, CDECL, (uint32_t));
         PROC(free, void, CDECL, (void *));

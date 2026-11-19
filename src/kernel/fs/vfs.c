@@ -242,6 +242,7 @@ void vfs_destroy(struct vfs *v) {
     if (vfs_network_destroy) vfs_network_destroy(v);
     vfs_chain_forget(v,0);
     lookup_cache_free(v);
+    for (unsigned i=0;i<VFS_WATCHES;i++) { fs_free(v->watches[i]); v->watches[i]=0; }
     for (unsigned d=0;d<26;d++) fs_lock_destroy(&v->volume_lock[d]);
     fs_event_destroy(&v->startup_event);
     fs_event_destroy(&v->volume_changed); fs_lock_destroy(&v->identity_lock); fs_lock_destroy(&v->lock);
@@ -698,6 +699,7 @@ static uint64_t identity_generation(struct vfs *v, struct fat_volume *vol) {
     (void)v;
     return (uint64_t)vol->identity_mount_generation<<32 | (vol->dev ? vol->dev->media_generation : 0);
 }
+static void watch_volume_changed(struct vfs *, struct fat_volume *, bool gone);
 /* f3-51c write generations, identity_lock held. */
 static void change_record(struct vfs *v, struct fat_volume *vol, uint32_t parent, uint32_t index) {
     uint64_t mount=identity_generation(v,vol);
@@ -842,6 +844,7 @@ void vfs_identity_expire(struct vfs *v, struct fat_volume *vol) {
     v->change_floor=++v->change_sequence;
     for (unsigned i=0;i<VFS_VERSION_PINS;i++) if (v->version_watches[i].volume==vol && v->version_watches[i].refs)
         v->version_watches[i].sequence=v->change_floor;
+    watch_volume_changed(v,vol,false);
     fs_lock_drop(&v->identity_lock);
 }
 void vfs_raw_changed(struct vfs *v, struct fat_volume *vol) {
@@ -955,9 +958,155 @@ bool vfs_identity_busy(struct vfs *v, struct fat_volume *vol) {
     }
     fs_lock_drop(&v->identity_lock); return busy;
 }
+/* fx-gap61 w32r3: directory change notifications (vfs.h). identity_lock held
+ * by every function below except the three public entry points. */
+static uint32_t watch_key(const struct fat_volume *vol, uint32_t cluster) { return cluster==vol->root ? 0 : cluster; }
+static bool watch_has(const struct vfs_watch *w, uint32_t dir) {
+    if (w->wide) return true;
+    if (!w->subtree) return dir==w->dir;
+    for (unsigned i=0;i<w->ndirs;i++) if (w->dirs[i]==dir) return true;
+    return false;
+}
+static void watch_hit(struct vfs_watch *w) { w->pending=true; if (w->signal) w->signal(w->context); }
+static void watch_notify(struct vfs *v, struct fat_volume *vol, uint32_t parent, uint32_t classes) {
+    if (!classes) return;
+    parent=watch_key(vol,parent);
+    for (unsigned i=0;i<VFS_WATCHES;i++) {
+        struct vfs_watch *w=v->watches[i];
+        if (w && w->volume==vol && (w->filter&classes) && watch_has(w,parent)) watch_hit(w);
+    }
+}
+/* A directory appeared in (or moved into) the tree of every subtree watch
+ * that covers `parent`; `exact` is false for a moved directory, whose own
+ * subdirectories are unknown. */
+static void watch_dir_added(struct vfs *v, struct fat_volume *vol, uint32_t parent, uint32_t child, bool exact) {
+    parent=watch_key(vol,parent); child=watch_key(vol,child);
+    for (unsigned i=0;i<VFS_WATCHES;i++) {
+        struct vfs_watch *w=v->watches[i];
+        if (!w || w->volume!=vol || !w->subtree || w->wide || !watch_has(w,parent)) continue;
+        if (!exact) w->wide=true;
+        if (!child || watch_has(w,child)) continue;
+        if (w->ndirs<VFS_WATCH_DIRS) w->dirs[w->ndirs++]=child; else w->wide=true;
+    }
+}
+static void watch_dir_removed(struct vfs *v, struct fat_volume *vol, uint32_t child) {
+    child=watch_key(vol,child);
+    if (!child) return;
+    for (unsigned i=0;i<VFS_WATCHES;i++) {
+        struct vfs_watch *w=v->watches[i];
+        if (!w || w->volume!=vol || !w->subtree) continue;
+        for (unsigned k=1;k<w->ndirs;k++) if (w->dirs[k]==child) { w->dirs[k]=w->dirs[--w->ndirs]; break; }
+    }
+}
+static void watch_event(struct vfs *v, struct fat_volume *vol, const struct fat_entry *old,
+                        const struct fat_entry *entry, enum fat_identity_change why) {
+    bool any=false;
+    for (unsigned i=0;i<VFS_WATCHES && !any;i++) any=v->watches[i] && v->watches[i]->volume==vol;
+    if (!any || !old) return;
+    uint32_t names=(old->attr&FAT_ATTR_DIR) ? VFS_NOTIFY_DIR_NAME : VFS_NOTIFY_FILE_NAME;
+    switch (why) {
+    case FAT_ID_CREATE:
+        watch_notify(v,vol,old->parent,names);
+        if (old->attr&FAT_ATTR_DIR) watch_dir_added(v,vol,old->parent,old->first,true);
+        break;
+    case FAT_ID_UNLINK:
+        watch_notify(v,vol,old->parent,names);
+        if (old->attr&FAT_ATTR_DIR) watch_dir_removed(v,vol,old->first);
+        break;
+    case FAT_ID_RENAME:
+        watch_notify(v,vol,old->parent,names);
+        if (entry && watch_key(vol,entry->parent)!=watch_key(vol,old->parent)) {
+            watch_notify(v,vol,entry->parent,names);
+            if (old->attr&FAT_ATTR_DIR) {
+                watch_dir_removed(v,vol,old->first);
+                watch_dir_added(v,vol,entry->parent,entry->first,false);
+            }
+        }
+        break;
+    case FAT_ID_WRITE:
+    case FAT_ID_TRUNCATE:
+        if (!(old->attr&FAT_ATTR_DIR)) watch_notify(v,vol,old->parent,VFS_NOTIFY_SIZE|VFS_NOTIFY_LAST_WRITE);
+        break;
+    case FAT_ID_ATTR: {
+        uint32_t classes=0;
+        if (entry) {
+            if (old->attr!=entry->attr) classes|=VFS_NOTIFY_ATTRIBUTES;
+            if (old->times.write_date!=entry->times.write_date || old->times.write_time!=entry->times.write_time)
+                classes|=VFS_NOTIFY_LAST_WRITE;
+            if (old->times.access_date!=entry->times.access_date) classes|=VFS_NOTIFY_LAST_ACCESS;
+            if (old->times.create_date!=entry->times.create_date || old->times.create_time!=entry->times.create_time ||
+                old->times.create_tenths!=entry->times.create_tenths) classes|=VFS_NOTIFY_CREATION;
+        }
+        watch_notify(v,vol,old->parent,classes);
+        break;
+    }
+    default: break;
+    }
+}
+/* Every watch of the volume: anything may have changed (raw write, removal). */
+static void watch_volume_changed(struct vfs *v, struct fat_volume *vol, bool gone) {
+    for (unsigned i=0;i<VFS_WATCHES;i++) {
+        struct vfs_watch *w=v->watches[i];
+        if (!w || w->volume!=vol) continue;
+        if (gone) w->volume=0;
+        watch_hit(w);
+    }
+}
+int vfs_watch_add_locked(struct vfs *v, struct fat_volume *vol, uint32_t dir, bool subtree, uint32_t filter,
+                         uint32_t owner, void (*signal)(void *), void *context, struct vfs_watch **out) {
+    if (!vol || !filter || (filter&~VFS_NOTIFY_ALL)) return -FS_EINVAL;
+    struct vfs_watch *w=fs_alloc(sizeof(*w)); if (!w) return -FS_ENOMEM;
+    memset(w,0,sizeof(*w));
+    w->volume=vol; w->mount=identity_generation(v,vol); w->dir=watch_key(vol,dir); w->filter=filter; w->owner=owner;
+    w->subtree=subtree; w->dirs[0]=w->dir; w->ndirs=1; w->signal=signal; w->context=context;
+    unsigned slot=VFS_WATCHES, mine=0;
+    fs_lock_take(&v->identity_lock);
+    for (unsigned i=0;i<VFS_WATCHES;i++) {
+        if (!v->watches[i]) { if (slot==VFS_WATCHES) slot=i; }
+        else if (v->watches[i]->owner==owner) mine++;
+    }
+    if (slot==VFS_WATCHES || mine>=VFS_WATCH_OWNER) { fs_lock_drop(&v->identity_lock); fs_free(w); return -FS_ENOSPC; }
+    v->watches[slot]=w;
+    fs_lock_drop(&v->identity_lock);
+    /* Registered first: a directory created while the tree is read is added by
+     * its own event. The scan walks the set as it grows. */
+    for (unsigned i=0;subtree && i<VFS_WATCH_DIRS;i++) {
+        fs_lock_take(&v->identity_lock);
+        bool more=i<w->ndirs && !w->wide; uint32_t cluster=more ? w->dirs[i] : 0;
+        fs_lock_drop(&v->identity_lock);
+        if (!more) break;
+        uint32_t cursor=0; struct fat_entry e;
+        while (!vfs_dir_step_locked(v,vol,cluster ? cluster : vol->root,0,&cursor,&e,false)) {
+            if (!(e.attr&FAT_ATTR_DIR) || !e.first || (e.name[0]=='.' && (!e.name[1] || (e.name[1]=='.' && !e.name[2])))) continue;
+            fs_lock_take(&v->identity_lock);
+            watch_dir_added(v,vol,cluster,e.first,true);
+            fs_lock_drop(&v->identity_lock);
+        }
+    }
+    *out=w;
+    return 0;
+}
+void vfs_watch_rearm(struct vfs *v, struct vfs_watch *w) {
+    fs_lock_take(&v->identity_lock); w->pending=false; fs_lock_drop(&v->identity_lock);
+}
+void vfs_watch_remove(struct vfs *v, struct vfs_watch *w) {
+    if (!w) return;
+    fs_lock_take(&v->identity_lock);
+    for (unsigned i=0;i<VFS_WATCHES;i++) if (v->watches[i]==w) v->watches[i]=0;
+    fs_lock_drop(&v->identity_lock);
+    fs_free(w);
+}
 static void identity_change(void *ctx, struct fat_volume *vol, const struct fat_entry *old,
                              const struct fat_entry *entry, enum fat_identity_change why) {
     struct vfs *v=ctx;
+    if (why==FAT_ID_CREATE || why==FAT_ID_ATTR) {
+        /* fx-gap61 w32r3: no identity to retire; only the directory watches. */
+        fs_lock_take(&v->identity_lock);
+        if (why==FAT_ID_CREATE) change_record(v,vol,old->parent,old->index);
+        watch_event(v,vol,old,entry,why);
+        fs_lock_drop(&v->identity_lock);
+        return;
+    }
     /* Background recovery runs under the volume's mutation guard with the
      * namespace released. Publish every frontend's metadata under the short
      * namespace lock before any detached cluster can be reclaimed. */
@@ -993,6 +1142,7 @@ static void identity_change(void *ctx, struct fat_volume *vol, const struct fat_
         }
         else invalidate_pages(v,id); /* writes/truncate also invalidate partial EOF pages */
     }
+    if (why!=FAT_ID_REPAIR) watch_event(v,vol,old,entry,why);
     fs_lock_drop(&v->identity_lock);
     if (repair) fs_lock_drop(&v->lock);
 }
@@ -1305,6 +1455,7 @@ int vfs_detach_locked(struct vfs *v, unsigned d) {
         if(v->policy[d]) { v->policy[d]->ready=false; v->policy[d]=0; }
         if (px_volume_detached) px_volume_detached(v,d);
         vfs_identity_expire(v,vol); vol->identity_changed=0; vol->identity_ctx=0;
+        fs_lock_take(&v->identity_lock); watch_volume_changed(v,vol,true); fs_lock_drop(&v->identity_lock);
         vol->io_window=0; vol->io_window_ctx=0;
         v->volumes[d]=0; v->generation[d]++; namespace_changed();
         for (unsigned i=0;i<VFS_TABLES;i++) if (v->tables[i]) {

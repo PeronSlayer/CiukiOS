@@ -1,0 +1,124 @@
+CiukiOS Wine 10.0: rsaenh-no-dpapi
+Pinned base: b073859675060c9211fcbccfd90e4e87520dc2c2
+Modified by CiukiOS, 2026-11-19. LGPL-2.1-or-later.
+RSAENH as the provider image of the Microsoft Base Cryptographic Provider.
+Windows 98 has no DPAPI (CRYPT32 CryptProtectData/CryptUnprotectData), which
+Wine uses to protect persistent key container blobs: the blobs are stored as
+exported in the container's registry key. The containers live under
+Software\Microsoft\Cryptography\UserKeys (HKCU) and ...\MachineKeys (HKLM), the
+CryptoAPI 1.0 locations, not under a Wine key. RtlGenRandom comes from ADVCRYPT
+(0043), BCRYPT supplies the hashes (0044) and msvcrt.dll the CRT (as 0004).
+A verify context (CRYPT_VERIFYCONTEXT) has no key container and no longer asks for the
+user name, so it works before a user has logged on.
+--- a/dlls/rsaenh/Makefile.in
++++ b/dlls/rsaenh/Makefile.in
+@@ -1,6 +1,6 @@
+ MODULE    = rsaenh.dll
+ IMPORTLIB = rsaenh
+-IMPORTS   = bcrypt crypt32 advapi32
++IMPORTS   = bcrypt advcrypt advapi32 msvcrt
+ 
+ SOURCES = \
+ 	aes.c \
+--- a/dlls/rsaenh/rsaenh.c
++++ b/dlls/rsaenh/rsaenh.c
+@@ -38,6 +38,23 @@
+ #include "aclapi.h"
+ #include "wine/debug.h"
+ 
++/* CiukiOS: Windows 98 has no DPAPI (CRYPT32 CryptProtectData and
++ * CryptUnprotectData are Windows 2000). The key blobs of a persistent key
++ * container are stored in its registry key as exported, the registry key
++ * (HKEY_CURRENT_USER for a user key set, HKEY_LOCAL_MACHINE for a machine key
++ * set) being their access boundary; this keeps containers persistent
++ * instead of silently dropping them. */
++static BOOL ciuki_copy_blob(const DATA_BLOB *in, DATA_BLOB *out)
++{
++    out->pbData = LocalAlloc(LMEM_FIXED, in->cbData ? in->cbData : 1);
++    if (!out->pbData) return FALSE;
++    memcpy(out->pbData, in->pbData, in->cbData);
++    out->cbData = in->cbData;
++    return TRUE;
++}
++#define CryptProtectData(in, descr, entropy, reserved, prompt, flags, out) ciuki_copy_blob(in, out)
++#define CryptUnprotectData(in, descr, entropy, reserved, prompt, flags, out) ciuki_copy_blob(in, out)
++
+ WINE_DEFAULT_DEBUG_CHANNEL(crypt);
+ 
+ #define RSAENH_MAGIC_KEY           0x73620457u
+@@ -154,7 +171,13 @@
+ #define RSAENH_SSL3_VERSION_MINOR         0
+ #define RSAENH_TLS1_VERSION_MAJOR         3
+ #define RSAENH_TLS1_VERSION_MINOR         1
+-#define RSAENH_REGKEY "Software\\Wine\\Crypto\\RSA\\%s"
++/* CiukiOS: persistent key containers live where CryptoAPI 1.0 keeps them,
++ * Software\\Microsoft\\Cryptography\\UserKeys in HKEY_CURRENT_USER and
++ * ...\\MachineKeys in HKEY_LOCAL_MACHINE (CRYPT_MACHINE_KEYSET), not under a
++ * Wine key. RSAENH_REGKEY is the longer of the two (buffer sizes). */
++#define RSAENH_REGKEY "Software\\Microsoft\\Cryptography\\MachineKeys\\%s"
++#define RSAENH_USER_REGKEY "Software\\Microsoft\\Cryptography\\UserKeys\\%s"
++#define RSAENH_REGKEY_FOR(flags) (((flags) & CRYPT_MACHINE_KEYSET) ? RSAENH_REGKEY : RSAENH_USER_REGKEY)
+ 
+ #define RSAENH_MIN(a,b) ((a)<(b)?(a):(b))
+ /******************************************************************************
+@@ -1214,15 +1237,15 @@
+     CHAR szRSABase[sizeof(RSAENH_REGKEY) + MAX_PATH];
+     HKEY hRootKey;
+ 
+-    sprintf(szRSABase, RSAENH_REGKEY, pKeyContainer->szName);
++    sprintf(szRSABase, RSAENH_REGKEY_FOR(pKeyContainer->dwFlags), pKeyContainer->szName);
+ 
+     if (pKeyContainer->dwFlags & CRYPT_MACHINE_KEYSET)
+         hRootKey = HKEY_LOCAL_MACHINE;
+     else
+         hRootKey = HKEY_CURRENT_USER;
+ 
+-    /* @@ Wine registry key: HKLM\Software\Wine\Crypto\RSA */
+-    /* @@ Wine registry key: HKCU\Software\Wine\Crypto\RSA */
++    /* @@ CiukiOS registry key: HKLM\Software\Microsoft\Cryptography\MachineKeys */
++    /* @@ CiukiOS registry key: HKCU\Software\Microsoft\Cryptography\UserKeys */
+     return RegCreateKeyExA(hRootKey, szRSABase, 0, NULL,
+                            REG_OPTION_NON_VOLATILE, sam, NULL, phKey, NULL)
+                            == ERROR_SUCCESS;
+@@ -1245,15 +1268,15 @@
+     CHAR szRSABase[sizeof(RSAENH_REGKEY) + MAX_PATH];
+     HKEY hRootKey;
+ 
+-    sprintf(szRSABase, RSAENH_REGKEY, pszContainerName);
++    sprintf(szRSABase, RSAENH_REGKEY_FOR(dwFlags), pszContainerName);
+ 
+     if (dwFlags & CRYPT_MACHINE_KEYSET)
+         hRootKey = HKEY_LOCAL_MACHINE;
+     else
+         hRootKey = HKEY_CURRENT_USER;
+ 
+-    /* @@ Wine registry key: HKLM\Software\Wine\Crypto\RSA */
+-    /* @@ Wine registry key: HKCU\Software\Wine\Crypto\RSA */
++    /* @@ CiukiOS registry key: HKLM\Software\Microsoft\Cryptography\MachineKeys */
++    /* @@ CiukiOS registry key: HKCU\Software\Microsoft\Cryptography\UserKeys */
+     return RegOpenKeyExA(hRootKey, szRSABase, 0, access, phKey) ==
+                          ERROR_SUCCESS;
+ }
+@@ -1272,7 +1295,7 @@
+     CHAR szRegKey[sizeof(RSAENH_REGKEY) + MAX_PATH];
+     HKEY hRootKey;
+ 
+-    sprintf(szRegKey, RSAENH_REGKEY, pszContainerName);
++    sprintf(szRegKey, RSAENH_REGKEY_FOR(dwFlags), pszContainerName);
+ 
+     if (dwFlags & CRYPT_MACHINE_KEYSET)
+         hRootKey = HKEY_LOCAL_MACHINE;
+@@ -2212,6 +2235,13 @@
+     {
+         lstrcpynA(szKeyContainerName, pszContainer, MAX_PATH);
+     } 
++    else if (dwFlags & CRYPT_VERIFYCONTEXT)
++    {
++        /* CiukiOS: a verify context has no key container, so no user name is
++         * needed; it must work before a user has logged on (a service, an
++         * installer at logon time), where GetUserName fails. */
++        szKeyContainerName[0] = 0;
++    }
+     else
+     {
+         DWORD dwLen = sizeof(szKeyContainerName);

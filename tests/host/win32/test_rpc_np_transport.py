@@ -112,7 +112,7 @@ class RpcLocalTransportTests(unittest.TestCase):
         k32 = 'sdk/win32/kernel32/'
         sources = ['tests/host/win32/rpc_np_transport_test.c', 'tests/host/win32/npipe_gate.c',
                    'tests/host/win32/npipe_unused.c', k32 + 'npipe.c', k32 + 'files.c', k32 + 'text.c',
-                   k32 + 'wide.c']
+                   k32 + 'wide.c', k32 + 'dirs.c']
         subprocess.run(['clang', '-m32', '-std=gnu17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                         '-Wno-unused-parameter', '-Wno-unused-function', '-Wno-sign-compare',
                         '-Wno-missing-field-initializers', '-fshort-wchar', '-DW32_HOST_MODEL', '-DRPC_NP_TEST', '-pthread',

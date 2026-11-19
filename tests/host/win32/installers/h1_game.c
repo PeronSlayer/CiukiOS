@@ -2219,6 +2219,14 @@ int h1_game_gate(uint32_t call, uint32_t a, uint32_t b, uint32_t c, int32_t *out
         t->tv_sec = now.sec; t->tv_nsec = (int32_t)now.nsec; t->reserved = 0; *out = 0;
         return 1;
     }
+    case CIUKI_SYS_GETENTROPY: {
+        /* fx-gap61 (W32-2): the kernel's strong entropy service (edx 0, at most 256 bytes) that the
+         * CryptoAPI client (ADVCRYPT, RtlGenRandom) reads, answered by the host's getrandom(2). */
+        if (c != 0 || b > 256 || !a) { *out = -22; return 1; }
+        LONG got = host_syscall(355, a, b, 0, 0, 0, 0);
+        *out = got == (LONG)b ? 0 : -11;
+        return 1;
+    }
     case CIUKI_SYS_DISPLAY: {
         if (a != CIUKI_DISPLAY_QUERY) { *out = -95; return 1; }
         struct ciuki_display_info *d = (void *)(uintptr_t)b;

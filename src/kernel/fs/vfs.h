@@ -92,6 +92,42 @@ struct vfs_startup_hint {
     char alias[13];
     uint32_t order[VFS_STARTUP_READS];
 };
+/* fx-gap61 w32r3: directory change notifications (Win32 FindFirstChange-
+ * Notification). One watch observes the directory entries of a FAT directory
+ * (and, with `subtree`, of every directory below it) for the FILE_NOTIFY_
+ * CHANGE_* classes of its filter. The hook sits in the one place every
+ * personality's FAT mutation passes (identity_change, called from fat.c for
+ * create, delete, rename, write, truncate and attribute/time changes), so
+ * native, Win32 and DOS callers all reach it. A watch matches by the parent
+ * directory cluster of the changed entry, with no I/O in the hook: the set of
+ * subtree directories is read once when the watch is added and kept current
+ * from the create/delete/rename events themselves; when it cannot be kept
+ * exact (more than VFS_WATCH_DIRS directories, or a directory moved into the
+ * tree) the watch becomes `wide` and signals for any change of its volume,
+ * the safe direction (a notification may be spurious, never lost).
+ * Read-only providers, network shares and NTFS have no FAT hook and never
+ * signal. All fields are protected by identity_lock. */
+#define VFS_WATCHES 64u
+#define VFS_WATCH_OWNER 16u
+#define VFS_WATCH_DIRS 64u
+#define VFS_NOTIFY_FILE_NAME 0x001u
+#define VFS_NOTIFY_DIR_NAME 0x002u
+#define VFS_NOTIFY_ATTRIBUTES 0x004u
+#define VFS_NOTIFY_SIZE 0x008u
+#define VFS_NOTIFY_LAST_WRITE 0x010u
+#define VFS_NOTIFY_LAST_ACCESS 0x020u
+#define VFS_NOTIFY_CREATION 0x040u
+#define VFS_NOTIFY_SECURITY 0x100u
+#define VFS_NOTIFY_ALL 0x17fu
+struct vfs_watch {
+    struct fat_volume *volume; /* null once the volume went away */
+    uint64_t mount;
+    uint32_t dir, filter, owner, ndirs;
+    uint32_t dirs[VFS_WATCH_DIRS]; /* subtree: directory clusters (root = 0), dirs[0] = dir */
+    bool subtree, pending, wide;
+    void (*signal)(void *);
+    void *context;
+};
 enum vfs_whence { VFS_SEEK_SET, VFS_SEEK_CUR, VFS_SEEK_END };
 /* Internal DOS bridge errors; never user syscall errno values. */
 #define VFS_ESHARE 201
@@ -277,6 +313,7 @@ struct vfs {
     uint64_t change_sequence, change_floor; /* identity_lock */
     struct vfs_version_watch version_watches[VFS_VERSION_PINS];
     uint64_t next_version_watch;
+    struct vfs_watch *watches[VFS_WATCHES]; /* identity_lock; fx-gap61 w32r3 */
     struct vfs_change changes[VFS_CHANGES];
     /* G29d start queue (identity_lock): ring of `startup_count` hints from
      * `startup_head`; one flusher at a time. Counters are diagnostics. */
@@ -421,6 +458,15 @@ int vfs_dir_walk_locked(struct vfs *, struct fat_volume *, uint32_t dir, const c
 int vfs_chain_clusters_locked(struct vfs *, struct fat_volume *, uint32_t first, uint32_t *clusters);
 /* f3-51c write generation of a file location (identity lock taken). */
 uint64_t vfs_change_generation(struct vfs *, struct fat_volume *, uint32_t parent, uint32_t index);
+/* fx-gap61 w32r3: watch the FAT directory `dir` (0 or the root cluster = the
+ * root; a cluster otherwise). Namespace held and the volume reserved (the
+ * subtree is read here). Fails -FS_ENOSPC at VFS_WATCH_OWNER watches of one
+ * owner or VFS_WATCHES in all, -FS_EINVAL for an empty filter. signal(context)
+ * runs under the identity lock, from the mutating task, and must not block. */
+int vfs_watch_add_locked(struct vfs *, struct fat_volume *, uint32_t dir, bool subtree, uint32_t filter,
+                         uint32_t owner, void (*signal)(void *), void *context, struct vfs_watch **out);
+void vfs_watch_rearm(struct vfs *, struct vfs_watch *); /* clears `pending` */
+void vfs_watch_remove(struct vfs *, struct vfs_watch *); /* any state; frees it */
 /* Filesystem expressions must not call namespace/observer helpers. */
 /* Redirectors have no physical-volume reservation. Borrowed descriptions
  * pin lifetime while this window releases namespace and any volume mutex. */

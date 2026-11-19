@@ -877,8 +877,28 @@ static void win32_comm_events(void)
     for (unsigned i=0;i<8 && (ports[1].status.tx_queued || ports[1].immediate);i++) interrupt(3);
     assert(models[0].tx_used-start==8 && models[0].tx[start]=='Z' && !memcmp(models[0].tx+start+1,data,7));
     assert(!com_wait_event(1,g,fresh(&e),0) && e.events==CIUKI_COM_EV_TXEMPTY);
+    /* fx-gap61 w32r3: DCB EvtChar raises EV_RXFLAG (serial.sys SET_CHARS); XON/XOFF are
+     * stored and returned. Defaults of a new lease: event 0, XON 0x11, XOFF 0x13. */
+    struct ciuki_com_chars ch={1,sizeof(ch),0,0,0,0};
+    assert(!com_control(1,g,COM_GET_CHARS,&ch,sizeof(ch),false) && !ch.event_char && ch.xon_char==0x11 && ch.xoff_char==0x13);
+    ch=(struct ciuki_com_chars){1,sizeof(ch),'!',0x21,0x22,0};
+    assert(com_control(1,g,COM_SET_CHARS,&ch,sizeof(ch),false)==-EACCES);   /* COM_SET_CHARS::-EACCES */
+    ch.xon_char=256; assert(com_control(1,g,COM_SET_CHARS,&ch,sizeof(ch),true)==-EINVAL); ch.xon_char=0x21;
+    ch.reserved=1; assert(com_control(1,g,COM_SET_CHARS,&ch,sizeof(ch),true)==-EINVAL); ch.reserved=0;
+    assert(!com_control(1,g,COM_SET_CHARS,&ch,sizeof(ch),true));
+    struct ciuki_com_chars back={1,sizeof(back),0,0,0,0};
+    assert(!com_control(1,g,COM_GET_CHARS,&back,sizeof(back),false) && back.event_char=='!' && back.xon_char==0x21 && back.xoff_char==0x22);
+    m.mask=CIUKI_COM_EV_RXFLAG; assert(!com_control(1,g,COM_SET_EVENTS,&m,sizeof(m),true));
+    receive(&models[0],'a'); interrupt(3);
+    assert(com_wait_event(1,g,fresh(&e),0)==-EAGAIN);                  /* not the event character */
+    receive(&models[0],'!'); interrupt(3);
+    assert(!com_wait_event(1,g,fresh(&e),0) && e.events==CIUKI_COM_EV_RXFLAG);
+    m.mask=CIUKI_COM_EV_RXCHAR; assert(!com_control(1,g,COM_SET_EVENTS,&m,sizeof(m),true));
+    receive(&models[0],'!'); interrupt(3);                             /* RXFLAG outside the mask: not recorded */
+    assert(!com_wait_event(1,g,fresh(&e),0) && e.events==CIUKI_COM_EV_RXCHAR);
     /* A new lease starts with no mask, history or pending character. */
     com_close(1,g); assert(!com_open(1,&g));
+    assert(!com_control(1,g,COM_GET_CHARS,&back,sizeof(back),false) && !back.event_char && back.xon_char==0x11 && back.xoff_char==0x13);
     assert(com_wait_event(1,g,fresh(&e),0)==-EINVAL && !ports[1].immediate && !ports[1].events);
     com_close(1,g);
     puts("PASS COM WaitCommEvent history/mask/cancel, PurgeComm clear+abort, TransmitCommChar ahead of the queue");

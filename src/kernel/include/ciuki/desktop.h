@@ -74,6 +74,8 @@ int channel_pipe_kernel_rw(struct desktop_description *,void *,uint32_t,bool,boo
 bool channel_pipe_end(const struct desktop_description *,bool write,const struct process *);
 /* fx-bc-ax8 round 4: call 102, Win32 named pipes (channel_npipe.inc). */
 int npipe_syscall(struct process *p, uint32_t record);
+/* fx-gap61 w32r3: call 105, Win32 mailslots (channel_mailslot.inc). */
+int mailslot_syscall(struct process *p, uint32_t record);
 int channel_poll_events(struct desktop_description *d);
 bool channel_service_pending(struct process *, uint32_t service);
 bool channel_connected(const struct process *a, const struct process *b);

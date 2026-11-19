@@ -38,6 +38,8 @@ struct com_port {
      * counters and the TransmitCommChar byte (0x100|byte while pending). */
     uint32_t event_mask, events, event_epoch, rx_abort, tx_abort;
     unsigned immediate;
+    /* fx-gap61 w32r3: DCB EvtChar (EV_RXFLAG), XonChar, XoffChar (serial.sys SET_CHARS). */
+    uint8_t event_char, xon_char, xoff_char;
 };
 static struct com_port ports[CIUKI_COM_MAX];
 static const char *const names[CIUKI_COM_MAX] = {
@@ -194,8 +196,10 @@ static void receive_byte(struct com_port *p, uint8_t c, uint8_t lsr)
                 input_serial_event(INPUT_BTN,i,!!(packet.buttons&(1u<<i)),p->status.generation,g_ticks);
             mouse_packet(p,&packet);
         }
-    } else if (p->status.rx_queued==CIUKI_COM_QUEUE) { p->status.dropped++; com_event(p,CIUKI_COM_EV_ERR); }
-    else {
+    } else if (p->status.rx_queued==CIUKI_COM_QUEUE) {
+        p->status.dropped++; com_event(p,CIUKI_COM_EV_ERR|(c==p->event_char ? CIUKI_COM_EV_RXFLAG : 0));
+    } else {
+        if (c==p->event_char) com_event(p,CIUKI_COM_EV_RXFLAG);
         p->queues[(p->rx_head+p->status.rx_queued)%CIUKI_COM_QUEUE]=c; p->status.rx_queued++;
         com_event(p,CIUKI_COM_EV_RXCHAR|(p->status.rx_queued>=CIUKI_COM_QUEUE*8/10 ? CIUKI_COM_EV_RX80FULL : 0));
     }
@@ -572,6 +576,7 @@ int com_lease_open(unsigned i, unsigned owner, uint32_t id, uint32_t *generation
     p->status.errors=p->status.received=p->status.transmitted=p->status.dropped=0;
     p->status.generation=++open_generation; p->status.flags|=CIUKI_COM_OPEN;
     p->owner=owner; p->owner_id=id;
+    p->event_char=0; p->xon_char=0x11; p->xoff_char=0x13;
     p->immediate=0; p->event_mask=p->events=0; if (!++p->event_epoch) p->event_epoch=1;
     p->rts_cts=false; p->line=default_line(); p->lcr=0; p->ier=13; p->mcr=0x0b;
     if (!program(p,true)) {
@@ -702,7 +707,8 @@ int com_control(unsigned i, uint32_t g, uint32_t op, void *record, unsigned byte
         op==COM_GET_STATUS || op==COM_CLEAR_ERRORS ? sizeof(struct ciuki_com_status) : op==COM_SET_MODEM ? sizeof(struct ciuki_com_modem) :
         op==COM_GET_OWNER ? sizeof(struct ciuki_com_owner) : op==COM_SET_MOUSE ? sizeof(struct ciuki_com_mouse) :
         op==COM_PURGE ? sizeof(struct ciuki_com_purge) : op==COM_IMMEDIATE ? sizeof(struct ciuki_com_immediate) :
-        op==COM_SET_EVENTS || op==COM_WAIT_EVENT ? sizeof(struct ciuki_com_event) : 0;
+        op==COM_SET_EVENTS || op==COM_WAIT_EVENT ? sizeof(struct ciuki_com_event) :
+        op==COM_SET_CHARS || op==COM_GET_CHARS ? sizeof(struct ciuki_com_chars) : 0;
     if (!size) return -ENOTTY;
     if (!record || size!=bytes) return -EINVAL;
     /* com_control never blocks: COM_WAIT_EVENT here only polls. */
@@ -715,7 +721,7 @@ int com_control(unsigned i, uint32_t g, uint32_t op, void *record, unsigned byte
     if (header[0]!=1 || header[1]!=size || i>=CIUKI_COM_MAX) return -EINVAL;
     struct com_port *p=&ports[i]; uint32_t f=irq_save(); int e=0;
     if (!live(p,g)) e=-ENODEV;
-    else if ((op==COM_SET_LINE || op==COM_SET_MODEM || op==COM_SET_MOUSE || op==COM_IMMEDIATE) && !writable) e=-EACCES;
+    else if ((op==COM_SET_LINE || op==COM_SET_MODEM || op==COM_SET_MOUSE || op==COM_IMMEDIATE || op==COM_SET_CHARS) && !writable) e=-EACCES;
     else if (p->mouse.protocol && (op==COM_PURGE || op==COM_IMMEDIATE || op==COM_SET_EVENTS)) e=-EBUSY;
     else if (op==COM_PURGE) {
         /* PurgeComm: aborts end pending reads/writes with ERROR_OPERATION_ABORTED,
@@ -739,6 +745,12 @@ int com_control(unsigned i, uint32_t g, uint32_t op, void *record, unsigned byte
         if (q->reserved || q->character>255) e=-EINVAL;
         else if (p->immediate) e=-EBUSY; /* the previous one is still waiting */
         else { p->immediate=0x100u|q->character; output_flow(p); if (!p->deferred) wr(p,1,p->ier); }
+    } else if (op==COM_SET_CHARS || op==COM_GET_CHARS) {
+        struct ciuki_com_chars *q=record;
+        if (q->reserved) e=-EINVAL;
+        else if (op==COM_GET_CHARS) { q->event_char=p->event_char; q->xon_char=p->xon_char; q->xoff_char=p->xoff_char; }
+        else if (q->event_char>255 || q->xon_char>255 || q->xoff_char>255) e=-EINVAL;
+        else { p->event_char=(uint8_t)q->event_char; p->xon_char=(uint8_t)q->xon_char; p->xoff_char=(uint8_t)q->xoff_char; }
     } else if (op==COM_SET_EVENTS) {
         struct ciuki_com_event *q=record;
         if (q->epoch || q->events || q->timeout_ms || (q->mask&~CIUKI_COM_EV_ALL)) e=-EINVAL;

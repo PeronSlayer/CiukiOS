@@ -151,6 +151,42 @@ static const struct { const char *key, *name, *value; } facts_defaults[] = {
     {"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall", NULL, NULL},
     {"Software\\Microsoft\\DirectX", "Version", W32_DX_VERSION_STRING}};
 COMPONENT_INSTALL_AT(facts_install,"Software\\CiukiOS\\Components\\Win98Facts",facts_defaults,"",1)
+/* fx-gap61 (W32-2): the CryptoAPI 1.0 provider registration of Windows 98
+ * (docs/validation/fx-gap61-w32r3-crypt.md). ADVAPI32's CryptAcquireContext (the
+ * reused Wine advapi32 client, ADVCRYPT.DLL) reads, under
+ * HKLM\Software\Microsoft\Cryptography\Defaults, Provider\<name> "Image Path"
+ * (the provider DLL, loaded with LoadLibrary) and "Type" (REG_DWORD), and
+ * "Provider Types\Type NNN" "Name" for the machine default of a type. The
+ * Microsoft Base Cryptographic Provider (RSABASE.DLL of Windows 95/98; its
+ * image here is the reused Wine RSAENH.DLL) is the Type 001 default as on
+ * Windows 98; the Enhanced provider (RSAENH.DLL of the 128-bit upgrade) is
+ * registered as well. Values a hive already has are kept; run once per
+ * table version under the marker, like the other components. */
+static int crypto_install(struct wr_server *s)
+{
+    static const char marker[]="Software\\CiukiOS\\Components\\CryptoAPI";
+    static const char *const providers[]={"Microsoft Base Cryptographic Provider v1.0",
+        "Microsoft Enhanced Cryptographic Provider v1.0"};
+    struct wr_key *installed=wr_walk(s,0,marker);
+    if(installed)for(struct wr_value *v=installed->values;v;v=v->next)
+        if(wr_equal(v->name,"Installed")&&v->type==4&&v->bytes==4&&v->data[0]==1&&!v->data[1]&&!v->data[2]&&!v->data[3])return 1;
+    for(unsigned i=0;i<sizeof(providers)/sizeof(*providers);i++){
+        char path[256];
+        int n=snprintf(path,sizeof(path),"Software\\Microsoft\\Cryptography\\Defaults\\Provider\\%s",providers[i]);
+        if(n<0||(size_t)n>=sizeof(path))return 0;
+        struct wr_key *key=component_key(s,path);
+        if(!key||!component_string(s,key,"Image Path","rsaenh.dll"))return 0;
+        int has_type=0;
+        for(struct wr_value *v=key->values;v;v=v->next)if(wr_equal(v->name,"Type"))has_type=1;
+        const uint8_t type[4]={1,0,0,0};
+        if(!has_type&&wr_put(s,key,"Type",4,type,sizeof(type)))return 0;
+    }
+    struct wr_key *type1=component_key(s,"Software\\Microsoft\\Cryptography\\Defaults\\Provider Types\\Type 001");
+    if(!type1||!component_string(s,type1,"Name",providers[0])||
+       !component_string(s,type1,"TypeName","RSA Full (Signature and Key Exchange)"))return 0;
+    installed=component_key(s,marker);const uint8_t version[4]={1,0,0,0};
+    return installed&&!wr_put(s,installed,"Installed",4,version,sizeof(version));
+}
 static int directplay(struct wr_server *s)
 {
     static const struct {
@@ -260,7 +296,7 @@ int wr_defaults(struct wr_server *s,unsigned width,unsigned height,unsigned bpp)
     for(unsigned i=0;i<sizeof(classes)/sizeof(*classes);i++){
         char path[512];snprintf(path,sizeof(path),"Software\\Classes\\%s",classes[i][0]);if(!string(s,ensure(s,0,path),"",classes[i][1],0))return 0;
     }
-    if(!wsh_install(s)||!ole_install(s)||!shell_install(s)||!wab_install(s)||!help_install(s)||!ie_install(s)||!facts_install(s)||!msi_install(s))return 0;
+    if(!wsh_install(s)||!ole_install(s)||!shell_install(s)||!wab_install(s)||!help_install(s)||!ie_install(s)||!facts_install(s)||!msi_install(s)||!crypto_install(s))return 0;
     static const char *const input_classes[]={
         "Software\\Classes\\CLSID\\{25E609E0-B259-11CF-BFC7-444553540000}\\InprocServer32",
         "Software\\Classes\\CLSID\\{25E609E4-B259-11CF-BFC7-444553540000}\\InprocServer32"};

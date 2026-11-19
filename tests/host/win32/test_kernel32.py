@@ -272,6 +272,7 @@ class Kernel32Files(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS kernel32 production VFS',result.stdout)
         self.assertIn('PASS fx-emptydrive administrator and Standard user',result.stdout)
+        self.assertIn('PASS fx-gap61 change notification',result.stdout)
         self.assertIn('PASS fx-q3resp sequential Win32',result.stdout)
         self.assertIn('PASS fx-q3shortcut warm Win32 read',result.stdout)
         for line in result.stdout.splitlines():

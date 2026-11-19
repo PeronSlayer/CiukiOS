@@ -5610,6 +5610,43 @@ static void test_draw_icon(void) {
   printf("TRACE DrawIconEx DI_NORMAL DI_IMAGE DI_MASK flicker-free brush, "
          "flag validation\n");
 }
+/* g61w32r3 gate: CreateIconIndirect/CreateIcon accept a colour bitmap of any
+ * size (Wine comctl32 tab.c test_removeimage and every ImageList make 16x16
+ * icons); USER resamples to its 32x32 store. A 16x16 icon whose left half is
+ * red/opaque and right half green/transparent must draw as the 32x32 one
+ * of test_draw_icon does. It failed with ERROR_CALL_NOT_IMPLEMENTED (120)
+ * for every size other than 32x32. */
+static void test_draw_icon_small(void) {
+  uint32_t color[16 * 16];
+  uint8_t mask[16 * 2];
+  for (UINT i = 0; i < 16 * 16; i++)
+    color[i] = i % 16 < 8 ? 0xff0000 : 0x00ff00;
+  memset(mask, 0, sizeof(mask));
+  for (UINT y = 0; y < 8; y++)
+    mask[y * 2] = mask[y * 2 + 1] = 0xff;
+  DWORD cb = host_color(16, 16, color), mb = host_mono(16, 16, mask);
+  CHECK(cb && mb);
+  ICONINFO info = {1, 0, 0, (HANDLE)(uintptr_t)mb, (HANDLE)(uintptr_t)cb};
+  SetLastError(0);
+  HICON icon = CreateIconIndirect(&info);
+  CHECK(icon && GetLastError() == 0);
+  icon_case(icon, 0, 3, 0x0000ff,
+            (const uint32_t[4]){0xff00ff, 0x00ffff, 0xff0000, 0x00ff00});
+  CHECK(DestroyIcon(icon));
+  /* A mask of another width is still refused, as is a missing colour image. */
+  DWORD wide = host_mono(32, 16, (const uint8_t[16 * 4]){0});
+  ICONINFO bad = {1, 0, 0, (HANDLE)(uintptr_t)wide, (HANDLE)(uintptr_t)cb};
+  SetLastError(0);
+  CHECK(!CreateIconIndirect(&bad) && GetLastError() == 120);
+  /* A cursor hot spot must lie inside the colour bitmap's own size. */
+  ICONINFO far_hot = {0, 16, 0, (HANDLE)(uintptr_t)mb, (HANDLE)(uintptr_t)cb};
+  SetLastError(0);
+  CHECK(!CreateIconIndirect(&far_hot) && GetLastError() == 120);
+  host_gdi_delete(wide);
+  host_gdi_delete(cb);
+  host_gdi_delete(mb);
+  printf("TRACE CreateIconIndirect 16x16 colour bitmap resampled to the 32x32 icon\n");
+}
 static BOOL take(UINT message, HWND source) {
   MSG m;
   BOOL found = 0;
@@ -5824,6 +5861,7 @@ static void test_production_gdi(void) {
   test_metaview_bridge();
 #endif
   test_draw_icon();
+  test_draw_icon_small();
   test_legacy_icon();
   test_palette();
   dd_window = CreateWindowExA(0, "USER fixture", "dd", WS_POPUP,
