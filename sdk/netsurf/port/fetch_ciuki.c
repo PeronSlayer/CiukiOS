@@ -263,16 +263,24 @@ static void *setup(struct fetch *parent,nsurl *url,bool only_2xx,bool downgrade,
         f->advisor.custom_count++;
     }
     /* fx-browser2-js: a script's fetch() (js_fetch.c) talks to this fetcher through the header list.  A POST names its
-     * own Content-Type there (the request line builder writes the type itself); two private lines carry the
-     * Fetch standard's request attributes the core fetch API has no field for: "X-Ciuki-Credentials: omit" (credentials
+     * own Content-Type there (the request line builder writes the type itself); three private lines carry the
+     * Fetch standard's request attributes the core fetch API has no field for: "X-Ciuki-Body-Length: N" (the body is N bytes,
+     * not a URL-encoded string), "X-Ciuki-Credentials: omit" (credentials
      * mode omit, or a cross-origin request without credentials: no cookie, no stored logon, Set-Cookie ignored)
      * and "X-Ciuki-Method: OPTIONS" (a CORS preflight).  All three are taken out of the list here; js_fetch.c never lets a
      * page set them. */
     char script_type[101];const char *typed_headers[CIUKI_HTTP_FIELDS+1];
+    size_t raw_length=0;
     if(headers) {
         unsigned used=0;bool typed=false,changed=false;
         for(unsigned i=0;headers[i];i++) {
             if(!strncasecmp(headers[i],"X-Ciuki-Credentials:",20)) { f->omit=true;changed=true;continue; }
+            if(!strncasecmp(headers[i],"X-Ciuki-Body-Length:",20)) {
+                /* a script's request body of exactly this many bytes (any value, NUL included) at `post` */
+                char *end=NULL;unsigned long v=strtoul(headers[i]+20,&end,10);
+                if(post && end && v>0 && v<=CIUKI_HTTP_POST)raw_length=(size_t)v;
+                changed=true;continue;
+            }
             if(!strncasecmp(headers[i],"X-Ciuki-Method:",15)) {
                 const char *value=headers[i]+15;while(*value==' ' || *value=='\t')value++;
                 if(!post && !strcmp(value,"OPTIONS"))r.options=true;
@@ -288,6 +296,7 @@ static void *setup(struct fetch *parent,nsurl *url,bool only_2xx,bool downgrade,
         }
         typed_headers[used]=NULL;
         if(typed)r.post_type=script_type;
+        if(raw_length)r.post_bytes=raw_length;
         if(changed) { r.headers=typed_headers;headers=typed_headers; }
     }
     const char *fresh_headers[CIUKI_HTTP_FIELDS+1];

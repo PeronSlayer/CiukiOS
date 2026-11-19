@@ -19,6 +19,7 @@
 #include "font.h"
 #include "budget.h"
 #include "font_work.h"
+#include "font_lu.h"
 #include "logline.h"
 #include "webfont.h"
 #include <strings.h>
@@ -263,14 +264,24 @@ static nserror font_width_plain(const plot_font_style_t *style,const char *s,siz
 /* fx-browser2: CSS Text 3 section 8.2: letter-spacing adds its length after
  * every character (the last one included, as Firefox and Chrome do). The
  * measured width is cached without it. */
-nserror fb_font_width(const plot_font_style_t *style,const char *s,size_t n,int *width)
+/* fx-browser2-js round 4: the layout engine measures in layout units, 1/64 px, which is what the face
+ * returns (26.6 advances); letter-spacing (26.6 px as well) is added without rounding. */
+nserror ciuki_font_width_lu(const plot_font_style_t *style,const char *s,size_t n,int *width)
 {
     nserror e=font_width_plain(style,s,n,width);
     if(!e && style->letter_spacing) {
         int64_t extra=(int64_t)style->letter_spacing*codepoints(s,n);
-        *width+=(int)(extra>=0?(extra+32)/64:-((-extra+32)/64));
+        *width+=(int)extra;
         if(*width<0)*width=0;
     }
+    return e;
+}
+/* whole pixels for the toolkit's own text widgets and the hit tests */
+nserror fb_font_width(const plot_font_style_t *style,const char *s,size_t n,int *width)
+{
+    int lu;
+    nserror e=ciuki_font_width_lu(style,s,n,&lu);
+    *width=(lu+32)>>6;
     return e;
 }
 static nserror font_width_plain(const plot_font_style_t *style,const char *s,size_t n,int *width)
@@ -293,7 +304,7 @@ static nserror font_width_plain(const plot_font_style_t *style,const char *s,siz
     work.measures++;work.bytes+=n;work.measure_cycles+=cycles()-start;
     if(error)return NSERROR_NOMEM;
     if(ciuki_layout_expired())return NSERROR_STOPPED;
-    *width=(advance+32)/64;
+    *width=advance;
     if(n<=WIDTH_BYTES) {
         widths[slot].valid=true;widths[slot].key=key;widths[slot].size=size;
         widths[slot].length=n;widths[slot].width=*width;memcpy(widths[slot].text,s,n);
@@ -302,7 +313,7 @@ static nserror font_width_plain(const plot_font_style_t *style,const char *s,siz
 }
 /* At most ceil(log2(n+1))+2 complete measurements, rather than one
  * measurement per growing prefix. Boundaries are UTF-8 byte offsets. */
-nserror fb_font_position(const plot_font_style_t *style,const char *s,size_t n,int x,size_t *offset,int *actual)
+static nserror position_lu(const plot_font_style_t *style,const char *s,size_t n,int x,size_t *offset,int *actual)
 {
     *offset=0;*actual=0;
     if(x<=0 || !n)return NSERROR_OK;
@@ -316,17 +327,23 @@ nserror fb_font_position(const plot_font_style_t *style,const char *s,size_t n,i
     nserror err=NSERROR_OK;
     while(lo<hi) {
         size_t mid=lo+(hi-lo)/2;
-        err=fb_font_width(style,s,ends[mid],&width);if(err)goto done;
+        err=ciuki_font_width_lu(style,s,ends[mid],&width);if(err)goto done;
         if(width<x)lo=mid+1;else hi=mid;
     }
     if(lo==count)lo=count-1;
-    err=fb_font_width(style,s,ends[lo],&width);if(err)goto done;
+    err=ciuki_font_width_lu(style,s,ends[lo],&width);if(err)goto done;
     int prior=0;
-    if(lo) { err=fb_font_width(style,s,ends[lo-1],&prior);if(err)goto done; }
+    if(lo) { err=ciuki_font_width_lu(style,s,ends[lo-1],&prior);if(err)goto done; }
     if((int64_t)x-prior < (int64_t)width-x) { *offset=ends[lo-1];*actual=prior; }
     else { *offset=ends[lo];*actual=width; }
 done:
     free(ends);return err;
+}
+nserror fb_font_position(const plot_font_style_t *style,const char *s,size_t n,int x,size_t *offset,int *actual)
+{
+    nserror e=position_lu(style,s,n,x*64,offset,actual);
+    *actual=(*actual+32)>>6;
+    return e;
 }
 /* fx-14: linear in the length of the line, not of the run. The f6-14 split
  * measured the whole remainder and binary-searched its spaces with one
@@ -338,15 +355,15 @@ done:
  * result as before: the last space whose prefix fits, the first space when
  * none fits, the whole run when it fits or has no space (spaces from
  * offset 1). */
-static nserror split(const plot_font_style_t *style,const char *s,size_t n,int x,size_t *offset,int *actual)
+nserror ciuki_font_split_lu(const plot_font_style_t *style,const char *s,size_t n,int x,size_t *offset,int *actual)
 {
     *offset=n;*actual=0;
     size_t start=0,candidate=0,first=0;
     int64_t sum=0;int width=0;nserror err;
-    if(!n)return fb_font_width(style,s,0,actual);
+    if(!n)return ciuki_font_width_lu(style,s,0,actual);
     for(size_t at=1;at<=n;at++) {
         if(at<n && s[at]!=' ')continue;
-        err=fb_font_width(style,s+start,at-start,&width);if(err)return err;
+        err=ciuki_font_width_lu(style,s+start,at-start,&width);if(err)return err;
         sum+=width;start=at;
         if(at<n && !first)first=at;
         if(sum>x)break;
@@ -356,7 +373,7 @@ static nserror split(const plot_font_style_t *style,const char *s,size_t n,int x
     if(!first) { *actual=(int)sum;return NSERROR_OK; }
     if(!candidate)candidate=first;
     for(;;) {
-        err=fb_font_width(style,s,candidate,actual);if(err)return err;
+        err=ciuki_font_width_lu(style,s,candidate,actual);if(err)return err;
         if(*actual<=x || candidate==first)break;
         size_t back=candidate-1;
         while(back>first && s[back]!=' ')back--;
@@ -364,21 +381,34 @@ static nserror split(const plot_font_style_t *style,const char *s,size_t n,int x
     }
     *offset=candidate;return NSERROR_OK;
 }
+static nserror split(const plot_font_style_t *style,const char *s,size_t n,int x,size_t *offset,int *actual)
+{
+    nserror e=ciuki_font_split_lu(style,s,n,x*64,offset,actual);
+    *actual=(*actual+32)>>6;
+    return e;
+}
+
 /* fx-browser2-flexfix: the baseline of a line box of the given height. CSS 2.1
  * section 10.8.1: the glyphs' content area (ascent + descent of the face, whole
  * pixels as Gecko rounds them) is centred in the line box, so the baseline is
  * half-leading + ascent below its top. Core NetSurf assumed 0.75 of the line
  * height, which sits 5-10 px high for IBM Plex at the site's tight line-heights. */
-int ciuki_font_baseline(const plot_font_style_t *style,int height)
+/* The layout runs in 1/64 px: height and result are layout units; the glyphs' content area (ascent and descent) is
+ * whole pixels as Gecko rounds them, the half-leading is not rounded. */
+int ciuki_font_baseline_lu(const plot_font_style_t *style,int height)
 {
     struct ciuki_font_face *face=face_for(style);
     struct ciuki_font_size_metrics m;
     if(!face || ciuki_font_get_size_metrics(face,em(style),&m)) return height*3/4;
     int ascent=(m.ascent+32)>>6, descent=(-m.descent+32)>>6;
     if(descent<0) descent=m.descent>0?(m.descent+32)>>6:0;
-    int leading=height-(ascent+descent);
-    int base=ascent+((leading+1)>>1);
+    int leading=height-(ascent+descent)*64;
+    int base=ascent*64+((leading+1)>>1);
     return base<0?0:base;
+}
+int ciuki_font_baseline(const plot_font_style_t *style,int height)
+{
+    return (ciuki_font_baseline_lu(style,height*64)+32)>>6;
 }
 struct paint_context { nsfb_t *surface; nsfb_colour_t colour; };
 static int paint(void *context,int x,int y,const struct ciuki_font_bitmap *bitmap)
@@ -388,14 +418,18 @@ static int paint(void *context,int x,int y,const struct ciuki_font_bitmap *bitma
     if (!bitmap->width || !bitmap->height) return 0;
     return nsfb_plot_glyph8(p->surface,&box,bitmap->coverage,bitmap->stride,p->colour)?0:-1;
 }
+/* fx-browser2-js round 4: the sub-pixel part (26.6) of the text origin that the layout rounded away, set by the
+ * painter of a text box around its plot calls; 0 elsewhere. */
+int ciuki_text_origin_lu;
 nserror ciuki_font_plot(nsfb_t *surface,const plot_font_style_t *style,int x,int y,const char *s,size_t n)
 {
     ciuki_ui_keepalive(); /* f6-20: a long first paint still reads the desktop channel */
     struct ciuki_font_face *face=face_for(style);
     struct paint_context p={surface,style->foreground};
     int32_t advance;
+    int origin=ciuki_text_origin_lu;
     if(!style->letter_spacing)
-        return face && !ciuki_font_paint(face,em(style),s,n,x,y,paint,&p,&advance)?NSERROR_OK:NSERROR_NOMEM;
+        return face && !ciuki_font_paint_frac(face,em(style),s,n,x,origin,y,paint,&p,&advance)?NSERROR_OK:NSERROR_NOMEM;
     /* letter-spacing: each character at its kerned position plus the spacing */
     if(!face)return NSERROR_NOMEM;
     unsigned size=em(style);
@@ -406,8 +440,9 @@ nserror ciuki_font_plot(nsfb_t *surface,const plot_font_style_t *style,int x,int
         int32_t before=0;
         if(at && ciuki_font_measure(face,size,s,at,&before))return NSERROR_NOMEM;
         int64_t spacing=(int64_t)style->letter_spacing*index;
-        int px=x+(int)((before+spacing+(spacing<0?-32:32))/64);
-        if(ciuki_font_paint(face,size,s+at,next-at,px,y,paint,&p,&advance))return NSERROR_NOMEM;
+        int64_t total=before+spacing+origin;
+        int px=x+(int)(total>>6),frac=(int)(total&63);
+        if(ciuki_font_paint_frac(face,size,s+at,next-at,px,frac,y,paint,&p,&advance))return NSERROR_NOMEM;
         at=next;index++;
     }
     return NSERROR_OK;

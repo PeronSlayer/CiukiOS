@@ -60,6 +60,13 @@ size_t ciuki_js_available(void)
     return budget>charged?budget-charged:0;
 }
 unsigned long ciuki_js_refusals(void) { return refusals; }
+bool ciuki_js_reserve(size_t bytes)
+{
+    if(!charged)budget=ciuki_docmem_query()/8;
+    if(bytes>budget || charged>budget-bytes) { refusals++;return false; }
+    charged+=bytes;if(charged>peak)peak=charged;return true;
+}
+void ciuki_js_unreserve(size_t bytes) { charged=charged>=bytes?charged-bytes:0; }
 void *ciuki_js_alloc(size_t bytes)
 {
     stack_probe();

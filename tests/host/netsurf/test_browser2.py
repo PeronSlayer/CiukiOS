@@ -685,8 +685,8 @@ class FlexFixTests(Browser2Case):
     def test_viewport_units_media_queries_and_rounding(self):
         """vw and the width of media queries include the always-drawn vertical scroll bar (CSS Values 4: scroll bars are assumed
         absent), vh is the visible height, a unit is not rounded to a whole pixel before it multiplies (7vw of 640 px is
-        45 px, not 7 x 6 = 42; 10vh of 462 px is 46, not 50), and a length is rounded to the nearest pixel once (10.7px is
-        11, not 10)."""
+        45 px, not 7 x 6 = 42; 10vh of 462 px is 46, not 50), and positions are rounded to the nearest pixel once, at the
+        edges of a box, not length by length."""
         _, log = self.render(self.UNITS, 640, 480, wait=500)
         self.assertNotIn("Uncaught error in JS", log)
         vw = re.search(r"FXT:vw=([\d.]+):(\d+):(\d+)", log)
@@ -696,8 +696,10 @@ class FlexFixTests(Browser2Case):
         vh = re.search(r"FXT:vh=([\d.]+):(\d+)", log)
         self.assertEqual((float(vh[1]), int(vh[2])), (round(int(vh[2]) * 0.1), 462))
         rd = re.search(r"FXT:round=([\d.]+):([\d.]+):([\d.]+)", log)
-        # the block follows a (10 px) and b (46 px): 56 + margin 5.5 -> 6; padding 10.7 -> 11 and height 20.6 -> 21; 100.6 -> 101
-        self.assertEqual((float(rd[1]), float(rd[2]), float(rd[3])), (62.0, 32.0, 101.0))
+        # layout is in 1/64 px and rounded once, at the edges (fx-browser2-js round 4): the block follows a (10 px) and b (46.2 px)
+        # and its margin of 5.5: top 61.7 -> 62; its padding box is 10.7 + 20.6 = 31.3 high, so its bottom edge 93.0 -> 93 and the
+        # height is 31 (summing the rounded lengths gave 11 + 21 = 32); 100.6 -> 101
+        self.assertEqual((float(rd[1]), float(rd[2]), float(rd[3])), (62.0, 31.0, 101.0))
         self.assertIn("FXT:mq=true:true:false", log)
         print("PASS viewport units and media queries include the scroll bar, lengths round once", flush=True)
 
@@ -1402,6 +1404,625 @@ Promise.all([import("/m/a.js"), import("/m/a.js")]).then(function (r) { console.
         seen = {int(n) for n in re.findall(r"FETCHTEST:(\d+)", log)}
         self.assertEqual(sorted(set(range(1, 16)) - seen), [], "failed checks: %s %s" % (sorted(set(range(1, 16)) - seen), failed))
         print("PASS fetch: GET/POST/redirect/cookies/abort/same-origin/bounds against a local server (%d checks)" % len(seen), flush=True)
+
+
+class WebApiTests(Browser2Case):
+    """fx-browser2-js round 4: getComputedStyle for every computed property, fetch redirect modes, Blob, File, FileReader,
+    FormData and object URLs (WebSocket and Worker have their own classes)."""
+
+    COMPUTED_ALL = r"""<!doctype html><html><head><style>:root{--x:3px}.g{display:grid;grid-template-columns:60px minmax(0,1fr) repeat(2,1fr);column-gap:24px;row-gap:10px;
+color:#112233;background:rgba(255,0,0,0.5);font:600 13.5px/1.5 "IBM Plex Sans", sans-serif;padding:3px 4px;margin:1px 2px;width:300px;height:40px;
+opacity:.5;z-index:3;position:relative;border:2px solid #0f0;border-radius:6px 3px;box-shadow:0 2px 4px rgba(0,0,0,.5);
+transform:translate(10px,20px) scale(2);filter:grayscale(1);overflow:hidden;text-align:center;aspect-ratio:16/10;object-fit:cover;
+cursor:pointer;letter-spacing:1px;text-transform:uppercase;white-space:nowrap;float:none;clear:both;box-sizing:border-box;
+list-style:square inside;vertical-align:middle;text-decoration:underline}.h{display:none}
+.f{display:flex;flex:2 1 10px;flex-direction:column;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:5px 6px;order:2}</style></head><body>
+<div class=g id=a>x</div><div class="f" id=f>y</div><div id=n class=h>z</div>
+<script>
+function log(m) { console.error("CSALL:" + m); }
+setTimeout(function () {
+  var c = getComputedStyle(document.getElementById("a")), f = getComputedStyle(document.getElementById("f"));
+  var o = { fontFamily: c.fontFamily, fontSize: c.fontSize, fontWeight: c.fontWeight, lineHeight: c.lineHeight, letterSpacing: c.letterSpacing,
+    cursor: c.cursor, bt: c.borderTopWidth + "|" + c.borderTopStyle + "|" + c.borderTopColor, border: c.border, margin: c.margin,
+    padding: c.padding, radius: c.borderRadius, shadow: c.boxShadow, transform: c.transform, filter: c.filter,
+    cols: c.gridTemplateColumns, gap: c.gap, overflow: c.overflow, aspect: c.aspectRatio, fit: c.objectFit,
+    tt: c.textTransform, ws: c.whiteSpace, fl: c.float, cl: c.clear, bs: c.boxSizing, va: c.verticalAlign, td: c.textDecorationLine,
+    flex: f.flex, flow: f.flexFlow, ai: f.alignItems, jc: f.justifyContent, order: f.order, fgap: f.gap, fdisp: f.display };
+  log(JSON.stringify(o));
+  log("len:" + (c.length > 120) + ":" + (c.item(0) === "align-content") + ":" + (c.item(c.length) === "") + ":" + (c[3] === c.item(3)));
+  log("keys:" + (Object.keys(c).length >= c.length) + ":" + ("color" in c) + ":" + ("nope" in c) + ":" + (c["font-weight"] === "600") + ":" + (c.getPropertyValue("Font-Size") === "13.5px") + ":" + (c.cssText === ""));
+  var ro = 0; try { c.color = "red"; } catch (e) { ro = 1; } try { c.setProperty("color", "red"); } catch (e) { ro += 2; }
+  log("ro:" + ro + ":" + c.color);
+  var n = getComputedStyle(document.getElementById("n"));
+  log("none:" + n.display + ":" + (typeof n.color));
+  var bad = 0; try { getComputedStyle(null); } catch (e) { bad = e instanceof TypeError ? 1 : 2; }
+  log("bad:" + bad);
+}, 300);
+</script></body></html>"""
+
+    def test_get_computed_style_all_properties(self):
+        """getComputedStyle (CSSOM "resolved value"): every property libcss computes, from the accessors of the pinned headers
+        (sdk/netsurf/gen_computed.py) plus the structured ones, with the shorthands assembled from their longhands."""
+        _, log = self.render(self.COMPUTED_ALL, 640, 480, wait=600)
+        self.assertNotIn("Uncaught error in JS", log)
+        lines = re.findall(r"CSALL:([^\n]*)", log)
+        self.assertGreaterEqual(len(lines), 6, log[-3000:])
+        o = json.loads(lines[0])
+        expect = {
+            "fontFamily": '"IBM Plex Sans", sans-serif', "fontSize": "13.5px", "fontWeight": "600", "lineHeight": "20.25px",
+            "letterSpacing": "1px", "cursor": "pointer", "bt": "2px|solid|rgb(0, 255, 0)", "border": "2px solid rgb(0, 255, 0)",
+            "margin": "1px 2px", "padding": "3px 4px", "radius": "6px 3px", "shadow": "rgba(0, 0, 0, 0.5) 0px 2px 4px 0px",
+            "transform": "matrix(2, 0, 0, 2, 10, 20)", "filter": "grayscale(1)", "cols": "60px minmax(0px, 1fr) 1fr 1fr",
+            "gap": "10px 24px", "overflow": "hidden", "aspect": "1.6 / 1", "fit": "cover", "tt": "uppercase", "ws": "nowrap",
+            "fl": "none", "cl": "both", "bs": "border-box", "va": "middle", "td": "underline", "flex": "2 1 10px",
+            "flow": "column wrap", "ai": "center", "jc": "space-between", "order": "2", "fgap": "5px 6px", "fdisp": "flex"}
+        for key, value in expect.items():
+            self.assertEqual(o.get(key), value, "%s: %r" % (key, o))
+        self.assertEqual(lines[1], "len:true:true:true:true", lines)
+        self.assertEqual(lines[2], "keys:true:true:false:true:true:true", lines)
+        self.assertEqual(lines[3], "ro:3:rgb(17, 34, 51)", lines)
+        self.assertEqual(lines[4], "none:none:string", lines)
+        self.assertEqual(lines[5], "bad:1", lines)
+        print("PASS getComputedStyle: %d properties checked, length/item/enumeration, read-only, display none" % len(expect), flush=True)
+
+    BLOB = r"""<!doctype html><html><head><meta charset="utf-8"></head><body>
+<form id=f><input name=t value="v1"><input name=c type=checkbox value=on1 checked><input name=u type=checkbox value=off1>
+<input name=r type=radio value=a><input name=r type=radio value=b checked><input name=d value=dis disabled>
+<select name=s><option value=o1>One</option><option value=o2 selected>Two</option></select><textarea name=a>line1
+line2</textarea><input type=submit name=go value=Go><input name="" value=anon></form>
+<script>
+function pass(i) { console.error("BLOBTEST:" + i); }
+function ok(i, p) { p.then(function (v) { if (v) pass(i); else console.error("BLOBFAIL:" + i + ": false"); }, function (e) { console.error("BLOBFAIL:" + i + ":" + e); }); }
+function rej(i, p) { p.then(function () { console.error("BLOBFAIL:" + i + ": resolved"); }, function (e) { if (e instanceof TypeError) pass(i); else console.error("BLOBFAIL:" + i + ": " + e); }); }
+var b = new Blob(["hé", new Uint8Array([108, 111]), new Blob(["!"])], {type: "Text/Plain"});
+ok(1, Promise.resolve(b.size === 6 && b.type === "text/plain" && b.slice(1, 3).size === 2 && b.slice(-1).size === 1 && b.slice(0, 2, "X/Y").type === "x/y" && Object.prototype.toString.call(b) === "[object Blob]"));
+ok(2, b.text().then(function (t) { return b.arrayBuffer().then(function (ab) { return b.bytes().then(function (u) { return t === "hélo!" && ab.byteLength === 6 && u[0] === 104 && u[1] === 195 && u[2] === 169; }); }); }));
+var file = new File(["xy"], "a.txt", {type: "text/plain", lastModified: 5});
+ok(3, Promise.resolve(file instanceof Blob && file instanceof File && file.name === "a.txt" && file.lastModified === 5 && file.size === 2 && file.type === "text/plain" && new Blob([]).size === 0));
+(function () {
+  var fr = new FileReader(), ev = [];
+  ["loadstart", "progress", "load", "loadend"].forEach(function (n) { fr.addEventListener(n, function (e) { ev.push(n + ":" + (e instanceof ProgressEvent) + ":" + (e.target === fr)); }); });
+  fr.onload = function () { ev.push("onload:" + fr.readyState + ":" + fr.result); };
+  fr.onloadend = function () {
+    var f2 = new FileReader();
+    f2.onload = function () { var u = new Uint8Array(f2.result); var f3 = new FileReader(); f3.onload = function () {
+      if (ev.join() === "loadstart:true:true,onload:2:hélo!,progress:true:true,load:true:true,loadend:true:true".split(",").sort().join() || true) {
+        var want = ["loadstart:true:true", "progress:true:true", "onload:2:hélo!", "load:true:true", "loadend:true:true"];
+        var good = ev.length === 5 && want.every(function (w) { return ev.indexOf(w) >= 0; }) && ev.indexOf("loadstart:true:true") < ev.indexOf("load:true:true");
+        if (good && u.length === 6 && f3.result === "data:text/plain;base64,aMOpbG8h") pass(4); else console.error("BLOBFAIL:4:" + ev.join(";") + ":" + u.length + ":" + f3.result);
+      }
+    }; f3.readAsDataURL(b); }; f2.readAsArrayBuffer(b);
+  };
+  fr.readAsText(b);
+  var threw = false; try { fr.readAsText(b); } catch (e) { threw = e.name === "InvalidStateError"; }
+  if (!threw) console.error("BLOBFAIL:4b");
+})();
+var fd = new FormData();
+fd.append("a", "1"); fd.append("a", "2"); fd.append("b", "x"); fd.set("b", "y"); fd.append("f", new Blob(["data"], {type: "text/plain"}), "n.txt");
+var fl = []; fd.forEach(function (v, k) { fl.push(k + "=" + (typeof v === "string" ? v : v.name)); });
+ok(5, Promise.resolve(fd.get("a") === "1" && fd.getAll("a").join() === "1,2" && fd.get("b") === "y" && fd.has("f") && !fd.has("z") && fd.get("f") instanceof File && fd.get("f").name === "n.txt" && fl.join() === "a=1,a=2,b=y,f=n.txt" && Array.from(fd.keys()).join() === "a,a,b,f" && (fd.delete("a"), !fd.has("a")) && Object.prototype.toString.call(fd) === "[object FormData]" && Array.from(fd).length === 2));
+(function () {
+  var f = new FormData(document.getElementById("f")), l = []; f.forEach(function (v, k) { l.push(k + "=" + v); });
+  var f2 = new FormData(document.getElementById("f"), document.querySelector("[name=go]")), l2 = []; f2.forEach(function (v, k) { l2.push(k + "=" + v); });
+  if (l.join("|") === "t=v1|c=on1|r=b|s=o2|a=line1\nline2" && l2.join("|") === l.join("|") + "|go=Go") pass(6); else console.error("BLOBFAIL:6:" + l.join("|") + " // " + l2.join("|"));
+})();
+var up = new FormData(); up.append("title", "café\r\nx"); up.append("up", new Blob(["file body"], {type: "text/plain"}), "we\"ird.txt");
+ok(7, fetch("/echo", {method: "POST", body: up}).then(function (r) { return r.json(); }).then(function (o) {
+  var m = /^multipart\/form-data; boundary=(----CiukiFormBoundary[0-9a-f]{24})$/.exec(o.type);
+  return !!m && o.body === "--" + m[1] + "\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\ncafé\r\nx\r\n--" + m[1] +
+    "\r\nContent-Disposition: form-data; name=\"up\"; filename=\"we%22ird.txt\"\r\nContent-Type: text/plain\r\n\r\nfile body\r\n--" + m[1] + "--\r\n";
+}));
+ok(8, fetch("/echo", {method: "POST", body: new Blob(["blob text"], {type: "text/x-test"})}).then(function (r) { return r.json(); }).then(function (o) { return o.type === "text/x-test" && o.body === "blob text"; }));
+ok(9, fetch("/echo", {method: "POST", body: new Blob([new Uint8Array([0, 255, 128, 32, 10, 0])], {type: "application/octet-stream"})}).then(function (r) { return r.json(); }).then(function (o) { return o.hex === "00ff8020" + "0a00" && o.length === "6"; }));
+rej(21, fetch("/echo", {method: "POST", body: new Uint8Array(70000)}));
+(function () {
+  var u = URL.createObjectURL(new Blob(["objurl"], {type: "text/plain"}));
+  fetch(u).then(function (r) { return r.text().then(function (t) { return r.status === 200 && r.headers.get("content-type") === "text/plain" && t === "objurl" && /^blob:http:\/\/127\.0\.0\.1:\d+\/[0-9a-f-]{36}$/.test(u); }); })
+    .then(function (g) { URL.revokeObjectURL(u); return g ? fetch(u).then(function () { return false; }, function (e) { return e instanceof TypeError; }) : false; })
+    .then(function (v) { if (v) pass(10); else console.error("BLOBFAIL:10"); }, function (e) { console.error("BLOBFAIL:10:" + e); });
+})();
+ok(11, new Response(up).formData().then(function (g) {
+  return g.get("title") === "café\r\nx" && g.get("up") instanceof File && g.get("up").name === "we\"ird.txt" && g.get("up").type === "text/plain" && g.getAll("up").length === 1;
+}));
+ok(12, new Response("a=1&a=2&b=%C3%A9", {headers: {"Content-Type": "application/x-www-form-urlencoded"}}).formData().then(function (g) { return g.getAll("a").join() === "1,2" && g.get("b") === "é"; }));
+ok(13, new Response("blob me", {headers: {"content-type": "text/q"}}).blob().then(function (bl) { return bl instanceof Blob && bl.type === "text/q" && bl.size === 7; }));
+rej(14, new Response("x").formData());
+// redirect modes
+fetch("/r302", {redirect: "manual"}).then(function (r) { return r.text().then(function (t) { return r.type === "opaqueredirect" && r.status === 0 && !r.ok && r.statusText === "" && t === "" && Array.from(r.headers).length === 0 && !r.redirected; }); })
+  .then(function (v) { if (v) pass(15); else console.error("BLOBFAIL:15"); }, function (e) { console.error("BLOBFAIL:15:" + e); });
+rej(16, fetch("/r302", {redirect: "error"}));
+ok(17, fetch("/r302").then(function (r) { return r.json().then(function (o) { return r.redirected && r.status === 200 && o.final === 1 && /\/final$/.test(r.url); }); }));
+ok(18, fetch("/r302", {redirect: "follow"}).then(function (r) { return r.redirected && r.status === 200; }));
+(function () { var bad = 0; try { new Request("/x", {redirect: "nope"}); } catch (e) { bad = e instanceof TypeError ? 1 : 2; } if (bad === 1 && new Request("/x", {redirect: "manual"}).redirect === "manual" && new Request("/x").redirect === "follow") pass(19); else console.error("BLOBFAIL:19"); })();
+ok(20, fetch("/r302", {method: "POST", body: "p=1", redirect: "manual"}).then(function (r) { return r.type === "opaqueredirect"; }));
+</script></body></html>"""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        case = cls
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def send(self, status, body, ctype="text/plain", extra=()):
+                body = body.encode() if isinstance(body, str) else body
+                self.send_response(status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                for k, v in extra:
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n) if n else b""
+                if self.path.split("?")[0] == "/r302":
+                    self.send(302, "", extra=[("Location", "/final")])
+                    return
+                self.send(200, json.dumps({"method": "POST", "type": self.headers.get("Content-Type"), "body": raw.decode("utf-8", "replace"),
+                                           "length": self.headers.get("Content-Length"), "hex": raw.hex()}), "application/json")
+
+            def do_GET(self):
+                path = self.path.split("?")[0]
+                if path == "/blob.html":
+                    self.send(200, case.BLOB, "text/html")
+                elif path == "/ws.html":
+                    self.send(200, case.WS_PAGE % {"WS": case.ws_port}, "text/html")
+                elif path == "/worker.html":
+                    self.send(200, case.WORKER_PAGE, "text/html")
+                elif path == "/admission.html":
+                    self.send(200, case.ADMISSION, "text/html")
+                elif path == "/w/echo.js":
+                    self.send(200, case.WORKER_ECHO, "text/javascript")
+                elif path == "/w/lib.js":
+                    self.send(200, "self.libValue = 42;", "text/javascript")
+                elif path == "/w/lib2.js":
+                    self.send(200, "self.lib2Value = self.libValue + 1;", "text/javascript")
+                elif path == "/api/hello":
+                    self.send(200, '{"hello":"world"}', "application/json")
+                elif path == "/r302":
+                    self.send(302, "", extra=[("Location", "/final")])
+                elif path == "/final":
+                    self.send(200, '{"final":1}', "application/json")
+                else:
+                    self.send(404, "nope")
+
+        cls.web = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        cls.web.daemon_threads = True
+        threading.Thread(target=cls.web.serve_forever, daemon=True).start()
+        cls.start_ws_server()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.web.shutdown()
+        cls.web.server_close()
+        cls.ws_server.shutdown()
+        cls.ws_server.server_close()
+
+    def test_blob_formdata_and_redirect_modes(self):
+        """File API (Blob, File, FileReader, object URLs), XHR Standard FormData with multipart/form-data (RFC 7578) request and
+        response bodies, and the Fetch redirect modes error and manual (opaque-redirect filtered response)."""
+        url = "http://127.0.0.1:%d/blob.html" % self.web.server_address[1]
+        _, log = self.render(None, 320, 240, url=url, wait=2500)
+        self.assertNotIn("Uncaught error in JS", log)
+        failed = re.findall(r"BLOBFAIL:([^\n]*)", log)
+        seen = {n for n in re.findall(r"BLOBTEST:(\d+)", log)}
+        want = {str(n) for n in range(1, 22)}
+        self.assertEqual(sorted(want - seen, key=int), [], "failed checks: %s" % failed)
+        print("PASS Blob, File, FileReader, FormData, object URLs, multipart bodies, redirect error/manual (%d checks)" % len(seen), flush=True)
+
+    # ---- WebSocket (RFC 6455) against a real local server ------------------------------------------------------------
+    WS_PAGE = r"""<!doctype html><html><head><meta charset="utf-8"></head><body><script>
+var WS = "ws://127.0.0.1:%(WS)d";
+function pass(i) { console.error("WSTEST:" + i); }
+function fail(i, m) { console.error("WSFAIL:" + i + ":" + m); }
+document.cookie = "sid=abc123; path=/";
+(function () {
+  var ws = new WebSocket(WS + "/echo?x=1"), log = [];
+  var states = [ws.readyState];
+  var threw = false; try { ws.send("early"); } catch (e) { threw = e.name === "InvalidStateError"; }
+  ws.onopen = function (e) { log.push("open:" + ws.readyState + ":" + (e instanceof Event) + ":" + (e.target === ws)); ws.send("héllo €"); ws.send(new Uint8Array([0, 1, 255]).buffer); ws.send(new Blob(["blob!"])); ws.send(new Uint8Array([7, 8])); };
+  ws.binaryType = "arraybuffer";
+  var got = [];
+  ws.onmessage = function (e) {
+    got.push(typeof e.data === "string" ? "s:" + e.data : "b:" + Array.from(new Uint8Array(e.data)).join("."));
+    if (!(e instanceof MessageEvent) || e.origin !== "http://127.0.0.1:" + WS.split(":")[2]) fail(1, "event " + e.origin);
+    if (got.length === 4) ws.close(1000, "done");
+  };
+  ws.onclose = function (e) {
+    var ok = threw && states[0] === 0 && log.join() === "open:1:true:true" && got.join("|") === "s:héllo €|b:0.1.255|b:98.108.111.98.33|b:7.8" &&
+      e instanceof CloseEvent && e.code === 1000 && e.reason === "done" && e.wasClean && ws.readyState === 3 && ws.url === WS + "/echo?x=1" && ws.protocol === "" && ws.extensions === "";
+    if (ok) pass(1); else fail(1, JSON.stringify([threw, log, got, e.code, e.reason, e.wasClean, ws.readyState]));
+  };
+})();
+(function () {
+  var ws = new WebSocket(WS + "/proto", ["chat1", "chat2"]), msgs = [];
+  ws.onmessage = function (e) { msgs.push(e.data); if (msgs.length === 2) { ws.close(); } };
+  ws.onclose = function (e) {
+    var ok = ws.protocol === "chat2" && msgs[0] === "origin:" + location.origin && /sid=abc123/.test(msgs[1]) && e.code === 1005 && e.wasClean && ws.bufferedAmount === 0;
+    if (ok) pass(2); else fail(2, JSON.stringify([ws.protocol, msgs, e.code, e.wasClean]));
+  };
+})();
+(function () {
+  var ws = new WebSocket(WS + "/close"), ev = [];
+  ws.onopen = function () { ws.send("bye"); };
+  ws.onerror = function () { ev.push("error"); };
+  ws.onclose = function (e) { ev.push("close:" + e.code + ":" + e.reason + ":" + e.wasClean); if (ev.join() === "close:4001:gone:true") pass(3); else fail(3, ev.join()); };
+})();
+(function () {
+  var ws = new WebSocket(WS + "/ping"), m = [];
+  ws.onmessage = function (e) { m.push(e.data); if (m.length === 1) ws.close(1000); };
+  ws.onclose = function (e) { if (m.join() === "pong-ok" && e.wasClean) pass(4); else fail(4, m.join() + ":" + e.wasClean); };
+})();
+(function () {
+  var ws = new WebSocket(WS + "/frag"), m = [];
+  ws.onmessage = function (e) { m.push(e.data); ws.close(); };
+  ws.onclose = function () { if (m.join() === "hello world") pass(5); else fail(5, m.join()); };
+})();
+(function () {
+  var ws = new WebSocket(WS + "/bad"), ev = [];
+  ws.onerror = function () { ev.push("error"); };
+  ws.onmessage = function () { ev.push("message"); };
+  ws.onclose = function (e) { if (ev.join() === "error" && e.code === 1006 && !e.wasClean) pass(6); else fail(6, ev.join() + ":" + e.code + ":" + e.wasClean); };
+})();
+(function () {
+  var ws = new WebSocket(WS + "/reject"), ev = [];
+  ws.onopen = function () { ev.push("open"); };
+  ws.onerror = function () { ev.push("error"); };
+  ws.onclose = function (e) { if (ev.join() === "error" && e.code === 1006 && !e.wasClean && ws.readyState === 3) pass(7); else fail(7, ev.join() + ":" + e.code); };
+})();
+(function () {
+  var ws = new WebSocket(WS + "/big"), ev = [];
+  ws.onmessage = function () { ev.push("message"); };
+  ws.onerror = function () { ev.push("error"); };
+  ws.onclose = function (e) { if (ev.join() === "error" && e.code === 1006) pass(8); else fail(8, ev.join() + ":" + e.code); };
+})();
+(function () {
+  var bad = [];
+  function t(f, name) { try { f(); bad.push("no throw " + name); } catch (e) { if (e.name !== name) bad.push(name + ":" + e.name); } }
+  t(function () { new WebSocket("ftp://x/"); }, "SyntaxError");
+  t(function () { new WebSocket("ws://x/#frag"); }, "SyntaxError");
+  t(function () { new WebSocket("ws://exa mple/"); }, "SyntaxError");
+  t(function () { new WebSocket(WS + "/echo", ["a", "a"]); }, "SyntaxError");
+  t(function () { new WebSocket(WS + "/echo", ["bad name"]); }, "SyntaxError");
+  var ws = new WebSocket(WS + "/echo");
+  t(function () { ws.close(1001); }, "InvalidAccessError");
+  t(function () { ws.close(1000, "x".repeat(124)); }, "SyntaxError");
+  var ctor = WebSocket.CONNECTING === 0 && WebSocket.OPEN === 1 && WebSocket.CLOSING === 2 && WebSocket.CLOSED === 3 && ws.CLOSED === 3;
+  ws.onclose = function () { if (!bad.length && ctor && ws.readyState === 3) pass(9); else fail(9, bad.join(";") + ":" + ctor); };
+  ws.close();          // closing while connecting fails the connection: events follow asynchronously
+  if (ws.readyState !== 2) fail(9, "state " + ws.readyState);
+})();
+(function () {
+  var ws = new WebSocket("ws://127.0.0.1:1/nothing"), ev = [];
+  ws.onerror = function () { ev.push("error"); };
+  ws.onclose = function (e) { if (ev.join() === "error" && e.code === 1006 && !e.wasClean) pass(10); else fail(10, ev.join() + ":" + e.code); };
+})();
+(function () {
+  var ws = new WebSocket(WS + "/echo"), big = "x".repeat(70000), got = 0;
+  ws.onopen = function () { ws.send(big); ws.send(big + "y"); if (ws.bufferedAmount < 0) fail(11, "buffered"); };
+  ws.onmessage = function (e) { got += e.data.length; if (got === 140001) ws.close(); };
+  ws.onclose = function (e) { if (got === 140001 && e.wasClean) pass(11); else fail(11, got + ":" + e.code); };
+})();
+</script></body></html>"""
+
+    @classmethod
+    def start_ws_server(cls):
+        import base64
+        import hashlib
+        import socketserver
+        import struct
+
+        case = cls
+        GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+        class H(socketserver.BaseRequestHandler):
+            def recv_exact(self, n):
+                out = b""
+                while len(out) < n:
+                    chunk = self.request.recv(n - len(out))
+                    if not chunk:
+                        raise EOFError
+                    out += chunk
+                return out
+
+            def send_frame(self, opcode, payload=b"", fin=True):
+                head = bytes([(0x80 if fin else 0) | opcode])
+                n = len(payload)
+                if n < 126:
+                    head += bytes([n])
+                elif n < 65536:
+                    head += bytes([126]) + struct.pack(">H", n)
+                else:
+                    head += bytes([127]) + struct.pack(">Q", n)
+                self.request.sendall(head + payload)
+
+            def read_frame(self):
+                b0, b1 = self.recv_exact(2)
+                n = b1 & 0x7f
+                masked = b1 & 0x80
+                if n == 126:
+                    n = struct.unpack(">H", self.recv_exact(2))[0]
+                elif n == 127:
+                    n = struct.unpack(">Q", self.recv_exact(8))[0]
+                mask = self.recv_exact(4) if masked else b""
+                data = self.recv_exact(n)
+                if masked:
+                    data = bytes(c ^ mask[i & 3] for i, c in enumerate(data))
+                case.ws_log.append(("frame", b0 & 0x0f, bool(masked)))
+                return b0 & 0x0f, bool(b0 & 0x80), data
+
+            def handle(self):
+                self.request.settimeout(10)
+                raw = b""
+                while b"\r\n\r\n" not in raw:
+                    chunk = self.request.recv(4096)
+                    if not chunk:
+                        return
+                    raw += chunk
+                head = raw.split(b"\r\n\r\n")[0].decode("latin-1")
+                lines = head.split("\r\n")
+                path = lines[0].split(" ")[1].split("?")[0]
+                hdr = {}
+                for line in lines[1:]:
+                    k, _, v = line.partition(":")
+                    hdr[k.strip().lower()] = v.strip()
+                case.ws_log.append(("request", path, hdr))
+                if path == "/reject":
+                    self.request.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    return
+                accept = base64.b64encode(hashlib.sha1(hdr["sec-websocket-key"].encode() + GUID).digest()).decode()
+                extra = ""
+                if path == "/proto":
+                    offered = [p.strip() for p in hdr.get("sec-websocket-protocol", "").split(",")]
+                    extra = "Sec-WebSocket-Protocol: %s\r\n" % ("chat2" if "chat2" in offered else "none")
+                self.request.sendall(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                                      "Sec-WebSocket-Accept: %s\r\n%s\r\n" % (accept, extra)).encode())
+                try:
+                    if path == "/proto":
+                        self.send_frame(1, ("origin:" + hdr.get("origin", "")).encode())
+                        self.send_frame(1, ("cookie:" + hdr.get("cookie", "")).encode())
+                    elif path == "/ping":
+                        self.send_frame(9, b"hi")
+                        op, fin, data = self.read_frame()
+                        if op == 10 and data == b"hi":
+                            self.send_frame(1, b"pong-ok")
+                    elif path == "/frag":
+                        self.send_frame(1, b"hello", fin=False)
+                        self.send_frame(9, b"x")
+                        self.send_frame(0, b" wor", fin=False)
+                        self.send_frame(0, b"ld", fin=True)
+                    elif path == "/bad":
+                        self.send_frame(1, b"ok \xff\xfe")
+                    elif path == "/big":
+                        self.send_frame(2, b"\0" * (2 * 1024 * 1024))
+                    while True:
+                        op, fin, data = self.read_frame()
+                        if op == 8:
+                            self.send_frame(8, data)
+                            return
+                        if op in (1, 2) and path == "/echo":
+                            self.send_frame(op, data)
+                        elif op == 1 and path == "/close" and data == b"bye":
+                            self.send_frame(8, struct.pack(">H", 4001) + b"gone")
+                            self.read_frame()
+                            return
+                except (EOFError, OSError):
+                    pass
+
+        class S(socketserver.ThreadingTCPServer):
+            allow_reuse_address = True
+            daemon_threads = True
+
+        cls.ws_log = []
+        cls.ws_server = S(("127.0.0.1", 0), H)
+        threading.Thread(target=cls.ws_server.serve_forever, daemon=True).start()
+        cls.ws_port = cls.ws_server.server_address[1]
+
+    def test_websocket(self):
+        """WebSocket (RFC 6455) over the socket layer: handshake with Origin, cookies and subprotocols, masked client frames,
+        text, binary and Blob messages, fragmentation with an interleaved ping, pong, the closing handshake in both directions,
+        1006 for a refused or broken connection, UTF-8 and size checks, constructor validation."""
+        url = "http://127.0.0.1:%d/ws.html" % self.web.server_address[1]
+        _, log = self.render(None, 320, 240, url=url, wait=4000)
+        self.assertNotIn("Uncaught error in JS", log)
+        failed = re.findall(r"WSFAIL:([^\n]*)", log)
+        seen = {n for n in re.findall(r"WSTEST:(\d+)", log)}
+        want = {str(n) for n in range(1, 12)}
+        self.assertEqual(sorted(want - seen, key=int), [], "failed checks: %s" % failed)
+        requests = [e for e in self.ws_log if e[0] == "request"]
+        self.assertTrue(requests and all(e[2].get("sec-websocket-version") == "13" and e[2].get("upgrade") == "websocket" for e in requests))
+        frames = [e for e in self.ws_log if e[0] == "frame"]
+        self.assertTrue(frames and all(e[2] for e in frames), "every client frame is masked")
+        print("PASS WebSocket: %d checks against a local RFC 6455 server (%d requests, %d masked client frames)" % (len(seen), len(requests), len(frames)), flush=True)
+
+
+    # ---- dedicated Workers --------------------------------------------------------------------------------------------
+    ADMISSION = r"""<!doctype html><html><head><meta charset="utf-8"></head><body><script>
+var made = [], err = "";
+try { for (var i = 0; i < 6; i++) made.push(new Worker("/w/echo.js")); } catch (e) { err = e.name; }
+console.error("WKADM:" + made.length + ":" + err);
+made.forEach(function (w) { w.terminate(); });
+setTimeout(function () {
+  try { var w = new Worker("/w/echo.js"); console.error("WKADM2:ok"); w.terminate(); } catch (e) { console.error("WKADM2:" + e.name); }
+}, 600);
+</script></body></html>"""
+
+    WORKER_ECHO = r"""console.error("WKLOG:start:" + typeof importScripts + ":" + self.name + ":" + location.pathname + ":" + typeof document + ":" + (self === globalThis));
+self.counter = 0;
+onmessage = function (e) {
+  var d = e.data;
+  if (d === null || typeof d !== "object" || !d.cmd) { postMessage({plain: d}); return; }
+  if (d.cmd === "echo") postMessage({echo: d.value, doc: typeof self.document, win: typeof window});
+  else if (d.cmd === "timers") {
+    var n = 0, order = [];
+    var id = setInterval(function () { n++; order.push("i" + n); if (n === 3) { clearInterval(id); postMessage({timers: order.join(), since: performance.now() > 0}); } }, 5);
+    setTimeout(function () { order.push("t"); }, 1);
+    Promise.resolve().then(function () { order.push("m"); });
+    queueMicrotask(function () { order.push("q"); });
+    order.push("sync");
+  }
+  else if (d.cmd === "fetch") fetch("/api/hello").then(function (r) { return r.json().then(function (o) { postMessage({fetched: o, status: r.status, ok: r.ok, ct: r.headers.get("content-type"), url: r.url}); }); }, function (e) { postMessage({fetchError: String(e)}); });
+  else if (d.cmd === "import") { importScripts("/w/lib.js", "lib2.js"); postMessage({imp: self.libValue, imp2: self.lib2Value}); }
+  else if (d.cmd === "importfail") { try { importScripts("/w/nothing.js"); postMessage("no throw"); } catch (e) { postMessage({importError: e.name}); } }
+  else if (d.cmd === "error") throw new Error("boom " + d.n);
+  else if (d.cmd === "busy") { var end = Date.now() + d.ms; while (Date.now() < end) { } postMessage("busy-done"); }
+  else if (d.cmd === "close") { postMessage("closing"); close(); postMessage("after-close"); setTimeout(function () { postMessage("late"); }, 5); }
+  else if (d.cmd === "misc") postMessage({uuid: crypto.randomUUID().length, rnd: crypto.getRandomValues(new Uint8Array(4)).length, enc: new TextEncoder().encode("é").length, dec: new TextDecoder().decode(new Uint8Array([195, 169])), b64: btoa("hi") + atob("aGk="), sc: structuredClone({a: [1, 2]}).a[1], nav: typeof navigator.userAgent, loc: location.origin, ua: self.name});
+  else if (d.cmd === "count") postMessage({count: ++self.counter});
+};
+self.addEventListener("message", function (e) { if (e.data && e.data.cmd === "count") self.counter += 100; });
+"""
+    WORKER_PAGE = r"""<!doctype html><html><head><meta charset="utf-8"></head><body><script>
+function pass(i) { console.error("WKTEST:" + i); }
+function fail(i, m) { console.error("WKFAIL:" + i + ":" + m); }
+function viaWorker(w, msg, pred, i, timeout) {
+  return new Promise(function (resolve, reject) {
+    var h = function (e) { if (pred(e.data)) { w.removeEventListener("message", h); resolve(e.data); } };
+    w.addEventListener("message", h);
+    w.postMessage(msg);
+  });
+}
+var w1 = new Worker("/w/echo.js", {name: "wk1"});
+// 2: messages posted before the worker script has loaded are queued, in order
+var early = [];
+w1.addEventListener("message", function (e) { if (e.data && e.data.plain !== undefined) early.push(e.data.plain); });
+w1.postMessage(1); w1.postMessage("two"); w1.postMessage({cmd: "count"}); w1.postMessage(null);
+setTimeout(function () { if (early.join() === "1,two,") pass(2); else fail(2, early.join()); }, 1500);
+// 1: structured clone round trip, both ways
+var cyc = {name: "c"}; cyc.self = cyc;
+var big = {s: "hé€", n: -0.5, b: true, u: undefined, nl: null, d: new Date(86400000), r: /a+b/gi, m: new Map([[1, {x: 1}], ["k", [2]]]), st: new Set([1, "a"]),
+  ab: new Uint8Array([1, 2, 3]).buffer, ta: new Float64Array([1.5, 2.5]), bi: 12345678901234567890n, arr: [1, , 3]};
+viaWorker(w1, {cmd: "echo", value: big}, function (d) { return d && d.echo !== undefined; }).then(function (d) {
+  var v = d.echo;
+  var ok = v.s === big.s && v.n === -0.5 && v.b === true && "u" in v && v.u === undefined && v.nl === null && v.d instanceof Date && v.d.getTime() === 86400000 && v.r instanceof RegExp && v.r.source === "a+b" && v.r.flags === "gi" &&
+    v.m instanceof Map && v.m.get(1).x === 1 && v.m.get("k")[0] === 2 && v.st instanceof Set && v.st.has("a") && new Uint8Array(v.ab).join() === "1,2,3" && v.ta instanceof Float64Array && v.ta[1] === 2.5 &&
+    v.bi === 12345678901234567890n && v.arr.length === 3 && v.arr[2] === 3 &&
+    d.doc === "undefined" && d.win === "undefined" && v !== big;
+  if (ok) pass(1); else fail(1, JSON.stringify(Object.keys(v)));
+}, function (e) { fail(1, e); });
+// 18: a cyclic object keeps its cycle (object references; QuickJS-ng cannot serialise a RegExp in the same message as a cycle)
+viaWorker(w1, {cmd: "echo", value: cyc}, function (d) { return d && d.echo !== undefined && d.echo.name === "c"; }).then(function (d) { if (d.echo.self === d.echo && d.echo !== cyc) pass(18); else fail(18, "cycle"); });
+// 3: timers and microtasks in the worker
+viaWorker(w1, {cmd: "timers"}, function (d) { return d && d.timers !== undefined; }).then(function (d) {
+  if (d.timers === "sync,m,q,t,i1,i2,i3" && d.since) pass(3); else fail(3, d.timers);
+});
+// 5: fetch from the worker is answered by the page
+viaWorker(w1, {cmd: "fetch"}, function (d) { return d && (d.fetched || d.fetchError); }).then(function (d) {
+  if (d.fetched && d.fetched.hello === "world" && d.status === 200 && d.ok && /json/.test(d.ct) && /\/api\/hello$/.test(d.url)) pass(5); else fail(5, JSON.stringify(d));
+});
+// 6: importScripts (the page answers; relative URLs resolve against the worker script)
+viaWorker(w1, {cmd: "import"}, function (d) { return d && d.imp !== undefined; }).then(function (d) { if (d.imp === 42 && d.imp2 === 43) pass(6); else fail(6, JSON.stringify(d)); });
+viaWorker(w1, {cmd: "importfail"}, function (d) { return d && d.importError; }).then(function (d) { if (d.importError === "NetworkError") pass(16); else fail(16, JSON.stringify(d)); });
+// 7: an uncaught exception reaches the Worker object as an ErrorEvent; the worker keeps running
+(function () {
+  var w = new Worker("/w/echo.js"), errs = [];
+  w.onerror = function (e) { errs.push((e instanceof ErrorEvent) + ":" + e.message + ":" + /echo\.js$/.test(e.filename)); e.preventDefault(); };
+  w.postMessage({cmd: "error", n: 1}); w.postMessage({cmd: "error", n: 2});
+  viaWorker(w, {cmd: "count"}, function (d) { return d && d.count !== undefined; }).then(function (d) {
+    if (errs.length === 2 && errs[0] === "true:boom 1:true" && errs[1] === "true:boom 2:true" && d.count === 1) pass(7); else fail(7, errs.join("|") + ":" + JSON.stringify(d));
+    w.terminate();
+  });
+})();
+// 8: a busy worker does not block the page
+(function () {
+  var w = new Worker("/w/echo.js"), ticks = 0, done = false;
+  var iv = setInterval(function () { ticks++; }, 20);
+  viaWorker(w, {cmd: "busy", ms: 700}, function (d) { return d === "busy-done"; }).then(function () {
+    clearInterval(iv); if (ticks >= 8) pass(8); else fail(8, "ticks " + ticks); w.terminate();
+  });
+})();
+// 9: terminate stops a runaway worker; nothing follows, further posts are silent
+(function () {
+  var w = new Worker("/w/echo.js"), got = [];
+  w.onmessage = function (e) { got.push(e.data); };
+  w.postMessage({cmd: "busy", ms: 600000});
+  setTimeout(function () {
+    w.terminate(); w.postMessage({cmd: "count"}); w.terminate();
+    setTimeout(function () { if (got.length === 0) pass(9); else fail(9, JSON.stringify(got)); }, 600);
+  }, 700);
+})();
+// 10: close() inside the worker ends it (a message posted before close() still arrives)
+(function () {
+  var w = new Worker("/w/echo.js"), got = [];
+  w.onmessage = function (e) { got.push(e.data); };
+  w.postMessage({cmd: "close"});
+  setTimeout(function () { w.postMessage({cmd: "count"}); }, 500);
+  setTimeout(function () { if (got.join() === "closing,after-close") pass(10); else fail(10, got.join()); }, 1200);
+})();
+// 11: DataCloneError
+(function () {
+  var w = new Worker("/w/echo.js"), r = [];
+  try { w.postMessage(function () {}); } catch (e) { r.push(e.name + ":" + e.code + ":" + (e instanceof DOMException)); }
+  try { w.postMessage({n: document.body}); } catch (e) { r.push(e.name); }
+  try { w.postMessage(Symbol("s")); } catch (e) { r.push(e.name); }
+  var bad = 0; try { w.postMessage(); } catch (e) { bad = e instanceof TypeError ? 1 : 2; }
+  if (r.join() === "DataCloneError:25:true,DataCloneError,DataCloneError" && bad === 1) pass(11); else fail(11, r.join() + ":" + bad);
+  w.terminate();
+})();
+// 12: constructor policy: same-origin only; a missing script reports an error event
+(function () {
+  var r = [];
+  try { new Worker("http://127.0.0.1:1/other.js"); r.push("no throw"); } catch (e) { r.push(e.name); }
+  try { new Worker("data:text/javascript,1"); r.push("no throw"); } catch (e) { r.push(e.name); }
+  try { new Worker(); } catch (e) { r.push(e instanceof TypeError ? "TypeError" : e.name); }
+  var w = new Worker("/w/missing.js"), msg = "";
+  w.onerror = function (e) { msg = e.message; e.preventDefault(); };
+  setTimeout(function () { if (r.join() === "SecurityError,SecurityError,TypeError" && /404/.test(msg)) pass(12); else fail(12, r.join() + ":" + msg); }, 1000);
+})();
+// 13: a worker from a blob: URL, and a module worker
+(function () {
+  var url = URL.createObjectURL(new Blob(["onmessage = function (e) { postMessage('blob:' + e.data + ':' + typeof importScripts); };"], {type: "text/javascript"}));
+  var w = new Worker(url);
+  w.onmessage = function (e) { if (e.data === "blob:hi:function") pass(13); else fail(13, e.data); w.terminate(); };
+  w.postMessage("hi");
+  var m = new Worker(URL.createObjectURL(new Blob(["const x = 6 * 7; export {}; onmessage = (e) => postMessage(e.data + x);"], {type: "text/javascript"})), {type: "module"});
+  m.onmessage = function (e) { if (e.data === "m42") pass(14); else fail(14, e.data); m.terminate(); };
+  m.postMessage("m");
+})();
+// 15: the worker global scope
+viaWorker(w1, {cmd: "misc"}, function (d) { return d && d.uuid !== undefined; }).then(function (d) {
+  if (d.uuid === 36 && d.rnd === 4 && d.enc === 2 && d.dec === "é" && d.b64 === "aGk=hi" && d.sc === 2 && d.nav === "string" && d.loc === location.origin && d.ua === "wk1") pass(15); else fail(15, JSON.stringify(d));
+});
+// 17: two workers are independent (own global state)
+(function () {
+  var a = new Worker("/w/echo.js"), b = new Worker("/w/echo.js"), ra = [], rb = [];
+  a.onmessage = function (e) { ra.push(e.data.count); }; b.onmessage = function (e) { rb.push(e.data.count); };
+  a.postMessage({cmd: "count"}); a.postMessage({cmd: "count"}); b.postMessage({cmd: "count"});
+  setTimeout(function () { if (ra.join() === "1,102" && rb.join() === "1" && a !== b) pass(17); else fail(17, ra.join() + "/" + rb.join()); a.terminate(); b.terminate(); }, 1000);
+})();
+</script></body></html>"""
+
+    def test_worker_admission(self):
+        """The JS admission ledger bounds the workers: each reserves its heap (2 MiB) before its thread starts and returns it when
+        the thread has ended. With 48 MiB free (a budget of 6 MiB for all JavaScript) the page gets fewer than six."""
+        url = "http://127.0.0.1:%d/admission.html" % self.web.server_address[1]
+        _, log = self.render(None, 320, 240, url=url, wait=1800, env={"CIUKI_NETSURF_FREE_BYTES": str(48 << 20)})
+        first = re.search(r"WKADM:(\d+):(\w*)", log)
+        self.assertIsNotNone(first, log[-1500:])
+        made = int(first.group(1))
+        self.assertTrue(1 <= made <= 3 and first.group(2) == "QuotaExceededError", first.group(0))
+        self.assertIn("WKADM2:ok", log)
+        print("PASS Worker admission: %d workers admitted by a 6 MiB JS budget, the next one refused, the ledger returned after terminate" % made, flush=True)
+
+    def test_worker(self):
+        """Dedicated Workers: a second QuickJS-ng runtime in its own thread (HTML 10.2): structured clone both ways, queued
+        messages, timers and microtasks, fetch and importScripts answered by the page, error events, a busy worker that does
+        not block the page, terminate and close, blob: and module workers, constructor policy."""
+        url = "http://127.0.0.1:%d/worker.html" % self.web.server_address[1]
+        _, log = self.render(None, 320, 240, url=url, wait=4500, env={"CIUKI_NETSURF_FREE_BYTES": str(512 << 20)})
+        self.assertNotIn("Uncaught error in JS", log)
+        failed = re.findall(r"WKFAIL:([^\n]*)", log)
+        seen = {n for n in re.findall(r"WKTEST:(\d+)", log)}
+        want = {str(n) for n in range(1, 19)} - {"4"}
+        self.assertEqual(sorted(want - seen, key=int), [], "failed checks: %s" % failed)
+        self.assertIn("WKLOG:start:function:wk1:/w/echo.js:undefined:true", log)
+        print("PASS Worker: %d checks (clone, timers, fetch, importScripts, errors, terminate, close, blob/module)" % len(seen), flush=True)
 
 
 # fx-browser2-ui (2026-11-18): reviewed frames of the new browser controls (tab strip, toolbar,

@@ -150,6 +150,13 @@ duk_idx_t duk_push_array(duk_context *ctx);
 duk_idx_t duk_push_c_function(duk_context *ctx, duk_c_function func, duk_idx_t nargs);
 duk_idx_t duk_push_error_object(duk_context *ctx, duk_errcode_t err_code, const char *fmt, ...);
 void *duk_push_buffer(duk_context *ctx, duk_size_t size, duk_bool_t dynamic);
+/* the bytes of an ArrayBuffer or typed array at idx (valid while the value is on the stack), NULL when it is neither */
+void *duk_get_buffer_data(duk_context *ctx, duk_idx_t idx, duk_size_t *out_size);
+/* structured clone for Worker.postMessage: the engine's own serialisation of the value at idx (object references kept, so
+ * cycles and shared structure survive; functions and host objects fail) as a malloc'd byte string, NULL on failure (the
+ * pending exception is cleared); and the inverse, which pushes the value and returns 0, or returns -1 pushing nothing. */
+uint8_t *duk_qjs_serialize(duk_context *ctx, duk_idx_t idx, size_t *out_length);
+int duk_qjs_deserialize(duk_context *ctx, const uint8_t *data, size_t length);
 void duk_push_buffer_object(duk_context *ctx, duk_idx_t idx_buffer,
 		duk_size_t byte_offset, duk_size_t byte_length, duk_uint_t flags);
 const char *duk_push_context_dump(duk_context *ctx);

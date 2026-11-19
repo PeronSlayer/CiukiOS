@@ -270,6 +270,48 @@ class FontTests(unittest.TestCase):
         file = self.folder / "no-kern.ttf"; file.write_bytes(data); face = self.face(file); t = tables(file)
         self.assertEqual(self.measure(face, b"AV"), sum(self.raster(face, cp, 853)[0]["advance"] for cp in b"AV"))
 
+    def test_linear_advance_subpixel_glyph_phases(self):
+        """fx-browser2-js round 4: with linear advances (the browser's mode) a glyph is placed at a quarter-pixel phase, so the
+        fractional origin of a text run moves its ink by that fraction (centroid, within 0.1 px) at constant total ink;
+        a hinted face ignores the origin; the advance returned excludes it."""
+        lib = self.lib
+        lib.ciuki_font_paint_frac.argtypes = [C.c_void_p, C.c_uint, C.c_char_p, C.c_size_t, C.c_int, C.c_int, C.c_int, Painter,
+                                              C.c_void_p, C.POINTER(C.c_int32)]
+        lib.ciuki_font_paint_frac.restype = C.c_int
+        lib.ciuki_font_set_linear_advance.argtypes = [C.c_void_p, C.c_int]
+        lib.ciuki_font_set_linear_advance.restype = C.c_int
+        face = self.face(FONTS / "LiberationSans-Regular.ttf")
+
+        def centroid(origin, text=b"l"):
+            seen = []
+            @Painter
+            def painter(ctx, x, y, bitmap):
+                b = bitmap.contents; cov = C.string_at(b.coverage, b.width * b.height); seen.append((x, b.width, b.height, cov)); return 0
+            out = C.c_int32()
+            self.assertEqual(lib.ciuki_font_paint_frac(face, 1280, text, len(text), 10, origin, 30, painter, None, C.byref(out)), 0)
+            ink = sum(sum(cov) for x, w, h, cov in seen)
+            cx = sum(sum(cov[row * w + col] * (x + col + 0.5) for row in range(h) for col in range(w)) for x, w, h, cov in seen) / ink
+            return cx, ink, out.value
+        hinted = [centroid(o) for o in (0, 32)]
+        self.assertEqual(hinted[0], hinted[1], "a hinted face has whole-pixel glyph positions")
+        self.assertEqual(lib.ciuki_font_set_linear_advance(face, 1), 0)
+        runs = [centroid(o) for o in (0, 16, 32, 48, 64)]
+        advances = {r[2] for r in runs}
+        self.assertEqual(len(advances), 1, advances)
+        for step, (cx, ink, adv) in zip((0, 0.25, 0.5, 0.75, 1.0), runs):
+            self.assertAlmostEqual(cx - runs[0][0], step, delta=0.1, msg=(step, cx, runs[0][0]))
+            self.assertLess(abs(ink - runs[0][1]) / runs[0][1], 0.05)
+        # the unfractioned entry point is origin 0
+        seen = []
+        @Painter
+        def painter(ctx, x, y, bitmap): seen.append(x); return 0
+        out = C.c_int32(); self.assertEqual(lib.ciuki_font_paint(face, 1280, b"l", 1, 10, 30, painter, None, C.byref(out)), 0)
+        plain = list(seen); seen.clear()
+        self.assertEqual(lib.ciuki_font_paint_frac(face, 1280, b"l", 1, 10, 0, 30, painter, None, C.byref(out)), 0)
+        self.assertEqual(seen, plain)
+        bad = C.c_int32()
+        self.assertEqual(lib.ciuki_font_paint_frac(face, 1280, b"l", 1, 10, 5000, 30, painter, None, C.byref(bad)), -1)
+
     def test_utf8_edges_and_missing_glyph(self):
         face = self.face(FONTS / "LiberationSans-Regular.ttf")
         replacement = self.measure(face, "\ufffd".encode())
