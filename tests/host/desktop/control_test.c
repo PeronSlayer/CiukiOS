@@ -60,8 +60,7 @@ static int decode(void *c, const char *path, struct desk_image *out)
 
 static uint32_t portrait[256 * 256], pixels[CP_WIDTH * CP_HEIGHT];
 static struct cp_internet_options internet_saved;
-static unsigned internet_saves,internet_defaulted,internet_programs_opened,internet_cleared;
-static int internet_default_program(void *ctx) { (void)ctx;internet_defaulted++;return 0; }
+static unsigned internet_saves,internet_programs_opened,internet_cleared;
 static int internet_programs_open(void *ctx) { (void)ctx;internet_programs_opened++;return 0; }
 static int internet_clear(void *ctx) { (void)ctx;internet_cleared++;return 0; }
 static int internet_read(void *ctx,struct cp_internet_options *o)
@@ -938,7 +937,7 @@ static void machine_power_buttons(void)
 static void typed(int id) { struct du_event e={.type=DU_EV_CHANGE,.id=id}; u.event(&u,&e,u.user); }
 static void internet_page(void)
 {
-    attach(CP_INTERNET);a.host.internet_load=internet_read;a.host.internet_save=internet_write;a.host.internet_default=internet_default_program;
+    attach(CP_INTERNET);a.host.internet_load=internet_read;a.host.internet_save=internet_write;
     a.host.internet_programs=internet_programs_open;a.host.internet_clear_history=internet_clear;cp_open(&a,CP_INTERNET);
     assert(cp_page_index("internet")==CP_INTERNET && du_get(&u,1700) && du_get(&u,1704));
     assert(du_get(&u,1718) && !strcmp(du_get(&u,1718)->text,INTERNET_SEARCH_DEFAULT));
@@ -962,7 +961,9 @@ static void internet_page(void)
     du_set_text(du_get(&u,1713),"user");typed(1713);du_set_text(du_get(&u,1714),"password");typed(1714);
     setting_click(1704);assert(internet_saves==4 && !strcmp(internet_saved.proxy_password,"password"));
     setting_click(1724);assert(a.internet_tab==4 && !du_get(&u,1716)->disabled && !du_get(&u,1717)->disabled);
-    setting_click(1716);setting_click(1717);assert(internet_defaulted==1 && internet_programs_opened==1);
+    setting_click(1717);assert(internet_programs_opened==1);
+    /* cpaudit: the default browser is chosen in Default Programs (its worker). */
+    setting_click(1716);assert(a.page==CP_DEFAULT_PROGRAMS);cp_open(&a,CP_INTERNET);assert(a.page==CP_INTERNET);
     setting_click(1722);setting_click(1750);assert(u.dialog.sheet);
     u.dialog.items[4].value=0;u.dialog.items[5].value=0;u.dialog.items[6].value=0;
     assert(!u.dialog.accept(&u,0,u.dialog.accept_ctx));du_dialog_close(&u);

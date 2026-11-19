@@ -47,7 +47,27 @@ struct cp_program_store {
     int (*dos_page)(void *,char *,unsigned,const char *after,unsigned *more);
     int (*dos_remove)(void *,const char *,uint32_t *);
     int dos_state; /* last listing: count, or -errno (summary record) */
+    /* cpaudit: a scan reads the Uninstall registry once. Each listing used to
+     * enumerate the whole registry again for every /Games and /Programs entry
+     * without an uninstall key (registry_contains, 13 registry round trips per
+     * key) and walk the Start menu again for every Win32 entry (program_icon):
+     * minutes on the trial machine, while the panel's close joined the scan.
+     * cancel (optional) is polled between entries; a set flag ends the scan
+     * with -ECANCELED. The fields below are private to programs.c. */
+    const volatile int *cancel;
+    unsigned registry_reads; /* registry_list/registry_page calls (diagnostic) */
+    char (*registry_known)[260]; int registry_known_count; /* -1: incomplete */
+    struct cp_program_shortcut_index *shortcut_index;
+    struct desk_uninstall_entry *inventory; int inventory_count; /* cp_program_inventory_load */
 };
+/* cpaudit: the complete inventory of one scan, read once (one registry
+ * enumeration, one Start menu index) and kept sorted in the store, so every
+ * cp_program_page of the scan is a slice of it. Returns the count, 0 when it
+ * exceeds CP_PROGRAM_INVENTORY_MAX (pages then use the bounded paged path),
+ * or -errno. Release frees it. */
+#define CP_PROGRAM_INVENTORY_MAX 512u
+int cp_program_inventory_load(struct cp_program_store *);
+void cp_program_inventory_release(struct cp_program_store *);
 #define CP_PROGRAM_SETTLE_POLLS 1200u /* 300 s at the native 250 ms interval */
 #define CP_PROGRAM_CHECK_RETRIES 40u /* 10 s of unanswered key checks after the delegate ended */
 int cp_program_transient(int);

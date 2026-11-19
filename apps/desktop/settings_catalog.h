@@ -63,7 +63,9 @@ static const struct cp_applet cp_applets[] = {
     {CP_AUTOPLAY, CP_CAT_DEVICES, "storage", "Storage and removable devices", "drive-removable-media"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {CP_ADDHW, CP_CAT_DEVICES, "addhw", "Add New Hardware", "preferences-desktop-peripherals"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
     {CP_UNINSTALL, CP_CAT_PROGRAMS, "programs", "Add/Remove Programs", "system-installer"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */
-    {CP_DEFAULT_PROGRAMS, CP_CAT_PROGRAMS, "default-programs", "Default Programs", "application-x-executable"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
+    /* cpaudit: its own Tango subject (categories/applications-other, the
+     * choice of programs), not the generic executable icon it used to wear. */
+    {CP_DEFAULT_PROGRAMS, CP_CAT_PROGRAMS, "default-programs", "Default Programs", "applications-other"}, /* l10n-ignore: shared data; translated through l10n_shared.inc */
     /* sec-user-04: Users and Passwords merged into User Accounts (contract
      * 7.1); "passwords" stays a launch alias (app.c page_names). */
     {CP_USERS, CP_CAT_ACCOUNTS, "users", "User Accounts", "system-users"}, /* l10n-ignore: shared data, msgid in l10n_shared.inc */

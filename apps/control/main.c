@@ -112,7 +112,10 @@ struct cp_main { unsigned icon_generation; /* fx-exeicons: du_file_icons_generat
     const char *setup_root; /* private host fixture prefix; NULL in production */
     struct ciuki_settings *setup_cfg; int setup_saved;
     char setup_id[32], setup_cd[32]; int setup_action; unsigned setup_progress;
+    struct cp_job defaults_job; struct cp_defaults_view defaults_result; int defaults_selected[CP_DEFAULT_KINDS],defaults_apply; /* cpaudit */
     struct cp_job program_scan; int programs_requested,programs_ready,program_count,next_program_count;
+    volatile int program_cancel; /* cpaudit: set when the panel closes; the scan ends at the next entry */
+    uint64_t program_scan_started; unsigned program_scan_ms,program_registry_reads;
     struct desk_uninstall_entry program_cache[CP_PROGRAM_MAX], *program_next;
     struct desk_uninstall_entry program_after,program_focus,next_program_after;
     unsigned program_has_after,program_has_focus,next_program_has_after,program_navigation;
@@ -1405,8 +1408,11 @@ static int registry_manageable(void *ctx,const char *key)
 {(void)ctx;return ciuki_win32_uninstall_manageable(key);}
 static int registry_forget(void *ctx,const char *key)
 {(void)ctx;return ciuki_win32_uninstall_forget(key);}
+/* cpaudit: the enumeration stops between keys once the panel closes. */
+__attribute__((weak)) int ciuki_win32_uninstall_list_cancel(struct desk_uninstall_entry *out,unsigned cap,const volatile int *cancel)
+{ (void)cancel; return ciuki_win32_uninstall_list(out,cap); }
 static int registry_list(void *ctx,struct desk_uninstall_entry *out,unsigned cap)
-{(void)ctx;return ciuki_win32_uninstall_list(out,cap);}
+{struct cp_main *m=ctx;return ciuki_win32_uninstall_list_cancel(out,cap,m ? &m->program_cancel : NULL);}
 static int registry_check(void *ctx,const char *key)
 {(void)ctx;return ciuki_win32_uninstall_registered(key);}
 static int registry_run(void *ctx,const char *key)
@@ -1559,7 +1565,19 @@ static struct cp_program_store programs={.root="",.registry_list=registry_list,.
 static void scan_programs(void *ctx)
 {
     struct cp_main *m=ctx; struct cp_program_store store=programs;
+    store.ctx=m;store.cancel=&m->program_cancel; /* cpaudit */
     store.profile=profile_root_path(); /* sec-user-04 */
+    uint64_t started=du_now();
+    /* cpaudit: one complete inventory per scan (one registry enumeration,
+     * one Start menu index); the page below and the focus search are slices
+     * of it. A larger inventory keeps the bounded paged path. */
+    int loaded=cp_program_inventory_load(&store);
+    if(loaded<0 && loaded!=-ENOMEM){
+        m->next_program_count=loaded;m->next_dos_state=store.dos_state;
+        m->next_program_after=m->program_after;m->next_program_has_after=m->program_has_after;
+        m->program_registry_reads=store.registry_reads;m->program_scan_ms=(unsigned)((du_now()-started)/1000000u);
+        cp_program_inventory_release(&store);return;
+    }
     m->next_program_count=cp_program_page(&store,m->program_next,CP_PROGRAM_MAX,m->program_has_after ? &m->program_after : NULL);
     m->next_dos_state=store.dos_state;
     m->next_program_after=m->program_after;m->next_program_has_after=m->program_has_after;
@@ -1589,6 +1607,8 @@ static void scan_programs(void *ctx)
         }
         free(cursor);free(page);
     }
+    m->program_registry_reads=store.registry_reads;m->program_scan_ms=(unsigned)((du_now()-started)/1000000u);
+    cp_program_inventory_release(&store);
 }
 static void programs_poll(struct cp_main *m)
 {
@@ -1602,6 +1622,10 @@ static void programs_poll(struct cp_main *m)
         m->program_dos_state=m->next_dos_state;
         struct cp_program_store recorder=programs;recorder.log=program_log;recorder.dos_state=m->program_dos_state;
         cp_program_report(&recorder,m->program_cache,m->program_count,&m->program_digest);
+        {   /* cpaudit: the scan's cost, one record per adopted scan */
+            char line[160];snprintf(line,sizeof(line),"[control] programs scan ms=%u registry_reads=%u count=%d\n",
+                m->program_scan_ms,m->program_registry_reads,m->program_count);program_log(m,line);
+        }
         free(m->program_next); m->program_next=NULL;
         if (m->app.page==CP_UNINSTALL) cp_open(&m->app,CP_UNINSTALL);
         m->programs_requested=0;
@@ -1623,10 +1647,13 @@ static int programs_page(void *ctx,int next)
     }else m->program_has_after=0;
     m->program_navigation=1;m->programs_ready=0;m->programs_requested=1;return 0;
 }
+/* cpaudit: the page asks for the inventory; a scan starts only when none was
+ * adopted yet (first open) or Refresh/a change asked for one. Every other
+ * rebuild shows the adopted list: rebuilds used to queue a new scan each. */
 static int win32_uninstall_list(void *ctx,struct desk_uninstall_entry *out,unsigned cap)
 {
-    struct cp_main *m=ctx; m->programs_requested=1;
-    if (!m->programs_ready) return 0;
+    struct cp_main *m=ctx;
+    if (!m->programs_ready) { m->programs_requested=1; return -EINPROGRESS; }
     if (m->program_count<0) return m->program_count;
     unsigned n=(unsigned)m->program_count<cap ? (unsigned)m->program_count : cap;
     memcpy(out,m->program_cache,n*sizeof(*out)); return (int)n;
@@ -1713,6 +1740,11 @@ static void removal_poll(struct cp_main *m)
     cp_program_removed(&m->app,result);
 }
 static int dos_programs_state(void *ctx) { return ((struct cp_main *)ctx)->program_dos_state; }
+/* cpaudit: Refresh re-reads the inventory and keeps the shown list meanwhile. */
+static int programs_refresh(void *ctx)
+{ struct cp_main *m=ctx; if(m->program_scan.started)return -EBUSY; m->programs_requested=1; return 0; }
+static int programs_scanning(void *ctx)
+{ struct cp_main *m=ctx; return m->program_scan.started || m->programs_requested; }
 static void programs_changed(void *ctx)
 { struct cp_main *m=ctx; m->programs_ready=0; m->programs_requested=1; (void)apply(ctx,DESK_SETTINGS_PROGRAMS,0,0); }
 static void registration_work(void *ctx)
@@ -1819,8 +1851,38 @@ static int internet_write(void *ctx,const struct cp_internet_options *o)
     if(!result) errno=EPERM;
     return -1;
 }
-static int internet_default(void *ctx)
-{ (void)ctx;fm_registry_exchange=desk_w32_exchange;return fm_browser_default(); }
+/* cpaudit: Default Programs on its worker, through the G8 registry service. */
+static int defaults_get(void *ctx,uint32_t root,const char *key,const char *name,char *out,unsigned cap)
+{(void)ctx;return fm_registry_root_get(root,key,name,out,cap);}
+static int defaults_set(void *ctx,uint32_t root,const char *key,const char *name,const char *value)
+{(void)ctx;return fm_registry_root_set(root,key,name,value);}
+static int defaults_enum(void *ctx,uint32_t root,const char *key,unsigned index,char *out,unsigned cap)
+{(void)ctx;return fm_registry_root_enum(root,key,index,out,cap);}
+static int defaults_associate(void *ctx,const char *file,const char *program)
+{(void)ctx;return fm_associate(file,program);}
+static int defaults_exists(void *ctx,const char *program)
+{(void)ctx;struct stat st;return !stat(program,&st) && S_ISREG(st.st_mode);}
+static void defaults_work(void *ctx)
+{
+    struct cp_main *m=ctx;fm_registry_exchange=desk_w32_exchange;
+    const struct cp_defaults_ops ops={.ctx=m,.get=defaults_get,.set=defaults_set,.enumerate=defaults_enum,
+        .associate=defaults_associate,.exists=defaults_exists};
+    if(m->defaults_apply)(void)cp_defaults_apply(&ops,&m->defaults_result,m->defaults_selected);
+    else (void)cp_defaults_read(&ops,&m->defaults_result);
+}
+static int defaults_begin(void *ctx,const int *selected)
+{
+    struct cp_main *m=ctx;if(m->defaults_job.started)return -EBUSY;
+    m->defaults_apply=selected!=NULL;
+    if(selected){memcpy(m->defaults_selected,selected,sizeof(m->defaults_selected));m->defaults_result=m->app.defaults;}
+    else memset(&m->defaults_result,0,sizeof(m->defaults_result));
+    return cp_job_start(&m->defaults_job,defaults_work,m,notify_completion,m);
+}
+static int defaults_poll(void *ctx,struct cp_defaults_view *out)
+{
+    struct cp_main *m=ctx;if(!cp_job_ready(&m->defaults_job))return 0;
+    cp_job_finish(&m->defaults_job);*out=m->defaults_result;return 1;
+}
 static int internet_programs(void *ctx)
 {
     struct cp_main *m=ctx;struct ciuki_message request;
@@ -1887,7 +1949,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     h->pack_scan=pack_scan; h->pack_preview=pack_preview;
     h->pack_install=pack_install; h->pack_remove=pack_remove;
     h->startup_list=startup_list; h->startup_enable=startup_enable;
-    h->programs_page=programs_page; h->uninstall_list=win32_uninstall_list; h->program_remove=program_remove; h->log=program_log;
+    h->programs_page=programs_page; h->programs_refresh=programs_refresh; h->programs_scanning=programs_scanning; h->uninstall_list=win32_uninstall_list; h->program_remove=program_remove; h->log=program_log;
     h->dos_programs_state=dos_programs_state;
     h->program_install=program_install;h->programs_changed=programs_changed;
     h->setup_begin=setup_begin_io; h->setup_poll=setup_poll_io;
@@ -1895,7 +1957,8 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
     h->load_sounds = load_sounds; h->save_sounds = save_sounds; h->load = load; h->save = save; h->wallpapers = wallpapers; h->decode_begin = decode_begin; h->decode_poll = decode_poll; h->decode_cancel = decode_cancel; h->mixer = mixer; h->apply = apply; h->now = now; h->time_zone = time_zone; h->internet_time = internet_time; h->ctx = m;
     h->display = display_query;
     h->internet_clear_history=internet_clear;h->internet_load=internet_read;h->internet_save=internet_write;
-    h->internet_default=internet_default;h->internet_programs=internet_programs;
+    h->internet_programs=internet_programs;
+    h->defaults_begin=defaults_begin;h->defaults_poll=defaults_poll;   /* cpaudit */
     h->display = display_query; h->monitor=monitor_query; h->refresh_rates=refresh_query;h->refresh_request=refresh_request_query;
     h->network_begin=network_begin; h->network_poll=network_poll;
     if(cp_provider_available()) { h->provider_begin=provider_start;h->provider_poll=provider_result; }
@@ -1954,6 +2017,7 @@ static int control_init(struct cp_main *m,int channel,int page,unsigned game,con
 }
 static void control_destroy(struct cp_main *m)
 {
+    m->program_cancel=1; /* cpaudit: a closed panel does not wait for a whole inventory */
     du_file_icons_stop();
     cp_decoder_stop();
     codec_stop(m);
@@ -1966,6 +2030,7 @@ static void control_destroy(struct cp_main *m)
     codec_stop(m);
     cp_job_finish(&m->display_status.job);
     cp_job_finish(&m->mm_job);
+    cp_job_finish(&m->defaults_job);   /* cpaudit */
     cp_job_finish(&m->sf_job);
     cp_job_finish(&m->np_job);cp_provider_wipe(&m->np_request,sizeof(m->np_request));
     cp_job_finish(&m->dun_job);cp_provider_wipe(&m->dun_request,sizeof(m->dun_request));

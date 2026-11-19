@@ -243,6 +243,36 @@ static int start_menu_group(const char *rel,const char *name)
         if(!strncasecmp(p,"/Start Menu/Programs/",21) && p[21])return 1;
     return 0;
 }
+/* cpaudit: the per-scan indexes. Every listed program used to walk the
+ * launch roots again (launch_record: its folder, /Games, /Programs and the
+ * shortcut folders, up to WALK_ENTRIES each) and every Win32 entry the Start
+ * menu again (program_icon). One traversal per root, with the same records()
+ * and icon_folder() rules, now serves the whole inventory. */
+struct cp_launch_item { char rel[260]; struct desk_launch_record record; };
+struct cp_icon_item { char rel[260], label[300], target[260]; int state; /* 0 unreadable, 1 normal target, 2 other */ };
+#define LAUNCH_INDEX_ROOTS (2u+SHORTCUT_ROOTS_MAX)
+#define SHORTCUT_ROOTS_MAX 7u
+struct cp_program_shortcut_index {
+    int collecting;                 /* records() appends instead of matching */
+    struct cp_launch_item *items; unsigned count, cap;
+    unsigned roots;
+    struct { char name[160]; int error; unsigned first, count; } root[LAUNCH_INDEX_ROOTS];
+    int launch_ready, icons_ready;
+    struct cp_icon_item *icons; unsigned icon_count, icon_cap;
+};
+static __attribute__((noinline)) int launch_collect(struct cp_program_store *s,const char *rel,const struct desk_launch_record *r)
+{
+    struct cp_program_shortcut_index *x=s->shortcut_index;
+    if(x->count==x->cap){
+        unsigned cap=x->cap ? x->cap*2 : 64;
+        struct cp_launch_item *items=realloc(x->items,cap*sizeof(*items));if(!items)return -ENOMEM;
+        x->items=items;x->cap=cap;
+    }
+    struct cp_launch_item *item=&x->items[x->count++];
+    snprintf(item->rel,sizeof(item->rel),"%s",rel);item->record=*r;return 0;
+}
+static int scan_cancelled(const struct cp_program_store *s)
+{ return s->cancel && *s->cancel; }
 /* A .ciuki launch record uses the existing CIUKLNK3 encoding, avoiding another
  * executable/argument parser. Shell .lnk records are also recognized. */
 static int records(struct cp_program_store *s,const char *dir,const char *location,
@@ -275,6 +305,10 @@ static int records(struct cp_program_store *s,const char *dir,const char *locati
             int read_error=read_record(full,&r);
             if(read_error==-EINVAL)continue;
             if(read_error){error=read_error;break;}
+            if(!remove && s->shortcut_index && s->shortcut_index->collecting){
+                error=launch_collect(s,rel,&r);if(error)break;
+                continue;
+            }
             int dosc=!strncmp(location,DOSC_PREFIX,sizeof(DOSC_PREFIX)-1);
             int belongs=dosc ? dosbox_token(&r,location+sizeof(DOSC_PREFIX)-1) : cp_program_contains(location,r.target);
             if(!belongs && !dosc)belongs=dosbox_game(&r,location);
@@ -303,7 +337,68 @@ static unsigned shortcut_roots(const struct cp_program_store *s,char storage[2][
     if(personal_shell(s,13,storage[0]) && personal_shell(s,5,storage[1])){roots[n++]=storage[0];roots[n++]=storage[1];}
     return n;
 }
+/* records()' match of one launch record against a location (remove 0). */
+static int launch_belongs(const struct desk_launch_record *r,const char *location)
+{
+    int dosc=!strncmp(location,DOSC_PREFIX,sizeof(DOSC_PREFIX)-1);
+    int belongs=dosc ? dosbox_token(r,location+sizeof(DOSC_PREFIX)-1) : cp_program_contains(location,r->target);
+    if(!belongs && !dosc)belongs=dosbox_game(r,location);
+    return belongs;
+}
+/* One traversal of each launch root (the program trees, then the shell
+ * folders, as launch_record orders them), with records()' own bounds. */
+static int launch_index(struct cp_program_store *s)
+{
+    struct cp_program_shortcut_index *x=s->shortcut_index;
+    if(x->launch_ready)return 0;
+    char storage[2][160];const char *shortcuts[SHORTCUT_ROOTS];unsigned count=shortcut_roots(s,storage,shortcuts);
+    const char *roots[2+SHORTCUT_ROOTS]={"/Games","/Programs"};
+    unsigned total=2;for(unsigned i=0;i<count;i++)if(strcmp(shortcuts[i],"/Games") && strcmp(shortcuts[i],"/Programs"))roots[total++]=shortcuts[i];
+    x->roots=0;x->collecting=1;
+    for(unsigned i=0;i<total && x->roots<LAUNCH_INDEX_ROOTS;i++){
+        unsigned budget=WALK_ENTRIES,first=x->count;
+        int n=records(s,roots[i],"",NULL,0,WALK_DEPTH,&budget);
+        snprintf(x->root[x->roots].name,sizeof(x->root[0].name),"%s",roots[i]);
+        x->root[x->roots].error=n<0 ? n : 0;x->root[x->roots].first=first;x->root[x->roots].count=x->count-first;
+        x->roots++;
+        if(n==-ENOMEM){x->collecting=0;return n;}
+    }
+    x->collecting=0;x->launch_ready=1;return 0;
+}
+static int launch_record_walk(struct cp_program_store *s,const char *location,struct desk_launch_record *r);
 static int launch_record(struct cp_program_store *s,const char *location,struct desk_launch_record *r)
+{
+    struct cp_program_shortcut_index *x=s->shortcut_index;
+    if(!x || launch_index(s))return launch_record_walk(s,location,r);
+    /* The location first: its records are the contiguous part of its
+     * program tree's traversal. A tree that exceeded the bounds is walked
+     * directly, as before. */
+    size_t n=strlen(location);int found=0,direct=1;
+    for(unsigned i=0;i<x->roots;i++){
+        if(!cp_program_contains(x->root[i].name,location) || !strcasecmp(x->root[i].name,location))continue;
+        if(x->root[i].error)break;
+        direct=0;
+        for(unsigned k=x->root[i].first;k<x->root[i].first+x->root[i].count;k++){
+            const struct cp_launch_item *item=&x->items[k];
+            if(strncasecmp(item->rel,location,n) || item->rel[n]!='/')continue;
+            if(launch_belongs(&item->record,location)){*r=item->record;found=1;}
+        }
+        break;
+    }
+    if(direct){
+        unsigned budget=WALK_ENTRIES;int count=records(s,location,location,r,0,WALK_DEPTH,&budget);
+        if(count>0)return 1;if(count<0 && count!=-ENOTDIR)return count;
+    }
+    if(found)return 1;
+    for(unsigned i=0;i<x->roots;i++){
+        if(x->root[i].error && x->root[i].error!=-ENOTDIR)return x->root[i].error;
+        for(unsigned k=x->root[i].first;k<x->root[i].first+x->root[i].count;k++)
+            if(launch_belongs(&x->items[k].record,location)){*r=x->items[k].record;found=1;}
+        if(found)return 1;
+    }
+    return 0;
+}
+static int launch_record_walk(struct cp_program_store *s,const char *location,struct desk_launch_record *r)
 {
     char storage[2][160];const char *shortcuts[SHORTCUT_ROOTS];unsigned count=shortcut_roots(s,storage,shortcuts);
     /* The location, the program trees, then the shell folders in order. */
@@ -387,13 +482,15 @@ static unsigned words_shared(const char *a,const char *b)
     }
     return shared;
 }
-struct icon_scan { struct cp_program_store *s; const struct desk_uninstall_entry *r; char uninstaller[260]; unsigned budget; int best; char path[260]; };
+/* cpaudit: the shortcuts are read once per scan (icon_folder's traversal,
+ * same order and bounds) and every entry is scored against that list. */
+struct icon_scan { struct cp_program_store *s; unsigned budget; struct cp_icon_item *items; unsigned count, cap; int error; };
 static void icon_folder(struct icon_scan *x,const char *dir,const char *folder_label,unsigned depth)
 {
     char full[1024];if(path(x->s,dir,full,sizeof(full)))return;
     DIR *d=opendir(full);if(!d)return;
     struct dirent *ent;
-    while(x->budget && (ent=readdir(d))){
+    while(x->budget && !x->error && (ent=readdir(d))){
         if(ciuki_walk_entry_view(ent))continue;
         x->budget--;
         if(ent->d_name[0]=='.')continue;
@@ -403,26 +500,34 @@ static void icon_folder(struct icon_scan *x,const char *dir,const char *folder_l
         size_t n=strlen(ent->d_name);
         if(S_ISDIR(st.st_mode)){if(depth)icon_folder(x,rel,ent->d_name,depth-1);continue;}
         if(n<5 || strcasecmp(ent->d_name+n-4,".lnk"))continue;
-        char label[300];snprintf(label,sizeof(label),"%.*s %s",(int)(n-4),ent->d_name,folder_label);
-        int score=(int)words_shared(x->r->name,label);
+        if(x->count==x->cap){
+            unsigned cap=x->cap ? x->cap*2 : 32;
+            struct cp_icon_item *items=realloc(x->items,cap*sizeof(*items));
+            if(!items){x->error=-ENOMEM;break;}
+            x->items=items;x->cap=cap;
+        }
+        struct cp_icon_item *item=&x->items[x->count++];memset(item,0,sizeof(*item));
+        snprintf(item->rel,sizeof(item->rel),"%s",rel);
+        snprintf(item->label,sizeof(item->label),"%.*s %s",(int)(n-4),ent->d_name,folder_label);
         struct desk_launch_record *record=malloc(sizeof(*record));
-        if(!record)break;
-        if(!read_record(child,record)){
-            char target[260];
-            if(normal(record->target,target)){
-                if(x->uninstaller[0] && !strcasecmp(target,x->uninstaller))score=-1;
-                else {
-                    const char *ext=strrchr(target,'.');
-                    int program=ext && !strcasecmp(ext,".exe");
-                    if(x->r->location[0] && cp_program_contains(x->r->location,target))score+=program ? 100 : 50;
-                    else if(score>0 && program)score++;   /* a name match that starts a program */
-                }
-            }
-        } else score=score ? score : -1;
+        if(!record){x->error=-ENOMEM;break;}
+        if(!read_record(child,record))item->state=normal(record->target,item->target) ? 1 : 2;
         free(record);
-        if(score>0 && score>x->best){x->best=score;snprintf(x->path,sizeof(x->path),"%s",rel);}
     }
     closedir(d);
+}
+static __attribute__((noinline)) int icon_index(struct cp_program_store *s,struct cp_icon_item **items,unsigned *count)
+{
+    struct cp_program_shortcut_index *index=s->shortcut_index;
+    if(index && index->icons_ready){*items=index->icons;*count=index->icon_count;return 0;}
+    struct icon_scan x={.s=s,.budget=SHORTCUT_SCAN};
+    icon_folder(&x,common_shell(s,36,"/Windows/Start Menu/Programs"),"",2);
+    char personal[160];
+    if(!x.error && personal_shell(s,13,personal))icon_folder(&x,personal,"",2); /* sec-user-04 */
+    if(x.error){free(x.items);return x.error;}
+    *items=x.items;*count=x.count;
+    if(index){index->icons=x.items;index->icon_count=x.count;index->icon_cap=x.cap;index->icons_ready=1;}
+    return 0;
 }
 static __attribute__((noinline)) void program_icon(struct cp_program_store *s,struct desk_uninstall_entry *r)
 {
@@ -436,15 +541,29 @@ static __attribute__((noinline)) void program_icon(struct cp_program_store *s,st
         size_t n=strlen(q);while(n && (q[n-1]==' ' || q[n-1]=='"'))q[--n]=0;
         if(normal(q,native)){snprintf(r->icon,sizeof(r->icon),"%s|%ld",native,index);return;}
     }
-    struct icon_scan *x=calloc(1,sizeof(*x));if(!x)return;
-    x->s=s;x->r=r;x->budget=SHORTCUT_SCAN;
-    struct desk_launch_record record;
-    if(desk_uninstall_command(r->command,&record))(void)normal(record.target,x->uninstaller);
-    icon_folder(x,common_shell(s,36,"/Windows/Start Menu/Programs"),"",2);
-    char personal[160];
-    if(personal_shell(s,13,personal))icon_folder(x,personal,"",2); /* sec-user-04 */
-    if(x->best>0)snprintf(r->icon,sizeof(r->icon),"%s",x->path);
-    free(x);
+    struct cp_icon_item *items=NULL;unsigned count=0;
+    if(icon_index(s,&items,&count))return;
+    char uninstaller[260]={0};
+    struct desk_launch_record *record=malloc(sizeof(*record));
+    if(record && desk_uninstall_command(r->command,record) && !normal(record->target,uninstaller))uninstaller[0]=0;
+    free(record);
+    int best=0;const char *chosen=NULL;
+    for(unsigned i=0;i<count;i++){
+        const struct cp_icon_item *item=&items[i];
+        int score=(int)words_shared(r->name,item->label);
+        if(item->state==1){
+            if(uninstaller[0] && !strcasecmp(item->target,uninstaller))score=-1;
+            else {
+                const char *ext=strrchr(item->target,'.');
+                int program=ext && !strcasecmp(ext,".exe");
+                if(r->location[0] && cp_program_contains(r->location,item->target))score+=program ? 100 : 50;
+                else if(score>0 && program)score++;   /* a name match that starts a program */
+            }
+        } else if(!item->state) score=score ? score : -1;
+        if(score>0 && score>best){best=score;chosen=item->rel;}
+    }
+    if(chosen)snprintf(r->icon,sizeof(r->icon),"%s",chosen);
+    if(!s->shortcut_index || items!=s->shortcut_index->icons)free(items);
 }
 static int compare(const void *a,const void *b)
 {
@@ -457,30 +576,49 @@ static int own_attach(struct cp_program_store *,struct desk_uninstall_entry *);
 static int own_blocks_inferred(struct cp_program_store *,const char *);
 /* A bounded registry page is not the complete set of directories claimed by
  * uninstallers. Probe every page before offering an inferred parent. */
-static int registry_contains(struct cp_program_store *s,const char *location,
-    const struct desk_uninstall_entry *out,int n)
+/* cpaudit: every installation directory the registry claims, read once per
+ * listing: from the listing's own complete answer, else by one paged pass
+ * (a later page of a bounded listing). The former probe paged through the
+ * whole registry again for each program folder without an uninstall key. */
+static int registry_known_load(struct cp_program_store *s)
 {
-    for(int i=0;i<n;i++)if(out[i].kind==DESK_PROGRAM_WIN32 && cp_program_contains(location,out[i].location))return 1;
+    s->registry_known_count=0;
     if(!s->registry_page)return 0;
+    s->registry_reads++;
     struct desk_uninstall_entry *records=calloc(DESK_UNINSTALL_MAX+1,sizeof(*records));if(!records)return -ENOMEM;
     struct desk_uninstall_entry *cursor=records+DESK_UNINSTALL_MAX;
-    int result=0,have=0;unsigned budget=WALK_ENTRIES;
+    int result=0,have=0;unsigned budget=WALK_ENTRIES,cap=0;
     for(;;){
+        if(scan_cancelled(s)){result=-ECANCELED;break;}
         int count=s->registry_page(s->ctx,records,DESK_UNINSTALL_MAX,have ? cursor : NULL);
         if(count==-EPIPE || count==-ENOSYS || count==-EAGAIN)break;
         if(count<0){result=count;break;}if(!count)break;
         if((unsigned)count>DESK_UNINSTALL_MAX){result=-EIO;break;}
+        if((unsigned)s->registry_known_count+(unsigned)count>cap){
+            unsigned next=cap ? cap*2 : 64;while(next<(unsigned)s->registry_known_count+(unsigned)count)next*=2;
+            char (*grown)[260]=realloc(s->registry_known,next*sizeof(*grown));if(!grown){result=-ENOMEM;break;}
+            s->registry_known=grown;cap=next;
+        }
         for(int i=0;i<count;i++){
             uninstall_location(records+i);
-            if(cp_program_contains(location,records[i].location)){result=1;break;}
+            memcpy(s->registry_known[s->registry_known_count++],records[i].location,sizeof(records[i].location));
         }
-        if(result)break;
         if(!records->inventory_more)break;
         if(!budget--){result=-E2BIG;break;}
         if(have && desk_program_order(cursor,records+count-1)>=0){result=-EIO;break;}
         *cursor=records[count-1];have=1;
     }
-    free(records);return result;
+    free(records);
+    if(result){free(s->registry_known);s->registry_known=NULL;s->registry_known_count=-1;}
+    return result;
+}
+static int registry_contains(struct cp_program_store *s,const char *location,
+    const struct desk_uninstall_entry *out,int n)
+{
+    for(int i=0;i<n;i++)if(out[i].kind==DESK_PROGRAM_WIN32 && cp_program_contains(location,out[i].location))return 1;
+    if(s->registry_known_count<0){int e=registry_known_load(s);if(e)return e;}
+    for(int i=0;i<s->registry_known_count;i++)if(s->registry_known[i][0] && cp_program_contains(location,s->registry_known[i]))return 1;
+    return 0;
 }
 static __attribute__((noinline)) int user_program(struct cp_program_store *s,
     const char *root_path,const char *name,unsigned root,struct desk_uninstall_entry *r,
@@ -523,14 +661,69 @@ static void offer(struct cp_program_store *s,struct desk_uninstall_entry *out,un
 int cp_program_page(struct cp_program_store *s,struct desk_uninstall_entry *out,unsigned cap,const struct desk_uninstall_entry *after)
 {
     if(!s)return -EINVAL;
+    if(s->inventory){
+        /* cpaudit: a slice of the scan's inventory, ordered as the paged
+         * providers order it (desk_program_offer). */
+        if(!out || !cap)return -EINVAL;
+        unsigned count=0,more=0;
+        for(int i=0;i<s->inventory_count;i++)desk_program_offer(out,cap,&count,&more,after,&s->inventory[i]);
+        if(count)out[0].inventory_more=more;
+        return (int)count;
+    }
     s->paged=1;s->after=after;
     int n=cp_program_list(s,out,cap);
     s->paged=0;s->after=NULL;return n;
 }
+static void shortcut_index_free(struct cp_program_shortcut_index *x)
+{
+    if(!x)return;
+    free(x->items);free(x->icons);free(x);
+}
+void cp_program_inventory_release(struct cp_program_store *s)
+{
+    if(!s)return;
+    free(s->inventory);s->inventory=NULL;s->inventory_count=0;
+    shortcut_index_free(s->shortcut_index);s->shortcut_index=NULL;
+}
+int cp_program_inventory_load(struct cp_program_store *s)
+{
+    if(!s)return -EINVAL;
+    cp_program_inventory_release(s);
+    struct desk_uninstall_entry *all=calloc(CP_PROGRAM_INVENTORY_MAX,sizeof(*all));if(!all)return -ENOMEM;
+    /* The Start menu and launch indexes live as long as the inventory. */
+    s->shortcut_index=calloc(1,sizeof(*s->shortcut_index));
+    int paged=s->paged;const struct desk_uninstall_entry *after=s->after;
+    s->paged=0;s->after=NULL;
+    int n=cp_program_list(s,all,CP_PROGRAM_INVENTORY_MAX);
+    s->paged=paged;s->after=after;
+    if(n<0 || (n && all[0].inventory_more)){
+        /* An inventory larger than the bound keeps the bounded paged path. */
+        free(all);shortcut_index_free(s->shortcut_index);s->shortcut_index=NULL;
+        return n<0 ? n : 0;
+    }
+    struct desk_uninstall_entry *fit=realloc(all,(n ? (unsigned)n : 1u)*sizeof(*all));
+    s->inventory=fit ? fit : all;s->inventory_count=n;
+    return n;
+}
+static int program_list(struct cp_program_store *s,struct desk_uninstall_entry *out,unsigned cap);
 int cp_program_list(struct cp_program_store *s,struct desk_uninstall_entry *out,unsigned cap)
 {
     if(!s || !out || !cap)return -EINVAL;
+    /* cpaudit: the indexes and the registry snapshot of this listing. */
+    int own_index=!s->shortcut_index;
+    if(own_index)s->shortcut_index=calloc(1,sizeof(*s->shortcut_index));
+    char (*known)[260]=s->registry_known;int known_count=s->registry_known_count;
+    s->registry_known=NULL;s->registry_known_count=-1;
+    int n=program_list(s,out,cap);
+    free(s->registry_known);s->registry_known=known;s->registry_known_count=known_count;
+    if(own_index){shortcut_index_free(s->shortcut_index);s->shortcut_index=NULL;}
+    return n;
+}
+static int program_list(struct cp_program_store *s,struct desk_uninstall_entry *out,unsigned cap)
+{
     s->overflow=0;
+    if(scan_cancelled(s))return -ECANCELED;
+    if((s->paged && s->registry_page) || s->registry_list)s->registry_reads++;
     int n=s->paged && s->registry_page ? s->registry_page(s->ctx,out,cap,s->after) :
         s->registry_list ? s->registry_list(s->ctx,out,cap) : 0;
     if(s->paged && !s->registry_page && n>0 && out[0].inventory_more)return -EOVERFLOW;
@@ -539,6 +732,7 @@ int cp_program_list(struct cp_program_store *s,struct desk_uninstall_entry *out,
     if(n<0 || (unsigned)n>cap)return n<0 ? n : -EIO;
     if(n && out[0].inventory_more)s->overflow=1;
     for(int i=0;i<n;i++){
+        if(scan_cancelled(s))return -ECANCELED;
         uninstall_location(&out[i]);
         program_icon(s,&out[i]);
         out[i].kind=DESK_PROGRAM_WIN32;out[i].disk_bytes=(uint64_t)out[i].estimated_kb*1024;
@@ -546,12 +740,21 @@ int cp_program_list(struct cp_program_store *s,struct desk_uninstall_entry *out,
         if(out[i].system_component || (out[i].ownership[0] ? !own_root_allowed(s,out[i].location) : system_path(out[i].location)))out[i].no_remove=1;
         if(!out[i].command[0] && !out[i].ownership[0])out[i].no_remove=1;
     }
+    /* cpaudit: a complete answer (every key, not a later page) is what
+     * registry_contains needs; keep its locations for this listing. */
+    if(!(n && out[0].inventory_more) && !(s->paged && s->registry_page && s->after)){
+        s->registry_known=malloc((n ? (unsigned)n : 1u)*sizeof(*s->registry_known));
+        if(!s->registry_known)return -ENOMEM;
+        for(int i=0;i<n;i++)memcpy(s->registry_known[i],out[i].location,sizeof(s->registry_known[i]));
+        s->registry_known_count=n;
+    }
     if(s->paged && !s->registry_page && n){
         struct desk_uninstall_entry *snapshot=malloc((unsigned)n*sizeof(*snapshot));if(!snapshot)return -ENOMEM;
         unsigned count=(unsigned)n;memcpy(snapshot,out,count*sizeof(*snapshot));n=0;
         for(unsigned i=0;i<count;i++)offer(s,out,cap,&n,snapshot+i);free(snapshot);
     }
     for(unsigned game=1;game<=DESK_GAME_COUNT;game++){
+        if(scan_cancelled(s))return -ECANCELED;
         uint32_t bytes=0;int present=s->game ? s->game(s->ctx,game,0,&bytes) : 0;
         if(present<0)return present;if(!present)continue;
         struct desk_uninstall_entry candidate;
@@ -605,6 +808,7 @@ int cp_program_list(struct cp_program_store *s,struct desk_uninstall_entry *out,
         if(ciuki_walk_entry_view(ent))continue;
             if(!entries--){e=-E2BIG;break;}
             if(ent->d_name[0]=='.')continue;
+            if(scan_cancelled(s)){e=-ECANCELED;break;}
             struct desk_uninstall_entry candidate;
             struct desk_uninstall_entry *r=&candidate;
             int present=user_program(s,roots[root],ent->d_name,root,r,out,n);
