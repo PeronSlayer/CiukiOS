@@ -1,0 +1,36 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-gap61 (G5): the existing Radeon owner's interface to the Linux v4.4
+ * DRI1 radeon port (mesa/radeon_mesa.h). No PCI claim, client mapping or
+ * interrupt; the owner's MMIO, heap mapping and quarantine stay
+ * authoritative. */
+#ifndef CIUKI_RADEON_MESA_OWNER_H
+#define CIUKI_RADEON_MESA_OWNER_H
+#include <stdint.h>
+#include "mesa/radeon_mesa.h"
+#define RADEON_MESA_DRIVER_ID 7u /* sdk/mesa/drivers/radeon/wire.h CM_RADEON_DRIVER_ID */
+/* Client addressing limit of the shared device adapter (sdk/mesa/device.c). */
+#define RADEON_MESA_VRAM_LIMIT (32u * 1024u * 1024u)
+struct render3d_service;
+struct render3d_host;
+struct fb_device;
+struct radeon_mesa_owner {
+    /* submit/idle/gart_write/memory of the qualified owner; ctx is its own. */
+    struct radeon_mesa_host transport;
+    struct radeon_mesa_chip chip;
+    uint32_t generation;
+    int ready;
+    /* Starts the original CP lifecycle (PCI GART, microcode, ring), clears
+     * the client's heap with CPU stores and writes the guard pages. A
+     * failure leaves no submitted work and no running CP behind. */
+    int (*initialize)(void *, const struct radeon_mesa_config *);
+    int (*guards)(void *, const struct radeon_mesa_config *);
+    /* Original teardown; on failure all DMA/GART backing stays pinned. */
+    int (*release)(void *);
+};
+extern const struct drm_driver radeon_mesa_drm_driver;
+int radeon_mesa_owner_prepare(uint32_t) __attribute__((weak));
+int radeon_mesa_owner_reserve(void *) __attribute__((weak));
+void radeon_mesa_owner_unreserve(void *) __attribute__((weak));
+int radeon_mesa_owner_stop(void) __attribute__((weak));
+void radeon_mesa_owner_lost(void *) __attribute__((weak));
+#endif

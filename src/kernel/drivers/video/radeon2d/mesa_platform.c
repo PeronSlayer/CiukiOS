@@ -1,0 +1,379 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-gap61 (G5): platform glue of the Linux v4.4 DRI1 radeon port on the
+ * existing Radeon owner. It reuses the qualified 3D heap mapping and claims
+ * of radeon3d_owner.c, the 2D owner's MMIO, and allocates the private PCI
+ * GART pages. The original CP lifecycle runs only while a DRM client is
+ * open; the desktop's 2D registers are restored around every CP use, and
+ * PCI bus mastering is enabled only for that time (the 2D owner is
+ * admitted with it off). Firmware: linux-firmware radeon/R100_cp.bin and
+ * radeon/R200_cp.bin, installed in C:/System/firmware. */
+#include <ciuki/kernel.h>
+#include <ciuki/cpu.h>
+#include <ciuki/mm.h>
+#include <ciuki/desktop.h>
+#include <ciuki/fbdev.h>
+#include <ciuki/display_driver.h>
+#include "../../../fs/vfs.h"
+#include "radeon3d.h"
+#include "mesa_owner.h"
+#include "../drm/drm.h"
+#include "../../../../../third_party/linux-dri1-drm/radeon/radeon_family.h"
+
+/* Linux v4.4 include/drm/drm_pciids.h radeon_PCI_IDS: the family and flags
+ * Linux hands radeon_driver_load for each device. */
+#define PCI_ANY_ID 0xffffffffu
+struct radeon_pci_id { uint32_t vendor, device, subvendor, subdevice, class_code, class_mask; unsigned long data; };
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wmissing-field-initializers" /* the table's {0, 0, 0} terminator */
+static const struct radeon_pci_id radeon_ids[] = {
+#include "../../../../../third_party/linux-dri1-drm/radeon/drm_pciids.h"
+    radeon_PCI_IDS
+};
+#pragma clang diagnostic pop
+
+static const unsigned saved_2d[] = {
+    0x16e0, /* DEFAULT_PITCH_OFFSET */ 0x142c, /* DST_PITCH_OFFSET */ 0x1428, /* SRC_PITCH_OFFSET */
+    0x16e8, /* DEFAULT_SC_BOTTOM_RIGHT */ 0x16ec, /* SC_TOP_LEFT */ 0x16f0, /* SC_BOTTOM_RIGHT */
+    0x146c, /* DP_GUI_MASTER_CNTL */ 0x147c, /* DP_BRUSH_FRGD_CLR */ 0x16cc, /* DP_WRITE_MSK */
+    0x16c0, /* DP_CNTL */ 0x1c3c, /* RB3D_CNTL */ 0x3428, /* RB2D_DSTCACHE_MODE */ 0x0b00, /* SURFACE_CNTL */
+};
+
+static struct {
+    struct radeon_mesa_owner owner;
+    struct radeon_engine *engine;
+    struct radeon_mesa_cp *cp;
+    volatile uint8_t *linear;
+    struct render3d_extent heap;
+    struct { void *pointer; uint32_t physical, bytes; struct mm_pin pin; } dma[2];
+    uint8_t firmware[2048];
+    uint32_t firmware_class; /* 1 R100, 2 R200 once loaded */
+    uint32_t saved[ARRAY_SIZE(saved_2d)];
+    bool lost, master;
+} platform;
+
+int radeon_mesa_display_write_byte(unsigned, uint8_t);
+int radeon_mesa_display_master(int);
+volatile uint8_t *radeon3d_owner_heap(uint32_t, struct render3d_extent *, struct radeon_engine **, struct vfs **);
+void radeon3d_owner_bind_mesa(struct radeon_mesa_owner *);
+
+static bool valid(void)
+{
+    return platform.engine && platform.engine->active && !platform.engine->quarantined &&
+        platform.engine->fb.generation == platform.owner.generation;
+}
+static uint32_t read_register(void *ctx, unsigned reg)
+{
+    (void)ctx;
+    if (!valid() || reg >= RADEON_REGSIZE || (reg & 3u)) return UINT32_MAX;
+    return platform.engine->io.read(platform.engine->io.ctx, reg);
+}
+static void write_register(void *ctx, unsigned reg, uint32_t value)
+{
+    (void)ctx;
+    if (!valid() || reg >= RADEON_REGSIZE || (reg & 3u)) { platform.lost = true; return; }
+    platform.engine->io.write(platform.engine->io.ctx, reg, value);
+}
+static void write_byte(void *ctx, unsigned reg, uint8_t value)
+{
+    (void)ctx;
+    if (!valid() || radeon_mesa_display_write_byte(reg, value)) platform.lost = true;
+}
+static void delay_us(void *ctx, unsigned us)
+{
+    (void)ctx;
+    if (platform.engine) (void)platform.engine->io.delay(platform.engine->io.ctx, us);
+}
+static void barrier(void *ctx) { (void)ctx; __atomic_thread_fence(__ATOMIC_SEQ_CST); }
+static void *allocate(void *ctx, size_t bytes)
+{
+    (void)ctx;
+    if (!bytes || bytes > 512u * 1024u - 16) return NULL;
+    uint32_t *p = desktop_buffer_alloc((uint32_t)bytes + 16, MM_IO_REQUEST);
+    if (p) { *p = (uint32_t)bytes + 16; return p + 4; }
+    return NULL;
+}
+static void deallocate(void *ctx, void *pointer)
+{
+    (void)ctx;
+    if (pointer) { uint32_t *p = (uint32_t *)pointer - 4; desktop_buffer_free(p, *p, MM_IO_REQUEST); }
+}
+/* Pinned, coherent, physically contiguous pages below 1 GiB (the GART
+ * pages and the PCI GART table), as the r128 port. */
+static void *dma_allocate(void *ctx, uint32_t bytes, uint32_t *physical)
+{
+    (void)ctx;
+    if (!bytes || (bytes & 4095u) || bytes > RADEON_MESA_GART_BYTES) return NULL;
+    unsigned slot = 0;
+    while (slot < 2 && platform.dma[slot].pointer) slot++;
+    if (slot == 2 || !mm_pin || !mm_unpin) return NULL;
+    uint32_t p = pmm_alloc_contig(bytes / PAGE_SIZE);
+    if (!p) return NULL;
+    if ((uint64_t)p + bytes > 0x40000000ull || !vmm_cache_alias_ok(p, bytes, 0)) goto fail;
+    for (unsigned i = 0; i < bytes / PAGE_SIZE; i++) {
+        uint32_t phys = p + i * PAGE_SIZE, pte = vmm_kernel_pte((uint32_t)(uintptr_t)P2V(phys));
+        if ((pte & ~4095u) != phys || (pte & (PTE_P | PTE_W | PTE_U)) != (PTE_P | PTE_W)) goto fail;
+    }
+    mm_claim(p, bytes / PAGE_SIZE, MM_DMA);
+    struct mm_pin pin = {.generation = platform.owner.generation, .first_pfn = p / PAGE_SIZE, .pages = bytes / PAGE_SIZE,
+                         .address_mask = UINT32_MAX, .alignment = PAGE_SIZE, .direction = MM_PIN_BIDIRECTIONAL};
+    if (mm_pin(&pin)) { mm_release(p, bytes / PAGE_SIZE, MM_DMA); goto fail; }
+    platform.dma[slot].pointer = P2V(p);
+    platform.dma[slot].physical = p;
+    platform.dma[slot].bytes = bytes;
+    platform.dma[slot].pin = pin;
+    *physical = p;
+    return P2V(p);
+fail:
+    for (unsigned i = 0; i < bytes / PAGE_SIZE; i++) pmm_free(p + i * PAGE_SIZE);
+    return NULL;
+}
+static void dma_release(void *ctx, void *pointer, uint32_t bytes, uint32_t physical)
+{
+    (void)ctx;
+    for (unsigned slot = 0; slot < 2; slot++)
+        if (platform.dma[slot].pointer == pointer && platform.dma[slot].physical == physical &&
+            platform.dma[slot].bytes == bytes) {
+            if (mm_unpin(&platform.dma[slot].pin, platform.owner.generation)) { platform.lost = true; return; }
+            for (unsigned i = 0; i < bytes / PAGE_SIZE; i++) mm_free(physical + i * PAGE_SIZE, MM_DMA);
+            memset(&platform.dma[slot], 0, sizeof(platform.dma[slot]));
+            return;
+        }
+    platform.lost = true;
+}
+static const struct radeon_mesa_io io = {.alloc = allocate, .free = deallocate, .read = read_register,
+    .write = write_register, .write8 = write_byte, .delay_us = delay_us, .dma_alloc = dma_allocate,
+    .dma_free = dma_release, .barrier = barrier};
+
+static void lost(void)
+{
+    if (!platform.lost) klog("[3d] radeon-mesa lost cp=%u master=%u", platform.cp != NULL, platform.master);
+    platform.lost = true;
+    platform.owner.ready = 0;
+    if (platform.engine) {
+        platform.engine->cpu_safe = false;
+        radeon_engine_quarantine(platform.engine, "mesa_cp_failure");
+    }
+}
+void radeon_mesa_owner_lost(void *ctx) { (void)ctx; lost(); }
+
+static void save_2d(void)
+{
+    for (unsigned i = 0; i < ARRAY_SIZE(saved_2d); i++) platform.saved[i] = read_register(NULL, saved_2d[i]);
+}
+static int restore_2d(void)
+{
+    for (unsigned i = 0; i < ARRAY_SIZE(saved_2d); i++) write_register(NULL, saved_2d[i], platform.saved[i]);
+    if (platform.lost) return -EIO;
+    return radeon_engine_idle(platform.engine);
+}
+static int wait_idle(void *ctx)
+{
+    (void)ctx;
+    if (!valid() || platform.lost) return -ENODEV;
+    return platform.cp ? radeon_mesa_cp_idle(platform.cp) : radeon_engine_idle(platform.engine);
+}
+static int submit(void *ctx, const uint32_t *words, unsigned n, const struct radeon_mesa_dma *dma, unsigned ndma)
+{
+    (void)ctx;
+    if (!platform.cp || !valid() || platform.lost) return -EACCES;
+    save_2d();
+    platform.engine->cpu_safe = false;
+    int e = radeon_mesa_cp_submit(platform.cp, words, n, dma, ndma);
+    if (e) { lost(); return e; }
+    e = restore_2d();
+    if (e) lost();
+    return e;
+}
+static int gart_write(void *ctx, uint32_t at, const void *data, uint32_t bytes)
+{
+    (void)ctx;
+    if (!platform.cp || !valid() || platform.lost) return -EACCES;
+    return radeon_mesa_cp_gart_write(platform.cp, at, data, bytes);
+}
+static int memory(void *ctx, uint32_t at, void *data, uint32_t bytes, int write)
+{
+    (void)ctx;
+    struct render3d_extent h = platform.heap;
+    if (!valid() || !platform.linear || at < h.first || bytes > h.bytes || at - h.first > h.bytes - bytes) return -EINVAL;
+    int e = wait_idle(NULL);
+    if (e) { lost(); return e; }
+    volatile uint8_t *p = platform.linear + (at - h.first);
+    uint8_t *d = data;
+    if (write) for (uint32_t i = 0; i < bytes; i++) p[i] = d[i];
+    else for (uint32_t i = 0; i < bytes; i++) d[i] = p[i];
+    platform.engine->io.drain(platform.engine->io.ctx);
+    return 0;
+}
+static void extents(const struct radeon_mesa_config *c, uint32_t at[4], uint32_t bytes[4])
+{
+    uint32_t rows = (c->height + 15u) & ~15u;
+    at[0] = c->front; at[1] = c->back; at[2] = c->depth; at[3] = c->texture;
+    bytes[0] = bytes[1] = PAGE_ALIGN_UP(c->color_pitch * rows);
+    bytes[2] = PAGE_ALIGN_UP(c->depth_pitch * rows);
+    bytes[3] = c->texture_bytes;
+}
+static int guards(void *ctx, const struct radeon_mesa_config *c)
+{
+    (void)ctx;
+    int e = wait_idle(NULL);
+    if (e) return e;
+    if (!valid() || !platform.linear) return -ENODEV;
+    uint32_t at[4], bytes[4];
+    extents(c, at, bytes);
+    for (unsigned i = 0; i < 4; i++) for (unsigned j = 0; j < 4096; j++)
+        if (platform.linear[at[i] - platform.heap.first - 4096 + j] != 0x5a ||
+            platform.linear[at[i] - platform.heap.first + bytes[i] + j] != 0x5a) return -EIO;
+    return 0;
+}
+static int release(void *ctx)
+{
+    (void)ctx;
+    if (!platform.cp) return 0;
+    save_2d();
+    int e = radeon_mesa_cp_destroy(platform.cp);
+    klog("[3d] radeon-mesa release result=%d", e);
+    if (e) { lost(); return e; }
+    platform.cp = NULL;
+    if (platform.master) {
+        e = radeon_mesa_display_master(0);
+        if (e) { lost(); return e; }
+        platform.master = false;
+    }
+    e = restore_2d();
+    if (e) lost();
+    return e;
+}
+static int initialize(void *ctx, const struct radeon_mesa_config *c)
+{
+    (void)ctx;
+    if (!platform.linear || platform.cp || platform.lost || !valid()) return -EBUSY;
+    int e = radeon_engine_idle(platform.engine);
+    if (e) return e;
+    /* Clear the client's heap with CPU stores, then fence it with guards. */
+    for (uint32_t j = c->heap_first; j < c->heap_first + c->heap_bytes; j++) {
+        platform.linear[j - platform.heap.first] = 0;
+        if ((j & 65535u) == 65535u) {
+            fbdev_render3d_yield();
+            if (!valid() || fbdev_render3d_interrupted()) return -EINTR;
+        }
+    }
+    uint32_t at[4], bytes[4];
+    extents(c, at, bytes);
+    for (unsigned i = 0; i < 4; i++) for (unsigned j = 0; j < 4096; j++) {
+        platform.linear[at[i] - platform.heap.first - 4096 + j] = 0x5a;
+        platform.linear[at[i] - platform.heap.first + bytes[i] + j] = 0x5a;
+    }
+    platform.engine->io.drain(platform.engine->io.ctx);
+    const uint8_t *fw = platform.firmware;
+    platform.cp = radeon_mesa_cp_create(&io, &platform.owner.chip, fw, sizeof(platform.firmware));
+    if (!platform.cp) return -ENOMEM;
+    save_2d();
+    /* Linux pci_set_master: the CP's ring fetch, scratch writeback and GART
+     * table reads are bus-master cycles. */
+    e = radeon_mesa_display_master(1);
+    platform.master = !e;
+    if (!e) e = radeon_mesa_cp_begin(platform.cp);
+    if (!e) e = restore_2d();
+    if (!e) e = guards(NULL, c);
+    klog("[3d] radeon-mesa begin pci=%04x family=%u r200=%u result=%d width=%u height=%u color=%u depth=%u "
+         "heap_first=%u heap_bytes=%u texture_bytes=%u master=%u",
+         platform.owner.chip.pci_id, platform.owner.chip.family, platform.owner.chip.r200, e, c->width, c->height,
+         c->color_bits, c->depth_bits, c->heap_first, c->heap_bytes, c->texture_bytes, platform.master);
+    if (e) { if (release(NULL)) lost(); }
+    return e;
+}
+static int chip_identity(uint32_t pci, struct radeon_mesa_chip *chip)
+{
+    for (unsigned i = 0; i < ARRAY_SIZE(radeon_ids); i++) {
+        if (radeon_ids[i].device != pci) continue;
+        uint32_t family = (uint32_t)(radeon_ids[i].data & RADEON_FAMILY_MASK);
+        uint32_t flags = (uint32_t)(radeon_ids[i].data & RADEON_FLAGS_MASK);
+        /* R100/R200 classes with a PCI GART; IGP GARTs and R300+ are other ports. */
+        if (family > CHIP_RV280 || (flags & (RADEON_IS_IGPGART | RADEON_IS_IGP))) return -EOPNOTSUPP;
+        *chip = (struct radeon_mesa_chip){.pci_id = pci, .family = family, .flags = flags,
+                                          .r200 = family >= CHIP_R200};
+        return 0;
+    }
+    return -EOPNOTSUPP;
+}
+static int load_firmware(struct vfs *vfs, int r200)
+{
+    if (platform.firmware_class == (r200 ? 2u : 1u)) return 0;
+    if (!vfs) return -ENODEV;
+    struct vfs_table *table = allocate(NULL, sizeof(*table));
+    if (!table) return -ENOMEM;
+    int e = vfs_table_init(vfs, table, 2), fd = -1;
+    size_t done = 0;
+    bool initialized = !e;
+    if (!e) {
+        fd = vfs_open(table, r200 ? "C:/System/firmware/R200_cp.bin" : "C:/System/firmware/R100_cp.bin",
+                      VFS_READ, VFS_DENY_WRITE, 0);
+        if (fd < 0) e = fd;
+    }
+    if (!e) e = vfs_read(table, fd, platform.firmware, sizeof(platform.firmware), &done);
+    if (!e && done != sizeof(platform.firmware)) e = -EIO;
+    if (fd >= 0) { int closed = vfs_close(table, fd); if (!e) e = closed; }
+    if (initialized) vfs_table_destroy(table);
+    deallocate(NULL, table);
+    if (!e) platform.firmware_class = r200 ? 2u : 1u;
+    return e;
+}
+int radeon_mesa_owner_prepare(uint32_t generation)
+{
+    struct render3d_extent heap;
+    struct radeon_engine *engine = NULL;
+    struct vfs *vfs = NULL;
+    volatile uint8_t *linear = radeon3d_owner_heap(generation, &heap, &engine, &vfs);
+    const struct pci_func *pci = display_driver_owner();
+    if (!linear || !engine || !pci || platform.lost) return -ENODEV;
+    if (platform.engine && platform.owner.generation != generation) {
+        if (platform.cp) return -EBUSY;
+        platform.engine = NULL;
+    }
+    struct radeon_mesa_chip chip;
+    int e = chip_identity(pci->device, &chip);
+    if (!e) e = load_firmware(vfs, (int)chip.r200);
+    if (e) {
+        static uint32_t reported;
+        if (reported != generation) {
+            reported = generation;
+            klog("[3d] radeon-mesa prepare pci=%04x result=%d", pci->device, e);
+        }
+        return e;
+    }
+    chip.mc_fb_location = engine->io.read(engine->io.ctx, 0x0148);   /* MC_FB_LOCATION */
+    chip.config_aper_size = engine->io.read(engine->io.ctx, 0x0108); /* CONFIG_APER_SIZE */
+    if (chip.mc_fb_location == UINT32_MAX || chip.mc_fb_location != engine->memory_location) return -ENODEV;
+    platform.engine = engine;
+    platform.linear = linear;
+    platform.heap = heap;
+    platform.owner = (struct radeon_mesa_owner){.transport = {.submit = submit, .idle = wait_idle,
+        .gart_write = gart_write, .memory = memory}, .chip = chip, .generation = generation, .ready = 1,
+        .initialize = initialize, .guards = guards, .release = release};
+    radeon3d_owner_bind_mesa(&platform.owner);
+    return 0;
+}
+int radeon_mesa_owner_reserve(void *ctx) { (void)ctx; return platform.lost ? -EIO : 0; }
+void radeon_mesa_owner_unreserve(void *ctx) { (void)ctx; }
+int radeon_mesa_owner_stop(void)
+{
+    if (platform.cp) return -EBUSY; /* a live DRM client closes first */
+    platform.owner.ready = 0;
+    platform.engine = NULL;
+    platform.linear = NULL;
+    radeon3d_owner_bind_mesa(NULL);
+    return 0;
+}
+
+int radeon_mesa_display_master(int enabled)
+{
+    const struct pci_func *p = display_driver_owner();
+    if (!p || !valid()) return -ENODEV;
+    uint32_t f = irq_save();
+    outl(0xcf8, 0x80000004u | (uint32_t)p->bus << 16 | (uint32_t)p->dev << 11 | (uint32_t)p->fn << 8);
+    uint16_t old = cpu_inw(0xcfc), next = enabled ? (old | 4u) : (old & ~4u);
+    int e = old == 0xffffu || !(old & 2u) ? -EIO : 0;
+    if (!e) { cpu_outw(0xcfc, next); if (cpu_inw(0xcfc) != next) e = -EIO; }
+    irq_restore(f);
+    return e;
+}
