@@ -66,11 +66,8 @@ static struct du_item *regional_format_items(struct cp_app *a,unsigned field)
 }
 /* Stored pictures stay private. Choices show the same fixed example date/time
  * in the selected region, not the host process locale (22 November 2001, 13:05:09). */
-static const char *const regional_pictures[3][7]={
-    {"M/d/yy","M/d/yyyy","dd/MM/yyyy","d/M/yy","yyyy-MM-dd","dd.MM.yyyy",NULL}, /* l10n-ignore: stored pictures, rendered as examples */
-    {"dddd, MMMM dd, yyyy","dddd d MMMM yyyy","d MMMM yyyy","MMMM d, yyyy","yyyy-MM-dd",NULL}, /* l10n-ignore: stored pictures, rendered as examples */
-    {"h:mm:ss tt","hh:mm tt","HH:mm:ss","HH:mm","H.mm.ss",NULL} /* l10n-ignore: stored pictures, rendered as examples */
-};
+/* The pictures are shared with KERNEL32's EnumDateFormats/EnumTimeFormats
+ * (regional_model.h reg_pictures_table), as Windows fills this page from them. */
 static int regional_picture_slot(unsigned field)
 { return field==REG_DATE ? 0 : field==REG_LONG_DATE ? 1 : field==REG_TIME ? 2 : -1; }
 static void regional_example(const struct regional *r,const char *picture,char *out,size_t cap)
@@ -100,8 +97,8 @@ static void regional_picture_build(struct cp_app *a,unsigned field,int y)
 {
     int slot=regional_picture_slot(field); unsigned n=0,selected=0;
     const char *current=a->regional_edit.value[field];
-    while(regional_pictures[slot][n]) {
-        const char *picture=regional_pictures[slot][n];
+    while(reg_pictures_table()[slot][n]) {
+        const char *picture=reg_pictures_table()[slot][n];
         reg_copy(a->regional_picture_values[slot][n],picture);
         regional_example(&a->regional_edit,picture,a->regional_picture_text[slot][n],sizeof(a->regional_picture_text[slot][n]));
         a->regional_pictures[slot][n]=(struct du_item){.text={a->regional_picture_text[slot][n]}};

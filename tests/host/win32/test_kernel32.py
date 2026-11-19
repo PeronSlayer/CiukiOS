@@ -313,6 +313,7 @@ class Kernel32Files(unittest.TestCase):
             'PASS kernel32 upper checks=')
         for part in ('Unicode files paths profiles strings objects','SearchPath GetBinaryType ExpandEnvironmentStrings Win16 file API',
                      'NLS LCID names locale info code pages types dates times numbers','FormatMessage strings tables system inserts va_list allocation',
+                     'fx-gap61 NLS enumerations dates times calendars locales code pages',
                      'Beep pipes completion ticks work items timers once delay-load atoms time zones',
                      'W21 activation context WOW64 description'):
             self.assertIn('PASS kernel32 upper '+part,out)

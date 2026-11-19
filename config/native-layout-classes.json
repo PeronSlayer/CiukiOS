@@ -2294,22 +2294,20 @@
     "apps/control/regional.inc": [
       {"action": "move", "folders": ["PROFILE"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["0862aa88e9b4cad610114aaf0a64af7b165ab8d25b4064f8fd73b324f638f423", [130]],
+         ["0862aa88e9b4cad610114aaf0a64af7b165ab8d25b4064f8fd73b324f638f423", [127]],
          ["2e39532a5c41a45bff935c61c8dbc221b6d70fffb741ef1a50fbe06d884d06a3", [53]],
          ["34f68e2f01bf0ac821578d01b6d274739fd4e34e806abadc07638dc192d62b22", [41]],
          ["89f86f65761f6ce9fed64a71e3a69fc762abffc99d09a5bfc197cd9bbe9877ca", [58]],
-         ["ad50b535e76b1d7c88549ba2872ceb3a88321f11c9a5524a1f1faf9910530152", [189]]
+         ["ad50b535e76b1d7c88549ba2872ceb3a88321f11c9a5524a1f1faf9910530152", [192]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Regional date/time format pictures and their comments are formatting vocabulary, not a Pictures directory.", "hits": [
-         ["2eeabce483dfa42bf73aaf4635d9e26dd9297e945c20f8c7bc6e5ec1263e9149", [70]],
          ["2f8d27a55d2adc0daaed6bf4a6dd2e77112c6d5cf9696113d3ecbfb8eb539b52", [67]],
-         ["35a7d5d7a0e2176edc16cd822b23d18832ebb6072f210c911d812db7209e1449", [72]],
-         ["dd7c746830e2e93875accc7e58bd6ef03ee2e0adb89a0eb2bfcbccbcd283b626", [71]]
+         ["a056de54e03b3f07287d09110b9992743315f0476d80aa4008589fb6b276f5fe", [69]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["e75556574668e453f0dd3d4e5e1eb6794d41aa86d6b839029c8985fa2864d13d", [192]]
+         ["e75556574668e453f0dd3d4e5e1eb6794d41aa86d6b839029c8985fa2864d13d", [189]]
        ]}
     ],
     "apps/control/setting_search.h": [
@@ -12827,9 +12825,10 @@
     "apps/w32srv/console_impl.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["5e64ce6a41e786177d3f34576e198dc393390aeefa068b194e682b51788e2e9e", [304]],
-         ["ec02f5a1071f0e5a723bd487ca0244f594c8941c20d77ac67ff25d4a76584d25", [303]],
-         ["fd2ebe9a75b130a795018f16f15ed74b5cb3c2ac5f1eb5cc078222211fe53e46", [393]]
+         ["5e64ce6a41e786177d3f34576e198dc393390aeefa068b194e682b51788e2e9e", [468]],
+         ["9c8be68987afb5ee01a9d2a7111f95bb141a9829e4984759d53783c63de09f08", [9]],
+         ["ec02f5a1071f0e5a723bd487ca0244f594c8941c20d77ac67ff25d4a76584d25", [467]],
+         ["fd2ebe9a75b130a795018f16f15ed74b5cb3c2ac5f1eb5cc078222211fe53e46", [558]]
        ]}
     ],
     "apps/w32srv/console_protocol.h": [
@@ -17865,8 +17864,17 @@
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
-         ["0c918c83ed3943b835176a7ea9f7825a5a4bbef58aefc76fcca0ba352b1a8c8a", [164]],
+         ["0c918c83ed3943b835176a7ea9f7825a5a4bbef58aefc76fcca0ba352b1a8c8a", [177]],
          ["a6d06780f69b7d6ef3d66b47cf2d34f720182aa80d70f80ad4ab2223f84b0990", [7]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Regional date/time format pictures and their comments are formatting vocabulary, not a Pictures directory.", "hits": [
+         ["07ab3323eb8b6fb3e193f8d5c58e926d69674b36ace30662312094419c35b63f", [41]],
+         ["383022b97145c3515b5b3b975a58d5912c8b31e7b4479b7a640b134fda42801c", [42]],
+         ["47d2486a57a5b30cea460abcef6571efa71cdc692d4e113cdc6d37c3b165224d", [45]],
+         ["7efd3ac1d1caa2f5d7365251dd1f3af6514767372a9ddeeb5fc3a7d09bf248e2", [40]],
+         ["9d4c410d1fb07309982f5427b871e112d88d7536dd6ce88ec94357a9b0736c4a", [34]],
+         ["d8212e6929f7054fc9078b38d6d536509544b1131fe91634250f0bf78b23a8b5", [43]]
        ]}
     ],
     "sdk/libciuki/socket.c": [
@@ -19653,6 +19661,12 @@
        "reason": "Compatibility spelling/API resolves through committed folder/OWNER bindings; retain callable semantics, suffixes and actual short names.", "hits": [
          ["b28136684dfeb212848b2a12b57f395bc752b6f8134765f13ca7159bb7aec788", [789]],
          ["d4be1d5683825c4601a0b4624b34d73ab83e4c017f8896417e72de96a7e15b39", [786]]
+       ]}
+    ],
+    "sdk/win32/kernel32/locale.c": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
+         ["c833a28a909e01f23a263eb8496fa3f8ab5b3d5e1f4b791e7c721c2b57cb2f87", [1021]]
        ]}
     ],
     "sdk/win32/kernel32/message.c": [

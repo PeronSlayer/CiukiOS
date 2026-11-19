@@ -1012,3 +1012,381 @@ int W32API GetCurrencyFormatW(DWORD lcid, DWORD flags, const WCHAR *value,
   char a[256];
   return widen_result(GetCurrencyFormatA(lcid, flags, v, pf, c ? a : 0, c), a, out, c);
 }
+/* fx-gap61 G1: the Windows 98 NLS enumerations and calendar queries over the
+ * same locale records (Microsoft Learn EnumDateFormats, EnumTimeFormats,
+ * EnumCalendarInfo, GetCalendarInfo, EnumSystemCodePages, GetCPInfoEx;
+ * behaviour after Wine 10.0 dlls/kernelbase/locale.c Internal_EnumDateFormats,
+ * Internal_EnumTimeFormats, Internal_EnumCalendarInfo, get_calendar_info and
+ * Internal_EnumSystemCodePages). The user's current picture comes first, as
+ * Wine's "first the user override data"; the remaining pictures are the
+ * locale default and the Regional Settings choices (regional_model.h), each
+ * once, so a program enumerates what Control Panel offers. */
+#define K32_ENUM_TEXT 256
+typedef BOOL(W32API *k32_text_a)(char *);
+typedef BOOL(W32API *k32_text_w)(WCHAR *);
+typedef BOOL(W32API *k32_text_id_a)(char *, DWORD);
+typedef BOOL(W32API *k32_text_id_w)(WCHAR *, DWORD);
+struct k32_enum {
+  void *proc;
+  int wide, with_id;
+};
+static BOOL enum_call(const struct k32_enum *e, const char *text, DWORD id) {
+  WCHAR wide[K32_ENUM_TEXT];
+  char narrow[K32_ENUM_TEXT];
+  DWORD n = w32_strlen(text) + 1;
+  if (n > K32_ENUM_TEXT)
+    n = K32_ENUM_TEXT;
+  if (e->wide) {
+    k32_widen(text, wide, n);
+    wide[n - 1] = 0;
+    return e->with_id ? ((k32_text_id_w)e->proc)(wide, id) : ((k32_text_w)e->proc)(wide);
+  }
+  w32_copy(narrow, text, n);
+  narrow[n - 1] = 0;
+  return e->with_id ? ((k32_text_id_a)e->proc)(narrow, id) : ((k32_text_a)e->proc)(narrow);
+}
+static int text_equal(const char *a, const char *b) {
+  while (*a && *a == *b) {
+    a++;
+    b++;
+  }
+  return *a == *b;
+}
+/* type: the LOCALE_S* of the current picture; kind: 0 short date, 1 long date,
+ * 2 time, -1 a single picture (year/month, short time). */
+static BOOL enum_pictures(const struct k32_enum *e, DWORD lcid, DWORD type, int kind) {
+  struct regional r;
+  k32_regional(&r);
+  struct field scratch;
+  DWORD resolved = regional_resolve(lcid, &r);
+  const struct field *current = resolved ? regional_field(&r, resolved, type, 0, &scratch) : 0;
+  if (!e->proc || !current) {
+    SetLastError(87);
+    return 0;
+  }
+  const char *seen[8];
+  unsigned count = 0;
+  seen[count++] = current->value;
+  if (!enum_call(e, current->value, 1))
+    return 1;
+  if (kind < 0)
+    return 1;
+  const char *candidates[8];
+  unsigned total = 0;
+  candidates[total++] = field(resolved, type)->value; /* the locale default */
+  for (unsigned i = 0; reg_pictures_table()[kind][i] && total < 8; i++)
+    candidates[total++] = reg_pictures_table()[kind][i];
+  for (unsigned i = 0; i < total; i++) {
+    int again = 0;
+    for (unsigned k = 0; k < count && !again; k++)
+      again = text_equal(seen[k], candidates[i]);
+    if (again || count == 8)
+      continue;
+    seen[count++] = candidates[i];
+    if (!enum_call(e, candidates[i], 1))
+      return 1;
+  }
+  return 1;
+}
+#define DATE_SHORTDATE 1u
+#define DATE_LONGDATE 2u
+#define DATE_YEARMONTH 8u
+#define LOCALE_USE_CP_ACP 0x40000000u
+static BOOL enum_dates(void *proc, DWORD lcid, DWORD flags, int wide, int ex) {
+  struct k32_enum e = {proc, wide, ex};
+  switch (flags & ~LOCALE_USE_CP_ACP) {
+  case 0:
+  case DATE_SHORTDATE:
+    return enum_pictures(&e, lcid, 0x1f, 0);
+  case DATE_LONGDATE:
+    return enum_pictures(&e, lcid, 0x20, 1);
+  case DATE_YEARMONTH:
+    return enum_pictures(&e, lcid, 0x1006, -1);
+  default: /* Wine: DATE_USE_ALT_CALENDAR and unknown flags */
+    SetLastError(87);
+    return 0;
+  }
+}
+BOOL W32API EnumDateFormatsA(void *proc, DWORD lcid, DWORD flags) {
+  return enum_dates(proc, lcid, flags, 0, 0);
+}
+BOOL W32API EnumDateFormatsW(void *proc, DWORD lcid, DWORD flags) {
+  return enum_dates(proc, lcid, flags, 1, 0);
+}
+BOOL W32API EnumDateFormatsExA(void *proc, DWORD lcid, DWORD flags) {
+  return enum_dates(proc, lcid, flags, 0, 1);
+}
+BOOL W32API EnumDateFormatsExW(void *proc, DWORD lcid, DWORD flags) {
+  return enum_dates(proc, lcid, flags, 1, 1);
+}
+#define TIME_NOSECONDS 2u
+static BOOL enum_times(void *proc, DWORD lcid, DWORD flags, int wide) {
+  struct k32_enum e = {proc, wide, 0};
+  switch (flags & ~LOCALE_USE_CP_ACP) {
+  case 0:
+    return enum_pictures(&e, lcid, 0x1003, 2);
+  case TIME_NOSECONDS:
+    return enum_pictures(&e, lcid, 0x79, -1);
+  default:
+    SetLastError(ERROR_INVALID_FLAGS);
+    return 0;
+  }
+}
+BOOL W32API EnumTimeFormatsA(void *proc, DWORD lcid, DWORD flags) {
+  return enum_times(proc, lcid, flags, 0);
+}
+BOOL W32API EnumTimeFormatsW(void *proc, DWORD lcid, DWORD flags) {
+  return enum_times(proc, lcid, flags, 1);
+}
+/* Calendars: both locales have the Gregorian calendar only
+ * (LOCALE_ICALENDARTYPE 1, LOCALE_IOPTIONALCALENDAR 0). */
+#define CAL_GREGORIAN 1u
+#define CAL_RETURN_NUMBER 0x20000000u
+#define CAL_NOUSEROVERRIDE 0x80000000u
+#define ENUM_ALL_CALENDARS 0xffffffffu
+/* The calendar value of a CALTYPE: a locale field (LOCALE_*), a number or a
+ * calendar text. 0 when the type is unknown. */
+static int calendar_value(DWORD lcid, DWORD type, const struct regional *r,
+                          struct field *scratch, const char **text, DWORD *number) {
+  DWORD base = type & 0xffffu;
+  int italian = lcid == IT;
+  *text = 0;
+  switch (base) {
+  case 1: /* CAL_ICALINTVALUE */
+    *number = CAL_GREGORIAN;
+    return 2;
+  case 2: /* CAL_SCALNAME */
+    *text = italian ? "Calendario gregoriano" : "Gregorian Calendar";
+    return 1;
+  case 3: /* CAL_IYEAROFFSETRANGE: no era offsets */
+    *number = 0;
+    return 2;
+  case 4: /* CAL_SERASTRING */
+    *text = italian ? "d.C." : "A.D.";
+    return 1;
+  case 0x30: /* CAL_ITWODIGITYEARMAX: 1930-2029, the Windows 98 interpretation */
+    *number = 2029;
+    return 2;
+  }
+  DWORD locale_type = 0;
+  if (base == 5)
+    locale_type = 0x1f; /* CAL_SSHORTDATE */
+  else if (base == 6)
+    locale_type = 0x20; /* CAL_SLONGDATE */
+  else if (base >= 7 && base <= 0x0d)
+    locale_type = 0x2a + base - 7; /* CAL_SDAYNAME1 (Monday) .. 7 */
+  else if (base >= 0x0e && base <= 0x14)
+    locale_type = 0x31 + base - 0x0e; /* CAL_SABBREVDAYNAME1 .. 7 */
+  else if (base >= 0x15 && base <= 0x20)
+    locale_type = 0x38 + base - 0x15; /* CAL_SMONTHNAME1 .. 12 */
+  else if (base == 0x21)
+    locale_type = 0x100e; /* CAL_SMONTHNAME13 */
+  else if (base >= 0x22 && base <= 0x2d)
+    locale_type = 0x44 + base - 0x22; /* CAL_SABBREVMONTHNAME1 .. 12 */
+  else if (base == 0x2e)
+    locale_type = 0x100f; /* CAL_SABBREVMONTHNAME13 */
+  else if (base == 0x2f)
+    locale_type = 0x1006; /* CAL_SYEARMONTH */
+  if (!locale_type)
+    return 0;
+  const struct field *f = regional_field(r, lcid, locale_type, type & CAL_NOUSEROVERRIDE, scratch);
+  if (!f)
+    return 0;
+  *text = f->value;
+  return 1;
+}
+static int calendar_info(DWORD lcid, DWORD calendar, DWORD type, void *out, int cap,
+                         DWORD *value, int wide) {
+  struct regional r;
+  k32_regional(&r);
+  if (type & CAL_RETURN_NUMBER) {
+    if (out || cap || !value) {
+      SetLastError(87);
+      return 0;
+    }
+  } else if (cap < 0 || value || (cap && !out)) {
+    SetLastError(87);
+    return 0;
+  }
+  DWORD resolved = regional_resolve(lcid, &r);
+  if (!resolved || (calendar != CAL_GREGORIAN && (type & 0xffffu) != 0x30)) {
+    SetLastError(87);
+    return 0;
+  }
+  struct field scratch;
+  const char *text;
+  DWORD number = 0;
+  int kind = calendar_value(resolved, type, &r, &scratch, &text, &number);
+  if (!kind) {
+    SetLastError(ERROR_INVALID_FLAGS);
+    return 0;
+  }
+  if (type & CAL_RETURN_NUMBER) {
+    if (kind != 2) {
+      SetLastError(ERROR_INVALID_FLAGS);
+      return 0;
+    }
+    *value = number;
+    return wide ? 2 : 4; /* Wine cal_return_number: sizeof(DWORD) / sizeof(WCHAR) */
+  }
+  char digits[12];
+  if (kind == 2) {
+    unsigned n = 0;
+    char reverse[12];
+    do
+      reverse[n++] = (char)('0' + number % 10);
+    while ((number /= 10) && n < sizeof(reverse));
+    for (unsigned i = 0; i < n; i++)
+      digits[i] = reverse[n - 1 - i];
+    digits[n] = 0;
+    text = digits;
+  }
+  int n = (int)w32_strlen(text) + 1;
+  if (!cap)
+    return n;
+  if (cap < n) {
+    SetLastError(122);
+    return 0;
+  }
+  if (wide)
+    k32_widen(text, out, (DWORD)n);
+  else
+    w32_copy(out, text, (DWORD)n);
+  return n;
+}
+int W32API GetCalendarInfoA(DWORD lcid, DWORD calendar, DWORD type, char *out, int cap,
+                            DWORD *value) {
+  return calendar_info(lcid, calendar, type, out, cap, value, 0);
+}
+int W32API GetCalendarInfoW(DWORD lcid, DWORD calendar, DWORD type, WCHAR *out, int cap,
+                            DWORD *value) {
+  return calendar_info(lcid, calendar, type, out, cap, value, 1);
+}
+static BOOL enum_calendar(void *proc, DWORD lcid, DWORD calendar, DWORD type, int wide,
+                          int ex) {
+  struct regional r;
+  k32_regional(&r);
+  DWORD resolved = regional_resolve(lcid, &r);
+  if (!proc || !resolved || (calendar != ENUM_ALL_CALENDARS && (calendar == 0 || calendar > 23))) {
+    SetLastError(87);
+    return 0;
+  }
+  /* Wine Internal_EnumCalendarInfo: a calendar the locale lacks gives no
+   * callback but the call succeeds; ENUM_ALL_CALENDARS lists the locale's. */
+  if (calendar != ENUM_ALL_CALENDARS && calendar != CAL_GREGORIAN)
+    return 1;
+  struct field scratch;
+  const char *text;
+  DWORD number = 0;
+  int kind = calendar_value(resolved, type & ~CAL_RETURN_NUMBER, &r, &scratch, &text, &number);
+  if (!kind)
+    return 1;
+  char digits[12];
+  if (kind == 2) {
+    unsigned n = 0;
+    char reverse[12];
+    do
+      reverse[n++] = (char)('0' + number % 10);
+    while ((number /= 10) && n < sizeof(reverse));
+    for (unsigned i = 0; i < n; i++)
+      digits[i] = reverse[n - 1 - i];
+    digits[n] = 0;
+    text = digits;
+  }
+  struct k32_enum e = {proc, wide, ex};
+  enum_call(&e, text, CAL_GREGORIAN);
+  return 1;
+}
+BOOL W32API EnumCalendarInfoA(void *proc, DWORD lcid, DWORD calendar, DWORD type) {
+  return enum_calendar(proc, lcid, calendar, type, 0, 0);
+}
+BOOL W32API EnumCalendarInfoW(void *proc, DWORD lcid, DWORD calendar, DWORD type) {
+  return enum_calendar(proc, lcid, calendar, type, 1, 0);
+}
+BOOL W32API EnumCalendarInfoExA(void *proc, DWORD lcid, DWORD calendar, DWORD type) {
+  return enum_calendar(proc, lcid, calendar, type, 0, 1);
+}
+BOOL W32API EnumCalendarInfoExW(void *proc, DWORD lcid, DWORD calendar, DWORD type) {
+  return enum_calendar(proc, lcid, calendar, type, 1, 1);
+}
+/* EnumSystemLocalesW: the same locales as EnumSystemLocalesA. */
+typedef BOOL(W32API *k32_locale_proc_w)(WCHAR *);
+BOOL W32API EnumSystemLocalesW(k32_locale_proc_w proc, DWORD flags) {
+  if (!proc) {
+    SetLastError(87);
+    return 0;
+  }
+  if ((flags & ~7u) || (flags & 3u) == 3u) {
+    SetLastError(ERROR_INVALID_FLAGS);
+    return 0;
+  }
+  if (flags == 4u)
+    return 1;
+  WCHAR text[9];
+  k32_widen("00000409", text, 9);
+  if (!proc(text))
+    return 1;
+  k32_widen("00000410", text, 9);
+  proc(text);
+  return 1;
+}
+/* EnumSystemCodePages: CP_INSTALLED 1 and CP_SUPPORTED 2 list the code
+ * pages the conversion core implements (IsValidCodePage), in decimal. */
+extern BOOL W32API IsValidCodePage(DWORD);
+static BOOL enum_code_pages(void *proc, DWORD flags, int wide) {
+  if (!proc) {
+    SetLastError(87);
+    return 0;
+  }
+  if (flags != 1 && flags != 2) {
+    SetLastError(ERROR_INVALID_FLAGS);
+    return 0;
+  }
+  static const uint16_t pages[] = {437, 850, 1252, 65000, 65001};
+  struct k32_enum e = {proc, wide, 0};
+  for (unsigned i = 0; i < sizeof(pages) / sizeof(*pages); i++) {
+    if (!IsValidCodePage(pages[i]))
+      continue;
+    char text[8];
+    unsigned n = 0;
+    char reverse[8];
+    DWORD v = pages[i];
+    do
+      reverse[n++] = (char)('0' + v % 10);
+    while ((v /= 10));
+    for (unsigned k = 0; k < n; k++)
+      text[k] = reverse[n - 1 - k];
+    text[n] = 0;
+    if (!enum_call(&e, text, 0))
+      break;
+  }
+  return 1;
+}
+BOOL W32API EnumSystemCodePagesA(void *proc, DWORD flags) { return enum_code_pages(proc, flags, 0); }
+BOOL W32API EnumSystemCodePagesW(void *proc, DWORD flags) { return enum_code_pages(proc, flags, 1); }
+typedef struct {
+  DWORD max_size;
+  uint8_t default_char[2], lead[12];
+  WCHAR unicode_default;
+  DWORD code_page;
+  char name[260];
+} CPINFOEXA;
+BOOL W32API GetCPInfoExA(DWORD cp, DWORD flags, CPINFOEXA *out) {
+  CPINFOEXW wide;
+  if (!out) {
+    SetLastError(87);
+    return 0;
+  }
+  if (!GetCPInfoExW(cp, flags, &wide))
+    return 0;
+  out->max_size = wide.max_size;
+  w32_copy(out->default_char, wide.default_char, sizeof(out->default_char));
+  w32_copy(out->lead, wide.lead, sizeof(out->lead));
+  out->unicode_default = wide.unicode_default;
+  out->code_page = wide.code_page;
+  unsigned i = 0;
+  for (; i < 259 && wide.name[i]; i++)
+    out->name[i] = (char)wide.name[i];
+  out->name[i] = 0;
+  return 1;
+}

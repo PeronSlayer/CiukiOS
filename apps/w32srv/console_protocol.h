@@ -38,10 +38,24 @@ enum {
   W32C_CLOSE,
   W32C_CURSORINFO,
   W32C_HANDLE_CLOSE,
-  W32C_LINEAR
+  W32C_LINEAR,
+  /* fx-gap61 G1 (Wine 10.0 programs/conhost/conhost.c read_output,
+   * scroll_output, create_screen_buffer, screen_buffer_activate). */
+  W32C_READOUT,
+  W32C_SCROLL,
+  W32C_NEWBUFFER,
+  W32C_ACTIVATE
 };
+#define W32C_LAST W32C_ACTIVATE
 #define W32C_INPUT_HANDLE 0x7fffeff3u
 #define W32C_OUTPUT_HANDLE 0x7fffeff7u
+/* CreateConsoleScreenBuffer handles: 3 modulo 4, so never a native standard
+ * handle (W32_NATIVE_STD_HANDLE, multiples of 4) nor a kernel object handle. */
+#define W32C_BUFFERS 15u
+#define W32C_BUFFER_HANDLE(n) (0x7fffef03u + 4u * (uint32_t)(n))
+#define W32C_IS_BUFFER_HANDLE(h)                                                \
+  ((uint32_t)(h) >= W32C_BUFFER_HANDLE(1) &&                                    \
+   (uint32_t)(h) <= W32C_BUFFER_HANDLE(W32C_BUFFERS) && ((uint32_t)(h) & 3u) == 3u)
 #define W32C_WIDTH 80u
 #define W32C_ROWS 25u
 #define W32C_MAX_WIDTH 160u
@@ -72,5 +86,18 @@ struct w32c_rect {
   COORD size;
   COORD origin;
   SMALL_RECT region;
+};
+/* READOUT: type = start coordinate, flags = 0 characters, 1 attributes
+ * (access = count), 2 cells (access = width | rows << 16; the reply is the
+ * SMALL_RECT read followed by width*rows CHAR_INFO). */
+#define W32C_READ_TEXT 0u
+#define W32C_READ_ATTR 1u
+#define W32C_READ_CELLS 2u
+/* SCROLL data: ScrollConsoleScreenBuffer's rectangles, origin and fill. */
+struct w32c_scroll {
+  SMALL_RECT scroll;
+  SMALL_RECT clip;
+  COORD origin;
+  CHAR_INFO fill;
 };
 #endif
