@@ -25,6 +25,7 @@ void amendment_layout_checks(struct content *);
 #define NETSURF_HOMEPAGE "about:welcome"
 #define main netsurf_entry
 #include "framebuffer/gui.c"
+#include "framebuffer/ciuki/scrollbar.h"
 #undef main
 #include "html/box_manipulate.h"
 #include "html/box_inspect.h"
@@ -123,6 +124,44 @@ static void toolbar_first_frame_checks(void)
         assert(painted_pixels(du_get(&ui,WALLPAPER)->box)>0);
         assert(painted_pixels((struct du_rect){0,0,ui.canvas.width,CIUKI_CHROME_TABS_H})==ui.canvas.width*CIUKI_CHROME_TABS_H);
     }
+}
+/* nsband round 2: the page scroll bars of the real fbtk window are the toolkit's (ciuki/scrollbar.c): the frame under
+ * the widget equals the toolkit's drawing of its state, pressed parts included, 16 px thick, arrows included in it. */
+#include "framebuffer/fbtk/widget.h"
+static void scrollbar_frame_check(fbtk_widget_t *bar,int pressed)
+{
+    nsfb_t *fb=fbtk_get_root_widget(bar)->u.root.fb;
+    uint8_t *ptr;int stride,fb_w,fb_h;enum nsfb_format_e format;
+    nsfb_get_buffer(fb,&ptr,&stride);nsfb_get_geometry(fb,&fb_w,&fb_h,&format);
+    int w=fbtk_get_width(bar),h=fbtk_get_height(bar),x=fbtk_get_absx(bar),y=fbtk_get_absy(bar);
+    assert(ptr && stride%4==0 && x>=0 && y>=0 && x+w<=fb_w && y+h<=fb_h);
+    size_t n=(size_t)(stride/4)*fb_h;
+    uint32_t *real=(uint32_t *)ptr,*expect=malloc(n*4);assert(expect);memcpy(expect,real,n*4);
+    struct ciuki_scrollbar sb={w,h,bar->type==FB_WIDGET_TYPE_VSCROLL,bar->u.scroll.minimum,bar->u.scroll.maximum,
+        bar->u.scroll.thumb,bar->u.scroll.position};
+    ciuki_scrollbar_draw(expect,stride/4,fb_h,x,y,&sb,pressed);
+    int bad=0;
+    for(int yy=y;yy<y+h;yy++)for(int xx=x;xx<x+w;xx++)bad+=expect[(size_t)yy*(stride/4)+xx]!=real[(size_t)yy*(stride/4)+xx];
+    if(bad)fprintf(stderr,"scrollbar frame: type %d pressed %d at %d,%d %dx%d: %d of %d pixels differ; scroll %d..%d thumb %d pos %d\n",bar->type,pressed,x,y,w,h,bad,w*h,sb.min,sb.max,sb.thumb,sb.position);
+    assert(!bad);
+    free(expect);
+}
+static void scrollbar_checks(void)
+{
+    fbtk_widget_t *v=window_list->vscroll,*hs=window_list->hscroll;
+    assert(fbtk_get_width(v)==16 && fbtk_get_height(hs)==16);
+    fbtk_set_scroll_parameters(v,0,5000,fbtk_get_height(window_list->browser),100);
+    fbtk_set_scroll_position(v,1000);
+    fbtk_set_scroll_parameters(hs,0,fbtk_get_width(window_list->browser)*3,fbtk_get_width(window_list->browser),100);
+    fbtk_request_redraw(v);fbtk_request_redraw(hs);fbtk_redraw(fbtk);
+    scrollbar_frame_check(v,0);scrollbar_frame_check(hs,0);
+    /* the pressed up arrow is drawn pressed, and released normal again */
+    int ax=fbtk_get_absx(v)+8,ay=fbtk_get_absy(v)+4+CIUKI_BROWSER_TOP;   /* the pointer is in desktop coordinates */
+    input(CIUKI_INPUT_MOTION,0,ax,ay);drain();
+    input(CIUKI_INPUT_BUTTON,1,1,0);drain();fbtk_redraw(fbtk);
+    scrollbar_frame_check(v,1);
+    input(CIUKI_INPUT_BUTTON,1,0,0);drain();fbtk_redraw(fbtk);
+    scrollbar_frame_check(v,0);
 }
 static void chrome_checks(void)
 {
@@ -1254,6 +1293,7 @@ static void exercise(void)
         nsurl_unref(u);
     }
     chrome_checks();
+    scrollbar_checks();
     /* Wheel reaches actual page scrolling, in both directions and detents. */
     input(CIUKI_INPUT_MOTION,0,100,200);drain();
     struct browser_widget_s *bw=fbtk_get_userpw(window_list->browser);

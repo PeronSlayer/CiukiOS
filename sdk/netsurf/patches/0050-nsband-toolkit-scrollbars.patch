@@ -1,0 +1,668 @@
+nsband round 2 (CiukiOS, 2026-11-19): the framebuffer page scroll bars drawn and handled as the toolkit's scroll bar
+(ciuki/scrollbar.c over libdeskui du_sb_*), 16 px furniture, no upstream arrow buttons.
+
+--- a/netsurf/frontends/framebuffer/fbtk/scroll.c	2026-11-19 09:28:20.068609232 +0100
++++ b/netsurf/frontends/framebuffer/fbtk/scroll.c	2026-11-19 09:28:20.070116206 +0100
+@@ -33,503 +33,232 @@
+ #include "framebuffer/gui.h"
+ #include "framebuffer/fbtk.h"
+ #include "framebuffer/image_data.h"
++#include "framebuffer/schedule.h"
++#include "framebuffer/ciuki/scrollbar.h"
+ 
+ #include "widget.h"
+ 
+-/* Vertical scroll widget */
++/*
++ * nsband round 2 (CiukiOS): one widget draws and handles the whole bar,
++ * arrows and track, with the toolkit's own scroll bar (ciuki/scrollbar.c
++ * over libdeskui's du_sb_*): proportional thumb, pressed arrow / page /
++ * thumb, track clicks page (and repeat until the thumb reaches the
++ * pointer), a held arrow repeats after 400 ms every 100 ms like the toolkit.
++ * The arrow buttons of upstream (btnul, btndr) are gone.
++ */
+ 
+-static int
+-vscroll_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
++#define REPEAT_FIRST_MS 400
++#define REPEAT_NEXT_MS 100
++
++/* the single press in progress (one pointer) */
++static struct {
++	fbtk_widget_t *widget;
++	int part;	/* 1..5, the part pressed */
++	int x, y;	/* the pointer, relative to the widget */
++} hold;
++
++static void
++sb_describe(const fbtk_widget_t *widget, struct ciuki_scrollbar *bar)
+ {
+-	int vscroll;
+-	int vpos;
++	bar->w = widget->width;
++	bar->h = widget->height;
++	bar->vertical = widget->type == FB_WIDGET_TYPE_VSCROLL;
++	bar->min = widget->u.scroll.minimum;
++	bar->max = widget->u.scroll.maximum;
++	bar->thumb = widget->u.scroll.thumb;
++	bar->position = widget->u.scroll.position;
++}
+ 
++static fbtk_callback_type
++sb_cbt(const fbtk_widget_t *widget)
++{
++	return widget->type == FB_WIDGET_TYPE_VSCROLL ? FBTK_CBT_SCROLLY : FBTK_CBT_SCROLLX;
++}
++
++static int
++sb_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
++{
+ 	nsfb_bbox_t bbox;
+-	nsfb_bbox_t rect;
++	struct ciuki_scrollbar bar;
+ 	fbtk_widget_t *root = fbtk_get_root_widget(widget);
++	uint8_t *ptr;
++	int stride, fb_w, fb_h;
++	enum nsfb_format_e format;
+ 
+ 	fbtk_get_bbox(widget, &bbox);
+-
+ 	nsfb_claim(root->u.root.fb, &bbox);
+ 
+-	rect = bbox;
+-
+-	/* background */
+-	nsfb_plot_rectangle_fill(root->u.root.fb, &rect, widget->bg);
+-
+-	/* scroll well */
+-	rect.x0 = bbox.x0 + 2;
+-	rect.y0 = bbox.y0 + 1;
+-	rect.x1 = bbox.x1 - 3;
+-	rect.y1 = bbox.y1 - 2;
+-
+-	nsfb_plot_rectangle_fill(root->u.root.fb, &rect, widget->fg);
+-	nsfb_plot_rectangle(root->u.root.fb, &rect, 1, 0xFF999999, false, false);
+-
+-	/* scroll bar */
+-	if ((widget->u.scroll.maximum - widget->u.scroll.minimum) > 0) {
+-		vscroll = ((widget->height - 4) * widget->u.scroll.thumb) /
+-			(widget->u.scroll.maximum - widget->u.scroll.minimum) ;
+-		vpos = ((widget->height - 4) * widget->u.scroll.position) /
+-			(widget->u.scroll.maximum - widget->u.scroll.minimum) ;
+-	} else {
+-		vscroll = (widget->height - 4);
+-		vpos = 0;
+-	}
+-
+-	rect.x0 = bbox.x0 + 5;
+-	rect.y0 = bbox.y0 + 3 + vpos;
+-	rect.x1 = bbox.x0 + widget->width - 5;
+-	rect.y1 = bbox.y0 + vscroll + vpos;
+-
+-	nsfb_plot_rectangle_fill(root->u.root.fb, &rect, widget->bg);
++	nsfb_get_buffer(root->u.root.fb, &ptr, &stride);
++	nsfb_get_geometry(root->u.root.fb, &fb_w, &fb_h, &format);
++	sb_describe(widget, &bar);
++	if (ptr != NULL && stride > 0 && (stride & 3) == 0)
++		ciuki_scrollbar_draw((uint32_t *) ptr, stride / 4, fb_h, bbox.x0, bbox.y0, &bar,
++				hold.widget == widget ? hold.part : 0);
+ 
+ 	nsfb_update(root->u.root.fb, &bbox);
+-
+ 	return 0;
+ }
+ 
++/* move the scroll position; the callback of the window follows */
+ static int
+-vscroll_drag(fbtk_widget_t *widget, fbtk_callback_info *cbi)
++sb_goto(fbtk_widget_t *widget, int position)
+ {
+-	int newpos;
+-	fbtk_widget_t *scrollw = cbi->context;
+-
+-	newpos = ((widget->u.scroll.drag_position +
+-			(cbi->y - widget->u.scroll.drag)) *
+-			(widget->u.scroll.maximum - widget->u.scroll.minimum)) /
+-			(widget->height - 4);
+-
+-	if (newpos < scrollw->u.scroll.minimum)
+-		newpos = scrollw->u.scroll.minimum;
+-
+-	if (newpos > (scrollw->u.scroll.maximum - scrollw->u.scroll.thumb ))
+-		newpos = (scrollw->u.scroll.maximum - scrollw->u.scroll.thumb);
+-
+-	if (newpos == scrollw->u.scroll.position)
++	if (position < widget->u.scroll.minimum)
++		position = widget->u.scroll.minimum;
++	if (position > widget->u.scroll.maximum - widget->u.scroll.thumb)
++		position = widget->u.scroll.maximum - widget->u.scroll.thumb;
++	if (position < widget->u.scroll.minimum)
++		position = widget->u.scroll.minimum;
++	if (position == widget->u.scroll.position)
+ 		return 0;
+-
+-	return fbtk_post_callback(widget, FBTK_CBT_SCROLLY, newpos);
++	return fbtk_post_callback(widget, sb_cbt(widget), position);
+ }
+ 
+ static int
+-vscrollu_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
++sb_press_step(fbtk_widget_t *widget, int part)
+ {
+-	int newpos;
+-	fbtk_widget_t *scrollw = cbi->context;
++	struct ciuki_scrollbar bar;
+ 
+-	if (cbi->event->type != NSFB_EVENT_KEY_DOWN)
+-		return 0;
++	sb_describe(widget, &bar);
++	return sb_goto(widget, ciuki_scrollbar_step(&bar, part, widget->u.scroll.page));
++}
+ 
+-	newpos = scrollw->u.scroll.position - scrollw->u.scroll.page;
+-	if (newpos < scrollw->u.scroll.minimum)
+-		newpos = scrollw->u.scroll.minimum;
++static void
++sb_repeat(void *p)
++{
++	fbtk_widget_t *widget = p;
++	struct ciuki_scrollbar bar;
+ 
+-	if (newpos ==  scrollw->u.scroll.position)
+-		return 0;
++	if (hold.widget != widget || hold.part == 3 || hold.part == 0)
++		return;
++	sb_describe(widget, &bar);
++	/* a page repeat ends where the thumb reaches the pointer; an arrow repeats only over itself */
++	if (ciuki_scrollbar_part(&bar, hold.x, hold.y) == hold.part) {
++		sb_press_step(widget, hold.part);
++		fbtk_request_redraw(widget);
++	}
++	(void) framebuffer_schedule(REPEAT_NEXT_MS, sb_repeat, widget);
++}
+ 
+-	return fbtk_post_callback(scrollw, FBTK_CBT_SCROLLY, newpos);
++static void
++sb_release(fbtk_widget_t *widget)
++{
++	(void) framebuffer_schedule(-1, sb_repeat, widget);
++	if (hold.widget == widget) {
++		hold.widget = NULL;
++		hold.part = 0;
++	}
++	if (fbtk_set_handler(widget, FBTK_CBT_POINTERMOVE, NULL, NULL) != NULL)
++		fbtk_tgrab_pointer(widget);
++	fbtk_request_redraw(widget);
+ }
+ 
+ static int
+-vscrolld_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
++sb_drag(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+ {
+-	int newpos;
+-	fbtk_widget_t *scrollw = cbi->context;
++	struct ciuki_scrollbar bar;
+ 
+-	if (cbi->event->type != NSFB_EVENT_KEY_DOWN)
++	hold.x = cbi->x;
++	hold.y = cbi->y;
++	if (hold.widget != widget || hold.part != 3)
+ 		return 0;
+-
+-	newpos = scrollw->u.scroll.position + scrollw->u.scroll.page;
+-	if (newpos > (scrollw->u.scroll.maximum - scrollw->u.scroll.thumb ))
+-		newpos = (scrollw->u.scroll.maximum - scrollw->u.scroll.thumb);
+-
+-	if (newpos == scrollw->u.scroll.position)
+-		return 0;
+-
+-	return fbtk_post_callback(scrollw, FBTK_CBT_SCROLLY, newpos);
++	sb_describe(widget, &bar);
++	return sb_goto(widget, ciuki_scrollbar_drag(&bar, cbi->x, cbi->y, widget->u.scroll.drag));
+ }
+ 
+ static int
+-vscrollarea_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
++sb_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+ {
+-	int vscroll;
+-	int vpos;
+-	int newpos;
+-	int ret = 0;
++	struct ciuki_scrollbar bar;
++	int part, ret = 0;
+ 
+ 	if (cbi->event->type != NSFB_EVENT_KEY_DOWN) {
+-		/* end all drags, just in case */
+-		if (fbtk_set_handler(widget, FBTK_CBT_POINTERMOVE, NULL, NULL) != NULL)
+-			fbtk_tgrab_pointer(widget);
++		sb_release(widget);
+ 		return 0;
+ 	}
+ 
+ 	switch (cbi->event->value.keycode) {
+-
+-	case NSFB_KEY_MOUSE_4:
+-		/* scroll up */
+-		newpos = widget->u.scroll.position - widget->u.scroll.page;
+-		if (newpos < widget->u.scroll.minimum)
+-			newpos = widget->u.scroll.minimum;
+-		ret = fbtk_post_callback(cbi->context, FBTK_CBT_SCROLLY, newpos);
+-		break;
+-
+-	case NSFB_KEY_MOUSE_5:
+-		/* scroll down */
+-		newpos = widget->u.scroll.position + widget->u.scroll.page;
+-		if (newpos > widget->u.scroll.maximum)
+-			newpos = widget->u.scroll.maximum;
+-		ret = fbtk_post_callback(cbi->context, FBTK_CBT_SCROLLY, newpos);
+-		break;
+-
++	case NSFB_KEY_MOUSE_4:	/* wheel up */
++		return sb_goto(widget, widget->u.scroll.position - widget->u.scroll.page);
++	case NSFB_KEY_MOUSE_5:	/* wheel down */
++		return sb_goto(widget, widget->u.scroll.position + widget->u.scroll.page);
+ 	default:
++		break;
++	}
+ 
+-		if ((widget->u.scroll.maximum - widget->u.scroll.minimum) > 0) {
+-			vscroll = ((widget->height - 4) * widget->u.scroll.thumb) /
+-				(widget->u.scroll.maximum - widget->u.scroll.minimum) ;
+-			vpos = ((widget->height - 4) * widget->u.scroll.position) /
+-				(widget->u.scroll.maximum - widget->u.scroll.minimum) ;
+-		} else {
+-			vscroll = (widget->height - 4);
+-			vpos = 0;
+-		}
+-
+-		if (cbi->y < vpos) {
+-			/* above bar */
+-			newpos = widget->u.scroll.position - widget->u.scroll.thumb;
+-			if (newpos < widget->u.scroll.minimum)
+-				newpos = widget->u.scroll.minimum;
+-			ret = fbtk_post_callback(cbi->context, FBTK_CBT_SCROLLY, newpos);
+-		} else if (cbi->y > (vpos + vscroll)) {
+-			/* below bar */
+-			newpos = widget->u.scroll.position + widget->u.scroll.thumb;
+-			if (newpos > widget->u.scroll.maximum)
+-				newpos = widget->u.scroll.maximum;
+-			ret = fbtk_post_callback(cbi->context, FBTK_CBT_SCROLLY, newpos);
+-		} else {
+-			/* on bar - start drag */
+-			widget->u.scroll.drag = cbi->y;
+-			widget->u.scroll.drag_position = vpos;
+-			fbtk_set_handler(widget, FBTK_CBT_POINTERMOVE, vscroll_drag, widget);
+-			fbtk_tgrab_pointer(widget);
+-		}
++	sb_describe(widget, &bar);
++	part = ciuki_scrollbar_part(&bar, cbi->x, cbi->y);
++	if (part == 0)
++		return 0;
++	hold.widget = widget;
++	hold.part = part;
++	hold.x = cbi->x;
++	hold.y = cbi->y;
++	/* the pointer stays with the bar until the button is released */
++	fbtk_set_handler(widget, FBTK_CBT_POINTERMOVE, sb_drag, widget);
++	fbtk_tgrab_pointer(widget);
++	if (part == 3) {
++		widget->u.scroll.drag = ciuki_scrollbar_grab(&bar, cbi->x, cbi->y);
++	} else {
++		ret = sb_press_step(widget, part);
++		(void) framebuffer_schedule(REPEAT_FIRST_MS, sb_repeat, widget);
+ 	}
++	fbtk_request_redraw(widget);
+ 	return ret;
+ }
+ 
+-
+-/* exported function documented in fbtk.h */
+-fbtk_widget_t *
+-fbtk_create_vscroll(fbtk_widget_t *parent,
+-		    int x,
+-		    int y,
+-		    int width,
+-		    int height,
+-		    colour fg,
+-		    colour bg,
+-		    fbtk_callback callback,
+-		    void *context)
++static fbtk_widget_t *
++sb_create(fbtk_widget_t *parent, int type, int x, int y, int width, int height,
++	  colour fg, colour bg, fbtk_callback callback, void *context)
+ {
+ 	fbtk_widget_t *neww;
+ 
+-	neww = fbtk_widget_new(parent,
+-			       FB_WIDGET_TYPE_VSCROLL,
+-			       x,
+-			       y + scrollu.height,
+-			       width,
+-			       height  - scrollu.height - scrolld.height);
+-
++	neww = fbtk_widget_new(parent, type, x, y, width, height);
+ 	neww->fg = fg;
+ 	neww->bg = bg;
+ 	neww->mapped = true;
++	neww->u.scroll.btnul = NULL;
++	neww->u.scroll.btndr = NULL;
+ 
+-	fbtk_set_handler(neww, FBTK_CBT_REDRAW, vscroll_redraw, NULL);
+-
+-	fbtk_set_handler(neww, FBTK_CBT_CLICK, vscrollarea_click, neww);
+-
+-	fbtk_set_handler(neww, FBTK_CBT_SCROLLY, callback, context);
+-
+-	neww->u.scroll.btnul = fbtk_create_button(parent,
+-						  x,
+-						  y,
+-						  width,
+-						  scrollu.height,
+-						  fg,
+-						  &scrollu,
+-						  vscrollu_click,
+-						  neww);
+-
+-	neww->u.scroll.btndr = fbtk_create_button(parent,
+-						  x,
+-						  y + height - scrolld.height,
+-						  width,
+-						  scrolld.height,
+-						  fg,
+-						  &scrolld,
+-						  vscrolld_click,
+-						  neww);
+-
+-
++	fbtk_set_handler(neww, FBTK_CBT_REDRAW, sb_redraw, NULL);
++	fbtk_set_handler(neww, FBTK_CBT_CLICK, sb_click, neww);
++	fbtk_set_handler(neww, type == FB_WIDGET_TYPE_VSCROLL ? FBTK_CBT_SCROLLY : FBTK_CBT_SCROLLX,
++			callback, context);
+ 	return neww;
+ }
+ 
+-
+ /* exported function documented in fbtk.h */
+-void
+-fbtk_reposition_vscroll(fbtk_widget_t *vscroll,
+-		    int x,
+-		    int y,
+-		    int width,
+-		    int height)
+-{
+-	assert(vscroll->type == FB_WIDGET_TYPE_VSCROLL);
+-
+-	fbtk_set_pos_and_size(vscroll, x, y + scrollu.height,
+-			width, height  - scrollu.height - scrolld.height);
+-	fbtk_set_pos_and_size(vscroll->u.scroll.btnul,
+-			x, y, width, scrollu.height);
+-	fbtk_set_pos_and_size(vscroll->u.scroll.btndr,
+-			x, y + height - scrolld.height,
+-			width, scrolld.height);
+-}
+-
+-/* Horizontal scroll widget */
+-
+-static int
+-hscroll_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+-{
+-	int hscroll;
+-	int hpos;
+-	nsfb_bbox_t bbox;
+-	nsfb_bbox_t rect;
+-	fbtk_widget_t *root = fbtk_get_root_widget(widget);
+-
+-	fbtk_get_bbox(widget, &bbox);
+-
+-	nsfb_claim(root->u.root.fb, &bbox);
+-
+-	rect = bbox;
+-
+-	/* background */
+-	nsfb_plot_rectangle_fill(root->u.root.fb, &rect, widget->bg);
+-
+-	/* scroll well */
+-	rect.x0 = bbox.x0 + 1;
+-	rect.y0 = bbox.y0 + 2;
+-	rect.x1 = bbox.x1 - 2;
+-	rect.y1 = bbox.y1 - 3;
+-	nsfb_plot_rectangle_fill(root->u.root.fb, &rect, widget->fg);
+-
+-	/* scroll well outline */
+-	nsfb_plot_rectangle(root->u.root.fb, &rect, 1, 0xFF999999, false, false);
+-
+-	if ((widget->u.scroll.maximum - widget->u.scroll.minimum) > 0) {
+-		hscroll = ((widget->width - 4) * widget->u.scroll.thumb) /
+-			(widget->u.scroll.maximum - widget->u.scroll.minimum) ;
+-		hpos = ((widget->width - 4) * widget->u.scroll.position) /
+-			(widget->u.scroll.maximum - widget->u.scroll.minimum) ;
+-	} else {
+-		hscroll = (widget->width - 4);
+-		hpos = 0;
+-	}
+-
+-	NSLOG(netsurf, INFO, "hscroll %d", hscroll);
+-
+-	rect.x0 = bbox.x0 + 3 + hpos;
+-	rect.y0 = bbox.y0 + 5;
+-	rect.x1 = bbox.x0 + hscroll + hpos;
+-	rect.y1 = bbox.y0 + widget->height - 5;
+-
+-	nsfb_plot_rectangle_fill(root->u.root.fb, &rect, widget->bg);
+-
+-	nsfb_update(root->u.root.fb, &bbox);
+-
+-	return 0;
+-}
+-
+-static int
+-hscrolll_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+-{
+-	int newpos;
+-	fbtk_widget_t *scrollw = cbi->context;
+-
+-	if (cbi->event->type != NSFB_EVENT_KEY_DOWN)
+-		return 0;
+-
+-	newpos = scrollw->u.scroll.position - scrollw->u.scroll.page;
+-	if (newpos < scrollw->u.scroll.minimum)
+-		newpos = scrollw->u.scroll.minimum;
+-
+-	if (newpos == scrollw->u.scroll.position) {
+-		NSLOG(netsurf, INFO, "horiz scroll was the same %d", newpos);
+-		return 0;
+-	}
+-
+-	return fbtk_post_callback(scrollw, FBTK_CBT_SCROLLX, newpos);
+-}
+-
+-static int
+-hscrollr_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+-{
+-	int newpos;
+-	fbtk_widget_t *scrollw = cbi->context;
+-
+-	if (cbi->event->type != NSFB_EVENT_KEY_DOWN)
+-		return 0;
+-
+-	newpos = scrollw->u.scroll.position + scrollw->u.scroll.page;
+-	if (newpos > (scrollw->u.scroll.maximum - scrollw->u.scroll.thumb ))
+-		newpos = (scrollw->u.scroll.maximum - scrollw->u.scroll.thumb);
+-
+-	if (newpos == scrollw->u.scroll.position)
+-		return 0;
+-
+-	return fbtk_post_callback(scrollw, FBTK_CBT_SCROLLX, newpos);
+-}
+-
+-static int
+-hscroll_drag(fbtk_widget_t *widget, fbtk_callback_info *cbi)
++fbtk_widget_t *
++fbtk_create_vscroll(fbtk_widget_t *parent, int x, int y, int width, int height,
++		    colour fg, colour bg, fbtk_callback callback, void *context)
+ {
+-	int newpos;
+-	fbtk_widget_t *scrollw = cbi->context;
+-
+-	newpos = ((widget->u.scroll.drag_position +
+-			(cbi->x - widget->u.scroll.drag)) *
+-			(widget->u.scroll.maximum - widget->u.scroll.minimum)) /
+-			(widget->width - 4);
+-
+-	if (newpos < scrollw->u.scroll.minimum)
+-		newpos = scrollw->u.scroll.minimum;
+-
+-	if (newpos > (scrollw->u.scroll.maximum - scrollw->u.scroll.thumb ))
+-		newpos = (scrollw->u.scroll.maximum - scrollw->u.scroll.thumb);
+-
+-	if (newpos == scrollw->u.scroll.position)
+-		return 0;
+-
+-	return fbtk_post_callback(widget, FBTK_CBT_SCROLLX, newpos);
++	return sb_create(parent, FB_WIDGET_TYPE_VSCROLL, x, y, width, height, fg, bg, callback, context);
+ }
+ 
+-static int
+-hscrollarea_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
++/* exported function documented in fbtk.h */
++void
++fbtk_reposition_vscroll(fbtk_widget_t *vscroll, int x, int y, int width, int height)
+ {
+-	int hscroll;
+-	int hpos;
+-	int newpos;
+-	int ret = 0;
+-
+-	if (cbi->event->type != NSFB_EVENT_KEY_DOWN) {
+-		/* end all drags, just in case */
+-		if (fbtk_set_handler(widget, FBTK_CBT_POINTERMOVE, NULL, NULL) != NULL)
+-			fbtk_tgrab_pointer(widget);
+-		return 0;
+-	}
+-
+-	if ((widget->u.scroll.maximum - widget->u.scroll.minimum) > 0) {
+-		hscroll = ((widget->width - 4) * widget->u.scroll.thumb) /
+-			(widget->u.scroll.maximum - widget->u.scroll.minimum) ;
+-		hpos = ((widget->width - 4) * widget->u.scroll.position) /
+-			(widget->u.scroll.maximum - widget->u.scroll.minimum) ;
+-	} else {
+-		hscroll = (widget->width - 4);
+-		hpos = 0;
+-	}
+-
+-	if (cbi->x < hpos) {
+-		/* left of  bar */
+-		newpos = widget->u.scroll.position - widget->u.scroll.page;
+-		if (newpos < widget->u.scroll.minimum)
+-			newpos = widget->u.scroll.minimum;
+-		ret = fbtk_post_callback(cbi->context, FBTK_CBT_SCROLLX, newpos);
+-	} else if (cbi->x > (hpos + hscroll)) {
+-		/* right of bar */
+-		newpos = widget->u.scroll.position + widget->u.scroll.page;
+-		if (newpos > widget->u.scroll.maximum)
+-			newpos = widget->u.scroll.maximum;
+-		ret = fbtk_post_callback(cbi->context, FBTK_CBT_SCROLLX, newpos);
+-	} else {
+-		/* on bar - start drag */
+-		widget->u.scroll.drag = cbi->x;
+-		widget->u.scroll.drag_position = hpos;
+-		fbtk_set_handler(widget, FBTK_CBT_POINTERMOVE, hscroll_drag, widget);
+-		fbtk_tgrab_pointer(widget);
+-	}
+-	return ret;
++	assert(vscroll->type == FB_WIDGET_TYPE_VSCROLL);
++	fbtk_set_pos_and_size(vscroll, x, y, width, height);
+ }
+ 
+ /* exported function documented in fbtk.h */
+ fbtk_widget_t *
+-fbtk_create_hscroll(fbtk_widget_t *parent,
+-		    int x,
+-		    int y,
+-		    int width,
+-		    int height,
+-		    colour fg,
+-		    colour bg,
+-		    fbtk_callback callback,
+-		    void *context)
++fbtk_create_hscroll(fbtk_widget_t *parent, int x, int y, int width, int height,
++		    colour fg, colour bg, fbtk_callback callback, void *context)
+ {
+-	fbtk_widget_t *neww;
+-
+-	neww = fbtk_widget_new(parent,
+-			       FB_WIDGET_TYPE_HSCROLL,
+-			       x + scrolll.width,
+-			       y,
+-			       width - scrolll.width - scrollr.width,
+-			       height);
+-
+-	neww->fg = fg;
+-	neww->bg = bg;
+-	neww->mapped = true;
+-
+-	fbtk_set_handler(neww, FBTK_CBT_REDRAW, hscroll_redraw, NULL);
+-	fbtk_set_handler(neww, FBTK_CBT_CLICK, hscrollarea_click, neww);
+-	fbtk_set_handler(neww, FBTK_CBT_SCROLLX, callback, context);
+-
+-	neww->u.scroll.btnul = fbtk_create_button(parent,
+-						  x,
+-						  y,
+-						  scrolll.width,
+-						  height,
+-						  fg,
+-						  &scrolll,
+-						  hscrolll_click,
+-						  neww);
+-
+-	neww->u.scroll.btndr = fbtk_create_button(parent,
+-						  x + width - scrollr.width,
+-						  y,
+-						  scrollr.width,
+-						  height,
+-						  fg,
+-						  &scrollr,
+-						  hscrollr_click,
+-						  neww);
+-
+-	return neww;
++	return sb_create(parent, FB_WIDGET_TYPE_HSCROLL, x, y, width, height, fg, bg, callback, context);
+ }
+ 
+ /* exported function documented in fbtk.h */
+ void
+-fbtk_reposition_hscroll(fbtk_widget_t *scrollh,
+-		    int x,
+-		    int y,
+-		    int width,
+-		    int height)
++fbtk_reposition_hscroll(fbtk_widget_t *scrollh, int x, int y, int width, int height)
+ {
+ 	assert(scrollh->type == FB_WIDGET_TYPE_HSCROLL);
+-
+-	fbtk_set_pos_and_size(scrollh, x + scrolll.width, y,
+-			width - scrolll.width - scrollr.width, height);
+-	fbtk_set_pos_and_size(scrollh->u.scroll.btnul,
+-			x, y, scrolll.width, height);
+-	fbtk_set_pos_and_size(scrollh->u.scroll.btndr,
+-			x + width - scrollr.width, y,
+-			scrollr.width, height);
++	fbtk_set_pos_and_size(scrollh, x, y, width, height);
+ }
+ 
+-
+ /* exported function documented in fbtk.h */
+ bool
+ fbtk_set_scroll_parameters(fbtk_widget_t *widget,
+--- a/netsurf/frontends/framebuffer/options.h	2026-11-19 09:28:20.069368774 +0100
++++ b/netsurf/frontends/framebuffer/options.h	2026-11-19 09:28:20.070885698 +0100
+@@ -34,7 +34,7 @@
+ /***** toolkit options *****/
+ 
+ /** toolkit furniture size */
+-NSOPTION_INTEGER(fb_furniture_size, 18)
++NSOPTION_INTEGER(fb_furniture_size, 16)
+ /** toolbar furniture size */
+ NSOPTION_INTEGER(fb_toolbar_size, 30)
+ /** toolbar layout */

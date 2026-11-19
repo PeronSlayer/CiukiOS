@@ -144,7 +144,7 @@ class CssMathTests(Browser2Case):
         near(frame.size(0x800080)[1], 15, "padding-block: 2px 3px")
         # Upstream libcss cbbeaaf: vh is a hundredth of the height (it
         # used the width before).
-        # fx-browser2-js round 3: the visible height (the toolkit's 18 px horizontal bar is outside the viewport) and one rounding
+        # fx-browser2-js round 3: the visible height (the toolkit's 16 px horizontal bar is outside the viewport) and one rounding
         # of the product, not ten times a unit rounded to whole pixels
         near(frame.size(0x008080)[1], round((height - 18) / 10), "10vh")
         page = min(w - 2 * clamp(20, vw4, 64), 900)
@@ -691,10 +691,10 @@ class FlexFixTests(Browser2Case):
         self.assertNotIn("Uncaught error in JS", log)
         vw = re.search(r"FXT:vw=([\d.]+):(\d+):(\d+)", log)
         self.assertIsNotNone(vw, log)
-        self.assertEqual((int(vw[2]), int(vw[3])), (640, 18))
+        self.assertEqual((int(vw[2]), int(vw[3])), (640, 16))
         self.assertEqual(float(vw[1]), 45.0)	# 7 x 640 / 100 = 44.8, rounded once
         vh = re.search(r"FXT:vh=([\d.]+):(\d+)", log)
-        self.assertEqual((float(vh[1]), int(vh[2])), (round(int(vh[2]) * 0.1), 462))
+        self.assertEqual((float(vh[1]), int(vh[2])), (round(int(vh[2]) * 0.1), 464))
         rd = re.search(r"FXT:round=([\d.]+):([\d.]+):([\d.]+)", log)
         # the block follows a (10 px) and b (46 px): 56 + margin 5.5 -> 6; padding 10.7 -> 11 and height 20.6 -> 21; 100.6 -> 101
         self.assertEqual((float(rd[1]), float(rd[2]), float(rd[3])), (62.0, 32.0, 101.0))
@@ -947,7 +947,7 @@ setTimeout(function () {
   check(10, function () { s.scrollBy({left: 20, top: 0}); return s.scrollLeft === 70; });
   check(11, function () { s.scrollTo({left: 10}); return s.scrollLeft === 10 && scrolled >= 3; });
   check(12, function () { s.scrollLeft = 100000; return s.scrollLeft > 0 && s.scrollLeft <= s.scrollWidth - s.clientWidth + 20; });
-  check(13, function () { return innerWidth - document.documentElement.clientWidth === 18 && document.body.scrollTop === scrollY; });
+  check(13, function () { return innerWidth - document.documentElement.clientWidth === 16 && document.body.scrollTop === scrollY; });
 }, 0);
 </script></body></html>"""
 
@@ -1484,6 +1484,28 @@ class ChromeUiTests(unittest.TestCase):
             str(ROOT / "sdk/netsurf/port/tabs.c"), str(ROOT / "sdk/netsurf/port/suggest.c"),
             str(ROOT / "sdk/netsurf/port/library.c"),
             *(str(ROOT / t) for t in toolkit), "-o", str(cls.binary)], check=True, cwd=ROOT)
+
+    def test_scrollbar_is_the_toolkits(self):
+        """nsband round 2: the browser's page scroll bars are libdeskui's (real frames at 800x700 and 640x480, every theme)."""
+        toolkit = [f"apps/libdeskui/{n}.c" for n in
+                   "draw widgets list menu dialog controls commdlg textarea icons icon_map iconx fileicon".split()]
+        toolkit += ["apps/desktop/compositor.c", "apps/desktop/theme.c"]
+        import importlib.util
+        binary = self.out / "scrollbar-test"
+        spec = importlib.util.spec_from_file_location("b2sb_icons", ROOT / "tests/host/desktop/icon_assets.py")
+        module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+        subprocess.run([
+            "nice", "-n", "19", "clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+            "-D_POSIX_C_SOURCE=200809L", "-include", str(ROOT / "tests/host/desktop/replay_base.h"), "-pthread",
+            "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
+            "-I", str(ROOT / "apps/libdeskui"), "-I", str(ROOT / "apps/desktop"),
+            "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT), "-I", str(ROOT / "sdk/netsurf/port"),
+            *module.defines(), str(HERE / "scrollbar_test.c"), str(ROOT / "sdk/netsurf/port/scrollbar.c"),
+            *(str(ROOT / t) for t in toolkit), "-o", str(binary)], check=True, cwd=ROOT)
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=120,
+                                env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("scrollbar frames ok", result.stdout)
 
     def run_binary(self, *args, env=None):
         base = {k: v for k, v in os.environ.items()
