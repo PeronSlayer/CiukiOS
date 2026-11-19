@@ -11,7 +11,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT/'build/apps/w32srv'
 SOURCES = ('registry.c','storage.c','directory.c','defaults.c','protocol.c','posix_io.c','security_io.c','progman.c','restart.c','shell_fs.c','../desktop/protocol.c','../libprint/print.c','main.c')
-GUEST_SOURCES = ('fonts.c',)
+GUEST_SOURCES = ('fonts.c','identity.c')
 
 def module(name,path):
     spec=importlib.util.spec_from_file_location(name,path)

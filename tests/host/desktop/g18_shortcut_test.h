@@ -93,8 +93,15 @@ static void row_g18_shortcuts(unsigned m)
     desk_shortcut_properties(&d,0,0);
     assert(!strcmp(g18_find_folder,"--properties=/Users/Test/Start Menu/Programs/Vendor/Tools/Editor.lnk"));
     d.sh.menu_owner=0;desk_menu_open(&d,SH_MENU_LINK_ITEM,20,60);step("installed shortcut context menu");
-    assert(d.sh.menus[0].count==4 && !strcmp(d.sh.menus[0].items[1].label,"Find Target...") && d.sh.menus[0].items[2].action==SH_ACT_LINK_DELETE);   /* fx-w98audit: Delete */
-    d.sh.menus[0].hot=1;tap(DU_KEY_ENTER);
+    /* deskicons: Open, Send To, Cut, Copy, Create Shortcut, Find Target..., Delete (fx-w98audit), Properties. */
+    int find=-1,remove=-1,create=-1;
+    for (int k=0;k<d.sh.menus[0].count;k++) {
+        if (!strcmp(d.sh.menus[0].items[k].label,"Find Target...")) find=k;
+        if (d.sh.menus[0].items[k].action==SH_ACT_LINK_DELETE) remove=k;
+        if (d.sh.menus[0].items[k].action==SH_ACT_START_SHORTCUT) create=k;
+    }
+    assert(find>0 && remove>find && create>0 && !strcmp(d.sh.menus[0].items[0].label,"Open"));
+    d.sh.menus[0].hot=find;tap(DU_KEY_ENTER);
     assert(!strcmp(g18_find_folder,"--find-target=/Users/Test/Start Menu/Programs/Vendor/Tools/Editor.lnk"));
     d.launch=properties_launch;
     /* Failed launches retain the captured-source repair editor. */

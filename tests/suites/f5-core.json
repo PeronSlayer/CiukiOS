@@ -819,7 +819,7 @@
               "event": "DATA",
               "case": "upper_dll"
             },
-            "exact_count": 26,
+            "exact_count": 30,
             "unique": "name",
             "fields": {
               "loaded": {
@@ -846,16 +846,16 @@
             },
             "fields": {
               "dlls": {
-                "eq": 26
+                "eq": 30
               },
               "loaded": {
-                "eq": 26
+                "eq": 30
               },
               "load_errors": {
                 "eq": 0
               },
               "entries": {
-                "eq": 26
+                "eq": 30
               },
               "entry_errors": {
                 "eq": 0
@@ -878,7 +878,7 @@
             },
             "fields": {
               "freed": {
-                "eq": 26
+                "eq": 30
               },
               "free_errors": {
                 "eq": 0

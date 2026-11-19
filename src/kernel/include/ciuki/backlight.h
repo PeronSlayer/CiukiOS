@@ -34,7 +34,10 @@
 #define BACKLIGHT_NOTIFY_ZERO 0x88u
 #define BACKLIGHT_NOTIFY_OFF 0x89u
 /* thinkpad_acpi.c v6.12 */
-#define BACKLIGHT_TP_NVRAM 0x5eu
+#define BACKLIGHT_TP_NVRAM 0x5eu      /* /dev/nvram offset (TP_NVRAM_ADDR_BRIGHTNESS) */
+/* fx-brightset: the RTC CMOS index, NVRAM_FIRST_BYTE (14) + 5Eh (Linux
+ * drivers/char/nvram.c __nvram_read_byte); see ciuki/thinkpad_ec.h. */
+#define BACKLIGHT_TP_CMOS (14u + BACKLIGHT_TP_NVRAM)
 #define BACKLIGHT_TP_LEVEL_MASK 0x0fu
 #define BACKLIGHT_TP_TOGGLE 0x20u     /* TP_NVRAM_MASK_HKT_BRIGHTNESS */
 #define BACKLIGHT_TP_MAXLVL 7u        /* 8 levels: no _BCL (tpacpi_detect_brightness_capabilities) */
@@ -75,6 +78,11 @@ struct backlight_method {
 /* First registration wins (ACPI video precedes the ThinkPad NVRAM level);
  * -EBUSY when a method is already registered, -EINVAL for a bad record. */
 int backlight_register(const struct backlight_method *);
+/* fx-brightset: a registered read-only method proved it can set the level
+ * (ThinkPad \CMOS read-back, ciuki/thinkpad_cmos.h): CAN_SET and the
+ * request hook are added and the method line is logged again with set=1.
+ * 0, -ENOENT when `method` is not the registered one, -EALREADY. */
+int backlight_enable_set(uint32_t method, int (*request)(void *ctx, uint32_t index), void *ctx);
 /* A method withdrawn (ACPI ownership stopped): the record becomes NONE. */
 void backlight_unregister(uint32_t method);
 /* The method's current firmware value. `requested` true when it answers a

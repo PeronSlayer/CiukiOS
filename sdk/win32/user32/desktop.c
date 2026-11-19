@@ -119,7 +119,7 @@ BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int
    * fx-os-help: a NULL window is only the authenticated Help broker request;
    * its result is matched by the connection request token, with both IDs zero. */
   if ((!w && op!=DESK_LAUNCH && op!=DESK_ACCESS_SUBSCRIBE && op!=DESK_ACCESS_PUBLISH) ||
-      (w && ((!w->wire && op!=DESK_INPUT_SETTINGS) ||
+      (w && ((!w->wire && op!=DESK_INPUT_SETTINGS && op!=DESK_REGIONAL) ||
       (w->wire && !w->generation) || (w->closing && op != DESK_CLOSE))) ||
       !u32_connect())
     return 0;
@@ -503,6 +503,7 @@ static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
   if (p->opcode==DESK_ACCESS_EVENT) { u32_winevent_receive(p->access_event); return; }
   if (p->opcode==DESK_V3_SHELL_READY) return; /* restore completes before TaskbarCreated */
   if(p->opcode==DESK_V3_CONTRAST) { u32_contrast_load(p->flags,p->index,1); return; }
+  if(p->opcode==DESK_REGIONAL_CHANGED) { u32_regional_changed(); return; }
   if(p->opcode==DESK_V3_ABOUT_CLOSED) { about_closed_event(p->request); return; }
   if(p->opcode==DESK_INPUT_STATE) {
     BOOL changed=0;

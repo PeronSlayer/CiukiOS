@@ -10,6 +10,7 @@
 #include <ciuki/signal.h>
 #include "fd_storage.h"
 #include <ciuki/supervisor.h>
+#pragma weak klog /* fx-shutdownfix supervisor records; host harnesses may link no log sink */
 
 extern void w32_process_cleanup(struct process *) __attribute__((weak));
 extern void w32_process_died(struct process *) __attribute__((weak));
@@ -615,23 +616,70 @@ void proc_task_switch(struct task *next)
     if (arch_w32_fs_switch) arch_w32_fs_switch(t ? t->teb : 0);
 }
 
+/* fx-shutdownfix (T23 upd12f 9d1552db1, owner 2026-11-19 22:35: Shut Down
+ * froze on "Saving your settings"; blackbox, disk log and netlog stopped
+ * together, no 30 s/60 s periodic record for ~150 s). The kernel is not
+ * preemptible (arch/trap.c reschedules only on the way back to user mode),
+ * so PID 1 gives the CPU away only where it blocks. A pass that re-armed
+ * collect_pending used to start the next pass at once. While a closing
+ * session's console fence is pending (security_poll -> session_conceal ->
+ * grants_console_conceal), every pass answers EBUSY and calls proc_notify,
+ * and the fence waits for other tasks: a present in flight (grants.c
+ * `presenting`), the display worker, the exiting desktop's threads. None of
+ * them ran again, nor did LOGON, the log writers or the periodic records.
+ * Windows 98's Process Scheduler gives every runnable thread its time
+ * slice (Resource Kit ch. 28, "Virtual Machine Manager", wrkc28_4.htm:
+ * preemptive multitasking of Win32 threads); a kernel service loop that
+ * never blocks breaks that here, so PID 1 must block between passes.
+ * Every pass now ends at a scheduling point: a re-armed pass yields (an
+ * equal or higher priority task runs first), and SUPERVISOR_SPIN_PASSES
+ * re-armed passes in a row sleep one tick, so any ready task of any
+ * priority runs before PID 1 polls again. */
+#define SUPERVISOR_SPIN_PASSES 4u
+#define SUPERVISOR_SPIN_REPORT_MS 2000u
+static unsigned supervisor_spins;
+static uint64_t supervisor_spin_started, supervisor_spin_sleeps;
+static bool supervisor_spin_reported;
+void supervisor_step(void)
+{
+    supervisor_poll();
+    proc_collect();
+    uint32_t flags = irq_save();
+    bool rearmed = collect_pending;
+    collect_pending = false;
+    irq_restore(flags);
+    if (!rearmed) {
+        if (supervisor_spin_reported && klog)
+            klog("[supervisor] re-armed passes ended after %llu ms sleeps=%llu",
+                 (unsigned long long)(g_ticks - supervisor_spin_started), (unsigned long long)supervisor_spin_sleeps);
+        supervisor_spins = 0; supervisor_spin_sleeps = 0; supervisor_spin_reported = false;
+        supervisor_spin_started = 0;
+        /* Block only if nothing arrived meanwhile (proc_notify starts a
+         * BLOCKED supervisor; the check and the state change are atomic). */
+        flags = irq_save();
+        if (collect_pending) { irq_restore(flags); return; }
+        g_current->state = T_BLOCKED;
+        irq_restore(flags);
+        schedule();
+        return;
+    }
+    if (!supervisor_spin_started) supervisor_spin_started = g_ticks ? g_ticks : 1;
+    if (++supervisor_spins < SUPERVISOR_SPIN_PASSES) {
+        schedule();                 /* T_RUNNING: requeued behind its peers */
+        return;
+    }
+    supervisor_spins = 0; supervisor_spin_sleeps++;
+    if (!supervisor_spin_reported && g_ticks - supervisor_spin_started >= SUPERVISOR_SPIN_REPORT_MS && klog) {
+        supervisor_spin_reported = true;
+        klog("[supervisor] passes keep re-arming for %llu ms (a fence or drain waits on other tasks); PID 1 sleeps between passes",
+             (unsigned long long)(g_ticks - supervisor_spin_started));
+    }
+    task_sleep_ms(1);
+}
 static void supervisor_main(void *arg)
 {
     (void)arg;
-    for (;;) {
-        supervisor_poll();
-        proc_collect();
-        uint32_t flags = irq_save();
-        if (collect_pending) {
-            collect_pending = false;
-        } else {
-            g_current->state = T_BLOCKED;
-            irq_restore(flags);
-            schedule();
-            continue;
-        }
-        irq_restore(flags);
-    }
+    for (;;) supervisor_step();
 }
 
 void proc_init(void)

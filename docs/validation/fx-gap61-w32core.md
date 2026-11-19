@@ -348,3 +348,152 @@ chain path presents through the 2D engine. Not changed in this pass.
 - ADVAPI32 CryptoAPI (port Wine `rsaenh` and `advapi32/crypt.c` whole); `serialui.dll` build and ship.
 - USER32/GDI32/WINMM Windows 98 SE export tables; strict 31-unit Wine UI gate rerun (W32-3, CD-8, CD-9).
 - Runtime: ship `W32CORE.EXE` in fx-area-selftest and map `w32.timezone_set`, `w32.comm_events` to W32-2.
+
+## 9. Round 3 (lane g61w32r3)
+
+- **Written:** 2026-11-19 21:08 CET (date checked before writing), worktree `wt/g61w32r3` on `4af545e25`
+  (rounds 1 and 2 merged). Host evidence only; no QEMU, image build or hardware run. Five parallel implementers
+  worked in the worktree (kobj, kmisc, crypt, exports, gate); their detailed records, sources and decisions are:
+  - [fx-gap61-w32r3-kobj.md](fx-gap61-w32r3-kobj.md): change notifications and mailslots;
+  - [fx-gap61-w32r3-kmisc.md](fx-gap61-w32r3-kmisc.md): SetLocaleInfo, computer name, toolhelp heaps,
+    COM event character, overlapped COM handles;
+  - [fx-gap61-w32r3-crypt.md](fx-gap61-w32r3-crypt.md): CryptoAPI 1.0 (Wine `crypt.c`, `rsaenh`, `bcrypt`)
+    and `serialui.dll`;
+  - [fx-gap61-w32exports.md](fx-gap61-w32exports.md): the USER32/GDI32/WINMM Windows 98 SE export tables.
+- Round 2's decisions 8.5.1 (SetLocaleInfo through the desktop) and 8.5.2 (one computer name) were taken by the
+  lead as proposed and implemented.
+
+### 9.1 Implemented (summary; details in the records above)
+
+1. **Change notifications** (`FindFirstChangeNotificationA/W`, `FindNextChangeNotification`,
+   `FindCloseChangeNotification`): kernel VFS watch service hooked in `identity_change` (every FAT mutation of
+   the native, Win32 and DOS paths), waitable Win32 object `W32_OBJ_CHANGE` (16) created by the file-service
+   actions `W32_F_WATCH` (23) / `W32_F_WATCH_NEXT` (24); client ported from Wine 10.0 `dlls/kernelbase/file.c`
+   (`sdk/win32/kernel32/notify.c`). No new syscall.
+2. **Mailslots** (`CreateMailslotA/W`, `GetMailslotInfo`, `SetMailslotInfo`, `CreateFile` on
+   `\\.\mailslot\NAME`, `ReadFile`/`WriteFile`/close/duplicate): kernel registry
+   `src/kernel/proc/channel_mailslot.inc` behind the new syscall **105 `CIUKI_SYS_MAILSLOT`** (next free after
+   the branch's 104; the highest on main is 101); client ported from Wine 10.0 `dlls/kernel32/sync.c`
+   (`sdk/win32/kernel32/mailslot.c`). Remote names (`\\*\`, `\\domain\`, `\\computer\`) fail with
+   ERROR_BAD_NETPATH (Windows 98 sends NetBIOS datagrams; CiukiOS offers none to programs).
+3. **SetLocaleInfoA/W** (the thirty Windows 98 LCTYPEs; argument rules ported from Wine 10.0
+   `dlls/kernelbase/locale.c`): stored through the desktop that owns `desktop.cfg`, new desktop messages
+   **122 `DESK_REGIONAL`** (request) and **123 `DESK_REGIONAL_CHANGED`** (broadcast); USER32 posts
+   `WM_SETTINGCHANGE` "intl"; nine new regional-model fields shown by Control Panel Regional Settings and read
+   by GetLocaleInfo/GetNumberFormat/GetCurrencyFormat.
+4. **GetComputerNameA/W, SetComputerNameA/W** (`sdk/win32/kernel32/computername.c`): Windows 98 semantics
+   (active name read at start, SetComputerName writes the pending value, effective after restart; Wine's
+   validation); `apps/w32srv/identity.c` keeps `System\Identity\ComputerName` and the Win32
+   `ComputerName\ComputerName`/`ActiveComputerName` values in step at each w32srv start.
+5. **Toolhelp heaps** (`Heap32ListFirst/Next`, `Heap32First/Next`) over the real ntdll heap (`RtlWalkHeap`) for
+   the caller's process; `GetProcessHeaps` now lists every `HeapCreate` heap.
+6. **WaitCommEvent EV_RXFLAG**: COM devctl **0x434f010c `COM_SET_CHARS`** and **0x434f010d `COM_GET_CHARS`**
+   (record `ciuki_com_chars`), the driver raises EV_RXFLAG on DCB.EvtChar; XON/XOFF stored and returned.
+   **Blocking without FILE_FLAG_OVERLAPPED**: KERNEL32 records the open flag of COM handles and WaitCommEvent
+   blocks (ignoring the OVERLAPPED) on a non-overlapped handle; the kernel accepts FILE_FLAG_OVERLAPPED on COM.
+7. **CryptoAPI 1.0**: Wine 10.0 `advapi32/crypt.c` + `ntdll/crypt.c` as `advcrypt.dll`, `bcrypt.dll` (hash
+   only), `rsaenh.dll` (Base and Enhanced providers) built whole from the pinned archive as upper modules
+   (patches 0043-0045, appended to `wine_upper.MODULES`); the authored ADVAPI32 forwards the 39 Windows 98
+   `Crypt*` names (`facades.CRYPT_FORWARDS`); provider registry defaults in `apps/w32srv/defaults.c`.
+8. **serialui.dll**: Wine 10.0 `dlls/serialui` as an upper module (patch 0046); KERNEL32's
+   CommConfigDialog/Get/SetDefaultCommConfig load it.
+9. **USER32/GDI32/WINMM Windows 98 SE export tables** frozen in `config/win98-exports.json` (source and trust
+   check in fx-gap61-w32exports.md); every missing name exported (implementation or typed W21 stub), every
+   named export at its Windows 98 SE ordinal.
+10. **Strict 31-unit Wine UI gate** built and run in this worktree (9.3). Defect found and fixed:
+    `CreateIconIndirect` (`sdk/win32/user32/icons.c`) refused every colour bitmap that is not 32x32, so every
+    program-made 16x16 or 48x48 icon failed (comctl32 `tab` 10 counted failures); any size up to 256x256 is now
+    resampled into the 32x32 store (regression `test_draw_icon_small`).
+11. **Runtime check in the area self-test**: `scripts/win32/w32core_fixture.py` builds `W32CORE.EXE` (now 14
+    checks: console buffers, NLS, comm DCB, time zone, comm events, SetLocaleInfo, computer name, toolhelp heap,
+    CryptoAPI, SERIALUI, change notification, mailslot), `scripts/win32/builtins.py` stages it as
+    `/System/Win32/Fixtures/w32core.exe` (fixtures.json), and `config/area-selftest.lst` runs it as check
+    `w32.core` (kind `win32`, row W32-2): PASS needs `[win32] exit pid=<pid> code=00000000 reason=normal` in its
+    BOOT.LOG slice (the exit code is the failure count; SKIP lines count neither way) and no crash.
+12. Host-test glue: `tests/host/win32/npipe_unused.c` stubs and `test_rpc_np_transport.py` (`dirs.c` added)
+    for the directory helpers `wide.c` gained (both tests failed to link at HEAD).
+
+### 9.2 Sources (primary; full citations in the per-item records)
+
+- Wine 10.0 (pinned, `config/wine-pin.json`): `dlls/kernelbase/file.c` (change notifications),
+  `dlls/kernel32/sync.c` (mailslots), `dlls/kernelbase/locale.c` (`SetLocaleInfoW`), `dlls/kernel32/computername.c`,
+  `dlls/kernel32/toolhelp.c`, `dlls/advapi32/crypt.c`, `dlls/ntdll/crypt.c`, `dlls/rsaenh/`, `dlls/bcrypt/`,
+  `dlls/serialui/`, `dlls/winmm/driver.c` (`OpenDriverA`), `dlls/user32/user32.spec`, `dlls/gdi32/gdi32.spec`,
+  `dlls/winmm/winmm.spec`, and the conformance units `dlls/{comctl32,comdlg32,riched20}/tests`.
+- Microsoft Learn / January 1999 Platform SDK reference pages of each API (FindFirstChangeNotification,
+  CreateMailslot, SetLocaleInfo, SetComputerName, Heap32First, WaitCommEvent/DCB.EvtChar, CryptAcquireContext,
+  CreateIconIndirect/ICONINFO), Geoff Chappell's ADVAPI32 4.80 export list (CryptoAPI 1.0 names), the Windows 98
+  Resource Kit text in `build/rskt` (network identification, Regional Settings), and the export-directory dump of the
+  Windows 98 SE USER32/GDI32/WINMM files (fx-gap61-w32exports.md, with its trust check).
+
+### 9.3 Host evidence on the integrated tree (2026-11-19 22:42-23:50 CET, foreground, `nice -n 19`, host-test lock)
+
+The core DLLs were rebuilt from the final tree (`python3 scripts/win32/builtins.py`, exit 0) before the runs; the
+32 upper PEs in `build/win32/upper/pe` match the 32 records of `config/wine-upper.json` (sha256, 0 mismatches).
+
+| Suite | Result |
+| --- | --- |
+| `tests.host.win32.test_w32exports` | OK, 13 tests (1 skip) |
+| `tests.host.win32.test_gap61_w32core` | OK |
+| `tests.host.win32.wine.test_crypt_modules` | OK, 9 tests (1 skip: Wine `advapi32` unit program not built in the cache) |
+| `tests.host.win32.test_kernel_core`, `test_hlutils`, `test_g61w32r3_kmisc`, `test_mailslot`, `test_npipe`, `test_rpc_np_transport` | OK |
+| `tests.host.test_com`, `tests/host/proc/test_mailslot.py`, `tests/host/fs/test_fsnotify.py` (582 checks), `tests/host/proc/test_npipe.py` | OK |
+| `tests.host.win32.user32.test_user32` (incl. `test_draw_icon_small`), `tests.host.win32.test_gdi32`, `tests.host.win32.media.test_media` | OK (6, 27, 17 tests) |
+| `tests.host.win32.test_registry` (24 tests, then the torn-write test alone, 444 s) | OK |
+| `tests.host.desktop.test_v3`, `test_settings_save`, `test_desktop...test_control_display_positions` | OK |
+| `tests.host.security.test_policy_coverage`, `tests/host/test_boot_modes.py`, `tests.host.test_thread_priority` | OK |
+| `scripts/test/host_kernel_tests.sh --abi` | PASS (4633 contract checks; devctl 120 commands) |
+| `python3 scripts/gen_api_reference.py` | exit 0, `docs/developer-api.md` already current |
+| `tests.host.win32.test_kernel32` | 28 tests, 1 error: `test_fx_exitproc_peers_terminated_before_process_detach` does not link (`ldr_exports.c` needs `w32_delay_import`); none of the linked files differs from HEAD: pre-existing |
+| `tests.host.test_area_selftest` | 13 tests, 1 failure: `test_build_and_staging` expects the 5-field `areatest` row of `apps/desktop/shell.c`, which has 6 fields since 3f1a9961f; both files equal HEAD: pre-existing (the assertion is the test's last) |
+| `tests.host.win32.wine.test_wine_upper` | not complete: the conformance-unit test exceeds the 10-minute command limit (killed at 590 s). Failures seen before the kill: H1 DllMain of `comctl32`, `comdlg32`, `oledlg`, `msi` leave `allocations=4` (test allows 0 or 2) and the fixture dry run ends with `allocations=5`. The `allocations=4` is pre-existing: the crypt implementer's run at 19:25 against the HEAD core gives the same value, and a core built with HEAD's `icons.c` gives it too. Whether the dry run's fifth allocation comes from a new module is not established |
+
+Compile checks (exit 0): kernel files with the `scripts/build_kernel.py` CFLAGS (`syscall.c`, `com.c`, `com_native.c`,
+`fat.c`, `vfs.c`, `channel.c`, `syscalls_desktop.c`, `win32/files.c`, `objects.c`, `wait.c`); `ciuki-cc -Werror` on
+`apps/desktop/{client,protocol,settings}.c`, `apps/control/app.c`, `apps/w32srv/defaults.c` and
+`apps/w32srv/{identity,main,defaults}.c -DW32SRV_GUEST`; the PE flags of the DLL builder plus
+`-Wframe-larger-than=4096` on every touched `sdk/win32` source, the W32CORE probe and `exercise.c`. One exception:
+`kernel32/locale.c` exceeds 4096 bytes in `k32_cfg_language` (`regional_io.h`, fx-l10n code unchanged by this lane,
+same at HEAD); the DLL builder does not pass the frame flag and the file compiles with its flags.
+
+### 9.4 Strict 31-unit Wine UI gate (W32-3, CD-8, CD-9)
+
+`tests.host.win32.wine.test_w32a_controls.CommonUIConformance.test_production_pe_units_have_no_unexpected_failures`
+on the final tree (stock test, unpinned record, 411 s): **30 of 31 units pass with no counted failure; `riched20:richole`
+gives no summary** (the test fails on 30 != 31). Per-unit figures equal fx-w32gate8 round 7, except `tab`, which had 10
+counted failures at HEAD and has 0 now (CreateIconIndirect fix, 9.1 item 10).
+
+`richole` stalls after `richole.c:5413` ("Line has been silenced after 42 occurrences"): `test_undo_control` silently
+finishes its 2,400-iteration loop and then `release_interfaces` calls `DestroyWindow`. Stack samples of the stall
+(gate implementer): `DestroyWindow -> u32_destroy -> u32_destroy -> SetActiveWindow -> u32_wire -> u32_wire_token ->
+u32_pump -> u32_input_refresh`. `u32_wire_token` treats `DESK_V3_ACTIVATE` as a mode request (`mode_wait`, fx-hlmode
+b205042aa) and waits for the desktop's answer without the 2-second UI timeout; in the single passing run of ten
+(nine by the gate implementer, one in this rerun), that wait took 21 s. Root cause (the H1 desktop twin not answering the activation, or the USER32 side waiting on a
+deactivation the twin treats as idle) is not established; not fixed. See 9.6.
+
+### 9.5 Per-row table (round 3)
+
+| Row | Before (round 2) | After round 3 (host) | Status |
+| --- | --- | --- | --- |
+| W32-2 | SetLocaleInfo, computer name, change notifications, mailslots, toolhelp heap walk, EV_RXFLAG, blocking WaitCommEvent, CryptoAPI, serialui.dll, USER32/GDI32/WINMM tables missing | all implemented (9.1 items 1-9), host-tested; W32CORE.EXE runs 14 checks in the area self-test (`w32.core`) | done (host) for every listed item; runtime evidence pending (needs an image) |
+| W32-3 | strict gate to rerun | 30/31; `tab` defect fixed; `richole` stall | partial: `richole` (9.4) |
+| W32-4 | Direct3D 1-7 by shim; WINMM table missing | WINMM Windows 98 SE table and ordinals; `OpenDriverA` | partial: decision 6 of round 2 (Direct3D) |
+| CD-8 | gate rerun | `finddlg` 43/0, `fontdlg` 13/0, `printdlg` 57/0, `filedlg` 281/0 on the integrated tree | done (host) |
+| CD-9 | gate rerun, finding 20 | comctl32 24 units with 0 counted failures; `editor` and `txtsrv` pass; `richole` stalls | partial: `richole` |
+| MM-10 | as W32-4 | WINMM ordinals and stubs | partial: as W32-4 |
+
+### 9.6 Decisions needed and remaining (round 3)
+
+1. `richole` stall: either bisect the core between 80dab5733 and HEAD with the gate's single-unit runner, or let
+   the USER32 desktop-wire owner decide whether a deactivation `DESK_V3_ACTIVATE` (all-zero payload, sent from
+   `SetActiveWindow(0)` inside `DestroyWindow`) must wait without a timeout. Changing fx-hlmode's mode-wait rule
+   without QEMU/hardware evidence is not done here.
+2. comctl32 DllMain `allocations=4` in H1 (pre-existing): owner of the H1 resource accounting decides whether the
+   bound is 0/2 or the two extra allocations are a leak.
+3. The per-item decisions of the records: heap lists of other processes (kmisc 1), the three computer-name copies
+   (kmisc 2), SetLocaleInfo limits (kmisc 3), core `SystemFunction036` entropy (crypt 1), the Windows 9x key-container
+   location and unencrypted blobs (crypt 2), the source of the Windows 98 SE export tables (exports), remote
+   mailslots (kobj).
+4. Remaining stubs that Wine implements and Windows 98 has (list in fx-gap61-w32exports.md "Remaining").
+5. Runtime evidence on an image: `W32CORE PASS` for the 14 checks and `[win32] exit pid=<pid> code=00000000
+   reason=normal` for check `w32.core`; `upper_dlls ... dlls=29 loaded=29 entries=29 errors=0`.

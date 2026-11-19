@@ -566,7 +566,17 @@ void du_tick(struct du_ui *u, uint64_t now)
     if(u->menu_opened && (u->menu>=0 || u->popup) && u->now>=u->menu_opened) {
         unsigned step=(unsigned)((u->now-u->menu_opened)/20000000ull+1);
         if(step>6) step=6;
-        if(step!=u->menu_animation_step) { du_invalidate(u,(struct du_rect){0,0,u->canvas.width,u->canvas.height}); u->menu_animation_step=step; }
+        if(step!=u->menu_animation_step) {
+            /* fx-deskmotion: only the rows this step unrolls (each pixel drawn once), never
+             * the whole canvas six times; the last step adds the drop-down's shadow. */
+            struct du_rect box;
+            if(du_menu_reveal_box(u,&box)) {
+                int from=box.y+(int)u->menu_animation_step*box.h/6, to=box.y+(int)step*box.h/6;
+                if(step==6) { box.x-=8; box.w+=16; to=box.y+box.h+8; }
+                if(to>from) du_invalidate(u,(struct du_rect){box.x,from,box.w,to-from});
+            }
+            u->menu_animation_step=step;
+        }
         if(step==6) u->menu_opened=0;
     }
     int caret_view=u->dialog_shown && u->dialog_focused ? du_view_enter(u) : 0;

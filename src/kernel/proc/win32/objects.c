@@ -8,6 +8,7 @@
 #include <ciuki/security.h>
 extern void w32_snapshot_destroy(struct w32_object *);
 extern void w32_find_destroy(struct w32_object *) __attribute__((weak));
+extern void w32_change_destroy(struct w32_object *) __attribute__((weak));
 extern void w32_file_handle_close(struct process *,struct w32_object *) __attribute__((weak));
 void w32_apc_contexts_cleanup(struct proc_thread *t);
 struct w32_account w32_accounts;
@@ -70,7 +71,7 @@ uint64_t w32_now(void)
 }
 struct w32_object *w32_object_new(uint32_t type)
 {
-    if (type < W32_OBJ_PROCESS || type > W32_OBJ_TOKEN || w32_accounts.objects >= W32_OBJECT_MAX)
+    if (type < W32_OBJ_PROCESS || type > W32_OBJ_CHANGE || w32_accounts.objects >= W32_OBJECT_MAX)
         return 0;
     struct w32_object *o = w32_alloc(sizeof(*o));
     if (!o)
@@ -121,6 +122,7 @@ static int w32_retire(struct w32_object *o)
     }
     if (o->type == W32_OBJ_SNAPSHOT) w32_snapshot_destroy(o);
     if (o->type == W32_OBJ_FIND && w32_find_destroy) w32_find_destroy(o);
+    if (o->type == W32_OBJ_CHANGE && w32_change_destroy) w32_change_destroy(o);
     if (o->type == W32_OBJ_SECTION)
         w32_section_destroy(o);
     if (o->type == W32_OBJ_QUEUE)

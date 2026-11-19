@@ -127,6 +127,31 @@ static BOOL is_push(UINT type) {
 static BOOL is_radio(UINT type) {
   return type == BS_RADIOBUTTON || type == BS_AUTORADIOBUTTON;
 }
+/* area3d round 2: the first owner-drawn paints of a process, with the
+ * visible part of the DC the parent's WM_DRAWITEM gets (an owner-drawn
+ * button that never appears on the trial machine either gets no WM_DRAWITEM
+ * or one whose DC shows nothing). Bounded: 48 records per process. */
+static void ownerdraw_record(HWND h, const struct u32_window *w, HDC dc, RECT item) {
+  static UINT records;
+  if (records >= 48)
+    return;
+  records++;
+  extern HANDLE W32API GetModuleHandleA(const char *);
+  extern void *W32API GetProcAddress(HANDLE, const char *);
+  extern int wsprintfA(char *, const char *, ...);
+  HANDLE gdi = GetModuleHandleA("gdi32.dll");
+  int(W32API * clip_box)(HDC, RECT *) = gdi ? GetProcAddress(gdi, "GetClipBox") : 0;
+  RECT box = {0, 0, 0, 0};
+  int type = clip_box ? clip_box(dc, &box) : -1;
+  RECT on_screen;
+  GetWindowRect(h, &on_screen);
+  char line[200];
+  wsprintfA(line, "[user32] ownerdraw hwnd=%u id=%u parent=%u item=%dx%d at=%d,%d clip=%d,%d-%d,%d type=%d",
+            U32_PTR(h), (UINT)w->id, U32_PTR(w->parent), (int)item.right, (int)item.bottom,
+            (int)on_screen.left, (int)on_screen.top, (int)box.left, (int)box.top, (int)box.right,
+            (int)box.bottom, type);
+  u32_debug_line(line);
+}
 static void button_paint(HWND h, HDC dc) {
   struct u32_window *w = u32_window(h);
   struct control *c = control(h);
@@ -145,6 +170,7 @@ static void button_paint(HWND h, HDC dc) {
                         dc,
                         r,
                         0};
+    ownerdraw_record(h, w, dc, r);
     SendMessageA(w->parent, WM_DRAWITEM, w->id, (LPARAM)&d);
     return;
   }

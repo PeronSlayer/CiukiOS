@@ -4561,6 +4561,7 @@ static void hl_menu_run(BOOL x555) {
   discard();
   lease_555 = hl_x555 = 0;
 }
+#include "ownerdraw_menu_test.inc"
 static void test_hl_primary_surface(void) {
   if (!host_gdi_proc)
     return; /* tests/host/win32/input reuses this harness without gdi32 */
@@ -4574,6 +4575,7 @@ static void test_hl_primary_surface(void) {
   hl_primary_run(16, 1); /* fx-hlplay round 4: a 5:5:5 mode leases XRGB1555 */
   hl_menu_run(0); /* fx-hlmenu: child windows of the primary window */
   hl_menu_run(1);
+  test_ownerdraw_menu(); /* area3d round 2 */
   puts("TRACE fx-hlmenu: the launcher's child windows (an owner-drawn button blitted from an 8-bit "
        "bitmap, a SetDIBitsToDevice title animation) reach the leased screen at their own offsets");
   /* The fx-hlfix presenter sequence (grace frame, logo frames, dialog,
@@ -5149,15 +5151,28 @@ static void test_g23_appearance(void) {
   CHECK(SystemParametersInfoA(38,0,&enabled,0) && enabled);
   CHECK(SystemParametersInfoA(74,0,&enabled,0) && enabled);
   CHECK(SystemParametersInfoA(0x1002,0,&enabled,0) && enabled);
+  /* fx-deskmotion: SPI_GETANIMATION reads Effects' window animation (on by
+   * default, AP_NO_WINDOW_ANIMATION off); cbSize must be 8. */
+  uint8_t anim[8]={0}; w32_put32(anim,8);
+  CHECK(SystemParametersInfoA(72,8,anim,0) && w32_u32(anim+4)==1);
+  w32_put32(anim,12); CHECK(!SystemParametersInfoA(72,12,anim,0) && GetLastError()==87);
   /* The fixture refuses disk writes: failed shared setters retain the value. */
   CHECK(!SystemParametersInfoA(37,0,0,1));
   CHECK(SystemParametersInfoA(38,0,&enabled,0) && enabled);
+  w32_put32(anim,8); w32_put32(anim+4,0); CHECK(!SystemParametersInfoA(73,8,anim,1));
+  CHECK(SystemParametersInfoA(72,8,anim,0) && w32_u32(anim+4)==1);
   w32_put32(ncm,339); CHECK(!SystemParametersInfoA(42,339,ncm,0) && GetLastError()==87);
 #ifndef U32_TEST_EXTERNAL_MODULES
   g23_files_enabled=1; strcpy(g23_config,"keyboard=it\nfuture_key=kept\n");
   CHECK(SystemParametersInfoA(37,0,0,1));
   CHECK(strstr(g23_config,"future_key=kept\n") && strstr(g23_config,"appearance="));
   CHECK(SystemParametersInfoA(38,0,&enabled,0) && !enabled);
+  /* fx-deskmotion: SPI_SETANIMATION writes the same appearance record. */
+  w32_put32(anim,8); w32_put32(anim+4,0); CHECK(SystemParametersInfoA(73,8,anim,1));
+  CHECK(strstr(g23_config,"appearance=") && SystemParametersInfoA(72,8,anim,0) && w32_u32(anim+4)==0);
+  CHECK(SystemParametersInfoA(0x1002,0,&enabled,0) && enabled);   /* menus keep their own bit */
+  w32_put32(anim+4,1); CHECK(SystemParametersInfoA(73,8,anim,1));
+  CHECK(SystemParametersInfoA(72,8,anim,0) && w32_u32(anim+4)==1);
   /* A long profile containing saved cursor paths survives a Win32
    * appearance write; the former 32 KiB ceiling refused this profile. */
   memset(g23_config,'#',36000); g23_config[36000]='\n';
@@ -5689,6 +5704,43 @@ static void test_draw_icon(void) {
   printf("TRACE DrawIconEx DI_NORMAL DI_IMAGE DI_MASK flicker-free brush, "
          "flag validation\n");
 }
+/* g61w32r3 gate: CreateIconIndirect/CreateIcon accept a colour bitmap of any
+ * size (Wine comctl32 tab.c test_removeimage and every ImageList make 16x16
+ * icons); USER resamples to its 32x32 store. A 16x16 icon whose left half is
+ * red/opaque and right half green/transparent must draw as the 32x32 one
+ * of test_draw_icon does. It failed with ERROR_CALL_NOT_IMPLEMENTED (120)
+ * for every size other than 32x32. */
+static void test_draw_icon_small(void) {
+  uint32_t color[16 * 16];
+  uint8_t mask[16 * 2];
+  for (UINT i = 0; i < 16 * 16; i++)
+    color[i] = i % 16 < 8 ? 0xff0000 : 0x00ff00;
+  memset(mask, 0, sizeof(mask));
+  for (UINT y = 0; y < 8; y++)
+    mask[y * 2] = mask[y * 2 + 1] = 0xff;
+  DWORD cb = host_color(16, 16, color), mb = host_mono(16, 16, mask);
+  CHECK(cb && mb);
+  ICONINFO info = {1, 0, 0, (HANDLE)(uintptr_t)mb, (HANDLE)(uintptr_t)cb};
+  SetLastError(0);
+  HICON icon = CreateIconIndirect(&info);
+  CHECK(icon && GetLastError() == 0);
+  icon_case(icon, 0, 3, 0x0000ff,
+            (const uint32_t[4]){0xff00ff, 0x00ffff, 0xff0000, 0x00ff00});
+  CHECK(DestroyIcon(icon));
+  /* A mask of another width is still refused, as is a missing colour image. */
+  DWORD wide = host_mono(32, 16, (const uint8_t[16 * 4]){0});
+  ICONINFO bad = {1, 0, 0, (HANDLE)(uintptr_t)wide, (HANDLE)(uintptr_t)cb};
+  SetLastError(0);
+  CHECK(!CreateIconIndirect(&bad) && GetLastError() == 120);
+  /* A cursor hot spot must lie inside the colour bitmap's own size. */
+  ICONINFO far_hot = {0, 16, 0, (HANDLE)(uintptr_t)mb, (HANDLE)(uintptr_t)cb};
+  SetLastError(0);
+  CHECK(!CreateIconIndirect(&far_hot) && GetLastError() == 120);
+  host_gdi_delete(wide);
+  host_gdi_delete(cb);
+  host_gdi_delete(mb);
+  printf("TRACE CreateIconIndirect 16x16 colour bitmap resampled to the 32x32 icon\n");
+}
 static BOOL take(UINT message, HWND source) {
   MSG m;
   BOOL found = 0;
@@ -5903,6 +5955,7 @@ static void test_production_gdi(void) {
   test_metaview_bridge();
 #endif
   test_draw_icon();
+  test_draw_icon_small();
   test_legacy_icon();
   test_palette();
   dd_window = CreateWindowExA(0, "USER fixture", "dd", WS_POPUP,

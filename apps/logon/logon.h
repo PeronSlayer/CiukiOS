@@ -30,6 +30,19 @@
 #define LGN_POWER_RETRY_MS 250u          /* EBUSY power request: retry interval, as the desktop */
 #define LGN_POWER_RETRY_TOTAL_MS 5000u   /* and its total window */
 #define LGN_UNAVAILABLE_MS 30000u
+/* fx-shutdownfix: an agreed end of session always completes. The desktop
+ * sends its LOGOFF/SHUTDOWN/RESTART notice only after every program agreed
+ * (the query/veto is over); it then waits at most 10 s for its w32srv's
+ * registry flush and exits (desktop/logon_session.c W32_EXIT_MS). Windows
+ * ends an application that has not finished WaitToKillAppTimeout (default
+ * 20000 ms) after WM_ENDSESSION: LOGON ends a session whose desktop is still
+ * running that long after its notice (SESSION_END stops its processes). A
+ * session still closing LGN_END_POWER_MS after that end began no longer
+ * holds an agreed Shut Down or Restart: the kernel's power request ends
+ * what is left of it (proc/power_end.c end_sessions/drain_sessions) before
+ * its storage flush and soft-off, as Windows 98 completes Shut Down. */
+#define LGN_END_NOTICE_MS 20000u
+#define LGN_END_POWER_MS 10000u
 /* fx-safefirst: ACCOUNT answers EAGAIN while its first-boot provisioning is
  * still in progress (apps/accounts/server.c acct_server_closed_status): the
  * screen stays "starting" and says the accounts are being prepared. Its
@@ -128,6 +141,7 @@ struct lgn_session {
     struct ciuki_security_console console;
     int console_valid;
     uint64_t started, next_poll, create_until;
+    uint64_t notice_at, ending_at;   /* fx-shutdownfix: the desktop's end notice, SESSION_END BEGIN (0: none) */
 };
 /* Pending verification from a UI link (or the internal autologon, link=~0). */
 struct lgn_verify { uint64_t attempt; uint32_t link, action; int empty_secret, outcome_seen, occupied; uint64_t started; };

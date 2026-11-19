@@ -322,6 +322,8 @@ void desk_drop_client(struct desktop *d, int i)
     }
     if (c->taskman) d->sh.close_program=0;
     if (c->window && !popup) desk_sound(d,SOUND_WINDOW_CLOSE);
+    /* fx-deskmotion: a closing window zooms to its centre (a sheet rolls back up). */
+    if (c->window && !popup) desk_animate_close(d,i);
     if (popup && d->routed_popup==id) d->routed_popup=0;
     if (c->window) desk_damage_add(&d->damage, desk_outer(c), d->width, d->height);
     /* f2-95: a closing program (an installer) may have added shortcuts. */
@@ -870,33 +872,128 @@ void desk_resize(struct desktop *d, int i, struct desk_box f)
     configure(d, i, 0);
     desk_damage_add(&d->damage, desk_outer(c), d->width, d->height);
 }
+/* fx-deskmotion: window animations (docs/design/window-animations.md).
+ * Windows' DrawAnimatedRects(IDANI_CAPTION) ("the window caption will
+ * animate from the position specified by lprcFrom to the position specified
+ * by lprcTo") with a trail in the manner of the Finder's zoom rectangles
+ * (Carbon kWindowZoomTransitionEffect): DESK_ANIM_TRAIL caption bands, each
+ * the top of a rectangle interpolated from one rectangle to another. Only
+ * the bands are damaged: full-width rows the compositor presents as engine
+ * fills and row uploads (thin vertical edges cost the T23 profile up to
+ * 55 ms a frame over a photograph: one record per row), never a window
+ * image redrawn or scaled by the CPU. One position per refresh, 200 ms,
+ * smoothstep timing. The animation only decorates: the window's state,
+ * pixels, focus and input change at once, as Mac OS X shows "the actual
+ * window contents at all times" (Aqua HIG 2002, p.80). */
+int desk_animations_enabled(const struct desktop *d)
+{
+    if (d->safe_mode || !d->shell) return 0;
+    return !desk_appearance_active || !(desk_appearance.effects&AP_NO_WINDOW_ANIMATION);
+}
 static void animation_damage(struct desktop *d, struct desk_box b)
 {
-    struct desk_box edges[4]={{b.x,b.y,b.w,3},{b.x,b.y+b.h-3,b.w,3},
-        {b.x,b.y+3,3,b.h-6},{b.x+b.w-3,b.y+3,3,b.h-6}};
-    for (unsigned k=0;k<4;k++) desk_damage_add(&d->damage,edges[k],d->width,d->height);
+    if (b.w>0 && b.h>0) desk_damage_add(&d->damage,desk_animation_band(b),d->width,d->height);
+}
+static void animation_damage_all(struct desktop *d)
+{
+    for (unsigned k=0;k<d->animation.count;k++) animation_damage(d,d->animation.trail[k]);
+}
+/* Ease in and out (smoothstep 3t^2-2t^3), t and the result in 1/4096. */
+int64_t desk_animation_ease(int64_t t)
+{
+    if (t<=0) return 0;
+    if (t>=4096) return 4096;
+    return (3*t*t*4096-2*t*t*t)/(4096ll*4096ll);
+}
+static struct desk_box animation_at(struct desk_box a, struct desk_box b, int64_t t)
+{
+    int64_t e=desk_animation_ease(t);
+    return (struct desk_box){(int)(a.x+(b.x-a.x)*e/4096),(int)(a.y+(b.y-a.y)*e/4096),
+        (int)(a.w+(b.w-a.w)*e/4096),(int)(a.h+(b.h-a.h)*e/4096)};
+}
+static void animation_place(struct desktop *d, uint64_t age)
+{
+    int64_t t=(int64_t)(age*4096u/d->animation.duration);
+    for (unsigned k=0;k<DESK_ANIM_TRAIL;k++)   /* each trailing outline 1/8 of the way behind */
+        d->animation.trail[k]=animation_at(d->animation.from,d->animation.to,t-(int64_t)k*512);
+    d->animation.count=DESK_ANIM_TRAIL;
+    d->animation.box=d->animation.trail[0];
+}
+static void animation_start(struct desktop *d, struct desk_box from, struct desk_box to, int kind)
+{
+    if (d->animation.active) animation_damage_all(d);
+    d->animation.active=0; d->animation.count=0;
+    if (!d->shell || !d->now_ns || from.w<=0 || to.w<=0 || from.h<=0 || to.h<=0 || !desk_animations_enabled(d)) return;
+    d->animation.from=from; d->animation.to=to; d->animation.duration=DESK_ANIM_NS; d->animation.kind=kind;
+    d->animation.started=d->now_ns; d->animation.step=0; d->animation.frames=0; d->animation.active=1;
+    memset(&d->animation.stats,0,sizeof(d->animation.stats)); d->animation.stats.kind=kind;
+    animation_place(d,0);
+    animation_damage_all(d);
 }
 void desk_animate(struct desktop *d, struct desk_box from, struct desk_box to)
+{ animation_start(d,from,to,DESK_ANIM_ZOOM); }
+void desk_animate_kind(struct desktop *d, struct desk_box from, struct desk_box to, int kind)
+{ animation_start(d,from,to,kind); }
+/* The window's centre as a rectangle of 1/8 its size: where an open or close
+ * without a known source zooms from or to (Carbon TransitionWindow with a
+ * NULL rectangle starts or ends at the window centre). */
+static struct desk_box animation_centre(struct desk_box f)
 {
-    if (!d->shell || !d->now_ns || from.w<=0 || to.w<=0) return;
-    if (d->animation.active) animation_damage(d,d->animation.box);
-    d->animation.from=from; d->animation.to=to; d->animation.box=from;
-    d->animation.started=d->now_ns; d->animation.step=0; d->animation.active=1;
-    animation_damage(d,from);
+    int w=f.w/8>8 ? f.w/8 : 8, h=f.h/8>8 ? f.h/8 : 8;
+    return (struct desk_box){f.x+(f.w-w)/2,f.y+(f.h-h)/2,w,h};
 }
+/* Open and close animate the windows of programs the user started (their
+ * first frame after a launch, client_frame_ready) and the dialogs those
+ * windows own (CREATE_WINDOW), as the Finder zooms the windows it opens; the
+ * shell's own windows open at once as on Windows 98. c->animated marks a
+ * window that animated open: only those animate closed. A dialog owned by a visible framed window unrolls
+ * like a sheet from the bottom of its owner's title bar ("Sheets are
+ * displayed as an animation that appears to emerge from the window's title
+ * bar", Aqua HIG 2002, p.97) down to its frame, and rolls back up when it
+ * closes; any other window zooms from and to its centre. Menus, lists and
+ * tooltips (no-activate popups) and minimised windows never animate. */
+static int animation_sheet(struct desktop *d, const struct desk_client *c, struct desk_box *edge)
+{
+    int owner=c->owner_id ? window_by_id(d,c->owner_id) : -1;
+    if (owner<0 || !desk_scene_visible(d,&d->clients[owner]) || d->clients[owner].collapsed) return 0;
+    struct desk_box o=d->clients[owner].frame, f=c->frame;
+    *edge=(struct desk_box){f.x,o.y+DESK_TITLE<f.y ? o.y+DESK_TITLE : f.y,f.w,4};
+    return 1;
+}
+static int animation_window(const struct desktop *d, const struct desk_client *c)
+{ return c->window && !c->minimized && !c->internal && !desk_noactivate(c) && (c->v3_style&3)!=DESK_V3_POPUP && desk_scene_visible(d,c); }
+void desk_animate_open(struct desktop *d, int i)
+{
+    struct desk_client *c=&d->clients[i]; struct desk_box edge;
+    if (!animation_window(d,c)) return;
+    if (animation_sheet(d,c,&edge)) animation_start(d,edge,c->frame,DESK_ANIM_SHEET);
+    else animation_start(d,animation_centre(c->frame),c->frame,DESK_ANIM_OPEN);
+    c->animated=d->animation.active;
+}
+void desk_animate_close(struct desktop *d, int i)
+{
+    struct desk_client *c=&d->clients[i]; struct desk_box edge;
+    if (!animation_window(d,c) || !c->animated) return;
+    if (animation_sheet(d,c,&edge)) animation_start(d,c->frame,edge,DESK_ANIM_SHEET);
+    else animation_start(d,c->frame,animation_centre(c->frame),DESK_ANIM_CLOSE);
+}
+/* Called every loop turn: the outlines follow the clock, so each presented
+ * frame shows them where they are now (one position per refresh). */
 void desk_animation_tick(struct desktop *d)
 {
     if (!d->animation.active) return;
     uint64_t age=d->now_ns>=d->animation.started ? d->now_ns-d->animation.started : 0;
-    unsigned step=age>=150000000ull ? 6 : (unsigned)(age/25000000ull);
-    if (step==d->animation.step) return;
-    animation_damage(d,d->animation.box);
-    d->animation.step=step;
-    if (step==6) { d->animation.active=0; return; }
-    struct desk_box a=d->animation.from, b=d->animation.to;
-    d->animation.box=(struct desk_box){a.x+(b.x-a.x)*(int)step/6,a.y+(b.y-a.y)*(int)step/6,
-        a.w+(b.w-a.w)*(int)step/6,a.h+(b.h-a.h)*(int)step/6};
-    animation_damage(d,d->animation.box);
+    if (age>=d->animation.duration) {
+        animation_damage_all(d); d->animation.active=0; d->animation.count=0;
+        d->animation.stats.closing=1;   /* the next frame clears the last bands, then the record is ready */
+        return;
+    }
+    struct desk_box was[DESK_ANIM_TRAIL]; memcpy(was,d->animation.trail,sizeof(was));
+    animation_place(d,age);
+    if (!memcmp(was,d->animation.trail,sizeof(was))) return;
+    for (unsigned k=0;k<DESK_ANIM_TRAIL;k++) animation_damage(d,was[k]);
+    animation_damage_all(d);
+    d->animation.step++;
 }
 void desk_display_start_recover(struct desktop *d)
 {
@@ -1023,7 +1120,7 @@ void desk_zoom(struct desktop *d, int i)
     }
     struct desk_box old=c->frame;
     c->zoomed = !c->zoomed; desk_resize(d, i, f);
-    desk_animate(d,old,c->frame);
+    desk_animate_kind(d,old,c->frame,c->zoomed ? DESK_ANIM_MAXIMISE : DESK_ANIM_RESTORE);
 }
 void desk_move(struct desktop *d, int i, int32_t x, int32_t y)
 {
@@ -1092,8 +1189,11 @@ void desk_move(struct desktop *d, int i, int32_t x, int32_t y)
      * opaque and draws it, like its frame, relative to the frame only, and every state change
      * damages it (docs/design/desktop-rendering-architecture.md row 17), so the pixels already
      * on screen are exactly what a repaint at the new position would draw (Windows 98
-     * SetWindowPos BitBlts the window's own bits without SWP_NOCOPYBITS). */
-    int copy = d->frame_valid && !d->present_damage.count && (continuing || (!d->copy_pending && clean)) && !d->power.state && !d->geometry_outline && !d->animation.active &&
+     * SetWindowPos BitBlts the window's own bits without SWP_NOCOPYBITS).
+     * fx-deskmotion: a running animation no longer turns the copy off: its
+     * bands are copy occluders (compositor.c copy_occluders), so a window
+     * dragged meanwhile still moves by engine copy. */
+    int copy = d->frame_valid && !d->present_damage.count && (continuing || (!d->copy_pending && clean)) && !d->power.state && !d->geometry_outline &&
         !c->collapsed && desk_scene_visible(d,c) && c->order>0;
 
     if (frame.x < 0 || frame.y < 0 || frame.x+frame.w > (int32_t)d->width ||
@@ -1181,6 +1281,7 @@ static void client_frame_ready(struct desktop *d,struct desk_client *c)
     if (c->awaiting_frame) {
         c->damage_ns=client_clock(d);
         c->launch_frame_pending=1;
+        desk_animate_open(d,(int)(c-d->clients));   /* fx-deskmotion: a launched program's window */
         if (d->launch_mark) d->launch_mark(CIUKI_LAUNCH_DAMAGE,c->pid,0);
     }
     c->awaiting_frame=0;
@@ -1458,6 +1559,8 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         c->initial_show=0;
         if(c->minor==DESK_PLACEMENT_MINOR) configure(d,i,1);
         desk_window_record(d,i,desk_window_state(d,i));
+        /* fx-deskmotion: a dialog of an animated window unrolls from its title bar. */
+        if (c->owned_sub) { int o=window_by_id(d,c->owner_id); if (o>=0 && d->clients[o].animated) desk_animate_open(d,i); }
         if (c->dosbox) desk_dos_pointer(d);   /* fx-pif: the capture follows the placed window */
         if (d->shell) desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
         if (d->shell_test && c->pid == d->shell_pid && d->shell_stage == 2) d->shell_stage = 3;
@@ -2494,7 +2597,9 @@ void desk_minimize(struct desktop *d, int i)
     desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
     if (c->version==DESK_V3_VERSION) v3_configure(d,i);
     else if (c->minor==DESK_PLACEMENT_MINOR) configure(d,i,1);
-    desk_animate(d,from,c->minimized ? desk_task_button(d,i) : c->frame);
+    /* fx-deskmotion: minimise zooms into the taskbar button; a restore zooms
+     * out of it and the window appears when the outline arrives. */
+    desk_animate_kind(d,from,c->minimized ? desk_task_button(d,i) : c->frame,c->minimized ? DESK_ANIM_MINIMISE : DESK_ANIM_RESTORE);
     desk_cursor_update(d);
 }
 /* ---- G4: taskbar window arrangement (Windows 98 CascadeWindows, TileWindows,
@@ -4939,6 +5044,30 @@ void desk_preferences_changed(struct desktop *d)
     for(int i=0;i<DESK_CLIENTS;i++)if(d->clients[i].hello && (d->clients[i].version==DESK_V3_VERSION ?
         !d->clients[i].v3_peer : d->clients[i].window)) input_state(d,i,0);
 }
+/* fx-gap61 w32r3: a Win32 program's SetLocaleInfo (DESK_REGIONAL). The value is checked, applied to the
+ * resident settings and saved by the desktop that owns the profile's desktop.cfg, so no later save reverts
+ * it; every v3 connection then hears DESK_REGIONAL_CHANGED (WM_SETTINGCHANGE "intl" in USER32). */
+_Static_assert(DESK_REGIONAL_FIELDS==REG_FIELDS,"regional protocol fields");
+static int regional_setting(struct desktop *d, const struct desk_packet *p)
+{
+    if(!d->shell || d->sh.gate || d->power.state || p->index>=REG_FIELDS) return -EPERM;
+    struct regional trial=d->sh.cfg.regional;
+    if(!reg_valid(p->index,p->title)) return -EINVAL;
+    reg_copy(trial.value[p->index],p->title);
+    if(!reg_consistent(&trial)) return -EINVAL;
+    d->sh.cfg.regional=trial;
+    d->sh.want_save=1;
+    desk_damage_add(&d->damage,(struct desk_box){0,0,(int)d->width,(int)d->height},d->width,d->height);   /* the clock's date picture */
+    for(int k=0;k<DESK_CLIENTS;k++) {
+        struct desk_client *c=&d->clients[k];
+        if(!c->hello || c->version!=DESK_V3_VERSION || c->v3_peer) continue;
+        struct ciuki_message event;
+        desk_v3_message(&event,DESK_REGIONAL_CHANGED,4,0,0,0);
+        desk_put32(event.data+16,p->index);
+        desk_queue(d,k,&event);
+    }
+    return 0;
+}
 static int input_setting(struct desktop *d, int i, const struct desk_packet *p)
 {
     if(p->flags&DESK_INPUT_THREAD_LAYOUT) {
@@ -5137,6 +5266,11 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             desk_queue(d,i,&event);
         }
         return 0;
+    }
+    if(p.opcode==DESK_REGIONAL && !id && !generation) {
+        int error=regional_setting(d,&p);
+        if(p.request)v3_reply(d,peer,&p,error);
+        return error;
     }
     if(p.opcode==DESK_INPUT_SETTINGS && !id && !generation) {
         int error=input_setting(d,peer,&p);

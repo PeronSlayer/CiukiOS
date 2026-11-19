@@ -14,7 +14,7 @@ from scripts import build_kernel
 
 SOURCES = ('dib.c', 'region.c', 'objects.c', 'clip.c', 'bitmap.c', 'palette.c',
            'draw.c', 'path.c', 'utilities.c', 'render3d.c', 'printing.c', 'printprops.c', 'text.c', 'font.c', 'compat.c', 'upper.c', 'metafile.c',
-           'uniscribe.c', 'bridge.c', 'pixelformat.c', 'compiler.c', 'compiler.S')
+           'uniscribe.c', 'bridge.c', 'pixelformat.c', 'wine_dibdrv.c', 'compiler.c', 'compiler.S')
 C_EXPORTS = ('w32_dib_validate','w32_dib_raw','w32_dib_rgb','w32_dib_encode',
              'w32_dib_put','w32_gdi_rop3','w32_dib_blt')
 FLAGS = ['--target=i686-pc-windows-msvc', '-march=pentiumpro', '-O2',
@@ -49,12 +49,19 @@ def build(out, base=0x72000000, flags=None):
     imports |= stubs.acceptance_imports('gdi32.dll')  # f5-15B
     from scripts.win32 import win98_exports
     imports |= win98_exports.names('gdi32.dll')  # fx-w32exports
+    imports |= {f'#{n}' for n in win98_exports.unnamed('gdi32.dll')}  # Windows 98 ordinal-only slots
     lacking = win98_exports.implemented('gdi32.dll') - exports.keys()
     if lacking:
         raise ValueError('gdi32 lacks Windows 98 implementations: ' + ', '.join(sorted(lacking)))
     missing = sorted(imports-exports.keys())
     source = out/'gdi32-remainder.c'
-    source.write_text('__declspec(dllimport) void w32_stub_hit(volatile unsigned *,const char *,const char *);\n'+''.join(
+    # fx-gap61 g61w32r3: an obligation with a Windows 98 failure convention is a typed W21 stub (FALSE/NULL/0 and
+    # ERROR_CALL_NOT_IMPLEMENTED, stub_signatures.body); every other remainder name stays nonreturning.
+    from scripts.win32 import stub_signatures
+    typed = {name: stub_signatures.body('gdi32.dll', name, f'missing{i}', i) for i, name in enumerate(missing)
+             if win98_exports.convention('gdi32.dll', name) is not None}
+    source.write_text(stub_signatures.DECLARATIONS+'\n'+''.join(
+        typed[name][0]+'\n' if name in typed else
         f'static volatile unsigned once{i}; void missing{i}(void) {{ w32_stub_hit(&once{i},"gdi32.dll","{name}"); __builtin_trap(); }}\n'
         for i, name in enumerate(missing)))
     obj = out/'gdi32-remainder.obj'
@@ -72,8 +79,11 @@ def build(out, base=0x72000000, flags=None):
         definition.write_text(f'LIBRARY {dll}.dll\nEXPORTS\n'+declarations)
         subprocess.run(['llvm-dlltool', '-m', 'i386', '-k', '-d', str(definition), '-l', str(out/f'gdi32-{dll}.lib')], check=True)
     definition = out/'gdi32.def'
-    definition.write_text('LIBRARY gdi32.dll\nEXPORTS\n'+''.join(f' {n}={target}\n' for n,target in sorted(exports.items()))+
-                          ''.join(f' {name}=missing{i}\n' for i,name in enumerate(missing)))
+    pin = lambda n: win98_exports.pin_suffix('gdi32.dll', n)  # Windows 98 SE ordinals (ordinal imports bind by number)
+    definition.write_text('LIBRARY gdi32.dll\nEXPORTS\n'+''.join(f' {n}={target}{pin(n)}\n' for n,target in sorted(exports.items()))+
+                          ''.join((f' ordinal_{name[1:]}=missing{i} @{name[1:]} NONAME' if name.startswith('#') else
+                                   f' {name}='+(typed[name][1] if name in typed else f'missing{i}')+pin(name))+'\n'
+                                  for i,name in enumerate(missing)))
     resource_source = out/'gdi32-version.rc'
     from scripts.win32 import win98_versions  # fx-inst-sysfacts
     resource_source.write_text(win98_versions.apply('gdi32.dll', '// SPDX-License-Identifier: LGPL-2.1-or-later\n1 VERSIONINFO\nFILEVERSION 0,0,0,0\nPRODUCTVERSION 0,0,0,0\n'
@@ -100,7 +110,7 @@ def build(out, base=0x72000000, flags=None):
         upper.append(row)
     (out/'gdi32-coverage.json').write_text(json.dumps({'schema':1, 'scope':'provisional research union plus authored fixtures',
         'exports':[{'name':n, 'status':'implemented' if n in exports else 'W21 nonreturning stub',
-                    'owner':'f5-10C' if re.match(r'(?:CreateFont|CreateScalableFont|EnumFont|GetTextMetrics|AddFont|RemoveFont|GetChar|GetOutline)', n) else 'f5-10B'} for n in sorted(imports)],
+                    'owner':'f5-10C' if re.match(r'(?:CreateFont|CreateScalableFont|EnumFont|GetTextMetrics|AddFont|RemoveFont|GetChar|GetOutline)', n) else 'f5-10B'} for n in sorted(imports) if not n.startswith('#')],
         'upper_scope':'f5-20B: core-implement and core-w21-stub decisions of config/wine-upper.json owned by gdi32.dll',
         'upper':upper, 'wide_gate':wide}, indent=2)+'\n')
     raw=image.read_bytes()

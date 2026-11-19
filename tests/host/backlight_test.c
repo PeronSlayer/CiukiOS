@@ -128,6 +128,28 @@ static void test_service(void)
     CHECK(r.method == CIUKI_BACKLIGHT_THINKPAD && r.flags == CIUKI_BACKLIGHT_HOTKEYS && r.levels == 8 && r.current == 6 &&
           r.percent == 86 && r.changes == changes + 1 && r.ac_level == CIUKI_POWER_UNKNOWN);
     CHECK(backlight_set_index(3) == -ENOTSUP);
+    /* fx-brightset: the \CMOS proof adds CAN_SET to the registered method;
+     * the method line is logged again with set=1, as the T23 must show. */
+    CHECK(backlight_enable_set(CIUKI_BACKLIGHT_ACPI, request, NULL) == -ENOENT);
+    CHECK(backlight_enable_set(CIUKI_BACKLIGHT_THINKPAD, NULL, NULL) == -EINVAL);
+    uint32_t before = r.sequence;
+    CHECK(!backlight_enable_set(CIUKI_BACKLIGHT_THINKPAD, request, NULL));
+    CHECK(!strcmp(log_line, "[backlight] method=thinkpad-nvram levels=8 min=0 max=7 ac=0 battery=0 set=1 hotkeys=1 "
+                            "reversed=0 no_ac_battery=1 unordered=0 truncated=0"));
+    backlight_snapshot(&r);
+    CHECK(r.flags == (CIUKI_BACKLIGHT_CAN_SET | CIUKI_BACKLIGHT_HOTKEYS) && r.sequence > before && r.current == 6);
+    CHECK(backlight_enable_set(CIUKI_BACKLIGHT_THINKPAD, request, NULL) == -EALREADY);
+    requests = 0;
+    CHECK(!backlight_set_index(2) && requests == 1 && last_request == 2);
+    backlight_snapshot(&r); CHECK((r.flags & CIUKI_BACKLIGHT_PENDING) && r.requested == 2);
+    backlight_report(CIUKI_BACKLIGHT_THINKPAD, 2, true, 0); backlight_snapshot(&r);
+    CHECK(!(r.flags & CIUKI_BACKLIGHT_PENDING) && r.current == 2 && r.changes == changes + 1 && strstr(log_line, "source=set"));
+    /* A failed read-back is reported in `error`, the level as read. */
+    CHECK(!backlight_set_index(7)); backlight_report(CIUKI_BACKLIGHT_THINKPAD, 5, true, -EIO); backlight_snapshot(&r);
+    CHECK(r.error == -EIO && r.current == 5 && !(r.flags & CIUKI_BACKLIGHT_PENDING));
+    /* Withdrawn: CAN_SET goes with the method. */
+    backlight_unregister(CIUKI_BACKLIGHT_THINKPAD); backlight_snapshot(&r);
+    CHECK(r.method == CIUKI_BACKLIGHT_NONE && !r.flags && backlight_set_index(1) == -ENOTSUP);
 }
 int main(void)
 {

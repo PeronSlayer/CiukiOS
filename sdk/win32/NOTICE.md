@@ -66,3 +66,11 @@ Public Domain by the mingw-w64 project, cross-checked against Wine 10.0
 `include/mapidefs.h`, `mapitags.h`, `mapicode.h` and `mapiguid.h`
 (LGPL-2.1-or-later). The declarations are rewritten for the CiukiOS w32 types;
 no implementation code is taken from either project.
+
+`imagehlp/path.c` (w32crash) ports IMAGEHLP's path and loader helpers from
+Wine 10.0: `dlls/dbghelp/path.c` (Copyright (C) 2004,2008 Eric Pouech),
+`dlls/dbghelp/dbghelp.c` (ImagehlpApiVersion), `dlls/imagehlp/access.c` and
+`dlls/imagehlp/imagehlp_main.c` (Copyright 1998 Patrik Stridvall), all
+LGPL-2.1-or-later. Modifications: freestanding build without Wine headers or
+CRT (local string helpers, ASCII/Latin-1 case folding instead of the CRT's
+`towupper`), TRACE/FIXME removed, the EnumDirTree callback path omitted.

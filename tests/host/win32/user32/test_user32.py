@@ -276,7 +276,7 @@ class User32Tests(unittest.TestCase):
         definition=(out/'user32.def').read_text()
         declarations=[];calls=[]
         for i,(name,value) in enumerate(targets.items()):
-            match=re.search(r'^ '+name+r'=_?(u32_stub_\d+)@(\d+)$',definition,re.M)
+            match=re.search(r'^ '+name+r'=_?(u32_stub_\d+)@(\d+)(?: @\d+)?$',definition,re.M)
             self.assertIsNotNone(match,name)
             count=int(match[2])//4
             declarations.append('extern uintptr_t '+match[1]+'('+','.join(['uintptr_t']*count)+');')

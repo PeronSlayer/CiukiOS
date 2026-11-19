@@ -15,6 +15,16 @@ from scripts.win32 import census, stubs, stub_signatures, win98_exports
 CORE = ROOT / 'sdk/win32'
 CENSUS = ROOT / 'docs/design/research/win32-layer-2026-10-14.md'
 DLLS = ('advapi32.dll', 'version.dll', 'lz32.dll')
+# ADVAPI32 4.80 CryptoAPI exports (Chappell "ADVAPI32 Functions": "4.0 from Windows NT 4.0, and higher" and
+# "4.80 and higher"; CryptGetLocalKeyLimits is 4.90 only), forwarded to ADVCRYPT.
+CRYPT_FORWARDS = tuple('''CryptAcquireContextA CryptAcquireContextW CryptContextAddRef CryptCreateHash CryptDecrypt
+    CryptDeriveKey CryptDestroyHash CryptDestroyKey CryptDuplicateHash CryptDuplicateKey CryptEncrypt
+    CryptEnumProviderTypesA CryptEnumProviderTypesW CryptEnumProvidersA CryptEnumProvidersW CryptExportKey
+    CryptGenKey CryptGenRandom CryptGetDefaultProviderA CryptGetDefaultProviderW CryptGetHashParam
+    CryptGetKeyParam CryptGetProvParam CryptGetUserKey CryptHashData CryptHashSessionKey CryptImportKey
+    CryptReleaseContext CryptSetHashParam CryptSetKeyParam CryptSetProvParam CryptSetProviderA
+    CryptSetProviderExA CryptSetProviderExW CryptSetProviderW CryptSignHashA CryptSignHashW
+    CryptVerifySignatureA CryptVerifySignatureW'''.split())
 
 def run(command):
     subprocess.run(list(map(str, command)), check=True)
@@ -115,7 +125,12 @@ def build(out):
         run(['clang',*flags,'-c',gates,'-o',obj]);objects.append(obj)
         # Windows version API language names share KERNEL32's NLS data.
         forwards = {n: 'kernel32.'+n for n in ('VerLanguageNameA','VerLanguageNameW')} if stem == 'version' else {}
-        lacking = win98_exports.implemented(dll) - implemented
+        # fx-gap61 (W32-2): the CryptoAPI 1.0 client of the Windows 98 ADVAPI32 is the upstream Wine advapi32
+        # crypt.c, built as the upper module ADVCRYPT (scripts/win32/wine_upper.py, patch 0043); the Crypt*
+        # exports forward to it, as the Windows 98 ADVAPI32 exports them.
+        if stem == 'advapi32':
+            forwards.update({n: 'advcrypt.'+n for n in CRYPT_FORWARDS})
+        lacking = win98_exports.implemented(dll) - implemented - forwards.keys()
         if lacking:
             raise ValueError(dll + ' lacks Windows 98 implementations: ' + ', '.join(sorted(lacking)))
         unresolved = names.get(dll,set()) - implemented - forwards.keys()

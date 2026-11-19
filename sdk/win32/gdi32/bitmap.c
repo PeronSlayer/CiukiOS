@@ -1,6 +1,7 @@
 /* DIB/DDB object and transfer facades. SPDX-License-Identifier:
  * LGPL-2.1-or-later */
 #include "internal.h"
+#include "wine_dib.h"
 #include "../../../apps/libdeskui/dibparse.h"
 /* D3DKMT's DC-from-memory operation has a useful Windows 98 equivalent:
  * a GDI memory DC over caller-owned DIB storage. No WDDM adapter/device is
@@ -276,6 +277,37 @@ HBITMAP W32API CreateDIBitmap(HDC h, const BITMAPINFOHEADER *header, DWORD init,
   return b;
 }
 BOOL W32API GdiFlush(void) { return 1; }
+/* area3d round 2: gdi32's DIBs as the Wine 10.0 DIB engine sees them
+ * (wine_dibdrv.c); the per-pixel engine below stays for what it does not
+ * take (see wine_blt). */
+int gdi_wine_engine = 1;
+static struct wine_dib wine_of(const struct w32_dib *d) {
+  return (struct wine_dib){d->bits, (int)d->width, (int)d->height, (int)d->pitch,
+                           (int)d->top_down, (int)d->bpp, {d->masks[0], d->masks[1], d->masks[2]},
+                           d->colors, d->color_count};
+}
+static int wine_transfer(struct w32_dib *dst, unsigned start, unsigned lines,
+                         const struct w32_dib *src, int get) {
+  if (!gdi_wine_engine || !w32_dib_validate(dst) || !w32_dib_validate(src))
+    return 0;
+  struct wine_dib to = wine_of(dst), from = wine_of(src);
+  if (!wine_dib_supported(&to) || !wine_dib_supported(&from))
+    return 0;
+  /* The rows scan_transfer maps one by one form one rectangle: the caller's
+   * DIB numbers its scan lines from its own first row in memory. */
+  int width = (int)(dst->width < src->width ? dst->width : src->width);
+  const struct w32_dib *dib = get ? dst : src;
+  int dy, sy;
+  if (get) {
+    dy = 0;
+    sy = dib->top_down ? (int)start : (int)src->height - (int)start - (int)lines;
+  } else {
+    sy = 0;
+    dy = dib->top_down ? (int)start : (int)dst->height - (int)start - (int)lines;
+  }
+  struct wine_rect rect = {0, sy, width, sy + (int)lines};
+  return wine_dib_convert(&to, 0, dy, &from, &rect);
+}
 static int scan_transfer(struct w32_dib *dst, unsigned start, unsigned lines,
                          const struct w32_dib *src, int get) {
   unsigned height = get ? src->height : dst->height;
@@ -288,6 +320,8 @@ static int scan_transfer(struct w32_dib *dst, unsigned start, unsigned lines,
    * count from the bottom row); the bitmap side is addressed in logical
    * top-down rows, so orientation never depends on how the bitmap object
    * itself is stored (Microsoft SetDIBits/GetDIBits uStartScan). */
+  if (wine_transfer(dst, start, lines, src, get))
+    return (int)lines;
   const struct w32_dib *dib = get ? dst : src;
   for (unsigned i = 0; i < lines; i++)
     for (unsigned x = 0; x < width; x++) {
@@ -438,6 +472,103 @@ static __attribute__((noinline)) BOOL blt_copy(struct dc *d, int x, int y,
   gdi_damage(d, (RECT){x, y, x + w, y + h});
   return 1;
 }
+/* area3d round 2: the clip rectangles of a blit, as gdi_clip_rects visits
+ * them (banded, top to bottom), inside the destination rectangle. */
+struct wine_clips {
+  RECT box;
+  struct wine_rect *r, local[32];
+  unsigned n, cap;
+  int failed;
+};
+static void wine_clip(void *opaque, const RECT *r) {
+  struct wine_clips *c = opaque;
+  RECT hit = {r->left > c->box.left ? r->left : c->box.left, r->top > c->box.top ? r->top : c->box.top,
+              r->right < c->box.right ? r->right : c->box.right,
+              r->bottom < c->box.bottom ? r->bottom : c->box.bottom};
+  if (c->failed || hit.left >= hit.right || hit.top >= hit.bottom)
+    return;
+  if (c->n == c->cap) {
+    unsigned cap = c->cap * 2;
+    struct wine_rect *grown = gdi_alloc(cap * sizeof(*grown));
+    if (!grown) {
+      c->failed = 1;
+      return;
+    }
+    w32_copy(grown, c->r, c->n * sizeof(*grown));
+    if (c->r != c->local)
+      gdi_free(c->r, c->cap * sizeof(*grown));
+    c->r = grown;
+    c->cap = cap;
+  }
+  c->r[c->n++] = (struct wine_rect){hit.left, hit.top, hit.right, hit.bottom};
+}
+/* area3d round 2: an unstretched raster operation on a 1- to 32-bit DIB
+ * through the Wine 10.0 DIB engine (third_party/wine/dibdrv, glue in
+ * wine_dibdrv.c): the source converted to the destination format once
+ * (convert_to), then the ROP3 as Wine's sequence of ROP2 row operations
+ * (execute_rop: copy_rect, pattern_rects) inside the clip rectangles. The
+ * per-pixel engine keeps stretched and mirrored blits, sources partly
+ * outside their bitmap, colour keys, RLE coverage and brushes that leave
+ * pixels untouched (BS_NULL, a hatch on a TRANSPARENT background). */
+static BOOL wine_blt(struct dc *d, int x, int y, int w, int h, const struct w32_dib *src,
+                     int sx, int sy, unsigned r) {
+  struct w32_dib *target = gdi_target(d);
+  if (!gdi_wine_engine || !target || !w32_dib_validate(target) || w <= 0 || h <= 0)
+    return 0;
+  struct wine_dib dst = wine_of(target), source, pattern_dib;
+  if (!wine_dib_supported(&dst))
+    return 0;
+  int used = ((r ^ (r >> 2)) & 0x33) != 0, uses_pattern = ((r ^ (r >> 4)) & 15) != 0;
+  if (used) {
+    if (!src || !w32_dib_validate(src) || sx < 0 || sy < 0 ||
+        (int64_t)sx + w > (int64_t)src->width || (int64_t)sy + h > (int64_t)src->height)
+      return 0;
+    source = wine_of(src);
+    if (!wine_dib_supported(&source))
+      return 0;
+  }
+  DWORD pixels[64];
+  struct w32_dib pattern;
+  if (uses_pattern) {
+    struct object *brush = gdi_object(d->s.brush, GDI_BRUSH);
+    if (!brush || brush->u.brush.log.lbStyle == BS_NULL ||
+        (brush->u.brush.log.lbStyle == BS_HATCHED && d->s.bk_mode == TRANSPARENT))
+      return 0;
+    gdi_brush_pattern(d, &pattern, pixels);
+    pattern_dib = wine_of(&pattern);
+  }
+  struct wine_clips clips = {.box = {x, y, x + w, y + h}, .cap = 32};
+  clips.r = clips.local;
+  gdi_clip_rects(d, clips.box, wine_clip, &clips);
+  int good = !clips.failed &&
+             wine_dib_rop(&dst, &(struct wine_rect){x, y, x + w, y + h}, clips.r, clips.n,
+                          used ? &source : 0, sx, sy, uses_pattern ? &pattern_dib : 0,
+                          d->s.brush_org.x + d->origin.x, d->s.brush_org.y + d->origin.y, r) == 1;
+  if (clips.r != clips.local)
+    gdi_free(clips.r, clips.cap * sizeof(*clips.r));
+  if (good)
+    gdi_damage(d, clips.box);
+  return good;
+}
+/* area3d round 2: AlphaBlend without stretching through Wine 10.0
+ * blend_rects (upper.c GdiAlphaBlend keeps stretched requests). */
+int gdi_wine_alpha(struct dc *d, RECT r, const struct w32_dib *src, int sx, int sy, DWORD blend) {
+  struct w32_dib *target = gdi_target(d);
+  if (!gdi_wine_engine || !target || !w32_dib_validate(target) || !w32_dib_validate(src))
+    return 0;
+  struct wine_dib dst = wine_of(target), source = wine_of(src);
+  if (!wine_dib_supported(&dst) || !wine_dib_supported(&source))
+    return 0;
+  struct wine_clips clips = {.box = r, .cap = 32};
+  clips.r = clips.local;
+  gdi_clip_rects(d, r, wine_clip, &clips);
+  int good = !clips.failed &&
+             wine_dib_blend(&dst, &(struct wine_rect){r.left, r.top, r.right, r.bottom}, clips.r, clips.n,
+                            &source, sx, sy, blend);
+  if (clips.r != clips.local)
+    gdi_free(clips.r, clips.cap * sizeof(*clips.r));
+  return good;
+}
 static BOOL blt_covered(struct dc *d, int x, int y, int w, int height,
              const struct w32_dib *src, int sx, int sy, int sw, int sh,
              DWORD rop, int64_t key, const struct w32_dib *coverage) {
@@ -468,6 +599,10 @@ static BOOL blt_covered(struct dc *d, int x, int y, int w, int height,
       p[0].x >= -GDI_LIMIT && p[0].x <= GDI_LIMIT && p[0].y >= -GDI_LIMIT &&
       p[0].y <= GDI_LIMIT &&
       blt_copy(d, p[0].x, p[0].y, dw, dh, src, sx, sy, sw, sh))
+    return 1;
+  if (!coverage && key < 0 && dw > 0 && dh > 0 && (!((r ^ (r >> 2)) & 0x33) || (sw == dw && sh == dh)) &&
+      p[0].x >= -GDI_LIMIT && p[0].x <= GDI_LIMIT && p[0].y >= -GDI_LIMIT && p[0].y <= GDI_LIMIT &&
+      wine_blt(d, p[0].x, p[0].y, dw, dh, src, sx, sy, r))
     return 1;
   DWORD pixels[64];
   struct w32_dib pattern;
@@ -577,7 +712,7 @@ BOOL W32API StretchBlt(HDC dst, int x, int y, int w, int height, HDC source,
                            .height = src.height,
                            .bpp = 1,
                            .top_down = 1,
-                           .pitch = (src.width + 7) / 8,
+                           .pitch = (src.width + 31) / 32 * 4, /* area3d: Wine's DWORD rows */
                            .colors = {0, 0xffffff},
                            .color_count = 2};
     mono.size = mono.pitch * mono.height;
@@ -602,11 +737,16 @@ BOOL W32API StretchBlt(HDC dst, int x, int y, int w, int height, HDC source,
     DWORD background = encoded ? w32_dib_encode(&src, rgb) : rgb;
     DWORD mask = src.bpp <= 8 ? (1u << src.bpp) - 1u
                               : src.masks[0] | src.masks[1] | src.masks[2];
-    for (unsigned yy = 0; yy < src.height; yy++)
-      for (unsigned xx = 0; xx < src.width; xx++)
-        w32_dib_put(&mono, (int)xx, (int)yy,
-                    encoded ? (w32_dib_raw(&src, (int)xx, (int)yy) & mask) == (background & mask)
-                            : w32_dib_rgb(&src, (int)xx, (int)yy) == background);
+    /* area3d round 2: Wine 10.0 convert_to_1 with the one-entry table of
+     * the background colour (nulldrv_StretchBlt), the source pixel compared
+     * with the background in the source's own encoding. */
+    struct wine_dib wine_mono = wine_of(&mono), wine_src = wine_of(&src);
+    if (!encoded || !gdi_wine_engine || !wine_dib_mono(&wine_mono, &wine_src, rgb))
+      for (unsigned yy = 0; yy < src.height; yy++)
+        for (unsigned xx = 0; xx < src.width; xx++)
+          w32_dib_put(&mono, (int)xx, (int)yy,
+                      encoded ? (w32_dib_raw(&src, (int)xx, (int)yy) & mask) == (background & mask)
+                              : w32_dib_rgb(&src, (int)xx, (int)yy) == background);
     src = mono;
   }
   BOOL result = gdi_blt(d, x, y, w, height, &src, p[0].x, p[0].y,

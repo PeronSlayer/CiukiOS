@@ -466,3 +466,40 @@ Host evidence (`--startup-image`): the quiet period runs from the newest
 start (a start 150 ms old ends a 200 ms quiet period within 150 ms), the
 maximum bounds a longer one (80 ms), and 12 queued starts end the wait at
 once. Record: `docs/validation/fx-launch-latency-2026-10-25.md`.
+
+## Start log written lazily, without a volume commit (fx-brightset, 2026-11-19)
+
+T23 trial a0e05877, a log off and log on followed by Stand by: while the new
+session started its programs the `startup-log` task flushed `CIUKIST.LOG`
+every 0.5-2 s (the 3/4-full queue, `VFS_STARTUP_URGENT`, is reached
+repeatedly by the session's EXE and DLL images), and each flush took
+267-1035 ms (`[storage] barrier task=startup-log#16 ... bytes=3584`). The
+flush ended with `vfs_commit`, which is `FAT_TX_COMMIT`: a durable commit of
+the whole volume (every writer's dirty blocks, the ordered drain and the
+device FLUSH CACHE commands) with write admission frozen. The stalls
+coincide with those barriers: registry
+`slow-request op=16` (RB_WIN32) of 302, 807, 974 and 1955 ms whose
+`account_ms` (194-1944 ms) overlapped those barriers, a 4818 ms w32srv
+Service call reading the Run keys for the session's startup snapshot, and
+the Shut Down dialog opening at 28 fps with 172 ms input lag.
+
+The log is advisory and self-validating (magic, volume serial and CRC32:
+`startup_validate` reads a torn or stale log as empty), and Windows 98's
+Task Monitor equivalent, the `Applog` records (Resource Kit chapter 10,
+`wrkc10_5.htm`), is a background recorder whose loss costs only placement
+hints. `startup_write` therefore no longer commits: the data reach the disk
+with the lazy writer and at the latest with the shutdown flush
+(`storage_startup_log_shutdown`, then the volume's clean dismount). A
+session start costs no durable barrier for this log any more.
+
+Host evidence: `--startup-image` now requires that a flush issues no device
+FLUSH (`disk[0].flushes` unchanged) while the log is updated (use clock +1);
+`--maintenance-mount` and `--shutdown-layout` (the log present after Shut
+Down) pass unchanged.
+
+Not changed here (recorded for the lead): netshare's share-file close and
+its configuration saves still `fsync` (`apps/netshare/server.c`,
+`config.c`), each a durable volume commit; the registry re-reads
+`/System/Security/machine.sid` and makes two ACCOUNTS lookups on every
+non-SYSTEM request (`apps/registry/accounts.c`), so any long C: commit
+still lengthens registry calls.
