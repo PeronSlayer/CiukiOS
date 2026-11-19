@@ -1,6 +1,8 @@
 /* Authored fixture games: raw COM calls, real GDI, independent frame oracle in
  * Python. SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "../../../../sdk/win32/ddraw/internal.h"
+#include <ciuki/abi.h>
+#include <ciuki/present_abi.h>
 #include <assert.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -86,6 +88,16 @@ static BOOL display(struct dd_display *d) {
       .vram = budget,
       .count = 3,
       .modes = {{640, 480, 16}, {800, 600, 32}, {1024, 768, 32}}};
+  if (edid_inventory==3) {
+    /* fx-hlplay round 5: a 1:5:5:5 640x480 mode, a 5:6:5 800x600 mode, a
+     * 32-bit 1024x768 mode and a banked 5:5:5 512x384 mode. */
+    d->width=1024;d->height=768;d->bpp=32;d->count=4;
+    d->modes[0]=(struct dd_mode){640,480,16};d->layout[0]=(struct dd_mode_layout){1280,3,0};
+    d->modes[1]=(struct dd_mode){800,600,16};d->layout[1]=(struct dd_mode_layout){1600,1,0};
+    d->modes[2]=(struct dd_mode){1024,768,32};d->layout[2]=(struct dd_mode_layout){4096,1,0};
+    d->modes[3]=(struct dd_mode){512,384,16};d->layout[3]=(struct dd_mode_layout){1024,0,0};
+    return 1;
+  }
   if (edid_inventory) {
     d->width=1366;d->height=768;d->bpp=edid_inventory==2 ? 8 : 32;
     d->count=edid_inventory==2 ? 1 : DD_DISPLAY_MAX_MODES;
@@ -499,8 +511,14 @@ static void windowed(void) {
 }
 static DWORD mode_count;
 static unsigned native_count,native_depths;
+/* fx-hlplay round 5: the 16-bit masks each enumerated size reports. */
+struct mask16 { DWORD width, height, red, green, blue; };
+static struct mask16 masks16[64];
+static unsigned masks16_count;
 static DDRESULT mode_callback(DDDESC *desc, void *opaque) {
   (void)opaque;
+  if (desc->pixel.bits==16 && masks16_count<64)
+    masks16[masks16_count++]=(struct mask16){desc->width,desc->height,desc->pixel.red,desc->pixel.green,desc->pixel.blue};
   assert(desc->refresh == 60);
   assert(desc->pixel.bits == 8 || desc->pixel.bits == 16 ||
          desc->pixel.bits == 32);
@@ -532,6 +550,53 @@ static void edid_modes(void) {
   }
   edid_inventory=0;
   puts("PASS fx-edid DirectDraw: 128 physical records, native size once per 8/16/32-bit format, indexed-only desktop and mode changes");
+  /* fx-hlplay round 5: per-mode masks. A 16-bit size whose lease lands on
+   * the 1:5:5:5 mode (640x480 exact, 320x240 at scale 2) reports 7C00h/
+   * 3E0h/1Fh; one on the 5:6:5 mode (800x600, 400x300) or on the 32-bit
+   * mode (1024x768) reports F800h/7E0h/1Fh; a banked mode is never leased. */
+  edid_inventory=3;
+  {
+    DD *d=device();masks16_count=0;mode_count=0;
+    assert(COOP(d,1,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN)==0);
+    assert(METHOD(d,8,DDRESULT (*)(DD *,DWORD,const DDDESC *,void *,DDRESULT (*)(DDDESC *,void *)))(
+        d,0,0,0,mode_callback)==0);
+    static const DWORD want[][3]={{640,480,1},{320,240,1},{800,600,0},{400,300,0},{1024,768,0},{512,384,0}};
+    for (unsigned k=0;k<6;k++) {
+      unsigned found=0;
+      for (unsigned i=0;i<masks16_count;i++) if (masks16[i].width==want[k][0] && masks16[i].height==want[k][1]) {
+        found++;
+        if (want[k][2]) assert(masks16[i].red==0x7c00 && masks16[i].green==0x3e0 && masks16[i].blue==0x1f);
+        else assert(masks16[i].red==0xf800 && masks16[i].green==0x7e0 && masks16[i].blue==0x1f);
+      }
+      assert(found==1);
+    }
+    clean(d);
+  }
+  edid_inventory=0;
+  /* The ranker equals the desktop's chooser on random inventories. */
+  uint32_t seed=12345;
+  for (unsigned round=0;round<2000;round++) {
+    struct dd_display dp={0};
+    struct ciuki_display_info info={.mode_count=0};
+    static const DWORD sizes[][2]={{320,200},{320,240},{640,400},{640,480},{800,600},{960,720},{1024,768},{1280,960}};
+    static const DWORD depths[]={8,15,16,24,32};
+    unsigned count=1+(seed>>5)%12;
+    for (unsigned i=0;i<count;i++) {
+      seed=seed*1103515245u+12345u; DWORD wh=(seed>>8)%8, b=depths[(seed>>12)%5];
+      seed=seed*1103515245u+12345u; uint8_t flags=(uint8_t)((seed>>9)%4); uint16_t pitch=(uint16_t)(sizes[wh][0]*((b+7)/8)-((seed>>14)%7==0));
+      dp.modes[i]=(struct dd_mode){sizes[wh][0],sizes[wh][1],b}; dp.layout[i]=(struct dd_mode_layout){pitch,flags,0};
+      info.modes[i]=(struct ciuki_display_mode){(uint16_t)(0x100+i),(uint16_t)sizes[wh][0],(uint16_t)sizes[wh][1],
+                                                (uint16_t)b,pitch,flags,0};
+    }
+    dp.count=count; info.mode_count=count;
+    for (unsigned k=0;k<8;k++) {
+      struct ciuki_present_surface src={.width=sizes[k][0],.height=sizes[k][1],.format=CIUKI_PRESENT_RGB565};
+      int index=ciuki_present_choose_mode(&info,&src);
+      BOOL desktop=index>=0 && info.modes[index].bpp==16 && (info.modes[index].linear&CIUKI_DISPLAY_MODE_X1R5G5B5);
+      assert(dd_lease_mode_555(&dp,sizes[k][0],sizes[k][1])==desktop);
+    }
+  }
+  puts("PASS fx-hlplay DirectDraw mode list: per-mode 16-bit masks (5:5:5 where the lease lands on a 1:5:5:5 mode), ranker equal to ciuki_present_choose_mode on 2000 inventories");
 }
 static void failed_mode(void) {
   DD *d=device();

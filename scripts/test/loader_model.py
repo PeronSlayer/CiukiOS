@@ -491,8 +491,14 @@ def display_inventory(controller, modes, current=None, firmware_memory=None):
                 (linear and not m['physical_base']) or pitch<m['width']*((m['bpp']+7)//8) or
                 pitch*m['height']>result['vram_bytes'] or not 0x100 <= m['mode'] < 0x200 or
                 not 320 <= m['width'] <= 2048 or not 200 <= m['height'] <= 2048): continue
+        # fx-hlplay round 5: the green mask size of a direct-colour mode, from
+        # the fields the kernel decodes (linear masks for a VBE 3.0 LFB mode).
+        green = 0
+        if m['memory_model'] == 6:
+            masks = m.get('linear_masks' if linear and result['vbe_version'] >= 0x300 else 'masks') or {}
+            green = (masks.get('green') or [0, 0])[0]
         item = dict(id=m['mode'], width=m['width'], height=m['height'], bpp=m['bpp'],
-                    pitch=pitch, linear=int(linear), reserved=0)
+                    pitch=pitch, linear=int(linear), green_size=green)
         if any(x['id'] == item['id'] for x in result['modes']): continue
         if len(result['modes']) < 128: result['modes'].append(item)
         elif item['id'] == current: result['modes'][-1] = item
@@ -507,7 +513,7 @@ def pack_display_inventory(inventory):
     data = struct.pack('<IIII64s64s64sI', d['tag'], d['size'], d['vbe_version'], d['vram_bytes'],
                        *strings, len(d['modes']))
     data += b''.join(struct.pack('<HHHHHBB', *(m[k] for k in
-                      ('id', 'width', 'height', 'bpp', 'pitch', 'linear', 'reserved'))) for m in d['modes'])
+                      ('id', 'width', 'height', 'bpp', 'pitch', 'linear', 'green_size'))) for m in d['modes'])
     return data + bytes((128 - len(d['modes'])) * 12)
 
 

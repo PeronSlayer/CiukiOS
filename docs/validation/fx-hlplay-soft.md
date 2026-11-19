@@ -513,3 +513,145 @@ scales 2-3 read the pinned pages, every screen read-back masks the reserved bits
   `flip`. On the T23 (5:6:5) `format=2`.
 - Under memory pressure: `[mem] spare-trim pages=<n> rounds=<r>` near `[mem] pressure
   active=1`.
+
+## Round 5 (2026-11-19): scanout home on every exit, the mode's own refresh, captures and per-mode masks
+
+Lead decisions applied: (1) on the merged tree (fx-deskaccel in), a Savage stop or quarantine
+must move the scanout back to row 0, with a test; (2) the flip's settle period comes from the
+mode's timing, not an assumed 50 Hz; (3) screen captures read the page on screen. Remaining
+items closed: a panic or fatal-error screen first shows row 0 on every family and on VBE;
+DirectDraw's mode list reports each mode's own masks; `dosvm_test` built with its generated
+include and run.
+
+**Sources.**
+- xf86-video-savage 2.3.9 `savage_driver.c` `SavageDoAdjustFrame` (the pinned port,
+  `third_party/xf86-video-savage-2.3.9/ciuki/entrypoints.inc`): the display start is two
+  `OUTREG32` stores (`PRI_STREAM_FBUF_ADDR0/1`, per chip family), no engine access and no
+  wait. In the port every register write goes through `port_write`, which drops the write once
+  the entry's first error is held (`ddx.c`, the X server's error convention).
+  `savage_ddx_cursor_quiesce` already clears and restores the held error around its one
+  register program; the display-start reset now does the same.
+- Savage `VerticalRetraceWait` (`savage_regs.h`): CR17 bit 7, then the input status vertical
+  retrace bit, bounded loops. Two consecutive returns are one refresh of the CRTC that drives
+  the display (the T23 panel included).
+- VBE Core 3.0, function 07h: BL=80h "Set Display Start during Vertical Retrace"; the
+  ModeInfoBlock fields GreenMaskSize (offset 33) and LinGreenMaskSize (offset 56), the same
+  fields `fbdev_mode_decode` reads (base 31, or 54 for VBE 3.0).
+- VBE 3.0 CRTCInfoBlock: the rate the VESA DDX reports for an explicit timing is
+  `PixelClock*1000/(HTotal*VTotal)` (`drivers/video/vesa/ddx.c`), and display.c builds that block
+  from the EDID detailed timing (`vbe_timing_edid`).
+- VESA E-EDID 1.3/1.4, display range limits descriptor (tag FDh; byte 5 minimum vertical
+  rate, the 1.4 +255 offset flag in byte 4 bit 0), as `ciuki_edid_decode` decodes it
+  (`docs/validation/fx-edid.md` lists the source).
+- Wine 9.0 (`third_party/wine9-d3d`, UPSTREAM wine-9.0) `dlls/ddraw/ddraw.c`
+  `ddraw7_EnumDisplayModes` (lines 2450-2459): every enumerated mode gets the pixel format of
+  its own `mode.format_id` (`ddrawformat_from_wined3dformat`, `utils.c` line 90 for
+  B5G5R5X1). Per-mode masks are the upstream behaviour.
+- Linux `drivers/video/fbdev/vesafb.c` pans through the VBE 2.0+ protected-mode interface
+  (4F0Ah, `pmi_start`), called as 32-bit code. Recorded as the alternative for the VBE panic
+  path (decision below), not implemented.
+
+**1. Savage stop and quarantine show row 0 (merged tree).**
+- Merged code checked: `fault()`, `stop_engine()`, `owed_fault()` and fbdev's
+  `scanout_home_locked`/`fbdev_flip_home`.
+- Defect found and fixed: after a quarantine caused by a failed DDX request (the held error),
+  `savage_ddx_scanout_home` wrote nothing, so the display start stayed on the flipped page while
+  the CPU fallback drew row 0. It now clears the held error for its own two stores and restores
+  it afterwards.
+- `stop_engine` homes before its idle proof, so a stop that fails it (-EIO) still shows row 0.
+- `owed_fault` (a 3D quarantine taken without the presenter) homes when the presenter-held call
+  comes.
+- A flip that failed after the AdjustFrame stores records the row first, so the quarantine homes
+  it.
+- The owner's `flip` function is renamed `display_flip`: it clashed with fbdev's `flip` state
+  in the one translation unit of `savage2d_test.c`, which did not compile on the integration
+  head.
+
+**2. The mode's own refresh (`fbdev_flip_timing`).** Taken once, when a lease starts to flip:
+1. `crtc`: the rate of the timing programmed with the mode (`display_refresh_millihz`, the
+   CRTCInfoBlock rate; 0 for the firmware default timing, whose rate the firmware does not
+   report).
+2. `retrace`: measured between two vertical retraces with the TSC.
+   - Engine method: the accelerator's `wait_vblank` twice, under the presenter, once per
+     lease.
+   - VBE method: two 4F07h BL=80h calls at the first display start, without the presenter.
+   - A result outside 5-50 ms is no retrace (a BIOS whose BL=80h does not wait, an emulated
+     CRTC) and is ignored.
+3. `edid-range`: the monitor's slowest accepted vertical rate. The running mode refreshes at
+   least that fast.
+4. `assumed`: 50 Hz.
+
+The settle waits `ceil(period)+1` ms of `g_ticks`, because both readings of the 1 ms tick can be
+up to 1 ms late. The round-4 bound (20 ms, compared with `>=`) was one tick short at exactly
+50 Hz. On the engine method a frame inside the period still waits for the engine's own retrace;
+on the VBE method it sleeps 1 ms at a time. Record: `[display] present flip=start ...
+refresh_mhz=<n> timing=crtc|retrace|edid-range|assumed`.
+
+**3. Captures read the page on screen.**
+- `fbdev_capture_rows` serves both the desktop CAPTURE and the SSH snapshot, and reads from
+  `capture_page`:
+  - row 0 through the device mapping;
+  - a VBE flip's second page through its CPU alias;
+  - an engine page through a dedicated uncached window over exactly the captured rows:
+    `vmm_replace_mmio` after the accelerator's sync, revoked before the presenter is released.
+    This covers a flipped lease and a CIUKI_ACCEL_FLIP page. The accelerator's offscreen rows
+    have no CPU mapping.
+- The window is reserved once.
+- The rows stay the owner's: the capture only reads them, with the engine idle.
+
+**4. Panic and fatal screen.**
+- `console_reclaim` (every `panic`, `panic_frame` and `df_handler`, before any panic line)
+  first calls `fbdev_panic_scanout_home`. The call is lock-free, with interrupts off, no
+  firmware and no engine wait.
+  - Every family that implements `accel_ops.flip` must provide the new
+    `accel_ops.panic_home`: a register-only reset to row 0. On the Savage this is
+    `SavageAdjustFrame(0,0)` through the error-safe home above.
+  - It is called whatever the bookkeeping says, so a flip interrupted between its register
+    write and its record is homed too.
+  - Families without `flip` never show another page.
+- The VBE method's display start is a BIOS call, and the panic may have interrupted the BIOS
+  VM: it is never made there. Instead `fatal_screen`, once the screen is drawn into row 0,
+  calls `fbdev_panic_mirror`, which copies row 0 into the second page through the
+  write-combined alias. The CRTC then shows the fatal screen on either page, including while a
+  4F07h was in flight.
+- A static test pins this order and the `.flip` -> `.panic_home` rule.
+
+**5. Per-mode masks in DirectDraw's mode list.**
+- The loader's inventory entry kept a zero spare byte. It now holds the mode's green mask size
+  (`green_size`, `boot_info.h`): VBE 3.0 linear modes use offset 56, otherwise offset 33, and
+  only direct-colour modes (memory model 6) set it.
+  - `bootinfo_validate` accepts 0-8 and requires 0 for 8-bit modes.
+  - An older loader's 0 keeps the old reading, 5:6:5.
+- `display_query` sets the new `CIUKI_DISPLAY_MODE_X1R5G5B5` (2) bit beside
+  `CIUKI_DISPLAY_MODE_LINEAR` (1, the old value) in `ciuki_display_mode.linear`. Only linear
+  modes get it, so every truth test of the field is unchanged.
+- DirectDraw keeps each hardware mode's pitch and bits (`dd_display.layout`). For each
+  enumerated 16-bit size, `dd_lease_mode_555` runs the desktop's lease chooser
+  (`ciuki_present_choose_mode` ranks). That size reports 7C00h/3E0h/1Fh when its lease lands on
+  a 1:5:5:5 mode, F800h/7E0h/1Fh otherwise.
+
+**Host evidence (round 5).**
+
+| Test | What | Old code |
+| --- | --- | --- |
+| `savage2d_test.c` (new loop, 16 and 32 bpp) | (a) quarantine by a failed DDX request with the error held: the register that carried the page is 0; (b) `panic_home`; (c) a 3D quarantine owed without the presenter, homed at `cursor_off`; (d) a stop whose idle proof fails returns -EIO with row 0 shown. | (a)-(c) fail without the held-error fix (3 checks, run recorded). |
+| `savage2d_test.c` (production owner through fbdev) | A lease flipped by `fbdev_flip_page/show` (method engine, page 64): `fbdev_panic_scanout_home` shows row 0; after showing the page again, a quarantine with a held error shows row 0 and fbdev releases its flip state. | Same. The test did not compile on the head (`flip` clash). |
+| `display_present_frames_test.c` `flip_frames` (engine and `-DFLIP_VBE_FIXTURE`) | Captures equal the shown page and differ from the other one (engine page through the capture window, VBE page through the alias, a CIUKI_ACCEL_FLIP page); a panic shows row 0 (engine) or mirrors the fatal screen into the second page (VBE). | Captures read row 0. |
+| same, `flip_timing` | Sources `crtc` 75 Hz (13,334 us), `retrace` (a CRTC model retracing every 16,667 us; measured), `edid-range` 56 Hz (17,858 us), `assumed` (20,000 us); a frame 1 ms after a flip sleeps exactly `period_ms-1` ms (VBE) or waits one retrace (engine). | Fixed 20 ms. |
+| `test_presenter_display.py` `test_panic_scanout_order` | Static: `console_reclaim` starts with the home; each panic entry reclaims before `fatal_screen`; `fatal_screen` mirrors after drawing and before the key wait; every `.flip=` initialiser in `drivers/video` has `.panic_home=`. | - |
+| `edid_loader_test.c` (assembled loader under x86emu) | `display_mode_copy` writes the green mask size: VBE 3.0 linear from offset 56, banked or VBE 2.0 from 33; 0 for an indexed mode. | Byte 11 was always 0. |
+| `test_loader_model.py` `test_inventory_green_mask_size` | Model and packed bytes; the source contains the asm sequence. | - |
+| `kernel_lib_test.c` | `bootinfo_validate`: green size 9 refused, 5 and 6 accepted, non-zero on an 8-bit mode refused. | `reserved` non-zero refused. |
+| `win32/ddraw/engine.c` `edid` | Inventory with a 1:5:5:5 640x480, a 5:6:5 800x600, a 32-bit 1024x768 and a banked 5:5:5 mode: 640x480 and 320x240 report 5:5:5, 800x600, 400x300, 1024x768 and 512x384 report 5:6:5; the ranker equals `ciuki_present_choose_mode` on 2,000 random inventories. | Always 5:6:5. |
+| `abi_layout_test.c` | `CIUKI_DISPLAY_MODE_LINEAR`/`X1R5G5B5` rows; `dd_mode_layout` and `dd_display.layout` offsets, `dd_display` 2,068 bytes. | - |
+
+**T23 records to check (round 5).**
+- `[display] present flip=start method=engine row=480 ... refresh_mhz=<n> timing=retrace` (the
+  T23 panel at its firmware timing; about 60,000) or `timing=crtc` after a refresh was chosen in
+  Display properties. `timing=assumed` on the T23 means the retrace measurement failed: report
+  it.
+- Stop the game with the engine quarantined (or the desktop restarted) while turning: the screen
+  comes back unshifted.
+- `ciuki-screenshot` while Half-Life flips: the picture is the current frame, not one frame
+  behind, and never a page being written.
+- Any panic during a flipped lease: the fatal screen is visible.

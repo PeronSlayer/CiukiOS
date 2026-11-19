@@ -171,8 +171,27 @@ int fbdev_flip_settle(uint32_t generation);
 int fbdev_flip_show(uint32_t generation, uint32_t page);
 /* Row 0 shown again and the second page released (lease end); idempotent. */
 void fbdev_flip_home(void);
+/* fx-hlplay round 5: the refresh period fbdev_flip_settle waits out and its
+ * source: "crtc" (the timing programmed with the mode: a VBE 3.0
+ * CRTCInfoBlock built from the EDID detailed timing, display.c), "retrace"
+ * (measured between two vertical retraces of the running CRTC: the engine's
+ * wait_vblank, or two VBE 4F07h BL=80h calls), "edid-range" (the monitor's
+ * slowest accepted vertical rate, EDID range limits descriptor) or "assumed"
+ * (50 Hz). 0 without a live flip of GENERATION. */
+uint32_t fbdev_flip_timing(uint32_t generation, const char **source);
+/* fx-hlplay round 5, panic path (core/console.c console_reclaim): interrupts
+ * off, no lock, no firmware, no engine wait. Every family that flips resets
+ * its display start to row 0 (accel_ops.panic_home). */
+void fbdev_panic_scanout_home(void);
+/* fx-hlplay round 5, panic path, after the fatal screen is drawn into row 0
+ * (core/fatal.c): the VBE method's display start is a BIOS call, never made
+ * with interrupts off, so the screen is copied into the second page too and
+ * shows whichever page the CRTC scans. */
+void fbdev_panic_mirror(void);
 /* Snapshot packed native bytes (row padding removed) into a buffer with
- * width*height*4 capacity. Caller retains the mode description for conversion. */
+ * width*height*4 capacity. Caller retains the mode description for conversion.
+ * fx-hlplay round 5: the rows are read from the page the display shows (a
+ * flipped lease's second page, a CIUKI_ACCEL_FLIP page), not always row 0. */
 int fbdev_capture(uint32_t generation, uint32_t *pixels, uint32_t capacity);
 /* fx-ota ssh: a band of native rows (ciuki-screenshot captures in bands). */
 int fbdev_capture_rows(uint32_t generation, unsigned first, unsigned rows, void *pixels, uint32_t capacity);

@@ -625,11 +625,20 @@ int savage_ddx_flip(struct savage_ddx *d, uint32_t row, bool wait)
     if (wait) { SavagePtr psav=&d->sav; VerticalRetraceWait(); }
     return operation_done(d);
 }
+/* fx-hlplay round 5: also after a transport error. port_write drops every
+ * register write once d->error holds the entry's first error (the X server
+ * convention above), so a quarantine caused by a failed DDX request left the
+ * display start on the flipped page. The display start program is two MMIO
+ * stores (SavageDoAdjustFrame) and no engine access; the retained error is
+ * restored afterwards. No wait and no lock: also the panic path. */
 void savage_ddx_scanout_home(struct savage_ddx *d)
 {
     if (!d || !d->mapped) return;
+    int retained=d->error;
+    d->error=0;
     gpScrn=&d->screen;
     SavageAdjustFrame(ADJUST_FRAME_ARGS(&d->screen,0,0));
+    if (retained) d->error=retained;
 }
 int savage_ddx_reset(struct savage_ddx *d)
 {

@@ -1,8 +1,46 @@
 /* Display objects, mode enumeration and lease state. SPDX-License-Identifier:
  * LGPL-2.1-or-later */
 #include "internal.h"
+#include <ciuki/abi.h>
 #include <w32/shims.h>
 static struct dd_device *exclusive;
+/* fx-hlplay round 5: the 16-bit layout a lease of WxH gets. The ranks are
+ * those of present_abi.h ciuki_present_choose_mode, the chooser the desktop
+ * runs for the lease (apps/desktop/desktop.c win32_lease): a linear
+ * 8/16/32-bit mode at least that large with a usable pitch; the exact size
+ * at 16 bits first, then an integer scale of at most 3 (an 8-bit mode last),
+ * then the smallest area. A 16-bit lease takes the chosen mode's own layout
+ * (W32_DISPLAY_GRANT_NATIVE16): 1:5:5:5 on a CIUKI_DISPLAY_MODE_X1R5G5B5
+ * mode. Without layout records nothing is chosen: 5:6:5, as before. */
+BOOL dd_lease_mode_555(const struct dd_display *dp, DWORD w, DWORD h) {
+  int best = -1;
+  DWORD rank = 4, area = 0;
+  if (!w || !h)
+    return 0;
+  for (DWORD i = 0; i < dp->count && i < DD_DISPLAY_MAX_MODES; i++) {
+    const struct dd_mode *m = &dp->modes[i];
+    const struct dd_mode_layout *l = &dp->layout[i];
+    if (!l->flags || /* present_abi.h tests the whole byte (LINEAR is set with every other bit) */
+        (m->bpp != 8 && m->bpp != 16 && m->bpp != 32) || m->width < w ||
+        m->height < h || l->pitch < m->width * (m->bpp / 8))
+      continue;
+    DWORD r = 2, a = m->width * m->height;
+    if (m->width == w && m->height == h && m->bpp == 16)
+      r = 0;
+    else if (m->width % w == 0 && m->height % h == 0 &&
+             m->width / w == m->height / h && m->width / w <= 3)
+      r = 1;
+    if (r && m->bpp == 8)
+      r = 3;
+    if (best < 0 || r < rank || (r == rank && a < area)) {
+      best = (int)i;
+      rank = r;
+      area = a;
+    }
+  }
+  return best >= 0 && dp->modes[best].bpp == 16 &&
+         (dp->layout[best].flags & CIUKI_DISPLAY_MODE_X1R5G5B5);
+}
 static void describe_mode(const struct dd_mode *m, DDDESC2 *out,
                           DWORD generation, BOOL x555) {
   w32_fill(out, 0, sizeof(*out));
@@ -141,7 +179,9 @@ static DDRESULT API enum_modes(DD *c, DWORD flags, const DDDESC *filter,
           filter->refresh != 60)))
       continue;
     DDDESC2 desc;
-    describe_mode(m, &desc, c->generation, 0);
+    /* fx-hlplay round 5: each mode in the layout its lease would get. */
+    describe_mode(m, &desc, c->generation,
+                  m->bpp == 16 && dd_lease_mode_555(&d->display, m->width, m->height));
     if (!(flags & DDEDM_REFRESHRATES))
       desc.old.flags &= ~DDSD_REFRESHRATE;
     given++;

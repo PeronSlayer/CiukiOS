@@ -489,7 +489,13 @@ _Static_assert(sizeof(struct dd_mode)==12,"dd_mode size");
 _Static_assert(__builtin_offsetof(struct dd_mode,width)==0,"dd_mode.width");
 _Static_assert(__builtin_offsetof(struct dd_mode,height)==4,"dd_mode.height");
 _Static_assert(__builtin_offsetof(struct dd_mode,bpp)==8,"dd_mode.bpp");
-_Static_assert(sizeof(struct dd_display)==1556,"dd_display size");
+_Static_assert(sizeof(struct dd_display)==2068,"dd_display size");
+/* fx-hlplay round 5: per-mode pitch and CIUKI_DISPLAY_MODE_* bits. */
+_Static_assert(sizeof(struct dd_mode_layout)==4,"dd_mode_layout size");
+_Static_assert(__builtin_offsetof(struct dd_mode_layout,pitch)==0,"dd_mode_layout.pitch");
+_Static_assert(__builtin_offsetof(struct dd_mode_layout,flags)==2,"dd_mode_layout.flags");
+_Static_assert(__builtin_offsetof(struct dd_mode_layout,reserved)==3,"dd_mode_layout.reserved");
+_Static_assert(__builtin_offsetof(struct dd_display,layout)==1556,"dd_display.layout");
 _Static_assert(__builtin_offsetof(struct dd_display,width)==0,"dd_display.width");
 _Static_assert(__builtin_offsetof(struct dd_display,height)==4,"dd_display.height");
 _Static_assert(__builtin_offsetof(struct dd_display,bpp)==8,"dd_display.bpp");
@@ -2019,6 +2025,8 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_display_capture.reserved",__builtin_offsetof(struct ciuki_display_capture,reserved),36u},
     {"constant.CIUKI_MONITOR_VERSION",CIUKI_MONITOR_VERSION,2u},
     {"constant.CIUKI_DISPLAY_MAX_MODES",CIUKI_DISPLAY_MAX_MODES,128u},
+    {"constant.CIUKI_DISPLAY_MODE_LINEAR",CIUKI_DISPLAY_MODE_LINEAR,1u},       /* fx-hlplay round 5 */
+    {"constant.CIUKI_DISPLAY_MODE_X1R5G5B5",CIUKI_DISPLAY_MODE_X1R5G5B5,2u},   /* fx-hlplay round 5 */
     {"constant.CIUKI_MONITOR_MAX_TIMINGS",CIUKI_MONITOR_MAX_TIMINGS,128u},
     {"constant.CIUKI_MONITOR_PANEL",CIUKI_MONITOR_PANEL,4u},
     {"constant.CIUKI_MONITOR_ACPI",CIUKI_MONITOR_ACPI,8u},

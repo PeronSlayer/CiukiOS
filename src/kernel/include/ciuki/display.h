@@ -9,6 +9,8 @@ const char *display_panel_source_label(uint32_t source);   /* 0 when none */
 void display_monitor_log(void);
 int display_monitor_acpi(const uint8_t *,unsigned,unsigned panel_flags);
 int display_refresh_query(struct ciuki_display_refresh *);
+/* fx-hlplay round 5: refresh of the programmed CRTC timing in mHz, 0 unknown. */
+uint32_t display_refresh_millihz(void);
 int display_query(struct ciuki_display_info *);
 int display_power_suspend(void);
 int display_power_resume(void);

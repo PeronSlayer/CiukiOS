@@ -568,6 +568,36 @@ class LoaderModelTests(unittest.TestCase):
                      'cmp byte [desktop_linear], 0', 'mov byte [desktop_linear], 1'):
             self.assertIn(text,source)
 
+    def test_inventory_green_mask_size(self):
+        # fx-hlplay round 5: each inventory entry carries the mode's green mask
+        # size (the kernel tells a 1:5:5:5 16-bit mode from a 5:6:5 one before
+        # setting it): the linear masks for a VBE 3.0 LFB mode, the banked
+        # ones otherwise, 0 for an indexed mode.
+        data=self.video();c=copy.deepcopy(data['controller']);base=data['modes'][0]
+        def mode(number,green,linear_green,bpp=16,attributes=None):
+            m=copy.deepcopy(base);m.update(mode=number,width=640,height=480,bpp=bpp,banked_pitch=640*((bpp+7)//8),
+                                           linear_pitch=640*((bpp+7)//8),memory_model=4 if bpp==8 else 6)
+            if attributes is not None: m['attributes']=attributes
+            m['masks']={'red':[5,10 if green==5 else 11],'green':[green,5],'blue':[5,0],'reserved':[1 if green==5 else 0,15]}
+            m['linear_masks']={'red':[5,10],'green':[linear_green,5],'blue':[5,0],'reserved':[1,15]}
+            return m
+        modes=[mode(0x110,5,5),mode(0x111,6,6),mode(0x101,0,0,bpp=8)]
+        c['version']=0x200
+        inv=model.display_inventory(c,modes)
+        self.assertEqual([(m['id'],m['green_size']) for m in inv['modes']],[(0x110,5),(0x111,6),(0x101,0)])
+        c['version']=0x300
+        modes[1]['linear_masks']['green']=[5,5]   # VBE 3.0 LFB layout comes from the Lin fields
+        banked=mode(0x113,6,0,attributes=base['attributes']&~0x80)
+        inv=model.display_inventory(c,modes+[banked])
+        self.assertEqual([(m['id'],m['green_size']) for m in inv['modes']],[(0x110,5),(0x111,5),(0x101,0),(0x113,6)])
+        packed=model.pack_display_inventory(inv)
+        self.assertEqual(packed[212+11],5)                # 0x110 entry (after the 212-byte header), byte 11
+        self.assertEqual(packed[212+12*2+11],0)           # the indexed entry
+        source=(ROOT/'src/boot/ciukldr/video.inc').read_text()
+        for text in ('    cmp byte [mode_buffer+27], 6\n    jne .done\n    mov bx, 33\n','    mov bx, 56\n.green:\n',
+                     '    mov al, [mode_buffer+bx]\n    mov [di+11], al\n'):
+            self.assertIn(text,source)
+
     def test_vbe_version_masks_capacity_address_and_flags(self):
         data=self.video();c=data['controller'];m=data['modes'][0]
         m['linear_pitch']=1

@@ -67,8 +67,13 @@ struct accel_ops {
      * at `row` (0 or an aligned page inside the offscreen rows) as the DDX's
      * AdjustFrame does, after the engine's queued work completed; `wait`
      * then waits for the next vertical retrace to start (the new address is
-     * latched there). -EINVAL for a row the driver cannot show. Last member. */
+     * latched there). -EINVAL for a row the driver cannot show. */
     int (*flip)(void *, uint32_t row, bool wait);
+    /* fx-hlplay round 5, required with flip: the panic path's display start
+     * reset to row 0 (core/console.c console_reclaim). Interrupts are off and
+     * no lock is taken: register writes only, no engine wait, no allocation,
+     * whatever request the panic interrupted. Last member. */
+    void (*panic_home)(void *);
 };
 struct vfs;
 /* -EOPNOTSUPP guarantees no submission and no modified pixels. Legacy

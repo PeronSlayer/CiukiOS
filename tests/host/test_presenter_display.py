@@ -42,6 +42,8 @@ class PresenterTests(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS fx-hlplay page flip (engine)',result.stdout)
+        for source in ('crtc','retrace','edid-range','assumed'):
+            self.assertIn('PASS fx-hlplay flip refresh (engine): source='+source,result.stdout)
         print(result.stdout,end='')
     def test_flip_vbe(self):
         # fx-hlplay round 4: the page flip without an accelerator (second page
@@ -50,7 +52,34 @@ class PresenterTests(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS fx-hlplay page flip (vbe)',result.stdout)
+        for source in ('crtc','retrace','edid-range','assumed'):
+            self.assertIn('PASS fx-hlplay flip refresh (vbe): source='+source,result.stdout)
         print(result.stdout,end='')
+    def test_panic_scanout_order(self):
+        # fx-hlplay round 5: every panic (panic, panic_frame, df_handler) goes
+        # through console_reclaim, whose first act shows row 0 again; the
+        # fatal screen mirrors itself into a VBE flip's second page once it
+        # is drawn; every family that flips by register has the panic reset.
+        console=(ROOT/'src/kernel/core/console.c').read_text()
+        body=console.split('void console_reclaim(void)\n{\n',1)[1]
+        self.assertTrue(body.startswith('    if (fbdev_panic_scanout_home) fbdev_panic_scanout_home();\n'))
+        output=(ROOT/'src/kernel/core/output.c').read_text()
+        for entry in ('void panic(const char *fmt, ...)','void panic_frame(struct trap_frame *tf, const char *why)',
+                      'void df_handler(void)'):
+            part=output.split(entry,1)[1].split('\n}\n',1)[0]
+            self.assertLess(part.index('console_reclaim();'),part.index('fatal_screen(&report);'))
+        fatal=(ROOT/'src/kernel/core/fatal.c').read_text().split('void fatal_screen(const struct fatal_report *r)',1)[1]
+        self.assertLess(fatal.index('console_write(text, n);'),fatal.index('fbdev_panic_mirror();'))
+        self.assertLess(fatal.index('fbdev_panic_mirror();'),fatal.index('restart_after'))
+        import re
+        flips=0
+        for path in (ROOT/'src/kernel/drivers/video').rglob('*.c'):
+            text=path.read_text(errors='replace')
+            for m in re.finditer(r'\.flip\s*=\s*(\w+)',text):
+                flips+=1
+                window=text[m.start():m.start()+400]
+                self.assertRegex(window,r'\.panic_home\s*=\s*\w+',f'{path}: accel_ops.flip without panic_home')
+        self.assertGreaterEqual(flips,1)
     def test_ssh_capture_bands(self):
         # fx-ota ssh review A: display_capture_system at 16/32/8 bpp inside
         # exact band and user buffers under ASan (overran at 16 bpp before).

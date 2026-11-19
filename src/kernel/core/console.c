@@ -815,8 +815,12 @@ void console_display_owned(bool owned)
 
 /* Panic path: plain stores, no lock; the panic lines repaint the console,
  * also on a quiet boot. */
+/* fx-hlplay round 5: the page the panic lines are drawn into is shown
+ * first (fbdev.h; weak for the host harnesses without fbdev). */
+#pragma weak fbdev_panic_scanout_home
 void console_reclaim(void)
 {
+    if (fbdev_panic_scanout_home) fbdev_panic_scanout_home();
     pinned_page=0;
     splash_stop();
     quiet = false;

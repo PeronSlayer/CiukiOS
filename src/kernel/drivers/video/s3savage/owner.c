@@ -346,7 +346,7 @@ static int fault(struct savage2d *s)
         if (s->ddx) (void)savage_ddx_cursor_quiesce(s->ddx);
         /* fx-deskaccel round 3: the CPU fallback draws row 0; show it again
          * (a display start register write, no engine access). */
-        if (s->scanout_row) { savage_ddx_scanout_home(s->ddx); s->scanout_row=0; }
+        if (s->scanout_row && s->ddx) { savage_ddx_scanout_home(s->ddx); s->scanout_row=0; }
         if (s->io.fault) s->io.fault(s->io.ctx);
         /* f2-92: a drawing request's failure flips the indicator; the
          * records are emitted after the presenter lock is released. */
@@ -1015,7 +1015,7 @@ static int wait_vblank(void *ctx)
 }
 /* fx-deskaccel round 3: accel_ops.flip, the DDX's AdjustFrame (ddx.c
  * savage_ddx_flip). Row 0 or a page wholly inside the engine-only rows. */
-static int flip(void *ctx, uint32_t row, bool wait)
+static int display_flip(void *ctx, uint32_t row, bool wait)   /* fx-hlplay round 5: not fbdev's `flip` */
 {
     struct savage2d *s=ctx;
     if (!s->active || s->quarantined || !s->ddx) return -EOPNOTSUPP;
@@ -1023,9 +1023,20 @@ static int flip(void *ctx, uint32_t row, bool wait)
         return -EINVAL;
     int e=savage_ddx_flip(s->ddx,row,wait);
     if (e==-22) return -EINVAL;
-    if (e) return fail(s,"upstream_flip");
+    /* fx-hlplay round 5: the display start may already hold the new row
+     * (an error after the AdjustFrame stores): the quarantine homes it. */
+    if (e) { if (row) s->scanout_row=row; return fail(s,"upstream_flip"); }
     s->scanout_row=row;
     return 0;
+}
+/* fx-hlplay round 5: accel_ops.panic_home. Interrupts off, no lock, no
+ * engine wait: only the display start register program, whatever state the
+ * engine (or a request interrupted by the panic) is in. */
+static void panic_home(void *ctx)
+{
+    struct savage2d *s=ctx;
+    if (s->ddx) savage_ddx_scanout_home(s->ddx);
+    s->scanout_row=0;
 }
 static int pattern_rect(void *ctx,const struct fb_rect *r,const uint8_t pattern[8],uint32_t fg,uint32_t bg)
 {
@@ -1124,8 +1135,11 @@ static int stop_engine(void *ctx)
 {
     struct savage2d *s=ctx;
     if (!s->touched) return s->cpu_safe ? 0 : sync_engine(s);
+    /* fx-deskaccel round 3; fx-hlplay round 5: before the idle proof, so a
+     * stop that fails it (-EIO, the engine kept) still shows row 0, which
+     * the CPU fallback draws. A display start write is no engine access. */
+    if (s->scanout_row && s->ddx) { savage_ddx_scanout_home(s->ddx); s->scanout_row=0; }
     if (sync_engine(s)) return -EIO;
-    if (s->scanout_row) { savage_ddx_scanout_home(s->ddx); s->scanout_row=0; }   /* fx-deskaccel round 3 */
     int e=s->ddx ? savage_ddx_close(s->ddx) : 0;
     if (e) return fail(s,"upstream_leave_vt");
     s->active=false;s->touched=false;s->cursor_loaded=false;s->mmio_saved=false;s->ddx=NULL;
@@ -1139,6 +1153,8 @@ static void owed_fault(struct savage2d *s)
     if (!s->fault_owed) return;
     s->fault_owed = false;
     if (s->ddx) (void)savage_ddx_cursor_quiesce(s->ddx);
+    /* fx-hlplay round 5: as fault() does, row 0 shown again for the CPU. */
+    if (s->scanout_row && s->ddx) { savage_ddx_scanout_home(s->ddx); s->scanout_row=0; }
     (void)sync_engine(s);
 
     if (s->io.fault) s->io.fault(s->io.ctx);
@@ -1205,7 +1221,7 @@ static int start_engine(struct savage2d *s,const struct savage_io *io,const stru
     s->ops=(struct accel_ops){s,sync_engine,copy_rect,fill_rect,pattern_rect,
         cursor_set,cursor_move,cursor_show,stop_engine,capabilities,cpu_ready,
         write_rect,offscreen_rows,set_pause,.verify_write=verify_write,.cursor_off=cursor_off,
-        .command_bits=command_bits,.command=command,.queued_commands=false,.wait_vblank=wait_vblank,.flip=flip};
+        .command_bits=command_bits,.command=command,.queued_commands=false,.wait_vblank=wait_vblank,.flip=display_flip,.panic_home=panic_home};
     s->drm_head=s->drm_count=0;s->drm_observed=0;gpu_ring_reset(s);
     s->scanout_row=0;   /* fx-deskaccel round 3: the mode set showed row 0 */
     s->event_pending=s->fault_owed=false;

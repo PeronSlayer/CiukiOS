@@ -64,6 +64,8 @@ extern const void *const dd_surface_vt[5][49];
 extern const void *const dd_palette_vt[],
     *const dd_clipper_vt[], *const dd_gamma_vt[], *const dd_color_vt[];
 extern const struct dd_backend dd_native_backend;
+/* fx-hlplay round 5 (device.c): a 16-bit lease of WxH is 1:5:5:5. */
+BOOL dd_lease_mode_555(const struct dd_display *, DWORD w, DWORD h);
 extern const struct dd_backend *dd_backend;
 extern struct dd_device *dd_devices;
 extern DWORD dd_bytes, dd_budget;

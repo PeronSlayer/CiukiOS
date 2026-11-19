@@ -6677,6 +6677,16 @@ DOS or delegated game display ownership
 
 ```c
 };
+```
+
+fx-hlplay round 5: bits of ciuki_display_mode.linear. LINEAR keeps its
+old value 1 (every truth test of the field is unchanged); X1R5G5B5 marks a
+linear 16-bit mode whose layout is 1:5:5:5 (VBE GreenMaskSize 5), so a
+program can tell it from a 5:6:5 mode before setting it.
+
+```c
+#define CIUKI_DISPLAY_MODE_LINEAR 1u
+#define CIUKI_DISPLAY_MODE_X1R5G5B5 2u
 struct ciuki_display_mode {
     uint16_t id;
     uint16_t width;
@@ -6684,7 +6694,12 @@ struct ciuki_display_mode {
     uint16_t bpp;
     uint16_t pitch;
     uint8_t linear;
-    uint8_t current;
+```
+
+CIUKI_DISPLAY_MODE_* bits
+
+```c
+uint8_t current;
 };
 struct ciuki_display_info {
     uint32_t version;

@@ -755,7 +755,22 @@ display_mode_copy:
     jz .banked
     inc ax
 .banked:
-    mov [di+10], ax ; linear=0/1, reserved=0
+    mov [di+10], ax ; linear=0/1, green_size=0
+    ; fx-hlplay round 5: green_size is the green mask size of a direct-colour
+    ; mode (VBE ModeInfoBlock GreenMaskSize, offset 33; LinGreenMaskSize,
+    ; offset 56, for a linear mode of VBE 3.0+: the fields fbdev_mode_decode
+    ; reads). It tells a 1:5:5:5 16-bit mode from a 5:6:5 one before it is set.
+    cmp byte [mode_buffer+27], 6
+    jne .done
+    mov bx, 33
+    test al, al
+    jz .green
+    cmp word [B(vbe_ctrl)+4], 0x300
+    jb .green
+    mov bx, 56
+.green:
+    mov al, [mode_buffer+bx]
+    mov [di+11], al
 .done:
     popa
     ret
