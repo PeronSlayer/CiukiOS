@@ -549,6 +549,15 @@ int desk_ping_tracked(const struct desktop *d, const struct desk_client *c)
     return c->channel>=0 && c->hello && c->minimized!=2 && !c->owned_sub &&
         (c->version!=DESK_V3_VERSION || c->window) && !exclusive_client(d,c);
 }
+/* fx-q3msg: the next PING of a tracked window. During a lease nobody sees
+ * the other windows' "Not responding"; they are asked every 5 s, not every
+ * second (each PING and PONG is a desktop turn). The verdict still needs
+ * 5 s without an answer after the PING. */
+uint64_t desk_ping_due(const struct desktop *d, const struct desk_client *c)
+{
+    uint64_t extra=d->v3_lease_state==1 ? DESK_LEASE_PING_NS-1000000000ull : 0;
+    return c->next_ping_ns>UINT64_MAX-extra ? UINT64_MAX : c->next_ping_ns+extra;
+}
 /* An exclusive renderer can leave ordinary window messages queued while it
  * draws. Neither that backlog nor a normal window PING is a hang verdict.
  * Reset the old verdict/deadline for every window of the process, including
@@ -2892,7 +2901,9 @@ void desk_heartbeat(struct desktop *d, uint64_t now)
     for (int i = 0; i < DESK_CLIENTS; i++) {
         struct desk_client *c = &d->clients[i];
         if (!desk_ping_tracked(d,c)) continue;
-        if (!c->ping_pending && c->ping_owed && now >= c->next_ping_ns && c->tx_count < DESK_TX_MAX) {
+        /* fx-idlework: only a window the desktop queued something for since
+         * its last PING; fx-q3msg: at the 5 s cadence during a lease. */
+        if (!c->ping_pending && c->ping_owed && now >= desk_ping_due(d,c) && c->tx_count < DESK_TX_MAX) {
             struct ciuki_message m;
             desk_message(&m, DESK_PING, 8); desk_put32(m.data + 4, ++c->serial);
             desk_queue(d, i, &m); c->ping_pending = 1; c->ping_queued = 1; c->ping_sent_ns = now; c->ping_owed = 0;

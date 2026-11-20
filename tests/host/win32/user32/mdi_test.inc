@@ -60,11 +60,13 @@ static void *mdi_outline_pixels;
 static UINT mdi_outline_bytes, mdi_outline_checks;
 static int32_t mdi_outline_backend(void *record, DWORD bytes) {
   struct ciuki_w32_header *header = record;
+  /* fx-q3msg: observed at GetMessage's entry (W32_S_LAUNCH_IDLE, always
+   * made, nothing is drawn before its first sent-message drain), not at that
+   * drain's W32_MSG_GET, which the queue status page skips with no send. */
   if (mdi_outline_pending && header->operation == W32_SYSTEM &&
       ((struct ciuki_w32_system_args *)record)->action == W32_S_LAUNCH_IDLE)
     mdi_outline_getmessage = 1;
-  if (mdi_outline_pending && mdi_outline_getmessage && header->operation == W32_MESSAGE &&
-      ((struct ciuki_w32_message_args *)record)->action == W32_MSG_GET) {
+  if (mdi_outline_pending && mdi_outline_getmessage) {
     mdi_outline_pending = mdi_outline_getmessage = 0;
     CHECK(GetCapture() == mdi_outline_target);
     CHECK(!memcmp(mdi_outline_pixels, u32_window(mdi_frame)->surface.pixels, mdi_outline_bytes));
@@ -1080,10 +1082,16 @@ static void mdi_outline_repaint(HWND h) {
   mdi_repaint_bytes = bytes;
   mdi_repaint_checks = 0;
   u32_backend.call = mdi_repaint_backend;
+  /* fx-q3msg: the probe injects the send inside GetMessage's W32_MSG_GET,
+   * which the queue status page skips while no send is queued; this
+   * interleaving runs with every call made. */
+  const volatile struct ciuki_w32_queue_status *(*page)(void) = u32_backend.queue_status;
+  u32_backend.queue_status = 0;
   PostMessageA(h, WM_KEYDOWN, VK_RIGHT, 0);
   PostMessageA(h, WM_KEYDOWN, VK_ESCAPE, 0);
   SendMessageA(h, WM_SYSCOMMAND, SC_MOVE, 0);
   u32_backend.call = ui_kernel_call;
+  u32_backend.queue_status = page;
   mdi_repaint_target = 0;
   RECT actual = local_rect(h);
   CHECK(mdi_repaint_checks == 1 && !mdi_repaint_pending && !GetCapture() && EqualRect(&actual, &start));

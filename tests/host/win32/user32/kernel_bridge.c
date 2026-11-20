@@ -48,10 +48,21 @@ void ui_kernel_init(void) {
     CHECK(!w32_vm_alloc(ui_threads[i]->process->memory, &a));
     buffers[i] = a.address;
   }
+  /* fx-q3msg: the personality mapped the production queue status page in
+   * both processes, so every USER test below runs with its skipped calls. */
+  CHECK(ui_processes[0]->w32->status_frame && ui_processes[1]->w32->status_frame);
   on_schedule = interleave;
   g_current = ui_threads[0]->task;
   g_current->state = T_RUNNING;
 }
+/* fx-q3msg: what USER reads at CIUKI_W32_QUEUE_STATUS in the current process. */
+const volatile struct ciuki_w32_queue_status *ui_kernel_queue_status(void) {
+  struct process *p = ui_threads[current_thread]->process;
+  return p->w32 && p->w32->status_frame ? P2V(p->w32->status_frame) : 0;
+}
+/* fx-q3msg: W32_MESSAGE and W32_SERVICE records this fixture served. */
+static unsigned queue_calls[16];
+unsigned ui_kernel_message_calls(unsigned action) { return action < 16 ? queue_calls[action] : 0; }
 void ui_kernel_switch(unsigned i) {
   CHECK(i < UI_THREADS);
   current_thread = i;
@@ -63,6 +74,7 @@ uint32_t ui_kernel_child_handle(uint32_t gui) {
   struct w32_process *s = ui_processes[1]->w32;
   s->gui = gui;
   s->input_idle = false;
+  w32_status_process(ui_processes[1]);   /* fx-q3msg: a reset latch is published */
   uint32_t h;
   CHECK(!w32_handle_install(ui_processes[0], s->identity, 0, false, &h));
   return h;
@@ -75,6 +87,7 @@ void ui_kernel_child_alive(uint32_t alive) {
 void ui_kernel_close_handle(uint32_t h) { CHECK(!w32_handle_close(ui_processes[0], h)); }
 uint32_t ui_kernel_child_feedback(uint32_t arm) {
   if (arm) ui_processes[1]->w32->launch_feedback_until=g_ticks+5000;
+  w32_status_process(ui_processes[1]);   /* fx-q3msg */
   return ui_processes[1]->w32->launch_feedback_until!=0;
 }
 void ui_kernel_child_wait(uint32_t pending, uint32_t timeout) {
@@ -111,6 +124,7 @@ int32_t ui_kernel_call(void *record, uint32_t bytes) {
   struct proc_thread *thread = ui_threads[current_thread];
   if (header->operation == W32_MESSAGE) {
     struct ciuki_w32_message_args *r = record, a = *r;
+    if (a.action < 15) queue_calls[a.action]++;
     if (refused_send && a.action == W32_MSG_START &&
         a.message.message == refused_send) {
       refused_send = 0;
@@ -164,7 +178,7 @@ int32_t ui_kernel_call(void *record, uint32_t bytes) {
   }
   if (header->operation == W32_SERVICE) {
     struct ciuki_w32_service_args *r = record;
-    if (r->action==W32_SVC_SESSION) return (int32_t)w32_service_call(thread,r);
+    if (r->action==W32_SVC_SESSION) { queue_calls[15]++; return (int32_t)w32_service_call(thread,r); }
     r->endpoint = 7;
     r->result = 1;
     return 0;
@@ -193,6 +207,7 @@ void ui_kernel_session_notify(uint32_t pid,uint32_t tid) {
   for (unsigned i=0;i<UI_THREADS;i++)
     if (ui_threads[i]->tid==tid && ui_threads[i]->process->pid==pid) {
       ui_threads[i]->w32->session_pending=true;
+      w32_status_thread(ui_threads[i]);   /* fx-q3msg: as the kernel's latch sites */
       w32_changed_wake();
     }
 }

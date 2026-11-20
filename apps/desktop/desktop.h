@@ -153,6 +153,12 @@ struct desk_vram_entry {
 #define DESK_LINKS_SCAN 1u
 #define DESK_LINKS_GAMES 2u
 #define DESK_FRAME_NS 16666667ull /* VBE does not expose measured refresh; conservative 60 Hz */
+/* fx-q3msg: while a program holds the full-screen lease (v3_lease_state 1)
+ * the desktop composes nothing; its own turns are input, client messages
+ * and these cadences: power, saver and services every 2 s, PINGs of the
+ * other windows every 5 s (T23 Quake III: 25-30 turns/s, 30-90 ms/s). */
+#define DESK_LEASE_TURN_NS 2000000000ull
+#define DESK_LEASE_PING_NS 5000000000ull
 /* fx-deskmotion: window zoom animation (minimise/restore, maximise/restore,
  * open, close, sheets): 200 ms (AnimateWindow's typical duration, NSWindow's
  * 0.20 s resize time, Compiz's zoom), two caption bands (the leading one and
@@ -401,6 +407,7 @@ static inline int desk_noactivate(const struct desk_client *c)
 { return c->window && (c->owned_sub || (c->v3_peer && c->owner_id)) && (c->v3_style&DESK_OWNED_NOACTIVATE); }
 struct desktop;
 int desk_ping_tracked(const struct desktop *, const struct desk_client *);
+uint64_t desk_ping_due(const struct desktop *, const struct desk_client *);   /* fx-q3msg */
 struct desk_ops {
     int (*send)(int, const struct ciuki_message *, uint32_t);
     int (*info)(int, struct ciuki_surface_info *);

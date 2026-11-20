@@ -526,7 +526,8 @@ early. `SetProcessAffinityMask` MUST accept mask 1 and fail other masks.
 | `0x00010000–0x6FFFFFFF` | Application region: EXE at its preferred base (usually `0x00400000`), application DLLs, heaps, stacks, TEBs, PEB, `VirtualAlloc`, section views, emulated surfaces. |
 | `0x70000000–0x7FFDFFFF` | Builtin DLL region: image sections of the builtin store at fixed, non-overlapping bases recorded in the store manifest. |
 | `0x7FFE0000–0x7FFE0FFF` | Shared user data page, read-only: tick count, interrupt time, system time, kept current by the kernel every millisecond. |
-| `0x7FFE1000–0x7FFFFFFF` | No access. |
+| `0x7FFE1000–0x7FFE1FFF` | Queue status page of this process, read-only (amendment fx-q3msg). |
+| `0x7FFE2000–0x7FFFFFFF` | No access. |
 | `0x80000000–0xBFFFFFFF` | Never mapped in a Win32 process. |
 
 **[F5]** An EXE without base relocations MUST load at its preferred base or
@@ -3553,3 +3554,95 @@ activation-context lookup in `CoGetClassObject`, a stub that returns FALSE
 - A message-only window (`HWND_MESSAGE`, used by Wine combase for the
   apartment window) is created as a hidden top-level window with a desktop
   wire; Windows 98 has no message-only windows.
+
+## Amendment fx-q3msg (2026-11-20): queue status page and the desktop during a lease
+
+### Evidence
+
+T23 boot 36 (build `cc274f922cd9`), Quake III (pid 90) in game, `[3d] ops`
+per second: `260.8` (W32_MESSAGE MARK) 1050-1550, `65535.64`
+(CHANNEL_RECV) 460-700, `65535.61` (INPUT_READ) 390-590, `512.9`
+(W32_SVC_SESSION) 380-580, `260.2` (GET) 370-560, `260.7` (SELECT)
+330-500; 5,800-6,500 kernel calls a second in all. An empty PeekMessage
+made seven to nine kernel calls: SESSION, GET (sent messages), the desktop
+channel read, the lease input read, two or three MARKs, SELECT and
+INPUT_IDLE. The desktop main thread (`[3d] tasks d:desktop#48`) used 27-33
+user and 7-12 kernel ms/s with no input and up to 97/21 with input, at
+25-30 loop turns a second, during the lease.
+
+### Sources
+
+- Wine 10.0 `dlls/win32u/message.c` `check_queue_bits` and `peek_message`
+  (https://gitlab.winehq.org/wine/wine/-/blob/wine-10.0/dlls/win32u/message.c;
+  read through the mirror raw.githubusercontent.com/wine-mirror/wine/wine-10.0):
+  the client reads its queue's `wake_mask`, `changed_mask`, `wake_bits`
+  and `changed_bits` from shared memory under a sequence lock and makes no
+  `get_message` server request when no bit of the filter is set and no
+  changed bit would be cleared; the request is still made when the last
+  real one is 3000 ms old ("avoid hung queue"). `NtUserPeekMessage` then
+  calls `flush_window_surfaces(TRUE)` and `NtYieldExecution()` on an empty
+  queue.
+- Wine 10.0 `server/protocol.def` `queue_shm_t`, `shared_object_t` (`seq`:
+  odd while the server writes) and `server/queue.c` `set_queue_bits`,
+  `clear_queue_bits` (the server writes the shared bits inside
+  `SHARED_WRITE_BEGIN/END`); `dlls/win32u/winstation.c` `get_shared_queue`
+  (the reader's sequence-lock retry).
+- Microsoft Windows 98 Resource Kit, chapter 25 "Win32-based Applications"
+  (each Win32 application has its own message queue) and chapter 28 "User"
+  (asynchronous input: the raw input thread passes each message to the
+  appropriate thread's queue). The Resource Kit does not describe how
+  PeekMessage checks the queue; Wine is the implementation reference.
+
+### Decisions
+
+1. Every Win32 process maps one read-only page at `CIUKI_W32_QUEUE_STATUS`
+   (`0x7FFE1000`, `struct ciuki_w32_queue_status` in `abi.h`), a private
+   section released with the process. The kernel owns it: one record per
+   thread that has a message queue (`queued` QS classes of queued records,
+   WM_QUIT counted as QS_POSTMESSAGE; `synthetic` MARK bits; `changed`
+   bits; `services` = a session, font or shell latch) and process flags
+   (`DESKTOP`: the desktop endpoint could return a message or the
+   hang-up, or the kernel cannot tell; `LEASE`: routed lease input waits;
+   `IDLE`: input-idle latch set and launch feedback over). The program
+   cannot write, protect, free or allocate over it.
+2. The kernel writes a record before the wake of every change that sets
+   a bit (enqueue, MARK, QUIT, the session latch sites), and after every
+   W32_MESSAGE and W32_SVC_SESSION call of the thread; the process flags
+   at every `w32_changed_wake` and after the native CHANNEL_RECV and
+   INPUT_READ of a Win32 thread. A value can be stale only towards
+   "something pending" (one more call), never towards "nothing": every
+   change that can make a call return something passes through these
+   points, as `w32_changed_wake` is already required for every
+   MsgWaitForMultipleObjects wake.
+3. USER makes a call only when the page shows that its answer could be
+   something: SESSION when `services` is set; GET (sent messages) when
+   QS_SENDMESSAGE is queued or changed; SELECT when the filter's classes
+   are queued or changed; MARK when it changes a bit; INPUT_IDLE until
+   `IDLE`; the desktop channel read when `DESKTOP` is set or the page names
+   another endpoint; the lease read when `LEASE` is set. Without the page
+   (backend hook NULL) every call is made. As Wine, one PeekMessage at
+   least every 3 s makes every call whatever the page shows.
+4. The empty-queue yield stays (Wine `NtYieldExecution`, ReactOS
+   `co_IntGetPeekMessage`; fx-hlplay): it is the one kernel entry left in
+   an empty PeekMessage(PM_REMOVE) loop of a GUI process.
+5. While a program holds the full-screen lease (`v3_lease_state` 1) the
+   desktop does no work for the hidden screen: no scene, stack or taskbar
+   reconcile (the revoke damages the whole screen), no display inventory
+   re-query, no desktop-folder poll, the Win32 restart poll every 5 s
+   instead of 500 ms, the power/services cadence and the saver poll every
+   2 s instead of 1 s, PINGs of the other windows every 5 s instead of 1 s
+   (the "Not responding" verdict still needs 5 s without an answer).
+
+### Expected T23 records
+
+- `[3d] ops pid=<game>`: `260.8`, `260.2`, `260.7`, `512.9`, `65535.64`,
+  `65535.61` fall from hundreds or thousands a second to the number of
+  messages and input records actually delivered (none with no input); with
+  the latch set an empty PeekMessage loop leaves only the yield
+  (`266.6`, W32_S_YIELD).
+- `[3d] calls pid=<game> syscalls=` from 5,800-6,500 to well under 1,000
+  a second in game; `[3d] prof` `c02bd000` (`schedule`/`rq_pop`) and
+  `c05ec000` (`w32_message_call`) samples down accordingly.
+- `[3d] tasks d:desktop#48` with no input from 27-33/7-12 to a few ms/s;
+  `d:desktop#53` (folder worker) from 19-31 kernel ms/s to near zero.
+

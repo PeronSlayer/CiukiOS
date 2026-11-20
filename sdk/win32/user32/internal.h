@@ -216,6 +216,11 @@ struct u32_thread {
   HWND key_window, translate_window;
   DWORD key_time, translate_time, key_lparam;
   LPARAM message_extra; /* fx-gap61 w32r4: Get/SetMessageExtraInfo (w32r4_ports.c) */
+  /* fx-q3msg: this thread's record in the queue status page (index + 1),
+   * and Wine's guard: a PeekMessage at least every 3 s makes every call. */
+  UINT queue_slot;
+  BOOL queue_bypass;
+  DWORD queue_checked;
 };
 struct u32_timer {
   DWORD tid;
@@ -248,6 +253,9 @@ struct u32_backend {
   /* fx-hlplay (optional): give the rest of the quantum to another ready
    * thread (W32_S_YIELD, as SwitchToThread). */
   void (*yield)(void);
+  /* fx-q3msg (optional): the process's read-only queue status page (abi.h
+   * CIUKI_W32_QUEUE_STATUS), or NULL; without it every call is made. */
+  const volatile struct ciuki_w32_queue_status *(*queue_status)(void);
 };
 extern struct u32_backend u32_backend;
 extern struct u32_window u32_windows[U32_WINDOWS];
@@ -269,6 +277,11 @@ void u32_block_end(const struct u32_wait_hooks *);
   int u32_guard __attribute__((cleanup(u32_unlock))) = (u32_lock(), 0)
 void u32_gdi_ensure(void);
 void u32_set_backend(const struct u32_backend *);
+/* fx-q3msg: queue status page and records (messages.c); NULL means "make
+ * the call". u32_queue_record is the calling thread's, outside the 3 s guard. */
+const volatile struct ciuki_w32_queue_status *u32_queue_page(void);
+const volatile struct ciuki_w32_queue_thread *u32_queue_record(void);
+const volatile struct ciuki_w32_queue_thread *u32_queue_record_for(DWORD tid);
 void *u32_alloc(DWORD);
 void u32_free(void *);
 BOOL u32_fail(DWORD);

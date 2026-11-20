@@ -934,7 +934,7 @@ static int map_area(struct uaddr *u, uint32_t base, uint32_t bytes, uint32_t pro
     if (err)
         return err;
     if (!span(base, bytes, &end) || base < (u->win32 ? CIUKI_W32_LOW : CIUKI_IMAGE_BASE) ||
-        (u->win32 && end > CIUKI_W32_SHARED + PAGE_SIZE))
+        (u->win32 && end > CIUKI_W32_QUEUE_STATUS + PAGE_SIZE))
         return -EINVAL;
     /* Metadata service pins serialize insertion too: otherwise a peer could
      * invalidate a prepared split's extent-count debit while its walker
@@ -1789,7 +1789,7 @@ int ua_w32_change(struct uaddr *u, uint32_t base, uint32_t bytes,
                   uint32_t operation, uint32_t protect, uint32_t native, bool internal)
 {
     uint32_t end;
-    if (!u->win32 || !span(base, bytes, &end) || end > CIUKI_W32_SHARED + PAGE_SIZE)
+    if (!u->win32 || !span(base, bytes, &end) || end > CIUKI_W32_QUEUE_STATUS + PAGE_SIZE)
         return -EINVAL;
     if (pinned(u, base, end)) return -EBUSY;
     struct ua_extent *first = ua_find(u, base);

@@ -60,6 +60,7 @@ class KernelCoreTests(unittest.TestCase):
         self.assertIn('w32 core: checks=',result.stdout)
         # fx-bc-nw4: mapped views of a network file (dirty-only flush, reread).
         self.assertIn('w32 network section: dirty-only flush, reread after the last view PASS',result.stdout)
+        self.assertIn('w32 queue status page: read-only mapping, post/select/quit/send/session/idle publication, thread record reuse, release PASS',result.stdout)   # fx-q3msg
         print(result.stdout,end='')
 
     def test_tray_session_services(self):

@@ -747,7 +747,9 @@ static void restart_idle_poll(struct desktop *d,uint64_t now)
             if(!pthread_mutex_trylock(&launch_lock)){
                 active|=pending.ready;pthread_mutex_unlock(&launch_lock);
             }else active=1;
-            unsigned interval=active?DESK_RESTART_IDLE_MS:DESK_RESTART_QUIET_MS;
+            /* fx-q3msg: a full-screen lease holder's own windows made it "active":
+             * a broker RPC, two completion wakes and a record every 500 ms. */
+            unsigned interval=active && d->v3_lease_state!=1?DESK_RESTART_IDLE_MS:DESK_RESTART_QUIET_MS;
             if(now-idle_last<interval)return;
         }
     }
@@ -899,7 +901,8 @@ uint64_t desk_w32_storage_deadline(void)
         else {
             int active=!!__atomic_load_n(&launch_inflight,__ATOMIC_ACQUIRE);
             for(unsigned i=0;i<DESK_CLIENTS;i++)if(owner->clients[i].v3_win32_hwnd){active=1;break;}
-            poll=(idle_last+(active?DESK_RESTART_IDLE_MS:DESK_RESTART_QUIET_MS))*1000000ull;
+            /* fx-q3msg: the quiet interval during a lease (restart_idle_poll). */
+            poll=(idle_last+(active && owner->v3_lease_state!=1?DESK_RESTART_IDLE_MS:DESK_RESTART_QUIET_MS))*1000000ull;
         }
         if(poll<next)next=poll;
     }

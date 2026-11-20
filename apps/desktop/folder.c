@@ -998,8 +998,10 @@ static void poll_service(struct desktop *d)
     /* fx-t26 review: img26's directory-compare ran through a whole
      * full-screen DOS session on the desktop's 5 % background share. The
      * folder is not on screen then; polling resumes when the display does. */
+    /* fx-q3msg: nor during a full-screen lease (T23 Quake III: worker #53
+     * 19-31 ms/s listing the directory, a copy and a wake each second). */
     if (!w->ready && !w->pending && !w->busy && !d->sh.want_power && !desk_display_refused(d) &&
-        d->now_ns-f->poll_ns>=1000000000ull) {
+        d->v3_lease_state!=1 && d->now_ns-f->poll_ns>=1000000000ull) {
         struct fm_entry *copy=m->count ? fm_entries_dup(m->entries,m->count,m->count) : NULL;   /* names in the copy's own pool */
         if (m->count && !copy) { pthread_mutex_unlock(&w->lock); return; }
         fm_entries_free(w->snapshot.entries); w->snapshot.entries=copy; w->snapshot.capacity=m->count;

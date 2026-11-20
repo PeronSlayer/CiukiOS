@@ -276,8 +276,16 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     /* fx-idlework2: the saver (idle deadlines, its frames, a due policy
      * query), the backlight's fallback cadence and the open power reader
      * (shell.c desk_idle_wake); with /dev/session nothing here is periodic. */
-    if (d->shell && !d->power.state) loop_deadline(now,desk_idle_wake(d,now,desk_display_refused(d)),&wait);
-    if (links_watch_due) loop_deadline(now,links_watch_due,&wait);   /* fx-idlework2: a watched shortcut folder changed */
+    if (d->shell && !d->power.state) {
+        uint64_t idle=desk_idle_wake(d,now,desk_display_refused(d));
+        /* fx-q3msg: the saver is suppressed during a lease; the fallback
+         * (polled) cadence waits for the lease turn. */
+        if (d->v3_lease_state==1 && idle<now+DESK_LEASE_TURN_NS) idle=now+DESK_LEASE_TURN_NS;
+        loop_deadline(now,idle,&wait);
+    }
+    /* fx-idlework2: a watched shortcut folder changed. fx-q3msg: its scan
+     * waits for the lease's end (desk_links_refresh is lease-gated). */
+    if (links_watch_due && d->v3_lease_state!=1) loop_deadline(now,links_watch_due,&wait);
     reason=PAUSE_PING;
     for (int i=0;i<DESK_CLIENTS;i++) {
         const struct desk_client *c=&d->clients[i];
@@ -288,7 +296,7 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
          * desktop ran 190-320 turns/s (top=ping) and took 52 % of the CPU
          * for the six minutes the installer kept its hidden folder windows. */
         if (!desk_ping_tracked(d,c)) continue;
-        if (!c->ping_pending && c->ping_owed && c->tx_count<DESK_TX_MAX) loop_deadline(now,c->next_ping_ns,&wait);   /* fx-idlework */
+        if (!c->ping_pending && c->ping_owed && c->tx_count<DESK_TX_MAX) loop_deadline(now,desk_ping_due(d,c),&wait);   /* fx-idlework, fx-q3msg */
         else if (c->ping_pending && !c->ping_queued && !c->unresponsive) loop_deadline(now,c->ping_sent_ns+5000000000ull,&wait);
     }
     if (desk_modal_alert_deadline(d)!=UINT64_MAX) { reason=PAUSE_TIMER; loop_deadline(now,desk_modal_alert_deadline(d),&wait); }
@@ -1798,6 +1806,12 @@ static int display_apply(struct desktop *d, uint16_t id)
  * surface private and lets the kernel watchdog restore its previous mode. */
 static void display_poll(struct desktop *d)
 {
+    /* fx-q3msg: a lease in another mode changed the counter, and every
+     * turn re-read the 128-mode inventory and a refused framebuffer query
+     * without updating it. The holder's return bumps the counter again
+     * (display_present_returned); a kernel revoke is found by
+     * desk_w32_presenter_poll, which then ends the lease state. */
+    if (d->v3_lease_state==1) return;
     uint32_t counter;
     if (read(d->display, &counter, sizeof(counter)) != sizeof(counter)) return;
     if (counter==d->display_counter) return;
@@ -5309,8 +5323,11 @@ int main(int argc, char **argv)
             /* fx-idlework: the tray clock changes once a minute (Windows 98's
              * taskbar clock shows no seconds and sleeps to the next minute);
              * one wake a second only while it shows seconds or a disk scan
-             * reports its progress. Before, every idle second woke the loop. */
+             * reports its progress. Before, every idle second woke the loop.
+             * fx-q3msg: the clock is lease-gated (nothing is composed), so a
+             * lease never turns the loop faster than its 2 s turn. */
             uint64_t edge=desktop_clock_edge_ns(d->sh.cfg.clock_seconds || storage_scan_watched());
+            if (d->v3_lease_state==1 && edge<DESK_LEASE_TURN_NS) edge=DESK_LEASE_TURN_NS;
             if (edge<wait) wait=edge;
         }
         /* +1: the SerialKeys port (fx-bc-acc1); fx-idlework2: +2 /dev/session and /dev/net, +LINKS_WATCH_MAX folder watches */

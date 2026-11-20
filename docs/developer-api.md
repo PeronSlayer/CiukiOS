@@ -10104,6 +10104,67 @@ struct ciuki_w32_shared {
 };
 ```
 
+fx-q3msg (2026-11-20): per-process read-only queue status page at
+CIUKI_W32_QUEUE_STATUS, the model of Wine 10.0's queue_shm_t
+(server/protocol.def; dlls/win32u/message.c check_queue_bits). The kernel
+writes it whenever a queue, a session latch, the desktop channel or the
+lease input of the process changes; USER reads it to skip every W32_MESSAGE,
+W32_SERVICE and channel call whose answer would be "nothing". A value may
+be stale only towards "something pending" (one extra call), never towards
+"nothing". threads[] has one record per thread that owns a message queue
+(tid 0: free); queued/synthetic/changed are the kernel queue's QS classes
+of queued records (WM_QUIT counts as QS_POSTMESSAGE), its MARK bits and its
+changed bits. desktop is the desktop endpoint (descriptor + 1, 0: none).
+
+```c
+#define CIUKI_W32_QUEUE_STATUS 0x7FFE1000u
+#define CIUKI_W32_QUEUE_VERSION 1u
+#define CIUKI_W32_QUEUE_THREADS 64u
+#define CIUKI_W32_QUEUE_DESKTOP 1u
+```
+
+flags: desktop channel readable, hung up or not linked
+
+```c
+#define CIUKI_W32_QUEUE_LEASE 2u
+```
+
+flags: routed lease input records waiting
+
+```c
+#define CIUKI_W32_QUEUE_IDLE 4u
+```
+
+flags: input-idle latch set and launch feedback over
+
+```c
+#define CIUKI_W32_QUEUE_SESSION 1u
+```
+
+services: W32_SVC_SESSION has a latch to return
+
+```c
+struct ciuki_w32_queue_thread {
+    uint32_t tid;
+    uint32_t sequence;
+    uint32_t queued;
+    uint32_t synthetic;
+    uint32_t changed;
+    uint32_t services;
+    uint32_t reserved0;
+    uint32_t reserved1;
+};
+
+struct ciuki_w32_queue_status {
+    uint32_t version;
+    uint32_t sequence;
+    uint32_t flags;
+    uint32_t desktop;
+    uint32_t reserved[4];
+    struct ciuki_w32_queue_thread threads[CIUKI_W32_QUEUE_THREADS];
+};
+```
+
 F6 approved extension, 2026-10-20; public integers are SDK-owned.
 
 ```c

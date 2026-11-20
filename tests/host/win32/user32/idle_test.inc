@@ -85,6 +85,12 @@ static void test_creating_window_ping(void) {
 static void test_idle_timer_race(void) {
   discard();
   u32_backend.call=idle_backend_call;
+  /* fx-q3msg: the probe advances the clock at the first MARK call, so this
+   * race runs with every call made (no queue status page). With the page a
+   * MARK that changes no bit is skipped, and the due-timer MARK after it is
+   * still made (user32_test.c test_queue_status: a due timer). */
+  const volatile struct ciuki_w32_queue_status *(*page)(void)=u32_backend.queue_status;
+  u32_backend.queue_status=0;
   const UINT periods[]={10,55,1000};
   for(UINT i=0;i<3;i++) {
     MSG m;uint64_t deadline;DWORD start=ui_kernel_ticks();
@@ -100,7 +106,7 @@ static void test_idle_timer_race(void) {
     CHECK(PeekMessageA(&m,0,0,0,PM_REMOVE) && m.message==WM_TIMER && m.wParam==91);
     CHECK(KillTimer(windows[0],91));
   }
-  u32_backend.call=ui_kernel_call;
+  u32_backend.call=ui_kernel_call;u32_backend.queue_status=page;
   puts("TRACE fx-w32idle-r2 timer publication race: 10/55/1000 ms, no sleep");
 }
 static struct w32r_reply idle_session_call(UINT action, const DWORD *order, DWORD bytes) {

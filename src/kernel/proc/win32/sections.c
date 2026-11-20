@@ -1024,6 +1024,59 @@ int w32_shared_map(struct process *p)
     w32_release(o);
     return err;
 }
+/* fx-q3msg: one read-only queue status page per Win32 process at
+ * CIUKI_W32_QUEUE_STATUS (Wine 10.0 maps a queue_shm_t per message queue
+ * read-only into its client). A private section of kind 5 owns the frame: the
+ * extent keeps it while the address space lives, and p->w32->status keeps it
+ * until w32_status_unmap, so the kernel never writes a freed frame. */
+#pragma weak w32_status_process
+int w32_status_map(struct process *p)
+{
+    if (!p->w32) return -EINVAL;
+    struct w32_object *o = w32_object_new(W32_OBJ_SECTION);
+    if (!o)
+        return -ENOMEM;
+    int err = section_initialize(o, 5, PAGE_SIZE, W32_PAGE_READONLY);
+    uint32_t page = err ? 0 : section_page(o->u.section, 0);
+    if (!err && !page) err = -ENOMEM;
+    if (!err) err = ua_map_at(p->memory, CIUKI_W32_QUEUE_STATUS, PAGE_SIZE, 0, PROT_READ, UA_W32, 0);
+    if (!err) {
+        struct ua_extent *e = ua_find(p->memory, CIUKI_W32_QUEUE_STATUS);
+        e->w32_allocation = CIUKI_W32_QUEUE_STATUS;
+        e->w32_allocation_protect = W32_PAGE_READONLY;
+        e->w32_protect = W32_PAGE_READONLY;
+        e->prot = PROT_READ;
+        e->w32_state = W32_MEM_COMMIT;
+        e->w32_type = W32_MEM_MAPPED;
+        e->w32_locked = true;
+        e->shared = (struct ua_shared) {
+            .object = o, .retain = shared_section_retain, .release = shared_section_release
+        };
+        w32_retain(o);
+        err = ua_w32_bind(p->memory, CIUKI_W32_QUEUE_STATUS, page, PROT_READ, true);
+    }
+    if (err) {
+        w32_release(o);
+        return err;
+    }
+    ((volatile struct ciuki_w32_queue_status *)P2V(page))->version = CIUKI_W32_QUEUE_VERSION;
+    uint32_t f = irq_save();
+    p->w32->status = o;
+    p->w32->status_frame = page;
+    irq_restore(f);
+    if (w32_status_process) w32_status_process(p);
+    return 0;
+}
+void w32_status_unmap(struct process *p)
+{
+    if (!p->w32 || !p->w32->status) return;
+    uint32_t f = irq_save();
+    struct w32_object *o = p->w32->status;
+    p->w32->status = 0;
+    p->w32->status_frame = 0;
+    irq_restore(f);
+    w32_release(o);
+}
 
 /* Reuse the seed views at startup; all subsequent DLLs use the same immutable
  * section cache. A relocated view retains unrelocated shared backing. */

@@ -1771,6 +1771,11 @@ extern void desk_sescreen_reconcile(struct desktop *) __attribute__((weak));
 void desk_scene_reconcile(struct desktop *d)
 {
     if (desk_sescreen_reconcile) desk_sescreen_reconcile(d);
+    /* fx-q3msg: nothing is composed while a program holds the screen. The
+     * window, stack and taskbar damage of the lease waits for its end (the
+     * revoke damages the whole screen and invalidates the scanout), instead
+     * of 3K+5 client-table scans on every turn (T23 Quake III). */
+    if (d->v3_lease_state!=1) {
     for (int i=0;i<DESK_CLIENTS;i++) {
         struct desk_client *c=&d->clients[i];
         struct desk_shown *s=&d->shown[i];
@@ -1804,6 +1809,7 @@ void desk_scene_reconcile(struct desktop *d)
     }
     desk_stack_damage(d);
     if (d->shell && desk_shell_reconcile) desk_shell_reconcile(d);
+    }
     if (desk_access_reconcile) desk_access_reconcile(d);
 }
 void desk_caption_damage(struct desktop *d,int index)

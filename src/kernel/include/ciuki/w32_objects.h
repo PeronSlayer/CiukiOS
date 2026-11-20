@@ -39,6 +39,11 @@ struct w32_process {
     uint32_t peak_handles, peak_threads, exit_reason;
     struct w32_diagnostic_state *diagnostics;
     bool closing, gui, input_idle;
+    /* fx-q3msg: the queue status page at CIUKI_W32_QUEUE_STATUS (its
+     * section, retained until w32_process_cleanup, and its frame; the frame
+     * is cleared with interrupts off before the section is released). */
+    struct w32_object *status;
+    uint32_t status_frame;
     bool service_pending; /* accepted client retired: server must drain its hangup */
     uint64_t launch_feedback_until; /* monotonic ms; zero after presentation/idle */
     /* fx-w32first2: the loader's work until the start ended (first frame,
@@ -98,6 +103,7 @@ struct w32_thread {
     bool session_pending;
     bool font_pending;
     bool shell_pending;
+    uint32_t status_slot; /* fx-q3msg: queue status record + 1, 0: none */
     uint32_t terminate_code;
     int32_t relative_priority;
     /* fx-q3kernel: the file-cost-window's breakdown (w32_file_call): kernel
@@ -232,6 +238,15 @@ void w32_timer_poll(void);
 void w32_timer_changed(void); /* fx-syswait: a waitable timer was armed; waiters recompute their deadline */
 bool w32_service_ready(struct proc_thread *, bool desktop);
 uint32_t w32_message_call(struct proc_thread *t, struct ciuki_w32_message_args *a);
+/* fx-q3msg: queue status page (sections.c maps it, message.c writes it). */
+int w32_status_map(struct process *p);
+void w32_status_unmap(struct process *p);
+void w32_status_thread(struct proc_thread *t);   /* the thread's queue record */
+void w32_status_threads(void);                   /* every record (rare latch changes) */
+void w32_status_process(struct process *p);      /* desktop, lease and idle flags */
+void w32_status_refresh(void);                   /* flags of every process (w32_changed_wake) */
+void w32_status_forget(struct proc_thread *t);   /* thread cleanup */
+bool w32_status_desktop(struct process *p);      /* service.c: desktop channel needs a read */
 void w32_messages_thread_died(struct proc_thread *t);
 void w32_queue_destroy(struct w32_object *o);
 uint32_t w32_queue_bits(struct proc_thread *t);

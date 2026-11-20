@@ -5,6 +5,7 @@
 #include <ciuki/w32_objects.h>
 #include <ciuki/files.h>
 #include <ciuki/supervisor.h> /* fx-w32first2: the session desktop */
+#pragma weak w32_status_map
 /* fx-w32first2: weak for the personality RAM fixtures (no scheduler). */
 extern void task_start_boost(const struct process *, uint64_t) __attribute__((weak));
 extern bool task_process_foreground(const struct process *) __attribute__((weak));
@@ -256,6 +257,7 @@ int w32_spawn(struct process *p, const struct ciuki_file *file, const struct pro
     uint32_t version[4] = {4, 10, 2222, 1};
     if (!err) err = ua_write(p->memory, p->w32_peb + 0xa4, version, sizeof(version));
     if(!err)err=w32_shared_map(p);
+    if(!err && w32_status_map)err=w32_status_map(p);   /* fx-q3msg: queue status page */
     struct proc_thread *t = 0;
     if (!err) err = proc_thread_prepare(p, entry, p->w32_peb, 0, 0, 0, mask, true, &t);
     if (!err) {

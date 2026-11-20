@@ -3,6 +3,7 @@
 #include <ciuki/kernel.h>
 #include "../../probes/play_observer.h"
 #pragma weak play_runtime_diagnostic
+#pragma weak w32_status_process
 #include <ciuki/security.h>
 #include <ciuki/cpu.h>
 #include <ciuki/w32_objects.h>
@@ -323,4 +324,8 @@ void w32_native_call_end(uint32_t nr,uint64_t start,uint64_t blocked)
     if (!g_current->w32_wait_kind && g_current->blocked_ticks>blocked &&
         (nr==CIUKI_SYS_CHANNEL_SEND || nr==CIUKI_SYS_CHANNEL_RECV)) g_current->w32_wait_kind=6;
     w32_latency_record(g_current,thread,start,w32_now(),blocked,W32_NATIVE_DIAGNOSTIC,nr);
+    /* fx-q3msg: a read of the desktop channel or of the lease input may
+     * have emptied it; the queue status page follows (no wake is due). */
+    if ((nr==CIUKI_SYS_CHANNEL_RECV || nr==CIUKI_SYS_INPUT_READ) && w32_status_process)
+        w32_status_process(thread->process);
 }

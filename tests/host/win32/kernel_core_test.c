@@ -1678,6 +1678,111 @@ static void test_shared_tick(void)
     printf("w32 shared tick: extents=%u+%u old_walk_steps=%u old_host_cycles=%llu new_walk_steps=0 new_host_cycles=%llu PASS\n",
            extents,small,old_steps,(unsigned long long)old_cycles,(unsigned long long)new_cycles);
 }
+/* fx-q3msg: the per-process queue status page (abi.h CIUKI_W32_QUEUE_STATUS,
+ * Wine 10.0 queue_shm_t). Mapped read-only by the personality, written by the
+ * kernel on every queue change before the change's wake, released with the
+ * process. USER skips a call only on what this page shows. */
+static volatile struct ciuki_w32_queue_thread *status_record(volatile struct ciuki_w32_queue_status *s, uint32_t tid)
+{
+    for (unsigned i = 0; i < CIUKI_W32_QUEUE_THREADS; i++)
+        if (s->threads[i].tid == tid) return &s->threads[i];
+    return 0;
+}
+static void test_queue_status_page(void)
+{
+    struct process *p, *o;
+    struct proc_thread *t = object_process(proc_supervisor(), &p), *x = object_process(proc_supervisor(), &o), *u;
+    CHECK(!proc_thread_prepare(p, 0x401000, 0, 0, 0, 0, 0, true, &u));
+    CHECK(p->w32->status && p->w32->status_frame && o->w32->status_frame != p->w32->status_frame);
+    volatile struct ciuki_w32_queue_status *s = P2V(p->w32->status_frame), *so = P2V(o->w32->status_frame);
+    CHECK(s->version == CIUKI_W32_QUEUE_VERSION && (s->flags & CIUKI_W32_QUEUE_DESKTOP) && !s->desktop);
+    /* Read-only, committed and fixed: the program cannot write, protect or free it. */
+    CHECK(ua_range(p->memory, CIUKI_W32_QUEUE_STATUS, PAGE_SIZE, PROT_READ));
+    CHECK(!ua_range(p->memory, CIUKI_W32_QUEUE_STATUS, 4, PROT_WRITE));
+    struct ciuki_w32_memory_info info;
+    CHECK(!w32_vm_query(p->memory, CIUKI_W32_QUEUE_STATUS, &info) && info.state == W32_MEM_COMMIT &&
+          info.type == W32_MEM_MAPPED && info.protect == W32_PAGE_READONLY && info.region_size == PAGE_SIZE);
+    CHECK(!w32_vm_query(p->memory, CIUKI_W32_QUEUE_STATUS + PAGE_SIZE, &info) && info.state == W32_MEM_RESERVE);
+    struct ciuki_w32_vm change = request(CIUKI_W32_QUEUE_STATUS, PAGE_SIZE, 0, W32_PAGE_READWRITE);
+    CHECK(w32_vm_protect(p->memory, &change));
+    change = request(CIUKI_W32_QUEUE_STATUS, PAGE_SIZE, W32_MEM_RESERVE | W32_MEM_COMMIT, W32_PAGE_READWRITE);
+    CHECK(w32_vm_alloc(p->memory, &change));
+    /* A thread has a record once it has a queue. */
+    CHECK(!status_record(s, t->tid) && !status_record(s, u->tid));
+    g_current = t->task; t->task->state = T_RUNNING;
+    struct ciuki_w32_message_args m = { .action = W32_MSG_MARK, .bits = W32_QS_PAINT, .message.wparam = W32_QS_PAINT };
+    CHECK(!w32_message_call(t, &m) && !m.error);
+    volatile struct ciuki_w32_queue_thread *r = status_record(s, t->tid);
+    CHECK(r && !r->queued && r->synthetic == W32_QS_PAINT && (r->changed & W32_QS_PAINT) && !r->services);
+    uint32_t sequence = r->sequence;
+    /* A post by another thread is published in the target's record before
+     * its wake; SELECT clears the class and its changed bit. */
+    g_current = u->task; u->task->state = T_RUNNING;
+    m = (struct ciuki_w32_message_args){ .action = W32_MSG_POST, .tid = t->tid, .message.message = 0x401 };
+    CHECK(!w32_message_call(u, &m) && !m.error && m.result);
+    CHECK(r->queued == W32_QS_POSTMESSAGE && (r->changed & W32_QS_POSTMESSAGE) && r->sequence != sequence);
+    g_current = t->task;
+    m = (struct ciuki_w32_message_args){ .action = W32_MSG_SELECT, .bits = W32_QS_ALL & ~W32_QS_SENDMESSAGE,
+                                         .token = W32_SELECT_REMOVE };
+    CHECK(!w32_message_call(t, &m) && m.result && m.message.message == 0x401);
+    CHECK(!r->queued && !(r->changed & (W32_QS_POSTMESSAGE | W32_QS_PAINT)) && r->synthetic == W32_QS_PAINT);
+    m = (struct ciuki_w32_message_args){ .action = W32_MSG_MARK, .message.wparam = W32_QS_PAINT };
+    CHECK(!w32_message_call(t, &m) && !r->synthetic);
+    /* A thread of another process (same credentials) posts: the target's
+     * process page changes, the poster's does not hold the target. */
+    g_current = x->task; x->task->state = T_RUNNING;
+    m = (struct ciuki_w32_message_args){ .action = W32_MSG_POST, .tid = t->tid, .message.message = 0x402 };
+    CHECK(!w32_message_call(x, &m) && !m.error);
+    CHECK(r->queued == W32_QS_POSTMESSAGE && !status_record(so, t->tid));
+    g_current = t->task;
+    m = (struct ciuki_w32_message_args){ .action = W32_MSG_GET };
+    CHECK(!w32_message_call(t, &m) && m.result && m.message.message == 0x402 && !r->queued);
+    /* WM_QUIT counts as QS_POSTMESSAGE until it is retrieved. */
+    m = (struct ciuki_w32_message_args){ .action = W32_MSG_QUIT, .message.wparam = 3 };
+    CHECK(!w32_message_call(t, &m) && r->queued == W32_QS_POSTMESSAGE);
+    m = (struct ciuki_w32_message_args){ .action = W32_MSG_SELECT, .bits = W32_QS_POSTMESSAGE, .token = W32_SELECT_REMOVE };
+    CHECK(!w32_message_call(t, &m) && m.result && m.message.message == 0x12 && !r->queued);
+    /* A sent record: QS_SENDMESSAGE until the receiver takes it. */
+    g_current = u->task;
+    m = (struct ciuki_w32_message_args){ .action = W32_MSG_START, .tid = t->tid, .message.message = 0x403 };
+    CHECK(!w32_message_call(u, &m) && !m.error && m.result == W32_WAIT_PENDING && m.token);
+    uint32_t token = m.token;
+    CHECK(r->queued == W32_QS_SENDMESSAGE && (r->changed & W32_QS_SENDMESSAGE));
+    g_current = t->task;
+    m = (struct ciuki_w32_message_args){ .action = W32_MSG_GET, .bits = W32_QS_SENDMESSAGE };
+    CHECK(!w32_message_call(t, &m) && m.result && m.token == token && !r->queued);
+    m = (struct ciuki_w32_message_args){ .action = W32_MSG_REPLY, .token = token, .message.lparam = 9 };
+    CHECK(!w32_message_call(t, &m) && m.result);
+    g_current = u->task;
+    m = (struct ciuki_w32_message_args){ .action = W32_MSG_POLL_REPLY, .token = token };
+    CHECK(!w32_message_call(u, &m) && !m.error && m.result == 9 && !m.token);
+    /* A session latch (font change) and its consumption by SESSION. */
+    g_current = t->task;
+    w32_fonts_changed();
+    CHECK(r->services == CIUKI_W32_QUEUE_SESSION);
+    struct ciuki_w32_service_args session = { .action = W32_SVC_SESSION, .service = W32_SERVICE_W32SRV };
+    CHECK(!w32_service_call(t, &session) && !session.error && (session.result & CIUKI_SYSTEM_FONT_PENDING));
+    CHECK(!r->services);
+    /* The input-idle latch of a GUI process, once the launch feedback ended. */
+    p->w32->gui = true;
+    CHECK(!(s->flags & CIUKI_W32_QUEUE_IDLE));
+    m = (struct ciuki_w32_message_args){ .action = W32_MSG_INPUT_IDLE, .tid = t->tid };
+    CHECK(!w32_message_call(t, &m) && m.result == 1);
+    CHECK((s->flags & CIUKI_W32_QUEUE_IDLE) && !p->w32->launch_feedback_until);
+    /* A thread's record goes with its USER objects; a new thread may take it. */
+    g_current = u->task;
+    m = (struct ciuki_w32_message_args){ .action = W32_MSG_MARK, .message.wparam = W32_QS_TIMER };
+    CHECK(!w32_message_call(u, &m) && status_record(s, u->tid));
+    w32_thread_objects_cleanup(u);
+    CHECK(!status_record(s, u->tid) && status_record(s, t->tid) == r);
+    /* The page is released with the process; the kernel stops writing first. */
+    uint32_t sections = w32_accounts.sections;
+    g_current = &controller;
+    stop_collect(p);
+    CHECK(w32_accounts.sections == sections - 1);
+    stop_collect(o);
+    puts("w32 queue status page: read-only mapping, post/select/quit/send/session/idle publication, thread record reuse, release PASS");
+}
 /* fx-bc-nw4: a section on a network file (the model node marked remote).
  * Windows keeps no coherence for remote files between machines: a flush
  * must not rewrite a page this machine only read over another client's
@@ -1758,6 +1863,6 @@ int main(int argc, char **argv)
         CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
     }
 #endif
-    test_memory();test_records();test_fpu();test_context();test_spawn_exceptions();test_objects_sections();test_network_sections();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();test_image_cache();test_exe_cache();
+    test_memory();test_records();test_fpu();test_context();test_spawn_exceptions();test_objects_sections();test_network_sections();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);printf("w32 core: checks=%u PASS\n",checks);free(ram);return 0;
 }
