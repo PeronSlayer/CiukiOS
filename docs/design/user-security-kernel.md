@@ -292,37 +292,68 @@ ch. 25). CiukiOS keeps that bounded end but never trades containment for it:
 2. **A forced end does not skip containment.** The session stays CLOSING until all of these hold:
    (a) the console fence is complete: no restore or present lease of the session is pending, and
    a failed fence keeps the neutral kernel-owned screen and the session CLOSING
-   (SECURE_ENTER rule above); (b) no member is LIVE or PREPARING and no child is under
+   (SECURE_ENTER rule above; point 6); (b) no member is LIVE or PREPARING and no child is under
    construction; (c) every DOS VM of the session is contained: its guest is stopped (state
    STOPPING or DEAD, guest task ended), it does not own the full screen, its input focus is
    withdrawn and its binding is marked revoked, so the owner's in-flight call releases it when
-   it returns and no later call, Alt+Enter or full-screen entry can reach it.
+   it returns and no later call, Alt+Enter or full-screen entry can reach it. A VM still being
+   created has its boot cancelled: `dosvm_boot` re-checks the cancellation and the identity's
+   liveness with interrupts off at the commit to BOOTING, so no guest of an ended session ever
+   starts or takes the input focus.
 3. **Leftovers that may outlive DEAD**, after a forced end only:
    - L1: a member process in STOPPING whose thread is still inside a kernel call. Its subject is
-     revoked (no authority check passes), it can never return to user mode and holds no console
-     grant. Its subject reference keeps the DEAD session record (one session slot) until the
-     call unwinds.
-   - L2: a contained DOS VM (point 2c) whose address space, private disk overlay and binding
-     wait for the owner's in-flight call to return or for a retryable destroy.
+     revoked (no authority check passes) and it can never return to user mode. Every user-domain
+     grant description of the session it holds is detached at the DEAD transition, whatever its
+     owner pid, so it holds no console grant and cannot block the next session's launch. PID 1
+     repeats the interruption of its in-call threads about every 5 s.
+   - L2: a contained DOS VM (point 2c), including one still inside its creating call, whose
+     address space, private disk overlay and binding wait for the owner's in-flight call to
+     return or for a retryable destroy.
    - L3: Win32 session objects tagged with the dead session id that are still referenced.
      Session ids are never reused, so they match no later credential.
-   Nothing else may outlive DEAD.
+   The subject references of L1 (the process) and L2 (the VM's identity) keep the DEAD session
+   record, one of the `CIUKI_SECURITY_SESSION_MAX` slots, until they go. Nothing else may
+   outlive DEAD.
 4. **Accounting.** At the DEAD transition of a forced end the kernel records one leftover entry
    (session id; processes, DOS VMs and Win32 objects left) and counts the forced end. PID 1
    repeats the drain of every entry on its passes; an entry whose three counts reach zero is
-   cleared. `secure_console_stats` exposes the forced ends, the outstanding entries and their
-   per-kind sums, the entries released and the logons refused. A query about a DEAD or unknown
-   session (the power-end drain, for example) never creates a drain record.
-5. **Admission.** Besides EBUSY while any session is ACTIVE or CLOSING, a new interactive
-   session (SESSION_CREATE and the interim bootstrap) is refused with ENOSPC, "restart
-   required", while
-   - admitting it would leave no free session slot: one slot always stays in reserve, and DEAD
-     records still referenced by leftovers occupy slots; or
-   - the outstanding leftovers reach a limit: 8 processes, 2 DOS VMs (half of `DOSVM_LIMIT`),
-     1024 Win32 objects (one eighth of `W32_OBJECT_MAX`), or 8 entries (the table is full).
+   cleared. If the entry table is full the forced end is not tracked and an overflow flag is
+   set; it stays set until restart. `secure_console_stats` exposes the forced ends, the
+   outstanding entries and their per-kind sums, the overflow flag, the entries released, the
+   logons refused and the logons delayed. A query about a DEAD or unknown session (the
+   power-end drain, for example) never creates a drain record.
+5. **Admission.** There is no reserved slot. Besides EBUSY while any session is ACTIVE or
+   CLOSING, a new interactive session (SESSION_CREATE and the interim bootstrap):
+   - is refused with ENOSPC, "restart required", when leftovers are the cause: the overflow flag
+     is set, the outstanding leftovers reach a limit (8 entries, 8 processes, 2 DOS VMs = half of
+     `DOSVM_LIMIT`, 1024 Win32 objects = one eighth of `W32_OBJECT_MAX`), or there is no free
+     session slot and every DEAD record in the table is held by a leftover;
+   - answers EBUSY when there is no free slot because ordinary holders still reference DEAD
+     records (a DOS identity being released, a channel peer, a settings store). These go away
+     by themselves; LOGON retries EBUSY within its create window and shows no restart message.
    The refusal lasts until PID 1 clears enough entries or the machine restarts. LOGON shows the
-   restart-required message (English and Italian) on the trusted logon screen with its Restart
-   and Shut Down controls, and never starts a desktop for that logon.
+   restart-required message (English and Italian) only for ENOSPC, on the trusted logon screen
+   whose top bar keeps Turn Off Computer with Restart and Shut Down, and never starts a desktop
+   for that logon.
+6. **The neutral picture of an orphaned present lease.** When a full-screen lease outlives its
+   desktop, the kernel returns the display itself and releases the lease (and with it the
+   fence) only after a neutral picture is proven inside the recovery transaction, while the
+   switch is held: a direct-colour graphics mode is filled black by the CPU and read back; a
+   palette mode, a banked mode (its mapping is a RAM shadow) or a read-back that stays non-black
+   is no proof, and the recovery goes at once to VGA text, whose notice the CPU writes and reads
+   back cell by cell. The old desktop's mode is never set under a later desktop. What the user
+   sees and can do:
+   - graphics proven: the black frame, then LOGON's trusted screen (Welcome, with Restart and
+     Shut Down in its top bar);
+   - text proven: the kernel's notice, in English and Italian together (the kernel has no session
+     language at this point and reads no settings inside the transaction), saying that the
+     session has ended, graphics could not be restored and the computer must be restarted with
+     its power or reset button; no program draws or reads input meanwhile;
+   - nothing proven (even VGA text fails): the fence stays for good. The display hardware keeps
+     whatever it last showed, no program can draw, all input stays in the trusted domain and
+     LOGON remains in "Logging off". The only way out is the computer's power or reset button,
+     as with any display the firmware cannot drive. The kernel retries the return every 5 s and
+     releases the fence if a later attempt proves a picture.
 
 Lock-screen operation does not mint a new credential or session: SYSTEM
 owns the secure input/display transition and verifies unlock credentials.
@@ -1144,8 +1175,8 @@ object/profile/target-scope denial EACCES, absent permitted pid/session ESRCH,
 invalid fd EBADF, malformed record/flags EINVAL, unsupported version
 EOPNOTSUPP, invalid span EFAULT, transient generation/slot/id exhaustion
 EAGAIN, active/closing session or mapping barrier EBUSY, allocation ENOMEM,
-persistent owner capacity ENOSPC, session admission refused until restart (session
-slot reserve or leftover limit, fx-sessionr3) ENOSPC, corrupt/unavailable committed metadata EIO.
+persistent owner capacity ENOSPC, session admission refused until restart because of
+forced-end leftovers (fx-sessionr3) ENOSPC, corrupt/unavailable committed metadata EIO.
 No silent success, partial record output, uid truncation or new panic path.
 All returned values use the existing errno constants, not a private numbering.
 Existing file/worker APIs must additionally permit EACCES after revocation;

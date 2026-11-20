@@ -151,8 +151,11 @@ class LogonServiceTests(unittest.TestCase):
         self.run_scenario('recovery', ('H10 System Recovery pending:',))
 
     def test_forced_end_restart_required(self):   # fx-sessionr3
-        self.run_scenario('restart-required', ('H10 fx-sessionr3 restart required: three Log Offs',
+        self.run_scenario('restart-required', ('H10 fx-sessionr3 restart required: four Log Offs',
                                                'H10 fx-sessionr3 restart required: once the stuck calls unwind'))
+
+    def test_slot_holders_retry(self):   # fx-sessionr3 C
+        self.run_scenario('slot-holders', ('H10 fx-sessionr3 slot holders:',))
 
     def test_start_failure_and_logon_restart(self):
         self.run_scenario('restart', ('H10 start failure:', 'H10 LOGON restart:'))

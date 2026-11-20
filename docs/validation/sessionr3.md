@@ -71,8 +71,10 @@ text is the amendment "Forced session end and contained leftovers" in
    mode (target 0: safe mode or text), never the old desktop's saved mode.
 4. **Accounting and admission.** One leftover entry per forced end with
    something left (8 entries), recounted by PID 1 on every pass and cleared
-   when empty. Limits: one session slot in reserve; 8 processes, 2 DOS VMs,
-   1024 Win32 objects, 8 entries. Refusals return ENOSPC and are counted.
+   when empty. Limits: 8 processes, 2 DOS VMs, 1024 Win32 objects, 8
+   entries, or a table whose only used records are held by leftovers
+   (superseded the first version's reserved slot, see A-H below). Refusals
+   return ENOSPC and are counted.
    LOGON maps ENOSPC from SESSION_CREATE to `LGN_MSG_RESTART_REQUIRED`
    (English and Italian). A leftover member's user grant pair is detached at
    the forced end (`grants_session_detach`), otherwise the next session's
@@ -93,6 +95,43 @@ text is the amendment "Forced session end and contained leftovers" in
    only for the same account generation, and the installation identity file
    is never rewritten while the service runs. No time-based cache exists.
 
+## Re-review fixes (A-H, 2026-11-20)
+
+An independent re-review of 145da9cae said "merge with listed fixes"; all are done:
+
+- **A** `dosvm_boot` commits to BOOTING only with interrupts off after re-checking a per-VM
+  `boot_cancelled` flag (set by `binding_contain` and by `dosvm_stop` while CREATING), the
+  identity's liveness and the state; it takes the input focus only then. Host test: the session
+  ends during the boot-sector read of `dosvm_boot` (disk-read hook): CREATE fails EINTR, no
+  guest, no focus, nothing left.
+- **B** The orphan proof runs inside the recovery transaction (switch and framebuffer change
+  held), by CPU fill and read-back; palette, banked (RAM shadow) and missing frames are no
+  proof; one failed graphics proof withdraws the frame (`fbdev_change_withdraw`) and goes to the
+  VGA text step at once. Host cases: a read-back that stays non-black (writer between fill and
+  read-back) ends in proven text; banked and palette classify as no proof. The contract
+  (point 6) states what the user sees and can do in each outcome, including a permanent fence.
+- **C** The reserve is dropped. ENOSPC ("restart required") only when leftovers are the cause;
+  a table filled by DEAD records of ordinary holders answers EBUSY, which LOGON retries. Host
+  tests: six Log Off/logon cycles with SYSTEM briefly holding the old subject, in the secure
+  gate (EBUSY, no refusal) and through LOGON (no restart message, every logon starts a desktop).
+- **D** In-create VMs are counted by session (L2); a full leftover table sets a sticky overflow
+  that refuses logons until restart; the contract says L1 and L2 both hold the DEAD record.
+- **E** PID 1 repeats the re-interrupt of leftover threads about every 5 s (record once a
+  minute).
+- **F** `grants_session_detach` detaches every user-domain grant description of the session that
+  a stuck member holds, whatever its owner pid. Host test: a stuck helper holding the desktop's
+  display description; the next session launches.
+- **G** The DEAD transition is marked started before the detach (which may yield in
+  `fbdev_scanout_home`); a concurrent END_COLLECT sees CLOSING. Host test re-enters END_COLLECT
+  from inside the detach.
+- **H** The kernel's text notice is English and Italian together: the kernel has no session
+  language at that point (the session ended) and reads no settings inside the transaction; both
+  supported languages fit the 80x25 screen (Latin-1 e grave shown in cp437). The l10n renderer
+  takes the expected language from the runner (`CIUKI_L10N_EXPECT`) instead of guessing it from
+  the "Safe Mode" string.
+- Also tested: a VM still owning the full screen keeps the session uncontained; the
+  restart-required screen offers Turn Off Computer with Restart and Shut Down.
+
 ## Host evidence
 
 See `build/codex/sessionr3-report.md` for the commands and exit codes. New
@@ -101,7 +140,7 @@ regression tests (all fail on b04455c3d):
 - secure gate `H09 fx-sessionr3 forced end`: STOPPING member re-interrupted
   at 20 s; uncontained DOS VM and unfinished fence keep a forced end CLOSING;
   leftovers counted by kind; next logon admitted while a leftover exists;
-  ENOSPC at the DOS VM limit and at the slot reserve; release when the calls
+  ENOSPC at the DOS VM limit and when leftovers hold every record; release when the calls
   unwind; no drain record for DEAD sessions.
 - dosvm `H09 DOS teardown (fx-sessionr3)`: busy binding of an ended session
   contained, Alt+Enter by the next session refused, release on return.

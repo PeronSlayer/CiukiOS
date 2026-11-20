@@ -1186,8 +1186,8 @@ static void scenario_restart_required(void)
     boot(1);
     active();
     struct secure_console_stats cs;
-    struct proc_thread *stuck[3];
-    for (unsigned i = 0; i < 3; i++) {
+    struct proc_thread *stuck[4];
+    for (unsigned i = 0; i < 4; i++) {
         stuck[i] = stuck_logoff();
         secure_console_stats(&cs);
         CHECK(cs.leftover_sessions == i + 1 && cs.leftover_processes == i + 1 && cs.forced_ends == i + 1);
@@ -1195,34 +1195,78 @@ static void scenario_restart_required(void)
         g_ticks += 1000;
         struct lgn_progress p = authenticate(2, 0, "CiukiUser", "");
         CHECK(p.disposition == LGN_AUTHENTICATED && !p.status);
-        if (i < 2) {
+        if (i < 3) {
             /* A next logon while leftovers exist: admitted below the limits
              * (one slot in reserve), with a working desktop. */
             active();
             CHECK(desktop_credential()->uid == 1000);
             continue;
         }
-        /* Three DEAD sessions held by stuck calls leave only the reserve
-         * slot: the kernel refuses with ENOSPC and LOGON shows "restart
-         * required" on Welcome; no desktop is started. Old code: a fourth
-         * session was admitted and the table filled up. */
+        /* Four DEAD sessions held by stuck calls fill the session table:
+         * the kernel refuses with ENOSPC and LOGON shows "restart
+         * required" on Welcome; no desktop is started. */
         welcome();
         struct lgn_state st = state();
         CHECK(st.message == LGN_MSG_RESTART_REQUIRED && !logon.session.phase && !(st.flags & LGN_STATE_SESSION));
         secure_console_stats(&cs); CHECK(cs.logon_refusals == 1);
     }
-    puts("H10 fx-sessionr3 restart required: three Log Offs with a desktop stuck in a kernel call end by force at 25 s (contained leftovers counted), the next logons are admitted while leftovers exist, the fourth is refused with the restart-required message and no desktop PASS");
+    puts("H10 fx-sessionr3 restart required: four Log Offs with a desktop stuck in a kernel call end by force at 25 s (contained leftovers counted), the next logons are admitted while leftovers exist, the fifth is refused with the restart-required message and no desktop PASS");
     /* The stuck calls unwind: PID 1 releases the entries, logons work again. */
     g_current = &controller;
-    for (unsigned i = 0; i < 3; i++) { stuck[i]->in_syscall = false; task_kill(stuck[i]->task, 0); }
+    for (unsigned i = 0; i < 4; i++) { stuck[i]->in_syscall = false; task_kill(stuck[i]->task, 0); }
     proc_collect(); pid1();
-    secure_console_stats(&cs); CHECK(!cs.leftover_sessions && cs.leftovers_released == 3);
+    secure_console_stats(&cs); CHECK(!cs.leftover_sessions && cs.leftovers_released == 4);
     (void)ui_state(LGN_CMD_ACKNOWLEDGE, 0, 0, NULL);
     g_ticks += 1000;
     struct lgn_progress p = authenticate(2, 0, "CiukiUser", "");
     CHECK(p.disposition == LGN_AUTHENTICATED && !p.status);
     active();
     puts("H10 fx-sessionr3 restart required: once the stuck calls unwind the leftovers are released and the next logon starts a desktop PASS");
+}
+/* fx-sessionr3 C: ordinary kernel holders (a DOS identity being released,
+ * a channel peer) keep an ended session's record for a moment. Six Log
+ * Off/logon cycles with SYSTEM holding each old session's subject, released
+ * a little later: LOGON retries the EBUSY of a full table within its create
+ * window and the user never sees "restart required". Old code (the slot
+ * reserve): ENOSPC and the restart message with three such records. */
+static struct security_subject *slot_held[4];
+static unsigned slot_count, slot_release_at;
+static void slot_holder_step(void)
+{
+    if (slot_count == 4 && ++slot_release_at > 40) {
+        security_subject_put(slot_held[0]);
+        memmove(slot_held, slot_held + 1, 3 * sizeof(slot_held[0])); slot_count = 3; slot_release_at = 0;
+    }
+}
+static void scenario_slot_holders(void)
+{
+    boot(1);
+    active();
+    struct secure_console_stats cs0, cs; secure_console_stats(&cs0);
+    for (unsigned cycle = 0; cycle < 6; cycle++) {
+        struct process *d = proc_find(logon.session.launch[0].pid); CHECK(d);
+        CHECK(!security_subject_get(d->subject)); slot_held[slot_count++] = d->subject;
+        struct lgn_state st = attention();
+        st = ui_state(LGN_CMD_LOGOFF, st.session, st.console, NULL);
+        CHECK(desk_event(LGN_NOTICE_QUERY).action == LGN_ACT_LOGOFF && desk_event(LGN_NOTICE_LOGOFF).action == LGN_ACT_NONE);
+        desktop_exit();
+        welcome();
+        CHECK(state().message == LGN_MSG_NONE);
+        g_ticks += 1000;
+        struct lgn_progress p = authenticate(2, 0, "CiukiUser", "");
+        CHECK(p.disposition == LGN_AUTHENTICATED && !p.status);
+        slot_release_at = 0;
+        unsigned n = 0;
+        while (!(logon.session.phase == LGN_ACTIVE && logon.mode == LGN_MODE_HIDDEN)) {
+            CHECK(++n < 4000 && logon.mode != LGN_MODE_WELCOME); world(); slot_holder_step();
+        }
+        readied[0] = readied[1] = 0; desk_connect();
+        CHECK(state().message == LGN_MSG_NONE && desktop_credential()->uid == 1000);
+    }
+    secure_console_stats(&cs);
+    CHECK(cs.logon_refusals == cs0.logon_refusals && cs.logon_delays > cs0.logon_delays && !cs.leftover_sessions);
+    while (slot_count) security_subject_put(slot_held[--slot_count]);
+    puts("H10 fx-sessionr3 slot holders: six Log Off/logon cycles while SYSTEM briefly holds the old subject; a full table is retried (EBUSY) and no restart-required message appears PASS");
 }
 static void other_task(void) { if (++other_task_runs >= 2) present_busy = false; }
 static void scenario_pid1_fence(unsigned notice)
@@ -1504,6 +1548,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "safe-recovery-shutdown")) scenario_safe_power(0, LGN_NOTICE_SHUTDOWN);
     else if (!strcmp(argv[1], "restart")) scenario_restart();
     else if (!strcmp(argv[1], "restart-required")) scenario_restart_required();   /* fx-sessionr3 */
+    else if (!strcmp(argv[1], "slot-holders")) scenario_slot_holders();   /* fx-sessionr3 C */
     else if (!strcmp(argv[1], "readonly")) scenario_readonly();
     else if (!strcmp(argv[1], "readonly-repair")) scenario_readonly_repair();   /* fx-diskresize */
     else if (!strcmp(argv[1], "readonly-restart-repair")) scenario_readonly_restart_repair();

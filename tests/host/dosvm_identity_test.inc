@@ -69,6 +69,10 @@ static void test_session_revoke_busy(void)
         task_kill(v->task, DOSVM_TERMINATE);
     }
     CHECK(!dosvm_session_running(7) && !dosvm_session_running(8));
+    /* A VM that still owns the full screen (its return not yet run by the
+     * display worker) is not contained: security.c keeps the forced end
+     * CLOSING (secure gate test: dos_running). */
+    fullscreen_owner = v; CHECK(dosvm_session_running(7) == 1); fullscreen_owner = 0;
     CHECK(dosvm_session_revoke(7) == 1);    /* idempotent while the call is out */
     /* The next session's user presses Alt+Enter: nothing is queued, the
      * keys stay with that user's desktop, no full screen for the old VM. */
@@ -95,6 +99,45 @@ static void test_session_revoke_busy(void)
     fake_current = saved_current;
     empty();
     puts("H09 DOS teardown (fx-sessionr3): a busy binding of an ended session is contained at once (guest stopped, focus and input withdrawn, revoked), Alt+Enter and full-screen entry refuse it, the next user's keys stay on the desktop, the returning call releases it PASS");
+}
+/* fx-sessionr3 A: the session ends while CREATE is inside dosvm_boot's
+ * boot-sector read (the binding exists and is busy). Old code: the guest
+ * booted for the ended session and took the input focus. Now the boot is
+ * cancelled at its commit point, CREATE fails EINTR and releases it. */
+static unsigned boot_revokes;
+static void revoke_during_boot(void)
+{
+    for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
+        if (!bindings[i].pid || !bindings[i].busy || boot_revokes) continue;
+        struct dosvm *v = dosvm_lookup(bindings[i].key);
+        if (!v || v->info.state != DOSVM_CREATING) continue;
+        boot_revokes++;
+        fake_subject[0].live = false;           /* END_BEGIN */
+        CHECK(dosvm_session_revoke(7) == 1 && v->boot_cancelled && bindings[i].revoked);
+        CHECK(dosvm_session_running(7) == 0);  /* never booted, cannot boot */
+    }
+}
+static void test_session_revoke_during_boot(void)
+{
+    struct process *saved_current = fake_current;
+    window_fixtures();
+    fake_current = &fake_proc[0];
+    struct dosvm_key before = dosvm_focused_key();
+    unsigned cancels = boot_cancel_logs;
+    boot_revokes = 0; disk_read_hook = revoke_during_boot;
+    struct ciuki_dosvm_command a;
+    int e = create_window(0, "Alice", &a);
+    disk_read_hook = 0;
+    CHECK(boot_revokes == 1 && e == -EINTR && boot_cancel_logs == cancels + 1);
+    CHECK(same_key(before, dosvm_focused_key()));
+    for (unsigned i = 0; i < DOSVM_LIMIT; i++) CHECK(!bindings[i].pid);
+    { struct dosvm_ledger l; dosvm_snapshot(&l); CHECK(!l.vms); }
+    CHECK(!fake_subject[0].refs && !dosvm_session_revoke(7));
+    fake_subject[0].live = true;
+    memset(fake_proc, 0, sizeof(fake_proc));
+    fake_current = saved_current;
+    empty();
+    puts("H09 DOS teardown (fx-sessionr3 A): a session ending during dosvm_boot's disk read cancels the boot at its commit point (no guest, no focus), CREATE fails EINTR and leaves nothing PASS");
 }
 /* --- sec-k07 (end) --- */
 static void test_vm_identity(void)
@@ -150,4 +193,5 @@ static void test_vm_identity(void)
     puts("H06 VM identity: PASS (capture refusals, own reference before boot, owner match, no physical FDC, INT13 private provider only, release when DEAD)");
     test_session_revoke(); /* sec-k07 */
     test_session_revoke_busy(); /* fx-sessionr3 */
+    test_session_revoke_during_boot(); /* fx-sessionr3 A */
 }

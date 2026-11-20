@@ -11,6 +11,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static struct lgn_state script;
@@ -41,6 +42,13 @@ static const char *out;
 static uint32_t readonly_message;
 static uint32_t notice_message; /* fx-sessionr3: a one-shot Welcome notice */
 
+/* fx-sessionr3 H: the language the runner expects (CIUKI_L10N_EXPECT=en|it). */
+static int expect_italian(void)
+{
+    const char *e=getenv("CIUKI_L10N_EXPECT");
+    assert(e && (!strcmp(e,"en") || !strcmp(e,"it")));
+    return !strcmp(e,"it");
+}
 static void show(const char *name, uint32_t mode, uint32_t flags, int view)
 {
     memset(&script, 0, sizeof(script));
@@ -51,16 +59,19 @@ static void show(const char *name, uint32_t mode, uint32_t flags, int view)
     now += 5000; lui_tick(&ui);
     if (readonly_message) {
         /* LC_MESSAGES=it with a missing catalogue intentionally falls back
-         * to English; use an established translation to detect that case. */
-        int translated=strcmp(ciuki_dgettext("logon","Safe Mode"),"Safe Mode")!=0;
+         * to English: the runner names the expected language. */
+        int translated=expect_italian();
         const char *phrase=translated ? "C: è in sola lettura" : "C: is read-only";
         if (!strstr(ui.status,phrase) || !strstr(ui.status,"ScanDisk"))
             fprintf(stderr,"read-only message=%u language=%s status=%s\n",readonly_message,ciuki_intl_language_code(),ui.status);
         assert(strstr(ui.status,phrase) && strstr(ui.status,"ScanDisk"));
     }
     if (notice_message == LGN_MSG_RESTART_REQUIRED) {
-        int translated=strcmp(ciuki_dgettext("logon","Safe Mode"),"Safe Mode")!=0;
-        assert(strstr(ui.status,translated ? "Riavviare il computer" : "Restart the computer"));
+        int translated=expect_italian();
+        if (!strstr(ui.status,translated ? "Riavviare il computer" : "Restart the computer"))
+            fprintf(stderr,"restart-required language=%s status=%s\n",ciuki_intl_language_code(),ui.status);
+        assert(strstr(ui.status,translated ? "Riavviare il computer prima di accedere di nuovo" :
+                                             "Restart the computer before logging on again"));
     }
     if (view >= 0) { ui.view = (enum lui_view)view; if (view == LUI_VIEW_PASSWORD) ui.selected = 1; }
     struct du_canvas c = {pixels, LUI_W, LUI_H, {0, 0, LUI_W, LUI_H}};

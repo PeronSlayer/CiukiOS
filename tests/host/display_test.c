@@ -167,7 +167,13 @@ void console_write(const char *s,size_t n) { assert(n && strstr(s,"session is st
 static int text_neutral_error;
 unsigned text_neutral_calls; /* read by display_present_modes_test.c */
 int console_text_neutral(const char *s)
-{ assert(!fbdev_get()->present && strstr(s,"The session has ended") && !strstr(s,"still running")); text_neutral_calls++; return text_neutral_error; }
+{
+    /* fx-sessionr3 H: English and Italian together, Latin-1 e grave. */
+    assert(!fbdev_get()->present && strstr(s,"The session has ended") && strstr(s,"La sessione \xe8 terminata") &&
+           strstr(s,"power or reset button") && !strstr(s,"still running"));
+    for (const char *l=s,*n;*l;l=*n ? n+1 : n) { n=strchr(l,'\n'); if (!n) n=l+strlen(l); assert(n-l<=80); }
+    text_neutral_calls++; return text_neutral_error;
+}
 /* fx-sessionr3: VRAM keeps the last frame across a mode set; a fresh
  * aperture starts with this byte instead of zero when set. */
 static uint8_t aperture_fill;

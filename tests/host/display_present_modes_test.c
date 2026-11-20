@@ -86,6 +86,14 @@ static bool frame_black(void)
         for (uint32_t x=0;x<d->width*((d->bpp+7u)/8u);x++) if (d->mapped[(size_t)y*d->pitch+x]) return false;
     return true;
 }
+static unsigned proof_stains;
+static void stain_frame(const struct fb_device *d)
+{
+    /* Between the fill and the read-back: the switch is still held. */
+    assert(switching && changing);
+    proof_stains++;
+    for (uint32_t y=0;y<d->height;y++) memset(d->mapped+(size_t)y*d->pitch,0x5a,(size_t)d->width*((d->bpp+7u)/8u));
+}
 static void orphan_proof_cases(void)
 {
     /* 1. The desktop mode comes back; the game's last frame (stale VRAM,
@@ -110,7 +118,26 @@ static void orphan_proof_cases(void)
     /* 4. Nothing works (no text either): an error, never a release. */
     fixture(); desktop.state=PROC_LIVE; suspended=true; fail_desktop_only=fail_safe_only=true; text_error=-EIO;
     assert(display_return_orphaned(0x118)==-EIO && !text_neutral_calls);
+    /* 5. fx-sessionr3 B: the read-back stays non-black (a palette whose
+     * black is not zero, a frame the hardware does not keep, a writer).
+     * The proof runs while the switch and the framebuffer change are held;
+     * one failed graphics proof goes straight to VGA text (no safe-mode
+     * retry of the same failure), which the CPU proves. Old code: the same
+     * graphics mode every 5 s and the fence for ever. */
+    fixture(); desktop.state=PROC_LIVE; suspended=true; aperture_fill=0x5a;
+    proof_stains=0; neutral_proof_hook=stain_frame;
+    assert(!display_return_orphaned(0x118));
+    assert(proof_stains==1 && switches==1 && called[0]==0x118 && text_calls==1 && text_neutral_calls==1 &&
+           recovery.state==CIUKI_DISPLAY_RECOVERY_TEXT);
+    neutral_proof_hook=0;
+    /* 6. A banked mode (the mapping is a RAM shadow) and a palette mode
+     * prove nothing, whatever their memory reads. */
+    fixture();   /* the classifier on the published frame; the writes stay in host memory */
+    assert(!neutral_frame_proof());
+    device.windowed=true; assert(neutral_frame_proof()==-EIO); device.windowed=false;
+    uint8_t bpp=device.bpp; device.bpp=8; assert(neutral_frame_proof()==-EIO); device.bpp=bpp;
     fixture(); suspended=false; fail_desktop_only=fail_safe_only=false; aperture_fill=0;
+    puts("PASS fx-sessionr3 orphan return: a read-back that stays non-black falls to the proven VGA text step at once (proof inside the held switch); banked and palette modes are no proof");
     puts("PASS fx-sessionr3 orphan return: desktop or safe mode painted black and read back, text notice read back, failures returned (never a release); no old desktop mode under a later desktop");
 }
 static void q3front_cases(void)

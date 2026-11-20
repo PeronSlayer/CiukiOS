@@ -1620,6 +1620,22 @@ int fbdev_accel_recover(const char *trigger)
     return e;
 }
 
+/* fx-sessionr3 B: inside a change, withdraw the frame this transaction
+ * committed (an orphaned lease's return could not prove its picture): it is
+ * unmapped and unpublished and its record quiesces, exactly as change_begin
+ * leaves the previous frame, so the firmware text step may follow. */
+int fbdev_change_withdraw(void)
+{
+    if (!changing) return -EINVAL;
+    if (!device.present) return 0;
+    kmutex_lock(&presenter);
+    int e = registry_quiesce(device.handle, device.generation, change_idle);
+    presenter_unlock();
+    if (e) klog("[display] revoke_failed step=framebuffer-withdraw error=%d handle=%d generation=%u",
+                e, device.handle, device.generation);
+    return e;
+}
+
 /* fx-q3vbe: biosvm_video_switch preserves display memory (VBE D15); the
  * committed mode starts black, written by the CPU inside the transaction. */
 void fbdev_change_clear(void)

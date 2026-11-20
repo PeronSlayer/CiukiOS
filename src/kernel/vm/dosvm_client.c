@@ -70,6 +70,9 @@ void dosvm_client_priority(struct dosvm *v) {
     if (b->pid && b->key.generation==key.generation) binding_priority(b,v);
 }
 static uint32_t creating[DOSVM_LIMIT]; /* owners inside a sleeping create */
+/* fx-sessionr3 D1: their sessions, so a session end counts a VM that is
+ * still inside dosvm_create (no binding yet) as a leftover (L2). */
+static uint32_t creating_session[DOSVM_LIMIT];
 static const char *window_probe(void)
 {
     /* The selected controller owns admission records too, before it can
@@ -176,12 +179,12 @@ static void binding_contain(struct binding *b, struct dosvm *v)
     b->focused = false;
     (void)dosvm_input_focus(b->key, false);
     if (v->task) task_input_withdraw(v->task);
-    /* A VM still CREATING (the owner's CREATE asleep before dosvm_boot) has
-     * run no guest. It is not stopped here: dosvm_boot's preemption point
-     * would let BOOTING overwrite STOPPING. CREATE refuses to boot for an
-     * owner that is no longer LIVE (every member stops at END_BEGIN) and
-     * then releases the binding itself. */
-    if (v->info.state > DOSVM_CREATING && v->info.state < DOSVM_STOPPING) (void)dosvm_stop(b->key, DOSVM_TERMINATE);
+    /* A VM still CREATING (the owner's CREATE asleep, possibly inside
+     * dosvm_boot) has run no guest: its boot is cancelled, and dosvm_boot's
+     * commit check (interrupts off, identity liveness) refuses it; CREATE
+     * then releases the binding itself. A started guest is stopped. */
+    if (v->info.state == DOSVM_CREATING) v->boot_cancelled = true;
+    else if (v->info.state < DOSVM_STOPPING) (void)dosvm_stop(b->key, DOSVM_TERMINATE);
     if (first)
         klog("[dosvm] close vm=%u generation=%u action=contain reason=session-end binding=busy state=%u",
              b->key.id, b->key.generation, (unsigned)v->info.state);
@@ -217,6 +220,11 @@ unsigned dosvm_session_revoke(uint32_t session)
         b->busy = false;
         if (b->pid) retained++;
     }
+    /* fx-sessionr3 D1: a CREATE still inside dosvm_create has no binding.
+     * Its VM cannot boot for an ended session (dosvm_boot commit check:
+     * identity no longer live); it is counted until the call returns. */
+    for (unsigned i = 0; i < DOSVM_LIMIT; i++)
+        if (creating[i] && creating_session[i] == session) retained++;
     return retained;
 }
 /* fx-sessionr3: the session's VMs that are not contained yet: a guest that
@@ -234,7 +242,8 @@ unsigned dosvm_session_running(uint32_t session)
         struct dosvm_key focus = dosvm_focused_key();
         /* CREATING without a started task: no guest has run (see
          * binding_contain); its owner's CREATE will not boot it. */
-        bool unborn = v->info.state == DOSVM_CREATING && !v->started;
+        bool unborn = v->info.state == DOSVM_CREATING && !v->started &&
+                      (v->boot_cancelled || !dos_identity_live(&v->identity));
         if ((!unborn && (v->info.state < DOSVM_STOPPING || (v->task && task_alive(v->task)))) ||
             dosvm_fullscreen_active(b->key) || (focus.id == b->key.id && focus.generation == b->key.generation))
             running++;
@@ -824,6 +833,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         while (reservation < DOSVM_LIMIT && creating[reservation]) reservation++;
         if (reservation == DOSVM_LIMIT) { dos_identity_release(&identity); e = -ENOSPC; goto out; }
         creating[reservation] = p->pid;
+        creating_session[reservation] = dos_identity_session(&identity);
         /* ABI 0/1 are compatibility aliases. Every desktop window, including
          * the interactive shell, uses the qualified unified base. */
         const char *workload="C:\\SYSTEM\\DOS\\UNIFIED.IMG";
@@ -847,7 +857,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
             .disable_file_bridge=true,.cancelled=owner_stopping,.cancel_arg=p,.identity=&identity};
         e = dosvm_create(&config, &v);
         dos_identity_release(&identity); /* the VM holds its own reference */
-        creating[reservation] = 0;
+        creating[reservation] = 0; creating_session[reservation] = 0;
         if (e) { surface_release(surface); e = e==-ENOENT && c.launch.game ? e : closed_error(e); goto out; }
         c.changed|=v->ports_changed;
         if (c.launch.reserved[1]) {

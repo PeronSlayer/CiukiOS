@@ -44,11 +44,13 @@ TOOLKIT = [ROOT / "apps/libdeskui" / n for n in ("draw.c", "widgets.c", "list.c"
 CAPTURE = DESKTOP + TOOLKIT + [ROOT / "tests/host/desktop" / n for n in ("fake.c", "compositor_capture.c")]
 SHELL_MODES = ("start", "settings", "documents", "context", "icon-menu", "window-menu", "shutdown", "run", "message",
                "lowdisk", "notify", "history", "endtask", "about-general", "about-credits", "about-licences", "about-long")
+# fx-sessionr3 H: CIUKI_L10N_EXPECT names the language the renderers must
+# show (logon_render.c), instead of guessing it from one translated string.
 LANGUAGES = {
-    "en": {"LC_ALL": "C"},
-    "en-no-catalog": {"LC_MESSAGES": "it_IT", "CIUKI_LOCALE_DIR": "{missing}"},
-    "en-explicit": {"LC_MESSAGES": "en_US", "CIUKI_LOCALE_DIR": "{locale}"},
-    "it": {"LC_MESSAGES": "it_IT.UTF-8", "CIUKI_LOCALE_DIR": "{locale}"},
+    "en": {"LC_ALL": "C", "CIUKI_L10N_EXPECT": "en"},
+    "en-no-catalog": {"LC_MESSAGES": "it_IT", "CIUKI_LOCALE_DIR": "{missing}", "CIUKI_L10N_EXPECT": "en"},
+    "en-explicit": {"LC_MESSAGES": "en_US", "CIUKI_LOCALE_DIR": "{locale}", "CIUKI_L10N_EXPECT": "en"},
+    "it": {"LC_MESSAGES": "it_IT.UTF-8", "CIUKI_LOCALE_DIR": "{locale}", "CIUKI_L10N_EXPECT": "it"},
 }
 
 

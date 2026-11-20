@@ -170,7 +170,7 @@ enum lgn_notice {
 #define LGN_MSG_RO_REPAIR 22u
 /* fx-sessionr3: SESSION_CREATE answered ENOSPC: earlier sessions that had
  * to be ended by force left processes, DOS VMs or Win32 objects the kernel
- * still holds, or the session table reached its reserve. No logon is
+ * still holds (an EBUSY from ordinary holders is retried instead). No logon is
  * admitted until the computer restarts (contract "Forced session end and
  * contained leftovers"). */
 #define LGN_MSG_RESTART_REQUIRED 23u

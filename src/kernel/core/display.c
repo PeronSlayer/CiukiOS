@@ -793,62 +793,63 @@ static int recovery_reset(bool *admitted)
 /* fx-sessionr3: host display harnesses link neither the console nor every
  * presenter; the orphan proof then fails closed. */
 #pragma weak console_text_neutral
-#pragma weak fbdev_present
 static int recover_mode(uint16_t mode,bool orphan);
 int display_recover_for_present(struct process *p,uint16_t mode)
 {
     if (!p || p->pid!=supervisor_desktop_pid() || !display_owner_or_return(p)) return -EPERM;
     return recover_mode(mode,false);
 }
-/* fx-sessionr3 (review finding 3): the frame proof of an orphaned lease's
- * return. The visible frame is painted black through the presenter and
- * read back (first, middle and last pixel of every row of the mapped
- * frame): black is zero in every pixel format. A windowed (banked) mode's
- * mapping is the RAM shadow its window task presents. Thread context. */
+/* fx-sessionr3 (review finding 3, re-review B): the frame proof of an
+ * orphaned lease's return, run inside the recovery transaction (the switch
+ * and the framebuffer change are held, so no writer runs between the fill
+ * and the read-back). The CPU fills the visible frame with zero and reads
+ * back the first, middle and last pixel of every row. Zero is black only
+ * in a direct-colour mode; a palette mode (8 bpp) and a banked mode (the
+ * mapping is a RAM shadow its window task presents) prove nothing, nor
+ * does a missing frame: the caller then takes the VGA text step, which
+ * console_text_neutral proves cell by cell. */
+static void (*neutral_proof_hook)(const struct fb_device *); /* host seam: between fill and read-back; NULL in the kernel */
 static int neutral_frame_proof(void)
 {
-    static const uint32_t black[1024];
     const struct fb_device *d=fbdev_get();
-    if (!fbdev_present || !d->present || !d->mapped || !d->width || !d->height || !d->bpp || d->bpp>32) return -EIO;
-    gen_t generation=d->generation;
-    for (uint32_t y=0;y<d->height;y++) {
-        for (uint32_t x=0;x<d->width;x+=ARRAY_SIZE(black)) {
-            uint32_t w=d->width-x>ARRAY_SIZE(black) ? (uint32_t)ARRAY_SIZE(black) : d->width-x;
-            struct fb_surface src={black,w,1,w*4,w*4};
-            struct fb_rect dst={(int32_t)x,(int32_t)y,(int32_t)w,1};
-            int e=fbdev_present(&src,&dst);
-            if (e) return e;
+    const char *why=!d->present || !d->mapped || !d->width || !d->height ? "no-frame" : d->windowed ? "banked-shadow" :
+        (d->bpp!=15 && d->bpp!=16 && d->bpp!=24 && d->bpp!=32) ? "palette" : 0;
+    int e=-EIO;
+    if (!why) {
+        unsigned bytes=(d->bpp+7u)/8u;
+        size_t line=(size_t)d->width*bytes;
+        for (uint32_t y=0;y<d->height;y++) {
+            volatile uint8_t *row=d->mapped+(size_t)y*d->pitch;
+            size_t x=0;
+            if (!((uintptr_t)row&3)) for (;x+4<=line;x+=4) *(volatile uint32_t *)(row+x)=0;
+            for (;x<line;x++) row[x]=0;
         }
-        if (fbdev_get()->generation!=generation) return -EAGAIN;
+        if (neutral_proof_hook) neutral_proof_hook(d);
+        e=0;
+        for (uint32_t y=0;y<d->height && !e;y++) {
+            const volatile uint8_t *row=d->mapped+(size_t)y*d->pitch;
+            const uint32_t xs[3]={0,d->width/2,d->width-1};
+            for (unsigned k=0;k<3 && !e;k++) for (unsigned b=0;b<bytes;b++)
+                if (row[(size_t)xs[k]*bytes+b]) { e=-EIO; why="read-back"; break; }
+        }
     }
-    unsigned bytes=(d->bpp+7u)/8u;
-    for (uint32_t y=0;y<d->height;y++) {
-        const volatile uint8_t *row=d->mapped+(size_t)y*d->pitch;
-        const uint32_t xs[3]={0,d->width/2,d->width-1};
-        for (unsigned k=0;k<3;k++) for (unsigned b=0;b<bytes;b++)
-            if (row[(size_t)xs[k]*bytes+b]) return -EIO;
-    }
-    return 0;
+    klog("[display] recovery step=neutral-proof mode=%u bpp=%u result=%d%s%s",d->mode_id,d->bpp,e,
+         why ? " reason=" : "",why ? why : "");
+    return e;
 }
 /* fx-sessionr2, amended by fx-sessionr3: a present lease whose desktop has
  * exited (reaped, or no longer the supervisor's desktop) has no process to
- * return the display to. The kernel's revoke task runs the same qualified
+ * return the display to. The kernel's revoke task runs the qualified
  * recovery ladder (provider stop, firmware mode, safe mode, VGA text) and
- * succeeds only once a neutral picture is proven: a graphics mode painted
- * black and read back (neutral_frame_proof), or VGA text whose notice was
- * written and read back cell by cell (console_text_neutral). mode is the
- * old desktop's saved mode, or 0 when a later desktop is registered: then
- * no desktop mode is programmed (safe mode or text only). Only the lease
+ * succeeds only once a neutral picture is proven inside the transaction: a
+ * direct-colour graphics mode filled black and read back, or else VGA text
+ * whose notice is written and read back cell by cell. One failed graphics
+ * proof goes straight to the text step (re-review B: repeating a graphics
+ * mode that cannot be proven kept the fence for ever). mode is the old
+ * desktop's saved mode, or 0 when a later desktop is registered: then no
+ * desktop mode is programmed (safe mode or text only). Only the lease
  * revoke calls it; any error keeps the lease and its fence. */
-int display_return_orphaned(uint16_t mode)
-{
-    int e=recover_mode(mode,true);
-    if (e) return e;
-    if (recovery.state==CIUKI_DISPLAY_RECOVERY_TEXT) return 0; /* proven by console_text_neutral */
-    e=neutral_frame_proof();
-    klog("[display] recovery step=neutral-proof mode=%u state=%u result=%d",fbdev_get()->mode_id,recovery.state,e);
-    return e;
-}
+int display_return_orphaned(uint16_t mode) { return recover_mode(mode,true); }
 static int recover_mode(uint16_t mode,bool orphan)
 {
     if (switching || fullscreen_display || check_display || grants_display_busy()) return -EBUSY;
@@ -896,7 +897,11 @@ static int recover_mode(uint16_t mode,bool orphan)
     }
     unsigned state=CIUKI_DISPLAY_RECOVERY_NORMAL;
     int primary=e;
-    if (e) {
+    /* fx-sessionr3: an orphaned return proves its picture before anything
+     * else may draw; a graphics mode that cannot be proven goes to text. */
+    bool unproven=false;
+    if (!e && orphan && (e=neutral_frame_proof())) unproven=true;
+    if (e && !unproven) {
         /* Bounded inventory: at most one mode per geometry/depth. Prefer
          * the deepest supported colour, then 640x480 before 800x600. */
         const unsigned depths[]={32,24,16,15,8};
@@ -911,22 +916,37 @@ static int recover_mode(uint16_t mode,bool orphan)
             }
         }
         if (!e) state=CIUKI_DISPLAY_RECOVERY_SAFE;
-        else {
-            e=biosvm_video_text();
-            klog("[display] recovery step=vga-text result=%d",e);
-            if (!e) {
-                state=CIUKI_DISPLAY_RECOVERY_TEXT;
-                console_init_text();
-                if (orphan) {
-                    /* fx-sessionr3: no session behind this screen; the
-                     * notice is the neutral picture, proven by read-back. */
-                    static const char notice[]="CiukiOS display recovery\n\nThe session has ended and graphics could not be restored.\nRestart the computer.\n";
-                    e=console_text_neutral ? console_text_neutral(notice) : -EIO;
-                    klog("[display] recovery step=neutral-proof mode=3 state=%u result=%d",state,e);
-                } else {
-                    static const char message[]="CiukiOS display recovery\n\nGraphics could not be restored. Your session is still running.\nPress F5 to retry graphics. Keyboard input and SSH remain active.\n";
-                    console_write(message,sizeof(message)-1);
-                }
+        if (!e && orphan && (e=neutral_frame_proof())) unproven=true;
+    }
+    /* An unproven frame is withdrawn before the firmware text step; if it
+     * cannot be, nothing else is tried and the fence stays. */
+    int withdrawn=e && unproven ? fbdev_change_withdraw() : 0;
+    if (withdrawn) e=withdrawn;
+    if (e && !withdrawn) {
+        e=biosvm_video_text();
+        klog("[display] recovery step=vga-text result=%d",e);
+        if (!e) {
+            state=CIUKI_DISPLAY_RECOVERY_TEXT;
+            console_init_text();
+            if (orphan) {
+                /* fx-sessionr3: no session behind this screen; the
+                 * notice is the neutral picture, proven by read-back. */
+                /* fx-sessionr3 H: English and Italian together. The
+                 * kernel has no session language here (the session
+                 * ended, its profile is closed) and must not read the
+                 * machine settings from disk inside this transaction;
+                 * the two supported UI languages fit on one screen.
+                 * Latin-1 bytes (\xe8 = e grave), cp437 in text mode. */
+                static const char notice[]="CiukiOS display recovery - Ripristino dello schermo\n\n"
+                    "The session has ended and graphics could not be restored.\n"
+                    "Restart the computer with its power or reset button.\n\n"
+                    "La sessione \xe8 terminata e non \xe8 stato possibile ripristinare la grafica.\n"
+                    "Riavviare il computer con il pulsante di accensione o di reset.\n";
+                e=console_text_neutral ? console_text_neutral(notice) : -EIO;
+                klog("[display] recovery step=neutral-proof mode=3 state=%u result=%d",state,e);
+            } else {
+                static const char message[]="CiukiOS display recovery\n\nGraphics could not be restored. Your session is still running.\nPress F5 to retry graphics. Keyboard input and SSH remain active.\n";
+                console_write(message,sizeof(message)-1);
             }
         }
     }

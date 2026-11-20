@@ -332,8 +332,10 @@ void grant_release(struct desktop_description *d)
 
 /* fx-sessionr3 (contract "Forced session end and contained leftovers",
  * L1): a member of a force-ended session still STOPPING inside a kernel call
- * keeps its descriptors until it unwinds. Its user-domain grant pair is
- * detached now: the domain closes as if the descriptions were released
+ * keeps its descriptors until it unwinds. Every user-domain grant
+ * description of that session it holds is detached now, whoever its owner
+ * pid is (re-review F: a description received from the desktop, a dup in a
+ * child): the domain closes as if the descriptions were released
  * (grant_owner/user_session clear, so the next session's SESSION_LAUNCH is
  * not refused EBUSY), and the descriptions keep no owner, so a later close
  * changes no counter and a call still holding one reads EACCES. */
@@ -344,7 +346,7 @@ unsigned grants_session_detach(struct process *p, uint32_t session)
     for (unsigned i = 0; i < CIUKI_OPEN_MAX; i++) {
         struct desktop_description *d = desktop_fd(p, (int32_t)i);
         if (!d || (d->kind != DESKTOP_DISPLAY && d->kind != DESKTOP_INPUT) || d->grant_trusted ||
-            !d->owner || d->owner != p->pid || d->grant_session != session) continue;
+            !d->owner || d->grant_session != session) continue;
         grant_release(d);
         d->owner = 0;
         detached++;

@@ -1675,6 +1675,9 @@ int dosvm_stop(struct dosvm_key key, enum dosvm_reason reason)
     struct dosvm *v = dosvm_lookup(key);
     if (!v) return -EINVAL;
     if (v->info.state >= DOSVM_STOPPING) return 0;
+    /* fx-sessionr3 A: a stop while CREATING also cancels the boot that the
+     * creating call may still be running (dosvm_boot commit check). */
+    if (v->info.state == DOSVM_CREATING) v->boot_cancelled = true;
     v->info.reason = reason;
     v->info.state = DOSVM_STOPPING;
     if (dosvm_lpt_stop) dosvm_lpt_stop(v);
@@ -3106,6 +3109,19 @@ int dosvm_boot(struct dosvm *v)
     v->frame.tf.edx = 0x80;
     v->frame.tf.user_esp = 0x7C00;
     v->frame.tf.eflags = V86_VM | V86_IF | 2;
+    /* fx-sessionr3 A: the disk read and the preemption point above may
+     * sleep, and the VM's session may end meanwhile (dosvm_client.c
+     * binding_contain) or the VM may be stopped (dosvm_stop). The commit to
+     * BOOTING is checked with interrupts off: no guest of an ended session
+     * ever starts, and it never takes the input focus. */
+    uint32_t commit = irq_save();
+    bool live = dos_identity_live(&v->identity);
+    if (v->boot_cancelled || !live || v->info.state != DOSVM_CREATING || !v->task) {
+        irq_restore(commit);
+        klog("[dosvm] boot cancelled vm=%u generation=%u reason=%s",v->info.key.id,v->info.key.generation,
+             v->boot_cancelled ? "cancelled" : !live ? "session-ended" : "stopped");
+        return -EINTR;
+    }
     v->monitor.state = V86_RUNNING;
     v86_set_vif(&v->monitor, true);
     v->boot_deadline = deadline_after_ms(30000);
@@ -3115,6 +3131,7 @@ int dosvm_boot(struct dosvm *v)
     v->save_lazy_next = g_ticks + DOSVM_SAVE_INTERVAL_MS;
     v->started = true;
     if (!dosvm_valid(input_focus)) input_focus = v->info.key;
+    irq_restore(commit);
     v86_prepare_return(&v->monitor, &v->frame);
     task_start(v->task);
     return 0;
