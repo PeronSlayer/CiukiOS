@@ -75,6 +75,9 @@ struct upd_app {
     struct du_ui *ui; const struct upd_host *host;
     struct ciuki_update_job status;
     int status_error, closing;
+    /* fx-areafix-life2: a close request arrived while the worker ran; the
+     * window closes once the step has ended and its answer was given. */
+    int close_after;
     uint32_t prompted_sequence;
     char prompted_target[68];
     struct upd_worker *worker;
@@ -96,6 +99,13 @@ void upd_paint(struct du_ui *, void *);
 void upd_refresh(struct upd_app *, int removable);
 void upd_poll(struct upd_app *);
 void upd_destroy(struct upd_app *);
+/* fx-areafix-life2: the window's close request. 1: close now; 0: the
+ * worker is running, the user is told that CiukiOS Update closes when the
+ * current step ends (upd_close_due then says when). */
+int upd_close_request(struct upd_app *);
+/* 1 when a deferred close may happen: the worker ended and no question or
+ * result (the restart question included) is still on screen. */
+int upd_close_due(const struct upd_app *);
 /* Stage the selected package; 0 or -errno. */
 int upd_install(struct upd_app *);
 #endif

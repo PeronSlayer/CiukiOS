@@ -3,6 +3,7 @@
 #include "../libdeskui/deskui.h"
 #include "../libdeskui/mailbox.h"
 #include "win32_adapter.h"
+#include "console_program.h"   /* fx-areafix-life2 */
 #include "win32_restart.h"
 #include "worker_role.h"
 #include <ciuki/channel.h>
@@ -422,6 +423,24 @@ int desk_w32_launch_wait(enum desk_w32_kind kind,const struct desk_launch_record
     __atomic_sub_fetch(&launch_inflight,1,__ATOMIC_RELEASE);
     return result;
 }
+/* fx-areafix-life2: a shortcut to a bundled console program (the Start
+ * menu's Lua and Tiny C Compiler) opens its console window as the menu and
+ * Run do (client.c task_launch: the Terminal runs it), with the shortcut's
+ * Close on exit and, when it names one, its Start in; without one the
+ * Terminal starts in the user's home, not in /Programs. Own frame: the
+ * caller's argument buffers stay within the 4 KiB limit. */
+static __attribute__((noinline)) int console_shortcut(struct desktop *d,const struct desk_launch_record *r,const char *name)
+{
+    char requested[260],text[1024];char *words[CIUKI_ARGV_MAX]={0};
+    if (r->directory[0]) { int e=desk_w32_native_path(r->directory,requested,sizeof(requested));if(e)return e; }
+    strcpy(text,r->arguments);
+    int n=desk_w32_arguments(text,words,CIUKI_ARGV_MAX-8);if(n<0)return n;
+    const char *cwd=d->launch_cwd; int saved_show=d->launch_show,saved_console=d->launch_console;
+    d->launch_cwd=r->directory[0] ? requested : NULL; d->launch_show=(int)r->show; d->launch_console=(int)r->console;
+    int pid=n ? desk_task_launch_args(d,name,(const char *const *)words,(unsigned)n) : desk_task_launch(d,name,NULL);
+    d->launch_cwd=cwd; d->launch_show=saved_show; d->launch_console=saved_console;
+    return pid;
+}
 /* Preserve the existing launcher's program identity, task authority, child
  * ledger and native-client permissions. Arguments and cwd are snapshotted by the same launcher. */
 int desk_w32_native_shortcut(struct desktop *d,const struct desk_launch_record *r)
@@ -443,6 +462,11 @@ int desk_w32_native_shortcut(struct desktop *d,const struct desk_launch_record *
         if(strcmp(program.path,trusted))return -EPERM;
     }
     char requested[260];
+    /* fx-areafix-life2: a shortcut to a bundled console program opens its console window. */
+    if (!privileged && desk_console_program_find(name)) {
+        char trusted[80]; snprintf(trusted,sizeof(trusted),"/Programs/%s",name);
+        if (!strcmp(program.path,trusted)) return console_shortcut(d,r,name);
+    }
     if (r->directory[0]) {
         e=desk_w32_native_path(r->directory,requested,sizeof(requested));if(e)return e;
     } else {

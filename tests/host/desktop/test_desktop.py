@@ -702,6 +702,7 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(areatest.returncode, 0, areatest.stdout + areatest.stderr)
             self.assertIn("PASS atfix areatest launch", areatest.stdout)
             self.assertIn("PASS fx-areafix1 console programs", areatest.stdout)
+            self.assertIn("PASS fx-areafix-life2 Close on exit", areatest.stdout)
             print(areatest.stdout, end="")
             # fx-areashots: the screenshot rectangle and the Start menu levels the driver asks the desktop to show
             shots = subprocess.run([str(binary), "--areatest-shots"], env=env, capture_output=True, text=True, timeout=60)

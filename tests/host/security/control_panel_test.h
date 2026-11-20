@@ -15,7 +15,8 @@ struct cpa_view;
 /* User Accounts widget ids (apps/control/accounts.inc). */
 enum { CPT_LIST = 1620, CPT_LINE0 = 1622, CPT_TASK0 = 1630, CPT_NAME = 1642, CPT_ADMIN = 1643, CPT_OLD = 1645,
        CPT_NEW = 1647, CPT_CONFIRM = 1649, CPT_GO = 1650, CPT_CANCEL = 1651, CPT_NOTE = 1652, CPT_NOTE2 = 1654, CPT_PROPERTIES = 1655, CPT_PASSWORD_GROUP = 1656,
-       CPT_PASSWORD_STATE = 1657 };   /* fx-accounts2 */
+       CPT_PASSWORD_STATE = 1657,   /* fx-accounts2 */
+       CPT_PW_TABS = 1660, CPT_PW_WINDOWS = 1661 };   /* fx-areafix-life2: Passwords Properties, Change Windows Password... */
 enum { CPT_CREATE, CPT_RENAME, CPT_PASSWORD, CPT_PICTURE, CPT_TYPE, CPT_ENABLE, CPT_DELETE, CPT_REMOVE };   /* task buttons */
 
 /* Runs production control_init on `page` (its --panel= name). The accounts

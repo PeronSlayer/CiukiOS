@@ -45,7 +45,8 @@ static void provider_build(struct cp_app *a)
 {
     struct cp_provider_view *v=&a->provider_request.view;
     int passwords=a->page!=CP_NETWORK;
-    add(a,DU_BUTTON,CP_PROVIDER_BACK,24,40,128,24,_("Back"));
+    /* fx-areafix-life2: Remote Administration is a page of Passwords Properties: no Back. */
+    if(!(passwords && a->provider_remote && a->page==CP_PASSWORDS))add(a,DU_BUTTON,CP_PROVIDER_BACK,24,40,128,24,_("Back"));
     add(a,DU_BUTTON,CP_PROVIDER_REFRESH,408,40,124,24,_("Refresh"))->disabled=a->provider_busy;
     if(passwords && a->provider_remote) {
         /* fx-gap61 (SS-2): Windows 98 Passwords > Remote Administration with share-level access control. */

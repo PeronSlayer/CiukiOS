@@ -276,6 +276,7 @@ RENDERS = {
     "update-ready.xrgb": "PIN-FROM-FIRST-RUN",
     "update-admin.xrgb": "PIN-FROM-FIRST-RUN",
     "update-staged.xrgb": "PIN-FROM-FIRST-RUN",
+    "update-close-wait.xrgb": "PIN-FROM-FIRST-RUN",   # fx-areafix-life2
     # fx-updateux: reviewed EN/IT, Ciuki Blue/Platinum, all six installation states.
     "update-en-ciuki-blue-copy.xrgb": "181b5c5f71f4e654bb79e5c4928c823fa0e5af5ce3bf8f7df0835903fdfe60db",
     "update-en-ciuki-blue-done.xrgb": "e87cddf21f945847ad5c09ea288d6121e44b901c647c1d6463937e48427ee065",

@@ -819,18 +819,35 @@ static void accounts_controls(void)
     assert(!strcmp(a.account_note,"Only a computer administrator can add, remove or change other accounts. To do it, log off and log on as an administrator."));
     accounts_frame("accounts-standard");
     cp_detach(&a);
-    /* --panel=passwords: the own password task; success tells the desktop. */
+    /* fx-areafix-life2: --panel=passwords opens Windows 98's Passwords Properties
+     * sheet (Change Passwords, User Profiles; Remote Administration only for an
+     * administrator with the network service); Change Windows Password... opens the
+     * own password task; success tells the desktop. 1660 tabs, 1661 Change Windows
+     * Password..., 1666/1667 the profile radios, 1669/1670 the profile options. */
     attach(CP_HOME); a.host.accounts_begin=acct_begin; a.host.accounts_poll=acct_poll; a.host.self_admin=acct_self_admin; a.host.apply=acct_apply;
     cp_open(&a,CP_PASSWORDS); cp_tick(&a);
+    assert(!a.account_task && !u.dialog.kind && !strcmp(cp_window_title(&a),"Passwords Properties"));
+    struct du_widget *pw_tabs=du_get(&u,1660);
+    assert(pw_tabs && pw_tabs->count==2 && pw_tabs->active==0 && !strcmp(pw_tabs->items[0].text[0],"Change Passwords") &&
+           !strcmp(pw_tabs->items[1].text[0],"User Profiles"));
+    assert(du_get(&u,1661) && !du_get(&u,1661)->disabled && du_get(&u,CP_PROVIDER_OPEN) && du_get(&u,CP_PROVIDER_OPEN)->disabled);
+    accounts_frame("passwords-change");
+    struct du_event profiles_tab={.type=DU_EV_SELECT,.id=1660,.index=1}; setting_event(&profiles_tab);
+    assert(a.password_tab==2 && !du_get(&u,1661) && du_get(&u,1667)->value && !du_get(&u,1666)->value && du_get(&u,1666)->disabled &&
+           du_get(&u,1669)->value && du_get(&u,1670)->value && du_get(&u,1669)->disabled && du_get(&u,1659));
+    accounts_frame("passwords-profiles");
+    struct du_event change_tab={.type=DU_EV_SELECT,.id=1660,.index=0}; setting_event(&change_tab);
+    assert(a.password_tab==0 && du_get(&u,1661)); acct_click(1661);
     assert(a.account_task==3 && a.account_uid==1001 && acct_widget(1645) && acct_widget(1647) && acct_widget(1649));
     accounts_frame("accounts-password");
     acct_type(1645,"oldpass12"); acct_type(1647,"newpass12"); acct_type(1649,"newpass12");
     acct_click(1650);
     assert(acct_pending.action==CPA_PASSWORD && acct_pending.uid==1001 && !strcmp(acct_pending.old_password,"oldpass12"));
     acct_error=-EACCES; cp_tick(&a); assert(strstr(a.account_note,"current password is incorrect") && !password_notices); acct_error=0;
-    acct_click(1632);
+    acct_click(1661);
     acct_type(1645,"oldpass12"); acct_type(1647,"newpass12"); acct_type(1649,"newpass12"); acct_click(1650);
     cp_tick(&a); assert(password_notices==1 && strstr(a.account_note,"password was changed") && !a.account_task);
+    assert(du_get(&u,1652) && strstr(du_get(&u,1652)->text,"password was changed") && du_get(&u,1661));   /* the note on the sheet */
     cp_detach(&a);
     puts("PASS sec-user-04 User Accounts (Standard user, Passwords alias): own account only with the administrator reason, "
          "old/new/confirm password task, wrong password note, success notifies the desktop once");

@@ -5189,3 +5189,7 @@ msgstr "&Sommario"
 #: apps/accessories/welcome_view.c
 msgid "&Show this screen each time CiukiOS starts"
 msgstr "&Visualizza questa schermata a ogni avvio di CiukiOS"
+
+#: apps/accessories/update_view.c
+msgid "CiukiOS Update is installing. It will close when the current step has finished."
+msgstr "CiukiOS Update sta installando. Verrà chiuso al termine del passaggio in corso."

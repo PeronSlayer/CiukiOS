@@ -20,6 +20,7 @@ const char *cp_window_title(const struct cp_app *a)
     case CP_MOUSE: return _("Mouse Properties");
     case CP_KEYBOARD: return _("Keyboard Properties");
     case CP_SYSTEM: return _("System Properties");
+    case CP_PASSWORDS: return _("Passwords Properties");   /* fx-areafix-life2: Windows 98 Control Panel > Passwords */
     case CP_DATETIME: return D_("desktop","Date and Time"); /* l10n-ignore: shared desktop catalog, marked in l10n_shared.inc */
     default: return page>=0 && page<CP_PAGES ? _(page_labels[page]) : _("Control Panel");
     }

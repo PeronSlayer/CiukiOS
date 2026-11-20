@@ -938,3 +938,8 @@ msgstr "   Stato della scheda. . . . . : %s\n"
 #, c-format
 msgid "Environment variable %s not defined\n"
 msgstr "Variabile di ambiente %s non definita\n"
+
+#: apps/terminal/main.c
+#, c-format
+msgid "Finished - %s"
+msgstr "Terminato - %s"

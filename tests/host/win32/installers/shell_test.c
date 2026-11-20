@@ -75,6 +75,8 @@ static void cross_consumer_links(struct interface *link,struct interface *persis
   const char *path="C:\\WINDOWS\\Desktop\\Cross.lnk";WCHAR filename[260];assert(shell_wide(path,filename,260));
   for(unsigned version=3;version<=4;version++){
     struct desk_launch_record expected=*base,decoded;
+    /* fx-areafix-life2: Close on exit (hotkey word bits 16-17) survives Load/Save. */
+    expected.console=version==4 ? DESK_LINK_CONSOLE_KEEP : DESK_LINK_CONSOLE_CLOSE;
     if(version==4){
       expected.target_type=1;expected.target_dev=19;
       expected.target_ino=UINT64_C(0x1234567887654321);expected.target_size=UINT64_C(0x2345678998765432);
@@ -322,14 +324,17 @@ static void links(void){
   cross_consumer_links(link,persist,&legacy);
   moved_links(link,persist);
   assert(!METHOD(persist,5,HRESULT(*)(struct interface *,const WCHAR *,DWORD))(persist,filename,0));
-  const DWORD keys[]={0,0x0846,0x10046,0x1046,0x0600};
+  /* fx-areafix-life2: bits 16-17 of the hotkey word are Close on exit (0x10046: hotkey 0x0046,
+   * close); value 3 and bit 18 stay invalid, as do bad hotkeys. */
+  const DWORD keys[]={0x10046,0,0x0846,0x1046,0x0600,0x30046,0x40046};   /* the last accepted one has no console bits */
   for(unsigned k=0;k<sizeof(keys)/sizeof(*keys);k++){
     w32_put32(bytes+36,keys[k]);
-    int acceptable=k<2;assert(desk_link_decode(bytes,got,&decoded)==acceptable);
+    int acceptable=k<3;assert(desk_link_decode(bytes,got,&decoded)==acceptable);
+    if(acceptable)assert(decoded.hotkey==(keys[k]&0xffffu) && decoded.console==keys[k]>>16);
     h=CreateFileA("C:\\WINDOWS\\Desktop\\Fixture.lnk",0x40000000u,0,0,2,128,0);assert(h!=K32_INVALID);
     DWORD wrote;assert(WriteFile(h,bytes,got,&wrote,0) && wrote==got);assert(CloseHandle(h));
     assert((METHOD(persist,5,HRESULT(*)(struct interface *,const WCHAR *,DWORD))(persist,filename,0)==0)==acceptable);
-    if(acceptable)hotkey=(uint16_t)keys[k];
+    if(acceptable)hotkey=(uint16_t)(keys[k]&0xffffu);
     uint16_t actual;assert(!METHOD(link,12,HRESULT(*)(struct interface *,uint16_t *))(link,&actual) && actual==hotkey);
   }
   assert(!METHOD(link,13,HRESULT(*)(struct interface *,uint16_t))(link,0));

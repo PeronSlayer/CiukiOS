@@ -16,6 +16,7 @@
 #include "profile.h"
 #include "../dosbox/autorun.h"   /* fx-dosmode: the DOS Box command rules */
 #include "../libdeskui/power_refusal.h"   /* fx-hlautorun */
+#include "console_program.h"   /* fx-areafix-life2: Close on exit */
 #include <errno.h>
 #include <string.h>
 #include <strings.h>
@@ -3552,6 +3553,14 @@ static int task_launch(struct desktop *d,const struct desk_program *program,
         if (!terminal) return -ENOENT;
         char run[sizeof(program->name)+8]; snprintf(run,sizeof(run),"--run=%s",program->name);
         const char *words[CIUKI_ARGV_MAX]; unsigned n=0;
+        /* fx-areafix-life2: the window closes when the program ends (Windows
+         * 98 console window, PIF "Close on exit" on by default) unless the
+         * shortcut's Close on exit is off or the program's own default
+         * keeps it (console_program.h: TCC, Hello, libc smoke test). A
+         * launch with an explicit working directory (a shortcut's Start in)
+         * keeps it; otherwise the Terminal starts in the user's home. */
+        if (desk_console_keep_open(program->name,(uint32_t)d->launch_console)) words[n++]="--keep-open";
+        if (d->launch_cwd) words[n++]="--keep-directory";
         words[n++]=run;
         if (argument && argument[0]) words[n++]=argument;
         for (unsigned a=0;a<count && n<CIUKI_ARGV_MAX;a++) words[n++]=args[a];

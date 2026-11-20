@@ -317,6 +317,29 @@ static void connection_tests(const char *frames,const char *directory)
     assert(fn_capture(&app));app.config_page=2;fn_build(&app);du_set_text(du_get(&ui,FN_IP),"172.16.1.2");assert(fn_capture(&app) && app.desired.address==htonl(0xac100102));frame(frames,"dialup-tcpip");
     app.config_page=1;fn_build(&app);click(FN_SAVE);wait_job();assert(!app.editing && app.count==1 && !app.connections[0].password[0]);
     struct dp_call live={.connection=modem_connection(),.job={.started=1},.status={.state=CIUKI_PPP_CONNECTED,.address=htonl(0xac100102)}};assert(!pthread_mutex_init(&live.lock,NULL));strcpy(live.progress,"Connected");app.call=&live;fn_build(&app);fn_idle(&app);assert(du_get(&ui,FN_OPEN)->disabled && !du_get(&ui,FN_DISCONNECT)->disabled);frame(frames,"dialup-connected");click(FN_DISCONNECT);assert(dp_stopping(&live));fn_idle(&app);live.job.started=0;live.stop=0;live.error=-EIO;strcpy(live.progress,"Connection failed: I/O error");fn_idle(&app);assert(strstr(app.status,"failed") && !strstr(app.status,"Connected:"));app.call=NULL;pthread_mutex_destroy(&live.lock);fn_build(&app);
+    /* fx-areafix-life2: closing the window during a call asks first (Disconnect Now /
+     * Stay Connected) instead of refusing silently; Disconnect Now ends the call and
+     * the window closes when it has ended. Idle: closes at once. */
+    {
+        assert(fn_close_query(&app)==1 && !app.close_pending);
+        struct dp_call call={.connection=modem_connection(),.job={.started=1},.status={.state=CIUKI_PPP_CONNECTED}};assert(!pthread_mutex_init(&call.lock,NULL));
+        strcpy(call.progress,"Connected");app.call=&call;fn_build(&app);fn_idle(&app);
+        assert(!strcmp(du_get(&ui,2197)->text,"The connection stays active while this window is open."));
+        assert(fn_close_query(&app)==0 && ui.dialog.kind && ui.dialog.id==FN_CLOSE_CONFIRM && strstr(ui.dialog.text,call.connection.name) &&
+               strstr(ui.dialog.text,"You are connected to") && !strcmp(ui.dialog.items[0].text,"&Disconnect Now") && !strcmp(ui.dialog.items[1].text,"&Stay Connected"));
+        frame(frames,"dialup-close-question");
+        du_dialog_close(&ui);fn_event(&ui,&(struct du_event){.type=DU_EV_DIALOG,.id=FN_CLOSE_CONFIRM,.index=1},&app);   /* Stay Connected */
+        fn_idle(&app);assert(!dp_stopping(&call) && !app.close_pending && !app.close_ready);
+        pthread_mutex_lock(&call.lock);call.status.state=CIUKI_PPP_CONNECTING;pthread_mutex_unlock(&call.lock);
+        assert(fn_close_query(&app)==0 && strstr(ui.dialog.text,"is connecting to"));
+        du_dialog_close(&ui);fn_event(&ui,&(struct du_event){.type=DU_EV_DIALOG,.id=FN_CLOSE_CONFIRM,.index=0},&app);   /* Disconnect Now */
+        assert(dp_stopping(&call) && app.close_pending && !app.close_ready && strstr(app.status,"Disconnecting"));
+        assert(fn_close_query(&app)==0 && !ui.dialog.kind);   /* already disconnecting: no second question */
+        fn_idle(&app);assert(!app.close_ready);
+        call.job.started=0;strcpy(call.progress,"Disconnected");fn_idle(&app);assert(app.close_ready);   /* the call ended: the window closes */
+        app.call=NULL;app.close_pending=app.close_ready=0;pthread_mutex_destroy(&call.lock);fn_build(&app);
+        puts("PASS fx-areafix-life2 Dial-Up Networking: closing during a call asks Disconnect Now / Stay Connected and closes when the call has ended");
+    }
     click(FN_EDIT);du_set_text(du_get(&ui,FN_NAME),"Home Modem");click(FN_SAVE);wait_job();assert(app.count==1 && !strcmp(app.connections[0].name,"Home Modem"));
     /* Make New Connection on the Microsoft VPN Adapter: the device switch
      * keeps the typed name, relabels the number, disables the serial fields. */

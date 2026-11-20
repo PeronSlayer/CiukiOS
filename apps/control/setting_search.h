@@ -1707,20 +1707,26 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_REGIONAL, "Decimal digits: | Cifre decimali:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_REGIONAL, "Decimal symbol: | Simbolo decimale:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_REGIONAL, "Digit grouping symbol: | Simbolo raggruppamento cifre:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_REGIONAL, "Digit grouping uses the size selected on the Number tab. | Il raggruppamento usa il numero di cifre scelto nella scheda Numeri."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_REGIONAL, "Display language: | Lingua dell'interfaccia:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_REGIONAL, "Display leading zeroes: | Zeri iniziali:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_REGIONAL, "English (United States) | Inglese (Stati Uniti)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_REGIONAL, "First day of week: | Primo giorno della settimana:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_REGIONAL, "First week of year: | Prima settimana dell'anno:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_REGIONAL, "Grouping size: | Cifre per gruppo:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_REGIONAL, "Invalid regional format. Check the field and its allowed values. | Formato internazionale non valido. Controllare il campo e i valori consentiti."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_REGIONAL, "Italian (Italy) | Italiano (Italia)"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_REGIONAL, "List separator: | Separatore di elenco:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_REGIONAL, "Long date: | Data estesa:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_REGIONAL, "Measurement system: | Sistema di misura:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_REGIONAL, "Metric | Metrico"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_REGIONAL, "Negative number format: | Formato numeri negativi:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_REGIONAL, "Negative sign symbol: | Simbolo del segno negativo:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_REGIONAL, "None | Nessuno"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_REGIONAL, "Number | Numeri"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_REGIONAL, "PM symbol: | Simbolo PM:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_REGIONAL, "Paper size: | Formato carta:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_REGIONAL, "Position of currency symbol: | Posizione del simbolo di valuta:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_REGIONAL, "Positive sign symbol: | Simbolo del segno positivo:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_REGIONAL, "Region | Area geografica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_REGIONAL, "Regional Settings | Impostazioni internazionali"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_REGIONAL, "Regional settings could not be saved. | Impossibile salvare le impostazioni internazionali."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -1734,6 +1740,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_REGIONAL, "Time format: | Formato ora:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_REGIONAL, "Time | Ora e lingua"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_REGIONAL, "U.S. | Statunitense"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_REGIONAL, "Year and month: | Anno e mese:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SOUNDS, "Assigned sound | Suono assegnato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SOUNDS, "Audio test could not start. | Impossibile avviare la prova audio."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_SOUNDS, "AutoPlay | Esecuzione automatica"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -2011,18 +2018,25 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_USERS, "Add... | Aggiungi..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Administrator | Amministratore"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Administrators can change every setting; standard users only their own. | Gli amministratori possono modificare ogni impostazione; gli utenti standard solo le proprie."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "All users of this computer use the same preferences and desktop settings | Tutti gli utenti di questo computer utilizzano le stesse preferenze e impostazioni del desktop"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Another account already has this name, or the name is reserved. Choose a different name. | Questo nome è già usato da un altro account oppure è riservato. Scegliere un nome diverso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Apply options | Applica opzioni"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Applying the change... | Applicazione della modifica in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Cancel | Annulla"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Change Account Type | Cambia tipo di account"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Change Name | Cambia nome"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "Change Other Passwords... | Cambia altre password..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "Change Passwords | Cambia password"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Change Picture | Cambia immagine"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "Change Windows Password... | Cambia password di Windows..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Change Windows password | Cambia password di Windows"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Change the account type | Cambia tipo di account"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Change the name | Cambia nome"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Change the picture | Cambia immagine"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Check the name and password confirmation. | Controllare il nome e la conferma della password."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "CiukiOS always keeps a separate profile for every user account: its own preferences, desktop icons, Network Neighborhood, Start menu and program groups. These settings cannot be changed. | CiukiOS mantiene sempre un profilo separato per ogni account utente, con preferenze, icone del desktop, Risorse di rete, menu Avvio e gruppi di programmi propri. Queste impostazioni non possono essere modificate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "Click this button to change your Windows password. | Fare clic su questo pulsante per cambiare la password di Windows."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "Click this button to change your password for other password-protected services. | Fare clic su questo pulsante per cambiare la password di altri servizi protetti da password."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Close | Chiudi"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Computer administrator | Amministratore del computer"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Confirm new password: | Conferma nuova password:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -2036,6 +2050,8 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_USERS, "Delete | Elimina"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Guest | Guest"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Inactive | Disattivato"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "Include Start menu and Program groups in user settings | Includi il menu Avvio e i gruppi di programmi nelle impostazioni utente"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "Include desktop icons and Network Neighborhood contents in user settings | Includi le icone del desktop e il contenuto di Risorse di rete nelle impostazioni utente"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Name (up to 20 characters): | Nome (al massimo 20 caratteri):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Name | Nome"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Network Password... | Password di rete..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -2052,6 +2068,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_USERS, "Only a computer administrator can make this change. Log off and log on as an administrator, then try again. | Solo un amministratore del computer può apportare questa modifica. Disconnettersi, accedere come amministratore e riprovare."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Options saved. Profile choices apply at the next logon. | Opzioni salvate. Le scelte del profilo si applicano al prossimo accesso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Other Passwords... | Altre password..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "Other passwords | Altre password"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Password for %s | Password per %s"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Password protection for screen saver / Lock | Protezione con password per screen saver / blocco"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Pick a picture with the mouse or the arrow keys. It appears on the Welcome screen, in the Start menu and in User Accounts. | Scegliere un'immagine con il mouse o con i tasti di direzione. Compare nella schermata di benvenuto, nel menu Avvio e in Account utente."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -2059,7 +2076,7 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_USERS, "Properties | Proprietà"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Reading the accounts... | Lettura degli account in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Refresh | Aggiorna"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_USERS, "Remote Administration... | Amministrazione remota..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "Remote Administration | Amministrazione remota"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Remote administration: no provider installed. | Amministrazione remota: nessun provider installato."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Remove Password | Rimuovi password"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Remove Password... | Rimuovi password..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
@@ -2114,10 +2131,13 @@ static const struct cp_setting_name cp_setting_search[] = {
     {CP_USERS, "Type the password again to confirm: | Digitare di nuovo la password per conferma:"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Type | Tipo"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "User Accounts | Account utente"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "User Profiles | Profili utente"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "User name (letters, digits, _ or -): | Nome utente (lettere, cifre, _ o -):"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
-    {CP_USERS, "User profiles: every user has their own preferences, desktop icons, Network Neighborhood, Start menu and program groups. | Profili utente: ogni utente ha preferenze, icone del desktop, Risorse di rete, menu Avvio e gruppi di programmi propri."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "User profile settings | Impostazioni profili utente"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "User service unavailable (%d). | Servizio utenti non disponibile (%d)."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "User settings loaded. | Impostazioni utente caricate."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "Users can customize their preferences and desktop settings. CiukiOS switches to your personal settings whenever you log on. | Gli utenti possono personalizzare le preferenze e le impostazioni del desktop. CiukiOS passa alle impostazioni personali a ogni accesso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
+    {CP_USERS, "Windows password | Password di Windows"}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Without a password the account logs on at this computer by pressing Enter, but it cannot log on over the network (SSH). You can set a password again at any time. | Senza password l'account accede a questo computer premendo Invio, ma non può accedere dalla rete (SSH). È possibile impostare di nuovo una password in qualsiasi momento."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "Working... | Operazione in corso..."}, /* l10n-ignore: bilingual index from marked source text; never displayed */
     {CP_USERS, "You cannot delete, change the type of or turn off the account you are using. | Impossibile eliminare, cambiare tipo o disattivare l'account in uso."}, /* l10n-ignore: bilingual index from marked source text; never displayed */

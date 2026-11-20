@@ -101,6 +101,9 @@ check acc.mail kind=program area=3 bound=20000 program=mail rows=NW-9
 check acc.telnet kind=program area=3 bound=20000 program=telnet rows=NW-10
 check acc.dcc kind=program area=3 bound=20000 program=dcc rows=NW-11
 check acc.demo kind=program area=3 bound=20000 program=demo
+# fx-areafix-life2: console programs open in the Terminal and their window closes when they end
+# (Windows 98), except where apps/desktop/console_program.h keeps it: Lua is interactive (it waits for
+# input, settled and closed by End Task); TCC prints its usage and ends, its window stays ("Finished - tcc").
 check acc.lua kind=program area=3 bound=20000 program=lua
 check acc.tcc kind=program area=3 bound=20000 program=tcc rows=SY-15
 check acc.cdplayer kind=win32 area=3 bound=20000 program=/WINDOWS/CDPLAYER.EXE rows=MM-5,AX-9

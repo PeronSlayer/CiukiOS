@@ -862,6 +862,7 @@ struct desktop {
      * owning connection's slot + 1, 0 for a free entry. */
     struct desk_win32_hotkey { int anchor; uint32_t window, id, modifiers, vk, tid; } win32_hotkeys[DESK_HOTKEYS];
     int launch_show;              /* scoped by the shortcut launcher */
+    int launch_console;           /* fx-areafix-life2: the shortcut's "Close on exit" (DESK_LINK_CONSOLE_*), scoped likewise */
     int (*drop_snapshot)(struct desktop *); /* private read-only drag surface */
     uint64_t v3_links_next;
     /* f2-95: DESK_LINKS_SCAN asks the shortcut worker for a scan at the next
