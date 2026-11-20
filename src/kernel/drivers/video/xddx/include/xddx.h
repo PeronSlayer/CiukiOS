@@ -49,7 +49,13 @@ struct xddx_screen {
  * the loop. engine: past the budget the wait latches a fault; otherwise (a
  * retrace wait) it continues, as upstream does after its own spin limit, and
  * `toggle` alternates so that both edges are seen. */
-struct xddx_wait { uint32_t offset; uint8_t width; bool engine; uint32_t done, toggle; };
+struct xddx_wait { uint32_t offset; uint8_t width; bool engine; uint32_t done, toggle; uint8_t group; };
+/* group: nonzero when a driver's wait loop alternates between several status
+ * registers (xf86-video-mach64 ATIMach64PollEngineStatus reads FIFO_STAT then
+ * GUI_STAT on chips before the 264VT-B). Consecutive reads of entries with
+ * the same group are one wait and share one budget. Port-decoded status
+ * registers use offset XDDX_WAIT_PORT | port (polled through inb/inl). */
+#define XDDX_WAIT_PORT 0x80000000u
 struct xddx_driver {
     DriverPtr driver;
     const struct xddx_wait *waits;
@@ -62,6 +68,11 @@ struct xddx_driver {
     void (*generation_end)(ScrnInfoPtr, bool failed_start);
     /* Last framebuffer row the engine may draw to (XAA's screen clip). */
     int (*last_row)(ScrnInfoPtr);
+    /* Optional (fx-gap61 mach64ddx2): true while the driver keeps the
+     * firmware's scanout (mode, DAC, blanking) as the platform found it. The
+     * server then skips its own colormap install and screen-saver unblank
+     * after ScreenInit/EnterVT, which only a programmed mode needs. */
+    bool (*scanout_kept)(void);
 };
 struct xddx {
     const struct xddx_driver *driver;
@@ -83,6 +94,7 @@ struct xddx {
     bool poll_expired, toggle;
     const char *fault;
     unsigned engine_timeouts, retrace_timeouts, messages;
+    unsigned bios_bytes; /* video BIOS image given to the driver (xddx_video_bios) */
     int private_indexes;
     void *blocks; /* live X allocations */
     unsigned long alloc_owner; /* screen configuration (index + 1) new blocks belong to */

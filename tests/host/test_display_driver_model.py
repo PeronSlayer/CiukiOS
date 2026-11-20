@@ -265,6 +265,7 @@ class DisplayDriverTests(unittest.TestCase):
             'drivers/video/intel2d/driver.c',
             'drivers/video/intel2d/engine.c',
             'drivers/video/mach64/driver.c',
+            'drivers/video/mach64/ddx.c',
             'drivers/video/mach64/engine.c',
             'drivers/video/matrox/driver.c',
             'drivers/video/matrox/engine.c',

@@ -207,6 +207,24 @@ uint64_t ciuki_sf_from_int(int32_t v)
     return v < 0 ? ciuki_sf_from_uint(0u - (uint32_t)v) | SIGN : ciuki_sf_from_uint((uint32_t)v);
 }
 
+/* binary32 -> binary64 is exact: the X server's float fields (DisplayModeRec
+ * HSync, VRefresh) widened for comparison (xf86-video-mach64 atipreinit.c,
+ * atiprint.c). NaN stays a quiet NaN with its payload's top bits. */
+uint64_t ciuki_sf_from_single(uint32_t f)
+{
+    uint64_t sign = (uint64_t)(f >> 31) << 63;
+    int exp = (int)(f >> 23) & 0xff;
+    uint32_t frac = f & 0x7fffffu;
+    if (exp == 0xff) return sign | 0x7ff0000000000000ull | (frac ? QNAN | (uint64_t)frac << 29 : 0);
+    if (!exp) {
+        if (!frac) return sign;
+        int shift = 0; /* subnormal: normalise into the wider exponent range */
+        while (!(frac & 0x800000u)) { frac <<= 1; shift++; }
+        return pack(sign, 0x3ff - 126 - shift, (uint64_t)(frac & 0x7fffffu) << 29);
+    }
+    return pack(sign, exp - 127 + 0x3ff, (uint64_t)frac << 29);
+}
+
 #if !__STDC_HOSTED__ || defined(CIUKI_SOFTFLOAT_RUNTIME)
 /* Compiler run-time interface (libgcc soft-float names and conventions) for
  * i386 without x87: a double argument occupies the same eight stack bytes as
@@ -235,4 +253,10 @@ int __nedf2(uint64_t a, uint64_t b) { return order(a, b, 1); }
 int __gtdf2(uint64_t a, uint64_t b) { return order(a, b, -1); }
 int __gedf2(uint64_t a, uint64_t b) { return order(a, b, -1); }
 int __unorddf2(uint64_t a, uint64_t b) { return ciuki_sf_compare(a, b) == 2; }
+uint64_t __extendsfdf2(uint32_t a) { return ciuki_sf_from_single(a); }
+/* binary32 comparisons through the exact widening above. */
+int __gtsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), -1); }
+int __gesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), -1); }
+int __ltsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
+int __lesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), 1); }
 #endif
