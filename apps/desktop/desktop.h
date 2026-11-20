@@ -1645,8 +1645,10 @@ int desk_gpu_publish(struct desktop *, int index, int force);
 void desk_gpu_publish_all(struct desktop *);
 void desk_gpu_release(struct desktop *, int index, const char *why);
 /* client.c: an unsolicited GPU_WINDOW_EVENT with the new framebuffer
- * generation after a mode change (weak: compositor-only fixtures). */
-void desk_gpu_window_regenerated(struct desktop *, int index) __attribute__((weak));
+ * generation after a mode change. compositor.c carries a weak no-op
+ * definition for programs that link the toolkit without client.c (no weak
+ * undefined symbol in shipped ELFs, sdk/tests/check_sdk.py). */
+void desk_gpu_window_regenerated(struct desktop *, int index);
 /* win32_presenter.c: the production W32_DISPLAY_DRAWABLE transport. */
 int desk_drawable_kernel(struct desktop *, struct ciuki_w32_display_args *, struct ciuki_present_drawable *);
 void desk_direct_settle(struct desktop *) __attribute__((weak));

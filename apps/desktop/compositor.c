@@ -2858,9 +2858,11 @@ int desk_gpu_publish(struct desktop *d, int i, int force)
     c->gpu_handle=a.token; c->gpu_generation=generation;
     r.stamp=a.count; *old=r;
     /* A mode change: the client learns the new framebuffer generation. */
-    if (regenerated && desk_gpu_window_regenerated) desk_gpu_window_regenerated(d,i);
+    if (regenerated) desk_gpu_window_regenerated(d,i);
     return 0;
 }
+/* The desktop's client.c overrides this; toolkit-only programs keep the no-op. */
+__attribute__((weak)) void desk_gpu_window_regenerated(struct desktop *d, int i) { (void)d; (void)i; }
 void desk_gpu_publish_all(struct desktop *d)
 {
     if (!d->gpu_windows) return;
