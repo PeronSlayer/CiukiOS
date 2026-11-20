@@ -22,7 +22,10 @@ static uint64_t active_limit;        /* the limit of the active deadline */
  * to the span end. */
 static unsigned clock_checks;
 static bool expired_seen;
-static void clock_reset(void) { clock_checks=0;expired_seen=false; }
+/* Browser area round 4: the innermost span may be cut by a cancel request
+ * (responsive.h); cancelled_seen, once set, holds to that span's end. */
+static bool cancellable, cancelled_seen;
+static void clock_reset(void) { clock_checks=0;expired_seen=false;cancelled_seen=false; }
 bool ciuki_layout_top_level;
 static enum ciuki_layout_cause last_cause;
 static uint64_t last_ns;
@@ -77,11 +80,13 @@ static void deadline_follow_yields(void)
         deadline_yield_mark=y;
     }
 }
-struct ciuki_layout_span ciuki_layout_begin_limit(bool timed,uint64_t limit_ns)
+static struct ciuki_layout_span begin(bool timed,uint64_t limit_ns,bool cut)
 {
     deadline_follow_yields();
     struct ciuki_layout_span span={.start=now(),.outer_deadline=deadline,.outer_limit=active_limit,
-        .limit=deadline?active_limit:limit_ns,.yielded=yield_clock(),.timed=timed || deadline};
+        .limit=deadline?active_limit:limit_ns,.yielded=yield_clock(),.timed=timed || deadline,
+        .cancellable=cut,.outer_cancellable=cancellable};
+    cancellable=cut;
     if(timed && !deadline) {
         uint64_t limit=(limit_ns+scale()-1)/scale();
         deadline=span.start>UINT64_MAX-limit?UINT64_MAX:span.start+limit;
@@ -92,6 +97,8 @@ struct ciuki_layout_span ciuki_layout_begin_limit(bool timed,uint64_t limit_ns)
     if(ciuki_turn_layout_enter)ciuki_turn_layout_enter();
     return span;
 }
+struct ciuki_layout_span ciuki_layout_begin_limit(bool timed,uint64_t limit_ns) { return begin(timed,limit_ns,false); }
+struct ciuki_layout_span ciuki_layout_begin_cancellable(bool timed,uint64_t limit_ns) { return begin(timed,limit_ns,true); }
 struct ciuki_layout_span ciuki_layout_begin(bool timed) { return ciuki_layout_begin_limit(timed,CIUKI_LAYOUT_LIMIT_NS); }
 void (*ciuki_ui_pump)(void);
 static unsigned keepalive_calls;
@@ -126,17 +133,32 @@ void ciuki_layout_check_next(void)
     /* the next check is a multiple of the stride: it reads the clock */
     clock_checks=0;
 }
+bool ciuki_layout_cancel_now(void)
+{
+    if(cancelled_seen)return true;
+    if(!cancellable || !ciuki_turn_cancel_layout_pending || !ciuki_turn_cancel_layout_pending())return false;
+    expired_seen=cancelled_seen=true;
+    if(ciuki_turn_cancel_cut)ciuki_turn_cancel_cut();
+    return true;
+}
 bool ciuki_layout_expired(void)
 {
     if(expired_seen)return true;
     /* Untimed (local) layout without a desktop channel or a turn to slice:
      * nothing to read for. */
     if(!deadline && !ciuki_ui_pump && !(ciuki_turn_slices_enabled && ciuki_turn_slices_enabled() && ciuki_turn_slice_at))return false;
+    /* Browser area round 4: a cancel request is seen at the next check, not
+     * the next clock read (a flag, no system call) */
+    if(ciuki_layout_cancel_now())return true;
     if(clock_checks++ % CIUKI_LAYOUT_CLOCK_STRIDE)return false;
     uint64_t t=now();
     if(!turn_yield(t))keepalive_at(t);
     else if(yield_clock()!=deadline_yield_mark) { deadline_follow_yields();t=now(); }
     expired_seen=deadline && t>=deadline;
+    /* Browser area round 4: a Stop, Back, Close or address command the
+     * yield turn found cuts the pass here, through the same unwinding as
+     * the time limit (responsive.h). */
+    if(!expired_seen)(void)ciuki_layout_cancel_now();
     return expired_seen;
 }
 bool ciuki_layout_end(struct ciuki_layout_span span,bool accepted)
@@ -151,17 +173,21 @@ bool ciuki_layout_end(struct ciuki_layout_span span,bool accepted)
     if(elapsed>ciuki_layout_max_ns)ciuki_layout_max_ns=elapsed;
     uint64_t *bucket=span.timed?&ciuki_layout_remote_max_ns:&ciuki_layout_local_max_ns;
     if(elapsed>*bucket)*bucket=elapsed;
-    bool late=span.timed && (elapsed>span.limit || (deadline && finish>=deadline));
+    bool cut=cancelled_seen && span.cancellable;
+    bool late=!cut && span.timed && (elapsed>span.limit || (deadline && finish>=deadline));
     deadline=span.outer_deadline;active_limit=span.outer_limit;
+    cancellable=span.outer_cancellable;
     clock_reset();
     last_ns=elapsed;
-    last_cause=accepted && !late?CIUKI_LAYOUT_ACCEPTED:late?CIUKI_LAYOUT_TIME:CIUKI_LAYOUT_ADMISSION;
-    if(last_cause!=CIUKI_LAYOUT_ACCEPTED)ciuki_layout_rejections++;
+    last_cause=cut?CIUKI_LAYOUT_CANCELLED:accepted && !late?CIUKI_LAYOUT_ACCEPTED:late?CIUKI_LAYOUT_TIME:CIUKI_LAYOUT_ADMISSION;
+    if(cut) { if(ciuki_turn_cancel_done)ciuki_turn_cancel_done(CIUKI_CANCEL_LAYOUT); }
+    else if(last_cause!=CIUKI_LAYOUT_ACCEPTED)ciuki_layout_rejections++;
     /* Hardware evidence: a layout that takes a large part of the remote
      * budget is reported with its class, local or remote. */
     if(elapsed>=CIUKI_LAYOUT_LIMIT_NS/2)
-        ciuki_log_line("[netsurf] layout slow elapsed_us=%llu class=%s accepted=%d",
-                (unsigned long long)(elapsed/1000u),span.timed?"remote":"local",last_cause==CIUKI_LAYOUT_ACCEPTED);
+        ciuki_log_line("[netsurf] layout slow elapsed_us=%llu class=%s accepted=%d%s",
+                (unsigned long long)(elapsed/1000u),span.timed?"remote":"local",last_cause==CIUKI_LAYOUT_ACCEPTED,
+                cut?" cancelled=1":"");
     return last_cause==CIUKI_LAYOUT_ACCEPTED;
 }
 enum ciuki_layout_cause ciuki_layout_last_cause(void) { return last_cause; }

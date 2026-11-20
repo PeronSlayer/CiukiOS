@@ -1760,30 +1760,47 @@ static bool profile_page(nsurl *url)
     }
     return matches;
 }
+/* Browser area round 4 (lead decision 2026-11-20): another window's change
+ * is found and read by a check on a thread of its own (profile.c
+ * ciuki_profile_refresh_async: change token, clear marker, the profile lock,
+ * History.html). The UI thread adopts the result and re-reads the bookmarks
+ * only when Bookmarks.html itself changed: the hotlist is NetSurf core state
+ * (desktop/hotlist.c over libdom and the treeview) of the UI thread. The file
+ * is replaced by rename (profile.c replace), so it is read whole, old or new,
+ * without the lock. Before this round the UI thread took the lock, re-read
+ * both files and rebuilt the history list one second after every change,
+ * this window's own saves included. */
+static uint64_t profile_clock_us(void)
+{
+    struct timespec t;
+    if(clock_gettime(CLOCK_MONOTONIC,&t))return 0;
+    return (uint64_t)t.tv_sec*1000000u+(uint64_t)t.tv_nsec/1000u;
+}
 static void profile_poll(void)
 {
     static time_t checked;
-    static bool refresh;
     if(profile_ready && ciuki_profile_history_poll()<0)
         ciuki_chrome_status(_("Unable to record this page in history."));
+    unsigned changes=0;
+    uint64_t t0=profile_clock_us();
+    if(profile_ready && ciuki_profile_refresh_poll(&changes)>0 && changes) {
+        if(changes&CIUKI_PROFILE_BOOKMARKS_CHANGED) {
+            if(hotlist_ready)hotlist_fini();
+            hotlist_ready=hotlist_init(ciuki_profile_path("Bookmarks.html"),NULL)==NSERROR_OK;
+            bookmarks=0;
+            if(hotlist_ready)(void)hotlist_iterate(NULL,NULL,count_bookmark,NULL);
+        }
+        struct browser_window *bw=browser();nsurl *url=bw?browser_window_access_url(bw):NULL;
+        if(profile_page(url))browser_window_reload(bw,true);
+        uint64_t t1=profile_clock_us();
+        if(t0 && t1>=t0)ciuki_profile_refresh_ui_time(t1-t0);
+    }
     time_t now=time(NULL);
     if(!active || !profile_ready || now==checked)return;
-    /* a save still running: look again next second, without waiting for it */
+    /* a save or check still running: look again next second, without waiting */
     if(ciuki_profile_history_busy())return;
     checked=now;
-    int changed=ciuki_profile_changed();if(changed>0)refresh=true;
-    if(!refresh)return;
-    struct internet_profile_lock lock;
-    if(ciuki_profile_transaction_begin(&lock))return;
-    if(hotlist_ready)hotlist_fini();
-    hotlist_ready=hotlist_init(ciuki_profile_path("Bookmarks.html"),NULL)==NSERROR_OK;
-    bookmarks=0;
-    bool ok=hotlist_ready && hotlist_iterate(NULL,NULL,count_bookmark,NULL)==NSERROR_OK;
-    internet_profile_unlock(&lock);
-    if(!ok || ciuki_profile_history_reload())return;
-    refresh=false;
-    struct browser_window *bw=browser();nsurl *url=bw?browser_window_access_url(bw):NULL;
-    if(profile_page(url))browser_window_reload(bw,true);
+    (void)ciuki_profile_refresh_async();
 }
 static void profile_tick_body(void *unused);
 static void profile_tick(void *unused)
@@ -2250,6 +2267,36 @@ bool ciuki_chrome_yield_safe(const struct ciuki_browser_surface *s,const struct 
     default:
         return false;
     }
+}
+/* Browser area round 4 (responsive.h, cancellation): the held commands that
+ * leave or stop the page. Mirrors ciuki_chrome_input: Esc (Stop), Alt+Left
+ * and Alt+Right (Back, Forward), Ctrl+R (Reload), Ctrl+W (close the tab),
+ * Enter in the address box (with or without the suggestions open), and the
+ * release of a pressed Back, Forward, Reload, Stop or Home button over it
+ * (widgets.c runs a tool button on its release). The modifiers are the
+ * chrome's as they stand: modifier edges still held behind are not applied
+ * yet. A menu, popup or dialog runs its own commands: nothing is cancelled
+ * for them. The window's Close (DESK_CLOSE_REQUEST) is the surface's. */
+bool ciuki_chrome_yield_cancels(const struct ciuki_browser_surface *s,const struct desk_packet *p)
+{
+    (void)s;
+    const struct ciuki_input_event *e=&p->event;
+    if(!active || ciuki_browser_chromeless() || chrome_depth)return false;
+    if(ui.popup || ui.dialog.kind || ui.menu>=0 || ui.whats_this)return false;
+    if(p->opcode==DESK_KEY && e->type==CIUKI_INPUT_KEY && e->value) {
+        bool ctrl=ui.modifiers&DU_CTRL,alt=(ui.modifiers&DU_ALT) && !ui.keys[DU_KEY_RALT];
+        if(e->code==DU_KEY_ESC)return true;
+        if(alt && (e->code==DU_KEY_LEFT || e->code==DU_KEY_RIGHT))return true;
+        if(ctrl && (e->code==0x13 || e->code==0x11))return true;
+        return e->code==DU_KEY_ENTER && !ctrl && !alt && toolbar_keys && du_focused(&ui)==URL;
+    }
+    if(p->opcode==DESK_BUTTON && e->type==CIUKI_INPUT_BUTTON && e->code==1 && !e->value &&
+       ui.capture>=0 && (unsigned)ui.capture<ui.count) {
+        const struct du_widget *w=&ui.widgets[ui.capture];
+        if(w->kind!=DU_TOOLBUTTON || w->disabled || !du_contains(w->box,ui.mouse_x,ui.mouse_y))return false;
+        return w->id==BACK || w->id==FORWARD || w->id==RELOAD || w->id==STOP || w->id==HOME;
+    }
+    return false;
 }
 /* The yield turn's paint: the chrome strips only. The page is locked or being
  * plotted; polls (profile, downloads, printing, proxy) wait for the main loop. */
@@ -2786,6 +2833,40 @@ void ciuki_chrome_exit_report(void)
             (unsigned long long)ciuki_turns.yields,(unsigned long long)ciuki_turns.yield_packets,
             (unsigned long long)ciuki_turns.yield_held,(unsigned long long)(ciuki_turns.yield_max_ns/1000u),
             (unsigned long long)(ciuki_turns.gap_max_ns/1000u),(unsigned long long)(ciuki_turns.layout_gap_max_ns/1000u))>0) {
+        ciuki_write_all(2,line,strlen(line));
+    }
+    /* Browser area round 4: the scrolls of the last frame inside operations
+     * (gui.c), the commands that cut an operation, the input-to-screen lag
+     * (surface.c) and the profile refreshes off the UI thread (profile.c).
+     * The serial console only, as above (NETSURF.LOG keeps two lines a run). */
+    struct ciuki_async_stats async={0};
+    if(ciuki_frontend_async_stats)ciuki_frontend_async_stats(&async);
+    if(format_line(line,sizeof(line),"[netsurf] async scrolls=%llu px=%llu wheels=%llu bar_events=%llu markers=%llu cut_paints=%llu catch_ups=%llu max_us=%llu",
+            (unsigned long long)async.scrolls,(unsigned long long)async.px,(unsigned long long)async.wheels,
+            (unsigned long long)async.bar_events,(unsigned long long)async.markers,(unsigned long long)async.cut_paints,
+            (unsigned long long)async.catch_ups,(unsigned long long)(async.max_ns/1000u))>0) {
+        ciuki_write_all(2,line,strlen(line));
+    }
+    if(format_line(line,sizeof(line),"[netsurf] cancels requests=%llu layouts=%llu scripts=%llu paints=%llu pumps=%llu kept_layouts=%llu cut_max_us=%llu max_us=%llu",
+            (unsigned long long)ciuki_turns.cancels,(unsigned long long)ciuki_turns.cancel_layouts,
+            (unsigned long long)ciuki_turns.cancel_scripts,(unsigned long long)ciuki_turns.cancel_paints,
+            (unsigned long long)ciuki_turns.cancel_pumps,(unsigned long long)ciuki_turns.cancel_kept_layouts,
+            (unsigned long long)(ciuki_turns.cancel_cut_max_ns/1000u),(unsigned long long)(ciuki_turns.cancel_max_ns/1000u))>0) {
+        ciuki_write_all(2,line,strlen(line));
+    }
+    if(format_line(line,sizeof(line),"[netsurf] lag samples=%llu max_us=%llu over_frame=%llu scroll_samples=%llu scroll_max_us=%llu scroll_over_frame=%llu frame_us=%u",
+            (unsigned long long)ciuki_browser_lag.samples,(unsigned long long)(ciuki_browser_lag.max_ns/1000u),
+            (unsigned long long)ciuki_browser_lag.over_frame,(unsigned long long)ciuki_browser_lag.scroll_samples,
+            (unsigned long long)(ciuki_browser_lag.scroll_max_ns/1000u),(unsigned long long)ciuki_browser_lag.scroll_over_frame,
+            (unsigned)(CIUKI_BROWSER_FRAME_NS/1000u))>0) {
+        ciuki_write_all(2,line,strlen(line));
+    }
+    struct ciuki_profile_refresh_stats refresh={0};
+    ciuki_profile_refresh_stats_get(&refresh);
+    if(format_line(line,sizeof(line),"[netsurf] profile refreshes=%llu unchanged=%llu adopted=%llu bookmarks=%llu failed=%llu ui_max_us=%llu max_us=%llu",
+            (unsigned long long)refresh.started,(unsigned long long)refresh.unchanged,(unsigned long long)refresh.adopted,
+            (unsigned long long)refresh.bookmarks,(unsigned long long)refresh.failed,(unsigned long long)refresh.ui_max_us,
+            (unsigned long long)refresh.max_us)>0) {
         ciuki_write_all(2,line,strlen(line));
     }
     /* Scripts compiled once and in the background (js_bytecode.h). */

@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <libnsfb.h>
 #include <libnsfb_plot.h>
 #include "sdk/netsurf/port/surface.h"
@@ -90,6 +91,20 @@ bool ciuki_chrome_yield_safe(const struct ciuki_browser_surface *s,const struct 
 { (void)s;return !(p->opcode==DESK_BUTTON && !p->event.value); }
 void ciuki_chrome_yield_render(void) { yield_renders++; }
 bool ciuki_chrome_reentered(void) { return false; }
+/* Browser area round 4: the frontend's scroll of the last frame (gui.c), the
+ * cancel request (responsive.c) and the chrome's command rule (chrome.c,
+ * proven by chrome_cursor_test.c), as fixtures that record their calls. */
+static unsigned wheel_calls,pointer_calls[3],cancel_requests,cancel_clears,marker_resets;
+static int wheel_detents,wheel_y;
+static bool bar_takes,cancel_layout_arg,cancel_on_release;
+bool ciuki_frontend_yield_wheel(int x,int y,int detents) { (void)x;wheel_calls++;wheel_detents=detents;wheel_y=y;return true; }
+bool ciuki_frontend_yield_pointer(int kind,int x,int y) { (void)x;(void)y;pointer_calls[kind]++;return bar_takes; }
+bool (*ciuki_frontend_post_marker)(int,int);
+void ciuki_frontend_marker_reset(void) { marker_resets++; }
+void ciuki_turn_cancel_request(bool layout) { cancel_requests++;cancel_layout_arg=layout; }
+void ciuki_turn_cancel_clear(void) { cancel_clears++; }
+bool ciuki_chrome_yield_cancels(const struct ciuki_browser_surface *s,const struct desk_packet *p)
+{ (void)s;return cancel_on_release && p->opcode==DESK_BUTTON && p->event.type==CIUKI_INPUT_BUTTON && !p->event.value; }
 static void result(unsigned op,uint32_t request)
 {
     desk_v3_message(&incoming,DESK_V3_RESULT,8,request,1,1);
@@ -101,6 +116,9 @@ static void event(unsigned op,unsigned type,int code,int value,int value2)
     desk_put32(incoming.data+28,type);desk_put32(incoming.data+40,code);
     desk_put32(incoming.data+44,value);desk_put32(incoming.data+48,value2);available=1;
 }
+/* Browser area round 4: the desktop's input time of the next packet (v3: +32). */
+static void stamp(struct ciuki_message *m,uint64_t ns)
+{ desk_put32(m->data+32,(uint32_t)ns);desk_put32(m->data+36,(uint32_t)(ns>>32)); }
 /* A desktop that sent several packets before the client's next read. */
 static void enqueue(unsigned op,unsigned type,int code,int value,int value2)
 {
@@ -286,6 +304,68 @@ int main(void)
     assert(nsfb_event(fb,&e,0) && e.type==NSFB_EVENT_MOVE_ABSOLUTE && e.value.vector.x==99);
     nsfb_free(fb);assert(!ciuki_browser_active && !live && !ciuki_turn_yield);
     puts("PASS browser area round 3 yield turn: PING answered, chrome-safe input taken in order, page input queued, the first held packet keeps the rest behind it");
+    /* Browser area round 4: in a yield turn the page's wheel goes to the
+     * frontend at once (the last frame moves), not into the queue; a press
+     * a scroll bar takes is not queued either, and its button stays known
+     * so the release reaches the bar after the operation; motion is always
+     * also queued; the input-to-screen lag is measured from the desktop's
+     * input time to the present. */
+    fb=nsfb_new(NSFB_SURFACE_CIUKI);assert(fb);
+    assert(!nsfb_set_geometry(fb,640,422,NSFB_FMT_XRGB8888));assert(!nsfb_init(fb));
+    s=ciuki_browser_active;result(DESK_CREATE_WINDOW,s->create_request);assert(!nsfb_event(fb,&e,0) && s->ready);
+    assert(ciuki_frontend_post_marker && !ciuki_frontend_post_marker(0,100));   /* nothing queued: no marker */
+    struct ciuki_browser_lag_stats lag0=ciuki_browser_lag;
+    struct timespec now_ts;clock_gettime(CLOCK_MONOTONIC,&now_ts);
+    uint64_t now_ns=(uint64_t)now_ts.tv_sec*1000000000u+(uint64_t)now_ts.tv_nsec;
+    enqueue(DESK_MOTION,CIUKI_INPUT_MOTION,0,80,200);
+    enqueue(DESK_MOTION,CIUKI_INPUT_WHEEL,0,-1,0);stamp(&fifo[(fifo_head+fifo_count-1)%128],now_ns-20000000u);
+    assert(ciuki_turn_yield(&packets,&held) && packets==2 && !held);
+    assert(wheel_calls==1 && wheel_detents==-1 && wheel_y==200-CIUKI_BROWSER_TOP);
+    assert(s->count==1 && s->events[s->head].type==NSFB_EVENT_MOVE_ABSOLUTE);   /* the motion only */
+    assert(ciuki_browser_lag.scroll_samples==lag0.scroll_samples+1 && ciuki_browser_lag.scroll_max_ns>=20000000u &&
+           ciuki_browser_lag.scroll_over_frame==lag0.scroll_over_frame+1);
+    /* a marker behind the queued motion: the frontend sees the motion first */
+    assert(ciuki_frontend_post_marker(0,100));
+    assert(nsfb_event(fb,&e,0) && e.type==NSFB_EVENT_MOVE_ABSOLUTE);
+    assert(nsfb_event(fb,&e,0) && e.type==NSFB_EVENT_CIUKI_SCROLLED && e.value.vector.y==100 && !s->count);
+    /* the scroll bar: the press and the release are the bar's, motion is queued too */
+    bar_takes=true;
+    unsigned presses=pointer_calls[1],moves=pointer_calls[0],releases=pointer_calls[2];
+    enqueue(DESK_BUTTON,CIUKI_INPUT_BUTTON,1,1,0);
+    enqueue(DESK_MOTION,CIUKI_INPUT_MOTION,0,82,230);
+    assert(ciuki_turn_yield(&packets,&held) && packets==2 && pointer_calls[1]==presses+1 && pointer_calls[0]==moves+1);
+    assert(s->buttons==2u && s->count==1);
+    enqueue(DESK_BUTTON,CIUKI_INPUT_BUTTON,1,0,0);   /* blocked by this fixture's chrome rule: the main loop's */
+    assert(!ciuki_turn_yield(&packets,&held) && held);
+    while(nsfb_event(fb,&e,0)) {}
+    assert(!s->buttons && pointer_calls[2]==releases);   /* the release reached the frontend's queue (the bar, in fbtk) */
+    bar_takes=false;
+    puts("PASS browser area round 4 surface: page wheel to the frontend in the yield turn (not queued), scroll-bar press kept known for its release, motion still queued, markers behind queued events, input-to-screen lag from the desktop's input time");
+    /* Browser area round 4: a held command (here a button release the
+     * fixture's chrome calls a command) asks the operation to end; with a
+     * page click queued before it the layout is kept; DESK_CLOSE_REQUEST
+     * always asks; the main loop's drain clears the request. */
+    cancel_on_release=true;
+    unsigned requests=cancel_requests,clears=cancel_clears;
+    enqueue(DESK_BUTTON,CIUKI_INPUT_BUTTON,1,0,0);
+    assert(!ciuki_turn_yield(&packets,&held) && held && cancel_requests==requests+1 && cancel_layout_arg);
+    while(nsfb_event(fb,&e,0)) {}
+    assert(cancel_clears>clears && !s->held_count);
+    enqueue(DESK_MOTION,CIUKI_INPUT_MOTION,0,80,200);
+    enqueue(DESK_BUTTON,CIUKI_INPUT_BUTTON,1,1,0);   /* a page click: queued */
+    enqueue(DESK_BUTTON,CIUKI_INPUT_BUTTON,1,0,0);   /* its release is this fixture's command */
+    assert(ciuki_turn_yield(&packets,&held) && held && cancel_requests==requests+2 && !cancel_layout_arg);
+    while(nsfb_event(fb,&e,0)) {}
+    cancel_on_release=false;
+    desk_v3_message(&fifo[(fifo_head+fifo_count++)%128],DESK_CLOSE_REQUEST,0,0,1,1);
+    assert(!ciuki_turn_yield(&packets,&held) && held && cancel_requests==requests+3 && cancel_layout_arg);
+    assert(nsfb_event(fb,&e,0) && e.type==NSFB_EVENT_CONTROL && e.value.controlcode==NSFB_CONTROL_QUIT && s->closed);
+    /* a queue overflow drops the markers in it */
+    unsigned resets=marker_resets;
+    for(unsigned i=0;i<CIUKI_BROWSER_EVENTS+1;i++) { struct ciuki_input_event k={.type=CIUKI_INPUT_KEY,.code=0x148,.value=1};ciuki_browser_input(s,&k); }
+    assert(marker_resets==resets+1 && s->overflows);
+    nsfb_free(fb);assert(!ciuki_browser_active && !live && !ciuki_frontend_post_marker);
+    puts("PASS browser area round 4 cancellation: a held command asks the operation to end (layout kept behind a queued page click), DESK_CLOSE_REQUEST asks too, the main loop clears it; a queue overflow drops the markers");
     puts("NetSurf registered Ciuki surface: constructor, viewport, content drag, resize and cleanup passed");
     puts("PASS f6-20 surface QUIT reasons: channel EOF/error, desktop close request and CLOSED");
     assert(du_clip_open()==-ENOSYS);clip_destroy(&shared_clip);

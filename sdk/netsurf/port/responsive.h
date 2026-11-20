@@ -68,6 +68,12 @@ struct ciuki_turn_stats {
     uint64_t yield_max_ns;                   /* the longest yield turn */
     uint64_t gap_max_ns;                     /* the longest work between two input turns, yield turns included */
     uint64_t layout_gap_max_ns;              /* the longest layout work without a yield turn (pass start, yields, end) */
+    /* Browser area round 4 (cancellation, below). */
+    uint64_t cancels;                        /* cancel requests (a held Stop, Back, Close, address command) */
+    uint64_t cancel_layouts, cancel_scripts, cancel_paints, cancel_pumps; /* operations cut by them */
+    uint64_t cancel_kept_layouts;            /* requests that left a layout to finish (page clicks queued before) */
+    uint64_t cancel_max_ns;                  /* the longest request -> back in the main loop (budget time) */
+    uint64_t cancel_cut_max_ns;              /* the longest request -> the layout pass stops (budget time) */
 };
 extern struct ciuki_turn_stats ciuki_turns;
 /* Enter phase, closing the previous one. PUMP and SCHEDULE lower the
@@ -248,6 +254,88 @@ void ciuki_turn_layout_leave(void) __attribute__((weak));
 /* Host-clock nanoseconds (not scaled) spent in yield turns so far; budget.c
  * keeps them out of a layout's elapsed time and deadline. */
 uint64_t ciuki_turn_yield_clock_ns(void) __attribute__((weak));
+/* Browser area round 4 (lead decision 2026-11-20: no input lag at all):
+ * cancellation. A yield turn that finds a held command which leaves or stops
+ * the page (Stop, Back, Forward, Home, Reload, Enter or a suggestion in the
+ * address box, the window's Close, Ctrl+W: ciuki_chrome_yield_cancels) asks
+ * the running operation to end at its next slice point, as upstream NetSurf
+ * aborts a loading content (content/handlers/html/html.c html_stop: "simply
+ * flag that we've been aborted; html_convert/html_finish_conversion will do
+ * the rest"). The operation unwinds through the paths it already has for its
+ * limits: a layout pass through its expiry (budget.c, cause CANCELLED: no
+ * error page; the content keeps its last extents, is neither painted nor hit
+ * tested until a new pass, which its next redraw schedules: patch 0067), a
+ * script through QuickJS's interrupt handler (the script ends with an
+ * uncatchable "interrupted" error, as at its 10 s limit), a paint at its next
+ * band (the rest stays queued), the fetch pump at its next connection. The
+ * main loop then dispatches the held input in order and runs the command.
+ * A layout is not cut when page clicks wait in the frontend queue before the
+ * command (layout = false): they must hit what the user saw, so the pass
+ * finishes and the clicks and the command follow it in order. The request
+ * stays until the surface dispatches the held ring (ciuki_turn_cancel_clear),
+ * so a pass started before then ends at once too.
+ * CIUKI_NETSURF_TURN_CANCEL=0 turns requests off (the negative control). */
+enum ciuki_cancel_op { CIUKI_CANCEL_LAYOUT, CIUKI_CANCEL_SCRIPT, CIUKI_CANCEL_PAINT, CIUKI_CANCEL_PUMP };
+void ciuki_turn_cancel_request(bool layout) __attribute__((weak));
+/* True on the UI thread while a request stands (for a layout only when the
+ * request allows cutting layouts). */
+bool ciuki_turn_cancel_pending(void) __attribute__((weak));
+bool ciuki_turn_cancel_layout_pending(void) __attribute__((weak));
+/* An operation unwound because of the request (counted once per kind and turn). */
+void ciuki_turn_cancel_done(enum ciuki_cancel_op op) __attribute__((weak));
+/* budget.c: the layout pass stops here (cut_max_ns: request to this point). */
+void ciuki_turn_cancel_cut(void) __attribute__((weak));
+void ciuki_turn_cancel_clear(void) __attribute__((weak));
+bool ciuki_turn_cancels_enabled(void) __attribute__((weak));
+/* Browser area round 4 (lead decision 2026-11-20): during a layout or script
+ * operation the wheel and the scroll bars move the last painted frame at
+ * once, in the yield turn (frontends/framebuffer/gui.c, patch 0067), as a
+ * compositor scrolls the last composited frame without the main thread
+ * (Firefox APZ: "the compositor ... can continuously composite previously
+ * rendered content"; unpainted area is "checkerboarding"). The view's
+ * pixels are copied (DESK_SCROLL on CiukiOS) and the window's scroll offset
+ * is committed at once; the strip uncovered is filled with white and
+ * repainted, with sticky boxes and the page's scroll listeners, by the main
+ * loop after the operation (re-layout catches up). The wheel scrolls the
+ * window, not an inner scrolling box, and page wheel listeners are treated
+ * as passive (WICG EventListenerOptions: "a user agent is free to start
+ * scrolling immediately without waiting for JavaScript"). Page events
+ * already queued keep the offset they were aimed at: the scroll posts a
+ * marker (NSFB_EVENT_CIUKI_SCROLLED) into the frontend queue, and until the
+ * main loop consumes it the click and motion handlers subtract it.
+ * CIUKI_NETSURF_TURN_ASYNC=0 queues them as before (the negative control).
+ * Coordinates are the frontend's (nsfb: the browser area's origin). */
+bool ciuki_frontend_async_enabled(void) __attribute__((weak));
+/* Wheel detents (CIUKI_INPUT_WHEEL: > 0 up) at x, y: false when the frontend
+ * does not take it (no window, outside the page, turned off). */
+bool ciuki_frontend_yield_wheel(int x, int y, int detents) __attribute__((weak));
+/* A left button press (kind 1), release (2) or motion (0) at x, y: true when
+ * a scroll bar took it (a press on a bar, or anything while a bar holds the
+ * pointer). The surface still queues motion for the page, which tracks the
+ * pointer after the operation. */
+bool ciuki_frontend_yield_pointer(int kind, int x, int y) __attribute__((weak));
+/* Set by the surface (and the host probe): queue a marker behind the queued
+ * page events, true when queued (false when nothing is queued: no event can
+ * be aimed at the old offset). */
+extern bool (*ciuki_frontend_post_marker)(int dx, int dy);
+/* The surface dropped its queue (overflow): the markers in it are gone. */
+void ciuki_frontend_marker_reset(void) __attribute__((weak));
+struct ciuki_async_stats {
+    uint64_t scrolls, px, wheels, bar_events, markers, cut_paints, catch_ups;
+    uint64_t max_ns;   /* the longest scroll of the last frame (budget time), copy, fill and bars */
+};
+void ciuki_frontend_async_stats(struct ciuki_async_stats *out) __attribute__((weak));
+/* The turn clock (budget.c's: the UI thread's CPU time on the host with
+ * CIUKI_NETSURF_CPU_CLOCK=1) and the charge of a duration on it (x the T23
+ * model's scale on the host). */
+uint64_t ciuki_turn_clock(void) __attribute__((weak));
+uint64_t ciuki_turn_charged(uint64_t elapsed) __attribute__((weak));
+/* Browser area round 4: the host twin has no desktop channel. With
+ * CIUKI_NETSURF_INPUT_PROBE=<spec> the host stand-in yield turn plays input
+ * into the real front end at chosen yield turns of a chosen layout pass
+ * (responsive.c host_probe; the spec grammar is documented there), and
+ * gui.c calls ciuki_turn_probe_main once per main-loop turn. */
+extern void (*ciuki_turn_probe_main)(void);
 /* Run-time choice for host negative controls: CIUKI_NETSURF_TURN_PRIORITY=0
  * keeps the thread at normal (the code before fx-nsresponsive). */
 bool ciuki_turn_priority_enabled(void);

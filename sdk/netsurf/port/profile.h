@@ -35,4 +35,29 @@ struct ciuki_profile_save_stats {
     uint64_t max_us;   /* the longest job, start to adoption (monotonic) */
 };
 void ciuki_profile_save_stats_get(struct ciuki_profile_save_stats *);
+/* Browser area round 4 (lead decision 2026-11-20): the reload after another
+ * window's change runs off the UI thread. refresh_async starts a check on a
+ * thread of its own (0, or 0 at once while any profile job runs): it reads
+ * the change token and the clear marker and, when either moved since this
+ * window last looked, takes the profile lock, imports History.html into its
+ * own list and notes whether Bookmarks.html was replaced (its identity:
+ * device, inode, size, time). refresh_poll adopts a finished check on the UI
+ * thread: 0 nothing finished, 1 adopted with *changes (CIUKI_PROFILE_*), -1
+ * failed (errno; the change is seen again on the next check). The window
+ * then re-reads its bookmarks only when Bookmarks.html changed: NetSurf's
+ * hotlist (desktop/hotlist.c over libdom and the treeview) belongs to the
+ * UI thread. ciuki_profile_replace records this window's own change token
+ * (when nothing else had changed the profile since it last looked) and the
+ * identity of a Bookmarks.html it wrote, so its own saves are not reloaded. */
+#define CIUKI_PROFILE_HISTORY_CHANGED 1u
+#define CIUKI_PROFILE_BOOKMARKS_CHANGED 2u
+int ciuki_profile_refresh_async(void);
+int ciuki_profile_refresh_poll(unsigned *changes);
+struct ciuki_profile_refresh_stats {
+    uint64_t started, unchanged, adopted, bookmarks, failed, own_tokens;
+    uint64_t max_us;      /* the longest check, start to adoption (monotonic) */
+    uint64_t ui_max_us;   /* the longest UI-thread adoption, bookmarks re-read included (chrome.c) */
+};
+void ciuki_profile_refresh_stats_get(struct ciuki_profile_refresh_stats *);
+void ciuki_profile_refresh_ui_time(uint64_t us);
 #endif

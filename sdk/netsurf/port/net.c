@@ -815,6 +815,13 @@ void ciuki_net_poll(struct ciuki_net *n)
         if(worked && pump_budget_enabled() && ciuki_turn_phase_elapsed_ns && ciuki_turn_phase_elapsed_ns()>=CIUKI_PUMP_BUDGET_NS){
             n->next_slot=i;pump_deferrals++;break;
         }
+        /* Browser area round 4: a held command cancels the operation; the
+         * other connections wait for the turn after it (responsive.h) */
+        if(worked && ciuki_turn_cancel_pending && ciuki_turn_cancel_pending()){
+            n->next_slot=i;pump_deferrals++;
+            if(ciuki_turn_cancel_done)ciuki_turn_cancel_done(CIUKI_CANCEL_PUMP);
+            break;
+        }
         uint64_t now=now_ms();
         if(!j->error && now>=request_deadline(c))io_error(j,ETIMEDOUT);
         if(!j->error && !j->cancelled && c->state==RESOLVING){

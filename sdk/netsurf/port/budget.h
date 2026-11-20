@@ -28,13 +28,18 @@
  * (responsive.h) end a turn within the 12 ms budget. */
 #define CIUKI_LAYOUT_CLOCK_STRIDE 8u
 #define CIUKI_LAYOUT_DOCUMENT_LIMIT_NS 10000000000ull
-enum ciuki_layout_cause { CIUKI_LAYOUT_ACCEPTED, CIUKI_LAYOUT_ADMISSION, CIUKI_LAYOUT_TIME };
+/* Browser area round 4: CANCELLED, a pass a cancel request cut (responsive.h);
+ * not a rejection: the document keeps its extents and is laid out again. */
+enum ciuki_layout_cause { CIUKI_LAYOUT_ACCEPTED, CIUKI_LAYOUT_ADMISSION, CIUKI_LAYOUT_TIME, CIUKI_LAYOUT_CANCELLED };
 struct ciuki_layout_span {
     uint64_t start, outer_deadline, limit, outer_limit;
     /* Browser area round 3: the yield-turn clock (responsive.h) at the start;
      * time in yield turns is not the layout's (elapsed and deadline). */
     uint64_t yielded;
     bool timed;
+    /* Browser area round 4: a cancel request may cut this span (an HTML
+     * document's pass); the enclosing span's choice is restored at its end. */
+    bool cancellable, outer_cancellable;
 };
 /* Set by browser_window.c around a top-level window's reformat (the first
  * layout runs before content_open gives the content its window). */
@@ -51,6 +56,15 @@ bool ciuki_layout_local_url(const char *url);
  * outer deadline and limit); ciuki_layout_begin uses CIUKI_LAYOUT_LIMIT_NS. */
 struct ciuki_layout_span ciuki_layout_begin_limit(bool timed,uint64_t limit_ns);
 struct ciuki_layout_span ciuki_layout_begin(bool timed);
+/* Browser area round 4: the same, for a pass a cancel request may cut
+ * (patch 0067: layout_document). Spans nested in it that begin with the
+ * plain calls (a text/plain object) are not cut; the pass resumes cutting
+ * when they end. */
+struct ciuki_layout_span ciuki_layout_begin_cancellable(bool timed,uint64_t limit_ns);
+/* Browser area round 4: true (and the span expired) when a cancel request
+ * cuts the running pass; no clock read. For the tree walks that make no
+ * expiry checks (patch 0067: layout_forget_measures). */
+bool ciuki_layout_cancel_now(void);
 bool ciuki_layout_expired(void);
 /* fx-nsresponsive round 2 of the browser area: the next ciuki_layout_expired
  * reads the clock whatever the stride. Called after work that costs far more

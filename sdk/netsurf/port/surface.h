@@ -80,7 +80,34 @@ struct ciuki_browser_surface {
     unsigned scroll_count;
     bool scroll_overflow;
     bool in_copy;   /* fx-nsresponsive round 2: inside the pan copy (no update damage) */
+    /* Browser area round 4: the desktop's input time of each queued event
+     * (ciuki_input_event.monotonic_ns, 0 unknown), and the oldest handled
+     * input not yet presented (input-to-screen lag, ciuki_browser_lag). */
+    uint64_t event_ns[CIUKI_BROWSER_EVENTS];
+    uint64_t lag_since;
+    bool lag_scroll;
 };
+/* Browser area round 4: input-to-screen lag of this process, from the input
+ * time the desktop stamps on every input packet (the kernel's event time,
+ * apps/desktop/protocol.c) to the present that shows its effect (the
+ * browser's own present; the desktop composes it on its next frame). A
+ * sample covers every input handled since the previous present: chrome
+ * input when the chrome took it, page input when the frontend took it from
+ * the queue, a scroll of the last frame in a yield turn. */
+#define CIUKI_BROWSER_FRAME_NS 16667000u   /* one frame of a 60 Hz desktop */
+struct ciuki_browser_lag_stats {
+    uint64_t samples, max_ns, over_frame;
+    uint64_t scroll_samples, scroll_max_ns, scroll_over_frame;
+};
+extern struct ciuki_browser_lag_stats ciuki_browser_lag;
+void ciuki_browser_input_handled(struct ciuki_browser_surface *,uint64_t event_ns,bool scroll);
+/* A marker behind the queued events (responsive.h ciuki_frontend_post_marker):
+ * false when the queue is empty. */
+bool ciuki_browser_post_marker(struct ciuki_browser_surface *,int dx,int dy);
+/* Page button presses or releases waiting in the frontend queue. */
+bool ciuki_browser_queued_clicks(const struct ciuki_browser_surface *);
+/* The i-th held packet (0 oldest), NULL past the last. */
+const struct desk_packet *ciuki_browser_held_at(const struct ciuki_browser_surface *,unsigned i);
 int ciuki_browser_open(struct ciuki_browser_surface *,const struct ciuki_browser_ops *,int,int,int);
 void ciuki_browser_close(struct ciuki_browser_surface *);
 void ciuki_browser_damage(struct ciuki_browser_surface *,nsfb_bbox_t);
@@ -125,6 +152,11 @@ void ciuki_chrome_release(void);
  * could run a command. yield_render repaints only the chrome strips. */
 bool ciuki_chrome_yield_safe(const struct ciuki_browser_surface *,const struct desk_packet *);
 void ciuki_chrome_yield_render(void);
+/* Browser area round 4: true when this held packet runs a command that
+ * leaves or stops the page (responsive.h, cancellation): Stop (button, Esc),
+ * Back and Forward (buttons, Alt+arrows), Home, Reload (button, Ctrl+R),
+ * Enter in the address box, Ctrl+W, the window's Close. */
+bool ciuki_chrome_yield_cancels(const struct ciuki_browser_surface *,const struct desk_packet *);
 /* True while chrome code is on the stack: the yield turn then does nothing. */
 bool ciuki_chrome_reentered(void);
 #endif
