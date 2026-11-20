@@ -16,6 +16,9 @@ struct ciuki_pointer_track_stats { uint32_t publications, motions, moves, refuse
 void pointer_track_motion(unsigned axis, int32_t delta, uint32_t sequence);
 /* Thread context, the desktop's input grant checked by the caller. */
 int pointer_track_publish(const struct ciuki_pointer_track *);
+/* fx-gamecursor: the lease route's position (proc/lease_input.c) moves an
+ * armed pointer; any context, interrupts may be off. */
+void pointer_track_route(int32_t x, int32_t y);
 void pointer_track_disarm(void);
 /* The armed top-left of the hardware pointer for `generation`, or false. */
 bool pointer_track_position(uint32_t generation, int32_t *x, int32_t *y);

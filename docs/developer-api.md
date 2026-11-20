@@ -7208,6 +7208,17 @@ Without the flag CURSOR_SET loads the shape hidden, as before.
 #define CIUKI_CURSOR_SET_SHOW 1u
 ```
 
+fx-gamecursor: while a Win32/native present lease suspends the session
+desktop's display grant (every other request: -EBUSY), that desktop may
+still send CURSOR_SET, CURSOR_MOVE and CURSOR_SHOW on its display grant,
+with `generation` = the lease's framebuffer generation (the GRANT reply's
+generation), to show the leased program's pointer. Any other generation,
+process, trusted grant or suspension (DOS full screen, lease transaction,
+concealed console) answers -EBUSY; -EOPNOTSUPP when the leased mode has no
+hardware cursor. INPUT_POINTER_TRACK may be armed on the same generation.
+The kernel hides the cursor and disarms the tracker when the lease ends.
+No record changes.
+
 Optional display-grant service. Native rectangles have software fallback;
 cursor returns -EOPNOTSUPP when the desktop must draw its overlay.
 Generation prevents stale operations across a firmware mode change.
@@ -8112,6 +8123,9 @@ includes every input event up to `sequence`; rx/ry are its speed
 remainders, speed the numerator over 8, hot the loaded shape's hotspot,
 clip the pointer clip rectangle (flag 2). Flag 1 arms; a disarmed
 publication stops the kernel's moves. Generation checked, on screen.
+fx-gamecursor: during a present lease the desktop arms it on the lease's
+generation for the leased program's pointer; while INPUT_LEASE_ROUTE
+carries the mouse, the route's position moves it.
 
 fx-t31-ui review: 0x490a is INPUT_FORCE_CONTROL (above); 0x490b is free
 (abi_layout_test.c checks every INPUT_* devctl number is distinct).

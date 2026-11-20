@@ -13,6 +13,10 @@ static struct process desktop_proc, game_proc, other_proc;
 static bool lease_held = true;
 static unsigned delivered_tasks, w32_wakes;
 void w32_changed_wake(void) { w32_wakes++; }
+/* fx-gamecursor: the hardware pointer's tracker (drivers/pointer_track.c)
+ * takes the route's position, in the desktop's coordinates. */
+static unsigned route_moves; static int32_t route_x = -1, route_y = -1;
+void pointer_track_route(int32_t x, int32_t y) { route_moves++; route_x = x; route_y = y; }
 struct process *proc_find(uint32_t pid)
 {
     return pid == desktop_proc.pid ? &desktop_proc : pid == game_proc.pid ? &game_proc :
@@ -106,6 +110,9 @@ static void test_lease_routing(void)
      * receives it. Raw deltas sum exactly, the position is clamped at 800x600. */
     CHECK(raw_x == 300 && raw_y == 200);
     CHECK(last_x == 700 && last_y == 500);
+    /* fx-gamecursor: every routed motion moved the pointer to the route's
+     * position (origin 0, scale 1: the client position). */
+    CHECK(route_moves == 200 && route_x == 700 && route_y == 500);
     CHECK(read_lease(&other_proc) == -ENODEV);
 
     /* Buttons and the wheel; the left button swapped for a left-handed user. */

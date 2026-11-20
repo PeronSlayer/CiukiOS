@@ -54,6 +54,7 @@ extern bool display_present_holder(uint32_t pid) __attribute__((weak));
 bool input_secure_trusted(void); /* drivers/i8042.c */
 extern bool display_dos_fullscreen_active(void) __attribute__((weak));
 extern void w32_changed_wake(void) __attribute__((weak));
+extern void pointer_track_route(int32_t, int32_t) __attribute__((weak)); /* fx-gamecursor */
 extern bool security_same(const struct process *, const struct process *) __attribute__((weak));
 /* fx-gamekeys: keys keep the desktop path, but one line per lease proves on
  * a hardware log what the keyboard did meanwhile (drivers/i8042.c
@@ -118,6 +119,8 @@ bool lease_input_divert(uint16_t type, uint16_t code, int32_t value, uint64_t ti
             push(CIUKI_INPUT_MOTION, 1, code == INPUT_X ? value : 0, code == INPUT_Y ? value : 0, tick);
         ptrack_apply(&lease.pos, code == INPUT_Y, value);
         push(CIUKI_INPUT_MOTION, 0, client(lease.pos.x, lease.origin_x), client(lease.pos.y, lease.origin_y), tick);
+        /* fx-gamecursor: a shown lease pointer follows the routed mouse. */
+        if (pointer_track_route) pointer_track_route(lease.pos.x, lease.pos.y);
     } else if (type == INPUT_REL && (code == INPUT_WHEEL || code == INPUT_HWHEEL)) {
         push(code == INPUT_WHEEL ? CIUKI_INPUT_WHEEL : CIUKI_INPUT_HWHEEL, 0, value, 0, tick);
     } else if (type == INPUT_BTN && code <= INPUT_MIDDLE) {

@@ -10,6 +10,21 @@ class PresenterTests(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         print(result.stdout,end='')
+    def test_lease_cursor_admission(self):
+        # fx-gamecursor: during a present lease only the granting desktop's
+        # cursor requests on the lease generation pass the suspended grant.
+        program,env=self.build('tests/host/grant_lease_cursor_test.c',['-fsanitize=address,undefined'])
+        result=subprocess.run([program],capture_output=True,text=True,env=env)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS fx-gamecursor grant admission',result.stdout)
+        print(result.stdout,end='')
+    def test_lease_pointer_route(self):
+        # fx-gamecursor: the routed mouse moves an armed hardware pointer.
+        program,env=self.build('tests/host/pointer_track_route_test.c',['-fsanitize=address,undefined'])
+        result=subprocess.run([program],capture_output=True,text=True,env=env)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS fx-gamecursor pointer track route',result.stdout)
+        print(result.stdout,end='')
     def build(self,source,flags=()):
         out=ROOT/'build/host/presenter';out.mkdir(parents=True,exist_ok=True)
         program=out/(Path(source).stem+('-bench' if '-O2' in flags else '')+('-vbe' if '-DFLIP_VBE_FIXTURE' in flags else ''))

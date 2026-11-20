@@ -356,6 +356,37 @@ static void test_w32r4(void) {
     ;
   CHECK(!GetCursorInfo(0));
   puts("TRACE fx-gap61 w32r4 GetCursorInfo: foreground thread cursor, show count, pointer");
+  /* fx-gamecursor: an exclusive DirectInput mouse is Wine 10.0's
+   * ShowCursor(FALSE) at acquire and ShowCursor(TRUE) at unacquire
+   * (dinput/mouse.c mouse_acquire/mouse_unacquire) for the window's thread:
+   * ShowCursor's result, GetCursorInfo and the count USER publishes to the
+   * desktop (DESK_SET_CURSOR third word) are one lower while it lasts. */
+  {
+    HWND saved_exclusive = u32_input_exclusive, saved_owner = u32_thread()->cursor_window;
+    u32_thread()->cursor_window = top;   /* the pointer is over the game's window (WM_SETCURSOR owner) */
+    ShowCursor(1);
+    int base = ShowCursor(0);
+    CHECK(base == 0);
+    UINT before = sent_count(DESK_SET_CURSOR);
+    CHECK(CiukiUserInputPointer(top, 3));   /* DirectInput: exclusive, relative */
+    CHECK(GetCursorInfo(&ci) && !(ci.flags & U32_CURSOR_SHOWING));
+    const struct ciuki_message *m = last_sent(DESK_SET_CURSOR);
+    CHECK(sent_count(DESK_SET_CURSOR) == before + 1 && m && (int32_t)desk_get32(m->data + 16 + 8) == -1);
+    CHECK(ShowCursor(0) == -2 && ShowCursor(1) == -1 && sent_count(DESK_SET_CURSOR) == before + 1);
+    /* a game that forces the pointer back on during the acquisition */
+    CHECK(ShowCursor(1) == 0 && sent_count(DESK_SET_CURSOR) == before + 2);
+    CHECK(ShowCursor(0) == -1 && sent_count(DESK_SET_CURSOR) == before + 3);
+    CHECK(CiukiUserInputPointer(top, 0));   /* unacquire */
+    m = last_sent(DESK_SET_CURSOR);
+    CHECK(sent_count(DESK_SET_CURSOR) == before + 4 && m && (int32_t)desk_get32(m->data + 16 + 8) == 0);
+    CHECK(GetCursorInfo(&ci) && (ci.flags & U32_CURSOR_SHOWING));
+    CHECK(ShowCursor(0) == -1 && ShowCursor(1) == 0);
+    /* a nonexclusive reader leaves the count alone */
+    CHECK(CiukiUserInputPointer(top, 1) && ShowCursor(0) == -1 && ShowCursor(1) == 0);
+    CHECK(CiukiUserInputPointer(top, 0));
+    u32_input_exclusive = saved_exclusive; u32_thread()->cursor_window = saved_owner;
+    puts("PASS fx-gamecursor DirectInput exclusive: ShowCursor result, GetCursorInfo and the published count one lower while acquired");
+  }
 
   /* GetGUIThreadInfo (Wine win.c: wrong cbSize fails). */
   U32GUITHREADINFO gi = {.cbSize = sizeof(gi) - 1};

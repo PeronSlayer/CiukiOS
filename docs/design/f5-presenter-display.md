@@ -168,3 +168,109 @@ guarantee. Switching, active full-screen ownership, a delegated presenter and
 an unreclaimed pending frame retain their refusal conditions. The host display
 fixture covers a 300 ms oversleep, irregular 3/17/90/4/136 ms wake-ups and a
 present that completes within the deadline.
+
+## Lease pointer (fx-gamecursor, 2026-11-20)
+
+Lead decision of 2026-11-20 (directive `fx-gamecursor`): over an exclusive
+DirectDraw or other full-screen lease the system pointer behaves as on
+Windows 98. Before this amendment the desktop dropped its pointer, the
+kernel hid the hardware cursor at the grant and every desktop display request
+answered EBUSY, so no pointer could appear over a leased screen
+([fx-gamemenus §4](../validation/fx-gamemenus.md)).
+
+Primary sources:
+
+- Microsoft [ShowCursor](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-showcursor):
+  "The cursor is displayed only if the display count is greater than or equal
+  to 0"; the initial count is 0 with a mouse. [About Cursors](https://learn.microsoft.com/en-us/windows/win32/menurc/about-cursors):
+  the counter is per thread.
+- Microsoft [SetCursor](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setcursor):
+  NULL removes the cursor; the cursor is a shared resource.
+  [ClipCursor](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-clipcursor),
+  [CURSORINFO](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-cursorinfo).
+- Microsoft [IDirectInputDevice8::SetCooperativeLevel](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ee417921(v=vs.85)):
+  "If the system mouse is acquired in exclusive mode, the pointer is removed
+  from the screen until the device is unacquired."
+- Wine 10.0 `dlls/dinput/mouse.c`: `mouse_acquire` calls `ShowCursor(FALSE)`
+  for `DISCL_EXCLUSIVE`, `mouse_unacquire` `ShowCursor(TRUE)`;
+  `dlls/win32u/cursoricon.c` `NtUserShowCursor`/`NtUserSetCursor` and
+  `server/queue.c` `set_cursor`: `new_cursor = cursor_count < 0 ? 0 : cursor`.
+- Wine 10.0 `dlls/ddraw/ddraw.c` `ddraw_set_cooperative_level`: exclusive mode
+  only clips the cursor (`ClipCursor`); DirectDraw never hides it. Microsoft's
+  [clipper and system cursor](https://learn.microsoft.com/en-us/previous-versions/aa454310(v=msdn.10))
+  page: page-flipping exclusive programs draw their own pointer.
+- Windows 95 DDK "Cursor Support" (display minidrivers without a hardware
+  cursor use the DIB engine's software cursor) and the Windows 3.1 DDK
+  MoveCursor/cursor exclusion pages (save-under and exclusion of a software
+  cursor), cited in `drivers/pointer_track.c`.
+
+**Rule.** While a present lease is active the leased program's pointer is
+shown on the leased screen when its effective display count is >= 0 and no
+exclusive DirectInput mouse holds it, with the shape of its newest SetCursor
+(a system shape or its own cursor image) at the desktop's pointer position,
+confined to the leased screen and to its ClipCursor rectangle. A program that
+hides it (ShowCursor below 0, SetCursor(NULL), exclusive DirectInput) gets no
+second pointer.
+
+**Authorization (the only change to the suspended grant).** While the lease
+suspends the desktop's display grant, `proc/grants.c` (`grant_lease_cursor`)
+admits `CIUKI_ACCEL_CURSOR_SET`, `CIUKI_ACCEL_CURSOR_MOVE` and
+`CIUKI_ACCEL_CURSOR_SHOW` on the desktop's own session display grant when
+`display_present_cursor_admit(pid, generation)` holds: the caller is the
+desktop that granted the active lease (not in transfer) and the request names
+the lease's framebuffer generation. Every other display request (query, fill,
+copy, write, flip, batch, present, palette, display info) stays EBUSY, as do a
+trusted grant, a concealed console or another active session (`grant_domain`),
+a suspension without a lease (DOS full screen, a lease transaction) and any
+other generation. fbdev still checks the generation under the presenter lock.
+
+Security argument: the three requests carry a 32x32 two-colour shape and a
+position; none reads or writes the leased pixels, the palette or the mode.
+They are accepted only from the process that already composes the holder's
+windows and can revoke the lease at any moment, only for the generation of
+that lease, so they cannot reach another session's or the trusted desktop's
+screen. The cursor covers at most 32x32 pixels, as the Windows pointer does.
+The revoke invalidates the tuple before it changes the mode, then disarms the
+motion-time tracker and hides the cursor (`display_present.c revoke`), so a
+lease pointer never survives on the desktop's or the trusted console's screen
+(a same-mode return keeps the cursor registers otherwise).
+
+**Desktop.** `apps/desktop/compositor.c desk_lease_pointer_tick` runs every
+frame turn: the source is the holder's client with the newest
+`DESK_SET_CURSOR` (USER publishes shape, cursor id and effective count;
+`sdk/win32/user32/icons.c`), or the lease window's Win32 client (arrow, count
+0) before any. A native holder (gfxdemo, a libdeskui client) keeps today's
+behaviour (no pointer) until it sets a pointer during its lease; a DOS full
+screen is not a present lease. The shape is the system raster with the
+pointer scheme options, or the program's image reduced to two colours
+(alpha >= 128 opaque, luminance >= 128 white). The position is the lease
+window's client position mapped to the centred, scaled surface. When that map
+is the identity, the motion-time tracker (`INPUT_POINTER_TRACK`) is armed on
+the lease generation with the leased screen and the holder's ClipCursor as
+clip; while `INPUT_LEASE_ROUTE` carries the mouse, `proc/lease_input.c` moves
+the tracker to the route's position (`pointer_track_route`).
+
+**USER.** The display count is per thread. An exclusive DirectInput mouse
+(`CiukiUserInputPointer` flag 2, `DESK_V3_HIDDEN`) counts as Wine's
+`ShowCursor(FALSE)`/`ShowCursor(TRUE)` pair for the exclusive window's thread
+(`u32_cursor_count`), without a stored decrement that a lost acquisition could
+leave unpaired: ShowCursor's result, `GetCursorInfo` and the published count
+are Wine's.
+
+**Not covered.** A leased mode without a hardware cursor (VESA, a driver
+without cursor registers, the software-cursor graphics policy) answers
+-EOPNOTSUPP: that lease has no pointer. A kernel software overlay in the
+FRAME path (save-under, exclusion while a frame is written, redraw after page
+flips and GPU blits) is a separate item. Colour and animated program cursors
+are shown as their two-colour reduction (the first animation frame).
+
+**T23 evidence.** One bounded record per lease, written when it ends:
+`[desktop] lease-pointer pid= generation= cursor=hw|none|unused shows= hides=
+shapes= moves= tracked= count= hidden= errors= refused= last_error=`
+(`cursor=none`: no hardware cursor in that mode; `unused`: the program never
+showed it). The kernel's `[pointer] track` record counts the motion-time
+moves. Host evidence: `tests/host/grant_lease_cursor_test.c`,
+`tests/host/pointer_track_route_test.c`, the admit checks in
+`tests/host/display_present_modes_test.c`, the route checks in
+`tests/host/lease_input_test.c`, `tests/host/desktop/lease_pointer_test.c` and
+the DirectInput block of `tests/host/win32/user32/w32r4_test.inc`.

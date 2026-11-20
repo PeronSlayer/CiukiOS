@@ -365,6 +365,26 @@ bool display_present_active(void) { return active || transfer || restore_pending
 /* fx-dinputdirect: the routed mouse input (proc/lease_input.c) belongs to the
  * holder of the active lease only; a single-word read of the current tuple. */
 bool display_present_holder(uint32_t pid) { return pid && active && !transfer && holder==pid; }
+/* fx-gamecursor: the system pointer over a leased screen (f5-presenter-display.md
+ * "Lease pointer"). Windows 98 keeps the display driver's cursor over an
+ * exclusive DirectDraw primary while the program's ShowCursor count is >= 0
+ * (Microsoft ShowCursor, SetCursor; Wine 10.0 server/queue.c set_cursor:
+ * new_cursor = cursor_count < 0 ? 0 : cursor; DirectDraw never hides it, Wine
+ * 10.0 ddraw.c ddraw_set_cooperative_level only clips it). While the lease
+ * suspends the desktop's display grant, proc/grants.c admits the desktop's
+ * three cursor requests (CIUKI_ACCEL_CURSOR_SET, _MOVE, _SHOW) only when the
+ * caller is the desktop that granted the active lease and names the lease's
+ * framebuffer generation; every other display request stays EBUSY. A revoke
+ * invalidates the tuple (active=false) before it changes the mode, and fbdev
+ * refuses any request whose generation is no longer the device's. */
+bool display_present_cursor_admit(uint32_t desktop, uint32_t generation)
+{
+    kmutex_lock(&lease_lock);
+    bool ok=desktop && generation && active && !transfer && desktop==desktop_pid && generation==fb_generation;
+    kmutex_unlock(&lease_lock);
+    return ok;
+}
+extern void pointer_track_disarm(void) __attribute__((weak));
 extern void lease_input_disarm(const char *) __attribute__((weak));
 static bool owner_live(uint32_t pid)
 {
@@ -404,6 +424,14 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
     struct present_record summary=record;
     uint32_t dac_total=dac_loads; int dac_result=palette_result;
     kmutex_unlock(&lease_lock);
+    /* fx-gamecursor: a lease pointer never outlives its lease. The tuple is
+     * invalid now, so no further cursor request is admitted; hide the one
+     * the desktop may have shown and stop the motion-time mover before the
+     * desktop's mode (a same-mode return keeps the cursor registers). */
+    if (retiring) {
+        if (pointer_track_disarm) pointer_track_disarm();
+        fbdev_cursor_hide();
+    }
     if (summary.frames && retiring) present_log(&summary,"revoke",false);
     /* fx-ddraw8b: how many DAC loads the indexed lease cost (coalesced). */
     if (dac_total && retiring)

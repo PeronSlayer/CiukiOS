@@ -47,7 +47,7 @@ BOOL W32API GetCursorInfo(U32CURSORINFO *info) {
   struct u32_thread *t = w ? u32_existing_thread(w->tid) : u32_thread();
   if (t) {
     info->hCursor = t->cursor;
-    info->flags = t->cursor_count >= 0 ? U32_CURSOR_SHOWING : 0;
+    info->flags = u32_cursor_count(t) >= 0 ? U32_CURSOR_SHOWING : 0;   /* fx-gamecursor */
   } else {
     info->hCursor = 0;
     info->flags = U32_CURSOR_SHOWING;
