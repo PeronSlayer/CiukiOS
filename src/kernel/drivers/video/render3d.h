@@ -271,6 +271,9 @@ int render3d_wait(struct render3d_service *, uint32_t, uint32_t, struct render3d
 /* Synchronizes a device-resident attachment first (only when it is stale). */
 int render3d_readback(struct render3d_service *, uint32_t, uint32_t, uint32_t, void *, size_t);
 void render3d_process_exit(struct render3d_service *, uint32_t);
+/* fx-glperf: the process owns a live, non-dying context of this service
+ * generation (the wire arena retention test; no authority). */
+bool render3d_client_owned(const struct render3d_service *, uint32_t);
 int render3d_close(struct render3d_service *);
 /* Native/Win32 trusted adapter boundary: uses the already bound display
  * nomination, never chooses a family or grants a presentation lease. */

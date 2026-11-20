@@ -799,8 +799,9 @@ static int transfer_window(struct savage3d_device *d,unsigned *count)
 }
 /* Runtime frames (COPY jobs) sample each guard page every 256 bytes: an
  * engine overrun of a whole span is caught once per frame without 2048
- * uncached reads per attachment per job. Downloads, native scanout sources
- * and every qualification read check the complete guard pages. */
+ * uncached reads per attachment per job. Downloads and every qualification
+ * read check the complete guard pages; native scanout sources are sampled
+ * (fx-glperf, below). */
 static int guards_sample(struct savage3d_device *d,const struct render3d_resource *r)
 {
     for (unsigned side=0;side<2;side++) for (unsigned i=0;i<4096;i+=256) {
@@ -1446,8 +1447,15 @@ static int scanout_checked(struct savage3d_device *d,const struct render3d_resou
     }
     return e;
 }
+/* fx-glperf: the native presentation samples its source's guard pages like
+ * the Mesa lease presentation (fx-q3mesa3), instead of 2048 uncached reads
+ * per frame. The scanout copy only reads the source; its destination ends
+ * at heap_first, where the first resource's front guard page starts, so a
+ * destination overrun reaches a sampled word. The source's guards were
+ * already sampled by the COPY job that wrote it this frame (guards_sample),
+ * and its full pages are still checked by every download (read_resource). */
 static int scanout(void *owner,const struct render3d_resource *source,const struct fb_device *fb)
-{ return scanout_checked(owner,source,fb,false); }
+{ return scanout_checked(owner,source,fb,true); }
 /* On-demand download of one resident attachment into its canonical shadow
  * (render3d sync, inside enter/leave on proven-idle engines). Only the tile
  * register is borrowed, restored and verified at the end; the job
