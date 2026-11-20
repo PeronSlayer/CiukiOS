@@ -70,41 +70,69 @@ static void lost(void *ctx)
 }
 /* fx-gap61 tdfxddx: the 2D owner (the X.Org DDX) keeps command FIFO 0
  * installed between 2D requests; it is drained and shut down for each
- * submission or copy below and installed again afterwards. */
+ * submission or copy below and installed again afterwards.
+ *
+ * Serialisation (tdfxddx merge, docs/validation/fx-gap61-tdfxddx.md): the
+ * DDX's FIFO, its port state and the 2D registers the transport saves and
+ * restores are also used by the desktop's 2D requests and cursor, by
+ * stop/LeaveVT and by the DOS mode provider, all of which run under the fbdev
+ * presenter. A Mesa DRM control runs on the display worker without it
+ * (display_present_drm_control releases lease_lock before dispatching). So
+ * each submission or copy is one presenter 3D section
+ * (fbdev_render3d_enter: presenter mutex, drawing claim, 2D engine
+ * synchronised), as the Savage owner brackets its BCI stream
+ * (savage3d_owner.c enter around savage3d_mesa_submit/transfer) and as the
+ * tdfx 3D owner brackets its register sections (tdfx3d_owner.c enter); the
+ * FIFO is lent inside the section and given back before it ends. A refused
+ * section (mode change, generation, busy presenter) touched nothing and is
+ * returned as is, without loss. */
 static int lend(void)
 {
-    struct tdfx_engine *e = platform.engine;
-    return e->fifo_release ? e->fifo_release(e) : 0;
+    int e = fbdev_render3d_enter(platform.owner.generation);
+    if (e) return e;
+    struct tdfx_engine *x = platform.engine;
+    if (!valid()) { fbdev_render3d_leave(); return -EACCES; }
+    if (x->fifo_release && x->fifo_release(x)) { lost(0); fbdev_render3d_leave(); return -EIO; }
+    return 0;
 }
+/* Ends the section lend() opened. */
 static int give_back(void)
 {
-    struct tdfx_engine *e = platform.engine;
-    return e->fifo_reclaim ? e->fifo_reclaim(e) : 0;
+    struct tdfx_engine *x = platform.engine;
+    int e = x->fifo_reclaim ? x->fifo_reclaim(x) : 0;
+    if (e) lost(0);
+    fbdev_render3d_leave();
+    return e ? -EIO : 0;
 }
 static int submit(void *ctx, const struct tdfx_mesa_config *c, const uint32_t *w, uint32_t n)
 {
     if (!valid()) return -EACCES;
-    if (lend()) { lost(ctx); return -EIO; }
+    int e = lend();
+    if (e) return e;
     platform.engine->cpu_safe = false;
-    int e = tdfx_fifo_submit(&fifo_io, c, w, n, &platform.stats);
-    if (e || platform.lost) { lost(ctx); return e ? e : -EIO; }
+    e = tdfx_fifo_submit(&fifo_io, c, w, n, &platform.stats);
+    if (e || platform.lost) {
+        /* The chip may still own the ring: the FIFO stays with the lost
+         * section's owner record (quarantined), the presenter is released. */
+        lost(ctx);
+        fbdev_render3d_leave();
+        return e && e != -EBUSY ? e : -EIO;
+    }
     platform.engine->cpu_safe = true;
-    if (give_back()) { lost(ctx); return -EIO; }
-    return 0;
+    return give_back();
 }
 static int memory(void *ctx, uint32_t at, void *data, uint32_t bytes, int write)
 {
-    (void)ctx;
     if (!valid() || !inside(at, bytes)) return -EINVAL;
-    if (lend()) { lost(ctx); return -EIO; }
-    if (tdfx_fifo_busy(&fifo_io)) { lost(ctx); return -EIO; }
+    int e = lend();
+    if (e) return e;
+    if (tdfx_fifo_busy(&fifo_io)) { lost(ctx); fbdev_render3d_leave(); return -EIO; }
     volatile uint8_t *p = platform.linear + (at - platform.first);
     uint8_t *d = data;
     if (write) for (uint32_t i = 0; i < bytes; i++) p[i] = d[i];
     else for (uint32_t i = 0; i < bytes; i++) d[i] = p[i];
     platform.engine->io.drain(platform.engine->io.ctx);
-    if (give_back()) { lost(ctx); return -EIO; }
-    return 0;
+    return give_back();
 }
 struct tdfx_mesa_owner *tdfx3d_mesa_owner(void *device)
 {

@@ -43,6 +43,35 @@ every adaptation of upstream: `third_party/xf86-video-tdfx-1.5.0/PATCHES.md`.
    (`engine.fifo_release/fifo_reclaim` = upstream LeaveVT/EnterVT FIFO steps) around
    every register section; the owner's inherited-FIFO refusal accepts the 2D owner's own
    ring only.
+   **Serialisation (merge into wt/beta-img53L, 2026-11-20).** The lane assumed that the
+   Mesa submissions were serialised with the 2D owner; the merge checked every producer
+   of FIFO 0 and the 2D registers:
+   - desktop 2D requests, cursor, DPMS, `op_stop` (LeaveVT) and `fbdev_render3d_cache`
+     run under the fbdev presenter mutex (`drivers/fbdev.c`);
+   - the DOS VBE mode provider runs inside the fbdev change transaction, after `op_stop`
+     (presenter held, `changing` set);
+   - the f7-28 3D owner's register sections open with `fbdev_render3d_enter`
+     (`tdfx3d_owner.c` enter), presenter held;
+   - the Mesa DRM controls, uploads, reads and presents run on the display worker
+     (`render3d_transport.c` `w32_render3d_poll` -> `display_present_drm_control`, which
+     drops `lease_lock` before `drm_dispatch`) and reached `mesa_platform.c` submit/memory
+     **without the presenter**: they could lend (drain and disable) the DDX's FIFO while a
+     desktop request, the cursor or LeaveVT was using it, and the transport's
+     save/restore of the 2D registers raced the desktop's writes. Two submitters at once
+     also hit the transport's busy check and quarantined the engine.
+
+   Fix (the Savage owner's model: `savage3d_owner.c` enter = `fbdev_render3d_enter`
+   around `savage3d_mesa_submit`/`savage3d_mesa_transfer`): every Mesa submission or
+   copy is one presenter 3D section; the FIFO is lent inside it and given back before
+   it ends; every failure path leaves the section. A refused section (mode change,
+   generation, busy presenter: -EBUSY) touched nothing and no longer quarantines the
+   client (`mesa_owner.c` `refusal`). Host test `test_tdfx_mesa_platform.py`: one
+   desktop 2D producer and two Mesa submitters on threads against a shared chip model
+   (68000 register accesses, 2400 lends, no access outside the presenter, no overlap);
+   the pre-merge `mesa_platform.c` fails it (quarantine from the busy FIFO, register
+   accesses without the presenter), as it fails the refused and transport scenarios.
+   The one remaining unlocked access is the read of `vidDesktopStartAddr` when a client
+   opens (`tdfx3d_mesa_owner`), a side-effect-free register read.
 6. **Failed start falls back**: every refusal or failure before activation releases all
    leases with the firmware's picture untouched and no FIFO left enabled; an engine that
    stops answering is quarantined with its leases retained.
@@ -59,7 +88,7 @@ every adaptation of upstream: `third_party/xf86-video-tdfx-1.5.0/PATCHES.md`.
 | --- | --- | --- |
 | `python3 -m unittest test_tdfx_ddx` | 0 | integrity + view; 45801 model checks native and 32-bit soft-float; 45/45 golden digests both builds; i686 objects, 25 `tdfx_port_*` exports, no FPU/SIMD |
 | `python3 -m unittest test_tdfx` | 0 | 11 lifecycle scenarios (identity, activation 16/32, previous attempt, mode provider, claim/map failures, refused frame, overlay bits, VRAM mismatch, hang) + target objects |
-| `python3 -m unittest test_xddx` | 0 | vesa, s3virge, s3savage, tdfx linked together |
+| `python3 -m unittest test_xddx` | 0 | vesa, s3virge, s3savage, tdfx linked together (after the merge: + mach64, five ports) |
 | `python3 -m unittest test_s3virge_ddx` | 0 | ViRGE PASS (golden digests unchanged) |
 | `python3 -m unittest test_vesa_ddx` | 0 | 8 tests |
 | `python3 test_savage_ddx.py` | 0 | Savage DDX gates PASS |
@@ -68,6 +97,7 @@ every adaptation of upstream: `third_party/xf86-video-tdfx-1.5.0/PATCHES.md`.
 | `python3 test_mesa_tdfx.py` | 0 | Banshee/Voodoo3/VSA-100 Mesa + Glide3x |
 | `python3 test_mesa_tdfx_wgl.py` | 0 | |
 | `python3 -m unittest test_display_driver_model` | 0 | 22 drivers, STRETCH table now empty |
+| `python3 -m unittest test_tdfx_mesa_platform` (merge) | 0 | concurrent, refused, fault, transport; FIFO only inside the presenter |
 
 ## What a real Voodoo3 must show (serial)
 
