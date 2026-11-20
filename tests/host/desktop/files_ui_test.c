@@ -393,6 +393,52 @@ static void label_cache_tests(void)
     files_destroy(&app);fake_assert_clean();
     puts("PASS Files labels: cached UI/selection/layout, unchanged polls, per-drive generation, volume/AUTORUN metadata changes, retry, absence/reinsert and F5");
 }
+/* fx-syswait: a mounted optical disc cannot change without a new media
+ * generation. The 1 s media poll asks nothing of it (no AUTORUN.INF key,
+ * no free space, no re-listing of a folder on the disc) until the
+ * generation changes; a USB stick keeps its per-tick key check. T23 run
+ * d040c98b: three Files windows each stat'ed D:\AUTORUN.INF every second
+ * (50-750 ms drive holds) while a fourth window waited 15.6 s. */
+static unsigned space_calls[26];
+static int space_read(unsigned d,struct ciuki_media_space *sp)
+{ space_calls[d]++; memset(sp,0,sizeof(*sp)); sp->total_clusters=1000; sp->free_clusters=0; sp->cluster_bytes=2048; return 0; }
+static void optical_poll_tests(void)
+{
+    fake_image_tree(); fake_create("/mnt/d",FM_DIR); fake_file("/mnt/d/SETUP.EXE",64,1); fake_create("/mnt/e",FM_DIR);
+    memset(&app,0,sizeof(app)); du_init(&ui,pixels,WIDTH,HEIGHT);
+    memset(label_calls,0,sizeof(label_calls)); memset(key_calls,0,sizeof(key_calls)); memset(label_keys,0,sizeof(label_keys));
+    memset(space_calls,0,sizeof(space_calls)); label_error=0;
+    app.media_read=read_media; app.media_label=label_read; app.media_label_key=label_source; app.media_space=space_read;
+    media_state=(struct ciuki_media_state){.version=CIUKI_MEDIA_VERSION,.size=sizeof(media_state),.removable_mask=(1u<<3)|(1u<<4)};
+    media_state.generation[3]=88; media_state.generation[4]=77; media_state.type[3]=CIUKI_MEDIA_OPTICAL; media_state.type[4]=CIUKI_MEDIA_USB;
+    assert(!files_setup(&app,&ui,&fake_vfs,FM_COMPUTER));
+    assert(label_calls[3]==1 && key_calls[3]==1 && label_calls[4]==1 && key_calls[4]==1 && space_calls[3]==1);
+    struct du_event poll={.type=DU_EV_TICK,.id=2};
+    for (unsigned i=0;i<4;i++) files_event(&ui,&poll,&app);
+    assert(key_calls[3]==1 && label_calls[3]==1 && space_calls[3]==1);   /* the disc: nothing re-read */
+    assert(key_calls[4]==5 && label_calls[4]==1);                        /* the stick: key checked each tick */
+    /* A folder on the disc: its listing is not re-read by the poll. */
+    assert(!files_navigate(&app,"/mnt/d")); files_test_wait(&app);
+    assert(list_find("SETUP.EXE")>=0);
+    int before=fake_operations;
+    for (unsigned i=0;i<4;i++) files_event(&ui,&poll,&app);
+    unsigned stick_keys=key_calls[4];
+    assert(key_calls[3]==1 && space_calls[3]==1);
+    int disc_ops=fake_operations-before;
+    /* The same poll on the stick's folder lists it: the disc's polls did less. */
+    assert(!files_navigate(&app,"/mnt/e")); files_test_wait(&app);
+    before=fake_operations;
+    for (unsigned i=0;i<4;i++) files_event(&ui,&poll,&app);
+    assert(fake_operations-before>disc_ops && key_calls[4]>stick_keys);
+    /* A new disc (new generation): one key/label/space pass, then quiet again. */
+    assert(!files_navigate(&app,FM_COMPUTER)); files_test_wait(&app);
+    media_state.generation[3]++; files_event(&ui,&poll,&app);
+    assert(key_calls[3]==2 && label_calls[3]==2 && space_calls[3]==2);
+    for (unsigned i=0;i<3;i++) files_event(&ui,&poll,&app);
+    assert(key_calls[3]==2 && label_calls[3]==2 && space_calls[3]==2);
+    files_destroy(&app); fake_assert_clean();
+    puts("PASS fx-syswait Files media poll: an unchanged disc is not re-read (AUTORUN key, space, folder listing), a new generation is read once, a USB stick keeps its key check");
+}
 /* fx-claude-fluid: fixed drives (C: and every mounted fixed partition) are
  * named "LABEL (X:)" like Windows 98 My Computer, from the kernel's mount
  * record (volume_label: MEDIA_GET_LABEL, no content read); the first open of
@@ -1358,6 +1404,7 @@ int main(int argc, char **argv)
     floppy_ui_tests();
     external_removal_tests();
     label_cache_tests();
+    optical_poll_tests();
     fixed_label_tests();
     autoplay_verb_tests();
     blocker_dialog_tests();

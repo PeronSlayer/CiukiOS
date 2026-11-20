@@ -54,14 +54,32 @@ void optical_service(struct storage *s, uint64_t now)
         struct ata_device *d = b->device;
         if (!d || now < b->next_poll) continue;
         b->next_poll = now + OPTICAL_POLL_MS;
+        /* fx-syswait: the readiness poll (TEST UNIT READY, bounded by
+         * ATAPI_COMMAND_MS) runs outside the drive reservation. Windows 98
+         * detects media change in the block-device layers below the file
+         * system (RK ch. 10 wrkc10_7.htm: CDFS "has the same
+         * responsibilities for a CD-ROM device as VFAT has for a standard
+         * hard disk", the CD-ROM type-specific driver below it in IOS;
+         * wrkc10_5.htm: geometry is recalculated "every time a media change
+         * is detected"); a file system request on the disc is not queued
+         * behind a whole-drive lock for the poll. The channel mutex orders the packet with the
+         * readers' packets; a changed medium bumps media_generation, which
+         * every reader checks (fs_ro_check). The reservation is taken below
+         * only to expire or publish a mount. Before, the 1 s poll held the
+         * whole letter across the packet (T23 run d040c98b: 661 ms). */
+        int e = atapi_ready(d);
         vfs_lock(&s->vfs,0);
         if (s->stopped) { vfs_unlock(&s->vfs); return; }
         unsigned letter=optical_letter_locked(s,slot);
         uint32_t mask=letter ? vfs_drive_mask(letter) : 0;
         for (unsigned drive=3;drive<26;drive++) if (s->vfs.ro_volumes[drive]==&s->optical[slot]) mask|=1u<<drive;
         if (!mask) { unsigned drive=s->next_drive; while (drive<26 && vfs_letter_taken(&s->vfs,drive)) drive++; mask=vfs_drive_mask(drive); }
-        vfs_reserve_locked(&s->vfs,mask);
-        int e = VFS_IO(&s->vfs,atapi_ready(d));
+        bool stale = false;
+        for (unsigned drive = 3; drive < 26; drive++)
+            if (s->vfs.ro_volumes[drive] == &s->optical[slot] &&
+                (e || s->optical[slot].mount_generation != d->block.media_generation)) stale = true;
+        if (stale || (!e && !s->optical[slot].mounted && b->attempted_generation != d->block.media_generation))
+            vfs_reserve_locked(&s->vfs,mask);
         for (unsigned drive = 3; drive < 26; drive++)
             if (s->vfs.ro_volumes[drive] == &s->optical[slot] &&
                 (e || s->optical[slot].mount_generation != d->block.media_generation)) {

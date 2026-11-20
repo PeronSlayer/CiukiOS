@@ -34,7 +34,7 @@ static void tag_copy(char out[12],const char *tag) {
  * Atomic scalar/byte access avoids a host data race; volume snapshots are
  * always taken while namespace is held and survive every VFS_IO phase. */
 static struct vfs_hold_info holder_snapshot(const struct vfs_hold_info *h) {
-    struct vfs_hold_info out;
+    struct vfs_hold_info out={0};
     for (unsigned i=0;i<16;i++) out.task.name[i]=__atomic_load_n(&h->task.name[i],__ATOMIC_RELAXED);
     out.task.id=__atomic_load_n(&h->task.id,__ATOMIC_RELAXED);
     for (unsigned i=0;i<12;i++) out.op[i]=__atomic_load_n(&h->op[i],__ATOMIC_RELAXED);
@@ -109,6 +109,20 @@ static void wait_capture(struct vfs_pending_waits *pending,uint32_t start,char d
         .task=*task,.owner=*owner,.ms=ms,.drive=drive,.holder=holder,.reason=reason};
 }
 struct hold_record { struct vfs_hold_info owner; uint32_t ms,waiters; char drive; };
+/* fx-syswait: open and close the holder's CPU/blocked attribution. */
+#pragma weak fs_task_clock /* harnesses that link vfs.c without fs_port.c */
+static void hold_clock_start(struct vfs_hold_info *h) {
+    h->cpu_ms=h->blocked_ms=0;
+    if (fs_task_clock) fs_task_clock(&h->cpu_ms,&h->blocked_ms);
+}
+static void hold_clock_end(struct vfs_hold_info *h) {
+    uint32_t cpu=0,blocked=0; if (fs_task_clock) fs_task_clock(&cpu,&blocked);
+    h->cpu_ms=cpu-h->cpu_ms; h->blocked_ms=blocked-h->blocked_ms;
+}
+/* fx-syswait: a volume/namespace wait this long is a stall another program
+ * caused; it is a periodic (always kept) record, shorter ones stay verbose
+ * diagnostics. The directive's bound for an interactive wait is ~100 ms. */
+#define VFS_WAIT_RECORD_MS 250u
 static unsigned budget_drive(char drive) { return drive>='A' && drive<='Z' ? (unsigned)(drive-'A') : 26; }
 static bool budget_allow(struct vfs_contention_budget *b,uint32_t ms,bool hold) {
     unsigned *count=hold ? &b->holds : &b->waits;
@@ -147,13 +161,14 @@ static void diagnostics_publish(struct vfs *v,const struct hold_record *holds,un
             d<26 ? 'A'+d : '-',summary[d].hold_suppressed,summary[d].wait_suppressed,summary[d].hold_max_ms,summary[d].wait_max_ms);
     }
     for (unsigned i=0;i<count;i++) if (hold_allowed[i]) {
-        if(hold_logged[i]) DIAG_LOG(klog_periodic,"[storage] vfs_hold drive=%c ms=%u task=%s#%u op=%s site=%s waiters=%u tagged=%u read_bytes=%u cache_hits=%u chain_steps=%u fat_reads=%u scope=%s",
-            holds[i].drive,holds[i].ms,holds[i].owner.task.name,holds[i].owner.task.id,holds[i].owner.op,holds[i].owner.site,holds[i].waiters,holds[i].owner.attribution,holds[i].owner.read_bytes,holds[i].owner.cache_hits,holds[i].owner.chain_steps,holds[i].owner.fat_reads,holds[i].owner.file_read?"file":"drive");
+        if(hold_logged[i]) DIAG_LOG(klog_periodic,"[storage] vfs_hold drive=%c ms=%u task=%s#%u op=%s site=%s waiters=%u tagged=%u read_bytes=%u cache_hits=%u chain_steps=%u fat_reads=%u scope=%s cpu_ms=%u blocked_ms=%u",
+            holds[i].drive,holds[i].ms,holds[i].owner.task.name,holds[i].owner.task.id,holds[i].owner.op,holds[i].owner.site,holds[i].waiters,holds[i].owner.attribution,holds[i].owner.read_bytes,holds[i].owner.cache_hits,holds[i].owner.chain_steps,holds[i].owner.fat_reads,holds[i].owner.file_read?"file":"drive",
+            holds[i].owner.cpu_ms,holds[i].owner.blocked_ms);
         if (vfs_hold_observer) vfs_hold_observer(holds[i].drive,holds[i].ms,&holds[i].owner,holds[i].waiters);
     }
     for (unsigned i=0;i<pending->count;i++) if (wait_allowed[i]) {
         const struct vfs_wait_record *r=&pending->records[i];
-        DIAG_LOG(klog_diag,"[storage] vfs_wait drive=%c ms=%u holder=%c reason=%s task=%s#%u holder_task=%s#%u op=%s site=%s",
+        DIAG_LOG((r->ms>=VFS_WAIT_RECORD_MS ? klog_periodic : klog_diag),"[storage] vfs_wait drive=%c ms=%u holder=%c reason=%s task=%s#%u holder_task=%s#%u op=%s site=%s",
             r->drive,r->ms,r->holder,r->reason,r->task.name,r->task.id,
             r->owner.task.name[0] ? r->owner.task.name : "none",r->owner.task.id,r->owner.op[0] ? r->owner.op : "metadata",r->owner.site[0] ? r->owner.site : "vfs");
         if (vfs_wait_observer) vfs_wait_observer(r->drive,r->ms,r->holder,r->reason,&r->task,&r->owner);
@@ -421,6 +436,7 @@ static int reserve_file_request(struct vfs *v,uint32_t mask,const struct vfs_req
     for (unsigned d=0;d<26;d++) if (mask&(1u<<d)) {
         v->hold_token[d]=waiter.token;
         v->holds[d]=(struct vfs_hold_info){.task=task,.started=fs_now_ms(),.attribution=attribution};
+        hold_clock_start(&v->holds[d]);
         const struct vfs_request *r=fs_request_current();
         if(r && r->read_evidence){v->holds[d].read_bytes=r->read_evidence->bytes;v->holds[d].cache_hits=r->read_evidence->hits;v->holds[d].chain_steps=r->read_evidence->chain_steps;v->holds[d].fat_reads=r->read_evidence->fat_reads;}
         memcpy(v->holds[d].op,operation,sizeof(operation));
@@ -524,7 +540,7 @@ void vfs_unlock(struct vfs *v) {
     struct vfs_pending_waits pending=waits_detach(v);
     uint32_t released=fs_now_ms();
     for (unsigned d=0;d<26;d++) if (mask&(1u<<d)) {
-        struct vfs_hold_info h=v->holds[d]; uint32_t held=released-h.started;
+        struct vfs_hold_info h=v->holds[d]; uint32_t held=released-h.started; hold_clock_end(&h);
         const struct vfs_request *r=fs_request_current();
         if(r && r->read_evidence){h.read_bytes=r->read_evidence->bytes;h.cache_hits=r->read_evidence->hits-h.cache_hits;h.chain_steps=r->read_evidence->chain_steps-h.chain_steps;h.fat_reads=r->read_evidence->fat_reads-h.fat_reads;}
         if (held>=50) {
@@ -617,7 +633,7 @@ static void window_pause(struct vfs *v,unsigned d,struct vfs_hold_info *saved,st
     struct hold_record record; unsigned count=0;
     fs_lock_take(&v->lock);
     *saved=v->holds[d];
-    struct vfs_hold_info report=*saved;
+    struct vfs_hold_info report=*saved; hold_clock_end(&report);
     const struct vfs_request *r=fs_request_current();
     if(r && r->read_evidence){report.read_bytes=r->read_evidence->bytes;report.cache_hits=r->read_evidence->hits-saved->cache_hits;report.chain_steps=r->read_evidence->chain_steps-saved->chain_steps;report.fat_reads=r->read_evidence->fat_reads-saved->fat_reads;}
     uint32_t held=fs_now_ms()-saved->started;
@@ -2065,7 +2081,7 @@ static void express_reserve_locked(struct vfs *v,uint32_t mask) {
     v->reserved|=mask;
     for (unsigned d=0;d<26;d++) if (mask&(1u<<d)) {
         v->hold_token[d]=fs_task_token();
-        v->holds[d]=owner; v->holds[d].started=fs_now_ms();
+        v->holds[d]=owner; v->holds[d].started=fs_now_ms(); hold_clock_start(&v->holds[d]);
     }
     volume_mutexes(v,v->active,false); v->active|=mask;
     volume_mutexes(v,v->active,true);
@@ -2980,7 +2996,7 @@ static void reader_begin(struct vfs *v,struct vfs_reader *reader,unsigned drive,
             .cache_hits=r && r->read_evidence?r->read_evidence->hits:0,
             .chain_steps=r && r->read_evidence?r->read_evidence->chain_steps:0,
             .fat_reads=r && r->read_evidence?r->read_evidence->fat_reads:0}};
-    tag_copy(reader->owner.op,"read");
+    tag_copy(reader->owner.op,"read"); hold_clock_start(&reader->owner);
     tag_copy(reader->owner.site,r && r->site && *r->site ? r->site : "vfs");
     if (r && r->site && *r->site) reader->owner.attribution|=VFS_ATTR_SITE;
     v->reader_owners=reader;
@@ -2993,6 +3009,7 @@ static void reader_end(struct vfs *v,struct vfs_reader *reader) {
     uint32_t ms=fs_now_ms()-reader->owner.started;
     if(ms>=50){
         v->read_report=reader->owner;v->read_report_ms=ms;v->read_report_drive=reader->drive;v->read_report_valid=true;
+        hold_clock_end(&v->read_report);
         const struct vfs_request *r=fs_request_current();
         v->read_report.cache_hits=r && r->read_evidence?r->read_evidence->hits-reader->owner.cache_hits:0;
         v->read_report.chain_steps=r && r->read_evidence?r->read_evidence->chain_steps-reader->owner.chain_steps:0;

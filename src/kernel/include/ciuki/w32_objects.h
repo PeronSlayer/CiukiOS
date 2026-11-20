@@ -206,6 +206,7 @@ bool w32_apc_deliver(struct proc_thread *t, struct trap_frame *tf);
 uint32_t w32_context_call(struct proc_thread *t, struct ciuki_w32_context_args *a);
 void w32_user_return(struct proc_thread *t, struct trap_frame *tf);
 void w32_timer_poll(void);
+void w32_timer_changed(void); /* fx-syswait: a waitable timer was armed; waiters recompute their deadline */
 bool w32_service_ready(struct proc_thread *, bool desktop);
 uint32_t w32_message_call(struct proc_thread *t, struct ciuki_w32_message_args *a);
 void w32_messages_thread_died(struct proc_thread *t);
