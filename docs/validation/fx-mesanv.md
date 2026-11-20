@@ -301,13 +301,20 @@ from the vendored `NVOBJ_MTHD` lines, M2MF and 2D blit execution).
 - The 2D hand-off's interaction with fbdev while nv2d is stopped is code
   review only (no hardware).
 
-### Decisions needed
+### Lead decisions (recorded at the merge, 2026-11-20)
 
-1. H1 GL harness for NVIDIA: H1 needs a native render3d encoder, which rule
-   3 excludes; accept the WGL production test as the family's GL harness, or
-   define an H1 variant over DRM providers.
-2. Inventory row status: recorded as **done (host)** like Radeon, with the
-   hardware proof pending; confirm, given that admission requires a probe no
-   board has run.
-3. RAM budget of the port (8 MiB of pinned contiguous pages while a client
-   is open) for the 1998-2004 baseline.
+1. The WGL production test (`test_mesa_nouveau_wgl.py`, `test_mesa_nouveau_wgl_kernel.py`)
+   counts as NVIDIA's GL harness; no H1 variant over DRM providers is built.
+2. The inventory row status is **done (host)**; hardware proof stays pending
+   until a board runs the probe.
+3. The probe stays inside `display.3d_qualification`; no separate probe.
+4. 8 MiB of pinned pages per open GL client is accepted for the 1998-2004
+   baseline.
+
+### Merge with the integration branch (beta-img53L)
+
+The integration branch added Mach64 (DRM/Mesa driver id 8) and 3dfx (id 9) to
+the same registries. Nouveau moved from id 8 to the next free id, **10**
+(`CM_NOUVEAU_DRIVER_ID` in `sdk/mesa/drivers/nouveau/wire.h`,
+`NV_MESA_DRIVER_ID` in `nv2d/mesa_owner.h`); one dispatch entry per family in
+`sdk/mesa/drivers.c`, family recipes `r128, radeon, tdfx, mach64, nouveau`.
