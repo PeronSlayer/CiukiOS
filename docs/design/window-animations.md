@@ -477,3 +477,180 @@ Host frames, looked at (T23 model not needed: the blend is a per-pixel rule):
   new pop-up) and fades in again; Windows keeps one tooltip window.
 - Win32 tooltips that a program shows by moving an already visible window
   (TTM_TRACKPOSITION) do not fade; only a hidden-to-shown change does.
+
+## 9. Opening, showing and closing in order (fx-deskopen, 2026-11-20)
+
+Directive: `docs/directives/fx-deskopen.md` (owner on upd12h, identity a71d0ddb: "se apro About il
+caricamento lagga e disegna pezzi alla volta e poi fa inutilmente l'animazione dopo, quando la finestra è
+già aperta; stessa cosa con Files"). Report: `build/codex/deskopen-report.md` in the lane worktree.
+
+### 9.1 What the owner saw (private log, read in place)
+
+`legacy/local/physical/unknown/net/boot-000036-a71d0ddb-3a9824f238ee66f6.log`:
+
+| record | evidence | cause |
+| --- | --- | --- |
+| line 1599-1608 (Files) | `focus ... app=files` at window_tick 105499 ms, `first-frame ... window_ms=273 paint_ms=683` at 106192 ms, then `animate kind=open frames=8 ms=235 fps=34 frame_max_us=46000 engine_ops=0 replay_kib=2728` | the window was on the screen from CREATE_WINDOW (WM-22: frame plus erased client area) for 683 ms; its open zoom started at its first DAMAGE (round 1), over the visible window |
+| lines 19543-19549, 19673-19679 (About) | `animate kind=open frames=5 ms=201 fps=24 frame_max_us=44000 composite_us=120000`; `frames=4 ms=329 fps=12 frame_max_us=111000 composite_us=204000` | round 2 (§7.2) composed the window's first content in slices, top first, over the band frames ("draws pieces at a time"); About repainted its whole page (and box-filtered its 256x256 portrait) once per damaged box: each band row, each slice |
+| lines 1616, 19729, 15852 | open zooms of 635k-867k composed pixels at 30-34 fps, `engine_ops=0`, 2-3 MiB replayed | the slices were CPU WRITE replays of the window's content, as many frames as the zoom |
+| `[files] startup ... widgets_us=465000` (cold) / `120000` (warm); `[storage] vfs_hold drive=C ms=114 task=files#90 op=read read_bytes=65536` | Files start-up | on the host the same stage is 163 us (x32 CPU factor of `files_perf_test.c`: 5 ms): the T23 time is file I/O (icon store index and images, 10 reads, 207 KB, per process) under the VFS lock |
+
+### 9.2 Sources (researched 2026-11-20)
+
+- AnimateWindow (Microsoft Learn, https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-animatewindow):
+  it fails "If the window is already visible and you are trying to show the window"; "The window procedures
+  for the window and its child windows should handle any WM_PRINT or WM_PRINTCLIENT messages": the show
+  animation is of a window not yet on the screen, painted for the effect; "Typically, an animation takes
+  200 milliseconds to play".
+- DrawAnimatedRects IDANI_CAPTION and the Aqua HIG (sheets p.97, live window contents p.80): §2 and §7.1.
+  Carbon's zoom transition (§2) starts from a source rectangle (the Finder's icon) or the window centre.
+- Windows 98 Resource Kit (`build/rskt`, searched for "animat"): no statement on the order of window
+  animation and painting (only the boot logo, Active Desktop items and DirectAnimation).
+- xorg-server 1.7.7 EXA `exaOffscreenAlloc` (§1, §7.1): the off-screen areas the hold's rows use.
+
+### 9.3 Design
+
+**The hold** (`compositor.c` `desk_hold_*`, `struct desk_hold` in `desktop.h`). An animation that changes a
+window's place on the screen keeps, inside the window's box, what the screen showed when it began (`under`,
+taken from the RAM frame, which is the screen there: a valid presented frame, no stale engine move, no
+magnifier). The scene there is that frozen image with the bands over it (`scene()`), so any frame (and any
+oracle composition) shows exactly that. The scene after the change is composed off screen into `next`, top
+first, a bounded slice a frame (the rest divided by the refreshes left); each slice is also written into
+off-screen video memory (`DESK_VRAM_HOLD`, as many of the box's rows as the EXA manager can place: the
+wallpaper keeps its screen of rows locked). Damage inside the box meanwhile (the program's later paints, the
+clock) re-composes those whole rows (`hold_note`), never reaching the screen early. `desk_hold_commit`
+copies `next` into the RAM frame and presents the box in one frame: the rows in video memory by one engine
+copy each run, without the comparisons a cache row needs (`present_hold`), the rest as ordinary rows.
+
+| event | hold | the window on the screen |
+| --- | --- | --- |
+| launched program, first DAMAGE | box = its outer box, commit when the zoom ends | not before the bands arrive, then whole |
+| launch click (desktop.c `launch_bind`) | none: `desk_animate_launch` zooms from the pointer towards the next cascade place | the first frame that comes during it turns the bands to the window and it appears when they arrive; one that comes later appears at once, no second zoom |
+| a built-in window (About, Run, ...), an owned dialog (sheet), a Win32 dialog shown again | as an open | as an open |
+| restore from the taskbar, maximise, restore from maximise | union of old and new outer boxes, commit at the end | old state until the bands arrive |
+| close, minimise | the window's box, commit as soon as the scene behind is composed (`DESK_HOLD_ASAP_FRAMES`, 4) | whole, with the bands over it, then gone in one frame |
+
+An open, restore or maximise whose hold is refused does not animate: the window appears in one frame.
+A launched window (native, or a Win32 window the kernel feeds) is out of the scene (`desk_client_pending`:
+no pixel, no hit test) until its first DAMAGE; after `DESK_OPEN_PLACEHOLDER_NS` (3 s) without one it shows its
+complete placeholder (frame and erased client area, as fx-bc-ux1), and its content then replaces it in one
+frame, without a zoom over it. Keyboard focus goes to it at creation (type-ahead), as before.
+
+Interactions: a window dragged across a held box commits the hold that frame and composes the dragged
+window's old and new places (`hold_frame`); the held window itself moving or growing (a built-in window laid
+out again, About's facts, a dialog's Details panel) drops its copy and grows the hold (`hold_extend`); the
+magnifier or a whole-frame repaint drops the hold and composes the box; a display that lost its contents
+(a lease or full-screen session returned) gets the held box repainted as its frozen image; arranging windows
+(Cascade, Tile, Minimize All) ends the running zoom first. A hold is committed only inside a frame
+(`hold_frame`): between frames the RAM frame must stay what the screen shows (the batch presenters capture it
+as the old pixels when a frame begins), so an animation interrupted by another, or ended for a screen capture
+(`desk_animation_finish`), has its box composed with the next frame instead. A software pointer's save-under
+supplies the frozen image's pixels under it and is refreshed from the committed scene. Animations off
+(Effects, Safe Mode) keep the old behaviour: no zoom, the window appears in the frame after its first DAMAGE,
+complete.
+
+**About.** The portrait's box filter is computed once per size and copied for the clipped rows
+(`about_ui.inc`); a band row of About now paints in 0.011-0.014 ms on the host instead of 0.171 ms, and the
+held open composes About once, off screen, instead of once per band and slice.
+
+**Records.** `[desktop] first-show pid= window= zoom= zoom_to_show_ms= partial_frames= placeholder=
+click_to_show_ms=` after each `first-frame` (built-in windows too, with the desktop's pid);
+`[desktop] animate ... held= commit_us= over_window=`. The area self-test reads both for every check that
+opens a window (`apps/areatest/model.c` `slice_windows`): figures `show_ms partial zoom zoom_to_show_ms anim
+anim_fps anim_frame_max_us`, failures `partial_frame`, `zoom_over_window`, `anim_fps_low` (< 50),
+`anim_frame_slow` (>= 20 ms). New check `shell.about` (About through the DESK_LAUNCH "about" request).
+
+### 9.4 Measurements (T23 model, `deskaccel_test.c` animations, 800x600 window, every frame checked)
+
+`DESKACCEL_ONLY=animations`; columns: frames, span ms, worst frame ms, commit frame ms, fps of the record.
+"No pixel of the window before the zoom ends" is asserted on the scanout every frame (`shown_early`).
+
+| animation | frames | span | worst frame | commit frame | fps |
+| --- | --- | --- | --- | --- | --- |
+| open | 13 | 200.0 | 12.21 | 12.21 | 61 |
+| close | 13 | 216.7 | 14.83 | 14.83 | 59 |
+| minimise | 13 | 216.7 | 15.35 | 15.35 | 59 |
+| restore | 14 | 232.8 | 12.21 | 12.21 | 57 |
+| maximise | 13 | 216.7 | 18.59 | 18.59 | 55 |
+| restore from maximise | 13 | 216.7 | 19.29 | 19.29 | 55 |
+| sheet 360x200 | 14 | 232.9 | 3.09 | 1.98 | 59 |
+| minimise while dragging a 400x300 window across it | 10 | 200.9 | **75.57** | 75.57 | 49 |
+
+Round 2's 5.9-9.6 ms worst frames (§7.3) showed the window's content in slices; the T23 recorded 12-35 fps
+for the same opens. The commit frame (RAM copy of the box, then the engine copy of the rows in video memory
+and the CPU rows of the rest) is the worst frame of every held animation. The drag case composes what is
+left of the box in the frame the drag first touches it (decision in the report).
+
+### 9.5 T23 records to check
+
+- `[desktop] animate kind=open|close|minimise|restore|maximise ... fps=55-61 frame_max_us<20000 held=1
+  commit_us<20000 over_window=0`.
+- `[desktop] first-show pid=<p> ... zoom=1 zoom_to_show_ms=0-17 partial_frames=0 placeholder=0`: a window that
+  is ready during its zoom from the click appears 0-1 refresh after the zoom ends; `zoom_to_show_ms` larger
+  than 17 means the program was slower than the zoom (the zoom was the feedback).
+- `ciuki-areatest`: every window check carries `show_ms partial zoom anim anim_fps anim_frame_max_us`;
+  `shell.about` passes.
+
+### 9.6 Limits
+
+- A drag that crosses an *opening*, restoring or maximising window's box during its zoom still commits that
+  hold (one frame composing what is left of it). A closing or minimising window's box is released instead
+  (§9.7).
+- The hold's video memory is the box's top rows that fit beside the locked wallpaper (512 rows at
+  1024x768x32 on 16 MB); the rest is presented as CPU rows at the commit.
+- The software pointer is drawn over the frozen image as usual; with it (not on the T23, which has the
+  hardware cursor) a pointer shape change inside a held box shows at once.
+- Start-up I/O of programs (Files: the icon store, 207 KB in 10 reads, per process; the VFS hold of
+  114 ms) is not changed here: it needs a shared mapping of the icon store (kernel) or a startup cache.
+- The window-model defect of the first round (randomized sequence 2, engine+cache) is fixed (§9.7).
+
+### 9.7 Round 2 (lead review 2026-11-20 17:45)
+
+1. **Stale rows beside a commit (window model, sequence 2, engine+cache).** The commit copies `next` into
+   the RAM frame at the start of the frame; `scroll_plan` then took RAM for the screen's old rows and found a
+   translation whose source rows lay inside the committed box, which the screen still showed frozen: an
+   engine copy (src 23,93 to 23,68, 122x7) put 7 rows of the frozen image above the box. A commit frame now
+   runs no plan that reads RAM as the screen (`direct_settling`: scroll plan, direct path, old-pixel
+   commands). All five presenters, 6 randomized sequences: identical to a full redraw.
+2. **A drag across a closing or minimising window.** The window-model case of the first round composed what
+   was left of the box in one frame (75 ms). Now the part of the box the dragged window covers (its old and
+   new outer boxes, their bounding box `hold.live`) is *released*: composed live as outside the box, while
+   the rest stays frozen until the commit (`hold_frame` for an engine copy, `desk_hold_release` from
+   `desk_move` for a recomposed move). Only newly released pieces are composed. When every frozen row of
+   the dragged window's content at its old place equals its surface (`hold_proves`, the scroll plan's
+   proof), the content is left to the engine copy; otherwise the copy is dropped and the window composed
+   once. The close's off-screen slices give way to the drag (halved, less what the frame composes anyway,
+   none in a releasing frame) and are sized to finish one refresh before the zoom ends, so the commit
+   always has a frame of its own. The closing window leaves the screen where the drag passes, as under any
+   window moved over it; elsewhere in one frame. The video memory rows stay valid for the frozen columns
+   (a row is clean once no part of it is left to compose).
+3. **Built-in windows and dialogs zoom in 120 ms** (`DESK_ANIM_DIALOG_NS`; About, Run, messages, owned
+   windows, Win32 `WS_DLGFRAME` windows); programs keep 200 ms (AnimateWindow's typical 200 ms).
+4. **Maximise and restore from maximise.** With EXA markers the commit's rows already in video memory are
+   queued as marked copies (`hold_commit_early`, exaMarkSync) before the RAM copy and the rest of the frame;
+   the frame waits for the marker before its first CPU access to the screen, as the drag's early copy does.
+
+5. **An animation that interrupts a hold before its commit** (interaction golden `minimize-outline`: a
+   minimise in the same turn as an unfinished unmaximise). The screen there still shows the interrupted
+   hold's frozen image, not the scene, so a new hold over it froze a window-sized piece of the maximised
+   window under the minimise bands. Now a new hold whose box meets the interrupted one is not taken: a close
+   or minimise runs its bands without a hold (the window goes with the next frame), an open, restore or
+   maximise is shown at once.
+
+T23 model after round 2 (`DESKACCEL_ONLY=animations`; work = frame cost without beam, retrace and marker
+waits):
+
+| animation | frames | span ms | worst frame ms | commit frame ms |
+| --- | --- | --- | --- | --- |
+| open 800x600 | 13 | 200.0 | 8.70 | 8.70 |
+| close 800x600 | 13 | 216.7 | 12.52 | 10.27 |
+| minimise 800x600 | 13 | 216.7 | 14.21 (first) | 10.94 |
+| restore 800x600 | 14 | 232.8 | 8.70 | 8.70 |
+| maximise | 14 | 224.6 | 13.61 | 13.61 |
+| restore from maximise | 13 | 216.7 | 14.31 | 14.31 |
+| sheet 360x200 (120 ms) | 9 | 149.5 | 3.61 | 1.30 |
+| minimise while dragging 400x300 across it | 13 | 225.7 | 19.56 (work 19.56, the drag copy's beam wait up to 6.80) | 6.85 |
+
+The drag's input-to-frame maximum is 35.1 ms, of which up to one refresh is the drag copy's own wait for
+the beam (fx-deskaccel round 6 `desk_accel_copy_wait`); unmodified HEAD 4ce2a93c8 measures 33.1 ms and a
+25.8 ms worst frame for the same scenario with its piece-by-piece reveal.

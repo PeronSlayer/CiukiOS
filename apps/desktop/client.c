@@ -121,6 +121,8 @@ int desk_ignore_sigpipe(void)
 void desk_init(struct desktop *d, const struct desk_ops *ops, uint32_t w, uint32_t h)
 {
     memset(d, 0, sizeof(*d));
+    desk_hold_drop(d);   /* fx-deskopen: no hold watches this desktop */
+    d->animation.client = -1;
     d->cursor_loaded = DESK_CURSOR_COUNT;
     d->ops = *ops; d->width = w; d->height = h;
     d->display = d->input = d->output = d->focus = d->drag = d->about = d->authority_fd = d->mixer_fd = -1;
@@ -445,6 +447,7 @@ void desk_drop_client(struct desktop *d, int i)
     if (c->internal) desk_internal_closed(d, i);
     memset(c, 0, sizeof(*c));
     c->channel = c->surface = -1;
+    if (d->animation.client==i) { d->animation.client=-1; d->animation.launch=0; }   /* fx-deskopen */
     for (int j=0;j<DESK_CLIENTS;j++) if (d->clients[j].owner_id==id) d->clients[j].owner_id=0;
     /* fx-t31-ui review: while the Start menu is open the focus is parked at
      * -1 by the menu, not lost: a closing window activates nothing (that
@@ -1148,7 +1151,10 @@ int desk_animations_enabled(const struct desktop *d)
 }
 static void animation_damage(struct desktop *d, struct desk_box b)
 {
+    /* fx-deskopen: band rows are no change of the held scene (compositor.c hold_note). */
+    d->animation.hold.mute=1;
     if (b.w>0 && b.h>0) desk_damage_add(&d->damage,desk_animation_band(b),d->width,d->height);
+    d->animation.hold.mute=0;
 }
 static void animation_damage_all(struct desktop *d)
 {
@@ -1175,24 +1181,40 @@ static void animation_place(struct desktop *d, uint64_t age)
     d->animation.count=DESK_ANIM_TRAIL;
     d->animation.box=d->animation.trail[0];
 }
-static void animation_reveal_all(struct desktop *d)
-{
-    for (unsigned i=0;i<d->animation.reveal.count;i++) desk_damage_add(&d->damage,d->animation.reveal.boxes[i],d->width,d->height);
-    d->animation.reveal.count=0; d->animation.reveal_armed=0;
-}
-static void animation_start(struct desktop *d, struct desk_box from, struct desk_box to, int kind)
+/* fx-deskopen: an animation starts with an optional hold (compositor.c
+ * desk_hold_begin): `hold` is the box the screen keeps until the commit,
+ * at_end whether the commit waits for the bands (open, restore, maximise)
+ * or comes as soon as the scene after it is composed (close, minimise).
+ * need_hold: without the hold this animation is not shown (it would play
+ * over a window already on the screen); returns whether it runs. */
+static int animation_start_held(struct desktop *d, struct desk_box from, struct desk_box to, int kind,
+                                struct desk_box hold, int at_end, int need_hold)
 {
     if (d->animation.active) animation_damage_all(d);
-    animation_reveal_all(d);   /* fx-deskmotion2: an interrupted animation's held repaint, at once */
-    d->animation.active=0; d->animation.count=0;
-    if (!d->shell || !d->now_ns || from.w<=0 || to.w<=0 || from.h<=0 || to.h<=0 || !desk_animations_enabled(d)) return;
+    /* fx-deskopen round 2 (interaction golden minimize-outline): a hold
+     * interrupted before its commit leaves the screen showing its frozen
+     * image, not the scene; a new hold over it would freeze that (a minimise
+     * just after an unmaximise froze a window-sized piece of the maximised
+     * window). Then the new animation runs without a hold (a close or
+     * minimise: the window goes with the next frame, the bands over the
+     * scene) or not at all (an open, restore or maximise: shown at once). */
+    struct desk_box was=d->animation.hold.box, overlap;
+    int stale=d->animation.hold.active && hold.w>0 && hold.h>0 && desk_intersect(was,hold,&overlap);
+    desk_hold_commit(d);   /* an interrupted animation's held change: composed with the next frame */
+    d->animation.active=0; d->animation.count=0; d->animation.client=-1; d->animation.launch=0;
+    if (!d->shell || !d->now_ns || from.w<=0 || to.w<=0 || from.h<=0 || to.h<=0 || !desk_animations_enabled(d)) return 0;
+    if (stale && need_hold) return 0;
+    if (hold.w>0 && hold.h>0 && !stale && !desk_hold_begin(d,hold,at_end) && need_hold) return 0;
     d->animation.from=from; d->animation.to=to; d->animation.duration=DESK_ANIM_NS; d->animation.kind=kind;
     d->animation.started=d->now_ns; d->animation.step=0; d->animation.frames=0; d->animation.active=1;
-    d->animation.reveal_armed=1;   /* fx-deskmotion2: the next frame defers the window's own change */
     memset(&d->animation.stats,0,sizeof(d->animation.stats)); d->animation.stats.kind=kind;
+    d->animation.stats.held=d->animation.hold.active;
     animation_place(d,0);
     animation_damage_all(d);
+    return 1;
 }
+static void animation_start(struct desktop *d, struct desk_box from, struct desk_box to, int kind)
+{ (void)animation_start_held(d,from,to,kind,(struct desk_box){0,0,0,0},0,0); }
 void desk_animate(struct desktop *d, struct desk_box from, struct desk_box to)
 { animation_start(d,from,to,DESK_ANIM_ZOOM); }
 void desk_animate_kind(struct desktop *d, struct desk_box from, struct desk_box to, int kind)
@@ -1232,39 +1254,134 @@ static int animation_window(const struct desktop *d, const struct desk_client *c
     return c->window && !c->minimized && c->internal!=DESK_INTERNAL_POWER && !desk_noactivate(c) &&
            (c->v3_style&3)!=DESK_V3_POPUP && desk_scene_visible(d,c);
 }
+/* fx-deskopen round 2: built-in windows and dialogs zoom in
+ * DESK_ANIM_DIALOG_NS (they are ready at once; the zoom is their only
+ * delay), programs in DESK_ANIM_NS. */
+static int animation_dialog(const struct desk_client *c)
+{
+    return c->internal || c->owner_id || c->owned_sub ||
+           (c->version==DESK_V3_VERSION && (c->v3_style&DESK_V3_DLGFRAME));
+}
+static void animation_shorten(struct desktop *d, const struct desk_client *c)
+{
+    if (d->animation.active && animation_dialog(c) && d->animation.duration>DESK_ANIM_DIALOG_NS) d->animation.duration=DESK_ANIM_DIALOG_NS;
+}
+/* fx-deskopen: an open zooms with the window held off the screen (it
+ * appears, complete, when the bands arrive); a window whose hold is refused
+ * appears at once, without a zoom over it. A launch zoom already running
+ * for this window (desk_animate_launch) is taken over: the bands turn to
+ * the window's frame from where they are and it appears when they arrive. */
 void desk_animate_open(struct desktop *d, int i)
 {
     struct desk_client *c=&d->clients[i]; struct desk_box edge;
     if (!animation_window(d,c)) return;
-    if (animation_sheet(d,c,&edge)) animation_start(d,edge,c->frame,DESK_ANIM_SHEET);
-    else animation_start(d,animation_centre(c->frame),c->frame,DESK_ANIM_OPEN);
+    if (d->animation.active && d->animation.launch && d->animation.client==i) {
+        struct desk_box at=d->animation.box;
+        uint64_t age=d->now_ns>d->animation.started ? d->now_ns-d->animation.started : 0;
+        uint64_t rest=d->animation.duration>age ? d->animation.duration-age : 0;
+        if (rest<DESK_ANIM_NS/2) rest=DESK_ANIM_NS/2;
+        uint64_t first=d->animation.stats.start_ns;   /* the record spans the zoom from the click */
+        if (animation_start_held(d,at.w>0 && at.h>0 ? at : animation_centre(c->frame),c->frame,DESK_ANIM_OPEN,desk_outer(c),1,1)) {
+            d->animation.duration=rest; d->animation.client=i;
+            d->animation.stats.start_ns=first;
+        }
+        c->animated=d->animation.active;
+        return;
+    }
+    if (animation_sheet(d,c,&edge)) animation_start_held(d,edge,c->frame,DESK_ANIM_SHEET,desk_outer(c),1,1);
+    else animation_start_held(d,animation_centre(c->frame),c->frame,DESK_ANIM_OPEN,desk_outer(c),1,1);
+    animation_shorten(d,c);
+    if (d->animation.active) d->animation.client=i;
+    /* The self-test's ordering check (AREATEST zoom_over_window): an opening
+     * zoom whose window was already on the screen. The hold keeps the screen
+     * as it was, so this is the window's own earlier frame. */
+    if (d->animation.active && c->partial) d->animation.stats.over_window=1;
     c->animated=d->animation.active;
 }
+/* fx-deskopen: a close starts its bands over the window, which leaves the
+ * screen in one frame as soon as what lies behind it is composed (at most
+ * DESK_HOLD_ASAP_FRAMES refreshes later), never a piece at a time. */
 void desk_animate_close(struct desktop *d, int i)
 {
     struct desk_client *c=&d->clients[i]; struct desk_box edge;
     if (!animation_window(d,c) || !c->animated) return;
-    if (animation_sheet(d,c,&edge)) animation_start(d,c->frame,edge,DESK_ANIM_SHEET);
-    else animation_start(d,c->frame,animation_centre(c->frame),DESK_ANIM_CLOSE);
+    if (animation_sheet(d,c,&edge)) animation_start_held(d,c->frame,edge,DESK_ANIM_SHEET,desk_outer(c),0,0);
+    else animation_start_held(d,c->frame,animation_centre(c->frame),DESK_ANIM_CLOSE,desk_outer(c),0,0);
+    animation_shorten(d,c);
+}
+/* fx-deskopen: launch feedback at the click (Windows 98 shows only the
+ * AppStarting pointer; the Finder's zoom rectangles start at the icon).
+ * The bands zoom from the source (the clicked icon or menu row) towards
+ * where a new window opens, the next cascade position at half the work
+ * area's width and height, before the program has a window. If its first complete
+ * frame comes while they run, desk_animate_open turns them to its frame
+ * and it appears when they arrive; if it comes later, it appears at once,
+ * complete. Nothing is held: the screen does not change under the bands. */
+void desk_animate_launch(struct desktop *d, int i, struct desk_box source)
+{
+    if (i<0 || i>=DESK_CLIENTS || source.w<=0 || source.h<=0) return;
+    struct desk_box work=desk_work_area(d);
+    unsigned slot=d->cascade%8;
+    int w=work.w/2, h=work.h/2;
+    struct desk_box to={20+(int)slot*18,DESK_TOPBAR+20+(int)slot*18,w,h};
+    if (to.x+to.w>work.x+work.w) to.x=work.x+work.w-to.w;
+    if (to.y+to.h>work.y+work.h) to.y=work.y+work.h-to.h;
+    if (!animation_start_held(d,source,to,DESK_ANIM_OPEN,(struct desk_box){0,0,0,0},0,0)) return;
+    d->animation.client=i; d->animation.launch=1;
+}
+/* fx-deskopen: the running bands turn towards `to` from where they are,
+ * over the rest of their time (at least half an animation). */
+void desk_animation_retarget(struct desktop *d, struct desk_box to)
+{
+    if (!d->animation.active || to.w<=0 || to.h<=0) return;
+    uint64_t age=d->now_ns>d->animation.started ? d->now_ns-d->animation.started : 0;
+    uint64_t rest=d->animation.duration>age ? d->animation.duration-age : 0;
+    if (rest<DESK_ANIM_NS/2) rest=DESK_ANIM_NS/2;
+    animation_damage_all(d);
+    d->animation.from=d->animation.box; d->animation.to=to;
+    d->animation.started=d->now_ns; d->animation.duration=rest;
+    animation_place(d,0);
+    animation_damage_all(d);
+}
+/* fx-deskopen: a launched native window that has drawn nothing for
+ * DESK_OPEN_PLACEHOLDER_NS shows its complete placeholder (its frame and
+ * the erased client area, as Windows 98 shows a window whose program has
+ * not painted yet) instead of staying invisible. */
+static void open_placeholders(struct desktop *d)
+{
+    for (int i=0;i<DESK_CLIENTS;i++) {
+        struct desk_client *c=&d->clients[i];
+        if (!desk_client_pending(c) || !c->window_ns) continue;
+        uint64_t now=client_clock(d);
+        if (now<c->window_ns || now-c->window_ns<DESK_OPEN_PLACEHOLDER_NS) continue;
+        c->placeholder=1;
+        desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
+        desk_stack_damage(d);
+    }
 }
 /* fx-deskmotion2: the animation running now ends at once, as if its 200 ms
- * had passed (its bands cleared, the held repaint composed by the next
+ * had passed (its bands cleared, the held change composed with the next
  * frame); a screen captured for review shows the settled screen. */
 void desk_animation_finish(struct desktop *d)
 {
-    if (!d->animation.active) { animation_reveal_all(d); return; }
+    if (!d->animation.active) { desk_hold_commit(d); return; }
     d->animation.started=d->now_ns>=d->animation.duration ? d->now_ns-d->animation.duration : 0;
     desk_animation_tick(d);
+    desk_hold_commit(d);
 }
 /* Called every loop turn: the outlines follow the clock, so each presented
  * frame shows them where they are now (one position per refresh). */
 void desk_animation_tick(struct desktop *d)
 {
+    open_placeholders(d);
     if (!d->animation.active) return;
     uint64_t age=d->now_ns>=d->animation.started ? d->now_ns-d->animation.started : 0;
     if (age>=d->animation.duration) {
         animation_damage_all(d); d->animation.active=0; d->animation.count=0;
-        animation_reveal_all(d);   /* fx-deskmotion2: whatever the slices have not composed yet */
+        if (d->animation.launch && d->animation.client>=0) d->clients[d->animation.client].zoom_end_ns=d->now_ns;
+        /* fx-deskopen: the held change appears with the frame that clears the
+         * bands (compositor.c hold_frame commits a hold whose bands ended). */
+        d->animation.launch=0;
         d->animation.stats.closing=1;   /* the next frame clears the last bands, then the record is ready */
         return;
     }
@@ -1479,9 +1596,15 @@ void desk_zoom(struct desktop *d, int i)
         c->restore = c->frame;
         f = desk_work_area(d);
     }
-    struct desk_box old=c->frame;
+    struct desk_box old=c->frame, before=desk_outer(c);
     c->zoomed = !c->zoomed; desk_resize(d, i, f);
-    desk_animate_kind(d,old,c->frame,c->zoomed ? DESK_ANIM_MAXIMISE : DESK_ANIM_RESTORE);
+    /* fx-deskopen: the screen keeps the window as it was until the bands
+     * reach the new frame; then it shows the window at its new size at once. */
+    struct desk_box after=desk_outer(c), both;
+    both.x=before.x<after.x ? before.x : after.x; both.y=before.y<after.y ? before.y : after.y;
+    both.w=(before.x+before.w>after.x+after.w ? before.x+before.w : after.x+after.w)-both.x;
+    both.h=(before.y+before.h>after.y+after.h ? before.y+before.h : after.y+after.h)-both.y;
+    animation_start_held(d,old,c->frame,c->zoomed ? DESK_ANIM_MAXIMISE : DESK_ANIM_RESTORE,both,1,1);
 }
 void desk_move(struct desktop *d, int i, int32_t x, int32_t y)
 {
@@ -1562,6 +1685,7 @@ void desk_move(struct desktop *d, int i, int32_t x, int32_t y)
     /* The compositor clips the copy against both the old and new visible
      * regions. A higher window no longer disables the entire BitBlt. */
     if (d->copy_pending && !copy) {
+        for (unsigned k=0;k<d->move_damage.count;k++) desk_hold_release(d,d->move_damage.boxes[k]);   /* fx-deskopen round 2 */
         for (unsigned k=0;k<d->move_damage.count;k++)
             desk_damage_add(&d->damage,d->move_damage.boxes[k],d->width,d->height);
         d->move_damage.count=0; d->copy_pending=0;
@@ -1585,6 +1709,10 @@ void desk_move(struct desktop *d, int i, int32_t x, int32_t y)
         old.y+=d->copy_rect.src_y-desk_theme->radius-c->frame.y;
         damage->count=0;
     }
+    /* fx-deskopen round 2: a recomposed move across a closing window's box
+     * releases its places there (compositor.c desk_hold_release); a copy is
+     * released by the frame that carries it (hold_frame). */
+    if (!copy) { desk_hold_release(d,old); desk_hold_release(d,desk_outer(c)); }
     desk_damage_add(damage,old,d->width,d->height);
     desk_damage_add(damage,desk_outer(c),d->width,d->height);
 }
@@ -1650,12 +1778,23 @@ static int client_caret_damage(struct desktop *d,struct desk_client *c,int32_t x
 }
 static void client_frame_ready(struct desktop *d,struct desk_client *c)
 {
-    /* fx-bc-ux1 (WM-22): the erased client area gives way to the whole first frame. */
-    if (desk_client_erased(c)) desk_damage_add(&d->damage,desk_content(c),d->width,d->height);
+    /* fx-bc-ux1 (WM-22): the erased client area gives way to the whole first frame.
+     * fx-deskopen: a window kept out of the scene until now appears whole. */
+    if (desk_client_pending(c)) desk_damage_add(&d->damage,desk_outer(c),d->width,d->height);
+    else if (desk_client_erased(c)) desk_damage_add(&d->damage,desk_content(c),d->width,d->height);
     if (c->awaiting_frame) {
         c->damage_ns=client_clock(d);
         c->launch_frame_pending=1;
-        desk_animate_open(d,(int)(c-d->clients));   /* fx-deskmotion: a launched program's window */
+        c->awaiting_frame=0;
+        int i=(int)(c-d->clients);
+        /* fx-deskopen: one zoom per open. A launch zoom still running turns
+         * to this window and shows it when it arrives; one that has ended
+         * already was the feedback, so the window appears at once. A window
+         * already on the screen as its placeholder (or a Win32 window shown
+         * before its first frame) gets its content in one frame, no zoom. */
+        if (c->placeholder || c->partial) c->animated=1;
+        else if (!c->launch_zoomed || (d->animation.active && d->animation.launch && d->animation.client==i)) desk_animate_open(d,i);
+        else c->animated=1;
         if (d->launch_mark) d->launch_mark(CIUKI_LAUNCH_DAMAGE,c->pid,0);
     }
     c->awaiting_frame=0;
@@ -1933,6 +2072,9 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         else if (c->initial_show==7) desk_minimize(d,i);
         c->initial_show=0;
         if(c->minor==DESK_PLACEMENT_MINOR) configure(d,i,1);
+        /* fx-deskopen: the launch zoom turns to the window's own frame (it
+         * appears when its first frame is ready). */
+        if (d->animation.active && d->animation.launch && d->animation.client==i && !c->minimized) desk_animation_retarget(d,c->frame);
         desk_window_record(d,i,desk_window_state(d,i));
         /* fx-deskmotion: a dialog of an animated window unrolls from its title bar. */
         if (c->owned_sub) { int o=window_by_id(d,c->owner_id); if (o>=0 && d->clients[o].animated) desk_animate_open(d,i); }
@@ -3030,7 +3172,12 @@ void desk_minimize(struct desktop *d, int i)
     else if (c->minor==DESK_PLACEMENT_MINOR) configure(d,i,1);
     /* fx-deskmotion: minimise zooms into the taskbar button; a restore zooms
      * out of it and the window appears when the outline arrives. */
-    desk_animate_kind(d,from,c->minimized ? desk_task_button(d,i) : c->frame,c->minimized ? DESK_ANIM_MINIMISE : DESK_ANIM_RESTORE);
+    /* fx-deskopen: a minimise starts its bands over the window, which goes in
+     * one frame once what lies behind it is composed; a restore shows the
+     * window, complete, when its bands arrive. */
+    animation_start_held(d,from,c->minimized ? desk_task_button(d,i) : c->frame,c->minimized ? DESK_ANIM_MINIMISE : DESK_ANIM_RESTORE,
+                         desk_outer(c),!c->minimized,!c->minimized);
+    if (!c->minimized && d->animation.active) d->animation.client=i;
     desk_cursor_update(d);
 }
 /* ---- G4: taskbar window arrangement (Windows 98 CascadeWindows, TileWindows,
@@ -3104,6 +3251,9 @@ static int arrange_prepare(struct desktop *d)
     if (!d->shell || d->power.state) return 0;
     if (d->keyboard_geometry || d->geometry_outline) desk_geometry_end(d,1);
     d->drag=-1; d->resize_edges=0;
+    /* fx-deskopen: a running zoom ends first (its held change on the screen),
+     * then the windows move, as Windows 98 arranges them at once. */
+    desk_animation_finish(d);
     if (d->copy_pending) {
         for (unsigned k=0;k<d->move_damage.count;k++)
             desk_damage_add(&d->damage,d->move_damage.boxes[k],d->width,d->height);

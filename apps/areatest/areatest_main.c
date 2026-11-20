@@ -380,7 +380,9 @@ static void write_report(struct app *a, const char *running)
 }
 
 /* ---- checks --------------------------------------------------------------- */
-struct opened { uint32_t window, pid, launched; int reused; unsigned open_ms; };
+/* internal (fx-deskopen): a window of the desktop itself (About, Run, ...): its row names the desktop's pid,
+ * which never exits when the window closes. */
+struct opened { uint32_t window, pid, launched; int reused, internal; unsigned open_ms; };
 /* Waits for the window of a launch: new since the snapshot (and of `pid`
  * when known), else an existing window of `pid` that the launch reused. */
 static int path_is(const char *path, const char *program)
@@ -406,7 +408,7 @@ static int wait_window_of(struct app *a, uint32_t pid, const char *program, uint
                     const struct win *r = &a->rows[i];
                     if (r->pid == a->self || in_snapshot(a, r->id) || !path_is(r->path, program)) continue;
                     if (pid && (pass ? !family_has(a, r->pid) : r->pid != pid)) continue;   /* the launched process first */
-                    o->window = r->id; o->pid = r->pid; o->reused = 0; o->open_ms = elapsed_ms(since); return 0;
+                    o->window = r->id; o->pid = r->pid; o->reused = 0; o->internal = (r->flags & DESK_WINDOW_INTERNAL) != 0; o->open_ms = elapsed_ms(since); return 0;
                 }
             if (pid) for (unsigned i = 0; i < a->list_count; i++)
                 if (family_has(a, a->rows[i].pid)) { o->window = a->rows[i].id; o->pid = a->rows[i].pid; o->reused = 1; o->open_ms = elapsed_ms(since); return 0; }
@@ -513,7 +515,7 @@ static int close_program(struct app *a, struct at_check *c, const struct opened 
     }
     at_figure_u(c->figures, sizeof(c->figures), "close_ms", elapsed_ms(t));
     if (!gone) return -ETIMEDOUT;
-    if (o->reused || !o->pid) return 0;
+    if (o->reused || o->internal || !o->pid) return 0;
     /* fx-areafix1: the launched process too when the window is its child's
      * (Control Panel waits for telephon.exe, then ends). */
     uint32_t launched = o->launched && o->launched != o->pid ? o->launched : 0;

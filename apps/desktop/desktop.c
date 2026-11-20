@@ -828,6 +828,14 @@ static void launch_bind(struct desktop *d, int index, const struct desk_program 
     c->launch_origin=d->launch_request.origin;
     c->launched_ns=monotonic();
     c->launch_input_ns=click_ns;
+    /* fx-deskopen: a launch the user clicked zooms from the pointer at once,
+     * as feedback; the window takes the zoom over when its first complete
+     * frame comes (client.c desk_animate_launch, desk_animate_open). */
+    unsigned origin=d->launch_request.origin;
+    if (c->awaiting_frame && (origin==DESK_LAUNCH_SHELL || origin==DESK_LAUNCH_RUN || origin==DESK_LAUNCH_GAME)) {
+        desk_animate_launch(d,index,(struct desk_box){d->mouse_x-16,d->mouse_y-16,32,32});
+        c->launch_zoomed=d->animation.active && d->animation.launch && d->animation.client==index;
+    }
 }
 static int launch_program(struct desktop *d, const struct desk_program *program)
 {
@@ -968,6 +976,16 @@ static void first_frame_record(struct desktop *d, const struct desk_client *c, u
                    (unsigned long long)(d->frame_stats.composite_ns/1000),
                    (unsigned long long)(d->frame_stats.present_ns/1000),
                    (unsigned long long)d->frame_stats.presents,(unsigned long long)d->frame_stats.lfb_bytes);
+    if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
+    /* fx-deskopen: how the window reached the screen. zoom: its zoom (from
+     * the click, or from its centre) ended before it appeared (1), or it
+     * appeared without one (0); zoom_to_show_ms: from the end of the zoom
+     * to the frame; partial_frames: frames that showed it before its first
+     * complete frame (its placeholder after 3 s); click_to_show_ms. */
+    uint64_t zoom=c->zoom_end_ns;
+    n=snprintf(line,sizeof(line),"[desktop] first-show pid=%u window=%u zoom=%d zoom_to_show_ms=%llu partial_frames=%u placeholder=%d click_to_show_ms=%llu",
+               (unsigned)(c->internal ? d->self_pid : c->pid),(unsigned)c->window_id,zoom && zoom<=presented ? 1 : 0,span_ms(zoom,presented),c->partial,c->placeholder,
+               span_ms(click,presented));
     if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
 }
 /* fx-accept: the desktop's display mode once startup applied (or kept) the

@@ -1,0 +1,349 @@
+/* fx-deskopen: opening, showing and closing windows in order (docs/design/window-animations.md
+ * section 9), through the production desktop (client.c, compositor.c, shell.c) and the fake display.
+ * The screen is followed frame by frame from the rectangles each frame presents (the CPU present
+ * copies the RAM frame there), and every frame is checked:
+ *   - a launched window is not on the screen before its first DAMAGE;
+ *   - from its first DAMAGE to the end of its zoom the screen keeps what it showed (only the bands
+ *     change), and the first frame that shows any of the window shows all of it, complete;
+ *   - a launch zoom from the click takes the window over when its first frame comes during it, and a
+ *     window whose first frame comes after it appears at once, with no second zoom;
+ *   - About (a built-in window) the same; a close keeps the whole window until it goes in one frame;
+ *   - a program that draws nothing for DESK_OPEN_PLACEHOLDER_NS shows its complete placeholder;
+ *   - with animations off the window appears complete in the frame after its first DAMAGE.
+ * SPDX-License-Identifier: MIT */
+#include "fake.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static struct desktop d;
+static uint32_t *screen;     /* what the fake display shows */
+static unsigned W = 800, H = 600;
+#define COLOUR 0x2266aau     /* every test window's client pixels */
+
+static void request(struct ciuki_message *m, unsigned op, unsigned n) { desk_message(m, op, n); m->sender_pid = 42; }
+static void setup(void)
+{
+    fake_reset(); assert(!desk_ignore_sigpipe()); desk_init(&d, &fake_ops, W, H);
+    d.pixels = calloc((size_t)W * H, 4); screen = calloc((size_t)W * H, 4); assert(d.pixels && screen);
+    desk_shell_enable(&d);
+    d.now_ns = 5000000000ull;
+    d.mouse_x = (int)W - 8; d.mouse_y = 8;   /* the software pointer away from the windows under test */
+}
+static void cleanup(void)
+{
+    for (int i = 0; i < DESK_CLIENTS; i++) desk_drop_client(&d, i);
+    desk_render_release(&d); free(d.pixels); d.pixels = NULL; free(screen); screen = NULL; free(d.sh.wall); d.sh.wall = NULL;
+    assert(!fake_live());
+}
+/* One frame if one is due; the presented rectangles reach the screen. */
+static int frame(void)
+{
+    if (!desk_frame_due(&d, d.now_ns)) return 0;
+    fake_presents = 0;
+    assert(!desk_redraw(&d));
+    unsigned n = fake_presents < 64 ? fake_presents : 64;
+    assert(fake_presents <= 64);
+    for (unsigned k = 0; k < n; k++) {
+        const struct ciuki_rect *r = &fake_rects[k];
+        for (uint32_t y = 0; y < r->height; y++)
+            memcpy(screen + (size_t)(r->dst_y + (int)y) * W + (size_t)r->dst_x, d.pixels + (size_t)(r->dst_y + (int)y) * W + (size_t)r->dst_x, r->width * 4u);
+    }
+    return 1;
+}
+/* A refresh of the desktop loop: the animation's clock, then a frame. */
+static int turn(void) { d.now_ns += DESK_FRAME_NS; desk_animation_tick(&d); return frame(); }
+static void settle(void) { for (unsigned k = 0; k < 60; k++) turn(); }
+static uint64_t count_colour(struct desk_box b, uint32_t colour)
+{
+    uint64_t n = 0;
+    for (int y = b.y; y < b.y + b.h; y++) for (int x = b.x; x < b.x + b.w; x++)
+        if ((screen[(size_t)y * W + (size_t)x] & 0xffffffu) == colour) n++;
+    return n;
+}
+/* The screen inside b equals `was` there, except the rows of the bands now. */
+static int box_kept(struct desk_box b, const uint32_t *was)
+{
+    for (int y = b.y; y < b.y + b.h; y++) {
+        int band = 0;
+        for (unsigned k = 0; k < d.animation.count && !band; k++) {
+            struct desk_box r = desk_animation_band(d.animation.trail[k]);
+            band = y >= r.y && y < r.y + r.h;
+        }
+        if (band) continue;
+        for (int x = b.x; x < b.x + b.w; x++) {
+            if (x >= d.mouse_x - 40 && x <= d.mouse_x + 40 && y >= d.mouse_y - 40 && y <= d.mouse_y + 40) continue;   /* the pointer's own pixels */
+            if (screen[(size_t)y * W + (size_t)x] == was[(size_t)y * W + (size_t)x]) continue;
+            if (getenv("DESKOPEN_DEBUG")) {
+                fprintf(stderr, "kept: differs at %d,%d screen=%06x was=%06x mouse=%d,%d\n", x, y, screen[(size_t)y * W + (size_t)x] & 0xffffffu,
+                        was[(size_t)y * W + (size_t)x] & 0xffffffu, d.mouse_x, d.mouse_y);
+            }
+            return 0;
+        }
+    }
+    return 1;
+}
+/* The screen inside b is the settled scene (an oracle composition). */
+static int box_complete(struct desk_box b)
+{
+    uint32_t *want = calloc((size_t)W * H, 4); assert(want);
+    struct desktop *o = malloc(sizeof(d)); assert(o); *o = d; o->pixels = want;
+    desk_composite(o, (struct desk_box){0, 0, (int)W, (int)H});
+    int ok = 1;
+    for (int y = b.y; y < b.y + b.h && ok; y++) for (int x = b.x; x < b.x + b.w; x++)
+        if ((x < d.mouse_x - 40 || x > d.mouse_x + 40 || y < d.mouse_y - 40 || y > d.mouse_y + 40) &&   /* the pointer is not the scene's */
+            (want[(size_t)y * W + (size_t)x] & 0xffffffu) != (screen[(size_t)y * W + (size_t)x] & 0xffffffu)) {
+            if (getenv("DESKOPEN_DEBUG")) fprintf(stderr, "differs at %d,%d screen=%06x scene=%06x ram=%06x (box %d,%d %dx%d)\n", x, y,
+                screen[(size_t)y * W + (size_t)x] & 0xffffffu, want[(size_t)y * W + (size_t)x] & 0xffffffu, d.pixels[(size_t)y * W + (size_t)x] & 0xffffffu, b.x, b.y, b.w, b.h);
+            ok = 0; break;
+        }
+    free(o); free(want);
+    return ok;
+}
+/* A launched graphical program's slot (desktop.c launch_bind: awaiting its first frame). */
+static int launched_slot(int channel)
+{
+    fake_channel(channel); int i = desk_add_client(&d, channel); assert(i >= 0);
+    struct desk_client *c = &d.clients[i];
+    c->awaiting_frame = 1; c->launched_ns = c->launch_input_ns = d.now_ns;
+    struct ciuki_message m; request(&m, DESK_HELLO, 4); m.sender_pid = 42 + i; desk_receive(&d, i, &m);
+    return i;
+}
+static void create(int i, int surface, unsigned w, unsigned h)
+{
+    struct ciuki_message m;
+    fake_surface(surface, w, h, COLOUR);
+    request(&m, DESK_CREATE_WINDOW, 20); m.sender_pid = 42 + i; m.fd_count = 1; m.fds[0] = surface;
+    desk_put32(m.data + 4, w); desk_put32(m.data + 8, h); desk_put32(m.data + 12, 4); memcpy(m.data + 16, "Open", 4);
+    desk_receive(&d, i, &m); assert(d.clients[i].window);
+}
+static void damage(int i)
+{
+    struct ciuki_message m; request(&m, DESK_DAMAGE, 20); m.sender_pid = 42 + i;
+    desk_put32(m.data + 4, 0); desk_put32(m.data + 8, 0);
+    desk_put32(m.data + 12, d.clients[i].info.width); desk_put32(m.data + 16, d.clients[i].info.height);
+    desk_receive(&d, i, &m);
+}
+/* Runs until the window shows; checks every frame of the way. Returns the frames it took. */
+static unsigned until_shown(int i, const uint32_t *was, int zoom)
+{
+    struct desk_box outer = desk_outer(&d.clients[i]), content = desk_content(&d.clients[i]);
+    uint64_t all = (uint64_t)content.w * (uint64_t)content.h;
+    for (unsigned k = 0; k < 40; k++) {
+        if (!turn()) continue;
+        uint64_t shown = count_colour(content, COLOUR);
+        if (!shown) {
+            /* Not on the screen yet: nothing of it, the screen as it was (bands aside). */
+            assert(box_kept(outer, was));
+            if (zoom) assert(d.animation.active || d.animation.hold.active);
+            continue;
+        }
+        /* Its first frame on the screen is the whole window. */
+        if (shown != all || !box_complete(outer)) { fprintf(stderr, "window %d first shown partial: %llu of %llu\n", i, (unsigned long long)shown, (unsigned long long)all); abort(); }
+        return k + 1;
+    }
+    fprintf(stderr, "window %d never shown\n", i); abort();
+}
+
+static void launched_window_opens_after_its_zoom(void)
+{
+    setup(); settle();
+    uint32_t *was = malloc((size_t)W * H * 4); assert(was);
+    int i = launched_slot(10);
+    create(i, 11, 400, 300);
+    struct desk_client *c = &d.clients[i];
+    assert(desk_client_pending(c) && !desk_scene_visible(&d, c));
+    for (unsigned k = 0; k < 10; k++) turn();   /* the program is still painting its first frame */
+    assert(!count_colour(desk_outer(c), COLOUR));
+    memcpy(was, screen, (size_t)W * H * 4);
+    assert(desk_hit(&d, c->frame.x + 10, c->frame.y + 10) != i);   /* nothing to click before it shows */
+    damage(i);
+    assert(d.animation.active && d.animation.kind == DESK_ANIM_OPEN && d.animation.hold.active && d.animation.client == i);
+    uint64_t opened = d.now_ns;
+    unsigned frames = until_shown(i, was, 1);
+    assert(!d.animation.active && !d.animation.hold.active);
+    assert(d.now_ns - opened >= DESK_ANIM_NS && frames >= 10);   /* after the bands, never before */
+    assert(c->zoom_end_ns && c->zoom_end_ns <= d.now_ns && c->animated && !c->partial);
+    settle(); assert(box_complete((struct desk_box){0, 0, (int)W, (int)H}));
+    free(was); cleanup();
+    puts("PASS fx-deskopen launched window: off the screen until its first frame, unchanged screen during its zoom, complete when it appears");
+}
+
+static void launch_zoom_hands_over(void)
+{
+    setup(); settle();
+    uint32_t *was = malloc((size_t)W * H * 4); assert(was);
+    /* The first frame comes during the zoom from the click: the bands turn to the window. */
+    int i = launched_slot(10);
+    d.mouse_x = 60; d.mouse_y = 500;
+    desk_animate_launch(&d, i, (struct desk_box){d.mouse_x - 16, d.mouse_y - 16, 32, 32});
+    d.clients[i].launch_zoomed = 1;
+    assert(d.animation.active && d.animation.launch && d.animation.client == i && !d.animation.hold.active);
+    turn(); turn();
+    create(i, 11, 400, 300);
+    struct desk_box frame = d.clients[i].frame;
+    assert(d.animation.active && d.animation.to.x == frame.x && d.animation.to.w == frame.w);   /* retargeted */
+    turn();
+    memcpy(was, screen, (size_t)W * H * 4);
+    damage(i);
+    assert(d.animation.active && d.animation.hold.active && d.animation.client == i && !d.animation.launch);
+    until_shown(i, was, 1);
+    assert(d.clients[i].animated);
+    settle();
+    /* A slow program: its first frame after the zoom ended appears at once, with no second zoom. */
+    int j = launched_slot(12);
+    desk_animate_launch(&d, j, (struct desk_box){100, 100, 32, 32}); d.clients[j].launch_zoomed = 1;
+    for (unsigned k = 0; k < 20; k++) turn();
+    assert(!d.animation.active);
+    create(j, 13, 300, 200);
+    for (unsigned k = 0; k < 10; k++) turn();
+    memcpy(was, screen, (size_t)W * H * 4);
+    damage(j);
+    assert(!d.animation.active && !d.animation.hold.active && d.clients[j].animated);
+    assert(until_shown(j, was, 0) == 1);   /* the next frame, complete */
+    free(was); cleanup();
+    puts("PASS fx-deskopen launch zoom: from the click, turned to the window that is ready in time; a later window appears at once, no second zoom");
+}
+
+static void about_and_close(void)
+{
+    setup(); settle();
+    uint32_t *was = malloc((size_t)W * H * 4); assert(was);
+    memcpy(was, screen, (size_t)W * H * 4);
+    int a = desk_internal_open(&d, DESK_INTERNAL_ABOUT); assert(a >= 0);
+    d.sh.want_reload &= ~2;
+    struct desk_box outer = desk_outer(&d.clients[a]);
+    assert(d.animation.active && d.animation.hold.active && d.animation.client == a);
+    /* fx-deskopen round 2 (owner): built-in windows and dialogs zoom in 120 ms. */
+    assert(d.animation.duration == DESK_ANIM_DIALOG_NS);
+    uint64_t opened = d.now_ns;
+    unsigned kept = 0, shown = 0;
+    while (d.animation.active) {
+        if (!turn()) continue;
+        if (d.animation.active) { assert(box_kept(outer, was)); kept++; }
+        else { assert(box_complete(outer)); shown = 1; }   /* the frame that clears the bands shows About, whole */
+    }
+    if (!shown) { assert(turn() && box_complete(outer)); }
+    assert(kept >= 6 && kept <= 8 && d.now_ns - opened >= DESK_ANIM_DIALOG_NS && d.now_ns - opened < DESK_ANIM_NS);
+    assert(!d.clients[a].launch_frame_pending && d.clients[a].zoom_end_ns);   /* its first-show record was due at that frame */
+    settle();
+    /* Close: the bands run over the whole window, which goes in one frame. */
+    memcpy(was, screen, (size_t)W * H * 4);
+    struct desk_box closing = desk_outer(&d.clients[a]);
+    desk_drop_client(&d, a);
+    assert(d.animation.active && d.animation.kind == DESK_ANIM_CLOSE && d.animation.hold.active && d.animation.duration == DESK_ANIM_DIALOG_NS);
+    unsigned held = 0, gone = 0;
+    for (unsigned k = 0; k < 30; k++) {
+        int had = d.animation.hold.active;
+        if (!turn()) continue;
+        if (had && d.animation.hold.active) { assert(box_kept(closing, was)); held++; }
+        else if (!gone) { gone = k + 1; struct desk_box b = closing; b.h = b.h; assert(box_complete(b) || d.animation.active); }
+    }
+    assert(held >= 1 && held <= 6 && gone);   /* a few refreshes of composition, then one frame */
+    settle(); assert(box_complete((struct desk_box){0, 0, (int)W, (int)H}));
+    free(was); cleanup();
+    puts("PASS fx-deskopen About: 120 ms zoom over an unchanged screen, complete when it appears; close keeps the whole window until it goes in one frame");
+}
+
+static void placeholder_and_switch(void)
+{
+    setup(); settle();
+    int i = launched_slot(10);
+    create(i, 11, 320, 200);
+    struct desk_client *c = &d.clients[i];
+    c->window_ns = d.now_ns;
+    while (d.now_ns - c->window_ns < DESK_OPEN_PLACEHOLDER_NS - DESK_FRAME_NS) { turn(); assert(!desk_scene_visible(&d, c)); }
+    for (unsigned k = 0; k < 4; k++) turn();
+    assert(c->placeholder && desk_scene_visible(&d, c) && box_complete(desk_outer(c)));
+    assert(!count_colour(desk_content(c), COLOUR));   /* erased to the window colour, not the surface */
+    damage(i);
+    assert(!d.animation.active);   /* already on the screen: its content in one frame, no zoom over it */
+    turn(); assert(count_colour(desk_content(c), COLOUR) == (uint64_t)desk_content(c).w * (uint64_t)desk_content(c).h);
+    cleanup();
+    /* Animations off (Safe Mode): the window appears complete in the frame after its first DAMAGE. */
+    setup(); settle(); d.safe_mode = 1;
+    uint32_t *was = malloc((size_t)W * H * 4); assert(was);
+    i = launched_slot(10); create(i, 11, 320, 200);
+    for (unsigned k = 0; k < 5; k++) turn();
+    memcpy(was, screen, (size_t)W * H * 4);
+    damage(i);
+    assert(!d.animation.active && !d.animation.hold.active);
+    assert(until_shown(i, was, 0) == 1);
+    free(was); cleanup();
+    puts("PASS fx-deskopen placeholder after 3 s without a frame (complete, then its content in one frame, no zoom); animations off: complete at once");
+}
+
+/* fx-deskopen round 2 (lead: no 75 ms frame, no delayed drag): a window dragged across a closing
+ * window's box. Every frame the dragged window is at its new place, whole; the screen equals the
+ * scene (the closing window's frozen image outside the part the drag released); the closing window
+ * is still on the screen away from the drag until its commit, then gone in one frame. */
+#define DRAGGED 0x99cc33u
+/* Every pixel of b outside the bands' rows has colour (the bands are drawn over every window). */
+static int whole_outside_bands(struct desk_box b, uint32_t colour)
+{
+    for (int y = b.y; y < b.y + b.h; y++) {
+        int band = 0;
+        for (unsigned k = 0; k < d.animation.count && !band; k++) {
+            struct desk_box r = desk_animation_band(d.animation.trail[k]);
+            band = y >= r.y && y < r.y + r.h;
+        }
+        if (band) continue;
+        for (int x = b.x; x < b.x + b.w; x++) if ((screen[(size_t)y * W + (size_t)x] & 0xffffffu) != colour) return 0;
+    }
+    return 1;
+}
+static void drag_across_closing(void)
+{
+    setup(); settle();
+    int a = launched_slot(10); create(a, 11, 560, 380); damage(a); settle();
+    fake_channel(12); int b = desk_add_client(&d, 12); assert(b >= 0);
+    struct ciuki_message m; request(&m, DESK_HELLO, 4); m.sender_pid = 42 + b; desk_receive(&d, b, &m);
+    fake_surface(13, 160, 120, DRAGGED);
+    request(&m, DESK_CREATE_WINDOW, 20); m.sender_pid = 42 + b; m.fd_count = 1; m.fds[0] = 13;
+    desk_put32(m.data + 4, 160); desk_put32(m.data + 8, 120); desk_put32(m.data + 12, 4); memcpy(m.data + 16, "Drag", 4);
+    desk_receive(&d, b, &m); damage(b);
+    struct desk_client *ca = &d.clients[a];
+    desk_move(&d, a, 40, 60); desk_move(&d, b, 60, 120); settle();
+    assert(box_complete((struct desk_box){0, 0, (int)W, (int)H}));
+    struct desk_box far = desk_content(ca); far.x += far.w - 80; far.y += far.h - 60; far.w = 60; far.h = 40;   /* away from the drag */
+    assert(count_colour(far, COLOUR) == 60u * 40u);
+    ca->animated = 1; desk_drop_client(&d, a);   /* the program closed its window: the close zoom */
+    int was = 1;
+    assert(d.animation.active && d.animation.hold.active && !d.animation.hold.at_end);
+    unsigned frames = 0, held_frames = 0, released = 0;
+    for (unsigned k = 0; k < 24; k++) {
+        desk_move(&d, b, d.clients[b].frame.x + 12, d.clients[b].frame.y + 4);
+        int held = d.animation.hold.active;
+        d.now_ns += DESK_FRAME_NS; desk_animation_tick(&d);
+        assert(frame());   /* every motion is a frame: the drag is never held back */
+        frames++;
+        struct desk_box cb = desk_content(&d.clients[b]);
+        if (!whole_outside_bands(cb, DRAGGED)) {
+            fprintf(stderr, "drag frame %u: the dragged window is not whole at %d,%d (live %d,%d %dx%d hold=%d)\n", k, cb.x, cb.y,
+                    d.animation.hold.live.x, d.animation.hold.live.y, d.animation.hold.live.w, d.animation.hold.live.h, d.animation.hold.active);
+            if (getenv("DESKOPEN_DEBUG")) for (int y = cb.y; y < cb.y + cb.h; y++) for (int x = cb.x; x < cb.x + cb.w; x++)
+                if ((screen[(size_t)y * W + (size_t)x] & 0xffffffu) != DRAGGED) { fprintf(stderr, "  first at %d,%d = %06x ram=%06x\n", x, y, screen[(size_t)y*W+(size_t)x]&0xffffffu, d.pixels[(size_t)y*W+(size_t)x]&0xffffffu); y = cb.y + cb.h; break; }
+            abort();
+        }
+        assert(box_complete((struct desk_box){0, 0, (int)W, (int)H}));   /* the scene: frozen image, released part, bands */
+        if (held && d.animation.hold.active) { held_frames++; assert(whole_outside_bands(far, COLOUR)); }
+        if (d.animation.hold.live.w > 0) released = 1;
+        if (was && !d.animation.hold.active) { was = 0; assert(!count_colour(far, COLOUR)); }   /* gone in one frame */
+    }
+    assert(frames == 24 && held_frames >= 1 && released && !was);
+    settle(); assert(box_complete((struct desk_box){0, 0, (int)W, (int)H}));
+    cleanup();
+    puts("PASS fx-deskopen drag across a closing window: every motion its own frame, the dragged window whole, the closing window kept away from the drag until it goes in one frame");
+}
+
+int main(void)
+{
+    setvbuf(stdout, NULL, _IONBF, 0);
+    launched_window_opens_after_its_zoom();
+    launch_zoom_hands_over();
+    about_and_close();
+    placeholder_and_switch();
+    drag_across_closing();
+    return 0;
+}

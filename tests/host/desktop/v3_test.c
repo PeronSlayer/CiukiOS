@@ -940,6 +940,7 @@ static void owned_dialog_sheets(void)
     setup(); d.now_ns=5000000000ull;
     int root=peer(10,42), owner=create(root,20,1,1,DESK_V3_OVERLAPPED,0);
     assert(!d.animation.active && !d.clients[owner].animated);
+    assert(!desk_redraw(&d));   /* fx-deskopen: a sheet unrolls from a presented frame (the hold keeps it) */
     int dlg=create(root,21,2,1,DESK_V3_OVERLAPPED|DESK_V3_MODAL,1);
     struct desk_box f=d.clients[dlg].frame;
     assert(d.animation.active && d.animation.kind==DESK_ANIM_SHEET && d.clients[dlg].animated && d.clients[dlg].v3_shown);

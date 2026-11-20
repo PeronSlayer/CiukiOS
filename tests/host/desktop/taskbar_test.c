@@ -863,19 +863,26 @@ static void ux1_shell(void)
     assert(menu_find(m,"Explore")==1 && menu_find(m,"Map Network Drive...")<0 && menu_find(m,"Empty Recycle Bin")>1);
     pick("Explore"); assert(!strcmp(launched,"files") && !strncmp(launched_arg,"--explore ",10));
     desk_menu_close(&d);
-    /* WM-22: a launched window shows its frame at once with the client area
-     * erased to the window colour until its first frame, then the frame. */
-    int a=window_new(50,"ciuknote"); d.clients[a].awaiting_frame=1; desk_focus(&d,a);
+    /* WM-22, fx-deskopen: a launched window is out of the scene until its
+     * first frame (never half drawn); a program that draws nothing for
+     * DESK_OPEN_PLACEHOLDER_NS shows its frame with the client area erased
+     * to the window colour; its first frame then replaces that. */
+    int a=window_new(50,"ciuknote"); d.clients[a].awaiting_frame=1; d.clients[a].window_ns=d.now_ns; desk_focus(&d,a);
+    desk_damage_add(&d.damage,desk_outer(&d.clients[a]),W,H);
     struct desk_box content=desk_content(&d.clients[a]);
     int cx=content.x+content.w/2, cy=content.y+content.h/2;
+    assert(!desk_redraw(&d)); assert(!desk_scene_visible(&d,&d.clients[a]) && d.pixels[(size_t)cy*W+cx]!=desk_theme->face);
+    frame_matches("new window not shown before its first frame");
+    d.now_ns+=DESK_OPEN_PLACEHOLDER_NS; desk_animation_tick(&d);
+    assert(d.clients[a].placeholder && desk_scene_visible(&d,&d.clients[a]));
     assert(!desk_redraw(&d)); assert(d.pixels[(size_t)cy*W+cx]==desk_theme->face);
-    frame_matches("erased new window");
+    frame_matches("erased placeholder after 3 s");
     struct ciuki_message dm; desk_message(&dm,DESK_DAMAGE,24); dm.data[0]=2; dm.data[2]=1; dm.sender_pid=50;
     desk_put32(dm.data+4,0); desk_put32(dm.data+8,0); desk_put32(dm.data+12,8); desk_put32(dm.data+16,8);
     desk_receive(&d,a,&dm); assert(d.clients[a].window && d.clients[a].pixels && !d.clients[a].awaiting_frame);
     assert(!desk_redraw(&d));
-    /* fx-deskmotion2: the launched window zooms open and its first frame is
-     * composed in slices over the zoom (compositor.c reveal_frame): settled. */
+    /* fx-deskopen: already on the screen as its placeholder: no zoom over it. */
+    assert(!d.animation.active);
     desk_animation_finish(&d); assert(!desk_redraw(&d));
     const uint32_t *src=(const uint32_t *)d.clients[a].pixels;
     assert((d.pixels[(size_t)cy*W+cx]&0xffffffu)==(src[(size_t)(cy-content.y)*320+(cx-content.x)]&0xffffffu));

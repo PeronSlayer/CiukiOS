@@ -166,6 +166,16 @@ is not met in the check's BOOT.LOG slice (`log_expect_missing`, `log_reject_seen
 `log_marks_missing`). Figures use the T-boot value alphabet. `done (runtime)` in the inventory is
 still set by the lead from this evidence, for the image SHA-256 it ran on (AGENTS.md, Testing).
 
+fx-deskopen: every check that opens a window (program, input, files, win32, dos, installer) also
+reads the desktop's `[desktop] first-show pid=<pid> ...` record of its window and every
+`[desktop] animate ...` record in its slice, without manifest predicates (`model.c`
+`slice_windows`). Figures: `show_ms` (click to the complete window on the screen), `partial`
+(frames that showed it before that), `zoom` and `zoom_to_show_ms`, `anim`, `anim_fps` (lowest),
+`anim_frame_max_us` (highest). The check fails with `partial_frame` (not its 3 s placeholder),
+`zoom_over_window` (an opening zoom over a window already shown), `anim_fps_low` (< 50) or
+`anim_frame_slow` (a frame of 20 ms or more). `show_ms` against the ~250 ms target is a figure
+only. Design: `window-animations.md` section 9.
+
 ## 6. Limits and decisions recorded
 
 - **Timed wake from Stand by** is not implemented (APM 1.2 function 5311h "Get/Set/Disable Resume

@@ -746,6 +746,7 @@ static void row_feedback_native(unsigned m)
     assert(d.cursor_shape==DESK_CURSOR_ARROW_BUSY);
     app_paint(a,0,0,a->w,a->h,a->salt);
     feedback_at(600,430,DESK_CURSOR_ARROW_BUSY); /* damage is not presentation */
+    desk_animation_finish(&d);   /* fx-deskopen: the window is presented when its zoom ends */
     step("first successful presentation");
     feedback_at(600,430,DESK_CURSOR_ARROW); step("feedback ended"); wm_end();
 }
@@ -755,6 +756,7 @@ static void row_feedback_dos(unsigned m)
     assert(!desk_task_launch(&d,"dosbox","C:\\GAME.COM")); struct fake_app *a=last_app;
     step("DOS Box queued"); feedback_at(600,430,DESK_CURSOR_ARROW_BUSY);
     app_spawned(a); app_create_window(a); app_paint(a,0,0,a->w,a->h,a->salt);
+    desk_animation_finish(&d);   /* fx-deskopen: presented when its zoom ends */
     step("DOS Box presented"); feedback_at(600,430,DESK_CURSOR_ARROW); step("ended"); wm_end();
 }
 static void row_feedback_failure(unsigned m)
@@ -782,6 +784,7 @@ static void row_feedback_overlap(unsigned m)
     assert(!desk_task_launch(&d,"dosbox",NULL)); struct fake_app *b=last_app;
     step("two pending"); feedback_at(600,430,DESK_CURSOR_ARROW_BUSY);
     app_spawned(a); app_create_window(a); app_paint(a,0,0,a->w,a->h,a->salt);
+    desk_animation_finish(&d);   /* fx-deskopen: presented when its zoom ends */
     step("one presented"); feedback_at(600,430,DESK_CURSOR_ARROW_BUSY);
     desk_drop_client(&d,b->slot); step("second process exits before window");
     feedback_at(600,430,DESK_CURSOR_ARROW); step("ended"); wm_end();
@@ -840,7 +843,9 @@ static void row_feedback_win32(unsigned m)
     struct fake_app *a=app_open("netsurf",240,160,160,70);
     struct desk_client *c=&d.clients[a->slot]; c->launch_feedback_remote=1;
     d.launch_presented=feedback_presented;
-    feedback_at(600,430,DESK_CURSOR_ARROW_BUSY); step("Win32 first window presented");
+    feedback_at(600,430,DESK_CURSOR_ARROW_BUSY);
+    desk_animation_finish(&d);   /* fx-deskopen: presented when its zoom ends */
+    step("Win32 first window presented");
     feedback_at(600,430,DESK_CURSOR_ARROW); step("kernel completion observed");
     d.launch_remote_count=1; d.launch_remote_until=d.now_ns+5000000000ull;
     step("another child"); feedback_at(600,430,DESK_CURSOR_ARROW_BUSY);
@@ -3408,6 +3413,9 @@ static void wm_dump(void)
         d.sh.band_x1,d.sh.band_y1,d.sh.dnd.active,d.sh.dnd.menu,d.sh.dnd.image.x,d.sh.dnd.image.y,d.sh.dnd.image.w,d.sh.dnd.image.h,d.sh.dnd.kind,d.sh.dnd.target,d.buttons,d.sh.icon_drag,d.sh.icon_dragged,d.sh.icon_count);
     for (int k=0;k<d.sh.icon_count;k++) fprintf(stderr," [%d %d,%d sel=%d]",k,d.sh.icons[k].box.x,d.sh.icons[k].box.y,d.sh.icons[k].selected);
     fprintf(stderr,"\n");
+    fprintf(stderr,"fx-deskopen hold active=%d at_end=%d committed=%d box=%d,%d,%dx%d vram_slot=%d anim kind=%d client=%d launch=%d\n",
+        d.animation.hold.active,d.animation.hold.at_end,d.animation.hold.committed,d.animation.hold.box.x,d.animation.hold.box.y,
+        d.animation.hold.box.w,d.animation.hold.box.h,d.animation.hold.vram_slot,d.animation.kind,d.animation.client,d.animation.launch);
     fprintf(stderr,"cursor shape=%u loaded=%u hw=%d hw_shown=%d dirty=%d shown=%d at=%d,%d v3=%u hidden=%u retry=%u fallbacks=%u\n",d.cursor_shape,d.cursor_loaded,
         d.hw_cursor,d.hw_cursor_shown,d.cursor_dirty,shown,cursor_x,cursor_y,d.v3_cursor_id,d.v3_cursor_hidden,d.hw_cursor_retries,d.hw_cursor_fallbacks);
     for (int l=0;l<d.sh.levels;l++) fprintf(stderr," menu %d kind=%d box=%d,%d,%dx%d\n",l,d.sh.menus[l].kind,

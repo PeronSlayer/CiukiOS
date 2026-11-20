@@ -108,7 +108,9 @@ static void row_g18_shortcuts(unsigned m)
     desk_shortcut_properties(&d,0,1);
     int index=d.focus; assert(index>=0 && d.clients[index].internal==DESK_INTERNAL_SHORTCUT);
     assert(!strcmp(d.sh.shortcut_source,d.v3_links[0].source));
-    strcpy(d.sh.shortcut_number,"-2"); step("shortcut properties opened");
+    strcpy(d.sh.shortcut_number,"-2");
+    desk_animation_finish(&d);   /* fx-deskopen: the window is on the screen when its zoom ends, whole */
+    step("shortcut properties opened");
     struct desk_box preview=desk_content(&d.clients[index]);
     assert((d.pixels[(size_t)(preview.y+8)*d.width+preview.x+12]&0xffffffu)==0x52a984u);
     int (*saved_launch)(struct desktop *,const struct desk_program *)=d.launch;

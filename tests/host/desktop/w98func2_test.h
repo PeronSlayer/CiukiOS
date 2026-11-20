@@ -158,6 +158,9 @@ static void runner_type(const char *text,uint64_t step_ns)
         if(shift){d.now_ns+=step_ns;key(DU_KEY_LSHIFT,1);}
         d.now_ns+=step_ns;key(code,1);event(CIUKI_INPUT_TEXT,(unsigned char)ch,0,0);d.now_ns+=step_ns;key(code,0);
         if(shift){d.now_ns+=step_ns;key(DU_KEY_LSHIFT,0);}
+        /* fx-deskopen: with the clock still (step 0) Run's zoom holds its box, and the frame's
+         * damage is presented around it (more rectangles); the fake keeps 64 a step, none read here. */
+        fake_presents=0;
         desk_shell_tick(&d);(void)desk_redraw(&d);
     }
 }

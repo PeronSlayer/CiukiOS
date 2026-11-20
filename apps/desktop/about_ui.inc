@@ -228,21 +228,38 @@ static void about_tab_strip(struct du_canvas *c, struct desk_box content, int ac
         if (sel && focused) du_focus_ring(c, (struct du_rect){r.x + (r.w - tw) / 2 - 3, ty - 2, tw + 6, DU_GLYPH_H + 4});
     }
 }
-/* The approved portrait, box-filtered (deterministic area average of the exact 256 x 256 asset). */
+/* The approved portrait, box-filtered (deterministic area average of the exact 256 x 256 asset).
+ * fx-deskopen: the filtered image is kept for its size and source, and each paint copies only the
+ * rows and columns inside the canvas clip. Before, every paint of any part of the About window
+ * (each damaged box: a caption band, a slice) filtered the whole portrait again: about 65,000
+ * source reads and one clipped fill per output pixel (0.15 ms on the host per band row, several a
+ * frame; 44-111 ms frames on the T23, upd12h). */
+static struct { const uint32_t *src; int w, h; uint32_t *pixels; } about_portrait_cache;
 static void about_portrait(struct du_canvas *c, const uint32_t *src, struct desk_box b)
 {
-    for (int y = 0; y < b.h; y++) {
-        int y0 = y * DESK_PORTRAIT_SIZE / b.h, y1 = (y + 1) * DESK_PORTRAIT_SIZE / b.h;
-        for (int x = 0; x < b.w; x++) {
-            int x0 = x * DESK_PORTRAIT_SIZE / b.w, x1 = (x + 1) * DESK_PORTRAIT_SIZE / b.w;
-            uint32_t r = 0, g = 0, bl = 0, n = 0;
-            for (int yy = y0; yy < y1; yy++) for (int xx = x0; xx < x1; xx++) {
-                uint32_t v = src[yy * DESK_PORTRAIT_SIZE + xx];
-                r += (v >> 16) & 255; g += (v >> 8) & 255; bl += v & 255; n++;
+    if (b.w <= 0 || b.h <= 0 || b.w > DESK_PORTRAIT_SIZE * 4 || b.h > DESK_PORTRAIT_SIZE * 4) return;
+    if (about_portrait_cache.src != src || about_portrait_cache.w != b.w || about_portrait_cache.h != b.h || !about_portrait_cache.pixels) {
+        uint32_t *pixels = realloc(about_portrait_cache.pixels, (size_t)b.w * (size_t)b.h * 4u);
+        if (!pixels) return;
+        for (int y = 0; y < b.h; y++) {
+            int y0 = y * DESK_PORTRAIT_SIZE / b.h, y1 = (y + 1) * DESK_PORTRAIT_SIZE / b.h;
+            for (int x = 0; x < b.w; x++) {
+                int x0 = x * DESK_PORTRAIT_SIZE / b.w, x1 = (x + 1) * DESK_PORTRAIT_SIZE / b.w;
+                uint32_t r = 0, g = 0, bl = 0, n = 0;
+                for (int yy = y0; yy < y1; yy++) for (int xx = x0; xx < x1; xx++) {
+                    uint32_t v = src[yy * DESK_PORTRAIT_SIZE + xx];
+                    r += (v >> 16) & 255; g += (v >> 8) & 255; bl += v & 255; n++;
+                }
+                pixels[(size_t)y * (size_t)b.w + (size_t)x] = n ? (r / n) << 16 | (g / n) << 8 | bl / n : 0;
             }
-            du_fill(c, (struct du_rect){b.x + x, b.y + y, 1, 1}, (r / n) << 16 | (g / n) << 8 | bl / n);
         }
+        about_portrait_cache.src = src; about_portrait_cache.w = b.w; about_portrait_cache.h = b.h; about_portrait_cache.pixels = pixels;
     }
+    struct du_rect v = du_intersection(du_intersection(c->clip, (struct du_rect){0, 0, c->width, c->height}), (struct du_rect){b.x, b.y, b.w, b.h});
+    if (v.w <= 0 || v.h <= 0) return;
+    for (int y = v.y; y < v.y + v.h; y++)
+        memcpy(c->pixels + (size_t)y * (size_t)c->width + (size_t)v.x,
+               about_portrait_cache.pixels + (size_t)(y - b.y) * (size_t)b.w + (size_t)(v.x - b.x), (size_t)v.w * 4u);
 }
 static void about_size_value(char *out, size_t cap, uint64_t bytes)
 {
