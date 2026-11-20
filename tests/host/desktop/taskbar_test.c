@@ -92,6 +92,7 @@ static void frame_matches(const char *what)
     fake_presents=0; assert(!desk_redraw(&d));
     uint32_t *saved=malloc((size_t)W*H*4); assert(saved); memcpy(saved,d.pixels,(size_t)W*H*4);
     desk_composite(&d,(struct desk_box){0,0,W,H});
+    (void)desk_animation_held_restore(&d,d.pixels,saved);   /* fx-deskmotion2: rows still revealed in slices */
     if (memcmp(saved,d.pixels,(size_t)W*H*4)) { fprintf(stderr,"frame differs from a full redraw: %s\n",what); abort(); }
     free(saved); checked++;
 }
@@ -872,6 +873,9 @@ static void ux1_shell(void)
     desk_put32(dm.data+4,0); desk_put32(dm.data+8,0); desk_put32(dm.data+12,8); desk_put32(dm.data+16,8);
     desk_receive(&d,a,&dm); assert(d.clients[a].window && d.clients[a].pixels && !d.clients[a].awaiting_frame);
     assert(!desk_redraw(&d));
+    /* fx-deskmotion2: the launched window zooms open and its first frame is
+     * composed in slices over the zoom (compositor.c reveal_frame): settled. */
+    desk_animation_finish(&d); assert(!desk_redraw(&d));
     const uint32_t *src=(const uint32_t *)d.clients[a].pixels;
     assert((d.pixels[(size_t)cy*W+cx]&0xffffffu)==(src[(size_t)(cy-content.y)*320+(cx-content.x)]&0xffffffu));
     frame_matches("first frame replaces the erased client area");

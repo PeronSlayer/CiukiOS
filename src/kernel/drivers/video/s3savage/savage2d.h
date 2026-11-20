@@ -55,6 +55,8 @@ struct savage2d {
     uint16_t event_tag;
     const char *reason;
     uint64_t operations, idle_waits, fallbacks, timeouts;
+    uint64_t marked;   /* fx-deskmotion2: copies returned before the engine finished (copy_mark) */
+    bool mark_pending;   /* fx-deskmotion2: a marked copy may still run (owner.c settle_marked) */
     uint64_t reset_us, poll_us;
     /* f2-92: engine-only rows [offscreen_first, rows) beyond the visible
      * height (rows == height without an offscreen lease), service counters

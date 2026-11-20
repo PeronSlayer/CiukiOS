@@ -232,6 +232,9 @@ Several nested outlines also split the damage region past `DESK_DAMAGE_MAX`
 
 ## 6. Limits and open points
 
+Round 2 (§7, 2026-11-20) closes the first, second and fourth points below
+and the Win32 sheets; the input-lag bound is in §7.3.
+
 - A fast drag (3,000 px/s) of an 800×600-1000×640 photo window stays at about
   50 fps in the model: the engine copy (13 ns/px) plus the beam constraint.
   Options, all needing a decision: a 16 bpp desktop on the Savage IX (Windows 98
@@ -247,3 +250,132 @@ Several nested outlines also split the damage region past `DESK_DAMAGE_MAX`
 - Win32 (v3) windows get the open zoom only when their first frame follows a
   launch; owned Win32 dialogs do not unroll as sheets (the hook is the native
   CREATE_WINDOW path).
+
+## 7. Round 2 (fx-deskmotion2, 2026-11-20)
+
+Lead decisions of 2026-11-20: big-window drags at 60 fps by letting the
+composition overlap the engine copy with EXA's marker model, 32-bit colour
+kept; input lag under one frame in the worst case; the shell's own windows
+zoom too; the caption-band form accepted. Not-done items closed: tooltip
+fade, owned Win32 dialogs as sheets, no 40-55 ms first frame on minimise
+and maximise. Report: `build/codex/deskmotion2-report.md` in the lane
+worktree.
+
+### 7.1 Sources
+
+- xorg-server 1.7.7 (`build/downloads/batch2/xorg-server-1.7.7.tar.bz2`,
+  SHA-256 54c4d32b…, as `third_party/xorg-server-headers/UPSTREAM.json`):
+  `exa/exa.h` 547-574 (MarkSync "returning an driver-defined integer marker";
+  WaitMarker "waits for all rendering before the given marker … If the
+  driver does not implement MarkSync(), marker is meaningless, and all
+  rendering by the hardware should be completed"); `exa/exa.c` 1058-1066
+  exaMarkSync (needsSync, lastMarker), 1077-1085 exaWaitSync (WaitMarker
+  only when needsSync), 338 exaWaitSync in ExaDoPrepareAccess (before CPU
+  access to offscreen memory); `exa/exa_accel.c` 359 and 506 exaMarkSync
+  after DoneCopy in exaCopyNtoNTwoDir and exaHWCopyNtoN: an accelerated
+  copy returns without waiting.
+- xf86-video-savage 2.3.9 (`third_party/xf86-video-savage-2.3.9/upstream`):
+  `src/savage_exa.c` 162 `WaitMarker = SavageEXASync`, 197-201
+  SavageEXASync = `WaitIdleEmpty` (no MarkSync: one marker means "all
+  queued work"), 507 and 562 exaMarkSync after the BCI uploads.
+- Tooltip fade: SystemParametersInfo SPI_GETTOOLTIPANIMATION/
+  SPI_GETTOOLTIPFADE ("Windows 2000", not on 98/Me; MSDN archive of §2),
+  "Layered Windows" (MSDN, January 2000: transitions within 200 ms),
+  KB300041 ("Use transition effects for menus and tooltips"). Compiz fades
+  tooltips in 150 ms.
+- Sheets: Aqua HIG (June 2002) p.97, as §2.
+
+### 7.2 What changed
+
+**Kernel: EXA markers.** `CIUKI_ACCEL_COPY_MARK` (18) is COPY that returns
+once the copy is queued: a marker > 0 (exaMarkSync), or 0 when the copy
+completed first. `CIUKI_ACCEL_WAIT_MARKER` (19) waits for a marker
+(WaitMarker): the microseconds waited, 0 for a marker already proven,
+-EINVAL for one never returned, -EIO when the engine does not finish
+within the driver's bounded wait (quarantine, as every synchronous
+request). `CIUKI_ACCEL_QUERY` sets `CIUKI_ACCEL_CAP_MARKERS` (4) when the
+driver has `accel_ops.copy_mark`. fbdev waits for an outstanding marker
+before a batch (`batch_begin`) and every CPU path already syncs the engine
+first; the Savage owner (`owner.c copy_mark`) runs the same upstream
+Prepare/Copy/Done without SavageEXASync, leaves `cpu_safe` false, and
+`settle_marked` waits for the queued copy before the 3D DRM queue, the DRM
+give-back packet and the cache transfer (exaWaitSync before anything that
+is not queued engine work). With a 3D batch in flight it copies
+synchronously. Other drivers have no `copy_mark`: COPY_MARK is then the
+synchronous copy and returns 0. Numbers: the highest ACCEL operation on
+`main` is 14 (CACHE_EPOCH); 15-17 (VBLANK, FLIP, REFRESH) are on the
+integration branch; 18 and 19 are the next free. `[accel] driver=savage …`
+gains `marked=`.
+
+**Desktop.** With markers, the move copy is queued before the frame is
+composed (`compositor.c present_move`, after the flip decision and the beam
+schedule as before), the exposure is composed while the engine copies, and
+`marker_wait` waits before the first screen access; no marker outlives its
+frame. Band plans are sized against the beam with the engine's queued
+time (`accel_backend.c band_sizes`). The phase lock learns the scheduler's
+wake lateness (the largest recent, decaying, at most 4 ms) and starts that
+much earlier: in the model a frame woken 1 ms after its retrace found the
+beam inside a 1000×640 window and waited 14 ms (a dropped frame).
+
+**Animations start from the frame on the screen.** At an animation's first
+frame the window's own change (damage boxes of at least 65,536 px: the
+exposure behind a minimised window, the repaint at the new size, a launched
+window's first content) is held and composed in slices, top first, over the
+band frames; the screen keeps the pixels it showed there, which no copy
+reads (`reveal_frame`). Nothing is held while the magnifier is shown (it
+paints from the RAM frame). An animation ended early (another starts, or
+`desk_animation_finish`) composes the rest at once.
+
+**The shell's own windows zoom** (About, Run, Shut Down, messages,
+Properties, Browse, …; a sheet when owned); only the "Shutting down"
+status window appears at once. Screens captured for review settle first
+(`compositor_capture.c` calls `desk_animation_finish`).
+
+**Owned Win32 dialogs** (an overlapped v3 window with an owner) unroll as a
+sheet from the owner's title bar each time they are shown, created visible
+or shown after a hiding PLACE (DialogBox pages), and roll back up when
+EndDialog hides them. Tool windows and popups appear at once.
+
+**Tooltip fade.** The hover tooltip fades in over 150 ms in 9 steps, one a
+refresh, blended per channel over the pixels below it (a few thousand
+pixels: microseconds of CPU, unlike a window). It follows the menus' switch
+(Effects > "Animate windows, menus and lists"), never in Safe Mode.
+
+### 7.3 Measurements (T23 model, `deskaccel_test.c` t23 profile)
+
+Before = HEAD 073e4e3e7 (round 1); "no markers" = this code with
+`DESKACCEL_NO_MARKERS=1` (a kernel without the operations). fps / frame ms /
+input-to-frame average and maximum ms; no torn frames in any run.
+
+| drag | speed | before | no markers | after |
+| --- | --- | --- | --- | --- |
+| About 546×420 | 1 | 60.0 / 5.10 / 16.8 / 24.1 | 60.0 / 5.15 / 16.5 / 23.4 | 60.0 / 4.12 / 15.6 / 22.6 |
+| photo 800×600 | 1 | 58.7 / 10.14 / 22.1 / 38.9 | 60.0 / 10.10 / 21.8 / 27.9 | 60.0 / 8.38 / 20.1 / 26.8 |
+| photo 1000×640 | 1 | 55.7 / 13.07 / 26.1 / 61.3 | 60.0 / 12.67 / 24.5 / 31.5 | 60.0 / 10.75 / 22.0 / 28.1 |
+| About 546×420 | 3 | 59.3 / 6.78 / 18.7 / 38.8 | 60.0 / 6.64 / 18.5 / 26.4 | 60.0 / 4.70 / 16.5 / 23.4 |
+| photo 800×600 | 3 | 49.3 / 15.42 / 31.0 / 63.4 | 57.3 / 13.10 / 25.9 / 44.8 | 60.0 / 9.26 / 20.8 / 27.6 |
+| photo 1000×640 | 3 | 50.3 / 14.73 / 29.4 / 47.4 | 59.3 / 12.60 / 24.3 / 43.0 | 60.0 / 11.13 / 22.6 / 30.5 |
+
+Speeds 2 and 4 also hold 60.0 fps with the markers (worst 29.1 ms).
+
+Animations (800×600 window): first frame 37-54 ms before, now a band frame:
+`frame_max_us` 9.6 ms (minimise), 9.5 (restore), 5.9 (maximise), 6.4
+(restore from maximise), 7.0 (open), 7.1 (close), 1.8 (sheet); 13-14
+frames in 217-235 ms at 59-60 fps. Minimise while dragging a 400×300
+window: 25.8 ms worst frame (two refreshes), as in round 1.
+
+**The input-lag bound.** The model's input lag is the time from the oldest
+input a frame shows to that frame's end. A tear-free display shows one
+window position per refresh, so a frame samples the pointer once a
+refresh: an input that arrives just after a sample waits up to one refresh
+(16.7 ms, plus the scheduler's wake lateness) for the next, and is then on
+the screen after that frame's own work (the engine copy, 6-8 ms for these
+windows on the Savage IX at 32 bpp, and the exposure). The worst case is
+therefore one refresh plus the frame's work, for any tear-free 60 Hz
+design; under one refresh is reachable only with no work per frame or with
+more than one position per refresh (tearing). Measured: every input is
+sampled by the next refresh's frame (`input_to_sample_max_ms` 17.3-18.5
+with the model's 0-2 ms lateness) and on the screen within that frame's
+work (worst 22.6-30.5 ms, asserted under two refreshes); the average is
+15.6-22.6 ms. The target "under one frame in the worst case" needs the
+decision recorded in the report.

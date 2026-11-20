@@ -3163,6 +3163,9 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_ACCEL_REFRESH", CIUKI_ACCEL_REFRESH, 17u},   /* fx-deskaccel round 6: refresh timing */
     {"constant.CIUKI_REFRESH_PERIOD", CIUKI_REFRESH_PERIOD, 0u},
     {"constant.CIUKI_REFRESH_LINES", CIUKI_REFRESH_LINES, 1u},
+    {"constant.CIUKI_ACCEL_COPY_MARK", CIUKI_ACCEL_COPY_MARK, 18u},   /* fx-deskmotion2: EXA MarkSync */
+    {"constant.CIUKI_ACCEL_WAIT_MARKER", CIUKI_ACCEL_WAIT_MARKER, 19u},   /* fx-deskmotion2: EXA WaitMarker */
+    {"constant.CIUKI_ACCEL_CAP_MARKERS", CIUKI_ACCEL_CAP_MARKERS, 4u},   /* fx-deskmotion2: QUERY answer bit */
     {"constant.CIUKI_ACCEL_QUERY_COMMANDS", CIUKI_ACCEL_QUERY_COMMANDS, 12u},
     {"constant.CIUKI_BATCH_VERSION", CIUKI_BATCH_VERSION, 1u},
     {"constant.CIUKI_BATCH_MAGIC", CIUKI_BATCH_MAGIC, 826426435u},

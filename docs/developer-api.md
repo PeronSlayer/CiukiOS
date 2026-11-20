@@ -7256,6 +7256,36 @@ CIUKI_REFRESH_LINES: (vertical total << 16) | vertical sync start, in scan
 #define CIUKI_ACCEL_REFRESH 17u
 #define CIUKI_REFRESH_PERIOD 0u
 #define CIUKI_REFRESH_LINES 1u
+```
+
+fx-deskmotion2: EXA's marker model (xorg-server 1.7.7 exa/exa.h MarkSync/
+WaitMarker; exa.c exaMarkSync/exaWaitSync), so the caller's CPU work
+overlaps the engine's copy instead of waiting for it after every request.
+CIUKI_ACCEL_COPY_MARK is CIUKI_ACCEL_COPY (same rectangle, colour and
+cache-epoch rules) that returns once the engine has the copy queued:
+a marker > 0 (exaMarkSync), or 0 when the copy completed before the
+return (no engine copy: the CPU did it). Until the marker has been waited
+for, every CPU access to the frame buffer through the kernel waits first
+(fbdev, batch admission), as EXA's exaWaitSync before PrepareAccess.
+CIUKI_ACCEL_QUERY sets CIUKI_ACCEL_CAP_MARKERS (beside bit 0 rectangles
+and bit 1 cursor) when the driver queues copies this way; otherwise, and
+on kernels before it (-EINVAL), use CIUKI_ACCEL_COPY.
+
+```c
+#define CIUKI_ACCEL_COPY_MARK 18u
+#define CIUKI_ACCEL_CAP_MARKERS 4u
+```
+
+fx-deskmotion2: wait until the engine has completed every request queued
+before marker `colour` (EXA WaitMarker; the Savage driver waits for the
+engine idle and its queue empty, xf86-video-savage 2.3.9 savage_exa.c
+SavageEXASync -> WaitIdleEmpty). Returns the microseconds waited (>= 0);
+a marker already passed returns 0 at once; -EINVAL for a marker never
+returned. An engine that does not finish within the driver's bounded wait
+is quarantined as for every synchronous request (-EIO).
+
+```c
+#define CIUKI_ACCEL_WAIT_MARKER 19u
 #define CIUKI_BATCH_VERSION 1u
 #define CIUKI_BATCH_MAGIC 826426435u
 #define CIUKI_BATCH_MAX_BYTES 1048576u
@@ -15377,6 +15407,12 @@ DU_EV_TICK preserves dirty state; callbacks invalidate changed content.
 int du_timer_start(struct du_ui *, int id, uint64_t interval_ns, int repeat);
 void du_timer_stop(struct du_ui *, int id);
 void du_tick(struct du_ui *, uint64_t now);
+int du_menu_reveal_box(const struct du_ui *, struct du_rect *box);
+```
+
+fx-deskmotion
+
+```c
 uint64_t du_next_deadline(const struct du_ui *);
 void du_clipboard_set(const char *);
 const char *du_clipboard_get(void);

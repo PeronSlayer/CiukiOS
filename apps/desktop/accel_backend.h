@@ -119,7 +119,10 @@ extern void (*desk_accel_spin_hook)(struct desktop *, uint64_t until);
  * caller then copies as before. */
 #define DESK_ACCEL_BAND_ROWS 32u
 #define DESK_ACCEL_SINGLE_WAIT_NS 2000000ull   /* round 6: a whole-copy start this near beats the bands */
-#define DESK_ACCEL_BAND_STEPS 512
+#define DESK_ACCEL_BAND_MAX 64   /* fx-deskmotion2: bands sized against the beam, at most */
+#define DESK_ACCEL_STEP_NS 30000ull   /* fx-deskmotion2: one synchronous step's request (T23 round 6: 25 us) */
+#define DESK_ACCEL_WAKE_LATE_MAX_NS 4000000ull   /* fx-deskmotion2: the phase lock's lateness allowance, at most */
+#define DESK_ACCEL_BAND_STEPS 1024   /* fx-deskmotion2: was 512 (compositor.c DESK_MOVE_STEPS) */
 struct ciuki_rect;
 int desk_accel_band_plan(struct desktop *, const struct desk_box *boxes, int n, const struct ciuki_rect *copy,
                          struct ciuki_rect *steps, int max, int *first_visible);
@@ -177,6 +180,9 @@ struct desk_accel_stats {
      * re-anchor the phase, downward moves copied whole because the beam
      * allowed it, banded moves whose lower rows were copied whole first. */
     uint64_t beam_now, beam_spin_ns, anchor_waits, beam_single, band_split;
+    /* fx-deskmotion2 (last): banded moves for which no start kept every
+     * band's first rows ahead of the beam (the old growth rule then). */
+    uint64_t band_late;
 };
 void desk_accel_stats(const struct desktop *, struct desk_accel_stats *);
 /* One "[desktop] deskaccel" trial record with the counters since the last
