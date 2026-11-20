@@ -1212,7 +1212,15 @@ static const char *const desktop_stages[]={"idle","input","ipc","display",
  * sleep (STALL_IDLE until the next turn) is not charged. */
 #define TURN_MARKS 48u
 static struct { const char *name; uint64_t cycles; uint32_t count; } turn_marks[TURN_MARKS];
-static _Thread_local int turn_thread;   /* the desktop's main loop thread */
+/* The desktop's main loop thread, recorded by its first turn. Not
+ * _Thread_local: native CiukiOS programs have no compiler TLS (ciuki.ld). */
+static pthread_t turn_thread_id;
+static int turn_thread_known;
+static int turn_thread(void)
+{
+    return __atomic_load_n(&turn_thread_known,__ATOMIC_ACQUIRE) &&
+           pthread_equal(pthread_self(),turn_thread_id);
+}
 static const char *turn_mark_name;
 static uint64_t turn_mark_at;
 static uint32_t turn_count;
@@ -1226,7 +1234,7 @@ static uint64_t turn_tsc(void)
 }
 static void turn_mark(const char *name)
 {
-    if (!turn_thread) return;
+    if (!turn_thread()) return;
     uint64_t now=turn_tsc();
     if (turn_mark_name) {
         unsigned i=0;
@@ -1285,7 +1293,11 @@ static void desktop_watchdog_loop(uint64_t now_ns,int standby)
  * "stalls" with no input or work pending and the CPU 77 % idle. */
 static void desktop_turn_begin(uint64_t now_ns)
 {
-    turn_thread=1; turn_count++;
+    if (!__atomic_load_n(&turn_thread_known,__ATOMIC_ACQUIRE)) {
+        turn_thread_id=pthread_self();
+        __atomic_store_n(&turn_thread_known,1,__ATOMIC_RELEASE);
+    }
+    turn_count++;
     __atomic_store_n(&desktop_watchdog.loop_ms,(uint32_t)(now_ns/1000000ull),__ATOMIC_RELEASE);
     desktop_stage(STALL_SHELL);
 }
