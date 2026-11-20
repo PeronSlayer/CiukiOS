@@ -74,17 +74,28 @@ DDRESULT dd_create_surface(DD *c, const DDDESC *desc, DD **out, void *outer) {
   DWORD caps = desc->caps;
   if (caps & DDSCAPS_OVERLAY)
     return DDERR_NOOVERLAYHW;
-  if (caps & (DDSCAPS_TEXTURE | DDSCAPS_ZBUFFER | DDSCAPS_3DDEVICE))
+  /* fx-wormsrun: DDSCAPS_3DDEVICE only says the surface may become a
+   * Direct3D render target. Without 3D, Wine 10.0 dlls/ddraw/surface.c
+   * ddraw_surface_create still creates it ("Do not fail surface creation,
+   * only fail 3D device creation"); Direct3D stays refused at
+   * QueryInterface. Team17's DirectX2D.dll (Worms Armageddon) asks for an
+   * 8-bpp PRIMARYSURFACE|FLIP|COMPLEX|3DDEVICE chain with two back buffers
+   * and, refused, closed the display and crashed on a NULL bitmap.
+   * Textures and Z-buffers remain F7 (win32-personality-contract.md). */
+  if (caps & (DDSCAPS_TEXTURE | DDSCAPS_ZBUFFER))
     return DDERR_INVALIDCAPS;
   if (caps &
       ~(DDSCAPS_PRIMARYSURFACE | DDSCAPS_OFFSCREENPLAIN | DDSCAPS_SYSTEMMEMORY |
         DDSCAPS_VIDEOMEMORY | DDSCAPS_LOCALVIDMEM | DDSCAPS_COMPLEX |
-        DDSCAPS_FLIP | DDSCAPS_BACKBUFFER | DDSCAPS_FRONTBUFFER))
+        DDSCAPS_FLIP | DDSCAPS_BACKBUFFER | DDSCAPS_FRONTBUFFER |
+        DDSCAPS_3DDEVICE))
     return DDERR_INVALIDCAPS;
   if ((caps & DDSCAPS_SYSTEMMEMORY) && (caps & DDSCAPS_VIDEOMEMORY))
     return DDERR_INVALIDCAPS;
   BOOL primary = !!(caps & DDSCAPS_PRIMARYSURFACE);
-  if (!primary && !(caps & DDSCAPS_OFFSCREENPLAIN))
+  /* A plain 3D render target (3DDEVICE without OFFSCREENPLAIN) is an
+   * off-screen surface too (Wine: WINED3D_BIND_RENDER_TARGET storage). */
+  if (!primary && !(caps & (DDSCAPS_OFFSCREENPLAIN | DDSCAPS_3DDEVICE)))
     return DDERR_INVALIDCAPS;
   if (primary && !d->coop)
     return DDERR_NOCOOPERATIVELEVELSET;
@@ -205,13 +216,54 @@ DDRESULT dd_create_surface(DD *c, const DDDESC *desc, DD **out, void *outer) {
                                                   : 0];
   return 0;
 }
+static void unlink_surface(struct dd_surface *s) {
+  struct dd_surface **at = &s->device->surfaces;
+  while (*at && *at != s)
+    at = &(*at)->next;
+  if (*at)
+    *at = s->next;
+}
+/* fx-wormsrun: the implicit surfaces of a complex chain die with its root
+ * "regardless of their refcount" (Wine 10.0 dlls/ddraw/surface.c
+ * ddraw_surface_release_iface / ddraw_surface_cleanup: "the 2nd surface was
+ * addref()ed when the app called GetAttachedSurface()"). Team17's
+ * DirectX2D.dll never releases the back buffer it got from
+ * GetAttachedSurface; keeping it alive leaked two 640x480 back buffers of
+ * the video-memory budget per _reDisplayCloseVideo until OpenVideo's
+ * primary failed with DDERR_OUTOFVIDEOMEMORY. The storage and the budget
+ * are returned now; the object stays a lost, empty shell until its last
+ * Release so a stale pointer never reaches freed memory. A surface still
+ * locked or holding a DC keeps its storage until then. */
+static void orphan_implicit(struct dd_surface *b) {
+  unlink_surface(b);
+  b->orphan = 1;
+  b->lost = 1;
+  if (b->palette)
+    dd_release(&b->palette->base.interfaces[0]);
+  b->palette = 0;
+  if (b->clipper)
+    dd_release(&b->clipper->base.interfaces[0]);
+  b->clipper = 0;
+  if (b->locked || b->dc)
+    return;
+  dd_bytes -= b->charge;
+  b->charge = 0;
+  dd_free(b->allocation);
+  b->allocation = 0;
+  b->allocation_bytes = 0;
+  b->dib.bits = 0;
+}
 void dd_surface_destroy(struct dd_surface *s) {
   struct dd_device *d = s->device;
   if (s->dc)
     DeleteDC(s->dc);
   for (DWORD i = 0; i < s->count; i++)
-    if (s->attached[i])
-      dd_release(&s->attached[i]->base.interfaces[0]);
+    if (s->attached[i]) {
+      struct dd_surface *b = s->attached[i];
+      if (b->implicit && !b->orphan && b->base.refs > 1)
+        orphan_implicit(b);
+      dd_release(&b->base.interfaces[0]);
+    }
   if (s->palette)
     dd_release(&s->palette->base.interfaces[0]);
   if (s->clipper)
@@ -239,11 +291,7 @@ void dd_surface_destroy(struct dd_surface *s) {
       dd_free(p->data);
     dd_free(p);
   }
-  struct dd_surface **at = &d->surfaces;
-  while (*at && *at != s)
-    at = &(*at)->next;
-  if (*at)
-    *at = s->next;
+  unlink_surface(s);
   if (d->primary == s)
     d->primary = 0;
   dd_bytes -= s->charge;
@@ -456,7 +504,17 @@ static DDRESULT API restore(DD *c) {
       (d->lease.width != d->mode.width || d->lease.height != d->mode.height ||
        d->lease.bpp != d->mode.bpp))
     return DDERR_WRONGMODE;
-  if ((d->coop & DDSCL_EXCLUSIVE) && !d->lease.active && !d->windowed_shim)
+  /* fx-wormsrun: an exclusive owner that put the desktop mode back itself
+   * (RestoreDisplayMode: no mode outstanding, mode_set 0) still owns the
+   * device; its lost off-screen surfaces restore at once, as Wine 10.0
+   * ddraw_surface7_Restore does after ddraw7_RestoreDisplayMode moved the
+   * device to NOT_RESTORED (ddraw_update_lost_surfaces -> OK). Team17's
+   * DirectX2D.dll relocks its bitmaps through Lock -> DDERR_SURFACELOST ->
+   * Restore between _reDisplayCloseVideo and the next OpenVideo. A lease
+   * revoked under a set mode (deactivation) and the primary chain, which
+   * needs a lease to be shown, keep DDERR_NOEXCLUSIVEMODE. */
+  if ((d->coop & DDSCL_EXCLUSIVE) && !d->lease.active && !d->windowed_shim &&
+      (d->mode_set || (s->caps & DDSCAPS_PRIMARYSURFACE)))
     return DDERR_NOEXCLUSIVEMODE;
   if ((s->caps & DDSCAPS_PRIMARYSURFACE) &&
       (s->dib.width != d->mode.width || s->dib.height != d->mode.height ||
