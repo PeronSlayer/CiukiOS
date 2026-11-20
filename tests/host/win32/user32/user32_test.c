@@ -1097,6 +1097,21 @@ void ui_fixture_input(HWND window, UINT scancode, UINT ch) {
   if (ch) input_event(w, CIUKI_INPUT_TEXT, ch, 0);
   if (scancode) input_event(w, CIUKI_INPUT_KEY, scancode, 0);
 }
+/* win16fix: the operator's mouse resting/moving over a program window: one
+ * motion event (surface coordinates x, y) for the topmost visible enabled
+ * top-level window, or for `window`, as the desktop sends DESK_MOTION. */
+void ui_fixture_motion(HWND window, int x, int y);
+void ui_fixture_motion(HWND window, int x, int y) {
+  struct u32_window *w = window ? u32_window(window) : 0;
+  for (UINT i = 0; !window && i < U32_WINDOWS; i++) {
+    struct u32_window *c = &u32_windows[i];
+    if (c->handle && !c->parent && (c->style & 0x10000000u) && !(c->style & 0x08000000u) && (!w || c->z > w->z))
+      w = c;
+  }
+  if (!w || in_tail - in_head > 250) return;
+  UINT data[10] = {0, 0, 0, CIUKI_INPUT_MOTION, 0, 0, 0, (UINT)x, (UINT)y, 0};
+  event(w, DESK_MOTION, data, 10);
+}
 static void g12_input_event(struct u32_window *w,UINT type,UINT code,UINT value)
 {
   UINT data[10]={0,0,0,type,1000000000,0,code,value,0,0};event(w,DESK_KEY,data,10);
@@ -6374,6 +6389,55 @@ static unsigned scroll_packets(unsigned from,struct u32_window *w,struct desk_pa
   }
   return n;
 }
+/* win16fix: no WM_NCHITTEST inside a desktop request's wait. A mouse event
+ * the desktop delivered while a thread waits in a USER call (here the wait of
+ * DESK_SET_CURSOR) is not hit-tested there: the window procedure is not
+ * entered from inside the call, and motion held meanwhile is coalesced. The
+ * event becomes WM_MOUSEMOVE (with its hit test) at the next retrieval, as
+ * Windows and Wine 10.0 win32u/message.c process_mouse_message do. Before,
+ * u32_input hit-tested at arrival: the procedure ran nested in the request,
+ * one level per queued event (upd12f worms-2214.log, 20 levels, Win16 group
+ * ended). */
+static UINT hold_hits, hold_hits_inside, hold_moves, hold_inside;
+static LRESULT W32API hold_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == WM_NCHITTEST) { hold_hits++; if (hold_inside) hold_hits_inside++; }
+  if (m == WM_MOUSEMOVE) hold_moves++;
+  return DefWindowProcA(h, m, wp, lp);
+}
+static void test_request_wait_holds_mouse(void) {
+  WNDCLASSA c = {0};
+  c.lpfnWndProc = hold_proc;
+  c.lpszClassName = "win16fix hold";
+  CHECK(RegisterClassA(&c));
+  HWND top = CreateWindowExA(0, "win16fix hold", "hold", WS_VISIBLE | WS_CAPTION, 40, 60, 300, 200, 0, 0, 0, 0);
+  CHECK(top);
+  MSG m;
+  while (PeekMessageA(&m, 0, 0, 0, 1)) DispatchMessageA(&m);
+  struct u32_window *w = u32_window(top);
+  CHECK(w && w->wire);
+  POINT co = u32_origin(w), so = u32_surface_origin(w);
+  struct u32_thread *t = u32_existing_thread(u32_tid());
+  CHECK(t && !t->events && !t->request_wait);
+  for (UINT k = 0; k < 3; k++) {
+    UINT data[10] = {0, 0, 0, CIUKI_INPUT_MOTION, 0, 0, 0, (UINT)(co.x - so.x + 20 + (int)k), (UINT)(co.y - so.y + 20), 0};
+    event(w, DESK_MOTION, data, 10);
+  }
+  hold_hits = hold_hits_inside = hold_moves = 0;
+  uint8_t b[12] = {0};
+  desk_put32(b, 7);
+  hold_inside = 1;
+  CHECK(u32_wire(w, DESK_SET_CURSOR, b, 12, -1));
+  hold_inside = 0;
+  CHECK(!hold_hits_inside && !hold_hits && !t->request_wait);
+  CHECK(t->event_count == 1 && t->events && t->events->packet.opcode == DESK_MOTION);
+  CHECK(t->events->packet.event.value == (int)(co.x - so.x + 22));
+  for (UINT n = 0; n < 8 && PeekMessageA(&m, 0, 0, 0, 1); n++) DispatchMessageA(&m);
+  CHECK(!t->events && hold_hits >= 1 && hold_moves == 1);
+  DestroyWindow(top);
+  while (PeekMessageA(&m, 0, 0, 0, 1)) DispatchMessageA(&m);
+  UnregisterClassA("win16fix hold", 0);
+  printf("PASS request wait holds mouse input: 0 hit tests inside, 1 coalesced WM_MOUSEMOVE after\n");
+}
 static void test_scroll_hint(void)
 {
   /* The production gdi32 (ScrollDC's GetClipBox, BitBlt, LPtoDP, GetDCOrgEx). */
@@ -6872,6 +6936,7 @@ static void run(void) {
   test_machine_font_change();
   test_caret_channel();
   test_scroll_hint();
+  test_request_wait_holds_mouse();
   traces = 0;
   CHECK(DestroyWindow(windows[0]));
   UINT child_destroy = 999, parent_destroy = 999, child_nc = 999, parent_nc = 999;

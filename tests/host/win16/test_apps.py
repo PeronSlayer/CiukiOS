@@ -476,6 +476,52 @@ class Apps(unittest.TestCase):
                 finally:shutil.rmtree(disk)
                 print(f'{name}: complete={complete} handoff={launch[1] if launch else None}')
 
+    def test_installshield_stub_nested_mouse_burst(self):
+        """win16fix (upd12f, owner 2026-11-19 22:13): on the trial machine the Worms Armageddon
+        CD's 16-bit InstallShield stub (D:\\Install\\install.exe) crashed with 20 nested
+        [win16] fault records at USER.107/USER.135, 0x4a bytes apart: its LgoBitmapCls window
+        procedure was re-entered from inside DefWindowProc by the mouse's WM_NCHITTEST, one level
+        per queued event, and the USER bridge counted every API scope against the 32 callback
+        levels, so the 20th level failed (win16-callback-depth) and ended the group. Here 40
+        such deliveries nest in the real stub (CIUKI_APP16_REENTER), with the clock running as on
+        the machine (CIUKI_APP16_POLL_TICK): every level up to the contract's 32 runs, the next
+        one is declined with 0 as Wine does past MAX_WINPROC_RECURSION, and the stub goes on to
+        expand its engine and hand off like on Windows 98. Skipped without the private CD."""
+        configured=os.environ.get('CIUKI_IS5_CDROM')
+        bases=[Path(configured)] if configured else \
+            [base/'legacy/local/worms-cd/full' for base in (ROOT,ROOT.parent/'CiukiOS',Path.home()/'Desktop/CiukiOS')]
+        cd=next((b for b in bases if (b/'Install'/'Install.exe').is_file() and (b/'Install'/'setup.ins').is_file()),None)
+        if not cd:self.skipTest('no local complete InstallShield 5 CD')
+        setup_media()
+        binary=production_binary()
+        log=OUT/'is3-burst.log'
+        with log.open('w') as f:
+            r=subprocess.run([str(binary)],stdout=f,stderr=subprocess.STDOUT,timeout=900,
+                env=dict(os.environ,ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','')+':detect_stack_use_after_return=0',
+                    CIUKI_APP16_DLL=str(OUT/'CIUKIDLL.DL_'),CIUKI_APP16_IMAGE=str(cd/'Install'/'Install.exe'),CIUKI_APP16_COMMAND='',
+                    CIUKI_APP16_GUEST='D:\\Install\\install.exe',CIUKI_APP16_CDROM=str(cd),
+                    CIUKI_APP16_REENTER='40',CIUKI_APP16_POLL_TICK='20'))
+        text=log.read_text(errors='replace')
+        disk=re.search(r'APP16_FILES (.+)',text)
+        self.assertEqual(r.returncode,0,text[-5000:])
+        self.assertIn('status=0 exit=0 faults=0',text,text[-3000:])
+        self.assertNotIn('win16-api-service',text)
+        self.assertEqual(text.count('callback 84 failed 8 win16-callback-depth'),1,text[-3000:])
+        # the host's diagnostic op (production: one "[win32] warning check=win16-callback-depth:8" line)
+        self.assertEqual(text.count('APP16_DIAGNOSTIC win16-callback-depth:8'),1,text[-3000:])
+        launch=re.search(r'^APP16_LAUNCH_PE show=\d+ "([^"]+)"',text,re.M)
+        self.assertIsNotNone(launch,'no hand-off to the 32-bit engine')
+        self.assertRegex(launch[1].upper(),r'^C:\\WINDOWS\\_INS\d+\._MP$')
+        # the engine as it was at the hand-off (the stub deletes it afterwards): the fixture's LAUNCH copy
+        try:
+            self.assertIsNotNone(disk,'no fixture disk')
+            launched=Path(disk[1])/'LAUNCH'
+            engine=next(p for p in launched.iterdir() if p.name.upper()==launch[1].upper().rsplit('\\',1)[1])
+            data=engine.read_bytes();offset=int.from_bytes(data[60:64],'little')
+            self.assertEqual((data[:2],data[offset:offset+4]),(b'MZ',b'PE\0\0'))
+        finally:
+            if disk:shutil.rmtree(Path(disk[1]),ignore_errors=True)
+
     def test_installshield5_original_cd_on_drive_d(self):
         """fx-wormsw16: the owner's complete Worms Armageddon CD as the
         read-only CD-ROM drive D: (read in place through a symlink, never

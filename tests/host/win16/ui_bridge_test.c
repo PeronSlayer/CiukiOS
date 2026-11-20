@@ -10,6 +10,7 @@ struct fixture {
     unsigned live, creates, revokes, fail_after, attempts;
     unsigned guest_live, guest_next, enters;
     unsigned creation;
+    unsigned nest, nest_max, nest_declined;   /* win16fix: WM_NCHITTEST burst through DefWindowProc */
 };
 static struct w16ui bridge;
 static struct fixture fixture;
@@ -99,6 +100,22 @@ static int enter_guest(void *opaque,uint32_t procedure,uint16_t instance,const s
             assert(g.parameter>>16==0x87);
             assert(f->bytes[g.parameter&65535]==0xde && f->bytes[(g.parameter&65535)+1]==0xad);
         }
+    } else if(m->message==0x84 && f->nest) {
+        /* win16fix: the LgoBitmapCls procedure under the trial machine's mouse burst: it calls
+         * DefWindowProc (the export scope and its send scope), and the native USER delivers the
+         * next WM_NCHITTEST to it before DefWindowProc returns (upd12f worms-2214.log). */
+        if(bridge.callback_depth>f->nest_max)f->nest_max=bridge.callback_depth;
+        f->nest--;
+        struct w16ui_scope api,send;const struct w16ui_message empty={0},hit={m->hwnd,0x84,0,m->lparam};
+        assert(w16ui_begin(&bridge,&api,&empty,0,0));
+        assert(w16ui_begin(&bridge,&send,&hit,0,0) && !send.declined && send.call.message==0x84);
+        struct w16ui_call call={(HWND)send.call.hwnd,0x84,0,send.call.lparam};intptr_t nested=0;
+        if(!w16ui_call16(&bridge,0x870020,7,&call,&nested)) {
+            assert(bridge.error==8 && !strcmp(bridge.reason,"win16-callback-depth") && !bridge.dying);
+            f->nest_declined++;nested=0;
+        }
+        w16ui_cancel(&bridge,&send);w16ui_cancel(&bridge,&api);
+        *result=nested?(uint32_t)nested:1;
     } else *result=0;
     return 1;
 }
@@ -294,11 +311,13 @@ static void containment(void) {
     fixture.fail_after=1;
     assert(!w16ui_begin(&bridge,&s,&m,0,0) && !fixture.live && !bridge.depth);
     fixture.fail_after=0;
-    struct w16ui_scope frames[W16UI_DEPTH];
+    /* win16fix: API scopes have their own runaway guard (W16UI_SCOPES); W16UI_DEPTH bounds
+     * nested callback levels (nesting_burst). */
+    static struct w16ui_scope frames[W16UI_SCOPES];
     m.message=0;
-    for(unsigned i=0;i<W16UI_DEPTH;i++) assert(w16ui_begin(&bridge,&frames[i],&m,0,0));
-    assert(!w16ui_begin(&bridge,&s,&m,0,0));
-    for(unsigned i=W16UI_DEPTH;i;i--) w16ui_cancel(&bridge,&frames[i-1]);
+    for(unsigned i=0;i<W16UI_SCOPES;i++) assert(w16ui_begin(&bridge,&frames[i],&m,0,0));
+    assert(!w16ui_begin(&bridge,&s,&m,0,0) && bridge.error==8);
+    for(unsigned i=W16UI_SCOPES;i;i--) w16ui_cancel(&bridge,&frames[i-1]);
     m.message=0xc;
     assert(w16ui_begin(&bridge,&s,&m,0,0));
     w16ui_shutdown(&bridge);assert(fixture.revokes==1);
@@ -394,8 +413,56 @@ static void version_resources(void) {
     for(unsigned i=0;i<168;i++)assert(!w16ui_ne_resource(image,i,16,1,&data,&size));
     image[128]=31;assert(!w16ui_ne_resource(image,sizeof(image),16,1,&data,&size));
 }
+/* win16fix: a burst of 40 WM_NCHITTEST deliveries, each nested in the previous level's
+ * DefWindowProc. Every level up to W16UI_DEPTH runs (the old bound counted the two API scopes
+ * and the callback scope of each level against 32 and failed at the 11th level, fatally for the
+ * group); the levels past it are declined with 0 (Wine 10.0 MAX_WINPROC_RECURSION semantics),
+ * the outer call completes and nothing leaks. */
+static void nesting_burst(void) {
+    setup();
+    uint16_t hwnd=handle(W16UI_WINDOW,0x4016);
+    struct w16ui_call call={(HWND)(uintptr_t)0x4016,0x84,0,0x00140014};intptr_t result=0;
+    fixture.nest=40;
+    assert(w16ui_call16(&bridge,0x870020,7,&call,&result) && result==1);
+    assert(fixture.enters==W16UI_DEPTH && fixture.nest_max==W16UI_DEPTH && fixture.nest_declined==1);
+    assert(!bridge.dying && !bridge.depth && !bridge.callback_depth && !bridge.copies && !fixture.live && !fixture.guest_live);
+    (void)hwnd;
+    printf("nesting burst: %u levels entered, %u declined\n",fixture.enters,fixture.nest_declined);
+}
+/* win16fix: messages the table does not list pass unchanged in both directions (Wine 10.0
+ * WINPROC_CallProc16To32A/32ATo16 default); listed Win32-only messages are declined from
+ * 16-bit callers and never retrieved by them (w16ui_deliverable16). */
+static void unlisted_messages(void) {
+    setup();
+    uint16_t hwnd=handle(W16UI_WINDOW,0x4016);
+    struct w16ui_scope s;
+    const uint16_t unlisted[]={0x118,0x60,0x3f,0x8001,0xbfff};
+    for(unsigned i=0;i<sizeof(unlisted)/sizeof(*unlisted);i++) {
+        struct w16ui_message m={hwnd,unlisted[i],0x1234,0x87654321};
+        for(int post=0;post<2;post++) {
+            assert(w16ui_begin(&bridge,&s,&m,0,post) && !s.declined);
+            assert(s.call.message==unlisted[i] && s.call.wparam==0x1234 && (uint32_t)s.call.lparam==0x87654321u);
+            assert(s.call.hwnd==(HWND)(uintptr_t)0x4016);
+            w16ui_cancel(&bridge,&s);
+        }
+        struct w16ui_call native={(HWND)(uintptr_t)0x4016,unlisted[i],0xabcd1234u,0x87654321};struct w16ui_message g;
+        assert(w16ui_pack16(&bridge,&native,&g) && g.message==unlisted[i] && g.wparam==0x1234 && g.lparam==0x87654321u && g.hwnd==hwnd);
+        assert(w16ui_deliverable16(unlisted[i]));
+    }
+    const uint16_t win32_only[]={0x4e,0x53,0x7c,0x214,0x20a,0x50,0x219};
+    for(unsigned i=0;i<sizeof(win32_only)/sizeof(*win32_only);i++) {
+        struct w16ui_message m={hwnd,win32_only[i],1,0x870010};
+        for(int post=0;post<2;post++) {
+            assert(w16ui_begin(&bridge,&s,&m,0,post) && s.declined);
+            w16ui_cancel(&bridge,&s);
+        }
+        assert(!w16ui_deliverable16(win32_only[i]));
+    }
+    assert(!w16ui_deliverable16(0x10000) && w16ui_deliverable16(0x100) && w16ui_deliverable16(0xf0));
+    assert(!bridge.depth && !bridge.copies && !fixture.live);
+}
 int main(void) {
-    packing();records();pointers();containment();mutation();callback_scopes();resource_templates();
+    packing();records();pointers();containment();mutation();callback_scopes();nesting_burst();unlisted_messages();resource_templates();
     version_resources();
     setup();uint16_t shared=handle(W16UI_WINDOW,0x12345678);bridge.owner++;
     uintptr_t native;assert(!w16ui_handle32(&bridge,W16UI_WINDOW,shared,&native));

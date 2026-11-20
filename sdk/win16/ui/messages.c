@@ -30,6 +30,13 @@ unsigned w16ui_message_class(uint16_t m) {
         return W16UI_UNKNOWN;
     }
 }
+/* win16fix: 0 for a message 16-bit code never receives (a listed Win32-only message
+ * carrying a 32-bit pointer or structure, or a number above 16 bits): GetMessage16 and
+ * PeekMessage16 pass over it, as Windows never queues such a message for a Win16 task. */
+int w16ui_deliverable16(unsigned message) {
+    if (message > 0xffffu) return 0;
+    return w16ui_message_class((uint16_t)message) != W16UI_DROP || w16ui_control16((uint16_t)message) != message;
+}
 static int read_guest(struct w16ui *c, uint32_t p, void *out, uint32_t n) {
     if (!p || n > 65536u-(p&0xffffu) || !c->ops.read ||
         !c->ops.read(c->opaque,p,out,n))
@@ -229,8 +236,15 @@ static int prepare(struct w16ui *c, struct w16ui_scope *s, uintptr_t procedure, 
         return 1;
     }
     unsigned kind = w16ui_message_class(m);
-    if (kind == W16UI_UNKNOWN || kind == W16UI_DROP)
-        return w16ui_fail(c,W16UI_UNSUPPORTED,"win16-message-unclassified-or-not-delivered");
+    /* win16fix: a message number the table does not list goes to USER32 unchanged, wParam
+     * zero-extended (Wine 10.0 dlls/user.exe16/message.c WINPROC_CallProc16To32A, "default:
+     * ret = callback( hwnd32, msg, wParam, lParam, result, arg )"), so DefWindowProc16,
+     * SendMessage16, PostMessage16 and CallWindowProc16 of it work as on Windows. A listed
+     * Win32-only message (DROP: a 32-bit pointer or a structure 16-bit code cannot build) is
+     * declined, not converted: the call returns 0 and the task goes on. Both were a fatal
+     * "win16-message-unclassified-or-not-delivered" that ended the group. */
+    if (kind == W16UI_DROP) { s->declined = 1; return 1; }
+    if (kind == W16UI_UNKNOWN) return 1;
     /* WM_WININICHANGE (1Ah) carries the changed section name as a string; with a null
      * lParam (the usual broadcast of a WIN.INI edit, which Wise 16-bit and InstallShield
      * 3 post at the end of an installation) nothing needs to outlive the call. */
@@ -387,8 +401,10 @@ static int prepare(struct w16ui *c, struct w16ui_scope *s, uintptr_t procedure, 
 int w16ui_begin(struct w16ui *c, struct w16ui_scope *s, const struct w16ui_message *m, uintptr_t proc, int post) {
     *s = (struct w16ui_scope){0};
     if(c->ops.escaping && c->ops.escaping(c->opaque))return w16ui_fail(c,50,"win16-callback-escaped");
-    if (c->dying || c->depth >= W16UI_DEPTH)
-        return w16ui_fail(c,8,c->dying?"win16-group-dying":"win16-callback-depth");
+    /* win16fix: API scopes are bounded by W16UI_SCOPES; nested callback levels by W16UI_DEPTH
+     * (w16ui_call16_as), see internal.h. */
+    if (c->dying || c->depth >= W16UI_SCOPES)
+        return w16ui_fail(c,8,c->dying?"win16-group-dying":"win16-scope-depth");
     c->error = 0; c->reason = 0;
     c->depth++; s->active = 1; s->original = *m;
     if (prepare(c,s,proc,post)) return 1;

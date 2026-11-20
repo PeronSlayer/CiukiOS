@@ -214,6 +214,7 @@ static void capture(void) {
     }
 }
 void ui_kernel_pause(uint32_t);
+void ui_fixture_motion(HWND,int,int);
 /* The operator's Enter: counted per task (a task's own waits and idle polls; another task's calls are not its
  * activity), see app16_schedule for the machine-wide busy test. */
 static unsigned defaults_idle,defaults_sent,defaults_waits_t[5],idle_polls_t[5];
@@ -271,9 +272,12 @@ static void trace(void *p, const char *module, unsigned ordinal, const char *nam
      * installer that polls PeekMessage for its timer would wait forever.
      * CIUKI_APP16_POLL_TICK lets each USER.PeekMessage, GetTickCount and
      * GetCurrentTime poll take 1 ms. */
-    static int poll_tick=-1;if(poll_tick<0)poll_tick=getenv("CIUKI_APP16_POLL_TICK")!=0;
-    /* A delay loop polls USER.GetTickCount (13) or GetCurrentTime (15). */
-    if(poll_tick && !strcmp(module,"USER") && (ordinal==109 || ordinal==13 || ordinal==15))ui_kernel_pause(1);
+    static int poll_tick=-1;if(poll_tick<0)poll_tick=getenv("CIUKI_APP16_POLL_TICK")?(atoi(getenv("CIUKI_APP16_POLL_TICK"))>1?atoi(getenv("CIUKI_APP16_POLL_TICK")):1):0;
+    /* A delay loop polls USER.GetTickCount (13) or GetCurrentTime (15).
+     * win16fix: CIUKI_APP16_POLL_TICK=N (N>1) lets each poll take N ms, the
+     * pace of the trial machine (timers and the stub's 90 ms animation fire
+     * while it works, as they do there). */
+    if(poll_tick && !strcmp(module,"USER") && (ordinal==109 || ordinal==13 || ordinal==15))ui_kernel_pause((uint32_t)poll_tick);
     /* Win16 GetMessage/PeekMessage/WaitMessage yield to the other tasks
      * (Windows 3.1 SDK); this single-threaded fixture runs a task that
      * WinExec started there, as a parent that waits in its message loop
@@ -295,6 +299,21 @@ static void trace(void *p, const char *module, unsigned ordinal, const char *nam
             script_step++;
         }
     }
+    /* win16fix: CIUKI_APP16_MOTION=N: every N calls of the task the mouse moves over the topmost program window
+     * (the operator's hand on the trial machine while an installer works: DESK_MOTION packets the desktop sends). */
+    static int motion=-1;if(motion<0)motion=getenv("CIUKI_APP16_MOTION")?atoi(getenv("CIUKI_APP16_MOTION")):0;
+    if(motion>0){static unsigned n;if(!(++n%(unsigned)motion))ui_fixture_motion(0,20+(int)(n/(unsigned)motion%40),20+(int)(n/(unsigned)motion%30));}
+    /* win16fix: CIUKI_APP16_REENTER=N: the trial machine's mouse burst. While an original 16-bit
+     * window procedure is inside DefWindowProc, the native USER delivers the next mouse event's
+     * WM_NCHITTEST synchronously to the window under the pointer (user32 input.c point_transparent,
+     * reached from a desktop request's wait pump), whose procedure calls DefWindowProc again: one
+     * nested 16->32->16 level per queued event, N events in the burst (upd12f T23 log: 20 fault
+     * records, a 0x4a-byte LgoBitmapCls frame per level). */
+    static int reenter=-1;if(reenter<0)reenter=getenv("CIUKI_APP16_REENTER")?atoi(getenv("CIUKI_APP16_REENTER")):0;
+    if(reenter>0 && !strcmp(module,"USER") && ordinal==107) {
+        HWND target=FindWindowA("LgoBitmapCls",0);
+        if(target){reenter--;SendMessageA(target,0x84u,0,(LPARAM)((20u)|(20u<<16)));}
+    }
     if(!strcmp(module,"USER") && ordinal==53)capture();
     char key[32], line[96];
     snprintf(key, sizeof key, "%s.%u;", module, ordinal);          /* names differ by table: hash ordinals */
@@ -310,7 +329,7 @@ static void trace(void *p, const char *module, unsigned ordinal, const char *nam
             const struct ciuki_w32_win16_args *f=&active->state[task].frame;uint32_t linear;
             if(!w16_linear32(&active->selectors,(struct w16_address32){f->esp&0xffffu,f->ss,0},20,false,&linear)) {
                 const uint8_t *r=w16_mock_memory_ops.pointer(&a->mock,linear,20),*b=r?r+4:0;
-                if(r)fprintf(stderr," from %02x%02x:%02x%02x",r[3],r[2],r[1],r[0]);
+                if(r)fprintf(stderr," from %02x%02x:%02x%02x sp=%04x",r[3],r[2],r[1],r[0],(unsigned)(f->esp&0xffffu));
                 if(b){fprintf(stderr," [");for(unsigned n=0;n<16;n+=2)fprintf(stderr,"%s%02x%02x",n?" ":"",b[n+1],b[n]);fprintf(stderr,"]");}
                 /* OpenFile/_lopen/LoadLibrary/WinExec name: the far pointer named by the import's argument layout. */
                 unsigned at=!strcmp(line,"KERNEL.74 OpenFile")?6:!strcmp(line,"KERNEL.85 _lopen")?2:!strcmp(line,"KERNEL.95 LoadLibrary")?0:
@@ -1018,6 +1037,8 @@ static void defaults_fire(void) {
         fprintf(stderr,"APP16_DEFAULTS script %s\n",item);
     } else {ui_fixture_enter(0);fprintf(stderr,"APP16_DEFAULTS enter %u\n",defaults_sent);}
 }
+/* win16fix: the host's diagnostic op (production main.c ui_diagnostic logs it on the serial line). */
+static void host_diagnostic(void *p,const char *reason,uint32_t error) {(void)p;printf("APP16_DIAGNOSTIC %s:%u\n",reason,error);}
 /* fx-inst-win16: a dynamic lookup (GetProcAddress, LoadLibrary of a builtin export) with its name and result. */
 static void demand_trace(void *p,const char *module,unsigned ordinal,const char *name,int ok) {
     (void)p;if(getenv("CIUKI_APP16_LIVETRACE"))fprintf(stderr,"LOOKUP %s %s %u %s\n",ok?"hit":"MISS",module,ordinal,name);
@@ -1130,7 +1151,7 @@ int app16_main(int argc, char **argv)
     x86run_init(&a->cpu, &a->mock);
     struct w16_host_ops ops = { .tid = tid, .wait = wait_word, .wake = wake_word, .pause = pause_cpu,
                                 .resolve = resolve, .probe = probe, .fault = fault, .trace = trace };
-    ops.demand = demand_trace; ops.dos = dos; ops.queue_count = queue_count; ops.worker = harness_worker; task_count = 0; phys_fiber = 0; children = 0; memset(fibers,0,sizeof fibers);
+    ops.demand = demand_trace; ops.diagnostic = host_diagnostic; ops.dos = dos; ops.queue_count = queue_count; ops.worker = harness_worker; task_count = 0; phys_fiber = 0; children = 0; memset(fibers,0,sizeof fibers);
     ops.load32 = load32; ops.free32 = free32; ops.proc32 = proc32; ops.call32 = call32; ops.call_sl = call_sl; thunk32_uses = 0; flat32 = 0;
     ops.launch_pe = launch_pe; launches = 0;
     uint32_t e = w16_host_init(h, &ops, a, &w16_mock_memory_ops, &a->mock, &w16_ldt_mock_ops, &a->mock,

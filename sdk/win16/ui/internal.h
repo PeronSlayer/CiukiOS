@@ -27,7 +27,21 @@ enum w16ui_control {
     W16UI_CONTROLS
 };
 enum w16ui_procedure_kind { W16UI_PROC_WINDOW, W16UI_PROC_DIALOG, W16UI_PROC_TIMER, W16UI_PROC_WORDBREAK, W16UI_PROC_ABORT };
+/* win16fix: W16UI_DEPTH bounds nested 32->16 callback levels (window, dialog,
+ * timer and word-break procedures entered from native USER), the contract's
+ * 32 levels per task (win16-subsystem-contract.md "Bounds"), counted in
+ * w16ui.callback_depth. A level past it is not delivered and its sender gets
+ * 0, as Wine 10.0 dlls/win32u/message.c dispatch_win_proc_params does past
+ * MAX_WINPROC_RECURSION; it never ends the group. The 16->32 API scopes of
+ * one level (the export, its SendMessage/DefWindowProc, the callback entry)
+ * are counted in w16ui.depth against W16UI_SCOPES only, a runaway guard that
+ * a bounded callback depth cannot reach. Before, the scopes were counted
+ * against W16UI_DEPTH: an original window procedure nesting through
+ * DefWindowProc (InstallShield's LgoBitmapCls under a mouse burst, upd12f)
+ * stopped after 20 levels, well inside the 32 callback levels, with the fatal
+ * win16-callback-depth. */
 enum { W16UI_HANDLES = 2048, W16UI_CALLBACKS = 512, W16UI_DEPTH = 32,
+       W16UI_SCOPES = 4 * W16UI_DEPTH + 16,
        W16UI_COPY_LIMIT = 65536, W16UI_INVALID_HANDLE = 6,
        W16UI_BAD_POINTER = 487, W16UI_SYNC_ONLY = 1159,
        W16UI_UNSUPPORTED = 50, W16UI_NO_MEMORY = 8 };
@@ -152,6 +166,7 @@ struct w16ui {
     uint32_t group_handles;
     uint32_t error;
     uint32_t depth;
+    uint32_t callback_depth;   /* win16fix: nested 32->16 callback levels (W16UI_DEPTH) */
     uint32_t dying;
     uint32_t copies;
     const char *reason;
@@ -202,6 +217,7 @@ struct w16ui_scope {
     uint32_t native_global_count;
     uintptr_t native_global_unlock;
     uintptr_t native_global_free;
+    uint32_t declined;   /* win16fix: a message a 16-bit caller cannot deliver; the call returns 0 */
 };
 void w16ui_init(struct w16ui *, const struct w16ui_ops *, void *, uint32_t);
 int w16ui_fail(struct w16ui *, uint32_t, const char *);
@@ -229,6 +245,7 @@ int w16ui_send(struct w16ui *, const struct w16ui_message *, WNDPROC, int, uint3
 int w16ui_dispatch(struct w16ui *, const struct w16_msg *, uint32_t *);
 int w16ui_bind_controls(struct w16ui *);
 int w16ui_pack16(struct w16ui *, const struct w16ui_call *, struct w16ui_message *);
+int w16ui_deliverable16(unsigned);
 int w16ui_call16(struct w16ui *, uint32_t, uint16_t, const struct w16ui_call *, intptr_t *);
 int w16ui_call16_as(struct w16ui *,uint32_t,uint16_t,unsigned,const struct w16ui_call *,intptr_t *);
 void *w16ui_scope_block(struct w16ui *, struct w16ui_scope *, uint32_t);

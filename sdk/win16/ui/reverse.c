@@ -10,9 +10,12 @@ int w16ui_pack16(struct w16ui *c, const struct w16ui_call *a, struct w16ui_messa
     uint16_t msg = (uint16_t)a->message, h = 0, g = 0;
     unsigned kind = w16ui_message_class(msg);
     uint16_t control = w16ui_control16(msg);
-    if (kind == W16UI_UNKNOWN && control == msg && !(msg >= 0x132 && msg <= 0x138))
-        return w16ui_fail(c,50,"win16-message-unclassified-or-not-delivered");
-    if (kind == W16UI_DROP) return w16ui_fail(c,50,"win16-message-not-delivered");
+    /* win16fix: a message number the table does not list reaches the 16-bit procedure
+     * unchanged, wParam truncated to 16 bits (Wine 10.0 dlls/user.exe16/message.c
+     * WINPROC_CallProc32ATo16, "default: ret = callback( HWND_16(hwnd), msg, wParam, lParam,
+     * result, arg )"); its DefWindowProc16 gives lParam back unchanged (messages.c).
+     * A listed Win32-only message (DROP) is still not delivered: w16ui_deliverable16. */
+    if (kind == W16UI_DROP && control == msg) return w16ui_fail(c,50,"win16-message-not-delivered");
     if(kind==W16UI_TRANSFER)return w16ui_dde16(c,a,m);
     if (kind == W16UI_POINTER || kind == W16UI_RETAINED || kind == W16UI_TRANSFER)
         return w16ui_fail(c,50,"win16-reverse-message-needs-scope");

@@ -26,6 +26,9 @@ struct w16_host_ops {
     void (*fault)(void *, const struct ciuki_w32_win16_args *, const char *);
     void (*trace)(void *, const char *, unsigned, const char *);
     void (*demand)(void *, const char *, unsigned, const char *, int);
+    /* win16fix: a USER bridge refusal the group survives (reason, error), e.g. a nested
+     * callback level past W16UI_DEPTH declined with 0; null in fixtures that do not log. */
+    void (*diagnostic)(void *, const char *, uint32_t);
     void (*nudge)(void *, uint32_t);
     void (*ack_nudge)(void *);
     /* Join the prior native worker before its task slot is overwritten. */
