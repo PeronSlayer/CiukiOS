@@ -10,6 +10,7 @@
 #include "../../../fs/fs_port.h"
 #include <ciuki/selftest.h>
 #include "savage3d.h"
+#include <ciuki/system_settings.h>
 static struct savage3d_device device;
 static struct vfs *marker_vfs;
 static volatile uint8_t *linear, *aperture;
@@ -24,6 +25,9 @@ static bool cache_borrowed, stopping, probe_active, revalidation_pending, cache_
 static uint32_t scheduled_generation;
 static uint64_t runtime_triangles, runtime_copies, runtime_scanouts;
 static uint64_t runtime_downloads, runtime_download_pixels, runtime_uploads, runtime_upload_pixels, runtime_upload_skips, runtime_transfer_slices;
+/* fx-glperf2 trial evidence: native ring batches and drains, deferred
+ * presentation copies executed on demand, scanout read-backs. */
+static uint64_t runtime_native_batches, runtime_native_drains, runtime_materialized, runtime_captures, runtime_deferred;
 /* Raster evidence survives scanout generations, never a different device or
  * firmware VRAM layout. The layout key is deliberately stricter than PCI ID. */
 static struct {
@@ -547,6 +551,12 @@ static void return_heap(void *ctx)
         device.downloads-runtime_downloads,device.download_pixels-runtime_download_pixels,device.uploads-runtime_uploads,
         device.upload_pixels-runtime_upload_pixels,device.upload_skips-runtime_upload_skips,
         device.transfer_slices-runtime_transfer_slices,e);
+    uint64_t deferred=device.consumer ? device.consumer->deferred_copies : 0;
+    if (deferred>=runtime_deferred) deferred-=runtime_deferred; /* else a new service */
+    klog("[3d] runtime ring generation=%u present_overlap=%u native_batches=%llu native_drains=%llu deferred_copies=%llu materialized=%llu captures=%llu",
+        device.generation,device.present_overlap ? 1u : 0u,device.native_batches-runtime_native_batches,
+        device.native_drains-runtime_native_drains,deferred,
+        device.materialized-runtime_materialized,device.captures-runtime_captures);
 }
 static int reserve_heap(void *ctx)
 {
@@ -585,6 +595,12 @@ static int reserve_heap(void *ctx)
         runtime_triangles=device.triangles; runtime_copies=device.copies; runtime_scanouts=device.scanouts;
         runtime_downloads=device.downloads; runtime_download_pixels=device.download_pixels;
         runtime_uploads=device.uploads; runtime_upload_pixels=device.upload_pixels; runtime_upload_skips=device.upload_skips; runtime_transfer_slices=device.transfer_slices;
+        runtime_native_batches=device.native_batches; runtime_native_drains=device.native_drains;
+        runtime_materialized=device.materialized; runtime_captures=device.captures;
+        runtime_deferred=device.consumer ? device.consumer->deferred_copies : 0;
+        /* fx-glperf2: native jobs use the retained ring under the same
+         * display3d.cfg switch as the Mesa presentation (default off). */
+        device.present_overlap=system_present_overlap_switch(); device.engine->drm_overlap=device.present_overlap;
         klog("[3d] runtime state=reserve generation=%u width=%u height=%u heap_first=%u heap_bytes=%u texture_bytes=%u transfer_bound_us=%u revalidate_bound_us=%u mode_ready_bound_us=%u",
             device.generation,device.mode_width,device.mode_height,device.heap.first,device.heap.bytes,device.texture_bytes,
             SAVAGE3D_READBACK_US,SAVAGE3D_REVALIDATE_US,SAVAGE3D_MODE_READY_US);

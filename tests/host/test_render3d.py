@@ -290,6 +290,11 @@ class RenderTests(unittest.TestCase):
     def test_mesa_async(self):
         self.run_shader_case("mesa-async")
 
+    def test_glperf2(self):
+        # fx-glperf2: one blit per frame (deferred presentation copy, front
+        # on the scanout) and native jobs on the retained ring.
+        self.run_shader_case("glperf2")
+
     def test_review4(self):
         self.run_shader_case("review4")
 
@@ -353,7 +358,7 @@ class RenderTests(unittest.TestCase):
             'src/kernel/drivers/video/render3d_native.c',
             'src/kernel/drivers/video/s3savage/savage3d.c',
             'src/kernel/drivers/video/drm/drm.c'],args=[case],
-            flags=['-DSAVAGE_ASYNC_TEST'] if case=='mesa-async' else [])
+            flags=['-DSAVAGE_ASYNC_TEST'] if case in ('mesa-async','glperf2') else [])
 
     def test_registry(self):
         # Backend directive order; registration never implies qualification.

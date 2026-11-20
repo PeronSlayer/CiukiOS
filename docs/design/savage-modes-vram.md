@@ -120,6 +120,17 @@ scanout copy only reads its source; that source was sampled by the COPY job
 of the same frame, and its full pages are still read by every download. T23
 b768d41c measured the native full-screen presentation at 10.7 ms per frame
 (`[display] present ... us=10748`) with 2048 uncached guard reads inside it.
+Amendment fx-glperf2 (2026-11-20): the lead confirmed the sampled native
+scanout guards (directive fx-glperf2 item 3). Because the presentation COPY
+job is now deferred (one copy per frame,
+[savage-async-submission.md](savage-async-submission.md#native-render3d-jobs-and-the-one-copy-presentation-fx-glperf2-2026-11-20)),
+the per-frame sample moves to the scanout: the source and every other
+resident attachment of the presenting service (colour, depth, linear front;
+16 words per guard page, both pages), 96 uncached reads for one context.
+Textures are never an engine destination and keep their complete checks on
+upload. On the retained ring (`present_overlap=1`) the sample is taken when
+the previous presentation is proven complete, so an overrun is detected at
+most one frame later, as for the Mesa client.
 
 **Wire staging (fx-glperf).** A `CIUKI_R3D_PRESENT` record carries no
 payload: the caller no longer allocates and zeroes a `width*height*4`
