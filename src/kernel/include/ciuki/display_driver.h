@@ -162,6 +162,11 @@ struct display_driver {
     /* Stopped/revoked framebuffer transaction, outside presenter. */
     int (*dpms)(const struct fb_device *, unsigned mode);
     int (*power)(const struct fb_device *, bool resume);
+    /* Optional, self-test worker context only: the driver's own hardware 3D
+     * qualification probe for the device it owns. Returns -ENOSYS when the
+     * driver has no probe for this device (the generic render3d report is
+     * used instead), otherwise 0 or a negative errno of the probe. */
+    int (*qualify_3d)(const struct pci_func *, const struct fb_device *);
 };
 #define DISPLAY_CHECK_CURSOR (1u << 4)
 /* Selection is read-only, before any activation. Ambiguous PCI ownership

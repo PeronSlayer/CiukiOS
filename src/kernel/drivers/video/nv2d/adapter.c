@@ -382,11 +382,20 @@ static int selftest(uint64_t deadline, void (*line)(void *, const char *), void 
     if (line) line(ctx,e ? "Native comparison failed/refused; no software replay" : "Native FILL/COPY/PATTERN/WRITE and cursor readback passed");
     return e;
 }
+/* fx-mesanv stage 2: on an NV04-NV2x board the 3D qualification is the
+ * hardware probe of the nouveau port (the only path that admits the DRM
+ * driver for this boot); other boards use the generic report. */
+int nv2d_mesa_probe(uint32_t generation) __attribute__((weak)); /* absent from host fixtures */
+static int qualify_3d(const struct pci_func *p,const struct fb_device *fb)
+{
+    if(!nv2d_mesa_probe||p->device<0x0020||p->device>=0x0300) return -ENOSYS;
+    return nv2d_mesa_probe(fb->generation);
+}
 const struct display_driver nv2d_driver={
     .render3d=&render_family,
     .id="nv2d",.attempt_files={"C:/system/settings/nv2d%04x.cfg"},.name="NVIDIA TNT-GeForce6",.matches=nv2d_matches,
     .match_count=ARRAY_SIZE(nv2d_matches),.framebuffer_bar=1,.probe=probe,.eligible=eligible,
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end,
     .attempt_failed=attempt_failed,.record=record,.quarantine=quarantine,.summary=summary,
-    .snapshot=snapshot,.check_begin=check_begin,.selftest=selftest,.cursor_test=cursor_test
+    .snapshot=snapshot,.check_begin=check_begin,.selftest=selftest,.cursor_test=cursor_test,.qualify_3d=qualify_3d
 };
