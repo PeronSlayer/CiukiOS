@@ -2736,7 +2736,7 @@ static void draw_taskbar(struct desktop *d, struct desk_box clip)
         struct du_canvas bc = canvas(d, part);
         struct du_rect r = {button.x + 1, button.y, button.w - 2, button.h};
         /* fx-owned-dialogs: a task whose dialog is active shows its button pressed. */
-        int active = (desk_task_active(d, i) && !d->clients[i].minimized) != !!d->clients[i].flash;
+        int active = (desk_task_active(d, i) && !d->clients[i].minimized) != !!(d->clients[i].flash || d->clients[i].tray_flash);
         int hot=d->sh.hover_target==16+i;
         struct desk_paint p=painter(&bc);
         desk_paint_task(&p,r.x,r.y,r.w,r.h,
@@ -5485,7 +5485,7 @@ void desk_shell_reconcile(struct desktop *d)
         const struct desk_client *c=&d->clients[i];
         if (now.box.w>0) {
             now.icon=client_icon(d,i);
-            now.flags=((desk_task_active(d,i) && !c->minimized) != !!c->flash ? 1u : 0u)|(d->sh.hover_target==16+i ? 2u : 0u)|(c->minimized ? 4u : 0u)|
+            now.flags=((desk_task_active(d,i) && !c->minimized) != !!(c->flash || c->tray_flash) ? 1u : 0u)|(d->sh.hover_target==16+i ? 2u : 0u)|(c->minimized ? 4u : 0u)|
                 (d->sh.taskbar_key && d->sh.task_pick==i ? 8u : 0u);
             snprintf(now.title,sizeof(now.title),"%s",c->closing ? _("Closing...") : c->unresponsive ? _("Not responding") : c->title);
         }
@@ -5774,7 +5774,7 @@ static int internal_open(struct desktop *d, int kind, int notice)
             d->clients[k].order++;
         if (d->sh.bar_order>=order) d->sh.bar_order++;
         d->order++; c->order=order;
-        if (!status) { c->flash=1; c->notice_flash_ns=d->now_ns+500000000ull; }
+        if (!status) desk_notice_attention(d,i);
         desk_v3_restack(d);
     }
     damage(d, desk_outer(c));
@@ -7004,13 +7004,7 @@ void desk_shell_tick(struct desktop *d)
     web_sync(d);
     web_point_tick(d);
     service_notice_next(d);
-    for (int i=0;i<DESK_CLIENTS;i++) {
-        struct desk_client *c=&d->clients[i];
-        if (c->window && c->notice_flash_ns && d->now_ns>=c->notice_flash_ns) {
-            c->flash^=1; c->notice_flash_ns=d->now_ns+500000000ull;
-            damage(d,desk_task_button(d,i));
-        }
-    }
+    for (int i=0;i<DESK_CLIENTS;i++) desk_notice_attention_tick(d,i);   /* fx-instfocus: taskbar button only, bounded */
     band_scroll(d);
     slow_rename_tick(d);
     int run=-1,edited=d->sh.icon_editing>=0 ? d->sh.icon_editing :

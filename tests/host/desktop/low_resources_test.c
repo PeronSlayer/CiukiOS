@@ -202,7 +202,7 @@ static void foreground_notice(unsigned mode, int win32, int kind)
         if (d.clients[i].window && d.clients[i].internal==DESK_INTERNAL_MESSAGE) notice=i;
     assert(notice>=0 && d.focus==foreground && d.keys[0x1e]);
     struct desk_client *n=&d.clients[notice];
-    assert(!n->minimized && !n->owner_id && n->flash && n->notice_flash_ns);
+    assert(!n->minimized && !n->owner_id && !n->flash && n->tray_flash && n->notice_flash_ns);
     assert(n->order<app->order && desk_modal_target(&d,foreground)==foreground);
     struct desk_box button=desk_task_button(&d,notice); assert(button.w>0 && button.h>0);
     wm_frame("background notice below foreground");
@@ -221,13 +221,13 @@ static void foreground_notice(unsigned mode, int win32, int kind)
     }
     assert(held==2 && enter==2 && escape==2);
     d.now_ns=n->notice_flash_ns; desk_shell_tick(&d);
-    assert(!n->flash && d.focus==foreground); wm_frame("notice taskbar flash off");
+    assert(!n->tray_flash && !n->flash && d.focus==foreground); wm_frame("notice taskbar flash off");
     d.now_ns=n->notice_flash_ns; desk_shell_tick(&d);
-    assert(n->flash && d.focus==foreground); wm_frame("notice taskbar flash on");
+    assert(n->tray_flash && !n->flash && d.focus==foreground); wm_frame("notice taskbar flash on");
     if (kind==5) /* An exposed caption also activates the notice directly. */
         click(n->frame.x+n->frame.w-80,n->frame.y+DESK_TITLE/2,CIUKI_BUTTON_LEFT);
     else click(button.x+button.w/2,button.y+button.h/2,CIUKI_BUTTON_LEFT);
-    assert(d.focus==notice && !n->flash && !n->notice_flash_ns && n->order>app->order);
+    assert(d.focus==notice && !n->flash && !n->tray_flash && !n->notice_flash_ns && n->order>app->order);
     wm_frame("user activates notice");
     tap(DU_KEY_ESC); if (d.sh.notification.active) tap(DU_KEY_ESC);
     if (kind==LR_LOW_DISK || kind==LR_FULL_DISK) {
@@ -316,7 +316,7 @@ static void confirmation_notice(unsigned mode, int yes)
     assert(d.focus==owner && d.sh.notice_count==2 && !strcmp(d.sh.message_title,"Service error"));
     int notice=-1;
     for (int k=0;k<DESK_CLIENTS;k++) if (d.clients[k].internal==DESK_INTERNAL_MESSAGE) notice=k;
-    assert(notice>=0 && !d.clients[notice].owner_id && d.clients[notice].flash);
+    assert(notice>=0 && !d.clients[notice].owner_id && d.clients[notice].tray_flash && !d.clients[notice].flash);
     desk_drop_client(&d,notice); desk_shell_tick(&d);
     assert(d.focus==owner && d.v3_dialog_kind==2 && d.v3_dialog_pid==700 && d.v3_restart_flags==9);
     for (int k=0;k<DESK_CLIENTS;k++) if (d.clients[k].internal==DESK_INTERNAL_MESSAGE) desk_drop_client(&d,k);
@@ -338,8 +338,8 @@ static void startup_window(unsigned mode, int busy)
     struct fake_app *a=last_app; app_spawned(a); app_create_window(a);
     int w=a->slot;
     assert(w>=0 && d.clients[w].launch_origin==DESK_LAUNCH_STARTUP);
-    if (busy) assert(d.focus==foreground && d.clients[w].order<d.clients[foreground].order && d.clients[w].flash);
-    else assert(d.focus==w && !d.clients[w].flash);
+    if (busy) assert(d.focus==foreground && d.clients[w].order<d.clients[foreground].order && d.clients[w].tray_flash && !d.clients[w].flash);
+    else assert(d.focus==w && !d.clients[w].flash && !d.clients[w].tray_flash);
     wm_frame("logon window shown without taking the foreground");
     wm_end();
 }
@@ -364,7 +364,7 @@ static void late_autoplay_window(unsigned mode, int win32, int exclusive)
     else { app_create_window(a); notice=a->slot; }
     assert(notice>=0 && d.clients[notice].launch_origin==DESK_LAUNCH_AUTOPLAY);
     assert(d.focus==foreground && d.keys[0x1e] && d.clients[notice].order<d.clients[foreground].order);
-    assert(d.clients[notice].flash && d.clients[notice].notice_flash_ns && d.v3_lease_state==(unsigned)exclusive);
+    assert(d.clients[notice].tray_flash && !d.clients[notice].flash && d.clients[notice].notice_flash_ns && d.v3_lease_state==(unsigned)exclusive);
     if (win32) {
         wm_v3_activate(notice,1);
         assert(d.focus==foreground && d.keys[0x1e] && d.v3_lease_state==(unsigned)exclusive);
@@ -373,10 +373,98 @@ static void late_autoplay_window(unsigned mode, int win32, int exclusive)
     key(0x1e,0); wm_frame("late AutoPlay window is shown without activation");
     struct desk_box button=desk_task_button(&d,notice);
     click(button.x+button.w/2,button.y+button.h/2,CIUKI_BUTTON_LEFT);
-    assert(d.focus==notice && !d.clients[notice].flash && !d.clients[notice].notice_flash_ns);
+    assert(d.focus==notice && !d.clients[notice].flash && !d.clients[notice].tray_flash && !d.clients[notice].notice_flash_ns);
     wm_end();
 }
 
+/* fx-instfocus: acc-installers inno2/inno3 (QEMU, 2026-11-20). The logon
+ * Welcome window holds the focus when the installer CD arrives, so the
+ * AutoPlay prompt is shown below it; the installer started from Run shows its
+ * MessageBox, which the desktop focuses. The prompt's attention must stay on
+ * its taskbar button (three highlights, then steady: Windows' FLASHW_TRAY with
+ * ForegroundFlashCount 3); before, its caption was inverted every 500 ms for
+ * ever, and each repaint of that caption changed the screen, so the
+ * acceptance wizard (a key once the screen has been still for 4 s) never
+ * pressed Enter. Here every caption is repainted three times a second (the
+ * shell's icon-generation repaint) for ten seconds and the work area must
+ * not change once; the button is highlighted exactly three times. */
+static uint64_t work_area_hash(void)
+{
+    struct desk_box w=desk_work_area(&d); uint64_t h=1469598103934665603ull;
+    for (int y=w.y;y<w.y+w.h;y++) for (int x=w.x;x<w.x+w.w;x++) { h^=d.pixels[(size_t)y*d.width+(size_t)x]; h*=1099511628211ull; }
+    return h;
+}
+/* Both programs answer the desktop's PINGs (no "Not responding" caption). */
+static void installer_turn(void)
+{
+    turn(100000000ull); app_answer_pings();
+    for (int i=0;i<DESK_CLIENTS;i++) {
+        struct desk_client *c=&d.clients[i];
+        if (c->version!=DESK_V3_VERSION || !c->window || !c->ping_pending) continue;
+        struct ciuki_message pong; v3msg(&pong,DESK_PONG,4,c->v3_id,c->v3_generation);
+        desk_put32(pong.data+16,c->serial); assert(!desk_v3_receive(&d,v3_root,&pong));
+    }
+}
+static void installer_messagebox(unsigned mode)
+{
+    wm_begin(mode,1);
+    d.focus=-1;
+    desk_launch_origin(&d,DESK_LAUNCH_STARTUP,NULL);
+    assert(!desk_task_launch(&d,"files","/mnt/d"));
+    struct fake_app *welcome=last_app; app_spawned(welcome); app_create_window(welcome);
+    int w=welcome->slot; assert(w>=0 && d.focus==w);
+    desk_move(&d,w,8,DESK_TOPBAR+8);
+    d.autoplay_fs=&wm_vfs; assert(!desk_autoplay_prepare(&d));
+    d.clients[w].awaiting_frame=d.clients[w].launch_frame_pending=0;
+    struct desk_autoplay *a=&d.sh.autoplay;
+    a->phase=AP_READY; a->saved=-1; a->active.drive=3;
+    a->active.generation=a->seen[3]=1;
+    snprintf(a->content.root,sizeof(a->content.root),"/mnt/d");
+    desk_autoplay_service(&d); assert(a->open);
+    int prompt=-1;
+    for (int i=0;i<DESK_CLIENTS;i++) if (d.clients[i].internal==DESK_INTERNAL_AUTOPLAY) prompt=i;
+    assert(prompt>=0 && d.focus==w && d.clients[prompt].order<d.clients[w].order);
+    struct desk_client *n=&d.clients[prompt];
+    assert(!n->flash && n->tray_flash && n->notice_flash_ns && n->notice_flash_ns!=UINT64_MAX);
+    /* Its right part shows beside the Welcome window, as on the trial screen. */
+    desk_move(&d,prompt,(int)d.width-n->frame.w/2,DESK_TOPBAR+40);
+    /* Run starts the installer (origin Run); its first window is the box. */
+    desk_launch_origin(&d,DESK_LAUNCH_RUN,"setup");
+    int box=wm_v3_window(DESK_V3_OVERLAPPED,-1,200,200,220,90);   /* "window ... owner=0 modal=0 ... title=Setup" */
+    assert(box>=0 && d.focus==box && n->order<d.clients[box].order);
+    /* The window opening animation and the first frames end first. */
+    unsigned highlights=(unsigned)n->tray_flash, previous=(unsigned)n->tray_flash;
+    for (unsigned k=0;k<10;k++) {
+        installer_turn(); wm_frame("installer message box over Welcome, AutoPlay behind");
+        if (n->tray_flash && !previous) highlights++;
+        previous=(unsigned)n->tray_flash;
+    }
+    uint64_t still=work_area_hash();
+    for (unsigned k=0;k<100;k++) {
+        installer_turn();
+        if (k%3==0) d.sh.icon_generation--;   /* the shell repaints every caption at its next tick */
+        wm_frame("ten seconds of repaints");
+        assert(work_area_hash()==still);
+        assert(!n->flash && d.focus==box);
+        if (n->tray_flash && !previous) highlights++;
+        previous=(unsigned)n->tray_flash;
+    }
+    assert(highlights==DESK_NOTICE_FLASH_COUNT && n->tray_flash && n->notice_flash_ns==UINT64_MAX);
+    /* The operator's Enter goes to the box's window (and is recorded once). */
+    for (int i=0;i<DESK_CLIENTS;i++) desk_flush(&d,i);
+    fake_sent=0;
+    tap(DU_KEY_ENTER);
+    for (int i=0;i<DESK_CLIENTS;i++) desk_flush(&d,i);
+    unsigned enter=0;
+    for (unsigned i=0;i<fake_sent;i++) {
+        struct desk_packet packet; assert(desk_parse(&fake_messages[i],0,NULL,&packet));
+        if (packet.opcode!=DESK_KEY || packet.event.code!=DU_KEY_ENTER) continue;
+        assert(packet.window_id==d.clients[box].v3_id && packet.generation==d.clients[box].v3_generation);
+        enter++;
+    }
+    assert(enter==2 && d.key_record_window==d.clients[box].window_id && d.focus==box);
+    wm_end();
+}
 static void notice_records(void)
 {
     const char *title="Low disk space";
@@ -416,6 +504,7 @@ int main(void)
         for (int win32=0;win32<2;win32++) for (int exclusive=0;exclusive<2;exclusive++)
             late_autoplay_window(m,win32,exclusive);
         startup_window(m,0); startup_window(m,1);
+        installer_messagebox(m);
         for (int win32=0;win32<2;win32++) for (int kind=LR_LOW_DISK;kind<=5;kind++)
             foreground_notice(m,win32,kind);
     }

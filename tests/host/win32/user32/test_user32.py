@@ -161,6 +161,7 @@ class User32Tests(unittest.TestCase):
         self.assertIn('TRACE fx-hlplay round 4 DirectDraw on a 5:5:5 lease: primary and GetDisplayMode report 7C00/3E0/1F',output)
         self.assertIn('PASS IMM production USER:',output)
         self.assertIn('PASS w32r4 deactivation bounded:',output)  # fx-gap61 w32r4 richole stall
+        self.assertIn('PASS fx-instfocus MessageBox focus and keys:',output)  # acc-installers inno2/inno3
         self.assertNotIn('imm32.dll!',output)
         self.assertIn('[win32] exit pid=',output)
         for line in ('TRACE window order','TRACE display seam','TRACE lifecycle','TRACE SystemParametersInfo',

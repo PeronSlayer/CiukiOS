@@ -6084,6 +6084,7 @@ static void test_production_gdi(void) {
 #include "w98func2_test.inc"
 #include "w32r4_test.inc"
 #include "deactivate_test.inc"
+#include "instfocus_test.inc"
 /* fx-exeicons: a captioned top-level window tells the desktop its icon
  * (DESK_V3_WINDOW_ICON, 32 then 16 px, one surface each): WM_SETICON, else
  * the class icon; WM_GETICON answers the WM_SETICON icons, ICON_SMALL2 the
@@ -7278,6 +7279,7 @@ static void run(void) {
   test_shell_restart();
   test_imm();
   test_modal_prompt_wire();
+  test_instfocus();
   test_lifecycle();
   test_victim_send_frame();
   test_class_table();

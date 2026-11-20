@@ -275,7 +275,17 @@ struct desk_client {
     struct nc_spec notify_draft;
     uint32_t notify_serial, notify_body;
     int flash;                    /* G18: visual inversion, never activation */
-    uint64_t notice_flash_ns;     /* service notice attention until explicit activation */
+    /* fx-instfocus: a window shown without the activation (a background
+     * service notice, a late AutoPlay or logon window) asks for attention
+     * on its taskbar button only, as Windows does when it refuses a
+     * foreground switch (FlashWindowEx FLASHW_TRAY, uCount =
+     * SPI_GETFOREGROUNDFLASHCOUNT, then the button stays highlighted): its
+     * caption keeps the inactive colours. notice_flash_ns: the next toggle,
+     * UINT64_MAX once the button is steady, 0 when activated; tray_flash:
+     * the button's highlight; notice_flashes: toggles left. */
+    uint64_t notice_flash_ns;
+    int tray_flash;
+    unsigned notice_flashes;
     int initial_show;             /* shortcut Run state, consumed on CREATE */
     unsigned launch_origin;      /* retained through asynchronous presentation */
     int launch_origin_pending;   /* Win32 PID result has not been published yet */
@@ -619,6 +629,9 @@ struct desktop {
     int (*mail_send)(struct desktop *,const char *); /* fx-gap61 axr3: File > Send of Paint and WordPad: absolute path of the one attachment; 0 queued, -errno */
     struct desk_ops ops;
     int display, input, output, focus, drag;
+    /* fx-instfocus: the window that received the last key press recorded by
+     * "[desktop] keys" (one record per change of the keyboard's recipient). */
+    uint32_t key_record_window;
     int v3_pointer_window; /* slot + 1, zero means no capture/clip */
     unsigned v3_cursor_id, v3_cursor_slot, v3_cursor_hidden;
     uint32_t v3_lease_window, v3_lease_generation, v3_lease_state, v3_lease_pid;
@@ -1345,6 +1358,15 @@ void desk_modal_alert(struct desktop *, int modal);
 void desk_modal_alert_tick(struct desktop *);
 uint64_t desk_modal_alert_deadline(const struct desktop *);
 #define DESK_ALERT_FLASH_NS 70000000ull
+/* fx-instfocus: the taskbar attention of a window shown without the
+ * activation. Windows 98/2000 default ForegroundFlashCount = 3 (Microsoft
+ * Learn, SystemParametersInfo SPI_GETFOREGROUNDFLASHCOUNT): three
+ * highlights, 500 ms apart (the desktop's former notice cadence), then the
+ * button stays highlighted until the user activates the window. */
+#define DESK_NOTICE_FLASH_COUNT 3u
+#define DESK_NOTICE_FLASH_NS 500000000ull
+void desk_notice_attention(struct desktop *, int index);   /* shown below the foreground: start the taskbar attention */
+void desk_notice_attention_tick(struct desktop *, int index); /* the shell's turn: advance it when due */
 /* The task (root owner) of slot i is active: i or a window it owns has the focus. */
 int desk_task_active(const struct desktop *, int index);
 /* fx-owned-dialogs-2: the slot of window id (or -1); the no-activate pop-ups
