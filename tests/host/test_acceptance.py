@@ -2781,7 +2781,7 @@ class RunnerIntegrationTests(unittest.TestCase):
             result, directory = self.run_case(c, records=records, on_key={'t': after_t})
         self.assertEqual(result['outcome'], 'pass', result.get('reason'))
         evidence = result['acceptance']['selftest']
-        self.assertEqual(evidence['counts'], {'PASS': 39, 'SKIP': 1, 'PASS*': 0, 'FAIL': 0})
+        self.assertEqual(evidence['counts'], {'PASS': 41, 'SKIP': 1, 'PASS*': 0, 'FAIL': 0})   # fx-gap61 round 4: 42 checks (NW-1 PCI ID added)
         self.assertIn('timing', evidence)
         self.assertEqual(exports, [(512, 6000 * 512)])
         self.assertFalse((directory / 'run.qcow2').exists())
