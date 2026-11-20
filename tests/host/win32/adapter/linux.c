@@ -203,7 +203,7 @@ void host_init(void) {
     host.services = (struct w32_services){
         &host, allocate,  release,   map,        protect,          unmap,     open_file, close_file,
         tid,   wait_word, wake_word, diagnostic, continue_context, terminate, invoke, 0, 0, 0, 0, 0, 0,
-        0 /* fx-exitproc process_exit: never */};
+        0 /* fx-exitproc process_exit: never */, 0 /* fx-dllcache open_image: open */};
     host.teb.Tib.ExceptionList = (void *)~(uintptr_t)0;
     ULONG esp;
     __asm__ volatile("movl %%esp,%0" : "=r"(esp));

@@ -261,6 +261,42 @@ int file_stream_open_as(struct px_node *cwd, const struct security_subject *, co
                         struct ciuki_file *);
 /* Same resolution/authorization without a snapshot (cached-image reuse). */
 int file_image_authorize(struct px_node *cwd, const struct security_subject *, const char *);
+/* fx-dllcache: the content version of an executable image, the Win32 image
+ * cache's key (imagecache.c). FAT: the f3-51c version of its location
+ * (volume attachment and media generation, write generation, first
+ * cluster, size, write stamp); a read-only volume: the object under the
+ * drive's attachment generation. Equal keys denote the same bytes for this
+ * session; network files and devices have no key. vfs/volume are compared,
+ * never dereferenced by the cache. */
+enum { FILE_IMAGE_KEY_FAT = 1, FILE_IMAGE_KEY_RO = 2 };
+struct file_image_key {
+    void *vfs, *volume;
+    uint64_t mount, write_generation, object;
+    uint32_t kind, drive, drive_generation, parent, index, first, size;
+    uint16_t write_date, write_time;
+};
+static inline bool file_image_key_equal(const struct file_image_key *a, const struct file_image_key *b)
+{
+    return a->kind && a->kind == b->kind && a->vfs == b->vfs && a->volume == b->volume && a->mount == b->mount &&
+        a->write_generation == b->write_generation && a->object == b->object && a->drive == b->drive &&
+        a->drive_generation == b->drive_generation && a->parent == b->parent && a->index == b->index &&
+        a->first == b->first && a->size == b->size && a->write_date == b->write_date && a->write_time == b->write_time;
+}
+/* Resolution, READ|EXEC authorization, share and mandatory-lock checks of
+ * an image open, without reading: the key of the object (-EOPNOTSUPP when
+ * it has none). Every cached load passes here: the cache is never a grant. */
+int file_image_key_as(struct px_node *cwd, const struct security_subject *, const char *, struct file_image_key *);
+/* file_image_open_as(whole=false) plus the key of the bytes read (kind 0
+ * when they belong to no stable version). */
+int file_image_open_keyed_as(struct px_node *cwd, const struct security_subject *, const char *, struct ciuki_file *,
+                             struct file_image_key *);
+/* Still the same bytes (no write, truncation, rename, unlink, dismount or
+ * media change since), without resolving the path again. */
+bool file_image_key_current(const struct file_image_key *);
+/* A VFS counter watch on a FAT key, so later unrelated changes cannot
+ * evict its write generation to the change floor (serial 0: none needed). */
+int file_image_key_watch(const struct file_image_key *, uint64_t *serial);
+void file_image_key_unwatch(const struct file_image_key *, uint64_t serial);
 /* The process's retained subject; NULL (denied) when it has none. Only a
  * standalone harness without proc/security.c attributes to PX_KERNEL. */
 const struct security_subject *px_process_subject(const struct process *);

@@ -219,6 +219,10 @@ void w32_kernel_model_init(const char *root, uint32_t *pid, uint32_t *tid) {
     record_va = a.address;
     static const struct ciuki_file_ops ops = {.open = disk_open};
     proc_set_file_ops(&ops);
+    /* fx-dllcache: the real ntdll loader through W32_LDR_HEADERS and
+     * W32_LDR_IMAGE|W32_LDR_CACHED (the modelled key provider of
+     * kernel_core_test.c over these disk files). */
+    model_keys = getenv("W32_MODEL_IMAGE_CACHE") != 0;
     CHECK(strlen(root) < sizeof(model_root));
     strcpy(model_root, root);
     *pid = model_process->pid;
@@ -237,6 +241,13 @@ void w32_kernel_model_finish(void) {
     g_current = &controller;
     proc_discard(model_process);
     if (model_launcher) { proc_discard(model_launcher); model_launcher = 0; }
+    if (model_keys) {
+        printf("IMAGE_CACHE hits=%u misses=%u relocations=%u variants=%u entries=%u\n", image_cache_stats.hits,
+               image_cache_stats.misses, image_cache_stats.relocations, image_cache_stats.variants, image_cache_valid());
+        w32_image_cache_flush();
+        CHECK(!image_cache_valid());
+        model_keys = false;
+    }
     for (unsigned i = 0; i < mirror_count; i++)
         CHECK(!munmap((void *)(uintptr_t)mirrors[i], PAGE_SIZE));
     mirror_count = 0;

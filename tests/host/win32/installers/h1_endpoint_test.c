@@ -51,7 +51,7 @@ static uint8_t provider[]="trusted builtin";
 extern _Thread_local struct w32_teb *w32_model_teb; /* defined by h1_services.c in this build */
 static int open_unused(void *o,const char *n,struct w32_file *f){
     (void)o;assert(!strcmp(n,"/trusted/provider.dll"));provider_opens++;
-    *f=(struct w32_file){provider,sizeof(provider),provider};return 1;
+    *f=(struct w32_file){provider,sizeof(provider),provider,0};return 1;
 }
 static void close_unused(void *o,struct w32_file *f){(void)o;assert(f->cookie==provider);provider_closes++;}
 static void call(void *p,uint32_t n){int32_t status=-999;assert(h1_installer_kernel(p,n,&status) && !status);}
