@@ -45,6 +45,8 @@
 #define MENU_ITEM_DISABLED 2u
 #define MENU_KIND_DOCUMENTS 4      /* shell.h SH_MENU_DOCUMENTS: recent files show their type's icon */
 #define SETTLE_QUIET_MS 700u
+#define FAMILY_MAX 8u
+#define FIXTURES "/System/Win32/Fixtures/"
 
 enum { ID_TITLE = 1, ID_STATUS, ID_COUNTS, ID_SCROLL };
 struct win { uint32_t id, pid, flags; char title[DESK_TITLE_MAX + 1]; char path[DESK_ARG_MAX + 1]; };
@@ -64,6 +66,10 @@ struct app {
     uint32_t list_serial; int list_done, list_error; unsigned list_count, list_received;
     struct win rows[ROWS_MAX]; uint8_t seen[ROWS_MAX];
     struct win snapshot[ROWS_MAX]; unsigned snapshot_count;
+    /* fx-areafix1 (LIFE): the launched process and the processes it started
+     * (Control Panel > Modems runs telephon.exe as its child): the task whose
+     * window the launch opens, as Task Manager attributes it. */
+    uint32_t family[FAMILY_MAX]; unsigned family_count;
 };
 static struct app app;
 
@@ -180,14 +186,39 @@ static int end_task(struct app *a, uint32_t window, uint32_t pid)
     pump(a, du_now() + 3000 * MS, got_reply);
     return a->got ? a->result : -ETIMEDOUT;
 }
-static int process_alive(uint32_t pid)
+static const struct ciuki_proc_record *process_list(int *count)
 {
     static uint8_t buffer[sizeof(struct ciuki_proc_system) + CIUKI_PROCESS_MAX * sizeof(struct ciuki_proc_record)];
-    int n = ciuki_proc_list(buffer, (uint32_t)sizeof(buffer));
+    *count = ciuki_proc_list(buffer, (uint32_t)sizeof(buffer));
+    return (const struct ciuki_proc_record *)(buffer + sizeof(struct ciuki_proc_system));
+}
+static int process_alive(uint32_t pid)
+{
+    int n; const struct ciuki_proc_record *r = process_list(&n);
     if (n < 0) return -1;
-    const struct ciuki_proc_record *r = (const struct ciuki_proc_record *)(buffer + sizeof(struct ciuki_proc_system));
     for (int i = 0; i < n; i++) if (r[i].pid == pid) return 1;
     return 0;
+}
+static int family_has(const struct app *a, uint32_t pid)
+{
+    for (unsigned i = 0; pid && i < a->family_count; i++) if (a->family[i] == pid) return 1;
+    return 0;
+}
+/* Adds the running descendants of the family (a member, once seen, stays:
+ * a child keeps belonging to the launch after its parent exits). Returns
+ * the members still running, or -1 when the process list is unavailable. */
+static int family_refresh(struct app *a)
+{
+    int n; const struct ciuki_proc_record *r = process_list(&n);
+    if (n < 0) return -1;
+    for (int added = 1; added;) {
+        added = 0;
+        for (int i = 0; i < n && a->family_count < FAMILY_MAX; i++)
+            if (!family_has(a, r[i].pid) && family_has(a, r[i].ppid)) { a->family[a->family_count++] = r[i].pid; added = 1; }
+    }
+    int live = 0;
+    for (int i = 0; i < n; i++) live += family_has(a, r[i].pid);
+    return live;
 }
 static int find_window(const struct app *a, uint32_t id)
 {
@@ -229,7 +260,7 @@ static void write_report(struct app *a, const char *running)
 }
 
 /* ---- checks --------------------------------------------------------------- */
-struct opened { uint32_t window, pid; int reused; unsigned open_ms; };
+struct opened { uint32_t window, pid, launched; int reused; unsigned open_ms; };
 /* Waits for the window of a launch: new since the snapshot (and of `pid`
  * when known), else an existing window of `pid` that the launch reused. */
 static int path_is(const char *path, const char *program)
@@ -237,18 +268,31 @@ static int path_is(const char *path, const char *program)
     size_t n = strlen(path), k = program ? strlen(program) : 0;
     return !k || (n > k && path[n - k - 1] == '/' && !strcmp(path + n - k, program));
 }
+/* fx-areafix1 (LIFE): with `pid`, a window of the launched process or of a
+ * process it started (Windows 98 attributes rundll32's applet window to the
+ * task the user started); -ESRCH when every process of the launch ended
+ * without a window (two polls apart), so a program that exits at once is not
+ * waited for until the bound. */
 static int wait_window_of(struct app *a, uint32_t pid, const char *program, uint64_t since, unsigned bound, struct opened *o)
 {
+    unsigned gone = 0;
+    if (pid) { a->family[0] = pid; a->family_count = 1; }
+    o->launched = pid;
     while (elapsed_ms(since) < bound && !a->closed) {
+        int live = pid ? family_refresh(a) : 1;
         if (windows(a) > 0) {
-            for (unsigned i = 0; i < a->list_count; i++) {
-                const struct win *r = &a->rows[i];
-                if (r->pid == a->self || in_snapshot(a, r->id) || (pid && r->pid != pid) || !path_is(r->path, program)) continue;
-                o->window = r->id; o->pid = r->pid; o->reused = 0; o->open_ms = elapsed_ms(since); return 0;
-            }
+            for (unsigned pass = 0; pass < (pid ? 2u : 1u); pass++)
+                for (unsigned i = 0; i < a->list_count; i++) {
+                    const struct win *r = &a->rows[i];
+                    if (r->pid == a->self || in_snapshot(a, r->id) || !path_is(r->path, program)) continue;
+                    if (pid && (pass ? !family_has(a, r->pid) : r->pid != pid)) continue;   /* the launched process first */
+                    o->window = r->id; o->pid = r->pid; o->reused = 0; o->open_ms = elapsed_ms(since); return 0;
+                }
             if (pid) for (unsigned i = 0; i < a->list_count; i++)
-                if (a->rows[i].pid == pid) { o->window = a->rows[i].id; o->pid = pid; o->reused = 1; o->open_ms = elapsed_ms(since); return 0; }
+                if (family_has(a, a->rows[i].pid)) { o->window = a->rows[i].id; o->pid = a->rows[i].pid; o->reused = 1; o->open_ms = elapsed_ms(since); return 0; }
         }
+        if (pid && live == 0) { if (++gone >= 2) return -ESRCH; }
+        else gone = 0;
         sleep_ms(a, 150);
     }
     return -ETIMEDOUT;
@@ -297,8 +341,11 @@ static int close_program(struct app *a, struct at_check *c, const struct opened 
     at_figure_u(c->figures, sizeof(c->figures), "close_ms", elapsed_ms(t));
     if (!gone) return -ETIMEDOUT;
     if (o->reused || !o->pid) return 0;
-    while (elapsed_ms(t) < bound_ms + 3000 && process_alive(o->pid) == 1) sleep_ms(a, 100);
-    int alive = process_alive(o->pid) == 1;
+    /* fx-areafix1: the launched process too when the window is its child's
+     * (Control Panel waits for telephon.exe, then ends). */
+    uint32_t launched = o->launched && o->launched != o->pid ? o->launched : 0;
+    while (elapsed_ms(t) < bound_ms + 3000 && (process_alive(o->pid) == 1 || (launched && process_alive(launched) == 1))) sleep_ms(a, 100);
+    int alive = process_alive(o->pid) == 1 || (launched && process_alive(launched) == 1);
     at_figure_u(c->figures, sizeof(c->figures), "exit_ms", elapsed_ms(t));
     return alive ? -EBUSY : 0;
 }
@@ -334,13 +381,33 @@ static unsigned check_launch(struct app *a, struct at_check *c, uint64_t t0)
     at_figure_u(c->figures, sizeof(c->figures), "launch_ms", elapsed_ms(t0));
     if (pid < 0) { fail(c, &status, "launch_refused", pid); return status; }
     struct opened o = {0};
-    if (wait_window(a, (uint32_t)pid, t0, c->bound_ms, &o)) { fail(c, &status, "no_window", 0); return status; }
+    char text[16];
+    /* fx-areafix1: a self-ending Win32 fixture (FIXTURES) may be a console
+     * program that shows no window (wabclient.exe, w32core.exe in trial run
+     * d040c98b exited before any window); its log predicates decide, on the
+     * launched process id. Any other program must open a window. */
+    int fixture = c->kind == AT_KIND_WIN32 && !strncasecmp(c->program, FIXTURES, sizeof(FIXTURES) - 1);
+    int waited = wait_window(a, (uint32_t)pid, t0, c->bound_ms, &o);
+    if (waited) {
+        c->pid = (uint32_t)pid; snprintf(text, sizeof(text), "%u", (unsigned)pid); mark("pid", c->id, text);
+        if (waited == -ESRCH && fixture) {
+            at_figure(c->figures, sizeof(c->figures), "window", "none");
+            at_figure_u(c->figures, sizeof(c->figures), "run_ms", elapsed_ms(t0));
+            return status;
+        }
+        fail(c, &status, waited == -ESRCH ? "exited_without_window" : "no_window", 0); return status;
+    }
     c->pid = o.pid;
-    char text[16]; snprintf(text, sizeof(text), "%u", (unsigned)o.pid); mark("pid", c->id, text);
+    snprintf(text, sizeof(text), "%u", (unsigned)o.pid); mark("pid", c->id, text);
     at_figure_u(c->figures, sizeof(c->figures), "open_ms", o.open_ms);
     if (o.reused) at_figure(c->figures, sizeof(c->figures), "reused", "1");
+    if (o.pid != (uint32_t)pid) at_figure_u(c->figures, sizeof(c->figures), "window_pid", o.pid);
     struct winstate s = {0};
-    if (c->kind == AT_KIND_GL || c->kind == AT_KIND_WIN32) {
+    /* A benchmark or a fixture ends by itself; an interactive Win32 program
+     * (CD Player, Phone Dialer) is settled and closed like any program, as
+     * docs/design/area-selftest.md section 3 says ("others are settled and
+     * closed"): run d040c98b waited 20 s for them to exit by themselves. */
+    if (c->kind == AT_KIND_GL || fixture) {
         /* A benchmark or fixture ends by itself: its frames, then its exit. */
         int e = wait_exit(a, o.window, o.pid, t0, c->bound_ms);
         at_figure_u(c->figures, sizeof(c->figures), "run_ms", elapsed_ms(t0));

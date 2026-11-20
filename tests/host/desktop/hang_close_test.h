@@ -123,6 +123,38 @@ static void test_close_run_focus(void)
     }
     puts("PASS acc-accounts close/Run: native, Win32 and hidden owner preserve control --panel=users, launch Control Panel, no overdue poll, foreground retry works");
 }
+/* fx-areafix1 (LIFE), trial self-test d040c98b: Files showing "Cannot find"
+ * and Control Panel showing "Set Password..." were sent End Task; the close
+ * went to the sheet (desk_modal_target), the program stayed open and "This
+ * program is not responding" followed 5 s later. End Task closes the named
+ * window itself, as Wine's Task Manager posts WM_CLOSE to the listed
+ * top-level window (taskmgr/applpage.c); the title button still reaches only
+ * the sheet, and End Task by pid closes the unowned top-level windows. */
+static void test_end_task_modal_owner(void)
+{
+    struct desktop *d=&shutdown_desktop;
+    es_setup(); d->terminate=hc_terminate; hc_terms=0;
+    int main_window=hc_client(520,"Files - C:\\"), sheet=hc_client(520,"Documents");
+    d->clients[sheet].owner_id=d->clients[main_window].window_id;
+    assert(desk_modal_target(d,main_window)==sheet);
+    desk_user_close(d,main_window);                       /* the title button: only the dialog */
+    assert(d->clients[sheet].closing && !d->clients[main_window].closing);
+    d->clients[sheet].closing=0; d->clients[sheet].close_sent_ns=0;
+    assert(desk_task_end(d,d->clients[main_window].window_id,520)==0);
+    assert(d->clients[main_window].closing && !d->clients[sheet].closing && !d->end_task.kind);
+    assert(d->clients[main_window].end_task_ns && d->clients[sheet].end_task_ns);
+    shutdown_cleanup();
+
+    es_setup(); d->terminate=hc_terminate; hc_terms=0;
+    int owner=hc_client(521,"Control Panel"), dialog=hc_client(521,"Set Password...");
+    d->clients[dialog].owner_id=d->clients[owner].window_id;
+    d->children[0].pid=521;                                /* the desktop's own child */
+    assert(desk_task_end(d,0,521)==0);
+    assert(d->clients[owner].closing && !d->clients[dialog].closing);
+    d->children[0].pid=0;
+    shutdown_cleanup();
+    puts("PASS fx-areafix1 End Task: the named window closes, not its modal sheet; title button reaches the sheet; End Task by pid closes the top-level window");
+}
 static void test_t23_hang_close(void)
 {
     struct desktop *d=&shutdown_desktop;

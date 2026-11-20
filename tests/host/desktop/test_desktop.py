@@ -701,6 +701,7 @@ class DesktopTests(unittest.TestCase):
             areatest = subprocess.run([str(binary), "--areatest-launch"], env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(areatest.returncode, 0, areatest.stdout + areatest.stderr)
             self.assertIn("PASS atfix areatest launch", areatest.stdout)
+            self.assertIn("PASS fx-areafix1 console programs", areatest.stdout)
             print(areatest.stdout, end="")
             subprocess.run([str(binary)], check=True, env=env)
             subprocess.run([str(binary), "--launch-input"], check=True, env=env)

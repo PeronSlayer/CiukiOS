@@ -3013,8 +3013,15 @@ static void scan_poll(struct files_app *a)
     a->reading = a->find_running = a->tree_scanning = 0;
     du_timer_stop(a->ui, T_BROWSER);
     if (s->kind==SCAN_TYPES) { types_publish(a,s); scan_free(s); navigation_flush(a); return; }
-    if (s->kind==SCAN_DOS_VERSIONS || s->kind==SCAN_DOS_RESTORE) {
+    if (s->kind==SCAN_DOS_VERSIONS || s->kind==SCAN_DOS_RESTORE || s->kind==SCAN_DOS_UPDATE) {
         a->loading=0; a->dos_updating=0;
+        /* fx-areafix1: a close asked for while it ran happens now; a failure is still shown. */
+        if (a->close_pending && !a->job_active) {
+            if (!s->error) { scan_free(s); navigation_flush(a); if (a->close) a->close(a); return; }
+            a->close_pending=0;
+        }
+    }
+    if (s->kind==SCAN_DOS_VERSIONS || s->kind==SCAN_DOS_RESTORE) {
         if (s->error) error_box(a,_("Previous versions"),
             s->error==-EBUSY || s->error==-EACCES ? _("Close all DOS windows before restoring a previous version.") :
             _("The previous version could not be opened or restored. Your DOS data has been kept."),s->error);
@@ -3027,7 +3034,6 @@ static void scan_poll(struct files_app *a)
         files_update(a); scan_free(s); navigation_flush(a); return;
     }
     if (s->kind==SCAN_DOS_UPDATE) {
-        a->loading=0; a->dos_updating=0;
         if (s->error) error_box(a,_("Update CiukiDOS"),
             s->error==-EBUSY || s->error==-EACCES ? _("Close all DOS windows before updating CiukiDOS.") :
             _("CiukiDOS could not be updated. Your previous DOS data has been kept."),s->error);
@@ -5303,7 +5309,10 @@ static void dialog_result(struct files_app *a, const struct du_event *e)
 /* The toolkit acknowledges the shell request while confirmation/cleanup waits. */
 int files_close_request(struct files_app *a)
 {
-    if (a->dos_updating) return 0;
+    /* fx-areafix1 (LIFE): the CiukiDOS update/restore worker must finish (it
+     * rewrites the DOS data), so the close waits for it and then happens
+     * (scan_done) instead of being ignored. */
+    if (a->dos_updating) { a->close_pending=1; return 0; }
     if (files_disk_busy(a)) return disk_close_request(a);
     if (!a->job_active && a->navigation_dirty) {
         a->navigation_closing=1; navigation_flush(a); return 0;

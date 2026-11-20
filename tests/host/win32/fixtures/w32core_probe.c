@@ -2,7 +2,12 @@
  * a Windows 98-style console program that uses the KERNEL32 paths this lane
  * completed, through the real system DLL, and reports one line per check
  * ("W32CORE PASS <id>" or "W32CORE FAIL <id> step=<n> error=<GetLastError>")
- * followed by "W32CORE SUMMARY pass=<p> fail=<f>". Exit code = failures.
+ * followed by "W32CORE SUMMARY pass=<p> fail=<f>". Exit code: bit n set when check n
+ * (in run order, 0 = w32.console_buffers ... 11 = w32.mailslot) failed, 0 when
+ * all passed. fx-areafix1 (LIFE): the lines go to a console nobody reads on the
+ * trial machine and OutputDebugString is not logged (services/ciuki.c), so
+ * the exit record "[win32] exit pid=<p> code=<mask>" in BOOT.LOG names the
+ * failing checks; run d040c98b only showed code=00000002 (one failure count).
  * Inventory rows: W32-2 (KERNEL32 console, NLS, communications, time zone).
  * fx-gap61 w32r2 adds w32.timezone_set and w32.comm_events; a check that
  * needs what the machine lacks (the time authority, a COM1 port) prints
@@ -28,7 +33,8 @@ extern BOOL W32API GetOverlappedResult(HANDLE, OVERLAPPED *, DWORD *, BOOL);
 extern HANDLE W32API CreateEventA(SECURITY_ATTRIBUTES *, BOOL, BOOL, const char *);
 extern W32_NORETURN void W32API ExitProcess(DWORD);
 static HANDLE out;
-static unsigned passed, failed;
+static unsigned passed, failed, order;
+static DWORD failed_mask;
 static void say(const char *text) {
   DWORD n, len = 0;
   while (text[len])
@@ -45,6 +51,9 @@ static void number(DWORD v) {
   say(digits + i);
 }
 static void report(const char *id, unsigned step) {
+  unsigned bit = order++;
+  if (step && bit < 32)
+    failed_mask |= 1u << bit;
   if (!step) {
     passed++;
     say("W32CORE PASS ");
@@ -516,6 +525,7 @@ static unsigned toolhelp_heap_check(void) {
 }
 static void outcome(const char *id, unsigned step) {
   if (skip_reason && !step) {
+    order++;
     say("W32CORE SKIP "); say(id); say(" reason="); say(skip_reason); say("\r\n");
   } else
     report(id, step);
@@ -545,5 +555,5 @@ DWORD W32API w32core_probe(void) {
   /* The area self-test (check w32.core) finds the console window by the
    * process id; keep it on screen for a few desktop polls before exiting. */
   Sleep(1500);
-  ExitProcess(failed);
+  ExitProcess(failed_mask);
 }

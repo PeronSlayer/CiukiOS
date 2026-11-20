@@ -35,6 +35,33 @@ static int relabel_rename(void *ctx,const char *a,const char *b)
 { return !strcmp(a,"/private/a.txt") ? -EACCES : fake_vfs.rename(ctx,a,b); }
 static int distinct_case_stat(void *ctx,const char *path,struct fm_meta *meta)
 { int r=fake_vfs.stat_path(ctx,path,meta);if(!r && !strcmp(path,"/names/ORIG.TXT"))meta->ino+=1000;return r; }
+/* fx-areafix1 (LIFE): layout 1's /Documents is a kernel view onto
+ * /CiukiOS/Shared/Documents: a lookup resolves it, the root listing does
+ * not show it (fx-layout.md R3-7). The fake hides "/Documents" from the
+ * listing and resolves it by stat, as the native VFS does. */
+static fm_emit view_inner_fn; static void *view_inner_arg;
+static int (*view_inner_list)(void *,const char *,unsigned,fm_emit,void *);
+static int view_skip(const char *name,const struct fm_meta *meta,void *ctx)
+{ (void)ctx; return !strcmp(name,"Documents") ? 0 : view_inner_fn(name,meta,view_inner_arg); }
+static int view_list(void *ctx,const char *path,unsigned flags,fm_emit fn,void *arg)
+{
+    if (strcmp(path,"/")) return view_inner_list(ctx,path,flags,fn,arg);
+    view_inner_fn=fn; view_inner_arg=arg; return view_inner_list(ctx,path,flags,view_skip,NULL);
+}
+static void kernel_view_tests(void)
+{
+    fake_reset(); fake_create("/Documents",FM_DIR); fake_create("/Documents/SelfTest",FM_DIR); fake_file("/report.txt",3,1);
+    struct fm_vfs fs=fake_vfs; view_inner_list=fake_vfs.list; fs.list=view_list;
+    char out[FM_PATH];
+    assert(!fm_canonical(&fs,"/Documents",out) && !strcmp(out,"/Documents"));
+    assert(!fm_canonical(&fs,"/Documents/selftest",out) && !strcmp(out,"/Documents/SelfTest"));   /* below the view: stored spelling */
+    assert(fm_canonical(&fs,"/Missing",out)==-ENOENT);            /* nothing resolves: still Cannot find */
+    assert(fm_canonical(&fs,"/report.txt",out)==-ENOENT);         /* a file is not a folder */
+    struct fm_model *m=calloc(1,sizeof(*m)); assert(m); fm_init(m,&fs);
+    assert(!fm_navigate(m,"/Documents") && !strcmp(m->path,"/Documents") && m->count==1);
+    fm_destroy(m); free(m);
+    puts("PASS fx-areafix1 kernel view: /Documents resolves although the root listing does not show it");
+}
 static void ownership_move_tests(void)
 {
     fake_reset();fake_create("/private",FM_DIR);fake_create("/shared",FM_DIR);
@@ -366,7 +393,7 @@ int main(void)
     fx17_tests();
     retained_original_tests();
     read_accounting();
-    ownership_move_tests();name_regressions();computer_tests();
+    ownership_move_tests();kernel_view_tests();name_regressions();computer_tests();
     /* Paths and names. */
     char out[FM_PATH];
     assert(!fm_join(out, "/", "Programs") && !strcmp(out, "/Programs") && !fm_join(out, "/Programs", "x") && !strcmp(out, "/Programs/x"));
