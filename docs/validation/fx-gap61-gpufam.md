@@ -31,7 +31,7 @@ Host evidence was re-run in this worktree on 2026-11-19 (numbers in
 | VIA Unichrome | partial: CPU-fed candidate | partial | Mesa 7.11.2 unichrome + Linux v6.1.100 via DRM, [fx-mesaunichrome](fx-mesaunichrome.md); AGP ring and IRQ paths still unported (its own record) | `test_mesa_unichrome.py`, `test_mesa_unichrome_wgl.py` PASS |
 | Intel gen2 (i830-i865) | partial: restricted candidate | partial (not started here) | needs Mesa 7.11.2 classic i915 (i830 code paths) and the Linux i915 module | none new |
 | VMware SVGA3D | partial: lifecycle gates | partial (not started here) | needs Gallium svga (Mesa 7.11.2) and Linux vmwgfx | none new |
-| NVIDIA TNT-GeForce4 | missing hardware 3D | missing (not started here) | needs Mesa 7.11.2 nouveau_vieux and the Linux nouveau module | none new |
+| NVIDIA TNT-GeForce4 | missing hardware 3D | partial: client half done, kernel DRM not started | Mesa 7.11.2 nouveau_vieux + libdrm 2.4.33 libdrm_nouveau on the shared core; Linux v3.3 nouveau DRM (ABI 0.0.16) still to port, [fx-mesanv](fx-mesanv.md) | `test_mesa_nouveau.py`, `test_mesa_nouveau_wgl.py` PASS (Linux v3.3 stand-in kernel) |
 
 SiS fixture: fx-deskaccel (57da710cd) added `input_status` to `struct sis_io`
 and updated `sis_display_test.c`, but `tests/host/mesa_sis_owner_test.c`

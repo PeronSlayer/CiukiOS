@@ -3,6 +3,12 @@
 Date: 2026-10-28. Applies to f7-26, all its lead notes, D-F1–D-F7 and the
 owner's explicit software-only exception.
 
+**Update 2026-11-20 (fx-gap61 G5, [fx-mesanv](../validation/fx-mesanv.md)):**
+the client half of the complete port (Mesa 7.11.2 nouveau_vieux and libdrm
+2.4.33 libdrm_nouveau on the shared Mesa core) exists and is proven on the
+host against a Linux v3.3 nouveau DRM stand-in. The kernel nouveau DRM port
+is not started, so the software-only admission below stays in force.
+
 **Decision: software 3D only.** The descriptor is `R3D_SOFTWARE_ONLY`, with
 no backend provider. A complete source-backed PIO 3D/context lifecycle on
 the existing owner has not been established. This is an implementation
