@@ -2260,7 +2260,10 @@ uint64_t desk_frame_time(const struct desktop *d, uint64_t now)
 }
 int desk_frame_due(const struct desktop *d, uint64_t now)
 {
-    return (d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty) &&
+    /* fx-animhw: a zoom waiting at its end for its last slices runs a
+     * frame a refresh without damage (hold_frame composes the slice). */
+    return (d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty ||
+            (d->animation.active && desk_hold_pending(d))) &&
         now>=desk_frame_time(d,now);
 }
 static uint64_t time_now(struct desktop *d) { return d->time_ns ? d->time_ns() : 0; }
@@ -4816,13 +4819,19 @@ static void interaction_frame(struct desktop *d, uint64_t begin, uint64_t end)
     x->marker_wait_ns+=s->marker_wait_ns; x->marked_copies+=s->marked_copies;   /* fx-deskmotion2 */
     x->last_end_ns=x->end_ns=end;
 }
+/* fx-animhw: the process's CPU time (desktop.c: CLOCK_PROCESS_CPUTIME_ID),
+ * so the record separates the desktop's own work from time it was not
+ * scheduled; 0 without the hook. */
+static uint64_t process_cpu_ns(const struct desktop *d) { return d->cpu_ns ? d->cpu_ns() : 0; }
 /* fx-deskmotion: an animation's frames (desk_animation_line). */
 static void animation_frame(struct desktop *d, uint64_t begin, uint64_t end)
 {
     __typeof__(d->animation.stats) *a=&d->animation.stats;
     if (!a->kind || a->ready || (!d->animation.active && !a->closing)) return;
     const struct desk_frame_stats *s=&d->frame_stats;
-    if (!a->frames) a->start_ns=begin;
+    if (!a->frames) { a->start_ns=begin; a->cpu_start_ns=process_cpu_ns(d); }
+    else if (begin>a->end_ns && begin-a->end_ns>a->gap_max_ns) a->gap_max_ns=begin-a->end_ns;   /* fx-animhw */
+    if (a->cpu_start_ns) { uint64_t c=process_cpu_ns(d); a->cpu_ns=c>a->cpu_start_ns ? c-a->cpu_start_ns : 0; }
     if (d->animation.hold.committed) a->commit_ns=end-begin;   /* fx-deskopen */
     a->frames++; a->end_ns=end; a->composite_ns+=s->composite_ns; a->present_ns+=s->present_ns;
     if (end-begin>a->frame_max_ns) a->frame_max_ns=end-begin;
@@ -4836,12 +4845,14 @@ int desk_animation_line(struct desktop *d, char *line, size_t size)
     static const char *const names[]={"zoom","zoom","open","close","sheet","minimise","restore","maximise"};
     uint64_t ms=(a->end_ns-a->start_ns)/1000000ull;
     int n=snprintf(line,size,"[desktop] animate kind=%s frames=%llu ms=%llu fps=%llu frame_max_us=%llu composite_us=%llu "
-        "present_us=%llu scene_px=%llu engine_ops=%llu replay_kib=%llu held=%d commit_us=%llu over_window=%d\n",
+        "present_us=%llu scene_px=%llu engine_ops=%llu replay_kib=%llu held=%d commit_us=%llu over_window=%d "
+        "hold_us=%llu gap_max_us=%llu cpu_us=%llu extend_ms=%llu\n",
         names[a->kind>=0 && a->kind<8 ? a->kind : 0],(unsigned long long)a->frames,(unsigned long long)ms,
         (unsigned long long)(ms ? a->frames*1000ull/ms : a->frames),(unsigned long long)(a->frame_max_ns/1000),
         (unsigned long long)(a->composite_ns/1000),(unsigned long long)(a->present_ns/1000),(unsigned long long)a->scene_px,
         (unsigned long long)a->engine_ops,(unsigned long long)(a->replay_bytes/1024),a->held,(unsigned long long)(a->commit_ns/1000),
-        a->over_window);
+        a->over_window,(unsigned long long)(a->hold_ns/1000),(unsigned long long)(a->gap_max_ns/1000),
+        (unsigned long long)(a->cpu_ns/1000),(unsigned long long)(a->extend_ns/1000000));
     memset(a,0,sizeof(*a));
     return n>0 && (size_t)n<size ? n : 0;
 }
@@ -4915,6 +4926,63 @@ static int present_move(struct desktop *d, int moving, int engine_copy, int scro
  * this many refreshes (what lies behind it composed in as many slices,
  * each within one refresh on the T23 profile: 43 ns a composed pixel). */
 #define DESK_HOLD_ASAP_FRAMES 4u
+/* fx-animhw (docs/validation/fx-animhw.md): the slices are also bounded by
+ * time, measured on this machine. T23 upd12j (dc333585) ran the same slices
+ * at 34 fps median: the slice and its upload to video memory (one BCI
+ * host-data band a row, each behind the Savage's idle wait) cost there
+ * several times the host model's figures and appear in neither composite_us
+ * nor present_us. Each frame composes only what fits in DESK_HOLD_FRAME_NS
+ * beside the frame's other work (its bands, present and waits, smoothed);
+ * a zoom whose slices are not done when its time ends waits at its end
+ * position, one frame a refresh, for at most DESK_HOLD_EXTEND_NS
+ * (desk_animation_tick), so no frame is longer than a refresh and the
+ * commit stays one frame. DESK_HOLD_RATE_PS (picoseconds a pixel) is the
+ * first guess before anything is measured: the T23's 95 ns composition plus
+ * a 32-bpp host-data write at 40 ns a byte, rounded up. */
+#define DESK_HOLD_FRAME_NS (DESK_FRAME_NS*13u/16u)
+#define DESK_HOLD_MIN_NS 1000000ull
+#define DESK_HOLD_OTHER_NS 4000000ull
+#define DESK_HOLD_RATE_PS 260000ull
+#define DESK_HOLD_RATE_MIN_PS 2000ull
+#define DESK_HOLD_RATE_MAX_PS 4000000ull
+#define DESK_HOLD_MEASURED_NS 3000000ull
+static uint64_t hold_learned_ps;   /* the last hold's measured rate */
+/* Measured once the slices took DESK_HOLD_MEASURED_NS (a clock of 1 ms
+ * steps, as the T23's, is then within a third) or DESK_HOLD_MEASURED_PX
+ * pixels (a fast machine). */
+#define DESK_HOLD_MEASURED_PX 131072ull
+static int hold_measured(const struct desk_hold *h)
+{ return h->rate_px && (h->stage_ns>=DESK_HOLD_MEASURED_NS || h->rate_px>=DESK_HOLD_MEASURED_PX); }
+static uint64_t hold_rate(const struct desk_hold *h)
+{
+    uint64_t r=hold_measured(h) ? h->stage_ns*1000ull/h->rate_px :
+        hold_learned_ps ? hold_learned_ps : DESK_HOLD_RATE_PS;
+    return r<DESK_HOLD_RATE_MIN_PS ? DESK_HOLD_RATE_MIN_PS : r>DESK_HOLD_RATE_MAX_PS ? DESK_HOLD_RATE_MAX_PS : r;
+}
+/* The pixels this frame may compose off screen; UINT64_MAX without a clock.
+ * The frame's other work is that of the frames measured so far (smoothed);
+ * before any, the larger of DESK_HOLD_OTHER_NS and the first frame's own
+ * damage at the slices' rate (a minimise or restore: its taskbar button,
+ * the bands' first rows). */
+static uint64_t hold_fit(const struct desktop *d)
+{
+    const struct desk_hold *h=&d->animation.hold;
+    if (!d->time_ns) return UINT64_MAX;
+    uint64_t own=0;
+    for (unsigned i=0;i<d->damage.count;i++) own+=(uint64_t)d->damage.boxes[i].w*(uint64_t)d->damage.boxes[i].h;
+    for (unsigned i=0;i<d->move_damage.count;i++) own+=(uint64_t)d->move_damage.boxes[i].w*(uint64_t)d->move_damage.boxes[i].h;
+    own=own*hold_rate(h)/1000ull;
+    uint64_t other=h->other_ns ? h->other_ns : DESK_HOLD_OTHER_NS;
+    if (!h->other_ns && own>other) other=own;
+    uint64_t avail=DESK_HOLD_FRAME_NS>other+DESK_HOLD_MIN_NS ? DESK_HOLD_FRAME_NS-other : DESK_HOLD_MIN_NS;
+    return avail*1000ull/hold_rate(h);
+}
+/* A zoom whose slices are not done waits for them (desk_animation_tick). */
+int desk_hold_pending(const struct desktop *d)
+{
+    const struct desk_hold *h=&d->animation.hold;
+    return h->active && h->todo.count && d->time_ns;
+}
 static void damage_cut(struct desktop *d, struct desk_damage *damage, struct desk_box cut)
 {
     if (!damage->count) return;
@@ -4933,6 +5001,7 @@ uint64_t desk_animation_held_restore(const struct desktop *d, uint32_t *frame, c
 void desk_hold_drop(struct desktop *d)
 {
     struct desk_hold *h=&d->animation.hold;
+    if (hold_measured(h)) hold_learned_ps=hold_rate(h);   /* fx-animhw */
     if (h->vram_slot>0 && h->vram_slot<DESK_VRAM_ENTRIES && d->vram[h->vram_slot].kind==DESK_VRAM_HOLD) vram_free(&d->vram[h->vram_slot]);
     free(h->under); free(h->next); free(h->clean);
     h->under=h->next=NULL; h->clean=NULL; h->vram_slot=0; h->active=h->committed=0; h->todo.count=h->bands.count=0; h->mute=0;
@@ -4976,11 +5045,14 @@ static void hold_vram(struct desktop *d)
         (uint32_t)h->box.w>d->width) return;
     if (!(h->clean=calloc((size_t)h->box.h,1))) return;
     if (d->vram[slot].kind) vram_free(&d->vram[slot]);
-    uint32_t row=UINT32_MAX, rows=(uint32_t)h->box.h;
-    for (unsigned k=0;k<6 && row==UINT32_MAX;k++) {
-        rows=(uint32_t)h->box.h*(8u-k)/8u;
-        if (rows) row=desk_accel_place(d,slot,rows,0);
+    /* fx-animhw: in steps of 16 rows, not eighths (an 800x600 window's box
+     * kept 480 of the 512 rows beside the wallpaper; every row left out is
+     * presented by the CPU in the commit frame). */
+    uint32_t row=UINT32_MAX, rows=(uint32_t)h->box.h, least=(uint32_t)h->box.h*3u/8u;
+    for (;row==UINT32_MAX && rows && rows>=least;rows=rows>16u ? rows-16u : 0u) {
+        row=desk_accel_place(d,slot,rows,0);
         if (row!=UINT32_MAX && row+rows>d->vram_end) row=UINT32_MAX;
+        if (row!=UINT32_MAX) break;
     }
     if (row==UINT32_MAX) { free(h->clean); h->clean=NULL; return; }
     d->vram[slot]=(struct desk_vram_entry){.kind=DESK_VRAM_HOLD,.client=-1,.valid=1,.row=row,
@@ -5388,7 +5460,16 @@ static void hold_frame(struct desktop *d)
         uint64_t need=(left+frames_left-1)/frames_left;
         if (need>budget) budget=need;
     }
-    hold_stage(d,budget);
+    /* fx-animhw: never more than fits in this refresh (hold_fit); a zoom
+     * whose slices fall behind waits at its end for them. */
+    uint64_t fit=hold_fit(d);
+    if (budget>fit) budget=fit;
+    if (!budget && !released) budget=1;
+    uint64_t t0=time_now(d);
+    uint64_t done=hold_stage(d,budget);
+    uint64_t spent=time_now(d)-t0;
+    h->frame_stage_ns=spent; d->animation.stats.hold_ns+=spent;
+    if (done) { h->stage_ns+=spent; h->rate_px+=done; }
     /* RAM is not the scene inside the box: no direct or scroll plan. */
     if (h->active) d->direct_settling=1;
 }
@@ -5469,7 +5550,8 @@ static int redraw_frame(struct desktop *d)
     if ((d->v3_cursor_id || d->v3_cursor_hidden) && d->hw_cursor) { d->hw_cursor=0; d->cursor_dirty=1; }
     if (!d->hw_cursor && d->hw_cursor_shown) pointer_hide(d);
     desk_scene_reconcile(d);
-    if (!d->damage.count && !d->move_damage.count && !d->present_damage.count && !d->cursor_dirty) return 0;
+    if (!d->damage.count && !d->move_damage.count && !d->present_damage.count && !d->cursor_dirty &&
+        !(d->animation.active && desk_hold_pending(d))) return 0;   /* fx-animhw: a slice-only frame */
     /* A RESYNC/damage can precede the mode-counter service turn. Refresh
      * the existing grant query before any generation-tagged engine request;
      * an unchanged layout can still have a new framebuffer lease. */
@@ -5724,6 +5806,14 @@ static int redraw_frame(struct desktop *d)
         d->last_frame_ns=frame_begin;
         interaction_frame(d,frame_begin,end);
         animation_frame(d,frame_begin,end);   /* fx-deskmotion */
+        /* fx-animhw: the frame's work beside its slice, smoothed, sizes the
+         * next slice (hold_fit). */
+        struct desk_hold *ah=&d->animation.hold;
+        if (ah->active) {
+            uint64_t total=end-frame_begin, other=total>ah->frame_stage_ns ? total-ah->frame_stage_ns : 0;
+            ah->other_ns=ah->other_ns ? (ah->other_ns*3u+other)/4u : other;
+        }
+        ah->frame_stage_ns=0;
     } else {
         d->scanout_valid=0;
         if (d->accel) d->cursor_dirty=1;

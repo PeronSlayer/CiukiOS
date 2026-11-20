@@ -51,6 +51,13 @@ static double engine_ns_px=10.0, record_us=0.0;
 /* fx-deskmotion: the T23 profile's composition and swdib replay costs (the
  * defaults are the round 1-6 constants). */
 static double compose_ns=COMPOSE_NS, replay_ns_b=LFB_NS_B;
+/* fx-animhw: CIUKI_ACCEL_WRITE as the kernel runs it (grants.c accel_write):
+ * the rows go through one 4 KiB staging page, a band at a time, and each
+ * band is a separate presenter call (lock, present_begin, the driver's
+ * write and its idle wait). write_ns_b is the host-data rate (the Savage:
+ * BCI host-data words, uncached MMIO writes), band_us each band's own cost.
+ * The defaults are the round 1-6 constants (no band cost). */
+static double write_ns_b=WRITE_NS_B, band_us=0.0;
 static int refresh_supported=1;
 
 static struct desktop d;
@@ -72,6 +79,7 @@ static struct {
      * CPU time spent waiting for the engine (WAIT_MARKER, or a kernel access
      * that syncs first: a CPU present, a batch, a synchronous request). */
     uint64_t marked_px, marker_ns, markers;
+    uint64_t write_bands;   /* fx-animhw: 4 KiB staging bands of CIUKI_ACCEL_WRITE */
 } k, t0;
 /* fx-deskmotion2: the engine's own timeline. A marked copy starts when the
  * engine is free (at once, or after the copies queued before it) and runs
@@ -88,7 +96,7 @@ static double frame_cost_ns(void)
 {
     const struct desk_frame_stats *f=&d.frame_stats;
     return (double)(k.entries-t0.entries)*ENTRY_US*1000.0+(double)(f->scene_px-f0.scene_px)*compose_ns+
-        (double)(f->lfb_bytes-f0.lfb_bytes)*LFB_NS_B+(double)(k.write_px-t0.write_px)*4.0*WRITE_NS_B+
+        (double)(f->lfb_bytes-f0.lfb_bytes)*LFB_NS_B+(double)(k.write_px-t0.write_px)*4.0*write_ns_b+(double)(k.write_bands-t0.write_bands)*band_us*1000.0+
         (double)(f->copy_bytes-f0.copy_bytes)*RAM_NS_B+(double)(memcmp_bytes-cmp0)*CMP_NS_B+
         (double)(k.engine_ops-t0.engine_ops)*ENGINE_US*1000.0+(double)(f->compare_px-f0.compare_px)*8.0*CMP_NS_B+
         (double)(k.engine_px-t0.engine_px)*engine_ns_px+(double)(k.vblank_ns-t0.vblank_ns)+
@@ -364,6 +372,13 @@ static int service(int display, const struct ciuki_accel_request *q)
         assert(!e->upload(&model,r->dst_x,r->dst_y,(int)r->width,(int)r->height,rows,r->width));
         free(rows);
         k.engine_ops++; k.write_px+=(uint64_t)r->width*r->height; k.engine_px+=(uint64_t)r->width*r->height;
+        {   /* grants.c accel_write: tiles of at most 1024 pixels, bands of one page */
+            uint32_t tile=r->width>1024u ? 1024u : r->width;
+            for (uint32_t x=0;x<r->width;x+=tile) {
+                uint32_t tw=r->width-x<tile ? r->width-x : tile, band=1024u/tw;
+                k.write_bands+=(r->height+band-1)/band;
+            }
+        }
         return 0;
     }
     case CIUKI_ACCEL_CURSOR_SET: case CIUKI_ACCEL_CURSOR_MOVE: case CIUKI_ACCEL_CURSOR_SHOW:
@@ -1127,6 +1142,14 @@ static void anim_resizable(int i)
 /* fx-deskopen round 2: work_max_ms, a frame's cost without its waits for the
  * beam, the retrace and engine markers (wait_max_ms: the longest of those). */
 struct anim_result { unsigned frames; double span_ms, first_ms, max_ms, avg_ms, scene_px, replay_bytes, engine_ops, lag_max_ms, commit_ms, work_max_ms, wait_max_ms; };
+/* fx-animhw: the last "[desktop] animate" record, as the T23 console shows it. */
+static char anim_record[384];
+static unsigned long long record_field(const char *line, const char *name)
+{
+    char key[32]; snprintf(key,sizeof(key)," %s=",name);
+    const char *p=strstr(line,key);
+    return p ? strtoull(p+strlen(key),NULL,10) : 0;   /* a field the record of an older desktop lacks */
+}
 enum { ANIM_MINIMISE, ANIM_RESTORE, ANIM_MAXIMISE, ANIM_UNMAXIMISE, ANIM_OPEN, ANIM_CLOSE, ANIM_SHEET, ANIM_MINIMISE_DRAG };
 static struct anim_result animation_run(int win, int what, int other)
 {
@@ -1215,7 +1238,8 @@ static struct anim_result animation_run(int win, int what, int other)
         uint64_t wake=desk_frame_time(&d,vnow);
         if (d.animation.active) {
             uint64_t age=vnow-d.animation.started, tick=d.animation.started+(age/DESK_FRAME_NS+1)*DESK_FRAME_NS;
-            if (!(d.damage.count || d.move_damage.count || d.copy_pending) || tick<wake) wake=tick;
+            /* fx-animhw: desktop.c desktop_pause_ns: a frame deadline also for a zoom waiting for its slices */
+            if (!(d.damage.count || d.move_damage.count || d.copy_pending || desk_hold_pending(&d)) || tick<wake) wake=tick;
         }
         if (what==ANIM_MINIMISE_DRAG && d.animation.active && next_input<wake) wake=next_input;
         vnow=wake>vnow ? wake : vnow+1000000ull;
@@ -1226,9 +1250,10 @@ static struct anim_result animation_run(int win, int what, int other)
     r.span_ms=(double)(last-first)/1e6+r.first_ms; r.lag_max_ms=(double)lag_max/1e6;
     if (r.frames>1) { unsigned n=r.frames-1; r.avg_ms=sum/1e6/n; r.scene_px/=n; r.replay_bytes/=n; r.engine_ops/=n; }
     /* The desktop's "[desktop] animate" record (desktop.c writes it to the console). */
-    char line[256]; int n=desk_animation_line(&d,line,sizeof(line));
+    char line[sizeof(anim_record)]; int n=desk_animation_line(&d,line,sizeof(line));
     assert(n>0 && strstr(line,"[desktop] animate kind=") && !desk_animation_line(&d,line,sizeof(line)));
     printf("RECORD %s",line);
+    memcpy(anim_record,line,sizeof(anim_record));
     idle(300000000ull); check("animation end");
     assert(!d.animation.active);
     return r;
@@ -1314,6 +1339,82 @@ static void animations(const char *tag)
     if (strict) puts("PASS fx-deskmotion zoom, sheet and minimise caption bands: 200 ms at the refresh rate, frames equal the software scene");
     if (strict) puts("PASS fx-deskopen held animations: no pixel of a window before its zoom ends, the change composed off screen and committed in one frame, every frame within one refresh (a drag across a minimising window: no frame of desktop work over 20 ms)");
 }
+/* ---- fx-animhw: the trial machine as upd12j measured it ----
+ * T23 upd12j (identity dc333585, build 1dd6a41d74fe), boot netlog
+ * legacy/local/physical/unknown/net/boot-000040-dc333585-40b6a4072311767a.log
+ * (private, read in place; figures only):
+ *  - composition: the 29 menu records `[desktop] interact kind=menu`
+ *    (lines with engine_ops=0, all damage presented by batches) give
+ *    composite_us/scene_px 89-143 ns, least squares 95 ns a pixel (R2 0.79),
+ *    against the 43.2 of the upd12e drag (fx-deskmotion);
+ *  - the batch present of CPU-replayed WRITE records: damage_us against
+ *    replay_kib of the same records, least squares 32 ns a byte (R2 0.58),
+ *    against the 6.33 ns of the kernel's own row present;
+ *  - CIUKI_ACCEL_WRITE into off-screen rows (the hold's slices, compositor.c
+ *    hold_upload): the Savage write_rect is BCI host data (one uncached
+ *    MMIO store a pixel at 32 bpp) behind one savage_ddx_sync a 4 KiB band
+ *    (grants.c accel_write), and the animate record does not split it out;
+ *    T23HW_WRITE_NS_B and T23HW_BAND_US are fitted so that the code of
+ *    1dd6a41d74fe reproduces the 188 held records: open median 38 fps,
+ *    frame_max_us 28,000; close 36 fps, 33,000 (an1 below). */
+#define T23HW_COMPOSE_NS 95.0
+#define T23HW_REPLAY_NS_B 32.0
+#define T23HW_WRITE_NS_B 40.0
+#define T23HW_BAND_US 30.0
+static void t23hw_profile_begin(void)
+{
+    t23_profile_begin();
+    compose_ns=T23HW_COMPOSE_NS; replay_ns_b=T23HW_REPLAY_NS_B; write_ns_b=T23HW_WRITE_NS_B; band_us=T23HW_BAND_US;
+    if (getenv("T23HW_COMPOSE_NS")) compose_ns=atof(getenv("T23HW_COMPOSE_NS"));
+    if (getenv("T23HW_REPLAY_NS_B")) replay_ns_b=atof(getenv("T23HW_REPLAY_NS_B"));
+    if (getenv("T23HW_WRITE_NS_B")) write_ns_b=atof(getenv("T23HW_WRITE_NS_B"));
+    if (getenv("T23HW_BAND_US")) band_us=atof(getenv("T23HW_BAND_US"));
+}
+static void t23hw_profile_end(uint32_t native) { t23_profile_end(native); write_ns_b=WRITE_NS_B; band_us=0.0; }
+/* Every animation the self-test opens and closes (a 656x477 program window,
+ * CiukNote's in the upd12j shots) and the 800x600 ones of the fx-deskopen
+ * table, on the calibrated profile; the self-test's own rules on the
+ * record (apps/areatest/model.c: anim_fps_low under 50, anim_frame_slow at
+ * 20 ms) and the directive's: every frame within one refresh. Returns the
+ * number of records that miss the directive's target. */
+static int animations_hw(const char *tag, int strict)
+{
+    /* gate: the windows of the self-test (whose held box fits the video
+     * memory beside the locked wallpaper: 512 rows at 1024x768x32); the
+     * 800x600 rows are reported (their commit presents the rows video
+     * memory cannot hold with the CPU: decision in docs/validation/fx-animhw.md). */
+    static const struct { const char *name; unsigned w, h; int what, gate; } runs[]={
+        {"open-656x477",656,477,ANIM_OPEN,1},{"close-656x477",656,477,ANIM_CLOSE,1},
+        {"minimise-656x477",656,477,ANIM_MINIMISE,1},{"restore-656x477",656,477,ANIM_RESTORE,1},
+        {"open-608x455",608,455,ANIM_OPEN,1},{"close-608x455",608,455,ANIM_CLOSE,1},
+        {"open-800x600",800,600,ANIM_OPEN,0},{"close-800x600",800,600,ANIM_CLOSE,0},
+        {"minimise-800x600",800,600,ANIM_MINIMISE,0},{"restore-800x600",800,600,ANIM_RESTORE,0},
+        {"maximise-800x600",800,600,ANIM_MAXIMISE,0},{"restore-from-maximise",800,600,ANIM_UNMAXIMISE,0}};
+    int missed=0, win=-1; unsigned w=0, h=0;
+    for (unsigned i=0;i<sizeof(runs)/sizeof(runs[0]);i++) {
+        if (runs[i].w!=w || runs[i].h!=h) {
+            if (win>=0) teardown();
+            setup(1); w=runs[i].w; h=runs[i].h;
+            /* a photograph under it (the wallpaper) and another program window */
+            (void)window_new(12,22,400,300,520,DESK_TOPBAR+300,1);
+            win=window_new(10,20,w,h,100,DESK_TOPBAR+20,0); anim_resizable(win);
+            idle(3000000000ull); check("animhw setup");
+        }
+        struct anim_result r=animation_run(win,runs[i].what,-1);
+        unsigned long long fps=record_field(anim_record,"fps"), frame=record_field(anim_record,"frame_max_us"),
+            frames=record_field(anim_record,"frames"), commit=record_field(anim_record,"commit_us");
+        int ok=fps>=55 && frame<=DESK_FRAME_NS/1000;
+        printf("TABLE t23hw animation-%s %s frames=%llu fps=%llu frame_max_us=%llu commit_us=%llu work_max_ms=%.2f span_ms=%.1f "
+               "hold_us=%llu extend_ms=%llu self_test=%s target=%s%s\n",
+               runs[i].name,tag,frames,fps,frame,commit,r.work_max_ms,r.span_ms,record_field(anim_record,"hold_us"),
+               record_field(anim_record,"extend_ms"),fps<50 ? "anim_fps_low" : frame>=20000 ? "anim_frame_slow" : "pass",
+               ok ? "met" : "missed",runs[i].gate ? "" : " (reported)");
+        missed+=!ok && runs[i].gate;
+        if (strict && !ok) fprintf(stderr,"fx-animhw: %s misses one frame a refresh: %s",runs[i].name,anim_record);
+    }
+    teardown();
+    return missed;
+}
 static void t23_profile(void)
 {
     const char *tag=getenv("DESKACCEL_TAG") ? getenv("DESKACCEL_TAG") : "deskmotion";
@@ -1384,6 +1485,10 @@ int main(void)
     video=calloc((size_t)1024*2048,4); assert(video);
     model=(struct desk_accel_surface){video,1024,1024,2048,0,0,0,0};
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"t23")) { t23_profile(); free(video); return 0; }
+    if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"animhw")) {   /* fx-animhw: the calibrated rows alone */
+        uint32_t native=batch_native; t23hw_profile_begin(); int missed=animations_hw("animhw",0); t23hw_profile_end(native);
+        printf("animhw missed=%d\n",missed); free(video); return 0;
+    }
     if (getenv("DESKACCEL_ONLY") && !strcmp(getenv("DESKACCEL_ONLY"),"animations")) {   /* fx-deskopen: the animation rows alone */
         uint32_t native=batch_native; t23_profile_begin(); animations("deskopen"); t23_profile_end(native); free(video); return 0;
     }
@@ -1516,6 +1621,14 @@ int main(void)
         puts("PASS fx-deskaccel text repaint: two-colour rows drawn by Savage colour expansion (CIUKI_CMD_MONO), scanout equals the oracle");
     }
     t23_profile();
+    {   /* fx-animhw: the trial machine's own figures (upd12j). HEAD 27dbd0c44
+         * misses 4 of the 6 gated rows (close 28.8 ms, minimise 35.5 ms,
+         * restore 18.3 ms, close 26.3 ms, fps 47-57). */
+        uint32_t native=batch_native;
+        t23hw_profile_begin(); int missed=animations_hw("animhw",1); t23hw_profile_end(native);
+        assert(!missed);
+        puts("PASS fx-animhw calibrated T23 profile: every animation frame of the self-test's windows within one refresh, at the refresh rate, the commit one frame");
+    }
     puts("PASS fx-deskaccel measurements: drags, wallpaper exposure, Files thumbnails, scrolling");
     free(video);
     return 0;

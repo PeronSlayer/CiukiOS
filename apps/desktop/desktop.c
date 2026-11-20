@@ -103,6 +103,13 @@ static uint64_t monotonic(void)
     if (clock_gettime(CLOCK_MONOTONIC,&t)) return 0;
     return (uint64_t)t.tv_sec*1000000000ull+(uint32_t)t.tv_nsec;
 }
+/* fx-animhw: the desktop's CPU time for the animate record (cpu_us=). */
+static uint64_t process_cpu(void)
+{
+    struct timespec t;
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID,&t)) return 0;
+    return (uint64_t)t.tv_sec*1000000000ull+(uint32_t)t.tv_nsec+1u;
+}
 static struct du_completion desktop_completion;
 static uint64_t startup_begin;
 static uint32_t startup_us[CFG_STARTUP_STAGES];
@@ -242,7 +249,10 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
      * (5 % beside a full-screen VM, kernel task.c); a 1 ms retry loop spent
      * it and starved the very worker that held the mailbox. */
     if (d->mailbox_retry) loop_deadline_for(now,now+DESK_MAILBOX_RETRY_NS,&wait,PAUSE_MAILBOX);
-    if (!d->v3_lease_state && (d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty))
+    /* fx-animhw: a zoom waiting at its end for its last off-screen slices
+     * runs a frame without damage (compositor.c desk_frame_due). */
+    if (!d->v3_lease_state && (d->damage.count || d->move_damage.count || d->present_damage.count || d->cursor_dirty ||
+                               (d->animation.active && desk_hold_pending(d))))
         loop_deadline(now,desk_frame_time(d,now),&wait);
     reason=PAUSE_ANIMATION;
     /* fx-lockspin: an animated pointer is not drawn while the display
@@ -4861,7 +4871,7 @@ int main(int argc, char **argv)
     d->drawable=desk_drawable_kernel;   /* fx-glwindow: GPU window regions */
     du_clip_bind(desk_clip_local,d);
     d->now_ns=monotonic(); /* startup notifications use the same clock as service turns */
-    d->time_ns=monotonic;
+    d->time_ns=monotonic; d->cpu_ns=process_cpu;
     d->screen_control=screen_control; d->monitor_power=monitor_power; d->lfb_bytes_per_pixel=(info.bpp+7)/8;
     d->accel=ciuki_display_accel;
     d->accel_info=ciuki_display_accel_info;

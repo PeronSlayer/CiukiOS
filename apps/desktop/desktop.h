@@ -169,6 +169,9 @@ struct desk_vram_entry {
  * own windows (About, Run, messages, ...) and dialogs (owned windows,
  * Win32 WS_DLGFRAME windows) zoom in 120 ms; programs keep DESK_ANIM_NS. */
 #define DESK_ANIM_DIALOG_NS 120000000ull
+/* fx-animhw: the longest a zoom waits at its end for the slices of its
+ * hold (compositor.c hold_fit) before the rest is composed at once. */
+#define DESK_ANIM_EXTEND_NS 250000000ull
 #define DESK_ANIM_TRAIL 2
 #define DESK_TIP_GHOSTS 2
 enum { DESK_ANIM_ZOOM=1, DESK_ANIM_OPEN, DESK_ANIM_CLOSE, DESK_ANIM_SHEET, DESK_ANIM_MINIMISE, DESK_ANIM_RESTORE, DESK_ANIM_MAXIMISE };
@@ -823,7 +826,15 @@ struct desktop {
                   * over_window (an opening zoom over its window already on the
                   * screen: never, by construction; the self-test checks it),
                   * commit_ns (the frame that put the held change on the screen). */
-                 int held, over_window; uint64_t commit_ns; } stats;
+                 int held, over_window; uint64_t commit_ns;
+                 /* fx-animhw: what the composite and present stages do not
+                  * show: hold_ns (the off-screen slices and their upload to
+                  * video memory, compositor.c hold_frame), gap_max_ns (the
+                  * longest wait between two frames: the desktop not
+                  * scheduled, or not due), cpu_ns (the process's CPU time
+                  * over the record, 0 without CLOCK_PROCESS_CPUTIME_ID),
+                  * extend_ns (the zoom held at its end for the last slices). */
+                 uint64_t hold_ns, gap_max_ns, cpu_ns, cpu_start_ns, extend_ns; } stats;
         /* fx-deskopen (docs/design/window-animations.md section 9): the
          * hold. While it is active the screen keeps, inside box, the pixels
          * it showed when the hold began (under) with the bands over them;
@@ -851,6 +862,13 @@ struct desktop {
             uint32_t *under, *next;
             struct desk_damage todo, bands;
             uint64_t began_ns, staged_px, frozen_px, commits;
+            /* fx-animhw: the time the slices take on this machine (wall
+             * clock: preemption included), and the rest of an animation
+             * frame, so each frame composes only what fits in a refresh
+             * (compositor.c hold_fit). stage_ns/rate_px: measured slices;
+             * frame_stage_ns: this frame's; other_ns: the frames' other
+             * work, smoothed. */
+            uint64_t stage_ns, rate_px, frame_stage_ns, other_ns;
         } hold;
         int client, launch;   /* launch: a launch zoom (desk_animate_launch) waiting for its window */
     } animation;
@@ -929,6 +947,7 @@ struct desktop {
     uint64_t pending_input_ns, pending_input_lag_ns, frame_input_ns;
     uint64_t latency_buckets[DESK_LATENCY_BUCKETS];
     uint64_t (*time_ns)(void);
+    uint64_t (*cpu_ns)(void);   /* fx-animhw: the process's CPU time (desktop.c), NULL in host models */
     struct desk_frame_stats frame_stats, stats;
     struct desk_frame_stats sample; uint64_t sample_ns, sample_begin_ns;
     /* fx-t23desk: one window drag or menu session, from its first frame to
@@ -1574,6 +1593,7 @@ uint64_t desk_animation_held_restore(const struct desktop *, uint32_t *frame, co
  * frames). */
 int desk_hold_begin(struct desktop *, struct desk_box box, int at_end);
 void desk_hold_commit(struct desktop *);
+int desk_hold_pending(const struct desktop *d);   /* fx-animhw */
 void desk_hold_drop(struct desktop *);
 void desk_hold_release(struct desktop *, struct desk_box);   /* fx-deskopen round 2: a moved window's places */
 /* fx-deskopen: a launch zoom from the click, before the program's window
