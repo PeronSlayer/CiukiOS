@@ -1046,6 +1046,11 @@ int main(int argc, char **argv)
                 }
                 else {
                     c.event = packet.event;
+                    /* fx-gamekeys: an autorepeat the desktop folded while this
+                     * window was behind carries a repeat count (value2); the
+                     * guest's keyboard has none and gets one make, as a full
+                     * device buffer keeps one (dosvm_client.c event_valid). */
+                    if (c.event.type==CIUKI_INPUT_KEY) c.event.value2=0;
                     if (c.event.type==CIUKI_INPUT_WHEEL) {
                         if (c.event.value>127) c.event.value=127;
                         if (c.event.value<-127) c.event.value=-127;

@@ -151,10 +151,24 @@ static void message(struct du_window *w,const struct desk_packet *p,void *ctx)
 int main(int argc,char **argv)
 {
     int channel=3; const char *script=NULL;
+    /* fx-areafix1 (LIFE): "--run=<program> [arguments...]" is the console
+     * window of a console program started from the Start menu, Run or the
+     * shell (the desktop's task_launch): the program runs at once with this
+     * window as its standard input and output, as Windows 98 starts a console
+     * program in a console window; the Terminal stays at its prompt after it
+     * ends so its output can be read. */
+    char *run[TERM_ARGS]; int run_count=0;
     for(int i=1;i<argc;i++) {
         if(!strncmp(argv[i],"--channel-fd=",13)) { char *end; long fd=strtol(argv[i]+13,&end,10); if(!argv[i][13] || *end || fd<3 || fd>=CIUKI_OPEN_MAX)return 2; channel=(int)fd; }
-        else if(script || argv[i][0]=='-')return 2; else script=argv[i];
+        else if(!strncmp(argv[i],"--run=",6)) {
+            if(script || run_count || !argv[i][6] || strchr(argv[i]+6,'/'))return 2;
+            run[run_count++]=argv[i]+6;
+            while(++i<argc && run_count<TERM_ARGS-1)run[run_count++]=argv[i];
+            if(i<argc)return 2;
+        }
+        else if(script || run_count || argv[i][0]=='-')return 2; else script=argv[i];
     }
+    run[run_count]=NULL;
     struct native_terminal *x=calloc(1,sizeof(*x)); if(!x)return 1;
     if(du_window_open_resizable(&x->window,&x->ui,channel,TERM_WIDTH,TERM_HEIGHT,_("Terminal"),304,168)) { free(x); return 1; }
     du_help_topic(&x->ui, "terminal"); /* G15 */
@@ -167,5 +181,12 @@ int main(int argc,char **argv)
     x->window.query_end_session=query_end_session;
     if(chdir(profile_home()))term_printf(&x->app,_("Working directory: %s\n"),term_strerror(errno));
     if(script) { x->app.busy=1; int r=term_lua(&x->app,script,0,NULL); x->app.busy=0; if(r)term_printf(&x->app,_("Lua: %s\n"),term_strerror(-r)); }
+    if(run_count) {
+        (void)du_window_set_title(&x->window,run[0]);
+        x->app.busy=1; x->app.interrupted=0;
+        int r=term_run_command(&x->app,run_count,run);
+        x->app.busy=0;
+        if(r<0 && r!=-EINTR && !x->app.quit)term_printf(&x->app,_("%s: %s (error %d)\n"),run[0],term_strerror(-r),-r);
+    }
     int r=du_run(&x->window,NULL,NULL); term_detach(&x->app); du_window_destroy(&x->window); free(x); return r<0 ? 1 : 0;
 }

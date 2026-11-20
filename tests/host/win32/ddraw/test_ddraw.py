@@ -96,6 +96,11 @@ class DirectDrawTests(unittest.TestCase):
         return result.stdout
     def test_exclusive_clipboard_pixels(self):self.execute('clipboard')
     def test_failed_mode_retires_the_old_primary_before_returning(self):self.execute('failed-mode')
+    def test_team17_directx2d_close_reopen_cycles(self):
+        # fx-wormsrun: Worms Armageddon's DirectX2D.dll display sequence.
+        self.assertIn('PASS fx-wormsrun Team17 DirectX2D',self.execute('team17'))
+    def test_3ddevice_caps_class(self):
+        self.assertIn('PASS fx-wormsrun 3DDEVICE caps class',self.execute('caps-class'))
     def test_generation_layout_dispatch_refcounts_and_cap_sizes(self):self.execute('abi')
     def test_locks_dc_flip_loss_and_ten_regrants_without_leaks(self):
         session=json.loads((HERE/'session.json').read_text())

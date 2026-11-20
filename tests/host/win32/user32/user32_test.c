@@ -524,6 +524,7 @@ static DWORD frames_invalid, frame_calls, frame_inject_error, frame_inject_count
 /* fx-hlplay round 3: run once inside the next admitted FRAME, while the
  * kernel would be reading the screen copy (another thread drawing). */
 static void (*frame_during)(void);
+static void gm_scanout_frame(const struct ciuki_w32_display_args *r); /* fx-gamemenus */
 static DWORD lease_surface_w = 320, lease_surface_h = 200;
 static uint64_t fake_ns;
 /* q3exec3: a test may add the desktop's own events around a request's
@@ -841,6 +842,7 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
       frame_first = r->first;
       frame_count = r->count;
       frame_address = r->address;
+      gm_scanout_frame(r);
       __atomic_add_fetch(&frames_seen, 1, __ATOMIC_SEQ_CST);
       if (frame_during) {
         void (*during)(void) = frame_during;
@@ -4608,6 +4610,7 @@ static void hl_menu_run(BOOL x555) {
 }
 #include "ownerdraw_menu_test.inc"
 #include "redraw_order_test.inc"
+#include "gamemenus_test.inc"
 static void test_hl_primary_surface(void) {
   if (!host_gdi_proc)
     return; /* tests/host/win32/input reuses this harness without gdi32 */
@@ -4623,6 +4626,7 @@ static void test_hl_primary_surface(void) {
   hl_menu_run(1);
   test_ownerdraw_menu(); /* area3d round 2 */
   test_redraw_order(); /* hlmenu2 */
+  test_gamemenus_exposure(); /* fx-gamemenus */
   puts("TRACE fx-hlmenu: the launcher's child windows (an owner-drawn button blitted from an 8-bit "
        "bitmap, a SetDIBitsToDevice title animation) reach the leased screen at their own offsets");
   /* The fx-hlfix presenter sequence (grace frame, logo frames, dialog,

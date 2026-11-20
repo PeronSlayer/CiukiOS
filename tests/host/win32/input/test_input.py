@@ -48,6 +48,7 @@ class InputTests(unittest.TestCase):
             env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:detect_stack_use_after_return=0'))
         (out/'trace.log').write_text(result.stdout+result.stderr)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS fx-gamekeys DirectInput full keyboard buffer keeps every release',result.stdout)
         self.assertIn('PASS INPUT production USER/v3 DirectInput',result.stdout);print(result.stdout,end='')
 
     def test_joystick(self):

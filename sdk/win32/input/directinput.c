@@ -54,7 +54,7 @@ struct device {
   HWND window;
   DWORD coop, bytes, mode, requested, capacity, head, count;
   BOOL acquired, lost, overflow, formatted;
-  UINT noted;   /* fx-phantomclick: overflow records already written (bit 0 buffer, bit 1 kept transition) */
+  UINT noted;   /* fx-phantomclick: overflow records already written (bit 0 buffer, bit 1 kept transition, bit 2 fx-gamekeys key release) */
   HANDLE event;
   DWORD offsets[MAX_OBJECTS];
   uint8_t keys[256], buttons[8];
@@ -390,6 +390,58 @@ static void evict_axis(struct device *d) {
     return;
   }
 }
+/* fx-gamekeys: the record at position i (0 = oldest) leaves the buffer; the
+ * older records move up one place, the order of the others is kept. */
+static void remove_record(struct device *d, DWORD i) {
+  for (DWORD k = i; k > 0; k--)
+    d->buffer[(d->head + k) % d->capacity] = d->buffer[(d->head + k - 1) % d->capacity];
+  d->head = (d->head + 1) % d->capacity;
+  d->count--;
+}
+/* fx-gamekeys: a full keyboard buffer and a key release. Wine 10.0
+ * dlls/dinput/device.c queue_event keeps the oldest records and discards the
+ * newest (DI_BUFFEROVERFLOW); a discarded release left a game that reads
+ * buffered keyboard data with the key held for good. The release is kept:
+ * - the key's own press is still unread: both go (the program never saw the
+ *   key down; GetDeviceState already reads it up);
+ * - otherwise a complete unread tap of another key goes (press and release),
+ *   or else the newest unread press of another key (its release, when it
+ *   comes, is a release the program may ignore, never a stuck key).
+ * Returns 1 when the release itself is no longer needed. */
+static int keyboard_release_room(struct device *d, DWORD ofs) {
+  for (DWORD i = d->count; i-- > 0;) {
+    const DIDEVICEOBJECTDATA *r = &d->buffer[(d->head + i) % d->capacity];
+    if (r->dwOfs != ofs)
+      continue;
+    if (r->dwData & 0x80) {
+      remove_record(d, i);
+      return 1;
+    }
+    break;
+  }
+  for (DWORD i = 0; i < d->count; i++) {
+    const DIDEVICEOBJECTDATA *r = &d->buffer[(d->head + i) % d->capacity];
+    if (!(r->dwData & 0x80))
+      continue;
+    for (DWORD j = i + 1; j < d->count; j++) {
+      const DIDEVICEOBJECTDATA *q = &d->buffer[(d->head + j) % d->capacity];
+      if (q->dwOfs != r->dwOfs)
+        continue;
+      if (!(q->dwData & 0x80)) {
+        remove_record(d, j);
+        remove_record(d, i);
+        return 0;
+      }
+      break;
+    }
+  }
+  for (DWORD i = d->count; i-- > 0;)
+    if (d->buffer[(d->head + i) % d->capacity].dwData & 0x80) {
+      remove_record(d, i);
+      return 0;
+    }
+  return 0;
+}
 /* One serial record per device and kind, so that a trial log shows whether
  * (and how often the first time) the program's buffer overflowed. */
 static void overflow_note(struct device *d, UINT bit, const char *what) {
@@ -416,6 +468,16 @@ static void data(struct device *d, UINT id, DWORD value, DWORD time,
         evict_axis(d);
         if (d->count < d->capacity)
           overflow_note(d, 2, "buffer-overflow-kept-transition");
+      }
+      if (d->keyboard && !(value & 0x80)) {
+        if (keyboard_release_room(d, d->offsets[id])) {
+          overflow_note(d, 4, "buffer-overflow-key-release-paired");
+          if (d->event)
+            SetEvent(d->event);
+          return;
+        }
+        if (d->count < d->capacity)
+          overflow_note(d, 4, "buffer-overflow-key-release-kept");
       }
     }
     if (d->count < d->capacity) {
@@ -499,6 +561,20 @@ static void W32API receive(void *context, HWND window,
   CiukiUserInputSnapshot(&state);
   if (kind == 2 || kind == 3) {
     for (struct device *d = devices; d; d = d->next) {
+      /* fx-gamekeys: a reset of the input stream (USER's RESYNC) keeps an
+       * acquired background keyboard's unread records and appends a release
+       * for every key it still holds: a program reading buffered data sees
+       * each key go up, never a key left down (USER posts the releases it
+       * synthesises just before; those are already here). */
+      if (kind == 2 && d->keyboard && d->acquired && !(d->coop & DISCL_FOREGROUND)) {
+        DWORD time = GetTickCount(), serial = ++sequence;
+        for (UINT code = 0; code < 256; code++)
+          if (d->keys[code]) {
+            d->keys[code] = 0;
+            data(d, code, 0, time, serial);
+          }
+        continue;
+      }
       if (kind == 2 || d->window != state.foreground)
         clear(d);
       if (d->acquired && (d->coop & DISCL_FOREGROUND) &&

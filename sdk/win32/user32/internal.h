@@ -199,6 +199,7 @@ struct u32_thread {
   struct u32_pending_event *events, *events_tail;
   void *hook_frame;
   UINT event_count;
+  UINT key_folded; /* fx-gamekeys: the tail autorepeat absorbed one; its TEXT too */
   /* win16fix: >0 while this thread waits inside a desktop request
    * (desktop.c u32_wire_token); its mouse input is held until it returns. */
   UINT request_wait;
@@ -278,6 +279,10 @@ DWORD u32_progman_rpc_wait(UINT,DWORD,const char *,const char *,struct w32r_repl
 struct u32_thread *u32_thread(void);
 struct u32_thread *u32_thread_for(DWORD);
 struct u32_thread *u32_existing_thread(DWORD);
+/* fx-gamecursor (icons.c): the display count USER applies (one lower for
+ * the thread of an exclusive DirectInput mouse window), and a republication. */
+int u32_cursor_count(const struct u32_thread *);
+void u32_cursor_publish(void);
 void u32_keyboard_reset(void);
 void u32_keyboard_prune(UINT);
 static inline UINT u32_thread_layout(const struct u32_thread *t) {

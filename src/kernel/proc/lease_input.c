@@ -54,7 +54,14 @@ extern bool display_present_holder(uint32_t pid) __attribute__((weak));
 bool input_secure_trusted(void); /* drivers/i8042.c */
 extern bool display_dos_fullscreen_active(void) __attribute__((weak));
 extern void w32_changed_wake(void) __attribute__((weak));
+extern void pointer_track_route(int32_t, int32_t) __attribute__((weak)); /* fx-gamecursor */
 extern bool security_same(const struct process *, const struct process *) __attribute__((weak));
+/* fx-gamekeys: keys keep the desktop path, but one line per lease proves on
+ * a hardware log what the keyboard did meanwhile (drivers/i8042.c
+ * input_key_snapshot, ciuki/input.h). */
+static struct input_key_stats key_base, key_end;
+static uint32_t key_holder;
+static bool key_record_due;
 
 /* 1024 records: about 2.5 s of a 100 Hz PS/2 mouse (four records a packet)
  * while the game loads or stalls; the oldest motion/wheel records are
@@ -112,6 +119,8 @@ bool lease_input_divert(uint16_t type, uint16_t code, int32_t value, uint64_t ti
             push(CIUKI_INPUT_MOTION, 1, code == INPUT_X ? value : 0, code == INPUT_Y ? value : 0, tick);
         ptrack_apply(&lease.pos, code == INPUT_Y, value);
         push(CIUKI_INPUT_MOTION, 0, client(lease.pos.x, lease.origin_x), client(lease.pos.y, lease.origin_y), tick);
+        /* fx-gamecursor: a shown lease pointer follows the routed mouse. */
+        if (pointer_track_route) pointer_track_route(lease.pos.x, lease.pos.y);
     } else if (type == INPUT_REL && (code == INPUT_WHEEL || code == INPUT_HWHEEL)) {
         push(code == INPUT_WHEEL ? CIUKI_INPUT_WHEEL : CIUKI_INPUT_HWHEEL, 0, value, 0, tick);
     } else if (type == INPUT_BTN && code <= INPUT_MIDDLE) {
@@ -135,8 +144,31 @@ static void state_out(struct ciuki_input_lease *s)
 }
 static void disarm_locked(void)
 {
+    if (lease.armed) {
+        input_key_snapshot(&key_end); key_holder = lease.holder; key_record_due = true;
+    }
     lease.armed = false;
     lease.head = lease.count = 0;   /* a revoked route delivers nothing more */
+}
+/* fx-gamekeys: presses/releases/repeats are key edges and autorepeats queued
+ * during the lease, coalesced the autorepeats folded into an unread one,
+ * held the keys still down at the end (the desktop releases them for the
+ * program: synthesised key-ups), overruns/resyncs/overflow/forgotten the
+ * keyboard bytes or queue records lost meanwhile. */
+static void key_record(void)
+{
+    uint32_t f = irq_save();
+    bool due = key_record_due; key_record_due = false;
+    struct input_key_stats a = key_base, b = key_end; uint32_t holder = key_holder;
+    irq_restore(f);
+    if (!due || !klog) return;
+    klog("[input] lease keys holder=%u presses=%llu releases=%llu repeats=%llu coalesced=%llu held=%u "
+         "overruns=%llu resyncs=%llu overflow=%llu forgotten=%llu", holder,
+         (unsigned long long)(b.presses - a.presses), (unsigned long long)(b.releases - a.releases),
+         (unsigned long long)(b.repeats - a.repeats), (unsigned long long)(b.coalesced - a.coalesced),
+         b.keys_down, (unsigned long long)(b.overruns - a.overruns),
+         (unsigned long long)(b.resync - a.resync), (unsigned long long)(b.overflow - a.overflow),
+         (unsigned long long)(b.forgotten - a.forgotten));
 }
 /* IRQ-safe (secure attention arrives in the keyboard IRQ): no log here; the
  * desktop's next ROUTE call records the kernel's reason once. */
@@ -156,6 +188,7 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
     irq_restore(g);
     if (reason && klog) klog("[input] lease route=disarmed holder=%u reason=%s delivered=%u lost=%u",
                              lease.holder, reason, lease.delivered, lease.lost);
+    if (reason) key_record();
     if (!(s->flags & CIUKI_INPUT_LEASE_ARM)) {
         uint32_t f = irq_save();
         bool was = lease.armed; uint32_t holder = lease.holder;
@@ -171,6 +204,7 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
         irq_restore(f);
         if (was && klog) klog("[input] lease route=disarmed holder=%u reason=desktop delivered=%u lost=%u",
                               holder, s->delivered, s->lost);
+        if (was) key_record();
         return 0;
     }
     if (s->flags & ~(CIUKI_INPUT_LEASE_ARM | CIUKI_INPUT_LEASE_RELATIVE | CIUKI_INPUT_LEASE_CLIP | CIUKI_INPUT_LEASE_SWAP))
@@ -203,6 +237,8 @@ int lease_input_route(struct process *desktop, struct ciuki_input_lease *s)
     }
     if (!renew) {
         lease.head = lease.count = 0; lease.arms++;
+        input_key_snapshot(&key_base);   /* fx-gamekeys */
+        key_record_due = false;
         /* The desktop's state is the starting point; while armed the kernel's
          * position, remainders and buttons are authoritative. */
         lease.pos = (struct ptrack){ .armed = true };

@@ -169,6 +169,11 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS USER windows messages input paint clipboard',output)
         # hlmenu2: RedrawWindow invalidates the tree, then paints parents first (Wine 10.0 redraw_window)
         self.assertIn('PASS hlmenu2 RedrawWindow: the tree is invalidated first, then painted parent first',output)
+        # fx-gamemenus: hidden, moved and destroyed windows of a leased program are recomposed on the screen
+        for bpp in (16,32):
+            self.assertIn('TRACE fx-gamemenus exposure %d bpp: hide=1 hidden-child=1 box=1 move=1 destroy=1'%bpp,output)
+        self.assertIn('TRACE fx-gamemenus message box 16 bpp: body=1 buttons=1 closed=1',output)
+        self.assertIn('[user32] lease-expose hwnd=',output)
         # fx-inst-engines: more than 64 registered classes (the Unreal setup asserted on the 65th).
         self.assertIn('TRACE fx-inst-engines class table: 300 classes registered, windowed and unregistered',output)
         # fx-inst-engines round 3: Setup Factory 6's 0 x 0 captioned frame; Gentee's disabled focused button.

@@ -617,7 +617,43 @@ static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
       t->events_tail->packet = *p;
       return;
     }
-    if (!t || t->event_count >= 256) {
+    /* fx-gamekeys: a thread that is not pumping (creating a window, a long
+     * frame) folds a key's autorepeat into the held autorepeat of the same
+     * window and key at the tail, raising its count (Microsoft "About
+     * Keyboard Input", Repeat Count); the folded repeat's TEXT is in that
+     * count. A key press, release or RESYNC is never refused for a full
+     * queue: the reserve above the 256 events is theirs alone. */
+    if (t && p->opcode == DESK_KEY) {
+      UINT folded = t->key_folded;
+      t->key_folded = 0;
+      if (folded && p->event.type == CIUKI_INPUT_TEXT) {
+        u32_event_release(p);
+        return;
+      }
+      /* The newest held event, or the one before it when the newest is the
+       * TEXT of that autorepeat. The list is bounded (256 + 64). */
+      struct u32_pending_event *repeat = 0, *before = 0;
+      if (p->event.type == CIUKI_INPUT_KEY && p->event.value == 2 && t->events_tail) {
+        for (struct u32_pending_event *e = t->events; e && e != t->events_tail; e = e->next) before = e;
+        struct u32_pending_event *tail = t->events_tail;
+        repeat = tail->packet.opcode == DESK_KEY && tail->packet.event.type == CIUKI_INPUT_TEXT ? before : tail;
+        if (repeat && repeat != tail && repeat->next != tail) repeat = 0;
+      }
+      if (repeat && repeat->packet.opcode == DESK_KEY && repeat->packet.event.type == CIUKI_INPUT_KEY &&
+          repeat->packet.event.value == 2 && repeat->packet.event.code == p->event.code &&
+          repeat->packet.window_id == p->window_id && repeat->packet.generation == p->generation &&
+          (repeat == t->events_tail || t->events_tail->packet.window_id == p->window_id)) {
+        int64_t n = (int64_t)(repeat->packet.event.value2 > 0 ? repeat->packet.event.value2 : 0) + 1 +
+                    (p->event.value2 > 0 ? p->event.value2 : 0);
+        repeat->packet.event.value2 = (int32_t)(n > 0xfffe ? 0xfffe : n);
+        t->key_folded = 1;
+        return;
+      }
+    }
+    BOOL edge = p->opcode == DESK_BUTTON ||
+                (p->opcode == DESK_KEY && (p->event.type == CIUKI_INPUT_RESYNC ||
+                 (p->event.type == CIUKI_INPUT_KEY && p->event.value != 2)));
+    if (!t || t->event_count >= (edge ? 256u + 64u : 256u)) {
       u32_event_release(p);
       u32_fail(1816);
       return;

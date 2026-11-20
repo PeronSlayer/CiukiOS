@@ -79,12 +79,27 @@ struct input_event {
     uint16_t source, flags;
     uint64_t lost_count; /* RESYNC only; cumulative discarded events */
     uint32_t device; /* HID extension only; stable logical interface locator */
+    /* fx-gamekeys: KEY value 2 only; further autorepeats of the same key
+     * that arrived while this one was still unread (Windows repeat count
+     * minus one, Microsoft "About Keyboard Input", Repeat Count). */
+    uint32_t repeats;
 };
 struct input_stats {
     uint64_t overflow, resync, duplicates, repeats, bytes, errors;
     unsigned pending, keys_down, buttons;
     bool state_lost;
+    /* fx-gamekeys: key edges queued (presses, releases), autorepeats folded
+     * into an unread repeat, device overrun codes (set 2 00h, FFh), and the
+     * keys forgotten after lost keyboard bytes (their break may be gone). */
+    uint64_t presses, releases, coalesced, overruns, forgotten;
 };
+/* fx-gamekeys: the counters of one full-screen lease (proc/lease_input.c),
+ * taken under the queue's IRQ exclusion. */
+struct input_key_stats {
+    uint64_t presses, releases, repeats, coalesced, overruns, resync, overflow, forgotten;
+    unsigned keys_down;
+};
+void input_key_snapshot(struct input_key_stats *out);
 struct input_digest {
     uint32_t hash, text_hash;
     uint64_t events, characters, key_transitions, button_transitions;

@@ -526,6 +526,20 @@ static const char *desk_disk_tool_icon(unsigned k)
  * "Developer" for an unknown one (as its built-in category), NULL for none. */
 const char *desk_program_start_group(const char *name)
 { const struct program_info *p = program_find(name); return p ? p->group : "Developer"; } /* l10n-ignore: folder path */
+/* fx-areafix1 (LIFE): a bundled /Programs program the Start menu lists that
+ * opens no desktop window of its own (Lua, Hello, Tiny C Compiler, libc smoke
+ * test). Windows 98 starts a console program in a console window (an MS-DOS
+ * program's window closes at its end only with "Close on exit", Resource Kit
+ * ch. 25, wrkc25_3.htm); CiukiOS starts it in the Terminal (task_launch).
+ * Hidden system helpers (the self-test driver, Setup's helpers), the bundled
+ * Windows programs and programs this table does not know (a third-party
+ * native program may open its own window on the channel) are not. */
+int desk_program_console(const char *name)
+{
+    if (!name || !name[0] || name[0]=='/' || desk_program_graphical(name)) return 0;
+    const struct program_info *p = program_find(name);
+    return p && strcmp(p->category,"hidden") && !p->target;
+}
 /* The bundled Windows programs (programs[] rows with a target): CD Player, Phone Dialer. */
 unsigned desk_program_win32_count(void)
 { unsigned n=0; for (size_t k=0;k<sizeof(programs)/sizeof(programs[0]);k++) n+=programs[k].target!=NULL; return n; }
@@ -8421,6 +8435,31 @@ int desk_shell_areatest_key(struct desktop *d, unsigned action, uint32_t out[7])
     brightness=power_shown_index(d);
     out[3]=(uint32_t)d->sh.volume; out[4]=(uint32_t)d->sh.muted; out[5]=(uint32_t)brightness; out[6]=(uint32_t)d->sh.mixer_state;
     return handled ? 0 : -ENOTSUP;
+}
+/* fx-areashots: shows a Start menu level for the self-test's screenshot, as the
+ * user opens it: the Start menu, then the SUBMENU entry `path[k]` of each open
+ * level, so the picture holds the whole chain. `kind` is the menu the last
+ * level must be (the driver's census named it); depth 0 is the Start menu alone.
+ * Returns the open levels, -ENOENT when an entry is not that submenu (the live
+ * menu differs from the census), -EINVAL for a depth over AT_SHOW_DEPTH.
+ * depth == AT_SHOW_CLOSE closes the menu. The menu is the real one, opened
+ * through desk_menu_open/submenu: nothing is drawn by the test. */
+int desk_shell_areatest_menu_show(struct desktop *d, unsigned depth, int kind, const uint16_t path[AT_SHOW_DEPTH])
+{
+    if (!d->shell) return -ENODEV;
+    if (depth == AT_SHOW_CLOSE) { desk_menu_close(d); return 0; }
+    if (!kind) kind = SH_MENU_START;
+    if (depth > AT_SHOW_DEPTH || !census_kind(kind) || (!depth && kind != SH_MENU_START)) return -EINVAL;
+    if (d->power.state) return -EBUSY;
+    desk_menu_close(d);
+    desk_menu_open(d, SH_MENU_START, 0, 0);
+    for (unsigned k = 0; k < depth; k++) {
+        const struct sh_menu *m = &d->sh.menus[k];
+        if (d->sh.levels != (int)k + 1 || path[k] >= (unsigned)m->count || m->items[path[k]].action != SH_ACT_SUBMENU) { desk_menu_close(d); return -ENOENT; }
+        submenu(d, (int)k, path[k]);
+    }
+    if (d->sh.levels != (int)depth + 1 || d->sh.menus[depth].kind != kind) { desk_menu_close(d); return -ENOENT; }
+    return d->sh.levels;
 }
 /* The Shut Down dialog's Stand by. */
 int desk_shell_areatest_standby(struct desktop *d)

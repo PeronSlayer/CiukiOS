@@ -176,6 +176,7 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
             uint32_t idle = since_ms(d, w->last_damage_ns);
             uint32_t flags = (w->unresponsive ? DESK_AT_WINDOW_UNRESPONSIVE : 0) | (w->minimized ? DESK_AT_WINDOW_MINIMIZED : 0) |
                              (w->closing ? DESK_AT_WINDOW_CLOSING : 0) | (d->focus == k ? DESK_AT_WINDOW_FOCUSED : 0);
+            const struct desk_box shot = desk_outer(w);   /* fx-areashots: the rectangle of the window's screenshot */
             /* fx-areafix1: ms since the latest frame that was not a caret blink
              * (caret_damage.h; until the first one, since the first frame),
              * the caret blinks, and how long the desktop's latest PING has
@@ -183,8 +184,10 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
             uint32_t content = w->content_damage_ns ? since_ms(d, w->content_damage_ns) : idle;
             uint32_t ping = w->ping_pending ? since_ms(d, w->ping_sent_ns) : 0;
             if (ping == UINT32_MAX) ping = 0;
-            uint32_t v[8] = {w->internal ? d->self_pid : w->pid, first, idle, w->damages, flags, content, w->caret_damages, ping};
-            for (unsigned n = 0; n < 8; n++) desk_put32(payload + n * 4, v[n]);
+            uint32_t v[12] = {w->internal ? d->self_pid : w->pid, first, idle, w->damages, flags,
+                              (uint32_t)shot.x, (uint32_t)shot.y, (uint32_t)shot.w, (uint32_t)shot.h,
+                              content, w->caret_damages, ping};
+            for (unsigned n = 0; n < 12; n++) desk_put32(payload + n * 4, v[n]);
             reply(d, i, p->serial, p->request, 0, payload, sizeof(v));
             return;
         }
@@ -211,6 +214,13 @@ void desk_areatest_request(struct desktop *d, int i, const struct desk_packet *p
         e.monotonic_ns = d->now_ns;
         desk_input(d, &e);
         reply(d, i, p->serial, p->request, 0, NULL, 0);
+        return;
+    }
+    case DESK_AT_MENU_SHOW: {   /* fx-areashots */
+        uint16_t path[AT_SHOW_DEPTH];
+        for (unsigned k = 0; k < AT_SHOW_DEPTH; k++) path[k] = (uint16_t)(p->values[1 + k / 2] >> (16 * (k & 1)));
+        int r = desk_shell_areatest_menu_show(d, p->values[0] & 0xffu, (int)(p->values[0] >> 8), path);
+        reply(d, i, p->serial, p->request, r, NULL, 0);
         return;
     }
     default:

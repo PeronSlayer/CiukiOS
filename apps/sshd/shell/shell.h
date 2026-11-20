@@ -54,6 +54,14 @@ int shell_stop(struct shell *s, const char *what);
 int shell_list_processes(struct shell *s);
 /* screenshot.c */
 int shell_screenshot(struct shell *s, const char *path);
+/* The panel snapshot (DISPLAY_GET_CAPTURE) and the 24-bit BMP of a rectangle of it,
+ * shared by ciuki-screenshot and the area self-test's shot server (fx-areashots).
+ * shell_capture_panel prints its own error (prefixed by `who`) and returns -1 with
+ * errno; the caller frees `pixels`. */
+struct at_shot_rect;
+struct shell_capture { uint8_t *pixels; uint32_t width, height, pitch; };
+int shell_capture_panel(struct shell *s, const char *who, struct shell_capture *out);
+int shell_capture_write_bmp(const struct shell_capture *c, const struct at_shot_rect *rect, const char *path);
 /* areatest.c: ciuki-areatest (fx-area-selftest) */
 int shell_areatest(struct shell *s, int argc, char *argv[]);
 /* logs.c */

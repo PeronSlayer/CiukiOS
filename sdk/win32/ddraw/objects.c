@@ -218,6 +218,18 @@ void API w32_ddraw_process_exit(void) {
   if (dd_backend == &dd_native_backend)
     dd_native_stop();
   GUARD;
+  /* fx-wormsrun: orphaned implicit surfaces (their complex root is gone,
+   * surface.c orphan_implicit) are on no device list but still hold their
+   * device; they go first, while that device is alive. */
+  for (;;) {
+    struct dd_object *o = objects;
+    while (o && !(o->kind == 2 && ((struct dd_surface *)o)->orphan))
+      o = o->next;
+    if (!o)
+      break;
+    o->refs = 1;
+    dd_release(&o->interfaces[0]);
+  }
   /* Child references are broken before releasing the device. DLL detach owns
    * the process; application interface pointers are no longer usable. */
   while (dd_devices) {

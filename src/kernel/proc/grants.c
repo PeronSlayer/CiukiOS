@@ -495,9 +495,45 @@ static int accel_write(struct process *p, const struct ciuki_accel_request *q, s
     pmm_free(op->page); op->page = 0;
     return err ? err : cpu;
 }
+/* --- fx-gamecursor (begin): the pointer over a leased screen ---
+ * Windows 98 shows the display driver's cursor over an exclusive full-screen
+ * program while that program's ShowCursor count is >= 0 (Microsoft
+ * ShowCursor/SetCursor; f5-presenter-display.md "Lease pointer"). The present
+ * lease suspends the desktop's display grant; the narrowest exception is the
+ * desktop's three cursor requests on its own, still active session grant:
+ *  - CIUKI_ACCEL_CURSOR_SET (a 32x32 two-colour shape), CIUKI_ACCEL_CURSOR_MOVE
+ *    and CIUKI_ACCEL_CURSOR_SHOW, and nothing else (no fill, copy, write,
+ *    flip, query, batch, present or palette: the leased pixels are neither
+ *    readable nor writable through them);
+ *  - only by the desktop that granted the active lease, on the lease's
+ *    framebuffer generation (display_present_cursor_admit), never a trusted
+ *    grant, never with the console concealed or another session active
+ *    (grant_domain), never during a DOS full screen or a lease transaction.
+ * The holder already shares its screen with that desktop, which can revoke
+ * the lease at any time; the cursor covers at most 32x32 pixels, as the
+ * Windows pointer does, and a revoke hides it before the desktop's mode. */
+extern bool display_present_cursor_admit(uint32_t, uint32_t) __attribute__((weak));
+static bool accel_cursor_request(const struct ciuki_accel_request *q)
+{
+    return q->size == sizeof(*q) && (q->operation == CIUKI_ACCEL_CURSOR_SET ||
+        q->operation == CIUKI_ACCEL_CURSOR_MOVE || q->operation == CIUKI_ACCEL_CURSOR_SHOW);
+}
+static int grant_lease_cursor(struct process *p, int32_t fd, const struct ciuki_accel_request *q)
+{
+    struct desktop_description *d = desktop_fd(p, fd);
+    if (!d || d->kind != DESKTOP_DISPLAY) return -EBADF;
+    if (d->owner != p->pid || !(d->maximum & PROT_WRITE)) return -EACCES;
+    int domain = grant_domain(d, DESKTOP_DISPLAY);
+    if (domain) return domain;
+    if (d->grant_trusted || !display_suspended || !accel_cursor_request(q) || !display_present_cursor_admit ||
+        !display_present_cursor_admit(p->pid, q->generation)) return -EBUSY;
+    return 0;
+}
+/* --- fx-gamecursor (end) --- */
 int grant_accel(struct process *p, int32_t fd, const struct ciuki_accel_request *q)
 {
     int err = grant_check(p,fd,DESKTOP_DISPLAY,PROT_WRITE);
+    if (err == -EBUSY && display_suspended) err = grant_lease_cursor(p,fd,q); /* fx-gamecursor */
     if (err) return err;
     struct proc_thread *t=proc_thread_for(g_current);
     if (t && proc_signal_caught(t)) return -EINTR;
@@ -661,7 +697,10 @@ void desktop_input_event(const struct input_event *in, uint32_t lost, uint32_t b
     case INPUT_JOY_HAT: case INPUT_JOY_BUTTON: case INPUT_DEVICE:
         out->type=in->type; out->code=in->code; out->value=in->value;
         out->value2=(int32_t)in->device; out->lost_count=CIUKI_HID_VERSION; break;
-    case INPUT_KEY: out->type = CIUKI_INPUT_KEY; out->code = in->code; out->value = in->value; break;
+    case INPUT_KEY:   /* fx-gamekeys: value2 = autorepeats folded into this repeat */
+        out->type = CIUKI_INPUT_KEY; out->code = in->code; out->value = in->value;
+        if (in->value == 2) out->value2 = (int32_t)in->repeats;
+        break;
     case INPUT_TEXT: out->type = CIUKI_INPUT_TEXT; out->code = in->code; break;
     case INPUT_REL:
         out->type = in->code == INPUT_WHEEL ? CIUKI_INPUT_WHEEL : in->code == INPUT_HWHEEL ? CIUKI_INPUT_HWHEEL : CIUKI_INPUT_MOTION;

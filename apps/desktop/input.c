@@ -100,6 +100,7 @@ static void release(struct desktop *d, const struct ciuki_input_event *base)
     e.type = CIUKI_INPUT_KEY; e.value = e.value2 = 0; e.lost_count = 0;
     for (int k = 0; k <= 0x200; k++) if (d->keys[k]) {
         e.code = k; route(d, d->focus, DESK_KEY, &e); d->keys[k] = 0;
+        d->gamekeys.released++;   /* fx-gamekeys: synthesised key-up */
     }
     e.type = CIUKI_INPUT_BUTTON;
     int target = desk_routed_target(d);   /* fx-owned-dialogs-2: a pressed pop-up gets its release */
@@ -572,7 +573,7 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
         int32_t tx=d->width>1 ? (int32_t)((int64_t)e.value*(int32_t)(d->width-1)/65535) : 0;
         int32_t ty=d->height>1 ? (int32_t)((int64_t)e.value2*(int32_t)(d->height-1)/65535) : 0;
         e.type=CIUKI_INPUT_MOTION; e.value=tx-d->mouse_x; e.value2=ty-d->mouse_y;
-        absolute=1;
+        absolute=1; d->pointer_absolute=1;   /* fx-gamecursor */
     }
     if (d->sh.want_power && !d->sh.gate && !d->power.state) return;
     /* fx-sessionend: the session-end card takes its keys and clicks (End

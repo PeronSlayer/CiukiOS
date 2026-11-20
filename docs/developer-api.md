@@ -1263,6 +1263,14 @@ CIUKI_CHANNEL_REPLY; framed services/readiness channels reject it.
 
 ```c
 #define CIUKI_CHANNEL_NOTIFY 32u
+```
+
+KEY: code = set-1 position, value 0 up, 1 down, 2 autorepeat. fx-gamekeys:
+an autorepeat's value2 counts the further autorepeats of the same key that
+were folded into it while it waited unread (Windows repeat count minus
+one); 0 everywhere else.
+
+```c
 #define CIUKI_INPUT_KEY 1
 #define CIUKI_INPUT_TEXT 2
 #define CIUKI_INPUT_MOTION 3
@@ -7200,6 +7208,17 @@ Without the flag CURSOR_SET loads the shape hidden, as before.
 #define CIUKI_CURSOR_SET_SHOW 1u
 ```
 
+fx-gamecursor: while a Win32/native present lease suspends the session
+desktop's display grant (every other request: -EBUSY), that desktop may
+still send CURSOR_SET, CURSOR_MOVE and CURSOR_SHOW on its display grant,
+with `generation` = the lease's framebuffer generation (the GRANT reply's
+generation), to show the leased program's pointer. Any other generation,
+process, trusted grant or suspension (DOS full screen, lease transaction,
+concealed console) answers -EBUSY; -EOPNOTSUPP when the leased mode has no
+hardware cursor. INPUT_POINTER_TRACK may be armed on the same generation.
+The kernel hides the cursor and disarms the tracker when the lease ends.
+No record changes.
+
 Optional display-grant service. Native rectangles have software fallback;
 cursor returns -EOPNOTSUPP when the desktop must draw its overlay.
 Generation prevents stale operations across a firmware mode change.
@@ -8104,6 +8123,9 @@ includes every input event up to `sequence`; rx/ry are its speed
 remainders, speed the numerator over 8, hot the loaded shape's hotspot,
 clip the pointer clip rectangle (flag 2). Flag 1 arms; a disarmed
 publication stops the kernel's moves. Generation checked, on screen.
+fx-gamecursor: during a present lease the desktop arms it on the lease's
+generation for the leased program's pointer; while INPUT_LEASE_ROUTE
+carries the mouse, the route's position moves it.
 
 fx-t31-ui review: 0x490a is INPUT_FORCE_CONTROL (above); 0x490b is free
 (abi_layout_test.c checks every INPUT_* devctl number is distinct).
@@ -11181,7 +11203,9 @@ FRAMES: starts the frame-test script (selftest_frames.h); result 0, then
   the "desktop_frames ..." figure text.
 WINDOW: a = window id; payload u32 pid, first-frame ms after launch
   (UINT32_MAX none), ms since the last frame, frames received, flags
-  (1 unresponsive, 2 minimized, 4 closing, 8 focused).
+  (1 unresponsive, 2 minimized, 4 closing, 8 focused), then (fx-areashots)
+  i32 x, y, w, h: the window's frame with its drop shadow in screen
+  coordinates (desk_outer), the rectangle of its screenshot; 36 bytes.
 KEY: a = CIUKI_CONSUMER_* volume/brightness action, pressed and released
   through the desktop's own handler; payload u32 volume, muted,
   brightness index before, the same after, mixer state; result 0 or -errno.
@@ -11191,9 +11215,18 @@ INPUT: a = CIUKI_INPUT_KEY (keys only), b = key code (1..767, the
   kernel's input codes), c = 1 press, 0 release, 2 repeat; the event goes
   through desk_input as a keyboard's would (the kernel's trusted secure
   attention is not reachable this way).
+MENU_SHOW (fx-areashots): a = depth (0..4) in the low byte, or 0xff to close,
+  and the expected menu kind of the last level (the census named it) in the
+  bits above (a >> 8); b = the SUBMENU entry indices of levels 0 and 1, c =
+  those of levels 2 and 3 (16 bits each, the lower level in the low half).
+  Opens the real Start menu and the chain of submenus down to that menu,
+  for the screenshot; depth 0 is the Start menu alone; 0xff closes it.
+  Result: the open levels, -ENOENT when the live menu differs from the
+  census, -EINVAL for a bad depth or kind, -EBUSY while the machine powers
+  down.
 
 ```c
-enum { DESK_AT_STATS = 1, DESK_AT_MENU, DESK_AT_FRAMES, DESK_AT_WINDOW, DESK_AT_KEY, DESK_AT_STANDBY, DESK_AT_INPUT, DESK_AT_LAST = DESK_AT_INPUT };
+enum { DESK_AT_STATS = 1, DESK_AT_MENU, DESK_AT_FRAMES, DESK_AT_WINDOW, DESK_AT_KEY, DESK_AT_STANDBY, DESK_AT_INPUT, DESK_AT_MENU_SHOW, DESK_AT_LAST = DESK_AT_MENU_SHOW };
 #define DESK_AT_PAYLOAD_MAX DESK_ARG_MAX
 #define DESK_AT_WINDOW_UNRESPONSIVE 1u
 #define DESK_AT_WINDOW_MINIMIZED 2u

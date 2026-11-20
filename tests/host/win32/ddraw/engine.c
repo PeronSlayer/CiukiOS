@@ -693,6 +693,225 @@ static void failed_mode(void) {
   RELEASE(p);clean(d);
   puts("PASS fx-hlmode DirectDraw failed replacement: old primary lost before next call, stale Lock refused, new mode and Restore recover");
 }
+/* fx-wormsrun: Team17's DirectX2D.dll (Worms Armageddon 3.0, link date
+ * 1999-04-20), replayed call for call from its disassembly on IDirectDraw2:
+ * _reDisplayOpenVideo(640, 480, 8, 3, 0) at 10001250h (SetCooperativeLevel
+ * EXCLUSIVE|FULLSCREEN twice, SetDisplayMode, a PRIMARYSURFACE|FLIP|COMPLEX|
+ * 3DDEVICE chain with two back buffers, GetAttachedSurface(BACKBUFFER), two
+ * 8-bit palettes on primary and back buffer, Flip(WAIT)); _reDisplayCloseVideo
+ * at 10001740h (RestoreDisplayMode, Release of the primary only, the
+ * GetAttachedSurface reference and the palettes never released);
+ * _reBitmapCreate(.., 10000h, 11h) at 10002480h (8-bit palettised
+ * OFFSCREENPLAIN, no memory caps); _reBitmapGetWritePtr at 100023B0h
+ * (Lock(NULL, WAIT), DDERR_SURFACELOST -> Restore -> Lock) and
+ * _reBitmapBlitToLFB's BltFast at 10002A5Eh. wa.exe ignores OpenVideo's
+ * result (call sites 483CDDh, 483DBBh, 484033h) and reopens the display on
+ * the same object after every CloseVideo (game end 48AA7Fh, minimise
+ * 483D86h). */
+struct dx2d {
+  DD *dd, *primary, *back, *palette[2];
+};
+static DDRESULT dx2d_open(struct dx2d *x, uintptr_t owner) {
+  DDRESULT r = COOP(x->dd, owner, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN);
+  if (r)
+    return r;
+  assert(COOP(x->dd, owner, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+  r = METHOD(x->dd, 21, DDRESULT (*)(DD *, DWORD, DWORD, DWORD, DWORD, DWORD))(
+      x->dd, 640, 480, 8, 0, 0);
+  if (r)
+    return r;
+  DDDESC desc = {.size = sizeof(desc),
+                 .flags = DDSD_CAPS | DDSD_BACKBUFFERCOUNT,
+                 .backbuffers = 2,
+                 .caps = DDSCAPS_3DDEVICE | DDSCAPS_PRIMARYSURFACE |
+                         DDSCAPS_FLIP | DDSCAPS_COMPLEX};
+  assert(desc.caps == 0x2218);
+  if ((r = CREATE(x->dd, &desc, &x->primary)))
+    return r;
+  DWORD caps = DDSCAPS_BACKBUFFER;
+  if ((r = ATTACHED(x->primary, &caps, &x->back)))
+    return r;
+  PALETTEENTRY zero[256], rgb332[256];
+  memset(zero, 0, sizeof(zero));
+  for (unsigned i = 0; i < 256; i++)
+    rgb332[i] = (PALETTEENTRY){(uint8_t)((i >> 5 & 7) * 255 / 7),
+                               (uint8_t)((i >> 2 & 7) * 255 / 7),
+                               (uint8_t)((i & 3) * 255 / 3), 0x40};
+  for (unsigned i = 0; i < 2; i++)
+    if ((r = METHOD(x->dd, 5,
+                    DDRESULT (*)(DD *, DWORD, PALETTEENTRY *, DD **, void *))(
+             x->dd, DDPCAPS_8BIT | DDPCAPS_ALLOW256, i ? rgb332 : zero,
+             &x->palette[i], 0)))
+      return r;
+  if ((r = SETPAL(x->primary, x->palette[0])) ||
+      (r = SETPAL(x->back, x->palette[0])))
+    return r;
+  return FLIP(x->primary, 0, DDFLIP_WAIT);
+}
+static void dx2d_close(struct dx2d *x) {
+  assert(METHOD(x->dd, 19, DDRESULT (*)(DD *))(x->dd) == 0);
+  RELEASE(x->primary);
+  x->primary = 0;
+}
+static DDRESULT dx2d_bitmap(DD *dd, DWORD w, DWORD h, DD **out) {
+  DDDESC desc = {.size = sizeof(desc),
+                 .flags = DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PIXELFORMAT,
+                 .width = w,
+                 .height = h,
+                 .caps = DDSCAPS_OFFSCREENPLAIN,
+                 .pixel = {32, DDPF_RGB | DDPF_PALETTEINDEXED8, 0, 8, 0, 0, 0, 0}};
+  return CREATE(dd, &desc, out);
+}
+static uint8_t *dx2d_lock(DD *s, LONG *pitch) {
+  DDDESC desc = {.size = sizeof(desc)};
+  DDRESULT r = LOCK(s, 0, &desc, DDLOCK_WAIT);
+  if (r == DDERR_SURFACELOST) {
+    if (RESTORE(s))
+      return 0;
+    desc = (DDDESC){.size = sizeof(desc)};
+    r = LOCK(s, 0, &desc, DDLOCK_WAIT);
+  }
+  if (r)
+    return 0;
+  *pitch = desc.pitch;
+  return desc.pixels;
+}
+#define BLTFAST(o, x, y, s, r, f)                                              \
+  METHOD(o, 7, DDRESULT (*)(DD *, DWORD, DWORD, DD *, const RECT *, DWORD))(   \
+      o, x, y, s, r, f)
+static void team17(void) {
+  DD *first = 0, *dd = 0;
+  assert(DirectDrawCreate(0, &first, 0) == 0 && Q(first, &dd_iids[1], &dd) == 0);
+  RELEASE(first);
+  struct dx2d x = {.dd = dd};
+  /* wa.exe 409000h/4091A0h: a 480x100 bitmap and ten 4..40 square glyph
+   * bitmaps exist before the display opens. */
+  DD *banner = 0, *glyph[10];
+  assert(dx2d_bitmap(dd, 480, 100, &banner) == 0);
+  for (unsigned i = 0; i < 10; i++)
+    assert(dx2d_bitmap(dd, (i + 1) * 4, (i + 1) * 4, &glyph[i]) == 0);
+  LONG pitch = 0;
+  uint8_t *bits = dx2d_lock(banner, &pitch);
+  assert(bits && pitch == 480);
+  assert(UNLOCK(banner, 0) == 0);
+  DWORD token = current.token, idle_bytes = dd_bytes;
+  DD *stale = 0;
+  for (unsigned cycle = 0; cycle < 12; cycle++) {
+    /* Before fx-wormsrun the 3DDEVICE chain failed with DDERR_INVALIDCAPS,
+     * OpenVideo closed the display again, and wa.exe dereferenced a NULL
+     * reBitmap (crash DirectX2D.dll+23C7h, T23 upd12h). */
+    assert(dx2d_open(&x, 1) == 0);
+    assert(current.active && current.token == token + cycle + 1 &&
+           current.width == 640 && current.height == 480 && current.bpp == 8);
+    struct dd_surface *front = x.primary->owner;
+    assert(front->count == 2 && (front->caps & DDSCAPS_3DDEVICE) &&
+           (front->attached[0]->caps & DDSCAPS_3DDEVICE) &&
+           x.back->owner == front->attached[0]);
+    /* The mode change lost the video-memory bitmaps; DX2D relocks them. */
+    assert(LOST(banner) == DDERR_SURFACELOST);
+    bits = dx2d_lock(banner, &pitch);
+    assert(bits && pitch == 480);
+    memset(bits, (int)(0x20 + cycle), 480 * 100);
+    assert(UNLOCK(banner, 0) == 0);
+    RECT whole = {0, 0, 480, 100};
+    assert(BLTFAST(x.back, 80, 190, banner, &whole, DDBLTFAST_WAIT) == 0);
+    DWORD frames = frame_count;
+    now += DD_SLOT_NS;
+    assert(FLIP(x.primary, 0, DDFLIP_WAIT) == 0 && frame_count == frames + 1);
+    struct dd_surface *front_now = x.primary->owner;
+    assert(front_now->dib.bits[190 * 640 + 80] == 0x20 + cycle);
+    DWORD open_bytes = dd_bytes;
+    stale = x.back;
+    dx2d_close(&x);
+    assert(!current.active);
+    /* The chain's storage went back to the budget with its root although
+     * DX2D still holds the back buffer (Wine ddraw_surface_cleanup). */
+    assert(dd_bytes == open_bytes - 3u * 640 * 480 && dd_bytes == idle_bytes);
+    struct dd_surface *shell = stale->owner;
+    assert(shell->orphan && shell->lost && !shell->dib.bits);
+    DDDESC probe = {.size = sizeof(probe)};
+    assert(LOCK(stale, 0, &probe, DDLOCK_WAIT) == DDERR_SURFACELOST &&
+           !probe.pixels);
+    assert(LOST(stale) == DDERR_SURFACELOST &&
+           RESTORE(stale) == DDERR_IMPLICITLYCREATED &&
+           BLTFAST(stale, 0, 0, banner, &whole, DDBLTFAST_WAIT) ==
+               DDERR_SURFACELOST &&
+           BLTFAST(banner, 0, 0, stale, &whole, DDBLTFAST_WAIT) ==
+               DDERR_SURFACELOST);
+    /* Between CloseVideo and the next OpenVideo the exclusive owner relocks
+     * its bitmaps (Wine: RestoreDisplayMode -> NOT_RESTORED -> OK). */
+    bits = dx2d_lock(glyph[cycle % 10], &pitch);
+    assert(bits && pitch == (LONG)(((cycle % 10 + 1) * 4 + 3) & ~3u));
+    assert(UNLOCK(glyph[cycle % 10], 0) == 0);
+    if (cycle == 11)
+      RELEASE(stale); /* a well-behaved owner may still release it */
+  }
+  /* A lease revoked under a set mode (Alt+Tab) still refuses Restore. */
+  assert(dx2d_open(&x, 1) == 0);
+  current.active = 0;
+  assert(LOST(banner) == DDERR_SURFACELOST &&
+         RESTORE(banner) == DDERR_NOEXCLUSIVEMODE &&
+         RESTORE(x.primary) == DDERR_NOEXCLUSIVEMODE);
+  /* Process exit reclaims the eleven orphaned shells and the leaked
+   * palettes while their device is alive (clean asserts zero bytes). */
+  RELEASE(banner);
+  for (unsigned i = 0; i < 10; i++)
+    RELEASE(glyph[i]);
+  clean(dd);
+  puts("PASS fx-wormsrun Team17 DirectX2D: 3DDEVICE flip chain, twelve "
+       "close/reopen lease cycles, orphaned back buffers return their storage, "
+       "bitmaps relock between CloseVideo and OpenVideo");
+}
+/* fx-wormsrun class: DDSCAPS_3DDEVICE is a creation hint, never a refusal
+ * and never advertised; Direct3D, textures and Z-buffers stay refused. */
+static void caps_class(void) {
+  DD *d = device();
+  assert(COOP(d, 1, DDSCL_NORMAL) == 0);
+  DD *s = surface(d, 16, 16, 16, DDSCAPS_OFFSCREENPLAIN | DDSCAPS_3DDEVICE);
+  RELEASE(s);
+  s = surface(d, 16, 16, 32, DDSCAPS_3DDEVICE | DDSCAPS_SYSTEMMEMORY);
+  struct dd_surface *target = s->owner;
+  assert(target->caps & DDSCAPS_3DDEVICE);
+  DDDESC2 desc = {0};
+  desc.old = (DDDESC){.size = sizeof(desc),
+                      .flags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT,
+                      .width = 8,
+                      .height = 8};
+  DD *refused = (DD *)1;
+  const DWORD bad[] = {DDSCAPS_OFFSCREENPLAIN | DDSCAPS_TEXTURE,
+                       DDSCAPS_TEXTURE | DDSCAPS_3DDEVICE,
+                       DDSCAPS_ZBUFFER, DDSCAPS_SYSTEMMEMORY,
+                       DDSCAPS_3DDEVICE | DDSCAPS_SYSTEMMEMORY |
+                           DDSCAPS_VIDEOMEMORY};
+  for (unsigned i = 0; i < 5; i++) {
+    desc.old.caps = bad[i];
+    refused = (DD *)1;
+    assert(CREATE(d, &desc.old, &refused) == DDERR_INVALIDCAPS && !refused);
+  }
+  static const DDGUID d3d_texture = {
+      0x2cdcd9e0, 0x25a0, 0x11cf, {0xa3, 0x1a, 0x00, 0xaa, 0x00, 0xb9, 0x33, 0x56}};
+  DD *view = (DD *)1;
+  assert(Q(s, &d3d_texture, &view) == (DDRESULT)0x80004002u && !view);
+  uint8_t caps[380];
+  w32_put32(caps, sizeof(caps));
+  assert(METHOD(d, 11, DDRESULT (*)(DD *, void *, void *))(d, caps, 0) == 0);
+  assert(!(w32_u32(caps + 33 * 4) & DDSCAPS_3DDEVICE) &&
+         !(w32_u32(caps + 91 * 4) & DDSCAPS_3DDEVICE));
+  /* An explicit system-memory 3D target survives a mode change, as an
+   * OFFSCREENPLAIN system-memory surface does (Wine can_be_lost). */
+  assert(COOP(d, 1, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0 &&
+         SETMODE(d, 640, 480, 16) == 0 && LOST(s) == 0);
+  /* A primary of the exclusive owner without a lease is still refused. */
+  assert(METHOD(d, 19, DDRESULT (*)(DD *))(d) == 0);
+  DDDESC2 pdesc = {0};
+  pdesc.old = (DDDESC){.size = sizeof(pdesc), .flags = DDSD_CAPS,
+                       .caps = DDSCAPS_PRIMARYSURFACE | DDSCAPS_3DDEVICE};
+  refused = (DD *)1;
+  assert(CREATE(d, &pdesc.old, &refused) == DDERR_NOEXCLUSIVEMODE && !refused);
+  RELEASE(s);
+  clean(d);
+  puts("PASS fx-wormsrun 3DDEVICE caps class");
+}
 static void operations(void) {
   DD *d = device();
   assert(COOP(d, 1, DDSCL_NORMAL) == 0);
@@ -1181,6 +1400,8 @@ int main(int argc, char **argv) {
   else if (!strcmp(argv[1], "indexed")) { assert(argc==4); indexed(argv[2],argv[3]); }
   else if (!strcmp(argv[1],"edid")) edid_modes();
   else if (!strcmp(argv[1],"failed-mode")) failed_mode();
+  else if (!strcmp(argv[1],"team17")) team17();
+  else if (!strcmp(argv[1],"caps-class")) caps_class();
   else if (!strcmp(argv[1], "clipboard")) clipboard_capture();
   else if (!strcmp(argv[1], "games")) {
     assert(argc == 3);

@@ -42,6 +42,25 @@ static void test_areatest_launch(void)
     /* the cause itself: the single-argument launcher drops the word for this program */
     assert(desk_task_launch(&d,"areatest","--request=0aef82bf")>0);
     assert(areatest_argc==1 || !strstr(areatest_argv[areatest_argc-1],"--request="));
+    /* fx-areafix1 (LIFE), trial run d040c98b acc.lua/acc.tcc launch_refused
+     * errno=1: a console program from the Start menu, Run or the self-test
+     * opens in the Terminal ("--run=<name>" and its arguments); the self-test
+     * driver, Setup helpers, Win32 programs and windowed programs do not. */
+    assert(desk_program_console("lua") && desk_program_console("tcc") && desk_program_console("hello") &&
+           desk_program_console("libc_smoke"));
+    assert(!desk_program_console("some-third-party-program"));   /* unknown: keeps its window channel */
+    assert(!desk_program_console("areatest") && !desk_program_console("files") && !desk_program_console("terminal") &&
+           !desk_program_console("dialer") && !desk_program_console("cdplayer") && !desk_program_console("calc") &&
+           !desk_program_console("/Programs/lua") && !desk_program_console(""));
+    desk_program_add(&d,"terminal",elf,sizeof(elf)); desk_program_add(&d,"lua",elf,sizeof(elf));
+    areatest_spawns=0;
+    assert(desk_task_launch(&d,"lua",NULL)>0 && areatest_spawns==1 && areatest_argc==3);
+    assert(!strcmp(areatest_argv[0],"terminal") && !strcmp(areatest_argv[1],"--channel-fd=3") && !strcmp(areatest_argv[2],"--run=lua"));
+    const char *words[]={"/Documents/game.lua","fast"};
+    assert(desk_task_launch_args(&d,"lua",words,2)>0 && areatest_spawns==2 && areatest_argc==5);
+    assert(!strcmp(areatest_argv[2],"--run=lua") && !strcmp(areatest_argv[3],"/Documents/game.lua") && !strcmp(areatest_argv[4],"fast"));
+    assert(desk_task_launch(&d,"lua","/Documents/game.lua")>0 && areatest_argc==4 && !strcmp(areatest_argv[3],"/Documents/game.lua"));
+    puts("PASS fx-areafix1 console programs: Lua and TCC open in the Terminal (--run=<name> and arguments); helpers and windowed programs do not");
     drop_all(&d); desk_render_release(&d); fake_reset();
     puts("PASS atfix areatest launch: the desktop's request reaches the child's argv (id, time, only, standby) through the production launcher");
 }

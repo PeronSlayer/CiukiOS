@@ -13,6 +13,10 @@ static struct process desktop_proc, game_proc, other_proc;
 static bool lease_held = true;
 static unsigned delivered_tasks, w32_wakes;
 void w32_changed_wake(void) { w32_wakes++; }
+/* fx-gamecursor: the hardware pointer's tracker (drivers/pointer_track.c)
+ * takes the route's position, in the desktop's coordinates. */
+static unsigned route_moves; static int32_t route_x = -1, route_y = -1;
+void pointer_track_route(int32_t x, int32_t y) { route_moves++; route_x = x; route_y = y; }
 struct process *proc_find(uint32_t pid)
 {
     return pid == desktop_proc.pid ? &desktop_proc : pid == game_proc.pid ? &game_proc :
@@ -106,6 +110,9 @@ static void test_lease_routing(void)
      * receives it. Raw deltas sum exactly, the position is clamped at 800x600. */
     CHECK(raw_x == 300 && raw_y == 200);
     CHECK(last_x == 700 && last_y == 500);
+    /* fx-gamecursor: every routed motion moved the pointer to the route's
+     * position (origin 0, scale 1: the client position). */
+    CHECK(route_moves == 200 && route_x == 700 && route_y == 500);
     CHECK(read_lease(&other_proc) == -ENODEV);
 
     /* Buttons and the wheel; the left button swapped for a left-handed user. */
@@ -419,6 +426,54 @@ static void test_native_provider_lease(void)
     printf("lease input: PASS q3vid native-driver lease arms the route, DOS full screen refuses\n");
 }
 
+/* fx-gamekeys: keys keep the desktop path; the lease's end records what the
+ * keyboard did during it, one line (T23 evidence): a key held across the
+ * kernel revoke, its autorepeats folded for a stalled desktop, a device
+ * overrun, and a desktop-ended lease with a balanced tap. */
+static void test_gamekeys_lease(void)
+{
+    reset_native(); lease_input_disarm("reset");
+    { struct ciuki_input_lease off = { .size = sizeof(off), .width = 800, .height = 600 };
+      lease_input_route(&desktop_proc, &off); }
+    drain_native();
+    desktop_proc = (struct process){ .pid = 7, .state = PROC_LIVE, .personality = PROC_NATIVE };
+    game_proc = (struct process){ .pid = 90, .state = PROC_LIVE, .personality = PROC_WIN32 };
+    lease_held = true; native_provider_lease = false; dos_fullscreen = false;
+    struct ciuki_input_lease s = arm_state(CIUKI_INPUT_LEASE_RELATIVE | CIUKI_INPUT_LEASE_CLIP);
+    CHECK(!lease_input_route(&desktop_proc, &s) && (s.flags & CIUKI_INPUT_LEASE_ARM));
+    CHECK(strstr(last_log, "lease route=armed holder=90"));
+    /* W held through the revoke; the desktop reads nothing meanwhile. */
+    key_transition(&native, 0x11, true, 1);
+    for (unsigned i = 0; i < 10; i++) key_transition(&native, 0x11, true, 2 + i);
+    keyboard_byte(&native, 0x00, 20);   /* set-2 overrun: W forgotten, RESYNC queued */
+    key_transition(&native, 0x11, true, 21);   /* still held: a fresh press */
+    lease_input_disarm("revoke");
+    struct ciuki_input_lease off = { .size = sizeof(off), .width = 800, .height = 600 };
+    CHECK(!lease_input_route(&desktop_proc, &off) && !(off.flags & CIUKI_INPUT_LEASE_ARM));
+    CHECK(strstr(last_log, "[input] lease keys holder=90 presses=2 releases=0 repeats=10 coalesced=9 held=1 "
+                           "overruns=1 resyncs=1 overflow=0 forgotten=1"));
+    /* The desktop reads the whole lease afterwards, in order. */
+    struct input_event e; unsigned keys = 0, resyncs = 0, folded = 0;
+    while (input_read(&e)) {
+        if (e.type == INPUT_RESYNC) resyncs++;
+        if (e.type == INPUT_KEY) { keys++; if (e.value == 2) folded = e.repeats; }
+    }
+    CHECK(keys == 3 && resyncs == 1 && folded == 9);
+    key_transition(&native, 0x11, false, 30); drain_native();
+    /* A second lease ended by the desktop, one balanced tap: no record due
+     * twice, nothing held. */
+    s = arm_state(CIUKI_INPUT_LEASE_RELATIVE);
+    CHECK(!lease_input_route(&desktop_proc, &s));
+    key_transition(&native, 0x1E, true, 40); key_transition(&native, 0x1E, false, 41);
+    CHECK(!lease_input_route(&desktop_proc, &off));
+    CHECK(strstr(last_log, "[input] lease keys holder=90 presses=1 releases=1 repeats=0 coalesced=0 held=0 "
+                           "overruns=0 resyncs=0 overflow=0 forgotten=0"));
+    last_log[0] = 0;
+    CHECK(!lease_input_route(&desktop_proc, &off) && !last_log[0]);   /* idle disarm: no line */
+    drain_native();
+    printf("lease input: PASS fx-gamekeys per-lease key record (held across revoke, folded repeats, overrun, balanced tap)\n");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -427,6 +482,7 @@ int main(void)
     test_arm_race();
     test_merge();
     test_native_provider_lease();
+    test_gamekeys_lease();
     printf("lease input: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;
 }
