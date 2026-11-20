@@ -300,6 +300,9 @@ static void session_create(struct lgn *g)
     int e=lgn_security(g,CIUKI_SECURITY_SESSION_CREATE,0,0,records,sizeof(records),NULL,0,&a);
     lgn_wipe(records,sizeof(records));
     if (e==-EBUSY && now_of(g)<s->create_until) { s->next_poll=now_of(g)+LGN_COLLECT_MS; return; }
+    /* fx-sessionr3: the kernel refuses logons until restart (leftovers of
+     * forced session ends, or the session slot reserve). */
+    if (e==-ENOSPC) { session_failed(g,e,LGN_MSG_RESTART_REQUIRED); return; }
     if (e) { session_failed(g,e,LGN_MSG_PROFILE_FAILED); return; }
     s->id=a.result; s->generation=1;
     /* The new session inherits the boot gate's console (SESSION_CREATE). */

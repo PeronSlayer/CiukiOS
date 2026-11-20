@@ -39,12 +39,13 @@ static uint32_t pixels[LUI_W * LUI_H];
 static struct lui ui;
 static const char *out;
 static uint32_t readonly_message;
+static uint32_t notice_message; /* fx-sessionr3: a one-shot Welcome notice */
 
 static void show(const char *name, uint32_t mode, uint32_t flags, int view)
 {
     memset(&script, 0, sizeof(script));
     script.mode = mode; script.flags = flags; script.session = mode == LGN_MODE_WELCOME ? 0 : 3; script.console = 1;
-    script.message = readonly_message;
+    script.message = readonly_message ? readonly_message : notice_message;
     script.owner_uid = 1001; strcpy(script.owner_name, "Alberto");
     lui_init(&ui, &host, NULL, 0);
     now += 5000; lui_tick(&ui);
@@ -56,6 +57,10 @@ static void show(const char *name, uint32_t mode, uint32_t flags, int view)
         if (!strstr(ui.status,phrase) || !strstr(ui.status,"ScanDisk"))
             fprintf(stderr,"read-only message=%u language=%s status=%s\n",readonly_message,ciuki_intl_language_code(),ui.status);
         assert(strstr(ui.status,phrase) && strstr(ui.status,"ScanDisk"));
+    }
+    if (notice_message == LGN_MSG_RESTART_REQUIRED) {
+        int translated=strcmp(ciuki_dgettext("logon","Safe Mode"),"Safe Mode")!=0;
+        assert(strstr(ui.status,translated ? "Riavviare il computer" : "Restart the computer"));
     }
     if (view >= 0) { ui.view = (enum lui_view)view; if (view == LUI_VIEW_PASSWORD) ui.selected = 1; }
     struct du_canvas c = {pixels, LUI_W, LUI_H, {0, 0, LUI_W, LUI_H}};
@@ -87,6 +92,9 @@ int main(int argc, char **argv)
         char name[40]; snprintf(name,sizeof(name),"welcome-readonly-%u",message);
         readonly_message=message; show(name,LGN_MODE_WELCOME,0,-1);
     }
+    readonly_message=0; notice_message=LGN_MSG_RESTART_REQUIRED;   /* fx-sessionr3 */
+    show("welcome-restart-required",LGN_MODE_WELCOME,0,-1);
+    notice_message=0;
     printf("PASS logon screens rendered (%s)\n", ciuki_intl_language_code());
     return 0;
 }

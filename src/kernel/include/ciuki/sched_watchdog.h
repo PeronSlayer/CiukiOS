@@ -16,9 +16,10 @@
  * sched_stall_waiters) has been ready that long. Records (docs/design/
  * scheduler-watchdog.md):
  *   [sched] watchdog stall ...            at SCHED_WD_STALL_MS (klog)
- *   [sched] watchdog stall-emergency ...  at SCHED_WD_EMERGENCY_MS: also
- *       written by the panic paths (black-box sector, netlog polled send)
- *       because no task drains the ordinary sinks while the stall lasts
+ *   [sched] watchdog stall-emergency ...  at SCHED_WD_EMERGENCY_MS, kept in
+ *       memory too; fx-sessionr3: no disk or network write from the timer
+ *       interrupt, a worker (sched_watchdog_flush, PID 1) requests the
+ *       black box's durable copy once tasks run again
  *   [sched] watchdog still-stalled ...    every SCHED_WD_REPEAT_MS after
  *   [sched] watchdog recovered ...        at the first dispatch after
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -68,6 +69,9 @@ enum sched_wd_event sched_wd_waiters(struct sched_wd *, uint64_t now, unsigned w
 struct trap_frame;
 void sched_watchdog_tick(const struct trap_frame *);
 uint32_t sched_watchdog_episodes(void);
+/* fx-sessionr3: task context only (PID 1's supervisor_poll). */
+void sched_watchdog_flush(void);
+const char *sched_watchdog_emergency(void); /* the last emergency record, or NULL */
 
 /* core/task.c */
 extern volatile uint32_t g_sched_calls, g_sched_switches;

@@ -75,6 +75,44 @@ static struct ciuki_w32_display_args q3front_grant(void)
     assert(display_present_active() && native_begins==1 && fbdev_get()->mode_id==0x111);
     return a;
 }
+/* fx-sessionr3 (review finding 3): the kernel's return of an orphaned lease
+ * succeeds only with a neutral picture proven on the screen, and never
+ * programs the old desktop's mode under a later desktop. */
+static bool frame_black(void)
+{
+    const struct fb_device *d=fbdev_get();
+    if (!d->present || !d->mapped) return false;
+    for (uint32_t y=0;y<d->height;y++)
+        for (uint32_t x=0;x<d->width*((d->bpp+7u)/8u);x++) if (d->mapped[(size_t)y*d->pitch+x]) return false;
+    return true;
+}
+static void orphan_proof_cases(void)
+{
+    /* 1. The desktop mode comes back; the game's last frame (stale VRAM,
+     * 0x5a) is painted black and read back before the return succeeds. */
+    fixture(); desktop.state=PROC_LIVE; suspended=true; aperture_fill=0x5a;
+    assert(!display_return_orphaned(0x118));
+    assert(fbdev_get()->mode_id==0x118 && recovery.state==CIUKI_DISPLAY_RECOVERY_NORMAL && frame_black());
+    /* 2. A later desktop is registered: mode 0, no desktop mode at all; the
+     * safe ladder's 640x480 is set, painted black and proven. */
+    fixture(); desktop.state=PROC_LIVE; suspended=true; aperture_fill=0x5a;
+    assert(!display_return_orphaned(0));
+    assert(switches==1 && called[0]==0x111 && fbdev_get()->mode_id==0x111 &&
+           recovery.state==CIUKI_DISPLAY_RECOVERY_SAFE && frame_black());
+    /* 3. Only VGA text works: the kernel's notice is the neutral picture,
+     * written and read back; a failed read-back fails the return (the lease
+     * and its fence stay, display_present_test.c). */
+    fixture(); desktop.state=PROC_LIVE; suspended=true; fail_desktop_only=fail_safe_only=true;
+    assert(!display_return_orphaned(0x118) && recovery.state==CIUKI_DISPLAY_RECOVERY_TEXT &&
+           text_calls==1 && text_neutral_calls==1);
+    fixture(); desktop.state=PROC_LIVE; suspended=true; fail_desktop_only=fail_safe_only=true; text_neutral_error=-EIO;
+    assert(display_return_orphaned(0x118)==-EIO && recovery.state==CIUKI_DISPLAY_RECOVERY_BLOCKED && text_neutral_calls==1);
+    /* 4. Nothing works (no text either): an error, never a release. */
+    fixture(); desktop.state=PROC_LIVE; suspended=true; fail_desktop_only=fail_safe_only=true; text_error=-EIO;
+    assert(display_return_orphaned(0x118)==-EIO && !text_neutral_calls);
+    fixture(); suspended=false; fail_desktop_only=fail_safe_only=false; aperture_fill=0;
+    puts("PASS fx-sessionr3 orphan return: desktop or safe mode painted black and read back, text notice read back, failures returned (never a release); no old desktop mode under a later desktop");
+}
 static void q3front_cases(void)
 {
     /* 1. Ctrl+Alt+Delete under a full-screen lease: the trusted console
@@ -362,6 +400,7 @@ int DISPLAY_MODE_TEST_MAIN(void)
     assert(display_present_selftest(0x111,1,&l)==-EBUSY && l.suspend==-EBUSY && native_begins==1);
     suspended=false; present_step=0; present_wait=false;
     q3front_cases();
+    orphan_proof_cases();
     free(aperture);free(window);
     free(firmware_window);
     puts("PASS fx-selftest2 lease transaction: native packed set and restore, repaint request, refusals before any step");

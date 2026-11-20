@@ -1041,6 +1041,9 @@ int dosvm_fullscreen_enter(struct dosvm_key key)
     if (dosvm_fullscreen_active(key)) return 0;
     if (fullscreen_busy || fullscreen_owner) return -EBUSY;
     if (!v->owner_pid || !v->window_input || !same_key(key,dosvm_focused_key())) return -EACCES;
+    /* fx-sessionr3: the VM's session must still be live (a VM of an ended
+     * session never takes the screen of the next one). */
+    if (!dos_identity_live(&v->identity)) return -EACCES;
     struct fs_boost boost={0};
     uint8_t bios_mode=0;
     if (dosvm_read(v,0x449,&bios_mode,1)) return entry_windowed(key,-EOPNOTSUPP);
@@ -1506,7 +1509,8 @@ void dosvm_fullscreen_poll(void)
         bool progress_timeout=fullscreen_frame_seen && !idle && stalled;
         struct process *p=proc_find(v->owner_pid);
         struct process *desktop=proc_find(grants_display_pid());
-        if (fullscreen_return || !dosvm_valid(v->info.key) || !p || p->state>=PROC_STOPPING ||
+        if (fullscreen_return || !dosvm_valid(v->info.key) || !dos_identity_live(&v->identity) ||
+            !p || p->state>=PROC_STOPPING ||
             !desktop || desktop->state>=PROC_STOPPING || !same_key(v->info.key,dosvm_focused_key()) ||
             !v->task || !task_alive(v->task) || frame_timeout || progress_timeout) {
             const char *reason=fullscreen_return ? "return-or-fault" : frame_timeout ? "first-frame-timeout" :
@@ -1601,7 +1605,10 @@ bool dosvm_fullscreen_input(uint16_t type, uint16_t code, int32_t value)
             else {
                 if (fullscreen_busy || fullscreen_power) { swallowed=code; return true; }
                 struct dosvm *v=dosvm_lookup(key);
-                if (!v || !v->owner_pid || !v->window_input) return false;
+                /* fx-sessionr3: Alt+Enter only for a running VM of a live
+                 * session; otherwise the keys stay with the desktop. */
+                if (!v || !v->owner_pid || !v->window_input || !dosvm_valid(key) ||
+                    !dos_identity_live(&v->identity)) return false;
                 fullscreen_request=key;
             }
             swallowed=code; return true;
@@ -1609,7 +1616,8 @@ bool dosvm_fullscreen_input(uint16_t type, uint16_t code, int32_t value)
     }
     struct dosvm *v=fullscreen_owner;
     if (!v) return false;
-    if (!dosvm_valid(v->info.key)) return true;
+    /* fx-sessionr3: no key reaches a VM whose session ended. */
+    if (!dosvm_valid(v->info.key) || !dos_identity_live(&v->identity)) return true;
     /* fx-dosvm-beta1: a display transaction (mode set, park, return to the
      * window) is not a keyboard reset. Keys typed meanwhile wait in the
      * VM's 8042 for the guest, as Windows 98's VKD buffers them for a VM

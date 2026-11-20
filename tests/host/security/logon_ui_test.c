@@ -394,6 +394,13 @@ int main(int argc, char **argv)
     set_mode(LGN_MODE_WELCOME);
     CHECK(strstr(ui.status, "System Recovery is restoring") && script.message == LGN_MSG_NONE);
     frame("welcome-recovery");
+    /* fx-sessionr3: the kernel refused the logon until restart (ENOSPC):
+     * leftovers of forced session ends. A one-shot notice on Welcome. */
+    script.message = LGN_MSG_RESTART_REQUIRED;
+    set_mode(LGN_MODE_WELCOME);
+    CHECK(strstr(ui.status, "could not be ended completely") && strstr(ui.status, "Restart the computer") &&
+          script.message == LGN_MSG_NONE);
+    frame("welcome-restart-required");
     for (unsigned message=LGN_MSG_RO_DISK;message<=LGN_MSG_RO_IO;message++) {
         script.message=message;
         set_mode(LGN_MODE_WELCOME);

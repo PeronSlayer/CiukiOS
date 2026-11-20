@@ -1157,6 +1157,73 @@ static void scenario_end_order(unsigned notice, unsigned order)
  * once it has run twice. Old loop body: zero scheduling points, the fence
  * never completes (CHECK below). */
 static unsigned other_task_runs;
+/* fx-sessionr3: Log Off of a session whose desktop is stuck inside a kernel
+ * call that never unwinds. The kernel forces the end at 25 s with the
+ * desktop as a contained leftover (security.c, secure_console.c); LOGON
+ * returns to Welcome. Returns the stuck thread. */
+static struct proc_thread *stuck_logoff(void)
+{
+    uint32_t session = logon.session.id;
+    struct process *d = proc_find(logon.session.launch[0].pid); CHECK(d);
+    struct proc_thread *t = thread_of(d);
+    struct lgn_state st = attention();
+    st = ui_state(LGN_CMD_LOGOFF, st.session, st.console, NULL);
+    CHECK(st.mode == LGN_MODE_HIDDEN && desk_event(LGN_NOTICE_QUERY).action == LGN_ACT_LOGOFF);
+    CHECK(desk_event(LGN_NOTICE_LOGOFF).action == LGN_ACT_NONE);
+    lgn_client_close(&desk_logon); desk_bind.t = NULL;
+    g_current = &controller;
+    t->in_syscall = true; t->task->state = T_BLOCKED;
+    (void)proc_stop(d, 0, 0);
+    uint64_t from = g_ticks;
+    RUN_UNTIL(!logon.session.phase && logon.mode == LGN_MODE_WELCOME, 12000);
+    CHECK(g_ticks - from >= 25000 && d->state == PROC_STOPPING && gate_trusted());
+    uint32_t state_value = 0;
+    CHECK(!security_session_query(proc_supervisor(), session, &state_value) && state_value == CIUKI_SECURITY_SESSION_DEAD);
+    return t;
+}
+static void scenario_restart_required(void)
+{
+    boot(1);
+    active();
+    struct secure_console_stats cs;
+    struct proc_thread *stuck[3];
+    for (unsigned i = 0; i < 3; i++) {
+        stuck[i] = stuck_logoff();
+        secure_console_stats(&cs);
+        CHECK(cs.leftover_sessions == i + 1 && cs.leftover_processes == i + 1 && cs.forced_ends == i + 1);
+        CHECK(state().message == LGN_MSG_NONE);
+        g_ticks += 1000;
+        struct lgn_progress p = authenticate(2, 0, "CiukiUser", "");
+        CHECK(p.disposition == LGN_AUTHENTICATED && !p.status);
+        if (i < 2) {
+            /* A next logon while leftovers exist: admitted below the limits
+             * (one slot in reserve), with a working desktop. */
+            active();
+            CHECK(desktop_credential()->uid == 1000);
+            continue;
+        }
+        /* Three DEAD sessions held by stuck calls leave only the reserve
+         * slot: the kernel refuses with ENOSPC and LOGON shows "restart
+         * required" on Welcome; no desktop is started. Old code: a fourth
+         * session was admitted and the table filled up. */
+        welcome();
+        struct lgn_state st = state();
+        CHECK(st.message == LGN_MSG_RESTART_REQUIRED && !logon.session.phase && !(st.flags & LGN_STATE_SESSION));
+        secure_console_stats(&cs); CHECK(cs.logon_refusals == 1);
+    }
+    puts("H10 fx-sessionr3 restart required: three Log Offs with a desktop stuck in a kernel call end by force at 25 s (contained leftovers counted), the next logons are admitted while leftovers exist, the fourth is refused with the restart-required message and no desktop PASS");
+    /* The stuck calls unwind: PID 1 releases the entries, logons work again. */
+    g_current = &controller;
+    for (unsigned i = 0; i < 3; i++) { stuck[i]->in_syscall = false; task_kill(stuck[i]->task, 0); }
+    proc_collect(); pid1();
+    secure_console_stats(&cs); CHECK(!cs.leftover_sessions && cs.leftovers_released == 3);
+    (void)ui_state(LGN_CMD_ACKNOWLEDGE, 0, 0, NULL);
+    g_ticks += 1000;
+    struct lgn_progress p = authenticate(2, 0, "CiukiUser", "");
+    CHECK(p.disposition == LGN_AUTHENTICATED && !p.status);
+    active();
+    puts("H10 fx-sessionr3 restart required: once the stuck calls unwind the leftovers are released and the next logon starts a desktop PASS");
+}
 static void other_task(void) { if (++other_task_runs >= 2) present_busy = false; }
 static void scenario_pid1_fence(unsigned notice)
 {
@@ -1436,6 +1503,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "safe-recovery-restart")) scenario_safe_power(0, LGN_NOTICE_RESTART);
     else if (!strcmp(argv[1], "safe-recovery-shutdown")) scenario_safe_power(0, LGN_NOTICE_SHUTDOWN);
     else if (!strcmp(argv[1], "restart")) scenario_restart();
+    else if (!strcmp(argv[1], "restart-required")) scenario_restart_required();   /* fx-sessionr3 */
     else if (!strcmp(argv[1], "readonly")) scenario_readonly();
     else if (!strcmp(argv[1], "readonly-repair")) scenario_readonly_repair();   /* fx-diskresize */
     else if (!strcmp(argv[1], "readonly-restart-repair")) scenario_readonly_restart_repair();

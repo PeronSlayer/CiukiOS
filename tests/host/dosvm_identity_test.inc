@@ -28,6 +28,74 @@ static void test_session_revoke(void)
     empty();
     puts("H09 DOS teardown (sec-k07): dosvm_session_revoke ends only the closing session's window VMs, idempotently PASS");
 }
+/* fx-sessionr3 (review finding 2): the session ends while the owner's call
+ * holds the binding busy (a call that never returns). Old code counted the
+ * binding and did nothing else: the guest kept running, the input focus
+ * kept pointing at it, and Alt+Enter by the next session's user queued a
+ * full-screen entry for it (the old VM's pixels on screen, the new user's
+ * keys to the old guest). Now the VM is contained at once: stopped,
+ * unfocused, revoked; Alt+Enter and full-screen entry refuse it; the
+ * resources wait for the call, which releases them when it returns. */
+static void test_session_revoke_busy(void)
+{
+    struct process *saved_current = fake_current;
+    window_fixtures();
+    fake_current = &fake_proc[0];
+    struct ciuki_dosvm_command a;
+    CHECK(!create_window(0, "Alice", &a));
+    struct dosvm_key ka = {a.id, a.generation};
+    struct dosvm *v = dosvm_lookup(ka);
+    CHECK(v && dosvm_valid(ka) && v->owner_pid == fake_proc[0].pid);
+    struct ciuki_dosvm_command f = command_for(a.id, a.generation); f.focused = 1;
+    CHECK(!dosvm_call(CIUKI_DOSVM_FOCUS, &f, sizeof(f)) && same_key(ka, dosvm_focused_key()) && v->window_input);
+    struct binding *b = &bindings[ka.id - 1];
+    b->busy = true;                         /* the owner's call never returns */
+    fake_subject[0].live = false;           /* session 7 left ACTIVE (END_BEGIN) */
+    /* The liveness check alone already refuses the full screen and the
+     * Alt+Enter request for a VM of an ended session. */
+    CHECK(dosvm_fullscreen_enter(ka) == -EACCES);
+    (void)dosvm_fullscreen_input(INPUT_KEY, 0x38, 1);
+    CHECK(!dosvm_fullscreen_input(INPUT_KEY, 0x1C, 1) && !fullscreen_request.id);
+    (void)dosvm_fullscreen_input(INPUT_KEY, 0x1C, 0); (void)dosvm_fullscreen_input(INPUT_KEY, 0x38, 0);
+    CHECK(dosvm_session_running(7) == 1);   /* not contained yet: keeps a forced end CLOSING */
+    /* PID 1's drain pass: retained (resources wait for the call), contained. */
+    CHECK(dosvm_session_revoke(7) == 1);
+    CHECK(b->pid && b->revoked && !b->focused && !dosvm_valid(ka) && !dosvm_focused_key().id);
+    CHECK(v->info.state == DOSVM_STOPPING && v->info.reason == DOSVM_TERMINATE);
+    /* A started guest leaves its loop at the STOPPING check (dosvm.c run
+     * loop, task_exit); until then the VM still counts as running. */
+    if (v->task && task_alive(v->task)) {
+        CHECK(dosvm_session_running(7) == 1);
+        task_kill(v->task, DOSVM_TERMINATE);
+    }
+    CHECK(!dosvm_session_running(7) && !dosvm_session_running(8));
+    CHECK(dosvm_session_revoke(7) == 1);    /* idempotent while the call is out */
+    /* The next session's user presses Alt+Enter: nothing is queued, the
+     * keys stay with that user's desktop, no full screen for the old VM. */
+    fake_identity(1, true, true);
+    (void)dosvm_fullscreen_input(INPUT_KEY, 0x38, 1);
+    CHECK(!dosvm_fullscreen_input(INPUT_KEY, 0x1C, 1) && !fullscreen_request.id);
+    (void)dosvm_fullscreen_input(INPUT_KEY, 0x1C, 0); (void)dosvm_fullscreen_input(INPUT_KEY, 0x38, 0);
+    dosvm_fullscreen_poll();
+    CHECK(!fullscreen_owner && dosvm_fullscreen_enter(ka) != 0 && !fs_display);
+    /* A later call by the old owner is refused; the stuck call returns and
+     * PID 1 collects the revoked binding: resources and identity released. */
+    b->busy = false;
+    struct ciuki_dosvm_command st = command_for(a.id, a.generation);
+    /* EPERM: the caller's own subject is revoked (checked first); ESRCH:
+     * the revoked binding (b->revoked) for any caller that gets that far. */
+    int refused = dosvm_call(CIUKI_DOSVM_STATUS, &st, sizeof(st));
+    CHECK((refused == -EPERM || refused == -ESRCH) && b->pid && b->revoked);
+    dosvm_client_poll();
+    CHECK(!b->pid && !b->revoked && !fake_subject[0].refs && !dosvm_session_revoke(7));
+    { struct dosvm_ledger l; dosvm_snapshot(&l); CHECK(!l.vms); }
+    (void)dosvm_fullscreen_input(INPUT_RESYNC, 0, 0);
+    fake_subject[0].live = true;
+    memset(fake_proc, 0, sizeof(fake_proc));
+    fake_current = saved_current;
+    empty();
+    puts("H09 DOS teardown (fx-sessionr3): a busy binding of an ended session is contained at once (guest stopped, focus and input withdrawn, revoked), Alt+Enter and full-screen entry refuse it, the next user's keys stay on the desktop, the returning call releases it PASS");
+}
 /* --- sec-k07 (end) --- */
 static void test_vm_identity(void)
 {
@@ -81,4 +149,5 @@ static void test_vm_identity(void)
     empty();
     puts("H06 VM identity: PASS (capture refusals, own reference before boot, owner match, no physical FDC, INT13 private provider only, release when DEAD)");
     test_session_revoke(); /* sec-k07 */
+    test_session_revoke_busy(); /* fx-sessionr3 */
 }

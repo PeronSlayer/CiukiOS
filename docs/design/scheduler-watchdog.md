@@ -55,13 +55,18 @@ queue as kind `NETLOG_BOOT`, app `kernel`, and the black box RAM ring.
 - `eip` is the interrupted instruction (symbolize with `VMM.ELF`);
   `mode=kernel` with `calls=0` is a loop without a scheduling point (the
   PID 1 class); `calls>0` is a task `schedule()` keeps re-picking.
-- `stall-emergency` is also written by the panic paths, because no task
-  drains the ordinary sinks while the stall lasts: one black-box sector
-  (`blackbox_panic`, idle ATA channel only, so it appears in the next boot's
-  `[prevboot] [blackbox]` replay) and netlog's polled transmit
-  (`netlog_panic_record` + `netlog_panic_flush`: the newest 64 queued records
-  first, then this record as kind `NETLOG_PANIC`). Past a restart's point of
-  no return (`power_watchdog_armed`) only the ordinary record is written.
+- `stall-emergency` is also kept in memory (`sched_watchdog_emergency`).
+  fx-sessionr3 (lead decision, 2026-11-20): the timer interrupt never writes
+  to the disk or the network. Round 2 wrote this record from the interrupt
+  through the panic paths (`blackbox_panic`, `netlog_panic_record`,
+  `netlog_panic_flush`); that is removed. The record is in the boot log RAM
+  ring, the black-box RAM capture and the netlog queue like every `klog`
+  line; PID 1's `supervisor_poll` calls `sched_watchdog_flush`, which asks
+  the black box's own flusher task (`blackbox_flush_request`) for the durable
+  copy once tasks run again, and netlog's thread sends its queue as usual.
+  A stall that never ends leaves the record on the serial line and in RAM
+  only. Past a restart's point of no return (`power_watchdog_armed`) no
+  flush is requested (the disk is fenced).
 
 Example (host test `tests/host/sched_watchdog_test.c`, the fx-shutdownfix
 schedule):

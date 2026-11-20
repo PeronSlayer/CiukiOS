@@ -275,6 +275,55 @@ An issued write may complete to its original object during draining; there is
 no false promise of undoing committed disk bytes. If a device cannot be
 fenced, retain its buffers and deny a new interactive session until containment
 is established. Error/status is recoverable, never a new panic.
+
+#### Forced session end and contained leftovers (fx-sessionr3 amendment, 2026-11-20)
+
+This amends step 4's last sentence ("Only after teardown is complete...") and the sec-k07 note
+under the secure-console transition table. Windows 98 ends the programs of a logoff that do not
+end by themselves (ExitWindowsEx: WaitToKillAppTimeout 20000 ms, then HungAppTimeout 5000 ms;
+docs/validation/fx-reboot-busy.md) and frees what an ended Win32 program owned (Resource Kit
+ch. 25). CiukiOS keeps that bounded end but never trades containment for it:
+
+1. **Deadlines.** T is the moment the session entered CLOSING. At T+20 s the kernel kills every
+   member still LIVE or PREPARING (SIGKILL) and re-interrupts every thread of a STOPPING member
+   that is still inside a kernel call: its word wait is cancelled and a blocked task is made
+   runnable again, so a wake-up lost before the thread blocked is repeated. At T+25 s the end is
+   *forced*.
+2. **A forced end does not skip containment.** The session stays CLOSING until all of these hold:
+   (a) the console fence is complete: no restore or present lease of the session is pending, and
+   a failed fence keeps the neutral kernel-owned screen and the session CLOSING
+   (SECURE_ENTER rule above); (b) no member is LIVE or PREPARING and no child is under
+   construction; (c) every DOS VM of the session is contained: its guest is stopped (state
+   STOPPING or DEAD, guest task ended), it does not own the full screen, its input focus is
+   withdrawn and its binding is marked revoked, so the owner's in-flight call releases it when
+   it returns and no later call, Alt+Enter or full-screen entry can reach it.
+3. **Leftovers that may outlive DEAD**, after a forced end only:
+   - L1: a member process in STOPPING whose thread is still inside a kernel call. Its subject is
+     revoked (no authority check passes), it can never return to user mode and holds no console
+     grant. Its subject reference keeps the DEAD session record (one session slot) until the
+     call unwinds.
+   - L2: a contained DOS VM (point 2c) whose address space, private disk overlay and binding
+     wait for the owner's in-flight call to return or for a retryable destroy.
+   - L3: Win32 session objects tagged with the dead session id that are still referenced.
+     Session ids are never reused, so they match no later credential.
+   Nothing else may outlive DEAD.
+4. **Accounting.** At the DEAD transition of a forced end the kernel records one leftover entry
+   (session id; processes, DOS VMs and Win32 objects left) and counts the forced end. PID 1
+   repeats the drain of every entry on its passes; an entry whose three counts reach zero is
+   cleared. `secure_console_stats` exposes the forced ends, the outstanding entries and their
+   per-kind sums, the entries released and the logons refused. A query about a DEAD or unknown
+   session (the power-end drain, for example) never creates a drain record.
+5. **Admission.** Besides EBUSY while any session is ACTIVE or CLOSING, a new interactive
+   session (SESSION_CREATE and the interim bootstrap) is refused with ENOSPC, "restart
+   required", while
+   - admitting it would leave no free session slot: one slot always stays in reserve, and DEAD
+     records still referenced by leftovers occupy slots; or
+   - the outstanding leftovers reach a limit: 8 processes, 2 DOS VMs (half of `DOSVM_LIMIT`),
+     1024 Win32 objects (one eighth of `W32_OBJECT_MAX`), or 8 entries (the table is full).
+   The refusal lasts until PID 1 clears enough entries or the machine restarts. LOGON shows the
+   restart-required message (English and Italian) on the trusted logon screen with its Restart
+   and Shut Down controls, and never starts a desktop for that logon.
+
 Lock-screen operation does not mint a new credential or session: SYSTEM
 owns the secure input/display transition and verifies unlock credentials.
 An untrusted desktop overlay alone is insufficient protection.
@@ -1095,7 +1144,8 @@ object/profile/target-scope denial EACCES, absent permitted pid/session ESRCH,
 invalid fd EBADF, malformed record/flags EINVAL, unsupported version
 EOPNOTSUPP, invalid span EFAULT, transient generation/slot/id exhaustion
 EAGAIN, active/closing session or mapping barrier EBUSY, allocation ENOMEM,
-persistent owner capacity ENOSPC, corrupt/unavailable committed metadata EIO.
+persistent owner capacity ENOSPC, session admission refused until restart (session
+slot reserve or leftover limit, fx-sessionr3) ENOSPC, corrupt/unavailable committed metadata EIO.
 No silent success, partial record output, uid truncation or new panic path.
 All returned values use the existing errno constants, not a private numbering.
 Existing file/worker APIs must additionally permit EACCES after revocation;
@@ -1260,7 +1310,9 @@ sec-user-03; LOGON is notified through LOGON_UI, which receives
 CIUKI_INPUT_ATTENTION on its trusted input grant and relays LOCK_EVENT.
 Concealing a visible session also waits for a neutral kernel frame; SECURE_ENTER
 returns EBUSY until then. END_COLLECT stays CLOSING until PID 1 has ended the
-session's DOS VMs and no Win32 object of the session remains.)
+session's DOS VMs and no Win32 object of the session remains. fx-sessionr3: after a
+forced end, END_COLLECT may report DEAD with the contained leftovers L1-L3 of
+"Forced session end and contained leftovers" above, never before containment.)
 
 Mandatory H01/H09 sequences, repeated with service generations/process/fd reuse:
 (1) pending launch -> SECURE_ENTER(LOCK) -> both ready -> LAUNCH_POLL: READY and

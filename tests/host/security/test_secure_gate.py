@@ -37,7 +37,8 @@ class SecureGateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for marker in ('H09 interim:', 'H09 boot gate:', 'H09 launch rollback:', 'H09 activation/attention:',
                        'H09 sequence 2:', 'H09 physical producers:', 'H09 fences:', 'H09 sequence 3:',
-                       'H09 logoff:', 'H09 sequence 1 + logoff:', 'H09 desktop crash:', 'H09 secure gate: PASS'):
+                       'H09 logoff:', 'H09 sequence 1 + logoff:', 'H09 desktop crash:',
+                       'H09 fx-sessionr3 forced end:', 'H09 secure gate: PASS'):
             self.assertIn(marker, result.stdout)
 
     def test_session_console_files(self):

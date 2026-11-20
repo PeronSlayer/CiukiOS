@@ -45,6 +45,10 @@ struct binding {
     struct surface *surface;
     bool busy, focused;
     bool observed, video_pending;
+    /* fx-sessionr3: its session ended while the owner's call held it busy.
+     * The VM is stopped and unfocused; the call releases it on return and
+     * no later call, Alt+Enter or full-screen entry reaches it. */
+    bool revoked;
     unsigned vm_base, window_base;
     uint32_t changes, display, starts, vbe_changes, console, state, flags, reason, phase;
     uint16_t mode;
@@ -152,7 +156,35 @@ static int release_binding(struct binding *b, bool owner_gone)
 static bool binding_revoked(const struct binding *b)
 {
     struct dosvm *v = dosvm_lookup(b->key);
-    return v && v->info.state != DOSVM_DEAD && !dos_identity_live(&v->identity);
+    return b->revoked || (v && v->info.state != DOSVM_DEAD && !dos_identity_live(&v->identity));
+}
+/* fx-sessionr3 (review finding 2): the session of a VM ended while its
+ * owner's call holds the binding busy (a CREATE asleep in storage, a
+ * full-screen transaction, a stuck WAIT). That call keeps using the VM's
+ * address space and devices, so the resources stay until it returns
+ * (dosvm_destroy is never run under it), but the VM itself is contained
+ * now: the guest is stopped (dosvm_stop is the asynchronous stop the
+ * watchdogs and the BIOS already use), the input focus and any forwarded
+ * input are withdrawn, a full-screen owner is asked to return, and the
+ * binding is marked revoked. Before this a busy binding was only counted:
+ * the guest kept running, the focus kept pointing at it and Alt+Enter by
+ * the next user showed its pixels and sent it that user's keys. */
+static void binding_contain(struct binding *b, struct dosvm *v)
+{
+    bool first = !b->revoked;
+    b->revoked = true;
+    b->focused = false;
+    (void)dosvm_input_focus(b->key, false);
+    if (v->task) task_input_withdraw(v->task);
+    /* A VM still CREATING (the owner's CREATE asleep before dosvm_boot) has
+     * run no guest. It is not stopped here: dosvm_boot's preemption point
+     * would let BOOTING overwrite STOPPING. CREATE refuses to boot for an
+     * owner that is no longer LIVE (every member stops at END_BEGIN) and
+     * then releases the binding itself. */
+    if (v->info.state > DOSVM_CREATING && v->info.state < DOSVM_STOPPING) (void)dosvm_stop(b->key, DOSVM_TERMINATE);
+    if (first)
+        klog("[dosvm] close vm=%u generation=%u action=contain reason=session-end binding=busy state=%u",
+             b->key.id, b->key.generation, (unsigned)v->info.state);
 }
 void dosvm_client_poll(void)
 {
@@ -161,6 +193,7 @@ void dosvm_client_poll(void)
         struct binding *b = &bindings[i];
         if (!b->pid || b->busy) continue;
         struct process *p = proc_find(b->pid);
+        /* binding_revoked covers b->revoked (fx-sessionr3). */
         if (!p || p->state >= PROC_STOPPING || binding_revoked(b)) {
             b->busy = true;
             release_binding(b, true);
@@ -178,13 +211,35 @@ unsigned dosvm_session_revoke(uint32_t session)
         struct binding *b = &bindings[i];
         struct dosvm *v = b->pid ? dosvm_lookup(b->key) : 0;
         if (!v || dos_identity_session(&v->identity) != session) continue;
-        if (b->busy) { retained++; continue; }
+        if (b->busy) { binding_contain(b, v); retained++; continue; }
         b->busy = true;
         release_binding(b, true);
         b->busy = false;
         if (b->pid) retained++;
     }
     return retained;
+}
+/* fx-sessionr3: the session's VMs that are not contained yet: a guest that
+ * may still run (not stopped, or its task alive), the full-screen owner or
+ * the input focus. security.c keeps a force-ended session CLOSING while this
+ * is not zero. Nonblocking. */
+unsigned dosvm_session_running(uint32_t session)
+{
+    unsigned running = 0;
+    if (!session) return 0;
+    for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
+        struct binding *b = &bindings[i];
+        struct dosvm *v = b->pid ? dosvm_lookup(b->key) : 0;
+        if (!v || v->info.state == DOSVM_DEAD || dos_identity_session(&v->identity) != session) continue;
+        struct dosvm_key focus = dosvm_focused_key();
+        /* CREATING without a started task: no guest has run (see
+         * binding_contain); its owner's CREATE will not boot it. */
+        bool unborn = v->info.state == DOSVM_CREATING && !v->started;
+        if ((!unborn && (v->info.state < DOSVM_STOPPING || (v->task && task_alive(v->task)))) ||
+            dosvm_fullscreen_active(b->key) || (focus.id == b->key.id && focus.generation == b->key.generation))
+            running++;
+    }
+    return running;
 }
 
 /* Probe view (f3:vm-window): the first window VM and its owner, if any. */
@@ -820,7 +875,10 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         if (p->state == PROC_LIVE && dosvm_cdaudio_open) (void)dosvm_cdaudio_open(v);
         if (p->state != PROC_LIVE) e = -EINTR;
         else if ((c.boot.flags&CIUKI_DOSVM_BOOT_STDIO) && (e = stdio_bind(v,p))) {}
-        else if (!(e = dosvm_network_launch(v,dosvm_launch_network(&c)))) e = dosvm_boot(v);
+        else if (!(e = dosvm_network_launch(v,dosvm_launch_network(&c))))
+            /* fx-sessionr3: the launch may sleep; never boot a guest for an
+             * owner that stopped or a session that ended meanwhile. */
+            e = p->state != PROC_LIVE || b->revoked ? -EINTR : dosvm_boot(v);
         /* Focus belongs to the native endpoint. Its +2 promotion is never
          * copied into the VM's permanent base; WAIT carries transient boosts. */
         if (!e && v->task && g_current) {
@@ -841,6 +899,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         b = &bindings[key.id - 1];
         if (!b->pid || b->pid != p->pid || b->key.generation != key.generation) { e = -ESRCH; b = 0; goto out; }
         if (b->busy) { e = -EBUSY; b = 0; goto out; }
+        if (b->revoked) { e = -ESRCH; b = 0; goto out; } /* fx-sessionr3: collected by PID 1 */
         b->busy = true;
         v = dosvm_lookup(key);
         if (!v) { e = -ESRCH; goto out; }
@@ -991,9 +1050,10 @@ out:
         klog("[launch] name=dosbox pid=%u error=%d stage=vm-create window=%s", p->pid, e, c.name);
     if (b) {
         b->busy = false;
-        /* The owner began stopping during this call: collect now, since the
-         * supervisor pass skipped the busy binding. */
-        if (p->state != PROC_LIVE && b->pid) release_binding(b, true);
+        /* The owner began stopping during this call, or fx-sessionr3: its
+         * session ended and the VM was contained meanwhile: collect now,
+         * since the supervisor pass skipped the busy binding. */
+        if ((p->state != PROC_LIVE || b->revoked) && b->pid) release_binding(b, true);
     }
     if (!direct) ua_unpin(p->memory, &pin);
     return e;

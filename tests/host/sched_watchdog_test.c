@@ -38,19 +38,26 @@ void klog(const char *fmt, ...)
     assert(nlines < 16);
     va_list ap; va_start(ap, fmt); vsnprintf(lines[nlines++], 256, fmt, ap); va_end(ap);
 }
-void blackbox_panic(const char *s, size_t n) { assert(n && s[n - 1] == '\n' && !s[n]); panic_sectors++; }
-void netlog_panic_record(const char *s, size_t n) { assert(!strncmp(s, "[sched] watchdog stall-emergency ", 33) && n); netlog_records++; }
+/* fx-sessionr3: the timer interrupt must never reach a disk or network
+ * writer. The old panic sinks stay defined so the old code links and
+ * fails here; the worker's flush request is the only durable path. */
+static bool in_irq;
+static unsigned flush_requests;
+void blackbox_panic(const char *s, size_t n) { (void)s; (void)n; panic_sectors++; }
+void netlog_panic_record(const char *s, size_t n) { (void)s; (void)n; netlog_records++; }
 void netlog_panic_flush(void) { netlog_flushes++; }
+void blackbox_flush_request(void) { assert(!in_irq); flush_requests++; }
 bool power_watchdog_armed(void) { return power_armed; }
 
 #include "../../src/kernel/core/sched_watchdog.c"
 
 static void reset(void)
 {
-    memset(&watchdog, 0, sizeof(watchdog)); nlines = panic_sectors = netlog_records = netlog_flushes = 0;
+    memset(&watchdog, 0, sizeof(watchdog)); nlines = panic_sectors = netlog_records = netlog_flushes = flush_requests = 0;
+    emergency_pending = emergency_flushed = 0; emergency_line[0] = 0;
     g_ticks = 0; g_sched_calls = g_sched_switches = 0; waiters_now = 0; ready_at = 0; power_armed = false;
 }
-static void tick(const struct trap_frame *tf) { g_ticks++; sched_watchdog_tick(tf); }
+static void tick(const struct trap_frame *tf) { g_ticks++; in_irq = true; sched_watchdog_tick(tf); in_irq = false; }
 static void run(unsigned ms, const struct trap_frame *tf) { for (unsigned i = 0; i < ms; i++) tick(tf); }
 static unsigned count(const char *prefix)
 { unsigned n = 0; for (unsigned i = 0; i < nlines; i++) n += !strncmp(lines[i], prefix, strlen(prefix)); return n; }
@@ -67,17 +74,24 @@ int main(void)
     run(4998, &kernel_frame); assert(nlines == 0);
     run(2, &kernel_frame); assert(nlines == 1);
     assert(!strcmp(lines[0], "[sched] watchdog stall task=pid1-reaper id=3 class=2 level=7 ms=5000 eip=c0123456 mode=kernel calls=0 holds=0 waiters=1 oldest=logon oldest_id=41 oldest_level=9 waited=5000 episode=1"));
-    run(4999, &kernel_frame); assert(nlines == 1 && !panic_sectors);
-    run(1, &kernel_frame); assert(nlines == 2 && panic_sectors == 1 && netlog_records == 1 && netlog_flushes == 1);
+    run(4999, &kernel_frame); assert(nlines == 1 && !sched_watchdog_emergency());
+    run(1, &kernel_frame); assert(nlines == 2);
     assert(!strncmp(lines[1], "[sched] watchdog stall-emergency task=pid1-reaper id=3 ", 55) && strstr(lines[1], " ms=10000 "));
+    /* fx-sessionr3: no disk or network write from the interrupt; the record
+     * is kept in memory for the worker. Old code: one black-box sector and a
+     * polled netlog send from the timer IRQ. */
+    assert(!panic_sectors && !netlog_records && !netlog_flushes && !flush_requests);
+    assert(sched_watchdog_emergency() && !strcmp(sched_watchdog_emergency(), lines[1]));
     run(19999, &kernel_frame); assert(nlines == 2);
     run(1, &kernel_frame); assert(nlines == 3 && strstr(lines[2], "still-stalled") && strstr(lines[2], " ms=30000 "));
-    assert(panic_sectors == 1);  /* the emergency copy is written once per episode */
     run(20000, &kernel_frame); assert(nlines == 4 && count("[sched] watchdog still-stalled ") == 2);
     g_sched_switches++; g_current = &logon; tick(&user_frame);
     assert(nlines == 5 && !strcmp(lines[4], "[sched] watchdog recovered task=pid1-reaper id=3 ms=50001 calls=0 episode=1 next=logon"));
+    /* PID 1 runs again: one durable copy requested from task context. */
+    sched_watchdog_flush(); sched_watchdog_flush(); assert(flush_requests == 1);
     waiters_now = 0; run(60000, &user_frame); assert(nlines == 5);
-    puts("PASS sched watchdog: PID 1 livelock named at 5 s (kernel eip, calls=0), emergency copy at 10 s, repeats every 20 s, recovery recorded");
+    assert(!panic_sectors && !netlog_records && !netlog_flushes);
+    puts("PASS sched watchdog: PID 1 livelock named at 5 s (kernel eip, calls=0), emergency record in memory at 10 s (no device write from the IRQ), flushed once by the worker, repeats every 20 s, recovery recorded");
 
     /* 2. A task that calls schedule() and is picked again while a peer
      * starves: calls counts the scheduling points that gave nothing away. */
@@ -107,6 +121,7 @@ int main(void)
     /* 5. Past a restart's point of no return only the ordinary record. */
     reset(); power_armed = true; g_current = &pid1; tick(&kernel_frame); waiters_now = 1; ready_at = g_ticks;
     run(10000, &kernel_frame); assert(nlines == 2 && !panic_sectors && !netlog_flushes);
+    sched_watchdog_flush(); assert(!flush_requests);
     puts("PASS sched watchdog: no emergency disk/netlog write after the restart point of no return");
 
     /* 6. A task switch to the same id after another task (id unchanged but

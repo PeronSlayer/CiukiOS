@@ -146,6 +146,9 @@ int proc_inherit(struct process *child, const struct process *parent,
 int proc_fd_validate(const struct process *parent, const struct ciuki_spawn_fd *list, uint32_t count);
 void proc_publish(struct process *p, uint32_t flags);
 void proc_stop(struct process *p, int raw_code, uint32_t signal);
+/* fx-sessionr3: interrupt and wake again the in-call threads of a STOPPING
+ * process (a session end's kill step); returns the threads still in a call. */
+unsigned proc_stop_reinterrupt(struct process *p);
 void proc_collect(void); /* supervisor only, after switching away */
 int proc_wait_select(struct process *parent, int32_t pid, struct process **out);
 int proc_reap(struct process *parent, struct process *child);

@@ -790,20 +790,66 @@ static int recovery_reset(bool *admitted)
     klog("[display] recovery step=hardware-reset result=%d",e);
     return e;
 }
-static int recover_mode(uint16_t mode);
+/* fx-sessionr3: host display harnesses link neither the console nor every
+ * presenter; the orphan proof then fails closed. */
+#pragma weak console_text_neutral
+#pragma weak fbdev_present
+static int recover_mode(uint16_t mode,bool orphan);
 int display_recover_for_present(struct process *p,uint16_t mode)
 {
     if (!p || p->pid!=supervisor_desktop_pid() || !display_owner_or_return(p)) return -EPERM;
-    return recover_mode(mode);
+    return recover_mode(mode,false);
 }
-/* fx-sessionr2: a present lease whose desktop has exited (reaped, or no
- * longer the supervisor's desktop) has no process to return the display
- * to. The kernel revoke task restores the saved desktop mode with the same
- * qualified recovery ladder (provider stop, firmware mode, safe mode, VGA
- * text), then the next display owner (LOGON_UI's trusted console or the
- * next desktop) programs its own frame. Only the lease revoke calls it. */
-int display_return_orphaned(uint16_t mode) { return recover_mode(mode); }
-static int recover_mode(uint16_t mode)
+/* fx-sessionr3 (review finding 3): the frame proof of an orphaned lease's
+ * return. The visible frame is painted black through the presenter and
+ * read back (first, middle and last pixel of every row of the mapped
+ * frame): black is zero in every pixel format. A windowed (banked) mode's
+ * mapping is the RAM shadow its window task presents. Thread context. */
+static int neutral_frame_proof(void)
+{
+    static const uint32_t black[1024];
+    const struct fb_device *d=fbdev_get();
+    if (!fbdev_present || !d->present || !d->mapped || !d->width || !d->height || !d->bpp || d->bpp>32) return -EIO;
+    gen_t generation=d->generation;
+    for (uint32_t y=0;y<d->height;y++) {
+        for (uint32_t x=0;x<d->width;x+=ARRAY_SIZE(black)) {
+            uint32_t w=d->width-x>ARRAY_SIZE(black) ? (uint32_t)ARRAY_SIZE(black) : d->width-x;
+            struct fb_surface src={black,w,1,w*4,w*4};
+            struct fb_rect dst={(int32_t)x,(int32_t)y,(int32_t)w,1};
+            int e=fbdev_present(&src,&dst);
+            if (e) return e;
+        }
+        if (fbdev_get()->generation!=generation) return -EAGAIN;
+    }
+    unsigned bytes=(d->bpp+7u)/8u;
+    for (uint32_t y=0;y<d->height;y++) {
+        const volatile uint8_t *row=d->mapped+(size_t)y*d->pitch;
+        const uint32_t xs[3]={0,d->width/2,d->width-1};
+        for (unsigned k=0;k<3;k++) for (unsigned b=0;b<bytes;b++)
+            if (row[(size_t)xs[k]*bytes+b]) return -EIO;
+    }
+    return 0;
+}
+/* fx-sessionr2, amended by fx-sessionr3: a present lease whose desktop has
+ * exited (reaped, or no longer the supervisor's desktop) has no process to
+ * return the display to. The kernel's revoke task runs the same qualified
+ * recovery ladder (provider stop, firmware mode, safe mode, VGA text) and
+ * succeeds only once a neutral picture is proven: a graphics mode painted
+ * black and read back (neutral_frame_proof), or VGA text whose notice was
+ * written and read back cell by cell (console_text_neutral). mode is the
+ * old desktop's saved mode, or 0 when a later desktop is registered: then
+ * no desktop mode is programmed (safe mode or text only). Only the lease
+ * revoke calls it; any error keeps the lease and its fence. */
+int display_return_orphaned(uint16_t mode)
+{
+    int e=recover_mode(mode,true);
+    if (e) return e;
+    if (recovery.state==CIUKI_DISPLAY_RECOVERY_TEXT) return 0; /* proven by console_text_neutral */
+    e=neutral_frame_proof();
+    klog("[display] recovery step=neutral-proof mode=%u state=%u result=%d",fbdev_get()->mode_id,recovery.state,e);
+    return e;
+}
+static int recover_mode(uint16_t mode,bool orphan)
 {
     if (switching || fullscreen_display || check_display || grants_display_busy()) return -EBUSY;
     switching=true;
@@ -837,9 +883,11 @@ static int recover_mode(uint16_t mode)
         else { present_provider->complete(true); present_provider=0; }
     }
     e=biosvm_video_prepare();
-    if (!e) e=apply(mode,&next);
+    /* fx-sessionr3: mode 0 (an orphaned lease under a later desktop): no
+     * desktop mode, straight to the safe ladder. */
+    if (!e) e=mode ? apply(mode,&next) : -ENOENT;
     klog("[display] recovery step=firmware-desktop mode=%u result=%d",mode,e);
-    if (e && !reset_tried) {
+    if (e && !reset_tried && mode) {
         int reset=recovery_reset(NULL);
         if (!reset) {
             e=apply(mode,&next);
@@ -869,8 +917,16 @@ static int recover_mode(uint16_t mode)
             if (!e) {
                 state=CIUKI_DISPLAY_RECOVERY_TEXT;
                 console_init_text();
-                static const char message[]="CiukiOS display recovery\n\nGraphics could not be restored. Your session is still running.\nPress F5 to retry graphics. Keyboard input and SSH remain active.\n";
-                console_write(message,sizeof(message)-1);
+                if (orphan) {
+                    /* fx-sessionr3: no session behind this screen; the
+                     * notice is the neutral picture, proven by read-back. */
+                    static const char notice[]="CiukiOS display recovery\n\nThe session has ended and graphics could not be restored.\nRestart the computer.\n";
+                    e=console_text_neutral ? console_text_neutral(notice) : -EIO;
+                    klog("[display] recovery step=neutral-proof mode=3 state=%u result=%d",state,e);
+                } else {
+                    static const char message[]="CiukiOS display recovery\n\nGraphics could not be restored. Your session is still running.\nPress F5 to retry graphics. Keyboard input and SSH remain active.\n";
+                    console_write(message,sizeof(message)-1);
+                }
             }
         }
     }

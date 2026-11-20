@@ -44,16 +44,30 @@ enum sched_wd_event sched_wd_waiters(struct sched_wd *w, uint64_t now, unsigned 
 #include <ciuki/arch.h>
 #include <ciuki/task.h>
 #include <ciuki/blackbox.h>
-#include <ciuki/netlog.h>
-#pragma weak blackbox_panic
-#pragma weak netlog_panic_record
-#pragma weak netlog_panic_flush
+#pragma weak blackbox_flush_request
 bool power_watchdog_armed(void); /* core/power_stage.c */
 #pragma weak power_watchdog_armed
 
 static struct sched_wd watchdog;
 static char stalled_name[16]; /* the stalled task's name, for the recovered record */
 uint32_t sched_watchdog_episodes(void) { return watchdog.episodes; }
+/* fx-sessionr3 (lead decision on round 2): the timer interrupt never writes
+ * to the disk or the network. klog already keeps every record in RAM (boot
+ * log ring, black-box RAM capture, netlog queue); the emergency record is
+ * also kept here, and a worker (PID 1, supervisor_poll) asks the black
+ * box's own flusher for the durable copy once tasks run again. netlog's
+ * thread sends its queue as usual. */
+static char emergency_line[256];
+static volatile uint32_t emergency_pending, emergency_flushed;
+const char *sched_watchdog_emergency(void) { return emergency_pending ? emergency_line : 0; }
+void sched_watchdog_flush(void)
+{
+    uint32_t pending=emergency_pending;
+    if (pending==emergency_flushed) return;
+    emergency_flushed=pending;
+    if (power_watchdog_armed && power_watchdog_armed()) return; /* the disk is fenced */
+    if (blackbox_flush_request) blackbox_flush_request();
+}
 
 static const char *frame_mode(const struct trap_frame *tf)
 {
@@ -62,9 +76,8 @@ static const char *frame_mode(const struct trap_frame *tf)
     return (tf->cs & 3u) == 3u ? "user" : "kernel";
 }
 
-/* Timer IRQ, IF=0: every sink used here is IRQ-safe (klog: bootlog RAM,
- * netlog queue, black-box RAM, UART without waiting; the panic sinks
- * need IF=0 and admit only an idle device). */
+/* Timer IRQ, IF=0: every sink used here is IRQ-safe and memory-only (klog:
+ * bootlog RAM, netlog queue, black-box RAM, UART without waiting). */
 void sched_watchdog_tick(const struct trap_frame *tf)
 {
     struct task *cur = g_current;
@@ -103,15 +116,10 @@ void sched_watchdog_tick(const struct trap_frame *tf)
     if (n < 0) return;
     if (n > (int)sizeof(line) - 2) n = (int)sizeof(line) - 2;
     klog("%s", line);
-    /* Past a restart's point of no return the restart watchdog owns the
-     * machine and the disk is fenced: the ordinary record is enough. */
-    if (e != SCHED_WD_EMERGENCY || (power_watchdog_armed && power_watchdog_armed())) return;
-    /* No task drains the black box or netlog while the stall lasts: the
-     * emergency copy goes out the way a panic's does (one black-box sector,
-     * netlog's polled transmit with the newest queued records first). */
-    line[n] = '\n'; line[n + 1] = 0;
-    if (blackbox_panic) blackbox_panic(line, (size_t)n + 1);
-    if (netlog_panic_record) netlog_panic_record(line, (size_t)n + 1);
-    if (netlog_panic_flush) netlog_panic_flush();
+    if (e != SCHED_WD_EMERGENCY) return;
+    /* Kept in memory; sched_watchdog_flush (task context) asks for the
+     * durable copy. No device is touched from this interrupt. */
+    for (int i = 0; i <= n; i++) emergency_line[i] = line[i];
+    emergency_pending++;
 }
 #endif

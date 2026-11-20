@@ -42,7 +42,8 @@ const struct fb_device *fbdev_get(void){return &device;}
 static bool desktop_reaped; /* fx-sessionr2: the lease's desktop has exited and been reaped */
 struct process *proc_find(uint32_t pid){return pid==desktop.pid?(desktop_reaped?NULL:&desktop):pid==game.pid?&game:pid==native.pid?&native:NULL;}
 bool channel_connected(const struct process *a,const struct process *b){return a==&desktop&&b==&native&&channel_open;}
-uint32_t supervisor_desktop_pid(void){return 2;}
+static uint32_t supervisor_desktop=2; /* fx-sessionr3: a later desktop can register */
+uint32_t supervisor_desktop_pid(void){return supervisor_desktop;}
 uint64_t deadline_after_ms(uint32_t n){return g_ticks+n;}
 bool deadline_passed(uint64_t d){return g_ticks-d<(UINT64_C(1)<<63);}
 bool grants_display_owner(const struct process *p){return p==&desktop&&grant_available;}
@@ -121,9 +122,9 @@ uint64_t framebuffer_cycles(void){return 0;}
 void klog_periodic(const char *fmt,...){(void)fmt;}
 #include "../../src/kernel/core/display_present.c"
 /* fx-sessionr2: the kernel's return of an orphaned lease (display.c). */
-static unsigned orphan_calls; static int orphan_result;
+static unsigned orphan_calls; static int orphan_result; static uint16_t orphan_mode;
 int display_return_orphaned(uint16_t mode)
-{ assert(mode==0x118 || mode==device.mode_id || mode); orphan_calls++; if(!orphan_result && device.mode_id!=mode){device.mode_id=mode;device.generation++;} return orphan_result; }
+{ orphan_calls++; orphan_mode=mode; if(!orphan_result && mode && device.mode_id!=mode){device.mode_id=mode;device.generation++;} return orphan_result; }
 int ua_write(const struct uaddr *u,uint32_t dst,const void *src,uint32_t n){
     (void)u;assert(!lease_lock.owner);if(dst>sizeof(user)||n>sizeof(user)-dst)return -EFAULT;memcpy(user+dst,src,n);return 0;
 }
@@ -186,24 +187,45 @@ static void orphan_tests(void)
     assert(orphan_calls==1);
     desktop_reaped=false; restore_attempts=0; complete();
     puts("PASS fx-sessionr2 orphan lease: a reaped desktop's restore returns through the kernel once and releases the fence");
-    /* 2. the kernel return itself keeps failing (hard and transient): the
-     * lease is released after three attempts at the 1 s cadence. */
+    /* 2. fx-sessionr3 (review finding 3): the kernel return cannot prove a
+     * neutral picture (hard and transient failures). The lease, the
+     * suspended grants and so the closing session's fence stay: the screen
+     * remains the kernel's and nobody draws over the game's last frame.
+     * Retries every second three times, then every 5 s, for as long as it
+     * takes; released only by a proven return. Old code: released after
+     * three failed attempts (-EIO included), fence open. */
     const int failures[]={-EIO,-EBUSY};
     for(unsigned k=0;k<2;k++){
         a=grant_args();w32_display_call(&dt,&a);assert(!a.error && active);
         desktop_reaped=true; orphan_result=failures[k]; orphan_calls=0;
         display_present_poll();          /* holder's desktop gone: revoke */
-        assert(orphan_calls==1 && display_present_active() && suspended);
+        assert(orphan_calls==1 && display_present_active() && suspended && orphan_mode==0x118);
         for(unsigned turn=0;turn<4000;turn++)display_present_poll(); /* no tick: no retry */
         assert(orphan_calls==1);
         g_ticks+=1000; display_present_poll(); assert(orphan_calls==2 && display_present_active());
         g_ticks+=1000; display_present_poll(); assert(orphan_calls==3);
-        assert(!display_present_active() && !restore_pending && !suspended && !active);
+        assert(display_present_active() && restore_pending && suspended && !active);
+        g_ticks+=1000; display_present_poll(); assert(orphan_calls==3);   /* slow cadence now */
+        g_ticks+=4000; display_present_poll(); assert(orphan_calls==4);
+        for(unsigned turn=0;turn<60;turn++){g_ticks+=1000;display_present_poll();}
+        assert(orphan_calls==16 && display_present_active() && restore_pending && suspended);
+        /* The kernel later proves a neutral picture: released once. */
+        orphan_result=0; g_ticks+=5000; display_present_poll();
+        assert(orphan_calls==17 && !display_present_active() && !restore_pending && !suspended && !active);
         for(unsigned turn=0;turn<100;turn++){g_ticks+=1000;display_present_poll();}
-        assert(orphan_calls==3);
-        desktop_reaped=false; orphan_result=0; restore_attempts=0; complete();
+        assert(orphan_calls==17);
+        desktop_reaped=false; restore_attempts=0; complete();
     }
-    puts("PASS fx-sessionr2 orphan lease: hard and transient kernel return failures release the lease after 3 attempts (<= 2 s)");
+    puts("PASS fx-sessionr3 orphan lease: hard and transient kernel return failures keep the lease and the fence (1 s, then 5 s retries) until a neutral picture is proven");
+    /* 3. A later desktop registered meanwhile: the return never programs the
+     * old desktop's saved mode under it (mode 0: no desktop mode). */
+    a=grant_args();w32_display_call(&dt,&a);assert(!a.error && active);
+    desktop_reaped=true; supervisor_desktop=9; orphan_result=0; orphan_calls=0; orphan_mode=0xffff;
+    uint16_t before_mode=device.mode_id;
+    display_present_poll();
+    assert(orphan_calls==1 && orphan_mode==0 && device.mode_id==before_mode && !display_present_active());
+    supervisor_desktop=2; desktop_reaped=false; restore_attempts=0; complete();
+    puts("PASS fx-sessionr3 orphan lease: under a later desktop the kernel return targets no desktop mode (never the old saved mode)");
 }
 static void *race_frame(void *arg){w32_display_call(&gt,arg);return NULL;}
 static void *race_revoke(void *arg){

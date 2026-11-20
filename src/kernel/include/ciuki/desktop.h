@@ -109,6 +109,8 @@ int grants_install_session(struct process *p, uint32_t session, int32_t fds[2]);
 int grants_console_conceal(uint32_t session);
 int grants_console_activate(uint32_t session);
 void grants_console_release(uint32_t session);
+/* fx-sessionr3: detach a force-ended member's user grant pair (L1). */
+unsigned grants_session_detach(struct process *p, uint32_t session);
 int grants_console_neutral(void);
 bool grants_console_trusted(void);
 void grants_console_snapshot(struct grants_console_state *out);

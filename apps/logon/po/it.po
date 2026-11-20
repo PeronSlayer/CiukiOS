@@ -119,6 +119,10 @@ msgid "System Recovery is restoring the accounts and the profiles. Wait a moment
 msgstr "Ripristino del sistema sta ripristinando gli account e i profili. Attendere qualche istante, quindi accedere."
 
 #: apps/logon/ui.c
+msgid "Programs from an earlier session could not be ended completely. Restart the computer before logging on again."
+msgstr "Non è stato possibile chiudere completamente i programmi di una sessione precedente. Riavviare il computer prima di accedere di nuovo."
+
+#: apps/logon/ui.c
 #, c-format
 msgid "CiukiOS could not shut down: %s did not stop (error %d). Try again in a moment."
 msgstr "Impossibile arrestare CiukiOS: arresto non riuscito per %s (errore %d). Riprovare tra qualche istante."
