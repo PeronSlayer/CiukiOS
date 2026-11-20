@@ -29,6 +29,10 @@ static int loop_clock(clockid_t,struct timespec *);
 static int loop_close(int);
 #define clock_gettime loop_clock
 #define close loop_close
+/* fx-w32first2: the native admission code runs too, over fake credentials. */
+#define W32SRV_HOST_SECURITY 1
+int ciuki_security_self(struct ciuki_credential *);
+int ciuki_security_peer(int,struct ciuki_credential *);
 #define main w32srv_main
 #include "../../../apps/w32srv/main.c"
 #undef main
@@ -37,6 +41,15 @@ static int loop_close(int);
 #undef __CIUKIOS__
 
 static struct wr_server *server;
+static unsigned security_self_calls, security_peer_calls, foreign_peer;
+int ciuki_security_self(struct ciuki_credential *c)
+{memset(c,0,sizeof(*c));c->version=1;c->size=64;c->uid=1000;c->session_id=3;security_self_calls++;return 0;}
+int ciuki_security_peer(int fd,struct ciuki_credential *c)
+{
+    assert(fd==123);
+    memset(c,0,sizeof(*c));c->version=1;c->size=64;c->uid=foreign_peer?1001:1000;c->session_id=3;
+    security_peer_calls++;return 0;
+}
 static uint64_t clock_ms, request_time;
 static unsigned waits, packets, notifications, mode, connection;
 static unsigned console_notifications, rejected_descriptors;
@@ -107,6 +120,8 @@ static void prepare_request(void)
 int ciuki_channel_recv(int fd,struct ciuki_message *m,uint32_t flags)
 {
     assert(fd==123 && flags==1);
+    assert(mode!=6); /* a refused peer is never read */
+    if(mode==5){errno=EAGAIN;return -1;}
     if(mode==3){
         if(!waits || packets==3){errno=EAGAIN;return -1;}
         memset(m,0,sizeof(*m));m->length=8;m->fd_count=1;m->fds[0]=124+(int)packets;
@@ -148,6 +163,15 @@ static uint32_t loop_syscall(uint32_t call,uintptr_t address,uint32_t bytes,
         assert(a->pid==(uint32_t)getppid() && a->endpoint==11);notifications++;return 0;
     }
     assert(a->action==W32_SVC_WAIT);
+    if(mode==5 || mode==6){
+        /* fx-w32first2: six wakes of a connected (mode 5) or refused (mode
+         * 6) client; the credentials were asked once, at the accept. */
+        if(++waits<6)return 0;
+        assert(security_peer_calls==1 && security_self_calls==1);
+        printf("PASS main-loop credentials checked once per connection: turns=%u self_calls=%u peer_calls=%u %s\n",
+               waits,security_self_calls,security_peer_calls,mode==6?"foreign peer refused at accept":"same peer admitted");
+        stopping=1;return 0;
+    }
     if(mode==3){
         waits++;assert(a->pid==W32_INFINITE);
         if(packets<3)return 0;
@@ -186,7 +210,7 @@ static uint32_t loop_syscall(uint32_t call,uintptr_t address,uint32_t bytes,
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
-    assert(argc==2);mode=(unsigned)strtoul(argv[1],NULL,10);assert(mode<5);
+    assert(argc==2);mode=(unsigned)strtoul(argv[1],NULL,10);assert(mode<7);foreign_peer=mode==6;
     if(mode==4){
         struct wr_server s={.io={.log=log_line}};uint64_t last=UINT64_MAX;
         clock_ms=250;rpc_record(&s,&last,W32R_ATOM_ADD,10,77,0);assert(!slow_records);
@@ -200,7 +224,8 @@ int main(int argc,char **argv)
     clock_ms=100;prepare_request();
     char *args[]={"w32srv",NULL};
     assert(!w32srv_main(1,args));
-    assert(mode==3 ? waits==4 && packets==3 : waits==2 && packets==1);
+    assert(mode==3 ? waits==4 && packets==3 : mode>=5 ? waits==6 && !packets : waits==2 && packets==1);
+    assert(security_self_calls==1 && security_peer_calls==1);
     puts("TRACE fx-w32idle server idle requests=0 runnable_grace_ms=0 sleep_ms=60000 wait_enrollments=1");
     return 0;
 }

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT -- native client of the existing w32srv RPC. */
 #include "operations.h"
 #include "../../sdk/win32/include/w32/server.h"
+#include "../w32srv/rpc_client.h"   /* fx-w32first2: inline replies */
 #include <ciuki/channel.h>
 #include <ciuki/abi.h>
 #include <pthread.h>
@@ -58,11 +59,14 @@ static uint32_t transport_packet(int fd,const struct w32r_packet *in,struct w32r
         if (m.fd_count) { for(unsigned i=0;i<m.fd_count && i<4;i++) close(m.fds[i]); return 13; }
         if (m.length!=256) return 13;
         memcpy(out,m.data,256);
-        if (out->version!=1) return 13;
+        /* fx-w32first2: w32srv answers in the request's version. */
+        if (out->version!=in->version && out->version!=1) return 13;
         if (out->id!=in->id) { if (transport_now()>=deadline) return 1062; continue; }
         return out->kind==in->kind ? out->error : 13;
     }
 }
+static uint32_t transport_exchange_packet(void *fd,const struct w32r_packet *in,struct w32r_packet *out)
+{ return transport_packet(*(const int *)fd,in,out); }
 uint32_t files_registry_exchange(const void *input,uint32_t n,void *output,uint32_t cap,uint32_t *used)
 {
     if (!input || !output || !used || n<sizeof(struct w32r_request)+2 || n>W32R_MAX) return 87;
@@ -81,23 +85,8 @@ uint32_t files_registry_exchange(const void *input,uint32_t n,void *output,uint3
     error=error ? (int32_t)error<0 ? transport_error(-(int32_t)error) : 1062 : service.error;
     if (!error && !service.result) error=1062;
     uint32_t id=++transport_serial; if (!id) id=++transport_serial;
-    struct w32r_packet in,out; uint32_t at=0,total=0;
-    while (!error && at<n) {
-        in=(struct w32r_packet){.version=1,.id=id,.kind=at?W32R_WRITE:W32R_BEGIN,.total=n,.offset=at};
-        uint32_t bytes=n-at; if (bytes>232) bytes=232;
-        memcpy(in.bytes,(const uint8_t *)input+at,bytes);
-        error=transport_packet((int)service.endpoint,&in,&out); if (error) break;
-        at+=bytes; if (out.offset!=at) { error=13; break; } total=out.total;
-    }
-    if (!error && (total<sizeof(struct w32r_reply) || total>cap || total>W32R_MAX)) error=13;
-    at=0;
-    while (!error && at<total) {
-        in=(struct w32r_packet){.version=1,.id=id,.kind=W32R_READ,.total=total,.offset=at};
-        error=transport_packet((int)service.endpoint,&in,&out); if (error) break;
-        uint32_t bytes=total-at; if (bytes>232) bytes=232;
-        if (out.offset!=at+bytes || out.total!=total) { error=13; break; }
-        memcpy((uint8_t *)output+at,out.bytes,bytes); at+=bytes;
-    }
-    if (!error) *used=total;
+    /* fx-w32first2: one exchange for a reply that fits a packet. */
+    int fd=(int)service.endpoint;
+    if (!error) error=w32r_client_exchange(transport_exchange_packet,&fd,id,input,n,output,cap,used);
     pthread_mutex_unlock(&transport_lock); return error;
 }

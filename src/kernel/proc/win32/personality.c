@@ -4,6 +4,10 @@
 #include <ciuki/cpu.h>
 #include <ciuki/w32_objects.h>
 #include <ciuki/files.h>
+#include <ciuki/supervisor.h> /* fx-w32first2: the session desktop */
+/* fx-w32first2: weak for the personality RAM fixtures (no scheduler). */
+extern void task_start_boost(const struct process *, uint64_t) __attribute__((weak));
+extern bool task_process_foreground(const struct process *) __attribute__((weak));
 /* sec-k03: weak for the personality RAM fixtures; the kernel links fdtable.c. */
 extern int file_image_open_as(struct px_node *, const struct security_subject *, const char *, bool,
                               struct ciuki_file *) __attribute__((weak));
@@ -241,7 +245,20 @@ int w32_spawn(struct process *p, const struct ciuki_file *file, const struct pro
         if (!err) task_native_frame(t->task, top);
     }
 done:
-    if (!err && p->w32) p->w32->launch_feedback_until = w32_now() + 5000;
+    if (!err && p->w32) {
+        p->w32->launch_feedback_until = w32_now() + 5000;
+        /* fx-w32first2: a program started by the user (from the session's
+         * desktop, by the foreground program or one still starting, or by a
+         * program the desktop started less than the bound ago: Control
+         * Panel's applet launcher before its own window has the focus) runs
+         * at the foreground base until its first frame or input idle. */
+        struct process *creator = proc_find(p->ppid);
+        uint32_t desktop = supervisor_desktop_pid();
+        bool user_started = creator && desktop && (creator->pid == desktop ||
+            (creator->ppid == desktop && g_ticks - creator->start_tick < TASK_START_BOOST_MAX));
+        if (task_start_boost && creator && (user_started || task_process_foreground(creator)))
+            task_start_boost(p, p->w32->launch_feedback_until);
+    }
     if (host.close) host.close(host.cookie);
     pmm_free(scratch);
     return err;
