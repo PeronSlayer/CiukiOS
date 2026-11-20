@@ -40,6 +40,14 @@ struct r128_mesa_owner {
     int (*guards)(void *,const struct r128_mesa_config *);
     int (*transfer)(void *,const struct r128_mesa_config *,uint32_t,uint32_t,void *,uint32_t,int);
     int (*present)(void *,const struct r128_mesa_config *,const struct fb_device *);
+    /* mesalock: one fbdev presenter 3D section (fbdev_render3d_enter) around
+     * every DRM operation that reaches the engine, as the Savage and tdfx
+     * owners bracket theirs: the desktop's 2D requests, cursor, LeaveVT and
+     * the DOS mode provider share the CCE's 2D registers under the presenter.
+     * A refusal touched nothing. NULL only in fixtures whose caller already
+     * serialises; the production platform always installs both. */
+    int (*enter)(void *);
+    void (*leave)(void *);
 };
 struct r128_mesa *r128_mesa_create(const struct r128_mesa_host *,const struct r128_mesa_config *);
 void r128_mesa_destroy(struct r128_mesa *);

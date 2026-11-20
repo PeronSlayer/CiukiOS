@@ -10,6 +10,7 @@ _Alignas(4096) static unsigned char physical_ram[1024u*1024u];
 #define V2P(p) ((uint32_t)((unsigned char *)(p)-physical_ram)+0x100000u)
 #define P2V(p) ((void *)(physical_ram+((p)-0x100000u)))
 static uint16_t pci_command=2;
+void klog(const char *fmt,...) { (void)fmt; }
 static uint32_t irq_save(void) { return 0; }
 static void irq_restore(uint32_t flags) { assert(!flags); }
 static void outl(uint16_t port,uint32_t value) { assert(port==0xcf8 && value==0x80000004u); }
@@ -22,11 +23,12 @@ static struct pci_func pci_model={.device=0x5046};
 static struct vfs vfs_model;
 static unsigned char *vram;
 static uint32_t registers_model[0x4000/4];
+static int in_section;
 static unsigned next_pfn,held_pages,held_pins,allocations,revoked,stuck,valid_model=1;
 static bool pfn_live[256];
-static uint32_t read_model(void *ctx,unsigned reg) { (void)ctx;return registers_model[reg/4]; }
+static uint32_t read_model(void *ctx,unsigned reg) { (void)ctx;assert(in_section);return registers_model[reg/4]; }
 static void write_model(void *ctx,unsigned reg,uint32_t value) {
-    (void)ctx;registers_model[reg/4]=value;
+    (void)ctx;assert(in_section);registers_model[reg/4]=value;
     if(reg==0x714 && value && !(value&0x80000000u)) {
         const uint32_t *ring=platform.dma[0].pointer;
         unsigned head=registers_model[0x710/4],mask=R128_CCE_RING_BYTES/4-1;
@@ -56,7 +58,9 @@ uint32_t pmm_alloc_contig(uint32_t pages) {
 void pmm_free(uint32_t phys) { unsigned i=(phys-0x100000)/4096;assert(i<256 && pfn_live[i]);pfn_live[i]=false;held_pages--; }
 void pmm_free_owned(uint32_t phys,enum mm_owner owner) { assert(owner==MM_DMA);pmm_free(phys); }
 uint32_t vmm_kernel_pte(uint32_t va) { return (va-(uint32_t)(uintptr_t)physical_ram+0x100000u)|PTE_P|PTE_W; }
-void fbdev_render3d_yield(void) { }
+int fbdev_render3d_enter(uint32_t generation) { assert(!in_section);if(generation!=engine_model.fb.generation)return -EBUSY;in_section=1;return 0; }
+void fbdev_render3d_leave(void) { assert(in_section);in_section=0; }
+void fbdev_render3d_yield(void) { assert(in_section); }
 bool fbdev_render3d_interrupted(void) { return false; }
 bool vmm_cache_alias_ok(uint32_t phys,uint32_t bytes,uint32_t flags) { assert(phys && bytes && !flags);return true; }
 int mm_pin(struct mm_pin *p) { assert(p->generation==7 && p->alignment==4096 && p->address_mask==UINT32_MAX);p->ticket=++held_pins;return 0; }

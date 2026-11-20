@@ -38,6 +38,12 @@ static int idle(void *ctx) {
     struct client *c=ctx;int e=c->owner->transport.idle(c->owner->transport.ctx);
     if(e)quarantine(c);return e;
 }
+/* mesalock (docs/validation/mesalock.md): each DRM operation that reaches the
+ * engine is one presenter 3D section of the owner. A refused section touched
+ * nothing and is returned as is, without quarantine; errors inside it keep
+ * their meaning (a stuck CCE is still a fault). */
+static int section(struct r128_mesa_owner *o) { return o->enter?o->enter(o->transport.ctx):0; }
+static void unsection(struct r128_mesa_owner *o) { if(o->leave)o->leave(o->transport.ctx); }
 static uint32_t page(uint32_t n) { return (n+4095u)&~4095u; }
 static int open_device(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **out) {
     struct r1283d_device *d=s->device;struct r128_mesa_owner *o=d?d->mesa_owner:NULL;
@@ -70,21 +76,27 @@ static int open_device(struct render3d_service *s,const struct ciuki_w32_render3
         .dma_address=o->transport.dma_address,.memory=o->transport.memory?memory:NULL};
     c->verifier=r128_mesa_create(&h,&config);
     if(!c->verifier) { s->host.free(s->host.ctx,c);return -ENOMEM; }
-    int e=o->initialize(o->transport.ctx,&config);
+    int e=section(o);
+    if(!e) { e=o->initialize(o->transport.ctx,&config);unsection(o); }
     if(e) { r128_mesa_destroy(c->verifier);s->host.free(s->host.ctx,c);return e; }
     *out=c;return 0;
 }
 static int close_device(void *ctx) {
     struct client *c=ctx;if(!c) return 0;
     if(c->service->busy || c->service->queued) return -EBUSY;
-    int e=idle(c);
+    int e=section(c->owner);if(e) return e;
+    e=idle(c);
     if(!e) e=c->owner->guards(c->owner->transport.ctx,&c->config);
-    if(e) { quarantine(c);return e; } /* Retain client, heap and owner resources. */
+    /* The engine quarantine hides the cursor: inside the section. */
+    if(e) { quarantine(c);unsection(c->owner);return e; } /* Retain client, heap and owner resources. */
+    unsection(c->owner);
     r128_mesa_destroy(c->verifier);c->service->host.free(c->service->host.ctx,c);return 0;
 }
 static int control(void *ctx,struct ciuki_w32_render3d_args *a,void *data,uint32_t bytes) {
     struct client *c=ctx;if(a->format) return -EINVAL;
-    return r128_mesa_control(c->verifier,a->resource,data,bytes,&a->sequence_lo,&a->sequence_hi);
+    int e=section(c->owner);if(e) return e;
+    e=r128_mesa_control(c->verifier,a->resource,data,bytes,&a->sequence_lo,&a->sequence_hi);
+    unsection(c->owner);return e;
 }
 static int transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t bytes,bool write) {
     struct client *c=ctx;
@@ -92,13 +104,17 @@ static int transfer(void *ctx,uint32_t plane,uint32_t at,void *data,uint32_t byt
         (plane>=CIUKI_DRM_FRONT && plane<=CIUKI_DRM_DEPTH)?c->config.width*c->config.height*
         (plane==CIUKI_DRM_DEPTH?(c->config.depth_bits==16?2:4):c->config.color_bits/8):0;
     if(!limit || bytes>limit || at>limit-bytes)return -EINVAL;
-    if(c->owner->transport.memory)return r128_mesa_transfer(c->verifier,plane,at,data,bytes,write);
-    return c->owner->transfer(c->owner->transport.ctx,&c->config,plane,at,data,bytes,write);
+    int e=section(c->owner);if(e) return e;
+    if(c->owner->transport.memory)e=r128_mesa_transfer(c->verifier,plane,at,data,bytes,write);
+    else e=c->owner->transfer(c->owner->transport.ctx,&c->config,plane,at,data,bytes,write);
+    unsection(c->owner);return e;
 }
 static int present(void *ctx,const struct fb_device *fb) {
-    struct client *c=ctx;int e=idle(c);
+    struct client *c=ctx;int e=section(c->owner);if(e) return e;
+    e=idle(c);
     if(!e) e=c->owner->guards(c->owner->transport.ctx,&c->config);
     if(!e)e=c->owner->present(c->owner->transport.ctx,&c->config,fb);
-    if(e)quarantine(c);return e;
+    if(e)quarantine(c);
+    unsection(c->owner);return e;
 }
 const struct drm_driver r128_mesa_drm_driver={6,open_device,close_device,control,transfer,present,NULL,NULL};

@@ -33,6 +33,15 @@ struct mach64_mesa_owner {
     int (*guards)(void *, const struct mach64_mesa_config *);
     int (*present)(void *, const struct mach64_mesa_config *, const struct fb_device *);
     void (*lost)(void *, const char *, int);
+    /* mesalock: one fbdev presenter 3D section (fbdev_render3d_enter) around
+     * every DRM operation that reaches the engine (the module's pseudo-DMA
+     * register stream, its idle proofs, the CPU heap copies and the 2D
+     * context restore), as the Savage and tdfx owners bracket theirs: the
+     * desktop's 2D requests, cursor, LeaveVT and the DOS mode provider use the
+     * same GUI registers under the presenter. A refusal touched nothing.
+     * NULL only in fixtures whose caller already serialises. */
+    int (*enter)(void *);
+    void (*leave)(void *);
 };
 struct mach64_mesa_device {
     struct mach64_mesa_owner *owner;

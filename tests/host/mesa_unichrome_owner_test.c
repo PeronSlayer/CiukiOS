@@ -66,7 +66,13 @@ int main(void) {
     uc_device.qualified=false;s->admission=false;uc_fake.busy=true;
     assert(drm_close_service(s)<0 && s->drm && uc_allocations==live);
     uc_fake.busy=false;
+    /* mesalock: a refused presenter retires without a section (as before);
+     * a granted one retires inside it. */
+    unsigned locks=uc_fake.locks;uc_fake.refuse_locks=1;uc_fake.busy=true;
+    assert(drm_close_service(s)<0 && s->drm && uc_fake.locks==locks);
+    uc_fake.refuse_locks=0;uc_fake.busy=false;
     assert(!drm_close_service(s) && !s->drm && !uc_allocations);
+    assert(uc_fake.locks==locks+1 && uc_fake.unlocks==uc_fake.locks);
     free(uc_fake.scanout);uc_fake.scanout=NULL;free(s);uc_finish();
     puts("VIA production owner: QUERY/OPEN, guards, unaligned copied transfers, pid/lease/token/generation/handle, original PCI parser, baseline/2D restore, bad tail, failed idle retention and revoked-admission retirement PASS");
 }

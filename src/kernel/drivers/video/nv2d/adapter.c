@@ -226,11 +226,16 @@ int nv2d_mesa_stop(void)
 {
     if (!engine.active || engine.quarantined || !engine.ops.stop) return -ENODEV;
     engine.ops.stop(&engine);
-    return engine.active || !engine.cpu_safe ? -EIO : 0;
+    if (engine.active || !engine.cpu_safe) return -EIO;
+    engine.lent=true;
+    return 0;
 }
+/* The port is gone without a take-back (a lost unload): nothing is lent. */
+void nv2d_mesa_unlend(void) { engine.lent=false; }
 /* Take-back after nouveau_unload: setup and DM9 comparison again. */
 int nv2d_mesa_restart(void)
 {
+    engine.lent=false;
     if (engine.active || !engine.cpu_safe || !io_valid(NULL)) return -EBUSY;
     uint32_t vram=active_vram;
     int e=fbdev_accel_probe(&activation_fb,activate_probe,&vram);

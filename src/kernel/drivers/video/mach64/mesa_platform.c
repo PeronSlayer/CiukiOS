@@ -152,6 +152,27 @@ static int present(void *ctx,const struct mach64_mesa_config *c,const struct fb_
      * after the shared dispatcher's lease check. */
     return m64_present_offscreen(platform.engine,c->front,c->pitch,c->width,c->height);
 }
+/* mesalock (docs/validation/mesalock.md): the module's pseudo-DMA register
+ * stream, its idle proofs, the CPU heap copies and m64_dri_restore use the
+ * GUI engine and the 2D context that the desktop's 2D requests and cursor,
+ * stop/LeaveVT and the DOS mode provider also use under the fbdev presenter.
+ * A Mesa DRM operation runs on the display worker without it
+ * (display_present_drm_control releases lease_lock before dispatching), so
+ * the dispatcher client (mesa_owner.c) runs each operation that reaches the
+ * engine inside one presenter 3D section (fbdev_render3d_enter: presenter
+ * mutex, drawing claim, 2D engine synchronised), as the Savage owner
+ * brackets its BCI (savage3d.c enter) and the tdfx platform its FIFO lend.
+ * initialize's fbdev_render3d_yield needs that section held. A refused
+ * section (mode change, generation, busy presenter) touched nothing. */
+static int section_enter(void *ctx)
+{
+    (void)ctx;
+    int e=fbdev_render3d_enter(platform.owner.generation);
+    if (e) return e;
+    if (!valid()) { fbdev_render3d_leave(); return -EACCES; }
+    return 0;
+}
+static void section_leave(void *ctx) { (void)ctx; fbdev_render3d_leave(); }
 static bool release_proof(int handle,gen_t generation)
 {
     if (handle!=platform.claim || generation!=platform.claim_generation) return false;
@@ -227,7 +248,8 @@ static int prepare(uint32_t generation)
     const struct pci_func *pci=display_driver_owner();
     platform.owner=(struct mach64_mesa_owner){.chipset=pci ? pci->device : 0,.generation=generation,.ready=1,
         .read=read_register,.write=write_register,.delay=delay_us,.memory=memory,.restore=restore,
-        .log=log_line,.idle=idle,.initialize=initialize,.guards=guards,.present=present,.lost=lost};
+        .log=log_line,.idle=idle,.initialize=initialize,.guards=guards,.present=present,.lost=lost,
+        .enter=section_enter,.leave=section_leave};
     platform.device=(struct mach64_mesa_device){.owner=&platform.owner,.heap_first=first,.heap_bytes=end-first};
     if (!platform.announced) {
         platform.announced=true;

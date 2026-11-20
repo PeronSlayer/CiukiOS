@@ -42,6 +42,11 @@ struct nv2d {
     volatile uint8_t *tail;
     bool touched, active, quarantined, cpu_safe, cursor_hidden, cursor_set;
     bool alpha_cursor, cursor_saved;
+    /* mesalock: stopped and lent to the nouveau port (mesa_platform.c
+     * begin..end). The port owns PFIFO and PGRAPH: sync has no work of this
+     * owner to wait for, and stop refuses (as a live DRM client refuses the
+     * other families' stops) instead of writing PFIFO registers under it. */
+    bool lent;
     uint8_t saved_cursor[3], saved_lock;
     uint32_t saved_cursor_config, saved_general;
     uint64_t operations, waits, slice;

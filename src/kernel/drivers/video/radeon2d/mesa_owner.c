@@ -60,6 +60,12 @@ static int memory(void *ctx, uint32_t at, void *data, uint32_t bytes, int write)
     if (e) quarantine(c);
     return e;
 }
+/* mesalock (docs/validation/mesalock.md): each DRM operation that reaches
+ * the engine is one presenter 3D section of the owner. A refused section
+ * touched nothing and is returned as is, without quarantine; errors inside
+ * it keep their meaning. */
+static int section(struct radeon_mesa_owner *o) { return o->enter ? o->enter(o->transport.ctx) : 0; }
+static void unsection(struct radeon_mesa_owner *o) { if (o->leave) o->leave(o->transport.ctx); }
 static uint32_t page(uint32_t n) { return (n + 4095u) & ~4095u; }
 static int open_device(struct render3d_service *s, const struct ciuki_w32_render3d_args *a, struct ciuki_drm_info *i,
                        void **out)
@@ -98,17 +104,22 @@ static int open_device(struct render3d_service *s, const struct ciuki_w32_render
     struct client *c = s->host.alloc(s->host.ctx, sizeof(*c));
     if (!c) return -ENOMEM;
     *c = (struct client){.service = s, .owner = o, .config = config};
-    int e = o->initialize(o->transport.ctx, &config);
+    int e = section(o);
     if (e) { s->host.free(s->host.ctx, c); return e; }
+    e = o->initialize(o->transport.ctx, &config);
+    if (e) { unsection(o); s->host.free(s->host.ctx, c); return e; }
     c->transport_live = 1;
     struct radeon_mesa_host h = {.ctx = c, .alloc = allocate, .free = deallocate, .submit = submit, .idle = idle,
                                  .gart_write = gart_write, .memory = memory};
     c->verifier = radeon_mesa_create(&h, &config);
     if (!c->verifier) {
-        if (o->release(o->transport.ctx)) quarantine(c); /* retains the transport */
-        else s->host.free(s->host.ctx, c);
+        int lost = o->release(o->transport.ctx);
+        if (lost) quarantine(c); /* retains the transport; the cursor hide stays in the section */
+        unsection(o);
+        if (!lost) s->host.free(s->host.ctx, c);
         return -ENOMEM;
     }
+    unsection(o);
     *out = c;
     return 0;
 }
@@ -117,10 +128,14 @@ static int close_device(void *ctx)
     struct client *c = ctx;
     if (!c) return 0;
     if (c->service->busy || c->service->queued) return -EBUSY;
-    int e = idle(c);
+    int e = section(c->owner);
+    if (e) return e; /* refused: client, heap and transport untouched */
+    e = idle(c);
     if (!e) e = c->owner->guards(c->owner->transport.ctx, &c->config);
     if (!e) e = c->owner->release(c->owner->transport.ctx);
-    if (e) { quarantine(c); return e; } /* retain client, heap and transport */
+    if (e) quarantine(c); /* the engine quarantine hides the cursor: inside the section */
+    unsection(c->owner);
+    if (e) return e; /* retain client, heap and transport */
     radeon_mesa_destroy(c->verifier);
     c->service->host.free(c->service->host.ctx, c);
     return 0;
@@ -130,7 +145,10 @@ static int control(void *ctx, struct ciuki_w32_render3d_args *a, void *data, uin
     struct client *c = ctx;
     if (a->format) return -EINVAL;
     struct radeon_mesa_result r;
-    int e = radeon_mesa_control(c->verifier, a->resource, data, bytes, &r);
+    int e = section(c->owner);
+    if (e) return e;
+    e = radeon_mesa_control(c->verifier, a->resource, data, bytes, &r);
+    unsection(c->owner);
     if (e) return e;
     a->sequence_lo = r.scratch[0];
     a->sequence_hi = r.scratch[1];
@@ -142,7 +160,11 @@ static int control(void *ctx, struct ciuki_w32_render3d_args *a, void *data, uin
 static int transfer(void *ctx, uint32_t plane, uint32_t at, void *data, uint32_t bytes, bool write)
 {
     struct client *c = ctx;
-    return radeon_mesa_transfer(c->verifier, plane, at, data, bytes, write);
+    int e = section(c->owner);
+    if (e) return e;
+    e = radeon_mesa_transfer(c->verifier, plane, at, data, bytes, write);
+    unsection(c->owner);
+    return e;
 }
 static int present(void *ctx, const struct fb_device *fb)
 {
@@ -152,11 +174,15 @@ static int present(void *ctx, const struct fb_device *fb)
      * CRTC_OFFSET); the original swap blits with 64-byte pitch units. */
     if (!fb || fb->generation != c->owner->generation || fb->bpp != k->color_bits || fb->width < k->width ||
         fb->height < k->height || (fb->pitch & 63u)) return -EACCES;
-    int e = idle(c);
+    int e = section(c->owner);
+    if (e) return e;
+    e = idle(c);
     if (!e) e = c->owner->guards(c->owner->transport.ctx, k);
-    if (e) { quarantine(c); return e; }
+    if (e) { quarantine(c); unsection(c->owner); return e; }
     /* A refused geometry stays a refusal; submission faults quarantine. */
-    return radeon_mesa_present(c->verifier, 0, fb->pitch);
+    e = radeon_mesa_present(c->verifier, 0, fb->pitch);
+    unsection(c->owner);
+    return e;
 }
 const struct drm_driver radeon_mesa_drm_driver = {RADEON_MESA_DRIVER_ID, open_device, close_device, control, transfer,
                                                   present, NULL, NULL};

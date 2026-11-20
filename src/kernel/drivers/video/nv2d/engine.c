@@ -521,6 +521,7 @@ static int show_cursor(void *ctx, bool show)
 static int sync_engine(void *ctx)
 {
     struct nv2d *s=ctx;
+    if (s->lent) return 0; /* stopped with its idle proven; the port owns the engines */
     int e=nv2d_idle(s);
     if (!e && !s->quarantined && (RD(s,NV2D_FIFO_INTR) || RD(s,NV2D_GRAPH_INTR))) e=-EIO;
     return e ? fault(s,"idle_unproved",e) : 0;
@@ -528,6 +529,7 @@ static int sync_engine(void *ctx)
 static int stop(void *ctx)
 {
     struct nv2d *s=ctx;
+    if (s->lent) return -EBUSY; /* a live nouveau client; its CLOSE gives the engines back */
     s->active=false;
     if (!s->touched) { s->cpu_safe=true; return 0; }
     if (nv2d_cursor_hide(s) || nv2d_idle(s)) return fault(s,"stop_idle_unproved",-EIO);
