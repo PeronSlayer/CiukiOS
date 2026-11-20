@@ -54,6 +54,10 @@ static Bool driver_probe(struct xddx *p, int flags)
     for (const struct pci_id_match *m = d->supported_devices; m->vendor_id || m->device_id; m++) {
         if ((m->vendor_id != PCI_MATCH_ANY && m->vendor_id != p->dev.vendor_id) ||
             (m->device_id != PCI_MATCH_ANY && m->device_id != p->dev.device_id) ||
+            /* pciaccess pci_device_match: subsystem ids too (fx-gap61 tdfxddx);
+             * unknown ones match only PCI_MATCH_ANY. */
+            (m->subvendor_id != PCI_MATCH_ANY && (!p->subsystem_valid || m->subvendor_id != p->dev.subvendor_id)) ||
+            (m->subdevice_id != PCI_MATCH_ANY && (!p->subsystem_valid || m->subdevice_id != p->dev.subdevice_id)) ||
             ((p->dev.device_class ^ m->device_class) & m->device_class_mask)) continue;
         if (flags & PROBE_DETECT) return TRUE;
         return d->PciProbe(d, 0, &p->dev, m->match_data);
@@ -265,9 +269,16 @@ void xddx_destroy(struct xddx *p)
     xddx_current = NULL;
     p->sv->free(p->sv->ctx, p, sizeof(*p));
 }
+void xddx_subsystem(struct xddx *p, uint16_t subvendor, uint16_t subdevice)
+{
+    if (!p) return;
+    p->dev.subvendor_id = subvendor; p->dev.subdevice_id = subdevice;
+    p->subsystem_valid = true;
+}
 int xddx_close(struct xddx *p)
 {
     if (!p || p != xddx_current) return -EINVAL_;
+    xddx_wait_begin();
     p->fault = NULL;
     if (p->current) close_screen(p, p->current);
     return result(p);
@@ -277,6 +288,7 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
 {
     if (!p || p != xddx_current || !l || !want) return -EINVAL_;
     if (p->driver->mode_valid(p->pci.device, l, want, 0)) return -EINVAL_;
+    xddx_wait_begin();
     p->fault = NULL;
     /* The screen that owns the hardware is closed first: only then may its
      * slot be reused, and only then may another PreInit touch the chip. */
@@ -371,6 +383,7 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
 int xddx_leave(struct xddx *p)
 {
     if (!p || p != xddx_current) return -EINVAL_;
+    xddx_wait_begin();
     if (p->state != XDDX_ACTIVE || !p->current) return p->state == XDDX_AWAY ? 0 : -EINVAL_;
     struct xddx_screen *s = p->current;
     p->fault = NULL;
@@ -392,6 +405,7 @@ static struct xddx_screen *engine(struct xddx *p, int x, int y, int w, int h, in
     struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
     if (!s || p->state != XDDX_ACTIVE) { *error = -EINVAL_; return NULL; }
     if (p->fault) { *error = result(p); return NULL; }
+    xddx_wait_begin();
     if (!s->xaa) { *error = -EOPNOTSUPP_; return NULL; }
     /* XAA clips every primitive to the screen before the driver sees it. */
     if (w <= 0 || h <= 0 || x < 0 || y < 0 || x > s->scrn->displayWidth - w ||
@@ -410,6 +424,7 @@ int xddx_sync(struct xddx *p)
 {
     struct xddx_screen *s = p && p == xddx_current ? p->current : NULL;
     if (!s || p->state != XDDX_ACTIVE) return -EINVAL_;
+    xddx_wait_begin();
     if (!s->xaa) return 0;
     if (p->fault) return result(p);
     return finish(p, s);
@@ -460,7 +475,12 @@ int xddx_pattern(struct xddx *p, int x, int y, int w, int h, const uint8_t pat[8
     int pattern0 = (int)((uint32_t)rows[0] | (uint32_t)rows[1] << 8 | (uint32_t)rows[2] << 16 | (uint32_t)rows[3] << 24);
     int pattern1 = (int)((uint32_t)rows[4] | (uint32_t)rows[5] << 8 | (uint32_t)rows[6] << 16 | (uint32_t)rows[7] << 24);
     s->xaa->SetupForMono8x8PatternFill(s->scrn, pattern0, pattern1, (int)fg, (int)bg, GXcopy, ~0u);
-    s->xaa->SubsequentMono8x8PatternFillRect(s->scrn, pattern0, pattern1, x, y, w, h);
+    /* xaa/xaaFillRect.c XAAFillMono8x8PatternRectsScreenOrigin: with
+     * HARDWARE_PATTERN_PROGRAMMED_ORIGIN the Subsequent call gets the
+     * pattern origin, (-xorigin) & 7 and (-yorigin) & 7, which is 0 for a
+     * screen-anchored pattern (xf86-video-tdfx); otherwise the bits again. */
+    bool origin = s->xaa->Mono8x8PatternFillFlags & HARDWARE_PATTERN_PROGRAMMED_ORIGIN;
+    s->xaa->SubsequentMono8x8PatternFillRect(s->scrn, origin ? 0 : pattern0, origin ? 0 : pattern1, x, y, w, h);
     SET_SYNC_FLAG(s->xaa);
     return finish(p, s);
 }
@@ -578,7 +598,8 @@ int xddx_cursor_image(struct xddx *p, const uint8_t source[64 * 8], const uint8_
     xf86CursorInfoPtr info = s->cursor;
     if (!source || !mask || info->MaxWidth != 64 || info->MaxHeight != 64) return -EINVAL_;
     bool interleave1 = info->Flags & HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_1;
-    if (!(info->Flags & HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_16) && !interleave1) return -EOPNOTSUPP_;
+    bool interleave64 = info->Flags & HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_64;
+    if (!(info->Flags & HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_16) && !interleave1 && !interleave64) return -EOPNOTSUPP_;
     /* RealizeCursorInterleave0 for a 64x64 cursor: two 32-bit scanline units
      * per row, source plane then mask plane (swapped on request). */
     enum { WORDS = 128 };
@@ -606,6 +627,16 @@ int xddx_cursor_image(struct xddx *p, const uint8_t source[64 * 8], const uint8_
             unsigned v = 0;
             for (unsigned k = 0; k < 8; k++) v |= (a >> k & 1u) << (2 * k) | (b >> k & 1u) << (2 * k + 1);
             out[i * 2] = (unsigned char)v; out[i * 2 + 1] = (unsigned char)(v >> 8);
+        }
+    } else if (interleave64) {
+        /* RealizeCursorInterleave64 (ramdac/xf86HWCurs.c, xorg-server 1.7.7):
+         * two 32-bit words of the first plane, then two of the second, i.e.
+         * one 64-pixel row of each plane in turn (xf86-video-tdfx
+         * tdfx_hwcurs.c, HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_64). */
+        for (unsigned o = 0; o < 2 * WORDS; o++) { /* output word o: group o / 4 */
+            unsigned row = o >> 2, k = o & 3;
+            uint32_t w = k < 2 ? planes[2 * row + k] : planes[WORDS + 2 * row + (k - 2)];
+            for (unsigned b = 0; b < 4; b++) out[o * 4 + b] = (unsigned char)(w >> (8 * b));
         }
     } else
     /* RealizeCursorInterleave16: 16-bit units, first plane then second. */

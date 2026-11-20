@@ -137,7 +137,9 @@ typedef unsigned char KeyCode;
 #define MAXSHORT 32767
 #define MINSHORT (-MAXSHORT)
 #define BitmapBytePad(w) ((((w) + 31) >> 5) << 2)
-#define currentTime xddx_time()
+/* dix/globals.c currentTime: the server time stamp, in milliseconds since
+ * the platform clock started (xddx_timestamp; months stay 0). */
+#define currentTime xddx_timestamp()
 typedef struct { CARD32 months, milliseconds; } TimeStamp;
 typedef enum {
     X_PROBED, X_CONFIG, X_DEFAULT, X_CMDLINE, X_NOTICE, X_ERROR, X_WARNING,
@@ -201,6 +203,7 @@ typedef struct _Region { BoxRec extents; RegDataPtr data; } RegionRec, *RegionPt
 #define REGION_RECTS(region) ((region)->data ? (BoxPtr)((region)->data + 1) : &(region)->extents)
 int xddx_region_equal(RegionPtr, RegionPtr);
 CARD32 xddx_time(void);
+TimeStamp xddx_timestamp(void);
 
 typedef struct _Visual {
     VisualID vid;
@@ -231,6 +234,10 @@ typedef struct _Screen {
     unsigned char rootDepth;
     CloseScreenProcPtr CloseScreen;
     SaveScreenProcPtr SaveScreen;
+    /* dix BlockHandler/WakeupHandler chain (miScreenInit installs no-ops;
+     * xf86-video-tdfx wraps BlockHandler for its Xv timer). */
+    ScreenBlockHandlerProcPtr BlockHandler;
+    ScreenWakeupHandlerProcPtr WakeupHandler;
     GetScreenPixmapProcPtr GetScreenPixmap;
     ModifyPixmapHeaderProcPtr ModifyPixmapHeader;
     pointer devPrivate;
@@ -354,6 +361,7 @@ void ErrorF(const char *format, ...) _X_ATTRIBUTE_PRINTF(1, 2);
 void FatalError(const char *format, ...) _X_ATTRIBUTE_PRINTF(1, 2);
 Atom MakeAtom(const char *string, unsigned length, Bool makeit);
 void NoopDDA(void); /* dix.h */
+void UpdateCurrentTime(void); /* dix.h */
 void SetTimeSinceLastInputEvent(void); /* os.h: the screen saver timer */
 /* servermd.h PixmapBytePad with the server's 32-bit scanline pad and its
  * default pixmap formats (depth 1 -> 1 bpp, 4 and 8 -> 8, 15 and 16 -> 16,

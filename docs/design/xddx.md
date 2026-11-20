@@ -231,3 +231,45 @@ palette and blanking belong to the firmware mode the driver keeps. The rest
 of the server role is unchanged. The Mach64 port uses it for its
 `m64_port_attach` (PATCHES.md item 13). ViRGE, Savage and VESA leave it NULL;
 their golden sequences are unchanged.
+
+## 3dfx DDX (fx-gap61, lane tdfxddx)
+
+xf86-video-tdfx 1.5.0 is the fifth native-profile port
+([tdfx-ddx-port.md](tdfx-ddx-port.md)). It builds on the layer as lane
+mach64ddx2 amended it (scanout kept, video BIOS image, wait groups, PciProbe,
+legacy maps, 32-bit ports), taken unchanged, and adds only what the tdfx
+driver calls, in a way no other port's records or initialisers change:
+
+- **`config_read` service** (optional): one aligned dword of the driver's own
+  function's configuration space; `pci_device_cfg_read_u32/_u8` use it and
+  zero the result first. `pci_device_cfg_write_u32` stays refused and is
+  counted (`struct xddx.config_writes`): the PCI configuration is the
+  platform's. The tdfx glue serves 0-FFh of its adopted function.
+- **Link-time port hooks** with weak defaults in `xserver.c`:
+  `xddx_wait_answer` (value ending an expired wait; tdfx answers its command
+  FIFO read pointer with its own write pointer) and `xddx_driver_modules`
+  (registration-only modules reported present; tdfx needs `ddc`). Each port
+  links its own copy of the layer, so a definition in one port's source
+  affects only that port's combined object.
+- **`xddx_subsystem`**: subsystem ids for pciaccess matching of driver
+  tables that name a subdevice; without it only `PCI_MATCH_ANY` entries
+  match (unchanged for the other ports).
+- **`xddx_wait_begin`** at every server request (enter, leave, close, sync,
+  2D): a command-FIFO driver polls the same status registers in consecutive
+  requests with no register access in between; each request's waits now
+  start their own budget.
+- Server fidelity: a second non-write-combined mapping is video memory
+  (`TDFXMapMem`); `xf86ValidateModes` checks memory as `xf86CheckModeSize`
+  does and applies the aperture only when positive (`miScanLineWidth`);
+  `RealizeCursorInterleave64`; `XAAFillMono8x8PatternRectsScreenOrigin`
+  passes the origin (0) to drivers with `HARDWARE_PATTERN_PROGRAMMED_ORIGIN`.
+- Vocabulary: `gettimeofday` (platform clock), `currentTime` as a
+  `TimeStamp`, `ScreenRec.BlockHandler/WakeupHandler` no-ops,
+  `miSetZeroLineBias`, `UpdateCurrentTime`, `XAAReverseBitOrder` (verbatim),
+  `xf86LoaderCheckSymbol` (built-in vgaHW entry points), `xf86InitInt10`
+  (failed soft boot), `dixstruct.h`, `sys/time.h`, `OCTANT1..8`, binary32
+  `__floatsisf`.
+
+ViRGE, VESA, Savage and Mach64 suites are unchanged (ViRGE golden digests, VESA and
+Savage gates); `test_xddx.py` links the five ports together (VESA, ViRGE,
+Savage, Mach64, 3dfx).

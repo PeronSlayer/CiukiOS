@@ -45,13 +45,14 @@ class XddxTests(unittest.TestCase):
                               '#include "src/kernel/drivers/video/s3savage/ddx.h"\n'
                               '#include "third_party/xf86-video-s3virge-1.10.4/ciuki/s3v_port.h"\n'
                               '#include "src/kernel/drivers/video/mach64/ddx.h"\n'
+                              '#include "third_party/xf86-video-tdfx-1.5.0/ciuki/tdfx_port.h"\n'
                               'static const struct xddx_services services = {0};\n'
                               'const struct xddx_services *test(void) { return &services; }\n')
             run(['clang', *build['CFLAGS'], '-I', ROOT, '-I', VIDEO / 'xddx/include', '-I', ROOT / 'src/kernel/include',
                  '-fsyntax-only', header])
             ports, exported = [], set()
             for family, prefix in (('vesa', 'vesa_ddx_'), ('s3virge', 's3v_port_'), ('s3savage', 'savage_ddx_'),
-                                   ('mach64', 'm64_port_')):
+                                   ('mach64', 'm64_port_'), ('tdfx', 'tdfx_port_')):
                 recipe = runpy.run_path(str(VIDEO / family / 'build.py'))
                 objects = []
                 for index, source in enumerate(recipe['sources']()):

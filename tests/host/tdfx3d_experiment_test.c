@@ -29,6 +29,10 @@ static struct {
     uint32_t regs2d[0x74/4];
     unsigned checks2d;
     uint32_t inherited_fifo;
+    /* fx-gap61 tdfxddx: command FIFO 0 of the 2D owner (the X.Org DDX), lent
+     * through engine.fifo_release/fifo_reclaim around every register section. */
+    uint32_t ddx_fifo;
+    unsigned lends, returns;
     bool bad_copy;
     /* fx-trust-hw: red levels added to Q2/Q3 fragments (Q1 too with bias_minimum). */
     unsigned color_bias; bool bias_minimum;
@@ -187,7 +191,8 @@ static unsigned read_reg(void *ctx,unsigned off)
 {
     (void)ctx;
     if (off>=0x100000 && off<0x100074 && !(off&3)) return m.regs2d[(off-0x100000)/4];
-    if (off==0x80024 || off==0x80054) return m.inherited_fifo;
+    if (off==0x80024) return m.inherited_fifo|m.ddx_fifo;
+    if (off==0x80054) return m.inherited_fifo;
     if (off==0x80044 || off==0x80074) return 0;
     if (off==0x1c) return m.sdram ? 1u<<30 : 0;
     assert(off==0); m.reads++;
@@ -197,6 +202,7 @@ static unsigned read_reg(void *ctx,unsigned off)
 static void write_reg(void *ctx,unsigned off,unsigned val)
 {
     (void)ctx;
+    assert(!m.ddx_fifo); /* direct register writes only while the DDX's FIFO is lent */
     /* Independently authored whitelist, not the production predicate. */
     if (off>=0x100000 && off<0x100074 && !(off&3)) {
         m.regs2d[(off-0x100000)/4]=val;

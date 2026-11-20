@@ -524,7 +524,7 @@ No inference that a generic VGA QEMU model implements this engine.
 
 | CiukiOS result | Commands / interface | Evidence / remaining gate |
 | --- | --- | --- |
-| f2-117, `tdfx`, 121a:0005/0009 single-chip | Part A FILL/COPY/SYNC and 32x32 mono cursor; VBE modes; native name from registry; INVERT awaits part C hook | [Port and safety decisions](tdfx-2d.md); host fake-register and swdib goldens. Physical Voodoo3 and single-chip VSA-100 qualification remain separate. SLI/multifunction configurations refuse. |
+| f2-117, `tdfx`, 121a:0005/0009 single-chip | **Superseded** (fx-gap61 tdfxddx): the 2D owner is the X.Org xf86-video-tdfx 1.5.0 DDX on xddx for 121a:0003/0004/0005/0007/0009 single chip ([tdfx-ddx-port.md](tdfx-ddx-port.md)); was: Part A FILL/COPY/SYNC and 32x32 mono cursor | [Port and safety decisions](tdfx-2d.md) (historical); `tests/host/test_tdfx_ddx.py`, `test_tdfx.py`. Physical Voodoo3 and single-chip VSA-100 qualification remain separate. SLI/multifunction configurations refuse. |
 
 ### S3 Trio64 / ViRGE — choose H, separate native backends
 

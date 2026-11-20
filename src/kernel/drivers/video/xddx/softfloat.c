@@ -225,6 +225,25 @@ uint64_t ciuki_sf_from_single(uint32_t f)
     return pack(sign, exp - 127 + 0x3ff, (uint64_t)frac << 29);
 }
 
+/* int32 -> binary32, rounded to nearest, ties to even (the C conversion in
+ * xf86-video-tdfx allocateMemory's "(float)pTDFX->texSize" message). */
+uint32_t ciuki_sf_single_from_int(int32_t v)
+{
+    if (!v) return 0;
+    uint32_t sign = v < 0 ? 0x80000000u : 0, m = v < 0 ? 0u - (uint32_t)v : (uint32_t)v;
+    int top = 31;
+    while (!(m >> top)) top--;
+    int exp = top + 127;
+    if (top <= 23) return sign | (uint32_t)exp << 23 | ((m << (23 - top)) & 0x7fffffu);
+    unsigned drop = (unsigned)(top - 23);
+    uint32_t kept = m >> drop, rest = m & ((1u << drop) - 1u), half = 1u << (drop - 1);
+    if (rest > half || (rest == half && (kept & 1u))) {
+        kept++;
+        if (kept >> 24) { kept >>= 1; exp++; }
+    }
+    return sign | (uint32_t)exp << 23 | (kept & 0x7fffffu);
+}
+
 #if !__STDC_HOSTED__ || defined(CIUKI_SOFTFLOAT_RUNTIME)
 /* Compiler run-time interface (libgcc soft-float names and conventions) for
  * i386 without x87: a double argument occupies the same eight stack bytes as
@@ -254,6 +273,7 @@ int __gtdf2(uint64_t a, uint64_t b) { return order(a, b, -1); }
 int __gedf2(uint64_t a, uint64_t b) { return order(a, b, -1); }
 int __unorddf2(uint64_t a, uint64_t b) { return ciuki_sf_compare(a, b) == 2; }
 uint64_t __extendsfdf2(uint32_t a) { return ciuki_sf_from_single(a); }
+uint32_t __floatsisf(int v) { return ciuki_sf_single_from_int(v); }
 /* binary32 comparisons through the exact widening above. */
 int __gtsf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), -1); }
 int __gesf2(uint32_t a, uint32_t b) { return order(ciuki_sf_from_single(a), ciuki_sf_from_single(b), -1); }

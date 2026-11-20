@@ -26,6 +26,10 @@ static void quarantine(struct client *c)
     c->service->admission = false;
     c->service->quarantined = true;
 }
+/* -13: the lease or generation is no longer the client's; -16: the
+ * presenter refused the owner's 3D section (mode change, busy). Neither
+ * touched the device, so neither ends the service (mesa_platform.c lend). */
+static bool refusal(int e) { return e == -13 || e == -16; }
 static int live(const struct client *c)
 {
     return c->owner->ready && c->owner->generation == c->service->generation ? 0 : -13;
@@ -35,7 +39,7 @@ static int submit(void *ctx, const uint32_t *w, uint32_t n)
     struct client *c = ctx;
     int e = live(c);
     if (!e) e = c->owner->submit(c->owner->ctx, &c->config, w, n);
-    if (e && e != -13) quarantine(c);
+    if (e && !refusal(e)) quarantine(c);
     return e;
 }
 static int idle(void *ctx) { return live(ctx); }
@@ -135,7 +139,7 @@ static int transfer(void *ctx, uint32_t plane, uint32_t at, void *data, uint32_t
                 e = c->owner->memory(c->owner->ctx, tdfx_tile_address(base, k->tile_stride, x, y), p + x, n, write);
             }
         }
-        if (e) { quarantine(c); return e; }
+        if (e) { if (!refusal(e)) quarantine(c); return e; }
     }
     return 0;
 }
@@ -162,7 +166,7 @@ static int present(void *ctx, const struct fb_device *fb)
         k->width | (k->height << 16), 0, (0xccu << 24) | (1u << 8) | 1u,
     };
     e = c->owner->submit(c->owner->ctx, k, blit, sizeof(blit) / sizeof(*blit));
-    if (e) quarantine(c);
+    if (e && !refusal(e)) quarantine(c);
     return e;
 }
 const struct drm_driver tdfx_mesa_drm_driver = {CM_TDFX_DRIVER, open_device, close_device, control, transfer,

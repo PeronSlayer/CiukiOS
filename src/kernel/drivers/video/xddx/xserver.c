@@ -13,6 +13,7 @@
 #include "vbe.h"
 #include "shadowfb.h"
 #include "xf86fbman.h"
+#include <sys/time.h>
 
 struct xddx *xddx_current;
 static ScrnInfoPtr screens[MAXSCREENS];
@@ -197,6 +198,14 @@ int strncasecmp(const char *a, const char *b, size_t n)
     return 0;
 }
 char *strerror(int error) { (void)error; return (char *)"platform error"; }
+/* <sys/time.h> gettimeofday over the platform's microsecond clock. */
+int gettimeofday(struct timeval *tv, void *tz)
+{
+    (void)tz;
+    uint64_t us = P ? P->sv->now_us(P->sv->ctx) : 0;
+    if (tv) { tv->tv_sec = (long)(us / 1000000u); tv->tv_usec = (long)(us % 1000000u); }
+    return 0;
+}
 #endif
 static void emit(MessageType type, const char *format, va_list args)
 {
@@ -240,6 +249,10 @@ void xf86ShowUnusedOptions(int scrnIndex, pointer options) {}
 
 /* ---- device access (compiler.h, os-support) ---- */
 static void poll_reset(void) { P->poll = NULL; P->polls = 0; P->poll_expired = false; }
+void xddx_wait_begin(void) { if (P) poll_reset(); }
+/* Weak defaults of the port link-time hooks (xddx.h). */
+__attribute__((weak)) uint32_t xddx_wait_answer(const struct xddx_wait *w) { return w->done; }
+__attribute__((weak)) const char *const *xddx_driver_modules(void) { return NULL; }
 /* Drivers wait on status registers in loops; some are unbounded and retrace
  * waits may spin a million reads. A run of reads of one listed register with
  * no other access in between is one wait. Past its time budget the wait is
@@ -263,7 +276,7 @@ static int poll_supervise(const struct xddx_wait *w, CARD32 *value)
     P->poll = w;
     if (!P->poll_expired) return 0;
     P->toggle = !P->toggle;
-    *value = w->done ^ (P->toggle ? w->toggle : 0);
+    *value = xddx_wait_answer(w) ^ (P->toggle ? w->toggle : 0);
     return 1;
 }
 CARD32 xddx_mmio_read(const void *base, unsigned long offset, unsigned width)
@@ -341,6 +354,7 @@ void xddx_bus_copy(void *dst, const void *src, int count)
 int xddx_usleep(unsigned int microseconds)
 { if (P) { poll_reset(); P->sv->delay_us(P->sv->ctx, microseconds); } return 0; }
 CARD32 xddx_time(void) { return P ? (CARD32)(P->sv->now_us(P->sv->ctx) / 1000) : 0; }
+TimeStamp xddx_timestamp(void) { TimeStamp t = {0, xddx_time()}; return t; }
 
 static int map(enum xddx_map_kind kind, uint64_t phys, unsigned long bytes, unsigned char **slot, unsigned long *size)
 {
@@ -353,9 +367,12 @@ static int map(enum xddx_map_kind kind, uint64_t phys, unsigned long bytes, unsi
 int pci_device_map_range(struct pci_device *dev, pciaddr_t base, pciaddr_t size, unsigned flags, void **addr)
 {
     if (!P || dev != &P->dev || !addr) return 22;
-    /* Video memory is what drivers map write-combined; anything else is
-     * the register aperture. The platform validates the physical range. */
-    bool frame = flags & PCI_DEV_MAP_FLAG_WRITE_COMBINE;
+    /* Video memory is what drivers map write-combined; otherwise the first
+     * mapping is the register aperture and a further one video memory
+     * (xf86-video-tdfx TDFXMapMem maps BAR0 then BAR1, both only
+     * PCI_DEV_MAP_FLAG_WRITABLE; fx-gap61 tdfxddx). The platform validates
+     * the physical range. */
+    bool frame = (flags & PCI_DEV_MAP_FLAG_WRITE_COMBINE) || P->reg_map;
     if (frame ? map(XDDX_MAP_FRAMEBUFFER, base, (unsigned long)size, &P->fb_map, &P->fb_bytes)
               : map(XDDX_MAP_REGISTERS, base, (unsigned long)size, &P->reg_map, &P->reg_bytes)) return 12;
     *addr = frame ? P->fb_map : P->reg_map;
@@ -419,9 +436,34 @@ unsigned int xddx_video_bios(void *scrn, unsigned char *bios, unsigned int max)
     P->bios_bytes = size;
     return size;
 }
-int pci_device_cfg_read_u8(struct pci_device *dev, uint8_t *v, pciaddr_t o) { return 19; }
-int pci_device_cfg_read_u32(struct pci_device *dev, uint32_t *v, pciaddr_t o) { return 19; }
-int pci_device_cfg_write_u32(struct pci_device *dev, uint32_t v, pciaddr_t o) { return 19; }
+/* pciaccess configuration space of the port's own function, through the
+ * optional platform config_read service (fx-gap61 tdfxddx). The value is
+ * zeroed first: drivers that ignore the result (xf86-video-tdfx
+ * TDFXInitChips) then see 0, never stack contents. */
+int pci_device_cfg_read_u32(struct pci_device *dev, uint32_t *v, pciaddr_t o)
+{
+    if (v) *v = 0;
+    if (!P || dev != &P->dev || !v || (o & 3) || o > 252 || !P->sv->config_read) return 19;
+    return P->sv->config_read(P->sv->ctx, (unsigned)o, v) ? 5 : 0;
+}
+int pci_device_cfg_read_u8(struct pci_device *dev, uint8_t *v, pciaddr_t o)
+{
+    uint32_t dword;
+    if (v) *v = 0;
+    if (!v || o > 255) return 22;
+    int e = pci_device_cfg_read_u32(dev, &dword, o & ~(pciaddr_t)3);
+    if (!e) *v = (uint8_t)(dword >> (8 * (o & 3)));
+    return e;
+}
+/* Configuration writes are the platform's (BIOS assignment): refused and
+ * counted. xf86-video-tdfx TDFXInitChips rewrites BAR0/BAR1 with the values
+ * it read and the decode/snoop register; for one chip the refusal leaves the
+ * BIOS assignment, which those writes would reproduce. */
+int pci_device_cfg_write_u32(struct pci_device *dev, uint32_t v, pciaddr_t o)
+{
+    if (P) P->config_writes++;
+    return 19;
+}
 pointer xf86MapDomainMemory(int ScreenNum, int Flags, struct pci_device *dev, ADDRESS Base, unsigned long Size)
 {
     if (!P || Base != 0xA0000 || map(XDDX_MAP_VGA, Base, Size, &P->vga_map, &P->vga_bytes)) return NULL;
@@ -545,6 +587,9 @@ pointer xf86LoadSubModule(ScrnInfoPtr pScrn, const char *name)
     static const char *const present[] = {"vgahw", "fb", "xaa", "ramdac", "shadowfb", "i2c"};
     for (unsigned i = 0; i < sizeof(present) / sizeof(*present); i++)
         if (!xf86NameCmp(name, present[i])) return (pointer)1;
+    /* Further registration-only modules the driver descriptor names. */
+    for (const char *const *m = xddx_driver_modules(); m && *m; m++)
+        if (!xf86NameCmp(name, *m)) return (pointer)1;
     return NULL;
 }
 void xf86CollectOptions(ScrnInfoPtr pScrn, pointer extraOpts) { pScrn->options = P; }
@@ -782,7 +827,13 @@ int xf86ValidateModes(ScrnInfoPtr scrp, DisplayModePtr availModes, char **modeNa
         else if (m->Clock > clockRanges->maxClock) m->status = MODE_CLOCK_HIGH;  /* panel clock (Mach64) */
         else if (scrp->maxHValue > 0 && m->HTotal > scrp->maxHValue) m->status = MODE_BAD_HVALUE;
         else if (scrp->maxVValue > 0 && m->VTotal > scrp->maxVValue) m->status = MODE_BAD_VVALUE;
-        else if ((long)pitch * m->VDisplay * bytes > (long)apertureSize) m->status = MODE_MEM;
+        /* xf86InitialCheckModeForDriver's xf86CheckModeSize: the frame must fit
+         * in videoRam. The aperture limit applies when the driver gives one;
+         * xf86-video-tdfx passes a negative availableMem, which the real
+         * server's miScanLineWidth ignores for linear (unbanked) formats. */
+        else if (scrp->videoRam > 0 && (long)pitch * (m->VDisplay - 1) * bytes + (long)m->HDisplay * bytes >
+                 (long)scrp->videoRam * 1024) m->status = MODE_MEM;
+        else if (apertureSize > 0 && (long)pitch * m->VDisplay * bytes > (long)apertureSize) m->status = MODE_MEM;
         else if (scrp->ValidMode) m->status = scrp->ValidMode(scrp->scrnIndex, m, FALSE, MODECHECK_FINAL);
         if (m->status != MODE_OK) continue;
         if (m->VDisplay > height) height = m->VDisplay;
@@ -813,6 +864,9 @@ void miInitializeBackingStore(ScreenPtr pScreen) {}
 Bool miDCInitialize(ScreenPtr pScreen, miPointerScreenFuncPtr funcs) { return TRUE; }
 static Bool close_screen(int index, ScreenPtr pScreen) { return TRUE; }
 void NoopDDA(void) {}
+/* mi/miline.h: the zero-width line bias is a GC-layer registration; no
+ * CiukiOS client draws lines through XAA. */
+void miSetZeroLineBias(ScreenPtr pScreen, unsigned int bias) {}
 void SetTimeSinceLastInputEvent(void) {}
 int xddx_pixmap_byte_pad(int width, int depth)
 {
@@ -824,9 +878,26 @@ Bool xf86ServerIsExiting(void) { return FALSE; }
 /* common/xf86Helper.c: the loader's driver list; the port calls the
  * DriverRec directly (server.c). */
 void xf86AddDriver(DriverPtr driver, pointer module, int flags) {}
+/* loader/loadmod.c: whether a symbol is resolvable. The port has no
+ * loader; the built-in server modules' entry points a driver asks for are. */
+Bool xf86LoaderCheckSymbol(const char *name)
+{
+    static const char *const built_in[] = {"vgaHWFreeHWRec", "vgaHWGetHWRec", "vgaHWSetStdFuncs"};
+    for (unsigned i = 0; name && i < sizeof(built_in) / sizeof(*built_in); i++) {
+        const char *a = name, *b = built_in[i];
+        while (*a && *a == *b) { a++; b++; }
+        if (*a == *b) return TRUE;
+    }
+    return FALSE;
+}
+/* dix/events.c UpdateCurrentTime: currentTime is read from the platform
+ * clock whenever it is used (xddx_timestamp). */
+void UpdateCurrentTime(void) {}
 /* fb/fbscreen.c fbGetScreenPixmap and mi/miscrinit.c miModifyPixmapHeader:
  * the screen pixmap only records the frame the driver gives it. */
 static PixmapPtr get_screen_pixmap(ScreenPtr pScreen) { return &pScreen->pixmap; }
+static void block_handler(int index, pointer data, pointer timeout, pointer mask) {}
+static void wakeup_handler(int index, pointer data, unsigned long result, pointer mask) {}
 static Bool modify_pixmap_header(PixmapPtr pixmap, int width, int height, int depth, int bpp, int devKind, pointer bits)
 {
     if (!pixmap) return FALSE;
@@ -844,6 +915,8 @@ Bool fbScreenInit(ScreenPtr pScreen, pointer bits, int xsize, int ysize, int dpi
     pScreen->height = (short)ysize;
     pScreen->rootDepth = (unsigned char)scrn->depth;
     pScreen->CloseScreen = close_screen;
+    pScreen->BlockHandler = block_handler; /* miScreenInit: NoopDDA */
+    pScreen->WakeupHandler = wakeup_handler;
     pScreen->GetScreenPixmap = get_screen_pixmap;
     pScreen->ModifyPixmapHeader = modify_pixmap_header;
     pScreen->pixmap.devKind = width * bpp / 8;
@@ -879,6 +952,14 @@ XAAInfoRecPtr XAACreateInfoRec(void)
     XAAInfoRecPtr info = xcalloc(1, sizeof(XAAInfoRec));
     if (info) info->CachePixelGranularity = -1;
     return info;
+}
+/* hw/xfree86/xaa/xaaBitOrder.c (xorg-server 1.7.7), verbatim. */
+CARD32 XAAReverseBitOrder(CARD32 v)
+{
+    return (((0x01010101 & v) << 7) | ((0x02020202 & v) << 5) |
+            ((0x04040404 & v) << 3) | ((0x08080808 & v) << 1) |
+            ((0x10101010 & v) >> 1) | ((0x20202020 & v) >> 3) |
+            ((0x40404040 & v) >> 5) | ((0x80808080 & v) >> 7));
 }
 void XAADestroyInfoRec(XAAInfoRecPtr info)
 {
@@ -1021,5 +1102,9 @@ static void unreachable_firmware(void) { if (P && !P->fault) P->fault = "firmwar
 Bool VBEGetVBEMode(vbeInfoPtr pVbe, int *mode) { unreachable_firmware(); return FALSE; }
 Bool VBESetVBEMode(vbeInfoPtr pVbe, int mode, VbeCRTCInfoBlock *crtc) { unreachable_firmware(); return FALSE; }
 void xf86ExecX86int10(xf86Int10InfoPtr pInt) { unreachable_firmware(); }
+/* xf86InitInt10: the int10 module is absent in the native profile
+ * (xf86LoadSubModule), so a driver that checks the load never calls it;
+ * otherwise it answers as a failed soft boot does. */
+xf86Int10InfoPtr xf86InitInt10(int entityIndex) { return NULL; }
 void xf86FreeInt10(xf86Int10InfoPtr pInt) {}
 pointer xf86int10Addr(xf86Int10InfoPtr pInt, CARD32 addr) { unreachable_firmware(); return NULL; }
