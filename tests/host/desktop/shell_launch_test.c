@@ -1192,6 +1192,7 @@ static void key(struct desktop *d,int code) { desk_shell_key(d,code,1); desk_she
 #include "launch_input_test.h"
 #include "launch_async_test.h"
 #include "areatest_launch_test.h"
+#include "areatest_shots_test.h"
 #endif
 static unsigned cd_player_launches;
 static int cd_player_error;
@@ -2720,6 +2721,7 @@ int main(int argc,char **argv)
     if (argc==2 && !strcmp(argv[1],"--launch-input")) { test_launch_input(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--launch-async")) { test_launch_async(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--areatest-launch")) { test_areatest_launch(); return 0; }
+    if (argc==2 && !strcmp(argv[1],"--areatest-shots")) { test_areatest_shots(); return 0; }   /* fx-areashots */
 #endif
     test_network_service();
     test_clock_double_click();

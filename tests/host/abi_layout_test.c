@@ -1115,6 +1115,14 @@ _Static_assert(DESK_V3_ICON_ABOUT == 256u, "fx-aboutui ShellAbout one-shot icon 
 #include "../../sdk/win32/include/w32/window_handles.h"
 _Static_assert((uintptr_t)HWND_MESSAGE == (uintptr_t)(intptr_t)-3, "fx-hiddencreate HWND_MESSAGE");
 _Static_assert(DESK_V3_LEASE_CARRIER == 2u, "fx-q3hang CDS carrier lease action");
+/* fx-areashots: the AREATEST operations of the desktop protocol (installed as ciuki/desktop.h). MENU_SHOW is the next
+ * operation after INPUT; DESK_AT_WINDOW's reply grew from five words to nine (the window's screenshot rectangle). */
+_Static_assert(DESK_AREATEST == 120u && DESK_AREATEST_RESULT == 121u, "fx-area-selftest AREATEST message numbers");
+_Static_assert(DESK_AT_STATS == 1u && DESK_AT_MENU == 2u && DESK_AT_FRAMES == 3u && DESK_AT_WINDOW == 4u, "fx-area-selftest AREATEST operations 1-4");
+_Static_assert(DESK_AT_KEY == 5u && DESK_AT_STANDBY == 6u && DESK_AT_INPUT == 7u, "fx-area-selftest AREATEST operations 5-7");
+_Static_assert(DESK_AT_MENU_SHOW == 8u, "fx-areashots AREATEST operation 8: show a Start menu level");
+_Static_assert(DESK_AT_LAST == DESK_AT_MENU_SHOW, "fx-areashots AREATEST last operation");
+_Static_assert(DESK_AT_WINDOW_UNRESPONSIVE == 1u && DESK_AT_WINDOW_MINIMIZED == 2u && DESK_AT_WINDOW_CLOSING == 4u && DESK_AT_WINDOW_FOCUSED == 8u, "AREATEST window flags");
 /* fx-q3resp: ciuki/desktop.h is installed from the desktop protocol header.
  * No kernel syscall record changes; each added decoded field is checked. */
 _Static_assert(DESK_APPEARANCE_PARTS==4u,"Beta appearance parts");

@@ -702,6 +702,11 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(areatest.returncode, 0, areatest.stdout + areatest.stderr)
             self.assertIn("PASS atfix areatest launch", areatest.stdout)
             print(areatest.stdout, end="")
+            # fx-areashots: the screenshot rectangle and the Start menu levels the driver asks the desktop to show
+            shots = subprocess.run([str(binary), "--areatest-shots"], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(shots.returncode, 0, shots.stdout + shots.stderr)
+            self.assertIn("PASS areashots desktop", shots.stdout)
+            print(shots.stdout, end="")
             subprocess.run([str(binary)], check=True, env=env)
             subprocess.run([str(binary), "--launch-input"], check=True, env=env)
             # fx-8: a 3891 ms spawn (T23 423b803a NetSurf) runs on the launcher

@@ -14,7 +14,10 @@
   (`desk_shell_areatest_menu/key/standby`), `apps/sshd/shell/areatest.c` (`ciuki-areatest`),
   `config/area-selftest.lst` (the manifest), `src/probes/dos/area_dos.asm` (`AREADOS.COM`),
   `src/probes/areatest/browser.html` (`BROWSER.HTM`, the local page of `browser.local_page`, fx-gap61 NW-8),
-  `scripts/test/area_selftest.py` (host tool), `tests/host/test_area_selftest.py`.
+  `scripts/test/area_selftest.py` (host tool), `tests/host/test_area_selftest.py`; fx-areashots:
+  `apps/areatest/shots.[ch]` (screenshot request/ack grammar, BMP writer; shared by the driver and
+  `ciuki-screenshot`), `apps/sshd/shell/screenshot.c` (the one panel capture) and `areatest.c`
+  (the shot server), `tests/host/areatest/shots_test.c`, `tests/host/desktop/areatest_shots_test.h`.
 
 ## 1. Lead procedure
 
@@ -24,10 +27,15 @@ ssh ... 'ciuki-areatest run only=cp.,acc.calc'                                  
 ssh ... 'ciuki-areatest run standby'                                                  # include Stand by: wake the machine by hand
 scp -i ... CiukiUser@<ip>:/Documents/SelfTest/AREAREPORT.TXT .
 python3 scripts/test/area_selftest.py summary AREAREPORT.TXT [--selftest SELFTEST.LOG]
+scp -r -i ... CiukiUser@<ip>:/Documents/SelfTest/shots shots            # the screenshots (section 7)
+python3 scripts/test/area_selftest.py shots-index shots --report AREAREPORT.TXT      # shots/index.html
 ```
 
 `run` = `start` (write the request) + `wait` (follow `AREATEST.LOG` until its `SUMMARY`, at most
-30 minutes) + `report` (evaluate and write `AREAREPORT.TXT`). Each step can be called alone;
+30 minutes, and take the driver's screenshots meanwhile) + `report` (evaluate and write
+`AREAREPORT.TXT`). Each step can be called alone; a run started with `start` and followed from a
+separate session by `ciuki-areatest shots` gets its pictures too, and `wait` and `shots` follow the
+run the last `start` requested (an older complete report does not end them);
 `status` prints the driver's last line. Nobody may use the machine during a run: the driver opens
 and closes windows, moves one window and presses the volume and brightness keys (each change is
 undone). The machine needs `ssh=1` in `C:\SYSTEM\SETTINGS\trial.cfg` (the same switch that starts
@@ -117,8 +125,9 @@ test then requires the new rows to exist and the C and Python parsers to agree.
 
 ```
 CiukiOS area self-test format=1 run=<hex8> request=<hex8> build=<uname release> started=<unix>
-EVALUATED driver_complete=1 log_slices=<n> kernel_checks=<n>          (AREAREPORT only)
+EVALUATED driver_complete=1 log_slices=<n> kernel_checks=<n> shots=<n>  (AREAREPORT only)
 CHECK PASS|FAIL|SKIP|KERNEL|PENDING <id> kind=<k> area=<a> ms=<n> pid=<n> rows=<ID,...> [reason=<r>] <figures>
+SHOT <check id> <file>.bmp                                             (one per picture, after the CHECK lines)
 RUNNING <id>                                                           (AREATEST.LOG while running)
 ROW PASS|FAIL|SKIP|KERNEL|UNCHECKED <ID> area=<a> checks=<id,...> [gap=<reason>]
 SUMMARY checks= passed= failed= skipped= unchecked= kernel= rows= rows_pass= rows_fail= rows_skip= rows_unchecked= rows_kernel= ms=
@@ -149,13 +158,97 @@ still set by the lead from this evidence, for the image SHA-256 it ran on (AGENT
 - **Desktop-launched program output** (`gfxdemo`'s benchmark line) is assumed to reach the kernel
   log through the inherited console descriptors; the GL check does not depend on it.
 
-## 7. References
+## 7. Screenshots (fx-areashots, owner 2026-11-20)
+
+The run checks function and timing; the owner also wants to *see* every window. After each run the lead
+reviews one picture per window and per Start menu level (`shots-index`, below).
+
+**Why two programs.** The panel capture is `DISPLAY_GET_CAPTURE` (`ciuki_devctl`), allowed only to the SSH
+service lineage (`file_dispatch`, `security_sshd_lineage`; that kernel check is not widened).
+`/Programs/areatest` is started by the desktop, so it cannot capture; `ciuki-areatest wait|shots` runs in the
+SSH lineage for the whole run and captures for it. They talk through two small files (grammar and limits in
+`apps/areatest/shots.h`):
+
+```
+/Documents/SelfTest/shot.req   areatest-shot format=1 run=<hex8> serial=<u32> time=<unix> name=<name> rect=<x,y,w,h|full>
+/Documents/SelfTest/shot.ack   areatest-shot-ack format=1 serial=<u32> result=<0|-errno> file=<name>.bmp size=<w>x<h>
+/Documents/SelfTest/shots/<name>.bmp   bottom-up 24-bit BMP of the rectangle
+```
+
+- **Driver** (`take_shot`): writes `shot.req` (a new serial, atomically), then, while pumping its window and
+  answering the desktop, polls `shot.ack` every 100 ms for the same serial, at most `AT_SHOT_WAIT_MS` (3 s).
+  A missing or failed ack never fails a check: the check's figures get `shot=none` (no answer) or
+  `shot_failed=<n>` (the waiter answered with a failure), `shots=<n>` counts the pictures taken. A run with no
+  waiter works: after `AT_SHOT_MISS_LIMIT` (4) unanswered requests in a row the driver stops asking (each
+  later shot-taking check records `shot=none`), so the cost of a run without a waiter is about 12 s, not 3 s per
+  window. Start the waiter before or with `start` (`ciuki-areatest run` does).
+- **Waiter** (`serve_shot`): polls `shot.req` every `AT_SHOT_POLL_MS` (150 ms); answers each serial once;
+  drops a request older than `AT_SHOT_MAX_AGE_S` (4 s: the driver gave up after 3 s and the screen has moved
+  on), and one already acknowledged by another waiter. It captures with `shell_capture_panel` (the one capture
+  code `ciuki-screenshot` also uses), crops to the rectangle (`at_shot_crop`: clamped to the screen, a drop
+  shadow past an edge is cut; `full` or an empty rectangle is the whole screen), writes the BMP through
+  `at_bmp_write` (the one BMP writer, also used by `ciuki-screenshot`) and then the ack. `start` clears the
+  previous run's `shots/*.bmp`, `shot.req` and `shot.ack`.
+- **What is photographed.** A window check: after the window has settled (it drew and has not drawn for
+  700 ms) and its figures were taken, before End Task: `program`, `control` panels, `dos` and `installer`
+  windows (a window that closed itself or is not there is not photographed), `frames` after the frame script,
+  `input` after its settle and `files` after the three folder changes. The rectangle is the window's frame
+  with its drop shadow (`desk_outer`), which `DESK_AT_WINDOW` now carries in four more words (x, y, w, h;
+  the payload is 36 bytes). A GL or Win32 fixture ends by itself and a full-screen game owns the panel: they
+  are not photographed. A Start menu check (`menu`): after the census, one whole-screen picture per menu
+  level, the menu opened by the desktop exactly as a user opens it (`DESK_AT_MENU_SHOW`).
+- **`DESK_AT_MENU_SHOW` (= 8, the next AREATEST operation after INPUT = 7).** `a` = depth 0..4 in the low
+  byte (0 is the Start menu alone) and the menu kind the last level must be above it (`a >> 8`); `b`, `c` =
+  the SUBMENU entry index of each level, 16 bits each (levels 0, 1 in `b`; 2, 3 in `c`); `a = 0xff` closes
+  the menu. The desktop opens the real Start menu (`desk_menu_open`) and walks the chain with the shell's own
+  `submenu`, answers the number of open levels, `-ENOENT` when the live menu differs from the census,
+  `-EINVAL` for a bad depth or kind, `-EBUSY` while powering down, `-EPERM` for any client but the driver.
+  The driver records, while it reads the census, how each level is opened (parent and entry index); a level
+  deeper than four entries is skipped (`menu_shot_skipped`). It waits 700 ms after each open (the menu's
+  animation and a folder menu's scan), asks for the picture and closes the menu.
+- **Names.** `<check id>-<program>` for a window (`cp.display-control`, `inst.fixture-setup`), `<check
+  id>-menu-start[-<entry>...]` for a menu level, lower case, only `[a-z0-9._-]` (other bytes become one `-`),
+  at most 71 characters, `-2`, `-3` for a repeat within a run (`at_shot_name`).
+- **Timing is unaffected.** A shot happens after the window's own measurements; the time spent on shots is
+  taken out of the check's `ms` (so `deadline_exceeded` never counts it) and reported as `shot_ms=<ms>`.
+  The run is longer by the shots' own time: about 0.3-1.2 s per window (one 100 ms poll step, the waiter's
+  150 ms poll, the capture and the BMP write on the FAT32 volume; a 1024x768 whole screen is 2.3 MB), plus
+  0.7 s per menu level; about 90 window checks (84 `program`, DOS, installer, frames, input, files) and the
+  census's menu levels (14 in the host test's desktop: Start, 5 below it, 8 below those) add roughly
+  1.5-2.5 minutes to a run. These are estimates from the code's waits, not measurements: the first run on the
+  T23 gives the real figure (`shot_ms` per check, the run's `ms=`).
+- **Report.** The driver lists every acknowledged picture as `SHOT <check> <file>` in `AREATEST.LOG`;
+  `ciuki-areatest report` copies those lines into `AREAREPORT.TXT` (and `EVALUATED ... shots=<n>`).
+  `area_selftest.py summary` prints `shots: <n> pictures, <m> checks without an answer, <k> with a failed
+  capture`, the unanswered check ids and every `SHOT` line; pictures never change the verdict or the exit code.
+- **Contact sheet.** `area_selftest.py shots-index <dir>` (the fetched `shots` folder, or the whole `SelfTest`
+  folder) writes `<dir>/index.html`: every picture grouped by area, with its check, kind and program, the
+  check's status and reason, the file name and size; the BMP behind each thumbnail link. Each BMP gets a PNG
+  beside it (W3C PNG, 8-bit RGB) because a browser loads a 2 MB whole-screen BMP slowly; `--no-png` skips
+  them. The report names the pictures; files it does not list are matched to a check by name prefix; a listed
+  picture the folder lacks is reported and exits 1.
+- **Known limits.** The picture is the panel as the desktop shows it: another window on top of the program
+  (the driver's own 480x196 window, a notification) is in it. The driver does not move its window out of the
+  way; if reviews show it covering windows, a later step minimises it for the picture. A window the desktop
+  has minimised is photographed full-screen (it has no visible rectangle).
+
+## 8. References
 
 - Windows 98 Resource Kit (owner's extraction, `build/rskt`): Ch. 25 "Technical Notes"
   (`wrkc25_5.htm`: Close Program, per-thread resources freed when an application ends); Ch. 27
   Table 27.1 (`wrkc27_2.htm`: Windows Report Tool, a system report gathered for support); Ch. 26
   "Tracking Performance with System Monitor" (`wrkc26_9.htm`: measuring a local or remote computer);
   Ch. 30 "Overview of Power Management" (`wrkc30_4.htm`: OnNow wake events, timed wake).
+- fx-areashots: Windows 98 Resource Kit (`build/rskt`) Ch. 25 Table 25.2 (`wrkc25_3.htm`) lists PRINT SCREEN and
+  ALT+PRINT SCREEN among the keys Windows reserves; the Resource Kit does not describe their capture
+  scope, so the two scopes used here (the whole screen for menus, the window's rectangle for windows) follow
+  the Windows convention for those keys and are this lane's decision; Microsoft Learn
+  [Bitmap Storage](https://learn.microsoft.com/en-us/windows/win32/gdi/bitmap-storage) (BITMAPFILEHEADER,
+  BITMAPINFOHEADER, rows padded to a multiple of four bytes, bottom-up with a positive height) and
+  [BITMAPINFOHEADER](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/ns-wingdi-bitmapinfoheader);
+  W3C [Portable Network Graphics (PNG) Specification, 2nd ed.](https://www.w3.org/TR/png/) sections 5
+  (datastream, CRC), 7.2 and 11.2.2 (IHDR, IDAT) for the contact sheet's thumbnails; the SSH-lineage rule is
+  the repository's own (`src/kernel/proc/syscalls_file.c`).
 - Microsoft: [WM_CLOSE](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-close),
   [ScrollWindowEx](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-scrollwindowex),
   [ShellExecute](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shellexecutea),

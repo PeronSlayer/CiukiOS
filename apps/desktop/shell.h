@@ -444,6 +444,10 @@ int desk_shell_consumer(struct desktop *, unsigned action, int value);
  * the trial self-test driver (areatest_desk.c, protocol.h DESK_AREATEST). */
 int desk_shell_areatest_menu(struct desktop *, int kind, unsigned index, char *out, size_t cap);
 int desk_shell_areatest_key(struct desktop *, unsigned action, uint32_t out[7]);
+/* fx-areashots: DESK_AT_MENU_SHOW (protocol.h): AT_SHOW_DEPTH submenu entries at most; AT_SHOW_CLOSE closes. */
+#define AT_SHOW_DEPTH 4u
+#define AT_SHOW_CLOSE 0xffu
+int desk_shell_areatest_menu_show(struct desktop *, unsigned depth, int kind, const uint16_t path[AT_SHOW_DEPTH]);
 int desk_shell_areatest_standby(struct desktop *);
 int desk_shell_wheel(struct desktop *, int detents);   /* wheel over the focused built-in window; 1 when consumed */
 int desk_internal_click(struct desktop *, int index, int32_t x, int32_t y);

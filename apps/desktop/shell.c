@@ -8392,6 +8392,31 @@ int desk_shell_areatest_key(struct desktop *d, unsigned action, uint32_t out[7])
     out[3]=(uint32_t)d->sh.volume; out[4]=(uint32_t)d->sh.muted; out[5]=(uint32_t)brightness; out[6]=(uint32_t)d->sh.mixer_state;
     return handled ? 0 : -ENOTSUP;
 }
+/* fx-areashots: shows a Start menu level for the self-test's screenshot, as the
+ * user opens it: the Start menu, then the SUBMENU entry `path[k]` of each open
+ * level, so the picture holds the whole chain. `kind` is the menu the last
+ * level must be (the driver's census named it); depth 0 is the Start menu alone.
+ * Returns the open levels, -ENOENT when an entry is not that submenu (the live
+ * menu differs from the census), -EINVAL for a depth over AT_SHOW_DEPTH.
+ * depth == AT_SHOW_CLOSE closes the menu. The menu is the real one, opened
+ * through desk_menu_open/submenu: nothing is drawn by the test. */
+int desk_shell_areatest_menu_show(struct desktop *d, unsigned depth, int kind, const uint16_t path[AT_SHOW_DEPTH])
+{
+    if (!d->shell) return -ENODEV;
+    if (depth == AT_SHOW_CLOSE) { desk_menu_close(d); return 0; }
+    if (!kind) kind = SH_MENU_START;
+    if (depth > AT_SHOW_DEPTH || !census_kind(kind) || (!depth && kind != SH_MENU_START)) return -EINVAL;
+    if (d->power.state) return -EBUSY;
+    desk_menu_close(d);
+    desk_menu_open(d, SH_MENU_START, 0, 0);
+    for (unsigned k = 0; k < depth; k++) {
+        const struct sh_menu *m = &d->sh.menus[k];
+        if (d->sh.levels != (int)k + 1 || path[k] >= (unsigned)m->count || m->items[path[k]].action != SH_ACT_SUBMENU) { desk_menu_close(d); return -ENOENT; }
+        submenu(d, (int)k, path[k]);
+    }
+    if (d->sh.levels != (int)depth + 1 || d->sh.menus[depth].kind != kind) { desk_menu_close(d); return -ENOENT; }
+    return d->sh.levels;
+}
 /* The Shut Down dialog's Stand by. */
 int desk_shell_areatest_standby(struct desktop *d)
 {
