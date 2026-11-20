@@ -939,7 +939,10 @@ static void custom_sort(struct desktop *d,int parent)
     if (!s || parent<0 || parent>=SH_FOLDERS || d->sh.edit.operation) return;
     unsigned slots[SH_FOLDER_ITEMS], n=0;
     for (unsigned k=0;k<s->count && n<SH_FOLDER_ITEMS;k++) if (s->entries[k].parent==parent) slots[n++]=k;
-    struct sh_folder_item sorted[SH_FOLDER_ITEMS];
+    /* The sort buffer is on the heap: SH_FOLDER_ITEMS entries exceed the 4 KiB
+     * frame limit of the target build (G6). */
+    struct sh_folder_item *sorted=n ? malloc(n*sizeof(*sorted)) : NULL;
+    if (n && !sorted) return;
     for (unsigned i=0;i<n;i++) sorted[i]=s->entries[slots[i]];
     for (unsigned i=1;i<n;i++) {   /* stable insertion sort: n is at most SH_FOLDER_ITEMS */
         struct sh_folder_item e=sorted[i]; unsigned j=i;
@@ -952,6 +955,7 @@ static void custom_sort(struct desktop *d,int parent)
         sorted[j]=e;
     }
     for (unsigned i=0;i<n;i++) s->entries[slots[i]]=sorted[i];
+    free(sorted);
     s->ordered[parent]=1;
     custom_order_request(d,parent);
 }
