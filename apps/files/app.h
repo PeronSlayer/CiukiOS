@@ -249,7 +249,7 @@ struct files_app {
     struct ciuki_media_state media;
     struct files_drive_label drive_labels[26];
     char remote_drives[26][FM_PATH];
-    struct files_space { uint64_t total, free; unsigned known; } volume_spaces[26];
+    struct files_space { uint64_t total, free; unsigned known; uint32_t generation; } volume_spaces[26];
     int (*network_targets)(char [26][FM_PATH]);
     int (*media_label)(unsigned drive, char out[33]);
     /* fx-autorun: label plus AutoPlay verb (files.c: ap_drive_info); when

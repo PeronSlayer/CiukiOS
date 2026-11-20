@@ -1395,6 +1395,25 @@ static int media_drive(const char *path)
     if (!path || strncmp(path,"/mnt/",5) || path[5]<'a' || path[5]>'z' || path[5]=='c' || (path[6] && path[6]!='/')) return -1;
     return path[5]-'a';
 }
+/* fx-syswait: a mounted optical disc (ISO 9660, read-only in CiukiOS)
+ * cannot change without a new media generation, so the 1 s media poll
+ * re-reads nothing on it: no AUTORUN.INF/label key, no free-space query,
+ * no re-listing of a folder on the disc. Windows 98 Explorer reads a disc
+ * when the CD-ROM driver reports an insertion, not on a timer (RK ch. 10
+ * wrkc10_6.htm: CDFS keeps "path, table, directory, and file information"
+ * in its supplemental cache). T23 run d040c98b: three Files windows each
+ * stat'ed D:\AUTORUN.INF every second, holding the whole letter 50-750 ms
+ * each time while a fourth window waited. */
+static int media_unchanged_disc(const struct files_app *a, int d, uint32_t generation)
+{
+    return d>=3 && d<26 && a->media.type[d]==CIUKI_MEDIA_OPTICAL && (a->media.removable_mask&(1u<<d)) &&
+        a->media.generation[d] && generation==a->media.generation[d];
+}
+static int folder_on_disc(const struct files_app *a)
+{
+    int d=media_drive(a->model.path);
+    return d>=0 && media_unchanged_disc(a,d,a->media.generation[d]);
+}
 /* fx-claude-fluid: the letters with a mounted volume (fm_volumes_slots:
  * C: always, then the mounted D:..Z:), one namespace listing. */
 static int mounted_letter(const char *name, const struct fm_meta *meta, void *ctx)
@@ -1456,11 +1475,13 @@ static int labels_refresh(struct files_app *a, const struct files_scan *s)
         int drive=fm_volume(a->model.path); if (drive>='A' && drive<='Z') needed|=1u<<(drive-'A');
         for (unsigned d=0;d<26;d++) if (needed&(1u<<d)) {
             if (scan_cancelled(s)) break;
+            if (a->volume_spaces[d].known==3 && media_unchanged_disc(a,(int)d,a->volume_spaces[d].generation)) continue;
             struct ciuki_media_space sp; struct files_space value={0};
             if (!a->media_space(d,&sp)) {
                 value.total=(uint64_t)sp.total_clusters*sp.cluster_bytes;
                 value.free=(uint64_t)sp.free_clusters*sp.cluster_bytes;
                 value.known=sp.flags&CIUKI_MEDIA_SPACE_COUNTING ? 1 : 3;
+                value.generation=a->media.generation[d];
             }
             if (value.total!=a->volume_spaces[d].total || value.free!=a->volume_spaces[d].free || value.known!=a->volume_spaces[d].known) changed=1;
             a->volume_spaces[d]=value;
@@ -1489,6 +1510,7 @@ static int labels_refresh(struct files_app *a, const struct files_scan *s)
             label->valid=1; label->provisional=1; changed=1;
             continue;
         }
+        if (label->valid && !label->provisional && media_unchanged_disc(a,(int)d,label->generation)) continue;
         struct files_label_key key={0};
         if (a->media_label_key && a->media_label_key(d,&key)) continue;
         int same=label->valid && !label->provisional && label->generation==a->media.generation[d] &&
@@ -2647,7 +2669,8 @@ static void *scan_run(void *arg)
             if (!s->error && (s->kind == SCAN_NAVIGATE || s->kind == SCAN_HISTORY) && !(a->navigation.options & FM_FORGET_VIEWS) &&
                 a->model.path[0] && !fm_is_namespace(a->model.path) && !fm_is_recycle(a->model.path))
                 (void)fm_positions_load(&s->source, &s->worker->positions, a->model.path, a->model.entries, a->model.count);
-            else if (s->kind==SCAN_MEDIA && a->model.path[0] && !fm_is_recycle(a->model.path) && !fm_is_namespace(a->model.path)) {
+            else if (s->kind==SCAN_MEDIA && a->model.path[0] && !fm_is_recycle(a->model.path) && !fm_is_namespace(a->model.path) &&
+                     !(!s->changed && folder_on_disc(a))) {
                 int topology=s->changed || s->labels_changed;
                 s->error=scan_listing(s);
                 if (topology) s->metadata_only=0;

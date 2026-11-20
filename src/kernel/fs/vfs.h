@@ -206,6 +206,11 @@ struct vfs_hold_info {
     char site[12];
     uint32_t read_bytes,cache_hits,chain_steps,fat_reads; /* caller's work in this hold segment */
     uint32_t started;
+    /* fx-syswait: the holder's own CPU and blocked time (fs_task_clock):
+     * readings while the hold runs, deltas in a published record. The rest
+     * of the hold (ms - cpu_ms - blocked_ms) the holder was ready but not
+     * running: preempted or starved while other tasks queued behind it. */
+    uint32_t cpu_ms, blocked_ms;
     bool file_read; /* diagnostic covers a private file read, not a drive reservation */
     uint8_t attribution; /* explicit operation/site; fallback text is not a tag */
 };
