@@ -659,3 +659,211 @@ The history save is clean under ThreadSanitizer (`profile_test.c`).
   - `span_max_us` is now the latency of page input only.
   - The desktop's "not responding" should no longer appear during a layout, because PING is
     answered in yield turns.
+
+## 10. Browser area round 4: the page keeps answering during an operation; profile reload off the UI thread (host record 2026-11-20)
+
+Lead decisions of 2026-11-20 for this round (the owner wants no input lag at all):
+
+1. During a layout or script operation the page keeps answering. The wheel and the scroll bar
+   scroll the last painted frame at once, and re-layout catches up. Stop, Back, Close and the
+   address bar cancel a running layout or operation at its next slice point, like upstream
+   NetSurf's content abort. Clicks on links are queued and applied in order.
+2. Round 3's wider slicing scope (HTML parsing, QuickJS) is accepted.
+3. Round 3's self-reload skip after a window's own background save is accepted.
+4. The profile reload after another window's change moves off the UI thread.
+
+Target on the T23 model: at most one frame between input and screen during a Wikipedia load.
+Nothing is committed, and nothing in this round ran on QEMU or the hardware.
+
+### 10.1 Sources
+
+- **NetSurf 3.11 (this tree).** `content/handlers/html/html.c html_stop` cancels a loading
+  content by a flag: "Still loading; simply flag that we've been aborted;
+  html_convert/html_finish_conversion will do the rest". `desktop/browser_window.c
+  browser_window_stop` aborts the loading and current contents (`hlcache_handle_abort`).
+  `content.c content__reformat` locks the content around `handler->reformat`; the layout pass
+  already unwinds through its expiry checks (`ciuki_layout_expired`, f6-20), used here for the
+  cut.
+- **Firefox Async Pan/Zoom**, https://firefox-source-docs.mozilla.org/gfx/AsyncPanZoom.html:
+  "The compositor in theory can continuously composite previously rendered content"; unpainted
+  area shown during an async scroll "is referred to as "checkerboarding""; for input that
+  content may cancel, APZ waits for the content's answer only up to a deadline ("400ms ... on
+  desktop").
+- **Chrome, Inside look at modern web browser (part 4)**,
+  https://developer.chrome.com/blog/inside-browser-part4: "Compositor thread can create a new
+  composite frame completely independent of the main thread"; regions with event handlers are
+  the "Non-Fast Scrollable Region"; "you can pass `passive: true` options in your event
+  listener".
+- **WICG EventListenerOptions explainer**,
+  https://github.com/WICG/EventListenerOptions/blob/gh-pages/explainer.md: with passive
+  listeners "a user agent is free to start scrolling immediately without waiting for
+  JavaScript".
+- **MDN `Window.stop()`**, https://developer.mozilla.org/en-US/docs/Web/API/Window/stop: it
+  "stops further resource loading in the current browsing context, equivalent to the stop
+  button in the browser".
+- **CiukiOS**: `apps/desktop/protocol.c desk_event_message` sends every input packet with the
+  kernel's input time (`monotonic_ns`), so the browser can measure input-to-screen lag.
+
+### 10.2 Decisions and design
+
+**Scrolling the last frame (yield turn).** In a yield turn (round 3) the surface no longer
+queues a wheel step on the page: `ciuki_frontend_yield_wheel` (patch **0067**, `gui.c`) moves
+the window by the frontend's step (100 px a detent), copies the view's pixels (on CiukiOS the
+copy becomes `DESK_SCROLL`), fills the uncovered strip with white, commits the offset and
+repaints the scroll bars. A press on a scroll bar and the drag that follows go to the bar's own
+handlers (`fbtk/scroll.c`, `fbtk_scroll_held`) through `ciuki_frontend_yield_pointer`, and the
+pan they ask for is applied the same way. Nothing here reads the content except its extents,
+two fields a pass writes only when it completes. After the operation the main loop repaints the
+queued strips. It repaints the whole view when the page has sticky boxes (the copy moved them).
+It also tells the page's scroll listeners. Inside a paint (between bands) the paint stops at its
+band and the whole view is queued.
+
+- The wheel scrolls the window, not an inner scrolling box under the pointer, and page wheel
+  listeners are treated as passive (no `preventDefault` during an operation). Outside an
+  operation the wheel takes the normal path, scrolling boxes and listeners included.
+- **Order of queued page events.** A scroll posts a marker (`NSFB_EVENT_CIUKI_SCROLLED`,
+  `libnsfb_event.h`) behind the page events already queued. Until the main loop consumes it,
+  the click and motion handlers subtract its offset, so a click queued before the scroll hits
+  what the user saw when clicking. A queue overflow drops the markers
+  (`ciuki_frontend_marker_reset`).
+
+**Cancellation.** After the hand-over, the yield turn scans the held packets.
+`ciuki_chrome_yield_cancels` (chrome.c) mirrors `ciuki_chrome_input` and recognises these
+commands:
+
+- Esc (Stop);
+- Alt+Left and Alt+Right (Back, Forward);
+- Ctrl+R (Reload) and Ctrl+W (close the tab);
+- Enter in the address box;
+- the release of a pressed Back, Forward, Reload, Stop or Home button over it;
+- `DESK_CLOSE_REQUEST` (handled by the surface).
+
+Any of them calls `ciuki_turn_cancel_request`. The running operation then ends at its next
+slice point:
+
+| Operation | Where it ends | What happens |
+| --- | --- | --- |
+| Layout pass | `budget.c ciuki_layout_cancel_now`, at the next expiry check or forget-measures step | Cause `CIUKI_LAYOUT_CANCELLED`. Not an error page: the content keeps its last extents and is neither painted nor hit tested (`html_redraw`, `html_mouse_action`). Its next redraw schedules a new pass, unless its window is loading another page (`html.c ciuki_layout_retry`). |
+| Script | QuickJS's interrupt handler | Ends as at its time limit. |
+| Paint | Its next band | The rest stays queued. |
+| Fetch pump | Its next connection | The other connections wait. |
+
+The surface clears the request when the main loop dispatches the held ring. The command then
+runs in order with the rest of the input.
+
+- **Clicks queued before the command.** If page clicks wait in the frontend queue before the
+  command, the layout is not cut (`kept_layouts`): the clicks must hit a complete layout. The
+  clicks and the command follow the pass in order.
+- **Existing defect found.** Cutting the saved Wikipedia page inside `layout_position_absolute`
+  reached `layout_calculate_descendant_bboxes` on a partial tree
+  (`Assertion box->width != UNKNOWN_WIDTH`). `layout_document` had no expiry check between
+  positioning and the bounding boxes, so the 75 ms / 10 s time limit could hit the same
+  assertion. Patch 0067 adds the check.
+
+**Profile refresh.** `ciuki_profile_refresh_async` (profile.c) starts a check on a 128 KiB-stack
+thread:
+
+- It reads the change token and the clear marker.
+- If either moved, it takes the lock, imports History.html into its own list and compares
+  Bookmarks.html's identity (device, inode, size, time).
+
+`profile_poll` (chrome.c) adopts the result:
+
+- The new history list plus the visits not yet saved.
+- The cross-window clear rule.
+- A re-read of the bookmarks only when Bookmarks.html was replaced. NetSurf's hotlist (libdom,
+  treeview) belongs to the UI thread. The file is replaced by rename, so it needs no lock to be
+  read whole.
+
+`ciuki_profile_replace` records the window's own change token (when nothing else changed the
+profile since it last looked) and the identity of a Bookmarks.html it wrote, so its own saves
+are not reloaded (as decision 3 for history).
+
+### 10.3 Host figures (T23 model: UI-thread CPU ×32, 1018×685; `AsyncTests`, `areabrowser4-resp-AsyncTests.log`)
+
+The host twin has no desktop channel. `CIUKI_NETSURF_INPUT_PROBE` plays input into the real
+front end during a layout pass of the loaded page (`responsive.c` host probe), and
+`CIUKI_NETSURF_PROBE_FRAMES` keeps the frame after each action. `lag_us` is the input-to-frame
+time of an input that arrived right after the previous input-handling turn: the gap since that
+turn plus the action's own work.
+
+| Case | Round 4 | Negative control (same binary) |
+| --- | --- | --- |
+| Wheel during the pass, Wikipedia-shaped page (2 steps) | lag 7.8-8.1 ms (gap 6.1 + scroll of the frame 1.8-2.1) | `CIUKI_NETSURF_TURN_ASYNC=0`: the frame does not move; first step served 71 ms after it arrived (lag 122 ms) |
+| Wheel during the pass, saved Wikipedia main page (3 steps) | lag 7.9-8.0 ms; frames moved by exactly 100/200/300 px | - |
+| Scroll-bar thumb drag (press, 2 moves, release) | 6.4-8.0 ms each; same final frame as the drag played after the pass | `TURN_ASYNC=0`: all four queued, frame unchanged during the pass |
+| Stop during the pass, Wikipedia-shaped page | pass cut 0.14-0.15 ms after the request; Stop ran 0.5 ms after it; final frame identical to the uncancelled page | `CIUKI_NETSURF_TURN_CANCEL=0`: Stop ran 78-83 ms later |
+| Stop during the pass, saved Wikipedia main page | cut 0.15-0.86 ms; Stop ran 4.8-5.0 ms after it | `TURN_CANCEL=0`: 34-35 ms |
+| Click on link A queued in the pass, then a wheel step | page A opened (one marker) | `CIUKI_NETSURF_ASYNC_LAG=0` (no markers): page C, the link the scroll brought under the click |
+
+**Frames checked by the test and viewed** (PNG copies in `build/codex/areabrowser4-frames/`):
+
+- The pass-time frames are the frame before them moved by 100, 200 and 300 px, with a white
+  strip below (`check_shift`).
+- After the pass, the page is laid out and painted at 200 px, byte-identical to the same page
+  scrolled 200 px with no input during the pass.
+- A drag of 40 px of thumb jumps more than a view: the whole view is white until the pass ends
+  (checkerboarding), and the scroll bar shows the new position.
+- The cancelled saved Wikipedia page's final frame differs from the uncancelled one only in
+  the known nondeterministic alt-text boxes of that capture (§8.3).
+
+**Turn bounds.**
+- The yield and slice suites still pass. On the final run the saved Wikipedia capture's layout
+  gap was 17.0 ms in YieldTests and 13.0 ms in AsyncTests, against the 18 ms bound (round 3:
+  11.2-14.0 ms; the host clock is ×32, so host noise is too).
+- A wheel step adds 1.8-2.3 ms of the model to its yield turn (`[netsurf] async max_us`).
+
+**Profile** (`profile_test.c`, ASan/UBSan and ThreadSanitizer):
+
+| Case | Result |
+| --- | --- |
+| Another window changed the profile and holds the lock for 300 ms; `ciuki_profile_refresh_async` | Returns in 0 ms; 292 polls each under 50 ms; adopted after 307 ms |
+| Same case, the reload before round 4 (change check, transaction lock, history reload) | Blocks the calling thread for 310 ms |
+
+### 10.4 Remaining
+
+- **The wheel during an operation.**
+  - It scrolls the window only. An inner scrolling box under the pointer, page wheel listeners
+    (treated as passive) and the horizontal wheel wait for the end of the operation.
+  - A drag of more than a view shows white until the pass ends.
+- **Commands that do not cancel.** These wait for the end of the operation:
+  - context-menu commands (Stop or Back from the right-click menu);
+  - a click on an address suggestion;
+  - closing a tab by its button or a middle click;
+  - Ctrl+L and the other shortcuts.
+- **What a cut cannot stop.**
+  - Text/plain passes are not cut.
+  - A script is interrupted, not suspended: page scripts that run while a request stands (until
+    the command is dispatched) are interrupted too.
+- **Cut passes and navigation.** After a cut pass the window shows the last frame until the new
+  pass. If the window is loading another page the old content is not laid out again, so a
+  failed navigation keeps the last frame until the next redraw.
+- **What the host twin does not cover.**
+  - The lag record measures to the browser's present, not the desktop's composed frame (one
+    more frame at most).
+  - The real cost of a yield turn with chrome repaint, present and the desktop's `DESK_SCROLL`
+    engine copy is only measurable on CiukiOS.
+- **The bookmarks re-read.** When another window replaced Bookmarks.html, the re-read
+  (`hotlist_init`) still runs on the UI thread, in one step.
+
+### 10.5 T23 records to read (serial console, at browser exit)
+
+- `[netsurf] yields count= packets= held= max_us= gap_max_us= layout_gap_max_us=`: unchanged.
+  `max_us` now includes the scrolls of the last frame.
+- `[netsurf] async scrolls= px= wheels= bar_events= markers= cut_paints= catch_ups= max_us=`.
+  - `scrolls>0` after turning the wheel during a Wikipedia load.
+  - `max_us` is the cost of one scroll of the frame (copy, fill, bars; the T23's real memory
+    speed).
+- `[netsurf] cancels requests= layouts= scripts= paints= pumps= kept_layouts= cut_max_us= max_us=`.
+  - Press Stop, Back or Enter in the address box during a load.
+  - `cut_max_us` is the time from the request to the cut.
+  - `max_us` is the time back to the main loop. Expect both under one frame.
+- `[netsurf] lag samples= max_us= over_frame= scroll_samples= scroll_max_us= scroll_over_frame= frame_us=16667`.
+  - Measured from the kernel's input time to the browser's present.
+  - Target: `scroll_max_us` under 16667 and `scroll_over_frame=0` during a Wikipedia load.
+  - `max_us` covers every input, including page input handled after an operation.
+- `[netsurf] profile refreshes= unchanged= adopted= bookmarks= failed= ui_max_us= max_us=`.
+  - `failed=0`.
+  - `ui_max_us` is the UI thread's share: a bookmarks re-read only when another window
+    replaced them.
+- `[netsurf] layout slow ... cancelled=1` for a pass a command cut.

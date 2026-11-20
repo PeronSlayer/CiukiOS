@@ -384,7 +384,14 @@ static int interrupt_cb(JSContext *ctx, void *opaque)
 	(void) ctx;
 	/* Every interrupt (QuickJS: every 10,000 operations) checks the clock. */
 	if (!(ciuki_turn_slice_point && ciuki_turn_slice_point()) && ciuki_ui_keepalive) ciuki_ui_keepalive();
-	return h->dying ? 0 : dukky_check_timeout(h->udata) ? 1 : 0;
+	if (h->dying) return 0;
+	/* Browser area round 4: a held Stop, Back, Close or address command
+	 * ends the script here, as its time limit does (responsive.h). */
+	if (ciuki_turn_cancel_pending && ciuki_turn_cancel_pending()) {
+		if (ciuki_turn_cancel_done) ciuki_turn_cancel_done(CIUKI_CANCEL_SCRIPT);
+		return 1;
+	}
+	return dukky_check_timeout(h->udata) ? 1 : 0;
 }
 
 static char *dup_cstr(const char *s)

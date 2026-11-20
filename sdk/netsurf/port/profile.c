@@ -93,6 +93,22 @@ static int list_add(struct history_list *l,const char *url,uint64_t when)
     }
     l->visited[l->count]=when;l->url[l->count++]=copy;l->bytes+=length+1;l->serial_bytes+=cost;return 0;
 }
+/* Browser area round 4: Bookmarks.html as this window last read or wrote it. */
+struct file_identity { uint64_t dev, ino, size, mtime_ns; bool present; };
+static struct file_identity bookmarks_seen;
+static struct ciuki_profile_refresh_stats refresh_stats;
+static void identity_of(const char *path,struct file_identity *out)
+{
+    struct stat st;
+    int saved=errno;   /* callers report their own errno */
+    memset(out,0,sizeof(*out));
+    if(stat(path,&st)) { errno=saved;return; }
+    out->present=true;out->dev=(uint64_t)st.st_dev;out->ino=(uint64_t)st.st_ino;out->size=(uint64_t)st.st_size;
+    out->mtime_ns=(uint64_t)st.st_mtim.tv_sec*1000000000u+(uint64_t)st.st_mtim.tv_nsec;
+    errno=saved;
+}
+static bool identity_same(const struct file_identity *a,const struct file_identity *b)
+{ return a->present==b->present && a->dev==b->dev && a->ino==b->ino && a->size==b->size && a->mtime_ns==b->mtime_ns; }
 static int admit(const char *path,size_t max,unsigned max_entries,unsigned *slices);
 static int history_import(struct history_list *l,unsigned days,unsigned *slices);
 int ciuki_profile_init(const char *path)
@@ -105,6 +121,7 @@ int ciuki_profile_init(const char *path)
     if(internet_profile_lock(directory,&lock))return -1;
     marker_read();strcpy(clear_marker,current_marker);
     int result=history_import(&live,history_days,&profile_slice_lines);
+    identity_of(paths[1],&bookmarks_seen);
     internet_profile_unlock(&lock);return result;
 }
 /* A UI slice point (NULL on the save thread, which never slices). */
@@ -209,8 +226,19 @@ static int replace(const char *name,int (*write_file)(const char *,void *),void 
     errno=saved;return result;
 }
 static void history_wait(void);
+static int read_change_token(char token[64]);
 int ciuki_profile_replace(const char *name,int (*write_file)(const char *,void *),void *context)
-{ return replace(name,write_file,context,&profile_slice_lines,NULL); }
+{
+    /* Browser area round 4: the caller holds the profile lock (a
+     * transaction), so the token before is the store this window saw iff it
+     * equals the one it last observed; then its own token is not a change. */
+    char before[64],token[64]={0};
+    bool own=!read_change_token(before) && !strcmp(before,observed_change);
+    int result=replace(name,write_file,context,&profile_slice_lines,token);
+    if(!result && own && token[0]) { strcpy(observed_change,token);refresh_stats.own_tokens++; }
+    if(!result && !strcmp(name,"Bookmarks.html"))identity_of(paths[1],&bookmarks_seen);
+    return result;
+}
 static int read_change_token(char token[64])
 {
     char path[600];snprintf(path,sizeof(path),"%s/Changed",directory);
@@ -334,6 +362,10 @@ struct history_job {
     char marker[96],token[64];
     int result,error;
     bool cleared,own_token;
+    /* Browser area round 4: a refresh check instead of a save */
+    bool refresh,unchanged,bookmarks_changed;
+    char observed_clear[96];
+    struct file_identity bookmarks_seen,bookmarks_now;
     volatile int done;               /* set (release) by the thread after its last write */
 };
 static struct history_job *job;
@@ -373,6 +405,88 @@ static void *job_run(void *context)
     __atomic_store_n(&j->done,1,__ATOMIC_RELEASE);
     return NULL;
 }
+/* Browser area round 4: the refresh check (ciuki_profile_refresh_async). */
+static void *refresh_run(void *context)
+{
+    struct history_job *j=context;
+    struct internet_profile_lock lock;
+    char token[64];
+    int seen=read_change_token(token);
+    marker_load(j->marker,sizeof(j->marker));
+    if(!seen && !strcmp(token,j->observed) && !strcmp(j->marker,j->observed_clear)) {
+        j->unchanged=true;__atomic_store_n(&j->done,1,__ATOMIC_RELEASE);return NULL;
+    }
+    if(internet_profile_lock(j->directory,&lock)) { j->result=-1;j->error=errno;__atomic_store_n(&j->done,1,__ATOMIC_RELEASE);return NULL; }
+    /* under the lock: the store as one window sees it */
+    int result=read_change_token(j->token);
+    if(!result) {
+        marker_load(j->marker,sizeof(j->marker));
+        result=history_import(&j->list,j->days,NULL);
+    }
+    identity_of(paths[1],&j->bookmarks_now);
+    j->bookmarks_changed=!identity_same(&j->bookmarks_now,&j->bookmarks_seen);
+    j->result=result;j->error=result?errno:0;
+    internet_profile_unlock(&lock);
+    __atomic_store_n(&j->done,1,__ATOMIC_RELEASE);
+    return NULL;
+}
+static unsigned refresh_changes;   /* adopted by a wait, reported by the next poll */
+static uint64_t refresh_started_us;
+static int refresh_adopt(void)
+{
+    struct history_job *j=job;
+    job=NULL;
+    pthread_join(j->thread,NULL);
+    uint64_t took=mono_us()-refresh_started_us;
+    if(took>refresh_stats.max_us)refresh_stats.max_us=took;
+    int result=j->result,error=j->error;
+    if(j->unchanged) refresh_stats.unchanged++;
+    else if(!result) {
+        refresh_stats.adopted++;
+        strcpy(observed_change,j->token);strcpy(observed_clear,j->marker);strcpy(current_marker,j->marker);
+        /* marker_sync's rule: another window cleared the history */
+        if(strcmp(clear_marker,j->marker)) { strcpy(clear_marker,j->marker);pending_clear(); }
+        list_clear(&live);live=j->list;memset(&j->list,0,sizeof(j->list));
+        for(unsigned i=0;i<pending_count;i++)if(list_add(&live,pending[i],pending_visits[i])) { result=-1;error=errno;break; }
+        refresh_changes|=CIUKI_PROFILE_HISTORY_CHANGED;
+        if(j->bookmarks_changed) { bookmarks_seen=j->bookmarks_now;refresh_changes|=CIUKI_PROFILE_BOOKMARKS_CHANGED;refresh_stats.bookmarks++; }
+    } else refresh_stats.failed++;
+    job_free(j);
+    errno=error;return result;
+}
+int ciuki_profile_refresh_async(void)
+{
+    if(job)return 0;   /* a save or check runs: look again later */
+    struct history_job *j=calloc(1,sizeof(*j));
+    if(!j)return -1;
+    j->refresh=true;
+    strcpy(j->directory,directory);strcpy(j->observed,observed_change);strcpy(j->observed_clear,observed_clear);
+    j->days=history_days;j->bookmarks_seen=bookmarks_seen;
+    pthread_attr_t attr;
+    int error=pthread_attr_init(&attr);
+    if(!error) {
+        (void)pthread_attr_setstacksize(&attr,128*1024);
+        error=pthread_create(&j->thread,&attr,refresh_run,j);
+        pthread_attr_destroy(&attr);
+    }
+    if(error) { job_free(j);errno=error;return -1; }
+    job=j;refresh_started_us=mono_us();refresh_stats.started++;
+    return 0;
+}
+static int job_start(void);
+int ciuki_profile_refresh_poll(unsigned *changes)
+{
+    *changes=0;
+    int result=0;
+    if(job && job->refresh && __atomic_load_n(&job->done,__ATOMIC_ACQUIRE))
+        result=refresh_adopt()?-1:1;
+    if(refresh_changes) { *changes=refresh_changes;refresh_changes=0;if(!result)result=1; }
+    /* a save asked for while the check ran */
+    if(job_again && !job)(void)job_start();
+    return result;
+}
+void ciuki_profile_refresh_stats_get(struct ciuki_profile_refresh_stats *out) { *out=refresh_stats; }
+void ciuki_profile_refresh_ui_time(uint64_t us) { if(us>refresh_stats.ui_max_us)refresh_stats.ui_max_us=us; }
 static int job_start(void)
 {
     job_again=false;
@@ -439,7 +553,7 @@ int ciuki_profile_history_save_async(void)
 }
 int ciuki_profile_history_poll(void)
 {
-    if(!job || !__atomic_load_n(&job->done,__ATOMIC_ACQUIRE))return 0;
+    if(!job || job->refresh || !__atomic_load_n(&job->done,__ATOMIC_ACQUIRE))return 0;
     int result=job_adopt();
     if(job_again && !job) { int again=job_start();if(again && !result)result=again; }
     return result?-1:1;
@@ -452,7 +566,9 @@ static void history_wait(void)
     while(!__atomic_load_n(&job->done,__ATOMIC_ACQUIRE)) {
         struct timespec delay={.tv_nsec=1000000};nanosleep(&delay,NULL);
     }
-    (void)job_adopt();
+    /* a refresh check's changes are reported by the next refresh_poll */
+    if(job->refresh)(void)refresh_adopt();
+    else (void)job_adopt();
     /* a folded request is served by the caller's own save or the next visit */
 }
 void ciuki_profile_save_stats_get(struct ciuki_profile_save_stats *out) { *out=save_stats; }
@@ -495,6 +611,7 @@ int ciuki_profile_transaction_begin(struct internet_profile_lock *lock)
 void ciuki_profile_fini(void)
 {
     history_wait();
+    refresh_changes=0;   /* browser area round 4: a check adopted by the wait */
     list_clear(&live);pending_clear();
     observed_change[0]=0;
     observed_clear[0]=0;

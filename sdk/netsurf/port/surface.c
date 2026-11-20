@@ -5,12 +5,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include "surface.h"
+#include "responsive.h"
 /* Standalone transport fixtures do not link the browser chrome. */
 extern void ciuki_chrome_launch_result(const struct desk_packet *) __attribute__((weak));
 extern void ciuki_chrome_notify_event(const struct desk_packet *) __attribute__((weak));   /* fx-notify */
 #include "apps/libdeskui/keymap.h"
 #include "third_party/pixman/pixman-region32.c"
+static void lag_presented(struct ciuki_browser_surface *s);   /* browser area round 4 */
 
 struct ciuki_web_geometry ciuki_web_component;
 int ciuki_browser_web_argument(const char *text)
@@ -305,6 +308,8 @@ static void present_resume(struct ciuki_browser_surface *s,const struct present_
 }
 int ciuki_browser_present(struct ciuki_browser_surface *s)
 {
+    /* round 4: nothing changed on the screen: the handled input is shown */
+    if(s->ready && !s->dirty && !s->swap_request)lag_presented(s);
     if(!s->ready || !s->dirty || s->swap_request)return 0;
     s->stats.presents++;
     if(s->retry_present && send_damage(s,s->retry_damage))return -1;
@@ -325,7 +330,7 @@ int ciuki_browser_present(struct ciuki_browser_surface *s)
             done_add(&done,b);
         }
     } else if(present_area(s,s->damage,&done_y))return -1; /* bounded ENOMEM recovery */
-    damage_release(s);s->dirty=false;return 0;
+    damage_release(s);s->dirty=false;lag_presented(s);return 0;
 }
 /* fx-nsperf: libnsfb calls update for every redrawn widget box and for the
  * pan copy, several times per frame. The damage is collected here and
@@ -394,6 +399,8 @@ bool ciuki_browser_unhold(struct ciuki_browser_surface *s,struct desk_packet *ou
  * before taking it, and answers a held PING out of order. */
 const struct desk_packet *ciuki_browser_held_peek(const struct ciuki_browser_surface *s)
 { return s->held_count?&s->held[s->held_head]:NULL; }
+const struct desk_packet *ciuki_browser_held_at(const struct ciuki_browser_surface *s,unsigned i)
+{ return i<s->held_count?&s->held[(s->held_head+i)%CIUKI_BROWSER_HELD]:NULL; }
 bool ciuki_browser_held_take(struct ciuki_browser_surface *s,unsigned opcode,struct desk_packet *out)
 {
     for(unsigned i=0;i<s->held_count;i++) {
@@ -405,28 +412,84 @@ bool ciuki_browser_held_take(struct ciuki_browser_surface *s,unsigned opcode,str
     }
     return false;
 }
-static void push(struct ciuki_browser_surface *s,nsfb_event_t e)
+static void push_at(struct ciuki_browser_surface *s,nsfb_event_t e,uint64_t ns)
 {
     /* f6-20: pointer motion replaces a trailing queued motion, so a UI turn
-     * that drains the whole channel never fills the queue with positions. */
+     * that drains the whole channel never fills the queue with positions
+     * (round 4: the older input time stays, the lag is the oldest input's). */
     if(e.type==NSFB_EVENT_MOVE_ABSOLUTE && s->count) {
-        nsfb_event_t *last=&s->events[(s->head+s->count-1)%CIUKI_BROWSER_EVENTS];
-        if(last->type==NSFB_EVENT_MOVE_ABSOLUTE) { *last=e; return; }
+        unsigned at=(s->head+s->count-1)%CIUKI_BROWSER_EVENTS;
+        nsfb_event_t *last=&s->events[at];
+        if(last->type==NSFB_EVENT_MOVE_ABSOLUTE) { *last=e; if(!s->event_ns[at])s->event_ns[at]=ns; return; }
     }
     if(s->count==CIUKI_BROWSER_EVENTS) {
         /* f6-20: a UI thread that fell behind (a long local layout on the
          * T23) loses queued input, never the browser: drop the queue and
          * resynchronise like a focus loss (key-ups, then CANCEL). The held
-         * keys plus CANCEL (at most 0x202 events) always fit again. */
+         * keys plus CANCEL (at most 0x202 events) always fit again. Round 4:
+         * the scroll markers in it are gone too. */
         s->overflows++; s->head=s->count=0;
+        if(ciuki_frontend_marker_reset)ciuki_frontend_marker_reset();
         ciuki_browser_release(s); return;
     }
-    s->events[(s->head+s->count++)%CIUKI_BROWSER_EVENTS]=e;
+    unsigned at=(s->head+s->count++)%CIUKI_BROWSER_EVENTS;
+    s->events[at]=e;s->event_ns[at]=ns;
 }
+static void push(struct ciuki_browser_surface *s,nsfb_event_t e) { push_at(s,e,0); }
 bool ciuki_browser_event(struct ciuki_browser_surface *s,nsfb_event_t *out)
 {
     if(!s->count)return false;
-    *out=s->events[s->head]; s->head=(s->head+1)%CIUKI_BROWSER_EVENTS; s->count--; return true;
+    uint64_t ns=s->event_ns[s->head];
+    *out=s->events[s->head]; s->head=(s->head+1)%CIUKI_BROWSER_EVENTS; s->count--;
+    /* Browser area round 4: the frontend takes it now; its present ends the lag */
+    enum nsfb_key_code_e k=out->value.keycode;
+    bool wheel=(out->type==NSFB_EVENT_KEY_DOWN || out->type==NSFB_EVENT_KEY_UP) &&
+        (k==NSFB_KEY_MOUSE_4 || k==NSFB_KEY_MOUSE_5 || k==NSFB_KEY_MOUSE_6 || k==NSFB_KEY_MOUSE_7);
+    ciuki_browser_input_handled(s,ns,wheel);
+    return true;
+}
+bool ciuki_browser_post_marker(struct ciuki_browser_surface *s,int dx,int dy)
+{
+    if(!s->count)return false;
+    nsfb_event_t e={.type=NSFB_EVENT_CIUKI_SCROLLED};
+    e.value.vector.x=dx;e.value.vector.y=dy;
+    unsigned overflows=s->overflows;
+    push(s,e);
+    return s->overflows==overflows;
+}
+bool ciuki_browser_queued_clicks(const struct ciuki_browser_surface *s)
+{
+    for(unsigned i=0;i<s->count;i++) {
+        const nsfb_event_t *e=&s->events[(s->head+i)%CIUKI_BROWSER_EVENTS];
+        if((e->type==NSFB_EVENT_KEY_DOWN || e->type==NSFB_EVENT_KEY_UP) &&
+           e->value.keycode>=NSFB_KEY_MOUSE_1 && e->value.keycode<=NSFB_KEY_MOUSE_3)return true;
+    }
+    return false;
+}
+struct ciuki_browser_lag_stats ciuki_browser_lag;
+void ciuki_browser_input_handled(struct ciuki_browser_surface *s,uint64_t event_ns,bool scroll)
+{
+    if(!event_ns)return;
+    if(!s->lag_since || event_ns<s->lag_since)s->lag_since=event_ns;
+    if(scroll)s->lag_scroll=true;
+}
+static void lag_presented(struct ciuki_browser_surface *s)
+{
+    if(!s->lag_since)return;
+    struct timespec t;
+    if(clock_gettime(CLOCK_MONOTONIC,&t))return;
+    uint64_t now=(uint64_t)t.tv_sec*1000000000u+(uint64_t)t.tv_nsec;
+    uint64_t lag=now>s->lag_since?now-s->lag_since:0;
+    struct ciuki_browser_lag_stats *l=&ciuki_browser_lag;
+    l->samples++;
+    if(lag>l->max_ns)l->max_ns=lag;
+    if(lag>CIUKI_BROWSER_FRAME_NS)l->over_frame++;
+    if(s->lag_scroll) {
+        l->scroll_samples++;
+        if(lag>l->scroll_max_ns)l->scroll_max_ns=lag;
+        if(lag>CIUKI_BROWSER_FRAME_NS)l->scroll_over_frame++;
+    }
+    s->lag_since=0;s->lag_scroll=false;
 }
 static unsigned key(unsigned code)
 {
@@ -451,7 +514,7 @@ void ciuki_browser_input(struct ciuki_browser_surface *s,const struct ciuki_inpu
     case CIUKI_INPUT_RESYNC: ciuki_browser_release(s);return;
     case CIUKI_INPUT_TEXT:
         if(in->code<32 || in->code>0x10ffff || (in->code>=0xd800 && in->code<=0xdfff))return;
-        e.type=NSFB_EVENT_TEXT; e.value.keycode=in->code; push(s,e);return;
+        e.type=NSFB_EVENT_TEXT; e.value.keycode=in->code; push_at(s,e,in->monotonic_ns);return;
     case CIUKI_INPUT_KEY: {
         if(in->code<0 || in->code>0x200)return;
         unsigned code=key(in->code);
@@ -460,13 +523,13 @@ void ciuki_browser_input(struct ciuki_browser_surface *s,const struct ciuki_inpu
         if(!in->value)code=s->keys[in->code];
         s->keys[in->code]=in->value?code:0;
         if(!code)return;
-        e.type=in->value?NSFB_EVENT_KEY_DOWN:NSFB_EVENT_KEY_UP; e.value.keycode=code; push(s,e);return;
+        e.type=in->value?NSFB_EVENT_KEY_DOWN:NSFB_EVENT_KEY_UP; e.value.keycode=code; push_at(s,e,in->monotonic_ns);return;
     }
     case CIUKI_INPUT_MOTION:
         s->mouse_x=in->value; s->mouse_y=in->value2;
         if(!s->buttons && (s->mouse_y<CIUKI_BROWSER_TOP || s->mouse_y>=(int)s->current.info.height-CIUKI_BROWSER_STATUS))return;
         e.type=NSFB_EVENT_MOVE_ABSOLUTE; e.value.vector.x=s->mouse_x;
-        e.value.vector.y=s->mouse_y-CIUKI_BROWSER_TOP; push(s,e);return;
+        e.value.vector.y=s->mouse_y-CIUKI_BROWSER_TOP; push_at(s,e,in->monotonic_ns);return;
     case CIUKI_INPUT_BUTTON:
         if(in->code<1 || in->code>3)return;
         if(!in->value && !(s->buttons&(1u<<in->code)))return;
@@ -474,7 +537,7 @@ void ciuki_browser_input(struct ciuki_browser_surface *s,const struct ciuki_inpu
         if(in->value)s->buttons|=1u<<in->code; else s->buttons&=~(1u<<in->code);
         e.type=in->value?NSFB_EVENT_KEY_DOWN:NSFB_EVENT_KEY_UP;
         e.value.keycode=in->code==1?NSFB_KEY_MOUSE_1:in->code==2?NSFB_KEY_MOUSE_3:NSFB_KEY_MOUSE_2;
-        push(s,e);return;
+        push_at(s,e,in->monotonic_ns);return;
     case CIUKI_INPUT_WHEEL:
         if(s->mouse_y<CIUKI_BROWSER_TOP || s->mouse_y>=(int)s->current.info.height-CIUKI_BROWSER_STATUS)return;
         e.type=NSFB_EVENT_KEY_DOWN; e.value.keycode=in->value>0?NSFB_KEY_MOUSE_4:NSFB_KEY_MOUSE_5;
@@ -482,14 +545,14 @@ void ciuki_browser_input(struct ciuki_browser_surface *s,const struct ciuki_inpu
         int64_t detents=in->value;
         if(detents<0)detents=-detents;
         if(detents>(CIUKI_BROWSER_EVENTS-s->count)/2)detents=(CIUKI_BROWSER_EVENTS-s->count)/2;
-        while(detents--) { e.type=NSFB_EVENT_KEY_DOWN;push(s,e);e.type=NSFB_EVENT_KEY_UP;push(s,e); } return;
+        while(detents--) { e.type=NSFB_EVENT_KEY_DOWN;push_at(s,e,in->monotonic_ns);e.type=NSFB_EVENT_KEY_UP;push(s,e); } return;
     case CIUKI_INPUT_HWHEEL: {
         /* fx-usbhid: a USB mouse's horizontal wheel; buttons 6/7 (patch 0034). */
         if(s->mouse_y<CIUKI_BROWSER_TOP || s->mouse_y>=(int)s->current.info.height-CIUKI_BROWSER_STATUS)return;
         e.value.keycode=in->value>0?NSFB_KEY_MOUSE_7:NSFB_KEY_MOUSE_6;
         int64_t steps=in->value<0 ? -(int64_t)in->value : in->value;
         if(steps>(CIUKI_BROWSER_EVENTS-s->count)/2)steps=(CIUKI_BROWSER_EVENTS-s->count)/2;
-        while(steps--) { e.type=NSFB_EVENT_KEY_DOWN;push(s,e);e.type=NSFB_EVENT_KEY_UP;push(s,e); } return;
+        while(steps--) { e.type=NSFB_EVENT_KEY_DOWN;push_at(s,e,in->monotonic_ns);e.type=NSFB_EVENT_KEY_UP;push(s,e); } return;
     }
     default:return;
     }

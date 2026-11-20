@@ -97,6 +97,48 @@ static void yield_classifier(void)
     ui.count=0;
     puts("PASS browser area round 3 yield classifier: hover, toolbar press, address editing and page input taken; releases, shortcuts, Enter/Esc/Tab, menus, popups, dialogs held");
 }
+/* Browser area round 4: the held commands that cancel a running operation. */
+static void cancel_classifier(void)
+{
+    struct ciuki_browser_surface s={0};
+    ui.count=4;ui.focus=ui.capture=ui.menu=-1;ui.popup=NULL;ui.dialog.kind=0;ui.modifiers=0;toolbar_keys=false;
+    memset(ui.keys,0,sizeof(ui.keys));
+    ui.widgets[0]=(struct du_widget){.kind=DU_EDIT,.id=URL,.box={40,30,400,24}};
+    ui.widgets[1]=(struct du_widget){.kind=DU_TOOLBUTTON,.id=BACK,.box={4,30,30,24}};
+    ui.widgets[2]=(struct du_widget){.kind=DU_TOOLBUTTON,.id=STOP,.box={450,30,30,24}};
+    ui.widgets[3]=(struct du_widget){.kind=DU_TOOLBUTTON,.id=BOOKMARK,.box={490,30,30,24}};
+    struct desk_packet esc=packet(DESK_KEY,CIUKI_INPUT_KEY,DU_KEY_ESC,1),esc_up=packet(DESK_KEY,CIUKI_INPUT_KEY,DU_KEY_ESC,0);
+    struct desk_packet left=packet(DESK_KEY,CIUKI_INPUT_KEY,DU_KEY_LEFT,1),enter=packet(DESK_KEY,CIUKI_INPUT_KEY,DU_KEY_ENTER,1);
+    struct desk_packet r=packet(DESK_KEY,CIUKI_INPUT_KEY,0x13,1),w=packet(DESK_KEY,CIUKI_INPUT_KEY,0x11,1),a=packet(DESK_KEY,CIUKI_INPUT_KEY,0x1e,1);
+    struct desk_packet release=packet(DESK_BUTTON,CIUKI_INPUT_BUTTON,1,0),press=packet(DESK_BUTTON,CIUKI_INPUT_BUTTON,1,1);
+    struct desk_packet close=packet(DESK_CLOSE_REQUEST,0,0,0);
+    assert(ciuki_chrome_yield_cancels(&s,&esc) && !ciuki_chrome_yield_cancels(&s,&esc_up));      /* Stop */
+    assert(!ciuki_chrome_yield_cancels(&s,&left));ui.modifiers=DU_ALT;
+    assert(ciuki_chrome_yield_cancels(&s,&left));                                                 /* Back */
+    ui.keys[DU_KEY_RALT]=1;assert(!ciuki_chrome_yield_cancels(&s,&left));ui.keys[DU_KEY_RALT]=0;  /* AltGr types */
+    ui.modifiers=DU_CTRL;assert(ciuki_chrome_yield_cancels(&s,&r) && ciuki_chrome_yield_cancels(&s,&w));   /* Reload, close tab */
+    assert(!ciuki_chrome_yield_cancels(&s,&a));ui.modifiers=0;
+    assert(!ciuki_chrome_yield_cancels(&s,&r) && !ciuki_chrome_yield_cancels(&s,&enter));         /* the page's keys */
+    toolbar_keys=true;ui.focus=0;assert(ciuki_chrome_yield_cancels(&s,&enter));                  /* navigate */
+    ui.modifiers=DU_CTRL;assert(!ciuki_chrome_yield_cancels(&s,&enter));ui.modifiers=0;
+    toolbar_keys=false;ui.focus=-1;
+    /* a pressed Back or Stop released over it runs; elsewhere, or another button, does not */
+    assert(!ciuki_chrome_yield_cancels(&s,&release) && !ciuki_chrome_yield_cancels(&s,&press));
+    ui.capture=1;ui.mouse_x=10;ui.mouse_y=40;assert(ciuki_chrome_yield_cancels(&s,&release));
+    ui.mouse_x=300;assert(!ciuki_chrome_yield_cancels(&s,&release));
+    ui.capture=2;ui.mouse_x=460;assert(ciuki_chrome_yield_cancels(&s,&release));
+    ui.widgets[2].disabled=1;assert(!ciuki_chrome_yield_cancels(&s,&release));ui.widgets[2].disabled=0;
+    ui.capture=3;ui.mouse_x=500;assert(!ciuki_chrome_yield_cancels(&s,&release));                 /* Bookmark */
+    ui.capture=-1;
+    /* menus, popups and dialogs run their own commands; the close request is the surface's */
+    static const struct du_menu_item item;
+    ui.popup=&item;assert(!ciuki_chrome_yield_cancels(&s,&esc));ui.popup=NULL;
+    ui.dialog.kind=1;assert(!ciuki_chrome_yield_cancels(&s,&esc));ui.dialog.kind=0;
+    assert(!ciuki_chrome_yield_cancels(&s,&close));
+    active=false;assert(!ciuki_chrome_yield_cancels(&s,&esc));active=true;
+    ui.count=0;
+    puts("PASS browser area round 4 cancel classifier: Esc, Alt+Left/Right, Ctrl+R/W, Enter in the address box and a released Back/Forward/Reload/Stop/Home cancel; page keys, other buttons, menus, popups and dialogs do not");
+}
 int ciuki_browser_cursor(struct ciuki_browser_surface *s,unsigned shape)
 { assert(s==surface);selected=shape;selections++;return 0; }
 int main(void)
@@ -119,7 +161,7 @@ int main(void)
     ciuki_chrome_pointer(GUI_POINTER_POINT);assert(selected==DESK_CURSOR_TEXT);
     ui.dialog.kind=0;ui.mouse_y=470;chrome_cursor();assert(selected==DESK_CURSOR_ARROW);
     unsigned before=selections;active=false;ciuki_chrome_pointer(GUI_POINTER_POINT);assert(selections==before);
-    active=true;yield_classifier();active=false;
+    active=true;yield_classifier();cancel_classifier();active=false;
     puts("PASS f2-99 browser chrome: content hand/caret/help, URL and dialog I-beams, status arrow, loading feedback and viewport return");
     fflush(stdout);return 0;
 }

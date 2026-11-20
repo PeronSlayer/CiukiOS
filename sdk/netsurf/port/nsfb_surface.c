@@ -29,6 +29,10 @@ extern int ciuki_chrome_caret_timeout(int) __attribute__((weak));
 extern void ciuki_turn_mark(enum ciuki_turn_phase) __attribute__((weak));
 extern bool (*ciuki_turn_reader)(void) __attribute__((weak));
 extern bool (*ciuki_turn_yield)(unsigned *,bool *) __attribute__((weak));
+/* Browser area round 4 (responsive.h): the frontend's scroll of the last
+ * frame and its markers; weak, the surface links into host tests alone. */
+extern bool (*ciuki_frontend_post_marker)(int,int) __attribute__((weak));
+extern bool ciuki_chrome_yield_cancels(const struct ciuki_browser_surface *,const struct desk_packet *) __attribute__((weak));
 /* fx-nsresponsive round 2: the front end's pans (gui.c fb_pan, patch 0061). */
 extern void ciuki_pan_stats(uint64_t *pans,uint64_t *sticky_pans,uint64_t *sticky_px,uint64_t *repaints) __attribute__((weak));
 /* fx-nsresponsive round 2: what reached the desktop while the browser was in
@@ -194,6 +198,53 @@ static bool slice_read(void)
  * stops the hand-over until the next main-loop turn drains the ring, so the
  * order of input is kept. */
 static bool yield_blocked;
+/* Browser area round 4 (responsive.h): a page wheel or scroll-bar packet the
+ * frontend takes at once in a yield turn (the last frame moves); false when
+ * it goes the normal way (queued for the page). Motion is always also
+ * queued: the page tracks the pointer after the operation. */
+static bool async_take(struct ciuki_browser_surface *s,const struct desk_packet *p)
+{
+    const struct ciuki_input_event *e=&p->event;
+    int top=CIUKI_BROWSER_TOP,bottom=(int)s->current.info.height-CIUKI_BROWSER_STATUS;
+    if(e->type==CIUKI_INPUT_WHEEL) {
+        /* a page drag in progress keeps its order; outside the page: the chrome's */
+        if(s->buttons || s->mouse_y<top || s->mouse_y>=bottom || !ciuki_frontend_yield_wheel || !e->value)return false;
+        if(!ciuki_frontend_yield_wheel(s->mouse_x,s->mouse_y-top,e->value))return false;
+        ciuki_browser_input_handled(s,e->monotonic_ns,true);
+        return true;
+    }
+    if(!ciuki_frontend_yield_pointer)return false;
+    if(e->type==CIUKI_INPUT_MOTION) {
+        (void)ciuki_frontend_yield_pointer(0,e->value,e->value2-top);
+        return false;
+    }
+    if(e->type!=CIUKI_INPUT_BUTTON || e->code!=1)return false;
+    if(e->value && (s->buttons || s->mouse_y<top || s->mouse_y>=bottom))return false;
+    if(!ciuki_frontend_yield_pointer(e->value?1:2,s->mouse_x,s->mouse_y-top))return false;
+    /* the bar's release then reaches it after the operation too (surface.c
+     * passes only releases of buttons it saw pressed) */
+    if(e->value)s->buttons|=1u<<1; else s->buttons&=~(1u<<1);
+    ciuki_browser_input_handled(s,e->monotonic_ns,true);
+    return true;
+}
+/* Browser area round 4: a held command that leaves or stops the page asks the
+ * running operation to end at its next slice point (responsive.h). */
+static void cancel_scan(struct ciuki_browser_surface *s)
+{
+    if(!ciuki_turn_cancel_request)return;
+    const struct desk_packet *p;
+    for(unsigned i=0;(p=ciuki_browser_held_at(s,i));i++) {
+        if(p->opcode==DESK_CLOSE_REQUEST || (ciuki_chrome_yield_cancels && ciuki_chrome_yield_cancels(s,p))) {
+            ciuki_turn_cancel_request(!ciuki_browser_queued_clicks(s));
+            return;
+        }
+    }
+}
+static bool post_marker(int dx,int dy)
+{
+    struct ciuki_browser_surface *s=ciuki_browser_active;
+    return s && ciuki_browser_post_marker(s,dx,dy);
+}
 static bool yield_turn(unsigned *packets,bool *held)
 {
     struct ciuki_browser_surface *s=ciuki_browser_active;
@@ -211,10 +262,16 @@ static bool yield_turn(unsigned *packets,bool *held)
         (void)ciuki_browser_unhold(s,&p);
         ciuki_browser_packet(s,&p);
         if(ciuki_chrome_caret_packet)ciuki_chrome_caret_packet(&p);
-        ciuki_chrome_dispatch(s,&p.event);
+        if(!async_take(s,&p)) {
+            unsigned queued=s->count;
+            ciuki_chrome_dispatch(s,&p.event);
+            /* the chrome took it: its frame is this turn's */
+            if(s->count==queued)ciuki_browser_input_handled(s,p.event.monotonic_ns,false);
+        }
         handled++;
     }
     s->in_input=false;
+    if(s->held_count)cancel_scan(s);
     ciuki_chrome_yield_render();
     ciuki_browser_present(s);present_record(s);
     if(s->ping && !du3_ui_progress(&s->connection,s->window,s->generation,s->ping))s->ping=0;
@@ -270,6 +327,7 @@ static int initialise(nsfb_t *fb)
     du_clip_bind(clipboard_rpc,s);
     ciuki_chrome_init(s);ciuki_ui_pump=pump;if(&ciuki_turn_reader)ciuki_turn_reader=slice_read;
     if(&ciuki_turn_yield)ciuki_turn_yield=yield_turn;
+    if(&ciuki_frontend_post_marker)ciuki_frontend_post_marker=post_marker;
     yield_blocked=false;return 0;
 }
 static int finalise(nsfb_t *fb)
@@ -277,6 +335,7 @@ static int finalise(nsfb_t *fb)
     struct ciuki_browser_surface *s=fb->surface_priv;
     ciuki_ui_pump=NULL;if(&ciuki_turn_reader)ciuki_turn_reader=NULL;
     if(&ciuki_turn_yield)ciuki_turn_yield=NULL;
+    if(&ciuki_frontend_post_marker)ciuki_frontend_post_marker=NULL;
     du_clip_bind(NULL,NULL);
     if(s) { ciuki_chrome_release();ciuki_browser_close(s);free(s); }
     ciuki_browser_active=NULL;fb->ptr=NULL;fb->surface_priv=NULL;return 0;
@@ -309,10 +368,15 @@ static bool input(nsfb_t *fb,nsfb_event_t *event,int timeout)
         ciuki_browser_packet(s,&p);
         if(ciuki_chrome_caret_packet)ciuki_chrome_caret_packet(&p);
         if(p.opcode==DESK_KEY || p.opcode==DESK_MOTION || p.opcode==DESK_BUTTON) {
+            unsigned queued=s->count;
             ciuki_chrome_dispatch(s,&p.event);
+            if(s->count==queued)ciuki_browser_input_handled(s,p.event.monotonic_ns,false);
         } else if((p.opcode==DESK_V3_ACTIVATE && !p.focused) || p.opcode==DESK_V3_POINTER_STATE)ciuki_chrome_release();
     }
     s->in_input=false;
+    /* Browser area round 4: the held commands ran (or are queued in order
+     * for the frontend): a cancel request has done its work. */
+    if(ciuki_turn_cancel_clear)ciuki_turn_cancel_clear();
     /* fx-11: input dropped by a full hold ring during a long layout may have
      * contained key or button releases: resynchronise like a focus loss. */
     if(s->held_resync && !s->held_count) { s->held_resync=false; ciuki_browser_release(s); }

@@ -38,6 +38,9 @@ static uint64_t charged(uint64_t elapsed)
     return elapsed > UINT64_MAX / scale ? UINT64_MAX : elapsed * scale;
 }
 
+uint64_t ciuki_turn_clock(void) { return now(); }
+uint64_t ciuki_turn_charged(uint64_t elapsed) { return charged(elapsed); }
+
 #ifdef CIUKI_HOST
 static int host_step(int step) { (void)step; return 0; }
 int (*ciuki_turn_set_step)(int step) = host_step;
@@ -220,6 +223,7 @@ static void close_phase(uint64_t t)
  * font prefetch) do nothing (browser area round 2). */
 static pthread_t ui_thread;
 static bool ui_thread_known;
+static bool on_ui_thread(void) { return !ui_thread_known || pthread_equal(pthread_self(), ui_thread); }
 void ciuki_turn_mark(enum ciuki_turn_phase phase)
 {
     if ((unsigned)phase >= CIUKI_TURN_PHASES) return;
@@ -271,9 +275,67 @@ static void record_turn(void)
     for (unsigned p = 0; p < CIUKI_TURN_PHASES; p++) phase_ns[p] = 0;
     for (unsigned k = 0; k < CIUKI_WORK_KINDS; k++) turn_work[k] = 0;
 }
+/* Browser area round 4: cancellation (responsive.h). */
+static bool cancel_requested, cancel_layout_allowed;
+static uint64_t cancel_clock;              /* budget clock of the standing request (0: reached the main loop) */
+static unsigned cancel_counted;            /* ops already counted for the standing request (bit per op) */
+bool ciuki_turn_cancels_enabled(void)
+{
+    static int enabled = -1;
+    if (enabled < 0) { const char *e = getenv("CIUKI_NETSURF_TURN_CANCEL"); enabled = !(e && *e == '0'); }
+    return enabled;
+}
+static bool on_ui_thread(void);
+void ciuki_turn_cancel_request(bool layout)
+{
+    if (!ciuki_turn_cancels_enabled() || !on_ui_thread()) return;
+    if (!cancel_requested) {
+        ciuki_turns.cancels++;
+        cancel_clock = now();
+        cancel_counted = 0;
+        if (!layout) ciuki_turns.cancel_kept_layouts++;
+    } else if (cancel_layout_allowed && !layout) ciuki_turns.cancel_kept_layouts++;
+    /* one click waiting before any command keeps the pass */
+    cancel_layout_allowed = (cancel_requested ? cancel_layout_allowed : true) && layout;
+    cancel_requested = true;
+}
+bool ciuki_turn_cancel_pending(void) { return cancel_requested && on_ui_thread(); }
+bool ciuki_turn_cancel_layout_pending(void) { return cancel_requested && cancel_layout_allowed && on_ui_thread(); }
+void ciuki_turn_cancel_done(enum ciuki_cancel_op op)
+{
+    if (!cancel_requested || (unsigned)op > CIUKI_CANCEL_PUMP || (cancel_counted & (1u << op))) return;
+    cancel_counted |= 1u << op;
+    uint64_t *counter[] = { &ciuki_turns.cancel_layouts, &ciuki_turns.cancel_scripts, &ciuki_turns.cancel_paints, &ciuki_turns.cancel_pumps };
+    (*counter[op])++;
+}
+void ciuki_turn_cancel_cut(void)
+{
+    if (!cancel_requested || !cancel_clock) return;
+    uint64_t t = now();
+    uint64_t took = t >= cancel_clock ? charged(t - cancel_clock) : 0;
+    if (took > ciuki_turns.cancel_cut_max_ns) ciuki_turns.cancel_cut_max_ns = took;
+}
+void ciuki_turn_cancel_clear(void)
+{
+    cancel_requested = cancel_layout_allowed = false;
+    cancel_counted = 0;
+    cancel_clock = 0;
+}
+/* The main loop has control again: the request has done its work. */
+static void cancel_reached_main_loop(uint64_t t)
+{
+    if (!cancel_requested || !cancel_clock) return;
+    uint64_t took = t >= cancel_clock ? charged(t - cancel_clock) : 0;
+    if (took > ciuki_turns.cancel_max_ns) ciuki_turns.cancel_max_ns = took;
+    cancel_clock = 0;
+    /* each operation of a later turn that the request still cuts counts again */
+    cancel_counted = 0;
+}
+void (*ciuki_turn_probe_main)(void);
 void ciuki_turn_input_read(void)
 {
     uint64_t t = now();
+    cancel_reached_main_loop(t);
     close_phase(t);
     work_charge(t);
     /* A kind cannot span turns; an unbalanced enter ends here. */
@@ -354,23 +416,225 @@ bool ciuki_turn_yields_enabled(void)
     return enabled && ciuki_turn_slices_enabled();
 }
 uint64_t ciuki_turn_yield_clock_ns(void) { return yield_clock; }
+static unsigned layout_depth;
 #ifdef CIUKI_HOST
+#include <string.h>
+#include <libnsfb.h>
+#include <libnsfb_event.h>
 /* Host evidence: the twin has no desktop channel. CIUKI_NETSURF_YIELD_PROBE=1
  * stands a yield turn that handles one packet in for the surface's, so the
- * records show where the layout would hand input over and how far apart. */
-static bool host_probe(unsigned *packets, bool *held) { *packets = 1; *held = false; return true; }
+ * records show where the layout would hand input over and how far apart.
+ *
+ * Browser area round 4: CIUKI_NETSURF_INPUT_PROBE plays input into the real
+ * front end during a layout pass of the loaded page (gui.c schedules the
+ * pass on its first capture turn and arms the probe). The spec is a list of
+ * "<action>@<yield>[:<x>,<y>]" separated by ';', where <yield> counts the
+ * yield turns of that pass from 1 and x, y are the frontend's coordinates:
+ *   wheel        one detent down, as a yield turn gets it from the surface
+ *                (ciuki_frontend_yield_wheel); queued for the main loop when
+ *                the frontend does not take it (CIUKI_NETSURF_TURN_ASYNC=0);
+ *   click        a left press and release on the page, queued for the main
+ *                loop as the surface queues page input in a yield turn;
+ *   cancel       a held Stop: a cancel request; the main loop clears it and
+ *                runs browser_window_stop on its next turn;
+ *   cancel-kept  the same request with page clicks queued before it;
+ *   press, move, release  a left press, motion and release at x, y, as the
+ *                surface hands page-area pointer packets over: a scroll bar
+ *                takes them in the yield turn (ciuki_frontend_yield_pointer),
+ *                otherwise they are queued (motion always is);
+ *   frame        nothing but the frame (the one before the actions).
+ * CIUKI_NETSURF_PROBE_FRAMES=<dir> keeps the frame after each action as
+ * <dir>/probe-<n>.xrgb. Each action logs "[netsurf] probe action=... yield=
+ * lag_us= ..." to stderr: lag_us is the input-to-frame time of an event that
+ * arrived right after the previous input-handling turn (the gap since that
+ * turn plus the action's own work), on the turn clock (the T23 model). */
+#define PROBE_ACTIONS 16
+#define PROBE_EVENTS 64
+static struct probe_action { char name[16]; unsigned yield; int x, y; bool set_xy; } probe[PROBE_ACTIONS];
+static unsigned probe_count, probe_next, probe_yields;
+static bool probe_armed, probe_pass, probe_stop_due, probe_queued_wheel;
+static uint64_t probe_queued_since, probe_queued_gap_clock, probe_stop_since;
+static nsfb_event_t probe_queue[PROBE_EVENTS];
+static unsigned probe_head, probe_len;
+static bool probe_push(nsfb_event_t e)
+{
+    if (probe_len == PROBE_EVENTS) return false;
+    probe_queue[(probe_head + probe_len++) % PROBE_EVENTS] = e;
+    return true;
+}
+extern bool (*nsfb_ram_input_hook)(nsfb_t *, nsfb_event_t *) __attribute__((weak));
+static bool probe_input(nsfb_t *fb, nsfb_event_t *out)
+{
+    (void)fb;
+    if (!probe_len) return false;
+    *out = probe_queue[probe_head];
+    probe_head = (probe_head + 1) % PROBE_EVENTS;
+    probe_len--;
+    return true;
+}
+static bool probe_marker(int dx, int dy)
+{
+    /* CIUKI_NETSURF_ASYNC_LAG=0: no markers (the negative control of the
+     * click handlers' offset correction, gui.c) */
+    static int markers = -1;
+    if (markers < 0) { const char *e = getenv("CIUKI_NETSURF_ASYNC_LAG"); markers = !(e && *e == '0'); }
+    if (!probe_len || !markers) return false;
+    nsfb_event_t e = { .type = NSFB_EVENT_CIUKI_SCROLLED };
+    e.value.vector.x = dx; e.value.vector.y = dy;
+    return probe_push(e);
+}
+extern void ciuki_frontend_probe_frame(const char *path) __attribute__((weak));
+extern void ciuki_frontend_probe_stop(void) __attribute__((weak));
+static void probe_frame(unsigned index)
+{
+    const char *dir = getenv("CIUKI_NETSURF_PROBE_FRAMES");
+    if (!dir || !*dir || !ciuki_frontend_probe_frame) return;
+    char path[512];
+    snprintf(path, sizeof(path), "%s/probe-%u.xrgb", dir, index);
+    ciuki_frontend_probe_frame(path);
+}
+static void probe_parse(void)
+{
+    const char *spec = getenv("CIUKI_NETSURF_INPUT_PROBE");
+    while (spec && *spec && probe_count < PROBE_ACTIONS) {
+        struct probe_action *a = &probe[probe_count];
+        int used = 0;
+        memset(a, 0, sizeof(*a));
+        if (sscanf(spec, "%15[a-z-]@%u%n", a->name, &a->yield, &used) < 2) break;
+        spec += used;
+        if (*spec == ':' && sscanf(spec + 1, "%d,%d%n", &a->x, &a->y, &used) >= 2) { a->set_xy = true; spec += 1 + used; }
+        probe_count++;
+        while (*spec && *spec != ';') spec++;
+        if (*spec == ';') spec++;
+    }
+}
+static void probe_click(int x, int y)
+{
+    nsfb_event_t e = { .type = NSFB_EVENT_MOVE_ABSOLUTE };
+    e.value.vector.x = x; e.value.vector.y = y;
+    (void)probe_push(e);
+    e = (nsfb_event_t){ .type = NSFB_EVENT_KEY_DOWN };
+    e.value.keycode = NSFB_KEY_MOUSE_1;
+    (void)probe_push(e);
+    e.type = NSFB_EVENT_KEY_UP;
+    (void)probe_push(e);
+}
+static void probe_act(struct probe_action *a, unsigned index)
+{
+    uint64_t t0 = now();
+    const char *how = "applied";
+    if (!strcmp(a->name, "wheel")) {
+        if (!(ciuki_frontend_yield_wheel && ciuki_frontend_yield_wheel(a->x, a->y, -1))) {
+            /* not taken: the page gets it after the operation, as before */
+            nsfb_event_t e = { .type = NSFB_EVENT_MOVE_ABSOLUTE };
+            e.value.vector.x = a->x; e.value.vector.y = a->y;
+            (void)probe_push(e);
+            e = (nsfb_event_t){ .type = NSFB_EVENT_KEY_DOWN };
+            e.value.keycode = NSFB_KEY_MOUSE_5;
+            (void)probe_push(e);
+            e.type = NSFB_EVENT_KEY_UP;
+            (void)probe_push(e);
+            probe_queued_wheel = true;
+            probe_queued_since = t0;
+            probe_queued_gap_clock = gap_clock;
+            how = "queued";
+        }
+    } else if (!strcmp(a->name, "click")) {
+        probe_click(a->x, a->y);
+        how = "queued";
+    } else if (!strcmp(a->name, "press") || !strcmp(a->name, "move") || !strcmp(a->name, "release")) {
+        /* a scroll bar: as the surface hands a page-area pointer packet over */
+        int kind = a->name[0] == 'p' ? 1 : a->name[0] == 'r' ? 2 : 0;
+        bool taken = ciuki_frontend_yield_pointer && ciuki_frontend_yield_pointer(kind, a->x, a->y);
+        if (!taken || kind == 0) {   /* the surface queues motion either way */
+            nsfb_event_t e = { .type = NSFB_EVENT_MOVE_ABSOLUTE };
+            e.value.vector.x = a->x; e.value.vector.y = a->y;
+            (void)probe_push(e);
+        }
+        if (!taken && kind) {
+            nsfb_event_t e = { .type = kind == 1 ? NSFB_EVENT_KEY_DOWN : NSFB_EVENT_KEY_UP };
+            e.value.keycode = NSFB_KEY_MOUSE_1;
+            (void)probe_push(e);
+        }
+        how = taken ? "applied" : "queued";
+    } else if (!strcmp(a->name, "frame")) {
+        how = "frame";
+    } else if (!strcmp(a->name, "cancel") || !strcmp(a->name, "cancel-kept")) {
+        if (ciuki_turn_cancel_request) ciuki_turn_cancel_request(!strcmp(a->name, "cancel"));
+        probe_stop_due = true;
+        probe_stop_since = t0;
+        how = ciuki_turn_cancels_enabled() ? "requested" : "off";
+    }
+    uint64_t t1 = now();
+    /* the evidence file is not the turn's work: the yield turn's clock
+     * starts after it (phase_start is that turn's INPUT phase start) */
+    probe_frame(index);
+    uint64_t dump = now() - t1;
+    phase_start += dump;
+    if (cancel_clock) cancel_clock += dump;
+    if (probe_stop_due) probe_stop_since += dump;
+    if (probe_queued_wheel) probe_queued_since += dump;
+    fprintf(stderr, "[netsurf] probe action=%s n=%u yield=%u how=%s gap_us=%llu apply_us=%llu lag_us=%llu\n",
+        a->name, index, a->yield, how, (unsigned long long)(t0 >= gap_clock ? charged(t0 - gap_clock) / 1000u : 0),
+        (unsigned long long)(charged(t1 - t0) / 1000u),
+        (unsigned long long)(t1 >= gap_clock ? charged(t1 - gap_clock) / 1000u : 0));
+}
+static bool host_probe(unsigned *packets, bool *held)
+{
+    *packets = 1; *held = false;
+    if (probe_pass && layout_depth) {
+        probe_yields++;
+        while (probe_next < probe_count && probe[probe_next].yield == probe_yields) {
+            probe_act(&probe[probe_next], probe_next);
+            probe_next++;
+        }
+    }
+    return true;
+}
+/* gui.c, just before the probe's layout pass */
+void ciuki_turn_probe_arm(void);
+void ciuki_turn_probe_arm(void) { probe_armed = true; }
+/* gui.c, every main-loop turn: what the surface's main-loop turn does with
+ * held input (the cancel request ends, the Stop runs). */
+static void probe_main(void)
+{
+    uint64_t t = now();
+    if (probe_stop_due) {
+        probe_stop_due = false;
+        if (ciuki_turn_cancel_clear) ciuki_turn_cancel_clear();
+        if (ciuki_frontend_probe_stop) ciuki_frontend_probe_stop();
+        fprintf(stderr, "[netsurf] probe stop ran after_us=%llu yields=%u\n",
+            (unsigned long long)(t >= probe_stop_since ? charged(t - probe_stop_since) / 1000u : 0), probe_yields);
+    }
+    if (probe_queued_wheel) {
+        probe_queued_wheel = false;
+        fprintf(stderr, "[netsurf] probe queued wheel served_after_us=%llu lag_us=%llu\n",
+            (unsigned long long)(t >= probe_queued_since ? charged(t - probe_queued_since) / 1000u : 0),
+            (unsigned long long)(t >= probe_queued_gap_clock ? charged(t - probe_queued_gap_clock) / 1000u : 0));
+    }
+}
 static void host_probe_install(void)
 {
     static bool done;
     if (done) return;
     done = true;
     const char *e = getenv("CIUKI_NETSURF_YIELD_PROBE");
-    if (e && *e == '1' && !ciuki_turn_yield) ciuki_turn_yield = host_probe;
+    const char *input = getenv("CIUKI_NETSURF_INPUT_PROBE");
+    if (((e && *e == '1') || input) && !ciuki_turn_yield) ciuki_turn_yield = host_probe;
+    if (input) {
+        probe_parse();
+        if (&nsfb_ram_input_hook) nsfb_ram_input_hook = probe_input;
+        ciuki_frontend_post_marker = probe_marker;
+        ciuki_turn_probe_main = probe_main;
+    }
 }
+static void probe_layout_enter(void) { if (probe_armed) { probe_armed = false; probe_pass = true; probe_yields = 0; } }
+static void probe_layout_leave(void) { probe_pass = false; }
 #else
 static void host_probe_install(void) {}
+static void probe_layout_enter(void) {}
+static void probe_layout_leave(void) {}
 #endif
-static unsigned layout_depth;
 static uint64_t layout_gap_start;
 static void layout_gap_close(uint64_t t)
 {
@@ -381,12 +645,12 @@ void ciuki_turn_layout_enter(void)
 {
     if (ui_thread_known && !pthread_equal(pthread_self(), ui_thread)) return;
     host_probe_install();
-    if (!layout_depth++) layout_gap_start = now();
+    if (!layout_depth++) { layout_gap_start = now(); probe_layout_enter(); }
 }
 void ciuki_turn_layout_leave(void)
 {
     if (ui_thread_known && !pthread_equal(pthread_self(), ui_thread)) return;
-    if (layout_depth && !--layout_depth) layout_gap_close(now());
+    if (layout_depth && !--layout_depth) { layout_gap_close(now()); probe_layout_leave(); }
 }
 /* The restricted UI turn at a layout yield point. It is a turn of its own:
  * the work turn before it was recorded by slice(); the yield turn is charged

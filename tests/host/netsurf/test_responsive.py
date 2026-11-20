@@ -42,6 +42,16 @@ Host evidence for docs/directives/fx-nsresponsive.md:
   layout gap and the whole-load gap between two input-handling turns within
   the turn bound, the frames identical, and CIUKI_NETSURF_TURN_YIELD=0 (the
   round 2 code: input waited for the whole pass) as the negative control.
+* Browser area round 4 (lead decision 2026-11-20: no input lag at all):
+  AsyncTests. CIUKI_NETSURF_INPUT_PROBE plays input into the real front end
+  during a layout pass of the loaded page: the wheel and a scroll-bar drag
+  move the last painted frame in the yield turn (frames checked pixel by
+  pixel, input-to-frame lag within one 60 Hz frame of the T23 model, the
+  page after the pass identical to the same scroll without input), Stop
+  cuts the pass at its next slice point (and the page recovers), and a
+  click queued before a scroll opens the link the user saw. Negative
+  controls: CIUKI_NETSURF_TURN_ASYNC=0, CIUKI_NETSURF_TURN_CANCEL=0,
+  CIUKI_NETSURF_ASYNC_LAG=0.
 * ContextMenuTests build sdk/netsurf/port/context_menu.c with the toolkit and
   check every hit combination, keyboard and pointer interaction and rendered
   frames, in English and Italian.
@@ -720,6 +730,245 @@ class YieldTests(unittest.TestCase):
             if page is None:
                 self.skipTest("ignored Wikipedia capture unavailable (build/codex/wiki)")
             self.check("Wikipedia capture", page.as_uri(), folder, identical=False)
+
+
+def click_page(folder):
+    """The heavy page with two links at the top: A (document rows 100-200) and
+    C (rows 200-300). A click at row 150 before a 100 px scroll is aimed at A;
+    after the scroll that row of the screen shows C."""
+    page = heavy_page(folder)
+    (folder / "a.html").write_text("<!doctype html><title>Page A</title><p>A")
+    (folder / "c.html").write_text("<!doctype html><title>Page C</title><p>C")
+    text = page.read_text().replace(
+        "<body>", '<body style="margin:0"><div style="height:100px"></div>'
+        '<a href="a.html" style="display:block;height:100px;background:#fdd">A</a>'
+        '<a href="c.html" style="display:block;height:100px;background:#dfd">C</a>', 1)
+    page.write_text(text)
+    return page
+
+
+def probe_records(text):
+    actions = [dict((k, v if not v.isdigit() else int(v)) for k, v in re.findall(r"(\w+)=(\w+)", m))
+               for m in re.findall(r"\[netsurf\] probe action=(.*)", text)]
+    for a, m in zip(actions, re.findall(r"\[netsurf\] probe action=(\w[\w-]*)", text)):
+        a["action"] = m
+    lines = {}
+    for name in ("async", "cancels", "lag", "yields", "turns"):
+        m = re.search(r"\[netsurf\] %s (.*)" % name, text)
+        if m:
+            lines[name] = dict((k, int(v)) for k, v in re.findall(r"(\w+)=(\d+)", m.group(1)))
+    stop = re.search(r"\[netsurf\] probe stop ran after_us=(\d+)", text)
+    queued = re.search(r"\[netsurf\] probe queued wheel served_after_us=(\d+) lag_us=(\d+)", text)
+    title = re.search(r"NetSurf local title: (.*)", text)
+    return actions, lines, (int(stop.group(1)) if stop else None), \
+        ((int(queued.group(1)), int(queued.group(2))) if queued else None), (title.group(1) if title else None)
+
+
+# Browser area round 4 (lead decision 2026-11-20): the target on the T23
+# model is one frame of a 60 Hz desktop between input and the frame that
+# shows it, during a layout pass.
+FRAME_US = 16667
+WIDTH, HEIGHT, BAR = 1018, 685, 16
+
+
+class AsyncTests(unittest.TestCase):
+    """Browser area round 4. During a layout pass the page keeps answering:
+    the wheel and the scroll bars move the last painted frame in the yield
+    turn (gui.c ciuki_frontend_yield_wheel/_pointer, patch 0067), Stop cuts
+    the pass at its next slice point (responsive.h, budget.c), and page
+    clicks queued before a scroll keep the offset they were aimed at
+    (NSFB_EVENT_CIUKI_SCROLLED markers). The host twin has no desktop
+    channel: CIUKI_NETSURF_INPUT_PROBE plays the input into the real front
+    end during a layout pass of the loaded page (responsive.c host probe),
+    CIUKI_NETSURF_PROBE_FRAMES keeps the frames after each action, and the
+    final capture is taken after the pass and its catch-up. lag_us is the
+    input-to-frame time of an input that arrived right after the previous
+    input-handling turn (T23 model). Negative controls in the same binary:
+    CIUKI_NETSURF_TURN_ASYNC=0 (the wheel and bar input wait for the pass),
+    CIUKI_NETSURF_TURN_CANCEL=0 (Stop waits for the pass),
+    CIUKI_NETSURF_ASYNC_LAG=0 (no markers: the queued click lands on what
+    the scroll brought under it)."""
+
+    @classmethod
+    def setUpClass(cls):
+        load("netsurf_recipe_async", ROOT / "sdk/netsurf/build.py").build(host=True)
+        cls.base = ROOT / "build/external/netsurf-host"
+        cls.out = ROOT / "build/host/netsurf-responsive"
+        cls.out.mkdir(parents=True, exist_ok=True)
+        cls.frames_out = ROOT / "build/host/netsurf-responsive/async-frames"
+        if os.environ.get("CIUKI_NETSURF_KEEP_FRAMES") == "1":
+            cls.frames_out.mkdir(parents=True, exist_ok=True)
+
+    def run_probe(self, url, folder, spec, label, scroll=0, wait_ms=0, **env_extra):
+        profile = folder / ("profile-" + label)
+        profile.mkdir(exist_ok=True)
+        frames = folder / ("frames-" + label)
+        frames.mkdir(exist_ok=True)
+        capture = folder / ("final-" + label + ".xrgb")
+        env = dict(os.environ, CIUKI_NETSURF_CPU_CLOCK="1", CIUKI_NETSURF_INPUT_PROBE=spec,
+                   CIUKI_NETSURF_PROBE_FRAMES=str(frames), **env_extra)
+        args = [self.base / "stage/Programs/netsurf", "-w", str(WIDTH), "-h", str(HEIGHT),
+                "--ciuki-resources=" + str(self.base / "stage/system/netsurf"), "--ciuki-clock-scale=32",
+                "--ciuki-profile=" + str(profile), "--ciuki-capture=" + str(capture)]
+        if scroll:
+            args.append("--ciuki-capture-scroll=%d" % scroll)
+        if wait_ms:
+            args.append("--ciuki-capture-wait=%d" % wait_ms)
+        result = subprocess.run(["nice", "-n", "19", *args, url], capture_output=True, text=True, timeout=300, env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-3000:])
+        final = capture.read_bytes()
+        self.assertEqual(len(final), WIDTH * HEIGHT * 4)
+        shots = {int(f.stem.split("-")[1]): f.read_bytes() for f in frames.iterdir()}
+        # CIUKI_NETSURF_KEEP_FRAMES=1 keeps the evidence frames (ignored
+        # build/ tree, raw XRGB 1018x685) for viewing; 2.8 MB each
+        if os.environ.get("CIUKI_NETSURF_KEEP_FRAMES") == "1":
+            for n, data in shots.items():
+                (self.frames_out / f"{label}-probe-{n}.xrgb").write_bytes(data)
+            (self.frames_out / f"{label}-final.xrgb").write_bytes(final)
+        return result.stderr, shots, final
+
+    @staticmethod
+    def rows(frame, y0, y1, x1=WIDTH - BAR):
+        return b"".join(frame[(y * WIDTH) * 4:(y * WIDTH + x1) * 4] for y in range(y0, y1))
+
+    def check_shift(self, before, after, dy):
+        """after shows before moved up by dy in the page view (the browser
+        widget, without the scroll bars), the uncovered strip white."""
+        view = HEIGHT - BAR
+        self.assertEqual(self.rows(after, 0, view - dy), self.rows(before, dy, view))
+        strip = self.rows(after, view - dy, view)
+        self.assertEqual(set(strip[i:i + 3] for i in range(0, len(strip), 4)), {b"\xff\xff\xff"})
+
+    def test_wheel_moves_last_frame(self):
+        with tempfile.TemporaryDirectory(prefix="async-wheel-", dir=self.out) as name:
+            folder = Path(name)
+            url = wiki_page(folder).as_uri()
+            spec = "frame@1;wheel@3:400,300;wheel@6:400,300"
+            text, shots, final = self.run_probe(url, folder, spec, "wheel")
+            off_text, off_shots, off_final = self.run_probe(url, folder, spec, "wheel-off", CIUKI_NETSURF_TURN_ASYNC="0")
+            ref_text, _, ref_final = self.run_probe(url, folder, "frame@1", "wheel-ref", scroll=200)
+            actions, lines, _, _, _ = probe_records(text)
+            off_actions, off_lines, _, queued, _ = probe_records(off_text)
+            wheels = [a for a in actions if a["action"] == "wheel"]
+            print("wheel during a layout pass (wiki-shaped page):",
+                  " | ".join(f"yield={a['yield']} lag_us={a['lag_us']} gap_us={a['gap_us']} apply_us={a['apply_us']}" for a in wheels),
+                  "| async", lines["async"], "| layout_gap_max_us", lines["yields"]["layout_gap_max_us"], flush=True)
+            print("   negative control (CIUKI_NETSURF_TURN_ASYNC=0): wheels", [a["how"] for a in off_actions if a["action"] == "wheel"],
+                  "first served after_us=%d lag_us=%d" % queued, flush=True)
+            self.assertEqual([a["how"] for a in wheels], ["applied", "applied"])
+            for a in wheels:
+                self.assertLessEqual(a["lag_us"], FRAME_US)
+            self.assertEqual(lines["async"]["scrolls"], 2)
+            self.assertEqual(lines["async"]["px"], 2 * 100 * (WIDTH - BAR))
+            # the frames the user sees inside the pass: the last painted
+            # frame moved by 100 px, then 200 px, the uncovered strip white
+            self.check_shift(shots[0], shots[1], 100)
+            self.check_shift(shots[0], shots[2], 200)
+            # re-layout catches up: the frame after the pass is the page laid
+            # out and scrolled by 200 px without any input during the pass
+            self.assertEqual(hashlib.sha256(final).hexdigest(), hashlib.sha256(ref_final).hexdigest())
+            # negative control: the wheel waited for the pass
+            self.assertEqual([a["how"] for a in off_actions if a["action"] == "wheel"], ["queued", "queued"])
+            self.assertEqual(off_shots[1], off_shots[0])
+            self.assertGreater(queued[1], 4 * FRAME_US)
+            self.assertEqual(off_lines["async"]["scrolls"], 0)
+
+    def test_wheel_on_wikipedia_capture(self):
+        with tempfile.TemporaryDirectory(prefix="async-wheel-capture-", dir=self.out) as name:
+            folder = Path(name)
+            page = capture_page(folder)
+            if page is None:
+                self.skipTest("ignored Wikipedia capture unavailable (build/codex/wiki)")
+            spec = "frame@1;wheel@3:400,300;wheel@6:400,300;wheel@9:400,300"
+            text, shots, _ = self.run_probe(page.as_uri(), folder, spec, "wheel-capture")
+            actions, lines, _, _, _ = probe_records(text)
+            wheels = [a for a in actions if a["action"] == "wheel"]
+            print("wheel during a layout pass (saved Wikipedia main page):",
+                  " | ".join(f"yield={a['yield']} lag_us={a['lag_us']} apply_us={a['apply_us']}" for a in wheels),
+                  "| layout_gap_max_us", lines["yields"]["layout_gap_max_us"], "gap_max_us", lines["yields"]["gap_max_us"], flush=True)
+            self.assertEqual([a["how"] for a in wheels], ["applied"] * 3)
+            for a in wheels:
+                self.assertLessEqual(a["lag_us"], FRAME_US)
+            for n, dy in ((1, 100), (2, 200), (3, 300)):
+                self.check_shift(shots[0], shots[n], dy)
+
+    def test_scroll_bar_drag_moves_last_frame(self):
+        with tempfile.TemporaryDirectory(prefix="async-bar-", dir=self.out) as name:
+            folder = Path(name)
+            url = wiki_page(folder).as_uri()
+            x = WIDTH - BAR // 2
+            # the thumb sits at the top of the bar at offset 0: grab it below
+            # the arrow and drag it down 40 px, in three yield turns
+            spec = f"frame@1;press@3:{x},30;move@4:{x},50;move@5:{x},70;release@6:{x},70"
+            # the capture waits until the queued drag of the control has run
+            text, shots, final = self.run_probe(url, folder, spec, "bar", wait_ms=1500)
+            off_text, off_shots, off_final = self.run_probe(url, folder, spec, "bar-off", wait_ms=1500, CIUKI_NETSURF_TURN_ASYNC="0")
+            actions, lines, _, _, _ = probe_records(text)
+            off_actions, _, _, _, _ = probe_records(off_text)
+            print("scroll bar drag during a layout pass:", " | ".join(f"{a['action']} {a['how']} lag_us={a['lag_us']}" for a in actions[1:]),
+                  "| async", lines["async"], flush=True)
+            print("   negative control:", [a["how"] for a in off_actions[1:]], flush=True)
+            self.assertEqual([a["how"] for a in actions[1:]], ["applied"] * 4)
+            for a in actions[1:]:
+                self.assertLessEqual(a["lag_us"], FRAME_US)
+            self.assertGreaterEqual(lines["async"]["scrolls"], 2)
+            self.assertGreater(lines["async"]["px"], 0)
+            self.assertNotEqual(self.rows(shots[3], 0, HEIGHT - BAR), self.rows(shots[0], 0, HEIGHT - BAR))
+            # the same drag played after the pass (the negative control, where
+            # it waited) ends on the same frame
+            self.assertEqual(hashlib.sha256(final).hexdigest(), hashlib.sha256(off_final).hexdigest())
+            self.assertEqual([a["how"] for a in off_actions[1:]], ["queued"] * 4)
+            self.assertEqual(off_shots[3], off_shots[0])
+
+    def test_stop_cancels_layout_pass(self):
+        for label, page_of in (("wiki", wiki_page), ("capture", capture_page)):
+            with self.subTest(page=label), tempfile.TemporaryDirectory(prefix="async-cancel-", dir=self.out) as name:
+                folder = Path(name)
+                page = page_of(folder)
+                if page is None:
+                    self.skipTest("ignored Wikipedia capture unavailable (build/codex/wiki)")
+                url = page.as_uri()
+                text, _, final = self.run_probe(url, folder, "cancel@5", label + "-cancel")
+                off_text, _, off_final = self.run_probe(url, folder, "cancel@5", label + "-cancel-off", CIUKI_NETSURF_TURN_CANCEL="0")
+                ref_text, _, ref_final = self.run_probe(url, folder, "frame@1", label + "-cancel-ref")
+                _, lines, stop_after, _, _ = probe_records(text)
+                _, off_lines, off_stop_after, _, _ = probe_records(off_text)
+                print(f"Stop during a layout pass ({label}): stop ran after_us={stop_after} cancels {lines['cancels']}"
+                      f" | negative control (CIUKI_NETSURF_TURN_CANCEL=0): stop ran after_us={off_stop_after}"
+                      f" cancels {off_lines['cancels']}", flush=True)
+                self.assertEqual(lines["cancels"]["requests"], 1)
+                self.assertEqual(lines["cancels"]["layouts"], 1)
+                # the pass stops at the next slice point and the Stop runs
+                # within one frame of the request
+                self.assertLessEqual(lines["cancels"]["cut_max_us"], MAX_TURN_US)
+                self.assertLessEqual(stop_after, FRAME_US)
+                self.assertEqual(off_lines["cancels"]["requests"], 0)
+                self.assertGreater(off_stop_after, 2 * FRAME_US)
+                # the page the Stop leaves is laid out again and painted as if
+                # nothing had happened (the cut pass is never shown)
+                if label == "wiki":
+                    self.assertEqual(hashlib.sha256(final).hexdigest(), hashlib.sha256(ref_final).hexdigest())
+                    self.assertEqual(hashlib.sha256(off_final).hexdigest(), hashlib.sha256(ref_final).hexdigest())
+
+    def test_queued_click_hits_what_was_shown(self):
+        with tempfile.TemporaryDirectory(prefix="async-click-", dir=self.out) as name:
+            folder = Path(name)
+            url = click_page(folder).as_uri()
+            spec = "frame@1;click@3:50,150;wheel@4:400,300"
+            text, shots, _ = self.run_probe(url, folder, spec, "click", wait_ms=3000)
+            off_text, _, _ = self.run_probe(url, folder, spec, "click-off", wait_ms=3000, CIUKI_NETSURF_ASYNC_LAG="0")
+            _, lines, _, _, title = probe_records(text)
+            _, off_lines, _, _, off_title = probe_records(off_text)
+            print(f"click on A queued during a layout pass, then a wheel step: page '{title}' markers={lines['async']['markers']}"
+                  f" | negative control (no markers): page '{off_title}'", flush=True)
+            # the frame the user had when clicking showed A at row 150 (pink);
+            # after the wheel, that row shows C (green)
+            px = lambda frame, x, y: frame[(y * WIDTH + x) * 4:(y * WIDTH + x) * 4 + 3]
+            self.assertEqual(px(shots[0], 50, 150), b"\xdd\xdd\xff")   # #fdd in XRGB (B, G, R)
+            self.assertEqual(px(shots[2], 50, 150), b"\xdd\xff\xdd")   # #dfd
+            self.assertEqual(lines["async"]["markers"], 1)
+            self.assertEqual(title, "Page A")
+            self.assertEqual(off_title, "Page C")
 
 
 class JsBytecodeTests(unittest.TestCase):

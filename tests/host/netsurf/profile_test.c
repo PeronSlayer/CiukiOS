@@ -97,6 +97,100 @@ static void async_saves(const char *profile)
     assert(!ciuki_profile_init(profile));
     puts("PASS browser area round 3 history: save on its own thread, adoption with later visits, folded requests, cross-window clear, no UI wait for a held lock (sync control waits), waits before reload/forget/exit");
 }
+/* Browser area round 4: another window's change is read off the UI thread. */
+static int refresh_done(unsigned *changes)
+{
+    for(unsigned i=0;i<5000;i++) {
+        int r=ciuki_profile_refresh_poll(changes);
+        if(r)return r;
+        struct timespec d={.tv_nsec=1000000};nanosleep(&d,NULL);
+    }
+    return 0;
+}
+static int bookmarks_writer(const char *path,void *url)
+{
+    FILE *out=fopen(path,"w");if(!out)return -1;
+    fprintf(out,"<!DOCTYPE html>\n<title>Bookmarks</title>\n<p><a href=\"%s\">saved</a></p>\n",(const char *)url);
+    return fclose(out);
+}
+/* Another window (a process with its own profile state) visits and saves,
+ * or replaces the bookmarks. */
+static void other_window(const char *profile,const char *visit,const char *bookmark)
+{
+    pid_t child=fork();assert(child>=0);
+    if(!child) {
+        ciuki_profile_fini();assert(!ciuki_profile_init(profile));
+        if(visit) { assert(!ciuki_profile_visit(visit) && !ciuki_profile_history_save()); }
+        if(bookmark) {
+            struct internet_profile_lock lock;assert(!ciuki_profile_transaction_begin(&lock));
+            assert(!ciuki_profile_replace("Bookmarks.html",bookmarks_writer,(void *)bookmark));internet_profile_unlock(&lock);
+        }
+        ciuki_profile_fini();_exit(0);
+    }
+    reap(child);
+}
+static void async_refresh(const char *profile)
+{
+    unsigned changes=0;
+    struct ciuki_profile_refresh_stats st;
+    /* 1. nothing changed since this window last looked */
+    (void)ciuki_profile_changed();
+    assert(!ciuki_profile_refresh_async() && ciuki_profile_history_busy());
+    assert(refresh_done(&changes)==1 && !changes && !ciuki_profile_history_busy());
+    ciuki_profile_refresh_stats_get(&st);assert(st.started==1 && st.unchanged==1);
+    /* 2. another window's visit: the history changes, the bookmarks do not */
+    other_window(profile,"https://other-window.test/",NULL);
+    assert(!ciuki_profile_refresh_async() && refresh_done(&changes)==1 && changes==CIUKI_PROFILE_HISTORY_CHANGED);
+    int seen=0;for(unsigned i=0;i<ciuki_profile_history_count();i++)if(!strcmp(ciuki_profile_history_at(i,NULL),"https://other-window.test/"))seen=1;
+    assert(seen);
+    /* 3. another window's bookmarks: both */
+    other_window(profile,NULL,"https://bookmarked.test/");
+    assert(!ciuki_profile_refresh_async() && refresh_done(&changes)==1 && changes==(CIUKI_PROFILE_HISTORY_CHANGED|CIUKI_PROFILE_BOOKMARKS_CHANGED));
+    /* 4. this window's own bookmark save is not a change to reload */
+    {
+        struct internet_profile_lock lock;assert(!ciuki_profile_transaction_begin(&lock));
+        assert(!ciuki_profile_replace("Bookmarks.html",bookmarks_writer,"https://own.test/"));internet_profile_unlock(&lock);
+    }
+    assert(!ciuki_profile_refresh_async() && refresh_done(&changes)==1 && !changes);
+    ciuki_profile_refresh_stats_get(&st);assert(st.own_tokens>=1 && st.bookmarks==1 && !st.failed);
+    /* 5. a cross-window clear drops the visits not yet saved */
+    assert(!ciuki_profile_visit("https://pending-before-clear.test/") && !internet_history_clear(profile));
+    assert(!ciuki_profile_refresh_async() && refresh_done(&changes)==1 && (changes&CIUKI_PROFILE_HISTORY_CHANGED));
+    for(unsigned i=0;i<ciuki_profile_history_count();i++)assert(strcmp(ciuki_profile_history_at(i,NULL),"https://pending-before-clear.test/"));
+    /* 6. the UI thread does not wait for the profile lock: another window
+     * changed the profile and holds the lock for 300 ms. Negative control:
+     * the reload before round 4 (change check, transaction lock, history
+     * reload on the calling thread) waits for it. */
+    other_window(profile,"https://while-locked.test/",NULL);
+    pid_t holder=hold_lock(profile,300);
+    uint64_t t0=ms_now();assert(!ciuki_profile_refresh_async());uint64_t asked=ms_now()-t0;
+    unsigned polls=0;int r;
+    for(;;) { uint64_t p0=ms_now();r=ciuki_profile_refresh_poll(&changes);assert(ms_now()-p0<50);polls++;if(r)break;struct timespec d={.tv_nsec=1000000};nanosleep(&d,NULL); }
+    uint64_t adopted=ms_now()-t0;reap(holder);
+    printf("refresh while another window holds the lock: call %llu ms, adopted after %llu ms (%u polls, each under 50 ms)\n",
+           (unsigned long long)asked,(unsigned long long)adopted,polls);
+    assert(r==1 && (changes&CIUKI_PROFILE_HISTORY_CHANGED) && asked<50 && adopted>=200);
+    other_window(profile,"https://while-locked-sync.test/",NULL);
+    holder=hold_lock(profile,300);
+    t0=ms_now();
+    assert(ciuki_profile_changed()==1);
+    struct internet_profile_lock lock;assert(!ciuki_profile_transaction_begin(&lock));internet_profile_unlock(&lock);
+    assert(!ciuki_profile_history_reload());
+    uint64_t sync=ms_now()-t0;reap(holder);
+    printf("synchronous reload (before round 4) while the lock is held: %llu ms on the calling thread\n",(unsigned long long)sync);
+    assert(sync>=200);
+    /* 7. a save asked for while a check runs is folded and started after it */
+    assert(!ciuki_profile_refresh_async() && ciuki_profile_history_busy());
+    assert(!ciuki_profile_visit("https://folded-into-check.test/") && !ciuki_profile_history_save_async());
+    assert(refresh_done(&changes)==1);
+    while(ciuki_profile_history_busy())(void)poll_done();
+    assert(contains("folded-into-check.test"));
+    ciuki_profile_refresh_stats_get(&st);
+    printf("refresh stats: started=%llu unchanged=%llu adopted=%llu bookmarks=%llu failed=%llu own_tokens=%llu max_us=%llu\n",
+           (unsigned long long)st.started,(unsigned long long)st.unchanged,(unsigned long long)st.adopted,(unsigned long long)st.bookmarks,
+           (unsigned long long)st.failed,(unsigned long long)st.own_tokens,(unsigned long long)st.max_us);
+    puts("PASS browser area round 4 profile refresh: another window's change read on a thread of its own, bookmarks re-read only when replaced, own saves not reloaded, cross-window clear, no UI wait for a held lock (sync control waits), a save folded behind a check");
+}
 int main(int argc,char **argv)
 {
     assert(argc==2 && !ciuki_profile_init(argv[1]));
@@ -163,5 +257,6 @@ int main(int argc,char **argv)
         assert(system(command)!=0);
     }
     async_saves(argv[1]);
+    async_refresh(argv[1]);
     ciuki_profile_fini();puts("NetSurf profile: retention, restart, escaping, corrupt input and atomic ENOSPC/rename failure passed");fflush(stdout);return 0;
 }
