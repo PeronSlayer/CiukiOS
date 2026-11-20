@@ -49,7 +49,13 @@ struct xddx_screen {
  * the loop. engine: past the budget the wait latches a fault; otherwise (a
  * retrace wait) it continues, as upstream does after its own spin limit, and
  * `toggle` alternates so that both edges are seen. */
-struct xddx_wait { uint32_t offset; uint8_t width; bool engine; uint32_t done, toggle; };
+struct xddx_wait { uint32_t offset; uint8_t width; bool engine; uint32_t done, toggle; uint8_t group; };
+/* group: nonzero when a driver's wait loop alternates between several status
+ * registers (xf86-video-mach64 ATIMach64PollEngineStatus reads FIFO_STAT then
+ * GUI_STAT on chips before the 264VT-B). Consecutive reads of entries with
+ * the same group are one wait and share one budget. Port-decoded status
+ * registers use offset XDDX_WAIT_PORT | port (polled through inb/inl). */
+#define XDDX_WAIT_PORT 0x80000000u
 struct xddx_driver {
     DriverPtr driver;
     const struct xddx_wait *waits;
@@ -62,7 +68,24 @@ struct xddx_driver {
     void (*generation_end)(ScrnInfoPtr, bool failed_start);
     /* Last framebuffer row the engine may draw to (XAA's screen clip). */
     int (*last_row)(ScrnInfoPtr);
+    /* Optional (fx-gap61 mach64ddx2): true while the driver keeps the
+     * firmware's scanout (mode, DAC, blanking) as the platform found it. The
+     * server then skips its own colormap install and screen-saver unblank
+     * after ScreenInit/EnterVT, which only a programmed mode needs. */
+    bool (*scanout_kept)(void);
 };
+/* Link-time hooks of a driver port (fx-gap61 tdfxddx). xserver.c holds weak
+ * defaults; a port that needs one defines it in its own port source, inside
+ * its own combined object (build.py), so no other port and no positional
+ * initialiser of the records above changes.
+ *   xddx_wait_answer   the value that ends an expired wait (default: done);
+ *                      xf86-video-tdfx's command FIFO read pointer must equal
+ *                      the driver's write pointer for TDFXMakeSpace;
+ *   xddx_driver_modules NULL-terminated names of further registration-only
+ *                      server modules xf86LoadSubModule reports present
+ *                      (xf86-video-tdfx fails PreInit without "ddc"). */
+uint32_t xddx_wait_answer(const struct xddx_wait *);
+const char *const *xddx_driver_modules(void);
 struct xddx {
     const struct xddx_driver *driver;
     const struct xddx_services *sv;
@@ -83,6 +106,9 @@ struct xddx {
     bool poll_expired, toggle;
     const char *fault;
     unsigned engine_timeouts, retrace_timeouts, messages;
+    unsigned bios_bytes; /* video BIOS image given to the driver (xddx_video_bios) */
+    unsigned config_writes; /* PCI configuration writes refused (fx-gap61 tdfxddx) */
+    bool subsystem_valid;   /* xddx_subsystem: dev.subvendor_id/subdevice_id are known */
     int private_indexes;
     void *blocks; /* live X allocations */
     unsigned long alloc_owner; /* screen configuration (index + 1) new blocks belong to */
@@ -100,4 +126,14 @@ void xddx_reset_server(void);
 void xddx_free_all(void);
 void xddx_free_owner(unsigned long owner);
 void xddx_forget_screen(int index);
+/* Every server request starts its status waits afresh (fx-gap61 tdfxddx):
+ * a driver whose engine commands go to a command FIFO in video memory polls
+ * the same status registers in consecutive requests with no register access
+ * in between. */
+void xddx_wait_begin(void);
+/* The PCI subsystem ids of the opened device, before its first enter
+ * (fx-gap61 tdfxddx): pciaccess matching of driver tables that name a
+ * subdevice (xf86-video-tdfx Voodoo3 2000/3000). Without it only
+ * PCI_MATCH_ANY subsystem entries match. */
+void xddx_subsystem(struct xddx *, uint16_t subvendor, uint16_t subdevice);
 #endif

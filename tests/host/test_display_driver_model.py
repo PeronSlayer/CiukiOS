@@ -66,11 +66,13 @@ class DisplayDriverTests(unittest.TestCase):
         video=ROOT/'src/kernel/drivers/video'
         hooks={p.relative_to(video).as_posix() for p in video.glob('*/*.c')
                if re.search(r'\.stretch_rect\s*=', p.read_text())}
-        self.assertEqual(hooks, {'tdfx/engine.c'})
-        engine=(video/'tdfx/engine.c').read_text()
-        self.assertIn('.command_features=command_features',engine)
-        self.assertIn('CIUKI_CAP_STRETCH',engine)
-        print('STRETCH operation tables: only qualified 3dfx row replication; other families absent PASS')
+        # fx-gap61 (tdfxddx): the 3dfx 2D owner is the X.Org DDX
+        # (xf86-video-tdfx 1.5.0), whose XAA has no stretch blit; the
+        # Haiku-derived row-replication engine that was the only STRETCH
+        # implementation is retired, and no family offers it.
+        self.assertEqual(hooks, set())
+        self.assertFalse((video/'tdfx/engine.c').exists())
+        print('STRETCH operation tables: no family offers STRETCH (software path) PASS')
 
     def test_integrated_nomination_tables(self):
         # Check the production build graph, not a second hand-maintained list.
@@ -301,7 +303,7 @@ class DisplayDriverTests(unittest.TestCase):
             'drivers/video/sis/register.c',
             'drivers/video/swdib.c',
             'drivers/video/tdfx/driver.c',
-            'drivers/video/tdfx/engine.c',
+            'drivers/video/tdfx/ddx.c',
             'drivers/video/trident/driver.c',
             'drivers/video/trident/engine.c',
             'drivers/video/unichrome/driver.c',

@@ -1,0 +1,45 @@
+kept 0005 1024x768x16 attach 228b46311070c1ac
+kept 0005 1024x768x16 2D 7dc4160cb3feeb66
+kept 0005 1024x768x16 cursor b09e41a1795ec530
+kept 0005 1024x768x16 DPMS 2e0d2c220c2d3ba7
+kept 0005 1024x768x16 FIFO hand-over 7affa3c5961c9b7e
+kept 0005 1024x768x16 LeaveVT aa6349ea35dac0dc
+kept 0005 1024x768x16 re-attach 7f2d5023781f2414
+kept 0005 1024x768x16 application mode 17849f5d82f6c929
+kept 0005 1024x768x16 application LeaveVT 5a7f358fad0f462e
+kept 0005 1024x768x16 final LeaveVT 8ea771ed2055e711
+kept 0005 1024x768x32 attach 39ec2da860e3c43c
+kept 0005 1024x768x32 2D 7dc4160cb3feeb66
+kept 0005 1024x768x32 cursor a7819fd8bc521098
+kept 0005 1024x768x32 DPMS 2e0d2c220c2d3ba7
+kept 0005 1024x768x32 FIFO hand-over 7affa3c5961c9b7e
+kept 0005 1024x768x32 LeaveVT 1cfbbed66ede1fe4
+kept 0005 1024x768x32 re-attach 69b7a0591b80e2d4
+kept 0005 800x600x8 attach ab75f3b5b9a02db9
+kept 0005 800x600x8 2D 7dc4160cb3feeb66
+kept 0005 800x600x8 DPMS 2e0d2c220c2d3ba7
+kept 0005 800x600x8 FIFO hand-over 7affa3c5961c9b7e
+kept 0005 800x600x8 LeaveVT 2575de3028aac4f4
+kept 0005 800x600x8 re-attach 96aca371f74acf79
+kept 0003 800x600x16 attach 43614a898ce4622c
+kept 0003 800x600x16 2D 7dc4160cb3feeb66
+kept 0003 800x600x16 cursor b09e41a1795ec530
+kept 0003 800x600x16 DPMS 2e0d2c220c2d3ba7
+kept 0003 800x600x16 FIFO hand-over 60ee4783aefa1120
+kept 0003 800x600x16 LeaveVT aa6349ea35dac0dc
+kept 0003 800x600x16 re-attach 0f3e4608a5ab4f0a
+kept 0003 800x600x16 application mode 9b5fb60aba30cf91
+kept 0003 800x600x16 application LeaveVT 0e942a1f2488eb78
+kept 0003 800x600x16 final LeaveVT b90733b678977607
+kept 0009 1280x1024x16 attach 9a1661c65690777f
+kept 0009 1280x1024x16 2D 25880e4bd0bf3a21
+kept 0009 1280x1024x16 cursor b09e41a1795ec530
+kept 0009 1280x1024x16 DPMS 2e0d2c220c2d3ba7
+kept 0009 1280x1024x16 FIFO hand-over 30c425d401f70fed
+kept 0009 1280x1024x16 LeaveVT 034235641bd920ac
+kept 0009 1280x1024x16 re-attach 12d0edeb28d35bf3
+kept 0009 1280x1024x16 application mode 28025071f05cdb6d
+kept 0009 1280x1024x16 application LeaveVT 0c38c917dc7ad2bf
+kept 0009 1280x1024x16 final LeaveVT 253354bcb84a75a2
+refused frame refused c660f0e5f74db331
+engine hang hang 7315ea3df1b5ad8f

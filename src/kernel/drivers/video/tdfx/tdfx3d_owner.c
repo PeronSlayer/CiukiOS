@@ -52,9 +52,24 @@ static void memory_write(void *ctx,uint32_t at,uint32_t v,unsigned b)
     if (b==2) *(volatile uint16_t *)p=(uint16_t)v;
     else *(volatile uint32_t *)p=v;
 }
-static int enter(void *ctx,uint32_t generation) { (void)ctx; return fbdev_render3d_enter(generation); }
+/* fx-gap61 tdfxddx: inside the presenter's 3D section the 2D owner's (the
+ * X.Org DDX's) command FIFO is drained and shut down, and installed again
+ * before the presenter resumes: the register sequences below use direct
+ * register writes only, as they did before the DDX owned the 2D engine. */
+static int enter(void *ctx,uint32_t generation)
+{
+    (void)ctx;
+    int e=fbdev_render3d_enter(generation);
+    if (!e && engine && engine->fifo_release && (e=engine->fifo_release(engine))) fbdev_render3d_leave();
+    return e;
+}
 static void leave(void *ctx)
-{ (void)ctx; if (device.cpu_idle && !device.lost) engine->cpu_safe=true; fbdev_render3d_leave(); }
+{
+    (void)ctx;
+    if (device.cpu_idle && !device.lost) engine->cpu_safe=true;
+    if (engine->fifo_reclaim && engine->fifo_reclaim(engine)) tdfx_engine_quarantine(engine,"fifo_reclaim");
+    fbdev_render3d_leave();
+}
 static void yield_cpu(void *ctx) { (void)ctx; kpreempt_point(); }
 static void quarantine(void *ctx)
 {
@@ -262,7 +277,11 @@ static void qualification(void *arg)
     for (unsigned unit=0;unit<2;unit++) {
         uint32_t base=0x80020u+unit*0x30u;
         uint32_t size=e->io.read(e->io.ctx,base+4),depth=e->io.read(e->io.ctx,base+0x24);
-        if (size==UINT32_MAX || depth==UINT32_MAX || (size&(1u<<8)) || depth) { refused(pci,"inherited_fifo",-EOPNOTSUPP); return; }
+        if (size==UINT32_MAX || depth==UINT32_MAX) { refused(pci,"inherited_fifo",-EOPNOTSUPP); return; }
+        /* FIFO 0 enabled by the 2D owner itself (the DDX) is lent for each
+         * register section (enter/leave); any other producer is refused. */
+        if (unit==0 && e->fifo_release) continue;
+        if ((size&(1u<<8)) || depth) { refused(pci,"inherited_fifo",-EOPNOTSUPP); return; }
     }
     engine=e;
     uint64_t started=now(0);

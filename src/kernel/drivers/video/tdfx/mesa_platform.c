@@ -68,25 +68,42 @@ static void lost(void *ctx)
         tdfx_engine_quarantine(platform.engine, "mesa_fifo_failure");
     }
 }
+/* fx-gap61 tdfxddx: the 2D owner (the X.Org DDX) keeps command FIFO 0
+ * installed between 2D requests; it is drained and shut down for each
+ * submission or copy below and installed again afterwards. */
+static int lend(void)
+{
+    struct tdfx_engine *e = platform.engine;
+    return e->fifo_release ? e->fifo_release(e) : 0;
+}
+static int give_back(void)
+{
+    struct tdfx_engine *e = platform.engine;
+    return e->fifo_reclaim ? e->fifo_reclaim(e) : 0;
+}
 static int submit(void *ctx, const struct tdfx_mesa_config *c, const uint32_t *w, uint32_t n)
 {
     if (!valid()) return -EACCES;
+    if (lend()) { lost(ctx); return -EIO; }
     platform.engine->cpu_safe = false;
     int e = tdfx_fifo_submit(&fifo_io, c, w, n, &platform.stats);
     if (e || platform.lost) { lost(ctx); return e ? e : -EIO; }
     platform.engine->cpu_safe = true;
+    if (give_back()) { lost(ctx); return -EIO; }
     return 0;
 }
 static int memory(void *ctx, uint32_t at, void *data, uint32_t bytes, int write)
 {
     (void)ctx;
     if (!valid() || !inside(at, bytes)) return -EINVAL;
+    if (lend()) { lost(ctx); return -EIO; }
     if (tdfx_fifo_busy(&fifo_io)) { lost(ctx); return -EIO; }
     volatile uint8_t *p = platform.linear + (at - platform.first);
     uint8_t *d = data;
     if (write) for (uint32_t i = 0; i < bytes; i++) p[i] = d[i];
     else for (uint32_t i = 0; i < bytes; i++) d[i] = p[i];
     platform.engine->io.drain(platform.engine->io.ctx);
+    if (give_back()) { lost(ctx); return -EIO; }
     return 0;
 }
 struct tdfx_mesa_owner *tdfx3d_mesa_owner(void *device)

@@ -1,0 +1,6 @@
+xf86-video-tdfx 1.5.0 (X.Org Foundation release), imported unmodified under
+upstream/. Copyright notices and permission terms: upstream/COPYING and the
+header of every source file (MIT/X11-style; Precision Insight, Inc.,
+Daryll Strauss; Red Hat, Inc. for compat-api.h). The CiukiOS files under ciuki/ are MIT (SPDX headers);
+ciuki/gen/tdfx_driver.c is a generated compilation view of
+upstream/src/tdfx_driver.c and carries its notice.

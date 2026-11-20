@@ -1,0 +1,101 @@
+# 3dfx DDX port (fx-gap61, lane tdfxddx)
+
+Directive `fx-gap61` (G5, owner 2026-11-19), AGENTS.md driver method rule 3:
+the 2D of a GPU family comes from its X.Org DDX, ported whole onto the shared
+`xddx` services. The 3dfx Banshee / Velocity / Voodoo3 / Voodoo4 / Voodoo5
+2D owner is now **xf86-video-tdfx 1.5.0**; the Haiku-derived engine of f2-117
+(`tdfx-2d.md`, `tdfx/engine.c`) is retired. The Mesa 7.11.2 tdfx driver over
+the Linux tdfx DRM module (fx-mesatdfx, family id 9) and the f7-28 owner run
+on the new owner record.
+
+## Sources (primary) and what they decided
+
+| Source | Decision |
+| --- | --- |
+| [xf86-video-tdfx 1.5.0](https://www.x.org/releases/individual/driver/xf86-video-tdfx-1.5.0.tar.bz2), SHA-256 `2f4580e1…78561` (same bytes from xorg.freedesktop.org; signed 2019-02-16) | The last release; libpciaccess probing with the per-board clock table; XAA; `compat-api.h` for the pre-1.13 server ABI the shared layer reproduces. Imported unmodified: `third_party/xf86-video-tdfx-1.5.0/` (`PATCHES.md` lists every adaptation). |
+| Its `configure.ac`, `src/Makefile.am` | The build: 8 sources, `tdfx_dri.c` only with the X DRI extension (absent). |
+| `tdfx_driver.c` (`TDFXPreInit`, `TDFXCountRam`, `TDFXInitChips`, `TDFXScreenInit`, `allocateMemory`, `TDFXModeInit`, `DoSave`/`DoRestore`, `CalcPLL`, `TDFXEnterVT`/`TDFXLeaveVT`, `TDFXDisplayPowerManagementSet`), `tdfx_priv.c` (command FIFO), `tdfx_accel.c` (XAA), `tdfx_hwcurs.c`, `tdfx_io.c`, `tdfxdefs.h`, `tdfx_priv.h` | Memory from the strapping registers through the BAR2 I/O block; BARs from configuration space; all 2D through command FIFO 0 in video memory; mode programming through VGA CRTC + `vidProcCfg`/PLL/DAC mode; DPMS through `dacMode` bits 1 and 3; 64x64 two-plane cursor with 64-bit interleave. |
+| [xorg-server 1.7.7](https://www.x.org/releases/individual/xserver/xorg-server-1.7.7.tar.bz2) (SHA-256 `54c4d32b…926ff`, as `xddx.md`): `hw/xfree86/common/xf86Mode.c` (`xf86CheckModeSize`, `xf86InitialCheckModeForDriver`), `mi/mibank.c` (`miScanLineWidth`), `ramdac/xf86HWCurs.c` (`RealizeCursorInterleave64`), `xaa/xaaBitOrder.c`, `mi/miline.h` | The server behaviour the shared layer now reproduces for this driver (below). |
+| Glide3x h5 `incsrc/h3defs.h`, `h3regs.h` (`third_party/glide3x`) | Independent cross-check of `vidProcCfg` bits (desktop tiled, overlay/interlace bits of `VIDPROCCFGMASK`), configuration registers (`cfgInitEnable`, `busSnoop1` on Banshee/Voodoo3 vs `cfgPciDecode` on VSA-100), command FIFO registers. |
+| PCI Firmware Specification 3.0 §5.1.1, Linux `drivers/pci/rom.c` | Validation of the C0000h video BIOS image (signature, PCIR, vendor, class). |
+| Windows 98 Resource Kit (read-only `build/rskt`), ch. 24 display drivers | Generic display path remains the fallback when a driver fails; monitor power through the display driver's DPMS states. No book text copied. |
+
+## Shape
+
+```
+display registry / fbdev ── tdfx/driver.c  leases, services, marker, quarantine, owner record, mode provider
+                             tdfx/ddx.c     event mapping (start=attach, stop=LeaveVT, 2D, cursor, DPMS, FIFO hand-over)
+                             ─ tdfx_port_* ─ third_party/xf86-video-tdfx-1.5.0/ciuki/tdfx_port.c
+                                              upstream/src/*.c (+ ciuki/gen/tdfx_driver.c)
+                                              xddx: xserver.c, server.c, softfloat.c, vgaHW.c, xaaROP.c
+tdfx/tdfx3d_owner.c, mesa_platform.c ── owner record (struct tdfx_engine) + fifo_release/fifo_reclaim
+```
+
+Build: `src/kernel/drivers/video/tdfx/build.py` → `tdfx_ddxport.o` exporting
+only `tdfx_port_*` (`scripts/build_kernel.py`, the shared xddx DDX loop).
+
+## Resources (driver.c)
+
+| Lease | Why (upstream) |
+| --- | --- |
+| BAR0, 2 MiB + 4 KiB (MMIO) | `TDFXMapMem` asks for 32 MiB; the driver reaches I/O registers, the command FIFO registers (80000h) and 2D (100000h) only through `reg_read/reg_write`, which bound the mapped window. The 3D owner shares it. |
+| BAR2, 256 ports | `tdfx_io.c` PIO access (`TDFXCountRam` at PreInit) and the VGA registers it decodes at B0h–DFh (`vgaHW` `PIOOffset = BAR2 − 300h`, `USE_PCIVGAIO` for video ABI < 12). |
+| VGA ports 3C0h–3DFh, 3B0h–3BBh | Exclusive VGA ownership while the DDX runs (an explicit mode disables legacy decode through `vgaInit0`). |
+| Port 80h, read only | `FLUSH_WCB()` on a FIFO wrap. |
+| BAR1 + top − 260 KiB (FIFO and cursor page) | The only part of video memory the driver dereferences (CiukiOS layout, `PATCHES.md` item 4). The 3D owner's heap ends below it (`engine.cursor_offset`). |
+| A0000h, 64 KiB (optional) | `vgaHWMapMem` on the primary adapter; without it the port runs as a secondary head. |
+| Configuration space (read) | `TDFXInitChips`, through the `config_read` service; writes refused. |
+| C0000h video BIOS image (read) | `rom` service (`pci_device_read_rom`, `xddx_video_bios`); xf86-video-tdfx 1.5.0 consumes it only through int10 soft boot (absent; CiukiOS binds the POSTed primary adapter) and the disabled `TDFXInitWithBIOSData`. Its validation is logged at start (`bios=`). |
+
+No PCI configuration writes, BAR sizing, bus mastering, interrupts or AGP.
+
+## Events
+
+| CiukiOS | DDX |
+| --- | --- |
+| driver start (after the activation marker) | `PciProbe` → `TDFXPreInit` → `TDFXScreenInit` with the firmware's mode **kept** (`tdfx_port_attach`): layout, `TDFXInitFifo`, `TDFXSave`, engine-only `TDFXModeInit`, XAA, cursor, Xv registration. A firmware frame that is not the validated screen is refused before any display register is written; then the firmware path stays. Activation probe (fill, copies, pattern, cursor registers) under `fbdev_accel_probe`; raster differences are diagnostics only. |
+| FILL / COPY / PATTERN, sync | XAA `SetupForSolidFill`/`ScreenToScreenCopy`/`Mono8x8PatternFill` (programmed origin), `TDFXSyncFifo`, all through command FIFO 0. |
+| cursor set/move/show | `RealizeCursorInterleave64` image at the cursor page, `TDFXSetCursorColors` (8-8-8; no hardware cursor at 8 bpp), `TDFXSetCursorPosition`, show/hide through `vidProcCfg` bit 27. |
+| DPMS | `TDFXDisplayPowerManagementSet` (`dacMode` bits 1/3). |
+| 3D owner section (`tdfx3d_owner.c` enter/leave, every Mesa submission and VRAM copy) | `fifo_release`: `TDFXSyncFifo` + `TDFXShutdownFifo`; `fifo_reclaim`: `TDFXInitFifo` (upstream's LeaveVT/EnterVT FIFO steps). 2D answers `-EBUSY` while lent. |
+| stop (mode change, exclusive lease, DOS full screen, shutdown) | 3D owner closed first, cursor hidden, `TDFXLeaveVT` (kept: engine state, cursor address, firmware `vidProcCfg`, FIFO off), leases released. |
+| application / DOS VBE mode (mode provider) | `tdfx_port_enter`: the kept screen is closed; `TDFXScreenInit`/`TDFXModeInit` program the legacy tuple (640x480, 800x600 at 8/16 bpp) with upstream's `CalcPLL`; the LFB is BAR1 + 0. Provider end: `TDFXLeaveVT` restores every saved register (VGA, PLL, DAC mode, CLUT, desktop). |
+| engine hang | xddx wait supervision: 500 ms, `engine_timeout`, quarantine; no leases released without an idle proof. |
+
+## Shared layer additions (xddx)
+
+On top of the xddx state of lane mach64ddx2 (adopted byte for byte, so both
+lanes merge cleanly in either order): the optional `config_read` service;
+link-time port hooks `xddx_wait_answer` and `xddx_driver_modules` with weak
+defaults (no record any other port initialises positionally changes);
+`xddx_subsystem` for subdevice matching; `xddx_wait_begin` at every server
+request; `pci_device_cfg_*`; a second non-write-combined mapping is video
+memory; `xf86CheckModeSize` memory check; `RealizeCursorInterleave64`; the
+programmed-origin 8x8 pattern call; `gettimeofday`, `currentTime` as a
+`TimeStamp`, `BlockHandler`/`WakeupHandler`, `miSetZeroLineBias`,
+`UpdateCurrentTime`, `XAAReverseBitOrder`, `xf86LoaderCheckSymbol`,
+`xf86InitInt10` (failed soft boot), `__floatsisf`. See `xddx.md`.
+
+## Decisions
+
+1. **Kept firmware scanout at boot**, explicit modes only for applications
+   and DOS VBE tuples (lead rule for this lane).
+2. **CiukiOS layout** (frame at 0, FIFO + cursor at the top): needed by (1)
+   and by the presenter's frame at BAR1.
+3. **Configuration writes refused**: for one chip they would only reproduce
+   the BIOS assignment; VSA-100 SLI boards are refused by the probe.
+4. **STRETCH dropped**: XAA has no stretch blit; the Haiku engine's
+   row-replication STRETCH was the only one; scaled commands use the
+   software path (`test_display_driver_model.py`).
+5. **Banshee (121a:0003), Velocity (0004) and Voodoo4 (0007)** are now
+   matched (upstream `tdfx_device_match`); 3D stays on 0005/0009 as before.
+
+## Host evidence
+
+`tests/host/test_tdfx_ddx.py` (integrity, model + 45 digests native and
+soft-float, target objects), `test_tdfx.py` (kernel glue on the model: leases,
+activation, refusals, failures, FIFO hand-over, stop, mode provider),
+`test_xddx.py` (four ports linked together), `test_s3virge_ddx.py`,
+`test_vesa_ddx.py`, `test_savage_ddx.py`, `test_tdfx3d*.py`,
+`test_mesa_tdfx*.py`, `test_display_driver_model.py`. Model evidence only;
+hardware qualification is the lead's (`docs/validation/fx-gap61-tdfxddx.md`).

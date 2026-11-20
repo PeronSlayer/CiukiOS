@@ -39,12 +39,25 @@ struct xddx_services {
     void (*reg_write)(void *, uint32_t offset, unsigned width, uint32_t value);
     uint8_t (*port_in)(void *, uint16_t port);
     void (*port_out)(void *, uint16_t port, uint8_t value);
+    /* Optional 32-bit port access (inl/outl) for drivers that program an
+     * I/O-decoded register block (xf86-video-mach64 block or sparse I/O).
+     * Same lease rules as port_in/port_out. When NULL the native profile
+     * performs four byte accesses in ascending address order. */
+    uint32_t (*port_in32)(void *, uint16_t port);
+    void (*port_out32)(void *, uint16_t port, uint32_t value);
     void (*delay_us)(void *, unsigned);
     uint64_t (*now_us)(void *);
     void *(*alloc)(void *, size_t);
     void (*free)(void *, void *, size_t bytes); /* exact alloc size */
     /* First `bytes` of the video BIOS image; negative errno when unavailable. */
     int (*rom)(void *, uint8_t *out, unsigned bytes);
+    /* Optional (fx-gap61 tdfxddx): one aligned dword of the driver's own PCI
+     * function's configuration space (offset < 256), for drivers that read
+     * their BARs and chip configuration registers there (xf86-video-tdfx
+     * TDFXInitChips). Negative errno: unavailable. Configuration writes are
+     * never offered: the PCI configuration belongs to the platform (BIOS
+     * assignment); the server refuses them (pci_device_cfg_write_u32). */
+    int (*config_read)(void *, unsigned offset, uint32_t *value);
     /* Optional. printf-style message and its arguments. Native services
      * consume floating conversions without formatting them; the firmware
      * profile's generated views use integer messages. Never use FPU printf. */

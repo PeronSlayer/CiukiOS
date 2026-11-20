@@ -63,6 +63,10 @@ int display_attempt_marker(struct vfs *v,const char *id,uint16_t vendor,uint16_t
     if (fail_marker) return -EIO;
     owner_marker=true; return 0;
 }
+static int lend_fifo(struct tdfx_engine *e)
+{ assert(e==&owner_engine && m.ddx_fifo==256); m.ddx_fifo=0; m.lends++; return 0; }
+static int return_fifo(struct tdfx_engine *e)
+{ assert(e==&owner_engine && !m.ddx_fifo); m.ddx_fifo=256; m.returns++; return 0; }
 void tdfx_engine_quarantine(struct tdfx_engine *e,const char *why)
 { assert(e==&owner_engine && why); e->active=e->cpu_safe=false; e->quarantined=true; m.quarantines++; }
 void kpreempt_point(void) { assert(m.locks==m.unlocks); }
@@ -105,6 +109,11 @@ int main(int argc,char **argv)
     if (strstr(scenario,"pixels")) m.drop=true; /* fx-3dquar: restored engine, wrong pixels */
     if (strstr(scenario,"format")) owner_engine.fb.red_pos=0;
     if (strstr(scenario,"fifo")) m.inherited_fifo=256;
+    if (strstr(scenario,"ddx")) {
+        /* fx-gap61 tdfxddx: the 2D owner keeps FIFO 0 enabled between its
+         * requests and lends it for each 3D register section. */
+        m.ddx_fifo=256; owner_engine.fifo_release=lend_fifo; owner_engine.fifo_reclaim=return_fifo;
+    }
     if (strstr(scenario,"noopt")) g_boot.options[0]=0;
     struct vfs vfs={0};
     if (strstr(scenario,"delayed")) {
@@ -133,7 +142,8 @@ int main(int argc,char **argv)
         free(s); puts("PASS 3dfx marker persistence is diagnostic, functional admission preserved"); return 0;
     }
     bool forced=strstr(scenario,"forced")!=0;
-    bool good=forced || !strcmp(scenario,"h3-success") || !strcmp(scenario,"h5-success") || !strcmp(scenario,"h5-2dloss") || !strcmp(scenario,"h5-delayed");
+    bool good=forced || !strcmp(scenario,"h3-success") || !strcmp(scenario,"h5-success") || !strcmp(scenario,"h5-2dloss") || !strcmp(scenario,"h5-delayed") ||
+        !strcmp(scenario,"h5-ddx") || !strcmp(scenario,"h3-ddx");
     if (good) {
         assert(!result && m.draws>0 && m.checks2d>0 && marker_starts==2 && marker_clears==1 && owner_marker);
         struct ciuki_r3d_caps caps; render3d_backend_caps(s,&caps); assert(caps.features);
@@ -170,6 +180,7 @@ int main(int argc,char **argv)
         if (fail_clear) assert(owner_marker && !m.quarantines);
     }
     assert(!live_allocs && !pins && m.locks==m.unlocks);
+    if (owner_engine.fifo_release) assert(m.lends && m.lends==m.returns && m.ddx_fifo==256);
     free(s); printf("PASS real owner %s claims=%u marker_starts=%u marker_clears=%u draws=%u 2d_checks=%u revokes=%u\n",scenario,claim_count,marker_starts,marker_clears,m.draws,m.checks2d,revokes);
     return 0;
 }
