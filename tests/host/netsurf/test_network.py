@@ -615,6 +615,58 @@ class NetworkTests(unittest.TestCase):
                 self.assertLess(slice_max,32000)
             self.browser("/fx24/costly.html",mode="browser-slow-ui",scheme="https",inspect=inspect,extra_env={"CIUKI_FIXTURE_SITE":site})
 
+    def test_https_pump_budget(self):
+        """fx-nsresponsive round 4 (round 3's remaining gap: no host fixture
+        replayed HTTPS for the pump budget). T23 da2b6d17: one fetch pump took
+        575 ms while Wikipedia's style sheets and scripts arrived over TLS.
+        Here eight gzip-encoded style sheets of about 30 KB arrive over
+        HTTPS (BearSSL, the lwIP host stack) on the two connections NetSurf
+        opens to one host, on the T23 model (UI-thread CPU x32). After
+        CIUKI_PUMP_BUDGET_NS of a pump phase the remaining connections wait
+        for the next turn (net.c); CIUKI_NETSURF_PUMP_BUDGET=0, the code
+        before round 3 in the same binary, serves every connection in one
+        pump phase and fails the bound."""
+        import re,random
+        with tempfile.TemporaryDirectory(dir=OUT) as site:
+            rnd=random.Random(7)
+            for n in range(8):
+                rules=[f".s{n}c{i} .d{i % 37} > a:hover, #p{i} li.t{i % 11}{{color:#{rnd.randrange(1 << 24):06x};"
+                       f"margin:{i % 9}px {i % 5}px;padding:{i % 7}px;border:1px solid #{rnd.randrange(1 << 24):06x}}}"
+                       for i in range(250)]
+                (Path(site) / f"sheet{n}.css").write_text("\n".join(rules))
+            (Path(site) / "pump.html").write_text("<!doctype html><title>Pump</title>"+
+                "".join(f'<link rel="stylesheet" href="sheet{n}.css">' for n in range(8))+"<h1>Ciuki</h1><p>style sheets over TLS</p>")
+            def run(budget):
+                env={"CIUKI_FIXTURE_SITE":site,"CIUKI_NETSURF_CPU_CLOCK":"1",**({} if budget else {"CIUKI_NETSURF_PUMP_BUDGET":"0"})}
+                result=self.browser("/fx24/pump.html",mode="browser-slow-ui",scheme="https",extra_env=env)
+                records=self.fetch_records(result)
+                for n in range(8):
+                    self.assertTrue(any(f"/fx24/sheet{n}.css stage=done code=200 " in line for line in records),"\n".join(records))
+                work=re.search(r"\[netsurf\] work (.*)",result.stderr)
+                turns=re.search(r"\[netsurf\] turns (.*)",result.stderr)
+                self.assertTrue(work and turns,result.stderr[-3000:])
+                fields={k:int(v) for k,v in re.findall(r"(\w+)=(\d+)",work[1]+" "+turns[1])}
+                print(("pump budget" if budget else "pump budget off (before)")+": "+" ".join(
+                    f"{k}={fields[k]}" for k in ("pump_deferrals","pump_phase_max_us","pump_max_us","tls_us","css_us","max_us","over","slices")),flush=True)
+                return fields
+            new,old=run(True),run(False)
+            # TLS records were decrypted on the UI thread and charged to it.
+            self.assertGreater(new["tls_us"],0)
+            # The budget deferred connections; a phase still finishes the
+            # connection it started (one 16 KiB wire slice).
+            self.assertGreater(new["pump_deferrals"],0)
+            self.assertLessEqual(new["pump_phase_max_us"],old["pump_phase_max_us"])
+            # Every TLS record ends at a slice point (round 4), so pump phases
+            # are sliced. The longest pump turn left is the handshake's
+            # public-key step inside BearSSL (one call, 60-70 ms here: this
+            # fixture is built with ASan/UBSan, roughly three times every
+            # cost of the x32 model); the per-turn bounds are those of the
+            # release twin (test_responsive.py SliceTests).
+            self.assertGreater(new["slices"],0)
+            # Negative control (the same binary, budget off): no connection
+            # was deferred, every one was served in the pump phase it was due.
+            self.assertEqual(old["pump_deferrals"],0)
+
     def test_navigation_during_blocked_lookup(self):
         self.browser("/",mode="browser-blocked",host="blocked.example",expected="fixture_navigation_blocked=1 completed=1 late_ignored=1")
 

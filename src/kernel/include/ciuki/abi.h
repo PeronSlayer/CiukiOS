@@ -779,6 +779,13 @@ struct ciuki_npipe_args {
  * create no reverse dependency. Unprivileged; does not alter the payload.
  * Framed services/readiness channels reject it (their boundary is explicit). */
 #define CIUKI_CHANNEL_REPLY 16u
+/* fx-nsresponsive round 4: one-way notification (input, configure, frame
+ * and present acknowledgements of the desktop): delivery creates no request
+ * credit, so the sender's later read or poll wait lends its priority to the
+ * receiver only for requests that expect a reply. Received like an unmarked
+ * message. Unprivileged (it can only decline a donation); not with
+ * CIUKI_CHANNEL_REPLY; framed services/readiness channels reject it. */
+#define CIUKI_CHANNEL_NOTIFY 32u
 #define CIUKI_INPUT_KEY 1
 #define CIUKI_INPUT_TEXT 2
 #define CIUKI_INPUT_MOTION 3

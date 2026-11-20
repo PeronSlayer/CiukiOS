@@ -12,7 +12,7 @@ struct bc_entry {
 	int strict;
 	char name[CIUKI_JS_NAME_MAX + 1];
 	size_t size;		/* bytecode bytes */
-	uint8_t bytes[];
+	uint8_t bytes[];	/* the bytecode, then the source text (len bytes) */
 };
 struct ciuki_js_job {
 	struct ciuki_js_job *next;
@@ -50,10 +50,33 @@ bool ciuki_js_background_enabled(void)
 	if (enabled < 0) enabled = bc_env("CIUKI_NETSURF_JS_BACKGROUND") && ciuki_js_cache_enabled();
 	return enabled;
 }
+/* fx-nsresponsive round 4: the lookup key's hash, eight bytes a step (a
+ * byte-wise FNV-1a of the 809 KB module batch cost about 30 ms of the T23
+ * model on the UI thread), with a slice point every 16 KiB. The hash only
+ * finds candidates: a hit also compares the whole text (bc_same), so two
+ * texts with one hash never share bytecode (round 3 trusted the 64-bit
+ * FNV-1a, which a page can collide on purpose, and inline scripts share
+ * names). */
+#ifdef CIUKI_JS_BYTECODE_TEST
+/* js_bytecode_test.c forces collisions with it. */
+uint64_t (*ciuki_js_test_hash)(const char *src, size_t len);
+#endif
 static uint64_t bc_hash(const char *src, size_t len)
 {
-	uint64_t h = 0xcbf29ce484222325ull;	/* FNV-1a 64 */
-	for (size_t i = 0; i < len; i++) { h ^= (unsigned char)src[i]; h *= 0x100000001b3ull; }
+	static unsigned slice_calls;
+	uint64_t h = 0xcbf29ce484222325ull ^ (uint64_t)len;
+	size_t i = 0;
+#ifdef CIUKI_JS_BYTECODE_TEST
+	if (ciuki_js_test_hash) return ciuki_js_test_hash(src, len);
+#endif
+	for (; i + 8 <= len; i += 8) {
+		uint64_t w;
+		memcpy(&w, src + i, 8);
+		h = (h ^ w) * 0x9e3779b97f4a7c15ull;
+		h ^= h >> 29;
+		if (!(i & 0x3fffu)) ciuki_turn_slice_every(&slice_calls, 0);
+	}
+	for (; i < len; i++) { h ^= (unsigned char)src[i]; h *= 0x100000001b3ull; }
 	return h;
 }
 static void bc_name(char out[CIUKI_JS_NAME_MAX + 1], const char *name)
@@ -63,13 +86,14 @@ static void bc_name(char out[CIUKI_JS_NAME_MAX + 1], const char *name)
 	if (n) memcpy(out, name, n);
 	out[n] = 0;
 }
-/* bc_lock held. Moves a hit to the front. */
-static struct bc_entry *bc_find(uint64_t hash, size_t len, int strict, const char *name)
+/* bc_lock held. Moves a hit to the front. The whole text must match. */
+static struct bc_entry *bc_find(uint64_t hash, size_t len, int strict, const char *name, const char *src)
 {
 	struct bc_entry **p;
 	for (p = &bc_list; *p; p = &(*p)->next) {
 		struct bc_entry *e = *p;
-		if (e->hash == hash && e->len == len && e->strict == strict && !strcmp(e->name, name)) {
+		if (e->hash == hash && e->len == len && e->strict == strict && !strcmp(e->name, name) &&
+		    !memcmp(e->bytes + e->size, src, len)) {
 			*p = e->next;
 			e->next = bc_list;
 			bc_list = e;
@@ -80,17 +104,26 @@ static struct bc_entry *bc_find(uint64_t hash, size_t len, int strict, const cha
 }
 /* Takes a copy of bytes; drops the least recently used beyond the budget.
  * False: not kept (larger than the whole cache, or no memory). */
-static bool bc_store(uint64_t hash, size_t len, int strict, const char *name, const uint8_t *bytes, size_t size)
+static bool bc_store(uint64_t hash, size_t len, int strict, const char *name, const uint8_t *bytes, size_t size,
+	const char *src)
 {
 	struct bc_entry *e, **p;
-	if (size > CIUKI_JS_CACHE_BYTES) return false;
-	e = malloc(sizeof(*e) + size);
+	if (size > CIUKI_JS_CACHE_BYTES || len > CIUKI_JS_CACHE_BYTES - size) return false;
+	e = malloc(sizeof(*e) + size + len);
 	if (!e) return false;
 	e->hash = hash; e->len = len; e->strict = strict; e->size = size;
 	bc_name(e->name, name);
 	memcpy(e->bytes, bytes, size);
+	/* fx-nsresponsive round 4: the reader checksums the whole buffer in one
+	 * loop before reading (3 MB for the 809 KB batch); this is process
+	 * memory from this process's own writer, so the entry carries the
+	 * value QuickJS-ng 0.18.0 reads as "no checksum" (JS_ReadObjectAtoms:
+	 * UINT32_MAX after the version byte). */
+	if (size >= 5) memset(e->bytes + 1, 0xff, 4);
+	memcpy(e->bytes + size, src, len);
+	size += len;	/* the budget counts the kept text too */
 	pthread_mutex_lock(&bc_lock);
-	if (bc_find(hash, len, strict, e->name)) {	/* stored meanwhile */
+	if (bc_find(hash, len, strict, e->name, src)) {	/* stored meanwhile */
 		pthread_mutex_unlock(&bc_lock);
 		free(e);
 		return true;
@@ -101,7 +134,7 @@ static bool bc_store(uint64_t hash, size_t len, int strict, const char *name, co
 	/* least recently used out (never the entry just kept) */
 	while (bc_stats.bytes > CIUKI_JS_CACHE_BYTES && bc_list && bc_list->next) {
 		for (p = &bc_list; (*p)->next; p = &(*p)->next) {}
-		bc_stats.bytes -= (*p)->size; bc_stats.entries--; bc_stats.evictions++;
+		bc_stats.bytes -= (*p)->size + (*p)->len; bc_stats.entries--; bc_stats.evictions++;
 		free(*p);
 		*p = NULL;
 	}
@@ -116,15 +149,16 @@ void ciuki_js_cache_stats_get(struct ciuki_js_cache_stats *out)
 }
 static void bc_job_put(struct ciuki_js_job *job);
 /* bc_lock held: the queued or running job for this text, if any. */
-static struct ciuki_js_job *bc_pending(uint64_t hash, size_t len, int strict, const char *name)
+static struct ciuki_js_job *bc_pending(uint64_t hash, size_t len, int strict, const char *name, const char *src)
 {
 	struct ciuki_js_job *job;
 	if (strict) return NULL;	/* the worker compiles sloppy-mode scripts only */
 	if (bc_running && !bc_running->abandoned && bc_running->hash == hash && bc_running->len == len &&
-	    !strcmp(bc_running->name, name))
+	    !strcmp(bc_running->name, name) && !memcmp(bc_running->src, src, len))
 		return bc_running;
 	for (job = bc_queue; job; job = job->next)
-		if (!job->abandoned && job->hash == hash && job->len == len && !strcmp(job->name, name))
+		if (!job->abandoned && job->hash == hash && job->len == len && !strcmp(job->name, name) &&
+		    !memcmp(job->src, src, len))
 			return job;
 	return NULL;
 }
@@ -143,13 +177,13 @@ static JSValue bc_lookup(JSContext *ctx, const char *src, size_t len, int strict
 	bc_name(key, name);
 	uint64_t hash = bc_hash(src, len);
 	pthread_mutex_lock(&bc_lock);
-	e = bc_find(hash, len, strict, key);
-	if (!e && (job = bc_pending(hash, len, strict, key)) != NULL) {
+	e = bc_find(hash, len, strict, key, src);
+	if (!e && (job = bc_pending(hash, len, strict, key, src)) != NULL) {
 		job->refs++;
 		bc_stats.joins++;
 		while (!job->done) pthread_cond_wait(&bc_done, &bc_lock);
 		bc_job_put(job);
-		e = bc_find(hash, len, strict, key);
+		e = bc_find(hash, len, strict, key, src);
 	}
 	if (e) {
 		/* Trusted: written by this process (quickjs.h JS_READ_OBJ_BYTECODE). */
@@ -168,7 +202,7 @@ static void bc_keep(JSContext *ctx, const char *src, size_t len, int strict, con
 	if (len < CIUKI_JS_CACHE_MIN || !ciuki_js_cache_enabled()) return;
 	bytes = JS_WriteObject(ctx, &size, code, JS_WRITE_OBJ_BYTECODE);
 	if (!bytes) { JS_FreeValue(ctx, JS_GetException(ctx)); return; }
-	(void)bc_store(bc_hash(src, len), len, strict, name, bytes, size);
+	(void)bc_store(bc_hash(src, len), len, strict, name, bytes, size, src);
 	js_free(ctx, bytes);
 }
 
@@ -225,7 +259,7 @@ static void *bc_worker(void *arg)
 				uint8_t *bytes = JS_WriteObject(ctx, &size, code, JS_WRITE_OBJ_BYTECODE);
 				JS_FreeValue(ctx, code);
 				if (bytes) {
-					ok = bc_store(job->hash, job->len, 0, job->name, bytes, size);
+					ok = bc_store(job->hash, job->len, 0, job->name, bytes, size, job->src);
 					js_free(ctx, bytes);
 				} else {
 					JS_FreeValue(ctx, JS_GetException(ctx));
@@ -256,6 +290,7 @@ static bool bc_worker_start(void)	/* bc_lock held */
 	pthread_attr_t attr;
 	int e;
 	if (bc_worker_started || bc_worker_failed) return bc_worker_started;
+	qm_progress_install();
 	pthread_attr_init(&attr);
 	pthread_attr_setstacksize(&attr, BC_WORKER_STACK);
 	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
@@ -273,7 +308,7 @@ struct ciuki_js_job *ciuki_js_compile_start(const uint8_t *src, size_t len, cons
 	bc_name(key, name);
 	uint64_t hash = bc_hash((const char *)src, len);
 	pthread_mutex_lock(&bc_lock);
-	if (bc_find(hash, len, 0, key)) {	/* compiled before: the UI thread reads it */
+	if (bc_find(hash, len, 0, key, (const char *)src)) {	/* compiled before: the UI thread reads it */
 		pthread_mutex_unlock(&bc_lock);
 		return NULL;
 	}
@@ -282,7 +317,15 @@ struct ciuki_js_job *ciuki_js_compile_start(const uint8_t *src, size_t len, cons
 	if (!job) return NULL;
 	job->src = malloc(len + 1);
 	if (!job->src) { free(job); return NULL; }
-	memcpy(job->src, src, len);
+	/* fx-nsresponsive round 4: 64 KiB at a time with a UI slice point
+	 * between (the first touch of a fresh 809 KB copy is 12 ms of the T23
+	 * model on the host). */
+	for (size_t at = 0; at < len; at += 65536) {
+		static unsigned slice_calls;
+		size_t n = len - at < 65536 ? len - at : 65536;
+		memcpy(job->src + at, src + at, n);
+		ciuki_turn_slice_every(&slice_calls, 0);
+	}
 	job->src[len] = 0;
 	job->len = len;
 	job->hash = hash;

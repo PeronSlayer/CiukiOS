@@ -27,6 +27,7 @@ extern int ciuki_chrome_caret_timeout(int) __attribute__((weak));
 /* fx-nsresponsive: the blocking wait is not part of a turn (responsive.c);
  * weak, so the surface library links into host tests without the frontend. */
 extern void ciuki_turn_mark(enum ciuki_turn_phase) __attribute__((weak));
+extern bool (*ciuki_turn_reader)(void) __attribute__((weak));
 /* fx-nsresponsive round 2: the front end's pans (gui.c fb_pan, patch 0061). */
 extern void ciuki_pan_stats(uint64_t *pans,uint64_t *sticky_pans,uint64_t *sticky_px,uint64_t *repaints) __attribute__((weak));
 /* fx-nsresponsive round 2: what reached the desktop while the browser was in
@@ -175,6 +176,15 @@ static void pump(void)
     while(ciuki_browser_held_room(s) && receive(s,&p))
         if(!ciuki_browser_hold(s,&p))break;
 }
+/* fx-nsresponsive round 4: the slice points' channel read (responsive.h);
+ * none inside the surface's own input dispatch. */
+static bool slice_read(void)
+{
+    struct ciuki_browser_surface *s=ciuki_browser_active;
+    if(!s || s->in_input || s->closed)return false;
+    pump();
+    return true;
+}
 static int defaults(nsfb_t *fb)
 { fb->width=ciuki_browser_web() ? (int)ciuki_web_component.width : 800;fb->height=ciuki_browser_web() ? (int)ciuki_web_component.height : 542;fb->format=NSFB_FMT_XRGB8888;select_plotters(fb);return 0; }
 /* fx-deskaccel round 3: libnsfb's generic copy (plot/generic.c copy, the
@@ -222,12 +232,12 @@ static int initialise(nsfb_t *fb)
     if(ciuki_browser_open(s,&ops,channel,fb->width,fb->height+CIUKI_BROWSER_TOP+CIUKI_BROWSER_STATUS)) { free(s);return -1; }
     fb->surface_priv=ciuki_browser_active=s; bind_surface(fb,s);
     du_clip_bind(clipboard_rpc,s);
-    ciuki_chrome_init(s);ciuki_ui_pump=pump;return 0;
+    ciuki_chrome_init(s);ciuki_ui_pump=pump;if(&ciuki_turn_reader)ciuki_turn_reader=slice_read;return 0;
 }
 static int finalise(nsfb_t *fb)
 {
     struct ciuki_browser_surface *s=fb->surface_priv;
-    ciuki_ui_pump=NULL;
+    ciuki_ui_pump=NULL;if(&ciuki_turn_reader)ciuki_turn_reader=NULL;
     du_clip_bind(NULL,NULL);
     if(s) { ciuki_chrome_release();ciuki_browser_close(s);free(s); }
     ciuki_browser_active=NULL;fb->ptr=NULL;fb->surface_priv=NULL;return 0;

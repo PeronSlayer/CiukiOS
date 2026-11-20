@@ -17,6 +17,7 @@ extern int fake_closed_peer;
 extern struct ciuki_message fake_messages[2048];
 extern int fake_destinations[2048];
 extern uint32_t fake_send_flags[2048];
+extern unsigned fake_notify_sends, fake_request_sends; /* fx-nsresponsive round 4 */
 extern struct ciuki_rect fake_rects[64];
 extern int fake_present_surfaces[64];   /* the surface of each fake_rects entry */
 void fake_reset(void);

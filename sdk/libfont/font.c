@@ -215,6 +215,13 @@ static int initialise(struct ciuki_font_face *f)
     font_name(f, 1, f->metrics.family); font_name(f, 2, f->metrics.style);
     return 0;
 }
+/* fx-nsresponsive (browser area round 2): <ciuki/font.h>. NetSurf's UI
+ * slice point. A glyph loaded into a cache (FT_Load_Glyph with hinting) is
+ * 0.1-0.3 ms of the T23 model, so a measurement of a long run of new glyphs
+ * (a paragraph's max-content width) was 5-8 ms in one call: the hook runs
+ * after every glyph load and every 64 glyphs of a run. */
+void (*ciuki_font_progress)(void);
+static inline void loaded(void) { if (ciuki_font_progress) ciuki_font_progress(); }
 /* fx-11: the face is read with one read(2) per FONT_READ_MAX bytes (the
  * kernel's CIUKI_IO_MAX), never through stdio. Ciuki's newlib is built with
  * HAVE_BLKSIZE, so a buffered fread refills st_blksize bytes per read(2), and
@@ -379,6 +386,7 @@ static struct cache_entry *cached(struct ciuki_font_face *f, unsigned glyph, uns
     FT_Error error = FT_Load_Glyph(f->ft, glyph, FT_LOAD_NO_BITMAP | (f->linear ? FT_LOAD_TARGET_LIGHT : FT_LOAD_TARGET_NORMAL));
     if (!error && phase && f->ft->glyph->format == FT_GLYPH_FORMAT_OUTLINE) FT_Outline_Translate(&f->ft->glyph->outline, (FT_Pos)(phase * 64 / PHASES), 0);
     if (!error) error = FT_Render_Glyph(f->ft->glyph, FT_RENDER_MODE_NORMAL);
+    loaded();
     if (error || f->allocation_failed) { face_error(f, error); return NULL; }
     FT_GlyphSlot slot = f->ft->glyph;
     FT_Bitmap *b = &slot->bitmap;
@@ -410,6 +418,7 @@ static int metrics(struct ciuki_font_face *f, unsigned glyph, unsigned size, int
         if (set_size(f, size)) return -1;
         f->allocation_failed = 0;
         FT_Error error = FT_Load_Glyph(f->ft, glyph, FT_LOAD_NO_BITMAP | (f->linear ? FT_LOAD_TARGET_LIGHT : FT_LOAD_TARGET_NORMAL));
+        loaded();
         if (error || f->allocation_failed) return face_error(f, error);
         FT_GlyphSlot slot = f->ft->glyph;
         if (glyph_advance(f, slot) < INT32_MIN || glyph_advance(f, slot) > INT32_MAX) return fail(EOVERFLOW);
@@ -669,6 +678,7 @@ static int run(struct ciuki_font_face *f, unsigned size, const char *text, size_
     if (!f->linear) origin = 0;
     int64_t pen = origin; FT_Pos previous_rsb = 0; int previous = -1, result = 0;
     int previous_source = -1;
+    unsigned glyphs = 0;
     while (length) {
         uint32_t cp = decode(&s, &length);
         struct ciuki_font_face *face = f;
@@ -718,6 +728,7 @@ static int run(struct ciuki_font_face *f, unsigned size, const char *text, size_
     glyph_done:
         if (face != f) pthread_mutex_unlock(&face->mutex);
         if (result) break;
+        if (!(++glyphs & 63)) loaded();
     }
     if (!result && (pen < INT32_MIN || pen > INT32_MAX)) result = fail(EOVERFLOW);
     if (!result) *out = (int32_t)(pen - origin);

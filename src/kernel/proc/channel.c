@@ -128,17 +128,23 @@ static void channel_reading_done(struct channel *c, unsigned side)
     channel_receive_owners(c);
     irq_restore(f);
 }
-static void channel_sent(struct channel *c, unsigned side, bool reply)
+static void channel_sent(struct channel *c, unsigned side, bool reply, bool notify)
 {
     /* Unmarked sends can be notifications, requests or duplex callbacks.
      * Only an actual read wait installs donation. An explicit ordinary RPC
      * reply ends one peer credit at enqueue and earns no reverse credit:
      * an idle server must not lend its priority to a CPU-bound client.
+     * An explicit notification (fx-nsresponsive round 4) earns no credit
+     * either: the desktop's poll after forwarding input or acknowledging a
+     * frame does not wait for that client, and lent the compositor's level
+     * to a CPU-bound browser (T23 da2b6d17: 1,897 inheritances, NetSurf's
+     * below-normal background step lifted back to 9). Windows 98 has no
+     * priority inheritance for posted messages or painting either.
      * Framed services already have their complete-reply boundary. */
     if (!c->service) {
         if (reply) {
             if (c->outbound[side^1]) c->outbound[side^1]--;
-        } else if (c->outbound[side] != UINT32_MAX) c->outbound[side]++;
+        } else if (!notify && c->outbound[side] != UINT32_MAX) c->outbound[side]++;
     }
     channel_receiving(c, side);
 }
@@ -469,9 +475,11 @@ int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags
     struct desktop_description *d = desktop_fd(p, fd);
     if (!d || d->kind != DESKTOP_CHANNEL || channel_is_pipe(d)) return -EBADF;
     if (!security_process_live(p) || !security_subject_matches(d->u.endpoint.channel->subjects[d->u.endpoint.side], p)) return -EACCES;
-    if (flags & ~(DONTWAIT | CIUKI_CHANNEL_FOCUS | CIUKI_CHANNEL_UNFOCUS | CIUKI_CHANNEL_INPUT | CIUKI_CHANNEL_REPLY)) return -EINVAL;
-    unsigned hints = flags & ~(DONTWAIT | CIUKI_CHANNEL_REPLY);
-    bool reply = (flags & CIUKI_CHANNEL_REPLY) != 0;
+    if (flags & ~(DONTWAIT | CIUKI_CHANNEL_FOCUS | CIUKI_CHANNEL_UNFOCUS | CIUKI_CHANNEL_INPUT | CIUKI_CHANNEL_REPLY |
+                  CIUKI_CHANNEL_NOTIFY)) return -EINVAL;
+    unsigned hints = flags & ~(DONTWAIT | CIUKI_CHANNEL_REPLY | CIUKI_CHANNEL_NOTIFY);
+    bool reply = (flags & CIUKI_CHANNEL_REPLY) != 0, notify = (flags & CIUKI_CHANNEL_NOTIFY) != 0;
+    if (reply && notify) return -EINVAL;
     if ((hints & CIUKI_CHANNEL_FOCUS) && (hints & CIUKI_CHANNEL_UNFOCUS)) return -EINVAL;
     if (hints && !channel_ui_authority(p)) return -EPERM;
     struct channel_operation *op = channel_begin(p, d);
@@ -485,8 +493,8 @@ int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags
     if (w->length > CIUKI_MESSAGE_PAYLOAD_MAX || w->fd_count > CIUKI_MESSAGE_FD_MAX)
         return channel_end(op, -EMSGSIZE);
     if (w->sender_pid || w->sender_tid) return channel_end(op, -EINVAL);
-    if (d->u.endpoint.channel->service && (w->fd_count || hints || reply)) return channel_end(op,-EPERM);
-    if (d->u.endpoint.channel->readiness && (d->u.endpoint.side!=1 || w->fd_count || hints || reply))
+    if (d->u.endpoint.channel->service && (w->fd_count || hints || reply || notify)) return channel_end(op,-EPERM);
+    if (d->u.endpoint.channel->readiness && (d->u.endpoint.side!=1 || w->fd_count || hints || reply || notify))
         return channel_end(op,-EPERM);
     for (unsigned i = w->length; i < sizeof(w->data); i++)
         if (w->data[i]) return channel_end(op, -EINVAL);
@@ -537,7 +545,7 @@ int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags
              * polling never grant a boost. Identify the endpoint's UI thread,
              * not an arbitrary first thread in its process. */
             uint32_t f = irq_save();
-            channel_sent(c, d->u.endpoint.side, reply);
+            channel_sent(c, d->u.endpoint.side, reply, notify);
             struct task *receiver = channel_receiver(c, peer);
             if (receiver && (hints & CIUKI_CHANNEL_FOCUS)) task_focus(receiver);
             if (receiver && (hints & CIUKI_CHANNEL_UNFOCUS) && receiver->focused) task_focus(g_current);
@@ -1150,7 +1158,7 @@ static int channel_security_frame(struct channel *c, unsigned side, const struct
     }
     c->received[side]+=h[9];
     if (c->received[side]==h[13]) c->complete[side]=true;
-    channel_sent(c, side, false);
+    channel_sent(c, side, false, false);
     return 0;
 }
 static void channel_security_message(struct channel *c, unsigned side, struct ciuki_message *out)

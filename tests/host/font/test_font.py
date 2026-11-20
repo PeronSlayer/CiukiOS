@@ -454,6 +454,50 @@ class FontTests(unittest.TestCase):
                         self.assertEqual((cold, warm), (out.value, out.value))
                         self.assertEqual(self.measure(face, text, size), out.value)
 
+    def test_progress_hook_counts_glyph_loads_and_runs(self):
+        """fx-nsresponsive (browser area round 2): ciuki_font_progress, NetSurf's
+        UI slice point inside long text runs, runs after every glyph loaded into
+        a cache and every 64 glyphs of a run; NULL (the default) means no call.
+        A cold measurement of a long run of new glyphs was one 5-8 ms step of the
+        T23 model with no call out of the library."""
+        calls = [0]
+        Hook = C.CFUNCTYPE(None)
+        @Hook
+        def hook(): calls[0] += 1
+        slot = C.c_void_p.in_dll(self.lib, "ciuki_font_progress")
+        self.assertIsNone(slot.value)
+        face = self.face(FONTS / "LiberationSans-Regular.ttf")
+        try:
+            slot.value = C.cast(hook, C.c_void_p).value
+            text = bytes(range(33, 127)) * 2           # 94 distinct glyphs, 188 long
+            self.lib.ciuki_font_cache_clear(face)
+            calls[0] = 0; cold = self.measure(face, text, 1195)
+            cold_calls = calls[0]
+            calls[0] = 0; warm = self.measure(face, text, 1195)
+            self.assertEqual(cold, warm)
+            # cold: every metrics load (at least one per distinct glyph) plus the
+            # two 64-glyph points; warm: the 64-glyph points (and any reload a
+            # metrics slot collision forces)
+            self.assertGreaterEqual(cold_calls, 94 + 2)
+            self.assertGreaterEqual(calls[0], 2)
+            self.assertLess(calls[0], cold_calls)
+            calls[0] = 0; self.measure(face, b"a" * 128, 1195)
+            self.assertEqual(calls[0], 2)              # cached: 128 glyphs, two points
+            calls[0] = 0; self.measure(face, b"a" * 63, 1195)
+            self.assertEqual(calls[0], 0)              # short warm runs make no call
+            @Painter
+            def nothing(ctx, x, y, bitmap): return 0
+            self.lib.ciuki_font_cache_clear(face)
+            calls[0] = 0; out = C.c_int32()
+            self.assertEqual(self.lib.ciuki_font_paint(face, 1195, text, len(text), 0, 0, nothing, None, C.byref(out)), 0)
+            self.assertEqual(out.value, cold)
+            self.assertGreaterEqual(calls[0], 94 + 2)   # every glyph rasterised once
+        finally:
+            slot.value = None
+        calls[0] = 0; self.lib.ciuki_font_cache_clear(face); self.measure(face, text, 1195)
+        self.assertEqual(calls[0], 0)
+        print(f"FONT_PROGRESS cold_measure_calls={cold_calls} warm_128_calls=2", flush=True)
+
     def test_integer_blend_and_canvas_clip(self):
         file = FONTS / "LiberationSans-Regular.ttf"; face = self.face(file)
         geometry, coverage = self.raster(face, 65, 853)

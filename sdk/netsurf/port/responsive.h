@@ -40,6 +40,11 @@ enum ciuki_turn_phase {
 /* A turn longer than this (budget time) is counted as a long turn: two
  * frames of a 60 Hz display, the bound for input the browser handles. */
 #define CIUKI_TURN_LONG_NS 33000000u
+/* fx-nsresponsive round 4 (lead, 2026-11-19): no browser turn longer than
+ * 12 ms of budget time (the T23 model on the host). The long kinds of work
+ * yield at this budget (continuation.h); over_budget counts the turns that
+ * still exceed it. */
+#define CIUKI_TURN_BUDGET_NS 12000000u
 /* The first long turns of a browser process get a "[netsurf] turn long"
  * record with their phase split. */
 #define CIUKI_TURN_RECORDS 12u
@@ -51,6 +56,11 @@ struct ciuki_turn_stats {
     uint64_t lowered, raised, refused;       /* priority changes */
     bool background;                         /* the thread is at the background step now */
     uint64_t busy_ns;                        /* every turn's work (the load's CPU time) */
+    uint64_t over_budget;                    /* turns longer than CIUKI_TURN_BUDGET_NS */
+    uint64_t slices;                         /* turns ended at a slice point (round 4) */
+    uint64_t span_max_ns;                    /* the longest work between two input turns */
+    uint64_t band_presents;                  /* progressive presents between paint bands */
+    uint64_t pump_phase_max_ns;              /* the longest fetch pump phase, its slices included */
 };
 extern struct ciuki_turn_stats ciuki_turns;
 /* Enter phase, closing the previous one. PUMP and SCHEDULE lower the
@@ -99,7 +109,8 @@ struct ciuki_turn_record {
 };
 extern struct ciuki_turn_record ciuki_turn_top[CIUKI_TURN_TOP];
 extern uint64_t ciuki_work_total_ns[CIUKI_WORK_KINDS];
-/* Budget time spent in the current phase so far (0 in the wait). The fetch
+/* Budget time spent in the current phase so far (0 in the wait; round 4:
+ * from the phase's start, across its slices). The fetch
  * pump stops handing data to the content handlers after
  * CIUKI_PUMP_BUDGET_NS and resumes with the next connection on the next
  * turn (fetch_ciuki.c, net.c), so one pump is not every connection's
@@ -108,6 +119,59 @@ uint64_t ciuki_turn_phase_elapsed_ns(void) __attribute__((weak));
 #define CIUKI_PUMP_BUDGET_NS 12000000u
 /* Format the work split of a turn record into buf: " js_us=.. html_us=..". */
 int ciuki_work_format(char *buf, unsigned size, const uint64_t work_ns[CIUKI_WORK_KINDS]);
+/* fx-nsresponsive round 4: slice points (lead decision 2026-11-19: no
+ * browser turn over CIUKI_TURN_BUDGET_NS).
+ *
+ * NetSurf 3.11 splits box construction into scheduler callbacks
+ * (box_construct.c convert_xml_to_box, 10 elements a callback upstream,
+ * CIUKI_BOX_SLICE_NS here) and spaces reflows during a load at three times
+ * the last reflow (html.c html_reformat, min_reflow_period); the layout pass
+ * (layout_document), a script run, a style sheet or HTML chunk parse and a
+ * paint stay single synchronous calls. Their long loops call a slice point
+ * (the layout clock checks, the QuickJS interrupt handler and allocator, DOM
+ * mutation events, style sheet pieces, text plotting, paint bands). Once the
+ * running turn holds CIUKI_TURN_SLICE_NS of budget time, the slice point
+ * reads the desktop channel (the surface holds what it reads, as the
+ * keepalive pump did) and ends the turn there: the next turn continues the
+ * same phase and work kind. Nothing else runs between two slices, so the
+ * document, box tree and script heap are never seen half-changed; the input
+ * read there is handled after the operation (span_max_ns: the longest such
+ * operation). Between paint bands (gui.c fb_redraw) the slice point also
+ * presents the bands painted so far: the visible area appears band by band
+ * from the top. Off on the host twin with CIUKI_NETSURF_TURN_SLICES=0 (the
+ * code before round 4, the negative control).
+ *
+ * A slice point inside the surface's own input dispatch cannot read the
+ * channel (the surface is reading it): the turn then continues. */
+/* Browser area round 2: 6 ms (was 8), so a turn ending one step after the
+ * slice is due stays within CIUKI_TURN_BUDGET_NS: the longest steps left
+ * between two slice points are 4-6 ms of the T23 model. */
+#define CIUKI_TURN_SLICE_NS 6000000u
+/* Rows of one paint band (gui.c fb_redraw). */
+#define CIUKI_PAINT_BAND_ROWS 64
+/* Check the clock and slice when due; false when no turn is running (before
+ * the main loop, in the input wait), where callers keep the old keepalive. */
+bool ciuki_turn_slice_point(void) __attribute__((weak));
+bool ciuki_turn_slice_at(uint64_t t) __attribute__((weak));
+/* gui.c, after each paint band but the last: present the painted bands when
+ * the turn slices (or sliced inside the band), then slice when due. */
+void ciuki_turn_paint_band(void) __attribute__((weak));
+/* True when ciuki_turn_paint_band would present now (gui.c then makes the
+ * finished bands damage first). */
+bool ciuki_turn_paint_band_due(void) __attribute__((weak));
+bool ciuki_turn_slices_enabled(void) __attribute__((weak));
+/* Browser area round 2: the font library's progress hook (<ciuki/font.h>
+ * ciuki_font_progress), a slice point every 64 glyphs of a long text run. */
+void ciuki_turn_font_progress(void) __attribute__((weak));
+/* Set by the surface (nsfb_surface.c): read the channel into the hold ring;
+ * false when it cannot (inside its input dispatch, closed). NULL on the host
+ * twin, which has no channel: every slice point is then a read. */
+extern bool (*ciuki_turn_reader)(void);
+/* Set by chrome.c: present the frame painted so far (ciuki_chrome_present). */
+extern void (*ciuki_turn_present)(void);
+/* Call sites that run very often check the clock every (mask+1)-th call. */
+static inline void ciuki_turn_slice_every(unsigned *calls, unsigned mask)
+{ if (!(++*calls & mask) && ciuki_turn_slice_point) (void) ciuki_turn_slice_point(); }
 /* Run-time choice for host negative controls: CIUKI_NETSURF_TURN_PRIORITY=0
  * keeps the thread at normal (the code before fx-nsresponsive). */
 bool ciuki_turn_priority_enabled(void);
