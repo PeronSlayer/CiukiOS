@@ -1787,7 +1787,15 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         break;
     }
     case DESK_SET_CURSOR:
-        c->cursor=p.flags; desk_cursor_update(d); break;
+        c->cursor=p.flags;
+        /* fx-gamecursor: a native full-screen program asks for a pointer by
+         * setting one while it holds the lease (gfxdemo and DOS full screen
+         * never do: they keep the pointer they had, none). */
+        if (d->v3_lease_state==1 && c->pid && c->pid==d->v3_lease_pid) {
+            if (!++d->cursor_serial) ++d->cursor_serial;
+            c->cursor_serial=d->cursor_serial; d->cursor_dirty=1;
+        }
+        desk_cursor_update(d); break;
     case DESK_DOS_POLICY:
         /* fx-pif: only a desktop-launched DOS Box states its PIF settings.
          * Run applies before its window exists, unless the launch (a
@@ -5734,7 +5742,14 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         break;
     case DESK_SET_CURSOR:
         if (p.index && !(c->v3_cursor_valid&(1u<<(p.index-1)))) error=-ENOENT;
-        else { c->cursor=p.flags; c->v3_cursor=p.index; c->v3_visibility=p.result; d->cursor_loaded=DESK_CURSOR_COUNT; desk_cursor_update(d); }
+        else {
+            c->cursor=p.flags; c->v3_cursor=p.index; c->v3_visibility=p.result; d->cursor_loaded=DESK_CURSOR_COUNT;
+            /* fx-gamecursor: the newest SetCursor/ShowCursor of a leased program is its pointer. */
+            if (!++d->cursor_serial) ++d->cursor_serial;
+            c->cursor_serial=d->cursor_serial;
+            if (d->v3_lease_state) d->cursor_dirty=1;
+            desk_cursor_update(d);
+        }
         break;
     case DESK_V3_CURSOR_FILE: {
         void *pixels=d->ops.map(m->fds[0],PROT_READ);
@@ -5742,6 +5757,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
         else {
             error=desk_pointer_install(d,i,p.index,pixels,p.count,p.width);
             d->ops.unmap(pixels,info.allocation_bytes);
+            d->cursor_images++;   /* fx-gamecursor: a lease pointer of this id reloads */
         }
         if (!error) close_attachments(d,m,-1);
         break;
@@ -5755,6 +5771,7 @@ int desk_v3_receive(struct desktop *d, int peer, const struct ciuki_message *m)
             free(c->v3_cursor_image[p.index-1]); c->v3_cursor_image[p.index-1]=NULL;
             memcpy(c->v3_cursor_pixels[p.index-1],pixels,4096); c->v3_cursor_valid|=1u<<(p.index-1);
             c->v3_hot_x[p.index-1]=(uint8_t)p.x; c->v3_hot_y[p.index-1]=(uint8_t)p.y;
+            d->cursor_images++;   /* fx-gamecursor */
             d->ops.unmap(pixels,info.allocation_bytes); d->cursor_loaded=DESK_CURSOR_COUNT; d->cursor_dirty=1;
         }
         if (!error) close_attachments(d,m,-1);

@@ -634,6 +634,8 @@ BOOL W32API CiukiUserInputPointer(HWND hwnd, UINT flags) {
   if (!flags && (!u32_foreground || (!old && !exclusive))) {
     relative_window = 0;
     u32_input_exclusive = 0;
+    if (exclusive)
+      u32_cursor_publish(); /* fx-gamecursor */
     return 1;
   }
   relative_window = flags & 1 ? hwnd : 0;
@@ -647,6 +649,9 @@ BOOL W32API CiukiUserInputPointer(HWND hwnd, UINT flags) {
     u32_input_exclusive = exclusive;
     return 0;
   }
+  /* fx-gamecursor: the exclusive window's thread counts one lower (icons.c). */
+  if (u32_input_exclusive != exclusive)
+    u32_cursor_publish();
   return 1;
 }
 HWND W32API SetCapture(HWND h) {

@@ -205,6 +205,9 @@ struct desk_client {
     struct desk_box v3_clip;
     int32_t v3_visibility;
     unsigned v3_cursor, v3_cursor_valid;
+    /* fx-gamecursor: order of this client's last DESK_SET_CURSOR (desktop's
+     * cursor_serial), 0 none; a native client's only while it holds a lease. */
+    uint32_t cursor_serial;
     uint32_t v3_lease_w, v3_lease_h, v3_lease_bpp, v3_lease_wanted, v3_lease_mode;
     struct desk_pointer_image *v3_cursor_image[4];
     /* fx-bc-w32q round 4: the per-slot buffers below are allocated when a
@@ -668,6 +671,23 @@ struct desktop {
     int lease_route_last_error; /* fx-hlplay: the kernel's last refusal (negative errno) */
     uint64_t lease_route_retry_ns;    /* q3vid: a refused arm is asked again from this time */
     uint32_t lease_route_generation;  /* q3vid: the lease generation the route was armed for */
+    /* fx-gamecursor: the leased program's pointer (compositor.c
+     * desk_lease_pointer_tick). cursor_serial orders DESK_SET_CURSOR
+     * requests, cursor_images counts installed client cursor images. The
+     * lease pointer is the hardware cursor on the lease's framebuffer
+     * generation: loaded/shown/key/x/y what the kernel was last told, the
+     * counters the bounded per-lease record. */
+    uint32_t cursor_serial, cursor_images;
+    int pointer_absolute;   /* an absolute (tablet) position arrived: scaled to the desktop, not the leased mode */
+    struct desk_lease_pointer {
+        uint32_t generation, pid, key, images;
+        int loaded, shown, tracked, unsupported, visibility, hidden;
+        int32_t x, y, hot_x, hot_y;
+        struct desk_box clip;
+        unsigned shows, hides, shapes, moves, errors, refused;
+        int last_error;
+        uint64_t retry_ns;
+    } lease_pointer;
     const uint32_t *portrait;
     uint64_t saver_idle, saver_frame, saver_poll;
     unsigned saver_active, saver_kind, saver_sequence, saver_reported;
@@ -1440,6 +1460,9 @@ void desk_lease_route_tick(struct desktop *); /* fx-dinputdirect, input.c */
  * full-screen lease is active (0 without one), and the pointer kept in it. */
 int desk_lease_screen(const struct desktop *, struct desk_box *);
 void desk_lease_pointer_confine(struct desktop *);
+/* fx-gamecursor: the leased program's pointer on the leased screen (each
+ * frame turn; records and resets when the lease ends). */
+void desk_lease_pointer_tick(struct desktop *);
 const char *desk_lease_route_state(const struct desktop *); /* fx-hlplay: "armed" or why not (input.c) */
 int desk_pointer_install(struct desktop *, int slot, unsigned id, const void *, unsigned bytes, unsigned size);
 void desk_cursor_motion(struct desktop *);

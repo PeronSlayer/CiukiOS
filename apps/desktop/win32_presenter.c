@@ -41,6 +41,7 @@ int ciuki_win32_presenter_lease(struct desktop *d,uint32_t pid,int acquire,int m
         d->v3_lease_tuple.surface=a.surface;
         /* The kernel hid the hardware cursor before granting (display_present). */
         d->hw_cursor=d->hw_cursor_shown=0;d->cursor_loaded=DESK_CURSOR_COUNT;d->cursor_valid=0;
+        d->cursor_dirty=1;   /* fx-gamecursor: the leased program's pointer at the next turn */
     }
     if (!acquire && !error) {
         d->display_recovery_after=0;

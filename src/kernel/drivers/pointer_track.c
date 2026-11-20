@@ -44,6 +44,23 @@ void pointer_track_motion(unsigned axis, int32_t delta, uint32_t sequence)
      * (input_external_event); sync.h allows only kwait_wake_irq there. */
     if (moved && mover) kwait_wake_irq(&changed, false);
 }
+/* fx-gamecursor: while the full-screen lease route carries the mouse
+ * (proc/lease_input.c, INPUT_LEASE_ROUTE) the desktop reads no motion and
+ * pointer_track_motion is not called. The route's own position, computed
+ * with the same arithmetic in the desktop's coordinates (the leased screen
+ * at the origin), is then the pointer's: an armed tracker takes it as is.
+ * Any context, under the input queue's exclusion like pointer_track_motion. */
+void pointer_track_route(int32_t x, int32_t y)
+{
+    uint32_t f = irq_save();
+    bool moved = track.armed && (track.x != x || track.y != y);
+    if (moved) {
+        track.x = ptrack_clamp(x, 0, track.width - 1); track.y = ptrack_clamp(y, 0, track.height - 1);
+        track.serial++; stats.motions++;
+    }
+    irq_restore(f);
+    if (moved && mover) kwait_wake_irq(&changed, false);
+}
 void pointer_track_disarm(void)
 {
     uint32_t f = irq_save();

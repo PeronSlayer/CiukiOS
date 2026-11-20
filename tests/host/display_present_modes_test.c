@@ -36,6 +36,10 @@ static void lease(uint16_t mode)
     uint32_t before=fbdev_get()->generation;
     assert(!w32_display_call(&thread,&a) && !a.error && a.result && a.token && a.generation);
     assert(display_present_active() && suspended && fbdev_get()->present);
+    /* fx-gamecursor: the granting desktop's cursor requests on the lease's generation only. */
+    assert(display_present_cursor_admit(desktop.pid,a.generation));
+    assert(!display_present_cursor_admit(other.pid,a.generation) && !display_present_cursor_admit(0,a.generation));
+    assert(!display_present_cursor_admit(desktop.pid,a.generation+1) && !display_present_cursor_admit(desktop.pid,0));
     if (mode==0x112) {
         assert(!switches && !native_begins && a.generation==before && fbdev_get()->mode_id==0x118);
     } else {
@@ -56,6 +60,7 @@ static void lease(uint16_t mode)
     a.action=W32_DISPLAY_REVOKE;
     assert(!w32_display_call(&thread,&a) && !a.error && a.result);
     assert(!display_present_active() && !suspended && !switches && fbdev_get()->present);
+    assert(!display_present_cursor_admit(desktop.pid,a.generation));   /* fx-gamecursor: ended with the lease */
     assert(fbdev_get()->mode_id==0x118 && fbdev_get()->pitch==4112);
     if (mode==0x111) assert(native_ends==1 && native_completes==1 && native_recovered);
     g_ticks+=10000;display_watchdog_poll();
