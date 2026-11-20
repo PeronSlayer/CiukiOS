@@ -43,6 +43,7 @@ PRIVATE_DRIVER='src/kernel/drivers/video/s3savage/'
 NON_DISPLAY_FILES=(
     'src/kernel/include/ciuki/ac97.h',          # audio: AC97 controller quirks
     'src/kernel/include/ciuki/audio_backend.h', # audio: PCI audio backends
+    'apps/desktop/about_facts.h',               # processor identification (CPUID vendor and family names in About)
 )
 # These exact lines are allowed, not all occurrences of a chip substring or an
 # entire generic file: declarative registration and non-display identity.
