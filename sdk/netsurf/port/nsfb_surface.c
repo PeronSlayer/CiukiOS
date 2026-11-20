@@ -32,7 +32,8 @@ extern bool (*ciuki_turn_yield)(unsigned *,bool *) __attribute__((weak));
 /* Browser area round 4 (responsive.h): the frontend's scroll of the last
  * frame and its markers; weak, the surface links into host tests alone. */
 extern bool (*ciuki_frontend_post_marker)(int,int) __attribute__((weak));
-extern bool ciuki_chrome_yield_cancels(const struct ciuki_browser_surface *,const struct desk_packet *) __attribute__((weak));
+extern int ciuki_chrome_yield_cancels(const struct ciuki_browser_surface *,const struct desk_packet *,struct ciuki_cancel_scan *) __attribute__((weak));
+extern void ciuki_chrome_cancel_scan_begin(const struct ciuki_browser_surface *,struct ciuki_cancel_scan *) __attribute__((weak));
 /* fx-nsresponsive round 2: the front end's pans (gui.c fb_pan, patch 0061). */
 extern void ciuki_pan_stats(uint64_t *pans,uint64_t *sticky_pans,uint64_t *sticky_px,uint64_t *repaints) __attribute__((weak));
 /* fx-nsresponsive round 2: what reached the desktop while the browser was in
@@ -213,6 +214,13 @@ static bool async_take(struct ciuki_browser_surface *s,const struct desk_packet 
         ciuki_browser_input_handled(s,e->monotonic_ns,true);
         return true;
     }
+    if(e->type==CIUKI_INPUT_HWHEEL) {
+        /* browser area round 5: the horizontal wheel (fx-usbhid, > 0 right) too */
+        if(s->buttons || s->mouse_y<top || s->mouse_y>=bottom || !ciuki_frontend_yield_hwheel || !e->value)return false;
+        if(!ciuki_frontend_yield_hwheel(s->mouse_x,s->mouse_y-top,e->value))return false;
+        ciuki_browser_input_handled(s,e->monotonic_ns,true);
+        return true;
+    }
     if(!ciuki_frontend_yield_pointer)return false;
     if(e->type==CIUKI_INPUT_MOTION) {
         (void)ciuki_frontend_yield_pointer(0,e->value,e->value2-top);
@@ -229,16 +237,26 @@ static bool async_take(struct ciuki_browser_surface *s,const struct desk_packet 
 }
 /* Browser area round 4: a held command that leaves or stops the page asks the
  * running operation to end at its next slice point (responsive.h). */
+/* Round 5 (every command cancels): every held packet is classified, in
+ * order, with the pointer and modifiers the packets before it leave. The
+ * commands run in that order after the operation: the layout pass is cut
+ * only when none of them reads the layout (the selection, a page field,
+ * printing) and no page click waits before them. */
 static void cancel_scan(struct ciuki_browser_surface *s)
 {
     if(!ciuki_turn_cancel_request)return;
     const struct desk_packet *p;
+    struct ciuki_cancel_scan st={.x=s->mouse_x,.y=s->mouse_y,.pressed=-1};
+    if(ciuki_chrome_cancel_scan_begin)ciuki_chrome_cancel_scan_begin(s,&st);
+    bool command=false,layout=true;
     for(unsigned i=0;(p=ciuki_browser_held_at(s,i));i++) {
-        if(p->opcode==DESK_CLOSE_REQUEST || (ciuki_chrome_yield_cancels && ciuki_chrome_yield_cancels(s,p))) {
-            ciuki_turn_cancel_request(!ciuki_browser_queued_clicks(s));
-            return;
-        }
+        int kind=p->opcode==DESK_CLOSE_REQUEST?CIUKI_CHROME_CANCEL_ALL:
+            ciuki_chrome_yield_cancels?ciuki_chrome_yield_cancels(s,p,&st):CIUKI_CHROME_CANCEL_NONE;
+        if(kind==CIUKI_CHROME_CANCEL_NONE)continue;
+        command=true;
+        if(kind==CIUKI_CHROME_CANCEL_KEEP_LAYOUT)layout=false;
     }
+    if(command)ciuki_turn_cancel_request(layout && !ciuki_browser_queued_clicks(s));
 }
 static bool post_marker(int dx,int dy)
 {

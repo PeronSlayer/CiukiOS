@@ -152,11 +152,18 @@ void ciuki_chrome_release(void);
  * could run a command. yield_render repaints only the chrome strips. */
 bool ciuki_chrome_yield_safe(const struct ciuki_browser_surface *,const struct desk_packet *);
 void ciuki_chrome_yield_render(void);
-/* Browser area round 4: true when this held packet runs a command that
- * leaves or stops the page (responsive.h, cancellation): Stop (button, Esc),
- * Back and Forward (buttons, Alt+arrows), Home, Reload (button, Ctrl+R),
- * Enter in the address box, Ctrl+W, the window's Close. */
-bool ciuki_chrome_yield_cancels(const struct ciuki_browser_surface *,const struct desk_packet *);
+/* Browser area round 4: whether this held packet runs a command
+ * (responsive.h, cancellation). Round 5 (every command cancels): ALL for a
+ * command that does not read the page's layout (the pass may be cut),
+ * KEEP_LAYOUT for one that does (the selection, a page field, printing:
+ * scripts and paints end, the pass finishes), NONE for no command. The
+ * held packets before it have not reached the chrome: the scan state is
+ * what they leave (pointer in client coordinates, modifiers, a held left
+ * press), started by cancel_scan_begin and advanced by every call. */
+enum { CIUKI_CHROME_CANCEL_NONE, CIUKI_CHROME_CANCEL_KEEP_LAYOUT, CIUKI_CHROME_CANCEL_ALL };
+struct ciuki_cancel_scan { int x, y; unsigned modifiers; bool altgr; int pressed; };
+void ciuki_chrome_cancel_scan_begin(const struct ciuki_browser_surface *,struct ciuki_cancel_scan *);
+int ciuki_chrome_yield_cancels(const struct ciuki_browser_surface *,const struct desk_packet *,struct ciuki_cancel_scan *);
 /* True while chrome code is on the stack: the yield turn then does nothing. */
 bool ciuki_chrome_reentered(void);
 #endif

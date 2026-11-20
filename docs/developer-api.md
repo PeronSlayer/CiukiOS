@@ -15047,6 +15047,13 @@ void du_combo_drop(struct du_ui *, struct du_widget *, int open);
 const char *du_combo_text(const struct du_widget *);
 ```
 
+Browser area round 5: the item of the open combo list under (x, y), or -1
+(no list open, outside its rows, on its scroll bar).
+
+```c
+int du_combo_item_at(const struct du_ui *, int x, int y);
+```
+
 Trackbar: DU_EV_CHANGE (index = value) on every move, DU_EV_COMMIT when the
 user lets go of the slider or a page click ends.
 

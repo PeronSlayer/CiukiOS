@@ -248,7 +248,7 @@ static void draw_combo_list_at(struct du_ui *u, struct du_rect r)
 static void draw_combo_list(struct du_ui *u)
 { if (u->combo_open) draw_combo_list_at(u, combo_list(u, u->combo_open)); }
 
-static int combo_item_at(struct du_ui *u, int x, int y)
+static int combo_item_at(const struct du_ui *u, int x, int y)
 {
     struct du_widget *w = u->combo_open; struct du_rect r = combo_list(u, w);
     int bar = (int)w->count > combo_rows(u, w);
@@ -256,6 +256,9 @@ static int combo_item_at(struct du_ui *u, int x, int y)
     int i = w->scroll + (y - r.y - 2) / DU_ROW;
     return i < (int)w->count ? i : -1;
 }
+
+int du_combo_item_at(const struct du_ui *u, int x, int y)
+{ return u->combo_open ? combo_item_at(u, x, y) : -1; }
 
 static void combo_set_hot(struct du_ui *u, int hot)
 {

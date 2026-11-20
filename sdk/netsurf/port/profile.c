@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include "profile.h"
 #include "responsive.h"
+#include "bookmark_records.h"
 /* fx-nsresponsive round 4: saving the history when a page completes reads
  * History.html twice and writes it (up to 1 MB) on the UI thread; every
  * 16th line or entry is a UI slice point (responsive.h; weak, so the host
@@ -97,14 +98,18 @@ static int list_add(struct history_list *l,const char *url,uint64_t when)
 struct file_identity { uint64_t dev, ino, size, mtime_ns; bool present; };
 static struct file_identity bookmarks_seen;
 static struct ciuki_profile_refresh_stats refresh_stats;
+static void identity_from(const struct stat *st,struct file_identity *out)
+{
+    out->present=true;out->dev=(uint64_t)st->st_dev;out->ino=(uint64_t)st->st_ino;out->size=(uint64_t)st->st_size;
+    out->mtime_ns=(uint64_t)st->st_mtim.tv_sec*1000000000u+(uint64_t)st->st_mtim.tv_nsec;
+}
 static void identity_of(const char *path,struct file_identity *out)
 {
     struct stat st;
     int saved=errno;   /* callers report their own errno */
     memset(out,0,sizeof(*out));
     if(stat(path,&st)) { errno=saved;return; }
-    out->present=true;out->dev=(uint64_t)st.st_dev;out->ino=(uint64_t)st.st_ino;out->size=(uint64_t)st.st_size;
-    out->mtime_ns=(uint64_t)st.st_mtim.tv_sec*1000000000u+(uint64_t)st.st_mtim.tv_nsec;
+    identity_from(&st,out);
     errno=saved;
 }
 static bool identity_same(const struct file_identity *a,const struct file_identity *b)
@@ -366,6 +371,11 @@ struct history_job {
     bool refresh,unchanged,bookmarks_changed;
     char observed_clear[96];
     struct file_identity bookmarks_seen,bookmarks_now;
+    /* Browser area round 5: the replaced Bookmarks.html, read and parsed
+     * here (0 parsed, 1 not handled, -1 not read) */
+    struct ciuki_bookmark_list bookmarks;
+    int bookmarks_parse;
+    uint64_t bookmarks_us;
     volatile int done;               /* set (release) by the thread after its last write */
 };
 static struct history_job *job;
@@ -380,7 +390,271 @@ static uint64_t job_started_us;
 static void job_free(struct history_job *j)
 {
     for(unsigned i=0;i<j->count;i++)free(j->url[i]);
-    free(j->url);free(j->visited);list_clear(&j->list);free(j);
+    free(j->url);free(j->visited);list_clear(&j->list);ciuki_bookmarks_free(&j->bookmarks);free(j);
+}
+/* ---- Browser area round 5: Bookmarks.html parsed off the UI thread ----------
+ * (bookmark_records.h). A strict reader of the file NetSurf writes
+ * (desktop/hotlist.c hotlist_export with CiukiOS's utf8_to_html, utf8.inc:
+ * "&", "<", ">" and characters ISO-8859-1 cannot hold become "&#xHHHHHH;").
+ * It yields the elements in the order hotlist_load_directory_cb meets them:
+ * hubbub reads the file as Windows-1252 (the HTML5 encoding of the label
+ * ISO-8859-1), whose bytes A0-FF are U+00A0-U+00FF; bytes 80-9F, control
+ * characters, CR, NUL and character references the writer never produces
+ * are left to the old reader (1: not handled). */
+struct bm_parse {
+    const char *p, *end;
+    struct ciuki_bookmark_record *rec; size_t count, rec_cap;
+    size_t *title_at, *url_at;           /* offsets into text (+1; 0: none) */
+    char *text; size_t used, text_cap;
+    int status;                          /* 0, 1 not handled, -1 no memory */
+};
+static bool bm_grow(struct bm_parse *b,size_t need)
+{
+    if(b->used+need<=b->text_cap)return true;
+    size_t cap=b->text_cap?b->text_cap:4096;
+    while(cap<b->used+need) { if(cap>SIZE_MAX/2) { b->status=-1;return false; } cap*=2; }
+    char *t=realloc(b->text,cap);
+    if(!t) { b->status=-1;return false; }
+    b->text=t;b->text_cap=cap;return true;
+}
+static void bm_put_cp(struct bm_parse *b,uint32_t cp)
+{
+    if(!bm_grow(b,4))return;
+    char *o=b->text+b->used;
+    if(cp<0x80) { o[0]=(char)cp;b->used+=1; }
+    else if(cp<0x800) { o[0]=(char)(0xc0|cp>>6);o[1]=(char)(0x80|(cp&63));b->used+=2; }
+    else if(cp<0x10000) { o[0]=(char)(0xe0|cp>>12);o[1]=(char)(0x80|((cp>>6)&63));o[2]=(char)(0x80|(cp&63));b->used+=3; }
+    else { o[0]=(char)(0xf0|cp>>18);o[1]=(char)(0x80|((cp>>12)&63));o[2]=(char)(0x80|((cp>>6)&63));o[3]=(char)(0x80|(cp&63));b->used+=4; }
+}
+static bool bm_char_ok(uint32_t cp)
+{ return (cp>=0x20 && cp<0x7f) || cp=='\t' || cp=='\n' || (cp>=0xa0 && cp<=0x10ffff && !(cp>=0xd800 && cp<=0xdfff)); }
+/* Decode [s, e) (text or an attribute value) into the text store; returns
+ * the offset + 1 of the NUL-terminated string, 0 on failure (status set). */
+static size_t bm_string(struct bm_parse *b,const char *s,const char *e)
+{
+    size_t at=b->used;
+    while(s<e && !b->status) {
+        unsigned char c=(unsigned char)*s;
+        if(c!='&') {
+            if(!bm_char_ok(c)) { b->status=1;break; }
+            bm_put_cp(b,c);s++;continue;
+        }
+        const char *semi=memchr(s,';',(size_t)(e-s));
+        if(!semi || semi-s>12) { b->status=1;break; }
+        size_t n=(size_t)(semi-s)+1;
+        uint32_t cp=0;
+        if(n==5 && !memcmp(s,"&amp;",5))cp='&';
+        else if(n==4 && !memcmp(s,"&lt;",4))cp='<';
+        else if(n==4 && !memcmp(s,"&gt;",4))cp='>';
+        else if(n==6 && !memcmp(s,"&quot;",6))cp='"';
+        else if(n>3 && s[1]=='#') {
+            bool hex=s[2]=='x' || s[2]=='X';
+            const char *d=s+(hex?3:2);
+            if(d==semi) { b->status=1;break; }
+            for(;d<semi;d++) {
+                unsigned v;
+                if(*d>='0' && *d<='9')v=(unsigned)(*d-'0');
+                else if(hex && *d>='a' && *d<='f')v=(unsigned)(*d-'a'+10);
+                else if(hex && *d>='A' && *d<='F')v=(unsigned)(*d-'A'+10);
+                else { b->status=1;break; }
+                if(cp>0x10ffff) { b->status=1;break; }
+                cp=cp*(hex?16u:10u)+v;
+            }
+            if(b->status)break;
+        } else { b->status=1;break; }
+        if(!bm_char_ok(cp)) { b->status=1;break; }
+        bm_put_cp(b,cp);s+=n;
+    }
+    if(b->status || !bm_grow(b,1))return 0;
+    b->text[b->used++]=0;
+    return at+1;
+}
+static void bm_ws(struct bm_parse *b) { while(b->p<b->end && (*b->p==' ' || *b->p=='\t' || *b->p=='\n' || *b->p=='\f'))b->p++; }
+static bool bm_lower_eq(const char *s,const char *e,const char *word)
+{
+    size_t n=strlen(word);
+    if((size_t)(e-s)<n)return false;
+    for(size_t i=0;i<n;i++) { char c=s[i];if(c>='A' && c<='Z')c=(char)(c+32);if(c!=word[i])return false; }
+    return true;
+}
+/* At "<name" or "</name" followed by space, "/" or ">": consume up to the
+ * attributes (b->p after the name). */
+static bool bm_tag(struct bm_parse *b,const char *name,bool closing)
+{
+    const char *s=b->p;
+    if(s>=b->end || *s!='<')return false;
+    s++;
+    if(closing) { if(s>=b->end || *s!='/')return false;s++; }
+    if(!bm_lower_eq(s,b->end,name))return false;
+    s+=strlen(name);
+    if(s>=b->end || !(*s=='>' || *s==' ' || *s=='\t' || *s=='\n'))return false;
+    b->p=s;return true;
+}
+/* The attributes up to ">": only name="value" (or 'value'); id and href
+ * are kept (offsets + 1 into the store). */
+static bool bm_attrs(struct bm_parse *b,size_t *href,size_t *id)
+{
+    if(href)*href=0;
+    if(id)*id=0;
+    for(;;) {
+        bm_ws(b);
+        if(b->p>=b->end) { b->status=1;return false; }
+        if(*b->p=='>') { b->p++;return true; }
+        const char *n=b->p;
+        while(b->p<b->end && ((*b->p>='a' && *b->p<='z') || (*b->p>='A' && *b->p<='Z') || *b->p=='-'))b->p++;
+        const char *ne=b->p;
+        if(ne==n || b->p>=b->end || *b->p!='=') { b->status=1;return false; }
+        b->p++;
+        if(b->p>=b->end || (*b->p!='"' && *b->p!='\'')) { b->status=1;return false; }
+        char q=*b->p++;
+        const char *v=b->p,*ve=memchr(v,q,(size_t)(b->end-v));
+        if(!ve) { b->status=1;return false; }
+        b->p=ve+1;
+        /* a value must end the attribute: hubbub would read on otherwise */
+        if(b->p<b->end && !(*b->p==' ' || *b->p=='\t' || *b->p=='\n' || *b->p=='>')) { b->status=1;return false; }
+        if(memchr(v,'<',(size_t)(ve-v))) { b->status=1;return false; }
+        size_t len=(size_t)(ne-n);
+        if(href && len==4 && bm_lower_eq(n,ne,"href")) { if(*href) { b->status=1;return false; } if(!(*href=bm_string(b,v,ve)))return false; }
+        else if(id && len==2 && bm_lower_eq(n,ne,"id")) { if(*id) { b->status=1;return false; } if(!(*id=bm_string(b,v,ve)))return false; }
+    }
+}
+/* Text up to the next "<": a non-empty title. */
+static size_t bm_text(struct bm_parse *b)
+{
+    const char *s=b->p,*e=memchr(s,'<',(size_t)(b->end-s));
+    if(!e || e==s) { b->status=1;return 0; }
+    b->p=e;
+    return bm_string(b,s,e);
+}
+static bool bm_emit(struct bm_parse *b,unsigned char kind,size_t title,size_t url,bool def)
+{
+    if(b->count==b->rec_cap) {
+        size_t cap=b->rec_cap?b->rec_cap*2:64;
+        struct ciuki_bookmark_record *r=realloc(b->rec,cap*sizeof(*r));
+        size_t *t=r?realloc(b->title_at,cap*sizeof(*t)):NULL;
+        if(r)b->rec=r;
+        if(t)b->title_at=t;
+        size_t *u=t?realloc(b->url_at,cap*sizeof(*u)):NULL;
+        if(u)b->url_at=u;
+        if(!u) { b->status=-1;return false; }
+        b->rec_cap=cap;
+    }
+    b->rec[b->count]=(struct ciuki_bookmark_record){ .kind=kind,.default_folder=def };
+    b->title_at[b->count]=title;b->url_at[b->count]=url;b->count++;
+    return true;
+}
+/* The children of a <ul> whose start tag was read, up to its "</ul>". */
+static void bm_list(struct bm_parse *b,unsigned depth)
+{
+    size_t title=0;
+    bool last_was_h4=false;
+    while(!b->status) {
+        bm_ws(b);
+        if(b->p>=b->end) { b->status=1;return; }
+        if(bm_tag(b,"ul",true)) { bm_ws(b);if(b->p>=b->end || *b->p!='>') { b->status=1;return; }b->p++;return; }
+        if(bm_tag(b,"li",false)) {
+            size_t href,text;
+            if(!bm_attrs(b,NULL,NULL))return;
+            bm_ws(b);
+            if(!bm_tag(b,"a",false)) { b->status=1;return; }
+            if(!bm_attrs(b,&href,NULL))return;
+            if(!href || !b->text[href-1]) { b->status=1;return; }
+            if(!(text=bm_text(b)))return;
+            if(!bm_tag(b,"a",true) || !bm_attrs(b,NULL,NULL))return;
+            bm_ws(b);
+            if(!bm_tag(b,"li",true) || !bm_attrs(b,NULL,NULL)) { b->status=1;return; }
+            if(!bm_emit(b,CIUKI_BOOKMARK_ENTRY,text,href,false))return;
+            last_was_h4=false;
+        } else if(bm_tag(b,"h4",false)) {
+            if(!bm_attrs(b,NULL,NULL) || !(title=bm_text(b)))return;
+            if(!bm_tag(b,"h4",true) || !bm_attrs(b,NULL,NULL)) { b->status=1;return; }
+            last_was_h4=true;
+        } else if(bm_tag(b,"ul",false)) {
+            size_t id;
+            /* hotlist_load_directory_cb skips a <ul> without its <h4> */
+            if(!last_was_h4 || depth>=CIUKI_BOOKMARK_DEPTH) { b->status=1;return; }
+            if(!bm_attrs(b,NULL,&id))return;
+            bool def=id && !strcmp(b->text+id-1,"default");
+            if(!bm_emit(b,CIUKI_BOOKMARK_FOLDER,title,0,def))return;
+            bm_list(b,depth+1);
+            if(b->status || !bm_emit(b,CIUKI_BOOKMARK_LEAVE,0,0,false))return;
+            last_was_h4=false;
+        } else { b->status=1;return; }
+    }
+}
+void ciuki_bookmarks_free(struct ciuki_bookmark_list *list)
+{
+    free(list->records);free(list->text);
+    memset(list,0,sizeof(*list));
+}
+int ciuki_bookmarks_parse(const char *data,size_t length,struct ciuki_bookmark_list *out)
+{
+    memset(out,0,sizeof(*out));
+    struct bm_parse b={.p=data,.end=data+length};
+    /* hubbub: CR is newline-normalised and NUL replaced: not this writer's */
+    if(memchr(data,'\r',length) || memchr(data,0,length))return 1;
+    /* the body, then its first child: the list (hotlist_load's first <ul>) */
+    const char *s=data;
+    while(s<b.end && !(s+5<=b.end && bm_lower_eq(s,b.end,"<body")))s++;
+    if(s>=b.end)return 1;
+    b.p=s;
+    if(!bm_tag(&b,"body",false) || !bm_attrs(&b,NULL,NULL))return 1;
+    bm_ws(&b);
+    if(!bm_tag(&b,"ul",false) || !bm_attrs(&b,NULL,NULL))return b.status<0?-1:1;
+    bm_list(&b,0);
+    if(!b.status) {
+        for(size_t i=0;i<b.count;i++) {
+            b.rec[i].title=b.title_at[i]?b.text+b.title_at[i]-1:NULL;
+            b.rec[i].url=b.url_at[i]?b.text+b.url_at[i]-1:NULL;
+        }
+        out->records=b.rec;out->count=b.count;out->text=b.text;
+        b.rec=NULL;b.text=NULL;
+    }
+    free(b.rec);free(b.title_at);free(b.url_at);free(b.text);
+    if(b.status<0) { errno=ENOMEM;return -1; }
+    return b.status;
+}
+/* Browser area round 5: read a replaced Bookmarks.html on the refresh
+ * thread. The file is replaced by rename (replace below), so the open
+ * descriptor is one whole version; its identity is that version's. */
+#define BOOKMARKS_READ_MAX (4u*1024u*1024u)
+static void bookmarks_read(struct history_job *j)
+{
+    uint64_t t0=mono_us();
+    int saved=errno;
+    j->bookmarks_parse=-1;
+    int fd=open(paths[1],O_RDONLY|O_CLOEXEC);
+    struct stat st;
+    if(fd<0 || fstat(fd,&st)) {
+        if(fd>=0)close(fd);
+        identity_of(paths[1],&j->bookmarks_now);
+        j->bookmarks_changed=!identity_same(&j->bookmarks_now,&j->bookmarks_seen);
+        errno=saved;return;
+    }
+    memset(&j->bookmarks_now,0,sizeof(j->bookmarks_now));
+    identity_from(&st,&j->bookmarks_now);
+    j->bookmarks_changed=!identity_same(&j->bookmarks_now,&j->bookmarks_seen);
+    bool here=true;
+#ifdef CIUKI_HOST
+    /* host negative control: round 4's code, the UI thread reads the file */
+    { const char *e=getenv("CIUKI_NETSURF_BOOKMARKS_THREAD");if(e && *e=='0')here=false; }
+#endif
+    if(!here && j->bookmarks_changed)j->bookmarks_parse=1;
+    else if(j->bookmarks_changed && st.st_size>0 && (uint64_t)st.st_size<=BOOKMARKS_READ_MAX) {
+        size_t size=(size_t)st.st_size,got=0;
+        char *data=malloc(size);
+        while(data && got<size) {
+            ssize_t n=read(fd,data+got,size-got);
+            if(n<0 && errno==EINTR)continue;
+            if(n<=0)break;
+            got+=(size_t)n;
+        }
+        if(data && got==size)j->bookmarks_parse=ciuki_bookmarks_parse(data,size,&j->bookmarks);
+        free(data);
+    } else if(j->bookmarks_changed)j->bookmarks_parse=1;
+    close(fd);
+    j->bookmarks_us=mono_us()-t0;
+    errno=saved;
 }
 static void *job_run(void *context)
 {
@@ -423,14 +697,26 @@ static void *refresh_run(void *context)
         marker_load(j->marker,sizeof(j->marker));
         result=history_import(&j->list,j->days,NULL);
     }
-    identity_of(paths[1],&j->bookmarks_now);
-    j->bookmarks_changed=!identity_same(&j->bookmarks_now,&j->bookmarks_seen);
-    j->result=result;j->error=result?errno:0;
+    int error=result?errno:0;
+    bookmarks_read(j);
+    j->result=result;j->error=error;
     internet_profile_unlock(&lock);
     __atomic_store_n(&j->done,1,__ATOMIC_RELEASE);
     return NULL;
 }
 static unsigned refresh_changes;   /* adopted by a wait, reported by the next poll */
+/* Browser area round 5: the parsed Bookmarks.html the UI thread takes */
+static struct ciuki_bookmark_list bookmarks_ready;
+static int bookmarks_ready_state=-1;
+int ciuki_profile_bookmarks_take(struct ciuki_bookmark_list *out)
+{
+    memset(out,0,sizeof(*out));
+    if(bookmarks_ready_state) { bookmarks_ready_state=-1;return 0; }
+    *out=bookmarks_ready;memset(&bookmarks_ready,0,sizeof(bookmarks_ready));
+    bookmarks_ready_state=-1;
+    return 1;
+}
+void ciuki_profile_bookmarks_fallback(void) { refresh_stats.bookmarks_fallbacks++; }
 static uint64_t refresh_started_us;
 static int refresh_adopt(void)
 {
@@ -449,7 +735,16 @@ static int refresh_adopt(void)
         list_clear(&live);live=j->list;memset(&j->list,0,sizeof(j->list));
         for(unsigned i=0;i<pending_count;i++)if(list_add(&live,pending[i],pending_visits[i])) { result=-1;error=errno;break; }
         refresh_changes|=CIUKI_PROFILE_HISTORY_CHANGED;
-        if(j->bookmarks_changed) { bookmarks_seen=j->bookmarks_now;refresh_changes|=CIUKI_PROFILE_BOOKMARKS_CHANGED;refresh_stats.bookmarks++; }
+        if(j->bookmarks_changed) {
+            bookmarks_seen=j->bookmarks_now;refresh_changes|=CIUKI_PROFILE_BOOKMARKS_CHANGED;refresh_stats.bookmarks++;
+            /* round 5: the records for the UI thread (an older set not yet
+             * taken is replaced: the newest file wins) */
+            ciuki_bookmarks_free(&bookmarks_ready);
+            bookmarks_ready_state=j->bookmarks_parse;
+            if(!j->bookmarks_parse) { bookmarks_ready=j->bookmarks;memset(&j->bookmarks,0,sizeof(j->bookmarks));refresh_stats.bookmarks_parsed++; }
+            else refresh_stats.bookmarks_unparsed++;
+            if(j->bookmarks_us>refresh_stats.bookmarks_read_max_us)refresh_stats.bookmarks_read_max_us=j->bookmarks_us;
+        }
     } else refresh_stats.failed++;
     job_free(j);
     errno=error;return result;
@@ -612,6 +907,7 @@ void ciuki_profile_fini(void)
 {
     history_wait();
     refresh_changes=0;   /* browser area round 4: a check adopted by the wait */
+    ciuki_bookmarks_free(&bookmarks_ready);bookmarks_ready_state=-1;   /* round 5: records never taken */
     list_clear(&live);pending_clear();
     observed_change[0]=0;
     observed_clear[0]=0;

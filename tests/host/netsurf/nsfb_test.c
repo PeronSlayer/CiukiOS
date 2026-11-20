@@ -98,13 +98,27 @@ static unsigned wheel_calls,pointer_calls[3],cancel_requests,cancel_clears,marke
 static int wheel_detents,wheel_y;
 static bool bar_takes,cancel_layout_arg,cancel_on_release;
 bool ciuki_frontend_yield_wheel(int x,int y,int detents) { (void)x;wheel_calls++;wheel_detents=detents;wheel_y=y;return true; }
+/* Browser area round 5: the horizontal wheel, and the scan's classifier
+ * (a release is ALL, a press of key 0x2e KEEP_LAYOUT in this fixture). */
+static unsigned hwheel_calls,scan_begins;
+static int hwheel_steps;
+static bool cancel_keep_key;
+bool ciuki_frontend_yield_hwheel(int x,int y,int steps) { (void)x;(void)y;hwheel_calls++;hwheel_steps=steps;return true; }
+void ciuki_chrome_cancel_scan_begin(const struct ciuki_browser_surface *s,struct ciuki_cancel_scan *st)
+{ st->x=s->mouse_x;st->y=s->mouse_y;st->modifiers=0;st->altgr=false;st->pressed=-1;scan_begins++; }
 bool ciuki_frontend_yield_pointer(int kind,int x,int y) { (void)x;(void)y;pointer_calls[kind]++;return bar_takes; }
 bool (*ciuki_frontend_post_marker)(int,int);
 void ciuki_frontend_marker_reset(void) { marker_resets++; }
 void ciuki_turn_cancel_request(bool layout) { cancel_requests++;cancel_layout_arg=layout; }
 void ciuki_turn_cancel_clear(void) { cancel_clears++; }
-bool ciuki_chrome_yield_cancels(const struct ciuki_browser_surface *s,const struct desk_packet *p)
-{ (void)s;return cancel_on_release && p->opcode==DESK_BUTTON && p->event.type==CIUKI_INPUT_BUTTON && !p->event.value; }
+int ciuki_chrome_yield_cancels(const struct ciuki_browser_surface *s,const struct desk_packet *p,struct ciuki_cancel_scan *st)
+{
+    (void)s;(void)st;
+    if(cancel_keep_key && p->opcode==DESK_KEY && p->event.type==CIUKI_INPUT_KEY && p->event.code==0x2e && p->event.value)
+        return CIUKI_CHROME_CANCEL_KEEP_LAYOUT;
+    return cancel_on_release && p->opcode==DESK_BUTTON && p->event.type==CIUKI_INPUT_BUTTON && !p->event.value?
+        CIUKI_CHROME_CANCEL_ALL:CIUKI_CHROME_CANCEL_NONE;
+}
 static void result(unsigned op,uint32_t request)
 {
     desk_v3_message(&incoming,DESK_V3_RESULT,8,request,1,1);
@@ -340,6 +354,16 @@ int main(void)
     while(nsfb_event(fb,&e,0)) {}
     assert(!s->buttons && pointer_calls[2]==releases);   /* the release reached the frontend's queue (the bar, in fbtk) */
     bar_takes=false;
+    /* Browser area round 5: the horizontal wheel goes to the frontend too */
+    enqueue(DESK_MOTION,CIUKI_INPUT_MOTION,0,90,210);
+    enqueue(DESK_MOTION,CIUKI_INPUT_HWHEEL,0,2,0);
+    {
+        unsigned queued=s->count;
+        assert(ciuki_turn_yield(&packets,&held) && packets==2 && !held);
+        assert(hwheel_calls==1 && hwheel_steps==2 && s->count==queued+1);   /* the motion only */
+    }
+    while(nsfb_event(fb,&e,0)) {}
+    puts("PASS browser area round 5 surface: the horizontal wheel moves the last frame in the yield turn (not queued)");
     puts("PASS browser area round 4 surface: page wheel to the frontend in the yield turn (not queued), scroll-bar press kept known for its release, motion still queued, markers behind queued events, input-to-screen lag from the desktop's input time");
     /* Browser area round 4: a held command (here a button release the
      * fixture's chrome calls a command) asks the operation to end; with a
@@ -356,7 +380,26 @@ int main(void)
     enqueue(DESK_BUTTON,CIUKI_INPUT_BUTTON,1,0,0);   /* its release is this fixture's command */
     assert(ciuki_turn_yield(&packets,&held) && held && cancel_requests==requests+2 && !cancel_layout_arg);
     while(nsfb_event(fb,&e,0)) {}
+    /* Browser area round 5: every held packet is classified; one command
+     * that reads the layout anywhere in the sequence keeps the pass, and
+     * nothing is asked without a command */
+    unsigned begins=scan_begins;
+    cancel_keep_key=true;
+    enqueue(DESK_BUTTON,CIUKI_INPUT_BUTTON,1,0,0);   /* ALL (held: blocks the hand-over) */
+    enqueue(DESK_KEY,CIUKI_INPUT_KEY,0x2e,1,0);      /* then KEEP_LAYOUT, behind it */
+    assert(!ciuki_turn_yield(&packets,&held) && held && cancel_requests==requests+3 && !cancel_layout_arg && scan_begins==begins+1);
+    while(nsfb_event(fb,&e,0)) {}
+    cancel_keep_key=false;
+    enqueue(DESK_BUTTON,CIUKI_INPUT_BUTTON,1,0,0);
+    enqueue(DESK_KEY,CIUKI_INPUT_KEY,0x2e,1,0);      /* not a command now */
+    assert(!ciuki_turn_yield(&packets,&held) && held && cancel_requests==requests+4 && cancel_layout_arg);
+    while(nsfb_event(fb,&e,0)) {}
     cancel_on_release=false;
+    enqueue(DESK_BUTTON,CIUKI_INPUT_BUTTON,1,0,0);   /* held, but no command */
+    assert(!ciuki_turn_yield(&packets,&held) && held && cancel_requests==requests+4);
+    while(nsfb_event(fb,&e,0)) {}
+    requests+=2;
+    puts("PASS browser area round 5 cancel scan: every held packet classified with the scan state, a layout-reading command anywhere keeps the pass, no request without a command");
     desk_v3_message(&fifo[(fifo_head+fifo_count++)%128],DESK_CLOSE_REQUEST,0,0,1,1);
     assert(!ciuki_turn_yield(&packets,&held) && held && cancel_requests==requests+3 && cancel_layout_arg);
     assert(nsfb_event(fb,&e,0) && e.type==NSFB_EVENT_CONTROL && e.value.controlcode==NSFB_CONTROL_QUIT && s->closed);

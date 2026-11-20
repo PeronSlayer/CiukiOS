@@ -52,6 +52,16 @@ Host evidence for docs/directives/fx-nsresponsive.md:
   click queued before a scroll opens the link the user saw. Negative
   controls: CIUKI_NETSURF_TURN_ASYNC=0, CIUKI_NETSURF_TURN_CANCEL=0,
   CIUKI_NETSURF_ASYNC_LAG=0.
+* Browser area round 5 (lead decisions 2026-11-20): Round5Tests. The strips
+  a scroll of the last frame uncovers take the page's canvas colour
+  (CIUKI_NETSURF_ASYNC_BG=0: white), the horizontal wheel scrolls the last
+  frame (CIUKI_NETSURF_TURN_ASYNC=0: it waits), Stop cuts a plain-text pass
+  (CIUKI_NETSURF_TURN_CANCEL=0: it waits), a cut page is repainted when the
+  navigation away ends without replacing it (CIUKI_NETSURF_CUT_RESUME=0: the
+  stale frame stays), a cut pass leaves no state (CIUKI_NETSURF_CUT_RESET=0:
+  round 4's lost spaces), and Bookmarks.html replaced by another window is
+  parsed off the UI thread into the hotlist the UI thread's reader builds
+  (CIUKI_NETSURF_BOOKMARKS_THREAD=0: read on the UI thread).
 * ContextMenuTests build sdk/netsurf/port/context_menu.c with the toolkit and
   check every hit combination, keyboard and pointer interaction and rendered
   frames, in English and Italian.
@@ -64,6 +74,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+import urllib.parse
 
 ROOT = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent
@@ -831,13 +842,15 @@ class AsyncTests(unittest.TestCase):
     def rows(frame, y0, y1, x1=WIDTH - BAR):
         return b"".join(frame[(y * WIDTH) * 4:(y * WIDTH + x1) * 4] for y in range(y0, y1))
 
-    def check_shift(self, before, after, dy):
+    def check_shift(self, before, after, dy, colour=b"\xff\xff\xff"):
         """after shows before moved up by dy in the page view (the browser
-        widget, without the scroll bars), the uncovered strip white."""
+        widget, without the scroll bars), the uncovered strip in the page's
+        canvas colour (browser area round 5; white for these pages but the
+        saved Wikipedia page, whose canvas is #f8f9fa)."""
         view = HEIGHT - BAR
         self.assertEqual(self.rows(after, 0, view - dy), self.rows(before, dy, view))
         strip = self.rows(after, view - dy, view)
-        self.assertEqual(set(strip[i:i + 3] for i in range(0, len(strip), 4)), {b"\xff\xff\xff"})
+        self.assertEqual(set(strip[i:i + 3] for i in range(0, len(strip), 4)), {colour})
 
     def test_wheel_moves_last_frame(self):
         with tempfile.TemporaryDirectory(prefix="async-wheel-", dir=self.out) as name:
@@ -889,8 +902,11 @@ class AsyncTests(unittest.TestCase):
             self.assertEqual([a["how"] for a in wheels], ["applied"] * 3)
             for a in wheels:
                 self.assertLessEqual(a["lag_us"], FRAME_US)
+            # round 5: the strips take the page's canvas colour (the record's fill=RRGGBB)
+            fill = bytes.fromhex(re.search(r"\[netsurf\] async .* fill=(\w+)", text).group(1))[::-1]
+            print("   strip colour (canvas):", fill[::-1].hex(), flush=True)
             for n, dy in ((1, 100), (2, 200), (3, 300)):
-                self.check_shift(shots[0], shots[n], dy)
+                self.check_shift(shots[0], shots[n], dy, fill)
 
     def test_scroll_bar_drag_moves_last_frame(self):
         with tempfile.TemporaryDirectory(prefix="async-bar-", dir=self.out) as name:
@@ -969,6 +985,336 @@ class AsyncTests(unittest.TestCase):
             self.assertEqual(lines["async"]["markers"], 1)
             self.assertEqual(title, "Page A")
             self.assertEqual(off_title, "Page C")
+
+
+DARK = "#1b2230"
+DARK_XRGB = b"\x30\x22\x1b"   # B, G, R in the XRGB frame
+
+
+def wide_dark_page(folder):
+    """The Wikipedia-shaped page on a dark canvas (html background #1b2230,
+    the body transparent: CSS 2.1 section 14.2, the root's background paints
+    the canvas) and 2,400 px wide, so the page scrolls both ways."""
+    page = wiki_page(folder)
+    text = page.read_text().replace(
+        "body{margin:0;font-family:sans-serif;font-size:14px;color:#202122}",
+        "html{background:%s}body{margin:0;font-family:sans-serif;font-size:14px;color:#dde3ee}" % DARK, 1)
+    text = text.replace('<div class="content">', '<div class="content"><div style="width:2400px;height:6px"></div>', 1)
+    assert DARK in text and "2400px" in text
+    page.write_text(text)
+    return page
+
+
+def text_page(folder, lines=60000):
+    """A long text/plain document (about 4.6 MB): every pass over it walks
+    each character (textplain.c), the plain-text twin of a heavy layout."""
+    page = folder / "long.txt"
+    page.write_text("".join("%06d the quick brown fox jumps over the lazy dog, 0123456789 abcdefghij\n" % i
+                            for i in range(lines)))
+    return page
+
+
+def export_html(text):
+    """CiukiOS's utf8_to_html (sdk/netsurf/port/utf8.inc) into ISO-8859-1."""
+    out = []
+    for ch in text:
+        if ch in "&<>" or ord(ch) > 0xff:
+            out.append("&#x%06x;" % ord(ch))
+        else:
+            out.append(ch)
+    return "".join(out).encode("iso-8859-1")
+
+
+def bookmarks_file(path, entries=1000):
+    """A Bookmarks.html as NetSurf writes it (desktop/hotlist.c
+    hotlist_export): folders nested three deep, the default folder, titles
+    and addresses with Latin-1, characters outside it and markup characters."""
+    state = [5]
+
+    def rnd(n):
+        state[0] = (state[0] * 1103515245 + 12345) & 0x7fffffff
+        return (state[0] >> 16) % n
+    names = ["Città", "Café & bar", "日本語 news", "<tags>", "Straße", 'Quote "this"', "Ünïcödé", "plain"]
+    out = [b'<!DOCTYPE html PUBLIC "//W3C/DTD HTML 4.01//EN" "http://www.w3.org/TR/html4/strict.dtd">\n'
+           b'<html>\n<head>\n<meta http-equiv="Content-Type" content="text/html; charset=iso-8859-1">\n'
+           b'<title>NetSurf hotlist</title>\n</head>\n<body>\n<ul>\n']
+    made, depth, folders = 0, 0, 0
+    while made < entries:
+        r = rnd(20)
+        if r == 0 and depth < 3:
+            folders += 1
+            out.append(b"<h4>" + export_html("%s folder %d" % (names[rnd(len(names))], folders)) + b"</h4>\n" +
+                       (b'<ul id="default">\n' if folders == 3 else b"<ul>\n"))
+            depth += 1
+        elif r == 1 and depth:
+            out.append(b"</ul>\n")
+            depth -= 1
+        else:
+            made += 1
+            # addresses as nsurl writes them: percent-encoded, "&" kept
+            url = "https://example.%d.org/path/%d?q=%s&lang=%s" % (rnd(50), made, urllib.parse.quote(names[rnd(len(names))]), "it")
+            out.append(b'<li><a href="' + export_html(url) + b'">' + export_html("%s %d" % (names[rnd(len(names))], made)) +
+                       b"</a></li>\n")
+    out.append(b"</ul>\n" * depth + b"</ul>\n</body>\n</html>\n")
+    path.write_bytes(b"".join(out))
+    return path
+
+
+class Round5Tests(unittest.TestCase):
+    """Browser area round 5 (lead decisions 2026-11-20): the strips a scroll
+    of the last frame uncovers take the page's canvas colour cached at the
+    last complete paint (never white; CIUKI_NETSURF_ASYNC_BG=0 is the white
+    of round 4); the horizontal wheel scrolls the last frame too
+    (CIUKI_NETSURF_TURN_ASYNC=0: it waits for the pass); Stop cuts a
+    plain-text pass (CIUKI_NETSURF_TURN_CANCEL=0: it waits); a page whose
+    pass a command cut is laid out and repainted at once when the navigation
+    away ends without replacing it (CIUKI_NETSURF_CUT_RESUME=0: the stale
+    frame stays); and the bookmarks another window replaced are parsed off
+    the UI thread into the same hotlist the UI thread's reader builds."""
+
+    @classmethod
+    def setUpClass(cls):
+        AsyncTests.setUpClass.__func__(cls)
+
+    run_probe = AsyncTests.run_probe
+    rows = staticmethod(AsyncTests.rows)
+
+    @staticmethod
+    def colours(data):
+        return set(data[i:i + 3] for i in range(0, len(data), 4))
+
+    def check_vshift(self, before, after, dy, colour):
+        view = HEIGHT - BAR
+        self.assertEqual(self.rows(after, 0, view - dy), self.rows(before, dy, view))
+        self.assertEqual(self.colours(self.rows(after, view - dy, view)), {colour})
+
+    def check_hshift(self, before, after, dx, colour):
+        view, w = HEIGHT - BAR, WIDTH - BAR
+        for y in range(0, view):
+            a = after[(y * WIDTH) * 4:(y * WIDTH + w) * 4]
+            b = before[(y * WIDTH) * 4:(y * WIDTH + w) * 4]
+            self.assertEqual(a[:(w - dx) * 4], b[dx * 4:], y)
+            self.assertEqual(self.colours(a[(w - dx) * 4:]), {colour}, y)
+
+    def test_strips_take_canvas_colour_and_hwheel_moves_frame(self):
+        with tempfile.TemporaryDirectory(prefix="r5-dark-", dir=self.out) as name:
+            folder = Path(name)
+            url = wide_dark_page(folder).as_uri()
+            spec = "frame@1;wheel@3:400,300;hwheel@6:400,300"
+            # the captures wait until the control's queued steps have run
+            text, shots, final = self.run_probe(url, folder, spec, "dark", wait_ms=1500)
+            white_text, white_shots, _ = self.run_probe(url, folder, spec, "dark-white", CIUKI_NETSURF_ASYNC_BG="0")
+            off_text, off_shots, off_final = self.run_probe(url, folder, spec, "dark-off", wait_ms=1500, CIUKI_NETSURF_TURN_ASYNC="0")
+            # the reference: the same two steps taken before the pass (no
+            # operation running), then the same pass
+            _, _, ref_final = self.run_probe(url, folder, "frame@1", "dark-ref", wait_ms=1500, CIUKI_NETSURF_PROBE_PRESCROLL="100,100")
+            actions, lines, _, _, _ = probe_records(text)
+            _, white_lines, _, _, _ = probe_records(white_text)
+            off_actions, off_lines, _, _, _ = probe_records(off_text)
+            fill = re.search(r"\[netsurf\] async .* fill=(\w+)", text).group(1)
+            white_fill = re.search(r"\[netsurf\] async .* fill=(\w+)", white_text).group(1)
+            moves = [a for a in actions if a["action"] in ("wheel", "hwheel")]
+            print("dark wide page, wheel then horizontal wheel during a layout pass:",
+                  " | ".join(f"{a['action']} {a['how']} lag_us={a['lag_us']} apply_us={a['apply_us']}" for a in moves),
+                  f"| async scrolls={lines['async']['scrolls']} hwheels={lines['async']['hwheels']} fills={lines['async']['fills']} fill={fill}",
+                  f"| negative controls: ASYNC_BG=0 fill={white_fill}; TURN_ASYNC=0",
+                  [a["how"] for a in off_actions if a["action"] in ("wheel", "hwheel")], flush=True)
+            self.assertEqual([a["how"] for a in moves], ["applied", "applied"])
+            for a in moves:
+                self.assertLessEqual(a["lag_us"], FRAME_US)
+            self.assertEqual(lines["async"]["hwheels"], 1)
+            self.assertEqual(fill, DARK[1:])
+            # the frames inside the pass: up 100 px, then left 100 px, the
+            # uncovered strips in the page's canvas colour
+            self.check_vshift(shots[0], shots[1], 100, DARK_XRGB)
+            self.check_hshift(shots[1], shots[2], 100, DARK_XRGB)
+            # negative control: round 4's white strips
+            self.assertEqual(white_fill, "ffffff")
+            self.check_vshift(white_shots[0], white_shots[1], 100, b"\xff\xff\xff")
+            # re-layout catches up: the frame after the pass is the page
+            # scrolled 100 px down and right before the pass, then laid out
+            self.assertEqual(hashlib.sha256(final).hexdigest(), hashlib.sha256(ref_final).hexdigest())
+            # negative control: both steps waited for the pass (the frame
+            # did not move during it); they then take NetSurf's own wheel
+            # path (browser_window_scroll_at_point first)
+            self.assertEqual([a["how"] for a in off_actions if a["action"] in ("wheel", "hwheel")], ["queued", "queued"])
+            self.assertEqual(off_shots[2], off_shots[0])
+            self.assertEqual(off_lines["async"]["hwheels"], 0)
+
+    def test_stop_cuts_plain_text_pass(self):
+        with tempfile.TemporaryDirectory(prefix="r5-text-", dir=self.out) as name:
+            folder = Path(name)
+            url = text_page(folder).as_uri()
+            text, _, final = self.run_probe(url, folder, "cancel@5", "text-cancel")
+            off_text, _, off_final = self.run_probe(url, folder, "cancel@5", "text-cancel-off", CIUKI_NETSURF_TURN_CANCEL="0")
+            _, _, ref_final = self.run_probe(url, folder, "frame@1", "text-ref")
+            _, lines, stop_after, _, _ = probe_records(text)
+            _, off_lines, off_stop_after, _, _ = probe_records(off_text)
+            print(f"Stop during a plain-text pass: stop ran after_us={stop_after} cancels {lines['cancels']}"
+                  f" | layout_gap_max_us={lines['yields']['layout_gap_max_us']}"
+                  f" | negative control (CIUKI_NETSURF_TURN_CANCEL=0): stop ran after_us={off_stop_after}", flush=True)
+            self.assertEqual(lines["cancels"]["requests"], 1)
+            self.assertEqual(lines["cancels"]["layouts"], 1)
+            self.assertLessEqual(lines["cancels"]["cut_max_us"], MAX_TURN_US)
+            self.assertLessEqual(stop_after, FRAME_US)
+            # the pass hands input over within the turn bound (the memory
+            # admission scan of the whole text is sliced too)
+            self.assertLessEqual(lines["yields"]["layout_gap_max_us"], MAX_TURN_US)
+            self.assertEqual(off_lines["cancels"]["layouts"], 0)
+            self.assertGreater(off_stop_after, 2 * FRAME_US)
+            # the text is laid out again and painted as if nothing happened
+            self.assertEqual(hashlib.sha256(final).hexdigest(), hashlib.sha256(ref_final).hexdigest())
+            self.assertEqual(hashlib.sha256(off_final).hexdigest(), hashlib.sha256(ref_final).hexdigest())
+
+    def test_failed_navigation_repaints_cut_page(self):
+        with tempfile.TemporaryDirectory(prefix="r5-resume-", dir=self.out) as name:
+            folder = Path(name)
+            url = wiki_page(folder).as_uri()
+            # the page the command navigates to never answers (a listening
+            # socket that never accepts); Stop ends the navigation later,
+            # after redraws ran while it was pending
+            import socket
+            server = socket.socket()
+            server.bind(("127.0.0.1", 0))
+            server.listen(4)
+            self.addCleanup(server.close)
+            nav = dict(CIUKI_NETSURF_PROBE_NAV="http://127.0.0.1:%d/slow" % server.getsockname()[1])
+            text, shots, final = self.run_probe(url, folder, "frame@1;cancel-nav@3", "resume", wait_ms=1500, **nav)
+            off_text, _, off_final = self.run_probe(url, folder, "frame@1;cancel-nav@3", "resume-off", wait_ms=1500,
+                                                    CIUKI_NETSURF_CUT_RESUME="0", **nav)
+            _, _, ref_final = self.run_probe(url, folder, "frame@1", "resume-ref", wait_ms=1500)
+            _, lines, _, _, title = probe_records(text)
+            _, off_lines, _, _, _ = probe_records(off_text)
+            nav_after = int(re.search(r"probe nav-stop ran after_us=(\d+)", text).group(1))
+            self.assertIn("[netsurf] probe nav stopped", text)
+            self.assertIn("[netsurf] probe nav stopped", off_text)
+            magenta = b"\xff\x00\xff"
+            px = lambda frame, x, y: frame[(y * WIDTH + x) * 4:(y * WIDTH + x) * 4 + 3]
+            print(f"Back (cut) then Stop: nav-stop ran after_us={nav_after} cancels {lines['cancels']}"
+                  f" | negative control (CIUKI_NETSURF_CUT_RESUME=0): resumes={off_lines['cancels']['resumes']}"
+                  f" stale pixel={px(off_final, 500, 400).hex()}", flush=True)
+            self.assertEqual(px(shots[1], 500, 400), magenta)          # the stale frame of the cut pass
+            self.assertEqual(lines["cancels"]["layouts"], 1)
+            self.assertEqual(lines["cancels"]["resumes"], 1)
+            self.assertLessEqual(lines["cancels"]["resume_max_us"], FRAME_US)
+            self.assertLessEqual(nav_after, FRAME_US)
+            # the old page is laid out and painted again, as before the cut
+            self.assertEqual(hashlib.sha256(final).hexdigest(), hashlib.sha256(ref_final).hexdigest())
+            # negative control: the stale frame stays
+            self.assertEqual(off_lines["cancels"]["resumes"], 0)
+            self.assertEqual(px(off_final, 500, 400), magenta)
+
+    def test_cut_pass_leaves_no_state(self):
+        """Defect of round 4 found by this round: a Stop that cut the layout
+        pass while it measured a space left that box's space at 0 ("no
+        space follows", layout.c), which no later pass resets, and intrinsic
+        widths computed from interrupted measurements cached; the page then
+        painted "governmentisland" for "government island". Round 4's test
+        captured before the page settled. The cut lands at a time-based
+        yield, so the test repeats it: every run must give the uncut frame
+        once the page has settled (1.5 s). CIUKI_NETSURF_CUT_RESET=0 (round
+        4's code) differs in at least one run (5 of 6 on the workstation)."""
+        with tempfile.TemporaryDirectory(prefix="r5-cutstate-", dir=self.out) as name:
+            folder = Path(name)
+            url = wiki_page(folder).as_uri()
+            _, _, ref = self.run_probe(url, folder, "frame@1", "cutstate-ref", wait_ms=1500)
+            ref = hashlib.sha256(ref).hexdigest()
+            fixed, old = [], []
+            for run in range(6):
+                _, _, final = self.run_probe(url, folder, "cancel@3", "cutstate-%d" % run, wait_ms=1500)
+                fixed.append(hashlib.sha256(final).hexdigest() == ref)
+            for run in range(6):
+                _, _, final = self.run_probe(url, folder, "cancel@3", "cutstate-old-%d" % run, wait_ms=1500,
+                                             CIUKI_NETSURF_CUT_RESET="0")
+                old.append(hashlib.sha256(final).hexdigest() == ref)
+            print(f"Stop at yield 3, frame 1.5 s later identical to the uncut page: {sum(fixed)}/6"
+                  f" | negative control (CIUKI_NETSURF_CUT_RESET=0): {sum(old)}/6", flush=True)
+            self.assertEqual(fixed, [True] * 6)
+            self.assertIn(False, old)
+
+    def test_bookmarks_parsed_off_ui_thread(self):
+        with tempfile.TemporaryDirectory(prefix="r5-bookmarks-", dir=self.out) as name:
+            folder = Path(name)
+            path = bookmarks_file(folder / "Bookmarks.html")
+            netscape = folder / "Netscape.html"
+            netscape.write_text('<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n'
+                                '<DT><A HREF="https://example.org/">Example</A>\n</DL><p>\n')
+            page = folder / "blank.html"
+            page.write_text("<!doctype html><title>Blank</title><p>blank")
+            results = {}
+            for label, file in (("netsurf", path), ("netscape", netscape)):
+                profile = folder / ("profile-" + label)
+                profile.mkdir()
+                env = dict(os.environ, CIUKI_NETSURF_CPU_CLOCK="1", CIUKI_NETSURF_BOOKMARKS_PROBE=str(file),
+                           CIUKI_NETSURF_BOOKMARKS_DUMP=str(folder / (label + ".dump")))
+                result = subprocess.run(["nice", "-n", "19", self.base / "stage/Programs/netsurf", "-w", str(WIDTH), "-h", str(HEIGHT),
+                                         "--ciuki-resources=" + str(self.base / "stage/system/netsurf"), "--ciuki-clock-scale=32",
+                                         "--ciuki-profile=" + str(profile), "--ciuki-capture=" + str(folder / "c.xrgb"), page.as_uri()],
+                                        capture_output=True, text=True, timeout=300, env=env)
+                self.assertEqual(result.returncode, 0, result.stderr[-3000:])
+                line = re.search(r"\[netsurf\] bookmarks probe (.*)", result.stderr)
+                self.assertIsNotNone(line, result.stderr[-3000:])
+                print(label, line.group(0), flush=True)
+                results[label] = dict((k, int(v)) for k, v in re.findall(r"(\w+)=(-?\d+)", line.group(1)))
+            r = results["netsurf"]
+            print(f"Bookmarks.html, {path.stat().st_size} bytes: entries={r['entries']} folders={r['folders']} same={r['same']}"
+                  f" export_same={r['export_same']} | UI thread, rounds 1-4: {r['old_ui_us']} us of the T23 model"
+                  f" | round 5: read and parse on the check's thread {r['thread_read_parse_us']} us, UI thread {r['records_ui_us']} us"
+                  f" | Netscape-format file: parsed={results['netscape']['parsed']} (read on the UI thread as before)", flush=True)
+            self.assertEqual(r["parsed"], 0)
+            self.assertEqual(r["entries"], 1000)
+            self.assertGreater(r["folders"], 10)
+            self.assertEqual(r["same"], 1)          # the same hotlist as the UI thread's reader builds
+            self.assertEqual(r["export_same"], 1)   # NetSurf's own export reads back the same
+            self.assertLess(r["records_ui_us"] * 2, r["old_ui_us"])
+            self.assertEqual(results["netscape"]["parsed"], 1)
+
+    def test_bookmarks_replaced_by_another_window(self):
+        """End to end on the real front end: while the browser runs, another
+        window replaces Bookmarks.html (by rename, as profile.c replace) and
+        publishes a new change token; the window's refresh check reads and
+        parses the file on its thread and the UI thread builds the hotlist
+        from the records (exit record "[netsurf] profile ... parsed=1").
+        Negative control CIUKI_NETSURF_BOOKMARKS_THREAD=0: round 4's code,
+        the UI thread reads the file (fallbacks=1). ui_max_us is the UI
+        thread's whole adoption, host wall-clock time (not the T23 model)."""
+        import threading
+        import time
+        fields = {}
+        for label, extra in (("thread", {}), ("ui", {"CIUKI_NETSURF_BOOKMARKS_THREAD": "0"})):
+            with tempfile.TemporaryDirectory(prefix="r5-bookmarks-e2e-", dir=self.out) as name:
+                folder = Path(name)
+                profile = folder / "profile"
+                profile.mkdir()
+                page = folder / "blank.html"
+                page.write_text("<!doctype html><title>Blank</title><p>blank")
+                replacement = bookmarks_file(folder / "new.html", entries=500)
+
+                def other_window():
+                    time.sleep(1.2)
+                    temp = profile / "Bookmarks.tmp-other"
+                    temp.write_bytes(replacement.read_bytes())
+                    os.replace(temp, profile / "Bookmarks.html")
+                    (profile / "Changed").write_text("other-window-%d" % time.monotonic_ns())
+                worker = threading.Thread(target=other_window)
+                env = dict(os.environ, CIUKI_NETSURF_CPU_CLOCK="1", CIUKI_NETSURF_PROFILE_POLL="1", **extra)
+                worker.start()
+                result = subprocess.run(["nice", "-n", "19", self.base / "stage/Programs/netsurf", "-w", str(WIDTH), "-h", str(HEIGHT),
+                                         "--ciuki-resources=" + str(self.base / "stage/system/netsurf"), "--ciuki-clock-scale=32",
+                                         "--ciuki-profile=" + str(profile), "--ciuki-capture=" + str(folder / "c.xrgb"),
+                                         "--ciuki-capture-wait=4500", page.as_uri()],
+                                        capture_output=True, text=True, timeout=300, env=env)
+                worker.join()
+                self.assertEqual(result.returncode, 0, result.stderr[-3000:])
+                line = re.search(r"\[netsurf\] profile refreshes=.*", result.stderr)
+                self.assertIsNotNone(line, result.stderr[-3000:])
+                fields[label] = dict((k, int(v)) for k, v in re.findall(r"(\w+)=(\d+)", line.group(0)))
+                print(f"another window replaced Bookmarks.html (500 entries), {label}:", line.group(0), flush=True)
+        f = fields["thread"]
+        self.assertGreaterEqual(f["refreshes"], 1)
+        self.assertEqual((f["bookmarks"], f["parsed"], f["unparsed"], f["fallbacks"], f["failed"]), (1, 1, 0, 0, 0))
+        c = fields["ui"]
+        self.assertEqual((c["bookmarks"], c["parsed"], c["unparsed"], c["fallbacks"]), (1, 0, 1, 1))
 
 
 class JsBytecodeTests(unittest.TestCase):

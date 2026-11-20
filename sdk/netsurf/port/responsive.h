@@ -74,6 +74,10 @@ struct ciuki_turn_stats {
     uint64_t cancel_kept_layouts;            /* requests that left a layout to finish (page clicks queued before) */
     uint64_t cancel_max_ns;                  /* the longest request -> back in the main loop (budget time) */
     uint64_t cancel_cut_max_ns;              /* the longest request -> the layout pass stops (budget time) */
+    /* Browser area round 5: cut pages laid out again when the navigation
+     * away ended without replacing them (browser_window.c), and the delay
+     * from that end to the new pass (budget time). */
+    uint64_t resumes, resume_max_ns;
 };
 extern struct ciuki_turn_stats ciuki_turns;
 /* Enter phase, closing the previous one. PUMP and SCHEDULE lower the
@@ -274,7 +278,18 @@ uint64_t ciuki_turn_yield_clock_ns(void) __attribute__((weak));
  * finishes and the clicks and the command follow it in order. The request
  * stays until the surface dispatches the held ring (ciuki_turn_cancel_clear),
  * so a pass started before then ends at once too.
- * CIUKI_NETSURF_TURN_CANCEL=0 turns requests off (the negative control). */
+ * CIUKI_NETSURF_TURN_CANCEL=0 turns requests off (the negative control).
+ * Browser area round 5 (lead decision 2026-11-20: every command cancels):
+ * the right-click menu's items, an address suggestion, a tab's close box
+ * or a middle press on a tab, another tab, every toolbar button and the
+ * browser's Ctrl shortcuts request too (surface.h ciuki_chrome_yield_cancels).
+ * A command that reads the page's layout (the selection, a page field,
+ * printing, the page menu's hit test) keeps the layout pass (layout =
+ * false): scripts and paints end, the pass finishes, then the command
+ * runs. Plain-text passes are cut like HTML ones (textplain.c, patch 0068).
+ * A cut pass leaves no state behind: an interrupted measurement reports a
+ * stand-in width (font.c), and the next pass forgets the intrinsic widths
+ * (layout.c ciuki_layout_forget_minmax). */
 enum ciuki_cancel_op { CIUKI_CANCEL_LAYOUT, CIUKI_CANCEL_SCRIPT, CIUKI_CANCEL_PAINT, CIUKI_CANCEL_PUMP };
 void ciuki_turn_cancel_request(bool layout) __attribute__((weak));
 /* True on the UI thread while a request stands (for a layout only when the
@@ -287,6 +302,14 @@ void ciuki_turn_cancel_done(enum ciuki_cancel_op op) __attribute__((weak));
 void ciuki_turn_cancel_cut(void) __attribute__((weak));
 void ciuki_turn_cancel_clear(void) __attribute__((weak));
 bool ciuki_turn_cancels_enabled(void) __attribute__((weak));
+/* Browser area round 5: a navigation that a command started ended without
+ * replacing the page whose pass it cut (a Stop, a download, a login or
+ * certificate question: NetSurf desktop/browser_window.c): the window asks
+ * the content for a new pass at once (content->ciuki_layout_resume, patch
+ * 0068) instead of keeping the last frame until the next redraw.
+ * resume_request marks the time; resumed is called as that pass starts. */
+void ciuki_turn_cut_resume_request(void) __attribute__((weak));
+void ciuki_turn_cut_resumed(void) __attribute__((weak));
 /* Browser area round 4 (lead decision 2026-11-20): during a layout or script
  * operation the wheel and the scroll bars move the last painted frame at
  * once, in the yield turn (frontends/framebuffer/gui.c, patch 0067), as a
@@ -309,6 +332,9 @@ bool ciuki_frontend_async_enabled(void) __attribute__((weak));
 /* Wheel detents (CIUKI_INPUT_WHEEL: > 0 up) at x, y: false when the frontend
  * does not take it (no window, outside the page, turned off). */
 bool ciuki_frontend_yield_wheel(int x, int y, int detents) __attribute__((weak));
+/* Browser area round 5: horizontal wheel steps (CIUKI_INPUT_HWHEEL: > 0
+ * right, 100 px a step as fb_browser_window_click's buttons 6 and 7). */
+bool ciuki_frontend_yield_hwheel(int x, int y, int steps) __attribute__((weak));
 /* A left button press (kind 1), release (2) or motion (0) at x, y: true when
  * a scroll bar took it (a press on a bar, or anything while a bar holds the
  * pointer). The surface still queues motion for the page, which tracks the
@@ -323,6 +349,11 @@ void ciuki_frontend_marker_reset(void) __attribute__((weak));
 struct ciuki_async_stats {
     uint64_t scrolls, px, wheels, bar_events, markers, cut_paints, catch_ups;
     uint64_t max_ns;   /* the longest scroll of the last frame (budget time), copy, fill and bars */
+    /* Browser area round 5: horizontal wheel steps taken, and the colour the
+     * uncovered strips are filled with: the page's canvas colour cached at
+     * the last complete paint (0xRRGGBB), never a fixed white. */
+    uint64_t hwheels, fills;
+    uint32_t fill_rgb;
 };
 void ciuki_frontend_async_stats(struct ciuki_async_stats *out) __attribute__((weak));
 /* The turn clock (budget.c's: the UI thread's CPU time on the host with

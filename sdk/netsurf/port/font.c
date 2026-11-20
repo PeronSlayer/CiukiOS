@@ -312,12 +312,28 @@ nserror fb_font_width(const plot_font_style_t *style,const char *s,size_t n,int 
     *width=(lu+32)>>6;
     return e;
 }
+/* Browser area round 5: a measurement the layout's limit or a cancel
+ * request interrupts reports 1 layout unit, never 0. The layout ignores the
+ * error at several sites and stores the width, and a stored space width of
+ * 0 means "no space follows this box" (layout.c): a pass cut while it
+ * measured a space left the space out of every later pass ("government
+ * island" painted "governmentisland" after a Stop, with the space of the
+ * box gone for good: layout_forget_measures resets only non-zero widths).
+ * 1 is reset and measured again by the next pass. */
+#define CIUKI_WIDTH_INTERRUPTED (cut_reset_enabled()?1:0)
+/* CIUKI_NETSURF_CUT_RESET=0: 0 as before (the host negative control) */
+static int cut_reset_enabled(void)
+{
+    static int enabled=-1;
+    if(enabled<0) { const char *e=getenv("CIUKI_NETSURF_CUT_RESET");enabled=!(e && *e=='0'); }
+    return enabled;
+}
 static nserror font_width_plain(const plot_font_style_t *style,const char *s,size_t n,int *width)
 {
     *width=0;
     /* fx-14: no run-length cap (it was 8192 bytes); one measurement is
      * linear in n and long layouts stay bounded by the layout deadline. */
-    if(ciuki_layout_expired())return NSERROR_BAD_SIZE;
+    if(ciuki_layout_expired()) { *width=CIUKI_WIDTH_INTERRUPTED;return NSERROR_BAD_SIZE; }
     unsigned key=face_key(style),size=em(style),hash=key*33u+size;
     for(size_t i=0;i<n;i++)hash=hash*33u+(unsigned char)s[i];
     widths_mode();
@@ -336,7 +352,7 @@ static nserror font_width_plain(const plot_font_style_t *style,const char *s,siz
     work.measures++;work.bytes+=n;work.measure_cycles+=cycles()-start;
     if(error)return NSERROR_NOMEM;
     ciuki_layout_check_next(); /* a real measurement: read the clock (budget.h) */
-    if(ciuki_layout_expired())return NSERROR_STOPPED;
+    if(ciuki_layout_expired()) { *width=CIUKI_WIDTH_INTERRUPTED;return NSERROR_STOPPED; }
     *width=advance;
     if(n<=WIDTH_BYTES) {
         if(width_count>=(width_mask+1u)/4u*3u || width_used+n>WIDTH_ARENA)widths_clear();

@@ -39,6 +39,8 @@ class SurfaceTests(unittest.TestCase):
         subprocess.run([*flags,str(ROOT / "tests/host/netsurf/chrome_cursor_test.c"),
                         str(ROOT / "apps/libdeskui/widgets.c"),str(ROOT / "apps/libdeskui/draw.c"),
                         str(ROOT / "apps/desktop/theme.c"),str(ROOT / "apps/libdeskui/keymap.c"),
+                        # browser area round 5: the menu and combo hit tests of the cancel classifier
+                        str(ROOT / "apps/libdeskui/menu.c"),str(ROOT / "apps/libdeskui/controls.c"),
                         str(ROOT / "sdk/netsurf/port/library.c"),str(ROOT / "sdk/netsurf/port/suggest.c"),
                         "-o",str(out / "chrome-cursor")],check=True)
         subprocess.run([str(out / "chrome-cursor")],check=True,
