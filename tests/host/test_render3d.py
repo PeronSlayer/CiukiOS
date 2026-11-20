@@ -406,7 +406,7 @@ class RenderTests(unittest.TestCase):
                 self.assertIn('"C:/system/settings/sis315.cfg",&software_family',source)
                 self.assertIn('.status=R3D_SOFTWARE_ONLY',source)
             else:
-                self.assertRegex(source,r'render3d=&render_family|S3_RENDER_FAMILY \(&render_family\)')
+                self.assertRegex(source,r'render3d *= *&render_family|S3_RENDER_FAMILY \(&render_family\)')
             found.add(folder)
         self.assertEqual(found,expected)
         for folder in ('cirrus','chipshiqv','neomagic','s3trio64'):
