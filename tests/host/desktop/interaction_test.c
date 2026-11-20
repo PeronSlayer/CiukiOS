@@ -173,18 +173,22 @@ static void geometry(void)
 #endif
     desk_menu_close(&d); c->frame=start;
     frame_matches();
+    /* fx-deskopen: each change starts from a presented frame, as on the
+     * running desktop (save() leaves the frame to be repainted whole, and a
+     * hold needs the screen it keeps). Maximise and restore show the window
+     * at its new state only when the bands arrive: the outline frames show the
+     * old screen under the bands. */
     desk_zoom(&d,i); d.now_ns+=75000000; desk_heartbeat(&d,d.now_ns); save("maximize-outline");
-    d.now_ns+=200000000; desk_heartbeat(&d,d.now_ns); desk_zoom(&d,i);
-    desk_minimize(&d,i); d.now_ns+=75000000; desk_heartbeat(&d,d.now_ns); save("minimize-outline");
-    d.now_ns+=200000000; desk_heartbeat(&d,d.now_ns); desk_minimize(&d,i);
+    d.now_ns+=200000000; desk_heartbeat(&d,d.now_ns); frame_matches(); desk_zoom(&d,i);
+    frame_matches(); desk_minimize(&d,i); d.now_ns+=75000000; desk_heartbeat(&d,d.now_ns); save("minimize-outline");
+    d.now_ns+=200000000; desk_heartbeat(&d,d.now_ns); frame_matches(); desk_minimize(&d,i);
     d.now_ns+=75000000; desk_heartbeat(&d,d.now_ns); save("restore-outline");
 #ifdef DESK_CURSOR_API
     assert(d.animation.active && d.animation.step>=1);   /* fx-deskmotion: one position per tick */
     frame_matches();
-    /* fx-deskmotion2: plus the rows of the restored window's own repaint
-     * still held (composed in slices over the band frames). */
-    uint64_t held=0;
-    for (unsigned k=0;k<d.animation.reveal.count;k++) held+=(uint64_t)d.animation.reveal.boxes[k].w*(uint64_t)d.animation.reveal.boxes[k].h;
+    /* fx-deskopen: plus a slice of the restored window composed off screen
+     * (the hold: its rest divided by the refreshes left, here at least 4). */
+    uint64_t held=d.animation.hold.active ? (uint64_t)d.animation.hold.box.w*(uint64_t)d.animation.hold.box.h/4u : 0;
     d.now_ns+=25000000; desk_heartbeat(&d,d.now_ns); frame_matches();
     assert(d.frame_stats.scene_px<30000+held); /* only old/new outline strips */
     d.now_ns+=200000000; desk_heartbeat(&d,d.now_ns); assert(!d.animation.active); frame_matches();
@@ -334,8 +338,9 @@ static void tab_navigation(void)
 static void motion2(void)
 {
     setup();
+    assert(!desk_redraw(&d));   /* fx-deskopen: an open zooms from a presented frame (the hold keeps it) */
     int about=desk_internal_open(&d,DESK_INTERNAL_ABOUT); assert(about>=0);
-    assert(d.animation.active && d.animation.kind==DESK_ANIM_OPEN && d.clients[about].animated);
+    assert(d.animation.active && d.animation.kind==DESK_ANIM_OPEN && d.clients[about].animated && d.animation.hold.active);
     desk_animation_finish(&d); assert(!d.animation.active);
     desk_drop_client(&d,about);
     assert(d.animation.active && d.animation.kind==DESK_ANIM_CLOSE);

@@ -5765,6 +5765,14 @@ static int internal_open(struct desktop *d, int kind, int notice)
     }
     damage(d, desk_outer(c));
     damage(d, desk_taskbar(d));
+    /* fx-deskopen: click to complete window on the screen for the built-in
+     * windows too (the first-frame and first-show records, AREATEST WINDOW):
+     * their content is ready at once, so the frame that shows them is the
+     * first one with no hold over them. */
+    uint64_t now = d->time_ns ? d->time_ns() : d->now_ns;
+    c->launched_ns = c->window_ns = c->damage_ns = c->last_damage_ns = now;
+    c->launch_input_ns = d->last_input_ns && d->last_input_ns <= now && now - d->last_input_ns < DESK_LAUNCH_CLICK_NS ? d->last_input_ns : 0;
+    c->launch_frame_pending = 1; c->shown_ns = 0; c->zoom_end_ns = 0; c->partial = 0;
     /* fx-deskmotion2: a built-in window the user opened zooms open (a sheet
      * when it belongs to another window); a background notice appears at once. */
     if (!background) desk_animate_open(d, i);

@@ -166,6 +166,21 @@ int at_request_should_launch(const char *trial, size_t trial_length, const char 
  * '*' matching any run of bytes and (filesperf4) "{<=N}", "{>=N}", "{<N}" or
  * "{>N}" matching a run of decimal digits whose value satisfies the bound
  * (the timing predicates of a Files folder change, FM-39). */
+/* fx-deskopen: how each window a check opened reached the screen, from the
+ * desktop's records inside the check's slice (docs/design/window-animations.md
+ * section 9): "[desktop] first-show pid=<pid> window=<id> zoom=<0|1>
+ * zoom_to_show_ms=<ms> partial_frames=<n> placeholder=<0|1>
+ * click_to_show_ms=<ms>" (one per window, resolved by the check's pid when
+ * the slice is applied: the line precedes the driver's pid mark) and
+ * "[desktop] animate kind=<open|sheet|restore|...> ... fps=<n>
+ * frame_max_us=<us> ... over_window=<0|1>" (every window animation in the
+ * slice; over_window: an opening zoom played while its window was already
+ * on the screen). */
+#define AT_SHOWS 4u
+#define AT_OPEN_FPS_MIN 50u          /* directive fx-deskopen: >= 50 fps on the T23 */
+#define AT_OPEN_FRAME_MAX_US 20000u  /* and every animation frame under 20 ms */
+#define AT_SHOW_TARGET_MS 250u       /* a typical program's complete window within ~250 ms (figure only) */
+struct at_show { uint32_t pid, show_ms, partial, zoom, zoom_to_show_ms, placeholder; };
 struct at_slice {
     char run[16];
     int current;                 /* check index inside begin..end, or -1 */
@@ -174,6 +189,10 @@ struct at_slice {
     uint8_t marked[AT_CHECKS_MAX];               /* bit0 begin, bit1 end */
     uint8_t expect_hit[AT_CHECKS_MAX];           /* bit i: expect[i] matched */
     uint8_t reject_hit[AT_CHECKS_MAX];
+    struct at_show show[AT_CHECKS_MAX][AT_SHOWS];   /* fx-deskopen */
+    uint8_t shows[AT_CHECKS_MAX];
+    uint16_t anims[AT_CHECKS_MAX], anim_fps_min[AT_CHECKS_MAX], anims_unheld[AT_CHECKS_MAX];
+    uint32_t anim_frame_max_us[AT_CHECKS_MAX];
 };
 void at_slice_begin(struct at_slice *, const char *run);
 void at_slice_line(struct at_slice *, const struct at_manifest *, const char *line, size_t length);
@@ -181,7 +200,17 @@ void at_slice_line(struct at_slice *, const struct at_manifest *, const char *li
  * matched reject becomes FAIL (reason log_expect_missing / log_reject_seen,
  * figures log_expect=<mask> log_reject=<mask>); a check whose marks were not
  * found gets log_marks=0 (and fails only if it has predicates). Returns the
- * number of checks changed. */
+ * number of checks changed.
+ * fx-deskopen: every check that opens a window (PROGRAM, INPUT, FILES, WIN32,
+ * DOS, INSTALLER) gets the figures show_ms (click to the complete window on
+ * the screen), partial (frames that showed it before that), zoom and
+ * zoom_to_show_ms (its zoom ended before it appeared, and how long before),
+ * and for its window animations anim=<count> anim_fps=<lowest>
+ * anim_frame_max_us=<highest>. It fails with partial_frame (a frame showed
+ * the window before its first complete frame; its placeholder after 3 s is
+ * not one), zoom_over_window (an open, restore or maximise zoom played while
+ * the window was already on the screen: over_window=1), anim_fps_low (< 50 fps) or
+ * anim_frame_slow (a frame of 20 ms or more). */
 int at_slice_apply(const struct at_slice *, struct at_manifest *);
 /* Pattern match used by the slice ('*' wildcard, %PID% substitution). */
 int at_match(const char *pattern, const char *line, size_t length, uint32_t pid);

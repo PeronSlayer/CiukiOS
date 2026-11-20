@@ -207,6 +207,67 @@ static void test_slice(void)
     CHECK(at_slice_apply(&s, &m) == 1 && m.checks[d].status == AT_FAIL && !strcmp(m.checks[d].reason, "log_marks_missing"));
 }
 
+/* fx-deskopen: the window figures and verdicts of every window-opening check, from the desktop's
+ * first-show and animate records inside its slice (the first-show line precedes the driver's pid mark). */
+static void test_windows(void)
+{
+    char error[128];
+    CHECK(at_manifest_parse(&m, manifest, strlen(manifest), error, sizeof(error)) == 0);
+    int f = at_manifest_check_index(&m, "shell.files");
+    struct at_slice s;
+    /* A good open: shown at the end of its zoom, no partial frame, 59 fps, frames under 20 ms. */
+    m.checks[f].status = AT_PASS;
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 12] [areatest] begin shell.files run=0badc0de");
+    feed(&s, "[user 48] [desktop] first-show pid=26 window=3 zoom=1 zoom_to_show_ms=8 partial_frames=0 placeholder=0 click_to_show_ms=731");
+    feed(&s, "[user 48] [desktop] first-show pid=99 window=4 zoom=0 zoom_to_show_ms=0 partial_frames=3 placeholder=0 click_to_show_ms=10");   /* another program */
+    feed(&s, "[user 12] [areatest] pid shell.files 26");
+    feed(&s, "[console] [desktop] animate kind=open frames=13 ms=217 fps=59 frame_max_us=12192 composite_us=1 present_us=1 scene_px=1 "
+             "engine_ops=1 replay_kib=1 held=1 commit_us=12192 over_window=0");
+    feed(&s, "[user 12] [areatest] end shell.files run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 0 && m.checks[f].status == AT_PASS);
+    CHECK(strstr(m.checks[f].figures, "show_ms=731") && strstr(m.checks[f].figures, "partial=0") && strstr(m.checks[f].figures, "zoom=1") &&
+          strstr(m.checks[f].figures, "zoom_to_show_ms=8") && strstr(m.checks[f].figures, "anim=1") && strstr(m.checks[f].figures, "anim_fps=59") &&
+          strstr(m.checks[f].figures, "anim_frame_max_us=12192"));
+    /* Each failure: a partial frame, a zoom over the window, a slow animation, a long frame. */
+    static const struct { const char *show, *anim, *reason; } bad[] = {
+        {"partial_frames=2 placeholder=0", "fps=60 frame_max_us=9000 held=1 commit_us=1 over_window=0", "partial_frame"},
+        {"partial_frames=0 placeholder=0", "fps=60 frame_max_us=9000 held=0 commit_us=0 over_window=1", "zoom_over_window"},
+        {"partial_frames=0 placeholder=0", "fps=34 frame_max_us=9000 held=1 commit_us=1 over_window=0", "anim_fps_low"},
+        {"partial_frames=0 placeholder=0", "fps=60 frame_max_us=46000 held=1 commit_us=1 over_window=0", "anim_frame_slow"},
+    };
+    for (unsigned k = 0; k < sizeof(bad) / sizeof(bad[0]); k++) {
+        char line[300];
+        m.checks[f].status = AT_PASS; m.checks[f].figures[0] = 0; m.checks[f].reason[0] = 0;
+        at_slice_begin(&s, "0badc0de");
+        feed(&s, "[user 12] [areatest] begin shell.files run=0badc0de");
+        snprintf(line, sizeof(line), "[user 48] [desktop] first-show pid=26 window=3 zoom=1 zoom_to_show_ms=0 %s click_to_show_ms=300", bad[k].show);
+        feed(&s, line);
+        feed(&s, "[user 12] [areatest] pid shell.files 26");
+        snprintf(line, sizeof(line), "[console] [desktop] animate kind=open frames=13 ms=217 %s", bad[k].anim);
+        feed(&s, line);
+        feed(&s, "[user 12] [areatest] end shell.files run=0badc0de");
+        CHECK(at_slice_apply(&s, &m) == 1 && m.checks[f].status == AT_FAIL && !strcmp(m.checks[f].reason, bad[k].reason));
+    }
+    /* A placeholder (the program drew nothing for 3 s) is a complete frame, not a partial one; a close's
+     * slow frame still counts (every window animation of the slice). */
+    m.checks[f].status = AT_PASS; m.checks[f].figures[0] = 0; m.checks[f].reason[0] = 0;
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 12] [areatest] begin shell.files run=0badc0de");
+    feed(&s, "[user 48] [desktop] first-show pid=26 window=3 zoom=0 zoom_to_show_ms=0 partial_frames=40 placeholder=1 click_to_show_ms=3500");
+    feed(&s, "[user 12] [areatest] pid shell.files 26");
+    feed(&s, "[user 12] [areatest] end shell.files run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 0 && m.checks[f].status == AT_PASS && strstr(m.checks[f].figures, "placeholder=1"));
+    /* A check that opens no window (menu) gets no window figures. */
+    int menu = at_manifest_check_index(&m, "shell.menu");
+    m.checks[menu].status = AT_PASS; m.checks[menu].figures[0] = 0;
+    at_slice_begin(&s, "0badc0de");
+    feed(&s, "[user 12] [areatest] begin shell.menu run=0badc0de");
+    feed(&s, "[console] [desktop] animate kind=open frames=3 ms=217 fps=10 frame_max_us=90000 held=1 commit_us=1 over_window=0");
+    feed(&s, "[user 12] [areatest] end shell.menu run=0badc0de");
+    CHECK(at_slice_apply(&s, &m) == 0 && m.checks[menu].status == AT_PASS && !strstr(m.checks[menu].figures, "anim"));
+}
+
 static void test_kernel(void)
 {
     char error[128];
@@ -238,6 +299,7 @@ int main(void)
     test_deadline();
     test_request();
     test_slice();
+    test_windows();
     test_kernel();
     test_filter();
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }

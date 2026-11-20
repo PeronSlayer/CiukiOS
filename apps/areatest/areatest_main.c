@@ -229,7 +229,9 @@ static void write_report(struct app *a, const char *running)
 }
 
 /* ---- checks --------------------------------------------------------------- */
-struct opened { uint32_t window, pid; int reused; unsigned open_ms; };
+/* internal (fx-deskopen): a window of the desktop itself (About, Run, ...): its row names the desktop's pid,
+ * which never exits when the window closes. */
+struct opened { uint32_t window, pid; int reused, internal; unsigned open_ms; };
 /* Waits for the window of a launch: new since the snapshot (and of `pid`
  * when known), else an existing window of `pid` that the launch reused. */
 static int path_is(const char *path, const char *program)
@@ -244,7 +246,8 @@ static int wait_window_of(struct app *a, uint32_t pid, const char *program, uint
             for (unsigned i = 0; i < a->list_count; i++) {
                 const struct win *r = &a->rows[i];
                 if (r->pid == a->self || in_snapshot(a, r->id) || (pid && r->pid != pid) || !path_is(r->path, program)) continue;
-                o->window = r->id; o->pid = r->pid; o->reused = 0; o->open_ms = elapsed_ms(since); return 0;
+                o->window = r->id; o->pid = r->pid; o->reused = 0; o->internal = (r->flags & DESK_WINDOW_INTERNAL) != 0;
+                o->open_ms = elapsed_ms(since); return 0;
             }
             if (pid) for (unsigned i = 0; i < a->list_count; i++)
                 if (a->rows[i].pid == pid) { o->window = a->rows[i].id; o->pid = pid; o->reused = 1; o->open_ms = elapsed_ms(since); return 0; }
@@ -296,7 +299,7 @@ static int close_program(struct app *a, struct at_check *c, const struct opened 
     }
     at_figure_u(c->figures, sizeof(c->figures), "close_ms", elapsed_ms(t));
     if (!gone) return -ETIMEDOUT;
-    if (o->reused || !o->pid) return 0;
+    if (o->reused || o->internal || !o->pid) return 0;
     while (elapsed_ms(t) < bound_ms + 3000 && process_alive(o->pid) == 1) sleep_ms(a, 100);
     int alive = process_alive(o->pid) == 1;
     at_figure_u(c->figures, sizeof(c->figures), "exit_ms", elapsed_ms(t));

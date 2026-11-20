@@ -127,7 +127,9 @@ struct desk_frame_stats {
  * window's content. Video memory equals `shadow` (or the shell background
  * at `serial`) once every row is uploaded; a scanout row is copied from it
  * only after an exact comparison with the composed RAM frame. */
-enum { DESK_VRAM_NONE, DESK_VRAM_BACKGROUND, DESK_VRAM_WINDOW };
+/* fx-deskopen: DESK_VRAM_HOLD, the scene a hold composes off screen (its
+ * rows are uploaded as they are composed, so the commit is an engine copy). */
+enum { DESK_VRAM_NONE, DESK_VRAM_BACKGROUND, DESK_VRAM_WINDOW, DESK_VRAM_HOLD };
 /* fx-deskaccel round 2 (lead decision 2026-11-19): the wallpaper plus three
  * window caches; the EXA off-screen manager places and evicts them. */
 #define DESK_VRAM_ENTRIES 4
@@ -154,6 +156,10 @@ struct desk_vram_entry {
  * a trail). Outlines with thin edges, and a third element, cost the T23
  * profile several times more (docs/design/window-animations.md). */
 #define DESK_ANIM_NS 200000000ull
+/* fx-deskopen round 2 (owner 2026-11-20: About opened slowly): the shell's
+ * own windows (About, Run, messages, ...) and dialogs (owned windows,
+ * Win32 WS_DLGFRAME windows) zoom in 120 ms; programs keep DESK_ANIM_NS. */
+#define DESK_ANIM_DIALOG_NS 120000000ull
 #define DESK_ANIM_TRAIL 2
 #define DESK_TIP_GHOSTS 2
 enum { DESK_ANIM_ZOOM=1, DESK_ANIM_OPEN, DESK_ANIM_CLOSE, DESK_ANIM_SHEET, DESK_ANIM_MINIMISE, DESK_ANIM_RESTORE, DESK_ANIM_MAXIMISE };
@@ -261,6 +267,14 @@ struct desk_client {
     uint64_t launched_ns;         /* its launch time (desktop.c: the gate scenarios' input hold) */
     uint64_t window_ns, damage_ns; /* fx-15: its first CREATE_WINDOW and first frame (first-frame record) */
     int animated;                 /* fx-deskmotion: it zoomed (or unrolled) open, so it zooms closed */
+    /* fx-deskopen: a launched native window is not in the scene before its
+     * first DAMAGE (desk_client_pending); after DESK_OPEN_PLACEHOLDER_NS
+     * without one it shows its complete placeholder (frame and erased client
+     * area). shown_ns: when its first complete frame reached the screen;
+     * partial: a frame of it was presented before its first DAMAGE. */
+    int placeholder, launch_zoomed;   /* launch_zoomed: its launch zoomed from the click (desk_animate_launch) */
+    uint64_t shown_ns, zoom_end_ns;   /* zoom_end_ns: its open or launch zoom ended (or 0) */
+    unsigned partial;
     int v3_shown;                 /* fx-deskmotion2: a Win32 window shown since its last hide (v3_place) */
     uint64_t tip_in_ns;           /* fx-followups1: a tooltip window fading in since this time (0: opaque) */
     unsigned tip_step;            /* the last fade step damaged (client.c desk_tip_tick) */
@@ -703,14 +717,41 @@ struct desktop {
         /* The record of the last animation (desk_animation_line): its frames,
          * counted while it runs and for the frame that clears its last band. */
         struct { int kind, closing, ready; uint64_t start_ns, end_ns, frames, frame_max_ns, composite_ns, present_ns,
-                 scene_px, engine_ops, replay_bytes; } stats;
-        /* fx-deskmotion2: the animation starts from the frame on the screen.
-         * The window's own change (the exposure behind a minimised window,
-         * the repaint at a new size) is held here at its first frame and
-         * composed in slices over the band frames (compositor.c reveal_*),
-         * so it never delays them; reveal_armed until that first frame. */
-        struct desk_damage reveal;
-        int reveal_armed;
+                 scene_px, engine_ops, replay_bytes;
+                 /* fx-deskopen: held (the scene after it was held off the screen),
+                  * over_window (an opening zoom over its window already on the
+                  * screen: never, by construction; the self-test checks it),
+                  * commit_ns (the frame that put the held change on the screen). */
+                 int held, over_window; uint64_t commit_ns; } stats;
+        /* fx-deskopen (docs/design/window-animations.md section 9): the
+         * hold. While it is active the screen keeps, inside box, the pixels
+         * it showed when the hold began (under) with the bands over them;
+         * the scene after the change is composed off screen into next
+         * (todo: its rows still to compose, a bounded slice a frame), and
+         * the frame that commits it puts it on the screen in one present. at_end:
+         * commit when the bands arrive (open, restore, maximise: the window
+         * is never on the screen before its zoom ends); otherwise as soon as
+         * it is composed (close, minimise: the bands run over the old
+         * window, which goes in one frame). bands: band rows damaged inside
+         * box (their only change there). client: the window a launch zoom
+         * or an open belongs to (-1). */
+        struct desk_hold {
+            int active, at_end, mute;
+            int committed;          /* on the screen this frame; released after its present */
+            int vram_slot;          /* > 0: d->vram[vram_slot] is DESK_VRAM_HOLD */
+            uint8_t *clean;         /* per box row: video memory equals next */
+            struct desk_box box;
+            /* fx-deskopen round 2: the part of box a drag released (a close
+             * or minimise: the dragged window's old and new places, their
+             * bounding box). It is composed live, as the scene outside the
+             * box; the rest stays frozen until the commit, so the drag never
+             * waits for the box (w 0: nothing released). */
+            struct desk_box live;
+            uint32_t *under, *next;
+            struct desk_damage todo, bands;
+            uint64_t began_ns, staged_px, frozen_px, commits;
+        } hold;
+        int client, launch;   /* launch: a launch zoom (desk_animate_launch) waiting for its window */
     } animation;
     /* fx-followups1: tooltips fade out (docs/design/window-animations.md section 8): the pixels a
      * tooltip left, blended away over the new screen, from the RAM frame at the moment it goes. */
@@ -1261,6 +1302,11 @@ void desk_damage_outline(struct desk_damage *, struct desk_box, uint32_t, uint32
  * surface (kernel-fed Win32 windows keep their own feedback). */
 static inline int desk_client_erased(const struct desk_client *c)
 { return c->window && c->awaiting_frame && !c->launch_feedback_remote && !c->internal; }
+/* fx-deskopen: a launched program's window (native, or a Win32 window the
+ * kernel feeds) stays out of the scene until its first frame (or its
+ * placeholder time): a window is never visible half drawn. */
+static inline int desk_client_pending(const struct desk_client *c)
+{ return c->window && c->awaiting_frame && !c->internal && !c->placeholder; }
 int desk_client_damage(struct desktop *, int, struct desk_box);
 void desk_client_scroll_hint(struct desktop *, int, struct desk_box, int32_t, int32_t); /* fx-deskaccel */
 void desk_stack_damage(struct desktop *);
@@ -1287,7 +1333,7 @@ void desk_v3_restack(struct desktop *);
 void desk_native_flags(struct desktop *, int, unsigned);
 void desk_taskbar_raise(struct desktop *);
 static inline int desk_scene_visible(const struct desktop *d,const struct desk_client *c)
-{ return c->window && !c->minimized && (!d->sh.desktop_raised || (c->v3_style&DESK_V3_TOPMOST) || (c->native_flags&DESK_NATIVE_TOPMOST)); }
+{ return c->window && !c->minimized && !desk_client_pending(c) && (!d->sh.desktop_raised || (c->v3_style&DESK_V3_TOPMOST) || (c->native_flags&DESK_NATIVE_TOPMOST)); }
 int desk_taskbar_above(const struct desktop *, int);
 void desk_v3_reactivate(struct desktop *, int);
 int desk_lease_same_app(const struct desktop *, int, uint32_t);
@@ -1397,9 +1443,26 @@ unsigned desk_tip_ghost_alpha(const struct desktop *, unsigned slot);
 uint64_t desk_tip_deadline(const struct desktop *);
 int desk_tip_active(const struct desktop *);
 void desk_animation_finish(struct desktop *);   /* fx-deskmotion2: end the running animation at once */
-/* fx-deskmotion2: copy the rows an animation still holds (its window's own
- * repaint, composed in slices) from `shown` into `frame`; the pixels copied. */
+/* fx-deskmotion2 (kept for the oracles): copy the rows an animation still
+ * holds from `shown` into `frame`. fx-deskopen: the hold is part of the
+ * scene (desk_composite composes it), so nothing is held apart; returns 0. */
 uint64_t desk_animation_held_restore(const struct desktop *, uint32_t *frame, const uint32_t *shown);
+/* fx-deskopen: the hold (compositor.c). desk_hold_begin freezes box on the
+ * screen (1) or refuses (0: RAM not the screen there, no memory, magnifier);
+ * the frames commit it (hold_frame: the rest composed off screen, the box
+ * presented at once). desk_hold_commit, outside a frame, ends it: the box is
+ * composed with the next frame (the RAM frame is never written between
+ * frames). */
+int desk_hold_begin(struct desktop *, struct desk_box box, int at_end);
+void desk_hold_commit(struct desktop *);
+void desk_hold_drop(struct desktop *);
+void desk_hold_release(struct desktop *, struct desk_box);   /* fx-deskopen round 2: a moved window's places */
+/* fx-deskopen: a launch zoom from the click, before the program's window
+ * exists (desktop.c launch_program); the window takes it over. */
+void desk_animate_launch(struct desktop *, int index, struct desk_box source);
+void desk_animation_retarget(struct desktop *, struct desk_box to);
+/* fx-deskopen: launched native window still before its first frame. */
+#define DESK_OPEN_PLACEHOLDER_NS 3000000000ull
 void desk_move(struct desktop *, int index, int32_t x, int32_t y);
 void desk_resize(struct desktop *, int index, struct desk_box frame);
 enum { DESK_DISPLAY_NO_FRAME, DESK_DISPLAY_COMPLETE_FRAME, DESK_DISPLAY_PREVIEW_FRAME };

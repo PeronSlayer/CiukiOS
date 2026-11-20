@@ -59,6 +59,9 @@ static void test_fx_pif_desktop(void)
     struct desk_box work=desk_work_area(&d);
     assert(d.clients[box].window && !d.clients[box].resizable && d.clients[box].frame.x==work.x && d.clients[box].frame.y==work.y &&
            !d.clients[box].initial_show && d.focus==box);
+    /* fx-deskopen: its first frame (a launched window is neither on the screen nor under the pointer before it). */
+    desk_message(&m,DESK_DAMAGE,20); desk_put32(m.data+4,0); desk_put32(m.data+8,0); desk_put32(m.data+12,640); desk_put32(m.data+16,480);
+    v2(&d,box,(uint32_t)box_pid,&m); assert(!d.clients[box].awaiting_frame && desk_scene_visible(&d,&d.clients[box]));
     /* Exclusive mode: the focused DOS window holds the pointer, clipped to
      * its client area and hidden; motion beyond it reaches the program clamped. */
     struct desk_box content=desk_content(&d.clients[box]);

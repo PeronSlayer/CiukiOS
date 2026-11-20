@@ -432,6 +432,7 @@ static void test_resize(void)
     struct desk_client *c=&d.clients[i];struct desk_box f=c->frame;
     assert(c->resizable && fake_live()==2);   /* fx-bc-w32q round 4: the channel and the surface's mapping (its descriptor is closed) */
     c->awaiting_frame=1; /* A resize acknowledgement may be the first rendered frame. */
+    c->placeholder=1;    /* fx-deskopen: on the screen (and under the pointer) only as its placeholder (DESK_OPEN_PLACEHOLDER_NS without a frame) */
     int x[8]={f.x-6,f.x+f.w+6,f.x+100,f.x+100,f.x-6,f.x+f.w+6,f.x-6,f.x+f.w+6};
     int y[8]={f.y+100,f.y+100,f.y-6,f.y+f.h+6,f.y-6,f.y-6,f.y+f.h+6,f.y+f.h+6};
     unsigned edges[8]={1,2,4,8,5,6,9,10};

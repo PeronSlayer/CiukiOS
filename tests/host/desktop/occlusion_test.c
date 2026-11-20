@@ -31,7 +31,8 @@ static int oracle_window_visible(const struct desk_client *c)
 {
     /* Show Desktop covers ordinary tool windows that Minimize All cannot
      * minimize. Native and Win32 topmost windows stay above that layer. */
-    return c->window && !c->minimized &&
+    /* fx-deskopen: a launched window is not on the screen before its first frame (or its placeholder). */
+    return c->window && !c->minimized && !(c->awaiting_frame && !c->internal && !c->placeholder) &&
         (!d.sh.desktop_raised || (c->v3_style & DESK_V3_TOPMOST) || (c->native_flags & DESK_NATIVE_TOPMOST));
 }
 

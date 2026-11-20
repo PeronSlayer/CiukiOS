@@ -593,14 +593,77 @@ void at_slice_line(struct at_slice *s, const struct at_manifest *m, const char *
     if (s->current < 0) return;
     const struct at_check *c = &m->checks[s->current];
     uint32_t pid = s->pid[s->current] ? s->pid[s->current] : c->pid;
+    /* fx-deskopen: the desktop's window records inside this check's slice. */
+    const char *show = find_bytes(line, n, "[desktop] first-show ");
+    const char *anim = show ? NULL : find_bytes(line, n, "[desktop] animate kind=");
+    if (show || anim) {
+        char text[AT_LINE_MAX], v[24];
+        size_t len = n - (size_t)((show ? show : anim) - line);
+        if (len >= sizeof(text)) len = sizeof(text) - 1;
+        memcpy(text, show ? show : anim, len); text[len] = 0;
+        unsigned i = (unsigned)s->current;
+        if (show && s->shows[i] < AT_SHOWS && token_value(text, "pid", v, sizeof(v))) {
+            struct at_show *w = &s->show[i][s->shows[i]++];
+            w->pid = (uint32_t)strtoul(v, NULL, 10);
+            w->show_ms = token_value(text, "click_to_show_ms", v, sizeof(v)) ? (uint32_t)strtoul(v, NULL, 10) : 0;
+            w->partial = token_value(text, "partial_frames", v, sizeof(v)) ? (uint32_t)strtoul(v, NULL, 10) : 0;
+            w->zoom = token_value(text, "zoom", v, sizeof(v)) ? (uint32_t)strtoul(v, NULL, 10) : 0;
+            w->zoom_to_show_ms = token_value(text, "zoom_to_show_ms", v, sizeof(v)) ? (uint32_t)strtoul(v, NULL, 10) : 0;
+            w->placeholder = token_value(text, "placeholder", v, sizeof(v)) ? (uint32_t)strtoul(v, NULL, 10) : 0;
+        }
+        if (anim && token_value(text, "fps", v, sizeof(v))) {
+            unsigned fps = (unsigned)strtoul(v, NULL, 10);
+            uint32_t max = token_value(text, "frame_max_us", v, sizeof(v)) ? (uint32_t)strtoul(v, NULL, 10) : 0;
+            if (!s->anims[i] || fps < s->anim_fps_min[i]) s->anim_fps_min[i] = (uint16_t)(fps > 65535u ? 65535u : fps);
+            if (max > s->anim_frame_max_us[i]) s->anim_frame_max_us[i] = max;
+            if (s->anims[i] < 65535u) s->anims[i]++;
+            char kind[16];
+            int opening = token_value(text, "kind", kind, sizeof(kind)) &&
+                (!strcmp(kind, "open") || !strcmp(kind, "sheet") || !strcmp(kind, "restore") || !strcmp(kind, "maximise"));
+            if (opening && token_value(text, "over_window", v, sizeof(v)) && strcmp(v, "0") && s->anims_unheld[i] < 65535u) s->anims_unheld[i]++;
+        }
+    }
     for (unsigned k = 0; k < AT_PREDICATES; k++) {
         if (c->expect[k][0] && at_match(c->expect[k], line, n, pid)) s->expect_hit[s->current] |= (uint8_t)(1u << k);
         if (c->reject[k][0] && at_match(c->reject[k], line, n, pid)) s->reject_hit[s->current] |= (uint8_t)(1u << k);
     }
 }
+static int window_kind(unsigned kind)
+{
+    return kind == AT_KIND_PROGRAM || kind == AT_KIND_INPUT || kind == AT_KIND_FILES || kind == AT_KIND_WIN32 ||
+           kind == AT_KIND_DOS || kind == AT_KIND_INSTALLER;
+}
+/* fx-deskopen: the window figures and the ordering and fluidity verdicts. */
+static int slice_windows(const struct at_slice *s, struct at_check *c, unsigned i)
+{
+    if (!window_kind(c->kind) || (c->status != AT_PASS && c->status != AT_FAIL)) return 0;
+    uint32_t pid = s->pid[i] ? s->pid[i] : c->pid;
+    const struct at_show *w = NULL;
+    for (unsigned k = 0; k < s->shows[i]; k++) if (pid && s->show[i][k].pid == pid) { w = &s->show[i][k]; break; }
+    int changed = 0, was = c->status == AT_PASS;
+    if (w) {
+        at_figure_u(c->figures, sizeof(c->figures), "show_ms", w->show_ms);
+        at_figure_u(c->figures, sizeof(c->figures), "partial", w->partial);
+        at_figure_u(c->figures, sizeof(c->figures), "zoom", w->zoom);
+        if (w->zoom) at_figure_u(c->figures, sizeof(c->figures), "zoom_to_show_ms", w->zoom_to_show_ms);
+        if (w->placeholder) at_figure(c->figures, sizeof(c->figures), "placeholder", "1");
+        if (w->partial && !w->placeholder) { c->status = AT_FAIL; at_set_reason(c, "partial_frame"); }
+    }
+    if (s->anims[i]) {
+        at_figure_u(c->figures, sizeof(c->figures), "anim", s->anims[i]);
+        at_figure_u(c->figures, sizeof(c->figures), "anim_fps", s->anim_fps_min[i]);
+        at_figure_u(c->figures, sizeof(c->figures), "anim_frame_max_us", s->anim_frame_max_us[i]);
+        if (s->anims_unheld[i]) { c->status = AT_FAIL; at_set_reason(c, "zoom_over_window"); }
+        else if (s->anim_fps_min[i] < AT_OPEN_FPS_MIN) { c->status = AT_FAIL; at_set_reason(c, "anim_fps_low"); }
+        else if (s->anim_frame_max_us[i] >= AT_OPEN_FRAME_MAX_US) { c->status = AT_FAIL; at_set_reason(c, "anim_frame_slow"); }
+    }
+    if (was && c->status == AT_FAIL) changed = 1;
+    return changed;
+}
 int at_slice_apply(const struct at_slice *s, struct at_manifest *m)
 {
     int changed = 0;
+    for (unsigned i = 0; i < m->check_count; i++) changed += slice_windows(s, &m->checks[i], i);
     for (unsigned i = 0; i < m->check_count; i++) {
         struct at_check *c = &m->checks[i];
         unsigned want = 0, have = s->expect_hit[i], rejected = s->reject_hit[i], predicates = 0;
