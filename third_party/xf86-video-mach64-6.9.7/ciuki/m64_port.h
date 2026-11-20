@@ -43,6 +43,11 @@ struct m64_info {
     unsigned scissor_bottom;
     unsigned engine_timeouts, retrace_timeouts, messages;
     uint64_t dri_syncs;
+    /* fx-gap61 mach64ddx2 */
+    bool scanout_kept;                 /* m64_port_attach: the firmware's mode is kept */
+    unsigned kept_loads;               /* engine/cursor-only ModeSets while kept */
+    unsigned bios_bytes;               /* video BIOS image given to ATIPreInit (0: none) */
+    unsigned ref_clock_khz;            /* pATI->refclk: BIOS clock table, else the ReferenceClock default */
 };
 /* PciProbe(PROBE_DETECT) on the upstream mach64_device_match table.
  * -ENODEV when the PCI id is not in it. */
@@ -55,7 +60,34 @@ void m64_port_info(const struct xddx *, struct m64_info *);
  * Panel limits are applied by ATIValidMode during PreInit, not here. */
 int m64_port_mode_valid(uint16_t device, const struct xddx_layout *, const struct xddx_mode *,
                         unsigned vram_kb);
+/* Explicit mode change: the driver programs `mode` (ScreenInit, SwitchMode or
+ * EnterVT as xddx_enter chooses). A screen entered by m64_port_attach is
+ * closed first (its LeaveVT keeps the firmware's mode), so the new screen's
+ * OldHW is the firmware state and LeaveVT restores it. */
 int m64_port_enter(struct xddx *, const struct xddx_layout *, const struct xddx_mode *);
+/* Firmware scanout kept (lead decision 2026-11-20, f2-114 rule): PreInit and
+ * a fresh ScreenInit at the firmware's own geometry, but ATIModeSet loads only
+ * the draw engine and the hardware cursor registers; no CRTC reset pulse, no
+ * blanking, panning, CRTC/PLL/LCD/DSP/DAC or palette programming (PATCHES.md
+ * item 13). LeaveVT restores the engine and cursor state, ATILock the lock
+ * registers; the firmware's picture never changes. Any open screen is closed
+ * first. */
+int m64_port_attach(struct xddx *, const struct xddx_layout *, const struct xddx_mode *);
+/* Upstream ATIMach64ChipID (atichip.c) on a PCI device id and the chip's
+ * CONFIG_CHIP_ID: the ATI_CHIP_* value (atichip.h), or -1 when the register
+ * is not the PCI function's chip (new or old chip-ID encoding; an early 3D
+ * Rage answering as 264VT is accepted, as upstream does) or the id is not in
+ * Mach64PciChipsets (atimach64probe.c). */
+int m64_port_chip(uint16_t device, uint32_t config_chip_id);
+/* Upstream ATIPreInit's video memory size decode of MEM_CNTL for `chip`. */
+unsigned m64_port_video_ram_kb(int chip, uint32_t mem_cntl);
+/* Upstream's DRI rule (atiscreen.c): 3D Rage Pro and later. */
+bool m64_port_chip_dri(int chip);
+/* Chips before the 264VT-B (atipreinit.c): MMIO area kept at the tail of the
+ * linear aperture, older MEM_CNTL size decode. */
+bool m64_port_chip_early(int chip);
+/* ATIPreInit rgbBits: 6 on the 88800GX/CX, 8 on the 264CT and later. */
+unsigned m64_port_chip_dac_bits(int chip);
 int m64_port_leave(struct xddx *);
 int m64_port_close(struct xddx *);
 void m64_port_destroy(struct xddx *);

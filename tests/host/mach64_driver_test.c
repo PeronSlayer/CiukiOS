@@ -1,0 +1,522 @@
+/* fx-gap61 mach64ddx2: the production Mach64 kernel driver (drivers/video/
+ * mach64/driver.c) with the production registry selection, fbdev presenter
+ * and activation probe, the event mapping (ddx.c), the owner record
+ * (engine.c) and the complete xf86-video-mach64 6.9.7 port, against the
+ * register model of mach64_ddx_model.h behind the driver's own leases
+ * (port I/O, the register page, the A0000h window, the cursor page). Rewrites
+ * the retired Haiku-owner fixtures (mach64_driver_test.c, mach64_fixture.h)
+ * for the DDX owner: PCI selection and refusals, resource leases and their
+ * release, the durable activation marker, the firmware-scanout precheck, the
+ * kept picture through start/stop, every fallback to the firmware picture,
+ * the video BIOS image, the 3D gate and the application/DOS mode provider.
+ * No hardware, no guest. SPDX-License-Identifier: GPL-2.0-only */
+#include <ciuki/mm.h>
+#include <ciuki/registry.h>
+#include <ciuki/cpu.h>
+#undef _DEFAULT_SOURCE
+#define DISPLAY_DRIVER_FIXTURE_REAL
+#define DISPLAY_MAPPING_FIXTURE_CUSTOM
+#define main unused_fbdev_regressions
+#define registry_get old_registry_get
+#define registry_activate old_registry_activate
+#define registry_quarantine old_registry_quarantine
+#define registry_valid old_registry_valid
+#define registry_quiesce old_registry_quiesce
+#define registry_release old_registry_release
+#define registry_claim old_registry_claim
+#define vmm_revoke_mmio old_revoke_mmio
+#include "fbdev_test.c"
+#undef main
+#undef registry_get
+#undef registry_activate
+#undef registry_quarantine
+#undef registry_valid
+#undef registry_quiesce
+#undef registry_release
+#undef registry_claim
+#undef vmm_revoke_mmio
+#include "mach64_driver_model.h"
+
+/* ---- the driver's hardware boundary routed to the register model ---- */
+static uint8_t bios_image[0x10000];
+static uint32_t fx_page_read(const volatile uint8_t *page, uint32_t offset) { (void)page; return fx_reg_read(offset); }
+static void fx_page_write(const volatile uint8_t *page, uint32_t offset, uint32_t v) { (void)page; fx_reg_write(offset, v); }
+#define inb fx_inb
+#define outb fx_outb
+#define inl fx_inl
+#define outl fx_outl
+#define MACH64_REG_READ(page, offset) fx_page_read((page), (offset))
+#define MACH64_REG_WRITE(page, offset, value) fx_page_write((page), (offset), (value))
+#define MACH64_VIDEO_BIOS ((const volatile uint8_t *)bios_image)
+/* Every driver message is kept for the log-line checks. */
+static char lines[64][256];
+static unsigned line_count;
+static void fixture_klog(const char *fmt, ...)
+{
+    va_list ap; va_start(ap, fmt);
+    vsnprintf(lines[line_count++ % 64], sizeof(lines[0]), fmt, ap);
+    va_end(ap);
+    if (getenv("MACH64_VERBOSE")) fprintf(stderr, "  klog: %s\n", lines[(line_count - 1) % 64]);
+}
+#define klog fixture_klog
+#include "../../src/kernel/drivers/video/mach64/driver.c"
+#undef klog
+#undef inb
+#undef outb
+#undef inl
+#undef outl
+#include "../../src/kernel/drivers/video/registry.c"
+const struct display_driver s3savage_driver = {0};
+
+static bool logged(const char *text)
+{
+    for (unsigned i = 0; i < line_count && i < 64; i++) if (strstr(lines[i], text)) return true;
+    return false;
+}
+static void dump_log(void) { for (unsigned i = 0; i < line_count && i < 64; i++) fprintf(stderr, "    %s\n", lines[i]); }
+
+/* ---- registry: the framebuffer lease (handle 0) and the driver's claims ---- */
+static struct resource resources[96];
+static unsigned resource_count, claimed, released, revoked, pcis;
+static struct pci_func pci, other_display;
+static const char *refused_owner_range; /* "registers", "cursor", "io" */
+const struct resource *registry_get(unsigned i) { return i < resource_count ? &resources[i] : 0; }
+bool registry_valid(int h, gen_t gen)
+{ return h >= 0 && (unsigned)h < resource_count && resources[h].generation == gen && resources[h].state == RS_ACTIVE; }
+int registry_claim(enum res_type type, uint32_t first, uint32_t end, const char *owner, bool share)
+{
+    CHECK(!locks && !share && first < end && !strcmp(owner, "mach64"));
+    if (refused_owner_range) {
+        if (!strcmp(refused_owner_range, "registers") && type == RES_MMIO && end - first == PAGE_SIZE &&
+            (first == (pci.bar[2] & ~15u) || first == (pci.bar[0] & ~15u) + 0x7ff000u)) return -EBUSY;
+        if (!strcmp(refused_owner_range, "cursor") && type == RES_MMIO && first >= device.phys + device.size &&
+            first < device.phys + 0x800000u) return -EBUSY;
+        if (!strcmp(refused_owner_range, "io") && type == RES_PORT && first == (pci.bar[1] & ~3u)) return -EBUSY;
+    }
+    for (unsigned i = 0; i < resource_count; i++)
+        if (resources[i].state != RS_RELEASED && resources[i].type == type && first < resources[i].end && resources[i].start < end)
+            return -EBUSY;
+    CHECK(resource_count < ARRAY_SIZE(resources));
+    unsigned n = resource_count++;
+    resources[n] = (struct resource){.type = type, .start = first, .end = end, .owner = owner, .generation = n + 100, .state = RS_CLAIMED};
+    claimed++;
+    return (int)n;
+}
+int registry_activate(int h, gen_t generation)
+{
+    CHECK(resources[h].generation == generation && resources[h].state == RS_CLAIMED);
+    resources[h].state = RS_ACTIVE; return 0;
+}
+int registry_quarantine(int h, gen_t generation)
+{ CHECK(resources[h].generation == generation); resources[h].state = RS_QUARANTINED; return 0; }
+int registry_quiesce(int h, gen_t generation, registry_idle_proof_fn proof)
+{
+    CHECK(registry_valid(h, generation)); resources[h].state = RS_QUIESCING;
+    if (!proof(h, generation)) { resources[h].state = RS_QUARANTINED; return -EIO; }
+    return 0;
+}
+int registry_release(int h, gen_t generation)
+{
+    CHECK(resources[h].state == RS_QUIESCING && resources[h].generation == generation);
+    resources[h].state = RS_RELEASED; released++; return 0;
+}
+unsigned pci_count(void) { return pcis; }
+const struct pci_func *pci_get(unsigned i) { return i == 0 ? &pci : i == 1 && pcis > 1 ? &other_display : 0; }
+
+/* ---- mappings: tokens the driver hands to the port; accesses reach the model ---- */
+/* As in the kernel, a reserved window keeps its address: replace maps the
+ * leased range into it and returns the same address (driver.c relies on it
+ * to keep the port's mappings across LeaveVT/EnterVT). */
+static unsigned windows_reserved;
+static bool mapping_failed;
+static uint8_t window_pool[8][0x10000];
+static uint32_t fixture_window_phys[8];
+void *vmm_reserve_mmio(uint32_t capacity)
+{
+    CHECK(!locks && (capacity <= 0x10000u || capacity == DOS_VBE_LEGACY_BYTES));
+    if (mapping_failed || windows_reserved == 8) return 0;
+    return window_pool[windows_reserved++];
+}
+void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
+{
+    CHECK(window && capacity == bytes);
+    unsigned n = (unsigned)(((uint8_t *)window - window_pool[0]) / sizeof(window_pool[0]));
+    CHECK(n < 8);
+    uint32_t page = pci.bar[2] ? pci.bar[2] & ~15u : (pci.bar[0] & ~15u) + 0x7ff000u;
+    CHECK((phys == page && bytes == PAGE_SIZE) || (phys == 0xA0000u && bytes == 0x10000u) ||
+          (bytes == PAGE_SIZE && phys >= device.phys && phys < device.phys + 0x800000u));
+    fixture_window_phys[n] = phys;
+    return window;
+}
+void vmm_revoke_mmio(void *p, uint32_t bytes) { (void)bytes; CHECK(p); revoked++; }
+void *vmm_replace_framebuffer(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
+{
+    CHECK(window && capacity == bytes && phys == device.phys);
+    return fx_vram();
+}
+bool vmm_cache_alias_ok(uint32_t physical, uint32_t bytes, uint32_t flags) { (void)physical; (void)bytes; (void)flags; return true; }
+uint64_t ktime_cycles(void) { static uint64_t us; return us += 997; }
+int udelay(uint32_t us) { (void)us; return 0; }
+void kpreempt_point(void) { }
+int display_fullscreen_checkpoint(const char *step, int result) { (void)step; return result; }
+void grants_display_yield(void) { }
+void console_framebuffer_revoke(void) { }
+void console_framebuffer_changed(const struct fb_device *d) { (void)d; }
+
+/* ---- durable activation marker ---- */
+static struct vfs test_vfs;
+static struct fat_volume test_volume;
+static unsigned marker_size, marker_writes, marker_clears, commits, closes;
+static int marker_error;
+int vfs_table_init(struct vfs *v, struct vfs_table *t, unsigned drive)
+{ CHECK(!locks && v == &test_vfs && drive == 2 && t == &marker_table); return marker_error == 1 ? -EIO : 0; }
+void vfs_table_destroy(struct vfs_table *t) { CHECK(!locks && t == &marker_table); }
+int vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *entry)
+{ CHECK(!locks && t == &marker_table && !strcmp(path, ATTEMPT_PATH)); entry->size = marker_size; return marker_size ? 0 : -FS_ENOENT; }
+int vfs_open(struct vfs_table *t, const char *path, unsigned flags, enum vfs_share share, uint8_t attr)
+{ (void)flags; (void)share; (void)attr; CHECK(!locks && t == &marker_table && !strcmp(path, ATTEMPT_PATH)); return marker_error == 3 ? -EIO : 1; }
+int vfs_write(struct vfs_table *t, int fd, const void *data, size_t n, size_t *done)
+{
+    CHECK(!locks && t == &marker_table && fd == 1);
+    char want[64]; snprintf(want, sizeof(want), "driver=mach64\npci=1002:%04x\n", pci.device);
+    CHECK(n == strlen(want) && !memcmp(data, want, n));
+    *done = n; marker_size = (unsigned)n; marker_writes++;
+    return marker_error == 4 ? -EIO : 0;
+}
+int vfs_truncate(struct vfs_table *t, int fd, uint64_t size)
+{ CHECK(!locks && t == &marker_table && fd == 1 && !size); marker_size = 0; marker_clears++; return 0; }
+int vfs_commit(struct vfs_table *t, int fd) { CHECK(!locks && t == &marker_table && fd == 1); commits++; return marker_error == 5 ? -EIO : 0; }
+int vfs_close(struct vfs_table *t, int fd) { CHECK(!locks && t == &marker_table && fd == 1); closes++; return 0; }
+
+/* ---- fixture state ---- */
+static void good_bios(uint16_t vendor, uint8_t class_code)
+{
+    memset(bios_image, 0, sizeof(bios_image));
+    bios_image[0] = 0x55; bios_image[1] = 0xaa; bios_image[2] = 64;
+    bios_image[0x18] = 0x00; bios_image[0x19] = 0x01;
+    memcpy(bios_image + 0x100, "PCIR", 4);
+    bios_image[0x104] = (uint8_t)vendor; bios_image[0x105] = (uint8_t)(vendor >> 8);
+    bios_image[0x10f] = class_code;
+    /* ROM table at 200h (length 20h), clock table at 300h: internal PLL,
+     * reference 14.32 MHz (atipreinit.c ati_bios_clock) */
+    bios_image[0x48] = 0x00; bios_image[0x49] = 0x02; bios_image[0x1fe] = 0x20;
+    bios_image[0x210] = 0x00; bios_image[0x211] = 0x03;
+    bios_image[0x300] = 4; bios_image[0x306] = 3; bios_image[0x308] = 0x98; bios_image[0x309] = 0x05;
+}
+static void setup_chip(uint16_t id, bool panel, unsigned bpp, uint8_t rev, unsigned mem_cntl, bool bar2)
+{
+    CHECK(!locks);
+    if (ddx.port) m64ddx_close(&ddx);
+    memset(&ddx, 0, sizeof(ddx));
+    memset(&g_boot, 0, sizeof(g_boot));
+    fx_chip_init(id, panel, bpp, rev, mem_cntl, !bar2);
+    g_boot.display.vram_bytes = 8u << 20;
+    g_cpu_tsc = true; g_tsc_per_ms = 1000; /* ktime_cycles counts microseconds */
+    memset(&test_vfs, 0, sizeof(test_vfs)); memset(&test_volume, 0, sizeof(test_volume));
+    test_volume.mounted = true; test_vfs.volumes[2] = &test_volume;
+    unsigned pitch = 1024 * bpp / 8;
+    device = (struct fb_device){.width = 1024, .height = 768, .pitch = pitch, .size = pitch * 768, .phys = 0xe0000000u,
+        .mapped = fx_vram(), .bpp = (uint8_t)bpp, .red_size = bpp == 16 ? 5 : 8, .red_pos = bpp == 16 ? 11 : 16,
+        .green_size = bpp == 16 ? 6 : 8, .green_pos = bpp == 16 ? 5 : 8, .blue_size = bpp == 16 ? 5 : 8,
+        .mode_id = 0x117, .present = true, .handle = 0, .generation = 42};
+    memset(resources, 0, sizeof(resources));
+    resources[0] = (struct resource){.type = RES_MMIO, .start = device.phys, .end = device.phys + device.size,
+        .owner = "fbdev", .generation = 42, .state = RS_ACTIVE};
+    reservation = resources[0]; resource_count = 1;
+    pci = (struct pci_func){.vendor = 0x1002, .device = id, .revision = rev, .class_code = 3, .command = 3,
+        .bar = {0xe0000008u, 0x0000d801u, bar2 ? 0xe1000000u : 0}};
+    other_display = pci; other_display.device = 0x4750; other_display.bar[0] = 0xd0000000u;
+    pcis = 1; claimed = released = revoked = 0; refused_owner_range = 0; mapping_failed = false;
+    marker_size = marker_writes = marker_clears = commits = closes = 0; marker_error = 0;
+    line_count = 0;
+    good_bios(0x1002, 3);
+    /* driver statics: a fresh boot */
+    memset(&engine, 0, sizeof(engine));
+    reason = "pending"; blocked = marker_owned = acquired = false; chip = -1; ddx_ran = firmware_known = false;
+    for (unsigned i = 0; i < NCLAIMS; i++) { claims[i] = -1; mapped[i] = 0; windows[i] = 0; }
+    windows_reserved = 0;
+    strikes = 0; mode_pci = 0; linear = 0; linear_mode = 0; published = restore_failed = false;
+    recorded = false; last_reason = 0;
+    /* fbdev: an initialised presenter about to try the native engine */
+    initialized = true; changing = false; acceleration = 0; adapter = &mach64_driver;
+    accel_initializing = true; accel_blocked = accel_inflight = false; drawing = console_rows = 0;
+    memset(native_count, 0, sizeof(native_count)); memset(software_count, 0, sizeof(software_count));
+}
+static void setup(void) { setup_chip(0x4c4d, true, 16, 0x64, 11, true); }
+static const struct accel_ops *activate(void)
+{
+    CHECK(display_driver_bind(&device) == &mach64_driver);
+    CHECK(!attempt_begin(&test_vfs));
+    CHECK(marker_owned && marker_size && marker_writes == 1);
+    if (!accel_initializing || changing || !device.present || acceleration || drawing)
+        fprintf(stderr, "  presenter: init %d changing %d present %d accel %p drawing %u\n", accel_initializing, changing,
+                device.present, (const void *)acceleration, (unsigned)drawing);
+    const struct accel_ops *ops = start(&device, &test_vfs);
+    if (ops) { acceleration = ops; accel_initializing = false; CHECK(!attempt_end(&test_vfs) && !marker_size); }
+    return ops;
+}
+static bool leases_released(void)
+{
+    for (unsigned i = 1; i < resource_count; i++) if (resources[i].state != RS_RELEASED) return false;
+    for (unsigned i = 0; i < NCLAIMS; i++) if (claims[i] >= 0 || mapped[i]) return false;
+    return true;
+}
+static void stop_engine(void)
+{
+    kmutex_lock(&presenter);
+    CHECK(present_begin(&device, &(struct fb_rect){0, 0, 1, 1}));
+    CHECK(!engine.ops.stop(&engine));
+    acceleration = 0;
+    (void)present_end(&device, &(struct fb_rect){0, 0, 1, 1}, false);
+    presenter_unlock();
+    drawing = 0; /* the presenter's dirty mark of this fixture frame */
+}
+
+/* ---- PCI selection: every upstream id, nothing else, read-only ---- */
+static void selection(void)
+{
+    setup();
+    for (unsigned i = 0; i < ARRAY_SIZE(matches); i++) {
+        pci.device = matches[i].device;
+        CHECK(display_driver_bind(&device) == &mach64_driver);
+    }
+    CHECK(ARRAY_SIZE(matches) == 34);
+    CHECK(!claimed && !fx_accesses());
+    pci.device = 0x5245; CHECK(!display_driver_bind(&device));                       /* Rage 128 */
+    pci.device = 0x4c4d;
+    pci.bar[0] += 0x100000; CHECK(!display_driver_bind(&device)); pci.bar[0] -= 0x100000; /* not the LFB */
+    pci.bar[2] = 0xe1000004u; CHECK(!display_driver_bind(&device));                   /* 64-bit BAR */
+    pci.bar[2] = 0xe1000800u; CHECK(!display_driver_bind(&device));                   /* not a page */
+    pci.bar[2] = 0; CHECK(display_driver_bind(&device) == &mach64_driver);            /* tail MMIO page */
+    pci.bar[2] = 0xe1000000u;
+    pci.bar[1] = 0; CHECK(!display_driver_bind(&device)); pci.bar[1] = 0xd801u;      /* sparse I/O only */
+    pci.command = 2; CHECK(!display_driver_bind(&device)); pci.command = 3;            /* I/O decode off */
+    pcis = 2; CHECK(!display_driver_bind(&device)); pcis = 1;                         /* ambiguous */
+    resources[0].generation++; reservation = resources[0]; CHECK(!display_driver_bind(&device));
+    resources[0].generation--; reservation = resources[0];
+    g_boot.e820_count = 1; g_boot.e820[0] = (struct ciuki_e820){.base = 0xe1000000u, .length = 4096, .type = CBI_E820_RAM};
+    CHECK(!display_driver_bind(&device)); g_boot.e820_count = 0;
+    CHECK(display_driver_bind(&device) == &mach64_driver);
+    CHECK(!claimed && !fx_accesses());
+    /* safe mode and accel=0 never reach the adapter */
+    setup(); g_boot.flags = CBI_F_SAFE_MODE; CHECK(display_driver_bind(&device) == &mach64_driver);
+    CHECK(attempt_begin(&test_vfs) && !start(&device, &test_vfs) && !claimed && !fx_accesses() && !marker_writes);
+    setup(); strcpy(g_boot.options, "accel=0"); CHECK(display_driver_bind(&device) == &mach64_driver);
+    CHECK(attempt_begin(&test_vfs) && !start(&device, &test_vfs) && !claimed && !fx_accesses());
+    /* a frame the DDX cannot describe (24-bit packed) */
+    setup(); device.bpp = 24; device.pitch = 3072; device.size = 3072 * 768;
+    CHECK(!eligible(&device) && !claimed && !fx_accesses());
+    puts("selection: 34 upstream ids, BAR/IO/E820/ownership refusals, safe mode and accel=0 read-only PASS");
+}
+
+/* ---- activation, the kept picture, stop and restart ---- */
+static void lifecycle(void)
+{
+    setup();
+    const struct accel_ops *ops = activate();
+    if (!ops) dump_log();
+    CHECK(ops == &engine.ops && engine.active && !engine.quarantined && engine.cpu_safe);
+    CHECK(fx_picture_kept() && !fx_scanout_events());
+    CHECK(logged("[mach64] ddx start result=0 reason=active chip=4c4d class=21 vram=8192K mode=1024x768x16 pitch=2048 kept=1 panel=4 1024x768"));
+    CHECK(logged("bios=32768/c0000 refclk=14320kHz"));
+    CHECK(logged("mmio=e1000000 cpio=d800"));
+    CHECK(commits == 2 && marker_clears == 1 && !marker_owned);
+    CHECK(ops->capabilities(ops->ctx) == 3u);
+    /* leases: register page, block I/O, VGA ports, wake ports, A0000h, cursor page */
+    CHECK(claims[C_REGISTERS] >= 0 && claims[C_IO] >= 0 && claims[C_VGA] >= 0 && claims[C_CURSOR] >= 0 && wake_ports);
+    CHECK(resources[claims[C_CURSOR]].start == device.phys + 0x7ff000u);
+    /* drawing through the DDX lands in video memory */
+    kmutex_lock(&presenter);
+    CHECK(present_begin(&device, &(struct fb_rect){0, 0, 64, 64}));
+    struct fb_rect r = {3, 5, 20, 10};
+    CHECK(!ops->fill_rect(ops->ctx, &r, 0x1234));
+    CHECK(!ops->copy_rect(ops->ctx, &r, 40, 30));
+    CHECK(!ops->sync(ops->ctx));
+    uint16_t px; memcpy(&px, fx_vram() + 34 * 2048 + 42 * 2, 2); CHECK(px == 0x1234);
+    (void)present_end(&device, &(struct fb_rect){0, 0, 64, 64}, false);
+    presenter_unlock();
+    CHECK(fx_picture_kept() && !fx_scanout_events());
+    record();
+    CHECK(logged("[accel] mach64 ready=1 quarantine=0 cpu_ready=1") && logged("kept=1"));
+    /* 3D: the Mesa owner may attach on a Rage Pro or later */
+    CHECK(mach64_mesa_display(42) == &engine);
+    /* stop: LeaveVT keeps the picture, every lease ends */
+    stop_engine();
+    CHECK(logged("[mach64] ddx LeaveVT result=0 picture=kept"));
+    CHECK(fx_picture_kept() && !fx_scanout_events() && leases_released() && released == claimed);
+    CHECK(!engine.active && engine.cpu_safe && !mach64_mesa_display(42));
+    /* a healthy stop allows the next activation with its own marker */
+    line_count = 0; marker_writes = 0; accel_initializing = true;
+    ops = activate();
+    if (ops != &engine.ops || !fx_picture_kept() || fx_scanout_events()) { dump_log(); fx_report("restart"); }
+    CHECK(ops == &engine.ops && fx_picture_kept() && !fx_scanout_events());
+    stop_engine();
+    CHECK(leases_released());
+    puts("lifecycle: marker, leases, kept picture, DDX drawing, LeaveVT, release, restart PASS");
+}
+
+/* ---- every refusal leaves the firmware picture and the software renderer ---- */
+static void fallbacks(void)
+{
+    /* a previous attempt's marker: nothing is touched */
+    setup(); marker_size = 11;
+    CHECK(display_driver_bind(&device) == &mach64_driver);
+    CHECK(attempt_begin(&test_vfs) && blocked && !strcmp(reason, "previous_attempt") && !claimed && !fx_accesses());
+    setup(); marker_error = 1; CHECK(display_driver_bind(&device) == &mach64_driver);
+    CHECK(attempt_begin(&test_vfs) && !start(&device, &test_vfs) && !claimed && !fx_accesses());
+    setup(); marker_error = 5; CHECK(display_driver_bind(&device) == &mach64_driver);
+    CHECK(attempt_begin(&test_vfs) && !claimed);
+    /* leases refused or unmappable */
+    setup(); refused_owner_range = "registers";
+    CHECK(!activate() && logged("[mach64] fallback=firmware reason=lease_refused picture=untouched") && leases_released() && !fx_accesses());
+    setup(); refused_owner_range = "io";
+    CHECK(!activate() && logged("reason=lease_refused picture=untouched") && leases_released() && !fx_accesses());
+    setup(); mapping_failed = true;
+    CHECK(display_driver_bind(&device) == &mach64_driver);
+    CHECK(!attempt_begin(&test_vfs));
+    CHECK(!start(&device, &test_vfs));
+    if (!logged("reason=lease_refused")) dump_log();
+    CHECK(leases_released() && !fx_accesses());
+    /* not this chip behind the page: read-only, refused */
+    setup(); fx_set_reg(FX_CONFIG_CHIP_ID, 0x5245);
+    CHECK(!activate() && logged("reason=chip_id_mismatch picture=untouched") && leases_released() && !fx_writes());
+    /* the firmware scanout is not the presenter's frame: the DDX never runs */
+    setup(); fx_set_reg(FX_CRTC_OFF_PITCH, (2048u / 2 / 8) << 22 | 1);
+    CHECK(!activate() && logged("reason=firmware_pitch_mismatch picture=untouched") && !fx_writes() && leases_released());
+    setup(); fx_set_reg(FX_CRTC_GEN_CNTL, (fx_get_reg(FX_CRTC_GEN_CNTL) & ~0x700u) | 0x300u); /* 5-5-5 */
+    CHECK(!activate() && logged("reason=firmware_depth_mismatch") && !fx_writes() && leases_released());
+    setup(); fx_set_reg(FX_CRTC_GEN_CNTL, fx_get_reg(FX_CRTC_GEN_CNTL) & ~0x01000000u); /* VGA CRTC */
+    CHECK(!activate() && logged("reason=firmware_vga_mode") && !fx_writes() && leases_released());
+    /* memory smaller than the frame */
+    setup(); fx_set_reg(FX_MEM_CNTL, 1); /* 1 MiB */
+    CHECK(!activate() && logged("reason=lease_refused picture=untouched") && leases_released());
+    /* no free page for the cursor image: SWCursor, rectangles only */
+    setup(); refused_owner_range = "cursor";
+    const struct accel_ops *ops = activate();
+    CHECK(ops && ops->capabilities(ops->ctx) == 1u && claims[C_CURSOR] < 0 && fx_picture_kept());
+    stop_engine(); CHECK(leases_released());
+    /* the engine stops answering during the activation: quarantined, the
+     * picture is still the firmware's, a rejecting guard stays */
+    setup(); fx_hang(true);
+    ops = activate();
+    if (ops || !engine.quarantined) dump_log();
+    CHECK(!ops && engine.quarantined && !engine.cpu_safe && blocked);
+    CHECK(logged("[mach64] ddx start result=-110 reason=engine_timeout"));
+    CHECK(logged("[mach64] fallback=firmware reason=engine_timeout picture=kept"));
+    CHECK(fx_picture_kept() && !fx_scanout_events());
+    /* fbdev's guard after the failed start: rejecting while the engine is
+     * busy, released once the status registers prove it idle */
+    CHECK(fallback() == &engine.ops);
+    fx_hang(false);
+    CHECK(fallback() == 0);
+    CHECK(!eligible(&device));
+    puts("fallbacks: marker, lease, mapping, chip id, firmware-mode, memory, cursor-page refusals; engine hang PASS");
+}
+
+/* ---- the video BIOS image, chip quirks, the 3D gate ---- */
+static void variants(void)
+{
+    /* an option ROM of another vendor (or none) is not given to the driver */
+    setup(); good_bios(0x10de, 3);
+    CHECK(activate() && logged("bios=0/not_ati_display refclk=14318kHz"));
+    stop_engine();
+    setup(); fx_set_reg(FX_SCRATCH_REG1, 0x10); /* the BIOS says it lives at C8000h */
+    CHECK(activate() && logged("bios=0/not_at_c0000 refclk=14318kHz"));
+    stop_engine();
+    setup(); memset(bios_image, 0, sizeof(bios_image));
+    CHECK(activate() && logged("bios=0/no_signature refclk=14318kHz"));
+    stop_engine();
+    /* LT Pro on its panel */
+    setup_chip(0x4c42, true, 16, 0x64, 11, true);
+    CHECK(activate() && logged("chip=4c42 class=19") && fx_picture_kept() && !fx_scanout_events());
+    stop_engine(); CHECK(fx_picture_kept() && leases_released());
+    /* Rage XL on a CRT at 32 bpp */
+    setup_chip(0x4752, false, 32, 0x64, 11, true);
+    CHECK(activate() && logged("chip=4752 class=20") && logged("panel=-1") && fx_picture_kept());
+    CHECK(mach64_mesa_display(42) == &engine);
+    stop_engine();
+    /* 264VT-B without BAR2: the register page is the aperture tail */
+    setup_chip(0x5654, false, 16, 0x01, 3, false);
+    const struct accel_ops *ops = activate();
+    if (!ops) dump_log();
+    CHECK(ops && logged("chip=5654 class=11 vram=2048K") && logged("mmio=e07ff000") && fx_picture_kept() && !fx_scanout_events());
+    CHECK(claims[C_CURSOR] >= 0 && resources[claims[C_CURSOR]].start == device.phys + 0x1ff000u);
+    /* no DRI before the 3D Rage Pro (upstream ATIScreenInit) */
+    CHECK(!mach64_mesa_display(42));
+    stop_engine(); CHECK(leases_released());
+    /* 3D Rage IIc: 2D only */
+    setup_chip(0x4756, false, 16, 0x00, 3, true);
+    CHECK(activate() && logged("chip=4756 class=17") && !mach64_mesa_display(42));
+    stop_engine();
+    puts("variants: video BIOS image refusals, LT Pro, Rage XL, tail-MMIO 264VT-B, Rage IIc, 3D gate PASS");
+}
+
+/* ---- application and DOS modes (the display service's provider) ---- */
+static void provider(void)
+{
+    setup();
+    CHECK(display_driver_bind(&device) == &mach64_driver);
+    device.size = 8u << 20; /* fbdev's whole-aperture lease while the desktop is away */
+    resources[0].end = device.phys + device.size; reservation = resources[0];
+    CHECK(mode_adapter(&pci));
+    CHECK(supported(&device, 0x101) && supported(&device, 0x111) && supported(&device, 0x114));
+    CHECK(!supported(&device, 0x103)); /* 800x600x8: 800-byte pitch is not a 64-byte multiple */
+    CHECK(!supported(&device, 0x118));
+    CHECK(!prepare(&device, 0x111));
+    resources[0].state = RS_QUIESCING; /* fbdev_change_begin borrowed it */
+    CHECK(!provider_begin(0x111));
+    if (!logged("phase=enter mode=111 640x480x16 result=0")) dump_log();
+    CHECK(logged("[display] native_mach64 phase=enter mode=111 640x480x16 result=0 panel=4 stretch=1"));
+    CHECK(fx_panel_stretched() && !fx_picture_kept());
+    CHECK(fx_get_reg(FX_CRTC_OFF_PITCH) >> 22 == 80);
+    uint8_t bytes[4] = {1, 2, 3, 4};
+    CHECK(!provider_write(1280, bytes, 4) && !memcmp(fx_vram() + 1280, bytes, 4));
+    struct display_lfb lfb;
+    CHECK(!provider_lfb(&lfb) && lfb.width == 640 && lfb.pitch == 1280 && lfb.bpp == 16 && lfb.physical == device.phys);
+    /* the application switches to 640x480x8 */
+    CHECK(!provider_set_mode(0x101));
+    CHECK(logged("phase=enter mode=101 640x480x8 result=0"));
+    CHECK(fx_get_reg(FX_CRTC_OFF_PITCH) >> 22 == 80);
+    CHECK(provider_set_mode(0x103) == -EOPNOTSUPP);
+    /* end: LeaveVT gives the firmware's mode, panel and DAC back */
+    CHECK(!provider_end());
+    if (!logged("phase=restore result=0 picture=restored")) dump_log();
+    CHECK(logged("[display] native_mach64 phase=restore result=0 picture=restored"));
+    CHECK(fx_picture_kept() && leases_released());
+    provider_complete(true);
+    /* the shell's next driver start keeps that picture */
+    resources[0].state = RS_ACTIVE; device.size = 2048 * 768; resources[0].end = device.phys + device.size;
+    reservation = resources[0];
+    fx_clear_events(); line_count = 0; accel_initializing = true; acceleration = 0;
+    CHECK(activate() == &engine.ops && fx_picture_kept() && !fx_scanout_events());
+    stop_engine();
+    /* begin refused before the scanout changed: the firmware path decides */
+    setup(); CHECK(display_driver_bind(&device) == &mach64_driver);
+    device.size = 8u << 20; resources[0].end = device.phys + device.size; reservation = resources[0];
+    CHECK(!prepare(&device, 0x111)); resources[0].state = RS_QUIESCING;
+    fx_set_reg(FX_CONFIG_CHIP_ID, 0x5245);
+    CHECK(provider_begin(0x111) == -EOPNOTSUPP && fx_picture_kept() && !strikes);
+    CHECK(!provider_end() && leases_released());
+    /* the 88800GX (6-bit DAC) keeps the firmware VBE path */
+    setup_chip(0x4758, false, 16, 0x64, 3, true);
+    CHECK(!supported(&device, 0x101));
+    puts("provider: legacy modes, panel stretch, set_mode, LFB, restore of the firmware mode, refusals PASS");
+}
+
+int main(void)
+{
+    setvbuf(stdout, NULL, _IONBF, 0);
+    selection();
+    lifecycle();
+    if (getenv("MACH64_ONLY_LIFECYCLE")) return failures != 0;
+    fallbacks();
+    variants();
+    provider();
+    if (ddx.port) m64ddx_close(&ddx);
+    const char *what = "";
+    CHECK(!fx_bad(&what));
+    if (fx_bad(&what)) fprintf(stderr, "unexpected register access: %s\n", what);
+    fx_chip_free();
+    printf("Mach64 kernel driver fixture: %s (%u failures)\n", failures ? "FAIL" : "PASS", failures);
+    return failures != 0;
+}

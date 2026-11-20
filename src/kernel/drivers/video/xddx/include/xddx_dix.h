@@ -279,6 +279,12 @@ int pci_device_map_legacy(struct pci_device *, pciaddr_t base, pciaddr_t size, u
 int pci_device_unmap_legacy(struct pci_device *, void *memory, pciaddr_t size);
 int pci_device_unmap_range(struct pci_device *, void *memory, pciaddr_t size);
 int pci_device_read_rom(struct pci_device *, void *buffer);
+/* xddx.md "Video BIOS image" (fx-gap61 mach64ddx2): the initialised video
+ * BIOS image a driver copies from the int10 view (BIOSseg << 4) when the vbe
+ * module is loaded. Native profile: the platform rom service supplies it;
+ * validated as the drivers validate the int10 copy (55h AAh, nonzero size
+ * byte); returns the image size (byte 2 * 512, at most max) or 0. */
+unsigned int xddx_video_bios(void *scrn, unsigned char *bios, unsigned int max);
 int pci_device_cfg_read_u8(struct pci_device *, uint8_t *, pciaddr_t);
 int pci_device_cfg_read_u32(struct pci_device *, uint32_t *, pciaddr_t);
 int pci_device_cfg_write_u32(struct pci_device *, uint32_t, pciaddr_t);

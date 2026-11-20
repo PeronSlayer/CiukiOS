@@ -56,6 +56,12 @@ struct chip {
     struct chip_host { bool active; int x, y, w, h, row, col; } host;
     /* behaviour switches */
     bool hang_engine;
+    bool no_bar2;                /* registers at the 8 MiB aperture tail (BAR0 + 7FF000h), no BAR2 */
+    bool mirror_ok;              /* the kernel glue's +C00h view of the BAR2 page is expected */
+    bool rom_present;            /* the rom service supplies `rom` (the C0000h image) */
+    uint8_t rom[0x10000];
+    /* picture evidence: every event that changes or interrupts the scanout */
+    unsigned crtc_resets, blanks, pll_writes, dac_data_writes, panel_offs, crtc_timing_writes;
     /* observation */
     uint64_t now_us, delay_us;
     unsigned status_reads, delays, commands, host_dwords, pixels;
@@ -207,6 +213,7 @@ static uint8_t chip_dac_data_read(struct chip *c)
 }
 static void chip_dac_data_write(struct chip *c, uint8_t v)
 {
+    c->dac_data_writes++;
     c->dac[(c->dac_write & 255) * 3 + c->dac_write_phase] = v;
     if (++c->dac_write_phase == 3) { c->dac_write_phase = 0; c->dac_write++; }
 }
@@ -215,13 +222,25 @@ static void chip_write32(struct chip *c, unsigned dw, uint32_t v, uint32_t mask)
     uint32_t old = c->regs[dw];
     uint32_t nv = (old & ~mask) | (v & mask);
     if (dw == DW(CONFIG_CHIP_ID) || dw == DW(GUI_STAT) || dw == DW(FIFO_STAT)) return; /* read-only */
+    if (dw == DW(CRTC_GEN_CNTL)) {
+        if ((old & CRTC_EN) && !(nv & CRTC_EN)) c->crtc_resets++;
+        if (!(old & CRTC_DISPLAY_DIS) && (nv & CRTC_DISPLAY_DIS)) c->blanks++;
+    }
+    if (dw == DW(CRTC_H_TOTAL_DISP) || dw == DW(CRTC_H_SYNC_STRT_WID) || dw == DW(CRTC_V_TOTAL_DISP) ||
+        dw == DW(CRTC_V_SYNC_STRT_WID) || dw == DW(CRTC_OFF_PITCH) || dw == DW(DSP_CONFIG) || dw == DW(DSP_ON_OFF))
+        c->crtc_timing_writes++;
     if (dw == DW(CLOCK_CNTL)) {
         if (mask & 0x0000ff00u) { c->pll_index = (uint8_t)((nv >> 10) & 0x3f); c->pll_write = nv & PLL_WR_EN; }
-        if ((mask & 0x00ff0000u) && c->pll_write) c->pll[c->pll_index] = (uint8_t)(nv >> 16);
+        if ((mask & 0x00ff0000u) && c->pll_write) { c->pll[c->pll_index] = (uint8_t)(nv >> 16); c->pll_writes++; }
         c->regs[dw] = nv & 0xff00ffffu;
         return;
     }
-    if (dw == DW(LCD_DATA)) { c->lcd[chip_lcd_index(c)] = (c->lcd[chip_lcd_index(c)] & ~mask) | (v & mask); return; }
+    if (dw == DW(LCD_DATA)) {
+        uint32_t i = chip_lcd_index(c), was = c->lcd[i];
+        c->lcd[i] = (was & ~mask) | (v & mask);
+        if (i == LCD_GEN_CNTL && (was & LCD_ON) && !(c->lcd[i] & LCD_ON)) c->panel_offs++;
+        return;
+    }
     if (dw == DW(DAC_REGS)) {
         if (mask & 0x000000ffu) { c->dac_write = nv & 0xff; c->dac_write_phase = 0; }
         if (mask & 0x0000ff00u) chip_dac_data_write(c, (uint8_t)(nv >> 8));
@@ -323,12 +342,18 @@ static void sv_port_out32(void *ctx, uint16_t port, uint32_t v)
     if (port >= CHIP_BAR1 && port < CHIP_BAR1 + 256 && !(port & 3)) chip_write32(c, (port - CHIP_BAR1) >> 2, v, ~0u);
     else CHIP_BAD(c, "outl 0x%x", port);
 }
-/* MMIO page: block 1 at 0..3FFh (dwords 256..511 here), block 0 at 400h. */
-static unsigned chip_mmio_dw(uint32_t offset) { return offset >= 0x400 ? (offset - 0x400) >> 2 : 256 + (offset >> 2); }
+/* MMIO page: block 1 at 0..3FFh (dwords 256..511 here), block 0 at 400h.
+ * The BAR2 page decodes the 2 KiB file twice (+800h mirror, which the
+ * kernel's registers.h view uses); the DDX itself must stay below 800h there.
+ * Without BAR2 the page is the aperture tail: VRAM below 800h, block 1 at
+ * 800h, block 0 at C00h. */
+static unsigned chip_mmio_dw(uint32_t offset) { offset &= 0x7ff; return offset >= 0x400 ? (offset - 0x400) >> 2 : 256 + (offset >> 2); }
+static bool chip_mmio_ok(const struct chip *c, uint32_t offset)
+{ return offset < 0x1000 && (c->no_bar2 ? offset >= 0x800 : (offset < 0x800 || c->mirror_ok)); }
 static uint32_t sv_reg_read(void *ctx, uint32_t offset, unsigned width)
 {
     struct chip *c = ctx;
-    if (offset >= 0x800 || (offset & 3) || width != 32) { CHIP_BAD(c, "mmio read 0x%x/%u", offset, width); return 0xffffffffu; }
+    if (!chip_mmio_ok(c, offset) || (offset & 3) || width != 32) { CHIP_BAD(c, "mmio read 0x%x/%u", offset, width); return 0xffffffffu; }
     uint32_t v = chip_read32(c, chip_mmio_dw(offset));
     chip_trace(c, T_MMIO_R, 32, offset, v);
     return v;
@@ -337,13 +362,15 @@ static void sv_reg_write(void *ctx, uint32_t offset, unsigned width, uint32_t v)
 {
     struct chip *c = ctx;
     chip_trace(c, T_MMIO_W, (uint8_t)width, offset, v);
-    if (offset >= 0x800 || (offset & 3) || width != 32) { CHIP_BAD(c, "mmio write 0x%x/%u", offset, width); return; }
+    if (!chip_mmio_ok(c, offset) || (offset & 3) || width != 32) { CHIP_BAD(c, "mmio write 0x%x/%u", offset, width); return; }
     chip_write32(c, chip_mmio_dw(offset), v, ~0u);
 }
 static int sv_map(void *ctx, enum xddx_map_kind kind, uint64_t physical, uint32_t bytes, void **out)
 {
     struct chip *c = ctx;
-    if (kind == XDDX_MAP_REGISTERS && physical == CHIP_BAR2 && bytes == 4096) { c->maps[kind]++; *out = c->regwin; return 0; }
+    if (kind == XDDX_MAP_REGISTERS && physical == (c->no_bar2 ? CHIP_BAR0 + 0x7ff000u : CHIP_BAR2) && bytes == 4096) {
+        c->maps[kind]++; *out = c->regwin; return 0;
+    }
     if (kind == XDDX_MAP_FRAMEBUFFER && physical == CHIP_BAR0 && bytes <= 0x1000000u) { c->maps[kind]++; *out = c->vram; return 0; }
     if (kind == XDDX_MAP_VGA && physical == 0xA0000 && bytes == 0x10000) { c->maps[kind]++; *out = c->vga; return 0; }
     c->bad_map = true;
@@ -355,13 +382,64 @@ static void sv_delay(void *ctx, unsigned us) { struct chip *c = ctx; c->delays++
 static uint64_t sv_now(void *ctx) { struct chip *c = ctx; return c->now_us += 3; }
 static void *sv_alloc(void *ctx, size_t bytes) { struct chip *c = ctx; void *p = malloc(bytes); if (p) c->live_allocs++; return p; }
 static void sv_free(void *ctx, void *p, size_t bytes) { struct chip *c = ctx; (void)bytes; if (p) { c->live_allocs--; free(p); } }
+static int sv_rom(void *ctx, uint8_t *out, unsigned bytes)
+{
+    struct chip *c = ctx;
+    if (!c->rom_present) return -19;
+    for (unsigned i = 0; i < bytes; i++) out[i] = i < sizeof(c->rom) ? c->rom[i] : 0;
+    return 0;
+}
 static void sv_log(void *ctx, const char *format, va_list args)
 { struct chip *c = ctx; c->logs++; vsnprintf(c->last_log, sizeof(c->last_log), format, args); if (getenv("MACH64_VERBOSE")) fprintf(stderr, "  log: %s\n", c->last_log); }
 static const struct xddx_services chip_services_template = {
     .map = sv_map, .unmap = sv_unmap, .reg_read = sv_reg_read, .reg_write = sv_reg_write,
     .port_in = sv_port_in, .port_out = sv_port_out, .port_in32 = sv_port_in32, .port_out32 = sv_port_out32,
-    .delay_us = sv_delay, .now_us = sv_now, .alloc = sv_alloc, .free = sv_free, .log = sv_log,
+    .delay_us = sv_delay, .now_us = sv_now, .alloc = sv_alloc, .free = sv_free, .rom = sv_rom, .log = sv_log,
 };
+
+/* What the picture depends on: CRTC timings, pitch/offset and display bits of
+ * CRTC_GEN_CNTL, DSP, memory, aperture, every PLL register, the LCD panel
+ * registers (minus the register-access select bits), DAC width and palette. */
+struct chip_display {
+    uint32_t crtc[6], dsp[2], mem_cntl, dac_8bit, lcd[8];
+    uint8_t pll[64], dac[768];
+};
+#define CHIP_CRTC_DISPLAY_BITS 0x030f0fffu
+__attribute__((unused)) static void chip_display(const struct chip *c, struct chip_display *d)
+{
+    memset(d, 0, sizeof(*d));
+    static const unsigned crtc[6] = {CRTC_H_TOTAL_DISP, CRTC_H_SYNC_STRT_WID, CRTC_V_TOTAL_DISP, CRTC_V_SYNC_STRT_WID,
+                                     CRTC_OFF_PITCH, CRTC_GEN_CNTL};
+    for (unsigned i = 0; i < 6; i++) d->crtc[i] = c->regs[DW(crtc[i])];
+    d->crtc[5] &= CHIP_CRTC_DISPLAY_BITS;
+    d->dsp[0] = c->regs[DW(DSP_CONFIG)]; d->dsp[1] = c->regs[DW(DSP_ON_OFF)];
+    d->mem_cntl = c->regs[DW(MEM_CNTL)];
+    d->dac_8bit = c->regs[DW(DAC_CNTL)] & DAC_8BIT_EN;
+    for (unsigned i = 0; i < 8; i++) d->lcd[i] = c->lcd[i];
+    d->lcd[LCD_GEN_CNTL] &= ~(CRTC_RW_SELECT | SHADOW_RW_EN);
+    memcpy(d->pll, c->pll, sizeof(d->pll));
+    memcpy(d->dac, c->dac, sizeof(d->dac));
+}
+/* A PCI option ROM image as the C0000h shadow holds it: signature, size,
+ * the ATI ROM table at 48h with a clock table (atipreinit.c ati_bios_clock:
+ * ProgrammableClock, ClockNumberToProgramme, refclk in 10 kHz, reference
+ * divider) and a PCI data structure. */
+__attribute__((unused)) static void chip_rom(struct chip *c, unsigned refclk_10khz, uint8_t clock_kind)
+{
+    memset(c->rom, 0, sizeof(c->rom));
+    c->rom[0] = 0x55; c->rom[1] = 0xaa; c->rom[2] = 64;            /* 32 KiB */
+    c->rom[0x18] = 0x00; c->rom[0x19] = 0x01;                       /* PCIR at 100h */
+    memcpy(c->rom + 0x100, "PCIR", 4);
+    c->rom[0x104] = 0x02; c->rom[0x105] = 0x10;                     /* vendor 1002h */
+    c->rom[0x106] = (uint8_t)c->device; c->rom[0x107] = (uint8_t)(c->device >> 8);
+    c->rom[0x10f] = 0x03;                                           /* display controller */
+    c->rom[0x48] = 0x00; c->rom[0x49] = 0x02;                       /* ROMTable at 200h */
+    c->rom[0x200 - 2] = 0x20;                                       /* table length */
+    c->rom[0x210] = 0x00; c->rom[0x211] = 0x03;                     /* ClockTable at 300h */
+    c->rom[0x300] = clock_kind; c->rom[0x306] = 3;
+    c->rom[0x308] = (uint8_t)refclk_10khz; c->rom[0x309] = (uint8_t)(refclk_10khz >> 8);
+    c->rom_present = true;
+}
 
 /* ---- firmware state on entry: an E500-like Rage Mobility driving its
  * 1024x768 panel in a 16-bpp VBE mode (or, panel false, a CRT desktop). ---- */
@@ -396,7 +474,7 @@ static void chip_init(struct chip *c, uint16_t device, bool panel, unsigned bpp)
     chip_set(c, CRTC_V_TOTAL_DISP, (767u << 16) | 805u);
     chip_set(c, CRTC_V_SYNC_STRT_WID, (6u << 16) | 770u);
     chip_set(c, CRTC_OFF_PITCH, pitch << 22);
-    chip_set(c, CRTC_GEN_CNTL, CRTC_EN | CRTC_EXT_DISP_EN | SetBits(pix, CRTC_PIX_WIDTH) | 0x00000200u);
+    chip_set(c, CRTC_GEN_CNTL, CRTC_EN | CRTC_EXT_DISP_EN | SetBits(pix, CRTC_PIX_WIDTH));
     chip_set(c, DP_PIX_WIDTH, pix | pix << 8 | pix << 16);
     chip_set(c, SC_RIGHT, 1023); chip_set(c, SC_BOTTOM, 767);
     c->regs[DW(SC_LEFT_RIGHT)] = 1023u << 16; c->regs[DW(SC_TOP_BOTTOM)] = 767u << 16;

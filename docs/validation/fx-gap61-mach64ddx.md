@@ -64,3 +64,66 @@ covers the active 2D engine on every machine; on the E500 its evidence is
 the `[accel] mach64 … ready=1 … reason=active` line above. A Mach64-only
 `expect=` predicate would fail on other trial machines, so none was added
 (decision for the lead).
+
+## Round 2 (lane mach64ddx2, 2026-11-20): lead decisions implemented
+
+Lead decisions of 2026-11-20 and the mandatory pre-merge items, with their
+host evidence (`docs/design/mach64-ddx-port.md` "Lead decisions"):
+
+| Item | Before (round 1) | After (round 2) |
+| --- | --- | --- |
+| E500 firmware panel/scanout at boot | Full ModeInit at the firmware's geometry (CRTC, PLL, DSP, LCD, DAC reprogrammed) | Kept (`m64_port_attach`, PATCHES.md item 13): no CRTC/PLL/LCD/DSP/DAC/palette write, no CRTC reset pulse, blank or pan; only cursor registers, GUI reset, draw engine. Model: picture snapshot identical and zero scanout events on 7 chip/depth configurations, through attach, 2D, cursor, DRI hand-back, LeaveVT, re-attach |
+| Explicit mode change | n/a | `m64_port_enter` closes the kept screen, programs the mode (panel stretch on the Mobility/LT Pro), LeaveVT restores the full firmware state (model: snapshot identical after the application's LeaveVT) |
+| Video BIOS image / reference clock | None; 14.318 MHz always | `rom` service + `xddx_video_bios` (PATCHES.md item 12, xddx.md amendment): C0000h shadow when PCIR names 1002h/display and `SCRATCH_REG1` says C0000h; model: 29.5 MHz and 14.32 MHz clock tables reach `refclk`; absent/invalid/foreign image → 14.318 MHz fallback |
+| driver.c lease/activation fixture tests | Compile/wiring only (Haiku fixtures retired) | `tests/host/mach64_driver_test.c` + `mach64_driver_model.c`: production registry selection, fbdev presenter and activation probe, ddx.c, engine.c and the port against the model behind the driver's leases (selection and refusals, leases and release, marker, kept picture, 9 fallback reasons, engine hang guard, BIOS image refusals, LT Pro/XL/tail-MMIO 264VT-B/Rage IIc, 3D gate, provider) |
+| Mach64 mode provider | None (firmware path) | 0x101/0x111/0x114 native (begin/set_mode/write/lfb/publish/end/complete), 0x103 and 88800GX/CX on the firmware VBE path; restore checked against the firmware snapshot |
+| Chip ids | f2-114 whitelist (9 ids) | All 34 of upstream Mach64PciChipsets with upstream's quirks (tail MMIO without BAR2, sparse-I/O and 4 MiB-aperture boards refused, 88800 depth 8 / 6-bit DAC, pre-264VT-B memory decode, old chip-ID encoding, early 3D Rage as 264VT, DRI only from the 3D Rage Pro) |
+| Fallback | Release and software, no evidence line | `[mach64] fallback=firmware reason=<why> picture=<untouched|kept|changed>` on every refusal; engine hang leaves a rejecting guard released by a read-only status-register idle proof |
+
+Model correction: the round-1 model's firmware `CRTC_GEN_CNTL` had a stray
+bit 9 inside `CRTC_PIX_WIDTH` (a 32-bpp field under the 16-bpp frame). The
+new firmware-scanout precheck refused it; with the bit removed the six
+16-bpp ScreenInit/LeaveVT/EnterVT digests of round 1 changed (their
+sequences carry the saved `CRTC_GEN_CNTL`); 2D, 8- and 32-bpp digests did
+not. The golden file now holds 77 digests, equal in the native and the
+no-FPU 32-bit build.
+
+## Exact E500 log lines (round 2)
+
+First boot with the image, desktop in the firmware's 1024x768 panel mode
+(values in angle brackets come from the unit):
+
+```
+[mach64] ddx (WW) Unable to load vbe module.
+[mach64] ddx (WW) Cannot shadow an accelerated frame buffer.
+[mach64] ddx (WW) Mode "640x350" cannot scroll to bottom right corner of virtual resolution. Horizontal dimension not a multiple of 4.
+[mach64] ddx (WW) Mode "320x175" cannot scroll to bottom right corner of virtual resolution. Horizontal dimension not a multiple of 4.
+   ... (four panning warnings in all, then the other driver messages, at most 24 "ddx" lines;
+        e.g. "(WW) I2C bus Mach64 initialisation failure.")
+[mach64] ddx start result=0 reason=active chip=<4c4d|4c4e|4c52|4c53> class=21 vram=<n>K mode=1024x768x<bpp> pitch=<pitch> kept=1 panel=<id> 1024x768 clock=<~65000>kHz bios=<size>/c0000 refclk=<BIOS clock table, e.g. 14318 or 29500>kHz cursor=1@<vram-1K> mmio=<BAR2> cpio=<BAR1> wake=<0|1> arena_peak=<n>
+[accel] mach64 ready=1 quarantine=0 cpu_ready=1 commands=<n> engine_timeouts=0 dri_syncs=<n> dropped_ports=0 kept=1 kept_loads=1 reason=active
+```
+
+The panel must show the firmware picture without any flicker, blank or
+re-sync at that moment (no CRTC or panel register is written). Then:
+
+- mode change of the desktop, DOS full screen, shutdown:
+  `[mach64] ddx LeaveVT result=0 picture=kept`;
+- a DOS/application mode 640x480x8, 640x480x16 or 800x600x16:
+  `[display] native_mach64 phase=enter mode=<101|111|114> <w>x<h>x<bpp> result=0 panel=<id> stretch=1 clock=<kHz>`
+  (the image fills the panel, stretched), and on return
+  `[display] native_mach64 phase=restore result=0 picture=restored`
+  followed by a new `[mach64] ddx start ... kept=1` line;
+- `bios=0/<not_primary|no_signature|not_ati_display|not_at_c0000> refclk=14318kHz`
+  instead of `bios=<size>/c0000` means the BIOS image was not used (the
+  14.318 MHz fallback); report it with the unit's video BIOS.
+
+Failure signatures (each leaves the firmware picture and the software
+renderer): `[mach64] fallback=firmware reason=<lease_refused|chip_id_mismatch|firmware_vga_mode|firmware_depth_mismatch|firmware_pitch_mismatch|probe_refused|mode_refused|geometry_mismatch|no_primitive|presenter_busy|activation_failed|engine_timeout> picture=<untouched|kept>`.
+`picture=changed` or `phase=restore result=<nonzero>` / `picture=changed`
+is a defect to report with the serial capture.
+
+## Runtime check (round 2)
+
+Unchanged by lead decision 3: no Mach64-only self-test; the generic
+`kernel.display.2d_engine` (DS-11) plus the lines above.

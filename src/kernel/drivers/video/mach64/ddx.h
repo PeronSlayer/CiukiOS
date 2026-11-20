@@ -6,11 +6,18 @@
  * third_party/xf86-video-mach64-6.9.7 through its port interface
  * (ciuki/m64_port.h).
  *
- *   shell screen (driver start)     m64_port_enter at the firmware's geometry:
- *                                   PreInit + ScreenInit (EnterVT after a stop)
- *   driver stop, exclusive lease    m64_port_leave: LeaveVT gives back every
- *                                   register the driver saved on entry
- *                                   (CRTC, PLL, DSP, LCD panel, DAC, VGA)
+ *   shell screen (driver start)     m64_port_attach at the firmware's geometry:
+ *                                   PreInit + ScreenInit with the firmware's
+ *                                   scanout kept (no CRTC/PLL/LCD/DSP/DAC
+ *                                   write; draw engine and cursor only)
+ *   driver stop, exclusive lease    m64_port_leave: LeaveVT (engine and cursor
+ *                                   state back; the mode was never changed)
+ *   application mode (provider)     m64_port_enter on the application's layout:
+ *                                   an explicit mode change, programmed by the
+ *                                   driver incl. the LCD panel stretch
+ *   provider end                    m64_port_leave: LeaveVT restores every
+ *                                   register ScreenInit saved (CRTC, PLL, DSP,
+ *                                   LCD panel, DAC, VGA) = the firmware mode
  *   after a kernel DRI1 submission  m64_port_dri_sync (ATIMach64Sync NeedDRISync)
  *   recovery                        engine fault latched by the xddx waits */
 #ifndef CIUKI_MACH64_DDX_H
@@ -37,13 +44,12 @@ struct m64ddx {
     struct xddx_layout layout;
     struct xddx_mode mode;
     struct fb_device fb;
-    bool cursor_page, screen, shape;
+    bool cursor_page, screen, lease, shape; /* lease: an application mode the provider entered */
     const char *reason;
     struct xddx_option option;
     uint8_t source[512], mask[512];
 };
-/* The upstream mach64_device_match ids this kernel binds (the contract's
- * Rage Pro / LT Pro / XL / Mobility whitelist, video-driver-families.md). */
+/* The upstream mach64_device_match ids (all 34; video-driver-families.md). */
 bool m64ddx_device(uint16_t vendor, uint16_t device);
 /* Read-only: the X screen configuration of a firmware framebuffer. */
 bool m64ddx_describe(uint16_t device, const struct fb_device *, uint32_t vram_bytes,
@@ -65,4 +71,11 @@ int m64ddx_cursor_move(struct m64ddx *, int32_t, int32_t);
 int m64ddx_cursor_show(struct m64ddx *, bool);
 int m64ddx_dpms(struct m64ddx *, int mode);
 int m64ddx_dri_sync(struct m64ddx *);
+/* Application modes, with the shell screen's engine stopped. bpp 8 or 16
+ * (5-6-5), pitch in bytes. */
+bool m64ddx_app_mode(uint16_t device, unsigned width, unsigned height, unsigned bpp, unsigned pitch,
+                     uint32_t vram_bytes, struct xddx_layout *, struct xddx_mode *);
+int m64ddx_lease_begin(struct m64ddx *, const struct xddx_pci *, unsigned width, unsigned height,
+                       unsigned bpp, unsigned pitch, uint32_t vram_bytes, bool cursor_page);
+int m64ddx_lease_end(struct m64ddx *);
 #endif

@@ -68,6 +68,11 @@ struct xddx_driver {
     void (*generation_end)(ScrnInfoPtr, bool failed_start);
     /* Last framebuffer row the engine may draw to (XAA's screen clip). */
     int (*last_row)(ScrnInfoPtr);
+    /* Optional (fx-gap61 mach64ddx2): true while the driver keeps the
+     * firmware's scanout (mode, DAC, blanking) as the platform found it. The
+     * server then skips its own colormap install and screen-saver unblank
+     * after ScreenInit/EnterVT, which only a programmed mode needs. */
+    bool (*scanout_kept)(void);
 };
 struct xddx {
     const struct xddx_driver *driver;
@@ -89,6 +94,7 @@ struct xddx {
     bool poll_expired, toggle;
     const char *fault;
     unsigned engine_timeouts, retrace_timeouts, messages;
+    unsigned bios_bytes; /* video BIOS image given to the driver (xddx_video_bios) */
     int private_indexes;
     void *blocks; /* live X allocations */
     unsigned long alloc_owner; /* screen configuration (index + 1) new blocks belong to */

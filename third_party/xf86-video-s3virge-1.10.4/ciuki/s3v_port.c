@@ -61,7 +61,8 @@ static const struct xddx_wait waits[] = {
     {0x83ba, 8, false, 0, 0x08, 0},
 };
 static const struct xddx_driver driver = {
-    &S3VIRGE, waits, sizeof(waits) / sizeof(*waits), s3v_port_mode_valid, generation_end, last_row
+    &S3VIRGE, waits, sizeof(waits) / sizeof(*waits), s3v_port_mode_valid, generation_end, last_row,
+    NULL /* scanout_kept: ViRGE programs its shell mode (xddx.md amendment 2026-11-20) */
 };
 int s3v_port_open(const struct xddx_pci *pci, const struct xddx_services *sv,
                   const struct xddx_option *options, unsigned count, struct xddx **out)

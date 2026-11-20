@@ -1,7 +1,9 @@
 /* Kernel-side event mapping of the Mach64 DDX port (drivers/video/mach64/
  * ddx.c) on the register model: framebuffer description, start at the
- * firmware's geometry, the CiukiOS 2D/cursor/DPMS calls, the DRI hand-back
- * and stop (LeaveVT). SPDX-License-Identifier: MIT */
+ * firmware's geometry with its scanout kept (lead decision 2026-11-20), the
+ * CiukiOS 2D/cursor/DPMS calls, the DRI hand-back, stop (LeaveVT), the
+ * application-mode lease (an explicit mode change, restored by LeaveVT) and
+ * a published application mode. SPDX-License-Identifier: MIT */
 #include <assert.h>
 #include <errno.h>
 #include "mach64_ddx_model.h"
@@ -43,12 +45,27 @@ int main(void)
     CHECK(!m64ddx_describe(0x4c4d, &big, 2u << 20, &l, &m));
     struct fb_device bgr = f16; bgr.blue_pos = 11; bgr.red_pos = 0;
     CHECK(!m64ddx_describe(0x4c4d, &bgr, 8u << 20, &l, &m));
-    CHECK(m64ddx_device(0x1002, 0x4c4d) && m64ddx_device(0x1002, 0x4750) && !m64ddx_device(0x1002, 0x4758) && !m64ddx_device(0x5333, 0x4c4d));
+    /* every id of upstream Mach64PciChipsets, nothing else */
+    CHECK(m64ddx_device(0x1002, 0x4c4d) && m64ddx_device(0x1002, 0x4750) && m64ddx_device(0x1002, 0x4758) &&
+          m64ddx_device(0x1002, 0x4c42) && m64ddx_device(0x1002, 0x4752) && m64ddx_device(0x1002, 0x5654) &&
+          !m64ddx_device(0x1002, 0x5245) && !m64ddx_device(0x1002, 0x4c57) && !m64ddx_device(0x5333, 0x4c4d));
+    /* the 88800GX supports depth 8 only: no 16-bpp desktop */
+    CHECK(!m64ddx_describe(0x4758, &f16, 8u << 20, &l, &m));
+    struct chip_display entry;
+    chip_display(&chip, &entry);
     /* start on the panel at the firmware geometry */
     ddx.services = &services;
     CHECK(m64ddx_start(&ddx, &pci, &f16, 8u << 20, true) == 0);
     CHECK(ddx.screen && m64ddx_capabilities(&ddx) == 3u);
     CHECK(chip.lcd[LCD_GEN_CNTL] & LCD_ON);
+    /* f2-114 rule: the firmware's mode, panel and DAC are untouched */
+    {
+        struct chip_display now; chip_display(&chip, &now);
+        CHECK(!memcmp(&now, &entry, sizeof(now)));
+        CHECK(!chip.crtc_resets && !chip.blanks && !chip.pll_writes && !chip.dac_data_writes && !chip.panel_offs &&
+              !chip.crtc_timing_writes);
+        struct m64_info i; m64_port_info(ddx.port, &i); CHECK(i.scanout_kept);
+    }
     struct fb_rect r = {10, 20, 30, 40};
     CHECK(m64ddx_fill(&ddx, &r, 0xf81f) == 0);
     uint16_t px; memcpy(&px, chip.vram + 20 * 2048 + 10 * 2, 2); CHECK(px == 0xf81f);
@@ -80,6 +97,12 @@ int main(void)
     CHECK(m64ddx_sync(&ddx) == 0);
     /* stop: LeaveVT, nothing may run until the next start */
     CHECK(m64ddx_stop(&ddx) == 0 && !ddx.screen && m64ddx_quiet(&ddx));
+    {
+        /* DPMS above was an explicit power action; on its own LeaveVT gives
+         * back the firmware's registers (ATILock restores CRTC_GEN_CNTL). */
+        struct chip_display now; chip_display(&chip, &now);
+        CHECK(!memcmp(&now, &entry, sizeof(now)));
+    }
     CHECK(m64ddx_fill(&ddx, &r, 1) == -EIO && m64ddx_capabilities(&ddx) == 0);
     CHECK(m64ddx_cursor_show(&ddx, false) == 0); /* hiding a stopped cursor is harmless */
     /* restart (EnterVT) and a second X configuration (32 bpp: a new server) */
@@ -88,6 +111,38 @@ int main(void)
     CHECK(m64ddx_start(&ddx, &pci, &f16, 8u << 20, false) == 0); /* SWCursor: new configuration */
     CHECK((m64ddx_capabilities(&ddx) & 2u) == 0);
     CHECK(m64ddx_stop(&ddx) == 0);
+    /* application modes: the legacy VBE tuples the DDX can set */
+    CHECK(m64ddx_app_mode(0x4c4d, 640, 480, 8, 640, 8u << 20, &l, &m) && l.pitch_pixels == 640);
+    CHECK(m64ddx_app_mode(0x4c4d, 640, 480, 16, 1280, 8u << 20, &l, &m));
+    CHECK(m64ddx_app_mode(0x4c4d, 800, 600, 16, 1600, 8u << 20, &l, &m));
+    CHECK(!m64ddx_app_mode(0x4c4d, 800, 600, 8, 800, 8u << 20, &l, &m));  /* 800 bytes: not a 64-byte pitch */
+    CHECK(!m64ddx_app_mode(0x4c4d, 640, 480, 32, 2560, 8u << 20, &l, &m)); /* not a legacy depth */
+    /* an application's 640x480x16: programmed, stretched on the panel */
+    CHECK(m64ddx_lease_begin(&ddx, &pci, 640, 480, 16, 1280, 8u << 20, true) == 0);
+    CHECK(ddx.lease && !ddx.screen);
+    CHECK(chip.lcd[LCD_HORZ_STRETCHING] & HORZ_STRETCH_EN);
+    CHECK(reg(&chip, CRTC_OFF_PITCH) >> 22 == 80);
+    /* published: the engine starts on the application mode the provider set */
+    struct fb_device app = frame(640, 480, 16, 1280);
+    CHECK(m64ddx_start(&ddx, &pci, &app, 8u << 20, true) == 0 && ddx.screen && ddx.lease);
+    struct fb_rect ar = {0, 0, 8, 8};
+    CHECK(m64ddx_fill(&ddx, &ar, 0x07e0) == 0);
+    memcpy(&px, chip.vram, 2); CHECK(px == 0x07e0);
+    CHECK(m64ddx_start(&ddx, &pci, &f16, 8u << 20, true) == -EBUSY); /* not the published frame */
+    CHECK(m64ddx_stop(&ddx) == 0 && ddx.lease); /* only the engine stops */
+    CHECK(reg(&chip, CRTC_OFF_PITCH) >> 22 == 80);
+    /* provider end: LeaveVT restores the firmware's mode, panel and DAC */
+    CHECK(m64ddx_lease_end(&ddx) == 0 && !ddx.lease);
+    {
+        struct chip_display now; chip_display(&chip, &now);
+        CHECK(!memcmp(&now, &entry, sizeof(now)));
+    }
+    /* and the shell's next start keeps it */
+    chip.crtc_resets = chip.blanks = chip.pll_writes = chip.dac_data_writes = chip.panel_offs = chip.crtc_timing_writes = 0;
+    CHECK(m64ddx_start(&ddx, &pci, &f16, 8u << 20, true) == 0);
+    CHECK(!chip.crtc_resets && !chip.pll_writes && !chip.crtc_timing_writes && !chip.dac_data_writes);
+    CHECK(m64ddx_stop(&ddx) == 0);
+    CHECK(m64ddx_lease_begin(&ddx, &pci, 800, 600, 8, 800, 8u << 20, true) == -EOPNOTSUPP);
     m64ddx_close(&ddx);
     CHECK(chip.live_allocs == 0 && !chip.bad_access && !chip.out_of_bounds && !chip.bad_map);
     if (chip.bad_access) fprintf(stderr, "  unexpected access: %s\n", chip.bad_what);

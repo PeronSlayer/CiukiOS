@@ -56,14 +56,10 @@ void m64ddx_arena_free(struct m64ddx_arena *a, void *p)
 
 bool m64ddx_device(uint16_t vendor, uint16_t device)
 {
-    /* Upstream atimach64probe.c mach64_device_match, restricted to the
-     * contract's explicit whitelist (video-driver-families.md, f2-114):
-     * Rage Pro GB GD GI GP GQ and Rage Mobility LM LN LR LS. Other upstream
-     * ids (GX ... XL, LT Pro) need their own accepted whitelist entry. */
-    static const uint16_t ids[] = {0x4742, 0x4744, 0x4749, 0x4750, 0x4751, 0x4c4d, 0x4c4e, 0x4c52, 0x4c53};
-    if (vendor != 0x1002) return false;
-    for (unsigned i = 0; i < sizeof(ids) / sizeof(*ids); i++) if (ids[i] == device) return true;
-    return false;
+    /* Every id of upstream atimach64probe.c Mach64PciChipsets /
+     * mach64_device_match (88800GX/CX through Rage Mobility; lead decision
+     * 2026-11-20 widened the f2-114 whitelist to the upstream table). */
+    return vendor == 0x1002 && m64_port_chip(device, device) >= 0;
 }
 bool m64ddx_describe(uint16_t device, const struct fb_device *f, uint32_t vram_bytes,
                      struct xddx_layout *l, struct xddx_mode *m)
@@ -84,7 +80,8 @@ bool m64ddx_describe(uint16_t device, const struct fb_device *f, uint32_t vram_b
 }
 static int opened(struct m64ddx *d, const struct xddx_pci *pci, bool cursor_page)
 {
-    if (d->port && (d->pci.device != pci->device || d->pci.bar0 != pci->bar0 || d->cursor_page != cursor_page))
+    if (d->port && (d->pci.device != pci->device || d->pci.bar0 != pci->bar0 || d->pci.bar[2] != pci->bar[2] ||
+                    d->pci.primary != pci->primary || d->cursor_page != cursor_page))
         m64ddx_close(d); /* another X configuration: a new server */
     if (d->port) return 0;
     d->pci = *pci;
@@ -99,17 +96,30 @@ int m64ddx_start(struct m64ddx *d, const struct xddx_pci *pci, const struct fb_d
     struct xddx_mode m;
     if (!d || !pci || !d->services || !m64ddx_device(pci->vendor, pci->device)) return -ENODEV;
     if (!m64ddx_describe(pci->device, f, vram_bytes, &l, &m)) return -EOPNOTSUPP;
-    int e = opened(d, pci, cursor_page);
-    if (e) { d->reason = "probe_refused"; return e; }
-    e = m64_port_enter(d->port, &l, &m);
-    if (e) { d->reason = e == -ETIMEDOUT ? "engine_timeout" : "mode_refused"; return e; }
     struct m64_info info;
-    m64_port_info(d->port, &info);
-    /* The screen the driver programmed must be the frame the presenter owns. */
-    if (info.width != f->width || info.height != f->height || info.bpp != f->bpp || info.pitch_bytes != f->pitch) {
-        (void)m64_port_leave(d->port);
-        d->reason = "geometry_mismatch";
-        return -EIO;
+    if (d->lease) {
+        /* A published application mode: the provider programmed it and its
+         * X configuration stays; the engine starts on it. */
+        m64_port_info(d->port, &info);
+        if (!d->port || info.state != XDDX_ACTIVE || info.width != f->width || info.height != f->height ||
+            info.bpp != f->bpp || info.pitch_bytes != f->pitch || (d->cursor_page && !cursor_page)) {
+            d->reason = "lease_mismatch";
+            return -EBUSY;
+        }
+    } else {
+        int e = opened(d, pci, cursor_page);
+        if (e) { d->reason = "probe_refused"; return e; }
+        /* The firmware's mode stays on the screen: only the draw engine and
+         * the cursor are taken over (m64_port_attach). */
+        e = m64_port_attach(d->port, &l, &m);
+        if (e) { d->reason = e == -ETIMEDOUT ? "engine_timeout" : "mode_refused"; return e; }
+        m64_port_info(d->port, &info);
+        /* The screen the driver set up must be the frame the presenter owns. */
+        if (info.width != f->width || info.height != f->height || info.bpp != f->bpp || info.pitch_bytes != f->pitch) {
+            (void)m64_port_leave(d->port);
+            d->reason = "geometry_mismatch";
+            return -EIO;
+        }
     }
     d->layout = l; d->mode = m; d->fb = *f;
     d->screen = true; d->shape = false;
@@ -127,13 +137,17 @@ int m64ddx_stop(struct m64ddx *d)
 {
     if (!d || !d->port || !d->screen) return 0;
     d->screen = false; d->shape = false;
+    if (d->lease) { /* the provider's mode stays: only the engine and cursor stop */
+        (void)m64_port_cursor_show(d->port, false);
+        return m64_port_sync(d->port) == -ETIMEDOUT ? -ETIMEDOUT : 0;
+    }
     return m64_port_leave(d->port);
 }
 void m64ddx_close(struct m64ddx *d)
 {
     if (!d || !d->port) return;
     m64_port_destroy(d->port);
-    d->port = 0; d->screen = d->shape = false;
+    d->port = 0; d->screen = d->lease = d->shape = false;
 }
 unsigned m64ddx_capabilities(const struct m64ddx *d)
 {
@@ -219,3 +233,43 @@ int m64ddx_cursor_show(struct m64ddx *d, bool show)
 }
 int m64ddx_dpms(struct m64ddx *d, int mode) { return d && d->port && d->screen ? m64_port_dpms(d->port, mode) : -EIO; }
 int m64ddx_dri_sync(struct m64ddx *d) { return d && d->port && d->screen ? m64_port_dri_sync(d->port) : -EIO; }
+
+bool m64ddx_app_mode(uint16_t device, unsigned width, unsigned height, unsigned bpp, unsigned pitch,
+                     uint32_t vram_bytes, struct xddx_layout *l, struct xddx_mode *m)
+{
+    if ((bpp != 8 && bpp != 16) || !pitch || pitch % (bpp / 8)) return false;
+    *l = (struct xddx_layout){bpp, bpp, pitch / (bpp / 8)};
+    *m = (struct xddx_mode){width, height, 0};
+    return !m64_port_mode_valid(device, l, m, vram_bytes / 1024);
+}
+int m64ddx_lease_begin(struct m64ddx *d, const struct xddx_pci *pci, unsigned width, unsigned height,
+                       unsigned bpp, unsigned pitch, uint32_t vram_bytes, bool cursor_page)
+{
+    struct xddx_layout l;
+    struct xddx_mode m;
+    if (!d || !pci || !d->services || d->screen) return -EBUSY;
+    if (!m64ddx_device(pci->vendor, pci->device)) return -ENODEV;
+    if (!m64ddx_app_mode(pci->device, width, height, bpp, pitch, vram_bytes, &l, &m)) return -EOPNOTSUPP;
+    int e = opened(d, pci, cursor_page);
+    if (e) return e;
+    /* An explicit mode change: the driver programs the application's mode
+     * (on a panel, stretched by ATIMach64Calculate); LeaveVT gives back the
+     * firmware state its ScreenInit saved. */
+    e = m64_port_enter(d->port, &l, &m);
+    if (!e) {
+        struct m64_info info;
+        m64_port_info(d->port, &info);
+        if (info.width != width || info.height != height || info.bpp != bpp || info.pitch_bytes != pitch) {
+            (void)m64_port_leave(d->port);
+            return -EOPNOTSUPP;
+        }
+        d->lease = true;
+    }
+    return e;
+}
+int m64ddx_lease_end(struct m64ddx *d)
+{
+    if (!d || !d->port) return 0;
+    d->lease = false; d->screen = false; d->shape = false;
+    return m64_port_leave(d->port);
+}

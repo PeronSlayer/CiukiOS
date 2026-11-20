@@ -2,9 +2,10 @@
 """Reproducible compilation view of xf86-video-mach64 6.9.7 for CiukiOS.
 
 upstream/ is the release archive byte for byte (SHA256SUMS). The kernel
-compiles every upstream source as it is except atipreinit.c, whose view
-gen/atipreinit.c is the upstream file with the exact-match replacements in
-PATCHES below (each documented in ../PATCHES.md). Never edits upstream/.
+compiles every upstream source as it is except the files named in PATCHES
+below (atipreinit.c, atilock.c, aticonsole.c, atimode.c), whose views
+gen/<file> are the upstream file with the exact-match replacements listed
+(each documented in ../PATCHES.md). Never edits upstream/.
 --check verifies the release inventory and that the view is current; it
 never writes.
 """
@@ -25,6 +26,103 @@ PATCHES = [
      '     * port, PATCHES.md item 6); one driver instance per boot (item 8). */\n'
      '    static CARD8     BIOS[BIOS_SIZE];\n',
      3),
+    # Item 12: the initialised video BIOS image the vbe/int10 path would have
+    # copied (BIOSseg << 4) reaches the driver through the platform's rom
+    # service, with upstream's own validation (xddx_video_bios).
+    ('atipreinit.c',
+     '    if (ConfiguredMonitor && !(flags & PROBE_DETECT))\n',
+     '    /* CiukiOS view (PATCHES.md item 12): without the vbe module, the\n'
+     '     * initialised video BIOS image (the C000h segment the int10 view\n'
+     '     * above copies) comes from the platform rom service, validated as\n'
+     '     * above: 55h AAh signature, nonzero size byte, at most BIOS_SIZE. */\n'
+     '    if (!BIOSSize && !(flags & PROBE_DETECT))\n'
+     '        BIOSSize = xddx_video_bios(pScreenInfo, BIOS, BIOS_SIZE);\n'
+     '\n'
+     '    if (ConfiguredMonitor && !(flags & PROBE_DETECT))\n',
+     12),
+    # Item 13: firmware scanout kept (lead decision 2026-11-20, f2-114 rule):
+    # while the screen is the firmware's own mode, entering and leaving the
+    # VT neither pulse CRTC_EN, blank, pan nor program CRTC/PLL/LCD/DSP/DAC;
+    # only the draw engine and the cursor registers are loaded.
+    ('atilock.c',
+     '        outr(CRTC_GEN_CNTL, tmp | CRTC_EN);\n'
+     '        outr(CRTC_GEN_CNTL, tmp);\n'
+     '        outr(CRTC_GEN_CNTL, tmp | CRTC_EN);\n',
+     '        /* CiukiOS view (PATCHES.md item 13): no CRTC reset pulse while\n'
+     '         * the firmware\'s scanout is kept; the final value is written. */\n'
+     '        {\n'
+     '            extern int ciuki_m64_scanout_kept(void);\n'
+     '            if (!ciuki_m64_scanout_kept())\n'
+     '            {\n'
+     '                outr(CRTC_GEN_CNTL, tmp | CRTC_EN);\n'
+     '                outr(CRTC_GEN_CNTL, tmp);\n'
+     '            }\n'
+     '        }\n'
+     '        outr(CRTC_GEN_CNTL, tmp | CRTC_EN);\n',
+     13),
+    ('atilock.c',
+     '        outr(CRTC_GEN_CNTL, pATI->LockData.crtc_gen_cntl | CRTC_EN);\n'
+     '        outr(CRTC_GEN_CNTL, pATI->LockData.crtc_gen_cntl);\n'
+     '        outr(CRTC_GEN_CNTL, pATI->LockData.crtc_gen_cntl | CRTC_EN);\n',
+     '        /* CiukiOS view (PATCHES.md item 13), as in ATIUnlock. */\n'
+     '        {\n'
+     '            extern int ciuki_m64_scanout_kept(void);\n'
+     '            if (!ciuki_m64_scanout_kept())\n'
+     '            {\n'
+     '                outr(CRTC_GEN_CNTL, pATI->LockData.crtc_gen_cntl | CRTC_EN);\n'
+     '                outr(CRTC_GEN_CNTL, pATI->LockData.crtc_gen_cntl);\n'
+     '            }\n'
+     '        }\n'
+     '        outr(CRTC_GEN_CNTL, pATI->LockData.crtc_gen_cntl | CRTC_EN);\n',
+     13),
+    ('aticonsole.c',
+     '    /* Possibly blank the screen */\n'
+     '    if (pScreen)\n'
+     '       (void)ATISaveScreen(pScreen, SCREEN_SAVER_ON);\n'
+     '\n'
+     '    /* Position the screen */\n'
+     '    (*pScreenInfo->AdjustFrame)(ADJUST_FRAME_ARGS(pScreenInfo,\n'
+     '        pScreenInfo->frameX0, pScreenInfo->frameY0));\n',
+     '    /* CiukiOS view (PATCHES.md item 13): the firmware\'s scanout is\n'
+     '     * neither blanked nor panned while it is kept. */\n'
+     '    {\n'
+     '        extern int ciuki_m64_scanout_kept(void);\n'
+     '        if (!ciuki_m64_scanout_kept())\n'
+     '        {\n'
+     '    /* Possibly blank the screen */\n'
+     '    if (pScreen)\n'
+     '       (void)ATISaveScreen(pScreen, SCREEN_SAVER_ON);\n'
+     '\n'
+     '    /* Position the screen */\n'
+     '    (*pScreenInfo->AdjustFrame)(ADJUST_FRAME_ARGS(pScreenInfo,\n'
+     '        pScreenInfo->frameX0, pScreenInfo->frameY0));\n'
+     '        }\n'
+     '    }\n',
+     13),
+    ('atimode.c',
+     'ATIModeSet\n'
+     '(\n'
+     '    ScrnInfoPtr pScreenInfo,\n'
+     '    ATIPtr      pATI,\n'
+     '    ATIHWPtr    pATIHW\n'
+     ')\n'
+     '{\n',
+     'ATIModeSet\n'
+     '(\n'
+     '    ScrnInfoPtr pScreenInfo,\n'
+     '    ATIPtr      pATI,\n'
+     '    ATIHWPtr    pATIHW\n'
+     ')\n'
+     '{\n'
+     '    /* CiukiOS view (PATCHES.md item 13): while the firmware\'s scanout\n'
+     '     * is kept, only the draw engine and hardware cursor registers of\n'
+     '     * pATIHW are loaded (ciuki/m64_port.c, with ATIMach64Set). */\n'
+     '    {\n'
+     '        extern Bool ciuki_m64_keep_scanout(ATIPtr, ATIHWPtr);\n'
+     '        if (ciuki_m64_keep_scanout(pATI, pATIHW))\n'
+     '            return;\n'
+     '    }\n',
+     13),
 ]
 
 

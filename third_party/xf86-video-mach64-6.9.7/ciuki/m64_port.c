@@ -19,6 +19,8 @@
 #undef VGA_DAC_DATA
 #include "ati.h"
 #include "atichip.h"
+#include "aticrtc.h"
+#include "atimach64.h"
 #include "atimach64io.h"
 #include "atimach64accel.h"
 #include "m64_port.h"
@@ -28,25 +30,34 @@
 
 extern DriverRec MACH64;
 
+static int chip_class(uint16_t device);
 int m64_port_mode_valid(uint16_t device, const struct xddx_layout *l, const struct xddx_mode *m, unsigned vram_kb)
 {
-    (void)device;
-    if (!l || !m) return -EINVAL_;
+    int chip = chip_class(device);
+    if (!l || !m || chip < 0) return -EINVAL_;
     unsigned bytes = (l->bpp + 7) / 8;
     if ((l->bpp != 8 && l->bpp != 16 && l->bpp != 24 && l->bpp != 32) ||
         (l->depth != 8 && l->depth != 15 && l->depth != 16 && l->depth != 24) ||
         (l->depth == 8) != (l->bpp == 8) || ((l->depth == 15 || l->depth == 16) && l->bpp != 16) ||
         (l->depth == 24 && l->bpp < 24)) return -EINVAL_;
-    /* ATIPreInit: minPitch 16 (pitchInc), maxPitch the 10-bit CRTC_PITCH in
-     * 8-pixel units (8184; one third at 24 bpp), pitchInc 64 bytes for the
+    /* ATIPreInit: the 88800GX/CX support depth 8 only (NoDepth24Support). */
+    if (chip < ATI_CHIP_264CT && l->depth != 8) return -EINVAL_;
+    /* minPitch 8 pixels (16 on the 88800s), maxPitch minPitch * the 10-bit
+     * CRTC_PITCH (one third at 24 bpp, XModifier); pitchInc 64 bytes for the
      * 264VT-B and later (atipreinit.c "SGRAM & WRAM ... multiples of 64
-     * bytes"); maxHeight ATIMach64MaxY + 1 = 16384, CRTC_V_TOTAL 11 bits. */
-    unsigned max_pitch = l->bpp == 24 ? 8184 / 3 : 8184;
-    if (l->pitch_pixels < 16 || l->pitch_pixels > max_pitch || m->width > l->pitch_pixels) return -EINVAL_;
-    if ((bytes * l->pitch_pixels) & 63) return -EINVAL_;
+     * bytes"; on the 264CT/ET/VT it depends on the memory type PreInit reads,
+     * so only the CRTC's 8-pixel unit is required here and the programmed
+     * pitch is checked after entry); maxHeight ATIMach64MaxY + 1 = 16384,
+     * CRTC_V_TOTAL 11 bits. */
+    unsigned min_pitch = chip < ATI_CHIP_264CT ? 16 : 8;
+    unsigned max_pitch = min_pitch * 1023 / (l->bpp == 24 ? 3 : 1);
+    if (l->pitch_pixels < min_pitch || l->pitch_pixels > max_pitch || m->width > l->pitch_pixels) return -EINVAL_;
+    if (l->pitch_pixels % min_pitch) return -EINVAL_;
+    if (chip >= ATI_CHIP_264VTB && ((bytes * l->pitch_pixels) & 63)) return -EINVAL_;
     if (vram_kb && (uint64_t)l->pitch_pixels * bytes * m->height > (uint64_t)vram_kb * 1024) return -EINVAL_;
     /* ATIClockRange: 8..(ClockDescriptor maximum) MHz; the integrated clock
-     * of the Rage Pro / LT Pro / Mobility generation stops at 230 MHz.
+     * of the Rage Pro / LT Pro / Mobility generation stops at 230 MHz
+     * (DefaultmaxClock; the 88800 and 264CT/ET lower, applied by PreInit).
      * ATIValidMode: CRTC_H_TOTAL 9 bits in 8-pixel units, CRTC_V_TOTAL 11. */
     return xddx_default_mode(m, 8000, 230000, 4096, 2048) ? 0 : -EINVAL_;
 }
@@ -79,8 +90,41 @@ static const struct xddx_wait waits[] = {
     {0x400 + 0x310, 32, true, 0x00000000u, 0, 1}, /* FIFO_STAT */
     {0x400 + 0x338, 32, true, 0x00100000u, 0, 1}, /* GUI_STAT */
 };
+/* ---- firmware scanout kept (PATCHES.md item 13) ---- */
+static bool keep;
+static unsigned kept_loads;
+int ciuki_m64_scanout_kept(void);
+Bool ciuki_m64_keep_scanout(ATIPtr, ATIHWPtr);
+int ciuki_m64_scanout_kept(void) { return keep; }
+static bool kept_hook(void) { return keep; }
+/* ATIModeSet while kept: the hardware cursor registers and the GUI engine
+ * reset of ATIMach64Set's accelerator-CRTC section, then ATIMach64Set itself
+ * with that section skipped (crtc is not ATI_CRTC_MACH64), which loads the
+ * draw engine. Nothing of the CRTC, PLL, LCD, DSP or DAC is written: the
+ * firmware's (NewHW on entry) or the saved engine state (OldHW on leave). */
+Bool ciuki_m64_keep_scanout(ATIPtr pATI, ATIHWPtr pATIHW)
+{
+    if (!keep) return FALSE;
+    outr(CUR_CLR0, pATIHW->cur_clr0);
+    outr(CUR_CLR1, pATIHW->cur_clr1);
+    outr(CUR_OFFSET, pATIHW->cur_offset);
+    outr(CUR_HORZ_VERT_POSN, pATIHW->cur_horz_vert_posn);
+    outr(CUR_HORZ_VERT_OFF, pATIHW->cur_horz_vert_off);
+    outr(GEN_TEST_CNTL, pATIHW->gen_test_cntl | GEN_GUI_EN);
+    outr(GEN_TEST_CNTL, pATIHW->gen_test_cntl);
+    outr(GEN_TEST_CNTL, pATIHW->gen_test_cntl | GEN_GUI_EN);
+    int crtc = pATIHW->crtc;
+    pATIHW->crtc = ATI_CRTC_VGA;
+    ATIMach64Set(pATI, pATIHW);
+    pATIHW->crtc = crtc;
+    /* ATIModeSet: reset hardware cursor caching */
+    pATI->CursorXOffset = pATI->CursorYOffset = (CARD16)(-1);
+    kept_loads++;
+    return TRUE;
+}
+
 static const struct xddx_driver driver = {
-    &MACH64, waits, sizeof(waits) / sizeof(*waits), m64_port_mode_valid, generation_end, last_row
+    &MACH64, waits, sizeof(waits) / sizeof(*waits), m64_port_mode_valid, generation_end, last_row, kept_hook
 };
 int m64_port_open(const struct xddx_pci *pci, const struct xddx_services *sv,
                   const struct xddx_option *options, unsigned count, struct xddx **out)
@@ -88,10 +132,90 @@ int m64_port_open(const struct xddx_pci *pci, const struct xddx_services *sv,
     if (!pci) return -EINVAL_;
     return xddx_open(&driver, pci, sv, options, count, out);
 }
-void m64_port_destroy(struct xddx *p) { xddx_destroy(p); }
+void m64_port_destroy(struct xddx *p) { xddx_destroy(p); keep = false; }
 const char *m64_port_fault(const struct xddx *p) { return xddx_fault(p); }
 void m64_port_fault_clear(struct xddx *p) { xddx_fault_clear(p); }
-int m64_port_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mode *m) { return xddx_enter(p, l, m); }
+int m64_port_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mode *m)
+{
+    if (!p || p != xddx_current || !l || !m) return -EINVAL_;
+    if (keep && p->current) {
+        /* The kept screen's NewHW is the firmware's state (EnterVT does not
+         * recalculate it): an explicit mode starts from a fresh ScreenInit,
+         * whose OldHW is the firmware state again. */
+        int e = xddx_close(p);
+        if (e) return e;
+    }
+    keep = false;
+    return xddx_enter(p, l, m);
+}
+int m64_port_attach(struct xddx *p, const struct xddx_layout *l, const struct xddx_mode *m)
+{
+    if (!p || p != xddx_current || !l || !m) return -EINVAL_;
+    if (p->current) {
+        int e = xddx_close(p); /* LeaveVT as the closing screen was entered */
+        if (e) return e;
+    }
+    keep = true;
+    int e = xddx_enter(p, l, m);
+    if (e && !(p->current && p->current->open)) keep = false;
+    return e;
+}
+
+/* Mach64PciChipsets (atimach64probe.c), in its order; the host gate compares
+ * this table with the upstream one. */
+static const struct { uint16_t device; uint8_t chip; } chipsets[] = {
+    {0x4758, ATI_CHIP_88800GX}, {0x4358, ATI_CHIP_88800CX}, {0x4354, ATI_CHIP_264CT}, {0x4554, ATI_CHIP_264ET},
+    {0x5654, ATI_CHIP_264VT}, {0x4754, ATI_CHIP_264GT}, {0x5655, ATI_CHIP_264VT3}, {0x4755, ATI_CHIP_264GTDVD},
+    {0x4c47, ATI_CHIP_264LT}, {0x5656, ATI_CHIP_264VT4}, {0x4756, ATI_CHIP_264GT2C}, {0x4757, ATI_CHIP_264GT2C},
+    {0x4759, ATI_CHIP_264GT2C}, {0x475a, ATI_CHIP_264GT2C}, {0x4742, ATI_CHIP_264GTPRO}, {0x4744, ATI_CHIP_264GTPRO},
+    {0x4749, ATI_CHIP_264GTPRO}, {0x4750, ATI_CHIP_264GTPRO}, {0x4751, ATI_CHIP_264GTPRO}, {0x4c42, ATI_CHIP_264LTPRO},
+    {0x4c44, ATI_CHIP_264LTPRO}, {0x4c49, ATI_CHIP_264LTPRO}, {0x4c50, ATI_CHIP_264LTPRO}, {0x4c51, ATI_CHIP_264LTPRO},
+    {0x474c, ATI_CHIP_264XL}, {0x474d, ATI_CHIP_264XL}, {0x474e, ATI_CHIP_264XL}, {0x474f, ATI_CHIP_264XL},
+    {0x4752, ATI_CHIP_264XL}, {0x4753, ATI_CHIP_264XL}, {0x4c4d, ATI_CHIP_MOBILITY}, {0x4c4e, ATI_CHIP_MOBILITY},
+    {0x4c52, ATI_CHIP_MOBILITY}, {0x4c53, ATI_CHIP_MOBILITY},
+};
+/* atichip.h NewToOldChipID, spelt with balanced parentheses (the upstream
+ * macro has one too few and is unused there). */
+static unsigned old_id(unsigned id)
+{ return SetBits(GetBits(id, CFG_CHIP_TYPE0) - 'A', CHIP_CODE_0) | SetBits(GetBits(id, CFG_CHIP_TYPE1) - 'A', CHIP_CODE_1); }
+static int chip_class(uint16_t device)
+{
+    for (unsigned i = 0; i < sizeof(chipsets) / sizeof(*chipsets); i++)
+        if (chipsets[i].device == device) return chipsets[i].chip;
+    return -1;
+}
+int m64_port_chip(uint16_t device, uint32_t config_chip_id)
+{
+    int chip = chip_class(device);
+    if (chip < 0) return -1;
+    unsigned type = GetBits(config_chip_id, CFG_CHIP_TYPE), version = GetBits(config_chip_id, CFG_CHIP_VERSION);
+    /* ATIMach64ChipID: the old (Mach32-style) encoding names the same chip. */
+    if (type == old_id(device)) type = device;
+    if (type == device) {
+        if (device == NewChipID('G', 'X')) {
+            unsigned rev = GetBits(config_chip_id, CFG_CHIP_REV);
+            return rev == 0 ? ATI_CHIP_88800GXC : rev == 1 ? ATI_CHIP_88800GXD : rev == 2 ? ATI_CHIP_88800GXE :
+                rev == 3 ? ATI_CHIP_88800GXF : ATI_CHIP_88800GX;
+        }
+        if (device == NewChipID('V', 'T')) return version ? ATI_CHIP_264VTB : ATI_CHIP_264VT;
+        if (device == NewChipID('G', 'T')) return version ? ATI_CHIP_264GTB : ATI_CHIP_264GT;
+        return chip;
+    }
+    /* "Some early GT's are detected as VT's" */
+    if (device == NewChipID('G', 'T') && (type == NewChipID('V', 'T') || type == old_id(NewChipID('V', 'T'))))
+        return ATI_CHIP_264GT;
+    return -1;
+}
+unsigned m64_port_video_ram_kb(int chip, uint32_t mem_cntl)
+{
+    static const unsigned sizes[] = {512, 1024, 2 * 1024, 4 * 1024, 6 * 1024, 8 * 1024, 12 * 1024, 16 * 1024};
+    if (chip < ATI_CHIP_264VTB) return sizes[GetBits(mem_cntl, CTL_MEM_SIZE)];
+    unsigned v = GetBits(mem_cntl, CTL_MEM_SIZEB);
+    return v < 8 ? (v + 1) * 512 : v < 12 ? (v - 3) * 1024 : (v - 7) * 2048;
+}
+bool m64_port_chip_dri(int chip) { return chip >= ATI_CHIP_264GTPRO && chip <= ATI_CHIP_MOBILITY; }
+bool m64_port_chip_early(int chip) { return chip < ATI_CHIP_264VTB; }
+unsigned m64_port_chip_dac_bits(int chip) { return chip >= ATI_CHIP_264CT ? 8 : 6; }
 int m64_port_leave(struct xddx *p) { return xddx_leave(p); }
 int m64_port_close(struct xddx *p) { return xddx_close(p); }
 int m64_port_sync(struct xddx *p) { return xddx_sync(p); }
@@ -185,6 +309,9 @@ void m64_port_info(const struct xddx *p, struct m64_info *out)
     out->retrace_timeouts = p->retrace_timeouts;
     out->messages = p->messages;
     out->dri_syncs = dri_syncs;
+    out->scanout_kept = keep;
+    out->kept_loads = kept_loads;
+    out->bios_bytes = p->bios_bytes;
     const struct xddx_screen *s = p->current;
     if (!s || !s->scrn || !s->scrn->driverPrivate) return;
     ATIPtr pATI = ATIPTR(s->scrn);
@@ -201,6 +328,7 @@ void m64_port_info(const struct xddx *p, struct m64_info *out)
     out->linear_base = (uint32_t)pATI->LinearBase;
     out->linear_size = (uint32_t)pATI->LinearSize;
     out->cpio_base = (uint32_t)pATI->CPIOBase;
+    out->ref_clock_khz = (unsigned)(pATI->refclk / 1000); /* BIOS clock table or ReferenceClock default */
     out->bpp = s->layout.bpp; out->depth = s->layout.depth;
     out->pitch_bytes = (unsigned)s->scrn->displayWidth * ((s->layout.bpp + 7) / 8);
     out->scissor_bottom = pATI->NewHW.sc_bottom;

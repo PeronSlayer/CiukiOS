@@ -176,6 +176,9 @@ static void load_palette(struct xddx *p, struct xddx_screen *s)
     for (count = 0; count < 256; count++) p->indices[count] = count;
     s->load_palette(scrn, 256, p->indices, p->palette, &s->visual);
 }
+/* The firmware's scanout is kept (xddx_driver.scanout_kept): its DAC and
+ * blanking state belong to the firmware, not to the server's colormap. */
+static bool kept(const struct xddx *p) { return p->driver->scanout_kept && p->driver->scanout_kept(); }
 static void quiesce(struct xddx *p, struct xddx_screen *s)
 {
     /* XAALeaveVT / XAA's SwitchMode wrapper: sync a busy engine;
@@ -333,10 +336,12 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
         p->current = s;
         s->open = true;
         p->state = XDDX_ACTIVE;
-        load_palette(p, s); /* CMapInstallColormap of the default map */
-        /* dix main(): dixSaveScreens(SCREEN_SAVER_FORCER) ends the blanking
-         * a driver's ScreenInit may leave in place. */
-        s->screen.SaveScreen(&s->screen, SCREEN_SAVER_FORCER);
+        if (!kept(p)) {
+            load_palette(p, s); /* CMapInstallColormap of the default map */
+            /* dix main(): dixSaveScreens(SCREEN_SAVER_FORCER) ends the
+             * blanking a driver's ScreenInit may leave in place. */
+            s->screen.SaveScreen(&s->screen, SCREEN_SAVER_FORCER);
+        }
     } else if (p->state == XDDX_AWAY) {
         /* xf86VTSwitch, entering. */
         scrn->currentMode = m;
@@ -345,8 +350,10 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
         if (!scrn->EnterVT(index, 0)) return p->fault ? result(p) : -EIO_;
         scrn->vtSema = TRUE;
         p->state = XDDX_ACTIVE;
-        load_palette(p, s); /* CMapEnterVT */
-        s->screen.SaveScreen(&s->screen, SCREEN_SAVER_FORCER); /* xf86VTSwitch */
+        if (!kept(p)) {
+            load_palette(p, s); /* CMapEnterVT */
+            s->screen.SaveScreen(&s->screen, SCREEN_SAVER_FORCER); /* xf86VTSwitch */
+        }
     } else if (m != scrn->currentMode) {
         /* xf86SwitchMode. */
         quiesce(p, s);

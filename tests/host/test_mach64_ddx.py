@@ -1,8 +1,11 @@
 """fx-gap61 (mach64ddx) host gate: the X.Org Mach64 DDX port. No image, no guest.
 
   integrity   upstream/ is the xf86-video-mach64 6.9.7 release byte for byte
-              (SHA256SUMS, archive hash) and the generated compilation view of
-              atipreinit.c is current;
+              (SHA256SUMS, archive hash) and the generated compilation views
+              (atipreinit.c, atilock.c, aticonsole.c, atimode.c) are current
+              and differ from upstream only by their marked CiukiOS blocks;
+  chips       the port's and the kernel driver's PCI tables are upstream's
+              Mach64PciChipsets;
   model       every driver source of the i386 build + X server vgaHW, through
               the shared xddx layer, against the Rage Mobility / Rage Pro
               register model (panel, CRT modes, VT switch, 2D pixels, cursor,
@@ -12,6 +15,11 @@
               without x87/SSE (the driver's double arithmetic on
               xddx/softfloat.c, the kernel's configuration);
   glue        drivers/video/mach64/ddx.c on the same model;
+  driver      drivers/video/mach64/driver.c with the production registry,
+              fbdev presenter and activation probe, ddx.c, engine.c and the
+              port, the model behind the driver's own leases (mach64ddx2:
+              selection, leases, marker, kept picture, fallbacks, video BIOS
+              image, chip variants, 3D gate, mode provider);
   target      every source compiles with the kernel's flags, the combined
               object exports only m64_port_*, needs nothing but the kernel's C
               subset, contains no FPU/SSE instruction; the kernel glue
@@ -98,12 +106,46 @@ class Mach64Ddx(unittest.TestCase):
             self.assertTrue((DDX / doc).is_file(), doc)
         patches = (DDX / 'PATCHES.md').read_text()
         self.assertIn('No upstream file is modified', patches)
-        # The only compiled difference from the release is the documented one.
-        upstream = (DDX / 'upstream/src/atipreinit.c').read_text().splitlines()
-        view = (DDX / 'ciuki/gen/atipreinit.c').read_text().splitlines()
-        changed = [line for line in view if line not in upstream]
-        self.assertTrue(any('static CARD8     BIOS[BIOS_SIZE];' in line for line in changed), changed)
-        self.assertLessEqual(len(changed), 10, changed)
+        # The compiled differences from the release are the documented,
+        # marked CiukiOS blocks of the generated views (PATCHES.md 3, 12, 13).
+        recipe_views = set(RECIPE['GENERATED'])
+        self.assertEqual(recipe_views, {'atipreinit.c', 'atilock.c', 'aticonsole.c', 'atimode.c'})
+        limits = {'atipreinit.c': 16, 'atilock.c': 20, 'aticonsole.c': 12, 'atimode.c': 10}
+        for name in sorted(recipe_views):
+            upstream = (DDX / 'upstream/src' / name).read_text().splitlines()
+            view = (DDX / 'ciuki/gen' / name).read_text().splitlines()
+            changed = [line for line in view if line not in upstream]
+            self.assertTrue(any('CiukiOS view (PATCHES.md item' in line for line in changed), (name, changed))
+            self.assertLessEqual(len(changed), limits[name], (name, changed))
+            # nothing of upstream was dropped (blocks may be re-indented)
+            missing = {l.strip() for l in upstream} - {l.strip() for l in view}
+            if name == 'atipreinit.c':  # item 3 replaces the stack array by a static one
+                missing.discard('CARD8            BIOS[BIOS_SIZE];')
+            self.assertFalse(missing, (name, sorted(missing)[:10]))
+        view = (DDX / 'ciuki/gen/atipreinit.c').read_text()
+        self.assertIn('static CARD8     BIOS[BIOS_SIZE];', view)
+        self.assertIn('BIOSSize = xddx_video_bios(pScreenInfo, BIOS, BIOS_SIZE);', view)
+        for item in ('| 12 |', '| 13 |'):
+            self.assertIn(item, patches)
+
+    def test_chip_tables(self):
+        upstream = (DDX / 'upstream/src/atimach64probe.c').read_text()
+        table = upstream[upstream.index('Mach64PciChipsets[] = {'):]
+        table = table[:table.index('{-1, -1, RES_UNDEFINED}')]
+        defines = dict(re.findall(r'#define (PCI_CHIP_MACH64\w+)\s+(0x[0-9A-Fa-f]+)', upstream))
+        rows = [(chip, int(defines[name], 16)) for chip, name in re.findall(r'\{(ATI_CHIP_\w+),\s+(PCI_CHIP_MACH64\w+)', table)]
+        self.assertEqual(len(rows), 34)
+        port = (DDX / 'ciuki/m64_port.c').read_text()
+        mine = [(chip, int(dev, 16)) for dev, chip in re.findall(r'\{(0x[0-9a-f]{4}), (ATI_CHIP_\w+)\}', port)]
+        self.assertEqual(mine, rows)
+        driver = (VIDEO / 'mach64/driver.c').read_text()
+        matches = [int(d, 16) for d in re.findall(r'\{0x1002,(0x[0-9a-f]{4}),3,255\}', driver)]
+        self.assertEqual(matches, [d for _, d in rows])
+        match = upstream[upstream.index('mach64_device_match[] = {'):]
+        match = match[:match.index('};')]
+        self.assertEqual(sorted(int(defines[n], 16) for n in re.findall(r'ATI_DEVICE_MATCH\( (PCI_CHIP_MACH64\w+)', match)),
+                         sorted(d for _, d in rows))
+        print('chip tables: 34 ids, port and kernel driver equal to upstream Mach64PciChipsets/mach64_device_match')
 
     def test_model_and_digests(self):
         golden = (HOST / 'mach64_ddx_golden.txt').read_text()
@@ -125,6 +167,15 @@ class Mach64Ddx(unittest.TestCase):
         done = subprocess.run([str(binary)], capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr[-4000:])
         self.assertIn('Mach64 DDX glue: PASS', done.stderr)
+
+    def test_driver_fixture(self):
+        binary = self.build('driver', 64, 'mach64_driver_test.c',
+                            [HOST / 'mach64_driver_model.c', VIDEO / 'mach64/ddx.c', VIDEO / 'mach64/engine.c',
+                             HOST / 'display_driver_stubs.c', ROOT / 'src/kernel/lib/fmt.c'])
+        done = subprocess.run([str(binary)], capture_output=True, text=True, timeout=300)
+        self.assertEqual(done.returncode, 0, (done.stdout[-3000:], done.stderr[-3000:]))
+        self.assertIn('Mach64 kernel driver fixture: PASS', done.stdout)
+        print(done.stdout.strip())
 
     def test_target_objects(self):
         cflags, frame_limit = kernel_flags()
@@ -177,8 +228,17 @@ class Mach64Ddx(unittest.TestCase):
             self.assertNotIn(gone, engine)
         self.assertNotIn('m64_configure', driver)
         self.assertIn('m64ddx_start', driver)
-        for old in ('mach64_engine_test.c', 'mach64_driver_test.c', 'mach64_fixture.h'):
+        for old in ('mach64_engine_test.c', 'mach64_fixture.h'):
             self.assertFalse((HOST / old).exists(), old)
+        # mach64_driver_test.c is the DDX owner's fixture, not the Haiku one.
+        fixture = (HOST / 'mach64_driver_test.c').read_text()
+        self.assertNotIn('#include "mach64_fixture.h"', fixture)
+        self.assertIn('mach64_driver_model.h', fixture)
+        # lead decisions 2026-11-20: start keeps the firmware scanout, the
+        # mode provider is wired, the video BIOS image reaches the port
+        self.assertIn('m64_port_attach', (VIDEO / 'mach64/ddx.c').read_text())
+        self.assertIn('.modes=&modes', driver)
+        self.assertIn('.rom=sv_rom', driver)
 
 
 if __name__ == '__main__':

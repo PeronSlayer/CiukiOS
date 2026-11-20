@@ -706,6 +706,13 @@ ATIPreInit
     pVBE = NULL;
 #endif /* TV_OUT */
 
+    /* CiukiOS view (PATCHES.md item 12): without the vbe module, the
+     * initialised video BIOS image (the C000h segment the int10 view
+     * above copies) comes from the platform rom service, validated as
+     * above: 55h AAh signature, nonzero size byte, at most BIOS_SIZE. */
+    if (!BIOSSize && !(flags & PROBE_DETECT))
+        BIOSSize = xddx_video_bios(pScreenInfo, BIOS, BIOS_SIZE);
+
     if (ConfiguredMonitor && !(flags & PROBE_DETECT))
     {
         xf86PrintEDID(ConfiguredMonitor);

@@ -398,6 +398,27 @@ int pci_device_read_rom(struct pci_device *dev, void *buffer)
     if (!P || !P->sv->rom) return 19;
     return P->sv->rom(P->sv->ctx, buffer, 1024) ? 5 : 0;
 }
+unsigned int xddx_video_bios(void *scrn, unsigned char *bios, unsigned int max)
+{
+    ScrnInfoPtr s = scrn;
+    if (!P || !P->sv->rom || !bios || max < 3) return 0;
+    for (unsigned int i = 0; i < max; i++) bios[i] = 0;
+    if (P->sv->rom(P->sv->ctx, bios, max)) {
+        for (unsigned int i = 0; i < max; i++) bios[i] = 0;
+        return 0;
+    }
+    if (bios[0] != 0x55U || bios[1] != 0xAAU || !bios[2]) {
+        /* The drivers' message for an int10 copy that fails the same test. */
+        xf86DrvMsg(s ? s->scrnIndex : 0, X_WARNING, "Unable to correctly retrieve adapter BIOS.\n");
+        for (unsigned int i = 0; i < max; i++) bios[i] = 0;
+        return 0;
+    }
+    unsigned int size = (unsigned int)bios[2] << 9;
+    if (size > max) size = max;
+    for (unsigned int i = size; i < max; i++) bios[i] = 0;
+    P->bios_bytes = size;
+    return size;
+}
 int pci_device_cfg_read_u8(struct pci_device *dev, uint8_t *v, pciaddr_t o) { return 19; }
 int pci_device_cfg_read_u32(struct pci_device *dev, uint32_t *v, pciaddr_t o) { return 19; }
 int pci_device_cfg_write_u32(struct pci_device *dev, uint32_t v, pciaddr_t o) { return 19; }

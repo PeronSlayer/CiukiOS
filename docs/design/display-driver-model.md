@@ -318,7 +318,7 @@ driver names.
 | S3 Trio64 / Trio64V+ / UV+ / V2 (`s3trio64`) | f2-118: separate Haiku r1beta5 RGB565 backend; host evidence in `s3-trio64-virge.md`; hardware qualification pending |
 | S3 ViRGE / VX / DX/GX / GX2 / MX / MX+ / Trio3D / Trio3D/2X (`s3virge`) | fx-s3virge: complete X.Org xf86-video-s3virge 1.10.4 DDX on the shared `xddx` layer (mode setting, 2D, cursor, DPMS, VT switch); no 3D upstream; `f7-family-s3-virge.md`; hardware qualification pending |
 | NeoMagic MagicGraph | [f2-121](neomagic-2d.md): NM2200/2230/2360/2380, Linux v6.12 F/C/Y/W, X.Org monochrome cursor, native-only activation check; older chips and 32 bpp use software; physical qualification pending |
-| ATI Mach64 / Rage Mobility | f2-114: native FILL/COPY/SYNC and optional legacy cursor; VBE modes; [transport](mach64-2d.md); physical qualification pending. |
+| ATI Mach64 / Rage Mobility | fx-gap61 mach64ddx/mach64ddx2: xf86-video-mach64 6.9.7 DDX (F/C/Y, pattern, cursor, DPMS) on the firmware's kept mode; native provider for 0x101/0x111/0x114, other modes VBE; all 34 upstream ids; [port](mach64-ddx-port.md) (f2-114 [transport](mach64-2d.md) superseded); physical qualification pending. |
 | 3dfx Voodoo3 / single-chip VSA-100 | f2-117: native FILL/COPY/SYNC and optional legacy cursor; VBE modes; [transport](tdfx-2d.md); physical qualification pending. |
 
 ## Acceptance for f2-101
