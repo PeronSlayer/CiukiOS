@@ -134,7 +134,7 @@ G6_FRAMES = {'fx-props-duke.xrgb': 'f75f7dbe207e84552f0a152abf39ce16256c468dbe81
 # fx-pins46: reviewed against dd6a10f74; fx-accountsui fits Details data columns.
 NAVIGATION_FRAMES = {'navigation-arrange.xrgb': '37e670e5f90d518f10866340a588c59959dfe292ef0466695b0ccc33ebcdfff0',
  'navigation-back-history.xrgb': '98dfaa4ffd41a998b818471307f02a2dea52aa30dfe573776f2cccc4fb209d7b',
- 'navigation-completion.xrgb': '4e4e75cfa4c5cfd4f7c317d5d455ab2edd6df8fbce71254e7f94eec007634a5f',
+ 'navigation-completion.xrgb': '180f68e0c889fa9e73fbbb8acfd64f4dc03297ef1164f69c00aea1b044631ac2',
  'navigation-extension-warning.xrgb': 'e2cd4175787933b270800df56be50ea84a65c4a006542e04cff481856f73f67c',
  'navigation-manual-icons.xrgb': 'b1a83ddb4446d3067169c4ca329c30319d142a1587d769f6e56f82859fec4298',
  'surface-cancel-expansion.xrgb': 'ce0cda2987d13c832861193a7750d2354ef2001a3ec39189397105ee750cd5c7',

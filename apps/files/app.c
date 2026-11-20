@@ -130,6 +130,8 @@ static int types_read(struct files_scan *);
 static void types_free(struct files_type_catalog *);
 static void types_publish(struct files_app *,struct files_scan *);
 static void scan_poll(struct files_app *);
+static void missing_item(struct files_app *, const char *);
+static int listed_here(const struct files_app *, const char *);
 static void scan_stop(struct files_app *);
 static void open_item(struct files_app *, unsigned, int);
 static void open_control(struct files_app *);
@@ -574,16 +576,21 @@ static void wake_after(struct files_app *a, uint64_t delay)
     for (int i=0;i<DU_TIMERS;i++) if (u->timers[i].active && u->timers[i].id==T_SAVE && u->timers[i].deadline<=due) return;
     du_timer_start(u,T_SAVE,delay,0);
 }
-/* filesperf: a history-only change (a folder visit) is saved after the window
- * has been idle for FILES_SAVE_IDLE_NS, on close, or with the next explicit
- * change; Windows 98 does not write its history on every folder either. */
-#define FILES_SAVE_IDLE_NS 1500000000ull
+/* filesperf2 (lead decision, history written immediately): a folder visit's
+ * history record is written as soon as the visit's rows have been presented:
+ * the worker publishes the listing first, the window shows it, and the next
+ * turn (FILES_SAVE_AFTER_NS later) hands the save to the worker. The write
+ * never stands between the click and the rows (files-2106.log: 8 barriers,
+ * 88 ms, before round 1), and a second window opened a moment later reads
+ * the current record (round 1 waited 1.5 s of idle time). */
+#define FILES_SAVE_AFTER_NS 1000000ull
+#define FILES_LOADING_GRACE_NS 100000000ull   /* filesperf2: the cold-folder target; a slower read shows Loading... */
 static void navigation_flush(struct files_app *a)
 {
     if ((a->navigation_dirty || a->positions_dirty) && a->navigation_loaded && !a->reading && !a->loading && !a->job_active) {
         if (a->navigation_lazy && !a->positions_dirty && !a->navigation_closing) {
             uint64_t waited=a->ui->now-a->navigation_dirty_ns;
-            if (waited<FILES_SAVE_IDLE_NS) { wake_after(a,FILES_SAVE_IDLE_NS-waited+1000000ull); return; }
+            if (waited<FILES_SAVE_AFTER_NS) { wake_after(a,FILES_SAVE_AFTER_NS-waited); return; }
         }
         (void)scan_submit(a,SCAN_PREFS,NULL,0);
     }
@@ -768,8 +775,14 @@ static void shadow_damage(struct files_app *a)
     }
     a->tree_sig = tree;
 }
+/* filesperf2: outside files_update (a resize, a publication's layout) the widths files_update measured
+ * still describe the rows shown while the list shows this window's rows of the current model; measuring
+ * the list again cost 5 ms of T23 time per layout on C:\WINDOWS\SYSTEM (twin PHASE files_layout_ms). */
 static int col_text_width(const struct files_app *a, const struct du_widget *list, unsigned column)
-{ return a->widths_valid && column < FILES_ROW_WIDTHS ? a->column_text_width[column] : du_list_text_width(list, column); }
+{
+    int known = a->widths_valid || (a->widths_known && !a->loading && list->items == a->rows && list->count == a->model.count);
+    return known && column < FILES_ROW_WIDTHS ? a->column_text_width[column] : du_list_text_width(list, column);
+}
 void files_layout(struct files_app *a)
 {
     a->width = a->ui->canvas.width; a->height = a->ui->canvas.height;
@@ -1058,15 +1071,27 @@ static void places_build(struct files_app *a)
     w->items = a->place_items; w->count = a->place_count;
 }
 
-static int in_set(char set[][FM_PATH], unsigned count, const char *path)
+static int in_set(char (*set)[FM_PATH], unsigned count, const char *path)
 { for (unsigned i = 0; i < count; i++) if (fm_same_path(set[i], path)) return 1; return 0; }
-static void set_add(char set[][FM_PATH], unsigned *count, const char *path)
+/* filesperf2: the set's FILES_CACHE slots are allocated at the first add (malloc: untouched slots cost no page). */
+static void set_add(char (**slot)[FM_PATH], unsigned *count, const char *path)
 {
+    if (!*slot && !(*slot = malloc((size_t)FILES_CACHE * FM_PATH))) return;
+    char (*set)[FM_PATH] = *slot;
     if (in_set(set, *count, path)) return;
     if (*count == FILES_CACHE) { memmove(set[0], set[1], (FILES_CACHE - 1) * FM_PATH); (*count)--; }
     snprintf(set[(*count)++], FM_PATH, "%s", path);
 }
-static void set_remove(char set[][FM_PATH], unsigned *count, const char *path)
+/* A copy of the set's used slots for the worker's state (the rest of the slots stay unallocated pages). */
+static int set_copy(char (**out)[FM_PATH], unsigned *out_count, char (*set)[FM_PATH], unsigned count)
+{
+    *out = NULL; *out_count = 0;
+    if (!count) return 0;
+    if (!(*out = malloc((size_t)FILES_CACHE * FM_PATH))) return -ENOMEM;
+    memcpy(*out, set, (size_t)count * FM_PATH); *out_count = count;
+    return 0;
+}
+static void set_remove(char (*set)[FM_PATH], unsigned *count, const char *path)
 {
     for (unsigned i = 0; i < *count; i++) if (fm_same_path(set[i], path)) {
         memmove(set[i], set[i + 1], (*count - i - 1) * FM_PATH); (*count)--; return;
@@ -1256,7 +1281,7 @@ static void tree_add(struct files_app *a, unsigned parent)
     if (error==-E2BIG) a->tree_incomplete=1;
     sort_names(&n);
     p->children = n.count > 0;
-    if (!n.count) set_add(a->leaf, &a->leaf_count, p->path); else set_remove(a->leaf, &a->leaf_count, p->path);
+    if (!n.count) set_add(&a->leaf, &a->leaf_count, p->path); else set_remove(a->leaf, &a->leaf_count, p->path);
     for (unsigned i = 0; i < n.count; i++) {
         if (!tree_reserve(a)) break;
         unsigned index = a->tree_count++;
@@ -1635,6 +1660,28 @@ static void row_type_text(struct files_app *a, const struct fm_entry *e, uint64_
     if (t->type_epoch != epoch) { snprintf(t->type_text, sizeof(t->type_text), "%s", fm_type_name(e, buffer, sizeof(buffer))); t->type_epoch = epoch; }
     snprintf(out, size, "%s", t->type_text);
 }
+/* filesperf2: a row's optional strings (label, search location) live on the heap only while shown. */
+static void row_string(char **slot, const char *text)
+{
+    if (!text || !text[0]) { free(*slot); *slot = NULL; return; }
+    if (*slot && !strcmp(*slot, text)) return;
+    size_t n = strlen(text) + 1; char *copy = realloc(*slot, n);
+    if (!copy) return;   /* keeps the older text: the row's key is cleared by the caller's next format */
+    memcpy(copy, text, n); *slot = copy;
+}
+static void rows_free(struct files_row *rows, unsigned capacity)
+{
+    if (!rows) return;
+    for (unsigned i = 0; i < capacity; i++) { free(rows[i].label); free(rows[i].location); }
+    free(rows);
+}
+/* The row's icons, looked up once and kept with its texts (icon_of costs two path-cache lookups for
+ * every program or library row: about a third of a cached C:\WINDOWS\SYSTEM revisit before). */
+static void row_icons(struct files_app *a, const struct fm_entry *e, struct files_row *t, unsigned generation)
+{
+    t->icon16 = icon16(a, e); t->icon32 = icon32(a, e);
+    t->own = (uint8_t)icon_may_be_own(a, e); t->icon_generation = generation;
+}
 void files_update(struct files_app *a)
 {
     struct fm_model *m = &a->model;
@@ -1658,10 +1705,12 @@ void files_update(struct files_app *a)
     if (m->count > a->capacity) {
         unsigned cap = m->count + 32;
         struct du_item *rows = realloc(a->rows, cap * sizeof(*rows));
-        if (rows) a->rows = rows;
+        if (rows) { a->rows = rows; a->capacity = cap; }
+    }
+    if (m->count > a->text_capacity) {   /* filesperf2: the texts have their own capacity (they move with the folder cache) */
+        unsigned cap = m->count + 32;
         struct files_row *texts = realloc(a->texts, cap * sizeof(*texts));
-        if (texts) { memset(texts + a->capacity, 0, (cap - a->capacity) * sizeof(*texts)); a->texts = texts; }   /* filesperf: new rows start with no cached text */
-        if (rows && texts) a->capacity = cap;
+        if (texts) { memset(texts + a->text_capacity, 0, (cap - a->text_capacity) * sizeof(*texts)); a->texts = texts; a->text_capacity = cap; }   /* filesperf: new rows start with no cached text */
     }
     if (bin && m->count > a->bin_row_capacity) {
         unsigned cap = m->count + 32;
@@ -1670,6 +1719,8 @@ void files_update(struct files_app *a)
     }
     if (bin && !a->bin_rows) bin = 0;
     unsigned count = a->loading ? 0 : m->count < a->capacity ? m->count : a->capacity;
+    if (count > a->text_capacity) count = a->text_capacity;
+    const unsigned icon_generation = du_file_icons_generation();
     if (computer) {
         for (unsigned i=0;i<count;i++) {
             struct fm_entry *e=&m->entries[i]; e->volume_known=0;
@@ -1691,7 +1742,8 @@ void files_update(struct files_app *a)
     int cacheable = !computer && !bin && !m->searching, all_keyed = cacheable;
     const int show_attributes = attributes_shown(a);   /* once: a per-row call searched the saved folder views each time */
     uint64_t epoch = cacheable ? rows_epoch(a) : 0;
-    memset(a->column_text_width, 0, sizeof(a->column_text_width));
+    const int hold_rows = a->loading && a->loading_hold;   /* filesperf2: the rows on screen keep their column widths */
+    if (!hold_rows) memset(a->column_text_width, 0, sizeof(a->column_text_width));
     for (unsigned i = 0; i < count; i++) {
         struct fm_entry *e = &m->entries[i];
         struct files_row *t = &a->texts[i];
@@ -1699,8 +1751,9 @@ void files_update(struct files_app *a)
         if (!key) all_keyed = 0;
         if (key && t->key == key) {   /* texts and widths are current: only the item record is rebuilt */
             for (unsigned c = 0; c < FILES_ROW_WIDTHS; c++) if (t->width[c] > a->column_text_width[c]) a->column_text_width[c] = t->width[c];
-            a->rows[i] = (struct du_item){{t->label[0] ? t->label : e->name, t->size, t->type, t->modified, t->attributes, NULL},
-                                          icon16(a, e), icon32(a, e), (uint8_t)e->selected, (uint8_t)in_clipboard(a, i), 0, 0, 0};
+            if (!t->icon16 || !t->icon32 || (t->own && t->icon_generation != icon_generation)) row_icons(a, e, t, icon_generation);
+            a->rows[i] = (struct du_item){{t->label ? t->label : e->name, t->size, t->type, t->modified, t->attributes, NULL},
+                                          t->icon16, t->icon32, (uint8_t)e->selected, (uint8_t)in_clipboard(a, i), 0, 0, 0};
             continue;
         }
         if (e->meta.type == FM_DIR) t->size[0] = 0; else { kb_text(t->size, sizeof(t->size), e->meta.size); folder_bytes += e->meta.size; }
@@ -1713,8 +1766,13 @@ void files_update(struct files_app *a)
         else if (key) row_type_text(a, e, epoch, t->type, sizeof(t->type));   /* a plain folder row: the epoch-cached translation */
         else { char buffer[256]; snprintf(t->type, sizeof(t->type), "%s", fm_type_name(e, buffer, sizeof(buffer))); }
         list_time_text(t->modified, sizeof(t->modified), computer ? 0 : e->meta.modified);
-        t->location[0] = 0;
-        if (m->searching && e->result) { char parent[FM_PATH]; if (!fm_parent(parent, m->result_paths[e->result-1])) fm_display_path(t->location, parent); }
+        /* filesperf2: the row's optional strings are composed in the window's scratch buffers (4 KiB frames). */
+        char *row_label = a->row_label; size_t row_label_size = sizeof(a->row_label);
+        row_label[0] = a->row_location[0] = 0;
+        if (m->searching && e->result && !fm_parent(a->row_location, m->result_paths[e->result-1])) {
+            char parent[FM_PATH]; snprintf(parent, sizeof(parent), "%s", a->row_location); fm_display_path(a->row_location, parent);
+        }
+        row_string(&t->location, a->row_location);
         /* fx-claude-fluid: the label row covers C: too (Windows 98 My Computer
          * names every drive "LABEL (X:)"); `drive` keeps its media meaning. */
         int label_drive=computer && e->name[1]==':' && !e->name[2] && e->name[0]>='A' && e->name[0]<='Z' ? e->name[0]-'A' : -1;
@@ -1730,25 +1788,29 @@ void files_update(struct files_app *a)
         static const unsigned bits[] = {CIUKI_ATTR_READONLY, CIUKI_ATTR_HIDDEN, CIUKI_ATTR_SYSTEM, CIUKI_ATTR_ARCHIVE};
         for (unsigned k=0,n=0;k<4;k++) if (e->meta.attributes & bits[k]) { t->attributes[n++]="RHSA"[k]; t->attributes[n]=0; }
         if (fm_hidden_extension(m,e)) {
-            snprintf(t->label,sizeof(t->label),"%s",e->name);
-            char *dot=strrchr(t->label,'.'); if (dot && dot!=t->label) *dot=0;
-        } else t->label[0]=0;
+            snprintf(row_label,row_label_size,"%s",e->name);
+            char *dot=strrchr(row_label,'.'); if (dot && dot!=row_label) *dot=0;
+        }
         /* fx-layout L5: a known folder of a native session shows its display
          * label (Documenti, Immagini, Utenti...); the entry keeps its name. */
         if (!computer && !bin && !m->searching && e->meta.type==FM_DIR) {
             char known[FM_PATH]; const char *label=NULL;
             if (!fm_join(known,m->path,e->name)) label=du_folder_label(profile_folder_id(known));
-            if (label && strcmp(label,e->name)) snprintf(t->label,sizeof(t->label),"%s",label);
+            if (label && strcmp(label,e->name)) snprintf(row_label,row_label_size,"%s",label);
         }
-        if (*remote) snprintf(t->label,sizeof(t->label),"%s (%s)",remote,e->name);
-        else if (volume_label[0]) snprintf(t->label,sizeof(t->label),"%s (%s)",volume_label,e->name);
+        if (*remote) snprintf(row_label,row_label_size,"%s (%s)",remote,e->name);
+        else if (volume_label[0]) snprintf(row_label,row_label_size,"%s (%s)",volume_label,e->name);
         /* fx-emptydrive: Windows 98 My Computer names an empty CD-ROM drive. */
-        else if (computer && optical && !removable) snprintf(t->label,sizeof(t->label),_("Compact Disc (%s)"),e->name);
-        t->key = key;
+        else if (computer && optical && !removable) snprintf(row_label,row_label_size,_("Compact Disc (%s)"),e->name);
+        row_string(&t->label, row_label);
+        if (row_label[0] && !t->label) key = 0;   /* out of memory: format it again next time */
+        t->key = key; t->icon16 = t->icon32 = NULL;
         if (key) {   /* measured once with the text; the layout takes the widest per column */
-            const char *shown[FILES_ROW_WIDTHS] = {t->label[0] ? t->label : e->name, t->size, t->type, t->modified, t->attributes};
+            row_icons(a, e, t, icon_generation);
+            const char *shown[FILES_ROW_WIDTHS] = {t->label ? t->label : e->name, t->size, t->type, t->modified, t->attributes};
             for (unsigned c = 0; c < FILES_ROW_WIDTHS; c++) {
-                t->width[c] = shown[c][0] ? du_text_width(shown[c]) : 0;
+                int width = shown[c][0] ? du_text_width(shown[c]) : 0;
+                t->width[c] = (uint16_t)(width < 0 ? 0 : width > 65535 ? 65535 : width);
                 if (t->width[c] > a->column_text_width[c]) a->column_text_width[c] = t->width[c];
             }
         }
@@ -1765,27 +1827,30 @@ void files_update(struct files_app *a)
         }
         const char *launcher=fm_computer_program(m,i);
         if (launcher) {
-            t->size[0]=t->modified[0]=0; snprintf(t->label,sizeof(t->label),"%s",computer_label(e->name)); strcpy(t->type,_("System Folder"));
+            t->size[0]=t->modified[0]=0; row_string(&t->label,computer_label(e->name)); strcpy(t->type,_("System Folder"));
             drive_icon=!strcmp(launcher,"control")?"menu:control-panel":!strcmp(launcher,"printers")?"printer":!strcmp(launcher,"dialup")?"network-wired":"x-office-calendar";
         }
         /* fx-explorer: a namespace item shows its provider's name, type or
          * comment and icon; the Desktop's My Computer keeps the Ciuki portrait. */
         const struct fm_shell_item *shell=fm_entry_shell(m,i);
         if (shell) {
-            t->size[0]=t->modified[0]=t->attributes[0]=0; snprintf(t->label,sizeof(t->label),"%s",shell->name);
+            t->size[0]=t->modified[0]=t->attributes[0]=0; row_string(&t->label,shell->name);
             snprintf(t->type,sizeof(t->type),"%s",shell->comment[0] ? shell->comment : shell->type);
         }
         int portrait=shell && !strcmp(shell->icon,"place:computer") && !shell->target[0] && shell->folder && a->ciuki;
-        a->rows[i] = (struct du_item){{t->label[0] ? t->label : e->name, t->size, t->type, t->modified,
-                                      show_attributes ? t->attributes : m->searching ? t->location : t->attributes,
-                                      show_attributes && m->searching ? t->location : NULL},
-                                      portrait ? a->ciuki16 : shell ? named(shell->icon,16) : launcher ? named(drive_icon,16) : computer ? drive_icon_of(a, e->name[1] == ':' ? e->name[0] - 'A' : -1, drive_icon, 16) : icon16(a, e),
-                                      portrait ? a->ciuki32 : shell ? named(shell->icon,32) : launcher ? named(drive_icon,32) : computer ? drive_icon_of(a, e->name[1] == ':' ? e->name[0] - 'A' : -1, drive_icon, 32) : icon32(a, e),
+        const char *where_text = t->location ? t->location : "";
+        a->rows[i] = (struct du_item){{t->label ? t->label : e->name, t->size, t->type, t->modified,
+                                      show_attributes ? t->attributes : m->searching ? where_text : t->attributes,
+                                      show_attributes && m->searching ? where_text : NULL},
+                                      portrait ? a->ciuki16 : shell ? named(shell->icon,16) : launcher ? named(drive_icon,16) : computer ? drive_icon_of(a, e->name[1] == ':' ? e->name[0] - 'A' : -1, drive_icon, 16) : t->icon16 ? t->icon16 : icon16(a, e),
+                                      portrait ? a->ciuki32 : shell ? named(shell->icon,32) : launcher ? named(drive_icon,32) : computer ? drive_icon_of(a, e->name[1] == ':' ? e->name[0] - 'A' : -1, drive_icon, 32) : t->icon32 ? t->icon32 : icon32(a, e),
                                       (uint8_t)e->selected, (uint8_t)in_clipboard(a, i), 0, 0, 0};
     }
     struct du_widget *list = W(a, W_LIST);
-    list->items = a->rows; list->count = count;
-    a->widths_valid = all_keyed;   /* only for the layout call below: the texts are still in the default column order */
+    const int hold = a->loading && a->loading_hold;   /* filesperf2: the previous rows stay (FILES_LOADING_GRACE_NS) */
+    if (!hold) { list->items = a->rows; list->count = count; }
+    if (!hold) a->widths_known = all_keyed;
+    a->widths_valid = hold ? a->widths_known : all_keyed;   /* only for the layout call below: the texts are still in the default column order */
     list->list_options=(uint8_t)((list->list_options&~DU_LIST_SINGLE_CLICK)|((a->navigation.options&FM_SINGLE_CLICK)?DU_LIST_SINGLE_CLICK:0));
     list->active = m->active < count ? m->active : 0;
     list->sort = bin ? bin_header_of_key[m->sort < 6 ? m->sort : 0] :
@@ -1807,7 +1872,7 @@ void files_update(struct files_app *a)
     }
     icon_layout(a,0,0);
     thumb_rows(a);
-    du_set_text(list, a->loading ? _("Loading...") : bin ? _("The Recycle Bin is empty.") : m->searching ? _("No files or folders were found.") : _("This folder is empty."));
+    if (!hold) du_set_text(list, a->loading ? _("Loading...") : bin ? _("The Recycle Bin is empty.") : m->searching ? _("No files or folders were found.") : _("This folder is empty."));
     struct du_widget *address = W(a, W_ADDRESS);
     if (du_focused(a->ui) != W_ADDRESS) du_set_text(address, display);
     const char *where = a->loading ? a->loading_path : m->path;
@@ -2090,7 +2155,7 @@ static void scan_free(struct files_scan *s)
 {
     if (!s) return;
     fm_destroy(&s->state.model);
-    free(s->state.tree); free(s->state.tree_states); types_free(s->types); free(s->positions); background_free(s->state.background);
+    free(s->state.tree); free(s->state.tree_states); free(s->state.expanded); free(s->state.collapsed); free(s->state.leaf); types_free(s->types); free(s->positions); background_free(s->state.background);
     volatile char *secret=s->state.network.password;for(size_t i=0;i<sizeof(s->state.network.password);i++)secret[i]=0;
     free(s);
 }
@@ -2182,7 +2247,8 @@ static int metadata_apply(struct files_app *a, struct files_scan *s)
         reorder|=(m->sort==1 && e->meta.size!=n->entries[i].meta.size) || (m->sort==3 && e->meta.modified!=n->entries[i].meta.modified);
         status|=e->selected && e->meta.size!=n->entries[i].meta.size;
         e->meta=n->entries[i].meta;
-        if (i<a->capacity) {
+        if (i<a->capacity && i<a->text_capacity) {
+            a->widths_known=0;   /* filesperf2: these texts were not measured; the next files_update measures them */
             if (e->meta.type==FM_DIR) a->texts[i].size[0]=0; else kb_text(a->texts[i].size,sizeof(a->texts[i].size),e->meta.size);
             list_time_text(a->texts[i].modified,sizeof(a->texts[i].modified),e->meta.modified);
             if (W(a,W_LIST)->view==DU_DETAILS) du_invalidate(a->ui,du_list_row(W(a,W_LIST),i));
@@ -2573,8 +2639,26 @@ static int scan_start(struct files_app *a)
     a->worker = w;
     return 0;
 }
+/* ---- filesperf2: the folder-change timing record ----
+ * One stderr line per folder change (the first FILES_FOLDER_RECORDS of a window), written when the rows
+ * are ready for the frame drawn in the same turn: rows, whether they came from the folder cache, whether
+ * the Loading state was painted (a read slower than FILES_LOADING_GRACE_NS) and the click-to-rows time:
+ *   [files] folder pid=<pid> rows=<n> cached=<0|1> loading_shown=<0|1> click_to_rows_us=<us>
+ * On the T23 (files-*.log): cached=1 lines are the cached-folder target (one frame), cached=0 the
+ * cold one (100 ms); no [storage] barrier task=files#... may fall between the click and this line. */
+#define FILES_FOLDER_RECORDS 64
+static uint64_t mono_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+static void folder_record(struct files_app *a)
+{
+    if (!a->folder_pending) return;
+    a->folder_pending = 0;
+    if (a->folder_records >= FILES_FOLDER_RECORDS) return;
+    a->folder_records++;
+    fprintf(stderr, "[files] folder pid=%u rows=%u cached=%d loading_shown=%d click_to_rows_us=%llu\n", (unsigned)getpid(), a->model.count,
+            a->folder_cached, a->folder_loading_shown, (unsigned long long)((mono_ns() - a->folder_t0) / 1000u));
+}
 /* ---- filesperf: the folder cache ---- */
-static void folder_cache_free(struct files_cached_folder *c) { free(c->entries); memset(c, 0, sizeof(*c)); }
+static void folder_cache_free(struct files_cached_folder *c) { free(c->entries); rows_free(c->texts, c->text_capacity); memset(c, 0, sizeof(*c)); }
 static void folder_cache_clear(struct files_app *a) { for (unsigned i = 0; i < FILES_FOLDER_CACHE; i++) folder_cache_free(&a->folder_cache[i]); }
 static int folder_cache_plain(const struct fm_model *m)
 { return m->path[0]=='/' && !m->searching && !m->bin_count && !m->shell_count && !fm_is_namespace(m->path) && !fm_is_recycle(m->path); }
@@ -2603,6 +2687,11 @@ static void folder_cache_keep(struct files_app *a)
     slot->entries = m->entries; slot->count = m->count; slot->sort = m->sort; slot->descending = m->descending;
     slot->show_hidden = m->show_hidden; slot->hide_system = m->hide_system; slot->used = ++a->folder_cache_clock;
     m->entries = NULL; m->count = m->capacity = 0; m->active = m->anchor = 0;
+    /* filesperf2: the rows formatted for these entries go with them (keyed by entry, so a later merge or a
+     * different order only reformats what no longer matches). The list must not show them meanwhile. */
+    slot->texts = a->texts; slot->text_capacity = a->text_capacity; a->texts = NULL; a->text_capacity = 0;
+    struct du_widget *list = W(a, W_LIST);
+    if (list->items == a->rows) list->count = 0;
 }
 /* Show a kept listing as the result of Back/Forward/a folder click. 1: the model, the view and the
  * history now show the target (the caller still sends the worker to re-read it); 0: nothing changed. */
@@ -2625,8 +2714,10 @@ static int folder_cache_adopt(struct files_app *a, enum scan_kind kind, const ch
     const struct fm_folder_view *v = a->navigation.options & FM_FORGET_VIEWS ? &a->navigation.defaults : fm_folder_view(&a->navigation, target, 0);
     unsigned sort = v->sort, mode = v->mode; int descending = (int)v->descending;
     struct fm_entry *entries = c->entries; unsigned count = c->count; int sorted = c->sort == sort && c->descending == descending;
-    c->entries = NULL; c->count = 0; c->path[0] = 0;   /* the model owns them now */
+    struct files_row *texts = c->texts; unsigned text_capacity = c->text_capacity;
+    c->entries = NULL; c->count = 0; c->path[0] = 0; c->texts = NULL; c->text_capacity = 0;   /* the model owns them now */
     folder_cache_keep(a);                              /* the folder being left takes the slot */
+    if (texts) { rows_free(a->texts, a->text_capacity); a->texts = texts; a->text_capacity = text_capacity; }   /* filesperf2: its formatted rows */
     m->sort = sort; m->descending = descending;
     int r = kind == SCAN_HISTORY ? fm_history_adopt(m, delta, entries, count, sorted) : fm_navigate_adopt(m, target, entries, count, sorted);
     if (r) { free(entries); return 0; }   /* never taken: the history or path did not fit */
@@ -2685,9 +2776,9 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     b->find_edit = a->find_edit;
     b->model.query = a->model.query; b->model.searching = a->model.searching;
     b->model.sort = a->model.sort; b->model.descending = a->model.descending;
-    memcpy(b->expanded, a->expanded, sizeof(b->expanded)); b->expanded_count = a->expanded_count;
-    memcpy(b->collapsed, a->collapsed, sizeof(b->collapsed)); b->collapsed_count = a->collapsed_count;
-    memcpy(b->leaf, a->leaf, sizeof(b->leaf)); b->leaf_count = a->leaf_count;
+    if (set_copy(&b->expanded, &b->expanded_count, a->expanded, a->expanded_count) ||
+        set_copy(&b->collapsed, &b->collapsed_count, a->collapsed, a->collapsed_count) ||
+        set_copy(&b->leaf, &b->leaf_count, a->leaf, a->leaf_count)) { scan_free(s); return -ENOMEM; }
     b->media = a->media; memcpy(b->drive_labels, a->drive_labels, sizeof(b->drive_labels));
     b->network_targets=a->network_targets; memcpy(b->remote_drives,a->remote_drives,sizeof(b->remote_drives));
     b->media_space=a->media_space; memcpy(b->volume_spaces,a->volume_spaces,sizeof(b->volume_spaces));
@@ -2733,13 +2824,23 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     a->tree_dirty = 0; a->tree_scanning=kind==SCAN_TREE;
     a->reading = 1;
     a->find_running = kind == SCAN_SEARCH || (kind == SCAN_REFRESH && a->model.searching);
-    if (revalidate) files_update(a);   /* the kept listing is on screen: no Loading state */
+    a->loading_hold = 0;
+    if (kind == SCAN_NAVIGATE || kind == SCAN_HISTORY) {
+        a->folder_t0 = mono_ns(); a->folder_pending = 1; a->folder_cached = revalidate; a->folder_loading_shown = 0;
+    }
+    if (revalidate) { files_update(a); folder_record(a); }   /* the kept listing is on screen: no Loading state */
     else if (kind == SCAN_NAVIGATE || kind == SCAN_HISTORY || kind == SCAN_REFRESH || kind == SCAN_SEARCH || kind==SCAN_ADDRESS || kind==SCAN_NETWORK || kind==SCAN_DOS_UPDATE || kind==SCAN_DOS_VERSIONS || kind==SCAN_DOS_RESTORE) {
         a->loading = 1;
         snprintf(a->loading_path, sizeof(a->loading_path), "%s", (kind == SCAN_REFRESH || kind == SCAN_SEARCH) ? a->model.path : s->target);
         if (kind == SCAN_HISTORY) {
             int at = (int)a->model.history_at + delta;
             if (at >= 0 && (unsigned)at < a->model.history_count) strcpy(a->loading_path, a->model.history[at]);
+        }
+        /* filesperf2: a folder change keeps the rows on screen while the worker reads; the Loading state is
+         * painted only when the read takes longer than FILES_LOADING_GRACE_NS (a fast folder never shows a
+         * blank Loading frame before its rows: one whole list repaint and upload fewer). */
+        if ((kind == SCAN_NAVIGATE || kind == SCAN_HISTORY) && a->listed && W(a, W_LIST)->items == a->rows) {
+            a->loading_hold = 1; a->loading_since = a->ui->now; wake_after(a, FILES_LOADING_GRACE_NS);
         }
         files_update(a);
     }
@@ -2795,7 +2896,7 @@ static void scan_poll(struct files_app *a)
     }
     if (s->navigation_saved) { if (a->navigation_revision==b->navigation_revision) { a->navigation_dirty=0; a->navigation_lazy=0; } }
     else if (b->navigation_dirty && (s->kind==SCAN_NAVIGATE || s->kind==SCAN_HISTORY || s->kind==SCAN_ADDRESS)) {
-        /* filesperf: the visit is recorded in this window's record; the save waits for the idle flush. */
+        /* filesperf2: the visit is recorded in this window's record; it is saved on the turn after these rows are shown. */
         if (!a->navigation_dirty) { a->navigation_dirty_ns=a->ui->now; a->navigation_lazy=1; }
         a->navigation_dirty=1;
     }
@@ -2964,7 +3065,7 @@ static void scan_poll(struct files_app *a)
     if (s->error && s->revalidate && (s->error == -ENOENT || s->error == -ENOTDIR)) {
         /* filesperf: the folder shown from the cache is gone (deleted or renamed since it was left). */
         folder_cache_clear(a);
-        error_box(a, _("Files"), _("Cannot open the folder."), s->error);
+        missing_item(a, a->model.path);   /* filesperf2: Windows 98's "Cannot find"; the parent is read again below */
         char up[FM_PATH];
         if (!fm_up_path(&a->model, a->model.path, up)) (void)files_navigate(a, up);
         else (void)files_navigate(a, FM_COMPUTER);
@@ -2977,6 +3078,10 @@ static void scan_poll(struct files_app *a)
         else if ((floppy_drive(a, floppy) || empty_drive(a, floppy)) && s->kind == SCAN_NAVIGATE) insert_disk_prompt(a, floppy, s->target);
         else if (s->error == -ENOENT && s->kind == SCAN_NAVIGATE && s->delta != FILES_RECREATE && profile_shell_folder_path(s->target))
             recreate_prompt(a, s->target);
+        else if (s->error == -ENOENT && s->kind == SCAN_NAVIGATE && listed_here(a, s->target)) {
+            missing_item(a, s->target);   /* filesperf2: a folder of this listing that is gone: say so and read the listing again */
+            if (a->worker) (void)scan_submit(a, SCAN_REFRESH, NULL, 0);
+        }
         else if (s->error != -ENOENT || s->kind != SCAN_HISTORY)
             error_box(a, _("Files"), s->kind == SCAN_SEARCH ? _("Cannot search this location:") : _("Cannot open the folder."), s->error);
         /* fx-menuhold: the folder Files was started on cannot be read (beta-img10: the
@@ -3065,14 +3170,16 @@ static void scan_poll(struct files_app *a)
         a->tree_capacity=b->tree_capacity; a->tree_count=b->tree_count; a->tree_incomplete=b->tree_incomplete;
         struct files_tree_state *old_states=a->tree_states; a->tree_states=b->tree_states; b->tree_states=old_states;
         a->tree_state_count=b->tree_state_count; a->tree_epoch=b->tree_epoch;
-        memcpy(a->expanded,b->expanded,sizeof(a->expanded)); a->expanded_count=b->expanded_count;
-        memcpy(a->leaf, b->leaf, sizeof(a->leaf)); a->leaf_count = b->leaf_count;
+        { char (*t)[FM_PATH]=a->expanded; a->expanded=b->expanded; b->expanded=t; a->expanded_count=b->expanded_count; }   /* filesperf2: swapped, not copied */
+        { char (*t)[FM_PATH]=a->leaf; a->leaf=b->leaf; b->leaf=t; a->leaf_count=b->leaf_count; }
         /* files_update rebuilds row labels before layout measures them.
          * The old rows may still name the model entries freed above. */
         places_build(a);
     }
     a->tree_dirty = tree_changed; a->select_created = 0;
     files_update(a);
+    if (!s->error && !s->revalidate && (s->kind == SCAN_NAVIGATE || s->kind == SCAN_HISTORY)) folder_record(a);
+    else if (s->error && (s->kind == SCAN_NAVIGATE || s->kind == SCAN_HISTORY)) a->folder_pending = 0;
     du_list_ensure(W(a, W_LIST), W(a, W_LIST)->active);
     int stage = a->refresh_checkpoint; a->refresh_checkpoint = 0;
     if (!s->error && fm_same_path(a->model.path, "/system")) checkpoint(a, 1);
@@ -3165,15 +3272,22 @@ static int navigate_as(struct files_app *a,const char *path,enum scan_kind kind)
     return r;
 }
 int files_navigate(struct files_app *a,const char *path)
-{ return navigate_as(a,path,SCAN_NAVIGATE); }
+{ a->open_path[0]=0; return navigate_as(a,path,SCAN_NAVIGATE); }
 
 /* ---- opening ---- */
 void files_launch_failed(struct files_app *a, int error)
 {
+    if ((error == ENOENT || error == -ENOENT) && a->open_path[0]) {   /* filesperf2: the item opened from the list is gone */
+        char path[FM_PATH]; snprintf(path, sizeof(path), "%s", a->open_path);
+        missing_item(a, path);
+        if (!a->loading && a->worker) (void)scan_submit(a, SCAN_REFRESH, NULL, 0);
+        return;
+    }
     error_box(a, _("Files"), _("Cannot start the application:"), error > 0 ? -error : error);
 }
 static int spawn(struct files_app *a, const char *program, char *const argv[])
 {
+    if (strcmp(program, a->open_path)) a->open_path[0] = 0;   /* filesperf2: another program's failure is not the item's */
     if (!a->spawn) return -ENOSYS;
     return a->spawn(a, program, argv);
 }
@@ -3196,6 +3310,27 @@ static void shell_item_open(struct files_app *a, const struct fm_shell_item *ite
     argv[n]=NULL;
     int r=spawn(a,item->program,argv); if (r<0) files_launch_failed(a,r);
 }
+/* filesperf2 (lead decision: the folder cache serves every visit). A listing shown from the cache, or
+ * one another program changed since, can still name an item that is gone. Windows 98's shell then says
+ * "Cannot find the file '<path>' (or one of its components). ..." (ShellExecute SE_ERR_FNF; Microsoft
+ * KB 193936 quotes it for a missing .pif) and the folder is read again (F5). No check runs on the UI
+ * thread (files_async_test: a slow volume must never block it): a file is found missing by its launch
+ * (ENOENT, at once or in the desktop's DESK_TASK_RESULT), a folder by the worker's read (scan_poll). */
+/* The path names an entry of the folder shown (its parent is the model's folder). */
+static int listed_here(const struct files_app *a, const char *path)
+{
+    char parent[FM_PATH];
+    return a->model.path[0] == '/' && !fm_parent(parent, path) && fm_same_path(parent, a->model.path);
+}
+static void missing_item(struct files_app *a, const char *path)
+{
+    char shown[FM_PATH], text[DU_DIALOG_TEXT];
+    if (files_display_path(a, shown, path)) snprintf(shown, sizeof(shown), "%s", path);
+    const char *name = strrchr(path, '/'); name = name && name[1] ? name + 1 : path;
+    snprintf(text, sizeof(text), _("Cannot find the file '%s' (or one of its components). Make sure the path and filename are correct and that all required libraries are available."), shown);
+    du_message(a->ui, D_ERROR, name, text, DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
+    a->open_path[0] = 0;
+}
 static void open_item(struct files_app *a, unsigned index, int with_note)
 {
     if (a->loading || index >= a->model.count) return;
@@ -3217,6 +3352,7 @@ static void open_item(struct files_app *a, unsigned index, int with_note)
     if (e->bin) { bin_item_properties(a, index); return; }   /* G2: an item in the bin opens its properties */
     if (fm_entry_path(&a->model, index, path)) return;
     if (e->meta.type == FM_DIR && !with_note) { files_navigate(a, path); return; }
+    snprintf(a->open_path, sizeof(a->open_path), "%s", path);   /* filesperf2: a launch that finds it gone says so (missing_item) */
     if(!with_note && soundfont_file(e->name)){install_soundfont(a,index);return;}
     if (e->meta.type == FM_FILE) history_document(a, path);   /* fx-bc-fm1 round 2: the History bar */
     if (!with_note && a->shell_open) { int r=a->shell_open(a,path); if (r<0) files_launch_failed(a,r); return; }
@@ -4017,7 +4153,7 @@ static void single_hover(struct files_app *a)
 static void icons_refresh(struct files_app *a)
 {
     struct fm_model *m=&a->model; struct du_widget *list=W(a,W_LIST);
-    if (!m->path[0] || m->searching || fm_is_recycle(m->path) || fm_is_namespace(m->path) || list->items!=a->rows || list->count!=m->count || m->count>a->capacity) {
+    if (!m->path[0] || m->searching || fm_is_recycle(m->path) || fm_is_namespace(m->path) || list->items!=a->rows || list->count!=m->count || m->count>a->capacity || m->count>a->text_capacity) {
         files_update(a); return;
     }
     int changed=0;
@@ -4026,16 +4162,26 @@ static void icons_refresh(struct files_app *a)
         if (e->shell || e->bin) { files_update(a); return; }
         if (!icon_may_be_own(a,e)) continue;   /* the type's icon was set by files_update and does not move */
         const uint32_t *small=icon16(a,e), *large=icon32(a,e);
+        if (i<a->text_capacity && a->texts[i].key) { a->texts[i].icon16=small; a->texts[i].icon32=large; a->texts[i].icon_generation=a->icon_generation; }   /* filesperf2: the kept row too */
         if (a->rows[i].icon16!=small || a->rows[i].icon32!=large) { a->rows[i].icon16=small; a->rows[i].icon32=large; changed=1; }
     }
     if (changed) du_invalidate(a->ui,list->box);
+}
+/* filesperf2: the grace for a cold folder read has passed: show the Loading state. */
+static void loading_grace(struct files_app *a)
+{
+    if (!a->loading_hold) return;
+    if (!a->loading) { a->loading_hold=0; return; }
+    uint64_t waited=a->ui->now-a->loading_since;
+    if (waited<FILES_LOADING_GRACE_NS) { wake_after(a,FILES_LOADING_GRACE_NS-waited); return; }
+    a->loading_hold=0; a->folder_loading_shown=1; files_update(a);
 }
 static void files_service(struct du_ui *u,void *ctx)
 {
     (void)u; struct files_app *a=ctx;
     int previous_focus=a->command_focus;
     if (focused_object(a)!=previous_focus && !du_dialog_id(a->ui)) files_update(a);
-    scan_poll(a); job_tick(a); thumb_service(a); favorites_service(a); summary_service(a);
+    scan_poll(a); loading_grace(a); job_tick(a); thumb_service(a); favorites_service(a); summary_service(a);
     /* fx-exeicons: icons the worker published since the rows were built. */
     unsigned icons=du_file_icons_generation();
     if (icons!=a->icon_generation && !a->loading) {
@@ -4370,7 +4516,7 @@ static void create_named(struct files_app *a,int folder,const char *name)
     int r=fm_create(&a->model,name,folder);
     if (r && operation_retry(a,folder?C_NEW_FOLDER:C_NEW_TEXT,name,0,r)) return;
     if (r) { error_box(a, folder ? _("Error Creating Folder") : _("Error Creating File"), folder ? _("Cannot create the folder:") : _("Cannot create the file:"), r); return; }
-    if (folder) { char path[FM_PATH]; if (!fm_join(path, a->model.path, name)) set_add(a->leaf, &a->leaf_count, path); }
+    if (folder) { char path[FM_PATH]; if (!fm_join(path, a->model.path, name)) set_add(&a->leaf, &a->leaf_count, path); }
     a->note[0] = 0; a->tree_dirty = 1;
     files_update(a);
     rename_start(a, a->model.active, 1);
@@ -5554,7 +5700,7 @@ void files_event(struct du_ui *u, const struct du_event *e, void *arg)
         if (e->id == T_JOB) job_tick(a);
         else if (e->id == T_DRAG_REFRESH) drag_refresh(a);
         else if (e->id == T_BROWSER) { scan_poll(a); thumb_service(a); favorites_service(a); single_hover(a); types_service(a); }
-        else if (e->id == T_SAVE) navigation_flush(a);   /* filesperf: the deferred history save */
+        else if (e->id == T_SAVE) { loading_grace(a); navigation_flush(a); }   /* filesperf: the deferred history save; filesperf2: the Loading grace */
         else if (e->id == T_MEDIA && !a->loading && !a->job_active && !a->model.searching && a->rename_index<0 && !du_dialog_id(a->ui)) {
             struct files_worker *w = a->worker;
             if (w && !pthread_mutex_trylock(&w->lock)) {
@@ -5888,7 +6034,9 @@ void files_destroy(struct files_app *a)
     fm_job_destroy(&a->job);
     fm_destroy(&a->model);
     folder_cache_clear(a);
-    free(a->rows); free(a->texts); free(a->tree); free(a->tree_items); free(a->tree_states); a->tree_states=NULL; a->tree_state_count=0;
+    rows_free(a->texts, a->text_capacity); a->text_capacity = 0;
+    free(a->expanded); free(a->collapsed); free(a->leaf); a->expanded = a->collapsed = a->leaf = NULL; a->expanded_count = a->collapsed_count = a->leaf_count = 0;
+    free(a->rows); free(a->tree); free(a->tree_items); free(a->tree_states); a->tree_states=NULL; a->tree_state_count=0;
     a->rows = NULL; a->texts = NULL; a->tree = NULL; a->tree_items = NULL;
 }
 

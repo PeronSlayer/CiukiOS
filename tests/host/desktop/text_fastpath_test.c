@@ -103,5 +103,34 @@ int main(void)
     for (unsigned n=0;n<sizeof(names)/sizeof(*names);n++)
         for (size_t at=0;names[n][at];at++) { same(names[n]+at,(size_t)-1); same(names[n]+at,strlen(names[n]+at)); }
     printf("PASS text fast paths: %u cluster/lookup comparisons equal the general emoji path\n", checked);
+    /* filesperf2: desk_text_measure_n and desk_text_fit_chars read printable ASCII advances from the
+     * per-thread memo; they equal the per-cluster sum (desk_text_cluster_advance, checked above) for
+     * every font, at 100 % and with the text zoom changed between calls (the memo is re-keyed). */
+    unsigned measured=0;
+    static const int zooms[]={100,125,75,150,100};
+    for (unsigned z=0;z<sizeof(zooms)/sizeof(*zooms);z++) {
+        desk_text_zoom_set(zooms[z]);
+        for (int base=0;base<DESK_FONTS;base++) for (int zoomed=0;zoomed<2;zoomed++) {
+            int font=zoomed ? desk_font_zoomed(base) : base;
+            for (unsigned n=0;n<sizeof(names)/sizeof(*names);n++) for (size_t at=0;names[n][at];at++) {
+                const char *t=names[n]+at; int sum=0; size_t clusters=0;
+                for (const char *q=t;*q;clusters++) {
+                    size_t used; sum+=desk_text_cluster_advance(font,q,&used); q+=used;
+                    int partial=desk_text_measure_n(font,t,clusters+1);
+                    int expect=0; const char *r=t; for (size_t k=0;k<=clusters;k++) { size_t u; expect+=desk_text_cluster_advance(font,r,&u); r+=u; }
+                    assert(partial==expect);
+                }
+                assert(desk_text_measure(font,t)==sum);
+                for (int width=-1;width<=sum+2;width++) {
+                    size_t fit=0; int w=0; const char *q=t;
+                    while (*q) { size_t used; int a=desk_text_cluster_advance(font,q,&used); if (w+a>width) break; w+=a; q+=used; fit++; }
+                    assert(desk_text_fit_chars(font,t,width)==fit);
+                }
+                measured++;
+            }
+        }
+    }
+    desk_text_zoom_set(100);
+    printf("PASS text measure memo: %u strings measured and fitted equal to the per-cluster advances (fonts, text zoom 75-150 %%)\n", measured);
     return 0;
 }

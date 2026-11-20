@@ -57,6 +57,12 @@ class FilesPerfTests(unittest.TestCase):
         self.assertIn("CALIBRATION", result.stdout)
         self.assertNotIn("FAIL guard", result.stdout)
         self.assertEqual(result.stdout.count("PASS guard "), 17, result.stdout)   # every operation of the table is guarded
+        # filesperf2: the T23 timing record of every folder change (first 64 per window), cached and cold
+        records = re.findall(r"\[files\] folder pid=\d+ rows=(\d+) cached=([01]) loading_shown=([01]) click_to_rows_us=(\d+)", result.stderr)
+        print("FOLDER RECORDS", len(records), "cached", sum(r[1] == "1" for r in records))
+        self.assertGreater(sum(r[1] == "1" for r in records), 0, result.stderr[-2000:])
+        self.assertGreater(sum(r[1] == "0" for r in records), 0, result.stderr[-2000:])
+        self.assertTrue(any(r[0] == "1103" for r in records), result.stderr[-2000:])
 
 
 if __name__ == "__main__":
