@@ -155,9 +155,18 @@ static void watchdog(void) {
  * opengl32 map file to functions). Read-only handler: no FS/TEB use. */
 #define PROFILE_SLOTS 8192
 static uint32_t profile_eip[PROFILE_SLOTS], profile_hits[PROFILE_SLOTS], profile_total, profile_lost;
+/* hlmenu2: "profthread=N" (transient diagnosis) counts only the samples of
+ * the Nth program thread started (1 = the first CreateThread); the others
+ * are counted as skipped. */
+static uint32_t profile_thread_wanted, profile_thread_seen, profile_skipped;
+static volatile uint32_t profile_tid;
 extern void host_sigreturn(void);
 static void profile_signal(int sig, void *info, void *context) {
     (void)sig; (void)info;
+    if (profile_thread_wanted && (uint32_t)host_syscall(224 /* gettid */, 0, 0, 0, 0, 0, 0) != profile_tid) {
+        profile_skipped++;
+        return;
+    }
     uint32_t eip = *(const uint32_t *)((const uint8_t *)context + 76) & ~63u; /* uc_mcontext.gregs[REG_EIP] */
     uint32_t h = (eip >> 6) * 2654435761u >> 19;
     profile_total++;
@@ -182,7 +191,9 @@ static void profile_start(void) {
 static void profile_report(void) {
     struct { uint32_t is, iu, vs, vu; } off = {0, 0, 0, 0};
     host_syscall(104, 2, (ULONG)(uintptr_t)&off, 0, 0, 0, 0);
-    host_print("GAME profile samples="); host_number(profile_total); host_print(" lost="); host_number(profile_lost); host_print("\n");
+    host_print("GAME profile samples="); host_number(profile_total); host_print(" lost="); host_number(profile_lost);
+    if (profile_thread_wanted) { host_print(" thread="); host_number(profile_thread_wanted); host_print(" skipped="); host_number(profile_skipped); }
+    host_print("\n");
     for (unsigned rank = 0; rank < 60; rank++) {
         uint32_t best = 0, at = 0;
         for (uint32_t k = 0; k < PROFILE_SLOTS; k++)
@@ -1061,6 +1072,8 @@ void h1_game_options(const char *text) {
     api_count = after(text, "apicount=1") || after(text, "apicount=2");
     h1_api_track = after(text, "apicount=2") != 0;
     api_text = after(text, "apitext=1") != 0;
+    const char *pt = after(text, "profthread=");
+    for (; pt && *pt >= '0' && *pt <= '9'; pt++) profile_thread_wanted = profile_thread_wanted * 10 + (uint32_t)(*pt - '0');
     api_frame = after(text, "apiframe=1") != 0;
     const char *watched = after(text, "apiwatch=");
     for (; watched && *watched >= '0' && *watched <= '9'; watched++) api_watch_address = api_watch_address * 10 + (uint32_t)(*watched - '0');
@@ -2037,6 +2050,8 @@ static void __attribute__((cdecl, noreturn, used)) thread_main(struct game_threa
     thread_checkpoint();
     __atomic_store_n(&t->state, 2, __ATOMIC_RELEASE);
     host_print("GAME thread start tid="); host_number(t->tid); host_print("\n");
+    if (profile_thread_wanted && ++profile_thread_seen == profile_thread_wanted)
+        __atomic_store_n(&profile_tid, (uint32_t)host_syscall(224 /* gettid */, 0, 0, 0, 0, 0, 0), __ATOMIC_RELEASE);
     ((void(W32API *)(uint32_t))(uintptr_t)t->entry)(t->argument);
     thread_end(t, 0);
 }
@@ -2458,6 +2473,21 @@ int h1_game_gate(uint32_t call, uint32_t a, uint32_t b, uint32_t c, int32_t *out
         return 0;
     trace(call);
     switch (call) {
+    case CIUKI_SYS_DEBUG_WRITE: {
+        /* hlmenu2: CiukiOS's own bracketed DLL records ("[user32] ...",
+         * the kernel debug log on the machine) as "W32 debug" lines; other
+         * text is dropped (no program text is printed). */
+        const char *t = (const char *)(uintptr_t)a;
+        if (t && b > 1 && b < 400 && t[0] == '[') {
+            char line[400];
+            uint32_t n = 0;
+            for (; n < b && t[n] && t[n] != '\n'; n++) line[n] = t[n] >= ' ' && t[n] < 127 ? t[n] : '?';
+            line[n] = 0;
+            host_print("W32 debug "); host_print(line); host_print("\n");
+        }
+        *out = (int32_t)b;
+        return 1;
+    }
     case CIUKI_SYS_SLEEP_MS: if (a >= 100) installer_stack("sleep", a, 0); sleep_ms(a); *out = 0; return 1;
     case CIUKI_SYS_CLOCK_GETTIME: {
         struct ciuki_timespec *t = (void *)(uintptr_t)b;

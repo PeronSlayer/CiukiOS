@@ -4570,6 +4570,7 @@ static void hl_menu_run(BOOL x555) {
   lease_555 = hl_x555 = 0;
 }
 #include "ownerdraw_menu_test.inc"
+#include "redraw_order_test.inc"
 static void test_hl_primary_surface(void) {
   if (!host_gdi_proc)
     return; /* tests/host/win32/input reuses this harness without gdi32 */
@@ -4584,6 +4585,7 @@ static void test_hl_primary_surface(void) {
   hl_menu_run(0); /* fx-hlmenu: child windows of the primary window */
   hl_menu_run(1);
   test_ownerdraw_menu(); /* area3d round 2 */
+  test_redraw_order(); /* hlmenu2 */
   puts("TRACE fx-hlmenu: the launcher's child windows (an owner-drawn button blitted from an 8-bit "
        "bitmap, a SetDIBitsToDevice title animation) reach the leased screen at their own offsets");
   /* The fx-hlfix presenter sequence (grace frame, logo frames, dialog,

@@ -16,7 +16,10 @@ from . import host_services
 
 ROOT = Path(__file__).resolve().parents[4]
 HERE = Path(__file__).resolve().parent
-CD = Path('/run/media/peronslayer/Halflife')
+# The owner's Half-Life disc as mounted on the workstation; CIUKI_HL_CD names
+# another local copy of it (a directory named after the volume label, e.g.
+# an extracted image under the ignored build/), never a tracked path.
+CD = Path(os.environ.get('CIUKI_HL_CD', '/run/media/peronslayer/Halflife'))
 OUT = ROOT / 'build/host/win32/is5boot'
 
 
