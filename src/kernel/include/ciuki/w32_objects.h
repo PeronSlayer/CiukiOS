@@ -61,6 +61,9 @@ struct w32_process {
     uint64_t ldr_headers_cycles;
     struct w32_image_pending { void *entry; uint32_t address, bytes; } ldr_pending[4];
     uint32_t ldr_pending_next;
+    /* fx-dllcache2: the spawn's cached EXE, retained instead of a copy of
+     * the file until ntdll binds it (W32_LDR_HEADERS of the image path). */
+    void *ldr_source;
     bool start_reported;
     /* f5-19b P6: group ledger reference (members only), the host record (the
      * group's Win16 host only) and the attached flag (a PE child the host
@@ -186,6 +189,26 @@ int w32_image_cache_headers(struct process *p, const char *native, uint32_t *add
 int w32_image_cache_image(struct process *p, uint32_t source, uint32_t bytes, uint32_t *address, uint32_t flags);
 int w32_image_cache_builtin(struct process *p, const char *native, struct w32_image *im, bool *opened);
 void w32_image_cache_process_exit(struct process *p);
+/* fx-dllcache2: the EXE from the same cache (imagecache.c). exec_open: a
+ * spawn's image open (-ENOSYS: not cacheable here, open the snapshot); the
+ * file it returns may be a cached one (w32_image_cache_file: only the PE
+ * headers are readable), which w32_spawn maps (exec_map) and retains as the
+ * process's source (exec_retain); source_*: that retained entry for
+ * W32_LDR_HEADERS / W32_LDR_OPEN of the image path and W32_COMPAT action 1. */
+struct security_subject;
+int w32_image_cache_exec_open(struct px_node *cwd, const struct security_subject *subject, const char *native,
+                              struct ciuki_file *out);
+bool w32_image_cache_file(const struct ciuki_file *f);
+int w32_image_cache_exec_map(struct process *p, const struct ciuki_file *f, const struct w32_image *im);
+int w32_image_cache_exec_retain(struct process *p, const struct ciuki_file *f);
+bool w32_image_cache_source_held(const struct process *p);
+int w32_image_cache_source_headers(struct process *p, uint32_t *address, uint32_t *bytes, uint32_t *file_bytes);
+int w32_image_cache_source_open(struct process *p, const char *native, struct ciuki_file *out);
+int w32_image_cache_source_identity(struct process *p, char hex[65], uint32_t *timestamp, uint32_t *image_size,
+                                    uint32_t *file_size);
+/* fx-dllcache2: W32_LOADER's open for a spawn (CreateProcess, the DOS agent):
+ * w32_loader_open through the image cache (loader.c). */
+int w32_loader_exec_open(struct process *p, const char *name, struct ciuki_file *out);
 uint32_t w32_image_cache_trim(void);
 uint32_t w32_image_cache_flush(void);
 struct w32_object *w32_object_new(uint32_t type);
@@ -212,6 +235,7 @@ bool w32_apc_deliver(struct proc_thread *t, struct trap_frame *tf);
 uint32_t w32_context_call(struct proc_thread *t, struct ciuki_w32_context_args *a);
 void w32_user_return(struct proc_thread *t, struct trap_frame *tf);
 void w32_timer_poll(void);
+void w32_timer_changed(void); /* fx-syswait: a waitable timer was armed; waiters recompute their deadline */
 bool w32_service_ready(struct proc_thread *, bool desktop);
 uint32_t w32_message_call(struct proc_thread *t, struct ciuki_w32_message_args *a);
 /* fx-q3msg: queue status page (sections.c maps it, message.c writes it). */

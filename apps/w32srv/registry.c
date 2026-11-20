@@ -358,6 +358,7 @@ static uint32_t shutdown_call(struct wr_server *s, uint32_t pid, const struct w3
         s->session.pid = pid; s->session.flags = a->flags;
         s->session.due = s->now + (uint64_t)a->type * 1000;
         memcpy(s->session.message, path, strlen(path) + 1);
+        if (s->shutdown_notify) s->shutdown_notify();   /* fx-idlework: the desktop polls on this event */
         return 0;
     }
     if (a->index == W32R_SHUTDOWN_ABORT) {

@@ -758,6 +758,7 @@ void desk_queue(struct desktop *d, int i, const struct ciuki_message *m)
     if (i < 0 || i >= DESK_CLIENTS) { queued_attachments_close(d,m); return; }
     struct desk_client *c = &d->clients[i];
     if (c->channel < 0) { queued_attachments_close(d,m); return; }
+    if (m->data[1]!=DESK_PING && m->data[1]!=DESK_PONG) c->ping_owed=1;   /* fx-idlework */
     /* fx-gamekeys: the character of an autorepeat folded into an unread one
      * travels in that record's count (Windows: one WM_CHAR with the repeat
      * count of its WM_KEYDOWN). */
@@ -2544,17 +2545,67 @@ int desk_saver_input(struct desktop *d, const struct ciuki_input_event *e)
     }
     return consumed;
 }
+/* fx-powerdisp: power-policy.md item 6 merged. Windows 98's Turn off
+ * monitor is the active power scheme's timer for the current source (G11
+ * computed it but DPMS still read G10's monitor_seconds, which no page sets
+ * any more); G10's value applies until the first power record. */
+static uint64_t saver_monitor_seconds(const struct desktop *d)
+{
+    return d->sh.power_status.version==CIUKI_POWER_VERSION ? (uint64_t)d->sh.power_monitor_seconds :
+           d->sh.cfg.monitor_seconds>0 ? (uint64_t)d->sh.cfg.monitor_seconds : 0;
+}
+/* fx-idlework2: when the saver next needs the loop. Windows 98's USER starts
+ * the screen saver from its own idle timer (WM_SYSCOMMAND SC_SCREENSAVE
+ * after SPI_GETSCREENSAVETIMEOUT seconds without input) and nothing polls:
+ * with /dev/session (session_events>0) the policy query runs only when the
+ * kernel reports a change (saver_poll 0) and the wait carries the idle
+ * deadlines (saver start, monitor off) and the running saver's frames.
+ * Without it the former 1 s query cadence remains. While the saver is
+ * suppressed no idle deadline is armed: suppression ends on a turn
+ * (window, session or inhibition event) and the idle time restarts there. */
+uint64_t desk_saver_deadline(const struct desktop *d, uint64_t now)
+{
+    if (!d->shell || d->sh.gate || d->power.state) return UINT64_MAX;
+    uint64_t next=UINT64_MAX;
+    if (d->screen_control) {
+        if (!d->saver_poll) next=now;
+        else if (d->session_events<=0) next=d->saver_poll;
+        else if (d->saver_poll!=UINT64_MAX) next=d->saver_poll;
+    } else if (d->session_events<=0) next=d->saver_poll ? d->saver_poll : now+1000000000ull;
+    if (d->saver_active && !d->monitor_off && d->saver_frame!=UINT64_MAX && d->saver_frame<next) next=d->saver_frame;
+    if (d->session_events<=0 || saver_suppressed(d) || !d->saver_idle) return next;
+    if (!d->saver_active && d->sh.cfg.saver_enabled && d->sh.cfg.saver_seconds>0) {
+        uint64_t due=d->saver_idle+(uint64_t)d->sh.cfg.saver_seconds*1000000000ull;
+        if (due<next) next=due;
+    }
+    uint64_t monitor=saver_monitor_seconds(d);
+    if (!d->monitor_off && !d->monitor_failed && monitor) {
+        uint64_t due=d->saver_idle+monitor*1000000000ull;
+        if (due<next) next=due;
+    }
+    return next;
+}
 void desk_saver_tick(struct desktop *d)
 {
     if (!d->shell) return;
     if (!d->saver_idle) d->saver_idle=d->now_ns;
-    if (saver_suppressed(d)) {
+    int suppressed=saver_suppressed(d);
+    if (suppressed) {
         d->saver_idle=d->now_ns;
         (void)saver_wake(d);
+    } else if (d->saver_suppressed_seen && d->session_events>0) {
+        /* fx-idlework2: the idle time restarts where the suppression ended.
+         * The 1 s cadence (no /dev/session) reset it on every suppressed
+         * tick; event-driven ticks are sparse, so the last one may be old. */
+        d->saver_idle=d->now_ns;
     }
+    d->saver_suppressed_seen=suppressed;
     if (d->screen_control && d->now_ns>=d->saver_poll) {
         struct ciuki_screen_control q={.version=CIUKI_SCREEN_VERSION,.size=sizeof(q)};
-        d->saver_poll=d->now_ns+1000000000ull;
+        /* fx-idlework2: with /dev/session the next query waits for its
+         * screen serial (a program's SPI/SC_* request, an external saver,
+         * the end of a full-screen owner); else once a second. */
+        d->saver_poll=d->session_events>0 ? UINT64_MAX : d->now_ns+1000000000ull;
         if (!d->screen_control(&q)) {
             d->saver_display_inhibited=q.inhibited!=0;
             d->saver_external_running=q.running && !d->saver_active && !d->saver_reported;
@@ -2584,12 +2635,7 @@ void desk_saver_tick(struct desktop *d)
     if (!d->saver_active && d->sh.cfg.saver_enabled && d->sh.cfg.saver_seconds>0 &&
         idle>=(uint64_t)d->sh.cfg.saver_seconds*1000000000ull)
         if (!desk_saver_start(d,(unsigned)d->sh.cfg.saver_kind)) { d->saver_preview=0; saver_record(d,"idle",0); }
-    /* fx-powerdisp: power-policy.md item 6 merged. Windows 98's Turn off
-     * monitor is the active power scheme's timer for the current source
-     * (G11 computed it but DPMS still read G10's monitor_seconds, which no
-     * page sets any more); G10's value applies until the first power record. */
-    uint64_t monitor=d->sh.power_status.version==CIUKI_POWER_VERSION ? (uint64_t)d->sh.power_monitor_seconds :
-                     d->sh.cfg.monitor_seconds>0 ? (uint64_t)d->sh.cfg.monitor_seconds : 0;
+    uint64_t monitor=saver_monitor_seconds(d);
     if (!d->monitor_off && !d->monitor_failed && monitor &&
         idle>=monitor*1000000000ull) {
         int e=saver_monitor_off(d,2);
@@ -2653,10 +2699,12 @@ void desk_heartbeat(struct desktop *d, uint64_t now)
     for (int i = 0; i < DESK_CLIENTS; i++) {
         struct desk_client *c = &d->clients[i];
         if (!desk_ping_tracked(d,c)) continue;
-        if (!c->ping_pending && now >= desk_ping_due(d,c) && c->tx_count < DESK_TX_MAX) {
+        /* fx-idlework: only a window the desktop queued something for since
+         * its last PING; fx-q3msg: at the 5 s cadence during a lease. */
+        if (!c->ping_pending && c->ping_owed && now >= desk_ping_due(d,c) && c->tx_count < DESK_TX_MAX) {
             struct ciuki_message m;
             desk_message(&m, DESK_PING, 8); desk_put32(m.data + 4, ++c->serial);
-            desk_queue(d, i, &m); c->ping_pending = 1; c->ping_queued = 1; c->ping_sent_ns = now;
+            desk_queue(d, i, &m); c->ping_pending = 1; c->ping_queued = 1; c->ping_sent_ns = now; c->ping_owed = 0;
             session_ping_sent(d,i);
         }
         /* A bounded IPC turn may leave a PONG queued. Only EAGAIN on this

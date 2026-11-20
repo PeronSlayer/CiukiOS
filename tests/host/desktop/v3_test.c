@@ -1934,10 +1934,9 @@ static void links(void)
     assert(!desk_link_decode(bytes,n-1,&out));
     desk_put32(bytes+36,0x0641); assert(desk_link_decode(bytes,n,&out) && out.hotkey==0x0641);
     desk_put32(bytes+36,0x0600); assert(!desk_link_decode(bytes,n,&out)); /* modifier without key */
-    /* areafix-life2 (ccb97188e): bits 16-17 are the console's Close on exit;
-     * bit 18 and above stay reserved (shell_link.h desk_link_decode). */
-    desk_put32(bytes+36,0x10041); assert(desk_link_decode(bytes,n,&out) && out.hotkey==0x41 && out.console==1);
-    desk_put32(bytes+36,0x40041); assert(!desk_link_decode(bytes,n,&out)); /* reserved upper word */
+    desk_put32(bytes+36,0x10041); assert(desk_link_decode(bytes,n,&out) && out.hotkey==0x0041 && out.console==1); /* upper word = console mode */
+    desk_put32(bytes+36,0x30041); assert(!desk_link_decode(bytes,n,&out)); /* console mode out of range */
+    desk_put32(bytes+36,0x40041); assert(!desk_link_decode(bytes,n,&out)); /* bit 18 and above reserved */
     desk_put32(bytes+36,0); desk_put32(bytes+16,0xffffffff); assert(!desk_link_decode(bytes,n,&out));
     assert(desk_uninstall_command("\"C:\\Program Files\\Game\\uninstall.exe\" /remove \"A B\"",&out));
     assert(!strcmp(out.target,"C:\\Program Files\\Game\\uninstall.exe") && !strcmp(out.arguments,"/remove \"A B\""));

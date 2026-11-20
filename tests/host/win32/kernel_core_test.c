@@ -233,8 +233,10 @@ void vfs_lock(struct vfs *v,uint32_t mask) { CHECK(!mask); fs_lock_take(&v->lock
 void vfs_unlock(struct vfs *v) { fs_lock_drop(&v->lock); }
 uint64_t deadline_after_ms(uint32_t ms) { return g_ticks + ms; }
 static void (*on_kwait)(uint64_t deadline);
+/* fx-syswait: the queue, predicate and deadline of a blocking wait. */
+static void (*on_kwait_block)(struct kwait *q, bool (*p)(void *), void *arg, uint64_t deadline);
 bool kwait_wait_until(struct kwait *q, bool (*p)(void *), void *arg, uint64_t deadline)
-{ if(on_kwait && !p(arg))on_kwait(deadline); (void)q; thread_context(); if(p(arg))return true; CHECK(deadline>=g_ticks); schedule();return p(arg); }
+{ if(on_kwait && !p(arg))on_kwait(deadline); if(on_kwait_block && !p(arg))on_kwait_block(q,p,arg,deadline); (void)q; thread_context(); if(p(arg))return true; CHECK(deadline>=g_ticks); schedule();return p(arg); }
 bool kwait_wait_ticket_until(struct kwait *q,kwait_cond_fn p,void *arg,uint64_t deadline,uint32_t *ticket)
 { (void)ticket;return kwait_wait_until(q,p,arg,deadline); }
 static void vm_init(struct uaddr *u) { CHECK(!ua_init(u,u)); u->win32 = true; }
@@ -1444,6 +1446,167 @@ static void test_image_cache(void)
     w32_image_cache_flush();
     CHECK(!image_cache_valid());
 }
+/* fx-dllcache2: the program's EXE from the image cache. The spawn's open
+ * reads and hashes it at most once (a hit: not at all), the seed view comes
+ * from the cached section, the shim fingerprint is the entry's digest and
+ * equals the snapshot path's, and ntdll's HEADERS of the image path binds
+ * exactly the retained entry. */
+static struct proc_thread *exe_spawn(const struct ciuki_file *f, struct process **out)
+{
+    struct proc_strings *s = proc_strings_new();
+    CHECK(s && !proc_strings_add(s, "/fixture.exe", 13, false));
+    CHECK(proc_spawn_file(proc_supervisor(), f, s, 0, 0, 0, 0, out) > 0);
+    proc_strings_free(s);
+    struct proc_thread *t = 0;
+    for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++)
+        if (proc_thread_slot(i) && proc_thread_slot(i)->process == *out) t = proc_thread_slot(i);
+    CHECK(t);
+    g_current = t->task; t->task->state = T_RUNNING;
+    return t;
+}
+static void exe_identity(struct proc_thread *t, char hex[65], struct ciuki_w32_compat_args *a)
+{
+    *a = (struct ciuki_w32_compat_args){ .action = 1, .settings = t->teb + 1024, .bytes = 65 };
+    CHECK(!w32_compat_call(t, a));
+    CHECK(!ua_read(t->process->memory, hex, t->teb + 1024, 65) && !hex[64]);
+}
+static void test_exe_cache(void)
+{
+    memset(model_key_files, 0, sizeof(model_key_files));
+    snprintf(model_key_files[0].path, sizeof(model_key_files[0].path), "/fixture.exe");
+    model_key_files[0].generation = 1;
+    model_keys = true;
+    make_pe(pe_data, false); make_pe(loader_data, true);
+    loader_missing = false;
+    static const struct ciuki_file_ops ops = { .open = loader_open };
+    proc_set_file_ops(&ops);
+    struct process *parent = proc_supervisor();
+    /* The snapshot path's identity, for comparison (and ntdll warm). */
+    struct ciuki_file plain = { pe_data, sizeof(pe_data), pe_read, 0 };
+    struct process *a, *b, *c, *d;
+    struct proc_thread *ta = exe_spawn(&plain, &a);
+    char expected[65], hex[65];
+    struct ciuki_w32_compat_args snapshot_id, cached_id;
+    exe_identity(ta, expected, &snapshot_id);
+    CHECK(a->w32_source && !a->w32->ldr_source);
+    /* Miss: one read, one hash; the file reads only the headers. */
+    unsigned reads = model_key_reads;
+    uint64_t hashed = sha256_bytes_hashed;
+    struct ciuki_file f;
+    CHECK(!w32_image_cache_exec_open(parent->cwd, parent->subject, "/fixture.exe", &f));
+    CHECK(w32_image_cache_file(&f) && f.bytes == sizeof(pe_data));
+    CHECK(model_key_reads == reads + 1 && sha256_bytes_hashed - hashed == sizeof(pe_data));
+    uint8_t probe[64];
+    CHECK(!f.read(f.cookie, 0, probe, 64) && !memcmp(probe, pe_data, 64));
+    CHECK(f.read(f.cookie, 512, probe, 1) == -ENOEXEC);
+    struct image_entry *e = image_cache_entry_for("/fixture.exe");
+    CHECK(e && e->refs == 1);
+    /* Spawn: the seed view from the cache, nothing hashed, no copy of the file. */
+    hashed = sha256_bytes_hashed; reads = model_key_reads;
+    struct proc_thread *tb = exe_spawn(&f, &b);
+    f.close(f.cookie);
+    CHECK(sha256_bytes_hashed == hashed && model_key_reads == reads);
+    CHECK(!b->w32_source && !b->w32_source_bytes && b->w32->ldr_source == e && e->refs == 1);
+    CHECK(b->w32->ldr_misses == 1 && b->w32->ldr_hits == 1 /* ntdll */ && b->w32->ldr_miss_kib == (sizeof(pe_data) + 1023) / 1024);
+    CHECK((mapped32(b, 0x401000) & 255) == 0xc3);
+    /* Shim identity: no hash, the same as the snapshot path's. */
+    hashed = sha256_bytes_hashed;
+    exe_identity(tb, hex, &cached_id);
+    CHECK(sha256_bytes_hashed == hashed && !strcmp(hex, expected));
+    CHECK(cached_id.timestamp == snapshot_id.timestamp && cached_id.image_size == snapshot_id.image_size &&
+          cached_id.file_size == snapshot_id.file_size && cached_id.image_size == 0x3000);
+    /* ntdll's HEADERS of the image path binds the retained entry, once. */
+    struct ciuki_w32_loader_args h;
+    CHECK(!cache_headers(tb, "/fixture.exe", &h) && h.bytes == 512 && h.source == sizeof(pe_data));
+    CHECK(!b->w32->ldr_source && e->refs == 1 && model_key_reads == reads);
+    uint32_t base = 0;
+    unsigned views = 0;
+    for (struct w32_view *v = b->w32->views; v; v = v->next) views++;
+    CHECK(!cache_image(tb, &h, 0, &base) && base == 0x400000 && sha256_bytes_hashed == hashed);
+    unsigned after = 0;
+    for (struct w32_view *v = b->w32->views; v; v = v->next) after++;
+    CHECK(after == views && !e->refs);
+    headers_release(b, h.address);
+    /* Consumed: the fingerprint now fails as after the snapshot's OPEN, and a
+     * later HEADERS of the name is an ordinary (hit) lookup. */
+    struct ciuki_w32_compat_args gone = { .action = 1, .settings = tb->teb + 1024, .bytes = 65 };
+    CHECK(w32_compat_call(tb, &gone) == W32_STATUS_INVALID_IMAGE_FORMAT);
+    unsigned hits = b->w32->ldr_hits;
+    CHECK(!cache_headers(tb, "/fixture.exe", &h) && b->w32->ldr_hits == hits + 1 && model_key_reads == reads);
+    headers_release(b, h.address);
+    CHECK(cache_image(tb, &h, 0, &base) == 0 && base == 0x400000);
+    puts("fx-dllcache2 EXE: miss reads+hashes once, spawn maps the cached seed without hash/copy, fingerprint = snapshot path's, HEADERS binds the retained entry once PASS");
+    /* A retained snapshot (not cacheable at spawn) still binds through OPEN. */
+    g_current = ta->task;
+    CHECK(cache_headers(ta, "/fixture.exe", &h) == W32_STATUS_NOT_IMPLEMENTED && a->w32_source);
+    /* Hit: no read, no hash at the open or the spawn. */
+    reads = model_key_reads; hashed = sha256_bytes_hashed;
+    CHECK(!w32_image_cache_exec_open(parent->cwd, parent->subject, "/fixture.exe", &f) && w32_image_cache_file(&f));
+    struct proc_thread *tc = exe_spawn(&f, &c);
+    f.close(f.cookie);
+    CHECK(model_key_reads == reads && sha256_bytes_hashed == hashed && c->w32->ldr_hits == 2 && !c->w32->ldr_misses);
+    CHECK(mapped_frame(b, 0x401000) == mapped_frame(c, 0x401000));
+    /* Win32 CreateProcess (process.c, w32_loader_exec_open) takes the same
+     * cached EXE: no read, no hash, the child retains the entry. */
+    struct ciuki_w32_vm scratch = request(0, 4096, W32_MEM_RESERVE | W32_MEM_COMMIT, W32_PAGE_READWRITE);
+    CHECK(!w32_vm_alloc(c->memory, &scratch));
+    const char cp_command[] = "\"C:\\fixture.exe\"", cp_env[] = "A=B\0\0";
+    CHECK(!ua_write(c->memory, scratch.address, "C:\\fixture.exe", 15));
+    CHECK(!ua_write(c->memory, scratch.address + 256, cp_command, sizeof(cp_command)));
+    CHECK(!ua_write(c->memory, scratch.address + 512, cp_env, sizeof(cp_env)));
+    struct ciuki_w32_spawn_args cp = { .image = scratch.address, .command = scratch.address + 256,
+        .environment = scratch.address + 512, .environment_bytes = sizeof(cp_env) };
+    CHECK(!w32_process_call(tc, &cp) && !cp.error && cp.pid);
+    struct process *cp_child = proc_find(cp.pid);
+    CHECK(cp_child && cp_child->w32 && cp_child->w32->ldr_source == image_cache_entry_for("/fixture.exe"));
+    CHECK(model_key_reads == reads && sha256_bytes_hashed == hashed && !cp_child->w32_source);
+    stop_collect(cp_child);
+    g_current = tc->task;
+    /* OPEN of the image path with the entry retained: the same version binds... */
+    CHECK(!ua_write(c->memory, tc->teb + 1536, "/fixture.exe", 13));
+    struct ciuki_w32_loader_args open = { .action = W32_LDR_OPEN, .path = tc->teb + 1536 };
+    CHECK(!w32_loader_call(tc, &open) && open.bytes == sizeof(pe_data) && !c->w32->ldr_source);
+    uint8_t first[2];
+    CHECK(!ua_read(c->memory, first, open.address, 2) && first[0] == 'M');
+    /* ...a changed one does not (not the bytes that selected the shims). */
+    CHECK(!w32_image_cache_exec_open(parent->cwd, parent->subject, "/fixture.exe", &f));
+    struct proc_thread *td = exe_spawn(&f, &d);
+    f.close(f.cookie);
+    model_key_files[0].generation++;
+    CHECK(!ua_write(d->memory, td->teb + 1536, "/fixture.exe", 13));
+    open = (struct ciuki_w32_loader_args){ .action = W32_LDR_OPEN, .path = td->teb + 1536 };
+    CHECK(w32_loader_call(td, &open) == W32_STATUS_UNSUCCESSFUL && !d->w32->ldr_source);
+    puts("fx-dllcache2 EXE: hit opens/spawns (native and CreateProcess) without read or hash, retained snapshot still binds via OPEN, OPEN binds only the retained version PASS");
+    /* Denied or missing: refused exactly as the snapshot open. */
+    model_key_files[0].denied = true;
+    CHECK(w32_image_cache_exec_open(parent->cwd, parent->subject, "/fixture.exe", &f) == -EACCES);
+    model_key_files[0].denied = false; model_key_files[0].gone = true;
+    CHECK(w32_image_cache_exec_open(parent->cwd, parent->subject, "/fixture.exe", &f) == -ENOENT);
+    model_key_files[0].gone = false;
+    /* Not a PE (a native ELF): the snapshot as before, nothing cached. */
+    unsigned valid = image_cache_valid();
+    CHECK(!w32_image_cache_exec_open(parent->cwd, parent->subject, "/Programs/ciuknote", &f));
+    CHECK(!w32_image_cache_file(&f) && f.read == fixture_read && image_cache_valid() == valid);
+    if (f.close) f.close(f.cookie);
+    /* Not cacheable here (no versions): -ENOSYS, callers open the snapshot. */
+    model_keys = false;
+    CHECK(w32_image_cache_exec_open(parent->cwd, parent->subject, "/fixture.exe", &f) == -ENOSYS);
+    /* An unbound retained entry goes with its process. */
+    model_keys = true; model_key_files[0].generation++;
+    CHECK(!w32_image_cache_exec_open(parent->cwd, parent->subject, "/fixture.exe", &f));
+    e = ((struct cached_file *)f.cookie)->entry;
+    struct process *x;
+    exe_spawn(&f, &x);
+    f.close(f.cookie);
+    CHECK(x->w32->ldr_source == e && e->refs == 1);
+    stop_collect(x);
+    CHECK(!e->refs);
+    stop_collect(d); stop_collect(c); stop_collect(b); stop_collect(a);
+    puts("fx-dllcache2 EXE: denial/removal as the snapshot open, ELF and unversioned files keep the snapshot, unbound entry released at exit PASS");
+    model_keys = false;
+    w32_image_cache_flush();
+    CHECK(!image_cache_valid());
+}
 #include "../../../src/kernel/proc/win32/counter.c"
 static uint64_t shared_cycles(void) { return __builtin_ia32_rdtsc(); }
 static unsigned shared_extents(const struct uaddr *u)
@@ -1700,6 +1863,6 @@ int main(int argc, char **argv)
         CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
     }
 #endif
-    test_memory();test_records();test_fpu();test_context();test_spawn_exceptions();test_objects_sections();test_network_sections();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();
+    test_memory();test_records();test_fpu();test_context();test_spawn_exceptions();test_objects_sections();test_network_sections();test_exit_threads();test_exit_threads_population();test_exit_threads_dispatch();test_loader_shared_alias();test_shared_tick();test_queue_status_page();test_image_cache();test_exe_cache();
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);printf("w32 core: checks=%u PASS\n",checks);free(ram);return 0;
 }

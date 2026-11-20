@@ -14,6 +14,9 @@ extern int file_image_open_as(struct px_node *, const struct security_subject *,
                               struct ciuki_file *) __attribute__((weak));
 /* fx-dllcache imagecache.c: weak for the fixtures without the image cache. */
 extern int w32_image_cache_builtin(struct process *, const char *, struct w32_image *, bool *) __attribute__((weak));
+extern bool w32_image_cache_file(const struct ciuki_file *) __attribute__((weak));
+extern int w32_image_cache_exec_map(struct process *, const struct ciuki_file *, const struct w32_image *) __attribute__((weak));
+extern int w32_image_cache_exec_retain(struct process *, const struct ciuki_file *) __attribute__((weak));
 
 static int copy_string(struct uaddr *u, uint32_t dst, const struct proc_strings *s,
                        uint32_t offset, uint32_t *bytes)
@@ -169,7 +172,11 @@ int w32_spawn(struct process *p, const struct ciuki_file *file, const struct pro
     p->w32->gui = im->subsystem == 2;
     err=w32_diagnostic_image(p,im->timestamp,im->bytes);if(err)goto done;
     p->w32_image = im->base; p->w32_stack_reserve = im->stack_reserve; p->w32_stack_commit = im->stack_commit;
-    err = w32_image_map(p, image, im, false);
+    /* fx-dllcache2: an EXE served by the image cache (its open read and
+     * hashed it at most once) maps its seed view from the cached section;
+     * any other image is hashed and seeded from its snapshot as before. */
+    bool cached = w32_image_cache_file && w32_image_cache_file(image);
+    err = cached ? w32_image_cache_exec_map(p, image, im) : w32_image_map(p, image, im, false);
     if (err) {klog("[win32] load check=image-address-range error=193");goto done;}
     const struct ciuki_file_ops *ops = proc_get_file_ops();
     struct ciuki_file loader = {0};
@@ -234,8 +241,10 @@ int w32_spawn(struct process *p, const struct ciuki_file *file, const struct pro
      * no Win16 program had ever started on the real kernel). The image
      * path stays the NE's, so the host finds its program in ImagePathName
      * and reads it through an ordinary, authorized W32_LDR_OPEN. */
-    if(!err)err=w32_loader_snapshot(p,image,&p->w32_source);
-    if(!err)p->w32_source_bytes=image->bytes;
+    /* fx-dllcache2: a cached EXE is retained as its cache entry (the same
+     * bytes, never copied); imagecache.c states the unchanged semantics. */
+    if(!err)err=cached?w32_image_cache_exec_retain(p,image):w32_loader_snapshot(p,image,&p->w32_source);
+    if(!err)p->w32_source_bytes=cached?0:image->bytes;
     if(!err){
         unsigned n=0;
         do{err=ua_read(p->memory,p->w32_source_name+n,params->image_path+n,1);if(err)break;}

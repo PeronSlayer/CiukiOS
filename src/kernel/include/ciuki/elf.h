@@ -19,6 +19,12 @@ struct ciuki_file_ops {
      * elf_load read; open_whole (optional) freezes every byte, for callers
      * that read the whole file (digests). NULL: open is already whole. */
     int (*open_whole)(void *cwd, const char *path, struct ciuki_file *out);
+    /* fx-dllcache2 (optional): open for a spawn. As open, but a PE whose
+     * content version the Win32 image cache holds is served from it without
+     * a read: such a file (w32_image_cache_file) reads only its PE headers,
+     * which is all the spawn path reads before w32_spawn maps the cached
+     * image. NULL: open. */
+    int (*open_exec)(void *cwd, const char *path, struct ciuki_file *out);
 };
 struct elf_segment { uint32_t address, offset, filesz, bytes, prot; };
 struct elf_image {

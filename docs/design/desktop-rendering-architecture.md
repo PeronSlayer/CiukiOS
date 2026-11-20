@@ -855,7 +855,9 @@ triggered=<n> active_reads=<n> missed=<n> nvram=<byte> ec=<byte>`.
 Gaps, explicit:
 
 * Network state notifications stay on the 2 s shell tick (Windows 98 shows
-  none; `/dev/net` is not pollable).
+  none; `/dev/net` is not pollable). Closed by fx-idlework2: `/dev/net` is
+  readable after an adapter state change and the tray reads it then; the
+  2 s read remains only on a kernel that answers POLLNVAL.
 * CD and floppy media changes still need the 2 s tick (no kernel path
   publishes them before the query).
 * The first frame of a minimise/restore/maximise of a large window costs

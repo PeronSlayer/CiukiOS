@@ -155,8 +155,22 @@ void net_mac_text(const uint8_t address[6], char text[18])
 }
 const char *net_link_text(enum net_link state)
 { return state == NET_LINK_UP ? "up" : state == NET_LINK_DOWN ? "down" : "unknown"; }
+/* fx-idlework2: /dev/net readiness (net_dev.c net_poll_events). Every
+ * transition of what NET_GET_STATE reports moves this serial and wakes
+ * poll() waiters: the adapter records below (start, link, quarantine,
+ * stop, NDIS publication), suspend/resume, the administrative state and
+ * the stack's address (lwip/stack.c). Frame counters do not move it. */
+extern void net_input_changed(void) __attribute__((weak));
+static uint32_t state_serial = 1;
+uint32_t net_state_serial(void) { return __atomic_load_n(&state_serial, __ATOMIC_ACQUIRE); }
+void net_state_changed(void)
+{
+    __atomic_add_fetch(&state_serial, 1u, __ATOMIC_RELEASE);
+    if (net_input_changed) net_input_changed();
+}
 static void record(struct netif *d)
 {
+    net_state_changed();
     char mac[18]; net_mac_text(d->address, mac);
     klog("[net] driver=%s mac=%s link=%s irq=%u mode=%s state=%s reason=%s",
          d->driver->name, mac, net_link_text(d->link), d->pci.irq_line,
@@ -310,6 +324,7 @@ static int stop_locked(struct netif *d)
         d->dma_phys = 0; d->dma = 0;
     }
     d->queue_count = 0; d->link = NET_LINK_DOWN;
+    net_state_changed();   /* fx-idlework2 */
     return 0;
 }
 int netif_stop(struct netif *d)
@@ -842,6 +857,7 @@ int net_power_resume(void)
     if (initialized) kmutex_lock(&registration_mutex);
     net_sleeping=false;
     if (initialized) kmutex_unlock(&registration_mutex);
+    net_state_changed();   /* fx-idlework2 */
     net_worker_kick(); return first;
 }
 int net_power_suspend(void)
@@ -875,6 +891,7 @@ int net_power_suspend(void)
         if (e) break;
     }
     if (e) { int r = net_power_resume(); return r ? r : e; }
+    net_state_changed();   /* fx-idlework2 */
     return 0;
 }
 unsigned net_count(void) { return device_count; }
@@ -900,6 +917,7 @@ int net_control_driver(unsigned index, struct ciuki_net_control *out, bool apply
         if (!e && d->administratively_down != !out->config.enabled) {
             d->administratively_down = !out->config.enabled;
             d->queue_head = d->queue_count = 0; bridge_tap_changed(d);
+            net_state_changed();   /* fx-idlework2 */
         }
         if (!e) d->config_epoch++;
     } else {

@@ -41,6 +41,18 @@ A `wizard` drives an installer while its wait runs: whenever the screen has
 not changed for `idle` seconds it presses the next key, but only while the
 last `[desktop] focus` record matches `press_when`; a focus matching
 `close_when` (a Files window opened over the installer) gets `close_keys`.
+fx-idlework: a focused edit's caret or a progress bar keeps changing a few
+pixels, so the wizard also presses once the matching focus record has stayed
+the same for `focus_stable` seconds (default max(3 x idle, 12); 0 turns the
+rule off) and every screen change in that time stayed inside a box of at most
+`small_px` pixels (default 16384). Each wizard step records in `wizard_wait`
+why it has not pressed (screen never still, focus not matched, presses used
+up), its poll count and its longest still interval, so a step timeout tells
+an unsettled screen from an input failure.
+fx-idlework2: `screen_settle` takes the same `small_px`: a change inside a box
+of at most that many pixels (a caret, a progress bar) does not restart its
+`stable` interval and does not count as the `changed` the step waits for, so
+a page with a focused edit settles after `stable` seconds, not at `timeout`.
 A step with `template` expands to a standard boot (loader key, kernel,
 desktop, display mode record).
 
@@ -90,6 +102,7 @@ ACTION_KEYS = {'keys', 'text', 'pause', 'media', 'screendump', 'sleep', 'hold', 
 ASSERTION_KEYS = {'name', 'check', 'pattern', 'from', 'to', 'min', 'max', 'required', 'known_failure', 'note', 'tcg_user_work'}
 FIGURE_KEYS = {'name', 'check', 'pattern', 'from', 'to', 'reducer', 'page'}
 WIZARD_KEYS = {'keys', 'then', 'idle', 'max', 'focus', 'press_when', 'close_when', 'close_keys', 'max_closes',
+               'focus_stable', 'small_px',
                'region', 'start_after', 'pid', 'pages', 'page_timeout', 'retry', 'max_retries'}
 PAGE_KEYS = {'name', 'title', 'modal', 'keys', 'timeout'}
 REDUCERS = ('dosvm_perf', 'lines', 'count', 'first', 'last')
@@ -102,6 +115,7 @@ KEY_HOLD = 0.06
 MAX_LINES = 200000
 SCREEN_POLL = 0.5
 WIZARD_POLL = 1.0   # a 1024x768 screendump is 2.3 MB: one per second while an installer runs
+WIZARD_SMALL_PX = 16384   # fx-idlework: a caret (1-2 x 16 px) or a progress bar (about 400 x 20 px)
 PACE_FILE = 'pace.ppm'
 PLACEHOLDER = re.compile(r'<<([a-z][a-z0-9_]{0,31})>>')
 GROUP = re.compile(r'\(\?P<([a-z][a-z0-9_]{0,31})>')
@@ -418,12 +432,14 @@ def validate_wizard(spec, where):
         except ValueError as error:
             raise res.Refusal('acceptance case: %s: wizard: %s' % (where, error)) from error
     refuse(isinstance(spec.get('close_keys', []), list), where + ': wizard close_keys is a list')
-    for key, low, high in (('idle', 0.5, 120), ('start_after', 0, 600)):
+    for key, low, high in (('idle', 0.5, 120), ('start_after', 0, 600), ('focus_stable', 0, 600)):
         if key in spec:
             refuse(type(spec[key]) in (int, float) and low <= spec[key] <= high, '%s: wizard %s %s..%s s' % (where, key, low, high))
     for key in ('max', 'max_closes'):
         if key in spec:
             refuse(type(spec[key]) is int and 0 <= spec[key] <= 64, '%s: wizard %s 0..64' % (where, key))
+    if 'small_px' in spec:
+        refuse(type(spec['small_px']) is int and 0 <= spec['small_px'] <= 1 << 20, where + ': wizard small_px 0..1048576')
     for key in ('focus', 'press_when', 'close_when'):
         if key in spec:
             compile_pattern(spec[key], where + ' wizard ' + key)
@@ -626,8 +642,11 @@ def validate_case(case, root=ROOT):
             validate_wizard(step['wizard'], where)
             refuse(step.get('wait'), where + ': a wizard needs the wait that ends it')
         settle = step.get('screen_settle')
-        refuse(settle is None or isinstance(settle, dict) and set(settle) <= {'stable', 'timeout', 'changed', 'region'},
-               where + ': screen_settle stable, timeout, changed, region')
+        refuse(settle is None or isinstance(settle, dict) and set(settle) <= {'stable', 'timeout', 'changed', 'region', 'small_px'},
+               where + ': screen_settle stable, timeout, changed, region, small_px')
+        if settle and 'small_px' in settle:
+            refuse(type(settle['small_px']) is int and 0 < settle['small_px'] <= 1 << 20,
+                   where + ': screen_settle small_px 1..1048576')
         screen = step.get('screen')
         refuse(screen is None or isinstance(screen, dict) and set(screen) <= {'geometry', 'desktop', 'region', 'sha256', 'indexed_ddraw'}, where + ': screen geometry, desktop, region, sha256, indexed_ddraw')
         if 'dismiss_low_resources' in step:
@@ -1024,15 +1043,60 @@ class StepFailure(EvidenceError):
 KNOWN_ON = ('any', 'pattern', 'timeout', 'screen')
 
 
-def screen_hash(read_ppm, path, region=None):
-    width, height, pixels = read_ppm(path)
+def pace_region(width, height, region=None):
     x, y, w, h = region or (0, 32, width, max(0, height - 64))
     x, y = min(x, width), min(y, height)
-    w, h = min(w, width - x), min(h, height - y)
+    return x, y, min(w, width - x), min(h, height - y)
+
+
+def screen_hash(read_ppm, path, region=None):
+    width, height, pixels = read_ppm(path)
+    return frame_hash(width, height, pixels, region)
+
+
+def frame_hash(width, height, pixels, region=None):
+    x, y, w, h = pace_region(width, height, region)
     digest = hashlib.sha256()
     for row in range(y, y + h):
         digest.update(pixels[(row * width + x) * 3:(row * width + x + w) * 3])
     return digest.hexdigest()
+
+
+def _first_difference(a, b):
+    """Index of the first differing byte of two equal-length unequal byte strings."""
+    low, high = 0, len(a)
+    while high - low > 1:
+        middle = (low + high) // 2
+        if a[low:middle] != b[low:middle]:
+            high = middle
+        else:
+            low = middle
+    return low
+
+
+def change_box(width, height, before, after, region=None, limit=None):
+    """fx-idlework: the bounding box (x, y, w, h) of the pixels that differ
+    between two screendumps of the same geometry inside the pacing region,
+    None when nothing differs. Equal rows are skipped by slice comparison and a
+    changed row's extent is found by bisection, so a blinking caret costs a few
+    comparisons; with `limit` the scan stops (returning the box so far) once
+    the box exceeds that many pixels."""
+    x, y, w, h = pace_region(width, height, region)
+    top = bottom = left = right = None
+    for row in range(y, y + h):
+        start, end = (row * width + x) * 3, (row * width + x + w) * 3
+        a, b = before[start:end], after[start:end]
+        if a == b:
+            continue
+        first = _first_difference(a, b) // 3
+        last = w - 1 - _first_difference(a[::-1], b[::-1]) // 3
+        top = row if top is None else top; bottom = row
+        left = first if left is None else min(left, first); right = last if right is None else max(right, last)
+        if limit is not None and (right - left + 1) * (bottom - top + 1) > limit:
+            break
+    if top is None:
+        return None
+    return (x + left, top, right - left + 1, bottom - top + 1)
 
 
 class Session:
@@ -1265,7 +1329,10 @@ class Session:
             if ctx['queue']:
                 self.cursor = max(self.cursor, len(self.parser.lines))
                 if step.get('screen_settle', {}).get('changed'):
-                    ctx['baseline'] = self._pace_hash(qmp, step['screen_settle'].get('region'))
+                    if step['screen_settle'].get('small_px'):
+                        ctx['baseline'] = self._pace_frame(qmp, step['screen_settle'].get('region'))
+                    else:
+                        ctx['baseline'] = self._pace_hash(qmp, step['screen_settle'].get('region'))
             self.phase = 'actions'; ctx['due'] = now
             return True
         if phase == 'actions':
@@ -1612,6 +1679,8 @@ class Session:
         if now < s['next']:
             return False
         s['next'] = now + SCREEN_POLL
+        if spec.get('small_px'):
+            return self._settled_small(spec, qmp, now, s)
         current = self._pace_hash(qmp, spec.get('region'))
         if current is None:
             return False
@@ -1626,19 +1695,117 @@ class Session:
             return True
         return False
 
-    def _still(self, w, spec, now, qmp):
-        """Pacing: True once the screen has not changed for `idle` seconds
-        since its last change and the wizard's last action."""
+    def _settled_small(self, spec, qmp, now, s):
+        """fx-idlework2: `_settled` where changes inside a box of at most
+        `small_px` pixels are neither the awaited change nor the end of the
+        stable interval (the wizard's small-change rule, `_wizard_observe`)."""
+        frame = self._pace_frame(qmp, spec.get('region'))
+        if frame is None:
+            return False
+        current, width, height, pixels = frame
+        small, region = spec['small_px'], spec.get('region')
+
+        def large(previous):
+            if previous is None or previous[0] == current:
+                return False
+            if previous[1:3] != (width, height):
+                return True
+            box = change_box(width, height, previous[3], pixels, region, small)
+            return box is not None and box[2] * box[3] > small
+        if spec.get('changed') and not s.get('changed_seen'):
+            base = self.ctx.get('baseline')
+            if base is not None and not large(base):
+                s['stable_since'] = None
+                return False
+            s['changed_seen'] = True
+        previous = s.get('last_frame')
+        s['last_frame'] = frame; s['last'] = current
+        if s['stable_since'] is None or large(previous):
+            s['stable_since'] = now
+            return False
+        if previous is not None and previous[0] != current:
+            s['small_changes'] = s.get('small_changes', 0) + 1
+        if now - s['stable_since'] >= spec.get('stable', 2.0):
+            self._record(screen_settle='stable', **({'small_changes': s['small_changes']} if s.get('small_changes') else {}))
+            return True
+        return False
+
+    def _pace_frame(self, qmp, region=None):
+        """Pacing only: (hash, width, height, pixels) of a screendump, None
+        when unreadable or when the region lies outside the display."""
+        path = self.directory / PACE_FILE
+        try:
+            qmp.command('screendump', {'filename': str(path)})
+            width, height, pixels = self.read_ppm(path)
+            if region:
+                x, y, w, h = region
+                if x + w > width or y + h > height:
+                    return None
+            return frame_hash(width, height, pixels, region), width, height, pixels
+        except (OSError, ValueError, IndexError):
+            return None
+        finally:
+            path.unlink(missing_ok=True)
+
+    @staticmethod
+    def _focus_stable(spec):
+        return spec.get('focus_stable', max(3 * spec.get('idle', 6), 12))
+
+    def _wizard_observe(self, w, spec, now, qmp):
+        """One pacing poll a second (False between polls). Tracks the last
+        change of the screen, the last change larger than `small_px` (a caret
+        or a progress bar is small) and the diagnostics of `wizard_wait`."""
         if now < w['next']:
             return False
         w['next'] = now + WIZARD_POLL
-        current = self._pace_hash(qmp, spec.get('region'))
-        if current is None:
+        diag = self.state[self.index].setdefault('wizard_wait', {
+            'polls': 0, 'unreadable': 0, 'small_changes': 0, 'large_changes': 0, 'still_max_s': 0.0,
+            'blocked': {}, 'last_block': None, 'last_change_box': None, 'last_focus': None})
+        diag['polls'] += 1
+        frame = self._pace_frame(qmp, spec.get('region'))
+        if frame is None:
+            diag['unreadable'] += 1
             return False
+        current, width, height, pixels = frame
+        previous = w.get('frame')
+        w['frame'] = (width, height, pixels)
         if current != w['hash']:
+            small = spec.get('small_px', WIZARD_SMALL_PX)
+            box = None
+            if previous and previous[:2] == (width, height):
+                box = change_box(width, height, previous[2], pixels, spec.get('region'), small)
+            if w['hash'] is not None:
+                if box is not None and box[2] * box[3] <= small:
+                    diag['small_changes'] += 1
+                else:
+                    diag['large_changes'] += 1; w['last_large'] = now
+                diag['last_change_box'] = list(box) if box else None
+            else:
+                w['last_large'] = now
             w['hash'] = current; w['last_change'] = now
-            return False
-        return now - max(w['last_change'], w['last_action']) >= spec.get('idle', 6)
+        diag['still_max_s'] = max(diag['still_max_s'], round(now - w['last_change'], 1))
+        return True
+
+    def _wizard_block(self, reason, w, now, text):
+        """fx-idlework: why the wizard did not press on this poll."""
+        diag = self.state[self.index]['wizard_wait']
+        diag['blocked'][reason] = diag['blocked'].get(reason, 0) + 1
+        diag['last_block'] = {'t': self._rel(now), 'reason': reason, 'still_s': round(now - w['last_change'], 1)}
+        diag['last_focus'] = text[:160] if text else None
+
+    def _wizard_ready(self, w, spec, now, focused):
+        """'still' once the screen has not changed for `idle` seconds since
+        its last change and the wizard's last action; 'small' once the focus
+        has stayed on the same record for `focus_stable` seconds and only
+        small regions changed meanwhile; None otherwise."""
+        idle = spec.get('idle', 6)
+        if now - max(w['last_change'], w['last_action']) >= idle:
+            return 'still'
+        stable = self._focus_stable(spec)
+        if stable and focused and w.get('focus_since') is not None and now - w['focus_since'] >= stable and \
+                now - max(w.get('last_large', now), w['last_action']) >= stable:
+            return 'small'
+        return None
 
     @staticmethod
     def _page_spec(spec, window):
@@ -1658,8 +1825,8 @@ class Session:
         fails the step naming that page. Files windows the installer opens
         over its last page are closed through close_when as before."""
         spec = step['wizard']; ctx = self.ctx
-        w = ctx.setdefault('wizard', {'closes': 0, 'last_action': now, 'last_change': now, 'hash': None,
-                                      'next': now + spec.get('start_after', 0), 'focus': None, 'focus_pid': None,
+        w = ctx.setdefault('wizard', {'closes': 0, 'last_action': now, 'last_change': now, 'last_large': now, 'hash': None,
+                                      'next': now + spec.get('start_after', 0), 'focus': None, 'focus_pid': None, 'focus_since': None,
                                       'scanned': self.state[self.index].get('first_line', self.cursor),
                                       'windows': {}, 'page': None, 'since': now, 'presses': 0, 'last_press': None,
                                       'previous': None})
@@ -1677,6 +1844,8 @@ class Session:
                 continue
             match = FOCUS_RECORD.match(row['text'])
             if match:
+                if row['text'] != w['focus']:
+                    w['focus_since'] = now
                 w['focus'] = row['text']; w['focus_pid'] = match['pid']
         w['scanned'] = len(lines)
         shown = [v for v in w['windows'].values() if v['state'] == 'shown' and v['owner'] != '0']
@@ -1703,11 +1872,16 @@ class Session:
             else:
                 what = 'wizard: no installer page shown'
             raise StepFailure('step %s: %s for %.0f s' % (step['name'], what, now - w['since']), 'timeout')
-        if not self._still(w, spec, now, qmp):
+        if not self._wizard_observe(w, spec, now, qmp):
             return
         text = w['focus'] or ''
         actions = self.state[self.index].setdefault('wizard', [])
-        if close and close.match(text) and w['closes'] < spec.get('max_closes', 8):
+        closing = bool(close and close.match(text))
+        rule = self._wizard_ready(w, spec, now, closing or w['focus_pid'] == pid)
+        if rule is None:
+            self._wizard_block('screen not still', w, now, text)
+            return
+        if closing and w['closes'] < spec.get('max_closes', 8):
             keys, kind = spec.get('close_keys', ['alt+f4']), 'close'
             w['closes'] += 1
         elif page and page.get('keys') and w['focus_pid'] == pid and \
@@ -1715,57 +1889,63 @@ class Session:
             keys, kind = page['keys'], 'press'
             w['presses'] += 1; w['last_press'] = now
         else:
+            self._wizard_block('no page' if not window else 'page without keys' if not (page and page.get('keys')) else
+                               'focus not matched' if w['focus_pid'] != pid else 'retry not due', w, now, text)
             return
         for k in keys:
             self._press(chord(k), qmp)
         w['last_action'] = now
         if len(actions) < 64:
             actions.append({'t': self._rel(now), 'kind': kind, 'keys': keys, 'focus': text[:160],
-                            'page': page['name'] if page and kind == 'press' else None, 'idle': round(now - w['last_change'], 1)})
+                            'page': page['name'] if page and kind == 'press' else None, 'idle': round(now - w['last_change'], 1),
+                            'rule': rule})
 
     def _wizard(self, step, now, qmp):
         """Press the installer's next key once the screen has stayed still."""
         if step['wizard'].get('pages'):
             return self._wizard_pages(step, now, qmp)
         spec = step['wizard']; ctx = self.ctx
-        w = ctx.setdefault('wizard', {'presses': 0, 'closes': 0, 'last_action': now, 'last_change': now,
-                                      'hash': None, 'next': now + spec.get('start_after', 0), 'focus': None, 'scanned': 0})
+        w = ctx.setdefault('wizard', {'presses': 0, 'closes': 0, 'last_action': now, 'last_change': now, 'last_large': now,
+                                      'hash': None, 'next': now + spec.get('start_after', 0), 'focus': None, 'focus_since': None,
+                                      'scanned': 0})
         if spec.get('focus'):
             focus = self.substitute(spec['focus'], strict=False)
             if focus is not None:
                 for row in self.parser.lines[w['scanned']:]:
                     if focus.match(row['text']):
+                        if row['text'] != w['focus']:
+                            w['focus_since'] = now
                         w['focus'] = row['text']
                 w['scanned'] = len(self.parser.lines)
-        if now < w['next']:
-            return
-        w['next'] = now + WIZARD_POLL
-        current = self._pace_hash(qmp, spec.get('region'))
-        if current is None:
-            return
-        if current != w['hash']:
-            w['hash'] = current; w['last_change'] = now
-            return
-        if now - max(w['last_change'], w['last_action']) < spec.get('idle', 6):
+        if not self._wizard_observe(w, spec, now, qmp):
             return
         text = w['focus'] or ''
         close = spec.get('close_when') and self.substitute(spec['close_when'], strict=False)
         press = spec.get('press_when') and self.substitute(spec['press_when'], strict=False)
         log = self.state[self.index].setdefault('wizard', [])
-        if close and close.match(text) and w['closes'] < spec.get('max_closes', 8):
+        closing = bool(close and close.match(text))
+        matched = bool(spec.get('press_when') and press and press.match(text))
+        # The small-change rule needs a focus record that names the target.
+        rule = self._wizard_ready(w, spec, now, closing or matched)
+        if rule is None:
+            self._wizard_block('screen not still', w, now, text)
+            return
+        if closing and w['closes'] < spec.get('max_closes', 8):
             keys, kind = spec.get('close_keys', ['alt+f4']), 'close'
             w['closes'] += 1
-        elif (not spec.get('press_when') or (press and press.match(text))) and w['presses'] < spec.get('max', 12):
+        elif (not spec.get('press_when') or matched) and w['presses'] < spec.get('max', 12):
             keys = [spec['keys'][w['presses']] if w['presses'] < len(spec.get('keys', [])) else spec.get('then', 'ret')]
             kind = 'press'; w['presses'] += 1
         else:
+            self._wizard_block('presses used up' if w['presses'] >= spec.get('max', 12) else
+                               'focus not matched' if text else 'no focus record', w, now, text)
             return
         for k in keys:
             self._press(chord(k), qmp)
         w['last_action'] = now
         if len(log) < 64:
             log.append({'t': self._rel(now), 'kind': kind, 'keys': keys, 'focus': text[:160],
-                        'idle': round(now - w['last_change'], 1)})
+                        'idle': round(now - w['last_change'], 1), 'rule': rule})
 
     def _check_screen(self, step, qmp):
         if step['name'] == 'gameplay' and self.gameplay_checkpoint is not None:

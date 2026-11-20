@@ -93,6 +93,7 @@ int main(int argc,char **argv)
     for (unsigned i=0;i<6;i++) { now+=1000000000ull; turn(); assert(d.sh.levels); }
     /* PING queued, then shell-owned work takes six seconds before delivery.
      * A fully blocked transport adds another six seconds. Neither is app time. */
+    d.clients[0].ping_owed=1;   /* fx-idlework: a PING checks something the program has not answered */
     now+=1000000000ull; d.now_ns=now; desk_heartbeat(&d,now);
     assert(d.clients[0].ping_pending);
     blocked=1; now+=6000000000ull; d.now_ns=now; deliver(); d.drain_ns=now; desk_heartbeat(&d,now);
@@ -104,7 +105,9 @@ int main(int argc,char **argv)
     d.drain_ns=now; desk_heartbeat(&d,now); assert(!d.clients[0].unresponsive);
     turn();
     for (unsigned i=0;i<20;i++) { now+=1000000000ull; turn(); }
-    /* A genuinely hung client still times out after delivery, then recovers. */
+    /* A genuinely hung client still times out after delivery, then recovers
+     * (fx-idlework: once it owes an answer to something the desktop sent). */
+    d.clients[0].ping_owed=1;
     now+=1000000000ull; d.now_ns=now; desk_heartbeat(&d,now); deliver();
     now+=5000000000ull; d.drain_ns=now; desk_heartbeat(&d,now); assert(d.clients[0].unresponsive);
     assert(du_window_turn(&window,now)==1); deliver(); assert(!d.clients[0].unresponsive);

@@ -24596,8 +24596,8 @@
     "src/kernel/drivers/video/chipshiqv/chipshiqv.c": [
       {"action": "move", "folders": ["SETTINGS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["aa62ab8e3f152aed8be56a5c72f4e9b7cdc61f9c10447cd3c45e4735e00a5e6f", [272]],
-         ["b3c99f581eedafa685fc6521032e25820f460ecd61c8deec969f3feedb98b53f", [276]],
+         ["03bf3b9b80c92592dd1cc3104376249d545b97fc933116bbd73c181f03dd07a8", [277]],
+         ["91e04b24f81af8da8e9db01252e17432c5c52193baf57080f042c678560c5e98", [273]],
          ["f37dd74e8b73255d07d417a456ce96994175002b71be6a084bc652d113c54882", [330]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
@@ -24608,8 +24608,8 @@
     "src/kernel/drivers/video/cirrus/driver.c": [
       {"action": "move", "folders": ["SETTINGS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["aa62ab8e3f152aed8be56a5c72f4e9b7cdc61f9c10447cd3c45e4735e00a5e6f", [202]],
-         ["b3c99f581eedafa685fc6521032e25820f460ecd61c8deec969f3feedb98b53f", [207]],
+         ["03bf3b9b80c92592dd1cc3104376249d545b97fc933116bbd73c181f03dd07a8", [209]],
+         ["91e04b24f81af8da8e9db01252e17432c5c52193baf57080f042c678560c5e98", [204]],
          ["f0907151be4314c3e5b87d796a48abde9b660b62aab5eebb0c38cc90f4760204", [263]]
        ]},
       {"action": "reference", "folders": ["SYSTEM"],
@@ -24796,7 +24796,7 @@
     "src/kernel/drivers/video/native.c": [
       {"action": "move", "folders": ["SETTINGS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["950eb7e93184e3093ac7aa7f05e0194121f3aaadbb08ebb3e633978dcae802b0", [210]]
+         ["44afd82b10de836b526b358cbe8be7b1521bd61f01e27279e901b2b71e78c35b", [212]]
        ]}
     ],
     "src/kernel/drivers/video/neomagic/driver.c": [
@@ -25089,8 +25089,8 @@
     "src/kernel/drivers/video/s3legacy/driver.c": [
       {"action": "move", "folders": ["SETTINGS"],
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
-         ["1e1e18c24fd81a6e5a71e6517481eb969c3fb552ae42eaa8e3fea991ff99940f", [38]],
-         ["319728357bc849f2a14ed2016fb8652b9b9711f82999f6d524a98f0b2c1ab389", [43]]
+         ["2666b1f09922efdb634d86809f3b63d7bd3b771fcd011850904e58bb8ea83841", [40]],
+         ["899819e4c6eb637f2e2f14ee680605ea3cf5a55b892ecd377d1f34e593499b8c", [45]]
        ]}
     ],
     "src/kernel/drivers/video/s3legacy/platform.c": [

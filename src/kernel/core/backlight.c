@@ -6,6 +6,7 @@
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/uaddr.h>
+#include <ciuki/session_events.h>
 
 static struct backlight_method method;
 static bool registered;
@@ -14,6 +15,17 @@ static struct ciuki_backlight record = {
     .current = CIUKI_POWER_UNKNOWN, .requested = CIUKI_POWER_UNKNOWN,
     .ac_level = CIUKI_POWER_UNKNOWN, .battery_level = CIUKI_POWER_UNKNOWN, .percent = CIUKI_POWER_UNKNOWN,
 };
+
+/* fx-idlework2: the /dev/session backlight serial moves when the record
+ * changed apart from its own sequence (a firmware key, a SET's result, the
+ * method coming or going), so the desktop's brightness OSD follows the Fn
+ * keys without its former 200 ms poll. */
+static void published(void) { if (session_event_signal) session_event_signal(SESSION_BACKLIGHT); }
+static bool record_differs(struct ciuki_backlight before)
+{
+    before.sequence = record.sequence;
+    return memcmp(&before, &record, sizeof(before)) != 0;
+}
 
 static const char *name(uint32_t m)
 { return m == CIUKI_BACKLIGHT_ACPI ? "acpi" : m == CIUKI_BACKLIGHT_THINKPAD ? "thinkpad-nvram" : "none"; }
@@ -34,6 +46,7 @@ void backlight_reset(void)
         .battery_level = CIUKI_POWER_UNKNOWN, .percent = CIUKI_POWER_UNKNOWN,
         .changes = changes, .sequence = sequence + 1};
     irq_restore(f);
+    published();
 }
 
 static void log_method(const struct backlight_method *m)
@@ -62,6 +75,7 @@ int backlight_register(const struct backlight_method *m)
     }
     irq_restore(f);
     if (e) { klog("[backlight] method=%s refused reason=busy owner=%s", name(m->method), name(method.method)); return e; }
+    published();
     log_method(m);
     return 0;
 }
@@ -78,7 +92,7 @@ int backlight_enable_set(uint32_t which, int (*request)(void *, uint32_t), void 
         now = method;
     } else if (!e) e = -EALREADY;
     irq_restore(f);
-    if (!e) log_method(&now);
+    if (!e) { published(); log_method(&now); }
     return e;
 }
 
@@ -96,6 +110,7 @@ void backlight_report(uint32_t which, uint32_t value, bool requested, int error)
 {
     uint32_t f = irq_save();
     if (!registered || method.method != which) { irq_restore(f); return; }
+    struct ciuki_backlight previous = record;
     uint32_t before = record.current;
     int i = value == CIUKI_POWER_UNKNOWN ? -1 : backlight_index(&method.levels, value);
     /* A value outside the levels (a buggy _BQC) is shown as the nearest. */
@@ -107,7 +122,9 @@ void backlight_report(uint32_t which, uint32_t value, bool requested, int error)
     else if (before != CIUKI_POWER_UNKNOWN && index != before) record.changes++;
     record.sequence++;
     uint32_t changes = record.changes;
+    bool differs = record_differs(previous);
     irq_restore(f);
+    if (differs) published();
     if (index != before || error)
         klog("[backlight] level=%u value=%u percent=%u source=%s error=%d changes=%u", index, value,
              record.percent, requested ? "set" : before == CIUKI_POWER_UNKNOWN ? "initial" : "firmware", error, changes);
@@ -128,9 +145,11 @@ int backlight_set_index(uint32_t index)
     if (!e) { record.flags |= CIUKI_BACKLIGHT_PENDING; record.requested = index; record.sequence++; }
     irq_restore(f);
     if (e) return e;
+    published();
     e = m.request(m.ctx, index);
     if (e) {
         f = irq_save(); record.flags &= ~CIUKI_BACKLIGHT_PENDING; record.error = e; irq_restore(f);
+        published();
         klog("[backlight] set level=%u refused error=%d", index, e);
     }
     return e;

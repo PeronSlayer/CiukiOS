@@ -19,6 +19,12 @@ extern void proc_update_image_used(struct process *,const char *) __attribute__(
 /* fx-dllcache (imagecache.c); weak for the fixtures linking this file alone. */
 extern int w32_image_cache_headers(struct process *, const char *, uint32_t *, uint32_t *, uint32_t *) __attribute__((weak));
 extern int w32_image_cache_image(struct process *, uint32_t, uint32_t, uint32_t *, uint32_t) __attribute__((weak));
+/* fx-dllcache2 (imagecache.c); weak as above. */
+extern int w32_image_cache_exec_open(struct px_node *, const struct security_subject *, const char *,
+                                     struct ciuki_file *) __attribute__((weak));
+extern bool w32_image_cache_source_held(const struct process *) __attribute__((weak));
+extern int w32_image_cache_source_headers(struct process *, uint32_t *, uint32_t *, uint32_t *) __attribute__((weak));
+extern int w32_image_cache_source_open(struct process *, const char *, struct ciuki_file *) __attribute__((weak));
 /* Every image/DLL open is authorized as the loading process (READ|EXEC on
  * the resolved object) before a snapshot exists. */
 int w32_loader_open(struct process *p, const char *name, struct ciuki_file *out) {
@@ -30,6 +36,28 @@ int w32_loader_open(struct process *p, const char *name, struct ciuki_file *out)
     if (err)
         return err;
     if(proc_update_image_used)proc_update_image_used(p,path);
+    if (file_image_open_as)
+        return file_image_open_as(p->cwd, p->subject, path, false, out);
+    return ops->open(p->cwd, path, out);
+}
+/* fx-dllcache2: the same open for an image a spawn will run (Win32
+ * CreateProcess and its search path, the DOS agent): resolved and
+ * authorized identically, served from the image cache when its content
+ * version is cached (see imagecache.c), else the snapshot as before. */
+int w32_loader_exec_open(struct process *p, const char *name, struct ciuki_file *out) {
+    const struct ciuki_file_ops *ops = proc_get_file_ops();
+    if (!w32_image_cache_exec_open)
+        return w32_loader_open(p, name, out);
+    if (!ops)
+        return -ENOENT;
+    char path[CIUKI_PATH_MAX];
+    int err = loader_native_path(p, name, path);
+    if (err)
+        return err;
+    if(proc_update_image_used)proc_update_image_used(p,path);
+    err = w32_image_cache_exec_open(p->cwd, p->subject, path, out);
+    if (err != -ENOSYS)
+        return err;
     if (file_image_open_as)
         return file_image_open_as(p->cwd, p->subject, path, false, out);
     return ops->open(p->cwd, path, out);
@@ -184,17 +212,49 @@ uint32_t w32_loader_call(struct proc_thread *t, struct ciuki_w32_loader_args *a)
     } while (path[n++] && n < sizeof(path));
     if (path[n - 1])
         return W32_STATUS_INVALID_PARAMETER;
-    /* fx-dllcache: before the retained source, which only OPEN consumes. */
+    bool source_name = !strncmp(path, p->w32_source_name, sizeof(p->w32_source_name));
     if (a->action == W32_LDR_HEADERS) {
+        /* fx-dllcache2: the image path while the spawn's source is retained
+         * binds exactly that source: a retained snapshot through OPEN
+         * (NOT_IMPLEMENTED sends the loader there), a retained cache entry
+         * here, once, re-authorized as OPEN re-authorizes the snapshot. */
+        if (source_name && p->w32_source)
+            return W32_STATUS_NOT_IMPLEMENTED;
         char native[CIUKI_PATH_MAX];
         err = loader_native_path(p, path, native);
         if (!err && proc_update_image_used) proc_update_image_used(p, native);
+        if (!err && source_name && w32_image_cache_source_held && w32_image_cache_source_held(p)) {
+            err = file_image_authorize ? file_image_authorize(p->cwd, p->subject, native) : 0;
+            if (!err)
+                err = w32_image_cache_source_headers(p, &a->address, &a->bytes, &a->source);
+            return w32_status(err);
+        }
         if (!err)
             err = w32_image_cache_headers ? w32_image_cache_headers(p, native, &a->address, &a->bytes, &a->source)
                                           : -ENOSYS;
         return w32_status(err);
     }
-    if (p->w32_source && !strncmp(path, p->w32_source_name, sizeof(p->w32_source_name))) {
+    if (!p->w32_source && source_name && w32_image_cache_source_held && w32_image_cache_source_held(p)) {
+        /* fx-dllcache2: OPEN of the image path while a cached source is
+         * retained: the file only if it is still that version. */
+        char native[CIUKI_PATH_MAX];
+        struct ciuki_file file = {0};
+        err = loader_native_path(p, path, native);
+        if (!err && proc_update_image_used) proc_update_image_used(p, native);
+        if (!err) err = w32_image_cache_source_open(p, native, &file);
+        if (err)
+            return w32_status(err);
+        uint32_t address = 0;
+        err = w32_loader_snapshot(p, &file, &address);
+        if (file.close)
+            file.close(file.cookie);
+        if (err)
+            return w32_status(err);
+        a->address = address;
+        a->bytes = file.bytes;
+        return loader_cost_open(p, file.bytes, cost_start);
+    }
+    if (p->w32_source && source_name) {
         /* sec-k03: the retained source snapshot is bytes, not a grant: the
          * path is authorized again as this process before it is handed out. */
         char native[CIUKI_PATH_MAX];

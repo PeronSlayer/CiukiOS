@@ -214,6 +214,11 @@ struct vfs_hold_info {
     char site[12];
     uint32_t read_bytes,cache_hits,chain_steps,fat_reads; /* caller's work in this hold segment */
     uint32_t started;
+    /* fx-syswait: the holder's own CPU and blocked time (fs_task_clock):
+     * readings while the hold runs, deltas in a published record. The rest
+     * of the hold (ms - cpu_ms - blocked_ms) the holder was ready but not
+     * running: preempted or starved while other tasks queued behind it. */
+    uint32_t cpu_ms, blocked_ms;
     bool file_read; /* diagnostic covers a private file read, not a drive reservation */
     uint8_t attribution; /* explicit operation/site; fallback text is not a tag */
 };
@@ -500,6 +505,10 @@ int vfs_dir_walk_locked(struct vfs *, struct fat_volume *, uint32_t dir, const c
 int vfs_chain_clusters_locked(struct vfs *, struct fat_volume *, uint32_t first, uint32_t *clusters);
 /* f3-51c write generation of a file location (identity lock taken). */
 uint64_t vfs_change_generation(struct vfs *, struct fat_volume *, uint32_t parent, uint32_t index);
+/* fx-dllcache2: change generation of a directory (first cluster; the FAT32
+ * root as 0 or its cluster): grows with every create, rename, unlink or
+ * write of an entry in it, never decreases (identity lock taken). */
+uint64_t vfs_directory_generation(struct vfs *, struct fat_volume *, uint32_t directory);
 /* fx-gap61 w32r3: watch the FAT directory `dir` (0 or the root cluster = the
  * root; a cluster otherwise). Namespace held and the volume reserved (the
  * subtree is read here). Fails -FS_ENOSPC at VFS_WATCH_OWNER watches of one

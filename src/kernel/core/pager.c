@@ -748,11 +748,27 @@ void pager_wake(void)
 {
     if (pager.workers) kwait_wake_irq(&pager.work, false);
 }
+/* fx-idlework: the record repeats only what changed. An idle store printed
+ * the same all-zero line every 30 s, a protected boot-log line, so each one
+ * was its own disk write; unchanged counters wait for a 10 min heartbeat. */
+#define RECORD_IDLE_MS 600000u
+static bool record_same(const struct pager_stats *a, const struct pager_stats *b)
+{
+    return a->state == b->state && a->extents == b->extents && a->capacity == b->capacity && a->free == b->free &&
+           a->used == b->used && a->reserved == b->reserved && a->bad == b->bad && a->pageouts == b->pageouts &&
+           a->pageins == b->pageins && a->prewrites == b->prewrites && a->clean_discards == b->clean_discards &&
+           a->write_errors == b->write_errors && a->read_errors == b->read_errors &&
+           a->order_violations == b->order_violations && a->max_out_us == b->max_out_us && a->max_in_us == b->max_in_us;
+}
 void pager_poll(uint64_t now)
 {
+    static struct pager_stats printed;
+    static uint64_t printed_at;
     if (!pager.backend || (pager.last_record && now - pager.last_record < RECORD_MS)) return;
     pager.last_record = now ? now : 1;
     struct pager_stats s; pager_snapshot(&s);
+    if (printed_at && record_same(&s, &printed) && now - printed_at < RECORD_IDLE_MS) return;
+    printed = s; printed_at = now ? now : 1;
     klog("[pager] stats state=%u extents=%u capacity=%u free=%u used=%u reserved=%u bad=%u out=%llu in=%llu pre=%llu clean=%llu err=%llu/%llu viol=%u max_us=%u/%u",
          s.state, s.extents, s.capacity, s.free, s.used, s.reserved, s.bad,
          (unsigned long long)s.pageouts, (unsigned long long)s.pageins, (unsigned long long)s.prewrites,

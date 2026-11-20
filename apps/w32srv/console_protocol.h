@@ -8,6 +8,12 @@
 /* Native desktop enrollment: two words {magic, version=1}, one channel FD.
  * Only the kernel-attested desktop PID may replace the notification sink. */
 #define W32C_WATCH_MAGIC 0x57433332u
+/* fx-idlework: a one-word message on the same channel telling the desktop
+ * that an end-session request (ExitWindowsEx, InitiateSystemShutdown) is
+ * waiting for its W32R_SHUTDOWN_POLL. Windows 98 starts the end-session
+ * inside the call; the desktop no longer polls the service every 500 ms to
+ * find out. */
+#define W32C_WATCH_SESSION 0x57435353u
 enum {
   W32C_ALLOC = 1,
   W32C_ATTACH,

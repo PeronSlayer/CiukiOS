@@ -514,6 +514,52 @@ static void cow_protect_interleave(void)
     if (page && (*page & PTE_SHARED))
         CHECK(!(*page & PTE_W));
 }
+/* fx-syswait: a blocked Win32 wait is woken only by its own outcome (an
+ * object it names, its thread's timer APC) or by a timer arming, never by
+ * every change anywhere, and another thread's or an unwaited timer does not
+ * bound its deadline (T23 run d040c98b: 1 s WaitForSingleObject timeouts
+ * with 300-700 ms of non-blocked time, 4,700 switches a second). */
+static struct proc_thread *wake_thread;
+static uint32_t wake_target, wake_unrelated, wake_timer;
+static uint64_t wake_deadline;
+static unsigned wake_step;
+static void wait_wake_block(struct kwait *q, bool (*p)(void *), void *arg, uint64_t deadline)
+{
+    CHECK(q == &object_waits && q != &w32_changed && deadline == wake_deadline);
+    struct ciuki_w32_object_args a = { .action = W32_OBJ_SET, .handle = wake_unrelated };
+    if (wake_step == 0) {
+        /* An unrelated event and an unrelated wake of the shared queue: still blocked. */
+        CHECK(!w32_object_call(wake_thread, &a) && !a.error && !p(arg));
+        w32_changed_wake();
+        CHECK(!p(arg));
+        /* Arming a timer (here one this wait does not name): one wake to recompute the deadline. */
+        int64_t relative = -10000; uint64_t due = (uint64_t)relative;
+        a = (struct ciuki_w32_object_args) { .action = W32_OBJ_TIMER_SET, .handle = wake_timer,
+            .value = (uint32_t)due, .maximum = (uint32_t)(due >> 32) };
+        CHECK(!w32_object_call(wake_thread, &a) && !a.error && p(arg));
+    } else if (wake_step == 1) {
+        /* The armed timer is not this wait's: its due time (1 ms) is not the deadline. */
+        a.handle = wake_target;
+        CHECK(!w32_object_call(wake_thread, &a) && !a.error && p(arg));
+    } else CHECK(false);
+    wake_step++;
+}
+static void test_wait_wakes(struct proc_thread *t, uint32_t timer)
+{
+    struct process *p = t->process;
+    wake_thread = t; wake_timer = timer; wake_step = 0;
+    wake_target = object_create(t, W32_OBJ_EVENT, 0, 0);
+    wake_unrelated = object_create(t, W32_OBJ_EVENT, 0, 0);
+    CHECK(!ua_write(p->memory, t->teb + 128, &wake_target, 4));
+    struct ciuki_w32_wait_args w = { .handles = t->teb + 128, .count = 1, .timeout = 10 };
+    wake_deadline = g_ticks + 10;
+    on_kwait_block = wait_wake_block;
+    CHECK(!w32_wait_call(t, &w) && !w.error && w.result == 0 && wake_step == 2);
+    on_kwait_block = 0;
+    struct ciuki_w32_object_args a = { .action = W32_OBJ_TIMER_CANCEL, .handle = timer };
+    CHECK(!w32_object_call(t, &a) && !a.error);
+    puts("fx-syswait w32 waits: unrelated change no wake, timer arming wakes, foreign timer not a deadline, own object wakes PASS");
+}
 static void test_objects_sections(void)
 {
     const uint32_t operations[]
@@ -861,6 +907,9 @@ static void test_objects_sections(void)
     g_ticks++;
     w32_timer_poll();
     CHECK(w32_wait_try(t, &timer, 1, false, 0) == 0);
+    a = (struct ciuki_w32_object_args) { .action = W32_OBJ_TIMER_CANCEL, .handle = timer };
+    CHECK(!w32_object_call(t, &a) && !a.error);
+    test_wait_wakes(t, timer);
     struct ciuki_w32_section_args sec
         = { .kind = W32_SEC_PAGEFILE, .bytes = 131072, .protect = W32_PAGE_READWRITE };
     CHECK(!w32_section_call(t, &sec) && !sec.error);
