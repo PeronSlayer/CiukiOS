@@ -111,9 +111,27 @@ copy is read back only when presentation needs the CPU (scaling, gamma,
 conversion). A job whose first engine operation overwrites a non-resident
 attachment completely (a full clear, or the copy into the linear target)
 uploads nothing: a frame that starts with a full clear never transfers the
-previous contents. Guards are checked completely on every download, every
-qualification read and every native scanout source; each COPY job (one per
-presented frame) samples every 256th byte of each guard page.
+previous contents. Guards are checked completely on every download and
+every qualification read; each COPY job (one per presented frame) samples
+every 256th byte of each guard page. Amendment fx-glperf (2026-11-20): the
+native scanout source is sampled at the same density as the Mesa lease
+presentation (fx-q3mesa3, `sampled_guards`), not read completely. The
+scanout copy only reads its source; that source was sampled by the COPY job
+of the same frame, and its full pages are still read by every download. T23
+b768d41c measured the native full-screen presentation at 10.7 ms per frame
+(`[display] present ... us=10748`) with 2048 uncached guard reads inside it.
+
+**Wire staging (fx-glperf).** A `CIUKI_R3D_PRESENT` record carries no
+payload: the caller no longer allocates and zeroes a `width*height*4`
+staging area (3 MiB at 1024x768) for it. The display worker allocates that
+area only when the presenter refuses the direct GPU path (gamma, scaling,
+format) and the frame must be read back. The native render3d client's wire
+job and payload arena (at most 320 KiB) is retained between calls for the
+same process and generation while that process owns a live context, as the
+DRM client's arena already was; it stays charged to `R3D_RAM_LIMIT`.
+T23 b768d41c (gfxdemo, 1024x768 lease): 236 of 261 kernel samples per second
+were in page `c0520000` of build 1db8490e295f (`memmove`, `memset`,
+`memcmp`, `strlen`), from two 3 MiB zero fills per SwapBuffers.
 
 Runtime CPU transfers (a job's uploads, one download) keep the job's
 `drawing` claim and `accel_inflight` and yield only the presenter mutex every

@@ -16,7 +16,7 @@ struct wire_job {
     uint32_t capacity;
 };
 static struct wire_job *pending, *staging;
-static struct wire_job *idle_job; /* one charged arena, only for a live DRM lease */
+static struct wire_job *idle_job; /* one charged arena, a live DRM lease or render3d client */
 /* Static queue outlives a killed caller's stack waiter and cleanup hook. */
 static struct kwait job_completions;
 static struct render3d_service *service;
@@ -60,14 +60,24 @@ static uint64_t now(void *ctx) { (void)ctx; return g_ticks*1000; }
 static void pause_ms(void *ctx) { (void)ctx; task_sleep_ms(1); }
 static bool job_done(void *arg) { return ((struct wire_job *)arg)->done; }
 extern bool display_present_drm_live(uint32_t,uint32_t,uint32_t);
+/* fx-glperf: the native render3d client (gfxdemo, opengl32 over render3d)
+ * makes 8-9 wire calls per frame (SUBMIT x3-4 of 28 KiB, WAIT x4, PRESENT).
+ * Each used to allocate, zero and free a job page and a contiguous payload
+ * run; its retained arena now circulates like the DRM client's. The arena
+ * stays charged to the same R3D_RAM_LIMIT ledger and belongs to one pid. */
+#define WIRE_ARENA_RETAIN 327680u
+static bool retainable(const struct wire_job *j)
+{
+    if (!service || service->quarantined || j->capacity>WIRE_ARENA_RETAIN) return false;
+    if (j->args.action==CIUKI_R3D_DRM) return service->admission && drm_client_owned(service,j->process);
+    return render3d_client_owned(service,j->process);
+}
 static void drop(struct wire_job *j)
 {
     uint32_t flags=irq_save();
     bool last=!--j->refs;
     if (!last) { irq_restore(flags); return; }
-    if (!idle_job && j->done && !j->error && j->args.action==CIUKI_R3D_DRM &&
-        j->capacity<=327680 && service && service->admission && !service->quarantined &&
-        drm_client_owned(service,j->process)) {
+    if (!idle_job && j->done && !j->error && retainable(j)) {
         idle_job=j; irq_restore(flags); return;
     }
     irq_restore(flags);
@@ -82,13 +92,27 @@ static void idle_trim(void)
     struct wire_job *j=idle_job; idle_job=0;
     irq_restore(flags);
     if (!j) return;
-    bool keep=service && service->admission && !service->quarantined &&
-        drm_client_owned(service,j->process) &&
-        display_present_drm_live(j->process,j->args.token,j->args.generation);
+    struct process *owner=proc_find(j->process);
+    bool keep=retainable(j) && owner && owner->state==PROC_LIVE &&
+        (j->args.action!=CIUKI_R3D_DRM ||
+         display_present_drm_live(j->process,j->args.token,j->args.generation));
     flags=irq_save();
     if (keep && !idle_job) { idle_job=j; j=0; }
     irq_restore(flags);
     if (j) { rfree(0,j->data); rfree(0,j); }
+}
+/* fx-glperf: PRESENT staging, allocated by the worker only when the
+ * presenter needs the CPU copy (render3d_transport_dispatch). The job owns
+ * it like any payload; drop frees it (its size is never retained). */
+static void *present_scratch(void *ctx,uint32_t bytes)
+{
+    struct wire_job *j=ctx;
+    if (bytes>j->capacity) {
+        void *larger=ralloc(0,bytes);
+        if (!larger) return 0;
+        rfree(0,j->data); j->data=larger; j->capacity=bytes;
+    }
+    return j->data;
 }
 static void cleanup(void *arg)
 {
@@ -234,7 +258,8 @@ void w32_render3d_poll(void)
                 e=display_present_drm_control(service,j->process,&j->args,j->data,j->args.bytes,drm_worker_dispatch);
             else {
                 struct render3d_transport t={service,service,display_present_render3d};
-                e=render3d_transport_dispatch(&t,j->process,&j->args,j->data,j->args.bytes);
+                e=render3d_transport_dispatch_staged(&t,j->process,&j->args,
+                    j->args.action==CIUKI_R3D_PRESENT ? 0 : j->data,j->args.bytes,present_scratch,j);
             }
         }
         p=proc_find(j->process);
@@ -295,8 +320,9 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
     }
     struct wire_job *j=0;
     uint32_t take_flags=irq_save();
-    if (a->action==CIUKI_R3D_DRM && idle_job && idle_job->process==t->process->pid &&
-        idle_job->args.token==a->token && idle_job->args.generation==a->generation) {
+    if (idle_job && idle_job->process==t->process->pid && idle_job->args.generation==a->generation &&
+        (a->action==CIUKI_R3D_DRM)==(idle_job->args.action==CIUKI_R3D_DRM) &&
+        (a->action!=CIUKI_R3D_DRM || idle_job->args.token==a->token)) {
         j=idle_job; idle_job=0;
     }
     irq_restore(take_flags);
@@ -318,13 +344,15 @@ uint32_t w32_render3d_call(struct proc_thread *t,struct ciuki_w32_render3d_args 
     int e=staging ? -EAGAIN : 0;
     if (!e) staging=j;
     irq_restore(flags);
-    if (!e && a->bytes) {
+    /* fx-glperf: PRESENT carries no payload; the worker stages a frame
+     * only for the CPU presentation path (present_scratch). */
+    if (!e && a->bytes && a->action!=CIUKI_R3D_PRESENT) {
         if (a->bytes>j->capacity) {
             void *larger=ralloc(0,a->bytes);
             if (!larger) e=-ENOMEM;
             else { rfree(0,j->data); j->data=larger; j->capacity=a->bytes; }
         }
-        if (!e && (output || a->action==CIUKI_R3D_PRESENT)) memset(j->data,0,a->bytes);
+        if (!e && output) memset(j->data,0,a->bytes);
         else if (!e) e=ua_read(t->process->memory,j->data,a->address,a->bytes);
     }
     flags=irq_save();
