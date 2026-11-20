@@ -932,11 +932,29 @@ static void costs(bool bench)
 static unsigned dac_calls, dac_first, dac_count;
 static uint8_t dac_table[256*4];
 static int dac_error;
+/* fx-ddraw8b: SetEntries calls of other threads that arrive while this DAC
+ * load runs (the VBE call sleeps in the BIOS VM; the lease lock is free). */
+static bool dac_nested;
+static struct proc_thread second_thread={.process=&other};
+static void nested_palette(unsigned first, unsigned count, uint32_t value)
+{
+    for (unsigned i=0;i<count;i++) memcpy(user+i*4,&value,4);
+    struct ciuki_w32_display_args q={.action=W32_DISPLAY_PALETTE,.pid=other.pid,.token=held.token,
+        .generation=held.generation,.address=0,.first=first,.count=count};
+    unsigned before=dac_calls;
+    w32_display_call(&second_thread,&q);
+    assert(!q.error && dac_calls==before); /* widened the dirty range, no load of its own */
+}
 int biosvm_video_palette(unsigned first, unsigned count, const uint8_t *bgr0)
 {
     assert(first<256 && count && count<=256-first && bgr0);
     dac_calls++; dac_first=first; dac_count=count;
     memcpy(dac_table+first*4,bgr0,count*4);
+    if (dac_nested) {
+        dac_nested=false;
+        nested_palette(16,1,0x0a0b0c); /* the same entry again: the later value must win */
+        nested_palette(200,2,0x112233);
+    }
     return dac_error;
 }
 static void indexed_lease(void)
@@ -972,9 +990,35 @@ static void indexed_lease(void)
     for (unsigned y=0;y<480;y++)
         for (unsigned x=0;x<640;x++)
             if (y>=10 && y<40 && x>=20 && x<60) assert(f->mapped[(size_t)y*640+x]==user_frame[(size_t)y*640+x]);
+    /* fx-ddraw8b: two SetEntries of other threads arrive during this load.
+     * They load nothing themselves; the running loader takes the union of
+     * their entries on its next pass, from the current table, so the DAC
+     * ends with the latest colours in update order. */
+    entries[16]=0x405060; memcpy(user,&entries[16],4);
+    q=(struct ciuki_w32_display_args){.action=W32_DISPLAY_PALETTE,.pid=other.pid,.token=held.token,
+        .generation=held.generation,.address=0,.first=16,.count=1};
+    unsigned before=dac_calls; dac_nested=true;
+    w32_display_call(&game_thread,&q);
+    assert(!q.error && dac_calls==before+2 && dac_first==16 && dac_count==186);
+    assert(dac_table[16*4]==0x0c && dac_table[16*4+1]==0x0b && dac_table[16*4+2]==0x0a);
+    assert(dac_table[201*4]==0x33 && dac_table[201*4+2]==0x11 && !game_thread.cleanup && !second_thread.cleanup);
+    assert(dac_loads>=5 && !dac_loading && dac_dirty_first==256 && !dac_dirty_end);
+    /* Host cost of one kernel palette call per fade step (copy, table, DAC
+     * entries; the DAC load itself is the fixture's). */
+    struct timespec t0,t1; unsigned steps=256;
+    for (unsigned n=1;n<=256;n+=255) {
+        q.first=0; q.count=n; before=dac_calls;
+        timespec_get(&t0,TIME_UTC);
+        for (unsigned i=0;i<steps;i++) w32_display_call(&game_thread,&q);
+        timespec_get(&t1,TIME_UTC);
+        assert(dac_calls==before+steps);
+        printf("COST fx-ddraw8b kernel palette call count=%u: host_ns=%.0f dac_loads_per_call=1 vbe_4f09_per_call=1\n",n,
+               ((t1.tv_sec-t0.tv_sec)*1e9+(t1.tv_nsec-t0.tv_nsec))/steps);
+    }
     unlease(); lease_extra=0;
     puts("PASS fx-ddraw8 640x480x8 INDEX8 lease on the 8-bpp mode: indices copied unchanged (full and damaged frames), "
          "SetEntries -> one DAC load of the changed entries, no repaint for a palette change, refused load kept the table");
+    puts("PASS fx-ddraw8b concurrent SetEntries during a DAC load: no own load, merged into the running loader's next pass, latest colours in update order");
 }
 int main(int argc, char **argv)
 {

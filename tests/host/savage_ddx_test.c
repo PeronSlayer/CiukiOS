@@ -38,6 +38,11 @@ struct model {
     uint32_t mmio[0x80000/4];
     uint8_t cr[2][256], sr[256], ci, si, misc, enable;
     uint8_t dac[768]; unsigned dac_write; /* fx-q3front: the CLUT the DDX loads */
+    /* fx-ddraw8b: the DAC read index (3C7h/3C9h), a DAC that keeps six bits
+     * per component unless SR1B bit 4 selects the 8-bit CLUT, a part whose
+     * SR1B bit 4 does not stick (six-bit DAC only), and a broken read-back
+     * for the qualification failure case. */
+    unsigned dac_read; bool dac_read_broken, dac_six_only; unsigned dac_entry_writes;
     bool expanded, frozen_status, fail_unmap, fail_save, gate_mmio, mmio_was_enabled;
     uint64_t delay;
 };
@@ -62,6 +67,7 @@ static uint8_t vin(struct model *m,unsigned p)
     case 0x3d4:case 0x3b4:return m->ci;
     case 0x3d5:case 0x3b5:return m->cr[iga(m)][m->ci];
     case 0x3da:case 0x3ba:if (!m->frozen_status) m->status^=9;return (uint8_t)m->status;
+    case 0x3c9:{uint8_t v=m->dac_read_broken?0:m->dac[m->dac_read%768u];m->dac_read=(m->dac_read+1)%768u;return v;}
     default:return 0;
     }
 }
@@ -71,9 +77,11 @@ static void vout(struct model *m,unsigned p,uint8_t v)
     case 0x3c3:m->enable=v;break;
     case 0x3c2:m->misc=v;break;
     case 0x3c4:m->si=v;break;
-    case 0x3c5:m->sr[m->si]=v;break;
+    case 0x3c5:m->sr[m->si]=(m->si==0x1b && m->dac_six_only)?(uint8_t)(v&~0x10):v;break;
     case 0x3c8:m->dac_write=v*3u;break;
-    case 0x3c9:m->dac[m->dac_write%768u]=v;m->dac_write=(m->dac_write+1)%768u;break;
+    case 0x3c7:m->dac_read=v*3u;break;
+    case 0x3c9:m->dac[m->dac_write%768u]=(m->sr[0x1b]&0x10)?v:(uint8_t)(v&0x3f);m->dac_write=(m->dac_write+1)%768u;
+        m->dac_entry_writes++;break;
     case 0x3d4:case 0x3b4:m->ci=v;break;
     case 0x3d5:case 0x3b5:m->cr[iga(m)][m->ci]=v;if(m->ci==0x40 && (v&1))m->mmio_was_enabled=true;break;
     }

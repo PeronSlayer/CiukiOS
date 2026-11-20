@@ -726,6 +726,107 @@ HICON W32API CreateIconFromResource(const uint8_t *bits, DWORD size, BOOL icon,
                                     DWORD version) {
   return CreateIconFromResourceEx(bits, size, icon, version, 0, 0, 0);
 }
+/* fx-ddraw8b: CopyImage(IMAGE_BITMAP, LR_CREATEDIBSECTION) as Wine 10.0
+ * dlls/user32/cursoricon.c CopyImage: the copy is a DIB section. A DIB
+ * section source keeps its own header (depth, colour table or masks); any
+ * other source gets a BI_RGB header of its depth and GetDIBits' table. The
+ * size is cx x cy (zero: the source's). The pixels are copied with
+ * GetDIBits/StretchDIBits (HALFTONE above 1 bpp; the source may be
+ * selected in a DC) when the source is a DIB section, monochrome or of the
+ * display's depth; otherwise the section is left as created, as Wine does.
+ * Microsoft CopyImage: LR_CREATEDIBSECTION "...the new image [is] a DIB
+ * section bitmap rather than a compatible bitmap"; LR_MONOCHROME is
+ * ignored with it. */
+#define U32_LR_CREATEDIBSECTION 0x2000u
+static HANDLE copy_section(const struct u32_graphics *g, HANDLE h, int cx, int cy,
+                           UINT flags) {
+  /* DIBSECTION (w32/gdi32.h layout: 84 bytes on the i686 target; the host
+   * model's pointers widen it, so the record is declared, not counted). */
+  struct {
+    struct { int32_t type, width, height, pitch; uint16_t planes, bpp; void *bits; } bm;
+    uint8_t bmih[40];
+    uint32_t bitfields[3];
+    void *section;
+    uint32_t offset;
+  } ds;
+  w32_fill(&ds, 0, sizeof(ds));
+  int size = g->object(U32_PTR(h), sizeof(ds), &ds);
+  if (size <= 0)
+    return (HANDLE)(uintptr_t)u32_fail(6);
+  if (cx < 0 || cy < 0)
+    return (HANDLE)(uintptr_t)u32_fail(87);
+  if (!g->get_dib_bits || !g->stretch_dib_bits || !g->dib_section || !g->memory_dc)
+    return (HANDLE)(uintptr_t)u32_fail(120);
+  LONG width = ds.bm.width, height = ds.bm.height;
+  unsigned planes = ds.bm.planes, bpp = ds.bm.bpp;
+  if (!cx) cx = (int)width;
+  if (!cy) cy = (int)height;
+  /* BITMAPINFOHEADER and 256 RGBQUADs (or three masks). */
+  uint8_t *bi = u32_alloc(40 + 256 * 4);
+  if (!bi)
+    return (HANDLE)(uintptr_t)u32_fail(8);
+  w32_fill(bi, 0, 40 + 256 * 4);
+  BOOL section = size == (int)sizeof(ds);
+  if (section)
+    w32_copy(bi, ds.bmih, 40);
+  else {
+    w32_put32(bi, 40);
+    w32_put16(bi + 12, (uint16_t)planes);
+    w32_put16(bi + 14, (uint16_t)bpp);
+  }
+  w32_put32(bi + 4, (DWORD)cx);
+  w32_put32(bi + 8, (DWORD)cy);
+  /* A BI_BITFIELDS source's own masks follow the header (Wine's GetDIBits
+   * writes them there); the colour table comes from GetDIBits. */
+  BOOL masks = section && w32_u32(bi + 16) == 3;
+  if (masks)
+    w32_copy(bi + 40, ds.bitfields, 12);
+  DWORD dc = g->memory_dc(0);
+  if (dc)
+    g->get_dib_bits(dc, U32_PTR(h), 0, (UINT)height, 0, bi, 0);
+  if (masks)
+    w32_copy(bi + 40, ds.bitfields, 12);
+  void *bits = 0;
+  DWORD copy = dc ? g->dib_section(dc, bi, 0, &bits, 0, 0) : 0;
+  if (copy) {
+    int display = 0;
+    if (g->display_dc && g->device_caps) {
+      DWORD screen = g->display_dc();
+      if (screen) {
+        display = g->device_caps(screen, 12); /* BITSPIXEL */
+        g->delete_dc(screen);
+      }
+    }
+    if (section || bpp == 1 || (int)bpp == display) {
+      if (bpp > 1 && g->stretch_mode)
+        g->stretch_mode(dc, 4); /* HALFTONE */
+      w32_put32(bi + 4, (DWORD)width);
+      w32_put32(bi + 8, (DWORD)height);
+      w32_put32(bi + 20, 0);
+      w32_put32(bi + 32, 0);
+      w32_put32(bi + 36, 0);
+      g->get_dib_bits(dc, U32_PTR(h), 0, (UINT)height, 0, bi, 0); /* biSizeImage */
+      DWORD image = w32_u32(bi + 20);
+      uint8_t *pixels = image ? u32_alloc(image) : 0;
+      if (pixels) {
+        g->get_dib_bits(dc, U32_PTR(h), 0, (UINT)height, pixels, bi, 0);
+        if (masks)
+          w32_copy(bi + 40, ds.bitfields, 12);
+        DWORD old = g->select(dc, copy);
+        g->stretch_dib_bits(dc, 0, 0, cx, cy, 0, 0, (int)width, (int)height, pixels, bi, 0,
+                            0xcc0020u);
+        g->select(dc, old);
+        u32_free(pixels);
+      }
+    }
+    if (flags & 8)
+      g->delete_object(U32_PTR(h));
+  }
+  if (dc)
+    g->delete_dc(dc);
+  u32_free(bi);
+  return copy ? (HANDLE)(uintptr_t)copy : (HANDLE)(uintptr_t)u32_fail(8);
+}
 /* CopyImage: bitmaps are copied through two memory DCs (stretched to cx/cy
  * when given); icons and cursors are duplicated (USER icons are 32x32).
  * LR_COPYDELETEORG (8) deletes the original. */
@@ -743,6 +844,11 @@ HANDLE W32API CopyImage(HANDLE h, UINT type, int cx, int cy, UINT flags) {
   }
   if (type != 0)
     return (HANDLE)(uintptr_t)u32_fail(87);
+  if (flags & U32_LR_CREATEDIBSECTION) {
+    if (!g || !g->object)
+      return (HANDLE)(uintptr_t)u32_fail(6);
+    return copy_section(g, h, cx, cy, flags);
+  }
   struct {
     LONG type, width, height, pitch;
     uint16_t planes, bpp;
