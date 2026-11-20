@@ -123,3 +123,89 @@ Not met: cached folders (25-36 ms, 1.5-2 frames), views (28-41 ms), select one r
 * Whole-window frame cost on the T23 is dominated by the surface upload (7.46 ns/B): a Details list repaint is
   ~7 ms of upload alone. Larger gains need the engine blit/scroll path of the shared deskaccel code (not forked here).
 * `struct files_scan` is 1.48 MB, allocated per scan; its page-fault cost on the T23 is unmeasured.
+
+## Round 2 (filesperf2, 2026-11-20)
+
+Lead decisions applied: (1) cached folders in one frame through the shared accelerated present path,
+changes kept in `apps/files` and the toolkit/text engine; (2) the history is written immediately;
+(3) the folder cache serves every navigation, and an item removed meanwhile gives Windows 98's
+"Cannot find" message and a refresh.
+
+Sources: Microsoft Learn, [LVN_GETDISPINFO](https://learn.microsoft.com/en-us/windows/win32/controls/lvn-getdispinfo)
+and [LVITEM](https://learn.microsoft.com/windows/win32/api/commctrl/ns-commctrl-lvitemw)
+(Explorer's list view asks for an item's text and image only when it draws it, and keeps them with
+LVIF_DI_SETITEM); Microsoft KB 193936,
+[Cannot Find the File 'C:\Windows\Exit to Dos.pif'](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/193/936.HTM)
+(the shell's wording for an item that is gone, "Cannot find the file '...' (or one of its components)...").
+The Windows 98 Resource Kit text (`build/rskt`) has no wording for this dialog (searched for "cannot find").
+
+What changed:
+
+* Row record (`struct files_row`) 2,456 -> 392 bytes (372 on i686): the label and the search location are
+  heap strings present only when shown; the row keeps its icon pointers (looked up again only for rows that
+  can show their own icon when the icon worker publishes). The formatted rows move with a folder into the
+  folder cache, so a revisit formats nothing (the round-1 cache kept the entries only and reformatted 1,103
+  rows on every return).
+* `files_layout` reuses the column widths `files_update` measured while the list shows this window's rows
+  (5 ms of T23 time per layout on C:\WINDOWS\SYSTEM measured the whole list again).
+* Text engine (`apps/desktop/theme.c`): `desk_text_measure_n` and `desk_text_fit_chars` read printable-ASCII
+  advances from a per-thread table keyed by the face and the exact zoom/appearance scale inputs; results are
+  identical (`text_fastpath_test.c`: 7,140 strings measured and fitted against the per-cluster advances, all
+  fonts, text zoom 75-150 %).
+* No Loading frame when the read is fast: a cold folder change keeps the previous rows on screen for up to
+  100 ms (`FILES_LOADING_GRACE_NS`); a slower read then shows Loading... as before.
+* History: the worker publishes the rows first; the record is written on the next turn (`FILES_SAVE_AFTER_NS`,
+  1 ms). The `navigation-completion` frame returns to its pre-round-1 pin (`180f68e0...`): the immediate save
+  creates `System\settings` before that frame again (frame viewed before/after; only the tree scroll-bar thumb
+  differs from the round-1 pin).
+* Per-scan request: the three tree path sets (256 x 1,040 bytes each, copied whole) are heap sets copied by
+  count; `struct files_scan` 1,499,368 -> 703,952 bytes (694,440 on i686). newlib's malloc has no mmap, so a
+  recycled block is cleared in full by calloc and a trimmed top is faulted in again: this halves both.
+* Missing items: no check runs on the UI thread (`files_async_test` models a 25 ms-per-call volume). A file is
+  found gone by its launch (ENOENT at once, or the desktop's DESK_TASK_RESULT), a folder by the worker's read
+  (a folder of the listing, or a kept folder being revalidated); the message is titled with the item's name,
+  names its path, and the folder is read again (F5) or, for a kept folder, its parent is shown.
+* T23 record, one stderr line per folder change (first 64 per window), written when the rows are ready for the
+  frame drawn in the same turn:
+  `[files] folder pid=<pid> rows=<n> cached=<0|1> loading_shown=<0|1> click_to_rows_us=<us>`.
+
+Twin corrections (`files_perf_test.c`): the two thread-CPU clock reads around each listing callback (about 440 ns
+each on this host, a system call) were charged as worker CPU (about 18 ms of the cold SYSTEM figure); their
+measured cost is removed per callback (`clock_probe_ns`). The first frame of a folder change charges only the
+worker I/O and CPU up to the rows' publication (the history save after the rows belongs to the settled figure),
+the table starts after the Computer visit's save, and each operation waits for its own save. PERF lines carry
+`minor_faults` (process, both threads).
+
+Results (ms, T23 model; HEAD twin then this tree's twin, back to back on this shared host, load average 7-9,
+so +-20 %). The HEAD twin still has the clock artefact above and does not count the history save in `settled`.
+
+| operation | first before | first after | settled before | settled after | damage kpx b/a | minor faults b/a |
+|---|---|---|---|---|---|---|
+| navigate C: (cold) | 45.9 | 44.1 | 35.0 | 77.0 | 334/231 | 388/261 |
+| navigate C:\WINDOWS (cold) | 53.1 | 48.5 | 45.0 | 88.1 | 421/273 | 198/236 |
+| navigate C:\WINDOWS\SYSTEM (cold) | 143.0 | 145.4 | 140.0 | 189.5 | 499/258 | 901/667 |
+| back to C:\WINDOWS (cached) | 20.5 | 18.3 | 39.7 | 78.2 | 238/249 | 138/0 |
+| forward to C:\WINDOWS\SYSTEM (cached) | 26.8 | 20.5 | 85.0 | 94.6 | 245/245 | 1/1 |
+| navigate My Documents (cold) | 49.0 | 47.0 | 46.9 | 83.0 | 499/270 | 2/3 |
+| navigate C: (cached) | 20.2 | 19.7 | 27.2 | 63.0 | 244/244 | 1/2 |
+| navigate My Documents (cached) | 18.7 | 20.6 | 38.0 | 79.6 | 244/244 | 1/1 |
+| navigate C:\WINDOWS\SYSTEM (cached) | 26.8 | 20.1 | 73.5 | 101.6 | 271/271 | 0/0 |
+| view Large Icons (SYSTEM) | 22.2 | 18.0 | 58.5 | 54.5 | 230/230 | 1/0 |
+| view List (SYSTEM) | 27.6 | 22.1 | 70.5 | 62.9 | 230/230 | 0/0 |
+| view Details (SYSTEM) | 21.5 | 16.3 | 56.7 | 51.4 | 230/230 | 1/0 |
+| scroll 3 rows (SYSTEM Details) | 4.0 | 4.0 | 3.6 | 3.6 | 27/27 | 0/0 |
+| select one row (click) | 15.2 | 9.7 | 8.0 | 7.3 | 10/10 | 0/0 |
+| sort by Size (header click) | 6.1 | 5.5 | 6.1 | 5.5 | 0/0 | 0/0 |
+| tree expand C:\WINDOWS | 17.3 | 12.9 | 66.7 | 47.1 | 274/274 | 1/0 |
+| menu open (animation) | 3.3 | 4.6 | 3.5 | 4.8 | 0/0 | 0/0 |
+
+PHASE (1,103-row Details): `files_update` 7.02 -> 1.81 ms, `files_layout` 4.87 -> 0.10 ms, render full window
+6.85 -> 6.78, list only 4.20 -> 4.17 (unchanged: glyph rasterisation). An earlier run of this tree at load 4-6
+gave cold SYSTEM 116 ms and cached folders 17.4-19.4 ms. Host minor faults model the guest only roughly (glibc
+raises its mmap threshold after the first free, so repeated requests stop faulting).
+
+Not met: cached folders (18-21 ms, one frame is 16.7), Large Icons/List views (18-22 ms) and cold C:\WINDOWS\SYSTEM
+(116-145 ms). In a cached folder's first frame the list upload alone is about 7 ms (245 kpx x 4 B x 7.46 ns), the
+toolkit render about 6.8 ms (glyph rasterisation, 18 % self in the profile) and the click (request, adoption,
+update) 1.5-3 ms. Cold SYSTEM: the worker's listing, sort and tree (about 30-50 ms modelled) and the first
+formatting of 1,103 rows.

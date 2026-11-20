@@ -41,8 +41,14 @@ struct ns_browser;
 enum { FILES_NET_MAP = 1, FILES_NET_DISCONNECT, FILES_NET_FIND_COMPUTER };
 
 #define FILES_ROW_WIDTHS 5   /* name, size, type, modified, attributes: the default Details columns */
-struct files_row { char label[FM_PATH+8], size[32], type[260], modified[32], attributes[8], location[FM_PATH];
-                   uint64_t key; int width[FILES_ROW_WIDTHS]; };   /* filesperf: cached texts are current while key matches */
+/* filesperf: one list row's formatted texts, measured widths and icons, current while `key` matches
+ * (row_key). filesperf2: 2,456 -> about 400 bytes: the label (a hidden extension, a known folder's or a
+ * drive's display name) and the search location are heap strings present only when shown (NULL: none),
+ * and the icon pointers are kept (icon_generation: du_file_icons_generation() when they were looked up;
+ * `own`: the row may show its own icon, so a new generation looks them up again). */
+struct files_row { char *label, *location; char size[32], type[260], modified[32], attributes[8];
+                   const uint32_t *icon16, *icon32; uint64_t key; unsigned icon_generation; uint8_t own;
+                   uint16_t width[FILES_ROW_WIDTHS]; };
 /* G2: the Recycle Bin view's extra columns. */
 struct files_bin_row { char name[FM_NAME], where[RB_PATH], deleted[24]; };
 struct files_place { char name[64], path[FM_PATH]; };
@@ -90,6 +96,9 @@ struct files_type_icon {
 #define FILES_FOLDER_CACHE_ENTRIES 2400
 struct files_cached_folder {
     char path[FM_PATH]; struct fm_entry *entries; unsigned count, sort; int descending, show_hidden, hide_system; uint64_t used;
+    /* filesperf2: the folder's formatted rows (struct files_row, aligned with `entries`), kept with it so a
+     * revisit formats nothing; `text_capacity` rows are allocated. NULL when the window had none to keep. */
+    struct files_row *texts; unsigned text_capacity;
 };
 struct files_app {
     char infotip[256],summary_path[FM_PATH],summary_text[256];
@@ -148,12 +157,16 @@ struct files_app {
     struct files_type_icon type_icons[FILES_TYPE_ICONS];   /* filesperf: by extension */
     uint64_t folder_type_epoch, exec_type_epoch; char folder_type_text[48], exec_type_text[48];   /* filesperf: "File Folder" in the epoch's language */
     const uint32_t *folder_icons[2];                         /* filesperf: the plain folder, 16 and 32 px */
-    int column_text_width[FILES_ROW_WIDTHS], widths_valid;           /* filesperf: widest text per default column */
+    int column_text_width[FILES_ROW_WIDTHS], widths_valid, widths_known;           /* filesperf: widest text per default column */
     int navigation_lazy, undo_known, labels_loaded;           /* filesperf: deferred-save and first-scan flags */
     struct du_widget *shadow; unsigned shadow_count, update_depth; uint64_t layout_sig, tree_sig;   /* filesperf: targeted damage */
     struct files_cached_folder folder_cache[FILES_FOLDER_CACHE]; uint64_t folder_cache_clock; int folder_cache_on;
     uint64_t icon_refresh_ns;                                    /* filesperf: when the icon pointers were last refreshed */
     uint64_t navigation_dirty_ns;                            /* filesperf: when the unsaved history/view record first changed */
+    char open_path[FM_PATH];                                  /* filesperf2: the list item last launched (missing_item on ENOENT) */
+    int loading_hold; uint64_t loading_since;
+    /* filesperf2: the T23 timing record of a folder change ([files] folder ..., first FILES_FOLDER_RECORDS per window). */
+    uint64_t folder_t0; int folder_pending, folder_cached, folder_loading_shown; unsigned folder_records;                /* filesperf2: a cold folder read keeps the old rows up to FILES_LOADING_GRACE_NS */
     uint64_t job_ui_ns;
     struct files_worker *worker;
     struct files_thumbnails *thumbnails;
@@ -166,16 +179,19 @@ struct files_app {
     struct du_ui *ui;
     struct fm_model model;
     struct fm_job job;
-    struct du_item *rows; struct files_row *texts; unsigned capacity;
+    struct du_item *rows; struct files_row *texts; unsigned capacity, text_capacity;   /* filesperf2: the texts move with the folder cache */
+    char row_label[FM_PATH + 8], row_location[FM_PATH];   /* filesperf2: files_update's scratch for a row's label and search location */
     struct files_place places[FILES_PLACES]; struct du_item place_items[FILES_PLACES]; unsigned place_count;
     struct files_node *tree; struct du_item *tree_items; unsigned tree_count, tree_capacity, tree_item_capacity;
     int tree_incomplete, tree_computer_branch, tree_focus_branch;
     struct files_tree_state *tree_states; unsigned tree_state_count; uint64_t tree_epoch;
     const struct files_node *tree_previous; unsigned tree_previous_count; int tree_reuse;
     char documents_target[161];
-    char expanded[FILES_CACHE][FM_PATH]; unsigned expanded_count;
-    char collapsed[FILES_CACHE][FM_PATH]; unsigned collapsed_count;
-    char leaf[FILES_CACHE][FM_PATH]; unsigned leaf_count;
+    /* filesperf2: heap sets of FILES_CACHE paths, allocated at the first add (NULL: empty). As arrays in
+     * the struct they were 800 KB of every struct files_scan (calloc'd per folder change) and copied whole. */
+    char (*expanded)[FM_PATH]; unsigned expanded_count;
+    char (*collapsed)[FM_PATH]; unsigned collapsed_count;
+    char (*leaf)[FM_PATH]; unsigned leaf_count;
     uint32_t ciuki16[256], ciuki32[1024]; int ciuki;
     int width, height, split, test, stage, rename_index, rename_new, job_active, close_pending, context_folder, tree_dirty;
     char note[160], rename_original[FM_NAME];

@@ -25,6 +25,7 @@
 #include <fcntl.h>
 #include <stdatomic.h>
 #include <sys/stat.h>
+#include <sys/resource.h>
 
 /* ---- T23 rates (see the header comment) ---- */
 #define T23_FIRST_FRAME_RENDER_US 75000.0   /* trial record; cross-check only (cold: faults, glyphs) */
@@ -60,10 +61,18 @@ static int host(const char *path, char *out)
 static uint64_t thread_ns(void) { struct timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 static _Atomic uint64_t host_vfs_ns;
 static __thread uint64_t callback_ns;
+/* filesperf2: each per-entry callback is bracketed by two thread-CPU clock reads (a system call
+ * here: about 440 ns each); about one read's cost lands inside the bracket and was charged as
+ * worker CPU (1,261 entries x 0.44 us x 32 = 18 ms of the cold C:\WINDOWS\SYSTEM figure).
+ * `probe_ns` is that cost, measured at start-up and removed per callback. */
+static uint64_t probe_ns;
 #define HOST(call) ({ uint64_t t0_ = thread_ns(); __typeof__(call) r_ = (call); atomic_fetch_add(&host_vfs_ns, thread_ns() - t0_); r_; })
 struct emit_count { fm_emit emit; void *arg; };
 static int emit_counted(const char *name, const struct fm_meta *meta, void *arg)
-{ struct emit_count *e = arg; COUNT(entries, 1); uint64_t t0 = thread_ns(); int r = e->emit(name, meta, e->arg); callback_ns += thread_ns() - t0; return r; }
+{
+    struct emit_count *e = arg; COUNT(entries, 1); uint64_t t0 = thread_ns(); int r = e->emit(name, meta, e->arg);
+    uint64_t spent = thread_ns() - t0; callback_ns += spent > probe_ns ? spent - probe_ns : 0; return r;
+}
 static int trace_io;   /* FILES_PERF_TRACE=1: print every worker VFS path operation */
 #define TRACE(kind, path) do { if (trace_io && !pthread_equal(pthread_self(), ui_thread)) fprintf(stderr, "  io %s %s\n", kind, path); } while (0)
 static int v_list(void *ctx, const char *path, unsigned flags, fm_emit emit, void *arg)
@@ -194,18 +203,18 @@ static int icons_busy(void)
 { struct du_file_icon_stats s; du_file_icons_snapshot(&s); return s.queued > s.extracted + s.defaults + s.refused + s.stale; }
 static double t23_ui_us(const struct frame *f) { return f->cpu_ns / 1000.0 * factor + f->damage_px * 4.0 * T23_UPLOAD_NS_B / 1000.0; }
 
-struct result { const char *name; double first_us, settled_us, worker_us; struct frame first, total; struct io_count io_w, io_u; unsigned frames, io_ui_total, waited_for_worker; double start_us, worker_cpu_us; };
+struct result { const char *name; double first_us, settled_us, worker_us; struct frame first, total; struct io_count io_w, io_u, io_first; unsigned frames, io_ui_total, waited_for_worker; double start_us, worker_cpu_us; long faults; };
 static int quiet_perf;
 static double t23_ui_us(const struct frame *f);
 static void print_perf(const struct result *rp)
 {
     const struct result r = *rp;
     printf("PERF %s first_ms=%.1f settled_ms=%.1f click_ms=%.2f worker_io_ms=%.1f worker_cpu_ms=%.2f ui_cpu_ms=%.2f frames=%u damage_kpx=%u scroll_kpx=%u "
-           "upload_kib=%u lists=%u entries=%u stats=%u opens=%u reads=%u read_kib=%u writes=%u syncs=%u renames=%u mkdirs=%u ui_io=%u\n",
+           "upload_kib=%u lists=%u entries=%u stats=%u opens=%u reads=%u read_kib=%u writes=%u syncs=%u renames=%u mkdirs=%u ui_io=%u minor_faults=%ld\n",
            r.name, r.first_us / 1000.0, r.settled_us / 1000.0, r.start_us / 1000.0, r.worker_us / 1000.0, r.worker_cpu_us / 1000.0, r.total.cpu_ns / 1e6 * factor, r.frames,
            r.total.damage_px / 1000, r.total.scroll_px / 1000, r.total.damage_px * 4 / 1024,
            r.io_w.lists, r.io_w.entries, r.io_w.stats, r.io_w.opens, r.io_w.reads, r.io_w.read_bytes / 1024,
-           r.io_w.writes, r.io_w.syncs, r.io_w.renames, r.io_w.mkdirs, r.io_ui_total);
+           r.io_w.writes, r.io_w.syncs, r.io_w.renames, r.io_w.mkdirs, r.io_ui_total, r.faults);
 }
 /* Run one operation to quiescence. `first` is the first frame that shows the
  * new content (the folder's rows, or the animation's next step). */
@@ -218,6 +227,10 @@ static struct result measure(const char *name, void (*op)(void *), void *arg, in
     clockid_t worker_clock; assert(!pthread_getcpuclockid(app.worker->thread, &worker_clock));
     struct timespec w0; assert(!clock_gettime(worker_clock, &w0));
     uint64_t host0 = atomic_load(&host_vfs_ns);
+    /* filesperf2: process minor page faults of the operation (both threads): the files_scan request
+     * and the listings are fresh mappings on this host's malloc (glibc: blocks over 128 KiB are mmap'd),
+     * as newlib's top chunk is trimmed and refaulted on the guest. */
+    struct rusage ru0; assert(!getrusage(RUSAGE_SELF, &ru0));
     uint64_t cpu = clock_ns(CLOCK_THREAD_CPUTIME_ID);
     op(arg);
     struct frame start = {.cpu_ns = clock_ns(CLOCK_THREAD_CPUTIME_ID) - cpu};
@@ -226,9 +239,9 @@ static struct result measure(const char *name, void (*op)(void *), void *arg, in
     int at_click = folder && expect && !app.loading && fm_same_path(app.model.path, expect);
     r.start_us = start.cpu_ns / 1000.0 * factor;   /* the click itself: scan request and the loading state */
     uint64_t wall = clock_ns(CLOCK_MONOTONIC), worker_wall = 0;
-    int shown = 0; unsigned quiet = 0;
+    int shown = 0; unsigned quiet = 0; double first_worker_cpu_us = 0;
     for (unsigned i = 0; i < 4000 && quiet < 3; i++) {
-        int busy = worker_busy() || app.reading;
+        int busy = worker_busy() || app.reading || app.navigation_dirty || app.loading_hold;   /* filesperf2: the history save follows the rows */
         if (busy) { struct timespec t = {0, 200000}; nanosleep(&t, NULL); }
         else if (!worker_wall) worker_wall = clock_ns(CLOCK_MONOTONIC) - wall;
         struct frame f = turn();
@@ -239,6 +252,12 @@ static struct result measure(const char *name, void (*op)(void *), void *arg, in
          * the worker's own publication (cold) or a kept listing shown at the click (the folder cache). */
         if (!shown && (!folder || (!app.loading && (expect ? fm_same_path(app.model.path, expect) : !app.reading)))) {
             shown = 1; r.first = start; r.waited_for_worker = !at_click;
+            /* filesperf2: the worker's I/O and CPU up to the rows' publication; the history save
+             * it does after the rows are shown belongs to the settled figure only. */
+            pthread_mutex_lock(&io_lock); r.io_first = io_worker; pthread_mutex_unlock(&io_lock);
+            struct timespec wf; assert(!clock_gettime(worker_clock, &wf));
+            double ns = (double)(wf.tv_sec - w0.tv_sec) * 1e9 + (double)(wf.tv_nsec - w0.tv_nsec) - (double)(atomic_load(&host_vfs_ns) - host0);
+            first_worker_cpu_us = (ns > 0 ? ns : 0) / 1000.0 * factor;
         }
         quiet = !busy && !icons_busy() && !f.renders && !f.damages ? quiet + 1 : 0;
         if (icons_busy()) { struct timespec t = {0, 200000}; nanosleep(&t, NULL); }
@@ -249,11 +268,12 @@ static struct result measure(const char *name, void (*op)(void *), void *arg, in
     double worker_ns = (double)(w1.tv_sec - w0.tv_sec) * 1e9 + (double)(w1.tv_nsec - w0.tv_nsec) - (double)(atomic_load(&host_vfs_ns) - host0);
     r.worker_cpu_us = (worker_ns > 0 ? worker_ns : 0) / 1000.0 * factor;
     r.io_w = io_worker; r.io_u = io_ui;
+    { struct rusage ru1; assert(!getrusage(RUSAGE_SELF, &ru1)); r.faults = ru1.ru_minflt - ru0.ru_minflt; }
     r.worker_us = io_t23_us(&io_worker);
     /* The worker's CPU is small next to its I/O at these sizes; its host wall
      * time (no sleeps on this path) bounds it. */
     r.worker_us += (worker_wall ? worker_wall : 0) / 1000.0 * factor * 0.0;
-    r.first_us = t23_ui_us(&r.first) + (folder && r.waited_for_worker ? r.worker_us + r.worker_cpu_us : 0) + io_t23_us(&io_ui);
+    r.first_us = t23_ui_us(&r.first) + (folder && r.waited_for_worker ? io_t23_us(&r.io_first) + first_worker_cpu_us : 0) + io_t23_us(&io_ui);
     r.settled_us = t23_ui_us(&r.total) + r.worker_us + r.worker_cpu_us + io_t23_us(&io_ui);
     r.io_ui_total = io_ui.lists + io_ui.stats + io_ui.opens + io_ui.reads;
     if (!quiet_perf) print_perf(&r);
@@ -312,6 +332,12 @@ int main(int argc, char **argv)
     ui_thread = pthread_self();
     fixtures();
     trace_io = getenv("FILES_PERF_TRACE") != NULL;
+    {   /* the clock read's own cost (median of 9 batches of 200): see probe_ns */
+        uint64_t batch[9];
+        for (unsigned k = 0; k < 9; k++) { uint64_t t0 = thread_ns(); for (unsigned i = 0; i < 200; i++) (void)thread_ns(); batch[k] = (thread_ns() - t0) / 201; }
+        for (unsigned i = 0; i < 9; i++) for (unsigned j = i + 1; j < 9; j++) if (batch[j] < batch[i]) { uint64_t t = batch[i]; batch[i] = batch[j]; batch[j] = t; }
+        probe_ns = batch[4];
+    }
     assert(!du_file_icons_root(root));
     rt_reset();
     assert(!du_window_open_resizable(&window, &ui, 3, 760, 520, "Files", 600, 360));
@@ -330,9 +356,15 @@ int main(int argc, char **argv)
         uint64_t spent = clock_ns(CLOCK_THREAD_CPUTIME_ID) - c; if (spent < best) best = spent;
     }
     factor = getenv("FILES_PERF_SCALE") ? strtod(getenv("FILES_PERF_SCALE"), NULL) : T23_CPU_SCALE;
-    printf("CALIBRATION host_first_frame_render_us=%.1f t23_first_frame_render_us=%.0f trial_ratio=%.0f factor=%.1f\n",
-           best / 1000.0, T23_FIRST_FRAME_RENDER_US, T23_FIRST_FRAME_RENDER_US / (best / 1000.0), factor);
+    printf("CALIBRATION host_first_frame_render_us=%.1f t23_first_frame_render_us=%.0f trial_ratio=%.0f factor=%.1f clock_probe_ns=%llu\n",
+           best / 1000.0, T23_FIRST_FRAME_RENDER_US, T23_FIRST_FRAME_RENDER_US / (best / 1000.0), factor, (unsigned long long)probe_ns);
     (void)turn();
+    /* filesperf2: the Computer visit's history is saved on the turn after its rows; let that finish
+     * before the first measured click (no user clicks within that millisecond). */
+    for (unsigned i = 0, quiet = 0; i < 4000 && quiet < 3; i++) {
+        struct timespec t = {0, 500000}; nanosleep(&t, NULL);
+        struct frame f = turn(); quiet = !worker_busy() && !app.reading && !app.navigation_dirty && !f.renders ? quiet + 1 : 0;
+    }
 
     W(&app, W_LIST)->view = DU_DETAILS;
     /* FILES_PERF_LOOP=n: repeat the SYSTEM/Documents/view cycle n times first so a sampling
@@ -409,12 +441,13 @@ int main(int argc, char **argv)
      *    every animation in one frame); a miss prints "GAP" and is reported, it does not fail the test;
      *  - guard: the regression ceiling (the achieved figure with this shared host's noise margin); a miss fails --strict. */
     static const struct { const char *name; double guard_ms; } guards[] = {
-        {"navigate C: (cold)", 100}, {"navigate C:\\WINDOWS (cold)", 100}, {"navigate C:\\WINDOWS\\SYSTEM (cold)", 300},
-        {"back to C:\\WINDOWS (cached)", 50}, {"forward to C:\\WINDOWS\\SYSTEM (cached)", 80}, {"navigate My Documents (cold)", 100},
-        {"navigate C: (cached)", 50}, {"navigate My Documents (cached)", 50}, {"navigate C:\\WINDOWS\\SYSTEM (cached)", 80},
-        {"view Large Icons (SYSTEM)", 70}, {"view List (SYSTEM)", 80}, {"view Details (SYSTEM)", 70},
-        {"scroll 3 rows (SYSTEM Details)", 16.7}, {"select one row (click)", 40}, {"sort by Size (header click)", 25},
-        {"tree expand C:\\WINDOWS", 70}, {"menu open (animation)", 16.7}};
+        /* filesperf2: tightened to round 2's figures plus this shared host's noise (about +40 %) */
+        {"navigate C: (cold)", 100}, {"navigate C:\\WINDOWS (cold)", 100}, {"navigate C:\\WINDOWS\\SYSTEM (cold)", 200},
+        {"back to C:\\WINDOWS (cached)", 40}, {"forward to C:\\WINDOWS\\SYSTEM (cached)", 45}, {"navigate My Documents (cold)", 100},
+        {"navigate C: (cached)", 40}, {"navigate My Documents (cached)", 40}, {"navigate C:\\WINDOWS\\SYSTEM (cached)", 45},
+        {"view Large Icons (SYSTEM)", 40}, {"view List (SYSTEM)", 45}, {"view Details (SYSTEM)", 40},
+        {"scroll 3 rows (SYSTEM Details)", 16.7}, {"select one row (click)", 30}, {"sort by Size (header click)", 25},
+        {"tree expand C:\\WINDOWS", 35}, {"menu open (animation)", 16.7}};
     int fail = 0;
     for (unsigned i = 0; i < n; i++) {
         int cached = strstr(r[i].name, "(cached)") != NULL, system = strstr(r[i].name, "SYSTEM (cold)") != NULL;

@@ -25,6 +25,7 @@ class FilesPerfUnitTests(unittest.TestCase):
             print(result.stdout, end="")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-3000:])
             self.assertIn("PASS text fast paths", result.stdout)
+            self.assertIn("PASS text measure memo", result.stdout)   # filesperf2
 
 
     def test_folder_cache_adoption(self):

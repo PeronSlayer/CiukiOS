@@ -525,11 +525,43 @@ static void folder_cache_test(void)
     assert(!fake_vfs.unlink(fake_vfs.ctx,"/Documents/Deep/a.txt")); assert(!fake_vfs.unlink(fake_vfs.ctx,"/Documents/Deep/b.txt"));
     assert(!fake_vfs.rmdir(fake_vfs.ctx,"/Documents/Deep"));
     assert(!raw_navigate(&app,"/Documents/Deep")); settle();
-    assert(du_dialog_id(&ui) && !app.reading && !app.loading);   /* "Cannot open the folder." */
+    /* filesperf2: Windows 98's "Cannot find the file '...' (or one of its components)." */
+    assert(du_dialog_id(&ui) && !app.reading && !app.loading && strstr(ui.dialog.text,"Cannot find the file 'C:\\Documents\\Deep'"));
     key(DU_KEY_ENTER); settle();
     assert(strcmp(app.model.path,"/Documents/Deep") && !app.loading);
     files_destroy(&app); fake_assert_clean();
     puts("PASS folder cache: kept listing shown at once on Back and on a folder click, merged by name with the selection kept, vanished folder goes up");
+}
+/* filesperf2 (lead decision 3): an item of the listing on screen that another program removed. Opening
+ * it gives Windows 98's "Cannot find the file" message and reads the folder again; nothing is checked on
+ * the UI thread (the file through its launch's ENOENT, the folder through the worker's read). */
+static void open_item(unsigned index) { du_focus(&ui,LIST); fm_select(&app.model,index,0); app.model.active=index; files_update(&app); key(DU_KEY_ENTER); }
+static void missing_item_test(void)
+{
+    fake_image_tree(); fake_create("/Documents/Gone",FM_DIR); fake_file("/Documents/gone.txt",5,1);
+    memset(&app,0,sizeof(app)); du_init(&ui,pixels,760,520); app.shell_open=shell_open;
+    assert(!files_setup(&app,&ui,&fake_vfs,"/Documents")); settle();
+    int file=find("gone.txt"); assert(file>=0 && find("Gone")>=0);
+    assert(!fake_vfs.unlink(fake_vfs.ctx,"/Documents/gone.txt"));
+    int before=opened; open_item((unsigned)file);
+    assert(opened==before+1 && !strcmp(opened_path,"/Documents/gone.txt") && !du_dialog_id(&ui));
+    files_launch_failed(&app,ENOENT);   /* the desktop's DESK_TASK_RESULT for the launch */
+    assert(du_dialog_id(&ui) && !strcmp(ui.dialog.title,"gone.txt") &&
+           strstr(ui.dialog.text,"Cannot find the file 'C:\\Documents\\gone.txt' (or one of its components).") && app.reading);
+    key(DU_KEY_ENTER); settle();
+    assert(!du_dialog_id(&ui) && !strcmp(app.model.path,"/Documents") && find("gone.txt")<0 && find("Gone")>=0);
+    /* Another program's failure after a folder change is not attributed to the item. */
+    assert(!files_navigate(&app,"/Documents")); settle(); files_launch_failed(&app,ENOENT);
+    assert(du_dialog_id(&ui) && !strstr(ui.dialog.text,"Cannot find")); key(DU_KEY_ENTER); settle();
+    /* A folder of the listing that is gone: the worker's read fails, the message names it, the listing is read again. */
+    int folder=find("Gone"); assert(folder>=0);
+    assert(!fake_vfs.rmdir(fake_vfs.ctx,"/Documents/Gone"));
+    open_item((unsigned)folder); settle();
+    assert(du_dialog_id(&ui) && !strcmp(ui.dialog.title,"Gone") && strstr(ui.dialog.text,"Cannot find the file 'C:\\Documents\\Gone'"));
+    key(DU_KEY_ENTER); settle();
+    assert(!du_dialog_id(&ui) && !strcmp(app.model.path,"/Documents") && find("Gone")<0 && !app.loading && !app.reading);
+    files_destroy(&app); fake_assert_clean();
+    puts("PASS missing item: a removed file (launch ENOENT) and a removed folder (worker read) give Windows 98's Cannot find message and read the folder again");
 }
 static void types_during_navigation_test(void)
 {
@@ -737,5 +769,5 @@ int main(int argc,char **argv) {
     gaps_mouse();
     const char *regression=getenv("CIUKI_RFIX_CASE");
     if (regression && !strcmp(regression,"files-text")) return 0;
-    model_tests(); ui_tests(); missing_start_tests(); presentation_tests(); expansion_tests(); favorites_during_navigation_test(); computer_tests(); favorites_tests(); types_during_navigation_test(); click_preference_tests(); folder_cache_test(); return 0;
+    model_tests(); ui_tests(); missing_start_tests(); presentation_tests(); expansion_tests(); favorites_during_navigation_test(); computer_tests(); favorites_tests(); types_during_navigation_test(); click_preference_tests(); folder_cache_test(); missing_item_test(); return 0;
 }
