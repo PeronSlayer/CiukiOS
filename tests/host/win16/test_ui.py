@@ -202,6 +202,8 @@ class UiTests(unittest.TestCase):
         result=subprocess.run(['nice','-n','19',str(binary)],capture_output=True,text=True,timeout=120)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('16000 mutations',result.stdout)
+        # win16fix: a nested WM_NCHITTEST burst runs to the 32-level bound, the rest is declined.
+        self.assertIn('nesting burst: 32 levels entered, 1 declined',result.stdout)
 
     def test_undefined_behavior_bridge(self):
         OUT.mkdir(parents=True,exist_ok=True)

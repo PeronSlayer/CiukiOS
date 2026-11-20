@@ -331,9 +331,39 @@ static uint32_t worker(void *p,struct w16_host *h,unsigned i,uint32_t *thread) {
     if(!n->workers[i]){__atomic_sub_fetch(&n->worker_count,1,__ATOMIC_RELEASE);return 8;}
     if(!n->primary_thread)n->primary_thread=*thread;return 0;
 }
+/* win16fix: one serial record per host when USER declines a nested callback level
+ * (w16ui_call16_as past W16UI_DEPTH): "[win32] warning check=win16-callback-depth:8
+ * module=PROGRAM pid=P tid=T". The program goes on; the record names the bound it met. */
+static void ui_diagnostic(void *p,const char *reason,uint32_t error) {
+    struct native_host *n=p;static volatile uint32_t logged;
+    if(__atomic_exchange_n(&logged,1u,__ATOMIC_ACQ_REL))return;
+    char text[64];unsigned at=0;
+    for(const char *q=reason;*q && at+12<sizeof(text);q++)text[at++]=*q;
+    text[at++]=':';char digits[10];unsigned d=0;do{digits[d++]=(char)('0'+error%10);error/=10;}while(error);
+    while(d)text[at++]=digits[--d];
+    text[at]=0;
+    w32_diag("warning",n->application[0]?n->application:"win16host.exe",text);
+}
 static void fault(void *p,const struct ciuki_w32_win16_args *f,const char *name) {
     struct native_host *n=p;
-    w32_diag("win16","runtime",name);
+    /* win16fix: the serial log names the stopped step, the USER bridge's reason and its
+     * error, "[win32] warning check=STEP:REASON:ERROR module=PROGRAM pid=P tid=T"
+     * (kernel diagnostics.c accepts "warning"; the former event "win16" was dropped there,
+     * so the trial machine's crash record carried no cause: upd12f worms-2214.log). */
+    {
+        char text[112];unsigned at=0;
+        const char *parts[2]={name?name:"win16-runtime",n->host.ui.reason?n->host.ui.reason:"-"};
+        for(unsigned k=0;k<2;k++){
+            if(k && at+1<sizeof(text))text[at++]=':';
+            for(const char *q=parts[k];*q && at+1<sizeof(text);q++)text[at++]=*q;
+        }
+        char digits[10];unsigned d=0;uint32_t value=n->host.ui.error;
+        do{digits[d++]=(char)('0'+value%10);value/=10;}while(value);
+        if(at+1<sizeof(text))text[at++]=':';
+        while(d && at+1<sizeof(text))text[at++]=digits[--d];
+        text[at]=0;
+        w32_diag("warning",n->application[0]?n->application:"win16host.exe",text);
+    }
     if(!f)return;
     struct ciuki_w32_win16_fault fault={.version=1,.vector=f->vector,.error_code=f->error_code,.address=f->address,
         .cs=f->cs,.ip=(uint16_t)f->eip,.ss=f->ss,.sp=(uint16_t)f->esp,.ds=f->ds,.es=f->es};
@@ -470,7 +500,7 @@ void W32API entry(void) {
     struct native_host *n=HeapAlloc(GetProcessHeap(),8,sizeof(*n));if(!n)host_stop(is5,path,tail,"win16-host-init",8);
     n->gate.gate=gate;n->tail=tail;n->is5=is5;
     struct w16_host_ops ops={.tid=tid,.wait=wait_word,.wake=wake_word,.pause=pause_cpu,.resolve=resolve,.probe=probe,
-        .worker=worker,.queue_count=queue_count,.launch_pe=launch_pe,.fault=fault,.dos=dos,.trace=trace,.demand=demand,
+        .worker=worker,.queue_count=queue_count,.launch_pe=launch_pe,.fault=fault,.diagnostic=ui_diagnostic,.dos=dos,.trace=trace,.demand=demand,
         .nudge=nudge,.ack_nudge=ack_nudge,.reap=reap,
         .load32=load32,.free32=free32,.proc32=proc32,.call32=call32,.call_sl=call_sl};
     uint32_t error=w16_host_init(&n->host,&ops,n,&memory,n,&w16_ldt_real_ops,&n->gate,&w16_run_real_ops,&n->gate,open_image,n);

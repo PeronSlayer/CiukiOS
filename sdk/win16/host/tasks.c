@@ -92,6 +92,14 @@ static int escaping(void *p) {
     if(!b->current)return 0;
     unsigned i=(unsigned)(b->current-h->tasks);return i<W16_TASKS_MAX && h->state[i].escaped;
 }
+/* win16fix: the bridge's declined nested callback level (callback.c) reaches the host's log. */
+static void ui_diagnostic(void *p,const char *reason,uint32_t error) {
+    struct w16_host *h=((struct w16ui_binding *)p)->invoke_cookie;
+    static const char depth[]="win16-callback-depth";unsigned k=0;
+    if(!h || !h->ops.diagnostic || !reason)return;
+    while(depth[k] && reason[k]==depth[k])k++;
+    if(!depth[k] && !reason[k])h->ops.diagnostic(h->cookie,reason,error);
+}
 static int wake(void *p,uint16_t task) {
     struct w16_host *h=((struct w16ui_binding *)p)->invoke_cookie;
     for(unsigned i=0;i<W16_TASKS_MAX;i++)if(h->tasks[i].handle==task && (h->tasks[i].flags&W16_TASK_LIVE)) {
@@ -182,7 +190,7 @@ uint32_t w16_host_init(struct w16_host *h,const struct w16_host_ops *ops,void *c
     /* fx-inst-win16: self-loading modules run their own loader (Wine 10.0
      * ne_segment.c NE_LoadAllSegments), as Windows 3.x/9x KERNEL does. */
     h->load_policy|=W16_LDR_ALLOW_SELFLOAD|W16_LDR_ALLOW_OSFIXUP;
-    struct w16ui_ops uiops={.resolve=resolve,.yield=yield,.wake16=wake,.escaping=escaping,.poll=poll_events};
+    struct w16ui_ops uiops={.resolve=resolve,.yield=yield,.wake16=wake,.escaping=escaping,.poll=poll_events,.diagnostic=ui_diagnostic};
     w16ui_init(&h->ui,&uiops,&h->binding,0);
     h->ui.group_handles=1; /* Windows 9x USER/GDI identities span cooperative tasks. */
     h->binding=(struct w16ui_binding){.selectors=&h->selectors,.globals=&h->globals,.loader=&h->loader,
