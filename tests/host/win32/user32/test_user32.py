@@ -163,6 +163,8 @@ class User32Tests(unittest.TestCase):
                      'TRACE CF_BITMAP','TRACE DrawIconEx','TRACE palette callbacks','TRACE ddraw on USER seam'):
             self.assertIn(line,output)
         self.assertIn('PASS USER windows messages input paint clipboard',output)
+        # hlmenu2: RedrawWindow invalidates the tree, then paints parents first (Wine 10.0 redraw_window)
+        self.assertIn('PASS hlmenu2 RedrawWindow: the tree is invalidated first, then painted parent first',output)
         # fx-inst-engines: more than 64 registered classes (the Unreal setup asserted on the 65th).
         self.assertIn('TRACE fx-inst-engines class table: 300 classes registered, windowed and unregistered',output)
         # fx-inst-engines round 3: Setup Factory 6's 0 x 0 captioned frame; Gentee's disabled focused button.
