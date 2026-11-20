@@ -62,8 +62,97 @@ static bool lookup_version(struct fat_volume *v, uint64_t *accepted, uint32_t *e
     return cache_lookup_version && v->cache && v->dev && !v->dev->logical &&
         cache_lookup_version(v->cache,v->dev,accepted,epoch);
 }
+/* fx-dllcache2: negative lookups of the executable image search (a Win32
+ * DLL search order candidate, a CreateProcess search-path candidate; only
+ * resolutions flagged image_probe use them). A row says "no entry named
+ * NAME in directory PARENT": it caches no authority (the walk checks every
+ * component's TRAVERSE before it reaches the row, as before) and no node.
+ * It is valid while the directory's change generation is unchanged
+ * (vfs_directory_generation: every create, rename in or out, unlink or write
+ * of an entry there advances it) and nothing re-published the namespace
+ * (lookup epoch, media and block-cache epoch, drive attachment). FAT
+ * namespace changes run under the drive's writer turn and record their
+ * change before they finish; a transaction records it before its entry is
+ * visible. So a row is taken only when no writer turn or mutation guard is
+ * held on the drive (every finished change is in the generation), and used
+ * only then (a change in flight is never hidden). Windows 98's loader does
+ * not probe a failed path again within a load either; here the row lasts
+ * until the directory changes. Rows borrow the parent pointer under the
+ * namespace lock; node_forget retires them. Read-only, network and logical
+ * volumes keep resolving every time. */
+#pragma weak vfs_directory_generation
+static bool node_available(const struct px_node *n);
+#define PX_NEGATIVE_ROWS 64u
+#define PX_NEGATIVE_NAME 64u
+struct px_negative_row {
+    struct px_namespace *space;
+    struct px_node *parent;
+    struct fat_volume *volume;
+    uint64_t generation, epoch;
+    uint32_t first, media, cache_epoch, drive_generation;
+    char name[PX_NEGATIVE_NAME];
+};
+struct px_negative_fence { uint64_t generation; uint32_t cache_epoch; };
+static struct px_negative_row px_negative[PX_NEGATIVE_ROWS];
+static unsigned px_negative_next;
+struct px_negative_stats { uint64_t hits, stores; };
+static struct px_negative_stats px_negative_stats;
+/* The fence of directory p now, or false when p's lookups are not cached. */
+static bool negative_fence(struct px_node *p, struct px_negative_fence *f)
+{
+    struct vfs *v = p->space->vfs;
+    struct fat_volume *vol = p->volume;
+    uint64_t accepted = 0;
+    if (!vfs_directory_generation || !vol || p->ro || p->network || p->kind != PX_DIRECTORY || p->stale ||
+        p->namespace_busy || p->drive >= 26 || !node_available(p) || vol->layout_recovery ||
+        vol->layout_probe_pending || !vol->dev || vol->dev->quarantined ||
+        (v->mutating & (1u << p->drive)) || v->turn_owner[p->drive] ||
+        v->turn_depth[p->drive] || !lookup_version(vol, &accepted, &f->cache_epoch))
+        return false;
+    f->generation = vfs_directory_generation(v, vol, p->entry.first);
+    return true;
+}
+static bool negative_hit(struct px_namespace *s, struct px_node *p, const char *name)
+{
+    struct px_negative_fence f;
+    size_t n = strlen(name);
+    if (n >= PX_NEGATIVE_NAME) return false;
+    bool fenced = false;
+    for (unsigned i = 0; i < PX_NEGATIVE_ROWS; i++) {
+        struct px_negative_row *r = &px_negative[i];
+        if (r->space != s || r->parent != p || !path_equal(r->name, name)) continue;
+        if (!fenced && !(fenced = negative_fence(p, &f))) return false;
+        if (r->volume == p->volume && r->first == p->entry.first && r->epoch == s->vfs->lookup_epoch &&
+            r->media == p->volume->dev->media_generation && r->cache_epoch == f.cache_epoch &&
+            r->drive_generation == s->vfs->generation[p->drive] && r->generation == f.generation) {
+            px_negative_stats.hits++;
+            return true;
+        }
+        *r = (struct px_negative_row){0}; /* stale: the directory changed */
+    }
+    return false;
+}
+static void negative_store(struct px_namespace *s, struct px_node *p, const char *name,
+                           const struct px_negative_fence *f)
+{
+    size_t n = strlen(name);
+    if (n >= PX_NEGATIVE_NAME) return;
+    struct px_negative_row *r = &px_negative[px_negative_next++ % PX_NEGATIVE_ROWS];
+    *r = (struct px_negative_row){ .space = s, .parent = p, .volume = p->volume, .generation = f->generation,
+        .epoch = s->vfs->lookup_epoch, .first = p->entry.first, .media = p->volume->dev->media_generation,
+        .cache_epoch = f->cache_epoch, .drive_generation = s->vfs->generation[p->drive] };
+    memcpy(r->name, name, n + 1);
+    px_negative_stats.stores++;
+}
+static void negative_forget(struct px_namespace *s, struct px_node *n)
+{
+    for (unsigned i = 0; i < PX_NEGATIVE_ROWS; i++)
+        if (px_negative[i].space == s && (!n || px_negative[i].parent == n))
+            px_negative[i] = (struct px_negative_row){0};
+}
 static void lookup_forget(struct px_namespace *s, struct px_node *n)
 {
+    negative_forget(s, n);
     if (!s->lookup) return;
     for (unsigned i=0;i<PX_LOOKUP_ROWS;i++)
         if (s->lookup->rows[i].node==n || s->lookup->rows[i].parent==n)
@@ -443,6 +532,7 @@ void files_detach(struct vfs *v)
         if (n->refs) panic("files: pinned namespace at detach");
         node_runs_free(n); kfree(n);
     }
+    negative_forget(s, 0);
     kfree(s->lookup); kfree(s);
 }
 void files_snapshot(struct px_namespace *s, struct file_ledger *out)
@@ -645,17 +735,17 @@ static int resolve_once(struct px_namespace *s, struct px_node *cwd, const char 
                         bool missing_leaf, struct px_path *out, bool guarded, struct px_node **busy,
                         const struct security_subject *subject,struct px_node *root);
 static int resolve_subject_common(struct px_namespace *,struct px_node *,const char *,bool,
-                                  const struct security_subject *,struct px_path *,struct px_node *);
+                                  const struct security_subject *,struct px_path *,struct px_node *,bool);
 static int resolve_walk(struct px_namespace *,struct px_node *,const char *,bool,
                         const struct security_subject *,struct px_path *,struct px_node *);
 int px_resolve_locked(struct px_namespace *s, struct px_node *cwd, const char *path,
                       bool missing_leaf, struct px_path *out)
-{ return resolve_subject_common(s,cwd,path,missing_leaf,0,out,0); }
+{ return resolve_subject_common(s,cwd,path,missing_leaf,0,out,0,false); }
 int px_resolve_subject_locked(struct px_namespace *s,struct px_node *cwd,const char *path,
                               bool missing_leaf,const struct security_subject *subject,struct px_path *out)
 {
     if(!subject) return -EACCES;
-    return resolve_subject_common(s,cwd,path,missing_leaf,subject,out,0);
+    return resolve_subject_common(s,cwd,path,missing_leaf,subject,out,0,false);
 }
 /* fx-layout R3-2/R3-3: on a layout-1 system volume a logical spelling
  * (C:\WINDOWS, /System/Settings, /Documents) is a view onto a physical
@@ -740,8 +830,10 @@ static __attribute__((noinline)) int layout_view(struct px_namespace *s,struct p
     return 1;
 }
 static int resolve_subject_common(struct px_namespace *s,struct px_node *cwd,const char *path,
-                              bool missing_leaf,const struct security_subject *subject,struct px_path *out,struct px_node *root)
+                              bool missing_leaf,const struct security_subject *subject,struct px_path *out,struct px_node *root,
+                              bool image_probe)
 {
+    out->image_probe=image_probe && !root; /* kept by resolve_once's reset */
     if(!s->vfs->network && px_unc_prefix(path)) return -ENETUNREACH;
     if(!root) { int handled=0; int net=pn_resolve(s,cwd,path,missing_leaf,subject ? subject : PX_KERNEL,out,&handled); if(handled) return net; }
     int err = px_validate(path);
@@ -783,7 +875,9 @@ static int resolve_once(struct px_namespace *s, struct px_node *cwd, const char 
 {
     int err;
     if(!root) reserve_paths(s,cwd,path,0); /* scoped walks reserved their mount before selecting root */
+    bool probe = out->image_probe;
     memset(out, 0, sizeof(*out));
+    out->image_probe = probe;
     struct px_node *n = *path == '/' ? (root ? root : s->root) : cwd ? cwd : s->root;
     if (!node_available(n)) return -ENOENT;
     /* NULL is the legacy internal resolver only. New subject-aware callers
@@ -807,7 +901,17 @@ static int resolve_once(struct px_namespace *s, struct px_node *cwd, const char 
             if (out->name[1]) n = root && n->mountpoint ? root : n->parent;
         } else {
             if ((err = path_units(n, out->name))) return err;
-            err = root ? child_lookup_namespace(n,out->name,&n,guarded,false) : child_lookup(n,out->name,&n,guarded);
+            /* fx-dllcache2: an image search candidate known missing in an
+             * unchanged directory is not looked up again (negative_hit). */
+            struct px_negative_fence fence;
+            bool fenced = false;
+            if (probe && negative_hit(s, n, out->name)) err = -ENOENT;
+            else {
+                struct px_node *dir = n;
+                fenced = probe && negative_fence(dir, &fence);
+                err = root ? child_lookup_namespace(n,out->name,&n,guarded,false) : child_lookup(n,out->name,&n,guarded);
+                if (err == -ENOENT && fenced) negative_store(s, dir, out->name, &fence);
+            }
             if (err == -EINPROGRESS) { *busy = n; return err; }
             if (err) {
                 if (err == -ENOENT && !*next && missing_leaf && (out->parent->volume || out->parent->ro)) return 0;
@@ -967,6 +1071,15 @@ int px_policy_check_locked(struct px_node *n,const struct security_subject *subj
 bool owner_vfs_reserved(const struct owner_vfs *, const char *); /* fs/owner_vfs.h */
 #pragma weak owner_vfs_reserved
 static bool legacy_open(struct px_node *n);
+/* fx-dllcache2: px_resolve_as_locked for an executable image search
+ * candidate (missing_leaf false): the same walk and checks, with the
+ * negative rows above. */
+int px_resolve_image_as_locked(struct px_namespace *s,struct px_node *cwd,const char *path,
+                               const struct security_subject *subject,struct px_path *out)
+{
+    if(!subject) return -EACCES;
+    return resolve_subject_common(s,cwd,path,false,subject==PX_KERNEL ? 0 : subject,out,0,true);
+}
 int px_resolve_as_locked(struct px_namespace *s,struct px_node *cwd,const char *path,
                          bool missing_leaf,const struct security_subject *subject,struct px_path *out)
 {
@@ -1347,7 +1460,7 @@ int px_resolve_volume_subject_locked(struct px_namespace *s,unsigned drive,struc
         native[used++]='/';
     }
     native[used]=0;
-    return resolve_subject_common(s,cwd,native,missing,subject,out,root);
+    return resolve_subject_common(s,cwd,native,missing,subject,out,root,false);
 }
 
 /* Shared VFS/native resolved identity adapter (k02, moved by sec-k03). */

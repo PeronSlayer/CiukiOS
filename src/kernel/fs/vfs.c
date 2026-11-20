@@ -2516,6 +2516,31 @@ uint64_t vfs_change_generation(struct vfs *v,struct fat_volume *vol,uint32_t par
     uint64_t g=change_generation(v,vol,parent,index);
     fs_lock_drop(&v->identity_lock); return g;
 }
+/* fx-dllcache2: a directory's change generation, from the same f3-51c
+ * records: the largest change sequence of any location in it (a create
+ * records its new slot, a write/truncate/unlink its slot, a rename both
+ * slots) or the floor. It never decreases (an evicted record raises the
+ * floor to at least its sequence; volume expiry and raw changes raise the
+ * floor) and grows with every change in the directory, so equal values
+ * mean no entry was created, renamed in or out, removed or written there.
+ * The FAT32 root is spelled 0 or its cluster; both are the same directory. */
+static bool same_directory(const struct fat_volume *vol, uint32_t a, uint32_t b) {
+    uint32_t r=vol->type==32 ? vol->root : 0;
+    return (a==r ? 0 : a)==(b==r ? 0 : b);
+}
+uint64_t vfs_directory_generation(struct vfs *v, struct fat_volume *vol, uint32_t directory) {
+    fs_lock_take(&v->identity_lock);
+    uint64_t mount=identity_generation(v,vol), g=v->change_floor;
+    for (unsigned i=0;i<VFS_CHANGES;i++) {
+        const struct vfs_change *c=&v->changes[i];
+        if (c->sequence>g && c->volume==vol && c->mount==mount && same_directory(vol,c->parent,directory)) g=c->sequence;
+    }
+    for (unsigned i=0;i<VFS_VERSION_PINS;i++) {
+        const struct vfs_version_watch *w=&v->version_watches[i];
+        if (w->refs && w->sequence>g && w->volume==vol && w->mount==mount && same_directory(vol,w->parent,directory)) g=w->sequence;
+    }
+    fs_lock_drop(&v->identity_lock); return g;
+}
 static uint32_t root(struct fat_volume *v) { return v->type==32 ? v->root : 0; }
 /* f1-89: lookups run unguarded and report EAGAIN when any publication
  * overlapped them. Every earlier component may then be stale (a directory

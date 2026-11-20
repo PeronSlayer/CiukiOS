@@ -5834,7 +5834,11 @@ struct ciuki_w32_render3d_args {
  * IMAGE with W32_LDR_CACHED maps the image whose headers HEADERS returned
  * (source/bytes: that snapshot), with the same placement flags; a cached
  * image mapped at another base is relocated already and its mapped
- * OptionalHeader.ImageBase is the base it was relocated for. */
+ * OptionalHeader.ImageBase is the base it was relocated for.
+ * fx-dllcache2: for the process's own image path while the spawn's source
+ * is still retained, HEADERS binds that source once: a cached EXE (the
+ * bytes whose SHA-256 selected the shims) is returned as above, a retained
+ * snapshot answers W32_STATUS_NOT_IMPLEMENTED (OPEN binds it as before). */
 #define W32_LOADER 0x107u
 #define W32_WORD 0x108u
 #define W32_LDR_OPEN 1u

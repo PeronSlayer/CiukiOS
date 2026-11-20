@@ -51,6 +51,7 @@ static uint32_t file_descriptions;
 uint32_t file_description_count(void) { return __atomic_load_n(&file_descriptions,__ATOMIC_RELAXED); }
 static int image_open(void *cwd, const char *path, struct ciuki_file *out);
 static int image_open_whole(void *cwd, const char *path, struct ciuki_file *out);
+static int image_open_exec(void *cwd, const char *path, struct ciuki_file *out);
 static void reserved_ref(struct proc_object *o) { (void)o; }
 static struct proc_object reserved_slot = { reserved_ref, reserved_ref, false };
 static void file_retain(struct proc_object *object)
@@ -680,7 +681,7 @@ int files_bootstrap(struct vfs *v)
     if (!p->fds) { p->fds = proc_fds_new(); if (!p->fds) return -ENOMEM; }
     static const struct supervisor_io_ops ops = { files_stdio, px_chdir };
     supervisor_set_io_ops(&ops);
-    static const struct ciuki_file_ops executable_ops = { image_open, image_open_whole };
+    static const struct ciuki_file_ops executable_ops = { image_open, image_open_whole, image_open_exec };
     proc_set_file_ops(&executable_ops);
     return files_stdio(p);
 }
@@ -1126,6 +1127,15 @@ static int image_open(void *cwd, const char *path, struct ciuki_file *out)
 { return image_snapshot_open(cwd, image_caller(), path, out, false, 0); }
 static int image_open_whole(void *cwd, const char *path, struct ciuki_file *out)
 { return image_snapshot_open(cwd, image_caller(), path, out, true, 0); }
+/* fx-dllcache2: a spawn's open, through the Win32 image cache (imagecache.c;
+ * weak: kernels and fixtures without it open the snapshot). */
+extern int w32_image_cache_exec_open(struct px_node *, const struct security_subject *, const char *,
+                                     struct ciuki_file *) __attribute__((weak));
+static int image_open_exec(void *cwd, const char *path, struct ciuki_file *out)
+{
+    int err = w32_image_cache_exec_open ? w32_image_cache_exec_open(cwd, image_caller(), path, out) : -ENOSYS;
+    return err == -ENOSYS ? image_open(cwd, path, out) : err;
+}
 int file_image_open_as(struct px_node *cwd, const struct security_subject *subject, const char *path, bool whole,
                        struct ciuki_file *out)
 { return image_snapshot_open(cwd, subject, path, out, whole, 0); }
@@ -1137,7 +1147,11 @@ int file_image_open_keyed_as(struct px_node *cwd, const struct security_subject 
 }
 /* fx-dllcache: the same resolution, READ|EXEC authorization, share and
  * mandatory-lock checks as an image open (image_snapshot_open), without
- * reading a byte: the version of the object that open would read. */
+ * reading a byte: the version of the object that open would read.
+ * fx-dllcache2: it is the image search's probe (the DLL search order's and
+ * CreateProcess's candidates), so it resolves as one: a candidate found
+ * missing in an unchanged directory is not looked up again (posixpath.c
+ * negative rows; same result, same checks on every other component). */
 int file_image_key_as(struct px_node *cwd, const struct security_subject *subject, const char *path,
                       struct file_image_key *key)
 {
@@ -1146,7 +1160,7 @@ int file_image_key_as(struct px_node *cwd, const struct security_subject *subjec
     if (!subject) return -EACCES;
     struct px_namespace *s = cwd->space; struct px_path r;
     vfs_lock(s->vfs, 0);
-    int err = px_resolve_as_locked(s, cwd, path, false, subject, &r);
+    int err = px_resolve_image_as_locked(s, cwd, path, subject, &r);
     vfs_tag_locked(s->vfs, "open"); vfs_site_locked(s->vfs, "native");
     if (!err && r.node->kind != PX_FILE) err = -EACCES;
     if (!err) err = px_policy_check_locked(r.node, subject, POLICY_READ | POLICY_EXEC);

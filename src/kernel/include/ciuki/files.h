@@ -91,6 +91,9 @@ struct px_path {
     char name[FS_NAME_BYTES];
     bool trailing, dot;
     bool view;
+    /* fx-dllcache2: in, an executable image search candidate (set only by
+     * px_resolve_image_as_locked; its negative lookups are remembered). */
+    bool image_probe;
 };
 struct file_ledger { uint32_t nodes, descriptions, pins; };
 
@@ -221,6 +224,11 @@ extern const char px_kernel_actor;
 #define PX_KERNEL ((const struct security_subject *)(const void *)&px_kernel_actor)
 int px_resolve_as_locked(struct px_namespace *, struct px_node *cwd, const char *, bool missing_leaf,
                          const struct security_subject *, struct px_path *);
+/* fx-dllcache2: the same resolution for an executable image search candidate
+ * (DLL search order, CreateProcess search path): a name found missing in a
+ * directory is not looked up again while that directory is unchanged. */
+int px_resolve_image_as_locked(struct px_namespace *, struct px_node *cwd, const char *,
+                               const struct security_subject *, struct px_path *);
 int px_open_as_locked(struct px_namespace *, struct px_node *, const char *, uint32_t,
                       struct file_description *, const struct security_subject *);
 int px_mkdir_as_locked(struct px_namespace *, struct px_node *, const char *, uint32_t,

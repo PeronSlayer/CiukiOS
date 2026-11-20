@@ -929,7 +929,8 @@ int proc_spawn(uint32_t args_va)
         goto out;
     }
     uint64_t mask = self->mask;
-    err = file_ops->open(op->child->cwd, path, &op->file);
+    /* fx-dllcache2: a Win32 EXE whose version is cached is not read again. */
+    err = (file_ops->open_exec ? file_ops->open_exec : file_ops->open)(op->child->cwd, path, &op->file);
     if (err)
         goto out;
     if (op->cwd) {
