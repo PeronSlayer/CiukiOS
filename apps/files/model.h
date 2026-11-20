@@ -44,7 +44,11 @@ struct fm_meta {
 /* bin: 0, or index + 1 of the entry's record in fm_model.bin (G2: the Recycle
  * Bin view lists stored items under their stored names; the record has the
  * original name, location and deletion date). */
-struct fm_entry { char name[FM_NAME]; struct fm_meta meta; unsigned selected; uint32_t bin; unsigned result, registered; char registered_type[260]; int icon_x, icon_y, icon_placed;
+/* filesperf3: registered_type is the registry's display name of the file's type, interned (fm_type_intern: one
+ * immutable copy per distinct name for the process, shared by every entry; NULL or "" when none). It was a
+ * 260-byte copy in every entry (1,192 -> 940 bytes per entry; a 1,263-entry listing is collected, sorted and
+ * copied several times per visit). */
+struct fm_entry { char name[FM_NAME]; struct fm_meta meta; unsigned selected; uint32_t bin; unsigned result, registered; const char *registered_type; int icon_x, icon_y, icon_placed;
     uint64_t volume_total, volume_free; unsigned volume_known;
     uint32_t shell; /* fx-explorer: 0, or index + 1 of its fm_model.shell namespace item */
     int small_x, small_y, small_placed; /* fx-explorer: Small Icons position, separate from Large Icons */ };
@@ -231,6 +235,8 @@ enum fm_kind fm_kind(const struct fm_entry *);
 int fm_hidden_extension(const struct fm_model *, const struct fm_entry *);
 int fm_canonical(const struct fm_vfs *, const char *in, char *out);
 void fm_init(struct fm_model *, const struct fm_vfs *);
+const char *fm_type_intern(const char *name);   /* filesperf3: the shared immutable copy of a type name ("" for NULL/empty; NULL: no memory) */
+static inline const char *fm_entry_type(const struct fm_entry *e) { return e->registered_type ? e->registered_type : ""; }
 void fm_destroy(struct fm_model *);
 int fm_navigate(struct fm_model *, const char *);
 /* filesperf, the folder cache: the model adopts a kept listing (see model.c). */

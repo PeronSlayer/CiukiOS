@@ -56,7 +56,8 @@ class FilesPerfTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-4000:])
         self.assertIn("CALIBRATION", result.stdout)
         self.assertNotIn("FAIL guard", result.stdout)
-        self.assertEqual(result.stdout.count("PASS guard "), 17, result.stdout)   # every operation of the table is guarded
+        self.assertEqual(result.stdout.count("PASS guard "), 17, result.stdout)
+        self.assertIn("PASS filesperf3 virtual list", result.stdout)   # every operation of the table is guarded
         # filesperf2: the T23 timing record of every folder change (first 64 per window), cached and cold
         records = re.findall(r"\[files\] folder pid=\d+ rows=(\d+) cached=([01]) loading_shown=([01]) click_to_rows_us=(\d+)", result.stderr)
         print("FOLDER RECORDS", len(records), "cached", sum(r[1] == "1" for r in records))

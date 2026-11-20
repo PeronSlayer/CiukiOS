@@ -482,6 +482,7 @@ static struct files_type_icon *type_icon(struct files_app *a, const char *name)
     if (!t->used || strcmp(t->ext, low)) {
         memset(t, 0, sizeof(*t)); memcpy(t->ext, low, n + 1); t->used = 1;
         t->candidate = (uint8_t)du_file_icon_candidate(name, 0); t->shortcut = (uint8_t)du_file_icon_shortcut(name);
+        char key[DU_FILE_ICON_KEY]; t->registered = (uint8_t)(!t->candidate && du_file_icon_type_key(name, key, sizeof(key)));
     }
     return t;
 }
@@ -491,6 +492,23 @@ static const uint32_t *type_pixels(struct files_type_icon *t, const char *name, 
     if (!t || (size != 16 && size != 32)) return du_icon_argb(du_icon_file(name, 0, 0), size);
     if (!t->pixels[slot]) t->pixels[slot] = du_icon_argb(du_icon_file(name, 0, 0), size);   /* NULL stays uncached */
     return t->pixels[slot];
+}
+/* The icon of the item's type (no own icon): the folder, program or extension icon, each looked up once. */
+static const uint32_t *default_icon_of(struct files_app *a, const struct fm_entry *e, unsigned size)
+{
+    if (e->meta.type == FM_DIR) {
+        unsigned slot = size == 16 ? 0 : 1;
+        if (size != 16 && size != 32) return du_icon_argb(du_icon_file(e->name, 1, 0), size);
+        if (!a->folder_icons[slot]) a->folder_icons[slot] = du_icon_argb(du_icon_file(e->name, 1, 0), size);
+        return a->folder_icons[slot];
+    }
+    if (e->meta.exec) return du_icon_argb(du_icon_file(e->name, 0, 1), size);
+    struct files_type_icon *type = type_icon(a, e->name);
+    if (type && type->registered) {   /* filesperf3: the registered type's DefaultIcon, one cache entry for the type */
+        const uint32_t *shared = du_file_icon_type(e->name, size, 0);
+        if (shared) return shared;
+    }
+    return type_pixels(type, e->name, size);
 }
 static const uint32_t *icon_of(struct files_app *a, const struct fm_entry *e, unsigned size)
 {
@@ -507,14 +525,7 @@ static const uint32_t *icon_of(struct files_app *a, const struct fm_entry *e, un
             if (own) return own;
         }
     }
-    if (dir) {
-        unsigned slot = size == 16 ? 0 : 1;
-        if (size != 16 && size != 32) return du_icon_argb(du_icon_file(e->name, 1, 0), size);
-        if (!a->folder_icons[slot]) a->folder_icons[slot] = du_icon_argb(du_icon_file(e->name, 1, 0), size);
-        return a->folder_icons[slot];
-    }
-    if (e->meta.exec) return du_icon_argb(du_icon_file(e->name, 0, 1), size);
-    return type_pixels(type, e->name, size);
+    return default_icon_of(a, e, size);
 }
 /* True when icon_of may show something other than the type's icon (an own icon of a program, link or special folder). */
 static int icon_may_be_own(struct files_app *a, const struct fm_entry *e)
@@ -522,7 +533,7 @@ static int icon_may_be_own(struct files_app *a, const struct fm_entry *e)
     if (e->meta.type == FM_DIR) return (e->meta.attributes & (FM_ATTR_VIEW | CIUKI_ATTR_READONLY | CIUKI_ATTR_SYSTEM)) != 0;
     const struct files_type_icon *type = type_icon(a, e->name);
     if (!type) return 1;
-    return (e->meta.attributes & FM_ATTR_VIEW) || type->shortcut || e->meta.exec || type->candidate;
+    return (e->meta.attributes & FM_ATTR_VIEW) || type->shortcut || e->meta.exec || type->candidate || type->registered;
 }
 static const uint32_t *icon16(struct files_app *a, const struct fm_entry *e) { return icon_of(a, e, 16); }
 static const uint32_t *icon32(struct files_app *a, const struct fm_entry *e) { return icon_of(a, e, 32); }
@@ -775,14 +786,6 @@ static void shadow_damage(struct files_app *a)
     }
     a->tree_sig = tree;
 }
-/* filesperf2: outside files_update (a resize, a publication's layout) the widths files_update measured
- * still describe the rows shown while the list shows this window's rows of the current model; measuring
- * the list again cost 5 ms of T23 time per layout on C:\WINDOWS\SYSTEM (twin PHASE files_layout_ms). */
-static int col_text_width(const struct files_app *a, const struct du_widget *list, unsigned column)
-{
-    int known = a->widths_valid || (a->widths_known && !a->loading && list->items == a->rows && list->count == a->model.count);
-    return known && column < FILES_ROW_WIDTHS ? a->column_text_width[column] : du_list_text_width(list, column);
-}
 void files_layout(struct files_app *a)
 {
     a->width = a->ui->canvas.width; a->height = a->ui->canvas.height;
@@ -903,25 +906,11 @@ void files_layout(struct files_app *a)
         int width=saved->widths[a->column_keys[c]];
         if (width) list->columns[c].width=width;
     }
-    if(list->view==DU_DETAILS && list->items) {
-        /* Default columns fit their data as well as their translated headings.
-         * Keep explicit user widths; take spare Name space before extending
-         * the row (the first column also reserves icon and label margins). */
-        int name_min=col_text_width(a,list,0)+26;
-        if(name_min<120)name_min=120;
-        for(unsigned c=1;c<list->column_count;c++) {
-            if(saved->widths[width_key(a,c)])continue;
-            int need=col_text_width(a,list,c)+12;
-            int extra=need-list->columns[c].width;
-            if(extra<=0)continue;
-            list->columns[c].width=need;
-            if(!saved->widths[width_key(a,0)]) {
-                int spare=list->columns[0].width-name_min;
-                if(spare>extra)spare=extra;
-                if(spare>0)list->columns[0].width-=spare;
-            }
-        }
-    }
+    /* filesperf3 (lead decision 2026-11-20): Details columns keep fixed default widths, as Windows 98's
+     * Explorer (the shell's columns have default widths in characters, SHCOLUMNINFO.cChars; the list never
+     * resizes them to the data), fitted only to their translated headings above; the user resizes them,
+     * double-clicking a divider fits one to its data (list.c), and the width is remembered per folder
+     * (folder_view()->widths). The rows' texts then need not be measured, so only shown rows are formatted. */
     if (!fm_is_recycle(a->model.path) && saved->columns) {
         unsigned shown=0;
         for (unsigned c=0;c<list->column_count;c++) if (saved->columns&(1u<<a->column_keys[c])) {
@@ -1639,7 +1628,7 @@ static uint64_t row_key(uint64_t epoch, const struct fm_entry *e)
         e->meta.attributes, (uint32_t)e->meta.type, (uint32_t)((e->meta.exec != 0) | ((e->registered != 0) << 1))};
     uint64_t h = fnv_bytes(epoch, e->name, strlen(e->name) + 1);
     h = fnv_bytes(h, &f, sizeof(f));
-    if (e->registered_type[0]) h = fnv_bytes(h, e->registered_type, strlen(e->registered_type) + 1);
+    if (fm_entry_type(e)[0]) h = fnv_bytes(h, e->registered_type, strlen(e->registered_type) + 1);
     return h | 1;
 }
 /* The row's type text without a catalog lookup per row: one translation per extension (and one for folders) per epoch. */
@@ -1650,7 +1639,7 @@ static void row_type_text(struct files_app *a, const struct fm_entry *e, uint64_
         if (a->folder_type_epoch != epoch) { snprintf(a->folder_type_text, sizeof(a->folder_type_text), "%s", fm_type_name(e, buffer, sizeof(buffer))); a->folder_type_epoch = epoch; }
         snprintf(out, size, "%s", a->folder_type_text); return;
     }
-    if (e->meta.type == FM_FILE && e->registered_type[0]) { snprintf(out, size, "%s", e->registered_type); return; }
+    if (e->meta.type == FM_FILE && fm_entry_type(e)[0]) { snprintf(out, size, "%s", e->registered_type); return; }
     if (e->meta.type == FM_FILE && e->meta.exec) {
         if (a->exec_type_epoch != epoch) { snprintf(a->exec_type_text, sizeof(a->exec_type_text), "%s", fm_type_name(e, buffer, sizeof(buffer))); a->exec_type_epoch = epoch; }
         snprintf(out, size, "%s", a->exec_type_text); return;
@@ -1682,6 +1671,141 @@ static void row_icons(struct files_app *a, const struct fm_entry *e, struct file
     t->icon16 = icon16(a, e); t->icon32 = icon32(a, e);
     t->own = (uint8_t)icon_may_be_own(a, e); t->icon_generation = generation;
 }
+#define FILES_EAGER_ROWS 64u   /* filesperf3: rows formatted by files_update itself (more than a 1024x768 page) */
+/* One row's texts and icons (default column order); key 0: not kept (a computer, bin, search or namespace row). */
+static void row_format(struct files_app *a, unsigned i, uint64_t key, int computer, int bin, uint64_t epoch, int show_attributes, unsigned icon_generation)
+{
+    struct fm_model *m = &a->model;
+    struct fm_entry *e = &m->entries[i];
+    struct files_row *t = &a->texts[i];
+    if (e->meta.type == FM_DIR) t->size[0] = 0; else kb_text(t->size, sizeof(t->size), e->meta.size);
+    int drive=computer && e->name[1]==':' && !e->name[2] && e->name[0]>='A' && e->name[0]<='Z' && e->name[0]!='C' ? e->name[0]-'A' : -1;
+    int floppy=floppy_drive(a,drive);
+    int removable=drive>=3 && (a->media.removable_mask & (1u<<drive));
+    int optical=optical_drive(a,drive);
+    const char *drive_icon=floppy ? "place:floppy" : optical ? "place:optical" : removable ? "place:removable" : "place:volume";
+    if (computer) snprintf(t->type, sizeof(t->type), "%s", floppy ? _("3.5-Inch Floppy Disk") : optical ? _("CD-ROM Drive") : removable ? _("Removable Drive") : _("Disk Drive"));
+    else if (key) row_type_text(a, e, epoch, t->type, sizeof(t->type));   /* a plain folder row: the epoch-cached translation */
+    else { char buffer[256]; snprintf(t->type, sizeof(t->type), "%s", fm_type_name(e, buffer, sizeof(buffer))); }
+    list_time_text(t->modified, sizeof(t->modified), computer ? 0 : e->meta.modified);
+    /* filesperf2: the row's optional strings are composed in the window's scratch buffers (4 KiB frames). */
+    char *row_label = a->row_label; size_t row_label_size = sizeof(a->row_label);
+    row_label[0] = a->row_location[0] = 0;
+    if (m->searching && e->result && !fm_parent(a->row_location, m->result_paths[e->result-1])) {
+        char parent[FM_PATH]; snprintf(parent, sizeof(parent), "%s", a->row_location); fm_display_path(a->row_location, parent);
+    }
+    row_string(&t->location, a->row_location);
+    /* fx-claude-fluid: the label row covers C: too (Windows 98 My Computer
+     * names every drive "LABEL (X:)"); `drive` keeps its media meaning. */
+    int label_drive=computer && e->name[1]==':' && !e->name[2] && e->name[0]>='A' && e->name[0]<='Z' ? e->name[0]-'A' : -1;
+    const char *volume_label=drive_label(a,label_drive);
+    const char *remote=label_drive>=0 ? a->remote_drives[label_drive] : "";
+    if (*remote) { snprintf(t->type,sizeof(t->type),"%s",_("Network Drive")); drive_icon="place:remote"; }
+    if (computer && e->volume_known) {
+        files_size_text(t->size,sizeof(t->size),e->volume_total);
+        if (!(e->volume_known&2)) snprintf(t->modified,sizeof(t->modified),"%s",_("calculating..."));
+        else files_size_text(t->modified,sizeof(t->modified),e->volume_free);
+    }
+    t->attributes[0] = 0;
+    static const unsigned bits[] = {CIUKI_ATTR_READONLY, CIUKI_ATTR_HIDDEN, CIUKI_ATTR_SYSTEM, CIUKI_ATTR_ARCHIVE};
+    for (unsigned k=0,n=0;k<4;k++) if (e->meta.attributes & bits[k]) { t->attributes[n++]="RHSA"[k]; t->attributes[n]=0; }
+    if (fm_hidden_extension(m,e)) {
+        snprintf(row_label,row_label_size,"%s",e->name);
+        char *dot=strrchr(row_label,'.'); if (dot && dot!=row_label) *dot=0;
+    }
+    /* fx-layout L5: a known folder of a native session shows its display
+     * label (Documenti, Immagini, Utenti...); the entry keeps its name. */
+    if (!computer && !bin && !m->searching && e->meta.type==FM_DIR) {
+        char known[FM_PATH]; const char *label=NULL;
+        if (!fm_join(known,m->path,e->name)) label=du_folder_label(profile_folder_id(known));
+        if (label && strcmp(label,e->name)) snprintf(row_label,row_label_size,"%s",label);
+    }
+    if (*remote) snprintf(row_label,row_label_size,"%s (%s)",remote,e->name);
+    else if (volume_label[0]) snprintf(row_label,row_label_size,"%s (%s)",volume_label,e->name);
+    /* fx-emptydrive: Windows 98 My Computer names an empty CD-ROM drive. */
+    else if (computer && optical && !removable) snprintf(row_label,row_label_size,_("Compact Disc (%s)"),e->name);
+    row_string(&t->label, row_label);
+    if (row_label[0] && !t->label) key = 0;   /* out of memory: format it again next time */
+    t->key = key; t->pending = 0; t->icon16 = t->icon32 = NULL;
+    if (key) row_icons(a, e, t, icon_generation);   /* kept with the texts */
+    if (bin && e->bin && i < a->bin_row_capacity) {
+        /* G2: the original name, location and deletion time; sizes also for folders. */
+        struct files_bin_row *br = &a->bin_rows[i]; const struct rb_item *item = rb_entry_item(m, e);
+        rb_item_name(item, br->name); rb_item_location(item, br->where);
+        if (!br->where[0]) snprintf(br->where, sizeof(br->where), _("(unknown)"));
+        list_time_text(br->deleted, sizeof(br->deleted), item->deleted);
+        kb_text(t->size, sizeof(t->size), e->meta.size);
+        a->rows[i] = (struct du_item){{br->name, br->where, br->deleted, t->type, t->size, t->modified},
+                                      icon16(a, e), icon32(a, e), (uint8_t)e->selected, 0, 0, 0, 0};
+        return;
+    }
+    const char *launcher=fm_computer_program(m,i);
+    if (launcher) {
+        t->size[0]=t->modified[0]=0; row_string(&t->label,computer_label(e->name)); strcpy(t->type,_("System Folder"));
+        drive_icon=!strcmp(launcher,"control")?"menu:control-panel":!strcmp(launcher,"printers")?"printer":!strcmp(launcher,"dialup")?"network-wired":"x-office-calendar";
+    }
+    /* fx-explorer: a namespace item shows its provider's name, type or
+     * comment and icon; the Desktop's My Computer keeps the Ciuki portrait. */
+    const struct fm_shell_item *shell=fm_entry_shell(m,i);
+    if (shell) {
+        t->size[0]=t->modified[0]=t->attributes[0]=0; row_string(&t->label,shell->name);
+        snprintf(t->type,sizeof(t->type),"%s",shell->comment[0] ? shell->comment : shell->type);
+    }
+    int portrait=shell && !strcmp(shell->icon,"place:computer") && !shell->target[0] && shell->folder && a->ciuki;
+    const char *where_text = t->location ? t->location : "";
+    a->rows[i] = (struct du_item){{t->label ? t->label : e->name, t->size, t->type, t->modified,
+                                  show_attributes ? t->attributes : m->searching ? where_text : t->attributes,
+                                  show_attributes && m->searching ? where_text : NULL},
+                                  portrait ? a->ciuki16 : shell ? named(shell->icon,16) : launcher ? named(drive_icon,16) : computer ? drive_icon_of(a, e->name[1] == ':' ? e->name[0] - 'A' : -1, drive_icon, 16) : t->icon16 ? t->icon16 : icon16(a, e),
+                                  portrait ? a->ciuki32 : shell ? named(shell->icon,32) : launcher ? named(drive_icon,32) : computer ? drive_icon_of(a, e->name[1] == ':' ? e->name[0] - 'A' : -1, drive_icon, 32) : t->icon32 ? t->icon32 : icon32(a, e),
+                                  (uint8_t)e->selected, (uint8_t)in_clipboard(a, i), 0, 0, 0};
+}
+/* filesperf3: a plain folder row the list has not shown yet: its label (type-ahead, Large Icons and List view
+ * widths read it) and its type icon; size, type, date, attributes and an own icon wait for files_item_shown. */
+static void row_pending(struct files_app *a, unsigned i, uint64_t key)
+{
+    struct fm_model *m = &a->model;
+    struct fm_entry *e = &m->entries[i];
+    struct files_row *t = &a->texts[i];
+    t->key = 0; t->pending = key; t->icon16 = t->icon32 = NULL;
+    t->size[0] = t->type[0] = t->modified[0] = t->attributes[0] = 0;
+    char *label = a->row_label; label[0] = 0;
+    if (fm_hidden_extension(m, e)) {
+        snprintf(label, sizeof(a->row_label), "%s", e->name);
+        char *dot = strrchr(label, '.'); if (dot && dot != label) *dot = 0;
+    }
+    if (e->meta.type == FM_DIR) {   /* fx-layout L5, as row_format */
+        char known[FM_PATH]; const char *shown = NULL;
+        if (!fm_join(known, m->path, e->name)) shown = du_folder_label(profile_folder_id(known));
+        if (shown && strcmp(shown, e->name)) snprintf(label, sizeof(a->row_label), "%s", shown);
+    }
+    row_string(&t->label, label); row_string(&t->location, NULL);
+    t->icon16 = default_icon_of(a, e, 16); t->icon32 = default_icon_of(a, e, 32);
+    a->rows[i] = (struct du_item){{t->label ? t->label : e->name, t->size, t->type, t->modified, t->attributes, NULL},
+                                  t->icon16, t->icon32, (uint8_t)e->selected, (uint8_t)in_clipboard(a, i), 0, 0, 0};
+}
+/* The shown column order (column_keys) of one row's default-order texts. */
+static void row_columns(struct files_app *a, const struct du_widget *list, unsigned i)
+{
+    const char *fields[DU_COLUMNS]; memcpy(fields, a->rows[i].text, sizeof(fields));
+    for (unsigned c = 0; c < list->column_count; c++) {
+        unsigned k = a->column_keys[c];
+        unsigned source = k == 5 && a->model.searching ? 4u + (unsigned)a->rows_show_attributes : k;
+        a->rows[i].text[c] = fields[source];
+    }
+}
+/* du_widget.item_shown of the file list: format a pending row before the list draws or measures it. */
+static void files_item_shown(struct du_widget *w, unsigned i, void *ctx)
+{
+    struct files_app *a = ctx;
+    if (w->items != a->rows || i >= w->count || i >= a->model.count || i >= a->text_capacity || !a->texts[i].pending) return;
+    uint64_t key = a->texts[i].pending;
+    row_format(a, i, key, 0, 0, a->rows_epoch, a->rows_show_attributes, du_file_icons_generation());
+    row_columns(a, w, i);
+}
+/* The row's texts are current (formatted now when the list has not shown it yet). */
+static void row_ready(struct files_app *a, unsigned i)
+{ struct du_widget *list = W(a, W_LIST); if (list->item_shown) list->item_shown(list, i, list->item_ctx); }
 void files_update(struct files_app *a)
 {
     struct fm_model *m = &a->model;
@@ -1732,141 +1856,50 @@ void files_update(struct files_app *a)
         }
         fm_sort(m,m->sort,m->descending);
     }
-    uint64_t folder_bytes = 0;
     /* filesperf: a plain folder's row texts (size, type, date, attributes, label)
      * are functions of the entry and of the display epoch (folder, language,
      * Regional Settings); they are formatted once per entry and kept in the
      * row (key), so a selection click or a new frame rebuilds pointers only.
-     * 1,103 rows cost 44 ms of T23 time per update before (twin PHASE line).
-     * `widths` keeps the measured text of each default column for the layout. */
-    int cacheable = !computer && !bin && !m->searching, all_keyed = cacheable;
+     * filesperf3: a row not formatted yet is formatted only when the list shows
+     * it (row_pending, files_item_shown): a 1,103-row folder formats a page. */
+    int cacheable = !computer && !bin && !m->searching;
     const int show_attributes = attributes_shown(a);   /* once: a per-row call searched the saved folder views each time */
     uint64_t epoch = cacheable ? rows_epoch(a) : 0;
-    const int hold_rows = a->loading && a->loading_hold;   /* filesperf2: the rows on screen keep their column widths */
-    if (!hold_rows) memset(a->column_text_width, 0, sizeof(a->column_text_width));
+    struct du_widget *rows_list = W(a, W_LIST);
+    rows_list->item_shown = files_item_shown; rows_list->item_ctx = a;
+    a->rows_epoch = epoch; a->rows_show_attributes = show_attributes;
     for (unsigned i = 0; i < count; i++) {
         struct fm_entry *e = &m->entries[i];
         struct files_row *t = &a->texts[i];
         uint64_t key = cacheable && !e->shell && !e->bin && !e->result ? row_key(epoch, e) : 0;
-        if (!key) all_keyed = 0;
-        if (key && t->key == key) {   /* texts and widths are current: only the item record is rebuilt */
-            for (unsigned c = 0; c < FILES_ROW_WIDTHS; c++) if (t->width[c] > a->column_text_width[c]) a->column_text_width[c] = t->width[c];
+        if (key && t->key == key) {   /* texts are current: only the item record is rebuilt */
             if (!t->icon16 || !t->icon32 || (t->own && t->icon_generation != icon_generation)) row_icons(a, e, t, icon_generation);
             a->rows[i] = (struct du_item){{t->label ? t->label : e->name, t->size, t->type, t->modified, t->attributes, NULL},
                                           t->icon16, t->icon32, (uint8_t)e->selected, (uint8_t)in_clipboard(a, i), 0, 0, 0};
             continue;
         }
-        if (e->meta.type == FM_DIR) t->size[0] = 0; else { kb_text(t->size, sizeof(t->size), e->meta.size); folder_bytes += e->meta.size; }
-        int drive=computer && e->name[1]==':' && !e->name[2] && e->name[0]>='A' && e->name[0]<='Z' && e->name[0]!='C' ? e->name[0]-'A' : -1;
-        int floppy=floppy_drive(a,drive);
-        int removable=drive>=3 && (a->media.removable_mask & (1u<<drive));
-        int optical=optical_drive(a,drive);
-        const char *drive_icon=floppy ? "place:floppy" : optical ? "place:optical" : removable ? "place:removable" : "place:volume";
-        if (computer) snprintf(t->type, sizeof(t->type), "%s", floppy ? _("3.5-Inch Floppy Disk") : optical ? _("CD-ROM Drive") : removable ? _("Removable Drive") : _("Disk Drive"));
-        else if (key) row_type_text(a, e, epoch, t->type, sizeof(t->type));   /* a plain folder row: the epoch-cached translation */
-        else { char buffer[256]; snprintf(t->type, sizeof(t->type), "%s", fm_type_name(e, buffer, sizeof(buffer))); }
-        list_time_text(t->modified, sizeof(t->modified), computer ? 0 : e->meta.modified);
-        /* filesperf2: the row's optional strings are composed in the window's scratch buffers (4 KiB frames). */
-        char *row_label = a->row_label; size_t row_label_size = sizeof(a->row_label);
-        row_label[0] = a->row_location[0] = 0;
-        if (m->searching && e->result && !fm_parent(a->row_location, m->result_paths[e->result-1])) {
-            char parent[FM_PATH]; snprintf(parent, sizeof(parent), "%s", a->row_location); fm_display_path(a->row_location, parent);
-        }
-        row_string(&t->location, a->row_location);
-        /* fx-claude-fluid: the label row covers C: too (Windows 98 My Computer
-         * names every drive "LABEL (X:)"); `drive` keeps its media meaning. */
-        int label_drive=computer && e->name[1]==':' && !e->name[2] && e->name[0]>='A' && e->name[0]<='Z' ? e->name[0]-'A' : -1;
-        const char *volume_label=drive_label(a,label_drive);
-        const char *remote=label_drive>=0 ? a->remote_drives[label_drive] : "";
-        if (*remote) { snprintf(t->type,sizeof(t->type),"%s",_("Network Drive")); drive_icon="place:remote"; }
-        if (computer && e->volume_known) {
-            files_size_text(t->size,sizeof(t->size),e->volume_total);
-            if (!(e->volume_known&2)) snprintf(t->modified,sizeof(t->modified),"%s",_("calculating..."));
-            else files_size_text(t->modified,sizeof(t->modified),e->volume_free);
-        }
-        t->attributes[0] = 0;
-        static const unsigned bits[] = {CIUKI_ATTR_READONLY, CIUKI_ATTR_HIDDEN, CIUKI_ATTR_SYSTEM, CIUKI_ATTR_ARCHIVE};
-        for (unsigned k=0,n=0;k<4;k++) if (e->meta.attributes & bits[k]) { t->attributes[n++]="RHSA"[k]; t->attributes[n]=0; }
-        if (fm_hidden_extension(m,e)) {
-            snprintf(row_label,row_label_size,"%s",e->name);
-            char *dot=strrchr(row_label,'.'); if (dot && dot!=row_label) *dot=0;
-        }
-        /* fx-layout L5: a known folder of a native session shows its display
-         * label (Documenti, Immagini, Utenti...); the entry keeps its name. */
-        if (!computer && !bin && !m->searching && e->meta.type==FM_DIR) {
-            char known[FM_PATH]; const char *label=NULL;
-            if (!fm_join(known,m->path,e->name)) label=du_folder_label(profile_folder_id(known));
-            if (label && strcmp(label,e->name)) snprintf(row_label,row_label_size,"%s",label);
-        }
-        if (*remote) snprintf(row_label,row_label_size,"%s (%s)",remote,e->name);
-        else if (volume_label[0]) snprintf(row_label,row_label_size,"%s (%s)",volume_label,e->name);
-        /* fx-emptydrive: Windows 98 My Computer names an empty CD-ROM drive. */
-        else if (computer && optical && !removable) snprintf(row_label,row_label_size,_("Compact Disc (%s)"),e->name);
-        row_string(&t->label, row_label);
-        if (row_label[0] && !t->label) key = 0;   /* out of memory: format it again next time */
-        t->key = key; t->icon16 = t->icon32 = NULL;
-        if (key) {   /* measured once with the text; the layout takes the widest per column */
-            row_icons(a, e, t, icon_generation);
-            const char *shown[FILES_ROW_WIDTHS] = {t->label ? t->label : e->name, t->size, t->type, t->modified, t->attributes};
-            for (unsigned c = 0; c < FILES_ROW_WIDTHS; c++) {
-                int width = shown[c][0] ? du_text_width(shown[c]) : 0;
-                t->width[c] = (uint16_t)(width < 0 ? 0 : width > 65535 ? 65535 : width);
-                if (t->width[c] > a->column_text_width[c]) a->column_text_width[c] = t->width[c];
-            }
-        }
-        if (bin && e->bin && i < a->bin_row_capacity) {
-            /* G2: the original name, location and deletion time; sizes also for folders. */
-            struct files_bin_row *br = &a->bin_rows[i]; const struct rb_item *item = rb_entry_item(m, e);
-            rb_item_name(item, br->name); rb_item_location(item, br->where);
-            if (!br->where[0]) snprintf(br->where, sizeof(br->where), _("(unknown)"));
-            list_time_text(br->deleted, sizeof(br->deleted), item->deleted);
-            kb_text(t->size, sizeof(t->size), e->meta.size);
-            a->rows[i] = (struct du_item){{br->name, br->where, br->deleted, t->type, t->size, t->modified},
-                                          icon16(a, e), icon32(a, e), (uint8_t)e->selected, 0, 0, 0, 0};
+        /* The first page and the page at the scroll position are formatted at once (a folder of up to 64 items
+         * entirely); a row further away waits until the list shows it. */
+        int eager = i < FILES_EAGER_ROWS || (i >= (unsigned)rows_list->scroll && i < (unsigned)rows_list->scroll + FILES_EAGER_ROWS);
+        if (key && t->pending == key && !eager) {   /* still not shown: its label and type icon stand */
+            a->rows[i] = (struct du_item){{t->label ? t->label : e->name, t->size, t->type, t->modified, t->attributes, NULL},
+                                          t->icon16, t->icon32, (uint8_t)e->selected, (uint8_t)in_clipboard(a, i), 0, 0, 0};
             continue;
         }
-        const char *launcher=fm_computer_program(m,i);
-        if (launcher) {
-            t->size[0]=t->modified[0]=0; row_string(&t->label,computer_label(e->name)); strcpy(t->type,_("System Folder"));
-            drive_icon=!strcmp(launcher,"control")?"menu:control-panel":!strcmp(launcher,"printers")?"printer":!strcmp(launcher,"dialup")?"network-wired":"x-office-calendar";
-        }
-        /* fx-explorer: a namespace item shows its provider's name, type or
-         * comment and icon; the Desktop's My Computer keeps the Ciuki portrait. */
-        const struct fm_shell_item *shell=fm_entry_shell(m,i);
-        if (shell) {
-            t->size[0]=t->modified[0]=t->attributes[0]=0; row_string(&t->label,shell->name);
-            snprintf(t->type,sizeof(t->type),"%s",shell->comment[0] ? shell->comment : shell->type);
-        }
-        int portrait=shell && !strcmp(shell->icon,"place:computer") && !shell->target[0] && shell->folder && a->ciuki;
-        const char *where_text = t->location ? t->location : "";
-        a->rows[i] = (struct du_item){{t->label ? t->label : e->name, t->size, t->type, t->modified,
-                                      show_attributes ? t->attributes : m->searching ? where_text : t->attributes,
-                                      show_attributes && m->searching ? where_text : NULL},
-                                      portrait ? a->ciuki16 : shell ? named(shell->icon,16) : launcher ? named(drive_icon,16) : computer ? drive_icon_of(a, e->name[1] == ':' ? e->name[0] - 'A' : -1, drive_icon, 16) : t->icon16 ? t->icon16 : icon16(a, e),
-                                      portrait ? a->ciuki32 : shell ? named(shell->icon,32) : launcher ? named(drive_icon,32) : computer ? drive_icon_of(a, e->name[1] == ':' ? e->name[0] - 'A' : -1, drive_icon, 32) : t->icon32 ? t->icon32 : icon32(a, e),
-                                      (uint8_t)e->selected, (uint8_t)in_clipboard(a, i), 0, 0, 0};
+        if (key && !eager) { row_pending(a, i, key); continue; }
+        row_format(a, i, key, computer, bin, epoch, show_attributes, icon_generation);
     }
     struct du_widget *list = W(a, W_LIST);
     const int hold = a->loading && a->loading_hold;   /* filesperf2: the previous rows stay (FILES_LOADING_GRACE_NS) */
     if (!hold) { list->items = a->rows; list->count = count; }
-    if (!hold) a->widths_known = all_keyed;
-    a->widths_valid = hold ? a->widths_known : all_keyed;   /* only for the layout call below: the texts are still in the default column order */
     list->list_options=(uint8_t)((list->list_options&~DU_LIST_SINGLE_CLICK)|((a->navigation.options&FM_SINGLE_CLICK)?DU_LIST_SINGLE_CLICK:0));
     list->active = m->active < count ? m->active : 0;
     list->sort = bin ? bin_header_of_key[m->sort < 6 ? m->sort : 0] :
         m->sort == FM_SORT_LOCATION ? 4 + show_attributes :
         m->searching && !show_attributes && m->sort == 4 ? -1 : (int)m->sort; list->descending = m->descending;
-    files_layout(a);   /* rows are now current: measure default Details columns */
-    a->widths_valid = 0;
+    files_layout(a);
     if (!bin) {
-        for (unsigned i=0;i<count;i++) {
-            const char *fields[DU_COLUMNS]; memcpy(fields,a->rows[i].text,sizeof(fields));
-            for (unsigned c=0;c<list->column_count;c++) {
-                unsigned k=a->column_keys[c];
-                unsigned source=k==5 && m->searching?4u+(unsigned)show_attributes:k;
-                a->rows[i].text[c]=fields[source];
-            }
-        }
+        for (unsigned i=0;i<count;i++) row_columns(a,list,i);
         list->sort=-1;
         for (unsigned c=0;c<list->column_count;c++) if (a->column_keys[c]==(m->sort==FM_SORT_LOCATION?5:m->sort)) list->sort=(int)c;
     }
@@ -1885,7 +1918,6 @@ void files_update(struct files_app *a)
     /* Only the selection's size: a folder total would tie the status bar
      * (and the test digests) to unrelated file sizes such as the kernel's. */
     if (selected_files) files_size_text(size, sizeof(size), bytes);
-    (void)folder_bytes;
     if (a->loading) snprintf(left, sizeof(left), _("Loading..."));
     else if (m->searching && m->search_incomplete) snprintf(left, sizeof(left), P_("%u result(s); incomplete: %s", "%u result(s); incomplete: %s", count), count, m->search_error == -E2BIG ? _("Search limit reached; narrow the search.") : reason(m->search_error));
     else if (a->note[0]) snprintf(left, sizeof(left), "%s", a->note);
@@ -2248,7 +2280,6 @@ static int metadata_apply(struct files_app *a, struct files_scan *s)
         status|=e->selected && e->meta.size!=n->entries[i].meta.size;
         e->meta=n->entries[i].meta;
         if (i<a->capacity && i<a->text_capacity) {
-            a->widths_known=0;   /* filesperf2: these texts were not measured; the next files_update measures them */
             if (e->meta.type==FM_DIR) a->texts[i].size[0]=0; else kb_text(a->texts[i].size,sizeof(a->texts[i].size),e->meta.size);
             list_time_text(a->texts[i].modified,sizeof(a->texts[i].modified),e->meta.modified);
             if (W(a,W_LIST)->view==DU_DETAILS) du_invalidate(a->ui,du_list_row(W(a,W_LIST),i));
@@ -2865,7 +2896,7 @@ static int same_listing(const struct fm_model *m, const struct fm_model *n)
     for (unsigned i = 0; i < m->count; i++) {
         const struct fm_entry *x = &m->entries[i], *y = &n->entries[i];
         if (strcmp(x->name, y->name) || memcmp(&x->meta, &y->meta, sizeof(x->meta)) || x->registered != y->registered ||
-            strcmp(x->registered_type, y->registered_type)) return 0;
+            strcmp(fm_entry_type(x), fm_entry_type(y))) return 0;
     }
     return 1;
 }
@@ -3279,6 +3310,7 @@ void files_launch_failed(struct files_app *a, int error)
 {
     if ((error == ENOENT || error == -ENOENT) && a->open_path[0]) {   /* filesperf2: the item opened from the list is gone */
         char path[FM_PATH]; snprintf(path, sizeof(path), "%s", a->open_path);
+        a->missing_from_launch = 1;
         missing_item(a, path);
         if (!a->loading && a->worker) (void)scan_submit(a, SCAN_REFRESH, NULL, 0);
         return;
@@ -3330,6 +3362,9 @@ static void missing_item(struct files_app *a, const char *path)
     snprintf(text, sizeof(text), _("Cannot find the file '%s' (or one of its components). Make sure the path and filename are correct and that all required libraries are available."), shown);
     du_message(a->ui, D_ERROR, name, text, DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
     a->open_path[0] = 0;
+    /* filesperf3: T23 record (no path: the trial log stays free of file names) */
+    fprintf(stderr, "[files] cannot-find pid=%u launch=%d\n", (unsigned)getpid(), a->missing_from_launch);
+    a->missing_from_launch = 0;
 }
 static void open_item(struct files_app *a, unsigned index, int with_note)
 {
@@ -4160,6 +4195,7 @@ static void icons_refresh(struct files_app *a)
     for (unsigned i=0;i<m->count;i++) {
         const struct fm_entry *e=&m->entries[i];
         if (e->shell || e->bin) { files_update(a); return; }
+        if (i<a->text_capacity && a->texts[i].pending) continue;   /* filesperf3: not shown yet; formatted with its icons when shown */
         if (!icon_may_be_own(a,e)) continue;   /* the type's icon was set by files_update and does not move */
         const uint32_t *small=icon16(a,e), *large=icon32(a,e);
         if (i<a->text_capacity && a->texts[i].key) { a->texts[i].icon16=small; a->texts[i].icon32=large; a->texts[i].icon_generation=a->icon_generation; }   /* filesperf2: the kept row too */
@@ -5862,6 +5898,7 @@ static const char *files_infotip(struct du_ui *u,const struct du_widget *w,unsig
     if(w->id!=W_LIST || a->loading || row>=a->model.count || (a->navigation.hidden&FM_HIDE_INFOTIPS))return NULL;
     const struct fm_entry *e=&a->model.entries[row];
     const char *description=a->object_description ? a->object_description(a,row) : NULL;
+    row_ready(a,row);   /* filesperf3 */
     char type[80],size[40];files_size_text(size,sizeof(size),e->meta.size);
     char path[FM_PATH];
     if(!description && !fm_entry_path(&a->model,row,path) && !strcmp(path,a->summary_path) &&

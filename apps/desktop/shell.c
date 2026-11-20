@@ -3385,7 +3385,7 @@ static void layout_entry(const struct desktop *d, int k, struct fm_entry *entry)
     if (d->sh.icons[k].action==SH_ACT_WIN32_LINK) {
         unsigned link=(unsigned)strtoul(d->sh.icons[k].argument,NULL,10);
         entry->meta.type=FM_FILE;
-        strcpy(entry->registered_type,"Shortcut");   /* l10n-ignore: registry type key */
+        entry->registered_type="Shortcut";   /* l10n-ignore: registry type key */
         if (link<d->v3_link_count) {
             entry->meta.size=d->v3_links[link].source_size;
             entry->meta.modified=d->v3_links[link].source_modified;
@@ -4034,7 +4034,9 @@ static const uint32_t *entry_file_icon(struct desktop *d, int k, int size)
     if (!icon_is_entry(d, k) || (size != 16 && size != 22 && size != 32 && size != 48)) return NULL;
     const struct fm_entry *e = &d->sh.folder->model.entries[k - 3];
     int dir = e->meta.type == FM_DIR;
-    if (dir ? !(e->meta.attributes & (CIUKI_ATTR_READONLY | CIUKI_ATTR_SYSTEM)) : !e->meta.exec && !du_file_icon_candidate(e->name, 0)) return NULL;
+    if (!dir && !e->meta.exec && !du_file_icon_candidate(e->name, 0))
+        return du_file_icon_type(e->name, (unsigned)size, 0);   /* filesperf3: a registered type's DefaultIcon, once per type */
+    if (dir && !(e->meta.attributes & (CIUKI_ATTR_READONLY | CIUKI_ATTR_SYSTEM))) return NULL;
     return du_file_icon_keep(d->sh.icons[k].argument, e->meta.modified, (unsigned)size, DU_FILE_ICON_DEFAULT);
 }
 static void draw_icons(struct desktop *d, struct desk_box clip)

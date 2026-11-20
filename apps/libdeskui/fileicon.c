@@ -279,6 +279,69 @@ int du_file_icon_shortcut(const char *name)
     const char *ext = extension(name ? name : "");
     return ext_in(ext, link_types) || !strcasecmp(ext, "pif") || !strcasecmp(ext, "url");
 }
+/* ---- registered type icons (filesperf3) ----------------------------------------
+ * Windows 98 reads a file type's icon from HKCR\<progid>\DefaultIcon (an extension's own
+ * .ext\DefaultIcon overrides it here, as in fm_filetype_get). Only a DefaultIcon of "%1" (exefile,
+ * icofile: "the file's own icon") makes the shell look at every file of the type; any other value is
+ * the type's icon, extracted once and kept in the icon cache by type (Windows 98 Resource Kit,
+ * wrkc26_4.htm: the icon cache holds the types' icons; wrkc31_3.htm: DefaultIcon names the file and
+ * index of the type's icon). The answer per extension is kept here and dropped with the associations
+ * (du_file_icons_invalidate), so a listing asks the registry once per extension, not once per file. */
+enum { FI_TYPE_NONE, FI_TYPE_ICON, FI_TYPE_PER_FILE };
+#define FI_TYPES 64u
+static struct fi_type { char ext[16]; uint8_t used, kind; int32_t index; char icon[DU_FILE_ICON_PATH]; } fi_types[FI_TYPES];
+static unsigned fi_type_next, fi_type_epoch;
+static pthread_mutex_t fi_type_lock = PTHREAD_MUTEX_INITIALIZER;
+static int type_query(const char *ext, char *icon, size_t cap)
+{
+    char key[400], cls[260];
+    if (snprintf(key, sizeof(key), ".%s\\DefaultIcon", ext) < (int)sizeof(key) && !du_file_icon_registry(key, "", icon, (unsigned)cap) && icon[0]) return 1;
+    if (snprintf(key, sizeof(key), ".%s", ext) < (int)sizeof(key) && !du_file_icon_registry(key, "", cls, sizeof(cls)) && cls[0] &&
+        !strchr(cls, '\\') && !strchr(cls, '/')) {
+        snprintf(key, sizeof(key), "%s\\DefaultIcon", cls);
+        return !du_file_icon_registry(key, "", icon, (unsigned)cap) && icon[0];
+    }
+    return 0;
+}
+/* The kind of the extension's registered icon; FI_TYPE_ICON fills icon (the DefaultIcon location without
+ * its index) and *index. */
+static int type_icon(const char *ext, char *icon, size_t cap, int32_t *index)
+{
+    if (!du_file_icon_registry || !*ext || strlen(ext) >= sizeof(fi_types[0].ext)) return FI_TYPE_NONE;
+    pthread_mutex_lock(&fi_type_lock);
+    for (unsigned k = 0; k < FI_TYPES; k++) {
+        struct fi_type *t = &fi_types[k];
+        if (!t->used || strcasecmp(t->ext, ext)) continue;
+        int kind = t->kind; if (icon && cap) snprintf(icon, cap, "%s", t->icon); if (index) *index = t->index;
+        pthread_mutex_unlock(&fi_type_lock);
+        return kind;
+    }
+    unsigned epoch = fi_type_epoch;
+    pthread_mutex_unlock(&fi_type_lock);
+    char *location = malloc(DU_FILE_ICON_PATH); int32_t at = 0; int kind = FI_TYPE_NONE;
+    if (!location) return FI_TYPE_NONE;
+    if (type_query(ext, location, DU_FILE_ICON_PATH)) {   /* the registry is asked outside the lock */
+        iconx_location_split(location, &at);
+        kind = !strcmp(location, "%1") ? FI_TYPE_PER_FILE : FI_TYPE_ICON;
+    } else location[0] = 0;
+    pthread_mutex_lock(&fi_type_lock);
+    if (epoch == fi_type_epoch) {   /* not dropped meanwhile by an association change */
+        struct fi_type *t = &fi_types[fi_type_next++ % FI_TYPES];
+        snprintf(t->ext, sizeof(t->ext), "%s", ext); t->used = 1; t->kind = (uint8_t)kind; t->index = at;
+        snprintf(t->icon, sizeof(t->icon), "%s", location);
+    }
+    pthread_mutex_unlock(&fi_type_lock);
+    if (icon && cap) snprintf(icon, cap, "%s", location);
+    if (index) *index = at;
+    free(location);
+    return kind;
+}
+static void types_forget(void)
+{
+    pthread_mutex_lock(&fi_type_lock);
+    memset(fi_types, 0, sizeof(fi_types)); fi_type_next = 0; fi_type_epoch++;
+    pthread_mutex_unlock(&fi_type_lock);
+}
 int du_file_icon_candidate(const char *name, int directory)
 {
     if (directory) return 1;
@@ -286,8 +349,24 @@ int du_file_icon_candidate(const char *name, int directory)
     /* The resolver checks extensionless native programs for sidecar icons,
      * retaining the shared Tango map for built-ins. Other extensionless
      * files are harmless cache misses. Callers also submit executable files
-     * with suffixes, using the listing's executable metadata. */
-    return du_file_icon_registry || !*ext || ext_in(ext, own_types) || ext_in(ext, link_types) || !strcasecmp(ext, "pif") || !strcasecmp(ext, "url");
+     * with suffixes, using the listing's executable metadata.
+     * filesperf3: a registered type is looked up per file only when its DefaultIcon is "%1". */
+    if (!*ext || ext_in(ext, own_types) || ext_in(ext, link_types) || !strcasecmp(ext, "pif") || !strcasecmp(ext, "url")) return 1;
+    return type_icon(ext, NULL, 0, NULL) == FI_TYPE_PER_FILE;
+}
+int du_file_icon_type_key(const char *name, char *key, size_t cap)
+{
+    const char *ext = extension(name ? name : "");
+    if (!key || !cap || !*ext || ext_in(ext, own_types) || ext_in(ext, link_types) || !strcasecmp(ext, "pif") || !strcasecmp(ext, "url")) return 0;
+    char icon[DU_FILE_ICON_PATH], file[DU_FILE_ICON_PATH]; int32_t index = 0;
+    if (type_icon(ext, icon, sizeof(icon), &index) != FI_TYPE_ICON || du_file_icon_native(icon, "/", file, sizeof(file))) return 0;
+    int n = snprintf(key, cap, "%s|%ld", file, (long)index);
+    return n > 0 && (size_t)n < cap && (size_t)n < DU_FILE_ICON_KEY;
+}
+const uint32_t *du_file_icon_type(const char *name, unsigned size, unsigned flags)
+{
+    char key[DU_FILE_ICON_KEY];
+    return du_file_icon_type_key(name, key, sizeof(key)) ? du_file_icon_flags(key, 0, size, flags & DU_FILE_ICON_LINK) : NULL;
 }
 
 /* /, or /mnt/<letter>: a medium's root, where AUTORUN.INF lives. */
@@ -486,22 +565,11 @@ static int resolve(const char *path, int directory, struct du_icon_source *out, 
         return 0;
     }
     set_fallback(out, du_icon_file(name, 0, 0));
-    if (du_file_icon_registry && *ext) {
-        char key[400], cls[260], icon[DU_FILE_ICON_PATH];
-        int32_t index = 0;int found=0;
-        if(snprintf(key,sizeof(key),".%s\\DefaultIcon",ext)<(int)sizeof(key) &&
-            !du_file_icon_registry(key,"",icon,sizeof(icon)) && icon[0])found=1;
-        if(!found && snprintf(key,sizeof(key),".%s",ext)<(int)sizeof(key) &&
-            !du_file_icon_registry(key,"",cls,sizeof(cls)) && cls[0] &&
-            !strchr(cls,'\\') && !strchr(cls,'/')) {
-            snprintf(key,sizeof(key),"%s\\DefaultIcon",cls);
-            found=!du_file_icon_registry(key,"",icon,sizeof(icon)) && icon[0];
-        }
-        if(found) {
-            iconx_location_split(icon,&index);
-            if(!strcmp(icon,"%1"))return set_own(out,path,folder,index);
-            return set_own(out,icon,folder,index);
-        }
+    if (du_file_icon_registry && *ext) {   /* filesperf3: the extension's answer is kept (type_icon) */
+        char icon[DU_FILE_ICON_PATH]; int32_t index = 0;
+        int kind = type_icon(ext, icon, sizeof(icon), &index);
+        if (kind == FI_TYPE_PER_FILE) return set_own(out, path, folder, index);
+        if (kind == FI_TYPE_ICON) return set_own(out, icon, folder, index);
     }
     return 0;
 }
@@ -826,6 +894,7 @@ void du_file_icons_stop(void)
 
 void du_file_icons_invalidate(void)
 {
+    types_forget();   /* filesperf3: the registered type icons are read again */
     /* Windows 98 refreshes the shell icon cache in place: every item keeps the icon it drew; each is resolved
      * and extracted again on its next lookup and the new pixels replace the old atomically. */
     pthread_mutex_lock(&C.lock);

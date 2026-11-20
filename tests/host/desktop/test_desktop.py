@@ -684,6 +684,7 @@ class DesktopTests(unittest.TestCase):
             reopen = subprocess.run([str(binary), "--browser-reopen"], check=True,
                                     env=dict(env, CIUKI_DESK_DIAG="1"), capture_output=True, text=True)
             print(reopen.stdout, end="")
+            self.assertIn("PASS filesperf3 shell-open result:", reopen.stdout)
             # The kernel adds this prefix in the guest. Use the real host
             # desktop diagnostics, not a fabricated completion record.
             records = ["[user 8] " + line for line in broker.stderr.splitlines()]

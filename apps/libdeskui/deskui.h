@@ -273,6 +273,11 @@ struct du_file_icon_stats { uint32_t lookups, hits, queued, extracted, defaults,
 extern int (*du_file_icon_registry)(const char *, const char *, char *, unsigned);
 int du_file_icon_candidate(const char *name, int directory);   /* own icon/type resolution candidate; includes extensionless Programs entries */
 int du_file_icon_shortcut(const char *name);                   /* .lnk, .ciuki, .pif, .url: drawn with the shortcut overlay */
+/* filesperf3: a registered type whose DefaultIcon is not "%1" has one icon for all its files (Windows 98): its
+ * cache key ("<file>|<index>", 1; 0 when the type has no such icon) and its pixels (NULL: none or not yet;
+ * flags: DU_FILE_ICON_LINK only), extracted once and shared by every file of the type. */
+int du_file_icon_type_key(const char *name, char *key, size_t cap);
+const uint32_t *du_file_icon_type(const char *name, unsigned size, unsigned flags);
 /* Synchronous resolution and extraction (file I/O; workers and tools).
  * resolve: 1 own icon at out->file/index, 0 the default out->fallback, <0 error. */
 int du_file_icon_resolve(const char *path, int directory, struct du_icon_source *out);
@@ -423,6 +428,12 @@ struct du_widget {
      * A tab whose items[i].icon16 is set shows that 16x16 ARGB page icon before its label. A tab whose items[i].ghost is set is
      * drawn with a dimmed label and a dimmed icon (the browser's unloaded tabs). */
     int closable_tab_width;
+    /* fx-area-shell filesperf3: an optional virtual list view (Windows' LVN_GETDISPINFO: the list asks for an item's
+     * texts and icons only when it needs them). When set, DU_LISTVIEW calls item_shown(widget, index, item_ctx) before
+     * it draws an item or measures its texts (column auto-fit, Tiles sizing); the owner then completes items[index].
+     * Text 0 (the label) and icon16 of every item stay filled by the owner (type-ahead, List view widths, gutter). */
+    void (*item_shown)(struct du_widget *, unsigned index, void *ctx);
+    void *item_ctx;
 };
 
 #define DU_ANCHOR_LEFT   1u

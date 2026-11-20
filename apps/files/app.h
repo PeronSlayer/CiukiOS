@@ -46,9 +46,11 @@ enum { FILES_NET_MAP = 1, FILES_NET_DISCONNECT, FILES_NET_FIND_COMPUTER };
  * drive's display name) and the search location are heap strings present only when shown (NULL: none),
  * and the icon pointers are kept (icon_generation: du_file_icons_generation() when they were looked up;
  * `own`: the row may show its own icon, so a new generation looks them up again). */
+/* filesperf3: Details columns have fixed default widths (Windows 98), so a row is formatted only when the list
+ * shows it (du_widget.item_shown, LVN_GETDISPINFO style): files_update fills a new row's label and type icon and
+ * sets `pending` (the key the row gets once formatted); files_item_shown formats it when it is drawn. */
 struct files_row { char *label, *location; char size[32], type[260], modified[32], attributes[8];
-                   const uint32_t *icon16, *icon32; uint64_t key; unsigned icon_generation; uint8_t own;
-                   uint16_t width[FILES_ROW_WIDTHS]; };
+                   const uint32_t *icon16, *icon32; uint64_t key, pending; unsigned icon_generation; uint8_t own; };
 /* G2: the Recycle Bin view's extra columns. */
 struct files_bin_row { char name[FM_NAME], where[RB_PATH], deleted[24]; };
 struct files_place { char name[64], path[FM_PATH]; };
@@ -84,7 +86,7 @@ struct files_drive_label {
  * pixels of the Tango store live for the process, so the pointers stay valid. */
 #define FILES_TYPE_ICONS 128
 struct files_type_icon {
-    char ext[16]; uint8_t used, candidate, shortcut;
+    char ext[16]; uint8_t used, candidate, shortcut, registered;   /* filesperf3 registered: a DefaultIcon shared by the type (du_file_icon_type) */
     const uint32_t *pixels[2];   /* 16 and 32 px; NULL until the store has produced them */
     uint64_t type_epoch; char type_text[48];   /* the translated type name ("Text Document"), valid for one display epoch */
 };
@@ -157,7 +159,7 @@ struct files_app {
     struct files_type_icon type_icons[FILES_TYPE_ICONS];   /* filesperf: by extension */
     uint64_t folder_type_epoch, exec_type_epoch; char folder_type_text[48], exec_type_text[48];   /* filesperf: "File Folder" in the epoch's language */
     const uint32_t *folder_icons[2];                         /* filesperf: the plain folder, 16 and 32 px */
-    int column_text_width[FILES_ROW_WIDTHS], widths_valid, widths_known;           /* filesperf: widest text per default column */
+    uint64_t rows_epoch; int rows_show_attributes, missing_from_launch;          /* filesperf3: what a pending row is formatted with (files_item_shown) */
     int navigation_lazy, undo_known, labels_loaded;           /* filesperf: deferred-save and first-scan flags */
     struct du_widget *shadow; unsigned shadow_count, update_depth; uint64_t layout_sig, tree_sig;   /* filesperf: targeted damage */
     struct files_cached_folder folder_cache[FILES_FOLDER_CACHE]; uint64_t folder_cache_clock; int folder_cache_on;

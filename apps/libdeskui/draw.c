@@ -4,6 +4,7 @@
 #include "deskui.h"
 #include "l10n.h"
 #include "../desktop/sounds.h"
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -313,6 +314,149 @@ size_t du_cells(const char *s)
 int du_text_width(const char *s) { return desk_text_measure(desk_theme->font_ui, s); }
 int du_text_width_font(int font, const char *s) { return desk_text_measure(font, s); }
 
+/* filesperf3 (lead decision 2026-11-20): the toolkit's glyph cache, shared by every program that draws
+ * text with libdeskui. The built-in faces are pre-rasterised coverage atlases (ui_fonts.h, static const),
+ * so what a GDI-style font cache would keep -- the glyph's rendered form -- is kept here as the glyph's
+ * coverage runs: for each glyph row, the spans of covered pixels (alpha > 0 for smoothed text, alpha >=
+ * 104 for unsmoothed text, the same threshold as before). Drawing walks the runs instead of every pixel
+ * of the glyph box, writes solid ink for full coverage and, for partial coverage, reads a per-(ink, paper)
+ * blend table filled on first use: the mixed pixel of a coverage value over the background colour the
+ * text is drawn on. Every pixel gets exactly the value the per-pixel path wrote (mix() of the same ink,
+ * the same destination's colour bits and the same coverage), so frames stay byte-identical
+ * (toolkit_glyph_cache_test.c compares the two paths). Per thread, allocated at the first text drawn and freed
+ * when the thread ends; a full table is emptied and refilled (glyphs are keyed by their atlas entry). */
+#define GLYPH_FACES 16u           /* face x smoothing tables; the built-in faces are 7 */
+#define GLYPH_RUNS 16384u          /* coverage runs of all glyphs */
+#define GLYPH_INKS 8u              /* blend tables */
+struct glyph_run { uint8_t row, x, n; };
+struct glyph_entry { uint16_t first, count; };
+/* One face in one smoothing mode: the runs of each atlas glyph by its index (font_codes.h), built on first use. */
+struct glyph_face { const struct desk_font *face; uint8_t mode, used; uint8_t built[(DESK_FONT_CODE_COUNT + 7) / 8];
+                    struct glyph_entry entry[DESK_FONT_CODE_COUNT]; };
+struct glyph_blend { uint32_t ink, paper, value[256]; };
+struct glyph_cache {
+    struct glyph_face face[GLYPH_FACES];
+    struct glyph_run run[GLYPH_RUNS];
+    unsigned runs, blend_next;
+    struct glyph_blend blend[GLYPH_INKS];
+    unsigned long hits, misses, resets;   /* du_glyph_cache_stats */
+};
+static pthread_key_t glyph_key;
+static pthread_once_t glyph_once = PTHREAD_ONCE_INIT;
+static int glyph_key_ok;
+static void glyph_key_make(void) { glyph_key_ok = !pthread_key_create(&glyph_key, free); }
+static struct glyph_cache *glyph_cache(void)
+{
+    if (pthread_once(&glyph_once, glyph_key_make) || !glyph_key_ok) return NULL;
+    struct glyph_cache *gc = pthread_getspecific(glyph_key);
+    if (gc) return gc;
+    if (!(gc = calloc(1, sizeof(*gc)))) return NULL;
+    for (unsigned k = 0; k < GLYPH_INKS; k++) gc->blend[k].paper = 0xffffffffu;   /* never a 24-bit colour: unused */
+    if (pthread_setspecific(glyph_key, gc)) { free(gc); return NULL; }
+    return gc;
+}
+static void glyph_cache_empty(struct glyph_cache *gc)
+{ memset(gc->face, 0, sizeof(gc->face)); gc->runs = 0; gc->resets++; }
+/* The table of a face in a smoothing mode (aa: 0 or 1). */
+static struct glyph_face *glyph_face(struct glyph_cache *gc, const struct desk_font *f, int aa)
+{
+    for (unsigned k = 0; k < GLYPH_FACES; k++) {
+        struct glyph_face *t = &gc->face[k];
+        if (t->used && t->face == f && t->mode == (uint8_t)aa) return t;
+        if (!t->used) { t->used = 1; t->face = f; t->mode = (uint8_t)aa; return t; }
+    }
+    glyph_cache_empty(gc);
+    struct glyph_face *t = &gc->face[0];
+    t->used = 1; t->face = f; t->mode = (uint8_t)aa;
+    return t;
+}
+static int glyph_on(const uint8_t *alpha, unsigned i, int aa) { return aa ? alpha[i] != 0 : alpha[i] >= 104; }
+/* The coverage runs of atlas glyph `index`, built from its atlas entry on first use. NULL: not cacheable
+ * (the whole pool would not hold it); *table is reloaded when building emptied the cache. */
+static const struct glyph_entry *glyph_runs(struct glyph_cache *gc, struct glyph_face **table, int index)
+{
+    struct glyph_face *t = *table;
+    if (t->built[index >> 3] & (1u << (index & 7))) { gc->hits++; return &t->entry[index]; }
+    const struct desk_glyph *g = &t->face->glyphs[index];
+    const uint8_t *alpha = t->face->alpha + g->offset;
+    unsigned need = 0, w = g->w, h = g->h;
+    for (unsigned r = 0; r < h; r++) for (unsigned x = 0; x < w; x++)
+        if (glyph_on(alpha, r * w + x, t->mode) && (!x || !glyph_on(alpha, r * w + x - 1, t->mode))) need++;
+    if (need > GLYPH_RUNS) return NULL;
+    if (gc->runs + need > GLYPH_RUNS) {
+        const struct desk_font *f = t->face; int aa = t->mode;
+        glyph_cache_empty(gc);
+        t = *table = glyph_face(gc, f, aa);
+    }
+    struct glyph_entry *e = &t->entry[index];
+    e->first = (uint16_t)gc->runs; e->count = (uint16_t)need;
+    for (unsigned r = 0; r < h; r++) for (unsigned x = 0; x < w;) {
+        if (!glyph_on(alpha, r * w + x, t->mode)) { x++; continue; }
+        unsigned x0 = x;
+        while (x < w && glyph_on(alpha, r * w + x, t->mode)) x++;
+        gc->run[gc->runs++] = (struct glyph_run){(uint8_t)r, (uint8_t)x0, (uint8_t)(x - x0)};
+    }
+    t->built[index >> 3] |= (uint8_t)(1u << (index & 7));
+    gc->misses++;
+    return e;
+}
+static uint32_t mix(uint32_t a, uint32_t b, unsigned alpha);
+/* The blend table of an ink over a paper colour (24-bit values; mix() reads only those bits), filled whole when made. */
+static struct glyph_blend *glyph_blend(struct glyph_cache *gc, uint32_t ink, uint32_t paper)
+{
+    ink &= 0xffffffu; paper &= 0xffffffu;
+    for (unsigned k = 0; k < GLYPH_INKS; k++)
+        if (gc->blend[k].paper == paper && gc->blend[k].ink == ink) return &gc->blend[k];
+    struct glyph_blend *b = &gc->blend[gc->blend_next++ % GLYPH_INKS];
+    b->ink = ink; b->paper = paper;
+    for (unsigned a = 0; a < 256; a++) b->value[a] = mix(ink, paper, a);
+    return b;
+}
+/* Paint one cached glyph whose box is gx,gy (g->w x g->h) clipped to v: the same pixels and values
+ * as the per-pixel loop in text_font_rows. */
+static void glyph_paint(struct glyph_cache *gc, const struct glyph_entry *s, const struct desk_font *f, const struct desk_glyph *g,
+                        struct du_canvas *c, struct du_rect v, int gx, int gy, uint32_t colour, int aa, struct glyph_blend **blend)
+{
+    const struct glyph_run *run = gc->run + s->first, *end = run + s->count;
+    const uint8_t *alpha = f->alpha + g->offset;
+    uint32_t ink = colour & 0xffffffu;
+    int vx1 = v.x + v.w, vy1 = v.y + v.h;
+    for (; run < end; run++) {
+        int yy = gy + run->row;
+        if (yy < v.y) continue;
+        if (yy >= vy1) break;   /* runs are in row order */
+        int x0 = gx + run->x, x1 = x0 + run->n;
+        if (x0 < v.x) x0 = v.x;
+        if (x1 > vx1) x1 = vx1;
+        if (x0 >= x1) continue;
+        uint32_t *dst = c->pixels + (size_t)yy * (size_t)c->width;
+        if (!aa) { for (int x = x0; x < x1; x++) dst[x] = ink; continue; }
+        const uint8_t *src = alpha + (size_t)run->row * g->w + (x0 - gx);
+        if (!*blend) {   /* the first partial pixel of a string picks its paper (its background colour) */
+            int x = x0; const uint8_t *q = src;
+            while (x < x1 && *q == 255) { x++; q++; }
+            if (x < x1) *blend = glyph_blend(gc, colour, dst[x]);
+        }
+        const struct glyph_blend *b = *blend;
+        if (!b) { for (int x = x0; x < x1; x++) dst[x] = ink; continue; }   /* full coverage only */
+        const uint32_t paper = b->paper, *value = b->value;
+        for (int x = x0; x < x1; x++) {
+            unsigned a = *src++;
+            uint32_t d = dst[x] & 0xffffffu;
+            dst[x] = d == paper || a == 255 ? value[a] : mix(colour, d, a);   /* value[255] is the ink */
+        }
+    }
+}
+void du_glyph_cache_stats(unsigned long *hits, unsigned long *misses, unsigned long *resets)
+{
+    struct glyph_cache *gc = glyph_cache();
+    if (hits) *hits = gc ? gc->hits : 0;
+    if (misses) *misses = gc ? gc->misses : 0;
+    if (resets) *resets = gc ? gc->resets : 0;
+}
+/* Test switch (toolkit_glyph_cache_test.c): 0 draws every glyph pixel by pixel, the path before the cache. */
+int du_glyph_cache_enabled = 1;
+
 static void text_font_rows(struct du_canvas *c, int font, int x, int y, const char *s, size_t chars, uint32_t colour)
 {
     /* fx-ciukigram2: a zoomed font id (DESK_FONT_ZOOMED + id) is scaled like an appearance font. */
@@ -333,6 +477,11 @@ static void text_font_rows(struct du_canvas *c, int font, int x, int y, const ch
     if(ascent<desk_emoji_size(font)-2) ascent=desk_emoji_size(font)-2;
     if (x - 8 > c->clip.x + c->clip.w || baseline - ascent >= c->clip.y + c->clip.h) return;
     struct desk_paint p = painter(c);
+    struct glyph_cache *gc = du_glyph_cache_enabled ? glyph_cache() : NULL;
+    struct glyph_face *table = gc ? glyph_face(gc, f, aa != 0) : NULL;
+    struct glyph_blend *blend = NULL;
+    struct du_rect lim = du_intersection(c->clip, (struct du_rect){0, 0, c->width, c->height});   /* visible(): clip and canvas */
+    int lx1 = lim.x + lim.w, ly1 = lim.y + lim.h;
     for (size_t n=0; *s && n<chars; n++) {
         size_t used, scalar; int cell; unsigned ch;
         unsigned char lead=(unsigned char)*s;
@@ -348,6 +497,16 @@ static void text_font_rows(struct du_canvas *c, int font, int x, int y, const ch
         if (index<0) index='?'-0x20;
         const struct desk_glyph *g=&f->glyphs[index];
         int gx=x+g->left, gy=baseline+g->top;
+        if (table) {   /* filesperf3: the glyph cache; v as visible() computes it */
+            int vx0=gx>lim.x?gx:lim.x, vy0=gy>lim.y?gy:lim.y, vx1=gx+g->w<lx1?gx+g->w:lx1, vy1=gy+g->h<ly1?gy+g->h:ly1;
+            const struct glyph_entry *cached = vx0<vx1 && vy0<vy1 ? glyph_runs(gc,&table,index) : NULL;
+            if (cached) {
+                glyph_paint(gc,cached,f,g,c,(struct du_rect){vx0,vy0,vx1-vx0,vy1-vy0},gx,gy,colour,aa!=0,&blend);
+                x+=g->advance;
+                if (x>p.cx+p.cw+64) break;
+                continue;
+            }
+        }
         struct du_rect v=visible(c,(struct du_rect){gx,gy,g->w,g->h});
         if (v.w>0 && v.h>0) {
             /* Binary text can use MSB-left expansion exactly. Antialiased
@@ -447,31 +606,10 @@ void du_icon_blit(struct du_canvas *c, int x, int y, const uint32_t *argb, int s
     if (!argb || size <= 0 || size > 64) return;
     struct du_rect v = visible(c, (struct du_rect){x, y, size, size});
     if (v.w <= 0 || v.h <= 0) return;
-    if (mode==DU_ICON_NORMAL) {
-        int binary=1; uint32_t key=0;
-        for (int i=0;i<size*size;i++) if ((argb[i]>>24)!=0 && (argb[i]>>24)!=255) { binary=0; break; }
-        if (binary) {
-            /* At most 4096 opaque colours: a missing RGB key exists among
-             * 4097 candidates. Preserve original approved icon pixels. */
-            for (;key<=4096;key++) {
-                int found=0; for (int i=0;i<size*size;i++) if ((argb[i]>>24)==255 && (argb[i]&0xffffffu)==key) { found=1; break; }
-                if (!found) break;
-            }
-            /* One keyed row at a time from a stack row: no heap allocation on the
-             * paint path (the footprint gate counts every allocation after the
-             * first frame). Rows are independent, so a validation refusal can
-             * only happen on the first row and leaves the canvas untouched. */
-            uint32_t keyed[64]; int first=1, refused=0;
-            for (int row=v.y-y; row<v.y-y+v.h; row++) {
-                for (int i=0;i<size;i++) { uint32_t px=argb[row*size+i]; keyed[i]=(px>>24) ? px&0xffffffu : key; }
-                struct ciuki_batch_record record={.opcode=CIUKI_CMD_KEYED,.record_bytes=128,.dx=x,.dy=y+row,.dw=size,.dh=1,.key=key};
-                int error=du_commands(c,&record,1,NULL,keyed,size,1);
-                if (error) { if (first) refused=1; break; }
-                first=0;
-            }
-            if (!refused) return;
-        }
-    }
+    /* filesperf3: an icon with only opaque and clear pixels went through a keyed copy (a key colour searched
+     * over up to 4,097 candidates, then one KEYED record per row through du_commands, the local canvas's
+     * software path): every opaque pixel took its RGB and every clear one was skipped, which is exactly
+     * what the loop below writes for alpha 255 and 0. 10 % of a Files folder frame went to that search. */
     uint32_t *first_dst = c->pixels + (size_t)v.y * (size_t)c->width + (size_t)v.x;
     const uint32_t *first_src = argb + (v.y - y) * size + v.x - x;
     int stride=c->width;

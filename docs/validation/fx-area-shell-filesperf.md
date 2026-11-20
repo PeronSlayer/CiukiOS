@@ -209,3 +209,88 @@ Not met: cached folders (18-21 ms, one frame is 16.7), Large Icons/List views (1
 toolkit render about 6.8 ms (glyph rasterisation, 18 % self in the profile) and the click (request, adoption,
 update) 1.5-3 ms. Cold SYSTEM: the worker's listing, sort and tree (about 30-50 ms modelled) and the first
 formatting of 1,103 rows.
+
+## Round 3 (filesperf3, 2026-11-20)
+
+Lead decisions applied: (1) a glyph cache in the libdeskui text renderer, shared by every program, frames
+byte-identical (the compositor/2D-engine presentation stays with the deskmotion2 lane); (2) the 100 ms loading
+grace stays; (3) the desktop returns ENOENT for a removed file and Windows 98's "Cannot find" path is checked end
+to end; (4) icon lookups as Windows 98: per file only for types whose `DefaultIcon` is `%1`; (5) Details columns
+keep fixed default widths (user-resizable, remembered per folder), which allows a true virtual list; `struct
+fm_entry` shrunk.
+
+Sources: Microsoft Learn, [SHCOLUMNINFO](https://learn.microsoft.com/en-us/windows/win32/api/shlobj/ns-shlobj-shcolumninfo)
+(`cChars`: "the default width of the column, in characters": the shell's columns have fixed default widths) and
+Wine's `shfldr_fs.c` `GenericSFHeader` ([source](https://goma.googlesource.com/wine/+/wine-1.9.7/dlls/shell32/shfldr_fs.c):
+Name 15, Size 10, Type 10, Modified 12 characters); [LVN_GETDISPINFO](https://learn.microsoft.com/en-us/windows/win32/controls/lvn-getdispinfo)
+(the list asks for an item's text and image when it needs them); [How to Assign a Custom Icon to a File Type](https://learn.microsoft.com/en-us/windows/win32/shell/how-to-assign-a-custom-icon-to-a-file-type)
+and [How to Create Icon Handlers](https://learn.microsoft.com/en-us/windows/win32/shell/how-to-create-icon-handlers)
+(a registered icon is the type's, the same for every file; `DefaultIcon` `%1` for per-file icons); Windows 98
+Resource Kit `build/rskt/wrkc31_3.htm` (DefaultIcon names the file holding the type's icon) and `wrkc26_4.htm`
+(the shell's icon cache); Microsoft KB 193936 (the "Cannot find the file" wording, round 2).
+
+What changed:
+
+* Glyph cache (`apps/libdeskui/draw.c`): per thread, the coverage runs of each atlas glyph (face, smoothing) built
+  on first use, and blend tables per (ink, paper) colour pair filled when made; a glyph paints its runs, partial
+  coverage over the string's paper colour reads the table, other backgrounds mix as before. Byte-identical:
+  `toolkit_glyph_cache_test.c` draws 44,800 strings (7 faces, smoothed and unsmoothed, every printable ASCII,
+  Latin-1, emoji, 5 backgrounds, clips cutting glyphs on every side) both ways and compares the canvases; the frame
+  pins of the toolkit, Accessories, the desktop frame tests run (Run, Shut Down, look reference, plain screen) and
+  Files (except the ten Type-column frames below) are unchanged. Host -O2: 100 Details strings
+  0.136 -> 0.070 ms (1.9x).
+* Two more exact toolkit savings: the frame's face fill skips the boxes of lists and trees (their well paints
+  every pixel of the box first; 1 MB of a 760x520 Files frame was written twice), and an icon with only opaque and
+  clear pixels no longer searches a key colour over up to 4,097 candidates for a keyed copy that wrote exactly what
+  the plain loop writes (10 % of a folder frame in the profile).
+* Virtual list: `du_widget.item_shown`/`item_ctx` (appended; `abi_layout_test.c` updated: `du_widget` 2,644 ->
+  2,652 bytes, `du_ui` +800). A list calls it before it draws an item or measures its texts (column auto-fit, Tiles
+  sizing). Files formats the first 64 rows and the page at the scroll position in `files_update`; any other new row
+  gets its label and type icon only (`row_pending`), its size, type, date, attributes and own icon when the list
+  shows it (`files_item_shown`). Details columns keep their default widths (Size 70, Type 132, Modified 108 px,
+  fitted to their translated headings; the user's widths per folder win); longer data ends in an ellipsis, as in
+  Windows 98. The l10n overlap check (`tests/host/l10n/fit/overlap_test.c`) checks the headings of a virtual
+  Details list and the data of every other list.
+* `struct fm_entry` 1,192 -> 944 bytes (host): the registered type name is an interned pointer (`fm_type_intern`)
+  instead of a 260-byte copy per entry.
+* Icons: per file only for `%1` types (see `docs/design/file-icons.md`, "Registered type icons").
+* Missing items: the desktop's shell-open owes its requester the TASK_RESULT until the open completes on the links
+  worker: -ENOENT when the opened item itself is gone (no shell notice: the requester says "Cannot find"), 0
+  otherwise (other failures keep the shell's own notice). Checked in three steps: `shell_launch_test.c`
+  (deferred reply, -ENOENT for a gone item, worker's gone test), `files_launch_transport_test.c` (Files' entry
+  routes the TASK_RESULT to `files_launch_failed`), `files_navigation_test.c` (the dialog and the refresh).
+  T23 record: `[files] cannot-find pid=<pid> launch=<0|1>` (no path in the log).
+
+Results (ms, T23 model; HEAD twin then this tree, back to back at load average 2, factor 32):
+
+| operation | first before | first after | settled before | settled after |
+|---|---|---|---|---|
+| navigate C: (cold) | 37.0 | 33.7 | 69.7 | 66.2 |
+| navigate C:\WINDOWS (cold) | 46.2 | 45.4 | 82.9 | 81.9 |
+| navigate C:\WINDOWS\SYSTEM (cold) | 106.5 | 75.0 | 144.2 | 112.4 |
+| back to C:\WINDOWS (cached) | 19.9 | 16.7 | 72.3 | 60.0 |
+| forward to C:\WINDOWS\SYSTEM (cached) | 18.2 | 16.6 | 83.7 | 76.1 |
+| navigate My Documents (cold) | 37.0 | 31.2 | 71.9 | 63.9 |
+| navigate C: (cached) | 17.4 | 15.7 | 60.6 | 56.4 |
+| navigate My Documents (cached) | 18.6 | 16.3 | 65.6 | 59.7 |
+| navigate C:\WINDOWS\SYSTEM (cached) | 19.5 | 16.0 | 86.9 | 75.4 |
+| view Large Icons (SYSTEM) | 17.8 | 15.1 | 51.6 | 48.8 |
+| view List (SYSTEM) | 18.9 | 18.5 | 57.1 | 55.8 |
+| view Details (SYSTEM) | 14.5 | 14.0 | 48.2 | 46.9 |
+| scroll 3 rows (SYSTEM Details) | 3.8 | 3.6 | 3.4 | 3.3 |
+| select one row (click) | 8.8 | 7.1 | 6.9 | 5.1 |
+| sort by Size (header click) | 5.1 | 3.7 | 5.1 | 3.7 |
+| tree expand C:\WINDOWS | 10.5 | 9.2 | 48.0 | 42.2 |
+| menu open (animation) | 2.9 | 2.8 | 3.1 | 3.0 |
+
+PHASE (1,103-row Details): render full window 6.51 -> 4.62, list only 4.01 -> 2.57, `files_update` 1.79 -> 1.62,
+first formatting of the folder's rows (new) 21.5 before the virtual list -> 6.70. On this shared host the cached
+folders move by about +-1.5 ms between runs (16-18.6 ms in other runs of the same tree at load 3-7): they sit at
+the one-frame target; the first frame of a cached C:\WINDOWS\SYSTEM is the click (about 2.5-3.5 ms: adoption,
+`files_update` of 1,103 rows, the 0.70 MB scan request), the render (about 4 ms) and the list's upload (242 kpx,
+7.2 ms). Not met: List view of C:\WINDOWS\SYSTEM (18.5 ms): `list.c` `name_width` measures every label for every
+layout of the List and Small Icons views.
+
+Frames: ten Files pins changed, all because the Type column no longer grows to the data: the rows of BOOT.CFG show
+"Configuration Setti..." (`files-system-details`, `files-confirm-delete`, `files-cp1-system` ... `files-cp4-copied`,
+`files-menu-file`, `files-multi-select`, `files-sort-size-desc`, `fm1-links-folder`); each viewed before/after.

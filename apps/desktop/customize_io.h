@@ -176,7 +176,8 @@ static inline void sh_item_icon(struct sh_folder_item *e,int is_dir,size_t len)
     e->icon[0]=0; e->own_icon=0;
     /* fx-exeicons: decided here, on the worker, by the shortcut's or
      * program's resources; the shell extracts the pixels asynchronously. */
-    if (!is_dir && du_file_icon_candidate(sh_basename(e->path),0)) {
+    char type_key[DU_FILE_ICON_KEY];   /* filesperf3: a registered type's DefaultIcon too (resolved by the path) */
+    if (!is_dir && (du_file_icon_candidate(sh_basename(e->path),0) || du_file_icon_type_key(sh_basename(e->path),type_key,sizeof(type_key)))) {
         struct du_icon_source *src=malloc(sizeof(*src));
         if (src && du_file_icon_resolve(e->path,0,src)>0) e->own_icon=1;
         free(src);

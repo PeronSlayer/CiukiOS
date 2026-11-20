@@ -83,6 +83,36 @@ than the kernel's truncated basename. Its icon worker runs independently of
 the process refresh rate, including when refresh is paused. Cache invalidation
 on a shell refresh reloads sidecars; replacement is not polled on every frame.
 
+### Registered type icons: per file only for "%1" (filesperf3, 2026-11-20)
+
+Lead decision (fx-area-shell, filesperf3): icon lookups follow Windows 98. A type
+registered in HKCR whose `DefaultIcon` is `%1` (as `exefile` and `icofile`)
+shows each file's own icon, so its files are looked up per file; any other
+`DefaultIcon` value names the type's icon (file and index), which every file of
+the type shares. Sources: Windows 98 Resource Kit `wrkc31_3.htm` ("The
+DefaultIcon subkey contains the value for the path and file name that contains
+the associated icon") and `wrkc26_4.htm` (the shell's icon cache); Microsoft
+Learn, [How to Assign a Custom Icon to a File Type](https://learn.microsoft.com/en-us/windows/win32/shell/how-to-assign-a-custom-icon-to-a-file-type)
+("the same icon will appear for every file of that type") and
+[How to Create Icon Handlers](https://learn.microsoft.com/en-us/windows/win32/shell/how-to-create-icon-handlers)
+(per-file icons: `DefaultIcon` set to `%1`).
+
+Before, `du_file_icon_candidate` answered "per file" for every extension once
+the registry reader was installed (Files and the desktop install it), so each
+file of a 1,100-entry C:\WINDOWS\SYSTEM was a separate path-cache entry
+(more than the 512-entry cache) and its resolution asked the registry two or
+three times per file. Now (`fileicon.c`): the extension's `DefaultIcon`
+(`.ext\DefaultIcon`, else `<progid>\DefaultIcon`) is read once and kept per
+extension until the associations change (`du_file_icons_invalidate`);
+`du_file_icon_candidate` is true for `%1` types (and, as before, folders,
+extensionless files, own-icon types, shortcuts, PIF and URL files);
+`du_file_icon_type_key`/`du_file_icon_type` give the shared icon of any other
+registered type through one cache entry keyed by its location (`file|index`).
+Files (rows), the Open/Save list and desktop items draw it; the per-path
+resolution (`du_file_icon_resolve`, Properties) is unchanged. Tests:
+`file_icons_test.c` `assoc-cache` (shared entry, same pixels as the file's own
+resolution, refreshed on invalidation; `%1` per file).
+
 ### Shortcut gap completion (fx-lnkicons, 2026-10-29)
 
 Research: the Windows 98 Resource Kit, local read-only
