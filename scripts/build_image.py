@@ -336,6 +336,14 @@ def desktop_license_payloads():
     sources["/system/licenses/Radeon-DRM-UPSTREAM.json"] = ROOT / "third_party/linux-dri1-drm/radeon/UPSTREAM.json"
     sources["/system/licenses/Radeon-firmware-MIT.txt"] = ROOT / "third_party/linux-firmware/radeon/COPYING.MIT"
     sources["/system/licenses/Radeon-firmware-NOTICE.txt"] = ROOT / "third_party/linux-firmware/radeon/NOTICE.txt"
+    # fx-gap61 (G5): 3dfx Banshee/Voodoo3/VSA-100 (Mesa tdfx + Glide3x h5 in
+    # opengl32.dll; the Linux v6.2 tdfx DRM id table in the kernel).
+    sources["/system/licenses/TDFX-DRM-NOTICE.txt"] = ROOT / "third_party/linux-dri1-drm/tdfx/NOTICE.txt"
+    sources["/system/licenses/TDFX-DRM-GPL-2.txt"] = ROOT / "third_party/linux-dri1-drm/tdfx/COPYING.GPL-2"
+    sources["/system/licenses/TDFX-DRM-UPSTREAM.json"] = ROOT / "third_party/linux-dri1-drm/tdfx/UPSTREAM.json"
+    sources["/system/licenses/Glide3x-LICENSE.txt"] = ROOT / "third_party/glide3x/LICENSE"
+    sources["/system/licenses/Glide3x-NOTICE.txt"] = ROOT / "third_party/glide3x/NOTICE.txt"
+    sources["/system/licenses/Glide3x-UPSTREAM.json"] = ROOT / "third_party/glide3x/UPSTREAM.json"
     sources["/System/firmware/R100_cp.bin"] = ROOT / "third_party/linux-firmware/radeon/R100_cp.bin"
     sources["/System/firmware/R200_cp.bin"] = ROOT / "third_party/linux-firmware/radeon/R200_cp.bin"
     sources["/system/licenses/libdrm-headers-NOTICE.txt"] = ROOT / "third_party/libdrm-headers/NOTICE.txt"

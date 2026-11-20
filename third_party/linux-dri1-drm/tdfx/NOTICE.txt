@@ -1,0 +1,27 @@
+Linux v6.2 tdfx DRM module (drivers/gpu/drm/tdfx: tdfx_drv.c, tdfx_drv.h, Makefile) with include/drm/drm_pciids.h, the header that supplies tdfx_PCI_IDS. tdfx_drv.c (Precision Insight 1999, VA Linux Systems 2000) and tdfx_drv.h (VA Linux Systems 2000) carry the MIT-style grant reproduced below; Makefile is GPL-2.0-only and drm_pciids.h MIT (SPDX identifiers in the files); files without a notice carry the kernel's GPL-2.0 (COPYING.GPL-2). SHA256SUMS records the original upstream bytes; all files are unchanged. Source: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/gpu/drm/tdfx?h=v6.2
+
+File: tdfx_drv.c
+/*
+ * Copyright 1999 Precision Insight, Inc., Cedar Park, Texas.
+ * Copyright 2000 VA Linux Systems, Inc., Sunnyvale, California.
+ * All Rights Reserved.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a
+ * copy of this software and associated documentation files (the "Software"),
+ * to deal in the Software without restriction, including without limitation
+ * the rights to use, copy, modify, merge, publish, distribute, sublicense,
+ * and/or sell copies of the Software, and to permit persons to whom the
+ * Software is furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice (including the next
+ * paragraph) shall be included in all copies or substantial portions of the
+ * Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+ * PRECISION INSIGHT AND/OR ITS SUPPLIERS BE LIABLE FOR ANY CLAIM, DAMAGES OR
+ * OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
+ * ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+ * DEALINGS IN THE SOFTWARE.
+ */

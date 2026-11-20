@@ -65,6 +65,7 @@ Status: **image** is installed in the image, **build only** is used to build or 
 | ATI Rage 128 CCE microcode | linux-firmware | MIT | `third_party/linux-firmware/r128/COPYING.MIT` | image |
 | libdrm headers | 2.4.134 | MIT | `third_party/libdrm-headers/NOTICE.txt` | image |
 | Mesa DRI drivers and headers | 7.11.2 | MIT; GPL-3.0+ exception | `third_party/mesa-7.11.2/NOTICE.txt` | image |
+| 3dfx Glide 3 library (glide3x h5) | sezero 2f226f0f | 3dfx Glide Source Code GPL | `third_party/glide3x/NOTICE.txt` | image |
 | X.Org xf86-video-s3virge | 1.10.4 | MIT | `third_party/xf86-video-s3virge-1.10.4/NOTICE.txt` | image |
 | X.Org xf86-video-savage | 2.3.9 | MIT | `third_party/xf86-video-savage-2.3.9/upstream/COPYING` | image |
 | X.Org xf86-video-vesa | 2.3.0 | MIT | `third_party/xf86-video-vesa-2.3.0/upstream/COPYING` | image |

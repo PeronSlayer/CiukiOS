@@ -21,3 +21,10 @@ release with the UMS/DRI1 paths) for the R100/R200 Mesa port of fx-gap61:
 files are compiled unchanged against the private Linux service headers of
 `src/kernel/drivers/video/radeon2d/mesa/include`; see
 [the validation record](../../docs/validation/fx-gap61-gpufam.md).
+
+The `tdfx/` directory holds the Linux v6.2 tdfx DRM module (the last
+release that shipped it; removed in v6.3) for the 3dfx Mesa port of
+fx-gap61: `tdfx_drv.c`, `tdfx_drv.h`, `Makefile` and `drm_pciids.h`
+(`tdfx_PCI_IDS`). Every file is compiled or kept unchanged against the
+private Linux service headers of `src/kernel/drivers/video/tdfx/linux`;
+see [the validation record](../../docs/validation/fx-mesatdfx.md).

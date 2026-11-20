@@ -317,6 +317,16 @@ def main() -> int:
         run(["clang", *CFLAGS, *radeon_recipe["flags"](), *radeon_recipe["includes"](), "-c", str(c), "-o", str(o)])
         radeon_objs.append(o)
     objs.append(radeon_recipe["combine"](run, radeon_objs, OBJ / "radeon_dri1.o"))
+    # fx-gap61 (G5): the Linux v6.2 tdfx DRM module (tdfx_drv.c), unmodified,
+    # over drivers/video/tdfx/linux/mesa_linux.c; one object exporting only
+    # tdfx_linux_*. The command-FIFO verifier is drivers/video/tdfx/mesa_drm.c.
+    tdfx_recipe = runpy.run_path(str(SRC / "drivers/video/tdfx/linux/build.py"))
+    tdfx_objs = []
+    for c in tdfx_recipe["sources"]():
+        o = OBJ / ("tdfx_linux_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *tdfx_recipe["flags"](), *tdfx_recipe["includes"](), "-c", str(c), "-o", str(o)])
+        tdfx_objs.append(o)
+    objs.append(tdfx_recipe["combine"](run, tdfx_objs, OBJ / "tdfx_linux.o"))
     # fx-usbhid: the Linux v6.12 HID core, HID input mapping, hid-generic and
     # the quirk table, unmodified, over usb/hid_linux/linux_port.c; one object
     # exporting only the ciuki_hid_* seam. The transport is usb/usb_hid.c.
@@ -363,7 +373,8 @@ def main() -> int:
                         "sis/cursor.c", "sis/register.c", "sis/mesa_drm.c", "sis/mesa_owner.c", "sis/sis3d.c", "sis/sis3d_owner.c", "vmwaresvga/engine.c", "vmwaresvga/driver.c", "vmwaresvga/io.c",
                         "vmwaresvga/vmwaresvga3d.c", "vmwaresvga/vmwaresvga3d_owner.c", "mach64/engine.c", "mach64/driver.c", "mach64/mach64_3d.c", "mach64/mach64_3d_owner.c",
                         "rage128/driver.c", "rage128/engine.c", "rage128/rage3d.c", "rage128/mesa_drm.c", "rage128/mesa_owner.c", "rage128/mesa_cce.c", "rage128/mesa_platform.c", "cirrus/engine.c", "cirrus/driver.c", "tdfx/driver.c", "tdfx/engine.c", "tdfx/tdfx3d.c",
-                        "tdfx/tdfx3d_experiment.c", "tdfx/tdfx3d_backend.c", "tdfx/tdfx3d_owner.c", "tdfx/tdfx3d_probe.c", "s3legacy/engine.c",
+                        "tdfx/tdfx3d_experiment.c", "tdfx/tdfx3d_backend.c", "tdfx/tdfx3d_owner.c", "tdfx/tdfx3d_probe.c",
+                        "tdfx/mesa_drm.c", "tdfx/mesa_owner.c", "tdfx/mesa_transport.c", "tdfx/mesa_platform.c", "s3legacy/engine.c",
                         "s3legacy/driver.c", "s3legacy/platform.c", "s3trio64/engine.c", "s3virge/driver.c", "s3virge/ddx.c",
                         "i810/driver.c", "i810/memory.c", "i810/i8103d.c", "i810/i8103d_runtime.c", "i810/i8103d_probe.c", "i810/i8103d_owner.c", "i810/mesa_drm.c", "i740/driver.c")] +
                     [SRC / "drivers/video/drm" / name for name in ("drm.c",)] +

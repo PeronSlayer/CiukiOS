@@ -1,0 +1,18 @@
+{
+  "component": "3dfx Glide 3 (glide3x h5: Banshee, Voodoo3, Voodoo4/5 VSA-100) and the swlibs it builds with",
+  "repository": "https://github.com/sezero/glide",
+  "commit": "2f226f0f9225ce8ee83e6a4a7042981e719d19ee",
+  "origin": "fork of the 3dfx Glide open source CVS at https://sourceforge.net/projects/glide/ (README)",
+  "fetched": "the lead's f7-sources cache (build/downloads/f7-sources/glide, git checkout of the commit above)",
+  "paths": [
+    "LICENSE", "README",
+    "glide3x/{AUTHORS,ChangeLog,COPYING,glide_license.txt,Linux-portability.txt,Makefile.linux,README}",
+    "glide3x/h5/{glide3/src,incsrc,minihwc,cinit} (the files the Linux DRI=1 build reads)",
+    "swlibs/{fxmisc,newpci/pcilib,fxmemmap} (the same)"
+  ],
+  "build": "glide3x/h5/glide3/src/Makefile.linux with DRI=1, USE_X86 unset, TEXUS2 unset (sdk/mesa/drivers/tdfx/recipe.py checks the object list and CDEFS against it)",
+  "hashes": "SHA256SUMS records the original bytes of every vendored file at the commit above",
+  "modified": ["glide3x/h5/glide3/src/gglide.c (dated notice in the file header, license section 3.2(d))"],
+  "replaced_by_glue": ["swlibs/newpci/pcilib/fxlinux.c", "swlibs/fxmisc/linutil.c"],
+  "license": "3DFX GLIDE Source Code General Public License (LICENSE)"
+}

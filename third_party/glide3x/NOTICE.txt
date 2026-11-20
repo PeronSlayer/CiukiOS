@@ -1,0 +1,9 @@
+3dfx Glide 3 (glide3x, h5 tree: Voodoo Banshee, Voodoo3, Voodoo4/5) from https://github.com/sezero/glide at commit 2f226f0f9225ce8ee83e6a4a7042981e719d19ee, a fork of the 3dfx Glide open source release (https://sourceforge.net/projects/glide/).
+
+COPYRIGHT 3DFX INTERACTIVE, INC. 1999, ALL RIGHTS RESERVED. THIS SOFTWARE IS FREE AND PROVIDED "AS IS," WITHOUT WARRANTY OF ANY KIND, EITHER EXPRESSED OR IMPLIED. THERE IS NO RIGHT TO USE THE GLIDE TRADEMARK WITHOUT PRIOR WRITTEN PERMISSION OF 3DFX INTERACTIVE, INC. SEE THE 3DFX GLIDE GENERAL PUBLIC LICENSE FOR A FULL TEXT OF THE DISTRIBUTION AND NON-WARRANTY PROVISIONS.
+
+The Glide files are licensed under the 3DFX GLIDE Source Code General Public License (LICENSE, identical to glide3x/glide_license.txt); the license covers only the identifiable Glide portion of the derivative work (opengl32.dll and the native Mesa SDK archive). The corresponding source is this directory; SHA256SUMS records the original bytes and UPSTREAM.json the upstream identity.
+
+Changes (license section 3.2(d)):
+- glide3x/h5/glide3/src/gglide.c, 2026-11-20: the three bufferSwaps[] loops of _grBufferNumPending start at MAX_BUFF_PENDING - 1 instead of MAX_BUFF_PENDING (the array has MAX_BUFF_PENDING entries; upstream writes and reads one element past its end). The file header carries the dated notice.
+- swlibs/newpci/pcilib/fxlinux.c and swlibs/fxmisc/linutil.c are not compiled; sdk/mesa/drivers/tdfx/glue.c supplies their exported functions (no port I/O, physical mapping or terminal access).
