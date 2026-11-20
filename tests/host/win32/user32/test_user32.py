@@ -147,6 +147,7 @@ class User32Tests(unittest.TestCase):
         self.assertIn('PASS fx-bc Win32 clipboard CP932, delayed CF_LOCALE, exact OEM bytes, cached handle and owner release',output)
         self.assertIn('PASS USER production kernel queues and teardown',output)
         self.assertIn('PASS fx-ddraw8 LoadImage(LR_LOADFROMFILE|LR_CREATEDIBSECTION)',output)
+        self.assertIn('PASS fx-ddraw8b CopyImage(LR_CREATEDIBSECTION) DIB section copies',output)
         self.assertIn('limits, fallbacks) and delivered as DESK_LAUNCH',output)   # g18_test.inc test_shell_about
         self.assertIn('TRACE fx-q3lease USER:',output)
         for mode in ('640x480x16','800x600x16','800x600x32'):

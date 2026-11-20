@@ -187,6 +187,7 @@ static void reset_platform(void)
     for(unsigned i=0;i<RESOURCE_COUNT;i++)resources[i]=(struct xddx_resource){.handle=-1};
     for(unsigned i=0;i<allocation_count;i++)free(allocations[i]);allocation_count=0;
     linear_window=NULL;linear_mapping=NULL;linear_capacity=0;gpu=NULL;published=away=power_saved=false;strikes=0;
+    strikes8=0;lease8=false;lease8_bits=0;
     ledger_count=1;bios_calls=map_calls=revoke_calls=0;fail_claim=fail_map=fail_bios=fail_release=UINT32_MAX;
     struct fb_device f=initial();current_fb=f;ledger[0]=(struct resource){RES_MMIO,f.phys,f.phys+f.size,"fbdev",42,RS_QUIESCING,false};
     memset(&g_boot,0,sizeof(g_boot));g_boot.display.tag=CBI_DISPLAY_TAG;g_boot.display.vram_bytes=16u<<20;
@@ -217,6 +218,7 @@ static void panel_restore(void)
 static void panel_lease(void);
 static void q3front_cases(void);
 static void savagecob_cases(void);
+static void lease8_cases(void);
 static void all_released(void)
 {for(unsigned i=1;i<ledger_count;i++)assert(ledger[i].state==RS_RELEASED);}
 int main(void)
@@ -266,6 +268,7 @@ int main(void)
     panel_lease();
     q3front_cases();
     savagecob_cases();
+    lease8_cases();
     reset_platform();for(unsigned i=0;i<allocation_count;i++)free(allocations[i]);return 0;
 }
 
@@ -441,4 +444,139 @@ static void savagecob_cases(void)
     assert(!savage_display_end());savage_display_complete(true);all_released();
     panel_restore();
     puts("Runtime Savage DDX: fx-savagecob upstream COB over the CR36-probed 16 MiB on a 15532032-byte firmware total, DisableCOB only when none fits PASS");
+}
+
+/* fx-ddraw8b: 8-bpp Win32 present leases through the native DDX on the trial
+ * machine's SuperSavage/IX (panel BIOS catalogue, mode 101h 640x480x8). */
+static struct fb_device lease8_desktop;
+static void lease8_publish(uint16_t id,struct fb_device *next)
+{
+    struct fb_device f=current_fb;lease8_desktop=f;
+    int e=savage_display_lease_prepare(&f,id);
+    if(e){printf("lease8 prepare=%d\n%s",e,klog_text);abort();}
+    klog_used=0;klog_text[0]=0;
+    e=savage_display_begin(id);
+    if(e){printf("lease8 begin=%d\n%s",e,klog_text);abort();}
+    e=savage_display_publish(next);
+    if(e){printf("lease8 publish=%d\n%s",e,klog_text);abort();}
+    current_fb=*next;current_fb.handle=0;current_fb.generation=44;
+    ledger[0].generation=44;ledger[0].end=ledger[0].start+next->size;
+}
+static void lease8_return(void)
+{
+    klog_used=0;klog_text[0]=0;
+    int e=savage_display_end();
+    if(e){printf("lease8 end=%d\n%s",e,klog_text);abort();}
+    savage_display_complete(true);all_released();assert(!ddx);
+    current_fb=lease8_desktop; /* the display service commits the desktop again */
+    ledger[0].generation=current_fb.generation;ledger[0].end=ledger[0].start+current_fb.size;
+}
+static void dac_expect(unsigned first,unsigned count,const uint8_t *bgr0,unsigned bits)
+{
+    for(unsigned i=0;i<count;i++)for(unsigned c=0;c<3;c++){
+        unsigned v=bgr0[i*4+2-c],want=bits==8?v:(v*63u+127u)/255u,got=card_model.dac[(first+i)*3+c];
+        if(got!=want){printf("DAC entry %u channel %u = %u, expected %u (%u-bit)\n",first+i,c,got,want,bits);abort();}
+    }
+}
+static void lease8_cases(void)
+{
+    uint8_t colors[64*4];
+    for(unsigned i=0;i<64;i++){colors[i*4]=(uint8_t)(i*4);colors[i*4+1]=(uint8_t)(255-i);colors[i*4+2]=(uint8_t)(i*3+7);colors[i*4+3]=0;}
+    for(unsigned bits=6;bits<=8;bits+=2){
+        /* 1. The lease: own prepare, ScreenInit in BIOS mode 101h, the system
+         * palette at the DAC precision, read back, the RGB332 index layout
+         * fbdev commits, and SetEntries loads while the lease is published. */
+        panel_platform();
+        /* Upstream SavageSetVESAMode selects the 8-bit CLUT (SR1B = 10h)
+         * after the BIOS call; the 6-bit case models a DAC without it. */
+        card_model.dac_six_only=bits==6;
+        struct fb_device f=current_fb;assert(savage_display_supported(&f,0x101));
+        struct fb_device next;lease8_publish(0x101,&next);
+        char want[160];
+        snprintf(want,sizeof(want),"[savage-ddx] step=colormap mode=257 bpp=8 kind=system-palette error=0 dac_bits=%u",bits);
+        if(!strstr(klog_text,want)){printf("missing %s\n%s",want,klog_text);abort();}
+        assert(lease8 && lease8_bits==bits);
+        assert(next.bpp==8 && next.width==640 && next.height==480 && next.pitch==640);
+        assert(next.red_size==3 && next.red_pos==5 && next.green_size==3 && next.green_pos==2 && next.blue_size==2 && !next.blue_pos);
+        uint8_t system[1024];ciuki_indexed_palette(system);
+        for(unsigned i=0;i<1024;i++)if((i&3)!=3)system[i]=dac_scale(system[i],6,8);
+        dac_expect(0,256,system,bits);
+        all_released(); /* published: no register or framebuffer claim retained */
+        unsigned writes=card_model.dac_entry_writes;unsigned before_ledger=ledger_count;
+        klog_used=0;klog_text[0]=0;
+        int e=savage_display_lease_palette(0x40,64,colors);
+        if(e){printf("lease palette=%d\n%s",e,klog_text);abort();}
+        dac_expect(0x40,64,colors,bits);
+        assert(card_model.dac_entry_writes-writes==64*3); /* one upstream LoadPalette pass */
+        all_released();assert(ledger_count>before_ledger);
+        assert(!strstr(klog_text,"lease-palette"));
+        lease8_return();assert(!strikes && !strikes8);
+        printf("Runtime Savage DDX: fx-ddraw8b 8-bpp native lease 101h (%u-bit DAC): system palette scaled and read back, "
+               "RGB332 index layout published, SetEntries through SavageLoadPalette during the lease, registers released PASS\n",bits);
+    }
+    /* 2. Qualification failure (the DAC does not read back): begin fails
+     * before publish, the desktop is restored, only the 8-bpp path is
+     * disabled; the next 8-bpp lease is refused cleanly (video BIOS), the
+     * 16/32-bpp native leases keep working. */
+    panel_platform();card_model.dac_read_broken=true;
+    {
+        struct fb_device f=current_fb;
+        assert(!savage_display_lease_prepare(&f,0x101));klog_used=0;klog_text[0]=0;
+        int e=savage_display_begin(0x101);
+        if(e!=-EIO || !strstr(klog_text,"[savage-ddx] step=palette-verify mode=257 entry=1 bits=8 error=-5") ||
+            !strstr(klog_text,"[savage-ddx] step=lease8-disabled where=begin mode=257 error=-5 path=firmware-vbe")){
+            printf("verify begin=%d\n%s",e,klog_text);abort();}
+        assert(!savage_display_end());savage_display_complete(true);all_released();
+        assert(strikes8==1 && !strikes);
+        assert(savage_display_lease_prepare(&f,0x101)==-EOPNOTSUPP);
+        assert(savage_display_supported(&f,0x111) && savage_display_supported(&f,0x112));
+        card_model.dac_read_broken=false;
+        /* Same session (strikes8 kept): a 32-bpp native lease. */
+        assert(!savage_display_prepare(&f,0x112));
+        if(savage_display_begin(0x112)){printf("%s",klog_text);abort();}
+        struct fb_device next;assert(!savage_display_publish(&next) && next.bpp==32);
+        current_fb=next;current_fb.handle=0;current_fb.generation=44;
+        ledger[0].generation=44;ledger[0].end=ledger[0].start+next.size;
+        assert(!savage_display_end());savage_display_complete(true);all_released();assert(!strikes && strikes8==1);
+    }
+    puts("Runtime Savage DDX: fx-ddraw8b failed 8-bpp DAC qualification disables only the 8-bpp lease path, 16/32-bpp leases unaffected PASS");
+    /* 3. A DAC load that fails during the lease (register claim refused):
+     * the lease keeps the screen, the failure disables only later 8-bpp
+     * native leases; no device fault, no 16/32-bpp strike. */
+    panel_platform();
+    {
+        struct fb_device next;lease8_publish(0x101,&next);
+        fail_claim=ledger_count;klog_used=0;klog_text[0]=0;
+        int e=savage_display_lease_palette(0,16,colors);fail_claim=UINT32_MAX;
+        assert(e<0 && strstr(klog_text,"[savage-ddx] step=lease-palette mode=257 first=0 count=16 error=-16"));
+        assert(strstr(klog_text,"[savage-ddx] step=lease8-disabled where=lease-palette"));
+        all_released();assert(savage_ddx_state(ddx)!=SAVAGE_DDX_FAULT);
+        lease8_return();assert(strikes8==1 && !strikes);
+        struct fb_device f=current_fb;assert(savage_display_lease_prepare(&f,0x101)==-EOPNOTSUPP);
+    }
+    /* 4. A failed return of an 8-bpp lease (complete(false)) is charged to
+     * the 8-bpp path; the same failure after a 16-bpp lease still counts. */
+    panel_platform();
+    {
+        struct fb_device next;lease8_publish(0x101,&next);
+        assert(!savage_display_end());savage_display_complete(false);all_released();
+        assert(strikes8==1 && !strikes);
+        current_fb=lease8_desktop;ledger[0].generation=current_fb.generation;ledger[0].end=ledger[0].start+current_fb.size;
+        struct fb_device f=current_fb;assert(!savage_display_prepare(&f,0x111));assert(!savage_display_begin(0x111));
+        assert(!lease8);assert(!savage_display_end());savage_display_complete(false);assert(strikes==1);
+    }
+    /* 5. Outside a published 8-bpp lease the DAC hook refuses without
+     * touching the hardware (a 16-bpp lease, or no lease at all). */
+    panel_platform();
+    {
+        unsigned writes=card_model.dac_entry_writes;
+        assert(savage_display_lease_palette(0,1,colors)==-EBUSY);
+        struct fb_device next;q3front_lease(0x111,&next);writes=card_model.dac_entry_writes;
+        assert(savage_display_lease_palette(0,1,colors)==-EBUSY && card_model.dac_entry_writes==writes);
+        assert(savage_display_lease_palette(255,2,colors)==-EINVAL);
+        assert(!savage_display_end());savage_display_complete(true);all_released();assert(!strikes && !strikes8);
+        struct fb_device f=current_fb;assert(savage_display_lease_prepare(&f,0x111)==-EOPNOTSUPP); /* not 8 bpp */
+    }
+    panel_restore();
+    puts("Runtime Savage DDX: fx-ddraw8b in-lease DAC failure and failed 8-bpp return charge only the 8-bpp path; DAC hook refuses outside an 8-bpp lease PASS");
 }

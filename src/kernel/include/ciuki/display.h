@@ -32,6 +32,10 @@ void display_present_attention(void);
 /* fx-ddraw8: a Win32 process faulted (crash dialog queued); if it holds the
  * full-screen present lease, the display worker revokes it at once. */
 void display_present_holder_fault(uint32_t pid);
+/* fx-ddraw8b: load B,G,R,0 entries into the DAC of an indexed present lease:
+ * the native provider's registers when it set the lease ("native-dac"),
+ * otherwise VBE 4F09h ("vbe-4f09"). *path names the route taken. */
+int display_present_palette(unsigned first, unsigned count, const uint8_t *bgr0, const char **path);
 int display_recovery_query(struct ciuki_display_recovery *);
 struct ciuki_w32_display_args;
 uint32_t w32_display_call(struct proc_thread *, struct ciuki_w32_display_args *);

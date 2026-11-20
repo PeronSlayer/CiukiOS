@@ -131,13 +131,37 @@ static int ddx_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
 {(void)data;(void)bytes;ddx_vbe_calls++;r->eax=0x004f;return 0;}
 static const struct display_mode_provider ddx_modes={
     savage_display_supported,savage_display_prepare,savage_display_begin,
-    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,true,ddx_timing,ddx_vbe};
+    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,true,ddx_timing,ddx_vbe,NULL,NULL};
 static const struct display_mode_provider fixture_modes = {
     savage_display_supported,savage_display_prepare,savage_display_begin,
-    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,false,NULL,NULL
+    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,false,NULL,NULL,NULL,NULL
 };
+/* fx-ddraw8b: a provider with the 8-bpp lease hooks (Savage platform.c). */
+static bool indexed_fixture;
+static unsigned lease_prepares,lease_palettes,lease_palette_first,lease_palette_count;
+static int lease_prepare_error,lease_palette_error;
+static uint16_t indexed_begun;
+static bool indexed_supported(const struct fb_device *f,uint16_t mode)
+{ (void)f;return is_supersavage && native_supported && mode>=0x100; }
+static int indexed_prepare(const struct fb_device *f,uint16_t mode)
+{ assert(f->present && mode==0x105 && !native_prepares);lease_prepares++;return lease_prepare_error; }
+static int indexed_begin(uint16_t mode)
+{ indexed_begun=mode;return savage_display_begin(mode); }
+static int indexed_publish(struct fb_device *out)
+{
+    if (indexed_begun!=0x105) return native_publish(out);
+    assert(suspended && !fbdev_get()->present); native_publishes++;
+    *out=(struct fb_device){.mode_id=0x105,.phys=0xE0000000,.size=640*480,.width=640,.height=480,.pitch=640,.bpp=8,
+        .red_size=3,.red_pos=5,.green_size=3,.green_pos=2,.blue_size=2};
+    return 0;
+}
+static int indexed_palette(unsigned first,unsigned count,const uint8_t *bgr0)
+{ assert(bgr0 && suspended && fbdev_get()->present);lease_palettes++;lease_palette_first=first;lease_palette_count=count;return lease_palette_error; }
+static const struct display_mode_provider indexed_modes={
+    indexed_supported,savage_display_prepare,indexed_begin,savage_display_write,savage_display_end,savage_display_complete,
+    NULL,indexed_publish,8,native_set_mode,false,NULL,NULL,indexed_prepare,indexed_palette};
 const struct display_mode_provider *display_driver_modes(const struct fb_device *fb)
-{ (void)fb; return is_supersavage ? ddx_fixture?&ddx_modes:&fixture_modes : NULL; }
+{ (void)fb; return is_supersavage ? indexed_fixture ? &indexed_modes : ddx_fixture?&ddx_modes:&fixture_modes : NULL; }
 const struct display_driver *display_driver_bound(void) { return 0; } /* fx-t30-dosvga: no bound driver here */
 int display_driver_mode_bind(const struct fb_device *fb,const struct display_mode_provider **out)
 { *out=display_driver_modes(fb); return 0; }
@@ -493,6 +517,8 @@ static void fixture(void)
     fullscreen_display=fullscreen_native=awaiting_native_frame=suspended=fs_begin_failure=fs_end_failure=false;
     native_supported=false;native_begin_error=native_end_error=native_publish_error=0;
     ddx_fixture=false;ddx_timings=ddx_vbe_calls=0;fs_end_error=0;
+    indexed_fixture=false;lease_prepares=lease_palettes=lease_palette_first=lease_palette_count=0;
+    lease_prepare_error=lease_palette_error=0;indexed_begun=0;
     present_provider=0; native_publishes=0;
     fullscreen_return_timed=false;fullscreen_return_tick=0;
     fullscreen_recovering=fullscreen_log_failed=false;
@@ -660,6 +686,53 @@ static void present_mode_tests(void)
     }
     puts("PASS fx-q3lease present: a cleanly rolled-back native failure falls back to firmware VBE for the same request");
     puts("PASS fx-biosvm present: layout alias skips all mode sets; geometry/pitch changes require transactions; native packed grant/restore and failed-entry rollback with BIOS unavailable");
+}
+/* fx-ddraw8b: an 8-bpp present lease goes to the native provider only
+ * through its own lease_prepare; the DAC route follows the lease's owner. */
+static void indexed_lease_setup(void)
+{
+    fixture(); is_supersavage=native_supported=suspended=true;
+    g_boot.display.modes[1].pitch=1280;
+    g_boot.display.modes[g_boot.display.mode_count++]=(struct ciuki_boot_display_mode){0x105,640,480,8,640,1,0};
+}
+static void present_indexed_tests(void)
+{
+    uint8_t dac[16]={0};const char *route=NULL;
+    /* A provider without the hooks: the video BIOS sets the 8-bpp lease. */
+    indexed_lease_setup();
+    assert(!display_set_for_present(&desktop,0x105,true));
+    assert(switches==1 && called[0]==0x105 && !native_prepares && !native_begins && !present_provider);
+    assert(fbdev_get()->bpp==8 && strstr(mode_paths,"mode=261 path=firmware-vbe"));
+    assert(display_present_palette(0,4,dac,&route)==-ENOSYS && !strcmp(route,"vbe-4f09"));
+    assert(!display_set_for_present(&desktop,0x118,true) && fbdev_get()->mode_id==0x118);
+    /* The hooks: lease_prepare, begin, publish of the 8-bpp layout; the DAC
+     * goes through the provider while it holds the lease, never during a
+     * mode transaction; the return is the ordinary native return. */
+    indexed_lease_setup();indexed_fixture=true;
+    assert(!display_set_for_present(&desktop,0x105,true));
+    assert(!switches && lease_prepares==1 && !native_prepares && native_begins==1 && native_publishes==1);
+    assert(present_provider==&indexed_modes && fbdev_get()->bpp==8 && fbdev_get()->pitch==640);
+    assert(strstr(mode_paths,"mode=261 path=native-driver result=0"));
+    assert(!display_present_palette(16,4,dac,&route) && !strcmp(route,"native-dac"));
+    assert(lease_palettes==1 && lease_palette_first==16 && lease_palette_count==4);
+    switching=true;assert(display_present_palette(0,1,dac,&route)==-EBUSY && lease_palettes==1);switching=false;
+    lease_palette_error=-EIO;assert(display_present_palette(0,1,dac,&route)==-EIO);
+    assert(!display_set_for_present(&desktop,0x118,true));
+    assert(native_ends==1 && native_recovered && !present_provider && fbdev_get()->mode_id==0x118);
+    assert(display_present_palette(0,1,dac,&route)==-ENOSYS && !strcmp(route,"vbe-4f09"));
+    /* The provider's 8-bpp path is disabled (or refuses): clean refusal,
+     * the video BIOS sets the same request. */
+    indexed_lease_setup();indexed_fixture=true;lease_prepare_error=-EOPNOTSUPP;
+    assert(!display_set_for_present(&desktop,0x105,true));
+    assert(switches==1 && lease_prepares==1 && !native_begins && !present_provider);
+    assert(strstr(mode_paths,"mode=261 path=firmware-vbe"));
+    assert(!display_set_for_present(&desktop,0x118,true));
+    /* 16-bpp leases on the same provider keep the ordinary prepare. */
+    indexed_lease_setup();indexed_fixture=true;
+    assert(!display_set_for_present(&desktop,0x111,true));
+    assert(!lease_prepares && native_prepares==1 && native_begins==1 && present_provider==&indexed_modes);
+    assert(!display_set_for_present(&desktop,0x118,true) && !present_provider);
+    puts("PASS fx-ddraw8b present: 8-bpp leases reach a native provider only through lease_prepare, DAC loads follow the lease owner (native-dac / vbe-4f09), refusal falls back to the video BIOS, 16-bpp leases unchanged");
 }
 static void switch_tests(void)
 {
@@ -1522,6 +1595,7 @@ int main(int argc,char **argv)
     refresh_programming_tests();
     savage_revoke_tests();
     present_mode_tests();
+    present_indexed_tests();
     screen_policy_test(); monitor_test();
     delegated_takeover_tests();
     native_upload_tests();

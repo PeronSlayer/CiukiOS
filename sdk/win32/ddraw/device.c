@@ -104,9 +104,12 @@ void dd_sync(struct dd_device *d) {
   d->lease = now;
   if (regrant && d->primary) {
     struct dd_surface *s = d->primary;
-    if (s->palette && dd_backend->palette)
+    if (s->palette && dd_backend->palette) {
       d->palette_pending =
           dd_backend->palette(&d->lease, 0, 256, s->dib.colors) != 0;
+      d->palette_first = 0;
+      d->palette_end = 256;
+    }
     if (dd_backend->gamma)
       d->gamma_pending = dd_backend->gamma(&d->lease, &s->gamma) != 0;
   }

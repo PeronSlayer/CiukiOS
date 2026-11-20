@@ -320,12 +320,17 @@ DDRESULT dd_present(struct dd_surface *s, BOOL wait, DWORD interval) {
     if (!d->lease.active)
       return DDERR_NOEXCLUSIVEMODE;
     if (d->palette_pending && s->palette && dd_backend->palette) {
-      r = dd_backend->palette(&d->lease, 0, 256, s->dib.colors);
+      DWORD first = d->palette_first < 256 ? d->palette_first : 0;
+      DWORD end = d->palette_end > first && d->palette_end <= 256 ? d->palette_end : 256;
+      r = dd_backend->palette(&d->lease, first, end - first,
+                              s->dib.colors + first);
       if (r) {
         d->dirty = 1;
         return r;
       }
       d->palette_pending = 0;
+      d->palette_first = 256;
+      d->palette_end = 0;
     }
     if (d->gamma_pending && dd_backend->gamma) {
       r = dd_backend->gamma(&d->lease, &s->gamma);
@@ -386,11 +391,26 @@ void dd_palette_update(struct dd_palette *p, DWORD first, DWORD count) {
         if (s->dc)
           w32_gdi_bind_surface(s->dc, &s->dib);
         if (d->primary == s) {
+          /* fx-ddraw8b: the hardware palette is loaded once per frame slot,
+           * with the frame (dd_present, or the pacing tick when the slot
+           * is not due yet), from the entries changed since the last load.
+           * A fade that calls SetEntries for every entry or several times
+           * per refresh cost one DAC load per call (one VBE 4F09h each, a
+           * retrace wait apiece with BL=80h). Windows 98 drivers that
+           * honour DDPCAPS_VSYNC show the change at the next retrace too. */
           dd_sync(d);
-          if (d->lease.active && count && dd_backend->palette)
-            d->palette_pending =
-                dd_backend->palette(&d->lease, first, count,
-                                    s->dib.colors + first) != 0;
+          if (d->lease.active && count && dd_backend->palette) {
+            if (!d->palette_pending) {
+              d->palette_first = first;
+              d->palette_end = first + count;
+            } else {
+              if (first < d->palette_first)
+                d->palette_first = first;
+              if (first + count > d->palette_end)
+                d->palette_end = first + count;
+            }
+            d->palette_pending = 1;
+          }
           dd_present(s, 0, 1);
         }
       }
