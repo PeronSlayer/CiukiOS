@@ -84,10 +84,15 @@ uint32_t w32_changed_generation(void)
 {
     return w32_change_generation;
 }
+#pragma weak w32_status_refresh
+#pragma weak w32_status_process
 void w32_changed_wake(void)
 {
     w32_change_generation++;
     w32_wait_pump();
+    /* fx-q3msg: the desktop/lease flags of the queue status pages follow
+     * every change a USER wait would observe (w32_service_ready). */
+    if (w32_status_refresh) w32_status_refresh();
     kwait_wake_all(&w32_changed);
 }
 static uint32_t resolve(struct w32_wait *w, const uint32_t *handles)
@@ -205,6 +210,7 @@ uint32_t w32_wait_call(struct proc_thread *t, struct ciuki_w32_wait_args *a)
         if (a->wake_mask && t->w32->queue && !w32_queue_bits(t) && t->process->w32->gui) {
             t->process->w32->input_idle = true;
             w32_start_finished(t->process);   /* fx-w32first2 */
+            if (w32_status_process) w32_status_process(t->process);   /* fx-q3msg */
         }
         uint64_t wake = deadline;
         for (struct w32_object *o = w32_objects; o; o = o->next)

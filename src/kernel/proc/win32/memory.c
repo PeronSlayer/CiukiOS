@@ -141,8 +141,8 @@ uint32_t w32_vm_query(const struct uaddr *u, uint32_t address, struct ciuki_w32_
         if (n) end = n->base;
         /* Unavailable address holes are reported reserved/no-access. */
         if (base < CIUKI_W32_LOW) end = CIUKI_W32_LOW;
-        else if (base >= CIUKI_W32_SHARED + PAGE_SIZE) end = CIUKI_W32_LIMIT;
-        out->state = base < CIUKI_W32_LOW || base >= CIUKI_W32_SHARED + PAGE_SIZE ? W32_MEM_RESERVE : W32_MEM_FREE;
+        else if (base >= CIUKI_W32_QUEUE_STATUS + PAGE_SIZE) end = CIUKI_W32_LIMIT;
+        out->state = base < CIUKI_W32_LOW || base >= CIUKI_W32_QUEUE_STATUS + PAGE_SIZE ? W32_MEM_RESERVE : W32_MEM_FREE;
         out->protect = out->state == W32_MEM_RESERVE ? W32_PAGE_NOACCESS : 0;
         out->region_size = end - base;
         return 0;

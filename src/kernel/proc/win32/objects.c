@@ -19,6 +19,19 @@ struct w32_object *w32_objects;
 static struct w32_object *thread_objects;
 struct kwait w32_changed;
 static struct w32_process *w32_processes;
+#pragma weak w32_status_process
+#pragma weak w32_status_forget
+#pragma weak w32_status_unmap
+/* fx-q3msg: process flags of every queue status page, from w32_changed_wake
+ * (one descriptor lookup and poll per Win32 process with a page). */
+void w32_status_refresh(void)
+{
+    if (!w32_status_process) return;
+    uint32_t f = irq_save();
+    for (struct w32_process *s = w32_processes; s; s = s->next)
+        if (s->status_frame) w32_status_process(s->owner);
+    irq_restore(f);
+}
 struct process *w32_process_for_memory(struct uaddr *u)
 {
     for (struct w32_process *s = w32_processes; s; s = s->next)
@@ -802,6 +815,7 @@ void w32_thread_objects_cleanup(struct proc_thread *t)
     }
     w32_free(s->context, sizeof(*s->context));
     w32_apc_contexts_cleanup(t);
+    if (w32_status_forget) w32_status_forget(t);   /* fx-q3msg */
     w32_release(s->queue);
     w32_release(s->identity);
     w32_free(s, sizeof(*s));
@@ -837,6 +851,7 @@ void w32_process_cleanup(struct process *p)
             }
             w32_free(p->w32->chunks[c], 64 * sizeof(struct w32_handle_entry));
         }
+    if (w32_status_unmap) w32_status_unmap(p);   /* fx-q3msg */
     struct w32_process **at = &w32_processes;
     while (*at && *at != p->w32)
         at = &(*at)->next;

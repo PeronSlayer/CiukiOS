@@ -59,10 +59,15 @@ static void yield_processor(void) {
   a.header = (struct ciuki_w32_header){1, sizeof(a), W32_SYSTEM, 0};
   w32_ciuki_call(&a, sizeof(a));
 }
+/* fx-q3msg: the kernel maps the page in every Win32 process
+ * (proc/win32/sections.c w32_status_map). */
+static const volatile struct ciuki_w32_queue_status *queue_status(void) {
+  return (const volatile struct ciuki_w32_queue_status *)(uintptr_t)CIUKI_W32_QUEUE_STATUS;
+}
 struct u32_backend u32_backend = {w32_ciuki_call, w32r_gate,    w32r_exchange,
                                   current_tid,    current_pid,  ticks,
                                   surface,        drop_surface, pause_ms,
-                                  release_descriptor, yield_processor};
+                                  release_descriptor, yield_processor, queue_status};
 void u32_set_backend(const struct u32_backend *b) {
   if (b)
     u32_backend = *b;

@@ -51,6 +51,8 @@ void ui_kernel_close_handle(uint32_t), ui_kernel_child_wait(uint32_t, uint32_t),
     ui_kernel_child_alive(uint32_t);
 void ui_kernel_session_notify(uint32_t,uint32_t);
 void ui_kernel_fonts_changed(void);
+const volatile struct ciuki_w32_queue_status *ui_kernel_queue_status(void);
+unsigned ui_kernel_message_calls(unsigned);
 void ui_kernel_idle_begin(uint32_t);
 unsigned ui_kernel_idle_end(uint64_t *);
 DWORD W32API WaitForInputIdle(HANDLE, DWORD);
@@ -580,6 +582,16 @@ static void (*lease_read_hook)(void);
 static void W32API lease_sink(void *context, HWND h, const struct ciuki_input_event *e, UINT kind) {
   (void)context; (void)h;
   if (kind == 1 && e && e->type == CIUKI_INPUT_MOTION && e->value == 3) lease_relative++;
+}
+static void lease_race_press(void);
+/* fx-q3msg: this fixture's lease_queue stands for the kernel's lease ring
+ * (proc/lease_input.c), so it also publishes what the kernel's
+ * w32_status_process publishes from lease_input_pending. */
+const volatile struct ciuki_w32_queue_status *ui_kernel_queue_status(void);
+static const volatile struct ciuki_w32_queue_status *fixture_queue_status(void) {
+  volatile struct ciuki_w32_queue_status *s = (volatile struct ciuki_w32_queue_status *)ui_kernel_queue_status();
+  if (s) s->flags = lease_queued ? s->flags | CIUKI_W32_QUEUE_LEASE : s->flags & ~CIUKI_W32_QUEUE_LEASE;
+  return s;
 }
 static void lease_race_press(void);
 DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
@@ -3647,6 +3659,125 @@ static void test_input_idle(void) {
   ui_kernel_child_wait(0, 0);
   puts("TRACE fx-q3hang input idle: no-queue GUI child makes the caller wait (timeout, idle, exit), busy timeout, pending input, first idle latch, invalid/console, USER lock released");
 }
+/* fx-q3msg: an empty PeekMessage loop (Quake III Sys_PumpEvents: PeekMessage
+ * PM_NOREMOVE about 500 times a second) reads the production kernel's queue
+ * status page and makes no W32_MESSAGE or W32_SESSION call; anything queued
+ * by another thread or process, a session latch, a WM_QUIT and Wine's 3 s
+ * guard each bring the calls back exactly when they are needed. */
+static unsigned queue_call_total(void) {
+  unsigned n = 0;
+  for (unsigned i = 0; i < 16; i++) n += ui_kernel_message_calls(i);
+  return n;
+}
+static void test_queue_status(void) {
+  MSG msg;
+  ui_kernel_switch(0);
+  DWORD me = GetCurrentThreadId();
+  while (PeekMessageA(&msg, 0, 0, 0, 1)) {
+  }
+  CHECK(!PeekMessageA(&msg, 0, 0, 0, 0)); /* warm: queue, record, idle latch */
+  const volatile struct ciuki_w32_queue_status *page = ui_kernel_queue_status();
+  CHECK(page && page->version == CIUKI_W32_QUEUE_VERSION);
+  const volatile struct ciuki_w32_queue_thread *r = 0;
+  for (unsigned i = 0; i < CIUKI_W32_QUEUE_THREADS; i++)
+    if (page->threads[i].tid == me) r = &page->threads[i];
+  CHECK(r && !r->queued && !(r->changed & (QS_POSTMESSAGE | QS_SENDMESSAGE | QS_INPUT)));
+  unsigned idle_calls = (page->flags & CIUKI_W32_QUEUE_IDLE) ? 0 : 200;
+  unsigned before = queue_call_total(), idle_before = ui_kernel_message_calls(W32_MSG_INPUT_IDLE);
+  for (unsigned i = 0; i < 100; i++) {
+    CHECK(!PeekMessageA(&msg, 0, 0, 0, 0));
+    CHECK(!PeekMessageA(&msg, 0, 0, 0, 1));
+  }
+  /* Only INPUT_IDLE stays while the kernel has not latched this process. */
+  CHECK(queue_call_total() - before == ui_kernel_message_calls(W32_MSG_INPUT_IDLE) - idle_before);
+  CHECK(ui_kernel_message_calls(W32_MSG_INPUT_IDLE) - idle_before == idle_calls);
+  /* Another thread of the process posts: the next peek selects it. */
+  ui_kernel_switch(1);
+  CHECK(PostThreadMessageA(me, WM_USER + 7, 1, 2));
+  ui_kernel_switch(0);
+  CHECK(r->queued & QS_POSTMESSAGE);
+  before = ui_kernel_message_calls(W32_MSG_SELECT);
+  CHECK(PeekMessageA(&msg, 0, 0, 0, 1) && msg.message == WM_USER + 7 && msg.wParam == 1 && msg.lParam == 2);
+  CHECK(ui_kernel_message_calls(W32_MSG_SELECT) == before + 1);
+  CHECK(!PeekMessageA(&msg, 0, 0, 0, 1));
+  before = queue_call_total() - ui_kernel_message_calls(W32_MSG_INPUT_IDLE);
+  CHECK(!PeekMessageA(&msg, 0, 0, 0, 1));
+  CHECK(queue_call_total() - ui_kernel_message_calls(W32_MSG_INPUT_IDLE) == before);
+  /* A thread of the other process posts (same credentials). */
+  ui_kernel_switch(2);
+  CHECK(PostThreadMessageA(me, WM_USER + 8, 3, 4));
+  ui_kernel_switch(0);
+  CHECK(PeekMessageA(&msg, 0, 0, 0, 1) && msg.message == WM_USER + 8 && msg.wParam == 3);
+  /* A filtered peek for another range leaves a queued message there. */
+  CHECK(PostThreadMessageA(me, WM_USER + 9, 0, 0));
+  CHECK(!PeekMessageA(&msg, 0, WM_USER + 10, WM_USER + 20, 1));
+  CHECK(PeekMessageA(&msg, 0, WM_USER + 9, WM_USER + 9, 1) && msg.message == WM_USER + 9);
+  /* A session latch: the next peek makes the SESSION call, then none. */
+  before = ui_kernel_message_calls(15);
+  CHECK(!PeekMessageA(&msg, 0, 0, 0, 1));
+  CHECK(ui_kernel_message_calls(15) == before);
+  ui_kernel_session_notify(GetCurrentProcessId(), me);
+  CHECK(r->services & CIUKI_W32_QUEUE_SESSION);
+  CHECK(!PeekMessageA(&msg, 0, 0, 0, 1));
+  CHECK(ui_kernel_message_calls(15) == before + 1 && !(r->services & CIUKI_W32_QUEUE_SESSION));
+  CHECK(!PeekMessageA(&msg, 0, 0, 0, 1));
+  CHECK(ui_kernel_message_calls(15) == before + 1);
+  /* WM_QUIT is published as QS_POSTMESSAGE and retrieved once. */
+  PostQuitMessage(5);
+  CHECK(r->queued & QS_POSTMESSAGE);
+  CHECK(PeekMessageA(&msg, 0, 0, 0, 1) && msg.message == WM_QUIT && msg.wParam == 5);
+  CHECK(!(r->queued & QS_POSTMESSAGE));
+  CHECK(!PeekMessageA(&msg, 0, 0, 0, 1));
+  /* A due timer: the changed MARK is made and the wait does not block. */
+  uintptr_t timer = SetTimer(0, 0, 10, 0);
+  CHECK(timer);
+  CHECK(!PeekMessageA(&msg, 0, 0, 0, 1));
+  before = ui_kernel_message_calls(W32_MSG_MARK);
+  ui_kernel_pause(10);
+  uint64_t deadline;
+  ui_kernel_idle_begin(UINT32_MAX);
+  CHECK(MsgWaitForMultipleObjectsEx(0, 0, W32_INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == 0);
+  CHECK(ui_kernel_idle_end(&deadline) == 0);
+  CHECK(ui_kernel_message_calls(W32_MSG_MARK) > before && (r->synthetic & QS_TIMER));
+  CHECK(PeekMessageA(&msg, 0, 0, 0, 1) && msg.message == WM_TIMER && msg.wParam == timer);
+  CHECK(KillTimer(0, timer));
+  CHECK(!PeekMessageA(&msg, 0, 0, 0, 1) && !(r->synthetic & QS_TIMER));
+  /* Wine's guard: after 3 s one peek makes every call again. */
+  before = ui_kernel_message_calls(W32_MSG_SELECT);
+  unsigned session = ui_kernel_message_calls(15);
+  ui_kernel_pause(3000);
+  CHECK(!PeekMessageA(&msg, 0, 0, 0, 1));
+  CHECK(ui_kernel_message_calls(W32_MSG_SELECT) == before + 1 && ui_kernel_message_calls(15) == session + 1);
+  CHECK(!PeekMessageA(&msg, 0, 0, 0, 1));
+  CHECK(ui_kernel_message_calls(W32_MSG_SELECT) == before + 1 && ui_kernel_message_calls(15) == session + 1);
+  /* A GUI process whose input-idle latch is set (Quake III after its first
+   * empty peek): 200 empty peeks make no queue call at all. */
+  HANDLE child = (HANDLE)(uintptr_t)ui_kernel_child_handle(1);
+  ui_kernel_switch(2);
+  while (PeekMessageA(&msg, 0, 0, 0, 1)) {
+  }
+  CHECK(!PeekMessageA(&msg, 0, 0, 0, 0));
+  CHECK(ui_kernel_queue_status()->flags & CIUKI_W32_QUEUE_IDLE);
+  before = queue_call_total();
+  for (unsigned i = 0; i < 100; i++) {
+    CHECK(!PeekMessageA(&msg, 0, 0, 0, 0));
+    CHECK(!PeekMessageA(&msg, 0, 0, 0, 1));
+  }
+  unsigned gui_calls = queue_call_total() - before;
+  CHECK(!gui_calls);
+  ui_kernel_switch(0);
+  ui_kernel_close_handle(U32_PTR(child));
+  /* A fixture without the page (backend hook NULL) makes every call. */
+  struct u32_backend saved = u32_backend, plain = u32_backend;
+  plain.queue_status = 0;
+  u32_set_backend(&plain);
+  before = ui_kernel_message_calls(W32_MSG_SELECT);
+  CHECK(!PeekMessageA(&msg, 0, 0, 0, 1));
+  CHECK(ui_kernel_message_calls(W32_MSG_SELECT) == before + 1);
+  u32_set_backend(&saved);
+  printf("TRACE fx-q3msg queue status: 200 empty peeks, %u message calls (idle latch %s), GUI process with latch %u calls; post (thread, process), filter, session, quit, due timer, 3 s guard, no page\n",
+         idle_calls, idle_calls ? "unset" : "set", gui_calls);
+}
 extern BOOL W32API EnumDisplayMonitors(HDC, const RECT *,
                                       BOOL (W32API *)(HANDLE, HDC, RECT *, LPARAM), LPARAM);
 extern HANDLE W32API MonitorFromPoint(POINT, DWORD);
@@ -4063,10 +4194,20 @@ static void test_peek_yield(void) {
   u32_backend.call = peek_call;
   u32_backend.yield = peek_yield;
   peek_yields = peek_sessions = 0;
+  /* fx-q3msg: with the queue status page showing no session latch the
+   * empty peek makes no session call at all; without the page, one. */
   CHECK(!PeekMessageA(&m, 0, 0, 0, PM_NOREMOVE));
-  CHECK(peek_yields == 1 && peek_sessions == 1);
+  CHECK(peek_yields == 1 && peek_sessions == 0);
   CHECK(!PeekMessageA(&m, 0, 0, 0, PM_REMOVE | 2 /* PM_NOYIELD */));
-  CHECK(peek_yields == 1 && peek_sessions == 2);
+  CHECK(peek_yields == 1 && peek_sessions == 0);
+  const volatile struct ciuki_w32_queue_status *(*page)(void) = u32_backend.queue_status;
+  u32_backend.queue_status = 0;
+  CHECK(!PeekMessageA(&m, 0, 0, 0, PM_NOREMOVE));
+  CHECK(peek_yields == 2 && peek_sessions == 1);
+  CHECK(!PeekMessageA(&m, 0, 0, 0, PM_REMOVE | 2 /* PM_NOYIELD */));
+  CHECK(peek_yields == 2 && peek_sessions == 2);
+  u32_backend.queue_status = page;
+  peek_yields = 1;
   extern BOOL W32API PeekMessageW(MSG *, HWND, UINT, UINT, UINT);
   CHECK(!PeekMessageW(&m, 0, 0, 0, PM_REMOVE));
   CHECK(peek_yields == 2);
@@ -7183,7 +7324,8 @@ static void run(void) {
   struct u32_backend backend = {ui_kernel_call, w32r_gate,     w32r_exchange,
                                 ui_kernel_tid,  ui_kernel_pid, ui_kernel_ticks,
                                 surface,        drop,          ui_kernel_pause,
-                                release_descriptor, 0 /* yield: this fixture charges a tick per schedule */};
+                                release_descriptor, 0 /* yield: this fixture charges a tick per schedule */,
+                                fixture_queue_status /* fx-q3msg */};
   u32_set_backend(&backend);
   extern void test_w16apps(void) __attribute__((weak));
   if(test_w16apps) {
@@ -7192,6 +7334,7 @@ static void run(void) {
     rmdir(dir);ui_kernel_finish();puts("PASS production Win16 application fixture");return;
   }
   test_input_idle();
+  test_queue_status();
   /* Keep the small raster fixture, but use the production region engine:
    * shaped WM_NCPAINT cannot be represented by its old null region slots. */
   if (host_gdi_proc) {

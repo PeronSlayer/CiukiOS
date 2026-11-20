@@ -284,6 +284,11 @@ static void test_services(struct proc_thread *client)
     g_current=dt->task;g_current->state=T_RUNNING;
     CHECK(!channel_send(desktop,desktop_link->server_fd,dt->tls+512,DONTWAIT));
     CHECK(w32_service_ready(client,true) && !w32_service_ready(client,false));
+    /* fx-q3msg: the delivery is on the client's queue status page before
+     * USER reads (w32_changed_wake), for its desktop endpoint. */
+    CHECK(client->process->w32->status_frame);
+    volatile struct ciuki_w32_queue_status *client_status=P2V(client->process->w32->status_frame);
+    CHECK(client_status->desktop==desktop_endpoint+1 && (client_status->flags&CIUKI_W32_QUEUE_DESKTOP));
     struct proc_object *saved_endpoint=client->process->fds[desktop_endpoint].object;
     client->process->fds[desktop_endpoint].object=client->process->fds[endpoint].object;
     CHECK(!w32_service_ready(client,true));
@@ -292,6 +297,10 @@ static void test_services(struct proc_thread *client)
     gui_wait=(struct ciuki_w32_wait_args){.reserved=W32_WAIT_SERVICES,.timeout=W32_INFINITE};
     CHECK(!w32_wait_call(client,&gui_wait) && !gui_wait.error && gui_wait.result==W32_WAIT_SERVICE);
     CHECK(channel_recv(client->process,(int32_t)desktop_endpoint,client->teb+512,DONTWAIT)==1);
+    /* fx-q3msg: the read's syscall exit publishes the emptied channel. */
+    CHECK(client_status->flags&CIUKI_W32_QUEUE_DESKTOP);
+    w32_native_call_end(CIUKI_SYS_CHANNEL_RECV,w32_now(),g_current->blocked_ticks);
+    CHECK(!(client_status->flags&CIUKI_W32_QUEUE_DESKTOP) && client_status->desktop==desktop_endpoint+1);
     client->w32->session_pending=true;
     gui_wait=(struct ciuki_w32_wait_args){.reserved=W32_WAIT_SESSION,.timeout=W32_INFINITE};
     CHECK(!w32_wait_call(client,&gui_wait) && !gui_wait.error && gui_wait.result==W32_WAIT_SERVICE);

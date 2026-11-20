@@ -712,7 +712,9 @@ static void restart_idle_poll(struct desktop *d,uint64_t now)
     if(!pthread_mutex_trylock(&launch_lock)){
         active|=pending.ready;pthread_mutex_unlock(&launch_lock);
     }else active=1;
-    unsigned interval=active?DESK_RESTART_IDLE_MS:DESK_RESTART_QUIET_MS;
+    /* fx-q3msg: a full-screen lease holder's own windows made it "active":
+     * a broker RPC, two completion wakes and a record every 500 ms. */
+    unsigned interval=active && d->v3_lease_state!=1?DESK_RESTART_IDLE_MS:DESK_RESTART_QUIET_MS;
     if(idle_polled && now-idle_last<interval)return;
     if (du_mailbox_trylock(&idle_lock,&d->mailbox_retry)) return;
     if(!idle.busy){

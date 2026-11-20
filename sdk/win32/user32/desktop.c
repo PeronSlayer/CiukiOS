@@ -875,8 +875,17 @@ static void restore_shell(void) {
 static struct ciuki_input_event lease_stash[16];
 static int lease_stash_n, lease_stash_k;
 #endif
+/* fx-q3msg: the kernel publishes whether a read of this endpoint could
+ * return anything (a message or the hang-up). */
+static BOOL channel_quiet(void) {
+  const volatile struct ciuki_w32_queue_status *s = u32_queue_record() ? u32_queue_page() : 0;
+  return s && u32_desktop.channel >= 0 && s->desktop == (DWORD)u32_desktop.channel + 1 &&
+         !(s->flags & CIUKI_W32_QUEUE_DESKTOP);
+}
 static int u32_drain_channel(struct u32_thread *t) {
   struct desk_packet p;
+  if (channel_quiet())
+    return 1;
   for (UINT i = 0; i < 256; i++) {
     int r = du3_next(&u32_desktop, &p);
     if (r != 1)
@@ -907,6 +916,10 @@ static void lease_input_drain(int channel_empty) {
         if (u32_windows[i].handle && u32_windows[i].lease.active)
           leased = 1;
       if (!leased)
+        return;
+      /* fx-q3msg: no routed record waits. */
+      const volatile struct ciuki_w32_queue_status *s = u32_queue_record() ? u32_queue_page() : 0;
+      if (s && !(s->flags & CIUKI_W32_QUEUE_LEASE))
         return;
       int n = (int)u32_backend.gate(CIUKI_SYS_INPUT_READ, (DWORD)CIUKI_INPUT_LEASE_FD, U32_PTR(lease_stash), 16);
       if (n <= 0 || n > 16)
@@ -977,7 +990,10 @@ static void pump(BOOL session) {
                                         .bits =
                                             t && t->events ? QS_POSTMESSAGE : 0,
                                         .message = {.wparam = QS_POSTMESSAGE}};
-  u32_message(&wake);
+  /* fx-q3msg: a MARK that changes no bit is not made. */
+  const volatile struct ciuki_w32_queue_thread *q = u32_queue_record();
+  if (!q || (q->synthetic & QS_POSTMESSAGE) != wake.bits)
+    u32_message(&wake);
   u32_caret_sync();
   u32_flush();
   for (UINT i = 0; i < U32_WINDOWS; i++) {

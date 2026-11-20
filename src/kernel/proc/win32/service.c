@@ -67,6 +67,7 @@ static void desktop_registered(struct process *server)
         if (t && t->w32 && !t->w32->ending && !t->stopped && t->process->state==PROC_LIVE && t->process->personality==PROC_WIN32 &&
             security_process_live(t->process) && security_same(t->process,server)) t->w32->shell_pending=true;
     }
+    w32_status_threads();   /* fx-q3msg */
     w32_changed_wake();
 }
 /* A coalesced episode per UI thread, independent of session/end-session RPCs.
@@ -79,6 +80,7 @@ void w32_fonts_changed(void)
         if(t && t->w32 && !t->w32->ending && t->process->state==PROC_LIVE &&
            t->process->personality==PROC_WIN32 && security_process_live(t->process))t->w32->font_pending=true;
     }
+    w32_status_threads();   /* fx-q3msg */
     w32_changed_wake(); irq_restore(flags);
 }
 #pragma weak secure_service_notify /* sec-k07: w32srv accept notification */
@@ -235,8 +237,10 @@ void w32_services_cleanup(struct process *p)
             if (l->server==p && l->service==W32_SERVICE_W32SRV && l->client->personality==PROC_WIN32)
                 for (unsigned i=0;i<CIUKI_THREAD_MAX;i++) {
                     struct proc_thread *t=proc_thread_slot(i);
-                    if (t && t->process==l->client && t->w32 && !t->stopped)
+                    if (t && t->process==l->client && t->w32 && !t->stopped) {
                         t->w32->session_pending=true;
+                        w32_status_thread(t);   /* fx-q3msg */
+                    }
                 }
             if (!(l->server==p && l->service==W32_SERVICE_DESKTOP) &&
                 l->client->fds && l->client->fds[l->client_fd].object == l->client_end)
@@ -268,6 +272,16 @@ void w32_services_cleanup(struct process *p)
 /* A service wait observes only retained link identities, never an arbitrary fd
  * supplied by the caller. Enrollment and predicate recheck are atomic in kwait. */
 extern bool lease_input_pending(const struct process *) __attribute__((weak));
+/* fx-q3msg: whether USER's read of its desktop endpoint could return
+ * anything (a message or the hang-up); true when the kernel cannot tell (no
+ * endpoint, a descriptor that is no channel), so USER reads as before. */
+bool w32_status_desktop(struct process *p)
+{
+    if (!p || !p->w32 || !p->w32->endpoint[0] || !p->fds) return true;
+    struct desktop_description *d=desktop_fd(p,(int32_t)p->w32->endpoint[0]-1);
+    if (!d || d->kind!=DESKTOP_CHANNEL) return true;
+    return (channel_poll_events(d)&(POLLIN|POLLHUP|POLLERR))!=0;
+}
 bool w32_service_ready(struct proc_thread *t, bool desktop)
 {
     if (t->w32->session_pending || t->w32->font_pending || t->w32->shell_pending) return true;
@@ -375,6 +389,7 @@ uint32_t w32_service_call(struct proc_thread *t, struct ciuki_w32_service_args *
         t->w32->font_pending=false;
         t->w32->shell_pending=false;
         irq_restore(f);
+        w32_status_thread(t);   /* fx-q3msg: the latches were returned */
     } else if (a->action == W32_SVC_WAIT || a->action == W32_SVC_NOTIFY) {
         const struct ciuki_credential *credential=security_credential(p);
         bool registered=security_roles_active() ? credential &&
@@ -402,6 +417,7 @@ uint32_t w32_service_call(struct proc_thread *t, struct ciuki_w32_service_args *
                 target->stopped || !security_same(p,client) || !security_process_live(client)) { a->error=5; return 0; }
             target->w32->session_pending=true;
             a->result=1;
+            w32_status_thread(target);   /* fx-q3msg */
             w32_changed_wake();
         }
     } else if (a->action == W32_SVC_REGISTER) {

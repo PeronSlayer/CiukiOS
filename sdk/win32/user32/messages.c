@@ -14,6 +14,38 @@ BOOL u32_message(struct ciuki_w32_message_args *a) {
   u32_resume(saved);
   return status ? u32_fail(87) : a->error ? u32_fail(a->error) : 1;
 }
+/* fx-q3msg: the queue status page, as Wine 10.0 win32u/message.c
+ * check_queue_bits reads queue_shm_t: a call whose answer the page shows to
+ * be "nothing" is not made (the kernel keeps the page current; a stale value
+ * only ever shows something pending). */
+const volatile struct ciuki_w32_queue_status *u32_queue_page(void) {
+  if (!u32_backend.queue_status)
+    return 0;
+  const volatile struct ciuki_w32_queue_status *s = u32_backend.queue_status();
+  return s && s->version == CIUKI_W32_QUEUE_VERSION ? s : 0;
+}
+const volatile struct ciuki_w32_queue_thread *u32_queue_record_for(DWORD tid) {
+  const volatile struct ciuki_w32_queue_status *s = u32_queue_page();
+  for (UINT i = 0; s && tid && i < CIUKI_W32_QUEUE_THREADS; i++)
+    if (s->threads[i].tid == tid)
+      return &s->threads[i];
+  return 0;
+}
+const volatile struct ciuki_w32_queue_thread *u32_queue_record(void) {
+  struct u32_thread *t = u32_thread();
+  const volatile struct ciuki_w32_queue_status *s = t && !t->queue_bypass ? u32_queue_page() : 0;
+  if (!s)
+    return 0;
+  UINT i = t->queue_slot;
+  if (i && i <= CIUKI_W32_QUEUE_THREADS && s->threads[i - 1].tid == t->id)
+    return &s->threads[i - 1];
+  for (i = 0; i < CIUKI_W32_QUEUE_THREADS; i++)
+    if (s->threads[i].tid == t->id) {
+      t->queue_slot = i + 1;
+      return &s->threads[i];
+    }
+  return 0;
+}
 BOOL u32_pointer_message(UINT m) {
   switch (m) {
   case U32_DESTROY:
@@ -123,6 +155,10 @@ static BOOL sent_message(BOOL session) {
     u32_session_pump();
   struct u32_thread *t = u32_thread();
   if (!t)
+    return 0;
+  /* fx-q3msg: no sent record queued and no QS_SENDMESSAGE change to clear. */
+  const volatile struct ciuki_w32_queue_thread *q = u32_queue_record();
+  if (q && !((q->queued | q->changed) & QS_SENDMESSAGE))
     return 0;
   struct ciuki_w32_message_args a = {.action = W32_MSG_GET,
                                      .bits = QS_SENDMESSAGE};
@@ -380,7 +416,10 @@ void u32_mark(void) {
       .action = W32_MSG_MARK,
       .bits = bits,
       .message = {.wparam = QS_PAINT | QS_TIMER}};
-  u32_message(&a);
+  /* fx-q3msg: a MARK that changes no bit is not made. */
+  const volatile struct ciuki_w32_queue_thread *q = u32_queue_record();
+  if (!q || (q->synthetic & (QS_PAINT | QS_TIMER)) != bits)
+    u32_message(&a);
   /* A different GUI thread can invalidate our windows while we are blocked.
    * Publish its paint readiness now; the owner still synthesizes WM_PAINT. */
   DWORD marked[U32_WINDOWS];UINT count=0;
@@ -391,6 +430,8 @@ void u32_mark(void) {
     UINT j=0;while(j<count && marked[j]!=w->tid)j++;
     if(j<count)continue;
     marked[count++]=w->tid;
+    const volatile struct ciuki_w32_queue_thread *other=u32_queue_page() ? u32_queue_record_for(w->tid) : 0;
+    if (other && (other->synthetic & QS_PAINT)) continue;   /* fx-q3msg: already marked */
     struct ciuki_w32_message_args paint={.action=W32_MSG_MARK,.tid=w->tid,
         .bits=QS_PAINT,.message={.wparam=QS_PAINT}};
     u32_message(&paint);
@@ -407,6 +448,13 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
   struct u32_thread *t = u32_thread();
   if (!t)
     return 0;
+  /* fx-q3msg: Wine 10.0 peek_message goes to the server when the last real
+   * get_message is 3000 ms old ("avoid hung queue"); here every call of a
+   * PeekMessage at least every 3 s is made, whatever the page shows. */
+  DWORD now = u32_ticks();
+  t->queue_bypass = (DWORD)(now - t->queue_checked) >= 3000;
+  if (t->queue_bypass)
+    t->queue_checked = now;
   UINT mask = flags >> 16;
   if (!mask)
     mask = QS_ALLINPUT;
@@ -435,7 +483,11 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
       .message = {.window = U32_PTR(h), .message = lo, .wparam = hi},
       .buffer = U32_PTR(windows),
       .bytes = count * 4};
-  if ((!own_windows || count) && (mask & (QS_POSTMESSAGE | QS_INPUT | QS_HOTKEY))) {
+  /* fx-q3msg: SELECT returns a queued record of a.bits' classes (WM_QUIT as
+   * QS_POSTMESSAGE) and clears a.bits' changed bits; neither: not made. */
+  const volatile struct ciuki_w32_queue_thread *q = u32_queue_record();
+  if ((!own_windows || count) && (mask & (QS_POSTMESSAGE | QS_INPUT | QS_HOTKEY)) &&
+      (!q || ((q->queued | q->changed) & a.bits))) {
     if (!u32_message(&a))
       return 0;
     if (a.result) {
@@ -500,7 +552,9 @@ static BOOL peek_message(MSG *out, HWND h, UINT lo, UINT hi, UINT flags,BOOL own
       goto found;
     }
   }
-  if (!(flags & 2u /* PM_NOYIELD */)) {
+  /* fx-q3msg: once the latch is set the kernel's answer never changes. */
+  const volatile struct ciuki_w32_queue_status *page = u32_queue_record() ? u32_queue_page() : 0;
+  if (!(flags & 2u /* PM_NOYIELD */) && !(page && (page->flags & CIUKI_W32_QUEUE_IDLE))) {
     struct ciuki_w32_message_args idle = {.action = W32_MSG_INPUT_IDLE, .tid = t->id};
     u32_message(&idle);
   }

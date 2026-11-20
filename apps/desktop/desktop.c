@@ -272,7 +272,10 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
     extern uint64_t desk_w32_storage_deadline(void) __attribute__((weak));
     if (desk_w32_storage_deadline) loop_deadline(now,desk_w32_storage_deadline(),&wait);
     if (d->shell && !d->sh.gate && !d->power.state) {
-        loop_deadline(now,d->saver_poll ? d->saver_poll : now+1000000000ull,&wait);
+        /* fx-q3msg: the saver is suppressed during a lease; its poll waits. */
+        uint64_t saver=d->saver_poll ? d->saver_poll : now+1000000000ull;
+        if (d->v3_lease_state==1 && saver<now+DESK_LEASE_TURN_NS) saver=now+DESK_LEASE_TURN_NS;
+        loop_deadline(now,saver,&wait);
         if (d->saver_active && !d->monitor_off && d->saver_frame!=UINT64_MAX) loop_deadline(now,d->saver_frame,&wait);
     }
     reason=PAUSE_PING;
@@ -285,7 +288,7 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
          * desktop ran 190-320 turns/s (top=ping) and took 52 % of the CPU
          * for the six minutes the installer kept its hidden folder windows. */
         if (!desk_ping_tracked(d,c)) continue;
-        if (!c->ping_pending && c->tx_count<DESK_TX_MAX) loop_deadline(now,c->next_ping_ns,&wait);
+        if (!c->ping_pending && c->tx_count<DESK_TX_MAX) loop_deadline(now,desk_ping_due(d,c),&wait);
         else if (c->ping_pending && !c->ping_queued && !c->unresponsive) loop_deadline(now,c->ping_sent_ns+5000000000ull,&wait);
     }
     if (desk_modal_alert_deadline(d)!=UINT64_MAX) { reason=PAUSE_TIMER; loop_deadline(now,desk_modal_alert_deadline(d),&wait); }
@@ -1772,6 +1775,12 @@ static int display_apply(struct desktop *d, uint16_t id)
  * surface private and lets the kernel watchdog restore its previous mode. */
 static void display_poll(struct desktop *d)
 {
+    /* fx-q3msg: a lease in another mode changed the counter, and every
+     * turn re-read the 128-mode inventory and a refused framebuffer query
+     * without updating it. The holder's return bumps the counter again
+     * (display_present_returned); a kernel revoke is found by
+     * desk_w32_presenter_poll, which then ends the lease state. */
+    if (d->v3_lease_state==1) return;
     uint32_t counter;
     if (read(d->display, &counter, sizeof(counter)) != sizeof(counter)) return;
     if (counter==d->display_counter) return;
@@ -5072,8 +5081,10 @@ int main(int argc, char **argv)
             d->startup.deadline-sleep_now<wait) wait=d->startup.deadline-sleep_now;
         loop_turn(wait);
         if (d->shell && !gate && !d->power.state) {
-            /* Shell clock/directory snapshots have a genuine one-second deadline. */
-            uint64_t second=1000000000ull-sleep_now%1000000000ull;
+            /* Shell clock/directory snapshots have a genuine one-second deadline.
+             * fx-q3msg: neither runs during a lease (clock and folder poll
+             * are lease-gated); the power poll keeps a 2 s cadence. */
+            uint64_t second=d->v3_lease_state==1 ? DESK_LEASE_TURN_NS : 1000000000ull-sleep_now%1000000000ull;
             if (second<wait) wait=second;
         }
         static struct pollfd fds[DESK_CLIENTS+8]; static int fd_slot[DESK_CLIENTS+8]; unsigned nfds=0;   /* +1: the SerialKeys port (fx-bc-acc1) */

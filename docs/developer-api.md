@@ -9964,6 +9964,67 @@ struct ciuki_w32_shared {
 };
 ```
 
+fx-q3msg (2026-11-20): per-process read-only queue status page at
+CIUKI_W32_QUEUE_STATUS, the model of Wine 10.0's queue_shm_t
+(server/protocol.def; dlls/win32u/message.c check_queue_bits). The kernel
+writes it whenever a queue, a session latch, the desktop channel or the
+lease input of the process changes; USER reads it to skip every W32_MESSAGE,
+W32_SERVICE and channel call whose answer would be "nothing". A value may
+be stale only towards "something pending" (one extra call), never towards
+"nothing". threads[] has one record per thread that owns a message queue
+(tid 0: free); queued/synthetic/changed are the kernel queue's QS classes
+of queued records (WM_QUIT counts as QS_POSTMESSAGE), its MARK bits and its
+changed bits. desktop is the desktop endpoint (descriptor + 1, 0: none).
+
+```c
+#define CIUKI_W32_QUEUE_STATUS 0x7FFE1000u
+#define CIUKI_W32_QUEUE_VERSION 1u
+#define CIUKI_W32_QUEUE_THREADS 64u
+#define CIUKI_W32_QUEUE_DESKTOP 1u
+```
+
+flags: desktop channel readable, hung up or not linked
+
+```c
+#define CIUKI_W32_QUEUE_LEASE 2u
+```
+
+flags: routed lease input records waiting
+
+```c
+#define CIUKI_W32_QUEUE_IDLE 4u
+```
+
+flags: input-idle latch set and launch feedback over
+
+```c
+#define CIUKI_W32_QUEUE_SESSION 1u
+```
+
+services: W32_SVC_SESSION has a latch to return
+
+```c
+struct ciuki_w32_queue_thread {
+    uint32_t tid;
+    uint32_t sequence;
+    uint32_t queued;
+    uint32_t synthetic;
+    uint32_t changed;
+    uint32_t services;
+    uint32_t reserved0;
+    uint32_t reserved1;
+};
+
+struct ciuki_w32_queue_status {
+    uint32_t version;
+    uint32_t sequence;
+    uint32_t flags;
+    uint32_t desktop;
+    uint32_t reserved[4];
+    struct ciuki_w32_queue_thread threads[CIUKI_W32_QUEUE_THREADS];
+};
+```
+
 F6 approved extension, 2026-10-20; public integers are SDK-owned.
 
 ```c
@@ -11260,16 +11321,23 @@ STATS: payload the compositor's cumulative counters as u64 pairs (low,
   damage_px, copy_bytes; result 0.
 MENU: a = menu kind (0 the Start menu, else the SH_MENU_* kind a SUBMENU
   entry names), b = entry index; result = entries in that menu; payload
-  "label\ticon\taction\targ\tflags\thash16\thash32" (hashes: FNV-1a of
-  the pixels the menu draws, 0 without an icon).
+  "label\ticon\taction\targ\tflags\thash16\thash32\tclass" (hashes: FNV-1a
+  of the pixels the menu draws, 0 without an icon; class "generic" when
+  the picture is the default program icon, "document" for a file shown
+  with its type's icon, else "own", fx-areafix1).
 FRAMES: starts the frame-test script (selftest_frames.h); result 0, then
   one unsolicited AREATEST_RESULT (serial of the request, op FRAMES) with
-  the "desktop_frames ..." figure text.
+  the script's figures in the compact form of apps/areatest/model.h
+  at_frames_compact ("complete=C full=... move_bytes=...", fx-areafix1).
 WINDOW: a = window id; payload u32 pid, first-frame ms after launch
   (UINT32_MAX none), ms since the last frame, frames received, flags
   (1 unresponsive, 2 minimized, 4 closing, 8 focused), then (fx-areashots)
   i32 x, y, w, h: the window's frame with its drop shadow in screen
-  coordinates (desk_outer), the rectangle of its screenshot; 36 bytes.
+  coordinates (desk_outer), the rectangle of its screenshot (36 bytes),
+  then (fx-areafix1) ms since the last frame that was not a caret blink
+  (caret_damage.h), caret blinks received, and ms the latest PING has
+  waited for its PONG (0 when answered): 48 bytes (a reader of the first
+  20 or 36 still works).
 KEY: a = CIUKI_CONSUMER_* volume/brightness action, pressed and released
   through the desktop's own handler; payload u32 volume, muted,
   brightness index before, the same after, mixer state; result 0 or -errno.
