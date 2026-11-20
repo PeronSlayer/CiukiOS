@@ -33,7 +33,19 @@ int main(void) {
         dos_failure_enter(&v,&s,0,0x3000,&in,0); out=in; out.ax=0x7100; out.flags=1;
         dos_failure_return(&v,&s,0,&out); assert(!records && s.count==1);
     }
-    in.ax=0x716c;
+    /* fx-dosarea: FreeCOM LOADHIGH's designed relocation EXEC of ";=/"
+     * (shell/loadhigh.c) is not a failure; another failing EXEC still is. */
+    memcpy(memory+0x10400,";=/",4);
+    in.ax=0x4b00; in.dx=0x400; in.bx=0x70f;
+    dos_failure_enter(&v,&s,0,0x10d2,&in,0); out=in; out.ax=2; out.flags=1;
+    dos_failure_return(&v,&s,0,&out); assert(!records && s.count==1);
+    memcpy(memory+0x10400,"WAR2.EXE",9);
+    dos_failure_enter(&v,&s,0,0x10d2,&in,0); out=in; out.ax=2; out.flags=1;
+    dos_failure_return(&v,&s,0,&out);
+    assert(records==1 && s.count==1 && strstr(last,"fn=4b00 name=WAR2.EXE dos=2"));
+    records=0; s.logged=0;
+    memcpy(memory+0x10400,"./id1/pak0.pak",15);
+    in.dx=1; in.bx=0x40; in.ax=0x716c;
     out=in; out.ax=0x7100; out.flags=1;
     dos_failure_return(&v,&s,0,&out);
     assert(records==1 && !s.count && strstr(last,"fn=716c name=./id1/pak0.pak dos=28928") &&

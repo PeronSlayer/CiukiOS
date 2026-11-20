@@ -2696,7 +2696,16 @@ static void storage_timer(void *arg)
         /* The writer_running reservation covers resize/prefetch too, so
          * shutdown quiesces every cache user before destroying its pages. */
         storage_writer_progress(s,"writeback");
-        if (!s->stopped) storage_writeback(s,fs_now_ms());
+        /* fx-sessionr2 (audit of the fx-shutdownfix class): while Shut Down
+         * quiesces the writer (shutdown_volumes: writer_quiescing) or
+         * another cache user holds writer_running, the writeback answers
+         * EBUSY before cache_writeback_tick moves its deadline, so the
+         * writeback stays due, cache_writer_wait above returns at once and
+         * this P_DEVICE task looped without a scheduling point. The P_NORMAL
+         * shutdown task that clears the flag, and the reservation holders it
+         * waits for, never ran: "Saving your settings" crawled or hung.
+         * EBUSY sleeps a tick so they run whatever their priority. */
+        if (!s->stopped && storage_writeback(s,fs_now_ms())==-FS_EBUSY && !s->stopped) task_sleep_ms(1);
     }
     storage_writer_progress(s,"stop");
     task_exit(0);

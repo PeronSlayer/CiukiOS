@@ -85,10 +85,11 @@ static void shared_tick_work(void *arg)
 extern void w32_shared_publish(void) __attribute__((weak));
 /* fx-t34-reboot: the restart watchdog of call 73 (core/power_stage.c). */
 extern void power_watchdog_tick(void) __attribute__((weak));
+/* fx-sessionr2: the scheduler stall watchdog (core/sched_watchdog.c). */
+extern void sched_watchdog_tick(const struct trap_frame *) __attribute__((weak));
 #define SHARED_SERVICE_TICKS 100u
 static void timer_irq(struct trap_frame *tf)
 {
-    (void)tf;
     g_ticks++;
     if (power_watchdog_tick) power_watchdog_tick();   /* past a restart's point of no return only */
     /* f1-94: the PIT top half in marked phases (UART rearm and shared-tick
@@ -101,6 +102,9 @@ static void timer_irq(struct trap_frame *tf)
     timing_timer_irq();
     if (cpu_irqoff_mark) cpu_irqoff_mark(CPU_IRQOFF_TICK_SCHED);
     sched_tick();
+    /* fx-sessionr2: name the task that keeps every other one off the CPU
+     * (core/sched_watchdog.c); a few compares per tick otherwise. */
+    if (sched_watchdog_tick) sched_watchdog_tick(tf);
 }
 
 void pit_init(void)

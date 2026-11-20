@@ -79,7 +79,7 @@ int main(int argc, char **argv)
 {
     assert(argc == 3); const char *scratch = argv[1]; renders = argv[2];
     char root[600], book[600]; snprintf(root, sizeof(root), "%s/Mail", scratch); snprintf(book, sizeof(book), "%s/Book", scratch); assert(!mkdir(book, 0700));
-    struct people_contact ann = {"Ann Devon", "ann@x.test", "555 0101", "first=Ann\tlast=Devon\thphone=555 0199"};
+    struct people_contact ann = {"Ann Devon", "ann@x.test", "555 0101", "first=Ann\tlast=Devon\thphone=555 0199", 0};
     assert(!people_change(book, NULL, &ann));
     { struct mail_store s; assert(!store_open(&s, root));
       struct mail_account acc[2] = {{.id = "mail1", .name = "Ciuki Mail", .kind = MAIL_ACCOUNT_MAIL, .server = "pop.test", .port = 110, .smtp = "smtp.test", .smtp_port = 25,

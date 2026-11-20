@@ -48,6 +48,9 @@
 #define BEAM_FIRST_NS ((VT_LINES-VSYNC_LINE)*REFRESH_NS/VT_LINES)
 #define ROW_SCAN_NS(r) (BEAM_FIRST_NS+(uint64_t)(r)*REFRESH_NS/VT_LINES)
 static double engine_ns_px=10.0, record_us=0.0;
+/* fx-deskmotion: the T23 profile's composition and swdib replay costs (the
+ * defaults are the round 1-6 constants). */
+static double compose_ns=COMPOSE_NS, replay_ns_b=LFB_NS_B;
 static int refresh_supported=1;
 
 static struct desktop d;
@@ -74,12 +77,12 @@ static struct desk_frame_stats f0;
 static double frame_cost_ns(void)
 {
     const struct desk_frame_stats *f=&d.frame_stats;
-    return (double)(k.entries-t0.entries)*ENTRY_US*1000.0+(double)(f->scene_px-f0.scene_px)*COMPOSE_NS+
+    return (double)(k.entries-t0.entries)*ENTRY_US*1000.0+(double)(f->scene_px-f0.scene_px)*compose_ns+
         (double)(f->lfb_bytes-f0.lfb_bytes)*LFB_NS_B+(double)(k.write_px-t0.write_px)*4.0*WRITE_NS_B+
         (double)(f->copy_bytes-f0.copy_bytes)*RAM_NS_B+(double)(memcmp_bytes-cmp0)*CMP_NS_B+
         (double)(k.engine_ops-t0.engine_ops)*ENGINE_US*1000.0+(double)(f->compare_px-f0.compare_px)*8.0*CMP_NS_B+
         (double)(k.engine_px-t0.engine_px)*engine_ns_px+(double)(k.vblank_ns-t0.vblank_ns)+
-        (double)(k.replay_bytes-t0.replay_bytes)*LFB_NS_B+(double)(k.spin_ns-t0.spin_ns)+
+        (double)(k.replay_bytes-t0.replay_bytes)*replay_ns_b+(double)(k.spin_ns-t0.spin_ns)+
         (double)(k.records-t0.records)*record_us*1000.0;
 }
 static uint64_t vclock(void) { return timed_frame ? vnow+(uint64_t)frame_cost_ns() : vnow; }
@@ -435,6 +438,7 @@ static double timed(void)    /* one frame on the virtual clock; returns its cost
 struct result {
     double fps, frame_ms, ram_bytes, lfb_bytes, scene_px, engine_px, compare_bytes, proof_px, vblank_ms, input_max_ms;
     double records, batches, spin_ms, input_avg_ms, band_steps;   /* round 6, per frame */
+    double replay_bytes, present_ms;   /* fx-deskmotion, per frame: swdib replays, the present stage */
     uint64_t frames, vblanks, torn, torn_down, bands, flips, front_writes, lazy_moves;
 };
 static void print(const char *name, const char *variant, const struct result *r)
@@ -477,9 +481,12 @@ static struct result drag(unsigned w, unsigned h, int lazy, int vblank, int chec
     check("drag setup");
     struct result r={0};
     uint64_t begin=vnow, end=begin+3000000000ull, next_input=begin, pending=0, lag_max=0;
-    double busy=0, ram=0, lfb=0, scene=0, eng=0, cmp=0, proof=0, vbl=0, recs=0, bats=0, spin=0, lag_sum=0;
+    double busy=0, ram=0, lfb=0, scene=0, eng=0, cmp=0, proof=0, vbl=0, recs=0, bats=0, spin=0, lag_sum=0, replay=0, pres=0;
     uint64_t frames=0, vblanks=k.vblanks, lags=0;
     int dx=8, dy=6; unsigned rnd=12345;
+    /* fx-deskmotion: DESKACCEL_SPEED scales the pointer's travel per 10 ms
+     * report (1: 1,000 px/s; the T23 drags of upd12e moved 2-3 times that). */
+    if (getenv("DESKACCEL_SPEED")) { int m=atoi(getenv("DESKACCEL_SPEED")); if (m>0 && m<8) { dx*=m; dy*=m; } }
     d.drag=win;
     while (vnow<end) {
         d.now_ns=vnow;
@@ -499,6 +506,7 @@ static struct result drag(unsigned w, unsigned h, int lazy, int vblank, int chec
             eng+=(double)(k.engine_px-t0.engine_px); cmp+=(double)(memcmp_bytes-cmp0); proof+=(double)d.frame_stats.compare_px;
             vbl+=(double)(k.vblank_ns-t0.vblank_ns);
             recs+=(double)(k.records-t0.records); bats+=(double)(k.batches-t0.batches); spin+=(double)(k.spin_ns-t0.spin_ns);
+            replay+=(double)(k.replay_bytes-t0.replay_bytes); pres+=c-(double)(d.frame_stats.scene_px-f0.scene_px)*compose_ns;
             if (pending) { uint64_t lag=vnow-pending; if (lag>lag_max) lag_max=lag; lag_sum+=(double)lag; lags++; pending=0; }
             if (checks && frames%checks==0) check("drag frame");
             continue;
@@ -531,6 +539,7 @@ static struct result drag(unsigned w, unsigned h, int lazy, int vblank, int chec
     r.vblank_ms=frames ? vbl/1e6/frames : 0; r.input_max_ms=lag_max/1e6; r.vblanks=k.vblanks-vblanks;
     r.records=frames ? recs/frames : 0; r.batches=frames ? bats/frames : 0; r.spin_ms=frames ? spin/1e6/frames : 0;
     r.input_avg_ms=lags ? lag_sum/1e6/lags : 0;
+    r.replay_bytes=frames ? replay/frames : 0; r.present_ms=frames ? pres/1e6/frames : 0;
     r.torn=torn_frames; r.torn_down=torn_down;
     struct desk_accel_stats st; memset(&st,0,sizeof(st)); desk_accel_stats(&d,&st); r.bands=st.band_moves;
     r.band_steps=frames ? (double)st.band_steps/frames : 0;
@@ -993,20 +1002,42 @@ static void cache_slots(void)
  * calibrated so that the round-5 code reproduces that present time. */
 #define T23_ENGINE_NS 13.0
 #define T23_RECORD_US 25.0
+/* fx-deskmotion (T23 upd12e, legacy/local/physical/da2b6d17/drag-2056.log):
+ * composition 206,000 us for 4,763,544 pixels = 43.2 ns/pixel (the drag of
+ * line 212); the kernel's CPU row present `[display] present ... us=6078
+ * bytes=960000` = 6.33 ns/byte (rep movsl into the write-combined frame
+ * buffer, the row path swdib now replays WRITE with); the per-pixel replay
+ * loop 40 ns/byte: the present time of the two big drags of that log less
+ * their engine copy (saved_kib/4 pixels at that record's rate_ns_kpx),
+ * spin_us, wait_us and 25 us per request, divided by their composed bytes
+ * (scene_px x 4): line 202 (present 1,321 ms, spin 228 ms, wait 43 ms,
+ * 72,698 KiB at 12.45 ns, 923 requests, 4,848,187 px) leaves 795 ms =
+ * 41.0 ns/byte; line 212 (1,420 ms, 326 ms, 6 ms, 88,850 KiB at 12.89 ns,
+ * 763 requests, 4,763,544 px) leaves 776 ms = 40.7 ns/byte. The hardware drags moved 2-3 times faster than the
+ * default 1,000 px/s (DESKACCEL_SPEED=3 reproduces 33-35 fps). */
+#define T23_COMPOSE_NS 43.2
+#define T23_ROWS_NS_B 6.33
+#define T23_PIXELS_NS_B 40.0
 static void t23_profile_begin(void)
 {
+    compose_ns=T23_COMPOSE_NS; replay_ns_b=swdib_row_paths ? T23_ROWS_NS_B : T23_PIXELS_NS_B;
+    if (getenv("T23_COMPOSE_NS")) compose_ns=atof(getenv("T23_COMPOSE_NS"));
+    if (getenv("T23_REPLAY_NS_B")) replay_ns_b=atof(getenv("T23_REPLAY_NS_B"));
+    if (getenv("T23_RECORD_US")) { record_us=atof(getenv("T23_RECORD_US")); }
     batch_on=1; batch_native=(1u<<CIUKI_CMD_FILL)|(1u<<CIUKI_CMD_COPY)|(1u<<CIUKI_CMD_MONO);
-    engine_ns_px=T23_ENGINE_NS; record_us=T23_RECORD_US;
+    engine_ns_px=T23_ENGINE_NS; if (!getenv("T23_RECORD_US")) record_us=T23_RECORD_US;
 }
 static void t23_profile_end(uint32_t native)
-{ batch_on=0; batch_native=native; engine_ns_px=10.0; record_us=0.0; }
+{ batch_on=0; batch_native=native; engine_ns_px=10.0; record_us=0.0; compose_ns=COMPOSE_NS; replay_ns_b=LFB_NS_B; }
 static void print_t23(const char *name, const char *tag, const struct result *r)
 {
     printf("TABLE t23 %s %s frames_per_s=%.1f modeled_frame_ms=%.2f vblank_wait_ms_per_frame=%.2f spin_ms_per_frame=%.2f "
            "records_per_frame=%.1f batches_per_frame=%.1f band_steps_per_frame=%.1f lfb_bytes_per_frame=%.0f "
-           "engine_px_per_frame=%.0f input_to_frame_avg_ms=%.1f input_to_frame_max_ms=%.1f torn_frames=%llu flips=%llu\n",
+           "engine_px_per_frame=%.0f input_to_frame_avg_ms=%.1f input_to_frame_max_ms=%.1f torn_frames=%llu flips=%llu "
+           "replay_bytes_per_frame=%.0f present_ms_per_frame=%.2f scene_px_per_frame=%.0f\n",
            name,tag,r->fps,r->frame_ms,r->vblank_ms,r->spin_ms,r->records,r->batches,r->band_steps,r->lfb_bytes,r->engine_px,
-           r->input_avg_ms,r->input_max_ms,(unsigned long long)r->torn,(unsigned long long)r->flips);
+           r->input_avg_ms,r->input_max_ms,(unsigned long long)r->torn,(unsigned long long)r->flips,
+           r->replay_bytes,r->present_ms,r->scene_px);
 }
 /* Start menu open and close (the menu interactions of the trial log). */
 static struct result start_menu(void)
@@ -1026,10 +1057,149 @@ static struct result start_menu(void)
     teardown();
     return r;
 }
+/* ---- fx-deskmotion: window animations on the T23 profile ----
+ * Each animation runs as the desktop loop runs it: desk_animation_tick at
+ * every wake, a wake at the next refresh of the animation's clock
+ * (desktop.c), a frame when damage is due. Every frame is checked against
+ * the software scene (check). Measured: frames, first-to-last frame span,
+ * the worst and average modelled frame cost, composed pixels, swdib replay
+ * bytes and engine operations per frame. */
+static void anim_resizable(int i)
+{
+    struct desk_client *c=&d.clients[i];
+    c->resizable=1; c->min_width=160; c->min_height=120; c->max_width=2048; c->max_height=2048; c->step_width=c->step_height=1;
+}
+/* first_ms: the first frame (the window's own change: an exposure, a resize);
+ * max_ms/avg_ms/scene_px/replay_bytes/engine_ops: the later, outline-only frames. */
+struct anim_result { unsigned frames; double span_ms, first_ms, max_ms, avg_ms, scene_px, replay_bytes, engine_ops, lag_max_ms; };
+enum { ANIM_MINIMISE, ANIM_RESTORE, ANIM_MAXIMISE, ANIM_UNMAXIMISE, ANIM_OPEN, ANIM_CLOSE, ANIM_SHEET, ANIM_MINIMISE_DRAG };
+static struct anim_result animation_run(int win, int what, int other)
+{
+    struct anim_result r={0};
+    d.now_ns=vnow;
+    if (what!=ANIM_SHEET && what!=ANIM_RESTORE) desk_focus(&d,win);   /* a taskbar click minimises the active window */
+    switch (what) {
+    case ANIM_MINIMISE: case ANIM_RESTORE: case ANIM_MINIMISE_DRAG: desk_minimize(&d,win); break;
+    case ANIM_MAXIMISE: case ANIM_UNMAXIMISE: desk_zoom(&d,win); break;
+    case ANIM_OPEN: case ANIM_SHEET: desk_animate_open(&d,win); break;
+    case ANIM_CLOSE: d.clients[win].animated=1; desk_animate_close(&d,win); break;
+    }
+    if (!d.animation.active) fprintf(stderr,"animation %d did not start (focus=%d win=%d minimized=%d modal=%d)\n",what,d.focus,win,
+                                     d.clients[win].minimized,desk_modal_target(&d,win));
+    assert(d.animation.active);
+    static const int kinds[]={DESK_ANIM_MINIMISE,DESK_ANIM_RESTORE,DESK_ANIM_MAXIMISE,DESK_ANIM_RESTORE,DESK_ANIM_OPEN,
+                              DESK_ANIM_CLOSE,DESK_ANIM_SHEET,DESK_ANIM_MINIMISE};
+    assert(d.animation.kind==kinds[what]);
+    uint64_t first=0, last=0, next_input=vnow, pending=0, lag_max=0; double sum=0;
+    int dx=8;
+    while (d.animation.active || d.damage.count || d.move_damage.count || d.copy_pending) {
+        d.now_ns=vnow; desk_animation_tick(&d);
+        if (what==ANIM_MINIMISE_DRAG && d.animation.active) while (vnow>=next_input) {
+            /* the pointer drags another window meanwhile: one report a 10 ms */
+            struct desk_box f=d.clients[other].frame; if (f.x+dx<0 || f.x+f.w+dx>(int)d.width) dx=-dx;
+            desk_move(&d,other,f.x+dx,f.y); if (!pending) pending=next_input; next_input+=10000000ull;
+        }
+        if (desk_frame_due(&d,vnow)) {
+            uint64_t ops=k.engine_ops, rep=k.replay_bytes, begin=vnow;
+            double c=timed();
+            if (r.frames++) {
+                sum+=c; if (c/1e6>r.max_ms) r.max_ms=c/1e6;
+                r.scene_px+=(double)d.frame_stats.scene_px; r.engine_ops+=(double)(k.engine_ops-ops);
+                r.replay_bytes+=(double)(k.replay_bytes-rep);
+            } else r.first_ms=c/1e6;
+            if (!first) first=vnow;   /* the end of the first frame */
+            last=begin;
+            /* input-to-frame after the first frame (an input during that
+             * frame waits for it: the window's own exposure) */
+            if (pending) { if (r.frames>1 && pending>=first && vnow-pending>lag_max) lag_max=vnow-pending; pending=0; }
+            check("animation frame");
+            continue;
+        }
+        uint64_t wake=desk_frame_time(&d,vnow);
+        if (d.animation.active) {
+            uint64_t age=vnow-d.animation.started, tick=d.animation.started+(age/DESK_FRAME_NS+1)*DESK_FRAME_NS;
+            if (!(d.damage.count || d.move_damage.count || d.copy_pending) || tick<wake) wake=tick;
+        }
+        if (what==ANIM_MINIMISE_DRAG && d.animation.active && next_input<wake) wake=next_input;
+        vnow=wake>vnow ? wake : vnow+1000000ull;
+    }
+    r.span_ms=(double)(last-first)/1e6+r.first_ms; r.lag_max_ms=(double)lag_max/1e6;
+    if (r.frames>1) { unsigned n=r.frames-1; r.avg_ms=sum/1e6/n; r.scene_px/=n; r.replay_bytes/=n; r.engine_ops/=n; }
+    /* The desktop's "[desktop] animate" record (desktop.c writes it to the console). */
+    char line[256]; int n=desk_animation_line(&d,line,sizeof(line));
+    assert(n>0 && strstr(line,"[desktop] animate kind=") && !desk_animation_line(&d,line,sizeof(line)));
+    printf("RECORD %s",line);
+    idle(300000000ull); check("animation end");
+    assert(!d.animation.active);
+    return r;
+}
+static void print_anim(const char *name, const char *tag, const struct anim_result *r)
+{
+    printf("TABLE t23 animation-%s %s frames=%u span_ms=%.1f first_frame_ms=%.2f outline_frame_max_ms=%.2f outline_frame_avg_ms=%.2f "
+           "outline_scene_px_per_frame=%.0f outline_replay_bytes_per_frame=%.0f outline_engine_ops_per_frame=%.1f input_to_frame_max_ms=%.1f\n",
+           name,tag,r->frames,r->span_ms,r->first_ms,r->max_ms,r->avg_ms,r->scene_px,r->replay_bytes,r->engine_ops,r->lag_max_ms);
+}
+static void animations(const char *tag)
+{
+    /* The switch: Safe Mode and Effects' "Animate windows, menus and lists" off. */
+    setup(1); int win=window_new(10,20,800,600,100,DESK_TOPBAR+20,1); anim_resizable(win); idle(2000000000ull);
+    d.now_ns=vnow; d.safe_mode=1; desk_minimize(&d,win); assert(!d.animation.active && d.clients[win].minimized);
+    desk_minimize(&d,win); assert(!d.animation.active); d.safe_mode=0;
+    struct appearance saved=desk_appearance; int saved_active=desk_appearance_active;
+    ap_default(&desk_appearance,5); desk_appearance.effects|=AP_NO_WINDOW_ANIMATION; desk_appearance_active=1;
+    desk_zoom(&d,win); assert(!d.animation.active && d.clients[win].zoomed); desk_zoom(&d,win);
+    desk_appearance.effects&=(uint16_t)~AP_NO_WINDOW_ANIMATION; desk_zoom(&d,win); assert(d.animation.active); desk_zoom(&d,win);
+    desk_appearance=saved; desk_appearance_active=saved_active;
+    idle(500000000ull); d.now_ns=vnow; desk_animation_tick(&d); assert(!d.animation.active); idle(100000000ull); check("animation switch");
+    /* No animation for a window that never zoomed open; its close is plain. */
+    d.clients[win].animated=0; desk_animate_close(&d,win); assert(!d.animation.active);
+    teardown();
+    puts("PASS fx-deskmotion animations off in Safe Mode and with Effects' switch cleared; only animated windows zoom closed");
+
+    setup(1); win=window_new(10,20,800,600,100,DESK_TOPBAR+20,1); anim_resizable(win);
+    int owned=window_new(11,21,360,200,0,0,0);
+    desk_move(&d,owned,320,DESK_TOPBAR+220);
+    int other=window_new(12,22,400,300,520,DESK_TOPBAR+300,1);
+    idle(3000000000ull); check("animation setup");
+    struct anim_result r[8];
+    r[0]=animation_run(win,ANIM_MINIMISE,-1);
+    r[1]=animation_run(win,ANIM_RESTORE,-1);
+    r[2]=animation_run(win,ANIM_MAXIMISE,-1);
+    r[3]=animation_run(win,ANIM_UNMAXIMISE,-1);
+    r[4]=animation_run(win,ANIM_OPEN,-1);
+    r[5]=animation_run(win,ANIM_CLOSE,-1);
+    d.clients[owned].owner_id=d.clients[win].window_id;   /* owned only for its sheet (it would make win modal) */
+    r[6]=animation_run(owned,ANIM_SHEET,-1);
+    d.clients[owned].owner_id=0;
+    r[7]=animation_run(win,ANIM_MINIMISE_DRAG,other);
+    teardown();
+    const char *names[]={"minimise-800x600","restore-800x600","maximise-800x600","restore-from-maximise","open-800x600",
+                         "close-800x600","sheet-360x200","minimise-while-dragging-400x300"};
+    /* A window dragged during an animation keeps moving by engine copy,
+     * each input on screen within two refreshes. */
+    int strict=swdib_row_paths;   /* the targets hold for the row replays; the per-pixel "before" only prints */
+    assert(!strict || r[7].lag_max_ms<2*DESK_FRAME_NS/1e6);
+    for (unsigned i=0;i<8;i++) {
+        print_anim(names[i],tag,&r[i]);
+        if (!strict) continue;
+        /* 200 ms at one position a refresh (12 frames); a first frame that
+         * exposes or repaints a whole 800x600 window (43 ms on the T23
+         * profile: the window's own change) delays the next ones. */
+        assert(r[i].frames>=7 && r[i].frames<=15 && r[i].span_ms>=180.0 && r[i].span_ms<=240.0);   /* + the frame clearing the last band */
+        /* After the first frame only the bands: two bands' old and new rows
+         * (at most 4 x 800 x 18 = 57,600 px) plus their neighbourhood, under a
+         * fifth of the window's area, each frame inside one refresh. */
+        if (i<7) assert(r[i].scene_px<0.2*800*600 && r[i].max_ms<16.7);
+    }
+    if (strict) puts("PASS fx-deskmotion zoom, sheet and minimise caption bands: 200 ms at the refresh rate, band damage only, frames equal the software scene");
+}
 static void t23_profile(void)
 {
-    const char *tag=getenv("DESKACCEL_TAG") ? getenv("DESKACCEL_TAG") : "round6";
+    const char *tag=getenv("DESKACCEL_TAG") ? getenv("DESKACCEL_TAG") : "deskmotion";
     int after=!getenv("DESKACCEL_TAG");
+    /* fx-deskmotion: DESKACCEL_SWDIB_PIXELS=1 replays WRITE/FILL with the
+     * per-pixel loop (the upd12e kernel) at its T23 cost. */
+    if (getenv("DESKACCEL_SWDIB_PIXELS")) swdib_row_paths=false;
     uint32_t native=batch_native;
     t23_profile_begin();
     drag_about=1; struct result about=drag(0,0,1,1,25,1,0); drag_about=0;
@@ -1047,7 +1217,9 @@ static void t23_profile(void)
         fputc('\n',stderr);
     }
     struct result scrolled=scrolling(0,1); double scrolled_records=(double)k.records/scrolled.frames;
+    animations(tag);
     t23_profile_end(native);
+    swdib_row_paths=true;
     print_t23("drag-about-546x420",tag,&about); print_t23("drag-image-800x600",tag,&image);
     print_t23("drag-image-1000x640",tag,&wide);
     print_t23("drag-about-546x420-kernel-without-refresh",tag,&legacy);
@@ -1161,9 +1333,11 @@ int main(void)
            (unsigned long long)eb.frames,eb.frame_ms,eb.lfb_bytes,eb.scene_px,eb.engine_px,eb.input_max_ms);
     printf("TABLE wallpaper-exposure-minimise-800x600 spans frames=%llu cost_ms=%.2f lfb_bytes=%.0f scene_px=%.0f engine_px=%.0f cache_rows=%.0f\n",
            (unsigned long long)ea.frames,ea.frame_ms,ea.lfb_bytes,ea.scene_px,ea.engine_px,ea.input_max_ms);
-    /* Round 2: the outline's rows are served by spans of the off-screen
-     * wallpaper instead of being uploaded whole. */
-    assert(ea.input_max_ms>eb.input_max_ms && ea.lfb_bytes<eb.lfb_bytes/2 && ea.frame_ms<eb.frame_ms);
+    /* Round 2: the old minimise outline's thin rows were served by spans of
+     * the off-screen wallpaper instead of being uploaded whole. fx-deskmotion:
+     * the animation now moves caption bands, full-width rows that whole-row
+     * matches already serve, so spans cost the same; they must never cost more. */
+    assert(ea.input_max_ms>=eb.input_max_ms && ea.lfb_bytes<=eb.lfb_bytes*1.01 && ea.frame_ms<=eb.frame_ms*1.01);
     struct result th=thumbnails();
     printf("TABLE files-thumbnails-24x96x72 frames=%llu modeled_frame_ms=%.2f lfb_bytes_per_frame=%.0f scene_px_per_frame=%.0f engine_px_per_frame=%.0f\n",
            (unsigned long long)th.frames,th.frame_ms,th.lfb_bytes,th.scene_px,th.engine_px);

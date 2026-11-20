@@ -291,6 +291,8 @@ authored rows have no census measurement: their evidence is the host twin and th
 <!-- census-stages:begin -->
 | id | family | floor | measured | gate | advanced by | acceptance case |
 | --- | --- | --- | --- | --- | --- | --- |
+| inno-2 | Inno Setup 2.0 | completed | completed (49.0 s) | completed | fx-inst-engines | `acc-installer-inno2` |
+| inno-3 | Inno Setup 3.0 | completed | completed (61.0 s) | completed | fx-inst-engines | `acc-installer-inno3` |
 | inno-4 | Inno Setup 4.2 | completed | completed | completed | fx-inst-engines, fx-inst-shellreboot | `acc-installer-inno4` |
 | inno-5 | Inno Setup 5.2 | completed | completed | completed | fx-inst-engines, fx-inst-shellreboot | `acc-installer-inno5` |
 | nsis-2 | NSIS 2.46 | completed | completed (315.3 s) | completed | fx-inst-engines, fx-inst-shellreboot | `acc-installer-nsis2` |
@@ -321,6 +323,8 @@ authored rows have no census measurement: their evidence is the host twin and th
 | gentee | Gentee installer | completed | - | completed | fx-inst-engines | `acc-installer-gentee` |
 | is5-ne-worms | InstallShield 5 NE stub (Worms CD, fx-wormsauto) | not-run | not-run | completed | fx-inst-win16, fx-wormsauto | `acc-installer-is5-worms` |
 | is3-16 | InstallShield 3 16-bit self-extracting | not-run | not-run | completed | fx-inst-win16 | `acc-installer-is3` |
+| nsis-20 | NSIS 2.0 | completed | completed (63.0 s) | completed | fx-inst-engines | `acc-installer-nsis20` |
+| nsis-3 | NSIS 3.08 | completed | completed | completed | fx-inst-engines | `acc-installer-nsis3` |
 | nsis2-authored (authored) | NSIS 2.51 (config/nsis.json) compiling tests/win32/fixtures/nsis/fixture.nsi | completed | host twin | completed | - | `acc-installer-nsis2-authored` |
 | cab-sfx (authored) | CAB self-extractor (IExpress/WinZip SE pattern, authored stub over an MSZIP cabinet) | completed | host twin | completed | - | `acc-installer-cab-sfx` |
 | iexpress-inf (authored) | IExpress advpack INF chain (authored stub, setupapi/advpack over a cabinet) | completed | host twin | completed | - | `acc-installer-iexpress` |

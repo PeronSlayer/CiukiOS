@@ -9,9 +9,13 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/wab.h>
 #include "../../../../src/probes/win32_wab/client.h"
+#include "../../../../apps/mail/wab_format.h"
+void fake_reg_set(const char *key, const char *name, DWORD type, const void *data, DWORD size);
+extern struct fake_modeless_seen { char caption[256]; int created, destroyed, position, range, steps; } fake_progress;
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 SCODE W32API wab_allocate_buffer(ULONG, void **);
 SCODE W32API wab_allocate_more(ULONG, void *, void **);
 ULONG W32API wab_free_buffer(void *);
@@ -437,6 +441,85 @@ typedef HRESULT (*vcard_retrieve_fn)(void *, void *, ULONG, char *, void **);
 /* dialogs.c control ids */
 enum { F_FIRST = 1000, F_LAST = 1001, F_COMPANY = 1004, F_TITLE = 1005, F_NOTES = 1025, P_DISPLAY = 1100, P_NEWMAIL, P_ADDMAIL, P_MAILS, P_REMOVEMAIL, P_DEFAULTMAIL, P_ADDBOOK,
        A_TYPED = 1300, A_LIST, A_WELL_BUTTON = 1310, A_WELL = 1320, A_NEW = 1330, N_NAME = 1400, N_MAIL, N_FIND = 1410, N_RESULTS = 1412 };
+/* fx-gap61 round 4: the NetMeeting and Digital IDs pages. An authored self-signed certificate
+ * (EC P-256, O=CiukiOS Test, CN=Dlg Tester, serial 2A6B, 2026-01-01 to 2036-01-01; made with
+ * OpenSSL 3.6 "req -x509" for this test). */
+static const uint8_t dlg_cert[] = {
+    0x30, 0x82, 0x01, 0x9b, 0x30, 0x82, 0x01, 0x41, 0xa0, 0x03, 0x02, 0x01, 0x02, 0x02, 0x02, 0x2a, 0x6b, 0x30, 0x0a, 0x06,
+    0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02, 0x30, 0x2c, 0x31, 0x15, 0x30, 0x13, 0x06, 0x03, 0x55, 0x04, 0x0a,
+    0x0c, 0x0c, 0x43, 0x69, 0x75, 0x6b, 0x69, 0x4f, 0x53, 0x20, 0x54, 0x65, 0x73, 0x74, 0x31, 0x13, 0x30, 0x11, 0x06, 0x03,
+    0x55, 0x04, 0x03, 0x0c, 0x0a, 0x44, 0x6c, 0x67, 0x20, 0x54, 0x65, 0x73, 0x74, 0x65, 0x72, 0x30, 0x1e, 0x17, 0x0d, 0x32,
+    0x36, 0x30, 0x31, 0x30, 0x31, 0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x5a, 0x17, 0x0d, 0x33, 0x36, 0x30, 0x31, 0x30, 0x31,
+    0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x5a, 0x30, 0x2c, 0x31, 0x15, 0x30, 0x13, 0x06, 0x03, 0x55, 0x04, 0x0a, 0x0c, 0x0c,
+    0x43, 0x69, 0x75, 0x6b, 0x69, 0x4f, 0x53, 0x20, 0x54, 0x65, 0x73, 0x74, 0x31, 0x13, 0x30, 0x11, 0x06, 0x03, 0x55, 0x04,
+    0x03, 0x0c, 0x0a, 0x44, 0x6c, 0x67, 0x20, 0x54, 0x65, 0x73, 0x74, 0x65, 0x72, 0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a,
+    0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00, 0x04,
+    0x58, 0x12, 0xc7, 0x79, 0xad, 0x9c, 0x87, 0xca, 0x01, 0x63, 0x7e, 0x41, 0x7d, 0x44, 0x99, 0x34, 0xbd, 0x29, 0x15, 0x0e,
+    0xb5, 0x9b, 0xd3, 0x82, 0x84, 0x42, 0x51, 0xc2, 0x56, 0x5a, 0x1c, 0x77, 0x13, 0x55, 0x00, 0xc5, 0x25, 0x8c, 0x9e, 0xb1,
+    0x0e, 0x5c, 0xe8, 0x6e, 0xc1, 0xab, 0x8c, 0x8c, 0x7e, 0xef, 0x24, 0x90, 0xdb, 0x63, 0x14, 0xd1, 0xc7, 0x76, 0x6e, 0xf2,
+    0x12, 0xbc, 0x9c, 0xcf, 0xa3, 0x53, 0x30, 0x51, 0x30, 0x1d, 0x06, 0x03, 0x55, 0x1d, 0x0e, 0x04, 0x16, 0x04, 0x14, 0x1d,
+    0x94, 0x7e, 0x2f, 0x0b, 0x07, 0xa1, 0xd6, 0xfa, 0xb4, 0xfe, 0xb4, 0x7a, 0x1b, 0x56, 0xcc, 0xd1, 0x60, 0xef, 0x6c, 0x30,
+    0x1f, 0x06, 0x03, 0x55, 0x1d, 0x23, 0x04, 0x18, 0x30, 0x16, 0x80, 0x14, 0x1d, 0x94, 0x7e, 0x2f, 0x0b, 0x07, 0xa1, 0xd6,
+    0xfa, 0xb4, 0xfe, 0xb4, 0x7a, 0x1b, 0x56, 0xcc, 0xd1, 0x60, 0xef, 0x6c, 0x30, 0x0f, 0x06, 0x03, 0x55, 0x1d, 0x13, 0x01,
+    0x01, 0xff, 0x04, 0x05, 0x30, 0x03, 0x01, 0x01, 0xff, 0x30, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03,
+    0x02, 0x03, 0x48, 0x00, 0x30, 0x45, 0x02, 0x21, 0x00, 0xd4, 0x99, 0xfb, 0x10, 0x24, 0x7c, 0x39, 0x5c, 0x23, 0x6c, 0x4b,
+    0xa3, 0x3c, 0xc0, 0x96, 0x36, 0x5d, 0xfa, 0xc2, 0xe7, 0xf4, 0x0a, 0x9c, 0x14, 0xe1, 0x72, 0x22, 0xc6, 0xcb, 0xd7, 0x74,
+    0xee, 0x02, 0x20, 0x2c, 0x1b, 0x7a, 0x04, 0x50, 0x0e, 0xb2, 0xdf, 0x43, 0x8e, 0xf7, 0x02, 0x5f, 0x7f, 0x6f, 0x22, 0xef,
+    0x73, 0x35, 0x17, 0x8d, 0x77, 0xbb, 0xb5, 0xdd, 0x43, 0x03, 0x90, 0x29, 0x0b, 0x04, 0x58,
+};
+enum { M_SERVER = 1450, M_ADDRESS, M_ADD, M_LIST, M_EDIT, M_REMOVE, M_DEFAULT, M_BACKUP, M_CALL,
+       I_EMAIL = 1500, I_LIST, I_PROPS, I_REMOVE, I_DEFAULT, I_IMPORT, I_EXPORT, I_STATUS, D_SUBJECT = 1520, D_ISSUER, D_FROM, D_TO, D_SERIAL };
+struct entry_extra;
+struct entry_extra *wab_extra_open(const char *dir, uint32_t id);
+int wab_extra_save(struct entry_extra *, const char *dir, uint32_t id);
+void wab_extra_close(struct entry_extra *);
+extern const char *fake_ui_open_filter;
+extern char fake_ui_save_path[260];
+int fake_ui_enabled(void *, int);
+const char *fake_ui_item(void *, int, int);
+/* fx-gap61 round 4: the LDAP server LDAPUrl talks to (RFC 4511 messages, BER) */
+extern size_t (*fake_ldap_answer)(const uint8_t *, size_t, uint8_t *, size_t);
+extern struct fake_ldap_seen { char host[64]; unsigned port, connects, closes; } fake_ldap;
+struct dir_entry { const char *cn, *mail, *sn, *phone; };
+static const struct dir_entry *dir_entries; static unsigned dir_count, dir_unbinds; static int dir_bind_code;
+static uint8_t last_search[2048]; static size_t last_search_n;
+static size_t tlv(uint8_t *o, uint8_t tag, const void *v, size_t n)
+{
+    size_t k = 0; o[k++] = tag;
+    if (n < 128) o[k++] = (uint8_t)n; else { o[k++] = 0x82; o[k++] = (uint8_t)(n >> 8); o[k++] = (uint8_t)n; }
+    memcpy(o + k, v, n); return k + n;
+}
+static size_t attribute(uint8_t *o, const char *type, const char *value)
+{
+    uint8_t in[300], set[260]; size_t k = tlv(in, 0x04, type, strlen(type)), s2 = tlv(set, 0x04, value, strlen(value));
+    k += tlv(in + k, 0x31, set, s2);
+    return tlv(o, 0x30, in, k);
+}
+static size_t message(uint8_t *o, uint8_t id, uint8_t tag, const uint8_t *op, size_t n)
+{ uint8_t in[2048]; size_t k = tlv(in, 0x02, &id, 1); k += tlv(in + k, tag, op, n); return tlv(o, 0x30, in, k); }
+static size_t dir_answer(const uint8_t *msg, size_t n, uint8_t *out, size_t cap)
+{
+    size_t head = msg[1] & 0x80 ? 2 + (msg[1] & 0x7f) : 2;
+    uint8_t id = msg[head + 2], op = msg[head + 3]; size_t o = 0;
+    uint8_t done[7] = {0x0a, 1, 0, 0x04, 0, 0x04, 0};
+    (void)cap;
+    if (op == 0x60) { done[2] = (uint8_t)dir_bind_code; return message(out, id, 0x61, done, 7); }
+    if (op == 0x42) { dir_unbinds++; return 0; }
+    if (op != 0x63) return 0;
+    memcpy(last_search, msg, n < sizeof(last_search) ? n : sizeof(last_search)); last_search_n = n;
+    for (unsigned i = 0; i < dir_count; i++) {
+        uint8_t attrs[1024], body[1200]; size_t a = 0, b = 0;
+        char dn[128]; snprintf(dn, sizeof(dn), "cn=%s,o=Ciuki", dir_entries[i].cn);
+        a += attribute(attrs + a, "cn", dir_entries[i].cn);
+        if (dir_entries[i].mail) a += attribute(attrs + a, "mail", dir_entries[i].mail);
+        if (dir_entries[i].sn) a += attribute(attrs + a, "sn;lang-en", dir_entries[i].sn);
+        if (dir_entries[i].phone) a += attribute(attrs + a, "telephoneNumber", dir_entries[i].phone);
+        b += tlv(body, 0x04, dn, strlen(dn)); b += tlv(body + b, 0x30, attrs, a);
+        o += message(out + o, id, 0x64, body, b);
+    }
+    return o + message(out + o, id, 0x65, done, 7);
+}
+static int has(const uint8_t *d, size_t n, const void *what, size_t k) { for (size_t i = 0; i + k <= n; i++) if (!memcmp(d + i, what, k)) return 1; return 0; }
 static int step;   /* which scripted interaction the next dialog belongs to */
 static int seen_found = -1, seen_readonly = -1;
 static int script(void *d, const char *caption)
@@ -481,6 +564,56 @@ static int script(void *d, const char *caption)
         CHECK(fake_ui_select(d, N_RESULTS, "Dlg Tester") == 0);
         fake_ui_click(d, 2 /* Close */);
         return 0;
+    case 7:   /* NetMeeting and Digital IDs */
+        if (!strcmp(caption, "Digital ID Properties")) {
+            CHECK(!strcmp(fake_ui_text(d, D_SUBJECT), "Dlg Tester") && !strcmp(fake_ui_text(d, D_ISSUER), "Dlg Tester"));
+            CHECK(!strcmp(fake_ui_text(d, D_FROM), "2026-01-01") && !strcmp(fake_ui_text(d, D_TO), "2036-01-01") && !strcmp(fake_ui_text(d, D_SERIAL), "2A6B"));
+            fake_ui_click(d, 1 /* IDOK */);
+            return 1;
+        }
+        {
+            void *nm = fake_ui_page(4), *ids = fake_ui_page(5);
+            CHECK(!fake_ui_enabled(nm, M_CALL));                          /* Call Now needs NetMeeting */
+            fake_ui_type(nm, M_SERVER, "ils.example.net"); fake_ui_type(nm, M_ADDRESS, "dlg@example.com"); fake_ui_click(nm, M_ADD);
+            fake_ui_type(nm, M_SERVER, "ils2.example.net"); fake_ui_type(nm, M_ADDRESS, "dlg2"); fake_ui_click(nm, M_ADD);
+            fake_ui_type(nm, M_SERVER, "gone.example.net"); fake_ui_type(nm, M_ADDRESS, "x"); fake_ui_click(nm, M_ADD);
+            CHECK(fake_ui_select(nm, M_LIST, "x (") == 2); fake_ui_click(nm, M_REMOVE);
+            CHECK(fake_ui_select(nm, M_LIST, "dlg2") == 1); fake_ui_click(nm, M_BACKUP);
+            CHECK(fake_ui_count(nm, M_LIST) == 2 && !strcmp(fake_ui_item(nm, M_LIST, 0), "dlg@example.com (ils.example.net) (Default Server)"));
+            CHECK(!strcmp(fake_ui_item(nm, M_LIST, 1), "dlg2 (ils2.example.net) (Backup Server)"));
+            CHECK(!strcmp(fake_ui_text(ids, I_EMAIL), "dlg.alt@example.org"));
+            fake_ui_open_filter = "*.cer";
+            snprintf(fake_ui_open_path, sizeof(fake_ui_open_path), "C:\\Users\\Ann\\dlg.pem"); fake_ui_click(ids, I_IMPORT);   /* PEM */
+            CHECK(fake_ui_count(ids, I_LIST) == 1 && !strcmp(fake_ui_item(ids, I_LIST, 0), "Dlg Tester (Default)"));
+            snprintf(fake_ui_open_path, sizeof(fake_ui_open_path), "C:\\Users\\Ann\\dlg.cer"); fake_ui_click(ids, I_IMPORT);   /* the same, DER */
+            CHECK(fake_ui_count(ids, I_LIST) == 1 && strstr(fake_ui_text(ids, I_STATUS), "already listed"));
+            snprintf(fake_ui_open_path, sizeof(fake_ui_open_path), "C:\\Users\\Ann\\other.vcf"); fake_ui_click(ids, I_IMPORT);
+            CHECK(fake_ui_count(ids, I_LIST) == 1 && strstr(fake_ui_text(ids, I_STATUS), "not a Digital ID"));
+            CHECK(fake_ui_select(ids, I_LIST, "Dlg") == 0); fake_ui_click(ids, I_PROPS);
+            snprintf(fake_ui_save_path, sizeof(fake_ui_save_path), "C:\\Users\\Ann\\exported.cer"); fake_ui_click(ids, I_EXPORT);
+            fake_ui_open_filter = "*.wab"; fake_ui_open_path[0] = fake_ui_save_path[0] = 0;
+            return 1;
+        }
+    case 8:   /* reopened: the stored servers and Digital ID are shown */
+        CHECK(fake_ui_count(fake_ui_page(4), M_LIST) == 2 && fake_ui_count(fake_ui_page(5), I_LIST) == 1);
+        return 0;
+    case 9:   /* LDAPUrl with one result: its details, read-only, added to the book */
+        CHECK(!strcmp(caption, "Ann Dir Properties") && fake_ui_readonly(fake_ui_page(0), F_FIRST));
+        fake_ui_click(fake_ui_page(0), P_ADDBOOK);
+        return 1;
+    case 10:   /* several results: Find People with them filled in, then a new search on the server */
+        CHECK(!strcmp(caption, "Find People") && fake_ui_count(d, N_RESULTS) == 2);
+        CHECK(fake_ui_select(d, N_RESULTS, "Bob Dir <bob@dir.example>") == 1);
+        fake_ui_type(d, N_NAME, "Bo*"); fake_ui_click(d, N_FIND);
+        CHECK(fake_ui_count(d, N_RESULTS) == 2);
+        fake_ui_click(d, 2 /* Close */);
+        return 0;
+    case 11:   /* a server only: Find People, empty, searching that server */
+        CHECK(!strcmp(caption, "Find People") && fake_ui_count(d, N_RESULTS) == 0);
+        fake_ui_type(d, N_MAIL, "dir.example"); fake_ui_click(d, N_FIND);
+        CHECK(fake_ui_count(d, N_RESULTS) == 2);
+        fake_ui_click(d, 2 /* Close */);
+        return 0;
     case 6:   /* VCardDisplay: read-only, Add to Address Book */
         seen_readonly = fake_ui_readonly(fake_ui_page(0), F_FIRST);
         CHECK(!strcmp(fake_ui_text(fake_ui_page(0), P_DISPLAY), "Card Person"));
@@ -506,6 +639,28 @@ static void write_host(const char *windows_path, const void *data, size_t n)
 }
 /* A binary .wab file (libwab layout): two contacts and a distribution list. */
 static size_t put_le(uint8_t *p, uint32_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24); return 4; }
+static size_t put_utf16(uint8_t *p, const char *s) { size_t n = 0; for (; *s; s++) { p[n++] = (uint8_t)*s; p[n++] = 0; } p[n++] = 0; p[n++] = 0; return n; }
+/* fx-gap61 round 4: a distribution list record: PR_OBJECT_TYPE 8, the name and
+ * PR_WAB_DL_ENTRIES (0x8009, PT_MV_BINARY) holding a Unicode one-off entry
+ * id, the 4-byte record id of a contact of the file and an unusable item. */
+static size_t wab_list_bytes(uint8_t *out, uint32_t id, const char *name, uint32_t member_id)
+{
+    uint8_t heap[1024], items[512]; size_t h = 0, k = 0;
+    static const uint8_t uid[16] = {0x81, 0x2b, 0x1f, 0xa4, 0xbe, 0xa3, 0x10, 0x19, 0x9d, 0x6e, 0x00, 0xdd, 0x01, 0x0f, 0x54, 0x02};
+    uint8_t oneoff[256]; size_t o = 0;
+    memset(oneoff, 0, 24); memcpy(oneoff + 4, uid, 16); oneoff[22] = 0x01; oneoff[23] = 0x80; o = 24;
+    o += put_utf16(oneoff + o, "Outside"); o += put_utf16(oneoff + o, "SMTP"); o += put_utf16(oneoff + o, "outside@list.example");
+    k += put_le(items + k, (uint32_t)o); memcpy(items + k, oneoff, o); k += o;
+    k += put_le(items + k, 4); k += put_le(items + k, member_id);
+    k += put_le(items + k, 3); memcpy(items + k, "bad", 3); k += 3;
+    h += put_le(heap + h, 0x0ffe0003); h += put_le(heap + h, 4); h += put_le(heap + h, 8);
+    h += put_le(heap + h, 0x3001001f); size_t at = h; h += 4; size_t w = put_utf16(heap + h, name); h += w; put_le(heap + at, (uint32_t)w);
+    h += put_le(heap + h, 0x80091102); h += put_le(heap + h, 3); h += put_le(heap + h, (uint32_t)k); memcpy(heap + h, items, k); h += k;
+    memset(out, 0, 32); put_le(out, 1); put_le(out + 4, 1); put_le(out + 8, id); put_le(out + 12, 3); put_le(out + 16, 0x20); put_le(out + 28, (uint32_t)h);
+    put_le(out + 32, 0x0ffe0003); put_le(out + 36, 0x3001001f); put_le(out + 40, 0x80091102);
+    memcpy(out + 44, heap, h);
+    return 44 + h;
+}
 static size_t wab_record_bytes(uint8_t *out, const char *name, const char *mail, int object)
 {
     uint32_t tags[3] = {0x0ffe0003, 0x3001001f, 0x3003001e}; uint8_t heap[512]; size_t h = 0;
@@ -519,18 +674,19 @@ static size_t wab_record_bytes(uint8_t *out, const char *name, const char *mail,
     memcpy(out + 44, heap, h);
     return 44 + h;
 }
-static size_t wab_file(uint8_t *d)
+static size_t wab_file_named(uint8_t *d, const char *second)
 {
     static const uint8_t sig[16] = {0x9c, 0xcb, 0xcb, 0x8d, 0x13, 0x75, 0xd2, 0x11, 0x91, 0x58, 0x00, 0xc0, 0x4f, 0x79, 0x56, 0xa4};
     memset(d, 0, 4096); memcpy(d, sig, 16);
     size_t index = 128, at = 160, offsets[3];
-    offsets[0] = at; at += wab_record_bytes(d + at, "Wab Import One", "one@import.example", 6);
-    offsets[1] = at; at += wab_record_bytes(d + at, "Wab Import Two", "two@import.example", 6);
-    offsets[2] = at; at += wab_record_bytes(d + at, "Imported List", "", 8);
-    put_le(d + 24, 4000); put_le(d + 24 + 8, (uint32_t)index); put_le(d + 24 + 12, 3);
+    offsets[0] = at; at += wab_record_bytes(d + at, "Wab Import One", "one@import.example", 6); put_le(d + offsets[0] + 8, 1);
+    offsets[1] = at; at += wab_record_bytes(d + at, second, "two@import.example", 6); put_le(d + offsets[1] + 8, 2);
+    offsets[2] = at; at += wab_list_bytes(d + at, 3, "Imported List", 1);
+    put_le(d + 24, 4000); put_le(d + 24 + 4, 8); put_le(d + 24 + 8, (uint32_t)index); put_le(d + 24 + 12, 3);
     for (unsigned i = 0; i < 3; i++) { put_le(d + index + 8 * i, i + 1); put_le(d + index + 8 * i + 4, (uint32_t)offsets[i]); }
     return at;
 }
+static size_t wab_file(uint8_t *d) { return wab_file_named(d, "Wab Import Two"); }
 static const SPropValue *prop_of(SPropValue *v, ULONG n, ULONG tag) { for (ULONG i = 0; i < n; i++) if (v[i].ulPropTag == tag) return &v[i]; return 0; }
 /* A contact's current entry id from the contents table (the store derives
  * ids from name and address, so an edit of either gives a new one). */
@@ -542,6 +698,108 @@ static SBinary eid_named(const char *name)
     free_rows(rows); release(c);
     CHECK(out.cb);
     return out;
+}
+/* What a .wab file on disk holds, through the format code wab32.dll is built with. */
+struct seen { unsigned contacts, lists; char names[512]; char members[512]; uint32_t ids[8]; };
+static int seen_contact(void *ctx, uint32_t id, const struct wab_contact *w)
+{ struct seen *s = ctx; if (s->contacts < 8) s->ids[s->contacts] = id; s->contacts++; strcat(s->names, w->display); strcat(s->names, ";"); return 0; }
+static int seen_list(void *ctx, uint32_t id, const struct wab_list *l)
+{
+    (void)id; struct seen *s = ctx; s->lists++; strcat(s->names, l->name); strcat(s->names, ";");
+    for (unsigned i = 0; i < l->count; i++) { strcat(s->members, l->member[i]); strcat(s->members, ";"); }
+    return 0;
+}
+static struct seen file_holds(const char *windows_path, size_t *size_out, uint8_t **bytes_out)
+{
+    char path[1024]; snprintf(path, sizeof(path), "%s/c%s", getenv("WAB_TEST_DIR"), windows_path + 2);
+    for (char *p = path + strlen(getenv("WAB_TEST_DIR")); *p; p++) if (*p == '\\') *p = '/';
+    FILE *f = fopen(path, "rb"); CHECK(f);
+    uint8_t *d = malloc(1 << 20); size_t n = fread(d, 1, 1 << 20, f); fclose(f);
+    struct seen s; memset(&s, 0, sizeof(s));
+    struct wab_binary_sink sink = {&s, seen_contact, seen_list}; unsigned skipped = 0;
+    CHECK(wab_read_binary_records(d, n, &sink, &skipped) >= 0);
+    if (size_out) *size_out = n;
+    if (bytes_out) *bytes_out = d; else free(d);
+    return s;
+}
+static uint32_t eid_id(SBinary e) { uint32_t v; CHECK(e.cb == 36); memcpy(&v, e.lpb + 24, 4); return v; }
+/* fx-gap61 round 4: WAB_PARAM naming a Windows .wab file: the program works on the file, which is read
+ * into its store and written back on every change (decision 3); the file's record ids are the entry ids. */
+static void program_file(void)
+{
+    uint8_t *seed = calloc(1, 4096); size_t seed_size = wab_file(seed);
+    char seed_path[] = "C:\\Users\\Ann\\seed.wab";
+    write_host(seed_path, seed, seed_size);
+    WAB_PARAM param = {sizeof(WAB_PARAM), 0, seed_path, 0, {0, 0, 0, {0}}};
+    CHECK(!WABOpen(&ab, &wab, &param, 0));
+    void *c = container(); static const ULONG cols[] = {PR_DISPLAY_NAME};
+    SRowSet *rows = all_rows(c, 0, cols, 1);
+    CHECK(rows->cRows == 3 && row_named(rows, "Wab Import One") >= 0 && row_named(rows, "Wab Import Two") >= 0 && row_named(rows, "Imported List") >= 0);
+    free_rows(rows); release(c);
+    SBinary one = eid_named("Wab Import One"), two = eid_named("Wab Import Two"), list = eid_named("Imported List");
+    CHECK(eid_id(one) == 1 && eid_id(two) == 2 && eid_id(list) == 3);         /* the record ids of the file */
+    /* a deletion by the program goes into the file; the untouched record stays byte for byte */
+    c = container(); SBinary gone[1] = {one}; ENTRYLIST el = {1, gone};
+    CHECK(!((delete_fn)SLOT(c, 21))(c, &el, 0)); release(c);
+    size_t n; uint8_t *bytes;
+    struct seen s = file_holds(seed_path, &n, &bytes);
+    CHECK(s.contacts == 1 && s.lists == 1 && !strcmp(s.names, "Wab Import Two;Imported List;") && s.ids[0] == 2);
+    CHECK(strstr(s.members, "Wab Import One <one@import.example>;") && strstr(s.members, "Outside <outside@list.example>;"));
+    size_t two_at = 160 + wab_record_bytes(seed + 2048, "Wab Import One", "one@import.example", 6), two_size = wab_record_bytes(seed + 2048, "Wab Import Two", "two@import.example", 6);
+    int copied = 0;
+    for (size_t i = 0; i + two_size <= n && !copied; i++) copied = !memcmp(bytes + i, seed + two_at, two_size);
+    CHECK(copied);
+    free(bytes);
+    /* an edit: the entry id stays, the file has the new name under the same record id */
+    ULONG type; void *u = open_eid(two, MAPI_MODIFY, &type);
+    SPropValue rename[2] = {{PR_DISPLAY_NAME, 0, {.lpszA = "Wab Renamed"}}, {PR_EMAIL_ADDRESS, 0, {.lpszA = "renamed@import.example"}}};
+    CHECK(!((set_props_fn)SLOT(u, 8))(u, 2, rename, 0) && !((save_fn)SLOT(u, 4))(u, 0));
+    release(u);
+    SBinary renamed = eid_named("Wab Renamed");
+    CHECK(renamed.cb == two.cb && !memcmp(renamed.lpb, two.lpb, two.cb));
+    s = file_holds(seed_path, 0, 0);
+    CHECK(s.contacts == 1 && s.ids[0] == 2 && !strcmp(s.names, "Wab Renamed;Imported List;"));
+    close_book();
+    /* reopened: the store and the file agree, nothing is read again */
+    CHECK(!WABOpen(&ab, &wab, &param, 0));
+    c = container(); rows = all_rows(c, 0, cols, 1); CHECK(rows->cRows == 2); free_rows(rows); release(c);
+    close_book();
+    /* another program changed the file: the store follows it */
+    size_t other_size = wab_file_named(seed, "Wab Other Two");
+    write_host(seed_path, seed, other_size);
+    CHECK(!WABOpen(&ab, &wab, &param, 0));
+    c = container(); rows = all_rows(c, 0, cols, 1);
+    CHECK(rows->cRows == 3 && row_named(rows, "Wab Other Two") >= 0 && row_named(rows, "Wab Renamed") < 0);
+    free_rows(rows); release(c);
+    SBinary other = eid_named("Wab Other Two"); CHECK(eid_id(other) == 2);
+    free(other.lpb);
+    close_book();
+    /* a file that does not exist is created; contacts added go into it */
+    char fresh_path[] = "C:\\Users\\Ann\\fresh.wab";
+    WAB_PARAM fresh = {sizeof(WAB_PARAM), 0, fresh_path, 0, {0, 0, 0, {0}}};
+    CHECK(!WABOpen(&ab, &wab, &fresh, 0));
+    s = file_holds(fresh_path, &n, 0);
+    CHECK(!s.contacts && !s.lists && n == 24 + 6 * 16);
+    c = container(); ULONG cn; SPropValue *cv;
+    struct { ULONG n; ULONG tag[1]; } t = {1, {PR_DEF_CREATE_MAILUSER}};
+    CHECK(!((get_props_fn)SLOT(c, 5))(c, (SPropTagArray *)&t, 0, &cn, &cv));
+    void *nu = 0;
+    CHECK(!((create_fn)SLOT(c, 19))(c, cv[0].Value.bin.cb, cv[0].Value.bin.lpb, 0, &nu));
+    wfree(cv);
+    SPropValue p2[2] = {{PR_DISPLAY_NAME, 0, {.lpszA = "Fresh Person"}}, {PR_EMAIL_ADDRESS, 0, {.lpszA = "fresh@example.com"}}};
+    CHECK(!((set_props_fn)SLOT(nu, 8))(nu, 2, p2, 0) && !((save_fn)SLOT(nu, 4))(nu, 0));
+    release(nu); release(c);
+    s = file_holds(fresh_path, 0, 0);
+    CHECK(s.contacts == 1 && !strcmp(s.names, "Fresh Person;") && s.ids[0] == 1);
+    close_book();
+    /* a file that is not an address book is refused and left alone */
+    char text_path[] = "C:\\Users\\Ann\\notes.wab";
+    write_host(text_path, "not an address book", 19);
+    WAB_PARAM text = {sizeof(WAB_PARAM), 0, text_path, 0, {0, 0, 0, {0}}};
+    CHECK(WABOpen(&ab, &wab, &text, 0) == MAPI_E_INVALID_PARAMETER && !ab && !wab);
+    char *kept = read_host(text_path); CHECK(kept && !strcmp(kept, "not an address book")); free(kept);
+    free(one.lpb); free(two.lpb); free(list.lpb); free(renamed.lpb); free(seed);
+    print("PASS WAB_PARAM .wab file read and written back (record ids as entry ids, lists, unchanged records kept, external change followed, new file, other files refused)");
 }
 static void dialogs(void)
 {
@@ -615,6 +873,31 @@ static void dialogs(void)
     char nofile[] = "C:\\Users\\Ann\\missing.vcf";
     CHECK(((vcard_retrieve_fn)SLOT(wab, 13))(wab, ab, WAB_VCARD_FILE, nofile, &r) == MAPI_E_NOT_FOUND);
     print("PASS VCardCreate and VCardRetrieve (file, stream, not a card, missing file)");
+    /* fx-gap61 round 4: named properties registered under NamedVCardProps travel in X- vCard types */
+    {
+        const char *set_key = "HKLM\\Software\\Microsoft\\WAB\\WAB4\\NamedVCardProps\\{12345678-9ABC-DEF0-0102-030405060708}";
+        fake_reg_set(set_key, "X-CIUKI-WAB-BREED", 1, "CiukiBreed", 11);
+        uint32_t number = 0x1234; fake_reg_set(set_key, "X-CIUKI-WAB-NUM", 4, &number, 4);          /* a PT_LONG value: not exchanged */
+        char sub[300]; snprintf(sub, sizeof(sub), "%s\\X-CIUKI-WAB-COLOR", set_key);
+        fake_reg_set(sub, "", 1, "CiukiColor", 11);                                                /* the subkey form */
+        fake_reg_set("HKLM\\Software\\Microsoft\\WAB\\WAB4\\NamedVCardProps\\not-a-guid", "X-IGNORED", 1, "Nope", 5);
+        void *nu = open_eid((SBinary){cb, eid}, 0, &type);
+        char named_card[] = "C:\\Users\\Ann\\named.vcf";
+        CHECK(!((vcard_create_fn)SLOT(wab, 12))(wab, ab, 0, named_card, nu));
+        release(nu);
+        char *text = read_host(named_card);
+        CHECK(text && strstr(text, "X-CIUKI-WAB-BREED:Volpino\r\nEND:VCARD\r\n") && !strstr(text, "X-CIUKI-WAB-NUM") && !strstr(text, "X-IGNORED"));
+        free(text);
+        char named_stream[] = "BEGIN:VCARD\r\nVERSION:2.1\r\nFN:Named Dog\r\nX-CIUKI-WAB-BREED;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:Pastore=20Tedesco=\r\n=C3=A8\r\n"
+                              "x-ciuki-wab-color:Fulvo\r\nX-IGNORED:Nope\r\nEND:VCARD\r\nBEGIN:VCARD\r\nX-CIUKI-WAB-COLOR:Second\r\nEND:VCARD\r\n";
+        void *dog = 0;
+        CHECK(!((vcard_retrieve_fn)SLOT(wab, 13))(wab, ab, WAB_VCARD_STREAM, named_stream, &dog) && dog);
+        CHECK(!((get_props_fn)SLOT(dog, 5))(dog, 0, 0, &n, &v));
+        const SPropValue *breed_value = prop_of(v, n, PROP_TAG(PT_STRING8, 0x8000)), *color = prop_of(v, n, PROP_TAG(PT_STRING8, 0x8002));
+        CHECK(breed_value && !strcmp(breed_value->Value.lpszA, "Pastore Tedesco\xe8") && color && !strcmp(color->Value.lpszA, "Fulvo"));
+        wfree(v); release(dog);
+        print("PASS vCard named properties (NamedVCardProps values and subkeys, quoted-printable, PT_TSTRING only, first card)");
+    }
     /* VCardDisplay: read-only sheet, Add to Address Book */
     char other_card[] = "C:\\Users\\Ann\\other.vcf";
     static const char other_text[] = "BEGIN:VCARD\r\nVERSION:2.1\r\nN:Person;Card\r\nFN:Card Person\r\nEMAIL;PREF;INTERNET:card@example.com\r\nEND:VCARD\r\n";
@@ -635,6 +918,124 @@ static void dialogs(void)
     /* Find */
     step = 5; CHECK(!((find_dialog_fn)SLOT(wab, 9))(wab, ab, 0) && seen_found == 1);
     print("PASS Find People (e-mail criterion, Find Now, results)");
+    /* fx-gap61 round 4: IWABObject::LDAPUrl against a scripted directory server */
+    {
+        typedef HRESULT (*ldap_url_fn)(void *, void *, HANDLE, ULONG, char *, void **);
+        static const struct dir_entry two[2] = {{"Ann Dir", "ann@dir.example", "Dir", "+39 06 1"}, {"Bob Dir", "bob@dir.example", 0, 0}};
+        fake_ldap_answer = dir_answer; dir_entries = two; dir_count = 1; dir_bind_code = 0;
+        void *found = 0;
+        char url1[] = "ldap://dir.example:3890/o=Ciuki??sub?(mail=ann@dir.example)";
+        CHECK(!((ldap_url_fn)SLOT(wab, 11))(wab, ab, 0, WABOBJECT_LDAPURL_RETURN_MAILUSER, url1, &found) && found);
+        CHECK(!strcmp(fake_ldap.host, "dir.example") && fake_ldap.port == 3890 && dir_unbinds == 1 && fake_ldap.closes == fake_ldap.connects);
+        static const uint8_t base_scope[] = {0x04, 0x07, 'o', '=', 'C', 'i', 'u', 'k', 'i', 0x0a, 0x01, 0x02};
+        static const uint8_t equality[] = {0xa3, 0x17, 0x04, 0x04, 'm', 'a', 'i', 'l', 0x04, 0x0f, 'a', 'n', 'n', '@', 'd', 'i', 'r', '.', 'e', 'x', 'a', 'm', 'p', 'l', 'e'};
+        CHECK(has(last_search, last_search_n, base_scope, sizeof(base_scope)) && has(last_search, last_search_n, equality, sizeof(equality)));
+        CHECK(!((get_props_fn)SLOT(found, 5))(found, 0, 0, &n, &v));
+        CHECK(!strcmp(prop_of(v, n, PR_DISPLAY_NAME)->Value.lpszA, "Ann Dir") && !strcmp(prop_of(v, n, PR_EMAIL_ADDRESS)->Value.lpszA, "ann@dir.example"));
+        CHECK(!strcmp(prop_of(v, n, PR_SURNAME)->Value.lpszA, "Dir"));          /* "sn;lang-en": the option is dropped */
+        wfree(v); release(found);
+        dir_count = 2; found = 0;
+        CHECK(((ldap_url_fn)SLOT(wab, 11))(wab, ab, 0, WABOBJECT_LDAPURL_RETURN_MAILUSER, url1, &found) == MAPI_E_AMBIGUOUS_RECIP && !found);
+        dir_count = 0;
+        CHECK(((ldap_url_fn)SLOT(wab, 11))(wab, ab, 0, WABOBJECT_LDAPURL_RETURN_MAILUSER, url1, &found) == MAPI_E_NOT_FOUND && !found);
+        /* one result shown and added; several in Find People; a server alone opens Find People */
+        dir_count = 1;
+        char url2[] = "ldap://127.0.0.1/o=Ciuki??one?%28cn%3DAnn%20Dir%29";
+        step = 9; CHECK(!((ldap_url_fn)SLOT(wab, 11))(wab, ab, 0, 0, url2, 0));
+        static const uint8_t percent[] = {0xa3, 0x0d, 0x04, 0x02, 'c', 'n', 0x04, 0x07, 'A', 'n', 'n', ' ', 'D', 'i', 'r'};
+        CHECK(has(last_search, last_search_n, percent, sizeof(percent)) && fake_ldap.port == 389);
+        SBinary added = eid_named("Ann Dir"); free(added.lpb);
+        dir_count = 2;
+        char url3[] = "ldap://dir.example/o=Ciuki??sub?(&(objectClass=person)(!(cn=x*))(|(mail=*@dir.example)(sn>=M)))";
+        CHECK(((ldap_url_fn)SLOT(wab, 11))(wab, ab, 0, WABOBJECT_LDAPURL_RETURN_MAILUSER, url3, &found) == MAPI_E_AMBIGUOUS_RECIP);
+        static const uint8_t not_initial[] = {0xa2, 0x0b, 0xa4, 0x09, 0x04, 0x02, 'c', 'n', 0x30, 0x03, 0x80, 0x01, 'x'};
+        static const uint8_t ge[] = {0xa5, 0x07, 0x04, 0x02, 's', 'n', 0x04, 0x01, 'M'};
+        static const uint8_t final[] = {0x30, 0x0e, 0x82, 0x0c, '@', 'd', 'i', 'r', '.', 'e', 'x', 'a', 'm', 'p', 'l', 'e'};
+        CHECK(has(last_search, last_search_n, not_initial, sizeof(not_initial)) && has(last_search, last_search_n, ge, sizeof(ge)));
+        CHECK(has(last_search, last_search_n, final, sizeof(final)) && has(last_search, last_search_n, "\xa0", 1) && has(last_search, last_search_n, "\xa1", 1));
+        step = 10; CHECK(!((ldap_url_fn)SLOT(wab, 11))(wab, ab, 0, 0, url3, 0));
+        /* typed "Bo*": a substring of cn holding a literal star (escaped as \2a in the filter, the byte in BER) */
+        static const uint8_t name_any[] = {0x04, 0x02, 'c', 'n', 0x30, 0x05, 0x81, 0x03, 'B', 'o', '*'};
+        CHECK(has(last_search, last_search_n, name_any, sizeof(name_any)));
+        step = 11; char url4[] = "ldap://dir.example";
+        CHECK(!((ldap_url_fn)SLOT(wab, 11))(wab, ab, 0, 0, url4, 0));
+        static const uint8_t mail_any[] = {0x04, 0x04, 'm', 'a', 'i', 'l', 0x30, 0x0d, 0x81, 0x0b, 'd', 'i', 'r', '.', 'e', 'x', 'a', 'm', 'p', 'l', 'e'};
+        CHECK(has(last_search, last_search_n, mail_any, sizeof(mail_any)));
+        CHECK(((ldap_url_fn)SLOT(wab, 11))(wab, ab, 0, WABOBJECT_LDAPURL_RETURN_MAILUSER, url4, &found) == MAPI_E_INVALID_PARAMETER);
+        /* refusals: not ldap://, a bad filter (no connection), an unknown host, a refused bind, a negotiated bind */
+        unsigned connects = fake_ldap.connects;
+        char bad1[] = "http://dir.example/", bad2[] = "ldap://dir.example/o=Ciuki??sub?(cn=", bad3[] = "ldap://dir.example/o=Ciuki??deep?(cn=a)";
+        CHECK(((ldap_url_fn)SLOT(wab, 11))(wab, ab, 0, 0, bad1, 0) == MAPI_E_INVALID_PARAMETER);
+        CHECK(((ldap_url_fn)SLOT(wab, 11))(wab, ab, 0, 0, bad2, 0) == MAPI_E_INVALID_PARAMETER);
+        CHECK(((ldap_url_fn)SLOT(wab, 11))(wab, ab, 0, 0, bad3, 0) == MAPI_E_INVALID_PARAMETER && fake_ldap.connects == connects);
+        char nohost[] = "ldap://nohost.example/o=Ciuki??sub?(cn=a)";
+        CHECK(((ldap_url_fn)SLOT(wab, 11))(wab, ab, 0, 0, nohost, 0) == MAPI_E_NETWORK_ERROR);
+        dir_bind_code = 49;                                        /* invalidCredentials */
+        CHECK(((ldap_url_fn)SLOT(wab, 11))(wab, ab, 0, WABOBJECT_LDAPURL_RETURN_MAILUSER, url1, &found) == MAPI_E_NO_ACCESS && !found);
+        dir_bind_code = 0;
+        CHECK(((ldap_url_fn)SLOT(wab, 11))(wab, ab, 0, 0x0486 /* LDAP_AUTH_NEGOTIATE */, url1, 0) == MAPI_E_NO_SUPPORT);
+        WCHAR wide[80]; const char *w8 = "ldap://dir.example/o=Ciuki??sub?(cn=Ann Dir)"; for (unsigned i = 0; ; i++) { wide[i] = (uint8_t)w8[i]; if (!w8[i]) break; }
+        dir_count = 1;
+        CHECK(!((ldap_url_fn)SLOT(wab, 11))(wab, ab, 0, WABOBJECT_LDAPURL_RETURN_MAILUSER | MAPI_UNICODE, (char *)wide, &found) && found);
+        release(found);
+        /* RecipOptions and QueryDefaultRecipOpt: "This method is not implemented" (WAB reference) */
+        typedef HRESULT (*recip_fn)(void *, ULONG, ULONG, ADRENTRY *);
+        typedef HRESULT (*default_fn)(void *, const char *, ULONG, ULONG *, SPropValue **);
+        ULONG count = 9; SPropValue *opts = (SPropValue *)1;
+        CHECK(((recip_fn)SLOT(ab, 23))(ab, 0, 0, 0) == MAPI_E_NO_SUPPORT);
+        CHECK(((default_fn)SLOT(ab, 24))(ab, "SMTP", 0, &count, &opts) == MAPI_E_NO_SUPPORT && !count && !opts);
+        fake_ldap_answer = 0;
+        print("PASS LDAPUrl (RFC 4516 URL, RFC 4515 filters, anonymous LDAPv3 bind and search; one result: details or MailUser; several: Find People or ambiguous; server only: Find People on it; refusals) and RecipOptions not implemented");
+    }
+    /* fx-gap61 round 4: the NetMeeting and Digital IDs tabs, stored under the entry id */
+    {
+        write_host("C:\\Users\\Ann\\dlg.cer", dlg_cert, sizeof(dlg_cert));
+        static const char B64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        char pem[1024]; size_t o = (size_t)snprintf(pem, sizeof(pem), "-----BEGIN CERTIFICATE-----\r\n");
+        for (size_t i = 0; i < sizeof(dlg_cert); i += 3) {
+            uint32_t v = (uint32_t)dlg_cert[i] << 16 | (i + 1 < sizeof(dlg_cert) ? (uint32_t)dlg_cert[i + 1] << 8 : 0) | (i + 2 < sizeof(dlg_cert) ? dlg_cert[i + 2] : 0);
+            pem[o++] = B64[v >> 18 & 63]; pem[o++] = B64[v >> 12 & 63];
+            pem[o++] = i + 1 < sizeof(dlg_cert) ? B64[v >> 6 & 63] : '='; pem[o++] = i + 2 < sizeof(dlg_cert) ? B64[v & 63] : '=';
+            if (!((i / 3 + 1) % 16)) { pem[o++] = '\r'; pem[o++] = '\n'; }
+        }
+        o += (size_t)snprintf(pem + o, sizeof(pem) - o, "\r\n-----END CERTIFICATE-----\r\n");
+        write_host("C:\\Users\\Ann\\dlg.pem", pem, o);
+        step = 7; CHECK(!((details_fn)SLOT(ab, 22))(ab, &ui, 0, 0, cb, eid, 0, 0, 0, 0));
+        char *exported = read_host("C:\\Users\\Ann\\exported.cer");
+        CHECK(exported && !memcmp(exported, dlg_cert, sizeof(dlg_cert)));
+        free(exported);
+        uint32_t id; memcpy(&id, eid + 24, 4);
+        char path[200]; snprintf(path, sizeof(path), "C:\\Users\\Ann\\Application Data\\CiukiOS\\Address Book\\entries\\%u\\conf.tsv", (unsigned)id);
+        char *conf = read_host(path);
+        CHECK(conf && !strcmp(conf, "CiukiOS Conferencing 1\ndefault\t0\nbackup\t1\nils.example.net\tdlg@example.com\nils2.example.net\tdlg2\n"));
+        free(conf);
+        snprintf(path, sizeof(path), "C:\\Users\\Ann\\Application Data\\CiukiOS\\Address Book\\entries\\%u\\1.cer", (unsigned)id);
+        char *stored = read_host(path); CHECK(stored && !memcmp(stored, dlg_cert, sizeof(dlg_cert))); free(stored);
+        step = 8; CHECK(((details_fn)SLOT(ab, 22))(ab, &ui, 0, 0, cb, eid, 0, 0, 0, 0) == MAPI_E_USER_CANCEL);
+        /* a deleted contact takes its side files with it: VCardRetrieve a contact, give it a server, delete it */
+        char card[] = "BEGIN:VCARD\r\nFN:Extra Temp\r\nEND:VCARD\r\n"; void *tmp = 0;
+        CHECK(!((vcard_retrieve_fn)SLOT(wab, 13))(wab, ab, WAB_VCARD_STREAM, card, &tmp) && !((save_fn)SLOT(tmp, 4))(tmp, 0));
+        release(tmp);
+        SBinary temp = eid_named("Extra Temp"); uint32_t temp_id; memcpy(&temp_id, temp.lpb + 24, 4);
+        char book_dir[] = "C:\\Users\\Ann\\Application Data\\CiukiOS\\Address Book";
+        struct entry_extra *x = wab_extra_open(book_dir, temp_id); CHECK(x);
+        CHECK(!wab_extra_save(x, book_dir, temp_id));                      /* unchanged: nothing written */
+        wab_extra_close(x);
+        snprintf(path, sizeof(path), "%s\\entries\\%u\\conf.tsv", book_dir, (unsigned)temp_id);
+        CHECK(!read_host(path));
+        /* the same side files as Dlg Tester's, then the contact is deleted: they go with it */
+        char host_dir[1024]; snprintf(host_dir, sizeof(host_dir), "%s/c/Users/Ann/Application Data/CiukiOS/Address Book/entries/%u", getenv("WAB_TEST_DIR"), (unsigned)temp_id);
+        CHECK(!mkdir(host_dir, 0700));
+        write_host(path, "CiukiOS Conferencing 1\nils.example.net\tt\n", 39);
+        snprintf(path, sizeof(path), "%s\\entries\\%u\\1.cer", book_dir, (unsigned)temp_id); write_host(path, dlg_cert, sizeof(dlg_cert));
+        snprintf(path, sizeof(path), "%s\\entries\\%u\\ids.tsv", book_dir, (unsigned)temp_id); write_host(path, "CiukiOS Digital IDs 1\n1.cer\n", 28);
+        x = wab_extra_open(book_dir, temp_id); CHECK(x); wab_extra_close(x);
+        void *cont = container(); ENTRYLIST el = {1, &temp};
+        CHECK(!((delete_fn)SLOT(cont, 21))(cont, &el, 0)); release(cont);
+        struct stat st; CHECK(stat(host_dir, &st) != 0);
+        free(temp.lpb);
+        print("PASS NetMeeting and Digital IDs tabs (servers, default and backup, Call Now disabled; PEM and DER import, duplicate and non-certificate refused, Properties, Export; kept under the entry id)");
+    }
     /* Import: a .wab file by name, again (duplicates skipped), through the Open dialog; Backup is not implemented */
     uint8_t *file = calloc(1, 4096); size_t size = wab_file(file);
     char wab_path[] = "C:\\Users\\Ann\\old.wab";
@@ -644,40 +1045,96 @@ static void dialogs(void)
     CHECK(!((import_fn)SLOT(wab, 8))(wab, (char *)&import));
     snprintf(fake_ui_open_path, sizeof(fake_ui_open_path), "%s", wab_path);
     WABIMPORTPARAM chosen = {sizeof(chosen), ab, 0, MAPI_DIALOG, 0};
+    memset(&fake_progress, 0, sizeof(fake_progress));
     CHECK(!((import_fn)SLOT(wab, 8))(wab, (char *)&chosen));
+    /* MAPI_DIALOG: the progress window was shown, reached the end (two contacts and a list) and closed */
+    CHECK(fake_progress.created == 1 && fake_progress.destroyed == 1 && fake_progress.range == 3 && fake_progress.position == 3);
+    CHECK(!strcmp(fake_progress.caption, "Import") && fake_progress.steps > 0);
     fake_ui_open_path[0] = 0;
+    memset(&fake_progress, 0, sizeof(fake_progress));
+    CHECK(!((import_fn)SLOT(wab, 8))(wab, (char *)&import) && !fake_progress.created);   /* without MAPI_DIALOG no window */
     CHECK(((import_fn)SLOT(wab, 8))(wab, (char *)&chosen) == MAPI_E_USER_CANCEL);
     WABIMPORTPARAM small = {8, ab, 0, 0, wab_path};
     CHECK(((import_fn)SLOT(wab, 8))(wab, (char *)&small) == MAPI_E_INVALID_PARAMETER);
     CHECK(((backup_fn)SLOT(wab, 7))(wab, wab_path) == MAPI_E_NO_SUPPORT);
-    print("PASS Import (.wab by name, duplicates skipped, Open dialog, cancel) and Backup not implemented");
+    /* the list arrived as a group: the one-off member and the contact it names by record id */
+    {
+        void *c = container(); SBinary list = eid_named("Imported List"); ULONG t2;
+        void *dl = open_eid(list, 0, &t2); static const ULONG mcols[] = {PR_DISPLAY_NAME, PR_EMAIL_ADDRESS};
+        CHECK(t2 == MAPI_DISTLIST);
+        SRowSet *members = all_rows(dl, 0, mcols, 2);
+        CHECK(members->cRows == 2 && !strcmp(find(&members->aRow[1], PR_EMAIL_ADDRESS)->Value.lpszA, "one@import.example"));   /* in the file's order */
+        CHECK(!strcmp(find(&members->aRow[0], PR_DISPLAY_NAME)->Value.lpszA, "Outside") && !strcmp(find(&members->aRow[0], PR_EMAIL_ADDRESS)->Value.lpszA, "outside@list.example"));
+        free_rows(members); release(dl); free(list.lpb); release(c);
+    }
+    print("PASS Import (.wab by name with its distribution list, duplicates skipped, Open dialog, MAPI_DIALOG progress window, cancel) and Backup not implemented");
     free(eid);
     fake_ui_script = 0;
     close_book();
-    /* WAB_PARAM naming a Windows .wab file: its contacts seed the program's store once */
-    uint8_t *seed = calloc(1, 4096); size_t seed_size = wab_file(seed);
-    char seed_path[] = "C:\\Users\\Ann\\seed.wab";
-    write_host(seed_path, seed, seed_size); free(seed);
-    for (int round = 0; round < 2; round++) {
-        WAB_PARAM param = {sizeof(WAB_PARAM), 0, seed_path, 0, {0, 0, 0, {0}}};
-        CHECK(!WABOpen(&ab, &wab, &param, 0));
-        void *c = container(); static const ULONG cols[] = {PR_DISPLAY_NAME};
-        SRowSet *rows = all_rows(c, 0, cols, 1);
-        CHECK(rows->cRows == 2 && row_named(rows, "Wab Import One") >= 0 && row_named(rows, "Wab Import Two") >= 0);
-        free_rows(rows); release(c);
-        if (!round) {                                    /* a contact deleted by the program stays deleted */
-            c = container(); SBinary one = eid_named("Wab Import One"); SBinary list[1] = {one}; ENTRYLIST el = {1, list};
-            CHECK(!((delete_fn)SLOT(c, 21))(c, &el, 0)); free(one.lpb); release(c);
-        }
-        close_book();
-        if (!round) {
-            CHECK(!WABOpen(&ab, &wab, &param, 0));
-            c = container(); rows = all_rows(c, 0, cols, 1); CHECK(rows->cRows == 1); free_rows(rows); release(c); close_book();
-            break;
-        }
-    }
-    print("PASS WAB_PARAM .wab file seeds the program's store once");
+    program_file();
     print("PASS wab32 dialogs");
+}
+
+/* fx-gap61 round 4 (decision 2): entry ids are stable. The book was
+ * written in the version 2/1 formats (ids by position, the migration); an
+ * edit of name and address keeps the entry id, a deleted id is not given
+ * again, and the store is now version 3/2. Prints the two entry ids for the
+ * native rename that follows (ids_after). */
+static void hex_out(const char *label, SBinary e) { printf("%s ", label); for (ULONG i = 0; i < e.cb; i++) printf("%02x", e.lpb[i]); printf("\n"); }
+static SBinary hex_in(const char *h) { SBinary e = {(ULONG)(strlen(h) / 2), malloc(strlen(h) / 2)}; for (ULONG i = 0; i < e.cb; i++) { unsigned v; sscanf(h + 2 * i, "%2x", &v); e.lpb[i] = (uint8_t)v; } return e; }
+static void ids_before(void)
+{
+    open_book();
+    SBinary ann = eid_named("Ann Old"), bob = eid_named("Bob Old"), group = eid_named("Old Group");
+    CHECK(eid_id(ann) == 1 && eid_id(bob) == 2 && eid_id(group) == 1);   /* versions 2 and 1: the position */
+    ULONG type; void *u = open_eid(ann, MAPI_MODIFY, &type);
+    SPropValue rename[2] = {{PR_DISPLAY_NAME, 0, {.lpszA = "Ann New"}}, {PR_EMAIL_ADDRESS, 0, {.lpszA = "ann.new@example.com"}}};
+    CHECK(!((set_props_fn)SLOT(u, 8))(u, 2, rename, 0) && !((save_fn)SLOT(u, 4))(u, 0));
+    release(u);
+    u = open_eid(ann, 0, &type); ULONG n; SPropValue *v;                 /* the old entry id opens the renamed contact */
+    CHECK(!((get_props_fn)SLOT(u, 5))(u, 0, 0, &n, &v) && !strcmp(prop_of(v, n, PR_DISPLAY_NAME)->Value.lpszA, "Ann New"));
+    wfree(v); release(u);
+    void *g = open_eid(group, MAPI_MODIFY, &type);
+    SPropValue gname = {PR_DISPLAY_NAME, 0, {.lpszA = "New Group"}};
+    CHECK(!((set_props_fn)SLOT(g, 8))(g, 1, &gname, 0) && !((save_fn)SLOT(g, 4))(g, 0));
+    release(g);
+    g = open_eid(group, 0, &type);
+    CHECK(!((get_props_fn)SLOT(g, 5))(g, 0, 0, &n, &v) && !strcmp(prop_of(v, n, PR_DISPLAY_NAME)->Value.lpszA, "New Group"));
+    wfree(v); release(g);
+    /* deleting Bob (2) and adding a contact: it gets 3, never 2 */
+    void *c = container(); ENTRYLIST el = {1, &bob};
+    CHECK(!((delete_fn)SLOT(c, 21))(c, &el, 0));
+    struct { ULONG n; ULONG tag[1]; } t = {1, {PR_DEF_CREATE_MAILUSER}};
+    CHECK(!((get_props_fn)SLOT(c, 5))(c, (SPropTagArray *)&t, 0, &n, &v));
+    void *nu = 0;
+    CHECK(!((create_fn)SLOT(c, 19))(c, v[0].Value.bin.cb, v[0].Value.bin.lpb, 0, &nu));
+    wfree(v);
+    SPropValue p2 = {PR_DISPLAY_NAME, 0, {.lpszA = "Cara Third"}};
+    CHECK(!((set_props_fn)SLOT(nu, 8))(nu, 1, &p2, 0) && !((save_fn)SLOT(nu, 4))(nu, 0));
+    release(nu); release(c);
+    SBinary cara = eid_named("Cara Third"); CHECK(eid_id(cara) == 3);
+    void *o = 0;
+    CHECK(((open_entry_fn)SLOT(ab, 14))(ab, bob.cb, bob.lpb, 0, 0, &type, &o) == MAPI_E_NOT_FOUND);
+    hex_out("ann", ann); hex_out("group", group);
+    free(ann.lpb); free(bob.lpb); free(group.lpb); free(cara.lpb);
+    close_book();
+    print("PASS stable entry ids (migration by position, rename keeps the id, a deleted id is not reused)");
+}
+/* After the native Address Book renamed both (native_peer rename): the same entry ids open them. */
+static void ids_after(const char *ann_hex, const char *group_hex)
+{
+    open_book();
+    SBinary ann = hex_in(ann_hex), group = hex_in(group_hex);
+    ULONG type, n; SPropValue *v;
+    void *u = open_eid(ann, 0, &type);
+    CHECK(!((get_props_fn)SLOT(u, 5))(u, 0, 0, &n, &v) && !strcmp(prop_of(v, n, PR_DISPLAY_NAME)->Value.lpszA, "Ann Native") && !strcmp(prop_of(v, n, PR_EMAIL_ADDRESS)->Value.lpszA, "ann.native@example.com"));
+    wfree(v); release(u);
+    void *g = open_eid(group, 0, &type);
+    CHECK(!((get_props_fn)SLOT(g, 5))(g, 0, 0, &n, &v) && !strcmp(prop_of(v, n, PR_DISPLAY_NAME)->Value.lpszA, "Native Renamed Group"));
+    wfree(v); release(g);
+    free(ann.lpb); free(group.lpb);
+    close_book();
+    print("PASS entry ids kept across native edits");
 }
 
 int main(int argc, char **argv)
@@ -694,6 +1151,8 @@ int main(int argc, char **argv)
         return 0;
     }
     if (argc >= 2 && !strcmp(argv[1], "dialogs")) { dialogs(); return 0; }
+    if (argc >= 2 && !strcmp(argv[1], "ids")) { ids_before(); return 0; }
+    if (argc >= 4 && !strcmp(argv[1], "ids-after")) { ids_after(argv[2], argv[3]); return 0; }
     fprintf(stderr, "usage: wab32_test client [keep] | api <book directory> | dialogs\n");
     return 2;
 }

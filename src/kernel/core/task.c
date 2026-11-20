@@ -6,6 +6,7 @@
 #include <ciuki/clock.h>
 #include <ciuki/cpu.h>
 #include <ciuki/task.h>
+#include <ciuki/sched_watchdog.h> /* fx-sessionr2: progress counters, stall walk */
 #include <ciuki/timing.h>
 #include <ciuki/cpustat.h>
 #include <ciuki/sync.h>
@@ -37,6 +38,10 @@ uint32_t g_starvation_boosts;
 volatile bool g_need_resched;
 
 static struct task *rq_head[SCHED_LEVELS], *rq_tail[SCHED_LEVELS];
+/* fx-sessionr2: scheduling progress for the stall watchdog (timer IRQ,
+ * core/sched_watchdog.c): calls to schedule() and dispatches of another
+ * task. Written with IF=0 only. */
+volatile uint32_t g_sched_calls, g_sched_switches;
 extern void w32_activity_tick(struct task *) __attribute__((weak));
 extern uint32_t dosvm_task_quantum(const struct task *, uint32_t) __attribute__((weak));
 extern const struct task *dosvm_task_focus(void) __attribute__((weak));
@@ -1124,6 +1129,7 @@ void task_native_frame(struct task *t, uint32_t esp)
 void schedule(void)
 {
     uint32_t f = irq_save();
+    g_sched_calls++;
     bool own_irqoff=!(f&0x200) && crit_begin_inactive && crit_begin_inactive();
     if (own_irqoff && crit_label) crit_label("schedule");
     if (cpu_irqoff_mark) cpu_irqoff_mark(CPU_IRQOFF_PICK);
@@ -1212,6 +1218,7 @@ void schedule(void)
             next->max_wait_ticks = waited;
     }
     next->dispatches++;
+    g_sched_switches++;
     if (prev->user) {
         last_measured = prev->measured ? prev : 0;
         last_preempted = preempted;
@@ -1324,6 +1331,27 @@ void sched_tick(void)
 }
 
 struct task *sched_tasks(void) { return all_tasks; }
+
+/* fx-sessionr2 stall watchdog (IRQ context, IF=0). The idle task counts as
+ * progress. A waiter is a ready task the current one keeps off the CPU
+ * although it should run: a starvation-eligible task (the 100 ms dispatch
+ * would have boosted it) or one at the current task's level or above. A
+ * P_IDLE or demoted service behind a busy task is not a stall. */
+bool sched_watchdog_idle(void) { return !g_current || g_current == idle_task; }
+unsigned sched_stall_waiters(const struct task *cur, const struct task **oldest, uint64_t *waited)
+{
+    unsigned n = 0; const struct task *old = 0; uint64_t most = 0;
+    for (const struct task *t = all_tasks; t; t = t->all_next) {
+        if (t->state != T_READY || t == cur || t == idle_task) continue;
+        if (!starvation_eligible(t) && (!cur || t->effective_priority < cur->effective_priority)) continue;
+        uint64_t w = g_ticks - t->ready_since;
+        n++;
+        if (!old || w > most) { old = t; most = w; }
+    }
+    if (oldest) *oldest = old;
+    if (waited) *waited = most;
+    return n;
+}
 
 void kpreempt_point(void)
 {

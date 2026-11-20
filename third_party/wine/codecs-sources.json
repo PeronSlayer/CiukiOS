@@ -3,8 +3,12 @@
   "files": {
     "codecs/avifil32/Makefile.in": "61d1049a4e601f73651212f7ee43b79f4fb85a7ef2c95f988bd532a3947cb932",
     "codecs/avifil32/avifil32.spec": "9f7c932977ee3f7d69e1c166810a8d920720f0f7d0a6b208bda323a71107ee57",
+    "codecs/iccvid/0001-iccvid-hardening.patch": "38f2ce7829f163203e2c49a72f97b116f002dabfa8a2af0f603a70fcf172a62c",
     "codecs/iccvid/Makefile.in": "0e5168645e39374b70965dda71ae2f2f3551b0e24886d618f1770fd1d6d61f80",
+    "codecs/iccvid/iccvid.c": "b004902c665d39b42cb398dbe22b106e70d9e83ab6dbf5eaf0f2ae226065dfcc",
+    "codecs/iccvid/iccvid.rc": "91fe33944148a02c301c19fc68c4905234652055d58297056b44a117f027fc14",
     "codecs/iccvid/iccvid.spec": "297bd7a0fc967787b23bf0b8e1282d1bd261b29e6fb4456154fdf3f27345aac2",
+    "codecs/iccvid/iccvid_private.h": "09566659618054bc2cbb70a60e236a9c1828da51c2e2dfbf7babba53aab7ecc6",
     "codecs/imaadp32.acm/Makefile.in": "acd472f9c40f9cd55d12d84b85e9e4410177c5ec4bfc30b7294fc7e1946a43d0",
     "codecs/imaadp32.acm/imaadp32.acm.spec": "8959fc514fc0a97b57e203d74edbdcf15ff1b86919bfe8b0ebf50e09cb706a5e",
     "codecs/msacm32/Makefile.in": "936b652333b37b58e8d65472d598cbac6f75cf12eecd46160e6e39fa345f4331",

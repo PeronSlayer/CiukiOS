@@ -327,6 +327,13 @@ unsigned desk_utf8_decode(const char *s, size_t *used)
 
 int desk_text_cluster_advance(int font, const char *s, size_t *used)
 {
+    /* filesperf: printable ASCII that cannot begin a keycap is one cluster of
+     * one glyph; skip the emoji lookup and the second decode (T23 hot path:
+     * every list row is measured on each update). */
+    unsigned char c=(unsigned char)s[0];
+    if (c>=0x20 && c<0x7f && ((c!='#' && c!='*' && (c<'0' || c>'9')) || (unsigned char)s[1]<0x80)) {
+        *used=1; return desk_text_advance(font,c);
+    }
     int cell=du_emoji_lookup(s,(size_t)-1,used);
     size_t scalar; unsigned cp=desk_utf8_decode(s,&scalar);
     return cell>=0 ? desk_emoji_size(font) : desk_text_advance(font,cp);

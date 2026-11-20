@@ -487,6 +487,50 @@ static void favorites_during_navigation_test(void)
     }
     puts("PASS Favorites during blocked navigation: Refresh/Add/Organize/Open Folder/Open, stable link identity, usable contents and Copy");
 }
+/* filesperf: a folder the window left is shown at once when it is visited again (no Loading state)
+ * while the worker re-reads it; changes merge by name, a selection made meanwhile stays, and a folder
+ * that vanished sends the window to its parent. */
+static void folder_cache_test(void)
+{
+    fake_image_tree(); fake_create("/Documents/Deep",FM_DIR);
+    fake_file("/Documents/Deep/a.txt",5,1); fake_file("/Documents/Deep/b.txt",6,2);
+    struct fm_vfs blocked=fake_vfs; blocked.list=blocking_list;
+    memset(&app,0,sizeof(app)); du_init(&ui,pixels,760,520); app.shell_open=shell_open;
+    assert(!files_setup(&app,&ui,&blocked,"/Documents"));
+    assert(app.folder_cache_on);
+    assert(!files_navigate(&app,"/Documents/Deep")); assert(app.model.count==2 && !app.loading);
+    assert(!files_navigate(&app,"/Documents")); assert(!files_navigate(&app,"/system"));
+    /* Back to /Documents: from the cache, no Loading state, then merged. */
+    fake_file("/Documents/new-while-away.txt",9,3);
+    block_arm("/Documents");
+    struct du_event back={.type=DU_EV_ACTIVATE,.id=BACK};
+    raw_event(&ui,&back,&app); block_wait();
+    assert(!app.loading && app.reading && !strcmp(app.model.path,"/Documents"));
+    unsigned before=app.model.count; assert(before && widget(LIST)->count==before && !widget(LIST)->disabled);
+    assert(find("new-while-away.txt")<0);                       /* the kept (old) listing */
+    int at=find("one.txt"); if (at<0) at=0;
+    char chosen[FM_NAME]; snprintf(chosen,sizeof(chosen),"%s",app.model.entries[at].name);
+    fm_select(&app.model,(unsigned)at,0); files_update(&app);   /* the user clicks a row before the read ends */
+    unblock(); settle();
+    assert(!app.reading && app.model.count==before+1 && find("new-while-away.txt")>=0);
+    int still=find(chosen); assert(still>=0 && app.model.entries[still].selected);
+    assert(app.model.history_at+1<app.model.history_count);   /* Back kept Forward available */
+    /* A folder click into a kept folder: shown at once. */
+    block_arm("/Documents/Deep");
+    assert(!raw_navigate(&app,"/Documents/Deep")); block_wait();
+    assert(!app.loading && app.reading && !strcmp(app.model.path,"/Documents/Deep") && app.model.count==2);
+    unblock(); settle(); assert(app.model.count==2 && !app.reading);
+    /* The kept folder disappears while the window is elsewhere: the revalidation fails and the window goes up. */
+    assert(!files_navigate(&app,"/system"));
+    assert(!fake_vfs.unlink(fake_vfs.ctx,"/Documents/Deep/a.txt")); assert(!fake_vfs.unlink(fake_vfs.ctx,"/Documents/Deep/b.txt"));
+    assert(!fake_vfs.rmdir(fake_vfs.ctx,"/Documents/Deep"));
+    assert(!raw_navigate(&app,"/Documents/Deep")); settle();
+    assert(du_dialog_id(&ui) && !app.reading && !app.loading);   /* "Cannot open the folder." */
+    key(DU_KEY_ENTER); settle();
+    assert(strcmp(app.model.path,"/Documents/Deep") && !app.loading);
+    files_destroy(&app); fake_assert_clean();
+    puts("PASS folder cache: kept listing shown at once on Back and on a folder click, merged by name with the selection kept, vanished folder goes up");
+}
 static void types_during_navigation_test(void)
 {
     for (int cancel=0;cancel<2;cancel++) {
@@ -693,5 +737,5 @@ int main(int argc,char **argv) {
     gaps_mouse();
     const char *regression=getenv("CIUKI_RFIX_CASE");
     if (regression && !strcmp(regression,"files-text")) return 0;
-    model_tests(); ui_tests(); missing_start_tests(); presentation_tests(); expansion_tests(); favorites_during_navigation_test(); computer_tests(); favorites_tests(); types_during_navigation_test(); click_preference_tests(); return 0;
+    model_tests(); ui_tests(); missing_start_tests(); presentation_tests(); expansion_tests(); favorites_during_navigation_test(); computer_tests(); favorites_tests(); types_during_navigation_test(); click_preference_tests(); folder_cache_test(); return 0;
 }

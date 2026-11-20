@@ -689,7 +689,11 @@ static int attempt_ipx(struct request *r)
          * before yielding; data/window EAGAIN retains its ordinary meaning. */
         sys_prot_t f=sys_arch_protect();r->committed=false;
         e=cancellation(r);sys_arch_unprotect(f);if(e)return e;
-        cu_yield();
+        /* fx-sessionr2 (audit of the fx-shutdownfix class): the port holder
+         * can be a P_NORMAL DOS VM worker; a requeue at this P_DEVICE level
+         * let it run only on the 100 ms starvation dispatch or after a
+         * device demotion. A busy port sleeps a tick instead. */
+        cu_sleep(1);
     }
 }
 void net_nbt_session_yield(void) __attribute__((weak));
@@ -967,7 +971,7 @@ static void control_worker(void *unused)
                 if(ipx_error)e=ERR_WOULDBLOCK;
                 else if(s->conn)e=netconn_delete(s->conn);
                 f = sys_arch_protect();
-                if(ipx_error==IPX_PORT_BUSY) { s->control=false;sys_arch_unprotect(f);cu_yield();continue; }
+                if(ipx_error==IPX_PORT_BUSY) { s->control=false;sys_arch_unprotect(f);cu_sleep(1);continue; } /* fx-sessionr2: as attempt_ipx */
                 if (!e) {
                     if (s->type == SOCK_STREAM || s->type == SOCK_SEQPACKET) tcp_count--; else udp_count--;
                     if (s->listening && s->family!=AF_IPX) listeners--;
@@ -979,7 +983,7 @@ static void control_worker(void *unused)
                 err_t e=s->ipx ? ipx_error ? ERR_WOULDBLOCK : ERR_OK :
                     netconn_shutdown(s->conn,(directions&1)!=0,(directions&2)!=0);
                 f = sys_arch_protect();
-                if(s->ipx && ipx_error==IPX_PORT_BUSY) { s->control=false;sys_arch_unprotect(f);cu_yield();continue; }
+                if(s->ipx && ipx_error==IPX_PORT_BUSY) { s->control=false;sys_arch_unprotect(f);cu_sleep(1);continue; } /* fx-sessionr2 */
                 s->control_shut = directions;
                 if (e) { s->failed = true; s->error = -error_number(e); }
             }

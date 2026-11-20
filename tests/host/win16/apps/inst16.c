@@ -242,6 +242,46 @@ static int reg_checks(void)
     return 0;
 }
 
+/* fx-inst-win16 round 3: what the Visual Basic 4.0 runtime, OC25.DLL and the OLE 2 DLLs call (Wine 10.0 krnl386.exe16:
+ * IsTask, IsBad*Ptr, LocalInit on a GlobalAlloc block). */
+static int kernel_checks(void)
+{
+    HGLOBAL block = GlobalAlloc(GMEM_MOVEABLE, 4096);
+    char FAR *p;
+    HTASK task = GetCurrentTask();
+    CHECK(block != 0);
+    CHECK(IsTask(task) && !IsTask((HTASK)0x7f70));
+    p = (char FAR *)GlobalLock(block);
+    CHECK(p != 0);
+    CHECK(!IsBadReadPtr(p, 4096) && !IsBadWritePtr(p, 4096) && !IsBadReadPtr(p, 0));
+    CHECK(IsBadReadPtr(p, 4097) && IsBadWritePtr(p + 4090, 100));          /* beyond the selector limit */
+    CHECK(IsBadReadPtr((const void FAR *)MAKELONG(0, 0x7777), 1));         /* no such selector */
+    _fmemset(p, 'x', 4096);
+    CHECK(!IsBadStringPtr(p, 4096) && IsBadStringPtr(p + 4090, 100));      /* no NUL before the limit */
+    p[100] = 0;
+    CHECK(!IsBadStringPtr(p, 4096));                                       /* stops at the NUL */
+    CHECK(!IsBadCodePtr((FARPROC)InstProc));
+    CHECK(!IsBadHugeReadPtr(p, 4096L) && IsBadHugeWritePtr(p, 70000L));
+    CHECK(LocalInit(HIWORD((DWORD)p), 0x20, 0xfff) != 0);                  /* a local heap in a global block */
+    CHECK(LocalInit(HIWORD((DWORD)p), 0x20, 0xfff) != 0);                  /* and again over the same segment */
+    GlobalUnlock(block);
+    GlobalFree(block);
+    return 0;
+}
+
+/* KERNEL.GetVersion on Windows 98: 3.98 and DOS 7.10 (Windows 98 Resource Kit, ch. 25); a module named in WIN.INI
+ * [Compatibility] with 0x00200000 sees Windows 3.10, the DOS version kept. The test seeds WIN.INI and passes
+ * "compat" in the command tail for the second run. */
+static int version_checks(LPCSTR cmd)
+{
+    DWORD version = GetVersion();
+    int compat = cmd && cmd[0] == 'c';
+    CHECK(HIBYTE(HIWORD(version)) == 7 && LOBYTE(HIWORD(version)) == 10);
+    CHECK(LOBYTE(LOWORD(version)) == 3);
+    CHECK(HIBYTE(LOWORD(version)) == (compat ? 10 : 98));
+    return 0;
+}
+
 /* WIN.INI and SYSTEM.INI edits, and VER.DLL: the file-copy half of every installer. */
 static int ini_checks(void)
 {
@@ -335,7 +375,7 @@ int PASCAL WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     WNDCLASS wc;
     HWND hwnd;
     int failed;
-    (void)prev; (void)show; (void)cmd;
+    (void)prev; (void)show;
     instance = inst;
     memset(&wc, 0, sizeof wc);
     wc.lpfnWndProc = InstProc;
@@ -346,12 +386,20 @@ int PASCAL WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     hwnd = CreateWindow("Inst16Class", "inst16", WS_OVERLAPPEDWINDOW, 0, 0, 240, 120, 0, 0, inst, 0);
     if (!hwnd) return 101;
     if (GetNumTasks() < 1) return 102;
+    /* "restart": ExitWindows(EW_REBOOTSYSTEM, 0) of an installer's last step. An accepted request does not return
+     * (Windows 3.1 SDK); reaching the next line means the host let the task go on. */
+    if (cmd && cmd[0] == 'r') {
+        ExitWindows(EW_REBOOTSYSTEM, 0);
+        return 120;
+    }
     step = 0;  if ((failed = heap_checks()) != 0) return 10 + failed;
     step = 0;  if ((failed = handle_checks()) != 0) return 20 + failed;
     step = 0;  if ((failed = fpu_checks()) != 0) return 30 + failed;
     step = 0;  if ((failed = user_checks(inst, hwnd)) != 0) return 40 + failed;
     step = 0;  if ((failed = gdi_checks(hwnd)) != 0) return 60 + failed;
     step = 0;  if ((failed = fp_checks()) != 0) return 70 + failed;
+    step = 0;  if ((failed = version_checks(cmd)) != 0) return 120 + failed;
+    step = 0;  if ((failed = kernel_checks()) != 0) return 130 + failed;
     step = 0;  if ((failed = ini_checks()) != 0) return 80 + failed;
     step = 0;  if ((failed = hook_checks(inst, hwnd)) != 0) return 90 + failed;
     step = 0;  if ((failed = reg_checks()) != 0) return 100 + failed;

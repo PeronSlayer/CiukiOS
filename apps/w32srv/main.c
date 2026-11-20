@@ -191,6 +191,7 @@ int main(int argc,char **argv)
     if(!ciuki_display_query(&display)&&!s.session_only&&!wr_defaults(&s,display.width,display.height,display.bpp)){
         io.log(io.opaque,"[win32] w32srv start-failed stage=defaults");wr_destroy(&s);return 1;
     }
+    if(!s.session_only)wr_identity_sync(&s);
     struct w32r_service a;
     int records=ciuki_proc_list(&snapshot,sizeof(snapshot));
     if(records<0||(uint32_t)records!=snapshot.system.records||snapshot.system.records>CIUKI_PROCESS_MAX||

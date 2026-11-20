@@ -48,7 +48,14 @@ MODULES = ('comctl32', 'comdlg32', 'shell32', 'shlwapi', 'ole32', 'combase',
            # MDAC 2.1 of Windows 98 SE), and the rest of InstMsiA 2.0's file set:
            # MSIMSG (the engine's message resources) and MSISIP (the MSI
            # signature SIP provider).
-           'msi', 'mspatcha', 'odbccp32', 'msimsg', 'msisip')
+           'msi', 'mspatcha', 'odbccp32', 'msimsg', 'msisip',
+           # fx-gap61 (g61w32r3, W32-2): CryptoAPI 1.0 of the Windows 98 ADVAPI32
+           # (ADVCRYPT, the upstream advapi32 crypt.c as its own module, which the
+           # authored ADVAPI32 forwards to), the Microsoft Base Cryptographic
+           # Provider image (RSAENH) with the BCRYPT hashes it calls, and SERIALUI,
+           # the port configuration provider of KERNEL32's CommConfigDialog and
+           # Get/SetDefaultCommConfig. Appended so that no recorded base moves.
+           'advcrypt', 'bcrypt', 'rsaenh', 'serialui')
 # fx-bc-oleoop: 0001 keeps rpcrt4's local transports (ncacn_np, ncalrpc) over
 # the Win32 named pipes; 0002 starts RPCSS as the Windows 9x process.
 PATCHES = ('0001-local-rpc-transport.patch', '0002-rpcss-process-activation.patch',
@@ -78,7 +85,10 @@ PATCHES = ('0001-local-rpc-transport.patch', '0002-rpcss-process-activation.patc
            '0041-msi-windows-installer-2.patch',
            # fx-inst-ikernel: IClassFactory::LockServer through a proxy is sent as
            # RemoteLockServer (unknwn.idl call_as), not answered E_NOTIMPL.
-           '0042-ole32-classfactory-lockserver.patch')
+           '0042-ole32-classfactory-lockserver.patch',
+           # fx-gap61 (g61w32r3): ADVCRYPT/BCRYPT/RSAENH/SERIALUI (see MODULES).
+           '0043-advcrypt-module.patch', '0044-bcrypt-hash-only.patch',
+           '0045-rsaenh-no-dpapi.patch', '0046-serialui-msvcrt.patch')
            # fx-dlgdir 0039-comdlg32-destination-browse.patch is held out until the lead re-records
            # config/wine-upper.json (two identical builds) and requalifies comdlg32 (H1 evidence).
 # fx-bc-oleoop: Wine programs built with the upper DLLs. RPCSS.EXE (the COM
@@ -1512,6 +1522,11 @@ CONFORMANCE = {
                 'brsfolder', 'systray'),
     'ole32': ('compobj', 'ole2'),
     'riched20': ('editor', 'richole', 'txtsrv'),
+    # fx-gap61 (g61w32r3): the CryptoAPI client (ADVCRYPT, through the authored ADVAPI32's
+    # forwarders), the Base provider image and the port configuration provider.
+    'advapi32': ('crypt',),
+    'rsaenh': ('rsaenh',),
+    'serialui': ('confdlg',),
 }
 
 

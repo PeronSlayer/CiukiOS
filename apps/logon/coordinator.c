@@ -147,6 +147,7 @@ static void begin_ending(struct lgn *g, uint32_t reason)
     if (s->phase==LGN_ENDING) return;
     if (reason!=LGN_END_CRASH || s->end==LGN_END_CRASH) s->end=reason;
     s->phase=LGN_ENDING; s->next_poll=0; g->enter_reason=0; g->enter_mode=0;
+    s->ending_at=now_of(g);
     set_screen(g,LGN_MODE_ENDING);
     lgn_note(g,"[logon] session %u ending reason=%u",s->id,s->end);
 }
@@ -299,6 +300,9 @@ static void session_create(struct lgn *g)
     int e=lgn_security(g,CIUKI_SECURITY_SESSION_CREATE,0,0,records,sizeof(records),NULL,0,&a);
     lgn_wipe(records,sizeof(records));
     if (e==-EBUSY && now_of(g)<s->create_until) { s->next_poll=now_of(g)+LGN_COLLECT_MS; return; }
+    /* fx-sessionr3: the kernel refuses logons until restart (leftovers of
+     * forced session ends, or the session slot reserve). */
+    if (e==-ENOSPC) { session_failed(g,e,LGN_MSG_RESTART_REQUIRED); return; }
     if (e) { session_failed(g,e,LGN_MSG_PROFILE_FAILED); return; }
     s->id=a.result; s->generation=1;
     /* The new session inherits the boot gate's console (SESSION_CREATE). */
@@ -393,6 +397,14 @@ static void session_watch(struct lgn *g)
         else begin_ending(g,LGN_END_CRASH);
         return;
     }
+    /* fx-shutdownfix: the desktop agreed to end (its notice) but is still
+     * running WaitToKillAppTimeout later: end the session from here. */
+    if (s->notice_at && now_of(g)-s->notice_at>=LGN_END_NOTICE_MS) {
+        lgn_note(g,"[logon] session %u still running %llu ms after its end notice reason=%u; ending it",
+                 s->id,(unsigned long long)(now_of(g)-s->notice_at),s->end);
+        begin_ending(g,s->end);
+        return;
+    }
     if (generation==s->generation || g->enter_reason) return;
     e=console_enter(g,s->id,resumed && !s->blank ? CIUKI_SECURITY_SECURE_RESUME : CIUKI_SECURITY_SECURE_ATTENTION);
     if (e && e!=-EBUSY) return;
@@ -414,8 +426,25 @@ static void session_collect(struct lgn *g)
         if (e==-ESRCH) state=CIUKI_SECURITY_SESSION_DEAD;
         else if (e) { lgn_note(g,"[logon] END_COLLECT failed: %d",e); return; }
     }
-    if (state!=CIUKI_SECURITY_SESSION_DEAD) return;
     uint32_t end=s->end, id=s->id;
+    if (state!=CIUKI_SECURITY_SESSION_DEAD) {
+        /* fx-shutdownfix: an agreed Shut Down or Restart never waits for
+         * ever on a session that does not finish closing (a retained DOS VM
+         * or Win32 object, a console fence): the kernel's power request
+         * ends what is left of it before its flush and soft-off. */
+        if ((end==LGN_END_SHUTDOWN || end==LGN_END_RESTART) && s->ending_at &&
+            now_of(g)-s->ending_at>=LGN_END_POWER_MS) {
+            lgn_note(g,"[logon] session %u still closing %llu ms after its end began reason=%u; the power request ends it",
+                     id,(unsigned long long)(now_of(g)-s->ending_at),end);
+            session_clear(g);
+            g->logged_off=1;
+            acct_logon_clear(&g->correlation);
+            g->power_action=end==LGN_END_SHUTDOWN ? LGN_EVENT_SHUTDOWN : LGN_EVENT_RESTART;
+            g->power_session=id;
+            set_screen(g,LGN_MODE_POWER);
+        }
+        return;
+    }
     lgn_note(g,"[logon] session %u ended reason=%u",id,end);
     session_clear(g);
     g->logged_off=1;
@@ -989,9 +1018,10 @@ static void session_event(struct lgn *g, unsigned i)
     struct lgn_session *s=&g->session;
     if (n.session!=l->session_id || !s->phase || n.session!=s->id) { (void)lgn_reply(g,i,-EACCES,NULL,0); return; }
     switch (n.notice) {
-    case LGN_NOTICE_LOGOFF: s->end=LGN_END_LOGOFF; break;
-    case LGN_NOTICE_SHUTDOWN: s->end=LGN_END_SHUTDOWN; break;
-    case LGN_NOTICE_RESTART: s->end=LGN_END_RESTART; break;
+    /* fx-shutdownfix: the first notice starts the WaitToKillAppTimeout. */
+    case LGN_NOTICE_LOGOFF: s->end=LGN_END_LOGOFF; if (!s->notice_at) s->notice_at=now_of(g); break;
+    case LGN_NOTICE_SHUTDOWN: s->end=LGN_END_SHUTDOWN; if (!s->notice_at) s->notice_at=now_of(g); break;
+    case LGN_NOTICE_RESTART: s->end=LGN_END_RESTART; if (!s->notice_at) s->notice_at=now_of(g); break;
     case LGN_NOTICE_PASSWORD: {
         /* A notification carries no password-state claim. Read ACCOUNT
          * after the committed change, and acknowledge only that snapshot. */

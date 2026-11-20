@@ -1,0 +1,339 @@
+/* area3d round 2: the Wine 10.0 DIB engine in gdi32.
+ *
+ * The raster primitives (dlls/win32u/dibdrv/primitives.c: copy_rect,
+ * pattern_rects, solid_rects, convert_to and the rest of each format's
+ * primitive_funcs), the ROP3 decomposition (bitblt.c BITBLT_Opcodes,
+ * get_overlap, copy_rect, execute_rop), the ROP2 masks and pattern-brush
+ * masks (objects.c) and the dib_info set-up (dc.c init_dib_info) are the
+ * upstream files under third_party/wine/dibdrv, patched only where they
+ * named the win32u DC, regions or the FPU (0001-dibdrv-ciukios.patch,
+ * PATCHES.md). This file holds the CiukiOS glue below them: a dib_info
+ * for each gdi32 w32_dib, the clip rectangles gdi32 computes, and the
+ * conversion-then-execute_rop sequence of dibdrv_PutImage.
+ * SPDX-License-Identifier: LGPL-2.1-or-later */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-parameter"
+#pragma clang diagnostic ignored "-Wunused-function"
+#pragma clang diagnostic ignored "-Wunused-variable"
+#pragma clang diagnostic ignored "-Wunused-but-set-variable"
+#pragma clang diagnostic ignored "-Wsign-compare"
+#pragma clang diagnostic ignored "-Wmissing-field-initializers"
+#pragma clang diagnostic ignored "-Wimplicit-fallthrough"
+#pragma clang diagnostic ignored "-Wshift-negative-value"
+#pragma clang diagnostic ignored "-Wparentheses"
+#pragma clang diagnostic ignored "-Wcast-align"
+#pragma clang diagnostic ignored "-Wunused-const-variable"
+#pragma clang diagnostic ignored "-Wtype-limits"
+#pragma clang diagnostic ignored "-Wextra"
+#include "../../../third_party/wine/dibdrv/primitives.c"
+#include "../../../third_party/wine/dibdrv/dc.c"
+#include "../../../third_party/wine/dibdrv/objects.c"
+#include "../../../third_party/wine/dibdrv/bitblt.c"
+#include "../../../third_party/wine/dibdrv/dib_default_color_table.c"
+#include "../../../third_party/wine/dibdrv/bitblt_free_heap_bits.c"
+#pragma clang diagnostic pop
+#include "wine_dib.h"
+
+/* gdi32's allocator (objects.c); it needs the size back, kept in front. */
+void *gdi_alloc(DWORD);
+void gdi_free(void *, DWORD);
+void *wine_dibdrv_malloc(size_t n) {
+  if (n > 0x7fffffffu - 16u)
+    return NULL;
+  uint8_t *p = gdi_alloc((DWORD)n + 16u);
+  if (!p)
+    return NULL;
+  *(DWORD *)p = (DWORD)n + 16u;
+  return p + 16;
+}
+void wine_dibdrv_free(void *p) {
+  if (!p)
+    return;
+  uint8_t *q = (uint8_t *)p - 16;
+  gdi_free(q, *(DWORD *)q);
+}
+
+/* A dib_info over a gdi32 DIB through Wine's own init_dib_info (dc.c):
+ * BI_BITFIELDS for 16 and 32 bits, the colour table for 1, 4 and 8. */
+struct glue_dib {
+  dib_info dib;
+  RGBQUAD table[256];
+};
+int wine_dib_supported(const struct wine_dib *w) {
+  /* Wine's primitives address DIB rows as DWORD-aligned arrays of pixels,
+   * as every Windows DIB is laid out (Microsoft BITMAPINFOHEADER: rows are
+   * DWORD-aligned); other gdi32 surfaces stay with the per-pixel engine. */
+  if (!w || !w->bits || w->width <= 0 || w->height <= 0 || w->pitch <= 0 || (w->pitch & 3) ||
+      ((uintptr_t)w->bits & 3))
+    return 0;
+  switch (w->bpp) {
+  case 1: case 4: case 8:
+    return w->colors && w->color_count && w->color_count <= (1u << w->bpp);
+  case 16: case 32:
+    return w->masks[0] && w->masks[1] && w->masks[2];
+  case 24:
+    return w->masks[0] == 0xff0000 && w->masks[1] == 0xff00 && w->masks[2] == 0xff;
+  }
+  return 0;
+}
+static void glue_init(struct glue_dib *g, const struct wine_dib *w) {
+  BITMAPINFOHEADER bi = {sizeof(bi), w->width, w->top_down ? -w->height : w->height, 1,
+                         (WORD)w->bpp, (w->bpp == 16 || w->bpp == 32) ? BI_BITFIELDS : BI_RGB,
+                         0, 0, 0, w->bpp <= 8 ? w->color_count : 0, 0};
+  for (unsigned i = 0; w->bpp <= 8 && i < w->color_count; i++) {
+    uint32_t c = w->colors[i];
+    g->table[i] = (RGBQUAD){(BYTE)c, (BYTE)(c >> 8), (BYTE)(c >> 16), 0};
+  }
+  init_dib_info(&g->dib, &bi, w->pitch, (const DWORD *)w->masks, g->table, w->bits);
+}
+/* Wine dibdrv_PutImage matching_color_info: no conversion needed. */
+static BOOL glue_matching(const dib_info *a, const dib_info *b) {
+  if (a->bit_count != b->bit_count)
+    return FALSE;
+  switch (a->bit_count) {
+  case 1: case 4: case 8:
+    return a->color_table_size == b->color_table_size &&
+           !memcmp(a->color_table, b->color_table, a->color_table_size * sizeof(RGBQUAD));
+  case 16: case 32:
+    return a->red_mask == b->red_mask && a->green_mask == b->green_mask && a->blue_mask == b->blue_mask;
+  }
+  return TRUE;
+}
+/* CiukiOS keeps the bits a 16- or 32-bit pixel does not use (the X of
+ * USER's XRGB8888 window surfaces, bit 15 of XRGB1555), as gdi32 always did;
+ * Wine's primitives write whole pixels. */
+struct glue_spare {
+  uint8_t *saved;
+  size_t bytes;
+  DWORD keep;
+};
+static DWORD glue_keep_mask(const struct wine_dib *w) {
+  if (w->bpp != 16 && w->bpp != 32)
+    return 0;
+  DWORD all = w->bpp == 16 ? 0xffffu : 0xffffffffu;
+  return all & ~(w->masks[0] | w->masks[1] | w->masks[2]);
+}
+static uint8_t *glue_row(const struct wine_dib *w, int y) {
+  return w->bits + (size_t)(w->top_down ? y : w->height - 1 - y) * (size_t)w->pitch;
+}
+static BOOL glue_spare_save(struct glue_spare *s, const struct wine_dib *w, const RECT *r, int n) {
+  s->saved = NULL;
+  s->keep = glue_keep_mask(w);
+  if (!s->keep)
+    return TRUE;
+  size_t count = 0;
+  for (int i = 0; i < n; i++)
+    count += (size_t)(r[i].right - r[i].left) * (size_t)(r[i].bottom - r[i].top);
+  s->bytes = count * (size_t)(w->bpp / 8);
+  if (!count)
+    return TRUE;
+  if (!(s->saved = malloc(s->bytes)))
+    return FALSE;
+  uint8_t *out = s->saved;
+  for (int i = 0; i < n; i++)
+    for (int y = r[i].top; y < r[i].bottom; y++) {
+      size_t len = (size_t)(r[i].right - r[i].left) * (size_t)(w->bpp / 8);
+      memcpy(out, glue_row(w, y) + (size_t)r[i].left * (size_t)(w->bpp / 8), len);
+      out += len;
+    }
+  return TRUE;
+}
+static void glue_spare_restore(struct glue_spare *s, const struct wine_dib *w, const RECT *r, int n) {
+  if (!s->saved)
+    return;
+  const uint8_t *in = s->saved;
+  for (int i = 0; i < n; i++)
+    for (int y = r[i].top; y < r[i].bottom; y++) {
+      uint8_t *p = glue_row(w, y) + (size_t)r[i].left * (size_t)(w->bpp / 8);
+      for (int x = r[i].left; x < r[i].right; x++) {
+        if (w->bpp == 16) {
+          WORD now, was;
+          __builtin_memcpy(&now, p, 2);
+          __builtin_memcpy(&was, in, 2);
+          now = (WORD)((now & ~s->keep) | (was & s->keep));
+          __builtin_memcpy(p, &now, 2);
+          p += 2, in += 2;
+        } else {
+          DWORD now, was;
+          __builtin_memcpy(&now, p, 4);
+          __builtin_memcpy(&was, in, 4);
+          now = (now & ~s->keep) | (was & s->keep);
+          __builtin_memcpy(p, &now, 4);
+          p += 4, in += 4;
+        }
+      }
+    }
+  free(s->saved);
+  s->saved = NULL;
+}
+int wine_dib_rop(const struct wine_dib *dst, const struct wine_rect *dst_rect,
+                 const struct wine_rect *clips, unsigned clip_count,
+                 const struct wine_dib *src, int sx, int sy,
+                 const struct wine_dib *pattern, int org_x, int org_y,
+                 unsigned rop3) {
+  if (!wine_dib_supported(dst) || (src && !wine_dib_supported(src)) ||
+      (pattern && (pattern->bpp != dst->bpp || pattern->width != 8 || pattern->height != 8)) ||
+      rop3 > 255 || !clip_count)
+    return clip_count == 0;
+  /* A scroll inside one 1- or 4-bit bitmap stays with the per-pixel engine
+   * (it copies the source first); Wine's sub-byte shifting copies are
+   * exact for distinct bitmaps (equivalence test), not for these. */
+  if (src && src->bpp < 8 && src->bits < dst->bits + (size_t)dst->pitch * (size_t)dst->height &&
+      dst->bits < src->bits + (size_t)src->pitch * (size_t)src->height)
+    return -1;
+  static dibdrv_physdev zero;
+  dibdrv_physdev pdev = zero;
+  struct glue_dib d, s;
+  glue_init(&d, dst);
+  pdev.dib = d.dib;
+  RECT target = {dst_rect->left, dst_rect->top, dst_rect->right, dst_rect->bottom};
+  struct clipped_rects clipped;
+  init_clipped_rects(&clipped);
+  if (clip_count > ARRAY_SIZE(clipped.buffer) &&
+      !(clipped.rects = malloc(clip_count * sizeof(RECT))))
+    return 0;
+  for (unsigned i = 0; i < clip_count; i++)
+    clipped.rects[i] = (RECT){clips[i].left, clips[i].top, clips[i].right, clips[i].bottom};
+  clipped.count = (int)clip_count;
+  int width = target.right - target.left, height = target.bottom - target.top;
+  RECT src_rect = {sx, sy, sx + width, sy + height};
+  dib_info *source = NULL, converted;
+  BOOL have_converted = FALSE;
+  int ok = 1;
+  if (src) {
+    glue_init(&s, src);
+    source = &s.dib;
+    if (!glue_matching(&pdev.dib, &s.dib)) {
+      /* dibdrv_PutImage: the source in the destination's format first. */
+      if (create_tmp_dib(&pdev.dib, width, height, &converted)) {
+        free_clipped_rects(&clipped);
+        return 0;
+      }
+      have_converted = TRUE;
+      converted.funcs->convert_to(&converted, &s.dib, &src_rect, FALSE);
+      src_rect = (RECT){0, 0, width, height};
+      source = &converted;
+    }
+  }
+  /* The pattern brush (objects.c pattern_brush) over gdi32's 8x8 brush
+   * rendered in the destination's format, in Wine's DWORD-aligned rows. */
+  uint8_t pattern_bits[8 * 32];
+  /* Wine expresses some ROPs that ignore the pattern (BLACKNESS, WHITENESS,
+   * DSTINVERT) as pattern operations: a zero pattern stands in then. */
+  {
+    int stride = get_dib_stride(8, dst->bpp);
+    if (pattern)
+      for (int y = 0; y < 8; y++)
+        memcpy(pattern_bits + y * stride, glue_row(pattern, y), (size_t)(dst->bpp * 8 + 7) / 8);
+    else
+      memset(pattern_bits, 0, sizeof(pattern_bits));
+    copy_dib_color_info(&pdev.brush.dib, &pdev.dib);
+    pdev.brush.dib.width = pdev.brush.dib.height = 8;
+    pdev.brush.dib.stride = stride;
+    pdev.brush.dib.rect = (RECT){0, 0, 8, 8};
+    pdev.brush.dib.bits.ptr = pattern_bits;
+    pdev.brush.style = BS_DIBPATTERN;
+    pdev.brush.rop = -1;
+    pdev.brush.rects = pattern_brush;
+  }
+  struct glue_spare spare;
+  if (!glue_spare_save(&spare, dst, clipped.rects, clipped.count))
+    ok = 0;
+  else {
+    POINT origin = {org_x, org_y};
+    RECT unused = {0, 0, width, height};
+    if (execute_rop(&pdev, &target, source, source ? &src_rect : &unused, &clipped, &origin,
+                    rop3 << 16))
+      ok = 0;
+    glue_spare_restore(&spare, dst, clipped.rects, clipped.count);
+  }
+  free_brush_mask_bits(&pdev.brush);
+  if (have_converted)
+    free_dib_info(&converted);
+  if (source == &s.dib)
+    free_dib_info(&s.dib); /* copy_src_bits may have copied the source */
+  free_clipped_rects(&clipped);
+  return ok;
+}
+int wine_dib_convert(const struct wine_dib *dst, int dx, int dy,
+                     const struct wine_dib *src, const struct wine_rect *src_rect) {
+  int width = src_rect->right - src_rect->left, height = src_rect->bottom - src_rect->top;
+  if (width <= 0 || height <= 0)
+    return 1;
+  struct wine_rect r = {dx, dy, dx + width, dy + height};
+  return wine_dib_rop(dst, &r, &r, 1, src, src_rect->left, src_rect->top, NULL, 0, 0, 0xcc) == 1;
+}
+int wine_dib_mono(const struct wine_dib *dst, const struct wine_dib *src, uint32_t key) {
+  /* Wine compares whole source pixels; gdi32 has always ignored the bits a
+   * pixel does not use (the X of XRGB), so such sources keep its loop. */
+  if (dst->bpp != 1 || !wine_dib_supported(src) || glue_keep_mask(src) || dst->width < src->width ||
+      dst->height < src->height || dst->pitch < get_dib_stride(src->width, 1))
+    return 0;
+  struct glue_dib s, d;
+  glue_init(&s, src);
+  /* nulldrv_StretchBlt: a 1-bit destination without a colour table gets
+   * the one-entry table of the source DC's background colour. */
+  RGBQUAD background = {(BYTE)key, (BYTE)(key >> 8), (BYTE)(key >> 16), 0};
+  BITMAPINFOHEADER bi = {sizeof(bi), src->width, dst->top_down ? -src->height : src->height, 1, 1,
+                         BI_RGB, 0, 0, 0, 1, 0};
+  init_dib_info(&d.dib, &bi, dst->pitch, NULL, &background, dst->bits);
+  if (!dst->top_down) /* a bottom-up destination taller than the source */
+    d.dib.bits.ptr = dst->bits + (size_t)(dst->height - 1) * (size_t)dst->pitch;
+  RECT rect = {0, 0, src->width, src->height};
+  d.dib.funcs->convert_to(&d.dib, &s.dib, &rect, FALSE);
+  return 1;
+}
+int wine_dib_solid(const struct wine_dib *dst, const struct wine_rect *rects, unsigned count,
+                   uint32_t pixel) {
+  if (!wine_dib_supported(dst) || count > 32)
+    return 0;
+  struct glue_dib d;
+  glue_init(&d, dst);
+  RECT r[32];
+  for (unsigned i = 0; i < count; i++)
+    r[i] = (RECT){rects[i].left, rects[i].top, rects[i].right, rects[i].bottom};
+  /* D = (D & AND) ^ XOR keeps the unused bits without a copy. */
+  DWORD keep = glue_keep_mask(dst);
+  d.dib.funcs->solid_rects(&d.dib, (int)count, r, keep, pixel & ~keep);
+  return 1;
+}
+int wine_dib_blend(const struct wine_dib *dst, const struct wine_rect *dst_rect,
+                   const struct wine_rect *clips, unsigned clip_count,
+                   const struct wine_dib *src, int sx, int sy, uint32_t blend) {
+  if (!clip_count)
+    return 1;
+  if (!wine_dib_supported(dst) || !wine_dib_supported(src))
+    return 0;
+  int width = dst_rect->right - dst_rect->left, height = dst_rect->bottom - dst_rect->top;
+  struct glue_dib d, s;
+  glue_init(&d, dst);
+  glue_init(&s, src);
+  /* dibdrv_AlphaBlend / blend_bitmapinfo: the source as 32-bit BGRA. */
+  BITMAPINFOHEADER bi = {sizeof(bi), width, -height, 1, 32, BI_RGB, 0, 0, 0, 0, 0};
+  dib_info argb;
+  void *bits = malloc((size_t)width * (size_t)height * 4);
+  if (!bits)
+    return 0;
+  init_dib_info(&argb, &bi, width * 4, NULL, NULL, bits);
+  RECT src_rect = {sx, sy, sx + width, sy + height};
+  argb.funcs->convert_to(&argb, &s.dib, &src_rect, FALSE);
+  RECT local[32], *r = clip_count <= 32 ? local : malloc(clip_count * sizeof(RECT));
+  if (!r) {
+    free(bits);
+    return 0;
+  }
+  for (unsigned i = 0; i < clip_count; i++)
+    r[i] = (RECT){clips[i].left, clips[i].top, clips[i].right, clips[i].bottom};
+  struct glue_spare spare;
+  int ok = glue_spare_save(&spare, dst, r, (int)clip_count);
+  if (ok) {
+    POINT offset = {-dst_rect->left, -dst_rect->top};
+    BLENDFUNCTION f = {(BYTE)blend, (BYTE)(blend >> 8), (BYTE)(blend >> 16), (BYTE)(blend >> 24)};
+    d.dib.funcs->blend_rects(&d.dib, (int)clip_count, r, &argb, &offset, f);
+    glue_spare_restore(&spare, dst, r, (int)clip_count);
+  }
+  if (r != local)
+    free(r);
+  free(bits);
+  return ok;
+}

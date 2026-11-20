@@ -163,6 +163,20 @@ static int text_error;
 static unsigned text_calls;
 void console_init_text(void) { assert(!fbdev_get()->present && !accel_ports_owned); }
 void console_write(const char *s,size_t n) { assert(n && strstr(s,"session is still running")); }
+/* fx-sessionr3: the orphaned lease's neutral text screen (console.c). */
+static int text_neutral_error;
+unsigned text_neutral_calls; /* read by display_present_modes_test.c */
+int console_text_neutral(const char *s)
+{
+    /* fx-sessionr3 H: English and Italian together, Latin-1 e grave. */
+    assert(!fbdev_get()->present && strstr(s,"The session has ended") && strstr(s,"La sessione \xe8 terminata") &&
+           strstr(s,"power or reset button") && !strstr(s,"still running"));
+    for (const char *l=s,*n;*l;l=*n ? n+1 : n) { n=strchr(l,'\n'); if (!n) n=l+strlen(l); assert(n-l<=80); }
+    text_neutral_calls++; return text_neutral_error;
+}
+/* fx-sessionr3: VRAM keeps the last frame across a mode set; a fresh
+ * aperture starts with this byte instead of zero when set. */
+static uint8_t aperture_fill;
 int biosvm_video_text(void) { assert(fbdev_firmware_ready() && text_calls<16); text_calls++; return text_error; }
 static int dpms_error;
 static int dpms_off_error;
@@ -264,7 +278,9 @@ void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uncached) {
         if (!bank_aperture) bank_aperture=calloc(1,bytes);
         assert(bank_aperture);return bank_aperture;
     }
-    aperture = calloc(1, bytes); assert(aperture); return aperture;
+    aperture = calloc(1, bytes); assert(aperture);
+    if (aperture_fill) memset(aperture, aperture_fill, bytes);
+    return aperture;
 }
 bool g_cpu_tsc;
 uint64_t g_tsc_per_ms;
@@ -493,6 +509,7 @@ static void fixture(void)
     delegated_saved=false;delegated_mode=0;delegated_refresh=0;
     recovery=(struct ciuki_display_recovery){.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(recovery)};
     text_error=0;text_calls=0;fail_selected_mode=0;
+    text_neutral_error=0;text_neutral_calls=0;aperture_fill=0;
     recovery_retry_pending=recovery_retry_running=false;recovery_retry_after=0;
     initialized = changing = switching = awaiting_frame = check_display = check_boot = check_sweeping = false;
     check_result=0; check_deadline=0;

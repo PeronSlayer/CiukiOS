@@ -1306,6 +1306,10 @@ static int appearance_event(struct cp_app *a,const struct du_event *e)
     }
     else if(e->id>=A_EFFECT0 && e->id<=A_EFFECT3 && e->type==DU_EV_CHANGE) {
         unsigned bit=1u<<(e->id-A_EFFECT0); p->effects=e->index ? p->effects|bit : p->effects&~bit; changed=rebuild=1;
+        /* fx-deskmotion: Windows 98's one "Animate windows, menus and lists" box (KB187222)
+         * sets the window animation (SPI_SETANIMATION iMinAnimate, stored inverted) with
+         * the menu animation; programs can still set either alone through SPI. */
+        if(e->id==A_EFFECT3) p->effects=e->index ? p->effects&~AP_NO_WINDOW_ANIMATION : p->effects|AP_NO_WINDOW_ANIMATION;
     }
     else if((e->id==A_SMALL || e->id==A_LARGE) && e->type==DU_EV_ACTIVATE) { p->dpi=e->id==A_SMALL ? 96 : 120; changed=rebuild=1; }
     else if(e->id==A_DPI && e->type==DU_EV_CHANGE && e->index>=0 && e->index<=192) {
@@ -2944,11 +2948,12 @@ static void build(struct cp_app *a)
              * effects are check boxes and each icon picture is a drop-down list; they used to be push
              * buttons reading "[X] Animate menus" and "Documents icon: Home". */
             const char *const names[]={_("Use &large icons"),_("Show &window contents while dragging"),
-                                       _("&Smooth edges of screen fonts"),_("&Animate menus")};
+                                       _("&Smooth edges of screen fonts"),_("&Animate windows, menus and lists")};
             add(a,DU_GROUP,4187,24,44,CP_WIDTH-48,128,_("Visual effects"));
             for(int i=0;i<4;i++) {
                 w=add(a,DU_CHECKBOX,A_EFFECT0+i,40,64+i*26,CP_WIDTH-80,22,names[i]);
                 w->value=!!(a->cfg.appearance.effects&(1u<<i));
+                if(i==3) w->value=w->value || !(a->cfg.appearance.effects&AP_NO_WINDOW_ANIMATION);   /* fx-deskmotion */
             }
             static struct du_item doc_items[2], bin_items[2];
             doc_items[0]=(struct du_item){.text={_("Home")}}; doc_items[1]=(struct du_item){.text={_("Folder")}};

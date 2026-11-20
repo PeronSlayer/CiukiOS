@@ -444,7 +444,12 @@ class KernelLoaderTests(unittest.TestCase):
             system-=programs
             help_names={d['name'] for d in meta['builtins'] if d.get('wine_help') is True}
             help_system={'/WINDOWS/SYSTEM/'+n for n in help_names}
-            self.assertEqual(system,wsh_twain|help_system)
+            # fx-instaccept: Windows Installer 2.0 and its OLE type libraries live in
+            # C:\WINDOWS\SYSTEM as on Windows 98 (config/cd-components.json Wine component).
+            msi_system={'/WINDOWS/SYSTEM/'+n for n in ('MSI.DLL','MSIEXEC.EXE','MSIHND.DLL','MSIMSG.DLL','MSISIP.DLL',
+                                                       'MSPATCHA.DLL','ODBCCP32.DLL','STDOLE2.TLB','STDOLE32.TLB')}
+            self.assertEqual(system,wsh_twain|help_system|(msi_system&system))
+            self.assertEqual(msi_system&system,msi_system)
             combined=directories|{'/System','/system/licenses'}
             self.assertEqual(len(combined),len({d.casefold() for d in combined}))
             # f5-20C: 32 + nine absent-DLL W21 stubs (+ mciavi32.dll, f5-12B);
@@ -455,8 +460,11 @@ class KernelLoaderTests(unittest.TestCase):
             core=json.loads((folder/'builtin-store.json').read_text())['dlls']
             replaced={d['name'] for d in core if d['name'] in staged}
             # Includes ciukishell, OpenGL, G26 Winsock 2 and G15B HTML Help.
-            self.assertEqual(len(core),56)  # fx-beta-glu GLU; then imm32, mpr (fx-bc-nw1), netapi32 (fx-bc-nw3), tapi32 (fx-tapi), winspool.drv (printing), wab32 (fx-bc-net7 round 4); the test skips in a worktree without the upper cache, so the count went stale
-            expected_names={d['name'] for d in core}|staged|help_names|{Path(p).name for p in wsh_twain}
+            self.assertEqual(len(core),60)  # 60 after the 2026-11-19 lane merges (iccvid from fx-area3d among them); fx-beta-glu GLU; then imm32, mpr (fx-bc-nw1), netapi32 (fx-bc-nw3), tapi32 (fx-tapi), winspool.drv (printing), wab32 (fx-bc-net7 round 4); the test skips in a worktree without the upper cache, so the count went stale
+            # fx-bc-d3d: the recorded Wine 9 graphics PEs (wined3d, wineddraw, d3d8, d3d9)
+            # are staged after the upper build when its cache is current (wine9_d3d.stage).
+            wine_d3d={d['name'] for d in meta['builtins'] if d.get('wine_d3d') is True}
+            expected_names={d['name'] for d in core}|staged|help_names|{Path(p).name for p in wsh_twain}|wine_d3d
             self.assertEqual({d['name'] for d in meta['builtins']},expected_names)
             self.assertEqual(len(meta['builtins']),len(expected_names))
             for name in ('/WINDOWS/WINHLP32.EXE','/WINDOWS/HH.EXE',

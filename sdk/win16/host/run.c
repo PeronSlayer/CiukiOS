@@ -69,6 +69,15 @@ const struct w16_export w16_host_kernel_exports[]={
     K(110,"PatchCodeHandle",W16_CC_PASCAL,2,W16_RET_LONG),
     K(64,"AccessResource",W16_CC_PASCAL,4,W16_RET_WORD),
     K(152,"GetNumTasks",W16_CC_PASCAL,0,W16_RET_WORD),
+    /* fx-inst-win16 round 3: what the Visual Basic 4.0 (16-bit) runtime, OC25.DLL and the OLE 2 DLLs import
+     * from KERNEL (Wine 10.0 krnl386.exe16.spec: 320 IsTask, 334-337 IsBad*Ptr, 346/347 IsBadHuge*Ptr). */
+    K(320,"IsTask",W16_CC_PASCAL,2,W16_RET_WORD),
+    K(334,"IsBadReadPtr",W16_CC_PASCAL,6,W16_RET_WORD),
+    K(335,"IsBadWritePtr",W16_CC_PASCAL,6,W16_RET_WORD),
+    K(336,"IsBadCodePtr",W16_CC_PASCAL,4,W16_RET_WORD),
+    K(337,"IsBadStringPtr",W16_CC_PASCAL,6,W16_RET_WORD),
+    K(346,"IsBadHugeReadPtr",W16_CC_PASCAL,8,W16_RET_WORD),
+    K(347,"IsBadHugeWritePtr",W16_CC_PASCAL,8,W16_RET_WORD),
     /* fx-bc-w16c round 2: Windows 95 generic thunks (KERNEL.513-518, the
      * ordinals of Windows 95/98 and NT WOW; Wine 10.0 krnl386.exe16.spec).
      * CallProc32W pops its variable frame itself; _CallProcEx32W is cdecl. */
@@ -262,12 +271,19 @@ static uint32_t module_call(struct w16_host *h,unsigned i,unsigned slot,int wep,
     if(wep)error=push(h,&s->frame,reason,2);
     unsigned depth=h->tasks[i].depth++;
     if(depth==W16_CALLBACK_DEPTH){h->tasks[i].depth--;s->frame=saved;unpin_frame(h,pins);return 8;}
-    s->boundary[depth].ss=saved.ss;s->boundary[depth].sp=stack_offset(h,&saved);
+    /* The WEP argument (nExitType) is the caller's to drop: a library whose WEP is not a RETF 2 (VB40016.DLL's
+     * returns with a plain RETF) leaves it on the stack, which Windows ignores (KERNEL resets SS:SP after the call;
+     * Wine CallTo16 does too), so the boundary tolerates those two bytes. */
+    s->boundary[depth].ss=saved.ss;s->boundary[depth].sp=stack_offset(h,&saved);s->boundary[depth].slack=wep?2:0;
     if(!error)error=push(h,&s->frame,h->stubs.selector,2);
     if(!error)error=push(h,&s->frame,0,2);
+    /* A WEP runs while its task is ending (`exiting`), and its API calls are ordinary ones: the "task ends at the
+     * next API return" rule of w16_host_event belongs to the program body (VB40016.DLL's WEP calls GetCurrentTask). */
+    uint8_t was_exiting=s->exiting;if(wep)s->exiting=0;
     if(!error)error=drive(h,i,1);
+    if(wep && !s->exiting)s->exiting=was_exiting;
     if(!wep && !(s->frame.eax&65535) && !error)error=11;
-    h->tasks[i].depth--;if(!s->escaped)s->frame=saved;view(&h->tasks[i],&s->frame);unpin_frame(h,pins);
+    h->tasks[i].depth--;s->boundary[depth].slack=0;if(!s->escaped)s->frame=saved;view(&h->tasks[i],&s->frame);unpin_frame(h,pins);
     return error;
 }
 /* fx-inst-win16: NE_OpenFile (Wine 10.0 ne_segment.c): the module file
@@ -428,6 +444,7 @@ uint32_t w16_host_release_module(struct w16_host *h,unsigned task,unsigned slot)
      * drops its own reference and leaves the module initialized. */
     if(m->usage>1){h->initialized[slot]=initialized;w16_ldr_release(&h->loader,slot);return 0;}
     retire_callbacks(h,0,m);
+    if(m->library){w16ui_classes_release(&h->ui,m->handle);for(unsigned j=0;j<W16_TASKS_MAX;j++)w16ui_classes_release(&h->ui,m->instance[j]);}
     for(unsigned j=0;j<m->image->module_count;j++) {
         uint16_t binding=m->bindings[j];
         if(!binding || (binding&0xc000u))continue; /* builtin or weak cycle */
@@ -463,6 +480,7 @@ void w16_host_retire_module(void *p,uint32_t slot) {
         }
     }
     retire_callbacks(h,0,m);
+    if(m->library){w16ui_classes_release(&h->ui,m->handle);for(unsigned j=0;j<W16_TASKS_MAX;j++)w16ui_classes_release(&h->ui,m->instance[j]);}
     if(h->library_local[slot]) {
         if(h->binding.local==h->library_local[slot])h->binding.local=0;
         h->memory->meta_free(h->memory_cookie,h->library_local[slot]);h->library_local[slot]=0;
@@ -488,6 +506,26 @@ static uint32_t local_grow(void *p,uint32_t bytes,uint8_t **segment) {
     *segment=w16_global_pointer(&h->globals,result,&n);
     return *segment && n>=bytes?0:8;
 }
+/* The local heap of a GlobalAlloc block that is not a module's DGROUP (Wine 10.0 krnl386.exe16/local.c LocalInit16
+ * accepts any selector). An entry whose block was freed is dropped; `create` makes one for a live block. */
+static struct w16_local_heap *block_heap(struct w16_host *h,uint16_t selector,int create) {
+    struct w16_global_block *block=w16_global_block_of(&h->globals,selector);
+    int live=block && block->selector==selector,free_slot=-1;
+    for(unsigned n=0;n<16;n++) {
+        if(h->block_local[n].heap && (!w16_global_block_of(&h->globals,h->block_local[n].selector) ||
+           w16_global_block_of(&h->globals,h->block_local[n].selector)->selector!=h->block_local[n].selector)) {
+            if(h->binding.local==h->block_local[n].heap)h->binding.local=0;
+            h->memory->meta_free(h->memory_cookie,h->block_local[n].heap);h->block_local[n].heap=0;
+        }
+        if(h->block_local[n].heap && h->block_local[n].selector==selector)return live?h->block_local[n].heap:0;
+        if(!h->block_local[n].heap && free_slot<0)free_slot=(int)n;
+    }
+    if(!create || !live || free_slot<0)return 0;
+    struct w16_local_heap *heap=h->memory->meta_alloc(h->memory_cookie,sizeof(*heap));if(!heap)return 0;
+    w16_zero(heap,sizeof(*heap));
+    h->block_local[free_slot].selector=selector;h->block_local[free_slot].heap=heap;
+    return heap;
+}
 static struct w16_local_heap *local_for(struct w16_host *h,unsigned i,uint16_t ds) {
     if(ds==h->state[i].local.selector || ds==h->tasks[i].dgroup)return &h->state[i].local;
     for(unsigned j=0;j<W16_MODULES_MAX;j++) {
@@ -504,7 +542,7 @@ static struct w16_local_heap *local_for(struct w16_host *h,unsigned i,uint16_t d
         }
         return h->library_local[j];
     }
-    return 0;
+    return block_heap(h,ds,0);
 }
 static uint32_t initialize(struct w16_host *h,unsigned i) {
     struct w16_host_state *s=&h->state[i];struct w16_task *t=&h->tasks[i];
@@ -1244,12 +1282,15 @@ static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e)
             (error=w16_sel_get_limit(&h->selectors,sel,&bytes)))return error;
         uint8_t *segment=h->memory->pointer(h->memory_cookie,base,bytes+1);
         if(!segment)return 487;
-        struct w16_local_heap *heap=local_for(h,i,sel);if(!heap)return 8;
+        struct w16_local_heap *heap=local_for(h,i,sel);if(!heap)heap=block_heap(h,sel,1);if(!heap)return 8;
         error=w16_local_init(heap,segment,bytes+1,sel,start,end);value=!error;
         /* fx-inst-win16: the reinitialized heap keeps its growth (LOCAL_GrowHeap). */
         if(!error && heap==&s->local){s->grow=(struct w16_local_grow){h,heap};heap->grow=local_grow;heap->grow_cookie=&s->grow;}
         else if(!error)for(unsigned j=0;j<W16_MODULES_MAX;j++)if(h->library_local[j]==heap) {
             h->library_grow[j]=(struct w16_local_grow){h,heap};heap->grow=local_grow;heap->grow_cookie=&h->library_grow[j];
+        }
+        if(!error)for(unsigned j=0;j<16;j++)if(h->block_local[j].heap==heap) {
+            h->block_local[j].grow=(struct w16_local_grow){h,heap};heap->grow=local_grow;heap->grow_cookie=&h->block_local[j].grow;
         }
         break;
     }
@@ -1321,7 +1362,16 @@ static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e)
         uint32_t name,parameters=0;
         if((error=args(h,f,e->ordinal==45?4:e->ordinal==166?2:0,&name,4)))return error;
         if(e->ordinal==45 && (error=args(h,f,0,&parameters,4)))return error;
-        error=load(h,i,name,parameters,e->ordinal!=95,0,e->ordinal==166?word:1,&value);break;
+        error=load(h,i,name,parameters,e->ordinal!=95,0,e->ordinal==166?word:1,&value);
+        /* fx-inst-win16: WinExec/LoadModule of a program lets it start before the caller goes on. Win32 WinExec
+         * (Microsoft Learn, WinExec: "returns when the started process calls the GetMessage function or a
+         * time-out limit is reached") keeps the Windows 3.x behaviour the 16-bit installers rely on: an
+         * InstallShield 3 engine starts its decompression server (`_INz0433._MP 0 /S`) and enumerates the
+         * windows at once for the server's, so the server must have created its window by then. The caller
+         * yields once here; the started task runs to its first message call (the production host's tasks are
+         * threads, where the yield is only a scheduling hint). */
+        if(!error && e->ordinal!=95 && value>=32)w16_host_yield(h,0);
+        break;
     }
     case 96:
         for(unsigned slot=0;slot<W16_MODULES_MAX;slot++)if(h->loader.modules[slot].state && h->loader.modules[slot].handle==word) {
@@ -1507,6 +1557,41 @@ static uint32_t kernel(struct w16_host *h,unsigned i,const struct w16_export *e)
         }
         break;
     }
+    /* KERNEL.320 IsTask (Wine 10.0 krnl386.exe16/task.c IsTask16: true for a task database): a live task handle. */
+    case 320: {
+        for(unsigned j=0;j<W16_TASKS_MAX;j++)
+            if((h->tasks[j].flags&W16_TASK_LIVE) && !h->state[j].exiting && h->tasks[j].handle==word){value=1;break;}
+        break;
+    }
+    /* KERNEL.334-337, 346, 347 IsBad*Ptr (Wine 10.0 krnl386.exe16/selector.c, which probes MapSL(ptr) with the
+     * Win32 IsBadReadPtr/IsBadWritePtr/IsBadCodePtr/IsBadStringPtrA): TRUE when the range is not accessible through
+     * its selector (limit, rights) or its page. A zero length is accessible. The huge forms advance the selector by
+     * __AHINCR per 64 KiB tile. IsBadCodePtr probes one byte; IsBadStringPtr stops at the NUL or the length. */
+    case 334:case 335:case 336:case 337:case 346:case 347: {
+        uint32_t ptr=0,length=0,probe;int write=e->ordinal==335 || e->ordinal==347;
+        if(e->ordinal==336){if((error=args(h,f,0,&ptr,4)))return error;length=1;}
+        else if(e->ordinal==346 || e->ordinal==347){
+            if((error=args(h,f,0,&length,4)) || (error=args(h,f,4,&ptr,4)))return error;
+        } else if((error=args(h,f,2,&ptr,4)))return error;
+        if(e->ordinal==334 || e->ordinal==335 || e->ordinal==337)length=word;
+        uint16_t selector=(uint16_t)(ptr>>16);uint32_t offset=ptr&0xffffu,tile;value=0;
+        if(e->ordinal==337) {
+            for(uint32_t at=0;at<length;at++) {
+                uint8_t c;if(offset+at>0xffffu || memory(h,selector,offset+at,&c,1,0)){value=1;break;}
+                if(!c)break;
+            }
+            break;
+        }
+        for(tile=0;length && !value;) {
+            probe=(e->ordinal==346 || e->ordinal==347) && length>0x10000u-offset?0x10000u-offset:length;
+            uint32_t linear;
+            if(w16_linear32(&h->selectors,(struct w16_address32){offset,(uint16_t)(selector+tile*W16_HUGE_INCREMENT),0},probe,write,&linear) ||
+               !h->ops.probe(h->cookie,linear,probe,write))value=1;
+            length-=probe;offset=0;tile++;
+            if(e->ordinal!=346 && e->ordinal!=347)break;
+        }
+        break;
+    }
     case 152: {unsigned n=0;for(unsigned j=0;j<W16_TASKS_MAX;j++)if((h->tasks[j].flags&W16_TASK_LIVE) && !h->state[j].exiting)n++;value=n;break;}
     /* resource.c AccessResource16: a DOS handle of the module file opened
      * read-only and positioned at the resource; -1 on failure. */
@@ -1647,6 +1732,18 @@ static uint32_t dpmi_descriptor(struct w16_host *h,uint16_t sel,unsigned functio
 }
 /* P3: DPMI 0.9 over this host's LDT and reservations. A 32-bit helper is
  * still part of the same client; it does not create a second DPMI VM. */
+
+/* fx-inst-win16: a Windows 3.x task owns the protected-mode vectors of INT 00h, 02h, 04h, 06h, 07h, 3Eh and 75h:
+ * its TDB keeps them (offsets 26h-4Ah) and the kernel switches them with the task, so one task's handler
+ * (which its C run time restores at exit) is never what another finds with INT 21h/35h. Every other vector is
+ * global. A shared table made the second task restore the first one's stale selector at exit ("Protected mode
+ * interrupt problem", wine-devel 2003-10, https://www.winehq.org/pipermail/wine-devel/2003-October/021164.html;
+ * Matt Pietrek, Windows Internals, the TDB). A new task starts with none set (the default handlers). */
+static uint32_t *vector_slot(struct w16_host *h,unsigned i,unsigned vector) {
+    static const uint8_t owned[7]={0x00,0x02,0x04,0x06,0x07,0x3e,0x75};
+    for(unsigned n=0;n<7;n++)if(owned[n]==vector && i<W16_TASKS_MAX)return &h->state[i].task_vectors[n];
+    return &h->protected_vectors[vector&255];
+}
 static void dpmi(struct w16_host *h,unsigned i) {
     struct ciuki_w32_win16_args *f=&h->state[i].frame;struct w16_task *t=&h->tasks[i];
     uint16_t function=(uint16_t)f->eax,sel=0,rights=0;uint32_t error=0,value=0;
@@ -1731,14 +1828,14 @@ static void dpmi(struct w16_host *h,unsigned i) {
         error=w16_global_realloc(&h->globals,block->handle,(f->ebx&65535u)*16,0,&sel);break;
     }
     case 0x200:case 0x204:
-        value=(function==0x200?h->real_vectors:h->protected_vectors)[f->ebx&255];
+        value=function==0x200?h->real_vectors[f->ebx&255]:*vector_slot(h,i,f->ebx&255);
         if(!value && function==0x204)value=w16_far(h->interrupt_stubs,(uint16_t)((f->ebx&255)*4));
         low(&f->ecx,(uint16_t)(value>>16));low(&f->edx,(uint16_t)value);break;
     case 0x201:case 0x205:
         value=pair(f->ecx,f->edx);
         if(function==0x205 && !w16_frame_code_ok((uint16_t)(value>>16),(uint16_t)value,lookup,&h->selectors))error=87;
         else {
-            (function==0x201?h->real_vectors:h->protected_vectors)[f->ebx&255]=value;
+            if(function==0x201)h->real_vectors[f->ebx&255]=value;else *vector_slot(h,i,f->ebx&255)=value;
             if(function==0x201 && h->bios_ivt) {uint32_t bytes;uint8_t *ivt=w16_global_pointer(&h->globals,h->bios_ivt,&bytes);
                 for(unsigned b=0;b<4;b++)ivt[(f->ebx&255)*4+b]=(uint8_t)(value>>(8*b));}
         }
@@ -1828,10 +1925,18 @@ uint32_t w16_host_event(struct w16_host *h,unsigned i,int *done) {
             uint16_t binding=h->stubs.entries[stub].module_index;
             const char *module=(binding&0x8000u) && (binding&0x3fffu)<h->builtin_count?h->builtins[binding&0x3fffu].name:
                 (binding&0x3fffu) && (binding&0x3fffu)<=W16_MODULES_MAX?h->loader.modules[(binding&0x3fffu)-1].name:"?";
-            if(h->ops.trace)h->ops.trace(h->cookie,module,h->stubs.entries[stub].ordinal,"(undefined dynalink)");
+            /* fx-wormsinst: the record grammar of the kernel's demand log is
+             * token characters only; the old text "(undefined dynalink)" was
+             * rejected there (the trial log showed only `demand op=overflow`)
+             * and the import was never named. The name is now "#ordinal" and
+             * the miss is a lookup-miss record of the module. */
+            if(h->ops.demand)h->ops.demand(h->cookie,module[0]?module:"?",h->stubs.entries[stub].ordinal,0,0);
             return fail(h,i,"win16-undefined-dynalink",127);
         }
         if(e->kind!=W16_EXPORT_STUB)return fail(h,i,"win16-refused-export",127);
+        /* fx-inst-win16: the session is ending (an accepted ExitWindows, below): every other task goes down with it at its
+         * next system call, as the applications of Windows 3.x/9x do when WM_ENDSESSION has been sent. */
+        if(h->session_end && !s->exiting){s->exit_code=0;s->exiting=1;*done=1;return 0;}
         if(h->ops.trace)h->ops.trace(h->cookie,e->module,e->ordinal,e->name);
         /* fx-is5win16: KERNEL.102 DOS3Call is INT 21h (Windows 3.1 SDK:
          * "DOS3Call ... instead of a direct INT 21h"). After its far return
@@ -1875,6 +1980,15 @@ uint32_t w16_host_event(struct w16_host *h,unsigned i,int *done) {
         /* fx-inst-win16: a native service that ended the session (ExitWindowsEx accepted by the shutdown service
          * marks every task `exiting`, as the kernel ends the group) finishes this task at the return. */
         if(s->exiting)*done=1;
+        /* fx-inst-win16: ExitWindows and ExitWindowsExec return only when a task refused to end the session (Windows 3.1
+         * SDK: the call "does not return" once the applications agreed; WM_QUERYENDSESSION is the veto). An accepted
+         * request is the restart the installer asked for (InstallShield 3 finishes with ExitWindows(EW_REBOOTSYSTEM) and
+         * treats a return as a failed restart: it ran its own uninstaller and rolled the installation back before the
+         * desktop restarted the personality). The calling task ends here, as it does when the real system goes down. */
+        if((result&0xffffu) && e->module[0]=='U' && e->module[1]=='S' && e->module[2]=='E' && e->module[3]=='R' && !e->module[4] &&
+           (e->ordinal==7 || e->ordinal==246)) {
+            s->exit_code=0;s->exiting=1;*done=1;h->session_end=1;
+        }
         return 0;
     }
     uint8_t instruction[2];int chained=0;unsigned vector=0;
@@ -1908,8 +2022,8 @@ dos3call:
     }
 interrupt:
     if(vector==0x31){dpmi(h,i);if(!chained)f->eip+=2;return 0;}
-    if(!chained && h->protected_vectors[vector]) {
-        uint32_t target=h->protected_vectors[vector],error=push(h,f,f->eflags,2);
+    if(!chained && *vector_slot(h,i,vector)) {
+        uint32_t target=*vector_slot(h,i,vector),error=push(h,f,f->eflags,2);
         if(!error)error=push(h,f,f->cs,2);
         if(!error)error=push(h,f,f->eip+2,2);
         if(error)return fail(h,i,"win16-interrupt-stack",error);
@@ -1918,10 +2032,10 @@ interrupt:
     if(vector==0x21 && ((f->eax>>8)&255)==0x25) {
         uint32_t target=w16_far(f->ds,(uint16_t)f->edx);
         if(!w16_frame_code_ok(target>>16,(uint16_t)target,lookup,&h->selectors))return fail(h,i,"win16-interrupt-vector",487);
-        h->protected_vectors[f->eax&255]=target;if(!chained)f->eip+=2;return 0;
+        *vector_slot(h,i,f->eax&255)=target;if(!chained)f->eip+=2;return 0;
     }
     if(vector==0x21 && ((f->eax>>8)&255)==0x35) {
-        uint32_t target=h->protected_vectors[f->eax&255];
+        uint32_t target=*vector_slot(h,i,f->eax&255);
         if(!target)target=w16_far(h->interrupt_stubs,(uint16_t)((f->eax&255)*4));f->es=(uint16_t)(target>>16);low(&f->ebx,(uint16_t)target);if(!chained)f->eip+=2;return 0;
     }
     if(vector==0x21 && ((f->eax>>8)&255)==0x4c){s->exit_code=f->eax&255;s->exiting=1;*done=1;return 0;}

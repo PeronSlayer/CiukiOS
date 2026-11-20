@@ -80,6 +80,8 @@ bool fbdev_firmware_ready(void);
 bool fbdev_flip_firmware_ready(void);
 /* fx-q3vbe: black the committed mode (firmware preserved memory, VBE D15). */
 void fbdev_change_clear(void);
+/* fx-sessionr3: withdraw the frame committed inside this change (unproven). */
+int fbdev_change_withdraw(void);
 /* fx-accellost: stop a quarantined accelerator its driver calls recoverable
  * and run the production activation again. Outside every display lock;
  * -EBUSY: the display is owned (mode change, activation, 3D pin), retry. */

@@ -9,6 +9,12 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+/* fx-sessionr2: every durable commit netshare issues goes through fsync();
+ * this definition interposes the C library's for the count. Closes and
+ * configuration saves issue none; only SMB_COM_FLUSH does. */
+#include <sys/syscall.h>
+static unsigned fsyncs;
+int fsync(int fd) { fsyncs++; return (int)syscall(SYS_fsync, fd); }
 static struct ns_config config;
 static struct ns_browser browser;
 static struct ns_session session;
@@ -61,7 +67,12 @@ static void test_files(void)
     const uint8_t eof[8]={3};set_file(h,0x104,eof,8);struct stat st;assert(!stat(native,&st) && st.st_size==3);
     session.serial=(uint16_t)(uid-1);uint16_t wrap=open_file("serial.txt",3,0xc0000000);assert(wrap!=uid && wrap!=tid && wrap!=h);close_file(wrap);
     p=begin(6,1);data("\4serial.txt",12);assert(!run());
-    close_file(h);
+    /* fx-sessionr2: an explicit SMB_COM_FLUSH commits once; the close after
+     * the write commits nothing (write-behind, Samba "sync always = no"). */
+    unsigned synced=fsyncs;
+    p=begin(5,1);put16(p,h);assert(!run() && fsyncs==synced+1);
+    close_file(h);assert(fsyncs==synced+1);
+    puts("PASS fx-sessionr2 write-behind: SMB close issues no durable commit, SMB_COM_FLUSH issues one");
     /* Cross-connection sharing modes must account for both read and write
      * access of a GENERIC_READ|GENERIC_WRITE open. */
     peer.handles[0]=(struct ns_handle){.id=1,.tree=1,.fd=open(native,O_RDWR),.access=0xc0000000,.sharing=7};assert(peer.handles[0].fd>=0);strcpy(peer.handles[0].path,native);
@@ -254,7 +265,8 @@ int main(int argc,char **argv)
     char shared[NS_PATH];snprintf(shared,sizeof(shared),"%s/data",root);assert(!mkdir(shared,0700));
     const char *names[]={"PUBLIC","READONLY","LOCKED","HIDDEN$"};for (unsigned i=0;i<4;i++) { struct ns_share *s=&config.shares[i];s->present=1;s->access=i==1 ? NS_READ : i==2 ? NS_PASSWORD : NS_FULL;strcpy(s->name,names[i]);strcpy(s->path,shared); }
     ns_lm_hash("read",config.shares[2].read_hash);config.shares[2].read_set=1;ns_lm_hash("full",config.shares[2].full_hash);config.shares[2].full_set=1;
-    assert(ns_config_valid(&config));char path[NS_PATH];snprintf(path,sizeof(path),"%s/config",root);assert(!ns_save(path,&config));struct ns_config loaded;assert(!ns_load(path,&loaded) && !memcmp(&loaded,&config,sizeof(config)));
+    assert(ns_config_valid(&config));char path[NS_PATH];snprintf(path,sizeof(path),"%s/config",root);
+    unsigned saves=fsyncs;assert(!ns_save(path,&config));assert(fsyncs==saves); /* fx-sessionr2: write-behind save (record and password list) */struct ns_config loaded;assert(!ns_load(path,&loaded) && !memcmp(&loaded,&config,sizeof(config)));
     loaded.generation--;assert(ns_save(path,&loaded) && errno==EAGAIN);
     char link[NS_PATH],resolved[NS_PATH];snprintf(link,sizeof(link),"%s/data/escape",root);assert(!symlink("/",link));assert(ns_resolve(&config.shares[0],"escape/etc/passwd",resolved,0));unlink(link);
     struct ns_share forbidden={0};strcpy(forbidden.path,"/System//Settings/./Security");assert(ns_resolve(&forbidden,"",resolved,0));
@@ -265,7 +277,7 @@ int main(int argc,char **argv)
     assert(!mkdir(lockpath,0700));owner=fopen(ownerpath,"w");assert(owner);fputs("2147483647\n",owner);fclose(owner);assert(!ns_save(path,&config));
     char legacy[NS_PATH];snprintf(legacy,sizeof(legacy),"%s/legacy.cfg",root);uint8_t *old=malloc(9788);assert(old);memcpy(old,&config,12);put32(old+4,1);memcpy(old+12,(const uint8_t *)&config+24,9788-12);FILE *oldfile=fopen(legacy,"wb");assert(oldfile && fwrite(old,1,9788,oldfile)==9788);fclose(oldfile);free(old);
     assert(!ns_load(legacy,&loaded) && loaded.version==2 && loaded.generation==config.generation+1 && !memcmp(loaded.shares[2].full_hash,config.shares[2].full_hash,16));struct stat migrated;assert(!stat(legacy,&migrated) && migrated.st_size==sizeof(config));
-    puts("PASS sharing configuration: durable save/load, stale-generation conflict, traversal/stream/symlink confinement");
+    puts("PASS sharing configuration: write-behind save/load, stale-generation conflict, traversal/stream/symlink confinement");
     ns_session_init(&session,challenge);uint8_t *p=begin(0x72,0);(void)p;data("\2NT LM 0.12",12);assert(!run() && output[32]==17);
     p=begin(0x73,13);p[0]=255;assert(!run());uid=get16(output+28);assert(uid);
     test_names();test_files();test_rap();test_round2(root);test_unicode_and_chain();test_legacy();test_unicode_and_chain();test_print(root);

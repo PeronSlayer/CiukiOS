@@ -738,9 +738,14 @@ static bool pending(void *arg)
          * Reporting it pending made the wait return at once, so vm-cdaudio spun
          * without yielding and starved vm-cdread, the desktop and the serial
          * log (QEMU: closing DOOM hung the system after "cdaudio close"). */
+        /* fx-sessionr2 (audit of the same class): a play/stop request or a
+         * drive change before vm-cdread finished the scan is no work either:
+         * service_slot returns at "!scanned" without consuming it, the wait
+         * returned at once and vm-cdaudio spun, starving vm-cdread (same
+         * priority), whose scan end wakes svc.wake (scan_slot). */
         if (s->used && ((s->closing && s->released && !s->reader_busy) || s->ev_count ||
-                        s->want_seq != s->have_seq || (s->scanned && !s->disc_seq))) return true;
-        if (s->used && s->disc_seq && drive.seq != s->source_seq) return true;
+                        (s->scanned && (s->want_seq != s->have_seq || !s->disc_seq)))) return true;
+        if (s->used && s->scanned && s->disc_seq && drive.seq != s->source_seq) return true;
     }
     return false;
 }

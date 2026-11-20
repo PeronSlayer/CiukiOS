@@ -47,8 +47,8 @@ int ciuki_devices(struct ciuki_devices_info *info);
 #ifdef __i386__
 #include "../sysrecovery/recovery.h"   /* sec-user-06: rc_backup for the self-test */
 #include "selftest_frames.h"            /* fx-selftest2: the display figures of the self-test */
-#include "areatest_desk.h"               /* fx-area-selftest */
 #endif
+#include "areatest_desk.h"               /* fx-area-selftest: weak, so host builds see NULL (as client.c includes it) */
 #include "l10n.h"                       /* fx-l10n: the session UI language for children */
 #include "welcome_policy.h"               /* fx-bc-ux1: launch arguments of Welcome's buttons */
 #include <ciuki/runtime.h>
@@ -247,8 +247,12 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
      * refuses frames (hidden console, full-screen session); its frames
      * would only wake the loop for another refused retry. */
     if (!d->v3_lease_state && !desk_display_refused(d) && d->pointer_next) loop_deadline(now,d->pointer_next,&wait);
-    if (!d->v3_lease_state && d->animation.active)
-        loop_deadline(now,d->animation.started+(d->animation.step+1)*25000000ull,&wait);
+    /* fx-deskmotion: one outline position per refresh while it runs, on the
+     * animation's own clock (desk_animation_tick). */
+    if (!d->v3_lease_state && d->animation.active) {
+        uint64_t age=now>d->animation.started ? now-d->animation.started : 0;
+        loop_deadline(now,d->animation.started+(age/DESK_FRAME_NS+1)*DESK_FRAME_NS,&wait);
+    }
     if (!d->v3_lease_state) for(unsigned k=0;k<d->pointer_trail_count;k++)loop_deadline(now,d->pointer_trail[k].until,&wait);
     reason=PAUSE_TIMER;
     if (d->shell && !d->sh.gate && !d->power.state && input_settings_retry_ns)
@@ -3584,6 +3588,8 @@ struct links_worker {
     pthread_cond_t changed;
     int session_start;
     int scan_requested, games_requested, scanning, launch_requested, launch_busy, completed, result;
+    int mail_done, mail_result, mail_native;   /* fx-gap61 axr3: a File > Send finished; mail_native: CiukiOS Mail takes mail_file */
+    char mail_file[260];
     unsigned save_requested, save_game, save_busy, save_done, save_operation;
     int save_result;
     struct ciuki_dosvm_command save_command;
@@ -3630,10 +3636,14 @@ static int links_profile_update(struct desktop *d)
     if (!w) return 1;
     if (du_mailbox_trylock(&w->mutex,&d->mailbox_retry)) return 0;
     if (w->scanning || w->launch_requested || w->launch_busy || w->save_requested || w->save_busy || w->edit_requested || w->edit_busy || w->edit_done) { pthread_mutex_unlock(&w->mutex); return 0; }
+    /* deskicons: the same profile again (a theme, language or session event) keeps the shortcuts and their
+     * icons on screen; the scan is asked for and replaces them when it has finished. */
+    int same=w->count && !strcmp(w->profile_programs,d->sh.profile.programs);
     snprintf(w->profile_programs,sizeof(w->profile_programs),"%s",d->sh.profile.programs);
-    w->count=0; w->scanned_ns=0; w->scan_requested=1;
+    if (!same) w->count=0;
+    w->scanned_ns=0; w->scan_requested=1;
     pthread_cond_signal(&w->changed); pthread_mutex_unlock(&w->mutex);
-    d->v3_link_count=0;
+    if (!same) d->v3_link_count=0;
     return 1;
 }
 /* Render-owned snapshot: worker writes never race a paint using these pixels. */
@@ -3692,8 +3702,17 @@ __attribute__((noinline)) static void links_scan_once(struct links_worker *w, in
     memset(w->scratch_icon_valid,0,sizeof(w->scratch_icon_valid));
     memset(w->scratch_fallbacks,0,sizeof(w->scratch_fallbacks));
     for(unsigned k=0;k<s.count;k++)
-        w->scratch_icon_valid[k]=(unsigned char)desk_shortcut_icon_load(w->scratch[k].source,w->scratch_icons[k],
+        w->scratch_icon_valid[k]=(unsigned char)desk_shortcut_icon_load(w->scratch[k].source,w->scratch_stamps[k].mtime,w->scratch_icons[k],
                                                                           w->scratch_fallbacks[k],sizeof(w->scratch_fallbacks[k]));
+    /* deskicons: a shortcut whose icon could not be had in this scan (its program is being written, the
+     * extraction is busy) keeps the one the previous scan published for the same file. */
+    pthread_mutex_lock(&w->mutex);
+    for(unsigned k=0;k<s.count;k++) if(!w->scratch_icon_valid[k])
+        for(unsigned j=0;j<w->count;j++) if(w->icon_valid[j] && !strcmp(w->published[j].source,w->scratch[k].source)) {
+            memcpy(w->scratch_icons[k],w->icons[j],sizeof(w->scratch_icons[k]));
+            w->scratch_icon_valid[k]=1;break;
+        }
+    pthread_mutex_unlock(&w->mutex);
     for (unsigned k=0;k<s.count;k++) if (!w->scratch[k].launch.target_type)
         fm_link_identity(fm_native_vfs(),&w->scratch[k].launch);
     w->dos_scratch_count=dosbox_profile_hotkeys(w->dos_scratch,DESK_DOS_HOTKEYS);
@@ -3819,6 +3838,23 @@ static int links_edit_once(struct links_worker *w)
     free(old);
     return result;
 }
+/* fx-gap61 axr3: File > Send of Paint and WordPad. Windows 98 calls MAPISendDocuments on the default MAPI client; here that is the
+ * Software\Clients\Mail client Files' Send To uses (fm_mail_send), and CiukiOS Mail when none is registered. 0 started, native=1 for
+ * CiukiOS Mail, -errno on failure. */
+static int mail_send_once(const char *file,int *native)
+{
+    struct desk_launch_record *r=malloc(sizeof(*r)); char *draft=malloc(FM_PATH),folder[256];
+    if(!r || !draft) { free(r); free(draft); return -ENOMEM; }
+    const char *dir=profile_data(folder,sizeof(folder),"CiukiOS/Outgoing",1);
+    if(!dir)dir=profile_temp();
+    int e=fm_mail_send(fm_native_vfs(),file,dir,r,draft,NULL);
+    if(e==FM_MAIL_SEND_NATIVE) { *native=1; e=0; }
+    else if(!e) {
+        e=ciuki_win32_shell_launch_origin(r,0);   /* as Files' Send To (shell-open): no AutoPlay origin */
+        if(e<0)(void)unlink(draft); else e=0;
+    }
+    free(r); free(draft); return e;
+}
 static void *links_thread(void *arg)
 {
     desk_worker_role("links");
@@ -3877,6 +3913,12 @@ static void *links_thread(void *arg)
             pthread_mutex_lock(&w->mutex);
             w->browse_count=count; w->browse_error=error; w->browse_busy=0; w->browse_done=1;
             pthread_mutex_unlock(&w->mutex); desk_wake(w->desktop);
+        } else if (launch==5) {
+            /* fx-gap61 axr3: File > Send. The registered mail client gets the draft off the event loop; no client: CiukiOS Mail. */
+            int native=0, result=mail_send_once(path,&native);
+            pthread_mutex_lock(&w->mutex);
+            w->mail_result=result; w->mail_native=native; snprintf(w->mail_file,sizeof(w->mail_file),"%s",path);
+            w->mail_done=1; w->launch_busy=0; pthread_mutex_unlock(&w->mutex); desk_wake(w->desktop);
         } else if (launch) {
             w->resolve_deadline=monotonic()+UINT64_C(3000000000);
             struct fm_link_resolution resolution={.cancelled=link_cancelled,.accept=link_repair_accept,.ctx=w};
@@ -4038,6 +4080,21 @@ static int run_submit(struct desktop *d,const char *command)
     else { d->launch_run_until=d->now_ns+5000000000ull; desk_cursor_update(d); strcpy(w->run_command,command); w->run_requested=1; pthread_cond_signal(&w->changed); }
     pthread_mutex_unlock(&w->mutex); return result;
 }
+/* fx-gap61 axr3 (d->mail_send): queue the worker's File > Send, or start CiukiOS Mail at once when there is no worker. */
+static int mail_send_path(struct desktop *d,const char *file)
+{
+    if (!file || file[0]!='/' || strlen(file)>150) return -EINVAL;
+    struct links_worker *w=links_worker;
+    if (!w) {
+        char argument[DESK_ARG_MAX+1]; snprintf(argument,sizeof(argument),"--attach=%s",file);
+        return desk_task_launch(d,"mail",argument);
+    }
+    if (pthread_mutex_trylock(&w->mutex)) return -EBUSY;
+    int e=0;
+    if (w->launch_requested || w->launch_busy || w->completed || w->mail_done) e=-EBUSY;
+    else { strcpy(w->source,file); w->launch_requested=5; __atomic_store_n(&w->cancel_launch,0,__ATOMIC_RELEASE); pthread_cond_signal(&w->changed); }
+    pthread_mutex_unlock(&w->mutex); return e;
+}
 static int shell_open_path(struct desktop *d,const char *path)
 {
     (void)d;
@@ -4085,7 +4142,7 @@ static void links_start(struct desktop *d)
     du_file_icon_registry=fm_registry_get;
     if (pthread_create(&w->thread,NULL,links_thread,w)) { pthread_cond_destroy(&w->changed); pthread_mutex_destroy(&w->mutex); free(w); return; }
     links_worker=w;
-    d->cancel_link=link_cancel;d->repair_link=link_repair_answer;d->install_program=install_program; d->open_path=shell_open_path;
+    d->cancel_link=link_cancel;d->repair_link=link_repair_answer;d->install_program=install_program; d->open_path=shell_open_path; d->mail_send=mail_send_path;
     fm_registry_exchange=desk_w32_exchange;
     d->v3_links_list=links_snapshot; d->v3_link_read=link_cached; d->v3_launch=link_launch_async;
     d->v3_link_save=link_save_async;d->v3_link_icon=link_icon_cached;
@@ -4115,6 +4172,8 @@ static void links_service(struct desktop *d)
         pthread_cond_signal(&w->changed);
     }
     int edit_done=w->edit_done,edit_result=w->edit_result;w->edit_done=0;
+    int mail_done=w->mail_done,mail_result=w->mail_result,mail_native=w->mail_native;char mail_file[260];
+    if(mail_done){snprintf(mail_file,sizeof(mail_file),"%s",w->mail_file);w->mail_done=0;}
     int completed=w->completed, result=w->result; w->completed=0;
     unsigned repair_result=w->repair_result;
     int repair_question=w->repair_question==1;
@@ -4180,6 +4239,17 @@ static void links_service(struct desktop *d)
         if(edit_result<0)desk_shell_notice(d,_("Shortcut Properties"),_("The shortcut could not be saved. Check that the file is still available and writable."),1);
     }
     if (save_done) desk_game_data_result(d,save_game,save_op,save_result,&save_command);
+    if (mail_done) {
+        if (mail_native) {
+            char argument[DESK_ARG_MAX+1]; snprintf(argument,sizeof(argument),"--attach=%s",mail_file);
+            desk_launch_origin(d,DESK_LAUNCH_CLIENT,NULL);
+            mail_result=desk_task_launch(d,"mail",argument);
+            memset(&d->launch_request,0,sizeof(d->launch_request));
+        }
+        if (mail_result<0) desk_shell_notice(d,_("Send"),mail_result==-ENOTSUP ?
+            _("The default mail program has neither a draft command nor a Simple MAPI library. Install or repair its mail integration.") :
+            _("The document could not be sent. Check the default mail program and try again."),1);
+    }
     /* The worker may publish a PE after this turn's Win32 poll. Transfer
      * feedback before removing preparation, without a one-frame gap. */
     if (((completed && result>=0) || (run_done && run_result>=0)) && d->launch_presented)
@@ -4195,6 +4265,7 @@ static void links_service(struct desktop *d)
 }
 /* fx-exeicons: the own-icon worker wakes the desktop when it published. */
 static void icons_wake(void *ctx) { desk_wake(ctx); }
+#define DESK_ICON_CACHE_PATH "/Windows/ShellIconCache"   /* deskicons: the Windows 98 name of the shell icon cache */
 static int browser_fixture_services_start(struct desktop *d)
 {
     /* The browser's saved-file Open uses Files -> shell-open -> the normal
@@ -4215,6 +4286,12 @@ static void shell_discovery_start(struct desktop *d, int gate)
     else users_profile(&d->sh.profile,"",0,0);
     if (!gate) session_folders(&d->sh.profile);
     if (!gate) {
+        /* deskicons (Windows 98's ShellIconCache): the persistent icon cache is read before the first frame, so
+         * the desktop and the Start menu already have every icon they had when the session ended. */
+        uint64_t cache_begin=monotonic();
+        int cached=du_file_icons_cache_load(DESK_ICON_CACHE_PATH);
+        fprintf(stderr,"[desktop] icon-cache start entries=%d state=%s ms=%llu\n",cached<0 ? 0 : cached,cached>0 ? "warm" : "cold",
+                (unsigned long long)((monotonic()-cache_begin)/1000000ull));
         if (du_file_icons_start(icons_wake,d)) fprintf(stderr,"[desktop] icon worker unavailable\n");
         desk_w32_start(d);
         links_start(d); d->v3_lease=win32_lease; d->v3_lease_poll=desk_w32_presenter_poll;
@@ -4768,6 +4845,8 @@ int main(int argc, char **argv)
             /* fx-deskaccel: what the drag cost the 2D backend (accel_backend.c). */
             if (n && desk_accel_record_line && (n=desk_accel_record_line(d,line,sizeof(line)))>0)
                 (void)write(STDERR_FILENO,line,(size_t)n);
+            /* fx-deskmotion: one record per finished window animation. */
+            if ((n=desk_animation_line(d,line,sizeof(line)))>0) (void)write(STDERR_FILENO,line,(size_t)n);
         }
         /* The controller hashes the framebuffer during this report: send it
          * only after the checkpoint frame has been presented completely. */

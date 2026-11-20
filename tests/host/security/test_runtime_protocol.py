@@ -84,3 +84,18 @@ class RuntimeProtocolTests(unittest.TestCase):
                 print(result.stdout, end='')
                 self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
                 self.assertIn('sec-runtime1 real peers: PASS', result.stdout)
+
+    def test_registry_account_cache(self):
+        # fx-sessionr2: machine.sid once per service life, the profile per
+        # (uid, account generation), the account check on every request.
+        program = OUT / 'registry_accounts_cache'
+        subprocess.run(['clang', '-std=c17', '-D_GNU_SOURCE', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-Wno-macro-redefined', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-I'+str(ROOT/'src/kernel/include'), '-I'+str(ROOT/'sdk/win32/include'),
+                        '-idirafter', str(ROOT/'sdk/sysroot-overlay/include'),
+                        str(ROOT/'tests/host/security/registry_accounts_cache_test.c'),
+                        str(ROOT/'src/kernel/lib/sha256.c'), '-o', str(program)], check=True, env=self.env)
+        result = subprocess.run([str(program)], capture_output=True, text=True, env=self.env, timeout=60)
+        print(result.stdout, end='')
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        self.assertEqual(result.stdout.count('PASS registry cache:'), 3)

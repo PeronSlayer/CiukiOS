@@ -559,7 +559,12 @@ static int lfn_service(struct dfv2_ifs *s,struct dfv2_call *k) {
     if (sub==0x41) return lfn_delete(s,k,name,g);
     if (sub==0xa0) {
         struct fs_ro_volume *ro=t->vfs->ro_volumes[s->view[g].drive];
-        const char *fs=t->vfs->volumes[s->view[g].drive] ? "FAT" :
+        /* Windows 98 names a FAT32 volume "FAT32" (lead decision, fx-inst-win16 round 3; Microsoft's Win32 SDK page
+         * "Interrupt 21h Function 71A0h" says the buffer receives the file system name, and the Windows 98 Resource
+         * Kit ch. 10 names FAT32 as that volume type); the native dos_file personality answers the same
+         * (71A0h in dos_file_lfn.inc). */
+        const struct fat_volume *fv=t->vfs->volumes[s->view[g].drive];
+        const char *fs=fv ? (fv->type==32 ? "FAT32" : "FAT") :
             ro && ro->ops && !strncmp(ro->ops->name,"ntfs",5) ? "NTFS" : "CDFS";
         unsigned n=(unsigned)strlen(fs)+1;
         if (k->cx<n) return IFS_DOS(24);

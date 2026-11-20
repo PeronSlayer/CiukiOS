@@ -229,6 +229,8 @@ _Static_assert(sizeof(ADRPARM) == 72, "ADRPARM is 72 bytes on i386");
 #define MAPI_DIALOG 0x00000008u
 #define WAB_VCARD_FILE 0x00000000u
 #define WAB_VCARD_STREAM 0x00000001u
+#define WABOBJECT_LDAPURL_RETURN_MAILUSER 0x00000001u   /* fx-gap61 round 4: mingw-w64 wabapi.h */
+#define MAPI_E_NETWORK_ERROR ((HRESULT)0x80040115)       /* Wine mapicode.h */
 
 /* Result codes (wabcode.h, Wine mapicode.h). */
 #define S_OK ((HRESULT)0)

@@ -14,6 +14,9 @@ void desk_areatest_poll(struct desktop *);
 /* launch_bind: 1 exactly once for the areatest launch the watcher started
  * (that client becomes `selftest`), else 0. */
 int desk_areatest_claim(const char *program);
+struct at_request;
+/* Starts /Programs/areatest with the request on argv (atfix). */
+int desk_areatest_start(struct desktop *, const struct at_request *);
 /* DESK_AREATEST from client index i (protocol.h). */
 void desk_areatest_request(struct desktop *, int i, const struct desk_packet *);
 /* The LAUNCH of a selftest client: "shell-open" with an absolute path opens
@@ -27,6 +30,7 @@ void desk_areatest_frames_answer(struct desktop *, const char *line, size_t leng
 /* Weak: host builds of client.c/desktop.c without this file see NULL. */
 #pragma weak desk_areatest_poll
 #pragma weak desk_areatest_claim
+#pragma weak desk_areatest_start
 #pragma weak desk_areatest_request
 #pragma weak desk_areatest_launch
 #pragma weak desk_areatest_frames_pending

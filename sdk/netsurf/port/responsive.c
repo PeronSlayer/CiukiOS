@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT
  * fx-nsresponsive: UI turn costs and the background priority step (responsive.h). */
+#include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 #include "budget.h"
@@ -14,7 +15,7 @@ static enum ciuki_turn_phase current = CIUKI_TURN_WAIT;
 static uint64_t phase_start;
 static uint64_t phase_ns[CIUKI_TURN_PHASES];
 
-/* The layout budget clock (budget.c): CPU time on the host when
+/* The layout budget clock (budget.c): the UI thread's CPU time on the host when
  * CIUKI_NETSURF_CPU_CLOCK=1, the monotonic clock otherwise. */
 static uint64_t now(void)
 {
@@ -22,7 +23,8 @@ static uint64_t now(void)
 #ifdef CIUKI_HOST
     static int cpu_clock = -1;
     if (cpu_clock < 0) { const char *e = getenv("CIUKI_NETSURF_CPU_CLOCK"); cpu_clock = e && *e == '1'; }
-    if (clock_gettime(cpu_clock ? CLOCK_PROCESS_CPUTIME_ID : CLOCK_MONOTONIC, &t)) return 0;
+    /* The UI thread's own CPU time (budget.c): not the background compiler's. */
+    if (clock_gettime(cpu_clock ? CLOCK_THREAD_CPUTIME_ID : CLOCK_MONOTONIC, &t)) return 0;
 #else
     if (clock_gettime(CLOCK_MONOTONIC, &t)) return 0;
 #endif
@@ -65,6 +67,90 @@ const char *ciuki_turn_phase_name(enum ciuki_turn_phase phase)
     return (unsigned)phase < CIUKI_TURN_PHASES ? names[phase] : "?";
 }
 
+/* Work by kind (responsive.h): a stack of the kinds entered, the time of
+ * the last switch, the running turn's split and the process totals. */
+#define WORK_DEPTH 16u
+static enum ciuki_work work_stack[WORK_DEPTH];
+static unsigned work_depth;
+static uint64_t work_since;
+static uint64_t turn_work[CIUKI_WORK_KINDS];
+uint64_t ciuki_work_total_ns[CIUKI_WORK_KINDS];
+struct ciuki_turn_record ciuki_turn_top[CIUKI_TURN_TOP];
+
+const char *ciuki_work_name(enum ciuki_work kind)
+{
+    static const char *const names[CIUKI_WORK_KINDS] = { "js", "html", "css", "box", "layout", "image", "tls" };
+    return (unsigned)kind < CIUKI_WORK_KINDS ? names[kind] : "?";
+}
+static enum ciuki_work work_top(unsigned depth);
+static void work_charge(uint64_t t)
+{
+    if (work_depth && t >= work_since) {
+        enum ciuki_work top = work_top(work_depth);
+        uint64_t spent = charged(t - work_since);
+        turn_work[top] += spent;
+        ciuki_work_total_ns[top] += spent;
+    }
+    work_since = t;
+}
+static enum ciuki_work work_top(unsigned depth)
+{
+    return work_stack[(depth < WORK_DEPTH ? depth : WORK_DEPTH) - 1];
+}
+unsigned ciuki_work_enter(enum ciuki_work kind)
+{
+    unsigned depth = work_depth;
+    if ((unsigned)kind >= CIUKI_WORK_KINDS) return depth;
+    if (!depth || work_top(depth) != kind) work_charge(now());
+    if (depth < WORK_DEPTH) work_stack[depth] = kind;
+    work_depth = depth + 1;
+    return depth;
+}
+void ciuki_work_leave_to(unsigned depth)
+{
+    if (depth >= work_depth) return;
+    /* Charge only when the kind on top changes. */
+    if (!depth || depth > WORK_DEPTH || work_top(depth) != work_top(work_depth)) work_charge(now());
+    work_depth = depth;
+}
+void ciuki_work_leave(enum ciuki_work kind)
+{
+    if (!work_depth) return;
+    if (work_depth > WORK_DEPTH) { ciuki_work_leave_to(work_depth - 1); return; }
+    /* Normally the top; an unbalanced inner kind is closed with it. */
+    for (unsigned i = work_depth; i-- > 0;)
+        if (work_stack[i] == kind) { ciuki_work_leave_to(i); return; }
+}
+int ciuki_work_format(char *buf, unsigned size, const uint64_t work_ns[CIUKI_WORK_KINDS])
+{
+    unsigned used = 0;
+    if (!size) return 0;
+    buf[0] = 0;
+    for (unsigned k = 0; k < CIUKI_WORK_KINDS; k++) {
+        int n = snprintf(buf + used, size - used, " %s_us=%llu", ciuki_work_name(k), (unsigned long long)(work_ns[k] / 1000u));
+        if (n < 0 || (unsigned)n >= size - used) { buf[used] = 0; return (int)used; }
+        used += (unsigned)n;
+    }
+    return (int)used;
+}
+uint64_t ciuki_turn_phase_elapsed_ns(void)
+{
+    if (current == CIUKI_TURN_WAIT) return 0;
+    uint64_t t = now();
+    return t >= phase_start ? charged(t - phase_start) : 0;
+}
+static void keep_top(uint64_t ns)
+{
+    unsigned slot = CIUKI_TURN_TOP;
+    for (unsigned i = 0; i < CIUKI_TURN_TOP; i++)
+        if (ns > ciuki_turn_top[i].ns) { slot = i; break; }
+    if (slot == CIUKI_TURN_TOP) return;
+    for (unsigned i = CIUKI_TURN_TOP - 1; i > slot; i--) ciuki_turn_top[i] = ciuki_turn_top[i - 1];
+    ciuki_turn_top[slot].ns = ns;
+    for (unsigned p = 0; p < CIUKI_TURN_PHASES; p++) ciuki_turn_top[slot].phase_ns[p] = phase_ns[p];
+    for (unsigned k = 0; k < CIUKI_WORK_KINDS; k++) ciuki_turn_top[slot].work_ns[k] = turn_work[k];
+}
+
 static uint64_t turn_ns;
 static void close_phase(uint64_t t)
 {
@@ -88,16 +174,25 @@ void ciuki_turn_input_read(void)
 {
     uint64_t t = now();
     close_phase(t);
+    work_charge(t);
+    /* A kind cannot span turns; an unbalanced enter ends here. */
+    work_depth = 0;
     if (turn_ns) {
         ciuki_turns.turns++;
+        ciuki_turns.busy_ns += turn_ns;
         if (turn_ns > CIUKI_TURN_LONG_NS) {
-            /* Trial evidence: the first long turns of the process, by phase. */
-            if (++ciuki_turns.long_turns <= CIUKI_TURN_RECORDS)
-                ciuki_log_line("[netsurf] turn long us=%llu pump_us=%llu schedule_us=%llu input_us=%llu redraw_us=%llu present_us=%llu",
+            /* Trial evidence: the first long turns of the process, by phase
+             * and by kind of work. */
+            if (++ciuki_turns.long_turns <= CIUKI_TURN_RECORDS) {
+                char work[160];
+                ciuki_work_format(work, sizeof(work), turn_work);
+                ciuki_log_line("[netsurf] turn long us=%llu pump_us=%llu schedule_us=%llu input_us=%llu redraw_us=%llu present_us=%llu%s",
                     (unsigned long long)(turn_ns / 1000u), (unsigned long long)(phase_ns[CIUKI_TURN_PUMP] / 1000u),
                     (unsigned long long)(phase_ns[CIUKI_TURN_SCHEDULE] / 1000u), (unsigned long long)(phase_ns[CIUKI_TURN_INPUT] / 1000u),
-                    (unsigned long long)(phase_ns[CIUKI_TURN_REDRAW] / 1000u), (unsigned long long)(phase_ns[CIUKI_TURN_PRESENT] / 1000u));
+                    (unsigned long long)(phase_ns[CIUKI_TURN_REDRAW] / 1000u), (unsigned long long)(phase_ns[CIUKI_TURN_PRESENT] / 1000u), work);
+            }
         }
+        keep_top(turn_ns);
         if (turn_ns > ciuki_turns.max_ns) {
             ciuki_turns.max_ns = turn_ns;
             enum ciuki_turn_phase top = CIUKI_TURN_PUMP;
@@ -107,6 +202,7 @@ void ciuki_turn_input_read(void)
     }
     turn_ns = 0;
     for (unsigned p = 0; p < CIUKI_TURN_PHASES; p++) phase_ns[p] = 0;
+    for (unsigned k = 0; k < CIUKI_WORK_KINDS; k++) turn_work[k] = 0;
     current = CIUKI_TURN_INPUT;
     phase_start = t;
     step(false);

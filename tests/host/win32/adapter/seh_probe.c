@@ -281,6 +281,41 @@ static void body6(void) {
     failed = failed ? failed : 602;
 }
 
+/* 7 (w32crash): after deep calls left non-zero bytes on the stack, the
+ * CONTEXT a raise hands to a handler carries zero debug registers (Windows
+ * builds it from the trap frame with the thread's real Dr0-Dr7; a debugger
+ * is absent). CiukiOS's RtlRaiseException filled only the named parts and
+ * the kernel refused the stack garbage in Dr0-Dr7 on the continue (trial
+ * upd12f: Windows program error c000000d). */
+static __attribute__((noinline)) void dirty_stack(void) {
+    volatile unsigned char junk[2048];
+    for (U32 i = 0; i < sizeof(junk); i++)
+        junk[i] = (unsigned char)(0xa5 ^ i);
+}
+static U32 __cdecl h7(struct rec *r, struct reg *f, unsigned char *c, void *d) {
+    (void)f;
+    (void)d;
+    calls++;
+    CHECK(r->code == 0xe0000007, 701);
+    for (U32 i = 1; i <= 6; i++)
+        CHECK(((U32 *)c)[i] == 0, 702);
+    return CONTINUE_EXECUTION;
+}
+static __attribute__((noinline)) void raise7(void) {
+    struct rec r = {0xe0000007, 0, 0, 0, 0, {0}};
+    RtlRaiseException(&r);
+}
+static int test7(void) {
+    struct reg f = {fs0(), (void *)h7};
+    set_fs0(&f);
+    calls = 0;
+    dirty_stack();
+    raise7();
+    set_fs0(f.prev);
+    CHECK(calls == 1, 703);
+    return 0;
+}
+
 int entry(void) {
     struct reg *top = fs0();
     void *teb = NtCurrentTeb();
@@ -312,6 +347,9 @@ int entry(void) {
     CHECK(guarded(body6, h6) == 7, 603);
     CHECK(nested_inner_flags == (0x80000000u | 0x10), 604);
     CHECK(nested_outer_flags == 0x80000000u, 605);
+    if (failed)
+        return failed;
+    test7();
     CHECK(fs0() == top, 900);
     return failed;
 }

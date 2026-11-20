@@ -36,6 +36,14 @@ void backlight_reset(void)
     irq_restore(f);
 }
 
+static void log_method(const struct backlight_method *m)
+{
+    klog("[backlight] method=%s levels=%u min=%u max=%u ac=%u battery=%u set=%u hotkeys=%u reversed=%u no_ac_battery=%u unordered=%u truncated=%u",
+         name(m->method), m->levels.count, m->levels.level[0], m->levels.level[m->levels.count - 1],
+         m->levels.ac, m->levels.battery, !!(m->flags & CIUKI_BACKLIGHT_CAN_SET), !!(m->flags & CIUKI_BACKLIGHT_HOTKEYS),
+         m->levels.reversed, m->levels.no_ac_battery, m->levels.unordered, m->levels.truncated);
+}
+
 int backlight_register(const struct backlight_method *m)
 {
     if (!m || (m->method != CIUKI_BACKLIGHT_ACPI && m->method != CIUKI_BACKLIGHT_THINKPAD) ||
@@ -54,11 +62,24 @@ int backlight_register(const struct backlight_method *m)
     }
     irq_restore(f);
     if (e) { klog("[backlight] method=%s refused reason=busy owner=%s", name(m->method), name(method.method)); return e; }
-    klog("[backlight] method=%s levels=%u min=%u max=%u ac=%u battery=%u set=%u hotkeys=%u reversed=%u no_ac_battery=%u unordered=%u truncated=%u",
-         name(m->method), m->levels.count, m->levels.level[0], m->levels.level[m->levels.count - 1],
-         m->levels.ac, m->levels.battery, !!(m->flags & CIUKI_BACKLIGHT_CAN_SET), !!(m->flags & CIUKI_BACKLIGHT_HOTKEYS),
-         m->levels.reversed, m->levels.no_ac_battery, m->levels.unordered, m->levels.truncated);
+    log_method(m);
     return 0;
+}
+
+int backlight_enable_set(uint32_t which, int (*request)(void *, uint32_t), void *ctx)
+{
+    if (!request) return -EINVAL;
+    uint32_t f = irq_save();
+    int e = !registered || method.method != which ? -ENOENT : 0;
+    struct backlight_method now = method;
+    if (!e && !(method.flags & CIUKI_BACKLIGHT_CAN_SET)) {
+        method.request = request; method.ctx = ctx; method.flags |= CIUKI_BACKLIGHT_CAN_SET;
+        record.flags |= CIUKI_BACKLIGHT_CAN_SET; record.sequence++;
+        now = method;
+    } else if (!e) e = -EALREADY;
+    irq_restore(f);
+    if (!e) log_method(&now);
+    return e;
 }
 
 void backlight_unregister(uint32_t which)

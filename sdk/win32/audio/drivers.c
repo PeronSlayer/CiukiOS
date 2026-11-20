@@ -69,6 +69,15 @@ uintptr_t W32API OpenDriver(const WCHAR *name,const WCHAR *section,intptr_t para
     }
     lock();d->state=2;unlock();return token;
 }
+/* OpenDriverA: the ANSI entry of OpenDriver (Wine 10.0 dlls/winmm/driver.c OpenDriverA widens both strings
+ * with MultiByteToWideChar(CP_ACP) and calls OpenDriver; byte-to-UTF-16 widening is the CP_ACP result for
+ * the ASCII and Latin-1 names a Windows 98 driver path uses). A longer name than 259 characters fails. */
+uintptr_t W32API OpenDriverA(const char *name,const char *section,intptr_t parameter)
+{
+    (void)section;WCHAR wide[260];if(!name)return 0;
+    unsigned i=0;for(;name[i];i++) {if(i>=259)return 0;wide[i]=(unsigned char)name[i];}
+    wide[i]=0;return OpenDriver(wide,NULL,parameter);
+}
 intptr_t W32API SendDriverMessage(uintptr_t token,uint32_t message,uintptr_t p1,uintptr_t p2)
 {
     lock();struct driver *d=find(token);if(!d || d->state!=2) {unlock();return 0;}

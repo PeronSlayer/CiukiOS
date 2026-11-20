@@ -19,6 +19,12 @@ Host evidence for docs/directives/fx-nsresponsive.md:
 * The pointer/input latency bound is the kernel's: tests/host/
   scheduler_priorities_test.c raw_input_test (run by test_kernel_latency.py)
   replays the T23 page load with and without the raw-input reader boost.
+* LoadTurnTests (round 3, T23 da2b6d17): the "[netsurf] work", "jscache" and
+  "turn top" exit records split the longest turns by kind of work; a 790 KB
+  module batch (the 1,264 ms T23 turn) is compiled on the background worker
+  and the start page reads the prewarmed web.js; CIUKI_NETSURF_JS_CACHE=0 is
+  the negative control. JsBytecodeTests run js_bytecode_test.c (cache keys,
+  line numbers, toString, jobs, joins, budget) under ASan/UBSan.
 * ContextMenuTests build sdk/netsurf/port/context_menu.c with the toolkit and
   check every hit combination, keyboard and pointer interaction and rendered
   frames, in English and Italian.
@@ -374,6 +380,160 @@ class ScrollFrameTests(unittest.TestCase):
                 self.skipTest("ignored Wikipedia capture unavailable (build/codex/wiki)")
             kinds, layouts = self.bench(page)
             self.check("Wikipedia capture", kinds, layouts)
+
+
+def module_batch(target):
+    """A script shaped like a MediaWiki load.php module batch (mw.loader.implement
+    of many small modules); T23 da2b6d17 received one of 791 KB before the
+    1,264 ms turn."""
+    out = ["(function(){var mw=window.mw||(window.mw={loader:{impl:{},implement:function(n,f){this.impl[n]=f;}}});"]
+    i, size = 0, len(out[0])
+    while size < target:
+        body = (f'mw.loader.implement("ext.module{i}@{i * 7919 % 65536:04x}",function($,jQuery,require,module){{'
+                f'var cfg={{name:"module{i}",enabled:true,limit:{i % 97},items:["a{i}","b{i}","c{i}"]}};'
+                f'function init{i}(root){{var nodes=[];for(var k=0;k<cfg.limit;k++){{nodes.push({{id:"n"+k,text:"item "+k,'
+                f'pattern:/^module{i}-[a-z0-9]+$/i}});}}return nodes.filter(function(n){{return n.id.length>1;}});}}'
+                f'function render{i}(list){{return list.map(function(n){{return "<li>"+n.text+"</li>";}}).join("");}}'
+                f'var api{i}={{init:init{i},render:render{i},version:"1.{i}",describe:function(){{return "Module {i}: '
+                + "lorem ipsum dolor sit amet " * 6 + f'";}}}};module.exports=api{i};}});\n')
+        out.append(body)
+        size += len(body)
+        i += 1
+    out.append("})();document.title='modules '+Object.keys(mw.loader.impl).length;")
+    return "".join(out)
+
+
+def work_records(text):
+    work = re.search(r"\[netsurf\] work (.*)", text)
+    cache = re.search(r"\[netsurf\] jscache (.*)", text)
+    assert work and cache, text[-3000:]
+    top = [dict((k, int(v)) for k, v in re.findall(r"(\w+)=(\d+)", m))
+           for m in re.findall(r"\[netsurf\] turn top (.*)", text)]
+    return (dict((k, int(v)) for k, v in re.findall(r"(\w+)=(\d+)", work.group(1))),
+            dict((k, int(v)) for k, v in re.findall(r"(\w+)=(\d+)", cache.group(1))), top)
+
+
+KINDS = ("js", "html", "css", "box", "layout", "image", "tls")
+
+
+class LoadTurnTests(unittest.TestCase):
+    """Round 3 (T23 da2b6d17, Wikipedia and the start page): what a long turn ran,
+    by kind, and scripts compiled once and away from the UI thread
+    (sdk/netsurf/port/js_bytecode.h). The real host NetSurf on the T23 model
+    (UI-thread CPU time x32). Negative control: CIUKI_NETSURF_JS_CACHE=0, the same
+    binary without the cache and the background compiler."""
+
+    @classmethod
+    def setUpClass(cls):
+        load("netsurf_recipe_load", ROOT / "sdk/netsurf/build.py").build(host=True)
+        cls.base = ROOT / "build/external/netsurf-host"
+        cls.out = ROOT / "build/host/netsurf-responsive"
+        cls.out.mkdir(parents=True, exist_ok=True)
+
+    def run_url(self, url, folder, cache=True, width=1018, height=685):
+        profile = folder / ("profile-%d" % cache)
+        profile.mkdir(exist_ok=True)
+        capture = folder / "page.xrgb"
+        env = dict(os.environ, CIUKI_NETSURF_CPU_CLOCK="1", CIUKI_NETSURF_JS_CACHE="1" if cache else "0")
+        result = subprocess.run([
+            "nice", "-n", "19", self.base / "stage/Programs/netsurf", "-w", str(width), "-h", str(height),
+            "--ciuki-resources=" + str(self.base / "stage/system/netsurf"), "--ciuki-clock-scale=32",
+            "--ciuki-profile=" + str(profile), "--ciuki-capture=" + str(capture), url],
+            capture_output=True, text=True, timeout=300, env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-3000:])
+        capture.unlink()
+        fields, _ = records(result.stderr)
+        work, cache_stats, top = work_records(result.stderr)
+        return fields, work, cache_stats, top
+
+    def check_split(self, fields, work, top):
+        # The kinds are exclusive parts of a turn; the top turns are the longest.
+        self.assertEqual(len(top), 4)
+        self.assertEqual(top[0]["us"], int(fields["max_us"]))
+        for turn in top:
+            self.assertLessEqual(sum(turn[k + "_us"] for k in KINDS), turn["us"] + 2 * MS, turn)
+        self.assertEqual(sorted((t["us"] for t in top), reverse=True), [t["us"] for t in top])
+        self.assertLessEqual(sum(work[k + "_us"] for k in KINDS), work["busy_us"] + 2 * MS)
+
+    def test_module_batch_compiles_in_background(self):
+        with tempfile.TemporaryDirectory(prefix="load-", dir=self.out) as name:
+            folder = Path(name)
+            page = wiki_page(folder)
+            (folder / "modules.js").write_text(module_batch(790 * 1024))
+            page.write_text(page.read_text().replace("</head>", '<script async src="modules.js"></script></head>', 1))
+            fields, work, cache, top = self.run_url(page.as_uri(), folder)
+            print("module batch: max_us=%s top_js_us=%d js_us=%d jobs_ok=%d hits=%d joins=%d job_max_ms=%d" % (
+                fields["max_us"], top[0]["js_us"], work["js_us"], cache["jobs_ok"], cache["hits"], cache["joins"],
+                cache["job_max_ms"]), flush=True)
+            self.check_split(fields, work, top)
+            # The batch and the start-up polyfill were compiled by the worker and read
+            # back by the UI thread: no turn holds the batch's compile (about 1.3 s
+            # on the T23 model, the 1,264 ms T23 turn).
+            self.assertGreaterEqual(cache["jobs_ok"], 2)
+            self.assertEqual(cache["jobs_failed"], 0)
+            self.assertGreaterEqual(cache["hits"], 2)
+            self.assertLessEqual(max(t["js_us"] for t in top), 450 * MS)
+            old_fields, old_work, old_cache, old_top = self.run_url(page.as_uri(), folder, cache=False)
+            print("module batch, before: max_us=%s top_js_us=%d js_us=%d" % (
+                old_fields["max_us"], old_top[0]["js_us"], old_work["js_us"]), flush=True)
+            self.assertEqual(old_cache["jobs"] + old_cache["hits"], 0)
+            self.assertGreater(max(t["js_us"] for t in old_top), 900 * MS)
+            self.assertLess(int(fields["max_us"]) * 2, int(old_fields["max_us"]))
+
+    def test_start_page_reads_prewarmed_polyfill(self):
+        with tempfile.TemporaryDirectory(prefix="start-", dir=self.out) as name:
+            folder = Path(name)
+            fields, work, cache, top = self.run_url("about:welcome", folder)
+            old_fields, old_work, _, old_top = self.run_url("about:welcome", folder, cache=False)
+            print("start page: max_us=%s js_us=%d hits=%d joins=%d; before: max_us=%s js_us=%d" % (
+                fields["max_us"], work["js_us"], cache["hits"], cache["joins"], old_fields["max_us"],
+                old_work["js_us"]), flush=True)
+            self.check_split(fields, work, top)
+            # web.js came from the start-up worker (read, or waited for), never
+            # compiled on the UI thread.
+            self.assertEqual(cache["misses"], 0)
+            self.assertGreaterEqual(cache["hits"], 1)
+            self.assertLess(work["js_us"] * 3, old_work["js_us"] * 2)
+            self.assertLess(int(fields["max_us"]) * 2, int(old_fields["max_us"]))
+
+
+class JsBytecodeTests(unittest.TestCase):
+    """js_bytecode_test.c with duk_qjs.c and QuickJS-ng, sanitized: cache keys,
+    line numbers and Function.prototype.toString through the cache, background
+    jobs (success, syntax error, abandoned, prewarm and join) and the budget."""
+
+    def build(self):
+        out = ROOT / "build/host/netsurf-responsive/jsbc"
+        out.mkdir(parents=True, exist_ok=True)
+        q = ROOT / "third_party/quickjs-ng"
+        flags = ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
+        objs = []
+        for src in ("quickjs.c", "libregexp.c", "libunicode.c", "dtoa.c"):
+            obj = out / (src[:-2] + ".o")
+            if not obj.exists():
+                subprocess.run(["nice", "-n", "19", "clang", "-std=gnu17", *flags, "-D_GNU_SOURCE", '-DCONFIG_VERSION="0.18.0"',
+                                "-Dalloca=__builtin_alloca", "-DNO_TM_GMTOFF", "-w", "-I" + str(q), "-c", str(q / src),
+                                "-o", str(obj)], check=True)
+            objs.append(str(obj))
+        binary = out / "js_bytecode_test"
+        subprocess.run(["nice", "-n", "19", "clang", "-std=c17", *flags, "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT),
+                        "-I" + str(q), str(HERE / "js_bytecode_test.c"), str(ROOT / "sdk/netsurf/port/duk_qjs.c"), *objs,
+                        "-lm", "-lpthread", "-o", str(binary)], check=True)
+        return binary
+
+    def test_cache_and_worker(self):
+        binary = self.build()
+        env = dict(os.environ, ASAN_OPTIONS="detect_leaks=1", UBSAN_OPTIONS="halt_on_error=1")
+        result = subprocess.run(["nice", "-n", "19", binary], capture_output=True, text=True, timeout=300, env=env)
+        print(result.stdout, end="", flush=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-3000:])
+        # Negative control: the same binary with the cache off reads nothing back.
+        off = subprocess.run(["nice", "-n", "19", binary, "nocache"], capture_output=True, text=True, timeout=300,
+                             env=dict(env, CIUKI_NETSURF_JS_CACHE="0"))
+        print(off.stdout, end="", flush=True)
+        self.assertEqual(off.returncode, 0, off.stdout + off.stderr[-3000:])
+        miss, hit = (float(x) for x in re.search(r"miss_ms=([\d.]+) hit_ms=([\d.]+)", off.stdout).groups())
+        self.assertGreater(hit * 2, miss)
 
 
 class ContextMenuTests(unittest.TestCase):

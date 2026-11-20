@@ -77,16 +77,20 @@ static inline int desk_shortcut_native_path(const char *path,char out[260])
  * .icl at any index, negative resource IDs included) or else its target
  * program's icon. fallback receives the default object (the target's type)
  * for a shortcut without one. Runs on the shortcut worker, never painting. */
-static inline int desk_shortcut_icon_load(const char *source,uint32_t *pixels,char *fallback,size_t cap)
+static inline int desk_shortcut_icon_load(const char *source,int64_t mtime,uint32_t *pixels,char *fallback,size_t cap)
 {
-    struct du_icon_source *s=malloc(sizeof(*s));
+    /* deskicons: through the shared icon cache, so a rescan (an installer wrote more shortcuts) neither extracts
+     * a program's icon again nor loses the one a shortcut had: the entry is looked at again only when the .lnk's
+     * time changed, and an extraction that fails meanwhile (a half-written program) keeps the cached icon. */
     if(fallback && cap)snprintf(fallback,cap,"%s","application-x-executable");
-    if(!s)return 0;
-    int own=du_file_icon_resolve(source,0,s)>0;
-    if(fallback && cap && s->fallback[0])snprintf(fallback,cap,"%s",s->fallback);
-    unsigned sizes[2]={16,32};uint32_t *outs[2]={pixels,pixels+16*16};
-    int ok=own && !du_file_icon_extract(s->file,s->index,sizes,outs,2);
-    free(s);return ok;
+    (void)du_file_icon_warm(source,mtime,(1u<<0)|(1u<<2));
+    const uint32_t *p16=du_file_icon_flags(source,mtime,16,0),*p32=du_file_icon_flags(source,mtime,32,0);
+    char resolved[64];
+    int known=du_file_icon_fallback(source,resolved,sizeof(resolved));
+    if(fallback && cap && known>=0 && resolved[0])snprintf(fallback,cap,"%s",resolved);
+    if(!p16 || !p32)return 0;
+    memcpy(pixels,p16,16*16*sizeof(*pixels));memcpy(pixels+16*16,p32,32*32*sizeof(*pixels));
+    return 1;
 }
 static inline int desk_shortcut_write(const char *path,const struct desk_launch_record *r)
 {

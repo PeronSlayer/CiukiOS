@@ -71,7 +71,13 @@ enum w32_object_type {
      * QUERY(name=credential VA, maximum=sizeof(ciuki_credential)) copies the
      * frozen credential; result=required bytes, value=privilege bit mask.
      * Tokens cannot be inherited or transferred to another process. */
-    W32_OBJ_TOKEN
+    W32_OBJ_TOKEN,
+    /* fx-gap61 w32r3: FindFirstChangeNotification handle. Created by the
+     * file service (W32_F_WATCH), waitable: signalled while a change of the
+     * watched directory matching its filter happened since it was created
+     * or last re-armed (W32_F_WATCH_NEXT); stays signalled until re-armed
+     * (it is not auto-reset). Closed like any handle; the watch goes with it. */
+    W32_OBJ_CHANGE
 };
 enum w32_object_action {
     W32_OBJ_CREATE = 1,

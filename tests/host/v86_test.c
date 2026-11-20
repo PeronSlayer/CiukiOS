@@ -2146,6 +2146,36 @@ static void test_video_indexed(void)
     }
     puts("PASS fx-edid BIOS indexed mode through the VESA driver: 4F08 only with a switchable DAC, RGB332 colormap at 6 or 8 bits, refused palette load, lease cleanup");
 }
+/* fx-ddraw8: the palette of an 8-bpp present lease set by the video BIOS
+ * (T23 upd12f, mode 101h 640x480x8): IDirectDrawPalette::SetEntries goes to
+ * the DAC through VESALoadPalette, one 4F09h, scaled to the DAC precision;
+ * refused before the screen is active and on a direct-colour screen. */
+static void test_video_lease_palette(void)
+{
+    for (unsigned dac8=0;dac8<2;dac8++) {
+        video_fixture();video_dac8=dac8!=0;
+        uint8_t game[256*4];
+        for (unsigned i=0;i<256;i++){game[i*4]=(uint8_t)i;game[i*4+1]=(uint8_t)(255-i);game[i*4+2]=(uint8_t)(i*7);game[i*4+3]=0;}
+        unsigned before=video_calls_of(0x4f09);
+        CHECK(biosvm_video_palette(0,256,game)==-EBUSY && video_calls_of(0x4f09)==before); /* no active screen */
+        uint8_t info[256];
+        CHECK(!biosvm_video_switch(0x101,info) && info[25]==8 && video_set_bx==0xC101);
+        before=video_calls_of(0x4f09);
+        CHECK(!biosvm_video_palette(0,256,game) && video_calls_of(0x4f09)==before+1);
+        unsigned to=dac8 ? 255 : 63;
+        for (unsigned i=0;i<256;i++)
+            for (unsigned c=0;c<3;c++) CHECK(video_palette[i*4+c]==(game[i*4+c]*to+127)/255);
+        CHECK(!biosvm_video_palette(16,2,game+64*4) && video_calls_of(0x4f09)==before+2);
+        CHECK(video_palette[16*4]==(64*to+127)/255 && video_palette[17*4]==(65*to+127)/255 && video_palette[18*4]==(game[18*4]*to+127)/255);
+        CHECK(biosvm_video_palette(255,2,game)==-EINVAL && biosvm_video_palette(0,0,game)==-EINVAL);
+        CHECK(!video_active && !video_claimed && !firmware.io && !firmware.max_call_ms);
+        CHECK(!biosvm_video_switch(0x112,info) && info[25]==32);
+        before=video_calls_of(0x4f09);
+        CHECK(biosvm_video_palette(0,256,game)==-ENODEV && video_calls_of(0x4f09)==before);
+        CHECK(!video_active && !video_claimed);
+    }
+    puts("PASS fx-ddraw8 8-bpp lease palette through VESALoadPalette: one 4F09h per update at 6/8-bit DAC precision, refused without an active or with a direct-colour screen");
+}
 /* Exercise the production BIOS transaction, including the 4F0B result,
  * rather than only the EDID encoder or an imitation of its range checks. */
 static void test_video_timing_limits(void)
@@ -3012,7 +3042,7 @@ int main(int argc,char **argv)
     test_dpms();
     test_display_start();
     test_video_calls();
-    test_video_timing_limits();test_video_indexed();test_dos_banked_granularity();
+    test_video_timing_limits();test_video_indexed();test_video_lease_palette();test_dos_banked_granularity();
     test_video_power_transactions();
     test_fullscreen_calls();
     test_fullscreen_mode_chain();

@@ -140,5 +140,8 @@ bool pager_order_check(enum pager_order, uintptr_t site) __attribute__((weak));
 /* Host replays drive the workers explicitly; production uses kernel tasks. */
 bool pager_pageout_step(void);
 bool pager_manager_step(uint64_t now_ms);
+/* fx-sessionr2: the manager worker's wait predicate (a deferred growth is
+ * not work: the worker must block until its retry time). */
+bool pager_manager_ready(uint64_t now_ms);
 bool pager_prewrite_step(uint64_t now_ms);
 #endif

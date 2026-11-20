@@ -110,6 +110,8 @@ uint32_t wr_put(struct wr_server *, struct wr_key *, const char *, uint32_t, con
 uint32_t wr_remove_value(struct wr_server *, struct wr_key *, const char *);
 struct wr_key *wr_walk(struct wr_server *, unsigned hive, const char *path);
 int wr_defaults(struct wr_server *, unsigned width, unsigned height, unsigned bpp);
+/* fx-gap61 w32r3: the computer name at start-up (identity.c); guest build only. */
+void wr_identity_sync(struct wr_server *);
 int wr_load(struct wr_server *);
 int wr_load_hive(struct wr_server *, unsigned);
 uint32_t wr_select_profile(struct wr_server *, const char *, const char *);

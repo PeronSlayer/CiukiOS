@@ -1,84 +1,129 @@
-/* fx-browser2-js round 4: the global scope of a dedicated Worker (HTML section 10.2, DedicatedWorkerGlobalScope).
+/* fx-browser2-js rounds 4 and 5: the global scope of a dedicated Worker (HTML section 10.2, DedicatedWorkerGlobalScope).
  * Evaluated once in the worker's own QuickJS context before the worker's script. The natives come on `__w` (taken off
  * the global object here): post(valueBytes), setTimer(id, ms, repeat), clearTimer(id), log(level, text), close(),
  * serialize(value) -> ArrayBuffer, deserialize(buffer) -> value, random(n), now(), syncImport(url) -> text.
- * Not provided (no DOM, no network stack of its own): XMLHttpRequest, WebSocket, Worker, Blob, URL, IndexedDB; fetch is
- * forwarded to the page's fetch() and answered with a small Response. */
+ * Round 5: messages are cloned by the HTML structured clone (the included block: Error objects and sparse arrays survive),
+ * EventTarget, XMLHttpRequest (the included block, over the worker's fetch), WebSocket (a proxy: the page owns the socket),
+ * Blob and File, the whole console namespace, timers with the nesting clamp, reportError. Not provided: DOM, IndexedDB,
+ * nested Worker. fetch, importScripts, XMLHttpRequest and WebSocket go through the page (the worker has no network stack).
+ * The lines "//@include <file>" are replaced by gen_worker_prelude.py with the named file of this folder. */
 (function (g) {
   "use strict";
   var w = g.__w, init = g.__winit;
   delete g.__w; delete g.__winit;
   function def(o, k, v) { Object.defineProperty(o, k, { value: v, writable: true, configurable: true, enumerable: false }); }
   def(g, "self", g);
-  /* ---- events ---- */
-  var listeners = Object.create(null);
-  function dispatch(ev) {
-    var h = g["on" + ev.type];
-    if (typeof h === "function") { try { h.call(g, ev); } catch (e) { report(e); } }
-    var list = (listeners[ev.type] || []).slice();
+  /* ---- events (DOM section 2.7 EventTarget; HTML 8.1.8 event handler attributes) ---- */
+//@include structured_clone.js
+  var SC = makeStructuredClone(g);
+  var stores = new WeakMap();
+  function store(o) { var st = stores.get(o); if (!st) { st = Object.create(null); stores.set(o, st); } return st; }
+  function addL(o, type, fn, opts) {
+    if (fn === null || fn === undefined) return;
+    type = String(type);
+    var st = store(o), list = st[type] || (st[type] = []), once = false, signal = null;
+    if (opts !== null && typeof opts === "object") { once = !!opts.once; signal = opts.signal || null; }
+    if (signal && signal.aborted) return;
+    for (var i = 0; i < list.length; i++) if (list[i].fn === fn) return;
+    list.push({ fn: fn, once: once });
+    if (signal && typeof signal.addEventListener === "function") signal.addEventListener("abort", function () { remL(o, type, fn); });
+  }
+  function remL(o, type, fn) {
+    var list = store(o)[String(type)];
+    if (!list) return;
+    for (var i = 0; i < list.length; i++) if (list[i].fn === fn) { list.splice(i, 1); return; }
+  }
+  function setProp(ev, k, v) { Object.defineProperty(ev, k, { value: v, configurable: true, writable: true, enumerable: true }); }
+  function dispatchTo(o, ev) {
+    if (ev === null || typeof ev !== "object" || typeof ev.type !== "string") throw new TypeError("dispatchEvent: argument 1 is not an Event");
+    setProp(ev, "target", o); setProp(ev, "currentTarget", o);
+    var type = ev.type, h = o["on" + type];
+    if (typeof h === "function") { try { h.call(o, ev); } catch (e) { report(e); } }
+    var list = (store(o)[type] || []).slice();
     for (var i = 0; i < list.length; i++) {
-      if (list[i].once) g.removeEventListener(ev.type, list[i].fn);
-      try { if (typeof list[i].fn === "function") list[i].fn.call(g, ev); else list[i].fn.handleEvent(ev); } catch (e) { report(e); }
+      if (ev._stop) break;
+      if (list[i].once) remL(o, type, list[i].fn);
+      try { if (typeof list[i].fn === "function") list[i].fn.call(o, ev); else list[i].fn.handleEvent(ev); } catch (e) { report(e); }
     }
+    return !ev.defaultPrevented;
+  }
+  function mixin(proto) {
+    def(proto, "addEventListener", function (type, fn, opts) { addL(this, type, fn, opts); });
+    def(proto, "removeEventListener", function (type, fn) { remL(this, type, fn); });
+    def(proto, "dispatchEvent", function (ev) { return dispatchTo(this, ev); });
   }
   function initEvent(e, type, init) {
-    e.type = String(type); e.bubbles = !!(init && init.bubbles); e.cancelable = !!(init && init.cancelable);
-    e.defaultPrevented = false; e.target = null; e.currentTarget = null; e.timeStamp = w.now();
+    e.type = String(type); e.bubbles = !!(init && init.bubbles); e.cancelable = !!(init && init.cancelable); e.composed = !!(init && init.composed);
+    e.defaultPrevented = false; e.target = null; e.currentTarget = null; e.eventPhase = 0; e.isTrusted = false; e.timeStamp = w.now();
+    Object.defineProperty(e, "_stop", { value: false, writable: true, enumerable: false });
   }
   function Event(type, init) {
     if (!new.target) throw new TypeError("Failed to construct 'Event': Please use the 'new' operator");
+    if (arguments.length < 1) throw new TypeError("Failed to construct 'Event': 1 argument required, but only 0 present.");
     initEvent(this, type, init);
   }
   Event.prototype.preventDefault = function () { if (this.cancelable) this.defaultPrevented = true; };
   Event.prototype.stopPropagation = function () {};
-  Event.prototype.stopImmediatePropagation = function () {};
+  Event.prototype.stopImmediatePropagation = function () { this._stop = true; };
+  function subclass(C, name) {
+    C.prototype = Object.create(Event.prototype, { constructor: { value: C, writable: true, configurable: true } });
+    def(g, name, C);
+  }
   function MessageEvent(type, init) {
     initEvent(this, type, init); init = init || {};
     this.data = init.data === undefined ? null : init.data; this.origin = init.origin || ""; this.lastEventId = ""; this.source = null; this.ports = [];
   }
-  MessageEvent.prototype = Object.create(Event.prototype, { constructor: { value: MessageEvent, writable: true, configurable: true } });
-  def(g, "Event", Event); def(g, "MessageEvent", MessageEvent);
   function ErrorEvent(type, init) {
     initEvent(this, type, init); init = init || {};
     this.message = init.message || ""; this.filename = init.filename || ""; this.lineno = init.lineno | 0; this.colno = init.colno | 0; this.error = init.error === undefined ? null : init.error;
   }
-  ErrorEvent.prototype = Object.create(Event.prototype, { constructor: { value: ErrorEvent, writable: true, configurable: true } });
-  def(g, "ErrorEvent", ErrorEvent);
-  def(g, "addEventListener", function (type, fn, opts) {
-    if (fn === null || fn === undefined) return;
-    var list = listeners[type] || (listeners[type] = []);
-    for (var i = 0; i < list.length; i++) if (list[i].fn === fn) return;
-    list.push({ fn: fn, once: !!(opts && typeof opts === "object" && opts.once) });
-  });
-  def(g, "removeEventListener", function (type, fn) {
-    var list = listeners[type] || [];
-    for (var i = 0; i < list.length; i++) if (list[i].fn === fn) { list.splice(i, 1); return; }
-  });
-  def(g, "dispatchEvent", function (ev) { ev.target = g; ev.currentTarget = g; dispatch(ev); return !ev.defaultPrevented; });
-  g.onmessage = null; g.onerror = null; g.onmessageerror = null;
+  function CloseEvent(type, init) {
+    initEvent(this, type, init); init = init || {};
+    this.wasClean = !!init.wasClean; this.code = init.code | 0; this.reason = init.reason === undefined ? "" : String(init.reason);
+  }
+  function ProgressEvent(type, init) {
+    initEvent(this, type, init); init = init || {};
+    this.lengthComputable = !!init.lengthComputable; this.loaded = +init.loaded || 0; this.total = +init.total || 0;
+  }
+  def(g, "Event", Event);
+  subclass(MessageEvent, "MessageEvent"); subclass(ErrorEvent, "ErrorEvent"); subclass(CloseEvent, "CloseEvent"); subclass(ProgressEvent, "ProgressEvent");
+  function EventTarget() { if (!new.target) throw new TypeError("Failed to construct 'EventTarget': Please use the 'new' operator"); }
+  mixin(EventTarget.prototype);
+  def(g, "EventTarget", EventTarget);
+  def(g, "addEventListener", function (type, fn, opts) { addL(g, type, fn, opts); });
+  def(g, "removeEventListener", function (type, fn) { remL(g, type, fn); });
+  def(g, "dispatchEvent", function (ev) { return dispatchTo(g, ev); });
+  g.onmessage = null; g.onerror = null; g.onmessageerror = null; g.onunhandledrejection = null; g.onrejectionhandled = null;
+  g.onlanguagechange = null; g.onoffline = null; g.ononline = null;
   function report(e) {
     var msg = e && e.message !== undefined ? String(e.message) : String(e), ev = new ErrorEvent("error", { message: msg, filename: init.url, lineno: 0, colno: 0, error: e, cancelable: true });
-    ev.target = g; ev.currentTarget = g;
+    setProp(ev, "target", g); setProp(ev, "currentTarget", g);
     var h = g.onerror, handled = false;
     if (typeof h === "function") { try { handled = h.call(g, msg, init.url, 0, 0, e) === true; } catch (x) { } }
-    (listeners.error || []).slice().forEach(function (l) { try { l.fn.call(g, ev); } catch (x) { } });
+    (store(g).error || []).slice().forEach(function (l) { try { if (typeof l.fn === "function") l.fn.call(g, ev); else l.fn.handleEvent(ev); } catch (x) { } });
     if (!handled && !ev.defaultPrevented) w.error(msg, init.url, e && e.stack ? String(e.stack) : "");
   }
+  def(g, "reportError", function (e) { if (arguments.length < 1) throw new TypeError("Failed to execute 'reportError': 1 argument required, but only 0 present."); report(e); });
+  /* the page's replies to what this scope asked it for (fetch, WebSocket) */
+  var pendingFetch = Object.create(null), fetchSeq = 0, wsSockets = Object.create(null);
+  function control(obj) { w.post(w.serialize(obj)); }
   /* the loop calls these */
   def(g, "__deliver", function (buf) {
     var v;
-    try { v = w.deserialize(buf); } catch (e) { dispatch(new MessageEvent("messageerror", {})); return; }
+    try { v = w.deserialize(buf); } catch (e) { dispatchTo(g, new MessageEvent("messageerror", {})); return; }
     if (v && typeof v === "object" && v.__ciuki === "reply") { var p = pendingFetch[v.id]; if (p) { delete pendingFetch[v.id]; p(v); } return; }
-    var ev = new MessageEvent("message", { data: v, origin: init.origin });
-    ev.target = g; ev.currentTarget = g;
-    dispatch(ev);
+    if (v && typeof v === "object" && v.__ciuki === "ws") { var s = wsSockets[v.id]; if (s) s._event(v); return; }
+    var data;
+    try { data = SC.deserialize(v); } catch (e) { dispatchTo(g, new MessageEvent("messageerror", {})); return; }
+    dispatchTo(g, new MessageEvent("message", { data: data, origin: init.origin }));
   });
   def(g, "__report", report);
   /* ---- postMessage, close ---- */
-  def(g, "postMessage", function (value) {
+  def(g, "postMessage", function (value, transfer) {
     if (arguments.length < 1) throw new TypeError("Failed to execute 'postMessage': 1 argument required, but only 0 present.");
-    var b;
-    try { b = w.serialize(value); } catch (e) { throw new (g.DOMException || Error)("The object could not be cloned.", "DataCloneError"); }
+    if (transfer !== null && transfer !== undefined && !Array.isArray(transfer) && typeof transfer === "object") transfer = transfer.transfer;
+    var tree = SC.serialize(value, transfer), b;
+    try { b = w.serialize(tree); } catch (e) { throw new g.DOMException("The object could not be cloned.", "DataCloneError"); }
     w.post(b);
   });
   def(g, "close", function () { w.close(); });
@@ -94,39 +139,106 @@
     DOMEx.prototype = Object.create(Error.prototype, { constructor: { value: DOMEx, writable: true, configurable: true } });
     def(g, "DOMException", DOMEx);
   }
-  /* ---- timers (HTML section 8.6) ---- */
-  var timers = new Map(), timerSeq = 0;
-  function addTimer(repeat, fn, ms) {
-    var args = Array.prototype.slice.call(arguments, 3), id = ++timerSeq;
+  /* ---- timers (HTML section 8.6: ids, handler strings and arguments, the nesting-level clamp) ---- */
+  var timers = new Map(), timerSeq = 0, nesting = 0;
+  function addTimer(repeat, fn, ms, args) {
+    var id = ++timerSeq;
     if (typeof fn !== "function") { var src = String(fn); fn = function () { (0, eval)(src); }; }
     ms = +ms; if (!(ms >= 0)) ms = 0; if (ms > 2147483647) ms = 2147483647;
-    timers.set(id, { fn: fn, args: args, repeat: repeat });
+    var level = nesting + 1;
+    if (level > 5 && ms < 4) ms = 4;
+    timers.set(id, { fn: fn, args: args, repeat: repeat, level: level });
     w.setTimer(id, ms, repeat);
     return id;
   }
-  def(g, "setTimeout", function (fn, ms) { return addTimer(false, fn, ms, ...Array.prototype.slice.call(arguments, 2)); });
-  def(g, "setInterval", function (fn, ms) { return addTimer(true, fn, ms, ...Array.prototype.slice.call(arguments, 2)); });
-  def(g, "clearTimeout", function (id) { if (timers.delete(id)) w.clearTimer(id); });
+  function needArg(name, n) { if (n < 1) throw new TypeError("Failed to execute '" + name + "' on 'WorkerGlobalScope': 1 argument required, but only 0 present."); }
+  def(g, "setTimeout", function (fn, ms) { needArg("setTimeout", arguments.length); return addTimer(false, fn, ms, Array.prototype.slice.call(arguments, 2)); });
+  def(g, "setInterval", function (fn, ms) { needArg("setInterval", arguments.length); return addTimer(true, fn, ms, Array.prototype.slice.call(arguments, 2)); });
+  def(g, "clearTimeout", function (id) { id = +id; if (timers.delete(id)) w.clearTimer(id); });
   def(g, "clearInterval", g.clearTimeout);
   def(g, "__fire", function (id) {
     var t = timers.get(id);
     if (!t) return;
-    if (!t.repeat) timers.delete(id);
+    if (!t.repeat) timers.delete(id); else t.level++;
+    var saved = nesting;
+    nesting = t.level;
     try { t.fn.apply(g, t.args); } catch (e) { report(e); }
+    nesting = saved;
   });
   def(g, "queueMicrotask", function (fn) { if (typeof fn !== "function") throw new TypeError("queueMicrotask: argument 1 is not a function"); Promise.resolve().then(function () { try { fn(); } catch (e) { report(e); } }); });
-  /* ---- console ---- */
-  function fmt(a) {
-    return a.map(function (x) {
-      if (typeof x === "string") return x;
-      try { if (x instanceof Error) return x.stack || String(x); if (typeof x === "object" && x !== null) return JSON.stringify(x); } catch (e) { }
-      return String(x);
-    }).join(" ");
+  /* ---- console (Console Standard: every namespace operation; levels map to the page's console) ---- */
+  function fmtOne(x) {
+    if (typeof x === "string") return x;
+    if (typeof x === "symbol" || typeof x === "function" || x === undefined) return String(x);
+    try {
+      if (x instanceof Error) return x.stack || String(x);
+      if (typeof x === "object" && x !== null) return JSON.stringify(x);
+    } catch (e) { }
+    return String(x);
   }
-  var con = {};
-  ["log", "info", "debug", "warn", "error"].forEach(function (k) { con[k] = function () { w.log(k, fmt(Array.prototype.slice.call(arguments))); }; });
-  con.assert = function (c) { if (!c) w.log("error", "Assertion failed: " + fmt(Array.prototype.slice.call(arguments, 1))); };
-  con.trace = con.dir = con.table = con.group = con.groupEnd = con.time = con.timeEnd = con.count = function () {};
+  function format(args) {
+    var a = Array.prototype.slice.call(args), i = 1, out;
+    if (typeof a[0] === "string" && a.length > 1 && a[0].indexOf("%") >= 0) {
+      out = a[0].replace(/%([sdifoOc%])/g, function (m, c) {
+        if (c === "%") return "%";
+        if (i >= a.length) return m;
+        var v = a[i++];
+        switch (c) {
+          case "s": return typeof v === "string" ? v : fmtOne(v);
+          case "d": return typeof v === "symbol" ? "NaN" : String(Number(v));
+          case "i": return typeof v === "symbol" ? "NaN" : String(parseInt(v, 10));
+          case "f": return typeof v === "symbol" ? "NaN" : String(parseFloat(v));
+          case "c": return "";
+          default: return fmtOne(v);
+        }
+      });
+      for (var j = i; j < a.length; j++) out += " " + fmtOne(a[j]);
+      return out;
+    }
+    return a.map(fmtOne).join(" ");
+  }
+  var con = {}, groupDepth = 0, counts = Object.create(null), clocks = Object.create(null);
+  function emit(level, text) {
+    var pad = "";
+    for (var i = 0; i < groupDepth; i++) pad += "  ";
+    w.log(level, pad ? String(text).split("\n").map(function (l) { return pad + l; }).join("\n") : String(text));
+  }
+  function label(l) { return l === undefined ? "default" : String(l); }
+  ["log", "info", "debug", "warn", "error"].forEach(function (k) { con[k] = function () { emit(k, format(arguments)); }; });
+  con.dir = function (o) { emit("log", fmtOne(o)); };
+  con.dirxml = function () { emit("log", format(arguments)); };
+  con.assert = function (c) { if (!c) { var rest = Array.prototype.slice.call(arguments, 1); emit("error", "Assertion failed" + (rest.length ? ": " + format(rest) : "")); } };
+  con.clear = function () { groupDepth = 0; };
+  con.count = function (l) { l = label(l); counts[l] = (counts[l] || 0) + 1; emit("log", l + ": " + counts[l]); };
+  con.countReset = function (l) { l = label(l); if (l in counts) counts[l] = 0; else emit("warn", "Count for '" + l + "' does not exist"); };
+  con.group = function () { if (arguments.length) emit("log", format(arguments)); groupDepth++; };
+  con.groupCollapsed = con.group;
+  con.groupEnd = function () { if (groupDepth > 0) groupDepth--; };
+  con.time = function (l) { l = label(l); if (l in clocks) { emit("warn", "Timer '" + l + "' already exists"); return; } clocks[l] = w.now(); };
+  function elapsed(l) { return l + ": " + (w.now() - clocks[l]).toFixed(3) + "ms"; }
+  con.timeLog = function (l) {
+    l = label(l);
+    if (!(l in clocks)) { emit("warn", "Timer '" + l + "' does not exist"); return; }
+    var extra = Array.prototype.slice.call(arguments, 1);
+    emit("log", elapsed(l) + (extra.length ? " " + format(extra) : ""));
+  };
+  con.timeEnd = function (l) { l = label(l); if (!(l in clocks)) { emit("warn", "Timer '" + l + "' does not exist"); return; } emit("log", elapsed(l)); delete clocks[l]; };
+  con.trace = function () { emit("log", "Trace" + (arguments.length ? ": " + format(arguments) : "") + "\n" + String(new Error().stack || "").split("\n").slice(1).join("\n")); };
+  con.table = function (data, columns) {
+    if (data === null || typeof data !== "object") { emit("log", fmtOne(data)); return; }
+    var keys = Object.keys(data), cols = [], values = false;
+    var rows = keys.map(function (k) {
+      var v = data[k], row = {};
+      if (v !== null && typeof v === "object") Object.keys(v).forEach(function (c) { if (columns && columns.indexOf(c) < 0) return; if (cols.indexOf(c) < 0) cols.push(c); row[c] = fmtOne(v[c]); });
+      else { values = true; row.__v = fmtOne(v); }
+      return row;
+    });
+    if (columns) cols = Array.prototype.slice.call(columns).map(String);
+    var lines = [["(index)"].concat(cols, values ? ["Values"] : []).join(" | ")];
+    rows.forEach(function (row, i) { lines.push([keys[i]].concat(cols.map(function (c) { return row[c] === undefined ? "" : row[c]; }), values ? [row.__v === undefined ? "" : row.__v] : []).join(" | ")); });
+    emit("log", lines.join("\n"));
+  };
+  Object.defineProperty(con, Symbol.toStringTag, { value: "console", configurable: true });
   def(g, "console", con);
   /* ---- encoding ---- */
   function TextEncoder() {}
@@ -176,8 +288,9 @@
     return o;
   });
   /* ---- structuredClone, crypto, performance, navigator, location ---- */
-  def(g, "structuredClone", function (v) {
-    try { return w.deserialize(w.serialize(v)); } catch (e) { throw new DOMException("The object could not be cloned.", "DataCloneError"); }
+  def(g, "structuredClone", function structuredClone(v, options) {
+    if (arguments.length < 1) throw new TypeError("Failed to execute 'structuredClone' on 'WorkerGlobalScope': 1 argument required, but only 0 present.");
+    return SC.clone(v, options !== null && typeof options === "object" ? options.transfer : undefined);
   });
   var cr = {
     getRandomValues: function (a) {
@@ -206,7 +319,6 @@
     }
   });
   /* ---- fetch: forwarded to the page (the worker has no network stack of its own) ---- */
-  var pendingFetch = Object.create(null), fetchSeq = 0;
   function WHeaders(list) { this._l = list || []; }
   WHeaders.prototype.get = function (n) { n = String(n).toLowerCase(); var r = this._l.filter(function (p) { return p[0] === n; }).map(function (p) { return p[1]; }); return r.length ? r.join(", ") : null; };
   WHeaders.prototype.has = function (n) { return this.get(n) !== null; };
@@ -231,7 +343,7 @@
       var hd = [];
       if (opts.headers) { if (typeof opts.headers.forEach === "function" && !Array.isArray(opts.headers)) opts.headers.forEach(function (v, k) { hd.push([k, String(v)]); }); else if (Array.isArray(opts.headers)) hd = opts.headers.map(function (p) { return [String(p[0]), String(p[1])]; }); else Object.keys(opts.headers).forEach(function (k) { hd.push([k, String(opts.headers[k])]); }); }
       pendingFetch[id] = function (r) { if (r.ok) resolve(new WResponse(r)); else reject(new TypeError(r.error || "NetworkError when attempting to fetch resource.")); };
-      g.postMessage({ __ciuki: "fetch", id: id, url: new URL(url, init.url).href, method: opts.method, headers: hd, body: body, mode: opts.mode, credentials: opts.credentials, redirect: opts.redirect });
+      control({ __ciuki: "fetch", id: id, url: new URL(url, init.url).href, method: opts.method, headers: hd, body: body, mode: opts.mode, credentials: opts.credentials, redirect: opts.redirect });
     });
   });
   def(g, "URL", function URL(u, base) {
@@ -251,4 +363,120 @@
   });
   g.URL.prototype.toString = function () { return this.href; };
   g.URL.prototype.toJSON = function () { return this.href; };
+  /* ---- Blob and File (File API; the bytes live in _b), used by XMLHttpRequest, WebSocket and the structured clone ---- */
+  function bytesOf(b) { return b instanceof ArrayBuffer ? new Uint8Array(b) : new Uint8Array(b.buffer, b.byteOffset, b.byteLength); }
+  function Blob(parts, options) {
+    if (!new.target) throw new TypeError("Failed to construct 'Blob': Please use the 'new' operator");
+    var chunks = [], total = 0, i, u;
+    if (parts !== undefined && parts !== null) {
+      if (typeof parts !== "object" || typeof parts[Symbol.iterator] !== "function") throw new TypeError("Failed to construct 'Blob': The provided value cannot be converted to a sequence");
+      for (var p of parts) {
+        if (p instanceof Blob) u = p._b; else if (p instanceof ArrayBuffer || ArrayBuffer.isView(p)) u = bytesOf(p); else u = new TextEncoder().encode(String(p));
+        total += u.length;
+        if (total > 64 * 1024 * 1024) throw new RangeError("Blob: too large");
+        chunks.push(u);
+      }
+    }
+    var b = new Uint8Array(total), at = 0;
+    for (i = 0; i < chunks.length; i++) { b.set(chunks[i], at); at += chunks[i].length; }
+    var t = options && options.type !== undefined ? String(options.type) : "";
+    Object.defineProperty(this, "_b", { value: b, enumerable: false, writable: true, configurable: true });
+    Object.defineProperty(this, "_t", { value: /^[\x20-\x7e]*$/.test(t) ? t.toLowerCase() : "", enumerable: false, writable: true, configurable: true });
+  }
+  Object.defineProperty(Blob.prototype, "size", { get: function () { return this._b.length; }, enumerable: true, configurable: true });
+  Object.defineProperty(Blob.prototype, "type", { get: function () { return this._t; }, enumerable: true, configurable: true });
+  def(Blob.prototype, "slice", function (start, end, type) {
+    var n = this._b.length;
+    function rel(v, d) { v = v === undefined ? d : Math.trunc(+v) || 0; return v < 0 ? Math.max(n + v, 0) : Math.min(v, n); }
+    var from = rel(start, 0), to = rel(end, n), r = new Blob([], { type: type });
+    Object.defineProperty(r, "_b", { value: this._b.slice(from, Math.max(from, to)), enumerable: false });
+    return r;
+  });
+  def(Blob.prototype, "arrayBuffer", function () { return Promise.resolve(this._b.slice(0).buffer); });
+  def(Blob.prototype, "bytes", function () { return Promise.resolve(this._b.slice(0)); });
+  def(Blob.prototype, "text", function () { return Promise.resolve(new TextDecoder().decode(this._b)); });
+  Object.defineProperty(Blob.prototype, Symbol.toStringTag, { value: "Blob", configurable: true });
+  function File(bits, name, options) {
+    if (!new.target) throw new TypeError("Failed to construct 'File': Please use the 'new' operator");
+    if (arguments.length < 2) throw new TypeError("Failed to construct 'File': 2 arguments required, but only " + arguments.length + " present.");
+    var b = new Blob(bits, options);
+    Object.defineProperty(b, "name", { value: String(name), enumerable: true, configurable: true });
+    Object.defineProperty(b, "lastModified", { value: options && options.lastModified !== undefined ? +options.lastModified : Date.now(), enumerable: true, configurable: true });
+    Object.setPrototypeOf(b, File.prototype);
+    return b;
+  }
+  File.prototype = Object.create(Blob.prototype, { constructor: { value: File, writable: true, configurable: true } });
+  Object.defineProperty(File.prototype, Symbol.toStringTag, { value: "File", configurable: true });
+  def(g, "Blob", Blob); def(g, "File", File);
+  /* ---- XMLHttpRequest ---- */
+//@include xhr.js
+  var XHR = makeXhr(g, { mixin: mixin, event: function (name, type, o) { return new g[name](type, o); }, fetch: function (url, o) { return g.fetch(url, o); },
+    base: function () { return init.url; }, inWorker: true, syncGet: function (url) { return w.syncImport(url); } });
+  def(g, "XMLHttpRequest", XHR);
+  /* ---- WebSocket (HTML section 9.3): a proxy, the page opens the socket (RFC 6455 in js_ws.c) and relays its events ---- */
+  var WS_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+  function wsError(m, n) { return new g.DOMException("Failed to construct 'WebSocket': " + m, n); }
+  function WebSocket(url, protocols) {
+    if (!new.target) throw new TypeError("Failed to construct 'WebSocket': Please use the 'new' operator");
+    if (arguments.length < 1) throw new TypeError("Failed to construct 'WebSocket': 1 argument required, but only 0 present.");
+    var u, self = this;
+    try { u = new g.URL(String(url), init.url); } catch (e) { throw wsError("The URL '" + url + "' is invalid.", "SyntaxError"); }
+    var scheme = u.protocol === "http:" ? "ws:" : u.protocol === "https:" ? "wss:" : u.protocol;
+    if (scheme !== "ws:" && scheme !== "wss:") throw wsError("The URL's scheme must be either 'ws' or 'wss'. '" + u.protocol.slice(0, -1) + "' is not allowed.", "SyntaxError");
+    if (u.hash) throw wsError("The URL contains a fragment identifier ('" + u.hash + "'). Fragment identifiers are not allowed in WebSocket URLs.", "SyntaxError");
+    if (/^https:/.test(init.url) && scheme === "ws:") throw wsError("An insecure WebSocket connection may not be initiated from a page loaded over HTTPS.", "SecurityError");
+    var list = protocols === undefined ? [] : typeof protocols === "string" ? [protocols] : Array.from(protocols).map(String);
+    list.forEach(function (p, i) {
+      if (!WS_TOKEN.test(p)) throw wsError("The subprotocol '" + p + "' is invalid.", "SyntaxError");
+      if (list.indexOf(p) !== i) throw wsError("The subprotocol '" + p + "' is duplicated.", "SyntaxError");
+    });
+    var href = scheme + "//" + u.host + u.pathname + u.search, id = ++wsSeq;
+    Object.defineProperty(this, "_s", { value: { id: id, state: 0, protocol: "", binaryType: "blob", url: href }, enumerable: false });
+    this.onopen = this.onmessage = this.onerror = this.onclose = null;
+    wsSockets[id] = this;
+    control({ __ciuki: "ws", op: "open", id: id, url: href, protocols: list.join(", ") });
+  }
+  var wsSeq = 0, WSP = WebSocket.prototype;
+  mixin(WSP);
+  [["CONNECTING", 0], ["OPEN", 1], ["CLOSING", 2], ["CLOSED", 3]].forEach(function (a) {
+    Object.defineProperty(WebSocket, a[0], { value: a[1], enumerable: true }); Object.defineProperty(WSP, a[0], { value: a[1], enumerable: true });
+  });
+  function wsGet(name, f) { Object.defineProperty(WSP, name, { get: function () { return f(this._s); }, enumerable: true, configurable: true }); }
+  wsGet("url", function (s) { return s.url; }); wsGet("readyState", function (s) { return s.state; }); wsGet("protocol", function (s) { return s.protocol; });
+  wsGet("extensions", function () { return ""; }); wsGet("bufferedAmount", function () { return 0; });
+  Object.defineProperty(WSP, "binaryType", { get: function () { return this._s.binaryType; },
+    set: function (v) { v = String(v); if (v === "blob" || v === "arraybuffer") this._s.binaryType = v; }, enumerable: true, configurable: true });
+  def(WSP, "send", function (data) {
+    if (arguments.length < 1) throw new TypeError("Failed to execute 'send' on 'WebSocket': 1 argument required, but only 0 present.");
+    var s = this._s;
+    if (s.state === 0) throw new g.DOMException("Failed to execute 'send' on 'WebSocket': Still in CONNECTING state.", "InvalidStateError");
+    if (s.state !== 1) return;
+    if (data instanceof Blob) control({ __ciuki: "ws", op: "send", id: s.id, binary: true, data: data._b.slice(0).buffer });
+    else if (data instanceof ArrayBuffer) control({ __ciuki: "ws", op: "send", id: s.id, binary: true, data: data.slice(0) });
+    else if (ArrayBuffer.isView(data)) control({ __ciuki: "ws", op: "send", id: s.id, binary: true, data: bytesOf(data).slice(0).buffer });
+    else control({ __ciuki: "ws", op: "send", id: s.id, binary: false, data: String(data) });
+  });
+  def(WSP, "close", function (code, reason) {
+    var s = this._s;
+    if (code !== undefined) {
+      code = +code;
+      if (code !== 1000 && !(code >= 3000 && code <= 4999)) throw new g.DOMException("Failed to execute 'close' on 'WebSocket': The code must be either 1000, or between 3000 and 4999. " + code + " is neither.", "InvalidAccessError");
+    }
+    if (reason !== undefined && new TextEncoder().encode(String(reason)).length > 123) throw new g.DOMException("Failed to execute 'close' on 'WebSocket': The message must not be greater than 123 bytes.", "SyntaxError");
+    if (s.state === 2 || s.state === 3) return;
+    s.state = 2;
+    control({ __ciuki: "ws", op: "close", id: s.id, code: code === undefined ? 0 : code, reason: reason === undefined ? "" : String(reason) });
+  });
+  def(WSP, "_event", function (v) {
+    var s = this._s;
+    if (v.ev === "open") { s.state = 1; s.protocol = v.protocol || ""; dispatchTo(this, new Event("open")); }
+    else if (v.ev === "message") {
+      var data = v.data;
+      if (v.binary && s.binaryType === "blob") data = new Blob([data]);
+      dispatchTo(this, new MessageEvent("message", { data: data, origin: s.url.replace(/^ws/, "http").replace(/^(https?:\/\/[^\/]*).*$/, "$1") }));
+    } else if (v.ev === "error") dispatchTo(this, new Event("error"));
+    else if (v.ev === "close") { s.state = 3; delete wsSockets[s.id]; dispatchTo(this, new CloseEvent("close", { wasClean: !!v.wasClean, code: v.code, reason: v.reason })); }
+  });
+  Object.defineProperty(WSP, Symbol.toStringTag, { value: "WebSocket", configurable: true });
+  def(g, "WebSocket", WebSocket);
 })(globalThis);

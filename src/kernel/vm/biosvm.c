@@ -1044,6 +1044,25 @@ int biosvm_apm_call(struct biosvm_regs *regs, uint32_t ms)
     return e;
 }
 
+/* fx-brightset: a native firmware trigger (the ThinkPad \CMOS SMI through
+ * port 0B2h) with no BIOS VM request in flight. Every V86 firmware call
+ * (APM, which issues its own 0B2h SMIs through the admitted port window,
+ * video, input) runs whole under request_mutex, so holding it means no
+ * firmware code is between its own port writes. Before the first
+ * initialization no V86 code can have run: interrupts off for fn instead. */
+int biosvm_firmware_exclusive(int (*fn)(void *), void *arg, uint32_t ms)
+{
+    if (!fn || !ms || ms > 2000) return -EINVAL;
+    if (vm_thread && g_current == vm_thread) return -EBUSY;
+    uint32_t f = irq_save();
+    if (!initialized) { int r = fn(arg); irq_restore(f); return r; }
+    irq_restore(f);
+    if (!kmutex_lock_until(&request_mutex, deadline_after_ms(ms))) return -EAGAIN;
+    int r = fn(arg);
+    kmutex_unlock(&request_mutex);
+    return r;
+}
+
 int biosvm_apm_probe(struct biosvm_regs *out)
 {
     if (!out) return -EINVAL;
@@ -2077,6 +2096,41 @@ int biosvm_video_display_start(uint32_t x, uint32_t y)
     ddx_leave();
     e=video_finish(e ? -V86_EIO : 0,false);
 done_start:
+    kmutex_unlock(&request_mutex);
+    return e;
+}
+
+/* fx-ddraw8: the palette of an 8-bpp present lease set by the video BIOS
+ * (T23 upd12f: Worms Armageddon, mode 101h 640x480x8, path firmware-vbe).
+ * Windows 98 loads a palettised primary's IDirectDrawPalette::SetEntries
+ * into the DAC; X does the same for a PseudoColor screen through the
+ * driver's LoadPalette (xf86cmap.c CMapRefreshColors -> VESALoadPalette,
+ * xf86-video-vesa 2.3.0: VBESetGetPaletteData, VBE 3.0 function 09h with
+ * BL=80h "during vertical retrace"). Same admission as the page flip: the
+ * VESA screen must be active and no accelerator, full-screen session,
+ * recovery or other video claim may own the adapter. */
+int biosvm_video_palette(unsigned first, unsigned count, const uint8_t *bgr0)
+{
+    if (!bgr0 || !count || first>255 || count>256-first) return -EINVAL;
+    if (!g_current || g_current==vm_thread || !(read_eflags()&V86_IF)) return -EINVAL;
+    int e=biosvm_video_prepare();
+    if (e) return e;
+    kmutex_lock(&request_mutex);
+    struct vesa_ddx_status st;
+    vesa_ddx_status(&st);
+    if (fullscreen_video || video_claimed || video_recovering || family_disabled(BIOS_VIDEO) ||
+        !ddx_opened || st.state!=VESA_DDX_ACTIVE) {
+        e=-EBUSY; goto done_palette;
+    }
+    if ((e=claim_video())) goto done_palette;
+    ddx_enter(false,false);
+    e=vesa_ddx_palette(first,count,bgr0,8);
+    bool indexed=e!=-ENODEV; /* vesa_ddx_palette: not an indexed screen (XDDX_ENODEV) */
+    if (ddx_transport_failed) vesa_ddx_forget();
+    ddx_leave();
+    e=video_finish(e ? -V86_EIO : 0,false);
+    if (!indexed) e=-ENODEV;
+done_palette:
     kmutex_unlock(&request_mutex);
     return e;
 }

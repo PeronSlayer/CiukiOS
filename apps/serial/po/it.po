@@ -219,6 +219,10 @@ msgstr "Disconnesso   COM%u %u %s%s%s"
 msgid "Connected"
 msgstr "Connesso"
 
+#: apps/serial/serial_profile.c
+msgid "A HyperTerminal .ht session cannot be read: its format is not public."
+msgstr "Una sessione HyperTerminal .ht non può essere letta: il suo formato non è pubblico."
+
 #: apps/serial/serial_view.c
 msgctxt "menu:serial-file"
 msgid "&New"

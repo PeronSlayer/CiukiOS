@@ -373,6 +373,53 @@ static void appearance_snapshots(void)
     assert(states==1 && !d.clients[root].v3_appearance);
     cleanup();puts("PASS fx-q3resp resident desktop snapshots: legacy extent, opt-in, four bounded parts, per-window updates, opt-out");
 }
+/* fx-gap61 w32r3: a Win32 program's SetLocaleInfo reaches the desktop that owns desktop.cfg: the value is
+ * checked, applied to the resident settings (so its next save keeps it), saved, answered, and announced. */
+static void regional_request(void)
+{
+    setup(); int root=peer(10,42); struct ciuki_message m; struct desk_packet p;
+    unsigned before=fake_sent;
+    uint8_t value[52]; memset(value,0,sizeof(value));
+    #define REGIONAL_MSG(field,text) do { memset(value,0,sizeof(value)); desk_put32(value,(field)); strcpy((char *)value+4,(text)); \
+        msg(&m,DESK_REGIONAL,52,0,0); memcpy(m.data+16,value,52); } while (0)
+    REGIONAL_MSG(REG_LIST,"|"); assert(desk_parse(&m,1,NULL,&p) && p.index==REG_LIST && !strcmp(p.title,"|") && p.request);
+    /* A malformed request is no packet: no window, a short or long body, a field past the model, text that is not
+     * NUL-terminated printable ASCII or has bytes after its NUL. */
+    struct ciuki_message bad=m; bad.length--; assert(!desk_parse(&bad,1,NULL,&p));
+    bad=m; desk_put32(bad.data+8,5); assert(!desk_parse(&bad,1,NULL,&p));
+    bad=m; desk_put32(bad.data+16,REG_FIELDS); assert(!desk_parse(&bad,1,NULL,&p));
+    bad=m; memset(bad.data+20,'x',48); assert(!desk_parse(&bad,1,NULL,&p));
+    bad=m; bad.data[20+10]='x'; assert(!desk_parse(&bad,1,NULL,&p));
+    bad=m; bad.data[20]=0x7f; assert(!desk_parse(&bad,1,NULL,&p));
+    bad=m; bad.data[20]=0xe9; assert(!desk_parse(&bad,1,NULL,&p));
+    bad=m; bad.data[4]=bad.data[5]=bad.data[6]=bad.data[7]=0; assert(!desk_parse(&bad,1,NULL,&p));   /* no request token */
+    assert(!desk_parse(&m,0,NULL,&p));                                                                /* client-only */
+    /* Accepted: applied, flagged for the settings save, answered with DESK_V3_RESULT 0, announced to the connection. */
+    d.sh.want_save=0; assert(!strcmp(d.sh.cfg.regional.value[REG_LIST],","));
+    assert(!desk_v3_receive(&d,root,&m)); flush();
+    assert(!strcmp(d.sh.cfg.regional.value[REG_LIST],"|") && d.sh.want_save);
+    unsigned results=0,changed=0;
+    for(unsigned k=before;k<fake_sent;k++) {
+        if(fake_messages[k].data[1]==DESK_V3_RESULT) { assert(desk_parse(&fake_messages[k],0,NULL,&p) && p.index==DESK_REGIONAL && !p.result); results++; }
+        if(fake_messages[k].data[1]==DESK_REGIONAL_CHANGED) { assert(desk_parse(&fake_messages[k],0,NULL,&p) && p.index==REG_LIST); changed++; }
+    }
+    assert(results==1 && changed==1);
+    /* Refused: invalid value, a decimal symbol equal to the thousands separator; nothing changes, nothing is announced. */
+    before=fake_sent; d.sh.want_save=0;
+    REGIONAL_MSG(REG_DECIMAL,"x"); assert(desk_v3_receive(&d,root,&m)==-EINVAL); flush();
+    REGIONAL_MSG(REG_DECIMAL,","); assert(desk_v3_receive(&d,root,&m)==-EINVAL); flush();
+    assert(!strcmp(d.sh.cfg.regional.value[REG_DECIMAL],".") && !d.sh.want_save);
+    results=changed=0;
+    for(unsigned k=before;k<fake_sent;k++) {
+        if(fake_messages[k].data[1]==DESK_V3_RESULT) { assert(desk_parse(&fake_messages[k],0,NULL,&p) && p.index==DESK_REGIONAL && p.result==-EINVAL); results++; }
+        changed+=fake_messages[k].data[1]==DESK_REGIONAL_CHANGED;
+    }
+    assert(results==2 && !changed);
+    /* The saved text carries the value: the next save cannot revert it. */
+    static char text[CFG_TEXT_MAX]; size_t n=cfg_format(&d.sh.cfg,text,sizeof(text)); assert(n && strstr(text,"regional_list=|\n"));
+    #undef REGIONAL_MSG
+    cleanup(); puts("PASS fx-gap61 w32r3 DESK_REGIONAL: parse bounds, applied and saved by the desktop, result and change announcement");
+}
 static void key(int code, int value)
 { struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=code,.value=value}; desk_input(&d,&e); }
 static void creation_typeahead(void)
@@ -2259,11 +2306,29 @@ static void tracking_outline(void)
     free(before);free(incremental);cleanup();
     puts("PASS revfix 4 desktop tracking outline paints, moves, erases, rejects stale tuples and clears on teardown without geometry changes");
 }
+/* fx-ddraw8: the 72-byte LEASE_EVENT of an exact 8-bpp grant (Worms
+ * Armageddon, mode 101h 640x480x8, INDEX8 source) reaches the client; a
+ * native depth no mode has (24) is still refused. */
+static void lease_event_native8(void)
+{
+    for (unsigned depth=8;depth<=32;depth+=8) {
+        struct ciuki_message m; desk_v3_message(&m,DESK_V3_LEASE_EVENT,72,0,7,1);
+        uint8_t *b=m.data+16;
+        const uint32_t words[]={1,9,640,480,8,111504,111606,0x101,1,640,480,640,307200,CIUKI_PRESENT_INDEX8,640,480,depth,0};
+        for (unsigned k=0;k<sizeof(words)/sizeof(*words);k++) desk_put32(b+4*k,words[k]);
+        struct desk_packet p; int ok=desk_parse(&m,0,NULL,&p);
+        assert(ok==(depth!=24));
+        if (ok) assert(p.flags==1 && p.lease.native_bpp==depth && p.lease.surface.format==CIUKI_PRESENT_INDEX8 &&
+                       p.lease.mode==0x101 && p.width==640 && p.bpp==8);
+    }
+    puts("PASS fx-ddraw8 LEASE_EVENT: 640x480x8 INDEX8 grant on an 8-bpp native mode accepted, 24-bpp native refused");
+}
 int main(int argc,char **argv)
 {
     zero_token_requests();
     gaps_access();
     setvbuf(stdout,NULL,_IONBF,0);
+    lease_event_native8();
     if(argc==2 && !strcmp(argv[1],"--hlmode-only")){input_and_lease();return 0;}
     if(argc==2 && !strcmp(argv[1],"--gl-present-only")){gl_completion();return 0;}
 #ifdef DESKTOP_GUEST_FIXTURE
@@ -2276,6 +2341,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
+    native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

@@ -13,6 +13,13 @@
 #define UNWIND RtlUnwind
 #define UNWIND_C w32_unwind_c
 #endif
+/* w32crash: RtlCaptureContext names CONTROL|INTEGER|SEGMENTS|FLOAT only;
+ * the debug-register fields of this stack CONTEXT would hold whatever the
+ * stack held. Handlers of the user-mode dispatch read them (Windows hands
+ * them the thread's real, zero, debug registers): clear them. */
+#define CLEAR_DEBUG \
+    movl $0,4(%esp); movl $0,8(%esp); movl $0,12(%esp); \
+    movl $0,16(%esp); movl $0,20(%esp); movl $0,24(%esp)
 .text
 /* No FXSAVE: the baseline includes processors without FXSR. Capture FULL
  * plus the legacy FPU image. Kernel signal delivery supplies extended state. */
@@ -59,6 +66,7 @@ RAISE:
     subl $716,%esp
     pushl %esp
     call CAP
+    CLEAR_DEBUG
     leal 720(%esp),%eax
     movl %eax,196(%esp)
     movl 716(%esp),%eax
@@ -76,6 +84,7 @@ UNWIND:
     subl $716,%esp
     pushl %esp
     call CAP
+    CLEAR_DEBUG
     leal 736(%esp),%eax
     movl %eax,196(%esp)
     movl 716(%esp),%eax

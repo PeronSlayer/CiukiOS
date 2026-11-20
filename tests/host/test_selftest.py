@@ -72,12 +72,13 @@ class SelftestTests(unittest.TestCase):
     def test_check_table_skips_cleanly_and_passes_the_t23_profile(self):
         # sec-user-06: security.kdf passes on any CPU; registry_backup and lock_latency need the desktop.
         # fx-selftest2: the six basics skip on the bare machine and pass on the T23 profile.
-        self.assertIn('bare: 3 passed, 1 failed, 37 skipped', self.checks_out)
-        self.assertIn('t23: 40 passed, 0 failed, 1 skipped', self.checks_out)
-        self.assertIn('t23 without 3D: 38 passed, 1 failed, 2 skipped', self.checks_out)
+        self.assertIn('bare: 3 passed, 1 failed, 38 skipped', self.checks_out)
+        self.assertIn('t23: 41 passed, 0 failed, 1 skipped', self.checks_out)
+        self.assertIn('t23 without 3D: 39 passed, 1 failed, 2 skipped', self.checks_out)
         self.assertIn('selftest checks: 0 failures', self.checks_out)
         self.assertIn('KDF timing: threshold, WARN, partial sampling and deadline enforced', self.checks_out)
         self.assertIn('fx-gap61 dos.mode: payload, one-shot selector and whole-disk sector map; refusals named', self.checks_out)
+        self.assertIn('fx-gap61 network.adapters: PCI vendor/device/subsystem/revision and driver of each network controller', self.checks_out)
 
     # ---- parser ----------------------------------------------------------
     def test_t23_log_and_serial_agree(self):
@@ -86,14 +87,14 @@ class SelftestTests(unittest.TestCase):
         for r in (log, serial):
             self.assertTrue(r['complete'])
             self.assertEqual(r['problems'], [])
-            self.assertEqual(r['counts'], {'passed': 40, 'failed': 0, 'skipped': 1, 'checks': 41})
+            self.assertEqual(r['counts'], {'passed': 41, 'failed': 0, 'skipped': 1, 'checks': 42})
             self.assertEqual((r['run'], r['build'], r['os']), ('0badf00d', '12345678', '1.0.1_alpha'))
         self.assertEqual(report.compare(log, serial), [])
         self.assertEqual(log['details'], serial['details'])
         self.assertEqual([c['id'] for c in log['checks']], [row[1] for row in check_table()])
         status, text = self.cli(self.dir / 'T23.LOG', self.dir / 't23-serial.txt')
         self.assertEqual(status, 0)
-        self.assertIn('Result: 40 passed, 0 failed, 1 skipped of 41 checks in 53.3 s (complete)', text)
+        self.assertIn('Result: 41 passed, 0 failed, 1 skipped of 42 checks in 53.3 s (complete)', text)
         self.assertIn('SKIP optical.disc (no_disc)', text)
         self.assertIn('Basics: display.win32_mode PASS, display.accel_after PASS, display.pointer PASS, '
                       'desktop.frame_time PASS, storage.large_read PASS, system.idle PASS', text)
@@ -101,7 +102,7 @@ class SelftestTests(unittest.TestCase):
     def test_bare_machine_report(self):
         log = report.load(self.dir / 'BARE.LOG')
         self.assertTrue(log['complete'])
-        self.assertEqual(log['counts'], {'passed': 3, 'failed': 1, 'skipped': 37, 'checks': 41})
+        self.assertEqual(log['counts'], {'passed': 3, 'failed': 1, 'skipped': 38, 'checks': 42})
         self.assertTrue(all('reason' in c['figures'] for c in log['checks'] if c['status'] != 'pass'))
         self.assertEqual(report.compare(log, report.load(self.dir / 'bare-serial.txt')), [])
         status, text = self.cli(self.dir / 'BARE.LOG')
@@ -113,7 +114,7 @@ class SelftestTests(unittest.TestCase):
         # 74f361b1): each basic fails with the trial's reason and figures.
         self.assertIn('fx-selftest2 basics: 40 trial and threshold cases', self.checks_out)
         self.assertIn('fx-selftest2 basics: DOS file path after a DOS VM run', self.checks_out)
-        self.assertIn('t23 trial 74f361b1: 31 passed, 8 failed, 2 skipped', self.checks_out)
+        self.assertIn('t23 trial 74f361b1: 32 passed, 8 failed, 2 skipped', self.checks_out)
         log = report.load(self.dir / 'TRIAL.LOG')
         serial = report.load(self.dir / 'trial-serial.txt')
         self.assertEqual(report.compare(log, serial), [])
@@ -121,7 +122,7 @@ class SelftestTests(unittest.TestCase):
         for r in (log, serial):
             self.assertTrue(r['complete'])
             self.assertEqual(r['problems'], [])
-            self.assertEqual(r['counts'], {'passed': 31, 'failed': 8, 'skipped': 2, 'checks': 41})
+            self.assertEqual(r['counts'], {'passed': 32, 'failed': 8, 'skipped': 2, 'checks': 42})
         checks = {c['id']: c for c in log['checks']}
         expected = {
             'display.win32_mode': 'mode_set', 'display.accel_after': 'abandoned',
@@ -207,7 +208,7 @@ class SelftestTests(unittest.TestCase):
                 with self.assertRaises(report.ReportError):
                     report.parse_log(text)
         flagged = {
-            'summary': good.replace('SUMMARY passed=40', 'SUMMARY passed=39', 1),
+            'summary': good.replace('SUMMARY passed=41', 'SUMMARY passed=40', 1),
             'skip reason': good.replace(' reason=no_disc', '', 1),
             'twice': good.replace('PASS memory.start', 'PASS serial.uart', 1),
         }

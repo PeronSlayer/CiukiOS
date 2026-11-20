@@ -2,7 +2,7 @@
  * Windows Address Book interchange formats without libc (NW-9, fx-gap61
  * round 3): the contact record of the Windows 98 / Outlook Express 5
  * Address Book and its files: the binary .wab file of Windows 98/IE4/IE5
- * (read), vCard 2.1/3.0 (read and write), LDIF (RFC 2849) and the
+ * (read and write, with distribution lists), vCard 2.1/3.0 (read and write), LDIF (RFC 2849) and the
  * comma-separated text of the Address Book's Import/Export. Shared by Mail
  * and News (apps/mail/wab.c, over libc) and wab32.dll (sdk/win32/wab32,
  * freestanding): the code uses only the three port functions below, which
@@ -58,7 +58,32 @@ int wab_charset_builtin(const char *charset, const char *in, size_t n, char *out
 
 /* Readers call add for every contact; they return the number read or -errno. */
 typedef int (*wab_add_fn)(void *ctx, const struct wab_contact *);
-int wab_read_binary(const unsigned char *data, size_t n, wab_add_fn, void *ctx, unsigned *skipped);
+/* The binary .wab file (fx-gap61 round 4: record ids and distribution lists).
+ * A list's members are "Name <address>" (or bare addresses), as a group of
+ * the Address Book stores them; dropped counts the members that name no
+ * address (an unknown entry id, a contact without e-mail, over the limit). */
+#define WAB_LIST_MEMBERS 64
+struct wab_list { char name[96]; unsigned count, dropped; char member[WAB_LIST_MEMBERS][256]; };
+struct wab_binary_sink {
+    void *ctx;
+    int (*contact)(void *ctx, uint32_t record_id, const struct wab_contact *);
+    int (*list)(void *ctx, uint32_t record_id, const struct wab_list *);       /* NULL: lists are skipped */
+};
+/* Contacts first, then the lists; returns the number passed to the sink or
+ * -errno. *skipped counts deleted, damaged and unsupported records. */
+int wab_read_binary_records(const unsigned char *data, size_t n, const struct wab_binary_sink *, unsigned *skipped);
+int wab_read_binary(const unsigned char *data, size_t n, wab_add_fn, void *ctx, unsigned *skipped);   /* contacts only */
+/* Writes a binary .wab file holding exactly the given objects (each a
+ * contact or a list, with a distinct record id). With the old file, its
+ * header dwords and table descriptors are kept, a record whose id, kind and
+ * modelled fields are unchanged is copied byte for byte, a changed record
+ * keeps the properties this format does not model, and each text index is
+ * rebuilt for the property its old entries show; a new file gets the
+ * record index and text indexes of display name, surname, given name,
+ * e-mail and nickname. Members are written as Unicode one-off entry ids.
+ * The buffer comes from wab_port_alloc. */
+struct wab_binary_object { uint32_t id; const struct wab_contact *contact; const struct wab_list *list; };
+int wab_write_binary(const unsigned char *old, size_t old_n, const struct wab_binary_object *, unsigned count, unsigned char **out, size_t *n);
 int wab_read_vcard(const char *text, size_t n, wab_add_fn, void *ctx);
 int wab_read_ldif(const char *text, size_t n, wab_add_fn, void *ctx);
 int wab_read_csv(const char *text, size_t n, wab_add_fn, void *ctx);

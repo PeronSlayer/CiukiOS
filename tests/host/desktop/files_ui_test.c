@@ -1343,7 +1343,11 @@ int main(int argc, char **argv)
     app.model.fs.read=fake_vfs.read;
     closed = 0;
     /* Alt+F4 closes. */
-    chord(DU_KEY_LALT, DU_KEY_F4); assert(closed);
+    /* filesperf: a folder visit leaves its history record unsaved (the save is deferred off the click);
+     * closing writes it first, then the next service pass closes the window. */
+    chord(DU_KEY_LALT, DU_KEY_F4);
+    for (int i = 0; i < 50 && !closed; i++) { clock_ns += 100000000ull; du_tick(&ui, clock_ns); files_test_wait(&app); }
+    assert(closed);
     files_destroy(&app);
     fake_assert_clean();
     computer_ui_tests();

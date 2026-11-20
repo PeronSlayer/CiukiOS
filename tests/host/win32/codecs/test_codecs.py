@@ -740,12 +740,21 @@ class Codecs(unittest.TestCase):
                 src.bytes=len(frame);self.assertEqual(lib.ICDecompress(h,flags,C.byref(src),buffer(frame),C.byref(dest),pixels),0)
                 self.assertEqual(pixels.raw,want)
             # A truncated source gets a stable error, including missing payloads.
+            # area3d: Cinepak is Wine 10.0's iccvid, which decodes what the
+            # frame holds and answers ICERR_OK ("AVIs tend to have a size
+            # mismatch", decode_cinepak); its reads stop at biSizeImage
+            # (patch 0001, checked under ASan by fuzz.c).
             for n in range(len(key)):
                 if not n:continue
                 src.bytes=n
-                self.assertLess(lib.ICDecompress(h,0,C.byref(src),buffer(key[:n]),C.byref(dest),pixels),0)
+                r=lib.ICDecompress(h,0,C.byref(src),buffer(key[:n]),C.byref(dest),pixels)
+                if kind=='cvid':self.assertEqual(r,0)
+                else:self.assertLess(r,0)
             src.bytes=len(key)+1
-            if kind=='mrle':
+            if kind=='cvid':
+                self.assertEqual(lib.ICDecompress(h,0,C.byref(src),buffer(key+b'\x99'),C.byref(dest),pixels),0)
+                self.assertEqual(pixels.raw,expected)
+            elif kind=='mrle':
                 # fx-hlrun: the end-of-bitmap code ends an RLE frame; biSizeImage
                 # may be larger (Wine 10.0 msrle32.c MSRLE32_DecompressRLE8).
                 self.assertEqual(lib.ICDecompress(h,0,C.byref(src),buffer(key+b'\x99'),C.byref(dest),pixels),0)
@@ -1127,6 +1136,36 @@ unsigned trace_calls(void){return calls;}
         if p.returncode==-signal.SIGSYS:
             self.skipTest('Selected Wine assertion PE built; i386 Linux adapter bootstrap rejected by seccomp (SIGSYS); native C assertions pass separately')
         self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+
+    def test_cinepak_padded_vector_chunk_and_wine_output_formats(self):
+        """area3d: the 1998 intro encoders end a vector chunk with pad bytes
+        (Half-Life media/valve.avi, sierra.avi). Windows' and Wine 10.0's
+        iccvid decode those frames; the old bounded decoder answered
+        ICERR_BADSIZE and MCI reported 296. Wine's DecompressQuery also
+        accepts 16-bit and 32-bit RGB output, as Windows' iccvid does."""
+        lib=self.lib
+        base=F.cinepak(gray=True)
+        book=struct.pack('>HH',0x2600,8)+bytes((16,48,80,112))
+        vec=struct.pack('>HH',0x3200,7)+b'\0\0\0'
+        strip=struct.pack('>HHHHHH',0x1000,12+len(book)+len(vec),0,0,4,4)+book+vec
+        padded=bytes((0,))+(10+len(strip)).to_bytes(3,'big')+struct.pack('>HHH',4,4,1)+strip
+        def run(frame,bits=24):
+            h=lib.ICOpen(four('vidc'),four('cvid'),2);self.assertTrue(h)
+            src=Bitmap(40,4,4,1,24,four('cvid'),len(frame));dst=Bitmap(40,4,4,1,bits,0,4*4*bits//8)
+            out=C.create_string_buffer(dst.bytes)
+            try:
+                self.assertEqual(lib.ICSendMessage(h,0x400b,C.addressof(src),C.addressof(dst)),0)
+                self.assertEqual(lib.ICSendMessage(h,0x400c,C.addressof(src),C.addressof(dst)),0)
+                self.assertEqual(lib.ICDecompress(h,0,C.byref(src),buffer(frame),C.byref(dst),out),0)
+                return out.raw
+            finally:lib.ICClose(h)
+        want=run(base)
+        self.assertEqual(run(padded),want)
+        # 16-bit BI_RGB output is X1R5G5B5 (Wine: bits_per_pixel 15).
+        gray16=run(padded,16)
+        for i,y in enumerate(want[::3]):
+            v=struct.unpack_from('<H',gray16,2*i)[0]
+            self.assertEqual(v,((y>>3)<<10)|((y>>3)<<5)|(y>>3))
 
     def test_video_multicolor_and_cinepak_v4(self):
         lib=self.lib

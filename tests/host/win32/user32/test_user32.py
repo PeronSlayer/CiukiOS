@@ -146,6 +146,7 @@ class User32Tests(unittest.TestCase):
         self.assertIn('TRACE fx-os-metaview Win32 WMF/EMF publish, native expected pixels, WordPad adapter/RTF and CLP byte retention',output)
         self.assertIn('PASS fx-bc Win32 clipboard CP932, delayed CF_LOCALE, exact OEM bytes, cached handle and owner release',output)
         self.assertIn('PASS USER production kernel queues and teardown',output)
+        self.assertIn('PASS fx-ddraw8 LoadImage(LR_LOADFROMFILE|LR_CREATEDIBSECTION)',output)
         self.assertIn('limits, fallbacks) and delivered as DESK_LAUNCH',output)   # g18_test.inc test_shell_about
         self.assertIn('TRACE fx-q3lease USER:',output)
         for mode in ('640x480x16','800x600x16','800x600x32'):
@@ -276,7 +277,7 @@ class User32Tests(unittest.TestCase):
         definition=(out/'user32.def').read_text()
         declarations=[];calls=[]
         for i,(name,value) in enumerate(targets.items()):
-            match=re.search(r'^ '+name+r'=_?(u32_stub_\d+)@(\d+)$',definition,re.M)
+            match=re.search(r'^ '+name+r'=_?(u32_stub_\d+)@(\d+)(?: @\d+)?$',definition,re.M)
             self.assertIsNotNone(match,name)
             count=int(match[2])//4
             declarations.append('extern uintptr_t '+match[1]+'('+','.join(['uintptr_t']*count)+');')

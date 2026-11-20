@@ -142,9 +142,33 @@ int wab_charset_builtin(const char *charset, const char *in, size_t n, char *out
 }
 
 /* ---- the binary .wab file ---- */
+/* Layout (libwab libwab.h; Exodus Intelligence, "Analysis of a Heap Buffer-
+ * Overflow Vulnerability in Microsoft Windows Address Book", 2021, on
+ * wab32.dll's own parser): a 16-byte signature, two dwords, six table
+ * descriptors {type, size, offset, count}; type 4000 is the record index
+ * (entries {record id, file offset}), type 34000 a text index (entries of
+ * 0x40 bytes of UTF-16 and the record id). A record is a 32-byte header
+ * {live, 1, record id, property count, 0x20, two dwords, data length}, the
+ * property tags, then per property its tag again and the value: a length
+ * and the bytes, or for a multi-valued property a count, a total length
+ * and the items (length-prefixed for strings and binaries, fixed-size
+ * elements for the other types: wab32.dll checks total = count * size).
+ * fx-gap61 round 4: distribution lists. libwab (pstwabids.h) names the
+ * member property 0x8009 (PR_MAB_MEMBER) and reads each binary item as 24
+ * bytes, then UTF-16 name, "SMTP" and address: the one-off entry id of
+ * [MS-OXCDATA] 2.2.5.1 (flags, the one-off provider UID, version, flags
+ * with MAPI_UNICODE 0x8000, then the three strings). A 4-byte item is read
+ * as the record id of a contact in the same file (not documented; the only
+ * other form a member can take); any other item is dropped and counted. */
 static const unsigned char WAB_SIGNATURE[16] = {0x9c, 0xcb, 0xcb, 0x8d, 0x13, 0x75, 0xd2, 0x11, 0x91, 0x58, 0x00, 0xc0, 0x4f, 0x79, 0x56, 0xa4};
+static const unsigned char ONEOFF_UID[16] = {0x81, 0x2b, 0x1f, 0xa4, 0xbe, 0xa3, 0x10, 0x19, 0x9d, 0x6e, 0x00, 0xdd, 0x01, 0x0f, 0x54, 0x02};
+#define TYPE_INDEX 4000u
+#define TYPE_TEXT 34000u
+#define TEXT_ENTRY 0x44u
+#define PROP_MEMBERS 0x80091102u
 int wab_is_binary(const unsigned char *d, size_t n) { return n >= 16 && f_same(d, WAB_SIGNATURE, 16); }
 static uint32_t le32(const unsigned char *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static void put32(unsigned char *p, uint32_t v) { p[0] = (unsigned char)v; p[1] = (unsigned char)(v >> 8); p[2] = (unsigned char)(v >> 16); p[3] = (unsigned char)(v >> 24); }
 /* UTF-16LE (with surrogates) to UTF-8. */
 static void utf16(const unsigned char *s, size_t n, char *out, size_t cap)
 {
@@ -181,75 +205,484 @@ static void add_email(struct wab_contact *w, const char *address)
     if (f_str(list, address)) return;
     if (used + n + 2 < WAB_VALUE) { if (used) list[used++] = ';'; f_copy(list + used, address, n + 1); }
 }
-/* One record at offset; 1 a contact, 0 skipped (deleted, distribution list), -errno malformed. */
-static int wab_record(const unsigned char *d, size_t n, size_t at, struct wab_contact *w)
+/* The element size of a fixed-size multi-valued type, 0 for the length-prefixed ones, -1 unknown. */
+static int mv_element(uint32_t type)
+{
+    switch (type) {
+    case 0x101e: case 0x101f: case 0x1102: return 0;
+    case 0x1002: return 2;
+    case 0x1003: case 0x1004: return 4;
+    case 0x1005: case 0x1006: case 0x1007: case 0x1014: case 0x1040: return 8;
+    case 0x1048: return 16;
+    default: return -1;
+    }
+}
+/* One record as stored: its header fields and its property units. */
+struct rec { const unsigned char *h, *tags, *data, *end; uint32_t live, id, ops; size_t size; int object; };
+struct unit { uint32_t tag; const unsigned char *at, *value; size_t length, bytes; uint32_t count; };
+/* 0 a valid record, -errno malformed. Checks every unit; object is PR_OBJECT_TYPE (6 when absent). */
+static int rec_open(const unsigned char *d, size_t n, size_t at, struct rec *r);
+static int rec_unit(const struct rec *r, const unsigned char *p, struct unit *u)
+{
+    if (r->end - p < 8) return -WAB_EINVAL;
+    u->at = p; u->tag = le32(p); p += 4;
+    uint32_t type = u->tag & 0xffff;
+    if (type & 0x1000) {
+        int element = mv_element(type);
+        if (element < 0 || r->end - p < 8) return -WAB_EINVAL;
+        u->count = le32(p); uint32_t total = le32(p + 4); p += 8;
+        if (total > (size_t)(r->end - p)) return -WAB_EINVAL;
+        if (element) { if ((size_t)u->count * (size_t)element != total) return -WAB_EINVAL; }
+        else {
+            const unsigned char *q = p, *stop = p + total;
+            for (uint32_t k = 0; k < u->count; k++) {
+                if (stop - q < 4) return -WAB_EINVAL;
+                uint32_t len = le32(q); q += 4;
+                if (len > (size_t)(stop - q)) return -WAB_EINVAL;
+                q += len;
+            }
+        }
+        u->value = p; u->length = total; u->bytes = 12 + (size_t)total;
+        return 0;
+    }
+    uint32_t len = le32(p); p += 4;
+    if (len > (size_t)(r->end - p)) return -WAB_EINVAL;
+    u->count = 1; u->value = p; u->length = len; u->bytes = 8 + (size_t)len;
+    return 0;
+}
+static int rec_open(const unsigned char *d, size_t n, size_t at, struct rec *r)
 {
     if (at > n || n - at < 32) return -WAB_EINVAL;
     const unsigned char *h = d + at;
-    uint32_t live = le32(h), ops = le32(h + 12), heap = le32(h + 28);
+    uint32_t ops = le32(h + 12), heap = le32(h + 28);
     if (le32(h + 16) != 0x20 || ops > 1024 || heap > (1u << 20)) return -WAB_EINVAL;
     if ((size_t)ops * 4 > n - at - 32 || heap > n - at - 32 - (size_t)ops * 4) return -WAB_EINVAL;
-    if (live != 1) return 0;
-    const unsigned char *tags = h + 32, *p = tags + (size_t)ops * 4, *end = p + heap;
-    f_zero(w, sizeof(*w)); int object = 6;
+    r->h = h; r->live = le32(h); r->id = le32(h + 8); r->ops = ops; r->tags = h + 32; r->data = r->tags + (size_t)ops * 4;
+    r->end = r->data + heap; r->size = 32 + (size_t)ops * 4 + heap; r->object = 6;
+    const unsigned char *p = r->data; struct unit u;
+    for (uint32_t i = 0; i < ops; i++) {
+        int e = rec_unit(r, p, &u);
+        if (e) return e;
+        if (u.tag != le32(r->tags + 4 * i)) return -WAB_EINVAL;
+        if (u.tag == 0x0ffe0003 && u.length >= 4) r->object = (int)le32(u.value);
+        p += u.bytes;
+    }
+    return 0;
+}
+/* The contact fields of a record. */
+static int rec_contact(const struct rec *r, struct wab_contact *w)
+{
+    f_zero(w, sizeof(*w));
     char *text = wab_port_alloc(2048); if (!text) return -WAB_ENOMEM;
-    int r = 1;
-    for (uint32_t i = 0; i < ops && r > 0; i++) {
-        uint32_t tag = le32(tags + 4 * i), type = tag & 0xffff, id = tag >> 16;
-        if (end - p < 8 || le32(p) != tag) { r = -WAB_EINVAL; break; }
-        p += 4;
-        if (type & 0x1000) {                                   /* multi-valued: count, total length, [length, bytes]... */
-            if (end - p < 8) { r = -WAB_EINVAL; break; }
-            uint32_t count = le32(p), total = le32(p + 4); p += 8;
-            if (total > (size_t)(end - p)) { r = -WAB_EINVAL; break; }
-            const unsigned char *q = p, *stop = p + total;
-            for (uint32_t k = 0; k < count && r > 0; k++) {
-                if (stop - q < 4) { r = -WAB_EINVAL; break; }
-                uint32_t len = le32(q); q += 4;
-                if (len > (size_t)(stop - q)) { r = -WAB_EINVAL; break; }
-                if (id == 0x3a56 && (type == 0x101f || type == 0x101e)) { wab_string(type & 0xefff, q, len, text, 2048); add_email(w, text); }
-                q += len;
-            }
-            p = stop; continue;
+    const unsigned char *p = r->data; struct unit u;
+    for (uint32_t i = 0; i < r->ops; i++, p += u.bytes) {
+        (void)rec_unit(r, p, &u);                                /* validated by rec_open */
+        uint32_t type = u.tag & 0xffff, id = u.tag >> 16;
+        if (type == 0x101f || type == 0x101e) {
+            if (id != 0x3a56) continue;
+            const unsigned char *q = u.value;
+            for (uint32_t k = 0; k < u.count; k++) { uint32_t len = le32(q); q += 4; wab_string(type & 0xefff, q, len, text, 2048); add_email(w, text); q += len; }
+            continue;
         }
-        uint32_t len = le32(p); p += 4;
-        if (len > (size_t)(end - p)) { r = -WAB_EINVAL; break; }
-        if (id == 0x0ffe && type == 0x0003 && len >= 4) object = (int)le32(p);
-        if (type == 0x001e || type == 0x001f) {
-            wab_string(type, p, len, text, 2048);
-            if (id == 0x3001) { set(w->display, sizeof(w->display), text); clean(w->display, 0); }
-            else if (id == 0x3003) add_email(w, text);
-            else { int f = property_field(id); if (f >= 0) set(w->field[f], WAB_VALUE, text); if (f >= 0 && f != WAB_NOTES) clean(w->field[f], 0); }
-        }
-        p += len;
+        if (type != 0x001e && type != 0x001f) continue;
+        wab_string(type, u.value, u.length, text, 2048);
+        if (id == 0x3001) { set(w->display, sizeof(w->display), text); clean(w->display, 0); }
+        else if (id == 0x3003) add_email(w, text);
+        else { int f = property_field(id); if (f >= 0) set(w->field[f], WAB_VALUE, text); if (f >= 0 && f != WAB_NOTES) clean(w->field[f], 0); }
     }
     wab_port_free(text);
-    if (r > 0 && object != 6) r = 0;                           /* MAPI_DISTLIST (8) and others are not contacts */
-    return r;
+    return 0;
 }
-int wab_read_binary(const unsigned char *d, size_t n, wab_add_fn add, void *ctx, unsigned *skipped)
+/* A one-off entry id ([MS-OXCDATA] 2.2.5.1) as "Name <address>" (the bare address when the name is it or empty). */
+static int oneoff_member(const unsigned char *e, size_t n, char *out, size_t cap)
 {
-    if (n < 24 + 6 * 16 || !wab_is_binary(d, n)) return -WAB_EINVAL;
-    struct wab_contact *w = wab_port_alloc(sizeof(*w)); if (!w) return -WAB_ENOMEM;
-    int added = 0, e = 0, index_tables = 0;
-    for (unsigned t = 0; t < 6 && !e; t++) {
-        const unsigned char *desc = d + 24 + t * 16;
-        uint32_t type = le32(desc), offset = le32(desc + 8), count = le32(desc + 12);
-        if (type != 4000) continue;
-        index_tables++;
-        if (offset > n || count > (n - offset) / 8) { e = -WAB_EINVAL; break; }
-        for (uint32_t i = 0; i < count && !e; i++) {
-            uint32_t at = le32(d + offset + 8 * i + 4);
-            int r = wab_record(d, n, at, w);
-            if (r < 0) { if (r == -WAB_ENOMEM) e = r; else if (skipped) ++*skipped; continue; }   /* a damaged record does not stop the import */
-            if (!r) { if (skipped) ++*skipped; continue; }
-            if ((e = add(ctx, w)) < 0) break;
-            e = 0; added++;
+    if (n < 24 || !f_same(e + 4, ONEOFF_UID, 16)) return -1;
+    unsigned flags = (unsigned)e[22] | (unsigned)e[23] << 8;
+    char part[3][256]; size_t o = 24;
+    for (int i = 0; i < 3; i++) {
+        size_t start = o;
+        if (flags & 0x8000u) { while (o + 1 < n && (e[o] || e[o + 1])) o += 2; if (o + 1 >= n) return -1; utf16(e + start, o - start, part[i], sizeof(part[i])); o += 2; }
+        else {
+            while (o < n && e[o]) o++;
+            if (o >= n || wab_port_charset("windows-1252", (const char *)e + start, o - start, part[i], sizeof(part[i]))) return -1;
+            o++;
+        }
+        clean(part[i], 0);
+    }
+    if (!part[2][0] || !f_chr(part[2], '@') || f_chr(part[2], '<') || f_chr(part[2], '>')) return -1;
+    char *name = part[0]; while (*name == ' ' || *name == '"') name++;
+    size_t k = f_len(name); while (k && (name[k - 1] == ' ' || name[k - 1] == '"')) name[--k] = 0;
+    size_t need = !k || f_ieq(name, part[2]) ? f_len(part[2]) : k + f_len(part[2]) + 3;
+    if (need >= cap || f_chr(name, '<') || f_chr(name, '\t')) return -1;
+    if (!k || f_ieq(name, part[2])) set(out, cap, part[2]);
+    else { f_copy(out, name, k); out[k] = ' '; out[k + 1] = '<'; f_copy(out + k + 2, part[2], f_len(part[2])); out[need - 1] = '>'; out[need] = 0; }
+    return 0;
+}
+/* The record ids and contacts of the file, for member references. */
+struct known { uint32_t id; char member[256]; };
+static int rec_list(const struct rec *r, const struct known *known, unsigned nknown, struct wab_list *l)
+{
+    f_zero(l, sizeof(*l));
+    char *text = wab_port_alloc(2048); if (!text) return -WAB_ENOMEM;
+    const unsigned char *p = r->data; struct unit u;
+    for (uint32_t i = 0; i < r->ops; i++, p += u.bytes) {
+        (void)rec_unit(r, p, &u);
+        uint32_t type = u.tag & 0xffff, id = u.tag >> 16;
+        if (id == 0x3001 && (type == 0x001e || type == 0x001f)) { wab_string(type, u.value, u.length, text, 2048); clean(text, 0); set(l->name, sizeof(l->name), text); }
+        if (u.tag != PROP_MEMBERS) continue;
+        const unsigned char *q = u.value;
+        for (uint32_t k = 0; k < u.count; k++) {
+            uint32_t len = le32(q); q += 4;
+            char member[256]; int ok = !oneoff_member(q, len, member, sizeof(member));
+            if (!ok && len == 4) {
+                uint32_t ref = le32(q);
+                for (unsigned j = 0; j < nknown && !ok; j++) if (known[j].id == ref && known[j].member[0]) { set(member, sizeof(member), known[j].member); ok = 1; }
+            }
+            int dup = 0;
+            for (unsigned j = 0; ok && j < l->count && !dup; j++) dup = f_ieq(l->member[j], member);
+            if (!ok || l->count >= WAB_LIST_MEMBERS) l->dropped++;
+            else if (!dup) set(l->member[l->count++], sizeof(l->member[0]), member);
+            q += len;
         }
     }
-    wab_port_free(w);
-    if (!e && !index_tables) e = -WAB_EINVAL;
+    wab_port_free(text);
+    clean(l->name, 0);
+    while (l->name[0] == ' ') f_copy(l->name, l->name + 1, f_len(l->name));
+    return 0;
+}
+/* Every index entry of the file, once per record id. */
+struct slot { uint32_t id; size_t at; };
+static int index_slots(const unsigned char *d, size_t n, struct slot **out, unsigned *count)
+{
+    *out = 0; *count = 0;
+    if (n < 24 + 6 * 16 || !wab_is_binary(d, n)) return -WAB_EINVAL;
+    size_t total = 0; int tables = 0;
+    for (unsigned t = 0; t < 6; t++) {
+        const unsigned char *desc = d + 24 + t * 16;
+        if (le32(desc) != TYPE_INDEX) continue;
+        uint32_t offset = le32(desc + 8), c = le32(desc + 12);
+        if (offset > n || c > (n - offset) / 8) return -WAB_EINVAL;
+        total += c; tables++;
+    }
+    if (!tables) return -WAB_EINVAL;
+    struct slot *s = wab_port_alloc((total ? total : 1) * sizeof(*s)); if (!s) return -WAB_ENOMEM;
+    unsigned k = 0;
+    for (unsigned t = 0; t < 6; t++) {
+        const unsigned char *desc = d + 24 + t * 16;
+        if (le32(desc) != TYPE_INDEX) continue;
+        uint32_t offset = le32(desc + 8), c = le32(desc + 12);
+        for (uint32_t i = 0; i < c; i++) {
+            uint32_t id = le32(d + offset + 8 * i), at = le32(d + offset + 8 * i + 4); int dup = 0;
+            for (unsigned j = 0; j < k && !dup; j++) dup = s[j].id == id && s[j].at == at;
+            if (!dup) { s[k].id = id; s[k].at = at; k++; }
+        }
+    }
+    *out = s; *count = k;
+    return 0;
+}
+static int read_records(const unsigned char *d, size_t n, const struct wab_binary_sink *sink, unsigned *skipped, int *added)
+{
+    struct slot *s; unsigned count;
+    int e = index_slots(d, n, &s, &count);
+    if (e) return e;
+    struct wab_contact *w = wab_port_alloc(sizeof(*w));
+    struct wab_list *l = wab_port_alloc(sizeof(*l));
+    struct known *known = wab_port_alloc((count ? count : 1) * sizeof(*known));
+    unsigned nknown = 0;
+    if (!w || !l || !known) e = -WAB_ENOMEM;
+    /* Contacts first, so a list can name them; then the lists. */
+    for (int pass = 0; pass < 2 && !e; pass++)
+        for (unsigned i = 0; i < count && !e; i++) {
+            struct rec r;
+            if (rec_open(d, n, s[i].at, &r)) { if (!pass && skipped) ++*skipped; continue; }   /* a damaged record does not stop the import */
+            r.id = s[i].id;                                       /* the index names the record (libwab reads it so too) */
+            if (r.live != 1) { if (!pass && skipped) ++*skipped; continue; }               /* deleted */
+            if (!pass && r.object == 6) {
+                if ((e = rec_contact(&r, w))) break;
+                if (nknown < count) {                            /* a member naming this record: "Name <address>" */
+                    char *m = known[nknown].member; size_t a = f_len(w->display), b = f_len(w->email);
+                    known[nknown].id = r.id; m[0] = 0;
+                    if (b && (!a || f_ieq(w->display, w->email))) set(m, sizeof(known[0].member), w->email);
+                    else if (b && a + b + 4 < sizeof(known[0].member) && !f_chr(w->display, '<')) {
+                        f_copy(m, w->display, a); m[a] = ' '; m[a + 1] = '<'; f_copy(m + a + 2, w->email, b); m[a + b + 2] = '>'; m[a + b + 3] = 0;
+                    }
+                    nknown++;
+                }
+                if ((e = sink->contact(sink->ctx, r.id, w)) < 0) break;
+                e = 0; ++*added;
+            } else if (pass && r.object == 8) {
+                if (!sink->list) { if (skipped) ++*skipped; continue; }
+                if ((e = rec_list(&r, known, nknown, l))) break;
+                if (!l->name[0]) { if (skipped) ++*skipped; continue; }
+                if ((e = sink->list(sink->ctx, r.id, l)) < 0) break;
+                e = 0; ++*added;
+            } else if (!pass && r.object != 8 && skipped) ++*skipped;                         /* other object types */
+        }
+    wab_port_free(w); wab_port_free(l); wab_port_free(known); wab_port_free(s);
+    return e;
+}
+int wab_read_binary_records(const unsigned char *d, size_t n, const struct wab_binary_sink *sink, unsigned *skipped)
+{
+    int added = 0, e = read_records(d, n, sink, skipped, &added);
     return e ? e : added;
+}
+struct plain { wab_add_fn add; void *ctx; };
+static int plain_contact(void *ctx, uint32_t id, const struct wab_contact *w) { (void)id; struct plain *p = ctx; return p->add(p->ctx, w); }
+int wab_read_binary(const unsigned char *d, size_t n, wab_add_fn add, void *ctx, unsigned *skipped)
+{
+    struct plain p = {add, ctx};
+    struct wab_binary_sink sink = {&p, plain_contact, 0};
+    return wab_read_binary_records(d, n, &sink, skipped);
+}
+
+/* ---- writing a binary .wab file (fx-gap61 round 4) ---- */
+/* A growing output buffer. */
+struct obuf { unsigned char *p; size_t n, cap; int bad; };
+static void ob_need(struct obuf *o, size_t more)
+{
+    if (o->bad || o->n + more <= o->cap) return;
+    size_t cap = o->cap ? o->cap : 4096;
+    while (cap < o->n + more) { if (cap > (64u << 20)) { o->bad = WAB_EFBIG; return; } cap *= 2; }
+    unsigned char *p = wab_port_alloc(cap);
+    if (!p) { o->bad = WAB_ENOMEM; return; }
+    if (o->n) f_copy(p, o->p, o->n);
+    wab_port_free(o->p); o->p = p; o->cap = cap;
+}
+static void ob_bytes(struct obuf *o, const void *s, size_t n) { ob_need(o, n); if (!o->bad) { f_copy(o->p + o->n, s, n); o->n += n; } }
+static void ob_u32(struct obuf *o, uint32_t v) { unsigned char b[4]; put32(b, v); ob_bytes(o, b, 4); }
+/* UTF-8 to UTF-16LE with a terminating NUL (at most units - 1 code units when units is not 0). */
+static void ob_utf16(struct obuf *o, const char *s, size_t units)
+{
+    size_t used = 0;
+    for (const unsigned char *p = (const void *)s; *p && (!units || used + 1 < units);) {
+        unsigned cp = *p, k = cp < 0x80 ? 0 : (cp & 0xe0) == 0xc0 ? 1 : (cp & 0xf0) == 0xe0 ? 2 : (cp & 0xf8) == 0xf0 ? 3 : 9;
+        if (k == 9) { cp = 0xfffd; k = 0; }
+        else { cp &= k ? 0x3fu >> k : 0x7f; for (unsigned j = 1; j <= k; j++) { if ((p[j] & 0xc0) != 0x80) { cp = 0xfffd; k = j - 1; break; } cp = cp << 6 | (p[j] & 63u); } }
+        p += k + 1;
+        if (cp >= 0x10000) {
+            if (units && used + 2 >= units) break;
+            unsigned v = cp - 0x10000; unsigned char b[4] = {(unsigned char)(0xd800 + (v >> 10)), (unsigned char)((0xd800 + (v >> 10)) >> 8),
+                                                            (unsigned char)(0xdc00 + (v & 1023)), (unsigned char)((0xdc00 + (v & 1023)) >> 8)};
+            ob_bytes(o, b, 4); used += 2;
+        } else { unsigned char b[2] = {(unsigned char)cp, (unsigned char)(cp >> 8)}; ob_bytes(o, b, 2); used++; }
+    }
+    unsigned char z[2] = {0, 0};
+    ob_bytes(o, z, 2); used++;
+    while (units && used < units) { ob_bytes(o, z, 2); used++; }
+}
+/* A record's property: tags and data are written side by side. */
+struct rbuild { struct obuf tags, data; uint32_t ops; };
+static void rb_text(struct rbuild *b, uint32_t id, const char *s)
+{
+    if (!s || !s[0]) return;
+    uint32_t tag = id << 16 | 0x001f;
+    ob_u32(&b->tags, tag); ob_u32(&b->data, tag);
+    size_t at = b->data.n; ob_u32(&b->data, 0); ob_utf16(&b->data, s, 0);
+    if (!b->data.bad) put32(b->data.p + at, (uint32_t)(b->data.n - at - 4));
+    b->ops++;
+}
+static void rb_long(struct rbuild *b, uint32_t id, uint32_t v)
+{ uint32_t tag = id << 16 | 0x0003; ob_u32(&b->tags, tag); ob_u32(&b->data, tag); ob_u32(&b->data, 4); ob_u32(&b->data, v); b->ops++; }
+/* A multi-valued property of n items: begin writes the header, each item its length and bytes. */
+static size_t rb_mv_begin(struct rbuild *b, uint32_t tag, uint32_t count)
+{ ob_u32(&b->tags, tag); ob_u32(&b->data, tag); ob_u32(&b->data, count); size_t at = b->data.n; ob_u32(&b->data, 0); b->ops++; return at; }
+static void rb_mv_end(struct rbuild *b, size_t at) { if (!b->data.bad) put32(b->data.p + at, (uint32_t)(b->data.n - at - 4)); }
+static void rb_mv_text(struct rbuild *b, const char *s)
+{ size_t at = b->data.n; ob_u32(&b->data, 0); ob_utf16(&b->data, s, 0); if (!b->data.bad) put32(b->data.p + at, (uint32_t)(b->data.n - at - 4)); }
+/* A member as a Unicode one-off entry id ("Name <address>" or a bare address). */
+static void rb_mv_oneoff(struct rbuild *b, const char *member)
+{
+    char name[256], address[256];
+    const char *lt = f_chr(member, '<'), *gt = lt ? f_chr(lt, '>') : 0;
+    if (lt && gt) {
+        size_t k = (size_t)(lt - member); while (k && member[k - 1] == ' ') k--;
+        size_t s = 0; while (s < k && (member[s] == ' ' || member[s] == '"')) s++;
+        while (k > s && member[k - 1] == '"') k--;
+        copy(name, sizeof(name), member + s, k - s); copy(address, sizeof(address), lt + 1, (size_t)(gt - lt - 1));
+    } else { set(address, sizeof(address), member); set(name, sizeof(name), member); }
+    if (!name[0]) set(name, sizeof(name), address);
+    size_t at = b->data.n; ob_u32(&b->data, 0);
+    static const unsigned char head[8] = {0, 0, 0, 0, 0x01, 0x80, 0, 0};          /* version 0; MAPI_UNICODE | no rich info (0x8001) */
+    ob_u32(&b->data, 0); ob_bytes(&b->data, ONEOFF_UID, 16); ob_bytes(&b->data, head + 6, 2); ob_bytes(&b->data, head + 4, 2);
+    ob_utf16(&b->data, name, 0); ob_utf16(&b->data, "SMTP", 0); ob_utf16(&b->data, address, 0);
+    if (!b->data.bad) put32(b->data.p + at, (uint32_t)(b->data.n - at - 4));
+}
+/* The property ids a written contact or list owns; other properties of the old record are carried over. */
+static int owned(uint32_t id, int list)
+{
+    if (id == 0x0ffe || id == 0x3001) return 1;
+    if (list) return id == 0x8009;
+    if (id == 0x3002 || id == 0x3003 || id == 0x3a54 || id == 0x3a55 || id == 0x3a56) return 1;
+    return property_field(id) >= 0;
+}
+static void write_record(struct obuf *out, uint32_t id, const struct wab_contact *w, const struct wab_list *l, const struct rec *old)
+{
+    struct rbuild b = {{0, 0, 0, 0}, {0, 0, 0, 0}, 0};
+    rb_long(&b, 0x0ffe, w ? 6u : 8u);
+    rb_text(&b, 0x3001, w ? w->display : l->name);
+    if (w) {
+        if (w->email[0]) { rb_text(&b, 0x3002, "SMTP"); rb_text(&b, 0x3003, w->email); }
+        for (unsigned f = 0; f < WAB_FIELDS; f++) if (wab_field_property[f]) rb_text(&b, wab_field_property[f], w->field[f]);
+        const char *more = w->field[WAB_EMAILS];
+        if (w->email[0] && more[0]) {
+            const char *items[33]; char split[WAB_VALUE]; unsigned k = 0;
+            items[k++] = w->email; set(split, sizeof(split), more);
+            for (char *p = split; *p && k < 33;) {
+                while (*p == ';' || *p == ' ') p++;
+                if (!*p) break;
+                char *s = p; while (*p && *p != ';') p++;
+                char *e = p; while (e > s && e[-1] == ' ') e--;
+                char c = *p; *e = 0; if (*s) items[k++] = s; if (c) p++;
+            }
+            size_t at = rb_mv_begin(&b, 0x3a56101f, k);
+            for (unsigned i = 0; i < k; i++) rb_mv_text(&b, items[i]);
+            rb_mv_end(&b, at);
+            at = rb_mv_begin(&b, 0x3a54101f, k);
+            for (unsigned i = 0; i < k; i++) rb_mv_text(&b, "SMTP");
+            rb_mv_end(&b, at);
+            rb_long(&b, 0x3a55, 0);
+        }
+    } else if (l->count) {
+        size_t at = rb_mv_begin(&b, PROP_MEMBERS, l->count);
+        for (unsigned i = 0; i < l->count; i++) rb_mv_oneoff(&b, l->member[i]);
+        rb_mv_end(&b, at);
+    }
+    if (old) {                                             /* properties this format does not model stay as they were */
+        const unsigned char *p = old->data; struct unit u;
+        for (uint32_t i = 0; i < old->ops; i++, p += u.bytes) {
+            (void)rec_unit(old, p, &u);
+            if (owned(u.tag >> 16, !w)) continue;
+            ob_u32(&b.tags, u.tag); ob_bytes(&b.data, u.at, u.bytes); b.ops++;
+        }
+    }
+    int bad = b.tags.bad ? b.tags.bad : b.data.bad;
+    if (!bad) {
+        ob_u32(out, 1); ob_u32(out, 1); ob_u32(out, id); ob_u32(out, b.ops); ob_u32(out, 0x20);
+        ob_u32(out, (uint32_t)b.data.n); ob_u32(out, (uint32_t)b.data.n); ob_u32(out, (uint32_t)b.data.n);
+        ob_bytes(out, b.tags.p, b.tags.n); ob_bytes(out, b.data.p, b.data.n);
+    } else if (!out->bad) out->bad = bad;
+    wab_port_free(b.tags.p); wab_port_free(b.data.p);
+}
+static int contact_same(const struct wab_contact *a, const struct wab_contact *b)
+{
+    if (!f_eq(a->display, b->display) || !f_eq(a->email, b->email)) return 0;
+    for (unsigned f = 0; f < WAB_FIELDS; f++) if (!f_eq(a->field[f], b->field[f])) return 0;
+    return 1;
+}
+static int list_same(const struct wab_list *a, const struct wab_list *b)
+{
+    if (!f_eq(a->name, b->name) || a->count != b->count || b->dropped) return 0;
+    for (unsigned i = 0; i < a->count; i++) if (!f_eq(a->member[i], b->member[i])) return 0;
+    return 1;
+}
+/* The text a text index holds for a record: 0 display name, 1 surname, 2 given name, 3 e-mail, 4 nickname. */
+static const char *index_text(unsigned which, const struct wab_contact *w, const struct wab_list *l)
+{
+    if (!w) return which ? "" : l->name;
+    return which == 0 ? w->display : which == 1 ? w->field[WAB_LAST] : which == 2 ? w->field[WAB_FIRST] : which == 3 ? w->email : w->field[WAB_NICKNAME];
+}
+static int text_entry_is(const unsigned char *entry, const char *text)
+{
+    struct obuf t = {0, 0, 0, 0};
+    ob_utf16(&t, text, 0x20);
+    int same = !t.bad && t.n == 0x40 && f_same(t.p, entry, 0x40);
+    wab_port_free(t.p);
+    return same;
+}
+int wab_write_binary(const unsigned char *old, size_t old_n, const struct wab_binary_object *obj, unsigned count, unsigned char **result, size_t *result_n)
+{
+    *result = 0; *result_n = 0;
+    struct slot *s = 0; unsigned slots = 0;
+    if (old && old_n) { int e = index_slots(old, old_n, &s, &slots); if (e) return e; }
+    for (unsigned i = 0; i < count; i++) {
+        if (!obj[i].id || (!obj[i].contact == !obj[i].list)) { wab_port_free(s); return -WAB_EINVAL; }
+        for (unsigned j = 0; j < i; j++) if (obj[j].id == obj[i].id) { wab_port_free(s); return -WAB_EINVAL; }
+    }
+    /* The six descriptors: the old file's types and sizes, or (a new file) the record index then text
+     * indexes of display name, surname, given name, e-mail and nickname. */
+    uint32_t type[6], size[6], head1 = (uint32_t)count, head2 = 1; int which[6];
+    for (unsigned i = 0; i < count; i++) if (obj[i].id >= head2) head2 = obj[i].id + 1;
+    for (unsigned t = 0; t < 6; t++) { type[t] = t ? TYPE_TEXT : TYPE_INDEX; size[t] = t ? TEXT_ENTRY : 8; which[t] = t ? (int)t - 1 : -1; }
+    struct wab_contact *w = wab_port_alloc(sizeof(*w)); struct wab_list *l = wab_port_alloc(sizeof(*l));
+    if (!w || !l) { wab_port_free(w); wab_port_free(l); wab_port_free(s); return -WAB_ENOMEM; }
+    if (old && old_n) {
+        /* The two header dwords are not documented: kept, except that a value that was the old file's
+         * live record count follows the new count and one above every old record id stays above every id. */
+        uint32_t live = 0, top = 0, new_top = 0;
+        for (unsigned j = 0; j < slots; j++) { struct rec r; if (!rec_open(old, old_n, s[j].at, &r) && r.live == 1) live++; if (s[j].id > top) top = s[j].id; }
+        for (unsigned i = 0; i < count; i++) if (obj[i].id > new_top) new_top = obj[i].id;
+        uint32_t o1 = le32(old + 16), o2 = le32(old + 20);
+        head1 = o1 == live ? (uint32_t)count : o1;
+        head2 = o2 > top && o2 <= new_top ? new_top + 1 : o2;
+        for (unsigned t = 0; t < 6; t++) {
+            const unsigned char *desc = old + 24 + t * 16;
+            type[t] = le32(desc); size[t] = le32(desc + 4); which[t] = -1;
+            if (type[t] != TYPE_TEXT) continue;
+            /* Which property a text index holds: the one every sampled entry matches. */
+            uint32_t offset = le32(desc + 8), c = le32(desc + 12);
+            if (offset > old_n || c > (old_n - offset) / TEXT_ENTRY) continue;
+            for (unsigned k = 0; k < 5 && which[t] < 0; k++) {
+                unsigned matched = 0, tried = 0;
+                for (uint32_t i = 0; i < c && tried < 8; i++) {
+                    const unsigned char *entry = old + offset + (size_t)i * TEXT_ENTRY; uint32_t id = le32(entry + 0x40);
+                    for (unsigned j = 0; j < slots; j++) {
+                        struct rec r;
+                        if (s[j].id != id || rec_open(old, old_n, s[j].at, &r) || r.live != 1) continue;
+                        if (r.object == 6 && !rec_contact(&r, w)) { tried++; matched += text_entry_is(entry, index_text(k, w, 0)); }
+                        else if (r.object == 8 && !rec_list(&r, 0, 0, l)) { tried++; matched += text_entry_is(entry, index_text(k, 0, l)); }
+                        break;
+                    }
+                }
+                if (tried && matched == tried) which[t] = (int)k;
+            }
+        }
+    }
+    struct obuf out = {0, 0, 0, 0};
+    unsigned char header[24 + 6 * 16];
+    f_zero(header, sizeof(header)); f_copy(header, WAB_SIGNATURE, 16); put32(header + 16, head1); put32(header + 20, head2);
+    ob_bytes(&out, header, sizeof(header));
+    /* Records, then the tables that point at them. */
+    size_t *at = wab_port_alloc((count ? count : 1) * sizeof(size_t));
+    if (!at) out.bad = WAB_ENOMEM;
+    for (unsigned i = 0; i < count && !out.bad; i++) {
+        struct rec r; const struct rec *old_rec = 0;
+        for (unsigned j = 0; j < slots && !old_rec; j++)
+            if (s[j].id == obj[i].id && !rec_open(old, old_n, s[j].at, &r) && r.id == obj[i].id && r.live == 1 && r.object == (obj[i].contact ? 6 : 8)) old_rec = &r;
+        at[i] = out.n;
+        int same = 0;
+        if (old_rec && obj[i].contact) same = !rec_contact(old_rec, w) && contact_same(obj[i].contact, w);
+        else if (old_rec) same = !rec_list(old_rec, 0, 0, l) && list_same(obj[i].list, l);
+        if (same) ob_bytes(&out, old_rec->h, old_rec->size);       /* unchanged: the record as Windows wrote it */
+        else write_record(&out, obj[i].id, obj[i].contact, obj[i].list, old_rec);
+    }
+    uint32_t offset[6] = {0}, entries[6] = {0};
+    for (unsigned t = 0; t < 6 && !out.bad; t++) {
+        offset[t] = (uint32_t)out.n;
+        if (type[t] == TYPE_INDEX) {
+            /* in record id order */
+            for (uint32_t last = 0;;) {
+                unsigned pick = count; for (unsigned i = 0; i < count; i++) if (obj[i].id > last && (pick == count || obj[i].id < obj[pick].id)) pick = i;
+                if (pick == count) break;
+                ob_u32(&out, obj[pick].id); ob_u32(&out, (uint32_t)at[pick]); entries[t]++; last = obj[pick].id;
+            }
+        } else if (type[t] == TYPE_TEXT && which[t] >= 0) {
+            for (unsigned i = 0; i < count; i++) {
+                const char *text = index_text((unsigned)which[t], obj[i].contact, obj[i].list);
+                if (!text[0]) continue;
+                ob_utf16(&out, text, 0x20); ob_u32(&out, obj[i].id); entries[t]++;
+            }
+        }
+    }
+    wab_port_free(at); wab_port_free(w); wab_port_free(l); wab_port_free(s);
+    if (out.bad) { wab_port_free(out.p); return -out.bad; }
+    for (unsigned t = 0; t < 6; t++) {
+        unsigned char *desc = out.p + 24 + t * 16;
+        int known_type = type[t] == TYPE_INDEX || (type[t] == TYPE_TEXT && which[t] >= 0);
+        put32(desc, type[t]); put32(desc + 4, size[t]);
+        put32(desc + 8, known_type ? offset[t] : 0); put32(desc + 12, known_type ? entries[t] : 0);   /* an unknown table is emptied */
+    }
+    *result = out.p; *result_n = out.n;
+    return 0;
 }
 
 /* ---- vCard 2.1 / 3.0 ---- */

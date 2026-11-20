@@ -366,6 +366,7 @@ static void test_nntp(void)
 struct wb { unsigned char d[8192]; size_t n; };
 static void w32(struct wb *b, uint32_t v) { for (int i = 0; i < 4; i++) b->d[b->n++] = (unsigned char)(v >> (8 * i)); }
 static void wbytes(struct wb *b, const void *p, size_t n) { memcpy(b->d + b->n, p, n); b->n += n; }
+static uint32_t le32_at(const unsigned char *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static size_t utf16le(const char *ascii_or_latin, unsigned char *out)
 { size_t n = 0; for (const unsigned char *p = (const void *)ascii_or_latin; *p; p++) { out[n++] = *p; out[n++] = 0; } out[n++] = 0; out[n++] = 0; return n; }
 /* An authored record: header, tag list and property heap as libwab documents the layout. */
@@ -389,6 +390,67 @@ static size_t wab_record_bytes(struct wb *b, uint32_t live, uint32_t id, int dis
     return start;
 }
 static unsigned added_count; static struct wab_contact added_list[8];
+/* fx-gap61 round 4: the binary writer. */
+struct got { unsigned contacts, lists; uint32_t id[8]; struct wab_contact c[8]; struct wab_list *l; uint32_t list_id; };
+static int got_contact(void *ctx, uint32_t id, const struct wab_contact *w) { struct got *g = ctx; if (g->contacts < 8) { g->id[g->contacts] = id; g->c[g->contacts] = *w; } g->contacts++; return 0; }
+static int got_list(void *ctx, uint32_t id, const struct wab_list *l) { struct got *g = ctx; if (!g->lists++) { *g->l = *l; g->list_id = id; } return 0; }
+static void read_got(const unsigned char *d, size_t n, struct got *g)
+{
+    static struct wab_list one; memset(g, 0, sizeof(*g)); g->l = &one; memset(&one, 0, sizeof(one));
+    struct wab_binary_sink sink = {g, got_contact, got_list}; unsigned skipped = 0;
+    CHECK(wab_read_binary_records(d, n, &sink, &skipped) >= 0);
+}
+static int has_bytes(const unsigned char *d, size_t n, const void *what, size_t k) { for (size_t i = 0; i + k <= n; i++) if (!memcmp(d + i, what, k)) return 1; return 0; }
+static void test_wab_write(const struct wb *base, size_t r1, size_t r4)
+{
+    static struct wb o; memset(&o, 0, sizeof(o));
+    memcpy(o.d, base->d, 24 + 6 * 16); o.n = 24 + 6 * 16;
+    /* r1 (Ann Devon) and r4 (8-bit Rene) copied, then a record with a property the format does not model (PR_USER_CERTIFICATE). */
+    size_t a1 = o.n; { size_t n1 = 32 + 4 * (base->d[r1 + 12]) + (base->d[r1 + 28] | base->d[r1 + 29] << 8); wbytes(&o, base->d + r1, n1); }
+    size_t a4 = o.n; { size_t n4 = 32 + 4 * (base->d[r4 + 12]) + (base->d[r4 + 28] | base->d[r4 + 29] << 8); wbytes(&o, base->d + r4, n4); }
+    o.d[a4 + 8] = 4;
+    size_t a5 = o.n; { struct wb heap = {0}; unsigned char u[64]; size_t l = utf16le("Cert Person", u);
+        w32(&heap, 0x0ffe0003); w32(&heap, 4); w32(&heap, 6); w32(&heap, 0x3001001f); w32(&heap, (uint32_t)l); wbytes(&heap, u, l);
+        w32(&heap, 0x3a220102); w32(&heap, 4); wbytes(&heap, "CERT", 4);
+        w32(&o, 1); w32(&o, 1); w32(&o, 5); w32(&o, 3); w32(&o, 0x20); w32(&o, 0); w32(&o, 0); w32(&o, (uint32_t)heap.n);
+        w32(&o, 0x0ffe0003); w32(&o, 0x3001001f); w32(&o, 0x3a220102); wbytes(&o, heap.d, heap.n); }
+    size_t index = o.n; w32(&o, 1); w32(&o, (uint32_t)a1); w32(&o, 4); w32(&o, (uint32_t)a4); w32(&o, 5); w32(&o, (uint32_t)a5);
+    size_t text = o.n; const char *names[3] = {"Ann Devon", "Ren\xe9 Ch\xe8vre", "Cert Person"}; uint32_t ids[3] = {1, 4, 5};
+    for (int i = 0; i < 3; i++) { unsigned char e[0x40] = {0}; utf16le(names[i], e); wbytes(&o, e, 0x40); w32(&o, ids[i]); }
+    unsigned char *desc = o.d + 24; memset(desc, 0, 6 * 16);
+    struct wb t = {0}; w32(&t, 4000); w32(&t, 8); w32(&t, (uint32_t)index); w32(&t, 3); w32(&t, 34000); w32(&t, 0x44); w32(&t, (uint32_t)text); w32(&t, 3);
+    memcpy(desc, t.d, 32);
+    o.d[16] = 3; o.d[20] = 6;              /* the undocumented dwords: the live count, and one above the ids */
+    struct got g; read_got(o.d, o.n, &g);
+    CHECK(g.contacts == 3 && g.id[0] == 1 && g.id[1] == 4 && g.id[2] == 5 && !strcmp(g.c[1].display, "Ren\xc3\xa9 Ch\xc3\xa8vre"));
+    /* 1 unchanged, 4 renamed, 5 given a title, a new list 9 with a contact and a bare address */
+    struct wab_contact c4 = g.c[1], c5 = g.c[2]; strcpy(c4.display, "Ren\xc3\xa9 Ch\xc3\xa8vre-Dupont"); strcpy(c5.field[WAB_TITLE], "Signer");
+    static struct wab_list team; memset(&team, 0, sizeof(team)); strcpy(team.name, "Team"); team.count = 2;
+    strcpy(team.member[0], "Ann Devon <ann@x.test>"); strcpy(team.member[1], "solo@x.test");
+    struct wab_binary_object obj[4] = {{1, &g.c[0], 0}, {4, &c4, 0}, {5, &c5, 0}, {9, 0, &team}};
+    unsigned char *out = 0; size_t n = 0;
+    CHECK(!wab_write_binary(o.d, o.n, obj, 4, &out, &n) && out);
+    { size_t n1 = a4 - a1; CHECK(has_bytes(out, n, o.d + a1, n1)); }                       /* unchanged: byte for byte */
+    { unsigned char cert[12]; memcpy(cert, "\x02\x01\x22\x3a\x04\x00\x00\x00" "CERT", 12); CHECK(has_bytes(out, n, cert, 12)); }   /* kept on a changed record */
+    struct got back; read_got(out, n, &back);
+    CHECK(back.contacts == 3 && back.lists == 1 && back.list_id == 9 && !strcmp(back.c[1].display, c4.display) && !strcmp(back.c[2].field[WAB_TITLE], "Signer"));
+    CHECK(!strcmp(back.c[0].field[WAB_EMAILS], "ann.devon@work.test") && back.l->count == 2 && !strcmp(back.l->member[0], "Ann Devon <ann@x.test>") && !strcmp(back.l->member[1], "solo@x.test"));
+    CHECK(out[16] == 4 && out[20] == 10);                                                   /* header dwords followed */
+    /* the text index (display names, by its old entries) holds the new names, the list's too */
+    CHECK(le32_at(out + 24) == 4000 && le32_at(out + 24 + 12) == 4 && le32_at(out + 40) == 34000 && le32_at(out + 40 + 4) == 0x44 && le32_at(out + 40 + 12) == 4);
+    { unsigned char e[0x40] = {0}; utf16le("Team", e); CHECK(has_bytes(out, n, e, 0x40)); }
+    for (unsigned t2 = 2; t2 < 6; t2++) CHECK(!le32_at(out + 24 + 16 * t2) && !le32_at(out + 24 + 16 * t2 + 12));
+    free(out);
+    /* a new file: the index and five text indexes */
+    CHECK(!wab_write_binary(NULL, 0, obj, 4, &out, &n));
+    CHECK(le32_at(out + 24) == 4000 && le32_at(out + 40) == 34000 && le32_at(out + 24 + 5 * 16) == 34000 && le32_at(out + 16) == 4 && le32_at(out + 20) == 10);
+    read_got(out, n, &back); CHECK(back.contacts == 3 && back.lists == 1);
+    free(out);
+    /* refused: a repeated id, an object that is neither or both */
+    struct wab_binary_object twice[2] = {{1, &g.c[0], 0}, {1, &c4, 0}}, both = {2, &c4, &team}, none = {3, 0, 0};
+    CHECK(wab_write_binary(NULL, 0, twice, 2, &out, &n) == -EINVAL && wab_write_binary(NULL, 0, &both, 1, &out, &n) == -EINVAL && wab_write_binary(NULL, 0, &none, 1, &out, &n) == -EINVAL);
+    puts("PASS wab binary writer (unchanged records byte for byte, unmodelled properties kept, lists, text index rebuilt, new file)");
+}
 static int add_one(void *ctx, const struct wab_contact *w) { (void)ctx; if (added_count < 8) added_list[added_count] = *w; added_count++; return 0; }
 static void test_wab(void)
 {
@@ -440,8 +502,10 @@ static void test_wab(void)
     /* Import into the shared address book (Find People's store), duplicates skipped, then export and import again. */
     char book_dir[600], path[700]; snprintf(book_dir, sizeof(book_dir), "%s/book", root); CHECK(!mkdir(book_dir, 0700));
     snprintf(path, sizeof(path), "%s/old.wab", root); FILE *f = fopen(path, "wb"); CHECK(f && fwrite(b.d, 1, b.n, f) == b.n && !fclose(f));
-    CHECK(wab_import_file(book_dir, path, &skipped) == 2 && skipped == 2);
+    /* fx-gap61 round 4: the distribution list record (r3, no members) arrives as a group */
+    CHECK(wab_import_file(book_dir, path, &skipped) == 3 && skipped == 1);
     CHECK(!wab_import_file(book_dir, path, &skipped) && skipped == 4);
+    { struct wab_group *g = calloc(WAB_GROUPS, sizeof(*g)); CHECK(g && wab_groups_load(book_dir, g, WAB_GROUPS) == 1 && !strcmp(g[0].name, "Ann Devon") && !g[0].count && g[0].id == 1); free(g); }
     snprintf(path, sizeof(path), "%s/cards.vcf", root); f = fopen(path, "wb"); CHECK(f && fwrite(vcf, 1, sizeof(vcf) - 1, f) == sizeof(vcf) - 1 && !fclose(f));
     CHECK(wab_import_file(book_dir, path, &skipped) == 2);
     struct people_book *book = malloc(sizeof(*book)); CHECK(book && !people_load(book_dir, book) && book->count == 4);
@@ -461,6 +525,7 @@ static void test_wab(void)
         free(again);
     }
     free(book);
+    test_wab_write(&b, r1, r4);
     puts("PASS wab");
 }
 

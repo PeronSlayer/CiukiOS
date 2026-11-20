@@ -1,6 +1,7 @@
 /* Scalar primitives, cosmetic strokes and 8x8 brushes.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#include "wine_dib.h"
 HPEN W32API CreatePen(int style, int width, COLORREF color) {
   GDI_GUARD;
   if (style < 0 || style > PS_INSIDEFRAME || width < -256 || width > 256)
@@ -179,6 +180,13 @@ static void solid_rect(void *opaque, const RECT *r) {
       }
     }
   } else {
+    /* area3d round 2: Wine 10.0 dibdrv solid_rects (wine_dibdrv.c). */
+    struct wine_dib target = {s->bits, (int)s->width, (int)s->height, (int)s->pitch, (int)s->top_down,
+                              (int)s->bpp, {s->masks[0], s->masks[1], s->masks[2]}, s->colors,
+                              s->color_count};
+    if (gdi_wine_engine && wine_dib_solid(&target, &(struct wine_rect){r->left, r->top, r->right, r->bottom}, 1,
+                       fill->value))
+      return;
     for (int y = r->top; y < r->bottom; y++)
       for (int x = r->left; x < r->right; x++)
         w32_dib_put(s, x, y, fill->value);

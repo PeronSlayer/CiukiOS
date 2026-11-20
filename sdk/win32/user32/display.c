@@ -20,6 +20,19 @@ static void display_record(const char *phase, HWND hwnd, DWORD width, DWORD heig
 #endif
   SetLastError(saved);
 }
+/* area3d round 2: one diagnostic line of another USER part (owner-drawn
+ * controls, erase-time painting), through the same channel as the display
+ * records above. */
+void u32_debug_line(const char *line) {
+  DWORD saved=GetLastError();
+#ifdef W32_HOST_MODEL
+  const struct w32_services *s=w32_get_services ? w32_get_services() : 0;
+  if (s && s->diagnostic) s->diagnostic(s->opaque,"info","user32.dll",line);
+#else
+  u32_backend.gate(CIUKI_SYS_DEBUG_WRITE,U32_PTR(line),w32_strlen(line),0);
+#endif
+  SetLastError(saved);
+}
 #define DD_INVALID ((int32_t)0x80070057u)
 #define DD_NOCLIP ((int32_t)0x887602cdu)
 #define DD_MORE ((int32_t)0x887602b2u)

@@ -11,4 +11,21 @@ struct process_entry {
   DWORD flags;
   char exe[260];
 };
+/* HEAPLIST32 and HEAPENTRY32 (Windows 98 tlhelp32.h; fx-gap61 w32r3). */
+struct heap_list_entry {
+  DWORD size, pid;
+  uintptr_t heap;
+  DWORD flags;
+};
+struct heap_entry {
+  DWORD size;
+  HANDLE handle;
+  uintptr_t address;
+  DWORD block_size, flags, lock_count, reserved, pid;
+  uintptr_t heap;
+};
+#define K32_HF32_DEFAULT 1u
+#define K32_LF32_FIXED 1u
+#define K32_LF32_FREE 2u
+#define K32_LF32_MOVEABLE 4u
 #endif

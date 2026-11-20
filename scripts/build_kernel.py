@@ -327,6 +327,18 @@ def main() -> int:
         run(["clang", *CFLAGS, *tdfx_recipe["flags"](), *tdfx_recipe["includes"](), "-c", str(c), "-o", str(o)])
         tdfx_objs.append(o)
     objs.append(tdfx_recipe["combine"](run, tdfx_objs, OBJ / "tdfx_linux.o"))
+
+    # fx-gap61 (G5): the drm.git mach64 DRI1 module (libdrm-2.4.14
+    # shared-core mach64_dma.c, mach64_state.c, mach64_irq.c), unmodified,
+    # over drivers/video/mach64/mesa/port.c; one object exporting only the
+    # mach64_mesa_* seam. The platform is mach64/mesa_platform.c.
+    mach64_recipe = runpy.run_path(str(SRC / "drivers/video/mach64/mesa/build.py"))
+    mach64_objs = []
+    for c in mach64_recipe["sources"]():
+        o = OBJ / ("mach64_dri1_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *mach64_recipe["flags"](), *mach64_recipe["includes"](), "-c", str(c), "-o", str(o)])
+        mach64_objs.append(o)
+    objs.append(mach64_recipe["combine"](run, mach64_objs, OBJ / "mach64_dri1.o"))
     # fx-usbhid: the Linux v6.12 HID core, HID input mapping, hid-generic and
     # the quirk table, unmodified, over usb/hid_linux/linux_port.c; one object
     # exporting only the ciuki_hid_* seam. The transport is usb/usb_hid.c.
@@ -371,7 +383,7 @@ def main() -> int:
                         "intel2d/intel3d_probe.c", "intel2d/intel3d_owner.c", "unichrome/engine.c", "unichrome/driver.c", "unichrome/unichrome3d.c", "unichrome/unichrome3d_state.c",
                         "unichrome/unichrome3d_backend.c", "unichrome/unichrome3d_probe.c", "unichrome/unichrome3d_owner.c", "unichrome/mesa_drm.c", "unichrome/mesa_owner.c", "sis/engine.c",
                         "sis/cursor.c", "sis/register.c", "sis/mesa_drm.c", "sis/mesa_owner.c", "sis/sis3d.c", "sis/sis3d_owner.c", "vmwaresvga/engine.c", "vmwaresvga/driver.c", "vmwaresvga/io.c",
-                        "vmwaresvga/vmwaresvga3d.c", "vmwaresvga/vmwaresvga3d_owner.c", "mach64/engine.c", "mach64/driver.c", "mach64/mach64_3d.c", "mach64/mach64_3d_owner.c",
+                        "vmwaresvga/vmwaresvga3d.c", "vmwaresvga/vmwaresvga3d_owner.c", "mach64/engine.c", "mach64/driver.c", "mach64/mach64_3d.c", "mach64/mach64_3d_owner.c", "mach64/mesa_owner.c", "mach64/mesa_platform.c",
                         "rage128/driver.c", "rage128/engine.c", "rage128/rage3d.c", "rage128/mesa_drm.c", "rage128/mesa_owner.c", "rage128/mesa_cce.c", "rage128/mesa_platform.c", "cirrus/engine.c", "cirrus/driver.c", "tdfx/driver.c", "tdfx/engine.c", "tdfx/tdfx3d.c",
                         "tdfx/tdfx3d_experiment.c", "tdfx/tdfx3d_backend.c", "tdfx/tdfx3d_owner.c", "tdfx/tdfx3d_probe.c",
                         "tdfx/mesa_drm.c", "tdfx/mesa_owner.c", "tdfx/mesa_transport.c", "tdfx/mesa_platform.c", "s3legacy/engine.c",

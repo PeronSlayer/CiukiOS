@@ -219,7 +219,7 @@ class MediaTests(unittest.TestCase):
                           'COMPAT/PIPE.EXE', 'COMPAT/SETUPB.BAT', 'COMPAT/SUB/CHILD.EXE', 'COMPAT/SUB/GUICHILD.EXE', 'COMPAT/SUB/SETUP.EXE',
                           'INFCHAIN/CHAIN.INF', 'INFCHAIN/FIXTURE.CAB', 'INFCHAIN/SETUP.EXE', 'MSI/MSIDRIVE.EXE', 'MSI/SRC/MSICA.DLL',
                           'MSI/SRC/MSIMARK.EXE', 'MSI/SRC/PAYLOAD.CAB', 'NSIS2/SETUP.EXE', 'NSIS3/SETUP.EXE', 'README.TXT',
-                          'WIN16/CHILD16.EXE', 'WIN16/SETUPW.BAT', 'WIN16/WINEXEC.EXE']
+                          'WIN16/CHILD16.EXE', 'WIN16/SETUPW.BAT', 'WIN16/WINEXEC.EXE', 'WIZARD/DLGTHREAD.EXE']
         self.assertEqual(sorted(files), expected_files)
         # Every program the generated cases start from the CD is on it, and every CD folder is used by a case.
         commands = ' '.join(step.get('actions', [{}])[0].get('text', '') for case in suite()['cases'] for step in case['steps']

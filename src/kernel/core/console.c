@@ -12,6 +12,7 @@
 #include <ciuki/sync.h>
 #include <ciuki/splash.h>
 #include <ciuki/biosvm.h>
+#include <ciuki/abi.h> /* fx-sessionr3: EIO */
 
 extern const uint8_t font_cfn_latin1[];    /* A0h-FFh, 96 widths + rows */
 extern const uint8_t font_cfn_regular[];   /* 95 widths + 95 * 16 rows (u16 LE) */
@@ -729,6 +730,34 @@ void console_init_text(void)
     cols = 80;
     rows = 25;
     clear_screen();
+}
+
+/* fx-sessionr3: the kernel's neutral text screen after an orphaned
+ * full-screen lease (display.c display_return_orphaned): every cell is
+ * written (grey on black) and read back, so a release of the lease follows
+ * a picture the kernel has proven, not one it assumes. */
+int console_text_neutral(const char *notice)
+{
+    if (con_kind != CON_TEXT || !cols || !rows) return -EIO;
+    volatile uint16_t *vga = (volatile uint16_t *)P2V(0xB8000);
+    int e = 0;
+    uint32_t f = irq_save();
+    for (unsigned pass = 0; pass < 2 && !e; pass++) {
+        const char *line = notice;
+        for (unsigned r = 0; r < rows && !e; r++) {
+            const char *end = line;
+            while (*end && *end != '\n') end++;
+            for (unsigned c = 0; c < cols; c++) {
+                uint16_t cell = line + c < end ? (uint16_t)(text_character((uint8_t)line[c]) | 0x0700) : 0x0720;
+                if (!pass) vga[r * cols + c] = cell;
+                else if (vga[r * cols + c] != cell) { e = -EIO; break; }
+            }
+            line = *end ? end + 1 : end;
+        }
+    }
+    cur_row = rows - 1; cur_col = 0; linelen = 0;
+    irq_restore(f);
+    return e;
 }
 
 bool console_init_lfb(void)

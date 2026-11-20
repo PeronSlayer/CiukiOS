@@ -17,6 +17,7 @@ int W32API HeapFree(void *, uint32_t, void *);
 struct video {
   uint32_t token, kind, begun, encoding, quality, opening, closing;
   struct cc_cinepak *ctx;
+  uintptr_t wine; /* area3d: Wine iccvid instance (ICCVID_Info) for 'cvid' */
   struct cc_external_instance external;
   struct cc_external_driver transient;
 };
@@ -220,6 +221,8 @@ int32_t W32API ICClose(uintptr_t h) {
   v->closing=1;
   if(v->external.driver && !cc_driver_close(&v->external)){v->closing=0;return CC_ERROR;}
   if(v->transient.proc)cc_driver_remove(&v->transient);
+  if (v->wine)
+    cc_wine_cvid_proc(v->wine, h, 4 /* DRV_CLOSE */, 0, 0);
   if (v->ctx)
     HeapFree(GetProcessHeap(), 0, v->ctx);
   cc_zero(v, sizeof(*v));
@@ -233,6 +236,31 @@ intptr_t W32API ICSendMessage(uintptr_t h, uint32_t message, uintptr_t p1,
   if (!v)
     return CC_BADHANDLE;
   if(v->external.driver)return cc_driver_send(&v->external,message,p1,p2);
+  if (v->kind == kinds[2] &&
+      (message == 0x400a || message == 0x400b || message == 0x400c ||
+       message == 0x400d || message == 0x400e || message == 0x403e)) {
+    /* area3d: Cinepak decompression is Wine 10.0's iccvid DriverProc
+     * (wine_iccvid.inc), opened on first use as DRV_OPEN would open it. */
+    if (!v->wine) {
+      struct cc_icinfo open;
+      cc_zero(&open, sizeof(open));
+      open.size = sizeof(open);
+      open.type = CC_FOUR('v', 'i', 'd', 'c');
+      open.handler = kinds[2];
+      v->wine = (uintptr_t)cc_wine_cvid_proc(0, h, 3 /* DRV_OPEN */, 0,
+                                             (uintptr_t)&open);
+      if (!v->wine)
+        return -3; /* ICERR_MEMORY */
+    }
+    intptr_t r = cc_wine_cvid_proc(v->wine, h, message, p1, p2);
+    if (message == 0x400c)
+      v->begun = r == 0;
+    if (message == 0x400e)
+      v->begun = 0;
+    if (!r && (message == 0x400d || message == 0x403e))
+      play_notify("msvfw32.dll", "intro");
+    return r;
+  }
   if(message==0x5000) {
     if(!p1)return 4;
     if(p2<4)return CC_BADSIZE;
@@ -338,14 +366,6 @@ intptr_t W32API ICSendMessage(uintptr_t h, uint32_t message, uintptr_t p1,
       return result;
     if (!p2)
       return CC_BADPARAM;
-    if (v->kind == kinds[2]) {
-      if (!v->ctx)
-        v->ctx = HeapAlloc(GetProcessHeap(), 8, sizeof(*v->ctx));
-      else
-        cc_zero(v->ctx, sizeof(*v->ctx));
-      if (!v->ctx)
-        return -3;
-    }
     v->begun = 1;
     return 0;
   }

@@ -24,10 +24,20 @@ unsigned secure_test_pending(void);
 
 /* ---- boundary fakes --------------------------------------------------- */
 static unsigned attention_logs, drained_logs;
+static char last_refusal[256]; /* fx-sessionr3 */
+static uint32_t reenter_session; static unsigned reentered;
 void klog(const char *fmt, ...)
 {
     char record[256]; va_list ap; va_start(ap, fmt);
     kvsnprintf(record, sizeof(record), fmt, ap); va_end(ap);
+    if (strstr(record, "[security] logon refused: restart required")) memcpy(last_refusal, record, sizeof(record));
+    /* fx-sessionr3 G: a concurrent END_COLLECT while the DEAD transition is
+     * in its grant detach (which may yield in the kernel). */
+    if (reenter_session && strstr(record, "grants detached")) {
+        uint32_t st = 0;
+        CHECK(!security_session_end(reenter_session, false, &st) && st == CIUKI_SECURITY_SESSION_CLOSING);
+        reentered++;
+    }
     if (strstr(record, "[security]")) printf("  log: %s\n", record);
     if (strstr(record, "[security] secure attention source=keyboard")) attention_logs++;
     if (strstr(record, "[security] session drained")) drained_logs++;
@@ -54,9 +64,25 @@ bool dosvm_fullscreen_input(uint16_t type, uint16_t code, int32_t value)
 }
 static unsigned dos_revokes, w32_revokes, dos_left, w32_left;
 static uint32_t revoked_session;
+/* fx-sessionr3: per_session gives each session its own retained counts. */
+static bool per_session;
+static unsigned dos_of[64], w32_of[64];
 unsigned dosvm_session_revoke(uint32_t session)
-{ dos_revokes++; revoked_session = session; unsigned left = dos_left; if (dos_left) dos_left--; return left; }
-unsigned w32_session_revoke(uint32_t session) { w32_revokes++; CHECK(session == revoked_session); return w32_left; }
+{
+    dos_revokes++; revoked_session = session;
+    if (per_session) return session < 64 ? dos_of[session] : 0;
+    unsigned left = dos_left; if (dos_left) dos_left--; return left;
+}
+unsigned w32_session_revoke(uint32_t session)
+{
+    w32_revokes++; CHECK(session == revoked_session);
+    if (per_session) return session < 64 ? w32_of[session] : 0;
+    return w32_left;
+}
+/* fx-sessionr3: VMs of the closing session not yet contained (a guest that
+ * still runs, the full screen or the input focus). */
+static unsigned dos_running;
+unsigned dosvm_session_running(uint32_t session) { (void)session; return dos_running; }
 
 /* Session console device: one object at 0..3, as fdtable.c builds it (the
  * real /dev/console description is qualified by the files program). */
@@ -735,6 +761,221 @@ static void test_logoff(struct gate *g, struct session *s)
     puts("H09 logoff: END stops the pair, Win32 session objects keep CLOSING, drained session becomes DEAD idempotently, stale POLL ESRCH, no user grant remains PASS");
 }
 
+/* ---- fx-sessionr3: forced session end, contained leftovers, admission -- */
+static void stuck_desktop(struct gate *g, struct session *s, uint32_t uid)
+{
+    session_create(s, uid); session_launch_pair(g, s); session_activate(g, s);
+    struct proc_thread *t = thread_of(s->dp);
+    t->in_syscall = true; t->task->state = T_BLOCKED; /* a kernel call that never unwinds */
+}
+static void release_stuck(struct session *s)
+{
+    struct proc_thread *t = thread_of(s->dp);
+    g_current = &controller; t->in_syscall = false; task_kill(t->task, 0); proc_collect();
+}
+/* END_BEGIN, then PID 1 passes until the 25 s forced end; returns the
+ * COLLECT state seen after it. g_ticks is the fixture's millisecond clock. */
+static uint32_t end_forced(struct gate *g, struct session *s)
+{
+    CHECK(session_end(g->logon, s->id, CIUKI_SECURITY_END_BEGIN) == CIUKI_SECURITY_SESSION_CLOSING);
+    pid1(); uint64_t t0 = g_ticks;
+    struct proc_thread *t = thread_of(s->dp);
+    if (t->task->state != T_BLOCKED) t->task->state = T_BLOCKED; /* blocked again after proc_stop's wake */
+    g_ticks = t0 + 19990; pid1();
+    CHECK(t->task->state == T_BLOCKED && session_end(g->logon, s->id, CIUKI_SECURITY_END_COLLECT) == CIUKI_SECURITY_SESSION_CLOSING);
+    g_ticks = t0 + 20010; pid1();
+    /* Finding 5: the kill step re-interrupts and wakes the in-call thread
+     * of a STOPPING member (old code: proc_stop returned at once). */
+    CHECK(t->task->state == T_READY && s->dp->state == PROC_STOPPING);
+    t->task->state = T_BLOCKED;
+    g_ticks = t0 + 25010; pid1(); pid1();
+    return session_end(g->logon, s->id, CIUKI_SECURITY_END_COLLECT);
+}
+static void create_expect(uint32_t uid, int expected, uint32_t *id)
+{
+    struct ciuki_credential c = { .version = 1, .size = 64, .uid = uid, .primary_gid = 545,
+        .group_count = 2, .groups = { 544, 545 }, .flags = CIUKI_CRED_INTERACTIVE };
+    struct ciuki_security_profile profile = { .version = 1, .size = 112, .uid = uid,
+        .volume_id_lo = 31, .owner_generation_lo = 17, .owner_key_lo = 23 };
+    ksnprintf(profile.path, sizeof(profile.path), "/Windows/Profiles/u%08x", uid);
+    profile.path_bytes = (uint32_t)strlen(profile.path) + 1;
+    uint32_t got = 0;
+    CHECK(security_session_create(&c, &profile, &got) == expected);
+    if (id) *id = got;
+}
+static void end_clean(struct gate *g, uint32_t id)
+{
+    CHECK(session_end(g->logon, id, CIUKI_SECURITY_END_BEGIN) == CIUKI_SECURITY_SESSION_CLOSING);
+    for (unsigned i = 0; i < 20 && session_end(g->logon, id, CIUKI_SECURITY_END_COLLECT) != CIUKI_SECURITY_SESSION_DEAD; i++) pid1();
+    CHECK(session_end(g->logon, id, CIUKI_SECURITY_END_COLLECT) == CIUKI_SECURITY_SESSION_DEAD);
+}
+static void test_forced_end(struct gate *g)
+{
+    struct secure_console_stats st0, st;
+    secure_console_stats(&st0);
+    dos_left = w32_left = dos_running = 0; per_session = true;
+    /* 1. A desktop stuck in a kernel call: re-interrupted at 20 s, forced at
+     * 25 s, DEAD with one contained leftover (L1), counted. */
+    struct session a; stuck_desktop(g, &a, 1700);
+    reenter_session = a.id; reentered = 0;
+    CHECK(end_forced(g, &a) == CIUKI_SECURITY_SESSION_DEAD);
+    /* G: the END_COLLECT that came in during the detach saw CLOSING and the
+     * transition ran once (old code: no guard, a second DEAD transition). */
+    CHECK(reentered == 1); reenter_session = 0;
+    secure_console_stats(&st);
+    CHECK(st.forced_ends == st0.forced_ends + 1 && st.leftover_sessions == 1 && st.leftover_processes == 1 &&
+          !st.leftover_dos_vms && !st.leftover_win32_objects);
+    CHECK(a.dp->state == PROC_STOPPING && !security_process_live(a.dp));
+    /* E: PID 1 repeats the interruption of a leftover's in-call thread about
+     * every 5 s (old code: once, at 20 s). */
+    { struct proc_thread *ta = thread_of(a.dp); ta->task->state = T_BLOCKED;
+      g_ticks += 1000; pid1(); CHECK(ta->task->state == T_BLOCKED);
+      g_ticks += 4100; pid1(); CHECK(ta->task->state == T_READY); ta->task->state = T_BLOCKED; }
+    struct grants_console_state cs; grants_console_snapshot(&cs); CHECK(!cs.user_owner && cs.trusted);
+    /* 2. The next logon while that leftover exists is admitted (below the
+     * limits, one slot in reserve) and ends cleanly. */
+    uint32_t next; create_expect(1701, 0, &next); end_clean(g, next);
+    /* 3. A DOS VM of the session not yet contained keeps a forced end
+     * CLOSING (and every logon EBUSY); contained VM resources and Win32
+     * objects are counted, not waited for. Old code: DEAD at 25 s with the
+     * guest still running. */
+    struct session b; stuck_desktop(g, &b, 1702);
+    dos_running = 1; dos_of[b.id] = 1; w32_of[b.id] = 3;
+    CHECK(end_forced(g, &b) == CIUKI_SECURITY_SESSION_CLOSING);
+    for (unsigned i = 0; i < 10; i++) { g_ticks += 1000; pid1(); }
+    CHECK(session_end(g->logon, b.id, CIUKI_SECURITY_END_COLLECT) == CIUKI_SECURITY_SESSION_CLOSING);
+    create_expect(1703, -EBUSY, 0);
+    dos_running = 0; pid1();
+    CHECK(session_end(g->logon, b.id, CIUKI_SECURITY_END_COLLECT) == CIUKI_SECURITY_SESSION_DEAD);
+    secure_console_stats(&st);
+    CHECK(st.leftover_sessions == 2 && st.leftover_processes == 2 && st.leftover_dos_vms == 1 &&
+          st.leftover_win32_objects == 3);
+    /* 4. Leftover DOS VMs at their limit (2: PID 1's recount finds one more
+     * in the first entry) refuse the next logon with ENOSPC, logged and
+     * counted (LOGON: restart required); below it again, admitted. */
+    unsigned refusals = st.logon_refusals;
+    dos_of[a.id] = 1; pid1();
+    secure_console_stats(&st); CHECK(st.leftover_dos_vms == 2 && st.leftover_sessions == 2);
+    create_expect(1705, -ENOSPC, 0);
+    secure_console_stats(&st);
+    CHECK(st.logon_refusals == refusals + 1 && strstr(last_refusal, "reason=leftover-dos-vms free_slots=2"));
+    dos_of[a.id] = 0; pid1(); create_expect(1705, 0, &next); end_clean(g, next);
+    /* A third forced end with a leftover VM: the DOS VM limit again. */
+    struct session c; stuck_desktop(g, &c, 1704);
+    dos_of[c.id] = 1;
+    CHECK(end_forced(g, &c) == CIUKI_SECURITY_SESSION_DEAD);
+    secure_console_stats(&st); CHECK(st.leftover_dos_vms == 2 && st.leftover_sessions == 3);
+    create_expect(1710, -ENOSPC, 0);
+    CHECK(strstr(last_refusal, "reason=leftover-dos-vms free_slots=1"));
+    /* PID 1 keeps draining: the VMs and objects go. Three records held by
+     * stuck calls leave one free slot: admitted (re-review C: no reserve). */
+    dos_of[b.id] = w32_of[b.id] = dos_of[c.id] = 0; pid1();
+    secure_console_stats(&st);
+    CHECK(!st.leftover_dos_vms && !st.leftover_win32_objects && st.leftover_processes == 3 && st.leftover_sessions == 3);
+    /* A fourth forced end fills the table with leftover records: refused
+     * until restart, named as such. */
+    struct session e4; stuck_desktop(g, &e4, 1706);
+    CHECK(end_forced(g, &e4) == CIUKI_SECURITY_SESSION_DEAD);
+    create_expect(1711, -ENOSPC, 0);
+    CHECK(strstr(last_refusal, "reason=leftover-session-records free_slots=0"));
+    /* 5. The stuck calls unwind: the entries clear, the slots free, logons
+     * are admitted again. */
+    release_stuck(&a); release_stuck(&b); release_stuck(&c); release_stuck(&e4); pid1();
+    secure_console_stats(&st);
+    CHECK(!st.leftover_sessions && !st.leftover_processes && st.leftovers_released >= st0.leftovers_released + 4);
+    create_expect(1707, 0, &next); end_clean(g, next);
+    /* 6. A query about a DEAD session (power_end.c drain) creates no drain
+     * record (finding 6). Old code: a record per query, never released. */
+    CHECK(!secure_session_retained(a.id) && !secure_session_retained(b.id) && !secure_session_retained(c.id));
+    CHECK(!record_for(a.id, false) && !record_for(b.id, false) && !record_for(c.id, false));
+    for (unsigned i = 0; i < ARRAY_SIZE(records); i++) CHECK(!records[i].session);
+    /* 7. A fence that never completes (a present lease whose return cannot
+     * show a neutral picture) keeps even a forced end CLOSING. */
+    struct session d; session_create(&d, 1708); session_launch_pair(g, &d); session_activate(g, &d);
+    fake_present_lease = true;
+    CHECK(session_end(g->logon, d.id, CIUKI_SECURITY_END_BEGIN) == CIUKI_SECURITY_SESSION_CLOSING);
+    pid1(); uint64_t t0 = g_ticks;
+    for (unsigned i = 0; i < 40; i++) { g_ticks = t0 + 1000u * i; pid1(); }
+    CHECK(session_end(g->logon, d.id, CIUKI_SECURITY_END_COLLECT) == CIUKI_SECURITY_SESSION_CLOSING);
+    create_expect(1709, -EBUSY, 0);
+    fake_present_lease = false; pid1(); pid1();
+    CHECK(session_end(g->logon, d.id, CIUKI_SECURITY_END_COLLECT) == CIUKI_SECURITY_SESSION_DEAD);
+    drain_reader(g->ui_p, g->ui_input);
+    /* 8. D2: a forced end that finds the leftover table full is not
+     * tracked; logons stay refused until restart even after the tracked
+     * entries clear (old code: the entry was dropped and logons resumed). */
+    for (uint32_t i = 0; i < SECURE_LEFTOVER_SESSIONS + 1; i++) secure_session_leaked(900001 + i, 1);
+    secure_console_stats(&st); CHECK(st.leftover_overflow && st.leftover_sessions == SECURE_LEFTOVER_SESSIONS);
+    create_expect(1712, -ENOSPC, 0); CHECK(strstr(last_refusal, "reason=leftover-table-overflow"));
+    pid1(); secure_console_stats(&st); CHECK(!st.leftover_sessions && st.leftover_overflow);
+    create_expect(1712, -ENOSPC, 0);
+    leftover_overflow = false;   /* what a restart does */
+    create_expect(1712, 0, &next); end_clean(g, next);
+    per_session = false;
+    puts("H09 fx-sessionr3 forced end: STOPPING member re-interrupted at 20 s, forced at 25 s, DEAD only with contained leftovers (uncontained DOS VM and unfinished fence keep CLOSING), leftovers counted by kind, next logon admitted below the limits, ENOSPC at the DOS VM limit and when leftovers hold every record, entries released when the calls unwind, no drain record for DEAD sessions, a concurrent END_COLLECT during the detach sees CLOSING (one transition), leftover threads re-interrupted every 5 s, a full table refuses until restart PASS");
+}
+/* fx-sessionr3 F: the stuck member is not the grant's owner (a helper that
+ * received the desktop's display description). Its grant still blocks the
+ * next session's SESSION_LAUNCH unless the forced end detaches it. */
+static void test_detach_foreign(struct gate *g)
+{
+    struct session f; session_create(&f, 1720); session_launch_pair(g, &f); session_activate(g, &f);
+    struct process *h; CHECK(!proc_prepare(f.dp, &h));
+    struct ciuki_file file = fixture_file(); struct proc_strings *names = proc_strings_new();
+    CHECK(names && !proc_strings_add(names, "helper", 7, false)); CHECK(!prepare_image(h, &file, names, 0));
+    proc_strings_free(names); proc_publish(h, 0);
+    int slot = -1;
+    for (int i = 6; i < CIUKI_OPEN_MAX && slot < 0; i++) if (!h->fds[i].object) slot = i;
+    CHECK(slot >= 0);
+    struct proc_object *o = f.dp->fds[4].object; CHECK(o); o->retain(o);
+    h->fds[slot] = (struct proc_fd){ o, FD_CLOEXEC };
+    struct proc_thread *t = thread_of(h); t->in_syscall = true; t->task->state = T_BLOCKED;
+    uint32_t desktop_pid = f.dp->pid;
+    CHECK(session_end(g->logon, f.id, CIUKI_SECURITY_END_BEGIN) == CIUKI_SECURITY_SESSION_CLOSING);
+    pid1(); proc_collect(); uint64_t t0 = g_ticks;
+    CHECK(!proc_find(desktop_pid) && h->state == PROC_STOPPING);   /* the owner is gone, the helper is stuck */
+    g_ticks = t0 + 20010; pid1(); t->task->state = T_BLOCKED;
+    g_ticks = t0 + 25010; pid1(); pid1();
+    CHECK(session_end(g->logon, f.id, CIUKI_SECURITY_END_COLLECT) == CIUKI_SECURITY_SESSION_DEAD);
+    struct grants_console_state cs; grants_console_snapshot(&cs); CHECK(!cs.user_owner && cs.trusted);
+    struct session n; session_create(&n, 1721); session_launch_pair(g, &n); session_activate(g, &n);
+    CHECK(session_end(g->logon, n.id, CIUKI_SECURITY_END_BEGIN) == CIUKI_SECURITY_SESSION_CLOSING);
+    for (unsigned i = 0; i < 20 && session_end(g->logon, n.id, CIUKI_SECURITY_END_COLLECT) != CIUKI_SECURITY_SESSION_DEAD; i++) pid1();
+    g_current = &controller; t->in_syscall = false; task_kill(t->task, 0); proc_collect(); pid1();
+    struct secure_console_stats st; secure_console_stats(&st); CHECK(!st.leftover_sessions);
+    drain_reader(g->ui_p, g->ui_input);
+    puts("H09 fx-sessionr3 foreign grant: a stuck helper holding the desktop's display description is detached at the forced end; the next session launches PASS");
+}
+/* fx-sessionr3 C: ordinary holders (a DOS identity being released, a
+ * channel peer) keep a DEAD record briefly. Five Log Off/logon cycles with
+ * SYSTEM holding the old session's subject: no refusal, no restart
+ * message; a table full of such records answers EBUSY (retry), and the
+ * logon proceeds once one reference goes. Old code: ENOSPC "restart
+ * required" with three such records (the reserve). */
+static void test_transient_holders(struct gate *g)
+{
+    struct secure_console_stats st0, st; secure_console_stats(&st0);
+    struct security_subject *held[4]; unsigned count = 0;
+    dos_left = w32_left = 0;
+    for (unsigned cycle = 0; cycle < 6; cycle++) {
+        struct session s; session_create(&s, 1730 + cycle); session_launch_pair(g, &s); session_activate(g, &s);
+        CHECK(!security_subject_get(s.dp->subject));
+        held[count++] = s.dp->subject;
+        CHECK(session_end(g->logon, s.id, CIUKI_SECURITY_END_BEGIN) == CIUKI_SECURITY_SESSION_CLOSING);
+        for (unsigned i = 0; i < 20 && session_end(g->logon, s.id, CIUKI_SECURITY_END_COLLECT) != CIUKI_SECURITY_SESSION_DEAD; i++) pid1();
+        CHECK(session_end(g->logon, s.id, CIUKI_SECURITY_END_COLLECT) == CIUKI_SECURITY_SESSION_DEAD);
+        if (count == 4) {
+            uint32_t id; create_expect(1740 + cycle, -EBUSY, &id);   /* retry, not restart */
+            security_subject_put(held[0]); memmove(held, held + 1, 3 * sizeof(held[0])); count = 3;
+        }
+        drain_reader(g->ui_p, g->ui_input);
+    }
+    secure_console_stats(&st);
+    CHECK(st.logon_refusals == st0.logon_refusals && st.logon_delays >= st0.logon_delays + 3 && !st.leftover_sessions);
+    while (count) security_subject_put(held[--count]);
+    puts("H09 fx-sessionr3 transient holders: six Log Off/logon cycles with SYSTEM briefly holding the old subject; a full table answers EBUSY (retry) and never restart required PASS");
+}
+
 static void test_desktop_crash(struct gate *g)
 {
     /* A crashed desktop after RUNNING: trusted presentation, pair stopped,
@@ -777,6 +1018,9 @@ int main(void)
     test_logoff(&g, &s);
     test_pending_launch_lock(&g);
     test_desktop_crash(&g);
+    test_forced_end(&g);
+    test_detach_foreign(&g);
+    test_transient_holders(&g);
     stop_collect(g.ui_p); stop_collect(g.logon_p); stop_collect(g.account_p);
     CHECK(!desktop_objects.grants && !desktop_objects.descriptions && !desktop_objects.channels && !desktop_objects.messages);
     CHECK(!consoles && !pages_used && !g_user_mappings);

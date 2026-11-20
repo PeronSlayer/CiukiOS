@@ -342,6 +342,25 @@ int acpi_reset_parse(acpi_map_fn map, void *ctx, uint32_t rsdp_phys,
     *why = "ok";
     return 0;
 }
+/* fx-brightset: the DSDT alone (RSDP, RSDT or XSDT, FACP and DSDT checked
+ * as acpi_soft_off_parse does), for read-only AML signature checks. */
+int acpi_dsdt_locate(acpi_map_fn map, void *ctx, uint32_t rsdp_phys, const uint8_t **dsdt, uint32_t *dsdt_len,
+                     const char **why)
+{
+    struct acpi_root tables;
+    uint32_t fadt_len = 0;
+    *dsdt = 0; *dsdt_len = 0;
+    const uint8_t *fadt = fadt_locate(map, ctx, rsdp_phys, &tables, &fadt_len, why);
+    if (!fadt) return -ENOTSUP;
+    uint32_t phys = rd32(fadt + 40);
+    if (!phys && fadt_len >= 148 && !rd32(fadt + 144)) phys = rd32(fadt + 140);
+    *why = "dsdt";
+    const uint8_t *t = table(map, ctx, phys, "DSDT", 36, ACPI_TABLE_MAX, dsdt_len);
+    if (!t) return -ENOTSUP;
+    *dsdt = t;
+    *why = "ok";
+    return 0;
+}
 int acpi_soft_off_parse(acpi_map_fn map, void *ctx, uint32_t rsdp_phys,
                         struct acpi_soft_off *out, const char **why)
 {

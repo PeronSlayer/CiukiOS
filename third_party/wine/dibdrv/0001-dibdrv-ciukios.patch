@@ -1,0 +1,342 @@
+--- a/dlls/win32u/dibdrv/primitives.c
++++ b/dlls/win32u/dibdrv/primitives.c
+@@ -22,12 +22,7 @@
+ #pragma makedep unix
+ #endif
+ 
+-#include <assert.h>
+-
+-#include "ntgdi_private.h"
+-#include "dibdrv.h"
+-
+-#include "wine/debug.h"
++#include "dibdrv_ciukios.h" /* CiukiOS: win32u private headers and debug channels (PATCHES.md) */
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dib);
+ 
+@@ -4629,7 +4624,7 @@
+     return (blend_color( dst, src, alpha ) |
+             blend_color( dst >> 8, src >> 8, alpha ) << 8 |
+             blend_color( dst >> 16, src >> 16, alpha ) << 16 |
+-            blend_color( dst >> 24, src >> 24, alpha ) << 24);
++            (DWORD)blend_color( dst >> 24, src >> 24, alpha ) << 24);
+ }
+ 
+ static inline DWORD blend_argb_no_src_alpha( DWORD dst, DWORD src, DWORD alpha )
+@@ -4637,7 +4632,7 @@
+     return (blend_color( dst, src, alpha ) |
+             blend_color( dst >> 8, src >> 8, alpha ) << 8 |
+             blend_color( dst >> 16, src >> 16, alpha ) << 16 |
+-            blend_color( dst >> 24, 255, alpha ) << 24);
++            (DWORD)blend_color( dst >> 24, 255, alpha ) << 24);
+ }
+ 
+ static inline DWORD blend_argb( DWORD dst, DWORD src )
+@@ -4649,7 +4644,7 @@
+     return ((b     + ((BYTE)dst         * (255 - alpha) + 127) / 255) |
+             (g     + ((BYTE)(dst >> 8)  * (255 - alpha) + 127) / 255) << 8 |
+             (r     + ((BYTE)(dst >> 16) * (255 - alpha) + 127) / 255) << 16 |
+-            (alpha + ((BYTE)(dst >> 24) * (255 - alpha) + 127) / 255) << 24);
++            (DWORD)(alpha + ((BYTE)(dst >> 24) * (255 - alpha) + 127) / 255) << 24);
+ }
+ 
+ static inline DWORD blend_argb_alpha( DWORD dst, DWORD src, DWORD alpha )
+@@ -4661,7 +4656,7 @@
+     return ((b     + ((BYTE)dst         * (255 - alpha) + 127) / 255) |
+             (g     + ((BYTE)(dst >> 8)  * (255 - alpha) + 127) / 255) << 8 |
+             (r     + ((BYTE)(dst >> 16) * (255 - alpha) + 127) / 255) << 16 |
+-            (alpha + ((BYTE)(dst >> 24) * (255 - alpha) + 127) / 255) << 24);
++            (DWORD)(alpha + ((BYTE)(dst >> 24) * (255 - alpha) + 127) / 255) << 24);
+ }
+ 
+ static inline DWORD blend_rgb( BYTE dst_r, BYTE dst_g, BYTE dst_b, DWORD src, BLENDFUNCTION blend )
+@@ -4921,7 +4916,7 @@
+     g = (v[0].Green * (len - pos) + v[1].Green * pos) / len / 256;
+     b = (v[0].Blue  * (len - pos) + v[1].Blue  * pos) / len / 256;
+     a = (v[0].Alpha * (len - pos) + v[1].Alpha * pos) / len / 256;
+-    return a << 24 | r << 16 | g << 8 | b;
++    return (DWORD)a << 24 | r << 16 | g << 8 | b;
+ }
+ 
+ static inline DWORD gradient_rgb_24( const TRIVERTEX *v, unsigned int pos, unsigned int len )
+@@ -4991,7 +4986,7 @@
+     g = (v[0].Green * l1 + v[1].Green * l2 + v[2].Green * (det - l1 - l2)) / det / 256;
+     b = (v[0].Blue  * l1 + v[1].Blue  * l2 + v[2].Blue  * (det - l1 - l2)) / det / 256;
+     a = (v[0].Alpha * l1 + v[1].Alpha * l2 + v[2].Alpha * (det - l1 - l2)) / det / 256;
+-    return a << 24 | r << 16 | g << 8 | b;
++    return (DWORD)a << 24 | r << 16 | g << 8 | b;
+ }
+ 
+ static inline DWORD gradient_triangle_24( const TRIVERTEX *v, int x, int y, int det )
+@@ -7434,6 +7429,7 @@
+     return;
+ }
+ 
++#if 0 /* CiukiOS: HALFTONE stretching uses float; gdi32 is built without the FPU (PATCHES.md) */
+ static float clampf( float value, float min, float max )
+ {
+     return max( min, min( value, max ) );
+@@ -8032,6 +8028,17 @@
+     }
+ }
+ 
++#else
++#define halftone_888 halftone_null
++#define halftone_32 halftone_null
++#define halftone_24 halftone_null
++#define halftone_555 halftone_null
++#define halftone_16 halftone_null
++#define halftone_8 halftone_null
++#define halftone_4 halftone_null
++#define halftone_1 halftone_null
++#endif
++
+ static void halftone_null( const dib_info *dst_dib, const struct bitblt_coords *dst,
+                            const dib_info *src_dib, const struct bitblt_coords *src )
+ {}
+--- a/dlls/win32u/dibdrv/dc.c
++++ b/dlls/win32u/dibdrv/dc.c
+@@ -22,15 +22,7 @@
+ #pragma makedep unix
+ #endif
+ 
+-#include <assert.h>
+-
+-#include "ntgdi_private.h"
+-#include "dibdrv.h"
+-
+-#include "wine/unixlib.h"
+-#include "wine/wgl.h"
+-#include "wine/wgl_driver.h"
+-#include "wine/debug.h"
++#include "dibdrv_ciukios.h" /* CiukiOS: win32u private headers and debug channels (PATCHES.md) */
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dib);
+ 
+@@ -169,6 +161,7 @@
+                    (const DWORD *)info->bmiColors, info->bmiColors, bits );
+ }
+ 
++#if 0 /* CiukiOS: the bitmap object belongs to gdi32 itself (PATCHES.md) */
+ BOOL init_dib_info_from_bitmapobj(dib_info *dib, BITMAPOBJ *bmp)
+ {
+     if (!is_bitmapobj_dib( bmp ))
+@@ -183,6 +176,8 @@
+     return TRUE;
+ }
+ 
++#endif
++
+ static void clear_dib_info(dib_info *dib)
+ {
+     dib->bits.ptr    = NULL;
+@@ -218,6 +213,7 @@
+     dst->color_table      = src->color_table;
+ }
+ 
++#if 0 /* CiukiOS: structured exception handling and coordinates of the win32u DC (PATCHES.md) */
+ DWORD convert_bitmapinfo( const BITMAPINFO *src_info, void *src_bits, struct bitblt_coords *src,
+                           const BITMAPINFO *dst_info, void *dst_bits )
+ {
+@@ -248,6 +244,8 @@
+     return ERROR_SUCCESS;
+ }
+ 
++#endif
++
+ int get_dib_rect( const dib_info *dib, RECT *rc )
+ {
+     rc->left   = max( 0, -dib->rect.left );
+@@ -264,6 +262,7 @@
+     return get_dib_rect( dib, &rect ) && intersect_rect( rc, &rect, rc );
+ }
+ 
++#if 0 /* CiukiOS: win32u regions, the DC driver, window surfaces and OpenGL; gdi32 clips with its own regions (PATCHES.md) */
+ int get_clipped_rects( const dib_info *dib, const RECT *rc, HRGN clip, struct clipped_rects *clip_rects )
+ {
+     const WINEREGION *region;
+@@ -1314,3 +1313,4 @@
+     NULL,                               /* pUnrealizePalette */
+     GDI_PRIORITY_DIB_DRV + 10           /* priority */
+ };
++#endif
+--- a/dlls/win32u/dibdrv/objects.c
++++ b/dlls/win32u/dibdrv/objects.c
+@@ -22,13 +22,7 @@
+ #pragma makedep unix
+ #endif
+ 
+-#include <assert.h>
+-#include <stdlib.h>
+-
+-#include "ntgdi_private.h"
+-#include "dibdrv.h"
+-
+-#include "wine/debug.h"
++#include "dibdrv_ciukios.h" /* CiukiOS: win32u private headers and debug channels (PATCHES.md) */
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dib);
+ 
+@@ -119,6 +113,7 @@
+     return codes.a1 || codes.a2;
+ }
+ 
++#if 0 /* CiukiOS: DC colours, pens and lines stay with gdi32 (PATCHES.md) */
+ static inline RGBQUAD rgbquad_from_colorref(COLORREF c)
+ {
+     RGBQUAD ret;
+@@ -1790,6 +1785,8 @@
+  *
+  * Fill a number of rectangles with a given pixel color and rop mode
+  */
++#endif
++
+ BOOL fill_with_pixel( DC *dc, dib_info *dib, DWORD pixel, int num, const RECT *rects, INT rop )
+ {
+     rop_mask mask;
+@@ -1799,6 +1796,7 @@
+     return TRUE;
+ }
+ 
++#if 0 /* CiukiOS: solid brushes are rendered by gdi32 as patterns of the target format (PATCHES.md) */
+ /**********************************************************************
+  *             solid_brush
+  *
+@@ -1813,6 +1811,8 @@
+     return fill_with_pixel( dc, dib, color, num, rects, rop );
+ }
+ 
++#endif
++
+ static BOOL alloc_brush_mask_bits( dib_brush *brush )
+ {
+     DWORD size = brush->dib.height * abs(brush->dib.stride);
+@@ -1866,6 +1866,7 @@
+     return TRUE;
+ }
+ 
++#if 0 /* CiukiOS: hatch and dither bits come from gdi32 as patterns of the target format (PATCHES.md) */
+ static const BYTE hatches[6][8] =
+ {
+     { 0x00, 0x00, 0x00, 0xff, 0x00, 0x00, 0x00, 0x00 }, /* HS_HORIZONTAL */
+@@ -1937,6 +1938,8 @@
+     return TRUE;
+ }
+ 
++#endif
++
+ static BOOL matching_pattern_format( dib_info *dib, dib_info *pattern )
+ {
+     if (dib->bit_count != pattern->bit_count) return FALSE;
+@@ -1958,6 +1961,7 @@
+     return TRUE;
+ }
+ 
++#if 0 /* CiukiOS: pattern selection needs the win32u DC (PATCHES.md) */
+ static BOOL select_pattern_brush( dibdrv_physdev *pdev, dib_brush *brush, BOOL *needs_reselect )
+ {
+     DC *dc = get_physdev_dc( &pdev->dev );
+@@ -2030,6 +2034,8 @@
+     return TRUE;
+ }
+ 
++#endif
++
+ /**********************************************************************
+  *             pattern_brush
+  *
+@@ -2052,12 +2058,13 @@
+         switch(brush->style)
+         {
+         case BS_DIBPATTERN:
+-            if (!brush->dib.bits.ptr && !select_pattern_brush( pdev, brush, &needs_reselect ))
++            if (!brush->dib.bits.ptr) /* CiukiOS: gdi32 renders the pattern in the target format (PATCHES.md) */
+                 return FALSE;
+             if(!create_pattern_brush_bits( brush ))
+                 return FALSE;
+             break;
+ 
++#if 0 /* CiukiOS: gdi32 renders solid, dithered and hatched brushes as patterns (PATCHES.md) */
+         case BS_SOLID:
+             if(!create_dither_brush_bits(pdev, brush, &needs_reselect))
+                 return FALSE;
+@@ -2067,6 +2074,7 @@
+             if(!create_hatch_brush_bits(pdev, brush, &needs_reselect))
+                 return FALSE;
+             break;
++#endif
+ 
+         default:
+             ERR("Unexpected brush style %d\n", brush->style);
+@@ -2086,6 +2094,7 @@
+     return TRUE;
+ }
+ 
++#if 0 /* CiukiOS: brush and pen selection need the win32u DC (PATCHES.md) */
+ static BOOL brush_needs_dithering( dibdrv_physdev *pdev, COLORREF color )
+ {
+     int i;
+@@ -2272,3 +2281,4 @@
+     }
+     return color;
+ }
++#endif
+--- a/dlls/win32u/dibdrv/bitblt.c
++++ b/dlls/win32u/dibdrv/bitblt.c
+@@ -22,12 +22,7 @@
+ #pragma makedep unix
+ #endif
+ 
+-#include <assert.h>
+-
+-#include "ntgdi_private.h"
+-#include "dibdrv.h"
+-
+-#include "wine/debug.h"
++#include "dibdrv_ciukios.h" /* CiukiOS: win32u private headers and debug channels (PATCHES.md) */
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dib);
+ 
+@@ -585,6 +580,7 @@
+     }
+ }
+ 
++#if 0 /* CiukiOS: win32u regions; gdi32 passes its own clip rectangles (PATCHES.md) */
+ static DWORD blend_rect( dib_info *dst, const RECT *dst_rect, const dib_info *src, const RECT *src_rect,
+                          HRGN clip, BLENDFUNCTION blend )
+ {
+@@ -695,6 +691,8 @@
+     return ret;
+ }
+ 
++#endif
++
+ static DWORD copy_src_bits( dib_info *src, RECT *src_rect )
+ {
+     int y, stride = get_dib_stride( src->width, src->bit_count );
+@@ -792,8 +790,10 @@
+             break;
+         case OP_ARGS(PAT,SRC):
+             /* offset the brush origin to match the final dest rectangle */
+-            origin.x = brush_org->x + rects[DST].left - rects[SRC].left;
+-            origin.y = brush_org->y + rects[DST].top - rects[SRC].top;
++            /* CiukiOS: source pixel (u, v) lands on (u - SRC.left + DST.left, ...), so
++             * the origin moves by SRC - DST, not DST - SRC (PATCHES.md) */
++            origin.x = brush_org->x + rects[SRC].left - rects[DST].left;
++            origin.y = brush_org->y + rects[SRC].top - rects[DST].top;
+             pdev->brush.rects( pdev, &pdev->brush, dibs[SRC], 1, &rects[SRC], &origin, OP_ROP(*opcode) );
+             break;
+         }
+@@ -807,6 +807,7 @@
+     return ERROR_SUCCESS;
+ }
+ 
++#if 0 /* CiukiOS: the win32u image driver entry points, stretching and gradients need its DC and regions (PATCHES.md) */
+ static void set_color_info( const dib_info *dib, BITMAPINFO *info )
+ {
+     DWORD *masks = (DWORD *)info->bmiColors;
+@@ -1492,3 +1493,4 @@
+     free( pts );
+     return ret;
+ }
++#endif

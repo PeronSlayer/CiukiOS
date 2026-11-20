@@ -95,7 +95,7 @@ int wab_to_people(const struct wab_contact *w, struct people_contact *p)
 }
 
 /* ---- import/export files ---- */
-struct collect { struct people_contact *list; unsigned count, cap, too_long; };
+struct collect { struct people_contact *list; unsigned count, cap, too_long; struct wab_group *groups; unsigned group_count; };
 static int collect_add(void *ctx, const struct wab_contact *w)
 {
     struct collect *c = ctx;
@@ -106,6 +106,37 @@ static int collect_add(void *ctx, const struct wab_contact *w)
     }
     if (wab_to_people(w, &c->list[c->count])) { c->too_long++; return 0; }
     c->count++; return 0;
+}
+static int collect_record(void *ctx, uint32_t id, const struct wab_contact *w) { (void)id; return collect_add(ctx, w); }
+/* fx-gap61 round 4: a distribution list of a .wab file becomes a group. */
+static int collect_list(void *ctx, uint32_t id, const struct wab_list *l)
+{
+    (void)id; struct collect *c = ctx;
+    if (!c->groups && !(c->groups = calloc(WAB_GROUPS, sizeof(*c->groups)))) return -ENOMEM;
+    if (c->group_count >= WAB_GROUPS || strpbrk(l->name, ",;\t")) { c->too_long++; return 0; }
+    struct wab_group *g = &c->groups[c->group_count++]; memset(g, 0, sizeof(*g));
+    snprintf(g->name, sizeof(g->name), "%s", l->name);
+    for (unsigned i = 0; i < l->count && g->count < WAB_GROUP_MEMBERS; i++) snprintf(g->member[g->count++], sizeof(g->member[0]), "%s", l->member[i]);
+    c->too_long += l->dropped;
+    return 0;
+}
+/* Adds the collected groups after the stored ones; a group whose name is taken is skipped. */
+static int add_groups(const char *directory, struct collect *c, unsigned *added, unsigned *skipped)
+{
+    *added = *skipped = 0;
+    if (!c->group_count) return 0;
+    struct wab_group *all = calloc(WAB_GROUPS, sizeof(*all)); if (!all) return -ENOMEM;
+    int n = wab_groups_load(directory, all, WAB_GROUPS), e = n < 0 ? n : 0;
+    unsigned total = n > 0 ? (unsigned)n : 0;
+    for (unsigned i = 0; !e && i < c->group_count; i++) {
+        int taken = total >= WAB_GROUPS;
+        for (unsigned j = 0; j < total && !taken; j++) taken = !strcasecmp(all[j].name, c->groups[i].name);
+        if (taken) { ++*skipped; continue; }
+        all[total++] = c->groups[i]; ++*added;
+    }
+    if (!e && *added) e = wab_groups_save(directory, all, total);
+    if (e) *added = 0;
+    free(all); return e;
 }
 int wab_import_file(const char *directory, const char *path, unsigned *skipped)
 {
@@ -119,7 +150,10 @@ int wab_import_file(const char *directory, const char *path, unsigned *skipped)
     if (e) { free(data); return e; }
     data[got] = 0;
     struct collect c = {0}; unsigned bad = 0; int r;
-    if (wab_is_binary((const unsigned char *)data, got)) r = wab_read_binary((unsigned char *)data, got, collect_add, &c, &bad);
+    if (wab_is_binary((const unsigned char *)data, got)) {
+        struct wab_binary_sink sink = {&c, collect_record, collect_list};
+        r = wab_read_binary_records((unsigned char *)data, got, &sink, &bad);
+    }
     else if (memchr(data, 0, got)) r = -EINVAL;
     else {
         const char *p = data; if (got >= 3 && !memcmp(p, "\xef\xbb\xbf", 3)) p += 3;
@@ -130,11 +164,12 @@ int wab_import_file(const char *directory, const char *path, unsigned *skipped)
         else r = wab_read_csv(p, left, collect_add, &c);
     }
     free(data);
-    unsigned added = 0, dup = 0;
+    unsigned added = 0, dup = 0, groups = 0, taken = 0;
     if (r >= 0 && c.count && people_add_many(directory, c.list, c.count, &added, &dup)) r = -errno;
-    free(c.list);
-    *skipped = bad + c.too_long + dup;
-    return r < 0 ? r : (int)added;
+    if (r >= 0) { int e = add_groups(directory, &c, &groups, &taken); if (e) r = e; }   /* after the contacts its members name */
+    free(c.list); free(c.groups);
+    *skipped = bad + c.too_long + dup + taken;
+    return r < 0 ? r : (int)(added + groups);
 }
 int wab_export_file(const char *directory, const char *path, int format)
 {
