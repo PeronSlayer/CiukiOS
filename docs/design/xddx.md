@@ -177,3 +177,14 @@ the canonical inventory. Redundant incoming upstream/VBE trees are removed;
 every import is compared against the staged release archive. The host gate
 includes all three platform headers, audits external symbols with nm, and
 links the three ports together to detect collisions from included C views.
+
+## Mach64 integration (fx-gap61 mach64ddx)
+
+xf86-video-mach64 6.9.7 is the fourth port (`m64_port_*`, native profile,
+[mach64-ddx-port.md](mach64-ddx-port.md)). Its additions to this layer are
+listed there and in `third_party/xf86-video-mach64-6.9.7/PATCHES.md`; the
+platform record gained the optional `port_in32/port_out32` services (32-bit
+I/O-decoded register blocks; NULL composes four byte accesses) and
+`struct xddx_wait` a `group` member (one budget for alternating status
+registers; `XDDX_WAIT_PORT` marks port-decoded ones). `test_xddx.py` links the
+four ports together.

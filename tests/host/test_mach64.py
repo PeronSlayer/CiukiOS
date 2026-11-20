@@ -1,4 +1,4 @@
-"""Sequential native-driver tests; UBSan, optional ASan with default leak checks."""
+"""Mach64 hardware-check page dispatch (the 2D owner is the X.Org DDX: test_mach64_ddx.py)."""
 from pathlib import Path
 import os
 import subprocess
@@ -26,12 +26,9 @@ class Mach64Tests(unittest.TestCase):
                 *(str(ROOT / s) for s in extra), str(ROOT/'tests/host/display_driver_stubs.c'), '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 
-    def test_engine(self):
-        self.run_host('tests/host/mach64_engine_test.c', ['src/kernel/drivers/video/swdib.c'])
-
-    def test_registry_and_framebuffer(self):
-        self.run_host('tests/host/mach64_driver_test.c', ['src/kernel/lib/fmt.c'])
-
+    # fx-gap61 (mach64ddx): the Haiku-derived engine and its fake-register
+    # fixtures (engine, registry/framebuffer) were retired with the 2D owner;
+    # the X.Org DDX port is covered by test_mach64_ddx.py.
     def test_hardware_check_page(self):
         self.run_host('tests/host/mach64_hardware_check_test.c', ['src/kernel/lib/fmt.c'], page=True)
 

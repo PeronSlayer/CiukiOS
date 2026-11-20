@@ -14,28 +14,30 @@ struct m64_engine {
     struct m64_io io;
     struct fb_device fb;
     struct accel_ops ops;
-    uint8_t *cursor;
-    uint32_t cursor_offset;
+    uint8_t *cursor;          /* the DDX's cursor page mapping (NULL: SWCursor) */
+    uint32_t cursor_offset;   /* its page offset in video memory */
     uint64_t commands;
     unsigned timeouts;
     bool active, quarantined, cpu_safe, touched;
-    bool cursor_loaded, cursor_visible, cursor_outside, cursor_hidden;
     const char *reason;
     int (*pause)(void *);
     void *pause_arg;
+    /* fx-gap61 (mach64ddx): the 2D owner is the X.Org DDX; driver.c sets
+     * these to its port (ddx.c). idle: engine idle proof (XAA Sync); hide:
+     * hide the hardware cursor; dri_sync: m64_port_dri_sync. */
+    int (*idle)(struct m64_engine *);
+    int (*hide)(struct m64_engine *);
+    int (*dri_sync)(struct m64_engine *);
     /* f7-27: optional 3D owner, closed before the 2D stop proof runs. */
     int (*render3d_stop)(struct m64_engine *);
     uint32_t vram_bytes;  /* MEM_CNTL size the driver already validated */
     uint32_t mem_cntl;    /* Read-only boot evidence, before size caps. */
     bool render3d_qualified;
     uint64_t render3d_writes;
-    /* fx-gap61 Mach64 Mesa port: the 2D owner's HOST_CNTL (m64_configure)
-     * restored after each DRM submission, and the DRM's write counter. */
-    uint32_t host_cntl;
+    /* fx-gap61 Mach64 Mesa port: DRM submissions followed by a DDX restore. */
     uint64_t dri_restores;
 };
 void m64_attach(struct m64_engine *, const struct fb_device *, const struct m64_io *, uint8_t *, uint32_t);
-int m64_configure(struct m64_engine *);
 void m64_quarantine(struct m64_engine *, const char *);
 int m64_idle_proof(struct m64_engine *);
 bool m64_format(const struct fb_device *);
@@ -45,11 +47,11 @@ bool m64_format(const struct fb_device *);
  * the setup-engine block 1 sits 0x400 below block 0, as X.Org derives
  * Block1Base = Block0Base - 0x400 (atipreinit.c:1939). One budget covers
  * every FIFO wait and the final idle proof of a 3D window. */
-/* fx-gap61 (Mach64 Mesa port): after the DRI module ran, restore this 2D
- * owner's register context exactly as xf86-video-mach64 6.9.6
- * atimach64accel.c ATIMach64Sync does when NeedDRISync is set (BUS_CNTL,
- * the GUI_TRAJ_CNTL components, offsets/pitches, data path, 3D/texture
- * controls cleared, scissor), with this owner's m64_configure values. */
+/* fx-gap61 (Mach64 Mesa port): after the DRI module ran, the 2D owner (the
+ * xf86-video-mach64 6.9.7 DDX) restores its register context exactly as its
+ * ATIMach64Sync does when NeedDRISync is set (BUS_CNTL, the GUI_TRAJ_CNTL
+ * components, offsets/pitches, data path, 3D/texture controls, scissor),
+ * from its own NewHW images (engine->dri_sync, m64_port_dri_sync). */
 int m64_dri_restore(struct m64_engine *, uint32_t bus_cntl);
 /* Copy a private off-screen surface (offset, pitch in pixels, the
  * framebuffer's pixel format) to the top-left of the visible scanout with

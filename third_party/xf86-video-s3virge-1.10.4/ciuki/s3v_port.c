@@ -55,10 +55,10 @@ static int last_row(ScrnInfoPtr scrn) { return S3VPTR(scrn)->ScissB; }
  * that ends each is 2000F000h), ADV_FUNC_CNTR (S3VWaitCmdGX2: 16 << 6), and
  * VGA input status 1 through the MMIO VGA window (VerticalRetraceWait). */
 static const struct xddx_wait waits[] = {
-    {0x8504, 32, true, 0x2000f000u, 0},
-    {0x850c, 32, true, 16u << 6, 0},
-    {0x83da, 8, false, 0, 0x08},
-    {0x83ba, 8, false, 0, 0x08},
+    {0x8504, 32, true, 0x2000f000u, 0, 0},
+    {0x850c, 32, true, 16u << 6, 0, 0},
+    {0x83da, 8, false, 0, 0x08, 0},
+    {0x83ba, 8, false, 0, 0x08, 0},
 };
 static const struct xddx_driver driver = {
     &S3VIRGE, waits, sizeof(waits) / sizeof(*waits), s3v_port_mode_valid, generation_end, last_row

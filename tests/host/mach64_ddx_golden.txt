@@ -1,0 +1,20 @@
+E500 panel 1024x768x16 ScreenInit d090ec0f21d77109
+E500 panel 1024x768x16 2D 8056ea10ea13be1f
+E500 panel 1024x768x16 cursor fc30de1f4fcbe65d
+E500 panel 1024x768x16 DPMS 57ce6019b4136dc1
+E500 panel 1024x768x16 SwitchMode bf02a4388e0d4c7e
+E500 panel 1024x768x16 dri_sync fb95dd7bada7b1f2
+E500 panel 1024x768x16 LeaveVT 5197aba68dee760b
+E500 panel 1024x768x16 EnterVT 6ecf1a271a0a30ea
+CRT 4750 16 bpp ScreenInit 5d887e695e23f14a
+CRT 4750 16 bpp 2D 8056ea10ea13be1f
+CRT 4750 16 bpp SwitchMode 319532703b25ca30
+CRT 4750 16 bpp LeaveVT 83b8b19973e9772f
+CRT 4750 32 bpp ScreenInit bce47ea7647de579
+CRT 4750 32 bpp 2D b91c0b3c2a5cfe30
+CRT 4750 32 bpp SwitchMode 650cec77e01310fd
+CRT 4750 32 bpp LeaveVT e5222073dc2a2ce1
+CRT 4750 8 bpp ScreenInit 70b010773b21f331
+CRT 4750 8 bpp 2D 499330522c86a080
+CRT 4750 8 bpp SwitchMode f459bb692fa266ec
+CRT 4750 8 bpp LeaveVT eb8ea1493c819291

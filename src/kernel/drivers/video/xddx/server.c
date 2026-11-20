@@ -41,6 +41,25 @@ bool xddx_default_mode(const struct xddx_mode *m, int min_clock, int max_clock, 
     }
     return false;
 }
+/* xf86 InitOutput probing (common/xf86Init.c, xf86pciBus.c
+ * xf86PciProbeDev): a driver without a legacy Probe offers a pci_id_match
+ * table and a PciProbe entry point. PROBE_DETECT matches only; otherwise the
+ * one PCI entity (index 0) is handed to PciProbe, which allocates the
+ * ScrnInfoRec through xf86ConfigPciEntity. */
+static Bool driver_probe(struct xddx *p, int flags)
+{
+    DriverPtr d = p->driver->driver;
+    if (d->Probe) return d->Probe(d, flags);
+    if (!d->supported_devices || !d->PciProbe) return FALSE;
+    for (const struct pci_id_match *m = d->supported_devices; m->vendor_id || m->device_id; m++) {
+        if ((m->vendor_id != PCI_MATCH_ANY && m->vendor_id != p->dev.vendor_id) ||
+            (m->device_id != PCI_MATCH_ANY && m->device_id != p->dev.device_id) ||
+            ((p->dev.device_class ^ m->device_class) & m->device_class_mask)) continue;
+        if (flags & PROBE_DETECT) return TRUE;
+        return d->PciProbe(d, 0, &p->dev, m->match_data);
+    }
+    return FALSE;
+}
 static int result(struct xddx *p)
 {
     if (!p->fault) return 0;
@@ -116,7 +135,7 @@ static struct xddx_screen *screen_for(struct xddx *p, const struct xddx_layout *
     spare->last_use = ++p->clock;
     p->alloc_owner = (unsigned long)(spare - p->screens) + 1;
     /* xf86 InitOutput: the driver's Probe allocates and fills the ScrnInfoRec. */
-    if (!p->driver->driver->Probe(p->driver->driver, 0) || !spare->scrn) {
+    if (!driver_probe(p, 0) || !spare->scrn) {
         xddx_free_owner(p->alloc_owner);
         xddx_forget_screen((int)(spare - p->screens));
         spare->used = false; spare->scrn = NULL;
@@ -224,7 +243,7 @@ int xddx_open(const struct xddx_driver *driver, const struct xddx_pci *pci, cons
     xddx_current = p;
     xddx_reset_server();
     /* PROBE_DETECT: match the PCI id against the driver's table, allocate nothing. */
-    if (!driver->driver->Probe(driver->driver, PROBE_DETECT)) {
+    if (!driver_probe(p, PROBE_DETECT)) {
         xddx_current = NULL;
         sv->free(sv->ctx, p, sizeof(*p));
         return -ENODEV_;
@@ -283,8 +302,9 @@ int xddx_enter(struct xddx *p, const struct xddx_layout *l, const struct xddx_mo
             /* A configuration whose PreInit failed is not kept. */
             release_maps(p);
             int e = p->fault ? result(p) : -ENODEV_;
-            xddx_free_owner((unsigned long)scrn->scrnIndex + 1);
-            xddx_forget_screen(scrn->scrnIndex);
+            int index = scrn->scrnIndex; /* scrn is one of the blocks freed next */
+            xddx_free_owner((unsigned long)index + 1);
+            xddx_forget_screen(index);
             unsigned char *raw = (unsigned char *)s;
             for (size_t i = 0; i < sizeof(*s); i++) raw[i] = 0;
             s->device.chipID = s->device.chipRev = -1;
@@ -416,11 +436,22 @@ int xddx_pattern(struct xddx *p, int x, int y, int w, int h, const uint8_t pat[8
     if (!pat) return -EINVAL_;
     if (!s->xaa->SetupForMono8x8PatternFill || !s->xaa->SubsequentMono8x8PatternFillRect) return -EOPNOTSUPP_;
     /* XAAFillMono8x8PatternRectsScreenOrigin with HARDWARE_PATTERN_PROGRAMMED_BITS
-     * | HARDWARE_PATTERN_SCREEN_ORIGIN | BIT_ORDER_IN_BYTE_MSBFIRST and a
-     * pattern anchored at the screen origin: row 0 in the low byte, the
-     * leftmost pixel in each byte's most significant bit, no rotation. */
-    int pattern0 = (int)((uint32_t)pat[0] | (uint32_t)pat[1] << 8 | (uint32_t)pat[2] << 16 | (uint32_t)pat[3] << 24);
-    int pattern1 = (int)((uint32_t)pat[4] | (uint32_t)pat[5] << 8 | (uint32_t)pat[6] << 16 | (uint32_t)pat[7] << 24);
+     * | HARDWARE_PATTERN_SCREEN_ORIGIN and a pattern anchored at the screen
+     * origin: row 0 in the low byte, no rotation; the leftmost pixel in each
+     * byte's most significant bit with BIT_ORDER_IN_BYTE_MSBFIRST (ViRGE),
+     * in its least significant bit without it (Mach64 on little-endian). */
+    uint8_t rows[8];
+    for (unsigned i = 0; i < 8; i++) {
+        uint8_t v = pat[i];
+        if (!(s->xaa->Mono8x8PatternFillFlags & BIT_ORDER_IN_BYTE_MSBFIRST)) { /* leftmost pixel in bit 0 */
+            v = (uint8_t)((v & 0x55) << 1 | (v >> 1 & 0x55));
+            v = (uint8_t)((v & 0x33) << 2 | (v >> 2 & 0x33));
+            v = (uint8_t)(v << 4 | v >> 4);
+        }
+        rows[i] = v;
+    }
+    int pattern0 = (int)((uint32_t)rows[0] | (uint32_t)rows[1] << 8 | (uint32_t)rows[2] << 16 | (uint32_t)rows[3] << 24);
+    int pattern1 = (int)((uint32_t)rows[4] | (uint32_t)rows[5] << 8 | (uint32_t)rows[6] << 16 | (uint32_t)rows[7] << 24);
     s->xaa->SetupForMono8x8PatternFill(s->scrn, pattern0, pattern1, (int)fg, (int)bg, GXcopy, ~0u);
     s->xaa->SubsequentMono8x8PatternFillRect(s->scrn, pattern0, pattern1, x, y, w, h);
     SET_SYNC_FLAG(s->xaa);
@@ -446,12 +477,50 @@ static void transfer(struct xddx *p, struct xddx_screen *s, unsigned char *base,
     }
     (void)p; (void)s;
 }
+/* XAA's scanline variant (xaa/xaaBitmap.c XAAWriteBitmapScanlineColorExpand,
+ * opaque, skipleft 0): one padded scanline at a time into the driver's
+ * buffer, then SubsequentColorExpandScanline. Input bits are MSB first; a
+ * driver without BIT_ORDER_IN_BYTE_MSBFIRST takes the leftmost pixel in each
+ * byte's least significant bit. TRIPLE_BITS_24BPP layouts are not offered. */
+static int expand_scanlines(struct xddx *p, struct xddx_screen *s, int x, int y, int w, int h, const uint8_t *bits,
+                            unsigned stride, uint32_t fg, uint32_t bg)
+{
+    XAAInfoRecPtr xaa = s->xaa;
+    unsigned flags = xaa->ScanlineCPUToScreenColorExpandFillFlags;
+    unsigned bytes = (unsigned)(w + 7) / 8, padded = (bytes + 3) & ~3u;
+    if (flags & TRIPLE_BITS_24BPP) return -EOPNOTSUPP_;
+    xaa->SetupForScanlineCPUToScreenColorExpandFill(s->scrn, (int)fg, (int)bg, GXcopy, ~0u);
+    xaa->SubsequentScanlineCPUToScreenColorExpandFill(s->scrn, x, y, w, h, 0);
+    unsigned char *buffer = xaa->ScanlineColorExpandBuffers[0];
+    for (int row = 0; row < h; row++) {
+        const uint8_t *in = bits + (size_t)row * stride;
+        for (unsigned i = 0; i < padded; i++) {
+            uint8_t v = i < bytes ? in[i] : 0;
+            if (i + 1 == bytes && (w & 7)) v &= (uint8_t)(0xff00u >> (w & 7)); /* no stray bits past w */
+            if (!(flags & BIT_ORDER_IN_BYTE_MSBFIRST)) {
+                v = (uint8_t)((v & 0x55) << 1 | (v >> 1 & 0x55));
+                v = (uint8_t)((v & 0x33) << 2 | (v >> 2 & 0x33));
+                v = (uint8_t)(v << 4 | v >> 4);
+            }
+            buffer[i] = v;
+        }
+        xaa->SubsequentColorExpandScanline(s->scrn, 0);
+        if (p->fault) break;
+    }
+    SET_SYNC_FLAG(xaa);
+    return finish(p, s);
+}
 int xddx_expand(struct xddx *p, int x, int y, int w, int h, const uint8_t *bits, unsigned stride, uint32_t fg, uint32_t bg)
 {
     int e = 0;
     struct xddx_screen *s = engine(p, x, y, w, h, &e);
     if (!s) return e;
     if (!bits || stride < (unsigned)(w + 7) / 8) return -EINVAL_;
+    if ((!s->xaa->SetupForCPUToScreenColorExpandFill || !s->xaa->SubsequentCPUToScreenColorExpandFill) &&
+        s->xaa->SetupForScanlineCPUToScreenColorExpandFill && s->xaa->SubsequentScanlineCPUToScreenColorExpandFill &&
+        s->xaa->SubsequentColorExpandScanline && s->xaa->NumScanlineColorExpandBuffers > 0 &&
+        s->xaa->ScanlineColorExpandBuffers && s->xaa->ScanlineColorExpandBuffers[0])
+        return expand_scanlines(p, s, x, y, w, h, bits, stride, fg, bg);
     if (!s->xaa->SetupForCPUToScreenColorExpandFill || !s->xaa->SubsequentCPUToScreenColorExpandFill) return -EOPNOTSUPP_;
     /* XAAWriteBitmapColorExpand, opaque (the driver sets NO_TRANSPARENCY). */
     s->xaa->SetupForCPUToScreenColorExpandFill(s->scrn, (int)fg, (int)bg, GXcopy, ~0u);
@@ -501,7 +570,8 @@ int xddx_cursor_image(struct xddx *p, const uint8_t source[64 * 8], const uint8_
     if (!s) return e;
     xf86CursorInfoPtr info = s->cursor;
     if (!source || !mask || info->MaxWidth != 64 || info->MaxHeight != 64) return -EINVAL_;
-    if (!(info->Flags & HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_16)) return -EOPNOTSUPP_;
+    bool interleave1 = info->Flags & HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_1;
+    if (!(info->Flags & HARDWARE_CURSOR_SOURCE_MASK_INTERLEAVE_16) && !interleave1) return -EOPNOTSUPP_;
     /* RealizeCursorInterleave0 for a 64x64 cursor: two 32-bit scanline units
      * per row, source plane then mask plane (swapped on request). */
     enum { WORDS = 128 };
@@ -518,9 +588,20 @@ int xddx_cursor_image(struct xddx *p, const uint8_t source[64 * 8], const uint8_
     if (info->Flags & HARDWARE_CURSOR_INVERT_MASK) for (unsigned i = 0; i < WORDS; i++) dst_m[i] = ~dst_m[i];
     if (info->Flags & HARDWARE_CURSOR_BIT_ORDER_MSBFIRST)
         for (unsigned i = 0; i < WORDS; i++) { dst_s[i] = reverse_bits(dst_s[i]); dst_m[i] = reverse_bits(dst_m[i]); }
-    /* RealizeCursorInterleave16: 16-bit units, first plane then second. */
     if (!s->cursor_bits && !(s->cursor_bits = xcalloc(1, 1024))) return -ENOMEM_;
     unsigned char *out = s->cursor_bits;
+    if (interleave1) {
+        /* RealizeCursorInterleave1: bit k of the first plane's byte to bit
+         * 2k, of the second plane's byte to bit 2k + 1, two output bytes per
+         * plane byte (xf86-video-mach64 atimach64cursor.c). */
+        for (unsigned i = 0; i < 4 * WORDS; i++) {
+            unsigned a = planes[i / 4] >> (8 * (i & 3)) & 0xffu, b = planes[WORDS + i / 4] >> (8 * (i & 3)) & 0xffu;
+            unsigned v = 0;
+            for (unsigned k = 0; k < 8; k++) v |= (a >> k & 1u) << (2 * k) | (b >> k & 1u) << (2 * k + 1);
+            out[i * 2] = (unsigned char)v; out[i * 2 + 1] = (unsigned char)(v >> 8);
+        }
+    } else
+    /* RealizeCursorInterleave16: 16-bit units, first plane then second. */
     for (unsigned i = 0; i < 2 * WORDS; i++) { /* 16-bit unit i of each plane */
         uint32_t a = planes[i / 2], b = planes[WORDS + i / 2];
         unsigned shift = (i & 1) * 16;

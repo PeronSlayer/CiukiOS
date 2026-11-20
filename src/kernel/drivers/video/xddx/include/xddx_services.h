@@ -39,6 +39,12 @@ struct xddx_services {
     void (*reg_write)(void *, uint32_t offset, unsigned width, uint32_t value);
     uint8_t (*port_in)(void *, uint16_t port);
     void (*port_out)(void *, uint16_t port, uint8_t value);
+    /* Optional 32-bit port access (inl/outl) for drivers that program an
+     * I/O-decoded register block (xf86-video-mach64 block or sparse I/O).
+     * Same lease rules as port_in/port_out. When NULL the native profile
+     * performs four byte accesses in ascending address order. */
+    uint32_t (*port_in32)(void *, uint16_t port);
+    void (*port_out32)(void *, uint16_t port, uint32_t value);
     void (*delay_us)(void *, unsigned);
     uint64_t (*now_us)(void *);
     void *(*alloc)(void *, size_t);

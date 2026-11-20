@@ -196,6 +196,7 @@ typedef struct _Region { BoxRec extents; RegDataPtr data; } RegionRec, *RegionPt
 #define REGION_EMPTY(screen, region) REGION_NULL(screen, region)
 #define REGION_EQUAL(screen, a, b) xddx_region_equal((a), (b))
 #define REGION_COPY(screen, dst, src) (*(dst) = *(src), TRUE)
+#define REGION_UNINIT(screen, region) ((void)(region)) /* no allocated rectangle data */
 #define REGION_NUM_RECTS(region) ((region)->data ? (int)(region)->data->numRects : 1)
 #define REGION_RECTS(region) ((region)->data ? (BoxPtr)((region)->data + 1) : &(region)->extents)
 int xddx_region_equal(RegionPtr, RegionPtr);
@@ -212,6 +213,16 @@ typedef Bool (*SaveScreenProcPtr)(ScreenPtr, int);
 typedef void (*ScreenBlockHandlerProcPtr)(int, pointer, pointer, pointer);
 typedef void (*ScreenWakeupHandlerProcPtr)(int, pointer, unsigned long, pointer);
 typedef Bool (*CreateScreenResourcesProcPtr)(ScreenPtr);
+/* pixmapstr.h: the members a driver touches on the screen pixmap
+ * (xf86-video-mach64 aticonsole.c ATIEnterVT, before xorg-server 1.9.99). */
+struct _PixmapStub {
+    int devKind;
+    DevUnion devPrivate;
+};
+typedef struct _PixmapStub PixmapRec;
+typedef PixmapPtr (*GetScreenPixmapProcPtr)(ScreenPtr);
+typedef Bool (*ModifyPixmapHeaderProcPtr)(PixmapPtr, int width, int height, int depth, int bitsPerPixel,
+                                          int devKind, pointer pPixData);
 typedef struct _Screen {
     int myNum;
     short width, height, mmWidth, mmHeight;
@@ -220,7 +231,10 @@ typedef struct _Screen {
     unsigned char rootDepth;
     CloseScreenProcPtr CloseScreen;
     SaveScreenProcPtr SaveScreen;
+    GetScreenPixmapProcPtr GetScreenPixmap;
+    ModifyPixmapHeaderProcPtr ModifyPixmapHeader;
     pointer devPrivate;
+    PixmapRec pixmap; /* fb's screen pixmap (fbScreenInit) */
 } ScreenRec;
 typedef struct { ScreenPtr screens[MAXSCREENS]; int numScreens; } ScreenInfo;
 typedef struct { unsigned short red, green, blue; } LOCO;
@@ -253,7 +267,16 @@ struct pci_device {
 #define PCI_DEV_MAP_FLAG_WRITABLE (1U << 0)
 #define PCI_DEV_MAP_FLAG_WRITE_COMBINE (1U << 1)
 #define PCI_DEV_MAP_FLAG_CACHABLE (1U << 2)
+/* pciaccess.h 0.10: the device table a driver's DriverRec offers PciProbe. */
+#define PCI_MATCH_ANY (~0U)
+struct pci_id_match {
+    uint32_t vendor_id, device_id, subvendor_id, subdevice_id;
+    uint32_t device_class, device_class_mask;
+    intptr_t match_data;
+};
 int pci_device_map_range(struct pci_device *, pciaddr_t base, pciaddr_t size, unsigned flags, void **addr);
+int pci_device_map_legacy(struct pci_device *, pciaddr_t base, pciaddr_t size, unsigned flags, void **addr);
+int pci_device_unmap_legacy(struct pci_device *, void *memory, pciaddr_t size);
 int pci_device_unmap_range(struct pci_device *, void *memory, pciaddr_t size);
 int pci_device_read_rom(struct pci_device *, void *buffer);
 int pci_device_cfg_read_u8(struct pci_device *, uint8_t *, pciaddr_t);
@@ -269,18 +292,23 @@ unsigned xddx_inb(unsigned long port);
 void xddx_outb(unsigned long port, unsigned value);
 unsigned xddx_inw(unsigned long port);
 void xddx_outw(unsigned long port, unsigned value);
+unsigned xddx_inl(unsigned long port);
+void xddx_outl(unsigned long port, unsigned value);
 CARD32 xddx_mmio_read(const void *base, unsigned long offset, unsigned width);
 void xddx_mmio_write(void *base, unsigned long offset, unsigned width, CARD32 value);
 #define inb(port) ((unsigned char)xddx_inb(port))
 #define outb(port, value) xddx_outb((port), (unsigned char)(value))
 #define inw(port) ((unsigned short)xddx_inw(port))
 #define outw(port, value) xddx_outw((port), (unsigned short)(value))
+#define inl(port) ((unsigned int)xddx_inl(port))
+#define outl(port, value) xddx_outl((port), (unsigned int)(value))
 #define MMIO_IN8(base, offset) ((CARD8)xddx_mmio_read((base), (offset), 8))
 #define MMIO_IN16(base, offset) ((CARD16)xddx_mmio_read((base), (offset), 16))
 #define MMIO_IN32(base, offset) xddx_mmio_read((base), (offset), 32)
 #define MMIO_OUT8(base, offset, value) xddx_mmio_write((base), (offset), 8, (CARD8)(value))
 #define MMIO_OUT16(base, offset, value) xddx_mmio_write((base), (offset), 16, (CARD16)(value))
 #define MMIO_OUT32(base, offset, value) xddx_mmio_write((base), (offset), 32, (CARD32)(value))
+#define MMIO_MOVE32(base, offset, val) MMIO_OUT32(base, offset, val) /* compiler.h, i386 */
 #define mem_barrier() ((void)0)
 #define write_mem_barrier() ((void)0)
 #define slowbcopy_tobus(src, dst, count) xddx_bus_copy((dst), (src), (count))
@@ -302,6 +330,12 @@ void xddx_free(void *);
 #define Xalloc(n) xddx_alloc((n), 0)
 #define Xfree(p) xddx_free(p)
 #define DebugF(...) ((void)0) /* os.h without DEBUG */
+/* The C library allocator over the same X server heap, for drivers that
+ * follow xorg-server 1.13's removal of xalloc/xfree and mix both (a port's
+ * config.h maps malloc/calloc/realloc/free to these). */
+void *xddx_malloc(size_t bytes);
+void *xddx_calloc(size_t count, size_t bytes);
+void *xddx_realloc_c(void *old, size_t bytes);
 /* xf86_OSproc.h */
 #define VIDMEM_FRAMEBUFFER 0x01
 #define VIDMEM_MMIO 0x02
@@ -313,6 +347,13 @@ void xf86UnMapVidMem(int screenNum, pointer base, unsigned long size);
 void ErrorF(const char *format, ...) _X_ATTRIBUTE_PRINTF(1, 2);
 void FatalError(const char *format, ...) _X_ATTRIBUTE_PRINTF(1, 2);
 Atom MakeAtom(const char *string, unsigned length, Bool makeit);
+void NoopDDA(void); /* dix.h */
+void SetTimeSinceLastInputEvent(void); /* os.h: the screen saver timer */
+/* servermd.h PixmapBytePad with the server's 32-bit scanline pad and its
+ * default pixmap formats (depth 1 -> 1 bpp, 4 and 8 -> 8, 15 and 16 -> 16,
+ * 24 and 32 -> 32 bpp). */
+int xddx_pixmap_byte_pad(int width, int depth);
+#define PixmapBytePad(w, d) xddx_pixmap_byte_pad((int)(w), (int)(d))
 #define MAKE_ATOM(a) MakeAtom(a, sizeof(a) - 1, TRUE)
 /* Delays are a platform service (and are counted by the host model). */
 int xddx_usleep(unsigned int microseconds);

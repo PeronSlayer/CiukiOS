@@ -1,0 +1,68 @@
+/* CiukiOS display events on the X.Org Mach64 DDX port (xf86-video-mach64
+ * 6.9.7, fx-gap61 mach64ddx). SPDX-License-Identifier: GPL-2.0-only
+ *
+ * No register programming lives here or in driver.c: the chip's mode, panel,
+ * 2D engine, cursor and DPMS are programmed only by
+ * third_party/xf86-video-mach64-6.9.7 through its port interface
+ * (ciuki/m64_port.h).
+ *
+ *   shell screen (driver start)     m64_port_enter at the firmware's geometry:
+ *                                   PreInit + ScreenInit (EnterVT after a stop)
+ *   driver stop, exclusive lease    m64_port_leave: LeaveVT gives back every
+ *                                   register the driver saved on entry
+ *                                   (CRTC, PLL, DSP, LCD panel, DAC, VGA)
+ *   after a kernel DRI1 submission  m64_port_dri_sync (ATIMach64Sync NeedDRISync)
+ *   recovery                        engine fault latched by the xddx waits */
+#ifndef CIUKI_MACH64_DDX_H
+#define CIUKI_MACH64_DDX_H
+#include <ciuki/accel.h>
+#include "../../../../../third_party/xf86-video-mach64-6.9.7/ciuki/m64_port.h"
+
+/* First-fit allocator over a fixed buffer: the X server records the driver
+ * allocates (ScrnInfoRec, ATIRec with its saved register images, the mode
+ * pool) exceed the kernel heap's request limit. */
+#define M64DDX_ARENA_BYTES (192u * 1024u)
+struct m64ddx_arena {
+    _Alignas(16) uint8_t bytes[M64DDX_ARENA_BYTES];
+    bool ready;
+    uint32_t in_use, peak, refused;
+};
+void *m64ddx_arena_alloc(struct m64ddx_arena *, size_t);
+void m64ddx_arena_free(struct m64ddx_arena *, void *);
+
+struct m64ddx {
+    const struct xddx_services *services;
+    struct xddx *port;
+    struct xddx_pci pci;
+    struct xddx_layout layout;
+    struct xddx_mode mode;
+    struct fb_device fb;
+    bool cursor_page, screen, shape;
+    const char *reason;
+    struct xddx_option option;
+    uint8_t source[512], mask[512];
+};
+/* The upstream mach64_device_match ids this kernel binds (the contract's
+ * Rage Pro / LT Pro / XL / Mobility whitelist, video-driver-families.md). */
+bool m64ddx_device(uint16_t vendor, uint16_t device);
+/* Read-only: the X screen configuration of a firmware framebuffer. */
+bool m64ddx_describe(uint16_t device, const struct fb_device *, uint32_t vram_bytes,
+                     struct xddx_layout *, struct xddx_mode *);
+/* cursor_page: the platform mapped the page holding CursorOffset; without it
+ * the port runs with Option "SWCursor". */
+int m64ddx_start(struct m64ddx *, const struct xddx_pci *, const struct fb_device *, uint32_t vram_bytes,
+                 bool cursor_page);
+int m64ddx_stop(struct m64ddx *);
+void m64ddx_close(struct m64ddx *);
+bool m64ddx_quiet(const struct m64ddx *);
+unsigned m64ddx_capabilities(const struct m64ddx *); /* bit 0 rectangles, bit 1 cursor */
+int m64ddx_sync(struct m64ddx *);
+int m64ddx_fill(struct m64ddx *, const struct fb_rect *, uint32_t);
+int m64ddx_copy(struct m64ddx *, const struct fb_rect *, int32_t dx, int32_t dy);
+int m64ddx_pattern(struct m64ddx *, const struct fb_rect *, const uint8_t[8], uint32_t fg, uint32_t bg);
+int m64ddx_cursor_set(struct m64ddx *, const struct accel_cursor *);
+int m64ddx_cursor_move(struct m64ddx *, int32_t, int32_t);
+int m64ddx_cursor_show(struct m64ddx *, bool);
+int m64ddx_dpms(struct m64ddx *, int mode);
+int m64ddx_dri_sync(struct m64ddx *);
+#endif
