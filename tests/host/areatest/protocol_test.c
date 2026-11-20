@@ -38,6 +38,15 @@ int main(void)
     CHECK(!desk_parse(&m, 1, NULL, &p));                      /* never from a client */
     result(&m, 5, DESK_AT_STATS, -EPERM, NULL); CHECK(desk_parse(&m, 0, NULL, &p) && p.result == -EPERM && !p.count);
     result(&m, 5, DESK_AT_STATS, 0, "abc"); desk_put32(m.data + 16, 4); CHECK(!desk_parse(&m, 0, NULL, &p));   /* count mismatch */
+    /* the wire as it really runs: libdeskui stamps DESK_RESIZE_MINOR in header
+     * byte 2 of every request (client.c), and the desktop queue stamps the
+     * client's minor on every reply; a parser that wanted 0 there made the
+     * desktop drop the driver at its first query (upd12h on hardware) */
+    request(&m, 6, DESK_AT_STATS, 24); m.data[2] = DESK_RESIZE_MINOR;
+    CHECK(desk_parse(&m, 1, NULL, &p) && p.opcode == DESK_AREATEST && p.serial == 6 && p.request == DESK_AT_STATS);
+    result(&m, 6, DESK_AT_STATS, 3, "ok"); m.data[2] = DESK_RESIZE_MINOR;
+    CHECK(desk_parse(&m, 0, NULL, &p) && p.opcode == DESK_AREATEST_RESULT && p.result == 3 && !strcmp(p.argument, "ok"));
+    request(&m, 6, DESK_AT_STATS, 24); m.data[2] = 9; CHECK(!desk_parse(&m, 1, NULL, &p));   /* unknown minor */
     char big[DESK_AT_PAYLOAD_MAX + 2]; memset(big, 'x', sizeof(big) - 1); big[sizeof(big) - 1] = 0;
     result(&m, 5, DESK_AT_FRAMES, 0, big); CHECK(!desk_parse(&m, 0, NULL, &p));     /* payload over the bound */
     if (failures) { fprintf(stderr, "%d failures\n", failures); return 1; }
