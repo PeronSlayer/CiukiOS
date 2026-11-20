@@ -40,6 +40,31 @@ static bool restore_transient(int error)
     return error==-ETIMEDOUT || error==-EAGAIN || error==-EINTR || error==-EBUSY;
 }
 static uint64_t restore_retry_after;
+/* fx-sessionr2 (fx-shutdownfix gap 3): a restore whose desktop has exited
+ * (reaped: proc_find fails, or no longer the supervisor's desktop) used to
+ * answer -ESRCH/-EPERM and retry every second for ever. restore_pending
+ * kept display_present_active() true, grants.c user_draining() never
+ * cleared, and a closing session's console fence never completed: Log Off
+ * stayed on "Logging off". Windows 98 ends a DirectDraw exclusive mode with
+ * its owner (the display returns to the registry mode when the owning
+ * process or its desktop goes away). The kernel now returns the display
+ * itself (display_return_orphaned).
+ * fx-sessionr3 (review finding 3, contract "A failed fence keeps a neutral
+ * kernel-owned screen"): the lease is released only when that return has
+ * proven a neutral picture on the real screen (display.c: the desktop or a
+ * safe firmware mode painted black and read back, or VGA text with the
+ * kernel's notice read back). Every failure, hard or transient, keeps the
+ * lease and with it the suspended grants and the closing session's fence:
+ * the screen stays the kernel's and no later owner draws over the game's
+ * last frame. It retries every second for ORPHAN_ATTEMPTS attempts, then
+ * every ORPHAN_SLOW_MS. The old desktop's mode is the target only while no
+ * later desktop is registered; otherwise the return programs no desktop
+ * mode at all (mode 0: safe mode or text). */
+#pragma weak display_return_orphaned /* host lease harnesses link no display.c */
+#define ORPHAN_ATTEMPTS 3u
+#define ORPHAN_SLOW_MS 5000u
+static uint64_t orphan_since;
+static unsigned orphan_attempts;
 static uint32_t retired_holder;
 static uint32_t holder, desktop_pid, token, fb_generation, scale;
 static uint16_t saved_mode;
@@ -368,22 +393,48 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
     if (summary.frames && retiring) present_log(&summary,"revoke",false);
     flip_stop("revoke"); /* fx-hlplay round 4: row 0 before the desktop's mode */
     struct process *d=proc_find(pid);
-    int e=d ? display_return_for_present(d,mode,fallback) : -ESRCH;
-    /* Admission did not program a mode. Keep its retry outside the budget
-     * reserved for failed hardware transactions. */
-    if (!fallback && restore_transient(e)) restore_attempts--;
-    if (e && !fallback && restore_attempts>=3 && d) e=display_return_for_present(d,mode,true);
+    uint32_t current_desktop=supervisor_desktop_pid();
+    bool orphan=!d || d->pid!=current_desktop;
+    /* A later desktop owns the display configuration now: never set the
+     * old desktop's saved mode under it. */
+    uint16_t orphan_mode=current_desktop && current_desktop!=pid ? 0 : mode;
+    int e;
+    if (orphan) {
+        e=display_return_orphaned ? display_return_orphaned(orphan_mode) : -ENODEV;
+    } else {
+        e=display_return_for_present(d,mode,fallback);
+        /* Admission did not program a mode. Keep its retry outside the budget
+         * reserved for failed hardware transactions. */
+        if (!fallback && restore_transient(e)) restore_attempts--;
+        if (e && !fallback && restore_attempts>=3) e=display_return_for_present(d,mode,true);
+    }
     if (!e) e=grants_display_suspend(false);
-    if (!e) {
+    if (!e && !orphan) {
         struct ciuki_display_recovery q={.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(q)};
         if (display_recovery_query(&q) || q.state!=CIUKI_DISPLAY_RECOVERY_TEXT) display_present_returned();
     }
+    unsigned attempts=0; uint64_t orphan_ms=0;
     kmutex_lock(&lease_lock);
-    if (!e) { retired_holder=holder; holder=desktop_pid=0; restore_pending=false; }
-    else { restore_retry_after=deadline_after_ms(restore_attempts>=3 ? 1000u : 50u*(restore_attempts ? restore_attempts : 1u)); }
+    if (orphan) {
+        if (!orphan_since) orphan_since=g_ticks ? g_ticks : 1;
+        attempts=++orphan_attempts; orphan_ms=g_ticks-orphan_since;
+    }
+    if (!e) {
+        retired_holder=holder; holder=desktop_pid=0; restore_pending=false;
+        orphan_since=0; orphan_attempts=0;
+    } else {
+        restore_retry_after=deadline_after_ms(orphan ? (attempts>=ORPHAN_ATTEMPTS ? ORPHAN_SLOW_MS : 1000u) :
+                                              restore_attempts>=3 ? 1000u : 50u*(restore_attempts ? restore_attempts : 1u));
+    }
     transfer=false;
     kmutex_unlock(&lease_lock);
-    klog("[display] present_lease=revoke token=%u result=%d",key,e);
+    /* Record every attempt up to the slow cadence, then one in ten. */
+    bool record=!orphan || !e || attempts<=ORPHAN_ATTEMPTS || !(attempts%10);
+    if (orphan && record)
+        klog("[display] present_lease=revoke-orphan token=%u desktop=%u target_mode=%u result=%d attempts=%u ms=%llu released=%d%s",
+             key,pid,orphan_mode,e,attempts,(unsigned long long)orphan_ms,(int)!e,
+             e ? " fence=kept screen=kernel" : "");
+    if (record) klog("[display] present_lease=revoke token=%u result=%d",key,e);
     return e ? e : 1;
 }
 int display_present_revoke_kernel(void) { return revoke(0,0,0); }

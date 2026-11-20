@@ -294,6 +294,18 @@ static void exhaustion(void)
     int big = ua_map_at(&u, CIUKI_MMAP_BASE, (ram + PAGER_EXTENT_SLOTS + 64) * PAGE_SIZE,
         PROT_READ | PROT_WRITE, PROT_READ | PROT_WRITE, UA_ANON, 0);
     CHECK(big == -ENOMEM && pager.grow_blocked && pager.extents == 1 && pager.stats.grow_failures);
+    /* fx-sessionr2: a refused growth is no work for the manager worker
+     * until its retry time, even while a commit waiter's want is still up
+     * (the old predicate stayed true and the worker spun without a
+     * scheduling point, starving the waiter that resets want). */
+    {
+        uint32_t saved_want = pager.want; pager.want = pager.extents + 1;
+        CHECK(!pager_manager_ready(pager.grow_retry) && !pager_manager_ready(pager.grow_retry + GROW_RETRY_MS - 1));
+        CHECK(!pager_manager_step(pager.grow_retry + 1) && pager.grow_blocked);
+        CHECK(pager_manager_ready(pager.grow_retry + GROW_RETRY_MS));
+        pager.want = saved_want;
+        printf("PASS fx-sessionr2 pager manager: a deferred growth is not work until its %u ms retry\n", GROW_RETRY_MS);
+    }
     CHECK(snapshot().commit_ram[MM_USER_PRIVATE] == 0); /* nothing partially admitted */
     /* Within RAM + capacity still works and pages out; the system stays usable. */
     uint32_t ws = ram + PAGER_EXTENT_SLOTS / 2;

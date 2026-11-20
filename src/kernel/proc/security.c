@@ -36,6 +36,12 @@ struct security_session {
     struct proc_object *child_objects[2][5];
     bool fencing, fence_pending;
     uint32_t attention_reason; /* physical SAS retained until a usable gate exists */
+    /* fx-sessionr2: the end deadline of a CLOSING session (security_poll). */
+    uint64_t closing_since;
+    bool closing_seen, end_killed, end_forced;
+    /* fx-sessionr3 G: the DEAD transition is running (it may yield in the
+     * grant detach); a concurrent END_COLLECT reports CLOSING meanwhile. */
+    bool dead_transition;
 };
 struct security_subject {
     struct ciuki_credential credential;
@@ -84,6 +90,14 @@ extern int proc_security_launch_prepare(struct process *, struct ciuki_security_
 #pragma weak secure_console_ops
 #pragma weak secure_session_retained
 #pragma weak secure_console_stats
+/* fx-sessionr3: forced-end containment, leftover accounting and admission
+ * (secure_console.c; contract "Forced session end and contained leftovers"). */
+#pragma weak secure_session_uncontained
+#pragma weak secure_session_leaked
+#pragma weak secure_session_admit
+#pragma weak proc_stop_reinterrupt
+#pragma weak grants_session_detach
+#pragma weak secure_session_leftover
 
 /* The input producer switches domains before PID 1 commits physical SAS.
  * A UI relay cannot reuse the old trusted cookie in that interval. */
@@ -330,13 +344,26 @@ static int session_reserve(const struct ciuki_credential *c,
                            const struct ciuki_security_profile *p, uint32_t *id)
 {
     struct security_session *slot = 0;
+    unsigned free_slots = 0, transient_held = 0;
     for (unsigned i = 0; i < CIUKI_SECURITY_SESSION_MAX; i++) {
         struct security_session *s = &security_sessions[i];
         if (s->state == CIUKI_SECURITY_SESSION_ACTIVE || s->state == CIUKI_SECURITY_SESSION_CLOSING)
             return -EBUSY;
-        if (!s->state) slot = s;
+        if (!s->state) { slot = s; free_slots++; }
+        /* A DEAD record still referenced by an ordinary holder (a DOS
+         * identity being released, a channel peer, a settings store) goes
+         * away by itself; one held by a forced-end leftover may not. */
+        else if (!(secure_session_leftover && secure_session_leftover(s->credential.session_id))) transient_held++;
     }
-    if (!slot || session_high_water == UINT32_MAX) return -EAGAIN;
+    if (session_high_water == UINT32_MAX) return -EAGAIN;
+    /* fx-sessionr3 (re-review C): no reserve. Outstanding leftovers past
+     * their limits, or a table whose only non-free records are held by
+     * leftovers, refuse until restart (ENOSPC, "restart required"); a table
+     * filled by ordinary holders answers EBUSY and LOGON retries. */
+    int admit = secure_session_admit ? secure_session_admit(free_slots, transient_held) :
+        !free_slots ? (transient_held ? -EBUSY : -ENOSPC) : 0;
+    if (admit) return admit;
+    if (!slot) return -EAGAIN;
     slot->credential = *c;
     slot->credential.session_id = ++session_high_water;
     slot->profile = *p;
@@ -454,17 +481,49 @@ int security_session_end(uint32_t id, bool begin, uint32_t *state)
     }
     if (s->state == CIUKI_SECURITY_SESSION_CLOSING) {
         bool draining = false;
+        unsigned stuck = 0;
+        /* fx-sessionr3 (contract "Forced session end and contained
+         * leftovers"): past the forced end (security_poll) a member still
+         * STOPPING (a thread inside a kernel call that never unwinds) is a
+         * contained leftover L1: its subject is revoked and it can never
+         * return to user mode. A LIVE or PREPARING member never is. */
         for (unsigned i = 1; i < CIUKI_PROCESS_MAX; i++) {
             struct process *p = proc_reserved_at_slot(i);
-            if (p && p->subject && p->subject->session == s && p->state != PROC_ZOMBIE)
-                draining = true;
+            if (!p || !p->subject || p->subject->session != s || p->state == PROC_ZOMBIE) continue;
+            if (s->end_forced && p->state == PROC_STOPPING) stuck++;
+            else draining = true;
         }
         /* sec-k07: DOS VMs (kernel tasks, not processes) and Win32 session
          * objects/reports are drained by PID 1; nonblocking query here. */
-        if (secure_session_retained && secure_session_retained(id)) draining = true;
+        if (!s->end_forced && secure_session_retained && secure_session_retained(id)) draining = true;
+        /* fx-sessionr3: a forced end still waits for containment. Every DOS
+         * VM of the session must be stopped, out of the full screen, without
+         * input focus and revoked (L2); retained Win32 objects (L3) and the
+         * resources of contained VMs are counted, not waited for. */
+        if (s->end_forced && secure_session_uncontained && secure_session_uncontained(id)) draining = true;
         /* Unpublished children fence admission. Revoked subject snapshots
-         * retain the DEAD record but cannot keep an old desktop executing. */
-        if (!draining && !s->fence_pending && !s->fencing && !s->constructing) {
+         * retain the DEAD record but cannot keep an old desktop executing.
+         * A console fence that never completes (a display that cannot show
+         * a neutral picture) keeps the session CLOSING: fail closed. */
+        if (!draining && !s->fence_pending && !s->fencing && !s->constructing && !s->dead_transition) {
+            /* fx-sessionr3 G: the detach below may yield (grant_release ->
+             * fbdev_scanout_home takes the presenter mutex). Mark the
+             * transition first so a concurrent END_COLLECT cannot run it a
+             * second time, and keep the record referenced across the yield. */
+            s->dead_transition = true;
+            if (s->end_forced && stuck && grants_session_detach && s->refs != UINT32_MAX) {
+                s->refs++;
+                for (unsigned i = 1; i < CIUKI_PROCESS_MAX; i++) {
+                    struct process *p = proc_reserved_at_slot(i);
+                    if (!p || !p->subject || p->subject->session != s || p->state != PROC_STOPPING) continue;
+                    unsigned detached = grants_session_detach(p, id);
+                    if (detached && klog) klog("[security] session %u leftover pid=%u grants detached=%u", id, p->pid, detached);
+                }
+                s->refs--;
+            }
+            /* Counted before release: the backend's drain record holds the
+             * DOS/Win32 split of its last pass. */
+            if (s->end_forced && secure_session_leaked) secure_session_leaked(id, stuck);
             s->state = CIUKI_SECURITY_SESSION_DEAD;
             boot_console = s->console;
             boot_console.session_id = boot_console.session_generation = 0;
@@ -478,6 +537,7 @@ int security_session_end(uint32_t id, bool begin, uint32_t *state)
                 security_grants->release(id);
                 s->refs--;
             }
+            s->dead_transition = false;
         }
     }
     *state = s->state;
@@ -940,11 +1000,92 @@ void security_tick(void)
      * fx-fsload: the PIT queues this every 100 ticks (pic_pit.c). */
     proc_notify();
 }
+/* fx-sessionr2 (fx-shutdownfix gap 4), amended by fx-sessionr3 (contract
+ * "Forced session end and contained leftovers"): a session the kernel never
+ * finishes draining must still end. Windows 98 asks each program to end and
+ * ends the ones that do not (ExitWindowsEx: WaitToKillAppTimeout 20000 ms,
+ * then HungAppTimeout 5000 ms, docs/validation/fx-reboot-busy.md); the
+ * resources of an ended Win32 program are freed with it (Resource Kit
+ * ch. 25, wrkc25_5.htm). SESSION_END_KILL_MS after the session entered
+ * CLOSING every member still LIVE or PREPARING is killed (SIGKILL, as
+ * power_end.c kill_rest). END_BEGIN already made every member STOPPING,
+ * where proc_stop returns at once (fx-sessionr3 review finding 5), so the
+ * same step interrupts and wakes again every thread still inside a kernel
+ * call (proc_stop_reinterrupt). SESSION_END_HUNG_MS later the end is
+ * forced: contained leftovers (STOPPING members, stopped DOS VMs whose
+ * resources wait for a call, retained Win32 objects) no longer keep the
+ * session, which goes DEAD at its next query once every DOS VM is contained
+ * and the console fence is done; the leftovers are counted and limit later
+ * logons (secure_console.c). Session ids are never reused (session_reserve),
+ * so a retained object of the dead session matches no later credential. */
+#define SESSION_END_KILL_MS 20000u
+#define SESSION_END_HUNG_MS 5000u
+static void session_overdue(struct security_session *s)
+{
+    /* fx-sessionr3: a start at tick 0 (host clocks) must not read as an
+     * end overdue by 2^64-1 ms. */
+    if (!s->closing_seen) { s->closing_seen=true; s->closing_since=g_ticks; return; }
+    uint64_t ms=g_ticks-s->closing_since;
+    if (ms<SESSION_END_KILL_MS || s->end_forced) return;
+    uint32_t id=s->credential.session_id;
+    unsigned left=0;
+    for (unsigned i=1;i<CIUKI_PROCESS_MAX;i++) {
+        struct process *p=proc_reserved_at_slot(i);
+        if (!p || !p->subject || p->subject->session!=s || p->state==PROC_ZOMBIE) continue;
+        left++;
+        if (s->end_killed) continue;
+        unsigned state=(unsigned)p->state;
+        bool stopping=p->state==PROC_STOPPING;
+        unsigned in_call=0;
+        if (!stopping) proc_stop(p,0,SIGKILL);
+        else if (proc_stop_reinterrupt) in_call=proc_stop_reinterrupt(p);
+        if (klog) klog("[security] session %u end overdue ms=%llu pid=%u process=%s state=%u threads_in_call=%u: %s",id,
+                       (unsigned long long)ms,p->pid,p->name[0] ? p->name : "-",state,in_call,
+                       stopping ? "still in a kernel call: interrupted again" : "not responding: ended");
+    }
+    if (!s->end_killed) { s->end_killed=true; proc_notify(); return; }
+    if (ms<SESSION_END_KILL_MS+SESSION_END_HUNG_MS) return;
+    s->end_forced=true;
+    unsigned retained=secure_session_retained ? secure_session_retained(id) : 0;
+    unsigned uncontained=secure_session_uncontained ? secure_session_uncontained(id) : 0;
+    if (klog) klog("[security] session %u end forced ms=%llu processes=%u retained=%u uncontained=%u fence=%d",id,
+                   (unsigned long long)ms,left,retained,uncontained,(int)(s->fence_pending || s->fencing));
+    proc_notify();
+}
+/* fx-sessionr3 E: PID 1 repeats the interruption of a leftover's threads
+ * that are still inside a kernel call (secure_console.c leftovers_poll,
+ * about every 5 s). Returns those threads; nonblocking. */
+unsigned security_session_reinterrupt(uint32_t id, unsigned *processes)
+{
+    unsigned threads=0, n=0;
+    for (unsigned i=1;id && i<CIUKI_PROCESS_MAX;i++) {
+        struct process *p=proc_reserved_at_slot(i);
+        if (!p || !p->subject || p->subject->credential.session_id!=id || p->state!=PROC_STOPPING) continue;
+        n++;
+        if (proc_stop_reinterrupt) threads+=proc_stop_reinterrupt(p);
+    }
+    if (processes) *processes=n;
+    return threads;
+}
+/* fx-sessionr3: the members of a session that are not collected yet, by
+ * credential (a DEAD record may already be gone). PID 1's leftover recount
+ * (secure_console.c); nonblocking. */
+unsigned security_session_members(uint32_t id)
+{
+    unsigned n=0;
+    if (!id) return 0;
+    for (unsigned i=1;i<CIUKI_PROCESS_MAX;i++) {
+        struct process *p=proc_reserved_at_slot(i);
+        if (p && p->subject && p->subject->credential.session_id==id && p->state!=PROC_ZOMBIE) n++;
+    }
+    return n;
+}
 void security_poll(void)
 {
     if (channel_security_poll) channel_security_poll();
     for (unsigned i=0;i<CIUKI_SECURITY_SESSION_MAX;i++) {
         struct security_session *s=&security_sessions[i];
+        if (s->state==CIUKI_SECURITY_SESSION_CLOSING) session_overdue(s);
         if (s->state==CIUKI_SECURITY_SESSION_CLOSING && s->fence_pending) session_conceal(s);
         if (s->state!=1 || s->constructing) continue;
         /* A physical entry can meet an in-flight restore/present fence.

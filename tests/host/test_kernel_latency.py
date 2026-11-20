@@ -417,7 +417,9 @@ static void test_irq_restore(uint32_t f) {
                 return result
             (temp / 'native_poll_process.inc').write_text(
                 'extern void play_runtime_stopping(struct process *) __attribute__((weak));\n' +
-                functions('src/kernel/proc/process.c', ('proc_interrupt', 'proc_stop')))
+                # fx-sessionr3: proc_stop's thread loop is stop_threads, shared
+                # with proc_stop_reinterrupt (a session end's kill step).
+                functions('src/kernel/proc/process.c', ('proc_interrupt', 'stop_threads', 'proc_stop')))
             (temp / 'native_poll_fd.inc').write_text(functions(
                 'src/kernel/proc/fdtable.c', ('file_fd_slot', 'file_fd_object', 'file_close')))
             lwip = runpy.run_path(str(ROOT / 'src/kernel/net/lwip/build.py'))

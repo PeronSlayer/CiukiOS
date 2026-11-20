@@ -593,6 +593,10 @@ struct dosvm {
     uint32_t bios_fraction; /* wall oscillator numerator, denominator 1000 */
     uint64_t bios_wall_clocks, bios_guest_pending, bios_elapsed_ticks;
     bool started, a20, table_ready, base_open, overlay_open, overlay_created;
+    /* fx-sessionr3 A: the guest must never boot (its session ended, or it
+     * was stopped while CREATING). dosvm_boot re-checks it, with the
+     * identity's liveness, with interrupts off at its commit point. */
+    bool boot_cancelled;
     uint8_t midnight, disk_status;
     struct dosvm_lpt_state lpt[3];
     struct dosvm_print_capture print_capture;

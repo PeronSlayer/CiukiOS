@@ -551,6 +551,22 @@ int main(void)
      * stops the stream and then waits for the reader instead of reporting
      * pending work (pending() stayed true, vm-cdaudio spun without yielding
      * and the system hung when DOOM's DOS Box was closed in QEMU) ---- */
+    /* fx-sessionr2: a request or a drive change before the scan ends is
+     * not pending work (service_slot cannot consume it; the wait returned
+     * at once and vm-cdaudio spun, starving vm-cdread). */
+    {
+        struct cd_slot saved = slots[0], other = slots[1];
+        slots[1].used = false;   /* slot 0 alone: VM 2's slot would see the drive change */
+        CHECK(!pending(0));
+        slots[0].want_seq = slots[0].have_seq + 1; slots[0].scanned = false;
+        CHECK(!pending(0));
+        uint32_t drive_seq = drive.seq; drive.seq = slots[0].source_seq + 1;
+        CHECK(!pending(0));
+        slots[0].scanned = true;
+        CHECK(pending(0));
+        drive.seq = drive_seq; slots[0] = saved; slots[1] = other;
+        CHECK(!pending(0));
+    }
     slots[0].closing = true;
     CHECK(dosvm_cdaudio_step());
     CHECK(slots[0].used && !slots[0].released && !slots[0].stream);

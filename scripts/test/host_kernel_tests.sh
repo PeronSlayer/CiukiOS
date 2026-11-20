@@ -147,6 +147,8 @@ python3 "$root/tests/host/entropy/run.py" --kernel
 
 python3 "$root/tests/host/record_scope_test.py"
 python3 -B -m unittest discover -s "$root/tests/host" -p test_hardware_check.py
+# fx-sessionr2: kernel-only worker loops keep their scheduling points.
+python3 -B -m unittest discover -s "$root/tests/host" -p test_worker_loops.py
 python3 -B -m unittest discover -s "$root/tests/host" -p test_boot_modes.py
 python3 -B -m unittest discover -s "$root/tests/host" -p test_splash_progress.py
 python3 -B -m unittest discover -s "$root/tests/host" -p test_loader_menu.py
@@ -491,6 +493,10 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/thinkpad_cmos_test.c" \
     "$root/src/kernel/drivers/thinkpad_cmos.c" -o "$out/thinkpad_cmos_test"
 "$out/thinkpad_cmos_test"
+# fx-sessionr2: scheduler stall watchdog (timer IRQ names the task that holds the CPU; PID 1 livelock schedule).
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/sched_watchdog_test.c" -o "$out/sched_watchdog_test"
+"$out/sched_watchdog_test"
 # APM suspend-service owner: call-73 stop path as quiesce_dma, PIC/PIT/RTC resume.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/power_platform_test.c" \

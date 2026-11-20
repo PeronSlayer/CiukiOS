@@ -344,6 +344,30 @@ void proc_interrupt(struct proc_thread *t)
     irq_restore(flags);
 }
 
+static unsigned stop_threads(struct process *p, int raw_code)
+{
+    unsigned in_call = 0;
+    for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
+        struct proc_thread *t = proc_thread_slot(i);
+        if (t && t->process == p && t->task && t->task != g_current) {
+            if (t->in_syscall && task_alive(t->task)) {
+                /* A sleeping kernel invocation may own a device request or
+                 * mutex. Let it unwind/drain; the trap boundary cannot return
+                 * it to user mode once STOPPING is set. Never destroy a held
+                 * kernel mutex by killing its owner's suspended C stack. */
+                in_call++;
+                ww_interrupt(&t->word_wait, -ECANCELED);
+                if (t->task->state == T_BLOCKED) {
+                    t->task->wake_tick = 0;
+                    task_start(t->task);
+                }
+            } else {
+                task_kill(t->task, raw_code);
+            }
+        }
+    }
+    return in_call;
+}
 void proc_stop(struct process *p, int raw_code, uint32_t signal)
 {
     if (p == &supervisor || p->state == PROC_STOPPING || p->state == PROC_ZOMBIE)
@@ -355,25 +379,20 @@ void proc_stop(struct process *p, int raw_code, uint32_t signal)
     security_process_stopping(p);
     if (net_fd_changed) net_fd_changed(0, 0);
     if (play_runtime_stopping) play_runtime_stopping(p);
-    for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
-        struct proc_thread *t = proc_thread_slot(i);
-        if (t && t->process == p && t->task && t->task != g_current) {
-            if (t->in_syscall && task_alive(t->task)) {
-                /* A sleeping kernel invocation may own a device request or
-                 * mutex. Let it unwind/drain; the trap boundary cannot return
-                 * it to user mode once STOPPING is set. Never destroy a held
-                 * kernel mutex by killing its owner's suspended C stack. */
-                ww_interrupt(&t->word_wait, -ECANCELED);
-                if (t->task->state == T_BLOCKED) {
-                    t->task->wake_tick = 0;
-                    task_start(t->task);
-                }
-            } else {
-                task_kill(t->task, raw_code);
-            }
-        }
-    }
+    stop_threads(p, raw_code);
     proc_notify();
+}
+/* fx-sessionr3: a session end's kill step (security.c session_overdue)
+ * finds its members already STOPPING (END_BEGIN stopped them), where
+ * proc_stop returns at once. Repeat the interruption for the threads still
+ * inside a kernel call: a wake-up that arrived before the thread blocked
+ * again is otherwise lost for good. Returns the threads still in a call. */
+unsigned proc_stop_reinterrupt(struct process *p)
+{
+    if (!p || p == &supervisor || p->state != PROC_STOPPING) return 0;
+    unsigned in_call = stop_threads(p, p->raw_exit);
+    proc_notify();
+    return in_call;
 }
 
 bool proc_task_exiting(struct task *task, int code)

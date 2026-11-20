@@ -23,6 +23,9 @@ int display_recover_for_present(struct process *, uint16_t mode);
 /* fx-q3front: the kernel's own lease return (revoke): the same mode set or
  * recovery, admitted under the trusted console too. Kernel callers only. */
 int display_return_for_present(struct process *, uint16_t mode, bool recover);
+/* fx-sessionr2: the same recovery when the lease's desktop has exited
+ * (no process left to return to); the lease revoke task only. */
+int display_return_orphaned(uint16_t mode);
 /* fx-q3front: a physical Ctrl+Alt+Delete (IRQ context, nonblocking): the
  * display worker revokes a full-screen present lease at its next poll. */
 void display_present_attention(void);
