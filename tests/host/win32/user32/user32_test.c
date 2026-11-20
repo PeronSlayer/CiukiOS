@@ -6253,6 +6253,101 @@ static UINT dxmfc_sheet(HANDLE h, uint8_t *out, UINT cap) {
     memcpy(out + y * ds.dsBm.bmWidth, src, (size_t)ds.dsBm.bmWidth);
   return (UINT)(ds.dsBm.bmWidth * rows);
 }
+extern HANDLE W32API CopyImage(HANDLE, UINT, int, int, UINT);
+/* fx-ddraw8b: a pixel of a 24-bpp DIB section, RGB (bottom-up rows when
+ * the height is positive). */
+static DWORD section_rgb(const DIBSECTION *ds, int x, int y) {
+  int32_t rows = ds->dsBm.bmHeight;
+  const uint8_t *row = (const uint8_t *)ds->dsBm.bmBits +
+      (size_t)(ds->dsBmih.biHeight < 0 ? y : rows - 1 - y) * (size_t)ds->dsBm.bmWidthBytes;
+  const uint8_t *p = row + x * 3;
+  return (DWORD)p[2] << 16 | (DWORD)p[1] << 8 | p[0];
+}
+/* fx-ddraw8b: LoadImage(IMAGE_BITMAP) with a requested size and
+ * CopyImage(LR_CREATEDIBSECTION), against Wine 10.0 cursoricon.c
+ * BITMAP_Load and CopyImage. */
+static void test_bitmap_resample(const char *path, const uint8_t *expect8, int w8, int h8, UINT colors) {
+  int(W32API *object)(DWORD, int, void *) = host_gdi_proc("GetObjectA");
+  BOOL(W32API *delete_object)(DWORD) = host_gdi_proc("DeleteObject");
+  CHECK(object && delete_object);
+  DIBSECTION ds;
+  uint8_t got[64 * 64];
+  /* 1. CopyImage(LR_CREATEDIBSECTION) of the 8-bpp section: an exact DIB
+   * section copy (same depth, colour table and indices). */
+  HANDLE section = LoadImageA(0, path, 0, 0, 0, 0x2010);
+  HANDLE copy = CopyImage(section, 0, 0, 0, 0x2000);
+  CHECK(copy && copy != section && object((DWORD)(uintptr_t)copy, (int)sizeof(ds), &ds) == (int)sizeof(ds));
+  CHECK(ds.dsBm.bmWidth == w8 && ds.dsBm.bmHeight == h8 && ds.dsBm.bmBitsPixel == 8 && ds.dsBm.bmBits &&
+        ds.dsBmih.biClrUsed == colors);
+  CHECK(dxmfc_sheet(copy, got, sizeof(got)) == (UINT)(w8 * h8) && !memcmp(got, expect8, (size_t)(w8 * h8)));
+  /* 2. The same with a size: a 2x-stretched 8-bpp section (HALFTONE). */
+  HANDLE big = CopyImage(section, 0, w8 * 2, h8 * 2, 0x2000);
+  CHECK(big && object((DWORD)(uintptr_t)big, (int)sizeof(ds), &ds) == (int)sizeof(ds) &&
+        ds.dsBm.bmWidth == w8 * 2 && ds.dsBm.bmHeight == h8 * 2 && ds.dsBm.bmBitsPixel == 8 &&
+        ds.dsBmih.biClrUsed == colors);
+  /* 3. A compatible bitmap source becomes a DIB section of its depth. */
+  HANDLE compatible = LoadImageA(0, path, 0, 0, 0, 0x10);
+  struct { int32_t type, width, height, pitch; uint16_t planes, bpp; void *bits; } bm;
+  CHECK(compatible && object((DWORD)(uintptr_t)compatible, (int)sizeof(bm), &bm) == (int)sizeof(bm) && !bm.bits);
+  HANDLE from_ddb = CopyImage(compatible, 0, 0, 0, 0x2000);
+  CHECK(from_ddb && object((DWORD)(uintptr_t)from_ddb, (int)sizeof(ds), &ds) == (int)sizeof(ds) &&
+        ds.dsBm.bmBits && ds.dsBm.bmBitsPixel == bm.bpp && ds.dsBm.bmWidth == w8 && ds.dsBm.bmHeight == h8);
+  /* Without the flag the copy stays a compatible bitmap (unchanged path). */
+  HANDLE plain = CopyImage(section, 0, 0, 0, 0);
+  CHECK(plain && object((DWORD)(uintptr_t)plain, (int)sizeof(ds), &ds) == (int)sizeof(bm));
+  /* 4. LR_COPYDELETEORG with LR_CREATEDIBSECTION deletes the source. */
+  HANDLE moved = CopyImage(from_ddb, 0, 0, 0, 0x2008);
+  CHECK(moved && object((DWORD)(uintptr_t)moved, (int)sizeof(ds), &ds) == (int)sizeof(ds));
+  CHECK(!object((DWORD)(uintptr_t)from_ddb, (int)sizeof(ds), &ds));
+  CHECK(!CopyImage(section, 0, -1, 0, 0x2000));
+  CHECK(delete_object((DWORD)(uintptr_t)copy) && delete_object((DWORD)(uintptr_t)big) &&
+        delete_object((DWORD)(uintptr_t)compatible) && delete_object((DWORD)(uintptr_t)plain) &&
+        delete_object((DWORD)(uintptr_t)moved));
+  /* 5. LoadImage with a size: an 8-bpp section of the requested size, the
+   * file's colour table; a zero keeps the file's dimension. */
+  HANDLE sized = LoadImageA(0, path, 0, w8 * 2, h8 * 3, 0x2010);
+  CHECK(sized && object((DWORD)(uintptr_t)sized, (int)sizeof(ds), &ds) == (int)sizeof(ds) &&
+        ds.dsBm.bmWidth == w8 * 2 && ds.dsBm.bmHeight == h8 * 3 && ds.dsBm.bmBitsPixel == 8 &&
+        ds.dsBmih.biClrUsed == colors && ds.dsBmih.biHeight == h8 * 3);
+  HANDLE wide = LoadImageA(0, path, 0, w8 * 2, 0, 0x2010);
+  CHECK(wide && object((DWORD)(uintptr_t)wide, (int)sizeof(ds), &ds) == (int)sizeof(ds) &&
+        ds.dsBm.bmWidth == w8 * 2 && ds.dsBm.bmHeight == h8);
+  /* The file's own size is the unresampled path (indices as stored). */
+  HANDLE same = LoadImageA(0, path, 0, w8, h8, 0x2010);
+  CHECK(same && dxmfc_sheet(same, got, sizeof(got)) == (UINT)(w8 * h8) && !memcmp(got, expect8, (size_t)(w8 * h8)));
+  CHECK(delete_object((DWORD)(uintptr_t)sized) && delete_object((DWORD)(uintptr_t)wide) &&
+        delete_object((DWORD)(uintptr_t)same) && delete_object((DWORD)(uintptr_t)section));
+  /* 6. A 24-bpp 4x2 file, left half red, right half blue, stretched to 8x4:
+   * the corners keep their colours; without LR_CREATEDIBSECTION the result
+   * is a compatible bitmap of the requested size. */
+  static uint8_t rgb[14 + 40 + 12 * 2];
+  memset(rgb, 0, sizeof(rgb));
+  rgb[0] = 'B'; rgb[1] = 'M'; w32_put32(rgb + 2, sizeof(rgb)); w32_put32(rgb + 10, 54);
+  w32_put32(rgb + 14, 40); w32_put32(rgb + 18, 4); w32_put32(rgb + 22, 2); rgb[26] = 1; rgb[28] = 24;
+  for (int y = 0; y < 2; y++)
+    for (int x = 0; x < 4; x++) {
+      uint8_t *px = rgb + 54 + y * 12 + x * 3;
+      px[0] = x < 2 ? 0 : 0xff; px[1] = 0; px[2] = x < 2 ? 0xff : 0; /* B,G,R */
+    }
+  bmp_fixture = rgb; bmp_fixture_bytes = sizeof(rgb);
+  HANDLE stretched = LoadImageA(0, path, 0, 8, 4, 0x2010);
+  CHECK(stretched && object((DWORD)(uintptr_t)stretched, (int)sizeof(ds), &ds) == (int)sizeof(ds) &&
+        ds.dsBm.bmWidth == 8 && ds.dsBm.bmHeight == 4 && ds.dsBm.bmBitsPixel == 24);
+  CHECK(section_rgb(&ds, 0, 0) == 0xff0000 && section_rgb(&ds, 0, 3) == 0xff0000 &&
+        section_rgb(&ds, 7, 0) == 0x0000ff && section_rgb(&ds, 7, 3) == 0x0000ff);
+  HANDLE ddb = LoadImageA(0, path, 0, 8, 4, 0x10);
+  CHECK(ddb && object((DWORD)(uintptr_t)ddb, (int)sizeof(bm), &bm) == (int)sizeof(bm) &&
+        bm.width == 8 && bm.height == 4 && !bm.bits);
+  /* CopyImage of the 24-bpp section to 4x2 again (shrink, HALFTONE). */
+  HANDLE shrunk = CopyImage(stretched, 0, 4, 2, 0x2000);
+  CHECK(shrunk && object((DWORD)(uintptr_t)shrunk, (int)sizeof(ds), &ds) == (int)sizeof(ds) &&
+        ds.dsBm.bmWidth == 4 && ds.dsBm.bmHeight == 2 && ds.dsBm.bmBitsPixel == 24 &&
+        section_rgb(&ds, 0, 0) == 0xff0000 && section_rgb(&ds, 3, 1) == 0x0000ff);
+  CHECK(delete_object((DWORD)(uintptr_t)stretched) && delete_object((DWORD)(uintptr_t)ddb) &&
+        delete_object((DWORD)(uintptr_t)shrunk));
+  printf("PASS fx-ddraw8b CopyImage(LR_CREATEDIBSECTION) DIB section copies (exact 8-bpp indices, stretched, from a "
+         "compatible bitmap, LR_COPYDELETEORG) and LoadImage cx/cy resampling (section and compatible) as Wine 10.0\n");
+}
 static void test_bitmap_sections(void) {
   BOOL saved = host_modules;
   host_modules = 1;
@@ -6317,6 +6412,8 @@ static void test_bitmap_sections(void) {
            (unsigned)ds.dsBm.bmWidth, (unsigned)ds.dsBm.bmHeight, (unsigned)ds.dsBm.bmBitsPixel, pixels_read);
     CHECK(delete_object((DWORD)(uintptr_t)stars));
   }
+  bmp_fixture = file; bmp_fixture_bytes = sizeof(file);
+  test_bitmap_resample(path, expect, W, H, COLORS);
   bmp_fixture = 0;
   host_modules = saved;
   printf("PASS fx-ddraw8 LoadImage(LR_LOADFROMFILE|LR_CREATEDIBSECTION): 8-bpp DIB section, DXMfc sprite-sheet acceptance, indices kept\n");

@@ -1,3 +1,7 @@
+> **Superseded (fx-gap61 mach64ddx, 2026-11-20):** the Mach64 2D owner is now the X.Org
+> xf86-video-mach64 6.9.7 DDX ([mach64-ddx-port.md](mach64-ddx-port.md)); the Haiku-derived
+> engine described below was removed. Kept as the record of f2-114.
+
 # Mach64 native 2D port (f2-114)
 
 The port uses Haiku **r1beta5**, commit

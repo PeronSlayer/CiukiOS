@@ -48,6 +48,14 @@ struct display_mode_provider {
     bool bios_modes;
     int (*set_timing)(uint16_t, const uint8_t crtc[59]);
     int (*vbe)(struct biosvm_regs *, void *, unsigned);
+    /* fx-ddraw8b: optional 8-bpp Win32 present lease. lease_prepare replaces
+     * prepare for an 8-bpp delegated lease (-EOPNOTSUPP: the video BIOS sets
+     * it); its failures are qualified separately and never count against the
+     * provider's 16/32-bpp path. lease_palette loads B,G,R,0 entries into
+     * the DAC while the published lease holds the screen (no framebuffer
+     * access, no safe point inside). */
+    int (*lease_prepare)(const struct fb_device *, uint16_t);
+    int (*lease_palette)(unsigned first, unsigned count, const uint8_t *bgr0);
 };
 struct display_selftest_result {
     unsigned tried, passed, skipped, timeouts, completed;
@@ -154,6 +162,11 @@ struct display_driver {
     /* Stopped/revoked framebuffer transaction, outside presenter. */
     int (*dpms)(const struct fb_device *, unsigned mode);
     int (*power)(const struct fb_device *, bool resume);
+    /* Optional, self-test worker context only: the driver's own hardware 3D
+     * qualification probe for the device it owns. Returns -ENOSYS when the
+     * driver has no probe for this device (the generic render3d report is
+     * used instead), otherwise 0 or a negative errno of the probe. */
+    int (*qualify_3d)(const struct pci_func *, const struct fb_device *);
 };
 #define DISPLAY_CHECK_CURSOR (1u << 4)
 /* Selection is read-only, before any activation. Ambiguous PCI ownership

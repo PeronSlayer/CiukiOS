@@ -95,7 +95,7 @@ programmed-origin 8x8 pattern call; `gettimeofday`, `currentTime` as a
 `tests/host/test_tdfx_ddx.py` (integrity, model + 45 digests native and
 soft-float, target objects), `test_tdfx.py` (kernel glue on the model: leases,
 activation, refusals, failures, FIFO hand-over, stop, mode provider),
-`test_xddx.py` (four ports linked together), `test_s3virge_ddx.py`,
+`test_xddx.py` (five ports linked together, Mach64 included), `test_s3virge_ddx.py`,
 `test_vesa_ddx.py`, `test_savage_ddx.py`, `test_tdfx3d*.py`,
 `test_mesa_tdfx*.py`, `test_display_driver_model.py`. Model evidence only;
 hardware qualification is the lead's (`docs/validation/fx-gap61-tdfxddx.md`).

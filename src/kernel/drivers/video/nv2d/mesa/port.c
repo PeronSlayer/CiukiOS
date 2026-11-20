@@ -1,0 +1,767 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-mesanv stage 2: implementations of the Linux services declared in
+ * include/ciuki_nouveau_linux.h and of the DRM core entry points that live
+ * outside the vendored units (drm_stub.c, drm_pci.c, drm_fops.c, drm_irq.c,
+ * drm_sysfs.c, drm_bufs.c in Linux v3.3), for the unmodified nouveau, TTM
+ * and DRM core units. Semantics follow the Linux v3.3 originals named next
+ * to each item; every difference is stated there. */
+#include "port.h"
+#include "nouveau_drv.h"
+#include "nouveau_reg.h"
+
+struct ciuki_nv_port *ciuki_nv_current;
+unsigned int drm_debug;
+struct cpuinfo_x86 boot_cpu_data;
+
+void ciuki_nv_enter(struct ciuki_nv_port *p)
+{
+    ciuki_nv_current = p;
+    p->nwindows = 0;
+    p->fault = 0;
+}
+
+void ciuki_nv_leave(void)
+{
+    if (ciuki_nv_current) ciuki_nv_current->nwindows = 0;
+}
+
+void ciuki_nv_window(const void *base, uint32_t bytes, int writable)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    if (!p || p->nwindows >= CIUKI_NV_WINDOWS) return;
+    p->windows[p->nwindows++] = (struct ciuki_nv_window){base, bytes, writable};
+}
+
+void ciuki_nv_windows_clear(void)
+{
+    if (ciuki_nv_current) ciuki_nv_current->nwindows = 0;
+}
+
+static int inside(const void *at, unsigned long n, int write)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    if (!p || !at) return 0;
+    uintptr_t a = (uintptr_t)at;
+    for (unsigned i = 0; i < p->nwindows; i++) {
+        uintptr_t b = (uintptr_t)p->windows[i].base;
+        if ((!write || p->windows[i].writable) && a >= b && n <= p->windows[i].bytes &&
+            a - b <= p->windows[i].bytes - n) return 1;
+    }
+    return 0;
+}
+
+/* arch/x86/lib/usercopy_32.c: a fault copies nothing and reports the
+ * bytes not copied; the original handlers turn that into -EFAULT. */
+unsigned long ciuki_nv_copy_from_user(void *d, const void __user *s, unsigned long n)
+{
+    if (!n) return 0;
+    if (!inside(s, n, 0)) { if (ciuki_nv_current) ciuki_nv_current->fault = 1; return n; }
+    memcpy(d, s, n);
+    return 0;
+}
+
+unsigned long ciuki_nv_copy_to_user(void __user *d, const void *s, unsigned long n)
+{
+    if (!n) return 0;
+    if (!inside(d, n, 1)) { if (ciuki_nv_current) ciuki_nv_current->fault = 1; return n; }
+    memcpy(d, s, n);
+    return 0;
+}
+
+/* ---- formatting: lib/vsprintf.c subset for log lines -------------------- */
+struct fmt_out { char *buf; size_t size, len; };
+static void put(struct fmt_out *o, char c)
+{
+    if (o->len + 1 < o->size) o->buf[o->len] = c;
+    o->len++;
+}
+static void put_num(struct fmt_out *o, u64 v, unsigned base, int upper, int width, int zero, int neg)
+{
+    char tmp[24];
+    int n = 0;
+    const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    do { u32 r; v = ciuki_nv_div64(v, base, &r); tmp[n++] = digits[r]; } while (v && n < 23);
+    if (neg) tmp[n++] = '-';
+    while (n < width && n < 23) tmp[n++] = zero && !neg ? '0' : ' ';
+    while (n) put(o, tmp[--n]);
+}
+static int vformat(char *buf, size_t size, const char *fmt, va_list ap)
+{
+    struct fmt_out o = {buf, size, 0};
+    for (const char *f = fmt; *f; f++) {
+        if (*f != '%') { put(&o, *f); continue; }
+        f++;
+        int zero = 0, width = 0, lng = 0;
+        if (*f == '-') f++;
+        if (*f == '0') { zero = 1; f++; }
+        while (*f >= '0' && *f <= '9') width = width * 10 + (*f++ - '0');
+        while (*f == 'l' || *f == 'z' || *f == 'h') { if (*f == 'l') lng++; f++; }
+        switch (*f) {
+        case 'd': case 'i': {
+            s64 v = lng >= 2 ? va_arg(ap, s64) : lng ? (s64)va_arg(ap, long) : (s64)va_arg(ap, int);
+            put_num(&o, v < 0 ? (u64)-v : (u64)v, 10, 0, width, zero, v < 0);
+            break;
+        }
+        case 'u': case 'x': case 'X': {
+            u64 v = lng >= 2 ? va_arg(ap, u64) : lng ? (u64)va_arg(ap, unsigned long) : (u64)va_arg(ap, unsigned int);
+            put_num(&o, v, *f == 'u' ? 10 : 16, *f == 'X', width, zero, 0);
+            break;
+        }
+        case 'p': put_num(&o, (uintptr_t)va_arg(ap, void *), 16, 0, 8, 1, 0); break;
+        case 'c': put(&o, (char)va_arg(ap, int)); break;
+        case 's': { const char *s = va_arg(ap, const char *); if (!s) s = "(null)"; while (*s) put(&o, *s++); break; }
+        case '%': put(&o, '%'); break;
+        case 0: f--; break;
+        default: put(&o, '%'); put(&o, *f); break;
+        }
+    }
+    if (size) buf[o.len < size ? o.len : size - 1] = 0;
+    return (int)o.len;
+}
+
+int ciuki_nv_snprintf(char *buf, size_t size, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vformat(buf, size, fmt, ap);
+    va_end(ap);
+    return n;
+}
+
+int printk(const char *fmt, ...)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    char line[192];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vformat(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    /* KERN_DEBUG lines only with the owner's debug switch. */
+    if (p && p->io->log && (p->cfg.debug || strncmp(line, KERN_DEBUG, 3)))
+        p->io->log(p->io->ctx, line);
+    return n;
+}
+
+int ciuki_nv_sscanf(const char *buf, const char *fmt, ...)
+{
+    (void)buf; (void)fmt;
+    return 0;
+}
+
+u64 ciuki_nv_div64(u64 n, u32 d, u32 *rem)
+{
+    u64 q = 0, r = 0;
+    for (int i = 63; i >= 0; i--) {
+        r = (r << 1) | ((n >> i) & 1);
+        if (r >= d) { r -= d; q |= 1ULL << i; }
+    }
+    *rem = (u32)r;
+    return q;
+}
+
+/* ---- memory ---------------------------------------------------------------- */
+/* mm/slab: the owner's bounded allocator; allocations fail cleanly instead
+ * of sleeping. vmalloc shares it (one virtual space). kmalloc(0) returns
+ * ZERO_SIZE_PTR and kfree ignores it, as mm/slab.c (nouveau_gem.c
+ * u_memcpya copies zero relocations that way). */
+#define CIUKI_NV_ZERO_SIZE_PTR ((void *)16)
+void *ciuki_nv_kmalloc(size_t n, gfp_t flags)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    if (!p) return NULL;
+    if (!n) return CIUKI_NV_ZERO_SIZE_PTR;
+    void *out = p->io->alloc(p->io->ctx, n);
+    if (out && (flags & __GFP_ZERO)) memset(out, 0, n);
+    return out;
+}
+
+void ciuki_nv_kfree(const void *ptr)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    if (p && (uintptr_t)ptr > (uintptr_t)CIUKI_NV_ZERO_SIZE_PTR) p->io->free(p->io->ctx, (void *)ptr);
+}
+
+/* mm/page_alloc: one pinned coherent page from the owner (DMA32 always). */
+struct page *ciuki_nv_alloc_page(gfp_t flags)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    struct page *page = ciuki_nv_kmalloc(sizeof(*page), __GFP_ZERO);
+    if (!page) return NULL;
+    uint32_t bus = 0;
+    page->virtual = p->io->dma_alloc(p->io->ctx, &bus);
+    if (!page->virtual || !bus || (bus & (PAGE_SIZE - 1))) {
+        if (page->virtual) p->io->dma_free(p->io->ctx, page->virtual, bus);
+        ciuki_nv_kfree(page);
+        return NULL;
+    }
+    page->bus = bus;
+    INIT_LIST_HEAD(&page->lru);
+    atomic_set(&page->_count, 1);
+    if (flags & __GFP_ZERO) memset(page->virtual, 0, PAGE_SIZE);
+    return page;
+}
+
+void ciuki_nv_free_page(struct page *page)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    if (!page) return;
+    p->io->dma_free(p->io->ctx, page->virtual, page->bus);
+    ciuki_nv_kfree(page);
+}
+
+/* arch/x86 set_pages_array_{wb,wc,uc}. TTM asks for write-combined TT pages
+ * when it evicts a write-combined VRAM object (ttm_bo_select_caching keeps
+ * the current caching). nouveau's PCI GART (NOUVEAU_GART_PDMA) is snooped
+ * by the x86 host bridge, so cached pages stay coherent with the GPU: the
+ * request succeeds and only TTM's bookkeeping changes. The owner's pages
+ * keep the attributes its allocator gave them. */
+int ciuki_nv_set_pages_caching(struct page **pages, int n, int caching)
+{
+    (void)pages; (void)n; (void)caching;
+    return 0;
+}
+
+void *ciuki_nv_vmap(struct page **pages, unsigned int n)
+{
+    if (!n) return NULL;
+    for (unsigned int i = 1; i < n; i++)
+        if ((char *)pages[i]->virtual != (char *)pages[0]->virtual + i * PAGE_SIZE) return NULL;
+    return pages[0]->virtual;
+}
+
+void ciuki_nv_si_meminfo(struct sysinfo *si)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    *si = (struct sysinfo){.totalram = p->cfg.ram_budget / PAGE_SIZE, .totalhigh = 0,
+                           .freeram = p->cfg.ram_budget / PAGE_SIZE, .mem_unit = PAGE_SIZE};
+}
+
+/* lib/kobject.c: reference counting and the ktype release; no sysfs. */
+int ciuki_nv_kobject_init_and_add(struct kobject *k, struct kobj_type *t, struct kobject *parent, const char *fmt, ...)
+{
+    k->ktype = t;
+    k->parent = parent;
+    k->name = fmt;
+    kref_init(&k->kref);
+    return 0;
+}
+
+static void kobject_release(struct kref *kref)
+{
+    struct kobject *k = container_of(kref, struct kobject, kref);
+    if (k->ktype && k->ktype->release) k->ktype->release(k);
+}
+
+void ciuki_nv_kobject_put(struct kobject *k)
+{
+    if (k) kref_put(&k->kref, kobject_release);
+}
+
+struct kobject *ciuki_nv_kobject_create(const char *name)
+{
+    struct kobject *k = ciuki_nv_kmalloc(sizeof(*k), __GFP_ZERO);
+    if (k) ciuki_nv_kobject_init_and_add(k, NULL, NULL, name);
+    return k;
+}
+
+/* fs/file_table.c + mm/shmem.c: a token file for drm_gem_object_init and
+ * TTM's swap storage. It has the dentry/inode/mapping chain ttm_tt_swapout
+ * walks; shmem_read_mapping_page fails (-ENOMEM: CiukiOS has no swap), so a
+ * swap-out stops cleanly and the object stays resident. */
+struct ciuki_nv_shmem { struct file file; struct dentry dentry; struct inode inode; struct address_space mapping; };
+struct file *ciuki_nv_shmem_file_setup(const char *name, loff_t size, unsigned long flags)
+{
+    (void)size; (void)flags;
+    if (name && !strncmp(name, "ttm swap", 8)) return ERR_PTR(-ENOMEM);
+    struct ciuki_nv_shmem *f = ciuki_nv_kmalloc(sizeof(*f), __GFP_ZERO);
+    if (!f) return ERR_PTR(-ENOMEM);
+    f->inode.i_mapping = &f->mapping;
+    f->dentry.d_inode = &f->inode;
+    f->file.f_path.dentry = &f->dentry;
+    f->file.f_mapping = &f->mapping;
+    return &f->file;
+}
+
+void ciuki_nv_fput(struct file *f)
+{
+    ciuki_nv_kfree(f);
+}
+
+struct apertures_struct *ciuki_nv_alloc_apertures(unsigned int n)
+{
+    struct apertures_struct *a = ciuki_nv_kmalloc(sizeof(*a) + n * sizeof(a->ranges[0]), __GFP_ZERO);
+    if (a) a->count = n;
+    return a;
+}
+
+/* ---- io --------------------------------------------------------------------- */
+static int bar0_cookie(const volatile void *a, u32 *offset)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    uintptr_t at = (uintptr_t)a;
+    if (!p || at < p->cfg.mmio_cookie || at - p->cfg.mmio_cookie >= CIUKI_NV_BAR0_BYTES) return 0;
+    *offset = (u32)(at - p->cfg.mmio_cookie);
+    return 1;
+}
+
+/* BAR0 (registers and the PRAMIN window) becomes a cookie the accessors
+ * dispatch to the owner; BAR1 maps only inside the exclusive heap (the
+ * owner's mapping); any other VRAM range fails like an exhausted ioremap. */
+void __iomem *ciuki_nv_ioremap(resource_size_t addr, unsigned long size)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    if (!p || !size) return NULL;
+    if (addr >= p->cfg.bar0 && addr - p->cfg.bar0 < CIUKI_NV_BAR0_BYTES &&
+        size <= CIUKI_NV_BAR0_BYTES - (addr - p->cfg.bar0))
+        return (void __iomem *)(p->cfg.mmio_cookie + (uintptr_t)(addr - p->cfg.bar0));
+    u64 first = (u64)p->cfg.bar1 + p->cfg.heap_first;
+    if (addr >= first && addr - first < p->cfg.heap_bytes && size <= p->cfg.heap_bytes - (addr - first))
+        return (void __iomem *)(p->cfg.heap + (uintptr_t)(addr - first));
+    printk(KERN_ERR "nouveau port: ioremap outside the heap refused\n");
+    return NULL;
+}
+
+void ciuki_nv_iounmap(void __iomem *a)
+{
+    (void)a;
+}
+
+/* NV03_PMC_INTR_EN_0 stays 0: no interrupt line is wired, so the adapter
+ * must never assert INTA; NV03_PMC_INTR_0 still latches the sources the
+ * port polls. */
+#define CIUKI_NV_PMC_INTR_EN_0 0x00000140u
+u32 ciuki_nv_ioread32(const void __iomem *a)
+{
+    u32 off;
+    if (bar0_cookie(a, &off)) return ciuki_nv_current->io->read(ciuki_nv_current->io->ctx, off);
+    return *(const volatile u32 *)a;
+}
+
+void ciuki_nv_iowrite32(u32 v, void __iomem *a)
+{
+    u32 off;
+    if (bar0_cookie(a, &off)) {
+        if (off == CIUKI_NV_PMC_INTR_EN_0) v = 0;
+        ciuki_nv_current->io->write(ciuki_nv_current->io->ctx, off, v);
+        return;
+    }
+    *(volatile u32 *)a = v;
+}
+
+u16 ciuki_nv_ioread16(const void __iomem *a)
+{
+    u32 off;
+    if (bar0_cookie(a, &off)) return (u16)(ciuki_nv_ioread32((const char __iomem *)a - (off & 3)) >> ((off & 2) * 8));
+    return *(const volatile u16 *)a;
+}
+
+void ciuki_nv_iowrite16(u16 v, void __iomem *a)
+{
+    u32 off;
+    if (bar0_cookie(a, &off)) {
+        ciuki_nv_current->io->write8(ciuki_nv_current->io->ctx, off, (u8)v);
+        ciuki_nv_current->io->write8(ciuki_nv_current->io->ctx, off + 1, (u8)(v >> 8));
+        return;
+    }
+    *(volatile u16 *)a = v;
+}
+
+u8 ciuki_nv_ioread8(const void __iomem *a)
+{
+    u32 off;
+    if (bar0_cookie(a, &off)) return ciuki_nv_current->io->read8(ciuki_nv_current->io->ctx, off);
+    return *(const volatile u8 *)a;
+}
+
+void ciuki_nv_iowrite8(u8 v, void __iomem *a)
+{
+    u32 off;
+    if (bar0_cookie(a, &off)) { ciuki_nv_current->io->write8(ciuki_nv_current->io->ctx, off, v); return; }
+    *(volatile u8 *)a = v;
+}
+
+void ciuki_nv_memcpy_fromio(void *d, const void __iomem *s, size_t n)
+{
+    u32 off;
+    if (bar0_cookie(s, &off)) {
+        for (size_t i = 0; i < n; i++) ((u8 *)d)[i] = ciuki_nv_ioread8((const char __iomem *)s + i);
+        return;
+    }
+    for (size_t i = 0; i < n; i++) ((u8 *)d)[i] = ((const volatile u8 *)s)[i];
+}
+
+void ciuki_nv_memcpy_toio(void __iomem *d, const void *s, size_t n)
+{
+    u32 off;
+    if (bar0_cookie(d, &off)) {
+        for (size_t i = 0; i < n; i++) ciuki_nv_iowrite8(((const u8 *)s)[i], (char __iomem *)d + i);
+        return;
+    }
+    for (size_t i = 0; i < n; i++) ((volatile u8 *)d)[i] = ((const u8 *)s)[i];
+}
+
+void ciuki_nv_memset_io(void __iomem *d, int v, size_t n)
+{
+    u32 off;
+    if (bar0_cookie(d, &off)) {
+        for (size_t i = 0; i < n; i++) ciuki_nv_iowrite8((u8)v, (char __iomem *)d + i);
+        return;
+    }
+    for (size_t i = 0; i < n; i++) ((volatile u8 *)d)[i] = (u8)v;
+}
+
+/* ---- PCI ---------------------------------------------------------------------- */
+void ciuki_nv_pci_set_master(struct pci_dev *pdev)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    (void)pdev;
+    if (p && p->io->bus_master) p->io->bus_master(p->io->ctx, 1);
+}
+
+/* The port reads no configuration space (AGP and nForce paths are off). */
+int ciuki_nv_pci_read_config_dword(struct pci_dev *pdev, int where, u32 *value)
+{
+    (void)pdev; (void)where;
+    *value = 0;
+    return -ENODEV;
+}
+
+int ciuki_nv_pci_write_config_dword(struct pci_dev *pdev, int where, u32 value)
+{
+    (void)pdev; (void)where; (void)value;
+    return -ENODEV;
+}
+
+/* ---- time, waits, interrupts, work --------------------------------------------- */
+u64 ciuki_nv_now_ns(void)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    return p ? p->io->now_ns(p->io->ctx) : 0;
+}
+
+/* A jiffies read is a wait point too: Linux's busy-wait loops (the non-lazy
+ * __nouveau_fence_wait, ttm waits) poll jiffies while the interrupt line
+ * ends them asynchronously; without a line the poll delivers it. */
+unsigned long ciuki_nv_jiffies(void)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    if (!p) return 0;
+    if (!p->in_step) ciuki_nv_wait_step();
+    u32 rem;
+    return (unsigned long)ciuki_nv_div64(ciuki_nv_now_ns() - p->start_ns, 1000000u, &rem) + 1;
+}
+
+/* One wait step: the owner advances, a pending NV03_PMC_INTR_0 reaches the
+ * original nouveau_irq_handler (what the interrupt line would deliver), and
+ * due work runs. Nested steps (from inside the handler or a work item) only
+ * advance the owner. */
+void ciuki_nv_wait_step(void)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    if (!p) return;
+    p->stats.wait_steps++;
+    if (p->io->step) p->io->step(p->io->ctx);
+    if (p->in_step) return;
+    p->in_step = 1;
+    if (p->irq_installed && p->dev && p->driver->irq_handler && !p->in_irq) {
+        u32 stat = p->io->read(p->io->ctx, NV03_PMC_INTR_0);
+        if (stat && stat != ~0u) {
+            p->in_irq = 1;
+            p->stats.interrupts++;
+            p->driver->irq_handler(p->pdev.irq, p->dev);
+            p->in_irq = 0;
+        }
+    }
+    ciuki_nv_run_work(0);
+    p->in_step = 0;
+}
+
+void ciuki_nv_udelay(unsigned long us)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    if (!p) return;
+    if (p->io->delay_us) p->io->delay_us(p->io->ctx, (unsigned)us);
+    ciuki_nv_wait_step();
+}
+
+long ciuki_nv_schedule_timeout(long t)
+{
+    ciuki_nv_udelay(1000);
+    return t > 1 ? t - 1 : 0;
+}
+
+int ciuki_nv_schedule_hrtimeout(ktime_t *t, enum hrtimer_mode mode)
+{
+    (void)mode;
+    u64 ns = t ? (u64)t->tv64 : 0;
+    u32 rem;
+    u64 us = ciuki_nv_div64(ns, 1000u, &rem);
+    ciuki_nv_udelay(us > 1000 ? 1000 : us ? (unsigned long)us : 1);
+    return 0;
+}
+
+int ciuki_nv_queue_work(struct work_struct *w, unsigned long delay)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    if (!p || w->pending) return 0;
+    w->pending = 1;
+    w->due = jiffies + delay;
+    list_add_tail(&w->entry, &p->works);
+    return 1;
+}
+
+int ciuki_nv_cancel_work(struct work_struct *w)
+{
+    if (!w->pending) return 0;
+    list_del_init(&w->entry);
+    w->pending = 0;
+    return 1;
+}
+
+void ciuki_nv_run_work(int force)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    if (!p || p->in_work) return;
+    p->in_work = 1;
+    /* Each item queued now runs at most once in this pass. */
+    LIST_HEAD(ready);
+    struct work_struct *w, *n;
+    list_for_each_entry_safe(w, n, &p->works, entry)
+        if (force || time_after_eq(jiffies, w->due)) list_move_tail(&w->entry, &ready);
+    while (!list_empty(&ready)) {
+        w = list_first_entry(&ready, struct work_struct, entry);
+        list_del_init(&w->entry);
+        w->pending = 0;
+        p->stats.works++;
+        w->func(w);
+    }
+    p->in_work = 0;
+}
+
+void ciuki_nv_flush_work(void)
+{
+    ciuki_nv_run_work(1);
+}
+
+/* ---- idr (lib/idr.c semantics: lowest free id >= start) ------------------------ */
+void ciuki_nv_idr_init(struct idr *idr)
+{
+    idr->slot = NULL;
+    idr->size = 0;
+    idr->last = 0;
+}
+
+int ciuki_nv_idr_get_new_above(struct idr *idr, void *ptr, int start, int *id)
+{
+    if (start < 0) return -EINVAL;
+    int i = start;
+    while (i < idr->size && idr->slot[i]) i++;
+    if (i >= idr->size) {
+        int size = idr->size ? idr->size * 2 : 64;
+        while (size <= i) size *= 2;
+        void **slot = ciuki_nv_kmalloc((size_t)size * sizeof(void *), __GFP_ZERO);
+        if (!slot) return -EAGAIN;
+        if (idr->slot) { memcpy(slot, idr->slot, (size_t)idr->size * sizeof(void *)); ciuki_nv_kfree(idr->slot); }
+        idr->slot = slot;
+        idr->size = size;
+    }
+    idr->slot[i] = ptr;
+    *id = i;
+    return 0;
+}
+
+void *ciuki_nv_idr_find(struct idr *idr, int id)
+{
+    return id >= 0 && id < idr->size ? idr->slot[id] : NULL;
+}
+
+/* lib/idr.c frees the layers of an idr that becomes empty. */
+void ciuki_nv_idr_remove(struct idr *idr, int id)
+{
+    if (id < 0 || id >= idr->size) return;
+    idr->slot[id] = NULL;
+    for (int i = 0; i < idr->size; i++) if (idr->slot[i]) return;
+    ciuki_nv_kfree(idr->slot);
+    idr->slot = NULL;
+    idr->size = 0;
+}
+
+void *ciuki_nv_idr_replace(struct idr *idr, void *ptr, int id)
+{
+    if (id < 0 || id >= idr->size || !idr->slot[id]) return ERR_PTR(-ENOENT);
+    void *old = idr->slot[id];
+    idr->slot[id] = ptr;
+    return old;
+}
+
+int ciuki_nv_idr_for_each(struct idr *idr, int (*fn)(int, void *, void *), void *data)
+{
+    for (int i = 0; i < idr->size; i++)
+        if (idr->slot[i]) { int e = fn(i, idr->slot[i], data); if (e) return e; }
+    return 0;
+}
+
+void ciuki_nv_idr_destroy(struct idr *idr)
+{
+    ciuki_nv_kfree(idr->slot);
+    idr->slot = NULL;
+    idr->size = 0;
+}
+
+/* ---- DRM core (Linux v3.3 drm_pci.c, drm_stub.c, drm_irq.c, drm_bufs.c) ---------- */
+/* drm_pci.c drm_pci_init for a modesetting driver: pci_register_driver,
+ * whose probe runs for the one function the owner bound (vendor/class
+ * matched against the driver's id_table like pci_match_id). */
+int drm_pci_init(struct drm_driver *driver, struct pci_driver *pdriver)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    INIT_LIST_HEAD(&driver->device_list);
+    p->driver = driver;
+    p->pci_driver = pdriver;
+    for (const struct pci_device_id *id = pdriver->id_table; id->vendor || id->class_mask; id++) {
+        if ((id->vendor != PCI_ANY_ID && id->vendor != p->pdev.vendor) ||
+            (id->device != PCI_ANY_ID && id->device != p->pdev.device) ||
+            ((id->class ^ p->pdev.class) & id->class_mask)) continue;
+        return pdriver->probe(&p->pdev, id);
+    }
+    return -ENODEV;
+}
+
+void drm_pci_exit(struct drm_driver *driver, struct pci_driver *pdriver)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    (void)driver;
+    if (p->dev && pdriver->remove) pdriver->remove(&p->pdev);
+}
+
+/* drm_stub.c drm_get_pci_dev + drm_fill_in_dev (GEM, no AGP, no legacy
+ * contexts); the minor is the primary node record only. */
+int drm_get_pci_dev(struct pci_dev *pdev, const struct pci_device_id *ent, struct drm_driver *driver)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    struct drm_device *dev = kzalloc(sizeof(*dev), GFP_KERNEL);
+    int ret;
+    if (!dev) return -ENOMEM;
+    dev->pdev = pdev;
+    dev->dev = &pdev->dev;
+    dev->pci_device = pdev->device;
+    dev->pci_vendor = pdev->vendor;
+    INIT_LIST_HEAD(&dev->filelist);
+    INIT_LIST_HEAD(&dev->maplist);
+    INIT_LIST_HEAD(&dev->mode_config.crtc_list);
+    INIT_LIST_HEAD(&dev->mode_config.connector_list);
+    INIT_LIST_HEAD(&dev->mode_config.encoder_list);
+    INIT_LIST_HEAD(&dev->mode_config.fb_list);
+    spin_lock_init(&dev->count_lock);
+    mutex_init(&dev->struct_mutex);
+    dev->driver = driver;
+    ret = drm_ht_create(&dev->map_hash, 12);
+    if (ret) goto out;
+    if (driver->driver_features & DRIVER_GEM) {
+        ret = drm_gem_init(dev);
+        if (ret) goto out_hash;
+    }
+    pci_set_drvdata(pdev, dev);
+    p->primary = (struct drm_minor){.index = 0, .type = 0, .dev = dev};
+    dev->primary = &p->primary;
+    p->dev = dev;
+    if (driver->load) {
+        ret = driver->load(dev, ent->driver_data);
+        if (ret) goto out_gem;
+    }
+    list_add_tail(&dev->driver_item, &driver->device_list);
+    return 0;
+out_gem:
+    p->dev = NULL;
+    pci_set_drvdata(pdev, NULL);
+    if (driver->driver_features & DRIVER_GEM) drm_gem_destroy(dev);
+out_hash:
+    drm_ht_remove(&dev->map_hash);
+out:
+    kfree(dev);
+    return ret;
+}
+
+/* drm_stub.c drm_put_dev. */
+void drm_put_dev(struct drm_device *dev)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    if (!dev) return;
+    if (dev->driver->unload) dev->driver->unload(dev);
+    drm_ht_remove(&dev->map_hash);
+    if (dev->driver->driver_features & DRIVER_GEM) drm_gem_destroy(dev);
+    list_del(&dev->driver_item);
+    pci_set_drvdata(dev->pdev, NULL);
+    p->dev = NULL;
+    kfree(dev);
+}
+
+/* drm_irq.c drm_irq_install/uninstall without request_irq: the handler is
+ * called from the wait steps (port note at the top of the header). */
+int drm_irq_install(struct drm_device *dev)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    int ret = 0;
+    if (!drm_core_check_feature(dev, DRIVER_HAVE_IRQ)) return -EINVAL;
+    if (drm_dev_to_irq(dev) == 0) return -EINVAL;
+    if (dev->irq_enabled) return -EBUSY;
+    dev->irq_enabled = 1;
+    if (dev->driver->irq_preinstall) dev->driver->irq_preinstall(dev);
+    p->irq_installed = 1;
+    if (dev->driver->irq_postinstall) ret = dev->driver->irq_postinstall(dev);
+    if (ret < 0) { p->irq_installed = 0; dev->irq_enabled = 0; }
+    return ret;
+}
+
+int drm_irq_uninstall(struct drm_device *dev)
+{
+    struct ciuki_nv_port *p = ciuki_nv_current;
+    if (!dev->irq_enabled) return -EINVAL;
+    dev->irq_enabled = 0;
+    if (dev->driver->irq_uninstall) dev->driver->irq_uninstall(dev);
+    p->irq_installed = 0;
+    return 0;
+}
+
+/* Character-device entry points the fops record names; the CiukiOS DRM
+ * dispatcher replaces the device node, so none of them is reachable. */
+int drm_open(struct inode *inode, struct file *filp) { (void)inode; (void)filp; return -ENODEV; }
+int drm_release(struct inode *inode, struct file *filp) { (void)inode; (void)filp; return 0; }
+long drm_ioctl(struct file *filp, unsigned int cmd, unsigned long arg) { (void)filp; (void)cmd; (void)arg; return -EINVAL; }
+unsigned int drm_poll(struct file *filp, struct poll_table_struct *wait) { (void)filp; (void)wait; return 0; }
+int drm_fasync(int fd, struct file *filp, int on) { (void)fd; (void)filp; (void)on; return 0; }
+ssize_t drm_read(struct file *filp, char __user *buf, size_t n, loff_t *off)
+{ (void)filp; (void)buf; (void)n; (void)off; return 0; }
+int drm_mmap(struct file *filp, struct vm_area_struct *vma) { (void)filp; (void)vma; return -ENODEV; }
+int ttm_bo_mmap(struct file *filp, struct vm_area_struct *vma, struct ttm_bo_device *bdev)
+{ (void)filp; (void)vma; (void)bdev; return -ENODEV; }
+void drm_vm_open_locked(struct vm_area_struct *vma) { (void)vma; }
+void drm_vm_close_locked(struct vm_area_struct *vma) { (void)vma; }
+/* No vblank: the display stays with the VBE/nv2d owner. */
+u32 drm_vblank_count(struct drm_device *dev, int crtc) { (void)dev; (void)crtc; return 0; }
+void drm_core_reclaim_buffers(struct drm_device *dev, struct drm_file *file) { (void)dev; (void)file; }
+void drm_helper_resume_force_mode(struct drm_device *dev) { (void)dev; }
+
+/* drm_bufs.c drm_order. */
+int drm_order(unsigned long size)
+{
+    int order;
+    unsigned long tmp;
+    for (order = 0, tmp = size >> 1; tmp; tmp >>= 1, order++)
+        ;
+    if (size & (size - 1)) ++order;
+    return order;
+}
+
+/* drm_sysfs.c: no class device node; the device core's final put calls the
+ * release callback (ttm_module.c waits for it). */
+int drm_class_device_register(struct device *dev)
+{
+    (void)dev;
+    return 0;
+}
+
+void drm_class_device_unregister(struct device *dev)
+{
+    if (dev && dev->release) dev->release(dev);
+}

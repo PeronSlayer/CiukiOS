@@ -60,6 +60,7 @@ not a build-time OS/image variant. The native profile is the base for new
 chip ports. The firmware profile preserves the VESA broker, BIOS error
 latch, banked-window, text-font, refresh and monitor behaviour already
 covered by its host model. Native VBE/DDC module entry points remain absent
+(the video BIOS *image* is a separate service: amendment 2026-11-20 below)
 when that profile does not have firmware support; merely supplying an
 `int10` callback does not enable those modules in the native profile.
 
@@ -178,9 +179,62 @@ every import is compared against the staged release archive. The host gate
 includes all three platform headers, audits external symbols with nm, and
 links the three ports together to detect collisions from included C views.
 
+## Mach64 integration (fx-gap61 mach64ddx)
+
+xf86-video-mach64 6.9.7 is the fourth port (`m64_port_*`, native profile,
+[mach64-ddx-port.md](mach64-ddx-port.md)). Its additions to this layer are
+listed there and in `third_party/xf86-video-mach64-6.9.7/PATCHES.md`; the
+platform record gained the optional `port_in32/port_out32` services (32-bit
+I/O-decoded register blocks; NULL composes four byte accesses) and
+`struct xddx_wait` a `group` member (one budget for alternating status
+registers; `XDDX_WAIT_PORT` marks port-decoded ones). `test_xddx.py` links the
+four ports together.
+
+## Amendment 2026-11-20 (fx-gap61 mach64ddx2, lead decisions)
+
+### Video BIOS image
+
+The native profile still has no vbe, int10 or ddc module, and still makes no
+BIOS call. What changes is the *image*: several DDX drivers copy the
+initialised video BIOS from the int10 view (`xf86int10Addr(pInt10,
+BIOSseg << 4)`) only to parse its tables (xf86-video-mach64 6.9.7
+`atipreinit.c`: clock table, multimedia table, LCD panel table). The native
+profile now supplies that image through the existing optional `rom` service:
+
+- `xddx_video_bios(scrn, buffer, max)` (xserver.c, declared in
+  `xddx_dix.h`) asks `rom(ctx, buffer, max)` and applies the validation the
+  drivers apply to their int10 copy: 55h AAh signature, nonzero size byte,
+  size = byte 2 * 512 bounded by `max`; otherwise the drivers' warning
+  "Unable to correctly retrieve adapter BIOS." and 0. The buffer is zeroed
+  beyond the image. `xddx.bios_bytes` records the size for the port's report.
+- A driver reaches it only through a documented compilation-view patch at
+  the place its vbe copy would have happened (Mach64: `PATCHES.md` item 12).
+- The platform provider owns the source. The Mach64 kernel driver reads the
+  C0000h shadow of the primary adapter (the bytes the BIOS VM executes),
+  read-only, only when the PCI data structure (pointer at 18h, "PCIR",
+  vendor at +4, base class at +0Fh; PCI Firmware Specification 3.0 5.1.1,
+  as Linux v6.12 `drivers/pci/rom.c` `pci_get_rom_size` reads it) names the
+  vendor and the display class, and only when the chip's `SCRATCH_REG1`
+  places the BIOS at C0000h (Linux v6.12 `atyfb_base.c` `init_from_bios`).
+  Without an image the driver's own defaults remain (Mach64: the
+  `ReferenceClock` default 14.318 MHz, as atyfb's `aty_init` default
+  14.31818 MHz, and the LCD registers).
+
+`pci_device_read_rom` keeps its 1024-byte prefix for the ports that use it.
+
+### Firmware scanout kept
+
+`struct xddx_driver` gained the optional `scanout_kept` hook. While it is
+true the server does not install the default colormap and does not send
+the `SCREEN_SAVER_FORCER` unblank after ScreenInit or EnterVT: the DAC,
+palette and blanking belong to the firmware mode the driver keeps. The rest
+of the server role is unchanged. The Mach64 port uses it for its
+`m64_port_attach` (PATCHES.md item 13). ViRGE, Savage and VESA leave it NULL;
+their golden sequences are unchanged.
+
 ## 3dfx DDX (fx-gap61, lane tdfxddx)
 
-xf86-video-tdfx 1.5.0 is the fourth native-profile port
+xf86-video-tdfx 1.5.0 is the fifth native-profile port
 ([tdfx-ddx-port.md](tdfx-ddx-port.md)). It builds on the layer as lane
 mach64ddx2 amended it (scanout kept, video BIOS image, wait groups, PciProbe,
 legacy maps, 32-bit ports), taken unchanged, and adds only what the tdfx
@@ -216,5 +270,6 @@ driver calls, in a way no other port's records or initialisers change:
   (failed soft boot), `dixstruct.h`, `sys/time.h`, `OCTANT1..8`, binary32
   `__floatsisf`.
 
-ViRGE, VESA and Savage suites are unchanged (ViRGE golden digests, VESA and
-Savage gates); `test_xddx.py` links the four ports together.
+ViRGE, VESA, Savage and Mach64 suites are unchanged (ViRGE golden digests, VESA and
+Savage gates); `test_xddx.py` links the five ports together (VESA, ViRGE,
+Savage, Mach64, 3dfx).

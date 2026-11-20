@@ -38,6 +38,17 @@ static unsigned bpp;
 static bool published,away,power_saved,abandoned;
 static unsigned strikes;
 static int transaction_error;
+/* fx-ddraw8b: an 8-bpp Win32 present lease (Worms Armageddon, every
+ * palettised DirectDraw primary) is qualified on its own. Any failure of
+ * such a transaction (begin, DAC verification, a DAC load during the lease,
+ * a failed return) disables only this path for the session: the display
+ * service then sets 8-bpp leases with the video BIOS (VBE 4F02h/4F09h, the
+ * fx-ddraw8 path). The session strikes above, which also disable the
+ * 16/32-bpp leases of Quake III and Half-Life, are never charged by it. */
+#define LEASE8_STRIKES 1u
+static unsigned strikes8;
+static bool lease8;
+static uint8_t lease8_bits; /* DAC precision verified at begin (6 or 8) */
 static uint16_t ids[257];
 static uint16_t transaction_mode;
 /* fx-q3lease: one durable record per failing step of a mode transaction, so a
@@ -65,8 +76,17 @@ static int vt_step_measured(const char *name,int (*run)(struct savage_ddx *),str
         ddx?(int)savage_ddx_state(ddx):-1,transaction_waited_us,transaction_points);
     return e;
 }
+static void lease8_strike(const char *where,int e)
+{
+    if(strikes8>=LEASE8_STRIKES)return;
+    if(++strikes8==LEASE8_STRIKES)
+        klog("[savage-ddx] step=lease8-disabled where=%s mode=%u error=%d path=firmware-vbe",where,transaction_mode,e);
+}
 static void strike(void)
-{ if(ddx && savage_ddx_state(ddx)==SAVAGE_DDX_FAULT)strikes++; }
+{
+    if(lease8){lease8_strike("begin",transaction_error);return;}
+    if(ddx && savage_ddx_state(ddx)==SAVAGE_DDX_FAULT)strikes++;
+}
 static bool platform_idle(int handle,gen_t generation)
 { (void)handle;(void)generation;return true; /* synchronous CPU owner, command producer stopped */ }
 static bool platform_borrowed(void)
@@ -200,7 +220,11 @@ static int platform_tuple(uint16_t id,struct fb_device *f,struct xddx_crtc_mode 
     if(f->bpp!=8 && f->bpp!=16 && f->bpp!=32)return -EOPNOTSUPP;
     int e=xddx_resolve_mode(f->width,f->height,g_boot.edid,m);if(e)return e;
     f->pitch=f->width*(f->bpp/8);f->size=f->pitch*f->height;f->phys=desktop.phys;
-    if(f->bpp==16){f->red_size=5;f->red_pos=11;f->green_size=6;f->green_pos=5;f->blue_size=5;}
+    /* fx-ddraw8b: an 8-bpp scanout carries fbdev's index encoding (the
+     * RGB332 field layout of drivers/fbdev.c indexed_layout), which fbdev
+     * requires before it commits a published lease of that layout. */
+    if(f->bpp==8){f->red_size=3;f->red_pos=5;f->green_size=3;f->green_pos=2;f->blue_size=2;f->blue_pos=0;}
+    else if(f->bpp==16){f->red_size=5;f->red_pos=11;f->green_size=6;f->green_pos=5;f->blue_size=5;}
     else if(f->bpp==32){f->red_size=f->green_size=f->blue_size=8;f->red_pos=16;f->green_pos=8;f->rsvd_size=8;f->rsvd_pos=24;}
     return f->size>g_boot.display.vram_bytes-PAGE_SIZE ? -ENOSPC : 0;
 }
@@ -228,6 +252,7 @@ int savage_display_reserve(void)
 }
 int savage_display_prepare(const struct fb_device *f,uint16_t id)
 {
+    lease8=false;
     if(!savage_display_supported(f,id))return -EOPNOTSUPP;
     /* Normally reserved at driver start; without it the video BIOS serves
      * the request (a clean refusal before any transaction). */
@@ -236,11 +261,16 @@ int savage_display_prepare(const struct fb_device *f,uint16_t id)
     for(unsigned i=0;i<pci_count();i++){const struct pci_func *p=pci_get(i);if(p && p->class_code==3)gpu=p;}
     return biosvm_video_prepare();
 }
-static int platform_claim(void)
+/* borrowed: a mode transaction, which owns the stopped framebuffer lease.
+ * fx-ddraw8b: a DAC load during a published lease claims the VGA ports, the
+ * legacy window and the MMIO registers only; it never touches the
+ * framebuffer that fbdev and the presenter hold. */
+static int claim_registers(bool borrowed)
 {
+    if(!gpu)return -EIO;
     unsigned delta=(savage2d_chip(gpu->device)==SAVAGE_3D || savage2d_chip(gpu->device)==SAVAGE_MX)?SAVAGE_EARLY_MMIO:0;
     uint32_t mmio=(gpu->bar[0]&~15u)+delta;
-    if(!xddx_extent(mmio,SAVAGE_MMIO_BYTES) || !platform_borrowed())return -EIO;
+    if(!xddx_extent(mmio,SAVAGE_MMIO_BYTES) || (borrowed && !platform_borrowed()))return -EIO;
     const enum res_type types[]={RES_PORT,RES_PORT,RES_MMIO,RES_MMIO};
     const uint32_t starts[]={CIUKI_VGA_MONO_FIRST,CIUKI_VGA_COLOR_FIRST,0xa0000,mmio};
     const uint32_t sizes[]={CIUKI_VGA_MONO_END-CIUKI_VGA_MONO_FIRST,CIUKI_VGA_COLOR_END-CIUKI_VGA_COLOR_FIRST,0x20000,SAVAGE_MMIO_BYTES};
@@ -253,6 +283,8 @@ static int platform_claim(void)
     store->vga.bus=(struct vga_hardware_bus){.in=platform_vin,.out=platform_vout,.read=platform_vread,.write=platform_vwrite,.readable_enable=true};
     return 0;
 }
+static int platform_claim(void)
+{ return claim_registers(true); }
 static int platform_alias(void)
 {
     if(!platform_borrowed())return -EIO;
@@ -275,16 +307,79 @@ static int platform_alias(void)
  * i). Without the ramp every 32 bpp native mode scans out black whatever
  * the framebuffer holds (trial log: frame pixels non-zero, panel black).
  * 16 bpp keeps SR1B = 10h (CLUT bypassed); 8 bpp loads the system palette. */
+/* fx-ddraw8b: a colormap entry scaled to the DAC's significant bits, as
+ * xf86cmap.c does for the X server's LoadPalette (the VESA driver's
+ * vesa_ddx_palette uses the same rounding). */
+static uint8_t dac_scale(unsigned v,unsigned from,unsigned to)
+{ unsigned in=(1u<<from)-1u,out=(1u<<to)-1u;return (uint8_t)((v*out+in/2u)/in); }
+/* fx-ddraw8b: read the loaded entries back through the VGA DAC read port
+ * (3C7h index, three 3C9h reads per entry; IBM VGA Technical Reference,
+ * "DAC State/Read Index") and compare them at the DAC's precision. On the
+ * Savage the same CLUT the upstream LoadPalette selected answers. A
+ * mismatch is a qualification failure of the 8-bpp lease path, never a
+ * device fault. */
+static int palette_verify(unsigned first,unsigned count,const uint8_t *loaded,unsigned bits)
+{
+    unsigned mask=(1u<<bits)-1u,bad=count;
+    platform_vout(NULL,0x3c7,(uint8_t)first);
+    for(unsigned i=0;i<count && bad==count;i++){
+        uint8_t r=platform_vin(NULL,0x3c9),g=platform_vin(NULL,0x3c9),b=platform_vin(NULL,0x3c9);
+        if((r&mask)!=loaded[i*4+2] || (g&mask)!=loaded[i*4+1] || (b&mask)!=loaded[i*4])bad=i;
+    }
+    int e=platform_checkpoint();
+    if(!e && bad!=count){
+        klog("[savage-ddx] step=palette-verify mode=%u entry=%u bits=%u error=%d",transaction_mode,first+bad,bits,-EIO);
+        e=-EIO;
+    }
+    return e;
+}
+/* fx-ddraw8b: B,G,R,0 entries (8-bit components) through the upstream
+ * LoadPalette at the DAC precision SR1B reports. */
+static int load_indexed(unsigned first,unsigned count,const uint8_t *bgr0,unsigned bits,bool verify)
+{
+    uint8_t colors[1024];
+    for(unsigned i=0;i<count;i++){
+        for(unsigned c=0;c<3;c++)colors[i*4+c]=bits==8?bgr0[i*4+c]:dac_scale(bgr0[i*4+c],8,bits);
+        colors[i*4+3]=0;
+    }
+    int e=savage_ddx_palette(ddx,first,count,colors);
+    if(!e && verify)e=palette_verify(first,count,colors,bits);
+    return e;
+}
+/* fx-q3front: the colormap the X server loads after every ScreenInit,
+ * SwitchMode and EnterVT (xf86HandleColormaps with CMAP_RELOAD_ON_MODE_SWITCH
+ * | CMAP_PALETTED_TRUECOLOR, savage_driver.c SavageScreenInit). In a 32 bpp
+ * BIOS mode upstream SavageWriteMode enables the CLUT in the pixel path
+ * (SR1B = 18h, "Enable gamma correction") and restores the DAC from
+ * vgaHWInit's ModeReg, which vgaHWGetHWRec sets to all black; X then loads
+ * the TrueColor ramp (xf86cmap.c CMapRefreshColors, unit gamma: entry i =
+ * i). Without the ramp every 32 bpp native mode scans out black whatever
+ * the framebuffer holds (trial log: frame pixels non-zero, panel black).
+ * 16 bpp keeps SR1B = 10h (CLUT bypassed); 8 bpp loads the system palette.
+ * fx-ddraw8b: the system palette (six-bit RGB332 components) is scaled to
+ * the DAC precision (it was loaded unscaled, a quarter of its brightness,
+ * into an 8-bit DAC). An 8-bpp present lease also accepts the six-bit DAC
+ * an S3 video BIOS mode may leave (upstream with UseBIOS does not touch
+ * SR1B), loads at that precision and reads the table back. */
 static int platform_palette(void)
 {
     if(scanout.bpp!=8 && scanout.bpp!=32)return 0;
-    int bits=savage_ddx_dac_bits(ddx);if(bits!=8)return bits<0?bits:-EIO;
+    int bits=savage_ddx_dac_bits(ddx);
+    bool indexed_lease=lease8 && scanout.bpp==8;
+    if(bits!=8 && !(indexed_lease && bits==6))return bits<0?bits:-EIO;
     uint8_t colors[1024];
-    if(scanout.bpp==8)ciuki_indexed_palette(colors);
-    else for(unsigned i=0;i<256;i++){colors[i*4]=colors[i*4+1]=colors[i*4+2]=(uint8_t)i;colors[i*4+3]=0;}
-    int e=savage_ddx_palette(ddx,0,256,colors);
-    klog("[savage-ddx] step=colormap mode=%u bpp=%u kind=%s error=%d",transaction_mode,scanout.bpp,
-        scanout.bpp==8?"system-palette":"truecolor-ramp",e);
+    int e;
+    if(scanout.bpp==8){
+        ciuki_indexed_palette(colors);
+        for(unsigned i=0;i<1024;i++)if((i&3)!=3)colors[i]=dac_scale(colors[i],6,8);
+        e=load_indexed(0,256,colors,(unsigned)bits,indexed_lease);
+        if(!e && indexed_lease)lease8_bits=(uint8_t)bits;
+    } else {
+        for(unsigned i=0;i<256;i++){colors[i*4]=colors[i*4+1]=colors[i*4+2]=(uint8_t)i;colors[i*4+3]=0;}
+        e=savage_ddx_palette(ddx,0,256,colors);
+    }
+    klog("[savage-ddx] step=colormap mode=%u bpp=%u kind=%s error=%d dac_bits=%d",transaction_mode,scanout.bpp,
+        scanout.bpp==8?"system-palette":"truecolor-ramp",e,bits);
     return e;
 }
 /* fx-savagecob: xf86-video-savage 2.3.9 SavagePreInit (savage_driver.c
@@ -460,7 +555,49 @@ int savage_display_end(void)
 void savage_display_complete(bool recovered)
 {
     if(recovered && !ddx){transaction_error=0;published=false;}
-    else if(!recovered && !transaction_error){transaction_error=-EIO;strikes++;}
+    else if(!recovered && !transaction_error){
+        transaction_error=-EIO;
+        if(lease8)lease8_strike("complete",-EIO); /* fx-ddraw8b: never the 16/32-bpp strikes */
+        else strikes++;
+    }
+}
+/* fx-ddraw8b: the 8-bpp present lease. Same admission as prepare, plus
+ * this path's own qualification; -EOPNOTSUPP is the display service's clean
+ * refusal (the video BIOS sets the mode, fx-ddraw8). */
+int savage_display_lease_prepare(const struct fb_device *f,uint16_t id)
+{
+    struct fb_device mode;struct xddx_crtc_mode m;
+    if(strikes8>=LEASE8_STRIKES || !f)return -EOPNOTSUPP;
+    struct fb_device was=desktop;desktop=*f;int e=platform_tuple(id,&mode,&m);desktop=was;
+    if(e || mode.bpp!=8)return -EOPNOTSUPP;
+    e=savage_display_prepare(f,id);
+    if(!e)lease8=true;
+    return e;
+}
+/* fx-ddraw8b: IDirectDrawPalette::SetEntries on the 8-bpp primary while the
+ * native lease holds the screen (DirectX 6 SDK, SetPalette "on a primary
+ * surface ... the palette of the display hardware"). The X server loads a
+ * PseudoColor colormap through the driver's LoadPalette (xf86cmap.c
+ * CMapSetColormap -> SavageLoadPalette: 3C8h index, 3C9h R,G,B). Only the
+ * register resources are claimed for the load and released at once; the
+ * published framebuffer lease is not touched. Nothing here yields
+ * (SavageLoadPalette has no wait), and the kernel is non-preemptible
+ * (docs/design/execution-abi.md), so no mode transaction interleaves. A
+ * failure disables the 8-bpp native path for later leases only. */
+int savage_display_lease_palette(unsigned first,unsigned count,const uint8_t *bgr0)
+{
+    if(!bgr0 || !count || first>255 || count>256-first)return -EINVAL;
+    if(!lease8 || !ddx || !published || away || bpp!=8 || resources[REGISTERS].handle>=0 ||
+        (lease8_bits!=6 && lease8_bits!=8))return -EBUSY;
+    int e=claim_registers(false);
+    if(!e){bios_lease.deadline_ms=deadline_after_ms(100);e=load_indexed(first,count,bgr0,lease8_bits,false);}
+    int released=platform_release();
+    if(!e)e=released;
+    if(e){
+        klog("[savage-ddx] step=lease-palette mode=%u first=%u count=%u error=%d",transaction_mode,first,count,e);
+        lease8_strike("lease-palette",e);
+    }
+    return e;
 }
 int savage_display_write(uint32_t at,const void *data,uint32_t bytes)
 {

@@ -1,0 +1,11 @@
+{
+  "version": "libdrm 2.4.33 (libdrm_nouveau 0.6 API, the last release before the libdrm_nouveau 2.x rewrite of libdrm 2.4.34)",
+  "url": "https://dri.freedesktop.org/libdrm/libdrm-2.4.33.tar.bz2",
+  "archive_sha256": "2d7b9d94ada0e3a6ede6243509883df2ded01c2983e24322759a366283898fea",
+  "released": "2012-03-28",
+  "fetched": "2026-11-20",
+  "paths": ["nouveau/ (every file except the autotools Makefile.in and libdrm_nouveau.pc.in)", "include/drm/nouveau_drm.h"],
+  "consumer": "Mesa 7.11.2 configure.ac LIBDRM_NOUVEAU_REQUIRED=0.6 (nouveau_vieux classic DRI driver)",
+  "kernel_abi": "nouveau DRM 0.0.16 (nouveau_device_open_existing refuses any other 0.x patchlevel); record layouts identical to Linux v3.3 include/drm/nouveau_drm.h",
+  "changes": "none; hashes in SHA256SUMS"
+}

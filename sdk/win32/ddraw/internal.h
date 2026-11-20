@@ -54,6 +54,9 @@ struct dd_device {
   uintptr_t hwnd;
   DWORD coop, mode_set, generation, dirty, windowed_shim;
   DWORD palette_pending, gamma_pending;
+  /* fx-ddraw8b: entries [palette_first, palette_end) of the primary's
+   * palette wait for the next frame slot (one hardware load per frame). */
+  DWORD palette_first, palette_end;
   struct dd_display display;
   struct dd_mode mode;
   struct dd_lease lease;

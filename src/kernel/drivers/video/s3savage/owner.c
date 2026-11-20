@@ -447,6 +447,17 @@ static int sync_engine(void *ctx)
     if (wait_idle(s)) return fault(s);
     return 0;
 }
+/* fx-deskmotion2: a marked copy (copy_mark) still queued is waited for
+ * before any entry that needs the engine idle (3D DRM queue and restore,
+ * cache transfer), as EXA waits for its marker before anything that is not
+ * another queued engine operation (xorg-server 1.7.7 exa.c exaWaitSync).
+ * 0, or the sync's -EIO (fault(): quarantined). */
+static int settle_marked(struct savage2d *s)
+{
+    if (!s->mark_pending) return 0;
+    s->mark_pending=false;
+    return s->cpu_safe || s->quarantined || s->event_pending ? 0 : sync_engine(s);
+}
 /* fx-t26 (lead decision 2026-11-06; T23 img26: a 640x480 3D clear timed
  * out with MM48C60=07400000 and the plain fault() quarantined 2D for the
  * whole boot, every later "recover ... refused reason=engine_fault").
@@ -606,6 +617,7 @@ int savage2d_render3d_packet(struct savage2d *s, const uint32_t *words, unsigned
  * Lease/mode teardown may already have withdrawn 3D qualification. */
 int savage2d_drm_restore(struct savage2d *s,uint32_t mask,const uint32_t bitmap[4])
 {
+    if (s && settle_marked(s)) return -EIO;   /* fx-deskmotion2 */
     if (!s || !bitmap || !s->active || s->quarantined || !s->cpu_safe || s->event_pending ||
         s->chip!=SAVAGE_SUPER) return -EIO;
     const uint32_t words[]={0x960100d7u,mask,0x960400e2u,bitmap[0],bitmap[1],bitmap[2],bitmap[3]};
@@ -929,6 +941,7 @@ int savage2d_drm_queue(struct savage2d *s,const uint32_t *p,unsigned n,unsigned 
     if (!s->active || s->quarantined) return -EIO;
     if (!s->render3d_qualified || s->chip!=SAVAGE_SUPER) return -EOPNOTSUPP;
     if (s->drm_tail==UINT64_MAX) return -ENOSPC;
+    if (settle_marked(s)) return -EIO;   /* fx-deskmotion2: the queued copy first */
     if (s->drm_count==SAVAGE_DRM_RING) {
         int e=savage2d_drm_wait(s,s->drm_ring[s->drm_head].ticket);
         if (e) return e;
@@ -1050,6 +1063,26 @@ static int copy_rect(void *ctx,const struct fb_rect *r,int32_t dx,int32_t dy)
     if (!e) e=savage_ddx_sync(s->ddx);
     if (e) return fail(s,"upstream_copy");
     s->submitted=true;s->cpu_safe=true;s->operations++;note_used();return 0;
+}
+/* fx-deskmotion2: accel_ops.copy_mark. The copy goes through the same EXA
+ * Prepare/Copy/Done hooks, then returns without SavageEXASync: EXA marks the
+ * screen as needing a sync (xorg-server 1.7.7 exa.c exaMarkSync, as
+ * savage_exa.c SavageUploadToScreen does after its BCI host-data blit) and
+ * waits only before CPU access (exaWaitSync -> WaitMarker = SavageEXASync).
+ * Here that wait is sync_engine: the owner's bounded idle poll with its
+ * fault and quarantine path, unchanged. cpu_safe stays false until then, so
+ * every CPU path of fbdev syncs first or refuses. */
+static int copy_mark(void *ctx,const struct fb_rect *r,int32_t dx,int32_t dy)
+{
+    struct savage2d *s=ctx;
+    struct fb_rect dst={dx,dy,r?r->width:0,r?r->height:0};
+    if (!s->active || s->quarantined || !valid_rect(s,r) || !valid_rect(s,&dst)) return -EINVAL;
+    /* A 3D batch in flight keeps its own event wait: the synchronous copy. */
+    if (s->event_pending) return copy_rect(ctx,r,dx,dy);
+    s->cpu_safe=false; s->submitted=true; s->mark_pending=true;
+    int e=savage_ddx_copy(s->ddx,r->x,r->y,dx,dy,r->width,r->height,-1);
+    if (e) return fail(s,"upstream_copy");
+    s->operations++; s->marked++; note_used(); return 0;
 }
 static int fill_rect(void *ctx,const struct fb_rect *r,uint32_t colour)
 {
@@ -1325,7 +1358,7 @@ static int start_engine(struct savage2d *s,const struct savage_io *io,const stru
         cursor_set,cursor_move,cursor_show,stop_engine,capabilities,cpu_ready,
         write_rect,offscreen_rows,set_pause,.verify_write=verify_write,.cursor_off=cursor_off,
         .command_bits=command_bits,.command=command,.queued_commands=false,.wait_vblank=wait_vblank,.flip=display_flip,.panic_home=panic_home,
-        .crtc_lines=crtc_lines};
+        .crtc_lines=crtc_lines,.copy_mark=copy_mark};
     s->drm_head=s->drm_count=0;s->drm_observed=0;gpu_ring_reset(s);
     s->scanout_row=0;   /* fx-deskaccel round 3: the mode set showed row 0 */
     s->event_pending=s->fault_owed=false;
@@ -1531,8 +1564,9 @@ static void record(void)
     uint64_t elapsed = g_ticks - last_log;
     uint64_t delta = engine.operations >= recorded_ops ? engine.operations - recorded_ops : 0;
     uint64_t rate = elapsed ? delta * 1000 / elapsed : 0;
-    klog("[accel] driver=savage ops=%llu ops_per_s=%llu window_ms=%llu idle_waits=%llu fallbacks=%llu quarantined=%u status=%08x status_valid=%u",
-        engine.operations, rate, elapsed, engine.idle_waits, engine.fallbacks, engine.quarantined, engine.status, engine.status_logged);
+    klog("[accel] driver=savage ops=%llu ops_per_s=%llu window_ms=%llu idle_waits=%llu fallbacks=%llu quarantined=%u status=%08x status_valid=%u marked=%llu",
+        engine.operations, rate, elapsed, engine.idle_waits, engine.fallbacks, engine.quarantined, engine.status, engine.status_logged,
+        engine.marked);   /* fx-deskmotion2: copies queued with a marker (copy_mark) */
     last_log = g_ticks; recorded_ops = engine.operations;
 }
 const struct accel_ops *savage2d_fallback_ops(void)
@@ -1736,6 +1770,7 @@ static bool offscreen_idle(int handle, gen_t generation)
 int savage2d_cache_transfer(void *ctx,bool take)
 {
     struct savage2d *s=ctx;
+    if (s==&engine && settle_marked(s)) return -EIO;   /* fx-deskmotion2 */
     if (s!=&engine || !s->active || s->quarantined || !s->cpu_safe || s->event_pending) return -EIO;
     if (take) {
         if (offscreen_claim>=0) {

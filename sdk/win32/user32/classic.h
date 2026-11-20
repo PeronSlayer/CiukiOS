@@ -64,6 +64,13 @@ struct u32_graphics {
   /* fx-ddraw8: LoadImage(LR_CREATEDIBSECTION) (Wine 10.0 BITMAP_Load). */
   DWORD(W32API *dib_section)(DWORD, const void *, UINT, void **, HANDLE, DWORD);
   int(W32API *set_dib_bits)(DWORD, DWORD, UINT, UINT, const void *, const void *, UINT);
+  /* fx-ddraw8b: CopyImage(LR_CREATEDIBSECTION) and LoadImage with a requested
+   * size (Wine 10.0 cursoricon.c CopyImage, BITMAP_Load). */
+  int(W32API *get_dib_bits)(DWORD, DWORD, UINT, UINT, void *, void *, UINT);
+  int(W32API *stretch_dib_bits)(DWORD, int, int, int, int, int, int, int, int, const void *,
+                                const void *, UINT, DWORD);
+  int(W32API *stretch_mode)(DWORD, int);
+  DWORD(W32API *compatible_bitmap)(DWORD, int, int);
 };
 const struct u32_graphics *u32_graphics(void);
 int u32_stricmp(const char *, const char *);

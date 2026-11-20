@@ -631,10 +631,14 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
     if (!returning && delegated && !requested_refresh) {
         int binding=display_driver_mode_bind(f,&provider);
         if (binding) return refuse(id,binding);
-        if (provider && (!provider->publish || (m->bpp!=16 && m->bpp!=32) || !provider->supported(f,id)))
+        /* fx-ddraw8b: an 8-bpp lease goes to a provider only through its own
+         * lease_prepare (separately qualified, DAC loads during the lease);
+         * every other provider leaves it to the video BIOS (fx-ddraw8). */
+        bool indexed=m->bpp==8 && provider && provider->lease_prepare && provider->lease_palette;
+        if (provider && (!provider->publish || (m->bpp!=16 && m->bpp!=32 && !indexed) || !provider->supported(f,id)))
             provider=0;
         if (provider) {
-            int ready=provider->prepare(f,id);
+            int ready=indexed ? provider->lease_prepare(f,id) : provider->prepare(f,id);
             if (ready==-EOPNOTSUPP) provider=0; /* clean software refusal */
             else if (ready) return refuse(id,ready);
         }
@@ -744,6 +748,23 @@ static int display_set_impl(struct process *p, uint16_t id, bool delegated)
     return e;
 }
 
+/* fx-ddraw8b: the DAC load of an indexed (8-bpp) present lease. A lease a
+ * native provider set is loaded through that provider's registers (as the
+ * X server's LoadPalette); a lease the video BIOS set keeps VBE 4F09h
+ * (fx-ddraw8). Never during a mode transaction. */
+#pragma weak biosvm_video_palette /* host display harnesses link no BIOS VM */
+int display_present_palette(unsigned first,unsigned count,const uint8_t *bgr0,const char **path)
+{
+    const struct display_mode_provider *p=present_provider;
+    if (p) {
+        if (path) *path="native-dac";
+        if (!p->lease_palette) return -EOPNOTSUPP;
+        if (switching || fullscreen_display) return -EBUSY;
+        return p->lease_palette(first,count,bgr0);
+    }
+    if (path) *path="vbe-4f09";
+    return biosvm_video_palette ? biosvm_video_palette(first,count,bgr0) : -ENOSYS;
+}
 static bool delegated_saved;
 static uint16_t delegated_mode;
 static uint32_t delegated_refresh;

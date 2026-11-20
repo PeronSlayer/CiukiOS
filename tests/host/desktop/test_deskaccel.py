@@ -86,7 +86,8 @@ class DeskAccelTests(unittest.TestCase):
                            "PASS fx-deskaccel fallback: a driver without", "PASS fx-deskaccel flip text",
                            "PASS fx-deskaccel drags", "PASS fx-deskaccel about drag", "PASS fx-deskaccel text repaint",
                            "PASS fx-deskaccel scroll hints", "PASS fx-deskaccel t23 profile",
-                           "PASS fx-deskaccel measurements"):
+                           "PASS fx-deskaccel measurements", "PASS fx-deskmotion2 markers",
+                           "PASS fx-deskmotion2 animations start from the frame on the screen"):
                 self.assertIn(marker, result.stdout)
 
     def test_visible_frames_with_backend(self):

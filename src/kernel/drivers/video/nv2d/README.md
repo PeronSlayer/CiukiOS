@@ -39,7 +39,17 @@ wrap publication retain the rejecting guard; no reset establishes CPU safety.
 Register and complete VRAM reservations stay pinned and can be reused only
 at their exact extents after stop. Durable attempt markers remain PCI-keyed.
 
-## 3D admission (f7-26)
+## 3D admission (f7-26, fx-mesanv stage 2)
+
+NV04-NV2x hardware 3D is the complete Linux v3.3 nouveau DRM port in
+`mesa/` (unchanged upstream units, `docs/validation/fx-mesanv.md`), DRM
+driver 10 in `mesa_owner.c` and its platform in `mesa_platform.c`: while a
+client is open this owner is stopped and nouveau owns PFIFO, PGRAPH and
+instance memory; afterwards setup and DM9 run again. The descriptor's
+backend is DRM-only and attaches only after the hardware probe of the
+self-test check `display.3d_qualification` passed in this boot; without it
+(and on NV3x+) the paragraph below holds.
+
 
 This family explicitly selects software 3D. The inspected nouveau_vieux and
 Linux sources require channel/PGRAPH context machinery beyond this 2D PIO

@@ -63,6 +63,7 @@ int desk_w32_capture(struct desktop *d,uint32_t **out,unsigned *w,unsigned *h) {
 }
 static uint64_t now;
 static DWORD frame_count, window_count, palette_count, gamma_count;
+static DWORD palette_last_first, palette_last_count, palette_entries; /* fx-ddraw8b */
 static BOOL mode_refused;
 static BOOL benchmark_enabled;
 static DD *release_window_surface, *release_window_device;
@@ -156,6 +157,9 @@ static DDRESULT palette(const struct dd_lease *l, DWORD first, DWORD count,
                         const DWORD *colors) {
   assert(l->active && first + count <= 256 && colors);
   palette_count++;
+  palette_last_first = first;
+  palette_last_count = count;
+  palette_entries += count;
   if (indexed_capture) memcpy(indexed_palette+first,colors,count*sizeof(*colors));
   return 0;
 }
@@ -443,6 +447,80 @@ static void palettes(void) {
   RELEASE(p);
   clean(d);
   puts("PASS palettes");
+}
+/* fx-ddraw8b: SetEntries reaches the hardware once per frame slot. A burst
+ * inside one slot (a per-entry fade, or several full updates) is merged into
+ * one load of the union of the changed entries, from the current colours,
+ * at the next slot (pacing tick or the next present). Cost model of a fade:
+ * kernel palette calls and DAC entries before (one call per SetEntries) and
+ * after (one per frame). */
+static void palette_batching(void) {
+  DD *d = device();
+  assert(COOP(d, 1, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0 &&
+         SETMODE(d, 640, 480, 8) == 0);
+  DD *p = primary(d, 0), *pal = 0;
+  PALETTEENTRY entries[256];
+  for (unsigned i = 0; i < 256; i++)
+    entries[i] = (PALETTEENTRY){i, 255 - i, i ^ 73, 0};
+  assert(METHOD(d, 5, DDRESULT (*)(DD *, DWORD, PALETTEENTRY *, DD **, void *))(
+             d, DDPCAPS_8BIT | DDPCAPS_ALLOW256, entries, &pal, 0) == 0);
+  DWORD initial = palette_count;
+  assert(SETPAL(p, pal) == 0 && palette_count == initial + 1);
+  DDRESULT (*set)(DD *, DWORD, DWORD, DWORD, PALETTEENTRY *) =
+      METHOD(pal, 6, DDRESULT (*)(DD *, DWORD, DWORD, DWORD, PALETTEENTRY *));
+  indexed_capture = 1;
+  /* 1. A burst inside the slot: nothing loads until the slot is due. */
+  DWORD calls = palette_count, frames = frame_count;
+  for (unsigned i = 40; i < 60; i++) {
+    entries[i] = (PALETTEENTRY){(uint8_t)(i * 3), 7, (uint8_t)i, 0};
+    assert(set(pal, 0, i, 1, entries + i) == 0);
+  }
+  entries[50] = (PALETTEENTRY){1, 2, 3, 0}; /* a later change of one entry wins */
+  assert(set(pal, 0, 50, 1, entries + 50) == 0);
+  assert(palette_count == calls && frame_count == frames);
+  now += DD_SLOT_NS;
+  w32_ddraw_tick();
+  assert(palette_count == calls + 1 && palette_last_first == 40 && palette_last_count == 20);
+  assert(frame_count == frames + 1);
+  for (unsigned i = 40; i < 60; i++)
+    assert(indexed_palette[i] == (((DWORD)entries[i].peRed << 16) | ((DWORD)entries[i].peGreen << 8) | entries[i].peBlue));
+  w32_ddraw_tick(); /* nothing pending: no second load */
+  assert(palette_count == calls + 1);
+  /* 2. Fade model: 32 steps, each one SetEntries per entry (256 calls) in
+   * one frame slot, as a per-entry fade loop does. */
+  calls = palette_count;
+  DWORD entries_before = palette_entries, setentries = 0;
+  for (unsigned step = 0; step < 32; step++) {
+    for (unsigned i = 0; i < 256; i++) {
+      entries[i].peRed = (uint8_t)((i * (31 - step)) / 31);
+      assert(set(pal, 0, i, 1, entries + i) == 0);
+      setentries++;
+    }
+    now += DD_SLOT_NS;
+    w32_ddraw_tick();
+  }
+  DWORD loads = palette_count - calls, dac_entries = palette_entries - entries_before;
+  for (unsigned i = 0; i < 256; i++)
+    assert((indexed_palette[i] >> 16) == entries[i].peRed);
+  /* Before fx-ddraw8b every SetEntries was one kernel palette call. */
+  printf("COST fx-ddraw8b fade 32 steps x 256 per-entry SetEntries: palette_calls before=%u after=%u "
+         "dac_entries before=%u after=%u\n", setentries, loads, setentries, dac_entries);
+  assert(loads <= 33 && dac_entries <= 33 * 256);
+  /* 3. One full SetEntries per step (the common fade): unchanged, one load
+   * per step. */
+  calls = palette_count;
+  for (unsigned step = 0; step < 8; step++) {
+    for (unsigned i = 0; i < 256; i++) entries[i].peGreen = (uint8_t)(step * 30);
+    assert(set(pal, 0, 0, 256, entries) == 0);
+    now += DD_SLOT_NS;
+    w32_ddraw_tick();
+  }
+  assert(palette_count - calls == 8 && palette_last_first == 0 && palette_last_count == 256);
+  indexed_capture = 0;
+  RELEASE(pal);
+  RELEASE(p);
+  clean(d);
+  puts("PASS fx-ddraw8b SetEntries batched per frame slot (union of changed entries, latest colours, one load per frame)");
 }
 static void memory_test(void) {
   budget = 4096;
@@ -1118,8 +1196,10 @@ int main(int argc, char **argv) {
   else if (!strcmp(argv[1], "state")) {
     assert(argc == 3);
     state(argv[2]);
-  } else if (!strcmp(argv[1], "palettes"))
+  } else if (!strcmp(argv[1], "palettes")) {
     palettes();
+    palette_batching();
+  }
   else if (!strcmp(argv[1], "memory"))
     memory_test();
   else if (!strcmp(argv[1], "windowed"))

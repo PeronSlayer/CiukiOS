@@ -1,0 +1,6 @@
+xf86-video-mach64 6.9.7 (X.Org Foundation release), imported unmodified under
+upstream/. Copyright notices and permission terms: upstream/COPYING and the
+header of every source file (MIT/X11-style; Marc Aurele La France, the
+XFree86 Project, Leif Delgass, Alex Deucher and others). The CiukiOS files
+under ciuki/ are MIT (SPDX headers); ciuki/gen/atipreinit.c is a generated
+compilation view of upstream/src/atipreinit.c and carries its notice.

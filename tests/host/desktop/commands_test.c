@@ -82,6 +82,7 @@ static void command_redraw(void)
         unsigned blue=(s&255)+(((*under&255)*(255-a)+127)/255);
         *under=red<<16|green<<8|blue;
     }
+    (void)desk_animation_held_restore(&d,expected,visible);   /* fx-deskmotion2: rows revealed in slices */
     if (pixel_bpp==16) for (unsigned i=0;i<d.width*d.height;i++) {
         uint32_t a=expected[i],b=visible[i];
         expected[i]=((a>>8)&0xf800)|((a>>5)&0x07e0)|((a>>3)&31);

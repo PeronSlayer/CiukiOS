@@ -6,6 +6,9 @@ bool savage_display_supported(const struct fb_device *,uint16_t);
 /* Driver start: permanent DDX context and VGA snapshot storage, once. */
 int savage_display_reserve(void);
 int savage_display_prepare(const struct fb_device *,uint16_t);
+/* fx-ddraw8b: 8-bpp Win32 present lease (own qualification, DAC loads). */
+int savage_display_lease_prepare(const struct fb_device *,uint16_t);
+int savage_display_lease_palette(unsigned first,unsigned count,const uint8_t *bgr0);
 int savage_display_begin(uint16_t);
 int savage_display_set_mode(uint16_t);
 int savage_display_set_timing(uint16_t,const uint8_t crtc[59]);

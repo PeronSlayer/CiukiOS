@@ -56,6 +56,10 @@ const struct u32_graphics *u32_graphics(void) {
   B(intersect_clip_rect, "IntersectClipRect");
   B(dib_section, "CreateDIBSection");
   B(set_dib_bits, "SetDIBits");
+  B(get_dib_bits, "GetDIBits");
+  B(stretch_dib_bits, "StretchDIBits");
+  B(stretch_mode, "SetStretchBltMode");
+  B(compatible_bitmap, "CreateCompatibleBitmap");
 #undef B
   if (!t.brush || !t.delete_object || !t.select || !t.patblt ||
       !t.text_color || !t.bk_mode || !t.bk_color || !t.draw_text)

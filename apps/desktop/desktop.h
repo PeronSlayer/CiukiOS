@@ -117,6 +117,10 @@ struct desk_frame_stats {
      * the exposure, other damage, the queued engine stream) and the WRITE
      * payload the kernel replays with the CPU (WRITE not native). */
     uint64_t move_ns, expose_ns, damage_ns, flush_ns, replay_bytes;
+    /* fx-deskmotion2: the engine's move copy runs while the frame is
+     * composed (EXA markers): the CPU time the frame then still waited for
+     * it (WaitMarker), and the copies queued that way. */
+    uint64_t marker_wait_ns, marked_copies;
 };
 /* f2-92: an unchanged surface kept in engine-only video memory below the
  * scanout (CIUKI_ACCEL_OFFSCREEN rows): the wallpaper/icon background, or a
@@ -256,6 +260,7 @@ struct desk_client {
     uint64_t launched_ns;         /* its launch time (desktop.c: the gate scenarios' input hold) */
     uint64_t window_ns, damage_ns; /* fx-15: its first CREATE_WINDOW and first frame (first-frame record) */
     int animated;                 /* fx-deskmotion: it zoomed (or unrolled) open, so it zooms closed */
+    int v3_shown;                 /* fx-deskmotion2: a Win32 window shown since its last hide (v3_place) */
     int spawn_pending;            /* fx-8: slot reserved while the launcher worker creates its process */
     int accept_files;             /* fx-19: DragAcceptFiles (DESK_ACCEPT_FILES) */
     /* fx-notify: the native notification being assembled from DESK_NOTIFY
@@ -696,6 +701,13 @@ struct desktop {
          * counted while it runs and for the frame that clears its last band. */
         struct { int kind, closing, ready; uint64_t start_ns, end_ns, frames, frame_max_ns, composite_ns, present_ns,
                  scene_px, engine_ops, replay_bytes; } stats;
+        /* fx-deskmotion2: the animation starts from the frame on the screen.
+         * The window's own change (the exposure behind a minimised window,
+         * the repaint at a new size) is held here at its first frame and
+         * composed in slices over the band frames (compositor.c reveal_*),
+         * so it never delays them; reveal_armed until that first frame. */
+        struct desk_damage reveal;
+        int reveal_armed;
     } animation;
     uint8_t keys[513];
     uint32_t buttons, routed_buttons;
@@ -772,6 +784,7 @@ struct desktop {
         int kind; uint64_t start_ns, end_ns, last_end_ns, frames, composite_ns, present_ns, frame_max_ns,
             interval_max_ns, input_lag_max_ns, requests, engine_ops, lfb_bytes, scene_px;
         uint64_t move_ns, expose_ns, damage_ns, flush_ns, replay_bytes, lag_sum_ns;   /* fx-deskmotion */
+        uint64_t marker_wait_ns, marked_copies;   /* fx-deskmotion2 */
     } interaction;
     struct desk_client clients[DESK_CLIENTS];
     /* fx-bc-w32q round 4: the connections' transmit rings. A connection
@@ -995,6 +1008,15 @@ struct desktop {
     int32_t cursor_x, cursor_y;
     /* Clean moves copy pixels visible at both endpoints; other exposure is damage. */
     int copy_pending, copy_client;
+    /* fx-deskmotion2: EXA markers (abi.h CIUKI_ACCEL_COPY_MARK/WAIT_MARKER).
+     * accel_markers: 0 not known yet, 1 the kernel returned a marker, -1 it
+     * completed the copy itself (an older kernel or another driver): never
+     * an early copy then. copy_marking: screen_copy queues marked copies;
+     * frame_marker: the last marker not waited for; marker_start_ns and
+     * marker_px time the engine when the wait finds it still copying. */
+    int accel_markers, copy_marking;
+    uint32_t frame_marker;
+    uint64_t marker_start_ns, marker_px;
     struct ciuki_rect copy_rect;
     /* f2-92: offscreen rows [vram_first, vram_end), their surface caches,
      * the next window stability check and an engine lost while in use. */
@@ -1353,6 +1375,10 @@ void desk_animate_open(struct desktop *, int index);    /* zoom from the centre,
 void desk_animate_close(struct desktop *, int index);
 int64_t desk_animation_ease(int64_t t);   /* smoothstep in 1/4096 units */
 void desk_animation_tick(struct desktop *);
+void desk_animation_finish(struct desktop *);   /* fx-deskmotion2: end the running animation at once */
+/* fx-deskmotion2: copy the rows an animation still holds (its window's own
+ * repaint, composed in slices) from `shown` into `frame`; the pixels copied. */
+uint64_t desk_animation_held_restore(const struct desktop *, uint32_t *frame, const uint32_t *shown);
 void desk_move(struct desktop *, int index, int32_t x, int32_t y);
 void desk_resize(struct desktop *, int index, struct desk_box frame);
 enum { DESK_DISPLAY_NO_FRAME, DESK_DISPLAY_COMPLETE_FRAME, DESK_DISPLAY_PREVIEW_FRAME };

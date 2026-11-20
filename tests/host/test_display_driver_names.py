@@ -43,10 +43,14 @@ PRIVATE_DRIVER='src/kernel/drivers/video/s3savage/'
 NON_DISPLAY_FILES=(
     'src/kernel/include/ciuki/ac97.h',          # audio: AC97 controller quirks
     'src/kernel/include/ciuki/audio_backend.h', # audio: PCI audio backends
+    'apps/desktop/about_facts.h',               # processor identification (CPUID vendor and family names in About)
 )
 # These exact lines are allowed, not all occurrences of a chip substring or an
 # entire generic file: declarative registration and non-display identity.
 EXACT={
+    'sdk/netsurf/port/js_fetch.c': {  # Fetch forbidden request headers (the HTTP 'Via' header, not the chip vendor)
+        '"origin", "referer", "set-cookie", "te", "trailer", "transfer-encoding", "upgrade", "via",',
+    },
     'src/kernel/drivers/video/registry.c': {
         'extern const struct display_driver mach64_driver; /* declarative registration */',
         'extern const struct display_driver rage128_driver; /* declarative registration */',

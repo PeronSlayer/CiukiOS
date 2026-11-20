@@ -372,8 +372,13 @@ int gdi_dib_copy_prepare(struct gdi_dib_copy *c, struct w32_dib *d, int dx,
                              .dh = dh, .sx = sx, .sy = sy, .sw = sw, .sh = sh};
   c->mask = pixel_mask(d);
   if (s->bpp <= 8) {
+    /* fx-ddraw8b: an unstretched copy between indexed DIBs with the same
+     * colour table keeps the indices in every stretch mode (Wine 10.0
+     * win32u/dibdrv/bitblt.c dibdrv_PutImage: matching_color_info and no
+     * stretch copy the bits; nulldrv_StretchBlt and StretchDIBits end
+     * there), so a duplicate palette entry is not folded into the first. */
     int same_index = s->bpp == d->bpp && s->color_count == d->color_count &&
-                     mode == COLORONCOLOR;
+                     (mode == COLORONCOLOR || (sw == dw && sh == dh));
     for (unsigned k = 0; same_index && k < s->color_count; k++)
       if (s->colors[k] != d->colors[k])
         same_index = 0;

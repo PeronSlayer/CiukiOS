@@ -317,6 +317,18 @@ def main() -> int:
         run(["clang", *CFLAGS, *radeon_recipe["flags"](), *radeon_recipe["includes"](), "-c", str(c), "-o", str(o)])
         radeon_objs.append(o)
     objs.append(radeon_recipe["combine"](run, radeon_objs, OBJ / "radeon_dri1.o"))
+    # fx-mesanv stage 2: the Linux v3.3 nouveau DRM (NV04-NV2x 3D path, TTM,
+    # drm_gem/drm_mm/drm_hashtab/drm_global, lib/rbtree), unmodified, over
+    # drivers/video/nv2d/mesa (port.c, excluded.c, device.c); one object
+    # exporting only the nv_mesa_* seam. The platform is nv2d/mesa_platform.c.
+    nouveau_recipe = runpy.run_path(str(SRC / "drivers/video/nv2d/mesa/build.py"))
+    nouveau_objs = []
+    for c in nouveau_recipe["sources"]():
+        o = OBJ / ("nouveau_drm_" + c.parent.name + "_" + c.stem + ".o")
+        run(["clang", *CFLAGS, *nouveau_recipe["flags"](c), *nouveau_recipe["includes"](), "-c", str(c), "-o", str(o)])
+        nouveau_objs.append(o)
+    objs.append(nouveau_recipe["combine"](run, nouveau_objs, OBJ / "nouveau_drm.o"))
+
     # fx-gap61 (G5): the Linux v6.2 tdfx DRM module (tdfx_drv.c), unmodified,
     # over drivers/video/tdfx/linux/mesa_linux.c; one object exporting only
     # tdfx_linux_*. The command-FIFO verifier is drivers/video/tdfx/mesa_drm.c.
@@ -352,10 +364,11 @@ def main() -> int:
     # fx-s3virge: the X.Org S3 ViRGE DDX and the shared X server service layer
     # (drivers/video/xddx), compiled with the kernel's code-generation flags
     # into one object that exports only the driver's port interface.
+    # fx-gap61 (mach64ddx): xf86-video-mach64 6.9.7 the same way (m64_port_*).
     # fx-gap61 (tdfxddx): the X.Org 3dfx DDX (xf86-video-tdfx 1.5.0) on the
     # same layer, exporting only tdfx_port_*.
     for recipe_path in ("drivers/video/s3virge/build.py", "drivers/video/vesa/build.py", "drivers/video/s3savage/build.py",
-                        "drivers/video/tdfx/build.py"):
+                        "drivers/video/mach64/build.py", "drivers/video/tdfx/build.py"):
         recipe = runpy.run_path(str(SRC / recipe_path))
         family = Path(recipe_path).parent.name
         port_objs = []
@@ -386,7 +399,7 @@ def main() -> int:
                         "intel2d/intel3d_probe.c", "intel2d/intel3d_owner.c", "unichrome/engine.c", "unichrome/driver.c", "unichrome/unichrome3d.c", "unichrome/unichrome3d_state.c",
                         "unichrome/unichrome3d_backend.c", "unichrome/unichrome3d_probe.c", "unichrome/unichrome3d_owner.c", "unichrome/mesa_drm.c", "unichrome/mesa_owner.c", "sis/engine.c",
                         "sis/cursor.c", "sis/register.c", "sis/mesa_drm.c", "sis/mesa_owner.c", "sis/sis3d.c", "sis/sis3d_owner.c", "vmwaresvga/engine.c", "vmwaresvga/driver.c", "vmwaresvga/io.c",
-                        "vmwaresvga/vmwaresvga3d.c", "vmwaresvga/vmwaresvga3d_owner.c", "mach64/engine.c", "mach64/driver.c", "mach64/mach64_3d.c", "mach64/mach64_3d_owner.c", "mach64/mesa_owner.c", "mach64/mesa_platform.c",
+                        "vmwaresvga/vmwaresvga3d.c", "vmwaresvga/vmwaresvga3d_owner.c", "mach64/engine.c", "mach64/driver.c", "mach64/ddx.c", "mach64/mach64_3d.c", "mach64/mach64_3d_owner.c", "mach64/mesa_owner.c", "mach64/mesa_platform.c",
                         "rage128/driver.c", "rage128/engine.c", "rage128/rage3d.c", "rage128/mesa_drm.c", "rage128/mesa_owner.c", "rage128/mesa_cce.c", "rage128/mesa_platform.c", "cirrus/engine.c", "cirrus/driver.c", "tdfx/driver.c", "tdfx/ddx.c", "tdfx/tdfx3d.c",
                         "tdfx/tdfx3d_experiment.c", "tdfx/tdfx3d_backend.c", "tdfx/tdfx3d_owner.c", "tdfx/tdfx3d_probe.c",
                         "tdfx/mesa_drm.c", "tdfx/mesa_owner.c", "tdfx/mesa_transport.c", "tdfx/mesa_platform.c", "s3legacy/engine.c",
@@ -396,7 +409,7 @@ def main() -> int:
                     [SRC / "drivers/video/xddx" / name for name in ("services.c", "vga_mode.c", "vgahw.c", "resources.c", "dri1.c")] +
                     [SRC / "drivers/video/s3savage" / name for name in ("register.c", "owner.c", "savage3d.c", "savage3d_owner.c", "mesa_drm.c", "platform.c", "engine_ddx.c")] +
                     [SRC / "drivers/video/radeon2d" / name for name in ("engine.c", "cursor.c", "driver.c", "radeon3d.c", "radeon3d_owner.c", "mesa_owner.c", "mesa_platform.c")] +
-                    [SRC / "drivers/video/nv2d" / name for name in ("adapter.c", "engine.c", "hardware.c", "dma_hw.c")] +
+                    [SRC / "drivers/video/nv2d" / name for name in ("adapter.c", "engine.c", "hardware.c", "dma_hw.c", "mesa_owner.c", "mesa_platform.c")] +
                     [SRC / "drivers/video/riva128" / name for name in ("driver.c", "engine.c")] +
                     [SRC / "drivers/video/matrox" / name for name in ("engine.c", "driver.c", "matrox3d.c", "matrox3d_owner.c", "mesa_drm.c", "mesa_owner.c")] +
                     [SRC / "drivers/video/trident" / name for name in ("engine.c", "driver.c")] +

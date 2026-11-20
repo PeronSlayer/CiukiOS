@@ -206,6 +206,16 @@ provider work. A zero pack count does not justify dropping this laptop.
 | CiukiOS result | Commands | Evidence | Remaining |
 | --- | --- | --- | --- |
 | f2-114, `mach64`, ATI Mach64 / Rage Mobility, [port details](mach64-2d.md) | F/C/Y at RGB565/XRGB8888; legacy 32x32 cursor when a separate page is available; I awaits part C | Host fake-register traces and swdib goldens; generic DM9 wired, current firmware mode preserved | Lead integration and E500 physical qualification; no hardware claim |
+| fx-gap61 mach64ddx/mach64ddx2, `mach64`, xf86-video-mach64 6.9.7 DDX, [port details](mach64-ddx-port.md) | F/C/Y + 8x8 pattern, 64x64 cursor, DPMS on the firmware's kept mode; native application/DOS modes 0x101/0x111/0x114 through the mode provider | Host register model (E500-like Mobility, LT Pro, XL, Rage Pro, Rage IIc, tail-MMIO 264VT-B), 77 golden digests native and soft-float, driver.c fixture with registry/fbdev | E500 physical qualification |
+
+**Whitelist amendment (lead decision 2026-11-20, fx-gap61 mach64ddx2).** The
+Mach64 whitelist is now every id of upstream xf86-video-mach64 6.9.7
+`Mach64PciChipsets`/`mach64_device_match` (34 ids, GX/CX through Rage
+Mobility, including the LT Pro `4c42 4c44 4c49 4c50 4c51` and the Rage XL
+`474c 474d 474e 474f 4752 4753`), with upstream's quirks
+([mach64-ddx-port.md](mach64-ddx-port.md) "Chips"). This supersedes the
+f2-114 restriction "broader Mach64 extensions only with their own accepted
+whitelist" for this driver; the E500 stays the required target.
 
 ### ATI Rage 128 / Rage 128 Pro — choose H
 

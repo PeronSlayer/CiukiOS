@@ -229,7 +229,78 @@ static HANDLE dib_to_section(const struct u32_graphics *g, const uint8_t *dib,
   }
   return (HANDLE)(uintptr_t)section;
 }
-static HANDLE dib_to_bitmap(const uint8_t *dib, DWORD size, DWORD bits_off, UINT flags) {
+/* fx-ddraw8b: LoadImage(IMAGE_BITMAP) with a requested size, as Wine 10.0
+ * dlls/user32/cursoricon.c BITMAP_Load: the bitmap is created at
+ * desiredx x desiredy (a zero keeps the file's own dimension; a top-down
+ * DIB stays top-down) - a DIB section in the file's format with
+ * biCompression = BI_RGB for LR_CREATEDIBSECTION, otherwise a monochrome
+ * bitmap for a black/white 1-bpp DIB (is_dib_monochrome) or a
+ * display-compatible one (create_color_bitmap) - and the file's pixels are
+ * drawn into it with StretchDIBits, in HALFTONE stretch mode above 1 bpp.
+ * Microsoft LoadImage: cx/cy "the width/height, in pixels, of the icon or
+ * cursor"... "If this parameter is zero ... uses the actual resource width"
+ * (for IMAGE_BITMAP the same parameters stretch the image). */
+#define U32_HALFTONE 4
+static BOOL dib_monochrome(const uint8_t *dib, const struct dib_layout *d) {
+  if (d->bpp != 1 || d->colors == 1)
+    return 0;
+  const uint8_t *c = dib + d->table;
+  unsigned e = d->entry;
+  return !c[0] && !c[1] && !c[2] && (e == 3 || !c[3]) && c[e] == 0xff &&
+         c[e + 1] == 0xff && c[e + 2] == 0xff && (e == 3 || !c[e + 3]);
+}
+static HANDLE dib_resampled(const struct u32_graphics *g, const uint8_t *dib,
+                            const struct dib_layout *d, uint32_t at, UINT flags,
+                            int cx, int cy) {
+  if (cx < 0 || cy < 0 || cx > 8192 || cy > 8192)
+    return (HANDLE)(uintptr_t)u32_fail(87);
+  if (!g->stretch_dib_bits || !g->select || !g->delete_object)
+    return (HANDLE)(uintptr_t)u32_fail(120);
+  int w = cx ? cx : (int)d->width, h = cy ? cy : (int)d->height;
+  DWORD bitmap = 0;
+  if (flags & U32_LR_CREATEDIBSECTION) {
+    uint8_t info[124 + 12 + 256 * 4];
+    if (!g->dib_section || d->offset > sizeof(info))
+      return (HANDLE)(uintptr_t)u32_fail(120);
+    w32_copy(info, dib, d->offset);
+    if (d->header == 12) {
+      w32_put16(info + 4, (uint16_t)w);
+      w32_put16(info + 6, (uint16_t)h);
+    } else {
+      w32_put32(info + 4, (DWORD)w);
+      w32_put32(info + 8, d->top_down ? (DWORD)-h : (DWORD)h);
+      w32_put32(info + 16, d->compression == 3 ? 3u : 0u); /* "DIBSection can't be compressed" */
+      w32_put32(info + 20, 0);
+    }
+    void *bits = 0;
+    bitmap = g->dib_section(0, info, 0, &bits, 0, 0);
+  } else if (dib_monochrome(dib, d)) {
+    bitmap = g->create_bitmap ? g->create_bitmap(w, h, 1, 1, 0) : 0;
+  } else if (g->compatible_bitmap) {
+    DWORD screen = g->display_dc ? g->display_dc() : g->memory_dc(0);
+    bitmap = screen ? g->compatible_bitmap(screen, w, h) : 0;
+    if (screen)
+      g->delete_dc(screen);
+  }
+  if (!bitmap)
+    return (HANDLE)(uintptr_t)u32_fail(8);
+  DWORD dc = g->memory_dc(0);
+  if (!dc) {
+    g->delete_object(bitmap);
+    return (HANDLE)(uintptr_t)u32_fail(8);
+  }
+  DWORD old = g->select(dc, bitmap);
+  if (d->bpp > 1 && g->stretch_mode)
+    g->stretch_mode(dc, U32_HALFTONE);
+  /* Wine draws and returns the bitmap whatever StretchDIBits answers. */
+  g->stretch_dib_bits(dc, 0, 0, w, h, 0, 0, (int)d->width, (int)d->height,
+                      dib + at, dib, 0, 0xcc0020u);
+  g->select(dc, old);
+  g->delete_dc(dc);
+  return (HANDLE)(uintptr_t)bitmap;
+}
+static HANDLE dib_to_bitmap(const uint8_t *dib, DWORD size, DWORD bits_off, UINT flags,
+                            int cx, int cy) {
   struct dib_layout d;
   uint32_t at, rle;
   if (!bmp_dib_admit(dib, size, bits_off, &d, &at, &rle))
@@ -237,6 +308,19 @@ static HANDLE dib_to_bitmap(const uint8_t *dib, DWORD size, DWORD bits_off, UINT
   const struct u32_graphics *g = u32_graphics();
   if (!g || !g->dib_bitmap || !g->memory_dc)
     return (HANDLE)(uintptr_t)u32_fail(120);
+  if ((cx && (DWORD)cx != d.width) || (cy && (DWORD)cy != d.height)) {
+    if (!rle || d.image_bytes)
+      return dib_resampled(g, dib, &d, at, flags, cx, cy);
+    /* GDI wants biSizeImage for RLE; some encoders leave it zero. */
+    uint8_t *copy = u32_alloc(size);
+    if (!copy) return (HANDLE)(uintptr_t)u32_fail(8);
+    w32_copy(copy, dib, size);
+    w32_put32(copy + 20, rle);
+    d.image_bytes = rle;
+    HANDLE h = dib_resampled(g, copy, &d, at, flags, cx, cy);
+    u32_free(copy);
+    return h;
+  }
   if (flags & U32_LR_CREATEDIBSECTION) {
     if (!rle || d.image_bytes)
       return dib_to_section(g, dib, &d, at);
@@ -274,18 +358,19 @@ HANDLE W32API LoadBitmapA(HINSTANCE instance, const char *name) {
   const uint8_t *dib = u32_resource(instance, name, 2, &size);
   if (!dib)
     return (HANDLE)(uintptr_t)u32_fail(1814);
-  return dib_to_bitmap(dib, size, 0, 0);
+  return dib_to_bitmap(dib, size, 0, 0, 0, 0);
 }
-static HANDLE resource_bitmap(HINSTANCE instance, const char *name, UINT flags) {
+static HANDLE resource_bitmap(HINSTANCE instance, const char *name, UINT flags,
+                              int cx, int cy) {
   if (!instance)
     return (HANDLE)(uintptr_t)u32_fail(1814);
   DWORD size = 0;
   const uint8_t *dib = u32_resource(instance, name, 2, &size);
   if (!dib)
     return (HANDLE)(uintptr_t)u32_fail(1814);
-  return dib_to_bitmap(dib, size, 0, flags);
+  return dib_to_bitmap(dib, size, 0, flags, cx, cy);
 }
-static HANDLE bitmap_file(const char *path, UINT flags) {
+static HANDLE bitmap_file(const char *path, UINT flags, int cx, int cy) {
   HANDLE file = CreateFileA(path, 0x80000000u, 1, 0, 3, 0, 0);
   if (!file || file == (HANDLE)(intptr_t)-1)
     return (HANDLE)(uintptr_t)u32_fail(2);
@@ -316,7 +401,7 @@ static HANDLE bitmap_file(const char *path, UINT flags) {
     /* Realign the DIB that follows the 14-byte file header. */
     for (DWORD i = BMP_FILE_HEADER; i < n; i++)
       data[i - BMP_FILE_HEADER] = data[i];
-    h = dib_to_bitmap(data, dib_bytes, bits_off, flags);
+    h = dib_to_bitmap(data, dib_bytes, bits_off, flags, cx, cy);
   }
   else
     u32_fail(13);
@@ -326,12 +411,13 @@ static HANDLE bitmap_file(const char *path, UINT flags) {
 HANDLE W32API LoadImageA(HINSTANCE instance, const char *name, UINT type,
                          int cx, int cy, UINT flags) {
   U32_GUARD;
-  /* CUR/ANI files are resampled by the bounded cursor core; other requested
-   * sizes are not resampled (W21). */
+  /* CUR/ANI files are resampled by the bounded cursor core; bitmaps with a
+   * requested size are stretched as Wine's BITMAP_Load does (fx-ddraw8b). */
   if (type == 0)
-    return flags & 0x10 ? bitmap_file(name, flags)
-           : flags & U32_LR_CREATEDIBSECTION ? resource_bitmap(instance, name, flags)
-                                             : LoadBitmapA(instance, name);
+    return flags & 0x10 ? bitmap_file(name, flags, cx, cy)
+           : (flags & U32_LR_CREATEDIBSECTION) || cx || cy
+               ? resource_bitmap(instance, name, flags, cx, cy)
+               : LoadBitmapA(instance, name);
   if ((flags & 0x10) && type==2) return u32_cursor_file(name,cx,cy,flags);
   if (flags & 0x10)
     return (HANDLE)(uintptr_t)u32_fail(120);

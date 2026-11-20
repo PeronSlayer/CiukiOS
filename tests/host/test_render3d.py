@@ -371,7 +371,7 @@ class RenderTests(unittest.TestCase):
             'vmwaresvga': 'R3D_UNQUALIFIED',
             'i740': 'R3D_NOT_IMPLEMENTED',
             'riva128': 'R3D_NOT_IMPLEMENTED',
-            'nv2d': 'R3D_SOFTWARE_ONLY',
+            'nv2d': 'R3D_UNQUALIFIED',
             'trident': 'R3D_NOT_IMPLEMENTED',
         }
         expected=set(status)
@@ -384,6 +384,7 @@ class RenderTests(unittest.TestCase):
             'i810': 'i8103d_backend',
             'unichrome': 'uc3d_backend',
             'rage128': 'r1283d_backend',
+            'nv2d': 'render3d_nouveau_backend',  # fx-mesanv: DRM-only, admits after the hardware probe
         }
         found=set()
         for folder in expected:

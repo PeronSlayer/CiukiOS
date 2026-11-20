@@ -258,6 +258,8 @@ int main(int argc,char **argv)
             d->sh.icon_selected=0; hover(d,(int32_t)W/2,(int32_t)H/2);
         }
     }
+    /* fx-deskmotion2: the settled screen, not the first frame of a window's zoom. */
+    desk_animation_finish(d);
     desk_composite(d,(struct desk_box){0,0,(int32_t)W,(int32_t)H});
     f=fopen(argv[2],"wb"); assert(f && fwrite(d->pixels,4,(size_t)W*H,f)==(size_t)W*H && !fclose(f));
     assert(guarded[0]==0xfeedface && guarded[(size_t)W*H+1]==0xfeedface);

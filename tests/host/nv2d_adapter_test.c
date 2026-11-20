@@ -12,6 +12,15 @@ int nv2d_fixture_init(struct nv2d *,const struct nv2d_io *,const struct fb_devic
                       uint16_t,uint32_t,volatile uint8_t *);
 #define nv2d_engine_init nv2d_fixture_init
 #include "../../src/kernel/drivers/video/nv2d/adapter.c"
+/* fx-mesanv stage 2: the descriptor names the DRM-only nouveau backend of
+ * nv2d/mesa_platform.c; this fixture links its unqualified state (no hardware
+ * probe ran: no native features, every attachment declined). */
+static bool nouveau_unqualified_check(void *d,uint32_t g) { (void)d; (void)g; return false; }
+static int nouveau_declined(struct render3d_service *s,const struct render3d_host *h,uint32_t g)
+{ (void)s; (void)h; (void)g; return -ENODEV; }
+static const struct render3d_backend nouveau_unqualified={.features=0,.qualified=nouveau_unqualified_check,
+                                                          .attach=nouveau_declined};
+const struct render3d_backend *render3d_nouveau_backend(void) { return &nouveau_unqualified; }
 #undef nv2d_engine_init
 #define NV2D_ADAPTER_FIXTURE
 #include "nv2d_fixture.h"

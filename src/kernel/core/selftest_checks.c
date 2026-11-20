@@ -327,9 +327,27 @@ static bool report3d_scheduled(void)
  * diagnostic) and the qualification waits for the desktop's first frame; a run that is
  * not scheduled within this grace never will be on this start. */
 #define SCHEDULE_GRACE_MS 15000u
+/* A driver may own the 3D qualification of its device through the optional
+ * display_driver.qualify_3d hook (-ENOSYS: not applicable, the generic
+ * render3d report applies). Returns true when the hook handled the check. */
+static bool driver_3d_probe(struct selftest_result *r)
+{
+    const struct display_driver *d = display_driver_bound();
+    const struct pci_func *p = display_driver_owner();
+    const struct fb_device *fb = fbdev_get();
+    if (!d || !d->qualify_3d || !p || !fb || !fb->present) return false;
+    int e = d->qualify_3d(p, fb);
+    if (e == -ENOSYS) return false;
+    selftest_figures(r, "nouveau_probe=%d pci=%04x:%04x", e, p->vendor, p->device);
+    if (!e) pass(r);
+    else if (e == -ENODEV || e == -EOPNOTSUPP) skip(r, "no_3d_backend");
+    else fail(r, "nouveau_probe");
+    return true;
+}
 CHECK(check_3d)
 {
     UNUSED;
+    if (driver_3d_probe(r)) return;
     if (!render3d_qualification_report) { skip(r, "not_built"); return; }
     render3d_qualification_report(&report3d);
     if (!report3d.present) { skip(r, "no_3d_backend"); return; }

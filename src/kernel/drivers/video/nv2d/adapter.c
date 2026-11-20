@@ -10,12 +10,16 @@
 #include "matches.h"
 
 #include "../render3d.h"
-/* f7-26: nouveau_vieux requires channel/PGRAPH context machinery absent
- * from this 2D PIO owner. No source-proven complete 3D PIO lifecycle yet:
- * docs/design/f7-family-nvidia-nv04-nv20.md. Potential values describe the
- * broader 2D match table, never application caps. No probe/provider hook. */
+/* fx-mesanv stage 2: hardware 3D is the complete Linux v3.3 nouveau DRM
+ * port (mesa/, mesa_owner.c, mesa_platform.c) for NV04-NV2x, behind a
+ * DRM-only backend that admits nothing until this boot's hardware probe
+ * (self-test check display.nouveau_port) passed; until then, and on NV3x+,
+ * OpenGL keeps the software provider (f7-26). Potential values describe the
+ * broader 2D match table, never application caps. */
+const struct render3d_backend *render3d_nouveau_backend(void);
 static const struct render3d_family render_family = {
-    .status=R3D_SOFTWARE_ONLY, .potential_units=4, .potential_texture_size=4096
+    .status=R3D_UNQUALIFIED, .potential_units=4, .potential_texture_size=4096,
+    .backend=render3d_nouveau_backend
 };
 
 /* f2-104 amendment 1 approves NV4-NV2x PIO; f2-105 amendment 1
@@ -28,7 +32,7 @@ static volatile uint8_t *registers, *tail_mapping;
 static void *register_window, *tail_window;
 static int register_claim=-1, tail_claim=-1;
 static gen_t register_generation, tail_generation;
-static uint32_t register_phys, tail_phys, tail_bytes;
+static uint32_t register_phys, tail_phys, tail_bytes, active_vram;
 static struct fb_device activation_fb;
 static bool persisted, blocked, diagnostic_marker;
 static struct vfs *diagnostic_vfs;
@@ -200,11 +204,56 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
     if (!safe_extent(tail_phys,tail_bytes) ||
         map_claim(tail_phys,tail_bytes,"nv2d-vram",&tail_claim,
                   &tail_generation,&tail_window,&tail_mapping)) { declined="vram_claim_failed"; return NULL; }
+    active_vram=vram;
     int e=fbdev_accel_probe(f,activate_probe,&vram);
     report_pending=true;
     if (e) { declined=engine.reason ? engine.reason : "activation_failed"; return NULL; }
     return &engine.ops;
 }
+static void quarantine(const char *reason);
+/* fx-mesanv stage 2: the nouveau port's view of this owner (mesa_platform.c). */
+struct nv2d_mesa_view { struct nv2d *engine; struct fb_device fb; uint32_t bar0, bar1, bar1_bytes, vram_bytes; uint16_t device; };
+int nv2d_mesa_view(struct nv2d_mesa_view *v)
+{
+    const struct pci_func *p=display_driver_owner();
+    if (!v || !p || !engine.active || engine.quarantined || !io_valid(NULL)) return -ENODEV;
+    *v=(struct nv2d_mesa_view){.engine=&engine,.fb=activation_fb,.bar0=register_phys,.bar1=activation_fb.phys,
+        .bar1_bytes=g_boot.display.vram_bytes,.vram_bytes=active_vram,.device=engine.device};
+    return 0;
+}
+/* Hand-off: the owner's own stop path (idle proof, cursor hidden, inactive). */
+int nv2d_mesa_stop(void)
+{
+    if (!engine.active || engine.quarantined || !engine.ops.stop) return -ENODEV;
+    engine.ops.stop(&engine);
+    return engine.active || !engine.cpu_safe ? -EIO : 0;
+}
+/* Take-back after nouveau_unload: setup and DM9 comparison again. */
+int nv2d_mesa_restart(void)
+{
+    if (engine.active || !engine.cpu_safe || !io_valid(NULL)) return -EBUSY;
+    uint32_t vram=active_vram;
+    int e=fbdev_accel_probe(&activation_fb,activate_probe,&vram);
+    report_pending=true;
+    if (e) quarantine("nouveau_takeback_failed");
+    return e;
+}
+/* The port's VRAM heap mapping: one BAR1 claim, pinned for the boot. */
+static int heap_claim=-1;
+static gen_t heap_generation;
+static void *heap_window;
+static volatile uint8_t *heap_mapping;
+static uint32_t heap_phys, heap_bytes;
+volatile uint8_t *nv2d_mesa_heap(uint32_t first, uint32_t bytes)
+{
+    if (heap_mapping) return heap_phys==activation_fb.phys+first && heap_bytes==bytes ? heap_mapping : NULL;
+    if (!bytes || first<activation_fb.size || (uint64_t)first+bytes>active_vram-tail_bytes ||
+        !safe_extent(activation_fb.phys+first,bytes)) return NULL;
+    heap_phys=activation_fb.phys+first; heap_bytes=bytes;
+    if (map_claim(heap_phys,bytes,"nouveau-heap",&heap_claim,&heap_generation,&heap_window,&heap_mapping)) return NULL;
+    return heap_mapping;
+}
+
 static const struct accel_ops *fallback(void)
 {
     if (!engine.touched) return NULL;
@@ -333,11 +382,20 @@ static int selftest(uint64_t deadline, void (*line)(void *, const char *), void 
     if (line) line(ctx,e ? "Native comparison failed/refused; no software replay" : "Native FILL/COPY/PATTERN/WRITE and cursor readback passed");
     return e;
 }
+/* fx-mesanv stage 2: on an NV04-NV2x board the 3D qualification is the
+ * hardware probe of the nouveau port (the only path that admits the DRM
+ * driver for this boot); other boards use the generic report. */
+int nv2d_mesa_probe(uint32_t generation) __attribute__((weak)); /* absent from host fixtures */
+static int qualify_3d(const struct pci_func *p,const struct fb_device *fb)
+{
+    if(!nv2d_mesa_probe||p->device<0x0020||p->device>=0x0300) return -ENOSYS;
+    return nv2d_mesa_probe(fb->generation);
+}
 const struct display_driver nv2d_driver={
     .render3d=&render_family,
     .id="nv2d",.attempt_files={"C:/system/settings/nv2d%04x.cfg"},.name="NVIDIA TNT-GeForce6",.matches=nv2d_matches,
     .match_count=ARRAY_SIZE(nv2d_matches),.framebuffer_bar=1,.probe=probe,.eligible=eligible,
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end,
     .attempt_failed=attempt_failed,.record=record,.quarantine=quarantine,.summary=summary,
-    .snapshot=snapshot,.check_begin=check_begin,.selftest=selftest,.cursor_test=cursor_test
+    .snapshot=snapshot,.check_begin=check_begin,.selftest=selftest,.cursor_test=cursor_test,.qualify_3d=qualify_3d
 };

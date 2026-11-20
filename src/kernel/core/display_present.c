@@ -83,6 +83,19 @@ static struct ciuki_present_gamma gamma;
 static uint32_t index_identity[256];
 static int palette_result=1; /* last DAC load result of this lease (1: none) */
 extern int biosvm_video_palette(unsigned, unsigned, const uint8_t *) __attribute__((weak));
+/* fx-ddraw8b: the route of the DAC load (display.c): the native provider's
+ * registers for a lease it set, VBE 4F09h for a BIOS lease. Weak: the host
+ * lease harnesses link no display.c and keep the VBE route. */
+#pragma weak display_present_palette
+/* fx-ddraw8b: one DAC loader at a time. A SetEntries that arrives while a
+ * load runs only widens the dirty range; the running loader takes it on its
+ * next pass, from the current table. Loads therefore reach the DAC in
+ * update order, the last table always reaches it (round 1 left two
+ * concurrent callers free to load out of order), and a burst of calls
+ * collapses into fewer loads. Under lease_lock. */
+static unsigned dac_dirty_first=256, dac_dirty_end;
+static bool dac_loading;
+static uint32_t dac_loads; /* DAC loads of this lease (host model, records) */
 static bool lease_indexed(const struct ciuki_present_surface *s, const struct fb_device *f)
 {
     return s->format==CIUKI_PRESENT_INDEX8 && f->bpp==8;
@@ -389,8 +402,12 @@ static int revoke(uint32_t expected_token, uint32_t expected_generation, uint32_
     uint32_t pid=desktop_pid, key=token;
     uint16_t mode=saved_mode;
     struct present_record summary=record;
+    uint32_t dac_total=dac_loads; int dac_result=palette_result;
     kmutex_unlock(&lease_lock);
     if (summary.frames && retiring) present_log(&summary,"revoke",false);
+    /* fx-ddraw8b: how many DAC loads the indexed lease cost (coalesced). */
+    if (dac_total && retiring)
+        klog("[display] present_lease=palette-summary token=%u loads=%u result=%d",key,dac_total,dac_result);
     flip_stop("revoke"); /* fx-hlplay round 4: row 0 before the desktop's mode */
     struct process *d=proc_find(pid);
     uint32_t current_desktop=supervisor_desktop_pid();
@@ -576,6 +593,7 @@ static int grant(struct process *d, struct ciuki_w32_display_args *a)
             gamma.red[i]=gamma.green[i]=gamma.blue[i]=(uint16_t)(i*257);
         }
         palette_result=1;
+        dac_dirty_first=256; dac_dirty_end=0; dac_loads=0; dac_loading=false;
         active=true;
         if (lease_perf_begin) lease_perf_begin(holder,desktop_pid,token,fb_generation);
         a->token=token; a->generation=fb_generation; a->scale=scale; a->surface=leased;
@@ -1142,34 +1160,54 @@ uint32_t w32_display_call(struct proc_thread *t, struct ciuki_w32_display_args *
         if (!e) e=copy_from_user(P2V(op.page),a->address,bytes);
         kmutex_lock(&lease_lock);
         if (!e && (!valid(p,a) || frame_running)) e=frame_running ? -EBUSY : -EACCES;
-        bool indexed=false;
-        unsigned dac_first=0, dac_count=256;
+        bool indexed=false, loader=false;
         uint8_t *dac=op.page ? (uint8_t *)P2V(op.page)+2048 : 0; /* B,G,R,0 x 256 after the user bytes */
         if (!e) {
+            unsigned first=0, count=256;
             if (a->action==W32_DISPLAY_GAMMA) memcpy(&gamma,P2V(op.page),sizeof(gamma));
-            else { cvp_palette_update(palette,a->first,a->count,P2V(op.page)); dac_first=a->first; dac_count=a->count; }
+            else { cvp_palette_update(palette,a->first,a->count,P2V(op.page)); first=a->first; count=a->count; }
             indexed=lease_indexed(&layout,fbdev_get());
             /* fx-ddraw8: an indexed scanout shows a palette change through
              * the DAC; its pixels (the indices) do not change. */
             if (!indexed) whole_frame=true; /* every visible pixel may change */
-            for (unsigned i=0;indexed && i<dac_count;i++) {
+            else {
+                if (first<dac_dirty_first) dac_dirty_first=first;
+                if (first+count>dac_dirty_end) dac_dirty_end=first+count;
+                loader=!dac_loading;
+                if (loader) dac_loading=true;
+            }
+        }
+        uint32_t lease_token=token;
+        /* fx-ddraw8b: the loader drains the dirty range, one load per pass,
+         * each from the current table with the current gamma. */
+        while (loader) {
+            /* A later grant owns the loader state (and resets it). */
+            if (token!=lease_token || !active) break;
+            if (dac_dirty_first>=dac_dirty_end) { dac_loading=false; break; }
+            unsigned dac_first=dac_dirty_first, dac_count=dac_dirty_end-dac_dirty_first;
+            dac_dirty_first=256; dac_dirty_end=0;
+            for (unsigned i=0;i<dac_count;i++) {
                 uint32_t v=palette[dac_first+i];
                 dac[i*4]=(uint8_t)(gamma.blue[v&255]>>8); dac[i*4+1]=(uint8_t)(gamma.green[(v>>8)&255]>>8);
                 dac[i*4+2]=(uint8_t)(gamma.red[(v>>16)&255]>>8); dac[i*4+3]=0;
             }
-        }
-        uint32_t lease_token=token;
-        kmutex_unlock(&lease_lock);
-        if (indexed) {
-            int loaded=biosvm_video_palette ? biosvm_video_palette(dac_first,dac_count,dac) : -ENOSYS;
+            kmutex_unlock(&lease_lock);
+            const char *route="vbe-4f09";
+            int loaded=display_present_palette ? display_present_palette(dac_first,dac_count,dac,&route)
+                : biosvm_video_palette ? biosvm_video_palette(dac_first,dac_count,dac) : -ENOSYS;
             kmutex_lock(&lease_lock);
             bool report=token==lease_token && loaded!=palette_result;
+            if (token==lease_token) dac_loads++;
             if (report) palette_result=loaded;
-            kmutex_unlock(&lease_lock);
-            /* One record per lease and outcome: first load, then changes. */
-            if (report) klog("[display] present_lease=palette token=%u path=vbe-4f09 first=%u count=%u result=%d",
-                lease_token,dac_first,dac_count,loaded);
+            if (report) {
+                /* One record per lease and outcome: first load, then changes. */
+                kmutex_unlock(&lease_lock);
+                klog("[display] present_lease=palette token=%u path=%s first=%u count=%u result=%d",
+                    lease_token,route,dac_first,dac_count,loaded);
+                kmutex_lock(&lease_lock);
+            }
         }
+        kmutex_unlock(&lease_lock);
         t->cleanup=0; t->operation=0; frame_cleanup(&op);
     } else e=-EINVAL;
     a->error=e<0 ? (uint32_t)-e : 0; a->result=!e;
