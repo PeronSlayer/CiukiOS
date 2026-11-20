@@ -26,12 +26,23 @@ static inline int bmp_file_frame(const uint8_t *f, uint32_t n, uint32_t *dib_byt
 /* Admit a packed DIB for bitmap creation. *bits receives the pixel offset.
  * RLE streams must lie inside the data; the stream length is biSizeImage,
  * or everything after the pixel offset when a writer left it zero (the
- * caller then supplies the length through *rle_bytes). */
+ * caller then supplies the length through *rle_bytes).
+ * fx-gworms: no side limit of its own. Team17's DXMfc.dll (Worms
+ * Armageddon) loads its font sheets with LoadImage(LR_LOADFROMFILE |
+ * LR_CREATEDIBSECTION); BigFont.bmp is 32x5120 and a 4096-pixel cap here
+ * refused it: CDxFont::Create ignored the failure, built zero-width glyph
+ * sprites, _reBitmapCreate refused them and _reBitmapGetWritePtr read the
+ * NULL bitmap (T23 crash DirectX2D.dll+23C7h). Wine 10.0 BITMAP_Load
+ * (dlls/user32/cursoricon.c) and is_valid_dib_format (dlls/win32u/dib.c)
+ * refuse only a non-positive width, a zero height and a stride x height
+ * overflow; Windows 9x bounds bitmaps by bytes (16 MB), not by a side. The
+ * DIB layer's own limits (dib_layout_read) remain, and the pixels must lie
+ * inside the file, so memory stays bounded by the file read. */
 static inline int bmp_dib_admit(const uint8_t *dib, uint32_t size, uint32_t bits_off,
                                 struct dib_layout *d, uint32_t *bits, uint32_t *rle_bytes)
 {
     if (!dib || !dib_layout_read(dib, size, 0, d) || d->compression > 3 ||
-        d->width > 4096 || d->height > 4096 || d->offset > size) return 0;
+        d->offset > size) return 0;
     uint32_t at = bits_off ? bits_off : d->offset;
     if (at < d->table || at > size) return 0;
     *rle_bytes = 0;

@@ -68,5 +68,29 @@ class Bmp(unittest.TestCase):
             code, _ = self.run_tool('cut.bmp', data[:n])
             self.assertIn(code, (0, 1))
 
+    def test_tall_sprite_sheet_admitted(self):
+        # fx-gworms: Worms Armageddon's BigFont.bmp is a 32x5120 8-bpp sheet
+        # that DXMfc.dll loads with LoadImage(LR_LOADFROMFILE|LR_CREATEDIBSECTION).
+        # A 4096-pixel side cap in bmp_dib_admit refused it (T23 crash
+        # DirectX2D.dll+23C7h); Wine 10.0 and Windows 9x have no such cap.
+        # Synthetic file: a cell index in every row, checked against Pillow.
+        import struct
+        def sheet(width, height):
+            palette = b''.join(bytes((i, 255 - i, i // 2, 0)) for i in range(256))
+            pitch = (width + 3) & ~3
+            rows = b''.join(bytes(((y // 32) + x) & 255 for x in range(width)) + b'\0' * (pitch - width)
+                            for y in range(height - 1, -1, -1))
+            header = struct.pack('<IiiHHIIiiII', 40, width, height, 1, 8, 0, len(rows), 2834, 2834, 0, 0)
+            return b'BM' + struct.pack('<IHHI', 14 + 40 + 1024 + len(rows), 0, 0, 14 + 40 + 1024) + header + palette + rows
+        data = sheet(32, 5120)
+        code, lines = self.run_tool('tall.bmp', data)
+        self.assertEqual(code, 0, lines[:1])
+        self.assertEqual(lines[0], '32 5120')
+        got = [tuple(map(int, t.split(','))) for l in lines[1:] for t in l.split()]
+        self.assertEqual(got, list(Image.open(io.BytesIO(data)).convert('RGB').getdata()))
+        # The DIB layer's own side limit (dib_layout_read, 8192) still applies.
+        code, lines = self.run_tool('taller.bmp', sheet(4, 8193))
+        self.assertEqual((code, lines[0]), (1, 'REJECT dib'))
+
 
 if __name__ == '__main__': unittest.main()
