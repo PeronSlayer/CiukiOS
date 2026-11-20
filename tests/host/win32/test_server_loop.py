@@ -14,7 +14,7 @@ class ServerLoopTests(unittest.TestCase):
         cls.binary = out / 'server-loop'
         sources = [ROOT / 'tests/host/win32/server_loop_test.c']
         sources += [ROOT / 'apps/w32srv' / (name + '.c') for name in
-                    ('registry', 'storage', 'defaults', 'directory', 'protocol')]
+                    ('registry', 'storage', 'defaults', 'directory', 'protocol', 'identity')]
         subprocess.run([
             'clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
             '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
