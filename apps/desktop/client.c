@@ -247,9 +247,36 @@ void desk_background(struct desktop *d, int i)
         d->clients[k].order++;
     if (d->sh.bar_order>=order) d->sh.bar_order++;
     d->order++; c->order=order;
-    c->flash=1; c->notice_flash_ns=d->now_ns+500000000ull;
+    desk_notice_attention(d,i);
     desk_v3_restack(d);
     desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height);
+}
+/* fx-instfocus: acc-installers inno2/inno3 (QEMU, 2026-11-20). The AutoPlay
+ * prompt shown behind the logon Welcome window inverted its caption every
+ * 500 ms for as long as it stayed unactivated (c->flash, the FlashWindow
+ * inversion); every repaint of that caption changed the screen, so the
+ * acceptance wizard, which presses a key once the screen has been still for
+ * a few seconds, never pressed Enter on the installer's MessageBox in 1200 s.
+ * Windows refuses such a foreground switch by flashing the taskbar button
+ * ForegroundFlashCount times and leaving it highlighted (FlashWindowEx with
+ * FLASHW_TRAY, not FLASHW_CAPTION); the window's caption stays inactive. */
+void desk_notice_attention(struct desktop *d, int i)
+{
+    if (i<0 || i>=DESK_CLIENTS) return;
+    struct desk_client *c=&d->clients[i];
+    c->tray_flash=1; c->notice_flashes=2*DESK_NOTICE_FLASH_COUNT-2;
+    c->notice_flash_ns=d->now_ns+DESK_NOTICE_FLASH_NS;
+    if (d->shell) desk_damage_add(&d->damage,desk_task_button(d,i),d->width,d->height);
+}
+void desk_notice_attention_tick(struct desktop *d, int i)
+{
+    struct desk_client *c=&d->clients[i];
+    if (!c->window || !c->notice_flash_ns || c->notice_flash_ns==UINT64_MAX || d->now_ns<c->notice_flash_ns) return;
+    if (c->notice_flashes) { c->notice_flashes--; c->tray_flash^=1; }
+    /* The last highlight stays until the user activates the window. */
+    if (!c->notice_flashes) { c->tray_flash=1; c->notice_flash_ns=UINT64_MAX; }
+    else c->notice_flash_ns=d->now_ns+DESK_NOTICE_FLASH_NS;
+    desk_damage_add(&d->damage,desk_task_button(d,i),d->width,d->height);
 }
 /* Review P2-6: a program being closed, asked to end the session or caught by
  * the power sequence may show one modal prompt ("Save changes?") from the

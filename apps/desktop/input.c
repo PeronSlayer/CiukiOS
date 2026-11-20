@@ -39,9 +39,27 @@ int desk_drain_input(struct desktop *d, int (*read_events)(int, struct ciuki_inp
     errno=error;
     return n<0 && error!=EAGAIN && error!=EINTR ? -1 : total;
 }
+/* fx-instfocus: acc-installers inno2/inno3 could not tell where the
+ * operator's Enter went (the focus record named the installer's MessageBox).
+ * The first key press each window receives after another window had the
+ * keyboard is recorded: its process, window and application, and whether it
+ * was Enter or Esc (any other key is "other": no typed text in the log). */
+static void key_record(struct desktop *d, int i, const struct ciuki_input_event *e)
+{
+    if (i<0 || i>=DESK_CLIENTS || e->type!=CIUKI_INPUT_KEY || e->value!=1) return;
+    const struct desk_client *c=&d->clients[i];
+    if (!c->window_id || c->window_id==d->key_record_window) return;
+    d->key_record_window=c->window_id;
+    char line[160], app[25];
+    desk_diag_token(app, sizeof(app), c->application[0] ? c->application : c->title);
+    int n=snprintf(line, sizeof(line), "[desktop] keys pid=%u window=%u internal=%d key=%s app=%s", (unsigned)c->pid,
+                   (unsigned)c->window_id, c->internal, e->code==0x1c ? "enter" : e->code==0x01 ? "esc" : "other", app);
+    if (n > 0 && (size_t)n < sizeof(line)) desk_diag_record(line, n);
+}
 static void route(struct desktop *d, int i, unsigned op, const struct ciuki_input_event *e)
 {
     struct ciuki_message m;
+    if (op==DESK_KEY) key_record(d,i,e);
     desk_event_message(&m, op, e); desk_queue(d, i, &m);
 }
 void desk_route_text(struct desktop *d, unsigned ch)
@@ -209,6 +227,7 @@ void desk_focus(struct desktop *d, int i)
     if (i >= 0 && i != d->focus && d->shell && (d->sh.levels || d->menu_open)) desk_menu_dismiss(d);
     if (i>=0 && d->clients[i].notice_flash_ns) {
         d->clients[i].notice_flash_ns=0; d->clients[i].flash=0;
+        d->clients[i].tray_flash=0; d->clients[i].notice_flashes=0;
         focus_damage(d,i);
     }
     if (i>=0 && d->sh.address_focus) { d->sh.address_focus=0;desk_damage_add(&d->damage,desk_taskbar(d),d->width,d->height); }
