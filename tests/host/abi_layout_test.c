@@ -1674,7 +1674,9 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_POINTER_TRACK_ARMED", CIUKI_POINTER_TRACK_ARMED, 1u},
     {"constant.CIUKI_CURSOR_SET_SHOW", CIUKI_CURSOR_SET_SHOW, 1u},
     {"constant.CIUKI_POINTER_TRACK_CLIP", CIUKI_POINTER_TRACK_CLIP, 2u},
-    {"sizeof.ciuki_pointer_track", sizeof(struct ciuki_pointer_track), 60u},
+    {"constant.CIUKI_POINTER_TRACK_MAP", CIUKI_POINTER_TRACK_MAP, 4u},   /* fx-gamecursor2 */
+    {"constant.CIUKI_POINTER_TRACK_V1_SIZE", CIUKI_POINTER_TRACK_V1_SIZE, 60u},
+    {"sizeof.ciuki_pointer_track", sizeof(struct ciuki_pointer_track), 92u},
     {"alignof.ciuki_pointer_track", _Alignof(struct ciuki_pointer_track), 4u},
     {"offsetof.ciuki_pointer_track.size", __builtin_offsetof(struct ciuki_pointer_track,size), 0u},
     {"offsetof.ciuki_pointer_track.generation", __builtin_offsetof(struct ciuki_pointer_track,generation), 4u},
@@ -1691,6 +1693,14 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_pointer_track.clip_y", __builtin_offsetof(struct ciuki_pointer_track,clip_y), 48u},
     {"offsetof.ciuki_pointer_track.clip_w", __builtin_offsetof(struct ciuki_pointer_track,clip_w), 52u},
     {"offsetof.ciuki_pointer_track.clip_h", __builtin_offsetof(struct ciuki_pointer_track,clip_h), 56u},
+    {"offsetof.ciuki_pointer_track.map_x", __builtin_offsetof(struct ciuki_pointer_track,map_x), 60u},
+    {"offsetof.ciuki_pointer_track.map_y", __builtin_offsetof(struct ciuki_pointer_track,map_y), 64u},
+    {"offsetof.ciuki_pointer_track.origin_x", __builtin_offsetof(struct ciuki_pointer_track,origin_x), 68u},
+    {"offsetof.ciuki_pointer_track.origin_y", __builtin_offsetof(struct ciuki_pointer_track,origin_y), 72u},
+    {"offsetof.ciuki_pointer_track.divisor", __builtin_offsetof(struct ciuki_pointer_track,divisor), 76u},
+    {"offsetof.ciuki_pointer_track.scale", __builtin_offsetof(struct ciuki_pointer_track,scale), 80u},
+    {"offsetof.ciuki_pointer_track.space_width", __builtin_offsetof(struct ciuki_pointer_track,space_width), 84u},
+    {"offsetof.ciuki_pointer_track.space_height", __builtin_offsetof(struct ciuki_pointer_track,space_height), 88u},
     /* fx-dinputdirect: mouse input routed to the full-screen lease holder. */
     {"constant.INPUT_LEASE_ROUTE", INPUT_LEASE_ROUTE, 0x490Cu},
     {"constant.CIUKI_INPUT_LEASE_FD", (uint32_t)CIUKI_INPUT_LEASE_FD, 0xfffffffeu},
@@ -3199,6 +3209,8 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_REFRESH_LINES", CIUKI_REFRESH_LINES, 1u},
     {"constant.CIUKI_ACCEL_COPY_MARK", CIUKI_ACCEL_COPY_MARK, 18u},   /* fx-deskmotion2: EXA MarkSync */
     {"constant.CIUKI_ACCEL_WAIT_MARKER", CIUKI_ACCEL_WAIT_MARKER, 19u},   /* fx-deskmotion2: EXA WaitMarker */
+    {"constant.CIUKI_ACCEL_CURSOR_ARGB", CIUKI_ACCEL_CURSOR_ARGB, 20u},   /* fx-gamecursor2: colour lease pointer */
+    {"constant.CIUKI_CURSOR_ARGB_SHOW", CIUKI_CURSOR_ARGB_SHOW, 1u},
     {"constant.CIUKI_ACCEL_CAP_MARKERS", CIUKI_ACCEL_CAP_MARKERS, 4u},   /* fx-deskmotion2: QUERY answer bit */
     {"constant.CIUKI_ACCEL_QUERY_COMMANDS", CIUKI_ACCEL_QUERY_COMMANDS, 12u},
     {"constant.CIUKI_BATCH_VERSION", CIUKI_BATCH_VERSION, 1u},

@@ -1257,7 +1257,17 @@ static int cursor_set(void *ctx,const struct accel_cursor *c)
     struct savage2d *s=ctx;
     if (!c || !s->cursor || !s->active || s->quarantined) return -ENODEV;
     uint8_t image[1024];savage_ddx_cursor_convert(c->mask,c->image,image);
-    int e=savage_ddx_cursor_image(s->ddx,image,cursor_rgb(s->fb,c->foreground),cursor_rgb(s->fb,c->background));
+    /* fx-gamecursor2: the streams cursor's colour stack (CR4A/CR4B) takes
+     * RGB888 whatever the scanout depth, independently of the DAC palette
+     * (xf86-video-savage 2.3.9 savage_cursor.c SavageSetCursorColors; the X
+     * server passes RGB under HARDWARE_CURSOR_TRUECOLOR_AT_8BPP). The exact
+     * colours go there; re-expanding the packed pixel gave an 8-bpp lease's
+     * palette index as a 3:3:2 colour. The Savage4 at 8 bpp takes the
+     * index (the X server passes the colormap pixel without that flag). */
+    uint32_t fg=cursor_rgb(s->fb,c->foreground), bg=cursor_rgb(s->fb,c->background);
+    if (c->exact_rgb && savage_ddx_cursor_truecolor(s->ddx)) { fg=c->foreground_rgb; bg=c->background_rgb; }
+    else if (s->fb->bpp==8) { fg=c->foreground&0xffu; bg=c->background&0xffu; }
+    int e=savage_ddx_cursor_image(s->ddx,image,fg,bg);
     if (e) return fail(s,"upstream_cursor_image");
     s->cursor_loaded=true;return 0;
 }

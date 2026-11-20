@@ -168,15 +168,22 @@ class AccelerationTests(unittest.TestCase):
                                     text=True, capture_output=True)
             print(result.stdout, end="")
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-4000:])
-            for name in ("win32 holder", "scaled lease", "no hardware cursor", "native holder"):
+            for name in ("win32 holder", "native holder"):
                 self.assertIn("PASS fx-gamecursor " + name, result.stdout)
+            # fx-gamecursor2: scaled leases tracked with the map, the kernel's
+            # software pointer, colour and animated cursors.
+            for name in ("scaled lease", "no hardware cursor", "colour cursors"):
+                self.assertIn("PASS fx-gamecursor2 " + name, result.stdout)
             records = [line for line in result.stderr.splitlines() if line.startswith("[desktop] lease-pointer ")]
-            self.assertEqual(len(records), 4, result.stderr[-4000:])   # one per lease
+            self.assertEqual(len(records), 6, result.stderr[-4000:])   # one per lease
             for line in records:
                 self.assertLessEqual(len(line), 240)
-            self.assertIn("pid=42 generation=91 cursor=hw shows=", records[0])
-            self.assertIn("cursor=none", records[2])
-            self.assertIn("pid=50 generation=91 cursor=hw shows=1 hides=0 shapes=1", records[3])
+            self.assertIn("pid=42 generation=91 cursor=shown shows=", records[0])
+            self.assertIn("tracked=1", records[1])                     # the scaled lease
+            self.assertIn("cursor=shown", records[2])                  # software pointer
+            self.assertIn("cursor=none", records[3])                   # an older kernel
+            self.assertRegex(records[4], r" colour=[1-9][0-9]* frames=[1-9]")
+            self.assertIn("pid=50 generation=91 cursor=shown shows=1 hides=0 shapes=1", records[5])
 
     def test_pointer_goldens(self):
         # f2-96: hardware and software pointer never both visible; golden

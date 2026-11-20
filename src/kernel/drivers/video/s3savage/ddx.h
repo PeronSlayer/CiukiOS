@@ -119,6 +119,11 @@ int savage_ddx_cursor_move(struct savage_ddx *, int x, int y);
 void savage_ddx_cursor_convert(const uint32_t mask[32],const uint32_t bits[32],uint8_t image[1024]);
 int savage_ddx_cursor_quiesce(struct savage_ddx *);
 int savage_ddx_cursor_visible(struct savage_ddx *);
+/* fx-gamecursor2: the cursor colour stack takes RGB888 at every depth
+ * (savage_cursor.c HARDWARE_CURSOR_TRUECOLOR_AT_8BPP: every chip but the
+ * Savage4, "With the streams engine on HW Cursor seems to be 24bpp ALWAYS");
+ * false: at 8 bpp it takes a palette index. */
+bool savage_ddx_cursor_truecolor(const struct savage_ddx *);
 int savage_ddx_cursor_show(struct savage_ddx *, bool);
 int savage_ddx_dac_bits(struct savage_ddx *);
 int savage_ddx_palette(struct savage_ddx *,unsigned first,unsigned count,const uint8_t *bgr0);

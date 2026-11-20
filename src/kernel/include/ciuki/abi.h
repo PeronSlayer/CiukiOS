@@ -4159,8 +4159,10 @@ struct ciuki_rect {
  * with `generation` = the lease's framebuffer generation (the GRANT reply's
  * generation), to show the leased program's pointer. Any other generation,
  * process, trusted grant or suspension (DOS full screen, lease transaction,
- * concealed console) answers -EBUSY; -EOPNOTSUPP when the leased mode has no
- * hardware cursor. INPUT_POINTER_TRACK may be armed on the same generation.
+ * concealed console) answers -EBUSY. fx-gamecursor2: a leased mode without a
+ * hardware cursor shows the kernel's software pointer instead of answering
+ * -EOPNOTSUPP (see CIUKI_ACCEL_CURSOR_ARGB). INPUT_POINTER_TRACK may be
+ * armed on the same generation.
  * The kernel hides the cursor and disarms the tracker when the lease ends.
  * No record changes. */
 /* Optional display-grant service. Native rectangles have software fallback;
@@ -4258,6 +4260,25 @@ enum { CIUKI_ACCEL_QUERY, CIUKI_ACCEL_COPY, CIUKI_ACCEL_FILL,
  * returned. An engine that does not finish within the driver's bounded wait
  * is quarantined as for every synchronous request (-EIO). */
 #define CIUKI_ACCEL_WAIT_MARKER 19u
+/* fx-gamecursor2: a colour pointer over a present lease (f5-presenter-
+ * display.md "Lease pointer"). The lease's desktop sends it on its display
+ * grant with `generation` = the lease's framebuffer generation, under the
+ * same admission as CURSOR_SET/MOVE/SHOW (proc/grants.c). rect.dst_x/dst_y:
+ * the shape's top-left on the leased screen (the motion-time tracker's
+ * position when it is armed); rect.width/height: 1..32 (SM_CXCURSOR);
+ * rect.src_x/src_y zero; write.pixels_lo/stride: ARGB rows, straight
+ * (not premultiplied) alpha as the desktop's pointer images; every other
+ * write field zero. colour
+ * CIUKI_CURSOR_ARGB_SHOW shows it at once, otherwise it is loaded hidden.
+ * The kernel draws it in software over the leased picture (save-under,
+ * restored around every write of the program's frames), as the Windows 98
+ * DIB engine does for colour cursors; CURSOR_MOVE/SHOW then move and show
+ * it, and a later two-colour CURSOR_SET returns to the hardware cursor
+ * where the mode has one. -EOPNOTSUPP outside a present lease. A mode
+ * without a hardware cursor also answers CURSOR_SET/MOVE/SHOW with the
+ * software pointer during a lease (no longer -EOPNOTSUPP there). */
+#define CIUKI_ACCEL_CURSOR_ARGB 20u
+#define CIUKI_CURSOR_ARGB_SHOW 1u
 #define CIUKI_BATCH_VERSION 1u
 #define CIUKI_BATCH_MAGIC 826426435u
 #define CIUKI_BATCH_MAX_BYTES 1048576u
@@ -4549,6 +4570,16 @@ _Static_assert(sizeof(struct ciuki_pointer_position)==16,"pointer position size"
 #define INPUT_POINTER_TRACK 0x490Bu
 #define CIUKI_POINTER_TRACK_ARMED 1u
 #define CIUKI_POINTER_TRACK_CLIP 2u
+/* fx-gamecursor2: the record's map fields are valid (size 92 only). With
+ * MAP the position, clip and absolute (tablet) scaling are in the desktop's
+ * coordinate space space_width x space_height (CLIP required), and the
+ * pointer's screen point on the leased mode is
+ * map_x + ((x - origin_x) / divisor) * scale (C integer division), likewise
+ * for y; its top-left is that point minus hot. A scaled or centred lease
+ * then moves at motion time too. Size 60 is the record before these fields
+ * (no map), still accepted. */
+#define CIUKI_POINTER_TRACK_MAP 4u
+#define CIUKI_POINTER_TRACK_V1_SIZE 60u
 struct ciuki_pointer_track {
     uint32_t size;
     uint32_t generation;
@@ -4565,8 +4596,16 @@ struct ciuki_pointer_track {
     int32_t clip_y;
     int32_t clip_w;
     int32_t clip_h;
+    int32_t map_x; /* 60: fx-gamecursor2, flag MAP */
+    int32_t map_y;
+    int32_t origin_x;
+    int32_t origin_y;
+    uint32_t divisor;
+    uint32_t scale;
+    uint32_t space_width;
+    uint32_t space_height;
 };
-_Static_assert(sizeof(struct ciuki_pointer_track)==60,"pointer track size");
+_Static_assert(sizeof(struct ciuki_pointer_track)==92,"pointer track size");
 /* fx-dinputdirect: mouse input straight to the full-screen game. While a
  * Win32 process holds the display present lease with the pointer captured,
  * the session desktop may route the merged queue's mouse events (relative

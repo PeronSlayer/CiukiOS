@@ -17,6 +17,7 @@ class PresenterTests(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS fx-gamecursor grant admission',result.stdout)
+        self.assertIn('PASS fx-gamecursor2 grant admission',result.stdout)
         print(result.stdout,end='')
     def test_lease_pointer_route(self):
         # fx-gamecursor: the routed mouse moves an armed hardware pointer.
@@ -24,6 +25,14 @@ class PresenterTests(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS fx-gamecursor pointer track route',result.stdout)
+        self.assertIn('PASS fx-gamecursor2 pointer track map',result.stdout)
+        print(result.stdout,end='')
+    def test_lease_cursor_core(self):
+        # fx-gamecursor2: the software lease pointer's pixel core.
+        program,env=self.build('tests/host/lease_cursor_core_test.c',['-fsanitize=address,undefined'])
+        result=subprocess.run([program],capture_output=True,text=True,env=env)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS fx-gamecursor2 lease cursor core',result.stdout)
         print(result.stdout,end='')
     def build(self,source,flags=()):
         out=ROOT/'build/host/presenter';out.mkdir(parents=True,exist_ok=True)
@@ -59,6 +68,9 @@ class PresenterTests(unittest.TestCase):
         self.assertIn('PASS fx-hlplay page flip (engine)',result.stdout)
         self.assertIn('PASS fx-deskaccel refresh query',result.stdout)
         self.assertIn('PASS fx-deskmotion2 markers',result.stdout)
+        # fx-gamecursor2: the kernel's software pointer over a lease.
+        for name in ('software pointer:','indexed lease:','software pointer with page flips (engine)'):
+            self.assertIn('PASS fx-gamecursor2 '+name,result.stdout)
         for source in ('crtc','retrace','edid-range','assumed'):
             self.assertIn('PASS fx-hlplay flip refresh (engine): source='+source,result.stdout)
         print(result.stdout,end='')
@@ -69,6 +81,7 @@ class PresenterTests(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,env=env)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS fx-hlplay page flip (vbe)',result.stdout)
+        self.assertIn('PASS fx-gamecursor2 software pointer with page flips (vbe)',result.stdout)
         for source in ('crtc','retrace','edid-range','assumed'):
             self.assertIn('PASS fx-hlplay flip refresh (vbe): source='+source,result.stdout)
         print(result.stdout,end='')

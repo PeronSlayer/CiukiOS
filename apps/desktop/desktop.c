@@ -247,6 +247,8 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
      * refuses frames (hidden console, full-screen session); its frames
      * would only wake the loop for another refused retry. */
     if (!d->v3_lease_state && !desk_display_refused(d) && d->pointer_next) loop_deadline(now,d->pointer_next,&wait);
+    /* fx-gamecursor2: the next frame of an animated pointer over a lease. */
+    if (d->v3_lease_state==1 && d->lease_pointer.next_ns) loop_deadline(now,d->lease_pointer.next_ns,&wait);
     /* fx-deskmotion: one outline position per refresh while it runs, on the
      * animation's own clock (desk_animation_tick). */
     if (!d->v3_lease_state && d->animation.active) {
@@ -4967,6 +4969,9 @@ int main(int argc, char **argv)
         }
         desk_pointer_tick(d);
         desk_lease_route_tick(d);   /* fx-dinputdirect: arm/disarm the kernel's mouse route */
+        /* fx-gamecursor2: the lease pointer's animation, shape and tracker
+         * without waiting for a frame (a lease composes none). */
+        if (d->v3_lease_state==1) desk_lease_pointer_turn(d);
         uint64_t sleep_now=monotonic();
         desktop_watchdog_loop(sleep_now,d->power.state!=0);
         uint64_t timer=d->shell && !gate && !d->power.state ? mixer_poll_next : UINT64_MAX;

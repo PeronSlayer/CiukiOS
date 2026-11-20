@@ -558,7 +558,7 @@ static void scenario_attention_restore(void)
 static unsigned track_publications;
 static struct ciuki_pointer_track track_seen;
 int pointer_track_publish(const struct ciuki_pointer_track *t)
-{ track_publications++; track_seen=*t; return t->size==sizeof(*t) ? 0 : -EINVAL; }
+{ track_publications++; track_seen=*t; return t->size==sizeof(*t) || t->size==CIUKI_POINTER_TRACK_V1_SIZE ? 0 : -EINVAL; }
 static int track_call(struct process *p, struct ciuki_pointer_track *t, unsigned bytes)
 {
     int32_t input=-1;
@@ -648,6 +648,12 @@ static void scenario_ready(void)
         CHECK(!track_call(dp,&t,sizeof(t)) && track_publications==1 && track_seen.x==31 && track_seen.sequence==7);
         CHECK(track_call(dp,&t,sizeof(t)-4)==-EINVAL && track_publications==1);
         CHECK(track_call(ui_p,&t,sizeof(t))==-EBUSY && track_publications==1);
+        /* fx-gamecursor2: the record before the map fields (60 bytes) still
+         * passes; its size field must say so. */
+        t.size=CIUKI_POINTER_TRACK_V1_SIZE;
+        CHECK(!track_call(dp,&t,CIUKI_POINTER_TRACK_V1_SIZE) && track_publications==2 && track_seen.size==60);
+        CHECK(track_call(dp,&t,sizeof(t))==-EINVAL && track_publications==2);
+        t.size=sizeof(t);
     }
     {   /* fx-dinputdirect: the mouse route to the full-screen lease holder */
         struct ciuki_input_lease r={.size=sizeof(r),.flags=CIUKI_INPUT_LEASE_ARM,.holder=99,.width=640,.height=480,.speed=8,.scale=1};

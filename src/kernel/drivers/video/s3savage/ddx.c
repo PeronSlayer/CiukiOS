@@ -838,6 +838,8 @@ int savage_ddx_cursor_quiesce(struct savage_ddx *d)
     int retained=d->error;d->error=0;SavageHideCursor(&d->screen);
     int e=d->error;d->error=retained?retained:e;return e;
 }
+bool savage_ddx_cursor_truecolor(const struct savage_ddx *d)
+{ return d && (d->cursor.Flags&HARDWARE_CURSOR_TRUECOLOR_AT_8BPP)!=0; }
 int savage_ddx_cursor_visible(struct savage_ddx *d)
 {
     if (!d || !d->mapped || d->error) return -16;

@@ -663,7 +663,7 @@ struct desktop {
      * event the position includes; pointer_published the last state sent. */
     int (*pointer_track)(struct desktop *, const struct ciuki_pointer_track *);
     uint32_t input_sequence;
-    uint32_t pointer_published[15];   /* a struct ciuki_pointer_track (60 bytes) */
+    uint32_t pointer_published[23];   /* a struct ciuki_pointer_track (92 bytes; fx-gamecursor2 map fields) */
     unsigned pointer_track_errors;
     /* fx-dinputdirect: while a full-screen lease holder has the pointer
      * captured, the kernel routes the mouse to it (INPUT_LEASE_ROUTE);
@@ -691,6 +691,14 @@ struct desktop {
         unsigned shows, hides, shapes, moves, errors, refused;
         int last_error;
         uint64_t retry_ns;
+        /* fx-gamecursor2: colour shapes (CIUKI_ACCEL_CURSOR_ARGB), the
+         * animation of the current image on the lease's own clock, and the
+         * desktop space's map onto the leased mode for the tracker. */
+        int colour, colour_refused;
+        unsigned frame, colours, frames;
+        const struct desk_pointer_image *anim;
+        uint64_t anim_started_ns, next_ns;
+        int32_t map_x, map_y, origin_x, origin_y, divisor, scale;
     } lease_pointer;
     const uint32_t *portrait;
     uint64_t saver_idle, saver_frame, saver_poll;
@@ -1474,6 +1482,7 @@ void desk_lease_pointer_confine(struct desktop *);
 /* fx-gamecursor: the leased program's pointer on the leased screen (each
  * frame turn; records and resets when the lease ends). */
 void desk_lease_pointer_tick(struct desktop *);
+void desk_lease_pointer_turn(struct desktop *);   /* fx-gamecursor2: tick and tracker, every loop turn of a lease */
 const char *desk_lease_route_state(const struct desktop *); /* fx-hlplay: "armed" or why not (input.c) */
 int desk_pointer_install(struct desktop *, int slot, unsigned id, const void *, unsigned bytes, unsigned size);
 void desk_cursor_motion(struct desktop *);

@@ -18,15 +18,26 @@
  *    leased screen (and ClipCursor), and the hardware cursor follows every
  *    motion through a desktop stall; a scaled lease maps the position and
  *    leaves the tracker disarmed;
- *  - a mode without a hardware cursor (-EOPNOTSUPP) stops the requests;
  *  - a native holder gets no pointer until it sets one during the lease;
  *  - one [desktop] lease-pointer record per lease (checked by the harness).
- * Fails on the code before fx-gamecursor (no request during a lease).
+ * fx-gamecursor2:
+ *  - a scaled or centred lease arms the tracker with the desktop's map
+ *    (CIUKI_POINTER_TRACK_MAP), so the pointer follows each motion between
+ *    frames; a relative (non-exclusive) reader keeps the tracker;
+ *  - a mode without a hardware cursor shows the kernel's software pointer
+ *    (requests succeed); only an older kernel's -EOPNOTSUPP stops them;
+ *  - a colour program cursor goes whole as CIUKI_ACCEL_CURSOR_ARGB, an
+ *    animated .ani image advances on the lease's clock through the loop
+ *    turn (desk_lease_pointer_turn) without composed frames, and a kernel
+ *    that refuses the colour request gets the two-colour reduction.
+ * Fails on the code before fx-gamecursor (no request during a lease); the
+ * fx-gamecursor2 scenarios fail on the code before it (no map, no ARGB).
  * SPDX-License-Identifier: MIT */
 #include "fake.h"
 #include "../../../src/kernel/drivers/pointer_track_core.h"
 #include "../../../assets/cursors/cursors.h"
 #include "../../../assets/cursors/paint.h"
+#include "../../../assets/cursors/ciuki_ani.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -41,32 +52,56 @@ static uint64_t clock_ns=1000000000ull;
 static uint64_t test_clock(void) { return clock_ns; }
 void desk_test_profile(const char *name) { (void)name; }
 /* The display: the desktop's own generation 55 until the lease suspends it. */
-static int suspended, no_hw, mode_w=640, mode_h=480;
-static struct { int loaded, shown, x, y; unsigned sets, moves, shows, hides, other, refused; uint32_t mask[32], image[32]; } hw;
+/* no_hw: the leased mode has no hardware cursor (fx-gamecursor2: the
+ * kernel's software pointer answers); old_kernel: a kernel before
+ * fx-gamecursor2 (-EOPNOTSUPP without a hardware cursor, CURSOR_ARGB
+ * unknown). */
+static int suspended, no_hw, old_kernel, mode_w=640, mode_h=480;
+static struct { int loaded, shown, x, y, software, colour; unsigned sets, moves, shows, hides, other, refused, colours, w, h;
+                uint32_t mask[32], image[32], argb[32*32]; } hw;
+static void tracker_position(int *x,int *y) { int32_t tx,ty; ptrack_top_left(&kernel,&tx,&ty); *x=tx; *y=ty; }
 static int service(int display,const struct ciuki_accel_request *q)
 {
     (void)display;
     int cursor=q->operation==CIUKI_ACCEL_CURSOR_SET || q->operation==CIUKI_ACCEL_CURSOR_MOVE ||
-               q->operation==CIUKI_ACCEL_CURSOR_SHOW;
+               q->operation==CIUKI_ACCEL_CURSOR_SHOW || q->operation==CIUKI_ACCEL_CURSOR_ARGB;
     if (suspended) {
         /* proc/grants.c grant_lease_cursor */
         if (!cursor || q->generation!=LEASE_GEN) { hw.refused++; if (!cursor) hw.other++; return -EBUSY; }
-        if (no_hw) return -EOPNOTSUPP;
+        if (old_kernel && q->operation==CIUKI_ACCEL_CURSOR_ARGB) return -EINVAL;
+        if (no_hw && old_kernel) return -EOPNOTSUPP;
+        hw.software=no_hw || q->operation==CIUKI_ACCEL_CURSOR_ARGB || (hw.software && q->operation!=CIUKI_ACCEL_CURSOR_SET);
     } else if (q->generation!=55) return -EAGAIN;
     int tracked=kernel.armed && kernel.generation==q->generation;
     switch (q->operation) {
     case CIUKI_ACCEL_QUERY: return 3;
     case CIUKI_ACCEL_OFFSCREEN: case CIUKI_ACCEL_COPY: case CIUKI_ACCEL_FILL: return 0;
     case CIUKI_ACCEL_CURSOR_SET:
-        hw.shown=0; hw.loaded=1; hw.sets++;
+        hw.shown=0; hw.loaded=1; hw.sets++; hw.colour=0;
         memcpy(hw.mask,q->cursor_mask,sizeof(hw.mask)); memcpy(hw.image,q->cursor_image,sizeof(hw.image));
         if (q->rect.width&CIUKI_CURSOR_SET_SHOW) {   /* fbdev.c: the tracker's position wins */
-            hw.x=tracked ? kernel.x-kernel.hot_x : q->rect.dst_x; hw.y=tracked ? kernel.y-kernel.hot_y : q->rect.dst_y;
+            hw.x=q->rect.dst_x; hw.y=q->rect.dst_y;
+            if (tracked) tracker_position(&hw.x,&hw.y);
             hw.shown=1; hw.shows++;
         }
         return 0;
+    case CIUKI_ACCEL_CURSOR_ARGB: {
+        /* fx-gamecursor2: abi.h CIUKI_ACCEL_CURSOR_ARGB as proc/grants.c checks it */
+        const struct ciuki_accel_write *w=&q->write;
+        assert(q->rect.width>=1 && q->rect.width<=32 && q->rect.height>=1 && q->rect.height<=32 && !q->rect.src_x && !q->rect.src_y);
+        assert(w->stride>=q->rect.width*4 && !w->source_width && !w->clip_width && !(q->colour&~CIUKI_CURSOR_ARGB_SHOW));
+        const uint32_t *src=(const uint32_t *)(uintptr_t)((uint64_t)w->pixels_hi<<32|w->pixels_lo);
+        for (unsigned y=0;y<q->rect.height;y++) memcpy(hw.argb+y*q->rect.width,(const uint8_t *)src+y*w->stride,q->rect.width*4);
+        hw.w=q->rect.width; hw.h=q->rect.height; hw.loaded=1; hw.colour=1; hw.colours++; hw.shown=0;
+        if (q->colour&CIUKI_CURSOR_ARGB_SHOW) {
+            hw.x=q->rect.dst_x; hw.y=q->rect.dst_y;
+            if (tracked) tracker_position(&hw.x,&hw.y);
+            hw.shown=1; hw.shows++;
+        }
+        return 0; }
     case CIUKI_ACCEL_CURSOR_MOVE:
-        hw.x=tracked ? kernel.x-kernel.hot_x : q->rect.dst_x; hw.y=tracked ? kernel.y-kernel.hot_y : q->rect.dst_y;
+        hw.x=q->rect.dst_x; hw.y=q->rect.dst_y;
+        if (tracked) tracker_position(&hw.x,&hw.y);
         hw.moves++; return 0;
     case CIUKI_ACCEL_CURSOR_SHOW:
         if (q->colour && !hw.loaded) return -ENODEV;
@@ -78,20 +113,27 @@ static int service(int display,const struct ciuki_accel_request *q)
 }
 static int upload(int display,int surface,const struct ciuki_rect *r) { (void)display; (void)surface; (void)r; return 0; }
 /* The kernel side of INPUT_POINTER_TRACK on the current mode. */
+static unsigned maps;   /* armed publications with CIUKI_POINTER_TRACK_MAP */
 static int track(struct desktop *dd,const struct ciuki_pointer_track *t)
 {
     (void)dd; assert(t->size==sizeof(*t));
     if (!(t->flags&CIUKI_POINTER_TRACK_ARMED)) { kernel.armed=false; return 0; }
     uint32_t generation=suspended ? LEASE_GEN : 55;
-    int w=suspended ? mode_w : 800, h=suspended ? mode_h : 600;
+    int map=(t->flags&CIUKI_POINTER_TRACK_MAP)!=0;
+    /* pointer_track.c: with a map the space is the desktop's */
+    int w=map ? (int)t->space_width : suspended ? mode_w : 800, h=map ? (int)t->space_height : suspended ? mode_h : 600;
     if (t->generation!=generation) return -EAGAIN;   /* pointer_track.c */
+    assert(!map || ((t->flags&CIUKI_POINTER_TRACK_CLIP) && t->divisor>=1 && t->scale>=1 && w==800 && h==600));
     assert(t->x>=0 && t->x<w && t->y>=0 && t->y<h);
     if (t->flags&CIUKI_POINTER_TRACK_CLIP) assert(t->clip_x>=0 && t->clip_y>=0 && t->clip_x+t->clip_w<=w && t->clip_y+t->clip_h<=h);
     struct ptrack_publish p={.armed=true,.clip=(t->flags&CIUKI_POINTER_TRACK_CLIP)!=0,.generation=t->generation,
         .sequence=t->sequence,.num=t->speed,.x=t->x,.y=t->y,.rx=t->rx,.ry=t->ry,.hot_x=t->hot_x,.hot_y=t->hot_y,
-        .width=w,.height=h,.clip_x=t->clip_x,.clip_y=t->clip_y,.clip_w=t->clip_w,.clip_h=t->clip_h};
+        .width=w,.height=h,.clip_x=t->clip_x,.clip_y=t->clip_y,.clip_w=t->clip_w,.clip_h=t->clip_h,
+        .map=map,.map_x=t->map_x,.map_y=t->map_y,.origin_x=t->origin_x,.origin_y=t->origin_y,
+        .divisor=(int32_t)t->divisor,.scale=(int32_t)t->scale};
     ptrack_set(&kernel,&p);
-    if (hw.shown) { hw.x=kernel.x-kernel.hot_x; hw.y=kernel.y-kernel.hot_y; }
+    if (map) maps++;
+    if (hw.shown) tracker_position(&hw.x,&hw.y);
     return 0;
 }
 static struct ciuki_input_event queue[512];
@@ -100,7 +142,7 @@ static void motion(unsigned axis,int32_t delta)
 {
     struct ciuki_input_event e={.sequence=++sequence,.type=CIUKI_INPUT_MOTION,.monotonic_ns=clock_ns};
     if (axis) e.value2=delta; else e.value=delta;
-    if (ptrack_motion(&kernel,axis,delta,e.sequence) && hw.shown) { hw.x=kernel.x-kernel.hot_x; hw.y=kernel.y-kernel.hot_y; }
+    if (ptrack_motion(&kernel,axis,delta,e.sequence) && hw.shown) tracker_position(&hw.x,&hw.y);
     assert(queued<512); queue[queued++]=e;
 }
 static void read_queue(void)
@@ -225,8 +267,10 @@ static void win32_holder(void)
     unsigned hides=d.lease_pointer.hides;
     pointer_flags(root,0,0,0); turn();
     assert(hw.shown && d.lease_pointer.hides==hides && !d.lease_pointer.hidden);
-    /* a nonexclusive (relative) reader keeps it shown, moved by the desktop only */
-    pointer_flags(root,DESK_V3_CLIP|DESK_V3_RELATIVE,640,480); turn(); assert(hw.shown && !kernel.armed);
+    /* a nonexclusive (relative) reader keeps it shown; fx-gamecursor2: the
+     * tracker stays armed (the desktop's clamped position is the same) */
+    pointer_flags(root,DESK_V3_CLIP|DESK_V3_RELATIVE,640,480); turn(); assert(hw.shown && kernel.armed);
+    motion(0,-7); assert(hw.x==kernel.x-kernel.hot_x); read_queue(); turn();
     pointer_flags(root,0,0,0); turn();
     /* nothing but cursor requests reached the display during the lease */
     assert(hw.other==other_before);
@@ -238,7 +282,8 @@ static void win32_holder(void)
     for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
 }
 /* A 320x200 surface at scale 2 on a 640x400 mode inside a 640x480 one:
- * positions are mapped; the desktop moves the cursor, the tracker stays off. */
+ * positions are mapped; fx-gamecursor2: the tracker is armed with the map
+ * and moves the pointer at each motion, between the desktop's frames. */
 static void scaled_lease(void)
 {
     tuple_scale=2; tuple_w=640; tuple_h=480;
@@ -248,26 +293,96 @@ static void scaled_lease(void)
     d.mouse_x=100; d.mouse_y=50; d.cursor_dirty=1; turn();
     int hx=(int)d.lease_pointer.hot_x, hy=(int)d.lease_pointer.hot_y;
     /* client (100,50) -> leased screen (0+100*2, 40+50*2) */
-    assert(hw.shown && hw.x==200-hx && hw.y==140-hy && !kernel.armed);
-    motion(0,10); read_queue(); turn();
-    assert(hw.x==220-hx && !kernel.armed);
+    assert(hw.shown && hw.x==200-hx && hw.y==140-hy);
+    unsigned before=maps;
+    motion(0,1); read_queue(); turn();
+    assert(kernel.armed && kernel.map && kernel.scale==2 && kernel.divisor==1 && kernel.map_y==40 && maps>before);
+    assert(kernel.clip && kernel.clip_w==320 && kernel.clip_h==200);
+    /* a desktop stall: every motion moves the pointer, mapped (x2, +40) */
+    for (int k=0;k<9;k++) motion(0,1);
+    assert(hw.x==2*110-hx && hw.y==40+2*50-hy);
+    motion(1,7); assert(hw.y==40+2*57-hy);
+    read_queue(); turn();
+    assert(d.mouse_x==110 && d.mouse_y==57 && hw.x==220-hx && hw.y==154-hy);
+    /* the leased surface's edge bounds it (desk_lease_pointer_confine) */
+    for (int k=0;k<10;k++) motion(0,100);
+    assert(kernel.x==319 && hw.x==2*319-hx);
+    read_queue(); turn(); assert(d.mouse_x==319);
     end_lease();
     tuple_scale=1; tuple_w=640; tuple_h=480;
-    puts("PASS fx-gamecursor scaled lease: the position is the client's on the centred, scaled surface; no tracker");
+    puts("PASS fx-gamecursor2 scaled lease: the tracker maps the desktop's position onto the centred, scaled surface at every motion");
     for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
 }
-/* A leased mode without a hardware cursor: no pointer, no retries. */
+/* fx-gamecursor2: a leased mode without a hardware cursor shows the
+ * kernel's software pointer; a kernel before it refused once, and the
+ * desktop then stopped its requests for that lease. */
 static void no_hardware_cursor(void)
 {
     no_hw=1;
     int root=peer(12,42), a=create(root,22,1,640,480);
     desk_focus(&d,a); for (int i=0;i<DESK_CLIENTS;i++) desk_flush(&d,i);
     request_lease(root,1,640,480);
+    turn(); motion(0,5); read_queue(); turn();
+    assert(hw.shown && hw.software && !d.lease_pointer.unsupported && !d.lease_pointer.errors && kernel.armed);
+    end_lease();
+    for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
+    old_kernel=1;
+    root=peer(13,42); a=create(root,23,1,640,480);
+    desk_focus(&d,a); for (int i=0;i<DESK_CLIENTS;i++) desk_flush(&d,i);
+    request_lease(root,1,640,480);
     unsigned refused=hw.refused, sets=hw.sets;
     turn(); turn(); motion(0,5); read_queue(); turn(); turn();
     assert(!hw.shown && hw.sets==sets && hw.refused==refused && d.lease_pointer.unsupported && d.lease_pointer.errors==1);
-    end_lease(); no_hw=0;
-    puts("PASS fx-gamecursor no hardware cursor: one refusal, no further requests in that lease");
+    end_lease(); no_hw=0; old_kernel=0;
+    puts("PASS fx-gamecursor2 no hardware cursor: the software pointer is shown; an older kernel's refusal stops the requests");
+    for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
+}
+/* fx-gamecursor2: colour and animated program cursors over a lease. */
+static void colour_cursors(void)
+{
+    int root=peer(14,42), a=create(root,24,1,640,480);
+    desk_focus(&d,a); for (int i=0;i<DESK_CLIENTS;i++) desk_flush(&d,i);
+    d.mouse_x=200; d.mouse_y=100; turn();
+    request_lease(root,1,640,480); turn();
+    assert(hw.shown && !hw.colour);
+    /* a colour .cur (CreateIconIndirect with a colour bitmap): red with a
+     * translucent edge, hotspot (4,5) */
+    fake_surface(31,32,32,0);
+    {   uint32_t *px=fake_ops.map(31,PROT_READ); assert(px);
+        for (unsigned y=0;y<32;y++) for (unsigned x=0;x<32;x++) px[y*32+x]=y<12 && x<12 ? 0xffd02010u : y<14 && x<14 ? 0x80d02010u : 0;
+        fake_ops.unmap(px,4096); }
+    struct ciuki_message m; msg(&m,DESK_V3_CURSOR_BITMAP,12,1,1); m.fd_count=1; m.fds[0]=31;
+    desk_put32(m.data+16,2); desk_put32(m.data+20,4); desk_put32(m.data+24,5); assert(!desk_v3_receive(&d,root,&m));
+    unsigned colours=hw.colours;
+    set_cursor(root,DESK_CURSOR_ARROW,2,0); turn();
+    assert(hw.shown && hw.colour && hw.colours==colours+1 && hw.w==32 && hw.h==32);
+    assert(hw.argb[0]==0xffd02010u && hw.argb[12*32+12]==0x80d02010u && hw.argb[31*32+31]==0);
+    assert(hw.x==200-4 && hw.y==100-5 && d.lease_pointer.colours==1 && kernel.armed && kernel.hot_x==4);
+    motion(0,3); assert(hw.x==203-4);
+    read_queue(); turn(); assert(hw.colours==colours+1);   /* the same shape is not sent again */
+    /* back to a two-colour system shape: CURSOR_SET (the hardware cursor where there is one) */
+    set_cursor(root,DESK_CURSOR_ARROW,0,0); turn(); assert(hw.shown && !hw.colour);
+    /* an animated .ani (the Ciuki busy pointer) as the program's cursor 3:
+     * its frames run on the lease's clock through the loop turn alone */
+    /* (DESK_V3_CURSOR_FILE installs it into the window's client) */
+    assert(!desk_pointer_install(&d,a,3,desk_ciuki_busy_ani,sizeof(desk_ciuki_busy_ani),32));
+    set_cursor(root,DESK_CURSOR_ARROW,3,0); turn();
+    unsigned first=hw.colours+hw.sets, frames=d.lease_pointer.frames;
+    assert(hw.shown && d.lease_pointer.next_ns>clock_ns && d.lease_pointer.anim);
+    for (unsigned k=0;k<40;k++) {
+        clock_ns=d.lease_pointer.next_ns ? d.lease_pointer.next_ns : clock_ns+20000000ull; d.now_ns=clock_ns;
+        desk_lease_pointer_turn(&d);   /* desktop.c: every loop turn of a lease */
+    }
+    assert(d.lease_pointer.frames>=frames+10 && hw.colours+hw.sets>=first+10 && hw.shown);
+    /* a kernel without CIUKI_ACCEL_CURSOR_ARGB: the two-colour reduction */
+    old_kernel=1;
+    set_cursor(root,DESK_CURSOR_ARROW,2,0); turn();
+    assert(hw.shown && !hw.colour && d.lease_pointer.colour_refused);
+    assert(bit(hw.mask,0,0) && !bit(hw.mask,20,20));
+    old_kernel=0;
+    end_lease();
+    printf("PASS fx-gamecursor2 colour cursors: CIUKI_ACCEL_CURSOR_ARGB with the program's pixels and hotspot, "
+           ".ani frames on the lease clock (frames=%u), two-colour fallback on an older kernel\n",hw.colours);
     for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
 }
 /* A native full-screen program (gfxdemo, a libdeskui client) keeps no
@@ -306,6 +421,7 @@ int main(void)
     win32_holder();
     scaled_lease();
     no_hardware_cursor();
+    colour_cursors();
     native_holder();
     desk_render_release(&d);
     free(d.sh.icons); free(d.sh.wall); free(d.sh.background); free(d.v3_links);
