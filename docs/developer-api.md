@@ -13998,7 +13998,26 @@ the file was read: fallback is what it shows; 0 the caller's default
 
 ```c
 };
-struct du_file_icon_stats { uint32_t lookups, hits, queued, extracted, defaults, stale, evicted, refused, entries, bytes; };
+struct du_file_icon_stats { uint32_t lookups, hits, queued, extracted, defaults, stale, evicted, refused, entries, bytes,
+                            late, late_max_ms
+```
+
+lookups that answered "not yet" and the longest wait
+
+```c
+, loaded
+```
+
+entries read from the persistent cache
+
+```c
+, warm_hits, confirmed
+```
+
+looked at again, same icon
+
+```c
+; };
 ```
 
 Optional HKCR reader; install before starting the icon worker. Called only
@@ -14016,6 +14035,15 @@ int du_file_icon_shortcut(const char *name);
 ```
 
 .lnk, .ciuki, .pif, .url: drawn with the shortcut overlay
+
+filesperf3: a registered type whose DefaultIcon is not "%1" has one icon for all its files (Windows 98): its
+cache key ("<file>|<index>", 1; 0 when the type has no such icon) and its pixels (NULL: none or not yet;
+flags: DU_FILE_ICON_LINK only), extracted once and shared by every file of the type.
+
+```c
+int du_file_icon_type_key(const char *name, char *key, size_t cap);
+const uint32_t *du_file_icon_type(const char *name, unsigned size, unsigned flags);
+```
 
 Synchronous resolution and extraction (file I/O; workers and tools).
 resolve: 1 own icon at out->file/index, 0 the default out->fallback, <0 error.
@@ -14075,6 +14103,38 @@ unsigned du_file_icons_generation(void);
 ```
 
 changes when results were published
+
+deskicons (ShellIconCache): the persistent cache, extraction off the UI thread and the late log.
+
+```c
+int du_file_icons_cache_load(const char *path);
+```
+
+session start: entries read (or -1: cold); also names the file the worker rewrites
+
+```c
+int du_file_icons_cache_save(void);
+```
+
+write it now (atomic); 0 or -1
+
+```c
+int du_file_icon_warm(const char *key, int64_t mtime, unsigned slot_mask);
+```
+
+extract on the calling non-UI thread; 1 when the entry has the sizes
+
+```c
+unsigned du_file_icons_late(unsigned *max_ms);
+```
+
+items that waited for an icon since the last call, and the longest wait
+
+```c
+const uint32_t *du_file_icon_keep(const char *key, int64_t mtime, unsigned size, unsigned flags);
+```
+
+UI thread: du_file_icon_flags, or the icon last drawn for the key while a lookup cannot answer
 
 ```c
 void du_file_icons_snapshot(struct du_file_icon_stats *);
@@ -14384,6 +14444,16 @@ drawn with a dimmed label and a dimmed icon (the browser's unloaded tabs).
 
 ```c
 int closable_tab_width;
+```
+
+fx-area-shell filesperf3: an optional virtual list view (Windows' LVN_GETDISPINFO: the list asks for an item's
+texts and icons only when it needs them). When set, DU_LISTVIEW calls item_shown(widget, index, item_ctx) before
+it draws an item or measures its texts (column auto-fit, Tiles sizing); the owner then completes items[index].
+Text 0 (the label) and icon16 of every item stay filled by the owner (type-ahead, List view widths, gutter).
+
+```c
+void (*item_shown)(struct du_widget *, unsigned index, void *ctx);
+    void *item_ctx;
 };
 
 #define DU_ANCHOR_LEFT   1u
@@ -15377,6 +15447,12 @@ DU_EV_TICK preserves dirty state; callbacks invalidate changed content.
 int du_timer_start(struct du_ui *, int id, uint64_t interval_ns, int repeat);
 void du_timer_stop(struct du_ui *, int id);
 void du_tick(struct du_ui *, uint64_t now);
+int du_menu_reveal_box(const struct du_ui *, struct du_rect *box);
+```
+
+fx-deskmotion
+
+```c
 uint64_t du_next_deadline(const struct du_ui *);
 void du_clipboard_set(const char *);
 const char *du_clipboard_get(void);

@@ -66,7 +66,10 @@ void ciuki_layout_audit(const struct du_widget *widgets, unsigned count, struct 
             int x=w->box.x+2, edge=du_list_body(w).x+du_list_body(w).w;
             for(unsigned c=0;c<w->column_count;c++) {
                 int have=w->columns[c].width-(c ? 12 : 26);
-                int need=du_list_text_width(w,c);
+                /* filesperf3: a virtual Details list (du_widget.item_shown, Files) has fixed default column widths as
+                 * Windows 98's Explorer: longer data is ellipsized and the user resizes or auto-fits the column;
+                 * its headings must fit. Other lists keep fitting their data. */
+                int need=w->item_shown ? (w->columns[c].title ? du_text_width(w->columns[c].title) : 0) : du_list_text_width(w,c);
                 int shown=edge-x-(c ? 10 : 26);
                 if (have>shown)have=shown;
                 if(need>have)issue("layout:column",w,(int)c,need,have);

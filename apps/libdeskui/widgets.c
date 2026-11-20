@@ -1707,6 +1707,20 @@ int du_fit_labels(struct du_ui *u)
     return changed;
 }
 
+/* filesperf3: the face under the frame, except where a list or tree is: their du_well paints every pixel of
+ * their box first (list.c), so filling it with the face too only doubled the write of the largest area of a
+ * folder window (1 MB of a 760x520 Files frame). The pixels are the same. */
+static void fill_face(struct du_canvas *c, struct du_rect r, const struct du_rect *holes, unsigned n)
+{
+    if (r.w <= 0 || r.h <= 0) return;
+    if (!n) { du_fill(c, r, DU_FACE); return; }
+    struct du_rect h = du_intersection(r, holes[0]);
+    if (h.w <= 0 || h.h <= 0) { fill_face(c, r, holes + 1, n - 1); return; }
+    fill_face(c, (struct du_rect){r.x, r.y, r.w, h.y - r.y}, holes + 1, n - 1);                         /* above */
+    fill_face(c, (struct du_rect){r.x, h.y + h.h, r.w, r.y + r.h - h.y - h.h}, holes + 1, n - 1);       /* below */
+    fill_face(c, (struct du_rect){r.x, h.y, h.x - r.x, h.h}, holes + 1, n - 1);                         /* left */
+    fill_face(c, (struct du_rect){h.x + h.w, h.y, r.x + r.w - h.x - h.w, h.h}, holes + 1, n - 1);       /* right */
+}
 void du_render(struct du_ui *u)
 {
     struct du_canvas *c=&u->canvas;
@@ -1734,7 +1748,12 @@ void du_render(struct du_ui *u)
     for (unsigned n=0;n<count;n++) {
         struct du_rect repaint=rects[n];
         du_region_add(u->frames,&u->frame_count,repaint);
-        c->clip=repaint; du_fill(c,repaint,DU_FACE);
+        struct du_rect holes[4]; unsigned hole_count=0;
+        for (unsigned i=0;i<u->count && hole_count<4;i++) {
+            const struct du_widget *w=&u->widgets[i];
+            if (!w->hidden && (w->kind==DU_LISTVIEW || w->kind==DU_TREE) && w->box.w>0 && w->box.h>0) holes[hole_count++]=w->box;
+        }
+        c->clip=repaint; fill_face(c,repaint,holes,hole_count);
         for (unsigned i=0;i<u->count;i++) {
             struct du_widget *w=&u->widgets[i];
             if (w->hidden) continue;

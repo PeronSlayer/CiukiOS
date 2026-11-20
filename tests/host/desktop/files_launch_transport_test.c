@@ -38,6 +38,13 @@ int du_window_queue(struct du_window *w,struct ciuki_message *message)
 ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
                       const struct ciuki_spawn_fd *fds,uint32_t count,uint32_t flags)
 { (void)path;(void)argv;(void)env;(void)fds;(void)count;(void)flags; assert(!"Computer launcher bypassed desktop channel"); return -1; }
+/* filesperf3: the Files entry's TASK_RESULT handling (app.c is not linked: its failure path is recorded here). */
+static int launch_failure;
+void files_launch_failed(struct files_app *a,int error) { (void)a; launch_failure=error; }
+void files_drop(struct files_app *a,int x,int y,int copy) { (void)a;(void)x;(void)y;(void)copy; assert(!"no drop"); }
+void files_drag_over(struct files_app *a,uint32_t serial,int phase,int x,int y,unsigned keys) { (void)a;(void)serial;(void)phase;(void)x;(void)y;(void)keys; assert(!"no drag"); }
+void files_drag_drop(struct files_app *a,uint32_t serial,int x,int y,unsigned effect) { (void)a;(void)serial;(void)x;(void)y;(void)effect; assert(!"no drag"); }
+void files_drag_end(struct files_app *a,unsigned effect) { (void)a;(void)effect; assert(!"no drag"); }
 int main(void)
 {
     struct files_main *m=calloc(1,sizeof(*m)); assert(m); m->app.user=m;
@@ -65,7 +72,20 @@ int main(void)
         assert(packet.opcode==DESK_LAUNCH && !strcmp(packet.title,providers[i][0]));
         assert(!strcmp(packet.argument,providers[i][1]) && packet.serial==m->launch_serial);
     }
+    /* filesperf3: shell-open of a list item, then the desktop's late TASK_RESULT: -ENOENT for a gone item reaches
+     * files_launch_failed (Windows 98's "Cannot find the file"), a result for another request does not. */
+    queued=0; assert(!shell_open(&m->app,"/Documents/gone.txt") && queued==1);
+    struct desk_packet open; assert(desk_parse(&captured,1,NULL,&open) && open.opcode==DESK_LAUNCH && !strcmp(open.title,"shell-open") &&
+                                     !strcmp(open.argument,"/Documents/gone.txt") && open.serial==m->launch_serial);
+    struct ciuki_message reply; desk_message(&reply,DESK_TASK_RESULT,16); reply.data[0]=DESK_SHELL_VERSION;   /* as the desktop sends it (client.c) */
+    desk_put32(reply.data+4,m->launch_serial+1); desk_put32(reply.data+8,DESK_LAUNCH); desk_put32(reply.data+12,(uint32_t)-ENOENT);
+    struct desk_packet result; assert(desk_parse(&reply,0,NULL,&result) && result.opcode==DESK_TASK_RESULT);
+    launch_failure=0; on_message(&m->window,&result,&m->app); assert(!launch_failure);   /* not this request */
+    desk_put32(reply.data+4,m->launch_serial); assert(desk_parse(&reply,0,NULL,&result) && result.result==-ENOENT);
+    on_message(&m->window,&result,&m->app); assert(launch_failure==ENOENT);
+    desk_put32(reply.data+12,0); assert(desk_parse(&reply,0,NULL,&result));
+    launch_failure=0; on_message(&m->window,&result,&m->app); assert(!launch_failure);   /* opened */
     queue_error=EAGAIN; char *argv[]={"printers",NULL};
     assert(launch(&m->app,"/Programs/printers",argv)==-EAGAIN);
-    free(m); puts("PASS Files native launch transport: system windows, parsed empty arguments, queue errors, no raw spawn"); return 0;
+    free(m); puts("PASS Files native launch transport: system windows, parsed empty arguments, queue errors, no raw spawn; shell-open ENOENT result reaches the Cannot find path"); return 0;
 }

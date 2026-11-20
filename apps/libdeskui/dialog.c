@@ -656,6 +656,10 @@ static void refilter(struct du_ui *u)
                 own32 = du_file_icon_flags(path, 0, 32, flags);
             }
         }
+        else if (!e->directory) {   /* filesperf3: a registered type's own DefaultIcon, shared by the type */
+            own16 = du_file_icon_type(e->name, 16, 0);
+            own32 = du_file_icon_type(e->name, 32, 0);
+        }
         row->icon16 = own16 ? own16 : du_icon_argb(fallback, 16);
         row->icon32 = own32 ? own32 : du_icon_argb(fallback, 32);
         n++;

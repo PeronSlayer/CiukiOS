@@ -28,6 +28,7 @@ extern int getpid(void);
 #include <limits.h>
 #include <errno.h>
 #include <time.h>
+#include <pthread.h>
 #include <locale.h>
 #include "l10n.h"
 
@@ -482,7 +483,7 @@ const char *fm_type_name(const struct fm_entry *e, char *buffer, size_t size)
 {
     if (e->meta.type == FM_DIR) return e->meta.attributes & FM_ATTR_VIEW ? _("Folder Shortcut") : _("File Folder");
     if (e->meta.type != FM_FILE) return _("Device");
-    if (e->registered_type[0]) return e->registered_type;
+    if (fm_entry_type(e)[0]) return e->registered_type;
     if (e->meta.exec) return _("Application");
     const char *ext = suffix(e->name);
     if (!ext) return _("File");
@@ -673,6 +674,20 @@ int fm_canonical(const struct fm_vfs *fs, const char *in, char *out)
     return 0;
 }
 
+/* filesperf3: the process's registered type names, one immutable copy each (fm_entry.registered_type). The
+ * registry holds tens of file types; the table is bounded and a name past its end shows the generic type. */
+#define FM_TYPE_NAMES 1024u
+static struct { pthread_mutex_t lock; const char *names[FM_TYPE_NAMES]; unsigned count; } fm_types = {.lock = PTHREAD_MUTEX_INITIALIZER};
+const char *fm_type_intern(const char *name)
+{
+    if (!name || !name[0]) return "";
+    pthread_mutex_lock(&fm_types.lock);
+    const char *found = NULL;
+    for (unsigned i = 0; i < fm_types.count && !found; i++) if (!strcmp(fm_types.names[i], name)) found = fm_types.names[i];
+    if (!found && fm_types.count < FM_TYPE_NAMES && (found = strdup(name))) fm_types.names[fm_types.count++] = found;
+    pthread_mutex_unlock(&fm_types.lock);
+    return found;
+}
 void fm_init(struct fm_model *m, const struct fm_vfs *fs) { memset(m, 0, sizeof(*m)); m->fs = *fs; strcpy(m->path, "/"); }
 
 void fm_clipboard_clear(struct fm_model *m)

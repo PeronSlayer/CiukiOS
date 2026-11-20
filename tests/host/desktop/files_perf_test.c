@@ -414,8 +414,11 @@ int main(int argc, char **argv)
     {
         (void)measure("phase setup SYSTEM", op_navigate, "/Windows/System", 1, "/Windows/System");
         W(&app, W_LIST)->view = DU_DETAILS; files_update(&app); (void)turn();
-        uint64_t best_update = UINT64_MAX, best_layout = UINT64_MAX, best_full = UINT64_MAX, best_list = UINT64_MAX;
+        uint64_t best_update = UINT64_MAX, best_layout = UINT64_MAX, best_full = UINT64_MAX, best_list = UINT64_MAX, best_cold = UINT64_MAX;
         for (unsigned k = 0; k < 25; k++) {
+            /* filesperf3: a first formatting of the folder's rows (every row key cleared, as a cold visit's publication) */
+            for (unsigned i = 0; i < app.text_capacity; i++) app.texts[i].key = app.texts[i].pending = 0;
+            uint64_t c0 = clock_ns(CLOCK_THREAD_CPUTIME_ID); files_update(&app); uint64_t d0 = clock_ns(CLOCK_THREAD_CPUTIME_ID) - c0; if (d0 < best_cold) best_cold = d0;
             uint64_t c = clock_ns(CLOCK_THREAD_CPUTIME_ID); files_update(&app); uint64_t d = clock_ns(CLOCK_THREAD_CPUTIME_ID) - c; if (d < best_update) best_update = d;
             c = clock_ns(CLOCK_THREAD_CPUTIME_ID); files_layout(&app); d = clock_ns(CLOCK_THREAD_CPUTIME_ID) - c; if (d < best_layout) best_layout = d;
             ui.dirty = 1; c = clock_ns(CLOCK_THREAD_CPUTIME_ID); du_render(&ui); d = clock_ns(CLOCK_THREAD_CPUTIME_ID) - c; if (d < best_full) best_full = d;
@@ -431,8 +434,28 @@ int main(int argc, char **argv)
         }
         memcpy(app.model.entries, keep, app.model.count * sizeof(*keep)); free(keep);
         printf("PHASE SYSTEM(%u rows) fm_sort_ms=%.2f\n", app.model.count, best_sort / 1e6 * factor);
-        printf("PHASE SYSTEM(%u rows, Details) files_update_ms=%.2f files_layout_ms=%.2f render_full_window_ms=%.2f render_list_only_ms=%.2f\n", app.model.count,
-               best_update / 1e6 * factor, best_layout / 1e6 * factor, best_full / 1e6 * factor, best_list / 1e6 * factor);
+        printf("PHASE SYSTEM(%u rows, Details) files_update_first_ms=%.2f files_update_ms=%.2f files_layout_ms=%.2f render_full_window_ms=%.2f render_list_only_ms=%.2f\n", app.model.count,
+               best_cold / 1e6 * factor, best_update / 1e6 * factor, best_layout / 1e6 * factor, best_full / 1e6 * factor, best_list / 1e6 * factor);
+    }
+    /* filesperf3: the virtual list (LVN_GETDISPINFO style). A first formatting formats the first pages only; the
+     * list formats a row when it draws it, the column auto-fit (du_list_text_width) formats every row; a row the
+     * list formatted equals the eagerly formatted one. */
+    {
+        struct du_widget *list = W(&app, W_LIST); list->view = DU_DETAILS; list->scroll = 0;
+        for (unsigned i = 0; i < app.text_capacity; i++) app.texts[i].key = app.texts[i].pending = 0;
+        files_update(&app);
+        unsigned pending = 0; for (unsigned i = 0; i < app.model.count; i++) pending += app.texts[i].pending != 0;
+        assert(app.model.count > 2 * FILES_EAGER_ROWS && pending == app.model.count - FILES_EAGER_ROWS);
+        unsigned last = app.model.count - 1;
+        assert(app.texts[last].pending && !app.texts[last].type[0] && app.rows[last].icon16);
+        list->scroll = (int)last; ui.dirty = 1; du_render(&ui);
+        assert(!app.texts[last].pending && app.texts[last].type[0] && app.texts[last].key);
+        char drawn[sizeof(app.texts[last].type)]; snprintf(drawn, sizeof(drawn), "%s", app.texts[last].type);
+        (void)du_list_text_width(list, 2);
+        pending = 0; for (unsigned i = 0; i < app.model.count; i++) pending += app.texts[i].pending != 0;
+        assert(!pending);
+        list->scroll = 0; files_update(&app); assert(!strcmp(drawn, app.texts[last].type));
+        printf("PASS filesperf3 virtual list: %u rows, %u formatted at once, a drawn row and the auto-fit format the rest\n", app.model.count, FILES_EAGER_ROWS);
     }
     printf("SUMMARY system_entries=%u model_count=%u factor=%.1f sizeof_scan=%zu sizeof_app=%zu sizeof_entry=%zu\n", system_count, app.model.count, factor,
            sizeof(struct files_scan), sizeof(struct files_app), sizeof(struct fm_entry));
@@ -442,7 +465,7 @@ int main(int argc, char **argv)
      *  - guard: the regression ceiling (the achieved figure with this shared host's noise margin); a miss fails --strict. */
     static const struct { const char *name; double guard_ms; } guards[] = {
         /* filesperf2: tightened to round 2's figures plus this shared host's noise (about +40 %) */
-        {"navigate C: (cold)", 100}, {"navigate C:\\WINDOWS (cold)", 100}, {"navigate C:\\WINDOWS\\SYSTEM (cold)", 200},
+        {"navigate C: (cold)", 100}, {"navigate C:\\WINDOWS (cold)", 100}, {"navigate C:\\WINDOWS\\SYSTEM (cold)", 130 /* filesperf3: 80 ms with the virtual list */},
         {"back to C:\\WINDOWS (cached)", 40}, {"forward to C:\\WINDOWS\\SYSTEM (cached)", 45}, {"navigate My Documents (cold)", 100},
         {"navigate C: (cached)", 40}, {"navigate My Documents (cached)", 40}, {"navigate C:\\WINDOWS\\SYSTEM (cached)", 45},
         {"view Large Icons (SYSTEM)", 40}, {"view List (SYSTEM)", 45}, {"view Details (SYSTEM)", 40},

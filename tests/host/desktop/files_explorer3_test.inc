@@ -124,7 +124,8 @@ static void third_text_sort_find(void)
     strcpy(name+n,".txt"); char path[FM_PATH]; assert(!fm_join(path,"/Documents",name)); fake_file(path,3,1);
     start("/Documents"); int index=find(name); assert(index>=0); app.model.hide_extensions=1;
     struct fm_entry *e=&app.model.entries[index]; e->registered=1;
-    memset(e->registered_type,'x',sizeof(e->registered_type)-3); strcpy(e->registered_type+sizeof(e->registered_type)-3,"é");
+    static char long_type[260]; memset(long_type,'x',sizeof(long_type)-3); strcpy(long_type+sizeof(long_type)-3,"é");
+    e->registered_type=fm_type_intern(long_type);   /* filesperf3: an interned name */
     char type[260]; strcpy(type,e->registered_type); files_update(&app);
     assert(strlen(app.rows[index].text[0])==n && !memcmp(app.rows[index].text[0],name,n));
     assert(!strcmp(app.texts[index].type,type));

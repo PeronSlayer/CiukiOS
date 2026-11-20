@@ -3618,6 +3618,10 @@ struct links_worker {
     struct du_file_entry browse_entries[DU_FILE_ENTRIES];
     unsigned browse_count;
     struct desk_launch_record requested_record; /* G19: explicit target/argument launch */
+    /* filesperf3: a program's shell-open (Files, Printers, the self-test) owes its requester the DESK_TASK_RESULT
+     * of the open itself: -ENOENT when the item to open is gone (the requester then says Windows 98's "Cannot
+     * find the file ..."), 0 otherwise (any other failure is the shell's own notice, as before). */
+    struct desk_launch_request open_request; int open_requested, open_missing;
     /* fx-pif: DOS program shortcut keys, scanned with the links. */
     struct dosbox_hotkey_entry dos_scratch[DESK_DOS_HOTKEYS], dos_published[DESK_DOS_HOTKEYS];
     unsigned dos_scratch_count, dos_count;
@@ -3855,6 +3859,13 @@ static int mail_send_once(const char *file,int *native)
     }
     free(r); free(draft); return e;
 }
+/* filesperf3: the item a shell-open named is itself gone (not a shortcut's target). Worker thread. */
+static int shell_open_missing(const char *path)
+{
+    char posix[FM_PATH]; struct stat st;
+    if (!strncmp(path,"http://",7) || !strncmp(path,"https://",8) || fm_posix_path(posix,path)) return 0;
+    return stat(posix,&st) && errno==ENOENT;
+}
 static void *links_thread(void *arg)
 {
     desk_worker_role("links");
@@ -3937,6 +3948,7 @@ static void *links_thread(void *arg)
             }else if(r && launch==4) {
                 result=fm_launch_resolve_ex(fm_native_vfs(),path,NULL,r,&resolution);
                 if (result==1) result=0; /* folder is a Files launch record */
+                if (result==-ENOENT && shell_open_missing(path)) { pthread_mutex_lock(&w->mutex); w->open_missing=1; pthread_mutex_unlock(&w->mutex); }
                 if (desk_session_handoff(path,"open-")) (void)unlink(path);   /* fx-settings-save-2: personal or machine folder */
             }else if(r) {
                 result=fm_launch_resolve_ex(fm_native_vfs(),path,NULL,r,&resolution);
@@ -4104,7 +4116,13 @@ static int shell_open_path(struct desktop *d,const char *path)
     if (!w || pthread_mutex_trylock(&w->mutex)) return -EBUSY;
     int e=0;
     if (w->launch_requested || w->launch_busy || w->completed) e=-EBUSY;
-    else { d->launch_link_until=d->now_ns+5000000000ull; desk_cursor_update(d); strcpy(w->source,path); w->launch_requested=4;__atomic_store_n(&w->cancel_launch,0,__ATOMIC_RELEASE); pthread_cond_signal(&w->changed); }
+    else {
+        d->launch_link_until=d->now_ns+5000000000ull; desk_cursor_update(d); strcpy(w->source,path); w->launch_requested=4;__atomic_store_n(&w->cancel_launch,0,__ATOMIC_RELEASE);
+        w->open_requested=d->launch_request.origin==DESK_LAUNCH_CLIENT && d->launch_request.opcode==DESK_LAUNCH;
+        if (w->open_requested) { w->open_request=d->launch_request; d->launch_deferred=1; }   /* filesperf3: TASK_RESULT at completion */
+        w->open_missing=0;
+        pthread_cond_signal(&w->changed);
+    }
     pthread_mutex_unlock(&w->mutex); return e;
 }
 extern uint32_t desk_w32_exchange(const void *,uint32_t,void *,uint32_t,uint32_t *) __attribute__((weak));
@@ -4175,6 +4193,8 @@ static void links_service(struct desktop *d)
     int mail_done=w->mail_done,mail_result=w->mail_result,mail_native=w->mail_native;char mail_file[260];
     if(mail_done){snprintf(mail_file,sizeof(mail_file),"%s",w->mail_file);w->mail_done=0;}
     int completed=w->completed, result=w->result; w->completed=0;
+    int open_owed=completed && w->open_requested, open_missing=open_owed && w->open_missing;
+    struct desk_launch_request open_request; if (open_owed) { open_request=w->open_request; w->open_requested=w->open_missing=0; }
     unsigned repair_result=w->repair_result;
     int repair_question=w->repair_question==1;
     char repair_text[640];
@@ -4259,8 +4279,10 @@ static void links_service(struct desktop *d)
     if (completed || run_done) desk_cursor_update(d);
     /* fx-autorun: AutoPlay reports its own Windows launch (and keeps quiet
      * where the Win32 personality already showed the refusal). */
+    /* filesperf3: the requester of a shell-open learns the item is gone and says so itself. */
+    if (open_owed) desk_launch_completed(d,&open_request,"shell-open",open_missing ? -ENOENT : result>0 ? result : 0);
     if (completed && origin==DESK_LAUNCH_AUTOPLAY) desk_autoplay_completed(d,result);
-    else if (completed && result<0 && result!=-ECANCELED) desk_shell_notice(d,_("Programs"),_("This shortcut is unavailable or its target could not be started."),1);
+    else if (completed && result<0 && result!=-ECANCELED && !open_missing) desk_shell_notice(d,_("Programs"),_("This shortcut is unavailable or its target could not be started."),1);
     if (run_done) desk_run_result(d,command,run_result<0 ? run_result : 0);
 }
 /* fx-exeicons: the own-icon worker wakes the desktop when it published. */

@@ -2202,8 +2202,30 @@ static void test_browser_saved_file_services(void)
     struct ciuki_message m;desk_message(&m,DESK_LAUNCH,26+n);desk_put32(m.data+4,44);desk_put32(m.data+8,10);
     memcpy(m.data+12,"shell-open",10);desk_put32(m.data+22,n);memcpy(m.data+26,path,n);
     struct desk_packet reply[DESK_TX_MAX];drain(&d,slot);v2(&d,slot,(uint32_t)pid,&m);
-    assert(queued(&d,slot,DESK_TASK_RESULT,reply)==1 && !reply[0].result);
-    assert(links_worker->launch_requested==4 && !strcmp(links_worker->source,path));
+    /* filesperf3: the TASK_RESULT of a shell-open is owed until the open completes on the links worker. */
+    assert(queued(&d,slot,DESK_TASK_RESULT,reply)==0);
+    assert(links_worker->launch_requested==4 && !strcmp(links_worker->source,path) && links_worker->open_requested &&
+           links_worker->open_request.serial==44 && links_worker->open_request.client==slot);
+    /* The worker's test of a gone item: the opened path itself, not an existing file or a URL. */
+    { char here[512]; snprintf(here,sizeof(here),"%s/filesperf3-present.txt",getenv("TMPDIR")?getenv("TMPDIR"):"/tmp");
+      FILE *f=fopen(here,"w"); assert(f); fclose(f);
+      char gone[600]; snprintf(gone,sizeof(gone),"%s.gone",here);
+      assert(!shell_open_missing(here) && shell_open_missing(gone) && !shell_open_missing("https://ciuki.example/")); unlink(here); }
+    /* Completion: the item itself is gone -> -ENOENT to the requester and no shell notice (Files says "Cannot find"). */
+    links_worker->launch_requested=0;links_worker->completed=1;links_worker->result=-ENOENT;links_worker->open_missing=1;
+    d.notice[0]=0;links_service(&d);
+    assert(queued(&d,slot,DESK_TASK_RESULT,reply)==1 && reply[0].serial==44 && reply[0].request==DESK_LAUNCH && reply[0].result==-ENOENT);
+    assert(!links_worker->open_requested && !links_worker->completed);
+    /* Any other outcome: 0 to the requester (the shell reports its own failures, as before). */
+    drain(&d,slot);v2(&d,slot,(uint32_t)pid,&m);assert(queued(&d,slot,DESK_TASK_RESULT,reply)==0);
+    links_worker->launch_requested=0;links_worker->completed=1;links_worker->result=-EACCES;links_service(&d);
+    assert(queued(&d,slot,DESK_TASK_RESULT,reply)==1 && reply[0].serial==44 && reply[0].result==0);
+    drain(&d,slot);v2(&d,slot,(uint32_t)pid,&m);assert(queued(&d,slot,DESK_TASK_RESULT,reply)==0);
+    links_worker->launch_requested=0;links_worker->completed=1;links_worker->result=0;links_service(&d);
+    assert(queued(&d,slot,DESK_TASK_RESULT,reply)==1 && reply[0].result==0);
+    /* A shell-open in flight refuses a second one at once. */
+    drain(&d,slot);v2(&d,slot,(uint32_t)pid,&m);assert(queued(&d,slot,DESK_TASK_RESULT,reply)==0);
+    assert(links_worker->launch_requested==4);
     drain(&d,slot);v2(&d,slot,(uint32_t)pid,&m);
     assert(queued(&d,slot,DESK_TASK_RESULT,reply)==1 && reply[0].result==-EBUSY);
     links_worker->launch_requested=0;d.clients[slot].program=0;
@@ -2236,6 +2258,7 @@ static void test_browser_saved_file_services(void)
     puts("PASS fx-dlreopen broker: registration denial, transport failure and empty result reject fixture; retry registers, polls native mailbox and creates editor");
 #endif
     puts("PASS fx-dlreopen: browser fixture starts saved-file services, refuses worker failure, Files queues the saved path, busy/unrelated requests fail closed, native editor window created");
+    puts("PASS filesperf3 shell-open result: deferred to completion, -ENOENT for a gone item without a shell notice, 0 otherwise");
 }
 #ifndef DESK_FOOTPRINT_TEST
 static struct fm_meta shortcut_edit_meta;

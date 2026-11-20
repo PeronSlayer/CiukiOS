@@ -309,14 +309,26 @@ static int association_registry(const char *key,const char *name,char *out,unsig
 }
 static int association_cache(const char *subject,const char *location)
 {
-    assert(du_file_icon_candidate(subject,0));
+    /* filesperf3: a DefaultIcon naming a location is the type's icon (Windows 98): not looked up per file,
+     * one shared cache entry for every file of the type, the same pixels as the file's own resolution. */
+    char key[DU_FILE_ICON_KEY];
+    assert(!du_file_icon_candidate(subject,0) && du_file_icon_type_key(subject,key,sizeof(key)) && strchr(key,'|'));
+    const uint32_t *type=du_file_icon_type(subject,32,0);assert(type);
+    struct du_file_icon_stats st0;du_file_icons_snapshot(&st0);
+    assert(du_file_icon_type("other.fm2",32,0)==type);
+    struct du_file_icon_stats st1;du_file_icons_snapshot(&st1);assert(st1.entries==st0.entries);
     const uint32_t *before=du_file_icon_flags(subject,17,32,0);assert(before);
+    assert(!memcmp(before,type,32*32*4));
     uint32_t old_hash=fnv(before,32*32);unsigned generation=du_file_icons_generation();
     assert(!setenv("FILE_ICONS_ASSOC_ICON",location,1));du_file_icons_invalidate();
     assert(du_file_icons_generation()!=generation);
     const uint32_t *after=du_file_icon_flags(subject,17,32,0);assert(after);
     uint32_t new_hash=fnv(after,32*32);assert(old_hash!=new_hash && fnv(before,32*32)==old_hash);
-    du_file_icons_stop();printf("PASS association cache: unchanged file mtime, new icon, retained old pixels\n");return 0;
+    const uint32_t *type_after=du_file_icon_type(subject,32,0);assert(type_after && !memcmp(type_after,after,32*32*4));
+    /* "%1": the file's own icon, looked up per file; no shared type entry. */
+    assert(!setenv("FILE_ICONS_ASSOC_ICON","%1",1));du_file_icons_invalidate();
+    assert(du_file_icon_candidate(subject,0) && !du_file_icon_type_key(subject,key,sizeof(key)) && !du_file_icon_type(subject,32,0));
+    du_file_icons_stop();printf("PASS association cache: unchanged file mtime, new icon, retained old pixels; type icon shared, %%1 per file\n");return 0;
 }
 int main(int argc, char **argv)
 {

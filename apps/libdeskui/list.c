@@ -11,6 +11,8 @@
 #define THUMB_CELL 96
 #define SB (desk_appearance_active ? desk_metric(AP_SCROLLBAR,16) : 16)
 static int grid(enum du_view v) { return v == DU_ICONS || v == DU_THUMBS || v == DU_TILES; }
+/* filesperf3: a virtual list's owner completes an item before its texts are read (du_widget.item_shown). */
+static void shown(struct du_widget *w, unsigned i) { if (w->kind == DU_LISTVIEW && w->item_shown) w->item_shown(w, i, w->item_ctx); }
 static size_t wrap_line(int font, const char *s, int room);
 static int cell_w(const struct du_widget *w)
 {
@@ -20,6 +22,7 @@ static int cell_w(const struct du_widget *w)
         int available=w->box.w-4-SB, need=240;
         if (available<4) available=4;
         for (unsigned i=0;i<w->count;i++) for (unsigned col=0;col<2;col++) {
+            if (!col) shown((struct du_widget *)w,i);
             const char *text=w->items[i].text[col];
             int width=text ? du_text_width(text)+44 : 0;
             if (width>need) need=width;
@@ -86,6 +89,7 @@ int du_list_text_width(const struct du_widget *w, unsigned column)
 {
     int widest = 0;
     for (unsigned i = 0; i < w->count && column < DU_COLUMNS; i++) {
+        if (column) shown((struct du_widget *)w, i);
         int t = w->items[i].text[column] ? du_text_width(w->items[i].text[column]) : 0;
         if (t > widest) widest = t;
     }
@@ -619,6 +623,7 @@ void du_draw_list(struct du_canvas *c, struct du_widget *w, int focused, int win
         if (r.y + r.h <= l.area.y || r.y >= l.area.y + l.area.h || r.x + r.w <= l.area.x || r.x >= l.area.x + l.area.w) continue;
         struct du_rect visible=du_intersection(r,c->clip);
         if (visible.w<=0 || visible.h<=0) continue;
+        shown(w, i);
         const struct du_item *it = &w->items[i];
         int act = i == w->active;
         int sel = it->selected || (!w->selection_external && w->selection_active && act);
@@ -851,6 +856,7 @@ int du_list_press(struct du_ui *u, struct du_widget *w, int button, int x, int y
                 if (dbl) {
                     int width=24;
                     for (unsigned i=0;i<w->count;i++) {
+                        if (c) shown(w,i);
                         int n=du_text_width(w->items[i].text[c]?w->items[i].text[c]:"")+(c?12:30);
                         if (n>width) width=n;
                     }
