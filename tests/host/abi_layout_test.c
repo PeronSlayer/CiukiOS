@@ -468,6 +468,7 @@ _Static_assert(CIUKI_FONT_CACHE_GLYPHS==512u,"libfont glyph cache entries per fa
 _Static_assert(CIUKI_FONT_CACHE_BYTES==256u*1024u,"libfont glyph cache byte cap per face");
 #include "../../sdk/win32/include/w32/server.h"
 _Static_assert(W32R_CALLER == 4u, "fx-q3resp caller attribution packet kind");
+_Static_assert(W32R_PACKET_INLINE == 2u, "fx-w32first inline-reply packet version");
 _Static_assert(W32R_PROCESS_OWNER == 26u, "Recycle Bin process identity RPC");
 _Static_assert(W32R_PRINT_NOTIFY == 27u, "print worker notification RPC");
 /* fx-wormsauto: the window directory record gains its owner (GW_OWNER of another

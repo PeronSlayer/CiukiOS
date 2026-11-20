@@ -1335,6 +1335,7 @@ void desk_dos_pointer(struct desktop *);   /* fx-pif: a DOS window's exclusive m
 int desk_ignore_sigpipe(void);
 int desk_add_client(struct desktop *, int channel);
 void desk_drop_client(struct desktop *, int index);
+int desk_program_last_window(const struct desktop *, int index); /* fx-w32first */
 void desk_receive(struct desktop *, int index, const struct ciuki_message *);
 /* fx-q3perf4: what the desktop serves while a full-screen present lease is
  * held (Windows 98: an exclusive DirectX/GL application owns the display and

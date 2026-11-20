@@ -109,6 +109,7 @@ struct u32_window {
   BOOL synced;       /* fx-claude-w32ui: the directory holds a record of this window */
   struct w32r_window synced_record; /* ... with these fields and title (u32_sync_window */
   char synced_title[256];           /* skips an unchanged one, compared by bytes) */
+  BOOL sync_deferred; /* fx-w32first: a change waits for the end of the creation (u32_sync_flush) */
   BOOL destroy_request; /* U32_DESTROY is honoured only when USER sent it */
   BOOL closing;         /* q3exec3: DESK_CLOSE sent; nothing else names the window */
   BOOL desktop_close;   /* G3: a desktop CLOSE_REQUEST posted WM_SYSCOMMAND SC_CLOSE (T23 c42f556e; it
@@ -297,6 +298,12 @@ BOOL u32_directory_utf8(UINT, HWND, DWORD, DWORD, DWORD, const char *, const voi
                    DWORD, struct w32r_reply *, void *, DWORD);
 BOOL u32_directory_window(HWND, struct w32r_window *, char *);
 BOOL u32_sync_window(struct u32_window *);
+/* fx-w32first: deferred directory updates during window creation. */
+extern UINT u32_sync_deferred;
+BOOL u32_sync_begin(void);
+void u32_sync_end(BOOL held);
+BOOL u32_sync_flush(void);
+void u32_sync_forget(struct u32_window *);
 LRESULT u32_invoke(HWND, UINT, WPARAM, LPARAM);
 BOOL u32_dde_raw_message(HWND,WPARAM,LPARAM,LRESULT *);
 LRESULT u32_hooks(int, int, WPARAM, LPARAM);

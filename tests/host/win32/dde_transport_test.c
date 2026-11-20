@@ -15,9 +15,11 @@ static struct wr_server server;
 static struct wr_session session={.pid=10};
 static struct ciuki_message response;
 static uint32_t clock_ms,ready,delay,deadline,effects,pumps,locked,queued,send_blocks,recv_blocks;
-static unsigned observed[8];
+static unsigned observed[16];
 static uint8_t request[1024];static uint32_t request_bytes;
 static int nested,broken,broken_send;
+static uint32_t expected_tid=77;
+extern uint32_t w32_server_packets; /* ntdll/server.c, host model only */
 NTSTATUS W32API RtlEnterCriticalSection(RTL_CRITICAL_SECTION *p){assert(p&&!locked);locked=1;return 0;}
 BOOLEAN W32API RtlTryEnterCriticalSection(RTL_CRITICAL_SECTION *p){assert(p);if(locked)return 0;locked=1;return 1;}
 NTSTATUS W32API RtlLeaveCriticalSection(RTL_CRITICAL_SECTION *p){assert(p&&locked);locked=0;return 0;}
@@ -30,9 +32,15 @@ static int sync_noop(void *p,const char *n){(void)p;(void)n;return 0;}
 static void log_noop(void *p,const char *n){(void)p;(void)n;}
 static uint32_t shell(void *p,uint32_t pid,const struct w32r_request *r,const char *path,const char *name,struct w32r_reply *out,uint8_t *bytes,size_t cap)
 {
-    (void)p;(void)path;(void)name;(void)bytes;(void)cap;
-    assert(pid==10 && r->op==W32R_PROGMAN_EXECUTE && session.caller_tid==77);
-    assert(effects<8);observed[effects++]=r->index;out->key=0x8000;return 0;
+    (void)p;(void)path;(void)name;
+    assert(pid==10 && r->op==W32R_PROGMAN_EXECUTE && session.caller_tid==expected_tid);
+    /* fx-w32first: index 100+n answers n data bytes (inline + READ split). */
+    if(r->index>=100){
+        uint32_t n=r->index-100;assert(n<=cap);
+        for(uint32_t i=0;i<n;i++)bytes[i]=(uint8_t)(i*7+3);
+        out->data_bytes=n;out->key=0x8001;return 0;
+    }
+    assert(effects<16);observed[effects++]=r->index;out->key=0x8000;return 0;
 }
 uint32_t w32r_host_gate(uint32_t op,uintptr_t a,uintptr_t b,uintptr_t c)
 {
@@ -102,10 +110,47 @@ int main(void)
     assert(effects==5 && observed[3]==4 && observed[4]==5);
     prepare(6);broken=1;deadline=clock_ms+2000;
     assert(w32_server_exchange_modal(request,request_bytes,&out,sizeof(out),&used,pump,NULL)==1062);
-    assert(effects==5); /* broken prelude: no execute reached the server */
+    assert(effects==5); /* broken first fragment: no execute reached the server */
     prepare(7);assert(!w32_server_exchange(request,request_bytes,&out,sizeof(out),&used) && effects==6 && observed[5]==7);
     prepare(8);broken_send=1;
     assert(!w32_server_exchange(request,request_bytes,&out,sizeof(out),&used) && effects==7 && observed[6]==8);
+    /* fx-w32first: round trips per RPC. The reconnection of #8 announced
+     * this thread; a small request is now one send and one receive. A fresh
+     * connection (hello) announces the caller once more: see below. */
+    struct {struct w32r_request r;char empty[2];} small={.r={.version=1,.op=W32R_PROGMAN_EXECUTE,.index=9,.path_bytes=1,.name_bytes=1}};
+    w32_server_packets=0;
+    assert(!w32_server_exchange(&small,sizeof(small.r)+2,&out,sizeof(out),&used) && used==sizeof(out) && out.key==0x8000);
+    assert(w32_server_packets==2); /* request send + reply receive */
+    w32_server_packets=0;small.r.index=10;
+    assert(!w32_server_exchange(&small,sizeof(small.r)+2,&out,sizeof(out),&used) && used==sizeof(out) && out.key==0x8000);
+    assert(w32_server_packets==2 && effects==9);  /* no prelude, reply inline: one round trip */
+    /* Another calling thread announces itself once; the server attributes it. */
+    struct w32_teb other=teb;other.ClientId.UniqueThread=(void *)91;w32_model_teb=&other;expected_tid=91;
+    w32_server_packets=0;small.r.index=11;
+    assert(!w32_server_exchange(&small,sizeof(small.r)+2,&out,sizeof(out),&used) && w32_server_packets==4);
+    w32_server_packets=0;small.r.index=12;
+    assert(!w32_server_exchange(&small,sizeof(small.r)+2,&out,sizeof(out),&used) && w32_server_packets==2);
+    w32_model_teb=&teb;expected_tid=77;
+    assert(!w32_server_exchange(&small,sizeof(small.r)+2,&out,sizeof(out),&used));
+    /* A reply larger than one fragment: 232 bytes inline, the rest by READ
+     * (600 data + 40 header = 640 bytes: inline 232, READ 232 + 176). */
+    static uint8_t big[sizeof(struct w32r_reply)+700];
+    w32_server_packets=0;small.r.index=100+600;
+    assert(!w32_server_exchange(&small,sizeof(small.r)+2,big,sizeof(big),&used) && used==sizeof(struct w32r_reply)+600);
+    assert(w32_server_packets==6);
+    for(uint32_t i=0;i<600;i++)assert(big[sizeof(struct w32r_reply)+i]==(uint8_t)(i*7+3));
+    /* Exactly one fragment: no READ, and the server already released it. */
+    w32_server_packets=0;small.r.index=100+(232-40);
+    assert(!w32_server_exchange(&small,sizeof(small.r)+2,big,sizeof(big),&used) && used==232 && w32_server_packets==2);
+    assert(!session.output && !session.input);
+    /* A version-1 client (native tools) keeps the READ exchange. */
+    struct w32r_packet v1={.version=1,.id=500,.kind=W32R_BEGIN,.total=sizeof(small.r)+2},v1out;
+    small.r.index=13;memcpy(v1.bytes,&small,sizeof(small.r)+2);
+    assert(!wr_packet(&server,&session,&v1,&v1out) && !v1out.error && v1out.version==1 && v1out.total==sizeof(struct w32r_reply));
+    for(unsigned i=0;i<sizeof(v1out.bytes);i++)assert(!v1out.bytes[i]);
+    v1=(struct w32r_packet){.version=1,.id=500,.kind=W32R_READ,.total=sizeof(struct w32r_reply)};
+    assert(!wr_packet(&server,&session,&v1,&v1out) && !v1out.error && v1out.offset==sizeof(struct w32r_reply));
+    v1.version=3;assert(!wr_packet(&server,&session,&v1,&v1out) && v1out.error==87 && v1out.version==1);
     wr_session_close(&session);wr_destroy(&server);
-    puts("PASS DDE transport: nonblocking send/receive, modal nested RPC busy, exact deadline, detached timeout buffers, ordered drain, no replay, caller TID");
+    puts("PASS DDE transport: nonblocking send/receive, modal nested RPC busy, exact deadline, detached timeout buffers, ordered drain, no replay, caller TID, one round trip per small RPC, inline reply split");
 }

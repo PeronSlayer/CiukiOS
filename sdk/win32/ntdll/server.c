@@ -5,6 +5,17 @@
 /* Uses the frozen builtin gate, not a Linux host syscall or kernel pointer. */
 static uint32_t serial;
 static uint32_t endpoint=UINT32_MAX,connected;
+/* fx-w32first: the caller TID this connection last announced (W32R_CALLER).
+ * w32srv keeps it across transactions, so only a change of calling thread
+ * (or a new connection) costs the extra exchange. */
+static uint32_t announced;
+#ifdef W32_HOST_MODEL
+/* Host tests count channel operations per RPC (fx-w32first). */
+uint32_t w32_server_packets;
+#define COUNT_PACKET() (w32_server_packets++)
+#else
+#define COUNT_PACKET() ((void)0)
+#endif
 static uint32_t w32r_gate(uint32_t op,uintptr_t a,uintptr_t b,uintptr_t c) {
 #ifdef W32_HOST_MODEL
     extern uint32_t w32r_host_gate(uint32_t,uintptr_t,uintptr_t,uintptr_t) __attribute__((weak));
@@ -23,7 +34,7 @@ static void registry_handles_reset(void);
 static void disconnect(void)
 {
     if(endpoint!=UINT32_MAX)w32r_gate(CIUKI_SYS_CLOSE,endpoint,0,0);
-    endpoint=UINT32_MAX;connected=0;
+    endpoint=UINT32_MAX;connected=0;announced=0;
 }
 /* One ordered channel per process. A timeout detaches the caller's buffers,
  * not the in-flight mutation: finish/drain it before sending the next RPC.
@@ -64,6 +75,7 @@ static uint32_t start(const void *input,uint32_t n,uint32_t cap,uint32_t hello)
     w32_fill(pending,0,sizeof(*pending));pending->n=n;pending->cap=cap;pending->hello=hello;
     pending->tid=(uint32_t)(uintptr_t)NtCurrentTeb()->ClientId.UniqueThread;
     pending->id=++serial;if(!pending->id)pending->id=++serial;
+    pending->caller=pending->tid && pending->tid==announced;
     w32_copy(pending->bytes,input,n);return 0;
 }
 static uint32_t progress(int (*pump)(void *),void *context)
@@ -71,13 +83,14 @@ static uint32_t progress(int (*pump)(void *),void *context)
     struct pending_rpc *p=pending;
     for(;;){
         struct w32r_packet in,out;w32_fill(&in,0,sizeof(in));
-        in.version=1;in.id=p->id;in.total=p->reading?p->total:p->n;in.offset=p->at;
+        in.version=W32R_PACKET_INLINE;in.id=p->id;in.total=p->reading?p->total:p->n;in.offset=p->at;
         in.kind=p->reading?W32R_READ:p->at?W32R_WRITE:W32R_BEGIN;
         if(!p->caller && p->tid){in.kind=W32R_CALLER;in.total=0;in.offset=p->tid;}
         uint32_t chunk=in.total-p->at;if(chunk>232)chunk=232;
         if(in.kind!=W32R_CALLER && !p->reading)w32_copy(in.bytes,p->bytes+p->at,chunk);
         struct ciuki_message m;w32_fill(&m,0,sizeof(m));m.length=256;w32_copy(m.data,&in,256);
         int32_t r=(int32_t)w32r_gate(p->sent?CIUKI_SYS_CHANNEL_RECV:CIUKI_SYS_CHANNEL_SEND,endpoint,(uintptr_t)&m,pump?1:0);
+        if(r>=0)COUNT_PACKET();
         if(r==-11 || r==-4){
             if(pump){if(pump(context))return 1460;}
             else w32r_gate(CIUKI_SYS_SLEEP_MS,1,0,0);
@@ -86,9 +99,9 @@ static uint32_t progress(int (*pump)(void *),void *context)
         if(r<0 || (p->sent && (r!=1 || m.length!=256 || m.fd_count)))return 1062;
         if(!p->sent){p->sent=1;continue;}
         w32_copy(&out,m.data,256);p->sent=0;
-        if(out.version!=1 || out.id!=in.id || out.kind!=in.kind)return 13;
+        if(out.version!=in.version || out.id!=in.id || out.kind!=in.kind)return 13;
         if(out.error)return out.error;
-        if(in.kind==W32R_CALLER){if(out.offset!=p->tid)return 13;p->caller=1;continue;}
+        if(in.kind==W32R_CALLER){if(out.offset!=p->tid)return 13;p->caller=1;announced=p->tid;continue;}
         if(out.offset!=p->at+chunk)return 13;
         if(p->reading){
             if(out.total!=p->total)return 13;
@@ -98,7 +111,12 @@ static uint32_t progress(int (*pump)(void *),void *context)
             p->at+=chunk;
             if(p->at==p->n){
                 if(out.total<sizeof(struct w32r_reply) || out.total>p->cap)return 13;
-                p->total=out.total;p->at=0;p->reading=1;
+                p->total=out.total;p->reading=1;
+                /* fx-w32first: the completing answer carries the first
+                 * reply bytes (W32R_PACKET_INLINE); READ only the rest. */
+                p->at=out.total<sizeof(out.bytes)?out.total:(uint32_t)sizeof(out.bytes);
+                w32_copy(p->bytes+p->n,out.bytes,p->at);
+                if(p->at==p->total)return 0;
             }
         }
     }
