@@ -47,14 +47,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -251,14 +274,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -433,14 +479,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -635,14 +704,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -837,14 +929,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -1483,14 +1598,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -1677,14 +1815,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -1871,14 +2032,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -2071,14 +2255,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -2279,14 +2486,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -2473,14 +2703,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -2680,14 +2933,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -2932,14 +3208,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -3157,14 +3456,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -3382,14 +3704,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -3607,14 +3952,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -3832,14 +4200,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -4057,14 +4448,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -4282,14 +4696,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -4512,14 +4949,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -4737,14 +5197,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -4967,14 +5450,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -5192,14 +5698,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -5422,14 +5951,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -5652,14 +6204,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -5882,14 +6457,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -6112,14 +6710,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -6342,14 +6963,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -6572,14 +7216,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -6802,14 +7469,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -7032,14 +7722,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -7262,14 +7975,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -7492,14 +8228,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -7722,14 +8481,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -7947,14 +8729,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -8176,14 +8981,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -8406,14 +9234,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -8636,14 +9487,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -8866,14 +9740,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -9091,14 +9988,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -9321,14 +10241,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -9546,14 +10489,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -9771,14 +10737,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -10009,14 +10998,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -10247,14 +11259,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",
@@ -10472,14 +11507,37 @@
      "check": "media",
      "required": false,
      "timeout": 60,
-     "settle": 3,
      "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program)"
+    },
+    {
+     "name": "autoplay-front",
+     "check": "media",
+     "required": false,
+     "timeout": 5,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] focus pid=0 window=\\d+ titled=\\d internal=6 app=",
+     "fallback": {
+      "actions": [
+       {
+        "keys": "alt+tab"
+       }
+      ],
+      "timeout": 10,
+      "counts_as": "pass"
+     },
+     "note": "the AutoPlay prompt holds the focus (brought forward with Alt+Tab when it opened behind Welcome)"
+    },
+    {
+     "name": "autoplay-close",
+     "check": "media",
+     "required": false,
+     "settle": 1,
      "actions": [
       {
        "keys": "esc"
       }
      ],
-     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+     "note": "Esc closes the prompt so that the Run line below starts the installer as a user does"
     },
     {
      "name": "run-open",

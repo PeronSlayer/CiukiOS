@@ -285,7 +285,7 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
          * desktop ran 190-320 turns/s (top=ping) and took 52 % of the CPU
          * for the six minutes the installer kept its hidden folder windows. */
         if (!desk_ping_tracked(d,c)) continue;
-        if (!c->ping_pending && c->tx_count<DESK_TX_MAX) loop_deadline(now,c->next_ping_ns,&wait);
+        if (!c->ping_pending && c->ping_owed && c->tx_count<DESK_TX_MAX) loop_deadline(now,c->next_ping_ns,&wait);   /* fx-idlework */
         else if (c->ping_pending && !c->ping_queued && !c->unresponsive) loop_deadline(now,c->ping_sent_ns+5000000000ull,&wait);
     }
     if (desk_modal_alert_deadline(d)!=UINT64_MAX) { reason=PAUSE_TIMER; loop_deadline(now,desk_modal_alert_deadline(d),&wait); }
@@ -338,7 +338,8 @@ static uint64_t desktop_pause_ns(const struct desktop *d,uint64_t now,int input_
 #undef loop_deadline
 /* f2-95: service turns per 2 s and what shortened them. An idle desktop
  * turns 100 times a second; a deadline left in the past turns it every
- * 1 ms. Reported when above 150 turns/s, otherwise once a minute. */
+ * 1 ms. Reported when above 150 turns/s, otherwise once a minute while the
+ * loop is busy (fx-idlework: silent when idle). */
 static struct { unsigned turns, short_turns, reasons[PAUSE_REASONS]; uint64_t quiet_ns; } loop_turns;
 static void loop_turn(uint64_t wait)
 {
@@ -351,7 +352,10 @@ static int loop_record_line(char *line,size_t size,uint64_t now,uint64_t window_
     for (unsigned i=1;i<PAUSE_REASONS;i++) if (loop_turns.reasons[i]>loop_turns.reasons[top]) top=i;
     uint64_t per_second=window_ns ? (uint64_t)loop_turns.turns*1000000000ull/window_ns : 0;
     int n=0;
-    if (per_second>150 || now-loop_turns.quiet_ns>=60000000000ull) {
+    /* fx-idlework: the once-a-minute record only when the loop was busy
+     * (10 turns/s or a short wait); an idle loop's record was a protected
+     * boot-log line, so its own disk write every minute. */
+    if (per_second>150 || (now-loop_turns.quiet_ns>=60000000000ull && (per_second>=10 || loop_turns.short_turns))) {
         if (per_second<=150) loop_turns.quiet_ns=now;
         n=snprintf(line,size,"[desktop] loop turns=%u short=%u top=%s:%u window_ms=%llu\n",loop_turns.turns,
                    loop_turns.short_turns,pause_names[top],loop_turns.reasons[top],(unsigned long long)(window_ns/1000000ull));
@@ -2540,13 +2544,24 @@ static int accel_notice(struct desktop *d)
     (void)d; return 1;
 #endif
 }
+static uint32_t storage_watched;   /* drives with a scan in progress (fx-idlework: keeps the 1 s wake) */
+static int storage_scan_watched(void) { return storage_watched!=0; }
+/* fx-idlework: nanoseconds to the next wall-clock second or minute edge (1 ms
+ * past it, so the turn that wakes reads the new value). */
+static uint64_t desktop_clock_edge_ns(int seconds)
+{
+    struct timespec rtc;
+    if (clock_gettime(CLOCK_REALTIME,&rtc) || rtc.tv_sec<0) return 1000000000ull;
+    uint64_t into=seconds ? (uint64_t)rtc.tv_nsec : (uint64_t)(rtc.tv_sec%60)*1000000000ull+(uint64_t)rtc.tv_nsec;
+    return (seconds ? 1000000000ull : 60000000000ull)-into+1000000ull;
+}
 static void storage_poll(struct desktop *d, uint64_t now)
 {
 #ifdef __i386__
     static uint64_t next;
     static char reported[26][80];
     static unsigned scan_seen[26], percent_seen[26];
-    static uint32_t watched;
+    uint32_t watched=storage_watched;
     static int discovered;
     static struct ciuki_devices_info info;
     if (d->sh.gate || now<next) return;
@@ -2593,6 +2608,7 @@ static void storage_poll(struct desktop *d, uint64_t now)
         desk_shell_notify_system(d,SH_NOTIFY_SCANDISK,NC_NORMAL,_("ScanDisk"),text,key,label);
         if (scan.state==CIUKI_SCAN_READY || (scan.state==CIUKI_SCAN_SKIPPED && scan.percent>=100)) watched&=~(1u<<drive);
     }
+    storage_watched=watched;
     for (unsigned i=0;i<info.count && i<CIUKI_DEVICES_MAX;i++) {
         const struct ciuki_device_record *v=&info.devices[i];
         if (v->id<0x41002 || v->id>=0x4101a || strcmp(v->driver,"fat")) continue;
@@ -5072,9 +5088,12 @@ int main(int argc, char **argv)
             d->startup.deadline-sleep_now<wait) wait=d->startup.deadline-sleep_now;
         loop_turn(wait);
         if (d->shell && !gate && !d->power.state) {
-            /* Shell clock/directory snapshots have a genuine one-second deadline. */
-            uint64_t second=1000000000ull-sleep_now%1000000000ull;
-            if (second<wait) wait=second;
+            /* fx-idlework: the tray clock changes once a minute (Windows 98's
+             * taskbar clock shows no seconds and sleeps to the next minute);
+             * one wake a second only while it shows seconds or a disk scan
+             * reports its progress. Before, every idle second woke the loop. */
+            uint64_t edge=desktop_clock_edge_ns(d->sh.cfg.clock_seconds || storage_scan_watched());
+            if (edge<wait) wait=edge;
         }
         static struct pollfd fds[DESK_CLIENTS+8]; static int fd_slot[DESK_CLIENTS+8]; unsigned nfds=0;   /* +1: the SerialKeys port (fx-bc-acc1) */
         fd_slot[nfds]=-1; fds[nfds++]=(struct pollfd){d->input,POLLIN,0};

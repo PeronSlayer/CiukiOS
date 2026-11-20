@@ -138,11 +138,23 @@ struct blk_queue {
     uint32_t last_record, max_bytes, limit_bytes;
     uint32_t floor_bytes; /* f1-96: adaptive split never goes below this */
     bool busy, stopped, record_dirty;
+    /* fx-idlework: the counters of the last published record. A trickle of
+     * completed requests (fewer than BLK_RECORD_BURST, nothing cancelled,
+     * timed out or refused) waits for the BLK_RECORD_IDLE_MS heartbeat. */
+    struct blk_queue_stats recorded;
     struct task *worker;
     struct ktimer report_timer;
     uint32_t report_generation;
     const char *name;
 };
+/* fx-idlework: the boot log's own publication (one aligned write and its
+ * barrier, a few requests) marked the queue dirty, its 5 s record was a
+ * protected line that started the next immediate log write, and an idle
+ * system wrote the disk every 5-10 s for ever. Only queued work, a burst or
+ * an abnormal counter keeps the 5 s cadence. */
+#define BLK_RECORD_MS 5000u
+#define BLK_RECORD_BURST 16u
+#define BLK_RECORD_IDLE_MS 600000u
 void blk_queue_init(struct blk_queue *, const char *name, uint32_t max_bytes);
 /* f1-96: a controller whose single command cannot meet the reader budget
  * (a full-speed USB 64 KiB command takes about 65 ms) pins its admitted

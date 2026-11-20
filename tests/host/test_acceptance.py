@@ -1137,6 +1137,107 @@ class SessionTests(Base):
         self.assertTrue(s.done)
         self.assertGreaterEqual(s.state[0]['wizard'][0]['t'], 35)
 
+    @staticmethod
+    def caret_frame(on, width=320, height=320, colour=(200, 200, 200)):
+        """fx-idlework: a still screen whose focused edit shows a 2x16 caret
+        (on/off), the change a blinking caret makes every half second."""
+        pixels = bytearray(bytes(colour) * (width * height))
+        if on:
+            for y in range(100, 116):
+                for x in (40, 41):
+                    pixels[(y * width + x) * 3:(y * width + x) * 3 + 3] = b'\0\0\0'
+        return b'P6\n%d %d\n255\n' % (width, height) + bytes(pixels)
+
+    def caret_case(self, **extra):
+        return case(steps=[{'name': 'start', 'wait': '^\\[win32\\] start pid=(?P<setup>\\d+) '},
+                           {'name': 'install', 'wait': '^done$', 'timeout': 120,
+                            'wizard': {'keys': ['ret'], 'idle': 4, 'max': 1, 'focus': r'^\[user \d+\] \[desktop\] focus ',
+                                       'press_when': r'^\[user \d+\] \[desktop\] focus pid=<<setup>> ', **extra}}])
+
+    def test_wizard_presses_over_a_blinking_caret(self):
+        """fx-idlework: a focused edit's caret changes a few pixels every half
+        second, so the work area is never still for `idle` seconds; once the
+        installer's focus record has stayed for focus_stable seconds and only
+        such small boxes changed, the wizard presses (rule small)."""
+        frames = [self.caret_frame(k % 2 == 0) for k in range(400)]
+        s, qmp = self.session(self.caret_case(), frames=frames, on_key={'ret': ['done']})
+        lines = [(0.0, '[win32] start pid=12 exe=C:\\SETUP.EXE pe=1:2 shims='), (0.5, D + ' focus pid=12 window=4 titled=1 internal=0 app=Setup')]
+        drive(s, qmp, until=120, lines=lines)
+        self.assertTrue(s.done, s.state)
+        self.assertEqual(qmp.pressed(), ['ret'])
+        press = s.state[1]['wizard'][0]
+        self.assertEqual(press['rule'], 'small')
+        self.assertGreaterEqual(press['t'], 12)          # focus_stable default max(3 x 4, 12)
+        wait = s.state[1]['wizard_wait']
+        self.assertGreater(wait['small_changes'], 5)
+        self.assertEqual(wait['last_change_box'], [40, 100, 2, 16])
+        self.assertEqual(wait['blocked'].get('screen not still', 0), wait['polls'] - wait['unreadable'] - 1 - wait['blocked'].get('focus not matched', 0))
+        # focus_stable 0 keeps the old rule: never still, never pressed.
+        s, qmp = self.session(self.caret_case(focus_stable=0), frames=frames)
+        drive(s, qmp, until=200, lines=lines)
+        self.assertTrue(s.failed)
+        self.assertEqual(qmp.pressed(), [])
+        self.assertGreater(s.state[1]['wizard_wait']['blocked']['screen not still'], 100)
+        self.assertEqual(s.state[1]['wizard_wait']['still_max_s'], 0.0)
+
+    def test_wizard_records_why_it_did_not_press(self):
+        """fx-idlework (acc-installers inno2, 2026-11-20): the step timed out
+        with no wizard entry at all; result.json now says whether the screen
+        never settled or the focus never matched."""
+        frames = [ppm((k % 250, 0, 0)) for k in range(300)]      # the whole work area changes every poll
+        s, qmp = self.session(self.caret_case(), frames=frames)
+        lines = [(0.0, '[win32] start pid=12 exe=C:\\SETUP.EXE pe=1:2 shims='), (0.5, D + ' focus pid=12 window=4 titled=1 internal=0 app=Setup')]
+        drive(s, qmp, until=200, lines=lines)
+        self.assertTrue(s.failed)
+        wait = s.state[1]['wizard_wait']
+        self.assertGreater(wait['large_changes'], 100)
+        self.assertEqual(wait['small_changes'], 0)
+        self.assertEqual(wait['last_block']['reason'], 'screen not still')
+        self.assertIn('pid=12', wait['last_focus'])
+        # A still screen whose focus belongs to another program.
+        s, qmp = self.session(self.caret_case(), frames=[ppm((10, 10, 10))])
+        lines = [(0.0, '[win32] start pid=12 exe=C:\\SETUP.EXE pe=1:2 shims='), (0.5, D + ' focus pid=10 window=1 titled=1 internal=0 app=welcome')]
+        drive(s, qmp, until=200, lines=lines)
+        self.assertTrue(s.failed)
+        self.assertEqual(qmp.pressed(), [])
+        wait = s.state[1]['wizard_wait']
+        self.assertEqual(wait['last_block']['reason'], 'focus not matched')
+        self.assertGreater(wait['still_max_s'], 100)
+        self.assertIn('app=welcome', wait['last_focus'])
+
+    def test_installer_autoplay_prompt_is_brought_forward_before_esc(self):
+        """fx-idlework: acc-installers inno2/inno3 (2026-11-20) pressed Esc
+        while the AutoPlay prompt was behind the logon Welcome window, so the
+        key reached Welcome and the prompt stayed open. The generated steps
+        bring it forward (Alt+Tab) and press Esc only afterwards; a prompt
+        that holds the focus is not switched away from."""
+        import installer_cases
+        steps = installer_cases.insert_steps('inst')
+        self.assertEqual([s['name'] for s in steps], ['media-insert', 'media-mount', 'media-autoplay', 'autoplay-front', 'autoplay-close'])
+        self.assertNotIn('actions', steps[2])
+        front = steps[3]
+        self.assertEqual(front['fallback']['actions'], [{'keys': 'alt+tab'}])
+        prompt_focus = D + ' focus pid=0 window=7 titled=1 internal=6 app=AutoPlay'
+        self.assertRegex(prompt_focus, front['wait'])
+        self.assertNotRegex(D + ' focus pid=10 window=1 titled=1 internal=0 app=welcome', front['wait'])
+        self.assertEqual(steps[4]['actions'], [{'keys': 'esc'}])
+        # The enum value the pattern names.
+        header = (ROOT / 'apps/desktop/shell.h').read_text()
+        kinds = re.search(r'enum \{ (DESK_INTERNAL_NONE,[^}]*)\}', header).group(1)
+        names = [k.split('/*')[0].strip() for k in re.sub(r'/\*.*?\*/', '', kinds).split(',')]
+        self.assertEqual(names.index('DESK_INTERNAL_AUTOPLAY'), installer_cases.AUTOPLAY_INTERNAL)
+        probe = (0.0, D + ' autoplay probe drive=D entries=1 run_kind=0 music=0 pictures=0 result=0')
+        for behind in (True, False):
+            with self.subTest(behind=behind):
+                c = case(steps=[{k: v for k, v in s.items()} for s in steps[2:]])
+                s, qmp = self.session(c, on_key={'alt#1': [prompt_focus]} if behind else None)
+                lines = [probe] + ([] if behind else [(0.2, D + ' autoplay prompt drive=D default=0'), (0.3, prompt_focus)])
+                drive(s, qmp, until=40, lines=lines)
+                self.assertTrue(s.done, s.state)
+                self.assertEqual(qmp.pressed(), ['alt', 'tab', 'esc'] if behind else ['esc'])
+                self.assertEqual(s.state[1]['status'], 'pass')
+                self.assertEqual(bool(s.state[1].get('fallback_used')), behind)
+
     def test_screen_settle_waits_for_a_change_then_stillness(self):
         steps = [{'name': 'open', 'actions': [{'keys': 'meta_l+r'}], 'screen_settle': {'changed': True, 'stable': 1.5, 'timeout': 30}},
                  {'name': 'typed', 'actions': [{'text': 'ab'}]}]
