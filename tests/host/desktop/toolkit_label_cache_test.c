@@ -6,7 +6,11 @@
  *  - items replaced, appended, removed or reordered are seen without a notification (their pointer or the
  *    array or the count changed); a label rewritten under the same pointer needs du_list_labels_changed and
  *    is then seen; a font or text-zoom change is seen without one;
- *  - the cache keeps one entry per item (never grows past the list) and two lists coexist.
+ *  - the cache keeps one entry per item (never grows past the list) and two lists coexist;
+ *  - filesperf5: widths exported from one list and seeded into a new one (the owner keeps them with its rows) give
+ *    the layout of measuring; a seeded width is used (a deliberately wrong one shows), a width the list already
+ *    has stands, an unknown one is measured, and a seed taken under another font, text zoom or appearance is
+ *    refused.
  * Finally the host time of 100 layouts of a 1,103-item List is printed both ways. */
 #include "deskui.h"
 #include <assert.h>
@@ -49,6 +53,10 @@ static void same(struct du_widget *c, struct du_widget *u, const char *what)
     assert(du_list_page(c) == du_list_page(u));
     compared++;
 }
+struct kept { uint16_t width[MAXN]; const char *text[MAXN]; unsigned known[MAXN]; uint64_t key; unsigned stored; };
+static unsigned asked;
+static void store(void *ctx, unsigned i, const char *text, unsigned width) { struct kept *k = ctx; k->width[i] = (uint16_t)width; k->text[i] = text; k->known[i] = 1; k->stored++; }
+static int give(void *ctx, unsigned i, const char *text) { struct kept *k = ctx; asked++; return k->known[i] && k->text[i] == text ? (int)k->width[i] : -1; }
 static double now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 
 int main(void)
@@ -98,6 +106,56 @@ int main(void)
     struct du_widget du_ = make(DU_LIST, 1103, 0), eu = make(DU_SMALL, 300, 0), fu = make(DU_SMALL, 41, 0);
     for (int pass = 0; pass < 3; pass++) { same(&d, &du_, "d"); same(&e, &eu, "e"); same(&f, &fu, "f"); }
     du_list_labels_changed(&d); du_list_labels_changed(&e); du_list_labels_changed(&f); du_list_labels_changed(&c);
+
+    /* filesperf5: widths kept by the owner (export, then seed a list that starts with an empty cache). */
+    {
+        static struct kept kept;
+        fill(2);
+        for (int v = 0; v < 2; v++) {
+            enum du_view view = v ? DU_SMALL : DU_LIST;
+            struct du_widget a = make(view, 1103, 1), b = make(view, 1103, 1), ref = make(view, 1103, 0);
+            unsigned never = du_list_labels_export(&a, &kept.key, store, &kept); assert(never == 0);   /* nothing measured yet */
+            same(&a, &ref, "export source"); memset(&kept, 0, sizeof(kept));
+            unsigned got = du_list_labels_export(&a, &kept.key, store, &kept);
+            assert(got == 1103 && kept.stored == 1103 && kept.key);
+            /* the export of a list that did not opt in, or of another widget, gives nothing */
+            struct du_widget plain = make(view, 1103, 0), stranger = make(view, 1103, 1); struct kept none; memset(&none, 0, sizeof(none));
+            assert(!du_list_labels_export(&plain, &none.key, store, &none) && !du_list_labels_export(&stranger, &none.key, store, &none));
+            /* seed b (a new list over the same items): the layout equals measuring, every width was asked once */
+            asked = 0; assert(du_list_labels_seed(&b, kept.key, give, &kept) == 1103 && asked == 1103);
+            same(&b, &ref, "seeded");
+            asked = 0; assert(du_list_labels_seed(&b, kept.key, give, &kept) == 0);   /* widths the list has stand: nothing to give */
+            /* a seeded width is the one used: a wrong value shows in the layout until the list measures again */
+            du_list_labels_changed(&b);
+            for (unsigned i = 0; i < 1103; i++) kept.width[i] = 3000;
+            assert(du_list_labels_seed(&b, kept.key, give, &kept) == 1103);
+            int bw = 0, bh = 0, rw = 0, rh = 0;
+            if (view == DU_SMALL) { du_list_cell(&b, &bw, &bh); du_list_cell(&ref, &rw, &rh); assert(bw > rw && bw == 240); } else { struct du_rect x = du_list_row(&b, 60), y = du_list_row(&ref, 60); assert(memcmp(&x, &y, sizeof(x))); }
+            du_list_labels_changed(&b); same(&b, &ref, "measured again after the notification");
+            /* unknown widths are measured: a partial seed lays out like measuring */
+            for (unsigned i = 0; i < 1103; i++) { kept.known[i] = i % 3 == 0; kept.width[i] = (uint16_t)du_text_width(items[i].text[0]); }
+            du_list_labels_changed(&b);
+            assert(du_list_labels_seed(&b, kept.key, give, &kept) == 368);
+            same(&b, &ref, "partial seed");
+            du_list_labels_changed(&b); du_list_labels_changed(&a);
+            /* a seed taken under another font is refused (zoom, another list font, appearance), in both directions */
+            for (unsigned i = 0; i < 1103; i++) { kept.known[i] = 1; kept.width[i] = 3000; }
+            uint64_t key100 = kept.key;
+            static struct desk_theme zoomed; zoomed = *desk_theme_at(0); const struct desk_theme *plain_theme = desk_theme;
+            desk_text_zoom_set(125); zoomed.font_ui = desk_font_zoomed(DESK_FONT_UI); desk_theme = &zoomed;   /* a 125 % text size, as an application sets it */
+            assert(du_list_labels_seed(&b, key100, give, &kept) == -1); same(&b, &ref, "seed refused (zoom)");
+            struct du_widget z = make(view, 1103, 1); same(&z, &ref, "zoom measured");
+            struct kept at125; memset(&at125, 0, sizeof(at125)); assert(du_list_labels_export(&z, &at125.key, store, &at125) == 1103 && at125.key != key100);
+            desk_text_zoom_set(100); desk_theme = plain_theme;
+            assert(du_list_labels_seed(&z, at125.key, give, &at125) == -1);   /* the 125 % widths do not enter a 100 % list */
+            assert(!du_list_labels_export(&z, &none.key, store, &none));      /* a list whose font changed since it measured exports nothing */
+            du_list_labels_changed(&z); same(&z, &ref, "refused at 100");
+            struct du_widget plain2 = make(view, 1103, 0); asked = 0;
+            assert(du_list_labels_seed(&plain2, kept.key, give, &kept) == -1 && !asked);   /* not a DU_LIST_LABEL_CACHE list */
+            du_list_labels_changed(&z); du_list_labels_changed(&b);
+        }
+        fill(1);
+    }
 
     /* Timing: 100 layouts of a 1,103-item List and Small Icons list. */
     double ms[2];

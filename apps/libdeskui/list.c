@@ -107,26 +107,37 @@ static struct label_cache *label_cache_of(const struct du_widget *w)
     return c;
 }
 static int label_width(const char *text) { return text && text[0] ? du_text_width(text) : 0; }
-static int widest_label(const struct du_widget *w)
+static int widest_uncached(const struct du_widget *w)
 {
     int widest = 0;
-    if (!(w->list_options & DU_LIST_LABEL_CACHE) || w->kind != DU_LISTVIEW || !w->count) {
-        for (unsigned i = 0; i < w->count; i++) { int t = label_width(w->items[i].text[0]); if (t > widest) widest = t; }
-        return widest;
-    }
+    for (unsigned i = 0; i < w->count; i++) { int t = label_width(w->items[i].text[0]); if (t > widest) widest = t; }
+    return widest;
+}
+/* The widget's cache entry, rebuilt (all widths unknown) when its items, count, font or metrics key changed;
+ * NULL when the list did not opt in or memory is short (the caller then measures every label). */
+static struct label_cache *label_cache_ready(const struct du_widget *w)
+{
+    if (!(w->list_options & DU_LIST_LABEL_CACHE) || w->kind != DU_LISTVIEW || !w->count) return NULL;
     struct label_cache *c = label_cache_of(w);
     int font = desk_theme->font_ui; uint64_t key = desk_text_metrics_key(font);
     if (c->items != w->items || c->count != w->count || c->font != font || c->key != key) {
         if (c->capacity < w->count) {
             free(c->text); free(c->width); c->text = NULL; c->width = NULL; c->capacity = 0;
             c->text = calloc(w->count, sizeof(*c->text)); c->width = malloc(w->count * sizeof(*c->width));
-            if (!c->text || !c->width) { label_cache_drop(c); for (unsigned i = 0; i < w->count; i++) { int t = label_width(w->items[i].text[0]); if (t > widest) widest = t; } return widest; }
+            if (!c->text || !c->width) { label_cache_drop(c); return NULL; }
             c->capacity = w->count;
         } else memset(c->text, 0, w->count * sizeof(*c->text));
         for (unsigned i = 0; i < w->count; i++) c->width[i] = LABEL_UNKNOWN;
         c->widget = w; c->items = w->items; c->count = w->count; c->font = font; c->key = key;
     }
     c->tick = ++label_tick;
+    return c;
+}
+static int widest_label(const struct du_widget *w)
+{
+    struct label_cache *c = label_cache_ready(w);
+    if (!c) return widest_uncached(w);
+    int widest = 0;
     for (unsigned i = 0; i < w->count; i++) {
         const char *text = w->items[i].text[0];
         if (c->width[i] == LABEL_UNKNOWN || c->text[i] != text) {
@@ -136,6 +147,40 @@ static int widest_label(const struct du_widget *w)
         if (c->width[i] > widest) widest = c->width[i];
     }
     return widest;
+}
+/* filesperf5: the owner keeps widths with its own rows (Files: with a kept folder's rows), so a revisit does not
+ * measure the labels again. The widths are only worth what they were measured with: a seed carries the metrics key
+ * of its measurement and is refused when the font, size or appearance is another; the owner vouches for the text
+ * of each item it gives a width for (Files compares a hash of the label). */
+int du_list_labels_seed(const struct du_widget *w, uint64_t key, int (*width)(void *ctx, unsigned index, const char *text), void *ctx)
+{
+    if (!width || key != desk_text_metrics_key(desk_theme->font_ui)) return -1;
+    struct label_cache *c = label_cache_ready(w);
+    if (!c) return -1;
+    int given = 0;
+    for (unsigned i = 0; i < w->count; i++) {
+        if (c->width[i] != LABEL_UNKNOWN && c->text[i] == w->items[i].text[0]) continue;
+        const char *text = w->items[i].text[0];
+        int t = width(ctx, i, text);
+        if (t < 0) continue;
+        c->text[i] = text; c->width[i] = (uint16_t)(t > 4000 ? 4000 : t); given++;
+    }
+    return given;
+}
+unsigned du_list_labels_export(const struct du_widget *w, uint64_t *key, void (*store)(void *ctx, unsigned index, const char *text, unsigned width), void *ctx)
+{
+    int font = desk_theme->font_ui; uint64_t now = desk_text_metrics_key(font); unsigned given = 0;
+    if (!store || !(w->list_options & DU_LIST_LABEL_CACHE)) return 0;
+    for (unsigned s = 0; s < LABEL_CACHE_SLOTS; s++) {
+        const struct label_cache *c = &label_caches[s];
+        if (c->widget != w || c->items != w->items || c->count != w->count || c->font != font || c->key != now || !c->width) continue;
+        if (key) *key = now;   /* before the first store: the owner compares it with the key of the widths it holds */
+        for (unsigned i = 0; i < w->count; i++) {
+            if (c->width[i] == LABEL_UNKNOWN || c->text[i] != w->items[i].text[0]) continue;
+            store(ctx, i, c->text[i], c->width[i]); given++;
+        }
+    }
+    return given;
 }
 static int name_width(const struct du_widget *w)
 {

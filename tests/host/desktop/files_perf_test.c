@@ -325,6 +325,26 @@ static void op_menu(void *unused)
     du_menu_open(&ui, 0, 0);
 }
 
+static void settle_quiet(void)
+{
+    for (unsigned i = 0, quiet = 0; i < 4000 && quiet < 3; i++) {
+        int busy = worker_busy() || app.reading || app.navigation_dirty || app.loading_hold;
+        if (busy || icons_busy()) { struct timespec t = {0, 200000}; nanosleep(&t, NULL); }
+        struct frame f = turn(); quiet = !busy && !icons_busy() && !f.renders && !f.damages ? quiet + 1 : 0;
+    }
+}
+static struct files_cached_folder *kept_slot(const char *path)
+{
+    for (unsigned i = 0; i < FILES_FOLDER_CACHE; i++) if (app.folder_cache[i].entries && fm_same_path(app.folder_cache[i].path, path)) return &app.folder_cache[i];
+    return NULL;
+}
+/* filesperf5 phase: every row of the shown folder carries a width for the current font, as a kept folder's rows do. */
+static void a5_prepare_rows(unsigned n)
+{
+    struct du_widget *list = W(&app, W_LIST);
+    app.label_key = desk_text_metrics_key(desk_theme->font_ui);
+    for (unsigned i = 0; i < n && i < app.text_capacity; i++) { app.texts[i].label_ok = 1; app.texts[i].label_width = (uint16_t)du_text_width(list->items[i].text[0]); }
+}
 int main(int argc, char **argv)
 {
     assert(argc >= 2);
@@ -488,6 +508,90 @@ int main(int argc, char **argv)
         #undef SAME_LAYOUT
         printf("PASS filesperf4 label cache in Files: List layout equals the uncached twin after a selection and after %u labels (longest %zu characters) changed under their pointers\n", shrunk, longest);
     }
+    /* filesperf5: the List view's label widths are kept with the rows of a folder the window leaves, so a cached
+     * revisit does not measure the labels again. Proven with canaries (a width that is wrong on purpose shows in the
+     * layout only if the list used it): kept widths are used on a revisit; a renamed label, another font and a
+     * folder viewed in another font are measured, never taken from the rows; the layout equals an uncached twin. */
+    int fail5 = 0;
+    quiet_perf = 1;
+    {
+        struct du_widget *list = W(&app, W_LIST);
+        (void)measure("f5 setup SYSTEM", op_navigate, "/Windows/System", 1, "/Windows/System");
+        set_view(&app, DU_LIST); settle_quiet(); ui.dirty = 1; du_render(&ui);
+        unsigned n = app.model.count; assert(n > 500 && list->view == DU_LIST && list->count == n);
+        struct du_widget twin;
+        #define LAYOUT5(what) do { twin = *list; twin.list_options &= (uint8_t)~DU_LIST_LABEL_CACHE; same5 = 1; \
+            for (unsigned at = 0; at < n; at += 29) { struct du_rect x = du_list_row(list, at), y = du_list_row(&twin, at); if (memcmp(&x, &y, sizeof(x))) same5 = 0; } \
+            if (du_list_page(list) != du_list_page(&twin)) same5 = 0; (void)what; } while (0)
+        int same5 = 0;
+        LAYOUT5("start"); assert(same5);
+        /* leave: the widths go into the kept rows */
+        (void)measure("f5 away", op_navigate, "/Windows", 1, "/Windows");
+        struct files_cached_folder *slot = kept_slot("/Windows/System"); assert(slot && slot->texts && slot->label_key);
+        unsigned with_width = 0; for (unsigned i = 0; i < n; i++) with_width += slot->texts[i].label_key != 0 && slot->texts[i].label_key == (slot->texts[i].key ? slot->texts[i].key : slot->texts[i].pending) && slot->texts[i].label_width >= 8;
+        assert(with_width == n);
+        /* kept widths are used: every width wrong on purpose shows at once, before the worker's re-read is polled */
+        for (unsigned i = 0; i < n; i++) slot->texts[i].label_width = 1000;
+        assert(!files_navigate(&app, "/Windows/System"));
+        assert(!app.loading && fm_same_path(app.model.path, "/Windows/System") && list->view == DU_LIST && list->count == n);
+        LAYOUT5("canary"); assert(!same5);
+        du_list_labels_changed(list); LAYOUT5("measured again"); assert(same5);
+        settle_quiet();
+        /* a renamed label is measured: the row's old width (a canary) is not taken for the new text */
+        (void)measure("f5 away 2", op_navigate, "/Windows", 1, "/Windows");
+        slot = kept_slot("/Windows/System"); assert(slot && slot->label_key);
+        unsigned w = 0; for (unsigned i = 1; i < n; i++) if (strlen(slot->entries[i].name) > strlen(slot->entries[w].name)) w = i;
+        slot->texts[w].label_width = 1;
+        slot->entries[w].name = fm_entries_name(slot->entries, "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW.DLL"); assert(slot->entries[w].name);
+        assert(!files_navigate(&app, "/Windows/System") && list->count == n);
+        LAYOUT5("rename"); assert(same5);
+        { struct du_rect wide = du_list_row(list, 60); du_list_labels_changed(list); struct du_rect again = du_list_row(list, 60); assert(!memcmp(&wide, &again, sizeof(wide))); }
+        settle_quiet();
+        /* another font: the rows' widths belong to the font they were measured with */
+        (void)measure("f5 away 3", op_navigate, "/Windows", 1, "/Windows");
+        slot = kept_slot("/Windows/System"); assert(slot && slot->label_key);
+        for (unsigned i = 0; i < n; i++) slot->texts[i].label_width = 1000;
+        static struct desk_theme other; other = *desk_theme; other.font_ui = DESK_FONT_BOLD;
+        const struct desk_theme *saved = desk_theme; desk_theme = &other;
+        assert(!files_navigate(&app, "/Windows/System") && list->count == n);
+        LAYOUT5("another font"); assert(same5);
+        { struct du_rect bold = du_list_row(list, 60); desk_theme = saved; LAYOUT5("font back"); (void)bold; assert(same5); }
+        settle_quiet();
+        printf("PASS filesperf5 label widths kept with the rows: %u kept widths used on a revisit, a renamed label and another font measure, layouts equal the uncached twin\n", n);
+        {   /* what the kept widths save and cost on the revisit: the list measuring every label against the seed from the rows
+             * (both start from an emptied label cache, as files_update leaves it after a folder change; best of 25, T23 model) */
+            uint64_t best_measure = UINT64_MAX, best_seed = UINT64_MAX; int sink = 0;
+            a5_prepare_rows(n);
+            for (unsigned k = 0; k < 25; k++) {
+                du_list_labels_changed(list);
+                uint64_t c = clock_ns(CLOCK_THREAD_CPUTIME_ID); sink += du_list_page(list);
+                uint64_t d = clock_ns(CLOCK_THREAD_CPUTIME_ID) - c; if (d < best_measure) best_measure = d;
+                du_list_labels_changed(list);
+                c = clock_ns(CLOCK_THREAD_CPUTIME_ID); sink += du_list_labels_seed(list, app.label_key, label_seed_width, &app) + du_list_page(list);
+                d = clock_ns(CLOCK_THREAD_CPUTIME_ID) - c; if (d < best_seed) best_seed = d;
+            }
+            (void)sink; du_list_labels_changed(list);
+            printf("PHASE5 SYSTEM(%u labels) first List layout: measure_all_ms=%.2f seeded_from_rows_ms=%.2f\n", n, best_measure / 1e6 * factor, best_seed / 1e6 * factor);
+            LAYOUT5("after the phase"); assert(same5);
+        }
+        /* timing: the cached revisit in List view with the widths kept and with them dropped (best of 5, T23 model) */
+        double kept_ms = 1e9, measured_ms = 1e9;
+        for (unsigned round = 0; round < 5; round++)
+            for (int keep_widths = 0; keep_widths < 2; keep_widths++) {
+                (void)measure("f5 away", op_navigate, "/Windows", 1, "/Windows");
+                slot = kept_slot("/Windows/System"); assert(slot);
+                if (!keep_widths) for (unsigned i = 0; i < slot->text_capacity; i++) slot->texts[i].label_key = 0;
+                struct result t = measure("f5 revisit", op_navigate, "/Windows/System", 1, "/Windows/System");
+                double *best = keep_widths ? &kept_ms : &measured_ms; if (t.first_us / 1000.0 < *best) *best = t.first_us / 1000.0;
+                if (getenv("FILES_PERF_DEBUG5")) printf("DEBUG5 round=%u keep=%d first_ms=%.2f click_ms=%.2f frames=%u\n", round, keep_widths, t.first_us / 1000.0, t.start_us / 1000.0, t.frames);
+            }
+        int ok = kept_ms <= measured_ms + 0.5, hit = kept_ms * 1000.0 <= T23_FRAME_US;
+        printf("%s guard5 cached List revisit with widths kept: kept_ms=%.1f measured_again_ms=%.1f\n", ok ? "PASS" : "FAIL", kept_ms, measured_ms);
+        printf("%s target5 navigate C:\\WINDOWS\\SYSTEM (cached, List view) first_ms=%.1f limit_ms=%.1f\n", hit ? "PASS" : "GAP", kept_ms, T23_FRAME_US / 1000.0);
+        fail5 = !ok;
+        #undef LAYOUT5
+    }
+    quiet_perf = 0;
     printf("SUMMARY system_entries=%u model_count=%u factor=%.1f sizeof_scan=%zu sizeof_app=%zu sizeof_entry=%zu\n", system_count, app.model.count, factor,
            sizeof(struct files_scan), sizeof(struct files_app), sizeof(struct fm_entry));
     /* Two lists of limits, both T23-model milliseconds of the first frame that shows the result:
@@ -517,5 +621,5 @@ int main(int argc, char **argv)
     }
     du_file_icons_stop();
     files_destroy(&app); du_window_destroy(&window);
-    return argc > 2 && !strcmp(argv[2], "--strict") ? fail : 0;
+    return argc > 2 && !strcmp(argv[2], "--strict") ? (fail | fail5) : 0;
 }

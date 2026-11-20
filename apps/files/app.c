@@ -1664,6 +1664,40 @@ static void rows_free(struct files_row *rows, unsigned capacity)
     for (unsigned i = 0; i < capacity; i++) { free(rows[i].label); free(rows[i].location); }
     free(rows);
 }
+/* filesperf5: List and Small Icons label widths kept with the rows. The list measures a label once
+ * (DU_LIST_LABEL_CACHE); when a folder is left its widths are copied into its rows together with the row key
+ * they were measured for, and the rows go with the folder into the folder cache. The row key already says when
+ * a row's texts are current (the entry's name and data under the display epoch: a rename, another language or
+ * hidden extensions change it), so a revisit trusts a width exactly when the row's texts are current, with no
+ * extra work per label (files_update sets label_ok from the key it computes anyway). A width also belongs to
+ * the font it was measured with: du_list_labels_seed refuses the whole set when the metrics key differs. */
+struct label_sync { struct files_app *a; uint64_t key; };
+static void label_store(void *ctx, unsigned i, const char *text, unsigned width)
+{
+    struct label_sync *s = ctx; struct files_app *a = s->a; (void)text;
+    if (i >= a->text_capacity) return;
+    if (a->label_key != s->key) {   /* the rows' widths were measured with another font: none of them stands */
+        for (unsigned k = 0; k < a->text_capacity; k++) a->texts[k].label_key = 0;
+        a->label_key = s->key;
+    }
+    struct files_row *t = &a->texts[i];
+    uint64_t row = t->key ? t->key : t->pending;   /* 0: a row that is not kept (Computer, Recycle Bin, search) */
+    if (!row) return;
+    t->label_width = (uint16_t)width; t->label_key = row;
+}
+static int label_seed_width(void *ctx, unsigned i, const char *text)
+{
+    const struct files_app *a = ctx; (void)text;
+    return i < a->text_capacity && a->texts[i].label_ok ? (int)a->texts[i].label_width : -1;
+}
+/* The list's measured widths go into the rows (called while the list still shows the rows and their entries). */
+static void labels_export(struct files_app *a)
+{
+    struct du_widget *list = W(a, W_LIST);
+    if (!list || !a->texts || list->items != a->rows || list->count > a->text_capacity) return;
+    struct label_sync s = { a, 0 };
+    du_list_labels_export(list, &s.key, label_store, &s);
+}
 /* The row's icons, looked up once and kept with its texts (icon_of costs two path-cache lookups for
  * every program or library row: about a third of a cached C:\WINDOWS\SYSTEM revisit before). */
 static void row_icons(struct files_app *a, const struct fm_entry *e, struct files_row *t, unsigned generation)
@@ -1877,6 +1911,7 @@ void files_update(struct files_app *a)
         struct fm_entry *e = &m->entries[i];
         struct files_row *t = &a->texts[i];
         uint64_t key = cacheable && !e->shell && !e->bin && !e->result ? row_key(epoch, e) : 0;
+        t->label_ok = key && t->label_key == key;   /* filesperf5: the kept label width still belongs to this row's texts */
         if (key && t->key == key) {   /* texts are current: only the item record is rebuilt */
             if (!t->icon16 || !t->icon32 || (t->own && t->icon_generation != icon_generation)) row_icons(a, e, t, icon_generation);
             a->rows[i] = (struct du_item){{t->label ? t->label : e->name, t->size, t->type, t->modified, t->attributes, NULL},
@@ -1899,6 +1934,7 @@ void files_update(struct files_app *a)
     if (labels_changed) du_list_labels_changed(list);
     const int hold = a->loading && a->loading_hold;   /* filesperf2: the previous rows stay (FILES_LOADING_GRACE_NS) */
     if (!hold) { list->items = a->rows; list->count = count; }
+    if (labels_changed && !hold && cacheable && a->label_key && list->count) du_list_labels_seed(list, a->label_key, label_seed_width, a);   /* filesperf5: widths kept with the rows */
     list->list_options=(uint8_t)((list->list_options&~DU_LIST_SINGLE_CLICK)|((a->navigation.options&FM_SINGLE_CLICK)?DU_LIST_SINGLE_CLICK:0));
     list->active = m->active < count ? m->active : 0;
     list->sort = bin ? bin_header_of_key[m->sort < 6 ? m->sort : 0] :
@@ -2721,13 +2757,14 @@ static void folder_cache_keep(struct files_app *a)
         if (!oldest) return;
         folder_cache_free(oldest);
     }
+    labels_export(a);   /* filesperf5: the list's label widths go into the rows that are kept */
     snprintf(slot->path, sizeof(slot->path), "%s", m->path);
     slot->entries = m->entries; slot->count = m->count; slot->sort = m->sort; slot->descending = m->descending;
     slot->show_hidden = m->show_hidden; slot->hide_system = m->hide_system; slot->used = ++a->folder_cache_clock;
     m->entries = NULL; m->count = m->capacity = 0; m->active = m->anchor = 0;
     /* filesperf2: the rows formatted for these entries go with them (keyed by entry, so a later merge or a
      * different order only reformats what no longer matches). The list must not show them meanwhile. */
-    slot->texts = a->texts; slot->text_capacity = a->text_capacity; a->texts = NULL; a->text_capacity = 0;
+    slot->texts = a->texts; slot->text_capacity = a->text_capacity; slot->label_key = a->texts ? a->label_key : 0; a->texts = NULL; a->text_capacity = 0; a->label_key = 0;
     struct du_widget *list = W(a, W_LIST);
     if (list->items == a->rows) list->count = 0;
 }
@@ -2752,10 +2789,10 @@ static int folder_cache_adopt(struct files_app *a, enum scan_kind kind, const ch
     const struct fm_folder_view *v = a->navigation.options & FM_FORGET_VIEWS ? &a->navigation.defaults : fm_folder_view(&a->navigation, target, 0);
     unsigned sort = v->sort, mode = v->mode; int descending = (int)v->descending;
     struct fm_entry *entries = c->entries; unsigned count = c->count; int sorted = c->sort == sort && c->descending == descending;
-    struct files_row *texts = c->texts; unsigned text_capacity = c->text_capacity;
-    c->entries = NULL; c->count = 0; c->path[0] = 0; c->texts = NULL; c->text_capacity = 0;   /* the model owns them now */
+    struct files_row *texts = c->texts; unsigned text_capacity = c->text_capacity; uint64_t label_key = c->label_key;
+    c->entries = NULL; c->count = 0; c->path[0] = 0; c->texts = NULL; c->text_capacity = 0; c->label_key = 0;   /* the model owns them now */
     folder_cache_keep(a);                              /* the folder being left takes the slot */
-    if (texts) { rows_free(a->texts, a->text_capacity); a->texts = texts; a->text_capacity = text_capacity; }   /* filesperf2: its formatted rows */
+    if (texts) { rows_free(a->texts, a->text_capacity); a->texts = texts; a->text_capacity = text_capacity; a->label_key = label_key; }   /* filesperf2: its formatted rows */
     m->sort = sort; m->descending = descending;
     int r = kind == SCAN_HISTORY ? fm_history_adopt(m, delta, entries, count, sorted) : fm_navigate_adopt(m, target, entries, count, sorted);
     if (r) { fm_entries_free(entries); return 0; }   /* never taken: the history or path did not fit */
