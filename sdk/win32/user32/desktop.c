@@ -267,7 +267,7 @@ UINT u32_style(struct u32_window *w) {
          /* fx-followups1: a tooltip (comctl32's tooltips_class32) fades in and out unless it has TTS_NOFADE
           * (0x20; Microsoft Learn, "Tooltip Control Styles": "Does not use fading effects when displaying
           * or hiding a tooltip"); the desktop applies the Effects setting. */
-         (border >= 0 && !(w->style & 0x20) && !u32_stricmp(w->cls->name, "tooltips_class32") ? DESK_V3_TIP : 0) |
+         (border >= 0 && !(w->style & 0x20) && w->cls && !u32_stricmp(w->cls->name, "tooltips_class32") ? DESK_V3_TIP : 0) |
          (w->exstyle & WS_EX_CONTEXTHELP ? DESK_V3_CONTEXTHELP : 0) |
          /* NOICON is a caption property (protocol.h: caption without WS_SYSMENU): a captionless
           * pop-up carries only its exact frame (fx-redfix2; fx-orbz had set it on every window). */

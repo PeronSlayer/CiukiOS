@@ -67,3 +67,17 @@ void owner_mode_fullscreen(void)
     free(aperture); aperture=0; free(window); window=0;
     puts("production boot probe + ChangeDisplaySettingsA(CDS_FULLSCREEN): marker cleanup, 640x480 entry and desktop restoration PASS");
 }
+
+/* sdk/win32/user32/desktop.c compares window class names with USER's own
+ * case-insensitive compare (defined in classic.c, which this bridge does not
+ * link): the same ASCII rule here. */
+int u32_stricmp(const char *a, const char *b);
+int u32_stricmp(const char *a, const char *b)
+{
+    for (;; a++, b++) {
+        int x = (unsigned char)*a, y = (unsigned char)*b;
+        if (x >= 'A' && x <= 'Z') x += 32;
+        if (y >= 'A' && y <= 'Z') y += 32;
+        if (x != y || !x) return x - y;
+    }
+}
