@@ -78,9 +78,12 @@ static int valid_event(unsigned op, const struct ciuki_input_event *e)
                 e->value>=0 && e->value<=1 && e->value2>=1 && (unsigned)e->value2<=CIUKI_HID_DEVICES &&
                 e->lost_count==CIUKI_HID_VERSION;
 
+        /* fx-gamekeys: an autorepeat's value2 counts the further autorepeats
+         * folded into it (abi.h CIUKI_INPUT_KEY); zero on presses/releases. */
         if (e->type == CIUKI_INPUT_KEY)
             return e->code >= 0 && e->code <= 0x200 &&
-                   e->value >= 0 && e->value <= 2 && !e->value2 && !e->lost_count;
+                   e->value >= 0 && e->value <= 2 && !e->lost_count &&
+                   (!e->value2 || (e->value == 2 && e->value2 > 0 && e->value2 <= 0xFFFE));
         if (e->type == CIUKI_INPUT_TEXT)
             return e->code >= 0 && e->code <= 0x10ffff &&
                    !(e->code >= 0xd800 && e->code <= 0xdfff) &&

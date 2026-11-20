@@ -869,6 +869,10 @@ struct ciuki_mailslot_args {
  * message. Unprivileged (it can only decline a donation); not with
  * CIUKI_CHANNEL_REPLY; framed services/readiness channels reject it. */
 #define CIUKI_CHANNEL_NOTIFY 32u
+/* KEY: code = set-1 position, value 0 up, 1 down, 2 autorepeat. fx-gamekeys:
+ * an autorepeat's value2 counts the further autorepeats of the same key that
+ * were folded into it while it waited unread (Windows repeat count minus
+ * one); 0 everywhere else. */
 #define CIUKI_INPUT_KEY 1
 #define CIUKI_INPUT_TEXT 2
 #define CIUKI_INPUT_MOTION 3

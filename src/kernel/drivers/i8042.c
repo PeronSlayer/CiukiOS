@@ -101,6 +101,7 @@ struct input_queue {
     uint64_t sequence;
     unsigned head, tail;
     bool down[513], native_down[513], extended, breaking;
+    bool fold_text;   /* fx-gamekeys: the last KEY was folded; its TEXT is in the count */
     uint8_t usb_keys[513], usb_buttons[5], native_buttons;
     uint8_t pause_pos, mouse_pos, packet[9];
     uint64_t mouse_tick;
@@ -348,14 +349,52 @@ int input_selftest_attention(void)
     return 0;
 }
 /* --- sec-user-06 (end) --- */
-static void enqueue(struct controller *c, uint16_t type, uint16_t code, int32_t value, uint64_t tick)
+/* fx-gamekeys: Windows does not fill the system queue with autorepeats an
+ * application has not read yet; it folds them into the pending key-down
+ * message and raises its repeat count (Microsoft, "About Keyboard Input",
+ * Keystroke Message Flags: Repeat Count). The queue does the same while its
+ * reader is behind: a repeat whose key's previous repeat (and that repeat's
+ * TEXT) is still the newest unread record raises that record's count and
+ * queues nothing, so a starved reader neither gets a burst of stale repeats
+ * after a stall nor reaches the capacity RESYNC because of them. Presses and
+ * releases are never folded. IRQ-exclusive against dequeue. */
+static bool coalesce_repeat(struct controller *c, uint16_t code)
+{
+    struct input_queue *q = &c->queue;
+    uint32_t f = irq_save();
+    bool folded = false;
+    if (q->stats.pending) {
+        struct input_event *e = &q->ring[(q->tail + INPUT_CAPACITY - 1) % INPUT_CAPACITY];
+        if (e->type == INPUT_TEXT)
+            e = q->stats.pending >= 2 ? &q->ring[(q->tail + INPUT_CAPACITY - 2) % INPUT_CAPACITY] : 0;
+        if (e && e->type == INPUT_KEY && e->code == code && e->value == 2 && e->repeats < 0xFFFEu) {
+            e->repeats++;
+            q->stats.coalesced++;
+            folded = true;
+        }
+    }
+    irq_restore(f);
+    return folded;
+}
+/* Returns true when the event was folded into an unread repeat (a KEY)
+ * or is the TEXT of such a repeat (dropped: the count carries it). */
+static bool enqueue(struct controller *c, uint16_t type, uint16_t code, int32_t value, uint64_t tick)
 {
     /* sec-k07: a trusted console never feeds a DOS full-screen guest. */
-    if (c==&native && dosvm_fullscreen_input && !secure_trusted && dosvm_fullscreen_input(type,code,value)) return;
+    if (c==&native && dosvm_fullscreen_input && !secure_trusted && dosvm_fullscreen_input(type,code,value)) return false;
     /* fx-dinputdirect: mouse input of a full-screen lease holder that has the
      * pointer captured goes to it here (proc/lease_input.c); never with the
      * trusted console, never from another controller. */
-    if (c==&native && lease_input_divert && !secure_trusted && lease_input_divert(type,code,value,tick)) return;
+    if (c==&native && lease_input_divert && !secure_trusted && lease_input_divert(type,code,value,tick)) return false;
+    /* The firmware backend queues its own TEXT apart from the key record
+     * (input_firmware_event): its repeats are not folded. */
+    bool fold_text = c->queue.fold_text;
+    c->queue.fold_text = false;
+    if (type == INPUT_TEXT && fold_text) return true;
+    if (type == INPUT_KEY && value == 2 && !c->stats.firmware && coalesce_repeat(c, code)) {
+        c->queue.fold_text = true;
+        return true;
+    }
     if (c->queue.stats.pending == INPUT_CAPACITY) queue_resync(c, tick);
     queue_event(c, type, code, value, tick, 0);
     /* fx-nsresponsive: wake the desktop's input reader above a busy focused
@@ -369,6 +408,7 @@ static void enqueue(struct controller *c, uint16_t type, uint16_t code, int32_t 
     /* fx-usbhid: an absolute pointer moves the hardware pointer the same way. */
     if (c==&native && type==INPUT_POINTER_ABS && pointer_track_motion)
         pointer_track_motion(PTRACK_ABSOLUTE, value, c->queue.sequence);
+    return false;
 }
 
 static void key_emit(struct controller *c, uint16_t code, bool down, uint64_t tick)
@@ -386,17 +426,59 @@ static void key_emit(struct controller *c, uint16_t code, bool down, uint64_t ti
             else if (code == 0x45) lock_leds ^= 2;
             else if (code == 0x46) lock_leds ^= 1;
         }
-        if (down) q->stats.keys_down++;
-        else q->stats.keys_down--;
+        if (down) { q->stats.keys_down++; q->stats.presses++; }
+        else { q->stats.keys_down--; q->stats.releases++; }
     }
     if (c == &native && secure_attention(c, code, value)) return; /* sec-k07 */
-    enqueue(c, INPUT_KEY, code, value, tick);
+    enqueue(c, INPUT_KEY, code, value, tick);   /* fx-gamekeys: a folded repeat drops its TEXT */
     if (down && !c->stats.firmware) {
         char ch = input_unshifted(code);
         if (ch) enqueue(c, INPUT_TEXT, (uint8_t)ch, 0, tick);
     }
 }
 
+/* fx-gamekeys: keyboard bytes were lost (a corrupt byte, the raw FIFO cut,
+ * a device overrun code): a held key's break may be among them. The RESYNC
+ * that follows makes every consumer release its keys; the queue forgets the
+ * keys only the PS/2 device held as well, so that a key that is in fact
+ * still down reaches the consumers as a fresh press with its next typematic
+ * make (a consumer such as the DOS VM's keyboard ignores a repeat of a key it
+ * has released), and its late break, if any, is a duplicate. Keys a USB
+ * interface holds keep their balanced references. */
+static void keys_forget(struct controller *c)
+{
+    struct input_queue *q = &c->queue;
+    for (unsigned code = 0; code < ARRAY_SIZE(q->native_down); code++) {
+        if (!q->native_down[code]) continue;
+        q->native_down[code] = false;
+        if (q->usb_keys[code] || !q->down[code]) continue;
+        q->down[code] = false;
+        if (q->stats.keys_down) q->stats.keys_down--;
+        q->stats.forgotten++;
+    }
+}
+/* fx-gamekeys: the device reported a key detection error or buffer overrun
+ * (IBM Keyboard and Auxiliary Device technical reference: 00h in scan code
+ * sets 2 and 3, FFh in set 1 and behind a controller that translates set 2
+ * to set 1; Linux v6.12
+ * drivers/input/keyboard/atkbd.c only counts ATKBD_RET_ERR 0xff in
+ * err_count and leaves its key bitmap held). Its buffer discarded keystrokes,
+ * possibly a break, so CiukiOS releases instead of counting only. Unlike a
+ * corrupt byte nothing already queued is in doubt: the RESYNC follows the
+ * queued events instead of replacing them. */
+static void keyboard_overrun(struct controller *c, uint64_t tick)
+{
+    struct input_queue *q = &c->queue;
+    q->stats.overruns++;
+    q->extended = q->breaking = false;
+    keys_forget(c);
+    if (q->stats.pending + 1 >= INPUT_CAPACITY) { queue_resync(c, tick); return; }
+    if (c == &native && dosvm_fullscreen_input) dosvm_fullscreen_input(INPUT_RESYNC, 0, 0);
+    q->stats.resync++;
+    uint32_t f = irq_save();
+    queue_event(c, INPUT_RESYNC, 0, (int32_t)q->stats.buttons, tick, q->stats.overflow);
+    irq_restore(f);
+}
 static void key_transition(struct controller *c, uint16_t code, bool down, uint64_t tick)
 {
     bool before = c->queue.native_down[code];
@@ -587,6 +669,7 @@ static void keyboard_byte(struct controller *c, uint8_t b, uint64_t tick)
         q->pause_pos = 1;
         return;
     }
+    if (b == 0x00 || b == 0xFF) { keyboard_overrun(c, tick); return; }
     if (b == 0xE0) { q->extended = true; return; }
     if (b == 0xF0) { q->breaking = true; return; }
     /* Print Screen's E0 12 is a fake shift, not a key transition. */
@@ -767,6 +850,17 @@ void input_snapshot(struct input_stats *out)
     *out = native.queue.stats;
     irq_restore(f);
 }
+void input_key_snapshot(struct input_key_stats *out)
+{
+    if (!out) return;
+    uint32_t f = irq_save();
+    const struct input_stats *q = &native.queue.stats;
+    *out = (struct input_key_stats){ .presses = q->presses, .releases = q->releases,
+        .repeats = q->repeats, .coalesced = q->coalesced, .overruns = q->overruns,
+        .resync = q->resync, .overflow = q->overflow, .forgotten = q->forgotten,
+        .keys_down = q->keys_down };
+    irq_restore(f);
+}
 
 static uint32_t hash_byte(uint32_t h, uint8_t b) { return (h ^ b) * 16777619u; }
 void input_digest_init(struct input_digest *d)
@@ -898,6 +992,7 @@ static void capture_at(struct controller *c, uint8_t status, uint8_t b, uint64_t
             /* fx-dukekeys: the corrupt byte may have been a release.
              * Notify consumers, including the direct full-screen hook;
              * a diagnostic flag alone leaves their key table held. */
+            keys_forget(c);   /* fx-gamekeys */
             queue_resync(c, tick);
         }
         if (c->stats.pending_command && aux == c->reply_aux) {
@@ -1432,6 +1527,7 @@ static void input_work(void *arg)
             native.queue.extended = native.queue.breaking = false;
             native.queue.pause_pos = 0;
             touchpad_loss(&native);
+            keys_forget(&native);   /* fx-gamekeys */
             native.queue.stats.overflow += lost;
             native.queue.stats.bytes += lost;
             queue_resync(&native, g_ticks);

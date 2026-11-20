@@ -491,6 +491,109 @@ static void v3_check_silent(struct desktop *d, int pi)
     fprintf(stderr,"[desktop] client_drop window=%u pending=%u silent_ms=%llu\n",
         p->window_id,p->tx_count+p->v3_over_count,(unsigned long long)(silent/1000000ull));
 }
+/* ---- fx-gamekeys: autorepeats a slow client has not read --------------
+ * Windows folds the autorepeats an application has not read yet into the
+ * pending key-down and raises its repeat count, instead of filling the queue
+ * (Microsoft, "About Keyboard Input", Keystroke Message Flags: Repeat
+ * Count). A game that stops reading its channel (level load, a long frame)
+ * used to receive here two messages per autorepeat (KEY, TEXT), 60 a second
+ * at the fastest rate: the 128 transport slots were full after about two
+ * seconds, and then the newest message, the key's release, was the one
+ * discarded. The game read a burst of stale repeats and kept the key held
+ * ("the keyboard freezes, then keys repeat by themselves", T23 upd12h).
+ * Now an autorepeat whose key's previous autorepeat (with its TEXT) is the
+ * newest unread record of that window raises that record's count (value2,
+ * abi.h CIUKI_INPUT_KEY) and its TEXT is not queued; a key edge that still
+ * finds no room takes the slot of the oldest unread autorepeat or TEXT, and
+ * an edge that cannot be kept at all leaves a RESYNC owed to its window,
+ * after which the program releases what it holds (user32 input.c). */
+static int key_payload(const struct ciuki_message *m)
+{
+    if (m->data[1]!=DESK_KEY) return -1;
+    if (m->data[0]==DESK_V3_VERSION) return m->length==56 ? 16 : -1;
+    return m->length==44 ? 4 : -1;
+}
+static uint32_t key_field(const struct ciuki_message *m, int base, unsigned offset)
+{ return desk_get32(m->data+base+offset); }   /* 12 type, 24 code, 28 value, 32 value2 */
+static int key_same_window(const struct ciuki_message *a, const struct ciuki_message *b)
+{
+    int v3=a->data[0]==DESK_V3_VERSION;
+    if (v3!=(b->data[0]==DESK_V3_VERSION)) return 0;
+    if (v3) return desk_get32(a->data+8)==desk_get32(b->data+8) && desk_get32(a->data+12)==desk_get32(b->data+12);
+    return a->data[3]==b->data[3];
+}
+/* k = 0 is the newest message not yet on the channel. */
+static struct ciuki_message *key_pending(struct desk_client *p, unsigned k)
+{
+    if (k<p->v3_over_count) return &p->v3_over[(p->v3_over_head+p->v3_over_count-1-k)%DESK_V3_OVER_MAX];
+    k-=p->v3_over_count;
+    return k<p->tx_count ? &p->tx[(p->tx_head+p->tx_count-1-k)%DESK_TX_MAX] : NULL;
+}
+static int key_repeat(const struct ciuki_message *m, int base)
+{ return key_field(m,base,12)==CIUKI_INPUT_KEY && (int32_t)key_field(m,base,28)==2; }
+static int key_fold(struct desktop *d, struct desk_client *p, struct desk_client *c, const struct ciuki_message *wire)
+{
+    int base=key_payload(wire);
+    if (base<0 || !key_repeat(wire,base)) return 0;
+    uint32_t code=key_field(wire,base,24);
+    int text=0;
+    for (unsigned k=0;;k++) {
+        struct ciuki_message *m=key_pending(p,k);
+        if (!m) return 0;
+        if (m->data[1]==DESK_MOTION || m->data[1]==DESK_V3_RELATIVE_EVENT) continue;   /* no key state */
+        int b=key_payload(m);
+        if (b<0 || !key_same_window(m,wire)) return 0;
+        if (!text && key_field(m,b,12)==CIUKI_INPUT_TEXT) { text=1; continue; }
+        if (!key_repeat(m,b) || key_field(m,b,24)!=code) return 0;
+        int32_t had=(int32_t)key_field(m,b,32), more=(int32_t)key_field(wire,base,32);
+        int64_t n=(int64_t)(had>0 ? had : 0)+1+(more>0 ? more : 0);
+        desk_put32(m->data+b+32,(uint32_t)(n>0xFFFE ? 0xFFFE : n));
+        c->key_folded=1; d->gamekeys.folded++;
+        return 1;
+    }
+}
+/* A key edge (press, release, RESYNC) or a button: state a program must not miss. */
+static int key_state_edge(const struct ciuki_message *m)
+{
+    if (m->data[1]==DESK_BUTTON) return 1;
+    int b=key_payload(m);
+    return b>=0 && ((key_field(m,b,12)==CIUKI_INPUT_KEY && (int32_t)key_field(m,b,28)!=2) ||
+                    key_field(m,b,12)==CIUKI_INPUT_RESYNC);
+}
+static int key_evict(struct desktop *d, struct desk_client *p)
+{
+    for (unsigned k=0;k<p->v3_over_count;k++) {
+        struct ciuki_message *victim=&p->v3_over[(p->v3_over_head+k)%DESK_V3_OVER_MAX];
+        int b=key_payload(victim);
+        if (b<0 || (key_field(victim,b,12)!=CIUKI_INPUT_TEXT && !key_repeat(victim,b))) continue;
+        for (unsigned j=k;j>0;j--)
+            p->v3_over[(p->v3_over_head+j)%DESK_V3_OVER_MAX]=p->v3_over[(p->v3_over_head+j-1)%DESK_V3_OVER_MAX];
+        p->v3_over_head=(p->v3_over_head+1)%DESK_V3_OVER_MAX; p->v3_over_count--;
+        p->v3_over_lost++; d->gamekeys.evicted++;
+        return 1;
+    }
+    return 0;
+}
+/* The window slot a v3 wire message names on transport pi, or -1. */
+static int key_window(struct desktop *d, int pi, const struct ciuki_message *wire)
+{
+    if (wire->data[0]!=DESK_V3_VERSION) return pi;
+    for (int k=0;k<DESK_CLIENTS;k++) {
+        const struct desk_client *w=&d->clients[k];
+        if ((k==pi || w->v3_peer==(unsigned)pi+1) && w->channel>=0 &&
+            w->v3_id==desk_get32(wire->data+8) && w->v3_generation==desk_get32(wire->data+12)) return k;
+    }
+    return -1;
+}
+void desk_gamekeys_lease(struct desktop *d, int begin, uint32_t pid)
+{
+    if (begin) { d->gamekeys_base=d->gamekeys; return; }
+    const struct desk_gamekeys *a=&d->gamekeys_base, *b=&d->gamekeys;
+    fprintf(stderr,"[desktop] lease keys pid=%u folded=%llu evicted=%llu resynced=%llu released=%llu\n",pid,
+        (unsigned long long)(b->folded-a->folded),(unsigned long long)(b->evicted-a->evicted),
+        (unsigned long long)(b->resynced-a->resynced),(unsigned long long)(b->released-a->released));
+    d->gamekeys_base=d->gamekeys;
+}
 static void v3_hold(struct desktop *d, int pi, const struct ciuki_message *wire)
 {
     struct desk_client *p=&d->clients[pi];
@@ -527,11 +630,20 @@ static void v3_hold(struct desktop *d, int pi, const struct ciuki_message *wire)
             p->v3_over_lost++;
             break;
         }
+        /* fx-gamekeys: no motion to give up: a key state edge takes the slot
+         * of the oldest unread autorepeat or character instead. */
+        if (p->v3_over_count==DESK_V3_OVER_MAX && key_state_edge(wire)) (void)key_evict(d,p);
     }
     if (!p->v3_over || p->v3_over_count==DESK_V3_OVER_MAX) {
         queued_attachments_close(d,wire);
         p->v3_over_lost++; /* bounded: only reachable inside the silence deadline, newest message discarded */
         if (p->version!=DESK_V3_VERSION) p->resync_pending=1;
+        else if (key_state_edge(wire)) {
+            /* fx-gamekeys: the window releases what it holds once the
+             * transport drains (desk_flush); never a stuck key. */
+            int w=key_window(d,pi,wire);
+            if (w>=0) { p->key_resync_slot=(unsigned)w+1; d->gamekeys.resynced++; }
+        }
         if (p->version==DESK_V3_VERSION) v3_check_silent(d,pi);
         return;
     }
@@ -597,6 +709,14 @@ void desk_queue(struct desktop *d, int i, const struct ciuki_message *m)
     if (i < 0 || i >= DESK_CLIENTS) { queued_attachments_close(d,m); return; }
     struct desk_client *c = &d->clients[i];
     if (c->channel < 0) { queued_attachments_close(d,m); return; }
+    /* fx-gamekeys: the character of an autorepeat folded into an unread one
+     * travels in that record's count (Windows: one WM_CHAR with the repeat
+     * count of its WM_KEYDOWN). */
+    if (c->key_folded) {
+        int b=key_payload(m);
+        c->key_folded=0;
+        if (b>=0 && key_field(m,b,12)==CIUKI_INPUT_TEXT) return;
+    }
     if (c->owned_sub && c->v3_peer && c->version!=DESK_V3_VERSION) { owned_queue(d,i,m); return; }
     if (c->version==DESK_V3_VERSION) {
         struct ciuki_message wire=*m;
@@ -615,6 +735,7 @@ void desk_queue(struct desktop *d, int i, const struct ciuki_message *m)
         }
         struct desk_client *peer=c->v3_peer ? &d->clients[c->v3_peer-1] : c;
         int pi=(int)(peer-d->clients);
+        if (key_fold(d,peer,c,&wire)) return;   /* fx-gamekeys */
         if (peer->tx_count==DESK_TX_MAX || peer->v3_over_count || !tx_ready(d,peer)) { v3_hold(d,pi,&wire); return; }
         if (!peer->tx_count) peer->v3_progress_ns=d->now_ns;
         peer->tx[(peer->tx_head+peer->tx_count++)%DESK_TX_MAX]=wire;
@@ -625,6 +746,7 @@ void desk_queue(struct desktop *d, int i, const struct ciuki_message *m)
      * it contains anything, every newer packet follows it (even if a tx slot
      * opens); otherwise a key up or a new focus could overtake a held key.
      * Normalise here because refill copies directly into the transmit ring. */
+    if (key_fold(d,c,c,m)) return;   /* fx-gamekeys */
     if (c->v3_over_count || (c->tx_count==DESK_TX_MAX &&
         (m->data[1]==DESK_KEY || m->data[1]==DESK_FOCUS))) {
         struct ciuki_message wire=*m;
@@ -750,6 +872,20 @@ void desk_flush(struct desktop *d, int i)
     unsigned budget = DESK_TX_MAX;
     v3_refill(d,i);
     task_windows_refill(d,i);
+    /* fx-gamekeys: a key edge this transport could not keep: once its
+     * overflow has drained, the window gets a RESYNC behind everything it
+     * was sent, and releases the keys it still holds. */
+    if (c->key_resync_slot && !c->v3_over_count && c->tx_count<DESK_TX_MAX && c->channel>=0) {
+        int w=(int)c->key_resync_slot-1;
+        c->key_resync_slot=0;
+        if (w>=0 && w<DESK_CLIENTS && d->clients[w].channel>=0 &&
+            (w==i || d->clients[w].v3_peer==(unsigned)i+1)) {
+            struct ciuki_input_event e={.type=CIUKI_INPUT_RESYNC,.lost_count=1,.monotonic_ns=d->now_ns};
+            struct ciuki_message m;
+            desk_event_message(&m,DESK_KEY,&e);
+            desk_queue(d,w,&m);
+        }
+    }
     while (c->channel >= 0 && c->tx_count && budget--) {
         struct ciuki_message *message = &c->tx[c->tx_head];
         unsigned flags = DONTWAIT;
@@ -4754,6 +4890,7 @@ static int lease_request(struct desktop *d, int i, const struct desk_packet *p)
         d->v3_lease_error=0;
         error=d->v3_lease(d,c->pid,1,p->width,p->height,p->bpp,d->v3_lease_generation);
         if (!error) { c->v3_lease_wanted=1; c->v3_lease_w=p->width; c->v3_lease_h=p->height; c->v3_lease_bpp=p->bpp;
+            if (d->v3_lease_state!=1) desk_gamekeys_lease(d,1,c->pid);   /* fx-gamekeys */
             d->v3_lease_started=d->now_ns; d->v3_lease_state=1; d->v3_lease_window=c->window_id; d->v3_lease_pid=c->pid;
             exclusive_liveness(d);
             d->v3_lease_carrier=p->flags==DESK_V3_LEASE_CARRIER ? c->window_id : 0;
@@ -4862,6 +4999,7 @@ void desk_v3_revoke(struct desktop *d)
     if (i>=0 && !d->v3_revoke_attempts) v3_lease_event(d,i,3);
     /* Publish the final event before retiring its tuple. Failed restores
      * retain the complete owner above so the retry cannot repaint early. */
+    if (d->v3_lease_pid) desk_gamekeys_lease(d,0,d->v3_lease_pid);   /* fx-gamekeys */
     d->v3_lease_state=0; d->v3_lease_window=0; d->v3_lease_carrier=0; d->v3_lease_pid=0;
     d->v3_lease_w=d->v3_lease_h=d->v3_lease_bpp=0; d->v3_lease_started=0;
     d->v3_revoke_attempts=0; d->v3_revoke_after=0;
@@ -5889,6 +6027,7 @@ void desk_v3_reactivate(struct desktop *d, int i)
     if (error) {d->v3_lease_error=error;v3_lease_event(d,j,0);return;}
     d->v3_lease_started=d->now_ns;
     desk_layout_cancel(d);
+    if (d->v3_lease_state!=1) desk_gamekeys_lease(d,1,c->pid);   /* fx-gamekeys */
     d->v3_lease_state=1; d->v3_lease_window=c->window_id; d->v3_lease_pid=c->pid;
     exclusive_liveness(d);
     d->v3_lease_carrier=0;

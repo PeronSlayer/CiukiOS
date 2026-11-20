@@ -1120,6 +1120,69 @@ static void phantom_slow_client(void)
     cleanup();
     puts("PASS fx-phantomclick v3 slow client: button/key edges survive a full transport, raw deltas merge with an exact sum");
 }
+/* fx-gamekeys: Quake III stops reading its channel (a level load, a long
+ * frame) while a key is held. The transport used to fill with KEY+TEXT
+ * autorepeat pairs in about two seconds and then discard the newest message,
+ * the release: the game read a burst of repeats and kept the key held. */
+static void gamekeys_send(int a, int type, int code, int value)
+{
+    struct ciuki_message m; struct ciuki_input_event e={.type=(uint32_t)type,.code=code,.value=value};
+    desk_event_message(&m,DESK_KEY,&e); desk_queue(&d,a,&m);
+}
+static void gamekeys_slow_client(void)
+{
+    setup(); int root=peer(10,42); int a=create(root,20,1,1,0,0); flush(); d.focus=a;
+    d.now_ns=1000000000ull; unsigned sent0=fake_sent; fake_block=1;
+    gamekeys_send(a,CIUKI_INPUT_KEY,0x1e,1); gamekeys_send(a,CIUKI_INPUT_TEXT,'a',0);
+    for (unsigned k=0;k<300;k++) { gamekeys_send(a,CIUKI_INPUT_KEY,0x1e,2); gamekeys_send(a,CIUKI_INPUT_TEXT,'a',0); d.now_ns+=33000000ull; }
+    gamekeys_send(a,CIUKI_INPUT_KEY,0x1e,0);
+    struct desk_client *r=&d.clients[root];
+    assert(!r->v3_over_lost && !r->key_resync_slot && d.gamekeys.folded==299);
+    fake_block=0; for (int n=0;n<8;n++) flush();
+    unsigned n=0, kinds[8]; int32_t values[8], counts[8];
+    for (unsigned k=sent0;k<fake_sent;k++) {
+        const struct ciuki_message *q=&fake_messages[k];
+        if (q->data[0]!=DESK_V3_VERSION || q->data[1]!=DESK_KEY) continue;
+        if (n<8) { kinds[n]=desk_get32(q->data+28); values[n]=(int32_t)desk_get32(q->data+44); counts[n]=(int32_t)desk_get32(q->data+48); }
+        n++;
+    }
+    assert(n==5);
+    assert(kinds[0]==CIUKI_INPUT_KEY && values[0]==1 && kinds[1]==CIUKI_INPUT_TEXT);
+    assert(kinds[2]==CIUKI_INPUT_KEY && values[2]==2 && counts[2]==299 && kinds[3]==CIUKI_INPUT_TEXT);
+    assert(kinds[4]==CIUKI_INPUT_KEY && values[4]==0);
+    /* A client that keeps up gets every autorepeat on its own. */
+    unsigned folded=(unsigned)d.gamekeys.folded; sent0=fake_sent;
+    gamekeys_send(a,CIUKI_INPUT_KEY,0x1e,1); flush();
+    for (unsigned k=0;k<5;k++) { gamekeys_send(a,CIUKI_INPUT_KEY,0x1e,2); gamekeys_send(a,CIUKI_INPUT_TEXT,'a',0); flush(); }
+    gamekeys_send(a,CIUKI_INPUT_KEY,0x1e,0); flush();
+    assert(d.gamekeys.folded==folded && fake_sent-sent0==12);
+    cleanup();
+    /* Typed characters fill the transport; a release takes the oldest one's
+     * slot instead of being the message discarded. */
+    setup(); root=peer(10,42); a=create(root,20,1,1,0,0); flush(); d.focus=a; d.now_ns=1000000000ull; sent0=fake_sent; fake_block=1;
+    gamekeys_send(a,CIUKI_INPUT_KEY,0x11,1);
+    for (unsigned k=0;k<DESK_TX_MAX+DESK_V3_OVER_MAX-1;k++) gamekeys_send(a,CIUKI_INPUT_TEXT,'w',0);
+    r=&d.clients[root]; assert(r->tx_count==DESK_TX_MAX && r->v3_over_count==DESK_V3_OVER_MAX);
+    gamekeys_send(a,CIUKI_INPUT_KEY,0x11,0);
+    assert(d.gamekeys.evicted==1 && r->v3_over_lost==1 && !r->key_resync_slot);
+    fake_block=0; for (int k=0;k<8;k++) flush();
+    const struct ciuki_message *last=&fake_messages[fake_sent-1];
+    assert(last->data[1]==DESK_KEY && desk_get32(last->data+28)==CIUKI_INPUT_KEY && !desk_get32(last->data+44));
+    cleanup();
+    /* Nothing to give up (only key edges waiting): the release cannot be
+     * kept, so the window is owed a RESYNC behind everything it was sent. */
+    setup(); root=peer(10,42); a=create(root,20,1,1,0,0); flush(); d.focus=a; d.now_ns=1000000000ull; sent0=fake_sent; fake_block=1;
+    for (unsigned k=0;k<DESK_TX_MAX+DESK_V3_OVER_MAX;k++) gamekeys_send(a,CIUKI_INPUT_KEY,0x10+(int)(k%40),(int)((k/40+1)&1));
+    r=&d.clients[root];
+    gamekeys_send(a,CIUKI_INPUT_KEY,0x11,0);
+    assert(r->v3_over_lost==1 && r->key_resync_slot==(unsigned)a+1 && d.gamekeys.resynced==1);
+    fake_block=0; for (int k=0;k<8;k++) flush();
+    last=&fake_messages[fake_sent-1];
+    assert(last->data[1]==DESK_KEY && desk_get32(last->data+28)==CIUKI_INPUT_RESYNC && !r->key_resync_slot);
+    assert(desk_get32(last->data+8)==d.clients[a].v3_id);
+    cleanup();
+    puts("PASS fx-gamekeys v3 slow client: held key's autorepeats fold into one counted repeat, the release always arrives (evicts a character, or a RESYNC is owed)");
+}
 static void exclusive_liveness_test(void)
 {
     setup();
@@ -2532,6 +2595,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    win32_tooltip_fade(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
+    win32_tooltip_fade(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); gamekeys_slow_client(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

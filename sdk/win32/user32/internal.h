@@ -199,6 +199,7 @@ struct u32_thread {
   struct u32_pending_event *events, *events_tail;
   void *hook_frame;
   UINT event_count;
+  UINT key_folded; /* fx-gamekeys: the tail autorepeat absorbed one; its TEXT too */
   /* win16fix: >0 while this thread waits inside a desktop request
    * (desktop.c u32_wire_token); its mouse input is held until it returns. */
   UINT request_wait;

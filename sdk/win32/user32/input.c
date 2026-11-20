@@ -117,6 +117,17 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
   WPARAM wp = 0;
   LPARAM lp = 0;
   if (e->type == CIUKI_INPUT_RESYNC) {
+    /* fx-gamekeys: the input stream was cut (a full desktop transport gave
+     * up a key edge for this window, a lost device byte): a key this thread
+     * delivered as down gets its WM_KEYUP, and DirectInput its release,
+     * before the state is cleared, as the desktop's own release does on a
+     * focus change; a game never keeps a key the user has let go. */
+    for (int code = 0; code <= 0x200; code++)
+      if (key_vks[code]) {
+        struct ciuki_input_event up = {.type = CIUKI_INPUT_KEY, .code = code,
+                                       .source = e->source, .monotonic_ns = e->monotonic_ns};
+        input_event(root, &up);
+      }
     u32_clear_input();
     return;
   }
@@ -153,6 +164,12 @@ static void input_event(struct u32_window *root, const struct ciuki_input_event 
     m = alt || key == 18 || key == 0x79 ? (down ? WM_SYSKEYDOWN : WM_SYSKEYUP)
                                         : (down ? WM_KEYDOWN : WM_KEYUP);
     lp = u32_key_lparam(e->code, down, previous, alt);
+    /* fx-gamekeys: autorepeats folded while this one waited unread
+     * (value2): the repeat count of WM_KEYDOWN, bits 0-15 (Microsoft
+     * "About Keyboard Input", Repeat Count); the WM_CHAR it translates to
+     * carries the same lParam. */
+    if (e->value == 2 && e->value2 > 0)
+      lp = (lp & ~0xffffu) | (e->value2 >= 0xfffe ? 0xffffu : (UINT)e->value2 + 1u);
     wp = key;
     u32_key_state(lock_keys, key, e->code, down, e->value == 2);
     if (key >= 16 && key <= 18) {

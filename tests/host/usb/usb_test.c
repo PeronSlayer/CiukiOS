@@ -2029,6 +2029,38 @@ static void legacy_pirq(void)
     usb_detach(&m.host.devices[0],"test");usb_detach(&m.host.devices[1],"test");
     puts("PASS standby UHCI PIRQ: the driver's own 0x2000 kept with the IRQ attached, SMI enables cleared, off across suspend, back after resume");
 }
+/* fx-gamekeys: the CPU stalls (a game frame, an SMI) while A is held and
+ * past its typematic deadline; meanwhile the user lets go and the controller
+ * completes the armed transfer with the release report. The first late turn
+ * finds that report still retiring: the software typematic must not send a
+ * repeat of a key the user has already released. */
+static void stale_repeat(bool ohci)
+{
+    setup(ohci,false);assert(!attach());model_step();
+    struct usb_device *kbd=&m.host.devices[0];
+    assert(kbd->hid[0].active);
+    keyboard_delay=500;keyboard_interval=33;
+    memset(m.dev[0].report,0,8);m.dev[0].report[2]=4;m.dev[0].report_len=8;
+    m.now+=20;model_step();assert(held[INPUT_KEY_A]==1);
+    unsigned old=repeats;uint64_t due=kbd->hid[0].repeat_at;
+    memset(m.dev[0].report,0,8);m.dev[0].report_len=8;          /* released during the stall */
+    while(m.now<due+100) sleep_ms(&m,1);                          /* only the controller runs */
+    assert(m.dev[0].report_len==0);                               /* the report is in the TD */
+    fs_lock_take(&m.host.transfer_lock);usb_hid_service(&m.host);fs_lock_drop(&m.host.transfer_lock);
+    assert(repeats==old);
+    model_step();
+    assert(!held[INPUT_KEY_A] && repeats==old && !kbd->hid[0].repeat_key);
+    /* Still held after a stall: the repeat follows once nothing is retiring. */
+    memset(m.dev[0].report,0,8);m.dev[0].report[2]=4;m.dev[0].report_len=8;
+    m.now+=20;model_step();assert(held[INPUT_KEY_A]==1);
+    due=kbd->hid[0].repeat_at;old=repeats;
+    while(m.now<due+100) sleep_ms(&m,1);
+    model_step();assert(repeats>old && held[INPUT_KEY_A]==1);
+    memset(m.dev[0].report,0,8);m.dev[0].report_len=8;m.now+=20;model_step();
+    assert(!held[INPUT_KEY_A]);
+    usb_detach(kbd,"test");usb_detach(&m.host.devices[1],"test");
+    printf("PASS USB %s fx-gamekeys: no software repeat of a key released during a host stall\n",ohci?"OHCI":"UHCI");
+}
 int main(void)
 {
     power_sleep(false); power_sleep(true); legacy_rearm(); legacy_pirq();
@@ -2059,5 +2091,6 @@ int main(void)
     irq_loss_polling(false);irq_loss_polling(true);
     root_port_isolation(false);root_port_isolation(true);
     ohci_level_root_irq();ohci_done_publications();
+    stale_repeat(false);stale_repeat(true);
     puts("PASS usb host suite (production UHCI/OHCI/core/hub/HID, ASan+UBSan)");return 0;
 }

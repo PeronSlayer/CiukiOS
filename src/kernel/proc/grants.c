@@ -661,7 +661,10 @@ void desktop_input_event(const struct input_event *in, uint32_t lost, uint32_t b
     case INPUT_JOY_HAT: case INPUT_JOY_BUTTON: case INPUT_DEVICE:
         out->type=in->type; out->code=in->code; out->value=in->value;
         out->value2=(int32_t)in->device; out->lost_count=CIUKI_HID_VERSION; break;
-    case INPUT_KEY: out->type = CIUKI_INPUT_KEY; out->code = in->code; out->value = in->value; break;
+    case INPUT_KEY:   /* fx-gamekeys: value2 = autorepeats folded into this repeat */
+        out->type = CIUKI_INPUT_KEY; out->code = in->code; out->value = in->value;
+        if (in->value == 2) out->value2 = (int32_t)in->repeats;
+        break;
     case INPUT_TEXT: out->type = CIUKI_INPUT_TEXT; out->code = in->code; break;
     case INPUT_REL:
         out->type = in->code == INPUT_WHEEL ? CIUKI_INPUT_WHEEL : in->code == INPUT_HWHEEL ? CIUKI_INPUT_HWHEEL : CIUKI_INPUT_MOTION;

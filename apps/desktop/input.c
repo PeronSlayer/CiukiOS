@@ -100,6 +100,7 @@ static void release(struct desktop *d, const struct ciuki_input_event *base)
     e.type = CIUKI_INPUT_KEY; e.value = e.value2 = 0; e.lost_count = 0;
     for (int k = 0; k <= 0x200; k++) if (d->keys[k]) {
         e.code = k; route(d, d->focus, DESK_KEY, &e); d->keys[k] = 0;
+        d->gamekeys.released++;   /* fx-gamekeys: synthesised key-up */
     }
     e.type = CIUKI_INPUT_BUTTON;
     int target = desk_routed_target(d);   /* fx-owned-dialogs-2: a pressed pop-up gets its release */

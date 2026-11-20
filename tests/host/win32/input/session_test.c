@@ -803,6 +803,152 @@ static void stream(HWND h) {
   puts("PASS foreground exclusive loss/reacquire/resync and background "
        "nonexclusive cleared state");
 }
+/* fx-gamekeys: repeat counts, released keys after a cut stream, and a full
+ * DirectInput keyboard buffer that must keep every release. */
+static DWORD gamekeys_records(IDirectInputDevice *k, DIDEVICEOBJECTDATA *r, HRESULT *hr) {
+  DWORD count = 16;
+  *hr = k->lpVtbl->GetDeviceData(k, sizeof(*r), r, &count, 0);
+  return count;
+}
+static MSG gk_next(HWND h, int line) {
+  MSG m;
+  if (!PeekMessageA(&m, h, WM_KEYDOWN, WM_SYSKEYUP, PM_REMOVE)) {
+    fprintf(stderr, "fx-gamekeys: no key message at line %d\n", line);
+    CHECK(0);
+  }
+  return m;
+}
+static void gamekeys_session(HWND h) {
+  MSG msg;
+  u32_clear_input();
+  while (PeekMessageA(&msg, 0, WM_KEYDOWN, 0x103, PM_REMOVE)) {}
+  /* WM_KEYDOWN: first press bit 30 clear, autorepeat bit 30 set, a folded
+   * autorepeat's count in bits 0-15; its WM_CHAR carries the same lParam;
+   * WM_KEYUP bits 30 and 31. */
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 1, 0, 300);
+  CHECK((DWORD)gk_next(h, __LINE__).lParam == 0x001e0001);
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 2, 0, 301);
+  CHECK((DWORD)gk_next(h, __LINE__).lParam == 0x401e0001);
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 2, 9, 302);
+  di_event(h, DESK_KEY, CIUKI_INPUT_TEXT, 'a', 0, 0, 302);
+  msg = gk_next(h, __LINE__);
+  CHECK(msg.message == WM_KEYDOWN && (DWORD)msg.lParam == 0x401e000a && TranslateMessage(&msg));
+  CHECK(PeekMessageA(&msg, h, WM_CHAR, WM_CHAR, PM_REMOVE) && (DWORD)msg.lParam == 0x401e000a);
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 2, 0xfffe, 303);    /* the largest count */
+  CHECK((DWORD)gk_next(h, __LINE__).lParam == 0x401effff);
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 0, 0, 304);
+  msg = gk_next(h, __LINE__);
+  CHECK(msg.message == WM_KEYUP && (DWORD)msg.lParam == 0xc01e0001);
+  CHECK(!(GetAsyncKeyState('A') & 0x8000));
+  puts("PASS fx-gamekeys WM_KEYDOWN/WM_CHAR repeat count and bit 30/31 for press, autorepeat, folded autorepeats, release");
+
+  /* USER's deferred queue (a window being created; Quake III's second
+   * thread draining the channel for the main thread): 300 autorepeats with
+   * their TEXT fold into one counted autorepeat, and the release arrives. */
+  struct u32_window *w = u32_window(h);
+  w->creating = 1;
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 1, 0, 305);
+  di_event(h, DESK_KEY, CIUKI_INPUT_TEXT, 'a', 0, 0, 305);
+  for (UINT i = 0; i < 300; i++) {
+    di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 2, 0, 306);
+    di_event(h, DESK_KEY, CIUKI_INPUT_TEXT, 'a', 0, 0, 306);
+  }
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 0, 0, 307);
+  CHECK(!PeekMessageA(&msg, h, WM_KEYDOWN, WM_SYSKEYUP, PM_REMOVE));
+  struct u32_thread *owner = u32_thread_for(w->tid);
+  CHECK(owner && owner->event_count == 5);
+  w->creating = 0;
+  u32_pump();
+  CHECK((DWORD)gk_next(h, __LINE__).lParam == 0x001e0001);
+  msg = gk_next(h, __LINE__);
+  CHECK(msg.message == WM_KEYDOWN && (DWORD)msg.lParam == 0x401e012c);
+  msg = gk_next(h, __LINE__);
+  CHECK(msg.message == WM_KEYUP);
+  while (PeekMessageA(&msg, 0, WM_KEYDOWN, 0x103, PM_REMOVE)) {}
+  /* A full deferred queue of characters still takes a key's release. */
+  w->creating = 1;
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x11, 1, 0, 308);
+  for (UINT i = 0; i < 300; i++) di_event(h, DESK_KEY, CIUKI_INPUT_TEXT, 'w', 0, 0, 308);
+  CHECK(owner->event_count == 256);
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x11, 0, 0, 309);
+  CHECK(owner->event_count == 257);
+  w->creating = 0;
+  u32_pump();
+  BOOL up = 0;
+  while (PeekMessageA(&msg, h, WM_KEYDOWN, WM_SYSKEYUP, PM_REMOVE)) up = msg.message == WM_KEYUP && msg.wParam == 'W';
+  CHECK(up && !(GetAsyncKeyState('W') & 0x8000));
+  while (PeekMessageA(&msg, 0, WM_KEYDOWN, 0x103, PM_REMOVE)) {}
+  SetLastError(0);
+  puts("PASS fx-gamekeys USER deferred queue: autorepeats fold into one counted WM_KEYDOWN, a release passes a full queue");
+
+  IDirectInput *input = 0;
+  CHECK(DirectInput8Create(0, 0x800, &IID_IDirectInput8A, (void **)&input, 0) == DI_OK);
+  IDirectInputDevice *k = device(input, &GUID_SysKeyboard, &c_dfDIKeyboard, h,
+                                 DISCL_BACKGROUND | DISCL_NONEXCLUSIVE);
+  DIPROPDWORD buffer = {{20, 16, 0, 0}, 8};
+  CHECK(k->lpVtbl->SetProperty(k, DIPROP_BUFFERSIZE, &buffer.diph) == DI_OK);
+  CHECK(k->lpVtbl->Acquire(k) == DI_OK);
+  DIDEVICEOBJECTDATA r[16];
+  HRESULT hr;
+  uint8_t keys[256];
+  /* RESYNC with W and Ctrl held: USER posts their WM_KEYUP, DirectInput
+   * records their releases; nothing stays held anywhere. */
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x11, 1, 0, 310);
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1d, 1, 0, 311);
+  (void)gk_next(h, __LINE__); (void)gk_next(h, __LINE__);
+  CHECK(gamekeys_records(k, r, &hr) == 2 && hr == DI_OK);
+  di_event(h, DESK_KEY, CIUKI_INPUT_RESYNC, 0, 0, 0, 312);
+  unsigned ups = 0;
+  while (PeekMessageA(&msg, h, WM_KEYDOWN, WM_SYSKEYUP, PM_REMOVE)) {
+    CHECK(msg.message == WM_KEYUP && (msg.lParam & 0xc0000000u) == 0xc0000000u);
+    ups++;
+  }
+  CHECK(ups == 2 && !(GetAsyncKeyState('W') & 0x8000) && !(GetKeyState(VK_CONTROL) & 0x8000));
+  CHECK(k->lpVtbl->GetDeviceState(k, 256, keys) == DI_OK && !keys[0x11] && !keys[0x1d]);
+  DWORD n = gamekeys_records(k, r, &hr);
+  CHECK(n == 2 && !r[0].dwData && !r[1].dwData && r[0].dwOfs != r[1].dwOfs);
+  puts("PASS fx-gamekeys RESYNC releases held keys: WM_KEYUP and DirectInput release records");
+
+  /* A: the buffer is full of unread presses; a release whose press is still
+   * unread cancels it, both go. */
+  for (UINT c = 0x10; c < 0x18; c++) di_event(h, DESK_KEY, CIUKI_INPUT_KEY, c, 1, 0, 320);
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x10, 0, 0, 321);
+  n = gamekeys_records(k, r, &hr);
+  CHECK(hr == DI_BUFFEROVERFLOW && n == 7);
+  for (DWORD i = 0; i < n; i++) CHECK(r[i].dwOfs == 0x11 + i && r[i].dwData == 128);
+  CHECK(k->lpVtbl->GetDeviceState(k, 256, keys) == DI_OK && !keys[0x10] && keys[0x11] == 128);
+  for (UINT c = 0x11; c < 0x18; c++) di_event(h, DESK_KEY, CIUKI_INPUT_KEY, c, 0, 0, 322);
+  CHECK(gamekeys_records(k, r, &hr) == 7 && hr == DI_OK);
+  /* B: the read press of A, then four unread taps fill the buffer; A's
+   * release takes the place of the oldest complete tap. */
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 1, 0, 330);
+  CHECK(gamekeys_records(k, r, &hr) == 1);
+  for (UINT c = 0x20; c < 0x24; c++) {
+    di_event(h, DESK_KEY, CIUKI_INPUT_KEY, c, 1, 0, 331);
+    di_event(h, DESK_KEY, CIUKI_INPUT_KEY, c, 0, 0, 331);
+  }
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 0, 0, 332);
+  n = gamekeys_records(k, r, &hr);
+  CHECK(hr == DI_BUFFEROVERFLOW && n == 7 && r[0].dwOfs == 0x21 && r[6].dwOfs == 0x1e && !r[6].dwData);
+  /* C: the read press of A, eight held keys unread; A's release replaces
+   * the newest unread press (its release later is only a release). */
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 1, 0, 340);
+  CHECK(gamekeys_records(k, r, &hr) == 1);
+  for (UINT c = 0x10; c < 0x18; c++) di_event(h, DESK_KEY, CIUKI_INPUT_KEY, c, 1, 0, 341);
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 0, 0, 342);
+  n = gamekeys_records(k, r, &hr);
+  CHECK(hr == DI_BUFFEROVERFLOW && n == 8 && r[6].dwOfs == 0x16 && r[7].dwOfs == 0x1e && !r[7].dwData);
+  for (UINT c = 0x10; c < 0x18; c++) di_event(h, DESK_KEY, CIUKI_INPUT_KEY, c, 0, 0, 343);
+  n = gamekeys_records(k, r, &hr);
+  CHECK(n == 8 && hr == DI_OK);
+  CHECK(k->lpVtbl->GetDeviceState(k, 256, keys) == DI_OK);
+  for (UINT c = 0; c < 256; c++) CHECK(!keys[c]);
+  while (PeekMessageA(&msg, 0, WM_KEYDOWN, 0x103, PM_REMOVE)) {}
+  CHECK(k->lpVtbl->Release(k) == 0);
+  CHECK(input->lpVtbl->Release(input) == 0);
+  u32_clear_input();
+  puts("PASS fx-gamekeys DirectInput full keyboard buffer keeps every release (pair cancel, tap eviction, newest press)");
+}
 static void input_run(void) {
   ui_kernel_init();
   struct wr_io io;
@@ -828,6 +974,7 @@ static void input_run(void) {
   extended_layouts();
   extended_messages(h);
   message_edges(h);
+  gamekeys_session(h);
   versions(h);
   stream(h);
   CHECK(DestroyWindow(h));

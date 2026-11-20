@@ -201,6 +201,10 @@ struct desk_client {
      * clock. fx-inputlat also retains native key/focus typeahead here. */
     struct ciuki_message *v3_over; unsigned v3_over_head, v3_over_count, v3_over_lost;
     int v3_busy, v3_busy_mark;
+    /* fx-gamekeys: an autorepeat was folded into this window's unread one, so
+     * its TEXT is in that count too (key_folded); on a transport, the window
+     * (slot + 1) whose key edge a full queue could not keep, owed a RESYNC. */
+    unsigned key_folded, key_resync_slot;
     uint64_t v3_progress_ns;
     struct desk_box v3_clip;
     int32_t v3_visibility;
@@ -716,6 +720,11 @@ struct desktop {
      * tooltip left, blended away over the new screen, from the RAM frame at the moment it goes. */
     struct desk_tip_ghost { struct desk_box box; uint32_t *pixels; uint64_t start_ns; unsigned step; } tip_ghost[DESK_TIP_GHOSTS];
     uint8_t keys[513];
+    /* fx-gamekeys: autorepeats folded into an unread one, unread key records
+     * a full transport gave up for a key edge, RESYNCs owed for a lost edge,
+     * key-ups synthesised for the focus (release), since boot and at the
+     * start of the current full-screen lease. */
+    struct desk_gamekeys { uint64_t folded, evicted, resynced, released; } gamekeys, gamekeys_base;
     uint32_t buttons, routed_buttons;
     uint32_t routed_popup;   /* fx-owned-dialogs-2: the no-activate pop-up that took the held buttons (window id) */
     uint64_t order, now_ns, clock_second, presents, inputs, received, replied;
@@ -1315,6 +1324,7 @@ int desk_lease_record_line(char *, size_t, uint64_t window_ns, const char *route
 void desk_receive_turn(struct desktop *, int index,
     int (*receive)(int, struct ciuki_message *, uint32_t));
 void desk_queue(struct desktop *, int index, const struct ciuki_message *);
+void desk_gamekeys_lease(struct desktop *, int begin, uint32_t pid);   /* fx-gamekeys: key line per full-screen lease */
 int desk_client_button_pending(const struct desktop *, int index);   /* fx-phantomclick: a button message not yet on the channel */
 void desk_flush(struct desktop *, int index);
 void desk_heartbeat(struct desktop *, uint64_t now_ns);
