@@ -185,3 +185,116 @@ This section amends items 5 and 7 above; their other rules stand.
   is never claimed for it.
 
 Details, model figures and evidence: `docs/validation/fx-agpport.md`.
+
+## Native render3d jobs and the one-copy presentation (fx-glperf2, 2026-11-20)
+
+Directive: [fx-glperf2](../directives/fx-glperf2.md). Amendment written
+2026-11-20T16:32+01:00, before the code. It extends the retained ring of
+items 1-9 above (and its fx-savagecob and fx-agpport Part B amendments) to
+the native render3d client (TinyGL/opengl32 over `W32_RENDER3D`). It
+replaces, for runtime native jobs with the switch on, the rule that "every
+SetRegister packet is fenced to idle"
+([architecture §9](savage-3d-architecture.md)): that rule stays for
+qualification, diagnostics and the switch-off path.
+
+### Upstream behaviour (primary sources)
+
+- Linux v6.1.100 `drivers/gpu/drm/savage/savage_state.c`
+  (`third_party/linux-savage-drm`, hashes in `UPSTREAM.json`):
+  `savage_bci_cmdbuf` (997-1185) copies one command buffer, dispatches every
+  command (state, clears, draws, `SAVAGE_CMD_SWAP`) into the same BCI stream
+  and ends with `DMA_FLUSH()` (1182); it never waits for engine idle.
+  Upstream `savage_dispatch_swap` (877-930, the `#else` branch) is one
+  `BCI_CMD_RECT | SRC_PBD_COLOR_NEW | DEST_GBD`, ROP CCh, per clip box:
+  back buffer to the **global bitmap descriptor, the screen**. There is no
+  second presentation copy.
+- `savage_bci.c`: the only CPU waits are FIFO space
+  (`savage_bci_wait_fifo_s4`, 102-121, `used <= cob_size + 32 - n`) and
+  event tags (`savage_bci_wait_event_reg`, 157-177, from the event-wait
+  ioctl or DMA page ageing). SuperSavage takes `savage_fake_dma_flush`
+  (523, 815): PIO, as CiukiOS.
+- Mesa 7.11.2 `src/mesa/drivers/dri/savage/savageioctl.c`
+  `savageSwapBuffers` (434-468): flush the batch, wait for the previous
+  swap's event only (454-455), queue `SAVAGE_CMD_SWAP`, emit a new event
+  without waiting ("don't sync, but limit the lag to one frame", 466-467).
+  The front renderbuffer is the screen: `savage_xmesa.c` 608-613 maps it at
+  `screen->frontOffset` through the aperture, so `glReadBuffer(GL_FRONT)`
+  reads the scanout. (The older `savage_BCI_swap`, 232-268, flips the
+  primary stream start for full screen; it is not the DRM path.)
+- OpenGL 1.1 §4.1.1 (pixel ownership): front-buffer pixels not owned by the
+  context are undefined. Reading the presented frame back from the screen is
+  therefore conformant, as in DRI1.
+
+### Decision 1: one copy per frame (presentation copy deferred)
+
+Option chosen: the colour buffer is presented directly; the linear front
+copy is materialised only when the CPU needs it. No wire or ABI change: the
+provider's `COPY` job (colour to the owned linear front) and `PRESENT` are
+unchanged; the capability is internal (`render3d_backend.present_copy`, set
+by the Savage backend only; every other family keeps the executed copy).
+
+1. A job whose flags are exactly `R3D_COPY` (no draw, no clear), from a
+   resident hardware colour target to a resident linear front of the same
+   context, is completed without device access when the backend offers
+   `present_copy`. The front records `front=DEFERRED` with its
+   `copied_from` receipt.
+2. `render3d_scanout` already copies `copied_from` (the colour target) to the
+   framebuffer; after a successful scanout a deferred front becomes
+   `front=SCANOUT`: its pixels are the screen's (Linux/Mesa front buffer).
+3. The copy is materialised, inside the job's engine claim, before anything
+   can destroy its source: a job that writes the source (draw or colour
+   clear, hardware or scalar), an upload to it, or its destruction. It is
+   also materialised when the front itself is read (CPU presentation path,
+   `READ`, a scalar job referencing it).
+4. Reading a `front=SCANOUT` front first copies the leased rectangle of the
+   scanout back into it (one EXA copy, framebuffer to linear front, the same
+   words as the scanout in the other direction), then downloads it. When the
+   scanout no longer belongs to the qualified generation, nothing is copied
+   and the front's content is undefined (pixel ownership), never an error.
+5. Per-frame guard sampling moves with the copy: the scanout samples the
+   guard pages of every resident attachment of the presenting service
+   (16 words per page, both pages) instead of the `COPY` job sampling the
+   job's references. Complete pages are still read by every download.
+
+Page flipping (option a) is not taken: it needs CRTC start programming in
+the lease presenter, a second scanout-sized buffer per mode and a hardware
+trial of the SuperSavage primary-stream registers; the blit is the upstream
+DRM path and needs no new register.
+
+### Decision 2: native jobs on the retained ring (batched submission)
+
+With `display3d.cfg present_overlap=1` (the fx-agpport switch; default off)
+and the owner's park/resume hooks, runtime native jobs follow items 1-9
+above exactly like the Mesa client:
+
+6. Eligibility: a runtime job (no qualification, gate, diagnostic sweep or
+   trace), no DRM client on the service, every referenced attachment and
+   texture already resident. A job that needs a CPU upload first drains the
+   ring (item 7) and runs the synchronous path unchanged.
+7. The job's words (write mask, clears, the 17 state registers, the
+   triangle list, an executed copy) are recorded through the same encoders
+   and queued as one batch with `savage2d_drm_queue`: FIFO-credit feeding,
+   WAIT_2D|WAIT_3D and an event tag per bounded window, no idle wait.
+   The first batch saves the shared state into the retained claim, powers
+   the 3D clock (idle proven by the drained engine) and publishes the whole
+   private heap as the hang range. The render3d job completes when its batch
+   is posted (item 3); `backend.idle` accepts a healthy retained claim.
+8. Presentation (`scanout`) waits only for the previous presentation's
+   ticket (Mesa `lastSwap`), samples the guards at that proven point (5),
+   then queues the mask, border fill and copy with the scanout marked
+   visible for hang classification (`drm_visible`). One frame in flight.
+9. Every CPU access drains first and gives the shared state back
+   (`savage2d_drm_finish` + verified restoration): uploads, downloads, the
+   materialising copy and the scanout read-back of Decision 1, resource
+   heap release (last context), detach. The display worker's maintenance
+   hook (`render3d_backend.maintain`, every `render3d_step`) retires tickets
+   and releases an idle claim after `SAVAGE3D_MESA_HOLD_US`, as for Mesa.
+10. Containment is unchanged (driver rule 1: trust the hardware, contain real
+   faults): a FIFO timeout, an event not seen within 500 ms of its batch, a
+   dead or unexpected tag, a guard mismatch or a failed restoration take the
+   existing hang/reset/quarantine paths; failed work is never marked
+   complete; a refused release keeps exclusion. A guard overrun is detected
+   at most one frame after it happened (the Mesa client's existing bound).
+
+With the switch off, runtime native jobs keep the synchronous per-packet
+path; Decision 1 applies in both modes.

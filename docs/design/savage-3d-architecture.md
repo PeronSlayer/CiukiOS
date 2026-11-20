@@ -407,6 +407,9 @@ Worktree `wt/fx-t30-3d`; paths are relative to
 - Linear scanout, so the broken tiled scanout is avoided.
 - Every SetRegister packet fenced to idle, a stricter rule than RE046's
   "Global" rule.
+  (fx-glperf2 amendment: runtime native jobs with `present_overlap=1` use
+  the retained ring instead; see
+  [savage-async-submission.md](savage-async-submission.md#native-render3d-jobs-and-the-one-copy-presentation-fx-glperf2-2026-11-20).)
 - MESA's sub-pixel bias (`savage3d.c` 160).
 - Reversed depth with a reversed compare (`savage3d.c` 845).
 - The minimum job reproduces all of this on hardware (BOOT.LOG 386–429).
