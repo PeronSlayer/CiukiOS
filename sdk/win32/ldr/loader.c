@@ -134,12 +134,15 @@ struct w32_module *w32_ldr_module(struct w32_loader *l, const char *name) {
             return m;
     return 0;
 }
-/* fx-dllcache: DLLs go through the kernel image cache (headers only); the
- * EXE keeps open, which binds the spawn's retained snapshot (the bytes that
- * selected its shims). */
+/* fx-dllcache: DLLs go through the kernel image cache (headers only).
+ * fx-dllcache2: so does the EXE. The kernel binds the spawn's retained
+ * source to its first W32_LDR_HEADERS (a cached EXE: the entry whose digest
+ * selected the shims) or answers NOT_IMPLEMENTED for a retained snapshot,
+ * which open_image turns into W32_LDR_OPEN as before. */
 static int open_module(struct w32_loader *l, const char *path, struct w32_file *file, int exe) {
     *file = (struct w32_file){0};
-    if (!exe && l->services->open_image)
+    (void)exe;
+    if (l->services->open_image)
         return l->services->open_image(l->services->opaque, path, file);
     return l->services->open(l->services->opaque, path, file);
 }

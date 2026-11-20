@@ -227,32 +227,24 @@ static int entry_image(struct image_entry *e, struct w32_image *im)
     int err = w32_pe_validate(&file, im);
     return err ? err : im->base != e->base || im->bytes != e->bytes ? -EIO : 0;
 }
-/* Miss: read the file once, validate, hash once, seed the unrelocated
- * section (or adopt an existing one with these exact bytes). Serialized. */
-static int cache_fill(struct process *p, const char *native, struct image_entry **out)
+/* A new entry for the snapshot `file` of version `key`, validated as im:
+ * hash it once, seed the unrelocated section (or adopt an existing one with
+ * these exact bytes). Serialized; the caller keeps and closes the file. p
+ * (the loading process, or 0 at an exec open) gets the miss counted. */
+static int cache_insert(struct process *p, const struct ciuki_file *file, const struct file_image_key *key,
+                        const struct w32_image *im, struct image_entry **out)
 {
-    struct ciuki_file file = {0};
-    struct file_image_key key;
-    int err = file_image_open_keyed_as(p->cwd, p->subject, native, &file, &key);
-    if (err)
-        return err;
-    struct w32_image *im = w32_alloc(sizeof(*im));
     uint8_t digest[32];
-    if (!im)
-        err = -ENOMEM;
-    else if (!key.kind)
-        err = -ENOSYS; /* the file changed while it was read */
-    else
-        err = w32_pe_validate(&file, im) ? -ENOSYS : 0; /* W32_LDR_OPEN reports the reason */
-    uint32_t scratch = err ? 0 : pmm_alloc();
-    if (!err && !scratch)
+    int err = 0;
+    uint32_t scratch = pmm_alloc();
+    if (!scratch)
         err = -ENOMEM;
     if (!err) {
         struct sha256_ctx hash;
         sha256_init(&hash);
-        for (uint32_t off = 0; !err && off < file.bytes;) {
-            uint32_t n = file.bytes - off > PAGE_SIZE ? PAGE_SIZE : file.bytes - off;
-            err = file.read(file.cookie, off, P2V(scratch), n);
+        for (uint32_t off = 0; !err && off < file->bytes;) {
+            uint32_t n = file->bytes - off > PAGE_SIZE ? PAGE_SIZE : file->bytes - off;
+            err = file->read(file->cookie, off, P2V(scratch), n);
             if (!err)
                 sha256_update(&hash, P2V(scratch), n);
             off += n;
@@ -264,7 +256,7 @@ static int cache_fill(struct process *p, const char *native, struct image_entry 
         pmm_free(scratch);
     struct w32_object *pristine = 0;
     if (!err && !(pristine = w32_image_section_find(im, digest)))
-        err = w32_image_section_new(&file, im, digest, &pristine);
+        err = w32_image_section_new(file, im, digest, &pristine);
     struct image_entry *e = 0;
     if (!err) {
         cache_sweep();
@@ -275,24 +267,44 @@ static int cache_fill(struct process *p, const char *native, struct image_entry 
         }
     }
     if (!err) {
-        *e = (struct image_entry){ .key = key, .used = ++image_cache_clock, .file_bytes = file.bytes,
+        *e = (struct image_entry){ .key = *key, .used = ++image_cache_clock, .file_bytes = file->bytes,
             .headers = im->headers, .base = im->base, .bytes = im->bytes, .pristine = pristine, .valid = true };
         memcpy(e->digest, digest, 32);
         /* A change since the read leaves the entry stale: served to this
          * load only (its bytes are a consistent snapshot), never found. */
-        int watched = file_image_key_watch ? file_image_key_watch(&key, &e->watch) : 0;
-        if (watched == -EAGAIN || (file_image_key_current && !file_image_key_current(&key)))
+        int watched = file_image_key_watch ? file_image_key_watch(key, &e->watch) : 0;
+        if (watched == -EAGAIN || (file_image_key_current && !file_image_key_current(key)))
             e->stale = true;
         image_cache_stats.misses++;
-        if (p->w32) {
+        if (p && p->w32) {
             p->w32->ldr_misses++;
-            p->w32->ldr_miss_kib += (file.bytes + 1023u) / 1024u;
+            p->w32->ldr_miss_kib += (file->bytes + 1023u) / 1024u;
         }
         *out = e;
     }
+    return err;
+}
+/* Miss: read the file once, validate, then cache_insert. Serialized. */
+static int cache_fill(struct process *p, const char *native, struct image_entry **out)
+{
+    struct ciuki_file file = {0};
+    struct file_image_key key;
+    int err = file_image_open_keyed_as(p->cwd, p->subject, native, &file, &key);
+    if (err)
+        return err;
+    struct w32_image *im = w32_alloc(sizeof(*im));
+    if (!im)
+        err = -ENOMEM;
+    else if (!key.kind)
+        err = -ENOSYS; /* the file changed while it was read */
+    else
+        err = w32_pe_validate(&file, im) ? -ENOSYS : 0; /* W32_LDR_OPEN reports the reason */
+    if (!err)
+        err = cache_insert(p, &file, &key, im, out);
     if (file.close)
         file.close(file.cookie);
-    w32_free(im, sizeof(*im));
+    if (im)
+        w32_free(im, sizeof(*im));
     return err;
 }
 /* Resolve, authorize and find or fill the entry for native; retained. */
@@ -328,17 +340,12 @@ static void pending_drop(struct process *p, unsigned i)
     entry_put(slot->entry);
     *slot = (struct w32_image_pending){0};
 }
-int w32_image_cache_headers(struct process *p, const char *native, uint32_t *address, uint32_t *bytes,
-                            uint32_t *file_bytes)
+/* The headers of a retained entry as a private read-only snapshot, as
+ * W32_LDR_OPEN's, held for the W32_LDR_IMAGE|W32_LDR_CACHED that follows;
+ * consumes the caller's reference. */
+static int entry_headers(struct process *p, struct image_entry *e, uint32_t *address, uint32_t *bytes,
+                         uint32_t *file_bytes)
 {
-    if (w32_process_init(p))
-        return -ENOMEM;
-    uint64_t start = ktime_cycles ? ktime_cycles() : 0;
-    struct image_entry *e;
-    int err = cache_entry(p, native, &e);
-    if (err)
-        return err;
-    /* The headers as a private read-only snapshot, as W32_LDR_OPEN's. */
     struct ciuki_w32_vm vm = { .bytes = e->headers, .flags = W32_MEM_RESERVE | W32_MEM_COMMIT,
                                .protect = W32_PAGE_READWRITE };
     uint32_t status = w32_vm_alloc(p->memory, &vm), scratch = status ? 0 : pmm_alloc();
@@ -376,8 +383,224 @@ int w32_image_cache_headers(struct process *p, const char *native, uint32_t *add
     *address = vm.address;
     *bytes = e->headers;
     *file_bytes = e->file_bytes;
-    if (p->w32 && start)
+    return 0;
+}
+int w32_image_cache_headers(struct process *p, const char *native, uint32_t *address, uint32_t *bytes,
+                            uint32_t *file_bytes)
+{
+    if (w32_process_init(p))
+        return -ENOMEM;
+    uint64_t start = ktime_cycles ? ktime_cycles() : 0;
+    struct image_entry *e;
+    int err = cache_entry(p, native, &e);
+    if (!err)
+        err = entry_headers(p, e, address, bytes, file_bytes);
+    if (!err && start)
         p->w32->ldr_headers_cycles += ktime_cycles() - start;
+    return err;
+}
+/* ---- fx-dllcache2: the program's EXE from the same cache ----------------
+ * A spawn's image open (w32_image_cache_exec_open: native spawn through
+ * ciuki_file_ops.open_exec, Win32 CreateProcess and the DOS agent through
+ * w32_loader_exec_open) resolves and authorizes the path as before, then
+ * finds the file's content version here: a hit reads and hashes nothing; a
+ * miss reads the file once (the spawn's own snapshot) and hashes it once.
+ * The returned file serves the PE headers (every byte the spawn's checks
+ * read: MZ/PE/NE recognition, w32_pe_validate); w32_spawn maps the seed
+ * view from the cached section (w32_image_cache_exec_map) and retains the
+ * entry as the process's source (w32_image_cache_exec_retain) instead of a
+ * user-mode copy of the file.
+ *
+ * Retained snapshot semantics, unchanged: the bytes that selected the shims
+ * are the bytes bound as the EXE. The shim fingerprint (W32_COMPAT action 1)
+ * is the SHA-256 of the loader view the spawn read (the same image_open
+ * byte set, whole=false) and is the entry's digest, computed once over
+ * exactly those bytes; its timestamp, SizeOfImage and file size come from
+ * the same entry. ntdll's W32_LDR_HEADERS of the image path consumes the
+ * retained entry once (re-authorized as W32_LDR_OPEN re-authorizes the
+ * retained snapshot) and its W32_LDR_IMAGE|W32_LDR_CACHED finds the seed
+ * view by that digest. A W32_LDR_OPEN of the image path while the entry is
+ * retained reads the file and binds it only if its version is the entry's.
+ * Files the cache cannot hold (network, devices, no PE, a change during
+ * the read) keep the snapshot path exactly as before. */
+struct cached_file {
+    struct image_entry *entry;
+    uint32_t miss_kib;
+    bool hit;
+};
+static int cached_file_read(void *cookie, uint32_t offset, void *dst, uint32_t bytes)
+{
+    const struct cached_file *c = cookie;
+    if (offset > c->entry->headers || bytes > c->entry->headers - offset)
+        return -ENOEXEC; /* outside the headers: no spawn check reads there */
+    return w32_image_section_read(c->entry->pristine, offset, dst, bytes);
+}
+static void cached_file_close(void *cookie)
+{
+    struct cached_file *c = cookie;
+    entry_put(c->entry);
+    kfree(c);
+}
+bool w32_image_cache_file(const struct ciuki_file *f)
+{
+    return f && f->read == cached_file_read;
+}
+int w32_image_cache_exec_open(struct px_node *cwd, const struct security_subject *subject, const char *native,
+                              struct ciuki_file *out)
+{
+    *out = (struct ciuki_file){0};
+    if (!file_image_key_as || !file_image_open_keyed_as)
+        return -ENOSYS;
+    struct file_image_key key;
+    int err = file_image_key_as(cwd, subject, native, &key);
+    if (err)
+        return err == -EOPNOTSUPP ? -ENOSYS : err;
+    struct cached_file *c = kzalloc(sizeof(*c));
+    if (!c)
+        return -ENOMEM;
+    w32_image_build_enter();
+    struct image_entry *e = cache_find(&key);
+    if (e) {
+        e->used = ++image_cache_clock;
+        e->refs++;
+        image_cache_stats.hits++;
+        c->hit = true;
+    }
+    w32_image_build_exit();
+    if (!e) {
+        struct ciuki_file file = {0};
+        struct file_image_key read;
+        err = file_image_open_keyed_as(cwd, subject, native, &file, &read);
+        if (err) {
+            kfree(c);
+            return err;
+        }
+        struct w32_image *im = read.kind ? w32_alloc(sizeof(*im)) : 0;
+        if (im && !w32_pe_validate(&file, im)) {
+            w32_image_build_enter();
+            e = cache_find(&read); /* filled meanwhile by another load */
+            if (!e && cache_insert(0, &file, &read, im, &e))
+                e = 0;
+            if (e) {
+                e->used = ++image_cache_clock;
+                e->refs++;
+                cache_fit();
+            }
+            w32_image_build_exit();
+        }
+        if (im)
+            w32_free(im, sizeof(*im));
+        if (!e) { /* not cacheable: the snapshot, as before */
+            kfree(c);
+            *out = file;
+            return 0;
+        }
+        if (file.close)
+            file.close(file.cookie);
+        c->miss_kib = (e->file_bytes + 1023u) / 1024u;
+    }
+    c->entry = e;
+    *out = (struct ciuki_file){ c, e->file_bytes, cached_file_read, cached_file_close };
+    return 0;
+}
+/* w32_spawn's seed view of a cached EXE: image_section_map_inner's rules
+ * (an exact, nonzero base) over the cached section, no read or hash. */
+int w32_image_cache_exec_map(struct process *p, const struct ciuki_file *f, const struct w32_image *im)
+{
+    if (!w32_image_cache_file(f))
+        return -EINVAL;
+    const struct cached_file *c = f->cookie;
+    struct image_entry *e = c->entry;
+    if (!im->base)
+        return -ENOEXEC;
+    if (im->base != e->base || im->bytes != e->bytes)
+        return -EIO;
+    if (w32_process_init(p))
+        return -ENOMEM;
+    w32_image_build_enter();
+    uint32_t base = im->base;
+    int err = w32_image_view_present(p, base, im->bytes, e->digest) ? 0
+            : w32_image_view_map(p, e->pristine, im, false, &base);
+    w32_image_build_exit();
+    if (!err && base != im->base) {
+        w32_image_view_unmap(p, base);
+        err = -ENOEXEC;
+    }
+    if (!err) {
+        if (c->hit)
+            p->w32->ldr_hits++;
+        else {
+            p->w32->ldr_misses++;
+            p->w32->ldr_miss_kib += c->miss_kib;
+        }
+    }
+    return err;
+}
+/* The cached EXE as the process's one-shot source (instead of a copy). */
+int w32_image_cache_exec_retain(struct process *p, const struct ciuki_file *f)
+{
+    if (!w32_image_cache_file(f) || !p->w32)
+        return -EINVAL;
+    const struct cached_file *c = f->cookie;
+    w32_image_build_enter();
+    c->entry->refs++;
+    w32_image_build_exit();
+    entry_put(p->w32->ldr_source);
+    p->w32->ldr_source = c->entry;
+    return 0;
+}
+bool w32_image_cache_source_held(const struct process *p)
+{
+    return p->w32 && p->w32->ldr_source;
+}
+/* W32_LDR_HEADERS of the image path: the retained entry, once. */
+int w32_image_cache_source_headers(struct process *p, uint32_t *address, uint32_t *bytes, uint32_t *file_bytes)
+{
+    if (!p->w32 || !p->w32->ldr_source)
+        return -ENOENT;
+    struct image_entry *e = p->w32->ldr_source;
+    p->w32->ldr_source = 0; /* our reference now */
+    uint64_t start = ktime_cycles ? ktime_cycles() : 0;
+    int err = entry_headers(p, e, address, bytes, file_bytes);
+    if (!err && start)
+        p->w32->ldr_headers_cycles += ktime_cycles() - start;
+    return err;
+}
+/* W32_LDR_OPEN of the image path while the entry is retained (a loader
+ * without W32_LDR_HEADERS): the file's bytes, only if they are still the
+ * entry's version (the bytes that selected the shims); -EIO otherwise. */
+int w32_image_cache_source_open(struct process *p, const char *native, struct ciuki_file *out)
+{
+    if (!p->w32 || !p->w32->ldr_source || !file_image_open_keyed_as)
+        return -ENOENT;
+    struct image_entry *e = p->w32->ldr_source;
+    p->w32->ldr_source = 0;
+    struct file_image_key key;
+    int err = file_image_open_keyed_as(p->cwd, p->subject, native, out, &key);
+    if (!err && (!key.kind || !file_image_key_equal(&key, &e->key) || out->bytes != e->file_bytes)) {
+        if (out->close)
+            out->close(out->cookie);
+        *out = (struct ciuki_file){0};
+        err = -EIO; /* changed since the spawn: not the bytes that selected the shims */
+    }
+    entry_put(e);
+    return err;
+}
+/* W32_COMPAT action 1 for the retained entry: the shim identity of the
+ * bytes the spawn read (see above), without hashing them again. */
+int w32_image_cache_source_identity(struct process *p, char hex[65], uint32_t *timestamp, uint32_t *image_size,
+                                    uint32_t *file_size)
+{
+    struct image_entry *e = p->w32 ? p->w32->ldr_source : 0;
+    if (!e)
+        return -ENOENT;
+    uint32_t off = 0;
+    if (e->file_bytes < 84 || w32_image_section_read(e->pristine, 60, &off, 4) || off > e->file_bytes - 84 ||
+        off > e->headers - 84 || w32_image_section_read(e->pristine, off + 8, timestamp, 4) ||
+        w32_image_section_read(e->pristine, off + 80, image_size, 4))
+        return -ENOEXEC;
+    sha256_hex(e->digest, hex);
+    *file_size = e->file_bytes;
     return 0;
 }
 /* A relocated view for e: an existing variant whose base is free here, or
@@ -512,6 +735,8 @@ void w32_image_cache_process_exit(struct process *p)
         return;
     for (unsigned i = 0; i < ARRAY_SIZE(p->w32->ldr_pending); i++)
         pending_drop(p, i);
+    entry_put(p->w32->ldr_source); /* fx-dllcache2: an EXE never bound */
+    p->w32->ldr_source = 0;
 }
 /* The least recently used variant no process maps, of any entry. */
 static struct image_variant *cache_lru_idle_variant(void)

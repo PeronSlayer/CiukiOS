@@ -9726,6 +9726,10 @@ IMAGE with W32_LDR_CACHED maps the image whose headers HEADERS returned
 (source/bytes: that snapshot), with the same placement flags; a cached
 image mapped at another base is relocated already and its mapped
 OptionalHeader.ImageBase is the base it was relocated for.
+fx-dllcache2: for the process's own image path while the spawn's source
+is still retained, HEADERS binds that source once: a cached EXE (the
+bytes whose SHA-256 selected the shims) is returned as above, a retained
+snapshot answers W32_STATUS_NOT_IMPLEMENTED (OPEN binds it as before).
 
 ```c
 #define W32_LOADER 0x107u
@@ -11260,16 +11264,23 @@ STATS: payload the compositor's cumulative counters as u64 pairs (low,
   damage_px, copy_bytes; result 0.
 MENU: a = menu kind (0 the Start menu, else the SH_MENU_* kind a SUBMENU
   entry names), b = entry index; result = entries in that menu; payload
-  "label\ticon\taction\targ\tflags\thash16\thash32" (hashes: FNV-1a of
-  the pixels the menu draws, 0 without an icon).
+  "label\ticon\taction\targ\tflags\thash16\thash32\tclass" (hashes: FNV-1a
+  of the pixels the menu draws, 0 without an icon; class "generic" when
+  the picture is the default program icon, "document" for a file shown
+  with its type's icon, else "own", fx-areafix1).
 FRAMES: starts the frame-test script (selftest_frames.h); result 0, then
   one unsolicited AREATEST_RESULT (serial of the request, op FRAMES) with
-  the "desktop_frames ..." figure text.
+  the script's figures in the compact form of apps/areatest/model.h
+  at_frames_compact ("complete=C full=... move_bytes=...", fx-areafix1).
 WINDOW: a = window id; payload u32 pid, first-frame ms after launch
   (UINT32_MAX none), ms since the last frame, frames received, flags
   (1 unresponsive, 2 minimized, 4 closing, 8 focused), then (fx-areashots)
   i32 x, y, w, h: the window's frame with its drop shadow in screen
-  coordinates (desk_outer), the rectangle of its screenshot; 36 bytes.
+  coordinates (desk_outer), the rectangle of its screenshot (36 bytes),
+  then (fx-areafix1) ms since the last frame that was not a caret blink
+  (caret_damage.h), caret blinks received, and ms the latest PING has
+  waited for its PONG (0 when answered): 48 bytes (a reader of the first
+  20 or 36 still works).
 KEY: a = CIUKI_CONSUMER_* volume/brightness action, pressed and released
   through the desktop's own handler; payload u32 volume, muted,
   brightness index before, the same after, mixer state; result 0 or -errno.
