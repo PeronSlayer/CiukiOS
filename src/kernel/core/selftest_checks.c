@@ -47,6 +47,8 @@
 #pragma weak thinkpad_ec_smbios_snapshot
 #pragma weak thinkpad_ec_poll_state
 #pragma weak net_state_snapshot
+#pragma weak net_count
+#pragma weak net_get
 #pragma weak usb_count
 #pragma weak usb_get
 #pragma weak ata_inventory_get
@@ -803,6 +805,44 @@ CHECK(check_nic)
     if (!net_view.present) skip(r, "no_adapter");
     else if (net_view.state == CIUKI_NET_QUARANTINED) fail(r, "quarantined");
     else if (net_view.state != CIUKI_NET_RUNNING) skip(r, "disabled");
+    else pass(r);
+}
+/* fx-gap61 NW-1: the PCI identity of every network controller (class 02h),
+ * bound or not: vendor, device, subsystem vendor and device, revision and
+ * the binding driver. An NDIS miniport profile (ND13,
+ * docs/design/ndis-miniport-host-contract.md) is keyed on these IDs, which
+ * the contract requires measured on the machine itself. A recording check:
+ * the driver's health is network.nic's verdict. */
+static const struct netif *nic_for(const struct pci_func *f)
+{
+    unsigned n = net_count && net_get ? net_count() : 0;
+    for (unsigned i = 0; i < n; i++) {
+        const struct netif *d = net_get(i);
+        if (d && d->driver && d->pci.bus == f->bus && d->pci.dev == f->dev && d->pci.fn == f->fn) return d;
+    }
+    return 0;
+}
+CHECK(check_nic_ids)
+{
+    UNUSED;
+    unsigned adapters = 0, bound = 0, running = 0, quarantined = 0;
+    for (unsigned i = 0; i < pci_count(); i++) {
+        const struct pci_func *f = pci_get(i);
+        if (!f || f->class_code != 0x02) continue;
+        const struct netif *d = nic_for(f);
+        char tokens[SELFTEST_FIGURES] = "";
+        selftest_token(tokens, sizeof(tokens), "driver", d ? d->driver->name : "none");
+        selftest_detail(c->id, "index=%u location=%02x:%02x.%u pci=%04x:%04x subsystem=%04x:%04x revision=%02x class=%02x%02x%02x running=%u quarantined=%u %s",
+                        adapters, f->bus, f->dev, f->fn, f->vendor, f->device, f->sub_vendor, f->sub_device, f->revision,
+                        f->class_code, f->subclass, f->prog_if, d ? d->running : 0u, d ? d->quarantined : 0u, tokens);
+        if (!adapters)
+            selftest_figures(r, "first=%04x:%04x first_subsystem=%04x:%04x first_revision=%02x",
+                             f->vendor, f->device, f->sub_vendor, f->sub_device, f->revision);
+        adapters++; bound += !!d; running += d && d->running; quarantined += d && d->quarantined;
+    }
+    selftest_figures(r, "adapters=%u bound=%u unbound=%u running=%u quarantined=%u",
+                     adapters, bound, adapters - bound, running, quarantined);
+    if (!adapters) skip(r, "no_adapter");
     else pass(r);
 }
 CHECK(check_dhcp)
@@ -1573,6 +1613,7 @@ const struct selftest_check selftest_phase2[] = {
     { "audio.silent_stream", 6000, check_audio_stream },
     { "audio.midi", 4000, check_midi },
     { "network.nic", 2000, check_nic },
+    { "network.adapters", 1000, check_nic_ids },           /* fx-gap61 NW-1 */
     { "network.dhcp", 30000, check_dhcp },
     { "usb.controllers", 10000, check_usb_controllers },
     { "usb.devices", 2000, check_usb_devices },

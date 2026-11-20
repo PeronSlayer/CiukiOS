@@ -953,6 +953,9 @@ static void modem_tests(const char *root,const char *frames)
     assert(!memcmp(profile,"CiukiOS Serial 2\n",17));
     char *number=strstr((char *)profile,"phone="); assert(number); number[6]=';';
     write_file(path,profile,profile_n); assert(serial_profile_load(t,path)==-EINVAL && !strcmp(t->phone,"+39 (02) 123,4"));
+    /* fx-gap61 axr3: a HyperTerminal .ht is refused whatever it holds, with the reason for the status bar, and changes nothing. */
+    { char ht[600]; snprintf(ht,sizeof(ht),"%s.HT",path); write_file(ht,"HyperTerminal 1.0 -- HyperTerminal data file\r\n",47);
+      t->message[0]=0; assert(serial_profile_load(t,ht)==-ENOEXEC && strstr(t->message,".ht session cannot be read") && !strcmp(t->phone,"+39 (02) 123,4")); remove(ht); }
     number[6]='+'; write_file(path,profile,profile_n);
     t->phone[0]=0; assert(!serial_profile_load(t,path) && !strcmp(t->phone,"+39 (02) 123,4"));
     assert(!serial_profile_open(t,path) && t->call==SERIAL_CALL_TAPI); serial_disconnect(t); fm_mute(fmodem,0);

@@ -1756,8 +1756,8 @@ class SelftestAcceptanceTests(Base):
         log, serial = self.fixtures({'power.thinkpad_ec': ('skip', 'not_a_thinkpad')})
         ok = st.evaluate(log, serial, spec)
         self.assertEqual(ok['status'], 'pass', ok)
-        self.assertEqual(ok['counts'], {'PASS': 38, 'SKIP': 2, 'PASS*': 0, 'FAIL': 0})
-        self.assertIn('PASS=38 SKIP=2 PASS*=0 FAIL=0 first_failure=-', st.describe(ok))
+        self.assertEqual(ok['counts'], {'PASS': 40, 'SKIP': 2, 'PASS*': 0, 'FAIL': 0})   # fx-gap61 round 4: 42 checks
+        self.assertIn('PASS=40 SKIP=2 PASS*=0 FAIL=0 first_failure=-', st.describe(ok))
         log, serial = self.fixtures({'desktop.start': ('fail', 'tcg_fixture')})
         failed = st.evaluate(log, serial, spec)
         self.assertEqual(failed['status'], 'fail')
@@ -1799,7 +1799,7 @@ class SelftestAcceptanceTests(Base):
             (log, serial[:serial.rfind(b'CIUKI_TEST')]),
             (log.replace('error=0\n', 'error=5\n'), serial),
             (log.replace('PASS desktop.start', 'PASS other.check'), serial),
-            (log, serial.replace(b'passed=39', b'passed=38')),
+            (log, serial.replace(b'passed=41', b'passed=40')),
             (log, serial.replace(b'kind=uhci', b'kind=ohci')),
         ]
         for disk, capture in bad_pairs:
@@ -1900,7 +1900,7 @@ class SelftestAcceptanceTests(Base):
         overlay = self.dir / 'run.qcow2'
         out = st.extract(Host(), image, overlay, self.dir, self.definition()['selftest'], timeline)
         self.assertEqual(out['status'], 'pass', out)
-        self.assertEqual(out['timing']['host_seconds'], 76)
+        self.assertEqual(out['timing']['host_seconds'], 80)
         self.assertEqual(out['timing']['guest_ms'], 53346)
         self.assertEqual(calls, [(overlay, 512, 6000 * 512)])
         self.assertEqual((self.dir / 'SELFTEST.LOG').read_text(), log)

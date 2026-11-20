@@ -43,6 +43,7 @@ class PresenterTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS fx-hlplay page flip (engine)',result.stdout)
         self.assertIn('PASS fx-deskaccel refresh query',result.stdout)
+        self.assertIn('PASS fx-deskmotion2 markers',result.stdout)
         for source in ('crtc','retrace','edid-range','assumed'):
             self.assertIn('PASS fx-hlplay flip refresh (engine): source='+source,result.stdout)
         print(result.stdout,end='')

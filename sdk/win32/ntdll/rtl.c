@@ -8,21 +8,48 @@ void w32_set_services(const struct w32_services *s) {
 const struct w32_services *w32_get_services(void) {
     return services;
 }
+/* hlmenu2: block moves and fills a dword at a time with the P6 fast-string
+ * instructions (rep movsl / rep stosl; Intel SDM vol. 1 7.3.9.3 and the
+ * Pentium Pro family's fast-string operation), which every target CPU has;
+ * the byte loops cost the launcher's title animation (two new bitmaps
+ * cleared per frame, comctl32 animate.c) 9 % of its time. Same results,
+ * overlapping moves still go backwards byte by byte. The direction flag is
+ * clear on entry (Win32 calling convention). Other builds keep the loops. */
 void *w32_copy(void *d, const void *s, uint32_t n) {
     uint8_t *p = d;
     const uint8_t *q = s;
-    if ((uintptr_t)p > (uintptr_t)q && (uintptr_t)p - (uintptr_t)q < n)
+    if ((uintptr_t)p > (uintptr_t)q && (uintptr_t)p - (uintptr_t)q < n) {
         while (n) {
             --n;
             p[n] = q[n];
         }
-    else
-        for (uint32_t i = 0; i < n; i++)
-            p[i] = q[i];
+        return d;
+    }
+#if defined(__i386__)
+    if (n >= 16) {
+        uintptr_t words = n >> 2, rest = n & 3;
+        __asm__ volatile("rep movsl" : "+D"(p), "+S"(q), "+c"(words) : : "memory");
+        n = (uint32_t)rest;
+    }
+#endif
+    for (uint32_t i = 0; i < n; i++)
+        p[i] = q[i];
     return d;
 }
 void *w32_fill(void *d, uint8_t v, uint32_t n) {
     uint8_t *p = d;
+#if defined(__i386__)
+    if (n >= 16) {
+        while ((uintptr_t)p & 3) {
+            *p++ = v;
+            n--;
+        }
+        uintptr_t words = n >> 2;
+        uint32_t pattern = v * 0x01010101u;
+        __asm__ volatile("rep stosl" : "+D"(p), "+c"(words) : "a"(pattern) : "memory");
+        n &= 3;
+    }
+#endif
     for (uint32_t i = 0; i < n; i++)
         p[i] = v;
     return d;

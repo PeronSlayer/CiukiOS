@@ -30,7 +30,10 @@ int rb_account_users(void *,const struct rb_identity *,char **,size_t *);
 int rb_account_current(void *,uint32_t,struct rb_identity *,int *);
 /* fx-q3ping: the persistent ACCOUNTS link of rb_account_current and its
  * cost (connects made, lookups, milliseconds spent in them). */
-struct rb_account_stats { unsigned connects; uint64_t calls, ms; };
+/* fx-sessionr2: profile_calls counts the profile (op 8) round trips, made
+ * only when an account generation changes; machine_reads the reads of
+ * /System/Security/machine.sid (one per service life once verified). */
+struct rb_account_stats { unsigned connects; uint64_t calls, ms; unsigned profile_calls, machine_reads; };
 void rb_account_close(void);
 void rb_account_stats(struct rb_account_stats *);
 #endif

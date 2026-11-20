@@ -393,6 +393,7 @@ static void mail_tests(const char *directory)
     baseline();struct wr_io io;wr_posix_io(&io,directory);assert(wr_init(&registry,&io,0));fm_registry_exchange=exchange;
     struct desk_launch_record *r=calloc(1,sizeof(*r));assert(r);
     assert(fm_mail_client(r,"/Documents/Mail Drafts/test.eml")==-ENOENT);
+    { char sent[FM_PATH]="x";assert(fm_mail_send(&fake_vfs,"/work/a.txt","/Documents/Mail Drafts",r,sent,NULL)==FM_MAIL_SEND_NATIVE && !sent[0]); }   /* no registered client: CiukiOS Mail takes the file */
     assert(!fm_registry_root_set(W32R_HKLM,"Software\\Clients\\Mail","","Ciuki Mail"));
     assert(fm_mail_client(r,"/Documents/Mail Drafts/test.eml")==-ENOTSUP);
     assert(!fm_registry_root_set(W32R_HKLM,"Software\\Clients\\Mail\\Ciuki Mail\\shell\\compose\\command","","\"/Programs/mail\" --draft \"%1\""));
@@ -420,14 +421,31 @@ static void mail_tests(const char *directory)
     for(const char *line=text;*line;) { const char *end=strstr(line,"\r\n");assert(end && end-line<100);line=end+2; }
     free(text);unsigned until=0;struct fm_send_callbacks cb={&until,send_cancel};
     assert(fm_mail_draft(&fake_vfs,"/Documents/Mail Drafts",paths,4,draft,&cb)==-ECANCELED && !draft[0]);
+    /* fx-gap61 axr3: File > Send of Paint and WordPad goes to the registered client (HKCU usermail "%1") with one attachment. */
+    {
+        struct desk_launch_record *sr=calloc(1,sizeof(*sr));assert(sr);char sent[FM_PATH];
+        assert(!fm_mail_send(&fake_vfs,"/work/a.txt","/Documents/Mail Drafts",sr,sent,NULL) && !strcmp(sr->target,"/Programs/usermail"));
+        assert(strstr(sr->arguments,sent) && fake_lookup(sent)>=0 && strstr(sent,"/Documents/Mail Drafts/Message-"));
+        int sn=fake_lookup(sent);char *body=calloc(1,(size_t)fake_nodes[sn].meta.size+1);assert(body);memcpy(body,fake_nodes[sn].data,(size_t)fake_nodes[sn].meta.size);
+        assert(strstr(body,"filename*=UTF-8''a.txt") && strstr(body,"\r\nYWJj\r\n") && strstr(body,"X-Unsent: 1"));free(body);
+        unsigned stop=0;struct fm_send_callbacks scb={&stop,send_cancel};   /* cancelled: nothing is left behind */
+        assert(fm_mail_send(&fake_vfs,"/work/a.txt","/Documents/Mail Drafts",sr,sent,&scb)==-ECANCELED && !sent[0]);
+        assert(fm_mail_send(&fake_vfs,"relative.txt","/Documents/Mail Drafts",sr,sent,NULL)==-EINVAL && !sent[0]);
+        assert(fm_mail_send(&fake_vfs,"/work/missing.txt","/Documents/Mail Drafts",sr,sent,NULL)<0 && !sent[0]);
+        char *dir[]={"/work"};(void)dir;assert(fm_mail_send(&fake_vfs,"/work","/Documents/Mail Drafts",sr,sent,NULL)==-EISDIR && !sent[0]);
+        free(sr);
+    }
     char *folders[]={"/work"};assert(fm_mail_draft(&fake_vfs,"/Documents/Mail Drafts",folders,1,draft,NULL)==-EISDIR);
     assert(!fm_registry_root_set(W32R_HKCU,"Software\\Clients\\Mail\\Ciuki Mail\\shell\\compose\\command","","\"/Programs/usermail\""));
     assert(fm_mail_client(r,"/draft.eml")==-ENOTSUP);
+    { char sent[FM_PATH]="x";assert(fm_mail_send(&fake_vfs,"/work/a.txt","/Documents/Mail Drafts",r,sent,NULL)==-ENOTSUP && !sent[0]); }   /* registered but unusable: an error, not the native Mail */
     /* Windows mail clients normally have a plain open command plus DLLPath.
      * Their real attachment route is the private Simple MAPI PE helper. */
     assert(!fm_registry_root_set(W32R_HKLM,"Software\\Clients\\Mail\\Ciuki Mail","DLLPath","D:\\Mail\\mapi.dll"));
     assert(fm_mail_client(r,"/system/settings/selection-17.dat")==1);
     assert(!strcmp(r->target,"/System/Win32/sendmail.exe") && !strcmp(r->arguments,"\"/system/settings/selection-17.dat\""));
+    { char sent[FM_PATH];   /* the Simple MAPI route hands the helper a selection manifest */
+      assert(!fm_mail_send(&fake_vfs,"/work/a.txt","/Documents/Mail Drafts",r,sent,NULL) && strstr(sent,"selection-") && !strcmp(r->target,"/System/Win32/sendmail.exe") && fake_lookup(sent)>=0); }
     free(r);wr_destroy(&registry);fm_registry_exchange=NULL;fake_assert_clean();
     puts("PASS fx-bc Send To Mail Recipient: default/client registration, HKCU precedence and shared registration, absent/unsupported provider errors, unsent MIME drafts, multiple attachments, base64 short reads, safe filenames, empty files and cancellation cleanup");
 }

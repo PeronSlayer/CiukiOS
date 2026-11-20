@@ -136,13 +136,15 @@ uint32_t pp_brightness_index(int percent, uint32_t levels);
 int pp_brightness_percent(uint32_t index, uint32_t levels);
 /* One poll of the record. Returns PP_BL_* bits:
  *  APPLY  *index is the stored level of the current source: at the first
- *         usable record, after a change of power source and after a resume
- *         (EVENTS.resumes moved), only with CAN_SET and a stored value;
+ *         usable record, after a change of power source, after a resume
+ *         (EVENTS.resumes moved) and when CAN_SET appears on a primed
+ *         method (fx-brightset: the ThinkPad \CMOS proof may finish after
+ *         the shell started), only with CAN_SET and a stored value;
  *  STORED the firmware or its keys changed the level (`changes` moved) with
  *         CAN_SET: the current source's stored percent was updated (save);
  *  OSD    `changes` moved: show the on-screen level. */
 enum { PP_BL_APPLY = 1, PP_BL_STORED = 2, PP_BL_OSD = 4 };
-struct pp_backlight_state { int primed, source; uint32_t changes, resumes; };
+struct pp_backlight_state { int primed, source; uint32_t changes, resumes; int settable; };
 int pp_backlight_step(struct pp_backlight_state *, struct pp_config *, const struct pp_summary *,
                       const struct ciuki_backlight *, uint32_t resumes, uint32_t *index);
 /* The user picked `index` (slider): stored for the current source; 1 when

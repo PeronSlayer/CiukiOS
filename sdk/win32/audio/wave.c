@@ -280,6 +280,12 @@ NO_INPUT_HEADER(midiInUnprepareHeader)
 NO_INPUT_HEADER(midiInAddBuffer)
 uint32_t API midiInGetID(uintptr_t h, uint32_t *id)
 { (void)h; (void)id; return 5; }
+/* fx-gap61 w32r4: midiInMessage (Wine 10.0 dlls/winmm/winmm.c): the message
+ * goes to the driver of an open MIDI input handle (MMDRV_Get without device
+ * IDs), MIDM_OPEN/MIDM_CLOSE are refused. No MIDI input handle can exist
+ * here (midiInOpen fails), so every handle is MMSYSERR_INVALHANDLE. */
+uint32_t API midiInMessage(uintptr_t h, uint32_t message, uintptr_t a, uintptr_t b)
+{ (void)h; (void)message; (void)a; (void)b; return 5; }
 
 #include <ciuki/abi.h>
 struct wave_input {

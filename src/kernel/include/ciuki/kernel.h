@@ -82,6 +82,9 @@ void serial_tick(void);                   /* IRQ0 idle rearm; UART IRQ alone dra
 void console_init_text(void);
 bool console_init_lfb(void);
 void console_write(const char *s, size_t n);
+/* fx-sessionr3: VGA text only. Clears the screen, writes notice and reads
+ * every cell back; 0 when the screen shows exactly that, else -EIO. */
+int console_text_neutral(const char *notice);
 void console_worker_init(void);
 void console_service(void);               /* one bounded step of a coalesced repaint */
 void console_set_color(uint32_t fg, uint32_t bg);

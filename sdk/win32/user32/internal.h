@@ -199,11 +199,15 @@ struct u32_thread {
   struct u32_pending_event *events, *events_tail;
   void *hook_frame;
   UINT event_count;
+  /* win16fix: >0 while this thread waits inside a desktop request
+   * (desktop.c u32_wire_token); its mouse input is held until it returns. */
+  UINT request_wait;
   UINT winevent_depth;
   MSG text[64];
   UINT text_count, dead_accent, dead_layout, key_scan, keyboard_layout;
   HWND key_window, translate_window;
   DWORD key_time, translate_time, key_lparam;
+  LPARAM message_extra; /* fx-gap61 w32r4: Get/SetMessageExtraInfo (w32r4_ports.c) */
 };
 struct u32_timer {
   DWORD tid;
@@ -305,10 +309,18 @@ BOOL u32_try_lock(void); /* fx-hlplay: USER lock only if free; u32_unlock releas
 void u32_pump_without_session(void); /* fx-hlplay: u32_pump minus the session poll */
 void u32_yield(void); /* fx-hlplay: give up the processor, USER lock released */
 BOOL u32_peek(MSG *, HWND, UINT, UINT, UINT); /* fx-hlplay: PeekMessage without its yield (USER loops) */
+/* fx-gap61 w32r4: SendMessageCallback results of the calling thread (w32r4_ports.c). */
+BOOL u32_callbacks_pending(void);
+UINT u32_callbacks_dispatch(void);
+void u32_callbacks_cleanup(DWORD tid);
+/* fx-gap61 w32r4: RegisterHotKey (w32r4_hotkey.c). */
+void u32_hotkey_pressed(const struct desk_packet *);
+void u32_hotkeys_cleanup(HWND window, DWORD tid);
 BOOL u32_connect(void);
 void u32_input_snapshot(const uint32_t *);
 UINT u32_input_value(UINT);
 BOOL u32_input_setting(UINT, UINT, UINT);
+void u32_regional_changed(void);   /* fx-gap61 w32r3: WM_SETTINGCHANGE "intl" */
 void u32_layout_publish(struct u32_thread *, BOOL process);
 void u32_input_refresh(void);
 void u32_caret_preferences(void);
@@ -362,6 +374,7 @@ DWORD u32_display_gdi_due(void); /* fx-hlfix: ms until due presenter work, or 0x
  * on the screen copy; release: before writing or replacing ROOT's surface. */
 const struct u32_surface *u32_display_target(struct u32_window *root);
 BOOL u32_display_primary(const struct u32_window *root);
+void u32_debug_line(const char *line); /* area3d round 2 diagnostics */
 void u32_display_primary_release(struct u32_window *root);
 BOOL u32_resize(struct u32_window *);
 void u32_clipboard_owned_clear(void);

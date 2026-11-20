@@ -386,7 +386,11 @@ HWND W32API SetActiveWindow(HWND h) {
     struct u32_window *previous = u32_window(old);
     if (previous) {
       uint8_t off[8] = {0};
-      if (!u32_wire(previous, DESK_V3_ACTIVATE, off, 8, -1))
+      /* fx-gap61 w32r4: a deactivation the desktop did not answer within
+       * the bounded wait (1460) was still delivered; the thread's own
+       * activation state follows it, so DestroyWindow never leaves a
+       * destroyed window active. */
+      if (!u32_wire(previous, DESK_V3_ACTIVATE, off, 8, -1) && GetLastError() != 1460)
         return 0;
     }
     if (t->active == old) {

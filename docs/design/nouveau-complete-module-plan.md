@@ -17,7 +17,7 @@ VGA hand-off).
 - `src/kernel/drivers/video/nv2d/mesa/`: the Linux service headers, the
   services and DRM-core entry points (`port.c`), the stubs of the excluded
   units (`excluded.c`), the seam (`device.c`, `nv_mesa.h`).
-- `nv2d/mesa_owner.c` (DRM driver 8), `nv2d/mesa_platform.c` (services,
+- `nv2d/mesa_owner.c` (DRM driver 10), `nv2d/mesa_platform.c` (services,
   hand-off, DRM-only backend, hardware probe).
 
 ## Excluded units and what porting each needs

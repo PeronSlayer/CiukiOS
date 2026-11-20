@@ -1208,6 +1208,9 @@ static void test_note_wordpad(void)
 static int mail_launches;
 static int mail_launch_test(struct desktop *desktop, const struct desk_program *p)
 { (void)desktop; assert(!strcmp(p->name,"mail")); mail_launches++; return 654; }
+static int mail_send_calls,mail_send_result; static char mail_send_file[200];
+static int mail_send_test(struct desktop *desktop,const char *file)
+{ (void)desktop; mail_send_calls++; snprintf(mail_send_file,sizeof(mail_send_file),"%s",file); return mail_send_result; }
 static void test_mail_send(void)
 {
     static const char *const accepted[]={"paint","wordpad"};
@@ -1229,6 +1232,19 @@ static void test_mail_send(void)
         MAIL_LAUNCH("mail",longer); desk_receive(&d,i,&m); assert(terminal_result(i)==654 && mail_launches==before+3);
         MAIL_LAUNCH("paint","--attach=/Documents/x.bmp"); desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM);   /* only Mail */
     }
+    /* fx-gap61 axr3: with the shell's mail route the desktop, not the client, decides (registered Software\Clients\Mail client or
+     * CiukiOS Mail); only the validated absolute path reaches it, and nothing else does. */
+    d.mail_send=mail_send_test; mail_send_calls=0; mail_send_result=0;
+    for (unsigned k=0;k<2;k++) {
+        strcpy(d.clients[i].application,accepted[k]); int sent=mail_send_calls, before_hook=mail_launches;
+        MAIL_LAUNCH("mail","--attach=/Documents/a b/Letter.rtf"); desk_receive(&d,i,&m);
+        assert(terminal_result(i)==0 && mail_send_calls==sent+1 && !strcmp(mail_send_file,"/Documents/a b/Letter.rtf") && mail_launches==before_hook);
+        mail_send_result=-EBUSY; MAIL_LAUNCH("mail","--attach=/x.bmp"); desk_receive(&d,i,&m); assert(terminal_result(i)==-EBUSY && mail_send_calls==sent+2); mail_send_result=0;
+        MAIL_LAUNCH("mail","--attach=/Documents/../System/secret"); desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM && mail_send_calls==sent+2);
+        MAIL_LAUNCH("mail","--compose"); desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM && mail_send_calls==sent+2);
+    }
+    strcpy(d.clients[i].application,"calc"); { int sent=mail_send_calls; MAIL_LAUNCH("mail","--attach=/x.bmp"); desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM && mail_send_calls==sent); }
+    d.mail_send=NULL;
     strcpy(d.clients[i].application,"calc"); int before=mail_launches;
     MAIL_LAUNCH("mail","--attach=/Documents/x.bmp"); desk_receive(&d,i,&m); assert(terminal_result(i)==-EPERM && mail_launches==before);   /* other programs: no */
     strcpy(d.clients[i].application,"paint"); d.clients[i].taskman=1;
@@ -1676,8 +1692,9 @@ static void test_game_data_properties(void)
     desk_menu_open(&d,SH_MENU_GAMES,10,50); d.sh.menus[0].hot=0;
     desk_shell_key(&d,0x2a,1); assert(desk_shell_key(&d,DU_KEY_F10,1));
     desk_shell_key(&d,DU_KEY_F10,0); desk_shell_key(&d,0x2a,0);
-    assert(d.sh.levels && d.sh.menus[0].kind==SH_MENU_GAME_ITEM);
-    for (int k=0;k<d.sh.menus[0].count;k++) if (d.sh.menus[0].items[k].action==SH_ACT_GAME_DATA) d.sh.menus[0].hot=k;
+    assert(d.sh.levels>1 && d.sh.menus[d.sh.levels-1].kind==SH_MENU_GAME_ITEM);
+    { struct sh_menu *top=&d.sh.menus[d.sh.levels-1];   /* deskicons: the item menu is a level over the Games menu */
+      for (int k=0;k<top->count;k++) if (top->items[k].action==SH_ACT_GAME_DATA) top->hot=k; }
     desk_shell_key(&d,DU_KEY_ENTER,1);
     assert(!d.sh.levels && d.sh.save_game==1);
     assert(d.sh.save_busy && d.sh.save_op==CIUKI_DOSVM_SAVE_QUERY);
@@ -2358,5 +2375,9 @@ int main(void)
     test_game_data_properties();
     test_power_status();
     test_power_policy(); test_native_power(); test_powerdisp(); test_scheme_monitor();
+    /* fx-nsresponsive round 4: fake.c checked every send's NOTIFY flag; both
+     * kinds occurred (power broadcasts and session queries await answers). */
+    assert(fake_notify_sends > 1000 && fake_request_sends > 0);
+    printf("PASS fx-nsresponsive desktop sends: %u notifications, %u requests awaiting an answer\n", fake_notify_sends, fake_request_sends);
     fake_reset(); puts("PASS desktop host model (guest qualification not_run)"); return 0;
 }

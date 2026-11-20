@@ -48,6 +48,9 @@
 #define BEAM_FIRST_NS ((VT_LINES-VSYNC_LINE)*REFRESH_NS/VT_LINES)
 #define ROW_SCAN_NS(r) (BEAM_FIRST_NS+(uint64_t)(r)*REFRESH_NS/VT_LINES)
 static double engine_ns_px=10.0, record_us=0.0;
+/* fx-deskmotion: the T23 profile's composition and swdib replay costs (the
+ * defaults are the round 1-6 constants). */
+static double compose_ns=COMPOSE_NS, replay_ns_b=LFB_NS_B;
 static int refresh_supported=1;
 
 static struct desktop d;
@@ -65,7 +68,17 @@ static struct {
     uint64_t entries, engine_ops, engine_px, write_px, vblank_ns, vblanks, flips;
     uint64_t spin_ns, records, batches;   /* round 6: user-space waits on the clock; batch records and batches */
     uint64_t replay_bytes;   /* round 5: batch records swdib replays with the CPU (not native) */
+    /* fx-deskmotion2: marked copies (EXA markers): queued pixels, and the
+     * CPU time spent waiting for the engine (WAIT_MARKER, or a kernel access
+     * that syncs first: a CPU present, a batch, a synchronous request). */
+    uint64_t marked_px, marker_ns, markers;
 } k, t0;
+/* fx-deskmotion2: the engine's own timeline. A marked copy starts when the
+ * engine is free (at once, or after the copies queued before it) and runs
+ * engine_ns_px a pixel while the CPU goes on; markers_off models a kernel
+ * without them (COPY ignores the flag and completes before returning). */
+static uint64_t engine_busy_until;
+static int markers_off;
 static uint64_t memcmp_bytes, cmp0;
 int __real_memcmp(const void *, const void *, size_t);
 int __wrap_memcmp(const void *a, const void *b, size_t n) { memcmp_bytes+=n; return __real_memcmp(a,b,n); }
@@ -74,15 +87,22 @@ static struct desk_frame_stats f0;
 static double frame_cost_ns(void)
 {
     const struct desk_frame_stats *f=&d.frame_stats;
-    return (double)(k.entries-t0.entries)*ENTRY_US*1000.0+(double)(f->scene_px-f0.scene_px)*COMPOSE_NS+
+    return (double)(k.entries-t0.entries)*ENTRY_US*1000.0+(double)(f->scene_px-f0.scene_px)*compose_ns+
         (double)(f->lfb_bytes-f0.lfb_bytes)*LFB_NS_B+(double)(k.write_px-t0.write_px)*4.0*WRITE_NS_B+
         (double)(f->copy_bytes-f0.copy_bytes)*RAM_NS_B+(double)(memcmp_bytes-cmp0)*CMP_NS_B+
         (double)(k.engine_ops-t0.engine_ops)*ENGINE_US*1000.0+(double)(f->compare_px-f0.compare_px)*8.0*CMP_NS_B+
         (double)(k.engine_px-t0.engine_px)*engine_ns_px+(double)(k.vblank_ns-t0.vblank_ns)+
-        (double)(k.replay_bytes-t0.replay_bytes)*LFB_NS_B+(double)(k.spin_ns-t0.spin_ns)+
-        (double)(k.records-t0.records)*record_us*1000.0;
+        (double)(k.replay_bytes-t0.replay_bytes)*replay_ns_b+(double)(k.spin_ns-t0.spin_ns)+
+        (double)(k.records-t0.records)*record_us*1000.0+(double)(k.marker_ns-t0.marker_ns);
 }
 static uint64_t vclock(void) { return timed_frame ? vnow+(uint64_t)frame_cost_ns() : vnow; }
+/* fbdev's exaWaitSync: the kernel waits for a queued marked copy before any
+ * CPU access to the frame buffer or another synchronous engine request. */
+static void model_settle(void)
+{
+    uint64_t now=vclock();
+    if (engine_busy_until>now) k.marker_ns+=engine_busy_until-now;
+}
 
 /* ---- beam race (round 2): which rows of the dragged window a refresh shows
  * new and which old. Blanks start at multiples of REFRESH_NS (the model's
@@ -100,14 +120,14 @@ static void front_check(int32_t y, uint32_t h)
 {
     if ((d.flip_frame || display_row) && y<(int32_t)display_row+768 && y+(int64_t)h>(int64_t)display_row) front_writes++;
 }
-static void tear_record(const struct ciuki_rect *r, int ydir)
+static void tear_record(const struct ciuki_rect *r, int ydir, uint64_t start)
 {
     /* Only rows of the page being shown race the beam (round 3). */
     if (tear_window<0 || !timed_frame || r->dst_y<(int32_t)display_row || r->dst_y>=(int32_t)display_row+768) return;
     int y0=r->dst_y-(int)display_row;
     struct desk_box o=d.clients[tear_window].frame;   /* the window itself, not its shadow */
     if (r->dst_x<o.x || y0<o.y || r->dst_x+(int)r->width>o.x+o.w || y0+(int)r->height>o.y+o.h) return;
-    uint64_t start=vclock(), per=(uint64_t)((double)r->width*engine_ns_px);
+    uint64_t per=(uint64_t)((double)r->width*engine_ns_px);
     for (uint32_t n=0;n<r->height && tear_count<4096;n++) {
         int row=y0+(int)(ydir<0 ? r->height-1-n : n);
         tear_rows[tear_count].row=row; tear_rows[tear_count++].at=start+(n+1)*per;
@@ -153,7 +173,7 @@ static const uint32_t *surface_of(int surface, unsigned *stride)
 }
 static int present(int display, int surface, const struct ciuki_rect *r)
 {
-    (void)display; k.entries++;
+    (void)display; k.entries++; model_settle();
     unsigned stride; const uint32_t *src=surface_of(surface,&stride);
     assert(r->dst_y>=0 && r->dst_y+(int64_t)r->height<=768);   /* the CPU present reaches visible rows only */
     front_check(r->dst_y,r->height);
@@ -207,7 +227,7 @@ static int fence_service(int fd, uint64_t id, uint16_t action, uint32_t timeout,
 }
 static int batch_service(int fd, const void *wire, uint32_t bytes, struct ciuki_batch_reply *reply)
 {
-    assert(fd==7); k.entries++;
+    assert(fd==7); k.entries++; model_settle();   /* fbdev batch_begin: marker_settle */
     struct display_batch *b=calloc(1,sizeof(*b)); assert(b);
     b->blob=wire; assert(!display_batch_header(wire,bytes,&b->header));
     b->targets[0]=(struct swdib_target){.identity=video,.rights=3,.kind=CIUKI_TARGET_SCANOUT,.device={.width=d.width,.height=768,
@@ -233,6 +253,13 @@ static int batch_service(int fd, const void *wire, uint32_t bytes, struct ciuki_
         if (d.flip_frame) bk.flip_records[r->opcode&15]++;
         if (r->dst==2 && d.flip_page && row>=(int32_t)d.flip_page && row<(int32_t)d.flip_page+768) bk.page1_records[r->opcode&15]++;
         if (r->opcode==CIUKI_CMD_WRITE) text_upload(&(struct ciuki_rect){0,0,r->dx,row,r->dw,r->dh});
+        /* fx-deskmotion2: a COPY record of the scanout races the beam as a
+         * COPY request does (the round 4-6 tables did not check it). The
+         * virtual clock already holds the records before this one. */
+        if (r->opcode==CIUKI_CMD_COPY && r->dst==1 && batch_native&(1u<<CIUKI_CMD_COPY)) {
+            struct ciuki_rect q={r->sx,r->sy+(r->src==2 ? 768 : 0),r->dx,r->dy,r->dw,r->dh};
+            tear_record(&q,q.dst_y>q.src_y ? -1 : 1,vclock());
+        }
         swdib_execute(&c,NULL,NULL);
         /* Round 5: a native record is an engine operation; any other is the
          * kernel's swdib replay, CPU stores to the mapped scanout. Both end
@@ -252,7 +279,7 @@ static int service(int display, const struct ciuki_accel_request *q)
     (void)display; k.entries++;
     const struct desk_accel_backend *e=&desk_accel_software;
     switch (q->operation) {
-    case CIUKI_ACCEL_QUERY: return (int)caps;
+    case CIUKI_ACCEL_QUERY: return (int)(caps|((caps&1u) && !markers_off ? CIUKI_ACCEL_CAP_MARKERS : 0u));   /* fx-deskmotion2 */
     case CIUKI_ACCEL_OFFSCREEN: return caps&1u ? (int)(2048u<<16|768u) : 0;
     case CIUKI_ACCEL_CACHE_EPOCH: return (int)cache_epoch;
     case CIUKI_ACCEL_VBLANK: {
@@ -277,25 +304,43 @@ static int service(int display, const struct ciuki_accel_request *q)
         if (r->dst_x || r->width!=d.width || r->height!=d.height || r->dst_y<0) return -EINVAL;
         if (r->dst_y && (r->dst_y<768 || r->dst_y+768>2048 || (r->dst_y&31))) return -EINVAL;
         if (r->dst_y && q->background!=cache_epoch) return -EAGAIN;
+        model_settle();   /* savage_ddx_flip: WaitMarker before AdjustFrame */
         uint64_t now=vclock(), wait=REFRESH_NS-now%REFRESH_NS;
         k.vblank_ns+=wait; k.vblanks++; k.flips++;
         display_row=(uint32_t)r->dst_y;
         return (int)(wait/1000u);
     }
-    case CIUKI_ACCEL_COPY: {
+    case CIUKI_ACCEL_COPY: case CIUKI_ACCEL_COPY_MARK: {
+        if (q->operation==CIUKI_ACCEL_COPY_MARK && markers_off) return -EINVAL;   /* a kernel before fx-deskmotion2 */
         if (!(caps&1u)) return -EOPNOTSUPP;
         if (fail_copy_at && ++copy_count==fail_copy_at) { caps=0; display_row=0; return -EIO; }   /* owner.c fault(): row 0 shown */
         const struct ciuki_rect *r=&q->rect;
-        tear_record(r,r->dst_y>r->src_y ? -1 : 1);
+        int marked=q->operation==CIUKI_ACCEL_COPY_MARK;
+        if (!marked) model_settle();   /* owner.c copy_rect: queued behind, then synced */
+        uint64_t start=vclock();
+        if (marked && engine_busy_until>start) start=engine_busy_until;
+        tear_record(r,r->dst_y>r->src_y ? -1 : 1,start);
         front_check(r->dst_y,r->height);
         assert(!e->prepare_copy(&model,r->dst_x>r->src_x ? -1 : 1,r->dst_y>r->src_y ? -1 : 1));
         e->copy(&model,r->src_x,r->src_y,r->dst_x,r->dst_y,(int)r->width,(int)r->height);
         assert(!e->done_copy(&model));
-        k.engine_ops++; k.engine_px+=(uint64_t)r->width*r->height;
-        return 0;
+        k.engine_ops++;
+        if (!marked) { k.engine_px+=(uint64_t)r->width*r->height; return 0; }
+        /* fx-deskmotion2: queued; the engine finishes it on its own clock. */
+        engine_busy_until=start+(uint64_t)((double)r->width*r->height*engine_ns_px);
+        k.marked_px+=(uint64_t)r->width*r->height;
+        return (int)++k.markers;
+    }
+    case CIUKI_ACCEL_WAIT_MARKER: {
+        if (markers_off) return -EINVAL;   /* a kernel before fx-deskmotion2 */
+        assert(q->colour && q->colour<=k.markers);
+        uint64_t now=vclock(), wait=engine_busy_until>now ? engine_busy_until-now : 0;
+        k.marker_ns+=wait;
+        return (int)(wait/1000u);
     }
     case CIUKI_ACCEL_FILL: {
         if (!(caps&1u)) return -EOPNOTSUPP;
+        model_settle();
         const struct ciuki_rect *r=&q->rect;
         assert(r->dst_y+(int64_t)r->height<=768);   /* fbdev_fill_to clips to the visible frame */
         front_check(r->dst_y,r->height);
@@ -307,6 +352,7 @@ static int service(int display, const struct ciuki_accel_request *q)
     }
     case CIUKI_ACCEL_WRITE: {
         if (!(caps&1u)) return -EOPNOTSUPP;
+        model_settle();
         const struct ciuki_rect *r=&q->rect;
         const uint32_t *src=(const uint32_t *)(uintptr_t)((uint64_t)q->write.pixels_hi<<32|q->write.pixels_lo);
         uint32_t pitch=q->write.stride/4u;
@@ -372,7 +418,7 @@ static void setup(int engine)
     desk_init(&d,&ops,1024,768); d.display=7; d.time_ns=vclock; d.display_info=display_info;
     d.pixels=calloc((size_t)d.width*d.height,4); assert(d.pixels);
     memset(video,0,(size_t)1024*2048*4);
-    caps=engine ? 3u : 0u; fail_copy_at=copy_count=0; memset(&k,0,sizeof(k)); memcmp_bytes=0;
+    caps=engine ? 3u : 0u; fail_copy_at=copy_count=0; memset(&k,0,sizeof(k)); memcmp_bytes=0; engine_busy_until=0;
     display_row=0; front_writes=0; desk_accel_flip_mode=0; cache_epoch=1; flip_supported=1;
     memset(&bk,0,sizeof(bk)); text_box=(struct desk_box){0,0,0,0}; text_upload_px=0;
     if (batch_on) { d.commands=commands_info; d.batch=batch_service; d.fence=fence_service; }
@@ -399,8 +445,17 @@ static void check(const char *where)
     struct desktop *o=malloc(sizeof(d)); assert(o); *o=d;
     o->pixels=expected; o->accel_state=NULL; o->hw_cursor=d.hw_cursor;
     desk_composite(o,(struct desk_box){0,0,(int)d.width,(int)d.height});
+    /* fx-deskmotion2: an animation's held repaint is still the old screen
+     * (and RAM) there; animation_run checks it is all composed at the end. */
+    const struct desk_damage *held=&d.animation.reveal;
     for (unsigned y=0;y<d.height;y++) for (unsigned x=0;x<d.width;x++) {
         uint32_t want=expected[y*d.width+x]&0xffffffu, got=video[(display_row+y)*1024u+x];   /* the page shown */
+        int skip=0;
+        for (unsigned i=0;i<held->count && !skip;i++) {
+            struct desk_box h=held->boxes[i];
+            skip=(int)x>=h.x && (int)x<h.x+h.w && (int)y>=h.y && (int)y<h.y+h.h;
+        }
+        if (skip) { expected[y*d.width+x]=d.pixels[y*d.width+x]; continue; }
         if (want!=got) {
             fprintf(stderr,"%s: scanout %u,%u got=%06x expected=%06x caps=%u page=%u\n",where,x,y,got,want,caps,display_row); abort();
         }
@@ -435,6 +490,9 @@ static double timed(void)    /* one frame on the virtual clock; returns its cost
 struct result {
     double fps, frame_ms, ram_bytes, lfb_bytes, scene_px, engine_px, compare_bytes, proof_px, vblank_ms, input_max_ms;
     double records, batches, spin_ms, input_avg_ms, band_steps;   /* round 6, per frame */
+    double replay_bytes, present_ms;   /* fx-deskmotion, per frame: swdib replays, the present stage */
+    double marked, marker_ms;   /* fx-deskmotion2, per frame: marked copies, the CPU's wait for them */
+    double sample_max_ms;       /* fx-deskmotion2: the longest an input waited for the frame that samples it */
     uint64_t frames, vblanks, torn, torn_down, bands, flips, front_writes, lazy_moves;
 };
 static void print(const char *name, const char *variant, const struct result *r)
@@ -477,9 +535,12 @@ static struct result drag(unsigned w, unsigned h, int lazy, int vblank, int chec
     check("drag setup");
     struct result r={0};
     uint64_t begin=vnow, end=begin+3000000000ull, next_input=begin, pending=0, lag_max=0;
-    double busy=0, ram=0, lfb=0, scene=0, eng=0, cmp=0, proof=0, vbl=0, recs=0, bats=0, spin=0, lag_sum=0;
-    uint64_t frames=0, vblanks=k.vblanks, lags=0;
+    double busy=0, ram=0, lfb=0, scene=0, eng=0, cmp=0, proof=0, vbl=0, recs=0, bats=0, spin=0, lag_sum=0, replay=0, pres=0;
+    uint64_t frames=0, vblanks=k.vblanks, lags=0, marked=0, sample_max=0; double marker_ns=0;
     int dx=8, dy=6; unsigned rnd=12345;
+    /* fx-deskmotion: DESKACCEL_SPEED scales the pointer's travel per 10 ms
+     * report (1: 1,000 px/s; the T23 drags of upd12e moved 2-3 times that). */
+    if (getenv("DESKACCEL_SPEED")) { int m=atoi(getenv("DESKACCEL_SPEED")); if (m>0 && m<8) { dx*=m; dy*=m; } }
     d.drag=win;
     while (vnow<end) {
         d.now_ns=vnow;
@@ -493,12 +554,16 @@ static struct result drag(unsigned w, unsigned h, int lazy, int vblank, int chec
         }
         if (desk_frame_due(&d,vnow)) {
             int down=d.copy_pending && d.copy_rect.dst_y>d.copy_rect.src_y;
+            /* fx-deskmotion2: the input's wait for the frame that samples it. */
+            if (pending && vnow-pending>sample_max) sample_max=vnow-pending;
             tear_window=win; double c=timed(); tear_window=-1; busy+=c; frames++;
             (void)tear_frame_end(down);
             ram+=(double)d.frame_stats.copy_bytes; lfb+=(double)d.frame_stats.lfb_bytes; scene+=(double)d.frame_stats.scene_px;
             eng+=(double)(k.engine_px-t0.engine_px); cmp+=(double)(memcmp_bytes-cmp0); proof+=(double)d.frame_stats.compare_px;
             vbl+=(double)(k.vblank_ns-t0.vblank_ns);
             recs+=(double)(k.records-t0.records); bats+=(double)(k.batches-t0.batches); spin+=(double)(k.spin_ns-t0.spin_ns);
+            replay+=(double)(k.replay_bytes-t0.replay_bytes); pres+=c-(double)(d.frame_stats.scene_px-f0.scene_px)*compose_ns;
+            marked+=k.markers-t0.markers; marker_ns+=(double)(k.marker_ns-t0.marker_ns);
             if (pending) { uint64_t lag=vnow-pending; if (lag>lag_max) lag_max=lag; lag_sum+=(double)lag; lags++; pending=0; }
             if (checks && frames%checks==0) check("drag frame");
             continue;
@@ -531,6 +596,9 @@ static struct result drag(unsigned w, unsigned h, int lazy, int vblank, int chec
     r.vblank_ms=frames ? vbl/1e6/frames : 0; r.input_max_ms=lag_max/1e6; r.vblanks=k.vblanks-vblanks;
     r.records=frames ? recs/frames : 0; r.batches=frames ? bats/frames : 0; r.spin_ms=frames ? spin/1e6/frames : 0;
     r.input_avg_ms=lags ? lag_sum/1e6/lags : 0;
+    r.replay_bytes=frames ? replay/frames : 0; r.present_ms=frames ? pres/1e6/frames : 0;
+    r.marked=frames ? (double)marked/frames : 0; r.marker_ms=frames ? marker_ns/1e6/frames : 0;
+    r.sample_max_ms=sample_max/1e6;
     r.torn=torn_frames; r.torn_down=torn_down;
     struct desk_accel_stats st; memset(&st,0,sizeof(st)); desk_accel_stats(&d,&st); r.bands=st.band_moves;
     r.band_steps=frames ? (double)st.band_steps/frames : 0;
@@ -993,20 +1061,43 @@ static void cache_slots(void)
  * calibrated so that the round-5 code reproduces that present time. */
 #define T23_ENGINE_NS 13.0
 #define T23_RECORD_US 25.0
+/* fx-deskmotion (T23 upd12e, legacy/local/physical/da2b6d17/drag-2056.log):
+ * composition 206,000 us for 4,763,544 pixels = 43.2 ns/pixel (the drag of
+ * line 212); the kernel's CPU row present `[display] present ... us=6078
+ * bytes=960000` = 6.33 ns/byte (rep movsl into the write-combined frame
+ * buffer, the row path swdib now replays WRITE with); the per-pixel replay
+ * loop 40 ns/byte: the present time of the two big drags of that log less
+ * their engine copy (saved_kib/4 pixels at that record's rate_ns_kpx),
+ * spin_us, wait_us and 25 us per request, divided by their composed bytes
+ * (scene_px x 4): line 202 (present 1,321 ms, spin 228 ms, wait 43 ms,
+ * 72,698 KiB at 12.45 ns, 923 requests, 4,848,187 px) leaves 795 ms =
+ * 41.0 ns/byte; line 212 (1,420 ms, 326 ms, 6 ms, 88,850 KiB at 12.89 ns,
+ * 763 requests, 4,763,544 px) leaves 776 ms = 40.7 ns/byte. The hardware drags moved 2-3 times faster than the
+ * default 1,000 px/s (DESKACCEL_SPEED=3 reproduces 33-35 fps). */
+#define T23_COMPOSE_NS 43.2
+#define T23_ROWS_NS_B 6.33
+#define T23_PIXELS_NS_B 40.0
 static void t23_profile_begin(void)
 {
+    compose_ns=T23_COMPOSE_NS; replay_ns_b=swdib_row_paths ? T23_ROWS_NS_B : T23_PIXELS_NS_B;
+    if (getenv("T23_COMPOSE_NS")) compose_ns=atof(getenv("T23_COMPOSE_NS"));
+    if (getenv("T23_REPLAY_NS_B")) replay_ns_b=atof(getenv("T23_REPLAY_NS_B"));
+    if (getenv("T23_RECORD_US")) { record_us=atof(getenv("T23_RECORD_US")); }
     batch_on=1; batch_native=(1u<<CIUKI_CMD_FILL)|(1u<<CIUKI_CMD_COPY)|(1u<<CIUKI_CMD_MONO);
-    engine_ns_px=T23_ENGINE_NS; record_us=T23_RECORD_US;
+    engine_ns_px=T23_ENGINE_NS; if (!getenv("T23_RECORD_US")) record_us=T23_RECORD_US;
 }
 static void t23_profile_end(uint32_t native)
-{ batch_on=0; batch_native=native; engine_ns_px=10.0; record_us=0.0; }
+{ batch_on=0; batch_native=native; engine_ns_px=10.0; record_us=0.0; compose_ns=COMPOSE_NS; replay_ns_b=LFB_NS_B; }
 static void print_t23(const char *name, const char *tag, const struct result *r)
 {
     printf("TABLE t23 %s %s frames_per_s=%.1f modeled_frame_ms=%.2f vblank_wait_ms_per_frame=%.2f spin_ms_per_frame=%.2f "
            "records_per_frame=%.1f batches_per_frame=%.1f band_steps_per_frame=%.1f lfb_bytes_per_frame=%.0f "
-           "engine_px_per_frame=%.0f input_to_frame_avg_ms=%.1f input_to_frame_max_ms=%.1f torn_frames=%llu flips=%llu\n",
+           "engine_px_per_frame=%.0f input_to_frame_avg_ms=%.1f input_to_frame_max_ms=%.1f torn_frames=%llu flips=%llu "
+           "replay_bytes_per_frame=%.0f present_ms_per_frame=%.2f scene_px_per_frame=%.0f marked_per_frame=%.1f marker_wait_ms_per_frame=%.2f "
+           "input_to_sample_max_ms=%.1f\n",
            name,tag,r->fps,r->frame_ms,r->vblank_ms,r->spin_ms,r->records,r->batches,r->band_steps,r->lfb_bytes,r->engine_px,
-           r->input_avg_ms,r->input_max_ms,(unsigned long long)r->torn,(unsigned long long)r->flips);
+           r->input_avg_ms,r->input_max_ms,(unsigned long long)r->torn,(unsigned long long)r->flips,
+           r->replay_bytes,r->present_ms,r->scene_px,r->marked,r->marker_ms,r->sample_max_ms);
 }
 /* Start menu open and close (the menu interactions of the trial log). */
 static struct result start_menu(void)
@@ -1026,10 +1117,159 @@ static struct result start_menu(void)
     teardown();
     return r;
 }
+/* ---- fx-deskmotion: window animations on the T23 profile ----
+ * Each animation runs as the desktop loop runs it: desk_animation_tick at
+ * every wake, a wake at the next refresh of the animation's clock
+ * (desktop.c), a frame when damage is due. Every frame is checked against
+ * the software scene (check). Measured: frames, first-to-last frame span,
+ * the worst and average modelled frame cost, composed pixels, swdib replay
+ * bytes and engine operations per frame. */
+static void anim_resizable(int i)
+{
+    struct desk_client *c=&d.clients[i];
+    c->resizable=1; c->min_width=160; c->min_height=120; c->max_width=2048; c->max_height=2048; c->step_width=c->step_height=1;
+}
+/* first_ms: the first frame (the window's own change: an exposure, a resize);
+ * max_ms/avg_ms/scene_px/replay_bytes/engine_ops: the later, outline-only frames. */
+struct anim_result { unsigned frames; double span_ms, first_ms, max_ms, avg_ms, scene_px, replay_bytes, engine_ops, lag_max_ms; };
+enum { ANIM_MINIMISE, ANIM_RESTORE, ANIM_MAXIMISE, ANIM_UNMAXIMISE, ANIM_OPEN, ANIM_CLOSE, ANIM_SHEET, ANIM_MINIMISE_DRAG };
+static struct anim_result animation_run(int win, int what, int other)
+{
+    struct anim_result r={0};
+    d.now_ns=vnow;
+    if (what!=ANIM_SHEET && what!=ANIM_RESTORE) desk_focus(&d,win);   /* a taskbar click minimises the active window */
+    switch (what) {
+    case ANIM_MINIMISE: case ANIM_RESTORE: case ANIM_MINIMISE_DRAG: desk_minimize(&d,win); break;
+    case ANIM_MAXIMISE: case ANIM_UNMAXIMISE: desk_zoom(&d,win); break;
+    case ANIM_OPEN: case ANIM_SHEET: desk_animate_open(&d,win); break;
+    case ANIM_CLOSE: d.clients[win].animated=1; desk_animate_close(&d,win); break;
+    }
+    if (!d.animation.active) fprintf(stderr,"animation %d did not start (focus=%d win=%d minimized=%d modal=%d)\n",what,d.focus,win,
+                                     d.clients[win].minimized,desk_modal_target(&d,win));
+    assert(d.animation.active);
+    static const int kinds[]={DESK_ANIM_MINIMISE,DESK_ANIM_RESTORE,DESK_ANIM_MAXIMISE,DESK_ANIM_RESTORE,DESK_ANIM_OPEN,
+                              DESK_ANIM_CLOSE,DESK_ANIM_SHEET,DESK_ANIM_MINIMISE};
+    assert(d.animation.kind==kinds[what]);
+    uint64_t first=0, last=0, next_input=vnow, pending=0, lag_max=0; double sum=0;
+    int dx=8;
+    while (d.animation.active || d.damage.count || d.move_damage.count || d.copy_pending) {
+        d.now_ns=vnow; desk_animation_tick(&d);
+        if (what==ANIM_MINIMISE_DRAG && d.animation.active) while (vnow>=next_input) {
+            /* the pointer drags another window meanwhile: one report a 10 ms */
+            struct desk_box f=d.clients[other].frame; if (f.x+dx<0 || f.x+f.w+dx>(int)d.width) dx=-dx;
+            desk_move(&d,other,f.x+dx,f.y); if (!pending) pending=next_input; next_input+=10000000ull;
+        }
+        if (desk_frame_due(&d,vnow)) {
+            uint64_t ops=k.engine_ops, rep=k.replay_bytes, begin=vnow;
+            double c=timed();
+            if (r.frames++) {
+                sum+=c; if (c/1e6>r.max_ms) r.max_ms=c/1e6;
+                r.scene_px+=(double)d.frame_stats.scene_px; r.engine_ops+=(double)(k.engine_ops-ops);
+                r.replay_bytes+=(double)(k.replay_bytes-rep);
+            } else r.first_ms=c/1e6;
+            if (!first) first=vnow;   /* the end of the first frame */
+            last=begin;
+            /* input-to-frame after the first frame (an input during that
+             * frame waits for it: the window's own exposure) */
+            if (pending) { if (r.frames>1 && pending>=first && vnow-pending>lag_max) lag_max=vnow-pending; pending=0; }
+            check("animation frame");
+            continue;
+        }
+        uint64_t wake=desk_frame_time(&d,vnow);
+        if (d.animation.active) {
+            uint64_t age=vnow-d.animation.started, tick=d.animation.started+(age/DESK_FRAME_NS+1)*DESK_FRAME_NS;
+            if (!(d.damage.count || d.move_damage.count || d.copy_pending) || tick<wake) wake=tick;
+        }
+        if (what==ANIM_MINIMISE_DRAG && d.animation.active && next_input<wake) wake=next_input;
+        vnow=wake>vnow ? wake : vnow+1000000ull;
+    }
+    assert(!d.animation.reveal.count);   /* fx-deskmotion2: every held row composed by the end */
+    r.span_ms=(double)(last-first)/1e6+r.first_ms; r.lag_max_ms=(double)lag_max/1e6;
+    if (r.frames>1) { unsigned n=r.frames-1; r.avg_ms=sum/1e6/n; r.scene_px/=n; r.replay_bytes/=n; r.engine_ops/=n; }
+    /* The desktop's "[desktop] animate" record (desktop.c writes it to the console). */
+    char line[256]; int n=desk_animation_line(&d,line,sizeof(line));
+    assert(n>0 && strstr(line,"[desktop] animate kind=") && !desk_animation_line(&d,line,sizeof(line)));
+    printf("RECORD %s",line);
+    idle(300000000ull); check("animation end");
+    assert(!d.animation.active);
+    return r;
+}
+static void print_anim(const char *name, const char *tag, const struct anim_result *r)
+{
+    printf("TABLE t23 animation-%s %s frames=%u span_ms=%.1f first_frame_ms=%.2f outline_frame_max_ms=%.2f outline_frame_avg_ms=%.2f "
+           "outline_scene_px_per_frame=%.0f outline_replay_bytes_per_frame=%.0f outline_engine_ops_per_frame=%.1f input_to_frame_max_ms=%.1f\n",
+           name,tag,r->frames,r->span_ms,r->first_ms,r->max_ms,r->avg_ms,r->scene_px,r->replay_bytes,r->engine_ops,r->lag_max_ms);
+}
+static void animations(const char *tag)
+{
+    /* The switch: Safe Mode and Effects' "Animate windows, menus and lists" off. */
+    setup(1); int win=window_new(10,20,800,600,100,DESK_TOPBAR+20,1); anim_resizable(win); idle(2000000000ull);
+    d.now_ns=vnow; d.safe_mode=1; desk_minimize(&d,win); assert(!d.animation.active && d.clients[win].minimized);
+    desk_minimize(&d,win); assert(!d.animation.active); d.safe_mode=0;
+    struct appearance saved=desk_appearance; int saved_active=desk_appearance_active;
+    ap_default(&desk_appearance,5); desk_appearance.effects|=AP_NO_WINDOW_ANIMATION; desk_appearance_active=1;
+    desk_zoom(&d,win); assert(!d.animation.active && d.clients[win].zoomed); desk_zoom(&d,win);
+    desk_appearance.effects&=(uint16_t)~AP_NO_WINDOW_ANIMATION; desk_zoom(&d,win); assert(d.animation.active); desk_zoom(&d,win);
+    desk_appearance=saved; desk_appearance_active=saved_active;
+    idle(500000000ull); d.now_ns=vnow; desk_animation_tick(&d); assert(!d.animation.active); idle(100000000ull); check("animation switch");
+    /* No animation for a window that never zoomed open; its close is plain. */
+    d.clients[win].animated=0; desk_animate_close(&d,win); assert(!d.animation.active);
+    teardown();
+    puts("PASS fx-deskmotion animations off in Safe Mode and with Effects' switch cleared; only animated windows zoom closed");
+
+    setup(1); win=window_new(10,20,800,600,100,DESK_TOPBAR+20,1); anim_resizable(win);
+    int owned=window_new(11,21,360,200,0,0,0);
+    desk_move(&d,owned,320,DESK_TOPBAR+220);
+    int other=window_new(12,22,400,300,520,DESK_TOPBAR+300,1);
+    idle(3000000000ull); check("animation setup");
+    struct anim_result r[8];
+    r[0]=animation_run(win,ANIM_MINIMISE,-1);
+    r[1]=animation_run(win,ANIM_RESTORE,-1);
+    r[2]=animation_run(win,ANIM_MAXIMISE,-1);
+    r[3]=animation_run(win,ANIM_UNMAXIMISE,-1);
+    r[4]=animation_run(win,ANIM_OPEN,-1);
+    r[5]=animation_run(win,ANIM_CLOSE,-1);
+    d.clients[owned].owner_id=d.clients[win].window_id;   /* owned only for its sheet (it would make win modal) */
+    r[6]=animation_run(owned,ANIM_SHEET,-1);
+    d.clients[owned].owner_id=0;
+    r[7]=animation_run(win,ANIM_MINIMISE_DRAG,other);
+    teardown();
+    const char *names[]={"minimise-800x600","restore-800x600","maximise-800x600","restore-from-maximise","open-800x600",
+                         "close-800x600","sheet-360x200","minimise-while-dragging-400x300"};
+    /* A window dragged during an animation keeps moving by engine copy,
+     * each input on screen within two refreshes. */
+    int strict=swdib_row_paths;   /* the targets hold for the row replays; the per-pixel "before" only prints */
+    if (strict && r[7].lag_max_ms>=2*DESK_FRAME_NS/1e6) print_anim("minimise-while-dragging-400x300 FAILED",tag,&r[7]);
+    assert(!strict || r[7].lag_max_ms<2*DESK_FRAME_NS/1e6);
+    for (unsigned i=0;i<8;i++) {
+        print_anim(names[i],tag,&r[i]);
+        if (!strict) continue;
+        /* 200 ms at one position a refresh (12 frames); a first frame that
+         * exposes or repaints a whole 800x600 window (43 ms on the T23
+         * profile: the window's own change) delays the next ones. */
+        assert(r[i].frames>=7 && r[i].frames<=15 && r[i].span_ms>=180.0 && r[i].span_ms<=240.0);   /* + the frame clearing the last band */
+        /* After the first frame only the bands: two bands' old and new rows
+         * (at most 4 x 800 x 18 = 57,600 px) plus their neighbourhood, under a
+         * fifth of the window's area, each frame inside one refresh. */
+        if (i<7) assert(r[i].scene_px<0.2*800*600 && r[i].max_ms<16.7);
+        /* fx-deskmotion2: the window's own change is composed in slices over
+         * the band frames: the first frame is a band frame too (it was
+         * 37-54 ms, two to three refreshes late). */
+        if (i<7) assert(r[i].first_ms<10.0);
+    }
+    if (strict) puts("PASS fx-deskmotion zoom, sheet and minimise caption bands: 200 ms at the refresh rate, band damage only, frames equal the software scene");
+    if (strict) puts("PASS fx-deskmotion2 animations start from the frame on the screen: the uncovered area is composed in slices, every frame within one refresh");
+}
 static void t23_profile(void)
 {
-    const char *tag=getenv("DESKACCEL_TAG") ? getenv("DESKACCEL_TAG") : "round6";
+    const char *tag=getenv("DESKACCEL_TAG") ? getenv("DESKACCEL_TAG") : "deskmotion";
     int after=!getenv("DESKACCEL_TAG");
+    /* fx-deskmotion: DESKACCEL_SWDIB_PIXELS=1 replays WRITE/FILL with the
+     * per-pixel loop (the upd12e kernel) at its T23 cost. */
+    if (getenv("DESKACCEL_SWDIB_PIXELS")) swdib_row_paths=false;
+    /* fx-deskmotion2: DESKACCEL_NO_MARKERS=1 models a kernel without EXA
+     * markers (COPY_MARK and WAIT_MARKER answer -EINVAL). */
+    markers_off=getenv("DESKACCEL_NO_MARKERS")!=NULL;
     uint32_t native=batch_native;
     t23_profile_begin();
     drag_about=1; struct result about=drag(0,0,1,1,25,1,0); drag_about=0;
@@ -1047,7 +1287,9 @@ static void t23_profile(void)
         fputc('\n',stderr);
     }
     struct result scrolled=scrolling(0,1); double scrolled_records=(double)k.records/scrolled.frames;
+    animations(tag);
     t23_profile_end(native);
+    swdib_row_paths=true;
     print_t23("drag-about-546x420",tag,&about); print_t23("drag-image-800x600",tag,&image);
     print_t23("drag-image-1000x640",tag,&wide);
     print_t23("drag-about-546x420-kernel-without-refresh",tag,&legacy);
@@ -1063,6 +1305,19 @@ static void t23_profile(void)
         assert(about.fps>=58.0 && !about.torn && about.input_avg_ms<20.0 && about.input_max_ms<30.0 && about.records<60.0);
         assert(image.fps>=58.0 && !image.torn && image.input_avg_ms<25.0 && image.records<60.0);
         assert(wide.fps>=55.0 && !wide.torn && wide.records<60.0);
+        /* fx-deskmotion2: with EXA markers the copies overlap the composition
+         * and the phase lock anticipates the scheduler's lateness: every drag
+         * at the refresh rate (59+ of 60 frames), and every input on the
+         * screen at most one refresh after the frame that samples it (the
+         * bound of a tear-free 60 Hz desktop: up to one refresh until the
+         * next sample, then the frame's own work, here under 12 ms). */
+        if (!markers_off) {
+            assert(image.fps>=59.0 && wide.fps>=59.0 && image.frame_ms<10.0 && wide.frame_ms<12.0);
+            assert(image.marked>0 && wide.marked>0 && about.marked>0);
+            assert(about.input_max_ms<2*16.7 && image.input_max_ms<2*16.7 && wide.input_max_ms<2*16.7);
+            /* Sampled by the next refresh's frame: one refresh plus the model's 0-2 ms wake lateness. */
+            assert(about.sample_max_ms<16.7+2.0 && image.sample_max_ms<16.7+2.0 && wide.sample_max_ms<16.7+2.0);
+        }
         assert(menu.records<40.0);
         assert(!legacy.torn && legacy.vblanks>0 && legacy.fps>=50.0);
         puts("PASS fx-deskaccel t23 profile: About and image drags at the refresh rate, scheduled against the beam, rows merged into records");
@@ -1124,6 +1379,19 @@ int main(void)
     }
     puts("PASS fx-deskaccel drags: no RAM window copy per frame, scanout equals the oracle, stale rows settle when idle");
     {
+        /* fx-deskmotion2: a kernel without markers (COPY_MARK and WAIT_MARKER
+         * -EINVAL): the same drag, every 25th frame
+         * checked against the software scene, no marked copy, no tearing. */
+        markers_off=1;
+        struct result plain=drag(800,600,1,1,25,1,0);
+        markers_off=0;
+        struct result marked=drag(800,600,1,1,25,1,0);
+        print("drag-image-800x600","deskmotion2-kernel-without-markers",&plain);
+        print("drag-image-800x600","deskmotion2-markers",&marked);
+        assert(!plain.marked && marked.marked>0 && !plain.torn && !marked.torn && marked.frame_ms<plain.frame_ms);
+        puts("PASS fx-deskmotion2 markers: the move copy overlaps the composition; a kernel without markers keeps the synchronous copy; both equal the oracle");
+    }
+    {
         /* Round 5: the About window at the engine rate the T23 measured (drag-0918
          * rate_ns_kpx=14398), with and without the retrace wait. */
         engine_ns_px=14.4; drag_about=1;
@@ -1161,9 +1429,11 @@ int main(void)
            (unsigned long long)eb.frames,eb.frame_ms,eb.lfb_bytes,eb.scene_px,eb.engine_px,eb.input_max_ms);
     printf("TABLE wallpaper-exposure-minimise-800x600 spans frames=%llu cost_ms=%.2f lfb_bytes=%.0f scene_px=%.0f engine_px=%.0f cache_rows=%.0f\n",
            (unsigned long long)ea.frames,ea.frame_ms,ea.lfb_bytes,ea.scene_px,ea.engine_px,ea.input_max_ms);
-    /* Round 2: the outline's rows are served by spans of the off-screen
-     * wallpaper instead of being uploaded whole. */
-    assert(ea.input_max_ms>eb.input_max_ms && ea.lfb_bytes<eb.lfb_bytes/2 && ea.frame_ms<eb.frame_ms);
+    /* Round 2: the old minimise outline's thin rows were served by spans of
+     * the off-screen wallpaper instead of being uploaded whole. fx-deskmotion:
+     * the animation now moves caption bands, full-width rows that whole-row
+     * matches already serve, so spans cost the same; they must never cost more. */
+    assert(ea.input_max_ms>=eb.input_max_ms && ea.lfb_bytes<=eb.lfb_bytes*1.01 && ea.frame_ms<=eb.frame_ms*1.01);
     struct result th=thumbnails();
     printf("TABLE files-thumbnails-24x96x72 frames=%llu modeled_frame_ms=%.2f lfb_bytes_per_frame=%.0f scene_px_per_frame=%.0f engine_px_per_frame=%.0f\n",
            (unsigned long long)th.frames,th.frame_ms,th.lfb_bytes,th.scene_px,th.engine_px);

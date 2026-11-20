@@ -73,13 +73,13 @@ struct cc_suggest {
   struct cc_wave *dst;
   uint32_t dst_size;
 };
-struct cc_book {
-  uint8_t bgr[4][3], valid;
-};
+/* area3d: Cinepak decoding is Wine 10.0's iccvid (wine_iccvid.inc); the
+ * context holds its cinepak_info. */
 struct cc_cinepak {
-  struct cc_book book[32][2][256];
-  uint32_t strips;
+  void *wine;
 };
+void cc_cinepak_release(struct cc_cinepak *);
+intptr_t cc_wine_cvid_proc(uintptr_t, uintptr_t, uint32_t, uintptr_t, uintptr_t);
 static inline uint16_t cc_le16(const uint8_t *p) {
   return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
 }

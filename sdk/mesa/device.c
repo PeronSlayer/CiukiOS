@@ -91,11 +91,12 @@ static int upload(void *opaque,uint32_t offset,const void *data,uint32_t bytes) 
     }
     return -22;
 }
-static int spans(void *opaque,int write) {
+static int spans_planes(void *opaque,int write,unsigned planes) {
     struct cm_device *d=opaque;
     unsigned width=d->info.width,height=d->info.height,pitch=d->info.aperture_pitch;
     unsigned plane_bytes=height*pitch;
     for(unsigned plane=0;plane<3;plane++) {
+        if(!(planes&(1u<<plane))) continue;
         unsigned bpp=plane==2?(d->info.depth_bits==16?2:4):d->info.color_bits/8;
         unsigned row=width*bpp,rows_per=65536/row;
         for(unsigned y=0;y<height;) {
@@ -110,6 +111,7 @@ static int spans(void *opaque,int write) {
     }
     return 0;
 }
+static int spans(void *opaque,int write) { return spans_planes(opaque,write,7u); }
 /* fx-q3mesa3: a family's wire encoder copies each command buffer into one
  * record (Savage: ~22 a frame in Quake III, up to 320 KiB). The record is
  * retained and grown to the largest size used instead of a malloc/free
@@ -154,7 +156,7 @@ static struct cm_device *device_open(cm_exchange call,void *opaque,const struct 
         .color_bits=i->color_bits,.depth_bits=i->depth_bits,.front=i->front,.back=i->back,.depth=i->depth,
         .color_pitch=i->color_pitch,.depth_pitch=i->depth_pitch,.texture=i->texture,.texture_bytes=i->texture_bytes,
         .framebuffer_bytes=(uint32_t)end,.aperture_bytes=(uint32_t)alias,.aperture_pitch=i->aperture_pitch,
-        .read_only=probe,.opaque=d,.ioctl=control,.upload=probe?NULL:upload,.span=probe?NULL:spans,
+        .read_only=probe,.opaque=d,.ioctl=control,.upload=probe?NULL:upload,.span=probe?NULL:spans,.span_planes=probe?NULL:spans_planes,
         .agp_texture=i->agp_texture,.agp_texture_bytes=i->agp_texture_bytes};
     d->display.framebuffer=calloc(1,(size_t)end);
     d->display.aperture=calloc(1,(size_t)alias); d->scratch=malloc(65536);

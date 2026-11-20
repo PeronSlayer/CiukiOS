@@ -163,6 +163,15 @@ static void *contender(void *arg) {
     RtlLeaveCriticalSection(&shared_cs);
     return 0;
 }
+/* enters the section and keeps it until the main thread has left it on its behalf */
+static void *holder(void *arg) {
+    (void)arg;
+    RtlEnterCriticalSection(&shared_cs);
+    __atomic_store_n(&entered, 1, __ATOMIC_RELEASE);
+    while (!__atomic_load_n(&release_child, __ATOMIC_ACQUIRE))
+        sched_yield();
+    return 0;
+}
 #endif
 static int critical(void) {
     REQUIRE(!RtlInitializeCriticalSection(&shared_cs));
@@ -187,6 +196,21 @@ static int critical(void) {
     __atomic_store_n(&release_child, 1, __ATOMIC_RELEASE);
     REQUIRE(!pthread_join(t, 0));
     REQUIRE(shared_cs.LockCount == -1);
+    /* fx-inst-engines: a section is released by whichever thread leaves it (Windows retail and Wine 10.0
+     * keep no owner check): NSIS 2.0's threaded LZMA decoder enters the section in one thread and the
+     * extractor leaves it from another. */
+    __atomic_store_n(&entered, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&release_child, 0, __ATOMIC_RELEASE);
+    REQUIRE(!pthread_create(&t, 0, holder, 0));
+    while (!__atomic_load_n(&entered, __ATOMIC_ACQUIRE))
+        sched_yield();
+    REQUIRE(shared_cs.RecursionCount == 1 && shared_cs.OwningThread);
+    REQUIRE(!RtlLeaveCriticalSection(&shared_cs));
+    REQUIRE(!shared_cs.OwningThread && shared_cs.LockCount == -1 && !shared_cs.RecursionCount);
+    REQUIRE(!RtlEnterCriticalSection(&shared_cs)); /* free again */
+    REQUIRE(!RtlLeaveCriticalSection(&shared_cs));
+    __atomic_store_n(&release_child, 1, __ATOMIC_RELEASE);
+    REQUIRE(!pthread_join(t, 0));
 #endif
     REQUIRE(!RtlDeleteCriticalSection(&shared_cs));
     host_print("PASS critical\n");

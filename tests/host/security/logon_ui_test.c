@@ -394,6 +394,22 @@ int main(int argc, char **argv)
     set_mode(LGN_MODE_WELCOME);
     CHECK(strstr(ui.status, "System Recovery is restoring") && script.message == LGN_MSG_NONE);
     frame("welcome-recovery");
+    /* fx-sessionr3: the kernel refused the logon until restart (ENOSPC):
+     * leftovers of forced session ends. A one-shot notice on Welcome. */
+    script.message = LGN_MSG_RESTART_REQUIRED;
+    set_mode(LGN_MODE_WELCOME);
+    CHECK(strstr(ui.status, "could not be ended completely") && strstr(ui.status, "Restart the computer") &&
+          script.message == LGN_MSG_NONE);
+    frame("welcome-restart-required");
+    /* The controls the notice asks for are on that screen: the top bar's
+     * Turn Off Computer, whose choice offers Restart and Shut Down
+     * (logon-screen power through LOGON's orderly call; its events are
+     * covered by H10 logon-screen power). Checked without a click so the
+     * later frames keep their pointer state. */
+    CHECK(item(LUI_POWER_MENU, 0));
+    ui.view = LUI_VIEW_CONFIRM_POWER;
+    CHECK(item(LUI_RESTART, 0) && item(LUI_SHUTDOWN, 0));
+    ui.view = LUI_VIEW_LIST;
     for (unsigned message=LGN_MSG_RO_DISK;message<=LGN_MSG_RO_IO;message++) {
         script.message=message;
         set_mode(LGN_MODE_WELCOME);

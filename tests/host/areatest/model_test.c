@@ -129,6 +129,24 @@ static void test_request(void)
     for (unsigned i = 0; i < sizeof(bad) / sizeof(*bad); i++) CHECK(at_request_parse(&p, bad[i], strlen(bad[i])) == -1);
     const char *trial_on = "trial=1\r\n ssh=1 \n", *trial_off = "trial=1\nssh=0\n";
     CHECK(at_trial_ssh_enabled(trial_on, strlen(trial_on)) && !at_trial_ssh_enabled(trial_off, strlen(trial_off)));
+    {   /* atfix: the argv handover round trip and its refusals */
+        struct at_request p = {.id = "00c0ffee", .time = 1000, .only = "cp.,gfx.", .standby = 1};
+        char words[AT_REQUEST_ARGC][AT_TEXT_MAX + 16]; char *argv[8] = {"areatest"}; struct at_request back; char *rest[8]; int rc = 0;
+        CHECK(at_request_args(&p, &words[0][0], sizeof(words[0]), AT_REQUEST_ARGC) == AT_REQUEST_ARGC);
+        for (unsigned i = 0; i < AT_REQUEST_ARGC; i++) argv[1 + i] = words[i];
+        argv[5] = "--channel-fd=3";
+        CHECK(at_request_from_args(&back, 6, argv, rest, &rc) == 0 && !strcmp(back.id, p.id) && back.time == p.time && back.standby == p.standby && !strcmp(back.only, p.only));
+        CHECK(rc == 2 && !strcmp(rest[0], "areatest") && !strcmp(rest[1], "--channel-fd=3"));
+        char *no_time[] = {"areatest", "--request=00c0ffee"};
+        CHECK(at_request_from_args(&back, 2, no_time, rest, &rc) == -1);
+        char *bad_id[] = {"areatest", "--request=ZZ", "--time=5"};
+        CHECK(at_request_from_args(&back, 3, bad_id, rest, &rc) == -1);
+        char *bad_only[] = {"areatest", "--request=00c0ffee", "--time=5", "--only=A B"};
+        CHECK(at_request_from_args(&back, 4, bad_only, rest, &rc) == -1);
+        char *twice[] = {"areatest", "--request=00c0ffee", "--request=00c0ffef", "--time=5"};
+        CHECK(at_request_from_args(&back, 4, twice, rest, &rc) == -1);
+        CHECK(at_request_args(&p, &words[0][0], 8, AT_REQUEST_ARGC) == -1);
+    }
     struct at_request got;
     CHECK(at_request_should_launch(trial_on, strlen(trial_on), text, n, 1010, "", &got) && !strcmp(got.id, "00c0ffee"));
     CHECK(!at_request_should_launch(trial_on, strlen(trial_on), text, n, 1010, "00c0ffee", &got));   /* already honoured */

@@ -517,6 +517,10 @@ static void desktop_restart_step(void)
 
 void supervisor_poll(void)
 {
+    /* fx-sessionr3: the scheduler watchdog's emergency record reaches the
+     * disk from here, never from the timer interrupt. */
+    extern void sched_watchdog_flush(void) __attribute__((weak));
+    if (sched_watchdog_flush) sched_watchdog_flush();
     security_poll();
     if (secure_console_poll) secure_console_poll(); /* sec-k07: attention, neutral frame, drain */
     extern void owner_service_poll(void) __attribute__((weak));

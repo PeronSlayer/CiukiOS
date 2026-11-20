@@ -2,9 +2,55 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #ifdef W32_HOST_MODEL
 void k32_regional_host(struct regional *) __attribute__((weak));
+/* fx-gap61 w32r3: the host model stores SetLocaleInfo values through this hook (0 or a Win32 error). */
+DWORD k32_regional_store_host(unsigned, const char *) __attribute__((weak));
+static inline DWORD k32_regional_store(unsigned field, const char *value)
+{ return k32_regional_store_host ? k32_regional_store_host(field, value) : 50; }
 static inline void k32_regional(struct regional *r)
 { reg_defaults(r,0); if(k32_regional_host) k32_regional_host(r); reg_sanitize(r); }
 #else
+/* fx-gap61 w32r3: a value SetLocaleInfo handed to the desktop (CiukiRegionalSet of USER32) is
+ * visible here at once, over the profile's file, until that file shows it too (the desktop saves
+ * its settings a moment later) or K32_OVERLAY_MS have passed. */
+#define K32_OVERLAY_MAX 8u
+#define K32_OVERLAY_MS 5000u
+static struct { int used; DWORD at; unsigned field; char value[REG_VALUE]; } k32_overlay[K32_OVERLAY_MAX];
+extern DWORD W32API GetTickCount(void);
+extern HANDLE W32API GetModuleHandleA(const char *);
+extern HANDLE W32API LoadLibraryA(const char *);
+extern BOOL W32API FreeLibrary(HANDLE);
+extern void *W32API GetProcAddress(HANDLE, const char *);
+static inline void k32_overlay_apply(struct regional *r)
+{
+  DWORD now = GetTickCount();
+  for (unsigned i = 0; i < K32_OVERLAY_MAX; i++) {
+    if (!k32_overlay[i].used) continue;
+    if (now - k32_overlay[i].at > K32_OVERLAY_MS || reg_eq(r->value[k32_overlay[i].field], k32_overlay[i].value)) {
+      k32_overlay[i].used = 0;
+      continue;
+    }
+    reg_copy(r->value[k32_overlay[i].field], k32_overlay[i].value);
+  }
+}
+static inline DWORD k32_regional_store(unsigned field, const char *value)
+{
+  HANDLE user = GetModuleHandleA("user32.dll");
+  int loaded = 0;
+  if (!user) { user = LoadLibraryA("user32.dll"); loaded = 1; }
+  if (!user) return 1062;   /* ERROR_SERVICE_NOT_ACTIVE: no desktop connection to ask */
+  BOOL (W32API *set)(DWORD, const char *) = (BOOL (W32API *)(DWORD, const char *))GetProcAddress(user, "CiukiRegionalSet");
+  DWORD e = 120;
+  if (set) e = set(field, value) ? 0 : (GetLastError() ? GetLastError() : 87);
+  if (set && e == 0) {
+    unsigned slot = 0;
+    for (unsigned i = 0; i < K32_OVERLAY_MAX; i++)
+      if (!k32_overlay[i].used || k32_overlay[i].field == field) { slot = i; break; } else if (k32_overlay[i].at < k32_overlay[slot].at) slot = i;
+    k32_overlay[slot].used = 1; k32_overlay[slot].at = GetTickCount(); k32_overlay[slot].field = field;
+    reg_copy(k32_overlay[slot].value, value);
+  }
+  if (loaded) FreeLibrary(user);
+  return e;
+}
 /* 1 when the file was read or is absent, 0 when reading failed. */
 static int k32_regional_file(struct regional *r,const char *path)
 {
@@ -45,6 +91,7 @@ static inline void k32_regional(struct regional *r)
     struct regional machine=*r;
     if(!k32_regional_file(r,own)) *r=machine;
   }
+  k32_overlay_apply(r);
   reg_sanitize(r); SetLastError(saved);
 }
 #endif

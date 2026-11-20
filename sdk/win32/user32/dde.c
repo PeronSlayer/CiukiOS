@@ -29,6 +29,7 @@ static struct {
   uintptr_t names[NAMES];
   HWND windows[NAMES];
   HWND client;
+  BOOL blocked; /* fx-gap61 w32r4: DdeEnableCallback(EC_DISABLE) of the instance */
 } instances[INSTANCES];
 static struct {
   UINT refs;
@@ -40,7 +41,10 @@ static struct {
   uint8_t *data;
 } data_handles[DATA];
 static DWORD serial,data_serial;
-static struct {DWORD instance,id;uintptr_t handle;HWND server;BOOL raw;char topic[256];} conversations[32];
+/* fx-gap61 w32r4: service/topic string handles owned by the conversation (DdeQueryConvInfo), the
+ * requested service name (DdeReconnect), DdeSetUserHandle's value and the EC_DISABLE state. */
+static struct {DWORD instance,id;uintptr_t handle;HWND server;BOOL raw;char topic[256];
+  char service[256];uintptr_t service_hsz,topic_hsz,user;BOOL blocked;} conversations[32];
 static DWORD conv_serial;
 static UINT conv_index(uintptr_t h) {
   for(UINT i=0;i<32;i++)if(h && conversations[i].handle==h)return i;
@@ -230,6 +234,7 @@ static struct {
   DWORD instance,id;
   HWND window,client;
   uintptr_t topic,service;
+  uintptr_t user;BOOL blocked; /* fx-gap61 w32r4: DdeSetUserHandle, DdeEnableCallback */
 } incoming[32];
 static DWORD incoming_serial;
 static void incoming_close(UINT k) {
@@ -283,6 +288,10 @@ static LRESULT W32API dde_window(HWND h,UINT message,WPARAM wp,LPARAM lp) {
   }
   if(a.action!=CIUKI_DDE_EXECUTE || !a.bytes || text[a.bytes-1] ||
       (instances[i].flags&0x8000u))return 0;
+  /* fx-gap61 w32r4: callbacks disabled (DdeEnableCallback EC_DISABLE). Windows queues the transaction
+   * until they are enabled; this synchronous transport cannot hold the client's send, so it answers
+   * DDE_FBUSY and the client sees DMLERR_BUSY. */
+  if(instances[i].blocked || incoming[k].blocked)return 0x4000;
   for(DWORD j=0;j+1<a.bytes;j++)if(!text[j])return 0;
   uintptr_t data;
   if(instances[i].unicode) {
@@ -534,6 +543,8 @@ uintptr_t W32API DdeConnect(DWORD id, uintptr_t service, uintptr_t topic,
     conversations[k].handle=0x50000000u+(++conv_serial);
     conversations[k].instance=id;conversations[k].id=r.key;conversations[k].server=server;conversations[k].raw=raw;
     u32_strcpy(conversations[k].topic,sizeof(conversations[k].topic),subject);
+    u32_strcpy(conversations[k].service,sizeof(conversations[k].service),app);
+    conversations[k].service_hsz=create_string(id,app);conversations[k].topic_hsz=create_string(id,subject);
     return conversations[k].handle;
   }
   if(server)remote_packet_kind(server,instances[i].client,raw?CIUKI_DDE_RAW_COPYDATA:CIUKI_DDE_COPYDATA,CIUKI_DDE_CLOSE,r.key,0,0,30000,0);
@@ -547,6 +558,8 @@ BOOL W32API DdeDisconnect(uintptr_t conversation) {
   struct w32r_reply r;
   if(conversations[k].server)remote_packet_kind(conversations[k].server,instances[instance_of(conversations[k].instance)].client,conversations[k].raw?CIUKI_DDE_RAW_COPYDATA:CIUKI_DDE_COPYDATA,CIUKI_DDE_CLOSE,conversations[k].id,0,0,30000,0);
   else u32_progman_rpc(W32R_PROGMAN_CLOSE,conversations[k].id,"","",&r,0,0);
+  if(valid_string(conversations[k].service_hsz))strings[conversations[k].service_hsz-0xc000u].refs--;
+  if(valid_string(conversations[k].topic_hsz))strings[conversations[k].topic_hsz-0xc000u].refs--;
   w32_fill(&conversations[k],0,sizeof(conversations[k]));return 1;
 }
 uintptr_t W32API DdeClientTransaction(void *data,DWORD bytes,uintptr_t conversation,
@@ -680,3 +693,198 @@ void *W32API DdeAccessData(uintptr_t h,DWORD *size) {
   return data_handles[k].data;
 }
 BOOL W32API DdeUnaccessData(uintptr_t h) { U32_GUARD;return data_index(h)!=DATA; }
+
+/* ---- fx-gap61 w32r4: DDEML functions ported from Wine 10.0 -------------------------------------- */
+#define QID_SYNC 0xffffffffu
+#define DMLERR_UNFOUND_QUEUE_ID 0x4011u
+/* DdeKeepStringHandle (Wine 10.0 dde_misc.c, WDML_IncHSZ): one more reference. */
+BOOL W32API DdeKeepStringHandle(DWORD id, uintptr_t h) {
+  U32_GUARD;
+  if (instance_of(id) == INSTANCES || !valid_string(h))
+    return 0;
+  strings[h - 0xc000u].refs++;
+  return 1;
+}
+/* DdeAddData (Wine 10.0 dde_misc.c): writes CB bytes at OFFSET, growing the object; the handle stays. */
+uintptr_t W32API DdeAddData(uintptr_t h, const void *source, DWORD bytes, DWORD offset) {
+  U32_GUARD;
+  UINT k = data_index(h);
+  if (k == DATA)
+    return 0;
+  DWORD size = bytes + offset;
+  if (size < offset || size > (1u << 24))
+    return fail(instance_of(data_handles[k].instance), DMLERR_INVALIDPARAMETER);
+  if (size > data_handles[k].size) {
+    uint8_t *p = u32_alloc(size);
+    if (!p)
+      return fail(instance_of(data_handles[k].instance), DMLERR_MEMORY_ERROR);
+    w32_fill(p, 0, size);
+    w32_copy(p, data_handles[k].data, data_handles[k].size);
+    u32_free(data_handles[k].data);
+    data_handles[k].data = p;
+    data_handles[k].size = size;
+  }
+  if (source && bytes)
+    w32_copy(data_handles[k].data + offset, source, bytes);
+  return h;
+}
+/* The client conversation (0x5xxxxxxx) or the server side of one (0x6xxxxxxx + id). */
+static UINT server_conv(uintptr_t h) {
+  for (UINT k = 0; k < 32; k++)
+    if (incoming[k].id && h == 0x60000000u + incoming[k].id)
+      return k;
+  return 32;
+}
+/* DdeSetUserHandle (Wine 10.0 dde_misc.c): QID_SYNC names the conversation; transactions are
+ * synchronous here, so any other identifier is an unknown queue identifier. */
+BOOL W32API DdeSetUserHandle(uintptr_t conversation, DWORD id, DWORD user) {
+  U32_GUARD;
+  UINT k = conv_index(conversation), s = k == 32 ? server_conv(conversation) : 32;
+  if (k == 32 && s == 32)
+    return 0;
+  DWORD instance = k < 32 ? conversations[k].instance : incoming[s].instance;
+  if (id != QID_SYNC)
+    return fail(instance_of(instance), DMLERR_UNFOUND_QUEUE_ID);
+  if (k < 32)
+    conversations[k].user = user;
+  else
+    incoming[s].user = user;
+  return 1;
+}
+/* DdeQueryConvInfo (Wine 10.0 dde_misc.c, WDML_GetLocalConvInfo): CONVINFO of a conversation
+ * (Platform SDK ddeml.h, 96 bytes with CONVCONTEXT and the two windows), copied up to cb; returns cb.
+ * hConvPartner is the other end when both ends are in this process (ST_ISLOCAL). */
+UINT W32API DdeQueryConvInfo(uintptr_t conversation, DWORD id, void *info) {
+  U32_GUARD;
+  uint8_t ci[96] = {0}, *out = info;
+  if (!conversation || !out)
+    return 0;
+  UINT k = conv_index(conversation), s = k == 32 ? server_conv(conversation) : 32;
+  if (k == 32 && s == 32)
+    return 0;
+  DWORD instance = k < 32 ? conversations[k].instance : incoming[s].instance;
+  if (id != QID_SYNC)
+    return fail(instance_of(instance), DMLERR_UNFOUND_QUEUE_ID);
+  UINT i = instance_of(instance);
+  DWORD status = 1u /* ST_CONNECTED */, user, partner = 0, service, topic;
+  HWND self, other;
+  if (k < 32) {
+    user = conversations[k].user;
+    service = conversations[k].service_hsz;
+    topic = conversations[k].topic_hsz;
+    self = i < INSTANCES ? instances[i].client : 0;
+    other = conversations[k].server;
+    status |= 0x10u /* ST_CLIENT */;
+    if (conversations[k].blocked || (i < INSTANCES && instances[i].blocked))
+      status |= 2u /* ST_BLOCKED */;
+    for (UINT j = 0; other && !conversations[k].raw && j < 32; j++)
+      if (incoming[j].id == conversations[k].id && incoming[j].window == other && incoming[j].client == self)
+        partner = 0x60000000u + incoming[j].id;
+  } else {
+    user = incoming[s].user;
+    service = incoming[s].service;
+    topic = incoming[s].topic;
+    self = incoming[s].window;
+    other = incoming[s].client;
+    if (incoming[s].blocked || (i < INSTANCES && instances[i].blocked))
+      status |= 2u;
+    for (UINT j = 0; j < 32; j++)
+      if (conversations[j].handle && !conversations[j].raw && conversations[j].server == self &&
+          conversations[j].id == incoming[s].id)
+        partner = conversations[j].handle;
+  }
+  if (partner)
+    status |= 4u /* ST_ISLOCAL */;
+  if (other && !IsWindow(other))
+    status = (status & ~1u) | 0x8000u /* ST_TERMINATED */;
+  DWORD cb = w32_u32(out);
+  w32_put32(ci + 4, user);
+  w32_put32(ci + 8, partner);
+  w32_put32(ci + 12, service); /* hszSvcPartner */
+  w32_put32(ci + 16, service); /* hszServiceReq (Wine: the same handle) */
+  w32_put32(ci + 20, topic);
+  w32_put32(ci + 36, status);
+  w32_put32(ci + 40, status & 1u ? 2u /* XST_CONNECTED */ : 0u);
+  w32_put32(ci + 52, 36);      /* ConvCtxt.cb */
+  w32_put32(ci + 64, 1004u);   /* ConvCtxt.iCodePage: CP_WINANSI */
+  w32_put32(ci + 88, U32_PTR(self));
+  w32_put32(ci + 92, U32_PTR(other));
+  w32_put32(ci, cb);
+  w32_copy(out, ci, cb < sizeof(ci) ? cb : sizeof(ci));
+  return cb;
+}
+/* DdeEnableCallback (Wine 10.0 dde_misc.c, WDML_EnableCallback): EC_ENABLEALL (0), EC_ENABLEONE
+ * (0x80), EC_DISABLE (8), EC_QUERYWAITING (2), for one conversation of the instance or the whole
+ * instance. Transactions are synchronous here, so nothing is ever waiting. */
+BOOL W32API DdeEnableCallback(DWORD id, uintptr_t conversation, UINT command) {
+  U32_GUARD;
+  UINT i = instance_of(id);
+  if (i == INSTANCES)
+    return 0;
+  if (command != 0 && command != 0x80u && command != 8u && command != 2u)
+    return 0;
+  if (conversation) {
+    UINT k = conv_index(conversation), s = k == 32 ? server_conv(conversation) : 32;
+    if ((k == 32 || conversations[k].instance != id) && (s == 32 || incoming[s].instance != id))
+      return 0;
+    BOOL *blocked = k < 32 ? &conversations[k].blocked : &incoming[s].blocked;
+    if (command == 2u)
+      return 0; /* nothing queued */
+    if (command == 8u)
+      *blocked = 1;
+    else if (command == 0)
+      *blocked = 0;
+    return 1;
+  }
+  if (command == 2u)
+    return 0;
+  if (command == 8u)
+    instances[i].blocked = 1;
+  else if (command == 0) {
+    instances[i].blocked = 0;
+    for (UINT k = 0; k < 32; k++) {
+      if (conversations[k].instance == id)
+        conversations[k].blocked = 0;
+      if (incoming[k].instance == id)
+        incoming[k].blocked = 0;
+    }
+  }
+  return 1;
+}
+/* DdeAbandonTransaction (Wine 10.0 dde_client.c): drops asynchronous transactions; CiukiOS refuses
+ * TIMEOUT_ASYNC in DdeClientTransaction, so none exist, and Wine answers TRUE in every case. */
+BOOL W32API DdeAbandonTransaction(DWORD id, uintptr_t conversation, DWORD transaction) {
+  (void)id;
+  (void)conversation;
+  (void)transaction;
+  return 1;
+}
+/* DdePostAdvise (Wine 10.0 dde_server.c): XTYP_ADVREQ for every advise link of the item. This DDEML
+ * accepts no XTYP_ADVSTART, so a server has no links: a valid instance and item give TRUE. */
+BOOL W32API DdePostAdvise(DWORD id, uintptr_t topic, uintptr_t item) {
+  U32_GUARD;
+  (void)topic;
+  return instance_of(id) != INSTANCES && valid_string(item);
+}
+/* DdeReconnect (Wine 10.0 dde_client.c): a client conversation whose server went away connects again
+ * to the same service and topic; the new conversation keeps the user handle. A connected conversation,
+ * a server-side handle or a failed connection give 0. */
+uintptr_t W32API DdeReconnect(uintptr_t conversation) {
+  U32_GUARD;
+  UINT k = conv_index(conversation);
+  if (k == 32 || !conversations[k].server || IsWindow(conversations[k].server))
+    return 0;
+  DWORD id = conversations[k].instance;
+  uintptr_t service = create_string(id, conversations[k].service);
+  uintptr_t topic = create_string(id, conversations[k].topic);
+  uintptr_t fresh = service && topic ? DdeConnect(id, service, topic, 0) : 0;
+  if (valid_string(service))
+    strings[service - 0xc000u].refs--;
+  if (valid_string(topic))
+    strings[topic - 0xc000u].refs--;
+  UINT n = conv_index(fresh);
+  k = conv_index(conversation);
+  if (n < 32 && k < 32)
+    conversations[n].user = conversations[k].user;
+  return fresh;
+}

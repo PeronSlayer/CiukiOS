@@ -7,6 +7,7 @@
 #undef stat /* SDK sys/stat.h aliases stat; cn_fs.stat is an application callback. */
 #include "l10n.h"
 #include "ole.h"
+#include "linksrc.h"
 #include "../libdeskui/clipboard.h"
 #include "../libdeskui/clipstore.h"
 #include "../libdeskui/mediaobj.h"
@@ -238,6 +239,7 @@ static void format_state(struct wp_app *a)
 }
 
 static void float_sync(struct wp_app *a, unsigned band);
+static unsigned paste_state(void);
 void wp_refresh(struct wp_app *a)
 {
     format_state(a);
@@ -255,6 +257,9 @@ void wp_refresh(struct wp_app *a)
     set_flag(&a->edit_items[E_CUT], DU_ITEM_DISABLED, !sel);
     set_flag(&a->edit_items[E_COPY], DU_ITEM_DISABLED, !sel);
     set_flag(&a->edit_items[E_CLEAR], DU_ITEM_DISABLED, !sel);
+    unsigned pasteable = paste_state();   /* fx-gap61 axr3: Paste Special follows what the Clipboard holds (Windows 98); Paste stays enabled so a shortcut never meets a stale state */
+    a->paste_seen = pasteable | 1u << 31;
+    set_flag(&a->edit_items[E_PASTESPECIAL], DU_ITEM_DISABLED, !(pasteable & 0x3fu));
     set_flag(&a->edit_items[E_LINKS], DU_ITEM_DISABLED, !links_scan(a));
     set_flag(&a->edit_items[E_OBJPROPS], DU_ITEM_DISABLED, !selected_picture_at(a, NULL));
     {   /* Edit Object and Update Link work on the object at the caret or selection (object_modify), a link only for Update Link */
@@ -2449,24 +2454,49 @@ static void links_dialog(struct wp_app *a)
 }
 /* ---- Edit > Paste Special (OleUIPasteSpecial) ---------------------------------------------------------------------------- */
 
-/* The forms the Clipboard offers now, in the order paste prefers them; returns how many (at most 5). */
-static unsigned paste_special_forms(struct wp_app *a)
+/* The Clipboard's Link Source as a native path (Paste Link); 0, or -errno when it holds none or one WordPad cannot link to. */
+static int clip_link_source(char *path, size_t cap)
 {
-    unsigned n = 0;
+    int id = du_clip_register(WP_LINK_SOURCE_FORMAT);
+    if (id <= 0 || du_clip_available((unsigned)id) != 1) return -ENOENT;
+    void *d = NULL; uint32_t n = 0;
+    int e = clip_get_format((unsigned)id, &d, &n);
+    if (!e) e = d ? wp_link_source_path(d, n, path, cap) : -EINVAL;
+    free(d);
+    return e;
+}
+/* Which forms the Clipboard holds now (bit i is forms[i] of paste_special_forms); the Edit menu follows it as MFC's
+ * COleClientItem::CanPaste/CanPasteLink do. */
+static unsigned paste_forms_mask(void)
+{
     int object = du_clip_register(_("Embedded Object")), rtf = du_clip_register(RTF_FORMAT_NAME);
-    static const struct { unsigned kind; const char *label, *result; } forms[] = {
-        {PS_OBJECT, N_("Embedded Object"), N_("Inserts the Clipboard as an object that you can edit.")},
-        {PS_RTF, N_("Rich Text Format"), N_("Inserts the Clipboard as text with fonts and paragraph styles.")},
-        {PS_TEXT, N_("Unformatted Text"), N_("Inserts the Clipboard as text without any formatting.")},
-        {PS_METAFILE, N_("Picture (Metafile)"), N_("Inserts the Clipboard as a picture.")},
-        {PS_DIB, N_("Device Independent Bitmap"), N_("Inserts the Clipboard as a bitmap picture.")}};
     int have[5] = {
         object > 0 && du_clip_available((unsigned)object) == 1,
         rtf > 0 && du_clip_available((unsigned)rtf) == 1,
         clipboard_text()[0] != 0,                    /* paste inserts text only when there is some */
         du_clip_available(DESK_CF_ENHMETAFILE) == 1 || du_clip_available(DESK_CF_METAFILEPICT) == 1,
         du_clip_available(DESK_CF_DIB) == 1};
-    for (unsigned i = 0; i < 5; i++) if (have[i]) {
+    unsigned mask = 0;
+    for (unsigned i = 0; i < 5; i++) if (have[i]) mask |= 1u << i;
+    return mask;
+}
+/* Edit > Paste Special is disabled when the Clipboard holds nothing WordPad can insert, as in Windows 98. */
+static unsigned paste_state(void)
+{
+    int id = du_clip_register(WP_LINK_SOURCE_FORMAT);   /* only whether the format is there: the stream is read when Paste Link is used */
+    return paste_forms_mask() | (id > 0 && du_clip_available((unsigned)id) == 1 ? 1u << 5 : 0);
+}
+/* The forms the Clipboard offers now, in the order paste prefers them; returns how many (at most 5). */
+static unsigned paste_special_forms(struct wp_app *a)
+{
+    unsigned n = 0, mask = paste_forms_mask();
+    static const struct { unsigned kind; const char *label, *result; } forms[] = {
+        {PS_OBJECT, N_("Embedded Object"), N_("Inserts the Clipboard as an object that you can edit.")},
+        {PS_RTF, N_("Rich Text Format"), N_("Inserts the Clipboard as text with fonts and paragraph styles.")},
+        {PS_TEXT, N_("Unformatted Text"), N_("Inserts the Clipboard as text without any formatting.")},
+        {PS_METAFILE, N_("Picture (Metafile)"), N_("Inserts the Clipboard as a picture.")},
+        {PS_DIB, N_("Device Independent Bitmap"), N_("Inserts the Clipboard as a bitmap picture.")}};
+    for (unsigned i = 0; i < 5; i++) if (mask & (1u << i)) {
         a->paste_special.kind[n] = forms[i].kind;
         a->paste_special.rows[n] = (struct du_item){.text = {_(forms[i].label)}};
         snprintf(a->paste_special.result[n], sizeof(a->paste_special.result[n]), "%s", _(forms[i].result));
@@ -2474,20 +2504,67 @@ static unsigned paste_special_forms(struct wp_app *a)
     }
     return a->paste_special.count = n;
 }
+enum { PS_MODE = 450, PS_MODE_PASTE, PS_MODE_LINK };
+/* The "As" list of the Paste Link mode: the one link the Clipboard's Link Source makes. */
+static void paste_special_rows(struct wp_app *a, int link)
+{
+    struct du_dialog *d = &a->ui->dialog;
+    struct du_widget *list = &d->items[5];
+    if (link) {
+        a->paste_special.link_row = (struct du_item){.text = {_("Linked File")}};
+        list->items = &a->paste_special.link_row; list->count = 1;
+        snprintf(a->paste_special.link_result, sizeof(a->paste_special.link_result), "%s",
+            _("Inserts a link that follows changes to the source file."));
+    } else {
+        list->items = a->paste_special.rows; list->count = (int)a->paste_special.count;
+    }
+    list->active = 0; a->paste_special.link = link;
+    du_set_text(&d->items[7], link ? a->paste_special.link_result : a->paste_special.result[0]);
+    du_invalidate(a->ui, d->box);
+}
 static void paste_special_changed(struct du_ui *u, const struct du_event *e, void *ctx)
 {
     struct wp_app *a = ctx;
-    (void)e;
+    int link = u->dialog.items[9].value != 0;
+    if (link != a->paste_special.link && (e->type == DU_EV_ACTIVATE || e->type == DU_EV_CHANGE)) {
+        paste_special_rows(a, link);
+        return;
+    }
     int i = u->dialog.items[5].active;
-    if (i >= 0 && (unsigned)i < a->paste_special.count && strcmp(u->dialog.items[7].text, a->paste_special.result[i])) {
+    if (!link && i >= 0 && (unsigned)i < a->paste_special.count && strcmp(u->dialog.items[7].text, a->paste_special.result[i])) {
         du_set_text(&u->dialog.items[7], a->paste_special.result[i]); du_invalidate(u, u->dialog.box);
     }
+}
+/* Paste Link: a linked object to the Link Source's file, as Insert Object > Create from File with Link. */
+static int paste_link(struct wp_app *a)
+{
+    char path[CN_PATH];
+    int e = clip_link_source(path, sizeof(path));
+    if (e || !a->object_operation) return e ? e : -ENOSYS;
+    struct wp_pic *p = NULL;
+    a->object_busy = 1; a->object_cancel = 0; int key_wait = a->ui->key_wait; a->ui->key_wait = 1;
+    e = a->object_operation(a->host, WP_OBJECT_LINK, path, NULL, &p);
+    a->ui->key_wait = key_wait; a->object_busy = 0;
+    if (a->object_cancel) { if (p) wp_pic_unref(p); return -ECANCELED; }
+    if (e || !p) return e ? e : -EIO;
+    insert_picture(a, p);
+    return 0;
+}
+void wp_clip_poll(struct wp_app *a)
+{
+    if (a->paste_seen != (paste_state() | 1u << 31)) wp_refresh(a);
 }
 static int paste_special_accept(struct du_ui *u, int button, void *ctx)
 {
     struct wp_app *a = ctx;
     if (button != 0) return 0;
-    int i = u->dialog.items[5].active;
+    int link = u->dialog.items[9].value != 0, i = u->dialog.items[5].active;
+    if (link) {
+        du_dialog_close(u);
+        int e = paste_link(a);
+        if (e && e != -ECANCELED) box(a, D_INFO, "WordPad", DU_DLG_ICON_INFO, NULL, 0, 0, 0, _("The Clipboard no longer holds a source that can be linked."));
+        return 0;
+    }
     if (i < 0 || (unsigned)i >= a->paste_special.count) return 0;
     unsigned kind = a->paste_special.kind[i];
     du_dialog_close(u);
@@ -2497,19 +2574,29 @@ static int paste_special_accept(struct du_ui *u, int button, void *ctx)
 }
 static void paste_special_dialog(struct wp_app *a)
 {
-    if (!paste_special_forms(a)) {
+    char source[CN_PATH];
+    int linkable = !clip_link_source(source, sizeof(source));
+    if (!paste_special_forms(a) && !linkable) {
         box(a, D_INFO, _("Paste Special"), DU_DLG_ICON_INFO, NULL, 0, 0, 0, _("The Clipboard is empty or holds nothing WordPad can insert."));
         return;
     }
+    a->paste_special.link = 0;
     const char *buttons[] = {"OK", _("Cancel")};   /* l10n-ignore: OK is the same in Italian */
-    du_form_dialog(a->ui, D_PASTESPECIAL, _("Paste Special"), _("Choose the form in which the contents of the Clipboard are inserted."), 420, 270, buttons, 2, 1);
+    du_form_dialog(a->ui, D_PASTESPECIAL, _("Paste Special"), _("Choose the form in which the contents of the Clipboard are inserted."), 420, 294, buttons, 2, 1);
     struct du_dialog *d = &a->ui->dialog; d->accept = paste_special_accept; d->accept_ctx = a; d->changed = paste_special_changed; d->sheet_ctx = a;
-    du_property_control(a->ui, 4, DU_LABEL, 440, (struct du_rect){12, 34, 380, 18}, _("&As:"));
-    struct du_widget *list = du_property_control(a->ui, 5, DU_LISTVIEW, 441, (struct du_rect){12, 54, 392, 92}, "");
+    struct du_widget *paste = du_property_control(a->ui, 8, DU_RADIO, PS_MODE_PASTE, (struct du_rect){12, 34, 180, 20}, _("&Paste"));
+    struct du_widget *pastelink = du_property_control(a->ui, 9, DU_RADIO, PS_MODE_LINK, (struct du_rect){204, 34, 200, 20}, _("Paste &Link"));
+    paste->total = pastelink->total = PS_MODE; paste->value = 1; pastelink->value = 0;
+    pastelink->disabled = !linkable;   /* Windows 98: Paste Link is dimmed without a link source */
+    paste->disabled = !a->paste_special.count;
+    if (!a->paste_special.count) { paste->value = 0; pastelink->value = 1; }
+    du_property_control(a->ui, 4, DU_LABEL, 440, (struct du_rect){12, 58, 380, 18}, _("&As:"));
+    struct du_widget *list = du_property_control(a->ui, 5, DU_LISTVIEW, 441, (struct du_rect){12, 78, 392, 92}, "");
     list->items = a->paste_special.rows; list->count = (int)a->paste_special.count; list->view = DU_LIST; list->focus_rect = 1; list->active = 0;
     list->selection_active = 1;
-    du_property_control(a->ui, 6, DU_LABEL, 442, (struct du_rect){12, 152, 380, 18}, _("Result"));
-    du_property_control(a->ui, 7, DU_LABEL, 443, (struct du_rect){24, 172, 380, 20}, a->paste_special.result[0]);
+    du_property_control(a->ui, 6, DU_LABEL, 442, (struct du_rect){12, 176, 380, 18}, _("Result"));
+    du_property_control(a->ui, 7, DU_LABEL, 443, (struct du_rect){24, 196, 380, 20}, a->paste_special.count ? a->paste_special.result[0] : "");
+    if (!a->paste_special.count) paste_special_rows(a, 1);
     d->focus = 5;
 }
 

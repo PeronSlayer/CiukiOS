@@ -46,6 +46,9 @@ BOOL W32API DeleteFileA(const char *a) { (void)a;return 0; }
 void *W32API LoadLibraryA(const char *a) { (void)a;return 0; }
 void *W32API GetModuleHandleA(const char *a) { (void)a;return 0; }
 void *W32API GetProcAddress(void *m,const char *a) { (void)m;(void)a;return 0; }
+/* fx-gap61 w32r4: gdi32 CreateDIBPatternBrush locks its packed-DIB global (KERNEL32). */
+void *W32API GlobalLock(void *h) { return h; }
+BOOL W32API GlobalUnlock(void *h) { (void)h;return 1; }
 /* fx-bc-pr gdi32 printing (printing.c submission time, printprops.c driver
  * module release) imports these from KERNEL32; the replay prints nothing. */
 void W32API GetSystemTime(void *t) { uint8_t *p=t;for(int i=0;i<16;i++)p[i]=0; }

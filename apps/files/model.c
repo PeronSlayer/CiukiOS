@@ -25,6 +25,7 @@ extern int getpid(void);
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#include <limits.h>
 #include <errno.h>
 #include <time.h>
 #include <locale.h>
@@ -51,6 +52,13 @@ static int compare(const char *a, const char *b)
 {
     size_t x=0,y=0;
     while (a[x] && b[y]) {
+        /* filesperf: two ASCII bytes fold by arithmetic (same order as the general path below). */
+        unsigned char ba=(unsigned char)a[x], bb=(unsigned char)b[y];
+        if (ba<0x80 && bb<0x80) {
+            unsigned xa=ba>='A' && ba<='Z' ? ba+32u : ba, xb=bb>='A' && bb<='Z' ? bb+32u : bb;
+            if (xa!=xb) return xa<xb ? -1 : 1;
+            x++; y++; continue;
+        }
         unsigned ca=ciuki_match_fold(ciuki_match_next(a,&x)), cb=ciuki_match_fold(ciuki_match_next(b,&y));
         if (ca!=cb) return ca<cb ? -1 : 1;
     }
@@ -431,13 +439,35 @@ static const struct { const char *ext, *type; enum fm_kind kind; } types[] = {
     {"iso", N_("CD-ROM Image"), FM_KIND_FILE}, {"zip", N_("ZIP Archive"), FM_KIND_FILE},
 };
 
+/* filesperf: index of the registered type of an extension, or -1. Every table
+ * extension is at most four ASCII letters or digits, so a longer or non-ASCII
+ * suffix is looked up only when it could fold onto one (the general compare);
+ * the usual case (a library, a driver, a number) costs one lower-casing and
+ * one first-letter test per row instead of forty Unicode folds. */
+static int type_index(const char *ext)
+{
+    size_t n = strlen(ext);
+    int ascii = 1;
+    for (size_t i = 0; i < n; i++) if ((unsigned char)ext[i] >= 0x80) { ascii = 0; break; }
+    if (ascii) {
+        char low[8];
+        if (n > 4) return -1;
+        for (size_t i = 0; i <= n; i++) low[i] = (char)(ext[i] >= 'A' && ext[i] <= 'Z' ? ext[i] + 32 : ext[i]);
+        for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++)
+            if (types[i].ext[0] == low[0] && !strcmp(types[i].ext, low)) return (int)i;
+        return -1;
+    }
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) if (!compare(ext, types[i].ext)) return (int)i;
+    return -1;
+}
+
 enum fm_kind fm_kind(const struct fm_entry *e)
 {
     if (e->meta.type == FM_DIR) return FM_KIND_FOLDER;
     if (e->meta.exec) return FM_KIND_APP;
     const char *ext = suffix(e->name);
-    if (ext) for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) if (!compare(ext, types[i].ext)) return types[i].kind;
-    return FM_KIND_FILE;
+    int at = ext ? type_index(ext) : -1;
+    return at >= 0 ? types[at].kind : FM_KIND_FILE;
 }
 
 int fm_hidden_extension(const struct fm_model *m,const struct fm_entry *e)
@@ -456,7 +486,8 @@ const char *fm_type_name(const struct fm_entry *e, char *buffer, size_t size)
     if (e->meta.exec) return _("Application");
     const char *ext = suffix(e->name);
     if (!ext) return _("File");
-    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) if (!compare(ext, types[i].ext)) return _(types[i].type);
+    int at = type_index(ext);
+    if (at >= 0) return _(types[at].type);
     char upper[9]; size_t n = 0;
     for (; ext[n] && n + 6 < size && n < 8; n++) upper[n] = (char)(ext[n] >= 'a' && ext[n] <= 'z' ? ext[n] - 32 : ext[n]);
     upper[n] = 0;
@@ -589,7 +620,10 @@ static int browser_listing(const struct fm_model *m, struct fm_vfs *fs, const ch
         for (unsigned i = 0; i < l->count; i++)
             if (!fm_hidden(path, l->entries[i].name) &&
                 (show_hidden || !(l->entries[i].meta.attributes & 2u)) &&
-                (!hide_system || !(l->entries[i].meta.attributes & 4u))) l->entries[count++] = l->entries[i];
+                (!hide_system || !(l->entries[i].meta.attributes & 4u))) {
+                if (count != i) l->entries[count] = l->entries[i];   /* filesperf: no 1,192-byte self copy per kept entry */
+                count++;
+            }
         l->count = count;
         fm_registered_types(l->entries,l->count);
     }
@@ -711,6 +745,46 @@ static int entry_order(const void *a, const void *b, const void *context)
     return order(c->model,a,b,c->column,c->descending);
 }
 
+/* filesperf: the same stable bottom-up merge sort as fm_stable_sort, but over an
+ * index array; the 1,192-byte entries move once, in place, by cycle leaders.
+ * fm_stable_sort copied every entry twice per pass (about 29 MB of memcpy for the
+ * 1,103 entries of WINDOWS/SYSTEM, ~100 ms of T23 time, twice per folder
+ * change: the worker and the publication). Allocation failure leaves the
+ * array untouched. Equal keys retain their order. */
+static int sort_entries_indexed(struct fm_entry *entries, unsigned count, const struct sort_context *context)
+{
+    if (count < 2) return 1;
+    if (count > UINT_MAX / (2 * sizeof(unsigned))) return 0;
+    unsigned *index = malloc((size_t)count * 2 * sizeof(*index));
+    struct fm_entry *hold = malloc(sizeof(*hold));
+    if (!index || !hold) { free(index); free(hold); return 0; }
+    unsigned *temp = index + count;
+    for (unsigned i = 0; i < count; i++) index[i] = i;
+    for (unsigned span = 1; span < count;) {
+        for (unsigned start = 0; start < count;) {
+            unsigned middle = start + (span < count - start ? span : count - start);
+            unsigned end = middle + (span < count - middle ? span : count - middle);
+            unsigned left = start, right = middle;
+            for (unsigned i = start; i < end; i++)
+                temp[i] = left < middle && (right == end || entry_order(entries + index[left], entries + index[right], context) <= 0) ? index[left++] : index[right++];
+            memcpy(index + start, temp + start, (end - start) * sizeof(*index));
+            start = end;
+        }
+        if (span > count / 2) break;
+        span *= 2;
+    }
+    /* entries[i] = old entries[index[i]]: walk each cycle once, marking visited slots with their own number. */
+    for (unsigned i = 0; i < count; i++) {
+        if (index[i] == i) continue;
+        memcpy(hold, entries + i, sizeof(*hold));
+        unsigned at = i;
+        while (index[at] != i) { unsigned from = index[at]; memcpy(entries + at, entries + from, sizeof(*hold)); index[at] = at; at = from; }
+        memcpy(entries + at, hold, sizeof(*hold)); index[at] = at;
+    }
+    free(index); free(hold);
+    return 1;
+}
+
 void fm_sort(struct fm_model *m, unsigned column, int descending)
 {
     if (column > FM_SORT_LOCATION) return;
@@ -724,7 +798,7 @@ void fm_sort(struct fm_model *m, unsigned column, int descending)
     if (m->active < m->count) strcpy(active, m->entries[m->active].name);
     if (m->anchor < m->count) strcpy(anchor, m->entries[m->anchor].name);
     struct sort_context context={m,column,descending};
-    if (!fm_stable_sort(m->entries,m->count,sizeof(*m->entries),entry_order,&context)) return;
+    if (!sort_entries_indexed(m->entries,m->count,&context)) return;
     for (unsigned i = 0; i < m->count; i++) {
         if (active_result ? m->entries[i].result == active_result : !strcmp(active, m->entries[i].name)) m->active = i;
         if (anchor_result ? m->entries[i].result == anchor_result : !strcmp(anchor, m->entries[i].name)) m->anchor = i;
@@ -733,21 +807,47 @@ void fm_sort(struct fm_model *m, unsigned column, int descending)
 
 #include "search.inc"
 
+/* The model takes a listing as the shown folder: the state change of load(), shared with the folder cache. */
+static void install_listing(struct fm_model *m, const char *path, struct listing *l, int sorted)
+{
+    free(m->entries); free(m->bin); free(m->shell);
+    free(m->result_paths); m->result_paths = NULL; m->result_count = 0; m->searching = 0;
+    m->entries = l->entries; m->count = l->count; m->capacity = l->capacity; m->bin = l->bin; m->bin_count = l->bin_count;
+    m->shell = l->shell; m->shell_count = l->shell_count;
+    m->active = m->anchor = 0; m->find_length = 0; m->find[0] = 0;
+    /* Key 4 changes meaning across the bin boundary; do not carry it over. */
+    if (m->sort > 3 && fm_is_recycle(m->path) != fm_is_recycle(path)) m->sort = 0;
+    if (path != m->path) snprintf(m->path, sizeof(m->path), "%s", path);
+    if (!sorted) fm_sort(m, m->sort, m->descending);
+    m->active = m->anchor = 0;   /* a fresh listing starts on its first row, not on the entry that was first before sorting */
+}
 static int load(struct fm_model *m, const char *path)
 {
     struct listing l;
     int r = browser_listing(m, &m->fs, path, m->fixed, &l, m->drive_slots, m->show_hidden, m->hide_system);
     if (r) return r;
-    free(m->entries); free(m->bin); free(m->shell);
-    free(m->result_paths); m->result_paths = NULL; m->result_count = 0; m->searching = 0;
-    m->entries = l.entries; m->count = l.count; m->capacity = l.capacity; m->bin = l.bin; m->bin_count = l.bin_count;
-    m->shell = l.shell; m->shell_count = l.shell_count;
-    m->active = m->anchor = 0; m->find_length = 0; m->find[0] = 0;
-    /* Key 4 changes meaning across the bin boundary; do not carry it over. */
-    if (m->sort > 3 && fm_is_recycle(m->path) != fm_is_recycle(path)) m->sort = 0;
-    if (path != m->path) snprintf(m->path, sizeof(m->path), "%s", path);
-    fm_sort(m, m->sort, m->descending);
+    install_listing(m, path, &l, 0);
     return 0;
+}
+/* Going up selects the folder that was left, as Explorer does. */
+static void select_left_folder(struct fm_model *m, const char *previous, const char *canonical)
+{
+    if (!canonical[0] && previous[0]) {
+        char drive[FM_PATH];
+        if (!fm_display_path(drive, previous)) { drive[2] = 0; fm_select_name(m, drive, 0); }
+    } else if (fm_beneath(previous, canonical) && !fm_same_path(previous, canonical)) {
+        const char *rest = previous + strlen(canonical) + (strlen(canonical) > 1);
+        char child[FM_NAME]; size_t n = strcspn(rest, "/");
+        if (n < sizeof(child)) { memcpy(child, rest, n); child[n] = 0; fm_select_name(m, child, 0); }
+    }
+}
+static void history_push(struct fm_model *m, const char *canonical)
+{
+    if (m->history_count && !strcmp(m->history[m->history_at], canonical)) return;
+    m->history_count = m->history_count ? m->history_at + 1 : 0;
+    if (m->history_count == FM_HISTORY) { memmove(m->history, m->history + 1, (FM_HISTORY - 1) * FM_PATH); m->history_count--; }
+    m->history_at = m->history_count;
+    strcpy(m->history[m->history_count++], canonical);
 }
 
 int fm_navigate(struct fm_model *m, const char *path)
@@ -763,20 +863,40 @@ int fm_navigate(struct fm_model *m, const char *path)
     if (fm_same_path(canonical, "/mnt")) canonical[0] = 0;
     char previous[FM_PATH]; strcpy(previous, m->path);
     if ((r = load(m, canonical))) return r;
-    /* Going up selects the folder that was left, as Explorer does. */
-    if (!canonical[0] && previous[0]) {
-        char drive[FM_PATH];
-        if (!fm_display_path(drive, previous)) { drive[2] = 0; fm_select_name(m, drive, 0); }
-    } else if (fm_beneath(previous, canonical) && !fm_same_path(previous, canonical)) {
-        const char *rest = previous + strlen(canonical) + (strlen(canonical) > 1);
-        char child[FM_NAME]; size_t n = strcspn(rest, "/");
-        if (n < sizeof(child)) { memcpy(child, rest, n); child[n] = 0; fm_select_name(m, child, 0); }
-    }
-    if (m->history_count && !strcmp(m->history[m->history_at], canonical)) return 0;
-    m->history_count = m->history_count ? m->history_at + 1 : 0;
-    if (m->history_count == FM_HISTORY) { memmove(m->history, m->history + 1, (FM_HISTORY - 1) * FM_PATH); m->history_count--; }
-    m->history_at = m->history_count;
-    strcpy(m->history[m->history_count++], canonical);
+    select_left_folder(m, previous, canonical);
+    history_push(m, canonical);
+    return 0;
+}
+
+/* filesperf: the folder cache hands back a listing it kept when the folder was left.
+ * The model ends in the state fm_navigate / fm_history leave after reading the same
+ * listing (entries unselected, history, the left folder selected), without any I/O.
+ * `entries` becomes the model's array (and is freed by it); `sorted` says it is
+ * already ordered by the model's current sort. */
+static void adopt_entries(struct fm_model *m, const char *path, struct fm_entry *entries, unsigned count, int sorted)
+{
+    struct listing l = {.entries = entries, .count = count, .capacity = count};
+    for (unsigned i = 0; i < count; i++) { entries[i].selected = 0; entries[i].result = 0; }
+    install_listing(m, path, &l, sorted);
+}
+int fm_navigate_adopt(struct fm_model *m, const char *canonical, struct fm_entry *entries, unsigned count, int sorted)
+{
+    if (!canonical || canonical[0] != '/' || fm_is_namespace(canonical) || fm_is_recycle(canonical) || !entries) return -EINVAL;
+    char previous[FM_PATH]; strcpy(previous, m->path);
+    adopt_entries(m, canonical, entries, count, sorted);
+    select_left_folder(m, previous, canonical);
+    history_push(m, canonical);
+    return 0;
+}
+int fm_history_adopt(struct fm_model *m, int delta, struct fm_entry *entries, unsigned count, int sorted)
+{
+    int n = (int)m->history_at + delta;
+    if (n < 0 || (unsigned)n >= m->history_count || !entries || m->history[n][0] != '/') return -ENOENT;
+    char previous[FM_PATH], target[FM_PATH]; strcpy(previous, m->path); strcpy(target, m->history[n]);
+    if (fm_is_namespace(target) || fm_is_recycle(target)) return -EINVAL;
+    adopt_entries(m, target, entries, count, sorted);
+    m->history_at = (unsigned)n;
+    select_left_folder(m, previous, m->path);
     return 0;
 }
 
@@ -806,14 +926,7 @@ int fm_history(struct fm_model *m, int delta)
     int r = load(m, m->history[n]);
     if (r) return r;
     m->history_at = (unsigned)n;
-    if (!m->path[0] && previous[0]) {
-        char drive[FM_PATH];
-        if (!fm_display_path(drive, previous)) { drive[2] = 0; fm_select_name(m, drive, 0); }
-    } else if (fm_beneath(previous, m->path) && !fm_same_path(previous, m->path)) {
-        const char *rest = previous + strlen(m->path) + (strlen(m->path) > 1);
-        char child[FM_NAME]; size_t k = strcspn(rest, "/");
-        if (k < sizeof(child)) { memcpy(child, rest, k); child[k] = 0; fm_select_name(m, child, 0); }
-    }
+    select_left_folder(m, previous, m->path);
     return 0;
 }
 

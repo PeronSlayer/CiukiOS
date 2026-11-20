@@ -106,7 +106,8 @@ enum sh_menu_kind { SH_MENU_NONE, SH_MENU_START, SH_MENU_PROGRAMS, SH_MENU_DEVEL
                     SH_MENU_SYSTEM_TOOLS, SH_MENU_SETTINGS_CATEGORY, SH_MENU_SETTINGS_LAST = SH_MENU_SETTINGS_CATEGORY + CP_CATEGORIES - 1,
                     SH_MENU_DRAG, SH_MENU_TASKBAR, SH_MENU_FIND,
                     SH_MENU_POWER /* G11: tray scheme choice */, SH_MENU_POWER_METER /* G11: tray right click */,
-                    SH_MENU_TOOLBARS, SH_MENU_START_ITEM, SH_MENU_TOOLBAR_CONTEXT, SH_MENU_TOOLBAR_ALL, SH_MENU_ARRANGE, SH_MENU_CLASSIC_GAMES /* Programs > Games > Classic Games */, SH_MENU_ENTERTAINMENT, SH_MENU_COMMUNICATIONS /* Accessories > Communications (fx-tapi) */, SH_MENU_NOTIFY /* fx-notify: right click on a notification */, SH_MENU_LINK_ITEM, SH_MENU_WIN32_ITEM, SH_MENU_BUILTIN_ITEM, SH_MENU_GAME_ITEM, SH_MENU_START_BUTTON /* fx-w98audit: right click on Start: Open, Explore, Find */, SH_MENU_TRAY_VOLUME /* fx-w98audit: Open Volume Controls, Adjust Audio Properties */, SH_MENU_FOLDER_BASE=100 };
+                    SH_MENU_TOOLBARS, SH_MENU_START_ITEM, SH_MENU_TOOLBAR_CONTEXT, SH_MENU_TOOLBAR_ALL, SH_MENU_ARRANGE, SH_MENU_CLASSIC_GAMES /* Programs > Games > Classic Games */, SH_MENU_ENTERTAINMENT, SH_MENU_COMMUNICATIONS /* Accessories > Communications (fx-tapi) */, SH_MENU_NOTIFY /* fx-notify: right click on a notification */, SH_MENU_LINK_ITEM, SH_MENU_WIN32_ITEM, SH_MENU_BUILTIN_ITEM, SH_MENU_GAME_ITEM, SH_MENU_START_BUTTON /* fx-w98audit: right click on Start: Open, Explore, Find */, SH_MENU_TRAY_VOLUME /* fx-w98audit: Open Volume Controls, Adjust Audio Properties */,
+                    SH_MENU_START_FCTX /* deskicons: a Start menu folder's context menu */, SH_MENU_START_SENDTO /* deskicons: Send To of a Start menu item */, SH_MENU_FOLDER_BASE=100 };
 enum sh_action { SH_ACT_NONE, SH_ACT_SUBMENU, SH_ACT_LAUNCH, SH_ACT_ABOUT, SH_ACT_RUN, SH_ACT_SHUTDOWN,
                  SH_ACT_DOCUMENT, SH_ACT_CONTROL, SH_ACT_KEYS, SH_ACT_ARRANGE, SH_ACT_ICON_OPEN,
                  SH_ACT_ICON_PROPERTIES, SH_ACT_REFRESH, SH_ACT_TASK_RESTORE, SH_ACT_TASK_MINIMIZE,
@@ -132,7 +133,9 @@ enum sh_action { SH_ACT_NONE, SH_ACT_SUBMENU, SH_ACT_LAUNCH, SH_ACT_ABOUT, SH_AC
                  SH_ACT_ICON_EXPLORE, SH_ACT_ICON_FIND, SH_ACT_NET_DRIVE, SH_ACT_ICON_TARGET, SH_ACT_START_TARGET, SH_ACT_LINK_PROPERTIES, SH_ACT_LINK_TARGET, SH_ACT_GAME_SETTINGS, SH_ACT_WIN32_PROPERTIES, SH_ACT_WIN32_TARGET, SH_ACT_BUILTIN_PROPERTIES, SH_ACT_BUILTIN_TARGET, SH_ACT_GAME_TARGET, SH_ACT_GAME_DATA,
                  SH_ACT_START_BUTTON /* fx-w98audit: the Start button menu, arg 0 Open, 1 Explore, 2 Find */,
                  SH_ACT_VOLUME_CONTROLS /* fx-w98audit round 2: tray volume menu, Open Volume Controls */,
-                 SH_ACT_LINK_DELETE /* fx-w98audit: delete an installed shortcut (arg: v3 link index) */, SH_ACT_ACTIONS_END };
+                 SH_ACT_LINK_DELETE /* fx-w98audit: delete an installed shortcut (arg: v3 link index) */,
+                 SH_ACT_START_CLIP /* deskicons: Start item Cut (arg 1) or Copy (arg 0) */, SH_ACT_START_SHORTCUT /* deskicons: Create Shortcut on the desktop (Send To > Desktop) */,
+                 SH_ACT_START_SORT /* deskicons: Sort by Name of a Start menu folder */, SH_ACT_ACTIONS_END };
 _Static_assert(SH_ACT_ACTIONS_END <= 256, "sh_item.action is a byte");
 #define SH_ITEM_SEPARATOR 1u
 #define SH_ITEM_DISABLED 2u
@@ -140,7 +143,7 @@ _Static_assert(SH_ACT_ACTIONS_END <= 256, "sh_item.action is a byte");
 #define SH_ITEM_CHECKED 8u
 /* mark: 1 + the byte of label that is the underlined access key (0 none). */
 struct sh_item { char label[44]; const char *icon; const char *file_icon; uint8_t action, flags, mark; int16_t arg; };   /* file_icon: fx-exeicons own-icon key, or NULL */
-struct sh_menu { uint64_t opened; unsigned animation_step; int kind, count, hot, row_h, icon,scroll,scroll_max; struct desk_box box; struct sh_item items[SH_ITEMS]; };
+struct sh_menu { uint64_t opened; unsigned animation_step; int kind, count, hot, row_h, icon,scroll,scroll_max; int ctx /* a context menu opened over the Start menu, which stays open */; struct desk_box box; struct sh_item items[SH_ITEMS]; };
 /* Desktop shortcuts. action: SH_ACT_LAUNCH with a program name and an
  * optional argument (Files with a folder), or a built-in action. */
 struct sh_icon { char label[FM_NAME], program[24], argument[FM_PATH]; const char *icon; int action, ciuki, selected; struct desk_box box; };
@@ -290,6 +293,9 @@ struct desk_shell {
     struct desk_box tooltip_last;
     uint32_t tooltip_hash;
     int tooltip_painted;
+    /* fx-deskmotion2: the hover tooltip fades in from tooltip_shown_ns over
+     * SH_TIP_FADE_NS (0: shown opaque); tooltip_fade_step the last step drawn. */
+    uint64_t tooltip_shown_ns; unsigned tooltip_fade_step;
     struct sh_notification notification;
     /* fx-notify: the notification service (N1 panels, queue, history). */
     struct nc_center notify;
@@ -344,6 +350,7 @@ struct desk_shell {
     uint64_t custom_scan_start, custom_scan_end;
     struct sh_edit_request edit;
     int custom_refresh, custom_item, custom_menu_root, custom_drag, custom_dragging;
+    int ctx_kind;   /* deskicons: the kind of the Start item context menu last opened (Send To / Create Shortcut subject) */
     int custom_press_x, custom_press_y, prompt_mode;
     char custom_open[CFG_PATH_MAX],prompt_path[CFG_PATH_MAX];
     struct desk_file_item prompt_item;
@@ -406,6 +413,9 @@ int desk_session_arm_resume(struct desktop *);
 int desk_session_password_set(struct desktop *);
 void desk_shortcut_properties(struct desktop *, unsigned link, int repair);
 const char *desk_program_menu_label(const char *);
+void desk_shell_desktop_rescan(struct desktop *);
+struct sh_folder_snapshot;
+unsigned desk_shell_warm_icons(const struct sh_folder_snapshot *,unsigned budget);   /* deskicons: Start menu worker, before the snapshot is published */   /* deskicons: links and desktop folder read again, icons kept */
 void desk_shell_edit_blur(struct desktop *);
 void desk_shell_reset(struct desktop *);
 /* Startup warmup before asynchronous icon lookups, also with saved settings. */
@@ -448,6 +458,11 @@ const char *desk_shell_language_label(const struct desktop *, int *x, int *y);
 struct desk_box desk_shell_clock_box(const struct desktop *);
 void desk_shell_clock_text_at(const struct desktop *, uint64_t, char *, size_t);
 void desk_shell_tooltip_text(const struct desktop *, char *, size_t);   /* fx-w98audit: text of d->sh.tooltip */
+/* fx-deskmotion2: the hover tooltip's fade-in (shell.c draw_tooltip). */
+#define SH_TIP_FADE_NS 150000000ull
+#define SH_TIP_FADE_STEPS 9u   /* one a refresh at 60 Hz */
+int desk_tooltip_fades(const struct desktop *);
+unsigned desk_tooltip_fade_step(const struct desktop *);   /* SH_TIP_FADE_STEPS: opaque */
 int desk_shell_clock_width_at(const struct desktop *, uint64_t);
 /* fx-startbar: the one-line clock "time  date" (compositor.c). */
 void desk_shell_date_text_at(const struct desktop *, uint64_t, char *, size_t);

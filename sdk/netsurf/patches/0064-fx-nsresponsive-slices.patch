@@ -1,0 +1,383 @@
+CiukiOS fx-nsresponsive round 4: UI slice points in the long synchronous work (HTML and CSS parsing in pieces, DOM mutation events, the end-of-conversion and layout tree walks, libdom collection walks), and progressive painting in bands with a present between them (framebuffer front end); the host twin touches its RAM window surface at creation as CiukiOS does for desktop surfaces.
+
+--- a/libdom/src/core/nodelist.c
++++ b/libdom/src/core/nodelist.c
+@@ -19,6 +19,18 @@
+ #include "core/nodelist.h"
+ 
+ #include "utils/utils.h"
++#ifdef CIUKI_NETSURF
++/* CiukiOS fx-nsresponsive round 4: a whole-document walk (the forms and
++ * image maps NetSurf collects after parsing, getElementsBy* from scripts)
++ * is a UI slice point every 256 nodes (NetSurf's responsive.h; weak, as
++ * libdom is linked into other programs too). */
++#include <stdbool.h>
++extern bool ciuki_turn_slice_point(void) __attribute__((weak));
++static unsigned ciuki_walk_nodes;
++#define CIUKI_WALK_SLICE() do { if (!(++ciuki_walk_nodes & 255u) && ciuki_turn_slice_point) (void) ciuki_turn_slice_point(); } while (0)
++#else
++#define CIUKI_WALK_SLICE() do { } while (0)
++#endif
+ 
+ /**
+  * DOM node list
+@@ -203,6 +215,7 @@
+ 
+ 	/* Traverse data structure */
+ 	while (cur != NULL) {
++		CIUKI_WALK_SLICE();
+ 		/* Process current node */
+ 		if (list->type == DOM_NODELIST_CHILDREN) {
+ 			len++;
+@@ -310,6 +323,7 @@
+ 
+ 	/* Traverse data structure */
+ 	while (cur != NULL) {
++		CIUKI_WALK_SLICE();
+ 		/* Process current node */
+ 		if (list->type == DOM_NODELIST_CHILDREN) {
+ 			count++;
+--- a/libdom/src/html/html_collection.c
++++ b/libdom/src/html/html_collection.c
+@@ -16,6 +16,18 @@
+ #include "core/node.h"
+ #include "core/element.h"
+ #include "core/string.h"
++#ifdef CIUKI_NETSURF
++/* CiukiOS fx-nsresponsive round 4: a whole-document walk (the forms and
++ * image maps NetSurf collects after parsing, getElementsBy* from scripts)
++ * is a UI slice point every 256 nodes (NetSurf's responsive.h; weak, as
++ * libdom is linked into other programs too). */
++#include <stdbool.h>
++extern bool ciuki_turn_slice_point(void) __attribute__((weak));
++static unsigned ciuki_walk_nodes;
++#define CIUKI_WALK_SLICE() do { if (!(++ciuki_walk_nodes & 255u) && ciuki_turn_slice_point) (void) ciuki_turn_slice_point(); } while (0)
++#else
++#define CIUKI_WALK_SLICE() do { } while (0)
++#endif
+ 
+ /*-----------------------------------------------------------------------*/
+ /* Constructor and destructor */
+@@ -120,6 +132,7 @@
+ 	*len = 0;
+ 
+ 	while (node != NULL) {
++		CIUKI_WALK_SLICE();
+ 		if (node->type == DOM_ELEMENT_NODE && 
+ 		    col->ic(node, col->ctx) == true)
+ 			(*len)++;
+@@ -164,6 +177,7 @@
+ 	uint32_t len = 0;
+ 
+ 	while (n != NULL) {
++		CIUKI_WALK_SLICE();
+ 		if (n->type == DOM_ELEMENT_NODE && 
+ 		    col->ic(n, col->ctx) == true)
+ 			len++;
+@@ -217,6 +231,7 @@
+ 	dom_exception err;
+ 
+ 	while (n != NULL) {
++		CIUKI_WALK_SLICE();
+ 		if (n->type == DOM_ELEMENT_NODE &&
+ 		    col->ic(n, col->ctx) == true) {
+ 			dom_string *id = NULL;
+--- a/netsurf/content/handlers/css/css.c
++++ b/netsurf/content/handlers/css/css.c
+@@ -285,8 +285,29 @@
+ {
+ 	css_error error;
+ 	CIUKI_WORK_BEGIN(CIUKI_WORK_CSS);
++#ifdef CIUKI_NETSURF
++	/* fx-nsresponsive round 4: libcss parses appended data as it comes
++	 * (css_stylesheet_append_data may be called any number of times); a
++	 * large sheet or inline style is appended in 512-byte pieces with a
++	 * slice point (responsive.h) between them (1 KiB of Wikipedia's sheets
++	 * was up to 5 ms of the T23 model). */
++	error = CSS_NEEDDATA;
++	while (size > 0) {
++		static unsigned slice_calls;
++		unsigned int piece = size > 512 ? 512 : size;
++		error = css_stylesheet_append_data(c->sheet,
++				(const uint8_t *) data, piece);
++		if (error != CSS_OK && error != CSS_NEEDDATA)
++			break;
++		data += piece;
++		size -= piece;
++		if (size > 0)
++			ciuki_turn_slice_every(&slice_calls, 0);
++	}
++#else
+ 	error = css_stylesheet_append_data(c->sheet,
+ 			(const uint8_t *) data, size);
++#endif
+ 	CIUKI_WORK_END();
+ 	return error;
+ }
+--- a/netsurf/content/handlers/html/box_construct.c
++++ b/netsurf/content/handlers/html/box_construct.c
+@@ -49,6 +49,7 @@
+ #include "html/form_internal.h"
+ #include "sdk/netsurf/port/docmem.h"
+ #include "framebuffer/ciuki/budget.h"
++#include "framebuffer/ciuki/responsive.h" /* fx-nsresponsive round 4 */
+ 
+ /**
+  * Context for box tree construction
+@@ -1319,6 +1320,7 @@
+  * Convert an ELEMENT node to a box tree fragment,
+  * then schedule conversion of the next ELEMENT node
+  */
++static unsigned ciuki_ledger_slices;
+ static void convert_xml_to_box(struct box_construct_ctx *ctx)
+ {
+ 	dom_node *next;
+@@ -1396,6 +1398,8 @@
+             size_t seen = 0, depth = 0, bytes = 0, budget = ciuki_doc_budget();
+             int reason = CIUKI_DOC_ADMITTED;
+             while (node) {
++                /* fx-nsresponsive round 4: a UI slice point every 256 boxes */
++                ciuki_turn_slice_every(&ciuki_ledger_slices, 255);
+                 if (depth > CIUKI_BOX_DEPTH) reason = CIUKI_DOC_DEPTH;
+                 else if (node->columns > CIUKI_TABLE_COLUMNS) reason = CIUKI_DOC_COLUMNS;
+                 else if (node->length > budget - bytes ||
+--- a/netsurf/content/handlers/html/box_normalise.c
++++ b/netsurf/content/handlers/html/box_normalise.c
+@@ -38,6 +38,13 @@
+ #include "html/box_manipulate.h"
+ #include "html/box_normalise.h"
+ #include "sdk/netsurf/port/docmem.h"
++#ifdef CIUKI_NETSURF
++/* fx-nsresponsive round 4: the normalisation at the end of box
++ * construction walks the whole tree in one scheduler callback; every 64th
++ * block is a UI slice point (responsive.h). */
++#include "framebuffer/ciuki/responsive.h"
++static unsigned normalise_slice_calls;
++#endif
+ 
+ /* Define to enable box normalise debug */
+ #undef BOX_NORMALISE_DEBUG
+@@ -1111,6 +1118,9 @@
+ box_normalise_block(struct box *block, const struct box *root, html_content *c)
+ {
+ 	unsigned ciuki_depth = 0;
++#ifdef CIUKI_NETSURF
++	ciuki_turn_slice_every(&normalise_slice_calls, 63);
++#endif
+ 	for (const struct box *p = block; p; p = p->parent)
+ 		if (++ciuki_depth > CIUKI_BOX_DEPTH) { c->ciuki_admission = CIUKI_DOC_DEPTH; ciuki_doc_report(CIUKI_DOC_DEPTH, ciuki_depth, CIUKI_BOX_DEPTH); return false; }
+ 	struct box *child;
+--- a/netsurf/content/handlers/html/dom_event.c
++++ b/netsurf/content/handlers/html/dom_event.c
+@@ -45,6 +45,9 @@
+ #include "html/form_internal.h"
+ #include "html/dom_event.h"
+ #include "html/box_special.h" /* fx-browser2-replaced */
++#ifdef CIUKI_NETSURF
++#include "framebuffer/ciuki/responsive.h" /* fx-nsresponsive round 4 */
++#endif
+ 
+ 
+ /**
+@@ -770,6 +773,14 @@
+ 
+ 	if (htmlc->jsthread != NULL)
+ 		js_event_cleanup(htmlc->jsthread, evt);
++#ifdef CIUKI_NETSURF
++	{
++		/* fx-nsresponsive round 4: the HTML parser ends every node it
++		 * inserts with this callback; every 8th is a slice point. */
++		static unsigned slice_calls;
++		ciuki_turn_slice_every(&slice_calls, 7);
++	}
++#endif
+ }
+ 
+ 
+--- a/netsurf/content/handlers/html/html.c
++++ b/netsurf/content/handlers/html/html.c
+@@ -806,9 +806,35 @@
+ 	nserror err = NSERROR_OK; /* assume its all going to be ok */
+ 	CIUKI_WORK_BEGIN(CIUKI_WORK_HTML);
+ 
++#ifdef CIUKI_NETSURF
++	/* fx-nsresponsive round 4: a chunk over 4 KiB is parsed in 2 KiB
++	 * pieces with a UI slice point (responsive.h) between them. Hubbub
++	 * appends each piece to its input stream in order (a paused parser
++	 * only buffers it), and an encoding change re-parses the whole source
++	 * received so far, this chunk included, so the remaining pieces stop
++	 * there. The first piece still holds the 1,024 bytes of the charset
++	 * prescan. */
++	dom_ret = DOM_HUBBUB_OK;
++	while (size > 0) {
++		static unsigned slice_calls;
++		unsigned int piece = size > 4096 ? 2048 : size;
++		dom_ret = dom_hubbub_parser_parse_chunk(html->parser,
++				(const uint8_t *) data, piece);
++		data += piece;
++		size -= piece;
++		if (size == 0 || (dom_ret != DOM_HUBBUB_OK &&
++				dom_ret != (DOM_HUBBUB_HUBBUB_ERR | HUBBUB_PAUSED)))
++			break;
++		ciuki_turn_slice_every(&slice_calls, 0);
++	}
++	/* the encoding change below re-parses the source from its start */
++	data = NULL;
++	size = 0;
++#else
+ 	dom_ret = dom_hubbub_parser_parse_chunk(html->parser,
+ 					      (const uint8_t *) data,
+ 					      size);
++#endif
+ 	CIUKI_WORK_END();
+ 
+ 	err = libdom_hubbub_error_to_nserror(dom_ret);
+--- a/netsurf/content/handlers/html/layout.c
++++ b/netsurf/content/handlers/html/layout.c
+@@ -129,6 +129,14 @@
+ /* Ciuki local-document admission and a monotonic long-layout rejection gate.
+  * A failed layout returns to the event pump; it never re-enters core APIs. */
+ #include "framebuffer/ciuki/budget.h"
++#include "framebuffer/ciuki/responsive.h"
++/* fx-nsresponsive round 4: the passes of layout_document after the block
++ * layout (list markers, absolute and relative positioning, pixel snapping,
++ * descendant bounding boxes) and before it (forgetting measures) walk the
++ * whole box tree without the layout clock checks; every 64th box is a UI
++ * slice point (responsive.h). */
++static unsigned layout_slice_boxes;
++#define LAYOUT_SLICE_POINT() ciuki_turn_slice_every(&layout_slice_boxes, 63)
+ #include "sdk/netsurf/port/docmem.h"
+ 
+ static void layout_minmax_block(
+@@ -4721,6 +4729,7 @@
+ {
+ 	struct box *child;
+ 
++	LAYOUT_SLICE_POINT();
+ 	layout__ordered_list_count(box);
+ 
+ 	for (child = box->children; child; child = child->next) {
+@@ -5272,6 +5281,7 @@
+ {
+ 	struct box *c;
+ 
++	LAYOUT_SLICE_POINT();
+ 	for (c = box->children; c; c = c->next) {
+ 		if ((c->type == BOX_BLOCK || c->type == BOX_TABLE ||
+ 				c->type == BOX_INLINE_BLOCK ||
+@@ -5435,6 +5445,7 @@
+ 
+ 	/* Normal children */
+ 	for (box = root->children; box; box = box->next) {
++		LAYOUT_SLICE_POINT();
+ 
+ 		if (box->type == BOX_TEXT)
+ 			continue;
+@@ -5630,6 +5641,8 @@
+ {
+ 	struct box *child;
+ 
++	LAYOUT_SLICE_POINT();
++
+ 	assert(box->width != UNKNOWN_WIDTH);
+ 	assert(box->height != AUTO);
+ 	/* assert((box->width >= 0) && (box->height >= 0)); */
+@@ -5731,6 +5744,7 @@
+ static void layout_forget_measures(struct box *box)
+ {
+ 	for (; box != NULL; box = box->next) {
++		LAYOUT_SLICE_POINT();
+ 		if (box->type == BOX_TEXT) {
+ 			box->width = UNKNOWN_WIDTH;
+ 			box->flags &= ~MEASURED;
+@@ -5787,6 +5801,8 @@
+ 	int p0x = snap_lu(bx), p0y = snap_lu(by);
+ 	int i;
+ 
++	LAYOUT_SLICE_POINT();
++
+ 	if (w == UNKNOWN_WIDTH || w == AUTO)
+ 		w = 0;
+ 	if (h == UNKNOWN_WIDTH || h == AUTO)
+--- a/netsurf/frontends/framebuffer/gui.c
++++ b/netsurf/frontends/framebuffer/gui.c
+@@ -688,6 +688,35 @@
+ 	clip.x1 = bwidget->redraw_box.x1;
+ 	clip.y1 = bwidget->redraw_box.y1;
+ 
++	/* fx-nsresponsive round 4: progressive paint. The region is painted in
++	 * bands of CIUKI_PAINT_BAND_ROWS from the top; between two bands the
++	 * slice point (responsive.h) presents the finished bands and ends the
++	 * turn when it is due, so a full first paint is several short turns
++	 * and the top of the page appears first. Each band is a clipped redraw
++	 * of the same document, so the pixels are those of one redraw. Bands
++	 * become damage only when they are presented early; the rest is the
++	 * update below. CIUKI_NETSURF_TURN_SLICES=0 paints in one call (the
++	 * negative control). */
++	int ciuki_updated_y = bwidget->redraw_box.y0;
++	if (ciuki_turn_slices_enabled() && clip.y1 - clip.y0 > CIUKI_PAINT_BAND_ROWS) {
++		struct rect band = clip;
++		while (band.y0 < clip.y1) {
++			band.y1 = band.y0 + CIUKI_PAINT_BAND_ROWS;
++			if (band.y1 > clip.y1)
++				band.y1 = clip.y1;
++			browser_window_redraw(bw,
++					x - bwidget->scrollx,
++					y - bwidget->scrolly,
++					&band, &ctx);
++			if (band.y1 < clip.y1 && ciuki_turn_paint_band_due()) {
++				nsfb_bbox_t done = { clip.x0, ciuki_updated_y, clip.x1, band.y1 };
++				nsfb_update(nsfb, &done);
++				ciuki_updated_y = band.y1;
++				ciuki_turn_paint_band();
++			}
++			band.y0 = band.y1;
++		}
++	} else
+ 	browser_window_redraw(bw,
+ 			x - bwidget->scrollx,
+ 			y - bwidget->scrolly,
+@@ -708,9 +737,16 @@
+ 		pen.stroke_colour = 0xFF0000FF;
+ 
+ 		nsfb_plot_line(nsfb, &line, &pen);
++		/* the caret may lie in a band already presented */
++		if (line.y0 < ciuki_updated_y)
++			ciuki_updated_y = line.y0 < bwidget->redraw_box.y0 ? bwidget->redraw_box.y0 : line.y0;
+ 	}
+ 
+-	nsfb_update(fbtk_get_nsfb(widget), &bwidget->redraw_box);
++	if (ciuki_updated_y < bwidget->redraw_box.y1) {
++		nsfb_bbox_t rest = bwidget->redraw_box;
++		rest.y0 = ciuki_updated_y;
++		nsfb_update(fbtk_get_nsfb(widget), &rest);
++	}
+ 
+ 	bwidget->redraw_box.y0 = bwidget->redraw_box.x0 = INT_MAX;
+ 	bwidget->redraw_box.y1 = bwidget->redraw_box.x1 = INT_MIN;
+--- a/libnsfb/src/surface/ram.c
++++ b/libnsfb/src/surface/ram.c
+@@ -9,6 +9,7 @@
+ #include <stdbool.h>
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <string.h>
+ 
+ #include "libnsfb.h"
+ #include "libnsfb_plot.h"
+@@ -43,6 +44,15 @@
+     if (fbptr == NULL) {
+         return -1;
+     }
++#ifdef CIUKI_REPLAY_BASE_H
++    /* CiukiOS fx-nsresponsive: the host twin's window is this RAM surface
++     * (build.py includes replay_base.h in the host libnsfb only). CiukiOS
++     * allocates and zeroes every page of a desktop surface when it is
++     * created (src/kernel/proc/surface.c surface_create), so the twin
++     * touches its pages here too: otherwise the first paint pays the host
++     * page faults of 2.8 MB, charged x32 by the T23 model. */
++    memset(fbptr, 0, size);
++#endif
+ 
+     nsfb->ptr = fbptr;
+     nsfb->linelen = (nsfb->width * nsfb->bpp) / 8;

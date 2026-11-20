@@ -9,6 +9,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  * Copyright 2026 CiukiOS contributors. */
 #include "internal.h"
+#include <ciuki/abi.h> /* CIUKI_SYS_GETENTROPY */
 #ifdef W32_HOST_MODEL
 #define IMPORT
 #else
@@ -166,29 +167,50 @@ int W32API GetCurrentHwProfileA(void *info) {
   w32_copy(p + 43, name, sizeof(name));
   return 1;
 }
-/* RtlGenRandom. No kernel entropy service exists yet: SplitMix64 over a
- * time-stamp-counter seed, unique per call and process, not suitable as a
- * cryptographic source. */
-static volatile uint64_t random_state;
-static uint64_t next_random(void) {
-  uint64_t s = __atomic_add_fetch(&random_state, 0x9e3779b97f4a7c15ull, __ATOMIC_RELAXED);
-  if (s == 0x9e3779b97f4a7c15ull) {
-    uint64_t seed = __builtin_ia32_rdtsc() ^ (uint64_t)(uintptr_t)&s;
-    __atomic_add_fetch(&random_state, seed, __ATOMIC_RELAXED);
-    s += seed;
-  }
-  s = (s ^ (s >> 30)) * 0xbf58476d1ce4e5b9ull;
-  s = (s ^ (s >> 27)) * 0x94d049bb133111ebull;
-  return s ^ (s >> 31);
+/* RtlGenRandom (SystemFunction036), fx-gap61 w32r4 (lead decision): the
+ * bytes come from the kernel's strong entropy service, CIUKI_SYS_GETENTROPY
+ * (91; ebx buffer, ecx at most 256 bytes, edx 0; negative errno, -EAGAIN while
+ * the pool is not seeded), the source the CryptoAPI provider already uses
+ * (third_party/wine/patches/0043, fill_random_buffer). Ported from Wine 10.0
+ * dlls/advapi32/crypt.c SystemFunction036: the request is served in chunks of
+ * the service's maximum and a failure returns FALSE with NTE_FAIL. Unlike
+ * Wine, no bytes are buffered in the process: every chunk is written by the
+ * kernel straight into the caller's buffer, so nothing is reused or left in
+ * process memory. A pool still seeding at boot (-EAGAIN) is retried for at
+ * most two seconds (the logon that starts Win32 programs already waits for
+ * the seed, so a program normally never sees it). Before, a SplitMix64
+ * generator over a TSC seed answered: predictable, not cryptographic. */
+#ifdef W32_HOST_MODEL
+int32_t w32r_entropy(void *, uint32_t); /* the host fixture's model of call 91 */
+#else
+extern uint32_t w32r_gate(uint32_t, uint32_t, uint32_t, uint32_t);
+static int32_t w32r_entropy(void *p, uint32_t n) {
+  return (int32_t)w32r_gate(CIUKI_SYS_GETENTROPY, (uint32_t)(uintptr_t)p, n, 0);
 }
+#endif
 uint8_t W32API SystemFunction036(void *buffer, uint32_t length) {
   uint8_t *p = buffer;
-  if (!p && length)
+  if (!length)
+    return 1;
+  if (!p) {
+    w32r_last_error(0x80090020u); /* NTE_FAIL */
     return 0;
+  }
+  unsigned waited = 0;
   while (length) {
-    uint64_t r = next_random();
-    for (unsigned i = 0; i < 8 && length; i++, length--)
-      *p++ = (uint8_t)(r >> (i * 8));
+    uint32_t chunk = length > 256 ? 256 : length;
+    int32_t e = w32r_entropy(p, chunk);
+    if (e == -11 /* EAGAIN */ && waited < 2000) {
+      w32r_pause();
+      waited++;
+      continue;
+    }
+    if (e) {
+      w32r_last_error(0x80090020u); /* NTE_FAIL, as Wine */
+      return 0;
+    }
+    p += chunk;
+    length -= chunk;
   }
   return 1;
 }

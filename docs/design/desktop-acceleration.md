@@ -337,6 +337,29 @@ Directive: `docs/directives/fx-deskaccel.md` (owner 2026-11-18). Report:
    window at least three quarters of the screen tall asks for page 1
    (`desk_accel_flip_wanted` 1): it flips when page 1 fits as it is, never
    in place of the wallpaper's area; otherwise it is banded as before.
+24. **WRITE/FILL replays by rows (fx-deskmotion).** On the T23 (upd12e,
+   drag-2056) the residue of a drag's present after the copy, the spin and
+   the requests is 41 ns per composed byte: swdib's per-pixel replay of
+   the WRITE records the Savage cannot run. `swdib_execute` now replays
+   WRITE and FILL by rows with the CPU present's `rep movsl`/`rep stosl`
+   writers, byte-identical to the loop. This is EXA's fallback for an
+   upload the driver does not accelerate (xorg-server 1.7.7 exaMemcpyBox).
+   The interact record gains the present split (`move_us`, `expose_us`,
+   `damage_us`, `flush_us`, `replay_kib`). Measurements and the window
+   animations built on the same costs: `docs/design/window-animations.md`.
+25. **EXA markers: the move copy overlaps the composition (fx-deskmotion2).**
+   `CIUKI_ACCEL_COPY_MARK` (18) queues the move copy and returns a marker
+   without waiting for the engine (xorg-server 1.7.7 `exa/exa.c`
+   exaMarkSync, lines 1058-1066, called after DoneCopy in
+   `exa_accel.c` exaHWCopyNtoN, line 506); `CIUKI_ACCEL_WAIT_MARKER` (19)
+   is WaitMarker (xf86-video-savage 2.3.9 `savage_exa.c` SavageEXASync,
+   lines 197-201: WaitIdleEmpty, no partial markers). The kernel waits for
+   an outstanding marker before every CPU access to the frame buffer and
+   every entry that needs the engine idle (exaWaitSync before
+   PrepareAccess, `exa.c` line 338). The desktop queues the copy first and
+   composes the exposure while the engine copies. The phase lock also
+   anticipates the scheduler's wake lateness. Model and figures:
+   `docs/design/window-animations.md` §7.
 
 ## Limits
 

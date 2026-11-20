@@ -1,0 +1,57 @@
+CiukiOS Wine 10.0: bcrypt-hash-only
+Pinned base: b073859675060c9211fcbccfd90e4e87520dc2c2
+Modified by CiukiOS, 2026-11-19. LGPL-2.1-or-later.
+BCRYPT for the reused RSAENH: the hash, HMAC, random and derivation algorithms
+that the module implements. There is no Unix library (no GnuTLS) and no
+winecrt0 unix call dispatcher (an NTDLL private export): UNIX_CALL reports
+STATUS_NOT_IMPLEMENTED, which the code already returns when Wine runs without
+the library. The digests and RtlGenRandom come from ADVCRYPT (0043), and the
+single system msvcrt.dll is linked as in 0004.
+--- a/dlls/bcrypt/Makefile.in
++++ b/dlls/bcrypt/Makefile.in
+@@ -1,12 +1,9 @@
+ MODULE    = bcrypt.dll
+-IMPORTS   = advapi32
++IMPORTS   = advcrypt msvcrt
+ IMPORTLIB = bcrypt
+-UNIXLIB   = bcrypt.so
+-UNIX_CFLAGS = $(GNUTLS_CFLAGS)
+ 
+ SOURCES = \
+ 	bcrypt_main.c \
+-	gnutls.c \
+ 	md2.c \
+ 	sha256.c \
+ 	sha512.c \
+--- a/dlls/bcrypt/bcrypt_main.c
++++ b/dlls/bcrypt/bcrypt_main.c
+@@ -35,7 +35,13 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(bcrypt);
+ 
+-#define UNIX_CALL( func, params ) WINE_UNIX_CALL( unix_ ## func, params )
++/* CiukiOS: BCRYPT has no Unix library (no GnuTLS): the hash, HMAC, random and
++ * key-derivation algorithms implemented in this module work, the symmetric and
++ * asymmetric algorithms that need it report STATUS_NOT_IMPLEMENTED as Wine does
++ * without its Unix library ("no encryption support"). */
++static const unixlib_handle_t ciuki_no_unixlib = 0;
++#define __wine_unixlib_handle ciuki_no_unixlib
++#define UNIX_CALL( func, params ) ((void)(params), STATUS_NOT_IMPLEMENTED)
+ 
+ 
+ NTSTATUS WINAPI BCryptAddContextFunction( ULONG table, const WCHAR *ctx, ULONG iface, const WCHAR *func, ULONG pos )
+@@ -2680,14 +2686,8 @@
+     {
+     case DLL_PROCESS_ATTACH:
+         DisableThreadLibraryCalls( hinst );
+-        if (!__wine_init_unix_call())
+-        {
+-            if (UNIX_CALL( process_attach, NULL)) __wine_unixlib_handle = 0;
+-        }
+         break;
+     case DLL_PROCESS_DETACH:
+-        if (reserved) break;
+-        if (__wine_unixlib_handle) UNIX_CALL( process_detach, NULL );
+         break;
+     }
+     return TRUE;

@@ -247,6 +247,14 @@ static int lease_request_fields(const uint8_t *b, struct desk_packet *p, int all
             (p->bpp!=8 && p->bpp!=16 && p->bpp!=32)))) return 0;
     return 1;
 }
+/* fx-ddraw8: an 8-bpp native mode is a valid grant. Windows 98 sets the
+ * palettised mode itself for SetDisplayMode(640,480,8) (DirectX 6 SDK,
+ * IDirectDraw::SetDisplayMode; the primary's DDPIXELFORMAT is
+ * DDPF_PALETTEINDEXED8), and the desktop's mode choice (present_abi.h)
+ * returns an exact 8-bpp mode first. Refusing it here dropped the program's
+ * whole connection: Worms Armageddon on T23 upd12f, mode 101h 640x480x8,
+ * "[user32] display phase=lease ... result=-1 error=1062" after
+ * "warning check=desktop-connection-lost". */
 static int lease_event_fields(const uint8_t *b, unsigned n, struct desk_packet *p)
 {
     if (n!=20 && n!=72) return 0;
@@ -266,7 +274,8 @@ static int lease_event_fields(const uint8_t *b, unsigned n, struct desk_packet *
             p->lease.surface.format<1 || p->lease.surface.format>4 ||
             p->lease.native_width<p->width*p->lease.scale ||
             p->lease.native_height<p->height*p->lease.scale ||
-            (p->lease.native_bpp!=16 && p->lease.native_bpp!=32) || p->result)) return 0;
+            (p->lease.native_bpp!=8 && p->lease.native_bpp!=16 && p->lease.native_bpp!=32) ||
+            p->result)) return 0;
     }
     return 1;
 }
@@ -381,7 +390,7 @@ static int v3_parse(const struct ciuki_message *m, int client,
     }
     if(p->opcode==DESK_V3_ABOUT_CLOSED)   /* fx-aboutui round 4: server to client, the token of the request it closes */
         return !client && !n && !m->fd_count && !p->window_id && !p->generation && p->request;
-    if ((!p->window_id || !p->generation) && !((p->opcode==DESK_ACCESS_SUBSCRIBE || p->opcode==DESK_ACCESS_PUBLISH || p->opcode==DESK_ACCESS_EVENT || p->opcode==DESK_INPUT_SETTINGS || p->opcode==DESK_INPUT_STATE || p->opcode==DESK_V3_RESULT || (client && p->opcode==DESK_LAUNCH)) && !p->window_id && !p->generation)) return 0;
+    if ((!p->window_id || !p->generation) && !((p->opcode==DESK_ACCESS_SUBSCRIBE || p->opcode==DESK_ACCESS_PUBLISH || p->opcode==DESK_ACCESS_EVENT || p->opcode==DESK_INPUT_SETTINGS || p->opcode==DESK_INPUT_STATE || p->opcode==DESK_REGIONAL || p->opcode==DESK_REGIONAL_CHANGED || p->opcode==DESK_HOTKEY || p->opcode==DESK_HOTKEY_PRESSED || p->opcode==DESK_V3_RESULT || (client && p->opcode==DESK_LAUNCH)) && !p->window_id && !p->generation)) return 0;
     switch (p->opcode) {
     case DESK_LAUNCH:
         /* v3 launch: byte count followed by one argument. G15B: Win32's
@@ -426,6 +435,36 @@ static int v3_parse(const struct ciuki_message *m, int client,
                 !p->window_id || p->flags!=DESK_INPUT_THREAD_LAYOUT)) ||
             ((p->flags&(DESK_INPUT_APPEARANCE|DESK_INPUT_ACCESS)) && (p->index || p->values[0]))) return 0;
         expected=n;break;
+    case DESK_REGIONAL:
+        /* fx-gap61 w32r3: field index and a 48-byte NUL-padded printable ASCII value (REG_VALUE). */
+        if (!client || n!=52 || m->fd_count || !p->request) return 0;
+        p->index=desk_get32(b);
+        if (p->index>=DESK_REGIONAL_FIELDS) return 0;
+        {   /* printable ASCII, a NUL inside the 48 bytes, zero padding after it */
+            unsigned k=0;
+            while (k<48 && b[4+k]) { if (b[4+k]<32 || b[4+k]>126) return 0; k++; }
+            if (k==48) return 0;
+            for (; k<48; k++) if (b[4+k]) return 0;
+        }
+        memcpy(p->title,b+4,48); p->title[48]=0;
+        expected=52; break;
+    case DESK_HOTKEY:
+        /* fx-gap61 w32r4: op, window, id, modifiers, virtual key, thread (protocol.h). */
+        if (!client || n!=24 || m->fd_count || !p->request) return 0;
+        p->flags=desk_get32(b); p->index=desk_get32(b+4); p->values[0]=desk_get32(b+8);
+        p->values[1]=desk_get32(b+12); p->values[2]=desk_get32(b+16); p->count=desk_get32(b+20);
+        if (p->flags>1 || (p->values[1]&~0x400fu) || !p->count || (p->flags && (!p->values[2] || p->values[2]>254)))
+            return 0;
+        expected=24; break;
+    case DESK_HOTKEY_PRESSED:
+        if (client || n!=16 || m->fd_count || p->request) return 0;
+        p->index=desk_get32(b); p->values[0]=desk_get32(b+4); p->values[1]=desk_get32(b+8); p->count=desk_get32(b+12);
+        if (!p->count || (p->values[1]&0xfff0u) || !(p->values[1]>>16) || (p->values[1]>>16)>254) return 0;
+        expected=16; break;
+    case DESK_REGIONAL_CHANGED:
+        if (client || n!=4 || m->fd_count || p->request) return 0;
+        p->index=desk_get32(b); if (p->index>=DESK_REGIONAL_FIELDS) return 0;
+        expected=4; break;
     case DESK_INPUT_STATE: {
         if(client || m->fd_count)return 0;
         unsigned values=(n==DESK_INPUT_LEGACY_VALUES*4+8 || n==DESK_INPUT_LEGACY_VALUES*4+16+DESK_APPEARANCE_PART_BYTES) ? DESK_INPUT_LEGACY_VALUES : DESK_INPUT_VALUES;
@@ -683,7 +722,7 @@ static int v3_parse(const struct ciuki_message *m, int client,
     case DESK_V3_RESULT:
         if (client || n!=8) return 0;
         p->index=desk_get32(b); p->result=(int32_t)desk_get32(b+4);
-        if ((!p->window_id && p->index!=DESK_INPUT_SETTINGS && p->index!=DESK_LAUNCH && p->index!=DESK_ACCESS_SUBSCRIBE) || !p->request || p->result>0 || p->result < -4095) return 0;
+        if ((!p->window_id && p->index!=DESK_INPUT_SETTINGS && p->index!=DESK_REGIONAL && p->index!=DESK_HOTKEY && p->index!=DESK_LAUNCH && p->index!=DESK_ACCESS_SUBSCRIBE) || !p->request || p->result>0 || p->result < -4095) return 0;
         expected=8; break;
     case DESK_V3_ACTIVATE:
         if (n!=8 && (!client && n!=12)) return 0;

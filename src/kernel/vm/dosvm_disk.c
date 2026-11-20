@@ -501,7 +501,13 @@ int dosvm_disk_open_step(struct dosvm *v, const char *base, const char **step)
         disk_gate_drop(v);
         char selected[DOS_SAVE_PATH],empty_current[DOS_SAVE_PATH];
         if (!e) {
+            uint32_t select_start=g_ticks;
             e=dos_save_store_select(&v->disk_table,root,&identity,retained_base,v,selected,empty_current);
+            /* fx-dosarea: the launch-time journal selection is bounded by
+             * metadata; a slow one names itself (T23 da2b6d17: 80 s). */
+            if (g_ticks-select_start>=250u)
+                klog("[dosvm] game-data select-slow game=%u ms=%u result=%d source=%s",
+                     v->game,(unsigned)(g_ticks-select_start),e,v->base_source ? v->base_source : "none");
             if (e==-FS_ENOENT) e=0;
             else if (!e && memcmp(identity.base,v->base_sha256,65)) e=-FS_EIO;
             if (!e && !strncmp(v->base_source,"retained-base",sizeof("retained-base"))) {

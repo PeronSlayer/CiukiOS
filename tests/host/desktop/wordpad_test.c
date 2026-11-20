@@ -1459,6 +1459,55 @@ static void test_paste_special(void)
     answer(0); assert(has_text("zz"));
     puts("PASS fx-gap61 WordPad Paste Special: formats offered, plain text versus Rich Text, bitmap, empty Clipboard, Cancel");
 }
+/* fx-gap61 axr3 (AX-2): Paste Special is dimmed when the Clipboard holds nothing to insert; Paste Link only with a Link Source. */
+static void put_link_source(const char *ansi, int empty)
+{
+    static const uint8_t file[16] = {0x03, 0x03, 0, 0, 0, 0, 0, 0, 0xc0, 0, 0, 0, 0, 0, 0, 0x46};
+    uint8_t b[256]; uint32_t n = 0, len = (uint32_t)strlen(ansi) + 1;
+    memcpy(b, file, 16); n = 16; b[n++] = 0; b[n++] = 0;                                  /* cAnti */
+    b[n++] = (uint8_t)len; b[n++] = 0; b[n++] = 0; b[n++] = 0; memcpy(b + n, ansi, len); n += len;
+    b[n++] = 0xff; b[n++] = 0xff; b[n++] = 0xad; b[n++] = 0xde; memset(b + n, 0, 24); n += 24;   /* endServer, version, reserved, no Unicode path */
+    memset(b + n, 7, 16); n += 16;                                                         /* the source object's CLSID */
+    int id = du_clip_register("Link Source");
+    cclient = 2; assert(id > 0 && !du_clip_open() && (!empty || !du_clip_empty()) && !du_clip_put((unsigned)id, b, n) && !du_clip_close()); cclient = 1;
+}
+static void test_paste_link(void)
+{
+    clip_init(&cstore); du_clip_bind(ctransport, &cstore); cclient = 1;
+    reset(); cclient = 2; assert(!du_clip_open() && !du_clip_empty() && !du_clip_close()); cclient = 1; du_clipboard_set("");
+    wp_refresh(&app);
+    assert(app.edit_items[5].id == M_PASTE && !(app.edit_items[5].flags & DU_ITEM_DISABLED));   /* Paste itself stays enabled */
+    assert(app.edit_items[6].id == M_PASTESPECIAL && (app.edit_items[6].flags & DU_ITEM_DISABLED));
+    /* Text on the Clipboard enables both; the poll follows a change made by another program. */
+    cclient = 2; assert(!du_system_clipboard_text_set("abc", 3)); cclient = 1;
+    wp_clip_poll(&app); assert(!(app.edit_items[6].flags & DU_ITEM_DISABLED));
+    cmd(M_PASTESPECIAL); assert(dialog_is(D_PASTESPECIAL) && ui.dialog.items[8].value && !ui.dialog.items[9].value && ui.dialog.items[9].disabled);   /* Paste Link dimmed */
+    ENTER; ESC; ui.dialog.kind = 0;
+    /* A Link Source alone: Paste Special opens in Paste Link mode, Paste is dimmed. */
+    reset(); app.object_operation = fake_link_operation; app.link_stamp = fake_link_stamp; link_calls = 0; object_failure = 0;
+    add_file("/Documents/chart.bmp", "BM", 2);
+    cclient = 2; assert(!du_clip_open() && !du_clip_empty() && !du_clip_close()); cclient = 1; du_clipboard_set("");
+    put_link_source("C:\\Documents\\chart.bmp", 1);
+    wp_clip_poll(&app); assert(!(app.edit_items[6].flags & DU_ITEM_DISABLED));
+    cmd(M_PASTESPECIAL);
+    assert(dialog_is(D_PASTESPECIAL) && !app.paste_special.count && ui.dialog.items[8].disabled && ui.dialog.items[9].value && !ui.dialog.items[9].disabled);
+    assert(ui.dialog.items[5].count == 1 && !strcmp(ui.dialog.items[5].items[0].text[0], "Linked File") && strstr(ui.dialog.items[7].text, "follows changes"));
+    screen("paste-link");
+    answer(0); assert(!ui.dialog.kind && link_op == WP_OBJECT_LINK && link_calls == 1 && wp_pic_at(&app.doc, 0) && wp_pic_at(&app.doc, 0)->objkind == WP_OBJ_LINK);
+    /* Text and a Link Source: both modes, switching refills the list; Paste inserts the text. */
+    reset(); app.object_operation = fake_link_operation; app.link_stamp = fake_link_stamp; link_calls = 0;
+    add_file("/Documents/chart.bmp", "BM", 2);
+    cclient = 2; assert(!du_system_clipboard_text_set("zz", 2)); cclient = 1; put_link_source("C:\\Documents\\chart.bmp", 0);
+    cmd(M_PASTESPECIAL); assert(dialog_is(D_PASTESPECIAL) && ui.dialog.items[8].value && !ui.dialog.items[9].disabled);
+    dialog_click(9); assert(ui.dialog.items[9].value && ui.dialog.items[5].count == 1 && !strcmp(ui.dialog.items[5].items[0].text[0], "Linked File"));
+    dialog_click(8); assert(ui.dialog.items[8].value && (unsigned)ui.dialog.items[5].count == app.paste_special.count && app.paste_special.count >= 1);
+    answer(0); assert(!ui.dialog.kind && link_calls == 0);
+    /* A Link Source WordPad cannot follow (a relative moniker) leaves Paste Link dimmed even though the format is there. */
+    reset(); cclient = 2; assert(!du_clip_open() && !du_clip_empty() && !du_clip_close()); cclient = 1; du_clipboard_set(""); put_link_source("relative.doc", 1);
+    cmd(M_PASTESPECIAL); assert(dialog_is(D_INFO) && strstr(ui.dialog.text, "Clipboard is empty")); ENTER;
+    du_clip_bind(NULL, NULL); clip_destroy(&cstore);
+    puts("PASS fx-gap61 WordPad Paste Link: menu follows the Clipboard, Paste Link needs a usable Link Source, switching modes, link inserted");
+}
 static void test_object_properties(void)
 {
     reset(); app.object_operation = fake_link_operation; app.link_stamp = fake_link_stamp; link_calls = 0; object_failure = 0;
@@ -1627,7 +1676,7 @@ int main(int argc, char **argv)
     test_paragraph_formatting(); test_font_dialog(); test_clipboard(); test_find_replace(); test_files(); test_large_files();
     test_changes_prompts(); test_dialogs_insert_page_menu(); test_preview(); test_ruler_and_layout_ui();
     test_undo_levels(); test_justify_ui(); test_options_units_wrap(); test_ruler_drag(); test_pictures(); test_rich_clipboard(); test_media_embedding(); test_print();
-    test_open_word_write(); test_locale_help_tips();test_object_bridge();test_registered_objects();test_links();test_recent_files();test_send();test_print_selection();test_paste_special();test_object_properties();test_toolbar_docking();test_floating_bars();
+    test_open_word_write(); test_locale_help_tips();test_object_bridge();test_registered_objects();test_links();test_recent_files();test_send();test_print_selection();test_paste_special();test_paste_link();test_object_properties();test_toolbar_docking();test_floating_bars();
     test_roundtrip_options();
     wp_detach(&app);
     puts("PASS wordpad");

@@ -336,6 +336,7 @@ typedef struct JSClass {
 
 struct JSRuntime {
     JSMallocFunctions mf;
+    unsigned ciuki_progress_count; /* CiukiOS: js_ciuki_progress */
     JSMallocState malloc_state;
     JSArenaState arena_state;
     const char *rt_info;
@@ -555,7 +556,23 @@ enum {
 
 /* must be large enough to have a negligible runtime cost and small
    enough to call the interrupt callback often. */
-#define JS_INTERRUPT_COUNTER_INIT 10000
+/* CiukiOS (README.ciuki): 2500 (upstream 10000), the interrupt handler is
+   the embedder's UI slice point. */
+#define JS_INTERRUPT_COUNTER_INIT 2500
+
+/* CiukiOS local change (README.ciuki, fx-nsresponsive round 4): the
+   embedder's progress callback, called every 256 steps of a GC pass, a
+   bytecode read, the script and JSON tokenisers and small (arena)
+   allocations. These loops call nothing else the embedder sees (small
+   blocks come from the runtime's own arenas, straight-line code makes no
+   interrupt check), so a browser could not end its UI turn inside them. NULL: no calls. The callback must not
+   use the runtime. */
+void (*js_ciuki_progress)(JSRuntime *rt);
+static inline void js_ciuki_tick(JSRuntime *rt)
+{
+    if (js_ciuki_progress && !(++rt->ciuki_progress_count & 255))
+        js_ciuki_progress(rt);
+}
 
 struct JSContext {
     JSGCObjectHeader header; /* must come first */
@@ -1804,6 +1821,7 @@ static void *js_arena_malloc(JSRuntime *rt, size_t size)
 {
     size_t total_size;
 
+    js_ciuki_tick(rt); /* CiukiOS: README.ciuki */
     if (unlikely(size == 0))
         return arena_zero_block(rt)->user_data;
     total_size = ((size + JS_ARENA_ALIGN - 1) & ~(size_t)(JS_ARENA_ALIGN - 1)) +
@@ -7372,6 +7390,7 @@ static void gc_decref_child(JSRuntime *rt, JSGCObjectHeader *p)
     }
 }
 
+
 static void gc_decref(JSRuntime *rt)
 {
     struct list_head *el, *el1;
@@ -7384,6 +7403,7 @@ static void gc_decref(JSRuntime *rt)
        tmp_obj_list */
     list_for_each_safe(el, el1, &rt->gc_obj_list) {
         p = list_entry(el, JSGCObjectHeader, link);
+        js_ciuki_tick(rt);
         assert(JS_GC_MARK(p) == 0);
         mark_children(rt, p, gc_decref_child);
         JS_GC_MARK(p) = 1;
@@ -7419,6 +7439,7 @@ static void gc_scan(JSRuntime *rt)
     /* keep the objects with a refcount > 0 and their children. */
     list_for_each(el, &rt->gc_obj_list) {
         p = list_entry(el, JSGCObjectHeader, link);
+        js_ciuki_tick(rt);
         assert(JS_REF_COUNT(p) > 0);
         JS_GC_MARK(p) = 0; /* reset the mark for the next GC call */
         mark_children(rt, p, gc_scan_incref_child);
@@ -7427,6 +7448,7 @@ static void gc_scan(JSRuntime *rt)
     /* restore the refcount of the objects to be deleted. */
     list_for_each(el, &rt->tmp_obj_list) {
         p = list_entry(el, JSGCObjectHeader, link);
+        js_ciuki_tick(rt);
         mark_children(rt, p, gc_scan_incref_child2);
     }
 }
@@ -7446,6 +7468,7 @@ static void gc_free_cycles(JSRuntime *rt)
         if (el == &rt->tmp_obj_list)
             break;
         p = list_entry(el, JSGCObjectHeader, link);
+        js_ciuki_tick(rt);
         /* Only need to free the GC object associated with JS
            values. The rest will be automatically removed because they
            must be referenced by them. */
@@ -23106,6 +23129,8 @@ static __exception int next_token(JSParseState *s)
     bool ident_has_escape;
     JSAtom atom;
 
+    js_ciuki_tick(s->ctx->rt); /* CiukiOS: README.ciuki */
+
     if (js_check_stack_overflow(s->ctx->rt, 1000)) {
         JS_ThrowStackOverflow(s->ctx);
         return -1;
@@ -23756,6 +23781,8 @@ static __exception int json_next_token(JSParseState *s)
     const uint8_t *p, *p_next;
     int c;
     JSAtom atom;
+
+    js_ciuki_tick(s->ctx->rt); /* CiukiOS: README.ciuki */
 
     if (js_check_stack_overflow(s->ctx->rt, 1000)) {
         JS_ThrowStackOverflow(s->ctx);
@@ -40428,6 +40455,8 @@ static JSValue JS_ReadObjectRec(BCReaderState *s)
     uint8_t tag;
     JSValue obj = JS_UNDEFINED;
 
+    js_ciuki_tick(ctx->rt);
+
     if (js_check_stack_overflow(ctx->rt, 0))
         return JS_ThrowStackOverflow(ctx);
 
@@ -40599,6 +40628,7 @@ static int JS_ReadObjectAtoms(BCReaderState *s)
             return s->error_state = -1;
     }
     for(i = 0; i < s->idx_to_atom_count; i++) {
+        js_ciuki_tick(s->ctx->rt);
         if (bc_get_u8(s, &type)) {
             return -1;
         }

@@ -57,7 +57,12 @@ int main(void) {
     uint32_t temp;assert(ui.ops.temporary(&binding,512,&temp));
     /* KERNEL adapters use the actual heap/selector/module objects. */
     uint32_t ka[4]={2,100,0,0},kr=0;
-    assert(ui.ops.kernel(&binding,3,ka,&kr) && kr==0x070a5f03);
+    assert(ui.ops.kernel(&binding,3,ka,&kr) && kr==0x070a6203);      /* Windows 98: 3.98, DOS 7.10 */
+    tasks[0].compat=0x00200000u;                                      /* WIN.INI [Compatibility] <module>=0x00200000 */
+    assert(ui.ops.kernel(&binding,3,ka,&kr) && kr==0x070a0a03);      /* Windows 3.10, the DOS version kept */
+    tasks[0].compat=0x00000002u;                                      /* another flag: not the version flag */
+    assert(ui.ops.kernel(&binding,3,ka,&kr) && kr==0x070a6203);
+    tasks[0].compat=0;
     assert(ui.ops.kernel(&binding,15,ka,&kr) && kr && !(kr&1));
     uint16_t allocation=(uint16_t)kr;
     ka[0]=allocation;assert(ui.ops.kernel(&binding,18,ka,&kr));

@@ -61,6 +61,7 @@ struct desk_box;
 int desk_folder_capture_meta(struct desktop *,const char *,const struct fm_meta *,struct desk_file_item *);
 int desk_folder_capture_entry(struct desktop *,unsigned,struct desk_file_item *);
 int desk_folder_capture_path(struct desktop *,const char *,struct desk_file_item *);
+int desk_folder_clip_path(struct desktop *,const char *path,int cut);   /* Start menu Cut/Copy of a file */
 void desk_folder_media_update(struct desktop *);
 const struct fm_vfs *desk_folder_storage(struct desktop *);
 int desk_folder_validate_items(struct desktop *,const struct desk_file_item *,unsigned);

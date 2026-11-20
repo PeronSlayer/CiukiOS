@@ -19,6 +19,22 @@ Host evidence for docs/directives/fx-nsresponsive.md:
 * The pointer/input latency bound is the kernel's: tests/host/
   scheduler_priorities_test.c raw_input_test (run by test_kernel_latency.py)
   replays the T23 page load with and without the raw-input reader boost.
+* LoadTurnTests (round 3, T23 da2b6d17): the "[netsurf] work", "jscache" and
+  "turn top" exit records split the longest turns by kind of work; a 790 KB
+  module batch (the 1,264 ms T23 turn) is compiled on the background worker
+  and the start page reads the prewarmed web.js; CIUKI_NETSURF_JS_CACHE=0 is
+  the negative control. JsBytecodeTests run js_bytecode_test.c (cache keys,
+  line numbers, toString, jobs, joins, budget) under ASan/UBSan.
+* Round 4 (lead decision 2026-11-19: no browser turn over 12 ms): slice
+  points in the long synchronous work (responsive.h) end the turn after
+  CIUKI_TURN_SLICE_NS; turns over CIUKI_TURN_BUDGET_NS are traced
+  (CIUKI_NETSURF_TURN_TRACE_US). SliceTests bound every turn of the start
+  page, the Wikipedia-shaped page with the 790 KB module batch and the
+  ignored Wikipedia capture, prove the painted frame identical with and
+  without slices, and use CIUKI_NETSURF_TURN_SLICES=0 (the round 3 code) as
+  the negative control. Browser area round 2: the twin touches its window
+  surface at creation as CiukiOS does (no first-paint exception), and the
+  font library, the QuickJS tokenisers and arena allocator are slice points.
 * ContextMenuTests build sdk/netsurf/port/context_menu.c with the toolkit and
   check every hit combination, keyboard and pointer interaction and rendered
   frames, in English and Italian.
@@ -35,6 +51,16 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent
 MS = 1000  # microseconds
+# fx-nsresponsive round 4 bounds (T23 model): the turn budget is 12 ms
+# (responsive.h CIUKI_TURN_BUDGET_NS). A turn ends at the first slice point
+# after CIUKI_TURN_SLICE_NS (6 ms); the longest steps left between two slice
+# points are 4-7 ms of the model (browser area round 2: a face file opened
+# during a layout, the first step of a scheduler callback). The host clock is
+# the UI thread's CPU time x32, so host noise (cache and frequency effects)
+# is magnified too: the bound allows 50 % over the budget, and the traces
+# list every turn over the budget itself.
+WORK_TURN_US = 18 * MS
+MAX_TURN_US = 18 * MS
 
 
 def load(name, path):
@@ -98,12 +124,13 @@ class TurnTests(unittest.TestCase):
         cls.out = ROOT / "build/host/netsurf-responsive"
         cls.out.mkdir(parents=True, exist_ok=True)
 
-    def run_page(self, page, folder, priority=True, width=800, height=484):
+    def run_page(self, page, folder, priority=True, width=800, height=484, slices=True):
         profile = folder / ("profile-%d" % priority)
         profile.mkdir(exist_ok=True)
         capture = folder / "page.xrgb"
         env = dict(os.environ, ASAN_OPTIONS="detect_leaks=1", UBSAN_OPTIONS="halt_on_error=1",
-                   CIUKI_NETSURF_CPU_CLOCK="1", CIUKI_NETSURF_TURN_PRIORITY="1" if priority else "0")
+                   CIUKI_NETSURF_CPU_CLOCK="1", CIUKI_NETSURF_TURN_PRIORITY="1" if priority else "0",
+                   CIUKI_NETSURF_TURN_SLICES="1" if slices else "0")
         result = subprocess.run([
             "nice", "-n", "19", self.base / "stage/Programs/netsurf", "-w", str(width), "-h", str(height),
             "--ciuki-resources=" + str(self.base / "stage/system/netsurf"), "--ciuki-clock-scale=32",
@@ -120,23 +147,20 @@ class TurnTests(unittest.TestCase):
               f"pump_max_us={fields['pump_max_us']} schedule_max_us={fields['schedule_max_us']} "
               f"input_max_us={fields['input_max_us']} redraw_max_us={fields['redraw_max_us']} "
               f"present_max_us={fields['present_max_us']} layout_max_us={layout_us} "
-              f"box_slice_max_us={fields['exit_box_slice_max_us']} lowered={fields['lowered']}", flush=True)
+              f"box_slice_max_us={fields['exit_box_slice_max_us']} slices={fields['slices']} over={fields['over']} "
+              f"span_max_us={fields['span_max_us']} lowered={fields['lowered']}", flush=True)
         self.assertGreater(int(fields["count"]), 20)
-        # Bounded slices: two 60 Hz frames (33 ms) on the T23 model, box
-        # construction 8 ms plus at most one element (budget.h).
         for phase in ("pump", "input", "present"):
             self.assertLessEqual(int(fields[phase + "_max_us"]), 33 * MS, phase)
-        self.assertLessEqual(int(fields["redraw_max_us"]), 50 * MS, "redraw")
         self.assertLessEqual(int(fields["exit_box_slice_max_us"]), 12 * MS)
-        # Every long turn is a scheduler callback (the fetch pump, input,
-        # redraw and present stay bounded above), and the longest is the
-        # layout pass with the rest of its reformat callback.
-        self.assertTrue(long_turns)
-        for turn in long_turns:
-            self.assertGreaterEqual(turn["schedule_us"], turn["us"] * 8 // 10, turn)
-        self.assertEqual(fields["phase"], "schedule")
-        self.assertGreaterEqual(int(fields["max_us"]), layout_us)
-        self.assertLessEqual(int(fields["max_us"]), layout_us * 12 // 10 + 12 * MS)
+        # fx-nsresponsive round 4: the layout pass (about 0.8 s of the model
+        # here) is sliced; the operation the held input waits for is longer
+        # than any turn (span_max_us), and no turn comes near it.
+        self.assertGreater(int(fields["slices"]), 0)
+        self.assertGreaterEqual(int(fields["span_max_us"]), layout_us)
+        self.assertLessEqual(int(fields["max_us"]), MAX_TURN_US)
+        self.assertLessEqual(int(fields["schedule_max_us"]), WORK_TURN_US)
+        self.assertLess(int(fields["max_us"]) * 10, layout_us)
 
     def test_heavy_page_turns_and_background_step(self):
         with tempfile.TemporaryDirectory(prefix="heavy-", dir=self.out) as name:
@@ -144,10 +168,18 @@ class TurnTests(unittest.TestCase):
             page = heavy_page(folder)
             fields, long_turns = self.run_page(page, folder)
             self.check_bounds(fields, long_turns, "heavy page")
+            # Negative control for the slices: the round 3 code (one turn per
+            # layout pass) fails the bound.
+            old_slices, _ = self.run_page(page, folder, slices=False)
+            print(f"heavy page, slices off (before): max_us={old_slices['max_us']} over={old_slices['over']}", flush=True)
+            self.assertEqual(int(old_slices["slices"]), 0)
+            self.assertGreater(int(old_slices["max_us"]), 10 * MAX_TURN_US)
             # The background step around every pump and scheduler phase,
             # normal again before every input wait; no refusal.
             self.assertEqual(int(fields["refused"]), 0)
-            self.assertGreaterEqual(int(fields["lowered"]), int(fields["count"]))
+            # round 4: a turn ended at a slice point goes on in the same
+            # (background) phase without a new step change
+            self.assertGreaterEqual(int(fields["lowered"]) + int(fields["slices"]), int(fields["count"]))
             self.assertEqual(fields["lowered"], fields["raised"])
             # Negative control: the code before fx-nsresponsive never leaves
             # normal (the same binary, CIUKI_NETSURF_TURN_PRIORITY=0).
@@ -178,15 +210,11 @@ class TurnTests(unittest.TestCase):
                       ("count", "long", "max_us", "phase", "pump_max_us", "redraw_max_us", "lowered")), flush=True)
                 for phase in ("pump", "input", "present"):
                     self.assertLessEqual(int(fields[phase + "_max_us"]), 33 * MS, (host, phase))
-                # Measured 2026-11-19: on these pages a full 1024x600 redraw
-                # costs 49-67 ms on the T23 model (a remaining gap of
-                # fx-nsresponsive, see its report); a long turn is a
-                # scheduler callback (layout) or that redraw, never the pump.
-                self.assertLessEqual(int(fields["redraw_max_us"]), 100 * MS, host)
-                for turn in long_turns:
-                    self.assertGreaterEqual(turn["schedule_us"] + turn["redraw_us"], turn["us"] * 8 // 10, (host, turn))
+                # Round 4: the 49-67 ms full redraws and the layout passes are
+                # sliced (paint bands, layout clock checks).
+                self.assertLessEqual(int(fields["max_us"]), MAX_TURN_US, host)
                 self.assertEqual(int(fields["refused"]), 0)
-                self.assertGreaterEqual(int(fields["lowered"]), int(fields["count"]))
+                self.assertGreaterEqual(int(fields["lowered"]) + int(fields["slices"]), int(fields["count"]))
 
 
 def wiki_page(folder):
@@ -374,6 +402,263 @@ class ScrollFrameTests(unittest.TestCase):
                 self.skipTest("ignored Wikipedia capture unavailable (build/codex/wiki)")
             kinds, layouts = self.bench(page)
             self.check("Wikipedia capture", kinds, layouts)
+
+
+def module_batch(target):
+    """A script shaped like a MediaWiki load.php module batch (mw.loader.implement
+    of many small modules); T23 da2b6d17 received one of 791 KB before the
+    1,264 ms turn."""
+    out = ["(function(){var mw=window.mw||(window.mw={loader:{impl:{},implement:function(n,f){this.impl[n]=f;}}});"]
+    i, size = 0, len(out[0])
+    while size < target:
+        body = (f'mw.loader.implement("ext.module{i}@{i * 7919 % 65536:04x}",function($,jQuery,require,module){{'
+                f'var cfg={{name:"module{i}",enabled:true,limit:{i % 97},items:["a{i}","b{i}","c{i}"]}};'
+                f'function init{i}(root){{var nodes=[];for(var k=0;k<cfg.limit;k++){{nodes.push({{id:"n"+k,text:"item "+k,'
+                f'pattern:/^module{i}-[a-z0-9]+$/i}});}}return nodes.filter(function(n){{return n.id.length>1;}});}}'
+                f'function render{i}(list){{return list.map(function(n){{return "<li>"+n.text+"</li>";}}).join("");}}'
+                f'var api{i}={{init:init{i},render:render{i},version:"1.{i}",describe:function(){{return "Module {i}: '
+                + "lorem ipsum dolor sit amet " * 6 + f'";}}}};module.exports=api{i};}});\n')
+        out.append(body)
+        size += len(body)
+        i += 1
+    out.append("})();document.title='modules '+Object.keys(mw.loader.impl).length;")
+    return "".join(out)
+
+
+def work_records(text):
+    work = re.search(r"\[netsurf\] work (.*)", text)
+    cache = re.search(r"\[netsurf\] jscache (.*)", text)
+    assert work and cache, text[-3000:]
+    top = [dict((k, int(v)) for k, v in re.findall(r"(\w+)=(\d+)", m))
+           for m in re.findall(r"\[netsurf\] turn top (.*)", text)]
+    return (dict((k, int(v)) for k, v in re.findall(r"(\w+)=(\d+)", work.group(1))),
+            dict((k, int(v)) for k, v in re.findall(r"(\w+)=(\d+)", cache.group(1))), top)
+
+
+KINDS = ("js", "html", "css", "box", "layout", "image", "tls")
+
+
+class LoadTurnTests(unittest.TestCase):
+    """Round 3 (T23 da2b6d17, Wikipedia and the start page): what a long turn ran,
+    by kind, and scripts compiled once and away from the UI thread
+    (sdk/netsurf/port/js_bytecode.h). The real host NetSurf on the T23 model
+    (UI-thread CPU time x32). Negative control: CIUKI_NETSURF_JS_CACHE=0, the same
+    binary without the cache and the background compiler."""
+
+    @classmethod
+    def setUpClass(cls):
+        load("netsurf_recipe_load", ROOT / "sdk/netsurf/build.py").build(host=True)
+        cls.base = ROOT / "build/external/netsurf-host"
+        cls.out = ROOT / "build/host/netsurf-responsive"
+        cls.out.mkdir(parents=True, exist_ok=True)
+
+    def run_url(self, url, folder, cache=True, width=1018, height=685):
+        profile = folder / ("profile-%d" % cache)
+        profile.mkdir(exist_ok=True)
+        capture = folder / "page.xrgb"
+        # "before" is the round 2 code: no script cache, no background
+        # compile and (round 4) no slices
+        env = dict(os.environ, CIUKI_NETSURF_CPU_CLOCK="1", CIUKI_NETSURF_JS_CACHE="1" if cache else "0",
+                   CIUKI_NETSURF_TURN_SLICES="1" if cache else "0")
+        result = subprocess.run([
+            "nice", "-n", "19", self.base / "stage/Programs/netsurf", "-w", str(width), "-h", str(height),
+            "--ciuki-resources=" + str(self.base / "stage/system/netsurf"), "--ciuki-clock-scale=32",
+            "--ciuki-profile=" + str(profile), "--ciuki-capture=" + str(capture), url],
+            capture_output=True, text=True, timeout=300, env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-3000:])
+        capture.unlink()
+        fields, _ = records(result.stderr)
+        work, cache_stats, top = work_records(result.stderr)
+        return fields, work, cache_stats, top
+
+    def check_split(self, fields, work, top):
+        # The kinds are exclusive parts of a turn; the top turns are the longest.
+        self.assertEqual(len(top), 4)
+        self.assertEqual(top[0]["us"], int(fields["max_us"]))
+        for turn in top:
+            self.assertLessEqual(sum(turn[k + "_us"] for k in KINDS), turn["us"] + 2 * MS, turn)
+        self.assertEqual(sorted((t["us"] for t in top), reverse=True), [t["us"] for t in top])
+        self.assertLessEqual(sum(work[k + "_us"] for k in KINDS), work["busy_us"] + 2 * MS)
+
+    def test_module_batch_compiles_in_background(self):
+        with tempfile.TemporaryDirectory(prefix="load-", dir=self.out) as name:
+            folder = Path(name)
+            page = wiki_page(folder)
+            (folder / "modules.js").write_text(module_batch(790 * 1024))
+            page.write_text(page.read_text().replace("</head>", '<script async src="modules.js"></script></head>', 1))
+            fields, work, cache, top = self.run_url(page.as_uri(), folder)
+            print("module batch: max_us=%s top_js_us=%d js_us=%d jobs_ok=%d hits=%d joins=%d job_max_ms=%d" % (
+                fields["max_us"], top[0]["js_us"], work["js_us"], cache["jobs_ok"], cache["hits"], cache["joins"],
+                cache["job_max_ms"]), flush=True)
+            self.check_split(fields, work, top)
+            # The batch and the start-up polyfill were compiled by the worker and read
+            # back by the UI thread: no turn holds the batch's compile (about 1.3 s
+            # on the T23 model, the 1,264 ms T23 turn).
+            self.assertGreaterEqual(cache["jobs_ok"], 2)
+            self.assertEqual(cache["jobs_failed"], 0)
+            self.assertGreaterEqual(cache["hits"], 2)
+            # Round 4: reading the batch's bytecode back and running it are
+            # sliced too (QuickJS interrupt handler, allocator and progress
+            # hook): no turn of the load holds more than one slice of it.
+            self.assertLessEqual(max(t["js_us"] for t in top), WORK_TURN_US)
+            self.assertLessEqual(int(fields["max_us"]), MAX_TURN_US)
+            old_fields, old_work, old_cache, old_top = self.run_url(page.as_uri(), folder, cache=False)
+            print("module batch, before: max_us=%s top_js_us=%d js_us=%d" % (
+                old_fields["max_us"], old_top[0]["js_us"], old_work["js_us"]), flush=True)
+            self.assertEqual(old_cache["jobs"] + old_cache["hits"], 0)
+            # the batch compiled in one turn: 0.87-1.3 s of the model
+            self.assertGreater(max(t["js_us"] for t in old_top), 10 * MAX_TURN_US)
+            self.assertLess(int(fields["max_us"]) * 2, int(old_fields["max_us"]))
+
+    def test_start_page_reads_prewarmed_polyfill(self):
+        with tempfile.TemporaryDirectory(prefix="start-", dir=self.out) as name:
+            folder = Path(name)
+            fields, work, cache, top = self.run_url("about:welcome", folder)
+            old_fields, old_work, _, old_top = self.run_url("about:welcome", folder, cache=False)
+            print("start page: max_us=%s js_us=%d hits=%d joins=%d; before: max_us=%s js_us=%d" % (
+                fields["max_us"], work["js_us"], cache["hits"], cache["joins"], old_fields["max_us"],
+                old_work["js_us"]), flush=True)
+            self.check_split(fields, work, top)
+            # web.js came from the start-up worker (read, or waited for), never
+            # compiled on the UI thread.
+            self.assertEqual(cache["misses"], 0)
+            self.assertGreaterEqual(cache["hits"], 1)
+            self.assertLess(work["js_us"] * 3, old_work["js_us"] * 2)
+            self.assertLess(int(fields["max_us"]) * 2, int(old_fields["max_us"]))
+            self.assertLessEqual(int(fields["max_us"]), MAX_TURN_US)
+
+
+class SliceTests(unittest.TestCase):
+    """fx-nsresponsive round 4 (lead decision 2026-11-19): no browser turn over
+    the 12 ms budget. The long synchronous work of a load (HTML and CSS
+    parsing, DOM mutation events, box normalisation, the layout pass and its
+    tree walks, QuickJS bytecode reads, script runs and collections, paints,
+    profile saves) reaches a slice point at least every few milliseconds of
+    the T23 model; there the turn ends with a channel read (on CiukiOS) and
+    the work goes on in the next turn. Every turn over the budget is traced.
+    Paint is progressive: bands of 64 rows, presented between slices.
+    Negative control: CIUKI_NETSURF_TURN_SLICES=0, the round 3 code."""
+
+    @classmethod
+    def setUpClass(cls):
+        load("netsurf_recipe_slices", ROOT / "sdk/netsurf/build.py").build(host=True)
+        cls.base = ROOT / "build/external/netsurf-host"
+        cls.out = ROOT / "build/host/netsurf-responsive"
+        cls.out.mkdir(parents=True, exist_ok=True)
+
+    def run_url(self, url, folder, slices=True, width=1018, height=685):
+        profile = folder / ("profile-s%d" % slices)
+        profile.mkdir(exist_ok=True)
+        capture = folder / "page.xrgb"
+        env = dict(os.environ, CIUKI_NETSURF_CPU_CLOCK="1", CIUKI_NETSURF_TURN_SLICES="1" if slices else "0",
+                   CIUKI_NETSURF_TURN_TRACE_US=str(12 * MS))
+        result = subprocess.run([
+            "nice", "-n", "19", self.base / "stage/Programs/netsurf", "-w", str(width), "-h", str(height),
+            "--ciuki-resources=" + str(self.base / "stage/system/netsurf"), "--ciuki-clock-scale=32",
+            "--ciuki-profile=" + str(profile), "--ciuki-capture=" + str(capture), url],
+            capture_output=True, text=True, timeout=300, env=env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-3000:])
+        pixels = capture.read_bytes()
+        capture.unlink()
+        self.assertEqual(len(pixels), width * height * 4)
+        fields, _ = records(result.stderr)
+        work, _, _ = work_records(result.stderr)
+        # the turns record is written at exit: traces after it are the host
+        # capture and the exit itself, not turns of the load
+        text = result.stderr[:result.stderr.index("[netsurf] turns ")]
+        traces = [dict((k, int(v)) for k, v in re.findall(r"(\w+)=(\d+)", m))
+                  for m in re.findall(r"\[netsurf\] turn trace (.*)", text)]
+        return fields, work, traces, hashlib.sha256(pixels).hexdigest()
+
+    def check(self, label, url, folder, identical=True):
+        fields, work, traces, digest = self.run_url(url, folder)
+        old, old_work, _, old_digest = self.run_url(url, folder, slices=False)
+        print(f"{label}: turns={fields['count']} busy_us={work['busy_us']} max_us={fields['max_us']} "
+              f"phase={fields['phase']} over={fields['over']} slices={fields['slices']} span_max_us={fields['span_max_us']} "
+              f"| slices off (before): turns={old['count']} busy_us={old_work['busy_us']} max_us={old['max_us']} "
+              f"phase={old['phase']} over={old['over']}", flush=True)
+        for turn in traces:
+            print("   over budget:", " ".join(f"{k}={v}" for k, v in turn.items() if v), flush=True)
+        # The same pixels: slices and paint bands change when, not what, is
+        # drawn. The Wikipedia capture is not deterministic run to run even
+        # with slices off (a throttled reflow sometimes lands after the
+        # capture, rows 365-668 of the right column), so it is only reported.
+        print(f"   frame {'identical' if digest == old_digest else 'different'} with slices off", flush=True)
+        if identical:
+            self.assertEqual(digest, old_digest)
+        self.assertGreater(int(fields["slices"]), 0)
+        self.assertEqual(int(old["slices"]), 0)
+        self.assertLessEqual(int(fields["max_us"]), MAX_TURN_US)
+        self.assertGreater(int(old["max_us"]), MAX_TURN_US)
+        # Every turn over the budget is traced, and none goes past the bound
+        # (browser area round 2: no exception for the first paint).
+        self.assertEqual(len(traces), int(fields["over"]))
+        for turn in traces:
+            self.assertLessEqual(turn["us"], WORK_TURN_US, turn)
+        return fields, old
+
+    def test_start_page(self):
+        with tempfile.TemporaryDirectory(prefix="slice-start-", dir=self.out) as name:
+            self.check("start page", "about:welcome", Path(name))
+
+    def test_wiki_shaped_page_with_module_batch(self):
+        with tempfile.TemporaryDirectory(prefix="slice-batch-", dir=self.out) as name:
+            folder = Path(name)
+            page = wiki_page(folder)
+            (folder / "modules.js").write_text(module_batch(790 * 1024))
+            page.write_text(page.read_text().replace("</head>", '<script async src="modules.js"></script></head>', 1))
+            self.check("wiki-shaped page + 790 KB batch", page.as_uri(), folder)
+
+    def test_wikipedia_capture(self):
+        with tempfile.TemporaryDirectory(prefix="slice-wiki-", dir=self.out) as name:
+            folder = Path(name)
+            page = capture_page(folder)
+            if page is None:
+                self.skipTest("ignored Wikipedia capture unavailable (build/codex/wiki)")
+            self.check("Wikipedia capture", page.as_uri(), folder, identical=False)
+            (folder / "modules.js").write_text(module_batch(790 * 1024))
+            page.write_text(page.read_text().replace("</head>", '<script async src="modules.js"></script></head>', 1))
+            self.check("Wikipedia capture + 790 KB batch", page.as_uri(), folder, identical=False)
+
+
+class JsBytecodeTests(unittest.TestCase):
+    """js_bytecode_test.c with duk_qjs.c and QuickJS-ng, sanitized: cache keys,
+    line numbers and Function.prototype.toString through the cache, background
+    jobs (success, syntax error, abandoned, prewarm and join) and the budget."""
+
+    def build(self):
+        out = ROOT / "build/host/netsurf-responsive/jsbc"
+        out.mkdir(parents=True, exist_ok=True)
+        q = ROOT / "third_party/quickjs-ng"
+        flags = ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
+        objs = []
+        for src in ("quickjs.c", "libregexp.c", "libunicode.c", "dtoa.c"):
+            obj = out / (src[:-2] + ".o")
+            if not obj.exists():
+                subprocess.run(["nice", "-n", "19", "clang", "-std=gnu17", *flags, "-D_GNU_SOURCE", '-DCONFIG_VERSION="0.18.0"',
+                                "-Dalloca=__builtin_alloca", "-DNO_TM_GMTOFF", "-w", "-I" + str(q), "-c", str(q / src),
+                                "-o", str(obj)], check=True)
+            objs.append(str(obj))
+        binary = out / "js_bytecode_test"
+        subprocess.run(["nice", "-n", "19", "clang", "-std=c17", *flags, "-Wall", "-Wextra", "-Werror", "-DCIUKI_JS_BYTECODE_TEST",
+                        "-I" + str(ROOT),
+                        "-I" + str(q), str(HERE / "js_bytecode_test.c"), str(ROOT / "sdk/netsurf/port/duk_qjs.c"), *objs,
+                        "-lm", "-lpthread", "-o", str(binary)], check=True)
+        return binary
+
+    def test_cache_and_worker(self):
+        binary = self.build()
+        env = dict(os.environ, ASAN_OPTIONS="detect_leaks=1", UBSAN_OPTIONS="halt_on_error=1")
+        result = subprocess.run(["nice", "-n", "19", binary], capture_output=True, text=True, timeout=300, env=env)
+        print(result.stdout, end="", flush=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-3000:])
+        # Negative control: the same binary with the cache off reads nothing back.
+        off = subprocess.run(["nice", "-n", "19", binary, "nocache"], capture_output=True, text=True, timeout=300,
+                             env=dict(env, CIUKI_NETSURF_JS_CACHE="0"))
+        print(off.stdout, end="", flush=True)
+        self.assertEqual(off.returncode, 0, off.stdout + off.stderr[-3000:])
+        miss, hit = (float(x) for x in re.search(r"miss_ms=([\d.]+) hit_ms=([\d.]+)", off.stdout).groups())
+        self.assertGreater(hit * 2, miss)
 
 
 class ContextMenuTests(unittest.TestCase):

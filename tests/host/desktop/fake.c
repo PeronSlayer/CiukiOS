@@ -13,6 +13,7 @@ int fake_block, fake_fail_map, fake_fail_present;
 int fake_closed_peer;
 struct ciuki_message fake_messages[2048];
 uint32_t fake_send_flags[2048];
+unsigned fake_notify_sends, fake_request_sends; /* fx-nsresponsive round 4 */
 int fake_destinations[2048];
 struct ciuki_rect fake_rects[64];
 int fake_present_surfaces[64];
@@ -44,7 +45,17 @@ unsigned fake_live(void)
 }
 static int fake_send(int fd, const struct ciuki_message *m, uint32_t flags)
 {
-    assert((flags & DONTWAIT) && !(flags & ~(DONTWAIT | CIUKI_CHANNEL_FOCUS | CIUKI_CHANNEL_UNFOCUS | CIUKI_CHANNEL_INPUT)));
+    assert((flags & DONTWAIT) && !(flags & ~(DONTWAIT | CIUKI_CHANNEL_FOCUS | CIUKI_CHANNEL_UNFOCUS | CIUKI_CHANNEL_INPUT |
+                                              CIUKI_CHANNEL_NOTIFY)));
+    /* fx-nsresponsive round 4: every desktop send is a notification except
+     * the four that await the program's answer (client.c desk_awaits_answer),
+     * so the compositor's poll lends its level only for those. */
+    {
+        unsigned op = m->length >= 2 ? m->data[1] : 0;
+        int request = op == DESK_QUERY_END_SESSION || op == DESK_END_SESSION || op == DESK_POWER_EVENT || op == DESK_CLOSE_REQUEST;
+        assert(!!(flags & CIUKI_CHANNEL_NOTIFY) == !request);
+        fake_notify_sends += !request; fake_request_sends += request;
+    }
     if (fd==fake_closed_peer) { raise(SIGPIPE); errno=EPIPE; return -1; }
     if (!fds[fd].live) { errno=EPIPE; return -1; }
     if (fake_block) { errno=EAGAIN; return -1; }

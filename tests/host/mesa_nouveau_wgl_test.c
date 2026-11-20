@@ -48,7 +48,7 @@ int32_t gl_host_display_frame(struct ciuki_w32_display_args *a,const void *p) { 
 static bool qualified(void *ctx,uint32_t generation) { (void)ctx;return model.qualified && generation==model.generation; }
 static void *allocate(void *ctx,size_t n) { (void)ctx;return calloc(1,n); }
 static void deallocate(void *ctx,void *p) { (void)ctx;free(p); }
-/* Test DRM driver 8: the layout a kernel nouveau owner would publish (the
+/* Test DRM driver 10: the layout a kernel nouveau owner would publish (the
  * three DRI2 buffers in the client's private VRAM extent, 64-byte pitches). */
 static int open_device(struct render3d_service *s,const struct ciuki_w32_render3d_args *a,struct ciuki_drm_info *i,void **out) {
     (void)s;

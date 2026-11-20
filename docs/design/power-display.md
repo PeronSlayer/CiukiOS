@@ -115,19 +115,99 @@ brightness, as with the Fn keys). No firmware runs in the caller.
    left to the firmware (`_DOS` bits 0-1 = 0). On loss of ownership the
    method is withdrawn without further AML (Linux's `_DOS(4)` belongs to an
    orderly unbind; CiukiOS stops ownership only on faults).
-2. **IBM ThinkPad NVRAM level** (`drivers/thinkpad_ec.c`, read only): on a
-   ThinkPad that passed the existing SMBIOS gate and runs the fx-26 NVRAM
-   watch, CMOS byte 5Eh is read at the same 10 Hz (two CMOS port accesses,
-   no EC transaction) and decoded as `thinkpad_acpi` does (bits 0-3, 8
-   levels without `_BCL`). The firmware changes the backlight itself on
-   Fn+Home/Fn+End; CiukiOS reports the level (OSD, slider position) but
-   cannot set it: Linux v6.12 sets IBM brightness only through `\UCMS`
-   AML or the EC with ACPI video present, and CiukiOS runs no AML on a
-   firmware-owned machine. No EC register 31h write is invented.
+2. **IBM ThinkPad NVRAM level** (`drivers/thinkpad_ec.c`): on a ThinkPad
+   that passed the existing SMBIOS gate and runs the fx-26 NVRAM watch,
+   NVRAM byte 5Eh (RTC CMOS index 6Ch, see fx-brightset below) is read at
+   the same 10 Hz (two CMOS port accesses, no EC transaction) and decoded as
+   `thinkpad_acpi` does (bits 0-3, 8 levels without `_BCL`). The firmware
+   changes the backlight itself on Fn+Home/Fn+End; CiukiOS reports the
+   level (OSD, slider position). Setting it is the fx-brightset `\CMOS`
+   method below, enabled only after a boot read-back proof. No EC register
+   31h write is invented.
 3. **None**: desktops and laptops without either method get no brightness
    control (the record's method is NONE; the UI hides the slider).
 4. Savage registers: the upstream DDX has no backlight control, so none is
    programmed.
+
+### ThinkPad `\CMOS` brightness without AML (fx-brightset, 2026-11-19)
+
+Owner request: the brightness slider on the trial T23 (BIOS 1AET52WW,
+firmware-owned ACPI, APM 1.2, Savage IX panel), whose log showed
+`[backlight] method=thinkpad-nvram levels=8 ... set=0 hotkeys=1` and a level
+that never changed (`level=0 ... source=initial ... changes=0`).
+
+Sources:
+- Linux v6.12 `drivers/platform/x86/thinkpad_acpi.c` (fetched from
+  git.kernel.org, tag v6.12): `TPACPI_HANDLE(cmos, root, "\\UCMS", "\\CMOS"
+  /* A3x, G4x, R32, T23, T30, X22-24, X30 */, "\\CMS")`;
+  `TP_CMOS_BRIGHTNESS_UP` 4 / `_DOWN` 5; `brightness_quirk_table` has no
+  `1A` (T23) row, so `brightness_init` selects `TPACPI_BRGHT_MODE_UCMS_STEP`;
+  `tpacpi_brightness_set_ucmsstep` reads the NVRAM level and issues one
+  `\CMOS` command per step; `tpacpi_brightness_nvram_get` masks bits 0-3
+  with `bright_maxlvl` (7).
+- Linux v6.12 `drivers/char/nvram.c` `__nvram_read_byte(i)` =
+  `CMOS_READ(NVRAM_FIRST_BYTE + i)`, `include/uapi/linux/nvram.h`
+  `NVRAM_FIRST_BYTE 14`: `thinkpad_acpi`'s NVRAM offsets 5Eh (brightness)
+  and 60h (mixer) are RTC CMOS indexes **6Ch and 6Eh**. Until fx-brightset
+  CiukiOS read CMOS 5Eh and 60h, bytes the firmware never changes, which
+  is why the brightness level stayed 0 and the fx-26 mixer watch reported
+  `nvram_changes=0 ... nvram=04` on every trial. Both reads are corrected.
+- The T23 DSDT itself: Red Hat bug 80602 attachment 89047 ("acpidmp output
+  for T23", OEM `IBM`, table `TP-1A`, revision 1100h, 41162 bytes,
+  checksum valid, SHA-256 of the extracted table
+  `0d01f3525acc5f0929faf46c686e2466e3a5c91758e966e738afabbe5396da8a`) and
+  the T30's (attachment 88962, `TP-1I`, SHA-256
+  `9e41b8bc71ad56cba20abc800c02890bf3c27a31acce3a440eb76cb64c9366fc`). Both
+  carry, byte for byte: `OperationRegion (SMI0, SystemIO, 0xB2, 1)` with
+  `APMC`; `OperationRegion (MNVS, SystemMemory, base, 0x1000)` with the
+  field `Offset (0xFC0), CMD 8, ERR 32, PAR0..PAR3 32`; `Method (SMI, 5)`
+  (Acquire MSMI; store CMD, PAR0-3; `APMC = 0xF5`; `While (ERR == 1)
+  { Sleep (100); APMC = 0xF5 }`; return PAR0); `Method (CMOS, 1) { Return
+  (SMI (2, Arg0, 0, 0, 0)) }`; `_Q14`/`_Q15` = `\CMOS (4)` / `\CMOS (5)`
+  (the Fn+Home/Fn+End EC queries). No firmware bytes are committed: the
+  host fixtures are synthetic tables built from those method encodings.
+
+Decision: CiukiOS copies that sequence without an AML interpreter
+(`drivers/thinkpad_cmos.c`, pure, host-tested), as the legacy EC binding
+(fx-3) copies the EC protocol. Gates, all required, each refusal logged
+once as `[backlight] thinkpad-cmos unavailable reason=...`:
+1. not safe mode or the hardware check boot (`safe-boot`), no
+   `tpbright=0` in BOOT.CFG (`tpbright=0`, the owner's off switch);
+2. ACPI ownership settled as firmware-owned (`acpi-owned` otherwise: AML
+   could run `\CMOS` concurrently, ACPI video owns brightness there);
+3. the machine's own DSDT carries each signature exactly once
+   (`reason=dsdt step=<apmc|mailbox|smi|cmos|q14|q15|mnvs>`), which also
+   yields the MNVS base;
+4. the 4 KiB MNVS region lies in E820 ACPI reclaim/NVS memory
+   (`mnvs-e820`) and every page is PMM-reserved (`mnvs-ram`);
+5. the boot proof: one step away from the current NVRAM level (up below 7,
+   down at 7), NVRAM must show exactly that step, then the reverse command
+   (always issued once the first completed) must restore it
+   (`[backlight] thinkpad-cmos probe ... result=proven`). Any other verdict
+   (`busy`, `no-change`, `wrong-step`, `not-restored`) keeps the method
+   read only.
+Only then `backlight_enable_set` adds `CIUKI_BACKLIGHT_CAN_SET` and logs the
+method line again with `set=1`; the desktop policy applies the stored level
+of the current power source once when CAN_SET appears
+(`pp_backlight_step`). Slider requests are handed to the EC worker, which
+steps with `\CMOS` like Linux and reads the level back
+(`[backlight] thinkpad-cmos set from= to= steps= final= ... error=`); a
+read-back mismatch is reported (`-EIO`), never assumed.
+
+Every trigger (mailbox stores, OUT B2h = F5h, ERR/PAR0 loads) runs inside
+`biosvm_firmware_exclusive`: the BIOS VM request lock, under which every
+V86 firmware call (the APM BIOS issues its own SMIs through B2h) runs
+whole, so no firmware code is between its own port writes; before the BIOS
+VM exists, interrupts are off instead. A busy SMI (`ERR == 1`) is retried
+every 100 ms as the AML does, but at most 20 times (the AML loops forever).
+Fn+Home/Fn+End stay with the firmware (SMM handles the EC query on a
+firmware-owned machine); their NVRAM changes reach the OSD and, with
+CAN_SET, are stored for the current power source as before.
+
+Risks recorded for the trial: the SMM handler is documented for the ACPI
+OS path; whether it serves function 2 with SCI_EN clear is exactly what the
+boot proof measures. The proof moves the backlight one step for about
+20 ms at boot.
 
 ### Display management
 

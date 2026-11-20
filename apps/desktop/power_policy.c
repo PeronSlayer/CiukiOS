@@ -410,9 +410,11 @@ int pp_backlight_step(struct pp_backlight_state *st, struct pp_config *c, const 
     int source = pp_source(s), result = 0, apply = 0;
     int settable = !!(b->flags & CIUKI_BACKLIGHT_CAN_SET);
     if (!st->primed) {
-        *st = (struct pp_backlight_state){1, source, b->changes, resumes};
+        *st = (struct pp_backlight_state){1, source, b->changes, resumes, settable};
         apply = 1;
     } else {
+        if (settable && !st->settable) apply = 1;   /* fx-brightset: CAN_SET proven later */
+        st->settable = settable;
         if (b->changes != st->changes) {
             st->changes = b->changes; result |= PP_BL_OSD;
             if (settable && backlight_known(b)) {

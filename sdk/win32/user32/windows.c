@@ -800,6 +800,7 @@ BOOL u32_destroy(struct u32_window *w, UINT mode) {
   u32_destroy_dependents(w, mode, 2);
   u32_rich_cleanup(h, !callbacks);
   u32_property_sheet_cleanup(h, !callbacks);
+  u32_hotkeys_cleanup(h, 0); /* fx-gap61 w32r4: a window's hot keys go with it (Wine server destroy_window) */
   u32_classic_destroy(h); /* USER-owned control/dialog/menu/caret records, also at thread exit */
   u32_window_region_free(w);
   w32_user_display_release((uintptr_t)h);

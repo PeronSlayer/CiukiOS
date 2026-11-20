@@ -1,5 +1,5 @@
-/* wab32.dll: vCard files, .wab import and named properties (NW-9, fx-gap61
- * round 3). SPDX-License-Identifier: LGPL-2.1-or-later
+/* wab32.dll: vCard files and named properties (NW-9, fx-gap61 round 3;
+ * .wab import moved to wabfile.c in round 4). SPDX-License-Identifier: LGPL-2.1-or-later
  *
  * Behaviour: Microsoft WAB reference, IWABObject::VCardCreate ("The complete
  * file name must be specified. If the file already exists, it will be
@@ -122,7 +122,9 @@ HRESULT wab_vcard_contact(const char *text, uint32_t n, struct wab_contact *w)
 }
 
 /* ---- vCard ---- */
-HRESULT wab_vcard_write(const struct wab_bag *b, const char *path)
+static char *vcard_named_lines(const char *dir, const struct wab_bag *b);
+static HRESULT vcard_named_read(const char *dir, const char *text, uint32_t n, struct wab_bag *b);
+HRESULT wab_vcard_write(const char *dir, const struct wab_bag *b, const char *path)
 {
     if (!path || !path[0]) return MAPI_E_INVALID_PARAMETER;
     struct wab_rec *r = wab_heap(sizeof(*r));
@@ -132,76 +134,31 @@ HRESULT wab_vcard_write(const struct wab_bag *b, const char *path)
     if (!hr) {
         wab_contact_from_rec(r, w);
         int e = wab_write_vcard(w, 1, &text, &n);
-        hr = e == -WAB_ENOMEM ? MAPI_E_NOT_ENOUGH_MEMORY : e ? MAPI_E_CALL_FAILED : wab_write_file(path, text, (uint32_t)n);
+        hr = e == -WAB_ENOMEM ? MAPI_E_NOT_ENOUGH_MEMORY : e ? MAPI_E_CALL_FAILED : S_OK;
     }
-    wab_heap_free(text); wab_heap_free(w); wab_heap_free(r);
+    char *named = hr ? 0 : vcard_named_lines(dir, b), *joined = 0;
+    if (named) {                                             /* the registered named properties go before END:VCARD */
+        uint32_t k = slen(named), tail = 11;
+        joined = n >= tail ? wab_heap((uint32_t)n + k + 1) : 0;
+        if (!joined) hr = MAPI_E_NOT_ENOUGH_MEMORY;
+        else {
+            wab_bytes_copy(joined, text, (uint32_t)n - tail); wab_bytes_copy(joined + n - tail, named, k);
+            wab_bytes_copy(joined + n - tail + k, text + n - tail, tail + 1); n += k;
+        }
+    }
+    if (!hr) hr = wab_write_file(path, joined ? joined : text, (uint32_t)n);
+    wab_heap_free(joined); wab_heap_free(named); wab_heap_free(text); wab_heap_free(w); wab_heap_free(r);
     return hr;
 }
-HRESULT wab_vcard_read(const char *text, uint32_t n, struct wab_bag *b)
+HRESULT wab_vcard_read(const char *dir, const char *text, uint32_t n, struct wab_bag *b)
 {
     struct wab_contact *w = wab_heap(sizeof(*w));
     struct wab_rec *r = wab_heap(sizeof(*r));
     HRESULT hr = w && r ? wab_vcard_contact(text, n, w) : MAPI_E_NOT_ENOUGH_MEMORY;
     if (!hr) hr = wab_contact_to_rec(w, r);
     if (!hr) hr = wab_rec_to_bag(r, b);
+    if (!hr) hr = vcard_named_read(dir, text, n, b);
     wab_heap_free(w); wab_heap_free(r);
-    return hr;
-}
-
-/* ---- .wab import ---- */
-struct import { struct wab_rec *list; unsigned count, cap, bad; };
-static int collect(void *ctx, const struct wab_contact *w)
-{
-    struct import *c = ctx;
-    if (c->count == c->cap) {
-        if (c->cap >= WAB_CONTACTS) { c->bad++; return 0; }
-        unsigned cap = c->cap ? c->cap * 2 : 32;
-        struct wab_rec *grown = wab_heap(cap * (uint32_t)sizeof(*grown));
-        if (!grown) return -WAB_ENOMEM;
-        wab_bytes_copy(grown, c->list, c->count * (uint32_t)sizeof(*grown));
-        wab_heap_free(c->list); c->list = grown; c->cap = cap;
-    }
-    if (wab_contact_to_rec(w, &c->list[c->count])) { c->bad++; return 0; }
-    c->count++;
-    return 0;
-}
-static int fold_equal(const char *a, const char *b)
-{
-    while (*a && (*a == *b || ((*a | 32) == (*b | 32) && (*a | 32) >= 'a' && (*a | 32) <= 'z'))) { a++; b++; }
-    return !*a && !*b;
-}
-HRESULT wab_import_binary(const char *dir, const char *data, uint32_t n, unsigned *added, unsigned *skipped)
-{
-    *added = 0; *skipped = 0;
-    if (!wab_is_binary((const unsigned char *)data, n)) return MAPI_E_INVALID_PARAMETER;
-    struct import c = {0};
-    int e = wab_read_binary((const unsigned char *)data, n, collect, &c, skipped);
-    if (e < 0) { wab_heap_free(c.list); return e == -WAB_ENOMEM ? MAPI_E_NOT_ENOUGH_MEMORY : MAPI_E_INVALID_PARAMETER; }
-    *skipped += c.bad;
-    char owner[300]; struct wab_store st = {0};
-    HRESULT hr = c.count ? wab_store_lock(dir, owner) : S_OK;
-    if (hr || !c.count) { wab_heap_free(c.list); return hr; }
-    if (!(hr = wab_store_load(dir, &st))) {
-        struct wab_rec *all = wab_heap((st.contacts + c.count) * (uint32_t)sizeof(struct wab_rec));
-        if (!all) hr = MAPI_E_NOT_ENOUGH_MEMORY;
-        else {
-            wab_bytes_copy(all, st.rec, st.contacts * (uint32_t)sizeof(struct wab_rec));
-            unsigned total = st.contacts;
-            for (unsigned i = 0; i < c.count; i++) {
-                int dup = 0;
-                for (unsigned j = 0; j < total && !dup; j++) dup = fold_equal(all[j].name, c.list[i].name) && fold_equal(all[j].email, c.list[i].email);
-                if (dup) { ++*skipped; continue; }
-                if (total >= WAB_CONTACTS) { ++*skipped; continue; }
-                all[total++] = c.list[i]; ++*added;
-            }
-            wab_heap_free(st.rec); st.rec = all; st.contacts = total;
-            if (*added) hr = wab_store_save(dir, &st, 1, 0);
-        }
-        wab_store_free(&st);
-    }
-    wab_store_unlock(dir, owner);
-    wab_heap_free(c.list);
-    if (hr) *added = 0;
     return hr;
 }
 
@@ -374,4 +331,177 @@ HRESULT wab_ids_to_names(const char *dir, SPropTagArray **tags, const WAB_GUID *
     if (made) *tags = made;
     *count = list->cValues; *out = names;
     return missing ? MAPI_W_ERRORS_RETURNED : S_OK;
+}
+
+/* ---- named properties through vCards (fx-gap61 round 4) ----
+ * Microsoft WAB reference, "Importing and Exporting Named Properties
+ * Through vCards": a program registers its property set GUID as a key under
+ * HKEY_LOCAL_MACHINE\Software\Microsoft\WAB\WAB4\NamedVCardProps, and under
+ * it each "X-..." vCard type with the property's name as the data: a DWORD
+ * for a numeric name (MNID_ID), a string for a string name (MNID_STRING).
+ * The page's example .reg file holds them as values of the GUID key; its
+ * text also describes them as subkeys named "X-..." holding the name, so a
+ * subkey's default value is read the same way. Only PT_TSTRING properties
+ * are exchanged ("At present, the engine is limited to handling only named
+ * properties of type PT_TSTRING"): VCardCreate writes "X-...:value" for each
+ * registered name the contact holds, VCardRetrieve stores each registered
+ * X- type it finds in the named property (created in names.tsv if needed). */
+extern LONG W32API RegOpenKeyExA(DWORD, const char *, DWORD, DWORD, DWORD *);
+extern LONG W32API RegEnumKeyExA(DWORD, DWORD, char *, DWORD *, DWORD *, char *, DWORD *, void *);
+extern LONG W32API RegEnumValueA(DWORD, DWORD, char *, DWORD *, DWORD *, DWORD *, void *, DWORD *);
+extern LONG W32API RegQueryValueExA(DWORD, const char *, void *, DWORD *, void *, DWORD *);
+extern LONG W32API RegCloseKey(DWORD);
+#define VPROPS_MAX 64
+#define HKLM 0x80000002u
+struct vprop { struct name name; char tag[256]; };
+/* "{25EF2AE0-2E08-11d1-9ABB-00A0C91F9C8B}" as the bytes of a GUID in memory (Data1-3 little-endian). */
+static int guid_parse(const char *s, uint8_t g[16])
+{
+    if (slen(s) != 38 || s[0] != '{' || s[37] != '}' || s[9] != '-' || s[14] != '-' || s[19] != '-' || s[24] != '-') return -1;
+    uint8_t b[16]; unsigned k = 0;
+    for (unsigned i = 1; i < 37 && k < 16; i++) {
+        if (i == 9 || i == 14 || i == 19 || i == 24) continue;
+        int hi = hexval(s[i]), lo = hexval(s[i + 1]);
+        if (hi < 0 || lo < 0) return -1;
+        b[k++] = (uint8_t)(hi << 4 | lo); i++;
+    }
+    if (k != 16) return -1;
+    g[0] = b[3]; g[1] = b[2]; g[2] = b[1]; g[3] = b[0]; g[4] = b[5]; g[5] = b[4]; g[6] = b[7]; g[7] = b[6];
+    for (unsigned i = 8; i < 16; i++) g[i] = b[i];
+    return 0;
+}
+static int fold_prefix(const char *a, const char *b) { for (; *b; a++, b++) if ((*a | 32) != (*b | 32)) return 0; return 1; }   /* ASCII letters, digits and "-" */
+static int text_clean_names(const char *s) { for (; *s; s++) if ((unsigned char)*s < 32 || *s == 127) return 0; return 1; }
+static int vtag_ok(const char *t) { if (slen(t) < 3 || (t[0] | 32) != 'x' || t[1] != '-') return 0; for (; *t; t++) if (*t <= ' ' || *t == ':' || *t == ';' || (unsigned char)*t >= 127) return 0; return 1; }
+static void vprop_add(struct vprop *out, unsigned *n, const uint8_t guid[16], const char *tag, DWORD type, const void *data, DWORD size)
+{
+    if (*n >= VPROPS_MAX || !vtag_ok(tag) || slen(tag) >= sizeof(out[0].tag)) return;
+    struct vprop *v = &out[*n];
+    for (uint32_t i = 0; i < sizeof(*v); i++) ((uint8_t *)v)[i] = 0;
+    wab_bytes_copy(v->name.guid, guid, 16); scopy(v->tag, sizeof(v->tag), tag);
+    if (type == 4 && size == 4) { v->name.kind = MNID_ID; wab_bytes_copy(&v->name.number, data, 4); }
+    else if (type == 1 && size > 1 && size <= sizeof(v->name.text) && !((const char *)data)[size - 1]) { v->name.kind = MNID_STRING; scopy(v->name.text, sizeof(v->name.text), data); if (!text_clean_names(v->name.text)) return; }
+    else return;
+    ++*n;
+}
+static unsigned vcard_props(struct vprop *out)
+{
+    unsigned n = 0; DWORD root;
+    if (RegOpenKeyExA(HKLM, "Software\\Microsoft\\WAB\\WAB4\\NamedVCardProps", 0, 0x20019 /* KEY_READ */, &root)) return 0;
+    char set[64];
+    for (DWORD i = 0; n < VPROPS_MAX; i++) {
+        DWORD len = sizeof(set); uint8_t guid[16]; DWORD key;
+        if (RegEnumKeyExA(root, i, set, &len, 0, 0, 0, 0)) break;
+        if (guid_parse(set, guid) || RegOpenKeyExA(root, set, 0, 0x20019, &key)) continue;
+        char name[256]; uint8_t data[260];
+        for (DWORD j = 0; n < VPROPS_MAX; j++) {                       /* "X-..."=dword:... or "X-..."="NAME" */
+            DWORD nlen = sizeof(name), type = 0, size = sizeof(data);
+            LONG r = RegEnumValueA(key, j, name, &nlen, 0, &type, data, &size);
+            if (r == 259 /* ERROR_NO_MORE_ITEMS */ || r == 2) break;
+            if (!r && name[0]) vprop_add(out, &n, guid, name, type, data, size);
+        }
+        for (DWORD j = 0; n < VPROPS_MAX; j++) {                       /* or subkeys named "X-..." holding the name */
+            DWORD nlen = sizeof(name), sub, type = 0, size = sizeof(data);
+            if (RegEnumKeyExA(key, j, name, &nlen, 0, 0, 0, 0)) break;
+            if (RegOpenKeyExA(key, name, 0, 0x20019, &sub)) continue;
+            if (!RegQueryValueExA(sub, "", 0, &type, data, &size)) vprop_add(out, &n, guid, name, type, data, size);
+            RegCloseKey(sub);
+        }
+        RegCloseKey(key);
+    }
+    RegCloseKey(root);
+    return n;
+}
+/* The id of a registered name in names.tsv (created under the store lock when create is set); 0 when absent. */
+static uint16_t name_id(const char *dir, const struct name *want, int create)
+{
+    MAPINAMEID m; WAB_GUID g; WCHAR *w = 0;
+    wab_bytes_copy(&g, want->guid, 16);
+    m.lpguid = &g; m.ulKind = want->kind;
+    if (want->kind == MNID_ID) m.Kind.lID = want->number;
+    else { if (!(w = wab_wdup_utf8(want->text, slen(want->text)))) return 0; m.Kind.lpwstrName = w; }
+    MAPINAMEID *list[1] = {&m}; SPropTagArray *tags = 0;
+    struct wab_mem mem = {wab_allocate_buffer, wab_allocate_more, wab_free_buffer};
+    HRESULT hr = wab_names_to_ids(dir, 1, list, create ? MAPI_CREATE : 0, &tags, &mem);
+    uint16_t id = !hr && tags && PROP_TYPE(tags->aulPropTag[0]) != PT_ERROR ? (uint16_t)PROP_ID(tags->aulPropTag[0]) : 0;
+    if (tags) wab_free_buffer(tags);
+    wab_heap_free(w);
+    return id;
+}
+static int need_qp(const char *s) { for (; *s; s++) if ((unsigned char)*s >= 127 || (unsigned char)*s < 32 || *s == '=') return 1; return 0; }
+/* The vCard lines of the registered named properties a bag holds ("X-TAG:value\r\n", quoted-printable when needed). */
+static char *vcard_named_lines(const char *dir, const struct wab_bag *b)
+{
+    struct vprop *v = wab_heap(VPROPS_MAX * (uint32_t)sizeof(*v));
+    if (!v) return 0;
+    unsigned n = dir && dir[0] ? vcard_props(v) : 0;
+    uint32_t cap = 64 + n * (256 + 3 * 1024 + 80), o = 0;
+    char *out = n ? wab_heap(cap) : 0;
+    char *value = n ? wab_heap(1024) : 0;
+    static const char HEX[] = "0123456789ABCDEF";
+    for (unsigned i = 0; out && value && i < n; i++) {
+        uint16_t id = name_id(dir, &v[i].name, 0);
+        const WCHAR *w = id ? wab_bag_wstr(b, PROP_TAG(PT_UNICODE, id)) : 0;
+        if (!w || wab_w_to_utf8(w, value, 1024) || !value[0]) continue;
+        uint32_t k = slen(v[i].tag); wab_bytes_copy(out + o, v[i].tag, k); o += k;
+        if (!need_qp(value)) { out[o++] = ':'; k = slen(value); wab_bytes_copy(out + o, value, k); o += k; }
+        else {
+            const char *p = ";CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:"; k = slen(p); wab_bytes_copy(out + o, p, k); o += k;
+            uint32_t column = slen(v[i].tag) + k;
+            for (const unsigned char *s = (const void *)value; *s; s++) {
+                if (column > 72) { out[o++] = '='; out[o++] = '\r'; out[o++] = '\n'; column = 0; }   /* soft line break */
+                if (*s >= 127 || *s < 32 || *s == '=') { out[o++] = '='; out[o++] = HEX[*s >> 4]; out[o++] = HEX[*s & 15]; column += 3; }
+                else { out[o++] = (char)*s; column++; }
+            }
+        }
+        out[o++] = '\r'; out[o++] = '\n';
+    }
+    if (out) out[o] = 0;
+    wab_heap_free(value); wab_heap_free(v);
+    if (out && !o) { wab_heap_free(out); out = 0; }
+    return out;
+}
+/* Each registered X- type of the first card into its named property. */
+static HRESULT vcard_named_read(const char *dir, const char *text, uint32_t n, struct wab_bag *b)
+{
+    struct vprop *v = wab_heap(VPROPS_MAX * (uint32_t)sizeof(*v));
+    if (!v) return MAPI_E_NOT_ENOUGH_MEMORY;
+    unsigned count = dir && dir[0] ? vcard_props(v) : 0;
+    char *value = count ? wab_heap(2048) : 0;
+    HRESULT hr = S_OK;
+    for (uint32_t at = 0; count && value && at < n && !hr;) {
+        uint32_t end = at; while (end < n && text[end] != '\n') end++;
+        uint32_t stop = end > at && text[end - 1] == '\r' ? end - 1 : end;
+        const char *line = text + at; uint32_t len = stop - at;
+        at = end < n ? end + 1 : n;
+        if (len >= 9 && (line[0] | 32) == 'e' && (line[1] | 32) == 'n' && (line[2] | 32) == 'd' && line[3] == ':') break;   /* END:VCARD */
+        uint32_t colon = 0; while (colon < len && line[colon] != ':') colon++;
+        if (colon == len) continue;
+        uint32_t name_end = 0; while (name_end < colon && line[name_end] != ';') name_end++;
+        int qp = 0;
+        for (uint32_t p = name_end; p + 16 <= colon; p++) if ((line[p] | 32) == 'q' && fold_prefix(line + p, "QUOTED-PRINTABLE")) qp = 1;
+        for (unsigned i = 0; i < count; i++) {
+            if (slen(v[i].tag) != name_end || !fold_prefix(line, v[i].tag)) continue;
+            uint32_t o = 0;
+            const char *p = line + colon + 1; uint32_t left = len - colon - 1;
+            for (;;) {                                           /* quoted-printable soft breaks continue on the next line */
+                for (uint32_t k = 0; k < left && o + 1 < 2048; k++) {
+                    if (qp && p[k] == '=' && k + 1 == left) break;                       /* soft line break */
+                    if (qp && p[k] == '=' && k + 2 < left && hexval(p[k + 1]) >= 0 && hexval(p[k + 2]) >= 0) { value[o++] = (char)(hexval(p[k + 1]) << 4 | hexval(p[k + 2])); k += 2; }
+                    else value[o++] = p[k];
+                }
+                if (!(qp && left && p[left - 1] == '=') || at >= n) break;
+                uint32_t e2 = at; while (e2 < n && text[e2] != '\n') e2++;
+                uint32_t s2 = e2 > at && text[e2 - 1] == '\r' ? e2 - 1 : e2;
+                p = text + at; left = s2 - at; at = e2 < n ? e2 + 1 : n;
+            }
+            value[o] = 0;
+            for (char *c = value; *c; c++) if ((unsigned char)*c < 32 && *c != '\n') *c = ' ';
+            uint16_t id = value[0] ? name_id(dir, &v[i].name, 1) : 0;
+            if (id) hr = wab_bag_set_utf8(b, PROP_TAG(PT_UNICODE, id), value);
+            break;
+        }
+    }
+    wab_heap_free(value); wab_heap_free(v);
+    return hr;
 }

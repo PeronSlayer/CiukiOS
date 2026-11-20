@@ -103,6 +103,12 @@ def ordinal_pins(dll):
                     pins[entry['ordinal']] = (name, '-noname' in entry['flags'])
         for name, ordinal in win98_exports.ORDINALS.get(dll, {}).items():
             pins[ordinal] = (name, dll == 'kernel32.dll')
+        # fx-gap61 g61w32r3: the frozen Windows 98 SE ordinals of USER32/GDI32/WINMM (named exports and
+        # ordinal-only slots) override Wine's NT-era numbering of the same DLL.
+        for name, ordinal in win98_exports.pins(dll).items():
+            pins[ordinal] = (name, False)
+        for ordinal in win98_exports.unnamed(dll):
+            pins[ordinal] = ('<ordinal-only #%d>' % ordinal, True)
         _PINS[dll] = pins
     return _PINS[dll]
 

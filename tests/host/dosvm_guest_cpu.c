@@ -332,6 +332,17 @@ static unsigned fpu_run(uint8_t op, uint8_t modrm, void *operand, bool flags)
     __asm__ volatile("fnsave %0\n\tfwait" : "=m"(fpu_state) :: "memory");
     return r;
 }
+/* fx-inst-win16: the x87 state belongs to a task (Windows saves it per task on a task switch: WIN87EM's
+ * __WinEm87Save/Restore); a harness that runs several tasks on this CPU gives each its 112-byte image.
+ * gcpu_fpu_save copies the current one out, gcpu_fpu_load installs one, gcpu_fpu_reset starts a fresh task
+ * with the initial state (FNINIT). */
+void gcpu_fpu_save(void *image) { memcpy(image, fpu_state, sizeof fpu_state); }
+void gcpu_fpu_load(const void *image) { memcpy(fpu_state, image, sizeof fpu_state); fpu_ready = 1; }
+void gcpu_fpu_reset(void) { fpu_ready = 0; }
+#else
+void gcpu_fpu_save(void *image) { memset(image, 0, 112); }
+void gcpu_fpu_load(const void *image) { (void)image; }
+void gcpu_fpu_reset(void) {}
 #endif
 static int fpu_insn(uint32_t lin, unsigned n, bool a32, int seg_override, uint8_t op)
 {

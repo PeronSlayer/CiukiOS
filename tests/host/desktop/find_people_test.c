@@ -12,8 +12,8 @@
 #include <sys/wait.h>
 
 static struct people_book book;
-static struct people_contact ann={"Ann Devon","ann@example.test","+1 555 0101",""};
-static struct people_contact bob={"Bob Brown","bob@example.test","555 0102",""};
+static struct people_contact ann={"Ann Devon","ann@example.test","+1 555 0101","",0};
+static struct people_contact bob={"Bob Brown","bob@example.test","555 0102","",0};
 static int rename_failure;
 int __real_rename(const char *,const char *);
 int __wrap_rename(const char *from,const char *to)
@@ -38,7 +38,7 @@ static void store(const char *directory)
     assert(!people_change(directory,&ann,&edited));
     assert(people_change(directory,&ann,NULL)<0 && errno==EAGAIN);
     /* A stale window's independent add preserves all existing records. */
-    struct people_contact third={"Zoë Example","","",""};assert(!people_change(directory,NULL,&third));
+    struct people_contact third={"Zoë Example","","","",0};assert(!people_change(directory,NULL,&third));
     assert(!people_load(directory,&book) && book.count==3 && !strcmp(book.contact[0].phone,edited.phone));
     assert(people_search(&book,"Zoë",hits)==1 && hits[0]==2);
     assert(!people_change(directory,&bob,NULL));assert(!people_change(directory,&third,NULL));
@@ -69,12 +69,29 @@ static void store(const char *directory)
       assert(!people_add_many(directory,more,3,&added,&skipped) && added==2 && skipped==1 && !people_load(directory,&book) && book.count==4); }
     const char *bad2[]={"CiukiOS Address Book 2\nAnn\ta\tb\t\n","CiukiOS Address Book 2\nAnn\ta\tb\tx=1\t\ty=2\n","CiukiOS Address Book 2\nAnn\ta\tb\tx=\x01\n"};
     for(unsigned i=0;i<sizeof(bad2)/sizeof(*bad2);i++) { write_file(path,bad2[i],strlen(bad2[i])); assert(people_load(directory,&book)<0 && errno==EINVAL); }
+    /* fx-gap61 round 4: version 3 keeps a stable entry id per contact. A version 2 file reads as
+     * ids by position; the first write stores them with next=; an edit keeps the id (after.id is
+     * ignored); a deleted id is never given again; malformed ids are refused. */
+    write_file(path,"CiukiOS Address Book 2\nAnn\ta\tb\nBob\tc\td\n",sizeof("CiukiOS Address Book 2\nAnn\ta\tb\nBob\tc\td\n")-1);
+    assert(!people_load(directory,&book) && book.count==2 && book.contact[0].id==1 && book.contact[1].id==2 && book.next_id==3);
+    { struct people_contact before=book.contact[0],after=before; strcpy(after.name,"Ann Renamed"); strcpy(after.email,"new@x"); after.id=77;
+      assert(!people_change(directory,&before,&after)); }
+    assert(!people_load(directory,&book) && book.contact[0].id==1 && !strcmp(book.contact[0].name,"Ann Renamed") && book.next_id==3);
+    { struct people_contact stale=book.contact[1]; stale.id=1; assert(people_change(directory,&stale,NULL)<0 && errno==EAGAIN); }   /* same fields, other id */
+    assert(!people_change(directory,&book.contact[1],NULL));
+    assert(!people_change(directory,NULL,&ann) && !people_load(directory,&book) && book.count==2 && book.contact[1].id==3 && book.next_id==4);
+    { FILE *f=fopen(path,"rb");char text[200]={0};assert(f && fread(text,1,sizeof(text)-1,f)>0);fclose(f);
+      assert(!strcmp(text,"CiukiOS Address Book 3 next=4\n1\tAnn Renamed\tnew@x\tb\n3\tAnn Devon\tann@example.test\t+1 555 0101\n")); }
+    const char *bad3[]={"CiukiOS Address Book 3 next=4\n1\tA\ta\tb\n1\tB\tc\td\n","CiukiOS Address Book 3 next=2\n2\tA\ta\tb\n",
+        "CiukiOS Address Book 3 next=4\n01\tA\ta\tb\n","CiukiOS Address Book 3 next=4\nA\ta\tb\n","CiukiOS Address Book 3 next=0\n",
+        "CiukiOS Address Book 3 next=4294967297\n","CiukiOS Address Book 3\n"};
+    for(unsigned i=0;i<sizeof(bad3)/sizeof(*bad3);i++) { write_file(path,bad3[i],strlen(bad3[i])); assert(people_load(directory,&book)<0 && errno==EINVAL && !book.count); }
     const char nul[]="CiukiOS Address Book 1\nAnn\ta\tb\n\0hidden";
     write_file(path,nul,sizeof(nul)-1);assert(people_load(directory,&book)<0 && errno==EINVAL);
     assert(!unlink(path));
     /* Bounds, including maximum-sized valid fields and full book. */
     struct people_contact maximum;
-    memset(&maximum,'x',sizeof(maximum));maximum.name[95]=maximum.email[159]=maximum.phone[63]=maximum.extra[PEOPLE_EXTRA-1]=0;
+    memset(&maximum,'x',sizeof(maximum));maximum.name[95]=maximum.email[159]=maximum.phone[63]=maximum.extra[PEOPLE_EXTRA-1]=0;maximum.id=0;  /* any id: an original without one matches by its fields */
     assert(!people_change(directory,NULL,&maximum));
     for(unsigned i=1;i<PEOPLE_CONTACTS;i++) {
         struct people_contact c={0};snprintf(c.name,sizeof(c.name),"Person %u",i);

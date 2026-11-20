@@ -5,8 +5,11 @@ KERNEL32 sources with the same argument bytes, so the guest loader binds it."""
 from pathlib import Path
 import re
 import subprocess
+import sys
 import unittest
 ROOT = Path(__file__).resolve().parents[3]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 FLAGS = ['--target=i686-pc-windows-msvc', '-march=pentiumpro', '-ffreestanding', '-fno-builtin',
          '-fno-stack-protector', '-fno-omit-frame-pointer', '-mno-sse', '-mno-sse2', '-mno-mmx',
          '-O1', '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'sdk/win32/include'),
@@ -24,27 +27,22 @@ class W32CoreProbe(unittest.TestCase):
             nm = subprocess.run(['llvm-nm', '--defined-only', str(obj)], check=True,
                                 capture_output=True, text=True).stdout
             exported.update({n: int(b) for n, b in re.findall(r'\bT _([A-Za-z_][A-Za-z0-9_]*)@(\d+)\s*$', nm, re.M)})
-        probe = out / 'w32core_probe.obj'
-        subprocess.run(['clang', *FLAGS, '-c', str(ROOT / 'tests/host/win32/fixtures/w32core_probe.c'),
-                        '-o', str(probe)], check=True)
-        nm = subprocess.run(['llvm-nm', '--undefined-only', str(probe)], check=True,
-                            capture_output=True, text=True).stdout
-        imports = {n: int(b) for n, b in re.findall(r'U __imp__([A-Za-z_][A-Za-z0-9_]*)@(\d+)', nm)}
-        imports.update({n: int(b) for n, b in re.findall(r'U _([A-Za-z_][A-Za-z0-9_]*)@(\d+)', nm)})
+        # The image fixture builder (scripts/win32/w32core_fixture.py, staged by builtins.py as
+        # /System/Win32/Fixtures/w32core.exe for the area self-test check w32.core) builds the probe.
+        from scripts.win32 import w32core_fixture
+        image, imports, advapi = w32core_fixture.build(out)
         self.assertTrue({'ReadConsoleOutputW', 'ScrollConsoleScreenBufferW', 'CreateConsoleScreenBuffer',
                          'SetConsoleActiveScreenBuffer', 'EnumDateFormatsA', 'GetCalendarInfoA',
                          'EnumSystemCodePagesA', 'BuildCommDCBA', 'SetTimeZoneInformation',
                          'PurgeComm', 'WaitCommEvent', 'SetCommMask'} <= imports.keys(), imports)
+        # fx-gap61 g61w32r3 (W32-2): the CryptoAPI imports are ADVAPI32's (forwarded to ADVCRYPT.DLL by the
+        # facade); their argument bytes are the pinned Wine advapi32.spec widths (stub_signatures).
+        from scripts.win32 import stub_signatures
+        self.assertTrue({'CryptAcquireContextA', 'CryptCreateHash', 'CryptGenRandom'} <= advapi.keys(), advapi)
+        for name, width in advapi.items():
+            self.assertEqual(sum(stub_signatures.signature('advapi32.dll', name)['widths']), width, name)
         for name, width in imports.items():
             self.assertEqual(exported.get(name), width, name)
-        definition = out / 'w32core-kernel32.def'
-        definition.write_text('LIBRARY kernel32.dll\nEXPORTS\n' + ''.join(f' {n}@{w}\n' for n, w in sorted(imports.items())))
-        library = out / 'w32core-kernel32.lib'
-        subprocess.run(['llvm-dlltool', '-m', 'i386', '-k', '-d', str(definition), '-l', str(library)], check=True)
-        image = out / 'W32CORE.EXE'
-        subprocess.run(['lld-link', '/machine:x86', '/entry:w32core_probe@0', '/subsystem:console,4.0',
-                        '/osversion:4.0', '/nodefaultlib', '/safeseh:no', '/timestamp:0', '/incremental:no',
-                        '/out:' + str(image), str(probe), str(library)], check=True)
         raw = image.read_bytes()
         pe = int.from_bytes(raw[60:64], 'little')
         self.assertEqual(int.from_bytes(raw[pe + 24 + 68:pe + 24 + 70], 'little'), 3)  # console

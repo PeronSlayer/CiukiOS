@@ -145,6 +145,10 @@ int w16ui_export_call(struct w16ui *c, const struct w16ui_export *entry, uint32_
     if (ok && value && (equal(entry->name,"DestroyWindow") || equal(entry->name,"DestroyMenu") ||
         equal(entry->name,"DeleteDC") || equal(entry->name,"DeleteObject") || equal(entry->name,"DestroyIcon") || equal(entry->name,"DestroyCursor")))
         ok = w16ui_forget(c,handle_kind(entry->arguments[0]),(uint16_t)original[0]);
+    /* fx-inst-win16: a device context from GetDC is invalid after ReleaseDC (Windows 3.1 SDK; Wine 10.0
+     * user.exe16 ReleaseDC16 releases the 16-bit handle with the DC), so its guest index can be recycled (core.c). */
+    if (ok && value && equal(entry->name,"ReleaseDC") && argc == 2)
+        ok = w16ui_forget(c,handle_kind(entry->arguments[1]),(uint16_t)original[1]);
     if (ok && result) *result = kind ? guest_handle :
         entry->result == 's' || entry->result == 'w' || entry->result == 'b' ? (uint16_t)value : (uint32_t)value;
     w16ui_cancel(c,&scope);

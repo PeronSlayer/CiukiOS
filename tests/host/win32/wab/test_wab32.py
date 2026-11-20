@@ -70,9 +70,10 @@ class AddressBookApiTests(unittest.TestCase):
             for step in ('duplicate: MAPI_E_COLLISION', 'row: Wab Client Fixture', 'resolved: wab.fixture@example.com',
                          'group: 1 member', 'one-off: ok', 'deleted: contact and group'):
                 self.assertIn(step, out)
-            # the client removed what it added: both files keep only their headers
-            self.assertEqual((book / 'contacts.tsv').read_bytes(), b'CiukiOS Address Book 2\n')
-            self.assertEqual((book / 'groups.tsv').read_bytes(), b'CiukiOS Address Book Groups 1\n')
+            # the client removed what it added: both files keep only their headers, and the
+            # next entry ids stay past the deleted ones (an id is never given again)
+            self.assertEqual((book / 'contacts.tsv').read_bytes(), b'CiukiOS Address Book 3 next=2\n')
+            self.assertEqual((book / 'groups.tsv').read_bytes(), b'CiukiOS Address Book Groups 2 next=2\n')
             self.assertIn('PASS native write', self.run_tool(temp, peer, 'write', book))
             out = self.run_tool(temp, model, 'api', book)
             for line in ('PASS native store through wab32', 'PASS duplicate checks, replace, object changed, size limit, deleted ids',
@@ -109,15 +110,21 @@ class AddressBookApiTests(unittest.TestCase):
             book = Path(temp) / 'root' / BOOK
             out = self.run_tool(temp, model, 'dialogs')
             for line in ('PASS named properties', 'PASS NewEntry and Details property sheets', 'PASS VCardCreate and VCardRetrieve',
-                         'PASS VCardDisplay', 'PASS Address (Select Recipients', 'PASS Find People', 'PASS Import (.wab by name',
-                         'PASS WAB_PARAM .wab file seeds the program\'s store once', 'PASS wab32 dialogs'):
+                         'PASS vCard named properties', 'PASS VCardDisplay', 'PASS Address (Select Recipients', 'PASS NetMeeting and Digital IDs tabs',
+                         'PASS LDAPUrl', 'PASS Find People', 'PASS Import (.wab by name',
+                         'PASS WAB_PARAM .wab file read and written back', 'PASS wab32 dialogs'):
                 self.assertIn(line, out)
             contacts = (book / 'contacts.tsv').read_text(encoding='utf-8')
             # the named values are stored with the contact, the id map beside the book
             self.assertIn('\tx8000=Volpino\tl8001=-7', contacts)
+            # fx-gap61 round 4: Dlg Tester's NetMeeting servers and Digital ID beside the store, under its entry id
+            entries = sorted(p.name for p in (book / 'entries').iterdir())
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(sorted(p.name for p in (book / 'entries' / entries[0]).iterdir()), ['1.cer', 'conf.tsv', 'ids.tsv'])
             names = (book / 'names.tsv').read_text(encoding='utf-8').splitlines()
             self.assertEqual(names, ['CiukiOS Address Book Names 1', '8000\t78563412bc9af0de0102030405060708\ts\tCiukiBreed',
-                                     '8001\t78563412bc9af0de0102030405060708\ti\t4660'])
+                                     '8001\t78563412bc9af0de0102030405060708\ti\t4660',
+                                     '8002\t78563412bc9af0de0102030405060708\ts\tCiukiColor'])   # created by a vCard's X- type
             native = self.run_tool(temp, peer, 'read', book)
             for entry in ('C|Dlg Tester|dlg.alt@example.org||first=Dlg|last=Tester|company=Kennel|emails=dlg@example.com|notes=Edited\nTwice\n',
                           'C|Inner|inner@example.com||first=Inner\n', 'C|Stream Person|stream@example.com|+39 333 1|first=Stream|last=Person|mobile=+39 333 1\n',
@@ -126,9 +133,35 @@ class AddressBookApiTests(unittest.TestCase):
                 self.assertIn(entry, native)
             self.assertEqual(native.count('C|Card Person|'), 1)
             self.assertEqual(native.count('C|Wab Import One|'), 1)
-            self.assertNotIn('Imported List', native)
+            # fx-gap61 round 4: the .wab file's distribution list became a group, once
+            self.assertIn('G|Imported List|Outside <outside@list.example>|Wab Import One <one@import.example>\n', native)
+            self.assertEqual(native.count('G|Imported List|'), 1)
             self.assertFalse((book / '.profile-lock').exists())
             print('\n'.join(l for l in out.splitlines() if l.startswith('PASS')))
+
+    def test_stable_entry_ids(self):
+        """fx-gap61 round 4 (lead decision 2): an entry id never changes on
+        edit. A version 2 contacts file and a version 1 groups file read
+        with ids by position (the one-time migration), are stored as
+        versions 3 and 2 by the first write, and keep their entry ids
+        through wab32 edits and native (Find People, Mail) edits."""
+        with work() as temp:
+            model, peer = self.build(temp)
+            book = Path(temp) / 'root' / BOOK
+            book.mkdir(parents=True)
+            (book / 'contacts.tsv').write_bytes(b'CiukiOS Address Book 2\nAnn Old\tann@example.com\t\nBob Old\tbob@example.com\t\tfirst=Bob\n')
+            (book / 'groups.tsv').write_bytes(b'CiukiOS Address Book Groups 1\nOld Group\tann@example.com\n')
+            out = self.run_tool(temp, model, 'ids')
+            self.assertIn('PASS stable entry ids', out)
+            ids = dict(line.split() for line in out.splitlines() if line.startswith(('ann ', 'group ')))
+            self.assertEqual((book / 'contacts.tsv').read_text(encoding='utf-8'),
+                             'CiukiOS Address Book 3 next=4\n1\tAnn New\tann.new@example.com\t\temails=ann@example.com\n3\tCara Third\t\t\n')
+            self.assertEqual((book / 'groups.tsv').read_text(encoding='utf-8'),
+                             'CiukiOS Address Book Groups 2 next=2\n1\tNew Group\tann@example.com\n')
+            self.assertIn('PASS native rename', self.run_tool(temp, peer, 'rename', book))
+            self.assertTrue((book / 'contacts.tsv').read_text(encoding='utf-8').startswith(
+                'CiukiOS Address Book 3 next=4\n1\tAnn Native\tann.native@example.com\t\temails=ann@example.com\n'))
+            self.assertIn('PASS entry ids kept across native edits', self.run_tool(temp, model, 'ids-after', ids['ann'], ids['group']))
 
     def test_pe_exports_and_client_binding(self):
         """wab32.dll exports mingw-w64's wab32.def names (stdcall bodies),

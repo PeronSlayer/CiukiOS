@@ -65,17 +65,31 @@ void w32_deliver(struct proc_thread *t, struct trap_frame *tf, const struct ciuk
     tf->gs = tf->ds = tf->es = SEL_UDATA;
 }
 
+/* w32crash: NtRaiseException takes the CONTEXT's named parts over the live
+ * state, sanitized (never refused). Out of line: the state stays off the
+ * w32_syscall frame. */
+__attribute__((noinline)) void w32_raise(struct proc_thread *t, struct trap_frame *tf,
+                                         const struct ciuki_w32_exception *e, const struct ciuki_w32_context *user)
+{
+    struct ciuki_w32_context state;
+    w32_context_capture(&state, tf); fpu_w32_export(t->task, &state);
+    w32_context_apply(&state, user, g_cpu_fxsr, fpu_mxcsr_mask());
+    w32_deliver(t, tf, e, &state);
+}
 bool w32_continue(struct proc_thread *t, struct trap_frame *tf, struct ciuki_w32_context *c)
 {
     struct w32_delivery *d = t->w32_delivery;
-    if (!w32_context_validate(c, t->process->memory, g_cpu_fxsr, fpu_mxcsr_mask()))
-        crash(t, tf, W32_STATUS_INVALID_PARAMETER);
     /* RtlUnwind/NtContinue may restore a context outside a CPU exception.
-     * User ntdll enforces SEH dispositions/noncontinuability; the kernel owns
-     * selector/EFLAGS/address/FPU validation, including on a plain unwind. */
+     * User ntdll enforces SEH dispositions/noncontinuability; the kernel
+     * applies the parts the CONTEXT names over the live state and forces
+     * selectors/EFLAGS/FPU reserved fields, including on a plain unwind
+     * (w32crash: never a refusal, as Windows' NtContinue). */
+    struct ciuki_w32_context state;
+    w32_context_capture(&state, tf); fpu_w32_export(t->task, &state);
+    w32_context_apply(&state, c, g_cpu_fxsr, fpu_mxcsr_mask());
     if(d){t->w32_delivery = d->next; kfree(d);}
-    fpu_w32_import(t->task, c);
-    w32_context_restore(tf, c);
+    fpu_w32_import(t->task, &state);
+    w32_context_restore(tf, &state);
     return true;
 }
 

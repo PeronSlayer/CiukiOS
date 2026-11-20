@@ -58,7 +58,7 @@ int lgn_state_encode(const struct lgn_state *s, void *v, size_t n)
 {
     /* sec-user-04: mode ENROLL, messages 8..10, flag OVERRIDE; fx-bc-st2: message 11. */
     if (!s || !v || n!=LGN_UI_STATE_BYTES || s->mode<LGN_MODE_STARTING || s->mode>LGN_MODE_ENROLL ||
-        s->message>LGN_MSG_RO_LAST || s->error>0 || s->progress>100 ||
+        s->message>LGN_MSG_LAST || s->error>0 || s->progress>100 ||
         (s->progress && s->message!=LGN_MSG_RO_SCANNING) ||
         (s->flags&~(255u|LGN_STATE_REFUSED_MASK|LGN_STATE_SCANDISK|LGN_STATE_REPAIR)) || !padded(s->owner_name,32)) return -EINVAL;
     uint8_t *p=v; memset(p,0,n);

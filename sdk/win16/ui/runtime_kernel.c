@@ -28,7 +28,10 @@ int w16ui_runtime_kernel(void *opaque,unsigned ordinal,const uint32_t *a,uint32_
     *out=0;if(c->dying)return w16ui_fail(c,6,"win16-group-dying");
     uint16_t owner=b->current?b->current->handle:0;
     switch(ordinal) {
-    case 3:*out=b->get_version?b->get_version:W16_VERSION_GETVERSION;return 1;
+    /* Windows 98: 3.98 and DOS 7.10; a module marked in WIN.INI [Compatibility] with
+     * 0x00200000 (read when its task was made) sees 3.10 (Resource Kit ch. 25). */
+    case 3:*out=b->get_version?b->get_version:(b->current && (b->current->compat&W16_COMPAT_WINVER31))?
+        ((W16_VERSION_GETVERSION&0xffff0000u)|W16_VERSION_WIN31):W16_VERSION_GETVERSION;return 1;
     case 36:*out=b->current?b->current->handle:0;return 1;
     case 37:*out=b->current?b->current->psp:0;return 1;
     case 132:*out=W16_WINFLAGS;return 1;

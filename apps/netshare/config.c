@@ -159,10 +159,14 @@ int ns_save(const char *path,struct ns_config *c)
         if (fd>=0) {
             const uint8_t *p=(const void *)disk;size_t done=0;
             while (done<sizeof(*c)) { ssize_t n=write(fd,p+done,sizeof(*c)-done);if (n<=0) { if (n<0 && errno==EINTR) continue;e=n<0 ? errno : EIO;break; }done+=(size_t)n; }
-            if (!e && fsync(fd)) e=errno;
+            /* fx-sessionr2: write-behind, like Windows 98's lazily flushed
+             * registry. The storage writer publishes the temporary file's
+             * data before its directory entry and orders the rename
+             * (docs/design/vfs-storage-contract.md "Publication groups", C2
+             * ordering), so a crash leaves the old or the new record, never
+             * a torn one; only the latest change may be lost. */
             if (close(fd) && !e) e=errno;
             if (!e && rename(temp,path)) e=errno;
-            if (!e && ns_durable(path)) e=errno;
             if (!e) ns_secrets_prune(c);
         }
         if (disk) { ns_wipe(disk,sizeof(*disk));free(disk); }

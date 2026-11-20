@@ -61,6 +61,30 @@ int main(void) {
      * without its engine) is the same record. */
     record_count=0;host_record("D:\\Install\\install.exe","win16-stub-exit",0,1);
     assert(record_count==1 && !strcmp(records[0],"win16-stop check=win16-stub-exit:0:is5 module=D:\\Install\\install.exe"));
+    /* fx-wormsinst: an exception inside the host (trial machine upd12a:
+     * c0000005 at host offset 0x2d254 while the stub's first 16-bit calls
+     * ran). An IS5 stub whose engine is not started takes the bootstrap; the
+     * record names the offset; after the engine started, or for another
+     * program, only the record is written and the normal report follows. */
+    static struct native_host fake;
+    struct w32_context context={0};context.Eip=0x42d254u;
+    struct w32_exception exception={.ExceptionCode=0xc0000005u};
+    struct w32_exception_pointers pointers={&exception,&context};
+    crash_state.path="D:\\Install\\install.exe";crash_state.tail="-SMS";crash_state.is5=1;crash_state.host=&fake;crash_state.entered=0;
+    trace(0,"KERNEL",23,"LockSegment");
+    record_count=0;creates=waits=closes=0;exit_code=0xffffffffu;
+    if(!setjmp(exited))host_exception(&pointers);
+    assert(record_count==2 && creates==1 && exit_code==0x2a);
+    assert(!strcmp(records[0],"win16-stop check=win16-exception:184916:is5 module=D:\\Install\\install.exe"));
+    assert(!strcmp(records[1],"is5 check=win16-exception:184916:last-KERNEL.23 module=D:\\Install\\install.exe"));
+    assert(!strcmp(created_command,"\"D:\\Install\\install.exe\" -SMS"));
+    crash_state.entered=0;fake.launches=1;record_count=0;creates=0;
+    assert(host_exception(&pointers)==0 && record_count==1 && !creates);
+    crash_state.entered=0;fake.launches=0;crash_state.is5=0;record_count=0;
+    assert(host_exception(&pointers)==0 && record_count==1 && !creates);
+    assert(!strcmp(records[0],"win16-stop check=win16-exception:184916 module=D:\\Install\\install.exe"));
+    exception.ExceptionCode=0xc000001du;crash_state.entered=0;record_count=0;
+    assert(host_exception(&pointers)==0 && !strcmp(records[0],"win16-stop check=win16-exception-code:3221225501 module=D:\\Install\\install.exe"));
     puts("PASS win16 host stop records step and error for every program; IS5 stubs keep the bootstrap fallback");
     return 0;
 }

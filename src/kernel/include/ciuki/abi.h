@@ -233,6 +233,24 @@ _Static_assert(sizeof(struct ciuki_ppp_data)==1040, "PPP serial data ABI");
 #define COM_IMMEDIATE  0x434f0109u /* struct ciuki_com_immediate: one byte ahead of the output queue */
 #define COM_SET_EVENTS 0x434f010au /* struct ciuki_com_event: mask; clears history, ends a wait with 0 */
 #define COM_WAIT_EVENT 0x434f010bu /* struct ciuki_com_event: waits for a masked event, returns events and epoch */
+/* fx-gap61 w32r3: the special characters of the Win32 DCB (serial.sys
+ * IOCTL_SERIAL_SET_CHARS / _GET_CHARS). The event character raises EV_RXFLAG
+ * when received; XON/XOFF are stored and returned (no software flow control). */
+#define COM_SET_CHARS  0x434f010cu /* struct ciuki_com_chars; writers only */
+#define COM_GET_CHARS  0x434f010du /* struct ciuki_com_chars */
+/* fx-gap61 w32r4: overlapped COM ReadFile/WriteFile (Win32 file service only).
+ * COM_TRANSFER moves at most CIUKI_COM_QUEUE bytes and waits at most
+ * timeout_ms (<= 60000) while nothing can move; KERNEL32 keeps the COMMTIMEOUTS
+ * clock. With CIUKI_COM_TRANSFER_EPOCHS a PurgeComm abort of this direction
+ * since `abort` fails it (ERROR_OPERATION_ABORTED) and a COM_CANCEL since
+ * `cancel` ends it (ERROR_CANCELLED) before or during the wait, with nothing
+ * moved; both epochs are returned. bytes 0 only returns the epochs.
+ * COM_CANCEL (struct ciuki_com_purge, flags 0) ends every COM_TRANSFER and
+ * COM_WAIT_EVENT wait of the lease once (CancelIo, CloseHandle). */
+#define COM_TRANSFER   0x434f010eu /* struct ciuki_com_transfer; read or write access by direction */
+#define COM_CANCEL     0x434f010fu /* struct ciuki_com_purge with flags 0 */
+#define CIUKI_COM_TRANSFER_WRITE 1u
+#define CIUKI_COM_TRANSFER_EPOCHS 2u
 #define CIUKI_COM_PURGE_TXABORT 1u
 #define CIUKI_COM_PURGE_RXABORT 2u
 #define CIUKI_COM_PURGE_TXCLEAR 4u
@@ -356,9 +374,31 @@ struct ciuki_com_event {
     uint32_t timeout_ms;
     uint32_t epoch;
 };
+struct ciuki_com_chars {
+    uint32_t version;
+    uint32_t size;
+    uint32_t event_char;
+    uint32_t xon_char;
+    uint32_t xoff_char;
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct ciuki_com_chars) == 24, "COM chars v1");
 _Static_assert(sizeof(struct ciuki_com_purge) == 16, "COM purge v1");
 _Static_assert(sizeof(struct ciuki_com_immediate) == 16, "COM immediate v1");
 _Static_assert(sizeof(struct ciuki_com_event) == 24, "COM event v1");
+struct ciuki_com_transfer {
+    uint32_t version;
+    uint32_t size;
+    uint32_t flags;
+    uint32_t buffer;
+    uint32_t bytes;
+    uint32_t timeout_ms;
+    uint32_t abort;
+    uint32_t cancel;
+    uint32_t result;
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct ciuki_com_transfer) == 40, "COM transfer v1");
 
 /* f1-114: exclusive parallel-port ABI; peripheral-driver-coverage.md. */
 #define CIUKI_LPT_VERSION 1u
@@ -733,6 +773,49 @@ struct ciuki_npipe_args {
     uint32_t state;
     uint32_t cancel; /* READ/WRITE/LISTEN: nonzero = generation to abort on; out: current */
 };
+/* fx-gap61 w32r3: Win32 mailslots (\\.\mailslot\NAME), call 105
+ * (docs/validation/fx-gap61-w32r3-kobj.md). Version 1, 60 bytes; `name` is the
+ * UTF-8 name after the \\.\mailslot\ prefix (backslash separators), compared
+ * without ASCII case. The server (reading) end and every client (writing) end
+ * are ordinary descriptors (dup, inherit, close, read, write, poll); a client
+ * write is one message, a server read returns exactly one message. Errors are
+ * -errno; the Win32 mapping is kernel32's. */
+#define CIUKI_MAILSLOT_VERSION 1u
+#define CIUKI_MAILSLOT_NAME_MAX 256u
+#define CIUKI_MAILSLOT_MESSAGE_MAX 65536u /* larger messages are refused (EINVAL) */
+#define CIUKI_MAILSLOT_QUEUE_MAX 256u     /* queued messages of one mailslot (ENOSPC beyond) */
+#define CIUKI_MAILSLOT_PAGES_MAX 64u      /* queued bytes of one mailslot, in 4 KiB pages */
+#define CIUKI_MAILSLOTS_MAX 64u           /* mailslot names in the system */
+#define CIUKI_MAILSLOT_NO_MESSAGE 0xffffffffu   /* MAILSLOT_NO_MESSAGE: next_size of an empty queue */
+#define CIUKI_MAILSLOT_WAIT_FOREVER 0xffffffffu /* MAILSLOT_WAIT_FOREVER: timeout never expires */
+enum ciuki_mailslot_action {
+    CIUKI_MAILSLOT_CREATE = 1,      /* name, max_message, timeout -> fd (server end) */
+    CIUKI_MAILSLOT_OPEN = 2,        /* name -> fd (client end, write only) */
+    CIUKI_MAILSLOT_READ = 3,        /* server fd: buffer/bytes -> result (one message; EMSGSIZE: stays queued) */
+    CIUKI_MAILSLOT_WRITE = 4,       /* client fd: buffer/bytes -> result (one message) */
+    CIUKI_MAILSLOT_INFO = 5,        /* server fd -> max_message, timeout, next_size, count */
+    CIUKI_MAILSLOT_SET_TIMEOUT = 6, /* server fd: timeout */
+    CIUKI_MAILSLOT_CANCEL = 7       /* server fd: ends blocked reads (ECANCELED) */
+};
+#define CIUKI_MAILSLOT_CLOEXEC 1u  /* CREATE/OPEN: the descriptor is not inherited */
+#define CIUKI_MAILSLOT_NOWAIT 2u   /* READ: do not wait (EAGAIN when empty) */
+struct ciuki_mailslot_args {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    int32_t fd;
+    uint32_t name;
+    uint32_t name_bytes;
+    uint32_t mode;
+    uint32_t max_message; /* CREATE in, INFO out; 0 = no limit (up to CIUKI_MAILSLOT_MESSAGE_MAX) */
+    uint32_t timeout;     /* CREATE/SET_TIMEOUT in, INFO out: read timeout in ms */
+    uint32_t buffer;
+    uint32_t bytes;
+    uint32_t result;      /* READ/WRITE: bytes moved */
+    uint32_t next_size;   /* INFO out: size of the next message, or NO_MESSAGE */
+    uint32_t count;       /* INFO out: messages waiting */
+    uint32_t cancel;      /* READ in: generation to abort on (0 = none); out: current */
+};
 #define CIUKI_INPUT_QUEUE_MAX 256
 #define CIUKI_INPUT_READ_MAX 64
 #define CIUKI_ARGV_MAX 256
@@ -779,6 +862,13 @@ struct ciuki_npipe_args {
  * create no reverse dependency. Unprivileged; does not alter the payload.
  * Framed services/readiness channels reject it (their boundary is explicit). */
 #define CIUKI_CHANNEL_REPLY 16u
+/* fx-nsresponsive round 4: one-way notification (input, configure, frame
+ * and present acknowledgements of the desktop): delivery creates no request
+ * credit, so the sender's later read or poll wait lends its priority to the
+ * receiver only for requests that expect a reply. Received like an unmarked
+ * message. Unprivileged (it can only decline a donation); not with
+ * CIUKI_CHANNEL_REPLY; framed services/readiness channels reject it. */
+#define CIUKI_CHANNEL_NOTIFY 32u
 #define CIUKI_INPUT_KEY 1
 #define CIUKI_INPUT_TEXT 2
 #define CIUKI_INPUT_MOTION 3
@@ -1056,6 +1146,10 @@ enum ciuki_syscall {
     CIUKI_SYS_SURFACE_REOPEN = 103,
     /* fx-threadprio: native process/thread priority; see CIUKI_PRIORITY_*. */
     CIUKI_SYS_PRIORITY = 104,
+    /* fx-gap61 w32r3: Win32 mailslots; ebx = struct ciuki_mailslot_args *.
+     * Directory change notifications need no syscall: they are W32_F_WATCH
+     * of the Win32 file service over the VFS watch registry (vfs.h). */
+    CIUKI_SYS_MAILSLOT = 105,
 };
 /* fx-threadprio: native priorities, syscall 104 (CIUKI_SYS_PRIORITY):
  * ebx=operation (GET/SET), ecx=scope, edx=id, esi=encoding, edi=SET value;
@@ -4128,6 +4222,28 @@ enum { CIUKI_ACCEL_QUERY, CIUKI_ACCEL_COPY, CIUKI_ACCEL_FILL,
 #define CIUKI_ACCEL_REFRESH 17u
 #define CIUKI_REFRESH_PERIOD 0u
 #define CIUKI_REFRESH_LINES 1u
+/* fx-deskmotion2: EXA's marker model (xorg-server 1.7.7 exa/exa.h MarkSync/
+ * WaitMarker; exa.c exaMarkSync/exaWaitSync), so the caller's CPU work
+ * overlaps the engine's copy instead of waiting for it after every request.
+ * CIUKI_ACCEL_COPY_MARK is CIUKI_ACCEL_COPY (same rectangle, colour and
+ * cache-epoch rules) that returns once the engine has the copy queued:
+ * a marker > 0 (exaMarkSync), or 0 when the copy completed before the
+ * return (no engine copy: the CPU did it). Until the marker has been waited
+ * for, every CPU access to the frame buffer through the kernel waits first
+ * (fbdev, batch admission), as EXA's exaWaitSync before PrepareAccess.
+ * CIUKI_ACCEL_QUERY sets CIUKI_ACCEL_CAP_MARKERS (beside bit 0 rectangles
+ * and bit 1 cursor) when the driver queues copies this way; otherwise, and
+ * on kernels before it (-EINVAL), use CIUKI_ACCEL_COPY. */
+#define CIUKI_ACCEL_COPY_MARK 18u
+#define CIUKI_ACCEL_CAP_MARKERS 4u
+/* fx-deskmotion2: wait until the engine has completed every request queued
+ * before marker `colour` (EXA WaitMarker; the Savage driver waits for the
+ * engine idle and its queue empty, xf86-video-savage 2.3.9 savage_exa.c
+ * SavageEXASync -> WaitIdleEmpty). Returns the microseconds waited (>= 0);
+ * a marker already passed returns 0 at once; -EINVAL for a marker never
+ * returned. An engine that does not finish within the driver's bounded wait
+ * is quarantined as for every synchronous request (-EIO). */
+#define CIUKI_ACCEL_WAIT_MARKER 19u
 #define CIUKI_BATCH_VERSION 1u
 #define CIUKI_BATCH_MAGIC 826426435u
 #define CIUKI_BATCH_MAX_BYTES 1048576u

@@ -119,7 +119,7 @@ BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int
    * fx-os-help: a NULL window is only the authenticated Help broker request;
    * its result is matched by the connection request token, with both IDs zero. */
   if ((!w && op!=DESK_LAUNCH && op!=DESK_ACCESS_SUBSCRIBE && op!=DESK_ACCESS_PUBLISH) ||
-      (w && ((!w->wire && op!=DESK_INPUT_SETTINGS) ||
+      (w && ((!w->wire && op!=DESK_INPUT_SETTINGS && op!=DESK_REGIONAL && op!=DESK_HOTKEY) ||
       (w->wire && !w->generation) || (w->closing && op != DESK_CLOSE))) ||
       !u32_connect())
     return 0;
@@ -129,7 +129,14 @@ BOOL u32_wire_token(struct u32_window *w, UINT op, const void *data, UINT n, int
    * this token's definitive reply, pumping and dropping USER between waits.
    * Only an answered transient refusal can be retried. */
   BOOL lease = op == DESK_V3_LEASE;
-  BOOL mode_wait = lease || op == DESK_V3_ACTIVATE;
+  /* fx-gap61 w32r4: only an activation (focused != 0) can revoke another
+   * owner's full-screen lease (fx-hlmode), so only it waits for the
+   * definitive answer. A deactivation (SetActiveWindow(0), sent by
+   * DestroyWindow and by SetParent of an active top-level window) grants
+   * nothing to this caller and uses the ordinary bounded two-second wait:
+   * Windows never lets DestroyWindow block on the activation of another
+   * window (riched20 richole stalled here in DestroyWindow). */
+  BOOL mode_wait = lease || (op == DESK_V3_ACTIVATE && (!data || n < 4 || desk_get32(data) != 0));
   HWND hwnd = w ? w->handle : 0;
   DWORD wire = w ? w->wire : 0, generation = w ? w->generation : 0;
   UINT retries = 0;
@@ -147,6 +154,11 @@ retry:
   struct request request = {requests, token, w ? w->wire : 0, w ? w->generation : 0, u32_tid(), 0, 0};
   requests = &request;
   DWORD start = u32_ticks();
+  /* win16fix: a thread inside a USER call takes no mouse input while it waits
+   * for the desktop (mouse_held below); the events stay queued in order. */
+  struct u32_thread *waiter = u32_existing_thread(u32_tid());
+  if (waiter)
+    waiter->request_wait++;
   while (!request.done && !u32_desktop.disconnected && !u32_exiting &&
          (!mode_wait || (u32_window(hwnd) == w && w->wire == wire &&
                      w->generation == generation && !w->closing)) &&
@@ -158,6 +170,8 @@ retry:
       u32_resume(saved);
     }
   }
+  if (waiter && waiter->request_wait)
+    waiter->request_wait--;
   struct request **at = &requests;
   while (*at && *at != &request)
     at = &(*at)->next;
@@ -499,10 +513,30 @@ static struct u32_window *event_window(const struct desk_packet *p)
       return &u32_windows[i];
   return 0;
 }
+/* win16fix: mouse input reaches a thread only where it retrieves messages,
+ * never inside a USER call it is still making. Turning a mouse packet into a
+ * message hit-tests the window under the pointer with WM_NCHITTEST (input.c
+ * point_transparent), a synchronous call of the window procedure; done from
+ * the wait of a desktop request (SetCursor, SetWindowPos, ...) it entered the
+ * procedure again from inside its own DefWindowProc, one nested level per
+ * queued mouse event. On the trial machine (upd12f worms-2214.log) a burst of
+ * pointer motion over the 16-bit InstallShield stub's LgoBitmapCls window
+ * nested 20 such levels and ended the Win16 group. Windows hit-tests when the
+ * receiving thread retrieves the hardware message (Wine 10.0 dlls/win32u/
+ * message.c peek_message -> process_hardware_message -> process_mouse_message
+ * -> window_from_point, which sends WM_NCHITTEST), and a thread blocked in a
+ * call receives only sent messages. While u32_thread.request_wait is set the
+ * thread's mouse packets wait in its pending queue, in arrival order, for
+ * the next pump after the call; every other event is unchanged. */
+static BOOL mouse_held(const struct desk_packet *p, const struct u32_thread *t) {
+  return t && t->request_wait && (p->opcode == DESK_MOTION || p->opcode == DESK_BUTTON);
+}
 static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
   if (p->opcode==DESK_ACCESS_EVENT) { u32_winevent_receive(p->access_event); return; }
   if (p->opcode==DESK_V3_SHELL_READY) return; /* restore completes before TaskbarCreated */
   if(p->opcode==DESK_V3_CONTRAST) { u32_contrast_load(p->flags,p->index,1); return; }
+  if(p->opcode==DESK_REGIONAL_CHANGED) { u32_regional_changed(); return; }
+  if(p->opcode==DESK_HOTKEY_PRESSED) { u32_hotkey_pressed(p); return; } /* fx-gap61 w32r4 */
   if(p->opcode==DESK_V3_ABOUT_CLOSED) { about_closed_event(p->request); return; }
   if(p->opcode==DESK_INPUT_STATE) {
     BOOL changed=0;
@@ -565,7 +599,19 @@ static void event_dispatch(const struct desk_packet *p, BOOL deferred) {
    * retain FIFO order behind creation and previously deferred input. */
   struct u32_thread *t = u32_thread_for(w->tid);
   if (w->tid != u32_tid() || (p->opcode != DESK_PING &&
-      (w->creating || (!deferred && t && t->events)))) {
+      (w->creating || (!deferred && t && t->events) || mouse_held(p, t)))) {
+    /* win16fix: held pointer motion is coalesced with a held motion of the
+     * same window at the queue's tail, as Windows keeps one WM_MOUSEMOVE: a
+     * long wait cannot fill the 256-event queue with motion. */
+    if (t && w->tid == u32_tid() && mouse_held(p, t) && p->opcode == DESK_MOTION &&
+        p->event.type == CIUKI_INPUT_MOTION && t->events_tail &&
+        t->events_tail->packet.opcode == DESK_MOTION &&
+        t->events_tail->packet.event.type == CIUKI_INPUT_MOTION &&
+        t->events_tail->packet.window_id == p->window_id &&
+        t->events_tail->packet.generation == p->generation) {
+      t->events_tail->packet = *p;
+      return;
+    }
     if (!t || t->event_count >= 256) {
       u32_event_release(p);
       u32_fail(1816);
@@ -698,6 +744,7 @@ static void deferred_drain(struct u32_thread *t) {
     struct u32_pending_event *e = t->events;
     struct u32_window *w = event_window(&e->packet);
     if (w && w->creating) break;
+    if (mouse_held(&e->packet, t)) break;   /* win16fix: after the request */
     t->events = e->next;
     if (!t->events)
       t->events_tail = 0;

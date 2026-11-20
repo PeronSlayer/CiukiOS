@@ -54,7 +54,7 @@ void ui_kernel_fonts_changed(void);
 void ui_kernel_idle_begin(uint32_t);
 unsigned ui_kernel_idle_end(uint64_t *);
 DWORD W32API WaitForInputIdle(HANDLE, DWORD);
-static DWORD errors[3];
+static DWORD errors[5];
 DWORD W32API GetLastError(void) { return errors[ui_kernel_current()]; }
 void W32API SetLastError(DWORD n) { errors[ui_kernel_current()] = n; if (n && getenv("CIUKI_USER_ERRTRACE")) fprintf(stderr, "LASTERROR %u\n", n); }
 DWORD W32API GetCurrentThreadId(void) { return ui_kernel_tid(); }
@@ -91,6 +91,9 @@ BOOL host_appearance_flush(void *h) {
 #include "../../../../assets/cursors/hourglass.h"
 static const unsigned char *cursor_fixture;
 static DWORD cursor_fixture_bytes;
+/* fx-ddraw8: a .BMP file read through CreateFileA/ReadFile with a position. */
+static const unsigned char *bmp_fixture;
+static DWORD bmp_fixture_bytes, bmp_fixture_at;
 static int g18_snapshot_fds[8];
 static unsigned g18_snapshot_closes,g18_snapshot_maps,g18_snapshot_unmaps;
 static int g18_snapshot(const char *);
@@ -101,6 +104,7 @@ HANDLE W32API CreateFileA(const char *name, DWORD access, DWORD share,
   uintptr_t app_result;if(host_app_file && host_app_file(1,(uintptr_t)name,access,creation,0,&app_result))return (HANDLE)app_result;
   message_file_requests++; CHECK(!message_drive_held);
   if(cursor_fixture && !strcmp(name,"a.ani")) return (HANDLE)0x733;
+  if(bmp_fixture && !strcmp(name,"Graphics\\Background Stuff\\stars.bmp")) { bmp_fixture_at=0; return (HANDLE)0x734; }
   if(g23_files_enabled && !strcmp(name,g23_dos)) return (HANDLE)0x731;
   if(g23_files_enabled && !strcmp(name,g23_dos_temp)) {
     if(creation!=1 || g23_temporary) {SetLastError(183);return K32_INVALID;}
@@ -129,6 +133,10 @@ BOOL W32API ReadFile(HANDLE h, void *data, DWORD bytes, DWORD *count,
   if(cursor_fixture && (uintptr_t)h==0x733) {
     DWORD n=cursor_fixture_bytes<bytes ? cursor_fixture_bytes : bytes;
     w32_copy(data,cursor_fixture,n); *count=n; return 1;
+  }
+  if(bmp_fixture && (uintptr_t)h==0x734) {
+    DWORD left=bmp_fixture_bytes-bmp_fixture_at, n=left<bytes ? left : bytes;
+    w32_copy(data,bmp_fixture+bmp_fixture_at,n); bmp_fixture_at+=n; *count=n; return 1;
   }
   if(g23_files_enabled && (uintptr_t)h==0x731) {
     DWORD n=(DWORD)strlen(g23_config); if(n>bytes)n=bytes;w32_copy(data,g23_config,n);*count=n;return 1;
@@ -528,6 +536,14 @@ static void (*desk_reply_hook)(const struct ciuki_message *sent, BOOL after_resu
 static UINT about_close_after, about_polls_left, about_requests, about_closes;
 static DWORD about_token;
 static BOOL about_never;
+/* fx-gap61 w32r4: the desktop leaves a deactivation (DESK_V3_ACTIVATE with
+ * focused 0) unanswered, as in the riched20 richole stall. A held answer is
+ * delivered after deactivate_late_ms so that a wrong unbounded wait ends
+ * with a failed check instead of hanging the fixture. */
+static BOOL deactivate_silent;
+static UINT deactivate_held;
+static DWORD deactivate_token, deactivate_wire, deactivate_generation, deactivate_since;
+static const DWORD deactivate_late_ms = 10000;
 static UINT about_drop_after;   /* with about_never: the connection ends after this many empty polls */
 /* fx-hlplay round 4: the desktop granted a 16-bit lease on a 5:5:5 mode. */
 static BOOL lease_555;
@@ -709,6 +725,13 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
                   flags ? desk_get32(sent->data + 24) : 200,
                   flags ? desk_get32(sent->data + 28) : 8);
     }
+    if (deactivate_silent && sent->data[1] == DESK_V3_ACTIVATE && !desk_get32(sent->data + 16) &&
+        !deactivate_token) {
+      deactivate_held++; deactivate_token = desk_get32(sent->data + 4);
+      deactivate_wire = desk_get32(sent->data + 8); deactivate_generation = desk_get32(sent->data + 12);
+      deactivate_since = GetTickCount();
+      return 0;
+    }
     if (sent->data[0] == 3 && desk_get32(sent->data + 4)) {
       CHECK(in_tail - in_head < 256);
       struct ciuki_message *reply = &incoming[in_tail++ % 256];
@@ -740,6 +763,13 @@ DWORD w32r_gate(DWORD call, DWORD a, DWORD b, DWORD c) {
   }
   if (call == CIUKI_SYS_CHANNEL_RECV) {
     if(lease_hold_until && (int32_t)(GetTickCount()-lease_hold_until)<0)return (DWORD)-11;
+    if (deactivate_token && GetTickCount() - deactivate_since >= deactivate_late_ms) {
+      CHECK(in_tail - in_head < 256);
+      struct ciuki_message *late = &incoming[in_tail++ % 256];
+      desk_v3_message(late, DESK_V3_RESULT, 8, deactivate_token, deactivate_wire, deactivate_generation);
+      desk_put32(late->data + 16, DESK_V3_ACTIVATE); desk_put32(late->data + 20, 0);
+      deactivate_token = 0;
+    }
     lease_hold_until=0;
     if (in_head == in_tail && about_drop_after && !--about_drop_after)
       u32_desktop.disconnected = 1;
@@ -1088,6 +1118,21 @@ void ui_fixture_input(HWND window, UINT scancode, UINT ch) {
   if (scancode) input_event(w, CIUKI_INPUT_KEY, scancode, 1);
   if (ch) input_event(w, CIUKI_INPUT_TEXT, ch, 0);
   if (scancode) input_event(w, CIUKI_INPUT_KEY, scancode, 0);
+}
+/* win16fix: the operator's mouse resting/moving over a program window: one
+ * motion event (surface coordinates x, y) for the topmost visible enabled
+ * top-level window, or for `window`, as the desktop sends DESK_MOTION. */
+void ui_fixture_motion(HWND window, int x, int y);
+void ui_fixture_motion(HWND window, int x, int y) {
+  struct u32_window *w = window ? u32_window(window) : 0;
+  for (UINT i = 0; !window && i < U32_WINDOWS; i++) {
+    struct u32_window *c = &u32_windows[i];
+    if (c->handle && !c->parent && (c->style & 0x10000000u) && !(c->style & 0x08000000u) && (!w || c->z > w->z))
+      w = c;
+  }
+  if (!w || in_tail - in_head > 250) return;
+  UINT data[10] = {0, 0, 0, CIUKI_INPUT_MOTION, 0, 0, 0, (UINT)x, (UINT)y, 0};
+  event(w, DESK_MOTION, data, 10);
 }
 static void g12_input_event(struct u32_window *w,UINT type,UINT code,UINT value)
 {
@@ -4561,6 +4606,8 @@ static void hl_menu_run(BOOL x555) {
   discard();
   lease_555 = hl_x555 = 0;
 }
+#include "ownerdraw_menu_test.inc"
+#include "redraw_order_test.inc"
 static void test_hl_primary_surface(void) {
   if (!host_gdi_proc)
     return; /* tests/host/win32/input reuses this harness without gdi32 */
@@ -4574,6 +4621,8 @@ static void test_hl_primary_surface(void) {
   hl_primary_run(16, 1); /* fx-hlplay round 4: a 5:5:5 mode leases XRGB1555 */
   hl_menu_run(0); /* fx-hlmenu: child windows of the primary window */
   hl_menu_run(1);
+  test_ownerdraw_menu(); /* area3d round 2 */
+  test_redraw_order(); /* hlmenu2 */
   puts("TRACE fx-hlmenu: the launcher's child windows (an owner-drawn button blitted from an 8-bit "
        "bitmap, a SetDIBitsToDevice title animation) reach the leased screen at their own offsets");
   /* The fx-hlfix presenter sequence (grace frame, logo frames, dialog,
@@ -5149,15 +5198,28 @@ static void test_g23_appearance(void) {
   CHECK(SystemParametersInfoA(38,0,&enabled,0) && enabled);
   CHECK(SystemParametersInfoA(74,0,&enabled,0) && enabled);
   CHECK(SystemParametersInfoA(0x1002,0,&enabled,0) && enabled);
+  /* fx-deskmotion: SPI_GETANIMATION reads Effects' window animation (on by
+   * default, AP_NO_WINDOW_ANIMATION off); cbSize must be 8. */
+  uint8_t anim[8]={0}; w32_put32(anim,8);
+  CHECK(SystemParametersInfoA(72,8,anim,0) && w32_u32(anim+4)==1);
+  w32_put32(anim,12); CHECK(!SystemParametersInfoA(72,12,anim,0) && GetLastError()==87);
   /* The fixture refuses disk writes: failed shared setters retain the value. */
   CHECK(!SystemParametersInfoA(37,0,0,1));
   CHECK(SystemParametersInfoA(38,0,&enabled,0) && enabled);
+  w32_put32(anim,8); w32_put32(anim+4,0); CHECK(!SystemParametersInfoA(73,8,anim,1));
+  CHECK(SystemParametersInfoA(72,8,anim,0) && w32_u32(anim+4)==1);
   w32_put32(ncm,339); CHECK(!SystemParametersInfoA(42,339,ncm,0) && GetLastError()==87);
 #ifndef U32_TEST_EXTERNAL_MODULES
   g23_files_enabled=1; strcpy(g23_config,"keyboard=it\nfuture_key=kept\n");
   CHECK(SystemParametersInfoA(37,0,0,1));
   CHECK(strstr(g23_config,"future_key=kept\n") && strstr(g23_config,"appearance="));
   CHECK(SystemParametersInfoA(38,0,&enabled,0) && !enabled);
+  /* fx-deskmotion: SPI_SETANIMATION writes the same appearance record. */
+  w32_put32(anim,8); w32_put32(anim+4,0); CHECK(SystemParametersInfoA(73,8,anim,1));
+  CHECK(strstr(g23_config,"appearance=") && SystemParametersInfoA(72,8,anim,0) && w32_u32(anim+4)==0);
+  CHECK(SystemParametersInfoA(0x1002,0,&enabled,0) && enabled);   /* menus keep their own bit */
+  w32_put32(anim+4,1); CHECK(SystemParametersInfoA(73,8,anim,1));
+  CHECK(SystemParametersInfoA(72,8,anim,0) && w32_u32(anim+4)==1);
   /* A long profile containing saved cursor paths survives a Win32
    * appearance write; the former 32 KiB ceiling refused this profile. */
   memset(g23_config,'#',36000); g23_config[36000]='\n';
@@ -5689,6 +5751,43 @@ static void test_draw_icon(void) {
   printf("TRACE DrawIconEx DI_NORMAL DI_IMAGE DI_MASK flicker-free brush, "
          "flag validation\n");
 }
+/* g61w32r3 gate: CreateIconIndirect/CreateIcon accept a colour bitmap of any
+ * size (Wine comctl32 tab.c test_removeimage and every ImageList make 16x16
+ * icons); USER resamples to its 32x32 store. A 16x16 icon whose left half is
+ * red/opaque and right half green/transparent must draw as the 32x32 one
+ * of test_draw_icon does. It failed with ERROR_CALL_NOT_IMPLEMENTED (120)
+ * for every size other than 32x32. */
+static void test_draw_icon_small(void) {
+  uint32_t color[16 * 16];
+  uint8_t mask[16 * 2];
+  for (UINT i = 0; i < 16 * 16; i++)
+    color[i] = i % 16 < 8 ? 0xff0000 : 0x00ff00;
+  memset(mask, 0, sizeof(mask));
+  for (UINT y = 0; y < 8; y++)
+    mask[y * 2] = mask[y * 2 + 1] = 0xff;
+  DWORD cb = host_color(16, 16, color), mb = host_mono(16, 16, mask);
+  CHECK(cb && mb);
+  ICONINFO info = {1, 0, 0, (HANDLE)(uintptr_t)mb, (HANDLE)(uintptr_t)cb};
+  SetLastError(0);
+  HICON icon = CreateIconIndirect(&info);
+  CHECK(icon && GetLastError() == 0);
+  icon_case(icon, 0, 3, 0x0000ff,
+            (const uint32_t[4]){0xff00ff, 0x00ffff, 0xff0000, 0x00ff00});
+  CHECK(DestroyIcon(icon));
+  /* A mask of another width is still refused, as is a missing colour image. */
+  DWORD wide = host_mono(32, 16, (const uint8_t[16 * 4]){0});
+  ICONINFO bad = {1, 0, 0, (HANDLE)(uintptr_t)wide, (HANDLE)(uintptr_t)cb};
+  SetLastError(0);
+  CHECK(!CreateIconIndirect(&bad) && GetLastError() == 120);
+  /* A cursor hot spot must lie inside the colour bitmap's own size. */
+  ICONINFO far_hot = {0, 16, 0, (HANDLE)(uintptr_t)mb, (HANDLE)(uintptr_t)cb};
+  SetLastError(0);
+  CHECK(!CreateIconIndirect(&far_hot) && GetLastError() == 120);
+  host_gdi_delete(wide);
+  host_gdi_delete(cb);
+  host_gdi_delete(mb);
+  printf("TRACE CreateIconIndirect 16x16 colour bitmap resampled to the 32x32 icon\n");
+}
 static BOOL take(UINT message, HWND source) {
   MSG m;
   BOOL found = 0;
@@ -5903,6 +6002,7 @@ static void test_production_gdi(void) {
   test_metaview_bridge();
 #endif
   test_draw_icon();
+  test_draw_icon_small();
   test_legacy_icon();
   test_palette();
   dd_window = CreateWindowExA(0, "USER fixture", "dd", WS_POPUP,
@@ -5978,6 +6078,8 @@ static void test_production_gdi(void) {
 #include "mdi_test.inc"
 #include "winpos_test.inc"
 #include "w98func2_test.inc"
+#include "w32r4_test.inc"
+#include "deactivate_test.inc"
 /* fx-exeicons: a captioned top-level window tells the desktop its icon
  * (DESK_V3_WINDOW_ICON, 32 then 16 px, one surface each): WM_SETICON, else
  * the class icon; WM_GETICON answers the WM_SETICON icons, ICON_SMALL2 the
@@ -6116,6 +6218,109 @@ static void test_window_icons(void) {
 }
 
 #ifndef U32_TEST_EXTERNAL_MODULES
+/* fx-ddraw8: Worms Armageddon (T23 upd12f, wa.exe+1F31 C0000094). DXMfc.dll
+ * CSpriteList::Create -> 100246F0 loads the sprite sheet with
+ * LoadImageA(0, path, IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE|LR_CREATEDIBSECTION),
+ * GetObjectA(h, 0x54 = sizeof(DIBSECTION), &ds), refuses bmBitsPixel != 8 and
+ * copies bmHeight rows of bmWidth bytes from bmBits with stride bmWidthBytes
+ * (bottom-up when bmHeight >= 0). A failure leaves the list empty and wa.exe
+ * computes rand() % count. This replicates that acceptance on a 13x6 8-bpp
+ * file whose palette repeats black (indices 0 and 5): the indices must stay
+ * as stored (Wine 10.0 BITMAP_Load + matching_color_info). */
+/* <w32/gdi32.h> DIBSECTION (the fixture's gdi32 objects use that layout). */
+typedef struct {
+  struct { int32_t bmType, bmWidth, bmHeight, bmWidthBytes; uint16_t bmPlanes, bmBitsPixel; void *bmBits; } dsBm;
+  struct { uint32_t biSize; int32_t biWidth, biHeight; uint16_t biPlanes, biBitCount;
+           uint32_t biCompression, biSizeImage; int32_t biXPelsPerMeter, biYPelsPerMeter;
+           uint32_t biClrUsed, biClrImportant; } dsBmih;
+  uint32_t dsBitfields[3];
+  void *dshSection;
+  uint32_t dsOffset;
+} DIBSECTION;
+static UINT dxmfc_sheet(HANDLE h, uint8_t *out, UINT cap) {
+  int(W32API *object)(DWORD, int, void *) = host_gdi_proc("GetObjectA");
+  DIBSECTION ds;
+  memset(&ds, 0, sizeof(ds));
+  if (!h || !object || object((DWORD)(uintptr_t)h, (int)sizeof(ds), &ds) != (int)sizeof(ds) ||
+      ds.dsBm.bmBitsPixel != 8 || !ds.dsBm.bmBits)
+    return 0;
+  int32_t rows = ds.dsBm.bmHeight < 0 ? -ds.dsBm.bmHeight : ds.dsBm.bmHeight;
+  int32_t stride = ds.dsBm.bmWidthBytes;
+  const uint8_t *src = ds.dsBm.bmBits;
+  if (ds.dsBm.bmHeight >= 0) { src += (rows - 1) * stride; stride = -stride; }
+  if ((UINT)(ds.dsBm.bmWidth * rows) > cap) return 0;
+  for (int32_t y = 0; y < rows; y++, src += stride)
+    memcpy(out + y * ds.dsBm.bmWidth, src, (size_t)ds.dsBm.bmWidth);
+  return (UINT)(ds.dsBm.bmWidth * rows);
+}
+static void test_bitmap_sections(void) {
+  BOOL saved = host_modules;
+  host_modules = 1;
+  enum { W = 13, H = 6, PITCH = 16, COLORS = 8 };
+  static uint8_t file[14 + 40 + COLORS * 4 + PITCH * H];
+  memset(file, 0, sizeof(file));
+  file[0] = 'B'; file[1] = 'M';
+  w32_put32(file + 2, sizeof(file));
+  w32_put32(file + 10, 14 + 40 + COLORS * 4);
+  uint8_t *bi = file + 14;
+  w32_put32(bi, 40); w32_put32(bi + 4, W); w32_put32(bi + 8, H);
+  bi[12] = 1; bi[14] = 8; w32_put32(bi + 32, COLORS);
+  static const DWORD table[COLORS] = {0x000000, 0xff0000, 0x00ff00, 0x0000ff,
+                                      0xffffff, 0x000000, 0x808080, 0x102030};
+  for (UINT i = 0; i < COLORS; i++) w32_put32(bi + 40 + i * 4, table[i]);
+  uint8_t *pixels = bi + 40 + COLORS * 4, expect[W * H];
+  for (UINT y = 0; y < H; y++)
+    for (UINT x = 0; x < W; x++) {
+      uint8_t v = (uint8_t)((x + 3 * y) % COLORS);
+      pixels[(H - 1 - y) * PITCH + x] = v; /* bottom-up rows */
+      expect[y * W + x] = v;
+    }
+  bmp_fixture = file; bmp_fixture_bytes = sizeof(file);
+  const char *path = "Graphics\\Background Stuff\\stars.bmp";
+  HANDLE section = LoadImageA(0, path, 0, 0, 0, 0x2010);
+  uint8_t got[W * H];
+  CHECK(section && dxmfc_sheet(section, got, sizeof(got)) == W * H && !memcmp(got, expect, sizeof(got)));
+  int(W32API *object)(DWORD, int, void *) = host_gdi_proc("GetObjectA");
+  DIBSECTION ds;
+  CHECK(object && object((DWORD)(uintptr_t)section, (int)sizeof(ds), &ds) == (int)sizeof(ds) &&
+        ds.dsBm.bmWidth == W && ds.dsBm.bmHeight == H && ds.dsBm.bmWidthBytes == PITCH &&
+        ds.dsBmih.biHeight == H && ds.dsBmih.biBitCount == 8 && ds.dsBmih.biClrUsed == COLORS);
+  /* The same request without LR_CREATEDIBSECTION is the compatible bitmap
+   * (no bits pointer, the screen's format), which DXMfc refuses. */
+  HANDLE compatible = LoadImageA(0, path, 0, 0, 0, 0x10);
+  CHECK(compatible && !dxmfc_sheet(compatible, got, sizeof(got)));
+  /* SetDIBits between DIBs with the same colour table keeps index 5 (a
+   * second black); a nearest-colour encoder would rewrite it to 0. */
+  int(W32API *set_bits)(DWORD, DWORD, UINT, UINT, const void *, const void *, UINT) =
+      host_gdi_proc("SetDIBits");
+  memset(ds.dsBm.bmBits, 0, PITCH * H);
+  CHECK(set_bits && set_bits(0, (DWORD)(uintptr_t)section, 0, H, pixels, bi, 0) == H);
+  CHECK(dxmfc_sheet(section, got, sizeof(got)) == W * H && !memcmp(got, expect, sizeof(got)));
+  BOOL(W32API *delete_object)(DWORD) = host_gdi_proc("DeleteObject");
+  CHECK(delete_object && delete_object((DWORD)(uintptr_t)section) &&
+        delete_object((DWORD)(uintptr_t)compatible));
+  /* Private payload (never committed): the game's own sheet, extracted from
+   * the owner's CD (data1.cab, "Program Executable Files\\graphics\\
+   * Background Stuff\\stars.bmp"), when CIUKI_WORMS_STARS_BMP names it. */
+  const char *real = getenv("CIUKI_WORMS_STARS_BMP");
+  FILE *f = real ? fopen(real, "rb") : 0;
+  if (f) {
+    static uint8_t data[1u << 20];
+    size_t n = fread(data, 1, sizeof(data), f);
+    fclose(f);
+    bmp_fixture = data; bmp_fixture_bytes = (DWORD)n;
+    static uint8_t sheet[1u << 20];
+    HANDLE stars = LoadImageA(0, path, 0, 0, 0, 0x2010);
+    UINT pixels_read = dxmfc_sheet(stars, sheet, sizeof(sheet));
+    CHECK(stars && pixels_read && object((DWORD)(uintptr_t)stars, (int)sizeof(ds), &ds) == (int)sizeof(ds));
+    printf("TRACE fx-ddraw8 real stars.bmp: %ux%u bpp=%u pixels=%u (DXMfc sheet accepted)\n",
+           (unsigned)ds.dsBm.bmWidth, (unsigned)ds.dsBm.bmHeight, (unsigned)ds.dsBm.bmBitsPixel, pixels_read);
+    CHECK(delete_object((DWORD)(uintptr_t)stars));
+  }
+  bmp_fixture = 0;
+  host_modules = saved;
+  printf("PASS fx-ddraw8 LoadImage(LR_LOADFROMFILE|LR_CREATEDIBSECTION): 8-bpp DIB section, DXMfc sprite-sheet acceptance, indices kept\n");
+}
 extern HICON W32API CopyIcon(HICON);
 static void test_cursor_files(void) {
   cursor_fixture=desk_hourglass_ani; cursor_fixture_bytes=sizeof(desk_hourglass_ani);
@@ -6166,7 +6371,7 @@ static void test_cursor_files(void) {
   puts("TRACE WM-21 LoadCursorFromFile A/W, LoadImage CUR/ANI 64px transport, truncation rejection, cached install, owned copies and owned FromFile handles; fx-t31-ui LoadCursor RT_ANICURSOR");
 }
 #endif
-static unsigned font_changes[3];
+static unsigned font_changes[5];
 static LRESULT W32API font_change_proc(HWND h,UINT m,WPARAM wp,LPARAM lp)
 {
     if(m==0x1d) { CHECK(!wp && !lp);font_changes[ui_kernel_current()]++;return 0; }
@@ -6207,6 +6412,55 @@ static unsigned scroll_packets(unsigned from,struct u32_window *w,struct desk_pa
     if (outgoing[i].data[1]==DESK_DAMAGE) *damage_rows+=desk_get32(outgoing[i].data+28);
   }
   return n;
+}
+/* win16fix: no WM_NCHITTEST inside a desktop request's wait. A mouse event
+ * the desktop delivered while a thread waits in a USER call (here the wait of
+ * DESK_SET_CURSOR) is not hit-tested there: the window procedure is not
+ * entered from inside the call, and motion held meanwhile is coalesced. The
+ * event becomes WM_MOUSEMOVE (with its hit test) at the next retrieval, as
+ * Windows and Wine 10.0 win32u/message.c process_mouse_message do. Before,
+ * u32_input hit-tested at arrival: the procedure ran nested in the request,
+ * one level per queued event (upd12f worms-2214.log, 20 levels, Win16 group
+ * ended). */
+static UINT hold_hits, hold_hits_inside, hold_moves, hold_inside;
+static LRESULT W32API hold_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  if (m == WM_NCHITTEST) { hold_hits++; if (hold_inside) hold_hits_inside++; }
+  if (m == WM_MOUSEMOVE) hold_moves++;
+  return DefWindowProcA(h, m, wp, lp);
+}
+static void test_request_wait_holds_mouse(void) {
+  WNDCLASSA c = {0};
+  c.lpfnWndProc = hold_proc;
+  c.lpszClassName = "win16fix hold";
+  CHECK(RegisterClassA(&c));
+  HWND top = CreateWindowExA(0, "win16fix hold", "hold", WS_VISIBLE | WS_CAPTION, 40, 60, 300, 200, 0, 0, 0, 0);
+  CHECK(top);
+  MSG m;
+  while (PeekMessageA(&m, 0, 0, 0, 1)) DispatchMessageA(&m);
+  struct u32_window *w = u32_window(top);
+  CHECK(w && w->wire);
+  POINT co = u32_origin(w), so = u32_surface_origin(w);
+  struct u32_thread *t = u32_existing_thread(u32_tid());
+  CHECK(t && !t->events && !t->request_wait);
+  for (UINT k = 0; k < 3; k++) {
+    UINT data[10] = {0, 0, 0, CIUKI_INPUT_MOTION, 0, 0, 0, (UINT)(co.x - so.x + 20 + (int)k), (UINT)(co.y - so.y + 20), 0};
+    event(w, DESK_MOTION, data, 10);
+  }
+  hold_hits = hold_hits_inside = hold_moves = 0;
+  uint8_t b[12] = {0};
+  desk_put32(b, 7);
+  hold_inside = 1;
+  CHECK(u32_wire(w, DESK_SET_CURSOR, b, 12, -1));
+  hold_inside = 0;
+  CHECK(!hold_hits_inside && !hold_hits && !t->request_wait);
+  CHECK(t->event_count == 1 && t->events && t->events->packet.opcode == DESK_MOTION);
+  CHECK(t->events->packet.event.value == (int)(co.x - so.x + 22));
+  for (UINT n = 0; n < 8 && PeekMessageA(&m, 0, 0, 0, 1); n++) DispatchMessageA(&m);
+  CHECK(!t->events && hold_hits >= 1 && hold_moves == 1);
+  DestroyWindow(top);
+  while (PeekMessageA(&m, 0, 0, 0, 1)) DispatchMessageA(&m);
+  UnregisterClassA("win16fix hold", 0);
+  printf("PASS request wait holds mouse input: 0 hit tests inside, 1 coalesced WM_MOUSEMOVE after\n");
 }
 static void test_scroll_hint(void)
 {
@@ -6677,6 +6931,7 @@ static void run(void) {
   test_orbz_cursor();
 #ifndef U32_TEST_EXTERNAL_MODULES
   test_cursor_files();
+  test_bitmap_sections();
 #endif
   test_order();
   test_arrange();
@@ -6702,9 +6957,12 @@ static void run(void) {
   test_mdi();
   test_winpos();
   test_w98func2();
+  test_w32r4();
+  test_deactivate_bounded();
   test_machine_font_change();
   test_caret_channel();
   test_scroll_hint();
+  test_request_wait_holds_mouse();
   traces = 0;
   CHECK(DestroyWindow(windows[0]));
   UINT child_destroy = 999, parent_destroy = 999, child_nc = 999, parent_nc = 999;

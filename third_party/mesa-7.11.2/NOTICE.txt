@@ -1,7 +1,7 @@
 Mesa 7.11.2 copyright and license notices. Per-file terms govern.
 Core, Savage and SiS drivers: MIT; generated Bison skeletons retain their
 Core, Savage and UniChrome drivers: MIT; generated Bison skeletons retain their
-Core, Savage, r128, radeon (R100), r200 and nouveau drivers: MIT; generated Bison skeletons retain their
+Core, Savage, r128, radeon (R100), r200, tdfx, mach64 and nouveau drivers: MIT; generated Bison skeletons retain their
 GPL-3-or-later special exception. GLU is not linked; docs/COPYING is its
 historical license. Original license overview: docs/license.html.
 

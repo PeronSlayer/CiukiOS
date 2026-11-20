@@ -1578,6 +1578,7 @@ int fat_create_hint(struct fat_volume *v, uint32_t dir, const char *name, uint8_
         if ((e=dir_write(v,out->first,1,b)) || (e=barrier(v))) return e;
     }
     if ((e=publish(v,out,u,n,alias))) return e;
+    identity_changed(v,out,0,FAT_ID_CREATE); /* fx-gap61 w32r3: directory watches */
     return hints(v);
 }
 int fat_create(struct fat_volume *v,uint32_t dir,const char *name,uint8_t attr,struct fat_entry *out) {
@@ -2356,7 +2357,9 @@ int fat_set_metadata(struct fat_volume *v, struct fat_entry *file, uint8_t attr,
     int e=writable(v); if (e) return e;
     if ((attr&~0x37u) || ((attr^file->attr)&FAT_ATTR_DIR)) return -FS_EINVAL;
     struct fat_entry changed=*file; changed.attr=attr; if (times) changed.times=*times;
-    e=update(v,&changed); if (!e) *file=changed; return e;
+    e=update(v,&changed);
+    if (!e) { identity_changed(v,file,&changed,FAT_ID_ATTR); *file=changed; } /* fx-gap61 w32r3 */
+    return e;
 }
 /* G6: the volume label (Microsoft FAT 1.03: BS_VolLab at boot sector offset
  * 43, or 71 on FAT32, and the root-directory entry with ATTR_VOLUME_ID, the

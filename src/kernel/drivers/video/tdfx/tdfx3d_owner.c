@@ -386,6 +386,16 @@ static void qualification(void *arg)
         tdfx3d_precision_gate ? "gate" : "diagnostic",device.oracle_mismatches);
 }
 
+/* fx-gap61 (G5): the tdfx Mesa port (mesa_platform.c) reaches the qualified
+ * owner only through this accessor: the claimed heap mapping, its extent and
+ * the 2D engine, for the current generation of a qualified device. */
+volatile uint8_t *tdfx3d_owner_linear(const void *ctx,uint32_t generation,uint32_t *first,uint32_t *bytes,
+    struct tdfx_engine **e)
+{
+    if (ctx!=&device || !engine || !linear || !tdfx3d_backend()->qualified(&device,generation)) return 0;
+    *first=claim_first; *bytes=claim_bytes; *e=engine;
+    return linear;
+}
 void tdfx3d_desktop_presented(uint32_t generation) { bg_presented(generation); }
 void tdfx3d_boot_diagnostic(struct tdfx_engine *e,struct vfs *vfs)
 {

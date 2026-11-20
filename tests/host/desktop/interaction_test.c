@@ -179,10 +179,14 @@ static void geometry(void)
     d.now_ns+=200000000; desk_heartbeat(&d,d.now_ns); desk_minimize(&d,i);
     d.now_ns+=75000000; desk_heartbeat(&d,d.now_ns); save("restore-outline");
 #ifdef DESK_CURSOR_API
-    assert(d.animation.active && d.animation.step==3);
+    assert(d.animation.active && d.animation.step>=1);   /* fx-deskmotion: one position per tick */
     frame_matches();
+    /* fx-deskmotion2: plus the rows of the restored window's own repaint
+     * still held (composed in slices over the band frames). */
+    uint64_t held=0;
+    for (unsigned k=0;k<d.animation.reveal.count;k++) held+=(uint64_t)d.animation.reveal.boxes[k].w*(uint64_t)d.animation.reveal.boxes[k].h;
     d.now_ns+=25000000; desk_heartbeat(&d,d.now_ns); frame_matches();
-    assert(d.frame_stats.scene_px<30000); /* only old/new outline strips */
+    assert(d.frame_stats.scene_px<30000+held); /* only old/new outline strips */
     d.now_ns+=200000000; desk_heartbeat(&d,d.now_ns); assert(!d.animation.active); frame_matches();
 #endif
     desk_move(&d,i,-500,-500); assert(c->frame.y>=DESK_TOPBAR); desk_move(&d,i,5000,5000);
@@ -322,10 +326,73 @@ static void tab_navigation(void)
     desk_focus(&d,a); tap(DU_KEY_TAB); assert(d.focus==a && !d.sh.taskbar_key);
     clean();
 }
+/* fx-deskmotion2 (lead decisions 2026-11-20): the shell's own windows zoom
+ * open and closed (only the "Shutting down" status window appears at once),
+ * and the hover tooltip fades in over SH_TIP_FADE_NS, one step a refresh,
+ * blended over the screen below it (Windows 2000 SPI_SETTOOLTIPFADE), with
+ * the menus' switch, never in Safe Mode. */
+static void motion2(void)
+{
+    setup();
+    int about=desk_internal_open(&d,DESK_INTERNAL_ABOUT); assert(about>=0);
+    assert(d.animation.active && d.animation.kind==DESK_ANIM_OPEN && d.clients[about].animated);
+    desk_animation_finish(&d); assert(!d.animation.active);
+    desk_drop_client(&d,about);
+    assert(d.animation.active && d.animation.kind==DESK_ANIM_CLOSE);
+    desk_animation_finish(&d);
+    int power=desk_internal_open(&d,DESK_INTERNAL_POWER);
+    assert(power<0 || !d.animation.active);
+    if (power>=0) desk_drop_client(&d,power);
+    desk_animation_finish(&d); assert(!desk_redraw(&d));
+    /* The tooltip: the frames without it, at the first step and opaque. */
+    struct appearance saved=desk_appearance; int saved_active=desk_appearance_active;
+    ap_default(&desk_appearance,0); desk_appearance.effects|=AP_MENU_ANIMATION; desk_appearance_active=1;
+    desk_damage_add(&d.damage,(struct desk_box){0,0,800,600},800,600); assert(!desk_redraw(&d));
+    uint32_t *before=malloc(800*600*4), *first=malloc(800*600*4); assert(before && first);
+    memcpy(before,d.pixels,800*600*4);
+    struct desk_box clock=desk_shell_clock_box(&d);
+    d.mouse_x=clock.x+2; d.mouse_y=clock.y+2; desk_shell_motion(&d);
+    d.now_ns+=700000000ull; desk_shell_tick(&d);
+    assert(d.sh.tooltip && d.sh.tooltip_shown_ns==d.now_ns && desk_tooltip_fade_step(&d)==1);
+    assert(!desk_redraw(&d)); memcpy(first,d.pixels,800*600*4);
+    unsigned steps=1;
+    for (int k=0;k<20 && d.sh.tooltip_shown_ns;k++) {
+        d.now_ns+=DESK_FRAME_NS; desk_shell_tick(&d);
+        if (d.damage.count) steps++;
+        assert(!desk_redraw(&d));
+    }
+    assert(!d.sh.tooltip_shown_ns && desk_tooltip_fade_step(&d)==SH_TIP_FADE_STEPS && steps>=SH_TIP_FADE_STEPS-1);
+    /* Every pixel the fade still changes lies between the screen below and
+     * the opaque tooltip, near the screen below (step 1 of 9); the rest (the
+     * clock's hover highlight) is final at once. */
+    unsigned tip=0;
+    for (unsigned p=0;p<800*600;p++) {
+        uint32_t a=before[p]&0xffffffu, b=d.pixels[p]&0xffffffu, f=first[p]&0xffffffu;
+        if (f==b) continue;
+        tip++;
+        for (unsigned sh=0;sh<24;sh+=8) {
+            int ca=(int)(a>>sh&255), cb=(int)(b>>sh&255), cf=(int)(f>>sh&255);
+            int lo=ca<cb ? ca : cb, hi=ca<cb ? cb : ca;
+            assert(cf>=lo-1 && cf<=hi+1 && abs(cf-ca)<=abs(cb-ca)/4+1);
+        }
+    }
+    assert(tip>1000);
+    /* Safe Mode: shown opaque at once. */
+    desk_shell_motion(&d); d.mouse_x=400; d.mouse_y=300; desk_shell_motion(&d); d.now_ns+=700000000ull; desk_shell_tick(&d);
+    assert(!d.sh.tooltip);
+    d.safe_mode=1; d.mouse_x=clock.x+2; d.mouse_y=clock.y+2; desk_shell_motion(&d);
+    d.now_ns+=700000000ull; desk_shell_tick(&d);
+    assert(d.sh.tooltip && !d.sh.tooltip_shown_ns && desk_tooltip_fade_step(&d)==SH_TIP_FADE_STEPS);
+    free(before); free(first);
+    desk_appearance=saved; desk_appearance_active=saved_active;
+    clean();
+    puts("PASS fx-deskmotion2 the shell's own windows zoom (not the shutdown status); the tooltip fades in one step a refresh over the screen below, opaque in Safe Mode");
+}
 int main(int argc,char **argv)
 {
     frames=argc>1 ? argv[1] : NULL;
     geometry(); windows(); cursors(); application_focus(); tab_navigation();
+    motion2();
 #ifdef DESK_CONSOLE_WINDOWS
     console_shortcuts();
 #endif

@@ -266,7 +266,8 @@ struct du_icon_source {
     char fallback[64];                     /* du_icon_name() object of the default ("type:.txt", "program:calc") */
     int resolved;                          /* the file was read: fallback is what it shows; 0 the caller's default */
 };
-struct du_file_icon_stats { uint32_t lookups, hits, queued, extracted, defaults, stale, evicted, refused, entries, bytes; };
+struct du_file_icon_stats { uint32_t lookups, hits, queued, extracted, defaults, stale, evicted, refused, entries, bytes,
+                            late, late_max_ms /* lookups that answered "not yet" and the longest wait */, loaded /* entries read from the persistent cache */, warm_hits, confirmed /* looked at again, same icon */; };
 /* Optional HKCR reader; install before starting the icon worker. Called only
  * by synchronous resolution or the worker, never a cache-hit repaint. */
 extern int (*du_file_icon_registry)(const char *, const char *, char *, unsigned);
@@ -289,6 +290,12 @@ int du_file_icons_start(void (*wake)(void *), void *ctx);   /* background worker
 void du_file_icons_invalidate(void);                       /* association change; retained pixel pointers keep their grace period */
 void du_file_icons_stop(void);                               /* joins the worker, empties the cache */
 unsigned du_file_icons_generation(void);                     /* changes when results were published */
+/* deskicons (ShellIconCache): the persistent cache, extraction off the UI thread and the late log. */
+int du_file_icons_cache_load(const char *path);              /* session start: entries read (or -1: cold); also names the file the worker rewrites */
+int du_file_icons_cache_save(void);                          /* write it now (atomic); 0 or -1 */
+int du_file_icon_warm(const char *key, int64_t mtime, unsigned slot_mask);   /* extract on the calling non-UI thread; 1 when the entry has the sizes */
+unsigned du_file_icons_late(unsigned *max_ms);               /* items that waited for an icon since the last call, and the longest wait */
+const uint32_t *du_file_icon_keep(const char *key, int64_t mtime, unsigned size, unsigned flags);   /* UI thread: du_file_icon_flags, or the icon last drawn for the key while a lookup cannot answer */
 void du_file_icons_snapshot(struct du_file_icon_stats *);
 int du_file_icons_root(const char *prefix);                  /* host harnesses: POSIX paths live under prefix */
 
@@ -1052,6 +1059,7 @@ struct du_widget *du_dialog_item_at(struct du_ui *, int x, int y);
 int du_timer_start(struct du_ui *, int id, uint64_t interval_ns, int repeat);
 void du_timer_stop(struct du_ui *, int id);
 void du_tick(struct du_ui *, uint64_t now);
+int du_menu_reveal_box(const struct du_ui *, struct du_rect *box);   /* fx-deskmotion */
 uint64_t du_next_deadline(const struct du_ui *);
 void du_clipboard_set(const char *);
 const char *du_clipboard_get(void);

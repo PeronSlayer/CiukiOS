@@ -40,6 +40,9 @@ REQUIRED_VFS={'LockFile','LockFileEx','UnlockFile','UnlockFileEx'}
 # f5-20B (directive f5-20 amendment 1): the former Windows 9x Unicode
 # refusals are functional over the ANSI core; none is a returning stub.
 UNICODE_STUBS=set()
+# fx-gap61 w32r4: WINAPIV (cdecl) exports of the Windows 9x KERNEL32 internals
+# (sdk/win32/kernel32/w9xint.c); the caller removes their arguments.
+CDECL_EXPORTS=('k32wsprintfA','SSCall','_DebugOut','_DebugPrintf','dprintf')
 # BOOL-returning critical-section APIs are wrappers, including the BOOLEAN
 # to BOOL widening; VOID APIs can forward to the ntdll operations.
 def build(out,base,flags):
@@ -49,6 +52,9 @@ def build(out,base,flags):
         subprocess.run(['clang',*flags,'-c',str(source),'-o',str(obj)],check=True)
         objects.append(str(obj))
         nm=subprocess.run(['llvm-nm','--defined-only',str(obj)],capture_output=True,text=True,check=True).stdout
+        # fx-gap61 w32r4: the WINAPIV exports of the Windows 9x KERNEL32 (w9xint.c).
+        for name in CDECL_EXPORTS:
+            if re.search(r'\bT _'+re.escape(name)+r'\s*$',nm,re.M):exports[name]=name
         for name,bytes_ in re.findall(r'\bT _([A-Za-z_][A-Za-z0-9_]*)@(\d+)\s*$',nm,re.M):
             if name.startswith('k32_'):continue
             exports[name]=f'_{name}@{bytes_}'

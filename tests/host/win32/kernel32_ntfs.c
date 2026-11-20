@@ -169,9 +169,70 @@ int main(int argc, char **argv)
     CHECK(!vfs_handle_stat(&dos, dh, &st, &pos) && st.size == 4096);
     CHECK(!vfs_close(&dos, dh)); close_handle(wh); vfs_table_destroy(&dos);
   }
+  /* fx-gap61 w32r4: FindFirstChangeNotification on NTFS. Every NTFS mutation
+   * path (fs_ro create/write/resize/remove/rename/attributes/times) signals the
+   * FILE_NOTIFY_CHANGE_* classes FAT signals; on the round-3 code the handle
+   * was valid and never signalled. */
+  {
+    const uint32_t names = VFS_NOTIFY_FILE_NAME | VFS_NOTIFY_DIR_NAME;
+    uint32_t tree = 0, flat = 0, sizes = 0, attrs = 0, other = 0;
+    CHECK(!path_request("E:\\Notify", W32_F_MKDIR) && !path_request("E:\\Notify\\Inner", W32_F_MKDIR));
+    CHECK(!path_request("E:\\Elsewhere", W32_F_MKDIR));
+    CHECK(!watch_request("E:\\Notify", names, true, &tree) && tree);
+    CHECK(!watch_request("E:\\Notify", names, false, &flat) && flat);
+    CHECK(!watch_request("E:\\Notify", VFS_NOTIFY_SIZE | VFS_NOTIFY_LAST_WRITE, false, &sizes) && sizes);
+    CHECK(!watch_request("E:\\Notify", VFS_NOTIFY_ATTRIBUTES, false, &attrs) && attrs);
+    CHECK(!watch_request("E:\\Elsewhere", names, false, &other) && other);
+    CHECK(!watch_signalled(tree) && !watch_signalled(flat) && !watch_signalled(sizes));
+    /* Create: a name change in the watched directory. */
+    uint32_t nh = w32_open("E:\\Notify\\new.txt", 0xc0000000u, 1, &error); CHECK(!error && nh);
+    CHECK(watch_signalled(tree) && watch_signalled(flat) && !watch_signalled(sizes) && !watch_signalled(attrs));
+    CHECK(!watch_signalled(other));
+    CHECK(!watch_next(tree) && !watch_next(flat));
+    /* Write and SetEndOfFile: size and last write only. */
+    CHECK(!w32_write(nh, data, 5000));
+    CHECK(watch_signalled(sizes) && !watch_signalled(tree) && !watch_signalled(attrs));
+    CHECK(!watch_next(sizes));
+    CHECK(!w32_seek(nh, 100) && !w32_handle(W32_F_TRUNCATE, nh) && watch_signalled(sizes));
+    CHECK(!watch_next(sizes)); close_handle(nh);
+    /* SetFileAttributes. */
+    CHECK(!w32_attr("E:\\Notify\\new.txt", 0x22) && watch_signalled(attrs) && !watch_signalled(tree));
+    CHECK(!watch_next(attrs));
+    /* Subtree: below the watched directory only the subtree watch fires. */
+    nh = w32_open("E:\\Notify\\Inner\\deep.txt", 0xc0000000u, 1, &error); CHECK(!error && nh); close_handle(nh);
+    CHECK(watch_signalled(tree) && !watch_signalled(flat)); CHECK(!watch_next(tree));
+    /* A directory created below joins the tree; files inside it are seen. */
+    CHECK(!path_request("E:\\Notify\\Inner\\Made", W32_F_MKDIR) && watch_signalled(tree) && !watch_signalled(flat));
+    CHECK(!watch_next(tree));
+    nh = w32_open("E:\\Notify\\Inner\\Made\\x.bin", 0xc0000000u, 1, &error); CHECK(!error && nh); close_handle(nh);
+    CHECK(watch_signalled(tree)); CHECK(!watch_next(tree));
+    /* MoveFile out of the tree signals the source; DeleteFile and RemoveDirectory. */
+    CHECK(!w32_move("E:\\Notify\\new.txt", "E:\\Elsewhere\\moved.txt"));
+    CHECK(watch_signalled(tree) && watch_signalled(flat) && watch_signalled(other));
+    CHECK(!watch_next(tree) && !watch_next(flat) && !watch_next(other));
+    CHECK(!path_request("E:\\Elsewhere\\moved.txt", W32_F_DELETE) && watch_signalled(other) && !watch_signalled(tree));
+    CHECK(!watch_next(other));
+    CHECK(!path_request("E:\\Notify\\Inner\\Made\\x.bin", W32_F_DELETE) && watch_signalled(tree)); CHECK(!watch_next(tree));
+    CHECK(!path_request("E:\\Notify\\Inner\\Made", W32_F_RMDIR) && watch_signalled(tree) && !watch_signalled(flat));
+    CHECK(!watch_next(tree));
+    /* Outside: nothing. */
+    nh = w32_open("E:\\outside.txt", 0xc0000000u, 1, &error); CHECK(!error && nh); close_handle(nh);
+    CHECK(!watch_signalled(tree) && !watch_signalled(flat) && !watch_signalled(other));
+    CHECK(!path_request("E:\\outside.txt", W32_F_DELETE));
+    close_handle(tree); close_handle(flat); close_handle(sizes); close_handle(attrs); close_handle(other);
+    CHECK(vfs_watch_count() == 0);
+    CHECK(!path_request("E:\\Notify\\Inner\\deep.txt", W32_F_DELETE) && !path_request("E:\\Notify\\Inner", W32_F_RMDIR));
+    CHECK(!path_request("E:\\Notify", W32_F_RMDIR) && !path_request("E:\\Elsewhere", W32_F_RMDIR));
+    puts("PASS fx-gap61 w32r4 NTFS change notification: create/write/truncate/attributes/subtree/move/delete/rmdir");
+  }
+  /* fx-gap61 w32r4: a watch of the drive signals when its volume goes away
+   * (eject, media change, unmount), like every watch of that letter. */
+  uint32_t gone = 0;
+  CHECK(!watch_request("E:\\", VFS_NOTIFY_FILE_NAME, false, &gone) && gone && !watch_signalled(gone));
   /* Unmount: the dirty flag is cleared after every write is durable. */
   CHECK(!vfs_detach(&vfs, 4));
   CHECK(!ntfs.mounted);
+  CHECK(watch_signalled(gone)); close_handle(gone); CHECK(vfs_watch_count() == 0);
   printf("PASS fx-bc-ntfsw Win32 CreateFile/WriteFile/SetEndOfFile/MoveFile/DeleteFile/directories/attributes/times/free space on NTFS checks=%u\n", checks);
   return 0;
 }

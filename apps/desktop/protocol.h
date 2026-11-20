@@ -566,8 +566,30 @@ enum desk_opcode {
      * AREATEST_RESULT (desktop to that client, 20 + n bytes, no fds): serial,
      * op, signed result, byte count n (0..DESK_AT_PAYLOAD_MAX), n payload bytes
      * (u32 words or text, per op). 119 is DESK_V3_ABOUT_CLOSED (shared space). */
-    DESK_AREATEST = 120, DESK_AREATEST_RESULT = 121
+    DESK_AREATEST = 120, DESK_AREATEST_RESULT = 121,
+    /* fx-gap61 w32r3 regional formats (v3, no window). REGIONAL (client to desktop, payload 52 bytes: u32
+     * field index REG_* of sdk/libciuki/regional_model.h, then the value as 48 bytes, NUL padded): a Win32
+     * program's SetLocaleInfo. The desktop that owns the profile's Settings\desktop.cfg checks the value
+     * (reg_valid, reg_consistent), applies it to its resident settings, saves them (so its next save keeps
+     * the value) and answers DESK_V3_RESULT(index=REGIONAL, 0 or -EINVAL / -EPERM). REGIONAL_CHANGED
+     * (desktop to every v3 connection, payload u32 field index) follows each accepted change; USER32 posts
+     * WM_SETTINGCHANGE with lParam "intl" to the process's top-level windows, as Windows does. */
+    DESK_REGIONAL = 122, DESK_REGIONAL_CHANGED = 123,
+    /* fx-gap61 w32r4 system-wide hot keys (v3, no window). HOTKEY (client to desktop, request token, 24 bytes):
+     * u32 op (1 RegisterHotKey, 0 UnregisterHotKey), u32 window (the HWND, 0 for a thread hot key), u32 id,
+     * u32 modifiers (MOD_ALT 1, MOD_CONTROL 2, MOD_SHIFT 4, MOD_WIN 8, MOD_NOREPEAT 0x4000), u32 virtual key
+     * (1..254), u32 thread id. The desktop keeps one table for every connection (Wine 10.0 server/queue.c
+     * register_hotkey): a key and modifier set another registration holds -> -EEXIST
+     * (ERROR_HOTKEY_ALREADY_REGISTERED), the same window/id/thread -> replaced, unregister of an unknown one
+     * -> -ENOENT (ERROR_HOTKEY_NOT_REGISTERED), table full -> -ENOMEM; answered with DESK_V3_RESULT(index=HOTKEY).
+     * A connection's hot keys go with it. HOTKEY_PRESSED (desktop to the owning connection, 16 bytes): u32
+     * window, u32 id, u32 lParam (modifiers | virtual key << 16), u32 thread id. A key press or autorepeat with
+     * exactly those modifiers becomes the event instead of keyboard input (Wine queue_hotkey_message); the
+     * release is delivered as usual; MOD_NOREPEAT drops autorepeats. Ctrl+Alt+Del is never a hot key. */
+    DESK_HOTKEY = 124, DESK_HOTKEY_PRESSED = 125
 };
+#define DESK_HOTKEYS 64u
+#define DESK_REGIONAL_FIELDS 26u /* REG_FIELDS of sdk/libciuki/regional_model.h (checked in client.c) */
 /* AREATEST operations (areatest_desk.c):
  * STATS: payload the compositor's cumulative counters as u64 pairs (low,
  *   high): frames, composite_ns, present_ns, accel_copies, lfb_bytes,

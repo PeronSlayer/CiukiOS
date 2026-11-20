@@ -23,6 +23,9 @@ struct cm_display {
      * and addresses inside this heap. Zero bytes without AGP. */
     uint32_t agp_texture,agp_texture_bytes;
     unsigned char *agp;
+    /* Optional: span access restricted to a plane mask (bit 0 front, 1 back,
+     * 2 depth); NULL means span() moves all three planes. */
+    int (*span_planes)(void *,int,unsigned);
 };
 void cm_platform_initialize(void);
 void cm_platform_shutdown(void);

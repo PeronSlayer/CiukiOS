@@ -53,6 +53,14 @@ int power_firmware_reset(struct acpi_reset_register *out, const char **why);
  * values from another evaluated source. */
 int acpi_soft_off_parse(acpi_map_fn map, void *ctx, uint32_t rsdp_phys,
                         struct acpi_soft_off *out, const char **why);
+/* fx-brightset: the checked DSDT (header included) through `map`; valid
+ * while the caller keeps the map's windows. 0, or -ENOTSUP with *why. */
+int acpi_dsdt_locate(acpi_map_fn map, void *ctx, uint32_t rsdp_phys, const uint8_t **dsdt, uint32_t *dsdt_len,
+                     const char **why);
+/* Kernel: calls fn on the DSDT through the power code's read-only firmware
+ * windows (power_acpi_s5.c), unmapped afterwards. fn's result, -ENOENT
+ * without an RSDP, or -ENOTSUP with *why naming the failed step. */
+int power_firmware_dsdt_scan(int (*fn)(void *arg, const uint8_t *dsdt, uint32_t len), void *arg, const char **why);
 /* Finds Name(\_S5, Package(){a, b, ...}) in an AML body. 0 or -ENOENT. */
 int acpi_s5_find(const uint8_t *aml, uint32_t len, uint8_t *typa, uint8_t *typb);
 /* sec-wire: the firmware memory the read-only table parsers may map: the

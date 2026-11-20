@@ -168,7 +168,14 @@ enum lgn_notice {
  * screen offers "Restart and repair" (thorough ScanDisk before start). */
 #define LGN_MSG_RO_SCANNING 21u
 #define LGN_MSG_RO_REPAIR 22u
+/* fx-sessionr3: SESSION_CREATE answered ENOSPC: earlier sessions that had
+ * to be ended by force left processes, DOS VMs or Win32 objects the kernel
+ * still holds (an EBUSY from ordinary holders is retried instead). No logon is
+ * admitted until the computer restarts (contract "Forced session end and
+ * contained leftovers"). */
+#define LGN_MSG_RESTART_REQUIRED 23u
 #define LGN_MSG_RO_LAST LGN_MSG_RO_REPAIR
+#define LGN_MSG_LAST LGN_MSG_RESTART_REQUIRED /* fx-sessionr3: the highest UI_STATE message */
 /* UI_STATE flags (bits 24-31 were reserved). SCANDISK: the welcome screen
  * offers "Run ScanDisk now" (online repair of C:). REPAIR: it offers
  * "Restart and repair" (the boot ScanDisk is scheduled, then Restart). */

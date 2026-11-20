@@ -667,3 +667,25 @@ int fm_mail_draft(const struct fm_vfs *fs,const char *folder,char *const *paths,
     int c=fs->close(fs->ctx,fd);if(!e)e=c;
     if(e) { fs->unlink(fs->ctx,out);out[0]=0; }return e;
 }
+/* fx-gap61 axr3: File > Send of Paint and WordPad (Windows 98 calls MAPISendDocuments on the default MAPI client). The one
+ * document goes the Files Send To way: the registered Software\Clients\Mail client (HKCU before HKLM) gets an unsent draft
+ * (or the Simple MAPI selection manifest) through the same command record. 0: `record` starts that client with `draft`
+ * written; FM_MAIL_SEND_NATIVE: no usable Windows mail personality or no registered client, so CiukiOS Mail takes the file;
+ * -errno: a client is registered but cannot be used (-ENOTSUP) or the draft failed; `draft` is then empty. */
+int fm_mail_send(const struct fm_vfs *fs,const char *file,const char *folder,struct desk_launch_record *record,char draft[FM_PATH],const struct fm_send_callbacks *cb)
+{
+    draft[0]=0;
+    if(!file || !bc_absolute(file))return -EINVAL;
+    int route=fm_mail_client(record,"/draft.eml");
+    if(route==-ENOENT || route==-ENOSYS || route==-EPIPE)return FM_MAIL_SEND_NATIVE;
+    if(route<0)return route;
+    char *paths[]={(char *)file};
+    int e=route?fm_shell_selection_write(fs,paths,1,draft):fm_mail_draft(fs,folder,paths,1,draft,cb);
+    if(e)return e;
+    /* The registration may change while the draft is written: a creator cleans its own output on any later failure. */
+    int current=fm_mail_client(record,draft);
+    e=current<0?current:current!=route?-EAGAIN:0;
+    if(!e && cb && cb->cancelled && cb->cancelled(cb->ctx))e=-ECANCELED;
+    if(e) { fs->unlink(fs->ctx,draft);draft[0]=0; }
+    return e;
+}

@@ -43,7 +43,7 @@ at their exact extents after stop. Durable attempt markers remain PCI-keyed.
 
 NV04-NV2x hardware 3D is the complete Linux v3.3 nouveau DRM port in
 `mesa/` (unchanged upstream units, `docs/validation/fx-mesanv.md`), DRM
-driver 8 in `mesa_owner.c` and its platform in `mesa_platform.c`: while a
+driver 10 in `mesa_owner.c` and its platform in `mesa_platform.c`: while a
 client is open this owner is stopped and nouveau owns PFIFO, PGRAPH and
 instance memory; afterwards setup and DM9 run again. The descriptor's
 backend is DRM-only and attaches only after the hardware probe of the

@@ -89,4 +89,11 @@ int ciuki_font_paint_frac(struct ciuki_font_face *, unsigned em_size, const char
                           int x, int origin, int baseline, ciuki_font_painter, void *, int32_t *advance);
 int ciuki_font_cache_info(struct ciuki_font_face *, struct ciuki_font_cache_stats *);
 void ciuki_font_cache_clear(struct ciuki_font_face *);
+/* Progress hook for programs that keep their UI responsive in bounded slices:
+ * when non-NULL, libfont calls it after every glyph it loads into a cache and
+ * every 64 glyphs of a measured or painted run, with face locks held: the
+ * callback must not call libfont. NULL (the default): no calls. Set it before
+ * other threads use libfont. NetSurf uses it as a UI slice point: measuring a
+ * long run of new glyphs is milliseconds of a Pentium III in one call. */
+extern void (*ciuki_font_progress)(void);
 #endif

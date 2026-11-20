@@ -54,6 +54,8 @@ const struct u32_graphics *u32_graphics(void) {
   B(save_dc, "SaveDC");
   B(restore_dc, "RestoreDC");
   B(intersect_clip_rect, "IntersectClipRect");
+  B(dib_section, "CreateDIBSection");
+  B(set_dib_bits, "SetDIBits");
 #undef B
   if (!t.brush || !t.delete_object || !t.select || !t.patblt ||
       !t.text_color || !t.bk_mode || !t.bk_color || !t.draw_text)
@@ -758,6 +760,16 @@ BOOL W32API SetCaretPos(int x, int y) {
   c->pos = (POINT){x, y};
   caret_update(c,1);
   u32_caret_sync();
+  return 1;
+}
+/* fx-gap61 w32r4: GetGUIThreadInfo's caret window and rectangle (client
+ * coordinates) of a thread. */
+BOOL u32_caret_info(DWORD tid, HWND *window, RECT *rect) {
+  struct caret *c = caret_for(tid, 0);
+  if (!c || !c->hwnd)
+    return 0;
+  *window = c->hwnd;
+  *rect = (RECT){c->pos.x, c->pos.y, c->pos.x + c->width, c->pos.y + c->height};
   return 1;
 }
 BOOL W32API GetCaretPos(POINT *p) {

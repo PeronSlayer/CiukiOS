@@ -135,8 +135,29 @@ void security_attention_resume(void);
 void secure_console_poll(void);
 unsigned secure_session_retained(uint32_t session);
 void secure_service_notify(uint32_t session);
-struct secure_console_stats { uint32_t attention_pending; uint64_t attention_handled, drain_passes; int attention_result; };
+/* fx-sessionr3 (contract "Forced session end and contained leftovers"):
+ * forced ends, the outstanding leftover entries and their per-kind sums
+ * (processes still in a kernel call, contained DOS VMs whose resources wait,
+ * retained Win32 objects), entries released and logons refused. */
+struct secure_console_stats { uint32_t attention_pending; uint64_t attention_handled, drain_passes; int attention_result;
+    uint32_t forced_ends, leftover_sessions, leftover_processes, leftover_dos_vms, leftover_win32_objects;
+    uint32_t leftovers_released, logon_refusals, logon_delays; bool leftover_overflow; };
 void secure_console_stats(struct secure_console_stats *out);
+/* fx-sessionr3: nonblocking, from security.c. uncontained: DOS VMs of the
+ * session whose guest may still run or that hold the full screen or input;
+ * leaked: the DEAD transition of a forced end (members still STOPPING);
+ * admit: 0, -EBUSY (records held by ordinary holders: retry) or -ENOSPC
+ * (leftovers are the cause: restart required), counted and logged. */
+unsigned secure_session_uncontained(uint32_t session);
+void secure_session_leaked(uint32_t session, unsigned processes);
+int secure_session_admit(unsigned free_slots, unsigned transient_held);
+bool secure_session_leftover(uint32_t session);
+unsigned security_session_members(uint32_t session);
+unsigned security_session_reinterrupt(uint32_t session, unsigned *processes);
+#define SECURE_LEFTOVER_SESSIONS 8u
+#define SECURE_LEFTOVER_PROCESSES 8u
+#define SECURE_LEFTOVER_DOS_VMS 2u      /* half of DOSVM_LIMIT */
+#define SECURE_LEFTOVER_WIN32 1024u     /* one eighth of W32_OBJECT_MAX */
 int channel_kernel_endpoint(struct process *child, int32_t *child_fd, struct proc_object **kernel_end);
 int channel_kernel_notify(struct proc_object *end, const void *data, uint32_t length);
 /* --- sec-k07 (end) --- */

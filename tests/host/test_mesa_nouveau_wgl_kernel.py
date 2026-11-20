@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """fx-mesanv stage 2: the production WGL front end over the shared device
-adapter, the nouveau wire, drm.c and DRM driver 8 of the nv2d owner
+adapter, the nouveau wire, drm.c and DRM driver 10 of the nv2d owner
 (nv2d/mesa_owner.c) into the Linux v3.3 nouveau DRM port, on the NV11 model
 of nouveau_gpu_model.h. Builds the port with tests/host/test_nouveau_port.py's
 recipe. ASan/UBSan/LSan, or --ubsan."""

@@ -76,6 +76,17 @@ static void k32_write_ftprolog(uint8_t *x, uint32_t table) {
   k32_put32(x + 11, K32_FT_PROLOG);
   x[15] = 0xc3;
 }
+/* fx-gap61 w32r4: the provider for the WOW callbacks of w9xint.c. */
+const struct ciuki_win16_thunk_provider *k32_win16_provider(void);
+const struct ciuki_win16_thunk_provider *k32_win16_provider(void) { return k32_thunk_provider; }
+/* FT_PrologPrime/QT_ThunkPrime (Wine 10.0 krnl386.exe16/thunk.c): the first
+ * call through a thunk-compiler relay writes the FT_Prolog/QT_Thunk stub at
+ * the relay code, with the target table whose pointer is stored at
+ * relay+offset, and jumps to it. */
+void k32_prime_ftprolog(uint8_t *relay, uint32_t offset);
+void k32_prime_ftprolog(uint8_t *relay, uint32_t offset) { k32_write_ftprolog(relay, k32_get32(relay + offset)); }
+void k32_prime_qtthunk(uint8_t *relay, uint32_t offset);
+void k32_prime_qtthunk(uint8_t *relay, uint32_t offset) { k32_write_qtthunk(relay, k32_get32(relay + offset)); }
 unsigned int W32API ThunkConnect32(void *data, const char *thunk16, const char *module16, const char *module32,
                                    HANDLE module, DWORD reason) {
   uint8_t *magic = data;
@@ -208,5 +219,13 @@ __asm__(".text\n"
         K32_SMAPLS_EBP(28) K32_SMAPLS_EBP(32) K32_SMAPLS_EBP(36) K32_SMAPLS_EBP(40)
         K32_SUNMAPLS_EBP(8) K32_SUNMAPLS_EBP(12) K32_SUNMAPLS_EBP(16) K32_SUNMAPLS_EBP(20) K32_SUNMAPLS_EBP(24)
         K32_SUNMAPLS_EBP(28) K32_SUNMAPLS_EBP(32) K32_SUNMAPLS_EBP(36) K32_SUNMAPLS_EBP(40)
-        K32_GLOBAL(UnMapSLFixArray, 8) "ret $8\n");
+        K32_GLOBAL(UnMapSLFixArray, 8) "ret $8\n"
+        /* FT_PrologPrime is jumped to with [esp] = table-pointer offset and
+         * [esp+4] = relay code (both removed); ECX and EAX pass through to
+         * FT_Prolog. QT_ThunkPrime: EDX offset, EAX relay, (EBP-4) target. */
+        K32_GLOBAL(FT_PrologPrime, 0)
+        "pushl %eax\npushl %ecx\npushl 8(%esp)\npushl 16(%esp)\ncall " K32_C(k32_prime_ftprolog) "\naddl $8,%esp\n"
+        "popl %ecx\npopl %eax\nmovl 4(%esp),%edx\naddl $8,%esp\njmp *%edx\n"
+        K32_GLOBAL(QT_ThunkPrime, 0)
+        "pushl %eax\npushl %edx\npushl %eax\ncall " K32_C(k32_prime_qtthunk) "\naddl $8,%esp\npopl %eax\njmp *%eax\n");
 #endif

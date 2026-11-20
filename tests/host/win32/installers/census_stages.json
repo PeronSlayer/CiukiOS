@@ -9,6 +9,38 @@
  ],
  "base": "740e66d3a",
  "families": {
+  "inno-2": {
+   "family": "Inno Setup 2.0",
+   "source": "legacy/local/installers/inno-2",
+   "entry": "isetup-2.0.19.exe",
+   "case": "acc-installer-inno2",
+   "floor": "completed",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines"
+   ],
+   "measured": {
+    "stage": "completed",
+    "seconds": 49.0,
+    "base": "d4c6d7b15"
+   }
+  },
+  "inno-3": {
+   "family": "Inno Setup 3.0",
+   "source": "legacy/local/installers/inno-3",
+   "entry": "isetup-3.0.7.exe",
+   "case": "acc-installer-inno3",
+   "floor": "completed",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines"
+   ],
+   "measured": {
+    "stage": "completed",
+    "seconds": 61.0,
+    "base": "d4c6d7b15"
+   }
+  },
   "inno-4": {
    "family": "Inno Setup 4.2",
    "source": "legacy/local/installers/inno-4",
@@ -470,6 +502,38 @@
     "stage": "not-run",
     "seconds": null,
     "base": "740e66d3a"
+   }
+  },
+  "nsis-20": {
+   "family": "NSIS 2.0",
+   "source": "legacy/local/installers/nsis-20",
+   "entry": "nsis20.exe",
+   "case": "acc-installer-nsis20",
+   "floor": "completed",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines"
+   ],
+   "measured": {
+    "stage": "completed",
+    "seconds": 63.0,
+    "base": "d4c6d7b15"
+   }
+  },
+  "nsis-3": {
+   "family": "NSIS 3.08",
+   "source": "legacy/local/installers/nsis-3",
+   "entry": "nsis-3.08-setup.exe",
+   "case": "acc-installer-nsis3",
+   "floor": "completed",
+   "gate": "completed",
+   "advances": [
+    "fx-inst-engines"
+   ],
+   "measured": {
+    "stage": "completed",
+    "seconds": null,
+    "base": "d4c6d7b15"
    }
   }
  },

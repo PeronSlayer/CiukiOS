@@ -73,6 +73,30 @@ int com_rw_user(struct file_description *d, uint32_t address, uint32_t bytes, bo
     if (t) { t->operation=0; t->cleanup=0; }
     operation_free(o); return e ? e : n;
 }
+/* fx-gap61 w32r4: COM_TRANSFER for the Win32 file service. The user buffer
+ * is pinned before any byte leaves the receive queue, so a read never drops
+ * data it consumed; at most CIUKI_COM_QUEUE bytes move per step. */
+int com_transfer_user(struct file_description *d, struct ciuki_com_transfer *t, bool (*cancelled)(void))
+{
+    bool write=!!(t->flags&CIUKI_COM_TRANSFER_WRITE);
+    if (write ? (d->flags&O_ACCMODE)==O_RDONLY : (d->flags&O_ACCMODE)==O_WRONLY) return -EBADF;
+    if (!security_device_session(proc_current()) && !security_device_system(proc_current())) return -EACCES;
+    if (t->bytes>CIUKI_IO_MAX) return -EINVAL;
+    struct ciuki_com_transfer step=*t;
+    if (step.bytes>CIUKI_COM_QUEUE) step.bytes=CIUKI_COM_QUEUE;
+    struct com_operation *o=kzalloc(sizeof(*o)); if (!o) return -ENOMEM;
+    o->description=d; o->process=proc_current(); d->object.retain(&d->object);
+    struct proc_thread *th=proc_thread_for(g_current);
+    if (th) { th->operation=o; th->cleanup=operation_free; }
+    int e=step.bytes ? ua_pin(o->process->memory,&o->pin,t->buffer,step.bytes,!write) : 0; o->pinned=step.bytes && !e;
+    if (!e && write && step.bytes) e=copy_from_user(o->copied,t->buffer,step.bytes);
+    if (!e) e=com_transfer_step(d->node->drive,d->com_generation,&step,o->copied,cancelled);
+    if (!e && !write && step.result) e=copy_to_user(t->buffer,o->copied,step.result);
+    if (th) { th->operation=0; th->cleanup=0; }
+    operation_free(o);
+    t->abort=step.abort; t->cancel=step.cancel; t->result=e ? 0 : step.result;
+    return e;
+}
 struct ppp_user {
     struct file_description *description;
     struct process *process;
@@ -121,12 +145,13 @@ int com_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, uin
     if (op==COM_SET_MOUSE && !security_device_admin(p)) return -EPERM;
     union { struct ciuki_com_status status; struct ciuki_com_line line; struct ciuki_com_modem modem;
         struct ciuki_com_owner owner; struct ciuki_com_mouse mouse; struct ciuki_com_purge purge;
-        struct ciuki_com_immediate immediate; struct ciuki_com_event event; } record;
+        struct ciuki_com_immediate immediate; struct ciuki_com_event event; struct ciuki_com_chars chars; } record;
     unsigned size=op==COM_GET_LINE || op==COM_SET_LINE ? sizeof(record.line) :
         op==COM_GET_STATUS || op==COM_CLEAR_ERRORS ? sizeof(record.status) : op==COM_SET_MODEM ? sizeof(record.modem) :
         op==COM_GET_OWNER ? sizeof(record.owner) : op==COM_SET_MOUSE ? sizeof(record.mouse) :
         op==COM_PURGE ? sizeof(record.purge) : op==COM_IMMEDIATE ? sizeof(record.immediate) :
-        op==COM_SET_EVENTS || op==COM_WAIT_EVENT ? sizeof(record.event) : 0;
+        op==COM_SET_EVENTS || op==COM_WAIT_EVENT ? sizeof(record.event) :
+        op==COM_SET_CHARS || op==COM_GET_CHARS ? sizeof(record.chars) : 0;
     if (!size) return -ENOTTY;
     if (bytes!=size) return -EINVAL;
     int e=copy_from_user(&record,address,bytes); if (e) return e;
@@ -142,7 +167,7 @@ int com_devctl(struct process *p, int32_t fd, uint32_t op, uint32_t address, uin
         e=ua_pin(p->memory,&pin,address,bytes,true);if(e) return e;pinned=true;
     }
     e=com_control(d->node->drive,d->com_generation,op,&record,bytes,(d->flags&O_ACCMODE)!=O_RDONLY);
-    if (!e && (op==COM_GET_LINE || op==COM_GET_STATUS || op==COM_CLEAR_ERRORS || op==COM_GET_OWNER)) e=copy_to_user(address,&record,bytes);
+    if (!e && (op==COM_GET_LINE || op==COM_GET_STATUS || op==COM_CLEAR_ERRORS || op==COM_GET_OWNER || op==COM_GET_CHARS)) e=copy_to_user(address,&record,bytes);
     if(pinned) ua_unpin(p->memory,&pin);
     return e;
 }

@@ -135,6 +135,15 @@ void at_check_finish(struct at_check *, unsigned status, unsigned ms);
 struct at_request { char id[16]; uint64_t time; char only[AT_TEXT_MAX]; int standby; };
 size_t at_request_format(char *out, size_t cap, const struct at_request *);
 int at_request_parse(struct at_request *, const char *text, size_t length);
+/* The desktop-to-program handover on argv (atfix): four words, `--request=<id>
+ * --time=<unix> --only=<csv|-> --standby=<0|1>`, written into `count` buffers
+ * of `stride` bytes (stride >= AT_TEXT_MAX + 16). Returns the word count. */
+#define AT_REQUEST_ARGC 4
+int at_request_args(const struct at_request *, char *out, size_t stride, unsigned count);
+/* Parses and removes those words from argv[0..argc) (argv[0] is the program
+ * name); the other words go to rest[] (may be NULL), counted in *rest_count.
+ * -1 when the id or the time is missing or any value is invalid. */
+int at_request_from_args(struct at_request *, int argc, char *const *argv, char **rest, int *rest_count);
 /* 1 when the request is fresh at `now` (not older than AT_REQUEST_MAX_AGE_S,
  * not more than 60 s in the future), else 0. */
 int at_request_fresh(const struct at_request *, uint64_t now);

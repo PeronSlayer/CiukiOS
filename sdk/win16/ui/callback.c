@@ -38,9 +38,15 @@ int w16ui_call16_as(struct w16ui *c,uint32_t procedure,uint16_t instance,unsigne
                     const struct w16ui_call *native,intptr_t *result) {
     if(c->dying || (!c->ops.enter16 && !c->ops.enter16_typed) || !c->ops.temporary || !c->ops.free_temporary || !c->ops.read || !c->ops.write)
         return w16ui_fail(c,50,"win16-callback-runtime-unbound-or-dying");
+    /* win16fix: nested callback levels are bounded here (W16UI_DEPTH, internal.h). Past the
+     * bound the procedure is not entered and the native sender gets 0, as Wine 10.0
+     * dlls/win32u/message.c dispatch_win_proc_params returns 0 past MAX_WINPROC_RECURSION:
+     * the 16-bit caller of the outer SendMessage/DefWindowProc goes on, nothing ends. */
+    if(c->callback_depth>=W16UI_DEPTH)return w16ui_fail(c,8,"win16-callback-depth");
     struct w16ui_scope level;
     const struct w16ui_message empty={0};
     if(!w16ui_begin(c,&level,&empty,0,0)) return 0;
+    c->callback_depth++;
     struct guest_scope scratch={0};
     struct w16ui_message guest={0};
     uint8_t bytes[64]={0};
@@ -261,6 +267,7 @@ enter:
     if(ok && result)*result=value;
     while(scratch.count)c->ops.free_temporary(c->opaque,scratch.blocks[--scratch.count]);
     if(ok)w16ui_dde_finish(c,native);
+    c->callback_depth--;
     w16ui_cancel(c,&level);
     return ok;
 }

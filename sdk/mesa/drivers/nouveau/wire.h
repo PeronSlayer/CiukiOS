@@ -10,7 +10,7 @@
 #define CM_NOUVEAU_WIRE_H
 #include <stdint.h>
 #include "nouveau_drm.h"
-#define CM_NOUVEAU_DRIVER_ID 8u
+#define CM_NOUVEAU_DRIVER_ID 10u
 #define CM_NOUVEAU_WIRE_VERSION 1u
 /* DRM_NOUVEAU_* command indices (0x00-0x06, 0x40-0x44) travel unchanged.
  * Core DRM GEM ioctls and the CiukiOS data path use private indices. */

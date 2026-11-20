@@ -112,6 +112,13 @@ struct desk_accel_state {
     uint32_t vtotal, vsync, timing_generation;
     uint64_t enter_ns;   /* when the last scheduled copy asked (call_ns: when it started) */
     int timing_source;   /* 0 none, 1 kernel, 2 consecutive blanks */
+    /* fx-deskmotion2: the start the last band plan was sized for (0: none);
+     * desk_accel_copy_wait starts the visible steps there. */
+    uint64_t band_start;
+    /* fx-deskmotion2: the start the phase lock last asked for (0: none) and
+     * the scheduler's wake lateness after it (the largest recent, decaying),
+     * which the next start anticipates. */
+    uint64_t lock_next, wake_late_ns;
     struct desktop *desktop;
     struct desk_accel_stats stats, reported;
 };
@@ -363,7 +370,8 @@ int desk_accel_record_line(struct desktop *d, char *line, size_t size)
     int n=snprintf(line,size,"[desktop] deskaccel be=%s moves=%llu saved_kib=%llu settled_px=%llu idle_px=%llu stale=%u "
         "vbl=%s waits=%llu late=%llu wait_us=%llu verr=%llu refresh_us=%llu areas=%llu evicted=%llu nofit=%llu "
         "bands=%llu band_steps=%llu band_nofit=%llu flips=%llu fwait_us=%llu fsync_kpx=%llu ferr=%llu page=%u rate_ns_kpx=%llu "
-        "fbatch=%llu fbref=%llu timing=%s vtotal=%u vsync=%u now=%llu spin_us=%llu anchor=%llu single=%llu split=%llu\n",
+        "fbatch=%llu fbref=%llu timing=%s vtotal=%u vsync=%u now=%llu spin_us=%llu anchor=%llu single=%llu split=%llu "
+        "band_late=%llu\n",
         desk_accel_select(d)->name,(unsigned long long)(a->lazy_moves-b->lazy_moves),
         (unsigned long long)((a->lazy_bytes-b->lazy_bytes)/1024),(unsigned long long)(a->settled_px-b->settled_px),
         (unsigned long long)(a->idle_px-b->idle_px),s->stale_count,s->vblank_off ? "off" : "on",
@@ -380,7 +388,7 @@ int desk_accel_record_line(struct desktop *d, char *line, size_t size)
         s->timing_source==1 ? "kernel" : s->timing_source==2 ? "blanks" : "none",s->vtotal,s->vsync,
         (unsigned long long)(a->beam_now-b->beam_now),(unsigned long long)((a->beam_spin_ns-b->beam_spin_ns)/1000),
         (unsigned long long)(a->anchor_waits-b->anchor_waits),(unsigned long long)(a->beam_single-b->beam_single),
-        (unsigned long long)(a->band_split-b->band_split));
+        (unsigned long long)(a->band_split-b->band_split),(unsigned long long)(a->band_late-b->band_late));
     s->reported=s->stats;
     s->flip_batch_reported=d->stats.flip_batch; s->flip_refused_reported=d->stats.flip_batch_refused;
     return n>0 && (size_t)n<size ? n : 0;
@@ -578,6 +586,20 @@ void desk_accel_copy_wait(struct desktop *d, int top, int bottom, uint64_t lead_
     timing_ensure(d,s);
     struct beam b;
     if (bottom<=top || !beam_model(d,s,&b)) { desk_accel_vblank(d,top); return; }   /* the round-2 wait */
+    uint64_t planned=s->band_start; s->band_start=0;
+    if (planned) {
+        /* fx-deskmotion2: a band plan sized against the beam for this start
+         * (desk_accel_band_plan): wait for it, never re-anchor in between. */
+        uint64_t now=clock_ns(d), entered=now;
+        if (planned<=now) s->stats.beam_now++;
+        else {
+            if (desk_accel_spin_hook) desk_accel_spin_hook(d,planned);
+            else if (d->time_ns) while (clock_ns(d)<planned) {}
+            s->stats.beam_spin_ns+=clock_ns(d)-now;
+        }
+        s->call_ns=clock_ns(d); s->enter_ns=entered; s->blank_frame=4;
+        return;
+    }
     uint64_t now=clock_ns(d), entered=now, need=engine_ns(s,lead_px), start=beam_start(&b,now,top,bottom,need);
     if (start==UINT64_MAX) { desk_accel_vblank(d,top); return; }   /* no window: at the retrace, as before */
     uint64_t retrace=beam_retrace(&b,now);
@@ -736,6 +758,16 @@ uint64_t desk_accel_frame_deadline(struct desktop *d, uint64_t frame_begin, uint
     if (!s || !s->blank_frame) return deadline;
     int late=s->blank_frame==2, flipped=s->blank_frame==3, beam=s->blank_frame==4; s->blank_frame=0;
     struct beam b;
+    /* fx-deskmotion2 (T23 model, 1000x640 drag at 3,000 px/s: a frame woken
+     * 1 ms after its retrace found the beam in the window's first rows, and
+     * the move waited 14 ms for it to leave them, a dropped frame): how late
+     * this frame started after the start the lock asked for. */
+    uint64_t asked=s->lock_next; s->lock_next=0;
+    if (asked && frame_begin>=asked && frame_begin-asked<DESK_FRAME_NS) {
+        uint64_t seen=frame_begin-asked;
+        s->wake_late_ns=seen>s->wake_late_ns ? seen : s->wake_late_ns-s->wake_late_ns/16u;
+        if (s->wake_late_ns>DESK_ACCEL_WAKE_LATE_MAX_NS) s->wake_late_ns=DESK_ACCEL_WAKE_LATE_MAX_NS;
+    }
     if (beam && s->call_ns>=frame_begin && beam_model(d,s,&b)) {
         /* fx-deskaccel round 6: the copy started at call_ns, without a wait
          * or after a short one. The next frame's copy goes to just before
@@ -744,11 +776,13 @@ uint64_t desk_accel_frame_deadline(struct desktop *d, uint64_t frame_begin, uint
          * any window row), its start that much earlier than the copy
          * (this frame's start-to-copy time plus 1 ms). */
         uint64_t lead=(s->enter_ns>=frame_begin ? s->enter_ns-frame_begin : 0)+1000000ull;   /* the wait excluded */
+        lead+=s->wake_late_ns;   /* fx-deskmotion2: woken that late, still before the retrace */
         if (lead>=b.period) return deadline;
         uint64_t retrace=beam_retrace(&b,s->call_ns+b.period/2);
         uint64_t next=retrace-lead;
         if (next<frame_end) next=frame_end;
         if (next>deadline+b.period) return deadline;
+        s->lock_next=next;
         return next;
     }
     if (beam) return deadline;
@@ -869,6 +903,37 @@ static uint32_t band_area(struct desktop *d, struct desk_accel_state *s, uint32_
 /* One copy of box `b` clipped to destination rows [r0, r1); `from_row` >= 0
  * reads the source from the staging rows starting there (for destination
  * row r0) instead of the scanout. */
+/* fx-deskmotion2 (T23 model, 1000x640 drag moving 24-36 rows a frame:
+ * bands grown by a fixed rule wrote their first rows after the beam; the
+ * round 4-6 model did not check batched copies against the beam). A band
+ * writes its first k rows last (their pixels are the source of the rows
+ * below), after the stash of the next band's source and its own other rows.
+ * From a start `at`, with the engine `spent` ns into the move (the lower
+ * rows copied whole first), each band [y, y + size) is the largest whose
+ * first row is written before the beam scans it: spent + (k + size) rows of
+ * engine time plus the margin within the beam's time to reach row y. Bands
+ * of at least k rows (the stash's own size). `band_ns`: each band's CPU
+ * time between its steps (synchronous requests: the kernel's entry and sync
+ * per step; 0 with markers, which queue the steps back to back). The band
+ * count, sizes in `out`; 0 when some band cannot beat the beam (or more
+ * than `max`). */
+static int band_sizes(const struct beam *bm, uint64_t at, int top, int bottom, uint64_t spent, int k,
+                      uint64_t row_ns, uint64_t band_ns, int *out, int max)
+{
+    int count=0;
+    if (!row_ns || k<=0) return 0;
+    for (int y=top;y<bottom;count++) {
+        if (count>=(out ? max : DESK_ACCEL_BAND_MAX)) return 0;
+        uint64_t reach=beam_scan(bm,at,y)-at, need=spent+band_ns+DESK_ACCEL_BEAM_MARGIN_NS+(uint64_t)k*row_ns;
+        uint64_t fit=reach>need ? (reach-need)/row_ns : 0;
+        if (fit<(uint64_t)k) return 0;
+        int size=fit>=(uint64_t)(bottom-y) ? bottom-y : (int)fit;
+        if (out) out[count]=size;
+        spent+=(uint64_t)((y+size<bottom ? k : 0)+size)*row_ns+band_ns;
+        y+=size;
+    }
+    return count;
+}
 static int band_step(struct ciuki_rect *steps, int *count, int max, struct desk_box b, int r0, int r1,
                      int dx, int k, int from_row, int to_row)
 {
@@ -909,30 +974,55 @@ int desk_accel_band_plan(struct desktop *d, const struct desk_box *boxes, int n,
      * the region's top minus the first band. Without the timing: all bands. */
     int split=bottom;
     struct beam bm;
+    /* fx-deskmotion2: with the timing known, the start and the band sizes
+     * are chosen together against the beam (band_sizes): `at` the planned
+     * start (desk_accel_copy_wait then starts the visible steps there),
+     * `row_ns` the engine's time for one row of the region. */
+    uint64_t at=UINT64_MAX, row_ns=0, band_ns=0;
+    s->band_start=0;
     timing_ensure(d,s);
     if (desk_accel_select(d)==&desk_accel_engine && !s->vblank_off && beam_model(d,s,&bm)) {
         uint64_t px=0;
         for (int i=0;i<n;i++) if (boxes[i].w>0 && boxes[i].h>0) px+=(uint64_t)boxes[i].w*(uint64_t)boxes[i].h;
         uint64_t now=clock_ns(d), single=beam_start(&bm,now,top,bottom,engine_ns(s,px));
         if (single!=UINT64_MAX && single-now<=DESK_ACCEL_SINGLE_WAIT_NS) { s->stats.beam_single++; return 0; }
-        uint64_t row_ns=engine_ns(s,px)/(uint64_t)(bottom-top), band0=row_ns*(DESK_ACCEL_BAND_ROWS+2u*(uint64_t)k);
-        uint64_t at=beam_start(&bm,now,top,bottom,band0);
-        if (at!=UINT64_MAX && row_ns) {
-            uint64_t budget=beam_scan(&bm,at,top)-at;
+        row_ns=engine_ns(s,px)/(uint64_t)(bottom-top);
+        /* Synchronous steps (no markers): three per box and band, each a
+         * request the kernel answers after the engine (round 6: 25 us). */
+        band_ns=d->accel_markers>0 && (d->accel_caps&CIUKI_ACCEL_CAP_MARKERS) ? 0 : (uint64_t)n*3u*DESK_ACCEL_STEP_NS;
+        /* Candidates: now, and the moment the beam has left the rows (the
+         * longest time before it scans the region's top again). The first
+         * where every band's first rows beat the beam; the lower rows are
+         * copied whole first where the beam leaves time for them. */
+        uint64_t cand[2]={now,beam_scan(&bm,now,bottom-1)+bm.period/bm.total};
+        for (int c=0;c<2 && at==UINT64_MAX && row_ns;c++) {
+            uint64_t t=cand[c];
+            if (beam_scan(&bm,t,top)>beam_scan(&bm,t,bottom-1)) continue;   /* the beam is inside the rows */
+            int cut=bottom;
+            uint64_t band0=row_ns*(DESK_ACCEL_BAND_ROWS+2u*(uint64_t)k);
+            uint64_t budget=beam_scan(&bm,t,top)-t;
             budget=budget>band0+DESK_ACCEL_BEAM_MARGIN_NS ? budget-band0-DESK_ACCEL_BEAM_MARGIN_NS : 0;
             uint64_t lower=budget/row_ns;
             if (lower>=(uint64_t)DESK_ACCEL_BAND_ROWS) {
-                split=lower>=(uint64_t)(bottom-top-(int)DESK_ACCEL_BAND_ROWS) ? top+(int)DESK_ACCEL_BAND_ROWS : bottom-(int)lower;
-                if (split-top<k) split=top+k<bottom ? top+k : bottom;
+                cut=lower>=(uint64_t)(bottom-top-(int)DESK_ACCEL_BAND_ROWS) ? top+(int)DESK_ACCEL_BAND_ROWS : bottom-(int)lower;
+                if (cut-top<k) cut=top+k<bottom ? top+k : bottom;
+            }
+            for (int whole=cut<bottom;whole>=0 && at==UINT64_MAX;whole--) {
+                int sp=whole ? cut : bottom;
+                if (band_sizes(&bm,t,top,sp,(uint64_t)(bottom-sp)*row_ns,k,row_ns,band_ns,NULL,0)>0) { at=t; split=sp; }
             }
         }
+        if (at!=UINT64_MAX) s->band_start=at;
+        else s->stats.band_late++;   /* no start keeps every band ahead: the growth rule, as before */
     }
     uint32_t stage=band_area(d,s,2u*(uint32_t)k);
     if (stage==UINT32_MAX) { s->stats.band_nofit++; return 0; }
     int count=0, visible=-1, whole=split<bottom;
     int band_bottom=bottom; bottom=split;
+    int sizes[DESK_ACCEL_BAND_MAX], planned=at!=UINT64_MAX ?
+        band_sizes(&bm,at,top,bottom,whole ? (uint64_t)(band_bottom-split)*row_ns : 0,k,row_ns,band_ns,sizes,DESK_ACCEL_BAND_MAX) : 0;
     for (int y=top, i=0; y<bottom; i++) {
-        int size=(int)DESK_ACCEL_BAND_ROWS+(y-top)/2;
+        int size=i<planned ? sizes[i] : (int)DESK_ACCEL_BAND_ROWS+(y-top)/2;
         if (size<k) size=k;
         int y1=y+size<bottom ? y+size : bottom, head=y+k<y1 ? y+k : y1;
         int save=(int)stage+(i%2)*k, load=(int)stage+((i+1)%2)*k;

@@ -60,7 +60,7 @@ static void row_start_custom(unsigned m)
     pointer_to(x,y);press(1,1);pointer_to(x,y+2*s->row_h);step("Start menu item being dragged");press(1,0);
     assert(d.sh.edit.operation==SH_EDIT_ORDER);step("Start menu reordered");d.sh.edit.operation=0;
     d.sh.cfg.start_small=1;desk_menu_open(&d,SH_MENU_START,0,0);step("small Start menu icons");
-    s=&d.sh.menus[0];click(s->box.x+100,s->box.y+3+s->row_h/2,2);assert(d.sh.menus[0].kind==SH_MENU_START_ITEM);step("Start item context menu");tap(DU_KEY_ESC);
+    s=&d.sh.menus[0];click(s->box.x+100,s->box.y+3+s->row_h/2,2);assert(d.sh.menus[d.sh.levels-1].kind==SH_MENU_START_ITEM && d.sh.menus[0].kind==SH_MENU_START);step("Start item context menu");tap(DU_KEY_ESC);
     d.sh.custom->count=24;
     for (unsigned k=3;k<24;k++) {
         d.sh.custom->entries[k]=d.sh.custom->entries[0];snprintf(d.sh.custom->entries[k].label,64,"Pin %u",k);

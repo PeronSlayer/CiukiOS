@@ -1000,6 +1000,18 @@ msgstr "Proprietà collegamento"
 msgid "The shortcut could not be saved. Check that the file is still available and writable."
 msgstr "Impossibile salvare il collegamento. Verificare che il file sia ancora disponibile e scrivibile."
 
+#: apps/desktop/desktop.c
+msgid "Send"
+msgstr "Invia"
+
+#: apps/desktop/desktop.c
+msgid "The default mail program has neither a draft command nor a Simple MAPI library. Install or repair its mail integration."
+msgstr "Il programma di posta predefinito non ha né un comando per le bozze né una libreria Simple MAPI. Installa o ripara la sua integrazione con la posta."
+
+#: apps/desktop/desktop.c
+msgid "The document could not be sent. Check the default mail program and try again."
+msgstr "Impossibile inviare il documento. Controlla il programma di posta predefinito e riprova."
+
 #: apps/desktop/desktop.c apps/desktop/l10n_shared.inc apps/desktop/shell.c apps/desktop/win32_native.c
 msgid "Programs"
 msgstr "Programmi"
@@ -1480,7 +1492,7 @@ msgstr "Configurazione di sistema"
 msgid "Printers"
 msgstr "Stampanti"
 
-#: apps/desktop/l10n_shared.inc
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
 msgid "Network Neighborhood and Sharing"
 msgstr "Risorse di rete e condivisione"
 
@@ -1544,7 +1556,7 @@ msgstr "Guida di CiukiOS"
 msgid "Volume Control"
 msgstr "Controllo volume"
 
-#: apps/desktop/l10n_shared.inc
+#: apps/desktop/l10n_shared.inc apps/desktop/shell.c
 msgid "Sound Recorder"
 msgstr "Registratore di suoni"
 
@@ -2535,16 +2547,44 @@ msgid "Security Test"
 msgstr "Test di sicurezza"
 
 #: apps/desktop/shell.c
-msgid "Area Self-Test"
-msgstr "Autotest per aree"
-
-#: apps/desktop/shell.c
 msgid "Disk Maintenance"
 msgstr "Manutenzione disco"
 
 #: apps/desktop/shell.c
+msgid "Area Self-Test"
+msgstr "Autotest per aree"
+
+#: apps/desktop/shell.c
 msgid "Cannot delete the shortcut"
 msgstr "Impossibile eliminare il collegamento"
+
+#: apps/desktop/shell.c
+msgid "Accessories"
+msgstr "Accessori"
+
+#: apps/desktop/shell.c
+msgid "System Tools"
+msgstr "Utilità di sistema"
+
+#: apps/desktop/shell.c
+msgid "Communications"
+msgstr "Comunicazioni"
+
+#: apps/desktop/shell.c
+msgid "Entertainment"
+msgstr "Svago"
+
+#: apps/desktop/shell.c
+msgid "Classic Games"
+msgstr "Giochi classici"
+
+#: apps/desktop/shell.c
+msgid "Developer"
+msgstr "Sviluppo"
+
+#: apps/desktop/shell.c
+msgid "StartUp"
+msgstr "Esecuzione automatica"
 
 #: apps/desktop/shell.c
 msgid "More... Open Folder"
@@ -2565,6 +2605,20 @@ msgstr "È in corso un'altra operazione della shell. Riprovare tra poco."
 #: apps/desktop/shell.c apps/desktop/taskbar_custom.inc
 msgid "Address"
 msgstr "Indirizzo"
+
+#: apps/desktop/shell.c
+msgid "Send To"
+msgstr "Invia a"
+
+#: apps/desktop/shell.c
+msgctxt "menu:icon"
+msgid "Cu&t"
+msgstr "&Taglia"
+
+#: apps/desktop/shell.c
+msgctxt "menu:icon"
+msgid "&Copy"
+msgstr "C&opia"
 
 #: apps/desktop/shell.c
 msgctxt "menu:start"
@@ -2661,30 +2715,6 @@ msgid "(No programs)"
 msgstr "(Nessun programma)"
 
 #: apps/desktop/shell.c
-msgid "System Tools"
-msgstr "Utilità di sistema"
-
-#: apps/desktop/shell.c
-msgid "Accessories"
-msgstr "Accessori"
-
-#: apps/desktop/shell.c
-msgid "Developer"
-msgstr "Sviluppo"
-
-#: apps/desktop/shell.c
-msgid "StartUp"
-msgstr "Esecuzione automatica"
-
-#: apps/desktop/shell.c
-msgid "Communications"
-msgstr "Comunicazioni"
-
-#: apps/desktop/shell.c
-msgid "Entertainment"
-msgstr "Svago"
-
-#: apps/desktop/shell.c
 msgid "Magnifier (on)"
 msgstr "Lente di ingrandimento (attiva)"
 
@@ -2695,10 +2725,6 @@ msgstr "Lente di ingrandimento"
 #: apps/desktop/shell.c
 msgid "Accessibility Wizard"
 msgstr "Accesso facilitato guidato"
-
-#: apps/desktop/shell.c
-msgid "Classic Games"
-msgstr "Giochi classici"
 
 #: apps/desktop/shell.c
 msgid "My Documents"
@@ -2913,16 +2939,6 @@ msgstr "&Proprietà"
 msgctxt "menu:icon"
 msgid "Open &With"
 msgstr "Apri &con"
-
-#: apps/desktop/shell.c
-msgctxt "menu:icon"
-msgid "Cu&t"
-msgstr "&Taglia"
-
-#: apps/desktop/shell.c
-msgctxt "menu:icon"
-msgid "&Copy"
-msgstr "C&opia"
 
 #: apps/desktop/shell.c
 msgid "Send To..."
@@ -3168,8 +3184,16 @@ msgid "&Adjust Audio Properties"
 msgstr "Regola &proprietà audio"
 
 #: apps/desktop/shell.c
+msgid "Sort by Name"
+msgstr "Ordina per nome"
+
+#: apps/desktop/shell.c
 msgid "Delete"
 msgstr "Elimina"
+
+#: apps/desktop/shell.c
+msgid "Desktop (create shortcut)"
+msgstr "Desktop (crea collegamento)"
 
 #: apps/desktop/shell.c
 msgid "Cannot open shortcut or item"
@@ -3235,6 +3259,14 @@ msgstr "Operazione in corso..."
 #: apps/desktop/shell.c
 msgid "Internet search could not be opened"
 msgstr "Impossibile aprire la ricerca in Internet"
+
+#: apps/desktop/shell.c
+msgid "Cannot move"
+msgstr "Impossibile spostare"
+
+#: apps/desktop/shell.c
+msgid "Cannot copy"
+msgstr "Impossibile copiare"
 
 #: apps/desktop/shell.c
 msgid "Log Off CiukiOS"

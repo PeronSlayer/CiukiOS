@@ -881,6 +881,36 @@ static void longer_audio(void) {
   out("PASS longer audio through final-frame hold: AVI and QuickTime, complete PCM, duration, seek and replay\n");
   puts("PASS longer audio through final-frame hold");
 }
+/* area3d: the Half-Life 1998 launcher's intro sequence (hl.exe strings:
+ * "open %s type AVIVideo alias %s parent %d style child wait",
+ * "window %s handle %d state restore wait", "play %s wait"), run on a
+ * named file. Prints each command's MCI error. */
+static int hl_intro(const char *file) {
+  char command[256], text[128];
+  uintptr_t launcher = CreateWindowExA(0, "Owner", "launcher", 0x10000000u, 0, 0, 640, 480, 0, 0, 0, 0);
+  const char *steps[3] = {"open %s type AVIVideo alias intro parent %u style child wait",
+                          "window intro handle %u state restore wait", "play intro wait"};
+  int failed = 0;
+  for (unsigned i = 0; i < 3; i++) {
+    if (i == 0) snprintf(command, sizeof(command), steps[0], file, (unsigned)launcher);
+    else snprintf(command, sizeof(command), steps[i], (unsigned)launcher);
+    uint32_t e = mciSendStringA(command, 0, 0, 0);
+    text[0] = 0;
+    if (e) mciGetErrorStringA(e, text, sizeof(text));
+    out("HL-INTRO %s -> %u %s\n", command, e, text);
+    printf("HL-INTRO step=%u error=%u %s\n", i, e, text);
+    if (e) { failed = 1; break; }
+  }
+  if (!failed) {
+    /* The movie window shows the last frame: dumped for a pixel oracle. */
+    char handle[32];
+    if (!mciSendStringA("status intro window handle", handle, sizeof(handle), 0))
+      dump((uintptr_t)strtoul(handle, 0, 10), "hl-intro");
+  }
+  mciSendStringA("close intro", 0, 0, 0);
+  DestroyWindow(launcher);
+  return failed;
+}
 static void active_movie(void) {
   active_probe_failure();
   const char *files[]={"active.mpg","active.mov"};
@@ -917,7 +947,7 @@ int main(int argc, char **argv) {
   if ((argc != 3 && argc != 4) || hf_chdir(argv[1]))
     return 2;
   if (argc == 4) {
-    trace = fopen(!strcmp(argv[3],"--active")?argv[2]:"avi-fuzz.trace", "w");
+    trace = fopen(strcmp(argv[3],"--active") && strncmp(argv[3],"--hl=",5)?"avi-fuzz.trace":argv[2], "w");
     assert(trace);
     struct wndclass owner = {0};
     owner.proc = (uintptr_t)owner_proc;
@@ -925,6 +955,7 @@ int main(int argc, char **argv) {
     RegisterClassA(&owner);
     int r=0;
     if (!strcmp(argv[3],"--active")) active_movie();
+    else if (!strncmp(argv[3],"--hl=",5)) r=hl_intro(argv[3]+5);
     else r=fuzz((uint32_t)strtoul(argv[3], 0, 10));
     mciSendStringA("close all", 0, 0, 0);
     for (int i = 0; i < 40; i++)

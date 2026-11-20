@@ -994,6 +994,30 @@ int main(void)
         } else CHECK(!"no engine-only page");
         engine.rows=saved_rows; engine.offscreen_first=saved_first; engine.offscreen_ok=saved_ok; engine.write_state=saved_write;
     }
+    {
+        /* fx-deskmotion2: CIUKI_ACCEL_COPY_MARK through fbdev and the owner's
+         * copy_mark: the upstream EXA copy without SavageEXASync, the engine
+         * not CPU-safe until WAIT_MARKER's sync_engine (the owner's bounded
+         * idle poll); QUERY advertises the markers. */
+        struct ciuki_accel_request q=request(CIUKI_ACCEL_QUERY);
+        CHECK(fbdev_accel_request(&q)&(int)CIUKI_ACCEL_CAP_MARKERS);
+        uint64_t ops=engine.operations, waits=engine.idle_waits, marked=engine.marked;
+        q=request(CIUKI_ACCEL_COPY_MARK); q.rect=(struct ciuki_rect){0,0,8,4,64,32};
+        int m1=fbdev_accel_request(&q);
+        CHECK(m1>0 && engine.operations==ops+1 && engine.marked==marked+1 && !engine.cpu_safe && engine.idle_waits==waits);
+        CHECK(!fbdev_cpu_ready());
+        q=request(CIUKI_ACCEL_WAIT_MARKER); q.colour=(uint32_t)m1;
+        CHECK(fbdev_accel_request(&q)>=0 && engine.cpu_safe && engine.idle_waits==waits+1 && !engine.quarantined);
+        CHECK(fbdev_accel_request(&q)==0 && engine.idle_waits==waits+1);   /* passed: no second wait */
+        /* An entry that needs the engine idle (here the offscreen cache
+         * give-back, a no-op while the lease is held) waits for a queued
+         * marked copy first, once. */
+        q=request(CIUKI_ACCEL_COPY_MARK); q.rect=(struct ciuki_rect){0,0,8,4,64,32};
+        CHECK(fbdev_accel_request(&q)>0 && !engine.cpu_safe && engine.mark_pending);
+        CHECK(!savage2d_cache_transfer(&engine,false));
+        CHECK(engine.cpu_safe && !engine.mark_pending && engine.idle_waits==waits+2 && !engine.quarantined);
+        printf("fx-deskmotion2 Savage marked copy: queued without SavageEXASync, proven by one owner idle wait, settled before an entry that needs the engine idle PASS\n");
+    }
     CHECK(!acceleration->stop(acceleration->ctx));
     for(unsigned i=1;i<=5;i++)CHECK(binding_resources[i].state==RS_RELEASED);
     CHECK(!engine.active && !engine.ddx);finish();

@@ -10,6 +10,7 @@ int getentropy(void *,size_t);
 #include <limits.h>
 #include "logline.h"
 #include "l10n.h"
+#include "responsive.h"
 #include <ciuki/net.h>
 #ifdef CIUKI_HOST
 int ciuki_devctl(int,uint32_t,void *,uint32_t) __attribute__((weak));
@@ -53,9 +54,20 @@ struct ciuki_connection {
 #define CIUKI_NET_RETRY_MS 250
 #define CIUKI_NET_RETRY_MAX_MS 4000
 #define CIUKI_NET_TIMEOUT_MS 30000
-struct ciuki_net { struct ciuki_dns *dns;struct ciuki_connection connections[CIUKI_NET_SLOTS];const br_x509_trust_anchor *anchors;size_t anchor_count;bool polling;unsigned limit;unsigned char input[CIUKI_HTTP_SLICE]; };
+struct ciuki_net { struct ciuki_dns *dns;struct ciuki_connection connections[CIUKI_NET_SLOTS];const br_x509_trust_anchor *anchors;size_t anchor_count;bool polling;unsigned limit;unsigned next_slot;unsigned char input[CIUKI_HTTP_SLICE]; };
 static unsigned connect_retries;
 unsigned ciuki_net_connect_retries(void) { return connect_retries; }
+/* Pumps that left connections for the next turn (budget reached). */
+static unsigned pump_deferrals;
+unsigned ciuki_net_pump_deferrals(void) { return pump_deferrals; }
+/* fx-nsresponsive round 4: CIUKI_NETSURF_PUMP_BUDGET=0 serves every
+ * connection in one pump (the code before round 3; host negative control). */
+static bool pump_budget_enabled(void)
+{
+    static int enabled=-1;
+    if(enabled<0){const char *e=getenv("CIUKI_NETSURF_PUMP_BUDGET");enabled=!(e && *e=='0');}
+    return enabled;
+}
 static uint64_t now_ms(void)
 { struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return 0;return (uint64_t)t.tv_sec*1000+(unsigned long)t.tv_nsec/1000000; }
 /* Setup has an absolute bound. Once response bytes arrive, bound inactivity
@@ -733,7 +745,10 @@ static void transfer(struct ciuki_connection *c,unsigned char *buffer)
          * plain-HTTP read below. */
         size_t delivered=j->http->body_bytes;
         for(;;){
+            /* fx-nsresponsive round 3: the BearSSL engine's share of the turn */
+            unsigned work=ciuki_work_begin(CIUKI_WORK_TLS);
             j->tls_error=ciuki_tls_pump(c->tls,c->fd,&budget,&j->transmitted);
+            ciuki_work_end(work);
             j->tls_engine_error=ciuki_tls_engine_error(c->tls);
             if(j->tls_error==CIUKI_TLS_IO)j->io_errno=errno;
             if(j->tls_error==CIUKI_TLS_EOF){ciuki_http_eof(j->http);j->tls_error=CIUKI_TLS_OK;if(j->http->error)j->error=j->http->error;return;}
@@ -755,6 +770,10 @@ static void transfer(struct ciuki_connection *c,unsigned char *buffer)
             ciuki_http_feed(j->http,in,bytes);ciuki_tls_read_ack(c->tls,bytes);c->response_ms=now_ms();
             if(j->http->error || j->http->cancelled || j->http->done || ciuki_http_pending(j->http) || !budget ||
                j->http->body_bytes-delivered>=CIUKI_HTTP_SLICE)break;
+            /* fx-nsresponsive round 4: a UI slice point after every record
+             * (decryption, inflate and the content handlers' share) */
+            static unsigned record_slices;
+            ciuki_turn_slice_every(&record_slices,0);
         }
     } else {
         if(j->sent<j->request_bytes){
@@ -778,10 +797,24 @@ void ciuki_net_poll(struct ciuki_net *n)
 {
     if(n->polling)return;n->polling=true;
     ciuki_net_service_idle(n);
-    for(unsigned i=0;i<CIUKI_NET_SLOTS;i++){
+    /* fx-nsresponsive round 3: each connection's turn hands up to 16 KiB to
+     * the content handlers (HTML and CSS parse, script and image data); with
+     * eight connections and TLS one pump took 575 ms on the T23 (da2b6d17).
+     * After CIUKI_PUMP_BUDGET_NS of the pump phase, the remaining
+     * connections wait for the next turn, which starts with the first of
+     * them (round robin, so none starves); the turn in between handles
+     * input and paints. Their sockets and decrypted records still wake the
+     * wait (ciuki_net_fds, ciuki_net_timeout). */
+    unsigned start=n->next_slot%CIUKI_NET_SLOTS,worked=0;
+    n->next_slot=(start+1)%CIUKI_NET_SLOTS;
+    for(unsigned k=0;k<CIUKI_NET_SLOTS;k++){
+        unsigned i=(start+k)%CIUKI_NET_SLOTS;
         struct ciuki_connection *c=&n->connections[i];struct ciuki_job *j=c->job;
         if(c->state==IDLE)continue;
         if(!j)continue;
+        if(worked && pump_budget_enabled() && ciuki_turn_phase_elapsed_ns && ciuki_turn_phase_elapsed_ns()>=CIUKI_PUMP_BUDGET_NS){
+            n->next_slot=i;pump_deferrals++;break;
+        }
         uint64_t now=now_ms();
         if(!j->error && now>=request_deadline(c))io_error(j,ETIMEDOUT);
         if(!j->error && !j->cancelled && c->state==RESOLVING){
@@ -819,7 +852,7 @@ void ciuki_net_poll(struct ciuki_net *n)
         }
         if(c->state==EMPTY)continue; /* the job moved to a kept-alive connection */
         if(!j->error && !j->cancelled && c->state==TUNNEL)tunnel(c);
-        if(!j->error && !j->cancelled && c->state==TRANSFER)transfer(c,n->input);
+        if(!j->error && !j->cancelled && c->state==TRANSFER){transfer(c,n->input);worked++;}
         /* A stale idle socket can be retried once, only for idempotent methods
          * before receiving any response byte. Never replay a POST. */
         if(j->error && j->pooled && !j->post && !j->retried && !j->http->header_bytes && !j->cancelled){

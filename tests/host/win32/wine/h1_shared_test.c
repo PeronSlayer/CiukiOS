@@ -126,7 +126,7 @@ int main(void) {
     assert(CALL(wait)==-38);
 
     struct ciuki_w32_section_args section={.header={1,sizeof(section),W32_SECTION,0},
-        .kind=W32_SEC_PAGEFILE,.bytes=sizeof(pages),.protect=4u|0x08000000u,
+        .kind=W32_SEC_PAGEFILE,.bytes=sizeof(pages),.protect=4u,
         .name=(uint32_t)(uintptr_t)section_name};
     assert(!CALL(section) && !section.error && section.result);
     uint32_t section_handle=section.result;

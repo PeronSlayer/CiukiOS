@@ -225,6 +225,7 @@ static void idle(void *arg)
         (void)wp_links_poll(&m->app);
     }
     cp_ui_poll(&m->printing, &m->ui);
+    wp_clip_poll(&m->app);   /* the Clipboard changed what the Edit menu may paste */
     if (du_job_ready(&m->opening)) {
         du_job_finish(&m->opening);
         int r = m->open_error;

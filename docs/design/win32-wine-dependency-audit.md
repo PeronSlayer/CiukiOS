@@ -289,6 +289,10 @@ Wine `b073859675060c9211fcbccfd90e4e87520dc2c2`, archive SHA-256 `c5e0b3f5f7efaf
 | odbccp32.dll | `0x74c10000` | 53,248 | 53,248 | 13 | 2 | 0 | `42c537cb1d59da9f` | reused, qualified (staged builtin) |
 | msimsg.dll | `0x74c20000` | 24,576 | 24,576 | 6 | 1 | 6 | `bc9a2eacc592dfa0` | reused, qualified (staged builtin) |
 | msisip.dll | `0x74c30000` | 36,864 | 36,864 | 9 | 2 | 3 | `e5817ec44ed0c609` | reused, qualified (staged builtin) |
+| advcrypt.dll | `0x74c40000` | 57,344 | 57,344 | 14 | 2 | 0 | `3469bd3445f24b98` | reused, qualified (staged builtin) |
+| bcrypt.dll | `0x74c50000` | 69,632 | 69,632 | 17 | 2 | 3 | `201651d9e98cbcbe` | reused, qualified (staged builtin) |
+| rsaenh.dll | `0x74c70000` | 176,128 | 176,128 | 43 | 2 | 6 | `99e95cebe96de3d4` | reused, qualified (staged builtin) |
+| serialui.dll | `0x74ca0000` | 61,440 | 61,440 | 15 | 2 | 46 | `587464ba9b030411` | reused, qualified (staged builtin) |
 
 `wininet.dll`: fx-hlutils: import closure and H0/H1 qualification required.
 
@@ -318,6 +322,10 @@ Wine `b073859675060c9211fcbccfd90e4e87520dc2c2`, archive SHA-256 `c5e0b3f5f7efaf
 | `0040-combase-apartment-ipid-tag.patch` | `ca2727e82b066e19` |
 | `0041-msi-windows-installer-2.patch` | `a0e107f1600f04d5` |
 | `0042-ole32-classfactory-lockserver.patch` | `d583298522e78fff` |
+| `0043-advcrypt-module.patch` | `f8daa93ae79ea335` |
+| `0044-bcrypt-hash-only.patch` | `061015960279bc35` |
+| `0045-rsaenh-no-dpapi.patch` | `a40b58edb26d4e46` |
+| `0046-serialui-msvcrt.patch` | `ef1e487ff1a09e3e` |
 
 `0006-shell32-icon-trim.json` (resource filter): 430 icon images (1,776,519 bytes) in, 235 (357,298 bytes) out.
 
@@ -355,6 +363,10 @@ Missing eager imports, delayed imports and unresolved export forwarders of the c
 | shell32.dll | 0 | 0 | 0 | 20 |
 | shlwapi.dll | 0 | 0 | 2 | 3 |
 | wininet.dll | 0 | 0 | 0 | 18 |
+| advcrypt.dll | 0 | 0 | 0 | 0 |
+| bcrypt.dll | 0 | 0 | 0 | 0 |
+| rsaenh.dll | 0 | 0 | 0 | 0 |
+| serialui.dll | 0 | 0 | 0 | 0 |
 
 | Audit | Action | Entries |
 | --- | --- | ---: |
@@ -366,7 +378,7 @@ Missing eager imports, delayed imports and unresolved export forwarders of the c
 | f5-14b | `wine-compile-in` | 212 |
 | f5-14b | `wine-patch-remove` | 3 |
 | f5-14b | `wine-retarget` | 197 |
-| f5-20b | `core-implement` | 252 |
+| f5-20b | `core-implement` | 256 |
 | f5-20c | `core-implement` | 10 |
 | f5-20c | `core-w21-stub` | 41 |
 | f5-20c | `not-reused` | 37 |
@@ -479,7 +491,9 @@ H0: native production-loader model, DllMain observed. H1: i386 Linux adapter, pr
 | DLL | H0 binding | H0 DllMain attach/detach (observed) | H1 outcome | H1 DllMain attach TRUE | H1 detach | Kernel records ENOSYS | w32srv requests |
 | --- | --- | ---: | --- | ---: | ---: | ---: | ---: |
 | actxprxy.dll | bound | 10/10 | loaded | 9/9 | 9 | 11 | 0 |
+| advcrypt.dll | bound | 3/3 | loaded | 2/2 | 2 | 11 | 0 |
 | advpack.dll | bound | 12/12 | loaded | 11/11 | 11 | 13 | 0 |
+| bcrypt.dll | bound | 4/4 | loaded | 3/3 | 3 | 11 | 0 |
 | cabinet.dll | bound | 3/3 | loaded | 2/2 | 2 | 11 | 0 |
 | combase.dll | bound | 8/8 | loaded | 7/7 | 7 | 11 | 0 |
 | comctl32.dll | bound | 7/7 | loaded | 6/6 | 6 | 33 | 44 |
@@ -500,6 +514,8 @@ H0: native production-loader model, DllMain observed. H1: i386 Linux adapter, pr
 | riched20.dll | bound | 10/10 | loaded | 9/9 | 9 | 11 | 8 |
 | riched32.dll | bound | 11/11 | loaded | 10/10 | 10 | 11 | 10 |
 | rpcrt4.dll | bound | 3/3 | loaded | 2/2 | 2 | 11 | 0 |
+| rsaenh.dll | bound | 5/5 | loaded | 4/4 | 4 | 11 | 0 |
+| serialui.dll | bound | 4/4 | loaded | 3/3 | 3 | 11 | 0 |
 | setupapi.dll | bound | 7/7 | loaded | 6/6 | 6 | 13 | 0 |
 | shcore.dll | bound | 3/3 | loaded | 2/2 | 2 | 11 | 0 |
 | shell32.dll | bound | 7/7 | loaded | 6/6 | 6 | 11 | 0 |
@@ -512,6 +528,7 @@ Wine 10.0 `dlls/*/tests` programs (test-runtime imports missing from the core ar
 
 | Unit | Outcome | Executed | Failures | Skipped | Failed checks reported | ENOSYS kernel operations |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
+| advapi32:crypt | completed | 50 | 26 | 4 | 26 | 0x00000002×1, 0x00000006×2, 0x00000109×3, 0x0000010a×2 |
 | comctl32:animate | timeout | - | - | - | 3 | - |
 | comctl32:button | completed | 0 | 0 | 1 | 0 | 0x00000002×1, 0x00000006×2, 0x00000109×4, 0x0000010a×2 |
 | comctl32:combo | completed | 1 | 1 | 0 | 1 | 0x00000002×21, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
@@ -554,7 +571,7 @@ Wine 10.0 `dlls/*/tests` programs (test-runtime imports missing from the core ar
 | shell32:shlfolder | crashed c0000005 | - | - | - | 0 | 0x00000002×1, 0x00000006×3, 0x00000109×6, 0x0000010a×1 |
 | shell32:systray | timeout | - | - | - | 9 | - |
 
-Test-runtime stubs per program: comctl32: imm32.dll!ImmSetCompositionStringA, kernel32.dll!CreateActCtxA, kernel32.dll!FindActCtxSectionStringA, kernel32.dll!GetProcessId, user32.dll!SetProcessDefaultLayout, uxtheme.dll!SetWindowTheme; comdlg32: kernel32.dll!GetProcessId; ole32: kernel32.dll!GetProcessId; riched20: kernel32.dll!GetProcessId; shell32: kernel32.dll!GetProcessId
+Test-runtime stubs per program: advapi32: advapi32.dll!AddAuditAccessAceEx, advapi32.dll!AddMandatoryAce, advapi32.dll!ControlTraceA, advapi32.dll!ConvertSecurityDescriptorToStringSecurityDescriptorA, advapi32.dll!ConvertStringSecurityDescriptorToSecurityDescriptorA, advapi32.dll!ConvertStringSecurityDescriptorToSecurityDescriptorW, advapi32.dll!ConvertStringSidToSidA, advapi32.dll!CreateRestrictedToken, advapi32.dll!CreateWellKnownSid, advapi32.dll!EqualDomainSid, advapi32.dll!GetWindowsAccountDomainSid, advapi32.dll!IsWellKnownSid, advapi32.dll!LsaClose, advapi32.dll!LsaEnumerateAccountRights, advapi32.dll!LsaFreeMemory, advapi32.dll!LsaLookupNames2, advapi32.dll!LsaLookupPrivilegeName, advapi32.dll!LsaLookupSids, advapi32.dll!LsaOpenPolicy, advapi32.dll!LsaQueryInformationPolicy, advapi32.dll!PerfCreateInstance, advapi32.dll!PerfDeleteInstance, advapi32.dll!PerfSetCounterRefValue, advapi32.dll!PerfSetCounterSetInfo, advapi32.dll!PerfStartProvider, advapi32.dll!PerfStartProviderEx, advapi32.dll!PerfStopProvider, advapi32.dll!RegDeleteKeyExA, advapi32.dll!RegLoadAppKeyA, advapi32.dll!RegOpenCurrentUser, advapi32.dll!RegRenameKey, advapi32.dll!RegisterServiceCtrlHandlerExA, advapi32.dll!SetSecurityDescriptorControl, advapi32.dll!StartTraceA, kernel32.dll!GetProcessId, kernel32.dll!OpenThread, ntdll.dll!NtCreateFile, ntdll.dll!NtDeleteValueKey, ntdll.dll!NtDuplicateToken, ntdll.dll!NtEnumerateKey, ntdll.dll!NtEnumerateValueKey, ntdll.dll!NtQueryKey, ntdll.dll!NtQueryObject, ntdll.dll!NtQueryValueKey, ntdll.dll!NtSetSecurityObject, ntdll.dll!NtSetValueKey, user32.dll!GetThreadDesktop; comctl32: imm32.dll!ImmSetCompositionStringA, kernel32.dll!CreateActCtxA, kernel32.dll!FindActCtxSectionStringA, kernel32.dll!GetProcessId, user32.dll!SetProcessDefaultLayout, uxtheme.dll!SetWindowTheme; comdlg32: kernel32.dll!GetProcessId; ole32: kernel32.dll!GetProcessId; riched20: kernel32.dll!GetProcessId; shell32: kernel32.dll!GetProcessId
 
 ### MSVCRT measurement (generated)
 
@@ -571,12 +588,12 @@ Wine side: actual PE and section-store model. Newlib side: static CiukiOS SDK EL
 
 | Figure | f5-20C build | f5-14B build |
 | --- | ---: | ---: |
-| Reused DLLs | 27 | 16 |
-| File bytes | 11,710,464 | 15,343,616 |
-| SizeOfImage | 11,853,824 | 15,486,976 |
-| Shared seed pages | 2859 (11,710,464 bytes) | 3746 |
-| Private COW commitment pages | 98 | 77 |
-| Startup committed pages (model) | 2957 | 3823 |
+| Reused DLLs | 31 | 16 |
+| File bytes | 12,075,008 | 15,343,616 |
+| SizeOfImage | 12,218,368 | 15,486,976 |
+| Shared seed pages | 2948 (12,075,008 bytes) | 3746 |
+| Private COW commitment pages | 106 | 77 |
+| Startup committed pages (model) | 3054 | 3823 |
 | Contract installer budget (P2+P4) | 14,680,064 | 14,680,064 |
 | SizeOfImage within budget | yes | no |
 | SHELL32 SizeOfImage | 3,293,184 | 9,363,456 |

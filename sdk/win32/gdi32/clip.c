@@ -10,6 +10,7 @@ int gdi_visible(void *opaque, int x, int y) {
   struct w32_dib *s = gdi_target(d);
   return s && x >= 0 && y >= 0 && (DWORD)x < s->width && (DWORD)y < s->height &&
          (!d->s.has_clip || gdi_region_point(&d->s.clip, x, y)) &&
+         (!d->s.has_meta || gdi_region_point(&d->s.meta, x, y)) &&
          (!d->has_visible || gdi_region_point(&d->visible, x, y)) &&
          (!d->has_shape || gdi_region_point(&d->shape, x, y));
 }
@@ -49,9 +50,10 @@ void gdi_clip_rects(struct dc *d, RECT box,
   if (box.bottom > (LONG)s->height) box.bottom = (LONG)s->height;
   if (box.left >= box.right || box.top >= box.bottom) return;
   const struct region *regions[] = {d->s.has_clip ? &d->s.clip : 0,
+                                   d->s.has_meta ? &d->s.meta : 0, /* fx-gap61 w32r4 */
                                    d->has_visible ? &d->visible : 0,
                                    d->has_shape ? &d->shape : 0};
-  clipped_rects(regions, 3, box, visit, ctx);
+  clipped_rects(regions, 4, box, visit, ctx);
 }
 BOOL W32API w32_gdi_set_visible_region(HDC h, HRGN region) {
   GDI_GUARD;
@@ -183,6 +185,8 @@ static int effective(struct dc *d, struct region *out) {
     return 0;
   if (d->s.has_clip && !gdi_region_combine(out, out, &d->s.clip, RGN_AND))
     return 0;
+  if (d->s.has_meta && !gdi_region_combine(out, out, &d->s.meta, RGN_AND))
+    return 0;
   if (d->has_visible && !gdi_region_combine(out, out, &d->visible, RGN_AND))
     return 0;
   if (d->has_shape && !gdi_region_combine(out, out, &d->shape, RGN_AND))
@@ -233,11 +237,22 @@ int W32API GetRandomRgn(HDC h, HRGN region, int kind) {
     if (!d->s.has_clip) return 0;
     if (!gdi_region_copy(&out, &d->s.clip)) return -1;
   } else if (kind == 2) {
-    /* No separate meta region has been installed in this DC. */
-    return 0;
+    /* fx-gap61 w32r4: the meta region (Wine 10.0 win32u/clipping.c NtGdiGetRandomRgn), in the
+     * DC's coordinates as GetClipRgn answers. */
+    if (!d->s.has_meta) return 0;
+    if (!gdi_region_copy(&out, &d->s.meta) || !gdi_region_shift(&out, -d->origin.x, -d->origin.y)) {
+      gdi_region_free(&out);
+      return -1;
+    }
   } else if (kind == 3) {
-    if (!d->s.has_clip) return 0;
-    if (!gdi_region_copy(&out, &d->s.clip)) return -1;
+    /* APIRGN: the clip region and the meta region intersected (either alone if only one exists). */
+    if (!d->s.has_clip && !d->s.has_meta) return 0;
+    int good = d->s.has_clip && d->s.has_meta ? gdi_region_combine(&out, &d->s.clip, &d->s.meta, RGN_AND)
+               : gdi_region_copy(&out, d->s.has_clip ? &d->s.clip : &d->s.meta);
+    if (!good || !gdi_region_shift(&out, -d->origin.x, -d->origin.y)) {
+      gdi_region_free(&out);
+      return -1;
+    }
   } else {
     /* SYSRGN is the visible window region, independent of the selected
      * application clip. Win9x returns DC device coordinates; NT returns
@@ -262,6 +277,33 @@ int W32API GetRandomRgn(HDC h, HRGN region, int kind) {
   gdi_region_free(&r->u.region);
   r->u.region = out;
   return 1;
+}
+/* fx-gap61 w32r4: SetMetaRgn (Wine 10.0 win32u/clipping.c NtGdiSetMetaRgn): the clip region
+ * intersected with the meta region becomes the meta region and the clip region is reset, so the
+ * DC's overall clip does not change. Returns the meta region's type, ERROR without one. */
+int W32API SetMetaRgn(HDC h) {
+  GDI_GUARD;
+  struct dc *d = gdi_dc(h);
+  if (!d)
+    return ERROR;
+  if (d->s.has_clip) {
+    if (d->s.has_meta) {
+      if (!gdi_region_combine(&d->s.meta, &d->s.meta, &d->s.clip, RGN_AND))
+        return ERROR;
+      gdi_region_free(&d->s.clip);
+    } else {
+      d->s.meta = d->s.clip;
+      d->s.clip = (struct region){0};
+      d->s.has_meta = 1;
+    }
+    d->s.has_clip = 0;
+  }
+  return d->s.has_meta ? gdi_region_type(&d->s.meta) : ERROR;
+}
+/* GetMetaRgn (Wine 10.0 gdi32/dc.c: NtGdiGetRandomRgn(hdc, rgn, 2)): 1 with a meta region copied,
+ * 0 without one, -1 on error. */
+int W32API GetMetaRgn(HDC h, HRGN region) {
+  return GetRandomRgn(h, region, 2);
 }
 BOOL W32API PtVisible(HDC h, int x, int y) {
   GDI_GUARD;

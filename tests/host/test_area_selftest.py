@@ -57,6 +57,24 @@ class Model(unittest.TestCase):
         self.assertIn("PASS areatest protocol", result.stdout)
 
 
+class RequestHandover(unittest.TestCase):
+    """atfix: the request reaches /Programs/areatest on argv, not through a settings file."""
+
+    def test_no_single_argument_launch(self):
+        desk = (ROOT / "apps/desktop/areatest_desk.c").read_text()
+        self.assertNotIn('desk_task_launch(d, "areatest"', desk)       # launch_prepare drops it for this program
+        self.assertIn('desk_task_launch_args(d, "areatest"', desk)
+        main = (ROOT / "apps/areatest/areatest_main.c").read_text()
+        self.assertNotIn("read_text(AT_REQUEST_PATH", main)              # no system settings read by the program
+        self.assertIn("at_request_from_args", main)
+
+    def test_launch_through_production_launcher(self):
+        # tests/host/desktop/test_desktop.py::test_shell_launcher runs `--areatest-launch`; keep the hook
+        text = (ROOT / "tests/host/desktop/test_desktop.py").read_text()
+        self.assertIn("--areatest-launch", text)
+        self.assertIn('"apps/desktop/areatest_desk.c"', text)
+
+
 class Manifest(unittest.TestCase):
     def setUp(self):
         self.manifest = TOOL.parse_manifest(TOOL.MANIFEST.read_text())
@@ -203,14 +221,14 @@ class Wiring(unittest.TestCase):
         icons = (ROOT / "apps/libdeskui/icon_map.c").read_text()
         self.assertIn('{"program:areatest", "applications-system"}', icons)
         shell = (ROOT / "apps/desktop/shell.c").read_text()
-        self.assertIn('{"areatest", N_("Area Self-Test"), "applications-system", "hidden", NULL}', shell)
+        self.assertIn('{"areatest", N_("Area Self-Test"), "applications-system", "hidden", NULL, NULL}', shell)
 
     def test_desktop_gate(self):
         """The driver's powers exist only for the launch the trial watcher started."""
         desk = (ROOT / "apps/desktop/areatest_desk.c").read_text()
         self.assertIn("at_trial_ssh_enabled", desk)
         self.assertIn("at_request_should_launch", desk)
-        self.assertIn('desk_task_launch(d, "areatest", argument)', desk)
+        self.assertIn('desk_task_launch_args(d, "areatest", args, AT_REQUEST_ARGC)', desk)
         self.assertIn("if (!c->selftest) { reply(d, i, p->serial, p->request, -EPERM, NULL, 0); return; }", desk)
         desktop = (ROOT / "apps/desktop/desktop.c").read_text()
         self.assertIn("c->selftest=desk_areatest_claim && desk_areatest_claim(program->name);", desktop)

@@ -1,0 +1,795 @@
+{
+ "schema_version": 1,
+ "image": "full",
+ "acceptance": true,
+ "directive": "fx-wormsinst (owner 2026-11-18): Worms Armageddon CD install on qemu-t23, local-only. Run: scripts/test/acceptance.sh --suite acc-worms",
+ "cases": [
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "id": "acc-worms-cd-install",
+   "item": 9,
+   "timeout": 4200,
+   "items": {
+    "9": [
+     "boot",
+     "launch",
+     "win16",
+     "engine",
+     "shutdown",
+     "disk"
+    ]
+   },
+   "title": "Worms Armageddon installs from the owner's CD (D:\\Install\\install.exe directly): Win16 host records, engine, files, shortcuts",
+   "devices": {
+    "optical": "empty"
+   },
+   "media": {
+    "worms": {
+     "generator": "xorriso",
+     "level": 3,
+     "joliet": true,
+     "label": "WORMS_CD",
+     "content": "local",
+     "source": "legacy/local/worms-cd/full"
+    }
+   },
+   "pending": {
+    "directive": "fx-wormsinst",
+    "requires": [
+     "legacy/local/worms-cd/full/Install/Install.exe",
+     "legacy/local/worms-cd/full/Setup.exe"
+    ],
+    "reason": "local-only: the owner's Worms Armageddon CD (legacy/local/worms-cd/full, never tracked)"
+   },
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 15
+    },
+    {
+     "name": "w-insert",
+     "check": "launch",
+     "settle": 3,
+     "actions": [
+      {
+       "media": {
+        "insert": "worms"
+       }
+      }
+     ],
+     "note": "QMP blockdev-change-medium of the ISO 9660 image mastered from legacy/local/worms-cd/full (iso_fixtures content local, never copied or tracked)"
+    },
+    {
+     "name": "w-mount",
+     "check": "launch",
+     "timeout": 120,
+     "wait": "^\\[storage\\] optical slot=\\d+ drive=(?P<worms_cd>D) mode=ro generation=\\d+ result=\\d+ reason=mounted$"
+    },
+    {
+     "name": "w-autoplay",
+     "check": "launch",
+     "timeout": 120,
+     "settle": 3,
+     "wait": [
+      "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ run_kind=\\d+ music=\\d+ pictures=\\d+ result=0$",
+      "^\\[user \\d+\\] \\[desktop\\] autoplay prompt drive=D default=\\d+$"
+     ],
+     "actions": [
+      {
+       "keys": "esc"
+      }
+     ],
+     "note": "AUTORUN.INF names the Sold Out preload (Setup.now.exe): the AutoPlay prompt is closed with Esc, the setup is started by hand"
+    },
+    {
+     "name": "w-run-open",
+     "check": "launch",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30
+     },
+     "note": "Win+R opens Run"
+    },
+    {
+     "name": "w-run-install",
+     "check": "launch",
+     "actions": [
+      {
+       "text": "D:\\INSTALL\\INSTALL.EXE"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "the 16-bit InstallShield 5 stub as the Team17 menu starts it (kernel IS5 admission, Win16 host)"
+    },
+    {
+     "name": "w16-host",
+     "check": "win16",
+     "timeout": 240,
+     "required": false,
+     "wait": "^\\[win32\\] is5 path=win16 pid=(?P<w16_host>\\d+)$",
+     "note": "the kernel admitted the stub to the Win16 host"
+    },
+    {
+     "name": "w16-ldt",
+     "check": "win16",
+     "timeout": 60,
+     "required": false,
+     "wait": "^\\[win32\\] win16 ldt create pid=<<w16_host>> capacity=\\d+$"
+    },
+    {
+     "name": "w16-calls",
+     "check": "win16",
+     "timeout": 60,
+     "required": false,
+     "wait": "^\\[win32\\] demand pid=<<w16_host>> op=lookup dll=\\S+ symbol=\\S+ ok=\\d$",
+     "note": "first-seen imports of the stub; a lookup-miss or op=overflow names the call"
+    },
+    {
+     "name": "w16-fallback",
+     "check": "win16",
+     "timeout": 90,
+     "required": false,
+     "wait": "^\\[win32\\] is5 path=fallback reason=(?P<w16_reason>\\S+) module=\\S+ pid=<<w16_host>>$",
+     "note": "win16-exception:N:last-MODULE.ORDINAL (N = host image offset) names the faulting call; absent when the stub runs on"
+    },
+    {
+     "name": "engine-start",
+     "check": "engine",
+     "timeout": 420,
+     "wait": "^\\[win32\\] start pid=(?P<engine>\\d+) exe=\\S*_INS\\d{3,4}\\._MP ",
+     "fail": [
+      "^\\[win32\\] crash pid=<<w16_host>> ",
+      "^\\[user \\d+\\] \\[desktop\\] message icon=error "
+     ],
+     "note": "the 32-bit engine, started by the stub (WinExec) or by the is5boot fallback"
+    },
+    {
+     "name": "engine-window",
+     "check": "engine",
+     "timeout": 120,
+     "required": false,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] window pid=<<engine>> window=\\d+ owner=\\d+ modal=\\d state=shown "
+    },
+    {
+     "name": "page-1-welcome",
+     "check": "engine",
+     "required": false,
+     "actions": [
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 120
+     },
+     "note": "default answer (Enter) on engine page 1"
+    },
+    {
+     "name": "page-2-info",
+     "check": "engine",
+     "required": false,
+     "actions": [
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 120
+     },
+     "note": "default answer (Enter) on engine page 2"
+    },
+    {
+     "name": "page-3-destination",
+     "check": "engine",
+     "required": false,
+     "actions": [
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 120
+     },
+     "note": "default answer (Enter) on engine page 3"
+    },
+    {
+     "name": "page-4-group",
+     "check": "engine",
+     "required": false,
+     "actions": [
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 120
+     },
+     "note": "default answer (Enter) on engine page 4"
+    },
+    {
+     "name": "page-5-start-copy",
+     "check": "engine",
+     "required": false,
+     "actions": [
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 120
+     },
+     "note": "default answer (Enter) on engine page 5"
+    },
+    {
+     "name": "copy-wait",
+     "check": "engine",
+     "required": false,
+     "timeout": 1500,
+     "screen_settle": {
+      "changed": true,
+      "stable": 180,
+      "timeout": 1500
+     },
+     "note": "file copy from the CD; the screen stops changing on the last page"
+    },
+    {
+     "name": "restart-no",
+     "check": "engine",
+     "required": false,
+     "actions": [
+      {
+       "keys": "down"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 5,
+      "timeout": 120
+     },
+     "note": "last page: restart now / later (Yes is the default); Down selects later, Enter is Finish"
+    },
+    {
+     "name": "engine-exit",
+     "check": "engine",
+     "timeout": 300,
+     "required": false,
+     "wait": "^\\[win32\\] exit pid=<<engine>> code=(?P<engine_code>[0-9a-f]{8}) "
+    },
+    {
+     "name": "w-shutdown",
+     "check": "shutdown",
+     "arm": "shutdown",
+     "settle": 5,
+     "actions": [
+      {
+       "keys": [
+        "esc",
+        "esc",
+        "ctrl+esc",
+        "u"
+       ],
+       "pause": 1.0
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": "s",
+       "pause": 1.0
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "Start > Shut Down... > Shut down (S) > Enter: the engine's file reaches the disk before the overlay is read"
+    },
+    {
+     "name": "w-power",
+     "check": "shutdown",
+     "timeout": 240,
+     "wait": [
+      "^\\[power\\] power off requested by pid \\d+ attempt=\\d+ progress=\\d+ storage=\\w+$",
+      "^\\[storage\\] completion drive=C kind=durable result=0 ",
+      "^\\[power\\] stage=(?:(?:acpi|apm)-off state=quiescent$|acpi-s5-off )"
+     ],
+     "fail": [
+      "^\\[power\\] no qualified soft-off provider",
+      "^\\[power\\] native quiesce failed"
+     ]
+    },
+    {
+     "name": "w-off",
+     "check": "shutdown",
+     "wait_event": "SHUTDOWN",
+     "timeout": 120
+    }
+   ],
+   "figures": [
+    {
+     "name": "w16-host",
+     "check": "win16",
+     "pattern": "^\\[win32\\] (?:is5 path=\\S+|win16 host pid=\\d+ |win16 ldt create |win16 host-exit |win16 host-stop reason=)",
+     "reducer": "lines"
+    },
+    {
+     "name": "w16-calls",
+     "check": "win16",
+     "pattern": "^\\[win32\\] demand pid=<<w16_host>> op=",
+     "reducer": "lines"
+    },
+    {
+     "name": "w16-crash",
+     "check": "win16",
+     "pattern": "^\\[(?:win32|win16)\\] (?:crash|win16 fault|win16 crash) pid=<<w16_host>> ",
+     "reducer": "lines"
+    },
+    {
+     "name": "engine-start",
+     "check": "engine",
+     "pattern": "^\\[win32\\] start pid=<<engine>> ",
+     "reducer": "first"
+    },
+    {
+     "name": "engine-exit",
+     "check": "engine",
+     "pattern": "^\\[win32\\] exit pid=<<engine>> ",
+     "reducer": "first"
+    },
+    {
+     "name": "engine-windows",
+     "check": "engine",
+     "pattern": "^\\[user \\d+\\] \\[desktop\\] window pid=<<engine>> ",
+     "reducer": "count"
+    }
+   ],
+   "disk": {
+    "check": "disk",
+    "required": false,
+    "menu_link_target": "wa.exe",
+    "files": [
+     {
+      "path": "C:\\Team17\\Worms Armageddon\\wa.exe"
+     },
+     {
+      "path": "C:\\Team17\\Worms Armageddon\\Uninst.isu"
+     }
+    ]
+   },
+   "note": "fx-wormsinst: LOCAL ONLY (not_run without legacy/local/worms-cd/full); the ISO is mastered under build/test-runs from that directory in place. Win16 and UI steps are optional so the run always yields the records; the engine start is required. The disk row lists files the host install wrote (sizes and hashes of commercial files are never stored)."
+  },
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "id": "acc-worms-cd-install-menu",
+   "item": 9,
+   "timeout": 4200,
+   "items": {
+    "9": [
+     "boot",
+     "launch",
+     "win16",
+     "engine",
+     "shutdown",
+     "disk"
+    ]
+   },
+   "title": "Worms Armageddon installs from the owner's CD (D:\\Setup.exe menu, Install): Win16 host records, engine, files, shortcuts",
+   "devices": {
+    "optical": "empty"
+   },
+   "media": {
+    "worms": {
+     "generator": "xorriso",
+     "level": 3,
+     "joliet": true,
+     "label": "WORMS_CD",
+     "content": "local",
+     "source": "legacy/local/worms-cd/full"
+    }
+   },
+   "pending": {
+    "directive": "fx-wormsinst",
+    "requires": [
+     "legacy/local/worms-cd/full/Install/Install.exe",
+     "legacy/local/worms-cd/full/Setup.exe"
+    ],
+    "reason": "local-only: the owner's Worms Armageddon CD (legacy/local/worms-cd/full, never tracked)"
+   },
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 15
+    },
+    {
+     "name": "w-insert",
+     "check": "launch",
+     "settle": 3,
+     "actions": [
+      {
+       "media": {
+        "insert": "worms"
+       }
+      }
+     ],
+     "note": "QMP blockdev-change-medium of the ISO 9660 image mastered from legacy/local/worms-cd/full (iso_fixtures content local, never copied or tracked)"
+    },
+    {
+     "name": "w-mount",
+     "check": "launch",
+     "timeout": 120,
+     "wait": "^\\[storage\\] optical slot=\\d+ drive=(?P<worms_cd>D) mode=ro generation=\\d+ result=\\d+ reason=mounted$"
+    },
+    {
+     "name": "w-autoplay",
+     "check": "launch",
+     "timeout": 120,
+     "settle": 3,
+     "wait": [
+      "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ run_kind=\\d+ music=\\d+ pictures=\\d+ result=0$",
+      "^\\[user \\d+\\] \\[desktop\\] autoplay prompt drive=D default=\\d+$"
+     ],
+     "actions": [
+      {
+       "keys": "esc"
+      }
+     ],
+     "note": "AUTORUN.INF names the Sold Out preload (Setup.now.exe): the AutoPlay prompt is closed with Esc, the setup is started by hand"
+    },
+    {
+     "name": "w-run-open",
+     "check": "launch",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30
+     },
+     "note": "Win+R opens Run"
+    },
+    {
+     "name": "w-run-setup",
+     "check": "launch",
+     "actions": [
+      {
+       "text": "D:\\SETUP.EXE"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "the Team17 menu (Win32 PE)"
+    },
+    {
+     "name": "w-menu",
+     "check": "launch",
+     "timeout": 180,
+     "wait": "^\\[win32\\] start pid=(?P<menu>\\d+) exe=\\S*[Ss][Ee][Tt][Uu][Pp]\\.[Ee][Xx][Ee] ",
+     "fail": [
+      "^\\[user \\d+\\] \\[desktop\\] message icon=error "
+     ]
+    },
+    {
+     "name": "w-menu-install",
+     "check": "launch",
+     "settle": 20,
+     "actions": [
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 60
+     },
+     "note": "Enter on the menu: Install is the first (default) button of the Team17 menu; if the focus differs there is no start of install.exe and the screen dump names the menu"
+    },
+    {
+     "name": "w16-host",
+     "check": "win16",
+     "timeout": 240,
+     "required": false,
+     "wait": "^\\[win32\\] is5 path=win16 pid=(?P<w16_host>\\d+)$",
+     "note": "the kernel admitted the stub to the Win16 host"
+    },
+    {
+     "name": "w16-ldt",
+     "check": "win16",
+     "timeout": 60,
+     "required": false,
+     "wait": "^\\[win32\\] win16 ldt create pid=<<w16_host>> capacity=\\d+$"
+    },
+    {
+     "name": "w16-calls",
+     "check": "win16",
+     "timeout": 60,
+     "required": false,
+     "wait": "^\\[win32\\] demand pid=<<w16_host>> op=lookup dll=\\S+ symbol=\\S+ ok=\\d$",
+     "note": "first-seen imports of the stub; a lookup-miss or op=overflow names the call"
+    },
+    {
+     "name": "w16-fallback",
+     "check": "win16",
+     "timeout": 90,
+     "required": false,
+     "wait": "^\\[win32\\] is5 path=fallback reason=(?P<w16_reason>\\S+) module=\\S+ pid=<<w16_host>>$",
+     "note": "win16-exception:N:last-MODULE.ORDINAL (N = host image offset) names the faulting call; absent when the stub runs on"
+    },
+    {
+     "name": "engine-start",
+     "check": "engine",
+     "timeout": 420,
+     "wait": "^\\[win32\\] start pid=(?P<engine>\\d+) exe=\\S*_INS\\d{3,4}\\._MP ",
+     "fail": [
+      "^\\[win32\\] crash pid=<<w16_host>> ",
+      "^\\[user \\d+\\] \\[desktop\\] message icon=error "
+     ],
+     "note": "the 32-bit engine, started by the stub (WinExec) or by the is5boot fallback"
+    },
+    {
+     "name": "engine-window",
+     "check": "engine",
+     "timeout": 120,
+     "required": false,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] window pid=<<engine>> window=\\d+ owner=\\d+ modal=\\d state=shown "
+    },
+    {
+     "name": "page-1-welcome",
+     "check": "engine",
+     "required": false,
+     "actions": [
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 120
+     },
+     "note": "default answer (Enter) on engine page 1"
+    },
+    {
+     "name": "page-2-info",
+     "check": "engine",
+     "required": false,
+     "actions": [
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 120
+     },
+     "note": "default answer (Enter) on engine page 2"
+    },
+    {
+     "name": "page-3-destination",
+     "check": "engine",
+     "required": false,
+     "actions": [
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 120
+     },
+     "note": "default answer (Enter) on engine page 3"
+    },
+    {
+     "name": "page-4-group",
+     "check": "engine",
+     "required": false,
+     "actions": [
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 120
+     },
+     "note": "default answer (Enter) on engine page 4"
+    },
+    {
+     "name": "page-5-start-copy",
+     "check": "engine",
+     "required": false,
+     "actions": [
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 3,
+      "timeout": 120
+     },
+     "note": "default answer (Enter) on engine page 5"
+    },
+    {
+     "name": "copy-wait",
+     "check": "engine",
+     "required": false,
+     "timeout": 1500,
+     "screen_settle": {
+      "changed": true,
+      "stable": 180,
+      "timeout": 1500
+     },
+     "note": "file copy from the CD; the screen stops changing on the last page"
+    },
+    {
+     "name": "restart-no",
+     "check": "engine",
+     "required": false,
+     "actions": [
+      {
+       "keys": "down"
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 5,
+      "timeout": 120
+     },
+     "note": "last page: restart now / later (Yes is the default); Down selects later, Enter is Finish"
+    },
+    {
+     "name": "engine-exit",
+     "check": "engine",
+     "timeout": 300,
+     "required": false,
+     "wait": "^\\[win32\\] exit pid=<<engine>> code=(?P<engine_code>[0-9a-f]{8}) "
+    },
+    {
+     "name": "w-shutdown",
+     "check": "shutdown",
+     "arm": "shutdown",
+     "settle": 5,
+     "actions": [
+      {
+       "keys": [
+        "esc",
+        "esc",
+        "ctrl+esc",
+        "u"
+       ],
+       "pause": 1.0
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": "s",
+       "pause": 1.0
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "Start > Shut Down... > Shut down (S) > Enter: the engine's file reaches the disk before the overlay is read"
+    },
+    {
+     "name": "w-power",
+     "check": "shutdown",
+     "timeout": 240,
+     "wait": [
+      "^\\[power\\] power off requested by pid \\d+ attempt=\\d+ progress=\\d+ storage=\\w+$",
+      "^\\[storage\\] completion drive=C kind=durable result=0 ",
+      "^\\[power\\] stage=(?:(?:acpi|apm)-off state=quiescent$|acpi-s5-off )"
+     ],
+     "fail": [
+      "^\\[power\\] no qualified soft-off provider",
+      "^\\[power\\] native quiesce failed"
+     ]
+    },
+    {
+     "name": "w-off",
+     "check": "shutdown",
+     "wait_event": "SHUTDOWN",
+     "timeout": 120
+    }
+   ],
+   "figures": [
+    {
+     "name": "w16-host",
+     "check": "win16",
+     "pattern": "^\\[win32\\] (?:is5 path=\\S+|win16 host pid=\\d+ |win16 ldt create |win16 host-exit |win16 host-stop reason=)",
+     "reducer": "lines"
+    },
+    {
+     "name": "w16-calls",
+     "check": "win16",
+     "pattern": "^\\[win32\\] demand pid=<<w16_host>> op=",
+     "reducer": "lines"
+    },
+    {
+     "name": "w16-crash",
+     "check": "win16",
+     "pattern": "^\\[(?:win32|win16)\\] (?:crash|win16 fault|win16 crash) pid=<<w16_host>> ",
+     "reducer": "lines"
+    },
+    {
+     "name": "engine-start",
+     "check": "engine",
+     "pattern": "^\\[win32\\] start pid=<<engine>> ",
+     "reducer": "first"
+    },
+    {
+     "name": "engine-exit",
+     "check": "engine",
+     "pattern": "^\\[win32\\] exit pid=<<engine>> ",
+     "reducer": "first"
+    },
+    {
+     "name": "engine-windows",
+     "check": "engine",
+     "pattern": "^\\[user \\d+\\] \\[desktop\\] window pid=<<engine>> ",
+     "reducer": "count"
+    }
+   ],
+   "disk": {
+    "check": "disk",
+    "required": false,
+    "menu_link_target": "wa.exe",
+    "files": [
+     {
+      "path": "C:\\Team17\\Worms Armageddon\\wa.exe"
+     },
+     {
+      "path": "C:\\Team17\\Worms Armageddon\\Uninst.isu"
+     }
+    ]
+   },
+   "note": "fx-wormsinst: LOCAL ONLY (not_run without legacy/local/worms-cd/full); the ISO is mastered under build/test-runs from that directory in place. Win16 and UI steps are optional so the run always yields the records; the engine start is required. The disk row lists files the host install wrote (sizes and hashes of commercial files are never stored)."
+  }
+ ]
+}

@@ -22,7 +22,7 @@ static bool object_ready(struct w32_object *o, uint32_t tid)
     if (o->type == W32_OBJ_SEMAPHORE)
         return o->u.semaphore.count != 0;
     if (o->type == W32_OBJ_PROCESS || o->type == W32_OBJ_THREAD || o->type == W32_OBJ_EVENT
-        || o->type == W32_OBJ_TIMER || o->type == W32_OBJ_FILE)
+        || o->type == W32_OBJ_TIMER || o->type == W32_OBJ_FILE || o->type == W32_OBJ_CHANGE)
         return o->signalled;
     return false;
 }
@@ -97,7 +97,7 @@ static uint32_t resolve(struct w32_wait *w, const uint32_t *handles)
         if (!o
             || !(o->type == W32_OBJ_PROCESS || o->type == W32_OBJ_THREAD || o->type == W32_OBJ_EVENT
                 || o->type == W32_OBJ_MUTEX || o->type == W32_OBJ_SEMAPHORE || o->type == W32_OBJ_TIMER
-                || o->type == W32_OBJ_FILE))
+                || o->type == W32_OBJ_FILE || o->type == W32_OBJ_CHANGE))
             return 6;
         if (!w32_handle_access(w->thread, handles[i], 0x100000u))
             return 5;

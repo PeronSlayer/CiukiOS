@@ -368,7 +368,14 @@ static inline int sh_edit_apply(const struct sh_edit_request *r)
             }
             return 0;
         }
-        return sh_shortcut_add(r->destination,r->path,r->name,NULL);
+        /* A second shortcut to the same program is "Name (2)", never an error (Explorer's unique name). */
+        for (unsigned n=1;n<10;n++) {
+            char label[64];
+            if (n==1) snprintf(label,sizeof(label),"%s",r->name); else snprintf(label,sizeof(label),"%.50s (%u)",r->name,n);
+            int err=sh_shortcut_add(r->destination,r->path,label,r->arguments[0] ? r->arguments : NULL);
+            if (err!=-EEXIST) return err;
+        }
+        return -EEXIST;
     case SH_EDIT_DELETE: return sh_menu_remove(r->path,0);
     case SH_EDIT_RENAME: {
         char parent[CFG_PATH_MAX],path[CFG_PATH_MAX];

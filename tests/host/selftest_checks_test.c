@@ -615,6 +615,28 @@ void net_state_snapshot(struct ciuki_net_state *out)
 }
 void net_settings_get(unsigned i, struct ciuki_net_config *cfg) { (void)i; memset(cfg, 0, sizeof(*cfg)); cfg->enabled = cfg->dhcp = 1; }
 int net_stack_dhcp_error(unsigned i) { (void)i; return 0; }
+/* fx-gap61 NW-1 network.adapters: the T23 profile's PCI network controller
+ * (8086:1031, ICH3-M PRO/100 VE, docs/design/hardware-id-coverage.md) bound
+ * to e100, beside a host bridge and the Savage. The subsystem and revision
+ * are this fake's values, not a T23 measurement (the check exists to take one). */
+static struct pci_func pci_fake[3] = {
+    { .bus = 0, .dev = 0, .fn = 0, .vendor = 0x8086, .device = 0x1130, .class_code = 0x06 },
+    { .bus = 1, .dev = 0, .fn = 0, .vendor = 0x5333, .device = 0x8c2e, .class_code = 0x03 },
+    { .bus = 2, .dev = 8, .fn = 0, .vendor = 0x8086, .device = 0x1031, .sub_vendor = 0x1014, .sub_device = 0x0209,
+      .revision = 0x42, .class_code = 0x02 },
+};
+static bool nic_unbound;
+static struct netif nic_fake;
+unsigned pci_count(void) { return t23 ? 3 : 0; }
+const struct pci_func *pci_get(unsigned i) { return t23 && i < 3 ? &pci_fake[i] : 0; }
+unsigned net_count(void) { return t23 && !nic_unbound ? 1 : 0; }
+struct netif *net_get(unsigned i)
+{
+    if (!net_count() || i) return 0;
+    nic_fake.driver = &net_e100; nic_fake.pci = pci_fake[2]; nic_fake.running = true;
+    return &nic_fake;
+}
+const struct netif_driver net_e100 = { .name = "e100" };
 static struct usb_host hosts[3];
 unsigned usb_count(void) { return t23 ? 3 : 0; }
 const struct usb_host *usb_get(unsigned i) { return t23 && i < 3 ? &hosts[i] : 0; }
@@ -743,6 +765,7 @@ static void run(bool profile, bool unscheduled_3d, const char *folder)
         CHECK(strstr(log_text, "display.info line=0 modes=101:640x480x8,112:640x480x32,"));
         CHECK(strstr(log_text, "display.3d_qualification p0=prepare:1000:0 "));
         CHECK(strstr(log_text, "PASS network.dhcp ") && strstr(log_text, " address=192.168.1.23 "));
+        CHECK(strstr(log_text, "PASS network.adapters ") && strstr(log_text, " adapters=1 bound=1 unbound=0 running=1 quarantined=0"));
         CHECK(strstr(log_text, " kernel_present=1 probe_result=1 fifo=16 com_ports=1 bda_ports=1 com=1:3f8:4:bda:ready"));
         CHECK(strstr(log_text, "PASS audio.silent_stream ") && strstr(log_text, " frames=24000 stream_ms="));
         CHECK(strstr(log_text, " consumed=1 midi_ms="));
@@ -1047,7 +1070,7 @@ static void run_trial(const char *folder)
         CHECK(listed || r2[i].status != SELFTEST_FAIL);
     }
     CHECK(s.failed == ARRAY_SIZE(basics));
-    CHECK(strstr(log_text, "Self-test complete: 31 passed, 8 failed, 2 skipped\n"));
+    CHECK(strstr(log_text, "Self-test complete: 32 passed, 8 failed, 2 skipped\n"));
     printf("t23 trial 74f361b1: %u passed, %u failed, %u skipped\n", s.passed, s.failed, s.skipped);
     if (folder) {
         char path[512];
@@ -1082,10 +1105,26 @@ static void test_dos_mode(void)
     puts("fx-gap61 dos.mode: payload, one-shot selector and whole-disk sector map; refusals named");
 }
 
+/* fx-gap61 NW-1: network.adapters records each network controller's IDs. */
+static void test_nic_ids(void)
+{
+    machine(true);
+    EXPECT("network.adapters", SELFTEST_PASS, 0);
+    CHECK(strstr(log_text, "PASS network.adapters ") && strstr(log_text, " first=8086:1031 first_subsystem=1014:0209 first_revision=42 adapters=1 bound=1 unbound=0 running=1 quarantined=0"));
+    CHECK(strstr(details, "network.adapters index=0 location=02:08.0 pci=8086:1031 subsystem=1014:0209 revision=42 class=020000 running=1 quarantined=0 driver=e100"));
+    machine(true); nic_unbound = true;
+    EXPECT("network.adapters", SELFTEST_PASS, 0);
+    CHECK(strstr(details, " running=0 quarantined=0 driver=none") && strstr(log_text, " bound=0 unbound=1 "));
+    nic_unbound = false;
+    machine(false); EXPECT("network.adapters", SELFTEST_SKIP, "no_adapter");
+    puts("fx-gap61 network.adapters: PCI vendor/device/subsystem/revision and driver of each network controller");
+}
+
 int main(int argc, char **argv)
 {
     test_kdf_timing();
     test_dos_mode();
+    test_nic_ids();
     test_basics();
     run(false, false, argc > 1 ? argv[1] : 0);
     run(true, true, 0);

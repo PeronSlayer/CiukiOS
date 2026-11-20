@@ -225,6 +225,8 @@ DWORD W32API GetFileSize(HANDLE h, DWORD *high) {
   return (DWORD)end;
 }
 BOOL W32API CloseHandle(HANDLE h) { return fclose((FILE *)h) == 0; }
+/* fx-gap61 w32r4: mmioRename's DOS procedure (covered by the media suite). */
+BOOL W32API MoveFileA(const char *from, const char *to) { return rename(from, to) == 0; }
 
 /* ---- functions under test --------------------------------------------- */
 typedef uint16_t ATOM;

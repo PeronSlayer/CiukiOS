@@ -26,9 +26,11 @@ struct channel_queue { struct channel_message *head, *tail; unsigned count; };
 static struct channel *security_channels;
 static uint32_t endpoint_high_water, service_exchanges;
 struct npipe;
+struct mailslot;
 struct channel {
     uint8_t *pipe_buffer;
     struct npipe *npipe; /* fx-bc-ax8: a named pipe instance (channel_npipe.inc) */
+    struct mailslot *mailslot; /* fx-gap61 w32r3: a mailslot end (channel_mailslot.inc) */
     unsigned pipe_head,pipe_bytes;uint32_t pipe_page;
     struct channel_queue inbox[2];
     struct kwait changed[2];
@@ -128,17 +130,23 @@ static void channel_reading_done(struct channel *c, unsigned side)
     channel_receive_owners(c);
     irq_restore(f);
 }
-static void channel_sent(struct channel *c, unsigned side, bool reply)
+static void channel_sent(struct channel *c, unsigned side, bool reply, bool notify)
 {
     /* Unmarked sends can be notifications, requests or duplex callbacks.
      * Only an actual read wait installs donation. An explicit ordinary RPC
      * reply ends one peer credit at enqueue and earns no reverse credit:
      * an idle server must not lend its priority to a CPU-bound client.
+     * An explicit notification (fx-nsresponsive round 4) earns no credit
+     * either: the desktop's poll after forwarding input or acknowledging a
+     * frame does not wait for that client, and lent the compositor's level
+     * to a CPU-bound browser (T23 da2b6d17: 1,897 inheritances, NetSurf's
+     * below-normal background step lifted back to 9). Windows 98 has no
+     * priority inheritance for posted messages or painting either.
      * Framed services already have their complete-reply boundary. */
     if (!c->service) {
         if (reply) {
             if (c->outbound[side^1]) c->outbound[side^1]--;
-        } else if (c->outbound[side] != UINT32_MAX) c->outbound[side]++;
+        } else if (!notify && c->outbound[side] != UINT32_MAX) c->outbound[side]++;
     }
     channel_receiving(c, side);
 }
@@ -187,6 +195,9 @@ static void channel_message_free(struct channel_message *m)
 void npipe_release(struct desktop_description *d);
 int npipe_rw(struct process *, struct desktop_description *, uint32_t, uint32_t, bool);
 int npipe_poll_events(struct desktop_description *d);
+void mailslot_release(struct desktop_description *d);
+int mailslot_rw(struct process *, struct desktop_description *, uint32_t, uint32_t, bool);
+int mailslot_poll_events(struct desktop_description *d);
 /* f7-14: both processes hold opposite open ends of one channel. The
  * desktop's native clients are exactly its channel peers; the present lease
  * admits them beside the Win32 service links. */
@@ -211,6 +222,7 @@ void channel_release(struct desktop_description *d)
     struct channel *c = d->u.endpoint.channel;
     if (!c) return;
     if (c->npipe) { npipe_release(d); return; }
+    if (c->mailslot) { mailslot_release(d); return; }
     unsigned side = d->u.endpoint.side;
     /* Keep this side open while reclaim releases the unaccepted peer: its
      * final release must not free the channel underneath this release. */
@@ -348,7 +360,7 @@ static bool channel_send_ready(void *arg)
  * protocol. Writes of at most 4096 bytes publish atomically; larger writes
  * may return a partial count. No pin/copy failure consumes buffered bytes. */
 bool channel_is_pipe(const struct desktop_description *d)
-{ return d&&d->kind==DESKTOP_CHANNEL&&d->u.endpoint.channel&&(d->u.endpoint.channel->pipe_buffer||d->u.endpoint.channel->npipe); }
+{ return d&&d->kind==DESKTOP_CHANNEL&&d->u.endpoint.channel&&(d->u.endpoint.channel->pipe_buffer||d->u.endpoint.channel->npipe||d->u.endpoint.channel->mailslot); }
 int channel_pipe_pair(struct process *p,int32_t fds[2])
 {
     uint32_t page=pmm_alloc();if(!page)return -ENOMEM;
@@ -370,6 +382,7 @@ static bool pipe_ready(void *ctx)
 int channel_pipe_rw(struct process *p,struct desktop_description *d,uint32_t address,uint32_t bytes,bool write)
 {
     if(channel_is_pipe(d)&&d->u.endpoint.channel->npipe)return npipe_rw(p,d,address,bytes,write);
+    if(channel_is_pipe(d)&&d->u.endpoint.channel->mailslot)return mailslot_rw(p,d,address,bytes,write);
     if(!channel_is_pipe(d)||d->u.endpoint.side!=(unsigned)write)return -EBADF;
     if(bytes>CIUKI_IO_MAX)return -EINVAL;
     struct channel *c=d->u.endpoint.channel;
@@ -420,7 +433,7 @@ int channel_pipe_rw(struct process *p,struct desktop_description *d,uint32_t add
  * pipe that p may use, the check channel_pipe_rw makes per transfer. */
 bool channel_pipe_end(const struct desktop_description *d,bool write,const struct process *p)
 {
-    if(!channel_is_pipe(d)||d->u.endpoint.channel->npipe||d->u.endpoint.side!=(unsigned)write)return false;
+    if(!channel_is_pipe(d)||d->u.endpoint.channel->npipe||d->u.endpoint.channel->mailslot||d->u.endpoint.side!=(unsigned)write)return false;
     const struct channel *c=d->u.endpoint.channel;
     return !c->revoked[d->u.endpoint.side]&&security_process_live(p)&&security_subject_matches(c->subjects[d->u.endpoint.side],p);
 }
@@ -433,7 +446,7 @@ static bool pipe_kernel_ready(void *ctx)
 }
 int channel_pipe_kernel_rw(struct desktop_description *d,void *buffer,uint32_t bytes,bool write,bool (*stop)(void *),void *arg)
 {
-    if(!channel_is_pipe(d)||d->u.endpoint.channel->npipe||d->u.endpoint.side!=(unsigned)write)return -EBADF;
+    if(!channel_is_pipe(d)||d->u.endpoint.channel->npipe||d->u.endpoint.channel->mailslot||d->u.endpoint.side!=(unsigned)write)return -EBADF;
     if(!bytes)return 0;
     struct channel *c=d->u.endpoint.channel;unsigned side=d->u.endpoint.side;
     struct pipe_kernel_wait wait={c,side,write,stop,arg};
@@ -469,9 +482,11 @@ int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags
     struct desktop_description *d = desktop_fd(p, fd);
     if (!d || d->kind != DESKTOP_CHANNEL || channel_is_pipe(d)) return -EBADF;
     if (!security_process_live(p) || !security_subject_matches(d->u.endpoint.channel->subjects[d->u.endpoint.side], p)) return -EACCES;
-    if (flags & ~(DONTWAIT | CIUKI_CHANNEL_FOCUS | CIUKI_CHANNEL_UNFOCUS | CIUKI_CHANNEL_INPUT | CIUKI_CHANNEL_REPLY)) return -EINVAL;
-    unsigned hints = flags & ~(DONTWAIT | CIUKI_CHANNEL_REPLY);
-    bool reply = (flags & CIUKI_CHANNEL_REPLY) != 0;
+    if (flags & ~(DONTWAIT | CIUKI_CHANNEL_FOCUS | CIUKI_CHANNEL_UNFOCUS | CIUKI_CHANNEL_INPUT | CIUKI_CHANNEL_REPLY |
+                  CIUKI_CHANNEL_NOTIFY)) return -EINVAL;
+    unsigned hints = flags & ~(DONTWAIT | CIUKI_CHANNEL_REPLY | CIUKI_CHANNEL_NOTIFY);
+    bool reply = (flags & CIUKI_CHANNEL_REPLY) != 0, notify = (flags & CIUKI_CHANNEL_NOTIFY) != 0;
+    if (reply && notify) return -EINVAL;
     if ((hints & CIUKI_CHANNEL_FOCUS) && (hints & CIUKI_CHANNEL_UNFOCUS)) return -EINVAL;
     if (hints && !channel_ui_authority(p)) return -EPERM;
     struct channel_operation *op = channel_begin(p, d);
@@ -485,8 +500,8 @@ int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags
     if (w->length > CIUKI_MESSAGE_PAYLOAD_MAX || w->fd_count > CIUKI_MESSAGE_FD_MAX)
         return channel_end(op, -EMSGSIZE);
     if (w->sender_pid || w->sender_tid) return channel_end(op, -EINVAL);
-    if (d->u.endpoint.channel->service && (w->fd_count || hints || reply)) return channel_end(op,-EPERM);
-    if (d->u.endpoint.channel->readiness && (d->u.endpoint.side!=1 || w->fd_count || hints || reply))
+    if (d->u.endpoint.channel->service && (w->fd_count || hints || reply || notify)) return channel_end(op,-EPERM);
+    if (d->u.endpoint.channel->readiness && (d->u.endpoint.side!=1 || w->fd_count || hints || reply || notify))
         return channel_end(op,-EPERM);
     for (unsigned i = w->length; i < sizeof(w->data); i++)
         if (w->data[i]) return channel_end(op, -EINVAL);
@@ -537,7 +552,7 @@ int channel_send(struct process *p, int32_t fd, uint32_t message, uint32_t flags
              * polling never grant a boost. Identify the endpoint's UI thread,
              * not an arbitrary first thread in its process. */
             uint32_t f = irq_save();
-            channel_sent(c, d->u.endpoint.side, reply);
+            channel_sent(c, d->u.endpoint.side, reply, notify);
             struct task *receiver = channel_receiver(c, peer);
             if (receiver && (hints & CIUKI_CHANNEL_FOCUS)) task_focus(receiver);
             if (receiver && (hints & CIUKI_CHANNEL_UNFOCUS) && receiver->focused) task_focus(g_current);
@@ -880,6 +895,7 @@ int channel_poll_events(struct desktop_description *d)
 {
     struct channel *c = d->u.endpoint.channel; unsigned side = d->u.endpoint.side;
     if(c->npipe)return npipe_poll_events(d);
+    if(c->mailslot)return mailslot_poll_events(d);
     if(c->pipe_buffer) {
         bool revoked=c->revoked[0]||c->revoked[1];
         if(!side)return (c->pipe_bytes||!c->open[1]||revoked?POLLIN:0)|(!c->open[1]||revoked?POLLHUP:0);
@@ -1150,7 +1166,7 @@ static int channel_security_frame(struct channel *c, unsigned side, const struct
     }
     c->received[side]+=h[9];
     if (c->received[side]==h[13]) c->complete[side]=true;
-    channel_sent(c, side, false);
+    channel_sent(c, side, false, false);
     return 0;
 }
 static void channel_security_message(struct channel *c, unsigned side, struct ciuki_message *out)
@@ -1366,3 +1382,4 @@ void channel_owner_done(struct owner_exchange *exchange)
     security_subject_put(exchange->subject); channel_peer_put(&exchange->peer); memset(exchange,0,sizeof(*exchange));
 }
 #include "channel_npipe.inc"
+#include "channel_mailslot.inc"

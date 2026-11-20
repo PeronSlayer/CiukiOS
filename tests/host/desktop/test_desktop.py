@@ -618,6 +618,7 @@ class DesktopTests(unittest.TestCase):
             sources += [ROOT / "tests/host/desktop" / n for n in ("fake.c", "shell_launch_test.c", "customize_launch_fixture.c")]
             sources += [ROOT / "apps/desktop/users.c", ROOT / "apps/desktop/users_io.c", ROOT / "apps/desktop/schedsvc.c"]
             sources += [ROOT / "apps/desktop/image.c", ROOT / "apps/desktop/wallpaper_io.c"]  # shell_service's workers
+            sources += [ROOT / "apps/desktop/areatest_desk.c", ROOT / "apps/desktop/selftest_frames.c", ROOT / "apps/areatest/model.c"]  # atfix: the self-test's launch
             sources += [ROOT / "apps/libdeskui" / n for n in ("icons.c", "icon_map.c", "iconx.c", "fileicon.c")]
             bridge = folder / "kernel-poll.o"
             subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
@@ -678,6 +679,7 @@ class DesktopTests(unittest.TestCase):
             subprocess.run([str(binary), "--native-cwd"], check=True, env=env)
             subprocess.run([str(binary), "--files-computer"], check=True, env=env)
             subprocess.run([str(binary), "--music-midi"], check=True, env=env)
+            subprocess.run([str(binary), "--mail-send"], check=True, env=env)   # fx-gap61 axr3
             subprocess.run([str(binary), "--g26c-path"], check=True, env=env)
             reopen = subprocess.run([str(binary), "--browser-reopen"], check=True,
                                     env=dict(env, CIUKI_DESK_DIAG="1"), capture_output=True, text=True)
@@ -694,6 +696,11 @@ class DesktopTests(unittest.TestCase):
                 for wrong in ("Files", "CiukNote", "CiukNote_-_other.txt"):
                     self.assertNotRegex(matched[0].replace("CiukNote_-_beta-small.txt", wrong), pattern)
                 self.assertNotRegex(matched[0].replace("state=shown", "state=minimized"), pattern)
+            # atfix: runs first, independent of the long default scenario
+            areatest = subprocess.run([str(binary), "--areatest-launch"], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(areatest.returncode, 0, areatest.stdout + areatest.stderr)
+            self.assertIn("PASS atfix areatest launch", areatest.stdout)
+            print(areatest.stdout, end="")
             subprocess.run([str(binary)], check=True, env=env)
             subprocess.run([str(binary), "--launch-input"], check=True, env=env)
             # fx-8: a 3891 ms spawn (T23 423b803a NetSurf) runs on the launcher

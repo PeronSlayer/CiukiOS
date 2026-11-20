@@ -146,6 +146,7 @@ class User32Tests(unittest.TestCase):
         self.assertIn('TRACE fx-os-metaview Win32 WMF/EMF publish, native expected pixels, WordPad adapter/RTF and CLP byte retention',output)
         self.assertIn('PASS fx-bc Win32 clipboard CP932, delayed CF_LOCALE, exact OEM bytes, cached handle and owner release',output)
         self.assertIn('PASS USER production kernel queues and teardown',output)
+        self.assertIn('PASS fx-ddraw8 LoadImage(LR_LOADFROMFILE|LR_CREATEDIBSECTION)',output)
         self.assertIn('limits, fallbacks) and delivered as DESK_LAUNCH',output)   # g18_test.inc test_shell_about
         self.assertIn('TRACE fx-q3lease USER:',output)
         for mode in ('640x480x16','800x600x16','800x600x32'):
@@ -156,12 +157,15 @@ class User32Tests(unittest.TestCase):
         self.assertIn('TRACE fx-hlplay round 2 DirectDraw RGB555 primary: 10 flips converted to RGB565 with no allocation per frame',output)
         self.assertIn('TRACE fx-hlplay round 4 DirectDraw on a 5:5:5 lease: primary and GetDisplayMode report 7C00/3E0/1F',output)
         self.assertIn('PASS IMM production USER:',output)
+        self.assertIn('PASS w32r4 deactivation bounded:',output)  # fx-gap61 w32r4 richole stall
         self.assertNotIn('imm32.dll!',output)
         self.assertIn('[win32] exit pid=',output)
         for line in ('TRACE window order','TRACE display seam','TRACE lifecycle','TRACE SystemParametersInfo',
                      'TRACE CF_BITMAP','TRACE DrawIconEx','TRACE palette callbacks','TRACE ddraw on USER seam'):
             self.assertIn(line,output)
         self.assertIn('PASS USER windows messages input paint clipboard',output)
+        # hlmenu2: RedrawWindow invalidates the tree, then paints parents first (Wine 10.0 redraw_window)
+        self.assertIn('PASS hlmenu2 RedrawWindow: the tree is invalidated first, then painted parent first',output)
         # fx-inst-engines: more than 64 registered classes (the Unreal setup asserted on the 65th).
         self.assertIn('TRACE fx-inst-engines class table: 300 classes registered, windowed and unregistered',output)
         # fx-inst-engines round 3: Setup Factory 6's 0 x 0 captioned frame; Gentee's disabled focused button.
@@ -187,6 +191,15 @@ class User32Tests(unittest.TestCase):
         for part in ('child','track sizes','states','SWP_NOREDRAW','enumeration','top-level','menu bar'):
             self.assertIn('TRACE fx-winpos '+part+':',output)
         self.assertIn('PASS fx-winpos WM_WINDOWPOSCHANGING/CHANGED, WM_GETMINMAXINFO, EnumThreadWindows',output)
+        # fx-gap61 w32r4: Windows 98 USER32 functions ported from Wine 10.0 (w32r4_test.inc).
+        for part in ('GetCursorInfo','GetGUIThreadInfo','GetTitleBarInfo','FlashWindowEx','GetScrollBarInfo',
+                     'SendMessageCallback','InSendMessageEx','BroadcastSystemMessage','EnumProps(Ex)A/W',
+                     'GetWindowModuleFileNameA/W','RealChildWindowFromPoint, Get/SetClassWord',
+                     'Get/SetInternalWindowPos','TileChildWindows','SetWindowsHookW, EditWndProc',
+                     'ChangeMenuA/W, MenuItemFromPoint','DrawCaption','SwapMouseButton','Get/SetMessageExtraInfo',
+                     'EnumDisplaySettingsExA, ChangeDisplaySettingsExA, EnumDisplayDevicesA','DDEML: KeepStringHandle','RegisterHotKey/UnregisterHotKey'):
+            self.assertIn('TRACE fx-gap61 w32r4 '+part,output)
+        self.assertIn('PASS fx-gap61 w32r4 Windows 98 USER32 ports from Wine 10.0',output)
         self.assertIn('TRACE fx-wormsw16 AnyPopup: visible owned top-level window only',output)
         self.assertIn('TRACE fx-wormsauto foreign windows: GetWindow desktop walk across processes in EnumWindows order',output)
         self.assertIn('TRACE fx-wormsauto held DC resize: surface resized at once',output)
@@ -272,11 +285,12 @@ class User32Tests(unittest.TestCase):
         # Menu APIs are implemented by f5-10C; WaitForInputIdle, GetMessageW
         # and the DDEML by f5-20B. The remaining typed refusals.
         # (fx-hlrun implements ExcludeUpdateRgn.)
-        targets={'RegisterHotKey':0}
+        # (fx-gap61 w32r4 implements RegisterHotKey; BlockInput stays a typed stub.)
+        targets={'BlockInput':0}
         definition=(out/'user32.def').read_text()
         declarations=[];calls=[]
         for i,(name,value) in enumerate(targets.items()):
-            match=re.search(r'^ '+name+r'=_?(u32_stub_\d+)@(\d+)$',definition,re.M)
+            match=re.search(r'^ '+name+r'=_?(u32_stub_\d+)@(\d+)(?: @\d+)?$',definition,re.M)
             self.assertIsNotNone(match,name)
             count=int(match[2])//4
             declarations.append('extern uintptr_t '+match[1]+'('+','.join(['uintptr_t']*count)+');')

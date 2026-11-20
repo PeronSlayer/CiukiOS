@@ -7,6 +7,9 @@
 #include <time.h>
 #include "budget.h"
 #include "logline.h"
+#include "responsive.h"
+/* fx-nsresponsive round 3: layout spans and box slices are work kinds of the
+ * running turn (responsive.c; weak, the host unit tests link no turns). */
 static uint64_t deadline;            /* 0: no timed layout is active */
 static uint64_t active_limit;        /* the limit of the active deadline */
 /* fx-24: clock_gettime is a system call on CiukiOS (proc/clock.c, 1 ms
@@ -32,10 +35,11 @@ static uint64_t now(void)
 #ifdef CIUKI_HOST
     /* Host tests that measure how much work the browser does per slice (not how long the machine took) read this
      * process's CPU time: a loaded workstation otherwise charges the other jobs' share to the page.  The target
-     * always uses the real-time clock. */
+     * always uses the real-time clock. fx-nsresponsive round 3: the UI thread's own CPU time; the background
+     * script compiler (js_bytecode.h) and Web Workers are other threads, whose work is not this slice's. */
     static int cpu_clock=-1;
     if(cpu_clock<0) { const char *e=getenv("CIUKI_NETSURF_CPU_CLOCK");cpu_clock=e && *e=='1'; }
-    if(clock_gettime(cpu_clock?CLOCK_PROCESS_CPUTIME_ID:CLOCK_MONOTONIC,&t))return UINT64_MAX;
+    if(clock_gettime(cpu_clock?CLOCK_THREAD_CPUTIME_ID:CLOCK_MONOTONIC,&t))return UINT64_MAX;
 #else
     if(clock_gettime(CLOCK_MONOTONIC,&t))return UINT64_MAX;
 #endif
@@ -68,6 +72,7 @@ struct ciuki_layout_span ciuki_layout_begin_limit(bool timed,uint64_t limit_ns)
         active_limit=limit_ns;
     }
     clock_reset();
+    if(ciuki_work_enter)ciuki_work_enter(CIUKI_WORK_LAYOUT);
     return span;
 }
 struct ciuki_layout_span ciuki_layout_begin(bool timed) { return ciuki_layout_begin_limit(timed,CIUKI_LAYOUT_LIMIT_NS); }
@@ -79,25 +84,41 @@ static void keepalive_at(uint64_t t)
     if(!ciuki_ui_pump || (t!=UINT64_MAX && t-keepalive_last<20000000u))return;
     keepalive_last=t;ciuki_ui_pump();
 }
+/* fx-nsresponsive round 4: inside a UI turn the keepalive is a slice point
+ * (responsive.h ciuki_turn_slice_at: the channel read ends the turn once it
+ * holds CIUKI_TURN_SLICE_NS); outside one (printing's own loop, start-up)
+ * the 20 ms pump stays. */
+static bool turn_slice(uint64_t t) { return ciuki_turn_slice_at && ciuki_turn_slice_at(t); }
 void ciuki_ui_keepalive(void)
 {
-    if(!ciuki_ui_pump || (++keepalive_calls & 7))return;
+    /* Text plots call this; a run with new glyphs costs milliseconds of the
+     * T23 model (rasterising), so every second call checks. */
+    if(++keepalive_calls & 1)return;
+    if(ciuki_turn_slice_point && ciuki_turn_slice_point())return;
+    if(!ciuki_ui_pump)return;
     keepalive_at(now());
+}
+void ciuki_layout_check_next(void)
+{
+    /* the next check is a multiple of the stride: it reads the clock */
+    clock_checks=0;
 }
 bool ciuki_layout_expired(void)
 {
     if(expired_seen)return true;
-    /* Untimed (local) layout without a desktop channel: nothing to read for. */
-    if(!deadline && !ciuki_ui_pump)return false;
+    /* Untimed (local) layout without a desktop channel or a turn to slice:
+     * nothing to read for. */
+    if(!deadline && !ciuki_ui_pump && !(ciuki_turn_slices_enabled && ciuki_turn_slices_enabled() && ciuki_turn_slice_at))return false;
     if(clock_checks++ % CIUKI_LAYOUT_CLOCK_STRIDE)return false;
     uint64_t t=now();
-    keepalive_at(t);
+    if(!turn_slice(t))keepalive_at(t);
     expired_seen=deadline && t>=deadline;
     return expired_seen;
 }
 bool ciuki_layout_end(struct ciuki_layout_span span,bool accepted)
 {
     uint64_t finish=now(),elapsed=charged(finish>=span.start?finish-span.start:UINT64_MAX);
+    if(ciuki_work_leave)ciuki_work_leave(CIUKI_WORK_LAYOUT);
     if(elapsed>ciuki_layout_max_ns)ciuki_layout_max_ns=elapsed;
     uint64_t *bucket=span.timed?&ciuki_layout_remote_max_ns:&ciuki_layout_local_max_ns;
     if(elapsed>*bucket)*bucket=elapsed;
@@ -118,7 +139,12 @@ enum ciuki_layout_cause ciuki_layout_last_cause(void) { return last_cause; }
 uint64_t ciuki_layout_last_ns(void) { return last_ns; }
 uint64_t ciuki_box_slices, ciuki_box_elements, ciuki_box_slice_max_ns, ciuki_box_element_max_ns;
 unsigned ciuki_speculative_adoptions;
-struct ciuki_box_slice ciuki_box_slice_begin(void) { uint64_t t=now(); return (struct ciuki_box_slice){ .start=t, .last=t }; }
+struct ciuki_box_slice ciuki_box_slice_begin(void)
+{
+    uint64_t t=now();
+    if(ciuki_work_enter)ciuki_work_enter(CIUKI_WORK_BOX);
+    return (struct ciuki_box_slice){ .start=t, .last=t };
+}
 bool ciuki_box_slice_expired(struct ciuki_box_slice *slice)
 {
     uint64_t t=now();
@@ -132,6 +158,7 @@ bool ciuki_box_slice_expired(struct ciuki_box_slice *slice)
 void ciuki_box_slice_end(const struct ciuki_box_slice *slice, uint32_t elements)
 {
     uint64_t t=now(),elapsed=charged(t!=UINT64_MAX && t>=slice->start?t-slice->start:0);
+    if(ciuki_work_leave)ciuki_work_leave(CIUKI_WORK_BOX);
     if(elapsed>ciuki_box_slice_max_ns)ciuki_box_slice_max_ns=elapsed;
     ciuki_box_slices++; ciuki_box_elements+=elements;
 }

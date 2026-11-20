@@ -5,6 +5,8 @@
 #endif
 #include "vfs_network.h"
 void network_runtime_detach(struct vfs *) __attribute__((weak));
+/* fx-gap61 w32r4: change notification of shares (vfs.c); absent in router-only harnesses. */
+void vfs_watch_network_changed(void *,const char *,unsigned,const char *,uint32_t) __attribute__((weak));
 #ifdef FS_HOST
 #include <errno.h>
 #endif
@@ -15,6 +17,7 @@ int vfs_network_register(struct vfs *v,const struct np_ops *ops,void *ctx,struct
     if(fresh) {
         r=fs_contig_alloc(sizeof(*r)); if(!r) return -ENOMEM;
         np_init(r,host);
+        if(vfs_watch_network_changed) { r->changed=vfs_watch_network_changed; r->changed_ctx=v; }
     }
     int e=np_register(r,ops,ctx);
     if(e && fresh) { np_destroy(r); fs_contig_free(r,sizeof(*r)); }

@@ -14,7 +14,9 @@ from scripts import build_kernel
 
 SOURCES = ('dib.c', 'region.c', 'objects.c', 'clip.c', 'bitmap.c', 'palette.c',
            'draw.c', 'path.c', 'utilities.c', 'render3d.c', 'printing.c', 'printprops.c', 'text.c', 'font.c', 'compat.c', 'upper.c', 'metafile.c',
-           'uniscribe.c', 'bridge.c', 'pixelformat.c', 'compiler.c', 'compiler.S')
+           'uniscribe.c', 'bridge.c', 'pixelformat.c', 'wine_dibdrv.c', 'w32r4.c', 'compiler.c', 'compiler.S')
+# fx-gap61 w32r4: Windows 9x GDI32 data exports (Wine 10.0 gdi32.spec `extern`), sdk/win32/gdi32/palette.c.
+DATA_EXPORTS = ('pfnSelectPalette', 'pfnRealizePalette')
 C_EXPORTS = ('w32_dib_validate','w32_dib_raw','w32_dib_rgb','w32_dib_encode',
              'w32_dib_put','w32_gdi_rop3','w32_dib_blt')
 FLAGS = ['--target=i686-pc-windows-msvc', '-march=pentiumpro', '-O2',
@@ -42,6 +44,9 @@ def build(out, base=0x72000000, flags=None):
             for name in C_EXPORTS:
                 if re.search(r'\bT _'+name+r'\s*$',nm,re.M):
                     exports[name]=name
+            for name in DATA_EXPORTS:  # fx-gap61 w32r4: Windows 9x data exports
+                if re.search(r'\b[DdBb] _'+name+r'\s*$',nm,re.M):
+                    exports[name]=name
     from scripts.win32 import user32 as user_generator
     wide = user_generator.wide_gate(objects, exports, out, 'gdi32.dll', (), FLAGS)
     imports = stubs.imports((ROOT/'docs/design/research/win32-layer-2026-10-14.md').read_text()).get('gdi32.dll', set())
@@ -49,12 +54,23 @@ def build(out, base=0x72000000, flags=None):
     imports |= stubs.acceptance_imports('gdi32.dll')  # f5-15B
     from scripts.win32 import win98_exports
     imports |= win98_exports.names('gdi32.dll')  # fx-w32exports
+    imports |= {f'#{n}' for n in win98_exports.unnamed('gdi32.dll')}  # Windows 98 ordinal-only slots
+    # fx-gap61 w32r4: Windows 98 exports that are another export under a second name.
+    for alias, target in win98_exports.ALIASES.get('gdi32.dll', {}).items():
+        if target in exports and alias not in exports:
+            exports[alias] = exports[target]
     lacking = win98_exports.implemented('gdi32.dll') - exports.keys()
     if lacking:
         raise ValueError('gdi32 lacks Windows 98 implementations: ' + ', '.join(sorted(lacking)))
     missing = sorted(imports-exports.keys())
     source = out/'gdi32-remainder.c'
-    source.write_text('__declspec(dllimport) void w32_stub_hit(volatile unsigned *,const char *,const char *);\n'+''.join(
+    # fx-gap61 g61w32r3: an obligation with a Windows 98 failure convention is a typed W21 stub (FALSE/NULL/0 and
+    # ERROR_CALL_NOT_IMPLEMENTED, stub_signatures.body); every other remainder name stays nonreturning.
+    from scripts.win32 import stub_signatures
+    typed = {name: stub_signatures.body('gdi32.dll', name, f'missing{i}', i) for i, name in enumerate(missing)
+             if win98_exports.convention('gdi32.dll', name) is not None}
+    source.write_text(stub_signatures.DECLARATIONS+'\n'+''.join(
+        typed[name][0]+'\n' if name in typed else
         f'static volatile unsigned once{i}; void missing{i}(void) {{ w32_stub_hit(&once{i},"gdi32.dll","{name}"); __builtin_trap(); }}\n'
         for i, name in enumerate(missing)))
     obj = out/'gdi32-remainder.obj'
@@ -67,13 +83,17 @@ def build(out, base=0x72000000, flags=None):
                                            ' CreateDirectoryA@8\n RemoveDirectoryA@4\n MoveFileA@8\n GetLastError@0\n GetCurrentProcessId@0\n GetFullPathNameA@16\n GetModuleHandleA@4\n LoadLibraryA@4\n FreeLibrary@4\n GetProcAddress@8\n SetLastError@4\n WriteFile@20\n'
                                            ' GetTickCount@0\n GetVersion@0\n GetSystemTime@4\n GetEnvironmentVariableA@12\n'
                                            ' GetUserDefaultUILanguage@0\n'
-                                           ' HeapCreate@12\n HeapDestroy@4\n HeapAlloc@12\n HeapFree@12\n')]:  # fx-hlplay round 2: gdi_alloc's private heap; fx-l10n: printer properties (w32/ui_language.h)   # G31's file/path imports, G23's GetTickCount, sec-user-05's USERPROFILE queue
+                                           ' HeapCreate@12\n HeapDestroy@4\n HeapAlloc@12\n HeapFree@12\n'
+                                           ' GlobalLock@4\n GlobalUnlock@4\n')]:  # fx-hlplay round 2: gdi_alloc's private heap; fx-l10n: printer properties (w32/ui_language.h)   # G31's file/path imports, G23's GetTickCount, sec-user-05's USERPROFILE queue
         definition = out/f'gdi32-{dll}.def'
         definition.write_text(f'LIBRARY {dll}.dll\nEXPORTS\n'+declarations)
         subprocess.run(['llvm-dlltool', '-m', 'i386', '-k', '-d', str(definition), '-l', str(out/f'gdi32-{dll}.lib')], check=True)
     definition = out/'gdi32.def'
-    definition.write_text('LIBRARY gdi32.dll\nEXPORTS\n'+''.join(f' {n}={target}\n' for n,target in sorted(exports.items()))+
-                          ''.join(f' {name}=missing{i}\n' for i,name in enumerate(missing)))
+    pin = lambda n: win98_exports.pin_suffix('gdi32.dll', n)  # Windows 98 SE ordinals (ordinal imports bind by number)
+    definition.write_text('LIBRARY gdi32.dll\nEXPORTS\n'+''.join(f' {n}={target}{pin(n)}'+(' DATA' if n in DATA_EXPORTS else '')+'\n' for n,target in sorted(exports.items()))+
+                          ''.join((f' ordinal_{name[1:]}=missing{i} @{name[1:]} NONAME' if name.startswith('#') else
+                                   f' {name}='+(typed[name][1] if name in typed else f'missing{i}')+pin(name))+'\n'
+                                  for i,name in enumerate(missing)))
     resource_source = out/'gdi32-version.rc'
     from scripts.win32 import win98_versions  # fx-inst-sysfacts
     resource_source.write_text(win98_versions.apply('gdi32.dll', '// SPDX-License-Identifier: LGPL-2.1-or-later\n1 VERSIONINFO\nFILEVERSION 0,0,0,0\nPRODUCTVERSION 0,0,0,0\n'
@@ -100,7 +120,7 @@ def build(out, base=0x72000000, flags=None):
         upper.append(row)
     (out/'gdi32-coverage.json').write_text(json.dumps({'schema':1, 'scope':'provisional research union plus authored fixtures',
         'exports':[{'name':n, 'status':'implemented' if n in exports else 'W21 nonreturning stub',
-                    'owner':'f5-10C' if re.match(r'(?:CreateFont|CreateScalableFont|EnumFont|GetTextMetrics|AddFont|RemoveFont|GetChar|GetOutline)', n) else 'f5-10B'} for n in sorted(imports)],
+                    'owner':'f5-10C' if re.match(r'(?:CreateFont|CreateScalableFont|EnumFont|GetTextMetrics|AddFont|RemoveFont|GetChar|GetOutline)', n) else 'f5-10B'} for n in sorted(imports) if not n.startswith('#')],
         'upper_scope':'f5-20B: core-implement and core-w21-stub decisions of config/wine-upper.json owned by gdi32.dll',
         'upper':upper, 'wide_gate':wide}, indent=2)+'\n')
     raw=image.read_bytes()

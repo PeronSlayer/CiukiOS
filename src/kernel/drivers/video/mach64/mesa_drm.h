@@ -1,0 +1,51 @@
+/* SPDX-License-Identifier: MIT
+ * fx-gap61 (G5) Mach64: private owner interface between the shared DRM
+ * dispatcher client (mesa_owner.c) and the existing Mach64 2D owner
+ * (mesa_platform.c). No PCI/MMIO claim and no client mapping here. */
+#ifndef CIUKI_MACH64_MESA_DRM_H
+#define CIUKI_MACH64_MESA_DRM_H
+#include <stdint.h>
+#include <stdbool.h>
+#include "mesa/mach64_mesa.h"
+#define MACH64_MESA_DRIVER_ID 8u
+/* Charged to the render3d RAM ceiling: one module instance (mesa/port.c
+ * mach64_mesa_resident_bytes, host-tested to fit) and the client record. */
+#define MACH64_MESA_RESIDENT_BYTES (256u*1024u)
+/* Installed only by the existing display owner. initialize proves idle,
+ * clears the client's extents with CPU stores and writes full-page guards;
+ * guards verifies them after idle; present copies the private front buffer
+ * to the visible scanout (the only path to it); idle is the 2D owner's idle
+ * proof. read/write/delay/memory/restore/log back the module instance
+ * (mach64_mesa_host). */
+struct fb_device;
+struct mach64_mesa_owner {
+    void *ctx;
+    uint32_t chipset, generation;
+    int ready;
+    uint32_t (*read)(void *, unsigned);
+    int (*write)(void *, unsigned, uint32_t);
+    void (*delay)(void *, unsigned);
+    int (*memory)(void *, uint32_t, void *, uint32_t, int);
+    int (*restore)(void *);
+    void (*log)(void *, const char *);
+    int (*idle)(void *);
+    int (*initialize)(void *, const struct mach64_mesa_config *);
+    int (*guards)(void *, const struct mach64_mesa_config *);
+    int (*present)(void *, const struct mach64_mesa_config *, const struct fb_device *);
+    void (*lost)(void *, const char *, int);
+};
+struct mach64_mesa_device {
+    struct mach64_mesa_owner *owner;
+    uint32_t heap_first, heap_bytes;
+};
+/* Plans the private layout of one client inside [first, end) (the
+ * xf86-video-mach64 6.9.6 atimach64exa.c DRI order: front, back, 16-bit
+ * depth, then the local texture heap rounded to its granularity), with a
+ * 4 KiB guard page around every extent. */
+int mach64_mesa_layout(uint32_t chipset, uint32_t first, uint32_t end, uint32_t width, uint32_t height,
+                       uint32_t color_bits, struct mach64_mesa_config *);
+struct drm_driver;
+extern const struct drm_driver mach64_mesa_drm_driver;
+struct render3d_backend;
+const struct render3d_backend *mach64_mesa_backend(void);
+#endif

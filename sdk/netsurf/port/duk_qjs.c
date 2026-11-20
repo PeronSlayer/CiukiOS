@@ -24,7 +24,13 @@
  *    are queued and run at the next safe point, never inside QuickJS's
  *    collector.
  */
+/* clock_gettime and pthreads for the bytecode worker (js_bytecode.inc) under
+ * a strict -std= on the host. */
+#if !defined(_POSIX_C_SOURCE) && !defined(_GNU_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include <assert.h>
+#include <pthread.h>
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +38,15 @@
 
 #include "quickjs.h"
 #include "duk_qjs.h"
+#include "responsive.h"
+
+/* fx-nsresponsive round 3: every entry into the engine is JS work of the
+ * running UI turn (responsive.h; the shim's host tests link no turns). */
+static unsigned js_work_enter(void) { return ciuki_work_begin(CIUKI_WORK_JS); }
+static void js_work_leave(unsigned depth) { ciuki_work_end(depth); }
+/* fx-nsresponsive: QuickJS progress hook, installed once on the UI thread */
+static void qm_progress_install(void);
+#include "js_bytecode.inc"
 
 /* ---- types -------------------------------------------------------------- */
 
@@ -119,10 +134,41 @@ struct duk_heap {
  * a size header so that usable_size and realloc work. */
 struct blk { size_t size; size_t pad; };
 
+/* fx-nsresponsive round 4: reading a large script's bytecode back
+ * (JS_ReadObject), compiling a small one and the collector run no script
+ * operations, so the interrupt handler never sees them; they allocate all
+ * the time. Every 64th allocation of a page heap (the UI thread: workers
+ * and the background compiler have their own runtimes) is a slice point
+ * (responsive.h; weak, so the shim's host tests have none). */
+static unsigned qm_slice_calls;
+/* The GC passes and the bytecode reader call nothing above for long
+ * stretches: QuickJS's progress hook (third_party/quickjs-ng/README.ciuki)
+ * slices there too, on the UI thread only (the background compiler and Web
+ * Workers run their own runtimes on other threads). */
+extern void (*js_ciuki_progress)(JSRuntime *rt);
+static pthread_t qm_ui_thread;
+static void qjs_progress(JSRuntime *rt)
+{
+	(void) rt;
+	if (ciuki_turn_slice_point && pthread_equal(pthread_self(), qm_ui_thread))
+		(void) ciuki_turn_slice_point();
+}
+/* Once, on the UI thread, before the first other thread that runs QuickJS
+ * (the background compiler, bc_worker_start; Web Workers start from a page
+ * heap): later threads only read the two values, which thread creation
+ * publishes to them. */
+static void qm_progress_install(void)
+{
+	if (js_ciuki_progress) return;
+	qm_ui_thread = pthread_self();
+	js_ciuki_progress = qjs_progress;
+}
 static void *qm_malloc(void *opaque, size_t size)
 {
 	struct duk_heap *h = opaque;
-	struct blk *b = h->af(h->udata, size + sizeof(*b));
+	struct blk *b;
+	ciuki_turn_slice_every(&qm_slice_calls, 63);
+	b = h->af(h->udata, size + sizeof(*b));
 	if (!b) return NULL;
 	b->size = size;
 	return b + 1;
@@ -135,7 +181,12 @@ static void *qm_calloc(void *opaque, size_t count, size_t size)
 	if (size && count > (size_t) -1 / size) return NULL;
 	total = count * size;
 	p = qm_malloc(opaque, total);
-	if (p) memset(p, 0, total);
+	/* Round 4: a large zeroed block (the reader's function records) is
+	 * cleared 64 KiB at a time, with a slice point between. */
+	for (size_t at = 0; p && at < total; at += 65536) {
+		memset((char *) p + at, 0, total - at < 65536 ? total - at : 65536);
+		if (total - at > 65536) ciuki_turn_slice_every(&qm_slice_calls, 0);
+	}
 	return p;
 }
 
@@ -151,6 +202,7 @@ static void *qm_realloc(void *opaque, void *ptr, size_t size)
 	struct blk *b;
 	if (!ptr) return qm_malloc(opaque, size);
 	if (size == 0) { qm_free(opaque, ptr); return NULL; }
+	ciuki_turn_slice_every(&qm_slice_calls, 63);
 	b = h->rf(h->udata, (struct blk *) ptr - 1, size + sizeof(*b));
 	if (!b) return NULL;
 	b->size = size;
@@ -324,12 +376,14 @@ static struct duk_heap *heap_of(JSContext *ctx)
  * QuickJS calls the handler every few thousand operations. Weak: host
  * tests link the engine without the browser. */
 extern void ciuki_ui_keepalive(void) __attribute__((weak));
+/* Round 4: inside a UI turn the handler is a slice point (responsive.h). */
 static int interrupt_cb(JSContext *ctx, void *opaque)
 {
 	extern duk_bool_t dukky_check_timeout(void *udata);
 	struct duk_heap *h = opaque;
 	(void) ctx;
-	if (ciuki_ui_keepalive) ciuki_ui_keepalive();
+	/* Every interrupt (QuickJS: every 10,000 operations) checks the clock. */
+	if (!(ciuki_turn_slice_point && ciuki_turn_slice_point()) && ciuki_ui_keepalive) ciuki_ui_keepalive();
 	return h->dying ? 0 : dukky_check_timeout(h->udata) ? 1 : 0;
 }
 
@@ -755,6 +809,8 @@ duk_context *duk_create_heap(duk_alloc_function alloc_func,
 	mf.js_realloc = qm_realloc; mf.js_malloc_usable_size = qm_usable;
 	h->rt = JS_NewRuntime2(&mf, h);
 	if (!h->rt) { free(h); return NULL; }
+	/* Page heaps are created and used on the UI thread. */
+	qm_progress_install();
 	JS_SetRuntimeOpaque(h->rt, h);
 	/* the process stack is 1 MiB; leave the C code of the browser its share */
 	JS_SetMaxStackSize(h->rt, 320 * 1024);
@@ -2147,7 +2203,7 @@ void duk_call(duk_context *d, duk_idx_t nargs)
 	if (do_call(d, nargs, 0) < 0) throw_exc(d);
 }
 
-static duk_int_t protected_call(duk_context *d, duk_idx_t nargs, int method)
+static duk_int_t protected_call_body(duk_context *d, duk_idx_t nargs, int method)
 {
 	int first = d->top - nargs - (method ? 2 : 1);
 	duk_catch c;
@@ -2182,11 +2238,18 @@ static duk_int_t protected_call(duk_context *d, duk_idx_t nargs, int method)
 	}
 	return DUK_EXEC_SUCCESS;
 }
+static duk_int_t protected_call(duk_context *d, duk_idx_t nargs, int method)
+{
+	unsigned work = js_work_enter();
+	duk_int_t r = protected_call_body(d, nargs, method);
+	js_work_leave(work);
+	return r;
+}
 
 duk_int_t duk_pcall(duk_context *d, duk_idx_t nargs) { return protected_call(d, nargs, 0); }
 duk_int_t duk_pcall_method(duk_context *d, duk_idx_t nargs) { return protected_call(d, nargs, 1); }
 
-duk_int_t duk_safe_call(duk_context *d, duk_safe_call_function func, void *udata,
+static duk_int_t safe_call_body(duk_context *d, duk_safe_call_function func, void *udata,
 		duk_idx_t nargs, duk_idx_t nrets)
 {
 	int frame = d->top - nargs;
@@ -2234,6 +2297,14 @@ duk_int_t duk_safe_call(duk_context *d, duk_safe_call_function func, void *udata
 	d->base = saved_base;
 	return DUK_EXEC_SUCCESS;
 }
+duk_int_t duk_safe_call(duk_context *d, duk_safe_call_function func, void *udata,
+		duk_idx_t nargs, duk_idx_t nrets)
+{
+	unsigned work = js_work_enter();
+	duk_int_t r = safe_call_body(d, func, udata, nargs, nrets);
+	js_work_leave(work);
+	return r;
+}
 
 static JSValue run_compiled(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv,
 		int magic, JSValueConst *func_data)
@@ -2242,7 +2313,7 @@ static JSValue run_compiled(JSContext *ctx, JSValueConst this_val, int argc, JSV
 	return JS_EvalFunction(ctx, JS_DupValue(ctx, func_data[0]));
 }
 
-static duk_int_t compile(duk_context *d, duk_uint_t flags, const char *src, duk_size_t len, const char *fname)
+static duk_int_t compile_body(duk_context *d, duk_uint_t flags, const char *src, duk_size_t len, const char *fname)
 {
 	char *buf;
 	JSValue code, fn;
@@ -2278,8 +2349,16 @@ static duk_int_t compile(duk_context *d, duk_uint_t flags, const char *src, duk_
 		buf[len] = 0;
 	}
 	(void) lead;
-	code = JS_Eval(d->js, buf, n, fname ? fname : "eval", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY |
-			((flags & DUK_COMPILE_STRICT) ? JS_EVAL_FLAG_STRICT : 0));
+	/* fx-nsresponsive round 3: a script text compiled before (here or by the
+	 * background worker) is read back, not parsed (js_bytecode.h). */
+	code = (flags & DUK_COMPILE_FUNCTION) ? JS_UNDEFINED :
+		bc_lookup(d->js, buf, n, !!(flags & DUK_COMPILE_STRICT), fname ? fname : "eval");
+	if (JS_IsUndefined(code)) {
+		code = JS_Eval(d->js, buf, n, fname ? fname : "eval", JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY |
+				((flags & DUK_COMPILE_STRICT) ? JS_EVAL_FLAG_STRICT : 0));
+		if (!JS_IsException(code) && !(flags & DUK_COMPILE_FUNCTION))
+			bc_keep(d->js, buf, n, !!(flags & DUK_COMPILE_STRICT), fname ? fname : "eval", code);
+	}
 	free(buf);
 	if (JS_IsException(code)) return -1;
 	if (flags & DUK_COMPILE_FUNCTION) {
@@ -2294,6 +2373,13 @@ static duk_int_t compile(duk_context *d, duk_uint_t flags, const char *src, duk_
 	}
 	push(d, fn);
 	return 0;
+}
+static duk_int_t compile(duk_context *d, duk_uint_t flags, const char *src, duk_size_t len, const char *fname)
+{
+	unsigned work = js_work_enter();
+	duk_int_t r = compile_body(d, flags, src, len, fname);
+	js_work_leave(work);
+	return r;
 }
 
 duk_int_t duk_pcompile_lstring_filename(duk_context *d, duk_uint_t flags, const char *src, duk_size_t len)
@@ -2339,7 +2425,7 @@ duk_int_t duk_pcompile(duk_context *d, duk_uint_t flags)
 
 /* ---- jobs and modules ----------------------------------------------------------- */
 
-int duk_qjs_run_jobs(duk_context *d)
+static int run_jobs_body(duk_context *d)
 {
 	struct duk_heap *h = d->heap;
 	int count = 0;
@@ -2365,8 +2451,15 @@ int duk_qjs_run_jobs(duk_context *d)
 	run_finalizers(h);
 	return count;
 }
+int duk_qjs_run_jobs(duk_context *d)
+{
+	unsigned work = js_work_enter();
+	int r = run_jobs_body(d);
+	js_work_leave(work);
+	return r;
+}
 
-duk_int_t duk_qjs_eval_module(duk_context *d, const char *src, duk_size_t len, const char *filename)
+static duk_int_t eval_module_body(duk_context *d, const char *src, duk_size_t len, const char *filename)
 {
 	char *buf = malloc(len + 1);
 	JSValue r;
@@ -2383,6 +2476,13 @@ duk_int_t duk_qjs_eval_module(duk_context *d, const char *src, duk_size_t len, c
 	}
 	push(d, r);
 	return DUK_EXEC_SUCCESS;
+}
+duk_int_t duk_qjs_eval_module(duk_context *d, const char *src, duk_size_t len, const char *filename)
+{
+	unsigned work = js_work_enter();
+	duk_int_t r = eval_module_body(d, src, len, filename);
+	js_work_leave(work);
+	return r;
 }
 
 int duk_qjs_module_define(duk_context *d, const char *name, const char *src, duk_size_t len)
@@ -2426,7 +2526,7 @@ unsigned duk_qjs_module_missing(duk_context *d, unsigned index, const char **nam
 	return h->nmissing;
 }
 
-duk_int_t duk_qjs_compile_module(duk_context *d, const char *src, duk_size_t len, const char *filename)
+static duk_int_t compile_module_body(duk_context *d, const char *src, duk_size_t len, const char *filename)
 {
 	char *buf = malloc(len + 1);
 	JSValue r;
@@ -2441,4 +2541,11 @@ duk_int_t duk_qjs_compile_module(duk_context *d, const char *src, duk_size_t len
 	}
 	JS_FreeValue(d->js, r);
 	return DUK_EXEC_SUCCESS;
+}
+duk_int_t duk_qjs_compile_module(duk_context *d, const char *src, duk_size_t len, const char *filename)
+{
+	unsigned work = js_work_enter();
+	duk_int_t r = compile_module_body(d, src, len, filename);
+	js_work_leave(work);
+	return r;
 }

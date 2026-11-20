@@ -171,6 +171,29 @@ int main(void) {
     w16ui_init(&ui,&ops,0,1);
     assert(w16ui_read(&ui,0,0,0) && w16ui_write(&ui,0,0,0));
     uint16_t dc;assert(w16ui_handle16(&ui,W16UI_DC,0x1234,&dc));
+    /* fx-inst-win16: a released device context or GDI object gives its guest index to the next one (an InstallShield 3 progress
+     * bar takes a DC and four objects per update); windows keep the no-reuse rule (a stale window handle never aliases). */
+    {uint16_t first,second,gdi1,gdi2,w1,w2;
+     assert(w16ui_handle16(&ui,W16UI_DC,0x2001,&first) && w16ui_forget(&ui,W16UI_DC,first));
+     assert(w16ui_handle16(&ui,W16UI_DC,0x2002,&second) && second==first && first!=dc);
+     assert(w16ui_handle16(&ui,W16UI_GDI,0x2101,&gdi1) && w16ui_forget(&ui,W16UI_GDI,gdi1));
+     assert(w16ui_handle16(&ui,W16UI_GDI,0x2102,&gdi2) && gdi2==gdi1);
+     assert(w16ui_handle16(&ui,W16UI_WINDOW,0x2201,&w1) && w16ui_forget(&ui,W16UI_WINDOW,w1));
+     assert(w16ui_handle16(&ui,W16UI_WINDOW,0x2202,&w2) && w2!=w1);
+     assert(w16ui_forget(&ui,W16UI_DC,second) && w16ui_forget(&ui,W16UI_GDI,gdi2) && w16ui_forget(&ui,W16UI_WINDOW,w2));}
+    /* fx-inst-win16: a message call (SendMessage, DefWindowProc, DispatchMessage) on a window the program has just destroyed
+     * expands the handle as Wine 10.0 user.exe16 does (WIN_Handle32) and lets USER32 fail it: the call is made with a
+     * native handle no window has, it does not fail the bridge. The InstallShield 3 self-extractor destroys its progress
+     * window from WM_TIMER and then passes the same handle to DefWindowProc. */
+    {uint16_t stale;struct w16ui_scope sc;const struct w16ui_message timer={0,0x113,1,0};struct w16ui_message m=timer;
+     assert(w16ui_handle16(&ui,W16UI_WINDOW,0x2301,&stale) && w16ui_forget(&ui,W16UI_WINDOW,stale));
+     m.hwnd=stale;
+     assert(w16ui_begin(&ui,&sc,&m,0,0));
+     assert((uintptr_t)sc.call.hwnd==(0x80000000u|stale) && sc.call.message==0x113 && sc.call.wparam==1);   /* never NULL, never a live id */
+     w16ui_cancel(&ui,&sc);
+     m.hwnd=0x7fff;                                        /* a handle that never named a window */
+     assert(w16ui_begin(&ui,&sc,&m,0,0) && ((uintptr_t)sc.call.hwnd&0x80000000u));
+     w16ui_cancel(&ui,&sc);}
     struct w16ui_scope scope;const struct w16ui_message empty={0};uintptr_t result;
     assert(w16ui_begin(&ui,&scope,&empty,0,0));
     struct w16ui_export e={.module="GDI",.ordinal=93};uint32_t a[]={dc,0x870800};

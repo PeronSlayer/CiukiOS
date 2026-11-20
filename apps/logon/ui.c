@@ -191,6 +191,7 @@ static const char *message_text(uint32_t m)
     case LGN_MSG_RO_IO: return _("C: is read-only because of a disk I/O error. Restart and let ScanDisk check the disk.");
     case LGN_MSG_RO_STATUS: return _("The disk status of C: is unavailable. Logon cannot start safely. Restart and let ScanDisk check the disk.");
     case LGN_MSG_RECOVERY: return _("System Recovery is restoring the accounts and the profiles. Wait a moment, then log on.");   /* fx-bc-st2 */
+    case LGN_MSG_RESTART_REQUIRED: return _("Programs from an earlier session could not be ended completely. Restart the computer before logging on again.");   /* fx-sessionr3 */
     default: return NULL;
     }
 }

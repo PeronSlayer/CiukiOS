@@ -540,6 +540,7 @@ static bool fast_finish(struct dosvm *v, struct v86_frame *f, uint16_t port)
      * without repeating a time/mouse service or consuming the wheel twice. */
     if (pm && !dpmi_frame_check(v, f)) lean_refuse(v, DOSVM_LEAN_ERROR);
     if ((pm && !dpmi_frame_check(v, f)) || !lean_after(v, f)) {
+        v->perf.fast_hooked = false;
         v->fast_retired = true; v->fast_port = port; v->fast_cause = (uint8_t)v->perf.cause;
         (void)dosvm_io_clock(v);
         v->perf.trap_active = false; v->perf.io_valid = false;
@@ -552,7 +553,8 @@ static bool fast_finish(struct dosvm *v, struct v86_frame *f, uint16_t port)
     v->perf.lean_exits++; v->perf.fast_exits++; /* lean_exits includes the entry route (vm_perf_remap) */
     if (pm && v->perf.cause == DOSVM_COST_PM_FLAGS) v->perf.control_fast[0]++;
     if (pm && v->perf.cause == DOSVM_COST_PM_INT)
-        v->perf.control_fast[f->tf.err == (0x33u << 3 | 2) ? 2 : 1]++;
+        v->perf.control_fast[v->perf.fast_hooked ? 9 : f->tf.err == (0x33u << 3 | 2) ? 2 : 1]++;
+    v->perf.fast_hooked = false;
     v->perf.phase_route = DOSVM_ROUTE_FAST;
     route_reset(v);
     perf_exit_end(v);
@@ -569,7 +571,7 @@ static bool fast_finish(struct dosvm *v, struct v86_frame *f, uint16_t port)
 static bool fast_control(struct dosvm *v, struct v86_frame *f, const struct dpmi_seg *cs,
                          uint8_t op, unsigned len)
 {
-    bool call = f->tf.err != 0;
+    bool call = f->tf.err != 0, hooked = false;
     uint8_t vector = (uint8_t)(f->tf.err >> 3);
     if (call) {
         uint8_t imm;
@@ -579,11 +581,17 @@ static bool fast_control(struct dosvm *v, struct v86_frame *f, const struct dpmi
          * showed control_fast time=0 with ~6400 calls/s on the 31 us
          * ordinary route and no lean refusal: count the silent gates of a
          * candidate service call so the record names the one in effect. */
-        if (vector == 0x21 ? ah != 0x2C : vector == 0x1A ? ah != 0 : (uint16_t)f->tf.eax != 3) return false;
+        /* fx-dosarea: a vector the client hooked (DOS/4GW hooks INT 21h)
+         * goes to the client's handler for every function, as the
+         * ordinary route's software_int does: Warcraft II's AH=2Ch polls
+         * (T23 da2b6d17: ~8,500/s, control_refused hooked=42422 per 5 s,
+         * 30 us each on the ordinary route) reach the hook here. */
+        hooked = h.sel != DPMI_HOST_CS || h.off != DPMI_PM_INT + vector;
+        if (!hooked && (vector == 0x21 ? ah != 0x2C : vector == 0x1A ? ah != 0 : (uint16_t)f->tf.eax != 3)) return false;
         if (!cs || len != 1 || op != 0xCD || !lean_fetch(v, f, cs, 1, &imm) || imm != vector) {
             v->perf.control_fast[7]++; return false;
         }
-        if (h.sel != DPMI_HOST_CS || h.off != DPMI_PM_INT + vector) { v->perf.control_fast[6]++; return false; }
+        if (hooked && (h.sel == DPMI_HOST_CS || !dpmi_handler_live(v, h))) { v->perf.control_fast[6]++; return false; }
     } else {
         if (!cs || len != 1) return false;
         if (op != 0xFA && op != 0xFB) return false;
@@ -624,10 +632,19 @@ static bool fast_control(struct dosvm *v, struct v86_frame *f, const struct dpmi
     if (call) {
         uint16_t ax = (uint16_t)f->tf.eax;
         uint64_t begin = perf_monitor_stamp(v);
-        bool handled = vector == 0x21 ? dosvm_dos_time(v, f) :
-            vector == 0x1A ? dosvm_bios_time(v, f) : dosvm_mouse_query(v, f);
-        if (!handled) { v->perf.trap_active = false; return lean_refuse(v, DOSVM_LEAN_DECODE); }
-        f->tf.eip = (f->tf.eip + 2) & (cs->big ? UINT32_MAX : 0xFFFFu);
+        if (hooked) {
+            struct v86_frame n = *f;
+            n.tf.eip = (n.tf.eip + 2) & (cs->big ? UINT32_MAX : 0xFFFFu);
+            if (!dpmi_pm_interrupt_fast(v, &n, vector)) {
+                v->perf.trap_active = false; v->perf.control_fast[6]++; return false;
+            }
+            *f = n;
+        } else {
+            bool handled = vector == 0x21 ? dosvm_dos_time(v, f) :
+                vector == 0x1A ? dosvm_bios_time(v, f) : dosvm_mouse_query(v, f);
+            if (!handled) { v->perf.trap_active = false; return lean_refuse(v, DOSVM_LEAN_DECODE); }
+            f->tf.eip = (f->tf.eip + 2) & (cs->big ? UINT32_MAX : 0xFFFFu);
+        }
         v->perf.cause = DOSVM_COST_PM_INT; v->perf.soft_valid = true;
         dpmi_lean_retire(v, f);
         /* The client resumes after the INT with IF still clear: the proof
@@ -635,9 +652,10 @@ static bool fast_control(struct dosvm *v, struct v86_frame *f, const struct dpmi
          * PM-served AH=2Ch and INT 33h AX=0003h (Codex review P2). The
          * ordinary INT 1Ah is a real-mode reflection, whose V86 boundary
          * drops the proof: drop it here as well. */
-        if (traced && vector != 0x1A && !v86_vif(&v->monitor)) dpmi_lean_trace_resume(v, f);
+        if (traced && (hooked || vector != 0x1A) && !v86_vif(&v->monitor)) dpmi_lean_trace_resume(v, f);
         perf_vector_end(v, 2, vector, ax, begin);
     } else dpmi_entry_flags(v, f, cs, op);
+    v->perf.fast_hooked = hooked;
     return fast_finish(v, f, 0);
 }
 /* ---- fx-dosvideo round 2: trap-entry PIT runs ----
@@ -1657,6 +1675,9 @@ int dosvm_stop(struct dosvm_key key, enum dosvm_reason reason)
     struct dosvm *v = dosvm_lookup(key);
     if (!v) return -EINVAL;
     if (v->info.state >= DOSVM_STOPPING) return 0;
+    /* fx-sessionr3 A: a stop while CREATING also cancels the boot that the
+     * creating call may still be running (dosvm_boot commit check). */
+    if (v->info.state == DOSVM_CREATING) v->boot_cancelled = true;
     v->info.reason = reason;
     v->info.state = DOSVM_STOPPING;
     if (dosvm_lpt_stop) dosvm_lpt_stop(v);
@@ -3088,6 +3109,19 @@ int dosvm_boot(struct dosvm *v)
     v->frame.tf.edx = 0x80;
     v->frame.tf.user_esp = 0x7C00;
     v->frame.tf.eflags = V86_VM | V86_IF | 2;
+    /* fx-sessionr3 A: the disk read and the preemption point above may
+     * sleep, and the VM's session may end meanwhile (dosvm_client.c
+     * binding_contain) or the VM may be stopped (dosvm_stop). The commit to
+     * BOOTING is checked with interrupts off: no guest of an ended session
+     * ever starts, and it never takes the input focus. */
+    uint32_t commit = irq_save();
+    bool live = dos_identity_live(&v->identity);
+    if (v->boot_cancelled || !live || v->info.state != DOSVM_CREATING || !v->task) {
+        irq_restore(commit);
+        klog("[dosvm] boot cancelled vm=%u generation=%u reason=%s",v->info.key.id,v->info.key.generation,
+             v->boot_cancelled ? "cancelled" : !live ? "session-ended" : "stopped");
+        return -EINTR;
+    }
     v->monitor.state = V86_RUNNING;
     v86_set_vif(&v->monitor, true);
     v->boot_deadline = deadline_after_ms(30000);
@@ -3097,6 +3131,7 @@ int dosvm_boot(struct dosvm *v)
     v->save_lazy_next = g_ticks + DOSVM_SAVE_INTERVAL_MS;
     v->started = true;
     if (!dosvm_valid(input_focus)) input_focus = v->info.key;
+    irq_restore(commit);
     v86_prepare_return(&v->monitor, &v->frame);
     task_start(v->task);
     return 0;

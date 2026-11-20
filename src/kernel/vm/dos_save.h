@@ -77,6 +77,10 @@ int dos_save_open(struct dos_save *, const struct dos_save_io *,
  * Reset markers are not initialized empty journals and return MISMATCH. */
 int dos_save_has_data(const struct dos_save_io *,const struct dos_save_identity *,uint32_t file_size,bool *has_data);
 int dos_save_read(struct dos_save *, uint32_t lba, void *); /* ENOENT = base */
+/* fx-dosarea: true when the journal (or its write-behind buffer) holds a
+ * record for lba, i.e. dos_save_read would not answer ENOENT. Index lookup
+ * only: no I/O, no allocation. lba outside the sector space is false. */
+bool dos_save_present(const struct dos_save *, uint32_t lba);
 /* fx-relbeta2: where the managed C: FAT16 volume lies in a base image of
  * stored sectors (trailing zeros may be cut, metadata never): a superfloppy
  * (start 0) or the recipe's single primary FAT16 partition. read(ctx, lba,

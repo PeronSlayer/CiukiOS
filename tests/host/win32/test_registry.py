@@ -161,7 +161,11 @@ class RegistryTests(unittest.TestCase):
         for dll,rows in coverage.items():
             exports={n for e in census.inspect((self.out/'builtin'/dll).read_bytes())['exports'] for n in e['names']}
             self.assertTrue(set(rows)<=exports)
-            self.assertTrue(set(rows.values()) <= {'implemented','W21 stub',
+            # fx-gap61 g61w32r3: the 39 Windows 98 CryptoAPI exports forward to ADVCRYPT.DLL.
+            crypt={n:v for n,v in rows.items() if v.startswith('forwarder advcrypt.')}
+            if dll=='advapi32.dll':self.assertEqual(crypt,{n:'forwarder advcrypt.'+n for n in facades.CRYPT_FORWARDS})
+            else:self.assertEqual(crypt,{})
+            self.assertTrue(set(rows.values())-set(crypt.values()) <= {'implemented','W21 stub',
                 'forwarder kernel32.VerLanguageNameA','forwarder kernel32.VerLanguageNameW'})
         self.assertEqual(coverage['version.dll']['VerInstallFileA'],'implemented')
         self.assertEqual(coverage['version.dll']['VerFindFileA'],'implemented')

@@ -129,7 +129,7 @@ static void g20_start(void)
     point(x,y);event(CIUKI_INPUT_BUTTON,1,1,0);point(x,dest);event(CIUKI_INPUT_BUTTON,1,0,0);
     assert(d.sh.edit.operation==SH_EDIT_ORDER && !strcmp(d.sh.edit.order[2],"Pin 0.lnk"));assert(!strcmp(d.sh.custom->entries[2].label,"Pin 0"));frame_matches("G20 Start drag reordering");
     d.sh.edit.operation=0;desk_menu_open(&d,SH_MENU_START,0,0);m=&d.sh.menus[0];right(m->box.x+60,g20_menu_y(m,0));
-    assert(d.sh.menus[0].kind==SH_MENU_START_ITEM);frame_matches("G20 Start right click");g20_menu_click("Delete");
+    assert(d.sh.menus[d.sh.levels-1].kind==SH_MENU_START_ITEM && d.sh.menus[0].kind==SH_MENU_START);frame_matches("G20 Start right click");g20_menu_click("Delete");
     assert(d.sh.edit.operation==SH_EDIT_DELETE && !strcmp(d.sh.edit.path,SH_START_FOLDER "/Pin 1.lnk"));d.sh.edit.operation=0;
     desk_menu_open(&d,SH_MENU_START,0,0); m=&d.sh.menus[0];
     d.sh.custom->entries[0].meta=(struct fm_meta){.type=FM_FILE,.dev=17}; d.sh.custom->entries[0].meta_known=1;

@@ -74,6 +74,8 @@ int channel_pipe_kernel_rw(struct desktop_description *,void *,uint32_t,bool,boo
 bool channel_pipe_end(const struct desktop_description *,bool write,const struct process *);
 /* fx-bc-ax8 round 4: call 102, Win32 named pipes (channel_npipe.inc). */
 int npipe_syscall(struct process *p, uint32_t record);
+/* fx-gap61 w32r3: call 105, Win32 mailslots (channel_mailslot.inc). */
+int mailslot_syscall(struct process *p, uint32_t record);
 int channel_poll_events(struct desktop_description *d);
 bool channel_service_pending(struct process *, uint32_t service);
 bool channel_connected(const struct process *a, const struct process *b);
@@ -109,6 +111,8 @@ int grants_install_session(struct process *p, uint32_t session, int32_t fds[2]);
 int grants_console_conceal(uint32_t session);
 int grants_console_activate(uint32_t session);
 void grants_console_release(uint32_t session);
+/* fx-sessionr3: detach a force-ended member's user grant pair (L1). */
+unsigned grants_session_detach(struct process *p, uint32_t session);
 int grants_console_neutral(void);
 bool grants_console_trusted(void);
 void grants_console_snapshot(struct grants_console_state *out);

@@ -64,6 +64,8 @@ _Static_assert(CIUKI_NETWORK_ENUM==5u,"WNet includes device-less resources");
 _Static_assert(CIUKI_NPIPE_CREATE==1&&CIUKI_NPIPE_OPEN==2&&CIUKI_NPIPE_LISTEN==3&&CIUKI_NPIPE_DISCONNECT==4,"npipe actions");
 _Static_assert(CIUKI_NPIPE_WAIT==5&&CIUKI_NPIPE_PEEK==6&&CIUKI_NPIPE_INFO==7&&CIUKI_NPIPE_SET_STATE==8,"npipe actions");
 _Static_assert(CIUKI_NPIPE_READ==9&&CIUKI_NPIPE_WRITE==10&&CIUKI_NPIPE_CANCEL==11,"npipe actions");
+_Static_assert(CIUKI_MAILSLOT_CREATE==1&&CIUKI_MAILSLOT_OPEN==2&&CIUKI_MAILSLOT_READ==3&&CIUKI_MAILSLOT_WRITE==4,"mailslot actions");
+_Static_assert(CIUKI_MAILSLOT_INFO==5&&CIUKI_MAILSLOT_SET_TIMEOUT==6&&CIUKI_MAILSLOT_CANCEL==7,"mailslot actions");
 _Static_assert(CIUKI_NPIPE_LISTENING==1&&CIUKI_NPIPE_CONNECTED==2&&CIUKI_NPIPE_CLOSING==3&&CIUKI_NPIPE_DISCONNECTED==4,"npipe states");
 
 /* fx-bc-w16ui: independent packed Windows 3.1 record oracle. */
@@ -556,6 +558,9 @@ _Static_assert(WAB_VCARD_FILE==0u && WAB_VCARD_STREAM==1u,"WAB_VCARD_FILE/WAB_VC
 _Static_assert(MAPI_TO==1u && MAPI_CC==2u && MAPI_BCC==3u,"MAPI_TO/MAPI_CC/MAPI_BCC");
 _Static_assert(DIALOG_MODAL==1u,"DIALOG_MODAL");
 _Static_assert(MAPI_E_USER_CANCEL==(HRESULT)0x80040113,"MAPI_E_USER_CANCEL");
+/* fx-gap61 round 4 (NW-9): IWABObject::LDAPUrl. */
+_Static_assert(WABOBJECT_LDAPURL_RETURN_MAILUSER==1u,"WABOBJECT_LDAPURL_RETURN_MAILUSER");
+_Static_assert(MAPI_E_NETWORK_ERROR==(HRESULT)0x80040115,"MAPI_E_NETWORK_ERROR");
 _Static_assert(sizeof(MAPINAMEID)==3*sizeof(void *),"MAPINAMEID size");
 _Static_assert(__builtin_offsetof(MAPINAMEID,lpguid)==0,"MAPINAMEID.lpguid");
 _Static_assert(__builtin_offsetof(MAPINAMEID,ulKind)==sizeof(void *),"MAPINAMEID.ulKind");
@@ -969,6 +974,9 @@ _Static_assert(W32_MSG_INPUT_IDLE == 13u, "fx-q3hang input-idle query action");
 _Static_assert(W32_S_LAUNCH_FEEDBACK == 14, "fx-launchfb desktop query");
 _Static_assert(W32_S_LAUNCH_IDLE == 15, "fx-launchfb GetMessage completion");
 _Static_assert(W32_F_COMM == 22, "fx-hlutils COM control action");
+/* fx-gap61 w32r3: directory change notifications (file service actions, waitable object kind). */
+_Static_assert(W32_F_WATCH == 23 && W32_F_WATCH_NEXT == 24, "fx-gap61 w32r3 change notification actions");
+_Static_assert(W32_OBJ_CHANGE == 16, "fx-gap61 w32r3 change notification object kind");
 _Static_assert(W32_DISK_DIRECTORY == 1u, "fx-is5hl disk directory validation flag");
 _Static_assert(COM_CLEAR_ERRORS == 0x434f0107u, "fx-hlutils COM error acknowledgement");
 _Static_assert(W32_S_JOYSTICK == 16, "fx-hlutils read-only joystick action");
@@ -3089,6 +3097,16 @@ static const struct expectation expectations[] = {
     {"constant.COM_IMMEDIATE", COM_IMMEDIATE, 0x434f0109u},
     {"constant.COM_SET_EVENTS", COM_SET_EVENTS, 0x434f010au},
     {"constant.COM_WAIT_EVENT", COM_WAIT_EVENT, 0x434f010bu},
+    {"constant.COM_SET_CHARS", COM_SET_CHARS, 0x434f010cu},
+    {"constant.COM_GET_CHARS", COM_GET_CHARS, 0x434f010du},
+    {"sizeof.ciuki_com_chars", sizeof(struct ciuki_com_chars), 24u},
+    {"alignof.ciuki_com_chars", _Alignof(struct ciuki_com_chars), 4u},
+    {"offsetof.ciuki_com_chars.version", __builtin_offsetof(struct ciuki_com_chars, version), 0u},
+    {"offsetof.ciuki_com_chars.size", __builtin_offsetof(struct ciuki_com_chars, size), 4u},
+    {"offsetof.ciuki_com_chars.event_char", __builtin_offsetof(struct ciuki_com_chars, event_char), 8u},
+    {"offsetof.ciuki_com_chars.xon_char", __builtin_offsetof(struct ciuki_com_chars, xon_char), 12u},
+    {"offsetof.ciuki_com_chars.xoff_char", __builtin_offsetof(struct ciuki_com_chars, xoff_char), 16u},
+    {"offsetof.ciuki_com_chars.reserved", __builtin_offsetof(struct ciuki_com_chars, reserved), 20u},
     {"constant.CIUKI_COM_PURGE_TXABORT", CIUKI_COM_PURGE_TXABORT, 1u},
     {"constant.CIUKI_COM_PURGE_RXABORT", CIUKI_COM_PURGE_RXABORT, 2u},
     {"constant.CIUKI_COM_PURGE_TXCLEAR", CIUKI_COM_PURGE_TXCLEAR, 4u},
@@ -3125,6 +3143,22 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_com_event.events", __builtin_offsetof(struct ciuki_com_event, events), 12u},
     {"offsetof.ciuki_com_event.timeout_ms", __builtin_offsetof(struct ciuki_com_event, timeout_ms), 16u},
     {"offsetof.ciuki_com_event.epoch", __builtin_offsetof(struct ciuki_com_event, epoch), 20u},
+    {"sizeof.ciuki_com_transfer", sizeof(struct ciuki_com_transfer), 40u},
+    {"alignof.ciuki_com_transfer", _Alignof(struct ciuki_com_transfer), 4u},
+    {"offsetof.ciuki_com_transfer.version", __builtin_offsetof(struct ciuki_com_transfer, version), 0u},
+    {"offsetof.ciuki_com_transfer.size", __builtin_offsetof(struct ciuki_com_transfer, size), 4u},
+    {"offsetof.ciuki_com_transfer.flags", __builtin_offsetof(struct ciuki_com_transfer, flags), 8u},
+    {"offsetof.ciuki_com_transfer.buffer", __builtin_offsetof(struct ciuki_com_transfer, buffer), 12u},
+    {"offsetof.ciuki_com_transfer.bytes", __builtin_offsetof(struct ciuki_com_transfer, bytes), 16u},
+    {"offsetof.ciuki_com_transfer.timeout_ms", __builtin_offsetof(struct ciuki_com_transfer, timeout_ms), 20u},
+    {"offsetof.ciuki_com_transfer.abort", __builtin_offsetof(struct ciuki_com_transfer, abort), 24u},
+    {"offsetof.ciuki_com_transfer.cancel", __builtin_offsetof(struct ciuki_com_transfer, cancel), 28u},
+    {"offsetof.ciuki_com_transfer.result", __builtin_offsetof(struct ciuki_com_transfer, result), 32u},
+    {"offsetof.ciuki_com_transfer.reserved", __builtin_offsetof(struct ciuki_com_transfer, reserved), 36u},
+    {"constant.COM_TRANSFER", COM_TRANSFER, 0x434f010eu},
+    {"constant.COM_CANCEL", COM_CANCEL, 0x434f010fu},
+    {"constant.CIUKI_COM_TRANSFER_WRITE", CIUKI_COM_TRANSFER_WRITE, 1u},
+    {"constant.CIUKI_COM_TRANSFER_EPOCHS", CIUKI_COM_TRANSFER_EPOCHS, 2u},
     {"constant.CIUKI_ACCEL_QUERY_SURFACE", CIUKI_ACCEL_QUERY_SURFACE, 13u},
     {"constant.CIUKI_COMMAND_OPERATIONS", CIUKI_COMMAND_OPERATIONS, 14u},
     {"offsetof.ciuki_command_info.native", __builtin_offsetof(struct ciuki_command_info, native), 32u},
@@ -3145,6 +3179,9 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_ACCEL_REFRESH", CIUKI_ACCEL_REFRESH, 17u},   /* fx-deskaccel round 6: refresh timing */
     {"constant.CIUKI_REFRESH_PERIOD", CIUKI_REFRESH_PERIOD, 0u},
     {"constant.CIUKI_REFRESH_LINES", CIUKI_REFRESH_LINES, 1u},
+    {"constant.CIUKI_ACCEL_COPY_MARK", CIUKI_ACCEL_COPY_MARK, 18u},   /* fx-deskmotion2: EXA MarkSync */
+    {"constant.CIUKI_ACCEL_WAIT_MARKER", CIUKI_ACCEL_WAIT_MARKER, 19u},   /* fx-deskmotion2: EXA WaitMarker */
+    {"constant.CIUKI_ACCEL_CAP_MARKERS", CIUKI_ACCEL_CAP_MARKERS, 4u},   /* fx-deskmotion2: QUERY answer bit */
     {"constant.CIUKI_ACCEL_QUERY_COMMANDS", CIUKI_ACCEL_QUERY_COMMANDS, 12u},
     {"constant.CIUKI_BATCH_VERSION", CIUKI_BATCH_VERSION, 1u},
     {"constant.CIUKI_BATCH_MAGIC", CIUKI_BATCH_MAGIC, 826426435u},
@@ -3746,6 +3783,35 @@ static const struct expectation expectations[] = {
     {"offsetof.ciuki_npipe_args.message", __builtin_offsetof(struct ciuki_npipe_args, message), 60u},
     {"offsetof.ciuki_npipe_args.state", __builtin_offsetof(struct ciuki_npipe_args, state), 64u},
     {"offsetof.ciuki_npipe_args.cancel", __builtin_offsetof(struct ciuki_npipe_args, cancel), 68u},
+    /* fx-gap61 w32r3: call 105 Win32 mailslots. */
+    {"constant.CIUKI_SYS_MAILSLOT", CIUKI_SYS_MAILSLOT, 105u},
+    {"constant.CIUKI_MAILSLOT_VERSION", CIUKI_MAILSLOT_VERSION, 1u},
+    {"constant.CIUKI_MAILSLOT_NAME_MAX", CIUKI_MAILSLOT_NAME_MAX, 256u},
+    {"constant.CIUKI_MAILSLOT_MESSAGE_MAX", CIUKI_MAILSLOT_MESSAGE_MAX, 65536u},
+    {"constant.CIUKI_MAILSLOT_QUEUE_MAX", CIUKI_MAILSLOT_QUEUE_MAX, 256u},
+    {"constant.CIUKI_MAILSLOT_PAGES_MAX", CIUKI_MAILSLOT_PAGES_MAX, 64u},
+    {"constant.CIUKI_MAILSLOTS_MAX", CIUKI_MAILSLOTS_MAX, 64u},
+    {"constant.CIUKI_MAILSLOT_NO_MESSAGE", CIUKI_MAILSLOT_NO_MESSAGE, 0xffffffffu},
+    {"constant.CIUKI_MAILSLOT_WAIT_FOREVER", CIUKI_MAILSLOT_WAIT_FOREVER, 0xffffffffu},
+    {"constant.CIUKI_MAILSLOT_CLOEXEC", CIUKI_MAILSLOT_CLOEXEC, 1u},
+    {"constant.CIUKI_MAILSLOT_NOWAIT", CIUKI_MAILSLOT_NOWAIT, 2u},
+    {"sizeof.ciuki_mailslot_args", sizeof(struct ciuki_mailslot_args), 60u},
+    {"alignof.ciuki_mailslot_args", _Alignof(struct ciuki_mailslot_args), 4u},
+    {"offsetof.ciuki_mailslot_args.version", __builtin_offsetof(struct ciuki_mailslot_args, version), 0u},
+    {"offsetof.ciuki_mailslot_args.size", __builtin_offsetof(struct ciuki_mailslot_args, size), 4u},
+    {"offsetof.ciuki_mailslot_args.action", __builtin_offsetof(struct ciuki_mailslot_args, action), 8u},
+    {"offsetof.ciuki_mailslot_args.fd", __builtin_offsetof(struct ciuki_mailslot_args, fd), 12u},
+    {"offsetof.ciuki_mailslot_args.name", __builtin_offsetof(struct ciuki_mailslot_args, name), 16u},
+    {"offsetof.ciuki_mailslot_args.name_bytes", __builtin_offsetof(struct ciuki_mailslot_args, name_bytes), 20u},
+    {"offsetof.ciuki_mailslot_args.mode", __builtin_offsetof(struct ciuki_mailslot_args, mode), 24u},
+    {"offsetof.ciuki_mailslot_args.max_message", __builtin_offsetof(struct ciuki_mailslot_args, max_message), 28u},
+    {"offsetof.ciuki_mailslot_args.timeout", __builtin_offsetof(struct ciuki_mailslot_args, timeout), 32u},
+    {"offsetof.ciuki_mailslot_args.buffer", __builtin_offsetof(struct ciuki_mailslot_args, buffer), 36u},
+    {"offsetof.ciuki_mailslot_args.bytes", __builtin_offsetof(struct ciuki_mailslot_args, bytes), 40u},
+    {"offsetof.ciuki_mailslot_args.result", __builtin_offsetof(struct ciuki_mailslot_args, result), 44u},
+    {"offsetof.ciuki_mailslot_args.next_size", __builtin_offsetof(struct ciuki_mailslot_args, next_size), 48u},
+    {"offsetof.ciuki_mailslot_args.count", __builtin_offsetof(struct ciuki_mailslot_args, count), 52u},
+    {"offsetof.ciuki_mailslot_args.cancel", __builtin_offsetof(struct ciuki_mailslot_args, cancel), 56u},
 
     {"constant.CIUKI_NET_INFO_CONFIG", CIUKI_NET_INFO_CONFIG, 0u},
     {"constant.CIUKI_NET_INFO_SOCKETS", CIUKI_NET_INFO_SOCKETS, 1u},
@@ -3912,6 +3978,7 @@ static const struct expectation expectations[] = {
     {"constant.CIUKI_CHANNEL_UNFOCUS", CIUKI_CHANNEL_UNFOCUS, 4u},
     {"constant.CIUKI_CHANNEL_INPUT", CIUKI_CHANNEL_INPUT, 8u},
     {"constant.CIUKI_CHANNEL_REPLY", CIUKI_CHANNEL_REPLY, 16u},
+    {"constant.CIUKI_CHANNEL_NOTIFY", CIUKI_CHANNEL_NOTIFY, 32u},
     {"constant.CIUKI_SYS_W32", CIUKI_SYS_W32, 96u},
     {"constant.CIUKI_W32_VERSION", CIUKI_W32_VERSION, 1u},
     {"constant.CIUKI_W32_FS_INDEX", CIUKI_W32_FS_INDEX, 9u},

@@ -47,7 +47,11 @@ static unsigned console_changes;
 void display_console_changed(void) { console_changes++; }
 bool dosvm_fullscreen_input(uint16_t type, uint16_t code, int32_t value) { (void)type; (void)code; (void)value; return false; }
 unsigned dosvm_session_revoke(uint32_t session) { (void)session; return 0; }
-unsigned w32_session_revoke(uint32_t session) { (void)session; return 0; }
+/* fx-shutdownfix: a Win32 session object that never drains (retained).
+ * present_busy above models a user present in flight that only another
+ * task can retire (grants.c user_draining). */
+static unsigned w32_retained;
+unsigned w32_session_revoke(uint32_t session) { (void)session; return w32_retained; }
 struct console_object { struct proc_object object; unsigned refs; };
 static unsigned consoles;
 static void console_retain(struct proc_object *o) { ((struct console_object *)o)->refs++; }
@@ -1035,6 +1039,278 @@ static void scenario_safe_power(int ready, unsigned notice)
            ready ? 1000u : 500u, notice);
 }
 
+/* fx-shutdownfix (T23 upd12f 9d1552db1, owner 2026-11-19 22:35): Shut Down
+ * stayed on "Saving your settings" for ever. The hung run logged, after the
+ * desktop's notice and exit, PID 1's "session drained" before LOGON's
+ * "screen ending" (the good run at 22:40 has the opposite order), then
+ * nothing. These cases drive the production end-session -> LOGON -> power
+ * path through every order and stall that can keep an agreed end from
+ * completing:
+ *   order 0: LOGON sees the exit first (the good run);
+ *   order 1: PID 1 drains before LOGON's next watch (the hung run's order);
+ *   order 2: the desktop sends its notice and never exits (a w32srv flush
+ *            that never returns, a desktop stuck in its exit);
+ *   order 3: the desktop exits but a Win32 session object is never drained
+ *            (the session stays CLOSING).
+ * Log Off returns to Welcome; Shut Down and Restart make exactly one power
+ * request for the ended session's user; Stand by locks and keeps the session.
+ * Old code: orders 2 and 3 never reach the power request or Welcome. */
+static const char *notice_name(unsigned notice)
+{
+    return notice==LGN_NOTICE_LOGOFF ? "Log Off" : notice==LGN_NOTICE_SHUTDOWN ? "Shut Down" :
+           notice==LGN_NOTICE_RESTART ? "Restart" : "Stand by";
+}
+static void scenario_end_order(unsigned notice, unsigned order)
+{
+    boot(1);
+    active();
+    uint32_t session = logon.session.id, desktop = logon.session.launch[0].pid;
+    struct lgn_state st;
+    if (notice == LGN_NOTICE_STANDBY) {
+        /* Stand by: the desktop's notice before the firmware call; a blank
+         * owner keeps the saver's concealment only (no false lock). The
+         * session, its desktop and the power provider are untouched. */
+        CHECK(!desk_event(LGN_NOTICE_STANDBY).action);
+        for (unsigned i = 0; i < 4000; i++) world();
+        CHECK(logon.session.phase == LGN_ACTIVE && logon.session.id == session && !power_calls);
+        CHECK(proc_find(desktop) && proc_find(desktop)->state == PROC_LIVE && !logon.session.notice_at);
+        st = state(); CHECK(st.mode == LGN_MODE_HIDDEN);
+        puts("H10 end order Stand by: notice keeps the session, no end deadline, no power request PASS");
+        return;
+    }
+    st = attention();
+    uint32_t command = notice == LGN_NOTICE_LOGOFF ? LGN_CMD_LOGOFF : notice == LGN_NOTICE_SHUTDOWN ? LGN_CMD_SHUTDOWN : LGN_CMD_RESTART;
+    uint32_t action = notice == LGN_NOTICE_LOGOFF ? LGN_ACT_LOGOFF : notice == LGN_NOTICE_SHUTDOWN ? LGN_ACT_SHUTDOWN : LGN_ACT_RESTART;
+    st = ui_state(command, st.session, st.console, NULL);
+    CHECK(st.mode == LGN_MODE_HIDDEN && desk_event(LGN_NOTICE_QUERY).action == action);
+    power_result = 0;
+    CHECK(desk_event(notice).action == LGN_ACT_NONE);
+    uint64_t noticed = g_ticks;
+    if (order == 3) w32_retained = 1;
+    if (order != 2) {
+        struct process *d = proc_find(desktop); CHECK(d);
+        lgn_client_close(&desk_logon); desk_bind.t = NULL;
+        g_current = &controller;
+        (void)proc_stop(d, 0, 0);          /* exit(0): security_role_stopping closes the session */
+        if (order == 1) {
+            /* PID 1 runs first: "session drained" before LOGON's watch. */
+            for (unsigned i = 0; i < 8; i++) pid1();
+            uint32_t state_value = 0;
+            CHECK(!security_session_query(proc_supervisor(), session, &state_value) &&
+                  state_value == CIUKI_SECURITY_SESSION_CLOSING);
+            CHECK(logon.session.phase == LGN_ACTIVE);   /* LOGON has not looked yet */
+        }
+    } else {
+        /* The desktop never exits: before the deadline nothing ends it. */
+        while (g_ticks - noticed + 5 < LGN_END_NOTICE_MS) world();
+        CHECK(logon.session.phase == LGN_ACTIVE && proc_find(desktop) && proc_find(desktop)->state == PROC_LIVE && !power_calls);
+        lgn_client_close(&desk_logon); desk_bind.t = NULL;
+    }
+    if (notice == LGN_NOTICE_LOGOFF) {
+        if (order == 3) {
+            /* Log Off is no power request: LOGON shows "Logging off" until the
+             * kernel lets the session go. fx-sessionr2: the Win32 object is
+             * never released here; the kernel's end deadline (security.c
+             * session_overdue: 20 s kill + 5 s hung) forces the end, as
+             * Windows 98 ends programs that do not end. Old code: "Logging
+             * off" for ever. */
+            uint64_t closing_from = g_ticks;
+            for (unsigned i = 0; i < 4000; i++) world();
+            CHECK(logon.session.phase == LGN_ENDING && logon.mode == LGN_MODE_ENDING && !power_calls);
+            RUN_UNTIL(!logon.session.phase && logon.mode == LGN_MODE_WELCOME, 12000);
+            CHECK(w32_retained == 1 && g_ticks - closing_from >= 25000 && g_ticks - closing_from < 27000);
+            w32_retained = 0;
+        }
+        RUN_UNTIL(!logon.session.phase && logon.mode == LGN_MODE_WELCOME, 12000);
+        CHECK(!power_calls && gate_trusted());
+    } else {
+        RUN_UNTIL(power_calls == 1, 12000);
+        CHECK(power_last == (notice == LGN_NOTICE_RESTART ? LGN_EVENT_RESTART : LGN_EVENT_SHUTDOWN));
+        CHECK(power_session_last == session && logon.mode == LGN_MODE_POWER && !logon.session.phase);
+        for (unsigned i = 0; i < 100; i++) world();
+        CHECK(power_calls == 1);
+        if (order == 3) {
+            /* The kernel's power request ends what is left (power_end.c);
+             * here the drain completes and the session is collected. */
+            uint32_t closing = 0;
+            CHECK(!security_session_query(proc_supervisor(), session, &closing) && closing == CIUKI_SECURITY_SESSION_CLOSING);
+            w32_retained = 0;
+            g_current = &controller;
+            for (unsigned i = 0; i < 100 && !security_session_end(session, false, &closing) &&
+                 closing != CIUKI_SECURITY_SESSION_DEAD; i++) pid1();
+        }
+    }
+    uint32_t state_value = 0;
+    int q = security_session_query(proc_supervisor(), session, &state_value);
+    CHECK(q == -ESRCH || (!q && state_value == CIUKI_SECURITY_SESSION_DEAD));
+    printf("H10 end order %s order=%u: notice -> desktop end -> LOGON -> %s in %llu ms PASS\n", notice_name(notice), order,
+           notice == LGN_NOTICE_LOGOFF ? "Welcome" : "one power request", (unsigned long long)(g_ticks - noticed));
+}
+/* fx-shutdownfix: the T23 freeze itself. After the desktop's Shut Down
+ * notice and exit the session is CLOSING with its console fence pending;
+ * while a user present is still in flight the conceal answers EBUSY and
+ * calls proc_notify, so every PID 1 pass re-arms the next. The kernel is not
+ * preemptible: before this fix supervisor_main looped without a scheduling
+ * point, the presenter never ran, and nothing else did either (LOGON, the
+ * log writers, the periodic records). The production supervisor_step must
+ * give the CPU away on every pass; the "other task" here retires the present
+ * once it has run twice. Old loop body: zero scheduling points, the fence
+ * never completes (CHECK below). */
+static unsigned other_task_runs;
+/* fx-sessionr3: Log Off of a session whose desktop is stuck inside a kernel
+ * call that never unwinds. The kernel forces the end at 25 s with the
+ * desktop as a contained leftover (security.c, secure_console.c); LOGON
+ * returns to Welcome. Returns the stuck thread. */
+static struct proc_thread *stuck_logoff(void)
+{
+    uint32_t session = logon.session.id;
+    struct process *d = proc_find(logon.session.launch[0].pid); CHECK(d);
+    struct proc_thread *t = thread_of(d);
+    struct lgn_state st = attention();
+    st = ui_state(LGN_CMD_LOGOFF, st.session, st.console, NULL);
+    CHECK(st.mode == LGN_MODE_HIDDEN && desk_event(LGN_NOTICE_QUERY).action == LGN_ACT_LOGOFF);
+    CHECK(desk_event(LGN_NOTICE_LOGOFF).action == LGN_ACT_NONE);
+    lgn_client_close(&desk_logon); desk_bind.t = NULL;
+    g_current = &controller;
+    t->in_syscall = true; t->task->state = T_BLOCKED;
+    (void)proc_stop(d, 0, 0);
+    uint64_t from = g_ticks;
+    RUN_UNTIL(!logon.session.phase && logon.mode == LGN_MODE_WELCOME, 12000);
+    CHECK(g_ticks - from >= 25000 && d->state == PROC_STOPPING && gate_trusted());
+    uint32_t state_value = 0;
+    CHECK(!security_session_query(proc_supervisor(), session, &state_value) && state_value == CIUKI_SECURITY_SESSION_DEAD);
+    return t;
+}
+static void scenario_restart_required(void)
+{
+    boot(1);
+    active();
+    struct secure_console_stats cs;
+    struct proc_thread *stuck[4];
+    for (unsigned i = 0; i < 4; i++) {
+        stuck[i] = stuck_logoff();
+        secure_console_stats(&cs);
+        CHECK(cs.leftover_sessions == i + 1 && cs.leftover_processes == i + 1 && cs.forced_ends == i + 1);
+        CHECK(state().message == LGN_MSG_NONE);
+        g_ticks += 1000;
+        struct lgn_progress p = authenticate(2, 0, "CiukiUser", "");
+        CHECK(p.disposition == LGN_AUTHENTICATED && !p.status);
+        if (i < 3) {
+            /* A next logon while leftovers exist: admitted below the limits
+             * (one slot in reserve), with a working desktop. */
+            active();
+            CHECK(desktop_credential()->uid == 1000);
+            continue;
+        }
+        /* Four DEAD sessions held by stuck calls fill the session table:
+         * the kernel refuses with ENOSPC and LOGON shows "restart
+         * required" on Welcome; no desktop is started. */
+        welcome();
+        struct lgn_state st = state();
+        CHECK(st.message == LGN_MSG_RESTART_REQUIRED && !logon.session.phase && !(st.flags & LGN_STATE_SESSION));
+        secure_console_stats(&cs); CHECK(cs.logon_refusals == 1);
+    }
+    puts("H10 fx-sessionr3 restart required: four Log Offs with a desktop stuck in a kernel call end by force at 25 s (contained leftovers counted), the next logons are admitted while leftovers exist, the fifth is refused with the restart-required message and no desktop PASS");
+    /* The stuck calls unwind: PID 1 releases the entries, logons work again. */
+    g_current = &controller;
+    for (unsigned i = 0; i < 4; i++) { stuck[i]->in_syscall = false; task_kill(stuck[i]->task, 0); }
+    proc_collect(); pid1();
+    secure_console_stats(&cs); CHECK(!cs.leftover_sessions && cs.leftovers_released == 4);
+    (void)ui_state(LGN_CMD_ACKNOWLEDGE, 0, 0, NULL);
+    g_ticks += 1000;
+    struct lgn_progress p = authenticate(2, 0, "CiukiUser", "");
+    CHECK(p.disposition == LGN_AUTHENTICATED && !p.status);
+    active();
+    puts("H10 fx-sessionr3 restart required: once the stuck calls unwind the leftovers are released and the next logon starts a desktop PASS");
+}
+/* fx-sessionr3 C: ordinary kernel holders (a DOS identity being released,
+ * a channel peer) keep an ended session's record for a moment. Six Log
+ * Off/logon cycles with SYSTEM holding each old session's subject, released
+ * a little later: LOGON retries the EBUSY of a full table within its create
+ * window and the user never sees "restart required". Old code (the slot
+ * reserve): ENOSPC and the restart message with three such records. */
+static struct security_subject *slot_held[4];
+static unsigned slot_count, slot_release_at;
+static void slot_holder_step(void)
+{
+    if (slot_count == 4 && ++slot_release_at > 40) {
+        security_subject_put(slot_held[0]);
+        memmove(slot_held, slot_held + 1, 3 * sizeof(slot_held[0])); slot_count = 3; slot_release_at = 0;
+    }
+}
+static void scenario_slot_holders(void)
+{
+    boot(1);
+    active();
+    struct secure_console_stats cs0, cs; secure_console_stats(&cs0);
+    for (unsigned cycle = 0; cycle < 6; cycle++) {
+        struct process *d = proc_find(logon.session.launch[0].pid); CHECK(d);
+        CHECK(!security_subject_get(d->subject)); slot_held[slot_count++] = d->subject;
+        struct lgn_state st = attention();
+        st = ui_state(LGN_CMD_LOGOFF, st.session, st.console, NULL);
+        CHECK(desk_event(LGN_NOTICE_QUERY).action == LGN_ACT_LOGOFF && desk_event(LGN_NOTICE_LOGOFF).action == LGN_ACT_NONE);
+        desktop_exit();
+        welcome();
+        CHECK(state().message == LGN_MSG_NONE);
+        g_ticks += 1000;
+        struct lgn_progress p = authenticate(2, 0, "CiukiUser", "");
+        CHECK(p.disposition == LGN_AUTHENTICATED && !p.status);
+        slot_release_at = 0;
+        unsigned n = 0;
+        while (!(logon.session.phase == LGN_ACTIVE && logon.mode == LGN_MODE_HIDDEN)) {
+            CHECK(++n < 4000 && logon.mode != LGN_MODE_WELCOME); world(); slot_holder_step();
+        }
+        readied[0] = readied[1] = 0; desk_connect();
+        CHECK(state().message == LGN_MSG_NONE && desktop_credential()->uid == 1000);
+    }
+    secure_console_stats(&cs);
+    CHECK(cs.logon_refusals == cs0.logon_refusals && cs.logon_delays > cs0.logon_delays && !cs.leftover_sessions);
+    while (slot_count) security_subject_put(slot_held[--slot_count]);
+    puts("H10 fx-sessionr3 slot holders: six Log Off/logon cycles while SYSTEM briefly holds the old subject; a full table is retried (EBUSY) and no restart-required message appears PASS");
+}
+static void other_task(void) { if (++other_task_runs >= 2) present_busy = false; }
+static void scenario_pid1_fence(unsigned notice)
+{
+    boot(1);
+    active();
+    uint32_t session = logon.session.id, desktop = logon.session.launch[0].pid;
+    struct lgn_state st = attention();
+    st = ui_state(notice == LGN_NOTICE_RESTART ? LGN_CMD_RESTART : notice == LGN_NOTICE_LOGOFF ? LGN_CMD_LOGOFF : LGN_CMD_SHUTDOWN,
+                  st.session, st.console, NULL);
+    CHECK(desk_event(LGN_NOTICE_QUERY).action);
+    power_result = 0;
+    CHECK(desk_event(notice).action == LGN_ACT_NONE);
+    present_busy = true;   /* a present is in flight when the desktop exits */
+    struct process *d = proc_find(desktop); CHECK(d);
+    lgn_client_close(&desk_logon); desk_bind.t = NULL;
+    g_current = &controller;
+    (void)proc_stop(d, 0, 0);
+    struct security_session *ss = session_find(session); CHECK(ss);
+    CHECK(ss->state == CIUKI_SECURITY_SESSION_CLOSING && ss->fence_pending);
+    /* PID 1 alone (LOGON cannot run while PID 1 holds the CPU). */
+    other_task_runs = 0;
+    on_schedule = other_task;
+    unsigned steps = 0, fenced = 0;
+    for (; steps < 64 && session_find(session) && session_find(session)->fence_pending; steps++) {
+        unsigned before = other_task_runs;
+        supervisor_step();
+        CHECK(other_task_runs > before);   /* every pass ends at a scheduling point */
+    }
+    on_schedule = 0;
+    fenced = !session_find(session) || !session_find(session)->fence_pending;
+    CHECK(fenced && !present_busy && steps <= 2 + 4 * 2);
+    printf("H10 PID 1 fence: %s exit with a present in flight, %u PID 1 passes, %u scheduling points, fence complete PASS\n",
+           notice_name(notice), steps, other_task_runs);
+    if (notice == LGN_NOTICE_LOGOFF) {
+        RUN_UNTIL(!logon.session.phase && logon.mode == LGN_MODE_WELCOME, 4000);
+        CHECK(!power_calls);
+    } else {
+        RUN_UNTIL(power_calls == 1, 4000);
+        CHECK(power_session_last == session && power_last == (notice == LGN_NOTICE_RESTART ? LGN_EVENT_RESTART : LGN_EVENT_SHUTDOWN));
+    }
+    printf("H10 PID 1 fence %s: LOGON collected the session and %s PASS\n", notice_name(notice),
+           notice == LGN_NOTICE_LOGOFF ? "returned to Welcome" : "made the single power request");
+}
 static void scenario_power_frame(int acknowledge)
 {
     boot(0); welcome();
@@ -1246,6 +1522,20 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "power-query-failed-off")) scenario_power_terminal(-EIO, LGN_EVENT_SHUTDOWN);
     else if (!strcmp(argv[1], "power-query-failed-restart")) scenario_power_terminal(-EIO, LGN_EVENT_RESTART);
     else if (!strcmp(argv[1], "power-refused")) scenario_power_refused();
+    else if (!strcmp(argv[1], "pid1-fence-shutdown")) scenario_pid1_fence(LGN_NOTICE_SHUTDOWN);   /* fx-shutdownfix */
+    else if (!strcmp(argv[1], "pid1-fence-restart")) scenario_pid1_fence(LGN_NOTICE_RESTART);
+    else if (!strcmp(argv[1], "pid1-fence-logoff")) scenario_pid1_fence(LGN_NOTICE_LOGOFF);
+    else if (!strncmp(argv[1], "end-order-", 10)) {   /* fx-shutdownfix: end-order-<logoff|shutdown|restart|standby>-<0..3> */
+        const char *n = argv[1] + 10, *dash = strrchr(n, '-');
+        CHECK(dash && dash[1] >= '0' && dash[1] <= '3' && !dash[2]);
+        size_t len = (size_t)(dash - n);
+        unsigned notice = !strncmp(n, "logoff", len) && len == 6 ? LGN_NOTICE_LOGOFF :
+                          !strncmp(n, "shutdown", len) && len == 8 ? LGN_NOTICE_SHUTDOWN :
+                          !strncmp(n, "restart", len) && len == 7 ? LGN_NOTICE_RESTART :
+                          !strncmp(n, "standby", len) && len == 7 ? LGN_NOTICE_STANDBY : 0;
+        CHECK(notice);
+        scenario_end_order(notice, (unsigned)(dash[1] - '0'));
+    }
     else if (!strcmp(argv[1], "power-frame")) scenario_power_frame(1);
     else if (!strcmp(argv[1], "power-frame-timeout")) scenario_power_frame(0);
     else if (!strcmp(argv[1], "safe")) scenario_safe();
@@ -1257,6 +1547,8 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "safe-recovery-restart")) scenario_safe_power(0, LGN_NOTICE_RESTART);
     else if (!strcmp(argv[1], "safe-recovery-shutdown")) scenario_safe_power(0, LGN_NOTICE_SHUTDOWN);
     else if (!strcmp(argv[1], "restart")) scenario_restart();
+    else if (!strcmp(argv[1], "restart-required")) scenario_restart_required();   /* fx-sessionr3 */
+    else if (!strcmp(argv[1], "slot-holders")) scenario_slot_holders();   /* fx-sessionr3 C */
     else if (!strcmp(argv[1], "readonly")) scenario_readonly();
     else if (!strcmp(argv[1], "readonly-repair")) scenario_readonly_repair();   /* fx-diskresize */
     else if (!strcmp(argv[1], "readonly-restart-repair")) scenario_readonly_restart_repair();

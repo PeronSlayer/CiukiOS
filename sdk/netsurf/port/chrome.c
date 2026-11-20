@@ -75,7 +75,11 @@ void ciuki_font_prefetch(void); /* font.c (fx-15) */
 #include "content/handlers/html/html.h"
 #include "chrome.h"
 #include "budget.h"
+#include "js_bytecode.h"
 #include "responsive.h"
+/* <ciuki/font.h> (browser area round 2); weak: the chrome unit tests link
+ * no libfont. */
+extern void (*ciuki_font_progress)(void) __attribute__((weak));
 #include "logline.h"
 #include "pointer.h"
 #include "navigation.h"
@@ -1702,6 +1706,8 @@ static void layout(void)
 }
 void ciuki_chrome_init(struct ciuki_browser_surface *s)
 {
+    /* fx-nsresponsive round 4: the bands painted so far, between slices. */
+    ciuki_turn_present=ciuki_chrome_present;
     content_cursor=DESK_CURSOR_ARROW;
     surface=s;active=status_dirty=true;toolbar_keys=false;input_records=0;
     du_init(&ui,s->current.back,s->current.info.width,s->current.info.height);
@@ -2498,6 +2504,10 @@ int ciuki_chrome_arguments(int *argc,char **argv)
     /* Before netsurf_init registers the fetchers, which create the network
      * with the trust anchors the profile selects. */
     ciuki_test_arm();
+    /* fx-nsresponsive (browser area round 2): a long text run's measurement
+     * or paint is a UI slice point every 64 glyphs; installed before the
+     * prefetch thread starts, so no other thread sees it change. */
+    if(&ciuki_font_progress && ciuki_turn_font_progress)ciuki_font_progress=ciuki_turn_font_progress;
     /* fx-15: the body faces load while the rest of start-up runs. */
     if(!ciuki_capture_path && !ciuki_frame_bench)ciuki_font_prefetch();
     return 0;
@@ -2566,6 +2576,8 @@ void ciuki_chrome_exit_reason(const char *reason)
 __attribute__((weak)) const char *ciuki_net_state_word(void);
 __attribute__((weak)) size_t ciuki_net_fetch_summary(char *,size_t);
 __attribute__((weak)) unsigned ciuki_net_connect_retries(void);
+__attribute__((weak)) unsigned ciuki_net_pump_deferrals(void);
+__attribute__((weak)) void ciuki_js_cache_stats_get(struct ciuki_js_cache_stats *out);
 __attribute__((format(printf,3,4)))
 static int format_line(char *line,size_t size,const char *format,...)
 { va_list ap;va_start(ap,format);int n=ciuki_line_vformat(line,size,format,ap);va_end(ap);return n; }
@@ -2631,7 +2643,7 @@ void ciuki_chrome_exit_report(void)
     netsurf_log(line);
     /* fx-nsresponsive: the longest UI turn (the browser's own input latency
      * bound, responsive.h), its main phase and the background step changes. */
-    if(format_line(line,sizeof(line),"[netsurf] turns count=%llu long=%llu max_us=%llu phase=%s pump_max_us=%llu schedule_max_us=%llu input_max_us=%llu redraw_max_us=%llu present_max_us=%llu lowered=%llu raised=%llu refused=%llu",
+    if(format_line(line,sizeof(line),"[netsurf] turns count=%llu long=%llu max_us=%llu phase=%s pump_max_us=%llu schedule_max_us=%llu input_max_us=%llu redraw_max_us=%llu present_max_us=%llu lowered=%llu raised=%llu refused=%llu slices=%llu over=%llu span_max_us=%llu band_presents=%llu",
             (unsigned long long)ciuki_turns.turns,(unsigned long long)ciuki_turns.long_turns,
             (unsigned long long)(ciuki_turns.max_ns/1000u),ciuki_turn_phase_name(ciuki_turns.max_phase),
             (unsigned long long)(ciuki_turns.max_phase_ns[CIUKI_TURN_PUMP]/1000u),
@@ -2640,9 +2652,44 @@ void ciuki_chrome_exit_report(void)
             (unsigned long long)(ciuki_turns.max_phase_ns[CIUKI_TURN_REDRAW]/1000u),
             (unsigned long long)(ciuki_turns.max_phase_ns[CIUKI_TURN_PRESENT]/1000u),
             (unsigned long long)ciuki_turns.lowered,(unsigned long long)ciuki_turns.raised,
-            (unsigned long long)ciuki_turns.refused)>0) {
+            (unsigned long long)ciuki_turns.refused,(unsigned long long)ciuki_turns.slices,
+            (unsigned long long)ciuki_turns.over_budget,(unsigned long long)(ciuki_turns.span_max_ns/1000u),
+            (unsigned long long)ciuki_turns.band_presents)>0) {
         ciuki_write_all(2,line,strlen(line));
         netsurf_log(line);
+    }
+    /* fx-nsresponsive round 3: where the browser's CPU went (budget time,
+     * exclusive per kind, responsive.h) and the longest turns, by phase and
+     * by kind: the T23 evidence of what a long turn ran. The serial console
+     * (stderr) only: NETSURF.LOG keeps one exit and one turns line per run. */
+    char work[160];
+    ciuki_work_format(work,sizeof(work),ciuki_work_total_ns);
+    if(format_line(line,sizeof(line),"[netsurf] work busy_us=%llu%s pump_deferrals=%u pump_phase_max_us=%llu",
+            (unsigned long long)(ciuki_turns.busy_ns/1000u),work,
+            ciuki_net_pump_deferrals?ciuki_net_pump_deferrals():0u,
+            (unsigned long long)(ciuki_turns.pump_phase_max_ns/1000u))>0) {
+        ciuki_write_all(2,line,strlen(line));
+    }
+    /* Scripts compiled once and in the background (js_bytecode.h). */
+    struct ciuki_js_cache_stats js={0};
+    if(ciuki_js_cache_stats_get)ciuki_js_cache_stats_get(&js);
+    if(format_line(line,sizeof(line),"[netsurf] jscache hits=%llu misses=%llu stores=%llu evictions=%llu entries=%llu bytes=%llu jobs=%llu jobs_ok=%llu jobs_failed=%llu jobs_abandoned=%llu joins=%llu job_max_ms=%llu job_bytes_max=%llu",
+            (unsigned long long)js.hits,(unsigned long long)js.misses,(unsigned long long)js.stores,
+            (unsigned long long)js.evictions,(unsigned long long)js.entries,(unsigned long long)js.bytes,
+            (unsigned long long)js.jobs,(unsigned long long)js.jobs_ok,(unsigned long long)js.jobs_failed,
+            (unsigned long long)js.jobs_abandoned,(unsigned long long)js.joins,(unsigned long long)js.job_max_ms,(unsigned long long)js.job_bytes_max)>0) {
+        ciuki_write_all(2,line,strlen(line));
+    }
+    for(unsigned i=0;i<CIUKI_TURN_TOP && ciuki_turn_top[i].ns;i++) {
+        const struct ciuki_turn_record *r=&ciuki_turn_top[i];
+        ciuki_work_format(work,sizeof(work),r->work_ns);
+        if(format_line(line,sizeof(line),"[netsurf] turn top rank=%u us=%llu pump_us=%llu schedule_us=%llu input_us=%llu redraw_us=%llu present_us=%llu%s",
+                i+1,(unsigned long long)(r->ns/1000u),
+                (unsigned long long)(r->phase_ns[CIUKI_TURN_PUMP]/1000u),(unsigned long long)(r->phase_ns[CIUKI_TURN_SCHEDULE]/1000u),
+                (unsigned long long)(r->phase_ns[CIUKI_TURN_INPUT]/1000u),(unsigned long long)(r->phase_ns[CIUKI_TURN_REDRAW]/1000u),
+                (unsigned long long)(r->phase_ns[CIUKI_TURN_PRESENT]/1000u),work)>0) {
+            ciuki_write_all(2,line,strlen(line));
+        }
     }
 }
 /* die() and early returns: stderr already has their message; the log file
@@ -2698,3 +2745,15 @@ bool ciuki_chrome_forms(const char *host)
 }
 
 const struct cp_internet_options *ciuki_chrome_internet(void) { return &browser_internet; }
+
+/* fx-browser2-js round 5: the language list whose first tag selects the default encoding of a document that names none
+ * (HTML "determining the character encoding" step 9): the Internet Options language list the browser also sends as
+ * Accept-Language; the host build lets a test choose it with CIUKI_NETSURF_LANGUAGES. "" means windows-1252. */
+const char *ciuki_charset_language(void)
+{
+#ifdef CIUKI_HOST
+    const char *test=getenv("CIUKI_NETSURF_LANGUAGES");
+    if(test) return test;
+#endif
+    return browser_internet.languages[0] ? browser_internet.languages : "";
+}

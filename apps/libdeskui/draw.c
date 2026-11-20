@@ -334,8 +334,11 @@ static void text_font_rows(struct du_canvas *c, int font, int x, int y, const ch
     if (x - 8 > c->clip.x + c->clip.w || baseline - ascent >= c->clip.y + c->clip.h) return;
     struct desk_paint p = painter(c);
     for (size_t n=0; *s && n<chars; n++) {
-        size_t used, scalar; int cell=du_emoji_lookup(s,(size_t)-1,&used);
-        unsigned ch=desk_utf8_decode(s,&scalar); s+=used;
+        size_t used, scalar; int cell; unsigned ch;
+        unsigned char lead=(unsigned char)*s;
+        /* filesperf: printable ASCII that cannot start a keycap is one glyph: no emoji lookup, no second decode. */
+        if (lead>=0x20 && lead<0x7f && ((lead!='#' && lead!='*' && (lead<'0' || lead>'9')) || (unsigned char)s[1]<0x80)) { cell=-1; used=1; ch=lead; s++; }
+        else { cell=du_emoji_lookup(s,(size_t)-1,&used); ch=desk_utf8_decode(s,&scalar); s+=used; }
         if(cell>=0) {
             int size=desk_emoji_size(font);desk_emoji_paint(&p,cell,x,baseline,size,colour);x+=size;
             if(x>p.cx+p.cw+64) break;

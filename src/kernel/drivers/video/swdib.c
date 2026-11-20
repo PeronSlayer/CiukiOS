@@ -463,10 +463,85 @@ bool swdib_footprint(const struct swdib_command *c)
     }
     return false;
 }
+/* fx-deskmotion: WRITE and FILL replays by rows. Both store a value that
+ * depends only on the destination pixel's position (never on what the
+ * destination held), so the pixels a record changes are the rectangle
+ * dst ∩ device ∩ (WRITE: the source rectangle translated) ∩ the union of its
+ * clips, each written once per clip that covers it, always with the same
+ * value: exactly the per-pixel loop's result. Rows go through the same row
+ * writers as the CPU present (swdib_present: rep movsl / rep stosl into the
+ * write-combined frame buffer), which is X.Org EXA's fallback for an upload
+ * the driver does not accelerate (xorg-server 1.7.7 exa/exa_migration_classic.c
+ * exaMemcpyBox: one memcpy per row of each box, 48-63). The per-pixel loop
+ * (int64 arithmetic, a clip scan, a layout decode and a pause call every
+ * eight pixels) cost the T23 about four times the frame buffer's own write
+ * time (fx-deskmotion report). Host tests turn this off to compare. */
+bool swdib_row_paths = true;
+struct row_box { int64_t l, t, r, b; };
+static bool row_box_cut(struct row_box *a, int64_t l, int64_t t, int64_t r, int64_t b)
+{
+    if (l>a->l) a->l=l;
+    if (t>a->t) a->t=t;
+    if (r<a->r) a->r=r;
+    if (b<a->b) a->b=b;
+    return a->l<a->r && a->t<a->b;
+}
+static void row_box_write(const struct swdib_command *c, const struct pixel_layout *l, bool xrgb, bool rgb565,
+                          const struct row_box *x, void (*pause)(void *), void *arg)
+{
+    const struct ciuki_batch_record *r=c->record;
+    const struct fb_device *d=&c->dst->device;
+    unsigned width=(unsigned)(x->r-x->l);
+    for (int64_t y=x->t;y<x->b;y++) {
+        uint8_t *dp=d->mapped+(size_t)y*d->pitch+(size_t)x->l*l->bytes;
+        if (r->opcode==CIUKI_CMD_FILL) {
+            uint32_t v=pack_layout(l,r->foreground);
+            if (l->bytes==4 && !((uintptr_t)dp&3u)) row_fill(dp,v,width);
+            else if (l->bytes==2 && !((uintptr_t)dp&1u)) {
+                unsigned n=width; uint8_t *p=dp;
+                if ((uintptr_t)p&2u) { pixel(p,2,v); p+=2; n--; }
+                if (n>=2) row_fill(p,v|(v<<16),n/2);
+                if (n&1u) pixel(p+(n&~1u)*2,2,v);
+            } else for (unsigned i=0;i<width;i++) pixel(dp+(size_t)i*l->bytes,l->bytes,v);
+        } else {
+            const uint8_t *sp=c->data+(size_t)(y-r->dy+r->sy)*r->stride+(size_t)(x->l-r->dx+r->sx)*4;
+            if (xrgb && !(((uintptr_t)sp|(uintptr_t)dp)&3u)) present_xrgb_row(dp,sp,width);
+            else if (rgb565 && !((uintptr_t)dp&1u) && !((uintptr_t)sp&3u)) present_565_row(dp,sp,width);
+            else for (unsigned i=0;i<width;i++) {
+                const uint8_t *p=sp+(size_t)i*4;
+                pixel(dp+(size_t)i*l->bytes,l->bytes,pack_layout(l,(uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16));
+            }
+        }
+        row_written();
+        if (pause) pause(arg);
+    }
+}
+static bool rows_execute(const struct swdib_command *c, void (*pause)(void *), void *arg)
+{
+    const struct ciuki_batch_record *r=c->record;
+    const struct fb_device *d=&c->dst->device;
+    if (!swdib_row_paths || (r->opcode!=CIUKI_CMD_WRITE && r->opcode!=CIUKI_CMD_FILL) || !d->mapped ||
+        (d->bpp!=16 && d->bpp!=32)) return false;
+    const struct pixel_layout l=pixel_layout(d);
+    bool xrgb=l.bytes==4 && !l.red_shift && l.red_pos==16 && !l.green_shift && l.green_pos==8 && !l.blue_shift && !l.blue_pos;
+    bool rgb565=l.bytes==2 && l.red_shift==3 && l.red_pos==11 && l.green_shift==2 && l.green_pos==5 && l.blue_shift==3 && !l.blue_pos;
+    struct row_box base={r->dx,r->dy,(int64_t)r->dx+r->dw,(int64_t)r->dy+r->dh};
+    if (!row_box_cut(&base,0,0,d->width,d->height)) return true;
+    if (r->opcode==CIUKI_CMD_WRITE &&
+        !row_box_cut(&base,(int64_t)r->dx-r->sx,(int64_t)r->dy-r->sy,(int64_t)r->dx-r->sx+r->sw,(int64_t)r->dy-r->sy+r->sh)) return true;
+    if (!r->clip_count) { row_box_write(c,&l,xrgb,rgb565,&base,pause,arg); return true; }
+    for (unsigned i=0;i<r->clip_count;i++) {
+        const struct ciuki_batch_clip *p=&c->clips[i];
+        struct row_box x=base;
+        if (row_box_cut(&x,p->x,p->y,(int64_t)p->x+p->width,(int64_t)p->y+p->height)) row_box_write(c,&l,xrgb,rgb565,&x,pause,arg);
+    }
+    return true;
+}
 void swdib_execute(const struct swdib_command *c, void (*pause)(void *), void *arg)
 {
     const struct ciuki_batch_record *r=c->record;
     if (r->opcode>=CIUKI_CMD_SYNC) return;
+    if (rows_execute(c,pause,arg)) { row_written(); return; }
     const struct fb_device *d=&c->dst->device;
     unsigned budget=0;
     if (r->opcode==CIUKI_CMD_LINE) {

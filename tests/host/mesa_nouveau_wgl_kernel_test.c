@@ -2,7 +2,7 @@
  * fx-mesanv stage 2: production WGL stdcall front end -> shared device
  * adapter (sdk/mesa/device.c) -> nouveau wire (cm_nouveau_wire_control) ->
  * the chip-independent DRM dispatcher (src/kernel/drivers/video/drm/drm.c)
- * -> DRM driver 8 of the nv2d owner (nv2d/mesa_owner.c) -> the Linux v3.3
+ * -> DRM driver 10 of the nv2d owner (nv2d/mesa_owner.c) -> the Linux v3.3
  * nouveau DRM port, on the GeForce2 MX (NV11) model of nouveau_gpu_model.h.
  * Frames, swaps (2D-engine copies) and presents into the model's scanout,
  * the share group, single-buffer front flush and the software provider. */
@@ -172,6 +172,6 @@ int main(void) {
     assert(wglMakeCurrent(0,0) && wglDeleteContext(rc));
     assert(DeleteDC(model.dc));test_reset();free(model.service);
     assert(!gpu.pages_live);free(cookie);nvgm_free(&gpu);
-    puts("WGL -> shared Mesa nouveau -> copied DRM dispatcher -> nv2d DRM driver 8 -> Linux v3.3 nouveau port: frames, share group, single buffer, software provider without qualification PASS");
+    puts("WGL -> shared Mesa nouveau -> copied DRM dispatcher -> nv2d DRM driver 10 -> Linux v3.3 nouveau port: frames, share group, single buffer, software provider without qualification PASS");
     return 0;
 }

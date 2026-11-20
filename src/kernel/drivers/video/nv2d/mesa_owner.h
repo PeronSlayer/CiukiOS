@@ -9,7 +9,7 @@
 #define CIUKI_NV_MESA_OWNER_H
 #include <stdint.h>
 #include "mesa/nv_mesa.h"
-#define NV_MESA_DRIVER_ID 8u /* sdk/mesa/drivers/nouveau/wire.h CM_NOUVEAU_DRIVER_ID */
+#define NV_MESA_DRIVER_ID 10u /* sdk/mesa/drivers/nouveau/wire.h CM_NOUVEAU_DRIVER_ID */
 /* Client addressing limit of the shared device adapter (sdk/mesa/device.c). */
 #define NV_MESA_INFO_LIMIT (32u * 1024u * 1024u)
 struct render3d_service;

@@ -264,6 +264,29 @@ class Media(unittest.TestCase):
                 self.assertEqual(raw[8:], expected(frame, width, height, scale))
         self.assertIn('LIVE heap=0 audio=0', trace)
 
+    def test_hl_intro_cinepak_mci_sequence(self):
+        """area3d: Half-Life's launcher plays media\\valve.avi with "open %s
+        type AVIVideo alias %s parent %d style child wait", "window %s handle
+        %d state restore wait" and "play %s wait" (hl.exe strings). The old
+        bounded Cinepak decoder refused the 1998 intros' frames (MCI error
+        296, MCIERR_INVALID_FILE, on the trial machine); Wine 10.0 iccvid
+        decodes them. Fails on the old video.c with 296 at "play"."""
+        result = subprocess.run([str(self.avi_program()), str(self.fixtures), 'hl-intro.trace',
+                                 '--hl=intro.avi'], capture_output=True, text=True, env=env(), timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for step in range(3):
+            self.assertIn(f'HL-INTRO step={step} error=0', result.stdout)
+        raw = (self.fixtures / 'hl-intro.frame').read_bytes()
+        w, h = int.from_bytes(raw[:4], 'little'), int.from_bytes(raw[4:8], 'little')
+        gray = (self.fixtures / 'intro.gray').read_bytes()
+        shown = bytearray()
+        for y in range(16):
+            for x in range(32):
+                p = raw[8 + (y * w + x) * 4: 8 + (y * w + x) * 4 + 3]
+                self.assertTrue(p[0] == p[1] == p[2], (x, y, p))
+                shown.append(p[0])
+        self.assertEqual(bytes(shown), gray)
+
     def test_activemovie_mci_decoder_renderer_transport(self):
         result = subprocess.run([str(self.avi_program(mplayer=True)), str(self.fixtures),
                                  'active.trace', '--active'], capture_output=True,
@@ -588,6 +611,28 @@ class Media(unittest.TestCase):
             text = subprocess.run(['llvm-objdump', '-d', str(out / dll)], capture_output=True, text=True,
                                   check=True).stdout
             self.assertNotRegex(text, r'\b(?:xmm\d|mm[0-7])\b', dll)
+
+    # fx-gap61 w32r4: Windows 98 WINMM functions ported from Wine 10.0 (docs/validation/fx-gap61-w32r4-ports.md).
+    def test_w32r4_midi_mci_driver_services(self):
+        exe = compile_program('w32r4-winmm', [HERE / 'w32r4_winmm_test.c', *MCI_SOURCES, AUDIO / 'mcicmd.c'])
+        stdout, trace = self.run_harness(exe, 'w32r4-winmm')
+        self.assertIn('PASS fx-gap61 w32r4 WINMM driver, MCI and MIDI ports', stdout)
+        for part in ('mciLoadCommandResource/mciFreeCommandResource', 'midiOutMessage/midiInMessage',
+                     'midiStreamPosition', 'mciGetDriverData/mciSetDriverData/mciDriverNotify/mciDriverYield'):
+            self.assertIn('TRACE w32r4 ' + part, stdout)
+        self.assertIn('NOTIFY t=', trace)  # mciDriverNotify reached the MM_MCINOTIFY path
+
+    def test_w32r4_mmio_io_procedures(self):
+        exe = compile_program('w32r4-mmio', [HERE / 'w32r4_mmio_test.c', ROOT / 'sdk/win32/services/bytes.c'])
+        p = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120, env=env())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('PASS fx-gap61 w32r4 MMIO I/O procedures, buffers, messages and renames', p.stdout)
+
+    def test_w32r4_driver_callback_and_flags(self):
+        exe = compile_program('w32r4-driver', [HERE / 'w32r4_driver_test.c'])
+        p = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120, env=env())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('PASS fx-gap61 w32r4 DriverCallback and GetDriverFlags', p.stdout)
 
     def test_midi_and_mci_string_fuzz(self):
         exe = compile_program('mci-fuzz', [HERE / 'mci_fuzz.c', *MCI_SOURCES])

@@ -136,18 +136,34 @@ def build(out, base, flags):
         for name in CDECL_EXPORTS:
             if re.search(r'\bT _'+name+r'\s*$',nm,re.M):
                 exports[name]=name
+    from scripts.win32 import win98_exports
+    # fx-gap61 g61w32r3: Windows 98 exports that are another export under a second name.
+    for alias,target in win98_exports.ALIASES['user32.dll'].items():
+        if alias not in exports:exports[alias]=exports[target]
+    # fx-gap61 w32r4: an IMPL obligation must be implemented (as gdi32.py and audio.py check).
+    lacking=win98_exports.implemented('user32.dll')-exports.keys()
+    if lacking:raise ValueError('user32 lacks Windows 98 implementations: '+', '.join(sorted(lacking)))
     wide=wide_gate(objects,exports,objdir,'user32.dll',MINUS_ONE_FAILURES,flags)
     names=stubs.imports((ROOT/'docs/design/research/win32-layer-2026-10-14.md').read_text()).get('user32.dll',set())
     names |= stubs.imports((ROOT/'docs/design/win32-census/fixtures.txt').read_text()).get('user32.dll',set())
     names |= stubs.acceptance_imports('user32.dll')  # f5-15B
-    from scripts.win32 import win98_exports
     names |= win98_exports.names('user32.dll')  # fx-w32exports
     specs=inventory()
     unicode={n for n in specs if n.endswith('W') and n[:-1]+'A' in exports and n not in exports}
     missing=sorted((names|unicode)-exports.keys())
     lines=['/* SPDX-License-Identifier: LGPL-2.1-or-later */','#include <w32/kernel32.h>']
-    definitions=['LIBRARY user32.dll','EXPORTS']+[f' {n}={v}' for n,v in sorted(exports.items())]
+    internals=[]  # Windows 9x internals without a prototype (own file: remainder.c holds only returning W21 stubs)
+    pin=lambda n:win98_exports.pin_suffix('user32.dll',n)  # Windows 98 SE ordinals (ordinal imports bind by number)
+    definitions=['LIBRARY user32.dll','EXPORTS']+[f' {n}={v}{pin(n)}' for n,v in sorted(exports.items())]
     for i,name in enumerate(missing):
+        if name not in specs and ('user32.dll',name) in win98_exports.ABI:
+            specs[name]=('stdcall',4*win98_exports.ABI['user32.dll',name])
+        if name not in specs and win98_exports.has('user32.dll',name) and win98_exports.convention('user32.dll',name) is None:
+            # Windows 9x internal without a prototype: nonreturning stub, the loader only needs the export.
+            internals.append(f'void u32_stub_{i}(void) {{ '
+                f'w32_diag("stub","user32.dll","{name}"); __builtin_trap(); }}')
+            definitions.append(f' {name}=u32_stub_{i}{pin(name)}')
+            continue
         if name not in specs:raise ValueError('USER export lacks known ABI: '+name)
         convention,arity=specs[name]
         params=','.join(f'uintptr_t a{j}' for j in range(arity//4)) or 'void'
@@ -156,9 +172,12 @@ def build(out, base, flags):
         lines.append(f'uintptr_t {api}u32_stub_{i}({params}) {{ {unused} static unsigned once; '
             f'if(!__atomic_exchange_n(&once,1,__ATOMIC_RELAXED))w32_diag("stub","user32.dll","{name}"); '
             f'SetLastError(120);return {failure_return(name)};}}')
-        definitions.append(f' {name}='+ (f'_u32_stub_{i}@{arity}' if convention=='stdcall' else f'u32_stub_{i}'))
+        definitions.append(f' {name}='+ (f'_u32_stub_{i}@{arity}' if convention=='stdcall' else f'u32_stub_{i}')+pin(name))
     stub=objdir/'remainder.c';stub.write_text('\n'.join(lines)+'\n');obj=objdir/'remainder.obj'
     subprocess.run(['clang',*flags,'-c',str(stub),'-o',str(obj)],check=True);objects.append(str(obj))
+    if internals:
+        inner=objdir/'internals.c';inner.write_text('\n'.join(lines[:2]+internals)+'\n');iobj=objdir/'internals.obj'
+        subprocess.run(['clang',*flags,'-c',str(inner),'-o',str(iobj)],check=True);objects.append(str(iobj))
     definitions += [' CiukiUserSetGdi=u32_set_gdi']
     definition=out/'user32.def';definition.write_text('\n'.join(definitions)+'\n')
     # Import only public kernel32 exports; ntdll imports use the existing library.

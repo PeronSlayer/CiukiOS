@@ -877,7 +877,7 @@ static void route_input(struct desktop *d, const struct ciuki_input_event *in)
                     struct ciuki_message m;
                     desk_message(&m, DESK_CLOSED, 4);
                     m.data[0] = (uint8_t)c->version; m.data[2] = (uint8_t)c->minor; m.data[3] = (uint8_t)c->owned_sub;
-                    d->ops.send(c->channel, &m, DONTWAIT);
+                    d->ops.send(c->channel, &m, DONTWAIT | CIUKI_CHANNEL_NOTIFY);  /* fx-nsresponsive: no answer awaited */
                     desk_drop_client(d, i); break;
                 }
                 if (desk_contains(desk_help_box(c),d->mouse_x,d->mouse_y)) {

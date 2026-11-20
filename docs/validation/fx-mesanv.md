@@ -39,7 +39,7 @@ self-test check; every change to upstream listed.
 
 | Row | Before | After | Evidence |
 | --- | --- | --- | --- |
-| NVIDIA TNT-GeForce4 hardware 3D ([os-feature-inventory.md](../design/os-feature-inventory.md) F7 ledger) | missing: software-only (f7-26), port not started | **done (host)**: complete Mesa 7.11.2 nouveau_vieux + libdrm 2.4.33 (stage 1) and the unchanged Linux v3.3 nouveau DRM/TTM/GEM units of the 3D path on the nv2d owner (stage 2), DRM driver 8, admission behind the hardware probe of `display.3d_qualification`; display, VBIOS and power management excluded by the owner's exception (plan written); hardware proof pending (no board) | `test_nouveau_port.py` (+ `--mesa`, `--ubsan`), `test_mesa_nouveau_wgl_kernel.py`, `test_nv2d.py`, `test_selftest.py`, stage-1 tests |
+| NVIDIA TNT-GeForce4 hardware 3D ([os-feature-inventory.md](../design/os-feature-inventory.md) F7 ledger) | missing: software-only (f7-26), port not started | **done (host)**: complete Mesa 7.11.2 nouveau_vieux + libdrm 2.4.33 (stage 1) and the unchanged Linux v3.3 nouveau DRM/TTM/GEM units of the 3D path on the nv2d owner (stage 2), DRM driver 10, admission behind the hardware probe of `display.3d_qualification`; display, VBIOS and power management excluded by the owner's exception (plan written); hardware proof pending (no board) | `test_nouveau_port.py` (+ `--mesa`, `--ubsan`), `test_mesa_nouveau_wgl_kernel.py`, `test_nv2d.py`, `test_selftest.py`, stage-1 tests |
 
 ## Primary sources and version decisions
 
@@ -150,7 +150,7 @@ eviction), so relocations and libdrm's presumed-offset update run.
 | --- | --- |
 | `nice -n 19 python3 tests/host/test_mesa_nouveau.py` | exit 0: upstream hashes and the two listed changes; for NV04, NV05, NV10, NV11, NV15, NV17, NV18, NV20, NV25, NV28 in XRGB8888/Z24S8 and RGB565/Z16, plus XRGB8888/Z16 on NV04/NV10/NV20: context through the original screen/context code, five frames (smooth strips, two-unit modulate, blending, alpha test, fog, lines, stencil, `glDrawElements`), `glTexSubImage2D`, `glReadPixels` read-back, no GL error, no software-rasterization fallback, draw methods on the chip's 3D class (0x55, 0x56, 0x96, 0x99, 0x97, 0x597), 68-290 relocations after 18-51 moves; share group (two channels, one DRI screen, the texture survives the peer); wire bounds; display refusals; ASan/UBSan/LSan clean |
 | `nice -n 19 python3 tests/host/test_mesa_nouveau.py --ubsan` | exit 0, same 28 PASS lines (independent UBSan tier) |
-| `nice -n 19 python3 tests/host/test_mesa_nouveau_wgl.py` | exit 0: production WGL front end, `sdk/mesa/device.c`, `cm_nouveau_wire_control`, `drm.c` dispatch, a test DRM driver 8 over the stand-in: 10 GPU frames (DRI2 swap + present), BO read-back, `wglShareLists` peer on the same device, close; single-buffer front flush presents without a back copy; software provider without qualification; ASan/UBSan/LSan clean |
+| `nice -n 19 python3 tests/host/test_mesa_nouveau_wgl.py` | exit 0: production WGL front end, `sdk/mesa/device.c`, `cm_nouveau_wire_control`, `drm.c` dispatch, a test DRM driver 10 over the stand-in: 10 GPU frames (DRI2 swap + present), BO read-back, `wglShareLists` peer on the same device, close; single-buffer front flush presents without a back copy; software provider without qualification; ASan/UBSan/LSan clean |
 | `nice -n 19 python3 tests/host/test_mesa_nouveau_wgl.py --ubsan` | exit 0 |
 | `nice -n 19 python3 tests/host/test_mesa_sdk.py --sdk <CiukiOS SDK>` | exit 0: final ELF32 link of the whole library with nouveau, zero undefined symbols, no duplicate strong externals; largest nouveau frame 712 bytes (`nouveau_context_init`), glue 196 bytes |
 | `python3 -c "from scripts.win32 import opengl32; opengl32.build('build/codex/mesanv-pe')"` | exit 0: PE `opengl32.dll` with the nouveau and libdrm units; every Mesa CRT import in the Wine msvcrt allowlist; i686 instruction audit of every object |
@@ -264,7 +264,7 @@ None. All 91 Linux files match `SHA256SUMS` (checked by
 - Port: `src/kernel/drivers/video/nv2d/mesa/` (`build.py`, `include/`,
   `port.c`, `port.h`, `excluded.c`, `device.c`, `nv_mesa.h`), linked by
   `scripts/build_kernel.py` as `nouveau_drm.o`.
-- Owner: `nv2d/mesa_owner.c`/`.h` (DRM driver 8: OPEN/QUERY, CLOSE,
+- Owner: `nv2d/mesa_owner.c`/`.h` (DRM driver 10: OPEN/QUERY, CLOSE,
   CONTROL with the wire header checked by `nv_mesa_wire`, PRESENT and
   PRESENT_PLANE(front), POLL; TRANSFER refused), `nv2d/mesa_platform.c`
   (services, page reservation, bus mastering, hand-off, backend, probe),
@@ -285,7 +285,7 @@ from the vendored `NVOBJ_MTHD` lines, M2MF and 2D blit execution).
 | --- | --- |
 | `nice -n 19 python3 tests/host/test_nouveau_port.py --mesa` | hashes; i686 kernel object (41 units, exports only `nv_mesa_*`); per chipset NV04, NV05, NV10, NV11, NV15, NV17, NV18, NV20, NV25, NV28: original load and unload with nothing left allocated, scanout bytes untouched outside PRESENT, getparam, refusals, client channel and objects, M2MF copy checked byte for byte, NV04 trapped methods, NV04/NV1x context switches (19-44 per run), TTM evictions through the kernel's M2MF (31-51) with contents checked after the moves, SWAP and PRESENT checked pixel for pixel; then the complete Mesa nouveau_vieux end to end on every chipset in XRGB8888/Z24S8 and RGB565/Z16 plus XRGB8888/Z16 on NV04/NV10/NV20 (no GL error, no fallback, draws on the chip's 3D class, 5 swaps as 2D blits, read-back). ASan/UBSan/LSan |
 | `nice -n 19 python3 tests/host/test_nouveau_port.py --ubsan --mesa` | the same, UBSan tier |
-| `nice -n 19 python3 tests/host/test_mesa_nouveau_wgl_kernel.py` (and `--ubsan`) | production WGL front end → `drm.c` → DRM driver 8 → port on the NV11 model: 10 frames (20 blits, the scanout changed), read-back, share group, single-buffer front flush (one blit, no back copy), software provider without qualification |
+| `nice -n 19 python3 tests/host/test_mesa_nouveau_wgl_kernel.py` (and `--ubsan`) | production WGL front end → `drm.c` → DRM driver 10 → port on the NV11 model: 10 frames (20 blits, the scanout changed), read-back, share group, single-buffer front flush (one blit, no back copy), software provider without qualification |
 | `nice -n 19 python3 -m unittest tests.host.test_nv2d` | 5 tests OK (descriptor now the unqualified DRM-only backend; software caps and refusals unchanged) |
 | `nice -n 19 python3 -m unittest tests.host.test_selftest` | 13 tests OK |
 

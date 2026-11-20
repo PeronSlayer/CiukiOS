@@ -207,6 +207,11 @@ void dosvm_client_poll(void);
  * the SYSTEM teardown context after the session left ACTIVE. Returns the
  * number of VMs still retained for a later retry. */
 unsigned dosvm_session_revoke(uint32_t session);
+/* fx-sessionr3: VMs of the session not yet contained (guest may run, task
+ * alive, full-screen owner or input focus); nonblocking. A busy binding is
+ * contained by dosvm_session_revoke (stopped, unfocused, revoked) and its
+ * resources wait for the owner's call to return. */
+unsigned dosvm_session_running(uint32_t session);
 struct dosvm *dosvm_client_first(uint32_t *owner_pid);
 void dosvm_expect(struct dosvm *, const char *name);   /* resets the verdict latch */
 /* f3-06: the 80x25 text cells latched when the expected verdict line

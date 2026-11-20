@@ -141,6 +141,17 @@ static void load_cache(struct vfs *v,struct np_identity id)
     if(f) { erase(f,sizeof(*f)); fs_contig_free(f,sizeof(*f)); }
     fs_contig_free(t,sizeof(*t));
 }
+#ifndef FS_HOST
+/* fx-gap61 w32r4: changes another machine makes to a watched share are found
+ * by listing it (vfs_watch_poll_network: one due watch per second, each at most
+ * every VFS_WATCH_NET_POLL_MS). The task lives as long as the router. */
+static void notify_task(void *arg)
+{
+    struct vfs *v=arg;
+    while(system_vfs==v) { (void)vfs_watch_poll_network(v,fs_now_ms()); task_sleep_ms(1000); }
+    task_exit(0);
+}
+#endif
 int network_runtime_init(struct vfs *v)
 {
     if(system_vfs) return system_vfs==v ? 0 : -EBUSY;
@@ -148,6 +159,13 @@ int network_runtime_init(struct vfs *v)
     int e=vfs_network_smb_register(v,&network_tcp_transport,(struct np_host){v,occupied,save,save_cache});
     if(!e) {system_vfs=v;e=policy_load(v);if(e) {v->network->installed=0;v->network->bindings=0;}}
     else fs_lock_destroy(&sessions_lock);
+#ifndef FS_HOST
+    if(system_vfs==v) {
+        struct task *t=task_create_kernel("share-notify",notify_task,v,P_NORMAL);
+        if(t) task_start(t);
+        klog("[network] notify stage=poller interval_ms=%u result=%d",(unsigned)VFS_WATCH_NET_POLL_MS,t ? 0 : -ENOMEM);
+    }
+#endif
     return e;
 }
 void network_runtime_detach(struct vfs *v)

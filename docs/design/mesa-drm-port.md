@@ -124,3 +124,17 @@ register file and as the owner's CP transport; and the adapter keeps one
 `__DRIscreen` per device for every context, because the legacy Radeon
 buffer-object manager numbers handles per screen. Both Mesa drivers (radeon
 and r200) share one compilation of their byte-identical common sources.
+
+## Mach64 Rage Pro/LT Pro/Mobility (fx-gap61 G5)
+
+[fx-mesamach64](../validation/fx-mesamach64.md): the drm.git mach64 module
+(libdrm-2.4.14 shared-core, never merged into Linux mainline) is compiled
+unchanged against a private Linux DRM service header, as for Radeon, and runs
+one instance per client in the mode the X.Org DDX offers as DMAMode "mmio":
+`is_pci`, a private 16 KiB descriptor ring and DMA buffers that no bus master
+ever reads, and the module's pseudo-DMA dispatcher feeding the queued
+register writes to the existing owner's MMIO page. After every submission the
+owner restores its 2D context as xf86-video-mach64's ATIMach64Sync does, so
+each submission re-emits the complete 3D context. Bus-master DMA (the
+module's default asynchronous mode) is not admitted.
+

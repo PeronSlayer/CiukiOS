@@ -105,7 +105,6 @@ int ns_load(const char *, struct ns_config *);
 int ns_save(const char *, struct ns_config *);
 int ns_secrets(const struct ns_config *, struct ns_config *, int);
 void ns_wipe(void *,size_t);
-int ns_durable(const char *);
 void ns_secrets_prune(const struct ns_config *);
 int ns_name_valid(const char *, size_t);
 int ns_equal(const char *, const char *);

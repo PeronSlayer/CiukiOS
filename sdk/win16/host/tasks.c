@@ -92,6 +92,14 @@ static int escaping(void *p) {
     if(!b->current)return 0;
     unsigned i=(unsigned)(b->current-h->tasks);return i<W16_TASKS_MAX && h->state[i].escaped;
 }
+/* win16fix: the bridge's declined nested callback level (callback.c) reaches the host's log. */
+static void ui_diagnostic(void *p,const char *reason,uint32_t error) {
+    struct w16_host *h=((struct w16ui_binding *)p)->invoke_cookie;
+    static const char depth[]="win16-callback-depth";unsigned k=0;
+    if(!h || !h->ops.diagnostic || !reason)return;
+    while(depth[k] && reason[k]==depth[k])k++;
+    if(!depth[k] && !reason[k])h->ops.diagnostic(h->cookie,reason,error);
+}
 static int wake(void *p,uint16_t task) {
     struct w16_host *h=((struct w16ui_binding *)p)->invoke_cookie;
     for(unsigned i=0;i<W16_TASKS_MAX;i++)if(h->tasks[i].handle==task && (h->tasks[i].flags&W16_TASK_LIVE)) {
@@ -182,7 +190,7 @@ uint32_t w16_host_init(struct w16_host *h,const struct w16_host_ops *ops,void *c
     /* fx-inst-win16: self-loading modules run their own loader (Wine 10.0
      * ne_segment.c NE_LoadAllSegments), as Windows 3.x/9x KERNEL does. */
     h->load_policy|=W16_LDR_ALLOW_SELFLOAD|W16_LDR_ALLOW_OSFIXUP;
-    struct w16ui_ops uiops={.resolve=resolve,.yield=yield,.wake16=wake,.escaping=escaping,.poll=poll_events};
+    struct w16ui_ops uiops={.resolve=resolve,.yield=yield,.wake16=wake,.escaping=escaping,.poll=poll_events,.diagnostic=ui_diagnostic};
     w16ui_init(&h->ui,&uiops,&h->binding,0);
     h->ui.group_handles=1; /* Windows 9x USER/GDI identities span cooperative tasks. */
     h->binding=(struct w16ui_binding){.selectors=&h->selectors,.globals=&h->globals,.loader=&h->loader,
@@ -201,6 +209,27 @@ uint32_t w16_host_task_entry(struct w16_host *h,unsigned i) {
     if((e=w16_entry_regs(&h->loader,s->slot,W16_ENTRY_PROGRAM,t->instance,0,t->psp,&t->regs)))return e;
     t->dgroup=t->regs.ds;t->stack_ss=t->regs.ss;t->stack_sp=(uint16_t)t->regs.esp;return 0;
 }
+/* Windows 98 compatibility flags of a module, read from WIN.INI [Compatibility] when its
+ * task is made (Windows 98 Resource Kit, ch. 25, "Fixing Version-Checking Errors": the
+ * entry <compiled module name>=0x00200000 makes KERNEL.GetVersion answer 3.10; the module
+ * name is the NE module name, what QuickView shows). The profile service is the native
+ * KERNEL32 GetProfileStringA (the same WIN.INI the guest edits); the key match is the
+ * profile service's own (case-insensitive). The value is hexadecimal with 0x or decimal. */
+uint32_t w16_host_compat_flags(struct w16_host *h,const char *module) {
+    typedef uint32_t (W32API *profile_fn)(const char *,const char *,const char *,char *,uint32_t);
+    char text[24];uint32_t value=0;
+    uintptr_t profile=module && module[0]?h->ops.resolve(h->cookie,"kernel32.dll","GetProfileStringA"):0;
+    if(!profile || !((profile_fn)profile)("Compatibility",module,"",text,sizeof text))return 0;
+    unsigned i=0;while(text[i]==' ' || text[i]=='\t')i++;
+    unsigned base=10;if(text[i]=='0' && (text[i+1]=='x' || text[i+1]=='X')){base=16;i+=2;}
+    for(;text[i];i++) {
+        unsigned digit=text[i]>='0' && text[i]<='9'?(unsigned)(text[i]-'0'):text[i]>='a' && text[i]<='f'?(unsigned)(text[i]-'a'+10):
+                       text[i]>='A' && text[i]<='F'?(unsigned)(text[i]-'A'+10):16u;
+        if(digit>=base)break;
+        value=value*base+digit;
+    }
+    return value;
+}
 uint32_t w16_host_task(struct w16_host *h,const uint8_t *bytes,uint32_t size,const char *path,
                        const char *tail,const char *environment,uint16_t show,unsigned *index) {
     unsigned i;for(i=0;i<W16_TASKS_MAX;i++)if(!(h->tasks[i].flags&W16_TASK_LIVE))break;
@@ -218,6 +247,7 @@ uint32_t w16_host_task(struct w16_host *h,const uint8_t *bytes,uint32_t size,con
     if(!selfload && (e=w16_ldr_new_instance(&h->loader,s->slot,&t->instance)))goto failed;
     if((e=w16_global_alloc(&h->globals,0,512,0,&s->tdb)))goto failed;
     t->handle=W16_GLOBAL_SELECTOR_OF(s->tdb);t->module=m->handle;t->show=show;
+    t->compat=w16_host_compat_flags(h,m->name);
     uint32_t dos;
     if((e=w16_global_dos_alloc(&h->globals,512,t->handle,&dos)))goto failed;
     s->psp_block=(uint16_t)dos;t->psp=(uint16_t)dos;
@@ -297,6 +327,9 @@ int w16_host_destroy(struct w16_host *h,int forced) {
     }
     for(unsigned i=0;i<W16_MODULES_MAX;i++)if(h->library_local[i]) {
         h->memory->meta_free(h->memory_cookie,h->library_local[i]);h->library_local[i]=0;
+    }
+    for(unsigned i=0;i<16;i++)if(h->block_local[i].heap) {
+        h->memory->meta_free(h->memory_cookie,h->block_local[i].heap);h->block_local[i].heap=0;
     }
     for(unsigned i=0;i<W16_GLOBAL_BLOCKS_MAX;i++)if(h->globals.blocks[i].kind&W16_GBLOCK_LIVE)
         w16_global_free(&h->globals,h->globals.blocks[i].handle);

@@ -575,8 +575,81 @@ static unsigned rpc_replay(bool loaded, bool donate)
     finish(); CHECK(!dependents && !owned_queues);
     return elapsed;
 }
+/* fx-nsresponsive round 4 (lead decision 2026-11-19, T23 da2b6d17: "inherit
+ * from=desktop#47 to=netsurf#134 level=9 reason=channel count=1897"): the
+ * desktop forwards input and acknowledges frames with unmarked sends, then
+ * polls; each send was a request credit, so the compositor's level-9 poll
+ * lifted the browser's below-normal step back to 9. A notification
+ * (CIUKI_CHANNEL_NOTIFY) earns no credit: the compositor lends its level
+ * only while it waits for a reply to a request. */
+static int32_t notify_ends[2];
+static bool notify_dispatched;
+static void notify_dispatch(void)
+{
+    if (notify_dispatched) return;
+    notify_dispatched=true;
+    /* the compositor is blocked in poll(POLLIN) after notifications only */
+    CHECK(ui.state==T_BLOCKED && !ui.depends_on && !normal.inherited_priority && normal.effective_priority==7);
+    g_ticks+=5; ktimer_tick(g_ticks); while (ktimer_run_one()) { }
+    select_task(&ui);
+}
+static void compositor_notifications(void)
+{
+    ipc_setup(); CHECK(!channel_pair(&client,notify_ends));
+    struct channel *c=desktop_fd(&client,notify_ends[0])->u.endpoint.channel;
+    select_task(&normal); CHECK(channel_recv(&client,notify_ends[1],8192,DONTWAIT)==-EAGAIN);
+    select_task(&ui); user_messages[0]=(struct ciuki_message){.length=1};
+    /* invalid uses: with REPLY, on a framed service, unknown bits */
+    CHECK(channel_send(&client,notify_ends[0],4096,DONTWAIT|CIUKI_CHANNEL_NOTIFY|CIUKI_CHANNEL_REPLY)==-EINVAL);
+    CHECK(channel_send(&client,notify_ends[0],4096,DONTWAIT|64u)==-EINVAL);
+    /* input events and frame acknowledgements: no credit, no donation */
+    for (unsigned i=0;i<3;i++) CHECK(!channel_send(&client,notify_ends[0],4096,DONTWAIT|CIUKI_CHANNEL_NOTIFY));
+    CHECK(!c->outbound[0] && !c->outbound[1]);
+    CHECK(channel_recv(&client,notify_ends[0],8192,DONTWAIT)==-EAGAIN);
+    CHECK(!ui.depends_on && !normal.inherited_priority && normal.effective_priority==7);
+    struct ciuki_pollfd fd={notify_ends[0],POLLIN,0};
+    notify_dispatched=false; latency_switch_hook=notify_dispatch;
+    CHECK(net_poll(&client,&fd,1,5,NULL)==0 && notify_dispatched);
+    latency_switch_hook=0;
+    CHECK(!ui.depends_on && !normal.inherited_priority);
+    /* The negative control: the same three sends unmarked (the code before
+     * round 4) make the same poll lend level 9 to the client. */
+    for (unsigned i=0;i<3;i++) CHECK(!channel_send(&client,notify_ends[0],4096,DONTWAIT));
+    CHECK(c->outbound[0]==3);
+    CHECK(channel_recv(&client,notify_ends[0],8192,DONTWAIT)==-EAGAIN);
+    CHECK(ui.depends_on==&normal && normal.effective_priority==9);
+    /* The client reads everything and answers the three requests. */
+    select_task(&normal);
+    for (unsigned i=0;i<6;i++) CHECK(channel_recv(&client,notify_ends[1],8192,DONTWAIT)==1);
+    for (unsigned i=0;i<3;i++) CHECK(!channel_send(&client,notify_ends[1],4096,DONTWAIT|CIUKI_CHANNEL_REPLY));
+    CHECK(!c->outbound[0] && !c->outbound[1] && !ui.depends_on && !normal.inherited_priority);
+    select_task(&ui);
+    for (unsigned i=0;i<3;i++) CHECK(channel_recv(&client,notify_ends[0],8192,DONTWAIT)==1);
+    /* A real request after notifications still lends while the reply is
+     * awaited (the existing guarantee), and the reply ends it. */
+    CHECK(!channel_send(&client,notify_ends[0],4096,DONTWAIT|CIUKI_CHANNEL_NOTIFY));
+    CHECK(!channel_send(&client,notify_ends[0],4096,DONTWAIT));
+    CHECK(c->outbound[0]==1);
+    CHECK(channel_recv(&client,notify_ends[0],8192,DONTWAIT)==-EAGAIN);
+    CHECK(ui.depends_on==&normal && normal.effective_priority==9);
+    select_task(&normal);
+    CHECK(channel_recv(&client,notify_ends[1],8192,DONTWAIT)==1 && channel_recv(&client,notify_ends[1],8192,DONTWAIT)==1);
+    CHECK(!channel_send(&client,notify_ends[1],4096,DONTWAIT|CIUKI_CHANNEL_REPLY));
+    CHECK(!ui.depends_on && !normal.inherited_priority && !c->outbound[0]);
+    /* The client's own notification earns no reverse credit either. */
+    CHECK(!channel_send(&client,notify_ends[1],4096,DONTWAIT|CIUKI_CHANNEL_NOTIFY));
+    CHECK(channel_recv(&client,notify_ends[1],8192,DONTWAIT)==-EAGAIN && !normal.depends_on);
+    select_task(&ui); CHECK(channel_recv(&client,notify_ends[0],8192,DONTWAIT)==1);
+    CHECK(channel_recv(&client,notify_ends[0],8192,DONTWAIT)==1);
+    /* framed services keep their explicit boundary */
+    int32_t svc[2]; service_pair(svc,&normal);
+    CHECK(channel_send(&client,svc[0],4096,DONTWAIT|CIUKI_CHANNEL_NOTIFY)==-EPERM);
+    finish(); CHECK(!dependents && !owned_queues);
+    puts("fx-nsresponsive notify: compositor poll after notifications lends nothing (unmarked sends: level 9), a request still lends until its reply, REPLY|NOTIFY and services refused PASS");
+}
 int main(int argc,char **argv)
 {
+    if(argc==2 && !strcmp(argv[1],"--notify")) { compositor_notifications(); return 0; }
     if(argc==2 && !strcmp(argv[1],"--coexist")) { polling_and_owned_wait(); return 0; }
     if(argc==2 && !strcmp(argv[1],"--poll")) { send_then_poll(); return 0; }
     if(argc==2 && !strcmp(argv[1],"--ordinary")) { ordinary_turns(); return 0; }
@@ -587,7 +660,7 @@ int main(int argc,char **argv)
         return 0;
     }
     nested_polling();multiple_waiters_and_lifetimes();blocking_and_cycle();handler_identity();
-    polling_and_owned_wait();send_then_poll();ordinary_turns();explicit_reply_idle_server();boost_decay_and_admitted_end();
+    polling_and_owned_wait();send_then_poll();ordinary_turns();explicit_reply_idle_server();compositor_notifications();boost_decay_and_admitted_end();
     maximum_graph_costs();
     unsigned idle_ms=rpc_replay(false,true),loaded_ms=rpc_replay(true,true),without_ms=rpc_replay(true,false);
     CHECK(idle_ms==4 && loaded_ms<=idle_ms+4 && without_ms>=3*loaded_ms);

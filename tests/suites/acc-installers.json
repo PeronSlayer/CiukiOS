@@ -2864,6 +2864,456 @@
    "expected": {
     "evidence_kind": "acceptance"
    },
+   "id": "acc-installer-inno2",
+   "item": 9,
+   "timeout": 3000,
+   "blocking": true,
+   "items": {
+    "9": [
+     "boot",
+     "media",
+     "started",
+     "ui",
+     "completed",
+     "shutdown",
+     "copied"
+    ]
+   },
+   "title": "Inno Setup 2.0 from a read-only CD (local-only media): census floor completed, upd12 gate completed; advanced by fx-inst-engines",
+   "devices": {
+    "optical": "empty"
+   },
+   "media": {
+    "orig": {
+     "generator": "xorriso",
+     "level": 3,
+     "joliet": true,
+     "label": "CIUKI_INSTALLER",
+     "content": "local",
+     "source": "legacy/local/installers/inno-2"
+    }
+   },
+   "pending": {
+    "directive": "fx-inst-acceptance",
+    "blocking": true,
+    "requires": [
+     "legacy/local/installers/inno-2/isetup-2.0.19.exe"
+    ],
+    "reason": "local-only installer media absent: legacy/local/installers/inno-2/isetup-2.0.19.exe (lawful download or owner media, never tracked)"
+   },
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 15
+    },
+    {
+     "name": "media-insert",
+     "check": "media",
+     "settle": 3,
+     "actions": [
+      {
+       "media": {
+        "insert": "orig"
+       }
+      }
+     ],
+     "note": "QMP blockdev-change-medium of the generated installer CD"
+    },
+    {
+     "name": "media-mount",
+     "check": "media",
+     "timeout": 240,
+     "wait": "^\\[storage\\] optical slot=\\d+ drive=(?P<cd>D) mode=ro generation=\\d+ result=\\d+ reason=mounted$"
+    },
+    {
+     "name": "media-autoplay",
+     "check": "media",
+     "required": false,
+     "timeout": 60,
+     "settle": 3,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "actions": [
+      {
+       "keys": "esc"
+      }
+     ],
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+    },
+    {
+     "name": "run-open",
+     "check": "started",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30
+     },
+     "note": "Win+R opens Run"
+    },
+    {
+     "name": "run-type",
+     "check": "started",
+     "actions": [
+      {
+       "text": "D:\\isetup-2.0.19.exe"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "installer-start",
+     "check": "started",
+     "timeout": 300,
+     "wait": "^\\[win32\\] start pid=(?P<inst>\\d+) exe=[^\\n]*?(?i:isetup\\-2\\.0\\.19\\.exe) ",
+     "fail": [
+      "^\\[user \\d+\\] \\[desktop\\] message icon=error ",
+      "^\\[user \\d+\\] \\[launch\\] name="
+     ],
+     "note": "the first process of the installer; the check `started` of the census"
+    },
+    {
+     "name": "installer-ui",
+     "check": "ui",
+     "timeout": 180,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] window pid=[1-9]\\d* window=\\d+ owner=\\d+ modal=\\d state=shown ",
+     "note": "a window of the installer is shown (the check `ui`)"
+    },
+    {
+     "name": "installer-exit",
+     "check": "completed",
+     "timeout": 1200,
+     "wait": "^\\[win32\\] exit pid=<<inst>> code=00000000 reason=normal ",
+     "fail": [
+      "^\\[win32\\] exit pid=<<inst>> code=(?!00000000 )",
+      "^\\[win32\\] crash pid=<<inst>> "
+     ],
+     "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
+     "wizard": {
+      "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
+      "keys": [
+       "ret"
+      ],
+      "then": "ret",
+      "idle": 4,
+      "max": 40,
+      "close_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ window=\\d+ titled=1 internal=0 app=files$",
+      "close_keys": [
+       "alt+f4"
+      ],
+      "max_closes": 3,
+      "start_after": 3
+     }
+    },
+    {
+     "name": "sd-shutdown",
+     "check": "shutdown",
+     "arm": "shutdown",
+     "settle": 5,
+     "actions": [
+      {
+       "keys": [
+        "esc",
+        "esc",
+        "ctrl+esc",
+        "u"
+       ],
+       "pause": 1.0
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": "s",
+       "pause": 1.0
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "Start > Shut Down... > Shut down (S) > Enter: everything reaches the disk before the overlay is read"
+    },
+    {
+     "name": "sd-power",
+     "check": "shutdown",
+     "timeout": 240,
+     "wait": [
+      "^\\[power\\] power off requested by pid \\d+ attempt=\\d+ progress=\\d+ storage=\\w+$",
+      "^\\[storage\\] completion drive=C kind=durable result=0 ",
+      "^\\[power\\] stage=(?:(?:acpi|apm)-off state=quiescent$|acpi-s5-off )"
+     ],
+     "fail": [
+      "^\\[power\\] no qualified soft-off provider",
+      "^\\[power\\] native quiesce failed"
+     ]
+    },
+    {
+     "name": "sd-off",
+     "check": "shutdown",
+     "wait_event": "SHUTDOWN",
+     "timeout": 120
+    }
+   ],
+   "assertions": [
+    {
+     "name": "no-refusal",
+     "check": "started",
+     "from": "installer-start",
+     "to": "end",
+     "max": 0,
+     "pattern": "^\\[win32\\] refuse (?:missing-dll|missing-export|invalid-image) pid=\\d+ ",
+     "note": "no missing DLL, missing export or invalid image during the install (the system surface the lanes added)"
+    }
+   ],
+   "disk": {
+    "check": "copied",
+    "menu_links": false,
+    "installed": {
+     "min_files": 1
+    }
+   },
+   "note": "fx-inst-acceptance, census id inno-2: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+  },
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "id": "acc-installer-inno3",
+   "item": 9,
+   "timeout": 3000,
+   "blocking": true,
+   "items": {
+    "9": [
+     "boot",
+     "media",
+     "started",
+     "ui",
+     "completed",
+     "shutdown",
+     "copied"
+    ]
+   },
+   "title": "Inno Setup 3.0 from a read-only CD (local-only media): census floor completed, upd12 gate completed; advanced by fx-inst-engines",
+   "devices": {
+    "optical": "empty"
+   },
+   "media": {
+    "orig": {
+     "generator": "xorriso",
+     "level": 3,
+     "joliet": true,
+     "label": "CIUKI_INSTALLER",
+     "content": "local",
+     "source": "legacy/local/installers/inno-3"
+    }
+   },
+   "pending": {
+    "directive": "fx-inst-acceptance",
+    "blocking": true,
+    "requires": [
+     "legacy/local/installers/inno-3/isetup-3.0.7.exe"
+    ],
+    "reason": "local-only installer media absent: legacy/local/installers/inno-3/isetup-3.0.7.exe (lawful download or owner media, never tracked)"
+   },
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 15
+    },
+    {
+     "name": "media-insert",
+     "check": "media",
+     "settle": 3,
+     "actions": [
+      {
+       "media": {
+        "insert": "orig"
+       }
+      }
+     ],
+     "note": "QMP blockdev-change-medium of the generated installer CD"
+    },
+    {
+     "name": "media-mount",
+     "check": "media",
+     "timeout": 240,
+     "wait": "^\\[storage\\] optical slot=\\d+ drive=(?P<cd>D) mode=ro generation=\\d+ result=\\d+ reason=mounted$"
+    },
+    {
+     "name": "media-autoplay",
+     "check": "media",
+     "required": false,
+     "timeout": 60,
+     "settle": 3,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "actions": [
+      {
+       "keys": "esc"
+      }
+     ],
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+    },
+    {
+     "name": "run-open",
+     "check": "started",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30
+     },
+     "note": "Win+R opens Run"
+    },
+    {
+     "name": "run-type",
+     "check": "started",
+     "actions": [
+      {
+       "text": "D:\\isetup-3.0.7.exe"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "installer-start",
+     "check": "started",
+     "timeout": 300,
+     "wait": "^\\[win32\\] start pid=(?P<inst>\\d+) exe=[^\\n]*?(?i:isetup\\-3\\.0\\.7\\.exe) ",
+     "fail": [
+      "^\\[user \\d+\\] \\[desktop\\] message icon=error ",
+      "^\\[user \\d+\\] \\[launch\\] name="
+     ],
+     "note": "the first process of the installer; the check `started` of the census"
+    },
+    {
+     "name": "installer-ui",
+     "check": "ui",
+     "timeout": 180,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] window pid=[1-9]\\d* window=\\d+ owner=\\d+ modal=\\d state=shown ",
+     "note": "a window of the installer is shown (the check `ui`)"
+    },
+    {
+     "name": "installer-exit",
+     "check": "completed",
+     "timeout": 1200,
+     "wait": "^\\[win32\\] exit pid=<<inst>> code=00000000 reason=normal ",
+     "fail": [
+      "^\\[win32\\] exit pid=<<inst>> code=(?!00000000 )",
+      "^\\[win32\\] crash pid=<<inst>> "
+     ],
+     "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
+     "wizard": {
+      "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
+      "keys": [
+       "ret"
+      ],
+      "then": "ret",
+      "idle": 4,
+      "max": 40,
+      "close_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ window=\\d+ titled=1 internal=0 app=files$",
+      "close_keys": [
+       "alt+f4"
+      ],
+      "max_closes": 3,
+      "start_after": 3
+     }
+    },
+    {
+     "name": "sd-shutdown",
+     "check": "shutdown",
+     "arm": "shutdown",
+     "settle": 5,
+     "actions": [
+      {
+       "keys": [
+        "esc",
+        "esc",
+        "ctrl+esc",
+        "u"
+       ],
+       "pause": 1.0
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": "s",
+       "pause": 1.0
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "Start > Shut Down... > Shut down (S) > Enter: everything reaches the disk before the overlay is read"
+    },
+    {
+     "name": "sd-power",
+     "check": "shutdown",
+     "timeout": 240,
+     "wait": [
+      "^\\[power\\] power off requested by pid \\d+ attempt=\\d+ progress=\\d+ storage=\\w+$",
+      "^\\[storage\\] completion drive=C kind=durable result=0 ",
+      "^\\[power\\] stage=(?:(?:acpi|apm)-off state=quiescent$|acpi-s5-off )"
+     ],
+     "fail": [
+      "^\\[power\\] no qualified soft-off provider",
+      "^\\[power\\] native quiesce failed"
+     ]
+    },
+    {
+     "name": "sd-off",
+     "check": "shutdown",
+     "wait_event": "SHUTDOWN",
+     "timeout": 120
+    }
+   ],
+   "assertions": [
+    {
+     "name": "no-refusal",
+     "check": "started",
+     "from": "installer-start",
+     "to": "end",
+     "max": 0,
+     "pattern": "^\\[win32\\] refuse (?:missing-dll|missing-export|invalid-image) pid=\\d+ ",
+     "note": "no missing DLL, missing export or invalid image during the install (the system surface the lanes added)"
+    }
+   ],
+   "disk": {
+    "check": "copied",
+    "menu_links": false,
+    "installed": {
+     "min_files": 1
+    }
+   },
+   "note": "fx-inst-acceptance, census id inno-3: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+  },
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
    "id": "acc-installer-inno4",
    "item": 9,
    "timeout": 3000,
@@ -9721,6 +10171,456 @@
     "required": false
    },
    "note": "fx-inst-acceptance, census id is3-16: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+  },
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "id": "acc-installer-nsis20",
+   "item": 9,
+   "timeout": 3000,
+   "blocking": true,
+   "items": {
+    "9": [
+     "boot",
+     "media",
+     "started",
+     "ui",
+     "completed",
+     "shutdown",
+     "copied"
+    ]
+   },
+   "title": "NSIS 2.0 from a read-only CD (local-only media): census floor completed, upd12 gate completed; advanced by fx-inst-engines",
+   "devices": {
+    "optical": "empty"
+   },
+   "media": {
+    "orig": {
+     "generator": "xorriso",
+     "level": 3,
+     "joliet": true,
+     "label": "CIUKI_INSTALLER",
+     "content": "local",
+     "source": "legacy/local/installers/nsis-20"
+    }
+   },
+   "pending": {
+    "directive": "fx-inst-acceptance",
+    "blocking": true,
+    "requires": [
+     "legacy/local/installers/nsis-20/nsis20.exe"
+    ],
+    "reason": "local-only installer media absent: legacy/local/installers/nsis-20/nsis20.exe (lawful download or owner media, never tracked)"
+   },
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 15
+    },
+    {
+     "name": "media-insert",
+     "check": "media",
+     "settle": 3,
+     "actions": [
+      {
+       "media": {
+        "insert": "orig"
+       }
+      }
+     ],
+     "note": "QMP blockdev-change-medium of the generated installer CD"
+    },
+    {
+     "name": "media-mount",
+     "check": "media",
+     "timeout": 240,
+     "wait": "^\\[storage\\] optical slot=\\d+ drive=(?P<cd>D) mode=ro generation=\\d+ result=\\d+ reason=mounted$"
+    },
+    {
+     "name": "media-autoplay",
+     "check": "media",
+     "required": false,
+     "timeout": 60,
+     "settle": 3,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "actions": [
+      {
+       "keys": "esc"
+      }
+     ],
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+    },
+    {
+     "name": "run-open",
+     "check": "started",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30
+     },
+     "note": "Win+R opens Run"
+    },
+    {
+     "name": "run-type",
+     "check": "started",
+     "actions": [
+      {
+       "text": "D:\\nsis20.exe"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "installer-start",
+     "check": "started",
+     "timeout": 300,
+     "wait": "^\\[win32\\] start pid=(?P<inst>\\d+) exe=[^\\n]*?(?i:nsis20\\.exe) ",
+     "fail": [
+      "^\\[user \\d+\\] \\[desktop\\] message icon=error ",
+      "^\\[user \\d+\\] \\[launch\\] name="
+     ],
+     "note": "the first process of the installer; the check `started` of the census"
+    },
+    {
+     "name": "installer-ui",
+     "check": "ui",
+     "timeout": 180,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] window pid=[1-9]\\d* window=\\d+ owner=\\d+ modal=\\d state=shown ",
+     "note": "a window of the installer is shown (the check `ui`)"
+    },
+    {
+     "name": "installer-exit",
+     "check": "completed",
+     "timeout": 1200,
+     "wait": "^\\[win32\\] exit pid=<<inst>> code=00000000 reason=normal ",
+     "fail": [
+      "^\\[win32\\] exit pid=<<inst>> code=(?!00000000 )",
+      "^\\[win32\\] crash pid=<<inst>> "
+     ],
+     "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
+     "wizard": {
+      "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
+      "keys": [
+       "ret"
+      ],
+      "then": "ret",
+      "idle": 4,
+      "max": 40,
+      "close_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ window=\\d+ titled=1 internal=0 app=files$",
+      "close_keys": [
+       "alt+f4"
+      ],
+      "max_closes": 3,
+      "start_after": 3
+     }
+    },
+    {
+     "name": "sd-shutdown",
+     "check": "shutdown",
+     "arm": "shutdown",
+     "settle": 5,
+     "actions": [
+      {
+       "keys": [
+        "esc",
+        "esc",
+        "ctrl+esc",
+        "u"
+       ],
+       "pause": 1.0
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": "s",
+       "pause": 1.0
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "Start > Shut Down... > Shut down (S) > Enter: everything reaches the disk before the overlay is read"
+    },
+    {
+     "name": "sd-power",
+     "check": "shutdown",
+     "timeout": 240,
+     "wait": [
+      "^\\[power\\] power off requested by pid \\d+ attempt=\\d+ progress=\\d+ storage=\\w+$",
+      "^\\[storage\\] completion drive=C kind=durable result=0 ",
+      "^\\[power\\] stage=(?:(?:acpi|apm)-off state=quiescent$|acpi-s5-off )"
+     ],
+     "fail": [
+      "^\\[power\\] no qualified soft-off provider",
+      "^\\[power\\] native quiesce failed"
+     ]
+    },
+    {
+     "name": "sd-off",
+     "check": "shutdown",
+     "wait_event": "SHUTDOWN",
+     "timeout": 120
+    }
+   ],
+   "assertions": [
+    {
+     "name": "no-refusal",
+     "check": "started",
+     "from": "installer-start",
+     "to": "end",
+     "max": 0,
+     "pattern": "^\\[win32\\] refuse (?:missing-dll|missing-export|invalid-image) pid=\\d+ ",
+     "note": "no missing DLL, missing export or invalid image during the install (the system surface the lanes added)"
+    }
+   ],
+   "disk": {
+    "check": "copied",
+    "menu_links": false,
+    "installed": {
+     "min_files": 1
+    }
+   },
+   "note": "fx-inst-acceptance, census id nsis-20: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
+  },
+  {
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "id": "acc-installer-nsis3",
+   "item": 9,
+   "timeout": 3000,
+   "blocking": true,
+   "items": {
+    "9": [
+     "boot",
+     "media",
+     "started",
+     "ui",
+     "completed",
+     "shutdown",
+     "copied"
+    ]
+   },
+   "title": "NSIS 3.08 from a read-only CD (local-only media): census floor completed, upd12 gate completed; advanced by fx-inst-engines",
+   "devices": {
+    "optical": "empty"
+   },
+   "media": {
+    "orig": {
+     "generator": "xorriso",
+     "level": 3,
+     "joliet": true,
+     "label": "CIUKI_INSTALLER",
+     "content": "local",
+     "source": "legacy/local/installers/nsis-3"
+    }
+   },
+   "pending": {
+    "directive": "fx-inst-acceptance",
+    "blocking": true,
+    "requires": [
+     "legacy/local/installers/nsis-3/nsis-3.08-setup.exe"
+    ],
+    "reason": "local-only installer media absent: legacy/local/installers/nsis-3/nsis-3.08-setup.exe (lawful download or owner media, never tracked)"
+   },
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 15
+    },
+    {
+     "name": "media-insert",
+     "check": "media",
+     "settle": 3,
+     "actions": [
+      {
+       "media": {
+        "insert": "orig"
+       }
+      }
+     ],
+     "note": "QMP blockdev-change-medium of the generated installer CD"
+    },
+    {
+     "name": "media-mount",
+     "check": "media",
+     "timeout": 240,
+     "wait": "^\\[storage\\] optical slot=\\d+ drive=(?P<cd>D) mode=ro generation=\\d+ result=\\d+ reason=mounted$"
+    },
+    {
+     "name": "media-autoplay",
+     "check": "media",
+     "required": false,
+     "timeout": 60,
+     "settle": 3,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] autoplay probe drive=D entries=\\d+ ",
+     "actions": [
+      {
+       "keys": "esc"
+      }
+     ],
+     "note": "AutoPlay offers the folder (or an AUTORUN.INF open= program); Esc closes the prompt so that the Run line below starts the installer as a user does"
+    },
+    {
+     "name": "run-open",
+     "check": "started",
+     "actions": [
+      {
+       "keys": "meta_l+r"
+      }
+     ],
+     "screen_settle": {
+      "changed": true,
+      "stable": 1.5,
+      "timeout": 30
+     },
+     "note": "Win+R opens Run"
+    },
+    {
+     "name": "run-type",
+     "check": "started",
+     "actions": [
+      {
+       "text": "D:\\nsis-3.08-setup.exe"
+      },
+      {
+       "keys": "ret"
+      }
+     ]
+    },
+    {
+     "name": "installer-start",
+     "check": "started",
+     "timeout": 300,
+     "wait": "^\\[win32\\] start pid=(?P<inst>\\d+) exe=[^\\n]*?(?i:nsis\\-3\\.08\\-setup\\.exe) ",
+     "fail": [
+      "^\\[user \\d+\\] \\[desktop\\] message icon=error ",
+      "^\\[user \\d+\\] \\[launch\\] name="
+     ],
+     "note": "the first process of the installer; the check `started` of the census"
+    },
+    {
+     "name": "installer-ui",
+     "check": "ui",
+     "timeout": 180,
+     "wait": "^\\[user \\d+\\] \\[desktop\\] window pid=[1-9]\\d* window=\\d+ owner=\\d+ modal=\\d state=shown ",
+     "note": "a window of the installer is shown (the check `ui`)"
+    },
+    {
+     "name": "installer-exit",
+     "check": "completed",
+     "timeout": 1200,
+     "wait": "^\\[win32\\] exit pid=<<inst>> code=00000000 reason=normal ",
+     "fail": [
+      "^\\[win32\\] exit pid=<<inst>> code=(?!00000000 )",
+      "^\\[win32\\] crash pid=<<inst>> "
+     ],
+     "note": "the installer process ends with exit code 0 (the check `completed`; the files it installed are the check `copied`)",
+     "wizard": {
+      "focus": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ ",
+      "press_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=[1-9]\\d* window=\\d+ titled=\\d internal=0 app=(?!files$)\\S*$",
+      "keys": [
+       "ret"
+      ],
+      "then": "ret",
+      "idle": 4,
+      "max": 40,
+      "close_when": "^\\[user \\d+\\] \\[desktop\\] focus pid=\\d+ window=\\d+ titled=1 internal=0 app=files$",
+      "close_keys": [
+       "alt+f4"
+      ],
+      "max_closes": 3,
+      "start_after": 3
+     }
+    },
+    {
+     "name": "sd-shutdown",
+     "check": "shutdown",
+     "arm": "shutdown",
+     "settle": 5,
+     "actions": [
+      {
+       "keys": [
+        "esc",
+        "esc",
+        "ctrl+esc",
+        "u"
+       ],
+       "pause": 1.0
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": "s",
+       "pause": 1.0
+      },
+      {
+       "keys": "ret"
+      }
+     ],
+     "note": "Start > Shut Down... > Shut down (S) > Enter: everything reaches the disk before the overlay is read"
+    },
+    {
+     "name": "sd-power",
+     "check": "shutdown",
+     "timeout": 240,
+     "wait": [
+      "^\\[power\\] power off requested by pid \\d+ attempt=\\d+ progress=\\d+ storage=\\w+$",
+      "^\\[storage\\] completion drive=C kind=durable result=0 ",
+      "^\\[power\\] stage=(?:(?:acpi|apm)-off state=quiescent$|acpi-s5-off )"
+     ],
+     "fail": [
+      "^\\[power\\] no qualified soft-off provider",
+      "^\\[power\\] native quiesce failed"
+     ]
+    },
+    {
+     "name": "sd-off",
+     "check": "shutdown",
+     "wait_event": "SHUTDOWN",
+     "timeout": 120
+    }
+   ],
+   "assertions": [
+    {
+     "name": "no-refusal",
+     "check": "started",
+     "from": "installer-start",
+     "to": "end",
+     "max": 0,
+     "pattern": "^\\[win32\\] refuse (?:missing-dll|missing-export|invalid-image) pid=\\d+ ",
+     "note": "no missing DLL, missing export or invalid image during the install (the system surface the lanes added)"
+    }
+   ],
+   "disk": {
+    "check": "copied",
+    "menu_links": false,
+    "installed": {
+     "min_files": 1
+    }
+   },
+   "note": "fx-inst-acceptance, census id nsis-3: started/ui/completed from the serial records (`[win32] start`, the desktop window records, `[win32] exit`), copied from the overlay after shutdown (files added outside TEMP and WINDOWS). The wizard presses Enter on every application window that holds the focus (Files windows opened over the last page close); the regexes follow acc-installshield5/acc-uninstall-win32 and are calibrated by the first QEMU run."
   }
  ]
 }

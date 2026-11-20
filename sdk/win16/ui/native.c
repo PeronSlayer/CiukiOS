@@ -53,6 +53,11 @@ int w16ui_send(struct w16ui *c, const struct w16ui_message *m, WNDPROC procedure
         return 1;
     }
     if (!w16ui_begin(c,&scope,m,target,post)) return 0;
+    if (scope.declined) {   /* win16fix: messages.c prepare(): not deliverable from 16-bit code */
+        w16ui_cancel(c,&scope);
+        if (result) *result = 0;
+        return 1;
+    }
     struct w16ui_call *a = &scope.call;
     intptr_t value;
     if (post) {
@@ -82,6 +87,7 @@ int w16ui_dispatch(struct w16ui *c,const struct w16_msg *m,uint32_t *result) {
     /* A dispatched DDE message was posted: its ACK lParam is packed. */
     c->dde_dispatch=1;int begun=w16ui_begin(c,&scope,&input,target,0);c->dde_dispatch=0;
     if(!begun)return 0;
+    if(scope.declined){w16ui_cancel(c,&scope);if(result)*result=0;return 1;}   /* win16fix */
     struct w16ui_call *a=&scope.call;
     MSG native={a->hwnd,a->message,a->wparam,a->lparam,m->time,{m->point.x,m->point.y}};
     intptr_t value=DispatchMessageA(&native);
@@ -105,6 +111,12 @@ again:
         if (!(flags & 2) && yield) yield(c->opaque); /* PM_NOYIELD */
         *result = 0;
         return 1;
+    }
+    /* win16fix: a Win32-only message (a wheel, a layout or device change broadcast)
+     * is removed and passed over, never a failure of GetMessage/PeekMessage. */
+    if (ret > 0 && !w16ui_deliverable16(msg.message)) {
+        if (peek && !(flags & 1)) PeekMessageA(&msg,msg.hwnd,msg.message,msg.message,1);
+        goto again;
     }
     struct w16ui_call call = {msg.hwnd,msg.message,msg.wParam,msg.lParam};
     struct w16ui_message converted;

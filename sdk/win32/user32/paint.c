@@ -35,6 +35,34 @@ void u32_region_sub(struct u32_region *region, RECT cut) {
   }
   *region = result;
 }
+/* hlmenu2: REGION less CUT when the difference fits in U32_RECTS pieces;
+ * 0 and REGION unchanged otherwise (u32_region_sub would merge the pieces
+ * into their bounding box, a larger area than REGION less CUT). */
+static BOOL region_sub_exact(struct u32_region *region, RECT cut) {
+  struct u32_region result = {0};
+  for (UINT i = 0; i < region->n; i++) {
+    RECT r = region->r[i], x;
+    RECT pieces[5];
+    UINT k = 0;
+    if (!IntersectRect(&x, &r, &cut))
+      pieces[k++] = r;
+    else {
+      pieces[k++] = (RECT){r.left, r.top, r.right, x.top};
+      pieces[k++] = (RECT){r.left, x.bottom, r.right, r.bottom};
+      pieces[k++] = (RECT){r.left, x.top, x.left, x.bottom};
+      pieces[k++] = (RECT){x.right, x.top, r.right, x.bottom};
+    }
+    for (UINT j = 0; j < k; j++) {
+      if (IsRectEmpty(&pieces[j]))
+        continue;
+      if (result.n >= U32_RECTS)
+        return 0;
+      result.r[result.n++] = pieces[j];
+    }
+  }
+  *region = result;
+  return 1;
+}
 void u32_region_add(struct u32_region *r, RECT add) {
   if (IsRectEmpty(&add))
     return;
@@ -139,70 +167,47 @@ void u32_send_ncpaint(HWND h) {
       g->delete_object(U32_PTR(made));
   }
 }
-BOOL W32API InvalidateRect(HWND h, const RECT *rect, BOOL erase) {
-  U32_GUARD;
-  if (!h) {
-    for (UINT i = 0; i < U32_WINDOWS; i++)
-      if (u32_windows[i].handle)
-        InvalidateRect(u32_windows[i].handle, rect, erase);
-    return 1;
-  }
-  struct u32_window *w = u32_window(h);
-  if (!w)
-    return u32_fail(1400);
-  RECT client, r;
-  GetClientRect(h, &client);
-  if (IntersectRect(&r, rect ? rect : &client, &client)) {
-    u32_region_add(&w->update, r);
-    /* Without WS_CLIPCHILDREN the parent paints over its children, which
-     * are invalidated too (classic USER behaviour). */
-    if (!(w->style & WS_CLIPCHILDREN))
-      u32_invalidate_children(w, r, erase);
-  }
-  if (erase)
-    w->erase = U32_ERASE_PENDING;
-  u32_mark();
-  return 1;
-}
-void u32_invalidate_children(struct u32_window *w, RECT r, BOOL erase) {
-  (void)erase; /* children are always erased (round 6, below) */
-  POINT po = u32_origin(w);
-  for (UINT i = 0; i < U32_WINDOWS; i++) {
-    struct u32_window *c = &u32_windows[i];
-    if (!c->handle || c->parent != w->handle || !(c->style & WS_VISIBLE))
-      continue;
-    RECT window, hit;
-    GetWindowRect(c->handle, &window);
-    OffsetRect(&window, -po.x, -po.y);
-    if (!IntersectRect(&hit, &r, &window))
-      continue;
-    /* fx-bc-w32q round 6: the children of an invalidated parent are
-     * invalidated with their frames (Wine 10.0 server/window.c
-     * redraw_window: "if (flags & RDW_INVALIDATE) flags |= RDW_FRAME |
-     * RDW_ERASE" for the children), so they get WM_NCPAINT. */
-    RECT frame_hit = hit; /* in the child's window coordinates */
-    OffsetRect(&frame_hit, -window.left, -window.top);
-    POINT co = u32_origin(c);
-    OffsetRect(&hit, po.x - co.x, po.y - co.y);
-    InvalidateRect(c->handle, &hit, 1);
-    if ((c = u32_window(c->handle)))
-      u32_nc_invalidate(c, &frame_hit);
-  }
-}
-BOOL W32API ValidateRect(HWND h, const RECT *rect) {
-  U32_GUARD;
-  struct u32_window *w = u32_window(h);
-  if (!w)
-    return u32_fail(1400);
+/* ---- hlmenu2: RedrawWindow's invalidation and validation ---------------
+ * Ported from Wine 10.0 server/window.c redraw_window and win32u/dce.c
+ * NtUserRedrawWindow, NtUserInvalidateRect, NtUserValidateRect. One call
+ * first changes the update regions of the window and, recursively, of its
+ * visible children (all of them under RDW_ALLCHILDREN, otherwise only those
+ * of a parent without WS_CLIPCHILDREN, none under RDW_NOCHILDREN or below a
+ * minimized window); a child gets the part of the area that meets its
+ * window rectangle, in its own client coordinates, and an invalidated
+ * child is always erased and gets its frame (RDW_ERASE | RDW_FRAME). Only
+ * then does RDW_UPDATENOW / RDW_ERASENOW paint, once, from the window named
+ * in the call: update_now paints a parent before its children, so a parent
+ * that paints over its children (no WS_CLIPCHILDREN) is painted over by
+ * them, never the other way round. Before this, RDW_ALLCHILDREN ran the
+ * whole RedrawWindow, painting included, on each child before the parent
+ * painted (Half-Life's launcher: InvalidateRect(dialog), then
+ * RedrawWindow(RDW_UPDATENOW | RDW_ALLCHILDREN): the menu buttons were
+ * drawn, then covered by the dialog's background), and handed the parent's
+ * rectangle to the children unconverted. */
+#define RDW_F_INVALIDATE 0x0001
+#define RDW_F_INTERNALPAINT 0x0002
+#define RDW_F_ERASE 0x0004
+#define RDW_F_VALIDATE 0x0008
+#define RDW_F_NOINTERNALPAINT 0x0010
+#define RDW_F_NOERASE 0x0020
+#define RDW_F_NOCHILDREN 0x0040
+#define RDW_F_ALLCHILDREN 0x0080
+#define RDW_F_FRAME 0x0400
+#define RDW_F_NOFRAME 0x0800
+/* The client area of R (client coordinates; the whole client area when R
+ * is null) leaves W's update region; the frame part pending inside the
+ * client area too (client validation never validates the frame). */
+static void validate_own(struct u32_window *w, const RECT *rect) {
   if (rect)
     u32_region_sub(&w->update, *rect);
   else
-    w->update.n = 0; /* client validation never validates the frame */
+    w->update.n = 0;
   if (w->nc_pending) {
     RECT client, whole, valid;
-    GetClientRect(h, &client);
+    GetClientRect(w->handle, &client);
     if (IntersectRect(&valid, rect ? rect : &client, &client)) {
-      GetWindowRect(h, &whole);
+      GetWindowRect(w->handle, &whole);
       POINT origin = u32_origin(w);
       OffsetRect(&valid, origin.x - whole.left, origin.y - whole.top);
       u32_region_sub(&w->nc_update, valid);
@@ -211,37 +216,170 @@ BOOL W32API ValidateRect(HWND h, const RECT *rect) {
   }
   if (!w->update.n)
     w->erase = 0;
+}
+static void redraw_children(HWND h, const RECT *rects, UINT n, BOOL whole, UINT flags, UINT depth);
+/* RECTS: N rectangles in H's client coordinates, or WHOLE for the whole
+ * window. No message is sent here. */
+static void redraw_tree(HWND h, const RECT *rects, UINT n, BOOL whole, UINT flags, UINT depth) {
+  struct u32_window *w = u32_window(h);
+  if (!w || depth > 16)
+    return;
+  RECT client, window;
+  GetClientRect(h, &client);
+  GetWindowRect(h, &window);
+  POINT co = u32_origin(w);
+  UINT count = whole ? 1 : n;
+  if (flags & RDW_F_INVALIDATE) {
+    for (UINT i = 0; i < count; i++) {
+      RECT hit;
+      if (IntersectRect(&hit, whole ? &client : &rects[i], &client))
+        u32_region_add(&w->update, hit);
+      if (flags & RDW_F_FRAME) {
+        if (whole)
+          u32_nc_invalidate(w, 0);
+        else {
+          RECT box = rects[i]; /* window coordinates, cropped there */
+          OffsetRect(&box, co.x - window.left, co.y - window.top);
+          u32_nc_invalidate(w, &box);
+        }
+      }
+    }
+    if (flags & RDW_F_ERASE)
+      w->erase = U32_ERASE_PENDING;
+  } else if (flags & RDW_F_VALIDATE) {
+    for (UINT i = 0; i < count; i++)
+      validate_own(w, whole ? 0 : &rects[i]);
+    /* RDW_NOFRAME validates the requested frame patches too (all of the
+     * frame for the whole window). */
+    if ((flags & RDW_F_NOFRAME) && w->nc_pending) {
+      if (whole) {
+        w->nc_update.n = 0;
+        w->nc_pending = 0;
+      } else {
+        for (UINT i = 0; i < n; i++) {
+          RECT box = rects[i];
+          OffsetRect(&box, co.x - window.left, co.y - window.top);
+          u32_region_sub(&w->nc_update, box);
+        }
+        w->nc_pending = w->nc_update.n != 0;
+      }
+    }
+    if (flags & RDW_F_NOERASE)
+      w->erase = 0;
+  }
+  if (flags & RDW_F_INTERNALPAINT)
+    w->internal_paint = 1;
+  else if (flags & RDW_F_NOINTERNALPAINT)
+    w->internal_paint = 0;
+  /* now process children recursively */
+  if ((flags & RDW_F_NOCHILDREN) || IsIconic(h) ||
+      ((w->style & WS_CLIPCHILDREN) && !(flags & RDW_F_ALLCHILDREN)))
+    return;
+  redraw_children(h, rects, n, whole, flags, depth);
+}
+static void redraw_children(HWND h, const RECT *rects, UINT n, BOOL whole, UINT flags, UINT depth) {
+  struct u32_window *w = u32_window(h);
+  if (!w || depth > 16)
+    return;
+  RECT client;
+  GetClientRect(h, &client);
+  POINT co = u32_origin(w);
+  UINT count = whole ? 1 : n;
+  if (flags & RDW_F_INVALIDATE)
+    flags |= RDW_F_FRAME | RDW_F_ERASE;
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    struct u32_window *c = &u32_windows[i];
+    if (!c->handle || c->parent != h || !(c->style & WS_VISIBLE))
+      continue;
+    RECT box, part[U32_RECTS];
+    UINT k = 0;
+    GetWindowRect(c->handle, &box);
+    OffsetRect(&box, -co.x, -co.y); /* the parent's client coordinates */
+    POINT cco = u32_origin(c);
+    for (UINT j = 0; j < count && k < U32_RECTS; j++) {
+      RECT area, hit;
+      if (!IntersectRect(&area, whole ? &client : &rects[j], &client) || !IntersectRect(&hit, &area, &box))
+        continue;
+      OffsetRect(&hit, co.x - cco.x, co.y - cco.y);
+      part[k++] = hit;
+    }
+    if (k)
+      redraw_tree(c->handle, part, k, 0, flags, depth + 1);
+  }
+}
+/* The rectangles of REGION (client coordinates) into R; 0 and error ERR
+ * when they cannot be read. */
+static BOOL region_rects(HRGN region, RECT *r, UINT *n) {
+  u32_gdi_ensure(); /* fx-bc-w32q: app GDI handles before any DC */
+  if (!u32_gdi || !u32_gdi->region_rects)
+    return u32_fail(120);
+  *n = u32_gdi->region_rects(region, r, U32_RECTS);
+  if (*n > U32_RECTS)
+    return u32_fail(8);
+  return 1;
+}
+BOOL W32API InvalidateRect(HWND h, const RECT *rect, BOOL erase) {
+  U32_GUARD;
+  if (!h) {
+    for (UINT i = 0; i < U32_WINDOWS; i++)
+      if (u32_windows[i].handle)
+        InvalidateRect(u32_windows[i].handle, rect, erase);
+    return 1;
+  }
+  if (!u32_window(h))
+    return u32_fail(1400);
+  /* Wine 10.0 NtUserInvalidateRect: RedrawWindow(RDW_INVALIDATE [| RDW_ERASE]). */
+  redraw_tree(h, rect, rect ? 1 : 0, !rect, RDW_F_INVALIDATE | (erase ? RDW_F_ERASE : 0), 0);
+  u32_mark();
+  return 1;
+}
+/* R (W's client coordinates) in W's visible children, with their frames
+ * and erased, whatever W's WS_CLIPCHILDREN says (the caller decides). */
+void u32_invalidate_children(struct u32_window *w, RECT r, BOOL erase) {
+  (void)erase; /* children are always erased (Wine redraw_window) */
+  redraw_children(w->handle, &r, 1, 0, RDW_F_ALLCHILDREN | RDW_F_INVALIDATE, 0);
+}
+BOOL W32API ValidateRect(HWND h, const RECT *rect) {
+  U32_GUARD;
+  if (!u32_window(h))
+    return u32_fail(1400);
+  /* Wine 10.0 NtUserValidateRect: RedrawWindow(RDW_VALIDATE), which also
+   * validates the children of a parent without WS_CLIPCHILDREN. */
+  redraw_tree(h, rect, rect ? 1 : 0, !rect, RDW_F_VALIDATE, 0);
   u32_mark();
   return 1;
 }
 BOOL W32API InvalidateRgn(HWND h, HRGN region, BOOL erase) {
   U32_GUARD;
-  u32_gdi_ensure(); /* fx-bc-w32q: app GDI handles before any DC */
   if (!region)
     return InvalidateRect(h, 0, erase);
-  if (!u32_gdi || !u32_gdi->region_rects)
-    return u32_fail(120);
+  if (h && !u32_window(h))
+    return u32_fail(1400);
   RECT r[U32_RECTS];
-  UINT n = u32_gdi->region_rects(region, r, U32_RECTS);
-  if (n > U32_RECTS)
-    return u32_fail(8);
-  for (UINT i = 0; i < n; i++)
-    InvalidateRect(h, &r[i], erase);
+  UINT n;
+  if (!region_rects(region, r, &n))
+    return 0;
+  if (!h) {
+    for (UINT i = 0; i < n; i++)
+      InvalidateRect(0, &r[i], erase);
+    return 1;
+  }
+  redraw_tree(h, r, n, 0, RDW_F_INVALIDATE | (erase ? RDW_F_ERASE : 0), 0);
+  u32_mark();
   return 1;
 }
 BOOL W32API ValidateRgn(HWND h, HRGN region) {
   U32_GUARD;
-  u32_gdi_ensure(); /* fx-bc-w32q: app GDI handles before any DC */
   if (!region)
     return ValidateRect(h, 0);
-  if (!u32_gdi || !u32_gdi->region_rects)
-    return u32_fail(120);
   RECT r[U32_RECTS];
-  UINT n = u32_gdi->region_rects(region, r, U32_RECTS);
-  if (n > U32_RECTS)
-    return u32_fail(8);
-  for (UINT i = 0; i < n; i++)
-    ValidateRect(h, &r[i]);
+  UINT n;
+  if (!region_rects(region, r, &n))
+    return 0;
+  if (!u32_window(h))
+    return u32_fail(1400);
+  redraw_tree(h, r, n, 0, RDW_F_VALIDATE, 0);
+  u32_mark();
   return 1;
 }
 BOOL W32API GetUpdateRect(HWND h, RECT *rect, BOOL erase) {
@@ -614,22 +752,38 @@ HDC W32API BeginPaint(HWND h, PAINTSTRUCT *ps) {
   RECT client_area, whole;
   GetClientRect(h, &client_area);
   GetWindowRect(h, &whole);
-  BOOL full = snapshot.n && EqualRect(&ps->rcPaint, &client_area);
+  BOOL full = snapshot.n && EqualRect(&ps->rcPaint, &client_area), again = 0;
   for (struct u32_window *p = u32_window(w->parent); p && snapshot.n; p = u32_window(p->parent)) {
     if ((p->style & WS_CLIPCHILDREN) || !p->update.n)
       continue;
     POINT po = u32_origin(p);
-    for (UINT i = 0; i < snapshot.n; i++) {
+    /* hlmenu2: the ancestor's region changes only when the difference
+     * fits; a region that would collapse to its bounding box would give
+     * back the area of children that already painted, and the ancestor
+     * would paint over them. Then the ancestor keeps its region and this
+     * window stays pending: it paints again after the ancestor (parents
+     * paint before their children), which leaves the same pixels as the
+     * exact difference would. */
+    struct u32_region next = p->update;
+    BOOL fits = 1;
+    for (UINT i = 0; i < snapshot.n && fits; i++) {
       RECT r = snapshot.r[i];
       OffsetRect(&r, child_origin.x - po.x, child_origin.y - po.y);
-      u32_region_sub(&p->update, r);
+      fits = region_sub_exact(&next, r);
     }
-    if (full) {
+    if (fits && full) {
       RECT frame = whole;
       OffsetRect(&frame, -po.x, -po.y);
-      u32_region_sub(&p->update, frame);
+      fits = region_sub_exact(&next, frame);
     }
+    if (fits)
+      p->update = next;
+    else
+      again = 1;
   }
+  if (again)
+    for (UINT i = 0; i < snapshot.n; i++)
+      u32_region_add(&w->update, snapshot.r[i]);
   w->internal_paint = 0;
   /* fx-hlrun: a background still to erase gets WM_ERASEBKGND here; one
    * whose earlier erase (u32_erase_window) was not handled only reports
@@ -640,6 +794,10 @@ HDC W32API BeginPaint(HWND h, PAINTSTRUCT *ps) {
     ps->fErase = !SendMessageA(h, WM_ERASEBKGND, (WPARAM)dc, 0);
   else if (erase == U32_ERASE_DELAYED)
     ps->fErase = 1;
+  /* hlmenu2: a window kept pending for its ancestor (above) is erased
+   * again when it repaints after it. */
+  if (again && (w = u32_window(h)) && w->update.n)
+    w->erase = U32_ERASE_PENDING;
   u32_mark();
   return dc;
 }
@@ -919,6 +1077,22 @@ void u32_erase_window(HWND h) {
   }
   BOOL handled = SendMessageA(h, WM_ERASEBKGND, (WPARAM)dc, 0) != 0;
   ReleaseDC(h, dc);
+  /* area3d round 2: a WM_ERASEBKGND handler that called BeginPaint itself
+   * (MFC programs) painted and validated the window here: it gets no
+   * WM_PAINT for this update, so an owner-drawn control gets no
+   * WM_DRAWITEM. Windows does the same for erase-now; the record says when
+   * it happened (bounded, 48 per process). */
+  if ((w = u32_window(h)) && !w->update.n && region.n) {
+    static UINT records;
+    if (records < 48) {
+      records++;
+      extern int wsprintfA(char *, const char *, ...);
+      char line[120];
+      wsprintfA(line, "[user32] erase-validated hwnd=%u parent=%u handled=%u", U32_PTR(h), U32_PTR(w->parent),
+                (UINT)handled);
+      u32_debug_line(line);
+    }
+  }
   if ((w = u32_window(h)) && !handled && !w->erase && w->update.n)
     w->erase = U32_ERASE_DELAYED;
 }
@@ -1167,76 +1341,29 @@ void u32_child_shown(struct u32_window *w) {
 }
 BOOL W32API RedrawWindow(HWND h, const RECT *r, HRGN region, UINT flags) {
   U32_GUARD;
-  struct u32_window *w = u32_window(h);
-  if (!w)
+  if (!u32_window(h))
     return u32_fail(1400);
-  if (flags & 1) {
-    if (region)
-      InvalidateRgn(h, region, flags & 4);
-    else
-      InvalidateRect(h, r, flags & 4);
-    /* fx-bc-w32q round 6: RDW_FRAME invalidates the frame too (client
-     * coordinates, cropped to the window rectangle). */
-    if ((flags & 0x400 /* RDW_FRAME */) && (w = u32_window(h))) {
-      RECT whole;
-      GetWindowRect(h, &whole);
-      POINT co = u32_origin(w);
-      if (region && u32_gdi && u32_gdi->region_rects) {
-        RECT rr[U32_RECTS];
-        UINT n = u32_gdi->region_rects(region, rr, U32_RECTS);
-        if (n <= U32_RECTS)
-          for (UINT i = 0; i < n; i++) {
-            OffsetRect(&rr[i], co.x - whole.left, co.y - whole.top);
-            u32_nc_invalidate(w, &rr[i]);
-          }
-      } else if (r) {
-        RECT box = *r;
-        OffsetRect(&box, co.x - whole.left, co.y - whole.top);
-        u32_nc_invalidate(w, &box);
-      } else
-        u32_nc_invalidate(w, 0);
-    }
+  /* hlmenu2: Wine 10.0 NtUserRedrawWindow: the whole tree's update
+   * regions first (redraw_tree), then one paint from H. An empty region or
+   * rectangle changes no update region but still paints what is pending. */
+  if (flags & (RDW_F_INVALIDATE | RDW_F_VALIDATE | RDW_F_INTERNALPAINT | RDW_F_NOINTERNALPAINT)) {
+    RECT rects[U32_RECTS];
+    UINT n = 0;
+    BOOL whole = 0;
+    if (region) {
+      if (!region_rects(region, rects, &n))
+        return 0;
+    } else if (r) {
+      rects[0] = *r;
+      if (rects[0].left > rects[0].right) { LONG t = rects[0].left; rects[0].left = rects[0].right; rects[0].right = t; }
+      if (rects[0].top > rects[0].bottom) { LONG t = rects[0].top; rects[0].top = rects[0].bottom; rects[0].bottom = t; }
+      n = !IsRectEmpty(&rects[0]);
+    } else
+      whole = 1;
+    redraw_tree(h, rects, n, whole, flags, 0);
   }
-  if (flags & 8) {
-    if (region)
-      ValidateRgn(h, region);
-    else
-      ValidateRect(h, r);
-    /* RDW_NOFRAME validates only the requested frame patches. */
-    if ((flags & 0x800) && (w = u32_window(h))) {
-      if (!r && !region) {
-        w->nc_update.n = 0;
-        w->nc_pending = 0;
-      } else if (w->nc_pending) {
-        RECT rr[U32_RECTS], whole;
-        UINT n = 0;
-        if (region && u32_gdi && u32_gdi->region_rects)
-          n = u32_gdi->region_rects(region, rr, U32_RECTS);
-        else if (r)
-          rr[n++] = *r;
-        GetWindowRect(h, &whole);
-        POINT co = u32_origin(w);
-        if (n <= U32_RECTS)
-          for (UINT i = 0; i < n; i++) {
-            OffsetRect(&rr[i], co.x - whole.left, co.y - whole.top);
-            u32_region_sub(&w->nc_update, rr[i]);
-          }
-        w->nc_pending = w->nc_update.n != 0;
-      }
-    }
-  }
-  if (!(w = u32_window(h)))
+  if (!u32_window(h))
     return 1;
-  if (flags & 2)
-    w->internal_paint = 1;
-  if (flags & 16)
-    w->internal_paint = 0;
-  if (flags & 32)
-    w->erase = 0;
-  if (flags & 128)
-    for (UINT i = 0; i < U32_WINDOWS; i++)
-      if (u32_windows[i].parent == h)
-        RedrawWindow(u32_windows[i].handle, r, region, flags);
   /* fx-hlrun: RDW_UPDATENOW paints (BeginPaint erases first); RDW_ERASENOW
    * alone erases now and leaves WM_PAINT to the queue (Microsoft
    * RedrawWindow; Wine 10.0 dlls/win32u/dce.c NtUserRedrawWindow). */
