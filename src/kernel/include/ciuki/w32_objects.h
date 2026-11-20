@@ -47,6 +47,15 @@ struct w32_process {
      * lookup or seed, view), in kernel cycles; one "[win32] loader" record. */
     uint32_t ldr_opens, ldr_images, ldr_open_kib;
     uint64_t ldr_open_cycles, ldr_image_cycles;
+    /* fx-dllcache: W32_LDR_HEADERS served by the image cache (hits) or
+     * after reading the file once (misses, miss_kib), their time, and the
+     * images mapped from it (cached_images, relocated: a variant at a
+     * non-preferred base). pending: entries whose headers the process
+     * holds, until its W32_LDR_IMAGE|W32_LDR_CACHED (imagecache.c). */
+    uint32_t ldr_hits, ldr_misses, ldr_miss_kib, ldr_cached_images, ldr_relocated;
+    uint64_t ldr_headers_cycles;
+    struct w32_image_pending { void *entry; uint32_t address, bytes; } ldr_pending[4];
+    uint32_t ldr_pending_next;
     bool start_reported;
     /* f5-19b P6: group ledger reference (members only), the host record (the
      * group's Win16 host only) and the attached flag (a PE child the host
@@ -162,6 +171,17 @@ void w32_process_died(struct process *p);
 /* fx-w32first2: the program's start ended (first frame, first input idle,
  * LAUNCH_IDLE): AppStarting feedback off, start boost off, loader record. */
 void w32_start_finished(struct process *p);
+/* fx-dllcache: the Win32 image cache (imagecache.c). headers: W32_LDR_HEADERS
+ * for a native path; image: W32_LDR_IMAGE|W32_LDR_CACHED; builtin: the
+ * personality's ntdll seed view; trim: the reclaim worker under pressure
+ * (pages released). Negative -ENOSYS: not cacheable, use W32_LDR_OPEN. */
+int w32_image_cache_headers(struct process *p, const char *native, uint32_t *address, uint32_t *bytes,
+                            uint32_t *file_bytes);
+int w32_image_cache_image(struct process *p, uint32_t source, uint32_t bytes, uint32_t *address, uint32_t flags);
+int w32_image_cache_builtin(struct process *p, const char *native, struct w32_image *im, bool *opened);
+void w32_image_cache_process_exit(struct process *p);
+uint32_t w32_image_cache_trim(void);
+uint32_t w32_image_cache_flush(void);
 struct w32_object *w32_object_new(uint32_t type);
 void w32_retain(struct w32_object *o);
 void w32_release(struct w32_object *o);

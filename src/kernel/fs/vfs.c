@@ -3114,6 +3114,27 @@ int vfs_handle_version(struct vfs_table *t,int h,struct vfs_file_version *out) {
     }
     vfs_unlock(v); return e;
 }
+/* f3-51c/fx-dllcache: one counter watch on a version's location (identity
+ * lock held). An existing watch is shared; its sequence is the location's
+ * change generation, so a caller compared it before taking the watch. */
+static int watch_locked(struct vfs *v,struct fat_volume *vol,uint64_t mount,const struct vfs_file_version *version,
+                        struct vfs_version_pin *pin) {
+    int e=0; struct vfs_version_watch *slot=0,*free=0;
+    for (unsigned i=0;i<VFS_VERSION_PINS;i++) {
+        struct vfs_version_watch *w=&v->version_watches[i];
+        if (!w->refs) free=w;
+        else if (w->volume==vol && w->mount==mount && w->parent==version->parent && w->index==version->index) slot=w;
+    }
+    if (!slot) {
+        slot=free;
+        if (!slot || v->next_version_watch==UINT64_MAX) e=-FS_ENOSPC;
+        else *slot=(struct vfs_version_watch){.volume=vol,.mount=mount,.parent=version->parent,.index=version->index,
+            .sequence=version->write_generation,.serial=++v->next_version_watch};
+    }
+    if (!e && slot->refs==UINT32_MAX) e=-FS_ENOSPC;
+    if (!e) { slot->refs++; *pin=(struct vfs_version_pin){v,slot->serial}; }
+    return e;
+}
 int vfs_version_pin(struct vfs_table *t,int h,const struct vfs_file_version *version,struct vfs_version_pin *pin) {
     if (!version || !pin) return -FS_EINVAL;
     *pin=(struct vfs_version_pin){0};
@@ -3133,20 +3154,7 @@ int vfs_version_pin(struct vfs_table *t,int h,const struct vfs_file_version *ver
             d->node->entry.times.write_date!=version->write_date || d->node->entry.times.write_time!=version->write_time ||
             change_generation(v,vol,version->parent,version->index)!=version->write_generation)
             e=-FS_EAGAIN;
-        struct vfs_version_watch *slot=0,*free=0;
-        for (unsigned i=0;i<VFS_VERSION_PINS;i++) {
-            struct vfs_version_watch *w=&v->version_watches[i];
-            if (!w->refs) free=w;
-            else if (w->volume==vol && w->mount==mount && w->parent==version->parent && w->index==version->index) slot=w;
-        }
-        if (!e && !slot) {
-            slot=free;
-            if (!slot || v->next_version_watch==UINT64_MAX) e=-FS_ENOSPC;
-            else *slot=(struct vfs_version_watch){.volume=vol,.mount=mount,.parent=version->parent,.index=version->index,
-                .sequence=version->write_generation,.serial=++v->next_version_watch};
-        }
-        if (!e && slot->refs==UINT32_MAX) e=-FS_ENOSPC;
-        if (!e) { slot->refs++; *pin=(struct vfs_version_pin){v,slot->serial}; }
+        if (!e) e=watch_locked(v,vol,mount,version,pin);
         fs_lock_drop(&v->identity_lock);
     }
     vfs_unlock(v); return e;
@@ -3159,6 +3167,45 @@ void vfs_version_unpin(struct vfs_version_pin *pin) {
         if (w->serial==pin->serial && w->refs) { if (!--w->refs) memset(w,0,sizeof(*w)); break; }
     }
     fs_lock_drop(&v->identity_lock); *pin=(struct vfs_version_pin){0};
+}
+/* fx-dllcache: the content version of a FAT entry the caller resolved (the
+ * px image opens), the same fields as vfs_handle_version. Equal versions
+ * denote the same bytes for this session. */
+void vfs_entry_version(struct vfs *v,struct fat_volume *vol,unsigned drive,const struct fat_entry *e,
+                       struct vfs_file_version *out) {
+    memset(out,0,sizeof(*out));
+    fs_lock_take(&v->identity_lock);
+    out->mount=identity_generation(v,vol);
+    out->write_generation=change_generation(v,vol,e->parent,e->index);
+    fs_lock_drop(&v->identity_lock);
+    out->drive=drive; out->drive_generation=drive<26 ? v->generation[drive] : 0;
+    out->parent=e->parent; out->index=e->index; out->first=e->first; out->size=e->size;
+    out->write_date=e->times.write_date; out->write_time=e->times.write_time;
+}
+/* Still the same bytes without resolving the file again: the volume is
+ * still attached at its drive (no dismount, no media change) and no write,
+ * truncation, rename or unlink touched the location since. A detached
+ * volume is compared, never dereferenced. */
+bool vfs_version_current(struct vfs *v,struct fat_volume *vol,const struct vfs_file_version *version) {
+    if (!v || !vol || !version || version->drive>=26) return false;
+    fs_lock_take(&v->identity_lock);
+    bool live=v->volumes[version->drive]==vol && v->generation[version->drive]==version->drive_generation &&
+        vol->mounted && identity_generation(v,vol)==version->mount &&
+        change_generation(v,vol,version->parent,version->index)==version->write_generation;
+    fs_lock_drop(&v->identity_lock); return live;
+}
+/* A counter watch for a version taken with vfs_entry_version: -FS_EAGAIN
+ * when the location changed meanwhile, -FS_ENOSPC when every watch is used
+ * (the caller then relies on the change floor, which only invalidates more). */
+int vfs_version_watch(struct vfs *v,struct fat_volume *vol,const struct vfs_file_version *version,
+                      struct vfs_version_pin *pin) {
+    if (!v || !vol || !version || !pin) return -FS_EINVAL;
+    *pin=(struct vfs_version_pin){0};
+    fs_lock_take(&v->identity_lock);
+    uint64_t mount=identity_generation(v,vol);
+    int e=mount!=version->mount || change_generation(v,vol,version->parent,version->index)!=version->write_generation ?
+        -FS_EAGAIN : watch_locked(v,vol,mount,version,pin);
+    fs_lock_drop(&v->identity_lock); return e;
 }
 int vfs_handle_times(struct vfs_table *t,int h,uint16_t date,uint16_t time) {
     struct fat_times times={.write_date=date,.write_time=time};

@@ -95,10 +95,32 @@ static int open_file(void *o, const char *path, struct w32_file *f) {
     release(0, copy, n);
     if (status)
         return 0;
-    *f = (struct w32_file){(void *)(uintptr_t)a.address, a.bytes, (void *)(uintptr_t)a.address};
+    *f = (struct w32_file){(void *)(uintptr_t)a.address, a.bytes, (void *)(uintptr_t)a.address, 0};
     return 1;
 }
 static void close_file(void *o, struct w32_file *f) { release(o, f->cookie, f->size); }
+/* fx-dllcache: W32_LDR_HEADERS. Not cacheable (W32_STATUS_NOT_IMPLEMENTED,
+ * or INVALID_PARAMETER from a kernel without the action): the snapshot. */
+static int open_image(void *o, const char *path, struct w32_file *f) {
+    uint32_t n = w32_strlen(path) + 1;
+    if (n > 3 * 259 + 1)
+        return 0;
+    char *copy = alloc(0, n);
+    if (!copy)
+        return 0;
+    w32_copy(copy, path, n);
+    struct ciuki_w32_loader_args a = {.header = header(W32_LOADER, sizeof(a)),
+                                      .action = W32_LDR_HEADERS,
+                                      .path = (uint32_t)(uintptr_t)copy};
+    uint32_t status = (uint32_t)w32_ciuki_call(&a, sizeof(a));
+    release(0, copy, n);
+    if (status == W32_STATUS_NOT_IMPLEMENTED || status == W32_STATUS_INVALID_PARAMETER)
+        return open_file(o, path, f);
+    if (status || !a.address || !a.bytes || a.source < a.bytes)
+        return 0;
+    *f = (struct w32_file){(void *)(uintptr_t)a.address, a.bytes, (void *)(uintptr_t)a.address, a.source};
+    return 1;
+}
 static void *image(void *o, const struct w32_file *f, uint32_t at, int exact, int builtin) {
     (void)o;
     struct ciuki_w32_loader_args a = {.header = header(W32_LOADER, sizeof(a)),
@@ -108,7 +130,8 @@ static void *image(void *o, const struct w32_file *f, uint32_t at, int exact, in
                                       .address = at,
                                       .flags = (exact ? W32_LDR_EXACT : 0) |
                                                ((builtin & 1) ? W32_LDR_BUILTIN : 0) |
-                                               ((builtin & 2) ? W32_LDR_DATAFILE : 0)};
+                                               ((builtin & 2) ? W32_LDR_DATAFILE : 0) |
+                                               (f->file_size ? W32_LDR_CACHED : 0)};
     return w32_ciuki_call(&a, sizeof(a)) ? 0 : (void *)(uintptr_t)a.address;
 }
 static uint32_t tid(void *o) {
@@ -293,4 +316,5 @@ const struct w32_services w32_ciuki_services = {.alloc = alloc,
                                                 .compat_database=compat_database,
                                                 .configure=configure,
                                                 .report=report,
-                                                .process_exit=process_exit};
+                                                .process_exit=process_exit,
+                                                .open_image=open_image};

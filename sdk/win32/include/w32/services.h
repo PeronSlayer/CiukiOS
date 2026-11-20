@@ -11,6 +11,10 @@ struct w32_file {
     const uint8_t *bytes;
     uint32_t size;
     void *cookie;
+    /* fx-dllcache: nonzero for open_image's header-only snapshot: the
+     * image's length (bytes holds its SizeOfHeaders bytes only, which hold
+     * every header w32_pe_parse reads of an image the kernel validated). */
+    uint32_t file_size;
 };
 enum { W32_PROT_READ = 1, W32_PROT_WRITE = 2, W32_PROT_EXEC = 4 };
 /* Private core boundary. The CiukiOS implementation transports versioned
@@ -48,6 +52,10 @@ struct w32_services {
      * DLL_PROCESS_DETACH, after the kernel terminated every other thread of
      * the process. NULL (host fixtures) means never. */
     int (*process_exit)(void *);
+    /* fx-dllcache: open an image to load (a DLL; the EXE keeps open) through
+     * the kernel image cache: its headers only, then image() maps the cached
+     * sections. NULL, or a kernel that cannot cache the file: open. */
+    int (*open_image)(void *, const char *, struct w32_file *);
 };
 extern const struct w32_services w32_ciuki_services;
 extern const struct w32_services w32_ciuki_services_stub; /* part A compatibility */
