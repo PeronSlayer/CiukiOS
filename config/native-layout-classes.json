@@ -3393,6 +3393,7 @@
          ["4663f437814dbcb1fcc0e9e74fc8ab90680b5906904a561b32a86a61e1a9fe95", [2831]],
          ["4670075a9cab90f1c610f514655ecc61fb5be06f7c14ed2ccb6c907e5f939e49", [4167]],
          ["4748ff39d4f286afef25630277bb338da21f24652228d096913d4f404f8bb142", [3921]],
+         ["47506bdb4bc6ac1fe1beab6f77e0f870eed4040753f79b0b796111850f08fbd5", [1054]],
          ["47808f14cc2dc5aca321622fdcf2523cd8dd612bcc4dad990c8e86aa389ee992", [2675]],
          ["47be86b3b29f66786b98d64b5355fc53ab91ae2be1e749fc193d4cc5ccad57c6", [4204]],
          ["48c7a7eb3d89589ab4d4dcffed9d30bc97cf3dd47d2feb58e6948afad5095702", [31]],
@@ -3472,6 +3473,7 @@
          ["7e2d6022bb3d0220f1c71f9ab8454ed171018b7a966fdf49a6a143905eb6fee6", [405]],
          ["7ecb4ab7fa95d20298d83918d912853013c925291c9a1683b98e6bfc2d4513aa", [1385]],
          ["7f298b29a078700ab8105e66837882a0c3817eab379d6abb233120d44c959d72", [119]],
+         ["7f31109218669e2c86e25e41d6e846c64f997f4a5868badc6bf8295364912145", [1078]],
          ["7f46ed4228872157ba4fd907cf2418e90970d8f1ab7bb623ca8ae257a4808813", [3869]],
          ["7f7492da22ee2249c06bfbef92ab396e199b718440bdadd11f69341cbc6876b6", [1627]],
          ["7f7e343ca84399d9426117eb8bfedc535da646b4a8b9c1cdcc92d6d23d7f0967", [1998]],
@@ -3519,6 +3521,7 @@
          ["9c3463ad86251ac108bd963398d718d3ab1c2354400f6c32ea7c485580e5799e", [1072]],
          ["9ce0a386a57e9a096205c608efcbde7ff5671b49acd435a92d310cc1a080faaa", [1006]],
          ["9d88ddfe01c73e499a396231bc2899451769dc72b71bf3103fe1bb25c5925543", [53]],
+         ["9db14ef4f8f179c09994dcaeb936ce36613fdac93f57b61c8492479814a8bdec", [1061]],
          ["9ff03c8b70b52e97d99bd0d0c463887ac1a30d1fd7096197147ce833bacabe0f", [3328]],
          ["a040f100cdd174f6ad82cd26544213f4122b748879fbb8e6a9de2793c4e44386", [2718]],
          ["a05c3e5ffd46f481a86fc62909d471ac6f5321800e16d015667b1caf19cda363", [224]],
@@ -3543,6 +3546,7 @@
          ["a95baae5538df0ecd96e53d770c26eee2ca6b06effa947ccdb5087ce119acd1f", [1007]],
          ["a9aee5aa53078c1fd7d48c66a2ac7f7f38f9285168db79100190344705863834", [4185]],
          ["aa2e67220f48421299a4b86640871c0b16418386b169029aeb216bca8b52ad77", [4251]],
+         ["aa412364f69894249e1007c65ac7f8c3be5796e8a74961adb2de1564db3f4ffb", [1104]],
          ["aa9f7ee92041b83ec497eded75412920e9ac5e3517e1f27a956d5543c97275fa", [103]],
          ["ab09f28b23f533d6cf3b6ef04d3f65b1cc2243b7907baafec94654a845ad6897", [2221]],
          ["ab3bbb286793fd3e43cd5c96e584dfca5db82aa0ea8b5db9bf48c1862142b38e", [1702]],
@@ -3623,6 +3627,7 @@
          ["d9bf22691f068c7d92d28a1777a0b24fd2e7cc85187dbddd08a69f2f9c7e213c", [1265]],
          ["da69e17a5c23e02ba0c70262d70d899b819f122ae48163777b1d6fffd6c2e21b", [161]],
          ["dac26543c053b694ad9268a08bc08d9452d2fbb6eda4d6e4d525957d1eb8de66", [63]],
+         ["daee4b3f2fcb5406ec10290ee2be209e7ecb8bf8acdc343cec80829197b2d16d", [1085]],
          ["db93e125cb6cb4a8e2db227ed6cc2fd4fdaba6e4b28a01d2528715d73b43b69f", [993]],
          ["db986f683d0f0c20571a03d3c6bb30f28d84adf0c4e1f803be3385ce38b75739", [826]],
          ["dc25234b60dd7a69b6510752cea71a277b3b07a4b45512171a1f146417e604af", [4035]],
@@ -3786,6 +3791,7 @@
          ["1322d505ec8ea5089ada2ed2380458883d7373ebba5265eeda6c6682408fb8a1", [117]],
          ["138e32e38a431b397c5611eb3f6bb0e4e89f7bd181a2cc5e5b03f1ee7fc83b1a", [2237]],
          ["13e1cb520251c861324ac579ffb0de422613e2cf53d0f24738169c1ccac496b7", [113]],
+         ["13f161c8d8eede0b5be3e48648c997d3b316c20d3da726d2c72392ea2ceb61a4", [1131]],
          ["144614f67b441fbe86e9e7f9a1f911274d41ee18d14ab2bfd6ff1ac444c7b335", [2460]],
          ["14ca911ed3c2bd5f72a3207693ba7b94f5907d7f01c74e789fcae94edf69b379", [3141]],
          ["1575b2223402016ed69e048c1cdbf323610db876d366234e035f8d99b9d3b73f", [106]],
@@ -3839,6 +3845,7 @@
          ["4b694606cfc13b5a01276c622d90838dbd12e6c6c40c0630246d62fc02248ec8", [1955]],
          ["4ca9dd946bf5ab8611686d24216f91b30d9258c1d0ae923f046042d23a0f9834", [710]],
          ["4d7b0cfa6fb25e6bec35e4fe95ad850ecc6af1a737882c02b7f2531b66209f02", [1892]],
+         ["4e24dff63fcdd7ec065019868fcd7ebcc76c5eed217aa47eaab1680dfff29058", [1125]],
          ["4e2f67f28a121affd204dd56e897c37ea228e31cf634a727990bc3585d3f6119", [3023]],
          ["4f0be6e0b3cd428fad27d6657cc3f8e15566e1667c8652f31a7d636603dee873", [277]],
          ["50ef100c70a683b142c4f1bb1560bacc4ce989db887eb49d0b9fda27ac2097ec", [2501]],
@@ -3897,6 +3904,7 @@
          ["76395b926a75ca3d2eccd745bab35cd6adf363a7d354f2107982fb02fe2c4861", [480]],
          ["77283510704c33ece7c6b43a5876ef64749e62d843c08158a007da25d32946ff", [2339]],
          ["77a0748217efa329e8c2c02836f54c7912af112431de4fb6a0b06b6468d964fc", [991]],
+         ["796337b9c9f77292c2f8f934b5bb73522cc23f9f5ef6d6171bb26cbccc735dc1", [1177]],
          ["7a9f7f2f8ac74a7e62fdc37b8b8603af3ef9374279a57d63b633af424b45c26e", [1065]],
          ["7aba90946c73098450d5db3d89d3bf5a351cfca0e0e4ab0c5d7a4a04d1fa96d1", [3515]],
          ["7d96b899d14bf0044ad455dad37f31a5f9b9733fc719b11eee70a915594c2f53", [111]],
@@ -3941,6 +3949,7 @@
          ["a8da67b27601025feba34942cbfc5622bf99814cde694189a2f419968b7f66d7", [2183]],
          ["aa0a280ef9fe26b9cc47c1cc7a4a044e35fa4c1fdd8499777719dd36689eba99", [1779]],
          ["aa67a65cd197060537c2ff07f1905ef40d9772b9e5ed56e8407bd47b8fdc88df", [220]],
+         ["abca17788f0117f44c904f11a99c173126ecf068f21d4b30bc98fce44d05fbd4", [1119]],
          ["ac48c8f7e63ab7754a20447e857e9bb0855705c49172f26b54c1d79d3f5d44dd", [2129]],
          ["ac5223c2fb9a4d53651c7705989defca5c7bcca4023c8393249989b0a99ba6da", [3270]],
          ["ac65ce4388f1e5621555f1cd641e5212950a964c4a64f20b2e5def197ea4c9bf", [1510]],
@@ -3964,6 +3973,7 @@
          ["bc391df5a4811c3ff1e3e31aa450770f65c7f7c7f1da9f9438a9a70a32e134f8", [1596]],
          ["bc941f83a150666fb541eb22bba1ea3c95121cc2db393ac2ad1911faf85831e5", [2869]],
          ["bcb66acd03157564776b24d5abfbfb243b721855c91ed44668a4d807cefbcd1e", [2496]],
+         ["bcfff7d6e1426aaefd47c67a4613fa391ad3f943d8c1b0241fa0532db183105c", [1142]],
          ["bd636a019dce1680cf580f33cf04ef85f6fce29d792a49e852d2748df8d88963", [110]],
          ["bdc9670c70c2f57988c8003076dfb6daa92b69654ddd983beee8336a147bcf41", [816]],
          ["bf9ec3e24394a4071ccfaacd2ea45a653cf91d9e733d1ea36c6d35d50bf606c3", [1258]],
@@ -3989,6 +3999,7 @@
          ["d84ad39fc9766959e7c74f1c15017710a8d88e454caa9c5689e2755a57380ca7", [2476]],
          ["d9942a305b0a394141659d01602e825d3106721bd3bf5efae69896e2aafbeb7f", [2978]],
          ["dbc1028556f01b349c871ddde9c19c4a29d3a2e29e2e502b73baef250ee3a3db", [179]],
+         ["dbc15d9940cf51d1167a292ce341e4fb93920291ab0391f10ee5140893a85bd7", [1136]],
          ["de6bd04b657db58641f8fa6100a93a495d2f51ac1cf08231670a168d515708d3", [741]],
          ["df613b2f6054621abd3b0ea4397076b5b0d482809976cfdb2df906980d27c934", [815]],
          ["e00ffb49e3432c447d353c90bf3db93ece28d0498560fc7429445c933a3f2afd", [2876]],
@@ -4010,6 +4021,7 @@
          ["edffb8726f99537a3c771480833a3c5019bab66105e6eebf8937cbdd2d9a3486", [448]],
          ["ee06f5c383b447028c34ba9131b6dcafb8eaed37880fe504261b95bedfe9c9b8", [562]],
          ["eebb529636edb89bc2c3016a0f662a46c05c6b1070aa46c8b1210720b06d67ec", [2943]],
+         ["ef62d508c9db2a2af1c43efcdda3afd728c0b5803655f3a92e9a2763c5f83e3d", [1055]],
          ["eff200bab07d9a8df49c30c4ae475d46df41a00015e32dfdd680f11522bc5f49", [652]],
          ["f10e7301f66cbf4835988a7ec5d93017084f18fbce1693a575a4bf9a811ca0f1", [817]],
          ["f183e8c1608ccc38f1f43575964a7a55d6bb5bdf0d5bf749d14acf1c4a9fc142", [1418]],
@@ -4764,6 +4776,7 @@
          ["0ed2f311072245ac8fb828896967a8c19778747044227e986284a3f235716b5b", [1129]],
          ["0f390829d0a6dfddde228ee37616bbdd41a7b43b66ebbe6a214fde137ddeeeed", [1139]],
          ["12378b200ccb0001cf4946b84de2c1e00509c209ba72627c1c37e1ab0f2d1c22", [1038]],
+         ["14d4a036cab0c60422fe36a05d8c653151b605d6185d9ba5f496d7b6a6cbcd56", [1389]],
          ["159ec9a7afa272c4db8e95aec68830896a17c30fd88a0254464eaaeb3ea582d0", [566]],
          ["15ff111363dde9d5a03bf1e9fdf9ee5b30050c528d1c018ed232af2b74e71b9b", [1132]],
          ["164b784cff5542cd5699743a541a87454905fb2b072b5050b5d85ccc12cb4973", [303]],
@@ -4829,11 +4842,13 @@
          ["46cb557d0ffa958c116ebcffbc404018986eb8056036737f75a2826a69564bac", [1172]],
          ["47d4c2c2dcba18be8fd6b1bedf19c934412368318c89a60b301d88920d5018c6", [1092]],
          ["485e65c050e7612cab8a3a12f3b5dc05227410e4b48cd5097b7ab3458ffbf40f", [1044]],
+         ["4860e8c9731218356c8d11db8fe187e7acdd5a0335bdaf2c6393b61a47daf78c", [1398]],
          ["49ff0988ee9cd6a8d3fc10f6daf0671903ec66facfa96255d6c458482bf125e0", [856]],
          ["4a10a12a3f674ed7ab7b3269e043453b0619aaddcc010810f1864e364633a7c6", [1231]],
          ["4bd367a2a12bc65a3a99605c69d984fb7652c34a78a3f00461e0487338d971d2", [1193]],
          ["4c4f002aa344e3273be6b66666498dc767d77052a8acf1f3a8b1a6d86d2ccd06", [1205]],
          ["4caebcb0172c1ad07443cdd3df6888de637e5c30788064407a9e566b30cafd52", [1090]],
+         ["50298be902444dc76b3ffdd1ff69089609fc85cd7e558405da3b97ed6a12681c", [1390]],
          ["502f7265424594f96e68bfe41b78b6cbc33878521f97b6925e430c1072359b83", [1042]],
          ["503df90334b8f7c8951f3f8ae7f5989a59b4094cbfec360f6346cb3499218beb", [1062]],
          ["519eeaaa132eb49b3e54f64b01bdbb36fc4c3ba38c76bde4a0106b385e392da9", [1137]],
@@ -4905,6 +4920,7 @@
          ["850bffa355ae59c063cef2d11bbe7848c0a3fca016559195d3d05974a1d7e061", [1043]],
          ["857e840960fa09b7bf32ae50fa81ea75e852360ccb6e3cada1d78b2ab7e74afa", [1040]],
          ["86ae462adca62d903aa314b1ca7f120dec5de2d071089fd20e546d4a7e3c48a0", [534]],
+         ["896519da859ec2db6a023e3940648bda6a02b141409aebd17720ce970a666620", [1397]],
          ["898ec45e0574ab2daa7e0110e51c40923c789fcdbe39f66ed8b39fb8901e1535", [1107]],
          ["8af8a4a0833e9b0dea44f1354c5c337b20ec80a5453f4e29b109581cd34a1c8e", [797]],
          ["8bf6b1fc705792ad2d52fa41c42d5f70e303f8826950fe99baeb5f53a0c36fef", [865]],
@@ -4931,6 +4947,7 @@
          ["9e14bc1934977642aee35ba5157df52c641172144f392214699c6debe8d40130", [642]],
          ["a190dc1f89c7d35fff1f479700d97e993a2326bd4d5bc126c574e427713f3e72", [1030]],
          ["a24774c1e8fde10463a5705adfe9b612438ea64e60caeb055f8a4bcbe9c0695c", [1147]],
+         ["a333a84b6c4bda8ecdfd39f72ef80d5d77ea0f5eec7596fc059a3c520ecc1607", [1396]],
          ["a4ce2ba614f10adbe9fd4238ac6502d593bcc33a9fe6a37f6dc14d01caaf65b1", [1222]],
          ["a526f53ddeb5a45ba608cf4463cb24a281c772db50d6227b9f09404045cca73b", [275]],
          ["a52da806ac147b6d4c68296afc17cdf1769e81c67f307043ed4e213d6605bd02", [940]],
@@ -4958,6 +4975,7 @@
          ["b96aba127183e4785b045558443e694c730ba2f224e82fe4a3fcff60c73f15cb", [1039]],
          ["ba9f1b859bde98a03e288cb0f4f15480e561488e2b9f85128c6e9d6fae3f4ab1", [1230]],
          ["bb2c158a7b29b2352d0fae3cae7652f4db19ab80260a50e90e98c351db46d4fc", [1121]],
+         ["bb65af7987badb7ebb49fec1b354a90d6a9de94b47f2ea4cdc1adfeacb25f03e", [1393]],
          ["bc62352bcd3be3e961377b8ad71e19a7afa84b9d8bd4d37e83262b2d0a4ba4de", [1100]],
          ["bd2461821002acd2cca4edc086873fc30b19170f903e6ac9298111b32d08e357", [1001]],
          ["bd4300cab7a2c70c279bfdc29eccc4a0e9b17143c69331c96e791500d2c61b98", [986]],
@@ -4993,6 +5011,7 @@
          ["cb9f7f46d1ed31c051c66bf36940cabe0255bded4cc60ef8a09c5714ed157e3c", [978]],
          ["ccae6c4679c9efedcdb3daa898a8950bdd5b9c329f00905b495a7a1a103d158b", [1123]],
          ["cdd12692060b02590e489da79f569ff48f6dadc7661da9d613a9fd975203b04e", [814]],
+         ["d0c03bdd444803c6435275907e12432862d537e1aa063ddac020749b7a304919", [1391]],
          ["d0e6722207019a1cf204de897ceb0fb4c31bb30cf145db66b2cf285256218cf1", [779]],
          ["d18578c3ed38eb4967d3829527e27e4898feda648d488bed68cbb39e4ef50ece", [1056]],
          ["d1dd4532d13c1e1470214f3c32747526eb6ee3dd11e6741d1203fc358f72782e", [588]],
@@ -5053,6 +5072,7 @@
          ["fd78935064ca6e0e16c17687879a7e4c7a13c88d1b3d24ea9d10a7d19b37abed", [599]],
          ["fd8400bba16a8476f217694640e0736a67a607a41c5eed093f9eeb04c2e7ae1a", [583]],
          ["fef0d3c42e95b0413e5d5276bac2df1ab4f6e2df9c91ab780d4df6a606d25465", [872]],
+         ["ffb16e54b5e3359dbd657377fdd46586b25d3752539042afa1da324813613bc2", [1392]],
          ["ffd775747f283d86923918415781e8281052eab54b207b31f6a72bb21c27d75e", [1262]],
          ["ffd9691bc93b16f7fc935f86464c7372008ca88d826b5e343c9887cbd2e615b4", [829]]
        ]},
@@ -5074,6 +5094,8 @@
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["16a9c582b3a6d2c044ea105e6c2388963598c1633ad65d64a09eaaa4e7a0f78e", [1374]],
          ["21edbb1f1b636257eaba91713a2fd36ea31c04e363c82756ec0bf909a3e0283a", [612]],
+         ["2fbc96da0e9df5eea6831e89137414296be1c90172d1890e8e1d38aaa713dad0", [1395]],
+         ["340ecf4a2d1d58b0ded82d229a405df9f968372422a5502e9ee526e3fdc0fc5d", [1394]],
          ["51ff2c8addfe66a6c5407e81baf03392bc42de9e8293ad9b7f5195fa268a8971", [1355]],
          ["80fa319890e17935f0b8bba7d84fa89c9488bfb232162605bc1fe7affa2e8aaf", [1378]],
          ["ddb242db2f5fbae889a78b278af13da0bdb39ceae08a6004ef77d61909b30c85", [1356]]
@@ -6610,10 +6632,12 @@
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["0b96b6948151e9eb17ff0db3f9accc23684c3f53a08afb87a4a777a1bc13b8b1", [578]],
          ["26798e895da9d1d930bbf9dcbb94361c798db67aa667c87b574de308c3d9ca46", [572]],
+         ["81f4ba585de8219fc7ee15755d44740515b91a2dc2f28df2e94b4d78de492906", [84]],
          ["8826cf2bccaff0516e74214e882645df74314335eb54102d6b9e8400d2f3132b", [585]],
          ["b0f74dca70f36322d419f13efc11d4d5a7c74cb955d2527fbd7c04de7e62f8b4", [575]],
          ["c99617bb785d025ab040e656da81ebbb93e2a6282346b56f405768b3e3bb7943", [581]],
-         ["e2a20dbd5f3b660c2939df36ecfd9686b7d9df6990e66a25c3679719233ceb28", [570]]
+         ["e2a20dbd5f3b660c2939df36ecfd9686b7d9df6990e66a25c3679719233ceb28", [570]],
+         ["ee5fee49f7dcab89551cfd67faa3acee6b6e7c49c9bf4354095dd16ee0f73119", [86]]
        ]}
     ],
     "apps/desktop/quickview.h": [
@@ -10642,6 +10666,10 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Property-sheet notification comment uses desktop vocabulary, not a physical pathname.", "hits": [
          ["9d1b67ee9194cd4ff11b110de641dac8e685a8fc4c7ea3457a9465e80af88ea0", [1071]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["564a578cbd44b80c5d10718f4d49459883403722e5a8e74d7e4330a5c60077d4", [748]]
        ]}
     ],
     "apps/libdeskui/clipboard.h": [
@@ -22209,7 +22237,8 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["277dcf8a8efc67e653d352f1c9c35b667d27929cd0a9beb0ec7e4902ae06fef5", [520]],
-         ["a37309fafe9133eb0b5abada510060b018f7264cf145a0ad4d3abaa67d41af03", [158]]
+         ["a37309fafe9133eb0b5abada510060b018f7264cf145a0ad4d3abaa67d41af03", [158]],
+         ["f68ddde5d730446af6b4892a194127d6d498fee09c31f5e9bf8c5d4387686f78", [269]]
        ]}
     ],
     "sdk/win32/user32/dialog.c": [
@@ -24579,11 +24608,18 @@
          ["dba576b89a719bcd220adde6c8d705b276afa054ee53599138ed4970f10d844e", [2]]
        ]}
     ],
+    "src/kernel/drivers/video/mach64/mesa_drm.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["1b94ed90c31cc1583c7268ae0e9a9903af75da7fdc2affd0141481f0c909892e", [40]]
+       ]}
+    ],
     "src/kernel/drivers/video/mach64/mesa_platform.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [14]],
-         ["8d633357591c7ccab5a68a546402865b77f4627f1424a0c0bff37c03c7455a60", [4]]
+         ["8d633357591c7ccab5a68a546402865b77f4627f1424a0c0bff37c03c7455a60", [4]],
+         ["a713c597c3fbb4406317bd7d6383e053f13ea0b069f09e152b32cd08587f5450", [157]]
        ]}
     ],
     "src/kernel/drivers/video/matrox/driver.c": [
@@ -24732,6 +24768,7 @@
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
          ["5243973a8261e650444545bdfabb34e7702b0e11166f07a5830247013f515fbb", [24]],
+         ["7557da4b41d379da909df0f8939dc42d47d184ad041355ceab223db054fb14ac", [258]],
          ["ceefc2fe6b6f4a3649adc117432b9c582442b007fb9c9f0cb3db8dbe6d44fcf7", [11]]
        ]}
     ],
@@ -24795,6 +24832,12 @@
          ["2072aaf8763fb355f87d3f61eab1fb1d63a75d37eb6f5de9003f7e67335b8ef4", [263]]
        ]}
     ],
+    "src/kernel/drivers/video/radeon2d/mesa_owner.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["0a4581808465ce8b01c6b38885b67cfdae3cb6f75b1d24238ea5faa9748920a0", [32]]
+       ]}
+    ],
     "src/kernel/drivers/video/radeon2d/mesa_platform.c": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Lexical component/API vocabulary (desktop, command, music), not a physical location; retain algorithm and inspect callers.", "hits": [
@@ -24805,6 +24848,10 @@
        "reason": "Native consumer/backing/allocation migrates through folder IDs; any listed Programs or personal/shared ambiguity is a dry-run blocker, never overwrite.", "hits": [
          ["c816cf81785ce8fbbf59d4a7ba01580408c221ba62d152f69be593594b10e5a7", [309]],
          ["ccb094797d0926364767bb7f9af10f5096d799aa40df611df605dec1afa6f7d7", [9]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["78cc69bc3d84dc0cd2455114f65038ca9f91f625a70d3aac624cfbbc03f915a8", [287]]
        ]}
     ],
     "src/kernel/drivers/video/radeon2d/radeon3d_owner.c": [
@@ -24831,6 +24878,12 @@
          ["54d084d923ef2fc0da67759a563452baf677974e479a30277be5657f1cc67b17", [155]]
        ]}
     ],
+    "src/kernel/drivers/video/rage128/mesa_drm.h": [
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["098e89a5bc05653c9990c1bcaaadc5ebe53201108cc75c86035ac91bfedb09b2", [45]]
+       ]}
+    ],
     "src/kernel/drivers/video/rage128/mesa_drm_port.h": [
       {"action": "reference", "folders": ["SYSTEM"],
        "reason": "Reviewed lexical command/rendering/desktop IPC vocabulary; no installed filesystem location or relocation authority.", "hits": [
@@ -24845,6 +24898,10 @@
       {"action": "view", "folders": ["FIRMWARE"],
        "reason": "Pinned legacy firmware consumer needs the committed System compatibility view after native activation.", "hits": [
          ["41c4bbaef64bde9194874a5d07f5a3a5ca7f024081dab87036f9b76a92fb18d9", [247]]
+       ]},
+      {"action": "reference", "folders": ["SYSTEM"],
+       "reason": "Incidental source include, type/API name, diagnostic, UI text or explanatory comment; no fixed installed-path operation. Reviewed in its caller context.", "hits": [
+         ["571a3896fe852eb3e9ea5315f405d07beb1d8bf88714aa8ce2e1fa62c04ff10b", [186]]
        ]}
     ],
     "src/kernel/drivers/video/rage128/rage3d.h": [
