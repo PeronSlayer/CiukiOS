@@ -8,7 +8,7 @@
 #define W16_HOST_EXPORTS 2048u
 #define W16_FLAT_THUNKS 8u
 #define W16_MAPLS_MAX 64u
-#define W16_CALL16_BYTES 128u
+#define W16_CALL16_BYTES 512u
 #define W16_NATIVE_LIBRARIES 64u
 #define W16_NATIVE_PROCS 256u
 struct w16_host;
@@ -148,11 +148,21 @@ struct w16_host {
  * pointer into the block (FT_Thunk), passed as a 16:16 pointer to its copy
  * on the 16-bit stack. eax..edi are loaded for the callee; eax, ecx, edx
  * and popped (argument bytes the callee removed) come back. copy_back
- * returns the block from the 16-bit stack after the call (FT_Thunk). */
+ * returns the block from the 16-bit stack after the call (FT_Thunk).
+ * fx-followups1 (Wine 10.0 krnl386.exe16/thunk.c Common32ThkLS and
+ * OT_32ThkLSF, which clean the caller's frame from the 16-bit EBX and ESP):
+ * ebx and esp come back as well, esp being the callee's SP (an offset in
+ * its stack segment) when it returned, so esp - the block's SP is popped.
+ * W16_CALL_LONG_RETURN: the callee returns with a 0x66 far return (the
+ * "8 byte return address for use with 0x66 lret" of Common32ThkLS): the
+ * host pushes a 32-bit offset and a 32-bit selector slot instead of the
+ * 16-bit far pair. */
+#define W16_CALL_LONG_RETURN 1u
 struct w16_call16 {
     uint32_t target, args, bytes, map;
     uint32_t eax, ebx, ecx, edx, esi, edi;
     uint32_t popped, copy_back;
+    uint32_t esp, flags;
 };
 uint32_t w16_host_call16(struct w16_host *, struct w16_call16 *);
 uint32_t w16_host_map_ls(struct w16_host *, uint32_t);

@@ -361,6 +361,7 @@ class Kernel32Files(unittest.TestCase):
         result=subprocess.run([program],capture_output=True,text=True,timeout=60,
             env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:detect_stack_use_after_return=0'))
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS kernel32 fx-followups1 Common32ThkLS OT_32ThkLSF:',result.stdout)
         self.assertIn('PASS kernel32 w32r4 Windows 9x internals:',result.stdout)
 
     def test_fx_cdclose_thread_exit_outside_loader_lock(self):

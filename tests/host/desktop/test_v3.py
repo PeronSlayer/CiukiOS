@@ -32,6 +32,7 @@ class DesktopV3Tests(unittest.TestCase):
         result = subprocess.run([str(binary), str(portrait), str(out)], env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS fx-ddraw8 LEASE_EVENT', result.stdout)
+        self.assertIn('PASS fx-followups1 Win32 tooltips fade in on show', result.stdout)
         (ROOT / 'build/codex/f5-09-v3.log').write_text(result.stdout + result.stderr)
         record = {}
         for theme in ('ciuki-blue', 'platinum'):

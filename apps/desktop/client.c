@@ -328,6 +328,7 @@ void desk_drop_client(struct desktop *d, int i)
     /* fx-deskmotion: a closing window zooms to its centre (a sheet rolls back up). */
     if (c->window && !popup) desk_animate_close(d,i);
     if (popup && d->routed_popup==id) d->routed_popup=0;
+    if (c->window) desk_tip_out(d,i);   /* fx-followups1: a tooltip fades out */
     if (c->window) desk_damage_add(&d->damage, desk_outer(c), d->width, d->height);
     /* f2-95: a closing program (an installer) may have added shortcuts. */
     if (c->window && !c->internal) d->v3_links_force|=DESK_LINKS_SCAN;
@@ -1038,6 +1039,87 @@ void desk_animation_tick(struct desktop *d)
     animation_damage_all(d);
     d->animation.step++;
 }
+
+/* fx-followups1: tooltip fades (docs/design/window-animations.md section 8).
+ * A window flagged DESK_V3_TIP (a libdeskui tooltip pop-up, or a Win32
+ * tooltips_class32 window without TTS_NOFADE) fades in over SH_TIP_FADE_NS
+ * in SH_TIP_FADE_STEPS steps and out over SH_TIP_OUT_NS in SH_TIP_OUT_STEPS,
+ * one step a refresh, under the shell tooltip's switch (Effects > "Animate
+ * windows, menus and lists", never in Safe Mode). The blend is the
+ * compositor's (a tooltip is a few thousand pixels: microseconds of CPU,
+ * unlike a window); this file keeps the clocks. Fading out keeps the pixels
+ * the tooltip showed, taken from the RAM frame when it goes (hidden or
+ * closed), and blends them away over the new screen. */
+#define DESK_TIP_GHOST_PX (256u*1024u)
+void desk_tip_in(struct desktop *d, int i)
+{
+    struct desk_client *c=&d->clients[i];
+    c->tip_in_ns=0; c->tip_step=0;
+    if (!c->window || c->internal || !(c->v3_style&DESK_V3_TIP) || !desk_tooltip_fades(d)) return;
+    c->tip_in_ns=d->now_ns; c->tip_step=0;
+}
+void desk_tip_ghost_box(struct desktop *d, struct desk_box box)
+{
+    struct desk_box screen={0,0,(int32_t)d->width,(int32_t)d->height}, b;
+    if (!d->pixels || !desk_tooltip_fades(d) || !desk_intersect(box,screen,&b) ||
+        (uint64_t)b.w*(uint64_t)b.h>DESK_TIP_GHOST_PX) return;
+    unsigned slot=0;
+    for (unsigned k=0;k<DESK_TIP_GHOSTS;k++) {
+        if (!d->tip_ghost[k].pixels) { slot=k; break; }
+        if (d->tip_ghost[k].start_ns<d->tip_ghost[slot].start_ns) slot=k;
+    }
+    struct desk_tip_ghost *g=&d->tip_ghost[slot];
+    if (g->pixels) { desk_damage_add(&d->damage,g->box,d->width,d->height); free(g->pixels); g->pixels=NULL; }
+    uint32_t *copy=malloc((size_t)b.w*(size_t)b.h*4u);
+    if (!copy) return;
+    for (int y=0;y<b.h;y++) memcpy(copy+(size_t)y*(size_t)b.w,d->pixels+(size_t)(b.y+y)*d->width+(size_t)b.x,(size_t)b.w*4u);
+    g->box=b; g->pixels=copy; g->start_ns=d->now_ns; g->step=0;
+}
+void desk_tip_out(struct desktop *d, int i)
+{
+    struct desk_client *c=&d->clients[i];
+    c->tip_in_ns=0;
+    if (!c->window || c->internal || c->minimized || !(c->v3_style&DESK_V3_TIP)) return;
+    desk_tip_ghost_box(d,desk_outer(c));
+}
+void desk_tip_tick(struct desktop *d)
+{
+    for (int i=0;i<DESK_CLIENTS;i++) {
+        struct desk_client *c=&d->clients[i];
+        if (!c->tip_in_ns) continue;
+        unsigned step=desk_tip_in_step(d,c->tip_in_ns);
+        if (step!=c->tip_step) { c->tip_step=step; if (c->window) desk_damage_add(&d->damage,desk_outer(c),d->width,d->height); }
+        if (step>=SH_TIP_FADE_STEPS) c->tip_in_ns=0;   /* the damage above composes it opaque */
+    }
+    for (unsigned k=0;k<DESK_TIP_GHOSTS;k++) {
+        struct desk_tip_ghost *g=&d->tip_ghost[k];
+        if (!g->pixels) continue;
+        unsigned step=desk_tip_out_step(d,g->start_ns);
+        if (step==g->step) continue;
+        g->step=step;
+        desk_damage_add(&d->damage,g->box,d->width,d->height);
+        if (step>=SH_TIP_OUT_STEPS) { free(g->pixels); g->pixels=NULL; }   /* the damage above composes the new screen */
+    }
+}
+uint64_t desk_tip_deadline(const struct desktop *d)
+{
+    uint64_t next=0;
+    for (int i=0;i<DESK_CLIENTS;i++) {
+        const struct desk_client *c=&d->clients[i];
+        if (!c->tip_in_ns) continue;
+        uint64_t step=SH_TIP_FADE_NS/SH_TIP_FADE_STEPS, age=d->now_ns>c->tip_in_ns ? d->now_ns-c->tip_in_ns : 0;
+        uint64_t at=c->tip_in_ns+(age/step+1)*step;
+        if (!next || at<next) next=at;
+    }
+    for (unsigned k=0;k<DESK_TIP_GHOSTS;k++) {
+        const struct desk_tip_ghost *g=&d->tip_ghost[k];
+        if (!g->pixels) continue;
+        uint64_t step=SH_TIP_OUT_NS/SH_TIP_OUT_STEPS, age=d->now_ns>g->start_ns ? d->now_ns-g->start_ns : 0;
+        uint64_t at=g->start_ns+(age/step+1)*step;
+        if (!next || at<next) next=at;
+    }
+    return next;
+}
 void desk_display_start_recover(struct desktop *d)
 {
     d->display_start_mode=0;
@@ -1584,6 +1666,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
             /* fx-owned-dialogs-2: a menu, list or tooltip shows above its
              * owner without taking the activation (SWP_NOACTIVATE). */
             c->order=++d->order; desk_v3_restack(d);
+            if (c->v3_style&DESK_V3_TIP) desk_tip_in(d,i);   /* fx-followups1 */
         } else if (desk_web_client(c) || desk_autoplay_present_blocked(d,c)) desk_background(d,i);
         else if (!c->minimized) desk_focus(d, i);
         if (c->owned_sub) {
@@ -2386,7 +2469,7 @@ void desk_heartbeat(struct desktop *d, uint64_t now)
     if (d->shell) desk_close_timeouts(d);
     if (d->session.state) desk_session_tick(d);
     if (d->dosmode.state) desk_dosmode_tick(d);
-    desk_animation_tick(d); desk_cursor_update(d);
+    desk_animation_tick(d); desk_tip_tick(d); desk_cursor_update(d);
 }
 
 /* A bounded /Programs entry parser, independent of directory enumeration order.
@@ -4848,6 +4931,8 @@ static void v3_place(struct desktop *d, int i, const struct desk_packet *p)
      * into its owner's title bar when it is hidden (EndDialog hides it
      * before DestroyWindow), as a native owned dialog does when it closes. */
     if (p->flags==2 && !c->minimized && c->animated && c->owner_id) { desk_animate_close(d,i); c->animated=0; }
+    /* fx-followups1: a tooltip hidden fades out (its pixels are still in the RAM frame). */
+    if ((p->flags==1 || p->flags==2) && !c->minimized) desk_tip_out(d,i);
     c->frame=frame;
     c->minimized=p->flags==3 ? 0 : (int)p->flags; c->resize_serial++; if (!c->resize_serial) c->resize_serial++;
     if (c->minimized==2) {
@@ -4869,6 +4954,7 @@ static void v3_place(struct desktop *d, int i, const struct desk_packet *p)
     if (c->minimized) c->v3_shown=0;
     else if (!c->v3_shown) {
         c->v3_shown=1;
+        if (c->v3_style&DESK_V3_TIP) desk_tip_in(d,i);   /* fx-followups1 */
         if (c->owner_id && (c->v3_style&3)==DESK_V3_OVERLAPPED && window_by_id(d,c->owner_id)>=0) desk_animate_open(d,i);
     }
 }

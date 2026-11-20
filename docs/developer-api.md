@@ -10368,7 +10368,12 @@ Legacy flags retain their original geometry for native clients.
 
 caption without WS_SYSMENU; task icon remains
 
+fx-followups1: a tooltip (a POPUP window the desktop fades in when it appears and out when it
+goes: Win32 tooltips_class32 without TTS_NOFADE, libdeskui tooltip pop-ups; window-animations.md
+section 8). POPUP only, never with DESKTOP or MODAL. It is no frame bit: the frame code ignores it.
+
 ```c
+#define DESK_V3_TIP 262144u
 #define DESK_V3_ICON_ABOUT 256u
 ```
 
@@ -10376,7 +10381,7 @@ DESK_V3_WINDOW_ICON: the icon is for the next About window (size field 32|256)
 
 ```c
 #define DESK_V3_POPUP_BITS (DESK_V3_BORDER|DESK_V3_DLGFRAME|DESK_V3_NOTASK|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING)
-#define DESK_V3_STYLES (3647u|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING|DESK_V3_NOICON)
+#define DESK_V3_STYLES (3647u|DESK_V3_FRAME_EXACT|DESK_V3_FRAME_MASK|DESK_V3_SIZING|DESK_V3_NOICON|DESK_V3_TIP)
 ```
 
 The width of a POPUP's captionless frame on each side.
@@ -11224,7 +11229,7 @@ the DOS Box's descriptor for the requester's standard error
 ```c
 #define DESK_OWNED_MAX 32u
 #define DESK_OWNED_NOACTIVATE 64u
-#define DESK_OWNED_STYLES (DESK_V3_POPUP|DESK_V3_TOOL|DESK_V3_MODAL|DESK_V3_CONTEXTHELP|DESK_OWNED_NOACTIVATE)
+#define DESK_OWNED_STYLES (DESK_V3_POPUP|DESK_V3_TOOL|DESK_V3_MODAL|DESK_V3_CONTEXTHELP|DESK_OWNED_NOACTIVATE|DESK_V3_TIP)
 ```
 
 An owned window's style shares c->v3_style with the v3 bits: no owned-only
@@ -14107,7 +14112,26 @@ the file was read: fallback is what it shows; 0 the caller's default
 
 ```c
 };
-struct du_file_icon_stats { uint32_t lookups, hits, queued, extracted, defaults, stale, evicted, refused, entries, bytes; };
+struct du_file_icon_stats { uint32_t lookups, hits, queued, extracted, defaults, stale, evicted, refused, entries, bytes,
+                            late, late_max_ms
+```
+
+lookups that answered "not yet" and the longest wait
+
+```c
+, loaded
+```
+
+entries read from the persistent cache
+
+```c
+, warm_hits, confirmed
+```
+
+looked at again, same icon
+
+```c
+; };
 ```
 
 Optional HKCR reader; install before starting the icon worker. Called only
@@ -14184,6 +14208,38 @@ unsigned du_file_icons_generation(void);
 ```
 
 changes when results were published
+
+deskicons (ShellIconCache): the persistent cache, extraction off the UI thread and the late log.
+
+```c
+int du_file_icons_cache_load(const char *path);
+```
+
+session start: entries read (or -1: cold); also names the file the worker rewrites
+
+```c
+int du_file_icons_cache_save(void);
+```
+
+write it now (atomic); 0 or -1
+
+```c
+int du_file_icon_warm(const char *key, int64_t mtime, unsigned slot_mask);
+```
+
+extract on the calling non-UI thread; 1 when the entry has the sizes
+
+```c
+unsigned du_file_icons_late(unsigned *max_ms);
+```
+
+items that waited for an icon since the last call, and the longest wait
+
+```c
+const uint32_t *du_file_icon_keep(const char *key, int64_t mtime, unsigned size, unsigned flags);
+```
+
+UI thread: du_file_icon_flags, or the icon last drawn for the key while a lookup cannot answer
 
 ```c
 void du_file_icons_snapshot(struct du_file_icon_stats *);

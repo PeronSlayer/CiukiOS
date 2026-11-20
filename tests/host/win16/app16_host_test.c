@@ -965,13 +965,13 @@ static uint32_t ls_call(uint32_t target,uint32_t args,uint32_t bytes,uint32_t ma
 }
 static uint32_t ls_body(void) {
     uint8_t *page=active->memory->pointer(active->memory_cookie,flat32,4096),*stack=page+0x800;
-    uint32_t mask=0,args=flat32+0x800,targets[5]={0},table=0,e;struct w16_call16 c;uint16_t w[8];
+    uint32_t mask=0,args=flat32+0x800,targets[7]={0},table=0,e;struct w16_call16 c;uint16_t w[8];
     memset(page+0x300,0,0x100);memcpy(page+0x300,"LS01\x01\xef\x78\x56",8);strcpy((char *)page+0x380,"THK_THUNKDATA16LS");
     uint32_t r=w16_host_thunk_connect32(active,flat32+0x300,flat32+0x380,"THKDLL16.DLL","THUNK32.DLL",0x10000000u,1);
     memcpy(&table,page+0x308,4);
-    uint8_t *t=table?active->memory->pointer(active->memory_cookie,table,20):0;
-    if(t)memcpy(targets,t,20);
-    if(r==1 && t && targets[0] && targets[1] && targets[2] && targets[3] && targets[4])mask|=1;
+    uint8_t *t=table?active->memory->pointer(active->memory_cookie,table,28):0;
+    if(t)memcpy(targets,t,28);
+    if(r==1 && t && targets[0] && targets[1] && targets[2] && targets[3] && targets[4] && targets[5] && targets[6])mask|=1;
     w[0]=7;w[1]=300;memcpy(stack,w,4); /* Pascal Ls16Mul(300, 7): b at the lowest address */
     if(!ls_call(targets[0],args,4,0,&c) && ((c.edx&65535u)<<16|(c.eax&65535u))==2100 && c.popped==4)mask|=2;
     uint32_t buffer=flat32+0x405;memset(page+0x400,0,32);
@@ -992,6 +992,26 @@ static uint32_t ls_body(void) {
     if(!ls_call(targets[3],args,4,0,&c) && (c.eax&65535u)==42 && c.popped==0)mask|=32;
     c=(struct w16_call16){.target=targets[4],.esi=5,.edi=9};
     if(!w16_host_call16(active,&c) && (c.eax&65535u)==14 && (c.ecx&65535u)==0x77 && !c.popped)mask|=64;
+    /* fx-followups1: Common32ThkLS and OT_32ThkLSF (Wine 10.0 krnl386.exe16/thunk.c), which clean the caller's
+     * frame from the 16-bit EBX and ESP. Common32ThkLS: the 32 scratch bytes and the two argument DWORDs sit
+     * behind an 8-byte 0x66 lret frame; DI = the target number * 4; the target returns AX = a + b, DX = DI,
+     * BL = 8 and pops nothing itself (the 32-bit caller loses BL). */
+    {
+        uint32_t dw[2]={30,12};memset(stack,0xaa,32);memcpy(stack+32,dw,8);
+        c=(struct w16_call16){.target=targets[5],.args=args,.bytes=40,.edi=20,.ebx=0x7700,.flags=W16_CALL_LONG_RETURN};
+        e=w16_host_call16(active,&c);
+        if(!e && (c.eax&65535u)==42 && (c.edx&65535u)==20 && (c.ebx&0xffu)==8 && !c.popped && c.esp>0 &&
+           !memcmp(stack+32,dw,8) && (c.flags&W16_CALL_LONG_RETURN))mask|=256;
+        /* A flag the host does not define is refused (87) before anything is pushed. */
+        c=(struct w16_call16){.target=targets[5],.args=args,.bytes=40,.edi=20,.flags=2};
+        if(w16_host_call16(active,&c)==87)mask|=1024;
+        /* OT_32ThkLSF: far return + {count, a, b}; the relay returns AX = a + b, DX = 55h, writes over a and pops
+         * 6 bytes: popped is the ESP delta, esp the 16-bit SP after the return, the block is copied back. */
+        uint16_t ot[3]={2,0x1111,0x2222};memcpy(stack,ot,6);
+        c=(struct w16_call16){.target=targets[6],.args=args,.bytes=6,.copy_back=1};
+        e=w16_host_call16(active,&c);memcpy(ot,stack,6);
+        if(!e && (c.eax&65535u)==0x3333 && (c.edx&65535u)==0x55 && c.popped==6 && c.esp>=6 && ot[0]==2 && ot[1]==0xaaaa && ot[2]==0x2222)mask|=512;
+    }
     /* Refusals without a fault: an oversized block; LS01 data of a 16-bit
      * DLL that cannot be loaded; MapLS references released. */
     if(ls_call(targets[0],args,W16_CALL16_BYTES+2,0,&c)==87 && !uses &&

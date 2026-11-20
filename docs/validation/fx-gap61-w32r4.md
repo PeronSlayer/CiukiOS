@@ -126,7 +126,7 @@ WOWCallback16Ex (WCB16_MAX_CBARGS), DllMain; wingdi.h for the ICM prototypes.
 | gdi32 | CheckColorsInGamut, ColorCorrectPalette, ColorMatchToTarget | FALSE + 120 | wingdi.h |
 | gdi32 | GetFontResourceInfo | FALSE + 120 (4 arguments, Wine GetFontResourceInfoW shape) | Wine gdi32.spec |
 
-### 2.3 Still nonreturning (92) and why
+### 2.3 Still nonreturning (92 at w32r4; 90 after fx-followups1) and why
 
 `scripts/win32/win98_exports.UNTYPED` lists each with one of these reasons; a returning stdcall stub must remove
 exactly its arguments, and a wrong width corrupts the caller's stack, which is worse than one diagnostic and
@@ -145,10 +145,9 @@ STATUS_NOT_IMPLEMENTED. Wine 10.0 raises EXCEPTION_WINE_STUB for its own `stub` 
   HasSystemSleepStarted, InitSharedTable, InitTask, ModifyAccess, SetDesktopBitmap, SetWindowFullScreenState,
   SysErrorBox, UserIsSystemResumeAutomatic, UserSetDeviceHoldState, UserTickleTimer, WinOldAppHackoMatic,
   YieldTask, _SetProcessDefaultLayout.
-- `win16-regs` (2): Common32ThkLS, OT_32ThkLSF. Wine runs them through WCB16_REGS with a full register context
-  and cleans the caller's frame from the 16-bit EBX/ESP; the CiukiOS Win16 provider call
-  (`w32/win16_thunk.h`) returns EAX/ECX/EDX and the popped bytes only. Porting them needs a provider extension
-  (a decision for the Win16 contract).
+- `win16-regs` (2): Common32ThkLS, OT_32ThkLSF. **Ported by fx-followups1** (2026-11-20, `docs/validation/
+  fx-followups1.md` item 4): the provider call now returns EBX and ESP, so the count above is 90 with no
+  `win16-regs` row.
 - `thunk-data` (2): WINMM winmmf_ThunkData32, winmmsl_ThunkData32 are the flat-thunk data blocks of the 16-bit
   MMSYSTEM.DLL, not functions; no program calls them.
 

@@ -2420,6 +2420,100 @@ static void lease_event_native8(void)
     }
     puts("PASS fx-ddraw8 LEASE_EVENT: 640x480x8 INDEX8 grant on an 8-bpp native mode accepted, 24-bpp native refused");
 }
+/* fx-followups1: Win32 tooltips (tooltips_class32; user32 u32_style puts DESK_V3_TIP on them unless TTS_NOFADE)
+ * fade in when a PLACE shows them and out when a PLACE hides them or the window goes, under the Effects switch
+ * (docs/design/window-animations.md section 8). Steps are put on the clock and the frames compared. With
+ * CIUKI_TIP_FRAMES=<dir> the frames are written as PPM files for review. */
+static void tip_frame(const char *name)
+{
+    desk_composite(&d,(struct desk_box){0,0,800,600});
+    const char *dir=getenv("CIUKI_TIP_FRAMES");
+    if (!dir) return;
+    char path[1024]; snprintf(path,sizeof(path),"%s/%s.ppm",dir,name);
+    FILE *f=fopen(path,"wb"); assert(f); fprintf(f,"P6\n800 600\n255\n");
+    for (unsigned k=0;k<800*600;k++) { uint32_t p=d.pixels[k]; unsigned char rgb[3]={p>>16,p>>8,p}; assert(fwrite(rgb,1,3,f)==3); }
+    assert(!fclose(f));
+}
+static uint64_t tip_distance(const uint32_t *a, struct desk_box r)
+{
+    uint64_t sum=0;
+    for (int y=r.y;y<r.y+r.h;y++) for (int x=r.x;x<r.x+r.w;x++) {
+        uint32_t p=a[(size_t)y*800+(size_t)x], q=d.pixels[(size_t)y*800+(size_t)x];
+        for (unsigned sh=0;sh<24;sh+=8) { int u=(int)(p>>sh&255), v=(int)(q>>sh&255); sum+=(uint64_t)(u>v ? u-v : v-u); }
+    }
+    return sum;
+}
+static void win32_tooltip_fade(void)
+{
+    setup(); d.now_ns=1000000000ull;
+    struct appearance saved=desk_appearance; int saved_active=desk_appearance_active;
+    ap_default(&desk_appearance,0); desk_appearance.effects|=AP_MENU_ANIMATION; desk_appearance_active=1;
+    int root=peer(10,42), owner=create(root,20,1,1,DESK_V3_OVERLAPPED,0); assert(owner>=0);
+    const unsigned tip_style=DESK_V3_POPUP|DESK_V3_TOPMOST|DESK_V3_TIP|DESK_V3_BORDER;
+    int tip=create_state(root,21,2,1,tip_style,0,2);   /* created hidden, as comctl32 creates it */
+    struct desk_client *T=&d.clients[tip];
+    assert(T->minimized==2 && !T->tip_in_ns && (T->v3_style&DESK_V3_TIP) && !desk_tip_active(&d));
+    uint32_t *below=malloc(800*600*4); assert(below);
+    tip_frame("tip-below"); memcpy(below,d.pixels,800*600*4);
+    /* Shown: fading in from this instant. */
+    d.now_ns+=700000000ull;
+    place_window(root,2,tip,0,tip_style);
+    assert(!T->minimized && T->tip_in_ns==d.now_ns && desk_tip_active(&d));
+    struct desk_box box=desk_outer(T); assert(box.w>=200 && box.h>=100);
+    uint64_t start=T->tip_in_ns, step_in=SH_TIP_FADE_NS/SH_TIP_FADE_STEPS;
+    tip_frame("tip-in-1"); uint64_t d1=tip_distance(below,box);
+    assert(desk_tip_alpha(&d,T)==1*256/SH_TIP_FADE_STEPS);
+    d.now_ns=start+4*step_in; desk_tip_tick(&d); tip_frame("tip-in-5"); uint64_t d5=tip_distance(below,box);
+    assert(desk_tip_alpha(&d,T)==5*256/SH_TIP_FADE_STEPS);
+    d.now_ns=start+8*step_in; desk_tip_tick(&d); tip_frame("tip-in-9"); uint64_t d9=tip_distance(below,box);
+    assert(!T->tip_in_ns && !desk_tip_active(&d) && d1>0 && d1<d5 && d5<d9 && d1*5<d9);
+    /* Moving it while shown (a tooltip follows its tool) does not restart the fade. */
+    place_window(root,2,tip,0,tip_style); assert(!T->tip_in_ns);
+    /* Hidden by PLACE: its pixels fade out over the screen it leaves. */
+    uint32_t *opaque=malloc(800*600*4); assert(opaque); memcpy(opaque,d.pixels,800*600*4);
+    place_window(root,2,tip,2,tip_style);
+    assert(T->minimized==2);
+    unsigned ghosts=0; const struct desk_tip_ghost *G=NULL;
+    for (unsigned k=0;k<DESK_TIP_GHOSTS;k++) if (d.tip_ghost[k].pixels) { ghosts++; G=&d.tip_ghost[k]; }
+    assert(ghosts==1 && G->box.x==box.x && G->box.y==box.y && G->box.w==box.w && G->box.h==box.h);
+    uint64_t out=G->start_ns, step_out=SH_TIP_OUT_NS/SH_TIP_OUT_STEPS;
+    d.now_ns=out; desk_tip_tick(&d); tip_frame("tip-out-1"); uint64_t o1=tip_distance(below,box);
+    d.now_ns=out+2*step_out; desk_tip_tick(&d); tip_frame("tip-out-3"); uint64_t o3=tip_distance(below,box);
+    d.now_ns=out+4*step_out; desk_tip_tick(&d); tip_frame("tip-out-5"); uint64_t o5=tip_distance(below,box);
+    assert(desk_tip_active(&d) && o1<d9 && o1>o3 && o3>o5 && o5>0);
+    d.now_ns=out+5*step_out; desk_tip_tick(&d); tip_frame("tip-gone");
+    assert(!desk_tip_active(&d) && tip_distance(below,box)==0);
+    /* Shown again: it fades in again; closing the window while visible fades it out too. */
+    d.now_ns+=700000000ull; place_window(root,2,tip,0,tip_style);
+    assert(T->tip_in_ns==d.now_ns);
+    d.now_ns+=SH_TIP_FADE_NS; desk_tip_tick(&d); assert(!T->tip_in_ns);
+    tip_frame("tip-shown-again");
+    desk_drop_client(&d,tip);
+    ghosts=0; for (unsigned k=0;k<DESK_TIP_GHOSTS;k++) if (d.tip_ghost[k].pixels) ghosts++;
+    assert(ghosts==1);
+    d.now_ns+=SH_TIP_OUT_NS; desk_tip_tick(&d); tip_frame("tip-closed");
+    assert(!desk_tip_active(&d) && tip_distance(below,box)==0);
+    /* TTS_NOFADE (no DESK_V3_TIP): appears and goes at once. */
+    int plain=create_state(root,22,3,1,DESK_V3_POPUP|DESK_V3_TOPMOST|DESK_V3_BORDER,0,2);
+    d.now_ns+=700000000ull;
+    place_window(root,3,plain,0,DESK_V3_POPUP|DESK_V3_TOPMOST|DESK_V3_BORDER);
+    assert(!d.clients[plain].tip_in_ns && desk_tip_alpha(&d,&d.clients[plain])==256 && !desk_tip_active(&d));
+    place_window(root,3,plain,2,DESK_V3_POPUP|DESK_V3_TOPMOST|DESK_V3_BORDER);
+    assert(!desk_tip_active(&d));
+    /* The setting off, and Safe Mode: at once. */
+    int quick=create_state(root,23,4,1,tip_style,0,2);
+    desk_appearance.effects&=~AP_MENU_ANIMATION;
+    d.now_ns+=700000000ull; place_window(root,4,quick,0,tip_style);
+    assert(!d.clients[quick].tip_in_ns && !desk_tip_active(&d));
+    place_window(root,4,quick,2,tip_style); assert(!desk_tip_active(&d));
+    desk_appearance.effects|=AP_MENU_ANIMATION; d.safe_mode=1;
+    d.now_ns+=700000000ull; place_window(root,4,quick,0,tip_style);
+    assert(!d.clients[quick].tip_in_ns && !desk_tip_active(&d));
+    free(below); free(opaque);
+    cleanup();
+    desk_appearance=saved; desk_appearance_active=saved_active;
+    puts("PASS fx-followups1 Win32 tooltips fade in on show and out on hide or close (steps 1, 5, 9 and 6 out); TTS_NOFADE, the Effects switch off and Safe Mode appear at once");
+}
 int main(int argc,char **argv)
 {
     zero_token_requests();
@@ -2438,6 +2532,6 @@ int main(int argc,char **argv)
 #ifdef DESKTOP_ADAPTER_FIXTURE
     production_lease_replay();
 #endif
-    native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
+    win32_tooltip_fade(); native_session(); userr7_protocol(); many_windows(); web_admission(); creation_typeahead(); protocol(); appearance_snapshots(); regional_request(); hotkey_request(); high_contrast_snapshot(); ownership(); captionless_popups(); modal_page_shown(); owned_dialog_sheets(); stale_updates(); window_order(); about_closed(); help_broker(); context_help(); input_and_lease(); lease_cost_trace(); lease_route_tick_test(); lease_route_race_test(); q3vid_lease_screen_test(); hl_application_lease(); alt_tab_leaves_lease_holder(); resize_and_cursor(); bridge(); native_power(); links(); shell_links(); q3_personal_menu(); close_and_native_tasks(); slow_client_storm(); phantom_slow_client(); exclusive_liveness_test(); ping_receive_budget(); frames(argv[2]);
     puts("PASS desktop v3 integration (host only)"); return 0;
 }

@@ -93,14 +93,15 @@ class OwnedDialogTests(unittest.TestCase):
             for line in ("PASS message box", "PASS property sheet", "PASS minimise/restore", "PASS caption buttons",
                          "PASS modeless Find", "PASS help pop-up", "PASS Win32 owned windows",
                          "PASS nested chain and owner close", "PASS three levels", "PASS menu outside the owner",
-                         "PASS combo list outside the dialog", "PASS tooltips and What's This?", "PASS in-window stack", "PASS protocol forms",
+                         "PASS combo list outside the dialog", "PASS tooltips and What's This?", "PASS fx-followups1 tooltip pop-ups fade in", "PASS in-window stack", "PASS protocol forms",
                          "PASS tool window: own controls, owned combo list, saved place, caption double-click, Close request",
                          "PASS fx-owned-dialogs end to end"):
                 self.assertIn(line, result.stdout)
             names = sorted(p.stem for p in frames.glob("*.xrgb"))
             self.assertEqual(names, ["advanced-centred", "advanced-dragged-outside", "combo-dropped-up", "combo-outside-dialog",
                                      "control-display", "menu-at-screen-edge", "menu-outside-owner", "three-levels", "tool-window-list",
-                                     "tool-window-moved", "tooltip", "tooltip-above-pointer", "whats-this"])
+                                     "tool-window-moved", "tooltip", "tooltip-above-pointer", "tooltip-fade-in-1", "tooltip-fade-in-5",
+                                     "tooltip-fade-in-9", "tooltip-fade-out-1", "tooltip-fade-out-3", "tooltip-fade-out-5", "whats-this"])
             target = os.environ.get("CIUKI_OWNED_FRAMES")
             if target:
                 Path(target).mkdir(parents=True, exist_ok=True)

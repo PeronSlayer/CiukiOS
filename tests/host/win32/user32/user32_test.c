@@ -6170,6 +6170,26 @@ static void test_hidden_create(void) {
   CHECK(!IsWindowVisible(reparent) && DestroyWindow(reparent));
   puts("PASS fx-hiddencreate: atomic hidden create, delayed ShowWindow, SWP_SHOWWINDOW, message-only identity/enumeration/broadcast/dispatch");
 }
+/* fx-followups1: a comctl32 tooltip (tooltips_class32) fades in and out unless it has TTS_NOFADE (0x20,
+ * Microsoft Learn "Tooltip Control Styles"): its v3 style carries DESK_V3_TIP, which the desktop fades
+ * under the Effects setting; other pop-ups, windows with a caption and TTS_NOFADE tooltips do not. */
+static void test_tooltip_fade_style(void) {
+  WNDCLASSA tip = {.lpfnWndProc = DefWindowProcA, .lpszClassName = "tooltips_class32"};
+  (void)RegisterClassA(&tip);   /* comctl32 registers it in a real process */
+  HWND fading = CreateWindowExA(WS_EX_TOPMOST, "tooltips_class32", "", WS_POPUP | 0x02 /* TTS_NOPREFIX */, 0, 0, 80, 20, 0, 0, 0, 0);
+  HWND nofade = CreateWindowExA(WS_EX_TOPMOST, "tooltips_class32", "", WS_POPUP | 0x02 | 0x20, 0, 0, 80, 20, 0, 0, 0, 0);
+  HWND bordered = CreateWindowExA(WS_EX_TOPMOST, "tooltips_class32", "", WS_POPUP | WS_BORDER, 0, 0, 80, 20, 0, 0, 0, 0);
+  HWND ordinary = CreateWindowExA(0, "USER fixture", "", WS_POPUP, 0, 0, 80, 20, 0, 0, 0, 0);
+  HWND captioned = CreateWindowExA(0, "tooltips_class32", "", WS_CAPTION, 0, 0, 80, 20, 0, 0, 0, 0);
+  CHECK(fading && nofade && bordered && ordinary && captioned);
+  CHECK((u32_style(u32_window(fading)) & DESK_V3_TIP) && (u32_style(u32_window(fading)) & 3u) == DESK_V3_POPUP);
+  CHECK((u32_style(u32_window(bordered)) & DESK_V3_TIP) && (u32_style(u32_window(bordered)) & DESK_V3_TOPMOST));
+  CHECK(!(u32_style(u32_window(nofade)) & DESK_V3_TIP) && (u32_style(u32_window(nofade)) & 3u) == DESK_V3_POPUP);
+  CHECK(!(u32_style(u32_window(ordinary)) & DESK_V3_TIP));
+  CHECK(!(u32_style(u32_window(captioned)) & DESK_V3_TIP) && (u32_style(u32_window(captioned)) & 3u) == DESK_V3_OVERLAPPED);
+  CHECK(DestroyWindow(fading) && DestroyWindow(nofade) && DestroyWindow(bordered) && DestroyWindow(ordinary) && DestroyWindow(captioned));
+  puts("PASS fx-followups1 tooltips_class32 carries DESK_V3_TIP (the desktop's fade) unless TTS_NOFADE; plain pop-ups and captioned windows do not");
+}
 static unsigned orbz_icon_ink;
 static const char *orbz_icon_frame;
 static void orbz_icon_capture(const struct ciuki_message *sent, BOOL after) {
@@ -6417,6 +6437,162 @@ static void test_bitmap_sections(void) {
   bmp_fixture = 0;
   host_modules = saved;
   printf("PASS fx-ddraw8 LoadImage(LR_LOADFROMFILE|LR_CREATEDIBSECTION): 8-bpp DIB section, DXMfc sprite-sheet acceptance, indices kept\n");
+}
+/* fx-followups1: LoadImage(LR_LOADTRANSPARENT | LR_LOADMAP3DCOLORS) against
+ * Wine 10.0 dlls/user32/cursoricon.c DIB_FixColorsToLoadflags/BITMAP_Load.
+ * The colour table of the resulting 8/4/1-bpp DIB section is read back. */
+static UINT bmp_paletted(uint8_t *file, UINT cap, UINT bpp, UINT colors, UINT used,
+                         const DWORD *table, uint8_t first, UINT core) {
+  UINT head = core ? 12 : 40, entry = core ? 3 : 4;
+  UINT w = 8, h = 2, pitch = ((w * bpp + 31) / 32) * 4;
+  UINT off = 14 + head + colors * entry, total = off + pitch * h;
+  CHECK(total <= cap);
+  memset(file, 0, total);
+  file[0] = 'B'; file[1] = 'M';
+  w32_put32(file + 2, total); w32_put32(file + 10, off);
+  uint8_t *bi = file + 14;
+  w32_put32(bi, head);
+  if (core) {
+    w32_put16(bi + 4, w); w32_put16(bi + 6, h); w32_put16(bi + 8, 1); w32_put16(bi + 10, bpp);
+  } else {
+    w32_put32(bi + 4, w); w32_put32(bi + 8, h); bi[12] = 1; bi[14] = (uint8_t)bpp;
+    w32_put32(bi + 32, used);
+  }
+  for (UINT i = 0; i < colors; i++) {
+    uint8_t *e = bi + head + i * entry;
+    e[0] = (uint8_t)table[i]; e[1] = (uint8_t)(table[i] >> 8); e[2] = (uint8_t)(table[i] >> 16);
+  }
+  file[off] = first; /* the "first pixel" Wine reads at the end of the table */
+  return total;
+}
+/* Table entries as 0xRRGGBB, read from the section selected into a DC. */
+static void section_table(HANDLE section, DWORD *out, UINT count) {
+  DWORD(W32API *compatible)(DWORD) = host_gdi_proc("CreateCompatibleDC");
+  DWORD(W32API *select)(DWORD, DWORD) = host_gdi_proc("SelectObject");
+  BOOL(W32API *delete_dc)(DWORD) = host_gdi_proc("DeleteDC");
+  unsigned(W32API *get_table)(DWORD, unsigned, unsigned, uint8_t *) = host_gdi_proc("GetDIBColorTable");
+  CHECK(compatible && select && delete_dc);
+  CHECK(get_table);
+  CHECK(section);
+  DWORD dc = compatible(0);
+  CHECK(dc && select(dc, (DWORD)(uintptr_t)section));
+  uint8_t q[256 * 4];
+  CHECK(get_table(dc, 0, count, q) == count);
+  for (UINT i = 0; i < count; i++)
+    out[i] = (DWORD)q[i * 4 + 2] << 16 | (DWORD)q[i * 4 + 1] << 8 | q[i * 4];
+  delete_dc(dc);
+}
+static void test_loadimage_colors(void) {
+  BOOL saved = host_modules;
+  host_modules = 1;
+  BOOL(W32API *delete_object)(DWORD) = host_gdi_proc("DeleteObject");
+  CHECK(delete_object);
+  /* COLORREFs are 0x00BBGGRR: window RGB(0xa0,0xb0,0xc0), face RGB(0x40,0x50,0x60),
+   * shadow RGB(0x10,0x20,0x30), light RGB(0x70,0x80,0x90). */
+  int idx[4] = {5, 15, 16, 22};
+  DWORD set[4] = {0xc0b0a0, 0x605040, 0x302010, 0x908070}, old[4];
+  for (int i = 0; i < 4; i++) old[i] = GetSysColor(idx[i]);
+  CHECK(SetSysColors(4, idx, set));
+  const char *path = "Graphics\\Background Stuff\\stars.bmp";
+  static uint8_t file[14 + 40 + 256 * 4 + 64];
+  DWORD t8[4] = {0x808080, 0xc0c0c0, 0xdfdfdf, 0x112233}, got[256];
+  const DWORD window = 0xa0b0c0, face = 0x405060, shadow = 0x102030, light = 0x708090;
+  /* 8-bpp, first pixel index 1: no flag keeps the file's table. */
+  UINT n = bmp_paletted(file, sizeof(file), 8, 4, 4, t8, 1, 0);
+  bmp_fixture = file; bmp_fixture_bytes = n;
+  HANDLE h = LoadImageA(0, path, 0, 0, 0, 0x2010);
+  section_table(h, got, 4);
+  CHECK(got[0] == 0x808080 && got[1] == 0xc0c0c0 && got[2] == 0xdfdfdf && got[3] == 0x112233);
+  CHECK(delete_object((DWORD)(uintptr_t)h));
+  /* LR_LOADMAP3DCOLORS: the three grays follow COLOR_3DSHADOW/3DFACE/3DLIGHT. */
+  h = LoadImageA(0, path, 0, 0, 0, 0x3010);
+  section_table(h, got, 4);
+  CHECK(got[0] == shadow && got[1] == face && got[2] == light && got[3] == 0x112233);
+  CHECK(delete_object((DWORD)(uintptr_t)h));
+  /* LR_LOADTRANSPARENT: the first pixel's entry becomes COLOR_WINDOW, the
+   * other grays stay (no 3-D mapping). */
+  h = LoadImageA(0, path, 0, 0, 0, 0x2030);
+  section_table(h, got, 4);
+  CHECK(got[0] == 0x808080 && got[1] == window && got[2] == 0xdfdfdf && got[3] == 0x112233);
+  CHECK(delete_object((DWORD)(uintptr_t)h));
+  /* Both: the transparent entry takes COLOR_3DFACE, the grays are mapped. */
+  h = LoadImageA(0, path, 0, 0, 0, 0x3030);
+  section_table(h, got, 4);
+  CHECK(got[0] == shadow && got[1] == face && got[2] == light && got[3] == 0x112233);
+  CHECK(delete_object((DWORD)(uintptr_t)h));
+  /* The flags without LR_CREATEDIBSECTION and with a size still succeed
+   * (compatible bitmap; the sized path uses the same fixed table). */
+  h = LoadImageA(0, path, 0, 0, 0, 0x1030);
+  CHECK(h && delete_object((DWORD)(uintptr_t)h));
+  h = LoadImageA(0, path, 0, 16, 4, 0x3030);
+  CHECK(h && delete_object((DWORD)(uintptr_t)h));
+  h = LoadImageA(0, path, 0, 16, 4, 0x3010 | 0x0020);
+  section_table(h, got, 4);
+  CHECK(got[0] == shadow && got[1] == face && got[2] == light && got[3] == 0x112233);
+  CHECK(delete_object((DWORD)(uintptr_t)h));
+  /* A non-gray first pixel: only that entry is replaced. */
+  n = bmp_paletted(file, sizeof(file), 8, 4, 4, t8, 3, 0);
+  bmp_fixture = file; bmp_fixture_bytes = n;
+  h = LoadImageA(0, path, 0, 0, 0, 0x2030);
+  section_table(h, got, 4);
+  CHECK(got[0] == 0x808080 && got[1] == 0xc0c0c0 && got[2] == 0xdfdfdf && got[3] == window);
+  CHECK(delete_object((DWORD)(uintptr_t)h));
+  /* A first pixel beyond biClrUsed leaves the table alone, 3-D mapping included. */
+  DWORD t2[2] = {0x808080, 0xc0c0c0};
+  n = bmp_paletted(file, sizeof(file), 8, 2, 2, t2, 5, 0);
+  bmp_fixture = file; bmp_fixture_bytes = n;
+  h = LoadImageA(0, path, 0, 0, 0, 0x3030);
+  section_table(h, got, 2);
+  CHECK(got[0] == 0x808080 && got[1] == 0xc0c0c0);
+  CHECK(delete_object((DWORD)(uintptr_t)h));
+  /* 4 bpp: the first pixel is the high nibble of the first byte. */
+  DWORD t16[16];
+  for (UINT i = 0; i < 16; i++) t16[i] = 0x010101u * (i * 8 + 0x10);
+  t16[1] = 0x808080; t16[2] = 0xc0c0c0; t16[3] = 0xdfdfdf;
+  n = bmp_paletted(file, sizeof(file), 4, 16, 16, t16, 0x2f, 0);
+  bmp_fixture = file; bmp_fixture_bytes = n;
+  h = LoadImageA(0, path, 0, 0, 0, 0x2030);
+  section_table(h, got, 16);
+  CHECK(got[2] == window && got[1] == 0x808080 && got[3] == 0xdfdfdf && got[0] == t16[0]);
+  CHECK(delete_object((DWORD)(uintptr_t)h));
+  h = LoadImageA(0, path, 0, 0, 0, 0x3030);
+  section_table(h, got, 16);
+  CHECK(got[2] == face && got[1] == shadow && got[3] == light && got[15] == t16[15]);
+  CHECK(delete_object((DWORD)(uintptr_t)h));
+  /* 1 bpp: the first pixel is the top bit; colour 1 is the "transparent" one. */
+  DWORD t1[2] = {0x000000, 0xc0c0c0};
+  n = bmp_paletted(file, sizeof(file), 1, 2, 2, t1, 0x80, 0);
+  bmp_fixture = file; bmp_fixture_bytes = n;
+  h = LoadImageA(0, path, 0, 0, 0, 0x2030);
+  section_table(h, got, 2);
+  CHECK(got[0] == 0 && got[1] == window);
+  CHECK(delete_object((DWORD)(uintptr_t)h));
+  n = bmp_paletted(file, sizeof(file), 1, 2, 2, t1, 0x7f, 0);
+  bmp_fixture = file; bmp_fixture_bytes = n;
+  h = LoadImageA(0, path, 0, 0, 0, 0x2030);
+  section_table(h, got, 2);
+  CHECK(got[0] == window && got[1] == 0xc0c0c0);
+  CHECK(delete_object((DWORD)(uintptr_t)h));
+  /* BITMAPCOREHEADER (3-byte entries) is mapped the same way. */
+  DWORD tc[2] = {0x808080, 0x445566};
+  n = bmp_paletted(file, sizeof(file), 1, 2, 2, tc, 0x00, 1);
+  bmp_fixture = file; bmp_fixture_bytes = n;
+  h = LoadImageA(0, path, 0, 0, 0, 0x3030);
+  section_table(h, got, 2);
+  CHECK(got[0] == face && got[1] == 0x445566);
+  CHECK(delete_object((DWORD)(uintptr_t)h));
+  /* Above 8 bpp there is no colour table: the load is unchanged. */
+  static uint8_t rgb[14 + 40 + 12 * 2];
+  memset(rgb, 0, sizeof(rgb));
+  rgb[0] = 'B'; rgb[1] = 'M'; w32_put32(rgb + 2, sizeof(rgb)); w32_put32(rgb + 10, 54);
+  w32_put32(rgb + 14, 40); w32_put32(rgb + 18, 4); w32_put32(rgb + 22, 2); rgb[26] = 1; rgb[28] = 24;
+  bmp_fixture = rgb; bmp_fixture_bytes = sizeof(rgb);
+  h = LoadImageA(0, path, 0, 0, 0, 0x3030);
+  CHECK(h && delete_object((DWORD)(uintptr_t)h));
+  bmp_fixture = 0;
+  CHECK(SetSysColors(4, idx, old));
+  host_modules = saved;
+  printf("PASS fx-followups1 LoadImage(LR_LOADTRANSPARENT|LR_LOADMAP3DCOLORS): Wine DIB_FixColorsToLoadflags on 8/4/1-bpp and core-header tables, COLOR_WINDOW/3DFACE/3DSHADOW/3DLIGHT, out-of-range first pixel, >8 bpp untouched\n");
 }
 extern HICON W32API CopyIcon(HICON);
 static void test_cursor_files(void) {
@@ -6937,6 +7113,11 @@ static void run(void) {
     host_modules = saved_modules;
   }
   u32_set_gdi(&test_gdi);
+#ifndef U32_TEST_EXTERNAL_MODULES
+  /* SetSysColors broadcasts to every top-level window: run before the
+   * fixture's other UI threads own windows. */
+  test_loadimage_colors();
+#endif
   WNDCLASSA cls = {.style = 8,
                    .lpfnWndProc = procedure,
                    .cbClsExtra = 8,
@@ -7024,6 +7205,7 @@ static void run(void) {
   test_association_dde();
   test_raw_association_dde();
   test_hidden_create();
+  test_tooltip_fade_style();
   test_window_icons();
   test_orbz_cursor();
 #ifndef U32_TEST_EXTERNAL_MODULES

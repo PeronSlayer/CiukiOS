@@ -246,7 +246,8 @@ and the Win32 sheets; the input-lag bound is in §7.3.
   own exposure or repaint, not the animation. It delays the band frames by two
   refreshes.
 - Tooltips appear at once. A Windows 2000-style tooltip roll would use the
-  menus' row-by-row damage.
+  menus' row-by-row damage. (Round 2 fades the shell's tooltip in; §8 fades
+  the tooltips of programs, toolkit and Win32, in and out.)
 - Win32 (v3) windows get the open zoom only when their first frame follows a
   launch; owned Win32 dialogs do not unroll as sheets (the hook is the native
   CREATE_WINDOW path).
@@ -379,3 +380,100 @@ with the model's 0-2 ms lateness) and on the screen within that frame's
 work (worst 22.6-30.5 ms, asserted under two refreshes); the average is
 15.6-22.6 ms. The target "under one frame in the worst case" needs the
 decision recorded in the report.
+
+## 8. Tooltip fades for toolkit and Win32 tooltips (fx-followups1, 2026-11-20)
+
+Round 2 (§7.2) faded only the shell's own hover tooltip, and only in. Open
+point of §6: "Tooltips appear at once". This closes it for the tooltips of
+programs and adds the fade out.
+
+### 8.1 Sources (researched 2026-11-20)
+
+- Tooltip Control Styles (Microsoft Learn, "Tooltip Control Styles"):
+  `TTS_NOFADE` (0x20) "Does not use fading effects when displaying or hiding a
+  tooltip"; `TTS_NOANIMATE` (0x10) is the slide/roll effect. Windows 2000 and
+  later; the Windows 98 comctl32 has neither fade nor the bits. Wine 10.0
+  `dlls/comctl32/tooltips.c` ignores both (its tooltip appears at once), so the
+  fade is the desktop's, not comctl32's: the pinned Wine comctl32 runs
+  unchanged and `TTS_NOFADE` is read where the window is described to the
+  desktop (user32 `u32_style`).
+- SPI_GETTOOLTIPANIMATION / SPI_GETTOOLTIPFADE and KB300041 ("Use transition
+  effects for menus and tooltips"), "Layered Windows" (transitions within
+  200 ms), Windows UX guidelines (under 200 ms, 100 ms for frequent
+  operations): §2 and §7.1. A tooltip is the most frequent transition on the
+  screen, so it fades in over 150 ms (the §7.2 value, 9 steps) and out over
+  100 ms (6 steps).
+- Compiz fades tooltips in 150 ms (§2).
+
+### 8.2 Design
+
+One mechanism for every tooltip the desktop shows, whoever draws it:
+
+- **Marking.** `DESK_V3_TIP` (protocol.h, 262144) on a POPUP window: no frame
+  bit, valid on v3 windows (CREATE_WINDOW, PLACE) and on owned no-activate
+  pop-ups (OWNED_WINDOW), never with DESKTOP or MODAL (the parser refuses the
+  other forms). libdeskui marks the pop-up it creates for a tooltip
+  (`DU_POPUP_TIP`: `popups_sync_view`); menus, combo lists and What's This?
+  text stay unmarked. user32 `u32_style` marks a `tooltips_class32` popup
+  window unless its style has `TTS_NOFADE`. The shell's own tooltip is the
+  desktop's draw_tooltip.
+- **Fade in.** When a marked window appears (owned pop-up created, or a v3
+  PLACE that shows a hidden window: `v3_shown`, the same latch the sheet
+  animation uses) `client.c desk_tip_in` stamps `tip_in_ns`. The compositor
+  composes the window over what lies below it: `window()` saves the pixels under
+  the window's outer box, draws it (`window_draw`, the former `window`) and
+  blends them back, `out = under + (tip - under) * a / 256`, `a = step * 256 / 9`.
+  A moving PLACE of a visible tooltip does not restart it.
+- **Fade out.** When a marked, visible window goes (v3 PLACE that hides it,
+  or `desk_drop_client`) `desk_tip_out` keeps the pixels the RAM frame shows
+  in its outer box (a ghost, at most 256 K pixels, two at a time) and the
+  compositor blends them over the new screen after the windows and the shell
+  overlay (`tip_ghosts`), `a = 256 - step * 256 / 6`. The shell's tooltip
+  does the same from `tooltip_hide` (`desk_tip_ghost_box`), from what it shows
+  at that moment, so a tooltip hidden half way through its fade-in fades out
+  from there.
+- **Clock and cost.** One step a refresh: `desk_tip_tick` (in `desk_tick`)
+  damages the box when the step changes and `desk_tip_deadline` wakes the loop
+  for the next one (`desktop_pause_ns`), as the shell tooltip's fade does. A
+  tooltip is a few thousand pixels, so the CPU blend costs microseconds, unlike
+  a window; while a fade runs the client-only fast path is off (`client_only`
+  returns -1 when `desk_tip_active`), so every frame goes through the
+  blending painter. The VRAM span path compares RAM pixels with the cached
+  window rows, so blended rows never match and are sent as rows; pop-ups are
+  not cached in VRAM anyway (`vram_window_ok`).
+- **Switch.** The shell tooltip's: `desk_tooltip_fades` (Effects > "Animate
+  windows, menus and lists", the menu animation bit; never in Safe Mode).
+  With it off, or in Safe Mode, no clock starts and no ghost is kept: the
+  tooltip appears and goes at once.
+
+### 8.3 Evidence
+
+Host frames, looked at (T23 model not needed: the blend is a per-pixel rule):
+
+- `tests/host/desktop/owned_dialogs_test.c test_tooltip_fade`: a real libdeskui
+  tooltip on the production desktop. Frames `tooltip-fade-in-1/5/9` and
+  `tooltip-fade-out-1/3/5` (set `CIUKI_OWNED_FRAMES=<dir>` for PNGs): in 1 of 9
+  the text and the outline are a faint trace over the button's background, in 5
+  of 9 the tooltip is mostly there, 9 is the old opaque frame; out 1 of 6 is
+  nearly opaque, 3 half, 5 a trace, and the screen after the sixth step equals
+  the screen without the tooltip. The test asserts the tooltip's distance from
+  that screen: step 1 < step 5 < step 9 (step 1 under a fifth of step 9), and
+  out 1 > 3 > 5 > 0, and the style bit on the toolkit tip (not on menus).
+- `tests/host/desktop/v3_test.c win32_tooltip_fade`
+  (`CIUKI_TIP_FRAMES=<dir>` for PPMs): a Win32 tooltip window created hidden,
+  shown, moved, hidden, shown again and closed; the same frame comparisons;
+  a window without the bit, the Effects switch off and Safe Mode appear at
+  once. The existing frame goldens (`v3-goldens.json`) are unchanged.
+- `tests/host/win32/user32/user32_test.c test_tooltip_fade_style`:
+  `tooltips_class32` gets the bit, with `WS_BORDER` too; with `TTS_NOFADE`, a
+  captioned window and other pop-ups do not.
+
+### 8.4 Limits
+
+- The toolkit's in-window fallback (menus, lists and tips drawn inside the
+  window canvas when the desktop refuses pop-up windows) shows its tooltip at
+  once, as before.
+- A tooltip whose text changes while visible is re-created by the toolkit (a
+  new pop-up) and fades in again; Windows keeps one tooltip window.
+- Win32 tooltips that a program shows by moving an already visible window
+  (TTM_TRACKPOSITION) do not fade; only a hidden-to-shown change does.

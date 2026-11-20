@@ -177,9 +177,9 @@ static UINT W32API connect32(void *data,const char *name,const char *module16,co
 }
 static uint32_t W32API call16(struct ciuki_win16_call *c) {
     if(!active || !c)return 87;
-    struct w16_call16 call={c->target,c->args,c->bytes,c->map,c->eax,c->ebx,c->ecx,c->edx,c->esi,c->edi,0,c->copy_back};
+    struct w16_call16 call={c->target,c->args,c->bytes,c->map,c->eax,c->ebx,c->ecx,c->edx,c->esi,c->edi,0,c->copy_back,0,c->flags};
     uint32_t error=w16_host_call16(&active->host,&call);
-    c->eax=call.eax;c->ecx=call.ecx;c->edx=call.edx;c->popped=call.popped;return error;
+    c->eax=call.eax;c->ebx=call.ebx;c->ecx=call.ecx;c->edx=call.edx;c->popped=call.popped;c->esp=call.esp;return error;
 }
 static uint32_t W32API map_ls(uint32_t linear){return active?w16_host_map_ls(&active->host,linear):0;}
 static void W32API unmap_ls(uint32_t segptr){if(active)w16_host_unmap_ls(&active->host,segptr);}

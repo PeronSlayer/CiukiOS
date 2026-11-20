@@ -15,13 +15,21 @@
 /* One 32->16 call (QT_Thunk, FT_Thunk). args is the flat address of the
  * argument block on the 32-bit stack (bytes long); bit n of map marks the
  * DWORD at args+2n as a flat pointer into the block (FT_Thunk). eax..edi
- * are loaded for the 16-bit target; eax, ecx, edx and popped (argument
- * bytes the target removed) come back. copy_back returns the block from
- * the 16-bit stack (FT_Thunk). */
+ * are loaded for the 16-bit target; eax, ebx, ecx, edx, esp and popped
+ * (argument bytes the target removed) come back. copy_back returns the block
+ * from the 16-bit stack (FT_Thunk).
+ * fx-followups1: Windows 9x Common32ThkLS and OT_32ThkLSF (Wine 10.0
+ * krnl386.exe16/thunk.c) clean the caller's frame from the 16-bit EBX (BL
+ * bytes) and ESP (esp - the SP of the copied block = popped), so the
+ * provider returns both; esp is the callee's SP offset when it returned.
+ * CIUKI_WIN16_CALL_LONG_RETURN (flags): the target returns with a 0x66 far
+ * return; the provider pushes a 4-byte offset and a 4-byte selector slot. */
+#define CIUKI_WIN16_CALL_LONG_RETURN 1u
 struct ciuki_win16_call {
   uint32_t target, args, bytes, map;
   uint32_t eax, ebx, ecx, edx, esi, edi;
   uint32_t popped, copy_back;
+  uint32_t esp, flags;
 };
 struct ciuki_win16_thunk_provider {
   uint32_t size; /* sizeof(struct ciuki_win16_thunk_provider) */

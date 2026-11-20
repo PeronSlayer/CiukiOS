@@ -155,6 +155,7 @@ struct desk_vram_entry {
  * profile several times more (docs/design/window-animations.md). */
 #define DESK_ANIM_NS 200000000ull
 #define DESK_ANIM_TRAIL 2
+#define DESK_TIP_GHOSTS 2
 enum { DESK_ANIM_ZOOM=1, DESK_ANIM_OPEN, DESK_ANIM_CLOSE, DESK_ANIM_SHEET, DESK_ANIM_MINIMISE, DESK_ANIM_RESTORE, DESK_ANIM_MAXIMISE };
 #define DESK_SMALL_FRAME_NS 33333333ull  /* f2-95: 30 fps for continuous small damage */
 /* fx-claude-fluid: an input stamp older than this against the turn clock is
@@ -261,6 +262,8 @@ struct desk_client {
     uint64_t window_ns, damage_ns; /* fx-15: its first CREATE_WINDOW and first frame (first-frame record) */
     int animated;                 /* fx-deskmotion: it zoomed (or unrolled) open, so it zooms closed */
     int v3_shown;                 /* fx-deskmotion2: a Win32 window shown since its last hide (v3_place) */
+    uint64_t tip_in_ns;           /* fx-followups1: a tooltip window fading in since this time (0: opaque) */
+    unsigned tip_step;            /* the last fade step damaged (client.c desk_tip_tick) */
     int spawn_pending;            /* fx-8: slot reserved while the launcher worker creates its process */
     int accept_files;             /* fx-19: DragAcceptFiles (DESK_ACCEPT_FILES) */
     /* fx-notify: the native notification being assembled from DESK_NOTIFY
@@ -709,6 +712,9 @@ struct desktop {
         struct desk_damage reveal;
         int reveal_armed;
     } animation;
+    /* fx-followups1: tooltips fade out (docs/design/window-animations.md section 8): the pixels a
+     * tooltip left, blended away over the new screen, from the RAM frame at the moment it goes. */
+    struct desk_tip_ghost { struct desk_box box; uint32_t *pixels; uint64_t start_ns; unsigned step; } tip_ghost[DESK_TIP_GHOSTS];
     uint8_t keys[513];
     uint32_t buttons, routed_buttons;
     uint32_t routed_popup;   /* fx-owned-dialogs-2: the no-activate pop-up that took the held buttons (window id) */
@@ -1375,6 +1381,21 @@ void desk_animate_open(struct desktop *, int index);    /* zoom from the centre,
 void desk_animate_close(struct desktop *, int index);
 int64_t desk_animation_ease(int64_t t);   /* smoothstep in 1/4096 units */
 void desk_animation_tick(struct desktop *);
+/* fx-followups1: tooltip fades (client.c; the blend is compositor.c). desk_tip_in: a tooltip window
+ * appeared; desk_tip_out: it is going (hidden or closed), keeping its pixels to fade out;
+ * desk_tip_ghost_box: the same for a box of the RAM frame (the shell's own tooltip). desk_tip_alpha:
+ * 256 opaque .. 1; desk_tip_ghost_alpha: 255 .. 1 for an active ghost. desk_tip_deadline: the next
+ * step's time, 0 when nothing fades. */
+void desk_tip_in(struct desktop *, int index);
+void desk_tip_out(struct desktop *, int index);
+void desk_tip_ghost_box(struct desktop *, struct desk_box);
+void desk_tip_tick(struct desktop *);
+unsigned desk_tip_alpha(const struct desktop *, const struct desk_client *);
+unsigned desk_tip_in_step(const struct desktop *, uint64_t start);    /* compositor.c: 1..SH_TIP_FADE_STEPS */
+unsigned desk_tip_out_step(const struct desktop *, uint64_t start);   /* 1..SH_TIP_OUT_STEPS */
+unsigned desk_tip_ghost_alpha(const struct desktop *, unsigned slot);
+uint64_t desk_tip_deadline(const struct desktop *);
+int desk_tip_active(const struct desktop *);
 void desk_animation_finish(struct desktop *);   /* fx-deskmotion2: end the running animation at once */
 /* fx-deskmotion2: copy the rows an animation still holds (its window's own
  * repaint, composed in slices) from `shown` into `frame`; the pixels copied. */

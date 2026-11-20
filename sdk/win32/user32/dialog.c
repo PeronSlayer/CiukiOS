@@ -299,8 +299,8 @@ static HANDLE dib_resampled(const struct u32_graphics *g, const uint8_t *dib,
   g->delete_dc(dc);
   return (HANDLE)(uintptr_t)bitmap;
 }
-static HANDLE dib_to_bitmap(const uint8_t *dib, DWORD size, DWORD bits_off, UINT flags,
-                            int cx, int cy) {
+static HANDLE dib_to_bitmap_fixed(const uint8_t *dib, DWORD size, DWORD bits_off,
+                                  UINT flags, int cx, int cy) {
   struct dib_layout d;
   uint32_t at, rle;
   if (!bmp_dib_admit(dib, size, bits_off, &d, &at, &rle))
@@ -349,6 +349,80 @@ static HANDLE dib_to_bitmap(const uint8_t *dib, DWORD size, DWORD bits_off, UINT
   g->delete_dc(dc);
   if (patched) u32_free(patched);
   return (HANDLE)(uintptr_t)bitmap;
+}
+/* fx-followups1: LR_LOADTRANSPARENT / LR_LOADMAP3DCOLORS as Wine 10.0
+ * dlls/user32/cursoricon.c DIB_FixColorsToLoadflags (called by BITMAP_Load on
+ * the DIB's header and colour table before StretchDIBits/CreateDIBSection).
+ * Microsoft LoadImage: "LR_LOADTRANSPARENT: Retrieves the color value of the
+ * first pixel in the image and replaces the corresponding entry in the color
+ * table with the default window color (COLOR_WINDOW). All pixels in the image
+ * that use that entry become the default window color. This value applies
+ * only to images that have corresponding color tables... If fuLoad includes
+ * both LR_LOADTRANSPARENT and LR_LOADMAP3DCOLORS, LR_LOADTRANSPARENT takes
+ * precedence. However, the color table entry is replaced with COLOR_3DFACE
+ * rather than COLOR_WINDOW." "LR_LOADMAP3DCOLORS: Searches the color table for
+ * the image and replaces the following shades of gray with the corresponding
+ * 3-D color: Dk Gray RGB(128,128,128) COLOR_3DSHADOW; Gray RGB(192,192,192)
+ * COLOR_3DFACE; Lt Gray RGB(223,223,223) COLOR_3DLIGHT."
+ * Wine reads the "first pixel" as the byte at the end of the colour table
+ * (info + bitmap_info_size), shifted to the index of the top bits for 1 and
+ * 4 bpp, and leaves the table untouched (including the 3-D mapping) when that
+ * index is not below the colour count. Images above 8 bpp are not changed. */
+#define U32_LR_LOADTRANSPARENT 0x20u
+#define U32_LR_LOADMAP3DCOLORS 0x1000u
+static void dib_fix_colors(uint8_t *dib, DWORD size, const struct dib_layout *d,
+                           UINT flags) {
+  if (d->bpp > 8)
+    return;
+  DWORD window = GetSysColor(5), shadow = GetSysColor(16),
+        face = GetSysColor(15), light = GetSysColor(22);
+  unsigned colors = d->colors;
+  if (flags & U32_LR_LOADTRANSPARENT) {
+    unsigned pix = d->offset < size ? dib[d->offset] : 0;
+    if (d->bpp == 1)
+      pix >>= 7;
+    else if (d->bpp == 4)
+      pix >>= 4;
+    if (pix >= colors)
+      return;
+    DWORD c = flags & U32_LR_LOADMAP3DCOLORS ? face : window;
+    uint8_t *e = dib + d->table + pix * d->entry;
+    e[0] = (uint8_t)(c >> 16);
+    e[1] = (uint8_t)(c >> 8);
+    e[2] = (uint8_t)c;
+  }
+  if (flags & U32_LR_LOADMAP3DCOLORS)
+    for (unsigned i = 0; i < colors; i++) {
+      uint8_t *e = dib + d->table + i * d->entry;
+      DWORD c = e[2] | (DWORD)e[1] << 8 | (DWORD)e[0] << 16, to = c;
+      if (c == 0x808080u)
+        to = shadow;
+      else if (c == 0xc0c0c0u)
+        to = face;
+      else if (c == 0xdfdfdfu)
+        to = light;
+      e[0] = (uint8_t)(to >> 16);
+      e[1] = (uint8_t)(to >> 8);
+      e[2] = (uint8_t)to;
+    }
+}
+static HANDLE dib_to_bitmap(const uint8_t *dib, DWORD size, DWORD bits_off, UINT flags,
+                            int cx, int cy) {
+  if (flags & (U32_LR_LOADTRANSPARENT | U32_LR_LOADMAP3DCOLORS)) {
+    struct dib_layout d;
+    uint32_t at, rle;
+    if (bmp_dib_admit(dib, size, bits_off, &d, &at, &rle) && d.bpp <= 8) {
+      uint8_t *fixed = u32_alloc(size);
+      if (!fixed)
+        return (HANDLE)(uintptr_t)u32_fail(8);
+      w32_copy(fixed, dib, size);
+      dib_fix_colors(fixed, size, &d, flags);
+      HANDLE h = dib_to_bitmap_fixed(fixed, size, bits_off, flags, cx, cy);
+      u32_free(fixed);
+      return h;
+    }
+  }
+  return dib_to_bitmap_fixed(dib, size, bits_off, flags, cx, cy);
 }
 HANDLE W32API LoadBitmapA(HINSTANCE instance, const char *name) {
   U32_GUARD;
@@ -415,7 +489,8 @@ HANDLE W32API LoadImageA(HINSTANCE instance, const char *name, UINT type,
    * requested size are stretched as Wine's BITMAP_Load does (fx-ddraw8b). */
   if (type == 0)
     return flags & 0x10 ? bitmap_file(name, flags, cx, cy)
-           : (flags & U32_LR_CREATEDIBSECTION) || cx || cy
+           : (flags & (U32_LR_CREATEDIBSECTION | U32_LR_LOADTRANSPARENT |
+                       U32_LR_LOADMAP3DCOLORS)) || cx || cy
                ? resource_bitmap(instance, name, flags, cx, cy)
                : LoadBitmapA(instance, name);
   if ((flags & 0x10) && type==2) return u32_cursor_file(name,cx,cy,flags);

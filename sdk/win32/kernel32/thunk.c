@@ -116,10 +116,67 @@ struct k32_thunk_frame {
   uint32_t eax, ebx, ecx, edx, esi, edi, ebp, kind, ret;
 };
 uint32_t k32_thunk_dispatch(struct k32_thunk_frame *f);
+/* fx-followups1: Common32ThkLS and OT_32ThkLSF (Wine 10.0
+ * dlls/krnl386.exe16/thunk.c __regs_Common32ThkLS and __regs_OT_32ThkLSF,
+ * which clean the caller's frame from the 16-bit EBX and ESP).
+ * Common32ThkLS (kind 2): EAX the SEGPTR of the common 16-bit entry, CX the
+ * target number * 4 (moved to DI), EDX.HI the number of argument DWORDs. The
+ * 16-bit stub sees a stack of {8-byte return address for its 0x66 lret, 32
+ * bytes of scratch, the arguments}, returns EAX and the number of bytes the
+ * caller's frame loses in BL. Wine copies 32 bytes of whatever lies below
+ * the caller's ESP as the scratch; the same bytes of zeros here (the contents
+ * are never read: "just garbage ... in order to reserve the space"). The
+ * block is a local copy: the stub may write the scratch and the arguments.
+ * Wine's hack for USER32's CallbackGlueLS: EDX equal to the return address
+ * (the glue passes its own address) means 6 DWORDs.
+ * OT_32ThkLSF (kind 3): EDX the SEGPTR of the 16-bit relay, the first word
+ * after the return address the number of argument words; 2 * words + 2 bytes
+ * are copied to the 16-bit stack and back (some SYSTHUNK.DLL relays read the
+ * caller's own arguments), EAX and EDX come back and ESP loses what the
+ * relay popped. Failure (no Win16 runtime, block over the host's limit, a
+ * target the host refuses): EAX = EDX = 0, no bytes removed, as QT_Thunk. */
+#define K32_COMMON_SCRATCH 32u
+#define K32_COMMON_MAX 512u
 uint32_t k32_thunk_dispatch(struct k32_thunk_frame *f) {
   uint32_t esp = (uint32_t)(uintptr_t)(f + 1);
   struct ciuki_win16_call call = {.args = esp, .eax = f->eax, .ebx = f->ebx, .ecx = f->ecx,
                                   .edx = f->edx, .esi = f->esi, .edi = f->edi};
+  uint8_t block[K32_COMMON_MAX];
+  if (f->kind == 2) {
+    uint32_t argsize = (f->edx >> 16) * 4;
+    if (f->edx == f->ret) argsize = 6 * 4;
+    if (argsize > K32_COMMON_MAX - K32_COMMON_SCRATCH) {
+      f->eax = f->edx = 0;
+      return 0;
+    }
+    for (unsigned n = 0; n < K32_COMMON_SCRATCH; n++) block[n] = 0;
+    for (uint32_t n = 0; n < argsize; n++) block[K32_COMMON_SCRATCH + n] = ((const uint8_t *)(uintptr_t)esp)[n];
+    call.target = f->eax;
+    call.args = (uint32_t)(uintptr_t)block;
+    call.bytes = argsize + K32_COMMON_SCRATCH;
+    call.edi = f->ecx & 0xffffu;
+    call.flags = CIUKI_WIN16_CALL_LONG_RETURN;
+    if (!k32_thunk_provider || !k32_thunk_provider->call16 || k32_thunk_provider->call16(&call)) {
+      f->eax = f->edx = 0;
+      return 0;
+    }
+    f->eax = call.eax;
+    return call.ebx & 0xffu; /* LOBYTE(context16.Ebx) */
+  }
+  if (f->kind == 3) {
+    uint32_t words = (uint32_t)((const uint8_t *)(uintptr_t)esp)[0] | (uint32_t)((const uint8_t *)(uintptr_t)esp)[1] << 8;
+    call.target = f->edx;
+    call.bytes = 2 * words + 2;
+    call.copy_back = 1;
+    if (!k32_thunk_provider || !k32_thunk_provider->call16 || k32_thunk_provider->call16(&call) ||
+        call.popped > call.bytes) {
+      f->eax = f->edx = 0;
+      return 0;
+    }
+    f->eax = call.eax;
+    f->edx = call.edx;
+    return call.popped;
+  }
   if (!f->kind) {
     /* QT_Thunk: target in EDX; Wine copies the whole EBP-ESP range,
      * at most 64 bytes ("32 WORDs"). */
@@ -192,7 +249,12 @@ __asm__(".text\n"
          * popped, which are removed from the caller's stack; EAX, ECX and
          * EDX come from the target, EBX, ESI, EDI and EBP are preserved. */
         K32_GLOBAL(QT_Thunk, 0) "pushl $0\njmp 9f\n"
-        K32_GLOBAL(FT_Thunk, 0) "pushl $1\n"
+        K32_GLOBAL(FT_Thunk, 0) "pushl $1\njmp 9f\n"
+        /* Common32ThkLS (kind 2) and OT_32ThkLSF (kind 3): the same frame;
+         * the dispatcher returns the bytes removed from the caller's stack
+         * (BL of the 16-bit stub; the bytes the relay popped). */
+        K32_GLOBAL(Common32ThkLS, 0) "pushl $2\njmp 9f\n"
+        K32_GLOBAL(OT_32ThkLSF, 0) "pushl $3\n"
         "9:\n"
         "pushl %ebp\npushl %edi\npushl %esi\npushl %edx\npushl %ecx\npushl %ebx\npushl %eax\n"
         "movl %esp,%eax\ncld\npushl %eax\ncall " K32_C(k32_thunk_dispatch) "\naddl $4,%esp\n"

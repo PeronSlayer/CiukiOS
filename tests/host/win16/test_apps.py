@@ -262,7 +262,7 @@ class Apps(unittest.TestCase):
         # Round 3: ThkLs's 32-bit body connects LS01 and calls the five
         # 16-bit targets back (QT, MapLS, FT structure, cdecl, registers).
         self.assertEqual(thunk,['load THUNK32.DLL 0 0','connect 1 data=set','sl ThkAdd 5 10000 return=far',
-            'sl ThkNeg 7','sl ThkAdd 65535 1 return=far','ls connect 1 table=set mask=ff','free 0'])
+            'sl ThkNeg 7','sl ThkAdd 65535 1 return=far','ls connect 1 table=set mask=7ff','free 0'])
         disk=Path(re.search(r'APP16_FILES (.+)',text)[1]);shutil.rmtree(disk)
         # Without ThunkConnect32 each call returns the API database's error
         # value and pops its argument bytes (the program continues, exit 1).

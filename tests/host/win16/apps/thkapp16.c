@@ -32,7 +32,7 @@ int PASCAL WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     if (add(0xffff, 1L) == 0x10000L) passed |= 8;
     /* The 32-bit body connects LS01 and calls Ls16Mul, Ls16Fill, Ls16Rect,
      * Ls16Sub and Ls16Regs through QT_Thunk/FT_Thunk: one bit per check. */
-    if (ls() == 0xffL) passed |= 16;
+    if (ls() == 0x7ffL) passed |= 16;
     FreeLibrary(lib);
     return passed;
 }
