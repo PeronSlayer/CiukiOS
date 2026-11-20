@@ -31885,8 +31885,7 @@
     "imm32.dll": "fx-beta-imm: the authored IMM32 facade forwards bounded context association and no-active-IME calls to USER32 and its lifetime cleanup. The measured Wine candidate remains unqualified and needs twelve WIN32U system-call exports unavailable in CiukiOS."
   },
   "pending_qualification": {
-    "wininet.dll": "fx-hlutils: import closure and H0/H1 qualification required",
-    "oledlg.dll": "fx-hlutils: import closure and H0/H1 qualification required"
+    "wininet.dll": "fx-hlutils: import closure and H0/H1 qualification required"
   },
   "programs": {
     "msiexec.exe": {

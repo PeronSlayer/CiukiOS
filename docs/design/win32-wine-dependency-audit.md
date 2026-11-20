@@ -336,9 +336,7 @@ Missing eager imports, delayed imports and unresolved export forwarders of the c
 | DLL | Eager missing | Delayed missing | Unresolved forwarders | Bound to W21 stubs |
 | --- | ---: | ---: | ---: | ---: |
 | actxprxy.dll | 0 | 0 | 0 | 0 |
-| advcrypt.dll | 0 | 0 | 0 | 0 |
 | advpack.dll | 0 | 0 | 0 | 0 |
-| bcrypt.dll | 0 | 0 | 0 | 0 |
 | cabinet.dll | 0 | 0 | 0 | 0 |
 | combase.dll | 0 | 0 | 0 | 10 |
 | comctl32.dll | 0 | 0 | 0 | 20 |
@@ -360,13 +358,15 @@ Missing eager imports, delayed imports and unresolved export forwarders of the c
 | riched20.dll | 0 | 0 | 0 | 0 |
 | riched32.dll | 0 | 0 | 0 | 0 |
 | rpcrt4.dll | 0 | 0 | 0 | 24 |
-| rsaenh.dll | 0 | 0 | 0 | 0 |
-| serialui.dll | 0 | 0 | 0 | 0 |
 | setupapi.dll | 0 | 0 | 0 | 13 |
 | shcore.dll | 0 | 0 | 0 | 0 |
 | shell32.dll | 0 | 0 | 0 | 20 |
 | shlwapi.dll | 0 | 0 | 2 | 3 |
 | wininet.dll | 0 | 0 | 0 | 18 |
+| advcrypt.dll | 0 | 0 | 0 | 0 |
+| bcrypt.dll | 0 | 0 | 0 | 0 |
+| rsaenh.dll | 0 | 0 | 0 | 0 |
+| serialui.dll | 0 | 0 | 0 | 0 |
 
 | Audit | Action | Entries |
 | --- | --- | ---: |
@@ -529,8 +529,49 @@ Wine 10.0 `dlls/*/tests` programs (test-runtime imports missing from the core ar
 | Unit | Outcome | Executed | Failures | Skipped | Failed checks reported | ENOSYS kernel operations |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | advapi32:crypt | completed | 50 | 26 | 4 | 26 | 0x00000002×1, 0x00000006×2, 0x00000109×3, 0x0000010a×2 |
+| comctl32:animate | timeout | - | - | - | 3 | - |
+| comctl32:button | completed | 0 | 0 | 1 | 0 | 0x00000002×1, 0x00000006×2, 0x00000109×4, 0x0000010a×2 |
+| comctl32:combo | completed | 1 | 1 | 0 | 1 | 0x00000002×21, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
+| comctl32:datetime | completed | 151 | 104 | 1 | 104 | 0x00000002×20, 0x00000006×3, 0x00000109×8, 0x0000010a×5, 0x00000200×1 |
+| comctl32:edit | completed | 0 | 0 | 1 | 0 | 0x00000002×1, 0x00000006×2, 0x00000109×4, 0x0000010a×2 |
+| comctl32:header | completed | 1 | 1 | 0 | 1 | 0x00000002×25, 0x00000006×2, 0x00000109×24, 0x0000010a×2, 0x00000200×1 |
+| comctl32:imagelist | completed | 4973 | 0 | 1 | 0 | 0x00000002×41, 0x00000006×2, 0x00000109×24, 0x0000010a×2, 0x00000200×1 |
+| comctl32:ipaddress | completed | 28 | 24 | 2 | 24 | 0x00000002×20, 0x00000006×2, 0x00000109×6, 0x0000010a×2, 0x00000200×1 |
+| comctl32:listbox | completed | 0 | 0 | 1 | 0 | 0x00000002×1, 0x00000006×2, 0x00000109×4, 0x0000010a×2 |
+| comctl32:listview | crashed c0000094 | - | - | - | 325 | 0x00000002×20, 0x00000006×2, 0x00000109×23, 0x0000010a×1, 0x00000200×1 |
+| comctl32:misc | timeout | - | - | - | 42 | - |
+| comctl32:monthcal | completed-then-faulted | 395 | 281 | 3 | 281 | 0x00000002×20, 0x00000006×2, 0x00000109×26, 0x0000010a×9, 0x00000200×1 |
+| comctl32:pager | completed-then-faulted | 708 | 379 | 0 | 379 | 0x00000002×20, 0x00000006×160, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
+| comctl32:progress | timeout | - | - | - | 3 | - |
+| comctl32:propsheet | timeout | - | - | - | 5 | - |
+| comctl32:rebar | timeout | - | - | - | 16 | - |
+| comctl32:static | completed | 0 | 0 | 1 | 0 | 0x00000002×1, 0x00000006×2, 0x00000109×4, 0x0000010a×2 |
+| comctl32:status | completed-then-faulted | 509 | 476 | 1 | 476 | 0x00000002×24, 0x00000006×3, 0x00000109×23, 0x0000010a×2, 0x00000200×1 |
+| comctl32:tab | crashed c0000005 | - | - | - | 3690 | 0x00000002×96, 0x00000006×2, 0x00000109×35, 0x0000010a×1, 0x00000200×2 |
+| comctl32:toolbar | completed-then-faulted | 979 | 657 | 5 | 657 | 0x00000002×21, 0x00000006×2, 0x00000109×24, 0x0000010a×2, 0x00000200×1 |
+| comctl32:tooltips | timeout | - | - | - | 6 | - |
+| comctl32:trackbar | completed | 1 | 1 | 1 | 1 | 0x00000002×20, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
+| comctl32:treeview | completed | 1 | 1 | 0 | 1 | 0x00000002×21, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
+| comctl32:updown | completed | 125 | 89 | 2 | 89 | 0x00000002×20, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
+| comdlg32:filedlg | crashed c0000005 | - | - | - | 0 | 0x00000002×32, 0x00000006×3, 0x00000109×33, 0x0000010a×1, 0x00000200×1 |
+| comdlg32:finddlg | completed | 43 | 18 | 0 | 18 | 0x00000002×20, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
+| comdlg32:fontdlg | completed | 8 | 5 | 1 | 5 | 0x00000002×25, 0x00000006×2, 0x00000109×27, 0x0000010a×2, 0x00000200×1 |
+| comdlg32:printdlg | completed | 15 | 0 | 4 | 0 | 0x00000002×21, 0x00000006×2, 0x00000109×10, 0x0000010a×2, 0x00000200×1 |
+| ole32:compobj | crashed c0000005 | - | - | - | 35 | 0x00000002×1, 0x00000006×21, 0x0000000a×3, 0x00000100×4, 0x00000101×3, 0x00000109×17, 0x0000010a×1, 0x0000010b×1 |
+| ole32:ole2 | crashed c0000005 | - | - | - | 1 | 0x00000002×2, 0x00000006×2, 0x00000109×7, 0x0000010a×1 |
+| riched20:editor | crashed c0000005 | - | - | - | 1663 | 0x00000002×9, 0x00000006×18, 0x00000101×48, 0x00000109×31, 0x0000010a×1, 0x00000200×2 |
+| riched20:richole | crashed c0000005 | - | - | - | 2 | 0x00000002×1, 0x00000006×3, 0x00000109×4, 0x0000010a×1 |
+| riched20:txtsrv | completed | 213 | 13 | 0 | 13 | 0x00000002×33, 0x00000006×5, 0x00000109×64, 0x0000010a×2 |
+| shell32:brsfolder | completed | 1 | 1 | 4 | 1 | 0x00000002×1, 0x00000006×3, 0x00000109×7, 0x0000010a×2 |
+| shell32:shelllink | crashed c0000005 | - | - | - | 22 | 0x00000002×1, 0x00000006×2, 0x00000100×2, 0x00000109×24, 0x0000010a×1 |
+| shell32:shellole | crashed c0000005 | - | - | - | 18 | 0x00000002×1, 0x00000006×3, 0x0000000a×2, 0x00000100×2, 0x00000101×4, 0x00000109×4, 0x0000010a×1 |
+| shell32:shellpath | completed | 0 | 0 | 0 | 0 | 0x00000002×1, 0x00000006×2, 0x00000109×4, 0x0000010a×2 |
+| shell32:shlexec | exited | - | - | - | 2 | 0x00000002×1, 0x00000006×4, 0x00000109×12, 0x0000010a×2 |
+| shell32:shlfileop | crashed c0000005 | - | - | - | 809 | 0x00000002×34, 0x00000006×7, 0x00000100×439, 0x00000109×4062, 0x0000010a×1, 0x00000200×1 |
+| shell32:shlfolder | crashed c0000005 | - | - | - | 0 | 0x00000002×1, 0x00000006×3, 0x00000109×6, 0x0000010a×1 |
+| shell32:systray | timeout | - | - | - | 9 | - |
 
-Test-runtime stubs per program: advapi32: advapi32.dll!AddAuditAccessAceEx, advapi32.dll!AddMandatoryAce, advapi32.dll!ControlTraceA, advapi32.dll!ConvertSecurityDescriptorToStringSecurityDescriptorA, advapi32.dll!ConvertStringSecurityDescriptorToSecurityDescriptorA, advapi32.dll!ConvertStringSecurityDescriptorToSecurityDescriptorW, advapi32.dll!ConvertStringSidToSidA, advapi32.dll!CreateRestrictedToken, advapi32.dll!CreateWellKnownSid, advapi32.dll!EqualDomainSid, advapi32.dll!GetWindowsAccountDomainSid, advapi32.dll!IsWellKnownSid, advapi32.dll!LsaClose, advapi32.dll!LsaEnumerateAccountRights, advapi32.dll!LsaFreeMemory, advapi32.dll!LsaLookupNames2, advapi32.dll!LsaLookupPrivilegeName, advapi32.dll!LsaLookupSids, advapi32.dll!LsaOpenPolicy, advapi32.dll!LsaQueryInformationPolicy, advapi32.dll!PerfCreateInstance, advapi32.dll!PerfDeleteInstance, advapi32.dll!PerfSetCounterRefValue, advapi32.dll!PerfSetCounterSetInfo, advapi32.dll!PerfStartProvider, advapi32.dll!PerfStartProviderEx, advapi32.dll!PerfStopProvider, advapi32.dll!RegDeleteKeyExA, advapi32.dll!RegLoadAppKeyA, advapi32.dll!RegOpenCurrentUser, advapi32.dll!RegRenameKey, advapi32.dll!RegisterServiceCtrlHandlerExA, advapi32.dll!SetSecurityDescriptorControl, advapi32.dll!StartTraceA, kernel32.dll!GetProcessId, kernel32.dll!OpenThread, ntdll.dll!NtCreateFile, ntdll.dll!NtDeleteValueKey, ntdll.dll!NtDuplicateToken, ntdll.dll!NtEnumerateKey, ntdll.dll!NtEnumerateValueKey, ntdll.dll!NtQueryKey, ntdll.dll!NtQueryObject, ntdll.dll!NtQueryValueKey, ntdll.dll!NtSetSecurityObject, ntdll.dll!NtSetValueKey, user32.dll!GetThreadDesktop
+Test-runtime stubs per program: advapi32: advapi32.dll!AddAuditAccessAceEx, advapi32.dll!AddMandatoryAce, advapi32.dll!ControlTraceA, advapi32.dll!ConvertSecurityDescriptorToStringSecurityDescriptorA, advapi32.dll!ConvertStringSecurityDescriptorToSecurityDescriptorA, advapi32.dll!ConvertStringSecurityDescriptorToSecurityDescriptorW, advapi32.dll!ConvertStringSidToSidA, advapi32.dll!CreateRestrictedToken, advapi32.dll!CreateWellKnownSid, advapi32.dll!EqualDomainSid, advapi32.dll!GetWindowsAccountDomainSid, advapi32.dll!IsWellKnownSid, advapi32.dll!LsaClose, advapi32.dll!LsaEnumerateAccountRights, advapi32.dll!LsaFreeMemory, advapi32.dll!LsaLookupNames2, advapi32.dll!LsaLookupPrivilegeName, advapi32.dll!LsaLookupSids, advapi32.dll!LsaOpenPolicy, advapi32.dll!LsaQueryInformationPolicy, advapi32.dll!PerfCreateInstance, advapi32.dll!PerfDeleteInstance, advapi32.dll!PerfSetCounterRefValue, advapi32.dll!PerfSetCounterSetInfo, advapi32.dll!PerfStartProvider, advapi32.dll!PerfStartProviderEx, advapi32.dll!PerfStopProvider, advapi32.dll!RegDeleteKeyExA, advapi32.dll!RegLoadAppKeyA, advapi32.dll!RegOpenCurrentUser, advapi32.dll!RegRenameKey, advapi32.dll!RegisterServiceCtrlHandlerExA, advapi32.dll!SetSecurityDescriptorControl, advapi32.dll!StartTraceA, kernel32.dll!GetProcessId, kernel32.dll!OpenThread, ntdll.dll!NtCreateFile, ntdll.dll!NtDeleteValueKey, ntdll.dll!NtDuplicateToken, ntdll.dll!NtEnumerateKey, ntdll.dll!NtEnumerateValueKey, ntdll.dll!NtQueryKey, ntdll.dll!NtQueryObject, ntdll.dll!NtQueryValueKey, ntdll.dll!NtSetSecurityObject, ntdll.dll!NtSetValueKey, user32.dll!GetThreadDesktop; comctl32: imm32.dll!ImmSetCompositionStringA, kernel32.dll!CreateActCtxA, kernel32.dll!FindActCtxSectionStringA, kernel32.dll!GetProcessId, user32.dll!SetProcessDefaultLayout, uxtheme.dll!SetWindowTheme; comdlg32: kernel32.dll!GetProcessId; ole32: kernel32.dll!GetProcessId; riched20: kernel32.dll!GetProcessId; shell32: kernel32.dll!GetProcessId
 
 ### MSVCRT measurement (generated)
 
