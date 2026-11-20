@@ -1117,7 +1117,8 @@ _Static_assert(DESK_V3_ICON_ABOUT == 256u, "fx-aboutui ShellAbout one-shot icon 
 _Static_assert((uintptr_t)HWND_MESSAGE == (uintptr_t)(intptr_t)-3, "fx-hiddencreate HWND_MESSAGE");
 _Static_assert(DESK_V3_LEASE_CARRIER == 2u, "fx-q3hang CDS carrier lease action");
 /* fx-areashots: the AREATEST operations of the desktop protocol (installed as ciuki/desktop.h). MENU_SHOW is the next
- * operation after INPUT; DESK_AT_WINDOW's reply grew from five words to nine (the window's screenshot rectangle). */
+ * operation after INPUT; DESK_AT_WINDOW's reply grew from five words to nine (the window's screenshot rectangle), then to twelve (fx-areafix1:
+ * ms since the last non-caret frame, caret blinks, the PING's wait). */
 _Static_assert(DESK_AREATEST == 120u && DESK_AREATEST_RESULT == 121u, "fx-area-selftest AREATEST message numbers");
 _Static_assert(DESK_AT_STATS == 1u && DESK_AT_MENU == 2u && DESK_AT_FRAMES == 3u && DESK_AT_WINDOW == 4u, "fx-area-selftest AREATEST operations 1-4");
 _Static_assert(DESK_AT_KEY == 5u && DESK_AT_STANDBY == 6u && DESK_AT_INPUT == 7u, "fx-area-selftest AREATEST operations 5-7");

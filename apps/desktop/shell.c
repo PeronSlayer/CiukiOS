@@ -634,6 +634,20 @@ static const uint32_t *client_pixels(const struct desktop *d, int i, int size)
 }
 
 /* ---- menus ------------------------------------------------------------- */
+/* The pixels of a menu row at `size` (draw_menu and the self-test's census,
+ * one rule): a Win32 shortcut's own icon, a file's icon, else the named icon.
+ * fx-areafix1: the account picture of Log Off loads through the icon worker
+ * (NULL until it has); meanwhile the row shows Log Off's own icon, as
+ * Windows 98's Log Off always shows one, instead of an empty icon column. */
+static const uint32_t *menu_item_icon(struct desktop *d, const struct sh_item *it, int size)
+{
+    const uint32_t *ic = it->action==SH_ACT_WIN32_LINK && d->v3_link_icon && it->arg>=0 && (unsigned)it->arg<d->v3_link_count ?
+        d->v3_link_icon(d,d->v3_links[it->arg].source,(unsigned)size) : NULL;
+    if (!ic && it->file_icon && (size==16 || size==22 || size==32 || size==48)) ic=du_file_icon_keep(it->file_icon,0,(unsigned)size,0);
+    if (!ic && it->icon) ic=desk_shell_icon(it->icon,size);
+    if (!ic && it->action==SH_ACT_LOGOFF) ic=desk_shell_icon("system-log-out",size);
+    return ic;
+}
 static void item(struct sh_menu *m, const char *label, const char *icon, int action, int arg, unsigned flags)
 {
     if (m->count >= SH_ITEMS) return;
@@ -1017,9 +1031,11 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         break;
     case SH_MENU_FIND:
         item_text(m, C_("menu:find","&Files or Folders..."), "system-search", SH_ACT_FIND, 0, 0);
-        item_text(m, C_("menu:find","&Computer..."), "network-workgroup", SH_ACT_FIND_COMPUTER, 0, 0);
-        item_text(m, C_("menu:find","On the &Internet"), "internet-web-browser", SH_ACT_FIND_INTERNET, 0, 0);
-        item_text(m, C_("menu:find","&People..."), "system-search", SH_ACT_FIND_PEOPLE, 0, 0);
+        /* fx-areafix1: Windows 98's Find menu shows each subject under the magnifier (Find Files, Find
+         * Computer, the Internet, People): never the icon of Network Neighborhood or of the browser. */
+        item_text(m, C_("menu:find","&Computer..."), "tango-find-computer", SH_ACT_FIND_COMPUTER, 0, 0);
+        item_text(m, C_("menu:find","On the &Internet"), "tango-find-internet", SH_ACT_FIND_INTERNET, 0, 0);
+        item_text(m, C_("menu:find","&People..."), "tango-find-people", SH_ACT_FIND_PEOPLE, 0, 0);
         break;
     case SH_MENU_PROGRAMS: {
         /* f2-95: opening the menu asks for a fresh scan; the menu shows the
@@ -1101,9 +1117,11 @@ static void build(struct desktop *d, struct sh_menu *m, int kind)
         shortcut_programs_menu(d,m,kind);
         if (desk_access_magnifier_set) {   /* G25: Accessories > Accessibility > Magnifier, one entry here */
             if (m->count) separator(m);
-            item(m, desk_access_magnifier_on(d) ? _("Magnifier (on)") : _("Magnifier"), "preferences-desktop-accessibility", SH_ACT_MAGNIFIER, 0, 0);
+            /* fx-areafix1: Magnifier, the Accessibility Wizard and the Accessibility Options applet are three
+             * subjects with three icons (the census found Magnifier and the Wizard on the applet's picture). */
+            item(m, desk_access_magnifier_on(d) ? _("Magnifier (on)") : _("Magnifier"), "tango-magnifier", SH_ACT_MAGNIFIER, 0, 0);
             if (program_index(d, "control") >= 0)   /* fx-bc-acc1 AC-7 */
-                item(m, _("Accessibility Wizard"), "preferences-desktop-accessibility", SH_ACT_ACCWIZ, 0, 0);
+                item(m, _("Accessibility Wizard"), "tango-accessibility-wizard", SH_ACT_ACCWIZ, 0, 0);
         }
         break;
     }
@@ -2341,10 +2359,7 @@ static void draw_menu(struct desktop *d, const struct sh_menu *m, struct desk_bo
         }
         int hot = k == m->hot && !(it->flags & SH_ITEM_DISABLED);
         if (hot) hot_row(&c, (struct du_rect){platinum ? x0 - 1 : x0, y, platinum ? w + 2 : w, h});
-        const uint32_t *ic = it->action==SH_ACT_WIN32_LINK && d->v3_link_icon && it->arg>=0 && (unsigned)it->arg<d->v3_link_count ?
-            d->v3_link_icon(d,d->v3_links[it->arg].source,(unsigned)m->icon) : NULL;
-        if (!ic && it->file_icon && (m->icon==16 || m->icon==22 || m->icon==32 || m->icon==48)) ic=du_file_icon_keep(it->file_icon,0,(unsigned)m->icon,0);
-        if (!ic) ic=desk_shell_icon(it->icon,m->icon);
+        const uint32_t *ic = menu_item_icon(d, it, m->icon);
         if (ic) du_icon_blit(&c, x0 + 6, y + (h - m->icon) / 2, ic, m->icon, it->flags & SH_ITEM_DISABLED ? DU_ICON_DISABLED : DU_ICON_NORMAL);
         if (it->flags & SH_ITEM_CHECKED)
             check_mark(&c,x0+6+(m->icon-7)/2,y+(h-7)/2,it->flags & SH_ITEM_DISABLED ? DU_GRAY : hot ? SH_HOT_INK : SH_INK);
@@ -8345,12 +8360,13 @@ int desk_link_launch(struct desktop *d, unsigned index)
 /* ---- fx-area-selftest (areatest_desk.c, docs/design/area-selftest.md) --- */
 /* The pixels a menu entry draws at `size`, resolved exactly as draw_menu does. */
 static const uint32_t *census_icon(struct desktop *d, const struct sh_item *it, int size)
+{ return menu_item_icon(d,it,size); }
+static uint32_t census_hash(const uint32_t *ic, int size)
 {
-    const uint32_t *ic = it->action==SH_ACT_WIN32_LINK && d->v3_link_icon && it->arg>=0 && (unsigned)it->arg<d->v3_link_count ?
-        d->v3_link_icon(d,d->v3_links[it->arg].source,(unsigned)size) : NULL;
-    if (!ic && it->file_icon) ic=du_file_icon_keep(it->file_icon,0,(unsigned)size,0);
-    if (!ic && it->icon) ic=desk_shell_icon(it->icon,size);
-    return ic;
+    if (!ic) return 0;
+    uint32_t h=2166136261u; const uint8_t *b=(const uint8_t *)ic;
+    for (size_t n=0;n<(size_t)size*(size_t)size*4u;n++) { h^=b[n]; h*=16777619u; }
+    return h;
 }
 static int census_kind(int kind)
 {
@@ -8363,7 +8379,7 @@ static int census_kind(int kind)
 }
 /* One entry of a menu as the user opens it: built into a private copy (the
  * open menus are untouched), one row "label\ticon\taction\targ\tflags\t
- * hash16\thash32". Returns the entry count, or -errno. */
+ * hash16\thash32\tclass" (class own, generic or document). Returns the entry count, or -errno. */
 int desk_shell_areatest_menu(struct desktop *d, int kind, unsigned index, char *out, size_t cap)
 {
     static struct sh_menu census;
@@ -8373,20 +8389,34 @@ int desk_shell_areatest_menu(struct desktop *d, int kind, unsigned index, char *
     build(d,&census,kind);
     if (index>=(unsigned)census.count) { if (cap) out[0]=0; return census.count; }
     const struct sh_item *it=&census.items[index];
-    uint32_t hash[2]={0,0}; static const int sizes[2]={16,32};
+    uint32_t hash[2]={0,0},generic[2]={0,0}; static const int sizes[2]={16,32};
     for (unsigned k=0;k<2;k++) {
-        const uint32_t *ic=it->flags&SH_ITEM_SEPARATOR ? NULL : census_icon(d,it,sizes[k]);
-        if (ic) {
-            hash[k]=2166136261u;
-            const uint8_t *b=(const uint8_t *)ic;
-            for (size_t n=0;n<(size_t)sizes[k]*(size_t)sizes[k]*4u;n++) { hash[k]^=b[n]; hash[k]*=16777619u; }
-        }
+        const int size=sizes[k];
+        const uint32_t *ic=it->flags&SH_ITEM_SEPARATOR ? NULL : census_icon(d,it,size);
+        hash[k]=census_hash(ic,size);
+        generic[k]=census_hash(desk_shell_icon(du_icon_name("type:executable"),size),size);
+    }
+    /* fx-areafix1: "generic" when the row shows the default program icon
+     * (an executable without an icon of its own, as Windows 98 shows for it);
+     * the census does not count those as two subjects sharing a picture. */
+    int is_generic=(hash[0] && hash[0]==generic[0]) || (hash[1] && hash[1]==generic[1]);
+    /* "document" for a file that shows its type's icon: a recent document, or
+     * a document or Internet shortcut (.url) placed in a Start menu folder
+     * (Favorites): Windows 98 draws every one with its type's icon. */
+    const char *cls=is_generic ? "generic" : "own";
+    if (it->action==SH_ACT_DOCUMENT) cls="document";
+    else if (it->action==SH_ACT_SHELL_ITEM && d->sh.custom && it->arg>=0 && (unsigned)it->arg<d->sh.custom->count) {
+        const struct sh_folder_item *e=&d->sh.custom->entries[it->arg];
+        size_t n=strlen(e->path);
+        int url=n>=4 && !strcasecmp(e->path+n-4,".url");
+        int type=!strncmp(e->icon,"type:",5) && du_icon_name(e->icon)!=du_icon_name("type:executable");
+        if (!e->own_icon && (url || type)) cls="document";
     }
     char label[sizeof(it->label)]; size_t n=0;
     for (const char *p=it->label;*p && n+1<sizeof(label);p++) if (*p!='&' || p[1]=='&') label[n++]=*p=='\t' ? ' ' : *p;
     label[n]=0;
-    int w=snprintf(out,cap,"%s\t%s\t%u\t%d\t%u\t%08x\t%08x",label,it->icon ? it->icon : it->file_icon ? it->file_icon : "-",
-                   (unsigned)it->action,(int)it->arg,(unsigned)it->flags,(unsigned)hash[0],(unsigned)hash[1]);
+    int w=snprintf(out,cap,"%s\t%s\t%u\t%d\t%u\t%08x\t%08x\t%s",label,it->icon ? it->icon : it->file_icon ? it->file_icon : "-",
+                   (unsigned)it->action,(int)it->arg,(unsigned)it->flags,(unsigned)hash[0],(unsigned)hash[1],cls);
     if (w<0 || (size_t)w>=cap) return -ENAMETOOLONG;
     return census.count;
 }

@@ -62,14 +62,16 @@ static void test_areatest_shots(void)
     d.clients[i].selftest = 1;
     const uint8_t *payload; unsigned n;
 
-    /* the window rectangle: five words as before, then x, y, w, h of desk_outer */
+    /* the window rectangle: five words as before, then x, y, w, h of desk_outer (then fx-areafix1's quiet, carets, ping) */
     fake_channel(13); int w = desk_add_client(&d, 13); assert(w >= 0);
     d.clients[w].window = 1; d.clients[w].window_id = 77; d.clients[w].pid = 900;
     d.clients[w].frame = (struct desk_box){120, 80, 400, 300};
-    assert(shots_ask(&d, i, DESK_AT_WINDOW, 77, 0, 0, &payload, &n) == 0 && n == 36);
+    d.clients[w].caret_damages = 3; d.clients[w].ping_pending = 0;
+    assert(shots_ask(&d, i, DESK_AT_WINDOW, 77, 0, 0, &payload, &n) == 0 && n == 48);   /* fx-areafix1's three words follow the rectangle */
     struct desk_box want = desk_outer(&d.clients[w]);
     assert(desk_get32(payload) == 900 && (int32_t)desk_get32(payload + 20) == want.x && (int32_t)desk_get32(payload + 24) == want.y &&
            (int32_t)desk_get32(payload + 28) == want.w && (int32_t)desk_get32(payload + 32) == want.h);
+    assert(desk_get32(payload + 40) == 3 && desk_get32(payload + 44) == 0);   /* fx-areafix1: caret blinks, PING answered */
     assert(want.w >= 400 && want.h >= 300);                              /* the shadow only adds */
     assert(shots_ask(&d, i, DESK_AT_WINDOW, 78, 0, 0, &payload, &n) == -ESRCH);
 

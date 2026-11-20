@@ -34,8 +34,8 @@ int main(void)
     request(&m, 8, DESK_AT_MENU_SHOW, 24);
     CHECK(desk_parse(&m, 1, NULL, &p) && p.request == DESK_AT_MENU_SHOW && p.values[0] == 7 && p.values[1] == 8 && p.values[2] == 9);
     result(&m, 8, DESK_AT_MENU_SHOW, 3, NULL); CHECK(desk_parse(&m, 0, NULL, &p) && p.result == 3 && !p.count);
-    result(&m, 8, DESK_AT_WINDOW, 0, "123456789012345678901234567890123456");   /* the 36-byte window record */
-    CHECK(desk_parse(&m, 0, NULL, &p) && p.count == 36);
+    result(&m, 8, DESK_AT_WINDOW, 0, "123456789012345678901234567890123456789012345678");   /* the 48-byte window record */
+    CHECK(desk_parse(&m, 0, NULL, &p) && p.count == 48);
     request(&m, 5, DESK_AT_LAST + 1, 24); CHECK(!desk_parse(&m, 1, NULL, &p));      /* unknown op */
     request(&m, 5, DESK_AT_STATS, 20); CHECK(!desk_parse(&m, 1, NULL, &p));         /* short */
     request(&m, 5, DESK_AT_STATS, 24); m.data[0] = DESK_VERSION; CHECK(!desk_parse(&m, 1, NULL, &p));   /* v2 only */

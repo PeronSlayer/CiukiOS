@@ -3217,7 +3217,11 @@ static void scan_poll(struct files_app *a)
             if (m->sort > 3 && fm_is_recycle(m->path) != fm_is_recycle(n->path)) m->sort = 0;
             memcpy(m->path, n->path, FM_PATH); memcpy(m->history, n->history, sizeof(m->history));
             m->history_count = n->history_count; m->history_at = n->history_at;
-            m->find_length = 0; m->find[0] = 0;
+            /* fx-areafix1: a refresh of the same folder (change notification, F5, media poll, a kept
+             * listing's revalidation) keeps the type-ahead run, as the Windows 98 list view keeps its
+             * incremental search until its timeout: the trial's "SYSTEM" typed into C:\WINDOWS lost
+             * "SYS" to a refresh published between the keys and opened TEMP. A new folder starts a new run. */
+            if (!refresh) { m->find_length = 0; m->find[0] = 0; }
             if (refresh && !same) for (unsigned i = 0; i < m->count; i++) if (!strcmp(active, m->searching && m->entries[i].result ? m->result_paths[m->entries[i].result-1] : m->entries[i].name)) m->active = m->anchor = i;
             if (!refresh) {
                 struct fm_folder_view *v=folder_view(a);

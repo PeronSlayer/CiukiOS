@@ -44,13 +44,8 @@
 #define WIN_H 196
 #define ROWS_MAX 128u
 #define MS 1000000ull
-/* shell.h: SH_ACT_SUBMENU and SH_ITEM_SEPARATOR, the values the MENU rows carry
- * (protocol.h DESK_AT_MENU; areatest_desk.c asserts them). */
-#define MENU_ACT_SUBMENU 1u
-#define MENU_ITEM_SEPARATOR 1u
-#define MENU_ITEM_DISABLED 2u
-#define MENU_KIND_DOCUMENTS 4      /* shell.h SH_MENU_DOCUMENTS: recent files show their type's icon */
 #define SETTLE_QUIET_MS 700u
+#define SETTLE_PING_MS 1000u   /* fx-areafix1: the desktop pings every second; a longer wait means the loop is blocked */
 #define FAMILY_MAX 8u
 #define FIXTURES "/System/Win32/Fixtures/"
 
@@ -424,7 +419,11 @@ static int wait_window_of(struct app *a, uint32_t pid, const char *program, uint
 }
 static int wait_window(struct app *a, uint32_t pid, uint64_t since, unsigned bound, struct opened *o)
 { return wait_window_of(a, pid, NULL, since, bound, o); }
-struct winstate { uint32_t pid, first_ms, idle_ms, frames, flags; int have_rect; int32_t x, y, w, h; };   /* rect: fx-areashots */
+struct winstate {
+    uint32_t pid, first_ms, idle_ms, frames, flags;
+    int have_rect; int32_t x, y, w, h;          /* fx-areashots: the window's screenshot rectangle */
+    uint32_t quiet_ms, carets, ping_ms;         /* fx-areafix1: caret blinks apart, the PING's wait */
+};
 static int window_state(struct app *a, uint32_t window, struct winstate *s)
 {
     int32_t r = at_call(a, DESK_AT_WINDOW, window, 0, 0, 2000);
@@ -435,6 +434,11 @@ static int window_state(struct app *a, uint32_t window, struct winstate *s)
     s->frames = desk_get32(b + 12); s->flags = desk_get32(b + 16);
     s->have_rect = a->payload_n >= 36;   /* the window's rectangle follows the five words (fx-areashots) */
     if (s->have_rect) { s->x = (int32_t)desk_get32(b + 20); s->y = (int32_t)desk_get32(b + 24); s->w = (int32_t)desk_get32(b + 28); s->h = (int32_t)desk_get32(b + 32); }
+    /* fx-areafix1: a desktop that tells caret blinks apart and the PING's wait follow the rectangle (protocol.h DESK_AT_WINDOW) */
+    int extended = a->payload_n >= 48;
+    s->quiet_ms = extended ? desk_get32(b + 36) : s->idle_ms;
+    s->carets = extended ? desk_get32(b + 40) : 0;
+    s->ping_ms = extended ? desk_get32(b + 44) : 0;
     return 0;
 }
 /* The picture of a window: its rectangle from the desktop, else the whole screen. */
@@ -452,22 +456,49 @@ static int shoot_window(struct app *a, struct at_check *c, uint32_t window, cons
         rect = (struct shot_rect){0, s.x, s.y, s.w, s.h};
     return take_shot(a, c, label, &rect);
 }
-/* Settled: drew its first frame, answers the desktop, and has not drawn for
- * SETTLE_QUIET_MS (its data is loaded and painted). */
-static int wait_settled(struct app *a, struct at_check *c, uint32_t window, uint64_t since, struct winstate *s)
+/* Settled: the program drew its first frame, has drawn nothing but its caret
+ * for SETTLE_QUIET_MS (its data is loaded and painted) and its message loop
+ * runs: the desktop's latest PING waited less than SETTLE_PING_MS (the
+ * desktop pings every second). Windows 98's caret blinks on a system timer
+ * without repainting the window, so a blinking caret is idle (caret_damage.h,
+ * fx-areafix1); WaitForInputIdle likewise waits until the program waits for
+ * input with nothing pending, which a program blocked in its loop is not, even
+ * when it draws nothing. A DOS window (`animated`) shows a running program,
+ * which legitimately draws all the time: it is settled once it has drawn its
+ * first frame and has answered the desktop for SETTLE_QUIET_MS. */
+static int wait_settled_as(struct app *a, struct at_check *c, uint32_t window, uint64_t since, struct winstate *s, int animated)
 {
-    unsigned unresponsive = 0;
+    unsigned unresponsive = 0; uint64_t answering = 0;
     while (elapsed_ms(since) < c->bound_ms && !a->closed) {
         int e = window_state(a, window, s);
         if (e == -ESRCH) return -ESRCH;   /* the window closed by itself */
         if (!e) {
             if (s->flags & DESK_AT_WINDOW_UNRESPONSIVE) { if (++unresponsive >= 3) return -EDEADLK; }
             else unresponsive = 0;
-            if (s->first_ms != UINT32_MAX && !(s->flags & DESK_AT_WINDOW_UNRESPONSIVE) && s->idle_ms != UINT32_MAX && s->idle_ms >= SETTLE_QUIET_MS) return 0;
+            int drawn = s->first_ms != UINT32_MAX, live = !(s->flags & DESK_AT_WINDOW_UNRESPONSIVE) && s->ping_ms < SETTLE_PING_MS;
+            if (!animated && drawn && live && s->quiet_ms != UINT32_MAX && s->quiet_ms >= SETTLE_QUIET_MS) return 0;
+            if (animated) {
+                if (!drawn || !live) answering = 0;
+                else if (!answering) answering = du_now();
+                else if ((du_now() - answering) / MS >= SETTLE_QUIET_MS) return 0;
+            }
         }
         sleep_ms(a, 200);
     }
     return -ETIMEDOUT;
+}
+static int wait_settled(struct app *a, struct at_check *c, uint32_t window, uint64_t since, struct winstate *s)
+{ return wait_settled_as(a, c, window, since, s, 0); }
+/* The figures of a settle wait: frames, caret blinks, and when it did not settle, why. */
+static void settle_figures(struct at_check *c, const struct winstate *s, int e)
+{
+    at_figure_u(c->figures, sizeof(c->figures), "first_frame_ms", s->first_ms == UINT32_MAX ? 0 : s->first_ms);
+    at_figure_u(c->figures, sizeof(c->figures), "frames", s->frames);
+    if (s->carets) at_figure_u(c->figures, sizeof(c->figures), "caret_frames", s->carets);
+    if (e == -ETIMEDOUT) {
+        if (s->ping_ms) at_figure_u(c->figures, sizeof(c->figures), "ping_wait_ms", s->ping_ms);
+        if (s->quiet_ms != UINT32_MAX) at_figure_u(c->figures, sizeof(c->figures), "quiet_ms", s->quiet_ms);
+    }
 }
 /* Ends the window and its process; figures close_ms, exit_ms. */
 static int close_program(struct app *a, struct at_check *c, const struct opened *o, unsigned bound_ms)
@@ -560,11 +591,8 @@ static unsigned check_launch(struct app *a, struct at_check *c, uint64_t t0)
         }
         return status;
     }
-    int e = wait_settled(a, c, o.window, t0, &s);
-    if (!e || e == -ETIMEDOUT) {
-        at_figure_u(c->figures, sizeof(c->figures), "first_frame_ms", s.first_ms == UINT32_MAX ? 0 : s.first_ms);
-        at_figure_u(c->figures, sizeof(c->figures), "frames", s.frames);
-    }
+    int e = wait_settled_as(a, c, o.window, t0, &s, c->kind == AT_KIND_DOS);
+    if (!e || e == -ETIMEDOUT) settle_figures(c, &s, e);
     if (c->kind == AT_KIND_DOS && e == -ESRCH) return status;   /* the DOS program ended and its window closed */
     if (e == -ESRCH) { fail(c, &status, "window_closed_itself", 0); return status; }
     if (e == -EDEADLK) fail(c, &status, "not_responding", 0);
@@ -831,70 +859,105 @@ static void menu_shots(struct app *a, struct at_check *c, unsigned nk, const int
 
 /* Start menu census: every menu the user can open from Start, every entry's
  * icon resolved as the menu draws it; launchable entries need an icon and no
- * two different entries may show the same picture. */
-struct entry { char label[44]; uint32_t hash16, hash32; unsigned action; int arg; };
-static unsigned check_menu(struct app *a, struct at_check *c)
+ * two different entries may show the same picture (model.h at_menu_census_row,
+ * the rule the host test applies to the seeded menus too). Every row also goes
+ * to AT_MENU_PATH, so a failure names all its entries, not only the figures'. */
+static void census_write(const char *text, size_t n)
 {
-    static int kinds[48]; static struct entry entries[400];
-    static unsigned char parent[48]; static uint16_t parent_index[48]; static char menu_label[48][24];   /* fx-areashots: how each level is opened */
-    unsigned nk = 1, ne = 0, menus = 0, missing = 0, duplicates = 0, total = 0;
-    char dup[120] = "", noicon[80] = "";
-    kinds[0] = 0; parent[0] = 0; parent_index[0] = 0; snprintf(menu_label[0], sizeof(menu_label[0]), "start");
+    (void)mkdir(AT_REPORT_DIR, 0777);
+    char temp[] = AT_MENU_PATH ".tmp";
+    int fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
+    if (fd < 0) return;
+    size_t done = 0;
+    while (done < n) { ssize_t w = write(fd, text + done, n - done); if (w <= 0) break; done += (size_t)w; }
+    (void)fsync(fd); close(fd);
+    if (rename(temp, AT_MENU_PATH)) { (void)unlink(AT_MENU_PATH); (void)rename(temp, AT_MENU_PATH); }
+}
+/* One census pass over every menu reachable from Start; returns the number
+ * of menus opened (-errno when Start itself is refused) and an FNV-1a
+ * signature of all rows, so the caller can repeat the pass until the
+ * pictures stop changing. */
+#define MENU_PASSES 4u
+#define MENU_PASS_GAP_MS 1500u
+/* The menus of the latest pass and how each level is opened (fx-areashots
+ * menu_shots: its parent menu and entry index, and its label). */
+static struct {
+    unsigned nk;
+    int kinds[48];
+    unsigned char parent[48]; uint16_t parent_index[48]; char label[48][24];
+} menu_tree;
+static int menu_pass(struct app *a, struct at_menu_census *census, char *text, size_t cap, size_t *used, uint32_t *signature)
+{
+    static const char *const verdict[] = AT_MENU_ROW_NAMES;
+    int *const kinds = menu_tree.kinds;
+    unsigned char *const parent = menu_tree.parent; uint16_t *const parent_index = menu_tree.parent_index;
+    unsigned nk = 1, menus = 0;
+    kinds[0] = 0; parent[0] = 0; parent_index[0] = 0; snprintf(menu_tree.label[0], sizeof(menu_tree.label[0]), "start");
+    menu_tree.nk = 1; *used = 0; *signature = AT_FNV_SEED;
+    at_menu_census_init(census);
+    *used += (size_t)snprintf(text, cap, "CiukiOS Start menu census run=%s\n", a->run);
     for (unsigned k = 0; k < nk && !a->closed; k++) {
         int count = at_call(a, DESK_AT_MENU, (uint32_t)kinds[k], 0, 0, 3000);
-        if (count < 0) { if (!k) { unsigned s = AT_PASS; fail(c, &s, "menu_refused", count); return s; } continue; }
+        if (count < 0) { if (!k) return count; continue; }
         menus++;
         for (int i = 0; i < count && !a->closed; i++) {
             if (at_call(a, DESK_AT_MENU, (uint32_t)kinds[k], (uint32_t)i, 0, 3000) < 0) continue;
-            char *f[7] = {0}; char *p = a->payload; unsigned nf = 0;
-            while (nf < 7) { f[nf++] = p; char *tab = strchr(p, '\t'); if (!tab) break; *tab = 0; p = tab + 1; }
-            if (nf < 7) continue;
-            unsigned action = (unsigned)strtoul(f[2], NULL, 10), flags = (unsigned)strtoul(f[4], NULL, 10);
-            int arg = (int)strtol(f[3], NULL, 10);
-            if (flags & MENU_ITEM_SEPARATOR) continue;
-            total++;
-            if (action == MENU_ACT_SUBMENU) {
+            *signature = at_fnv1a(a->payload, a->payload_n, *signature);
+            char row[DESK_AT_PAYLOAD_MAX + 1]; snprintf(row, sizeof(row), "%s", a->payload);
+            int submenu = 0, other = -1;
+            int v = at_menu_census_row(census, kinds[k], a->payload, &submenu, &other);
+            if (v == AT_MENU_ROW_SUBMENU) {
                 int known = 0;
-                for (unsigned q = 0; q < nk; q++) if (kinds[q] == arg) known = 1;
-                if (!known && nk < sizeof(kinds) / sizeof(*kinds)) {
-                    parent[nk] = (unsigned char)k; parent_index[nk] = (uint16_t)i; snprintf(menu_label[nk], sizeof(menu_label[nk]), "%s", f[0]);
-                    kinds[nk++] = arg;
-                }
-                continue;   /* folders share the folder picture, as in Windows 98 */
-            }
-            if (flags & MENU_ITEM_DISABLED) continue;
-            uint32_t h16 = (uint32_t)strtoul(f[5], NULL, 16), h32 = (uint32_t)strtoul(f[6], NULL, 16);
-            if (kinds[k] == MENU_KIND_DOCUMENTS) { if (!h16 && !h32) missing++; continue; }   /* type icons repeat by design */
-            if (!h16 && !h32) { missing++; if (strlen(noicon) + strlen(f[0]) + 2 < sizeof(noicon)) { if (noicon[0]) strcat(noicon, ","); strcat(noicon, f[0]); } continue; }
-            int seen = 0;
-            for (unsigned q = 0; q < ne; q++) {
-                if (!strcmp(entries[q].label, f[0]) || (entries[q].action == action && entries[q].arg == arg)) { seen = 1; break; }   /* the same entry or program twice */
-                if (entries[q].hash16 == h16 || entries[q].hash32 == h32) {
-                    duplicates++; seen = 1;
-                    if (strlen(dup) + strlen(f[0]) + strlen(entries[q].label) + 3 < sizeof(dup)) {
-                        if (dup[0]) strcat(dup, ",");
-                        strcat(dup, entries[q].label); strcat(dup, "="); strcat(dup, f[0]);
-                    }
-                    break;
+                for (unsigned q = 0; q < nk; q++) if (kinds[q] == submenu) known = 1;
+                if (!known && nk < sizeof(menu_tree.kinds) / sizeof(*menu_tree.kinds)) {
+                    parent[nk] = (unsigned char)k; parent_index[nk] = (uint16_t)i;   /* fx-areashots */
+                    size_t label = strcspn(row, "\t");
+                    snprintf(menu_tree.label[nk], sizeof(menu_tree.label[nk]), "%.*s", (int)label, row);
+                    kinds[nk++] = submenu; menu_tree.nk = nk;
                 }
             }
-            if (!seen && ne < sizeof(entries) / sizeof(*entries)) {
-                snprintf(entries[ne].label, sizeof(entries[ne].label), "%s", f[0]);
-                entries[ne].hash16 = h16; entries[ne].hash32 = h32; entries[ne].action = action; entries[ne].arg = arg; ne++;
+            for (char *t = row; *t; t++) if (*t == '\t') *t = '|';
+            if (*used < cap) {
+                int w = snprintf(text + *used, cap - *used, "ROW menu=%d %s %s%s%s\n", kinds[k], verdict[v], row,
+                                 other >= 0 ? " | same=" : "", other >= 0 ? census->items[other].label : "");
+                if (w > 0) *used += (size_t)w;
             }
         }
     }
-    at_figure_u(c->figures, sizeof(c->figures), "menus", menus);
-    at_figure_u(c->figures, sizeof(c->figures), "entries", total);
-    at_figure_u(c->figures, sizeof(c->figures), "distinct_icons", ne);
-    at_figure_u(c->figures, sizeof(c->figures), "duplicates", duplicates);
-    at_figure_u(c->figures, sizeof(c->figures), "missing_icons", missing);
-    if (dup[0]) at_figure(c->figures, sizeof(c->figures), "same_icon", dup);
-    if (noicon[0]) at_figure(c->figures, sizeof(c->figures), "no_icon", noicon);
+    if (*used > cap) *used = cap;
+    return (int)menus;
+}
+/* Opening a menu starts the icon worker for a shortcut's own icon (a
+ * program's executable icon, fileicon.c); until it has extracted it the row
+ * shows its type's icon, and the menu repaints when the worker is done. The
+ * census measures the menu the user then sees: it repeats the pass until two
+ * passes agree (at most MENU_PASSES), and reports the last. */
+static unsigned check_menu(struct app *a, struct at_check *c)
+{
+    static struct at_menu_census census; static char text[AT_MENU_ENTRIES_MAX * 2 * 200];
+    size_t used = 0; uint32_t signature = 0, previous = 0; int menus = 0, stable = 0; unsigned passes = 0;
+    for (; passes < MENU_PASSES && !a->closed && !stable; passes++) {
+        if (passes) sleep_ms(a, MENU_PASS_GAP_MS);
+        menus = menu_pass(a, &census, text, sizeof(text), &used, &signature);
+        if (menus < 0) { unsigned s = AT_PASS; fail(c, &s, "menu_refused", menus); return s; }
+        stable = passes && signature == previous;
+        previous = signature;
+    }
+    census_write(text, used);
+    at_figure_u(c->figures, sizeof(c->figures), "menus", (unsigned)menus);
+    at_figure_u(c->figures, sizeof(c->figures), "entries", census.entries);
+    at_figure_u(c->figures, sizeof(c->figures), "distinct_icons", census.count);
+    at_figure_u(c->figures, sizeof(c->figures), "duplicates", census.duplicates);
+    at_figure_u(c->figures, sizeof(c->figures), "missing_icons", census.missing);
+    at_figure_u(c->figures, sizeof(c->figures), "generic_icons", census.generic);
+    at_figure_u(c->figures, sizeof(c->figures), "passes", passes);
+    if (!stable) at_figure(c->figures, sizeof(c->figures), "icons_stable", "0");
+    if (census.same[0]) at_figure(c->figures, sizeof(c->figures), "same_icon", census.same);
+    if (census.noicon[0]) at_figure(c->figures, sizeof(c->figures), "no_icon", census.noicon);
     unsigned s = AT_PASS;
-    if (duplicates) fail(c, &s, "icons_not_distinct", 0);
-    else if (missing) fail(c, &s, "entry_without_icon", 0);
-    menu_shots(a, c, nk, kinds, parent, parent_index, menu_label);
+    if (census.duplicates) fail(c, &s, "icons_not_distinct", 0);
+    else if (census.missing) fail(c, &s, "entry_without_icon", 0);
+    menu_shots(a, c, menu_tree.nk, menu_tree.kinds, menu_tree.parent, menu_tree.parent_index, menu_tree.label);   /* fx-areashots */
     return s;
 }
 
@@ -937,7 +1000,8 @@ static unsigned check_frames(struct app *a, struct at_check *c, uint64_t t0)
             at_figure_u(c->figures, sizeof(c->figures), "move_frame_us", move);
             at_figure_u(c->figures, sizeof(c->figures), "move_copies", figure_value(t, "move_copies"));
             at_figure_u(c->figures, sizeof(c->figures), "move_bytes", figure_value(t, "move_bytes"));
-            if (!figure_value(t, "complete")) fail(c, &status, "script_incomplete", 0);
+            if (!strstr(t, "complete=")) fail(c, &status, "answer_incomplete", 0);   /* fx-areafix1: never a cut line again */
+            else if (!figure_value(t, "complete")) fail(c, &status, "script_incomplete", 0);
             else if (figure_value(t, "move") && move > 16667) fail(c, &status, "drag_frame_slow", 0);
             else if (full > 393000) fail(c, &status, "full_frame_slow", 0);
         }
@@ -1109,13 +1173,25 @@ static int files_step(struct app *a, struct at_check *c, uint32_t window, const 
     int sent = send_chords(a, chords, &keys);
     if (sent) return sent;
     uint64_t t = du_now();
+    char title[DESK_TITLE_MAX + 1] = "";
     for (;;) {
         if (windows(a) > 0) {
             int row = find_window(a, window);
             if (row < 0) return -ENOENT;
-            if (title_names(a->rows[row].title, folder)) break;
+            snprintf(title, sizeof(title), "%s", a->rows[row].title);
+            if (title_names(title, folder)) break;
         }
-        if (elapsed_ms(t) >= FILES_STEP_MS || a->closed) return -ETIMEDOUT;
+        if (elapsed_ms(t) >= FILES_STEP_MS || a->closed) {
+            /* fx-areafix1: say what the window showed and whether its loop ran (the trial's
+             * no_navigation: Files was not answering for 15 s and then opened another folder). */
+            struct winstate s = {0};
+            at_figure(c->figures, sizeof(c->figures), "title", title);
+            if (!window_state(a, window, &s) && ((s.flags & DESK_AT_WINDOW_UNRESPONSIVE) || s.ping_ms >= SETTLE_PING_MS)) {
+                at_figure_u(c->figures, sizeof(c->figures), "ping_wait_ms", s.ping_ms);
+                return -EDEADLK;
+            }
+            return -ETIMEDOUT;
+        }
         sleep_ms(a, 25);
     }
     at_figure_u(c->figures, sizeof(c->figures), figure, elapsed_ms(t));

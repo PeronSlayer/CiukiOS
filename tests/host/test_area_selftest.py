@@ -53,6 +53,13 @@ class Model(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("PASS areatest model", result.stdout)
 
+    def test_caret_rule(self):
+        # fx-areafix1: the settle detector ignores caret blinks (apps/desktop/caret_damage.h).
+        binary = build("areatest_caret_test", [ROOT / "tests/host/areatest/caret_test.c"])
+        result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PASS areatest caret", result.stdout)
+
     def test_shots_unit_tests(self):
         binary = build("areatest_shots_test", [ROOT / "tests/host/areatest/shots_test.c", ROOT / "apps/areatest/shots.c", ROOT / "apps/areatest/model.c"])
         result = subprocess.run([str(binary)], capture_output=True, text=True)
@@ -419,7 +426,7 @@ class ShotsTool(unittest.TestCase):
         for function in ("check_launch", "check_frames", "check_input", "check_files"):
             body = driver.split(f"static unsigned {function}(", 1)[1].split("\nstatic ", 1)[0]
             self.assertIn("shoot_window(", body, function)                           # a shot per window check, after its measurements
-        self.assertIn("menu_shots(a, c, nk, kinds, parent, parent_index, menu_label);", driver)
+        self.assertIn("menu_shots(a, c, menu_tree.nk, menu_tree.kinds, menu_tree.parent, menu_tree.parent_index, menu_tree.label);", driver)   # the levels of the census's last pass
         launch = driver.split("static unsigned check_launch(", 1)[1].split("\nstatic ", 1)[0]
         self.assertLess(launch.index('"settled_ms"'), launch.index("shoot_window("))      # after the settle figure
         self.assertLess(launch.index("shoot_window("), launch.index("close_program(a, c, &o, 8000)", launch.index("shoot_window(")))
