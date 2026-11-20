@@ -29,7 +29,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "config/area-selftest.lst"
 INVENTORY = ROOT / "docs/design/os-feature-inventory.md"
-KINDS = ("program", "menu", "frames", "scroll", "gl", "win32", "dos", "installer", "standby", "keys", "kernel", "input")
+KINDS = ("program", "menu", "frames", "scroll", "gl", "win32", "dos", "installer", "standby", "keys", "kernel", "input", "files")
 STATUSES = ("PENDING", "PASS", "FAIL", "SKIP", "UNCHECKED", "KERNEL")
 ROW_ID = re.compile(r"^[A-Z][A-Z0-9]*-[0-9]+[a-z]?$")
 CHECK_ID = re.compile(r"^[a-z0-9._-]{1,31}$")
@@ -143,6 +143,10 @@ def parse_manifest(text: str) -> Manifest:
                 raise ManifestError(f"line {number}: {c.id} needs kernel=")
             if c.kind == "input" and (not c.arg or not c.program):
                 raise ManifestError(f"line {number}: {c.id} needs arg=<chords> and program=")
+            if c.kind == "files":
+                parent, _, child = c.arg.rpartition("/")
+                if not c.arg.startswith("/") or not parent or not re.fullmatch(r"[A-Za-z0-9]+", child) or c.program != "files":
+                    raise ManifestError(f"line {number}: {c.id} needs program=files and arg=/<parent>/<child>")
             if len(c.arg) >= 160 or len(c.program) >= 96:
                 raise ManifestError(f"line {number}: {c.id} program or arg too long")
             checks[c.id] = c

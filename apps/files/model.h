@@ -47,8 +47,15 @@ struct fm_meta {
 /* filesperf3: registered_type is the registry's display name of the file's type, interned (fm_type_intern: one
  * immutable copy per distinct name for the process, shared by every entry; NULL or "" when none). It was a
  * 260-byte copy in every entry (1,192 -> 940 bytes per entry; a 1,263-entry listing is collected, sorted and
- * copied several times per visit). */
-struct fm_entry { char name[FM_NAME]; struct fm_meta meta; unsigned selected; uint32_t bin; unsigned result, registered; const char *registered_type; int icon_x, icon_y, icon_placed;
+ * copied several times per visit).
+ * filesperf4: name is a pointer into the string pool of the array that holds the entry (the 766-byte name was
+ * most of the 944-byte record): an array of entries is allocated with fm_entries_resize, names are stored with
+ * fm_entries_name, and fm_entries_free releases the array and its names together. The array moves between the
+ * model, the worker's listing, the folder cache and a window snapshot as one pointer, so the pool travels with
+ * it; a name pointer is valid while the array it came from is alive, and a record copied into another array
+ * must take its name with fm_entries_name. A stand-alone record (a temporary on the stack) may name any string
+ * that outlives it. */
+struct fm_entry { const char *name; struct fm_meta meta; unsigned selected; uint32_t bin; unsigned result, registered; const char *registered_type; int icon_x, icon_y, icon_placed;
     uint64_t volume_total, volume_free; unsigned volume_known;
     uint32_t shell; /* fx-explorer: 0, or index + 1 of its fm_model.shell namespace item */
     int small_x, small_y, small_placed; /* fx-explorer: Small Icons position, separate from Large Icons */ };
@@ -235,6 +242,17 @@ enum fm_kind fm_kind(const struct fm_entry *);
 int fm_hidden_extension(const struct fm_model *, const struct fm_entry *);
 int fm_canonical(const struct fm_vfs *, const char *in, char *out);
 void fm_init(struct fm_model *, const struct fm_vfs *);
+struct fm_entry;
+/* filesperf4: arrays of entries with their name pool (see struct fm_entry). fm_entries_resize(NULL, n) allocates,
+ * fm_entries_resize(array, n) grows or shrinks (the names stay valid), NULL means out of memory (the array is then
+ * unchanged); fm_entries_name stores one name in the array's pool (NULL: out of memory); fm_entries_dup copies
+ * `count` entries into a new array of `capacity` (>= count) entries with their names in its own pool;
+ * fm_entries_free(NULL) is allowed. fm_entries_pool_bytes is the pool's size (diagnostics and tests). */
+struct fm_entry *fm_entries_resize(struct fm_entry *entries, unsigned capacity);
+const char *fm_entries_name(struct fm_entry *entries, const char *name);
+struct fm_entry *fm_entries_dup(const struct fm_entry *entries, unsigned count, unsigned capacity);
+void fm_entries_free(struct fm_entry *entries);
+size_t fm_entries_pool_bytes(const struct fm_entry *entries);
 const char *fm_type_intern(const char *name);   /* filesperf3: the shared immutable copy of a type name ("" for NULL/empty; NULL: no memory) */
 static inline const char *fm_entry_type(const struct fm_entry *e) { return e->registered_type ? e->registered_type : ""; }
 void fm_destroy(struct fm_model *);

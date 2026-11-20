@@ -171,7 +171,7 @@ static void model_tests(void)
     assert(at>=0); assert(fm_extension_changes(m,(unsigned)at,"renamed.zzz"));
     assert(!fm_extension_changes(m,(unsigned)at,"bad/name"));
     m->hide_extensions=1; assert(!fm_extension_changes(m,(unsigned)at,"renamed.zzz"));
-    snprintf(m->entries[at].name,FM_NAME,"unknown.zzz");
+    m->entries[at].name=fm_entries_name(m->entries,"unknown.zzz");   /* filesperf4: names live in the array's pool */
     assert(fm_extension_changes(m,(unsigned)at,"unknown.bin")); /* unknown extensions remain displayed */
     m->entries[at].meta.type=FM_DIR; assert(!fm_extension_changes(m,(unsigned)at,"unknown.bin"));
     m->hide_extensions=0;

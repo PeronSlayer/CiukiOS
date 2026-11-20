@@ -1293,7 +1293,7 @@ int fm_launch_resolve_ex(const struct fm_vfs *fs,const char *path,const char *ve
             e=fm_association(current,verb,r);
             if (e==-ENOENT || e==-ENOSYS || e==-EPIPE) {
                 const struct desk_catalog_entry *cat=desk_catalog_file(current);
-                struct fm_entry entry={0}; snprintf(entry.name,sizeof(entry.name),"%s",fm_basename(current)); entry.meta=meta;
+                struct fm_entry entry={0}; entry.name=fm_basename(current); entry.meta=meta;
                 const char *program=cat ? cat->name : fm_kind(&entry)==FM_KIND_TEXT || fm_kind(&entry)==FM_KIND_SCRIPT ? "ciuknote" : NULL;
                 if (!program) { e=-ENOEXEC; break; }
                 snprintf(r->label,sizeof(r->label),"%.63s",fm_basename(current)); snprintf(r->target,sizeof(r->target),"/Programs/%s",program);

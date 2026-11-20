@@ -55,6 +55,7 @@ enum at_kind {
     AT_KIND_KEYS,      /* volume and brightness keys through the desktop's handler */
     AT_KIND_KERNEL,    /* evidence of the T-boot self-test (SELFTEST.LOG) */
     AT_KIND_INPUT,     /* a key chord through the desktop's input path, then the window it opens */
+    AT_KIND_FILES,     /* Files folder changes: open the parent, enter the folder by type-ahead, Up, Back (filesperf4) */
     AT_KIND_COUNT
 };
 enum at_status {
@@ -161,8 +162,10 @@ int at_request_should_launch(const char *trial, size_t trial_length, const char 
  * "[areatest] end <id> run=<run>" marks of the given run (the kernel prefixes
  * them with "[user <pid>] "). Within a check's slice each expect predicate
  * that matches is recorded and any reject predicate that matches fails the
- * check. A predicate is a substring with "%PID%" replaced by the check's pid
- * and '*' matching any run of bytes. */
+ * check. A predicate is a substring with "%PID%" replaced by the check's pid,
+ * '*' matching any run of bytes and (filesperf4) "{<=N}", "{>=N}", "{<N}" or
+ * "{>N}" matching a run of decimal digits whose value satisfies the bound
+ * (the timing predicates of a Files folder change, FM-39). */
 struct at_slice {
     char run[16];
     int current;                 /* check index inside begin..end, or -1 */

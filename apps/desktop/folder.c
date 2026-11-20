@@ -910,9 +910,7 @@ static int poll_start(struct desk_folder *f,struct desktop *d)
     fm_init(&w->snapshot,&f->model.fs); fm_init(&w->result,&f->model.fs);
     snprintf(w->result.path,sizeof(w->result.path),"%s",f->model.path);
     snprintf(w->snapshot.path,sizeof(w->snapshot.path),"%s",f->model.path);
-    w->snapshot.capacity=f->model.capacity;
-    if (w->snapshot.capacity) w->snapshot.entries=malloc(w->snapshot.capacity*sizeof(*w->snapshot.entries));
-    if (w->snapshot.capacity && !w->snapshot.entries) { free(w); return -ENOMEM; }
+    /* filesperf4: the worker's snapshot is a copy with its own name pool, taken at each poll (see poll below). */
     folder_activity(w,"starting");
     int e=pthread_mutex_init(&w->lock,NULL);
     if (e) goto fail;
@@ -992,7 +990,7 @@ static void poll_service(struct desktop *d)
             m->entries=w->result.entries; m->count=w->result.count; m->capacity=w->result.capacity;
             m->active=m->anchor=0; m->find_length=0; m->find[0]=0;
             w->result.entries=NULL; w->result.count=w->result.capacity=0;
-            free(old); desk_folder_changed(d);
+            fm_entries_free(old); desk_folder_changed(d);
         }
         /* A rejected result stays worker-owned; its next refresh releases it. */
         w->ready=0;
@@ -1002,12 +1000,9 @@ static void poll_service(struct desktop *d)
      * folder is not on screen then; polling resumes when the display does. */
     if (!w->ready && !w->pending && !w->busy && !d->sh.want_power && !desk_display_refused(d) &&
         d->now_ns-f->poll_ns>=1000000000ull) {
-        if (m->count>w->snapshot.capacity) {
-            struct fm_entry *p=realloc(w->snapshot.entries,m->capacity*sizeof(*p));
-            if (!p) { pthread_mutex_unlock(&w->lock); return; }
-            w->snapshot.entries=p; w->snapshot.capacity=m->capacity;
-        }
-        if (m->count) memcpy(w->snapshot.entries,m->entries,m->count*sizeof(*m->entries));
+        struct fm_entry *copy=m->count ? fm_entries_dup(m->entries,m->count,m->count) : NULL;   /* names in the copy's own pool */
+        if (m->count && !copy) { pthread_mutex_unlock(&w->lock); return; }
+        fm_entries_free(w->snapshot.entries); w->snapshot.entries=copy; w->snapshot.capacity=m->count;
         w->snapshot.count=m->count; w->snapshot.sort=m->sort; w->snapshot.descending=m->descending;
         w->revision=f->revision; w->fixed=folder_fixed(d); w->pending=1; f->poll_ns=d->now_ns;
         pthread_cond_signal(&w->changed);
@@ -1052,7 +1047,7 @@ void desk_folder_service(struct desktop *d)
                 f->container=f->result_container;
                 free(m->result_paths); m->result_paths=f->result.result_paths; m->result_count=f->result.result_count;
                 f->result.result_paths=NULL; f->result.result_count=0;
-                free(m->entries); m->entries=f->result.entries; m->count=f->result.count; m->capacity=f->result.capacity;
+                fm_entries_free(m->entries); m->entries=f->result.entries; m->count=f->result.count; m->capacity=f->result.capacity;
                 m->active=m->anchor=0; f->result.entries=NULL; f->result.count=f->result.capacity=0;
                 desk_folder_changed(d);
             }

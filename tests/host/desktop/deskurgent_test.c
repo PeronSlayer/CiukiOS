@@ -143,10 +143,10 @@ int main(int argc, char **argv)
         struct fm_model *model = calloc(1, sizeof(*model)); assert(model);
         struct fm_entry e; memset(&e, 0, sizeof(e)); e.meta.type = FM_FILE;
         model->hide_extensions = 0;
-        snprintf(e.name, sizeof(e.name), "CiukiGram Messaging.lnk"); assert(fm_hidden_extension(model, &e));
-        snprintf(e.name, sizeof(e.name), "Other.LNK"); assert(fm_hidden_extension(model, &e));
-        snprintf(e.name, sizeof(e.name), "notes.txt"); assert(!fm_hidden_extension(model, &e));
-        snprintf(e.name, sizeof(e.name), ".lnk"); assert(!fm_hidden_extension(model, &e));
+        e.name = "CiukiGram Messaging.lnk"; assert(fm_hidden_extension(model, &e));
+        e.name = "Other.LNK"; assert(fm_hidden_extension(model, &e));
+        e.name = "notes.txt"; assert(!fm_hidden_extension(model, &e));
+        e.name = ".lnk"; assert(!fm_hidden_extension(model, &e));
         free(model);
         puts("PASS Files hides .lnk whatever Hide file extensions says");
     }

@@ -31,8 +31,7 @@ static int action_clone(struct fm_model *to,const struct fm_model *from)
     to->bin=NULL; to->bin_count=0; to->result_paths=NULL; to->result_count=0;
     to->capacity=to->count;
     if (to->count) {
-        to->entries=malloc(to->count*sizeof(*to->entries)); if (!to->entries) return -ENOMEM;
-        memcpy(to->entries,from->entries,to->count*sizeof(*to->entries));
+        to->entries=fm_entries_dup(from->entries,from->count,from->count); if (!to->entries) return -ENOMEM;   /* filesperf4: its own name pool */
     }
     if (from->result_count) {
         to->result_paths=malloc(from->result_count*sizeof(*to->result_paths));

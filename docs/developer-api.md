@@ -14291,6 +14291,12 @@ open on release; modified clicks select
 pixel horizontal scrolling in Details
 
 ```c
+#define DU_LIST_LABEL_CACHE 4u
+```
+
+filesperf4: keep List/Small Icons label widths (owner calls du_list_labels_changed)
+
+```c
 enum du_kind { DU_LABEL, DU_BUTTON, DU_TOOLBUTTON, DU_EDIT, DU_LISTVIEW, DU_TREE,
                DU_SCROLLBAR, DU_STATUS, DU_SPLITTER, DU_PROGRESS, DU_HEADER, DU_SEPARATOR,
 ```
@@ -15150,7 +15156,10 @@ int du_list_text_width(const struct du_widget *, unsigned column);
 
 fx-l10nfit: widest item text of a column
 
+filesperf4: a DU_LIST_LABEL_CACHE list's label text can have changed under the same pointer: measure again.
+
 ```c
+void du_list_labels_changed(const struct du_widget *);
 int du_list_target(const struct du_widget *, unsigned code);
 ```
 

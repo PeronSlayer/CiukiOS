@@ -159,6 +159,7 @@ struct files_app {
     struct files_type_icon type_icons[FILES_TYPE_ICONS];   /* filesperf: by extension */
     uint64_t folder_type_epoch, exec_type_epoch; char folder_type_text[48], exec_type_text[48];   /* filesperf: "File Folder" in the epoch's language */
     const uint32_t *folder_icons[2];                         /* filesperf: the plain folder, 16 and 32 px */
+    const void *label_entries; unsigned label_count; uint64_t label_epoch; /* filesperf4: what the list's cached label widths were taken from */
     uint64_t rows_epoch; int rows_show_attributes, missing_from_launch;          /* filesperf3: what a pending row is formatted with (files_item_shown) */
     int navigation_lazy, undo_known, labels_loaded;           /* filesperf: deferred-save and first-scan flags */
     struct du_widget *shadow; unsigned shadow_count, update_depth; uint64_t layout_sig, tree_sig;   /* filesperf: targeted damage */

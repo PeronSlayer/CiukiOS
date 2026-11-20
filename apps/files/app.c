@@ -855,7 +855,7 @@ void files_layout(struct files_app *a)
     }
     W(a, W_SPLIT)->box = (struct du_rect){a->split, top, 4, bottom - top};
     struct du_widget *list = W(a, W_LIST);
-    list->file_drag=1; list->marquee=1; list->list_options|=DU_LIST_SCROLL_COLUMNS;
+    list->file_drag=1; list->marquee=1; list->list_options|=DU_LIST_SCROLL_COLUMNS|DU_LIST_LABEL_CACHE;
     W(a, W_TREE)->file_drag=1;
     W(a,W_TREE)->list_options|=DU_LIST_SCROLL_COLUMNS;
     list->box = (struct du_rect){pane, top, w - pane, bottom - top};
@@ -1868,6 +1868,11 @@ void files_update(struct files_app *a)
     struct du_widget *rows_list = W(a, W_LIST);
     rows_list->item_shown = files_item_shown; rows_list->item_ctx = a;
     a->rows_epoch = epoch; a->rows_show_attributes = show_attributes;
+    /* filesperf4: the List and Small Icons views keep each label's width (DU_LIST_LABEL_CACHE). A label's text can
+     * only change under the same pointer when rows are formatted again, the entry array or the folder changed, or
+     * the rows are not kept (Computer, Recycle Bin, search, namespace): then the list measures again. */
+    int labels_changed = !cacheable || a->label_entries != (const void *)m->entries || a->label_count != count || a->label_epoch != epoch;
+    a->label_entries = m->entries; a->label_count = count; a->label_epoch = epoch;
     for (unsigned i = 0; i < count; i++) {
         struct fm_entry *e = &m->entries[i];
         struct files_row *t = &a->texts[i];
@@ -1886,10 +1891,12 @@ void files_update(struct files_app *a)
                                           t->icon16, t->icon32, (uint8_t)e->selected, (uint8_t)in_clipboard(a, i), 0, 0, 0};
             continue;
         }
+        labels_changed = 1;
         if (key && !eager) { row_pending(a, i, key); continue; }
         row_format(a, i, key, computer, bin, epoch, show_attributes, icon_generation);
     }
     struct du_widget *list = W(a, W_LIST);
+    if (labels_changed) du_list_labels_changed(list);
     const int hold = a->loading && a->loading_hold;   /* filesperf2: the previous rows stay (FILES_LOADING_GRACE_NS) */
     if (!hold) { list->items = a->rows; list->count = count; }
     list->list_options=(uint8_t)((list->list_options&~DU_LIST_SINGLE_CLICK)|((a->navigation.options&FM_SINGLE_CLICK)?DU_LIST_SINGLE_CLICK:0));
@@ -2241,11 +2248,11 @@ static int scan_entry(const char *name, const struct fm_meta *meta, void *arg)
         if (m->count>=FM_ENTRIES) return -E2BIG;
         if (m->count==m->capacity) {
             unsigned cap=m->capacity+32; if (cap>FM_ENTRIES) cap=FM_ENTRIES;
-            struct fm_entry *p=realloc(m->entries,cap*sizeof(*p)); if (!p) return -ENOMEM;
+            struct fm_entry *p=fm_entries_resize(m->entries,cap); if (!p) return -ENOMEM;
             m->entries=p; m->capacity=cap;
         }
-        unsigned i=m->count++; m->entries[i]=(struct fm_entry){.meta=*meta};
-        snprintf(m->entries[i].name,sizeof(m->entries[i].name),"%s",name); s->seen[i]=1;
+        const char *pooled=fm_entries_name(m->entries,name); if (!pooled) return -ENOMEM;   /* filesperf4: the name joins the array's pool */
+        unsigned i=m->count++; m->entries[i]=(struct fm_entry){.meta=*meta}; m->entries[i].name=pooled; s->seen[i]=1;
         s->index[slot]=(uint16_t)(i+1);
     }
     return 0;
@@ -2689,7 +2696,7 @@ static void folder_record(struct files_app *a)
             a->folder_cached, a->folder_loading_shown, (unsigned long long)((mono_ns() - a->folder_t0) / 1000u));
 }
 /* ---- filesperf: the folder cache ---- */
-static void folder_cache_free(struct files_cached_folder *c) { free(c->entries); rows_free(c->texts, c->text_capacity); memset(c, 0, sizeof(*c)); }
+static void folder_cache_free(struct files_cached_folder *c) { fm_entries_free(c->entries); rows_free(c->texts, c->text_capacity); memset(c, 0, sizeof(*c)); }
 static void folder_cache_clear(struct files_app *a) { for (unsigned i = 0; i < FILES_FOLDER_CACHE; i++) folder_cache_free(&a->folder_cache[i]); }
 static int folder_cache_plain(const struct fm_model *m)
 { return m->path[0]=='/' && !m->searching && !m->bin_count && !m->shell_count && !fm_is_namespace(m->path) && !fm_is_recycle(m->path); }
@@ -2751,7 +2758,7 @@ static int folder_cache_adopt(struct files_app *a, enum scan_kind kind, const ch
     if (texts) { rows_free(a->texts, a->text_capacity); a->texts = texts; a->text_capacity = text_capacity; }   /* filesperf2: its formatted rows */
     m->sort = sort; m->descending = descending;
     int r = kind == SCAN_HISTORY ? fm_history_adopt(m, delta, entries, count, sorted) : fm_navigate_adopt(m, target, entries, count, sorted);
-    if (r) { free(entries); return 0; }   /* never taken: the history or path did not fit */
+    if (r) { fm_entries_free(entries); return 0; }   /* never taken: the history or path did not fit */
     struct du_widget *list = W(a, W_LIST);
     list->view = (enum du_view)mode; list->scroll = list->hscroll = 0;
     a->listed = 1; snprintf(canonical, FM_PATH, "%s", m->path);
@@ -2824,9 +2831,8 @@ static int scan_submit(struct files_app *a, enum scan_kind kind, const char *pat
     namespaces_copy(b,a);
     b->model.single_click=a->model.single_click; b->model.separate_windows=a->model.separate_windows;
     if (kind==SCAN_MEDIA && a->model.count) {
-        b->model.entries=malloc(a->model.count*sizeof(*b->model.entries));
+        b->model.entries=fm_entries_dup(a->model.entries,a->model.count,a->model.count);   /* filesperf4: the copy has its own name pool */
         if (!b->model.entries) { scan_free(s); return -ENOMEM; }
-        memcpy(b->model.entries,a->model.entries,a->model.count*sizeof(*b->model.entries));
         b->model.count=b->model.capacity=a->model.count;
         if (a->model.shell_count) {
             b->model.shell=malloc(a->model.shell_count*sizeof(*b->model.shell));
@@ -3156,7 +3162,7 @@ static void scan_poll(struct files_app *a)
             }
             if (!same) {
             if (!refresh && !fm_same_path(m->path, n->path)) folder_cache_keep(a);   /* the left folder's listing stays for a quick return */
-            free(m->entries); m->entries = n->entries; n->entries = NULL;
+            fm_entries_free(m->entries); m->entries = n->entries; n->entries = NULL;
             free(m->result_paths); m->result_paths = n->result_paths; n->result_paths = NULL;
             m->result_count = n->result_count; m->searching = n->searching; m->query = n->query;
             m->search_incomplete = n->search_incomplete; m->search_error = n->search_error;
@@ -3396,7 +3402,7 @@ static void open_item(struct files_app *a, unsigned index, int with_note)
         if (r) error_box(a,_("Files"),_("Cannot open the file."),r);
         return;
     }
-    if (!with_note && e->meta.exec) { char *argv[]={e->name,NULL}; int r=spawn(a,path,argv); if (r<0) files_launch_failed(a,r); return; }
+    if (!with_note && e->meta.exec) { char *argv[]={(char *)e->name,NULL}; int r=spawn(a,path,argv); if (r<0) files_launch_failed(a,r); return; }
     if (with_note) { char *argv[]={"ciuknote",path,NULL}; int r=spawn(a,"/Programs/ciuknote",argv); if (r<0) files_launch_failed(a,r); return; }
     int r=operation_open(a,path);
     if (r==-ENOEXEC) open_with(a,path);
@@ -3559,7 +3565,7 @@ static int property_prepare(void *ctx)
         }
         struct fm_entry target={0}; char native[FM_PATH];
         if (!fm_posix_path(native,a->property_link.target)) (void)j->fs.stat_path(j->fs.ctx,native,&target.meta);
-        snprintf(target.name,sizeof(target.name),"%s",fm_basename(a->property_link.target));
+        target.name=fm_basename(a->property_link.target);
         char kind[48]; snprintf(a->property_target_kind,sizeof(a->property_target_kind),"%s",fm_type_name(&target,kind,sizeof(kind)));
         unsigned usage;
         if (a->dos_usage && !fm_posix_path(a->property_dos_target,a->property_link.target) &&
@@ -3578,7 +3584,7 @@ static int property_prepare(void *ctx)
             if (!fm_association(path,"open",r)) snprintf(a->property_opens,sizeof(a->property_opens),"%s",r->target);
             else {
                 const struct desk_catalog_entry *cat=desk_catalog_file(path);
-                struct fm_entry entry={0}; snprintf(entry.name,sizeof(entry.name),"%s",fm_basename(path));
+                struct fm_entry entry={0}; entry.name=fm_basename(path);
                 if (cat) snprintf(a->property_opens,sizeof(a->property_opens),"/Programs/%s",cat->name);
                 else if (fm_kind(&entry)==FM_KIND_TEXT || fm_kind(&entry)==FM_KIND_SCRIPT) strcpy(a->property_opens,"/Programs/ciuknote");
             }
@@ -3894,7 +3900,7 @@ static void properties_dialog(struct files_app *a)
     struct fm_job *j=&a->job; const char *path=j->sources[0];
     static char parent[FM_PATH];
     char size[48],allocated[48],type[48],created[24]="-",modified[24]="-",accessed[24]="-",title[96];
-    struct fm_entry e={0}; e.meta=j->property_meta; snprintf(e.name,sizeof(e.name),"%s",fm_basename(path));
+    struct fm_entry e={0}; e.meta=j->property_meta; e.name=fm_basename(path);
     struct ciuki_file_info *info=&a->property_info;
     int have=a->property_have_info; uint32_t common=a->property_common,either=a->property_either;
     a->property_options=0;
@@ -4791,12 +4797,13 @@ static void tree_clipboard(struct files_app *a,const char *path,int cut)
     if (source) {
         fm_init(source,&a->model.fs); error=fm_parent(source->path,path);
         if (!error) {
-            source->entries=calloc(1,sizeof(*source->entries));
+            source->entries=fm_entries_resize(NULL,1);   /* filesperf4: an array with its name pool */
             if (!source->entries) error=-ENOMEM;
             else {
+                memset(source->entries,0,sizeof(*source->entries));
                 source->count=source->capacity=1; source->entries[0].selected=1; source->entries[0].meta.type=FM_DIR;
-                snprintf(source->entries[0].name,sizeof(source->entries[0].name),"%s",fm_basename(path));
-                error=fm_clipboard(source,cut);
+                source->entries[0].name=fm_entries_name(source->entries,fm_basename(path));
+                error=source->entries[0].name ? fm_clipboard(source,cut) : -ENOMEM;
             }
         }
         if (!error) {
@@ -6055,7 +6062,7 @@ void files_destroy(struct files_app *a)
     struct du_widget *address=W(a,W_ADDRESS),*list=W(a,W_LIST);
     if (address) du_combo_drop(a->ui,address,0);
     free(a->icon_positions); a->icon_positions=NULL; a->icon_capacity=0;
-    if (list) list->icon_positions=NULL;
+    if (list) { list->icon_positions=NULL; du_list_labels_changed(list); }   /* filesperf4: release the cached label widths */
     du_timer_stop(a->ui,T_MEDIA);
     du_timer_stop(a->ui,T_BROWSER);
     du_timer_stop(a->ui,T_SAVE);

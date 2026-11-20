@@ -375,9 +375,9 @@ int main(void)
     assert(!fm_parent(out, "/a/b") && !strcmp(out, "/a") && !fm_parent(out, "/a") && !strcmp(out, "/"));
     assert(!fm_valid_name("New Folder") && fm_valid_name("a?b") == -EINVAL && fm_valid_name("x.") == -EINVAL && fm_valid_name("") == -EINVAL);
     struct fm_entry e = {.meta = {.type = FM_FILE}}; char buf[40];
-    strcpy(e.name, "BOOT.CFG"); assert(!strcmp(fm_type_name(&e, buf, sizeof(buf)), "Configuration Settings") && fm_kind(&e) == FM_KIND_TEXT);
-    strcpy(e.name, "game.xyz"); assert(!strcmp(fm_type_name(&e, buf, sizeof(buf)), "XYZ File") && fm_kind(&e) == FM_KIND_FILE);
-    strcpy(e.name, "lua"); assert(!strcmp(fm_type_name(&e, buf, sizeof(buf)), "File"));
+    e.name = "BOOT.CFG"; assert(!strcmp(fm_type_name(&e, buf, sizeof(buf)), "Configuration Settings") && fm_kind(&e) == FM_KIND_TEXT);
+    e.name = "game.xyz"; assert(!strcmp(fm_type_name(&e, buf, sizeof(buf)), "XYZ File") && fm_kind(&e) == FM_KIND_FILE);
+    e.name = "lua"; assert(!strcmp(fm_type_name(&e, buf, sizeof(buf)), "File"));
     e.meta.exec = 1; assert(!strcmp(fm_type_name(&e, buf, sizeof(buf)), "Application") && fm_kind(&e) == FM_KIND_APP);
     e.meta.type = FM_DIR; assert(!strcmp(fm_type_name(&e, buf, sizeof(buf)), "File Folder") && fm_kind(&e) == FM_KIND_FOLDER);
 

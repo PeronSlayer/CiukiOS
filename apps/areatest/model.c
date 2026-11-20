@@ -6,7 +6,7 @@
 #include <string.h>
 
 static const char *const kind_names[AT_KIND_COUNT] = {
-    "none", "program", "menu", "frames", "scroll", "gl", "win32", "dos", "installer", "standby", "keys", "kernel", "input"
+    "none", "program", "menu", "frames", "scroll", "gl", "win32", "dos", "installer", "standby", "keys", "kernel", "input", "files"
 };
 static const char *const status_names[AT_STATUS_COUNT] = {"PENDING", "PASS", "FAIL", "SKIP", "UNCHECKED", "KERNEL"};
 
@@ -147,6 +147,14 @@ static int parse_check(struct at_manifest *m, char *words[], unsigned n, unsigne
     if (c->kind == AT_KIND_WIN32 && c->program[0] != '/') return fail(error, cap, line, "win32 check needs an absolute program=", c->id);
     if (c->kind == AT_KIND_KERNEL && !c->kernel[0]) return fail(error, cap, line, "kernel check needs kernel=", c->id);
     if (c->kind == AT_KIND_INPUT && (!c->arg[0] || !c->program[0])) return fail(error, cap, line, "input check needs arg=<chords> and program=", c->id);
+    if (c->kind == AT_KIND_FILES) {   /* arg is the folder to enter: /<parent...>/<child>, a name of letters and digits */
+        const char *slash = strrchr(c->arg, '/');
+        if (c->arg[0] != '/' || !slash || slash == c->arg || !slash[1]) return fail(error, cap, line, "files check needs arg=/<parent>/<child>", c->id);
+        for (const char *p = slash + 1; *p; p++)
+            if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9')))
+                return fail(error, cap, line, "files check child must be letters and digits", c->id);
+        if (strcmp(c->program, "files")) return fail(error, cap, line, "files check needs program=files", c->id);
+    }
     m->check_count++;
     return 0;
 }
@@ -517,6 +525,21 @@ static int match_at(const char *pat, const char *s, size_t n, const char *pid, s
             if (!*pat) return 1;
             for (size_t k = 0; k <= n; k++) if (match_at(pat, s + k, n - k, pid, pidn)) return 1;
             return 0;
+        }
+        if (*pat == '{') {   /* filesperf4: "{<=N}" ... a decimal run within the bound */
+            const char *q = pat + 1; int op = -1;
+            if (!strncmp(q, "<=", 2)) { op = 0; q += 2; } else if (!strncmp(q, ">=", 2)) { op = 1; q += 2; }
+            else if (*q == '<') { op = 2; q++; } else if (*q == '>') { op = 3; q++; }
+            char *end = NULL; unsigned long long limit = op >= 0 ? strtoull(q, &end, 10) : 0;
+            if (op >= 0 && end > q && *end == '}') {
+                unsigned long long v = 0; size_t d = 0;
+                while (d < n && s[d] >= '0' && s[d] <= '9') { if (d >= 18) return 0; v = v * 10 + (unsigned)(s[d] - '0'); d++; }
+                if (!d) return 0;
+                int ok = op == 0 ? v <= limit : op == 1 ? v >= limit : op == 2 ? v < limit : v > limit;
+                if (!ok) return 0;
+                s += d; n -= d; pat = end + 1;
+                continue;
+            }
         }
         if (!strncmp(pat, "%PID%", 5)) {
             if (n < pidn || memcmp(s, pid, pidn)) return 0;

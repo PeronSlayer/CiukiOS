@@ -29,7 +29,7 @@ static void check_ext(const char *ext)
 {
     assert(type_index(ext) == slow_type(ext));
     char name[64]; snprintf(name, sizeof(name), "file.%s", ext);
-    struct fm_entry e; memset(&e, 0, sizeof(e)); snprintf(e.name, sizeof(e.name), "%s", name); e.meta.type = FM_FILE;
+    struct fm_entry e; memset(&e, 0, sizeof(e)); e.name = name; e.meta.type = FM_FILE;
     int at = slow_type(ext);
     char buffer[64], expected[64];
     const char *type = fm_type_name(&e, buffer, sizeof(buffer));

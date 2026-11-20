@@ -366,6 +366,23 @@ static const int16_t *ascii_advances(int font)
     return m->advance;
 }
 
+/* filesperf4: a key of everything a text measure of this font reads (the ascii_advances inputs, the emoji
+ * cell and the line height): a cached measure of a string is valid while the key is unchanged. */
+uint64_t desk_text_metrics_key(int font)
+{
+    int base=zoom_base(font), pixels=0, size=0, plain=0;
+    const struct desk_font *face;
+    if (base>=0) { face=zoom_face(base); pixels=zoom_pixels(base); size=face->size; }
+    else if (!desk_appearance_active) { face=font_plain(font); plain=1; }
+    else { face=font_plain(font); pixels=font_pixels(font); size=face->size; }
+    uint64_t h=1469598103934665603ull;
+    uint64_t parts[6]={(uint64_t)(uintptr_t)face,(uint64_t)(unsigned)font,(uint64_t)(unsigned)pixels,
+                       (uint64_t)(unsigned)size,(uint64_t)(unsigned)plain,
+                       ((uint64_t)(unsigned)desk_emoji_size(font)<<32)|(uint64_t)(unsigned)desk_font_line(font)};
+    for (unsigned i=0;i<6;i++) { h^=parts[i]; h*=1099511628211ull; h^=h>>29; }
+    return h|1;
+}
+
 int desk_text_measure_n(int font, const char *s, size_t chars)
 {
     int w = 0; const int16_t *ascii = NULL;

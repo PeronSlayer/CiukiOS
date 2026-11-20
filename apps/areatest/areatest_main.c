@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
 #include <time.h>
@@ -566,32 +567,41 @@ static unsigned check_keys(struct app *a, struct at_check *c)
     return status;
 }
 
-/* A keyboard shortcut through the desktop's input path (arg: chords of
- * decimal key codes as the desktop receives them, PC/AT set 1 with 0x100 for
- * E0-prefixed keys: "347+18" is Win+E; chords separated by spaces), then
+/* Chords of decimal key codes as the desktop receives them (PC/AT set 1 with 0x100 for E0-prefixed keys: "347+18" is
+ * Win+E; chords separated by spaces), pressed and released through the desktop's own input entry. 0, -EINVAL for a
+ * malformed chord, or the refused call's error; *keys counts the key presses. */
+static int send_chords(struct app *a, const char *text, unsigned *keys)
+{
+    char chords[AT_TEXT_MAX];
+    snprintf(chords, sizeof(chords), "%s", text);
+    for (char *chord = strtok(chords, " "); chord; chord = strtok(NULL, " ")) {
+        uint32_t code[6]; unsigned n = 0;
+        for (char *p = chord; *p && n < 6;) {
+            char *end; unsigned long v = strtoul(p, &end, 10);
+            if (end == p || !v || v > 767) return -EINVAL;
+            code[n++] = (uint32_t)v;
+            p = *end == '+' ? end + 1 : end;
+            if (*end && *end != '+') return -EINVAL;
+        }
+        for (unsigned k = 0; k < n; k++) {
+            int r = at_call(a, DESK_AT_INPUT, CIUKI_INPUT_KEY, code[k], 1, 2000);
+            if (r < 0) return r;
+            (*keys)++; sleep_ms(a, 40);
+        }
+        for (unsigned k = n; k-- > 0;) { (void)at_call(a, DESK_AT_INPUT, CIUKI_INPUT_KEY, code[k], 0, 2000); sleep_ms(a, 40); }
+    }
+    return 0;
+}
+
+/* A keyboard shortcut through the desktop's input path (arg: chords, see send_chords), then
  * the window of `program` it must open, settled and closed. */
 static unsigned check_input(struct app *a, struct at_check *c, uint64_t t0)
 {
     unsigned status = AT_PASS, keys = 0;
     take_snapshot(a);
-    char chords[AT_TEXT_MAX];
-    snprintf(chords, sizeof(chords), "%s", c->arg);
-    for (char *chord = strtok(chords, " "); chord; chord = strtok(NULL, " ")) {
-        uint32_t code[6]; unsigned n = 0;
-        for (char *p = chord; *p && n < 6;) {
-            char *end; unsigned long v = strtoul(p, &end, 10);
-            if (end == p || !v || v > 767) { fail(c, &status, "bad_chord", 0); return status; }
-            code[n++] = (uint32_t)v;
-            p = *end == '+' ? end + 1 : end;
-            if (*end && *end != '+') { fail(c, &status, "bad_chord", 0); return status; }
-        }
-        for (unsigned k = 0; k < n; k++) {
-            int r = at_call(a, DESK_AT_INPUT, CIUKI_INPUT_KEY, code[k], 1, 2000);
-            if (r < 0) { fail(c, &status, "input_refused", r); return status; }
-            keys++; sleep_ms(a, 40);
-        }
-        for (unsigned k = n; k-- > 0;) { (void)at_call(a, DESK_AT_INPUT, CIUKI_INPUT_KEY, code[k], 0, 2000); sleep_ms(a, 40); }
-    }
+    int sent = send_chords(a, c->arg, &keys);
+    if (sent == -EINVAL) { fail(c, &status, "bad_chord", 0); return status; }
+    if (sent < 0) { fail(c, &status, "input_refused", sent); return status; }
     at_figure_u(c->figures, sizeof(c->figures), "keys", keys);
     struct opened o = {0}; struct winstate s = {0};
     if (wait_window_of(a, 0, c->program, t0, c->bound_ms, &o)) { fail(c, &status, "no_window", 0); return status; }
@@ -605,6 +615,104 @@ static unsigned check_input(struct app *a, struct at_check *c, uint64_t t0)
         int closed = close_program(a, c, &o, 8000);
         if (closed && status == AT_PASS) fail(c, &status, closed == -EBUSY ? "process_lingers" : "close_failed", closed);
     }
+    return status;
+}
+
+/* filesperf4, FM-39: folder changes through the production Files path (arg=/<parent>/<child>, e.g.
+ * /WINDOWS/SYSTEM). Files opens on the parent; the child is entered as a user does, by typing its name in the
+ * focused list (type-ahead) and pressing Enter (a folder not visited before: a cold read); Alt+Up goes to the
+ * parent (a folder the window kept: the cached path) and Alt+Left (Back) returns to the child, now cached. Each
+ * step waits for the window title to name the folder and for the window to settle. Files writes one
+ * "[files] folder pid=<pid> rows=<n> cached=<0|1> loading_shown=<0|1> click_to_rows_us=<us>" line per change; the
+ * check's log predicates bound those lines (cold: 100 ms, cached: one 60 Hz frame, no Loading state). The
+ * figures here are the driver's own key-to-title times (polled, so about 25 ms coarse). */
+#define FILES_STEP_MS 8000u
+#define KEY_ENTER 28u
+#define KEY_ALT 56u
+#define KEY_UP 328u      /* E0 48 */
+#define KEY_LEFT 331u    /* E0 4B */
+static int letter_code(char ch)
+{
+    static const unsigned char letters[26] = {30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44};
+    if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
+    if (ch >= 'A' && ch <= 'Z') return letters[ch - 'A'];
+    if (ch >= '1' && ch <= '9') return 2 + (ch - '1');
+    return ch == '0' ? 11 : -1;
+}
+static int title_names(const char *title, const char *folder)
+{
+    size_t n = strlen(title), k = strlen(folder);
+    return n >= k + 3 && !strcasecmp(title + n - k, folder) && !memcmp(title + n - k - 3, " - ", 3);
+}
+/* Sends `chords`, then waits (polling the window list) for the Files window `window` to be titled for `folder` and
+ * to settle. Returns 0, -ENOENT (the window left), -ETIMEDOUT (the title never named the folder) or the key error. */
+static int files_step(struct app *a, struct at_check *c, uint32_t window, const char *chords, const char *folder, const char *figure)
+{
+    unsigned keys = 0;
+    int sent = send_chords(a, chords, &keys);
+    if (sent) return sent;
+    uint64_t t = du_now();
+    for (;;) {
+        if (windows(a) > 0) {
+            int row = find_window(a, window);
+            if (row < 0) return -ENOENT;
+            if (title_names(a->rows[row].title, folder)) break;
+        }
+        if (elapsed_ms(t) >= FILES_STEP_MS || a->closed) return -ETIMEDOUT;
+        sleep_ms(a, 25);
+    }
+    at_figure_u(c->figures, sizeof(c->figures), figure, elapsed_ms(t));
+    struct winstate s = {0};
+    int e = wait_settled(a, c, window, du_now(), &s);
+    return e == -ESRCH ? -ENOENT : e;
+}
+static unsigned check_files(struct app *a, struct at_check *c, uint64_t t0)
+{
+    unsigned status = AT_PASS;
+    char parent_path[AT_TEXT_MAX], child[AT_TEXT_MAX];
+    const char *slash = strrchr(c->arg, '/');
+    if (!slash || slash == c->arg || !slash[1]) { fail(c, &status, "bad_arg", 0); return status; }
+    snprintf(parent_path, sizeof(parent_path), "%.*s", (int)(slash - c->arg), c->arg);
+    snprintf(child, sizeof(child), "%s", slash + 1);
+    const char *parent = strrchr(parent_path, '/') + 1;
+    if (!*parent || !strcmp(child, parent)) { fail(c, &status, "bad_arg", 0); return status; }
+    /* The child's type-ahead chords, then Enter. */
+    char enter[AT_TEXT_MAX + 8]; size_t used = 0;
+    for (const char *p = child; *p; p++) {
+        int code = letter_code(*p);
+        if (code < 0 || used + 6 >= sizeof(enter)) { fail(c, &status, "bad_arg", 0); return status; }
+        used += (size_t)snprintf(enter + used, sizeof(enter) - used, "%d ", code);
+    }
+    snprintf(enter + used, sizeof(enter) - used, "%u", KEY_ENTER);
+    char up[32], back[32];
+    snprintf(up, sizeof(up), "%u+%u", KEY_ALT, KEY_UP);
+    snprintf(back, sizeof(back), "%u+%u", KEY_ALT, KEY_LEFT);
+    take_snapshot(a);
+    int pid = launch(a, "files", parent_path);
+    at_figure_u(c->figures, sizeof(c->figures), "launch_ms", elapsed_ms(t0));
+    if (pid < 0) { fail(c, &status, "launch_refused", pid); return status; }
+    struct opened o = {0};
+    if (wait_window(a, (uint32_t)pid, t0, c->bound_ms, &o)) { fail(c, &status, "no_window", 0); return status; }
+    c->pid = o.pid;
+    char text[16]; snprintf(text, sizeof(text), "%u", (unsigned)o.pid); mark("pid", c->id, text);
+    at_figure_u(c->figures, sizeof(c->figures), "open_ms", o.open_ms);
+    at_figure(c->figures, sizeof(c->figures), "folder", child);
+    if (o.reused) { at_set_reason(c, "files_window_reused"); return AT_SKIP; }   /* never drive a window someone else is using */
+    struct winstate s = {0};
+    int e = wait_settled(a, c, o.window, t0, &s);
+    if (e == -EDEADLK) fail(c, &status, "not_responding", 0);
+    else if (e) fail(c, &status, "not_settled", 0);
+    static const char *const step_name[3] = {"enter_ms", "up_ms", "back_ms"};
+    for (unsigned step = 0; status == AT_PASS && step < 3; step++) {
+        e = files_step(a, c, o.window, step == 0 ? enter : step == 1 ? up : back, step == 1 ? parent : child, step_name[step]);
+        if (e == -EINVAL) fail(c, &status, "bad_chord", 0);
+        else if (e == -ENOENT) fail(c, &status, "window_gone", 0);
+        else if (e == -ETIMEDOUT) fail(c, &status, step == 0 ? "no_navigation" : "wrong_folder", 0);
+        else if (e == -EDEADLK) fail(c, &status, "not_responding", 0);
+        else if (e) fail(c, &status, "input_refused", e);
+    }
+    int closed = close_program(a, c, &o, 8000);
+    if (closed && status == AT_PASS) fail(c, &status, closed == -EBUSY ? "process_lingers" : "close_failed", closed);
     return status;
 }
 
@@ -674,6 +782,7 @@ static void run_check(struct app *a, struct at_check *c)
     case AT_KIND_KEYS: s = check_keys(a, c); break;
     case AT_KIND_STANDBY: s = check_standby(a, c, t0); break;
     case AT_KIND_INPUT: s = check_input(a, c, t0); break;
+    case AT_KIND_FILES: s = check_files(a, c, t0); break;
     default: s = AT_SKIP; at_set_reason(c, "unknown_kind"); break;
     }
     at_check_finish(c, s, elapsed_ms(t0));

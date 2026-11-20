@@ -319,6 +319,7 @@ enum du_view { DU_DETAILS, DU_ICONS, DU_LIST, DU_SMALL /* FM-1: Small Icons, row
 
 #define DU_LIST_SINGLE_CLICK 1u  /* open on release; modified clicks select */
 #define DU_LIST_SCROLL_COLUMNS 2u /* pixel horizontal scrolling in Details */
+#define DU_LIST_LABEL_CACHE 4u    /* filesperf4: keep List/Small Icons label widths (owner calls du_list_labels_changed) */
 
 enum du_kind { DU_LABEL, DU_BUTTON, DU_TOOLBUTTON, DU_EDIT, DU_LISTVIEW, DU_TREE,
                DU_SCROLLBAR, DU_STATUS, DU_SPLITTER, DU_PROGRESS, DU_HEADER, DU_SEPARATOR,
@@ -804,6 +805,8 @@ struct du_rect du_list_row(const struct du_widget *, unsigned index);
 void du_list_ensure(struct du_widget *, unsigned index);
 int du_list_page(const struct du_widget *);
 int du_list_text_width(const struct du_widget *, unsigned column);   /* fx-l10nfit: widest item text of a column */
+/* filesperf4: a DU_LIST_LABEL_CACHE list's label text can have changed under the same pointer: measure again. */
+void du_list_labels_changed(const struct du_widget *);
 int du_list_target(const struct du_widget *, unsigned code);
 /* fx-19: item i intersects the rubber band (icon and label bounds), and the
  * band itself in client coordinates (zero size when none). */

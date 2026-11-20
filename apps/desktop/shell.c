@@ -3380,7 +3380,7 @@ static void layout_entry(const struct desktop *d, int k, struct fm_entry *entry)
 {
     memset(entry,0,sizeof(*entry));
     if (icon_is_entry(d,k)) { *entry=d->sh.folder->model.entries[k-3]; return; }
-    snprintf(entry->name,sizeof(entry->name),"%s",d->sh.icons[k].label);
+    entry->name=d->sh.icons[k].label;   /* filesperf4: a temporary for the comparison; the icon outlives it */
     entry->meta.type=FM_DIR; /* the optional Pictures folder */
     if (d->sh.icons[k].action==SH_ACT_WIN32_LINK) {
         unsigned link=(unsigned)strtoul(d->sh.icons[k].argument,NULL,10);

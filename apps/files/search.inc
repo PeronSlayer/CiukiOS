@@ -160,7 +160,7 @@ static int search_add(struct search_walk *w, const struct fm_entry *e)
     if (m->count == FM_ENTRIES) return -E2BIG;
     if (m->count == m->capacity) {
         unsigned cap = m->capacity ? m->capacity * 2 : 32;
-        struct fm_entry *p = realloc(m->entries, cap * sizeof(*p)); if (!p) return -ENOMEM;
+        struct fm_entry *p = fm_entries_resize(m->entries, cap); if (!p) return -ENOMEM;
         m->entries = p; m->capacity = cap;
     }
     if (m->result_count == w->path_capacity) {
@@ -169,7 +169,9 @@ static int search_add(struct search_walk *w, const struct fm_entry *e)
         m->result_paths = p; w->path_capacity = cap;
     }
     strcpy(m->result_paths[m->result_count], w->full);
-    m->entries[m->count] = *e; m->entries[m->count].result = ++m->result_count;
+    /* filesperf4: the walk's listing is freed as the walk leaves its folder: the result keeps its own copy of the name. */
+    const char *name = fm_entries_name(m->entries, e->name); if (!name) return -ENOMEM;
+    m->entries[m->count] = *e; m->entries[m->count].name = name; m->entries[m->count].result = ++m->result_count;
     m->count++; return 0;
 }
 static int search_root(struct search_walk *w, const char *root)
@@ -185,7 +187,7 @@ static int search_root(struct search_walk *w, const char *root)
     while (w->depth) {
         unsigned top = w->depth-1;
         if (w->frames[top].next == w->frames[top].list.count) {
-            free(w->frames[top].list.entries); w->frames[top].list.entries = NULL; w->depth--; continue;
+            fm_entries_free(w->frames[top].list.entries); w->frames[top].list.entries = NULL; w->depth--; continue;
         }
         const struct fm_entry *e = &w->frames[top].list.entries[w->frames[top].next++];
         if (fm_hidden(w->frames[top].path, e->name) || e->meta.type == FM_OTHER ||
@@ -210,7 +212,7 @@ static int search_root(struct search_walk *w, const char *root)
         if (r) { search_warning(w, r); r = 0; continue; }
         w->frames[w->depth].next = 0; w->depth++;
     }
-    while (w->depth) { free(w->frames[--w->depth].list.entries); w->frames[w->depth].list.entries = NULL; }
+    while (w->depth) { fm_entries_free(w->frames[--w->depth].list.entries); w->frames[w->depth].list.entries = NULL; }
     return r;
 }
 int fm_search(struct fm_model *m, const struct fm_search_query *query)
@@ -242,13 +244,13 @@ int fm_search(struct fm_model *m, const struct fm_search_query *query)
             if (!r) r = search_root(w, root);
             if (r && r != -ECANCELED && r != -ENOMEM && r != -E2BIG) { search_warning(w, r); r = 0; }
         }
-        free(volumes.entries);
+        fm_entries_free(volumes.entries);
         /* Results need a concrete non-virtual path for ordinary file actions. */
         strcpy(out->path, "/");
     }
     if (r == -E2BIG) { search_warning(w, r); r = 0; }
     if (!r) {
-        free(m->entries); free(m->bin); free(m->result_paths); m->bin = NULL; m->bin_count = 0;
+        fm_entries_free(m->entries); free(m->bin); free(m->result_paths); m->bin = NULL; m->bin_count = 0;
         m->entries = out->entries; out->entries = NULL; m->count = out->count; m->capacity = out->capacity;
         m->result_paths = out->result_paths; out->result_paths = NULL; m->result_count = out->result_count;
         m->query = out->query; m->searching = 1; m->search_incomplete = out->search_incomplete; m->search_error = out->search_error;
