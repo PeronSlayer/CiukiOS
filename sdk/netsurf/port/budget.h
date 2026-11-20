@@ -24,7 +24,9 @@
 #define CIUKI_LAYOUT_LIMIT_NS 75000000u
 /* fx-24: ciuki_layout_expired reads the clock (a system call on CiukiOS) on
  * the first check of a span and every CIUKI_LAYOUT_CLOCK_STRIDE checks. */
-#define CIUKI_LAYOUT_CLOCK_STRIDE 16u
+/* fx-nsresponsive round 4: 8 (was 16), so the layout's slice points
+ * (responsive.h) end a turn within the 12 ms budget. */
+#define CIUKI_LAYOUT_CLOCK_STRIDE 8u
 #define CIUKI_LAYOUT_DOCUMENT_LIMIT_NS 10000000000ull
 enum ciuki_layout_cause { CIUKI_LAYOUT_ACCEPTED, CIUKI_LAYOUT_ADMISSION, CIUKI_LAYOUT_TIME };
 struct ciuki_layout_span {
@@ -47,6 +49,12 @@ bool ciuki_layout_local_url(const char *url);
 struct ciuki_layout_span ciuki_layout_begin_limit(bool timed,uint64_t limit_ns);
 struct ciuki_layout_span ciuki_layout_begin(bool timed);
 bool ciuki_layout_expired(void);
+/* fx-nsresponsive round 2 of the browser area: the next ciuki_layout_expired
+ * reads the clock whatever the stride. Called after work that costs far more
+ * than a clock read (a text measurement that missed the width cache: up to
+ * 2 ms of the T23 model for a long run), so eight such checks in a row cannot
+ * hold the UI thread past the slice budget (responsive.h). */
+void ciuki_layout_check_next(void);
 bool ciuki_layout_end(struct ciuki_layout_span span, bool accepted);
 /* f6-20 keepalive: the Ciuki surface installs a pump that reads (never
  * processes) desktop packets; long layouts (ciuki_layout_expired) and paints

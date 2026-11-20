@@ -726,6 +726,21 @@ static void configure(struct desktop *d, int i, int committed)
     desk_queue(d, i, &m);
 }
 static void task_windows_refill(struct desktop *,int);
+/* fx-nsresponsive round 4 (lead decision 2026-11-19): the desktop lends its
+ * priority to a client only while it waits for that client's answer. Only
+ * these messages ask for one (session end, power broadcast, close: the
+ * desktop's shutdown and close sequences wait on the program); input,
+ * focus, configure, the hang probe PING and every answer to the client's
+ * own requests go as CIUKI_CHANNEL_NOTIFY, so the compositor's poll does
+ * not lift a busy client to its level (T23 da2b6d17: NetSurf's
+ * below-normal background step lifted back to 9, 1,897 times). Windows 98
+ * neither boosts a window it posts input to nor one it probes for a hang
+ * (IsHungAppWindow). */
+static int desk_awaits_answer(const struct ciuki_message *m)
+{
+    unsigned op = m->length >= 2 ? m->data[1] : 0;
+    return op == DESK_QUERY_END_SESSION || op == DESK_END_SESSION || op == DESK_POWER_EVENT || op == DESK_CLOSE_REQUEST;
+}
 void desk_flush(struct desktop *d, int i)
 {
     struct desk_client *c = &d->clients[i];
@@ -773,6 +788,7 @@ void desk_flush(struct desktop *d, int i)
                     flags|=CIUKI_CHANNEL_INPUT;
             }
         }
+        if (!desk_awaits_answer(message)) flags |= CIUKI_CHANNEL_NOTIFY;
         int r = d->ops.send(c->channel, message, flags);
         if (r < 0) {
             if (errno == EPIPE || errno == EBADF) desk_drop_client(d, i);
@@ -1377,7 +1393,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         desk_message(&closed, DESK_CLOSED, 4);
         if (c->version==DESK_SHELL_VERSION) closed.data[0]=DESK_SHELL_VERSION;
         closed.data[2]=(uint8_t)c->minor; closed.data[3]=(uint8_t)c->owned_sub;
-        if (c->channel >= 0) d->ops.send(c->channel, &closed, DONTWAIT);
+        if (c->channel >= 0) d->ops.send(c->channel, &closed, DONTWAIT | CIUKI_CHANNEL_NOTIFY);
         desk_drop_client(d, i);
         return;
     }
@@ -1737,7 +1753,7 @@ void desk_receive(struct desktop *d, int i, const struct ciuki_message *m)
         desk_message(&reply, DESK_CLOSED, 4);
         if (c->version==DESK_SHELL_VERSION) reply.data[0]=DESK_SHELL_VERSION;
         reply.data[2]=(uint8_t)c->minor; reply.data[3]=(uint8_t)c->owned_sub;
-        d->ops.send(c->channel, &reply, DONTWAIT);
+        d->ops.send(c->channel, &reply, DONTWAIT | CIUKI_CHANNEL_NOTIFY);
         desk_drop_client(d, i);
         break;
     case DESK_PING:

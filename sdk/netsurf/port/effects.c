@@ -16,6 +16,12 @@
 #include <string.h>
 
 #include "effects.h"
+#include "responsive.h"
+
+/* fx-nsresponsive round 4: a large shadow or layer is many rows of
+ * per-pixel work in one plot call; every 16th row is a UI slice point
+ * (responsive.h; weak, so the host unit tests have none). */
+static unsigned fx_slice_rows;
 
 static inline int ifloor(float v)
 {
@@ -147,12 +153,16 @@ int fx_shadow(struct fx_surface *t, const int clip[4], const struct fx_rrect *sh
 		free(tmp);
 		return -1;
 	}
-	for (int y = 0; y < h; y++)
+	for (int y = 0; y < h; y++) {
+		ciuki_turn_slice_every(&fx_slice_rows, 15);
 		for (int x = 0; x < w; x++)
 			mask[(size_t) y * w + x] = (uint8_t) fx_rrect_coverage(shape, x0 + x, y0 + y);
+	}
 	for (int pass = 0; pass < 3 && r; pass++) {
 		box_pass(mask, (int) w, (int) h, r, tmp, 0);
+		ciuki_turn_slice_every(&fx_slice_rows, 0);
 		box_pass(mask, (int) w, (int) h, r, tmp, 1);
+		ciuki_turn_slice_every(&fx_slice_rows, 0);
 	}
 	int cx0 = x0 > clip[0] ? x0 : clip[0], cy0 = y0 > clip[1] ? y0 : clip[1];
 	int cx1 = x1 < clip[2] ? x1 : clip[2], cy1 = y1 < clip[3] ? y1 : clip[3];
@@ -163,6 +173,7 @@ int fx_shadow(struct fx_surface *t, const int clip[4], const struct fx_rrect *sh
 	unsigned sr = (rgb >> 16) & 255, sg = (rgb >> 8) & 255, sb = rgb & 255;
 	for (int y = cy0; y < cy1; y++) {
 		uint32_t *row = t->px + (size_t) y * t->stride;
+		ciuki_turn_slice_every(&fx_slice_rows, 15);
 		for (int x = cx0; x < cx1; x++) {
 			unsigned m = mask[(size_t) (y - y0) * w + (x - x0)];
 			if (m == 0)
@@ -344,6 +355,7 @@ int fx_composite_layer(struct fx_surface *t, const struct fx_surface *bk,
 	int dx = ifloor(e + 0.5f), dy = ifloor(f + 0.5f);
 	for (int y = y0; y < y1; y++) {
 		uint32_t *row = t->px + (size_t) y * t->stride;
+		ciuki_turn_slice_every(&fx_slice_rows, 15);
 		for (int x = x0; x < x1; x++) {
 			unsigned pr, pg, pb, al;
 			int mu, mv;	/* layer pixel under the sample (mask) */

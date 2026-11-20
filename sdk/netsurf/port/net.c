@@ -60,6 +60,14 @@ unsigned ciuki_net_connect_retries(void) { return connect_retries; }
 /* Pumps that left connections for the next turn (budget reached). */
 static unsigned pump_deferrals;
 unsigned ciuki_net_pump_deferrals(void) { return pump_deferrals; }
+/* fx-nsresponsive round 4: CIUKI_NETSURF_PUMP_BUDGET=0 serves every
+ * connection in one pump (the code before round 3; host negative control). */
+static bool pump_budget_enabled(void)
+{
+    static int enabled=-1;
+    if(enabled<0){const char *e=getenv("CIUKI_NETSURF_PUMP_BUDGET");enabled=!(e && *e=='0');}
+    return enabled;
+}
 static uint64_t now_ms(void)
 { struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return 0;return (uint64_t)t.tv_sec*1000+(unsigned long)t.tv_nsec/1000000; }
 /* Setup has an absolute bound. Once response bytes arrive, bound inactivity
@@ -762,6 +770,10 @@ static void transfer(struct ciuki_connection *c,unsigned char *buffer)
             ciuki_http_feed(j->http,in,bytes);ciuki_tls_read_ack(c->tls,bytes);c->response_ms=now_ms();
             if(j->http->error || j->http->cancelled || j->http->done || ciuki_http_pending(j->http) || !budget ||
                j->http->body_bytes-delivered>=CIUKI_HTTP_SLICE)break;
+            /* fx-nsresponsive round 4: a UI slice point after every record
+             * (decryption, inflate and the content handlers' share) */
+            static unsigned record_slices;
+            ciuki_turn_slice_every(&record_slices,0);
         }
     } else {
         if(j->sent<j->request_bytes){
@@ -800,7 +812,7 @@ void ciuki_net_poll(struct ciuki_net *n)
         struct ciuki_connection *c=&n->connections[i];struct ciuki_job *j=c->job;
         if(c->state==IDLE)continue;
         if(!j)continue;
-        if(worked && ciuki_turn_phase_elapsed_ns && ciuki_turn_phase_elapsed_ns()>=CIUKI_PUMP_BUDGET_NS){
+        if(worked && pump_budget_enabled() && ciuki_turn_phase_elapsed_ns && ciuki_turn_phase_elapsed_ns()>=CIUKI_PUMP_BUDGET_NS){
             n->next_slot=i;pump_deferrals++;break;
         }
         uint64_t now=now_ms();

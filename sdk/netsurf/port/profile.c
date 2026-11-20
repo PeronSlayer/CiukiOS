@@ -8,6 +8,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "profile.h"
+#include "responsive.h"
+/* fx-nsresponsive round 4: saving the history when a page completes reads
+ * History.html twice and writes it (up to 1 MB) on the UI thread; every
+ * 16th line or entry is a UI slice point (responsive.h; weak, so the host
+ * unit tests have none). */
+static unsigned profile_slice_lines;
 #include "apps/control/profile_lock.h"
 #define HISTORY_MAX 2000
 #define PROFILE_FILES 5
@@ -75,6 +81,7 @@ static int history_import(void)
     FILE *f=fopen(paths[2],"r"); if(!f)return -1;
     char *line=malloc(65536);if(!line) { fclose(f);return -1; }
     while(fgets(line,65536,f)) {
+        ciuki_turn_slice_every(&profile_slice_lines,15);
         if(strncmp(line,"<p><a href=\"",12))continue;
         char *start=line+12,*end=strchr(start,'"');
         if(!end || (size_t)(end-start)>6*4096) { free(line);fclose(f);errno=EINVAL;return -1; }
@@ -107,6 +114,7 @@ int ciuki_profile_admit(const char *path,size_t max,unsigned max_entries)
     unsigned entries=0;char *line=malloc(65536);if(!line) { fclose(f);return -1; }
     if(!fgets(line,65536,f) || strncmp(line,"<!DOCTYPE html",14)) { free(line);fclose(f);errno=EINVAL;return -1; }
     while(fgets(line,65536,f)) {
+        ciuki_turn_slice_every(&profile_slice_lines,15);
         if(!strchr(line,'\n') && !feof(f)) { free(line);fclose(f);errno=EINVAL;return -1; }
         for(char *p=line;(p=strstr(p,"href="));p+=5)if(++entries>max_entries) { free(line);fclose(f);errno=EFBIG;return -1; }
     }
@@ -120,14 +128,19 @@ int ciuki_profile_replace(const char *name,int (*write_file)(const char *,void *
     int reservation=mkstemp(temp);if(reservation<0)return -1;
     if(close(reservation)) { int e=errno;unlink(temp);errno=e;return -1; }
     if(write_file(temp,context)) { unlink(temp);return -1; }
+    /* fx-nsresponsive round 4: each file-system step below (re-read, sync,
+     * rename, change notice) starts after a slice point. */
+    ciuki_turn_slice_every(&profile_slice_lines,0);
     /* the download list is small text: a bound on its size, no more (fx-browser2-ui) */
     struct stat listed;
     if(!strcmp(name,"Downloads.lst") && (stat(temp,&listed) || listed.st_size<0 || listed.st_size>64*1024)) { unlink(temp);errno=EFBIG;return -1; }
     if((!strcmp(name,"Bookmarks.html") && ciuki_profile_admit(temp,512*1024,500)) ||
        (!strcmp(name,"History.html") && ciuki_profile_admit(temp,1024*1024,HISTORY_MAX))) { unlink(temp);return -1; }
+    ciuki_turn_slice_every(&profile_slice_lines,0);
     int fd=open(temp,O_RDWR);
     if(fd<0) { unlink(temp);return -1; }
     int result=fsync(fd),saved=errno;
+    ciuki_turn_slice_every(&profile_slice_lines,0);
     if(close(fd) && !result) { result=-1;saved=errno; }
     if(!result && rename(temp,path)) { result=-1;saved=errno; }
     if(result)unlink(temp);
@@ -136,6 +149,7 @@ int ciuki_profile_replace(const char *name,int (*write_file)(const char *,void *
          * Data is committed first. A notification failure is reported, never
          * followed by a stale rollback of the already committed store. */
         char change[600],next[600];
+        ciuki_turn_slice_every(&profile_slice_lines,0);
         snprintf(change,sizeof(change),"%s/Changed",directory);
         snprintf(next,sizeof(next),"%s/.changed-XXXXXX",directory);
         int notice=mkstemp(next);
@@ -168,7 +182,11 @@ int ciuki_profile_changed(void)
 int ciuki_profile_history_reload(void)
 {
     struct internet_profile_lock lock;if(internet_profile_lock(directory,&lock))return -1;
+    /* browser area round 2: the lock and the change marker are file-system
+     * steps of their own (7 ms of the T23 model together on the host twin) */
+    ciuki_turn_slice_every(&profile_slice_lines,0);
     marker_sync();
+    ciuki_turn_slice_every(&profile_slice_lines,0);
     while(count)free(history[--count]);history_bytes=history_serial_bytes=0;
     importing=1;int result=history_import();
     if(!result)for(unsigned i=0;i<pending_count;i++) {
@@ -215,7 +233,7 @@ static int save(const char *path,void *unused)
     FILE *f=fopen(path,"w");if(!f)return -1;
     int err=fputs("<!DOCTYPE html>\n<title>NetSurf History</title>\n<h1>History</h1>\n",f)==EOF;
     for(unsigned i=0;i<count && !err;i++)
-        err=fputs("<p><a href=\"",f)==EOF || escaped(f,history[i]) || fprintf(f,"\" data-visited=\"%llu\">",(unsigned long long)visits[i])<0 || escaped(f,history[i]) || fputs("</a></p>\n",f)==EOF;
+        err=(ciuki_turn_slice_every(&profile_slice_lines,15),0) || fputs("<p><a href=\"",f)==EOF || escaped(f,history[i]) || fprintf(f,"\" data-visited=\"%llu\">",(unsigned long long)visits[i])<0 || escaped(f,history[i]) || fputs("</a></p>\n",f)==EOF;
     if(fclose(f))err=1;
     return err?-1:0;
 }
@@ -227,6 +245,7 @@ int ciuki_profile_history_save(void)
     importing=1;int result=history_import();
     if(!result)for(unsigned i=0;i<pending_count;i++){ import_time=pending_visits[i];if(ciuki_profile_visit(pending[i])) { result=-1;break; } }
     importing=0;
+    ciuki_turn_slice_every(&profile_slice_lines,0);
     if(!result)result=ciuki_profile_replace("History.html",save,NULL);
     if(!result) { while(pending_count)free(pending[--pending_count]);pending_bytes=0; }
     int error=errno;internet_profile_unlock(&lock);errno=error;return result;

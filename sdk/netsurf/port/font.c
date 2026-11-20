@@ -335,6 +335,7 @@ static nserror font_width_plain(const plot_font_style_t *style,const char *s,siz
     int error=ciuki_font_measure(face,size,s,n,&advance);
     work.measures++;work.bytes+=n;work.measure_cycles+=cycles()-start;
     if(error)return NSERROR_NOMEM;
+    ciuki_layout_check_next(); /* a real measurement: read the clock (budget.h) */
     if(ciuki_layout_expired())return NSERROR_STOPPED;
     *width=advance;
     if(n<=WIDTH_BYTES) {

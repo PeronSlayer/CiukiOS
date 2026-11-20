@@ -198,7 +198,7 @@ static int send_event(struct desktop *d, int i, struct desk_clip_wire *w, const 
     }
     if (desk_clip_message(&m,c->version,0,w,fd)) { if (fd>=0) d->ops.close(fd); return 0; }
     if (c->version==DESK_SHELL_VERSION) m.data[2]=c->minor;
-    int result=d->ops.send(c->channel,&m,DONTWAIT);
+    int result=d->ops.send(c->channel,&m,DONTWAIT|CIUKI_CHANNEL_NOTIFY);  /* an answer, none awaited */
     if (fd>=0) d->ops.close(fd);
     if (result<0 && errno!=EAGAIN && errno!=EINTR) desk_drop_client(d,i);
     return result>=0;

@@ -84,19 +84,34 @@ static void keepalive_at(uint64_t t)
     if(!ciuki_ui_pump || (t!=UINT64_MAX && t-keepalive_last<20000000u))return;
     keepalive_last=t;ciuki_ui_pump();
 }
+/* fx-nsresponsive round 4: inside a UI turn the keepalive is a slice point
+ * (responsive.h ciuki_turn_slice_at: the channel read ends the turn once it
+ * holds CIUKI_TURN_SLICE_NS); outside one (printing's own loop, start-up)
+ * the 20 ms pump stays. */
+static bool turn_slice(uint64_t t) { return ciuki_turn_slice_at && ciuki_turn_slice_at(t); }
 void ciuki_ui_keepalive(void)
 {
-    if(!ciuki_ui_pump || (++keepalive_calls & 7))return;
+    /* Text plots call this; a run with new glyphs costs milliseconds of the
+     * T23 model (rasterising), so every second call checks. */
+    if(++keepalive_calls & 1)return;
+    if(ciuki_turn_slice_point && ciuki_turn_slice_point())return;
+    if(!ciuki_ui_pump)return;
     keepalive_at(now());
+}
+void ciuki_layout_check_next(void)
+{
+    /* the next check is a multiple of the stride: it reads the clock */
+    clock_checks=0;
 }
 bool ciuki_layout_expired(void)
 {
     if(expired_seen)return true;
-    /* Untimed (local) layout without a desktop channel: nothing to read for. */
-    if(!deadline && !ciuki_ui_pump)return false;
+    /* Untimed (local) layout without a desktop channel or a turn to slice:
+     * nothing to read for. */
+    if(!deadline && !ciuki_ui_pump && !(ciuki_turn_slices_enabled && ciuki_turn_slices_enabled() && ciuki_turn_slice_at))return false;
     if(clock_checks++ % CIUKI_LAYOUT_CLOCK_STRIDE)return false;
     uint64_t t=now();
-    keepalive_at(t);
+    if(!turn_slice(t))keepalive_at(t);
     expired_seen=deadline && t>=deadline;
     return expired_seen;
 }

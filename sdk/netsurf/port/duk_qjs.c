@@ -30,6 +30,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include <assert.h>
+#include <pthread.h>
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,6 +44,8 @@
  * running UI turn (responsive.h; the shim's host tests link no turns). */
 static unsigned js_work_enter(void) { return ciuki_work_begin(CIUKI_WORK_JS); }
 static void js_work_leave(unsigned depth) { ciuki_work_end(depth); }
+/* fx-nsresponsive: QuickJS progress hook, installed once on the UI thread */
+static void qm_progress_install(void);
 #include "js_bytecode.inc"
 
 /* ---- types -------------------------------------------------------------- */
@@ -131,10 +134,41 @@ struct duk_heap {
  * a size header so that usable_size and realloc work. */
 struct blk { size_t size; size_t pad; };
 
+/* fx-nsresponsive round 4: reading a large script's bytecode back
+ * (JS_ReadObject), compiling a small one and the collector run no script
+ * operations, so the interrupt handler never sees them; they allocate all
+ * the time. Every 64th allocation of a page heap (the UI thread: workers
+ * and the background compiler have their own runtimes) is a slice point
+ * (responsive.h; weak, so the shim's host tests have none). */
+static unsigned qm_slice_calls;
+/* The GC passes and the bytecode reader call nothing above for long
+ * stretches: QuickJS's progress hook (third_party/quickjs-ng/README.ciuki)
+ * slices there too, on the UI thread only (the background compiler and Web
+ * Workers run their own runtimes on other threads). */
+extern void (*js_ciuki_progress)(JSRuntime *rt);
+static pthread_t qm_ui_thread;
+static void qjs_progress(JSRuntime *rt)
+{
+	(void) rt;
+	if (ciuki_turn_slice_point && pthread_equal(pthread_self(), qm_ui_thread))
+		(void) ciuki_turn_slice_point();
+}
+/* Once, on the UI thread, before the first other thread that runs QuickJS
+ * (the background compiler, bc_worker_start; Web Workers start from a page
+ * heap): later threads only read the two values, which thread creation
+ * publishes to them. */
+static void qm_progress_install(void)
+{
+	if (js_ciuki_progress) return;
+	qm_ui_thread = pthread_self();
+	js_ciuki_progress = qjs_progress;
+}
 static void *qm_malloc(void *opaque, size_t size)
 {
 	struct duk_heap *h = opaque;
-	struct blk *b = h->af(h->udata, size + sizeof(*b));
+	struct blk *b;
+	ciuki_turn_slice_every(&qm_slice_calls, 63);
+	b = h->af(h->udata, size + sizeof(*b));
 	if (!b) return NULL;
 	b->size = size;
 	return b + 1;
@@ -147,7 +181,12 @@ static void *qm_calloc(void *opaque, size_t count, size_t size)
 	if (size && count > (size_t) -1 / size) return NULL;
 	total = count * size;
 	p = qm_malloc(opaque, total);
-	if (p) memset(p, 0, total);
+	/* Round 4: a large zeroed block (the reader's function records) is
+	 * cleared 64 KiB at a time, with a slice point between. */
+	for (size_t at = 0; p && at < total; at += 65536) {
+		memset((char *) p + at, 0, total - at < 65536 ? total - at : 65536);
+		if (total - at > 65536) ciuki_turn_slice_every(&qm_slice_calls, 0);
+	}
 	return p;
 }
 
@@ -163,6 +202,7 @@ static void *qm_realloc(void *opaque, void *ptr, size_t size)
 	struct blk *b;
 	if (!ptr) return qm_malloc(opaque, size);
 	if (size == 0) { qm_free(opaque, ptr); return NULL; }
+	ciuki_turn_slice_every(&qm_slice_calls, 63);
 	b = h->rf(h->udata, (struct blk *) ptr - 1, size + sizeof(*b));
 	if (!b) return NULL;
 	b->size = size;
@@ -336,12 +376,14 @@ static struct duk_heap *heap_of(JSContext *ctx)
  * QuickJS calls the handler every few thousand operations. Weak: host
  * tests link the engine without the browser. */
 extern void ciuki_ui_keepalive(void) __attribute__((weak));
+/* Round 4: inside a UI turn the handler is a slice point (responsive.h). */
 static int interrupt_cb(JSContext *ctx, void *opaque)
 {
 	extern duk_bool_t dukky_check_timeout(void *udata);
 	struct duk_heap *h = opaque;
 	(void) ctx;
-	if (ciuki_ui_keepalive) ciuki_ui_keepalive();
+	/* Every interrupt (QuickJS: every 10,000 operations) checks the clock. */
+	if (!(ciuki_turn_slice_point && ciuki_turn_slice_point()) && ciuki_ui_keepalive) ciuki_ui_keepalive();
 	return h->dying ? 0 : dukky_check_timeout(h->udata) ? 1 : 0;
 }
 
@@ -767,6 +809,8 @@ duk_context *duk_create_heap(duk_alloc_function alloc_func,
 	mf.js_realloc = qm_realloc; mf.js_malloc_usable_size = qm_usable;
 	h->rt = JS_NewRuntime2(&mf, h);
 	if (!h->rt) { free(h); return NULL; }
+	/* Page heaps are created and used on the UI thread. */
+	qm_progress_install();
 	JS_SetRuntimeOpaque(h->rt, h);
 	/* the process stack is 1 MiB; leave the C code of the browser its share */
 	JS_SetMaxStackSize(h->rt, 320 * 1024);

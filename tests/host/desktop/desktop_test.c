@@ -2375,5 +2375,9 @@ int main(void)
     test_game_data_properties();
     test_power_status();
     test_power_policy(); test_native_power(); test_powerdisp(); test_scheme_monitor();
+    /* fx-nsresponsive round 4: fake.c checked every send's NOTIFY flag; both
+     * kinds occurred (power broadcasts and session queries await answers). */
+    assert(fake_notify_sends > 1000 && fake_request_sends > 0);
+    printf("PASS fx-nsresponsive desktop sends: %u notifications, %u requests awaiting an answer\n", fake_notify_sends, fake_request_sends);
     fake_reset(); puts("PASS desktop host model (guest qualification not_run)"); return 0;
 }

@@ -77,6 +77,9 @@ void ciuki_font_prefetch(void); /* font.c (fx-15) */
 #include "budget.h"
 #include "js_bytecode.h"
 #include "responsive.h"
+/* <ciuki/font.h> (browser area round 2); weak: the chrome unit tests link
+ * no libfont. */
+extern void (*ciuki_font_progress)(void) __attribute__((weak));
 #include "logline.h"
 #include "pointer.h"
 #include "navigation.h"
@@ -1703,6 +1706,8 @@ static void layout(void)
 }
 void ciuki_chrome_init(struct ciuki_browser_surface *s)
 {
+    /* fx-nsresponsive round 4: the bands painted so far, between slices. */
+    ciuki_turn_present=ciuki_chrome_present;
     content_cursor=DESK_CURSOR_ARROW;
     surface=s;active=status_dirty=true;toolbar_keys=false;input_records=0;
     du_init(&ui,s->current.back,s->current.info.width,s->current.info.height);
@@ -2499,6 +2504,10 @@ int ciuki_chrome_arguments(int *argc,char **argv)
     /* Before netsurf_init registers the fetchers, which create the network
      * with the trust anchors the profile selects. */
     ciuki_test_arm();
+    /* fx-nsresponsive (browser area round 2): a long text run's measurement
+     * or paint is a UI slice point every 64 glyphs; installed before the
+     * prefetch thread starts, so no other thread sees it change. */
+    if(&ciuki_font_progress && ciuki_turn_font_progress)ciuki_font_progress=ciuki_turn_font_progress;
     /* fx-15: the body faces load while the rest of start-up runs. */
     if(!ciuki_capture_path && !ciuki_frame_bench)ciuki_font_prefetch();
     return 0;
@@ -2634,7 +2643,7 @@ void ciuki_chrome_exit_report(void)
     netsurf_log(line);
     /* fx-nsresponsive: the longest UI turn (the browser's own input latency
      * bound, responsive.h), its main phase and the background step changes. */
-    if(format_line(line,sizeof(line),"[netsurf] turns count=%llu long=%llu max_us=%llu phase=%s pump_max_us=%llu schedule_max_us=%llu input_max_us=%llu redraw_max_us=%llu present_max_us=%llu lowered=%llu raised=%llu refused=%llu",
+    if(format_line(line,sizeof(line),"[netsurf] turns count=%llu long=%llu max_us=%llu phase=%s pump_max_us=%llu schedule_max_us=%llu input_max_us=%llu redraw_max_us=%llu present_max_us=%llu lowered=%llu raised=%llu refused=%llu slices=%llu over=%llu span_max_us=%llu band_presents=%llu",
             (unsigned long long)ciuki_turns.turns,(unsigned long long)ciuki_turns.long_turns,
             (unsigned long long)(ciuki_turns.max_ns/1000u),ciuki_turn_phase_name(ciuki_turns.max_phase),
             (unsigned long long)(ciuki_turns.max_phase_ns[CIUKI_TURN_PUMP]/1000u),
@@ -2643,7 +2652,9 @@ void ciuki_chrome_exit_report(void)
             (unsigned long long)(ciuki_turns.max_phase_ns[CIUKI_TURN_REDRAW]/1000u),
             (unsigned long long)(ciuki_turns.max_phase_ns[CIUKI_TURN_PRESENT]/1000u),
             (unsigned long long)ciuki_turns.lowered,(unsigned long long)ciuki_turns.raised,
-            (unsigned long long)ciuki_turns.refused)>0) {
+            (unsigned long long)ciuki_turns.refused,(unsigned long long)ciuki_turns.slices,
+            (unsigned long long)ciuki_turns.over_budget,(unsigned long long)(ciuki_turns.span_max_ns/1000u),
+            (unsigned long long)ciuki_turns.band_presents)>0) {
         ciuki_write_all(2,line,strlen(line));
         netsurf_log(line);
     }
@@ -2653,9 +2664,10 @@ void ciuki_chrome_exit_report(void)
      * (stderr) only: NETSURF.LOG keeps one exit and one turns line per run. */
     char work[160];
     ciuki_work_format(work,sizeof(work),ciuki_work_total_ns);
-    if(format_line(line,sizeof(line),"[netsurf] work busy_us=%llu%s pump_deferrals=%u",
+    if(format_line(line,sizeof(line),"[netsurf] work busy_us=%llu%s pump_deferrals=%u pump_phase_max_us=%llu",
             (unsigned long long)(ciuki_turns.busy_ns/1000u),work,
-            ciuki_net_pump_deferrals?ciuki_net_pump_deferrals():0u)>0) {
+            ciuki_net_pump_deferrals?ciuki_net_pump_deferrals():0u,
+            (unsigned long long)(ciuki_turns.pump_phase_max_ns/1000u))>0) {
         ciuki_write_all(2,line,strlen(line));
     }
     /* Scripts compiled once and in the background (js_bytecode.h). */

@@ -23,6 +23,9 @@ static double thread_ms(void)
 	return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
 }
 static void stats(struct ciuki_js_cache_stats *s) { ciuki_js_cache_stats_get(s); }
+/* js_bytecode.inc (built with -DCIUKI_JS_BYTECODE_TEST): replaces the key hash. */
+extern uint64_t (*ciuki_js_test_hash)(const char *src, size_t len);
+static uint64_t one_hash(const char *src, size_t len) { (void) src; (void) len; return 42; }
 
 /* A script shaped like a module batch: many small functions and calls.
  * Its value is the sum of f_i(i, 2) = i + seed + 6 over every function. */
@@ -239,6 +242,42 @@ int main(int argc, char **argv)
 		assert(s1.misses == s0.misses + 1);
 		printf("cache entries=%llu bytes=%llu evictions=%llu\n", (unsigned long long) s1.entries,
 			(unsigned long long) s1.bytes, (unsigned long long) s1.evictions);
+	}
+
+	/* 10. fx-nsresponsive round 4: one hash, two texts of the same length
+	 * and name (inline scripts share their name). Round 3 keyed the cache
+	 * by a 64-bit FNV-1a hash alone, which a page can collide on purpose,
+	 * so the second text ran the first one's bytecode. Every hit and join
+	 * now compares the whole text. */
+	{
+		size_t la, lb;
+		char *a = script(16 * 1024, 6, &la, &expect);
+		char *b = script(16 * 1024, 6, &lb, NULL);
+		assert(la == lb && !strcmp(a + la - 4, "R6;\n"));
+		memcpy(b + lb - 4, "-1;\n", 4);	/* another text, value -1 */
+		ciuki_js_test_hash = one_hash;
+		stats(&s0);
+		assert(run(h1, a, la, "inline", DUK_COMPILE_EVAL, NULL, &v1, err, sizeof(err)) == 0 && v1 == expect);
+		assert(run(h2, b, lb, "inline", DUK_COMPILE_EVAL, NULL, &v2, err, sizeof(err)) == 0);
+		if (v2 != -1) { fprintf(stderr, "collision: the second text ran the first one's bytecode (%g)\n", v2); return 1; }
+		/* each text still hits its own entry */
+		assert(run(h2, a, la, "inline", DUK_COMPILE_EVAL, NULL, &v1, err, sizeof(err)) == 0 && v1 == expect);
+		assert(run(h1, b, lb, "inline", DUK_COMPILE_EVAL, NULL, &v2, err, sizeof(err)) == 0 && v2 == -1);
+		/* the background compile of a colliding text is its own job */
+		char *c = script(64 * 1024, 7, &len, &expect);
+		char *d = script(64 * 1024, 7, &len, NULL);
+		memcpy(d + len - 4, "-2;\n", 4);
+		job = ciuki_js_compile_start((const uint8_t *) c, len, "inline");
+		assert(job);
+		while (!ciuki_js_compile_finished(job)) { struct timespec w = { 0, 1000000 }; nanosleep(&w, NULL); }
+		ciuki_js_compile_release(job);
+		assert(run(h1, d, len, "inline", DUK_COMPILE_EVAL, NULL, &v1, err, sizeof(err)) == 0 && v1 == -2);
+		assert(run(h1, c, len, "inline", DUK_COMPILE_EVAL, NULL, &v1, err, sizeof(err)) == 0 && v1 == expect);
+		stats(&s1);
+		assert(s1.hits == s0.hits + 3 && s1.misses == s0.misses + 3);
+		ciuki_js_test_hash = NULL;
+		printf("collision distinct=ok\n");
+		free(a); free(b); free(c); free(d);
 	}
 
 	duk_destroy_heap(h1);

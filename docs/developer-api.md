@@ -1252,6 +1252,17 @@ Framed services/readiness channels reject it (their boundary is explicit).
 
 ```c
 #define CIUKI_CHANNEL_REPLY 16u
+```
+
+fx-nsresponsive round 4: one-way notification (input, configure, frame
+and present acknowledgements of the desktop): delivery creates no request
+credit, so the sender's later read or poll wait lends its priority to the
+receiver only for requests that expect a reply. Received like an unmarked
+message. Unprivileged (it can only decline a donation); not with
+CIUKI_CHANNEL_REPLY; framed services/readiness channels reject it.
+
+```c
+#define CIUKI_CHANNEL_NOTIFY 32u
 #define CIUKI_INPUT_KEY 1
 #define CIUKI_INPUT_TEXT 2
 #define CIUKI_INPUT_MOTION 3
@@ -11941,6 +11952,17 @@ int ciuki_font_paint_frac(struct ciuki_font_face *, unsigned em_size, const char
                           int x, int origin, int baseline, ciuki_font_painter, void *, int32_t *advance);
 int ciuki_font_cache_info(struct ciuki_font_face *, struct ciuki_font_cache_stats *);
 void ciuki_font_cache_clear(struct ciuki_font_face *);
+```
+
+Progress hook for programs that keep their UI responsive in bounded slices:
+when non-NULL, libfont calls it after every glyph it loads into a cache and
+every 64 glyphs of a measured or painted run, with face locks held: the
+callback must not call libfont. NULL (the default): no calls. Set it before
+other threads use libfont. NetSurf uses it as a UI slice point: measuring a
+long run of new glyphs is milliseconds of a Pentium III in one call.
+
+```c
+extern void (*ciuki_font_progress)(void);
 #endif
 ```
 
