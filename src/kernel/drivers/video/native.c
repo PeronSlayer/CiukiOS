@@ -6,6 +6,7 @@
 #include <ciuki/mm.h>
 #include <ciuki/swdib.h>
 #include "../../fs/vfs.h"
+#include "../../fs/vfs_table_pages.h"
 
 uint32_t video_read(struct video_native *s, unsigned width, uint32_t reg)
 { return s->io.read(s->io.ctx,width,reg); }
@@ -204,30 +205,30 @@ static int marker_io(struct video_native *s, struct vfs *vfs, bool clear)
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -EIO;
     /* fbdev's single marker worker serializes the one bound adapter. A VFS
      * descriptor table is larger than the kernel stack; never put it there. */
-    static struct vfs_table table;
-    int e=vfs_table_init(vfs,&table,2);
+    static struct vfs_table *table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
+    int e=vfs_table_open(vfs,&table,2);
     if (e) return e;
     if (!clear) {
-        e=marker_nonempty(&table,"C:/system/settings/accel.cfg");
-        if (!e) e=marker_nonempty(&table,s->marker);
+        e=marker_nonempty(table,"C:/system/settings/accel.cfg");
+        if (!e) e=marker_nonempty(table,s->marker);
     }
     if (!e && vfs->volumes[2]->readonly) e=-FS_EROFS;
     if (!e) {
-        int fd=vfs_open(&table,s->marker,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+        int fd=vfs_open(table,s->marker,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
         if (fd<0) e=fd;
         else {
-            if (clear) e=vfs_truncate(&table,fd,0);
+            if (clear) e=vfs_truncate(table,fd,0);
             else {
                 size_t done=0, length=strlen(s->id);
-                e=vfs_write(&table,fd,s->id,length,&done);
+                e=vfs_write(table,fd,s->id,length,&done);
                 if (!e && done!=length) e=-EIO;
             }
-            if (!e) e=vfs_commit(&table,fd);
-            int closed=vfs_close(&table,fd);
+            if (!e) e=vfs_commit(table,fd);
+            int closed=vfs_close(table,fd);
             if (!e) e=closed;
         }
     }
-    vfs_table_destroy(&table);
+    vfs_table_close(&table);
     return e;
 }
 int video_marker_begin(struct video_native *s, struct vfs *vfs)

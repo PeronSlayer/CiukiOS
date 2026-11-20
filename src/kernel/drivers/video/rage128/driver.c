@@ -14,6 +14,7 @@
 #include <ciuki/cpu.h>
 #include <ciuki/timing.h>
 #include "../../../fs/vfs.h"
+#include "../../../fs/vfs_table_pages.h"
 #include "rage128.h"
 #include "regs.h"
 
@@ -52,7 +53,7 @@ static gen_t register_gen, cursor_gen;
 static struct fb_device active_fb;
 static int (*engine_stop)(void *);
 static struct vfs *marker_vfs, *diagnostic_vfs;
-static struct vfs_table marker_table;
+static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
 static bool persisted, blocked, fault_recorded;
 #define ATTEMPT_PATH "C:/system/settings/r128.cfg"
 
@@ -246,35 +247,35 @@ static int marker_read(struct vfs *vfs, bool *retained)
 {
     *retained=false;
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
-    int e=vfs_table_init(vfs,&marker_table,2); if (e) return e;
+    int e=vfs_table_open(vfs,&marker_table,2); if (e) return e;
     struct fat_entry entry;
-    e=vfs_stat(&marker_table,ATTEMPT_PATH,&entry);
+    e=vfs_stat(marker_table,ATTEMPT_PATH,&entry);
     if (!e) *retained=entry.size!=0;
     else if (e==-FS_ENOENT) e=0;
-    vfs_table_destroy(&marker_table);
+    vfs_table_close(&marker_table);
     return e;
 }
 static int marker_write(struct vfs *vfs, bool clear)
 {
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
     if (vfs->volumes[2]->readonly) return -FS_EROFS;
-    int e=vfs_table_init(vfs,&marker_table,2); if (e) return e;
-    int fd=vfs_open(&marker_table,ATTEMPT_PATH,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    int e=vfs_table_open(vfs,&marker_table,2); if (e) return e;
+    int fd=vfs_open(marker_table,ATTEMPT_PATH,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
     if (fd<0) { e=fd; goto out; }
-    if (clear) e=vfs_truncate(&marker_table,fd,0);
+    if (clear) e=vfs_truncate(marker_table,fd,0);
     else {
         const struct pci_func *p=display_driver_owner();
         char text[128];
         int length=ksnprintf(text,sizeof(text),"driver=rage128\npci=%04x:%04x\nattempt=1\n",
             p ? p->vendor : 0,p ? p->device : 0);
         size_t done=0;
-        e=vfs_write(&marker_table,fd,text,(size_t)length,&done);
+        e=vfs_write(marker_table,fd,text,(size_t)length,&done);
         if (!e && done!=(size_t)length) e=-FS_EIO;
     }
-    if (!e) e=vfs_commit(&marker_table,fd);
-    int closed=vfs_close(&marker_table,fd); if (!e) e=closed;
+    if (!e) e=vfs_commit(marker_table,fd);
+    int closed=vfs_close(marker_table,fd); if (!e) e=closed;
 out:
-    vfs_table_destroy(&marker_table);
+    vfs_table_close(&marker_table);
     return e;
 }
 static int attempt_begin(struct vfs *vfs)

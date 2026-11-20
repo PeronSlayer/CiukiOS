@@ -9,6 +9,7 @@
 #include <ciuki/mtrr.h>
 #include <ciuki/swdib.h>
 #include "../../../fs/vfs.h"
+#include "../../../fs/vfs_table_pages.h"
 
 #include "vmwaresvga3d.h"
 /* SVGA3D legacy fixed-function backend (f7-31). Host devcaps, not this
@@ -26,7 +27,7 @@ static gen_t generations[2];
 static void *fifo_window;
 static uint32_t fifo_capacity, fifo_bytes;
 static bool authorized, marker_owned, blocked, logged, logged_quarantine;
-static struct vfs_table marker_table;
+static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
 #define MARKER "C:/system/settings/vmsvga.cfg"
 #define MARKER_3D "C:/system/settings/accel-3d-vmwaresvga-15ad-%04x.cfg"
 static const struct display_match matches[]={{0x15ad,0x0405,3,255}};
@@ -123,29 +124,29 @@ static int runtime_stop(void *ctx)
 static int marker_io(struct vfs *vfs,bool clear,bool *previous)
 {
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
-    int e=vfs_table_init(vfs,&marker_table,2);
+    int e=vfs_table_open(vfs,&marker_table,2);
     if (e) return e;
     if (!clear) {
         struct fat_entry entry;
-        e=vfs_stat(&marker_table,MARKER,&entry);
+        e=vfs_stat(marker_table,MARKER,&entry);
         if (!e && entry.size) { *previous=true; goto out; }
         if (e && e!=-FS_ENOENT) goto out;
     }
     if (vfs->volumes[2]->readonly) { e=-FS_EROFS; goto out; }
-    int fd=vfs_open(&marker_table,MARKER,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(marker_table,MARKER,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
     if (fd<0) { e=fd; goto out; }
-    if (clear) e=vfs_truncate(&marker_table,fd,0);
+    if (clear) e=vfs_truncate(marker_table,fd,0);
     else {
         static const char text[]="driver=vmwaresvga\npci=15ad:0405\nstate=attempt\n";
         size_t done=0;
-        e=vfs_write(&marker_table,fd,text,sizeof(text)-1,&done);
+        e=vfs_write(marker_table,fd,text,sizeof(text)-1,&done);
         if (!e && done!=sizeof(text)-1) e=-FS_EIO;
     }
-    if (!e) e=vfs_commit(&marker_table,fd);
-    int closed=vfs_close(&marker_table,fd);
+    if (!e) e=vfs_commit(marker_table,fd);
+    int closed=vfs_close(marker_table,fd);
     if (!e) e=closed;
 out:
-    vfs_table_destroy(&marker_table); return e;
+    vfs_table_close(&marker_table); return e;
 }
 static int attempt_begin(struct vfs *vfs)
 {

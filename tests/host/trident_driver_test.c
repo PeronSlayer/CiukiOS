@@ -91,8 +91,8 @@ int fbdev_accel_probe(const struct fb_device *d,int (*check)(void *),void *ctx)
     return err;
 }
 int vfs_table_init(struct vfs *v,struct vfs_table *t,unsigned drive)
-{ assert(!presenter_held && v==&volume_vfs && t==&marker_table && drive==2); return 0; }
-void vfs_table_destroy(struct vfs_table *t) { assert(!presenter_held && t==&marker_table); }
+{ assert(!presenter_held && v==&volume_vfs && t==marker_table && drive==2); return 0; }
+void vfs_table_destroy(struct vfs_table *t) { assert(!presenter_held && t==marker_table); }
 int vfs_stat(struct vfs_table *t,const char *path,struct fat_entry *entry)
 { (void)t; assert(!strcmp(path,ATTEMPT_PATH) && !presenter_held); entry->size=marker_bytes; return stat_error ? stat_error : marker_bytes ? 0 : -FS_ENOENT; }
 int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share share,uint8_t attr)

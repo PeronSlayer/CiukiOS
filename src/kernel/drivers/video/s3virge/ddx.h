@@ -23,12 +23,19 @@
  * request limit. */
 #define VIRGE_ARENA_BYTES (160u * 1024u)
 struct virge_arena {
-    _Alignas(16) uint8_t bytes[VIRGE_ARENA_BYTES];
+    uint8_t *bytes;   /* lowmem2: VIRGE_ARENA_BYTES of NORMAL pages, taken by the first
+                       * allocation of an opened port, returned when the last block
+                       * is freed (the port closed); never image .bss */
     bool ready;
     uint32_t in_use, peak, refused;
+    uint32_t backings, releases; /* page runs taken and returned */
 };
 void *virge_arena_alloc(struct virge_arena *, size_t);
 void virge_arena_free(struct virge_arena *, void *);
+/* Takes the backing now (a driver start refuses cleanly without it);
+ * virge_arena_trim returns it while no block is live. */
+int virge_arena_reserve(struct virge_arena *);
+void virge_arena_trim(struct virge_arena *);
 
 struct virge_ddx {
     const struct xddx_services *services; /* platform: leases, ports, time */

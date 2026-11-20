@@ -70,22 +70,22 @@ int fbdev_accel_probe(const struct fb_device *fb,int (*fn)(void *),void *ctx)
 static int disk(void)
 { CHECK(!in_probe); disk_step++; return disk_failure==disk_step ? -FS_EIO : 0; }
 int vfs_table_init(struct vfs *vfs,struct vfs_table *table,unsigned drive)
-{ CHECK(vfs==&fs && table==&marker_table && drive==2); return disk(); }
-void vfs_table_destroy(struct vfs_table *table) { CHECK(table==&marker_table && !in_probe); }
+{ CHECK(vfs==&fs && table==marker_table && drive==2); return disk(); }
+void vfs_table_destroy(struct vfs_table *table) { CHECK(table==marker_table && !in_probe); }
 int vfs_stat(struct vfs_table *table,const char *path,struct fat_entry *entry)
-{ CHECK(table==&marker_table && !strcmp(path,MARKER)); int e=disk(); entry->size=marker_size; return e; }
+{ CHECK(table==marker_table && !strcmp(path,MARKER)); int e=disk(); entry->size=marker_size; return e; }
 int vfs_open(struct vfs_table *table,const char *path,unsigned flags,enum vfs_share share,uint8_t attr)
-{ CHECK(table==&marker_table && !strcmp(path,MARKER) && flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL && !attr); int e=disk(); return e ? e : 1; }
+{ CHECK(table==marker_table && !strcmp(path,MARKER) && flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL && !attr); int e=disk(); return e ? e : 1; }
 int vfs_write(struct vfs_table *table,int fd,const void *data,size_t bytes,size_t *done)
 {
-    CHECK(table==&marker_table && fd==1 && bytes && strstr(data,"driver=vmwaresvga\npci=15ad:0405"));
+    CHECK(table==marker_table && fd==1 && bytes && strstr(data,"driver=vmwaresvga\npci=15ad:0405"));
     int e=disk(); if (!e) marker_size=(unsigned)bytes; *done=e ? 0 : bytes; return e;
 }
 int vfs_truncate(struct vfs_table *table,int fd,uint64_t size)
-{ CHECK(table==&marker_table && fd==1 && !size && !readonly_marker); int e=disk(); if (!e) marker_size=0; return e; }
+{ CHECK(table==marker_table && fd==1 && !size && !readonly_marker); int e=disk(); if (!e) marker_size=0; return e; }
 int vfs_commit(struct vfs_table *table,int fd)
-{ CHECK(table==&marker_table && fd==1); int e=disk(); if (!e) commits++; return e; }
-int vfs_close(struct vfs_table *table,int fd) { CHECK(table==&marker_table && fd==1); return disk(); }
+{ CHECK(table==marker_table && fd==1); int e=disk(); if (!e) commits++; return e; }
+int vfs_close(struct vfs_table *table,int fd) { CHECK(table==marker_table && fd==1); return disk(); }
 static void setup(bool extended)
 {
     fake_setup(32,extended); fake.engine=&engine;

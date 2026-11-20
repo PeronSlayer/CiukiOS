@@ -7,6 +7,7 @@
 #include <ciuki/mtrr.h>
 #include <ciuki/timing.h>
 #include "../../../fs/vfs.h"
+#include "../../../fs/vfs_table_pages.h"
 #include "matrox.h"
 
 #include "../render3d.h"
@@ -29,7 +30,7 @@ static int reg_claim=-1, cursor_claim=-1;
 static gen_t reg_generation, cursor_generation;
 static bool blocked, armed;
 static const char *reason="pending";
-static struct vfs_table marker_table;
+static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
 static struct matrox_io activation_io;
 #define MARKER_PATH "C:/system/settings/mga2d.cfg"
 #define LEGACY_PATH "C:/system/settings/accel.cfg"
@@ -93,34 +94,34 @@ static bool eligible(const struct fb_device *fb)
 static int marker(struct vfs *vfs,bool clear)
 {
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
-    int e=vfs_table_init(vfs,&marker_table,2); if (e) return e;
+    int e=vfs_table_open(vfs,&marker_table,2); if (e) return e;
     if (!clear) {
         const char *paths[]={LEGACY_PATH,MARKER_PATH};
         for (unsigned i=0;i<ARRAY_SIZE(paths);i++) {
             struct fat_entry entry;
-            e=vfs_stat(&marker_table,paths[i],&entry);
+            e=vfs_stat(marker_table,paths[i],&entry);
             if (!e && entry.size) { e=-EIO; goto done; }
             if (e && e!=-FS_ENOENT) goto done;
         }
     }
     if (vfs->volumes[2]->readonly) { e=-FS_EROFS; goto done; }
-    int fd=vfs_open(&marker_table,MARKER_PATH,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(marker_table,MARKER_PATH,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
     if (fd<0) { e=fd; goto done; }
-    if (clear) e=vfs_truncate(&marker_table,fd,0);
+    if (clear) e=vfs_truncate(marker_table,fd,0);
     else {
         const struct pci_func *p=display_driver_owner();
         char text[80];
         int n=ksnprintf(text,sizeof(text),"driver=matrox pci=%04x:%04x revision=%02x attempt\n",
                          p->vendor,p->device,p->revision);
         size_t written=0;
-        e=vfs_write(&marker_table,fd,text,(size_t)n,&written);
+        e=vfs_write(marker_table,fd,text,(size_t)n,&written);
         if (!e && written!=(size_t)n) e=-FS_EIO;
     }
-    if (!e) e=vfs_commit(&marker_table,fd);
-    int closed=vfs_close(&marker_table,fd);
+    if (!e) e=vfs_commit(marker_table,fd);
+    int closed=vfs_close(marker_table,fd);
     if (!e) e=closed;
 done:
-    vfs_table_destroy(&marker_table);
+    vfs_table_close(&marker_table);
     return e;
 }
 static int attempt_begin(struct vfs *vfs)

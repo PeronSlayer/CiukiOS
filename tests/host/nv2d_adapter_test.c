@@ -88,11 +88,11 @@ uint64_t ktime_cycles(void) { return 0; }
 int udelay(uint32_t us) { (void)us;return 0; }
 void klog(const char *fmt,...) { (void)fmt; }
 int vfs_table_init(struct vfs *v,struct vfs_table *t,unsigned drive)
-{ assert(v==&filesystem && t==&marker_table && drive==2);file_ops++;return init_error; }
-void vfs_table_destroy(struct vfs_table *t) { assert(t==&marker_table);destroys++; }
+{ assert(v==&filesystem && t==marker_table && drive==2);file_ops++;return init_error; }
+void vfs_table_destroy(struct vfs_table *t) { assert(t==marker_table);destroys++; }
 int vfs_stat(struct vfs_table *t,const char *path,struct fat_entry *out)
 {
-    assert(t==&marker_table);file_ops++;
+    assert(t==marker_table);file_ops++;
     char expected[64];snprintf(expected,sizeof(expected),"C:/system/settings/nv2d%04x.cfg",pci[0].device);
     assert(!strcmp(path,expected));
     if (stat_error) return stat_error;
@@ -101,24 +101,24 @@ int vfs_stat(struct vfs_table *t,const char *path,struct fat_entry *out)
 }
 int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share share,uint8_t attr)
 {
-    assert(t==&marker_table && flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL && !attr);
+    assert(t==marker_table && flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL && !attr);
     opens++;snprintf(last_path,sizeof(last_path),"%s",path);
     if (open_error) return open_error;
     exists=true;return 7;
 }
 int vfs_write(struct vfs_table *t,int fd,const void *data,size_t n,size_t *done)
 {
-    assert(t==&marker_table && fd==7 && n<sizeof(stored));
+    assert(t==marker_table && fd==7 && n<sizeof(stored));
     if (write_error) return write_error;
     *done=short_write ? n-1 : n;memcpy(stored,data,*done);stored[*done]=0;file_size=(uint32_t)*done;
     return 0;
 }
 int vfs_truncate(struct vfs_table *t,int fd,uint64_t size)
-{ assert(t==&marker_table && fd==7 && !size);if (!truncate_error) file_size=0;return truncate_error; }
+{ assert(t==marker_table && fd==7 && !size);if (!truncate_error) file_size=0;return truncate_error; }
 int vfs_commit(struct vfs_table *t,int fd)
-{ assert(t==&marker_table && fd==7);commits++;return commit_error; }
+{ assert(t==marker_table && fd==7);commits++;return commit_error; }
 int vfs_close(struct vfs_table *t,int fd)
-{ assert(t==&marker_table && fd==7);closes++;return close_error; }
+{ assert(t==marker_table && fd==7);closes++;return close_error; }
 static void baseline(void)
 {
     memset(&g_boot,0,sizeof(g_boot)); memset(&engine,0,sizeof(engine)); memset(&m,0,sizeof(m));

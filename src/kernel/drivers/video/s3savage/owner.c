@@ -7,6 +7,7 @@
 #include <ciuki/swdib.h>
 #include <ciuki/mm.h>
 #include <ciuki/mtrr.h>
+#include <ciuki/kpages.h>
 #include <ciuki/registry.h>
 #include <ciuki/vga_ports.h>
 #include "savage2d.h"
@@ -2680,15 +2681,22 @@ int savage2d_hardware_sweep(uint64_t deadline_ms, savage_sweep_line line, void *
     if (!e) {
         const struct savage_io io={0,hw_read,hw_write,hw_now,hw_delay,hw_drain,0,
             hw_read8,hw_write8,hw_port_read,hw_port_write,hw_read16,hw_write16};
-        static struct savage2d test;memset(&test,0,sizeof(test));
-        uint64_t now=deadline_after_ms(0);
-        uint64_t limit=hw_now(0)+(deadline_ms>now ? deadline_ms-now : 0)*1000u;
-        /* The model's line context belongs to the caller, while persistence
-         * needs the absolute independent-clock deadline. */
-        struct sweep_sink sink={line,ctx,limit};
-        e=savage2d_sweep_model(&test,&io,d,gpu->device!=0x8a22,scratch,offset,limit,
-            sweep_sink_line,sweep_sink_checkpoint,&sink,out);
-        safe=out->restored;
+        /* lowmem2: the sweep's engine record (about 34 KiB) is a NORMAL
+         * page run for the duration of this hardware check, not image .bss
+         * inside the 16 MiB boot map. */
+        struct savage2d *test=kpages_alloc(sizeof(*test));
+        if (!test) e=-ENOMEM;
+        else {
+            uint64_t now=deadline_after_ms(0);
+            uint64_t limit=hw_now(0)+(deadline_ms>now ? deadline_ms-now : 0)*1000u;
+            /* The model's line context belongs to the caller, while persistence
+             * needs the absolute independent-clock deadline. */
+            struct sweep_sink sink={line,ctx,limit};
+            e=savage2d_sweep_model(test,&io,d,gpu->device!=0x8a22,scratch,offset,limit,
+                sweep_sink_line,sweep_sink_checkpoint,&sink,out);
+            safe=out->restored;
+            kpages_free(test,sizeof(*test));
+        }
     }
     if (safe) {
         if (scratch) vmm_revoke_mmio(scratch,SAVAGE_SWEEP_BYTES);

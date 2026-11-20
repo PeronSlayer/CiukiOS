@@ -390,7 +390,14 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
         !virge_ddx_describe(p->device, f, g_boot.display.vram_bytes, &l, &m) ||
         display_driver_select(f, table, 1, &proved) != &s3virge_driver || p != proved || !adopt(p, f)) return 0;
     s->fb = *f; s->cpu_safe = true; s->reason = "transport_refused"; s->pending_record = true;
-    if (acquire(f, f->size)) return 0;
+    /* lowmem2: the X server records live in NORMAL pages taken now, before
+     * any lease or register access; without them the firmware path stays. */
+    if (virge_arena_reserve(&state.arena)) {
+        s->reason = "arena_no_memory";
+        klog("[s3virge] start result=%d reason=arena_no_memory fallback=firmware", -ENOMEM);
+        return 0;
+    }
+    if (acquire(f, f->size)) { virge_arena_trim(&state.arena); return 0; }
     state.pci.primary = state.vga_window; /* without the A0000h window: mode-only save, as for a secondary head */
     video_hardware_io(s, (void *)state.mapped[C_REGISTERS]);
     s->idle = idle; s->hide = hide; s->restore = restore;
@@ -408,6 +415,7 @@ static const struct accel_ops *start(const struct fb_device *f, struct vfs *vfs)
         if (e == -ETIMEDOUT) { s->touched = true; (void)video_fault(s, "engine_timeout", e); return 0; }
         s->reason = state.ddx.reason ? state.ddx.reason : "mode_refused";
         (void)release();
+        virge_arena_trim(&state.arena); /* lowmem2: no live port block, no backing */
         s->attempted = s->armed = false;
         return 0;
     }
@@ -509,10 +517,18 @@ static int enter(uint16_t mode)
         .bar0 = adapter->bar[0] & ~15u, .primary = true};
     state.vram = g_boot.display.vram_bytes;
     state.ddx.services = &services;
+    if (virge_arena_reserve(&state.arena)) {
+        klog("[display] native_s3virge phase=enter mode=%x result=%d reason=arena_no_memory", mode, -ENOMEM);
+        return -ENOMEM;
+    }
     int e = acquire(0, DOS_VBE_LEGACY_BYTES);
-    if (e) return e == -EINVAL ? -EOPNOTSUPP : e; /* an overlapping owner: the firmware path decides */
+    if (e) {
+        virge_arena_trim(&state.arena);
+        return e == -EINVAL ? -EOPNOTSUPP : e; /* an overlapping owner: the firmware path decides */
+    }
     state.pci.primary = state.vga_window;
     e = virge_ddx_lease_begin(&state.ddx, &state.pci, m->width, m->height, m->bpp, m->pitch, state.vram, state.cursor_page);
+    if (e) virge_arena_trim(&state.arena);
     klog("[display] native_s3virge phase=enter mode=%x result=%d", mode, e);
     return e;
 }

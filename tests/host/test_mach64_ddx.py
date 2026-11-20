@@ -110,7 +110,9 @@ class Mach64Ddx(unittest.TestCase):
         # marked CiukiOS blocks of the generated views (PATCHES.md 3, 12, 13).
         recipe_views = set(RECIPE['GENERATED'])
         self.assertEqual(recipe_views, {'atipreinit.c', 'atilock.c', 'aticonsole.c', 'atimode.c'})
-        limits = {'atipreinit.c': 16, 'atilock.c': 20, 'aticonsole.c': 12, 'atimode.c': 10}
+        # atipreinit.c: item 3 (lowmem2) adds the heap-buffer wrapper of
+        # ATIPreInit (13 lines) to the item 12 block and the header.
+        limits = {'atipreinit.c': 29, 'atilock.c': 20, 'aticonsole.c': 12, 'atimode.c': 10}
         for name in sorted(recipe_views):
             upstream = (DDX / 'upstream/src' / name).read_text().splitlines()
             view = (DDX / 'ciuki/gen' / name).read_text().splitlines()
@@ -119,11 +121,15 @@ class Mach64Ddx(unittest.TestCase):
             self.assertLessEqual(len(changed), limits[name], (name, changed))
             # nothing of upstream was dropped (blocks may be re-indented)
             missing = {l.strip() for l in upstream} - {l.strip() for l in view}
-            if name == 'atipreinit.c':  # item 3 replaces the stack array by a static one
+            if name == 'atipreinit.c':  # item 3 replaces the stack array by the wrapper's heap buffer
                 missing.discard('CARD8            BIOS[BIOS_SIZE];')
             self.assertFalse(missing, (name, sorted(missing)[:10]))
         view = (DDX / 'ciuki/gen/atipreinit.c').read_text()
-        self.assertIn('static CARD8     BIOS[BIOS_SIZE];', view)
+        # lowmem2: no 64 KiB image storage; the wrapper allocates and frees it.
+        self.assertNotIn('static CARD8     BIOS[BIOS_SIZE];', view)
+        self.assertIn('#define BIOS (*ciuki_bios)', view)
+        self.assertIn('ciuki_bios = calloc(1, sizeof(*ciuki_bios));', view)
+        self.assertIn('    free(ciuki_bios);', view)
         self.assertIn('BIOSSize = xddx_video_bios(pScreenInfo, BIOS, BIOS_SIZE);', view)
         for item in ('| 12 |', '| 13 |'):
             self.assertIn(item, patches)

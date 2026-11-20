@@ -13,8 +13,14 @@
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
 #include <ciuki/task.h>
-#endif
+#include <ciuki/kpages.h>
+/* lowmem2: the USB_HOST_MAX host records (about 241 KiB) are a NORMAL page
+ * run taken when usb_init finds the first controller, never image .bss in
+ * the 16 MiB boot map; every use is bounded by host_count. */
+static struct usb_host *hosts;
+#else
 static struct usb_host hosts[USB_HOST_MAX];
+#endif
 static unsigned host_count;
 static struct usb_host *irq_hosts[USB_HOST_MAX];
 static struct kwait input_changed;
@@ -1565,6 +1571,11 @@ void usb_init(void)
         const struct pci_func *p = pci_get(i);
         if (!system_admit(system_pci_id(p->bus, p->dev, p->fn), "usb-host")) continue;
         if (p->class_code != 0x0c || p->subclass != 3 || (p->prog_if != 0 && p->prog_if != 0x10 && p->prog_if != 0x20) || (p->prog_if == 0x20) != (pass == 0)) continue;
+        if (!hosts && !(hosts = kpages_alloc(sizeof(*hosts) * USB_HOST_MAX))) {
+            klog("[usb] native activation skipped reason=host_storage_no_memory bytes=%u",
+                 (unsigned)(sizeof(*hosts) * USB_HOST_MAX));
+            return; /* host_count is 0: no controller was touched */
+        }
         struct usb_host *h = &hosts[host_count++];
         struct usb_io io = {h, native_read, native_write, cfg_read, cfg_write, native_now, native_sleep};
         uint32_t bar = p->bar[p->prog_if ? 0 : 4];

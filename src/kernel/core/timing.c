@@ -9,6 +9,7 @@
 #include <ciuki/task.h>
 #include <ciuki/cpustat.h>
 #include <ciuki/smi.h>
+#include <ciuki/kpages.h>
 
 uint64_t g_tsc_per_ms;               /* 0 until calibrated */
 static uint64_t crit_start, crit_firmware_start, firmware_cycles;
@@ -31,7 +32,12 @@ static uint32_t crit_site, crit_max_site;
 static const char *crit_section = "irq_save", *crit_max_section = "none";
 static uint64_t pic_mask_out_max;
 static uint32_t pic_mask_writes;
-static struct timing_stall stalls[TIMING_STALL_CAPACITY];
+/* lowmem2: the 240,000-byte stall record (TIMING_STALL_CAPACITY entries)
+ * is a NORMAL page run taken by the first timing_stalls_begin (the
+ * hardware-check SMI measurement, a task), not image .bss inside the 16 MiB
+ * boot map; it is kept for later measurements. Recording stays inactive
+ * (stall_active false) until it exists; the IRQ paths never allocate. */
+static struct timing_stall *stalls;
 static unsigned stall_count, stall_dropped;
 static bool stall_active;
 static uint64_t stall_begin, stall_per_ms;
@@ -136,13 +142,21 @@ void crit_end(void)
 
 void timing_stalls_begin(void)
 {
+    if (!stalls) {
+        struct timing_stall *storage = kpages_alloc(sizeof(*stalls) * TIMING_STALL_CAPACITY);
+        uint32_t g = irq_save();
+        if (!stalls) { stalls = storage; storage = 0; }
+        irq_restore(g);
+        if (storage) kpages_free(storage, sizeof(*stalls) * TIMING_STALL_CAPACITY);
+    }
     uint32_t f = irq_save();
     stall_active = false;
     stall_count = stall_dropped = 0;
     stall_sample_begin = stall_sample_end = 0;
     stall_per_ms = g_tsc_per_ms;
     stall_begin = g_cpu_tsc ? rdtsc() : 0;
-    stall_active = g_cpu_tsc && stall_per_ms;
+    stall_active = stalls && g_cpu_tsc && stall_per_ms;
+    if (!stalls) stall_dropped = UINT32_MAX; /* no record storage: never a complete measurement */
     irq_restore(f);
 }
 

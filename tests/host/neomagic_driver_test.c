@@ -76,34 +76,34 @@ int fbdev_accel_probe(const struct fb_device *d,int (*fn)(void *),void *ctx)
     return fn(ctx);
 }
 int vfs_table_init(struct vfs *vfs,struct vfs_table *table,unsigned drive)
-{ CHECK(vfs==&filesystem && table==&marker_table && drive==2); return 0; }
-void vfs_table_destroy(struct vfs_table *table) { CHECK(table==&marker_table); destroys++; }
+{ CHECK(vfs==&filesystem && table==marker_table && drive==2); return 0; }
+void vfs_table_destroy(struct vfs_table *table) { CHECK(table==marker_table); destroys++; }
 int vfs_stat(struct vfs_table *table,const char *path,struct fat_entry *entry)
 {
-    CHECK(table==&marker_table && !strcmp(path,ATTEMPT_PATH));
+    CHECK(table==marker_table && !strcmp(path,ATTEMPT_PATH));
     if (read_failed) return -FS_EIO;
     entry->size=retained_marker ? 8 : 0;
     return retained_marker ? 0 : -FS_ENOENT;
 }
 int vfs_open(struct vfs_table *table,const char *path,unsigned flags,enum vfs_share share,uint8_t attrs)
 {
-    CHECK(table==&marker_table && !strcmp(path,ATTEMPT_PATH) && flags==(VFS_WRITE|VFS_CREATE));
+    CHECK(table==marker_table && !strcmp(path,ATTEMPT_PATH) && flags==(VFS_WRITE|VFS_CREATE));
     CHECK(share==VFS_DENY_ALL && !attrs); opens++; return 3;
 }
 int vfs_write(struct vfs_table *table,int fd,const void *data,size_t count,size_t *done)
 {
-    CHECK(table==&marker_table && fd==3 && count==strlen(data));
+    CHECK(table==marker_table && fd==3 && count==strlen(data));
     CHECK(strstr(data,"driver=neomagic\n")); writes++;
     *done=short_write ? 1 : count;
     if (!write_failed) retained_marker=true;
     return write_failed ? -FS_EIO : 0;
 }
 int vfs_truncate(struct vfs_table *table,int fd,uint64_t bytes)
-{ CHECK(table==&marker_table && fd==3 && !bytes); truncates++; retained_marker=false; return 0; }
+{ CHECK(table==marker_table && fd==3 && !bytes); truncates++; retained_marker=false; return 0; }
 int vfs_commit(struct vfs_table *table,int fd)
-{ CHECK(table==&marker_table && fd==3); commits++; return commit_failed ? -FS_EIO : 0; }
+{ CHECK(table==marker_table && fd==3); commits++; return commit_failed ? -FS_EIO : 0; }
 int vfs_close(struct vfs_table *table,int fd)
-{ CHECK(table==&marker_table && fd==3); closes++; return close_failed ? -FS_EIO : 0; }
+{ CHECK(table==marker_table && fd==3); closes++; return close_failed ? -FS_EIO : 0; }
 static void setup(void)
 {
     model_reset(24,32);

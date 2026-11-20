@@ -68,6 +68,8 @@ static void test_arena(void)
     virge_arena_free(a, (void *)&failures); /* foreign pointer ignored */
     CHECK(virge_arena_alloc(a, 0) == NULL && virge_arena_alloc(a, VIRGE_ARENA_BYTES + 1) == NULL);
     CHECK_EQ(a->in_use, 0);
+    /* lowmem2: the last free returned the page run; nothing stays resident. */
+    CHECK(a->bytes == NULL && a->backings == 2 && a->releases == 2);
     free(a);
 }
 static void test_describe(void)

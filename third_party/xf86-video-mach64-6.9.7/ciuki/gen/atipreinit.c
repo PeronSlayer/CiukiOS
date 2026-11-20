@@ -495,6 +495,14 @@ ati_bios_panel_info
  * This function is only called once per screen at the start of the first
  * server generation.
  */
+/* CiukiOS view (PATCHES.md item 3): upstream's ATIPreInit body runs as
+ * ciuki_ATIPreInit with its 64 KiB BIOS image buffer allocated from the
+ * server heap (calloc, freed on return) instead of a stack array (kernel
+ * frame limit 4 KiB) or static storage (16 MiB kernel boot map). Without
+ * the buffer PreInit fails, as upstream's other allocation failures do. */
+static CARD8 (*ciuki_bios)[BIOS_SIZE];
+static Bool ciuki_ATIPreInit(ScrnInfoPtr, int);
+
 Bool
 ATIPreInit
 (
@@ -502,12 +510,29 @@ ATIPreInit
     int flags
 )
 {
-    /* CiukiOS view (PATCHES.md item 3): the 64 KiB BIOS image buffer is
-     * zero-initialised static storage instead of a stack array (kernel
-     * frame limit 4 KiB). Its contents only count up to BIOSSize, which
-     * stays 0 unless the vbe module copies a BIOS image (absent in this
-     * port, PATCHES.md item 6); one driver instance per boot (item 8). */
-    static CARD8     BIOS[BIOS_SIZE];
+    Bool result;
+
+    ciuki_bios = calloc(1, sizeof(*ciuki_bios));
+    if (!ciuki_bios)
+        return FALSE;
+    result = ciuki_ATIPreInit(pScreenInfo, flags);
+    free(ciuki_bios);
+    ciuki_bios = NULL;
+    return result;
+}
+
+static Bool
+ciuki_ATIPreInit
+(
+    ScrnInfoPtr pScreenInfo,
+    int flags
+)
+{
+    /* CiukiOS view (PATCHES.md item 3): BIOS is the wrapper's heap
+     * buffer, still an array of BIOS_SIZE bytes (SizeOf(BIOS) is
+     * unchanged). Its contents only count up to BIOSSize, which stays 0
+     * unless the platform rom service supplies an image (item 12). */
+#define BIOS (*ciuki_bios)
     unsigned int     BIOSSize = 0;
     unsigned int     ROMTable = 0, ClockTable = 0, FrequencyTable = 0;
     unsigned int     LCDTable = 0, VideoTable = 0;

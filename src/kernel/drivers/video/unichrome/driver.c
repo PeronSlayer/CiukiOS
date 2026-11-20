@@ -12,6 +12,7 @@
 #include <ciuki/mtrr.h>
 #include <ciuki/timing.h>
 #include "../../../fs/vfs.h"
+#include "../../../fs/vfs_table_pages.h"
 #include "engine.h"
 #include "regs.h"
 #include "unichrome3d.h"
@@ -38,7 +39,7 @@ static bool blocked, marker_persisted, marker_retained;
 static const char *decision="pending";
 static struct vfs *render_vfs;
 static uint32_t measured_vram;
-static struct vfs_table marker_table;
+static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
 #define MARKER_PATH "C:/system/settings/via2d.cfg"
 #define LEGACY_PATH "C:/system/settings/accel.cfg"
 
@@ -315,21 +316,21 @@ static void quarantine(const char *why)
 static int marker_io(struct vfs *vfs, bool clear, bool *previous)
 {
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
-    int err=vfs_table_init(vfs,&marker_table,2);
+    int err=vfs_table_open(vfs,&marker_table,2);
     if (err) return err;
     if (!clear) {
         const char *paths[]={LEGACY_PATH,MARKER_PATH};
         for (unsigned i=0;i<ARRAY_SIZE(paths);i++) {
             struct fat_entry entry;
-            err=vfs_stat(&marker_table,paths[i],&entry);
+            err=vfs_stat(marker_table,paths[i],&entry);
             if (!err && entry.size) { *previous=true; goto done; }
             if (err && err!=-FS_ENOENT) goto done;
         }
     }
     if (vfs->volumes[2]->readonly) { err=-FS_EROFS; goto done; }
-    int fd=vfs_open(&marker_table,MARKER_PATH,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(marker_table,MARKER_PATH,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
     if (fd<0) { err=fd; goto done; }
-    if (clear) err=vfs_truncate(&marker_table,fd,0);
+    if (clear) err=vfs_truncate(marker_table,fd,0);
     else {
         const struct pci_func *p=owner_of(fbdev_get());
         char text[96];
@@ -337,14 +338,14 @@ static int marker_io(struct vfs *vfs, bool clear, bool *previous)
                             p ? p->vendor : 0,p ? p->device : 0);
         size_t wrote=0;
         err=count<0 || (unsigned)count>=sizeof(text) ? -FS_EIO :
-            vfs_write(&marker_table,fd,text,(size_t)count,&wrote);
+            vfs_write(marker_table,fd,text,(size_t)count,&wrote);
         if (!err && wrote!=(size_t)count) err=-FS_EIO;
     }
-    if (!err) err=vfs_commit(&marker_table,fd);
-    int close=vfs_close(&marker_table,fd);
+    if (!err) err=vfs_commit(marker_table,fd);
+    int close=vfs_close(marker_table,fd);
     if (!err) err=close;
 done:
-    vfs_table_destroy(&marker_table);
+    vfs_table_close(&marker_table);
     return err;
 }
 static int attempt_begin(struct vfs *vfs)

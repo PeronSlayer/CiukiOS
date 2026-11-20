@@ -6,6 +6,7 @@
 #include <ciuki/mtrr.h>
 #include <ciuki/timing.h>
 #include "../../../fs/vfs.h"
+#include "../../../fs/vfs_table_pages.h"
 #include "nv2d.h"
 #include "matches.h"
 
@@ -36,7 +37,7 @@ static uint32_t register_phys, tail_phys, tail_bytes, active_vram;
 static struct fb_device activation_fb;
 static bool persisted, blocked, diagnostic_marker;
 static struct vfs *diagnostic_vfs;
-static struct vfs_table marker_table;
+static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
 static const char *declined="pending";
 static bool report_pending;
 
@@ -299,28 +300,28 @@ static int marker(struct vfs *vfs, bool clear, bool readonly, bool *previous)
     char path[64], value[64];
     ksnprintf(path,sizeof(path),"C:/system/settings/nv2d%04x.cfg",p->device);
     ksnprintf(value,sizeof(value),"driver=nv2d\npci=10de:%04x\nstate=attempt\n",p->device);
-    int e=vfs_table_init(vfs,&marker_table,2);
+    int e=vfs_table_open(vfs,&marker_table,2);
     if (e) return e;
     struct fat_entry entry;
-    e=vfs_stat(&marker_table,path,&entry);
+    e=vfs_stat(marker_table,path,&entry);
     if (!e && entry.size && !clear) { if (previous) *previous=true; goto done; }
     if (e && e!=-FS_ENOENT) goto done;
     e=0;
     if (readonly) goto done;
     if (vfs->volumes[2]->readonly) { e=-FS_EROFS; goto done; }
-    int fd=vfs_open(&marker_table,path,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(marker_table,path,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
     if (fd<0) { e=fd; goto done; }
-    if (clear) e=vfs_truncate(&marker_table,fd,0);
+    if (clear) e=vfs_truncate(marker_table,fd,0);
     else {
         size_t wrote=0, bytes=strlen(value);
-        e=vfs_write(&marker_table,fd,value,bytes,&wrote);
+        e=vfs_write(marker_table,fd,value,bytes,&wrote);
         if (!e && wrote!=bytes) e=-FS_EIO;
     }
-    if (!e) e=vfs_commit(&marker_table,fd);
-    int closed=vfs_close(&marker_table,fd);
+    if (!e) e=vfs_commit(marker_table,fd);
+    int closed=vfs_close(marker_table,fd);
     if (!e) e=closed;
 done:
-    vfs_table_destroy(&marker_table);
+    vfs_table_close(&marker_table);
     return e;
 }
 static int attempt_begin(struct vfs *vfs)

@@ -152,6 +152,12 @@ int main(void)
     CHECK(a && b && !m64ddx_arena_alloc(&arena, M64DDX_ARENA_BYTES));
     m64ddx_arena_free(&arena, a); m64ddx_arena_free(&arena, b);
     CHECK(arena.in_use == 0 && arena.refused == 1);
+    /* lowmem2: the backing is taken with the first block and returned with
+     * the last one (never image storage); a later block takes a new run. */
+    CHECK(!arena.bytes && arena.backings == 1 && arena.releases == 1);
+    CHECK(m64ddx_arena_reserve(&arena) == 0 && arena.bytes && arena.backings == 2);
+    m64ddx_arena_trim(&arena);
+    CHECK(!arena.bytes && arena.releases == 2);
     chip_free_all(&chip);
     fprintf(stderr, "Mach64 DDX glue: %s\n", failures ? "FAIL" : "PASS");
     return failures != 0;

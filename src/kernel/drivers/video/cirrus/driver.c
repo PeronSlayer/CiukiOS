@@ -8,6 +8,7 @@
 #include <ciuki/timing.h>
 #include "engine.h"
 #include "../../../fs/vfs.h"
+#include "../../../fs/vfs_table_pages.h"
 
 static const struct display_match matches[]={
     {0x1013,0x00a0,3,255},{0x1013,0x00a4,3,255},
@@ -17,7 +18,7 @@ static struct cirrus_engine engine;
 static int port_claim=-1;
 static gen_t port_generation;
 static bool persisted, blocked;
-static struct vfs_table marker_table;
+static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
 static const char *reason="pending";
 extern const struct display_driver cirrus_driver;
 
@@ -197,27 +198,27 @@ static const struct accel_ops *fallback(void)
 static int marker(struct vfs *vfs, bool clear)
 {
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
-    int e=vfs_table_init(vfs,&marker_table,2); if (e) return e;
+    int e=vfs_table_open(vfs,&marker_table,2); if (e) return e;
     if (!clear) {
         struct fat_entry entry;
-        e=vfs_stat(&marker_table,"C:/system/settings/accel.cfg",&entry);
+        e=vfs_stat(marker_table,"C:/system/settings/accel.cfg",&entry);
         if (!e && entry.size) { e=-EIO; blocked=true; goto done; }
         if (e && e!=-FS_ENOENT) goto done;
     }
     if (vfs->volumes[2]->readonly) { e=-FS_EROFS; goto done; }
-    int fd=vfs_open(&marker_table,"C:/system/settings/accel.cfg",VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(marker_table,"C:/system/settings/accel.cfg",VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
     if (fd<0) { e=fd; goto done; }
-    if (clear) e=vfs_truncate(&marker_table,fd,0);
+    if (clear) e=vfs_truncate(marker_table,fd,0);
     else {
         const char text[]="accel=attempt\ndriver=cirrus\n";
         size_t written=0;
-        e=vfs_write(&marker_table,fd,text,sizeof(text)-1,&written);
+        e=vfs_write(marker_table,fd,text,sizeof(text)-1,&written);
         if (!e && written!=sizeof(text)-1) e=-FS_EIO;
     }
-    if (!e) e=vfs_commit(&marker_table,fd);
-    int closed=vfs_close(&marker_table,fd); if (!e) e=closed;
+    if (!e) e=vfs_commit(marker_table,fd);
+    int closed=vfs_close(marker_table,fd); if (!e) e=closed;
 done:
-    vfs_table_destroy(&marker_table);
+    vfs_table_close(&marker_table);
     return e;
 }
 static int attempt_begin(struct vfs *vfs)

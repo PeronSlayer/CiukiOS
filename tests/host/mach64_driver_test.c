@@ -169,24 +169,24 @@ static struct fat_volume test_volume;
 static unsigned marker_size, marker_writes, marker_clears, commits, closes;
 static int marker_error;
 int vfs_table_init(struct vfs *v, struct vfs_table *t, unsigned drive)
-{ CHECK(!locks && v == &test_vfs && drive == 2 && t == &marker_table); return marker_error == 1 ? -EIO : 0; }
-void vfs_table_destroy(struct vfs_table *t) { CHECK(!locks && t == &marker_table); }
+{ CHECK(!locks && v == &test_vfs && drive == 2 && t == marker_table); return marker_error == 1 ? -EIO : 0; }
+void vfs_table_destroy(struct vfs_table *t) { CHECK(!locks && t == marker_table); }
 int vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *entry)
-{ CHECK(!locks && t == &marker_table && !strcmp(path, ATTEMPT_PATH)); entry->size = marker_size; return marker_size ? 0 : -FS_ENOENT; }
+{ CHECK(!locks && t == marker_table && !strcmp(path, ATTEMPT_PATH)); entry->size = marker_size; return marker_size ? 0 : -FS_ENOENT; }
 int vfs_open(struct vfs_table *t, const char *path, unsigned flags, enum vfs_share share, uint8_t attr)
-{ (void)flags; (void)share; (void)attr; CHECK(!locks && t == &marker_table && !strcmp(path, ATTEMPT_PATH)); return marker_error == 3 ? -EIO : 1; }
+{ (void)flags; (void)share; (void)attr; CHECK(!locks && t == marker_table && !strcmp(path, ATTEMPT_PATH)); return marker_error == 3 ? -EIO : 1; }
 int vfs_write(struct vfs_table *t, int fd, const void *data, size_t n, size_t *done)
 {
-    CHECK(!locks && t == &marker_table && fd == 1);
+    CHECK(!locks && t == marker_table && fd == 1);
     char want[64]; snprintf(want, sizeof(want), "driver=mach64\npci=1002:%04x\n", pci.device);
     CHECK(n == strlen(want) && !memcmp(data, want, n));
     *done = n; marker_size = (unsigned)n; marker_writes++;
     return marker_error == 4 ? -EIO : 0;
 }
 int vfs_truncate(struct vfs_table *t, int fd, uint64_t size)
-{ CHECK(!locks && t == &marker_table && fd == 1 && !size); marker_size = 0; marker_clears++; return 0; }
-int vfs_commit(struct vfs_table *t, int fd) { CHECK(!locks && t == &marker_table && fd == 1); commits++; return marker_error == 5 ? -EIO : 0; }
-int vfs_close(struct vfs_table *t, int fd) { CHECK(!locks && t == &marker_table && fd == 1); closes++; return 0; }
+{ CHECK(!locks && t == marker_table && fd == 1 && !size); marker_size = 0; marker_clears++; return 0; }
+int vfs_commit(struct vfs_table *t, int fd) { CHECK(!locks && t == marker_table && fd == 1); commits++; return marker_error == 5 ? -EIO : 0; }
+int vfs_close(struct vfs_table *t, int fd) { CHECK(!locks && t == marker_table && fd == 1); closes++; return 0; }
 
 /* ---- fixture state ---- */
 static void good_bios(uint16_t vendor, uint8_t class_code)

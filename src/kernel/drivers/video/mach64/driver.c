@@ -38,6 +38,7 @@
 #include "ddx.h"
 #include "../pixel_diagnostic.h"
 #include "../../../fs/vfs.h"
+#include "../../../fs/vfs_table_pages.h"
 #include "../render3d.h"
 #include "mach64_3d.h"
 /* f7-27: the setup-engine backend is linked into the kernel; host 2D
@@ -474,35 +475,35 @@ static int op_stop(void *ctx)
 
 /* ---- activation marker (file I/O in the marker worker, outside the presenter) ---- */
 #define ATTEMPT_PATH "C:/system/settings/accel.cfg"
-static struct vfs_table marker_table;
+static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
 static int marker_io(struct vfs *vfs,bool clear)
 {
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
-    int e=vfs_table_init(vfs,&marker_table,2);
+    int e=vfs_table_open(vfs,&marker_table,2);
     if (e) return e;
     if (!clear) {
         struct fat_entry entry;
-        e=vfs_stat(&marker_table,ATTEMPT_PATH,&entry);
+        e=vfs_stat(marker_table,ATTEMPT_PATH,&entry);
         if (!e && entry.size) { reason="previous_attempt"; e=-EIO; goto done; }
         if (e && e!=-FS_ENOENT) goto done;
     }
     if (vfs->volumes[2]->readonly) { e=-FS_EROFS; goto done; }
-    int fd=vfs_open(&marker_table,ATTEMPT_PATH,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(marker_table,ATTEMPT_PATH,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
     if (fd<0) { e=fd; goto done; }
-    if (clear) e=vfs_truncate(&marker_table,fd,0);
+    if (clear) e=vfs_truncate(marker_table,fd,0);
     else {
         char text[64];
         const struct pci_func *p=candidate(fbdev_get());
         ksnprintf(text,sizeof(text),"driver=mach64\npci=1002:%04x\n",p ? p->device : 0);
         size_t bytes=strlen(text),written=0;
-        e=vfs_write(&marker_table,fd,text,bytes,&written);
+        e=vfs_write(marker_table,fd,text,bytes,&written);
         if (!e && written!=bytes) e=-FS_EIO;
     }
-    if (!e) e=vfs_commit(&marker_table,fd);
-    int closed=vfs_close(&marker_table,fd);
+    if (!e) e=vfs_commit(marker_table,fd);
+    int closed=vfs_close(marker_table,fd);
     if (!e) e=closed;
 done:
-    vfs_table_destroy(&marker_table);
+    vfs_table_close(&marker_table);
     return e;
 }
 static int attempt_begin(struct vfs *vfs)
@@ -566,6 +567,7 @@ static const struct accel_ops *firmware_fallback(const char *why)
 {
     const char *seen=picture();
     if (!ddx.lease) (void)release();
+    m64ddx_arena_trim(&arena); /* lowmem2: no live port block, no backing */
     reason=why; blocked=true;
     klog("[mach64] fallback=firmware reason=%s picture=%s",why,seen);
     return 0;
@@ -577,6 +579,9 @@ static const struct accel_ops *start(const struct fb_device *d,struct vfs *vfs)
     const struct pci_func *p=candidate(d);
     firmware_known=ddx_ran=false;
     if ((p->bar[0]&~15u)!=d->phys) return firmware_fallback("framebuffer_not_bar0");
+    /* lowmem2: the X server records live in NORMAL pages taken now, before
+     * any lease or register access; without them the firmware path stays. */
+    if (m64ddx_arena_reserve(&arena)) return firmware_fallback("arena_no_memory");
     pci_id=(struct xddx_pci){.vendor=p->vendor,.device=p->device,.revision=p->revision,.bar0=d->phys,.primary=true};
     pci_id.bar[0]=d->phys; pci_id.bar_bytes[0]=0x1000000u;   /* 16 MiB: little- and big-endian apertures */
     pci_id.bar[1]=p->bar[1]&~3u; pci_id.bar_bytes[1]=256;
@@ -762,10 +767,18 @@ static int enter(uint16_t mode)
     pci_id.bar[1]=mode_pci->bar[1]&~3u; pci_id.bar_bytes[1]=256;
     pci_id.bar[2]=mode_pci->bar[2]&~15u; pci_id.bar_bytes[2]=mode_pci->bar[2] ? PAGE_SIZE : 0;
     ddx.services=&services;
+    if (m64ddx_arena_reserve(&arena)) {
+        klog("[display] native_mach64 phase=enter mode=%x result=%d reason=arena_no_memory",mode,-ENOMEM);
+        return -ENOMEM;
+    }
     int e=acquire(mode_pci,linear_phys,DOS_VBE_LEGACY_BYTES);
-    if (e) return e==-EINVAL || e==-ENODEV ? -EOPNOTSUPP : e; /* an overlapping owner: the firmware path decides */
+    if (e) {
+        m64ddx_arena_trim(&arena);
+        return e==-EINVAL || e==-ENODEV ? -EOPNOTSUPP : e; /* an overlapping owner: the firmware path decides */
+    }
     logs=log_panning=0;
     e=m64ddx_lease_begin(&ddx,&pci_id,m->width,m->height,m->bpp,m->pitch,vram,cursor_ok);
+    if (e) m64ddx_arena_trim(&arena);
     struct m64_info info;
     m64_port_info(ddx.port,&info);
     klog("[display] native_mach64 phase=enter mode=%x %ux%ux%u result=%d panel=%d stretch=%u clock=%ukHz",

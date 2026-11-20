@@ -191,24 +191,24 @@ static void check_marker(const char *path)
     CHECK(!strcmp(path,expected));
 }
 int vfs_table_init(struct vfs *vfs, struct vfs_table *t, unsigned drive)
-{ CHECK(vfs==&filesystem && t==&marker_table && drive==2); files++; return 0; }
-void vfs_table_destroy(struct vfs_table *t) { CHECK(t==&marker_table); }
+{ CHECK(vfs==&filesystem && t==marker_table && drive==2); files++; return 0; }
+void vfs_table_destroy(struct vfs_table *t) { CHECK(t==marker_table); }
 int vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *entry)
-{ check_marker(path); CHECK(t==&marker_table); entry->size=marker_present ? 12 : 0; return marker_present ? 0 : -FS_ENOENT; }
+{ check_marker(path); CHECK(t==marker_table); entry->size=marker_present ? 12 : 0; return marker_present ? 0 : -FS_ENOENT; }
 int vfs_open(struct vfs_table *t, const char *path, unsigned flags, enum vfs_share share, uint8_t attr)
-{ check_marker(path); CHECK(t==&marker_table && flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL && !attr); return marker_fail ? -FS_EIO : 1; }
+{ check_marker(path); CHECK(t==marker_table && flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL && !attr); return marker_fail ? -FS_EIO : 1; }
 int vfs_write(struct vfs_table *t, int fd, const void *data, size_t n, size_t *done)
 {
     char expected[32]; snprintf(expected,sizeof(expected),"pci=8086:%04x",functions[1].device);
-    CHECK(t==&marker_table && fd==1 && strstr(data,expected));
+    CHECK(t==marker_table && fd==1 && strstr(data,expected));
     *done=n; marker_present=true; return 0;
 }
 int vfs_truncate(struct vfs_table *t, int fd, uint64_t n)
-{ CHECK(t==&marker_table && fd==1 && !n); marker_present=false; return 0; }
+{ CHECK(t==marker_table && fd==1 && !n); marker_present=false; return 0; }
 int vfs_commit(struct vfs_table *t, int fd)
-{ CHECK(t==&marker_table && fd==1); commits++; return commit_fail ? -FS_EIO : 0; }
+{ CHECK(t==marker_table && fd==1); commits++; return commit_fail ? -FS_EIO : 0; }
 int vfs_close(struct vfs_table *t, int fd)
-{ CHECK(t==&marker_table && fd==1); closes++; return close_fail ? -FS_EIO : 0; }
+{ CHECK(t==marker_table && fd==1); closes++; return close_fail ? -FS_EIO : 0; }
 static void reset(void)
 {
     CHECK(!pte_allocation && !pte_allocation_bytes && !heap_ptes && !heap_pte_bytes);

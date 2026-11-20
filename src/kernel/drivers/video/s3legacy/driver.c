@@ -5,6 +5,7 @@
 #include "private.h"
 #include <ciuki/swdib.h>
 #include "../../../fs/vfs.h"
+#include "../../../fs/vfs_table_pages.h"
 
 bool s3_eligible(const struct fb_device *f,const struct s3_backend *b)
 {
@@ -29,33 +30,33 @@ static int marker(struct s3_device *s,struct vfs *vfs,bool clear,bool *previous)
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
     /* The VFS table exceeds the bounded kernel frame budget. One marker
      * transaction owns this static workspace, across sleeping disk I/O. */
-    static struct vfs_table table;
+    static struct vfs_table *table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
     static bool busy;
     if (__atomic_exchange_n(&busy,true,__ATOMIC_ACQUIRE)) return -EBUSY;
-    int e=vfs_table_init(vfs,&table,2);
+    int e=vfs_table_open(vfs,&table,2);
     if (e) { __atomic_store_n(&busy,false,__ATOMIC_RELEASE); return e; }
     if (!clear) {
         struct fat_entry entry;
-        e=vfs_stat(&table,"C:/system/settings/accel.cfg",&entry);
+        e=vfs_stat(table,"C:/system/settings/accel.cfg",&entry);
         if (!e && entry.size) { if (previous) *previous=true; goto done; }
         if (e && e!=-FS_ENOENT) goto done;
     }
     if (vfs->volumes[2]->readonly) { e=-FS_EROFS; goto done; }
-    int fd=vfs_open(&table,"C:/system/settings/accel.cfg",VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(table,"C:/system/settings/accel.cfg",VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
     if (fd<0) { e=fd; goto done; }
-    if (clear) e=vfs_truncate(&table,fd,0);
+    if (clear) e=vfs_truncate(table,fd,0);
     else {
         char data[80];
         int length=ksnprintf(data,sizeof(data),"accel=attempt\ndriver=%s\npci=%04x:%04x\n",
             s->id,s->pci.vendor,s->pci.device);
         size_t written=0;
-        e=vfs_write(&table,fd,data,(size_t)length,&written);
+        e=vfs_write(table,fd,data,(size_t)length,&written);
         if (!e && written!=(size_t)length) e=-FS_EIO;
     }
-    if (!e) e=vfs_commit(&table,fd);
-    int closed=vfs_close(&table,fd); if (!e) e=closed;
+    if (!e) e=vfs_commit(table,fd);
+    int closed=vfs_close(table,fd); if (!e) e=closed;
 done:
-    vfs_table_destroy(&table);
+    vfs_table_close(&table);
     __atomic_store_n(&busy,false,__ATOMIC_RELEASE);
     return e;
 }
